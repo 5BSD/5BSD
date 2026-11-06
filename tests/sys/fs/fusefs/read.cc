@@ -1280,8 +1280,11 @@ TEST_F(Read, mmap_eof)
 	fd = open(FULLPATH, O_RDONLY);
 	ASSERT_LE(0, fd) << strerror(errno);
 
-	p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0);
+	p = mmap(NULL, len, DATA_PROT(PROT_READ), MAP_SHARED, fd, 0);
 	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
+	/* PROT_MAX held, so no image check ran. */
+	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
+	ASSERT_EQ(EACCES, errno);
 
 	/* The file size should be automatically truncated */
 	ASSERT_EQ(0, memcmp(p, CONTENTS, bufsize));
@@ -1349,8 +1352,11 @@ TEST_F(ReadSigbus, mmap_getblksz_fail)
 	fd = open(FULLPATH, O_RDONLY);
 	ASSERT_LE(0, fd) << strerror(errno);
 
-	p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0);
+	p = mmap(NULL, len, DATA_PROT(PROT_READ), MAP_SHARED, fd, 0);
 	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
+	/* PROT_MAX held, so no image check ran. */
+	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
+	ASSERT_EQ(EACCES, errno);
 
 	/* Accessing the mapped page should return SIGBUS.  */
 	bzero(&sa, sizeof(sa));

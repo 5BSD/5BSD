@@ -147,10 +147,14 @@ TEST_F(OpenFile, direct_io_mapping_modes)
 	lookup(); opened(11, O_RDWR); flushed(11);
 	int fd = open("mountpoint/file", O_RDWR);
 	ASSERT_LE(0, fd);
-	ASSERT_EQ(MAP_FAILED, mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0));
+	ASSERT_EQ(MAP_FAILED,
+	    mmap(NULL, 4096, DATA_PROT(PROT_READ), MAP_SHARED, fd, 0));
 	ASSERT_EQ(ENODEV, errno);
-	void *map = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+	void *map = mmap(NULL, 4096, DATA_PROT(PROT_READ), MAP_PRIVATE, fd, 0);
 	ASSERT_NE(MAP_FAILED, map) << strerror(errno);
+	/* PROT_MAX held, so no image check ran. */
+	ASSERT_EQ(-1, mprotect(map, 4096, PROT_READ | PROT_EXEC));
+	ASSERT_EQ(EACCES, errno);
 	ASSERT_EQ(0, close(fd));
 	released(11, O_RDWR);
 	ASSERT_EQ(0, munmap(map, 4096));

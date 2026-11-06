@@ -36,6 +36,17 @@ typedef struct _dirdesc DIR;
 /* Nanoseconds to sleep, for tests that must */
 #define NAP_NS	(100'000'000)
 
+/*
+ * Protection for a data mapping: prot, with PROT_MAX(prot) so that PROT_EXEC
+ * is outside the mapping's maximum.  With MAC_VERIEXEC_CAPIMAGE (in GENERIC),
+ * mapping a regular file with PROT_EXEC in the maximum makes the kernel read
+ * the file's ELF header and trailer to look for an embedded signature
+ * (mac_vnode_prepare_mmap()).  Those reads send FUSE requests that the pager
+ * tests do not expect, and a failed or short read takes PROT_EXEC out of the
+ * maximum (mmap(2)).  Needs <sys/mman.h>.
+ */
+#define DATA_PROT(prot)	((prot) | PROT_MAX(prot))
+
 void get_unprivileged_id(uid_t *uid, gid_t *gid);
 inline void nap()
 {

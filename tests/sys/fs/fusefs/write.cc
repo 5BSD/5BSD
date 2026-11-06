@@ -850,8 +850,11 @@ TEST_F(Write, mmap)
 	fd = open(FULLPATH, O_RDWR);
 	ASSERT_LE(0, fd) << strerror(errno);
 
-	p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	p = mmap(NULL, len, DATA_PROT(PROT_READ | PROT_WRITE), MAP_SHARED, fd, 0);
 	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
+	/* PROT_MAX held, so no image check ran. */
+	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
+	ASSERT_EQ(EACCES, errno);
 
 	memmove((uint8_t*)p + offset, CONTENTS, bufsize);
 
@@ -1297,8 +1300,11 @@ TEST_F(WriteBack, mmap_direct_io)
 	fd = open(FULLPATH, O_RDWR);
 	ASSERT_LE(0, fd) << strerror(errno);
 
-	p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	p = mmap(NULL, len, DATA_PROT(PROT_READ | PROT_WRITE), MAP_SHARED, fd, 0);
 	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
+	/* PROT_MAX held, so no image check ran. */
+	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
+	ASSERT_EQ(EACCES, errno);
 
 	memmove((uint8_t*)p, CONTENTS, bufsize);
 
