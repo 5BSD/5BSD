@@ -57,6 +57,8 @@ virtual void SetUp() {
 	FuseTest::SetUp();
 }
 
+void inval_expired_entry(bool mapped);
+
 /* Ignore an optional FUSE_FSYNC */
 void maybe_expect_fsync(uint64_t ino)
 {
@@ -310,6 +312,62 @@ TEST_P(Notify, inval_entry_invalidates_parent_attrs)
 }
 
 
+/* Expired pathname entries must not hide attributes of an open directory. */
+TEST_P(Notify, inval_entry_expired_parent_attrs)
+{
+	const char DNAME[] = "some_dir";
+	const char FNAME[] = "foo";
+	const uint64_t ino = 41;
+	struct inval_entry_args iea;
+	struct stat sb;
+	void *thr0_value;
+	pthread_t th0;
+	int fd;
+
+	EXPECT_LOOKUP(FUSE_ROOT_ID, DNAME)
+	.WillOnce(Invoke(ReturnImmediate([=](auto in __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, entry);
+		out.body.entry.nodeid = ino;
+		out.body.entry.attr.ino = ino;
+		out.body.entry.attr.mode = S_IFDIR | 0755;
+		out.body.entry.attr.nlink = 2;
+		out.body.entry.attr_valid = UINT64_MAX;
+		out.body.entry.entry_valid = 0;
+	})));
+	expect_opendir(ino);
+	fd = open("mountpoint/some_dir", O_RDONLY | O_DIRECTORY);
+	ASSERT_LE(0, fd) << strerror(errno);
+	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
+	ASSERT_EQ(2u, sb.st_nlink);
+
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([=](auto in) {
+			return (in.header.opcode == FUSE_GETATTR &&
+			    in.header.nodeid == ino);
+		}, Eq(true)), _))
+	.WillOnce(Invoke(ReturnImmediate([=](auto in __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, attr);
+		out.body.attr.attr.ino = ino;
+		out.body.attr.attr.mode = S_IFDIR | 0755;
+		out.body.attr.attr.nlink = 3;
+		out.body.attr.attr_valid = UINT64_MAX;
+	})));
+	iea.mock = m_mock;
+	iea.parent = ino;
+	iea.name = FNAME;
+	iea.namelen = strlen(FNAME);
+	ASSERT_EQ(0, pthread_create(&th0, NULL, inval_entry, &iea))
+	    << strerror(errno);
+	pthread_join(th0, &thr0_value);
+	ASSERT_EQ(0, (intptr_t)thr0_value);
+
+	/* Do not refresh the expired pathname by looking the directory up. */
+	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
+	EXPECT_EQ(3u, sb.st_nlink);
+	leak(fd);
+}
+
+
 TEST_P(Notify, inval_inode_nonexistent)
 {
 	struct inval_inode_args iia;
@@ -326,6 +384,82 @@ TEST_P(Notify, inval_inode_nonexistent)
 	pthread_join(th0, &thr0_value);
 	/* It's not an error for an inode to not be cached */
 	EXPECT_EQ(0, (intptr_t)thr0_value);
+}
+
+
+/* Open descriptors and mappings outlive a pathname's entry-cache TTL. */
+void
+Notify::inval_expired_entry(bool mapped)
+{
+	const std::string initial(4096, 'A');
+	const std::string changed(4096, 'B');
+	const ino_t ino = 42;
+	char buf[4096];
+	struct inval_inode_args iia;
+	struct stat sb;
+	pthread_t thread;
+	void *result;
+	void *mapping = MAP_FAILED;
+
+	EXPECT_LOOKUP(FUSE_ROOT_ID, "foo")
+	.WillOnce(Invoke(ReturnImmediate([=](auto in __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, entry);
+		out.body.entry.nodeid = ino;
+		out.body.entry.attr.ino = ino;
+		out.body.entry.attr.mode = S_IFREG | 0644;
+		out.body.entry.attr.nlink = 1;
+		out.body.entry.attr.size = initial.size();
+		out.body.entry.attr_valid = UINT64_MAX;
+		out.body.entry.entry_valid = 0;
+	})));
+	expect_open(ino, 0, 1);
+	expect_read(ino, 0, initial.size(), initial.size(), initial.data());
+	int fd = open("mountpoint/foo", O_RDONLY);
+	ASSERT_LE(0, fd) << strerror(errno);
+	if (mapped) {
+		/*
+		 * Keep PROT_EXEC out of the maximum: an exec-capable mapping
+		 * runs MAC_VERIEXEC_CAPIMAGE's image check, whose reads this
+		 * test does not expect.
+		 */
+		mapping = mmap(NULL, sizeof(buf), PROT_READ | PROT_MAX(PROT_READ),
+		    MAP_SHARED, fd, 0);
+		ASSERT_NE(MAP_FAILED, mapping) << strerror(errno);
+		memcpy(buf, mapping, sizeof(buf));
+	} else {
+		ASSERT_EQ((ssize_t)sizeof(buf), pread(fd, buf, sizeof(buf), 0));
+	}
+	ASSERT_EQ(0, memcmp(buf, initial.data(), sizeof(buf)));
+
+	expect_read(ino, 0, changed.size(), changed.size(), changed.data());
+	expect_getattr(ino, changed.size());
+	iia.mock = m_mock;
+	iia.ino = ino;
+	iia.off = 0;
+	iia.len = 0;
+	ASSERT_EQ(0, pthread_create(&thread, NULL, inval_inode, &iia));
+	pthread_join(thread, &result);
+	EXPECT_EQ(0, (intptr_t)result);
+	/* No pathname lookup may refresh the vnode or its page cache. */
+	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
+	if (mapped) {
+		memcpy(buf, mapping, sizeof(buf));
+		EXPECT_EQ(0, munmap(mapping, sizeof(buf)));
+	} else {
+		ASSERT_EQ((ssize_t)sizeof(buf), pread(fd, buf, sizeof(buf), 0));
+	}
+	EXPECT_EQ(0, memcmp(buf, changed.data(), sizeof(buf)));
+	leak(fd);
+}
+
+TEST_P(Notify, inval_inode_expired_entry_pread)
+{
+	inval_expired_entry(false);
+}
+
+TEST_P(Notify, inval_inode_expired_entry_mmap)
+{
+	inval_expired_entry(true);
 }
 
 TEST_P(Notify, inval_inode_with_clean_cache)

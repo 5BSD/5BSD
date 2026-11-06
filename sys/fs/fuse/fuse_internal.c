@@ -126,19 +126,28 @@ SYSCTL_COUNTER_U64(_vfs_fusefs_stats, OID_AUTO, lookup_cache_hits, CTLFLAG_RD,
 SYSCTL_COUNTER_U64(_vfs_fusefs_stats, OID_AUTO, lookup_cache_misses, CTLFLAG_RD,
     &fuse_lookup_cache_misses, "number of cache misses in lookup");
 
+/*
+ * Find this mount's vnode for a node id, whatever its pathname entry
+ * timeout.  *vpp is NULL when the node has no vnode.
+ */
+static int
+fuse_internal_find_vnode(struct mount *mp, uint64_t nodeid, int flags,
+    struct vnode **vpp)
+{
+
+	*vpp = NULL;
+	return (vfs_hash_get(mp, fuse_vnode_hash(nodeid), flags, curthread,
+	    vpp, fuse_vnode_cmp, &nodeid));
+}
+
 int
 fuse_internal_get_cached_vnode(struct mount* mp, ino_t ino, int flags,
 	struct vnode **vpp)
 {
 	struct bintime now;
-	struct thread *td = curthread;
-	uint64_t nodeid = ino;
 	int error;
 
-	*vpp = NULL;
-
-	error = vfs_hash_get(mp, fuse_vnode_hash(nodeid), flags, td, vpp,
-	    fuse_vnode_cmp, &nodeid);
+	error = fuse_internal_find_vnode(mp, ino, flags, vpp);
 	if (error)
 		return error;
 	/*
@@ -442,7 +451,7 @@ fuse_internal_invalidate_entry(struct mount *mp, struct uio *uio)
 {
 	struct fuse_notify_inval_entry_out fnieo;
 	struct componentname cn;
-	struct vnode *dvp, *vp;
+	struct vnode *dvp = NULL, *vp;
 	char name[PATH_MAX];
 	int err;
 
@@ -463,11 +472,16 @@ fuse_internal_invalidate_entry(struct mount *mp, struct uio *uio)
 	    strncmp(name, "..", sizeof("..")) == 0)
 		return (0);
 
+	/*
+	 * Not fuse_internal_get_cached_vnode(): an open directory keeps its
+	 * vnode after its pathname entry times out, and its cached attributes
+	 * still need the invalidation.
+	 */
 	if (fnieo.parent == FUSE_ROOT_ID)
 		err = VFS_ROOT(mp, LK_SHARED, &dvp);
 	else
-		err = fuse_internal_get_cached_vnode( mp, fnieo.parent,
-			LK_SHARED, &dvp);
+		err = fuse_internal_find_vnode(mp, fnieo.parent, LK_SHARED,
+		    &dvp);
 	SDT_PROBE3(fusefs, , internal, invalidate_entry, dvp, &fnieo, name);
 	/* 
 	 * If dvp is not in the cache, then it must've been reclaimed.  And
@@ -504,7 +518,7 @@ int
 fuse_internal_invalidate_inode(struct mount *mp, struct uio *uio)
 {
 	struct fuse_notify_inval_inode_out fniio;
-	struct vnode *vp;
+	struct vnode *vp = NULL;
 	int err;
 
 	if (uio->uio_resid < sizeof(fniio))
@@ -512,11 +526,11 @@ fuse_internal_invalidate_inode(struct mount *mp, struct uio *uio)
 	if ((err = uiomove(&fniio, sizeof(fniio), uio)) != 0)
 		return (err);
 
+	/* An open file keeps its vnode and cache past its entry timeout. */
 	if (fniio.ino == FUSE_ROOT_ID)
 		err = VFS_ROOT(mp, LK_EXCLUSIVE, &vp);
 	else
-		err = fuse_internal_get_cached_vnode(mp, fniio.ino,
-		    LK_EXCLUSIVE, &vp);
+		err = fuse_internal_find_vnode(mp, fniio.ino, LK_EXCLUSIVE, &vp);
 	SDT_PROBE2(fusefs, , internal, invalidate_inode, vp, &fniio);
 	if (err != 0 || vp == NULL)
 		return (err);
@@ -550,7 +564,6 @@ fuse_internal_store(struct mount *mp, struct uio *uio)
 	vm_object_t object;
 	vm_page_t page;
 	char *buf;
-	uint64_t nodeid;
 	off_t pos, end, filesize;
 	size_t count, copied, offset;
 	int error;
@@ -563,10 +576,8 @@ fuse_internal_store(struct mount *mp, struct uio *uio)
 	if (uio->uio_resid != arg.size || arg.offset > OFF_MAX ||
 	    arg.size > OFF_MAX - arg.offset)
 		return (EINVAL);
-	nodeid = arg.nodeid;
 	/* An open inode remains eligible after its pathname cache expires. */
-	error = vfs_hash_get(mp, fuse_vnode_hash(nodeid), LK_EXCLUSIVE,
-	    curthread, &vp, fuse_vnode_cmp, &nodeid);
+	error = fuse_internal_find_vnode(mp, arg.nodeid, LK_EXCLUSIVE, &vp);
 	if (error != 0)
 		return (error);
 	if (vp == NULL)
