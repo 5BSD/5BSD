@@ -63,6 +63,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/counter.h>
+#include <sys/eventhandler.h>
 #include <sys/module.h>
 #include <sys/errno.h>
 #include <sys/kernel.h>
@@ -95,6 +96,7 @@
 #include <vm/pmap.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
+#include <vm/vnode_pager.h>
 
 #include "fuse.h"
 #include "fuse_file.h"
@@ -444,6 +446,39 @@ fuse_internal_fsync(struct vnode *vp,
 }
 
 /* Asynchronous invalidation */
+/* Read and check an INVAL_ENTRY body; name gets PATH_MAX bytes. */
+static int
+fuse_internal_inval_entry_read(struct uio *uio,
+    struct fuse_notify_inval_entry_out *fnieo, char *name)
+{
+	int err;
+
+	if (uio->uio_resid < sizeof(*fnieo))
+		return (EINVAL);
+	if ((err = uiomove(fnieo, sizeof(*fnieo), uio)) != 0)
+		return (err);
+
+	if (fnieo->namelen >= PATH_MAX ||
+	    uio->uio_resid < fnieo->namelen)
+		return (EINVAL);
+
+	if ((err = uiomove(name, fnieo->namelen, uio)) != 0)
+		return (err);
+	name[fnieo->namelen] = '\0';
+	return (0);
+}
+
+/* Read and check an INVAL_INODE body. */
+static int
+fuse_internal_inval_inode_read(struct uio *uio,
+    struct fuse_notify_inval_inode_out *fniio)
+{
+
+	if (uio->uio_resid < sizeof(*fniio))
+		return (EINVAL);
+	return (uiomove(fniio, sizeof(*fniio), uio));
+}
+
 SDT_PROBE_DEFINE3(fusefs, , internal, invalidate_entry,
 	"struct vnode*", "struct fuse_notify_inval_entry_out*", "char*");
 int
@@ -455,18 +490,8 @@ fuse_internal_invalidate_entry(struct mount *mp, struct uio *uio)
 	char name[PATH_MAX];
 	int err;
 
-	if (uio->uio_resid < sizeof(fnieo))
-		return (EINVAL);
-	if ((err = uiomove(&fnieo, sizeof(fnieo), uio)) != 0)
+	if ((err = fuse_internal_inval_entry_read(uio, &fnieo, name)) != 0)
 		return (err);
-
-	if (fnieo.namelen >= sizeof(name) ||
-	    uio->uio_resid < fnieo.namelen)
-		return (EINVAL);
-
-	if ((err = uiomove(name, fnieo.namelen, uio)) != 0)
-		return (err);
-	name[fnieo.namelen] = '\0';
 	/* fusefs does not cache "." or ".." entries */
 	if (strncmp(name, ".", sizeof(".")) == 0 ||
 	    strncmp(name, "..", sizeof("..")) == 0)
@@ -521,9 +546,7 @@ fuse_internal_invalidate_inode(struct mount *mp, struct uio *uio)
 	struct vnode *vp = NULL;
 	int err;
 
-	if (uio->uio_resid < sizeof(fniio))
-		return (EINVAL);
-	if ((err = uiomove(&fniio, sizeof(fniio), uio)) != 0)
+	if ((err = fuse_internal_inval_inode_read(uio, &fniio)) != 0)
 		return (err);
 
 	/* An open file keeps its vnode and cache past its entry timeout. */
@@ -551,6 +574,90 @@ fuse_internal_invalidate_inode(struct mount *mp, struct uio *uio)
 	vput(vp);
 	return (0);
 }
+
+/*
+ * Read and check the body of a notification that fdata_notify() defers
+ * during an unmount, so that the daemon's write(2) consumes it and a
+ * truncated one is still EINVAL.  Only invalidations are deferred.
+ */
+int
+fuse_internal_notify_consume(int code, struct uio *uio)
+{
+	struct fuse_notify_inval_entry_out fnieo;
+	struct fuse_notify_inval_inode_out fniio;
+	char name[PATH_MAX];
+
+	switch (code) {
+	case FUSE_NOTIFY_INVAL_ENTRY:
+		return (fuse_internal_inval_entry_read(uio, &fnieo, name));
+	case FUSE_NOTIFY_INVAL_INODE:
+		return (fuse_internal_inval_inode_read(uio, &fniio));
+	default:
+		return (EOPNOTSUPP);
+	}
+}
+
+extern struct vfsops fuse_vfsops;
+
+SDT_PROBE_DEFINE1(fusefs, , internal, invalidate_deferred, "struct mount*");
+/*
+ * Apply the invalidations deferred during an unmount that failed
+ * (fdata_notify()).  They are not kept, so everything they could have named
+ * is invalidated: the mount's name cache, every vnode's cached attributes,
+ * and every file's and directory's buffers and pages (INVAL_INODE with
+ * off >= 0).  The caller has the mount busied.  Exactly one caller applies a
+ * deferral: the one that clears inval_deferred.  The flushes are not
+ * interruptible: once the flag is clear nothing would retry a flush that a
+ * signal cut short.  A buffer whose write-back the daemon fails stays
+ * cached, as with INVAL_INODE.
+ */
+void
+fuse_internal_invalidate_deferred(struct fuse_data *data, struct mount *mp)
+{
+	struct vnode *vp, *mvp;
+
+	if (atomic_cmpset_int(&data->inval_deferred, 1, 0) == 0)
+		return;
+	SDT_PROBE1(fusefs, , internal, invalidate_deferred, mp);
+	cache_purgevfs(mp);
+	MNT_VNODE_FOREACH_ALL(vp, mp, mvp) {
+		if (vp->v_type == VNON || VN_IS_DOOMED(vp)) {
+			VI_UNLOCK(vp);
+			continue;
+		}
+		if (vget(vp, LK_EXCLUSIVE | LK_INTERLOCK) != 0)
+			continue;
+		if (vp->v_type == VREG || vp->v_type == VDIR) {
+			vnode_pager_clean_sync(vp);
+			(void)vinvalbuf(vp, V_SAVE, 0, 0);
+		}
+		fuse_vnode_clear_attr_cache(vp);
+		vput(vp);
+	}
+}
+
+/*
+ * vfs_unmount_failed: an unmount of a fusefs mount that could still fail did
+ * fail, so apply what notifications deferred while it ran.  If another
+ * unmount has already begun, that one's end decides instead.  The busy comes
+ * first: dounmount()'s reference keeps the mount, but only the busy keeps a
+ * concurrent unmount from freeing the fuse_data (fdata_trydestroy()).
+ */
+static void
+fuse_internal_unmount_failed(void *arg __unused, struct mount *mp,
+    struct thread *td __unused)
+{
+	struct fuse_data *data;
+
+	if (mp->mnt_op != &fuse_vfsops || vfs_busy(mp, MBF_NOWAIT) != 0)
+		return;
+	data = fuse_get_mpdata(mp);
+	if (data != NULL)
+		fuse_internal_invalidate_deferred(data, mp);
+	vfs_unbusy(mp);
+}
+
+static eventhandler_tag fuse_internal_unmount_failed_tag;
 
 /* Populate cache pages without creating dirty buffers or issuing daemon I/O. */
 int
@@ -1626,11 +1733,16 @@ fuse_internal_init(void)
 {
 	fuse_lookup_cache_misses = counter_u64_alloc(M_WAITOK);
 	fuse_lookup_cache_hits = counter_u64_alloc(M_WAITOK);
+	fuse_internal_unmount_failed_tag = EVENTHANDLER_REGISTER(
+	    vfs_unmount_failed, fuse_internal_unmount_failed, NULL,
+	    EVENTHANDLER_PRI_ANY);
 }
 
 void
 fuse_internal_destroy(void)
 {
+	EVENTHANDLER_DEREGISTER(vfs_unmount_failed,
+	    fuse_internal_unmount_failed_tag);
 	counter_u64_free(fuse_lookup_cache_hits);
 	counter_u64_free(fuse_lookup_cache_misses);
 }

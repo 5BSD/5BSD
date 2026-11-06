@@ -26,7 +26,7 @@
 .\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
-.Dd July 31, 2019
+.Dd December 24, 2026
 .Dt FUSEFS 4
 .Os
 .Sh NAME
@@ -57,6 +57,37 @@ Finally, the
 .Nm
 API is portable.
 Many daemons can run on multiple operating systems with minimal modifications.
+.Sh CACHE NOTIFICATIONS
+A daemon may write unsolicited cache notifications to its
+.Pa /dev/fuse
+descriptor.
+.Dv FUSE_NOTIFY_INVAL_ENTRY ,
+.Dv FUSE_NOTIFY_INVAL_INODE
+and
+.Dv FUSE_NOTIFY_STORE
+are supported; other notification codes fail with
+.Er ENOSYS .
+A notification whose body is shorter than its fixed part, or than the name
+it declares, fails with
+.Er EINVAL .
+Inode and entry invalidations also reach a file or directory that is still
+open after the entry timeout of its name has passed.
+.Pp
+A notification for a session that is not mounted, or that is marked dead
+while its file system is still mounted (for example after the daemon
+timeout), fails with
+.Er ENODEV .
+.Pp
+A notification never waits for an unmount, which may itself be waiting for
+the daemon.
+While an unmount of the file system is in progress and can still fail, an
+inode or entry invalidation is accepted (the write returns its length) and
+is applied only if the unmount fails, as an invalidation of every cached
+name, attribute and buffer of the file system; other notifications fail
+with
+.Er ENOENT .
+Once the unmount can no longer fail, every notification fails with
+.Er ENOENT .
 .Sh SYSCTL VARIABLES
 The following
 .Xr sysctl 8

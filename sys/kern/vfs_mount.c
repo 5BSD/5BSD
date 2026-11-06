@@ -166,6 +166,7 @@ struct mtx_padalign __exclusive_cache_line mountlist_mtx;
 
 EVENTHANDLER_LIST_DEFINE(vfs_mounted);
 EVENTHANDLER_LIST_DEFINE(vfs_unmounted);
+EVENTHANDLER_LIST_DEFINE(vfs_unmount_failed);
 
 /* Disjoint from positive signed-int legacy mount identifiers. */
 static uint64_t mount_unique_id = 1ULL << 31;
@@ -3904,12 +3905,16 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 		MNT_ILOCK(mp);
 		if (error != 0) {
 			vn_seqc_write_end(coveredvp);
+			/* For vfs_unmount_failed: cleanup drops ours. */
+			MNT_REF(mp);
 			dounmount_cleanup(mp, coveredvp, MNTK_UNMOUNT,
 			    !coveredrec);
 			if (rootvp != NULL) {
 				vn_seqc_write_end(rootvp);
 				vrele(rootvp);
 			}
+			EVENTHANDLER_DIRECT_INVOKE(vfs_unmount_failed, mp, td);
+			vfs_rel(mp);
 			return (error);
 		}
 	}
@@ -3990,6 +3995,8 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 			vfs_allocate_syncvnode(mp);
 			MNT_ILOCK(mp);
 		}
+		/* For vfs_unmount_failed: ours went with vfs_rel() above. */
+		MNT_REF(mp);
 		mp->mnt_kern_flag &= ~(MNTK_UNMOUNT | MNTK_UNMOUNTF);
 		mp->mnt_flag |= async_flag;
 		if ((mp->mnt_flag & MNT_ASYNC) != 0 &&
@@ -4012,6 +4019,8 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 			vn_seqc_write_end(rootvp);
 			vdrop(rootvp);
 		}
+		EVENTHANDLER_DIRECT_INVOKE(vfs_unmount_failed, mp, td);
+		vfs_rel(mp);
 		return (error);
 	}
 

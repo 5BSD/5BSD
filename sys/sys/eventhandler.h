@@ -222,6 +222,13 @@ typedef void (*vfs_unmounted_notify_fn)(void *, struct mount *,
     struct thread *);
 EVENTHANDLER_DECLARE(vfs_mounted, vfs_mounted_notify_fn);
 EVENTHANDLER_DECLARE(vfs_unmounted, vfs_unmounted_notify_fn);
+/*
+ * An unmount failed after it had set MNTK_UNMOUNT: the mount stays.
+ * Called with a reference on the mount, MNTK_UNMOUNT clear and no lock held.
+ */
+typedef void (*vfs_unmount_failed_notify_fn)(void *, struct mount *,
+    struct thread *);
+EVENTHANDLER_DECLARE(vfs_unmount_failed, vfs_unmount_failed_notify_fn);
 
 /*
  * Process events
