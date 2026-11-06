@@ -446,10 +446,13 @@ fuse_internal_invalidate_entry(struct mount *mp, struct uio *uio)
 	char name[PATH_MAX];
 	int err;
 
+	if (uio->uio_resid < sizeof(fnieo))
+		return (EINVAL);
 	if ((err = uiomove(&fnieo, sizeof(fnieo), uio)) != 0)
 		return (err);
 
-	if (fnieo.namelen >= sizeof(name))
+	if (fnieo.namelen >= sizeof(name) ||
+	    uio->uio_resid < fnieo.namelen)
 		return (EINVAL);
 
 	if ((err = uiomove(name, fnieo.namelen, uio)) != 0)
@@ -504,6 +507,8 @@ fuse_internal_invalidate_inode(struct mount *mp, struct uio *uio)
 	struct vnode *vp;
 	int err;
 
+	if (uio->uio_resid < sizeof(fniio))
+		return (EINVAL);
 	if ((err = uiomove(&fniio, sizeof(fniio), uio)) != 0)
 		return (err);
 
