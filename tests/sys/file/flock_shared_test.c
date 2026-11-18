@@ -12,7 +12,8 @@
  * subject; conflicts between unrelated opens are flock_test's.
  *
  * Nothing here synchronises by sleeping: a request is known to be blocked
- * when its thread is seen asleep on the lock (wait message "lockf").
+ * when its thread is seen asleep on the lock (wait message "lockf", or
+ * "dqlock" for a file served by a supervisor queue).
  */
 
 #include <sys/param.h>
@@ -96,13 +97,19 @@ has_lock_flag(int fd)
 
 /*
  * How a thread of pid sleeps: SLEEP_LOCKF on an advisory lock of a real
- * file ("lockf"), SLEEP_DQ in a supervisor queue consultation ("dqwait"),
- * SLEEP_NONE otherwise.  A request on a file served by a supervisor queue
- * sleeps in the consultation while the supervisor holds the lock table, so
- * "dqwait" is the sleeper there too; but a page-in from a served file
- * waits as "dqwait" as well, so that match is ambiguous.
+ * file ("lockf"), SLEEP_DQLOCK for the answer to a lock request on a file
+ * served by a supervisor queue ("dqlock": the supervisor holds the lock
+ * table), SLEEP_NONE otherwise.  Other served waits, a page-in among
+ * them, sleep as "dqwait" and are not a lock sleep.
  */
-enum sleep_kind { SLEEP_NONE, SLEEP_LOCKF, SLEEP_DQ };
+enum sleep_kind { SLEEP_NONE, SLEEP_LOCKF, SLEEP_DQLOCK };
+
+static const char *
+sleep_kind_name(enum sleep_kind kind)
+{
+
+	return (kind == SLEEP_LOCKF ? "lockf" : "dqlock");
+}
 
 static enum sleep_kind
 sleeps_on_lock(pid_t pid)
@@ -134,8 +141,8 @@ sleeps_on_lock(pid_t pid)
 				found = SLEEP_LOCKF;
 				break;
 			}
-			if (strcmp(kp->ki_wmesg, "dqwait") == 0) {
-				found = SLEEP_DQ;
+			if (strcmp(kp->ki_wmesg, "dqlock") == 0) {
+				found = SLEEP_DQLOCK;
 				break;
 			}
 		}
@@ -180,7 +187,7 @@ fork_locker_closing(int fd, int how, int sig, int closefd)
 {
 	struct sigaction sa;
 	pid_t pid;
-	int pf, ready[2];
+	int ready[2];
 	char b;
 
 	ATF_REQUIRE_EQ(0, pipe(ready));
@@ -196,15 +203,6 @@ fork_locker_closing(int fd, int how, int sig, int closefd)
 	if (pid == 0) {
 		(void)close(ready[0]);
 		if (sig != 0) {
-			/*
-			 * Fault in flock(2)'s pages (on a file of its own)
-			 * before the handshake, so that a served root's
-			 * page-in is unlikely to be the sleep found later.
-			 */
-			pf = open("prefault", O_RDWR | O_CREAT, 0644);
-			if (pf == -1 || flock(pf, LOCK_SH | LOCK_NB) != 0 ||
-			    flock(pf, LOCK_UN) != 0 || close(pf) != 0)
-				_exit(255);
 			memset(&sa, 0, sizeof(sa));
 			sa.sa_handler = on_signal;
 			sigemptyset(&sa.sa_mask);
@@ -233,25 +231,16 @@ fork_locker(int fd, int how, int sig)
  * Interrupt a sleeping locker found by wait_blocked as kind, and return
  * its flock(2) result.
  *
- * SLEEP_LOCKF is unambiguous: the request sleeps on the lock, so exactly
- * one signal is sent, and the child must end within 30 s without another;
- * a kernel that loses that signal fails here.
+ * Both kinds are unambiguous: the request sleeps on the lock itself, on a
+ * real file ("lockf") or for a supervisor's answer to it ("dqlock"), so
+ * exactly one signal is sent, and the child must end within 30 s without
+ * another; a kernel or supervisor that loses that signal fails here.  A
+ * served request's EINTR goes through the supervisor (INTERRUPT, the
+ * cancelled proxy lock), which can take hundreds of milliseconds.
  *
- * SLEEP_DQ is ambiguous: a served file's page-in before flock(2) waits as
- * "dqwait" too, and a signal caught there is gone before the request
- * sleeps.  So the signal is sent again every second until the child is
- * reaped; each one either ends the sleeping flock(2) with EINTR or is
- * caught before it.  On that path a lost first signal cannot be told from
- * a page-in, and is not detected.  The re-send waits a second: a served
- * request's EINTR goes through the supervisor (INTERRUPT, the cancelled
- * proxy lock, the reply), which takes tens to hundreds of milliseconds;
- * a quicker re-send would only send extra signals while that reply is on
- * its way and inflate the printed count.
- *
- * The number of signals sent and the time to the reap are printed.  A
- * child still not reaped after 30 s fails the case; it is killed, not
- * waited for (a sleep that no signal ends ends when this process exits
- * and releases the lock).
+ * The time to the reap is printed.  A child still not reaped after 30 s
+ * fails the case; it is killed, not waited for (a sleep that no signal
+ * ends ends when this process exits and releases the lock).
  */
 static int
 interrupt_and_reap(pid_t pid, int sig, enum sleep_kind kind)
@@ -259,12 +248,10 @@ interrupt_and_reap(pid_t pid, int sig, enum sleep_kind kind)
 	struct timespec t0, t;
 	pid_t got;
 	long ms;
-	int nsig, polls, status;
+	int status;
 
 	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t0));
 	ATF_REQUIRE_EQ(0, kill(pid, sig));
-	nsig = 1;
-	polls = 0;
 	for (;;) {
 		got = waitpid(pid, &status, WNOHANG);
 		ATF_REQUIRE(got != -1);
@@ -274,19 +261,15 @@ interrupt_and_reap(pid_t pid, int sig, enum sleep_kind kind)
 		if (t.tv_sec - t0.tv_sec >= 30) {
 			(void)kill(pid, SIGKILL);
 			atf_tc_fail("the lock request of pid %d (%s) was not "
-			    "interrupted in 30 s, %d signal(s)", (int)pid,
-			    kind == SLEEP_LOCKF ? "lockf" : "dqwait", nsig);
+			    "interrupted by its signal in 30 s", (int)pid,
+			    sleep_kind_name(kind));
 		}
 		usleep(10000);
-		if (kind == SLEEP_DQ && ++polls % 100 == 0) {
-			ATF_REQUIRE_EQ(0, kill(pid, sig));
-			nsig++;
-		}
 	}
 	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t));
 	ms = (t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000;
-	printf("interrupted after %d signal(s) (%s) in %ld ms\n", nsig,
-	    kind == SLEEP_LOCKF ? "lockf" : "dqwait", ms);
+	printf("interrupted by one signal (%s) in %ld ms\n",
+	    sleep_kind_name(kind), ms);
 	ATF_REQUIRE_MSG(WIFEXITED(status), "child status %#x", status);
 	return (WEXITSTATUS(status));
 }

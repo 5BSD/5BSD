@@ -547,7 +547,7 @@ ATF_TC_BODY(setlkw_interrupt, tc)
 		dqt_spawn(&wch, child_setlkw, &w);
 		ATF_REQUIRE(dqt_wait_locks(&f.c, f.o, 2 + k, DQT_WAIT_MS));
 		/* The waiter sleeps for the LOCK's reply: signal it there. */
-		ATF_REQUIRE(dqt_wait_wmesg(wch.pid, DQT_WMESG_REPLY,
+		ATF_REQUIRE(dqt_wait_wmesg(wch.pid, DQT_WMESG_LOCK,
 		    DQT_WAIT_MS));
 		ATF_REQUIRE_EQ(0, kill(wch.pid, SIGUSR1));
 		dqt_collect(&wch, &r, sizeof(r));
