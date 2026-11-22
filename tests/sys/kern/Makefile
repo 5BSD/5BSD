@@ -285,6 +285,9 @@ ATF_TESTS_SH+=	dtrace_fbt_exclusion_test
 TEST_METADATA.dtrace_fbt_exclusion_test+=	is_exclusive="true"
 ATF_TESTS_SH+=	logsigexit_test
 ATF_TESTS_SH+=	jailmeta
+ATF_TESTS_SH+=	jail_weights_test
+TEST_METADATA.jail_weights_test+=	execenv=""
+TEST_METADATA.jail_weights_test+=	is_exclusive="true"
 ATF_TESTS_SH+=	sonewconn_overflow
 TEST_METADATA.sonewconn_overflow+=	required_programs="python"
 TEST_METADATA.sonewconn_overflow+=	required_user="root"

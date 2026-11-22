@@ -33,6 +33,10 @@
 #include "opt_inet.h"
 #include "opt_inet6.h"
 #include "opt_nfs.h"
+#include "opt_sched.h"
+#if defined(SCHED_JAIL_WEIGHTS) && !defined(SCHED_ULE)
+#error SCHED_JAIL_WEIGHTS requires SCHED_ULE
+#endif
 
 #include <sys/param.h>
 #include <sys/types.h>
@@ -61,6 +65,7 @@
 #include <sys/mutex.h>
 #include <sys/racct.h>
 #include <sys/rctl.h>
+#include <sys/sched.h>
 #include <sys/refcount.h>
 #include <sys/sdt.h>
 #include <sys/sx.h>
@@ -1097,6 +1102,9 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 	uint64_t pr_allow, ch_allow, pr_flags, ch_flags;
 	uint64_t pr_allow_diff;
 	unsigned tallow;
+#ifdef SCHED_JAIL_WEIGHTS
+	u_int schedweight;
+#endif
 	char numbuf[12];
 
 	mypr = td->td_ucred->cr_prison;
@@ -1141,6 +1149,28 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		opts = NULL;
 		goto done_free;
 	}
+
+#ifdef SCHED_JAIL_WEIGHTS
+	/* opts is valid; every error must release attach/parent/options state. */
+	schedweight = 0;
+	error = vfs_copyopt(opts, "sched.weight", &schedweight,
+	    sizeof(schedweight));
+	if (error != 0 && error != ENOENT)
+		goto done_free;
+	if (error == 0) {
+		/* JAIL_AT_DESC may subsequently change mypr, never the caller. */
+		if (td->td_ucred->cr_prison != &prison0) {
+			error = EPERM;
+			vfs_opterror(opts, "only the host may set sched.weight");
+			goto done_errmsg;
+		}
+		if (schedweight < 2 || schedweight > 262144) {
+			error = EINVAL;
+			vfs_opterror(opts, "sched.weight must be within 2..262144");
+			goto done_errmsg;
+		}
+	}
+#endif
 
 	cuflags = flags & (JAIL_CREATE | JAIL_UPDATE);
 	if (!cuflags) {
@@ -1916,6 +1946,11 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		error = cpuset_create_root(ppr, &pr->pr_cpuset);
 		if (error)
 			goto done_deref;
+#ifdef SCHED_JAIL_WEIGHTS
+		error = sched_jail_create(pr);
+		if (error != 0)
+			goto done_deref;
+#endif
 
 #ifdef MAC
 		error = mac_prison_init(pr, M_WAITOK);
@@ -2069,6 +2104,13 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 			}
 		}
 	}
+#ifdef SCHED_JAIL_WEIGHTS
+	if (schedweight != 0) {
+		error = sched_jail_set_weight(pr, schedweight);
+		if (error != 0)
+			goto done_deref;
+	}
+#endif
 	pr_allow_diff = pr_allow & ~ppr->pr_allow;
 	if (pr_allow_diff & ~PR_ALLOW_DIFFERENCES) {
 		error = EPERM;
@@ -2850,6 +2892,12 @@ kern_jail_get(struct thread *td, struct uio *optuio, int flags)
 			goto done;
 		jaildesc_set_prison(jfp_out, pr);
 	}
+#ifdef SCHED_JAIL_WEIGHTS
+	i = sched_jail_get_weight(pr);
+	error = vfs_setopt(opts, "sched.weight", &i, sizeof(i));
+	if (error != 0 && error != ENOENT)
+		goto done;
+#endif
 	error = vfs_setopt(opts, JAIL_PARAM_JID, &pr->pr_id, sizeof(pr->pr_id));
 	if (error != 0 && error != ENOENT)
 		goto done;
@@ -3315,6 +3363,10 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	 * besides this point except on RCTL where we took an additional
 	 * reference above.
 	 */
+#ifdef SCHED_JAIL_WEIGHTS
+	/* SINGLE_BOUNDARY holds other threads until membership is transferred. */
+	sched_jail_attach(p, pr);
+#endif
 	proc_set_cred(p, newcred);
 	setsugid(p);
 	PROC_UNLOCK(p);
@@ -3898,6 +3950,9 @@ prison_deref(struct prison *pr, int flags)
 					 * Removing a prison frees references
 					 * from its parent.
 					 */
+#ifdef SCHED_JAIL_WEIGHTS
+					sched_jail_unlink(pr);
+#endif
 					ppr = pr->pr_parent;
 					pr->pr_parent = NULL;
 					mtx_unlock(&pr->pr_mtx);
@@ -3964,6 +4019,9 @@ prison_deref(struct prison *pr, int flags)
 #ifdef RACCT
 		if (racct_enable)
 			prison_racct_detach(rpr);
+#endif
+#ifdef SCHED_JAIL_WEIGHTS
+		sched_jail_destroy(rpr);
 #endif
 		TAILQ_REMOVE(&freeprison, rpr, pr_list);
 		free(rpr, M_PRISON);
@@ -5389,6 +5447,12 @@ SYSCTL_JAIL_PARAM_STRING(_host, hostuuid, CTLFLAG_RW, HOSTUUIDLEN,
     "Jail host UUID");
 SYSCTL_JAIL_PARAM(_host, hostid, CTLTYPE_ULONG | CTLFLAG_RW,
     "LU", "Jail host ID");
+
+#ifdef SCHED_JAIL_WEIGHTS
+SYSCTL_JAIL_PARAM_NODE(sched, "Experimental jail scheduler");
+SYSCTL_JAIL_PARAM(_sched, weight, CTLTYPE_UINT | CTLFLAG_RW, "IU",
+    "Relative ordinary-class CPU group weight (experimental)");
+#endif
 
 SYSCTL_JAIL_PARAM_NODE(cpuset, "Jail cpuset");
 SYSCTL_JAIL_PARAM(_cpuset, id, CTLTYPE_INT | CTLFLAG_RD, "I", "Jail cpuset ID");

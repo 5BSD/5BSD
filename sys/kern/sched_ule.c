@@ -40,6 +40,9 @@
 #include "opt_hwpmc_hooks.h"
 #include "opt_hwt_hooks.h"
 #include "opt_sched.h"
+#if defined(SCHED_JAIL_WEIGHTS) && !defined(__SIZEOF_INT128__)
+#error SCHED_JAIL_WEIGHTS requires native compiler128-bit integer support
+#endif
 
 #include <sys/systm.h>
 #include <sys/kdb.h>
@@ -63,6 +66,10 @@
 #include <sys/vmmeter.h>
 #include <sys/cpuset.h>
 #include <sys/sbuf.h>
+#ifdef SCHED_JAIL_WEIGHTS
+#include <sys/jail.h>
+#include <sys/malloc.h>
+#endif
 
 #ifdef HWPMC_HOOKS
 #include <sys/pmckern.h>
@@ -83,7 +90,20 @@
  * Thread scheduler specific section.  All fields are protected
  * by the thread lock.
  */
+struct ug_group;
+
 struct td_sched {
+#ifdef SCHED_JAIL_WEIGHTS
+	struct ug_group *ts_group;
+	struct thread *ts_group_thread;
+	TAILQ_ENTRY(td_sched) ts_group_link;
+	TAILQ_ENTRY(td_sched) ts_borrow_link;
+	bool ts_borrow_queued;
+	u_char ts_borrow_priority;
+	bool ts_group_queued;
+	bool ts_group_counted;
+	int ts_group_cpu;
+#endif
 	short		ts_flags;	/* TSF_* flags. */
 	int		ts_cpu;		/* CPU we are on, or were last on. */
 	u_int		ts_rltick;	/* Real last tick, for affinity. */
@@ -297,6 +317,10 @@ struct tdq {
 #endif
 };
 
+#ifdef SCHED_JAIL_WEIGHTS
+#include "sched_ule_group.h"
+#endif
+
 /* Idle thread states and config. */
 #define	TDQ_RUNNING	1
 #define	TDQ_IDLE	2
@@ -383,6 +407,9 @@ static void runq_print(struct runq *rq);
 static int tdq_add(struct tdq *, struct thread *, int);
 #ifdef SMP
 static int tdq_move(struct tdq *, struct tdq *);
+#ifdef SCHED_JAIL_WEIGHTS
+static void ug_balance(void);
+#endif
 static int tdq_idled(struct tdq *);
 static void tdq_notify(struct tdq *, int lowpri);
 
@@ -568,6 +595,13 @@ tdq_runq_add(struct tdq *tdq, struct thread *td, int flags)
 		runq_add_idx(&tdq->tdq_runq, td, idx, flags);
 	} else
 		runq_add(&tdq->tdq_runq, td, flags);
+#ifdef SCHED_JAIL_WEIGHTS
+	if (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE) {
+		UG_LOCK();
+		ug_enqueue(ts, td, TDQ_ID(tdq), (flags & SRQ_PREEMPTED) != 0);
+		UG_UNLOCK();
+	}
+#endif
 }
 
 /*
@@ -615,6 +649,13 @@ tdq_runq_rem(struct tdq *tdq, struct thread *td)
 		tdq->tdq_transferable--;
 		ts->ts_flags &= ~TSF_XFERABLE;
 	}
+#ifdef SCHED_JAIL_WEIGHTS
+	if (ts->ts_group_queued) {
+		UG_LOCK();
+		ug_dequeue(ts, td, TDQ_ID(tdq));
+		UG_UNLOCK();
+	}
+#endif
 	queue_empty = runq_remove(&tdq->tdq_runq, td);
 	/*
 	 * If thread has a batch priority and the queue from which it was
@@ -639,6 +680,17 @@ tdq_load_add(struct tdq *tdq, struct thread *td)
 	TDQ_LOCK_ASSERT(tdq, MA_OWNED);
 	THREAD_LOCK_BLOCKED_ASSERT(td, MA_OWNED);
 
+#ifdef SCHED_JAIL_WEIGHTS
+	if (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE) {
+		UG_LOCK();
+		KASSERT(!td_get_sched(td)->ts_group_counted,
+		    ("ULE duplicate group load"));
+		ug_demand(td_get_sched(td)->ts_group, TDQ_ID(tdq), true);
+		td_get_sched(td)->ts_group_counted = true;
+		td_get_sched(td)->ts_group_cpu = TDQ_ID(tdq);
+		UG_UNLOCK();
+	}
+#endif
 	tdq->tdq_load++;
 	if ((td->td_flags & TDF_NOLOAD) == 0)
 		tdq->tdq_sysload++;
@@ -659,6 +711,16 @@ tdq_load_rem(struct tdq *tdq, struct thread *td)
 	KASSERT(tdq->tdq_load != 0,
 	    ("tdq_load_rem: Removing with 0 load on queue %d", TDQ_ID(tdq)));
 
+#ifdef SCHED_JAIL_WEIGHTS
+	if (td_get_sched(td)->ts_group_counted) {
+		UG_LOCK();
+		KASSERT(td_get_sched(td)->ts_group_cpu == TDQ_ID(tdq),
+		    ("ULE group load on wrong CPU"));
+		ug_demand(td_get_sched(td)->ts_group, TDQ_ID(tdq), false);
+		td_get_sched(td)->ts_group_counted = false;
+		UG_UNLOCK();
+	}
+#endif
 	tdq->tdq_load--;
 	if ((td->td_flags & TDF_NOLOAD) == 0)
 		tdq->tdq_sysload--;
@@ -996,6 +1058,9 @@ sched_balance(void)
 	tdq = TDQ_SELF();
 	TDQ_UNLOCK(tdq);
 	sched_balance_group(cpu_top);
+#ifdef SCHED_JAIL_WEIGHTS
+	ug_balance();
+#endif
 	TDQ_LOCK(tdq);
 }
 
@@ -1086,12 +1151,92 @@ tdq_move(struct tdq *from, struct tdq *to)
 	 * blocked.  We can not set the lock until it is unblocked.
 	 */
 	thread_lock_block_wait(td);
+#ifdef SCHED_JAIL_WEIGHTS
+	if (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE && to->tdq_load != 0) {
+		uint64_t before, after;
+		struct ug_group *group = td_get_sched(td)->ts_group;
+
+		UG_LOCK();
+		ug_balance_snapshot(TDQ_ID(from), ug_balance_sums[0]);
+		ug_balance_snapshot(TDQ_ID(to), ug_balance_sums[1]);
+		before = ug_opportunity(group, TDQ_ID(from), 0, ug_balance_sums[0]);
+		after = ug_opportunity(group, TDQ_ID(to), 1, ug_balance_sums[1]);
+		UG_UNLOCK();
+		if (after < before)
+			return (-1);
+	}
+#endif
 	sched_rem(td);
 	THREAD_LOCKPTR_ASSERT(td, TDQ_LOCKPTR(from));
 	td->td_lock = TDQ_LOCKPTR(to);
 	td_get_sched(td)->ts_cpu = cpu;
 	return (tdq_add(to, td, SRQ_YIELDING));
 }
+
+#ifdef SCHED_JAIL_WEIGHTS
+/*
+ * A bounded additional pair visit allows useful group moves even when legacy
+ * per-CPU thread counts are equal. Pairs rotate; the existing topology balancer
+ * and idle stealing remain, with a group-opportunity guard for busy targets.
+ * The pair sweep is a prototype scalability limit, not a latency guarantee.
+ */
+static void
+ug_balance(void)
+{
+	static u_int first, second = 1;
+	struct tdq *one, *two, *from, *to;
+	struct thread *forward, *reverse, *td;
+	uint64_t forward_gain, reverse_gain;
+	int lowpri, cpu;
+
+	if (ug_ncpus < 2)
+		return;
+	one = TDQ_CPU(ug_cpu_ids[first]);
+	two = TDQ_CPU(ug_cpu_ids[second]);
+	if (++second == ug_ncpus) {
+		if (++first == ug_ncpus - 1)
+			first = 0;
+		second = first + 1;
+	}
+	tdq_lock_pair(one, two);
+	UG_LOCK();
+	ug_balance_snapshot(TDQ_ID(one), ug_balance_sums[0]);
+	ug_balance_snapshot(TDQ_ID(two), ug_balance_sums[1]);
+	forward = ug_balance_candidate(TDQ_ID(one), TDQ_ID(two),
+	    ug_balance_sums[0], ug_balance_sums[1], &forward_gain);
+	reverse = ug_balance_candidate(TDQ_ID(two), TDQ_ID(one),
+	    ug_balance_sums[1], ug_balance_sums[0], &reverse_gain);
+	UG_UNLOCK();
+	if (forward != NULL && forward_gain >= reverse_gain) {
+		td = forward;
+		from = one;
+		to = two;
+	} else {
+		td = reverse;
+		from = two;
+		to = one;
+	}
+	if (td == NULL)
+		goto out;
+	thread_lock_block_wait(td);
+	cpu = TDQ_ID(to);
+	if (!TD_ON_RUNQ(td) || !THREAD_CAN_MIGRATE(td) ||
+	    !THREAD_CAN_SCHED(td, cpu) ||
+	    PRI_BASE(td->td_pri_class) != PRI_TIMESHARE)
+		goto out;
+	sched_rem(td);
+	THREAD_LOCKPTR_ASSERT(td, TDQ_LOCKPTR(from));
+	td->td_lock = TDQ_LOCKPTR(to);
+	td_get_sched(td)->ts_cpu = cpu;
+	lowpri = tdq_add(to, td, SRQ_YIELDING);
+	if (cpu != curcpu)
+		tdq_notify(to, lowpri);
+	else
+		sched_setpreempt(to->tdq_lowpri);
+ out:
+	tdq_unlock_pair(one, two);
+}
+#endif
 
 /*
  * This tdq has idled.  Try to steal a thread from another cpu and switch
@@ -1570,6 +1715,20 @@ tdq_choose(struct tdq *tdq)
 
 	TDQ_LOCK_ASSERT(tdq, MA_OWNED);
 	td = runq_choose_realtime(&tdq->tdq_runq);
+#ifdef SCHED_JAIL_WEIGHTS
+	/* Preserve true high classes and lock-owner kernel-priority progress. */
+	if (td != NULL && (PRI_BASE(td->td_pri_class) != PRI_TIMESHARE ||
+	    td->td_priority < PRI_MIN_INTERACT))
+		return (td);
+	UG_LOCK();
+	td = ug_borrow_first(TDQ_ID(tdq));
+	if (td == NULL)
+		td = ug_choose_thread(tdq);
+	UG_UNLOCK();
+	if (td != NULL)
+		return (td);
+	return (runq_choose_idle(&tdq->tdq_runq));
+#else
 	if (td != NULL)
 		return (td);
 	td = runq_choose_timeshare(&tdq->tdq_runq, tdq->tdq_ts_deq_off);
@@ -1588,6 +1747,7 @@ tdq_choose(struct tdq *tdq)
 	}
 
 	return (NULL);
+#endif /* SCHED_JAIL_WEIGHTS */
 }
 
 /*
@@ -1646,6 +1806,9 @@ sched_ule_setup(void)
 #endif
 	tdq = TDQ_SELF();
 
+#ifdef SCHED_JAIL_WEIGHTS
+	ug_boot();
+#endif
 	/* Add thread0's load since it's running. */
 	TDQ_LOCK(tdq);
 	thread0.td_lock = TDQ_LOCKPTR(tdq);
@@ -2008,8 +2171,12 @@ sched_thread_priority(struct thread *td, u_char prio)
 		    curthread);
 	} 
 	THREAD_LOCK_ASSERT(td, MA_OWNED);
-	if (td->td_priority == prio)
+	if (td->td_priority == prio) {
+#ifdef SCHED_JAIL_WEIGHTS
+		ug_borrow_refresh(td);
+#endif
 		return;
+	}
 	/*
 	 * If the priority has been elevated due to priority
 	 * propagation, we may have to move ourselves to a new
@@ -2037,6 +2204,9 @@ sched_thread_priority(struct thread *td, u_char prio)
 		return;
 	}
 	td->td_priority = prio;
+#ifdef SCHED_JAIL_WEIGHTS
+	ug_borrow_refresh(td);
+#endif
 }
 
 /*
@@ -2337,6 +2507,11 @@ sched_ule_switch(struct thread *td, int flags)
 	cpuid = PCPU_GET(cpuid);
 	tdq = TDQ_SELF();
 	ts = td_get_sched(td);
+#ifdef SCHED_JAIL_WEIGHTS
+	UG_LOCK();
+	ug_dispatch_finish(td, cpuid, td->td_runtime);
+	UG_UNLOCK();
+#endif
 	sched_pctcpu_update(ts, 1);
 #ifdef SMP
 	pickcpu = (td->td_flags & TDF_PICKCPU) != 0;
@@ -2571,6 +2746,14 @@ sched_ule_fork_thread(struct thread *td, struct thread *child)
 	 */
 	ts = td_get_sched(td);
 	ts2 = td_get_sched(child);
+#ifdef SCHED_JAIL_WEIGHTS
+	ts2->ts_group = ts->ts_group;
+	ts2->ts_group_thread = child;
+	ts2->ts_group_queued = false;
+	ts2->ts_group_counted = false;
+	ts2->ts_group_cpu = -1;
+	ts2->ts_borrow_queued = false;
+#endif
 	child->td_oncpu = NOCPU;
 	child->td_lastcpu = NOCPU;
 	child->td_lock = TDQ_LOCKPTR(tdq);
@@ -2610,7 +2793,43 @@ sched_ule_class(struct thread *td, int class)
 	THREAD_LOCK_ASSERT(td, MA_OWNED);
 	if (td->td_pri_class == class)
 		return;
+#ifdef SCHED_JAIL_WEIGHTS
+	{
+		struct td_sched *ts = td_get_sched(td);
+		bool queued = TD_ON_RUNQ(td);
+		bool loaded = queued || TD_IS_RUNNING(td);
+		int cpu = ug_membership_cpu(td);
+
+		UG_LOCK();
+		if (ts->ts_group_queued)
+			ug_dequeue(ts, td, cpu);
+		if (ts->ts_group_counted) {
+			ug_demand(ts->ts_group, cpu, false);
+			ts->ts_group_counted = false;
+		}
+		td->td_pri_class = class;
+		if (PRI_BASE(class) == PRI_TIMESHARE) {
+			if (queued)
+				ug_enqueue(ts, td, cpu, false);
+			if (loaded) {
+				ug_demand(ts->ts_group, cpu, true);
+				ts->ts_group_counted = true;
+				ts->ts_group_cpu = cpu;
+			}
+		}
+		UG_UNLOCK();
+		/* End any old-class dispatch; never forge a remote CPU clock. */
+		if (TD_IS_RUNNING(td)) {
+			ast_sched_locked(td, TDA_SCHED);
+#ifdef SMP
+			if (cpu != curcpu)
+				ipi_cpu(cpu, IPI_AST);
+#endif
+		}
+	}
+#else
 	td->td_pri_class = class;
+#endif
 }
 
 /*
@@ -2837,6 +3056,11 @@ sched_ule_choose(void)
 		td = PCPU_GET(idlethread);
 	}
 	tdq->tdq_curthread = td;
+#ifdef SCHED_JAIL_WEIGHTS
+	UG_LOCK();
+	ug_dispatch_start(td, TDQ_ID(tdq));
+	UG_UNLOCK();
+#endif
 	return (td);
 }
 
@@ -3274,6 +3498,11 @@ sched_ule_throw(struct thread *td)
 	THREAD_LOCK_ASSERT(td, MA_OWNED);
 	THREAD_LOCKPTR_ASSERT(td, TDQ_LOCKPTR(tdq));
 
+#ifdef SCHED_JAIL_WEIGHTS
+	UG_LOCK();
+	ug_dispatch_finish(td, TDQ_ID(tdq), td->td_runtime);
+	UG_UNLOCK();
+#endif
 	tdq_load_rem(tdq, td);
 	td->td_lastcpu = td->td_oncpu;
 	td->td_oncpu = NOCPU;
@@ -3464,6 +3693,11 @@ SYSCTL_PROC(_kern_sched_ule, OID_AUTO, slice,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     sysctl_kern_slice, "I",
     "Quantum for timeshare threads in stathz ticks");
+#ifdef SCHED_JAIL_WEIGHTS
+SYSCTL_INT(_kern_sched_ule, OID_AUTO, jail_weight_supported, CTLFLAG_RD,
+    &ug_supported, 0, "Qualified jail weight capability (prototype remains0)");
+#endif
+
 SYSCTL_UINT(_kern_sched_ule, OID_AUTO, interact, CTLFLAG_RWTUN, &sched_interact, 0,
     "Interactivity score threshold");
 SYSCTL_INT(_kern_sched_ule, OID_AUTO, preempt_thresh, CTLFLAG_RWTUN,

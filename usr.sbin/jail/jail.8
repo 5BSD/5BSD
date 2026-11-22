@@ -499,6 +499,23 @@ parameter or
 or
 .Va command
 pseudo-parameter set.
+.It Va sched.weight
+Experimental relative CPU weight for the ULE scheduler, available only in a
+kernel built with
+.Cd "options SCHED_JAIL_WEIGHTS" .
+The range is 2 through 262144, with a default of 1024.
+Only the host may set this parameter.
+Weights divide normal-class CPU service among runnable sibling jails;
+a child divides its parent's entitlement rather than creating another
+independent host-level entitlement.
+Weights are not CPU reservations or execution-time limits.
+Multiprocessor placement is approximate and remains subject to affinity,
+priority classes and available runnable threads.
+The experimental implementation supports at most 256 scheduler groups,
+including the host, and 32 descendant levels.
+It remains disabled in default kernel configurations, and
+.Va kern.sched.ule.jail_weight_supported
+continues to report zero pending qualification.
 .It Va cpuset.id
 The ID of the cpuset associated with this jail (read-only).
 .It Va dying

@@ -514,6 +514,16 @@ struct sched_selection {
 
 void sched_instance_select(void);
 
+/* Experimental prison group API; callers retain prison/process ownership. */
+struct prison;
+int sched_jail_create(struct prison *);
+void sched_jail_unlink(struct prison *);
+void sched_jail_destroy(struct prison *);
+int sched_jail_set_weight(struct prison *, u_int);
+u_int sched_jail_get_weight(struct prison *);
+void sched_jail_attach(struct proc *, struct prison *);
+
+
 /*
  * Miscellaneous.
  */

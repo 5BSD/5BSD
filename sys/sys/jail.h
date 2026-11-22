@@ -272,6 +272,8 @@ typedef enum {
  *       decrement to zero
  *   (n) read access granted with the network epoch
  */
+struct ug_group;
+
 struct prison {
 	TAILQ_ENTRY(prison) pr_list;			/* (a) all prisons */
 	int		 pr_id;				/* (c) prison id */
@@ -281,6 +283,7 @@ struct prison {
 	LIST_HEAD(, prison) pr_children;		/* (a) list of child jails */
 	LIST_HEAD(, proc) pr_proclist;			/* (A) list of jailed processes */
 	LIST_ENTRY(prison) pr_sibling;			/* (a) next in parent's list */
+	struct ug_group *pr_sched_group;		/* scheduler-owned, prison lifetime */
 	struct prison	*pr_parent;			/* (c) containing jail */
 	struct mtx	 pr_mtx;
 	struct task	 pr_task;			/* (c) destroy task */

@@ -1,0 +1,12 @@
+# Development qualification configuration for experimental ULE jail weights.
+# Capability advertisement stays disabled until runtime/performance testing.
+# This profile does not include GENERIC-TEST's authority-bypass test options.
+include GENERIC
+
+ident GENERIC-JAIL-WEIGHTS
+
+options SCHED_JAIL_WEIGHTS
+options INVARIANTS
+options INVARIANT_SUPPORT
+options WITNESS
+options WITNESS_SKIPSPIN

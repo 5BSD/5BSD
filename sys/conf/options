@@ -73,6 +73,7 @@ TSLOGSIZE	opt_global.h
 
 # Scheduler options
 SCHED_ULE	opt_sched.h
+SCHED_JAIL_WEIGHTS	opt_sched.h
 SCHED_STATS	opt_sched.h
 PREEMPTION	opt_sched.h
 FULL_PREEMPTION	opt_sched.h
