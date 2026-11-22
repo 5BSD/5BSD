@@ -11,6 +11,8 @@ CFLAGS+=	-I${SRCTOP}/tests
 
 ATF_TESTS_C+=	aslr
 ATF_TESTS_C+=	basic_signal
+ATF_TESTS_C+=	jail_cpuset_test
+LIBADD.jail_cpuset_test+=	jail
 .if ${MACHINE_ARCH} == "amd64"
 # Audit registration is global guest state.
 ATF_TESTS_SH+=	linux_vectored2_test

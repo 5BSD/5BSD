@@ -15,12 +15,14 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
     "//conditions:default": ["@platforms//:incompatible"],
 })
 _CASES = {
+    "jail_cpuset_test": ["shared_mask", "application_subset", "restricted_parent"],
     "jaildesc": ["get_invalid_base_descriptor", "poll_close_race", "poll_remove_wakeup",
         "poll_close_race_get_desc", "curjail_get", "self_destruct", "at_desc_bad_fd"],
     "jaildesc_cap_test": ["cap_jail_set", "cap_jail_capmode", "cap_jail_attach",
         "cap_jail_remove", "cap_jail_both", "cap_jail_unlimited"],
 }
 _RUNTIME = {
+    "jail_cpuset_test": LIBC_TEST_RUNTIME + ["//lib/libjail:jail_shared"],
     "jaildesc": LIBC_TEST_RUNTIME + ["//lib/libkvm:kvm_shared", "//lib/libelf:elf_shared", "//lib/libthr:thr_shared"],
     "jaildesc_cap_test": LIBC_TEST_RUNTIME + ["//lib/libjail:jail_shared"],
 }
@@ -52,7 +54,7 @@ def descriptor_tests():
             bsd_atf_test(name = program + "_" + case + "_runtime", interface = "program",
                 body = ":" + program + "_install_stripped", case_name = case,
                 runner = "//tools/build/bazel:atf_runner", runtime_lib = _RUNTIME[program],
-                required_user = "" if host else "root", cleanup = program == "jaildesc_cap_test",
+                required_user = "" if host else "root", cleanup = program in ["jaildesc_cap_test", "jail_cpuset_test"],
                 body_timeout_seconds = 300,
                 tags = ["external", "no-remote"] + ([] if host else ["manual", "exclusive"]),
                 target_compatible_with = _PLATFORM, size = "small", timeout = "long")
