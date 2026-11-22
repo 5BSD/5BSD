@@ -54,6 +54,8 @@ struct ug_group {
 	u_int weight;
 	u_int depth;
 	u_int slot;
+	/* Immutable while linked: ancestors retain their slots through children. */
+	uint64_t ancestors[(UG_MAX_GROUPS + 63) / 64];
 };
 
 /* Only kernel priority lending populates this per-CPU progress index. */
@@ -115,13 +117,23 @@ static __uint128_t
 ug_divide(__uint128_t numerator, uint64_t denominator)
 {
 	__uint128_t quotient, remainder;
-	int bit;
+	int bit, shift;
 
 	KASSERT(denominator != 0, ("ULE group zero weight"));
 	if ((denominator & (denominator - 1)) == 0)
 		return (numerator >> __builtin_ctzll(denominator));
 	if ((numerator >> 64) == 0)
 		return ((uint64_t)numerator / denominator);
+	/* floor(n/d) is unchanged by cancelling d's power-of-two factor.
+	 * Keep this after the common narrow path; no extra work for that case.
+	 */
+	shift = __builtin_ctzll(denominator);
+	if (shift != 0) {
+		numerator >>= shift;
+		denominator >>= shift;
+		if ((numerator >> 64) == 0)
+			return ((uint64_t)numerator / denominator);
+	}
 	quotient = (__uint128_t)((uint64_t)(numerator >> 64) /
 	    denominator) << 64;
 	remainder = (uint64_t)(numerator >> 64) % denominator;
@@ -158,6 +170,7 @@ ug_weight(struct ug_group *group, int cpu, bool direct)
 }
 
 static void ug_place(struct ug_group *, int, bool);
+static void ug_init_ancestors(struct ug_group *);
 
 /* Called exactly at ULE load add/rem, including running threads. */
 static void
@@ -569,6 +582,25 @@ ug_init_views(struct ug_group *group)
 			TAILQ_INIT(&group->cpu[cpu].queues[queue]);
 }
 
+/* Build only after assigning a slot, under UG_LOCK (root before publication).
+ * A linked descendant retains each ancestor prison and thus its slot. Detached
+ * groups cannot be scheduled; late destruction never reads these mask bits.
+ */
+static void
+ug_init_ancestors(struct ug_group *group)
+{
+
+	UG_ASSERT();
+	KASSERT(group->slot < UG_MAX_GROUPS, ("ULE invalid ancestor slot"));
+	if (group->parent != NULL)
+		memcpy(group->ancestors, group->parent->ancestors,
+		    sizeof(group->ancestors));
+	else
+		bzero(group->ancestors, sizeof(group->ancestors));
+	group->ancestors[group->slot / 64] |= UINT64_C(1) <<
+	    (group->slot % 64);
+}
+
 static void
 ug_boot(void)
 {
@@ -583,6 +615,9 @@ ug_boot(void)
 	ug_init_views(ug_root);
 	prison0.pr_sched_group = ug_root;
 	td_get_sched(&thread0)->ts_group = ug_root;
+	UG_LOCK();
+	ug_init_ancestors(ug_root);
+	UG_UNLOCK();
 	ug_groups = 1;
 	ug_slots[0] = ug_root;
 	CPU_FOREACH(cpu) {
@@ -624,6 +659,7 @@ sched_jail_create(struct prison *pr)
 			break;
 	KASSERT(slot < UG_MAX_GROUPS, ("ULE group slot accounting"));
 	group->slot = slot;
+	ug_init_ancestors(group);
 	ug_slots[slot] = group;
 	ug_groups++;
 	LIST_INSERT_HEAD(&parent->children, group, sibling);
@@ -793,15 +829,14 @@ ug_movable(struct ug_cpu *view, int destination)
 	return (NULL);
 }
 
-/* Demand of one moved leaf changes every ancestor, but no global total. */
+/* Constant membership lookup, including self; NULL means no hypothetical move. */
 static bool
 ug_contains(struct ug_group *group, struct ug_group *leaf)
 {
 
-	for (; leaf != NULL; leaf = leaf->parent)
-		if (group == leaf)
-			return (true);
-	return (false);
+	return (leaf != NULL &&
+	    (leaf->ancestors[group->slot / 64] &
+	    (UINT64_C(1) << (group->slot % 64))) != 0);
 }
 
 static uint64_t
