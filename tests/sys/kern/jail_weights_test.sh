@@ -6,25 +6,34 @@ weight_setup()
 	    atf_skip 'requires host jail ownership'
 	sysctl -n security.jail.param.sched.weight >/dev/null 2>&1 ||
 	    atf_skip 'kernel lacks SCHED_JAIL_WEIGHTS'
-	prefix=kw_$$
+	prefix=kw_$(uuidgen)
 	: > weight-jails
 }
 
 weight_create()
 {
-	echo "$1" >> weight-jails
 	name=$1
 	shift
-	atf_check -s exit:0 jail -c name="$name" path=/ persist "$@"
+	if jls -j "$name" jid >/dev/null 2>&1; then
+		atf_fail "refusing preexisting jail $name"
+	fi
+	atf_check -s exit:0 -o save:created-jid \
+	    jail -ci name="$name" path=/ persist "$@"
+	jid=$(cat created-jid)
+	case "$jid" in
+	''|*[!0-9]*) atf_fail 'missing created jail identifier' ;;
+	esac
+	echo "$name $jid" >> weight-jails
 }
 
 weight_cleanup()
 {
 	[ -f weight-jails ] || return 0
-	tail -r weight-jails | while read -r name; do
-		if jls -j "$name" jid >/dev/null 2>&1; then
-			jail -r "$name" || atf_fail "failed to remove owned jail $name"
-		fi
+	tail -r weight-jails | while read -r name jid; do
+		current=$(jls -j "$name" jid 2>/dev/null) || continue
+		[ "$current" = "$jid" ] ||
+		    atf_fail "refusing reused jail name $name"
+		jail -r "$name" || atf_fail "failed to remove owned jail $name"
 	done
 }
 
@@ -65,7 +74,9 @@ rejected_parameters_body()
 		atf_check -s not-exit:0 -e ignore jail -m name="$prefix" sched.weight=$value
 		atf_check -o inline:'512\n' jls -j "$prefix" sched.weight
 		failed=${prefix}_failed
-		echo "$failed" >> weight-jails
+		if jls -j "$failed" jid >/dev/null 2>&1; then
+			atf_fail "refusing preexisting jail $failed"
+		fi
 		atf_check -s not-exit:0 -e ignore jail -c name="$failed" path=/ persist sched.weight=$value
 		atf_check -s not-exit:0 -e ignore -o ignore jls -j "$failed" jid
 	done
@@ -95,7 +106,8 @@ hierarchy_lifecycle_body()
 	atf_check -s exit:0 jail -r "$prefix.child"
 	atf_check -s exit:0 jail -r "$prefix"
 	# Repeated successful creation after parent/child teardown must not retain
-	# a dangling hierarchy or consume a permanent scheduler slot.
+	# a dangling hierarchy. Eight cycles are a smoke test, not a proof against
+	# gradual slot leaks at the 256-group limit.
 	for iteration in 1 2 3 4 5 6 7 8; do
 		weight_create "$prefix" children.max=2 sched.weight=2048
 		weight_create "$prefix.child" sched.weight=2
