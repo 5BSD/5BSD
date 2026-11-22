@@ -6,6 +6,36 @@ bridge_output_check()
 {
 	path=$1
 	flood=$2
+	family=${3:-inet}
+	if [ "$family" = inet6 ]; then
+		afopts='inet6 -ifdisabled no_dad'
+		left_addr=2001:db8:67::3/64
+		right_addr=2001:db8:67::2/64
+		gateway=2001:db8:67::1
+		gateway_addr=$gateway/64
+		input_addr=2001:db8:68::1/64
+		source_addr=2001:db8:68::2/64
+		input_gateway=2001:db8:68::1
+		destination=2001:db8:67::2
+		forwarding=net.inet6.ip6.forwarding
+		ping_family=-6
+		protocol=icmp6
+		echo_type='icmp6-type echoreq'
+	else
+		afopts=inet
+		left_addr=192.0.2.3/24
+		right_addr=192.0.2.2/24
+		gateway=192.0.2.1
+		gateway_addr=$gateway/24
+		input_addr=198.51.100.1/24
+		source_addr=198.51.100.2/24
+		input_gateway=198.51.100.1
+		destination=192.0.2.2
+		forwarding=net.inet.ip.forwarding
+		ping_family=-4
+		protocol=icmp
+		echo_type='icmp-type echoreq'
+	fi
 	pft_init
 	left=$(vnet_mkepair)
 	right=$(vnet_mkepair)
@@ -21,18 +51,18 @@ bridge_output_check()
 	jexec router ifconfig ${left}a up
 	jexec router ifconfig ${right}a up
 	jexec router ifconfig ${bridge} addm ${left}a addm ${right}a up
-	jexec left ifconfig ${left}b inet 192.0.2.3/24 up
-	jexec right ifconfig ${right}b inet 192.0.2.2/24 up
+	jexec left ifconfig ${left}b $afopts $left_addr up
+	jexec right ifconfig ${right}b $afopts $right_addr up
 	if [ "$path" = member ]; then
-		jexec router ifconfig ${left}a inet 192.0.2.1/24
+		jexec router ifconfig ${left}a $afopts $gateway_addr
 	else
-		jexec router ifconfig ${bridge} inet 192.0.2.1/24
+		jexec router ifconfig ${bridge} $afopts $gateway_addr
 	fi
-	jexec router ifconfig ${input}a inet 198.51.100.1/24 up
-	jexec source ifconfig ${input}b inet 198.51.100.2/24 up
-	jexec source route add default 198.51.100.1
-	jexec right route add default 192.0.2.1
-	jexec router sysctl net.inet.ip.forwarding=1
+	jexec router ifconfig ${input}a $afopts $input_addr up
+	jexec source ifconfig ${input}b $afopts $source_addr up
+	jexec source route add -$family default $input_gateway
+	jexec right route add -$family default $gateway
+	jexec router sysctl $forwarding=1
 	jexec router sysctl net.link.bridge.pfil_member=1
 	jexec router sysctl net.link.bridge.pfil_bridge=0
 	jexec router sysctl net.link.bridge.pfil_local_phys=1
@@ -40,19 +70,23 @@ bridge_output_check()
 	[ "$path" = routed ] && origin=source
 	mac=$(jexec right ifconfig ${right}b | awk '/^[[:space:]]*(ether|lladdr) / {print $2; exit}')
 	[ -n "$mac" ] || atf_fail 'missing destination MAC'
-	jexec router arp -s 192.0.2.2 "$mac"
+	if [ "$family" = inet6 ]; then
+		jexec router ndp -s "$destination" "$mac"
+	else
+		jexec router arp -s "$destination" "$mac"
+	fi
 	jexec router pfctl -e
 	pft_set_rules router 'pass all no state' \
-	    "block out quick on ${right}a inet proto icmp to 192.0.2.2 label member-right" \
-	    "block out quick on ${left}a inet proto icmp to 192.0.2.2 label member-left"
+	    "block out quick on ${right}a $family proto $protocol to $destination $echo_type label member-right" \
+	    "block out quick on ${left}a $family proto $protocol to $destination $echo_type label member-left"
 	# With the default, these packets bypass the member hook.
-	atf_check -s exit:0 -o ignore jexec "$origin" ping -c 1 -t 20 192.0.2.2
+	atf_check -s exit:0 -o ignore jexec "$origin" ping $ping_family -c 1 -t 20 "$destination"
 	jexec router sysctl net.link.bridge.pfil_local_phys_out=1
 	if [ "$flood" = yes ]; then
-		# Static ARP prevents a new ARP exchange from relearning the FDB.
+		# Static neighbor entry prevents discovery from relearning the FDB.
 		jexec router ifconfig ${bridge} flushall
 	fi
-	atf_check -s exit:2 -o ignore jexec "$origin" ping -c 1 -t 5 192.0.2.2
+	atf_check -s exit:2 -o ignore jexec "$origin" ping $ping_family -c 1 -t 5 "$destination"
 	count=$(jexec router pfctl -s labels | awk '$1 == "member-right" {print $3}')
 	[ "${count:-0}" -gt 0 ] || atf_fail 'destination member did not block output'
 	if [ "$flood" = yes ]; then
@@ -61,7 +95,7 @@ bridge_output_check()
 	fi
 	# A positive control after the denial also verifies surviving mbuf ownership.
 	pft_set_rules router 'pass all no state'
-	atf_check -s exit:0 -o ignore jexec "$origin" ping -c 1 -t 20 192.0.2.2
+	atf_check -s exit:0 -o ignore jexec "$origin" ping $ping_family -c 1 -t 20 "$destination"
 }
 
 atf_test_case bridge_known cleanup
@@ -160,6 +194,102 @@ routed_flood_cleanup()
 	pft_cleanup
 }
 
+atf_test_case bridge_known_v6 cleanup
+bridge_known_v6_head()
+{
+	atf_set descr 'IPv6 bridge output filters each known unicast member'
+	atf_set require.user root
+	atf_set timeout 300
+}
+bridge_known_v6_body()
+{
+	bridge_output_check bridge no inet6
+}
+bridge_known_v6_cleanup()
+{
+	pft_cleanup
+}
+
+atf_test_case bridge_flood_v6 cleanup
+bridge_flood_v6_head()
+{
+	atf_set descr 'IPv6 bridge output filters each flooded member'
+	atf_set require.user root
+	atf_set timeout 300
+}
+bridge_flood_v6_body()
+{
+	bridge_output_check bridge yes inet6
+}
+bridge_flood_v6_cleanup()
+{
+	pft_cleanup
+}
+
+atf_test_case member_known_v6 cleanup
+member_known_v6_head()
+{
+	atf_set descr 'IPv6 member output filters each known unicast member'
+	atf_set require.user root
+	atf_set timeout 300
+}
+member_known_v6_body()
+{
+	bridge_output_check member no inet6
+}
+member_known_v6_cleanup()
+{
+	pft_cleanup
+}
+
+atf_test_case member_flood_v6 cleanup
+member_flood_v6_head()
+{
+	atf_set descr 'IPv6 member output filters each flooded member'
+	atf_set require.user root
+	atf_set timeout 300
+}
+member_flood_v6_body()
+{
+	bridge_output_check member yes inet6
+}
+member_flood_v6_cleanup()
+{
+	pft_cleanup
+}
+
+atf_test_case routed_known_v6 cleanup
+routed_known_v6_head()
+{
+	atf_set descr 'IPv6 routed output filters each known unicast member'
+	atf_set require.user root
+	atf_set timeout 300
+}
+routed_known_v6_body()
+{
+	bridge_output_check routed no inet6
+}
+routed_known_v6_cleanup()
+{
+	pft_cleanup
+}
+
+atf_test_case routed_flood_v6 cleanup
+routed_flood_v6_head()
+{
+	atf_set descr 'IPv6 routed output filters each flooded member'
+	atf_set require.user root
+	atf_set timeout 300
+}
+routed_flood_v6_body()
+{
+	bridge_output_check routed yes inet6
+}
+routed_flood_v6_cleanup()
+{
+	pft_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case bridge_known
@@ -168,4 +298,10 @@ atf_init_test_cases()
 	atf_add_test_case member_flood
 	atf_add_test_case routed_known
 	atf_add_test_case routed_flood
+	atf_add_test_case bridge_known_v6
+	atf_add_test_case bridge_flood_v6
+	atf_add_test_case member_known_v6
+	atf_add_test_case member_flood_v6
+	atf_add_test_case routed_known_v6
+	atf_add_test_case routed_flood_v6
 }
