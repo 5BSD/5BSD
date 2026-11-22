@@ -39,18 +39,22 @@ bridge_output_check()
 	pft_init
 	left=$(vnet_mkepair)
 	right=$(vnet_mkepair)
+	spare=$(vnet_mkepair)
 	input=$(vnet_mkepair)
 	bridge=$(vnet_mkbridge)
-	vnet_mkjail router ${left}a ${right}a ${input}a ${bridge}
+	vnet_mkjail router ${left}a ${right}a ${spare}a ${input}a ${bridge}
 	vnet_mkjail left ${left}b
 	vnet_mkjail right ${right}b
+	vnet_mkjail spare ${spare}b
 	vnet_mkjail source ${input}b
 	jexec router sysctl -n net.link.bridge.pfil_local_phys_out >/dev/null ||
 	    atf_skip 'kernel lacks local member output filtering'
 	atf_check -o inline:'0\n' jexec router sysctl -n net.link.bridge.pfil_local_phys_out
 	jexec router ifconfig ${left}a up
 	jexec router ifconfig ${right}a up
-	jexec router ifconfig ${bridge} addm ${left}a addm ${right}a up
+	jexec router ifconfig ${spare}a up
+	jexec spare ifconfig ${spare}b up
+	jexec router ifconfig ${bridge} addm ${left}a addm ${right}a addm ${spare}a up
 	jexec left ifconfig ${left}b $afopts $left_addr up
 	jexec right ifconfig ${right}b $afopts $right_addr up
 	if [ "$path" = member ]; then
@@ -76,9 +80,11 @@ bridge_output_check()
 		jexec router arp -s "$destination" "$mac"
 	fi
 	jexec router pfctl -e
+	# The original L3 member (left) must pass: it is filtered before
+	# bridge_output too. Right and spare isolate the new member hooks.
 	pft_set_rules router 'pass all no state' \
 	    "block out quick on ${right}a $family proto $protocol to $destination $echo_type label member-right" \
-	    "block out quick on ${left}a $family proto $protocol to $destination $echo_type label member-left"
+	    "block out quick on ${spare}a $family proto $protocol to $destination $echo_type label member-spare"
 	# With the default, these packets bypass the member hook.
 	atf_check -s exit:0 -o ignore jexec "$origin" ping $ping_family -c 1 -t 20 "$destination"
 	jexec router sysctl net.link.bridge.pfil_local_phys_out=1
@@ -90,7 +96,7 @@ bridge_output_check()
 	count=$(jexec router pfctl -s labels | awk '$1 == "member-right" {print $3}')
 	[ "${count:-0}" -gt 0 ] || atf_fail 'destination member did not block output'
 	if [ "$flood" = yes ]; then
-		count=$(jexec router pfctl -s labels | awk '$1 == "member-left" {print $3}')
+		count=$(jexec router pfctl -s labels | awk '$1 == "member-spare" {print $3}')
 		[ "${count:-0}" -gt 0 ] || atf_fail 'second flooded copy bypassed member filter'
 	fi
 	# A positive control after the denial also verifies surviving mbuf ownership.
