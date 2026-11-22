@@ -30,7 +30,12 @@ weight_cleanup()
 {
 	[ -f weight-jails ] || return 0
 	tail -r weight-jails | while read -r name jid; do
-		current=$(jls -j "$name" jid 2>/dev/null) || continue
+		# Enumeration succeeds for an empty jail set. A failed targeted
+		# lookup alone cannot distinguish absence from a broken query.
+		jls -d jid name > cleanup-jails 2> cleanup-jails-error ||
+		    atf_fail 'cannot enumerate jails during owned cleanup'
+		current=$(awk -v target="$name" '$2 == target { print $1 }' cleanup-jails)
+		[ -n "$current" ] || continue
 		[ "$current" = "$jid" ] ||
 		    atf_fail "refusing reused jail name $name"
 		jail -r "$name" || atf_fail "failed to remove owned jail $name"
