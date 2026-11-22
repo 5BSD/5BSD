@@ -77,7 +77,15 @@ rejected_parameters_body()
 		if jls -j "$failed" jid >/dev/null 2>&1; then
 			atf_fail "refusing preexisting jail $failed"
 		fi
-		atf_check -s not-exit:0 -e ignore jail -c name="$failed" path=/ persist sched.weight=$value
+		if jail -ci name="$failed" path=/ persist sched.weight=$value \
+		    > rejected-jid 2> rejected-error; then
+			jid=$(cat rejected-jid)
+			case "$jid" in
+			''|*[!0-9]*) atf_fail 'invalid create succeeded without identifier' ;;
+			esac
+			echo "$failed $jid" >> weight-jails
+			atf_fail "invalid weight $value created a jail"
+		fi
 		atf_check -s not-exit:0 -e ignore -o ignore jls -j "$failed" jid
 	done
 }
