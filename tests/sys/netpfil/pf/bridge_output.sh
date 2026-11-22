@@ -91,6 +91,13 @@ bridge_output_check()
 	if [ "$flood" = yes ]; then
 		# Static neighbor entry prevents discovery from relearning the FDB.
 		jexec router ifconfig ${bridge} flushall
+		atf_check -s exit:0 -o not-match:"$mac" \
+		    jexec router ifconfig ${bridge} addr
+	else
+		atf_check -s exit:0 -o ignore \
+		    jexec router ifconfig ${bridge} static ${right}a "$mac"
+		atf_check -s exit:0 -o match:"$mac Vlan0 ${right}a 0 flags=1<STATIC>" \
+		    jexec router ifconfig ${bridge} addr
 	fi
 	atf_check -s exit:2 -o ignore jexec "$origin" ping $ping_family -c 1 -t 5 "$destination"
 	count=$(jexec router pfctl -s labels | awk '$1 == "member-right" {print $3}')
