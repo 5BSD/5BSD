@@ -455,6 +455,19 @@ to additionally filter on the physical interface for locally destined packets.
 Set to
 .Li 0
 to disable this feature.
+.It Va net.link.bridge.pfil_local_phys_out
+Set to
+.Li 1
+to additionally filter locally transmitted packets on each outgoing member.
+This includes packets routed through an IP address on the bridge and packets
+originated by the host.
+The member is selected before filtering, including each copy of flooded frames.
+IP member filtering still requires
+.Va net.link.bridge.pfil_member .
+Set to
+.Li 0
+(the default) to retain the usual local output path.
+This setting does not add another bridge-interface filter invocation.
 .It Va net.link.bridge.pfil_layer2
 Set to
 .Li 1

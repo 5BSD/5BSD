@@ -5,6 +5,7 @@ TESTS_SUBDIRS+=	ioctl
 TESTS_SUBDIRS+=	openbsd
 
 ATF_TESTS_SH+=	anchor \
+		bridge_output \
 		checksum \
 		counters \
 		debug \

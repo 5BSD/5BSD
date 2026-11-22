@@ -496,6 +496,13 @@ SYSCTL_INT(_net_link_bridge, OID_AUTO, pfil_local_phys,
     CTLFLAG_RWTUN | CTLFLAG_VNET, &VNET_NAME(pfil_local_phys), 0,
     "Packet filter on the physical interface for locally destined packets");
 
+/* Also filter locally originated/routed output on its destination member. */
+VNET_DEFINE_STATIC(int, pfil_local_phys_out);
+#define	V_pfil_local_phys_out	VNET(pfil_local_phys_out)
+SYSCTL_INT(_net_link_bridge, OID_AUTO, pfil_local_phys_out,
+    CTLFLAG_RWTUN | CTLFLAG_VNET, &VNET_NAME(pfil_local_phys_out), 0,
+    "Packet filter on the physical interface for locally transmitted packets");
+
 /* log STP state changes */
 VNET_DEFINE_STATIC(int, log_stp);
 #define	V_log_stp	VNET(log_stp)
@@ -2549,6 +2556,20 @@ bridge_output(struct ifnet *ifp, struct mbuf *m, struct sockaddr *sa,
 				}
 			}
 
+			if (V_pfil_local_phys_out && PFIL_HOOKED_OUT_46) {
+				if (used == 0) {
+					int i;
+
+					/* Preserve IP header alignment in copied frames. */
+					i = min(mc->m_pkthdr.len, max_protohdr);
+					mc = m_copyup(mc, i, ETHER_ALIGN);
+					if (mc == NULL)
+						continue;
+				}
+				if (bridge_pfil(&mc, NULL, dst_if, PFIL_OUT) != 0 ||
+				    mc == NULL)
+					continue;
+			}
 			bridge_enqueue(sc, dst_if, mc, bif);
 		}
 		if (used == 0)
@@ -2567,6 +2588,9 @@ sendunicast:
 		return (0);
 	}
 
+	if (V_pfil_local_phys_out && PFIL_HOOKED_OUT_46 &&
+	    (bridge_pfil(&m, NULL, dst_if, PFIL_OUT) != 0 || m == NULL))
+		return (0);
 	bridge_enqueue(sc, dst_if, m, NULL);
 	return (0);
 }
@@ -2595,6 +2619,10 @@ bridge_transmit(struct ifnet *ifp, struct mbuf *m)
 
 	if (((m->m_flags & (M_BCAST|M_MCAST)) == 0) &&
 	    (dst_if = bridge_rtlookup(sc, eh->ether_dhost, vlan)) != NULL) {
+		if (V_pfil_local_phys_out && PFIL_HOOKED_OUT_46 &&
+		    (bridge_pfil(&m, NULL, dst_if, PFIL_OUT) != 0 ||
+		    m == NULL))
+			return (0);
 		error = bridge_enqueue(sc, dst_if, m, NULL);
 	} else
 		bridge_broadcast(sc, ifp, m, 0);
@@ -3136,7 +3164,7 @@ bridge_broadcast(struct bridge_softc *sc, struct ifnet *src_if,
 		 * pointer so we do not redundantly filter on the bridge for
 		 * each interface we broadcast on.
 		 */
-		if (runfilt && PFIL_HOOKED_OUT_46) {
+		if ((runfilt || V_pfil_local_phys_out) && PFIL_HOOKED_OUT_46) {
 			if (used == 0) {
 				/* Keep the layer3 header aligned */
 				i = min(mc->m_pkthdr.len, max_protohdr);
