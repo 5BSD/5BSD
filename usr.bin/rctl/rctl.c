@@ -145,6 +145,15 @@ expand_amount(const char *rule, const char *unexpanded_rule)
 	assert(resource != NULL);
 	assert(action != NULL);
 
+	/* The kernel validates exact fractional pcpu syntax and overflow. */
+	if (strcmp(resource, "pcpu") == 0 && strchr(amount, '.') != NULL) {
+		free(tofree);
+		expanded = strdup(rule);
+		if (expanded == NULL)
+			warn("strdup");
+		return (expanded);
+	}
+
 	if (expand_number(amount, &num)) {
 		warnx("malformed rule '%s': invalid numeric value '%s'",
 		    unexpanded_rule, amount);
