@@ -16,6 +16,11 @@
 #include <string.h>
 #include <unistd.h>
 
+/* cpuset(2): process default is set 1; system ROOT is set 0.
+ * Selecting ROOT before attach creates a private jail base, not a shared one.
+ */
+#define DEFAULT_CPUSET 1
+
 static char name[80];
 
 static cpuset_t
@@ -115,8 +120,8 @@ setup(const atf_tc_t *tc)
 
 	if (!atf_tc_get_config_var_as_bool_wd(tc, "disposable_guest", false))
 		atf_tc_skip("requires explicit disposable_guest=true");
-	ATF_REQUIRE_EQ(0, cpuset_getaffinity(CPU_LEVEL_ROOT, CPU_WHICH_PID,
-	    -1, sizeof(available), &available));
+	ATF_REQUIRE_EQ(0, cpuset_getaffinity(CPU_LEVEL_CPUSET, CPU_WHICH_CPUSET,
+	    DEFAULT_CPUSET, sizeof(available), &available));
 	if (!CPU_ISSET(0, &available) || !CPU_ISSET(1, &available))
 		atf_tc_skip("requires available CPUs 0 and 1");
 	snprintf(name, sizeof(name), "atf_cpuset_%08x%08x",
@@ -176,8 +181,8 @@ run_worker(int jid, bool subset)
 {
 	int command[2], reply[2], status, sig;
 	pid_t pid, parent = getpid();
-	cpuset_t got, want, rootmask;
-	cpusetid_t rootid;
+	cpuset_t got, want, defaultmask;
+	cpusetid_t defaultid;
 	char c;
 
 	ATF_REQUIRE_EQ(0, pipe(command));
@@ -191,15 +196,15 @@ run_worker(int jid, bool subset)
 		if (procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig) != 0 ||
 		    getppid() != parent)
 			_exit(70);
-		/* Change only this worker's base; never create a TID shadow here. */
-		if (cpuset_getid(CPU_LEVEL_ROOT, CPU_WHICH_PID, -1,
-		    &rootid) != 0 ||
-		    cpuset_getaffinity(CPU_LEVEL_ROOT, CPU_WHICH_PID, -1,
-		    sizeof(rootmask), &rootmask) != 0 ||
-		    cpuset_setid(CPU_WHICH_PID, -1, rootid) != 0 ||
+		/* Use the process default, not system ROOT; change only this worker. */
+		if (cpuset_getid(CPU_LEVEL_CPUSET, CPU_WHICH_CPUSET, DEFAULT_CPUSET,
+		    &defaultid) != 0 ||
+		    cpuset_getaffinity(CPU_LEVEL_CPUSET, CPU_WHICH_CPUSET,
+		    DEFAULT_CPUSET, sizeof(defaultmask), &defaultmask) != 0 ||
+		    cpuset_setid(CPU_WHICH_PID, -1, defaultid) != 0 ||
 		    cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1,
-		    sizeof(got), &got) != 0 || CPU_CMP(&got, &rootmask) != 0) {
-			fprintf(stderr, "worker cannot establish root base/full effective "
+		    sizeof(got), &got) != 0 || CPU_CMP(&got, &defaultmask) != 0) {
+			fprintf(stderr, "worker cannot establish default base/full effective "
 			    "mask; inherited runner affinity is unsupported\n");
 			_exit(73);
 		}
