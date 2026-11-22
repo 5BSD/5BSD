@@ -34,6 +34,7 @@ TESTS_SUBDIRS+=		netpfil
 TESTS_SUBDIRS+=		opencrypto
 TESTS_SUBDIRS+=		${_pmc}
 TESTS_SUBDIRS+=		posixshm
+TESTS_SUBDIRS+=		rctl
 TESTS_SUBDIRS+=		security
 TESTS_SUBDIRS+=		ses
 TESTS_SUBDIRS+=		sound
