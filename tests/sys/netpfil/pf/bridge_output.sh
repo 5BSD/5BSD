@@ -76,6 +76,14 @@ bridge_output_check()
 	[ -n "$mac" ] || atf_fail 'missing destination MAC'
 	if [ "$family" = inet6 ]; then
 		jexec router ndp -s "$destination" "$mac"
+		if [ "$path" = member ]; then
+			# This member-output fixture deliberately uses static adjacency.
+			# Multicast NS is received locally on righta/bridge, not on
+			# lefta, which owns the gateway. This is not an NDP test.
+			gateway_mac=$(jexec router ifconfig ${left}a | awk '/^[[:space:]]*(ether|lladdr) / {print $2; exit}')
+			[ -n "$gateway_mac" ] || atf_fail 'missing member gateway MAC'
+			atf_check -s exit:0 -o ignore jexec right ndp -s "$gateway" "$gateway_mac"
+		fi
 	else
 		jexec router arp -s "$destination" "$mac"
 	fi
