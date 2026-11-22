@@ -348,6 +348,8 @@ rctl_proc_rule_to_racct(const struct proc *p, const struct rctl_rule *rule)
 	case RCTL_SUBJECT_TYPE_LOGINCLASS:
 		return (cred->cr_loginclass->lc_racct);
 	case RCTL_SUBJECT_TYPE_JAIL:
+		if (rule->rr_subject_type == RCTL_SUBJECT_TYPE_JAIL)
+			return (rule->rr_subject.rs_prison_racct->prr_racct);
 		return (cred->cr_prison->pr_prison_racct->prr_racct);
 	default:
 		panic("%s: unknown per %d", __func__, rule->rr_per);
@@ -1281,19 +1283,88 @@ out:
 }
 
 /*
+ * A rebuild may have copied this rule after its subject link was published.
+ * Allocate before locking, then validate membership and deduplicate atomically.
+ * allproc_lock keeps p alive; allprison_lock stabilizes accounting proxies.
+ */
+static void
+rctl_proc_add_rule(struct proc *p, struct rctl_rule *rule)
+{
+	struct rctl_rule_link *link, *it;
+	struct racct *subject;
+	struct ucred *cred;
+	struct prison *pr;
+	bool applies, present;
+
+	sx_assert(&allproc_lock, SA_LOCKED);
+	link = uma_zalloc(rctl_rule_link_zone, M_WAITOK);
+	sx_slock(&allprison_lock);
+	PROC_LOCK(p);
+	RACCT_LOCK();
+	cred = p->p_ucred;
+	applies = false;
+	subject = NULL;
+	switch (rule->rr_subject_type) {
+	case RCTL_SUBJECT_TYPE_USER:
+		subject = rule->rr_subject.rs_uip->ui_racct;
+		applies = cred->cr_uidinfo == rule->rr_subject.rs_uip ||
+		    cred->cr_ruidinfo == rule->rr_subject.rs_uip;
+		break;
+	case RCTL_SUBJECT_TYPE_LOGINCLASS:
+		subject = rule->rr_subject.rs_loginclass->lc_racct;
+		applies = cred->cr_loginclass == rule->rr_subject.rs_loginclass;
+		break;
+	case RCTL_SUBJECT_TYPE_JAIL:
+		subject = rule->rr_subject.rs_prison_racct->prr_racct;
+		for (pr = cred->cr_prison; pr != NULL; pr = pr->pr_parent) {
+			if (pr->pr_prison_racct == rule->rr_subject.rs_prison_racct) {
+				applies = true;
+				break;
+			}
+		}
+		break;
+	default:
+		panic("rctl_proc_add_rule: invalid subject");
+	}
+	/* A concurrent removal must not be undone by this delayed insertion. */
+	present = false;
+	LIST_FOREACH(it, &subject->r_rule_links, rrl_next) {
+		if (it->rrl_rule == rule) {
+			present = true;
+			break;
+		}
+	}
+	if (applies && present) {
+		LIST_FOREACH(it, &p->p_racct->r_rule_links, rrl_next) {
+			if (it->rrl_rule == rule)
+				break;
+		}
+		if (it == NULL) {
+			rctl_rule_acquire(rule);
+			link->rrl_rule = rule;
+			link->rrl_exceeded = 0;
+			LIST_INSERT_HEAD(&p->p_racct->r_rule_links, link, rrl_next);
+			link = NULL;
+		}
+	}
+	RACCT_UNLOCK();
+	PROC_UNLOCK(p);
+	sx_sunlock(&allprison_lock);
+	if (link != NULL)
+		uma_zfree(rctl_rule_link_zone, link);
+}
+
+/*
  * Link a rule with all the subjects it applies to.
  */
 int
 rctl_rule_add(struct rctl_rule *rule)
 {
 	struct proc *p;
-	struct ucred *cred;
 	struct uidinfo *uip;
-	struct prison *pr;
 	struct prison_racct *prr;
 	struct loginclass *lc;
 	struct rctl_rule *rule2;
-	int match;
 
 	ASSERT_RACCT_ENABLED();
 	KASSERT(rctl_rule_fully_specified(rule), ("rule not fully specified"));
@@ -1378,36 +1449,8 @@ rctl_rule_add(struct rctl_rule *rule)
 	 * it applies to.
 	 */
 	sx_assert(&allproc_lock, SA_LOCKED);
-	FOREACH_PROC_IN_SYSTEM(p) {
-		cred = p->p_ucred;
-		switch (rule->rr_subject_type) {
-		case RCTL_SUBJECT_TYPE_USER:
-			if (cred->cr_uidinfo == rule->rr_subject.rs_uip ||
-			    cred->cr_ruidinfo == rule->rr_subject.rs_uip)
-				break;
-			continue;
-		case RCTL_SUBJECT_TYPE_LOGINCLASS:
-			if (cred->cr_loginclass == rule->rr_subject.rs_loginclass)
-				break;
-			continue;
-		case RCTL_SUBJECT_TYPE_JAIL:
-			match = 0;
-			for (pr = cred->cr_prison; pr != NULL; pr = pr->pr_parent) {
-				if (pr->pr_prison_racct == rule->rr_subject.rs_prison_racct) {
-					match = 1;
-					break;
-				}
-			}
-			if (match)
-				break;
-			continue;
-		default:
-			panic("rctl_rule_add: unknown subject type %d",
-			    rule->rr_subject_type);
-		}
-
-		rctl_racct_add_rule(p->p_racct, rule);
-	}
+	FOREACH_PROC_IN_SYSTEM(p)
+		rctl_proc_add_rule(p, rule);
 
 	return (0);
 }
@@ -1983,13 +2026,14 @@ sys_rctl_remove_rule(struct thread *td, struct rctl_remove_rule_args *uap)
  * Update RCTL rule list after credential change.
  */
 void
-rctl_proc_ucred_changed(struct proc *p, struct ucred *newcred)
+rctl_proc_ucred_changed_locked(struct proc *p)
 {
 	LIST_HEAD(, rctl_rule_link) newrules;
 	struct rctl_rule_link *link, *newlink;
 	struct uidinfo *newuip;
 	struct loginclass *newlc;
-	struct prison_racct *newprr;
+	struct prison *pr;
+	struct ucred *newcred;
 	int rulecnt, i;
 
 	if (!racct_enable)
@@ -1997,9 +2041,7 @@ rctl_proc_ucred_changed(struct proc *p, struct ucred *newcred)
 
 	PROC_LOCK_ASSERT(p, MA_NOTOWNED);
 
-	newuip = newcred->cr_ruidinfo;
-	newlc = newcred->cr_loginclass;
-	newprr = newcred->cr_prison->pr_prison_racct;
+	sx_assert(&allprison_lock, SA_LOCKED);
 
 	LIST_INIT(&newrules);
 
@@ -2009,6 +2051,10 @@ again:
 	 * credentials.
 	 */
 	rulecnt = 0;
+	PROC_LOCK(p);
+	newcred = p->p_ucred;
+	newuip = newcred->cr_ruidinfo;
+	newlc = newcred->cr_loginclass;
 	RACCT_LOCK();
 	LIST_FOREACH(link, &p->p_racct->r_rule_links, rrl_next) {
 		if (link->rrl_rule->rr_subject_type ==
@@ -2019,9 +2065,13 @@ again:
 		rulecnt++;
 	LIST_FOREACH(link, &newlc->lc_racct->r_rule_links, rrl_next)
 		rulecnt++;
-	LIST_FOREACH(link, &newprr->prr_racct->r_rule_links, rrl_next)
-		rulecnt++;
+	for (pr = newcred->cr_prison; pr != NULL; pr = pr->pr_parent) {
+		LIST_FOREACH(link, &pr->pr_prison_racct->prr_racct->r_rule_links,
+		    rrl_next)
+			rulecnt++;
+	}
 	RACCT_UNLOCK();
+	PROC_UNLOCK(p);
 
 	/*
 	 * Create temporary list.  We've dropped the rctl_lock in order
@@ -2039,6 +2089,10 @@ again:
 	/*
 	 * Assign rules to the newly allocated list entries.
 	 */
+	PROC_LOCK(p);
+	newcred = p->p_ucred;
+	newuip = newcred->cr_ruidinfo;
+	newlc = newcred->cr_loginclass;
 	RACCT_LOCK();
 	LIST_FOREACH(link, &p->p_racct->r_rule_links, rrl_next) {
 		if (link->rrl_rule->rr_subject_type ==
@@ -2073,14 +2127,17 @@ again:
 		rulecnt--;
 	}
 
-	LIST_FOREACH(link, &newprr->prr_racct->r_rule_links, rrl_next) {
-		if (newlink == NULL)
-			goto goaround;
-		rctl_rule_acquire(link->rrl_rule);
-		newlink->rrl_rule = link->rrl_rule;
-		newlink->rrl_exceeded = link->rrl_exceeded;
-		newlink = LIST_NEXT(newlink, rrl_next);
-		rulecnt--;
+	for (pr = newcred->cr_prison; pr != NULL; pr = pr->pr_parent) {
+		LIST_FOREACH(link,
+		    &pr->pr_prison_racct->prr_racct->r_rule_links, rrl_next) {
+			if (newlink == NULL)
+				goto goaround;
+			rctl_rule_acquire(link->rrl_rule);
+			newlink->rrl_rule = link->rrl_rule;
+			newlink->rrl_exceeded = link->rrl_exceeded;
+			newlink = LIST_NEXT(newlink, rrl_next);
+			rulecnt--;
+		}
 	}
 
 	if (rulecnt == 0) {
@@ -2108,12 +2165,14 @@ again:
 		}
 
 		RACCT_UNLOCK();
+		PROC_UNLOCK(p);
 
 		return;
 	}
 
 goaround:
 	RACCT_UNLOCK();
+	PROC_UNLOCK(p);
 
 	/*
 	 * Rule list changed while we were not holding the rctl_lock.
@@ -2128,6 +2187,22 @@ goaround:
 	}
 
 	goto again;
+}
+
+/* Ordinary callers have dropped PROC_LOCK before requesting a rebuild. */
+void
+rctl_proc_ucred_changed(struct proc *p, struct ucred *newcred)
+{
+
+	if (!racct_enable)
+		return;
+	PROC_LOCK_ASSERT(p, MA_NOTOWNED);
+	sx_assert(&allprison_lock, SA_UNLOCKED);
+	/* Another credential change may already have superseded newcred. */
+	(void)newcred;
+	sx_slock(&allprison_lock);
+	rctl_proc_ucred_changed_locked(p);
+	sx_sunlock(&allprison_lock);
 }
 
 /*

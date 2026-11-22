@@ -156,6 +156,8 @@ uint64_t rctl_get_limit(struct proc *p, int resource);
 uint64_t rctl_get_available(struct proc *p, int resource);
 const char *rctl_resource_name(int resource);
 void	rctl_proc_ucred_changed(struct proc *p, struct ucred *newcred);
+/* Caller holds allprison_lock; PROC_LOCK must be dropped. */
+void	rctl_proc_ucred_changed_locked(struct proc *p);
 int	rctl_proc_fork(struct proc *parent, struct proc *child);
 void	rctl_racct_release(struct racct *racct);
 #else /* !_KERNEL */

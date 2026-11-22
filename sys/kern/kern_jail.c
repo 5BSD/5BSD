@@ -6074,7 +6074,6 @@ prison_racct_modify(struct prison *pr)
 {
 #ifdef RCTL
 	struct proc *p;
-	struct ucred *cred;
 #endif
 	struct prison_racct *oldprr;
 
@@ -6104,11 +6103,7 @@ prison_racct_modify(struct prison *pr)
 	 * Force rctl to reattach rules to processes.
 	 */
 	FOREACH_PROC_IN_SYSTEM(p) {
-		PROC_LOCK(p);
-		cred = crhold(p->p_ucred);
-		PROC_UNLOCK(p);
-		rctl_proc_ucred_changed(p, cred);
-		crfree(cred);
+		rctl_proc_ucred_changed_locked(p);
 	}
 #endif
 
