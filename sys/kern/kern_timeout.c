@@ -381,9 +381,10 @@ start_softclock(void *dummy)
 		if (error != 0)
 			panic("failed to create softclock thread for cpu %d: %d",
 			    cpu, error);
+		/* The RFSTOPPED thread cannot run before this lock handoff. */
+		thread_lock(td);
 		CC_LOCK(cc);
 		cc->cc_thread = td;
-		thread_lock(td);
 		sched_class(td, PRI_ITHD);
 		sched_ithread_prio(td, PI_SOFTCLOCK);
 		TD_SET_IWAIT(td);
