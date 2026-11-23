@@ -5,8 +5,8 @@ CFLAGS+= -O2 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function
 SRCTOP?= ${.CURDIR}/../../..
 all: core-test core-ubsan
 
-generated-core.c: ${.CURDIR}/prepare-core.py ${.CURDIR}/core-body.c ${SRCTOP}/sys/kern/sched_ule.c ${SRCTOP}/sys/kern/sched_ule_group.h
-	${PYTHON} ${.CURDIR}/prepare-core.py ${.TARGET}
+generated-core.c: ${SRCTOP}/tools/test/sched_ule_jail_groups/prepare-core.py ${SRCTOP}/tools/test/sched_ule_jail_groups/core-body.c ${SRCTOP}/sys/kern/sched_ule.c ${SRCTOP}/sys/kern/sched_ule_group.h
+	${PYTHON} ${SRCTOP}/tools/test/sched_ule_jail_groups/prepare-core.py ${.TARGET}
 core-test: generated-core.c
 	${CC} ${CFLAGS} ${.ALLSRC} -o ${.TARGET}
 core-ubsan: generated-core.c
