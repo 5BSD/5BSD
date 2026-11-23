@@ -15,8 +15,8 @@ def function(name):
         depth += (h[end]=='{')-(h[end]=='}');end+=1
     return h[m.start():end]+'\n'
 names=['ug_ordinary','ug_membership_cpu','ug_divide','ug_weight','ug_demand','ug_borrow_remove','ug_borrow_insert','ug_borrow_refresh','ug_borrow_first','ug_enqueue','ug_dequeue','ug_first',
-'ug_place','ug_reweight','ug_normalize','ug_choose_group','ug_choose_thread','ug_dispatch_finish',
-'ug_dispatch_start','ug_init_views','ug_movable','ug_init_ancestors','ug_contains','ug_estimated_weight',
+'ug_place','ug_reweight','ug_normalize','ug_choose_group','ug_choose_thread','ug_dispatch_charge','ug_dispatch_finish',
+'ug_dispatch_reset','ug_dispatch_start','ug_init_views','ug_movable','ug_init_ancestors','ug_contains','ug_estimated_weight',
 'ug_balance_snapshot','ug_opportunity','ug_balance_candidate']
 structs=h[h.index('#define UG_MAX_GROUPS'):h.index('static struct mtx ug_lock;')]
 ts=u[u.index('struct td_sched {'):u.index('/* flags kept in ts_flags */')]
@@ -131,7 +131,7 @@ for shift in range(64):
   for n in sorted(ns):vectors.append((n,d,n//d))
 def wide(x):return f'(((__uint128_t)UINT64_C({x>>64})<<64)|UINT64_C({x&((1<<64)-1)}))'
 body+='\nstatic void arithmetic(void) {\nstruct vector { __uint128_t n; uint64_t d; __uint128_t q; };\nstatic const struct vector vectors[] = {\n'+''.join(f' {{{wide(n)},UINT64_C({d}),{wide(q)}}},\n' for n,d,q in vectors)+'};\nfor (unsigned i=0;i<nitems(vectors);i++) { volatile __uint128_t n=vectors[i].n; volatile uint64_t d=vectors[i].d; assert(ug_divide(n,d)==vectors[i].q); }\n}\n'
-body+='int main(void) { (void)curcpu; boot_selector(); arithmetic(); ancestor_masks(); migration_ownership(); borrowed_owner(); ordinary_low_weight_progress(); single_cpu(); hierarchy(); warmup(); partial(); reweight(); balance(); puts("actual-source core fixture PASS; not kernel qualification"); }\n'
+body+='int main(void) { (void)curcpu; runtime_reset(); boot_selector(); arithmetic(); ancestor_masks(); migration_ownership(); borrowed_owner(); ordinary_low_weight_progress(); single_cpu(); hierarchy(); warmup(); partial(); reweight(); balance(); puts("actual-source core fixture PASS; not kernel qualification"); }\n'
 out=Path(sys.argv[1]);out.write_text(body)
 out.with_suffix('.inputs.json').write_text(json.dumps({'scope':'NOT_COMPILED; actual functions with simulated kernel boundaries','functions':names,'arithmetic_vectors':len(vectors),'input_sha256':{'sched_ule.c':hashlib.sha256(u.encode()).hexdigest(),'sched_ule_group.h':hashlib.sha256(h.encode()).hexdigest()},'output_sha256':hashlib.sha256(body.encode()).hexdigest()},indent=2)+'\n')
 print(out)

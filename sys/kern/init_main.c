@@ -44,6 +44,7 @@
 #include "opt_ddb.h"
 #include "opt_kdb.h"
 #include "opt_init_path.h"
+#include "opt_sched.h"
 #include "opt_verbose_sysinit.h"
 
 #include <sys/param.h>
@@ -721,6 +722,10 @@ proc0_post(void *dummy __unused)
 		FOREACH_THREAD_IN_PROC(p, td) {
 			thread_lock(td);
 			td->td_incruntime = 0;
+			/* Keep scheduler dispatch accounting in the same reset epoch. */
+#ifdef SCHED_JAIL_WEIGHTS
+			sched_jail_runtime_reset(td);
+#endif
 			td->td_runtime = 0;
 			td->td_pticks = 0;
 			td->td_sticks = 0;

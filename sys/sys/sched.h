@@ -522,6 +522,7 @@ void sched_jail_destroy(struct prison *);
 int sched_jail_set_weight(struct prison *, u_int);
 u_int sched_jail_get_weight(struct prison *);
 void sched_jail_attach(struct proc *, struct prison *);
+void sched_jail_runtime_reset(struct thread *);
 
 
 /*

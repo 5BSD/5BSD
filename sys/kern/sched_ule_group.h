@@ -494,7 +494,7 @@ ug_choose_group(struct ug_group *group, int cpu)
  * Service units have the existing scheduler's interrupt-accounting limitations.
  */
 static void
-ug_dispatch_finish(struct thread *td, int cpu, uint64_t runtime)
+ug_dispatch_charge(struct thread *td, int cpu, uint64_t runtime)
 {
 	struct ug_dispatch *dispatch;
 	struct ug_charge *charge;
@@ -522,8 +522,44 @@ ug_dispatch_finish(struct thread *td, int cpu, uint64_t runtime)
 		else
 			view->service += amount;
 	}
-	dispatch->thread = NULL;
-	dispatch->count = 0;
+	dispatch->runtime = runtime;
+}
+
+static void
+ug_dispatch_finish(struct thread *td, int cpu, uint64_t runtime)
+{
+
+	ug_dispatch_charge(td, cpu, runtime);
+	ug_dispatches[cpu].thread = NULL;
+	ug_dispatches[cpu].count = 0;
+}
+
+/* proc0_post explicitly resets accounting, not an unexplained counter reversal.
+ * Charge completed service in the old epoch; preserve the frozen charge path
+ * and weights for the unfinished dispatch in the new zero-based epoch. */
+static void
+ug_dispatch_reset(struct thread *td, int cpu)
+{
+	struct ug_dispatch *dispatch;
+
+	UG_ASSERT();
+	dispatch = &ug_dispatches[cpu];
+	if (dispatch->thread != td)
+		return;
+	ug_dispatch_charge(td, cpu, td->td_runtime);
+	dispatch->runtime = 0;
+}
+
+void
+sched_jail_runtime_reset(struct thread *td)
+{
+
+	THREAD_LOCK_ASSERT(td, MA_OWNED);
+	if (!TD_IS_RUNNING(td))
+		return;
+	UG_LOCK();
+	ug_dispatch_reset(td, ug_membership_cpu(td));
+	UG_UNLOCK();
 }
 
 static void

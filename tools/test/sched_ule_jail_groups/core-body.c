@@ -180,3 +180,31 @@ static void boot_selector(void) {
  sched_thread_priority(t,100);assert(t->sched->ts_group_counted&&t->sched->ts_group_cpu==1&&ug_root->cpu[1].direct==1);
  assert(ast_count==2&&ipi_count==2);
 }
+
+static void runtime_reset(void) {
+ reset();
+ struct thread *t=calloc(1,sizeof(*t));t->sched=calloc(1,sizeof(*t->sched));
+ t->td_pri_class=PRI_TIMESHARE;t->td_priority=100;t->sched->ts_group=ug_root;
+ ug_demand(ug_root,0,true);t->td_runtime=1000;ug_dispatch_start(t,0);
+ t->td_runtime=1030;
+ __uint128_t before=ug_root->cpu[0].direct_service;
+ uint64_t weight=ug_dispatches[0].path[0].weight;
+ ug_dispatch_reset(t,0);t->td_runtime=0;
+ assert(ug_dispatches[0].thread==t&&ug_dispatches[0].runtime==0);
+ assert(ug_dispatches[0].path[0].weight==weight);
+ __uint128_t unit=((__uint128_t)UG_WEIGHT_SCALE)<<UG_SERVICE_SHIFT;
+ assert(ug_root->cpu[0].direct_service-before==ug_divide(unit*30,weight));
+ t->td_runtime=7;ug_dispatch_finish(t,0,t->td_runtime);
+ assert(ug_root->cpu[0].direct_service-before==ug_divide(unit*30,weight)+ug_divide(unit*7,weight));
+ /* Zero old service, inactive and foreign owners are unaffected. */
+ t->td_runtime=0;ug_dispatch_start(t,0);ug_dispatch_reset(t,0);
+ assert(ug_dispatches[0].thread==t&&ug_dispatches[0].runtime==0);
+ struct thread foreign={0};ug_dispatch_reset(&foreign,0);
+ assert(ug_dispatches[0].thread==t);ug_dispatch_finish(t,0,0);
+ ug_dispatch_reset(t,0);assert(ug_dispatches[0].thread==NULL);
+ /* Near uint64 boundary is charged without wrapping a reset difference. */
+ t->td_runtime=UINT64_MAX-9;ug_dispatch_start(t,0);t->td_runtime=UINT64_MAX;
+ before=ug_root->cpu[0].direct_service;weight=ug_dispatches[0].path[0].weight;
+ ug_dispatch_reset(t,0);t->td_runtime=0;ug_dispatch_finish(t,0,4);
+ assert(ug_root->cpu[0].direct_service-before==ug_divide(unit*9,weight)+ug_divide(unit*4,weight));
+}
