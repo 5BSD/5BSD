@@ -862,7 +862,18 @@ softclock_thread(void *arg)
 			 * Use CC_LOCK(cc) as the thread_lock while
 			 * idle.
 			 */
+			/*
+			 * Acquire the scheduler lock before the callout lock.
+			 * Work can arrive while cc_lock is dropped: recheck
+			 * before publishing IWAIT so that wakeup is not lost.
+			 */
+			CC_UNLOCK(cc);
 			thread_lock(td);
+			CC_LOCK(cc);
+			if (!TAILQ_EMPTY(&cc->cc_expireq)) {
+				thread_unlock(td);
+				break;
+			}
 			thread_lock_set(td, (struct mtx *)&cc->cc_lock);
 			TD_SET_IWAIT(td);
 			mi_switch(SW_VOL | SWT_IWAIT);
