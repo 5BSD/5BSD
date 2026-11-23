@@ -596,7 +596,7 @@ tdq_runq_add(struct tdq *tdq, struct thread *td, int flags)
 	} else
 		runq_add(&tdq->tdq_runq, td, flags);
 #ifdef SCHED_JAIL_WEIGHTS
-	if (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE) {
+	if (ug_ordinary(td)) {
 		UG_LOCK();
 		ug_enqueue(ts, td, TDQ_ID(tdq), (flags & SRQ_PREEMPTED) != 0);
 		UG_UNLOCK();
@@ -681,7 +681,7 @@ tdq_load_add(struct tdq *tdq, struct thread *td)
 	THREAD_LOCK_BLOCKED_ASSERT(td, MA_OWNED);
 
 #ifdef SCHED_JAIL_WEIGHTS
-	if (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE) {
+	if (ug_ordinary(td)) {
 		UG_LOCK();
 		KASSERT(!td_get_sched(td)->ts_group_counted,
 		    ("ULE duplicate group load"));
@@ -1152,7 +1152,7 @@ tdq_move(struct tdq *from, struct tdq *to)
 	 */
 	thread_lock_block_wait(td);
 #ifdef SCHED_JAIL_WEIGHTS
-	if (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE && to->tdq_load != 0) {
+	if (ug_ordinary(td) && to->tdq_load != 0) {
 		uint64_t before, after;
 		struct ug_group *group = td_get_sched(td)->ts_group;
 
@@ -1221,8 +1221,7 @@ ug_balance(void)
 	thread_lock_block_wait(td);
 	cpu = TDQ_ID(to);
 	if (!TD_ON_RUNQ(td) || !THREAD_CAN_MIGRATE(td) ||
-	    !THREAD_CAN_SCHED(td, cpu) ||
-	    PRI_BASE(td->td_pri_class) != PRI_TIMESHARE)
+	    !THREAD_CAN_SCHED(td, cpu) || !ug_ordinary(td))
 		goto out;
 	sched_rem(td);
 	THREAD_LOCKPTR_ASSERT(td, TDQ_LOCKPTR(from));
@@ -2183,7 +2182,13 @@ sched_thread_priority(struct thread *td, u_char prio)
 	 * queue.  This could be optimized to not re-add in some
 	 * cases.
 	 */
-	if (TD_ON_RUNQ(td) && prio < td->td_priority) {
+	if (TD_ON_RUNQ(td) && (prio < td->td_priority
+#ifdef SCHED_JAIL_WEIGHTS
+	    /* Keep physical and auxiliary queues coherent on ordinary -> idle. */
+	    || (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE &&
+	    td->td_priority < PRI_MIN_IDLE && prio >= PRI_MIN_IDLE)
+#endif
+	    )) {
 		sched_rem(td);
 		td->td_priority = prio;
 		sched_add(td, SRQ_BORROWING | SRQ_HOLDTD);
@@ -2197,6 +2202,31 @@ sched_thread_priority(struct thread *td, u_char prio)
 		tdq = TDQ_CPU(td_get_sched(td)->ts_cpu);
 		oldpri = td->td_priority;
 		td->td_priority = prio;
+#ifdef SCHED_JAIL_WEIGHTS
+		if (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE &&
+		    (oldpri < PRI_MIN_IDLE) != (prio < PRI_MIN_IDLE)) {
+			struct td_sched *ts = td_get_sched(td);
+			int cpu = ug_membership_cpu(td);
+
+			UG_LOCK();
+			if (ts->ts_group_counted) {
+				ug_demand(ts->ts_group, cpu, false);
+				ts->ts_group_counted = false;
+			}
+			if (ug_ordinary(td)) {
+				ug_demand(ts->ts_group, cpu, true);
+				ts->ts_group_counted = true;
+				ts->ts_group_cpu = cpu;
+			}
+			UG_UNLOCK();
+			/* Settle frozen old dispatch at the existing local boundary. */
+			ast_sched_locked(td, TDA_SCHED);
+#ifdef SMP
+			if (cpu != curcpu)
+				ipi_cpu(cpu, IPI_AST);
+#endif
+		}
+#endif
 		if (prio < tdq->tdq_lowpri)
 			tdq->tdq_lowpri = prio;
 		else if (tdq->tdq_lowpri == oldpri)
@@ -2808,7 +2838,7 @@ sched_ule_class(struct thread *td, int class)
 			ts->ts_group_counted = false;
 		}
 		td->td_pri_class = class;
-		if (PRI_BASE(class) == PRI_TIMESHARE) {
+		if (ug_ordinary(td)) {
 			if (queued)
 				ug_enqueue(ts, td, cpu, false);
 			if (loaded) {

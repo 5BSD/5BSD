@@ -1,0 +1,15 @@
+Run make -j$(sysctl -n hw.ncpu) test with a separate MAKEOBJDIR and Python3.12.
+This extracts actual group arithmetic, selector and priority-transition functions
+from this checkout. Thread/TDQ locks and scheduler add/rem are explicit simulated
+boundaries; the add eligibility expression is extracted from actual caller code.
+No jails, mounts, signals, kernel calls, fairness or lock-timing qualification.
+
+Regression: a legal PRI_TIMESHARE kernel thread at PRI_MIN_IDLE (vmlazyinit at
+SI_SUB_SMP) must not enter ordinary group queues/demand. The prior selector
+panicked at AP startup. Cases cover queued transitions both ways, running
+remote-owner transitions with pending migration, frozen dispatch settlement,
+and the existing arithmetic, hierarchy, borrowing and migration core corpus.
+A successful actual WEIGHTS SMP boot and WITNESS/ATF remain necessary.
+
+No build-bsd contract changes: normal SCHED_JAIL_WEIGHTS KERNCONF/build/stage.
+The experimental supported capability remains zero.

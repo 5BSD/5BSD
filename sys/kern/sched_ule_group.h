@@ -100,6 +100,17 @@ static MALLOC_DEFINE(M_ULEGROUP, "ulegroup", "ULE jail group queues");
 #define UG_UNLOCK() mtx_unlock_spin(&ug_lock)
 #define UG_ASSERT() mtx_assert(&ug_lock, MA_OWNED)
 
+/* A timeshare-class kernel thread may intentionally run at an idle
+ * priority (e.g. vmlazyinit). It must retain ULE's global idle precedence,
+ * not make a weighted ordinary entity eligible without an ordinary queue. */
+static bool
+ug_ordinary(struct thread *td)
+{
+
+	return (PRI_BASE(td->td_pri_class) == PRI_TIMESHARE &&
+	    td->td_priority < PRI_MIN_IDLE && !TD_IS_IDLETHREAD(td));
+}
+
 /* ts_cpu may already name a pending migration destination. */
 static int
 ug_membership_cpu(struct thread *td)
@@ -525,8 +536,7 @@ ug_dispatch_start(struct thread *td, int cpu)
 	UG_ASSERT();
 	dispatch = &ug_dispatches[cpu];
 	KASSERT(dispatch->thread == NULL, ("ULE group unfinished dispatch"));
-	if (PRI_BASE(td->td_pri_class) != PRI_TIMESHARE ||
-	    TD_IS_IDLETHREAD(td))
+	if (!ug_ordinary(td))
 		return;
 	dispatch->thread = td;
 	dispatch->runtime = td->td_runtime;
