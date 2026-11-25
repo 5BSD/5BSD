@@ -60,8 +60,9 @@
  *    program; honoring it again would exec-loop;
  *  - COMPAT_SYSV_INIT runlevels are not accepted (stock /sbin/init
  *    remains installed for that);
- *  - fatal errors and fatal signals reboot deliberately instead of
- *    exiting (a PID 1 exit panics the kernel).
+ *  - fatal signals reboot deliberately instead of exiting (a PID 1 exit
+ *    panics the kernel); a rejected configuration or boot policy halts
+ *    the machine with its reason on the console.
  */
 
 #include <sys/param.h>
@@ -142,6 +143,7 @@ static void stall(const char *, ...) __printflike(1, 2);
 static void warning(const char *, ...) __printflike(1, 2);
 static void emergency(const char *, ...) __printflike(1, 2);
 static void capsule_fatal(const char *, ...) __printflike(1, 2) __dead2;
+static void capsule_policy_halt(const char *, ...) __printflike(1, 2) __dead2;
 static void disaster(int);
 static void revoke_ttys(void);
 static int  runshutdown(void);
@@ -572,9 +574,10 @@ emergency(const char *message, ...)
 }
 
 /*
- * An unrecoverable PID 1 error.  Stock init would exit here, which
- * panics the kernel.  Log, give the operator a chance to read the
- * console, then reboot deliberately.
+ * An unrecoverable PID 1 error: reboot(2) itself failed.  Stock init would
+ * exit here, which panics the kernel.  Log, give the operator a chance to
+ * read the console, then try the reboot again.  A rejected configuration
+ * or boot policy halts instead (capsule_policy_halt()).
  */
 static void
 capsule_fatal(const char *message, ...)
@@ -593,6 +596,29 @@ capsule_fatal(const char *message, ...)
 	 * exiting would panic with less information. */
 	for (;;)
 		sleep(STALL_TIMEOUT);
+}
+
+/*
+ * The boot configuration or a boot policy was rejected.  No boot can get
+ * further with it, so a reboot would only fail the same way again, and a
+ * single-user shell would run the system without the policy it was given.
+ * Say why on the console and halt: recovery is the loader's (another
+ * init_path, capability_plane="NO") or installation media's.  Nothing but
+ * PID 1 runs yet.
+ */
+static void
+capsule_policy_halt(const char *message, ...)
+{
+	va_list ap;
+	va_start(ap, message);
+
+	vsyslog(LOG_EMERG, message, ap);
+	va_end(ap);
+	emergency("Capsule: the boot cannot continue; halting");
+	BOOTTRACE("boot policy rejected; halting");
+	sync();
+	reboot(RB_HALT);
+	capsule_fatal("reboot(RB_HALT) failed: %m");
 }
 
 /*
@@ -1251,11 +1277,10 @@ capsule_engine_start(void)
 
 	if (!capsule_mac_up) {
 		conffile = CAPSULE_DEFAULT_CONFFILE;
-		if (conffile == NULL)
-			capsule_fatal("Capsule: cannot determine boot policy: %s", strerror(errno));
 		config_init_defaults(&od.cfg);
 		if (config_load(&od.cfg, conffile) != 0)
-			capsule_fatal("Capsule: configuration rejected: %s", conffile);
+			capsule_policy_halt("Capsule: configuration rejected: "
+			    "%s: %s", conffile, strerror(errno));
 		/*
 		 * Daemon-personality keys (pidfile, control_socket, ...) are
 		 * accepted and unused here, so one file serves both
@@ -1304,10 +1329,12 @@ capsule_engine_start(void)
 	capsule_assert_signal_shield();
 
 	if (protected_crypto_prepare(&od.cfg) != 0)
-		capsule_fatal("Capsule: boot crypto policy failed: %s", strerror(errno));
+		capsule_policy_halt("Capsule: boot crypto policy failed: %s",
+		    strerror(errno));
 
 	if (protected_storage_prepare(&od.cfg) != 0)
-		capsule_fatal("Capsule: boot storage policy failed: %s", strerror(errno));
+		capsule_policy_halt("Capsule: boot storage policy failed: %s",
+		    strerror(errno));
 
 	od.shutting_down = false;
 	if (bootstrap_start(capsule_kq) == -1) {

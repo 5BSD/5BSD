@@ -32,8 +32,20 @@ claims, UCL macros and includes.
 Variables are not expanded.
 A failed load leaves the previous configuration unchanged.
 An empty or comment-only file explicitly retains initialized defaults.
-Configuration failure aborts daemon startup; PID 1 uses its fatal reboot path
-instead of entering a recovery shell with rejected policy.
+Configuration failure aborts daemon startup.
+As PID 1,
+.Xr capsule 8
+halts with the reason on the console: it neither reboots, which would fail
+the same way again, nor offers a single-user shell, which would run the
+system without its policy.
+A boot crypto or storage policy that cannot be applied halts the same way.
+Recover from the loader (another
+.Va init_path ,
+or
+.Va capability_plane
+set to
+.Dq NO )
+or from installation media.
 .Ss General
 The following top-level keys are recognized:
 .Bl -tag -width "control_socket_mode"

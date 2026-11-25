@@ -138,8 +138,15 @@ and a SIGKILL escalation, global SIGTERM and SIGKILL sweep, `/etc/rc.final`,
 
 ## What Capsule holds
 
-Capsule reads `/etc/capsule.conf` (UCL, optional, defaults compiled in; syntax
-errors are fatal). The keys that matter to PID 1:
+Capsule reads `/etc/capsule.conf` (UCL, optional, defaults compiled in). A
+file it rejects, or a boot crypto or storage policy it cannot apply, halts
+the machine with the reason on the console (`Capsule: configuration
+rejected: /etc/capsule.conf: <reason>`, then `Capsule: the boot cannot
+continue; halting`). It does not reboot, which would fail the same way
+again, and it offers no single-user shell, which would run the system
+without its policy; recovery is the loader's (another `init_path`, or
+`capability_plane="NO"`) or installation media's. The keys that matter to
+PID 1:
 
 | Key | Meaning | Default |
 |---|---|---|
