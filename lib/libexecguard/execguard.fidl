@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// system.ExecGuard.Broker: Capability Brokers register with the exec guard
+// (capability-broker-rules.md 4.11).  The library name, ordinals and layouts
+// are a stable contract for wire major 1; incompatible changes need a new
+// major.  Identity never travels in a payload: the guard checks the token
+// it is given against the kernel-stamped sender of the Register message and
+// its own configuration.  Offers (OnOffer, Respond, OnAttached) come with
+// consult = "priority" in a later version of this library.
+@available(platform="bsd", added=1)
+library bsd.execguard.v1;
+
+using zx;
+
+type ProtocolInfo = struct { wire_version uint32; };
+
+type RegisterRequest = resource struct {
+    // An exec attach token for the Broker's own dq(4) queue.
+    token zx.Handle;
+    // EXECGUARD_REG_* (offers only: WANTS_FDS 0x1, WANTS_ENV 0x2).
+    flags uint32;
+    // The Broker's own bound on an offer; the guard may lower it.
+    max_offer_ms uint32;
+};
+type RegisterResponse = struct {
+    registration_id uint64;
+    // Changes on every guard start.
+    guard_epoch uint64;
+    // From the guard's configuration.
+    priority int32;
+    offer_ms uint32;
+};
+
+// Errors are errno values.  One registration per session; a second
+// Register replaces the first.  Closing the session deregisters.
+closed protocol Broker {
+    strict GetProtocolInfo() -> (ProtocolInfo);
+    strict Register(RegisterRequest) -> (RegisterResponse) error uint32;
+    strict Deregister() -> () error uint32;
+};

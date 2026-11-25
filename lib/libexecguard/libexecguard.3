@@ -1,0 +1,132 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.Dd November 25, 2026
+.Dt LIBEXECGUARD 3
+.Os
+.Sh NAME
+.Nm execguard_broker_register ,
+.Nm execguard_broker_register_session ,
+.Nm execguard_broker_deregister ,
+.Nm execguard_registration_fd ,
+.Nm execguard_registration_close
+.Nd register a Capability Broker with the exec guard
+.Sh LIBRARY
+.Pq libexecguard, \-lexecguard
+.Sh SYNOPSIS
+.In execguard.h
+.Ft int
+.Fo execguard_broker_register
+.Fa "int token_fd" "uint32_t flags" "uint32_t max_offer_ms"
+.Fa "struct execguard_registration **regp" "struct execguard_reg_info *info"
+.Fc
+.Ft int
+.Fo execguard_broker_register_session
+.Fa "int session_fd" "int token_fd" "uint32_t flags" "uint32_t max_offer_ms"
+.Fa "struct execguard_registration **regp" "struct execguard_reg_info *info"
+.Fc
+.Ft int
+.Fn execguard_broker_deregister "struct execguard_registration *reg"
+.Ft int
+.Fn execguard_registration_fd "const struct execguard_registration *reg"
+.Ft void
+.Fn execguard_registration_close "struct execguard_registration *reg"
+.Sh DESCRIPTION
+A Capability Broker that the exec guard may hand processes to at their exec
+mints an exec attach token for its own
+.Xr dq 4
+queue
+.Pq Xr dq_exec_attach_token 3
+and registers it with the guard over the
+.Dv EXECGUARD_SERVICE
+service,
+.Dq system.ExecGuard.Broker ,
+whose protocol is the FIDL library
+.Li bsd.execguard.v1 .
+The library carries the registration; which processes a Broker receives is
+the guard's policy
+.Pq Xr bsdexecguard 8 .
+.Pp
+.Fn execguard_broker_register
+opens a session with
+.Xr service_open 3 ,
+negotiates the protocol and registers
+.Fa token_fd ,
+which stays the caller's: the guard receives a copy.
+.Fa flags
+is 0 or
+.Dv EXECGUARD_REG_WANTS_FDS
+and
+.Dv EXECGUARD_REG_WANTS_ENV ,
+which matter only to a guard that offers execs, as does
+.Fa max_offer_ms .
+On success
+.Pf * Fa regp
+is the registration and, when
+.Fa info
+is not
+.Dv NULL ,
+it receives the registration id, the guard's epoch, which changes at every
+guard start, the Broker's priority and the offer deadline the guard will use.
+.Fn execguard_broker_register_session
+does the same on a session the caller already has, which it consumes in
+every case.
+.Pp
+The registration lasts as long as its session.
+.Fn execguard_broker_deregister
+withdraws it and closes the session;
+.Fn execguard_registration_close
+closes the session, which withdraws it as well.
+.Fn execguard_registration_fd
+returns the session's descriptor, which becomes readable when the guard
+goes: a Broker then registers again once the guard is back, with the same
+token.
+.Pp
+Each call waits for the guard's answer or the end of the session; there is
+no timeout.
+.Pp
+A Broker must start helper processes with
+.Xr pdfork 2
+from a thread other than the one that serves its queue: the guard decides
+the helpers' execs like any other, and a
+.Xr vfork 2
+or
+.Xr posix_spawn 3
+waits for that decision.
+.Sh RETURN VALUES
+.Fn execguard_broker_register ,
+.Fn execguard_broker_register_session
+and
+.Fn execguard_broker_deregister
+return 0 on success and -1 with
+.Va errno
+set otherwise.
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa regp
+is
+.Dv NULL ,
+.Fa token_fd
+is negative, or
+.Fa flags
+has an unknown bit; or the guard found no exec attach token in the request.
+.It Bq Er ESRCH
+The token's queue has died.
+.It Bq Er EPERM
+The token was not minted by the registering process's image, or the guard's
+configuration does not list the Broker.
+.It Bq Er EPROTONOSUPPORT
+The guard speaks another version of the protocol.
+.It Bq Er EPROTO
+The guard's answer was malformed.
+.El
+.Pp
+The errors of
+.Xr service_open 3
+and of the session's transport are returned as they are.
+.Sh SEE ALSO
+.Xr libdq 3 ,
+.Xr dq 4 ,
+.Xr bsdexecguard 8
+.Sh HISTORY
+The library appeared in 5BSD.

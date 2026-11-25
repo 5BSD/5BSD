@@ -1,0 +1,95 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.Dd November 25, 2026
+.Dt BSDEXECGUARD 8
+.Os
+.Sh NAME
+.Nm bsdexecguard
+.Nd the reference exec guard
+.Sh SYNOPSIS
+.Nm
+.Op Fl f Ar config
+.Sh DESCRIPTION
+.Nm
+is the exec guard of
+.Xr dq 4 :
+the one process that decides the execs of the host's unattached processes
+and hands some of them, at their exec, to the Capability Brokers registered
+with it.
+It is a reference and a test vehicle, not the product: the decision logic
+that analyses programs is meant to replace its rules.
+.Pp
+At start it reads
+.Ar config
+.Pq Pa /etc/execguard.ucl by default, Xr execguard.ucl 5
+and the programs' declarations in
+.Pa /usr/share/execguard/policy.d
+and
+.Pa /usr/local/share/execguard/policy.d ,
+binds the exec guard queue prepared, arms it, exposes
+.Dq system.ExecGuard.Broker
+and declares itself ready.
+Until it is armed every exec runs as if there were no guard.
+.Pp
+A Broker registers an exec attach token
+.Pq Xr libexecguard 3 .
+The guard keeps it only when
+.Dv DQ_IOC_EXEC_TOKEN_INFO
+says it is live, the image that sends the registration is the one that
+minted it, and the configuration lists the session's label under
+.Ic brokers ;
+otherwise it answers
+.Er EINVAL ,
+.Er ESRCH
+or
+.Er EPERM .
+A label has one registration; a new one replaces it, and a registration
+ends with its session.
+.Pp
+Each exec is decided by a pool of worker threads.
+An exec the kernel will not attach passes.
+Otherwise a program declared
+.Dq never
+passes; a program declared
+.Dq required
+goes to the Broker its declaration names, or is denied
+.Pq Er EACCES ;
+any other exec is matched against the
+.Ic assign
+rules, the first match naming a Broker.
+A Broker gets the exec only when it is registered, its jail is the exec's
+or above it, the exec is not one of its own helpers and
+.Dv DQ_IOC_EXEC_OFFER_CHECK
+finds the attach allowed; the guard then answers
+.Dv DQ_EXEC_ATTACH
+with its token.
+Otherwise the exec passes, or is denied when
+.Ic no_taker
+is
+.Dq deny
+or the program is required.
+Nothing is muted.
+.Sh FILES
+.Bl -tag -width "/usr/local/share/execguard/policy.d" -compact
+.It Pa /etc/execguard.ucl
+the configuration
+.It Pa /usr/share/execguard/policy.d
+the base system's program declarations
+.It Pa /usr/local/share/execguard/policy.d
+the packages' program declarations
+.El
+.Sh SEE ALSO
+.Xr libexecguard 3 ,
+.Xr dq 4 ,
+.Xr execguard.ucl 5
+.Sh HISTORY
+.Nm
+appeared in 5BSD.
+.Sh CAVEATS
+This version decides alone
+.Pq Ic consult No = Dq never :
+it makes no offers to Brokers.
+It is not yet started by
+.Xr switchboard 8 ,
+and without a Core authority with the exec guard role it can bind only on
+a test kernel.

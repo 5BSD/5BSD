@@ -1,0 +1,87 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.Dd November 25, 2026
+.Dt EXECGUARD.UCL 5
+.Os
+.Sh NAME
+.Nm execguard.ucl
+.Nd bsdexecguard configuration and program declarations
+.Sh DESCRIPTION
+The configuration of
+.Xr bsdexecguard 8
+is a UCL file with these keys; any other key is an error.
+.Bl -tag -width "execguard_workers"
+.It Ic consult
+.Dq never ,
+the only value of this version: the guard decides alone.
+.It Ic execguard_workers
+Worker threads, 1 to 1024; by default
+.Va security.execguard.hold_max ,
+so that no decision waits behind another.
+.It Ic no_taker
+.Dq pass
+(the default) or
+.Dq deny :
+what an exec an
+.Ic assign
+rule named a Broker for gets when that Broker cannot take it.
+.It Ic brokers
+An object of Broker labels, each with an integer
+.Ic priority .
+A Broker not listed cannot register.
+.It Ic assign
+A list of rules, each with
+.Ic broker
+(a label) and any of
+.Ic jail
+(a jail id),
+.Ic uid
+(the real user id) and
+.Ic path_prefix
+(an absolute prefix of the program's global name).
+Every key given must match; the first matching rule decides.
+.It Ic allow_never
+Names of local program declarations whose
+.Dq never
+counts.
+.It Ic code_runners
+Programs, by absolute path, that run code they are given and that no
+.Dq never
+may cover, beyond the built-in shells and interpreters.
+.El
+.Pp
+A program declaration is a
+.Pa .ucl
+file in
+.Pa /usr/share/execguard/policy.d
+or
+.Pa /usr/local/share/execguard/policy.d
+with entries
+.Bd -literal -offset indent
+program "/usr/local/bin/tool" {
+	broker = "required";	# or "optional", or "never"
+	broker_label = "org.example.broker";
+}
+.Ed
+.Pp
+A file counts only when it is a regular file owned by root that neither its
+group nor others may write.
+A
+.Dq never
+from the local directory counts only when the file's name, without
+.Pa .ucl ,
+is listed in
+.Ic allow_never ,
+and never for a code runner.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+consult = "never";
+brokers {
+	"org.example.broker" { priority = 10; }
+}
+assign [
+	{ path_prefix = "/usr/local/libexec/tool/"; broker = "org.example.broker"; }
+]
+.Ed
+.Sh SEE ALSO
+.Xr bsdexecguard 8

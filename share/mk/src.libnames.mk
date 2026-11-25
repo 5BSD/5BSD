@@ -169,6 +169,7 @@ _LIBRARIES=	\
 		devstat \
 		dl \
 		dq \
+		execguard \
 		dtrace \
 		dwarf \
 		edit \
@@ -375,6 +376,7 @@ _DP_kldmgr=	service
 _DP_notify=	pthread service fidl_bsd cplusplus
 _DP_cache=	notify service pthread
 _DP_dq=	capability pthread
+_DP_execguard=	service fidl_bsd cplusplus
 _DP_oes= service fidl_bsd cplusplus
 _DP_rebootctl=	service
 _DP_tracecmp=	dtrace service fidl_bsd cplusplus
