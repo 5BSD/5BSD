@@ -1447,6 +1447,13 @@ capsule_lifecycle(int op)
 	return (0);
 }
 
+bool
+capsule_lifecycle_pending(void)
+{
+
+	return (requested_transition != 0);
+}
+
 /*
  * Dispatch one non-SIGCHLD kevent for the Capsule engine.  Mirrors the
  * non-signal dispatch in event.c's event_loop().

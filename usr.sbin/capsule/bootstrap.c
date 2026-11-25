@@ -1114,6 +1114,48 @@ bootstrap_teardown_and_restart(int kq, int status)
 	if (od.shutting_down)
 		return;
 
+	/*
+	 * Once the boot has converged, SwitchBoard is the running system's
+	 * service manager, and its units go down with it: losing it outside an
+	 * orderly shutdown is fatal to the system, as launchd's or systemd's
+	 * death is (owner decision 2026-11-25).  Orderly means after PID 1
+	 * accepted a lifecycle transition (od.shutting_down is set later, when
+	 * the world is stopped).  PID 1 says why on the console and reboots
+	 * through the ordinary reboot path, which stops what is left outside
+	 * SwitchBoard's tree (the kernel has killed what SwitchBoard started),
+	 * runs /etc/rc.shutdown and syncs.  Before convergence the restart
+	 * policy below still applies.
+	 */
+	if (bs.boot_complete && getpid() == 1 && !capsule_lifecycle_pending()) {
+		char why[64];
+		int cfd;
+
+		if (WIFSIGNALED(status))
+			snprintf(why, sizeof(why), "killed by signal %d%s",
+			    WTERMSIG(status),
+			    WCOREDUMP(status) ? " (core dumped)" : "");
+		else
+			snprintf(why, sizeof(why), "exited with status %d",
+			    WEXITSTATUS(status));
+		syslog(LOG_CRIT, "bootstrap: switchboard %s after boot; "
+		    "rebooting", why);
+		/*
+		 * syslogd can be going down with SwitchBoard's tree, so the
+		 * reason also goes to the console directly, without waiting
+		 * on it, as syslog(3)'s LOG_CONS fallback writes.
+		 */
+		cfd = open(_PATH_CONSOLE, O_WRONLY | O_NONBLOCK | O_NOCTTY |
+		    O_CLOEXEC);
+		if (cfd >= 0) {
+			(void)dprintf(cfd, "capsule: switchboard %s after boot; "
+			    "rebooting\r\n", why);
+			(void)close(cfd);
+		}
+		CAPSULE_PROBE_ERROR("bootstrap", "switchboard lost after boot");
+		(void)capsule_lifecycle(CTL_OP_REBOOT);
+		return;
+	}
+
 	/* Check uptime for backoff. */
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	uptime = now.tv_sec - bs.last_start.tv_sec;

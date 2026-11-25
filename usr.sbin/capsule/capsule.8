@@ -668,6 +668,27 @@ doubles up to a maximum of 30 seconds.
 After 10 consecutive fast crashes, the circuit breaker trips and
 .Nm
 gives up restarting.
+That policy applies until the boot converges.
+After that, as PID 1,
+.Nm
+treats the loss of
+.Xr switchboard 8
+outside an orderly shutdown (one that
+.Nm
+accepted a lifecycle request for) as fatal: it logs the exit status or
+signal
+.Pq Dq switchboard killed by signal N after boot; rebooting
+and reboots the system through the ordinary reboot path (the death sweep,
+.Pa /etc/rc.shutdown ,
+.Pa /etc/rc.final ) .
+What
+.Xr switchboard 8
+started has already been killed by then: the kernel ends its units with
+it, at once, when it exits.
+That path reaches only the processes outside its tree, such as login
+sessions and the daemons
+.Pa /etc/rc
+started.
 .Pp
 Each start of
 .Xr switchboard 8

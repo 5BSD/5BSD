@@ -284,6 +284,7 @@ single source of truth for lifecycle (`usr.sbin/capsule/bootstrap.c`,
 
 | Condition | Action |
 |---|---|
+| the boot had converged, Capsule is PID 1 and has accepted no lifecycle request (that would make the exit part of an orderly shutdown) | fatal: `bootstrap: switchboard killed by signal N after boot; rebooting` (or `exited with status N`), then the ordinary reboot path (death sweep, `/etc/rc.shutdown`, `/etc/rc.final`, `reboot(2)`), which reaches only what runs outside switchboard's tree: the kernel has already killed the units with it; the rows below apply before convergence and to the daemon personality |
 | switchboard ran at least 5 s (`BOOTSTRAP_MIN_UPTIME`) | crash counter reset, immediate restart |
 | died within 5 s | delay `1 << (count - 1)` s, capped at 30 s (`BOOTSTRAP_MAX_DELAY`) |
 | 10 consecutive fast failures (`BOOTSTRAP_MAX_FAILURES`) | circuit breaker trips; `bootstrap: switchboard failed 10 times, giving up` |
@@ -316,9 +317,11 @@ See [Discovery and the Lookup Channel](discovery-and-lookup.md).
 
 If the breaker trips before convergence, `establish_capsule()` logs
 `switchboard did not converge; entering recovery` and drops to the
-single-user shell. After convergence it leaves the system in multi-user with
-rc-started services running and the plane down; `Capsule engine started;
-switchboard pid N` in the log marks each successful start.
+single-user shell. After convergence PID 1 does not restart switchboard at
+all: its loss reboots the system (first row of the table), so the restart
+described above happens only before convergence and in the daemon
+personality. `Capsule engine started; switchboard pid N` in the log marks
+each successful start.
 
 ## Coexistence with rc
 
