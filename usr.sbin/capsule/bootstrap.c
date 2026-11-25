@@ -29,6 +29,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <kenv.h>
+#include <paths.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -188,7 +189,7 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	 * stderr so switchboard's LOG_PERROR output reaches the same
 	 * destination as capsule's (useful for test log capture).
 	 */
-	nullfd = open("/dev/null", O_RDWR);
+	nullfd = open(_PATH_DEVNULL, O_RDWR);
 	if (nullfd == -1)
 		_exit(126);
 	if (dup2(nullfd, STDIN_FILENO) == -1 ||
@@ -593,7 +594,7 @@ bootstrap_reserve(bool acquire)
 				(void)close(bs.reserve_fd[i]);
 			bs.reserve_fd[i] = -1;
 		} else if (bs.reserve_fd[i] < 0 &&
-		    (bs.reserve_fd[i] = open("/dev/null",
+		    (bs.reserve_fd[i] = open(_PATH_DEVNULL,
 		    O_RDONLY | O_CLOEXEC | O_CLOFORK)) == -1)
 			syslog(LOG_CRIT, "bootstrap: descriptor reserve for "
 			    "issuer creates lost: %m; a create may fail with "
@@ -1034,8 +1035,8 @@ bootstrap_start(int kq)
 
 	if (kevent(kq, kev, 2, NULL, 0, NULL) == -1) {
 		syslog(LOG_ERR, "bootstrap: kevent register: %m");
+		/* PD_NOWAITPID: closing the descriptor disposes of it. */
 		pdkill(pd_fd, SIGKILL);
-		waitpid(pid, NULL, WNOHANG);
 		close(pd_fd);
 		close(capsule_end);
 		bs.started = false;
