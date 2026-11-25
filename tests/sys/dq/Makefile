@@ -54,6 +54,7 @@ ATF_TESTS_C+=	dq_standing_test
 ATF_TESTS_C+=	dq_ptrace_test
 ATF_TESTS_C+=	dq_execpin_test
 ATF_TESTS_C+=	dq_present_test
+ATF_TESTS_C+=	dq_execguard_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -157,6 +158,9 @@ TEST_METADATA.dq_getcwd_test+=	is_exclusive="true"
 # run alone (R2-5).
 TEST_METADATA.dq_present_test+=	is_exclusive="true"
 TEST_METADATA.dq_kclass_test+=	is_exclusive="true"
+# The exec guard is one per host: while a case binds it, every exec in the
+# guest is posted to the case's guard.
+TEST_METADATA.dq_execguard_test+=	is_exclusive="true"
 # Runs whole suites in a served root and in chroot(8): alone, with time.
 TEST_METADATA.dq_tree_suites_test+=	is_exclusive="true" timeout="7200"
 # Runs one served-root case 200 times beside CPU burners; only with

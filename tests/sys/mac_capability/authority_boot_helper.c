@@ -1647,8 +1647,9 @@ dq_strip_pins(int issuer)
 /*
  * The constraint's flags word (lg-1 pins).
  *
- * lg-1 and the base-exclusion work made three bits roles:
- * CAP_AUTH_ROLE_DQ_SUPERVISOR, CAP_AUTH_ROLE_CORE and CAP_AUTH_ROLE_SYSTEM.
+ * lg-1, the base-exclusion work and the exec guard (BX-1a) made five bits
+ * roles: CAP_AUTH_ROLE_DQ_SUPERVISOR, CAP_AUTH_ROLE_DQ_EXECATTACH,
+ * CAP_AUTH_ROLE_CORE, CAP_AUTH_ROLE_EXECGUARD and CAP_AUTH_ROLE_SYSTEM.
  * A request with one of them alone and one image is now treated as one with flags zero,
  * so in the loop below it gets the answers of the controls; with two
  * images it is EINVAL.  supervisor_role_tests() covers what it grants.
@@ -1667,6 +1668,14 @@ dq_strip_pins(int issuer)
  * No operation derives or narrows a constrained authority: the constraint
  * is written once, and installed or not, a second one is EALREADY.
  */
+/* The exec guard's roles (<sys/cap_authority.h> from BX-1a). */
+#ifndef CAP_AUTH_ROLE_DQ_EXECATTACH
+#define	CAP_AUTH_ROLE_DQ_EXECATTACH	0x00000020
+#endif
+#ifndef CAP_AUTH_ROLE_EXECGUARD
+#define	CAP_AUTH_ROLE_EXECGUARD		0x00000100
+#endif
+
 static void
 constraint_flags_pins(int issuer)
 {
@@ -1697,7 +1706,10 @@ constraint_flags_pins(int issuer)
 	for (i = 0; i < 32 + nitems(several); i++) {
 		flags = i < 32 ? (uint32_t)1 << i : several[i - 32];
 		role = flags == CAP_AUTH_ROLE_DQ_SUPERVISOR ||
-		    flags == CAP_AUTH_ROLE_CORE || flags == CAP_AUTH_ROLE_SYSTEM;
+		    flags == CAP_AUTH_ROLE_DQ_EXECATTACH ||
+		    flags == CAP_AUTH_ROLE_CORE ||
+		    flags == CAP_AUTH_ROLE_EXECGUARD ||
+		    flags == CAP_AUTH_ROLE_SYSTEM;
 		memset(&c, 0, sizeof(c));
 		c.token_fd = token; c.nexec = 1; c.executable_fds[0] = image;
 		c.flags = flags;

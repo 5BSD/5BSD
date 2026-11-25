@@ -1,0 +1,2279 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ *
+ * The exec guard (capability-broker-rules.md rev 3.1, exec-guard-start-plan
+ * slices BX-1a, BX-3 and BX-4a): the exec hold's caps and deadline, the
+ * guard binding and its legitimacy, exec attach tokens, and the decision
+ * of a held exec (PASS, DENY, ATTACH), with the failure rows a silent or
+ * dead guard takes.
+ *
+ * Each case names the slice whose change it shows; on a kernel before that
+ * slice it fails (the ioctls answer ENOTTY, the sysctls do not exist).
+ *
+ * Tiers.  Binding a guard and minting a token need, on a production
+ * kernel, a Core process with the CAP_AUTH_ROLE_EXECGUARD role and a
+ * Broker with CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_DQ_EXECATTACH;
+ * only SwitchBoard gives those (BX-7b).  A test kernel (options
+ * DQ_TEST_OPEN) booted with debug.dq.unverified_open=1 lets root do both,
+ * which is the knob tier (KERNEL_TIER=test); the cases that need it skip
+ * elsewhere with DEFERRED_KNOB_TIER.  The *_by_tier cases run on both and
+ * check the answer of each.
+ *
+ * The test process is the scripted guard: a thread reads its queue and
+ * answers every exec it was not told about with PASS, so an exec elsewhere
+ * in the guest is never held for long.  An exec the test owns is started
+ * as a grandchild (the guard's own children are exempt, row 5), which
+ * waits for a word on a pipe before it calls execve(2), so the guard
+ * knows its pid first; the test process is a reaper and collects it.  A
+ * Broker is a child process that opens its own queue, mints a token,
+ * sends it to the test over a socket and answers the RESOLVE events of the
+ * processes attached to it with PASS, counting those that name a marker.
+ */
+
+#include <sys/param.h>
+#include <sys/event.h>
+#include <sys/procctl.h>
+#include <sys/procdesc.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+
+#include <atf-c.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "dqt.h"
+
+#define	HELPER		"dq_execpin_helper"
+#define	PIN_USER	1001
+#define	MARKER		"dqeg-marker"
+
+extern char **environ;
+
+/*
+ * Tiers
+ */
+
+/* 1: a test kernel with test access (the knob tier); 0: the main tier. */
+static int
+eg_knob_tier(void)
+{
+	size_t len;
+	int v;
+
+	len = sizeof(v);
+	if (sysctlbyname("debug.dq.unverified_open", &v, &len, NULL, 0) != 0) {
+		if (errno == ENOENT)
+			return (0);
+		atf_tc_fail("debug.dq.unverified_open: %s", strerror(errno));
+	}
+	if (v != 1)
+		atf_tc_fail("test kernel without test access: set "
+		    "debug.dq.unverified_open=\"1\" in loader.conf");
+	return (1);
+}
+
+static void
+eg_require_knob_tier(void)
+{
+
+	if (!eg_knob_tier())
+		atf_tc_skip("DEFERRED_KNOB_TIER: binding a guard or minting a "
+		    "token as root needs options DQ_TEST_OPEN (GENERIC-TEST, "
+		    "KERNEL_TIER=test) with debug.dq.unverified_open=1");
+}
+
+/*
+ * Sysctls
+ */
+
+static uint64_t
+eg_sysctl_u64(const char *name)
+{
+	uint64_t v;
+	size_t len;
+
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0,
+	    "%s: %s", name, strerror(errno));
+	ATF_REQUIRE_EQ_MSG(sizeof(v), len, "%s: %zu bytes", name, len);
+	return (v);
+}
+
+static int
+eg_sysctl_int(const char *name)
+{
+	size_t len;
+	int v;
+
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0,
+	    "%s: %s", name, strerror(errno));
+	ATF_REQUIRE_EQ_MSG(sizeof(v), len, "%s: %zu bytes", name, len);
+	return (v);
+}
+
+/* Set an int sysctl; the errno, or 0. */
+static int
+eg_sysctl_set(const char *name, int v)
+{
+
+	return (sysctlbyname(name, NULL, NULL, &v, sizeof(v)) == 0 ? 0 :
+	    errno);
+}
+
+/* A counter of the guard's decisions (kern.dq.exec.<name>). */
+static uint64_t
+eg_counter(const char *name)
+{
+	char buf[64];
+
+	snprintf(buf, sizeof(buf), "kern.dq.exec.%s", name);
+	return (eg_sysctl_u64(buf));
+}
+
+/*
+ * Raw ioctls, so the cases build against the header alone.
+ */
+
+static int
+eg_bind(int q, uint32_t flags)
+{
+	struct dq_execguard_bind b;
+
+	memset(&b, 0, sizeof(b));
+	b.dgb_version = DQ_API_VERSION;
+	b.dgb_flags = flags;
+	return (ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) == 0 ? 0 : errno);
+}
+
+static int
+eg_arm(int q)
+{
+
+	return (ioctl(q, DQ_IOC_EXECGUARD_ARM) == 0 ? 0 : errno);
+}
+
+static int
+eg_mint(int q, int *fdp, uint64_t *idp, uint64_t *ownerp)
+{
+	struct dq_attach_token t;
+
+	memset(&t, 0, sizeof(t));
+	t.dat_version = DQ_API_VERSION;
+	t.dat_fd = -1;
+	if (ioctl(q, DQ_IOC_EXEC_ATTACH_TOKEN, &t) != 0)
+		return (errno);
+	*fdp = t.dat_fd;
+	if (idp != NULL)
+		*idp = t.dat_token_id;
+	if (ownerp != NULL)
+		*ownerp = t.dat_owner_token;
+	return (0);
+}
+
+static int
+eg_token_info(int q, int fd, struct dq_attach_token_info *ti)
+{
+
+	memset(ti, 0, sizeof(*ti));
+	ti->dti_fd = fd;
+	return (ioctl(q, DQ_IOC_EXEC_TOKEN_INFO, ti) == 0 ? 0 : errno);
+}
+
+static int
+eg_exec_fd(int q, uint64_t event, uint32_t which, int tokenfd, int *fdp)
+{
+	struct dq_exec_fd xf;
+
+	memset(&xf, 0, sizeof(xf));
+	xf.dxf_event = event;
+	xf.dxf_which = which;
+	xf.dxf_tokenfd = tokenfd;
+	xf.dxf_fd = -1;
+	if (ioctl(q, DQ_IOC_EXEC_FD, &xf) != 0)
+		return (errno);
+	*fdp = xf.dxf_fd;
+	return (0);
+}
+
+static int
+eg_offer_check(int q, uint64_t event, int tokenfd, uint32_t *resultp)
+{
+	struct dq_exec_offer_check oc;
+
+	memset(&oc, 0, sizeof(oc));
+	oc.doc_event = event;
+	oc.doc_tokenfd = tokenfd;
+	if (ioctl(q, DQ_IOC_EXEC_OFFER_CHECK, &oc) != 0)
+		return (errno);
+	*resultp = oc.doc_result;
+	return (0);
+}
+
+static void
+eg_answer_init(struct dq_exec_answer *a, uint32_t verdict)
+{
+
+	memset(a, 0, sizeof(*a));
+	a->dxa_verdict = verdict;
+	a->dxa_rootfd = a->dxa_cwdfd = a->dxa_bootfd = -1;
+	a->dxa_tokenfd = -1;
+}
+
+/* REPLY with any length (the validation cases); the errno, or 0. */
+static int
+eg_reply_raw(int q, uint64_t id, int error, const void *data, size_t len)
+{
+	struct dq_reply r;
+
+	memset(&r, 0, sizeof(r));
+	r.dr_version = DQ_API_VERSION;
+	r.dr_id = id;
+	r.dr_errno = error;
+	r.dr_len = (uint32_t)len;
+	r.dr_data = data;
+	return (ioctl(q, DQ_IOC_REPLY, &r) == 0 ? 0 : errno);
+}
+
+/*
+ * The scripted guard
+ */
+
+/* An EXEC_DECIDE as the guard read it: header, body and strings. */
+struct eg_ev {
+	uint64_t		id;
+	struct dq_caller	caller;
+	struct dq_exec_event	ev;
+	char			strings[4096];
+	size_t			slen;
+};
+
+enum eg_mode {
+	EG_HOLD,		/* keep the target's event for the case */
+	EG_PASS,		/* answer it PASS at once */
+};
+
+/* The guard's record of every exec it saw, by pid (the latest wins). */
+#define	EG_RING		64
+struct eg_seen {
+	pid_t		 pid;
+	uint64_t	 parent_owner_token;
+	uint32_t	 flags;
+};
+
+struct eg_guard {
+	int		 q;
+	int		 stop[2];
+	pthread_t	 thr;
+	pthread_mutex_t	 mtx;
+	pthread_cond_t	 cv;
+	bool		 running;
+	/* Under mtx. */
+	pid_t		 target;	/* the pid whose events the case owns */
+	enum eg_mode	 mode;
+	struct eg_ev	 held;		/* the target's last event */
+	unsigned	 target_events;
+	unsigned	 events;	/* every EXEC_DECIDE read */
+	unsigned	 passed_others;
+	struct dq_exec_result result;	/* the target's last EXEC_RESULT */
+	unsigned	 target_results;
+	struct eg_seen	 seen[EG_RING];
+	unsigned	 nseen;
+	int		 thread_error;	/* the reader's own failure */
+};
+
+static void
+eg_record(const struct dq_event *e, struct eg_ev *out)
+{
+	const void *body;
+	size_t bodylen;
+
+	memset(out, 0, sizeof(*out));
+	out->id = e->de_id;
+	out->caller = e->de_caller;
+	body = dq_event_body(e, &bodylen);
+	if (bodylen >= sizeof(out->ev))
+		memcpy(&out->ev, body, sizeof(out->ev));
+	if (bodylen > sizeof(out->ev)) {
+		out->slen = MIN(bodylen - sizeof(out->ev),
+		    sizeof(out->strings));
+		memcpy(out->strings, (const char *)body + sizeof(out->ev),
+		    out->slen);
+	}
+}
+
+static int
+eg_reply_answer(int q, uint64_t id, const struct dq_exec_answer *a)
+{
+
+	return (eg_reply_raw(q, id, 0, a, sizeof(*a)));
+}
+
+static void *
+eg_guard_main(void *arg)
+{
+	struct eg_guard *g = arg;
+	struct dq_exec_answer pass;
+	const struct dq_event *e;
+	struct pollfd pfd[2];
+	struct eg_ev rec;
+	const void *body;
+	size_t bodylen, bufsize;
+	ssize_t n;
+	char *buf;
+	bool answer, mine;
+
+	bufsize = 1024 * 1024;
+	buf = malloc(bufsize);
+	eg_answer_init(&pass, DQ_EXEC_PASS);
+	for (;;) {
+		pfd[0].fd = g->q;
+		pfd[0].events = POLLIN;
+		pfd[1].fd = g->stop[0];
+		pfd[1].events = POLLIN;
+		if (poll(pfd, 2, INFTIM) == -1) {
+			if (errno == EINTR)
+				continue;
+			pthread_mutex_lock(&g->mtx);
+			g->thread_error = errno;
+			pthread_mutex_unlock(&g->mtx);
+			break;
+		}
+		if (pfd[1].revents != 0)
+			break;
+		if (pfd[0].revents == 0)
+			continue;
+		n = read(g->q, buf, bufsize);
+		if (n == -1) {
+			if (errno == EINTR || errno == EAGAIN)
+				continue;
+			pthread_mutex_lock(&g->mtx);
+			g->thread_error = errno;
+			pthread_cond_broadcast(&g->cv);
+			pthread_mutex_unlock(&g->mtx);
+			break;
+		}
+		for (e = dq_event_first(buf, (size_t)n); e != NULL;
+		    e = dq_event_next(buf, (size_t)n, e)) {
+			if (e->de_op == DQ_OP_EXEC_RESULT) {
+				body = dq_event_body(e, &bodylen);
+				pthread_mutex_lock(&g->mtx);
+				if (bodylen >= sizeof(g->result) &&
+				    ((const struct dq_exec_result *)body)->
+				    dxr_event == g->held.id &&
+				    g->target_events != 0) {
+					memcpy(&g->result, body,
+					    sizeof(g->result));
+					g->target_results++;
+					pthread_cond_broadcast(&g->cv);
+				}
+				pthread_mutex_unlock(&g->mtx);
+				continue;
+			}
+			if (e->de_op != DQ_OP_EXEC_DECIDE)
+				continue;
+			eg_record(e, &rec);
+			pthread_mutex_lock(&g->mtx);
+			g->events++;
+			g->seen[g->nseen % EG_RING].pid = rec.ev.dxe_pid;
+			g->seen[g->nseen % EG_RING].parent_owner_token =
+			    rec.ev.dxe_parent_owner_token;
+			g->seen[g->nseen % EG_RING].flags = rec.ev.dxe_flags;
+			g->nseen++;
+			mine = g->target != 0 && rec.ev.dxe_pid == g->target;
+			if (mine) {
+				g->held = rec;
+				g->target_events++;
+			} else
+				g->passed_others++;
+			answer = !mine || g->mode == EG_PASS;
+			pthread_cond_broadcast(&g->cv);
+			pthread_mutex_unlock(&g->mtx);
+			if (answer)
+				(void)eg_reply_answer(g->q, rec.id, &pass);
+		}
+	}
+	free(buf);
+	return (NULL);
+}
+
+/* Open a queue, bind it with flags and start the reader. */
+static void
+eg_guard_start(struct eg_guard *g, uint32_t flags)
+{
+	int error;
+
+	memset(g, 0, sizeof(*g));
+	g->q = dqt_open_queue();
+	error = eg_bind(g->q, flags);
+	ATF_REQUIRE_EQ_MSG(0, error, "EXECGUARD_BIND: %s", strerror(error));
+	ATF_REQUIRE_EQ(0, pipe2(g->stop, O_CLOEXEC));
+	ATF_REQUIRE_EQ(0, pthread_mutex_init(&g->mtx, NULL));
+	ATF_REQUIRE_EQ(0, pthread_cond_init(&g->cv, NULL));
+	g->mode = EG_HOLD;
+	ATF_REQUIRE_EQ(0, pthread_create(&g->thr, NULL, eg_guard_main, g));
+	g->running = true;
+}
+
+static void
+eg_guard_stop(struct eg_guard *g)
+{
+
+	if (!g->running)
+		return;
+	ATF_REQUIRE_EQ(1, write(g->stop[1], "x", 1));
+	ATF_REQUIRE_EQ(0, pthread_join(g->thr, NULL));
+	g->running = false;
+	(void)close(g->stop[0]);
+	(void)close(g->stop[1]);
+	(void)close(g->q);
+	g->q = -1;
+}
+
+static void
+eg_guard_target(struct eg_guard *g, pid_t pid, enum eg_mode mode)
+{
+
+	pthread_mutex_lock(&g->mtx);
+	g->target = pid;
+	g->mode = mode;
+	g->target_events = 0;
+	g->target_results = 0;
+	memset(&g->held, 0, sizeof(g->held));
+	memset(&g->result, 0, sizeof(g->result));
+	pthread_mutex_unlock(&g->mtx);
+}
+
+/* Wait (bounded: a hang detector) until the target posted n events. */
+static void
+eg_guard_wait_event(struct eg_guard *g, unsigned n, struct eg_ev *out)
+{
+	struct timespec ts;
+	int error;
+
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_REALTIME, &ts));
+	ts.tv_sec += DQT_WAIT_MS / 1000 * 6;
+	pthread_mutex_lock(&g->mtx);
+	error = 0;
+	while (g->target_events < n && g->thread_error == 0 && error == 0)
+		error = pthread_cond_timedwait(&g->cv, &g->mtx, &ts);
+	if (out != NULL)
+		*out = g->held;
+	n = g->target_events >= n ? n : 0;
+	error = g->thread_error;
+	pthread_mutex_unlock(&g->mtx);
+	ATF_REQUIRE_EQ_MSG(0, error, "guard reader: %s", strerror(error));
+	ATF_REQUIRE_MSG(n != 0, "the target's exec was not posted");
+}
+
+/* Wait (bounded) until the guard saw an exec of pid; its record. */
+static void
+eg_guard_wait_pid(struct eg_guard *g, pid_t pid, struct eg_seen *out)
+{
+	struct timespec ts;
+	unsigned i, first;
+	int error;
+	bool found;
+
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_REALTIME, &ts));
+	ts.tv_sec += DQT_WAIT_MS / 1000 * 6;
+	pthread_mutex_lock(&g->mtx);
+	error = 0;
+	found = false;
+	for (;;) {
+		first = g->nseen > EG_RING ? g->nseen - EG_RING : 0;
+		for (i = first; i < g->nseen && !found; i++) {
+			if (g->seen[i % EG_RING].pid == pid) {
+				*out = g->seen[i % EG_RING];
+				found = true;
+			}
+		}
+		if (found || error != 0 || g->thread_error != 0)
+			break;
+		error = pthread_cond_timedwait(&g->cv, &g->mtx, &ts);
+	}
+	pthread_mutex_unlock(&g->mtx);
+	ATF_REQUIRE_MSG(found, "the guard never saw an exec of pid %d",
+	    (int)pid);
+}
+
+static void
+eg_guard_wait_result(struct eg_guard *g, struct dq_exec_result *out)
+{
+	struct timespec ts;
+	int error;
+	bool got;
+
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_REALTIME, &ts));
+	ts.tv_sec += DQT_WAIT_MS / 1000 * 6;
+	pthread_mutex_lock(&g->mtx);
+	error = 0;
+	while (g->target_results == 0 && g->thread_error == 0 && error == 0)
+		error = pthread_cond_timedwait(&g->cv, &g->mtx, &ts);
+	got = g->target_results != 0;
+	*out = g->result;
+	pthread_mutex_unlock(&g->mtx);
+	ATF_REQUIRE_MSG(got, "no EXEC_RESULT for the target's exec");
+}
+
+/* The n-th NUL-terminated string of an event's strings. */
+static const char *
+eg_ev_string(const struct eg_ev *r, int idx)
+{
+	const char *s, *end;
+	int i;
+
+	s = r->strings;
+	end = r->strings + r->slen;
+	for (i = 0; i < idx && s < end; i++)
+		s += strnlen(s, (size_t)(end - s)) + 1;
+	return (s < end ? s : "");
+}
+
+/*
+ * Targets: grandchildren of the test, collected through the reaper.
+ */
+
+typedef void (*eg_pre_fn)(void *arg);
+
+struct eg_target {
+	pid_t	pid;
+	int	go;		/* write end: a byte starts the exec */
+	int	err;		/* read end: the exec's errno, or EOF */
+	int	out;		/* read end: the image's stdout */
+};
+
+struct eg_run {
+	int	exec_errno;
+	int	status;
+	char	out[512];
+};
+
+static void
+eg_reaper(void)
+{
+
+	if (procctl(P_PID, getpid(), PROC_REAP_ACQUIRE, NULL) != 0 &&
+	    errno != EBUSY)
+		atf_tc_fail("PROC_REAP_ACQUIRE: %s", strerror(errno));
+}
+
+static void
+eg_target_start(struct eg_target *t, const char *path, char *const argv[],
+    eg_pre_fn pre, void *arg)
+{
+	int go[2], err[2], out[2], pidp[2], e;
+	pid_t mid, pid;
+	char c;
+
+	eg_reaper();
+	ATF_REQUIRE_EQ(0, pipe(go));
+	ATF_REQUIRE_EQ(0, pipe2(err, O_CLOEXEC));
+	ATF_REQUIRE_EQ(0, pipe(out));
+	ATF_REQUIRE_EQ(0, pipe(pidp));
+	mid = fork();
+	ATF_REQUIRE(mid != -1);
+	if (mid == 0) {
+		pid = fork();
+		if (pid == -1)
+			_exit(125);
+		if (pid != 0) {
+			(void)write(pidp[1], &pid, sizeof(pid));
+			_exit(0);
+		}
+		(void)close(go[1]);
+		(void)close(err[0]);
+		(void)close(out[0]);
+		(void)close(pidp[0]);
+		(void)close(pidp[1]);
+		if (dup2(out[1], STDOUT_FILENO) == -1)
+			_exit(125);
+		if (read(go[0], &c, 1) != 1)
+			_exit(125);
+		(void)close(go[0]);
+		if (pre != NULL)
+			pre(arg);
+		execve(path, argv, environ);
+		e = errno;
+		(void)write(err[1], &e, sizeof(e));
+		_exit(126);
+	}
+	(void)close(go[0]);
+	(void)close(err[1]);
+	(void)close(out[1]);
+	(void)close(pidp[1]);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(t->pid),
+	    dqt_read_full(pidp[0], &t->pid, sizeof(t->pid)));
+	(void)close(pidp[0]);
+	ATF_REQUIRE_EQ(mid, waitpid(mid, NULL, 0));
+	t->go = go[1];
+	t->err = err[0];
+	t->out = out[0];
+}
+
+static void
+eg_target_go(struct eg_target *t)
+{
+
+	ATF_REQUIRE_EQ(1, write(t->go, "g", 1));
+	(void)close(t->go);
+	t->go = -1;
+}
+
+static void
+eg_target_finish(struct eg_target *t, struct eg_run *r)
+{
+	ssize_t n;
+
+	memset(r, 0, sizeof(*r));
+	n = read(t->err, &r->exec_errno, sizeof(r->exec_errno));
+	ATF_REQUIRE(n == 0 || n == sizeof(r->exec_errno));
+	(void)close(t->err);
+	(void)dqt_read_full(t->out, r->out, sizeof(r->out) - 1);
+	(void)close(t->out);
+	ATF_REQUIRE_EQ(t->pid, waitpid(t->pid, &r->status, 0));
+}
+
+static void
+eg_check_ran(const struct eg_run *r, const char *line)
+{
+	char buf[32];
+
+	ATF_REQUIRE_MSG(r->exec_errno == 0, "exec: %s",
+	    strerror(r->exec_errno));
+	ATF_CHECK_MSG(WIFEXITED(r->status) && WEXITSTATUS(r->status) == 0,
+	    "status: %s", dqt_status_str(r->status, buf, sizeof(buf)));
+	ATF_CHECK_MSG(strstr(r->out, line) != NULL, "output \"%s\", not "
+	    "\"%s\"", r->out, line);
+}
+
+/* The helper as ./image in the work directory, 0755 root. */
+static void
+eg_image(const atf_tc_t *tc)
+{
+
+	dqt_copy_helper(tc, HELPER, "image");
+	ATF_REQUIRE_EQ(0, chmod(".", 0755));
+}
+
+static char *eg_argv[] = { __DECONST(char *, "image"),
+    __DECONST(char *, MARKER), NULL };
+
+/* Start ./image as a held target of g, and wait for its event. */
+static void
+eg_held_target(struct eg_guard *g, struct eg_target *t, eg_pre_fn pre,
+    void *arg, struct eg_ev *ev)
+{
+
+	eg_target_start(t, "./image", eg_argv, pre, arg);
+	eg_guard_target(g, t->pid, EG_HOLD);
+	eg_target_go(t);
+	eg_guard_wait_event(g, 1, ev);
+}
+
+/*
+ * Brokers
+ */
+
+struct eg_broker {
+	pid_t		pid;
+	int		sock;		/* commands; EOF ends the Broker */
+	int		tokenfd;	/* in the test */
+	uint64_t	token_id;
+	uint64_t	owner_token;
+};
+
+struct eg_broker_hello {
+	int		error;
+	uint64_t	token_id;
+	uint64_t	owner_token;
+};
+
+static void
+eg_send_fd(int sock, int fd, const void *data, size_t len)
+{
+	char cbuf[CMSG_SPACE(sizeof(int))];
+	struct cmsghdr *cm;
+	struct msghdr mh;
+	struct iovec iov;
+
+	memset(&mh, 0, sizeof(mh));
+	memset(cbuf, 0, sizeof(cbuf));
+	iov.iov_base = __DECONST(void *, data);
+	iov.iov_len = len;
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	if (fd != -1) {
+		mh.msg_control = cbuf;
+		mh.msg_controllen = sizeof(cbuf);
+		cm = CMSG_FIRSTHDR(&mh);
+		cm->cmsg_level = SOL_SOCKET;
+		cm->cmsg_type = SCM_RIGHTS;
+		cm->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cm), &fd, sizeof(int));
+	}
+	if (sendmsg(sock, &mh, 0) != (ssize_t)len)
+		_exit(120);
+}
+
+/* -1 when no descriptor came. */
+static int
+eg_recv_fd(int sock, void *data, size_t len)
+{
+	char cbuf[CMSG_SPACE(sizeof(int))];
+	struct cmsghdr *cm;
+	struct msghdr mh;
+	struct iovec iov;
+	int fd;
+
+	memset(&mh, 0, sizeof(mh));
+	iov.iov_base = data;
+	iov.iov_len = len;
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cbuf;
+	mh.msg_controllen = sizeof(cbuf);
+	ATF_REQUIRE_EQ((ssize_t)len, recvmsg(sock, &mh, MSG_WAITALL));
+	fd = -1;
+	cm = CMSG_FIRSTHDR(&mh);
+	if (cm != NULL && cm->cmsg_type == SCM_RIGHTS)
+		memcpy(&fd, CMSG_DATA(cm), sizeof(int));
+	return (fd);
+}
+
+/*
+ * The Broker's loop: RESOLVE answered PASS, those naming MARKER counted;
+ * a command byte 'c' asks for the count, 's' forks a child that execs
+ * ./image (E34c) and answers its pid; EOF ends it.
+ */
+static void
+eg_broker_main(int sock)
+{
+	struct eg_broker_hello hello;
+	const struct dq_event *e;
+	struct pollfd pfd[2];
+	const char *path;
+	char *buf, cmd;
+	uint64_t marked;
+	ssize_t n;
+	pid_t pid;
+	int q, tokenfd;
+
+	q = dq_open();
+	memset(&hello, 0, sizeof(hello));
+	tokenfd = -1;
+	if (q == -1)
+		hello.error = errno;
+	else
+		hello.error = eg_mint(q, &tokenfd, &hello.token_id,
+		    &hello.owner_token);
+	eg_send_fd(sock, hello.error == 0 ? tokenfd : -1, &hello,
+	    sizeof(hello));
+	if (hello.error != 0)
+		_exit(0);
+	buf = malloc(1024 * 1024);
+	marked = 0;
+	for (;;) {
+		pfd[0].fd = q;
+		pfd[0].events = POLLIN;
+		pfd[1].fd = sock;
+		pfd[1].events = POLLIN;
+		if (poll(pfd, 2, INFTIM) == -1) {
+			if (errno == EINTR)
+				continue;
+			_exit(121);
+		}
+		if (pfd[1].revents != 0) {
+			if (read(sock, &cmd, 1) != 1)
+				_exit(0);
+			if (cmd == 'c') {
+				(void)write(sock, &marked, sizeof(marked));
+			} else if (cmd == 's') {
+				pid = fork();
+				if (pid == 0) {
+					execve("./image", eg_argv, environ);
+					_exit(126);
+				}
+				(void)write(sock, &pid, sizeof(pid));
+			}
+			continue;
+		}
+		if (pfd[0].revents == 0)
+			continue;
+		n = read(q, buf, 1024 * 1024);
+		if (n == -1)
+			continue;
+		for (e = dq_event_first(buf, (size_t)n); e != NULL;
+		    e = dq_event_next(buf, (size_t)n, e)) {
+			if (e->de_op != DQ_OP_RESOLVE)
+				continue;
+			if (dq_event_resolve(e, NULL, &path, NULL, NULL,
+			    NULL) == 0 && path != NULL &&
+			    strstr(path, MARKER) != NULL)
+				marked++;
+			(void)dq_reply_resolve_pass(q, e->de_id);
+		}
+	}
+}
+
+static void
+eg_broker_start(struct eg_broker *b)
+{
+	struct eg_broker_hello hello;
+	int sv[2];
+
+	memset(b, 0, sizeof(*b));
+	ATF_REQUIRE_EQ(0, socketpair(PF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0,
+	    sv));
+	b->pid = fork();
+	ATF_REQUIRE(b->pid != -1);
+	if (b->pid == 0) {
+		(void)close(sv[0]);
+		eg_broker_main(sv[1]);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	/*
+	 * Close-on-fork in the test: a target forked later would hold the
+	 * command socket open until its (held) exec ends, and the Broker
+	 * would not see the end of input that eg_broker_stop() gives.
+	 */
+	ATF_REQUIRE_EQ(0, fcntl(sv[0], F_SETFD, FD_CLOEXEC | FD_CLOFORK));
+	b->sock = sv[0];
+	b->tokenfd = eg_recv_fd(b->sock, &hello, sizeof(hello));
+	ATF_REQUIRE_EQ_MSG(0, hello.error, "Broker: open or mint: %s",
+	    strerror(hello.error));
+	ATF_REQUIRE(b->tokenfd != -1);
+	b->token_id = hello.token_id;
+	b->owner_token = hello.owner_token;
+}
+
+static uint64_t
+eg_broker_marked(struct eg_broker *b)
+{
+	uint64_t n;
+
+	ATF_REQUIRE_EQ(1, write(b->sock, "c", 1));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(n), dqt_read_full(b->sock, &n,
+	    sizeof(n)));
+	return (n);
+}
+
+/* The Broker is gone, and with it its queue and its tokens' life. */
+static void
+eg_broker_stop(struct eg_broker *b)
+{
+	int status;
+
+	if (b->pid == 0)
+		return;
+	(void)close(b->sock);
+	ATF_REQUIRE_EQ(b->pid, waitpid(b->pid, &status, 0));
+	dqt_require_exit0(status, "Broker");
+	b->pid = 0;
+}
+
+/* ATTACH naming tokenfd, with flags. */
+static int
+eg_attach(struct eg_guard *g, uint64_t id, int tokenfd, uint32_t flags)
+{
+	struct dq_exec_answer a;
+
+	eg_answer_init(&a, DQ_EXEC_ATTACH);
+	a.dxa_tokenfd = tokenfd;
+	a.dxa_flags = flags;
+	return (eg_reply_answer(g->q, id, &a));
+}
+
+static int
+eg_pass(struct eg_guard *g, uint64_t id)
+{
+	struct dq_exec_answer a;
+
+	eg_answer_init(&a, DQ_EXEC_PASS);
+	return (eg_reply_answer(g->q, id, &a));
+}
+
+/*
+ * BX-1a: the exec hold's caps and deadline
+ */
+
+ATF_TC(hold_caps_sysctls);
+ATF_TC_HEAD(hold_caps_sysctls, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-1a: security.execguard.hold_max, "
+	    "hold_max_uid and holds, kern.execguard.deadline_ms: defaults "
+	    "and ranges (fails before BX-1a: the names do not exist)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(hold_caps_sysctls, tc)
+{
+	int max, max_uid, deadline;
+
+	max = eg_sysctl_int("security.execguard.hold_max");
+	max_uid = eg_sysctl_int("security.execguard.hold_max_uid");
+	deadline = eg_sysctl_int("kern.execguard.deadline_ms");
+	ATF_CHECK(max >= 1);
+	ATF_CHECK_EQ_MSG(MAX(2, max / 4), max_uid, "hold_max %d, uid %d",
+	    max, max_uid);
+	ATF_CHECK_EQ(3000, deadline);
+	ATF_CHECK_EQ(0, eg_sysctl_int("security.execguard.holds"));
+
+	ATF_CHECK_EQ(EINVAL, eg_sysctl_set("kern.execguard.deadline_ms", 99));
+	ATF_CHECK_EQ(EINVAL, eg_sysctl_set("kern.execguard.deadline_ms",
+	    30001));
+	ATF_CHECK_EQ(0, eg_sysctl_set("kern.execguard.deadline_ms", 100));
+	ATF_CHECK_EQ(100, eg_sysctl_int("kern.execguard.deadline_ms"));
+	ATF_CHECK_EQ(0, eg_sysctl_set("kern.execguard.deadline_ms",
+	    deadline));
+	ATF_CHECK_EQ(EINVAL, eg_sysctl_set("security.execguard.hold_max", 0));
+	ATF_CHECK_EQ(EINVAL, eg_sysctl_set("security.execguard.hold_max",
+	    max + 1));
+	ATF_CHECK_EQ(EINVAL, eg_sysctl_set("security.execguard.hold_max_uid",
+	    0));
+	ATF_CHECK_EQ(EINVAL, eg_sysctl_set("security.execguard.hold_max_uid",
+	    max + 1));
+	ATF_CHECK_EQ(0, eg_sysctl_set("security.execguard.hold_max_uid",
+	    max_uid));
+	ATF_CHECK_EQ(EPERM, sysctlbyname("security.execguard.holds", NULL,
+	    NULL, &max, sizeof(max)) == 0 ? 0 : errno);
+}
+
+/*
+ * BX-3: the binding
+ */
+
+ATF_TC(bind_root_by_tier);
+ATF_TC_HEAD(bind_root_by_tier, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 K1/K3: root that is not Core "
+	    "cannot bind the guard queue (EPERM); on a test kernel with test "
+	    "access it can, and kern.dq.execguard.{bound,pid} say so");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bind_root_by_tier, tc)
+{
+	int error, q;
+
+	q = dqt_open_queue();
+	error = eg_bind(q, 0);
+	if (!eg_knob_tier()) {
+		ATF_CHECK_EQ_MSG(EPERM, error, "bind: %s", strerror(error));
+		ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.bound"));
+		(void)close(q);
+		return;
+	}
+	ATF_REQUIRE_EQ_MSG(0, error, "bind: %s", strerror(error));
+	ATF_CHECK_EQ(1, eg_sysctl_int("kern.dq.execguard.bound"));
+	ATF_CHECK_EQ(getpid(), eg_sysctl_int("kern.dq.execguard.pid"));
+	(void)close(q);
+	/* The queue's death ends the binding at once (the die section). */
+	ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.bound"));
+	ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.pid"));
+}
+
+ATF_TC(bind_unprivileged);
+ATF_TC_HEAD(bind_unprivileged, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3: a queue owner that gave up "
+	    "root cannot bind it, on any kernel (EPERM)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bind_unprivileged, tc)
+{
+	int error, q;
+
+	q = dqt_open_queue();
+	ATF_REQUIRE_EQ(0, setgid(PIN_USER));
+	ATF_REQUIRE_EQ(0, setuid(PIN_USER));
+	error = eg_bind(q, 0);
+	ATF_CHECK_EQ_MSG(EPERM, error, "bind: %s", strerror(error));
+}
+
+ATF_TC(bind_twice);
+ATF_TC_HEAD(bind_twice, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 K4: one guard at a time: a "
+	    "second queue, of the same or another process, is EBUSY");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bind_twice, tc)
+{
+	int error, q1, q2, status;
+	pid_t pid;
+
+	eg_require_knob_tier();
+	q1 = dqt_open_queue();
+	q2 = dqt_open_queue();
+	ATF_REQUIRE_EQ(0, eg_bind(q1, 0));
+	error = eg_bind(q2, 0);
+	ATF_CHECK_EQ_MSG(EBUSY, error, "same process: %s", strerror(error));
+	error = eg_bind(q1, 0);
+	ATF_CHECK_EQ_MSG(EBUSY, error, "the bound queue again: %s",
+	    strerror(error));
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		int q;
+
+		q = dq_open();
+		_exit(q == -1 ? 2 : eg_bind(q, 0) == EBUSY ? 0 : 1);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	dqt_require_exit0(status, "another process binds: EBUSY");
+}
+
+ATF_TC(bind_invalid);
+ATF_TC_HEAD(bind_invalid, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 K5: EXECGUARD_BIND refuses a "
+	    "jail (the reserved hook), unknown flags, another version and a "
+	    "non-zero pad with EINVAL");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bind_invalid, tc)
+{
+	struct dq_execguard_bind b;
+	int q;
+
+	eg_require_knob_tier();
+	q = dqt_open_queue();
+	memset(&b, 0, sizeof(b));
+	b.dgb_version = DQ_API_VERSION;
+	b.dgb_jid = 1;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) == -1);
+	b.dgb_jid = 0;
+	b.dgb_flags = 0x2;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) == -1);
+	b.dgb_flags = 0;
+	b.dgb_version = DQ_API_VERSION + 1;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) == -1);
+	b.dgb_version = DQ_API_VERSION;
+	b.dgb_pad0 = 1;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) == -1);
+	ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.bound"));
+}
+
+ATF_TC(guard_ioctls_need_guard);
+ATF_TC_HEAD(guard_ioctls_need_guard, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 K7/T9: ARM, WATCH, TOKEN_INFO, "
+	    "EXEC_FD and OFFER_CHECK on a queue that is not the guard's are "
+	    "EPERM, with and without a bound guard");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(guard_ioctls_need_guard, tc)
+{
+	struct dq_attach_token_info ti;
+	struct dq_execguard_watch w;
+	struct eg_broker b;
+	uint32_t result;
+	int fd, guard, i, q;
+
+	eg_require_knob_tier();
+	eg_broker_start(&b);
+	q = dqt_open_queue();
+	memset(&w, 0, sizeof(w));
+	w.dgw_version = DQ_API_VERSION;
+	for (i = 0; i < 2; i++) {
+		guard = -1;
+		if (i == 1) {
+			guard = dqt_open_queue();
+			ATF_REQUIRE_EQ(0, eg_bind(guard, 0));
+		}
+		ATF_CHECK_EQ(EPERM, eg_arm(q));
+		ATF_CHECK_ERRNO(EPERM, ioctl(q, DQ_IOC_EXECGUARD_WATCH,
+		    &w) == -1);
+		ATF_CHECK_EQ(EPERM, eg_token_info(q, b.tokenfd, &ti));
+		ATF_CHECK_EQ(EPERM, eg_exec_fd(q, 1, DQ_EXEC_FD_IMAGE, -1,
+		    &fd));
+		ATF_CHECK_EQ(EPERM, eg_offer_check(q, 1, b.tokenfd, &result));
+		if (guard != -1)
+			(void)close(guard);
+	}
+	eg_broker_stop(&b);
+}
+
+ATF_TC(rebind_after_exit);
+ATF_TC_HEAD(rebind_after_exit, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 K8: when the guard process "
+	    "exits its binding is gone by the time its parent reaps it; a "
+	    "new guard binds at once");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(rebind_after_exit, tc)
+{
+	int error, q, status;
+	pid_t pid;
+
+	eg_require_knob_tier();
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		q = dq_open();
+		_exit(q == -1 ? 2 : eg_bind(q, 0) == 0 ? 0 : 1);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	dqt_require_exit0(status, "the first guard binds");
+	q = dqt_open_queue();
+	error = eg_bind(q, 0);
+	ATF_CHECK_EQ_MSG(0, error, "rebind: %s", strerror(error));
+}
+
+/* rfork(RFPROC) without RFFDG: a child that shares the table, idle. */
+static pid_t
+eg_sharer(int *gop)
+{
+	int go[2];
+	pid_t pid;
+	char c;
+
+	ATF_REQUIRE_EQ(0, pipe(go));
+	pid = rfork(RFPROC);
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		(void)read(go[0], &c, 1);
+		_exit(0);
+	}
+	*gop = go[1];
+	return (pid);
+}
+
+ATF_TC(bind_shared_table);
+ATF_TC_HEAD(bind_shared_table, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 K10: a guard whose descriptor "
+	    "table is shared (rfork without RFFDG) cannot bind (EBUSY); once "
+	    "the sharer is gone it can");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bind_shared_table, tc)
+{
+	int error, go, q, status;
+	pid_t pid;
+
+	eg_require_knob_tier();
+	q = dqt_open_queue();
+	pid = eg_sharer(&go);
+	error = eg_bind(q, 0);
+	ATF_CHECK_EQ_MSG(EBUSY, error, "shared table: %s", strerror(error));
+	(void)close(go);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	error = eg_bind(q, 0);
+	ATF_CHECK_EQ_MSG(0, error, "unshared: %s", strerror(error));
+}
+
+ATF_TC(prepare_arm);
+ATF_TC_HEAD(prepare_arm, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 K12, BX-4a D7: a guard bound "
+	    "with PREPARE is not consulted (an exec runs, noguard +1) until "
+	    "ARM; a second ARM is EALREADY; WATCH and TOKEN_INFO work while "
+	    "prepared");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(prepare_arm, tc)
+{
+	struct dq_attach_token_info ti;
+	struct dq_execguard_watch w;
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	uint64_t noguard, posted;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_broker_start(&b);
+	eg_guard_start(&g, DQ_EXECGUARD_F_PREPARE);
+	memset(&w, 0, sizeof(w));
+	w.dgw_version = DQ_API_VERSION;
+	ATF_CHECK_MSG(ioctl(g.q, DQ_IOC_EXECGUARD_WATCH, &w) == 0, "WATCH: %s",
+	    strerror(errno));
+	ATF_CHECK_EQ(0, eg_token_info(g.q, b.tokenfd, &ti));
+	ATF_CHECK_EQ(DQ_TOKEN_LIVE, ti.dti_state);
+
+	noguard = eg_counter("noguard");
+	posted = eg_counter("posted");
+	eg_target_start(&t, "./image", eg_argv, NULL, NULL);
+	eg_guard_target(&g, t.pid, EG_HOLD);
+	eg_target_go(&t);
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	ATF_CHECK(eg_counter("noguard") > noguard);
+	pthread_mutex_lock(&g.mtx);
+	ATF_CHECK_EQ(0, g.target_events);
+	pthread_mutex_unlock(&g.mtx);
+
+	ATF_REQUIRE_EQ(0, eg_arm(g.q));
+	ATF_CHECK_EQ(EALREADY, eg_arm(g.q));
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	ATF_CHECK(eg_counter("posted") > posted);
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+ATF_TC(watch_validation);
+ATF_TC_HEAD(watch_validation, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3: EXECGUARD_WATCH refuses more "
+	    "than 16 entries, unknown flags and another version (EINVAL) and "
+	    "a jail that does not exist (ESRCH); an empty list watches "
+	    "every prison");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(watch_validation, tc)
+{
+	struct dq_execguard_watch w;
+	int q;
+
+	eg_require_knob_tier();
+	q = dqt_open_queue();
+	ATF_REQUIRE_EQ(0, eg_bind(q, DQ_EXECGUARD_F_PREPARE));
+	memset(&w, 0, sizeof(w));
+	w.dgw_version = DQ_API_VERSION;
+	ATF_CHECK_MSG(ioctl(q, DQ_IOC_EXECGUARD_WATCH, &w) == 0, "WATCH: %s",
+	    strerror(errno));
+	w.dgw_count = DQ_EXECGUARD_WATCH_MAX + 1;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXECGUARD_WATCH, &w) == -1);
+	w.dgw_count = 1;
+	w.dgw_jid[0] = 0;
+	w.dgw_flags[0] = 0x2;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXECGUARD_WATCH, &w) == -1);
+	w.dgw_flags[0] = DQ_WATCH_SUBJAILS;
+	ATF_CHECK_MSG(ioctl(q, DQ_IOC_EXECGUARD_WATCH, &w) == 0, "WATCH: %s",
+	    strerror(errno));
+	w.dgw_jid[0] = 999999;
+	ATF_CHECK_ERRNO(ESRCH, ioctl(q, DQ_IOC_EXECGUARD_WATCH, &w) == -1);
+	w.dgw_jid[0] = 0;
+	w.dgw_version = DQ_API_VERSION + 1;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXECGUARD_WATCH, &w) == -1);
+}
+
+/*
+ * BX-3: exec attach tokens
+ */
+
+ATF_TC(mint_root_by_tier);
+ATF_TC_HEAD(mint_root_by_tier, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 T1/T2: root without the "
+	    "Broker roles cannot mint an exec attach token (EPERM); on a test "
+	    "kernel with test access it can: a close-on-exec descriptor, a "
+	    "token id and the queue's owner token");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(mint_root_by_tier, tc)
+{
+	uint64_t id, owner;
+	int error, fd, q;
+
+	q = dqt_open_queue();
+	error = eg_mint(q, &fd, &id, &owner);
+	if (!eg_knob_tier()) {
+		ATF_CHECK_EQ_MSG(EPERM, error, "mint: %s", strerror(error));
+		return;
+	}
+	ATF_REQUIRE_EQ_MSG(0, error, "mint: %s", strerror(error));
+	ATF_CHECK(fd >= 0);
+	ATF_CHECK(id != 0);
+	ATF_CHECK(owner != 0);
+	ATF_CHECK_EQ(FD_CLOEXEC, fcntl(fd, F_GETFD) & FD_CLOEXEC);
+	/* Several tokens are the same right. */
+	ATF_CHECK_EQ(0, eg_mint(q, &fd, &id, &owner));
+}
+
+ATF_TC(mint_invalid);
+ATF_TC_HEAD(mint_invalid, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 T3: no token is minted on the "
+	    "guard queue, or with flags or another version (EINVAL)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(mint_invalid, tc)
+{
+	struct dq_attach_token t;
+	int fd, q;
+
+	eg_require_knob_tier();
+	q = dqt_open_queue();
+	memset(&t, 0, sizeof(t));
+	t.dat_version = DQ_API_VERSION;
+	t.dat_flags = 1;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXEC_ATTACH_TOKEN, &t) == -1);
+	t.dat_flags = 0;
+	t.dat_version = DQ_API_VERSION + 1;
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_EXEC_ATTACH_TOKEN, &t) == -1);
+	ATF_REQUIRE_EQ(0, eg_bind(q, 0));
+	ATF_CHECK_EQ(EINVAL, eg_mint(q, &fd, NULL, NULL));
+}
+
+ATF_TC(token_info);
+ATF_TC_HEAD(token_info, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-3 T4: TOKEN_INFO reports a "
+	    "token LIVE with its owner, and DEAD once the Broker's queue has "
+	    "died; a descriptor that is not a token is EBADF");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(token_info, tc)
+{
+	struct dq_attach_token_info ti;
+	struct eg_broker b;
+	int p[2], q;
+	pid_t bpid;
+
+	eg_require_knob_tier();
+	eg_broker_start(&b);
+	q = dqt_open_queue();
+	ATF_REQUIRE_EQ(0, eg_bind(q, DQ_EXECGUARD_F_PREPARE));
+	ATF_REQUIRE_EQ(0, eg_token_info(q, b.tokenfd, &ti));
+	ATF_CHECK_EQ(DQ_TOKEN_LIVE, ti.dti_state);
+	ATF_CHECK_EQ(b.pid, ti.dti_owner_pid);
+	ATF_CHECK_EQ(0, ti.dti_owner_jid);
+	ATF_CHECK_EQ(b.token_id, ti.dti_token_id);
+	ATF_CHECK_EQ(b.owner_token, ti.dti_owner_token);
+	bpid = b.pid;
+	eg_broker_stop(&b);
+	ATF_REQUIRE_EQ(0, eg_token_info(q, b.tokenfd, &ti));
+	ATF_CHECK_EQ(DQ_TOKEN_DEAD, ti.dti_state);
+	ATF_CHECK_EQ(bpid, ti.dti_owner_pid);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_CHECK_EQ(EBADF, eg_token_info(q, p[0], &ti));
+	ATF_CHECK_EQ(EBADF, eg_token_info(q, -1, &ti));
+}
+
+/*
+ * BX-4a: decisions
+ */
+
+ATF_TC(decide_pass);
+ATF_TC_HEAD(decide_pass, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a: a held exec is posted with "
+	    "the process and the image (pid, ids, argv, the image's identity, "
+	    "the deadline), PASS runs it unattached, and EXEC_RESULT reports "
+	    "it");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(decide_pass, tc)
+{
+	struct dq_exec_result res;
+	struct timespec now;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	struct stat sb;
+	uint64_t now_ns, deadline_ms;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	ATF_REQUIRE_EQ(0, stat("image", &sb));
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &now));
+	now_ns = (uint64_t)now.tv_sec * 1000000000 + (uint64_t)now.tv_nsec;
+	deadline_ms = (uint64_t)eg_sysctl_int("kern.execguard.deadline_ms");
+
+	ATF_CHECK_EQ(DQ_EXEC_EVENT_VERSION, ev.ev.dxe_version);
+	ATF_CHECK_EQ(t.pid, ev.ev.dxe_pid);
+	ATF_CHECK_EQ(t.pid, ev.caller.dc_pid);
+	ATF_CHECK_EQ(getuid(), ev.ev.dxe_ruid);
+	ATF_CHECK_EQ(DQ_EXEC_ABI_NATIVE, ev.ev.dxe_abi);
+	ATF_CHECK_EQ((uint64_t)sb.st_ino, ev.ev.dxe_image.def_fileid);
+	ATF_CHECK_EQ((uint64_t)sb.st_size, ev.ev.dxe_image.def_size);
+	ATF_CHECK_EQ(sb.st_mode, ev.ev.dxe_image.def_mode);
+	ATF_CHECK_EQ(2, ev.ev.dxe_argc);
+	ATF_CHECK_EQ(0, ev.ev.dxe_flags & (DQ_EXEC_F_SCRIPT |
+	    DQ_EXEC_F_SETID | DQ_EXEC_F_QUEUE_OWNER | DQ_EXEC_F_TRANSITION));
+	ATF_CHECK(ev.ev.dxe_deadline_ns > now_ns);
+	ATF_CHECK(ev.ev.dxe_deadline_ns <= now_ns + deadline_ms * 1000000);
+	ATF_CHECK_STREQ("./image", eg_ev_string(&ev, 0));
+	ATF_CHECK_EQ(strlen("./image"), ev.ev.dxe_named_len);
+
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_guard_wait_result(&g, &res);
+	ATF_CHECK_EQ(ev.id, res.dxr_event);
+	ATF_CHECK_EQ(0, res.dxr_errno);
+	ATF_CHECK_EQ(0, res.dxr_flags & DQ_EXEC_R_ATTACHED);
+	eg_guard_stop(&g);
+}
+
+ATF_TC(decide_deny);
+ATF_TC_HEAD(decide_deny, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a: DENY fails the exec with "
+	    "EACCES or EPERM; any other errno (ENOEXEC) is refused at the "
+	    "REPLY (EINVAL) and the event stays pending");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(decide_deny, tc)
+{
+	static const int errs[] = { EACCES, EPERM };
+	struct dq_exec_answer a;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	unsigned i;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_guard_start(&g, 0);
+	for (i = 0; i < nitems(errs); i++) {
+		eg_held_target(&g, &t, NULL, NULL, &ev);
+		eg_answer_init(&a, DQ_EXEC_DENY);
+		a.dxa_errno = ENOEXEC;
+		ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+		a.dxa_errno = errs[i];
+		ATF_CHECK_EQ(0, eg_reply_answer(g.q, ev.id, &a));
+		eg_target_finish(&t, &r);
+		ATF_CHECK_EQ_MSG(errs[i], r.exec_errno, "exec: %s",
+		    strerror(r.exec_errno));
+	}
+	eg_guard_stop(&g);
+}
+
+ATF_TC(reply_validation);
+ATF_TC_HEAD(reply_validation, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a (4.8.1): malformed answers "
+	    "are refused at the REPLY and leave the event pending: a valid "
+	    "PASS afterwards runs the exec");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(reply_validation, tc)
+{
+	struct dq_exec_answer a;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	int p[2];
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+
+	eg_answer_init(&a, DQ_EXEC_PASS);
+	ATF_CHECK_EQ(EINVAL, eg_reply_raw(g.q, ev.id, 0, &a, sizeof(a) - 8));
+	ATF_CHECK_EQ(EINVAL, eg_reply_raw(g.q, ev.id, EACCES, NULL, 0));
+	a.dxa_verdict = 0;
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	a.dxa_verdict = 4;
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	eg_answer_init(&a, DQ_EXEC_PASS);
+	a.dxa_flags = 0x2;
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	/* No verdict cache yet: a MUTE would be a promise not kept. */
+	a.dxa_flags = DQ_EXEC_A_MUTE;
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	eg_answer_init(&a, DQ_EXEC_PASS);
+	a.dxa_spare = 1;
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	eg_answer_init(&a, DQ_EXEC_PASS);
+	a.dxa_pad0 = 1;
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	eg_answer_init(&a, DQ_EXEC_PASS);
+	a.dxa_bootfd = 0;
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	eg_answer_init(&a, DQ_EXEC_PASS);
+	a.dxa_errno = EACCES;
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	eg_answer_init(&a, DQ_EXEC_PASS);
+	a.dxa_tokenfd = p[0];
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	eg_answer_init(&a, DQ_EXEC_DENY);
+	a.dxa_errno = EACCES;
+	a.dxa_rootfd = p[0];
+	ATF_CHECK_EQ(EINVAL, eg_reply_answer(g.q, ev.id, &a));
+	/* ATTACH without a token, or naming a pipe. */
+	ATF_CHECK_EQ(EBADF, eg_attach(&g, ev.id, -1, 0));
+	ATF_CHECK_EQ(EBADF, eg_attach(&g, ev.id, p[0], 0));
+
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	ATF_CHECK_EQ(ESRCH, eg_pass(&g, ev.id));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_guard_stop(&g);
+}
+
+ATF_TC(decide_attach);
+ATF_TC_HEAD(decide_attach, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a E2 (P1/P2 flip): ATTACH with "
+	    "a Broker's token attaches the exec at its commit: the image runs "
+	    "with PROC_NO_NEW_PRIVS, its lookups reach the Broker, and "
+	    "EXEC_RESULT says ATTACHED with the token's id");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(decide_attach, tc)
+{
+	struct dq_exec_result res;
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	uint64_t attached;
+	int error;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	attached = eg_counter("attach_commit");
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	error = eg_attach(&g, ev.id, b.tokenfd, 0);
+	ATF_REQUIRE_EQ_MSG(0, error, "ATTACH: %s", strerror(error));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=1");
+	ATF_CHECK(eg_broker_marked(&b) >= 1);
+	eg_guard_wait_result(&g, &res);
+	ATF_CHECK_EQ(0, res.dxr_errno);
+	ATF_CHECK_EQ(DQ_EXEC_R_ATTACHED, res.dxr_flags & DQ_EXEC_R_ATTACHED);
+	ATF_CHECK_EQ(b.token_id, res.dxr_token_id);
+	ATF_CHECK_EQ(attached + 1, eg_counter("attach_commit"));
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+static void
+pre_open_dir(void *arg)
+{
+	int fd, flags;
+
+	flags = *(int *)arg;
+	fd = open(".", O_DIRECTORY | O_RDONLY | flags);
+	if (fd == -1)
+		_exit(124);
+}
+
+ATF_TC(decide_attach_nodirs);
+ATF_TC_HEAD(decide_attach_nodirs, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a F1: ATTACH with NODIRS (0x8, "
+	    "its own bit) refuses a process holding an open directory at the "
+	    "commit (the exec fails EPERM, unattached); a close-on-exec one "
+	    "does not count");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(decide_attach_nodirs, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	int flags;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	flags = 0;
+	eg_held_target(&g, &t, pre_open_dir, &flags, &ev);
+	ATF_REQUIRE_EQ(0, eg_attach(&g, ev.id, b.tokenfd, DQ_EXEC_A_NODIRS));
+	eg_target_finish(&t, &r);
+	ATF_CHECK_EQ_MSG(EPERM, r.exec_errno, "exec: %s",
+	    strerror(r.exec_errno));
+	flags = O_CLOEXEC;
+	eg_held_target(&g, &t, pre_open_dir, &flags, &ev);
+	ATF_REQUIRE_EQ(0, eg_attach(&g, ev.id, b.tokenfd, DQ_EXEC_A_NODIRS));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=1");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+ATF_TC(decide_attach_dead_token);
+ATF_TC_HEAD(decide_attach_dead_token, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a T5: ATTACH with the token of "
+	    "a Broker that is gone is ESRCH at the REPLY; the event stays "
+	    "pending and PASS runs it");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(decide_attach_dead_token, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	uint32_t result;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	eg_broker_stop(&b);
+	ATF_CHECK_EQ(0, eg_offer_check(g.q, ev.id, b.tokenfd, &result));
+	ATF_CHECK_EQ(ESRCH, result);
+	ATF_CHECK_EQ(ESRCH, eg_attach(&g, ev.id, b.tokenfd, 0));
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_guard_stop(&g);
+}
+
+static void
+pre_open_queue(void *arg __unused)
+{
+
+	if (dq_open() == -1)
+		_exit(124);
+}
+
+ATF_TC(decide_queue_owner);
+ATF_TC_HEAD(decide_queue_owner, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a E49: the exec of a queue owner "
+	    "is flagged QUEUE_OWNER; OFFER_CHECK and ATTACH say EINVAL; PASS "
+	    "runs it");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(decide_queue_owner, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	uint32_t result;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t, pre_open_queue, NULL, &ev);
+	ATF_CHECK(ev.ev.dxe_flags & DQ_EXEC_F_QUEUE_OWNER);
+	ATF_CHECK_EQ(0, eg_offer_check(g.q, ev.id, b.tokenfd, &result));
+	ATF_CHECK_EQ(EINVAL, result);
+	ATF_CHECK_EQ(EINVAL, eg_attach(&g, ev.id, b.tokenfd, 0));
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+ATF_TC(offer_check);
+ATF_TC_HEAD(offer_check, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a (4.8.6): OFFER_CHECK answers "
+	    "0 for a live root Broker's token; the ioctl itself fails only "
+	    "for an unknown event (ENOENT) or a descriptor that is not a "
+	    "token (EBADF)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(offer_check, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	uint32_t result;
+	int p[2];
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	result = 12345;
+	ATF_CHECK_EQ(0, eg_offer_check(g.q, ev.id, b.tokenfd, &result));
+	ATF_CHECK_EQ(0, result);
+	ATF_CHECK_EQ(EBADF, eg_offer_check(g.q, ev.id, p[0], &result));
+	ATF_CHECK_EQ(ENOENT, eg_offer_check(g.q, ev.id + 1000000, b.tokenfd,
+	    &result));
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	ATF_CHECK_EQ(ENOENT, eg_offer_check(g.q, ev.id, b.tokenfd, &result));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+ATF_TC(exec_fd);
+ATF_TC_HEAD(exec_fd, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a (4.7.3): EXEC_FD gives the "
+	    "guard a read-only, close-on-exec descriptor of a pending event's "
+	    "image; NAMED of an ELF exec, a bad selector, SEND_ONCE without "
+	    "a token, and an event no longer pending are refused");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(exec_fd, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	struct stat sb, isb;
+	char magic[4];
+	int fd, fd2;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	ATF_REQUIRE_EQ(0, stat("image", &isb));
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	ATF_REQUIRE_EQ(0, eg_exec_fd(g.q, ev.id, DQ_EXEC_FD_IMAGE, -1, &fd));
+	ATF_REQUIRE_EQ(0, fstat(fd, &sb));
+	ATF_CHECK_EQ(isb.st_ino, sb.st_ino);
+	ATF_CHECK_EQ(isb.st_dev, sb.st_dev);
+	ATF_CHECK_EQ(4, pread(fd, magic, 4, 0));
+	ATF_CHECK(memcmp(magic, "\177ELF", 4) == 0);
+	ATF_CHECK_ERRNO(EBADF, write(fd, "x", 1) == -1);
+	ATF_CHECK_EQ(FD_CLOEXEC, fcntl(fd, F_GETFD) & FD_CLOEXEC);
+	ATF_CHECK_EQ(ENOENT, eg_exec_fd(g.q, ev.id, DQ_EXEC_FD_NAMED, -1,
+	    &fd2));
+	ATF_CHECK_EQ(EINVAL, eg_exec_fd(g.q, ev.id, 7, -1, &fd2));
+	ATF_CHECK_EQ(EINVAL, eg_exec_fd(g.q, ev.id, DQ_EXEC_FD_IMAGE |
+	    DQ_EXEC_FD_F_SEND_ONCE, -1, &fd2));
+	ATF_CHECK_EQ(0, eg_exec_fd(g.q, ev.id, DQ_EXEC_FD_IMAGE |
+	    DQ_EXEC_FD_F_SEND_ONCE, b.tokenfd, &fd2));
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	ATF_CHECK_EQ(ENOENT, eg_exec_fd(g.q, ev.id, DQ_EXEC_FD_IMAGE, -1,
+	    &fd2));
+	/* The descriptor outlives the event. */
+	ATF_CHECK_EQ(4, pread(fd, magic, 4, 0));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+ATF_TC(exec_fd_script);
+ATF_TC_HEAD(exec_fd_script, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a: a #! script is one event "
+	    "flagged SCRIPT, the interpreter as the image and the script as "
+	    "the named file (EXEC_FD NAMED reads it); ATTACH on it is EINVAL");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(exec_fd_script, tc)
+{
+	char *argv[] = { __DECONST(char *, "script"), NULL };
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	struct stat ssb, isb;
+	char head[2];
+	int fd, sfd;
+
+	eg_require_knob_tier();
+	sfd = open("script", O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	ATF_REQUIRE(sfd != -1);
+	ATF_REQUIRE(dprintf(sfd, "#!/bin/sh\necho script-ran\n") > 0);
+	ATF_REQUIRE_EQ(0, close(sfd));
+	ATF_REQUIRE_EQ(0, chmod(".", 0755));
+	ATF_REQUIRE_EQ(0, stat("script", &ssb));
+	ATF_REQUIRE_EQ(0, stat("/bin/sh", &isb));
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	eg_target_start(&t, "./script", argv, NULL, NULL);
+	eg_guard_target(&g, t.pid, EG_HOLD);
+	eg_target_go(&t);
+	eg_guard_wait_event(&g, 1, &ev);
+	ATF_CHECK(ev.ev.dxe_flags & DQ_EXEC_F_SCRIPT);
+	ATF_CHECK_EQ((uint64_t)isb.st_ino, ev.ev.dxe_image.def_fileid);
+	ATF_CHECK_EQ((uint64_t)ssb.st_ino, ev.ev.dxe_named.def_fileid);
+	ATF_REQUIRE_EQ(0, eg_exec_fd(g.q, ev.id, DQ_EXEC_FD_NAMED, -1, &fd));
+	ATF_CHECK_EQ(2, pread(fd, head, 2, 0));
+	ATF_CHECK(memcmp(head, "#!", 2) == 0);
+	ATF_CHECK_EQ(EINVAL, eg_attach(&g, ev.id, b.tokenfd, 0));
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "script-ran");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+ATF_TC(silent_guard_fails_open);
+ATF_TC_HEAD(silent_guard_fails_open, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a (4.8.5): a guard that never "
+	    "answers holds an exec until kern.execguard.deadline_ms, then it "
+	    "runs (timeout and failopen +1); the guard's late PASS is ESRCH");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(silent_guard_fails_open, tc)
+{
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	uint64_t failopen, timeout;
+	int64_t start;
+	int deadline;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	deadline = eg_sysctl_int("kern.execguard.deadline_ms");
+	ATF_REQUIRE_EQ(0, eg_sysctl_set("kern.execguard.deadline_ms", 1000));
+	failopen = eg_counter("failopen");
+	timeout = eg_counter("timeout");
+	eg_guard_start(&g, 0);
+	start = dqt_now_ms();
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	eg_target_finish(&t, &r);
+	ATF_CHECK(dqt_now_ms() - start >= 1000);
+	ATF_CHECK_EQ(0, eg_sysctl_set("kern.execguard.deadline_ms",
+	    deadline));
+	eg_check_ran(&r, "nnp=0");
+	ATF_CHECK_EQ(timeout + 1, eg_counter("timeout"));
+	ATF_CHECK_EQ(failopen + 1, eg_counter("failopen"));
+	ATF_CHECK_EQ(ESRCH, eg_pass(&g, ev.id));
+	eg_guard_stop(&g);
+}
+
+ATF_TC(guard_death_releases);
+ATF_TC_HEAD(guard_death_releases, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a D1: when the guard dies with "
+	    "an exec held, the exec runs at once (dead +1, failopen +1) and "
+	    "the binding is gone");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(guard_death_releases, tc)
+{
+	struct eg_target t;
+	struct eg_run r;
+	uint64_t dead, holds;
+	int sv[2], status;
+	pid_t guard;
+	char c;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	ATF_REQUIRE_EQ(0, socketpair(PF_UNIX, SOCK_STREAM, 0, sv));
+	/* A guard process that reads nothing: every exec waits for it. */
+	guard = fork();
+	ATF_REQUIRE(guard != -1);
+	if (guard == 0) {
+		int q;
+
+		q = dq_open();
+		c = q != -1 && eg_bind(q, 0) == 0 ? 'b' : 'x';
+		(void)write(sv[1], &c, 1);
+		for (;;)
+			pause();
+	}
+	ATF_REQUIRE_EQ(1, read(sv[0], &c, 1));
+	ATF_REQUIRE_EQ('b', c);
+	dead = eg_counter("dead");
+	holds = (uint64_t)eg_sysctl_int("security.execguard.holds");
+	eg_target_start(&t, "./image", eg_argv, NULL, NULL);
+	eg_target_go(&t);
+	ATF_REQUIRE_MSG(dqt_wait_wmesg(t.pid, "dqwait", DQT_WAIT_MS * 6),
+	    "the exec was not held");
+	ATF_CHECK_EQ(holds + 1,
+	    (uint64_t)eg_sysctl_int("security.execguard.holds"));
+	ATF_REQUIRE_EQ(0, kill(guard, SIGKILL));
+	ATF_REQUIRE_EQ(guard, waitpid(guard, &status, 0));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=0");
+	ATF_CHECK_EQ(dead + 1, eg_counter("dead"));
+	ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.bound"));
+	ATF_CHECK_EQ(holds, (uint64_t)eg_sysctl_int("security.execguard.holds"));
+}
+
+ATF_TC(guard_child_exempt);
+ATF_TC_HEAD(guard_child_exempt, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a E34/E34b: the first exec of "
+	    "the guard's own child is not held (guardchild +1); the exec that "
+	    "image performs next is");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(guard_child_exempt, tc)
+{
+	char cmd[64];
+	char *argv[] = { __DECONST(char *, "sh"), __DECONST(char *, "-c"),
+	    cmd, NULL };
+	struct eg_guard g;
+	struct eg_ev ev;
+	uint64_t guardchild;
+	int go[2], status;
+	pid_t pid;
+	char c;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_guard_start(&g, 0);
+	guardchild = eg_counter("guardchild");
+	ATF_REQUIRE_EQ(0, pipe(go));
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		/* sh itself is the guard's child; it execs ./image in place. */
+		if (read(go[0], &c, 1) != 1)
+			_exit(125);
+		snprintf(cmd, sizeof(cmd), "exec ./image %s", MARKER);
+		execve("/bin/sh", argv, environ);
+		_exit(126);
+	}
+	eg_guard_target(&g, pid, EG_PASS);
+	ATF_REQUIRE_EQ(1, write(go[1], "g", 1));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	dqt_require_exit0(status, "sh -c exec ./image");
+	ATF_CHECK_EQ(guardchild + 1, eg_counter("guardchild"));
+	pthread_mutex_lock(&g.mtx);
+	ev = g.held;
+	ATF_CHECK_EQ(1, g.target_events);
+	pthread_mutex_unlock(&g.mtx);
+	ATF_CHECK_STREQ("./image", eg_ev_string(&ev, 0));
+	ATF_CHECK_EQ(0, ev.ev.dxe_parent_owner_token);
+	eg_guard_stop(&g);
+}
+
+ATF_TC(broker_child_parent_token);
+ATF_TC_HEAD(broker_child_parent_token, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a E34c: a Broker's child is "
+	    "posted with the Broker's owner token as dxe_parent_owner_token");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(broker_child_parent_token, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_seen seen;
+	pid_t pid;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	ATF_REQUIRE_EQ(1, write(b.sock, "s", 1));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(pid), dqt_read_full(b.sock, &pid,
+	    sizeof(pid)));
+	/* Not a target: the guard answered it PASS and kept its record. */
+	eg_guard_wait_pid(&g, pid, &seen);
+	ATF_CHECK_EQ(b.owner_token, seen.parent_owner_token);
+	ATF_CHECK(b.owner_token != 0);
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+/* A dqt_event_fn: every RESOLVE answered PASS (arg: the queue). */
+static void
+eg_pass_resolves(const struct dq_event *e, void *arg)
+{
+
+	if (e->de_op == DQ_OP_RESOLVE)
+		(void)dq_reply_resolve_pass(*(int *)arg, e->de_id);
+}
+
+ATF_TC(attached_not_posted);
+ATF_TC_HEAD(attached_not_posted, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a row 4: the exec of a process "
+	    "already attached (DQ_IOC_ATTACH before exec) is not posted to "
+	    "the guard (attached +1): its Broker decides it");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(attached_not_posted, tc)
+{
+	struct eg_guard g;
+	uint64_t attached, posted;
+	char c;
+	int bq, go[2], pd, status;
+	pid_t pid;
+
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_guard_start(&g, 0);
+	attached = eg_counter("attached");
+	posted = eg_counter("posted");
+	ATF_REQUIRE_EQ(0, pipe(go));
+	/* A Broker process that attaches its own child before the exec. */
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		pid_t child;
+
+		bq = dq_open();
+		if (bq == -1)
+			_exit(2);
+		child = pdfork(&pd, 0);
+		if (child == -1)
+			_exit(3);
+		if (child == 0) {
+			if (read(go[0], &c, 1) != 1)
+				_exit(4);
+			execve("./image", eg_argv, environ);
+			_exit(5);
+		}
+		if (dq_attach(bq, pd) != 0)
+			_exit(6);
+		(void)write(go[1], "g", 1);
+		/* Its lookups, answered PASS until it exits. */
+		_exit(dqt_serve_until(bq, pd, NULL, eg_pass_resolves, &bq,
+		    DQT_WAIT_MS * 6) == 0 ? 0 : 7);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	dqt_require_exit0(status, "attach, then exec");
+	ATF_CHECK_EQ(attached + 1, eg_counter("attached"));
+	ATF_CHECK_EQ(posted, eg_counter("posted"));
+	eg_guard_stop(&g);
+}
+
+ATF_TC(exec_held_attach_ebusy);
+ATF_TC_HEAD(exec_held_attach_ebusy, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a (review follow-up 2): a "
+	    "process whose exec is held (P_INEXEC) cannot be attached with "
+	    "DQ_IOC_ATTACH (EBUSY) by its parent's queue; after PASS it runs "
+	    "unattached");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(exec_held_attach_ebusy, tc)
+{
+	struct eg_guard g;
+	struct eg_ev ev;
+	int go[2], sv[2], status;
+	pid_t parent, child;
+	char c;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_guard_start(&g, 0);
+	ATF_REQUIRE_EQ(0, socketpair(PF_UNIX, SOCK_STREAM, 0, sv));
+	ATF_REQUIRE_EQ(0, pipe(go));
+	/*
+	 * The parent (not the guard's child, so its own child is posted)
+	 * pdforks the target and tries to attach it once the test says the
+	 * exec is held.  The target waits on its own pipe: on sv the parent
+	 * would race it for the byte.
+	 */
+	parent = fork();
+	ATF_REQUIRE(parent != -1);
+	if (parent == 0) {
+		int bq, pd, e;
+		pid_t kid;
+
+		bq = dq_open();
+		kid = pdfork(&pd, 0);
+		if (kid == 0) {
+			if (read(go[0], &c, 1) != 1)
+				_exit(4);
+			execve("./image", eg_argv, environ);
+			_exit(5);
+		}
+		(void)write(sv[1], &kid, sizeof(kid));
+		if (read(sv[1], &c, 1) != 1)		/* held */
+			_exit(6);
+		e = dq_attach(bq, pd) == 0 ? 0 : errno;
+		(void)write(sv[1], &e, sizeof(e));
+		(void)waitpid(kid, &status, 0);
+		_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 9);
+	}
+	ATF_REQUIRE_EQ((ssize_t)sizeof(child), dqt_read_full(sv[0], &child,
+	    sizeof(child)));
+	eg_guard_target(&g, child, EG_HOLD);
+	ATF_REQUIRE_EQ(1, write(go[1], "g", 1));
+	eg_guard_wait_event(&g, 1, &ev);
+	ATF_REQUIRE_EQ(1, write(sv[0], "h", 1));
+	{
+		int e;
+
+		ATF_REQUIRE_EQ((ssize_t)sizeof(e), dqt_read_full(sv[0], &e,
+		    sizeof(e)));
+		ATF_CHECK_EQ_MSG(EBUSY, e, "attach during the hold: %s",
+		    strerror(e));
+	}
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	ATF_REQUIRE_EQ(parent, waitpid(parent, &status, 0));
+	dqt_require_exit0(status, "the held exec ran");
+	eg_guard_stop(&g);
+}
+
+static void
+pre_user(void *arg __unused)
+{
+	gid_t gid = PIN_USER;
+
+	if (setgroups(1, &gid) != 0 || setgid(PIN_USER) != 0 ||
+	    setuid(PIN_USER) != 0)
+		_exit(124);
+}
+
+ATF_TC(decide_setuid_attached);
+ATF_TC_HEAD(decide_setuid_attached, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a (P5 flip): uid 1001 execs a "
+	    "set-uid-root image: the event says SETID; attached at the "
+	    "commit, the image runs without the privilege (euid 1001)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(decide_setuid_attached, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	ATF_REQUIRE_EQ(0, chmod("image", 04755));
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t, pre_user, NULL, &ev);
+	ATF_CHECK(ev.ev.dxe_flags & DQ_EXEC_F_SETID);
+	ATF_CHECK_EQ(PIN_USER, ev.ev.dxe_euid);
+	ATF_REQUIRE_EQ(0, eg_attach(&g, ev.id, b.tokenfd, 0));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "uid=1001 euid=1001 nnp=1");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
+static void
+eg_sigusr1(int sig __unused)
+{
+}
+
+ATF_TC(hold_signal_eintr);
+ATF_TC_HEAD(hold_signal_eintr, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-4a (4.8.5): a caught signal "
+	    "ends the wait for the guard: execve(2) fails EINTR (intr +1) and "
+	    "the guard's late answer is ESRCH");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(hold_signal_eintr, tc)
+{
+	struct sigaction sa;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	uint64_t intr;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = eg_sigusr1;
+	ATF_REQUIRE_EQ(0, sigaction(SIGUSR1, &sa, NULL));
+	intr = eg_counter("intr");
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	ATF_REQUIRE_EQ(0, kill(t.pid, SIGUSR1));
+	eg_target_finish(&t, &r);
+	ATF_CHECK_EQ_MSG(EINTR, r.exec_errno, "exec: %s",
+	    strerror(r.exec_errno));
+	ATF_CHECK_EQ(intr + 1, eg_counter("intr"));
+	ATF_CHECK_EQ(ESRCH, eg_pass(&g, ev.id));
+	eg_guard_stop(&g);
+}
+
+ATF_TC(admission_uid_cap);
+ATF_TC_HEAD(admission_uid_cap, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "BX-1a/BX-4a E52: with "
+	    "security.execguard.hold_max_uid 1, a second exec of the same "
+	    "uid waits in admission while the first is held, and is posted "
+	    "once the first is answered (no EACCES)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(admission_uid_cap, tc)
+{
+	struct eg_guard g;
+	struct eg_target t1, t2;
+	struct eg_run r;
+	struct eg_ev ev;
+	int max_uid;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	max_uid = eg_sysctl_int("security.execguard.hold_max_uid");
+	ATF_REQUIRE_EQ(0, eg_sysctl_set("security.execguard.hold_max_uid",
+	    1));
+	eg_guard_start(&g, 0);
+	eg_held_target(&g, &t1, pre_user, NULL, &ev);
+	eg_target_start(&t2, "./image", eg_argv, pre_user, NULL);
+	eg_target_go(&t2);
+	ATF_CHECK_MSG(dqt_wait_wmesg(t2.pid, "exadmit", DQT_WAIT_MS * 6),
+	    "the second exec is not waiting in admission");
+	eg_guard_target(&g, t2.pid, EG_PASS);
+	ATF_CHECK_EQ(0, eg_pass(&g, ev.id));
+	eg_target_finish(&t1, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_target_finish(&t2, &r);
+	eg_check_ran(&r, "nnp=0");
+	ATF_CHECK_EQ(0, eg_sysctl_set("security.execguard.hold_max_uid",
+	    max_uid));
+	eg_guard_stop(&g);
+}
+
+ATF_TP_ADD_TCS(tp)
+{
+
+	ATF_TP_ADD_TC(tp, hold_caps_sysctls);
+	ATF_TP_ADD_TC(tp, bind_root_by_tier);
+	ATF_TP_ADD_TC(tp, bind_unprivileged);
+	ATF_TP_ADD_TC(tp, bind_twice);
+	ATF_TP_ADD_TC(tp, bind_invalid);
+	ATF_TP_ADD_TC(tp, guard_ioctls_need_guard);
+	ATF_TP_ADD_TC(tp, rebind_after_exit);
+	ATF_TP_ADD_TC(tp, bind_shared_table);
+	ATF_TP_ADD_TC(tp, prepare_arm);
+	ATF_TP_ADD_TC(tp, watch_validation);
+	ATF_TP_ADD_TC(tp, mint_root_by_tier);
+	ATF_TP_ADD_TC(tp, mint_invalid);
+	ATF_TP_ADD_TC(tp, token_info);
+	ATF_TP_ADD_TC(tp, decide_pass);
+	ATF_TP_ADD_TC(tp, decide_deny);
+	ATF_TP_ADD_TC(tp, reply_validation);
+	ATF_TP_ADD_TC(tp, decide_attach);
+	ATF_TP_ADD_TC(tp, decide_attach_nodirs);
+	ATF_TP_ADD_TC(tp, decide_attach_dead_token);
+	ATF_TP_ADD_TC(tp, decide_queue_owner);
+	ATF_TP_ADD_TC(tp, offer_check);
+	ATF_TP_ADD_TC(tp, exec_fd);
+	ATF_TP_ADD_TC(tp, exec_fd_script);
+	ATF_TP_ADD_TC(tp, silent_guard_fails_open);
+	ATF_TP_ADD_TC(tp, guard_death_releases);
+	ATF_TP_ADD_TC(tp, guard_child_exempt);
+	ATF_TP_ADD_TC(tp, broker_child_parent_token);
+	ATF_TP_ADD_TC(tp, attached_not_posted);
+	ATF_TP_ADD_TC(tp, exec_held_attach_ebusy);
+	ATF_TP_ADD_TC(tp, decide_setuid_attached);
+	ATF_TP_ADD_TC(tp, hold_signal_eintr);
+	ATF_TP_ADD_TC(tp, admission_uid_cap);
+	return (atf_no_error());
+}
