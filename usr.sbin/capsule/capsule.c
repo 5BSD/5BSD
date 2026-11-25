@@ -135,6 +135,7 @@
 #define	SCRIPT_ARGV_SIZE	3
 
 static void capsule_handle(sig_t, ...);
+static void capsule_handle_info(void (*)(int, siginfo_t *, void *), ...);
 static void capsule_delset(sigset_t *, ...);
 
 static void stall(const char *, ...) __printflike(1, 2);
@@ -241,7 +242,7 @@ static char **construct_argv(char *);
 static void start_window_system(session_t *);
 static void collect_child(pid_t);
 static pid_t start_getty(session_t *);
-static void transition_handler(int);
+static void transition_handler(int, siginfo_t *, void *);
 static void alrm_handler(int);
 static void setsecuritylevel(int);
 static int getsecuritylevel(void);
@@ -263,7 +264,7 @@ capsule_main(int argc, char *argv[])
 {
 	state_t initial_transition = runcom;
 	char kenv_value[PATH_MAX];
-	int c, error;
+	int c, error, sig;
 	struct sigaction sa;
 	struct kevent kev;
 	sigset_t mask;
@@ -349,8 +350,8 @@ capsule_main(int argc, char *argv[])
 	 */
 	capsule_handle(disaster, SIGABRT, SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGSYS,
 	    SIGXCPU, SIGXFSZ, 0);
-	capsule_handle(transition_handler, SIGHUP, SIGINT, SIGEMT, SIGTERM, SIGTSTP,
-	    SIGUSR1, SIGUSR2, SIGWINCH, 0);
+	capsule_handle_info(transition_handler, SIGHUP, SIGINT, SIGEMT, SIGTERM,
+	    SIGTSTP, SIGUSR1, SIGUSR2, SIGWINCH, 0);
 	capsule_handle(alrm_handler, SIGALRM, 0);
 	sigfillset(&mask);
 	capsule_delset(&mask, SIGABRT, SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGSYS,
@@ -393,6 +394,21 @@ capsule_main(int argc, char *argv[])
 		    0, 0, NULL);
 		if (kevent(capsule_kq, &kev, 1, NULL, 0, NULL) == -1)
 			warning("kevent SIGCHLD: %m");
+		/*
+		 * The kernel's shutdown requests (shutdown_nice(9)) also wake
+		 * the loop.  transition_handler() runs before kevent() returns
+		 * the event, so a request that arrives between a loop's check
+		 * of requested_transition and its kevent() is not left waiting
+		 * for an unrelated event.
+		 */
+		for (sig = 1; sig < NSIG; sig++) {
+			if (capsule_lifecycle_signal_op(sig, SI_KERNEL) == 0)
+				continue;
+			EV_SET(&kev, sig, EVFILT_SIGNAL, EV_ADD | EV_ENABLE,
+			    0, 0, NULL);
+			if (kevent(capsule_kq, &kev, 1, NULL, 0, NULL) == -1)
+				warning("kevent signal %d: %m", sig);
+		}
 	} else
 		warning("kqueue: %m");
 
@@ -492,6 +508,23 @@ capsule_handle(sig_t handler, ...)
 		sa.sa_flags = sig == SIGCHLD ? SA_NOCLDSTOP : 0;
 		sigaction(sig, &sa, NULL);
 	}
+	va_end(ap);
+}
+
+/* As capsule_handle(), for a handler that reads the signal's origin. */
+static void
+capsule_handle_info(void (*handler)(int, siginfo_t *, void *), ...)
+{
+	int sig;
+	struct sigaction sa;
+	va_list ap;
+	va_start(ap, handler);
+
+	sa.sa_sigaction = handler;
+	sa.sa_flags = SA_SIGINFO;
+	sigfillset(&sa.sa_mask);
+	while ((sig = va_arg(ap, int)) != 0)
+		sigaction(sig, &sa, NULL);
 	va_end(ap);
 }
 
@@ -1297,11 +1330,12 @@ capsule_engine_start(void)
 }
 
 /*
- * Translate an authenticated control-socket lifecycle request into a
- * state-machine transition.  The socket-ABI counterpart of
- * transition_handler(); the op-to-transition mapping is identical to
- * the signal mapping documented in the init behavior audit (section
- * 14), so both interfaces drive the same states.
+ * Translate a lifecycle request into a state-machine transition: an
+ * authenticated request switchboard relayed (capsule_lifecycle()), or a
+ * kernel shutdown request (transition_handler(), in signal context: this
+ * function touches only the state below and a probe).  The op-to-transition
+ * mapping is the signal mapping documented in the init behavior audit
+ * (section 14), so both drive the same states.
  */
 static void
 capsule_lifecycle_apply(int op)
@@ -1310,8 +1344,8 @@ capsule_lifecycle_apply(int op)
 	bool to_death, catatonia_ok;
 
 	/* States from which a shutdown request runs the full death
-	 * path (rc.shutdown etc.); otherwise the minimal one.  Matches
-	 * transition_handler(). */
+	 * path (rc.shutdown etc.); otherwise the minimal one, as in
+	 * init(8)'s transition_handler(). */
 	to_death = (current_state == read_ttys || current_state == multi_user ||
 	    current_state == clean_ttys || current_state == catatonia);
 	catatonia_ok = (current_state == runcom || current_state == read_ttys ||
@@ -1325,13 +1359,11 @@ capsule_lifecycle_apply(int op)
 	}
 
 	/*
-	 * Assign howto/Reboot outright (never |=): unlike the signal
-	 * handler, which fires once and tears down immediately, a control
-	 * request could arrive after a prior one, and OR-accumulated
-	 * flags from an un-torn-down earlier request would corrupt the
-	 * reboot mode.  The decision table sets set_howto/set_reboot so an
-	 * op leaves fields it does not own untouched (e.g. SINGLE clears
-	 * Reboot but keeps howto).
+	 * Assign howto/Reboot outright (never |=): a request can arrive
+	 * after a prior one that has not been torn down yet, and
+	 * OR-accumulated flags would corrupt the reboot mode.  The decision
+	 * table sets set_howto/set_reboot so an op leaves fields it does not
+	 * own untouched (e.g. SINGLE clears Reboot but keeps howto).
 	 */
 	if (a.set_howto)
 		howto = a.howto;
@@ -2129,22 +2161,36 @@ boottrace_transition(int sig)
 }
 
 /*
- * Catch a legacy init(8) lifecycle signal and IGNORE it (docs/lifecycle-
- * capability-design.md, P4b).  The signal-driven lifecycle ABI is retired: a
- * transition is driven only through the capability plane (capsulectl(8) ->
- * switchboard -> capsule_lifecycle() -> capsule_lifecycle_apply()) or, degraded,
- * reboot(2), the kernel escape.  These signals are caught here — rather than
- * left at SIG_DFL, which would terminate/stop PID 1 — so a userland
- * kill(1, SIG*) can never drive a transition.  This closes the ambient signal
- * door for everyone, including root (whom the MAC signal shield cannot bind);
- * root retains only the reboot(2) authority the kernel already grants it.
+ * Catch a legacy init(8) lifecycle signal (docs/lifecycle-capability-
+ * design.md, P4b).  The signal-driven lifecycle ABI is retired for userland:
+ * an administrator's transition goes through the capability plane
+ * (capsulectl(8) -> switchboard -> capsule_lifecycle() ->
+ * capsule_lifecycle_apply()) or, degraded, reboot(2), the kernel escape.
+ * These signals are caught here, rather than left at SIG_DFL, which would
+ * terminate or stop PID 1, so a userland kill(1, SIG*) never drives a
+ * transition.  That closes the ambient signal door for everyone, including
+ * root (whom the MAC signal shield cannot bind); root retains only the
+ * reboot(2) authority the kernel already grants it.
+ *
+ * The kernel's own shutdown requests are not userland's: shutdown_nice(9)
+ * signals init(8) for the ACPI power button, a critical temperature, the
+ * console's halt, power-off and reboot keys and a hypervisor's shutdown
+ * request, and nothing else can deliver them.  They carry SI_KERNEL and are
+ * honoured with init(8)'s mapping (capsule_lifecycle_signal_op()).
  */
 static void
-transition_handler(int sig)
+transition_handler(int sig, siginfo_t *si, void *ctx __unused)
 {
+	int op;
 
+	op = capsule_lifecycle_signal_op(sig, si->si_code);
+	if (op == 0) {
+		BOOTTRACE("signal %d from %s refused: not from the kernel",
+		    sig, get_current_state());
+		return;
+	}
 	boottrace_transition(sig);
-	/* Intentionally no state change: the signal lifecycle ABI is closed. */
+	capsule_lifecycle_apply(op);
 }
 
 /*

@@ -19,6 +19,7 @@
 
 #include <sys/reboot.h>
 
+#include <signal.h>
 #include <stdbool.h>
 
 #include "capsule_ctl.h"	/* CTL_OP_* */
@@ -122,6 +123,35 @@ capsule_lifecycle_decide(int op, bool to_death, bool catatonia_ok)
 		break;
 	}
 	return (a);
+}
+
+/*
+ * The lifecycle op a signal to PID 1 requests, or 0 for none.  Only a
+ * signal the kernel generated (si_code SI_KERNEL) requests anything: those
+ * are what shutdown_nice(9) sends to init(8) for the ACPI power button, a
+ * critical temperature, the console's halt, power-off and reboot keys, and
+ * a hypervisor's shutdown request, mapped as init(8) maps them.  A signal
+ * sent by kill(2) or sigqueue(2), root's included, requests nothing: the
+ * signal lifecycle ABI stays closed to userland.
+ */
+static inline int
+capsule_lifecycle_signal_op(int sig, int code)
+{
+
+	if (code != SI_KERNEL)
+		return (0);
+	switch (sig) {
+	case SIGUSR2:
+		return (CTL_OP_POWEROFF);
+	case SIGUSR1:
+		return (CTL_OP_HALT);
+	case SIGWINCH:
+		return (CTL_OP_POWERCYCLE);
+	case SIGINT:
+		return (CTL_OP_REBOOT);
+	default:
+		return (0);
+	}
 }
 
 /*

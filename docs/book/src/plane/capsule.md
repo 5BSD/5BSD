@@ -233,7 +233,7 @@ to this route; they run once the GENERIC-TEST issuer tier exists, and until
 then they skip for want of a unit issuer. As PID 1 the key has no effect, and
 Capsule prints a notice on the console at boot when it is set.
 
-## Signals Capsule ignores
+## Lifecycle signals
 
 The default integrity flags, `CP_SF_SIGKILL` and `CP_SF_SIGCONT` among them,
 go on at engine start. Once the mac_capability device is up, and before
@@ -243,15 +243,26 @@ go on at engine start. Once the mac_capability device is up, and before
 convergence. A userland
 `kill(1, SIG*)` from any foreign nonce is denied by the kernel. Because the MAC
 signal shield cannot bind root the same way, the legacy transition signals
-(`SIGHUP`, `SIGINT`, `SIGTERM`, `SIGTSTP`, `SIGUSR1`, `SIGUSR2`, `SIGWINCH`)
-are also caught by a handler that records a boottrace entry and changes no
-state (`transition_handler()`). Both doors are closed. Root keeps only the
-`reboot(2)` authority the kernel already grants it.
+(`SIGHUP`, `SIGINT`, `SIGEMT`, `SIGTERM`, `SIGTSTP`, `SIGUSR1`, `SIGUSR2`,
+`SIGWINCH`) are also caught by a handler (`transition_handler()`) that
+changes no state for a signal sent from userland (`si_code` other than
+`SI_KERNEL`); it records a boottrace entry. Both doors are closed. Root keeps
+only the `reboot(2)` authority the kernel already grants it.
 
-Kernel-internal signalling is unaffected: `SIGCHLD` reaping, `SIGALRM`
-shutdown timeouts, and `pdkill(2)` through the switchboard process descriptor
-all keep working under the full shield. `init N` (telinit) is a signal path
-and silently no-ops under Capsule.
+The kernel's own shutdown requests are honoured. `shutdown_nice(9)` signals
+PID 1 for the ACPI power button and a critical ACPI temperature, the
+console's halt, power-off and reboot keys, and a Xen or Hyper-V guest
+shutdown request; the shield does not apply to signals the kernel generates,
+and they carry `SI_KERNEL`, which no userland sender can forge. Capsule maps
+them as init(8) does: `SIGUSR2` powers off, `SIGUSR1` halts, `SIGWINCH`
+power-cycles and `SIGINT` reboots, each through the same death path as the
+`capsulectl` request (`capsule_lifecycle_signal_op()` in
+`usr.sbin/capsule/capsule_lifecycle.h`). The wait loops also watch these
+signals with `EVFILT_SIGNAL`, so a request that arrives just before a loop
+blocks still wakes it. `SIGCHLD` reaping, `SIGALRM` shutdown timeouts, and
+`pdkill(2)` through the switchboard process descriptor keep working under the
+full shield. `init N` (telinit) is a signal path and silently no-ops under
+Capsule.
 
 `SIGABRT`, `SIGSEGV` and the other disaster signals reboot deliberately
 rather than exiting, because a PID 1 exit panics the kernel.

@@ -5,11 +5,14 @@
  *
  * Unit tests for the Capsule lifecycle-op decision logic
  * (capsule_lifecycle.h): the pure CTL_OP_* -> (howto, Reboot, transition)
- * mapping extracted from capsule_lifecycle_apply(), plus the PID-1 guard
- * predicate from capsule_lifecycle().
+ * mapping extracted from capsule_lifecycle_apply(), the signal mapping of
+ * transition_handler(), plus the PID-1 guard predicate from
+ * capsule_lifecycle().
  */
+#include <sys/param.h>
 #include <sys/reboot.h>
 
+#include <signal.h>
 #include <stdbool.h>
 #include <unistd.h>
 
@@ -145,6 +148,58 @@ ATF_TC_BODY(lifecycle_permits_only_pid1, tc)
 	ATF_CHECK(!capsule_lifecycle_permits(getpid()));
 }
 
+/*
+ * A kernel shutdown request (shutdown_nice(9): SIGUSR2, SIGWINCH, SIGUSR1,
+ * SIGINT with SI_KERNEL) maps as init(8) maps it, and the op it gives
+ * decides as the matching capsulectl request does.
+ */
+ATF_TC_WITHOUT_HEAD(kernel_shutdown_signals_map_as_init);
+ATF_TC_BODY(kernel_shutdown_signals_map_as_init, tc)
+{
+	struct capsule_lc_action a;
+
+	ATF_CHECK_EQ(CTL_OP_POWEROFF,
+	    capsule_lifecycle_signal_op(SIGUSR2, SI_KERNEL));
+	ATF_CHECK_EQ(CTL_OP_POWERCYCLE,
+	    capsule_lifecycle_signal_op(SIGWINCH, SI_KERNEL));
+	ATF_CHECK_EQ(CTL_OP_HALT,
+	    capsule_lifecycle_signal_op(SIGUSR1, SI_KERNEL));
+	ATF_CHECK_EQ(CTL_OP_REBOOT,
+	    capsule_lifecycle_signal_op(SIGINT, SI_KERNEL));
+
+	a = capsule_lifecycle_decide(
+	    capsule_lifecycle_signal_op(SIGUSR2, SI_KERNEL), true, true);
+	ATF_CHECK(a.valid);
+	ATF_CHECK_EQ(RB_HALT | RB_POWEROFF, a.howto);
+	ATF_CHECK(a.set_reboot && a.reboot);
+	ATF_CHECK_EQ(CAPSULE_LC_DEATH, a.trans);
+}
+
+/*
+ * Nothing userland sends requests a transition, whatever the signal, and
+ * the kernel sends init(8) nothing else that does.
+ */
+ATF_TC_WITHOUT_HEAD(user_signals_request_nothing);
+ATF_TC_BODY(user_signals_request_nothing, tc)
+{
+	static const int codes[] = { SI_USER, SI_QUEUE, SI_LWP, SI_NOINFO };
+	static const int sigs[] = { SIGHUP, SIGINT, SIGEMT, SIGTERM, SIGTSTP,
+	    SIGUSR1, SIGUSR2, SIGWINCH };
+	unsigned i, j;
+
+	for (i = 0; i < nitems(sigs); i++) {
+		for (j = 0; j < nitems(codes); j++)
+			ATF_CHECK_EQ_MSG(0,
+			    capsule_lifecycle_signal_op(sigs[i], codes[j]),
+			    "signal %d with si_code %#x", sigs[i], codes[j]);
+	}
+	ATF_CHECK_EQ(0, capsule_lifecycle_signal_op(SIGHUP, SI_KERNEL));
+	ATF_CHECK_EQ(0, capsule_lifecycle_signal_op(SIGTERM, SI_KERNEL));
+	ATF_CHECK_EQ(0, capsule_lifecycle_signal_op(SIGTSTP, SI_KERNEL));
+	ATF_CHECK_EQ(0, capsule_lifecycle_signal_op(SIGEMT, SI_KERNEL));
+	ATF_CHECK_EQ(0, capsule_lifecycle_signal_op(SIGCHLD, SI_KERNEL));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -155,5 +210,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, catatonia_is_state_gated);
 	ATF_TP_ADD_TC(tp, unknown_op_is_invalid);
 	ATF_TP_ADD_TC(tp, lifecycle_permits_only_pid1);
+	ATF_TP_ADD_TC(tp, kernel_shutdown_signals_map_as_init);
+	ATF_TP_ADD_TC(tp, user_signals_request_nothing);
 	return (atf_no_error());
 }

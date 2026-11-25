@@ -607,6 +607,36 @@ Reap children and restart
 according to the restart policy.
 .El
 .Pp
+As PID 1,
+.Nm
+refuses the
+.Xr init 8
+transition signals when they come from userland, root included:
+lifecycle requests go through
+.Xr capsulectl 8 .
+The kernel's shutdown requests are honoured as
+.Xr init 8
+honours them:
+.Xr shutdown_nice 9 ,
+which the ACPI power button, a critical ACPI temperature, the console's
+halt, power-off and reboot keys and a hypervisor's shutdown request use,
+sends
+.Dv SIGUSR2
+(power off),
+.Dv SIGUSR1
+(halt),
+.Dv SIGWINCH
+(power cycle) or
+.Dv SIGINT
+(reboot) with
+.Va si_code
+.Dv SI_KERNEL ,
+and
+.Nm
+then shuts the system down as for the matching
+.Xr capsulectl 8
+request.
+.Pp
 Descriptors delegated in protocol replies are restricted to
 .Dv CAP_XFER_ONCE
 before transmission.
