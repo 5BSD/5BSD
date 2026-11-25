@@ -103,6 +103,7 @@
 #include <security/mac/mac_framework.h>
 
 #include <sys/dqres.h>
+#include <sys/execpolicy.h>
 #include <dev/dq/dq.h>
 
 #ifdef KDTRACE_HOOKS
@@ -657,6 +658,8 @@ interpret:
 	    (imgp->interpreted & ~IMGACT_INTERP_ELF) != 0);
 	imgp->cap_system_launch = cap_exclusion_exec_system_launch(p,
 	    exec_authority);
+	/* What the exec guard reads of the selected authority (rev 3.1 P3). */
+	imgp->authority_roles = cap_authority_selected_roles(exec_authority);
 
 	/*
 	 * Check file permissions.  Also 'opens' file and sets its vnode to
@@ -703,6 +706,11 @@ interpret:
 	will_transition = IS_MAC(imgp, IS_MAC_WILL_TRANSITION,
 	    oldcred, NULL) != 0;
 	credential_changing |= will_transition;
+	/* The exec guard refuses to attach across a transition. */
+	if (will_transition)
+		imgp->imgp_flags |= IMGP_MAC_WILL_TRANSITION;
+	else
+		imgp->imgp_flags &= ~IMGP_MAC_WILL_TRANSITION;
 #endif
 	/*
 	 * I5 (D137): an attached process never gains privilege by exec.  A
@@ -1075,6 +1083,11 @@ interpret:
 	/* Base exclusion, decided before IS_CHECK (cap_process(2)). */
 	cap_exclusion_exec(p, imgp);
 	/*
+	 * A queue owner's child carries its owner token to this exec only
+	 * (capability-broker-rules.md 6.2: one generation).
+	 */
+	p->p_dqbroker_token = 0;
+	/*
 	 * The credential installed above is this exec's own and not yet
 	 * shared: record in it the authority the new image runs with.
 	 */
@@ -1211,6 +1224,13 @@ exec_fail:
 	mac_execve_exit(imgp);
 	mac_execve_interpreter_exit(imgp->interpvplabel);
 #endif
+	/*
+	 * The exec hold's phases learn how the exec ended and let go
+	 * (<sys/execpolicy.h>), before an exec that destroyed its address
+	 * space ends the process below.
+	 */
+	exec_hold_result(imgp, error);
+	exec_hold_drop(imgp);
 	exec_free_args(args);
 
 	/*
@@ -1347,6 +1367,17 @@ exec_new_vmspace(struct image_params *imgp, struct sysentvec *sv)
 	struct thread *td = curthread;
 	vm_offset_t sv_minuser;
 	vm_map_t map;
+
+	/*
+	 * The exec hold's production check: an image activator that did
+	 * not come through the decision (exec_hold()) may not destroy the
+	 * address space while a phase decides execs.
+	 */
+	KASSERT((imgp->imgp_flags & IMGP_EXEC_HELD_DECIDED) != 0,
+	    ("exec_new_vmspace without the exec hold"));
+	if (__predict_false((imgp->imgp_flags & IMGP_EXEC_HELD_DECIDED) == 0 &&
+	    exec_hold_active()))
+		return (EACCES);
 
 	imgp->vmspace_destroyed = true;
 	imgp->sysent = sv;
@@ -1722,7 +1753,15 @@ EVENTHANDLER_DEFINE(vm_lowmem, exec_args_kva_lowmem, NULL,
 int
 exec_alloc_args(struct image_args *args)
 {
+	int error;
 
+	/*
+	 * The exec hold's admission (<sys/execpolicy.h>): before the buffer,
+	 * so an exec waiting for room for its decision holds none.
+	 */
+	error = exec_hold_admit(curthread, args);
+	if (error != 0)
+		return (error);
 	args->buf = exec_alloc_args_kva(&args->bufkva);
 	return (0);
 }

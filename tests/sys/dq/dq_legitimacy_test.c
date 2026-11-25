@@ -1203,14 +1203,6 @@ constrain(const struct cap_authority_constraint *c)
  * both words zero gets as far as the bad issuer descriptor (EBADF).
  * Preserve: nexec of 0 or more than CAP_AUTH_EXEC_MAX is EINVAL.
  */
-/* The exec guard's roles (<sys/cap_authority.h> from BX-1a). */
-#ifndef CAP_AUTH_ROLE_DQ_EXECATTACH
-#define	CAP_AUTH_ROLE_DQ_EXECATTACH	0x00000020
-#endif
-#ifndef CAP_AUTH_ROLE_EXECGUARD
-#define	CAP_AUTH_ROLE_EXECGUARD		0x00000100
-#endif
-
 ATF_TC(constrain_reserved_words);
 ATF_TC_HEAD(constrain_reserved_words, tc)
 {

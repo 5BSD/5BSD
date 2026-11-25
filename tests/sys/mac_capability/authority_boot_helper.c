@@ -1668,14 +1668,6 @@ dq_strip_pins(int issuer)
  * No operation derives or narrows a constrained authority: the constraint
  * is written once, and installed or not, a second one is EALREADY.
  */
-/* The exec guard's roles (<sys/cap_authority.h> from BX-1a). */
-#ifndef CAP_AUTH_ROLE_DQ_EXECATTACH
-#define	CAP_AUTH_ROLE_DQ_EXECATTACH	0x00000020
-#endif
-#ifndef CAP_AUTH_ROLE_EXECGUARD
-#define	CAP_AUTH_ROLE_EXECGUARD		0x00000100
-#endif
-
 static void
 constraint_flags_pins(int issuer)
 {

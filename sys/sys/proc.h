@@ -836,6 +836,18 @@ struct proc {
 	 */
 	uint64_t	p_uniqueid;	/* (b) Lifetime id, never reused. */
 	uint64_t	p_execgen;	/* (c) Generation, new at fork and exec. */
+	/*
+	 * The exec guard (capability-broker-rules.md 6.2).  p_dqowner_token:
+	 * set once, at the first dq(4) queue the process opens, never reused
+	 * (0: none).  p_dqbroker_token: the owner token of the parent that
+	 * forked this process, cleared by the next exec commit (one
+	 * generation).  p_execguard: this image may bind the exec guard queue
+	 * (an excluded exec whose authority carries CAP_AUTH_ROLE_EXECGUARD);
+	 * set at every exec commit, not inherited.  All three are set by fork.
+	 */
+	uint64_t	p_dqowner_token;	/* (c) */
+	uint64_t	p_dqbroker_token;	/* (c) */
+	bool		p_execguard;		/* (c) */
 };
 
 #define	p_session	p_pgrp->pg_session
@@ -1287,6 +1299,7 @@ void	maybe_yield(void);
 void	mi_switch(int flags);
 int	p_candebug(struct thread *td, struct proc *p);
 int	p_caninspect(struct thread *td, struct proc *p);
+int	p_canlaunchattach(struct ucred *cred, struct proc *p);
 int	p_canopen(struct thread *td, struct proc *p);
 int	p_cansee(struct thread *td, struct proc *p);
 int	p_cansched(struct thread *td, struct proc *p);

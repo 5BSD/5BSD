@@ -3771,6 +3771,8 @@ kern/kern_environment.c		standard
 kern/kern_et.c			standard
 kern/kern_event.c		standard
 kern/kern_exec.c		standard
+kern/kern_execpolicy.c		standard
+kern/kern_execpolicy_test.c	optional capability_broker_test_permissive
 kern/kern_exit.c		standard
 kern/kern_fdswap.c		standard
 kern/kern_fail.c		standard

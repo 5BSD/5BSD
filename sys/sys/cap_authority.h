@@ -79,13 +79,13 @@ struct cap_authority_stamp {
  *   0x00000004  CAP_AUTH_ROLE_DQ_OBSERVER          planned (legitimacy)
  *   0x00000008  CAP_AUTH_ROLE_DQ_SWAP_NOCRED       planned (legitimacy)
  *   0x00000010  CAP_AUTH_ROLE_DQ_DEVELOPMENT       planned (legitimacy)
- *   0x00000020  CAP_AUTH_ROLE_DQ_EXECATTACH        planned (exec guard: may
- *                                                 mint exec attach tokens)
+ *   0x00000020  CAP_AUTH_ROLE_DQ_EXECATTACH        exec guard: may mint exec
+ *                                                 attach tokens
  *   0x00000040  CAP_AUTH_ROLE_CORE                 base exclusion
  *   0x00000080  CAP_AUTH_ROLE_EXECPOLICY           planned (exec guard: may
  *                                                 write /dev/execpolicy)
- *   0x00000100  CAP_AUTH_ROLE_EXECGUARD            planned (exec guard: may
- *                                                 bind the exec guard queue)
+ *   0x00000100  CAP_AUTH_ROLE_EXECGUARD            exec guard: may bind the
+ *                                                 exec guard queue
  *   0x00000200  CAP_AUTH_ROLE_SYSTEM               base exclusion: a System
  *                                                 bundle launch (OES fail-open)
  *
@@ -99,7 +99,19 @@ struct cap_authority_stamp {
  */
 #define CAP_AUTH_FLAG_RETIRED_FIXED_UID	0x00000001 /* Always EINVAL. */
 #define CAP_AUTH_ROLE_DQ_SUPERVISOR	0x00000002
+/*
+ * CAP_AUTH_ROLE_DQ_EXECATTACH: with CAP_AUTH_ROLE_DQ_SUPERVISOR, the
+ * process may mint exec attach tokens for its own dq(4) queue, which the
+ * exec guard names to attach a held exec to that queue (dq(4)).
+ */
+#define CAP_AUTH_ROLE_DQ_EXECATTACH	0x00000020
 #define CAP_AUTH_ROLE_CORE		0x00000040
+/*
+ * CAP_AUTH_ROLE_EXECGUARD: an excluded (Core) process that executes the
+ * pinned image may bind the exec guard queue (dq(4)).  Grants nothing to a
+ * process that is not excluded.
+ */
+#define CAP_AUTH_ROLE_EXECGUARD		0x00000100
 /*
  * CAP_AUTH_ROLE_SYSTEM: the issuer launches the pinned image as a unit of a
  * System bundle (base software).  When an excluded launcher executes it,
@@ -362,5 +374,6 @@ void	cap_exclusion_clear_locked(struct proc *, int);
 int	cap_exclusion_debug_check(struct thread *, struct proc *);
 int	cap_exclusion_attach_check(struct thread *, struct proc *);
 uint32_t cap_authority_roles_locked(struct proc *, bool *);
+uint32_t cap_authority_selected_roles(const struct cap_authority *);
 #endif
 #endif

@@ -39,6 +39,7 @@
 #define MAXSHELLCMDLEN	PAGE_SIZE
 
 struct ucred;
+struct uidinfo;
 
 struct image_args {
 	char *buf;		/* pointer to string buffer */
@@ -53,6 +54,8 @@ struct image_args {
 	int argc;		/* count of argument strings */
 	int envc;		/* count of environment strings */
 	int fd;			/* file descriptor of the executable */
+	sbintime_t hold_deadline; /* the exec hold's one deadline (absolute,
+				   getsbinuptime()), or 0: <sys/execpolicy.h> */
 };
 
 struct image_params {
@@ -97,11 +100,28 @@ struct image_params {
 	bool textset;
 	u_int map_flags;
 #define IMGP_ASLR_SHARED_PAGE	0x1
+#define	IMGP_MAC_WILL_TRANSITION 0x20000000	/* 5BSD: a MAC credential
+						   transition (this pass) */
+#define	IMGP_EXEC_HELD_DECIDED	0x40000000	/* 5BSD: the exec hold decided
+						   (<sys/execpolicy.h>) */
 	uint32_t imgp_flags;
 	struct vnode *interpreter_vp;	/* vnode of the interpreter */
 	const struct image_source_ops *is_ops;	/* NULL until the source is constructed */
 	void *is_data;			/* the backend's private state */
 	struct label *interpvplabel;	/* label of the #! interpreter's script */
+	/*
+	 * The exec hold (<sys/execpolicy.h>, capability-broker-rules.md
+	 * 6.2).  authority_roles: the CAP_AUTH_ROLE_* bits of the software
+	 * authority selected for this image (0 for none).  exec_hold_phases:
+	 * the phases that kept a slot reference for the commit and the
+	 * result.  exec_hold_uip: the caps taken (exec_hold_take).
+	 * broker_pending: the guard phase's own state.
+	 */
+	uint32_t authority_roles;
+	uint8_t exec_hold_phases;
+	bool dq_attached_late;		/* attached at this exec's commit */
+	struct uidinfo *exec_hold_uip;
+	void *broker_pending;
 };
 
 /*

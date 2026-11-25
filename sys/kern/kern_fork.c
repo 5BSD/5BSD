@@ -626,6 +626,18 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	    P2_STKGAP_DISABLE | P2_STKGAP_DISABLE_EXEC | P2_NO_NEW_PRIVS |
 	    P2_WXORX_DISABLE | P2_WXORX_ENABLE_EXEC | P2_LOGSIGEXIT_CTL |
 	    P2_LOGSIGEXIT_ENABLE | P2_CAP_EXCLUDED | P2_AUTHSETID);
+	/*
+	 * The exec guard (capability-broker-rules.md 6.2): a queue owner's
+	 * child carries its owner token to its first exec, so a decision can
+	 * tell the guard's own helpers (row 5) and a Broker's (the event's
+	 * parent owner token); one generation, since a child that opened no
+	 * queue passes on none.  P2_DQOWNER and the token are set together
+	 * under p1's lock (dq_open).
+	 */
+	p2->p_dqowner_token = 0;
+	p2->p_dqbroker_token = (p1->p_flag2 & P2_DQOWNER) != 0 ?
+	    p1->p_dqowner_token : 0;
+	p2->p_execguard = false;
 	if ((fr->fr_flags & RFPROCDESC) != 0) {
 		p2->p_zombieref = PZOMBIEREF_PROCDESC;
 		if (((fr->fr_pd_flags & PD_NOWAITPID) == 0 &&

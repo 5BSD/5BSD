@@ -2618,6 +2618,46 @@ p_candebug(struct thread *td, struct proc *p)
 }
 
 /*-
+ * 5BSD: determine whether a Capability Broker whose queue credential is
+ * cred may have p attached to its queue at p's exec (the exec guard's
+ * ATTACH answer, capability-broker-rules.md 6.4): who may debug p may
+ * supervise it.  The UNIX checks of p_candebug(), in its order and with
+ * its errnos, made against cred rather than a thread.  Not made, and why:
+ * the software-authority check (the attach strips the authority); the MAC
+ * debug hook (the exec's own MAC checks ran before the decision); base
+ * exclusion (an excluded exec is never held); the refusal of a process in
+ * exec (p is in exec: that is when it is attached); init (never held).
+ *
+ * Returns: 0 for permitted, an errno value otherwise.
+ * Locks: PROC_LOCK(p) held.
+ */
+int
+p_canlaunchattach(struct ucred *cred, struct proc *p)
+{
+	int error;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	if ((error = priv_check_cred(cred, PRIV_DEBUG_UNPRIV)) != 0)
+		return (error);
+	if ((error = prison_check(cred, p->p_ucred)) != 0)
+		return (error);
+	if ((error = cr_bsd_visible(cred, p->p_ucred)) != 0)
+		return (error);
+	if (!cr_xids_subset(cred, p->p_ucred)) {
+		error = priv_check_cred(cred, PRIV_DEBUG_DIFFCRED);
+		if (error != 0)
+			return (error);
+	}
+	if ((p->p_flag & P_SUGID) != 0) {
+		error = priv_check_cred(cred, PRIV_DEBUG_SUGID);
+		if (error != 0)
+			return (error);
+	}
+	return (cr_can_tamper_with_subjail(cred, p->p_ucred,
+	    PRIV_DEBUG_DIFFJAIL));
+}
+
+/*-
  * 5BSD: determine whether td may inspect p: see its memory map, auxv,
  * ps_strings and signal trampoline locations, signal fast block, umask and
  * kernel stack.  That is metadata about the process, not the contents of

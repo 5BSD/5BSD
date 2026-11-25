@@ -128,6 +128,7 @@ struct uidinfo {
 	long	ui_envfdcnt;		/* (b) number of environment fds */
 	long	ui_envfdbytes;		/* (b) environment fd kernel bytes */
 	long	ui_oesdefer;		/* (b) oes(4) deferred-queue bytes */
+	long	ui_execholds;		/* (b) execs held for a decision */
 	uid_t	ui_uid;			/* (a) uid */
 	u_int	ui_ref;			/* (b) reference count */
 #ifdef	RACCT
@@ -155,6 +156,7 @@ int	 chginotifywatchcnt(struct uidinfo *uip, int diff, rlim_t maxval);
 int	 chgvmmcnt(struct uidinfo *uip, int diff, rlim_t max);
 int	 chgenvfdcnt(struct uidinfo *uip, int diff, rlim_t max);
 int	 chgenvfdbytes(struct uidinfo *uip, int diff, rlim_t max);
+int	 chgexechold(struct uidinfo *uip, int diff, rlim_t max);
 int	 kern_proc_setrlimit(struct thread *td, struct proc *p, u_int which,
 	    struct rlimit *limp);
 struct plimit
