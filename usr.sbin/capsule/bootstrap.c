@@ -418,6 +418,18 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		if (procctl(P_PID, getpid(), PROC_SPROTECT, &flags) == -1)
 			_exit(126);
 	}
+	/*
+	 * switchboard's core is kept: P2_NOTRACE, which also refuses the
+	 * core, must not come from this process (the daemon personality sets
+	 * PROC_TRACE_CTL_DISABLE_EXEC on itself, proc.c, and fork and exec
+	 * keep it).  Debuggers stay out through switchboard's own capprotect
+	 * shield (CP_SF_PTRACE).  It fails only for a traced child (EBUSY),
+	 * which keeps its debugger's settings.
+	 */
+	{
+		int trace = PROC_TRACE_CTL_ENABLE;
+		(void)procctl(P_PID, getpid(), PROC_TRACE_CTL, &trace);
+	}
 	if (image_dst >= 0)
 		fexecve(image_dst, argv, env);
 	else

@@ -22,8 +22,13 @@ shield). It then, in order: raises `RLIMIT_NOFILE` to `kern.maxfilesperproc`
 and reserves eight descriptors for control traffic; registers the Capsule
 channel for EOF; self-serves `system.switchboard` and `system.lifecycle` in
 its registry; applies its shield (`ptrace`, `signal`, `wait`, `sigkill`,
-`sigcont`, `sched`, `core`, `ktrace`); scans the bundle roots; launches; and
-only after `/etc/rc` has completed sends `CAPSULE_OP_READY`. The log, in
+`sigcont`, `sched`, `ktrace`; not `core`, so a crash leaves a core, see
+below); scans the bundle roots; launches; and only after `/etc/rc` has
+completed changes to `/var/crash` (where a core of it then lands, as
+`switchboard.core`, mode 0600, with the default `kern.corefile`; the
+processes it starts begin in `/`) and sends `CAPSULE_OP_READY`. Capsule
+reboots the system when switchboard dies after that, so the core is how the
+cause is found. The log, in
 order, on a healthy boot:
 
 ```text

@@ -32,6 +32,9 @@ sb_nss_child_exec(const char *helper, int input, int output, int diagnostic)
 	    dup2(diagnostic, STDERR_FILENO) == -1)
 		_exit(126);
 	closefrom(STDERR_FILENO + 1);
+	/* switchboard itself works in /var/crash (switchboard.c). */
+	if (chdir("/") == -1)
+		_exit(126);
 	execve(helper, argv, env);
 	_exit(126);
 }

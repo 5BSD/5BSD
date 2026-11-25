@@ -691,9 +691,14 @@ main(int argc, char *argv[])
 
 		memset(&cp_req, 0, sizeof(cp_req));
 		cp_req.op = CP_OP_SHIELD;
+		/*
+		 * CP_SF_CORE stays off: Capsule reboots the system when this
+		 * process dies after boot, and its core, root's alone in
+		 * /var/crash, is how the cause is found (owner, 2026-11-25).
+		 */
 		cp_req.flags = CP_SF_PTRACE | CP_SF_SIGNAL | CP_SF_WAIT |
 		    CP_SF_SIGKILL | CP_SF_SIGCONT | CP_SF_SCHED |
-		    CP_SF_CORE | CP_SF_KTRACE;
+		    CP_SF_KTRACE;
 		/*
 		 * Test harnesses need to induce a manager crash to prove
 		 * supervisor loss is observable; the shield otherwise denies
@@ -769,6 +774,15 @@ main(int argc, char *argv[])
 	 * Individual service failures do not block convergence; only switchboard
 	 * never reaching this point (crash or wedge) triggers PID 1 recovery.
 	 */
+	/*
+	 * /etc/rc has mounted /var: from here on a core lands with the
+	 * system's crash dumps, in savecore(8)'s default directory
+	 * (kern.corefile is relative by default).  What this process starts
+	 * begins in /, as before (execute.c, nss_child.c).
+	 */
+	if (chdir("/var/crash") == -1)
+		syslog(LOG_WARNING, "chdir /var/crash: %m; a core would land "
+		    "in /");
 	if (capsule_send_ready(sd.capsule_channel_fd) != 0) {
 		syslog(LOG_ERR, "failed to send convergence READY to capsule");
 		return (1);

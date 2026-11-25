@@ -113,7 +113,24 @@ ptrace, ambient signals (including
 .Dv SIGKILL
 and
 .Dv SIGCONT ) ,
-wait, scheduler manipulation, core dumps, and ktrace.
+wait, scheduler manipulation, and ktrace.
+Core dumps stay allowed:
+.Xr capsule 8
+reboots the system when
+.Nm
+dies after boot, and the core is how the cause is found.
+Once
+.Pa /etc/rc
+has run,
+.Nm
+works in
+.Pa /var/crash ,
+so with the default
+.Va kern.corefile
+the core is
+.Pa /var/crash/switchboard.core ,
+mode 0600, owned by root; the processes it starts begin in
+.Pa / .
 The shield fd is retained for the lifetime of
 .Nm ;
 failure to activate it is fatal.

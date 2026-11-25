@@ -415,6 +415,9 @@ child_exec(struct svc_manifest *m, int child_channel_fd,
 	/* A managed context contains only this launch's manifest grants. */
 	if (syscall(SYS_cap_process, CAP_AUTH_INSTALL, authority_fd, 0, NULL) == -1)
 		_exit(126);
+	/* switchboard itself works in /var/crash (switchboard.c). */
+	if (chdir("/") == -1)
+		_exit(126);
 	close(authority_fd);
 
 	/* Descendants inherit this route independently of manifest authority. */
@@ -1085,6 +1088,9 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 				_exit(126);
 			close(authority_fd);
 		}
+		/* switchboard itself works in /var/crash (switchboard.c). */
+		if (chdir("/") == -1)
+			_exit(126);
 
 		/* Console units use the controlling terminal; others use /dev/null. */
 		nullfd = -1;
