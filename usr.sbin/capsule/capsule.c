@@ -172,7 +172,6 @@ static struct state_next catatonia(void);
 static struct state_next death(void);
 static struct state_next death_single(void);
 static struct state_next reroot(void);
-static struct state_next reroot_phase_two(void);
 
 static struct state_next run_script(const char *);
 
@@ -183,7 +182,6 @@ static bool Reboot = false;
 static int howto = RB_AUTOBOOT;
 
 static bool devfs = false;
-static char *init_path_argv0;
 
 static void transition(state_t) __dead2;
 static const char *get_current_state(void);
@@ -271,10 +269,6 @@ capsule_main(int argc, char *argv[])
 	struct kevent kev;
 	sigset_t mask;
 
-	init_path_argv0 = strdup(argv[0]);
-	if (init_path_argv0 == NULL)
-		init_path_argv0 = __DECONST(char *, "/sbin/capsule");
-
 	/* Present as "Capsule" in ps/top -- PID 1, the plane's spine, not base
 	 * init. */
 	setproctitle("-Capsule");
@@ -295,7 +289,7 @@ capsule_main(int argc, char *argv[])
 	 * PID 1 dispatch happens, but be explicit for safety. */
 	optreset = 1;
 	optind = 1;
-	while ((c = getopt(argc, argv, "dsfr")) != -1)
+	while ((c = getopt(argc, argv, "dsf")) != -1)
 		switch (c) {
 		case 'd':
 			devfs = true;
@@ -305,9 +299,6 @@ capsule_main(int argc, char *argv[])
 			break;
 		case 'f':
 			runcom_mode = FASTBOOT;
-			break;
-		case 'r':
-			initial_transition = reroot_phase_two;
 			break;
 		default:
 			warning("unrecognized flag '-%c'", c);
@@ -483,11 +474,13 @@ capsule_main(int argc, char *argv[])
 			free(s);
 	}
 
-	if (initial_transition != reroot_phase_two) {
-		error = unmount(_PATH_REROOT, MNT_FORCE);
-		if (error != 0 && errno != EINVAL)
-			warning("Cannot unmount %s: %m", _PATH_REROOT);
-	}
+	/*
+	 * Unmount reroot leftovers.  This runs after the reroot seed has
+	 * executed this program from the new root.
+	 */
+	error = unmount(_PATH_REROOT, MNT_FORCE);
+	if (error != 0 && errno != EINVAL)
+		warning("Cannot unmount %s: %m", _PATH_REROOT);
 
 	transition(initial_transition);
 	/* NOTREACHED */
@@ -741,57 +734,6 @@ write_stderr(const char *message)
 }
 
 static int
-read_file(const char *path, void **bufp, size_t *bufsizep)
-{
-	struct stat sb;
-	size_t bufsize;
-	void *buf;
-	ssize_t nbytes;
-	int error, fd;
-
-	fd = open(path, O_RDONLY);
-	if (fd < 0) {
-		emergency("%s: %m", path);
-		return (-1);
-	}
-
-	error = fstat(fd, &sb);
-	if (error != 0) {
-		emergency("fstat: %m");
-		close(fd);
-		return (error);
-	}
-
-	bufsize = sb.st_size;
-	buf = malloc(bufsize);
-	if (buf == NULL) {
-		emergency("malloc: %m");
-		close(fd);
-		return (-1);
-	}
-
-	nbytes = read(fd, buf, bufsize);
-	if (nbytes != (ssize_t)bufsize) {
-		emergency("read: %m");
-		close(fd);
-		free(buf);
-		return (-1);
-	}
-
-	error = close(fd);
-	if (error != 0) {
-		emergency("close: %m");
-		free(buf);
-		return (error);
-	}
-
-	*bufp = buf;
-	*bufsizep = bufsize;
-
-	return (0);
-}
-
-static int
 create_file(const char *path, const void *buf, size_t bufsize)
 {
 	ssize_t nbytes;
@@ -850,15 +792,13 @@ mount_tmpfs(const char *fspath)
 	return (0);
 }
 
+/* The static second-phase reroot program (sbin/reroot_seed). */
+extern char reroot_seed_start[], reroot_seed_end[];
+
 static struct state_next
 reroot(void)
 {
-	void *buf;
-	size_t bufsize;
 	int error;
-
-	buf = NULL;
-	bufsize = 0;
 
 	revoke_ttys();
 	runshutdown();
@@ -876,59 +816,21 @@ reroot(void)
 	}
 
 	/*
-	 * Copy the init binary into tmpfs, so that we can unmount
-	 * the old rootfs without committing suicide.
+	 * This program is dynamically linked: a copy of it could not run once
+	 * RB_REROOT unmounts the old root under its libraries.  Write the
+	 * static seed into tmpfs instead; it asks for the reroot and then
+	 * executes init_path from the new root, as init(8) does.
 	 */
-	error = read_file(init_path_argv0, &buf, &bufsize);
-	if (error != 0)
-		goto out;
 	error = mount_tmpfs(_PATH_REROOT);
 	if (error != 0)
 		goto out;
-	error = create_file(_PATH_REROOT_INIT, buf, bufsize);
+	error = create_file(_PATH_REROOT_INIT, reroot_seed_start,
+	    reroot_seed_end - reroot_seed_start);
 	if (error != 0)
 		goto out;
 
-	execl(_PATH_REROOT_INIT, _PATH_REROOT_INIT, "-r", NULL);
+	execl(_PATH_REROOT_INIT, _PATH_REROOT_INIT, NULL);
 	emergency("cannot exec %s: %m", _PATH_REROOT_INIT);
-
-out:
-	emergency("reroot failed; going to single user mode");
-	free(buf);
-	return (NEXT_STATE(single_user));
-}
-
-static struct state_next
-reroot_phase_two(void)
-{
-	char init_path[PATH_MAX], *path, *path_component;
-	size_t init_path_len;
-	int nbytes, error;
-
-	/*
-	 * Ask the kernel to mount the new rootfs.
-	 */
-	error = reboot(RB_REROOT);
-	if (error != 0) {
-		emergency("RB_REROOT failed: %m");
-		goto out;
-	}
-
-	nbytes = kenv(KENV_GET, "init_path", init_path, sizeof(init_path));
-	if (nbytes <= 0) {
-		init_path_len = sizeof(init_path);
-		error = sysctlbyname("kern.init_path",
-		    init_path, &init_path_len, NULL, 0);
-		if (error != 0) {
-			emergency("failed to retrieve kern.init_path: %m");
-			goto out;
-		}
-	}
-
-	path_component = init_path;
-	while ((path = strsep(&path_component, ":")) != NULL)
-		execl(path, path, NULL);
-	emergency("cannot exec init from %s: %m", init_path);
 
 out:
 	emergency("reroot failed; going to single user mode");

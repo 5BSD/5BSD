@@ -43,6 +43,15 @@ examples= examples/desktop.conf \
 examplesDIR= ${SHAREDIR}/examples/capsule
 examplesPACKAGE= capsule
 
+# reroot() writes the static reroot seed into tmpfs: a copy of this
+# dynamically linked program would lose its libraries under RB_REROOT.  The
+# seed is built in reroot_seed/ from sbin/reroot_seed's source, as init(8)
+# embeds it (sbin/init/Makefile).
+SRCS+=		reroot_seed.embed.s
+REROOT_SEED=	${.OBJDIR}/reroot_seed/reroot_seed
+ACFLAGS.reroot_seed.embed.s+= -I${.OBJDIR}/reroot_seed
+CLEANDIRS+=	reroot_seed
+
 HAS_TESTS=
 SUBDIR.${MK_TESTS}+= tests
 
@@ -72,3 +81,10 @@ CFLAGS+= -I${.OBJDIR} -DWITH_DTRACE
 .endif
 
 .include <bsd.prog.mk>
+
+# The seed is a separate program in its own object directory; build it
+# before the object that embeds it, and again when its source changes.
+${REROOT_SEED}: ${SRCTOP}/sbin/reroot_seed/reroot_seed.c
+	${_+_}cd ${.CURDIR}/reroot_seed && \
+	    ${MAKE} all DIRPRFX=${DIRPRFX}reroot_seed/
+reroot_seed.embed.${OBJ_EXT}: ${REROOT_SEED}

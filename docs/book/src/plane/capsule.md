@@ -188,7 +188,7 @@ not a socket. The opcodes are the ones in `lib/libcapsulert/capsule_ctl.h`:
 | `poweroff` | `CTL_OP_POWEROFF` | `RB_HALT|RB_POWEROFF` |
 | `powercycle` | `CTL_OP_POWERCYCLE` | `RB_POWERCYCLE` |
 | `single` | `CTL_OP_SINGLE` | shutdown to single-user |
-| `reroot` | `CTL_OP_REROOT` | `RB_REROOT` |
+| `reroot` | `CTL_OP_REROOT` | `RB_REROOT`, through the static reroot seed (`sbin/reroot_seed`) as in init(8) |
 | `rescan` | `CTL_OP_RESCAN` | reread `/etc/ttys` (was SIGHUP) |
 | `catatonia` | `CTL_OP_CATATONIA` | stop new logins (was SIGTSTP) |
 | `status` | `CTL_OP_STATUS` | spine reachability and unit count |
