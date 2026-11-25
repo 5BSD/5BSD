@@ -132,8 +132,10 @@ accepted; the stock `/sbin/init` remains for that.
 
 Shutdown mirrors boot: revoke ttys, run `/etc/rc.shutdown` while switchboard is
 still available (its rc adapters may need it), stop the capability world
-through switchboard's process descriptor with a `WORLD_WATCH` (30 s) deadline
-and a SIGKILL escalation, global SIGTERM and SIGKILL sweep, `/etc/rc.final`,
+through switchboard's process descriptor (SIGTERM, then SIGKILL if it has not
+exited within `kern.init_shutdown_timeout` seconds, the bound init(8) gives
+`/etc/rc.shutdown`, timed on the monotonic clock; after SIGKILL Capsule waits
+for the exit itself), global SIGTERM and SIGKILL sweep, `/etc/rc.final`,
 `reboot(2)`.
 
 ## What Capsule holds

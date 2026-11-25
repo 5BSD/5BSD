@@ -129,7 +129,6 @@
 #define	STALL_TIMEOUT		30	/* wait N secs after warning */
 #define	DEATH_WATCH		10	/* wait N secs for procs to die */
 #define	DEATH_SCRIPT		120	/* wait for 2min for /etc/rc.shutdown */
-#define	WORLD_WATCH		30	/* wait N secs for switchboard to drain */
 #define	RESOURCE_RC		"daemon"
 #define	RESOURCE_WINDOW		"default"
 #define	RESOURCE_GETTY		"default"
@@ -147,6 +146,7 @@ static void capsule_policy_halt(const char *, ...) __printflike(1, 2) __dead2;
 static void disaster(int);
 static void revoke_ttys(void);
 static int  runshutdown(void);
+static int  shutdown_timeout(void);
 static char *strk(char *);
 static void runfinal(void);
 
@@ -1082,7 +1082,6 @@ static int
 capsule_await_convergence(void)
 {
 	struct kevent kev;
-	struct timespec ts;
 	int nev;
 
 	BOOTTRACE("awaiting switchboard convergence");
@@ -1107,14 +1106,13 @@ capsule_await_convergence(void)
 			return (-1);
 		}
 
-		if (capsule_kq < 0) {
-			sleep(1);
-			capsule_drain_children();
-			continue;
-		}
-		ts.tv_sec = 1;
-		ts.tv_nsec = 0;
-		nev = kevent(capsule_kq, NULL, 0, &kev, 1, &ts);
+		/*
+		 * Every state checked above changes in capsule_dispatch() or
+		 * in transition_handler(), each behind an event this kqueue
+		 * delivers: block until the next one.  capsule_engine_start()
+		 * has a kqueue, or the engine is not up and nothing waits here.
+		 */
+		nev = kevent(capsule_kq, NULL, 0, &kev, 1, NULL);
 		if (nev == -1) {
 			if (errno != EINTR)
 				warning("kevent awaiting convergence: %m");
@@ -1405,24 +1403,25 @@ capsule_drain_children(void)
 }
 
 /*
- * Stop the managed capability world with a bounded deadline:
- * graceful stop via bootstrap, SIGKILL through the retained procdesc
- * on timeout.  Runs after /etc/rc.shutdown (whose adapters may need
- * switchboard) and before the global process sweep.
+ * Stop the managed capability world: graceful stop via bootstrap, then
+ * SIGKILL through the retained procdesc when switchboard has not exited
+ * within kern.init_shutdown_timeout, the bound init(8) gives
+ * /etc/rc.shutdown.  The bound is one EVFILT_TIMER on the monotonic clock;
+ * switchboard's exit arrives as EVFILT_PROCDESC.  After SIGKILL the exit
+ * is certain, and is waited for without a deadline.  Runs before the
+ * global process sweep.
  */
 static void
 capsule_world_stop(void)
 {
+	static char world_watch;	/* the timer's ident and udata */
 	struct kevent kev;
-	struct timespec ts;
-	time_t deadline;
-	int nev;
+	int nev, timeout;
+	bool armed;
 
 	/* Even with no SwitchBoard running: the next start is a boot. */
 	bootstrap_world_stopped();
 	if (!capsule_engine_up && bootstrap_is_stopped())
-		return;
-	if (capsule_kq < 0)
 		return;
 
 	CAPSULE_PROBE_CAPSULE_WORLD_STOP();
@@ -1430,46 +1429,45 @@ capsule_world_stop(void)
 	od.shutting_down = true;
 	bootstrap_stop();
 
-	deadline = time(NULL) + WORLD_WATCH;
-	while (!bootstrap_is_stopped() && time(NULL) < deadline) {
-		ts.tv_sec = 1;
-		ts.tv_nsec = 0;
-		nev = kevent(capsule_kq, NULL, 0, &kev, 1, &ts);
+	armed = false;
+	timeout = 0;
+	if (!bootstrap_is_stopped()) {
+		timeout = shutdown_timeout();
+		EV_SET(&kev, (uintptr_t)&world_watch, EVFILT_TIMER,
+		    EV_ADD | EV_ONESHOT, NOTE_SECONDS, timeout, &world_watch);
+		if (kevent(capsule_kq, &kev, 1, NULL, 0, NULL) == -1) {
+			warning("switchboard stop timer: %m; killing");
+			bootstrap_signal(SIGKILL);
+		} else
+			armed = true;
+	}
+	while (!bootstrap_is_stopped()) {
+		nev = kevent(capsule_kq, NULL, 0, &kev, 1, NULL);
 		if (nev == -1) {
 			if (errno == EINTR)
 				continue;
 			warning("kevent during world stop: %m");
 			break;
 		}
-		if (nev > 0) {
-			if (kev.filter == EVFILT_SIGNAL &&
-			    (int)kev.ident == SIGCHLD)
-				capsule_drain_children();
-			else
-				capsule_dispatch(&kev);
-		}
+		if (nev == 0)
+			continue;
+		if (kev.filter == EVFILT_TIMER && kev.udata == &world_watch) {
+			armed = false;
+			CAPSULE_PROBE_CAPSULE_WORLD_KILL();
+			warning("switchboard did not stop in %d seconds; "
+			    "killing", timeout);
+			bootstrap_signal(SIGKILL);
+		} else if (kev.filter == EVFILT_SIGNAL &&
+		    (int)kev.ident == SIGCHLD)
+			capsule_drain_children();
+		else
+			capsule_dispatch(&kev);
 		capsule_drain_children();
 	}
-
-	if (!bootstrap_is_stopped()) {
-		CAPSULE_PROBE_CAPSULE_WORLD_KILL();
-		warning("switchboard did not stop in %d seconds; killing",
-		    WORLD_WATCH);
-		bootstrap_signal(SIGKILL);
-		deadline = time(NULL) + 5;
-		while (!bootstrap_is_stopped() && time(NULL) < deadline) {
-			ts.tv_sec = 1;
-			ts.tv_nsec = 0;
-			nev = kevent(capsule_kq, NULL, 0, &kev, 1, &ts);
-			if (nev > 0) {
-				if (kev.filter == EVFILT_SIGNAL &&
-				    (int)kev.ident == SIGCHLD)
-					capsule_drain_children();
-				else
-					capsule_dispatch(&kev);
-			}
-			capsule_drain_children();
-		}
+	if (armed) {
+		EV_SET(&kev, (uintptr_t)&world_watch, EVFILT_TIMER, EV_DELETE,
+		    0, 0, NULL);
+		(void)kevent(capsule_kq, &kev, 1, NULL, 0, NULL);
 	}
 
 	capsule_engine_up = false;
@@ -2446,7 +2444,6 @@ runshutdown(void)
 	pid_t pid, wpid;
 	int status;
 	int shutdowntimeout;
-	size_t len;
 	char *argv[SCRIPT_ARGV_SIZE];
 	struct stat sb;
 
@@ -2479,10 +2476,7 @@ runshutdown(void)
 		return -1;
 	}
 
-	len = sizeof(shutdowntimeout);
-	if (sysctlbyname("kern.init_shutdown_timeout", &shutdowntimeout, &len,
-	    NULL, 0) == -1 || shutdowntimeout < 2)
-		shutdowntimeout = DEATH_SCRIPT;
+	shutdowntimeout = shutdown_timeout();
 	alarm(shutdowntimeout);
 	clang = false;
 	do {
@@ -2538,6 +2532,23 @@ runshutdown(void)
 		warning("%s returned status %d", _PATH_RUNDOWN, status);
 
 	return status;
+}
+
+/*
+ * init(8)'s bound on the shutdown work it waits for: kern.init_shutdown_timeout
+ * seconds, DEATH_SCRIPT when unset or below 2.
+ */
+static int
+shutdown_timeout(void)
+{
+	int timeout;
+	size_t len;
+
+	len = sizeof(timeout);
+	if (sysctlbyname("kern.init_shutdown_timeout", &timeout, &len,
+	    NULL, 0) == -1 || timeout < 2)
+		timeout = DEATH_SCRIPT;
+	return (timeout);
 }
 
 static char *
