@@ -101,6 +101,8 @@ dq_queue_create(struct thread *td, struct file *fp)
 	q->q_file = fp;
 	q->q_cred = crhold(td->td_ucred);
 	q->q_pid = td->td_proc->p_pid;
+	/* Set by dq_open, before this, and never changed (the exec guard). */
+	q->q_owner_token = td->td_proc->p_dqowner_token;
 	/* Unreachable until listed below: the one store of q_owner. */
 	q->q_owner = td->td_proc;
 	q->q_flags = DQ_Q_PINNED;
@@ -213,6 +215,12 @@ dq_queue_die(struct dq_queue *q)
 	nobjs = q->q_nobjects;
 	DQ_UNLOCK(q);
 	mtx_unlock(&dq_mtx);
+	/*
+	 * The exec guard: the queue's exec attach tokens die, and if it is
+	 * the guard queue the binding ends before its pending decisions are
+	 * failed below (dq_exec.c).
+	 */
+	dq_exec_queue_dying(q);
 	/*
 	 * The standing rules end with the controller.  Consultations test
 	 * CLOSING before the rules; one that saw it clear finishes before

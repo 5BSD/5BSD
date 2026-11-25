@@ -226,6 +226,7 @@ SYSCTL_UINT(_kern_dq, OID_AUTO, queues, CTLFLAG_RD, &dq_nqueues, 0,
 struct mtx dq_mtx;
 struct dq_queue_list dq_queues = LIST_HEAD_INITIALIZER(dq_queues);
 uint64_t dq_next_gid;
+static uint64_t dq_owner_token_next;
 
 static struct cdev *dq_cdev;
 static bool dq_active;
@@ -286,6 +287,14 @@ dq_open(struct cdev *dev __unused, int oflags __unused, int devtype __unused,
 	p = td->td_proc;
 	PROC_LOCK(p);
 	p->p_flag2 |= P2_DQOWNER;
+	/*
+	 * The exec guard's owner token (capability-broker-rules.md 6.2):
+	 * once per process, never reused; fork hands it to the children of
+	 * a process with P2_DQOWNER, which is set in the same section.
+	 */
+	if (p->p_dqowner_token == 0)
+		p->p_dqowner_token = atomic_fetchadd_64(&dq_owner_token_next,
+		    1) + 1;
 	PROC_UNLOCK(p);
 	q = dq_queue_create(td, td->td_fpop);
 	error = devfs_set_cdevpriv(q, dq_cdevpriv_dtor);
@@ -394,6 +403,21 @@ dq_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t data, int fflag __unused
 	case DQ_IOC_STANDING_FLUSH:
 		dq_standing_flush(q, DQ_STANDING_CHANGE_FLUSH);
 		return (0);
+	/* The exec guard (dq_exec.c). */
+	case DQ_IOC_EXECGUARD_BIND:
+		return (dq_execguard_bind(q,
+		    (const struct dq_execguard_bind *)data, td));
+	case DQ_IOC_EXECGUARD_ARM:
+		return (dq_execguard_arm(q, td));
+	case DQ_IOC_EXECGUARD_WATCH:
+		return (dq_execguard_set_watch(q,
+		    (const struct dq_execguard_watch *)data, td));
+	case DQ_IOC_EXEC_ATTACH_TOKEN:
+		return (dq_exec_token_mint(q, (struct dq_attach_token *)data,
+		    td));
+	case DQ_IOC_EXEC_TOKEN_INFO:
+		return (dq_exec_token_info(q,
+		    (struct dq_attach_token_info *)data, td));
 	case FIONBIO:
 	case FIOASYNC:
 		return (0);
@@ -489,6 +513,7 @@ dq_init(void)
 		return (error);
 	}
 	dq_mutwait_init();	/* the dying-process wakeup (owner 11-20) */
+	dq_exec_init();		/* the exec guard */
 	dq_resolve_init();	/* the resolution vector (D125), last */
 	dq_active = true;
 	return (0);

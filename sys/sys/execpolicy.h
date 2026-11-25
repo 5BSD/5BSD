@@ -96,6 +96,18 @@ void	exec_hold_release(struct image_params *imgp);
  */
 bool	execguard_enforced(void);
 
+/*
+ * The Veriexec floor (capability-broker-rules.md 4.3 item 3, the lg-3
+ * floor for supervisors): 0 when mac_veriexec is absent or does not
+ * enforce, or when vp has a checked fingerprint; EPERM otherwise.
+ * mac_veriexec registers the check at its initialisation (it never
+ * unloads).
+ */
+struct vnode;
+int	execpolicy_veriexec_verified(struct vnode *vp, struct thread *td);
+void	execpolicy_register_veriexec(int (*verified)(struct vnode *,
+	    struct thread *));
+
 #endif /* _KERNEL */
 
 #endif /* !_SYS_EXECPOLICY_H_ */

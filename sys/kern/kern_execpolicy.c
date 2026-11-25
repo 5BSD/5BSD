@@ -226,6 +226,34 @@ execguard_enforced(void)
 }
 
 /*
+ * The Veriexec floor: mac_veriexec, compiled in or preloaded, registers
+ * its fingerprint check; without it there is nothing to enforce.
+ */
+static int (*execpolicy_veriexec)(struct vnode *, struct thread *);
+
+void
+execpolicy_register_veriexec(int (*verified)(struct vnode *, struct thread *))
+{
+
+	atomic_store_rel_ptr((volatile uintptr_t *)&execpolicy_veriexec,
+	    (uintptr_t)verified);
+}
+
+int
+execpolicy_veriexec_verified(struct vnode *vp, struct thread *td)
+{
+	int (*verified)(struct vnode *, struct thread *);
+
+	verified = (int (*)(struct vnode *, struct thread *))
+	    atomic_load_acq_ptr((volatile uintptr_t *)&execpolicy_veriexec);
+	if (verified == NULL)
+		return (0);
+	if (vp == NULL)
+		return (EPERM);
+	return (verified(vp, td));
+}
+
+/*
  * Slots
  */
 

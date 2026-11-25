@@ -543,6 +543,10 @@ struct dq_queue {
 	sbintime_t		 q_callout_at;	/* 0: not armed */
 	struct dqres_binding	*q_binding;	/* attachments (1c), under q_mtx;
 						   holds a q_refs */
+	/* The exec guard (dq_exec.c). */
+	uint64_t		 q_owner_token;	/* the opener's p_dqowner_token */
+	struct dq_token_anchor	*q_anchor;	/* its tokens' anchor, made at
+						   the first mint; q_mtx */
 	/* Standing rules (dq_standing.c). */
 	struct rmlock		 q_st_lock;	/* the rules; a leaf */
 	struct dq_standing_k	*q_st_rule[DQ_STANDING_MAX]; /* sorted: root,
@@ -569,6 +573,7 @@ struct dq_queue {
  */
 #ifdef DQ_TEST_OPEN
 void	dq_testopen_bind(struct thread *);
+bool	dq_testopen_root(struct thread *);
 #endif
 
 /* Global state (dq_dev.c). */
@@ -763,6 +768,25 @@ int	dq_standing_del(struct dq_queue *q, uint64_t id);
 void	dq_standing_flush(struct dq_queue *q, uint32_t what);
 int	dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
 	    struct dqres_answer *ans, int *errorp);
+
+/* dq_exec.c: the exec guard. */
+struct dq_exec_token;
+struct dq_token_anchor;
+void	dq_exec_init(void);
+void	dq_exec_queue_dying(struct dq_queue *q);
+int	dq_execguard_check(struct dq_queue *q, struct thread *td);
+int	dq_execguard_bind(struct dq_queue *q, const struct dq_execguard_bind *b,
+	    struct thread *td);
+int	dq_execguard_arm(struct dq_queue *q, struct thread *td);
+int	dq_execguard_set_watch(struct dq_queue *q,
+	    const struct dq_execguard_watch *w, struct thread *td);
+int	dq_exec_token_mint(struct dq_queue *q, struct dq_attach_token *args,
+	    struct thread *td);
+int	dq_exec_token_info(struct dq_queue *q, struct dq_attach_token_info *ti,
+	    struct thread *td);
+int	dq_exec_token_get(struct thread *td, int fd, struct file **fpp,
+	    struct dq_exec_token **tkp);
+int	dq_exec_token_queue(struct dq_exec_token *tk, struct dq_queue **qp);
 
 /* dq_async.c */
 int	dq_async_post(struct dq_object *o, struct vm_object *obj,
