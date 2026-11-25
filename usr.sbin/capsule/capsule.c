@@ -1282,6 +1282,13 @@ capsule_engine_start(void)
 			capsule_policy_halt("Capsule: configuration rejected: "
 			    "%s: %s", conffile, strerror(errno));
 		/*
+		 * Without a service manager nothing runs /etc/rc and nothing
+		 * would ever report convergence: PID 1 would wait forever.
+		 */
+		if (od.cfg.service_manager[0] == '\0')
+			capsule_policy_halt("Capsule: configuration rejected: "
+			    "%s: service_manager is empty", conffile);
+		/*
 		 * Daemon-personality keys (pidfile, control_socket, ...) are
 		 * accepted and unused here, so one file serves both
 		 * personalities and PID 1 never refuses to boot over one.

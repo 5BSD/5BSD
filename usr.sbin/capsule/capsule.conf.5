@@ -82,7 +82,12 @@ Path to the first managed process started by
 .Xr capsule 8 .
 Default:
 .Pa /usr/libexec/switchboard .
-If set to an empty string, no service manager is started.
+If set to an empty string, the daemon personality starts no service manager;
+as PID 1,
+.Xr capsule 8
+rejects the configuration and halts with the reason, since nothing else
+would run
+.Pa /etc/rc .
 Delegated manager descriptors are confined before execution:
 they survive the initial exec, are locked against inheritance by further forks,
 and close on subsequent execs.
