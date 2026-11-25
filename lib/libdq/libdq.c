@@ -1073,6 +1073,210 @@ dq_attach_starts_flags(int q, int procfd, int rootfd, int cwdfd,
 }
 
 /*
+ * The exec guard.
+ */
+int
+dq_execguard_bind(int q, uint32_t flags)
+{
+	struct dq_execguard_bind b;
+
+	memset(&b, 0, sizeof(b));
+	b.dgb_version = DQ_API_VERSION;
+	b.dgb_flags = flags;
+	return (ioctl(q, DQ_IOC_EXECGUARD_BIND, &b));
+}
+
+int
+dq_execguard_arm(int q)
+{
+
+	return (ioctl(q, DQ_IOC_EXECGUARD_ARM));
+}
+
+int
+dq_execguard_watch(int q, const struct dq_execguard_watch *w)
+{
+
+	return (ioctl(q, DQ_IOC_EXECGUARD_WATCH, w));
+}
+
+int
+dq_exec_attach_token(int q, int *fdp, uint64_t *idp, uint64_t *ownerp)
+{
+	struct dq_attach_token t;
+
+	if (fdp == NULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	memset(&t, 0, sizeof(t));
+	t.dat_version = DQ_API_VERSION;
+	t.dat_fd = -1;
+	if (ioctl(q, DQ_IOC_EXEC_ATTACH_TOKEN, &t) != 0)
+		return (-1);
+	*fdp = t.dat_fd;
+	if (idp != NULL)
+		*idp = t.dat_token_id;
+	if (ownerp != NULL)
+		*ownerp = t.dat_owner_token;
+	return (0);
+}
+
+int
+dq_exec_token_info(int q, int fd, struct dq_attach_token_info *ti)
+{
+
+	if (ti == NULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	memset(ti, 0, sizeof(*ti));
+	ti->dti_fd = fd;
+	return (ioctl(q, DQ_IOC_EXEC_TOKEN_INFO, ti));
+}
+
+/*
+ * An EXEC_DECIDE record: the body, then eight strings whose lengths the
+ * body gives, each followed by its NUL, then the argv and environment
+ * bytes; everything inside the record.
+ */
+int
+dq_event_exec(const struct dq_event *ev, const struct dq_exec_event **bodyp,
+    struct dq_exec_strings *sp)
+{
+	const struct dq_exec_event *de;
+	const char *s, *outs[8];
+	size_t bodylen, lens[8], need;
+	int i;
+
+	if (dq_event_fixed(ev, DQ_OP_EXEC_DECIDE, sizeof(*de),
+	    (const void **)&de) != 0)
+		return (-1);
+	if (de->dxe_version != DQ_EXEC_EVENT_VERSION) {
+		errno = EINVAL;
+		return (-1);
+	}
+	bodylen = ev->de_size - sizeof(*ev);
+	lens[0] = de->dxe_named_len;
+	lens[1] = de->dxe_exec_len;
+	lens[2] = de->dxe_image_global_len;
+	lens[3] = de->dxe_named_global_len;
+	lens[4] = de->dxe_cwd_global_len;
+	lens[5] = de->dxe_root_global_len;
+	lens[6] = de->dxe_jailname_len;
+	lens[7] = de->dxe_interp_len;
+	need = sizeof(*de);
+	for (i = 0; i < 8; i++) {
+		if (lens[i] >= bodylen) {	/* also keeps the sum small */
+			errno = EINVAL;
+			return (-1);
+		}
+		need += lens[i] + 1;
+	}
+	if (de->dxe_argv_len >= bodylen || de->dxe_env_len >= bodylen ||
+	    need + de->dxe_argv_len + de->dxe_env_len > bodylen) {
+		errno = EINVAL;
+		return (-1);
+	}
+	s = (const char *)(const void *)(de + 1);
+	for (i = 0; i < 8; i++) {
+		if (s[lens[i]] != '\0' || strnlen(s, lens[i]) != lens[i]) {
+			errno = EINVAL;
+			return (-1);
+		}
+		outs[i] = s;
+		s += lens[i] + 1;
+	}
+	if (sp != NULL) {
+		sp->named = outs[0];
+		sp->exec = outs[1];
+		sp->image_global = outs[2];
+		sp->named_global = outs[3];
+		sp->cwd_global = outs[4];
+		sp->root_global = outs[5];
+		sp->jailname = outs[6];
+		sp->interp = outs[7];
+		sp->argv = s;
+		sp->argv_len = de->dxe_argv_len;
+		sp->env = s + de->dxe_argv_len;
+		sp->env_len = de->dxe_env_len;
+	}
+	if (bodyp != NULL)
+		*bodyp = de;
+	return (0);
+}
+
+int
+dq_event_exec_result(const struct dq_event *ev,
+    const struct dq_exec_result **resultp)
+{
+
+	return (dq_event_fixed(ev, DQ_OP_EXEC_RESULT,
+	    sizeof(struct dq_exec_result), (const void **)resultp));
+}
+
+void
+dq_exec_answer_init(struct dq_exec_answer *a, uint32_t verdict)
+{
+
+	memset(a, 0, sizeof(*a));
+	a->dxa_verdict = verdict;
+	a->dxa_rootfd = -1;
+	a->dxa_cwdfd = -1;
+	a->dxa_bootfd = -1;
+	a->dxa_tokenfd = -1;
+}
+
+int
+dq_reply_exec(int q, uint64_t id, const struct dq_exec_answer *a)
+{
+
+	if (a == NULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	return (dq_reply(q, id, 0, a, sizeof(*a)));
+}
+
+int
+dq_exec_fd(int q, uint64_t event, uint32_t which, int tokenfd, int *fdp)
+{
+	struct dq_exec_fd xf;
+
+	if (fdp == NULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	memset(&xf, 0, sizeof(xf));
+	xf.dxf_event = event;
+	xf.dxf_which = which;
+	xf.dxf_tokenfd = tokenfd;
+	xf.dxf_fd = -1;
+	if (ioctl(q, DQ_IOC_EXEC_FD, &xf) != 0)
+		return (-1);
+	*fdp = xf.dxf_fd;
+	return (0);
+}
+
+int
+dq_exec_offer_check(int q, uint64_t event, int tokenfd, uint32_t *resultp)
+{
+	struct dq_exec_offer_check oc;
+
+	if (resultp == NULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	memset(&oc, 0, sizeof(oc));
+	oc.doc_event = event;
+	oc.doc_tokenfd = tokenfd;
+	if (ioctl(q, DQ_IOC_EXEC_OFFER_CHECK, &oc) != 0)
+		return (-1);
+	*resultp = oc.doc_result;
+	return (0);
+}
+
+/*
  * Standing rules.  The path is copied with its length; the kernel checks
  * the rest (dq(4)).
  */

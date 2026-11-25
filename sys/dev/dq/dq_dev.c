@@ -418,6 +418,11 @@ dq_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t data, int fflag __unused
 	case DQ_IOC_EXEC_TOKEN_INFO:
 		return (dq_exec_token_info(q,
 		    (struct dq_attach_token_info *)data, td));
+	case DQ_IOC_EXEC_FD:
+		return (dq_exec_fd(q, (struct dq_exec_fd *)data, td));
+	case DQ_IOC_EXEC_OFFER_CHECK:
+		return (dq_exec_offer_check(q,
+		    (struct dq_exec_offer_check *)data, td));
 	case FIONBIO:
 	case FIOASYNC:
 		return (0);

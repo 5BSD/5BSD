@@ -4991,6 +4991,212 @@ and its owner's pid, jail, coalition, token id, owner token and the
 owner's identity nonce, all as minted
 .Pq Er EBADF for a descriptor that is not a token .
 A guard reads it before it trusts a token a Broker presents.
+.Ss Exec decisions
+While a guard is bound, every exec is decided in this order:
+.Bl -enum -compact
+.It
+an exec that leaves the process excluded (Core) runs
+.Pq Va core_skip ;
+.It
+on a test kernel booted with
+.Va security.execguard.enforce=0 ,
+it runs
+.Pq Va enforce_off ;
+.It
+an attached process's exec runs; its Broker decided it
+.Pq Dv DQ_ROP_EXEC , Va attached ;
+.It
+the first exec of a child of the guard process runs, unless the image is
+set-id
+.Pq Va guardchild ;
+.It
+an exec in a jail the watch list does not cover runs
+.Pq Va unwatched ;
+.It
+while the guard is prepared or dying, the exec runs and is logged
+.Pq Va noguard , failopen ;
+.It
+otherwise it is held and posted to the guard
+.Pq Va posted .
+.El
+.Pp
+A held exec takes one of the execs that may be held at once:
+.Va security.execguard.hold_max
+for every user, at most half the exec-args pool, and
+.Va security.execguard.hold_max_uid
+for one real user id.
+An exec that would exceed one waits for room before it allocates its
+arguments, catching signals
+.Pq Er EINTR ,
+until its deadline
+.Pq Er EACCES , Va holdcap ;
+PID 1, Core, attached processes and the guard's own children never wait.
+One deadline,
+.Va kern.execguard.deadline_ms
+from the start of that wait (3 s by default, 100 ms to 30 s), bounds the
+wait for room and the wait for the answer together.
+.Pp
+The event is
+.Dv DQ_OP_EXEC_DECIDE
+with
+.Va de_id
+set, its caller not flagged
+.Dv DQ_CALLER_F_ATTACHED ,
+and the body
+.Vt struct dq_exec_event
+followed by eight NUL-terminated strings (the path as the exec named it,
+the path in the process's root, the global names of the image, the named
+file, the working directory and the root, the jail's name and the
+program's interpreter) and the argument and environment strings, whole,
+up to
+.Va kern.dq.exec_args_max
+bytes in all
+.Pq Dv DQ_EXEC_F_ARGS_TRUNC , DQ_EXEC_F_ENV_TRUNC .
+Credentials and ids are the process's before the exec;
+.Va dxe_image
+and
+.Va dxe_named
+are the image's and, for a
+.Ql #!
+script or a binmisc image, the file the exec named, whose interpreter is
+the image
+.Pq Dv DQ_EXEC_F_SCRIPT , DQ_EXEC_F_BINMISC .
+.Va dxe_deadline_ns
+is when the kernel stops waiting, on the
+.Dv CLOCK_MONOTONIC
+clock;
+.Va dxe_parent_owner_token
+is the owner token of the queue owner that forked the process, so the
+guard knows a Broker's own helpers.
+The flags
+.Dv DQ_EXEC_F_TRANSITION ,
+.Dv DQ_EXEC_F_QUEUE_OWNER
+and
+.Dv DQ_EXEC_F_SUPERVISOR_IMAGE
+say that an
+.Dv DQ_EXEC_ATTACH
+answer will be refused.
+No mount is marked stable yet, so every image is
+.Dv DQ_EXEC_F_UNSTABLE .
+.Pp
+The guard answers with
+.Dv DQ_IOC_REPLY ,
+.Va dr_errno
+0 and 48 bytes of
+.Vt struct dq_exec_answer ,
+built with every descriptor -1:
+.Dv DQ_EXEC_PASS
+runs the exec;
+.Dv DQ_EXEC_DENY
+fails it with
+.Va dxa_errno ,
+.Er EACCES
+or
+.Er EPERM ;
+.Dv DQ_EXEC_ATTACH
+names a Broker's token in
+.Va dxa_tokenfd ,
+and optionally served directories of that Broker's queue as the root and
+the working directory, as
+.Dv DQ_IOC_ATTACH
+does, with
+.Dv DQ_EXEC_A_NODIRS
+in place of
+.Dv DQ_ATTACH_F_NODIRS .
+A refused answer leaves the event pending: an answer of another length,
+an unknown verdict or flag, non-zero spare fields,
+.Va dxa_bootfd
+other than -1, a
+.Dv DENY
+errno other than those two, descriptors with
+.Dv PASS
+or
+.Dv DENY ,
+.Dv DQ_EXEC_A_MUTE
+(the verdict cache is not built yet), and an
+.Dv ATTACH
+of a script, a binmisc image or an exec flagged as refusing it, are
+.Er EINVAL ;
+a
+.Va dxa_tokenfd
+that is not a token is
+.Er EBADF ;
+a token whose queue is dying or gone, or whose owner no longer holds the
+Broker roles, is
+.Er ESRCH ;
+a process the token queue's credential could not debug
+.Pq Xr p_candebug 9 Ns 's credential and jail checks
+is
+.Er EPERM ,
+and a directory not served by the token's queue
+.Er EINVAL .
+.Va kern.dq.exec.reply_refused
+counts them.
+.Dv DQ_IOC_EXEC_OFFER_CHECK ,
+.Vt struct dq_exec_offer_check ,
+runs that validation for a token without answering and stores the error,
+or 0, in
+.Va doc_result ;
+it fails itself only for an event that is not pending
+.Pq Er ENOENT
+or a descriptor that is not a token
+.Pq Er EBADF .
+.Pp
+.Dv DQ_EXEC_ATTACH
+is applied immediately before the old image is destroyed: the token's
+queue must still live
+.Pq Er EACCES ,
+the descriptor table and the working directory state become the
+process's own, as the exec makes them anyway, and the process is
+attached as
+.Dv DQ_IOC_ATTACH
+attaches a child, close-on-exec descriptors aside; the open-directory
+rule refuses with
+.Er EPERM .
+The exec then fails before its point of no return, unchanged otherwise.
+An attached exec runs with
+.Dv PROC_NO_NEW_PRIVS
+and without its software authority, so a set-id image runs without the
+privilege
+.Pq Va attach_commit , commit_refused .
+.Pp
+A guard that does not answer before the deadline, or that dies, lets the
+exec run, logged at most once a second
+.Pq Va timeout , dead , failopen ;
+a full guard queue is waited for within the same deadline.
+A caught signal ends the wait with
+.Er EINTR
+.Pq Va intr ,
+an exec by a process that holds the guard queue fails with
+.Er EACCES
+.Pq Va deadlk .
+After a decided exec ends, the guard reads
+.Dv DQ_OP_EXEC_RESULT ,
+.Vt struct dq_exec_result ,
+with the decision's id, the exec's error and, for an attached exec,
+.Dv DQ_EXEC_R_ATTACHED
+and the token's id.
+.Pp
+.Dv DQ_IOC_EXEC_FD ,
+.Vt struct dq_exec_fd ,
+gives the guard a read-only, close-on-exec descriptor of a pending
+event's image
+.Pq Dv DQ_EXEC_FD_IMAGE
+or named file
+.Pq Dv DQ_EXEC_FD_NAMED , Er ENOENT when there is none ,
+opened with the checks of
+.Xr open 2
+against the guard's credential; with
+.Dv DQ_EXEC_FD_F_SEND_ONCE
+and a Broker's token in
+.Va dxf_tokenfd ,
+against the token queue's credential instead, and transferable once, so
+the guard can forward it to that Broker
+.Pq Er EINVAL without a token .
+The descriptor outlives the event.
+.Pp
+Required scopes, which fail closed while the guard is down, the base mute
+list, the verdict cache and mapping decisions are not built yet.
 .Sh READ-ONLY OBJECTS
 A descriptor minted without
 .Dv DQ_MINT_F_WRITE
@@ -5348,6 +5554,36 @@ Live objects per queue (65536).
 .It Va execguard.bound , execguard.pid
 Read-only: whether an exec guard queue is bound, and its owner
 .Pq 0 inside a jail .
+.It Va exec_args_max
+Bytes of argument and environment strings an exec decision carries
+(16384), at most what
+.Va max_io
+leaves.
+.It Va exec.*
+Read-only counters of the exec guard's decisions
+.Pq Sx Exec decisions :
+.Va core_skip , enforce_off , attached , guardchild , unwatched ,
+.Va noguard , failopen , posted , holdcap , timeout , dead , deadlk ,
+.Va intr , reply_refused , attach_commit , commit_refused .
+.El
+.Pp
+Under
+.Va security.execguard
+and
+.Va kern.execguard
+.Pq Sx Exec decisions :
+.Bl -tag -width "security.execguard.hold_max_uid" -offset indent -compact
+.It Va security.execguard.hold_max
+Execs held for a decision at once, by every user (half the exec-args
+pool, also the maximum).
+.It Va security.execguard.hold_max_uid
+Execs of one real user id held at once (a quarter of
+.Va hold_max ,
+at least 2).
+.It Va security.execguard.holds
+Read-only: execs held now.
+.It Va kern.execguard.deadline_ms
+How long one exec waits for room and for the guard together (3000).
 .It Va default_deadline_ms
 The deadline a policy of
 .Dv DQ_DEADLINE_DEFAULT
@@ -5693,6 +5929,55 @@ held or cannot be taken, 27 a descriptor entry with states of its own,
 object's
 .Va f_mntonname
 under a served root)
+.El
+.Pp
+The exec guard's provider
+.Li execguard
+fires:
+.Bl -tag -width "execguard:::guard-bind" -offset indent -compact
+.It execguard:::admit-start , execguard:::admit-done
+.Fa "pid_t" ,
+and for the second
+.Fa "int errno"
+(an exec waits for room among the held ones)
+.It execguard:::hold-start
+.Fa "pid_t" ,
+.Fa "uint64_t fsid" ,
+.Fa "uint64_t fileid" ,
+.Fa "uint64_t gen"
+(an exec is asked about)
+.It execguard:::decision
+.Fa "pid_t" ,
+.Fa "int verdict" ,
+.Fa "int reason" ,
+.Fa "int errno"
+(the verdict
+.Dv DQ_EXEC_PASS , ATTACH , DENY
+or 0 when the guard gave none; the reason 1 Core, 2 not enforced, 3
+attached, 4 the guard's child, 5 unwatched, 10 no guard, 14 posted, 15
+the caps, 16 the deadline, 17 the guard's death, 19 the process holds the
+guard queue, 20 a signal)
+.It execguard:::hold-done
+.Fa "pid_t" ,
+.Fa "int errno"
+(how a decided exec ended)
+.It execguard:::reply-refuse
+.Fa "uint64_t event" ,
+.Fa "int errno"
+.It execguard:::commit
+.Fa "pid_t" ,
+.Fa "uint64_t token" ,
+.Fa "int errno"
+.It execguard:::guard-bind , execguard:::guard-arm
+.Fa "pid_t" ,
+.Fa "int errno"
+.It execguard:::guard-death
+.Fa "pid_t"
+.It execguard:::token-mint
+.Fa "struct dq_queue *" ,
+.Fa "uint64_t token"
+.It execguard:::token-dead
+.Fa "struct dq_queue *"
 .El
 .Pp
 Every reply also runs the

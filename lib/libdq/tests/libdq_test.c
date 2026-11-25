@@ -962,6 +962,101 @@ ATF_TC_BODY(stats2_size_checked, tc)
 	(void)close(q);
 }
 
+/*
+ * The exec guard's records (BX-4a): an EXEC_DECIDE parses into its body
+ * and strings; lengths past the record and strings not ending where they
+ * say are EINVAL; EXEC_RESULT has a fixed body; an answer starts with no
+ * descriptors.
+ */
+ATF_TC_WITHOUT_HEAD(exec_accessors);
+ATF_TC_BODY(exec_accessors, tc)
+{
+	/* named, exec, image, named (none), cwd, root, jail, interp. */
+	static const char strs[] = "img\0" "/x/img\0" "/g/img\0" "\0"
+	    "/\0" "/\0" "0\0" "/libexec/ld-elf.so.1\0" "img\0arg\0" "A=1\0";
+	char buf[2048], body[sizeof(struct dq_exec_event) + 64];
+	struct dq_exec_event *de;
+	const struct dq_exec_event *dep;
+	const struct dq_exec_result *resp;
+	struct dq_exec_result res;
+	struct dq_exec_strings st;
+	struct dq_exec_answer a;
+	struct dq_event *ev;
+	size_t off;
+
+	ATF_REQUIRE_EQ(768, sizeof(struct dq_exec_event));
+	ATF_REQUIRE_EQ(48, sizeof(struct dq_exec_answer));
+	memset(body, 0, sizeof(body));
+	de = (struct dq_exec_event *)(void *)body;
+	de->dxe_version = DQ_EXEC_EVENT_VERSION;
+	de->dxe_named_len = 3;
+	de->dxe_exec_len = 6;
+	de->dxe_image_global_len = 6;
+	de->dxe_named_global_len = 0;
+	de->dxe_cwd_global_len = 1;
+	de->dxe_root_global_len = 1;
+	de->dxe_jailname_len = 1;
+	de->dxe_interp_len = 20;
+	de->dxe_argv_len = 8;
+	de->dxe_env_len = 4;
+	memcpy(de + 1, strs, sizeof(strs) - 1);
+	off = 0;
+	ev = put_record(buf, &off, DQ_OP_EXEC_DECIDE, 1, body,
+	    roundup2(sizeof(*de) + sizeof(strs) - 1, 8));
+	ATF_REQUIRE_EQ(0, dq_event_exec(ev, &dep, &st));
+	ATF_CHECK_EQ(de->dxe_version, dep->dxe_version);
+	ATF_CHECK_STREQ("img", st.named);
+	ATF_CHECK_STREQ("/x/img", st.exec);
+	ATF_CHECK_STREQ("/g/img", st.image_global);
+	ATF_CHECK_STREQ("", st.named_global);
+	ATF_CHECK_STREQ("/", st.cwd_global);
+	ATF_CHECK_STREQ("0", st.jailname);
+	ATF_CHECK_STREQ("/libexec/ld-elf.so.1", st.interp);
+	ATF_CHECK_EQ(8, st.argv_len);
+	ATF_CHECK(memcmp(st.argv, "img\0arg\0", 8) == 0);
+	ATF_CHECK_EQ(4, st.env_len);
+	ATF_CHECK(memcmp(st.env, "A=1\0", 4) == 0);
+	/* A string that does not end where its length says. */
+	((struct dq_exec_event *)(void *)(ev + 1))->dxe_exec_len = 5;
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_event_exec(ev, &dep, &st));
+	ATF_CHECK_EQ(EINVAL, errno);
+	((struct dq_exec_event *)(void *)(ev + 1))->dxe_exec_len = 6;
+	/* argv and env past the record. */
+	((struct dq_exec_event *)(void *)(ev + 1))->dxe_env_len = 400;
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_event_exec(ev, &dep, &st));
+	ATF_CHECK_EQ(EINVAL, errno);
+	((struct dq_exec_event *)(void *)(ev + 1))->dxe_env_len = 4;
+	((struct dq_exec_event *)(void *)(ev + 1))->dxe_version = 2;
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_event_exec(ev, &dep, &st));
+	ATF_CHECK_EQ(EINVAL, errno);
+	/* Another operation. */
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_event_exec_result(ev, &resp));
+	ATF_CHECK_EQ(EINVAL, errno);
+
+	memset(&res, 0, sizeof(res));
+	res.dxr_event = 9;
+	res.dxr_errno = EACCES;
+	off = 0;
+	ev = put_record(buf, &off, DQ_OP_EXEC_RESULT, 0, &res, sizeof(res));
+	ATF_REQUIRE_EQ(0, dq_event_exec_result(ev, &resp));
+	ATF_CHECK_EQ(9, resp->dxr_event);
+	ATF_CHECK_EQ(EACCES, resp->dxr_errno);
+
+	memset(&a, 0xa5, sizeof(a));
+	dq_exec_answer_init(&a, DQ_EXEC_ATTACH);
+	ATF_CHECK_EQ(DQ_EXEC_ATTACH, a.dxa_verdict);
+	ATF_CHECK_EQ(-1, a.dxa_tokenfd);
+	ATF_CHECK_EQ(-1, a.dxa_rootfd);
+	ATF_CHECK_EQ(-1, a.dxa_cwdfd);
+	ATF_CHECK_EQ(-1, a.dxa_bootfd);
+	ATF_CHECK_EQ(0, a.dxa_flags | a.dxa_ttl_s | a.dxa_pad0 | a.dxa_pad1);
+	ATF_CHECK_EQ(0, a.dxa_spare);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -975,5 +1070,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, resolve_accessor);
 	ATF_TP_ADD_TC(tp, dispatch_stop_drops);
 	ATF_TP_ADD_TC(tp, stats2_size_checked);
+	ATF_TP_ADD_TC(tp, exec_accessors);
 	return (atf_no_error());
 }

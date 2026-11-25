@@ -59,6 +59,17 @@
 .Nm dq_standing_add ,
 .Nm dq_standing_del ,
 .Nm dq_standing_flush ,
+.Nm dq_execguard_bind ,
+.Nm dq_execguard_arm ,
+.Nm dq_execguard_watch ,
+.Nm dq_exec_attach_token ,
+.Nm dq_exec_token_info ,
+.Nm dq_event_exec ,
+.Nm dq_event_exec_result ,
+.Nm dq_exec_answer_init ,
+.Nm dq_reply_exec ,
+.Nm dq_exec_fd ,
+.Nm dq_exec_offer_check ,
 .Nm dq_tree_root ,
 .Nm dq_tree_create ,
 .Nm dq_tree_destroy ,
@@ -262,6 +273,31 @@ DescriptorQueue controller library
 .Fn dq_standing_del "int q" "uint64_t id"
 .Ft int
 .Fn dq_standing_flush "int q"
+.Ft int
+.Fn dq_execguard_bind "int q" "uint32_t flags"
+.Ft int
+.Fn dq_execguard_arm "int q"
+.Ft int
+.Fn dq_execguard_watch "int q" "const struct dq_execguard_watch *w"
+.Ft int
+.Fn dq_exec_attach_token "int q" "int *fdp" "uint64_t *idp" "uint64_t *ownerp"
+.Ft int
+.Fn dq_exec_token_info "int q" "int fd" "struct dq_attach_token_info *ti"
+.Ft int
+.Fo dq_event_exec
+.Fa "const struct dq_event *ev" "const struct dq_exec_event **bodyp"
+.Fa "struct dq_exec_strings *sp"
+.Fc
+.Ft int
+.Fn dq_event_exec_result "const struct dq_event *ev" "const struct dq_exec_result **resultp"
+.Ft void
+.Fn dq_exec_answer_init "struct dq_exec_answer *a" "uint32_t verdict"
+.Ft int
+.Fn dq_reply_exec "int q" "uint64_t id" "const struct dq_exec_answer *a"
+.Ft int
+.Fn dq_exec_fd "int q" "uint64_t event" "uint32_t which" "int tokenfd" "int *fdp"
+.Ft int
+.Fn dq_exec_offer_check "int q" "uint64_t event" "int tokenfd" "uint32_t *resultp"
 .Ft int
 .Fn dq_tree_root "struct dq_tree *t" "int *fdp" "uint64_t *objectp"
 .Ft "struct dq_tree *"
@@ -1766,6 +1802,80 @@ or
 of
 .Fn dq_get_stats2 .
 Rules are meant to change rarely.
+.Ss The exec guard
+These calls are the transport of the exec guard and of the Capability
+Brokers it hands processes to; the requests, their rules and their errors
+are those of
+.Xr dq 4 ,
+.Sx The exec guard
+and
+.Sx Exec decisions .
+None of them decides anything.
+.Pp
+.Fn dq_execguard_bind
+binds the queue as the exec guard queue, prepared when
+.Fa flags
+is
+.Dv DQ_EXECGUARD_F_PREPARE ;
+.Fn dq_execguard_arm
+arms a prepared binding;
+.Fn dq_execguard_watch
+sets the jails the guard wants.
+A Broker mints an exec attach token for its own queue with
+.Fn dq_exec_attach_token ,
+which stores the descriptor in
+.Pf * Fa fdp ,
+and its id and the queue owner's token in
+.Pf * Fa idp
+and
+.Pf * Fa ownerp
+when they are not
+.Dv NULL .
+The guard reads a token it was given with
+.Fn dq_exec_token_info .
+.Pp
+.Fn dq_event_exec
+checks an
+.Dv DQ_OP_EXEC_DECIDE
+record, whose body is a
+.Vt struct dq_exec_event
+followed by its strings, and stores the body in
+.Pf * Fa bodyp
+and the strings in
+.Fa sp ,
+either of which may be
+.Dv NULL :
+the eight names, each NUL-terminated, and the argument and environment
+strings as their byte ranges.
+A record whose lengths run past its end, or whose strings are not
+terminated where their lengths say, is
+.Er EINVAL .
+.Fn dq_event_exec_result
+returns the body of a
+.Dv DQ_OP_EXEC_RESULT
+record.
+.Fn dq_exec_answer_init
+sets
+.Fa a
+to
+.Fa verdict
+with every descriptor -1, and
+.Fn dq_reply_exec
+sends it as the answer to the event
+.Fa id .
+A refused answer leaves the event pending: the guard may answer it again
+before its deadline.
+.Fn dq_exec_fd
+returns a descriptor of a pending event's image or named file in
+.Pf * Fa fdp ;
+.Fn dq_exec_offer_check
+stores in
+.Pf * Fa resultp
+the error an
+.Dv DQ_EXEC_ATTACH
+answer naming
+.Fa tokenfd
+would get, or 0.
 .Ss Serving a backing file
 .Fn dq_serve_file
 answers one event from a real file open on

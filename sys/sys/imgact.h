@@ -115,13 +115,18 @@ struct image_params {
 	 * authority selected for this image (0 for none).  exec_hold_phases:
 	 * the phases that kept a slot reference for the commit and the
 	 * result.  exec_hold_uip: the caps taken (exec_hold_take).
-	 * broker_pending: the guard phase's own state.
+	 * broker_pending: the guard phase's own state.  broker_named_vp
+	 * and broker_named: the #! script or binmisc image an interpreter
+	 * runs for, as the exec named it (the first one), referenced while
+	 * a phase is active.
 	 */
 	uint32_t authority_roles;
 	uint8_t exec_hold_phases;
 	bool dq_attached_late;		/* attached at this exec's commit */
 	struct uidinfo *exec_hold_uip;
 	void *broker_pending;
+	struct vnode *broker_named_vp;
+	const char *broker_named;
 };
 
 /*

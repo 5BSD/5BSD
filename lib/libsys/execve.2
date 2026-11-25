@@ -320,6 +320,18 @@ to an illegal address.
 An I/O error occurred while reading from the file system.
 .It Bq Er EINTEGRITY
 Corrupted data was detected while reading from the file system.
+.It Bq Er EACCES , EPERM
+The exec guard
+.Pq Xr dq 4
+refused the program, or attaching it to a Capability Broker was refused
+.Pq Er EPERM : an open directory the attachment does not allow .
+.It Bq Er EACCES
+The exec could not be held for the exec guard's decision before its
+deadline, or the process holds the exec guard's queue.
+.It Bq Er EINTR
+A signal was caught while the exec waited for the exec guard: for room
+among the execs held at once, or for the guard's answer.
+The call is not restarted.
 .El
 .Pp
 In addition, the

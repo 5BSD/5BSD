@@ -5077,18 +5077,24 @@ SYSCTL_INT(_kern, OID_AUTO, chroot_allow_open_directories, CTLFLAG_RW,
  * any filedescriptors are open directories.  With served, a
  * DescriptorQueue served directory counts too (D169): it is a lookup
  * start only for a process attached to its queue, so only those callers
- * pass it.
+ * pass it.  With skip_cloexec, a close-on-exec descriptor does not count:
+ * the exec guard's attach is made in an exec whose fdcloseexec() closes
+ * it before the new image runs.
  */
 static int
-chroot_refuse_vdir_fds(struct filedesc *fdp, bool served)
+chroot_refuse_vdir_fds(struct filedesc *fdp, bool served, bool skip_cloexec)
 {
+	struct filedescent *fde;
 	struct vnode *vp;
 	struct file *fp;
 	int i;
 
 	FILEDESC_LOCK_ASSERT(fdp);
 
-	FILEDESC_FOREACH_FP(fdp, i, fp) {
+	FILEDESC_FOREACH_FDE(fdp, i, fde) {
+		if (skip_cloexec && (fde->fde_flags & UF_EXCLOSE) != 0)
+			continue;
+		fp = fde->fde_file;
 		if (fp->f_type == DTYPE_VNODE) {
 			vp = fp->f_vnode;
 			if (vp->v_type == VDIR)
@@ -5110,7 +5116,7 @@ chroot_refuse_vdir_fds(struct filedesc *fdp, bool served)
  */
 static int
 chroot_open_dirs_check(struct filedesc *fdp, struct pwddesc *pdp,
-    bool served)
+    bool served, bool skip_cloexec)
 {
 	struct pwd *pwd;
 	struct dqres *dr;
@@ -5124,7 +5130,7 @@ chroot_open_dirs_check(struct filedesc *fdp, struct pwddesc *pdp,
 	    (dr != NULL && dr->dr_root != NULL);
 	if (chroot_allow_open_directories == 0 ||
 	    (chroot_allow_open_directories == 1 && chrooted))
-		return (chroot_refuse_vdir_fds(fdp, served));
+		return (chroot_refuse_vdir_fds(fdp, served, skip_cloexec));
 	return (0);
 }
 
@@ -5261,17 +5267,19 @@ dqres_snap_drop(struct dqres_snap *snap)
  * directories.  DQ_ATTACH_F_NODIRS, with or without a root, refuses any
  * open real directory with EBUSY whatever the sysctl says, in place of
  * chroot's rule; served directories stay, being lookups the controller
- * answers.
+ * answers.  skip_cloexec: the exec guard's attach at exec, where the
+ * close-on-exec descriptors are closed before the image runs.
  */
 int
 dqres_attach_dirs_check(struct filedesc *fdp, struct pwddesc *pdp,
-    bool root, bool nodirs)
+    bool root, bool nodirs, bool skip_cloexec)
 {
 
 	if (nodirs)
-		return (chroot_refuse_vdir_fds(fdp, false) != 0 ? EBUSY : 0);
+		return (chroot_refuse_vdir_fds(fdp, false, skip_cloexec) != 0 ?
+		    EBUSY : 0);
 	if (root)
-		return (chroot_open_dirs_check(fdp, pdp, true));
+		return (chroot_open_dirs_check(fdp, pdp, true, skip_cloexec));
 	return (0);
 }
 
@@ -5316,7 +5324,7 @@ dqres_set_root(struct thread *td, struct file *fp)
 	FILEDESC_SLOCK(fdp);
 	PWDDESC_XLOCK(pdp);
 	KASSERT(pdp->pd_dqres != NULL, ("dqres_set_root: not attached"));
-	error = chroot_open_dirs_check(fdp, pdp, true);
+	error = chroot_open_dirs_check(fdp, pdp, true, false);
 	FILEDESC_SUNLOCK(fdp);
 	old = NULL;
 	if (error == 0) {
@@ -5470,7 +5478,8 @@ pwd_chroot(struct thread *td, struct vnode *vp)
 	FILEDESC_SLOCK(fdp);
 	PWDDESC_XLOCK(pdp);
 	oldpwd = PWDDESC_XLOCKED_LOAD_PWD(pdp);
-	error = chroot_open_dirs_check(fdp, pdp, pdp->pd_dqres != NULL);
+	error = chroot_open_dirs_check(fdp, pdp, pdp->pd_dqres != NULL,
+	    false);
 	FILEDESC_SUNLOCK(fdp);
 	if (error != 0) {
 		PWDDESC_XUNLOCK(pdp);
@@ -5577,7 +5586,7 @@ pwd_chroot_chdir(struct thread *td, struct vnode *vp)
 	 * under the lock ATTACH commits under, so the two cannot interleave.
 	 */
 	error = pdp->pd_dqres != NULL ? EPERM :
-	    chroot_refuse_vdir_fds(fdp, false);
+	    chroot_refuse_vdir_fds(fdp, false, false);
 	FILEDESC_SUNLOCK(fdp);
 	if (error != 0) {
 		PWDDESC_XUNLOCK(pdp);

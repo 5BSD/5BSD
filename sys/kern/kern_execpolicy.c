@@ -601,7 +601,7 @@ exec_hold_drop(struct image_params *imgp)
 	int phase;
 
 	if (__predict_true(imgp->exec_hold_phases == 0 &&
-	    imgp->exec_hold_uip == NULL))
+	    imgp->exec_hold_uip == NULL && imgp->broker_named_vp == NULL))
 		return;
 	for (phase = 0; phase < EXEC_HOLD_NPHASES; phase++) {
 		if ((imgp->exec_hold_phases & (1u << phase)) == 0)
@@ -616,4 +616,8 @@ exec_hold_drop(struct image_params *imgp)
 	 * for one that failed between the take and the release.
 	 */
 	exec_hold_release(imgp);
+	if (imgp->broker_named_vp != NULL) {
+		vrele(imgp->broker_named_vp);
+		imgp->broker_named_vp = NULL;
+	}
 }

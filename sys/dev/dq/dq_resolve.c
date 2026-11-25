@@ -1123,7 +1123,7 @@ dq_resolve_reply_abort(struct dq_resolve_rctx *rc, struct thread *td)
 }
 
 /* An ATTACH start descriptor of q, held (none for -1). */
-static int
+int
 dq_attach_start_get(struct thread *td, struct dq_queue *q, int fd,
     const cap_rights_t *rights, struct file **fpp)
 {
@@ -1240,5 +1240,29 @@ drop_starts:
 		fdrop(cwdfp, td);
 	if (rootfp != NULL)
 		fdrop(rootfp, td);
+	return (error);
+}
+
+/*
+ * The exec guard's ATTACH, at the exec's commit (dq_exec.c): td's own
+ * process to q's binding, with the starts the guard's answer named (held,
+ * consumed on success).
+ */
+int
+dq_queue_exec_attach(struct dq_queue *q, struct thread *td,
+    struct file **cwdfpp, struct file **rootfpp, uint32_t flags)
+{
+	struct dqres_binding *b;
+	int error;
+
+	b = dq_binding_get(q);
+	error = dqres_exec_attach(td, b, q->q_file, cwdfpp, rootfpp, flags);
+	dq_binding_rele(b);
+	if (error == 0) {
+		DQ_LOCK(q);
+		q->q_stats.ds2_attached++;
+		DQ_UNLOCK(q);
+		SDT_PROBE2(dq, , , attach, q, td->td_proc->p_pid);
+	}
 	return (error);
 }

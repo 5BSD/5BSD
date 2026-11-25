@@ -615,6 +615,51 @@ int	dq_serve_tree(struct dq_tree *t, const struct dq_event *ev,
  * The dq.observe service (D90)
  */
 
+/*
+ * The exec guard (dq(4) "The exec guard", "Exec decisions"): transport
+ * only, no policy.  dq_execguard_bind() binds the queue (flags 0 or
+ * DQ_EXECGUARD_F_PREPARE), dq_execguard_arm() arms a prepared binding,
+ * dq_execguard_watch() sets the watched jails.  A Capability Broker mints
+ * a token for its own queue with dq_exec_attach_token() (*idp and *ownerp
+ * may be NULL); the guard reads one with dq_exec_token_info().
+ * dq_event_exec() checks an EXEC_DECIDE record and returns its body and
+ * strings; dq_event_exec_result() an EXEC_RESULT's body.
+ * dq_exec_answer_init() fills an answer with no descriptors (-1) and
+ * dq_reply_exec() sends it.  dq_exec_fd() and dq_exec_offer_check() are
+ * DQ_IOC_EXEC_FD and DQ_IOC_EXEC_OFFER_CHECK.  Each returns 0, or -1 with
+ * errno (a refused answer leaves the event pending).
+ */
+struct dq_exec_strings {
+	const char	*named;		/* as the exec named it */
+	const char	*exec;		/* in the process's root */
+	const char	*image_global;	/* "" when unknown */
+	const char	*named_global;
+	const char	*cwd_global;
+	const char	*root_global;
+	const char	*jailname;
+	const char	*interp;	/* PT_INTERP, or "" */
+	const char	*argv;		/* argv_len bytes of whole strings */
+	size_t		 argv_len;
+	const char	*env;		/* env_len bytes; 0 when not sent */
+	size_t		 env_len;
+};
+int	dq_execguard_bind(int q, uint32_t flags);
+int	dq_execguard_arm(int q);
+int	dq_execguard_watch(int q, const struct dq_execguard_watch *w);
+int	dq_exec_attach_token(int q, int *fdp, uint64_t *idp,
+	    uint64_t *ownerp);
+int	dq_exec_token_info(int q, int fd, struct dq_attach_token_info *ti);
+int	dq_event_exec(const struct dq_event *ev,
+	    const struct dq_exec_event **bodyp, struct dq_exec_strings *sp);
+int	dq_event_exec_result(const struct dq_event *ev,
+	    const struct dq_exec_result **resultp);
+void	dq_exec_answer_init(struct dq_exec_answer *a, uint32_t verdict);
+int	dq_reply_exec(int q, uint64_t id, const struct dq_exec_answer *a);
+int	dq_exec_fd(int q, uint64_t event, uint32_t which, int tokenfd,
+	    int *fdp);
+int	dq_exec_offer_check(int q, uint64_t event, int tokenfd,
+	    uint32_t *resultp);
+
 /* Connect to dq.observe through /dev/mac_capability.  Returns the fd. */
 int	dq_observe_connect(void);
 

@@ -1904,7 +1904,8 @@ ATF_TC_BODY(guard_death_releases, tc)
 	ATF_REQUIRE_EQ(guard, waitpid(guard, &status, 0));
 	eg_target_finish(&t, &r);
 	eg_check_ran(&r, "nnp=0");
-	ATF_CHECK_EQ(dead + 1, eg_counter("dead"));
+	/* Any other exec held for the dead guard counts too. */
+	ATF_CHECK(eg_counter("dead") >= dead + 1);
 	ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.bound"));
 	ATF_CHECK_EQ(holds, (uint64_t)eg_sysctl_int("security.execguard.holds"));
 }
@@ -2007,18 +2008,20 @@ ATF_TC_HEAD(attached_not_posted, tc)
 ATF_TC_BODY(attached_not_posted, tc)
 {
 	struct eg_guard g;
-	uint64_t attached, posted;
+	struct eg_seen seen;
+	uint64_t attached;
+	unsigned i, n;
 	char c;
-	int bq, go[2], pd, status;
-	pid_t pid;
+	int bq, go[2], pd, pp[2], status;
+	pid_t kid, pid;
 
 
 	eg_require_knob_tier();
 	eg_image(tc);
 	eg_guard_start(&g, 0);
 	attached = eg_counter("attached");
-	posted = eg_counter("posted");
 	ATF_REQUIRE_EQ(0, pipe(go));
+	ATF_REQUIRE_EQ(0, pipe(pp));
 	/* A Broker process that attaches its own child before the exec. */
 	pid = fork();
 	ATF_REQUIRE(pid != -1);
@@ -2039,15 +2042,28 @@ ATF_TC_BODY(attached_not_posted, tc)
 		}
 		if (dq_attach(bq, pd) != 0)
 			_exit(6);
+		(void)write(pp[1], &child, sizeof(child));
 		(void)write(go[1], "g", 1);
 		/* Its lookups, answered PASS until it exits. */
 		_exit(dqt_serve_until(bq, pd, NULL, eg_pass_resolves, &bq,
 		    DQT_WAIT_MS * 6) == 0 ? 0 : 7);
 	}
+	ATF_REQUIRE_EQ((ssize_t)sizeof(kid), dqt_read_full(pp[0], &kid,
+	    sizeof(kid)));
 	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
 	dqt_require_exit0(status, "attach, then exec");
-	ATF_CHECK_EQ(attached + 1, eg_counter("attached"));
-	ATF_CHECK_EQ(posted, eg_counter("posted"));
+	ATF_CHECK(eg_counter("attached") >= attached + 1);
+	/*
+	 * The child's exec has ended (its Broker served it to its exit): had
+	 * it been posted, the guard would have recorded it first.
+	 */
+	pthread_mutex_lock(&g.mtx);
+	n = MIN(g.nseen, EG_RING);
+	for (i = 0; i < n; i++) {
+		seen = g.seen[i];
+		ATF_CHECK_MSG(seen.pid != kid, "the attached exec was posted");
+	}
+	pthread_mutex_unlock(&g.mtx);
 	eg_guard_stop(&g);
 }
 

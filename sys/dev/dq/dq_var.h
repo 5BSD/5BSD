@@ -225,6 +225,7 @@ struct dq_sizeproof {
 };
 
 struct dq_mutwait;
+struct dq_exec_hold;
 
 struct dq_event_k {
 	TAILQ_ENTRY(dq_event_k)	 ev_link;	/* q_pending */
@@ -264,6 +265,8 @@ struct dq_event_k {
 						   else dq_event_rele releases
 						   it */
 	uint64_t		 ev_requester;	/* per-requester quota key */
+	struct dq_exec_hold	*ev_xhold;	/* EXEC_DECIDE (dq_exec.c): the
+						   held exec, a reference */
 	size_t			 ev_size;
 	struct dq_event		 ev_hdr;	/* body follows */
 };
@@ -679,6 +682,17 @@ int	dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 	    size_t bodylen, struct thread *td, sbintime_t deadline,
 	    bool catching, struct dq_data **replyp, int *errnop,
 	    struct dq_object **robjp, struct fdswap *rswapp);
+/*
+ * The exec guard's EXEC_DECIDE (dq_exec.c): a queue-level event of an
+ * unattached caller, waited for catching signals until the exec's
+ * deadline, with the held exec riding on it.  *idp is the event's id once
+ * it was posted, else 0.
+ */
+int	dq_event_post_wait_exec(struct dq_queue *q, const void *body,
+	    size_t bodylen, struct thread *td, sbintime_t deadline,
+	    struct dq_exec_hold *xh, struct dq_data **replyp, uint64_t *idp);
+/* Does p own a queue that has not died? */
+bool	dq_proc_owns_queue(struct proc *p);
 /* n slots of the queue were freed: wake that many waiters for one. */
 void	dq_queue_slots_freed(struct dq_queue *q, u_int n);
 void	dq_queue_slot_passed(struct dq_queue *q);
@@ -731,6 +745,10 @@ int	dq_resolve_reply_commit_locked(struct dq_queue *q,
 int	dq_resolve_reply_abort(struct dq_resolve_rctx *rc, struct thread *td);
 int	dq_queue_attach(struct dq_queue *q, const struct dq_attach_args *args,
 	    struct thread *td);
+int	dq_attach_start_get(struct thread *td, struct dq_queue *q, int fd,
+	    const cap_rights_t *rights, struct file **fpp);
+int	dq_queue_exec_attach(struct dq_queue *q, struct thread *td,
+	    struct file **cwdfpp, struct file **rootfpp, uint32_t flags);
 
 /*
  * dq_standing.c: a rule as the queue keeps it.  Immutable once linked;
@@ -787,6 +805,23 @@ int	dq_exec_token_info(struct dq_queue *q, struct dq_attach_token_info *ti,
 int	dq_exec_token_get(struct thread *td, int fd, struct file **fpp,
 	    struct dq_exec_token **tkp);
 int	dq_exec_token_queue(struct dq_exec_token *tk, struct dq_queue **qp);
+void	dq_exec_hold_ref(struct dq_exec_hold *xh);
+void	dq_exec_hold_rele(struct dq_exec_hold *xh);
+/* A reply to EXEC_DECIDE: validated before q_mtx, moved under it. */
+struct dq_exec_ans;
+struct dq_exec_rctx {
+	struct dq_exec_hold	*xc_xh;		/* the event's, held */
+	struct dq_exec_ans	*xc_ans;	/* validated, until moved */
+};
+int	dq_exec_reply_pre(struct dq_queue *q, const struct dq_reply *r,
+	    struct dq_data *dd, size_t len, bool postop, struct thread *td,
+	    struct dq_exec_rctx *xc);
+int	dq_exec_reply_commit_locked(struct dq_queue *q, struct dq_event_k *ev,
+	    struct dq_exec_rctx *xc);
+void	dq_exec_reply_done(struct dq_exec_rctx *xc, struct thread *td);
+int	dq_exec_fd(struct dq_queue *q, struct dq_exec_fd *xf, struct thread *td);
+int	dq_exec_offer_check(struct dq_queue *q, struct dq_exec_offer_check *oc,
+	    struct thread *td);
 
 /* dq_async.c */
 int	dq_async_post(struct dq_object *o, struct vm_object *obj,

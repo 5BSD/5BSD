@@ -34,9 +34,28 @@
  * die section, so a token never keeps a queue alive and dies with it.
  * Nothing but the guard's ioctls read a token.
  *
+ * Decisions (4.2, 4.5, 4.7, 4.8).  dq is the exec hold's guard phase
+ * (<sys/execpolicy.h>), active while a guard is bound.  An exec that is
+ * not Core, not attached, not the guard's own child's first and in a
+ * watched jail is posted to an armed guard as DQ_OP_EXEC_DECIDE with the
+ * process, its credentials and the image (struct dq_exec_event and its
+ * strings) and waits, catching signals, until the exec's one deadline.
+ * The guard's reply is validated before the queue lock (the token, the
+ * directories it names, the target against the token queue's credential:
+ * dq_exec_reply_pre), so every refusal leaves the event pending.  ATTACH
+ * is recorded and committed immediately before exec_new_vmspace().  A
+ * guard that does not answer, or dies, lets the exec run (fail-open; the
+ * required scopes that fail closed are the next slice), a full guard
+ * queue waits for a slot within the same deadline, and the guard learns
+ * how a decided exec ended (DQ_OP_EXEC_RESULT).  Rows 7-10 and 12 of 4.5
+ * (required scopes, base mutes, the verdict cache) are not built yet; an
+ * answer that asks for a MUTE is refused, so a guard never believes it
+ * muted.
+ *
  * Lock order: dq_execguard_mtx is taken with no dq lock held; q_mtx may be
  * taken under it (the bind's CLOSING test), never the reverse.  ta_mtx, an
- * anchor's, is a leaf.
+ * anchor's, is a leaf.  A target's process lock is taken with no dq lock
+ * held (the reply's p_canlaunchattach, the event's process facts).
  */
 
 #include "opt_dq.h"
@@ -44,8 +63,15 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/capsicum.h>
+#include <sys/counter.h>
 #include <sys/epoch.h>
 #include <sys/execpolicy.h>
+#include <sys/imgact.h>
+#include <sys/mount.h>
+#include <sys/namei.h>
+#include <sys/syslog.h>
+#include <sys/sysent.h>
+#include <sys/tty.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
@@ -81,6 +107,11 @@ SDT_PROBE_DEFINE1(execguard, , , guard__death, "pid_t");
 SDT_PROBE_DEFINE2(execguard, , , token__mint, "struct dq_queue *",
     "uint64_t");
 SDT_PROBE_DEFINE1(execguard, , , token__dead, "struct dq_queue *");
+/* A decision (pid, verdict DQ_EXEC_* or 0 for none, EXECGUARD_R_*, errno). */
+SDT_PROBE_DEFINE4(execguard, , , decision, "pid_t", "int", "int", "int");
+/* A reply refused (event id, errno); a commit (pid, token id, errno). */
+SDT_PROBE_DEFINE2(execguard, , , reply__refuse, "uint64_t", "int");
+SDT_PROBE_DEFINE3(execguard, , , commit, "pid_t", "uint64_t", "int");
 
 SYSCTL_DECL(_kern_dq);
 static SYSCTL_NODE(_kern_dq, OID_AUTO, execguard,
@@ -561,6 +592,8 @@ dq_execguard_bind(struct dq_queue *q, const struct dq_execguard_bind *b,
 		    (b->dgb_flags & DQ_EXECGUARD_F_PREPARE) == 0);
 		atomic_store_rel_ptr((volatile uintptr_t *)&dq_execguard_q,
 		    (uintptr_t)q);
+		/* Execs ask the guard phase from here on (row 1). */
+		exec_hold_set_active(EXEC_HOLD_PHASE_GUARD, true);
 	}
 	mtx_unlock(&dq_execguard_mtx);
 out:
@@ -715,6 +748,7 @@ dq_exec_queue_dying(struct dq_queue *q)
 		dq_execguard_proc = NULL;
 		dq_execguard_pid = 0;
 		dq_execguard_draining = true;
+		exec_hold_set_active(EXEC_HOLD_PHASE_GUARD, false);
 		nold = dq_execguard_nwatch;
 		memcpy(old, dq_execguard_watch, nold * sizeof(old[0]));
 		dq_execguard_nwatch = 0;
@@ -795,6 +829,1071 @@ dq_exec_token_info(struct dq_queue *q, struct dq_attach_token_info *ti,
 	return (0);
 }
 
+/*
+ * Decisions
+ */
+
+/*
+ * The reasons of a decision: the rows of 4.5 and the failure rows of
+ * 4.8.5 (the numbers dtrace-observability.md 5.7.3 assigns; 29 and 30 are
+ * this slice's), each with its kern.dq.exec counter, from one list so the
+ * probe and the counter cannot disagree.
+ */
+#define	DQ_EXEC_REASONS(X)						\
+	X(CORE_SKIP, 1, core_skip, "Execs of Core images, never held")	\
+	X(ENFORCE_OFF, 2, enforce_off,					\
+	    "Execs run unheld: the test kernel's guard is not enforced")	\
+	X(ATTACHED, 3, attached,					\
+	    "Execs of attached processes, their Broker's to decide")	\
+	X(GUARDCHILD, 4, guardchild,					\
+	    "First execs of the guard's own children")			\
+	X(UNWATCHED, 5, unwatched, "Execs in jails the guard does not watch") \
+	X(NOGUARD, 10, noguard,						\
+	    "Execs while the guard is prepared or dying")		\
+	X(FAILOPEN, 11, failopen,					\
+	    "Execs that ran without the guard's answer")		\
+	X(POSTED, 14, posted, "Execs posted to the guard")		\
+	X(HOLDCAP, 15, holdcap, "Execs refused at the caps")		\
+	X(TIMEOUT, 16, timeout, "Decisions that reached the deadline")	\
+	X(DEAD, 17, dead, "Decisions the guard's death ended")		\
+	X(DEADLK, 19, deadlk, "Execs of a process holding the guard queue") \
+	X(INTR, 20, intr, "Decisions a signal ended")			\
+	X(REPLY_REFUSED, 23, reply_refused,				\
+	    "Guard answers refused at the reply")			\
+	X(ATTACH_COMMIT, 29, attach_commit, "Execs attached at their commit") \
+	X(COMMIT_REFUSED, 30, commit_refused,				\
+	    "Attaches refused at the commit")
+
+#define	DQ_EXEC_X_ENUM(n, v, s, d)	DQX_##n,
+enum dq_exec_reason_idx { DQ_EXEC_REASONS(DQ_EXEC_X_ENUM) DQX_N };
+#define	DQ_EXEC_X_CODE(n, v, s, d)	[DQX_##n] = v,
+static const int dq_exec_reason_code[DQX_N] = {
+	DQ_EXEC_REASONS(DQ_EXEC_X_CODE)
+};
+static counter_u64_t dq_exec_counters[DQX_N];
+
+static SYSCTL_NODE(_kern_dq, OID_AUTO, exec, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "The exec guard's decisions");
+#define	DQ_EXEC_X_SYSCTL(n, v, s, d)					\
+	SYSCTL_COUNTER_U64(_kern_dq_exec, OID_AUTO, s, CTLFLAG_RD,	\
+	    &dq_exec_counters[DQX_##n], d);
+DQ_EXEC_REASONS(DQ_EXEC_X_SYSCTL)
+
+static u_int dq_exec_args_max = 16384;
+SYSCTL_UINT(_kern_dq, OID_AUTO, exec_args_max, CTLFLAG_RWTUN,
+    &dq_exec_args_max, 0,
+    "Bytes of argv and environment an exec decision carries at most");
+
+static void
+dq_exec_count(enum dq_exec_reason_idx r)
+{
+
+	counter_u64_add(dq_exec_counters[r], 1);
+}
+
+static void
+dq_exec_decision(pid_t pid, int verdict, enum dq_exec_reason_idx r,
+    int error)
+{
+
+	dq_exec_count(r);
+	SDT_PROBE4(execguard, , , decision, pid, verdict,
+	    dq_exec_reason_code[r], error);
+}
+
+/* Fail-open and fail-closed outcomes are logged, at most once a second. */
+static struct timeval dq_exec_log_last;
+static int dq_exec_log_pps;
+
+static void
+dq_exec_log(struct proc *p, const char *reason, bool denied)
+{
+
+	if (ppsratecheck(&dq_exec_log_last, &dq_exec_log_pps, 1))
+		log(LOG_NOTICE, "execguard: %s pid %d: %s: %s\n", p->p_comm,
+		    p->p_pid, reason, denied ? "denied" : "passed");
+}
+
+/*
+ * A held exec as dq keeps it: the process (PHOLD, so it cannot finish
+ * exiting while the guard's reply thread looks at it), the image and the
+ * named file (referenced), the event's flags, and the guard's validated
+ * answer once it came (moved in under the guard queue's lock).  The exec
+ * thread holds one reference, the EXEC_DECIDE event another.
+ */
+struct dq_exec_ans {
+	uint32_t	 xa_verdict;
+	uint32_t	 xa_flags;		/* DQ_EXEC_A_* */
+	int		 xa_errno;		/* DENY */
+	struct dq_queue	*xa_tq;			/* ATTACH: the token's, held */
+	uint64_t	 xa_token_id;
+	struct file	*xa_rootfp;		/* ATTACH: held, or NULL */
+	struct file	*xa_cwdfp;
+};
+
+struct dq_exec_hold {
+	u_int		 xh_refs;
+	struct proc	*xh_proc;
+	struct vnode	*xh_vp;
+	struct vnode	*xh_named;
+	uint32_t	 xh_flags;		/* dxe_flags */
+	struct dq_exec_ans *xh_ans;		/* the guard queue's q_mtx */
+};
+
+/* What the exec phase keeps in imgp->broker_pending for the commit. */
+struct dq_exec_pending {
+	struct dq_queue	*xp_gq;			/* held: EXEC_RESULT's */
+	uint64_t	 xp_event;
+	struct dq_exec_ans *xp_ans;
+	bool		 xp_attached;
+};
+
+static void
+dq_exec_ans_free(struct dq_exec_ans *xa, struct thread *td)
+{
+
+	if (xa == NULL)
+		return;
+	if (xa->xa_rootfp != NULL)
+		fdrop(xa->xa_rootfp, td);
+	if (xa->xa_cwdfp != NULL)
+		fdrop(xa->xa_cwdfp, td);
+	if (xa->xa_tq != NULL)
+		dq_queue_rele(xa->xa_tq);
+	free(xa, M_DQ);
+}
+
+void
+dq_exec_hold_ref(struct dq_exec_hold *xh)
+{
+
+	refcount_acquire(&xh->xh_refs);
+}
+
+/* With no dq lock held: PRELE takes the process lock. */
+void
+dq_exec_hold_rele(struct dq_exec_hold *xh)
+{
+
+	if (!refcount_release(&xh->xh_refs))
+		return;
+	dq_exec_ans_free(xh->xh_ans, curthread);
+	if (xh->xh_named != NULL)
+		vrele(xh->xh_named);
+	vrele(xh->xh_vp);
+	PRELE(xh->xh_proc);
+	free(xh, M_DQ);
+}
+
+/* The guard queue, held, if one is bound, armed and not dying. */
+static struct dq_queue *
+dq_execguard_get(bool *boundp, uint64_t *ownerp)
+{
+	struct epoch_tracker et;
+	struct dq_queue *q, *gq;
+
+	gq = NULL;
+	*boundp = false;
+	*ownerp = 0;
+	epoch_enter_preempt(dq_execguard_epoch, &et);
+	q = (struct dq_queue *)atomic_load_acq_ptr(
+	    (volatile uintptr_t *)&dq_execguard_q);
+	if (q != NULL) {
+		*boundp = true;
+		*ownerp = q->q_owner_token;
+		if (atomic_load_acq_int(&dq_execguard_armed) != 0) {
+			DQ_LOCK(q);
+			if ((q->q_flags & DQ_Q_CLOSING) == 0) {
+				dq_queue_hold(q);
+				gq = q;
+			}
+			DQ_UNLOCK(q);
+		}
+	}
+	epoch_exit_preempt(dq_execguard_epoch, &et);
+	return (gq);
+}
+
+/* Is a process in prison pr watched (row 6)? */
+static bool
+dq_execguard_watches(struct prison *pr)
+{
+	u_int i;
+	bool watched;
+
+	mtx_lock(&dq_execguard_mtx);
+	watched = dq_execguard_nwatch == 0;
+	for (i = 0; i < dq_execguard_nwatch && !watched; i++) {
+		if (dq_execguard_watch[i].pr == pr ||
+		    (dq_execguard_watch[i].subjails &&
+		    prison_ischild(dq_execguard_watch[i].pr, pr)))
+			watched = true;
+	}
+	mtx_unlock(&dq_execguard_mtx);
+	return (watched);
+}
+
+/*
+ * The event body
+ */
+
+struct dq_exec_strs {
+	char		*s[8];		/* named .. interp, NUL-terminated */
+	char		*freebuf[6];
+	char		 jail[MAXHOSTNAMELEN];
+};
+
+#define	DQ_EXEC_S_NAMED		0
+#define	DQ_EXEC_S_EXEC		1
+#define	DQ_EXEC_S_IMAGE_G	2
+#define	DQ_EXEC_S_NAMED_G	3
+#define	DQ_EXEC_S_CWD_G		4
+#define	DQ_EXEC_S_ROOT_G	5
+#define	DQ_EXEC_S_JAIL		6
+#define	DQ_EXEC_S_INTERP	7
+
+/* A global name of vp into s[i]; unknown (and flagged) on failure. */
+static void
+dq_exec_global(struct dq_exec_strs *st, int i, int fi, struct vnode *vp,
+    uint32_t *flagsp)
+{
+	char *ret, *fb;
+
+	st->s[i] = __DECONST(char *, "");
+	if (vp == NULL)
+		return;
+	if (vn_fullpath_global(vp, &ret, &fb) != 0) {
+		*flagsp |= DQ_EXEC_F_NAME_UNKNOWN;
+		return;
+	}
+	st->s[i] = ret;
+	st->freebuf[fi] = fb;
+}
+
+static void
+dq_exec_file(struct dq_exec_file *df, const struct vattr *va,
+    struct vnode *vp)
+{
+	struct mount *mp;
+	uint64_t mflag;
+
+	df->def_fsid = va->va_fsid;
+	df->def_fileid = va->va_fileid;
+	df->def_gen = va->va_gen;
+	df->def_size = va->va_size;
+	df->def_mtime_sec = va->va_mtime.tv_sec;
+	df->def_mtime_nsec = va->va_mtime.tv_nsec;
+	df->def_ctime_sec = va->va_ctime.tv_sec;
+	df->def_ctime_nsec = va->va_ctime.tv_nsec;
+	df->def_filerev = va->va_filerev;
+	df->def_mode = (uint32_t)va->va_type == VDIR ? (S_IFDIR | va->va_mode) :
+	    (S_IFREG | va->va_mode);
+	df->def_uid = va->va_uid;
+	df->def_gid = va->va_gid;
+	df->def_flags = (uint32_t)va->va_flags;
+	mp = vp->v_mount;
+	if (mp != NULL) {
+		mflag = mp->mnt_flag;
+		/* Stable mounts (MNTK_STABLE_ATTR) come with the cache. */
+		if ((mflag & MNT_USER) != 0)
+			df->def_mntflags |= DQ_EXEC_MNT_USER;
+		if ((mflag & MNT_LOCAL) != 0)
+			df->def_mntflags |= DQ_EXEC_MNT_LOCAL;
+		if ((mflag & MNT_NOSUID) != 0)
+			df->def_mntflags |= DQ_EXEC_MNT_NOSUID;
+		if ((mflag & MNT_RDONLY) != 0)
+			df->def_mntflags |= DQ_EXEC_MNT_RDONLY;
+	}
+}
+
+/*
+ * Whole strings of [from, to) into out, at most cap bytes; true when some
+ * did not fit.  Returns the bytes copied.
+ */
+static size_t
+dq_exec_strings(char *out, const char *from, const char *to, size_t cap,
+    bool *truncp)
+{
+	const char *p;
+	size_t len, n;
+
+	n = 0;
+	*truncp = false;
+	for (p = from; p < to; p += len) {
+		len = strnlen(p, (size_t)(to - p)) + 1;
+		if (n + len > cap) {
+			*truncp = true;
+			break;
+		}
+		memcpy(out + n, p, len);
+		n += len;
+	}
+	return (n);
+}
+
+/*
+ * Build the EXEC_DECIDE body: struct dq_exec_event, the strings, padded
+ * to 8.  Sleeps (attributes, names); no lock is held.  At most
+ * 768 + 8 * DQ_PATH_MAX + kern.dq.exec_args_max bytes.
+ */
+static void
+dq_exec_body(struct thread *td, struct image_params *imgp,
+    struct sysentvec *sv, const struct exec_elf_facts *ex,
+    struct dq_queue *gq, struct dq_exec_hold *xh, char **bodyp,
+    size_t *lenp)
+{
+	struct mac_capability_proc_coalition co;
+	struct dq_exec_strs st;
+	struct dq_exec_event *de;
+	struct image_args *args;
+	struct session *sess;
+	struct vattr nva;
+	struct ucred *cred;
+	struct proc *p;
+	struct pwd *pwd;
+	const char *envv;
+	size_t argcap, lens[8], len, n, off;
+	uint32_t flags;
+	char *body;
+	int i;
+	bool trunc;
+
+	p = td->td_proc;
+	cred = td->td_ucred;
+	args = imgp->args;
+	memset(&st, 0, sizeof(st));
+	flags = 0;
+
+	/* Names. */
+	st.s[DQ_EXEC_S_NAMED] = __DECONST(char *,
+	    imgp->broker_named_vp != NULL ? (imgp->broker_named != NULL ?
+	    imgp->broker_named : "") : (args->fname != NULL ? args->fname :
+	    ""));
+	st.s[DQ_EXEC_S_EXEC] = __DECONST(char *,
+	    imgp->execpath != NULL ? imgp->execpath : "");
+	dq_exec_global(&st, DQ_EXEC_S_IMAGE_G, 0, imgp->vp, &flags);
+	dq_exec_global(&st, DQ_EXEC_S_NAMED_G, 1, imgp->broker_named_vp,
+	    &flags);
+	pwd = pwd_hold(td);
+	dq_exec_global(&st, DQ_EXEC_S_CWD_G, 2, pwd->pwd_cdir, &flags);
+	dq_exec_global(&st, DQ_EXEC_S_ROOT_G, 3, pwd->pwd_rdir, &flags);
+	pwd_drop(pwd);
+	mtx_lock(&cred->cr_prison->pr_mtx);
+	strlcpy(st.jail, cred->cr_prison->pr_name, sizeof(st.jail));
+	mtx_unlock(&cred->cr_prison->pr_mtx);
+	st.s[DQ_EXEC_S_JAIL] = st.jail;
+	st.s[DQ_EXEC_S_INTERP] = __DECONST(char *,
+	    ex->interp != NULL ? ex->interp : "");
+	len = sizeof(*de);
+	for (i = 0; i < 8; i++) {
+		lens[i] = strlen(st.s[i]);
+		if (lens[i] >= DQ_PATH_MAX) {
+			/* Longer than any name the ABI carries. */
+			lens[i] = 0;
+			flags |= DQ_EXEC_F_NAME_UNKNOWN;
+		}
+		len += lens[i] + 1;
+	}
+	/* argv and envp take what kern.dq.max_io leaves, up to their own cap. */
+	argcap = dq_max_io > len + 8 ? MIN(dq_exec_args_max,
+	    dq_max_io - len - 8) : 0;
+	body = malloc(roundup2(len + argcap, 8), M_DQ, M_WAITOK | M_ZERO);
+	de = (struct dq_exec_event *)body;
+	off = sizeof(*de);
+	for (i = 0; i < 8; i++) {
+		memcpy(body + off, st.s[i], lens[i]);
+		off += lens[i] + 1;
+	}
+	envv = exec_args_get_begin_envv(args);
+	n = dq_exec_strings(body + off, args->begin_argv, envv, argcap, &trunc);
+	de->dxe_argv_len = (uint32_t)n;
+	if (trunc)
+		flags |= DQ_EXEC_F_ARGS_TRUNC;
+	off += n;
+	argcap -= n;
+	n = dq_exec_strings(body + off, envv, args->endp, argcap, &trunc);
+	de->dxe_env_len = (uint32_t)n;
+	if (trunc)
+		flags |= DQ_EXEC_F_ENV_TRUNC;
+	off += n;
+	for (i = 0; i < 6; i++)
+		free(st.freebuf[i], M_TEMP);
+
+	de->dxe_version = DQ_EXEC_EVENT_VERSION;
+	de->dxe_abi = (sv->sv_flags & SV_ABI_MASK) == SV_ABI_LINUX ?
+	    DQ_EXEC_ABI_LINUX : DQ_EXEC_ABI_NATIVE;
+	dq_exec_file(&de->dxe_image, imgp->attr, imgp->vp);
+	if (imgp->broker_named_vp != NULL) {
+		vn_lock(imgp->broker_named_vp, LK_SHARED | LK_RETRY);
+		if (VOP_GETATTR(imgp->broker_named_vp, &nva, cred) == 0)
+			dq_exec_file(&de->dxe_named, &nva,
+			    imgp->broker_named_vp);
+		/* At least: the script is writable by the caller (L-a). */
+		if (VOP_ACCESS(imgp->broker_named_vp, VWRITE, cred, td) == 0)
+			flags |= DQ_EXEC_F_NAMED_MUTABLE;
+		VOP_UNLOCK(imgp->broker_named_vp);
+		flags |= DQ_EXEC_F_NAMED_UNSTABLE;
+	}
+	/* DAC only, against the guard queue's credential (N7). */
+	vn_lock(imgp->vp, LK_SHARED | LK_RETRY);
+	if (VOP_ACCESS(imgp->vp, VREAD, gq->q_cred, td) != 0)
+		flags |= DQ_EXEC_F_UNREADABLE;
+	VOP_UNLOCK(imgp->vp);
+	de->dxe_e_type = ex->e_type;
+	de->dxe_e_machine = ex->e_machine;
+	de->dxe_elf_flags = ex->flags;
+	de->dxe_fctl0 = ex->fctl0;
+	de->dxe_osrel = (uint32_t)ex->osrel;
+
+	/* Every image is unstable until stable mounts are marked (cache). */
+	flags |= DQ_EXEC_F_UNSTABLE;
+	if ((imgp->interpreted & IMGACT_SHELL) != 0)
+		flags |= DQ_EXEC_F_SCRIPT;
+	if ((imgp->interpreted & IMGACT_BINMISC) != 0)
+		flags |= DQ_EXEC_F_BINMISC;
+	if ((imgp->broker_named_vp != NULL ? imgp->broker_named :
+	    args->fname) == NULL)
+		flags |= DQ_EXEC_F_FEXECVE | DQ_EXEC_F_NAMED_FD;
+	if (imgp->credential_setid)
+		flags |= DQ_EXEC_F_SETID;
+	if ((imgp->imgp_flags & IMGP_MAC_WILL_TRANSITION) != 0)
+		flags |= DQ_EXEC_F_TRANSITION;
+	if ((imgp->authority_roles & CAP_AUTH_ROLE_DQ_SUPERVISOR) != 0)
+		flags |= DQ_EXEC_F_SUPERVISOR_IMAGE;
+	if (dq_proc_owns_queue(p))
+		flags |= DQ_EXEC_F_QUEUE_OWNER;
+
+	de->dxe_ruid = cred->cr_ruid;
+	de->dxe_euid = cred->cr_uid;
+	de->dxe_svuid = cred->cr_svuid;
+	de->dxe_rgid = cred->cr_rgid;
+	de->dxe_egid = cred->cr_gid;
+	de->dxe_svgid = cred->cr_svgid;
+	de->dxe_ngroups = (uint32_t)cred->cr_ngroups;
+	for (i = 0; i < cred->cr_ngroups && i < 16; i++)
+		de->dxe_groups[i] = cred->cr_groups[i];
+	if (cred->cr_ngroups > 16)
+		flags |= DQ_EXEC_F_GROUPS_TRUNC;
+	de->dxe_jid = cred->cr_prison->pr_id;
+	de->dxe_tty = NODEV;
+	de->dxe_parent_owner_token = p->p_dqbroker_token;
+	de->dxe_deadline_ns = (uint64_t)sbttons(exec_hold_deadline(imgp));
+	de->dxe_argc = (uint32_t)args->argc;
+	de->dxe_envc = (uint32_t)args->envc;
+	de->dxe_named_len = (uint32_t)lens[DQ_EXEC_S_NAMED];
+	de->dxe_exec_len = (uint32_t)lens[DQ_EXEC_S_EXEC];
+	de->dxe_image_global_len = (uint32_t)lens[DQ_EXEC_S_IMAGE_G];
+	de->dxe_named_global_len = (uint32_t)lens[DQ_EXEC_S_NAMED_G];
+	de->dxe_cwd_global_len = (uint32_t)lens[DQ_EXEC_S_CWD_G];
+	de->dxe_root_global_len = (uint32_t)lens[DQ_EXEC_S_ROOT_G];
+	de->dxe_jailname_len = (uint32_t)lens[DQ_EXEC_S_JAIL];
+	de->dxe_interp_len = (uint32_t)lens[DQ_EXEC_S_INTERP];
+
+	PROC_LOCK(p);
+	if (P_CAP_EXCLUDED(p))
+		flags |= DQ_EXEC_F_CORE_LAUNCHER;
+	if ((p->p_flag & P_TRACED) != 0)
+		flags |= DQ_EXEC_F_TRACED;
+	de->dxe_pid = p->p_pid;
+	de->dxe_ppid = p->p_pptr != NULL ? p->p_pptr->p_pid : 0;
+	de->dxe_oppid = p->p_oppid;
+	de->dxe_responsible_pid = p->p_cap_responsible_pid;
+	if (p->p_pgrp != NULL) {
+		de->dxe_pgid = p->p_pgrp->pg_id;
+		sess = p->p_pgrp->pg_session;
+		SESS_LOCK(sess);
+		de->dxe_sid = sess->s_sid;
+		strlcpy(de->dxe_login, sess->s_login, sizeof(de->dxe_login));
+		if ((p->p_flag & P_CONTROLT) != 0 && sess->s_ttyp != NULL)
+			de->dxe_tty = tty_udev(sess->s_ttyp);
+		SESS_UNLOCK(sess);
+	}
+	if (mac_capability_proc_coalition(p, &co)) {
+		de->dxe_coalition = co.id;
+		de->dxe_responsible_coalition = co.responsible_id;
+	}
+	PROC_UNLOCK(p);
+	de->dxe_flags = flags;
+	xh->xh_flags = flags;
+	*bodyp = body;
+	*lenp = roundup2(off, 8);
+}
+
+/*
+ * The exec phase
+ */
+
+static bool
+dq_exec_admit_exempt(struct thread *td)
+{
+	struct proc *p;
+	uint64_t owner;
+	bool bound, exempt;
+	struct dq_queue *gq;
+
+	/* Row 5's test: a child of the guard, at its first exec. */
+	p = td->td_proc;
+	if (p->p_dqbroker_token == 0)
+		return (false);
+	gq = dq_execguard_get(&bound, &owner);
+	exempt = bound && p->p_dqbroker_token == owner;
+	if (gq != NULL)
+		dq_queue_rele(gq);
+	return (exempt);
+}
+
+static int
+dq_exec_decide(struct thread *td, struct image_params *imgp,
+    struct sysentvec *sv, const struct exec_elf_facts *ex, bool *keepp)
+{
+	struct dq_exec_pending *xp;
+	struct dq_exec_hold *xh;
+	struct dq_exec_ans *xa;
+	struct dq_queue *gq;
+	struct dq_data *reply;
+	struct proc *p;
+	uint64_t event, owner;
+	sbintime_t deadline;
+	size_t len;
+	char *body;
+	int error, verdict;
+	bool attached, bound;
+
+	p = td->td_proc;
+	*keepp = false;
+	/* Row 2: Core is never held. */
+	if (imgp->cap_will_exclude) {
+		dq_exec_decision(p->p_pid, 0, DQX_CORE_SKIP, 0);
+		return (0);
+	}
+	/* Row 3: a test kernel booted with security.execguard.enforce=0. */
+	if (!execguard_enforced()) {
+		dq_exec_decision(p->p_pid, 0, DQX_ENFORCE_OFF, 0);
+		return (0);
+	}
+	/* Row 4: an attached process's exec is its Broker's (DQ_ROP_EXEC). */
+	PROC_LOCK(p);
+	attached = dqres_cred_change_refused(p);
+	PROC_UNLOCK(p);
+	if (attached) {
+		dq_exec_decision(p->p_pid, 0, DQX_ATTACHED, 0);
+		return (0);
+	}
+	gq = dq_execguard_get(&bound, &owner);
+	/* Row 5: the guard's own child, once, never across set-id. */
+	if (bound && p->p_dqbroker_token != 0 &&
+	    p->p_dqbroker_token == owner && !imgp->credential_setid) {
+		dq_exec_decision(p->p_pid, 0, DQX_GUARDCHILD, 0);
+		error = 0;
+		goto out;
+	}
+	/* Row 6: a jail the guard does not watch (no required scope yet). */
+	if (bound && !dq_execguard_watches(td->td_ucred->cr_prison)) {
+		dq_exec_decision(p->p_pid, 0, DQX_UNWATCHED, 0);
+		error = 0;
+		goto out;
+	}
+	/* Row 11: bound, but prepared or dying. */
+	if (gq == NULL) {
+		dq_exec_decision(p->p_pid, 0, DQX_NOGUARD, 0);
+		dq_exec_count(DQX_FAILOPEN);
+		dq_exec_log(p, "no guard", false);
+		return (0);
+	}
+
+	/* Row 13: the caps, then the post. */
+	error = exec_hold_take(imgp);
+	if (error != 0) {
+		dq_exec_decision(p->p_pid, 0, DQX_HOLDCAP, error);
+		dq_exec_log(p, "hold caps", true);
+		goto out;
+	}
+	xh = malloc(sizeof(*xh), M_DQ, M_WAITOK | M_ZERO);
+	refcount_init(&xh->xh_refs, 1);
+	PHOLD(p);
+	xh->xh_proc = p;
+	vref(imgp->vp);
+	xh->xh_vp = imgp->vp;
+	if (imgp->broker_named_vp != NULL) {
+		vref(imgp->broker_named_vp);
+		xh->xh_named = imgp->broker_named_vp;
+	}
+	dq_exec_body(td, imgp, sv, ex, gq, xh, &body, &len);
+	deadline = exec_hold_deadline(imgp);
+	dq_exec_count(DQX_POSTED);
+	error = dq_event_post_wait_exec(gq, body, len, td, deadline, xh,
+	    &reply, &event);
+	free(body, M_DQ);
+	exec_hold_release(imgp);
+	dq_reply_free(reply);
+	xa = NULL;
+	if (error == 0) {
+		/* The answer moved in at the reply, under the queue's lock. */
+		DQ_LOCK(gq);
+		xa = xh->xh_ans;
+		xh->xh_ans = NULL;
+		DQ_UNLOCK(gq);
+		KASSERT(xa != NULL, ("dq: an EXEC_DECIDE reply without an "
+		    "answer"));
+		if (xa == NULL)
+			error = EIO;
+	}
+	dq_exec_hold_rele(xh);
+	switch (error) {
+	case 0:
+		break;
+	case EDEADLK:
+		dq_exec_decision(p->p_pid, 0, DQX_DEADLK, EACCES);
+		dq_exec_log(p, "holds the guard queue", true);
+		error = EACCES;
+		goto out;
+	case EINTR:
+	case ERESTART:
+		/* execve(2) is not restarted once it waited for the guard. */
+		dq_exec_decision(p->p_pid, 0, DQX_INTR, EINTR);
+		error = EINTR;
+		goto out;
+	default:
+		/*
+		 * EIO: the deadline passed, or the guard closed or died
+		 * meanwhile; a full guard queue was waited for within the
+		 * same deadline (D205).  Without a required scope the exec
+		 * runs.
+		 */
+		if (getsbinuptime() >= deadline) {
+			dq_exec_decision(p->p_pid, 0, DQX_TIMEOUT, 0);
+			dq_exec_log(p, "timeout", false);
+		} else {
+			dq_exec_decision(p->p_pid, 0, DQX_DEAD, 0);
+			dq_exec_log(p, "guard gone", false);
+		}
+		dq_exec_count(DQX_FAILOPEN);
+		error = 0;
+		goto out;
+	}
+	/* The answer: kept for the commit and the result. */
+	verdict = (int)xa->xa_verdict;
+	error = verdict == DQ_EXEC_DENY ? xa->xa_errno : 0;
+	/* Counted as posted above. */
+	SDT_PROBE4(execguard, , , decision, p->p_pid, verdict,
+	    dq_exec_reason_code[DQX_POSTED], error);
+	xp = malloc(sizeof(*xp), M_DQ, M_WAITOK | M_ZERO);
+	xp->xp_gq = gq;
+	gq = NULL;
+	xp->xp_event = event;
+	xp->xp_ans = xa;
+	imgp->broker_pending = xp;
+	*keepp = true;
+out:
+	if (gq != NULL)
+		dq_queue_rele(gq);
+	return (error);
+}
+
+/*
+ * The commit of an ATTACH, immediately before exec_new_vmspace().  The
+ * token queue must still live (EACCES otherwise), the tables are unshared
+ * (as the exec would at once), and the process is attached in one section
+ * with every attach rule re-checked; the open-directory rule refuses with
+ * EPERM.  On an error the exec fails before its point of no return.
+ */
+static int
+dq_exec_commit(struct thread *td, struct image_params *imgp)
+{
+	struct dq_exec_pending *xp;
+	struct dq_exec_ans *xa;
+	struct proc *p;
+	bool closing;
+	int error;
+
+	xp = imgp->broker_pending;
+	if (xp == NULL || xp->xp_ans->xa_verdict != DQ_EXEC_ATTACH)
+		return (0);
+	xa = xp->xp_ans;
+	p = td->td_proc;
+	DQ_LOCK(xa->xa_tq);
+	closing = (xa->xa_tq->q_flags & DQ_Q_CLOSING) != 0;
+	DQ_UNLOCK(xa->xa_tq);
+	if (closing) {
+		error = EACCES;
+		goto refused;
+	}
+	fdunshare(td);
+	if (SV_PROC_ABI(p) != SV_ABI_LINUX)
+		pdunshare(td);
+	error = dq_queue_exec_attach(xa->xa_tq, td, &xa->xa_cwdfp,
+	    &xa->xa_rootfp, (xa->xa_flags & DQ_EXEC_A_NODIRS) != 0 ?
+	    DQ_ATTACH_F_NODIRS : 0);
+	if (error != 0) {
+		if (error != EPERM)
+			error = EACCES;
+		goto refused;
+	}
+	xp->xp_attached = true;
+	imgp->dq_attached_late = true;
+	dq_exec_count(DQX_ATTACH_COMMIT);
+	SDT_PROBE3(execguard, , , commit, p->p_pid, xa->xa_token_id, 0);
+	return (0);
+refused:
+	dq_exec_count(DQX_COMMIT_REFUSED);
+	SDT_PROBE3(execguard, , , commit, p->p_pid, xa->xa_token_id, error);
+	dq_exec_log(p, "attach refused at the commit", true);
+	return (error);
+}
+
+/* How a decided exec ended, to the guard (no reply). */
+static void
+dq_exec_result(struct image_params *imgp, int error)
+{
+	struct dq_exec_pending *xp;
+	struct dq_exec_result res;
+
+	xp = imgp->broker_pending;
+	if (xp == NULL)
+		return;
+	memset(&res, 0, sizeof(res));
+	res.dxr_event = xp->xp_event;
+	res.dxr_errno = error;
+	if (xp->xp_attached) {
+		res.dxr_flags |= DQ_EXEC_R_ATTACHED;
+		res.dxr_token_id = xp->xp_ans->xa_token_id;
+	}
+	dq_event_post_nowait(xp->xp_gq, NULL, DQ_OP_EXEC_RESULT, &res,
+	    sizeof(res), curthread);
+}
+
+static void
+dq_exec_drop(struct image_params *imgp)
+{
+	struct dq_exec_pending *xp;
+
+	xp = imgp->broker_pending;
+	if (xp == NULL)
+		return;
+	imgp->broker_pending = NULL;
+	dq_exec_ans_free(xp->xp_ans, curthread);
+	dq_queue_rele(xp->xp_gq);
+	free(xp, M_DQ);
+}
+
+static const struct exec_hold_ops dq_exec_hold_ops = {
+	.eho_decide = dq_exec_decide,
+	.eho_commit = dq_exec_commit,
+	.eho_result = dq_exec_result,
+	.eho_drop = dq_exec_drop,
+	.eho_admit_exempt = dq_exec_admit_exempt,
+};
+
+/*
+ * The guard's requests on a held exec
+ */
+
+/* The held exec of the delivered EXEC_DECIDE id, referenced; ENOENT. */
+static int
+dq_exec_find(struct dq_queue *q, uint64_t id, struct dq_exec_hold **xhp)
+{
+	struct dq_event_k key, *ev;
+	int error;
+
+	key.ev_hdr.de_id = id;
+	DQ_LOCK(q);
+	ev = RB_FIND(dq_inflight_tree, &q->q_inflight, &key);
+	if (ev == NULL || ev->ev_hdr.de_op != DQ_OP_EXEC_DECIDE) {
+		error = ENOENT;
+	} else {
+		dq_exec_hold_ref(ev->ev_xhold);
+		*xhp = ev->ev_xhold;
+		error = 0;
+	}
+	DQ_UNLOCK(q);
+	return (error);
+}
+
+/*
+ * The ATTACH rules of 4.8.1 for a token, against a held exec: the token's
+ * queue, held, in *tqp, or the errno.  The queue must live with an owner
+ * that may still be given processes (ESRCH) and not be the guard queue;
+ * the exec may not be a MAC transition, a queue owner's or a
+ * Broker-to-be's (EINVAL); the token queue's credential must be allowed to
+ * supervise the process (EPERM).
+ */
+static int
+dq_exec_attach_check(struct dq_queue *gq, struct dq_exec_hold *xh,
+    struct dq_exec_token *tk, struct dq_queue **tqp)
+{
+	struct dq_queue *tq;
+	int error;
+
+	*tqp = NULL;
+	error = dq_exec_token_queue(tk, &tq);
+	if (error != 0)
+		return (error);
+	if (tq == gq)
+		error = EINVAL;
+	else if ((xh->xh_flags & (DQ_EXEC_F_TRANSITION | DQ_EXEC_F_QUEUE_OWNER |
+	    DQ_EXEC_F_SUPERVISOR_IMAGE)) != 0)
+		error = EINVAL;
+	else {
+		PROC_LOCK(xh->xh_proc);
+		error = p_canlaunchattach(tq->q_cred, xh->xh_proc) != 0 ?
+		    EPERM : 0;
+		PROC_UNLOCK(xh->xh_proc);
+	}
+	if (error != 0) {
+		dq_queue_rele(tq);
+		return (error);
+	}
+	*tqp = tq;
+	return (0);
+}
+
+/* 4.8.1's table, in order, for the answer a and the held exec xh. */
+static int
+dq_exec_answer_validate(struct dq_queue *gq, struct dq_exec_hold *xh,
+    const struct dq_exec_answer *a, struct thread *td,
+    struct dq_exec_ans **xap)
+{
+	struct dq_exec_token *tk;
+	struct dq_exec_ans *xa;
+	struct file *tfp;
+	int error;
+
+	*xap = NULL;
+	if (a->dxa_verdict < DQ_EXEC_PASS || a->dxa_verdict > DQ_EXEC_DENY ||
+	    (a->dxa_flags & ~DQ_EXEC_A_NODIRS) != 0 || a->dxa_pad0 != 0 ||
+	    a->dxa_pad1 != 0 || a->dxa_spare != 0 || a->dxa_ttl_s != 0 ||
+	    a->dxa_bootfd != -1)
+		return (EINVAL);
+	if (a->dxa_verdict == DQ_EXEC_DENY ?
+	    (a->dxa_errno != EACCES && a->dxa_errno != EPERM) :
+	    a->dxa_errno != 0)
+		return (EINVAL);
+	if (a->dxa_verdict != DQ_EXEC_ATTACH &&
+	    (a->dxa_rootfd != -1 || a->dxa_cwdfd != -1 ||
+	    a->dxa_tokenfd != -1 || a->dxa_flags != 0))
+		return (EINVAL);
+	xa = malloc(sizeof(*xa), M_DQ, M_WAITOK | M_ZERO);
+	xa->xa_verdict = a->dxa_verdict;
+	xa->xa_flags = a->dxa_flags;
+	xa->xa_errno = a->dxa_errno;
+	if (a->dxa_verdict != DQ_EXEC_ATTACH) {
+		*xap = xa;
+		return (0);
+	}
+	if ((xh->xh_flags & (DQ_EXEC_F_TRANSITION | DQ_EXEC_F_QUEUE_OWNER |
+	    DQ_EXEC_F_SUPERVISOR_IMAGE | DQ_EXEC_F_SCRIPT |
+	    DQ_EXEC_F_BINMISC)) != 0) {
+		error = EINVAL;
+		goto bad;
+	}
+	error = dq_exec_token_get(td, a->dxa_tokenfd, &tfp, &tk);
+	if (error != 0) {
+		error = EBADF;
+		goto bad;
+	}
+	xa->xa_token_id = tk->tk_id;
+	error = dq_exec_attach_check(gq, xh, tk, &xa->xa_tq);
+	fdrop(tfp, td);
+	if (error != 0)
+		goto bad;
+	/* Served starts of the token's queue, as DQ_IOC_ATTACH's (D169). */
+	error = dq_attach_start_get(td, xa->xa_tq, a->dxa_cwdfd,
+	    &cap_fchdir_rights, &xa->xa_cwdfp);
+	if (error == 0)
+		error = dq_attach_start_get(td, xa->xa_tq, a->dxa_rootfd,
+		    &cap_fchroot_rights, &xa->xa_rootfp);
+	if (error == 0 && xa->xa_rootfp != NULL && xa->xa_cwdfp == NULL) {
+		if (fhold(xa->xa_rootfp))
+			xa->xa_cwdfp = xa->xa_rootfp;
+		else
+			error = EIO;
+	} else if (error == 0 && xa->xa_rootfp != NULL &&
+	    xa->xa_cwdfp != xa->xa_rootfp)
+		error = dq_file_attach_under(xa->xa_cwdfp, xa->xa_rootfp);
+	if (error != 0) {
+		error = EINVAL;
+		goto bad;
+	}
+	*xap = xa;
+	return (0);
+bad:
+	dq_exec_ans_free(xa, td);
+	return (error);
+}
+
+int
+dq_exec_reply_pre(struct dq_queue *q, const struct dq_reply *r,
+    struct dq_data *dd, size_t len, bool postop, struct thread *td,
+    struct dq_exec_rctx *xc)
+{
+	struct dq_exec_answer a;
+	int error;
+
+	bzero(xc, sizeof(*xc));
+	if (dq_exec_find(q, r->dr_id, &xc->xc_xh) != 0)
+		return (0);		/* not an exec decision (or gone) */
+	error = dq_execguard_check(q, td);
+	if (error == 0 && (r->dr_errno != 0 || postop ||
+	    len != sizeof(a) || dd == NULL))
+		error = EINVAL;
+	if (error == 0) {
+		memcpy(&a, dd->dd_bytes, sizeof(a));
+		error = dq_exec_answer_validate(q, xc->xc_xh, &a, td,
+		    &xc->xc_ans);
+	}
+	if (error != 0) {
+		dq_exec_count(DQX_REPLY_REFUSED);
+		SDT_PROBE2(execguard, , , reply__refuse, r->dr_id, error);
+		dq_exec_reply_done(xc, td);
+	}
+	return (error);
+}
+
+int
+dq_exec_reply_commit_locked(struct dq_queue *q, struct dq_event_k *ev,
+    struct dq_exec_rctx *xc)
+{
+
+	DQ_LOCK_ASSERT(q);
+	if (ev->ev_hdr.de_op != DQ_OP_EXEC_DECIDE) {
+		KASSERT(xc->xc_xh == NULL, ("dq: an exec answer for op %u",
+		    ev->ev_hdr.de_op));
+		return (0);
+	}
+	if (xc->xc_ans == NULL || xc->xc_xh != ev->ev_xhold)
+		return (EINVAL);
+	KASSERT(ev->ev_xhold->xh_ans == NULL, ("dq: an exec answered twice"));
+	ev->ev_xhold->xh_ans = xc->xc_ans;
+	xc->xc_ans = NULL;
+	return (0);
+}
+
+void
+dq_exec_reply_done(struct dq_exec_rctx *xc, struct thread *td)
+{
+
+	dq_exec_ans_free(xc->xc_ans, td);
+	xc->xc_ans = NULL;
+	if (xc->xc_xh != NULL)
+		dq_exec_hold_rele(xc->xc_xh);
+	xc->xc_xh = NULL;
+}
+
+/*
+ * EXEC_FD (4.7.3): a read-only descriptor of the held exec's image or
+ * named file, opened with the MAC and DAC checks of open(2) against the
+ * guard thread's credential, or with SEND_ONCE against a Broker token
+ * queue's, then transferable once.  Close-on-exec locked.
+ */
+int
+dq_exec_fd(struct dq_queue *q, struct dq_exec_fd *xf, struct thread *td)
+{
+	struct fdinstall_prop prop = {
+		.fip_cloexec_state = CAP_CLOEXEC_LOCKED,
+		.fip_clofork_state = CAP_CLOFORK_UNLOCKED,
+	};
+	struct dq_exec_token *tk;
+	struct dq_exec_hold *xh;
+	struct dq_queue *tq;
+	struct ucred *cred;
+	struct file *fp, *tfp;
+	struct vnode *vp;
+	uint32_t which;
+	bool sendonce;
+	int error;
+
+	error = dq_execguard_check(q, td);
+	if (error != 0)
+		return (error);
+	which = xf->dxf_which & ~DQ_EXEC_FD_F_SEND_ONCE;
+	sendonce = (xf->dxf_which & DQ_EXEC_FD_F_SEND_ONCE) != 0;
+	if ((which != DQ_EXEC_FD_IMAGE && which != DQ_EXEC_FD_NAMED) ||
+	    xf->dxf_pad0 != 0 || (sendonce ? xf->dxf_tokenfd == -1 :
+	    xf->dxf_tokenfd != -1))
+		return (EINVAL);
+	error = dq_exec_find(q, xf->dxf_event, &xh);
+	if (error != 0)
+		return (error);
+	tq = NULL;
+	cred = td->td_ucred;
+	if (sendonce) {
+		error = dq_exec_token_get(td, xf->dxf_tokenfd, &tfp, &tk);
+		if (error != 0) {
+			dq_exec_hold_rele(xh);
+			return (EBADF);
+		}
+		error = dq_exec_token_queue(tk, &tq);
+		fdrop(tfp, td);
+		if (error != 0) {
+			dq_exec_hold_rele(xh);
+			return (error);
+		}
+		cred = tq->q_cred;
+	}
+	vp = which == DQ_EXEC_FD_IMAGE ? xh->xh_vp : xh->xh_named;
+	if (vp == NULL) {
+		error = ENOENT;
+		goto out;
+	}
+	error = falloc_noinstall(td, &fp);
+	if (error != 0)
+		goto out;
+	vref(vp);
+	vn_lock(vp, LK_SHARED | LK_RETRY);
+	error = vn_open_vnode(vp, FREAD, cred, td, fp);
+	if (error != 0) {
+		vput(vp);
+		fdrop(fp, td);
+		goto out;
+	}
+	/* As open(2) of a regular file binds it (finit_open). */
+	fp->f_vnode = vp;
+	if (fp->f_ops == &badfileops)
+		finit_vnode(fp, FREAD, NULL, &vnops);
+	VOP_UNLOCK(vp);
+	prop.fip_xfer_state = sendonce ? CAP_XFER_ONCE : CAP_XFER_NONE;
+	error = finstall_prop(td, fp, &xf->dxf_fd, O_CLOEXEC, NULL, &prop);
+	fdrop(fp, td);
+out:
+	if (tq != NULL)
+		dq_queue_rele(tq);
+	dq_exec_hold_rele(xh);
+	return (error);
+}
+
+/*
+ * OFFER_CHECK (4.8.6): the ATTACH validation of a token against a held
+ * exec, without answering it.
+ */
+int
+dq_exec_offer_check(struct dq_queue *q, struct dq_exec_offer_check *oc,
+    struct thread *td)
+{
+	struct dq_exec_token *tk;
+	struct dq_exec_hold *xh;
+	struct dq_queue *tq;
+	struct file *tfp;
+	int error;
+
+	error = dq_execguard_check(q, td);
+	if (error != 0)
+		return (error);
+	error = dq_exec_find(q, oc->doc_event, &xh);
+	if (error != 0)
+		return (error);
+	error = dq_exec_token_get(td, oc->doc_tokenfd, &tfp, &tk);
+	if (error != 0) {
+		dq_exec_hold_rele(xh);
+		return (EBADF);
+	}
+	oc->doc_result = (uint32_t)dq_exec_attach_check(q, xh, tk, &tq);
+	if (tq != NULL)
+		dq_queue_rele(tq);
+	fdrop(tfp, td);
+	dq_exec_hold_rele(xh);
+	return (0);
+}
+
 void
 dq_exec_init(void)
 {
@@ -804,4 +1903,8 @@ dq_exec_init(void)
 	dq_execguard_osd_methods[PR_METHOD_REMOVE] = dq_execguard_jail_remove;
 	dq_execguard_osd_slot = osd_jail_register(NULL,
 	    dq_execguard_osd_methods);
+	for (int i = 0; i < DQX_N; i++)
+		dq_exec_counters[i] = counter_u64_alloc(M_WAITOK);
+	if (exec_hold_register(EXEC_HOLD_PHASE_GUARD, &dq_exec_hold_ops) != 0)
+		panic("dq: the exec hold's guard phase is taken");
 }

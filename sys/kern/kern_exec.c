@@ -849,6 +849,16 @@ interpret:
 		 */
 		MPASS(imgp->textset);
 		IS_UNSET_TEXT(imgp);
+		/*
+		 * The exec hold decides the interpreter's exec with this file
+		 * as the one the exec named: keep the first (no cost while no
+		 * phase is active).  Released by exec_hold_drop().
+		 */
+		if (imgp->broker_named_vp == NULL && exec_hold_active()) {
+			vref(imgp->vp);
+			imgp->broker_named_vp = imgp->vp;
+			imgp->broker_named = args->fname;
+		}
 		/* free name buffer and old vnode */
 #ifdef MAC
 		IS_MAC(imgp, IS_MAC_INTERP_ENTER, NULL, NULL);

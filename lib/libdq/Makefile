@@ -90,7 +90,18 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_reply_readdir.3 \
 		libdq.3 dq_standing_add.3 \
 		libdq.3 dq_standing_del.3 \
-		libdq.3 dq_standing_flush.3
+		libdq.3 dq_standing_flush.3 \
+		libdq.3 dq_execguard_bind.3 \
+		libdq.3 dq_execguard_arm.3 \
+		libdq.3 dq_execguard_watch.3 \
+		libdq.3 dq_exec_attach_token.3 \
+		libdq.3 dq_exec_token_info.3 \
+		libdq.3 dq_event_exec.3 \
+		libdq.3 dq_event_exec_result.3 \
+		libdq.3 dq_exec_answer_init.3 \
+		libdq.3 dq_reply_exec.3 \
+		libdq.3 dq_exec_fd.3 \
+		libdq.3 dq_exec_offer_check.3
 
 # libdq.h installs to /usr/include.  The kernel ABI headers it includes,
 # <dev/dq/dq.h> and <dev/dq/dq_observe_proto.h>, are installed under
