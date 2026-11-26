@@ -8,7 +8,9 @@
 # EXTRA_SCRIPT of a vm-provider.sh reroot run (REROOT=1, PLANE_OFF=1,
 # KERNEL_TIER=test, LOADER_EXTRA with kern.mac_capability.test_issuer="1").
 # Cases that pass through single-user need SINGLE_USER_SHELL=/root/vm-extra.sh,
-# so that this script is also the single-user shell.  The loader variable
+# so that this script is also the single-user shell, and
+# SINGLE_USER_PASSWORDS=sbnoissuer: after a failed boot Capsule asks for
+# root's password, which the before pass sets to that.  The loader variable
 # sb_case selects:
 #
 #   plain      one SwitchBoard start with its issuer; the control tools work;
@@ -120,6 +122,8 @@ before)
 	[ "$(knob kern.mac_capability.test_issuer)" = 1 ] || fail 'test_issuer is not 1'
 	rm -f $STATE $RCLOG
 	install_rc_marker
+	echo sbnoissuer | pw usermod root -h 0 || fail 'cannot set the root password'
+
 	case $case in
 	plain) ;;
 	next)
