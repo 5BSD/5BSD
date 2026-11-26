@@ -19,6 +19,7 @@
 #include <sys/user.h>
 
 #include <libutil.h>
+#include <poll.h>
 
 #include "dqt_tree.h"
 
@@ -473,17 +474,34 @@ held_vfork(void *argp)
 	_exit(WEXITSTATUS(status));
 }
 
-DQT_TREE_TC(exec_held_at_interp);
+/*
+ * The held interpreter lookup is a kernel lookup: kern.dq.kernel_deadline_ms
+ * (and kern.dq.default_deadline_ms above it) bound it, 5 s by default.  A
+ * loaded guest can take longer than that between the hold and the waits
+ * this case watches for, and the lookup then fails closed, so this case
+ * bounds the hold by its own timeout instead.
+ */
+#define	KERNEL_DEADLINE		"kern.dq.kernel_deadline_ms"
+#define	DEFAULT_DEADLINE	"kern.dq.default_deadline_ms"
+
+DQT_TREE_TC_CLEANUP(exec_held_at_interp);
 ATF_TC_BODY(exec_held_at_interp, tc)
 {
+	struct dqt_sleepwatch w;
+	struct pollfd pfd[2];
 	struct dqt_tree s;
+	int sleeps;
 	struct hold h;
 	struct held_arg a;
 	struct rlimit rl;
-	int mib[5], outp[2], resp[2], rlp[2], pd, status;
+	int mib[5], outp[2], resp[2], rlp[2], pd, kpd, status, ms;
 	size_t len;
 	pid_t pid, held, k;
 
+	ms = atoi(atf_tc_get_md_var(tc, "timeout")) * 1000;
+	ATF_REQUIRE(ms > 0);
+	dqt_sysctl_save_set_int(DEFAULT_DEADLINE, ms);
+	dqt_sysctl_save_set_int(KERNEL_DEADLINE, ms);
 	make_exec_tree(tc, "t");
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
 	memset(&h, 0, sizeof(h));
@@ -495,6 +513,13 @@ ATF_TC_BODY(exec_held_at_interp, tc)
 	a.out = outp[1];
 	a.resumed = resp[1];
 
+	/*
+	 * The sleep watch for the "inexec" wait below, started first: it is
+	 * up before the exec is held, and its start does not run into the
+	 * lookup's deadline.
+	 */
+	ATF_REQUIRE_EQ_MSG(0, dqt_sleepwatch_start(&w, "inexec"),
+	    "dtrace on sched:::sleep (dtraceall preloaded?)");
 	/* An attached child's exec, held at its interpreter. */
 	pid = held_child(&s, held_exec, &a, &pd);
 	held = hold_wait(&h);
@@ -504,23 +529,19 @@ ATF_TC_BODY(exec_held_at_interp, tc)
 	ATF_CHECK_EQ(-1, ptrace(PT_ATTACH, held, NULL, 0));
 	ATF_CHECK_EQ(EBUSY, errno);
 	/*
-	 * DQ_IOC_ATTACH refuses a process in exec (P_INEXEC); this one is
-	 * also attached already, which the same test refuses.
-	 */
-	errno = 0;
-	ATF_CHECK_EQ(-1, dq_attach(s.q, pd));
-	ATF_CHECK_EQ(EBUSY, errno);
-	/*
-	 * kern.proc.rlimit waits in execve_block_wait ("inexec").  That a
-	 * sleep began has no event to wait on; dqt_wait_wmesg samples the
-	 * wait channel (the harness's poll, being replaced on audit/dq).
+	 * (DQ_IOC_ATTACH's refusal of a process in exec is pinned by
+	 * dq_execguard_test:exec_held_attach_ebusy: this process is
+	 * attached already, which ATTACH refuses the same way.)
+	 *
+	 * kern.proc.rlimit waits in execve_block_wait ("inexec"): the
+	 * sleep is the event (dtrace's sched:::sleep, watched from above).
 	 */
 	mib[0] = CTL_KERN;
 	mib[1] = KERN_PROC;
 	mib[2] = KERN_PROC_RLIMIT;
 	mib[3] = held;
 	mib[4] = RLIMIT_NOFILE;
-	k = fork();
+	k = pdfork(&kpd, 0);
 	ATF_REQUIRE(k >= 0);
 	if (k == 0) {
 		len = sizeof(rl);
@@ -529,27 +550,51 @@ ATF_TC_BODY(exec_held_at_interp, tc)
 		(void)write(rlp[1], &rl, sizeof(rl));
 		_exit(0);
 	}
-	ATF_CHECK_MSG(dqt_wait_wmesg(k, "inexec", DQT_WAIT_MS),
+	ATF_CHECK_MSG(dqt_sleepwatch_next_before(&w, k, kpd),
 	    "kern.proc.rlimit does not wait for the exec");
+	dqt_sleepwatch_stop(&w);
 	ATF_CHECK(pipe_empty(rlp[0]));
 	hold_release(&s, &h);
 	ATF_REQUIRE_EQ((ssize_t)sizeof(rl), read(rlp[0], &rl, sizeof(rl)));
 	ATF_CHECK(rl.rlim_cur > 0);
 	ATF_REQUIRE_EQ(k, waitpid(k, &status, 0));
 	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	close(kpd);
 	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
 	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "held exec: status %#x", status);
 	close(pd);
 
-	/* A vfork parent waits through the held exec of its child. */
+	/*
+	 * A vfork parent waits through the held exec of its child; the watch
+	 * is started before the exec is held, as above.
+	 */
+	ATF_REQUIRE_EQ_MSG(0, dqt_sleepwatch_start(&w, "ppwait"),
+	    "dtrace on sched:::sleep (dtraceall preloaded?)");
 	pid = held_child(&s, held_vfork, &a, &pd);
 	held = hold_wait(&h);
 	ATF_CHECK(held != pid);
 	/*
 	 * The parent writes only once vfork returns, which needs the
-	 * child's exec to finish: nothing on the pipe while it is held.
+	 * child's exec to finish.  After the hold (sleeps reported before
+	 * it drained) it sleeps in its vfork wait twice more, as it does
+	 * every second while it waits, without writing: a parent released
+	 * early writes instead.
 	 */
+	dqt_sleepwatch_drain(&w);
+	for (sleeps = 0; sleeps < 2;) {
+		pfd[0].fd = w.fd;
+		pfd[0].events = POLLIN;
+		pfd[1].fd = resp[0];
+		pfd[1].events = POLLIN;
+		ATF_REQUIRE(poll(pfd, 2, INFTIM) > 0);
+		ATF_REQUIRE_MSG(pfd[1].revents == 0,
+		    "the vfork parent did not wait");
+		ATF_REQUIRE_MSG(dqt_sleepwatch_any(&w, &k), "dtrace exited");
+		if (k == pid)
+			sleeps++;
+	}
+	dqt_sleepwatch_stop(&w);
 	ATF_CHECK_MSG(pipe_empty(resp[0]), "the vfork parent did not wait");
 	hold_release(&s, &h);
 	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
@@ -558,6 +603,13 @@ ATF_TC_BODY(exec_held_at_interp, tc)
 	ATF_CHECK(!pipe_empty(resp[0]));
 	close(pd);
 	dqt_tree_stop(&s);
+}
+
+ATF_TC_CLEANUP(exec_held_at_interp, tc)
+{
+
+	(void)dqt_sysctl_restore(KERNEL_DEADLINE);
+	(void)dqt_sysctl_restore(DEFAULT_DEADLINE);
 }
 
 ATF_TP_ADD_TCS(tp)

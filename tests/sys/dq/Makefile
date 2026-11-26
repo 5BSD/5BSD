@@ -99,6 +99,8 @@ LIBADD.dq_standing_test+=	jail
 LIBADD.dq_execpin_test+=	jail
 # jail_setv(3) for the JAIL row and the enforce_statfs jails (R2-5).
 LIBADD.dq_present_test+=	jail
+# jail_setv(3) for the jail buckets and the watch list.
+LIBADD.dq_execguard_test+=	jail
 
 # jail_setv(3) for the jailed rows; capability_service_connect(3) on a
 # device descriptor the caller did not open.
@@ -232,8 +234,8 @@ BINDIR.dq_legitimacy_helper=	${TESTSDIR}
 
 # The foreign-ABI programs: freestanding amd64 Linux programs for the
 # Linux rows of dq_owner_test, dq_served_test, dq_swap_test,
-# dq_legitimacy_test and dq_standing_test, and the i386 FreeBSD and
-# Linux images of dq_legitimacy_test's ilp32_no_abi.  No libc and no
+# dq_legitimacy_test, dq_standing_test and dq_execguard_test, and the
+# i386 FreeBSD and Linux images of dq_legitimacy_test's ilp32_no_abi.  No libc and no
 # headers but dq_linux.h: they are built here with the cross compiler
 # for their own target and installed beside the tests, which run them.
 # x86 assembly: amd64 only, as are the rows (require.arch).  Cross
@@ -251,7 +253,7 @@ DQ_FOREIGN_CFLAGS= -fuse-ld=lld -nostdlib -static -fno-stack-protector \
 DQ_FOREIGN_CFLAGS+= -Werror
 .endif
 DQ_LINUX=	dq_owner_linux dq_opath_linux dq_swap_linux dq_legitimacy_linux \
-		dq_standing_linux
+		dq_standing_linux dq_execguard_linux
 DQ_ILP32=	dq_legitimacy_ilp32_freebsd dq_legitimacy_ilp32_linux
 .for _p in ${DQ_LINUX}
 DQ_TARGET.${_p}=	x86_64-unknown-linux-gnu
