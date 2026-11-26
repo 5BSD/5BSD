@@ -99,12 +99,12 @@ guard_start(const char *config, struct eg_config **cfgp,
 	ATF_REQUIRE(eg_guard_epoch(*gp) != 0);
 }
 
+/* The guard took the configuration and frees it. */
 static void
-guard_stop(struct eg_config *cfg, struct eg_guard *g)
+guard_stop(struct eg_config *cfg __unused, struct eg_guard *g)
 {
 
 	eg_guard_stop(g);
-	eg_config_free(cfg);
 }
 
 /* Read one line of fd (blocking; the peer's exit ends it). */
@@ -380,26 +380,33 @@ ATF_TC_BODY(register_and_attach, tc)
 ATF_TC(unlisted_broker);
 ATF_TC_HEAD(unlisted_broker, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "O3: a Broker the configuration does "
-	    "not list is refused (EPERM) and the execs pass");
+	atf_tc_set_md_var(tc, "descr", "O3: a session whose label the "
+	    "configuration does not list is refused (EPERM) before it gets a "
+	    "thread, its descriptor closed, and the execs pass");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(unlisted_broker, tc)
 {
-	char cfgtext[2048], dir[PATH_MAX], out[256], want[64];
+	char cfgtext[2048], dir[PATH_MAX], out[256], c;
 	struct eg_config *cfg;
 	struct eg_guard *g;
-	struct broker b;
+	ssize_t n;
+	int ends[2];
 
 	require_knob_tier();
 	workdir(dir);
 	assign_config(cfgtext, sizeof(cfgtext), dir, "");
 	guard_start(cfgtext, &cfg, &g);
-	broker_start(tc, g, "org.example.other", -1, &b);
-	snprintf(want, sizeof(want), "register-failed %d", EPERM);
-	ATF_CHECK_STREQ(want, b.line);
+	ATF_REQUIRE_MSG(mac_capability_channel_create(ends) == 0,
+	    "a capability channel: %s", strerror(errno));
+	ATF_CHECK_EQ(EPERM, eg_guard_serve_session(g, ends[0],
+	    "org.example.other"));
+	ATF_CHECK_EQ(0, eg_guard_sessions(g));
+	/* The guard's end is closed: the peer reads no message. */
+	n = read(ends[1], &c, 1);
+	ATF_CHECK_MSG(n <= 0, "read %zd", n);
+	(void)close(ends[1]);
 	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=0");
-	broker_stop(&b);
 	guard_stop(cfg, g);
 }
 
@@ -436,6 +443,11 @@ ATF_TC_BODY(foreign_token, tc)
 	snprintf(want, sizeof(want), "register-failed %d", EINVAL);
 	ATF_CHECK_STREQ(want, b.line);
 	broker_stop(&b);
+	ATF_CHECK_EQ(0, eg_guard_registrations(g));
+	(void)close(p[0]);
+	(void)close(p[1]);
+	(void)close(token);
+	(void)close(q);
 	guard_stop(cfg, g);
 }
 
@@ -576,24 +588,49 @@ ATF_TC_BODY(deregister_and_exit, tc)
 	assign_config(cfgtext, sizeof(cfgtext), dir, "");
 	guard_start(cfgtext, &cfg, &g);
 	broker_start(tc, g, LABEL, -1, &b);
+	ATF_CHECK_EQ(1, eg_guard_registrations(g));
 	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
 	broker_cmd(&b, 'd', line, sizeof(line));
 	ATF_CHECK_STREQ("deregistered 0", line);
+	/* Deregister answers once the registration is gone. */
+	ATF_CHECK_EQ(0, eg_guard_registrations(g));
 	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=0");
 	broker_stop(&b);
 
 	broker_start(tc, g, LABEL, -1, &b);
+	ATF_CHECK_EQ(1, eg_guard_registrations(g));
 	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
 	broker_stop(&b);
-	/* Its queue died with it: whatever the guard still holds is dead. */
+	/* The session's end drops the registration (waited for, no timer). */
+	eg_guard_wait_registrations(g, 0);
+	ATF_CHECK_EQ(0, eg_guard_sessions(g));
 	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=0");
 	guard_stop(cfg, g);
 }
 
-ATF_TC_WITHOUT_HEAD(config_errors);
+ATF_TC(config_errors);
+ATF_TC_HEAD(config_errors, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "execguard.ucl: bad values, unknown "
+	    "keys, a key given twice that may be given once, labels not under "
+	    "brokers and a jail given by number are EINVAL with a message; an "
+	    "empty file is an empty configuration");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
 ATF_TC_BODY(config_errors, tc)
 {
 	static const char *const bad[] = {
+		"consult = \"never\"; consult = \"never\";\n",
+		"no_taker = \"pass\"; no_taker = \"deny\";\n",
+		"execguard_workers = 1; execguard_workers = 2;\n",
+		"brokers { \"a\" { priority = 1; priority = 2; } }\n",
+		"brokers { \"a\" { priority = 1; } }\n"
+		    "brokers { \"a\" { priority = 2; } }\n",
+		"assign [ { path_prefix = \"/x/\"; broker = \"a\"; } ]\n",
+		"brokers { \"a\" { priority = 1; } }\n"
+		    "assign [ { jail = 3; broker = \"a\"; } ]\n",
+		"brokers { \"a\" { priority = 1; } }\n"
+		    "assign [ { broker = \"a\"; broker = \"a\"; } ]\n",
 		"consult = \"priority\";\n",
 		"unknown = 1;\n",
 		"no_taker = \"maybe\";\n",
@@ -607,24 +644,17 @@ ATF_TC_BODY(config_errors, tc)
 	struct eg_config *cfg;
 	char err[256];
 	unsigned i;
-	int fd;
 
 	(void)mkdir("base", 0755);
 	(void)mkdir("local", 0755);
 	for (i = 0; i < nitems(bad); i++) {
-		fd = open("c.ucl", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		ATF_REQUIRE(fd != -1);
-		ATF_REQUIRE_EQ((ssize_t)strlen(bad[i]), write(fd, bad[i],
-		    strlen(bad[i])));
-		(void)close(fd);
+		write_file("c.ucl", bad[i], 0644);
 		err[0] = '\0';
 		ATF_CHECK_MSG(eg_config_load("c.ucl", "base", "local", &cfg,
 		    err, sizeof(err)) == EINVAL, "accepted: %s", bad[i]);
 		ATF_CHECK_MSG(err[0] != '\0', "no message for: %s", bad[i]);
 	}
-	fd = open("c.ucl", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	ATF_REQUIRE(fd != -1);
-	(void)close(fd);
+	write_file("c.ucl", "", 0644);
 	ATF_REQUIRE_EQ(0, eg_config_load("c.ucl", "base", "local", &cfg, err,
 	    sizeof(err)));
 	ATF_CHECK_EQ(0, cfg->nbrokers);
@@ -655,6 +685,265 @@ ATF_TC_BODY(empty_files, tc)
 	eg_config_free(cfg);
 }
 
+ATF_TC(config_values_add_up);
+ATF_TC_HEAD(config_values_add_up, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "execguard.ucl: brokers, assign, "
+	    "allow_never and code_runners given more than once add up, in "
+	    "order, scalars and lists alike");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(config_values_add_up, tc)
+{
+	struct eg_config *cfg;
+	char err[256];
+
+	(void)mkdir("base", 0755);
+	(void)mkdir("local", 0755);
+	write_file("c.ucl",
+	    "brokers { \"a\" { priority = 1; } }\n"
+	    "brokers { \"b\" { priority = 2; } }\n"
+	    "assign [ { path_prefix = \"/x/\"; broker = \"a\"; } ]\n"
+	    "assign [ { path_prefix = \"/y/\"; broker = \"b\"; } ]\n"
+	    "allow_never = \"one\";\n"
+	    "allow_never = \"two\";\n"
+	    "allow_never [ \"three\", \"four\" ]\n"
+	    "code_runners = \"/opt/bin/tcl\";\n"
+	    "code_runners [ \"/opt/bin/scheme\" ]\n", 0644);
+	err[0] = '\0';
+	ATF_REQUIRE_EQ_MSG(0, eg_config_load("c.ucl", "base", "local", &cfg,
+	    err, sizeof(err)), "%s", err);
+	ATF_CHECK_EQ(2, cfg->nbrokers);
+	ATF_REQUIRE_EQ(2, cfg->nassigns);
+	ATF_CHECK_STREQ("/x/", cfg->assigns[0].path_prefix);
+	ATF_CHECK_STREQ("b", cfg->assigns[1].label);
+	ATF_REQUIRE_EQ(4, cfg->nallow_never);
+	ATF_CHECK_STREQ("one", cfg->allow_never[0]);
+	ATF_CHECK_STREQ("four", cfg->allow_never[3]);
+	ATF_CHECK_EQ(2, cfg->ncode_runners);
+	ATF_CHECK(eg_code_runner(cfg, "/opt/bin/scheme"));
+	eg_config_free(cfg);
+}
+
+/* A regular file to declare, by its global name. */
+static void
+make_file(const char *name, char *path, size_t len)
+{
+	char dir[PATH_MAX];
+
+	write_file(name, "x", 0755);
+	ATF_REQUIRE(realpath(".", dir) != NULL);
+	snprintf(path, len, "%s/%s", dir, name);
+}
+
+static const struct eg_program *
+lookup(const struct eg_config *cfg, const char *path)
+{
+
+	return (eg_config_program(cfg, NULL, path));
+}
+
+ATF_TC(dropin_rules);
+ATF_TC_HEAD(dropin_rules, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "policy.d: a drop-in may declare "
+	    "several programs; a local drop-in may only add or make optional "
+	    "required (never downgrade a base required, never make a code "
+	    "runner required); a malformed local drop-in is skipped, a "
+	    "malformed base one fails the load");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(dropin_rules, tc)
+{
+	char f1[PATH_MAX], f2[PATH_MAX], f3[PATH_MAX], f4[PATH_MAX];
+	char decl[4 * PATH_MAX + 512], err[256];
+	const struct eg_program *p;
+	struct eg_config *cfg;
+
+	(void)mkdir("base", 0755);
+	(void)mkdir("local", 0755);
+	make_file("f1", f1, sizeof(f1));
+	make_file("f2", f2, sizeof(f2));
+	make_file("f3", f3, sizeof(f3));
+	make_file("f4", f4, sizeof(f4));
+	write_file("c.ucl", "brokers { \"L\" { priority = 1; } }\n", 0644);
+	snprintf(decl, sizeof(decl),
+	    "program \"%s\" { broker = \"required\"; broker_label = \"L\"; }\n"
+	    "program \"%s\" { broker = \"optional\"; }\n", f1, f3);
+	write_file("base/sys.ucl", decl, 0644);
+	snprintf(decl, sizeof(decl),
+	    "program \"%s\" { broker = \"optional\"; }\n"
+	    "program \"%s\" { broker = \"required\"; }\n"
+	    "program \"%s\" { broker = \"required\"; }\n"
+	    "program \"/bin/sh\" { broker = \"required\"; }\n", f1, f2, f3);
+	write_file("local/pkg.ucl", decl, 0644);
+	write_file("local/bad.ucl", "program { \n", 0644);
+	snprintf(decl, sizeof(decl), "program \"%s\" { broker = "
+	    "\"sometimes\"; }\n", f4);
+	write_file("local/worse.ucl", decl, 0644);
+	err[0] = '\0';
+	ATF_REQUIRE_EQ_MSG(0, eg_config_load("c.ucl", "base", "local", &cfg,
+	    err, sizeof(err)), "%s", err);
+	p = lookup(cfg, f1);
+	ATF_REQUIRE(p != NULL);
+	ATF_CHECK_EQ(EG_POLICY_REQUIRED, p->policy);
+	ATF_CHECK(!p->local);
+	p = lookup(cfg, f2);
+	ATF_REQUIRE(p != NULL);
+	ATF_CHECK_EQ(EG_POLICY_REQUIRED, p->policy);
+	p = lookup(cfg, f3);
+	ATF_REQUIRE(p != NULL);
+	ATF_CHECK_EQ(EG_POLICY_REQUIRED, p->policy);
+	ATF_CHECK(p->local);
+	ATF_CHECK(lookup(cfg, "/bin/sh") == NULL);
+	ATF_CHECK(lookup(cfg, f4) == NULL);
+	eg_config_free(cfg);
+	/* The same malformed drop-in in the base directory fails the load. */
+	ATF_REQUIRE_EQ(0, rename("local/bad.ucl", "base/bad.ucl"));
+	err[0] = '\0';
+	ATF_CHECK_EQ(EINVAL, eg_config_load("c.ucl", "base", "local", &cfg,
+	    err, sizeof(err)));
+	ATF_CHECK(err[0] != '\0');
+}
+
+ATF_TC(program_identity);
+ATF_TC_HEAD(program_identity, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "policy.d: a program is its file: a "
+	    "hard link and a symbolic link to a declared program find its "
+	    "declaration, and a program replaced since the load is still "
+	    "found by its path");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(program_identity, tc)
+{
+	char f1[PATH_MAX], decl[PATH_MAX + 128], err[256];
+	const struct eg_program *p;
+	struct eg_config *cfg;
+	struct eg_ident id;
+	struct stat sb;
+
+	(void)mkdir("base", 0755);
+	(void)mkdir("local", 0755);
+	make_file("f1", f1, sizeof(f1));
+	ATF_REQUIRE_EQ(0, link("f1", "hard"));
+	ATF_REQUIRE_EQ(0, symlink("f1", "soft"));
+	write_file("c.ucl", "", 0644);
+	snprintf(decl, sizeof(decl), "program \"%s\" { broker = "
+	    "\"never\"; }\n", f1);
+	write_file("base/sys.ucl", decl, 0644);
+	err[0] = '\0';
+	ATF_REQUIRE_EQ_MSG(0, eg_config_load("c.ucl", "base", "local", &cfg,
+	    err, sizeof(err)), "%s", err);
+	ATF_REQUIRE_EQ(0, stat("hard", &sb));
+	memset(&id, 0, sizeof(id));
+	id.valid = true;
+	id.dev = (uint64_t)sb.st_dev;
+	id.ino = (uint64_t)sb.st_ino;
+	id.gen = (uint64_t)sb.st_gen;
+	p = eg_config_program(cfg, &id, "/not/the/declared/path");
+	ATF_REQUIRE_MSG(p != NULL, "a hard link is not its file");
+	ATF_CHECK_EQ(EG_POLICY_NEVER, p->policy);
+	ATF_REQUIRE_EQ(0, stat("soft", &sb));
+	id.dev = (uint64_t)sb.st_dev;
+	id.ino = (uint64_t)sb.st_ino;
+	id.gen = (uint64_t)sb.st_gen;
+	ATF_CHECK(eg_config_program(cfg, &id, "") != NULL);
+	/* Replaced (a new file at the path): found by the path. */
+	ATF_REQUIRE_EQ(0, unlink("f1"));
+	write_file("f1", "y", 0755);
+	ATF_REQUIRE_EQ(0, stat("f1", &sb));
+	id.dev = (uint64_t)sb.st_dev;
+	id.ino = (uint64_t)sb.st_ino;
+	id.gen = (uint64_t)sb.st_gen;
+	ATF_CHECK(eg_config_program(cfg, &id, f1) != NULL);
+	eg_config_free(cfg);
+}
+
+ATF_TC_WITHOUT_HEAD(path_prefix_components);
+ATF_TC_BODY(path_prefix_components, tc)
+{
+
+	ATF_CHECK(eg_path_under("/a/b", "/a/b"));
+	ATF_CHECK(eg_path_under("/a/b", "/a/b/c"));
+	ATF_CHECK(!eg_path_under("/a/b", "/a/bc"));
+	ATF_CHECK(eg_path_under("/a/b/", "/a/b/c"));
+	ATF_CHECK(!eg_path_under("/a/b/", "/a/b"));
+	ATF_CHECK(!eg_path_under("/a/b", ""));
+}
+
+ATF_TC(config_permissions);
+ATF_TC_HEAD(config_permissions, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "execguard.ucl must be a regular file "
+	    "root owns and only root may write (EPERM otherwise, not followed "
+	    "through a symbolic link); policy.d drop-ins and directories "
+	    "others may write are not read");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(config_permissions, tc)
+{
+	char f1[PATH_MAX], decl[PATH_MAX + 128], err[256];
+	struct eg_config *cfg;
+
+	(void)mkdir("base", 0755);
+	(void)mkdir("local", 0755);
+	write_file("c.ucl", "", 0664);
+	ATF_CHECK_EQ(EPERM, eg_config_load("c.ucl", "base", "local", &cfg,
+	    err, sizeof(err)));
+	write_file("c.ucl", "", 0644);
+	ATF_REQUIRE_EQ(0, chown("c.ucl", 1001, 0));
+	ATF_CHECK_EQ(EPERM, eg_config_load("c.ucl", "base", "local", &cfg,
+	    err, sizeof(err)));
+	write_file("c.ucl", "", 0644);
+	ATF_REQUIRE_EQ(0, symlink("c.ucl", "link.ucl"));
+	ATF_CHECK(eg_config_load("link.ucl", "base", "local", &cfg, err,
+	    sizeof(err)) != 0);
+	/* A local directory its group may write: its declarations are not. */
+	make_file("f1", f1, sizeof(f1));
+	snprintf(decl, sizeof(decl), "program \"%s\" { broker = "
+	    "\"required\"; }\n", f1);
+	write_file("local/pkg.ucl", decl, 0644);
+	ATF_REQUIRE_EQ(0, chmod("local", 0775));
+	ATF_REQUIRE_EQ(0, eg_config_load("c.ucl", "base", "local", &cfg, err,
+	    sizeof(err)));
+	ATF_CHECK(eg_config_program(cfg, NULL, f1) == NULL);
+	eg_config_free(cfg);
+}
+
+ATF_TC(reload_ends_unlisted);
+ATF_TC_HEAD(reload_ends_unlisted, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "SIGHUP's reload: a registration "
+	    "whose label the new configuration does not list ends with its "
+	    "session; the execs pass");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(reload_ends_unlisted, tc)
+{
+	char cfgtext[2048], dir[PATH_MAX], out[256], err[256];
+	struct eg_config *cfg, *cfg2;
+	struct eg_guard *g;
+	struct broker b;
+
+	require_knob_tier();
+	workdir(dir);
+	assign_config(cfgtext, sizeof(cfgtext), dir, "");
+	guard_start(cfgtext, &cfg, &g);
+	broker_start(tc, g, LABEL, -1, &b);
+	ATF_REQUIRE_MSG(strncmp(b.line, "registered", 10) == 0, "%s", b.line);
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	write_file("execguard.ucl", "consult = \"never\";\n", 0644);
+	err[0] = '\0';
+	ATF_REQUIRE_EQ_MSG(0, eg_config_load("execguard.ucl", "base", "local",
+	    &cfg2, err, sizeof(err)), "%s", err);
+	eg_guard_reload(g, cfg2);
+	eg_guard_wait_registrations(g, 0);
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=0");
+	broker_stop(&b);
+	guard_stop(cfg2, g);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -667,5 +956,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, deregister_and_exit);
 	ATF_TP_ADD_TC(tp, config_errors);
 	ATF_TP_ADD_TC(tp, empty_files);
+	ATF_TP_ADD_TC(tp, config_values_add_up);
+	ATF_TP_ADD_TC(tp, dropin_rules);
+	ATF_TP_ADD_TC(tp, program_identity);
+	ATF_TP_ADD_TC(tp, path_prefix_components);
+	ATF_TP_ADD_TC(tp, config_permissions);
+	ATF_TP_ADD_TC(tp, reload_ends_unlisted);
 	return (atf_no_error());
 }

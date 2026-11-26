@@ -5,15 +5,30 @@
  * bsdexecguard(8): the configuration (execguard.ucl(5)) and the policy
  * declarations of programs (policy.d), exec-guard-start-plan.md section 4.
  *
+ * The configuration is a regular file owned by root that neither its group
+ * nor others may write; any other is refused.  A key given twice is an
+ * error, except brokers, assign, allow_never and code_runners, whose values
+ * add up in order.
+ *
  * A declaration says whether a program may never be brokered, may be, or
  * must be.  Drop-ins come from the base directory (built with the system)
- * and the local one (installed with packages).  A drop-in counts only if
- * it is a regular file owned by root and not writable by its group or
- * others.  A "never" from the local directory counts only when the
- * administrator lists the drop-in again in allow_never, and a "never" for
- * a code runner (a shell or an interpreter) never counts: either is
- * logged and the program stays optional.  Later declarations of the same
- * program replace earlier ones; the base directory is read first.
+ * and the local one (installed with packages); a directory counts only if
+ * root owns it and only root may write it, and a drop-in only if it is a
+ * regular file with the same ownership.  The base directory is read first,
+ * and a malformed base drop-in fails the load.  A local drop-in may only
+ * add or narrow: it may declare a program the base does not declare, or
+ * make a base "optional" program "required"; it may not change any other
+ * base declaration, make a code runner (a shell or an interpreter)
+ * "required", or declare "never" unless the administrator lists the
+ * drop-in in allow_never.  A local declaration that tries is ignored and
+ * logged, and a malformed local drop-in is skipped and logged as a whole.
+ * A "never" for a code runner never counts.  Later declarations of the
+ * same program replace earlier ones.
+ *
+ * Programs and code runners are matched by file identity (device, inode,
+ * generation as stat(2) gives them at load) and by path, so a hard link or
+ * a symbolic link to a declared program is that program, and a program
+ * replaced since the load is still found by its path.
  */
 
 #include <sys/param.h>
@@ -46,6 +61,9 @@ static const char *const eg_builtin_runners[] = {
 	"/usr/local/bin/perl", "/usr/local/bin/ruby", "/usr/local/bin/lua",
 };
 
+#define	EG_PARSER_FLAGS	(UCL_PARSER_NO_FILEVARS | UCL_PARSER_DISABLE_MACRO | \
+	UCL_PARSER_NO_IMPLICIT_ARRAYS)
+
 static void eg_err(char *, size_t, const char *, ...) __printflike(3, 4);
 
 static void
@@ -56,6 +74,15 @@ eg_err(char *err, size_t errlen, const char *fmt, ...)
 	va_start(ap, fmt);
 	(void)vsnprintf(err, errlen, fmt, ap);
 	va_end(ap);
+}
+
+static const char *
+eg_ucl_error(struct ucl_parser *parser)
+{
+	const char *s;
+
+	s = ucl_parser_get_error(parser);
+	return (s != NULL ? s : "unreadable");
 }
 
 /*
@@ -74,9 +101,53 @@ eg_ucl_root(struct ucl_parser *parser)
 	return (root);
 }
 
+/*
+ * The values of a key.  With UCL_PARSER_NO_IMPLICIT_ARRAYS a key given more
+ * than once is an array marked UCL_OBJECT_MULTIVALUE, whose elements are
+ * the values in order; any other value is the one value.
+ */
+static bool
+eg_multi(const ucl_object_t *o)
+{
+
+	return (o != NULL && ucl_object_type(o) == UCL_ARRAY &&
+	    (o->flags & UCL_OBJECT_MULTIVALUE) != 0);
+}
+
+struct eg_values {
+	const ucl_object_t	*o;
+	ucl_object_iter_t	 it;
+	bool			 done;
+};
+
+static void
+eg_values_init(struct eg_values *v, const ucl_object_t *o)
+{
+
+	v->o = o;
+	v->it = NULL;
+	v->done = o == NULL;
+}
+
+static const ucl_object_t *
+eg_values_next(struct eg_values *v)
+{
+
+	if (v->done)
+		return (NULL);
+	if (eg_multi(v->o))
+		return (ucl_object_iterate(v->o, &v->it, true));
+	v->done = true;
+	return (v->o);
+}
+
+/*
+ * obj's keys are all among keys and each is given once; else the message
+ * and false.
+ */
 static bool
 eg_keys_valid(const ucl_object_t *obj, const char *const *keys, size_t n,
-    const char **badp)
+    const char *what, char *err, size_t errlen)
 {
 	const ucl_object_t *e;
 	ucl_object_iter_t it = NULL;
@@ -87,43 +158,65 @@ eg_keys_valid(const ucl_object_t *obj, const char *const *keys, size_t n,
 			if (strcmp(ucl_object_key(e), keys[i]) == 0)
 				break;
 		if (i == n) {
-			*badp = ucl_object_key(e);
+			eg_err(err, errlen, "%s: unknown key %s", what,
+			    ucl_object_key(e));
+			return (false);
+		}
+		if (eg_multi(e)) {
+			eg_err(err, errlen, "%s: %s given twice", what,
+			    ucl_object_key(e));
 			return (false);
 		}
 	}
 	return (true);
 }
 
+/*
+ * The strings of a key: each value a string or a list of strings, all
+ * added up.  *outp has *np entries.
+ */
 static int
-eg_strings(const ucl_object_t *arr, char ***outp, size_t *np)
+eg_strings(const ucl_object_t *o, char ***outp, size_t *np)
 {
-	const ucl_object_t *e;
-	ucl_object_iter_t it = NULL;
-	char **out;
+	const ucl_object_t *v, *e;
+	struct eg_values vals;
+	ucl_object_iter_t it;
+	char **out, **nout;
 	size_t n;
 
-	if (arr == NULL) {
-		*outp = NULL;
-		*np = 0;
-		return (0);
-	}
+	*outp = NULL;
+	*np = 0;
+	out = NULL;
 	n = 0;
-	out = calloc(ucl_array_size(arr) + 1, sizeof(*out));
-	if (out == NULL)
-		return (ENOMEM);
-	while ((e = ucl_object_iterate(arr, &it, true)) != NULL) {
-		if (ucl_object_type(e) != UCL_STRING ||
-		    (out[n] = strdup(ucl_object_tostring(e))) == NULL) {
-			while (n > 0)
-				free(out[--n]);
-			free(out);
-			return (EINVAL);
+	eg_values_init(&vals, o);
+	while ((v = eg_values_next(&vals)) != NULL) {
+		it = NULL;
+		while ((e = ucl_object_iterate(v, &it, true)) != NULL) {
+			if (ucl_object_type(e) != UCL_STRING)
+				goto bad;
+			nout = reallocarray(out, n + 1, sizeof(*out));
+			if (nout == NULL)
+				goto nomem;
+			out = nout;
+			out[n] = strdup(ucl_object_tostring(e));
+			if (out[n] == NULL)
+				goto nomem;
+			n++;
 		}
-		n++;
 	}
 	*outp = out;
 	*np = n;
 	return (0);
+nomem:
+	while (n > 0)
+		free(out[--n]);
+	free(out);
+	return (ENOMEM);
+bad:
+	while (n > 0)
+		free(out[--n]);
+	free(out);
+	return (EINVAL);
 }
 
 static void
@@ -159,6 +252,42 @@ eg_in(char *const *v, size_t n, const char *s)
 	return (false);
 }
 
+/* The file path names now (following links), or none. */
+static void
+eg_ident_of(const char *path, struct eg_ident *id)
+{
+	struct stat sb;
+
+	memset(id, 0, sizeof(*id));
+	if (stat(path, &sb) != 0)
+		return;
+	id->valid = true;
+	id->dev = (uint64_t)sb.st_dev;
+	id->ino = (uint64_t)sb.st_ino;
+	id->gen = (uint64_t)sb.st_gen;
+}
+
+static bool
+eg_ident_eq(const struct eg_ident *a, const struct eg_ident *b)
+{
+
+	return (a->valid && b->valid && a->dev == b->dev && a->ino == b->ino &&
+	    a->gen == b->gen);
+}
+
+/* path is prefix, or below it: prefix's components are whole. */
+bool
+eg_path_under(const char *prefix, const char *path)
+{
+	size_t len;
+
+	len = strlen(prefix);
+	if (len == 0 || strncmp(path, prefix, len) != 0)
+		return (false);
+	return (prefix[len - 1] == '/' || path[len] == '\0' ||
+	    path[len] == '/');
+}
+
 bool
 eg_code_runner(const struct eg_config *cfg, const char *path)
 {
@@ -170,142 +299,276 @@ eg_code_runner(const struct eg_config *cfg, const char *path)
 	return (eg_in(cfg->code_runners, cfg->ncode_runners, path));
 }
 
-const struct eg_program *
-eg_config_program(const struct eg_config *cfg, const char *path)
+/* A declaration of a code runner, by path or by the file. */
+static bool
+eg_runner_decl(const struct eg_config *cfg, const struct eg_program *p)
 {
 	size_t i;
 
-	for (i = cfg->nprograms; i > 0; i--)
-		if (strcmp(cfg->programs[i - 1].path, path) == 0)
-			return (&cfg->programs[i - 1]);
+	if (eg_code_runner(cfg, p->path))
+		return (true);
+	for (i = 0; i < cfg->nrunner_idents; i++)
+		if (eg_ident_eq(&cfg->runner_idents[i], &p->ident))
+			return (true);
+	return (false);
+}
+
+const struct eg_program *
+eg_config_program(const struct eg_config *cfg, const struct eg_ident *file,
+    const char *path)
+{
+	const struct eg_program *p;
+	size_t i;
+
+	for (i = cfg->nprograms; i > 0; i--) {
+		p = &cfg->programs[i - 1];
+		if ((file != NULL && eg_ident_eq(&p->ident, file)) ||
+		    (path != NULL && path[0] != '\0' &&
+		    strcmp(p->path, path) == 0))
+			return (p);
+	}
 	return (NULL);
 }
 
-/* One drop-in, already opened and checked: its program declarations. */
+const struct eg_broker_conf *
+eg_config_broker(const struct eg_config *cfg, const char *label)
+{
+	size_t i;
+
+	for (i = 0; i < cfg->nbrokers; i++)
+		if (strcmp(cfg->brokers[i].label, label) == 0)
+			return (&cfg->brokers[i]);
+	return (NULL);
+}
+
+static void
+eg_program_free(struct eg_program *p)
+{
+
+	free(p->path);
+	free(p->source);
+}
+
+/*
+ * Take one parsed declaration into cfg under the rules above; it is
+ * consumed either way.  ENOMEM is the only error.
+ */
+static int
+eg_program_take(struct eg_config *cfg, struct eg_program *p, const char *name)
+{
+	const struct eg_program *base;
+	struct eg_program *np;
+	const char *why;
+	size_t i;
+
+	why = NULL;
+	base = NULL;
+	if (p->local) {
+		for (i = cfg->nprograms; i > 0 && base == NULL; i--)
+			if (!cfg->programs[i - 1].local &&
+			    (strcmp(cfg->programs[i - 1].path, p->path) == 0 ||
+			    eg_ident_eq(&cfg->programs[i - 1].ident,
+			    &p->ident)))
+				base = &cfg->programs[i - 1];
+		if (p->policy == EG_POLICY_REQUIRED && eg_runner_decl(cfg, p))
+			why = "required for a code runner";
+		else if (base != NULL && !(base->policy == EG_POLICY_OPTIONAL &&
+		    p->policy == EG_POLICY_REQUIRED))
+			why = "changes the base declaration (a local one may "
+			    "only make optional required)";
+		else if (p->policy == EG_POLICY_NEVER && eg_runner_decl(cfg, p))
+			why = "never for a code runner";
+		else if (p->policy == EG_POLICY_NEVER &&
+		    !eg_in(cfg->allow_never, cfg->nallow_never, p->source))
+			why = "never needs the drop-in under allow_never";
+	} else if (p->policy == EG_POLICY_NEVER && eg_runner_decl(cfg, p)) {
+		syslog(LOG_WARNING, "%s: never for the code runner %s ignored",
+		    name, p->path);
+		p->policy = EG_POLICY_OPTIONAL;
+	}
+	if (why != NULL) {
+		syslog(LOG_WARNING, "%s: %s: %s: ignored", name, p->path, why);
+		eg_program_free(p);
+		return (0);
+	}
+	if (p->label[0] != '\0' && eg_config_broker(cfg, p->label) == NULL)
+		syslog(LOG_WARNING, "%s: %s: broker_label %s is not under "
+		    "brokers", name, p->path, p->label);
+	if (!p->ident.valid)
+		syslog(LOG_NOTICE, "%s: %s: no such file: matched by path only",
+		    name, p->path);
+	np = reallocarray(cfg->programs, cfg->nprograms + 1, sizeof(*np));
+	if (np == NULL) {
+		eg_program_free(p);
+		return (ENOMEM);
+	}
+	cfg->programs = np;
+	cfg->programs[cfg->nprograms++] = *p;
+	return (0);
+}
+
+/*
+ * One drop-in, already opened and checked: its declarations parsed whole
+ * first, then taken.  EINVAL (with the message) for a malformed one.
+ */
 static int
 eg_dropin(struct eg_config *cfg, int fd, const char *name, bool local,
     char *err, size_t errlen)
 {
 	static const char *const pkeys[] = { "broker", "broker_label" };
-	const ucl_object_t *progs, *p, *o;
-	ucl_object_t *root = NULL;
+	const ucl_object_t *progs, *v, *p, *o;
+	struct eg_program *decls, *nd, *prog;
 	struct ucl_parser *parser;
-	struct eg_program *np, *prog;
-	ucl_object_iter_t it = NULL;
+	struct eg_values vals;
+	ucl_object_iter_t it;
+	ucl_object_t *root;
 	char dropin[NAME_MAX + 1], *dot;
-	const char *bad, *s;
+	const char *s;
+	size_t i, ndecls;
 	int error;
 
 	strlcpy(dropin, name, sizeof(dropin));
 	if ((dot = strrchr(dropin, '.')) != NULL)
 		*dot = '\0';
-	parser = ucl_parser_new(UCL_PARSER_NO_FILEVARS |
-	    UCL_PARSER_DISABLE_MACRO);
+	parser = ucl_parser_new(EG_PARSER_FLAGS);
 	if (parser == NULL)
 		return (ENOMEM);
 	if (!ucl_parser_add_fd(parser, fd) ||
 	    ucl_parser_get_error(parser) != NULL) {
-		eg_err(err, errlen, "%s: %s", name,
-		    ucl_parser_get_error(parser));
+		eg_err(err, errlen, "%s: %s", name, eg_ucl_error(parser));
 		ucl_parser_free(parser);
 		return (EINVAL);
 	}
 	root = eg_ucl_root(parser);
+	ucl_parser_free(parser);
+	if (root == NULL)
+		return (ENOMEM);
+	decls = NULL;
+	ndecls = 0;
 	error = 0;
-	if (root == NULL) {
-		error = ENOMEM;
-		goto out;
-	}
-	if (!eg_keys_valid(root, (const char *const []){ "program" }, 1,
-	    &bad)) {
-		eg_err(err, errlen, "%s: unknown key %s", name, bad);
-		error = EINVAL;
-		goto out;
-	}
-	progs = ucl_object_lookup(root, "program");
-	while (progs != NULL && (p = ucl_object_iterate(progs, &it, true)) !=
-	    NULL) {
-		if (ucl_object_type(p) != UCL_OBJECT ||
-		    ucl_object_key(p)[0] != '/' ||
-		    !eg_keys_valid(p, pkeys, nitems(pkeys), &bad)) {
-			eg_err(err, errlen, "%s: bad program %s", name,
+	/* "program" only, given once per declaration: the values add up. */
+	it = NULL;
+	while ((p = ucl_object_iterate(root, &it, true)) != NULL) {
+		if (strcmp(ucl_object_key(p), "program") != 0) {
+			eg_err(err, errlen, "%s: unknown key %s", name,
 			    ucl_object_key(p));
 			error = EINVAL;
 			goto out;
 		}
-		np = reallocarray(cfg->programs, cfg->nprograms + 1,
-		    sizeof(*np));
-		if (np == NULL) {
-			error = ENOMEM;
-			goto out;
-		}
-		cfg->programs = np;
-		prog = &cfg->programs[cfg->nprograms];
-		memset(prog, 0, sizeof(*prog));
-		prog->path = strdup(ucl_object_key(p));
-		prog->source = strdup(dropin);
-		if (prog->path == NULL || prog->source == NULL) {
-			free(prog->path);
-			free(prog->source);
-			error = ENOMEM;
-			goto out;
-		}
-		cfg->nprograms++;
-		o = ucl_object_lookup(p, "broker");
-		s = o != NULL && ucl_object_type(o) == UCL_STRING ?
-		    ucl_object_tostring(o) : "";
-		if (strcmp(s, "never") == 0)
-			prog->policy = EG_POLICY_NEVER;
-		else if (strcmp(s, "required") == 0)
-			prog->policy = EG_POLICY_REQUIRED;
-		else if (strcmp(s, "optional") == 0)
-			prog->policy = EG_POLICY_OPTIONAL;
-		else {
-			eg_err(err, errlen, "%s: %s: broker must be never, "
-			    "optional or required", name, prog->path);
+	}
+	progs = ucl_object_lookup(root, "program");
+	eg_values_init(&vals, progs);
+	while (error == 0 && (v = eg_values_next(&vals)) != NULL) {
+		if (ucl_object_type(v) != UCL_OBJECT) {
+			eg_err(err, errlen, "%s: program is an object", name);
 			error = EINVAL;
-			goto out;
+			break;
 		}
-		o = ucl_object_lookup(p, "broker_label");
-		if (o != NULL && eg_label(o, prog->label) != 0) {
-			eg_err(err, errlen, "%s: %s: bad broker_label", name,
-			    prog->path);
-			error = EINVAL;
-			goto out;
-		}
-		if (prog->policy == EG_POLICY_NEVER &&
-		    eg_code_runner(cfg, prog->path)) {
-			syslog(LOG_WARNING, "%s: never for the code runner %s "
-			    "ignored", name, prog->path);
-			prog->policy = EG_POLICY_OPTIONAL;
-		} else if (prog->policy == EG_POLICY_NEVER && local &&
-		    !eg_in(cfg->allow_never, cfg->nallow_never, dropin)) {
-			syslog(LOG_WARNING, "%s: never for %s needs allow_never "
-			    "\"%s\" in the configuration", name, prog->path,
-			    dropin);
-			prog->policy = EG_POLICY_OPTIONAL;
+		it = NULL;
+		while ((p = ucl_object_iterate(v, &it, true)) != NULL) {
+			if (eg_multi(p) || ucl_object_type(p) != UCL_OBJECT ||
+			    ucl_object_key(p)[0] != '/') {
+				eg_err(err, errlen, "%s: bad program %s", name,
+				    ucl_object_key(p));
+				error = EINVAL;
+				break;
+			}
+			if (!eg_keys_valid(p, pkeys, nitems(pkeys), name, err,
+			    errlen)) {
+				error = EINVAL;
+				break;
+			}
+			nd = reallocarray(decls, ndecls + 1, sizeof(*nd));
+			if (nd == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			decls = nd;
+			prog = &decls[ndecls];
+			memset(prog, 0, sizeof(*prog));
+			prog->local = local;
+			prog->path = strdup(ucl_object_key(p));
+			prog->source = strdup(dropin);
+			if (prog->path == NULL || prog->source == NULL) {
+				eg_program_free(prog);
+				error = ENOMEM;
+				break;
+			}
+			ndecls++;
+			eg_ident_of(prog->path, &prog->ident);
+			o = ucl_object_lookup(p, "broker");
+			s = o != NULL && ucl_object_type(o) == UCL_STRING ?
+			    ucl_object_tostring(o) : "";
+			if (strcmp(s, "never") == 0)
+				prog->policy = EG_POLICY_NEVER;
+			else if (strcmp(s, "required") == 0)
+				prog->policy = EG_POLICY_REQUIRED;
+			else if (strcmp(s, "optional") == 0)
+				prog->policy = EG_POLICY_OPTIONAL;
+			else {
+				eg_err(err, errlen, "%s: %s: broker must be "
+				    "never, optional or required", name,
+				    prog->path);
+				error = EINVAL;
+				break;
+			}
+			o = ucl_object_lookup(p, "broker_label");
+			if (o != NULL && eg_label(o, prog->label) != 0) {
+				eg_err(err, errlen, "%s: %s: bad broker_label",
+				    name, prog->path);
+				error = EINVAL;
+				break;
+			}
 		}
 	}
 out:
-	if (root != NULL)
-		ucl_object_unref(root);
-	ucl_parser_free(parser);
+	ucl_object_unref(root);
+	if (error == 0) {
+		for (i = 0; i < ndecls; i++) {
+			if (error == 0)
+				error = eg_program_take(cfg, &decls[i], name);
+			else
+				eg_program_free(&decls[i]);
+		}
+	} else {
+		for (i = 0; i < ndecls; i++)
+			eg_program_free(&decls[i]);
+	}
+	free(decls);
 	return (error);
 }
 
-/* Every *.ucl drop-in of dir that root owns and only root may write. */
+/* Root owns it and only root may write it. */
+static bool
+eg_root_only(const struct stat *sb)
+{
+
+	return (sb->st_uid == 0 && (sb->st_mode & (S_IWGRP | S_IWOTH)) == 0);
+}
+
+/*
+ * Every *.ucl drop-in of dir, in name order.  A malformed base drop-in is
+ * an error; a malformed local one is skipped and logged.
+ */
 static int
 eg_policy_dir(struct eg_config *cfg, const char *dir, bool local, char *err,
     size_t errlen)
 {
 	struct dirent **names;
 	struct stat sb;
+	char derr[256];
 	size_t len;
 	int dfd, error, fd, i, n;
 
 	dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (dfd == -1)
 		return (errno == ENOENT ? 0 : errno);
+	if (fstat(dfd, &sb) != 0 || !eg_root_only(&sb)) {
+		syslog(LOG_WARNING, "%s: a directory others may write: "
+		    "ignored", dir);
+		(void)close(dfd);
+		return (0);
+	}
 	n = scandirat(dfd, ".", &names, NULL, alphasort);
 	if (n == -1) {
 		error = errno;
@@ -326,15 +589,22 @@ eg_policy_dir(struct eg_config *cfg, const char *dir, bool local, char *err,
 			goto next;
 		}
 		if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) ||
-		    sb.st_uid != 0 || (sb.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+		    !eg_root_only(&sb)) {
 			syslog(LOG_WARNING, "%s/%s: not a regular file only "
 			    "root may write: ignored", dir, names[i]->d_name);
 			(void)close(fd);
 			goto next;
 		}
-		error = eg_dropin(cfg, fd, names[i]->d_name, local, err,
-		    errlen);
+		derr[0] = '\0';
+		error = eg_dropin(cfg, fd, names[i]->d_name, local, derr,
+		    sizeof(derr));
 		(void)close(fd);
+		if (error == EINVAL && local) {
+			syslog(LOG_WARNING, "%s/%s: %s: skipped", dir,
+			    names[i]->d_name, derr);
+			error = 0;
+		} else if (error != 0)
+			eg_err(err, errlen, "%s/%s", dir, derr);
 next:
 		free(names[i]);
 	}
@@ -351,17 +621,185 @@ eg_config_free(struct eg_config *cfg)
 	if (cfg == NULL)
 		return;
 	free(cfg->brokers);
-	for (i = 0; i < cfg->nassigns; i++)
+	for (i = 0; i < cfg->nassigns; i++) {
+		free(cfg->assigns[i].jail);
 		free(cfg->assigns[i].path_prefix);
+	}
 	free(cfg->assigns);
 	eg_strings_free(cfg->allow_never, cfg->nallow_never);
 	eg_strings_free(cfg->code_runners, cfg->ncode_runners);
-	for (i = 0; i < cfg->nprograms; i++) {
-		free(cfg->programs[i].path);
-		free(cfg->programs[i].source);
-	}
+	free(cfg->runner_idents);
+	for (i = 0; i < cfg->nprograms; i++)
+		eg_program_free(&cfg->programs[i]);
 	free(cfg->programs);
 	free(cfg);
+}
+
+/* A key that may be given once: its value, or NULL; EINVAL if twice. */
+static int
+eg_once(const ucl_object_t *root, const char *key, const ucl_object_t **op,
+    char *err, size_t errlen)
+{
+
+	*op = ucl_object_lookup(root, key);
+	if (eg_multi(*op)) {
+		eg_err(err, errlen, "%s given twice", key);
+		return (EINVAL);
+	}
+	return (0);
+}
+
+static int
+eg_config_brokers(struct eg_config *cfg, const ucl_object_t *o, char *err,
+    size_t errlen)
+{
+	static const char *const bkeys[] = { "priority" };
+	const ucl_object_t *v, *e, *pr;
+	struct eg_broker_conf *nb, *b;
+	struct eg_values vals;
+	ucl_object_iter_t it;
+	int64_t n;
+
+	eg_values_init(&vals, o);
+	while ((v = eg_values_next(&vals)) != NULL) {
+		if (ucl_object_type(v) != UCL_OBJECT) {
+			eg_err(err, errlen, "brokers is an object");
+			return (EINVAL);
+		}
+		it = NULL;
+		while ((e = ucl_object_iterate(v, &it, true)) != NULL) {
+			nb = reallocarray(cfg->brokers, cfg->nbrokers + 1,
+			    sizeof(*nb));
+			if (nb == NULL)
+				return (ENOMEM);
+			cfg->brokers = nb;
+			b = &cfg->brokers[cfg->nbrokers];
+			memset(b, 0, sizeof(*b));
+			if (eg_multi(e) || ucl_object_type(e) != UCL_OBJECT ||
+			    strlcpy(b->label, ucl_object_key(e),
+			    sizeof(b->label)) >= sizeof(b->label) ||
+			    b->label[0] == '\0' ||
+			    !eg_keys_valid(e, bkeys, nitems(bkeys), "brokers",
+			    err, errlen) ||
+			    (pr = ucl_object_lookup(e, "priority")) == NULL ||
+			    !ucl_object_toint_safe(pr, &n) || n < INT32_MIN ||
+			    n > INT32_MAX) {
+				eg_err(err, errlen, "brokers: bad entry %s",
+				    ucl_object_key(e));
+				return (EINVAL);
+			}
+			if (eg_config_broker(cfg, b->label) != NULL) {
+				eg_err(err, errlen, "brokers: %s twice",
+				    b->label);
+				return (EINVAL);
+			}
+			b->priority = (int32_t)n;
+			cfg->nbrokers++;
+		}
+	}
+	return (0);
+}
+
+static int
+eg_config_assigns(struct eg_config *cfg, const ucl_object_t *o, char *err,
+    size_t errlen)
+{
+	static const char *const akeys[] = { "jail", "uid", "path_prefix",
+	    "broker" };
+	const ucl_object_t *v, *e, *w;
+	struct eg_assign *na, *a;
+	struct eg_values vals;
+	ucl_object_iter_t it;
+	int64_t n;
+
+	eg_values_init(&vals, o);
+	while ((v = eg_values_next(&vals)) != NULL) {
+		if (ucl_object_type(v) != UCL_ARRAY) {
+			eg_err(err, errlen, "assign must be a list");
+			return (EINVAL);
+		}
+		it = NULL;
+		while ((e = ucl_object_iterate(v, &it, true)) != NULL) {
+			na = reallocarray(cfg->assigns, cfg->nassigns + 1,
+			    sizeof(*na));
+			if (na == NULL)
+				return (ENOMEM);
+			cfg->assigns = na;
+			a = &cfg->assigns[cfg->nassigns++];
+			memset(a, 0, sizeof(*a));
+			a->uid = -1;
+			if (ucl_object_type(e) != UCL_OBJECT ||
+			    !eg_keys_valid(e, akeys, nitems(akeys), "assign",
+			    err, errlen))
+				return (EINVAL);
+			if (eg_label(ucl_object_lookup(e, "broker"),
+			    a->label) != 0) {
+				eg_err(err, errlen, "assign: a rule names a "
+				    "broker");
+				return (EINVAL);
+			}
+			if (eg_config_broker(cfg, a->label) == NULL) {
+				eg_err(err, errlen, "assign: broker %s is not "
+				    "under brokers", a->label);
+				return (EINVAL);
+			}
+			w = ucl_object_lookup(e, "jail");
+			if (w != NULL) {
+				if (ucl_object_type(w) != UCL_STRING ||
+				    ucl_object_tostring(w)[0] == '\0') {
+					eg_err(err, errlen, "assign: jail is a "
+					    "jail's name");
+					return (EINVAL);
+				}
+				a->jail = strdup(ucl_object_tostring(w));
+				if (a->jail == NULL)
+					return (ENOMEM);
+			}
+			w = ucl_object_lookup(e, "uid");
+			if (w != NULL) {
+				if (!ucl_object_toint_safe(w, &n) || n < 0 ||
+				    n > UINT32_MAX) {
+					eg_err(err, errlen, "assign: bad uid");
+					return (EINVAL);
+				}
+				a->uid = (long)n;
+			}
+			w = ucl_object_lookup(e, "path_prefix");
+			if (w != NULL) {
+				if (ucl_object_type(w) != UCL_STRING ||
+				    ucl_object_tostring(w)[0] != '/') {
+					eg_err(err, errlen, "assign: "
+					    "path_prefix is absolute");
+					return (EINVAL);
+				}
+				a->path_prefix = strdup(ucl_object_tostring(w));
+				if (a->path_prefix == NULL)
+					return (ENOMEM);
+			}
+		}
+	}
+	return (0);
+}
+
+/* Every code runner's file now: the built-in list and code_runners. */
+static int
+eg_config_runners(struct eg_config *cfg)
+{
+	struct eg_ident id;
+	size_t i, n;
+
+	n = nitems(eg_builtin_runners) + cfg->ncode_runners;
+	cfg->runner_idents = calloc(n, sizeof(*cfg->runner_idents));
+	if (cfg->runner_idents == NULL)
+		return (ENOMEM);
+	for (i = 0; i < n; i++) {
+		eg_ident_of(i < nitems(eg_builtin_runners) ?
+		    eg_builtin_runners[i] :
+		    cfg->code_runners[i - nitems(eg_builtin_runners)], &id);
+		if (id.valid)
+			cfg->runner_idents[cfg->nrunner_idents++] = id;
+	}
+	return (0);
 }
 
 static int
@@ -370,35 +808,43 @@ eg_config_top(struct eg_config *cfg, const ucl_object_t *root, char *err,
 {
 	static const char *const keys[] = { "consult", "execguard_workers",
 	    "no_taker", "brokers", "assign", "allow_never", "code_runners" };
-	static const char *const akeys[] = { "jail", "uid", "path_prefix",
-	    "broker" };
-	const ucl_object_t *o, *e, *v;
+	const ucl_object_t *e, *o;
 	ucl_object_iter_t it = NULL;
-	struct eg_assign *a;
-	const char *bad;
 	int64_t n;
 	size_t i;
+	int error;
 
-	if (!eg_keys_valid(root, keys, nitems(keys), &bad)) {
-		eg_err(err, errlen, "unknown key %s", bad);
-		return (EINVAL);
+	/* Only these keys; which ones may be repeated is checked below. */
+	while ((e = ucl_object_iterate(root, &it, true)) != NULL) {
+		for (i = 0; i < nitems(keys); i++)
+			if (strcmp(ucl_object_key(e), keys[i]) == 0)
+				break;
+		if (i == nitems(keys)) {
+			eg_err(err, errlen, "unknown key %s",
+			    ucl_object_key(e));
+			return (EINVAL);
+		}
 	}
-	o = ucl_object_lookup(root, "consult");
+	if ((error = eg_once(root, "consult", &o, err, errlen)) != 0)
+		return (error);
 	if (o != NULL && (ucl_object_type(o) != UCL_STRING ||
 	    strcmp(ucl_object_tostring(o), "never") != 0)) {
 		/* Offers (consult = "priority") are a later version. */
 		eg_err(err, errlen, "consult must be \"never\"");
 		return (EINVAL);
 	}
-	o = ucl_object_lookup(root, "execguard_workers");
+	if ((error = eg_once(root, "execguard_workers", &o, err, errlen)) != 0)
+		return (error);
 	if (o != NULL) {
-		if (!ucl_object_toint_safe(o, &n) || n < 1 || n > 1024) {
-			eg_err(err, errlen, "execguard_workers: 1..1024");
+		/* At most security.execguard.hold_max are used (guard.c). */
+		if (!ucl_object_toint_safe(o, &n) || n < 1 || n > INT_MAX) {
+			eg_err(err, errlen, "execguard_workers: at least 1");
 			return (EINVAL);
 		}
 		cfg->workers = (int)n;
 	}
-	o = ucl_object_lookup(root, "no_taker");
+	if ((error = eg_once(root, "no_taker", &o, err, errlen)) != 0)
+		return (error);
 	if (o != NULL) {
 		if (ucl_object_type(o) != UCL_STRING ||
 		    (strcmp(ucl_object_tostring(o), "pass") != 0 &&
@@ -409,109 +855,24 @@ eg_config_top(struct eg_config *cfg, const ucl_object_t *root, char *err,
 		cfg->no_taker_deny = strcmp(ucl_object_tostring(o), "deny") ==
 		    0;
 	}
-	o = ucl_object_lookup(root, "brokers");
-	if (o != NULL) {
-		if (ucl_object_type(o) != UCL_OBJECT) {
-			eg_err(err, errlen, "brokers is an object");
-			return (EINVAL);
-		}
-		i = 0;
-		while (ucl_object_iterate(o, &it, true) != NULL)
-			i++;
-		it = NULL;
-		cfg->brokers = calloc(i + 1, sizeof(*cfg->brokers));
-		if (cfg->brokers == NULL)
-			return (ENOMEM);
-		while ((e = ucl_object_iterate(o, &it, true)) != NULL) {
-			struct eg_broker_conf *b = &cfg->brokers[cfg->nbrokers];
-
-			v = ucl_object_lookup(e, "priority");
-			if (ucl_object_type(e) != UCL_OBJECT ||
-			    strlcpy(b->label, ucl_object_key(e),
-			    sizeof(b->label)) >= sizeof(b->label) ||
-			    b->label[0] == '\0' || v == NULL ||
-			    !ucl_object_toint_safe(v, &n) || n < INT32_MIN ||
-			    n > INT32_MAX ||
-			    !eg_keys_valid(e, (const char *const []){
-			    "priority" }, 1, &bad)) {
-				eg_err(err, errlen, "brokers: bad entry %s",
-				    ucl_object_key(e));
-				return (EINVAL);
-			}
-			b->priority = (int32_t)n;
-			for (i = 0; i < cfg->nbrokers; i++)
-				if (strcmp(cfg->brokers[i].label, b->label) ==
-				    0) {
-					eg_err(err, errlen, "brokers: %s twice",
-					    b->label);
-					return (EINVAL);
-				}
-			cfg->nbrokers++;
-		}
-	}
-	o = ucl_object_lookup(root, "assign");
-	if (o != NULL) {
-		if (ucl_object_type(o) != UCL_ARRAY) {
-			eg_err(err, errlen, "assign must be a list");
-			return (EINVAL);
-		}
-		cfg->assigns = calloc(ucl_array_size(o) + 1,
-		    sizeof(*cfg->assigns));
-		if (cfg->assigns == NULL)
-			return (ENOMEM);
-		it = NULL;
-		while ((e = ucl_object_iterate(o, &it, true)) != NULL) {
-			a = &cfg->assigns[cfg->nassigns++];
-			a->jid = -1;
-			a->uid = -1;
-			if (ucl_object_type(e) != UCL_OBJECT ||
-			    !eg_keys_valid(e, akeys, nitems(akeys), &bad) ||
-			    eg_label(ucl_object_lookup(e, "broker"),
-			    a->label) != 0) {
-				eg_err(err, errlen, "assign: bad rule");
-				return (EINVAL);
-			}
-			v = ucl_object_lookup(e, "jail");
-			if (v != NULL) {
-				if (!ucl_object_toint_safe(v, &n) || n < 0 ||
-				    n > INT_MAX) {
-					eg_err(err, errlen, "assign: jail is a "
-					    "jail id");
-					return (EINVAL);
-				}
-				a->jid = (int)n;
-			}
-			v = ucl_object_lookup(e, "uid");
-			if (v != NULL) {
-				if (!ucl_object_toint_safe(v, &n) || n < 0 ||
-				    n > UINT32_MAX) {
-					eg_err(err, errlen, "assign: bad uid");
-					return (EINVAL);
-				}
-				a->uid = (long)n;
-			}
-			v = ucl_object_lookup(e, "path_prefix");
-			if (v != NULL) {
-				if (ucl_object_type(v) != UCL_STRING ||
-				    ucl_object_tostring(v)[0] != '/' ||
-				    (a->path_prefix = strdup(
-				    ucl_object_tostring(v))) == NULL) {
-					eg_err(err, errlen, "assign: "
-					    "path_prefix is absolute");
-					return (EINVAL);
-				}
-			}
-		}
-	}
-	if (eg_strings(ucl_object_lookup(root, "allow_never"),
-	    &cfg->allow_never, &cfg->nallow_never) != 0 ||
-	    eg_strings(ucl_object_lookup(root, "code_runners"),
-	    &cfg->code_runners, &cfg->ncode_runners) != 0) {
+	error = eg_config_brokers(cfg, ucl_object_lookup(root, "brokers"),
+	    err, errlen);
+	if (error == 0)
+		error = eg_config_assigns(cfg, ucl_object_lookup(root,
+		    "assign"), err, errlen);
+	if (error != 0)
+		return (error);
+	error = eg_strings(ucl_object_lookup(root, "allow_never"),
+	    &cfg->allow_never, &cfg->nallow_never);
+	if (error == 0)
+		error = eg_strings(ucl_object_lookup(root, "code_runners"),
+		    &cfg->code_runners, &cfg->ncode_runners);
+	if (error == EINVAL)
 		eg_err(err, errlen, "allow_never and code_runners are lists "
 		    "of strings");
-		return (EINVAL);
-	}
-	return (0);
+	if (error == 0)
+		error = eg_config_runners(cfg);
+	return (error);
 }
 
 int
@@ -521,34 +882,38 @@ eg_config_load(const char *path, const char *policy_base,
 {
 	struct ucl_parser *parser;
 	struct eg_config *cfg;
+	ucl_object_t *root;
+	struct stat sb;
 	int error, fd;
 
 	*cfgp = NULL;
-	cfg = calloc(1, sizeof(*cfg));
-	if (cfg == NULL)
-		return (ENOMEM);
-	fd = open(path, O_RDONLY | O_CLOEXEC);
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
 	if (fd == -1) {
 		error = errno;
 		eg_err(err, errlen, "%s: %s", path, strerror(error));
-		free(cfg);
 		return (error);
 	}
-	parser = ucl_parser_new(UCL_PARSER_NO_FILEVARS |
-	    UCL_PARSER_DISABLE_MACRO);
-	if (parser == NULL) {
+	if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || !eg_root_only(&sb)) {
+		eg_err(err, errlen, "%s: not a regular file only root may "
+		    "write", path);
 		(void)close(fd);
+		return (EPERM);
+	}
+	cfg = calloc(1, sizeof(*cfg));
+	parser = ucl_parser_new(EG_PARSER_FLAGS);
+	if (cfg == NULL || parser == NULL) {
+		if (parser != NULL)
+			ucl_parser_free(parser);
 		free(cfg);
+		(void)close(fd);
 		return (ENOMEM);
 	}
 	if (!ucl_parser_add_fd(parser, fd) ||
 	    ucl_parser_get_error(parser) != NULL) {
-		eg_err(err, errlen, "%s: %s", path,
-		    ucl_parser_get_error(parser));
+		eg_err(err, errlen, "%s: %s", path, eg_ucl_error(parser));
 		error = EINVAL;
 	} else {
-		ucl_object_t *root = eg_ucl_root(parser);
-
+		root = eg_ucl_root(parser);
 		error = root == NULL ? ENOMEM :
 		    eg_config_top(cfg, root, err, errlen);
 		if (root != NULL)

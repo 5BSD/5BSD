@@ -23,6 +23,7 @@
 
 #include <sys/param.h>
 #include <sys/socket.h>
+#include <sys/sysctl.h>
 #include <sys/uio.h>
 
 #include <err.h>
@@ -68,6 +69,23 @@ recv_token(int sock)
 	return (fd);
 }
 
+/*
+ * The largest record the queue posts: a WRITE of kern.dq.max_io bytes (as
+ * libdq's dq_dispatch(3) sizes its buffer).
+ */
+static size_t
+bufsize(void)
+{
+	u_int max_io;
+	size_t len;
+
+	len = sizeof(max_io);
+	if (sysctlbyname("kern.dq.max_io", &max_io, &len, NULL, 0) != 0)
+		err(1, "kern.dq.max_io");
+	return (sizeof(struct dq_event) + sizeof(struct dq_write_body) +
+	    roundup2((size_t)max_io, 8));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -78,6 +96,7 @@ main(int argc, char **argv)
 	const char *marker, *path;
 	uint64_t marked;
 	ssize_t got;
+	size_t buflen;
 	char *buf, cmd;
 	int ch, q, session, token, error;
 
@@ -115,7 +134,8 @@ main(int argc, char **argv)
 	} else
 		printf("registered %ju %d\n", (uintmax_t)info.registration_id,
 		    info.priority);
-	buf = malloc(1024 * 1024);
+	buflen = bufsize();
+	buf = malloc(buflen);
 	if (buf == NULL)
 		err(1, "malloc");
 	marked = 0;
@@ -143,15 +163,24 @@ main(int argc, char **argv)
 			}
 			continue;
 		}
-		if (dq_read_events(q, buf, 1024 * 1024, &got) != 0) {
+		if (dq_read_events(q, buf, buflen, &got) != 0) {
 			if (errno == EINTR || errno == EAGAIN)
 				continue;
 			err(1, "reading the queue");
 		}
 		for (ev = dq_event_first(buf, (size_t)got); ev != NULL;
 		    ev = dq_event_next(buf, (size_t)got, ev)) {
-			if (ev->de_op != DQ_OP_RESOLVE)
+			if (ev->de_op != DQ_OP_RESOLVE) {
+				/*
+				 * Anything else that waits for an answer (an
+				 * id) gets EIO at once, as dqpass(8) does,
+				 * instead of waiting for its deadline.
+				 */
+				if (ev->de_id != 0)
+					(void)dq_reply(q, ev->de_id, EIO, NULL,
+					    0);
 				continue;
+			}
 			if (marker != NULL && dq_event_resolve(ev, NULL, &path,
 			    NULL, NULL, NULL) == 0 && strstr(path, marker) !=
 			    NULL)

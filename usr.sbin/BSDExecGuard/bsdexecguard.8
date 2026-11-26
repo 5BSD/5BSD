@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd November 25, 2026
+.Dd November 26, 2026
 .Dt BSDEXECGUARD 8
 .Os
 .Sh NAME
@@ -26,27 +26,42 @@ and the programs' declarations in
 .Pa /usr/share/execguard/policy.d
 and
 .Pa /usr/local/share/execguard/policy.d ,
-binds the exec guard queue prepared, arms it, exposes
+binds the exec guard queue prepared, starts its workers, arms the queue,
+exposes
 .Dq system.ExecGuard.Broker
 and declares itself ready.
 Until it is armed every exec runs as if there were no guard.
+.Dv SIGHUP
+reads the configuration and the declarations again; a configuration that
+does not load is logged and the one in use is kept.
 .Pp
-A Broker registers an exec attach token
-.Pq Xr libexecguard 3 .
-The guard keeps it only when
-.Dv DQ_IOC_EXEC_TOKEN_INFO
-says it is live, the image that sends the registration is the one that
-minted it, and the configuration lists the session's label under
+A session of
+.Dq system.ExecGuard.Broker
+is served only when its label, which
+.Xr switchboard 8
+gives, is listed under
 .Ic brokers ;
-otherwise it answers
+a label has one session, and a new one ends the old.
+A Broker registers an exec attach token over it
+.Pq Xr libexecguard 3 .
+The guard keeps the token only when
+.Dv DQ_IOC_EXEC_TOKEN_INFO
+says it is live and the image that sends the registration is the one that
+minted it; otherwise it answers
 .Er EINVAL ,
 .Er ESRCH
 or
 .Er EPERM .
 A label has one registration; a new one replaces it, and a registration
-ends with its session.
+ends with its session, or when a reloaded configuration no longer lists
+its label.
 .Pp
-Each exec is decided by a pool of worker threads.
+Each exec is decided by a pool of worker threads,
+.Ic execguard_workers
+of them, at most and by default
+.Va security.execguard.hold_max .
+An exec event the guard cannot read is denied
+.Pq Er EACCES .
 An exec the kernel will not attach passes.
 Otherwise a program declared
 .Dq never
@@ -69,6 +84,10 @@ is
 .Dq deny
 or the program is required.
 Nothing is muted.
+.Pp
+Refusals and denials are logged with
+.Xr syslog 3 ,
+each kind at most once a second, with the count of those held back.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/execguard/policy.d" -compact
 .It Pa /etc/execguard.ucl
@@ -78,10 +97,21 @@ the base system's program declarations
 .It Pa /usr/local/share/execguard/policy.d
 the packages' program declarations
 .El
+.Sh EXIT STATUS
+.Nm
+runs until it is killed.
+It exits 1 when its configuration does not load or it cannot bind the
+exec guard queue, and aborts, leaving a core, when a worker cannot read
+the queue, or when an accept fails for want of descriptors or memory with
+no session to wait for: a guard short of its workers is not the one
+configured.
+An accept that fails for want of resources while sessions are open waits
+for one to end.
 .Sh SEE ALSO
 .Xr libexecguard 3 ,
 .Xr dq 4 ,
-.Xr execguard.ucl 5
+.Xr execguard.ucl 5 ,
+.Xr switchboard 8
 .Sh HISTORY
 .Nm
 appeared in 5BSD.
@@ -91,5 +121,7 @@ This version decides alone
 it makes no offers to Brokers.
 It is not yet started by
 .Xr switchboard 8 ,
-and without a Core authority with the exec guard role it can bind only on
-a test kernel.
+which does not yet grant the exec guard role, so it can bind only on a
+test kernel.
+While it is not running, and when it dies, every exec runs: required
+scopes, which fail closed, are not built yet.

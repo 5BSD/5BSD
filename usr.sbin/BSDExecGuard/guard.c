@@ -6,31 +6,39 @@
  * decides execs, and the Brokers' registrations (capability-broker-rules.md
  * 4.11, exec-guard-start-plan.md slice BX-7a).
  *
- * The guard binds its dq(4) queue prepared, loads nothing it has not
- * loaded already (the configuration is read before), and arms.  Workers,
- * execguard_workers of them (security.execguard.hold_max by default, so
- * no decision waits behind another), read the queue and answer every
- * DQ_OP_EXEC_DECIDE.  Brokers register over system.ExecGuard.Broker, one
- * thread per session dispatching bsd.execguard.v1 apart from the workers,
- * so a FIDL fault never stalls a decision.
+ * The guard binds its dq(4) queue prepared and arms it once the workers
+ * can read.  Workers, execguard_workers of them up to
+ * security.execguard.hold_max (that many by default: as many as execs may
+ * be held at once), read the queue and answer every DQ_OP_EXEC_DECIDE.  A
+ * worker that cannot go on (the queue fails) ends the guard: a guard with
+ * fewer workers than it was started with is not the one configured.
  *
- * The decision, with consult = "never" (the only mode of this version):
- * an exec the kernel says cannot be attached passes; otherwise the
- * program's declaration decides first (never: pass; required: its Broker,
- * by broker_label, or deny), then the assign rules, top to bottom; an
+ * Brokers register over system.ExecGuard.Broker.  A session is served only
+ * when its label (SwitchBoard's client label) is under brokers, on a thread
+ * of its own dispatching bsd.execguard.v1 apart from the workers, so a
+ * FIDL fault never stalls a decision.  A label has one session: a new one
+ * ends the old.  So the sessions are bounded by the configured Brokers.  A
+ * session thread cleans up after itself when its peer goes away.
+ *
+ * The decision, with consult = "never" (the only mode of this version): an
+ * exec the kernel says cannot be attached passes; otherwise the program's
+ * declaration decides first (never: pass; required: its Broker, by
+ * broker_label, or deny), then the assign rules, top to bottom; an
  * assigned Broker gets the exec only when it is registered, its jail
  * contains the exec's, the exec is not its own helper and OFFER_CHECK
  * finds the attach allowed; else no_taker (pass, or deny), and a required
- * program is denied.  Nothing is muted: the verdict cache is not in the
- * kernel yet.
+ * program is denied.  An event the guard cannot read is denied (fail
+ * closed).  Nothing is muted: the verdict cache is not in the kernel yet.
+ * A decision holds the configuration (a read lock, so SIGHUP's reload
+ * waits for it) and takes the registrations' lock only to find and
+ * reference its Broker; the jail lookup and the ioctls run without it.
  *
  * Registration (normative rules of 4.11): the token is checked with
  * TOKEN_INFO before it is kept; it must have been minted by the very
  * process image that sends Register (the kernel stamps every channel
  * message with its sender's identity nonce, the token records its owner's
- * at the mint); and the session's label must be listed under brokers.
- * One registration per label: a second replaces the first.  A registration
- * ends with its session.
+ * at the mint).  One registration per label: a second replaces the first.
+ * A registration ends with its session.
  */
 
 #include <sys/param.h>
@@ -45,11 +53,13 @@
 #include <jail.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <channel.h>
@@ -69,6 +79,7 @@ struct eg_reg {
 	int			 owner_jid;
 	int32_t			 priority;
 	struct eg_session	*session;
+	u_int			 refs;		/* the list's, and decisions' */
 };
 
 struct eg_session {
@@ -77,22 +88,97 @@ struct eg_session {
 	struct fidl_bsd_connection *conn;
 	pthread_t		 thr;
 	char			 label[EG_LABEL_MAX];
+	int			 end[2];	/* a byte ends the session */
 	bool			 negotiated;
-	bool			 done;		/* the thread ended (mtx) */
 };
 
 struct eg_guard {
-	struct eg_config	*cfg;
+	struct eg_config	*cfg;		/* cfg_lock */
+	pthread_rwlock_t	 cfg_lock;
 	int			 q;
 	uint64_t		 epoch;
 	int			 stop[2];
+	int			 ended[2];	/* a byte per ended session */
 	pthread_mutex_t		 mtx;
+	pthread_cond_t		 cv;		/* sessions and registrations */
 	TAILQ_HEAD(, eg_reg)	 regs;
+	size_t			 nregs;
 	LIST_HEAD(, eg_session)	 sessions;
+	size_t			 nsessions;
 	uint64_t		 next_regid;
 	int			 nworkers;
 	pthread_t		*workers;
 };
+
+/*
+ * Logging that a flood cannot turn into a storm: a site logs at most once
+ * a second and then says how many it held back.
+ */
+struct eg_ratelimit {
+	pthread_mutex_t	mtx;
+	time_t		last;
+	unsigned long	held;
+};
+#define	EG_RATELIMIT_INIT	{ PTHREAD_MUTEX_INITIALIZER, 0, 0 }
+
+static void eg_log_limited(struct eg_ratelimit *, int, const char *, ...)
+    __printflike(3, 4);
+
+static void
+eg_log_limited(struct eg_ratelimit *rl, int prio, const char *fmt, ...)
+{
+	struct timespec now;
+	unsigned long held;
+	char msg[256];
+	va_list ap;
+	bool log;
+
+	(void)clock_gettime(CLOCK_MONOTONIC_FAST, &now);
+	pthread_mutex_lock(&rl->mtx);
+	log = rl->last == 0 || now.tv_sec != rl->last;
+	held = 0;
+	if (log) {
+		held = rl->held;
+		rl->held = 0;
+		rl->last = now.tv_sec;
+	} else
+		rl->held++;
+	pthread_mutex_unlock(&rl->mtx);
+	if (!log)
+		return;
+	va_start(ap, fmt);
+	(void)vsnprintf(msg, sizeof(msg), fmt, ap);
+	va_end(ap);
+	if (held != 0)
+		syslog(prio, "%s (%lu more not logged)", msg, held);
+	else
+		syslog(prio, "%s", msg);
+}
+
+static void eg_fatal(const char *, ...) __printflike(1, 2) __dead2;
+
+/* The guard cannot go on as configured: log, and end with a core. */
+static void
+eg_fatal(const char *fmt, ...)
+{
+	char msg[256];
+	va_list ap;
+
+	va_start(ap, fmt);
+	(void)vsnprintf(msg, sizeof(msg), fmt, ap);
+	va_end(ap);
+	syslog(LOG_CRIT, "%s: aborting", msg);
+	abort();
+}
+
+static const char *
+eg_strerror(int error, char *buf, size_t len)
+{
+
+	if (strerror_r(error, buf, len) != 0)
+		(void)snprintf(buf, len, "error %d", error);
+	return (buf);
+}
 
 uint64_t
 eg_guard_epoch(const struct eg_guard *g)
@@ -116,27 +202,57 @@ eg_reg_find(struct eg_guard *g, const char *label)
 	return (NULL);
 }
 
-static const struct eg_broker_conf *
-eg_broker_conf(const struct eg_config *cfg, const char *label)
-{
-	size_t i;
-
-	for (i = 0; i < cfg->nbrokers; i++)
-		if (strcmp(cfg->brokers[i].label, label) == 0)
-			return (&cfg->brokers[i]);
-	return (NULL);
-}
-
 /* g->mtx held. */
 static void
-eg_reg_drop(struct eg_guard *g, struct eg_reg *r)
+eg_reg_rele_locked(struct eg_reg *r)
+{
+
+	if (--r->refs != 0)
+		return;
+	(void)close(r->tokenfd);
+	free(r);
+}
+
+static void
+eg_reg_rele(struct eg_guard *g, struct eg_reg *r)
+{
+
+	pthread_mutex_lock(&g->mtx);
+	eg_reg_rele_locked(r);
+	pthread_mutex_unlock(&g->mtx);
+}
+
+/* g->mtx held: off the list; a decision using it keeps it until done. */
+static void
+eg_reg_drop_locked(struct eg_guard *g, struct eg_reg *r)
 {
 
 	TAILQ_REMOVE(&g->regs, r, link);
-	if (r->session != NULL)
-		r->session = NULL;
-	(void)close(r->tokenfd);
-	free(r);
+	g->nregs--;
+	r->session = NULL;
+	pthread_cond_broadcast(&g->cv);
+	eg_reg_rele_locked(r);
+}
+
+size_t
+eg_guard_registrations(struct eg_guard *g)
+{
+	size_t n;
+
+	pthread_mutex_lock(&g->mtx);
+	n = g->nregs;
+	pthread_mutex_unlock(&g->mtx);
+	return (n);
+}
+
+void
+eg_guard_wait_registrations(struct eg_guard *g, size_t n)
+{
+
+	pthread_mutex_lock(&g->mtx);
+	while (g->nregs != n)
+		pthread_cond_wait(&g->cv, &g->mtx);
+	pthread_mutex_unlock(&g->mtx);
 }
 
 /*
@@ -171,6 +287,7 @@ eg_session_info(void *arg, struct fidl_bsd_connection *conn,
 		s->negotiated = true;
 }
 
+/* g->mtx and the configuration held. */
 static int
 eg_register_locked(struct eg_session *s, int tokenfd,
     const struct dq_attach_token_info *ti, const struct eg_broker_conf *bc,
@@ -189,11 +306,14 @@ eg_register_locked(struct eg_session *s, int tokenfd,
 	r->owner_jid = ti->dti_owner_jid;
 	r->priority = bc->priority;
 	r->session = s;
+	r->refs = 1;
 	/* One registration per label: this one replaces any other. */
 	old = eg_reg_find(g, s->label);
 	if (old != NULL)
-		eg_reg_drop(g, old);
+		eg_reg_drop_locked(g, old);
 	TAILQ_INSERT_TAIL(&g->regs, r, link);
+	g->nregs++;
+	pthread_cond_broadcast(&g->cv);
 	resp->registration_id = r->id;
 	resp->guard_epoch = g->epoch;
 	resp->priority = r->priority;
@@ -206,11 +326,13 @@ eg_session_register(void *arg, struct fidl_bsd_connection *conn,
     struct fidl_bsd_request *request,
     struct bsd_execguard_v1_RegisterRequest *value)
 {
+	static struct eg_ratelimit rl = EG_RATELIMIT_INIT;
 	struct bsd_execguard_v1_Broker_Register_Result result;
 	struct eg_session *s = arg;
 	struct eg_guard *g = s->g;
 	const struct eg_broker_conf *bc;
 	struct dq_attach_token_info ti;
+	char ebuf[64];
 	int error, tokenfd;
 
 	tokenfd = fidl_bsd_take_fd(&value->token);
@@ -230,17 +352,22 @@ eg_session_register(void *arg, struct fidl_bsd_connection *conn,
 		error = ESRCH;
 	else if (!eg_owner_matches(request, &ti))
 		error = EPERM;
-	else if ((bc = eg_broker_conf(g->cfg, s->label)) == NULL)
-		error = EPERM;
 	if (error == 0) {
-		pthread_mutex_lock(&g->mtx);
-		error = eg_register_locked(s, tokenfd, &ti, bc,
-		    &result.value.response);
-		pthread_mutex_unlock(&g->mtx);
+		pthread_rwlock_rdlock(&g->cfg_lock);
+		bc = eg_config_broker(g->cfg, s->label);
+		if (bc == NULL)
+			error = EPERM;
+		else {
+			pthread_mutex_lock(&g->mtx);
+			error = eg_register_locked(s, tokenfd, &ti, bc,
+			    &result.value.response);
+			pthread_mutex_unlock(&g->mtx);
+		}
+		pthread_rwlock_unlock(&g->cfg_lock);
 	}
 	if (error != 0) {
-		syslog(LOG_NOTICE, "broker %s: register refused: %s", s->label,
-		    strerror(error));
+		eg_log_limited(&rl, LOG_NOTICE, "broker %s: register refused: "
+		    "%s", s->label, eg_strerror(error, ebuf, sizeof(ebuf)));
 		if (tokenfd >= 0)
 			(void)close(tokenfd);
 		result.tag = bsd_execguard_v1_Broker_Register_Result_err_tag;
@@ -264,7 +391,7 @@ eg_session_deregister(void *arg, struct fidl_bsd_connection *conn,
 	pthread_mutex_lock(&g->mtx);
 	r = eg_reg_find(g, s->label);
 	if (r != NULL && r->session == s) {
-		eg_reg_drop(g, r);
+		eg_reg_drop_locked(g, r);
 		result.tag =
 		    bsd_execguard_v1_Broker_Deregister_Result_response_tag;
 	} else {
@@ -275,7 +402,19 @@ eg_session_deregister(void *arg, struct fidl_bsd_connection *conn,
 	(void)bsd_execguard_v1_Broker_Deregister_reply(conn, request, &result);
 }
 
-/* One session's dispatch, apart from the workers; it ends with the session. */
+/* g->mtx held: make a session end (its thread cleans up). */
+static void
+eg_session_end_locked(struct eg_session *s)
+{
+
+	(void)write(s->end[1], "e", 1);
+}
+
+/*
+ * One session's dispatch, apart from the workers.  It ends when the peer
+ * goes, the guard stops or a newer session of its label replaces it, and
+ * then cleans up after itself.
+ */
 static void *
 eg_session_main(void *arg)
 {
@@ -286,7 +425,7 @@ eg_session_main(void *arg)
 	};
 	struct eg_session *s = arg;
 	struct eg_guard *g = s->g;
-	struct pollfd pfd[2];
+	struct pollfd pfd[3];
 	struct eg_reg *r;
 
 	if (bsd_execguard_v1_Broker_bind(s->conn, &handlers, s) == 0) {
@@ -297,50 +436,59 @@ eg_session_main(void *arg)
 			    POLLOUT : 0);
 			pfd[1].fd = g->stop[0];
 			pfd[1].events = POLLIN;
-			if (poll(pfd, 2, INFTIM) == -1) {
+			pfd[2].fd = s->end[0];
+			pfd[2].events = POLLIN;
+			if (poll(pfd, 3, INFTIM) == -1) {
 				if (errno == EINTR)
 					continue;
 				break;
 			}
-			if (pfd[1].revents != 0)
+			if (pfd[1].revents != 0 || pfd[2].revents != 0)
 				break;
 			if (fidl_bsd_connection_dispatch(s->conn) != 0 ||
 			    fidl_bsd_connection_error(s->conn) != 0)
 				break;
 		}
 	}
+	fidl_bsd_connection_destroy(s->conn);
 	pthread_mutex_lock(&g->mtx);
 	r = eg_reg_find(g, s->label);
 	if (r != NULL && r->session == s)
-		eg_reg_drop(g, r);
-	s->done = true;
+		eg_reg_drop_locked(g, r);
+	LIST_REMOVE(s, link);
+	(void)close(s->end[0]);
+	(void)close(s->end[1]);
+	/*
+	 * For the accept loop's back-off: descriptors are free again.  Last,
+	 * under the lock: eg_guard_stop() frees g once nsessions is 0.
+	 */
+	(void)write(g->ended[1], "e", 1);
+	g->nsessions--;
+	pthread_cond_broadcast(&g->cv);
 	pthread_mutex_unlock(&g->mtx);
+	free(s);
 	return (NULL);
 }
 
 int
 eg_guard_serve_session(struct eg_guard *g, int session_fd, const char *label)
 {
-	struct eg_session *s;
+	static struct eg_ratelimit rl = EG_RATELIMIT_INIT;
+	struct eg_session *s, *old;
+	pthread_attr_t attr;
+	bool listed;
 	int error;
 
-	struct eg_session *next;
-
-	/* Sessions that ended are joined here, as new ones arrive. */
-	pthread_mutex_lock(&g->mtx);
-	for (s = LIST_FIRST(&g->sessions); s != NULL; s = next) {
-		next = LIST_NEXT(s, link);
-		if (!s->done)
-			continue;
-		LIST_REMOVE(s, link);
-		pthread_mutex_unlock(&g->mtx);
-		(void)pthread_join(s->thr, NULL);
-		fidl_bsd_connection_destroy(s->conn);
-		free(s);
-		pthread_mutex_lock(&g->mtx);
-		next = LIST_FIRST(&g->sessions);
+	/* A label the configuration does not list gets no thread. */
+	pthread_rwlock_rdlock(&g->cfg_lock);
+	listed = eg_config_broker(g->cfg, label) != NULL;
+	pthread_rwlock_unlock(&g->cfg_lock);
+	if (!listed) {
+		eg_log_limited(&rl, LOG_NOTICE, "a session of %s, which is not "
+		    "under brokers: refused", label);
+		(void)close(session_fd);
+		return (EPERM);
 	}
-	pthread_mutex_unlock(&g->mtx);
 	s = calloc(1, sizeof(*s));
 	if (s == NULL) {
 		(void)close(session_fd);
@@ -348,24 +496,39 @@ eg_guard_serve_session(struct eg_guard *g, int session_fd, const char *label)
 	}
 	s->g = g;
 	strlcpy(s->label, label, sizeof(s->label));
-	error = fidl_bsd_connection_create(session_fd, FIDL_BSD_SERVER,
-	    &s->conn);
-	if (error != 0) {
+	if (pipe2(s->end, O_CLOEXEC) != 0) {
+		error = errno;
 		(void)close(session_fd);
 		free(s);
 		return (error);
 	}
-	pthread_mutex_lock(&g->mtx);
-	LIST_INSERT_HEAD(&g->sessions, s, link);
-	pthread_mutex_unlock(&g->mtx);
-	error = pthread_create(&s->thr, NULL, eg_session_main, s);
+	error = fidl_bsd_connection_create(session_fd, FIDL_BSD_SERVER,
+	    &s->conn);
 	if (error != 0) {
-		pthread_mutex_lock(&g->mtx);
-		LIST_REMOVE(s, link);
-		pthread_mutex_unlock(&g->mtx);
-		fidl_bsd_connection_destroy(s->conn);
-		free(s);
+		(void)close(session_fd);
+		goto fail;
 	}
+	pthread_attr_init(&attr);
+	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+	pthread_mutex_lock(&g->mtx);
+	/* One session per label: the newer one serves. */
+	LIST_FOREACH(old, &g->sessions, link)
+		if (strcmp(old->label, label) == 0)
+			eg_session_end_locked(old);
+	error = pthread_create(&s->thr, &attr, eg_session_main, s);
+	if (error == 0) {
+		LIST_INSERT_HEAD(&g->sessions, s, link);
+		g->nsessions++;
+	}
+	pthread_mutex_unlock(&g->mtx);
+	pthread_attr_destroy(&attr);
+	if (error == 0)
+		return (0);
+	fidl_bsd_connection_destroy(s->conn);
+fail:
+	(void)close(s->end[0]);
+	(void)close(s->end[1]);
+	free(s);
 	return (error);
 }
 
@@ -393,114 +556,179 @@ eg_jail_within(int jid, int owner_jid)
 	return (false);
 }
 
-static bool
-eg_prefix(const char *prefix, const char *path)
-{
-
-	return (path[0] != '\0' && strncmp(path, prefix, strlen(prefix)) == 0);
-}
-
 /*
  * The program the exec runs, as declared: the file the exec named for a
- * script, else the image, by its global name.
+ * script, else the image.
  */
-static const char *
-eg_program_path(const struct dq_exec_event *de, const struct dq_exec_strings *st)
+static void
+eg_program_file(const struct dq_exec_event *de,
+    const struct dq_exec_strings *st, struct eg_ident *id, const char **pathp)
 {
+	const struct dq_exec_file *f;
 
-	if ((de->dxe_flags & (DQ_EXEC_F_SCRIPT | DQ_EXEC_F_BINMISC)) != 0)
-		return (st->named_global);
-	return (st->image_global);
+	if ((de->dxe_flags & (DQ_EXEC_F_SCRIPT | DQ_EXEC_F_BINMISC)) != 0) {
+		f = &de->dxe_named;
+		*pathp = st->named_global;
+	} else {
+		f = &de->dxe_image;
+		*pathp = st->image_global;
+	}
+	id->valid = true;
+	id->dev = f->def_fsid;
+	id->ino = f->def_fileid;
+	id->gen = f->def_gen;
 }
 
-/* g->mtx held: the registered Broker that may take this exec, or NULL. */
+/* The registered Broker labelled label, referenced, or NULL. */
 static struct eg_reg *
-eg_taker_locked(struct eg_guard *g, uint64_t id,
-    const struct dq_exec_event *de, const char *label)
+eg_reg_get(struct eg_guard *g, const char *label)
 {
 	struct eg_reg *r;
-	uint32_t result;
 
+	pthread_mutex_lock(&g->mtx);
 	r = eg_reg_find(g, label);
-	if (r == NULL)
-		return (NULL);
-	/* Offer rules 1, 6 and 2 (4.11), applied to the guard's own choice. */
-	if (!eg_jail_within(de->dxe_jid, r->owner_jid) ||
-	    de->dxe_parent_owner_token == r->owner_token ||
-	    dq_exec_offer_check(g->q, id, r->tokenfd, &result) != 0 ||
-	    result != 0)
-		return (NULL);
+	if (r != NULL)
+		r->refs++;
+	pthread_mutex_unlock(&g->mtx);
 	return (r);
 }
 
-static void
-eg_decide(struct eg_guard *g, const struct dq_event *ev)
+/* May r take this exec?  Offer rules 1, 6 and 2 (4.11). */
+static bool
+eg_takes(struct eg_guard *g, struct eg_reg *r, uint64_t id,
+    const struct dq_exec_event *de)
 {
+	uint32_t result;
+
+	return (eg_jail_within(de->dxe_jid, r->owner_jid) &&
+	    de->dxe_parent_owner_token != r->owner_token &&
+	    dq_exec_offer_check(g->q, id, r->tokenfd, &result) == 0 &&
+	    result == 0);
+}
+
+static void
+eg_reply(struct eg_guard *g, uint64_t id, const struct dq_exec_answer *ans)
+{
+	static struct eg_ratelimit rl = EG_RATELIMIT_INIT;
+	char ebuf[64];
+
+	/* ESRCH: the exec stopped waiting (deadline, signal): not an error. */
+	if (dq_reply_exec(g->q, id, ans) != 0 && errno != ESRCH)
+		eg_log_limited(&rl, LOG_ERR, "reply to exec %ju: %s",
+		    (uintmax_t)id, eg_strerror(errno, ebuf, sizeof(ebuf)));
+}
+
+/* The configuration read-locked. */
+static void
+eg_decide_locked(struct eg_guard *g, const struct dq_event *ev)
+{
+	static struct eg_ratelimit rl_bad = EG_RATELIMIT_INIT;
+	static struct eg_ratelimit rl_deny = EG_RATELIMIT_INIT;
+	const struct eg_config *cfg = g->cfg;
 	const struct dq_exec_event *de;
 	const struct eg_program *prog;
 	const struct eg_assign *a;
 	struct dq_exec_strings st;
 	struct dq_exec_answer ans;
+	struct eg_ident file;
 	struct eg_reg *r;
 	const char *label, *path, *why;
+	char ebuf[64];
 	bool required;
 	size_t i;
 
-	dq_exec_answer_init(&ans, DQ_EXEC_PASS);
 	if (dq_event_exec(ev, &de, &st) != 0) {
-		syslog(LOG_ERR, "a malformed exec event: passed");
-		(void)dq_reply_exec(g->q, ev->de_id, &ans);
+		/* Fail closed: an exec the guard cannot read is not passed. */
+		eg_log_limited(&rl_bad, LOG_ERR, "exec %ju: unreadable event "
+		    "(%s): denied", (uintmax_t)ev->de_id,
+		    eg_strerror(errno, ebuf, sizeof(ebuf)));
+		dq_exec_answer_init(&ans, DQ_EXEC_DENY);
+		ans.dxa_errno = EACCES;
+		eg_reply(g, ev->de_id, &ans);
 		return;
 	}
+	dq_exec_answer_init(&ans, DQ_EXEC_PASS);
 	/* Never attachable: the kernel would refuse the ATTACH. */
 	if ((de->dxe_flags & (DQ_EXEC_F_TRANSITION | DQ_EXEC_F_QUEUE_OWNER |
 	    DQ_EXEC_F_SUPERVISOR_IMAGE)) != 0) {
-		(void)dq_reply_exec(g->q, ev->de_id, &ans);
+		eg_reply(g, ev->de_id, &ans);
 		return;
 	}
-	path = eg_program_path(de, &st);
-	prog = path[0] != '\0' ? eg_config_program(g->cfg, path) : NULL;
+	eg_program_file(de, &st, &file, &path);
+	prog = eg_config_program(cfg, &file, path);
 	required = prog != NULL && prog->policy == EG_POLICY_REQUIRED;
 	label = NULL;
 	if (prog != NULL && prog->policy == EG_POLICY_NEVER) {
-		(void)dq_reply_exec(g->q, ev->de_id, &ans);
+		eg_reply(g, ev->de_id, &ans);
 		return;
 	}
 	if (required)
 		label = prog->label[0] != '\0' ? prog->label : NULL;
-	for (i = 0; label == NULL && !required && i < g->cfg->nassigns; i++) {
-		a = &g->cfg->assigns[i];
-		if ((a->jid == -1 || a->jid == de->dxe_jid) &&
+	for (i = 0; label == NULL && !required && i < cfg->nassigns; i++) {
+		a = &cfg->assigns[i];
+		if ((a->jail == NULL || strcmp(a->jail, st.jailname) == 0) &&
 		    (a->uid == -1 || (uint32_t)a->uid == de->dxe_ruid) &&
-		    (a->path_prefix == NULL || eg_prefix(a->path_prefix, path)))
+		    (a->path_prefix == NULL ||
+		    eg_path_under(a->path_prefix, path)))
 			label = a->label;
 	}
-	why = NULL;
+	why = "no broker named";
 	if (label != NULL) {
-		pthread_mutex_lock(&g->mtx);
-		r = eg_taker_locked(g, ev->de_id, de, label);
+		why = "no taker";
+		r = eg_reg_get(g, label);
 		if (r != NULL) {
-			dq_exec_answer_init(&ans, DQ_EXEC_ATTACH);
-			ans.dxa_tokenfd = r->tokenfd;
-			if (dq_reply_exec(g->q, ev->de_id, &ans) == 0) {
-				pthread_mutex_unlock(&g->mtx);
-				return;
+			if (eg_takes(g, r, ev->de_id, de)) {
+				dq_exec_answer_init(&ans, DQ_EXEC_ATTACH);
+				ans.dxa_tokenfd = r->tokenfd;
+				if (dq_reply_exec(g->q, ev->de_id, &ans) == 0) {
+					eg_reg_rele(g, r);
+					return;
+				}
+				why = eg_strerror(errno, ebuf, sizeof(ebuf));
 			}
-			why = strerror(errno);
-		} else
-			why = "no taker";
-		pthread_mutex_unlock(&g->mtx);
+			eg_reg_rele(g, r);
+		}
 	}
 	/* No Broker took it. */
-	if (required || (label != NULL && g->cfg->no_taker_deny)) {
+	if (required || (label != NULL && cfg->no_taker_deny)) {
 		dq_exec_answer_init(&ans, DQ_EXEC_DENY);
 		ans.dxa_errno = EACCES;
-		syslog(LOG_NOTICE, "%s pid %d: %s: denied",
-		    path[0] != '\0' ? path : st.named, de->dxe_pid,
-		    required ? "required, no broker" : why);
+		eg_log_limited(&rl_deny, LOG_NOTICE, "%s pid %d: %s: %s: "
+		    "denied", path[0] != '\0' ? path : st.named, de->dxe_pid,
+		    required ? "required" : "assigned", why);
 	} else
 		dq_exec_answer_init(&ans, DQ_EXEC_PASS);
-	(void)dq_reply_exec(g->q, ev->de_id, &ans);
+	eg_reply(g, ev->de_id, &ans);
+}
+
+static void
+eg_decide(struct eg_guard *g, const struct dq_event *ev)
+{
+
+	pthread_rwlock_rdlock(&g->cfg_lock);
+	eg_decide_locked(g, ev);
+	pthread_rwlock_unlock(&g->cfg_lock);
+}
+
+/*
+ * The largest record the guard queue can hold: an EXEC_DECIDE whose
+ * strings take their maximum and whose arguments take what kern.dq.max_io
+ * leaves (dq(4) EXEC decisions), read again when a record does not fit.
+ */
+static size_t
+eg_bufsize(void)
+{
+	size_t len, body;
+	u_int max_io;
+	char ebuf[64];
+
+	len = sizeof(max_io);
+	if (sysctlbyname("kern.dq.max_io", &max_io, &len, NULL, 0) != 0)
+		eg_fatal("kern.dq.max_io: %s", eg_strerror(errno, ebuf,
+		    sizeof(ebuf)));
+	body = MAX((size_t)max_io,
+	    sizeof(struct dq_exec_event) + 8 * DQ_PATH_MAX);
+	return (sizeof(struct dq_event) + roundup2(body, 8));
 }
 
 static void *
@@ -511,14 +739,12 @@ eg_worker(void *arg)
 	struct pollfd pfd[2];
 	size_t bufsize;
 	ssize_t got;
-	char *buf;
+	char *buf, *nbuf, ebuf[64];
 
-	bufsize = 1024 * 1024;
+	bufsize = eg_bufsize();
 	buf = malloc(bufsize);
-	if (buf == NULL) {
-		syslog(LOG_ERR, "worker: %m");
-		return (NULL);
-	}
+	if (buf == NULL)
+		eg_fatal("worker: %s", eg_strerror(errno, ebuf, sizeof(ebuf)));
 	for (;;) {
 		pfd[0].fd = g->q;
 		pfd[0].events = POLLIN;
@@ -527,8 +753,8 @@ eg_worker(void *arg)
 		if (poll(pfd, 2, INFTIM) == -1) {
 			if (errno == EINTR)
 				continue;
-			syslog(LOG_ERR, "worker: poll: %m");
-			break;
+			eg_fatal("worker: poll: %s", eg_strerror(errno, ebuf,
+			    sizeof(ebuf)));
 		}
 		if (pfd[1].revents != 0)
 			break;
@@ -536,8 +762,18 @@ eg_worker(void *arg)
 		if (dq_read_events(g->q, buf, bufsize, &got) != 0) {
 			if (errno == EAGAIN || errno == EINTR)
 				continue;
-			syslog(LOG_ERR, "worker: read: %m");
-			break;
+			if (errno == ENOBUFS) {
+				/* kern.dq.max_io was raised: grow. */
+				bufsize = eg_bufsize();
+				nbuf = realloc(buf, bufsize);
+				if (nbuf == NULL)
+					eg_fatal("worker: %s", eg_strerror(
+					    errno, ebuf, sizeof(ebuf)));
+				buf = nbuf;
+				continue;
+			}
+			eg_fatal("worker: read: %s", eg_strerror(errno, ebuf,
+			    sizeof(ebuf)));
 		}
 		for (ev = dq_event_first(buf, (size_t)got); ev != NULL;
 		    ev = dq_event_next(buf, (size_t)got, ev))
@@ -549,7 +785,7 @@ eg_worker(void *arg)
 }
 
 /*
- * Bind prepared, arm, start the workers.  The configuration is the
+ * Bind prepared, start the workers, arm.  The configuration is the
  * guard's from here on.
  */
 int
@@ -564,11 +800,23 @@ eg_guard_start(struct eg_config *cfg, struct eg_guard **gp)
 	g = calloc(1, sizeof(*g));
 	if (g == NULL)
 		return (ENOMEM);
-	g->cfg = cfg;
-	g->stop[0] = g->stop[1] = -1;
+	g->stop[0] = g->stop[1] = g->ended[0] = g->ended[1] = -1;
 	TAILQ_INIT(&g->regs);
 	LIST_INIT(&g->sessions);
 	arc4random_buf(&g->epoch, sizeof(g->epoch));
+	len = sizeof(hold_max);
+	if (sysctlbyname("security.execguard.hold_max", &hold_max, &len, NULL,
+	    0) != 0) {
+		error = errno;
+		free(g);
+		return (error);
+	}
+	/* More workers than execs that can be held would only wait. */
+	g->nworkers = cfg->workers != 0 && (u_int)cfg->workers < hold_max ?
+	    cfg->workers : (int)hold_max;
+	if (cfg->workers != 0 && (u_int)cfg->workers > hold_max)
+		syslog(LOG_NOTICE, "execguard_workers %d: %u used "
+		    "(security.execguard.hold_max)", cfg->workers, hold_max);
 	g->q = dq_open();
 	if (g->q == -1) {
 		error = errno;
@@ -576,7 +824,8 @@ eg_guard_start(struct eg_config *cfg, struct eg_guard **gp)
 		return (error);
 	}
 	if (dq_execguard_bind(g->q, DQ_EXECGUARD_F_PREPARE) != 0 ||
-	    pipe2(g->stop, O_CLOEXEC) != 0) {
+	    pipe2(g->stop, O_CLOEXEC) != 0 ||
+	    pipe2(g->ended, O_CLOEXEC | O_NONBLOCK) != 0) {
 		error = errno;
 		goto fail;
 	}
@@ -587,39 +836,43 @@ eg_guard_start(struct eg_config *cfg, struct eg_guard **gp)
 		goto fail;
 	}
 	pthread_mutex_init(&g->mtx, NULL);
-	g->nworkers = cfg->workers;
-	if (g->nworkers == 0) {
-		len = sizeof(hold_max);
-		if (sysctlbyname("security.execguard.hold_max", &hold_max,
-		    &len, NULL, 0) != 0) {
-			error = errno;
-			goto fail;
-		}
-		g->nworkers = (int)hold_max;
-	}
+	pthread_cond_init(&g->cv, NULL);
+	pthread_rwlock_init(&g->cfg_lock, NULL);
+	g->cfg = cfg;
 	g->workers = calloc((size_t)g->nworkers, sizeof(*g->workers));
 	if (g->workers == NULL) {
 		error = ENOMEM;
-		goto fail;
-	}
-	if (dq_execguard_arm(g->q) != 0) {
-		error = errno;
-		goto fail;
+		goto fail_locks;
 	}
 	for (i = 0; i < g->nworkers; i++) {
 		error = pthread_create(&g->workers[i], NULL, eg_worker, g);
 		if (error != 0) {
 			g->nworkers = i;
+			g->cfg = NULL;
 			eg_guard_stop(g);
 			return (error);
 		}
 	}
+	if (dq_execguard_arm(g->q) != 0) {
+		error = errno;
+		g->cfg = NULL;
+		eg_guard_stop(g);
+		return (error);
+	}
 	*gp = g;
 	return (0);
+fail_locks:
+	pthread_rwlock_destroy(&g->cfg_lock);
+	pthread_cond_destroy(&g->cv);
+	pthread_mutex_destroy(&g->mtx);
 fail:
 	if (g->stop[0] != -1) {
 		(void)close(g->stop[0]);
 		(void)close(g->stop[1]);
+	}
+	if (g->ended[0] != -1) {
+		(void)close(g->ended[0]);
+		(void)close(g->ended[1]);
 	}
 	free(g->workers);
 	(void)close(g->q);
@@ -627,29 +880,83 @@ fail:
 	return (error);
 }
 
+/*
+ * A new configuration (SIGHUP).  Decisions in progress finish with the old
+ * one.  Registrations whose label is no longer under brokers end, with
+ * their sessions; the others take their new priority.
+ */
+void
+eg_guard_reload(struct eg_guard *g, struct eg_config *cfg)
+{
+	const struct eg_broker_conf *bc;
+	struct eg_config *old;
+	struct eg_session *s;
+	struct eg_reg *r, *rtmp;
+
+	pthread_rwlock_wrlock(&g->cfg_lock);
+	old = g->cfg;
+	g->cfg = cfg;
+	pthread_mutex_lock(&g->mtx);
+	TAILQ_FOREACH_SAFE(r, &g->regs, link, rtmp) {
+		bc = eg_config_broker(cfg, r->label);
+		if (bc == NULL)
+			eg_reg_drop_locked(g, r);
+		else
+			r->priority = bc->priority;
+	}
+	LIST_FOREACH(s, &g->sessions, link)
+		if (eg_config_broker(cfg, s->label) == NULL)
+			eg_session_end_locked(s);
+	pthread_mutex_unlock(&g->mtx);
+	pthread_rwlock_unlock(&g->cfg_lock);
+	eg_config_free(old);
+	syslog(LOG_INFO, "configuration reloaded");
+}
+
+/* For the accept loop: readable once a session has ended since. */
+int
+eg_guard_ended_fd(struct eg_guard *g)
+{
+
+	return (g->ended[0]);
+}
+
+size_t
+eg_guard_sessions(struct eg_guard *g)
+{
+	size_t n;
+
+	pthread_mutex_lock(&g->mtx);
+	n = g->nsessions;
+	pthread_mutex_unlock(&g->mtx);
+	return (n);
+}
+
 /* Stop the workers and the sessions; closing the queue ends the binding. */
 void
 eg_guard_stop(struct eg_guard *g)
 {
-	struct eg_session *s;
 	struct eg_reg *r;
 	int i;
 
 	(void)write(g->stop[1], "s", 1);
 	for (i = 0; i < g->nworkers; i++)
 		(void)pthread_join(g->workers[i], NULL);
-	while ((s = LIST_FIRST(&g->sessions)) != NULL) {
-		LIST_REMOVE(s, link);
-		(void)pthread_join(s->thr, NULL);
-		fidl_bsd_connection_destroy(s->conn);
-		free(s);
-	}
+	pthread_mutex_lock(&g->mtx);
+	while (g->nsessions != 0)
+		pthread_cond_wait(&g->cv, &g->mtx);
 	while ((r = TAILQ_FIRST(&g->regs)) != NULL)
-		eg_reg_drop(g, r);
+		eg_reg_drop_locked(g, r);
+	pthread_mutex_unlock(&g->mtx);
 	(void)close(g->q);
 	(void)close(g->stop[0]);
 	(void)close(g->stop[1]);
+	(void)close(g->ended[0]);
+	(void)close(g->ended[1]);
+	pthread_rwlock_destroy(&g->cfg_lock);
+	pthread_cond_destroy(&g->cv);
 	pthread_mutex_destroy(&g->mtx);
+	eg_config_free(g->cfg);
 	free(g->workers);
 	free(g);
 }

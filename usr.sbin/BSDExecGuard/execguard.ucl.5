@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd November 25, 2026
+.Dd November 26, 2026
 .Dt EXECGUARD.UCL 5
 .Os
 .Sh NAME
@@ -9,15 +9,29 @@
 .Sh DESCRIPTION
 The configuration of
 .Xr bsdexecguard 8
-is a UCL file with these keys; any other key is an error.
+is a UCL file, a regular file owned by root that neither its group nor
+others may write, and not a symbolic link; any other file is refused.
+It has these keys; any other key is an error.
+.Ic consult ,
+.Ic execguard_workers
+and
+.Ic no_taker
+may be given once; the values of
+.Ic brokers ,
+.Ic assign ,
+.Ic allow_never
+and
+.Ic code_runners
+add up when the key is given more than once.
 .Bl -tag -width "execguard_workers"
 .It Ic consult
 .Dq never ,
 the only value of this version: the guard decides alone.
 .It Ic execguard_workers
-Worker threads, 1 to 1024; by default
-.Va security.execguard.hold_max ,
-so that no decision waits behind another.
+Worker threads deciding execs, at least 1.
+By default, and at most,
+.Va security.execguard.hold_max :
+as many as execs may be held at once, so no decision waits for a worker.
 .It Ic no_taker
 .Dq pass
 (the default) or
@@ -28,35 +42,47 @@ rule named a Broker for gets when that Broker cannot take it.
 .It Ic brokers
 An object of Broker labels, each with an integer
 .Ic priority .
-A Broker not listed cannot register.
+A Broker not listed cannot register; its sessions are refused.
 .It Ic assign
 A list of rules, each with
 .Ic broker
-(a label) and any of
+(a label listed under
+.Ic brokers )
+and any of
 .Ic jail
-(a jail id),
+(the jail's name;
+.Dq 0
+is the host),
 .Ic uid
 (the real user id) and
 .Ic path_prefix
-(an absolute prefix of the program's global name).
+(an absolute path: the program's global name is that path or below it, a
+whole component at a time).
 Every key given must match; the first matching rule decides.
 .It Ic allow_never
-Names of local program declarations whose
+Names of local program declarations, without
+.Pa .ucl ,
+whose
 .Dq never
 counts.
+A string or a list of strings.
 .It Ic code_runners
 Programs, by absolute path, that run code they are given and that no
 .Dq never
-may cover, beyond the built-in shells and interpreters.
+covers and no local declaration makes
+.Dq required ,
+beyond the built-in shells and interpreters.
+A string or a list of strings.
 .El
 .Pp
 A program declaration is a
 .Pa .ucl
 file in
 .Pa /usr/share/execguard/policy.d
+(the base system's)
 or
 .Pa /usr/local/share/execguard/policy.d
-with entries
+(the packages'), with entries
 .Bd -literal -offset indent
 program "/usr/local/bin/tool" {
 	broker = "required";	# or "optional", or "never"
@@ -65,14 +91,38 @@ program "/usr/local/bin/tool" {
 .Ed
 .Pp
 A file counts only when it is a regular file owned by root that neither its
-group nor others may write.
+group nor others may write, in a directory with the same ownership.
+The base directory is read first, each directory in name order, and a
+later declaration of a program replaces an earlier one.
+A malformed base declaration fails the load; a malformed local one is
+skipped as a whole and logged.
+.Pp
+A local declaration may only add or narrow.
+It may declare a program the base does not declare, or make a base
+.Dq optional
+program
+.Dq required ;
+it may not change any other base declaration, make a code runner
+.Dq required ,
+or declare
+.Dq never
+unless its file's name is listed in
+.Ic allow_never .
+A declaration that tries is ignored and logged.
 A
 .Dq never
-from the local directory counts only when the file's name, without
-.Pa .ucl ,
-is listed in
-.Ic allow_never ,
-and never for a code runner.
+for a code runner never counts.
+.Pp
+A program is matched by its file, as it was when the configuration was
+loaded (device, inode and generation), so a hard or symbolic link to a
+declared program is that program; and by its global path, so a program
+replaced since the load still is.
+Send
+.Dv SIGHUP
+to
+.Xr bsdexecguard 8
+after a declared program was replaced, so a link to the new file matches
+too.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 consult = "never";
@@ -80,7 +130,7 @@ brokers {
 	"org.example.broker" { priority = 10; }
 }
 assign [
-	{ path_prefix = "/usr/local/libexec/tool/"; broker = "org.example.broker"; }
+	{ path_prefix = "/usr/local/libexec/tool"; broker = "org.example.broker"; }
 ]
 .Ed
 .Sh SEE ALSO
