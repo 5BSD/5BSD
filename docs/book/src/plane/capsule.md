@@ -141,14 +141,15 @@ for the exit itself), global SIGTERM and SIGKILL sweep, `/etc/rc.final`,
 ## What Capsule holds
 
 Capsule reads `/etc/capsule.conf` (UCL, optional, defaults compiled in). A
-file it rejects, or a boot crypto or storage policy it cannot apply, halts
-the machine with the reason on the console (`Capsule: configuration
-rejected: /etc/capsule.conf: <reason>`, then `Capsule: the boot cannot
-continue; halting`). It does not reboot, which would fail the same way
-again, and it offers no single-user shell, which would run the system
-without its policy; recovery is the loader's (another `init_path`, or
-`capability_plane="NO"`) or installation media's. The keys that matter to
-PID 1:
+file it rejects (an empty `service_manager` included), or a boot crypto or
+storage policy it cannot apply, ends the boot in single-user with the reason
+on the console (`Capsule: configuration rejected: /etc/capsule.conf:
+<reason>; entering single-user`), as every failure before the boot
+converges does.  That single-user shell asks for root's password whatever
+/etc/ttys says about the console, so a tampered configuration does not buy
+an unauthenticated shell; with root's password locked or unknown, recovery
+is installation media. The file is read again when the shell exits (^D).
+The keys that matter to PID 1:
 
 | Key | Meaning | Default |
 |---|---|---|
@@ -286,7 +287,8 @@ single source of truth for lifecycle (`usr.sbin/capsule/bootstrap.c`,
 
 | Condition | Action |
 |---|---|
-| the boot had converged, Capsule is PID 1 and has accepted no lifecycle request (that would make the exit part of an orderly shutdown) | fatal: `bootstrap: switchboard killed by signal N after boot; rebooting` (or `exited with status N`), then the ordinary reboot path (death sweep, `/etc/rc.shutdown`, `/etc/rc.final`, `reboot(2)`), which reaches only what runs outside switchboard's tree: the kernel has already killed the units with it; the rows below apply before convergence and to the daemon personality |
+| the boot had not converged, Capsule is PID 1 and has accepted no lifecycle request | no restart: `Capsule: switchboard killed by signal N before the boot converged; entering single-user`; that single-user asks for root's password whatever /etc/ttys says (as for every failed boot) |
+| the boot had converged, Capsule is PID 1 and has accepted no lifecycle request (that would make the exit part of an orderly shutdown) | fatal: `bootstrap: switchboard killed by signal N after boot; rebooting` (or `exited with status N`), then the ordinary reboot path (death sweep, `/etc/rc.shutdown`, `/etc/rc.final`, `reboot(2)`), which reaches only what runs outside switchboard's tree: the kernel has already killed the units with it; the rows below are the daemon personality's |
 | switchboard ran at least 5 s (`BOOTSTRAP_MIN_UPTIME`) | crash counter reset, immediate restart |
 | died within 5 s | delay `1 << (count - 1)` s, capped at 30 s (`BOOTSTRAP_MAX_DELAY`) |
 | 10 consecutive fast failures (`BOOTSTRAP_MAX_FAILURES`) | circuit breaker trips; `bootstrap: switchboard failed 10 times, giving up` |
@@ -317,12 +319,11 @@ descriptor. While Capsule owns the channel it refuses a switchboard's own
 route (`CAPSULE_OP_SET_AMBIENT_LOOKUP` answers `EEXIST`).
 See [Discovery and the Lookup Channel](discovery-and-lookup.md).
 
-If the breaker trips before convergence, `establish_capsule()` logs
-`switchboard did not converge; entering recovery` and drops to the
-single-user shell. After convergence PID 1 does not restart switchboard at
-all: its loss reboots the system (first row of the table), so the restart
-described above happens only before convergence and in the daemon
-personality. `Capsule engine started; switchboard pid N` in the log marks
+As PID 1, Capsule never restarts switchboard: before convergence its loss is
+a failed boot (single-user, authenticated), after it a reboot (the first two
+rows), and a switchboard that dies again in the boot after that reboot ends
+in single-user, so the machine cannot loop. The restart policy is the daemon
+personality's. `Capsule engine started; switchboard pid N` in the log marks
 each successful start.
 
 ## Coexistence with rc

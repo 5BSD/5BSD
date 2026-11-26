@@ -61,8 +61,10 @@
  *  - COMPAT_SYSV_INIT runlevels are not accepted (stock /sbin/init
  *    remains installed for that);
  *  - fatal signals reboot deliberately instead of exiting (a PID 1 exit
- *    panics the kernel); a rejected configuration or boot policy halts
- *    the machine with its reason on the console.
+ *    panics the kernel); a failure before the boot converges (a rejected
+ *    configuration or boot policy, a switchboard that cannot start or
+ *    dies) enters single-user with its reason on the console, and that
+ *    single-user asks for root's password whatever /etc/ttys says.
  */
 
 #include <sys/param.h>
@@ -142,7 +144,7 @@ static void stall(const char *, ...) __printflike(1, 2);
 static void warning(const char *, ...) __printflike(1, 2);
 static void emergency(const char *, ...) __printflike(1, 2);
 static void capsule_fatal(const char *, ...) __printflike(1, 2) __dead2;
-static void capsule_policy_halt(const char *, ...) __printflike(1, 2) __dead2;
+static void boot_failed(const char *, ...) __printflike(1, 2);
 static void disaster(int);
 static void revoke_ttys(void);
 static int  runshutdown(void);
@@ -569,8 +571,8 @@ emergency(const char *message, ...)
 /*
  * An unrecoverable PID 1 error: reboot(2) itself failed.  Stock init would
  * exit here, which panics the kernel.  Log, give the operator a chance to
- * read the console, then try the reboot again.  A rejected configuration
- * or boot policy halts instead (capsule_policy_halt()).
+ * read the console, then try the reboot again.  A failure before the
+ * boot converges enters single-user instead (boot_failed()).
  */
 static void
 capsule_fatal(const char *message, ...)
@@ -592,26 +594,26 @@ capsule_fatal(const char *message, ...)
 }
 
 /*
- * The boot configuration or a boot policy was rejected.  No boot can get
- * further with it, so a reboot would only fail the same way again, and a
- * single-user shell would run the system without the policy it was given.
- * Say why on the console and halt: recovery is the loader's (another
- * init_path, capability_plane="NO") or installation media's.  Nothing but
- * PID 1 runs yet.
+ * Why the boot failed before it converged, or empty.  single_user() prints
+ * it on the console and, while it is set, asks for root's password whatever
+ * /etc/ttys says about the console (owner decision 2026-11-26): the failure
+ * may be a tampered configuration, and an unauthenticated shell would run
+ * the system without the policy it was given.  establish_capsule() clears
+ * it for the next attempt.
  */
+static char boot_failure[256];
+
+/* Record and log why the boot cannot go on; the caller enters single-user. */
 static void
-capsule_policy_halt(const char *message, ...)
+boot_failed(const char *message, ...)
 {
 	va_list ap;
-	va_start(ap, message);
 
-	vsyslog(LOG_EMERG, message, ap);
+	va_start(ap, message);
+	vsnprintf(boot_failure, sizeof(boot_failure), message, ap);
 	va_end(ap);
-	emergency("Capsule: the boot cannot continue; halting");
-	BOOTTRACE("boot policy rejected; halting");
-	sync();
-	reboot(RB_HALT);
-	capsule_fatal("reboot(RB_HALT) failed: %m");
+	emergency("%s", boot_failure);
+	BOOTTRACE("boot failed before convergence");
 }
 
 /*
@@ -888,14 +890,28 @@ single_user(void)
 		 * it's the only tty that can be 'off' and 'secure'.
 		 */
 		typ = getttynam("console");
-		if (typ && (typ->ty_status & TTY_SECURE) == 0 &&
-		    pp && *pp->pw_passwd) {
+		/*
+		 * After a failed boot the password is required whatever the
+		 * console's entry says; with no usable password for root
+		 * (none, locked, no entry) nothing is accepted, and ^D tries
+		 * the boot again.
+		 */
+		if (boot_failure[0] != '\0') {
+			write_stderr(boot_failure);
+			write_stderr("\nThe root password is required.  If it "
+			    "is locked or unknown, recover from installation "
+			    "media.\n");
+		}
+		if (boot_failure[0] != '\0' ||
+		    (typ && (typ->ty_status & TTY_SECURE) == 0 &&
+		    pp && *pp->pw_passwd)) {
 			write_stderr(banner);
 			for (;;) {
 				clear = getpass("Password:");
 				if (clear == NULL || *clear == '\0')
 					_exit(0);
-				password = crypt(clear, pp->pw_passwd);
+				password = pp != NULL && *pp->pw_passwd != '\0' ?
+				    crypt(clear, pp->pw_passwd) : NULL;
 				explicit_bzero(clear, _PASSWORD_LEN);
 				if (password != NULL &&
 				    strcmp(password, pp->pw_passwd) == 0)
@@ -1043,17 +1059,23 @@ establish_capsule(void)
 {
 	int convergence;
 
+	boot_failure[0] = '\0';
 	capsule_engine_start();
 	if (!capsule_engine_up) {
-		/* No switchboard => nothing runs /etc/rc.  Recover. */
-		emergency("capability engine did not start; entering recovery");
+		/* No switchboard => nothing runs /etc/rc. */
+		if (boot_failure[0] == '\0')
+			boot_failed("Capsule: capability engine did not start; "
+			    "entering single-user");
 		return (NEXT_STATE(single_user));
 	}
 	convergence = capsule_await_convergence();
 	if (convergence > 0)
 		return (NEXT_STATE(requested_transition));
 	if (convergence < 0) {
-		emergency("switchboard did not converge; entering recovery");
+		boot_failed("Capsule: switchboard %s before the boot converged; "
+		    "entering single-user", bootstrap_lost_reason());
+		/* Stopped: the next attempt starts a new switchboard. */
+		capsule_world_stop();
 		return (NEXT_STATE(single_user));
 	}
 	/* Re-assert the signal shield now that /etc/rc has run (idempotent). */
@@ -1169,7 +1191,7 @@ capsule_engine_start(void)
 	if (capsule_engine_up)
 		return;
 	if (capsule_kq < 0) {
-		emergency("no kqueue; capability world unavailable");
+		boot_failed("Capsule: no kqueue; entering single-user");
 		return;
 	}
 
@@ -1178,16 +1200,21 @@ capsule_engine_start(void)
 	if (!capsule_mac_up) {
 		conffile = CAPSULE_DEFAULT_CONFFILE;
 		config_init_defaults(&od.cfg);
-		if (config_load(&od.cfg, conffile) != 0)
-			capsule_policy_halt("Capsule: configuration rejected: "
-			    "%s: %s", conffile, strerror(errno));
+		if (config_load(&od.cfg, conffile) != 0) {
+			boot_failed("Capsule: configuration rejected: %s: %s; "
+			    "entering single-user", conffile, strerror(errno));
+			return;
+		}
 		/*
 		 * Without a service manager nothing runs /etc/rc and nothing
 		 * would ever report convergence: PID 1 would wait forever.
 		 */
-		if (od.cfg.service_manager[0] == '\0')
-			capsule_policy_halt("Capsule: configuration rejected: "
-			    "%s: service_manager is empty", conffile);
+		if (od.cfg.service_manager[0] == '\0') {
+			boot_failed("Capsule: configuration rejected: %s: "
+			    "service_manager is empty; entering single-user",
+			    conffile);
+			return;
+		}
 		/*
 		 * Daemon-personality keys (pidfile, control_socket, ...) are
 		 * accepted and unused here, so one file serves both
@@ -1225,8 +1252,8 @@ capsule_engine_start(void)
 
 		if (mac_capability_setup() == -1) {
 			CAPSULE_PROBE_CAPSULE_MAC_FAIL();
-			emergency("mac_capability unavailable; "
-			    "capability world disabled");
+			boot_failed("Capsule: mac_capability unavailable; "
+			    "entering single-user");
 			return;
 		}
 		CAPSULE_PROBE_CAPSULE_MAC_UP();
@@ -1235,22 +1262,26 @@ capsule_engine_start(void)
 
 	capsule_assert_signal_shield();
 
-	if (protected_crypto_prepare(&od.cfg) != 0)
-		capsule_policy_halt("Capsule: boot crypto policy failed: %s",
-		    strerror(errno));
+	if (protected_crypto_prepare(&od.cfg) != 0) {
+		boot_failed("Capsule: boot crypto policy failed: %s; entering "
+		    "single-user", strerror(errno));
+		return;
+	}
 
-	if (protected_storage_prepare(&od.cfg) != 0)
-		capsule_policy_halt("Capsule: boot storage policy failed: %s",
-		    strerror(errno));
+	if (protected_storage_prepare(&od.cfg) != 0) {
+		boot_failed("Capsule: boot storage policy failed: %s; entering "
+		    "single-user", strerror(errno));
+		return;
+	}
 
 	od.shutting_down = false;
 	if (bootstrap_start(capsule_kq) == -1) {
 		if (bootstrap_issuer_refused() != 0)
-			warning("no authority issuer: %s; switchboard not "
+			boot_failed("no authority issuer: %s; switchboard not "
 			    "started; entering recovery",
 			    strerror(bootstrap_issuer_refused()));
 		else
-			warning("bootstrap: switchboard start failed; "
+			boot_failed("bootstrap: switchboard start failed; "
 			    "capability engine unavailable; entering recovery");
 		return;
 	}

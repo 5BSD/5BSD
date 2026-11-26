@@ -658,7 +658,32 @@ as a socket-free service, so a service self-serves a module by name with
 .Xr service_ensure_extension 3 .
 PID 1 loads no kernel code.
 .Pp
-The switchboard restart policy uses exponential backoff.
+As PID 1,
+.Nm
+does not restart
+.Xr switchboard 8 .
+Every failure before the boot converges (a rejected
+.Xr capsule.conf 5 ,
+storage or crypto policy, a
+.Xr switchboard 8
+that cannot start or that exits before it reports READY) enters
+single-user with the reason on the console, for example
+.Dq Capsule: switchboard killed by signal 11 before the boot converged; entering single-user .
+That single-user shell asks for root's password whatever
+.Xr ttys 5
+says about the console; if the password is locked or unknown, recovery is
+installation media.
+Leaving the shell (^D) tries the boot again.
+A single-user shell asked for otherwise
+.Pq Nm shutdown Cm now , Nm boot Fl s
+follows
+.Xr ttys 5
+as
+.Xr init 8
+does.
+.Pp
+The daemon personality's switchboard restart policy uses exponential
+backoff.
 If
 .Xr switchboard 8
 runs for at least 5 seconds, the crash counter resets and restart
@@ -668,8 +693,8 @@ doubles up to a maximum of 30 seconds.
 After 10 consecutive fast crashes, the circuit breaker trips and
 .Nm
 gives up restarting.
-That policy applies until the boot converges.
-After that, as PID 1,
+.Pp
+After the boot converges, as PID 1,
 .Nm
 treats the loss of
 .Xr switchboard 8

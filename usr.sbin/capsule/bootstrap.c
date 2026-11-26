@@ -93,6 +93,9 @@ static struct {
 	bool		discovery_tried; /* created once per Capsule, or never */
 	/* The boot converged (a SwitchBoard reported READY): no rc replay. */
 	bool		boot_complete;
+	/* PID 1's SwitchBoard died before READY, and why. */
+	bool		lost_before_ready;
+	char		lost_reason[64];
 } bs = { .issuer_next_fd = -1, .discovery_fd = -1,
     .reserve_fd = { [0 ... BOOTSTRAP_ISSUER_RESERVE - 1] = -1 } };
 
@@ -757,6 +760,8 @@ bootstrap_world_stopped(void)
 {
 
 	bs.boot_complete = false;
+	bs.lost_before_ready = false;
+	bs.lost_reason[0] = '\0';
 }
 
 /*
@@ -1136,11 +1141,14 @@ bootstrap_teardown_and_restart(int kq, int status)
 	 * the world is stopped).  PID 1 says why on the console and reboots
 	 * through the ordinary reboot path, which stops what is left outside
 	 * SwitchBoard's tree (the kernel has killed what SwitchBoard started),
-	 * runs /etc/rc.shutdown and syncs.  Before convergence the restart
-	 * policy below still applies.
+	 * runs /etc/rc.shutdown and syncs.  Before convergence it is a failed
+	 * boot: PID 1 enters single-user with the reason (owner decision
+	 * 2026-11-26), so a SwitchBoard that dies again in the boot after a
+	 * reboot cannot make the machine loop.  The restart policy below is
+	 * the daemon personality's.
 	 */
-	if (bs.boot_complete && getpid() == 1 && !capsule_lifecycle_pending()) {
-		char why[64];
+	if (getpid() == 1 && !capsule_lifecycle_pending()) {
+		char why[sizeof(bs.lost_reason)];
 		int cfd;
 
 		if (WIFSIGNALED(status))
@@ -1150,6 +1158,14 @@ bootstrap_teardown_and_restart(int kq, int status)
 		else
 			snprintf(why, sizeof(why), "exited with status %d",
 			    WEXITSTATUS(status));
+		if (!bs.boot_complete) {
+			/* establish_capsule() reports it and stops the world. */
+			strlcpy(bs.lost_reason, why, sizeof(bs.lost_reason));
+			bs.lost_before_ready = true;
+			CAPSULE_PROBE_ERROR("bootstrap",
+			    "switchboard lost before convergence");
+			return;
+		}
 		syslog(LOG_CRIT, "bootstrap: switchboard %s after boot; "
 		    "rebooting", why);
 		/*
@@ -1297,16 +1313,27 @@ bootstrap_is_stopped(void)
 }
 
 /*
- * True once the restart circuit breaker has tripped: switchboard has failed
- * BOOTSTRAP_MAX_FAILURES times and will not be restarted again.  This is
- * the definitive "switchboard is permanently dead" signal (as opposed to a
- * transient stop during a restart backoff).
+ * True once switchboard will not be started again in this boot: PID 1's
+ * died before READY, or the restart circuit breaker tripped after
+ * BOOTSTRAP_MAX_FAILURES failures.  This is the definitive "switchboard is
+ * permanently dead" signal (as opposed to a transient stop during a restart
+ * backoff).
  */
 bool
 bootstrap_has_given_up(void)
 {
 
-	return (!bs.started && bs.restart_count >= BOOTSTRAP_MAX_FAILURES);
+	return (!bs.started && (bs.restart_count >= BOOTSTRAP_MAX_FAILURES ||
+	    bs.lost_before_ready));
+}
+
+/* How PID 1's SwitchBoard ended before READY, for the failed boot's reason. */
+const char *
+bootstrap_lost_reason(void)
+{
+
+	return (bs.lost_before_ready ? bs.lost_reason :
+	    "failed and was not restarted");
 }
 
 bool

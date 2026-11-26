@@ -104,10 +104,11 @@ def storage_case_completed(text, name, phase, challenge, restart=False):
     return provider_completed(text, phase, challenge, restart)
 
 # Deliberately invalid authenticated boot inputs, never host paths.
-# A rejected capsule.conf halts with its reason (no shell, no reboot):
-# capsule_policy_halt() in usr.sbin/capsule/capsule.c.  A reboot would print
-# the rejection again.
-CAPSULE_POLICY_HALT = 'Capsule: the boot cannot continue; halting'
+# A rejected capsule.conf enters single-user with its reason, and that
+# single-user asks for root's password whatever /etc/ttys says (boot_failed()
+# in usr.sbin/capsule/capsule.c), so no shell prompt comes before it.  A
+# reboot would print the rejection again.
+CAPSULE_POLICY_SINGLE = 'The root password is required.'
 
 BOOT_PREPARATION_FAILURES = {
     'capsule-rc-authority-missing': 'refusing protected launch',
@@ -1035,7 +1036,7 @@ def main():
                     if expected == 'kernel' and kernel_error in text:
                         evidence = True
                         break
-                    if expected == 'capsule-policy' and 'Capsule: configuration rejected: /boot/capsule.conf' in text and CAPSULE_POLICY_HALT in text:
+                    if expected == 'capsule-policy' and 'Capsule: configuration rejected: /boot/capsule.conf' in text and CAPSULE_POLICY_SINGLE in text:
                         evidence = True
                         break
                     if expected == 'boot-preparation' and boot_preparation_rejected(text, name):
@@ -1078,7 +1079,7 @@ def main():
                 and terminated_after_completion and proc.returncode == 0)
         elif expected == 'capsule-policy':
             evidence = ('Capsule: configuration rejected: /boot/capsule.conf' in text
-                and CAPSULE_POLICY_HALT in text
+                and CAPSULE_POLICY_SINGLE in text
                 and text.count('Capsule: configuration rejected:') == 1
                 and 'startup: running /etc/rc' not in text
                 and 'capsule_proto: switchboard ready' not in text

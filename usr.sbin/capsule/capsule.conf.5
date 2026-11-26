@@ -35,17 +35,14 @@ An empty or comment-only file explicitly retains initialized defaults.
 Configuration failure aborts daemon startup.
 As PID 1,
 .Xr capsule 8
-halts with the reason on the console: it neither reboots, which would fail
-the same way again, nor offers a single-user shell, which would run the
-system without its policy.
-A boot crypto or storage policy that cannot be applied halts the same way.
-Recover from the loader (another
-.Va init_path ,
-or
-.Va capability_plane
-set to
-.Dq NO )
-or from installation media.
+prints the reason on the console and enters single-user; that single-user
+shell asks for root's password whatever
+.Xr ttys 5
+says about the console, so it cannot be used to run the system without its
+policy.
+A boot crypto or storage policy that cannot be applied does the same.
+The file is read again when the shell exits.
+If root's password is locked or unknown, recover from installation media.
 .Ss General
 The following top-level keys are recognized:
 .Bl -tag -width "control_socket_mode"
@@ -85,8 +82,7 @@ Default:
 If set to an empty string, the daemon personality starts no service manager;
 as PID 1,
 .Xr capsule 8
-rejects the configuration and halts with the reason, since nothing else
-would run
+rejects the configuration as above, since nothing else would run
 .Pa /etc/rc .
 Delegated manager descriptors are confined before execution:
 they survive the initial exec, are locked against inheritance by further forks,
