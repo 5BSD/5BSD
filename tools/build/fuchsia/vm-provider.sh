@@ -177,6 +177,12 @@ kyua_vars=${KYUA_VARS:-}
 #   single-user shell; its exit returns the guest to multi-user.  A second
 #   prompt stops the run.  The run is clean only if the prompt was answered
 #   and that shell printed a line SINGLE_USER_SHELL_PASS (its own checks).
+# SINGLE_USER_PASSWORDS (with SINGLE_USER_SHELL; space-separated printable
+#   ASCII words): the single-user root password prompts ("Password:", echo
+#   off) are answered with these words in order, one per prompt, before the
+#   shell prompt, for example a wrong one and then the right one (Capsule
+#   asks for the password after a failed boot).  A prompt after the last
+#   word stops the run; the run is clean only if every word was sent.
 plane_off=${PLANE_OFF:-0}
 case "$plane_off" in 0|1) ;; *) echo "PLANE_OFF must be 0 or 1" >&2; exit 64;; esac
 # No Capsule claims the device with the plane off, so that tier enforces the
@@ -1562,12 +1568,14 @@ unknown_lor() {
 # failing; QEMU is then stopped here so the run still ends with its
 # results and verdict.
 if [ -n "${SINGLE_USER_SHELL:-}" ]; then
+	set -- --answer 'Enter full pathname of shell.*: $' \
+	    --answer-text "$SINGLE_USER_SHELL" --console "$console_sock"
+	[ -z "${SINGLE_USER_PASSWORDS:-}" ] ||
+	    set -- "$@" --passwords "$SINGLE_USER_PASSWORDS"
 	python3.12 -I "$monitor" --pid "$qpid" --log "$log" --deadline "$end" \
 	    --progress "$work/progress.txt" \
 	    --fatal "$fatal" --known "$known_lor" --fatal-lor "${FATAL_LOR:-yes}" \
-	    --answer 'Enter full pathname of shell.*: $' \
-	    --answer-text "$SINGLE_USER_SHELL" --console "$console_sock" \
-	    > "$work/monitor.out" &
+	    "$@" > "$work/monitor.out" &
 else
 	python3.12 -I "$monitor" --pid "$qpid" --log "$log" --deadline "$end" \
 	    --progress "$work/progress.txt" \
@@ -1620,6 +1628,9 @@ stack_tier_met() {
 # SINGLE_USER_SHELL: the prompt was answered (once: a second prompt stops the
 # run) and the single-user shell reported its own checks passed.
 single_user_passed() {
+	{ [ -z "${SINGLE_USER_PASSWORDS:-}" ] ||
+	  grep -qx "CONSOLE_PASSWORD_SENT $(echo $SINGLE_USER_PASSWORDS | wc -w | tr -d ' ')" \
+	      "$work/monitor.out" 2>/dev/null; } &&
 	grep -qx CONSOLE_ANSWERED "$work/monitor.out" 2>/dev/null &&
 	    LC_ALL=C tr -d '\r' < "$log" | grep -aqx 'SINGLE_USER_SHELL_PASS'
 }
