@@ -22,11 +22,15 @@ sb=$(ps -ax -o pid= -o ppid= -o comm= | awk '$2 == 1 && ($3 == "switchboard" || 
 [ -n "$sb" ] || { echo "PIN_WORLDSTOP_FAIL: no switchboard"; exit 1; }
 echo "PIN_WORLDSTOP: switchboard pid=$sb"
 # The tracer must outlive the revoke of this terminal at shutdown: daemon(8)
-# puts it in a session of its own.  It reports "ready" from BEGIN.
+# puts it in a session of its own.  It reports "ready" from BEGIN.  It arms
+# on Capsule's pdkill(2) of SIGTERM, not on proc:::signal-send: stop() sends
+# SIGSTOP from probe context, and an enabled signal-send probe then recurses
+# into dtrace_probe() and panics (2026-11-26-dtrace-stop-action-recursion-
+# panic.md).
 mkfifo /tmp/pin-ws.fifo
 daemon -f sh -c "exec dtrace -w -q \
     -n 'BEGIN { printf(\"ready\\n\"); }' \
-    -n 'proc:::signal-send /args[1]->p_pid == $sb && args[2] == SIGTERM/ { armed = 1; }' \
+    -n 'syscall::pdkill:entry /pid == 1 && arg1 == SIGTERM/ { armed = 1; }' \
     -n 'syscall:::entry /pid == $sb && armed/ { stop(); printf(\"stopped\\n\"); exit(0); }' \
     > /tmp/pin-ws.fifo 2>&1"
 exec 3< /tmp/pin-ws.fifo
