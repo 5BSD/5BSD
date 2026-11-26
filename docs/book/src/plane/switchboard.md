@@ -28,7 +28,10 @@ completed changes to `/var/crash` (where a core of it then lands, as
 `switchboard.core`, mode 0600, with the default `kern.corefile`; the
 processes it starts begin in `/`) and sends `CAPSULE_OP_READY`. Capsule
 reboots the system when switchboard dies after that, so the core is how the
-cause is found. The log, in
+cause is found. Running with a software authority makes switchboard set-id
+to the kernel, so the core is written only while `kern.authority_coredump`
+is 1 (the default on INVARIANTS and test kernels, 0 on release kernels;
+core(5)), and an existing `switchboard.core` is not overwritten. The log, in
 order, on a healthy boot:
 
 ```text

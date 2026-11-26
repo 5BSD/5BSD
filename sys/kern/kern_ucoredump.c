@@ -34,6 +34,8 @@
  * SUCH DAMAGE.
  */
 
+#include "opt_mac_capability.h"
+
 #include <sys/param.h>
 #include <sys/acct.h>
 #include <sys/compressor.h>
@@ -76,6 +78,21 @@ SYSCTL_INT(_kern, KERN_LOGSIGEXIT, logsigexit, CTLFLAG_RW,
 static int sugid_coredump;
 SYSCTL_INT(_kern, OID_AUTO, sugid_coredump, CTLFLAG_RWTUN,
     &sugid_coredump, 0, "Allow setuid and setgid processes to dump core");
+
+/*
+ * A process set-id only because an exec installed a software authority
+ * (P2_AUTHSETID: no id changed) may dump core when this is set; real setuid
+ * and setgid programs stay with kern.sugid_coredump.  On by default where
+ * crashes are debugged (INVARIANTS, test kernels), off on release kernels.
+ */
+#if defined(INVARIANTS) || defined(MAC_CAPABILITY_TEST_PERMISSIVE)
+static int authority_coredump = 1;
+#else
+static int authority_coredump = 0;
+#endif
+SYSCTL_INT(_kern, OID_AUTO, authority_coredump, CTLFLAG_RWTUN,
+    &authority_coredump, 0,
+    "Allow processes set-id only by a software authority to dump core");
 
 static int do_coredump = 1;
 SYSCTL_INT(_kern, OID_AUTO, coredump, CTLFLAG_RW,
@@ -232,7 +249,9 @@ coredump(struct thread *td, const char **errmsg)
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	MPASS((p->p_flag & P_HADTHREADS) == 0 || p->p_singlethread == td);
 
-	if (!do_coredump || (!sugid_coredump && (p->p_flag & P_SUGID) != 0) ||
+	if (!do_coredump || (!sugid_coredump && P_SUGID_IDS(p)) ||
+	    (!sugid_coredump && !authority_coredump &&
+	    (p->p_flag2 & P2_AUTHSETID) != 0) ||
 	    (p->p_flag2 & P2_NOTRACE) != 0) {
 		PROC_UNLOCK(p);
 
@@ -240,8 +259,11 @@ coredump(struct thread *td, const char **errmsg)
 			*errmsg = "denied by kern.coredump";
 		else if ((p->p_flag2 & P2_NOTRACE) != 0)
 			*errmsg = "process has trace disabled";
-		else
+		else if (P_SUGID_IDS(p))
 			*errmsg = "sugid process denied by kern.sugid_coredump";
+		else
+			*errmsg = "authority set-id process denied by "
+			    "kern.authority_coredump";
 		return (EFAULT);
 	}
 

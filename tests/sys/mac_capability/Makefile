@@ -34,6 +34,11 @@ LIBADD.cap_exclusion_test+=	util dq
 CFLAGS.cap_exclusion_test+=	-I${SRCTOP}/lib/libdq
 PROGS+=		cap_exclusion_helper
 NO_SHARED.cap_exclusion_helper=	yes
+# kern.authority_coredump: the core of a process set-id only by a software
+# authority (stack tier: test issuers; changes global core switches).
+ATF_TESTS_C+=	authority_coredump_test
+TEST_METADATA.authority_coredump_test+=	is_exclusive="true"
+PROGS+=		authcore_helper
 ATF_TESTS_C+=	authority_test_issuer_anchor_test
 LIBADD.authority_test_issuer_anchor_test+=	pthread
 LIBADD.mac_capability_channel_test+=	pthread

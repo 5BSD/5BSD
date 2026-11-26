@@ -991,6 +991,17 @@ interpret:
 		 * we do not regain any tracing during a possible block.
 		 */
 		setsugid(p);
+		/*
+		 * Set-id only because the image runs with a software authority,
+		 * every id unchanged: the core gate tells this apart
+		 * (kern.authority_coredump).
+		 */
+		if (!imgp->credential_setid &&
+		    oldcred->cr_uid == oldcred->cr_ruid &&
+		    oldcred->cr_uid == oldcred->cr_svuid &&
+		    oldcred->cr_gid == oldcred->cr_rgid &&
+		    oldcred->cr_gid == oldcred->cr_svgid)
+			p->p_flag2 |= P2_AUTHSETID;
 #ifdef KTRACE
 		kiop = ktrprocexec(p);
 #endif
@@ -1019,6 +1030,7 @@ interpret:
 		if (oldcred->cr_uid == oldcred->cr_ruid &&
 		    oldcred->cr_gid == oldcred->cr_rgid)
 			p->p_flag &= ~P_SUGID;
+		p->p_flag2 &= ~P2_AUTHSETID;
 	}
 #ifdef MAC
 	/*

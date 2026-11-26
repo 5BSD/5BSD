@@ -131,6 +131,17 @@ the core is
 .Pa /var/crash/switchboard.core ,
 mode 0600, owned by root; the processes it starts begin in
 .Pa / .
+Because
+.Nm
+runs with a software authority, the kernel treats it as set-id, and it
+dumps core only while
+.Va kern.authority_coredump
+is 1: the default on debug and test kernels, not on release kernels
+(see
+.Xr core 5 ) .
+An existing
+.Pa switchboard.core
+is not overwritten; move it away after reading it.
 The shield fd is retained for the lifetime of
 .Nm ;
 failure to activate it is fatal.
