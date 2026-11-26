@@ -34,6 +34,8 @@ LIBADD.cap_exclusion_test+=	util dq
 CFLAGS.cap_exclusion_test+=	-I${SRCTOP}/lib/libdq
 PROGS+=		cap_exclusion_helper
 NO_SHARED.cap_exclusion_helper=	yes
+# dq(4)'s exec guard bind (the execguard mode).
+CFLAGS.cap_exclusion_helper+=	-I${SRCTOP}/sys
 # kern.authority_coredump: the core of a process set-id only by a software
 # authority (stack tier: test issuers; changes global core switches).
 ATF_TESTS_C+=	authority_coredump_test

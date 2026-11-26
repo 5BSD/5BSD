@@ -2301,6 +2301,81 @@ ATF_TC_BODY(t1c_filemon_excluded_child, tc)
 	xcase_fini(&x);
 }
 
+/*
+ * The exec guard's production binding (capability-broker-rules.md 4.3,
+ * review K12 of dq/exec-guard-2): only an excluded (Core) process whose
+ * image's authority carries CAP_AUTH_ROLE_EXECGUARD binds the exec guard
+ * queue; Core without the role, or the role without Core, is EPERM.  The
+ * Veriexec floor is not shown: no guest tier enforces mac_veriexec, where
+ * it checks nothing.  A test kernel booted with debug.dq.unverified_open=1
+ * lets any root bind, which would hide the refusals: the case defers there.
+ */
+/* So the case builds, and fails, on a kernel before the role (BX-1a). */
+#ifndef CAP_AUTH_ROLE_EXECGUARD
+#define	CAP_AUTH_ROLE_EXECGUARD		0x00000100
+#endif
+
+static void
+execguard_run(struct xcase *x, uint32_t flags, bool exclude, struct run *r)
+{
+	char *const argv[] = { __DECONST(char *, HELPER),
+	    __DECONST(char *, "execguard"), NULL };
+	int token;
+
+	token = core_token(x, flags);
+	run_child(token, exclude ? exclude_self : NULL, NULL, x->helper, -1,
+	    argv, r);
+	close(token);
+}
+
+static int
+execguard_bind_errno(const struct run *r)
+{
+	const char *s;
+	int e;
+
+	s = strstr(r->out, "bind=");
+	ATF_REQUIRE_MSG(s != NULL && sscanf(s, "bind=%d", &e) == 1,
+	    "no bind report: %s", r->out);
+	return (e);
+}
+
+ATF_TC(execguard_bind_roles);
+ATF_TC_HEAD(execguard_bind_roles, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "review K12: Core with CAP_AUTH_ROLE_EXECGUARD binds the exec guard queue; Core alone and the role alone are EPERM");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(execguard_bind_roles, tc)
+{
+	struct xcase x;
+	struct run r;
+	size_t len;
+	int v;
+
+	len = sizeof(v);
+	if (sysctlbyname("debug.dq.unverified_open", &v, &len, NULL, 0) == 0 &&
+	    v != 0)
+		atf_tc_skip("DEFERRED_STACK_TIER: debug.dq.unverified_open=1 "
+		    "lets any root bind; run on the stack tier without it");
+	xcase_init(tc, &x);
+	execguard_run(&x, CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD, true,
+	    &r);
+	expect_report(&r, 0, true, 1);
+	ATF_CHECK_EQ_MSG(0, execguard_bind_errno(&r), "Core with the role: %s",
+	    r.out);
+	execguard_run(&x, CAP_AUTH_ROLE_CORE, true, &r);
+	expect_report(&r, 0, true, 1);
+	ATF_CHECK_EQ_MSG(EPERM, execguard_bind_errno(&r), "Core alone: %s",
+	    r.out);
+	execguard_run(&x, CAP_AUTH_ROLE_EXECGUARD, false, &r);
+	expect_report(&r, 0, false, 1);
+	ATF_CHECK_EQ_MSG(EPERM, execguard_bind_errno(&r), "the role alone: %s",
+	    r.out);
+	xcase_fini(&x);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, test_process_not_excluded);
@@ -2325,6 +2400,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x11_jail_clears);
 	ATF_TP_ADD_TC(tp, x13_x14_role_shapes);
 	ATF_TP_ADD_TC(tp, x17_core_script_refused);
+	ATF_TP_ADD_TC(tp, execguard_bind_roles);
 	ATF_TP_ADD_TC(tp, x19_revoked_issuer_not_excluded);
 	ATF_TP_ADD_TC(tp, x21_interpreter_pass_not_excluded);
 	ATF_TP_ADD_TC(tp, d1_d3_debug_excluded_refused);
