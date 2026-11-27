@@ -42,7 +42,9 @@
 # each whole "Password:" prompt (the line being written ends with it) is
 # answered with the next word and a newline, written at once: getpass(3)
 # turns the echo off, so there is nothing to wait for, and the UART and tty
-# queues take a word.  "CONSOLE_PASSWORD_SENT N" is printed for the N-th.
+# queues take a word; the connection stays open until the shell answer has
+# been typed (or the run ends), so that QEMU never sees it close with bytes
+# still queued.  "CONSOLE_PASSWORD_SENT N" is printed for the N-th.
 # A password prompt after the last word is a problem.  vm-provider.sh uses
 # it for the single-user password (SINGLE_USER_PASSWORDS).
 #
@@ -428,21 +430,27 @@ def watch(args, pid, log, deadline, grace, w, progress):
         w.want_answer = False
         w.answered += 1
         typist[0] = Typist(args["--answer-text"].encode())
-        console[0] = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        console[0].connect(args["--console"])
+        console_open()
         type_next()
 
     console = [None]
+
+    def console_open():
+        """The one console connection, opened at the first prompt and kept
+        until the shell answer is typed (or the run ends): QEMU's socket
+        chardev takes bytes only as the guest's UART can receive them, and
+        a connection closed with bytes still queued can lose them."""
+        if console[0] is None:
+            console[0] = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            console[0].connect(args["--console"])
+        return console[0]
 
     def send_password():
         """Type the next password word in one write (no echo to wait for)."""
         w.want_password = False
         word = w.passwords[w.passwords_sent]
         w.passwords_sent += 1
-        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        c.connect(args["--console"])
-        c.sendall(word.encode() + b"\n")
-        c.close()
+        console_open().sendall(word.encode() + b"\n")
         print("CONSOLE_PASSWORD_SENT %d" % w.passwords_sent, flush=True)
 
     def type_next():

@@ -15,9 +15,9 @@
 # - A second prompt after the answer stops the run as a problem.
 # - An answer that is not printable ASCII is refused before anything runs.
 # - With --passwords, each "Password:" prompt (no echo: the stand-in copies
-#   nothing to the log) gets the next word at once, in order, before the
-#   shell prompt is answered; a password prompt after the last word stops
-#   the run.
+#   nothing to the log) gets the next word at once, in order, on the one
+#   connection the shell answer then uses, before the shell prompt is
+#   answered; a password prompt after the last word stops the run.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 mon=$root/vm-monitor.py
@@ -31,24 +31,31 @@ log, sock, prompts = sys.argv[1], sys.argv[2], int(sys.argv[3])
 pw = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.bind(sock); s.listen(1)
+conn = None
 def out(t):
     with open(log, "a") as f:
         f.write(t)
+def client():
+    # One console connection for the whole interaction, as QEMU's socket
+    # chardev serves one client; the monitor keeps it open.
+    global conn
+    if conn is None:
+        conn, _ = s.accept()
+    return conn
 for i in range(pw):
     out("Password:")
-    c, _ = s.accept()
+    c = client()
     got = b""
     while not got.endswith(b"\n"):
         d = c.recv(64)
         if not d:
             break
         got += d
-    c.close()
     out("\npw: " + got.decode().strip() + "\n")
 for i in range(prompts):
     out("Enter full pathname of shell")
     out(" or RETURN for /bin/sh: ")
-    c, _ = s.accept()
+    c = client()
     got = b""
     while not got.endswith(b"\n"):
         d = c.recv(1)
@@ -58,8 +65,10 @@ for i in range(prompts):
         if d != b"\n":
             out("\nkernel: unrelated console line\n")
         out(d.decode())
-    c.close()
     out("\ngot: " + got.decode().strip() + "\n")
+    # The monitor closes the connection after the answer; a second prompt
+    # gets a new one (and is a problem).
+    conn.close(); conn = None
 out("Powering system off\n")
 EOS
 # run PROMPTS [TEXT]: start the stand-in, monitor it; sets mrc, out.
