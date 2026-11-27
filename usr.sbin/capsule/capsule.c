@@ -1047,6 +1047,22 @@ runcom(void)
 }
 
 /*
+ * A failed boot ends the boot: nothing has consumed the boot crypto and
+ * storage policy (SwitchBoard, if it ran, is gone), so release what was
+ * prepared from it.  The attempt after single-user reads capsule.conf
+ * again and prepares from that file, which may have been repaired there;
+ * keeping the first attempt's policy would refuse any change (EPERM) and
+ * fail that boot too.
+ */
+static void
+capsule_boot_release(void)
+{
+
+	protected_crypto_release();
+	protected_storage_release();
+}
+
+/*
  * Phase two of boot: bring up the Capsule capability engine, which starts
  * switchboard, which runs /etc/rc and the native services.  Because switchboard
  * now owns rc startup, PID 1 must not proceed to multi-user until switchboard
@@ -1066,6 +1082,7 @@ establish_capsule(void)
 		if (boot_failure[0] == '\0')
 			boot_failed("Capsule: capability engine did not start; "
 			    "entering single-user");
+		capsule_boot_release();
 		return (NEXT_STATE(single_user));
 	}
 	convergence = capsule_await_convergence();
@@ -1076,6 +1093,7 @@ establish_capsule(void)
 		    "entering single-user", bootstrap_lost_reason());
 		/* Stopped: the next attempt starts a new switchboard. */
 		capsule_world_stop();
+		capsule_boot_release();
 		return (NEXT_STATE(single_user));
 	}
 	/* Re-assert the signal shield now that /etc/rc has run (idempotent). */
