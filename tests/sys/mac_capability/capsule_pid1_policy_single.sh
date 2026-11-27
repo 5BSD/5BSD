@@ -8,7 +8,9 @@
 # and that single-user asks for root's password even though /etc/ttys marks
 # the console secure (capsule(8), capsule.conf(5)).  The loader variable
 # pin_case selects the failure: "badconf" (an unparsable /etc/capsule.conf,
-# the default) or "nosm" (service_manager = "").
+# the default), "nosm" (service_manager = "") or "smexit" (a service manager
+# that starts and exits with status 1 before it reports READY, as a
+# SwitchBoard that fails early does).
 #
 # EXTRA_SCRIPT of a vm-provider.sh reroot run, which is also the single-user
 # shell: REROOT=1 KERNEL_TIER=test PLANE_OFF=1
@@ -53,6 +55,7 @@ before)
 	case $case in
 	badconf) printf 'service_manager = "/usr/libexec/switchboard" {{{ not ucl\n' ;;
 	nosm) printf 'service_manager = "";\n' ;;
+	smexit) printf 'service_manager = "/usr/bin/false";\n' ;;
 	*) echo "PIN_SINGLE_FAIL: unknown pin_case $case"; exit 1 ;;
 	esac > /etc/capsule.conf
 	sync
