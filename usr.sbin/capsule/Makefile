@@ -50,7 +50,6 @@ examplesPACKAGE= capsule
 SRCS+=		reroot_seed.embed.s
 REROOT_SEED=	${.OBJDIR}/reroot_seed/reroot_seed
 ACFLAGS.reroot_seed.embed.s+= -I${.OBJDIR}/reroot_seed
-CLEANDIRS+=	reroot_seed
 
 HAS_TESTS=
 SUBDIR.${MK_TESTS}+= tests
@@ -88,3 +87,9 @@ ${REROOT_SEED}: ${SRCTOP}/sbin/reroot_seed/reroot_seed.c
 	${_+_}cd ${.CURDIR}/reroot_seed && \
 	    ${MAKE} all DIRPRFX=${DIRPRFX}reroot_seed/
 reroot_seed.embed.${OBJ_EXT}: ${REROOT_SEED}
+# Clean the seed in its own directory, as its own Makefile does: its object
+# directory, or without one the products beside that Makefile, never the
+# source directory itself.
+clean: clean_reroot_seed
+clean_reroot_seed: .PHONY
+	${_+_}cd ${.CURDIR}/reroot_seed && ${MAKE} clean
