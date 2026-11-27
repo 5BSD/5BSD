@@ -1262,6 +1262,37 @@ capsule_engine_start(void)
 
 	capsule_assert_signal_shield();
 
+	/*
+	 * A retry after single-user: the file may have been repaired there.
+	 * Read it again; claims that changed are acquired before the old ones
+	 * are released, and the boot policy below is prepared from the new
+	 * file.
+	 */
+	if (capsule_mac_up && od.conffile[0] != '\0') {
+		struct capsule_config newcfg;
+
+		config_init_defaults(&newcfg);
+		if (config_load(&newcfg, od.conffile) != 0) {
+			boot_failed("Capsule: configuration rejected: %s: %s; "
+			    "entering single-user", od.conffile, strerror(errno));
+			config_free(&newcfg);
+			return;
+		}
+		if (newcfg.service_manager[0] == '\0') {
+			boot_failed("Capsule: configuration rejected: %s: "
+			    "service_manager is empty; entering single-user",
+			    od.conffile);
+			config_free(&newcfg);
+			return;
+		}
+		if (mac_capability_reload_claims(&newcfg) == -1)
+			warning("%s: some claim changes failed", od.conffile);
+		if (config_copy(&od.cfg, &newcfg) == -1)
+			warning("%s: cannot take the new configuration: %m",
+			    od.conffile);
+		config_free(&newcfg);
+	}
+
 	if (protected_crypto_prepare(&od.cfg) != 0) {
 		boot_failed("Capsule: boot crypto policy failed: %s; entering "
 		    "single-user", strerror(errno));
