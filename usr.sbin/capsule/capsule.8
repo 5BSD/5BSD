@@ -673,7 +673,10 @@ That single-user shell asks for root's password whatever
 .Xr ttys 5
 says about the console; if the password is locked or unknown, recovery is
 installation media.
-Leaving the shell (^D) tries the boot again.
+Leaving the shell (^D) tries the boot again, reading
+.Xr capsule.conf 5
+again; a claim of the new file that cannot be acquired, or an old one that
+cannot be released, fails that boot the same way.
 A single-user shell asked for otherwise
 .Pq Nm shutdown Cm now , Nm boot Fl s
 follows

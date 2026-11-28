@@ -148,7 +148,9 @@ on the console (`Capsule: configuration rejected: /etc/capsule.conf:
 converges does.  That single-user shell asks for root's password whatever
 /etc/ttys says about the console, so a tampered configuration does not buy
 an unauthenticated shell; with root's password locked or unknown, recovery
-is installation media. The file is read again when the shell exits (^D).
+is installation media. The file is read again when the shell exits (^D),
+and that boot fails the same way if a claim of the new file cannot be
+acquired or an old one cannot be released.
 The keys that matter to PID 1:
 
 | Key | Meaning | Default |

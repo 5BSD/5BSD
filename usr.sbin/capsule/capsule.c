@@ -106,6 +106,7 @@
 #include "protected_storage.h"
 #include "protected_crypto.h"
 #include "capsule_ctl.h"
+#include "commands.h"		/* config_apply_claims */
 #include "capsule_ambient.h"	/* capsule_ambient_pin (§21 fd hygiene) */
 #include "capsule_lifecycle.h"	/* capsule_lifecycle_decide/_permits */
 #include "capsule_plane.h"	/* capsule_plane_disabled */
@@ -1284,7 +1285,11 @@ capsule_engine_start(void)
 	 * A retry after single-user: the file may have been repaired there.
 	 * Read it again; claims that changed are acquired before the old ones
 	 * are released, and the boot policy below is prepared from the new
-	 * file.
+	 * file.  A claim that cannot be acquired, or a configuration that
+	 * cannot be taken, fails this boot as a failed claim fails the first
+	 * one: single-user again.  od.cfg's claims then record what the kernel
+	 * holds (the reload's effective set), so the next attempt reloads
+	 * from the truth.
 	 */
 	if (capsule_mac_up && od.conffile[0] != '\0') {
 		struct capsule_config newcfg;
@@ -1303,11 +1308,22 @@ capsule_engine_start(void)
 			config_free(&newcfg);
 			return;
 		}
-		if (mac_capability_reload_claims(&newcfg) == -1)
-			warning("%s: some claim changes failed", od.conffile);
-		if (config_copy(&od.cfg, &newcfg) == -1)
-			warning("%s: cannot take the new configuration: %m",
+		if (mac_capability_reload_claims(&newcfg) == -1) {
+			config_apply_claims(&newcfg);
+			boot_failed("Capsule: %s: some claims could not be "
+			    "acquired or released; entering single-user",
 			    od.conffile);
+			config_free(&newcfg);
+			return;
+		}
+		if (config_copy(&od.cfg, &newcfg) == -1) {
+			config_apply_claims(&newcfg);
+			boot_failed("Capsule: %s: cannot take the new "
+			    "configuration: %s; entering single-user",
+			    od.conffile, strerror(errno));
+			config_free(&newcfg);
+			return;
+		}
 		config_free(&newcfg);
 	}
 
