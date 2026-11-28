@@ -9,9 +9,10 @@
 void sb_nss_child_exec(const char *, int, int, int) __dead2;
 /*
  * The directory switchboard started in, open O_DIRECTORY|O_CLOEXEC, or -1:
- * what switchboard starts begins there.  switchboard.c sets it before it
- * changes to /var/crash (where its own core lands) once /etc/rc has run;
- * a test-local switchboard never changes directory and leaves it -1.
+ * what switchboard starts begins there.  switchboard.c sets it, then
+ * changes to /var/crash (where its own core lands), just before it sends
+ * READY; it is -1 until then, and stays -1 if either step fails.
+ * sb_nss_child_exec() changes to it before it closes inherited descriptors.
  */
 extern int sb_launch_cwd_fd;
 #endif
