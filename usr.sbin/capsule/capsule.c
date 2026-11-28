@@ -60,8 +60,11 @@
  *    program; honoring it again would exec-loop;
  *  - COMPAT_SYSV_INIT runlevels are not accepted (stock /sbin/init
  *    remains installed for that);
- *  - fatal errors and fatal signals reboot deliberately instead of
- *    exiting (a PID 1 exit panics the kernel).
+ *  - fatal signals reboot deliberately instead of exiting (a PID 1 exit
+ *    panics the kernel); a failure before the boot converges (a rejected
+ *    configuration or boot policy, a switchboard that cannot start or
+ *    dies) enters single-user with its reason on the console, and that
+ *    single-user asks for root's password whatever /etc/ttys says.
  */
 
 #include <sys/param.h>
@@ -75,6 +78,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <db.h>
@@ -103,6 +107,7 @@
 #include "protected_storage.h"
 #include "protected_crypto.h"
 #include "capsule_ctl.h"
+#include "commands.h"		/* config_apply_claims */
 #include "capsule_ambient.h"	/* capsule_ambient_pin (§21 fd hygiene) */
 #include "capsule_lifecycle.h"	/* capsule_lifecycle_decide/_permits */
 #include "capsule_plane.h"	/* capsule_plane_disabled */
@@ -128,22 +133,24 @@
 #define	STALL_TIMEOUT		30	/* wait N secs after warning */
 #define	DEATH_WATCH		10	/* wait N secs for procs to die */
 #define	DEATH_SCRIPT		120	/* wait for 2min for /etc/rc.shutdown */
-#define	WORLD_WATCH		30	/* wait N secs for switchboard to drain */
 #define	RESOURCE_RC		"daemon"
 #define	RESOURCE_WINDOW		"default"
 #define	RESOURCE_GETTY		"default"
 #define	SCRIPT_ARGV_SIZE	3
 
 static void capsule_handle(sig_t, ...);
+static void capsule_handle_info(void (*)(int, siginfo_t *, void *), ...);
 static void capsule_delset(sigset_t *, ...);
 
 static void stall(const char *, ...) __printflike(1, 2);
 static void warning(const char *, ...) __printflike(1, 2);
 static void emergency(const char *, ...) __printflike(1, 2);
 static void capsule_fatal(const char *, ...) __printflike(1, 2) __dead2;
+static void boot_failed(const char *, ...) __printflike(1, 2);
 static void disaster(int);
 static void revoke_ttys(void);
 static int  runshutdown(void);
+static int  shutdown_timeout(void);
 static char *strk(char *);
 static void runfinal(void);
 
@@ -169,7 +176,6 @@ static struct state_next catatonia(void);
 static struct state_next death(void);
 static struct state_next death_single(void);
 static struct state_next reroot(void);
-static struct state_next reroot_phase_two(void);
 
 static struct state_next run_script(const char *);
 
@@ -180,7 +186,6 @@ static bool Reboot = false;
 static int howto = RB_AUTOBOOT;
 
 static bool devfs = false;
-static char *init_path_argv0;
 
 static void transition(state_t) __dead2;
 static const char *get_current_state(void);
@@ -241,7 +246,7 @@ static char **construct_argv(char *);
 static void start_window_system(session_t *);
 static void collect_child(pid_t);
 static pid_t start_getty(session_t *);
-static void transition_handler(int);
+static void transition_handler(int, siginfo_t *, void *);
 static void alrm_handler(int);
 static void setsecuritylevel(int);
 static int getsecuritylevel(void);
@@ -263,14 +268,10 @@ capsule_main(int argc, char *argv[])
 {
 	state_t initial_transition = runcom;
 	char kenv_value[PATH_MAX];
-	int c, error;
+	int c, error, sig;
 	struct sigaction sa;
 	struct kevent kev;
 	sigset_t mask;
-
-	init_path_argv0 = strdup(argv[0]);
-	if (init_path_argv0 == NULL)
-		init_path_argv0 = __DECONST(char *, "/sbin/capsule");
 
 	/* Present as "Capsule" in ps/top -- PID 1, the plane's spine, not base
 	 * init. */
@@ -292,7 +293,7 @@ capsule_main(int argc, char *argv[])
 	 * PID 1 dispatch happens, but be explicit for safety. */
 	optreset = 1;
 	optind = 1;
-	while ((c = getopt(argc, argv, "dsfr")) != -1)
+	while ((c = getopt(argc, argv, "dsf")) != -1)
 		switch (c) {
 		case 'd':
 			devfs = true;
@@ -302,9 +303,6 @@ capsule_main(int argc, char *argv[])
 			break;
 		case 'f':
 			runcom_mode = FASTBOOT;
-			break;
-		case 'r':
-			initial_transition = reroot_phase_two;
 			break;
 		default:
 			warning("unrecognized flag '-%c'", c);
@@ -349,8 +347,8 @@ capsule_main(int argc, char *argv[])
 	 */
 	capsule_handle(disaster, SIGABRT, SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGSYS,
 	    SIGXCPU, SIGXFSZ, 0);
-	capsule_handle(transition_handler, SIGHUP, SIGINT, SIGEMT, SIGTERM, SIGTSTP,
-	    SIGUSR1, SIGUSR2, SIGWINCH, 0);
+	capsule_handle_info(transition_handler, SIGHUP, SIGINT, SIGEMT, SIGTERM,
+	    SIGTSTP, SIGUSR1, SIGUSR2, SIGWINCH, 0);
 	capsule_handle(alrm_handler, SIGALRM, 0);
 	sigfillset(&mask);
 	capsule_delset(&mask, SIGABRT, SIGFPE, SIGILL, SIGSEGV, SIGBUS, SIGSYS,
@@ -393,6 +391,21 @@ capsule_main(int argc, char *argv[])
 		    0, 0, NULL);
 		if (kevent(capsule_kq, &kev, 1, NULL, 0, NULL) == -1)
 			warning("kevent SIGCHLD: %m");
+		/*
+		 * The kernel's shutdown requests (shutdown_nice(9)) also wake
+		 * the loop.  transition_handler() runs before kevent() returns
+		 * the event, so a request that arrives between a loop's check
+		 * of requested_transition and its kevent() is not left waiting
+		 * for an unrelated event.
+		 */
+		for (sig = 1; sig < NSIG; sig++) {
+			if (capsule_lifecycle_signal_op(sig, SI_KERNEL) == 0)
+				continue;
+			EV_SET(&kev, sig, EVFILT_SIGNAL, EV_ADD | EV_ENABLE,
+			    0, 0, NULL);
+			if (kevent(capsule_kq, &kev, 1, NULL, 0, NULL) == -1)
+				warning("kevent signal %d: %m", sig);
+		}
 	} else
 		warning("kqueue: %m");
 
@@ -465,11 +478,13 @@ capsule_main(int argc, char *argv[])
 			free(s);
 	}
 
-	if (initial_transition != reroot_phase_two) {
-		error = unmount(_PATH_REROOT, MNT_FORCE);
-		if (error != 0 && errno != EINVAL)
-			warning("Cannot unmount %s: %m", _PATH_REROOT);
-	}
+	/*
+	 * Unmount reroot leftovers.  This runs after the reroot seed has
+	 * executed this program from the new root.
+	 */
+	error = unmount(_PATH_REROOT, MNT_FORCE);
+	if (error != 0 && errno != EINVAL)
+		warning("Cannot unmount %s: %m", _PATH_REROOT);
 
 	transition(initial_transition);
 	/* NOTREACHED */
@@ -492,6 +507,23 @@ capsule_handle(sig_t handler, ...)
 		sa.sa_flags = sig == SIGCHLD ? SA_NOCLDSTOP : 0;
 		sigaction(sig, &sa, NULL);
 	}
+	va_end(ap);
+}
+
+/* As capsule_handle(), for a handler that reads the signal's origin. */
+static void
+capsule_handle_info(void (*handler)(int, siginfo_t *, void *), ...)
+{
+	int sig;
+	struct sigaction sa;
+	va_list ap;
+	va_start(ap, handler);
+
+	sa.sa_sigaction = handler;
+	sa.sa_flags = SA_SIGINFO;
+	sigfillset(&sa.sa_mask);
+	while ((sig = va_arg(ap, int)) != 0)
+		sigaction(sig, &sa, NULL);
 	va_end(ap);
 }
 
@@ -539,9 +571,10 @@ emergency(const char *message, ...)
 }
 
 /*
- * An unrecoverable PID 1 error.  Stock init would exit here, which
- * panics the kernel.  Log, give the operator a chance to read the
- * console, then reboot deliberately.
+ * An unrecoverable PID 1 error: reboot(2) itself failed.  Stock init would
+ * exit here, which panics the kernel.  Log, give the operator a chance to
+ * read the console, then try the reboot again.  A failure before the
+ * boot converges enters single-user instead (boot_failed()).
  */
 static void
 capsule_fatal(const char *message, ...)
@@ -560,6 +593,29 @@ capsule_fatal(const char *message, ...)
 	 * exiting would panic with less information. */
 	for (;;)
 		sleep(STALL_TIMEOUT);
+}
+
+/*
+ * Why the boot failed before it converged, or empty.  single_user() prints
+ * it on the console and, while it is set, asks for root's password whatever
+ * /etc/ttys says about the console (owner decision 2026-11-26): the failure
+ * may be a tampered configuration, and an unauthenticated shell would run
+ * the system without the policy it was given.  establish_capsule() clears
+ * it for the next attempt.
+ */
+static char boot_failure[256];
+
+/* Record and log why the boot cannot go on; the caller enters single-user. */
+static void
+boot_failed(const char *message, ...)
+{
+	va_list ap;
+
+	va_start(ap, message);
+	vsnprintf(boot_failure, sizeof(boot_failure), message, ap);
+	va_end(ap);
+	emergency("%s", boot_failure);
+	BOOTTRACE("boot failed before convergence");
 }
 
 /*
@@ -682,57 +738,6 @@ write_stderr(const char *message)
 }
 
 static int
-read_file(const char *path, void **bufp, size_t *bufsizep)
-{
-	struct stat sb;
-	size_t bufsize;
-	void *buf;
-	ssize_t nbytes;
-	int error, fd;
-
-	fd = open(path, O_RDONLY);
-	if (fd < 0) {
-		emergency("%s: %m", path);
-		return (-1);
-	}
-
-	error = fstat(fd, &sb);
-	if (error != 0) {
-		emergency("fstat: %m");
-		close(fd);
-		return (error);
-	}
-
-	bufsize = sb.st_size;
-	buf = malloc(bufsize);
-	if (buf == NULL) {
-		emergency("malloc: %m");
-		close(fd);
-		return (-1);
-	}
-
-	nbytes = read(fd, buf, bufsize);
-	if (nbytes != (ssize_t)bufsize) {
-		emergency("read: %m");
-		close(fd);
-		free(buf);
-		return (-1);
-	}
-
-	error = close(fd);
-	if (error != 0) {
-		emergency("close: %m");
-		free(buf);
-		return (error);
-	}
-
-	*bufp = buf;
-	*bufsizep = bufsize;
-
-	return (0);
-}
-
-static int
 create_file(const char *path, const void *buf, size_t bufsize)
 {
 	ssize_t nbytes;
@@ -791,15 +796,13 @@ mount_tmpfs(const char *fspath)
 	return (0);
 }
 
+/* The static second-phase reroot program (sbin/reroot_seed). */
+extern char reroot_seed_start[], reroot_seed_end[];
+
 static struct state_next
 reroot(void)
 {
-	void *buf;
-	size_t bufsize;
 	int error;
-
-	buf = NULL;
-	bufsize = 0;
 
 	revoke_ttys();
 	runshutdown();
@@ -817,59 +820,21 @@ reroot(void)
 	}
 
 	/*
-	 * Copy the init binary into tmpfs, so that we can unmount
-	 * the old rootfs without committing suicide.
+	 * This program is dynamically linked: a copy of it could not run once
+	 * RB_REROOT unmounts the old root under its libraries.  Write the
+	 * static seed into tmpfs instead; it asks for the reroot and then
+	 * executes init_path from the new root, as init(8) does.
 	 */
-	error = read_file(init_path_argv0, &buf, &bufsize);
-	if (error != 0)
-		goto out;
 	error = mount_tmpfs(_PATH_REROOT);
 	if (error != 0)
 		goto out;
-	error = create_file(_PATH_REROOT_INIT, buf, bufsize);
+	error = create_file(_PATH_REROOT_INIT, reroot_seed_start,
+	    reroot_seed_end - reroot_seed_start);
 	if (error != 0)
 		goto out;
 
-	execl(_PATH_REROOT_INIT, _PATH_REROOT_INIT, "-r", NULL);
+	execl(_PATH_REROOT_INIT, _PATH_REROOT_INIT, NULL);
 	emergency("cannot exec %s: %m", _PATH_REROOT_INIT);
-
-out:
-	emergency("reroot failed; going to single user mode");
-	free(buf);
-	return (NEXT_STATE(single_user));
-}
-
-static struct state_next
-reroot_phase_two(void)
-{
-	char init_path[PATH_MAX], *path, *path_component;
-	size_t init_path_len;
-	int nbytes, error;
-
-	/*
-	 * Ask the kernel to mount the new rootfs.
-	 */
-	error = reboot(RB_REROOT);
-	if (error != 0) {
-		emergency("RB_REROOT failed: %m");
-		goto out;
-	}
-
-	nbytes = kenv(KENV_GET, "init_path", init_path, sizeof(init_path));
-	if (nbytes <= 0) {
-		init_path_len = sizeof(init_path);
-		error = sysctlbyname("kern.init_path",
-		    init_path, &init_path_len, NULL, 0);
-		if (error != 0) {
-			emergency("failed to retrieve kern.init_path: %m");
-			goto out;
-		}
-	}
-
-	path_component = init_path;
-	while ((path = strsep(&path_component, ":")) != NULL)
-		execl(path, path, NULL);
-	emergency("cannot exec init from %s: %m", init_path);
 
 out:
 	emergency("reroot failed; going to single user mode");
@@ -927,14 +892,28 @@ single_user(void)
 		 * it's the only tty that can be 'off' and 'secure'.
 		 */
 		typ = getttynam("console");
-		if (typ && (typ->ty_status & TTY_SECURE) == 0 &&
-		    pp && *pp->pw_passwd) {
+		/*
+		 * After a failed boot the password is required whatever the
+		 * console's entry says; with no usable password for root
+		 * (none, locked, no entry) nothing is accepted, and ^D tries
+		 * the boot again.
+		 */
+		if (boot_failure[0] != '\0') {
+			write_stderr(boot_failure);
+			write_stderr("\nThe root password is required.  If it "
+			    "is locked or unknown, recover from installation "
+			    "media.\n");
+		}
+		if (boot_failure[0] != '\0' ||
+		    (typ && (typ->ty_status & TTY_SECURE) == 0 &&
+		    pp && *pp->pw_passwd)) {
 			write_stderr(banner);
 			for (;;) {
 				clear = getpass("Password:");
 				if (clear == NULL || *clear == '\0')
 					_exit(0);
-				password = crypt(clear, pp->pw_passwd);
+				password = pp != NULL && *pp->pw_passwd != '\0' ?
+				    crypt(clear, pp->pw_passwd) : NULL;
 				explicit_bzero(clear, _PASSWORD_LEN);
 				if (password != NULL &&
 				    strcmp(password, pp->pw_passwd) == 0)
@@ -1070,6 +1049,22 @@ runcom(void)
 }
 
 /*
+ * A failed boot ends the boot: nothing has consumed the boot crypto and
+ * storage policy (SwitchBoard, if it ran, is gone), so release what was
+ * prepared from it.  The attempt after single-user reads capsule.conf
+ * again and prepares from that file, which may have been repaired there;
+ * keeping the first attempt's policy would refuse any change (EPERM) and
+ * fail that boot too.
+ */
+static void
+capsule_boot_release(void)
+{
+
+	protected_crypto_release();
+	protected_storage_release();
+}
+
+/*
  * Phase two of boot: bring up the Capsule capability engine, which starts
  * switchboard, which runs /etc/rc and the native services.  Because switchboard
  * now owns rc startup, PID 1 must not proceed to multi-user until switchboard
@@ -1082,17 +1077,25 @@ establish_capsule(void)
 {
 	int convergence;
 
+	boot_failure[0] = '\0';
 	capsule_engine_start();
 	if (!capsule_engine_up) {
-		/* No switchboard => nothing runs /etc/rc.  Recover. */
-		emergency("capability engine did not start; entering recovery");
+		/* No switchboard => nothing runs /etc/rc. */
+		if (boot_failure[0] == '\0')
+			boot_failed("Capsule: capability engine did not start; "
+			    "entering single-user");
+		capsule_boot_release();
 		return (NEXT_STATE(single_user));
 	}
 	convergence = capsule_await_convergence();
 	if (convergence > 0)
 		return (NEXT_STATE(requested_transition));
 	if (convergence < 0) {
-		emergency("switchboard did not converge; entering recovery");
+		boot_failed("Capsule: switchboard %s before the boot converged; "
+		    "entering single-user", bootstrap_lost_reason());
+		/* Stopped: the next attempt starts a new switchboard. */
+		capsule_world_stop();
+		capsule_boot_release();
 		return (NEXT_STATE(single_user));
 	}
 	/* Re-assert the signal shield now that /etc/rc has run (idempotent). */
@@ -1121,7 +1124,6 @@ static int
 capsule_await_convergence(void)
 {
 	struct kevent kev;
-	struct timespec ts;
 	int nev;
 
 	BOOTTRACE("awaiting switchboard convergence");
@@ -1146,14 +1148,13 @@ capsule_await_convergence(void)
 			return (-1);
 		}
 
-		if (capsule_kq < 0) {
-			sleep(1);
-			capsule_drain_children();
-			continue;
-		}
-		ts.tv_sec = 1;
-		ts.tv_nsec = 0;
-		nev = kevent(capsule_kq, NULL, 0, &kev, 1, &ts);
+		/*
+		 * Every state checked above changes in capsule_dispatch() or
+		 * in transition_handler(), each behind an event this kqueue
+		 * delivers: block until the next one.  capsule_engine_start()
+		 * has a kqueue, or the engine is not up and nothing waits here.
+		 */
+		nev = kevent(capsule_kq, NULL, 0, &kev, 1, NULL);
 		if (nev == -1) {
 			if (errno != EINTR)
 				warning("kevent awaiting convergence: %m");
@@ -1210,7 +1211,13 @@ capsule_engine_start(void)
 	if (capsule_engine_up)
 		return;
 	if (capsule_kq < 0) {
-		emergency("no kqueue; capability world unavailable");
+		boot_failed("Capsule: no kqueue; entering single-user");
+		return;
+	}
+	/* A switchboard left behind by capsule_world_stop() still runs. */
+	if (!bootstrap_is_stopped()) {
+		boot_failed("Capsule: switchboard (pid %d) of the previous boot "
+		    "would not die; entering single-user", (int)bootstrap_pid());
 		return;
 	}
 
@@ -1218,11 +1225,22 @@ capsule_engine_start(void)
 
 	if (!capsule_mac_up) {
 		conffile = CAPSULE_DEFAULT_CONFFILE;
-		if (conffile == NULL)
-			capsule_fatal("Capsule: cannot determine boot policy: %s", strerror(errno));
 		config_init_defaults(&od.cfg);
-		if (config_load(&od.cfg, conffile) != 0)
-			capsule_fatal("Capsule: configuration rejected: %s", conffile);
+		if (config_load(&od.cfg, conffile) != 0) {
+			boot_failed("Capsule: configuration rejected: %s: %s; "
+			    "entering single-user", conffile, strerror(errno));
+			return;
+		}
+		/*
+		 * Without a service manager nothing runs /etc/rc and nothing
+		 * would ever report convergence: PID 1 would wait forever.
+		 */
+		if (od.cfg.service_manager[0] == '\0') {
+			boot_failed("Capsule: configuration rejected: %s: "
+			    "service_manager is empty; entering single-user",
+			    conffile);
+			return;
+		}
 		/*
 		 * Daemon-personality keys (pidfile, control_socket, ...) are
 		 * accepted and unused here, so one file serves both
@@ -1260,8 +1278,8 @@ capsule_engine_start(void)
 
 		if (mac_capability_setup() == -1) {
 			CAPSULE_PROBE_CAPSULE_MAC_FAIL();
-			emergency("mac_capability unavailable; "
-			    "capability world disabled");
+			boot_failed("Capsule: mac_capability unavailable; "
+			    "entering single-user");
 			return;
 		}
 		CAPSULE_PROBE_CAPSULE_MAC_UP();
@@ -1270,20 +1288,72 @@ capsule_engine_start(void)
 
 	capsule_assert_signal_shield();
 
-	if (protected_crypto_prepare(&od.cfg) != 0)
-		capsule_fatal("Capsule: boot crypto policy failed: %s", strerror(errno));
+	/*
+	 * A retry after single-user: the file may have been repaired there.
+	 * Read it again; claims that changed are acquired before the old ones
+	 * are released, and the boot policy below is prepared from the new
+	 * file.  A claim that cannot be acquired, or a configuration that
+	 * cannot be taken, fails this boot as a failed claim fails the first
+	 * one: single-user again.  od.cfg's claims then record what the kernel
+	 * holds (the reload's effective set), so the next attempt reloads
+	 * from the truth.
+	 */
+	if (capsule_mac_up && od.conffile[0] != '\0') {
+		struct capsule_config newcfg;
 
-	if (protected_storage_prepare(&od.cfg) != 0)
-		capsule_fatal("Capsule: boot storage policy failed: %s", strerror(errno));
+		config_init_defaults(&newcfg);
+		if (config_load(&newcfg, od.conffile) != 0) {
+			boot_failed("Capsule: configuration rejected: %s: %s; "
+			    "entering single-user", od.conffile, strerror(errno));
+			config_free(&newcfg);
+			return;
+		}
+		if (newcfg.service_manager[0] == '\0') {
+			boot_failed("Capsule: configuration rejected: %s: "
+			    "service_manager is empty; entering single-user",
+			    od.conffile);
+			config_free(&newcfg);
+			return;
+		}
+		if (mac_capability_reload_claims(&newcfg) == -1) {
+			config_apply_claims(&newcfg);
+			boot_failed("Capsule: %s: some claims could not be "
+			    "acquired or released; entering single-user",
+			    od.conffile);
+			config_free(&newcfg);
+			return;
+		}
+		if (config_copy(&od.cfg, &newcfg) == -1) {
+			config_apply_claims(&newcfg);
+			boot_failed("Capsule: %s: cannot take the new "
+			    "configuration: %s; entering single-user",
+			    od.conffile, strerror(errno));
+			config_free(&newcfg);
+			return;
+		}
+		config_free(&newcfg);
+	}
+
+	if (protected_crypto_prepare(&od.cfg) != 0) {
+		boot_failed("Capsule: boot crypto policy failed: %s; entering "
+		    "single-user", strerror(errno));
+		return;
+	}
+
+	if (protected_storage_prepare(&od.cfg) != 0) {
+		boot_failed("Capsule: boot storage policy failed: %s; entering "
+		    "single-user", strerror(errno));
+		return;
+	}
 
 	od.shutting_down = false;
 	if (bootstrap_start(capsule_kq) == -1) {
 		if (bootstrap_issuer_refused() != 0)
-			warning("no authority issuer: %s; switchboard not "
+			boot_failed("no authority issuer: %s; switchboard not "
 			    "started; entering recovery",
 			    strerror(bootstrap_issuer_refused()));
 		else
-			warning("bootstrap: switchboard start failed; "
+			boot_failed("bootstrap: switchboard start failed; "
 			    "capability engine unavailable; entering recovery");
 		return;
 	}
@@ -1297,11 +1367,12 @@ capsule_engine_start(void)
 }
 
 /*
- * Translate an authenticated control-socket lifecycle request into a
- * state-machine transition.  The socket-ABI counterpart of
- * transition_handler(); the op-to-transition mapping is identical to
- * the signal mapping documented in the init behavior audit (section
- * 14), so both interfaces drive the same states.
+ * Translate a lifecycle request into a state-machine transition: an
+ * authenticated request switchboard relayed (capsule_lifecycle()), or a
+ * kernel shutdown request (transition_handler(), in signal context: this
+ * function touches only the state below and a probe).  The op-to-transition
+ * mapping is the signal mapping documented in the init behavior audit
+ * (section 14), so both drive the same states.
  */
 static void
 capsule_lifecycle_apply(int op)
@@ -1310,8 +1381,8 @@ capsule_lifecycle_apply(int op)
 	bool to_death, catatonia_ok;
 
 	/* States from which a shutdown request runs the full death
-	 * path (rc.shutdown etc.); otherwise the minimal one.  Matches
-	 * transition_handler(). */
+	 * path (rc.shutdown etc.); otherwise the minimal one, as in
+	 * init(8)'s transition_handler(). */
 	to_death = (current_state == read_ttys || current_state == multi_user ||
 	    current_state == clean_ttys || current_state == catatonia);
 	catatonia_ok = (current_state == runcom || current_state == read_ttys ||
@@ -1325,13 +1396,11 @@ capsule_lifecycle_apply(int op)
 	}
 
 	/*
-	 * Assign howto/Reboot outright (never |=): unlike the signal
-	 * handler, which fires once and tears down immediately, a control
-	 * request could arrive after a prior one, and OR-accumulated
-	 * flags from an un-torn-down earlier request would corrupt the
-	 * reboot mode.  The decision table sets set_howto/set_reboot so an
-	 * op leaves fields it does not own untouched (e.g. SINGLE clears
-	 * Reboot but keeps howto).
+	 * Assign howto/Reboot outright (never |=): a request can arrive
+	 * after a prior one that has not been torn down yet, and
+	 * OR-accumulated flags would corrupt the reboot mode.  The decision
+	 * table sets set_howto/set_reboot so an op leaves fields it does not
+	 * own untouched (e.g. SINGLE clears Reboot but keeps howto).
 	 */
 	if (a.set_howto)
 		howto = a.howto;
@@ -1379,6 +1448,13 @@ capsule_lifecycle(int op)
 		return (EPERM);
 	capsule_lifecycle_apply(op);
 	return (0);
+}
+
+bool
+capsule_lifecycle_pending(void)
+{
+
+	return (requested_transition != 0);
 }
 
 /*
@@ -1430,24 +1506,69 @@ capsule_drain_children(void)
 }
 
 /*
- * Stop the managed capability world with a bounded deadline:
- * graceful stop via bootstrap, SIGKILL through the retained procdesc
- * on timeout.  Runs after /etc/rc.shutdown (whose adapters may need
- * switchboard) and before the global process sweep.
+ * Arm (or re-arm) the world-stop bound: one EV_ONESHOT EVFILT_TIMER on the
+ * monotonic clock, ident and udata the address of a static.
+ */
+static bool
+world_watch_arm(int kq, void *watch, int seconds)
+{
+	struct kevent kev;
+
+	EV_SET(&kev, (uintptr_t)watch, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+	    NOTE_SECONDS, seconds, watch);
+	return (kevent(kq, &kev, 1, NULL, 0, NULL) != -1);
+}
+
+/*
+ * SwitchBoard outlived SIGKILL by DEATH_WATCH seconds: it is asleep where
+ * no signal reaches it (a hard NFS mount, say).  Say which process and
+ * where, as init(8)'s "some processes would not die" does for the sweep.
+ */
+static void
+world_stop_abandon(void)
+{
+	struct kinfo_proc kp;
+	size_t len;
+	pid_t pid;
+	int mib[4];
+
+	pid = bootstrap_pid();
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = pid;
+	len = sizeof(kp);
+	if (pid > 0 && sysctl(mib, nitems(mib), &kp, &len, NULL, 0) == 0 &&
+	    len == sizeof(kp))
+		warning("switchboard (pid %d) would not die %d seconds after "
+		    "SIGKILL (wchan \"%s\"); continuing the shutdown",
+		    (int)pid, DEATH_WATCH, kp.ki_wmesg);
+	else
+		warning("switchboard (pid %d) would not die %d seconds after "
+		    "SIGKILL; continuing the shutdown", (int)pid, DEATH_WATCH);
+}
+
+/*
+ * Stop the managed capability world: graceful stop via bootstrap, then
+ * SIGKILL through the retained procdesc when switchboard has not exited
+ * within kern.init_shutdown_timeout, the bound init(8) gives
+ * /etc/rc.shutdown.  After SIGKILL the same timer is armed again for
+ * init(8)'s DEATH_WATCH, the bound of its own SIGKILL sweep: a switchboard
+ * asleep where SIGKILL cannot reach it is reported and left behind, and
+ * the shutdown goes on.  switchboard's exit arrives as EVFILT_PROCDESC.
+ * Runs before the global process sweep.
  */
 static void
 capsule_world_stop(void)
 {
+	static char world_watch;	/* the timer's ident and udata */
 	struct kevent kev;
-	struct timespec ts;
-	time_t deadline;
-	int nev;
+	int nev, timeout;
+	bool armed, killed;
 
 	/* Even with no SwitchBoard running: the next start is a boot. */
 	bootstrap_world_stopped();
 	if (!capsule_engine_up && bootstrap_is_stopped())
-		return;
-	if (capsule_kq < 0)
 		return;
 
 	CAPSULE_PROBE_CAPSULE_WORLD_STOP();
@@ -1455,48 +1576,65 @@ capsule_world_stop(void)
 	od.shutting_down = true;
 	bootstrap_stop();
 
-	deadline = time(NULL) + WORLD_WATCH;
-	while (!bootstrap_is_stopped() && time(NULL) < deadline) {
-		ts.tv_sec = 1;
-		ts.tv_nsec = 0;
-		nev = kevent(capsule_kq, NULL, 0, &kev, 1, &ts);
+	armed = killed = false;
+	timeout = 0;
+	if (!bootstrap_is_stopped()) {
+		timeout = shutdown_timeout();
+		armed = world_watch_arm(capsule_kq, &world_watch, timeout);
+		if (!armed) {
+			warning("switchboard stop timer: %m; killing");
+			bootstrap_signal(SIGKILL);
+			killed = true;
+			armed = world_watch_arm(capsule_kq, &world_watch,
+			    DEATH_WATCH);
+			if (!armed) {
+				warning("switchboard kill timer: %m; "
+				    "continuing the shutdown");
+				goto out;
+			}
+		}
+	}
+	while (!bootstrap_is_stopped()) {
+		nev = kevent(capsule_kq, NULL, 0, &kev, 1, NULL);
 		if (nev == -1) {
 			if (errno == EINTR)
 				continue;
 			warning("kevent during world stop: %m");
 			break;
 		}
-		if (nev > 0) {
-			if (kev.filter == EVFILT_SIGNAL &&
-			    (int)kev.ident == SIGCHLD)
-				capsule_drain_children();
-			else
-				capsule_dispatch(&kev);
-		}
+		if (nev == 0)
+			continue;
+		if (kev.filter == EVFILT_TIMER && kev.udata == &world_watch) {
+			armed = false;
+			if (killed) {
+				world_stop_abandon();
+				break;
+			}
+			CAPSULE_PROBE_CAPSULE_WORLD_KILL();
+			warning("switchboard did not stop in %d seconds; "
+			    "killing", timeout);
+			bootstrap_signal(SIGKILL);
+			killed = true;
+			armed = world_watch_arm(capsule_kq, &world_watch,
+			    DEATH_WATCH);
+			if (!armed) {
+				warning("switchboard kill timer: %m; "
+				    "continuing the shutdown");
+				break;
+			}
+		} else if (kev.filter == EVFILT_SIGNAL &&
+		    (int)kev.ident == SIGCHLD)
+			capsule_drain_children();
+		else
+			capsule_dispatch(&kev);
 		capsule_drain_children();
 	}
-
-	if (!bootstrap_is_stopped()) {
-		CAPSULE_PROBE_CAPSULE_WORLD_KILL();
-		warning("switchboard did not stop in %d seconds; killing",
-		    WORLD_WATCH);
-		bootstrap_signal(SIGKILL);
-		deadline = time(NULL) + 5;
-		while (!bootstrap_is_stopped() && time(NULL) < deadline) {
-			ts.tv_sec = 1;
-			ts.tv_nsec = 0;
-			nev = kevent(capsule_kq, NULL, 0, &kev, 1, &ts);
-			if (nev > 0) {
-				if (kev.filter == EVFILT_SIGNAL &&
-				    (int)kev.ident == SIGCHLD)
-					capsule_drain_children();
-				else
-					capsule_dispatch(&kev);
-			}
-			capsule_drain_children();
-		}
+	if (armed) {
+		EV_SET(&kev, (uintptr_t)&world_watch, EVFILT_TIMER, EV_DELETE,
+		    0, 0, NULL);
+		(void)kevent(capsule_kq, &kev, 1, NULL, 0, NULL);
 	}
-
+out:
 	capsule_engine_up = false;
 	CAPSULE_PROBE_CAPSULE_WORLD_STOPPED();
 	BOOTTRACE("capability world stopped");
@@ -2129,22 +2267,40 @@ boottrace_transition(int sig)
 }
 
 /*
- * Catch a legacy init(8) lifecycle signal and IGNORE it (docs/lifecycle-
- * capability-design.md, P4b).  The signal-driven lifecycle ABI is retired: a
- * transition is driven only through the capability plane (capsulectl(8) ->
- * switchboard -> capsule_lifecycle() -> capsule_lifecycle_apply()) or, degraded,
- * reboot(2), the kernel escape.  These signals are caught here — rather than
- * left at SIG_DFL, which would terminate/stop PID 1 — so a userland
- * kill(1, SIG*) can never drive a transition.  This closes the ambient signal
- * door for everyone, including root (whom the MAC signal shield cannot bind);
- * root retains only the reboot(2) authority the kernel already grants it.
+ * Catch a legacy init(8) lifecycle signal (docs/lifecycle-capability-
+ * design.md, P4b).  The signal-driven lifecycle ABI is retired for userland:
+ * an administrator's transition goes through the capability plane
+ * (capsulectl(8) -> switchboard -> capsule_lifecycle() ->
+ * capsule_lifecycle_apply()) or, degraded, reboot(2), the kernel escape.
+ * These signals are caught here, rather than left at SIG_DFL, which would
+ * terminate or stop PID 1, so a userland kill(1, SIG*) never drives a
+ * transition.  That closes the ambient signal door for everyone, including
+ * root (whom the MAC signal shield cannot bind); root retains only the
+ * reboot(2) authority the kernel already grants it.
+ *
+ * The kernel's own shutdown requests are not userland's: shutdown_nice(9)
+ * signals init(8) for the ACPI power button, a critical temperature, the
+ * console's halt, power-off and reboot keys and a hypervisor's shutdown
+ * request.  They carry SI_KERNEL and are honoured with init(8)'s mapping
+ * (capsule_lifecycle_signal_op()).  SI_KERNEL means kernel-originated, not
+ * unrequested: root can also have the kernel send one, through an RCTL
+ * signal action on PID 1 (and through pdkill(2), had anyone a descriptor
+ * for PID 1).  init(8) receives the same signals, and they give root
+ * nothing beyond its reboot(2) authority.
  */
 static void
-transition_handler(int sig)
+transition_handler(int sig, siginfo_t *si, void *ctx __unused)
 {
+	int op;
 
+	op = capsule_lifecycle_signal_op(sig, si->si_code);
+	if (op == 0) {
+		BOOTTRACE("signal %d from %s refused: not from the kernel",
+		    sig, get_current_state());
+		return;
+	}
 	boottrace_transition(sig);
-	/* Intentionally no state change: the signal lifecycle ABI is closed. */
+	capsule_lifecycle_apply(op);
 }
 
 /*
@@ -2457,7 +2613,6 @@ runshutdown(void)
 	pid_t pid, wpid;
 	int status;
 	int shutdowntimeout;
-	size_t len;
 	char *argv[SCRIPT_ARGV_SIZE];
 	struct stat sb;
 
@@ -2490,10 +2645,7 @@ runshutdown(void)
 		return -1;
 	}
 
-	len = sizeof(shutdowntimeout);
-	if (sysctlbyname("kern.init_shutdown_timeout", &shutdowntimeout, &len,
-	    NULL, 0) == -1 || shutdowntimeout < 2)
-		shutdowntimeout = DEATH_SCRIPT;
+	shutdowntimeout = shutdown_timeout();
 	alarm(shutdowntimeout);
 	clang = false;
 	do {
@@ -2549,6 +2701,23 @@ runshutdown(void)
 		warning("%s returned status %d", _PATH_RUNDOWN, status);
 
 	return status;
+}
+
+/*
+ * init(8)'s bound on the shutdown work it waits for: kern.init_shutdown_timeout
+ * seconds, DEATH_SCRIPT when unset or below 2.
+ */
+static int
+shutdown_timeout(void)
+{
+	int timeout;
+	size_t len;
+
+	len = sizeof(timeout);
+	if (sysctlbyname("kern.init_shutdown_timeout", &timeout, &len,
+	    NULL, 0) == -1 || timeout < 2)
+		timeout = DEATH_SCRIPT;
+	return (timeout);
 }
 
 static char *

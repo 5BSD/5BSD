@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include "nss_child.h"
 
+int sb_launch_cwd_fd = -1;
+
 /* No NSS, allocation, logging, atfork callbacks, or library cleanup here.
  * Closing libservice's inventory alone would leave other descriptor and
  * attached authority. Start a fresh image with only the selected stdio. */
@@ -26,6 +28,9 @@ sb_nss_child_exec(const char *helper, int input, int output, int diagnostic)
 	if (syscall(SYS_cap_process, CAP_AUTH_CLEAR, -1, 0, NULL) == -1 ||
 	    syscall(SYS_cap_process, MAC_CAP_PROCESS_CLEAR, -1, 0, NULL) == -1 ||
 	    procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_CTL, &state) == -1)
+		_exit(126);
+	/* Before closefrom(), which closes the start directory too. */
+	if (sb_launch_cwd_fd >= 0 && fchdir(sb_launch_cwd_fd) == -1)
 		_exit(126);
 	if (dup2(input, STDIN_FILENO) == -1 ||
 	    dup2(output, STDOUT_FILENO) == -1 ||

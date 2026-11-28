@@ -58,6 +58,7 @@
 
 
 #include "switchboard.h"
+#include "nss_child.h"
 #include "account_nss.h"
 #include "management.h"
 #include "authority.h"
@@ -414,6 +415,9 @@ child_exec(struct svc_manifest *m, int child_channel_fd,
 
 	/* A managed context contains only this launch's manifest grants. */
 	if (syscall(SYS_cap_process, CAP_AUTH_INSTALL, authority_fd, 0, NULL) == -1)
+		_exit(126);
+	/* Where switchboard started, not /var/crash (sb_launch_cwd_fd). */
+	if (sb_launch_cwd_fd >= 0 && fchdir(sb_launch_cwd_fd) == -1)
 		_exit(126);
 	close(authority_fd);
 
@@ -1085,6 +1089,9 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 				_exit(126);
 			close(authority_fd);
 		}
+		/* Where switchboard started, not /var/crash (sb_launch_cwd_fd). */
+		if (sb_launch_cwd_fd >= 0 && fchdir(sb_launch_cwd_fd) == -1)
+			_exit(126);
 
 		/* Console units use the controlling terminal; others use /dev/null. */
 		nullfd = -1;

@@ -4,6 +4,7 @@
 #include <sys/cap_authority.h>
 #include <sys/cap_process.h>
 #include <sys/procdesc.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
@@ -16,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "nss_child.h"
 #include "nss_exchange.h"
 
 static void
@@ -144,6 +146,32 @@ ATF_TC_BODY(inherited_discovery, tc)
 	ATF_REQUIRE_EQ(after.generation, info.generation);
 	ATF_REQUIRE_EQ(after.identity, info.identity);
 }
+/*
+ * After READY switchboard runs in /var/crash and keeps the directory it
+ * started in open as sb_launch_cwd_fd (switchboard.c), which the helper
+ * child changes to before it closes every inherited descriptor.  A lookup
+ * then must still work: with the change after closefrom() the child failed
+ * with EBADF (exit 126) and every isolated-mode lookup with EIO.
+ */
+ATF_TC(lookup_after_ready);
+ATF_TC_HEAD(lookup_after_ready, tc)
+{
+	atf_tc_set_md_var(tc, "timeout", CASE_TIMEOUT);
+}
+ATF_TC_BODY(lookup_after_ready, tc)
+{
+	char start[PATH_MAX];
+
+	require_kernel();
+	ATF_REQUIRE(getcwd(start, sizeof(start)) != NULL);
+	sb_launch_cwd_fd = open(start, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ATF_REQUIRE(sb_launch_cwd_fd >= 3);
+	ATF_REQUIRE(mkdir("elsewhere", 0755) == 0);
+	ATF_REQUIRE(chdir("elsewhere") == 0);
+	probe(tc);
+	ATF_REQUIRE(close(sb_launch_cwd_fd) == 0);
+	sb_launch_cwd_fd = -1;
+}
 ATF_TC_WITHOUT_HEAD(real_account_lookup);
 ATF_TC_BODY(real_account_lookup, tc)
 {
@@ -170,6 +198,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, clean_exec);
 	ATF_TP_ADD_TC(tp, inherited_authority);
 	ATF_TP_ADD_TC(tp, inherited_discovery);
+	ATF_TP_ADD_TC(tp, lookup_after_ready);
 	ATF_TP_ADD_TC(tp, real_account_lookup);
 	return (atf_no_error());
 }

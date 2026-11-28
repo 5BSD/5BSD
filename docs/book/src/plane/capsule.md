@@ -132,14 +132,30 @@ accepted; the stock `/sbin/init` remains for that.
 
 Shutdown mirrors boot: revoke ttys, run `/etc/rc.shutdown` while switchboard is
 still available (its rc adapters may need it), stop the capability world
-through switchboard's process descriptor with a `WORLD_WATCH` (30 s) deadline
-and a SIGKILL escalation, global SIGTERM and SIGKILL sweep, `/etc/rc.final`,
-`reboot(2)`.
+through switchboard's process descriptor (SIGTERM, then SIGKILL if it has not
+exited within `kern.init_shutdown_timeout` seconds, the bound init(8) gives
+`/etc/rc.shutdown`, timed on the monotonic clock; after SIGKILL Capsule waits
+another `DEATH_WATCH` (10) seconds, init(8)'s bound for its own SIGKILL
+sweep, and a switchboard asleep where SIGKILL does not reach it, a hard NFS
+mount say, is logged with its pid and wait channel ("switchboard (pid N)
+would not die 10 seconds after SIGKILL") and left behind; a later boot
+attempt from single-user refuses to start a second one), global SIGTERM and
+SIGKILL sweep, `/etc/rc.final`, `reboot(2)`.
 
 ## What Capsule holds
 
-Capsule reads `/etc/capsule.conf` (UCL, optional, defaults compiled in; syntax
-errors are fatal). The keys that matter to PID 1:
+Capsule reads `/etc/capsule.conf` (UCL, optional, defaults compiled in). A
+file it rejects (an empty `service_manager` included), or a boot crypto or
+storage policy it cannot apply, ends the boot in single-user with the reason
+on the console (`Capsule: configuration rejected: /etc/capsule.conf:
+<reason>; entering single-user`), as every failure before the boot
+converges does.  That single-user shell asks for root's password whatever
+/etc/ttys says about the console, so a tampered configuration does not buy
+an unauthenticated shell; with root's password locked or unknown, recovery
+is installation media. The file is read again when the shell exits (^D),
+and that boot fails the same way if a claim of the new file cannot be
+acquired or an old one cannot be released.
+The keys that matter to PID 1:
 
 | Key | Meaning | Default |
 |---|---|---|
@@ -181,7 +197,7 @@ not a socket. The opcodes are the ones in `lib/libcapsulert/capsule_ctl.h`:
 | `poweroff` | `CTL_OP_POWEROFF` | `RB_HALT|RB_POWEROFF` |
 | `powercycle` | `CTL_OP_POWERCYCLE` | `RB_POWERCYCLE` |
 | `single` | `CTL_OP_SINGLE` | shutdown to single-user |
-| `reroot` | `CTL_OP_REROOT` | `RB_REROOT` |
+| `reroot` | `CTL_OP_REROOT` | `RB_REROOT`, through the static reroot seed (`sbin/reroot_seed`) as in init(8) |
 | `rescan` | `CTL_OP_RESCAN` | reread `/etc/ttys` (was SIGHUP) |
 | `catatonia` | `CTL_OP_CATATONIA` | stop new logins (was SIGTSTP) |
 | `status` | `CTL_OP_STATUS` | spine reachability and unit count |
@@ -233,7 +249,7 @@ to this route; they run once the GENERIC-TEST issuer tier exists, and until
 then they skip for want of a unit issuer. As PID 1 the key has no effect, and
 Capsule prints a notice on the console at boot when it is set.
 
-## Signals Capsule ignores
+## Lifecycle signals
 
 The default integrity flags, `CP_SF_SIGKILL` and `CP_SF_SIGCONT` among them,
 go on at engine start. Once the mac_capability device is up, and before
@@ -243,15 +259,33 @@ go on at engine start. Once the mac_capability device is up, and before
 convergence. A userland
 `kill(1, SIG*)` from any foreign nonce is denied by the kernel. Because the MAC
 signal shield cannot bind root the same way, the legacy transition signals
-(`SIGHUP`, `SIGINT`, `SIGTERM`, `SIGTSTP`, `SIGUSR1`, `SIGUSR2`, `SIGWINCH`)
-are also caught by a handler that records a boottrace entry and changes no
-state (`transition_handler()`). Both doors are closed. Root keeps only the
-`reboot(2)` authority the kernel already grants it.
+(`SIGHUP`, `SIGINT`, `SIGEMT`, `SIGTERM`, `SIGTSTP`, `SIGUSR1`, `SIGUSR2`,
+`SIGWINCH`) are also caught by a handler (`transition_handler()`) that
+changes no state for a signal sent with `kill(2)`, `sigqueue(2)` or
+`thr_kill(2)` (`si_code` other than `SI_KERNEL`); it records a boottrace
+entry. Both doors are closed to those calls. Root keeps the `reboot(2)`
+authority the kernel already grants it, and what it can arrange through the
+kernel below.
 
-Kernel-internal signalling is unaffected: `SIGCHLD` reaping, `SIGALRM`
-shutdown timeouts, and `pdkill(2)` through the switchboard process descriptor
-all keep working under the full shield. `init N` (telinit) is a signal path
-and silently no-ops under Capsule.
+The kernel's own shutdown requests are honoured. `shutdown_nice(9)` signals
+PID 1 for the ACPI power button and a critical ACPI temperature, the
+console's halt, power-off and reboot keys, and a Xen or Hyper-V guest
+shutdown request; the shield does not apply to signals the kernel generates,
+and they carry `SI_KERNEL`. That marks a kernel-originated signal, not an
+unrequested one: root can also have the kernel send one, through an RCTL
+signal action on PID 1 (`rctl -a process:1:openfiles:sigusr2=1` powers the
+system off) or through `pdkill(2)` on a process descriptor for PID 1, of
+which none exists. init(8) receives the same signals, and they give root
+nothing that `reboot(2)` and `capsulectl` do not. Capsule maps
+them as init(8) does: `SIGUSR2` powers off, `SIGUSR1` halts, `SIGWINCH`
+power-cycles and `SIGINT` reboots, each through the same death path as the
+`capsulectl` request (`capsule_lifecycle_signal_op()` in
+`usr.sbin/capsule/capsule_lifecycle.h`). The wait loops also watch these
+signals with `EVFILT_SIGNAL`, so a request that arrives just before a loop
+blocks still wakes it. `SIGCHLD` reaping, `SIGALRM` shutdown timeouts, and
+`pdkill(2)` through the switchboard process descriptor keep working under the
+full shield. `init N` (telinit) is a signal path and silently no-ops under
+Capsule.
 
 `SIGABRT`, `SIGSEGV` and the other disaster signals reboot deliberately
 rather than exiting, because a PID 1 exit panics the kernel.
@@ -266,6 +300,8 @@ single source of truth for lifecycle (`usr.sbin/capsule/bootstrap.c`,
 
 | Condition | Action |
 |---|---|
+| the boot had not converged, Capsule is PID 1 and has accepted no lifecycle request | no restart: `Capsule: switchboard killed by signal N before the boot converged; entering single-user`; that single-user asks for root's password whatever /etc/ttys says (as for every failed boot) |
+| the boot had converged, Capsule is PID 1 and has accepted no lifecycle request (that would make the exit part of an orderly shutdown) | fatal: `bootstrap: switchboard killed by signal N after boot; rebooting` (or `exited with status N`), then the ordinary reboot path (death sweep, `/etc/rc.shutdown`, `/etc/rc.final`, `reboot(2)`), which reaches only what runs outside switchboard's tree: the kernel has already killed the units with it; the rows below are the daemon personality's |
 | switchboard ran at least 5 s (`BOOTSTRAP_MIN_UPTIME`) | crash counter reset, immediate restart |
 | died within 5 s | delay `1 << (count - 1)` s, capped at 30 s (`BOOTSTRAP_MAX_DELAY`) |
 | 10 consecutive fast failures (`BOOTSTRAP_MAX_FAILURES`) | circuit breaker trips; `bootstrap: switchboard failed 10 times, giving up` |
@@ -296,11 +332,12 @@ descriptor. While Capsule owns the channel it refuses a switchboard's own
 route (`CAPSULE_OP_SET_AMBIENT_LOOKUP` answers `EEXIST`).
 See [Discovery and the Lookup Channel](discovery-and-lookup.md).
 
-If the breaker trips before convergence, `establish_capsule()` logs
-`switchboard did not converge; entering recovery` and drops to the
-single-user shell. After convergence it leaves the system in multi-user with
-rc-started services running and the plane down; `Capsule engine started;
-switchboard pid N` in the log marks each successful start.
+As PID 1, Capsule never restarts switchboard: before convergence its loss is
+a failed boot (single-user, authenticated), after it a reboot (the first two
+rows), and a switchboard that dies again in the boot after that reboot ends
+in single-user, so the machine cannot loop. The restart policy is the daemon
+personality's. `Capsule engine started; switchboard pid N` in the log marks
+each successful start.
 
 ## Coexistence with rc
 

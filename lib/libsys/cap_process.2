@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 19, 2026
+.Dd November 26, 2026
 .Dt CAP_PROCESS 2
 .Os
 .Sh NAME
@@ -306,6 +306,20 @@ at every exec commit,
 when exclusion is cleared otherwise, and
 .Fn refuse pid reason errno
 on every refusal.
+.Sh SET-ID STATUS
+An exec that runs an image with a software authority installed is treated
+as set-id, although no user or group ID changes:
+.Xr issetugid 2
+returns 1, and the run-time linker runs in its secure mode.
+Whether such a process may dump core is
+.Va kern.sugid_coredump ,
+as for a setuid program.
+Only a process with the verified Core role whose real and effective user
+IDs are 0 may dump core while
+.Va kern.authority_coredump
+is 1 (the default), as long as no ID changes later; a registered
+application never does; see
+.Xr core 5 .
 .Sh RETURN VALUES
 GET and ORIGIN_EXPORT return a descriptor on success.
 Other operations return
@@ -333,5 +347,6 @@ The INFO output address is invalid.
 .Xr closefrom 2 ,
 .Xr execve 2 ,
 .Xr fork 2 ,
+.Xr issetugid 2 ,
 .Xr libservice 3 ,
 .Xr dq 4

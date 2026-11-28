@@ -18,6 +18,8 @@
 
 static int step, fail_step, original[4];
 static struct stat expected[3];
+static bool check_cwd;
+static struct stat expected_cwd;
 static void
 check(bool condition)
 {
@@ -82,6 +84,10 @@ execute_helper(const char *path, char *const argv[], char *const env[])
 		errno = 0;
 		check(fcntl(original[i], F_GETFD) == -1 && errno == EBADF);
 	}
+	/* The helper begins in switchboard's start directory. */
+	if (check_cwd)
+		check(stat(".", &st) == 0 && st.st_dev == expected_cwd.st_dev &&
+		    st.st_ino == expected_cwd.st_ino);
 	if (fail_step == step) { errno = ENOENT; return (-1); }
 	return (execve(path, argv, env));
 }
@@ -144,9 +150,31 @@ ATF_TC_BODY(setup_failures, tc)
 	run_child(8, false);
 	run_child(0, true);
 }
+/*
+ * After READY sb_launch_cwd_fd is switchboard's start directory, open and
+ * >= 3 (switchboard.c).  The child changes to it before closefrom() closes
+ * it; changed after, the fchdir() failed with EBADF and the child exited
+ * 126 at step 7.
+ */
+ATF_TC_WITHOUT_HEAD(start_directory);
+ATF_TC_BODY(start_directory, tc)
+{
+	char start[] = "start.XXXXXX";
+
+	ATF_REQUIRE(mkdtemp(start) != NULL);
+	ATF_REQUIRE(stat(start, &expected_cwd) == 0);
+	sb_launch_cwd_fd = open(start, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ATF_REQUIRE(sb_launch_cwd_fd >= 3);
+	check_cwd = true;
+	run_child(0, false);
+	check_cwd = false;
+	ATF_REQUIRE(close(sb_launch_cwd_fd) == 0);
+	sb_launch_cwd_fd = -1;
+}
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, child_setup);
+	ATF_TP_ADD_TC(tp, start_directory);
 	ATF_TP_ADD_TC(tp, setup_failures);
 	return (atf_no_error());
 }

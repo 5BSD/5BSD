@@ -390,7 +390,19 @@ and
 .Fn mpo_proc_check_core
 denies the dump with
 .Er EPERM
-.Pq Dv CP_SF_CORE .
+.Pq Dv CP_SF_CORE ,
+and for every process descended from a
+.Dv PD_PROTECTED
+.Xr pdfork 2
+whatever its flags.
+.Xr switchboard 8
+is neither: it leaves
+.Dv CP_SF_CORE
+out of its shield, and
+.Xr capsule 8
+starts it without
+.Dv PD_PROTECTED ,
+so its core is kept.
 .Pp
 Self-restrictions are enforced on the shielded process itself by
 .Fn mpo_priv_check

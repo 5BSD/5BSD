@@ -322,15 +322,31 @@ script also sets `debug.mac_capability.test_issuer_fail_init` (with
 next SwitchBoard start fails after it anchors; `LOADER_EXTRA` with
 `vm_reroot_variant="plain"` selects the plain reroot.
 `tests/sys/mac_capability/switchboard_no_issuer_reroot.sh` is the same kind of
-extra script for SwitchBoard starts and restarts under Capsule: the loader
-variable `sb_case` is `plain`, `crash` (SwitchBoard killed after boot; no
-/etc/rc replay, existing shells keep their route), `next` (the issuer Capsule
-creates in advance for the next start fails once), `refused` (it keeps failing:
-the restart is refused and PID 1 enters single-user) or `firstboot` (the first
-create fails: recovery).  The killing cases need `switchboard_test_no_sigkill="1"`,
-which a test kernel's Capsule turns into the test-only
-`SWITCHBOARD_TEST_SHIELD_NO_SIGKILL`; `refused` and `firstboot` end in
-single-user, so the host reads their result from the serial log.
+extra script for SwitchBoard starts under Capsule: the loader
+variable `sb_case` is `plain`, `next` (the issuer Capsule
+creates in advance for the next start fails once) or `firstboot` (the first
+create fails: recovery).  `firstboot` ends in
+single-user, so the host reads its result from the serial log; that
+single-user asks for root's password, so the run also takes
+`SINGLE_USER_PASSWORDS=sbnoissuer`.  Killing
+SwitchBoard after boot reboots the system (capsule(8)), so the former `crash`
+and `refused` cases are retired; `capsule_pid1_sb_crash_core.sh` and
+`capsule_pid1_sb_kill.sh` pin the reboot.  The other
+`tests/sys/mac_capability/capsule_pid1_*.sh` extra scripts pin the rest of
+Capsule's PID-1 duties, each judged from its `PIN_*` console lines because it
+ends the guest's boot: `capsule_pid1_power.sh` (a kernel shutdown request,
+with `EXTRA_DIR=tests/sys/mac_capability/capsule_pid1_extra`),
+`capsule_pid1_reroot.sh` (`reboot -r` under Capsule),
+`capsule_pid1_world_stop.sh` (the `kern.init_shutdown_timeout` bound on
+stopping SwitchBoard), `capsule_pid1_secure_single.sh` (`shutdown now` on a
+console /etc/ttys marks secure gives the single-user shell without a
+password, with `SINGLE_USER_SHELL=/root/vm-extra.sh`), and, as a `REROOT=1`
+extra script, `capsule_pid1_policy_single.sh` (a rejected `capsule.conf`
+enters single-user with its reason and asks for root's password; the loader
+variable `pin_case` is `badconf` or `nosm`; with
+`SINGLE_USER_SHELL=/root/vm-extra.sh` and
+`SINGLE_USER_PASSWORDS="wrongpw pinpw1"`, a wrong password first).  The crash, kill and world-stop
+scripts need `LOADER_EXTRA='dtraceall_load="YES"'`.
 `usr.sbin/switchboard/tests/rc_units_reroot_test.sh` is the extra script of
 the SwitchBoard init pins (`switchboard-init-rescope.md`, SR0) that need boot
 configuration or a transition: the loader variable `srcpin_case` is `boot`

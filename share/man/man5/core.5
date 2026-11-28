@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd July 17, 2025
+.Dd November 26, 2026
 .Dt CORE 5
 .Os
 .Sh NAME
@@ -115,6 +115,33 @@ changed to generate a core dump by setting the
 variable
 .Va kern.sugid_coredump
 to 1.
+.Pp
+A process whose exec installed a software authority
+.Pq Xr cap_process 2
+is treated as set-id as well, although no user or group ID changed, and
+.Va kern.sugid_coredump
+governs its corefile as it does a setuid program's.
+The one exception is a process that runs with the verified Core role
+.Pq base exclusion, Xr switchboard 8
+and whose real and effective user IDs are 0: as long as no ID changes
+later, it may create a corefile when the
+.Xr sysctl 8
+variable and loader tunable
+.Va kern.authority_coredump
+is 1, whatever
+.Va kern.sugid_coredump
+says.
+The corefile is mode 0600 and owned by root.
+The default is 1 on every kernel, GENERIC and GENERIC-NODEBUG alike.
+A registered application's authority, which any user may run, never gets
+this exception, nor does any process run by another user.
+Real setuid and setgid programs stay governed by
+.Va kern.sugid_coredump .
+A capprotect shield with
+.Dv CP_SF_CORE
+.Pq Xr mac_capability_capprotect 4
+still refuses the corefile.
+As for every set-id process, an existing corefile is not overwritten.
 .Pp
 Corefiles can be compressed by the kernel if one of the following items
 are included in the kernel configuration file:

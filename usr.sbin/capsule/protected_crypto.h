@@ -4,5 +4,7 @@
 #define CAPSULE_PROTECTED_CRYPTO_H
 struct capsule_config;
 int protected_crypto_prepare(const struct capsule_config *);
+/* A failed boot ends the boot: the next attempt prepares afresh. */
+void protected_crypto_release(void);
 int protected_crypto_open(const char *);
 #endif

@@ -970,8 +970,17 @@ struct proc {
 #define	P2_DQOWNER		0x40000000	/* Has opened a dq(4) queue;
 						   never cleared, not
 						   inherited. */
+#define	P2_AUTHSETID		0x80000000	/* P_SUGID only because an
+						   exec installed a software
+						   authority, every id
+						   unchanged; cleared by any
+						   other setsugid().
+						   Inherited with P_SUGID. */
 
 #define	P_CAP_EXCLUDED(p)	(((p)->p_flag2 & P2_CAP_EXCLUDED) != 0)
+/* P_SUGID for a reason other than an authority-bearing exec alone. */
+#define	P_SUGID_IDS(p)		(((p)->p_flag & P_SUGID) != 0 &&	\
+				    ((p)->p_flag2 & P2_AUTHSETID) == 0)
 
 /* Flags protected by proctree_lock, kept in p_treeflags. */
 #define	P_TREE_ORPHANED		0x00000001	/* Reparented, on orphan list */

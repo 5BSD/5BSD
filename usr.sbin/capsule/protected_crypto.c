@@ -32,6 +32,14 @@ protected_crypto_prepare(const struct capsule_config *cfg)
 	return (0);
 }
 
+void
+protected_crypto_release(void)
+{
+
+	prepared = false;
+	retained_recipient[0] = '\0';
+}
+
 int
 protected_crypto_open(const char *recipient)
 {

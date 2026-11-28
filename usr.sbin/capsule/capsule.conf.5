@@ -32,8 +32,17 @@ claims, UCL macros and includes.
 Variables are not expanded.
 A failed load leaves the previous configuration unchanged.
 An empty or comment-only file explicitly retains initialized defaults.
-Configuration failure aborts daemon startup; PID 1 uses its fatal reboot path
-instead of entering a recovery shell with rejected policy.
+Configuration failure aborts daemon startup.
+As PID 1,
+.Xr capsule 8
+prints the reason on the console and enters single-user; that single-user
+shell asks for root's password whatever
+.Xr ttys 5
+says about the console, so it cannot be used to run the system without its
+policy.
+A boot crypto or storage policy that cannot be applied does the same.
+The file is read again when the shell exits.
+If root's password is locked or unknown, recover from installation media.
 .Ss General
 The following top-level keys are recognized:
 .Bl -tag -width "control_socket_mode"
@@ -70,7 +79,11 @@ Path to the first managed process started by
 .Xr capsule 8 .
 Default:
 .Pa /usr/libexec/switchboard .
-If set to an empty string, no service manager is started.
+If set to an empty string, the daemon personality starts no service manager;
+as PID 1,
+.Xr capsule 8
+rejects the configuration as above, since nothing else would run
+.Pa /etc/rc .
 Delegated manager descriptors are confined before execution:
 they survive the initial exec, are locked against inheritance by further forks,
 and close on subsequent execs.

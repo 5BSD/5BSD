@@ -47,8 +47,11 @@ failures=0
 fail() { echo "SB_ROLE_FAIL: $*"; failures=$((failures + 1)); }
 note() { echo "SB_ROLE: $*"; }
 logs() { { dmesg -a; cat /var/log/messages; } 2>/dev/null; }
+# Not the shell prompt the console echoed: the monitor would take its copy
+# for a second prompt.
 showlogs() {
 	logs | grep -E 'bootstrap: |Core role|refusing to start|converge|single-user' |
+	    grep -v 'Enter full pathname of shell' |
 	    sort -u | sed 's/^/SB_ROLE_LOG: /'
 }
 pid1() { ps -o comm= -p 1 | tr -d ' '; }
@@ -61,7 +64,10 @@ if [ -z "${VM_REROOT:-}" ]; then
 	[ "$(cat $STATE 2>/dev/null)" = rerooted ] ||
 	    fail "single-user in state $(cat $STATE 2>/dev/null || echo none)"
 	showlogs
-	logs | grep -q "switchboard\[[0-9]*\]: $REASON" ||
+	# Before single-user no syslogd runs: the line is in the kernel's log
+	# in syslog(3)'s own form ("switchboard PID - - ..."), not syslogd's
+	# ("switchboard[PID]: ...").
+	logs | grep -Eq "switchboard(\[[0-9]+\]:| [0-9]+ - -) $REASON" ||
 	    fail 'no console line from SwitchBoard saying the Core role was refused'
 	logs | grep -q 'refusing to start the boot' ||
 	    fail 'SwitchBoard did not say it refused to start the boot'

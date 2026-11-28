@@ -51,6 +51,7 @@
 #include <capability.h>
 
 #include "switchboard.h"
+#include "nss_child.h"
 #include "account_nss.h"
 #include "nss-helper/nss_protocol.h"
 #include "authority.h"
@@ -691,9 +692,14 @@ main(int argc, char *argv[])
 
 		memset(&cp_req, 0, sizeof(cp_req));
 		cp_req.op = CP_OP_SHIELD;
+		/*
+		 * CP_SF_CORE stays off: Capsule reboots the system when this
+		 * process dies after boot, and its core, root's alone in
+		 * /var/crash, is how the cause is found (owner, 2026-11-25).
+		 */
 		cp_req.flags = CP_SF_PTRACE | CP_SF_SIGNAL | CP_SF_WAIT |
 		    CP_SF_SIGKILL | CP_SF_SIGCONT | CP_SF_SCHED |
-		    CP_SF_CORE | CP_SF_KTRACE;
+		    CP_SF_KTRACE;
 		/*
 		 * Test harnesses need to induce a manager crash to prove
 		 * supervisor loss is observable; the shield otherwise denies
@@ -769,6 +775,23 @@ main(int argc, char *argv[])
 	 * Individual service failures do not block convergence; only switchboard
 	 * never reaching this point (crash or wedge) triggers PID 1 recovery.
 	 */
+	/*
+	 * /etc/rc has mounted /var: from here on a core lands with the
+	 * system's crash dumps, in savecore(8)'s default directory
+	 * (kern.corefile is relative by default).  What this process starts
+	 * keeps beginning in the directory it started in (/ under Capsule):
+	 * sb_launch_cwd_fd, used by execute.c and nss_child.c.
+	 */
+	sb_launch_cwd_fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (sb_launch_cwd_fd == -1)
+		syslog(LOG_WARNING, "open .: %m; staying here, a core would "
+		    "land in it");
+	else if (chdir("/var/crash") == -1) {
+		syslog(LOG_WARNING, "chdir /var/crash: %m; a core would land "
+		    "in the start directory");
+		(void)close(sb_launch_cwd_fd);
+		sb_launch_cwd_fd = -1;
+	}
 	if (capsule_send_ready(sd.capsule_channel_fd) != 0) {
 		syslog(LOG_ERR, "failed to send convergence READY to capsule");
 		return (1);

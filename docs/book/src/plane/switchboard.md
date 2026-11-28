@@ -22,8 +22,19 @@ shield). It then, in order: raises `RLIMIT_NOFILE` to `kern.maxfilesperproc`
 and reserves eight descriptors for control traffic; registers the Capsule
 channel for EOF; self-serves `system.switchboard` and `system.lifecycle` in
 its registry; applies its shield (`ptrace`, `signal`, `wait`, `sigkill`,
-`sigcont`, `sched`, `core`, `ktrace`); scans the bundle roots; launches; and
-only after `/etc/rc` has completed sends `CAPSULE_OP_READY`. The log, in
+`sigcont`, `sched`, `ktrace`; not `core`, so a crash leaves a core, see
+below); scans the bundle roots; launches; and only after `/etc/rc` has
+completed changes to `/var/crash` (where a core of it then lands, as
+`switchboard.core`, mode 0600, with the default `kern.corefile`; the
+processes it starts still begin in the directory switchboard started in, `/`
+under Capsule) and sends `CAPSULE_OP_READY`. Capsule
+reboots the system when switchboard dies after that, so the core is how the
+cause is found. Running with a software authority makes switchboard set-id
+to the kernel; the core is written because switchboard runs as root with
+the verified Core role and `kern.authority_coredump` is 1, the default on
+every kernel (GENERIC and GENERIC-NODEBUG alike; core(5)). The exemption
+covers nothing else: a registered application's authority, run by any user,
+stays under `kern.sugid_coredump` like a setuid program. An existing `switchboard.core` is not overwritten. The log, in
 order, on a healthy boot:
 
 ```text

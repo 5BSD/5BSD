@@ -317,6 +317,21 @@ release:
 	return (errno = saved, -1);
 }
 
+void
+protected_storage_release(void)
+{
+	unsigned i;
+
+	if (!prepared)
+		return;
+	for (i = 0; i < retained_policy.nstorage; i++)
+		(void)close(anchors[i]);
+	free(anchors);
+	anchors = NULL;
+	config_free(&retained_policy);
+	memset(&retained_policy, 0, sizeof(retained_policy));
+	prepared = false;
+}
 
 int
 protected_storage_derive(const char *recipient)

@@ -38,6 +38,16 @@
 # printed.  A second prompt is a problem.  vm-provider.sh
 # uses it to answer the single-user shell prompt (SINGLE_USER_SHELL).
 #
+# With --passwords (space-separated printable ASCII words; needs --console),
+# each whole "Password:" prompt (the line being written ends with it) is
+# answered with the next word and a newline, written at once: getpass(3)
+# turns the echo off, so there is nothing to wait for, and the UART and tty
+# queues take a word; the connection stays open until the shell answer has
+# been typed (or the run ends), so that QEMU never sees it close with bytes
+# still queued.  "CONSOLE_PASSWORD_SENT N" is printed for the N-th.
+# A password prompt after the last word is a problem.  vm-provider.sh uses
+# it for the single-user password (SINGLE_USER_PASSWORDS).
+#
 # With --progress, the monitor appends to FILE a host-load sample (LOAD:
 # epoch, the 1/5/15 minute load averages, logical CPUs, QEMU processes
 # running, fair-slot guest slots held, lockf(1) processes on the
@@ -75,6 +85,7 @@ import time
 # shutdown output of the recorded TCG guest runs, which print within one or
 # two seconds of the first fatal line.
 FATAL_GRACE_S = 5.0
+PASSWORD_PROMPT = re.compile(r"Password:\s*$")
 
 PROGRESS_LINE = re.compile(r"^(PHASE_\w+|BSDTIME_SESSIONS_PROGRESS=|KYUA_\w*START|KYUA_SUMMARY:)")
 HEAVY_BUILD_LOCK = "/usr/obj/5BSD-heavy-build.lock"
@@ -203,8 +214,12 @@ def has_unknown_lor(log, known):
 
 
 class Watch:
-    def __init__(self, fatal, pats, check_lor, answer=None):
+    def __init__(self, fatal, pats, check_lor, answer=None, passwords=None):
         self.fatal = re.compile(fatal)
+        self.passwords = passwords or []
+        self.password_lines = set()  # line numbers that held a password prompt
+        self.passwords_sent = 0
+        self.want_password = False
         self.pats = pats
         self.check_lor = check_lor
         self.lines = []
@@ -237,6 +252,12 @@ class Watch:
         for l in new + [tail]:
             if self.fatal.search(l):
                 return "fatal console line: " + l.strip()
+        if self.passwords and PASSWORD_PROMPT.search(tail):
+            self.password_lines.add(len(self.lines))
+            if len(self.password_lines) > len(self.passwords):
+                return "password prompt after the last password"
+            if len(self.password_lines) > self.passwords_sent:
+                self.want_password = True
         if self.answer is not None:
             n = self.prompt_count(tail)
             if n > self.answered:
@@ -354,7 +375,8 @@ def monitor(args):
     pid, log, deadline = int(args["--pid"]), args["--log"], float(args["--deadline"])
     grace = float(args.get("--grace", FATAL_GRACE_S))
     w = Watch(args["--fatal"], load_known(args["--known"]),
-              args.get("--fatal-lor", "yes") != "no", args.get("--answer"))
+              args.get("--fatal-lor", "yes") != "no", args.get("--answer"),
+              (args.get("--passwords") or "").split())
     progress = Progress(args.get("--progress"))
     try:
         return watch(args, pid, log, deadline, grace, w, progress)
@@ -408,11 +430,28 @@ def watch(args, pid, log, deadline, grace, w, progress):
         w.want_answer = False
         w.answered += 1
         typist[0] = Typist(args["--answer-text"].encode())
-        console[0] = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        console[0].connect(args["--console"])
+        console_open()
         type_next()
 
     console = [None]
+
+    def console_open():
+        """The one console connection, opened at the first prompt and kept
+        until the shell answer is typed (or the run ends): QEMU's socket
+        chardev takes bytes only as the guest's UART can receive them, and
+        a connection closed with bytes still queued can lose them."""
+        if console[0] is None:
+            console[0] = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            console[0].connect(args["--console"])
+        return console[0]
+
+    def send_password():
+        """Type the next password word in one write (no echo to wait for)."""
+        w.want_password = False
+        word = w.passwords[w.passwords_sent]
+        w.passwords_sent += 1
+        console_open().sendall(word.encode() + b"\n")
+        print("CONSOLE_PASSWORD_SENT %d" % w.passwords_sent, flush=True)
 
     def type_next():
         console[0].sendall(typist[0].next())
@@ -422,6 +461,8 @@ def watch(args, pid, log, deadline, grace, w, progress):
             print("CONSOLE_ANSWERED", flush=True)
 
     problem = drain()
+    if problem is None and w.want_password:
+        send_password()
     if problem is None and w.want_answer:
         answer()
     while problem is None:
@@ -433,6 +474,8 @@ def watch(args, pid, log, deadline, grace, w, progress):
         evs = kq.control(None, 4, left)
         exited = any(e.filter == select.KQ_FILTER_PROC for e in evs)
         problem = drain()
+        if problem is None and w.want_password and not exited:
+            send_password()
         if problem is None and w.want_answer and not exited:
             answer()
         elif (problem is None and not exited and typist[0] is not None and
@@ -462,6 +505,14 @@ def main(argv):
     for a in it:
         args[a] = next(it, None)
     need = ("--pid", "--log", "--deadline", "--fatal", "--known")
+    if args.get("--passwords") is not None:
+        need += ("--console",)
+        words = args["--passwords"].split()
+        if not words or any(any(b < 0x21 or b > 0x7e for b in x.encode())
+                            for x in words):
+            print("vm-monitor: --passwords: printable ASCII words",
+                  file=sys.stderr)
+            return 2
     if args.get("--answer") is not None:
         need += ("--answer-text", "--console")
         try:
@@ -473,7 +524,8 @@ def main(argv):
         print("usage: vm-monitor.py --pid PID --log LOG --deadline EPOCH "
               "--fatal REGEX --known FILE [--fatal-lor yes|no] "
               "[--grace S] [--progress FILE] [--answer REGEX --answer-text TEXT "
-              "--console SOCKET]", file=sys.stderr)
+              "--console SOCKET] [--passwords 'WORD ...' --console SOCKET]",
+              file=sys.stderr)
         return 2
     try:
         return monitor(args)

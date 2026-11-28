@@ -29,6 +29,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <kenv.h>
+#include <paths.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -92,6 +93,9 @@ static struct {
 	bool		discovery_tried; /* created once per Capsule, or never */
 	/* The boot converged (a SwitchBoard reported READY): no rc replay. */
 	bool		boot_complete;
+	/* PID 1's SwitchBoard died before READY, and why. */
+	bool		lost_before_ready;
+	char		lost_reason[64];
 } bs = { .issuer_next_fd = -1, .discovery_fd = -1,
     .reserve_fd = { [0 ... BOOTSTRAP_ISSUER_RESERVE - 1] = -1 } };
 
@@ -188,7 +192,7 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	 * stderr so switchboard's LOG_PERROR output reaches the same
 	 * destination as capsule's (useful for test log capture).
 	 */
-	nullfd = open("/dev/null", O_RDWR);
+	nullfd = open(_PATH_DEVNULL, O_RDWR);
 	if (nullfd == -1)
 		_exit(126);
 	if (dup2(nullfd, STDIN_FILENO) == -1 ||
@@ -417,6 +421,18 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		if (procctl(P_PID, getpid(), PROC_SPROTECT, &flags) == -1)
 			_exit(126);
 	}
+	/*
+	 * switchboard's core is kept: P2_NOTRACE, which also refuses the
+	 * core, must not come from this process (the daemon personality sets
+	 * PROC_TRACE_CTL_DISABLE_EXEC on itself, proc.c, and fork and exec
+	 * keep it).  Debuggers stay out through switchboard's own capprotect
+	 * shield (CP_SF_PTRACE).  It fails only for a traced child (EBUSY),
+	 * which keeps its debugger's settings.
+	 */
+	{
+		int trace = PROC_TRACE_CTL_ENABLE;
+		(void)procctl(P_PID, getpid(), PROC_TRACE_CTL, &trace);
+	}
 	if (image_dst >= 0)
 		fexecve(image_dst, argv, env);
 	else
@@ -593,7 +609,7 @@ bootstrap_reserve(bool acquire)
 				(void)close(bs.reserve_fd[i]);
 			bs.reserve_fd[i] = -1;
 		} else if (bs.reserve_fd[i] < 0 &&
-		    (bs.reserve_fd[i] = open("/dev/null",
+		    (bs.reserve_fd[i] = open(_PATH_DEVNULL,
 		    O_RDONLY | O_CLOEXEC | O_CLOFORK)) == -1)
 			syslog(LOG_CRIT, "bootstrap: descriptor reserve for "
 			    "issuer creates lost: %m; a create may fail with "
@@ -744,6 +760,8 @@ bootstrap_world_stopped(void)
 {
 
 	bs.boot_complete = false;
+	bs.lost_before_ready = false;
+	bs.lost_reason[0] = '\0';
 }
 
 /*
@@ -1034,8 +1052,8 @@ bootstrap_start(int kq)
 
 	if (kevent(kq, kev, 2, NULL, 0, NULL) == -1) {
 		syslog(LOG_ERR, "bootstrap: kevent register: %m");
+		/* PD_NOWAITPID: closing the descriptor disposes of it. */
 		pdkill(pd_fd, SIGKILL);
-		waitpid(pid, NULL, WNOHANG);
 		close(pd_fd);
 		close(capsule_end);
 		bs.started = false;
@@ -1113,6 +1131,59 @@ bootstrap_teardown_and_restart(int kq, int status)
 
 	if (od.shutting_down)
 		return;
+
+	/*
+	 * Once the boot has converged, SwitchBoard is the running system's
+	 * service manager, and its units go down with it: losing it outside an
+	 * orderly shutdown is fatal to the system, as launchd's or systemd's
+	 * death is (owner decision 2026-11-25).  Orderly means after PID 1
+	 * accepted a lifecycle transition (od.shutting_down is set later, when
+	 * the world is stopped).  PID 1 says why on the console and reboots
+	 * through the ordinary reboot path, which stops what is left outside
+	 * SwitchBoard's tree (the kernel has killed what SwitchBoard started),
+	 * runs /etc/rc.shutdown and syncs.  Before convergence it is a failed
+	 * boot: PID 1 enters single-user with the reason (owner decision
+	 * 2026-11-26), so a SwitchBoard that dies again in the boot after a
+	 * reboot cannot make the machine loop.  The restart policy below is
+	 * the daemon personality's.
+	 */
+	if (getpid() == 1 && !capsule_lifecycle_pending()) {
+		char why[sizeof(bs.lost_reason)];
+		int cfd;
+
+		if (WIFSIGNALED(status))
+			snprintf(why, sizeof(why), "killed by signal %d%s",
+			    WTERMSIG(status),
+			    WCOREDUMP(status) ? " (core dumped)" : "");
+		else
+			snprintf(why, sizeof(why), "exited with status %d",
+			    WEXITSTATUS(status));
+		if (!bs.boot_complete) {
+			/* establish_capsule() reports it and stops the world. */
+			strlcpy(bs.lost_reason, why, sizeof(bs.lost_reason));
+			bs.lost_before_ready = true;
+			CAPSULE_PROBE_ERROR("bootstrap",
+			    "switchboard lost before convergence");
+			return;
+		}
+		syslog(LOG_CRIT, "bootstrap: switchboard %s after boot; "
+		    "rebooting", why);
+		/*
+		 * syslogd can be going down with SwitchBoard's tree, so the
+		 * reason also goes to the console directly, without waiting
+		 * on it, as syslog(3)'s LOG_CONS fallback writes.
+		 */
+		cfd = open(_PATH_CONSOLE, O_WRONLY | O_NONBLOCK | O_NOCTTY |
+		    O_CLOEXEC);
+		if (cfd >= 0) {
+			(void)dprintf(cfd, "capsule: switchboard %s after boot; "
+			    "rebooting\r\n", why);
+			(void)close(cfd);
+		}
+		CAPSULE_PROBE_ERROR("bootstrap", "switchboard lost after boot");
+		(void)capsule_lifecycle(CTL_OP_REBOOT);
+		return;
+	}
 
 	/* Check uptime for backoff. */
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1242,16 +1313,27 @@ bootstrap_is_stopped(void)
 }
 
 /*
- * True once the restart circuit breaker has tripped: switchboard has failed
- * BOOTSTRAP_MAX_FAILURES times and will not be restarted again.  This is
- * the definitive "switchboard is permanently dead" signal (as opposed to a
- * transient stop during a restart backoff).
+ * True once switchboard will not be started again in this boot: PID 1's
+ * died before READY, or the restart circuit breaker tripped after
+ * BOOTSTRAP_MAX_FAILURES failures.  This is the definitive "switchboard is
+ * permanently dead" signal (as opposed to a transient stop during a restart
+ * backoff).
  */
 bool
 bootstrap_has_given_up(void)
 {
 
-	return (!bs.started && bs.restart_count >= BOOTSTRAP_MAX_FAILURES);
+	return (!bs.started && (bs.restart_count >= BOOTSTRAP_MAX_FAILURES ||
+	    bs.lost_before_ready));
+}
+
+/* How PID 1's SwitchBoard ended before READY, for the failed boot's reason. */
+const char *
+bootstrap_lost_reason(void)
+{
+
+	return (bs.lost_before_ready ? bs.lost_reason :
+	    "failed and was not restarted");
 }
 
 bool
