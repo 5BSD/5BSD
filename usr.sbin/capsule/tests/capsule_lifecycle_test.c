@@ -176,8 +176,10 @@ ATF_TC_BODY(kernel_shutdown_signals_map_as_init, tc)
 }
 
 /*
- * Nothing userland sends requests a transition, whatever the signal, and
- * the kernel sends init(8) nothing else that does.
+ * No signal userland sends with kill(2), sigqueue(2) or thr_kill(2)
+ * requests a transition, whatever the signal.  (Kernel-originated signals
+ * carry SI_KERNEL, including those root arranges through an RCTL signal
+ * action; capsule(8).)
  */
 ATF_TC_WITHOUT_HEAD(user_signals_request_nothing);
 ATF_TC_BODY(user_signals_request_nothing, tc)

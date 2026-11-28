@@ -257,15 +257,22 @@ convergence. A userland
 signal shield cannot bind root the same way, the legacy transition signals
 (`SIGHUP`, `SIGINT`, `SIGEMT`, `SIGTERM`, `SIGTSTP`, `SIGUSR1`, `SIGUSR2`,
 `SIGWINCH`) are also caught by a handler (`transition_handler()`) that
-changes no state for a signal sent from userland (`si_code` other than
-`SI_KERNEL`); it records a boottrace entry. Both doors are closed. Root keeps
-only the `reboot(2)` authority the kernel already grants it.
+changes no state for a signal sent with `kill(2)`, `sigqueue(2)` or
+`thr_kill(2)` (`si_code` other than `SI_KERNEL`); it records a boottrace
+entry. Both doors are closed to those calls. Root keeps the `reboot(2)`
+authority the kernel already grants it, and what it can arrange through the
+kernel below.
 
 The kernel's own shutdown requests are honoured. `shutdown_nice(9)` signals
 PID 1 for the ACPI power button and a critical ACPI temperature, the
 console's halt, power-off and reboot keys, and a Xen or Hyper-V guest
 shutdown request; the shield does not apply to signals the kernel generates,
-and they carry `SI_KERNEL`, which no userland sender can forge. Capsule maps
+and they carry `SI_KERNEL`. That marks a kernel-originated signal, not an
+unrequested one: root can also have the kernel send one, through an RCTL
+signal action on PID 1 (`rctl -a process:1:openfiles:sigusr2=1` powers the
+system off) or through `pdkill(2)` on a process descriptor for PID 1, of
+which none exists. init(8) receives the same signals, and they give root
+nothing that `reboot(2)` and `capsulectl` do not. Capsule maps
 them as init(8) does: `SIGUSR2` powers off, `SIGUSR1` halts, `SIGWINCH`
 power-cycles and `SIGINT` reboots, each through the same death path as the
 `capsulectl` request (`capsule_lifecycle_signal_op()` in

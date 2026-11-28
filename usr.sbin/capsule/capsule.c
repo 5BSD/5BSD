@@ -2212,8 +2212,12 @@ boottrace_transition(int sig)
  * The kernel's own shutdown requests are not userland's: shutdown_nice(9)
  * signals init(8) for the ACPI power button, a critical temperature, the
  * console's halt, power-off and reboot keys and a hypervisor's shutdown
- * request, and nothing else can deliver them.  They carry SI_KERNEL and are
- * honoured with init(8)'s mapping (capsule_lifecycle_signal_op()).
+ * request.  They carry SI_KERNEL and are honoured with init(8)'s mapping
+ * (capsule_lifecycle_signal_op()).  SI_KERNEL means kernel-originated, not
+ * unrequested: root can also have the kernel send one, through an RCTL
+ * signal action on PID 1 (and through pdkill(2), had anyone a descriptor
+ * for PID 1).  init(8) receives the same signals, and they give root
+ * nothing beyond its reboot(2) authority.
  */
 static void
 transition_handler(int sig, siginfo_t *si, void *ctx __unused)

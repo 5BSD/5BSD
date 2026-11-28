@@ -611,7 +611,12 @@ As PID 1,
 .Nm
 refuses the
 .Xr init 8
-transition signals when they come from userland, root included:
+transition signals sent with
+.Xr kill 2 ,
+.Xr sigqueue 2
+or
+.Xr thr_kill 2 ,
+root's included:
 lifecycle requests go through
 .Xr capsulectl 8 .
 The kernel's shutdown requests are honoured as
@@ -636,6 +641,22 @@ and
 then shuts the system down as for the matching
 .Xr capsulectl 8
 request.
+What is honoured is a kernel-originated signal, not only an unrequested
+one: the kernel also sends
+.Dv SI_KERNEL
+signals that root arranges through it, an
+.Xr rctl 8
+signal action on PID 1 (for example
+.Ql rctl -a process:1:openfiles:sigusr2=1
+powers the system off), or
+.Xr pdkill 2
+given a process descriptor for PID 1, of which none exists.
+.Xr init 8
+receives the same signals; they give root nothing that
+.Xr reboot 2
+and
+.Xr capsulectl 8
+do not.
 .Pp
 Descriptors delegated in protocol replies are restricted to
 .Dv CAP_XFER_ONCE

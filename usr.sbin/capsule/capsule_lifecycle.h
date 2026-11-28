@@ -131,8 +131,12 @@ capsule_lifecycle_decide(int op, bool to_death, bool catatonia_ok)
  * are what shutdown_nice(9) sends to init(8) for the ACPI power button, a
  * critical temperature, the console's halt, power-off and reboot keys, and
  * a hypervisor's shutdown request, mapped as init(8) maps them.  A signal
- * sent by kill(2) or sigqueue(2), root's included, requests nothing: the
- * signal lifecycle ABI stays closed to userland.
+ * sent by kill(2), sigqueue(2) or thr_kill(2), root's included, requests
+ * nothing.  The kernel also stamps SI_KERNEL on signals userland arranges
+ * through it: an RCTL signal action on PID 1 (rctl(8), root only), and
+ * pdkill(2) given a process descriptor for PID 1 (none exists).  Those are
+ * honoured as init(8) honours them; they give root nothing that reboot(2)
+ * and capsulectl(8) do not.
  */
 static inline int
 capsule_lifecycle_signal_op(int sig, int code)
