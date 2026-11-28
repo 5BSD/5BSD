@@ -847,8 +847,10 @@ asleep where
 .Dv SIGKILL
 does not reach it, on a hard NFS mount for example, is logged
 .Pq Dq switchboard (pid N) would not die 10 seconds after SIGKILL
-and left behind, and the shutdown goes on; a boot attempt from single-user
-then refuses to start a second one.
+and left behind, and the shutdown goes on.
+While it lives, a boot attempt from single-user refuses to start a second
+one; once it has exited, even while the single-user shell ran, the next
+attempt boots.
 Stopping the capability world (shutdown or single-user) ends the boot,
 whether or not a
 .Xr switchboard 8

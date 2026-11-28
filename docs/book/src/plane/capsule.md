@@ -138,9 +138,10 @@ exited within `kern.init_shutdown_timeout` seconds, the bound init(8) gives
 another `DEATH_WATCH` (10) seconds, init(8)'s bound for its own SIGKILL
 sweep, and a switchboard asleep where SIGKILL does not reach it, a hard NFS
 mount say, is logged with its pid and wait channel ("switchboard (pid N)
-would not die 10 seconds after SIGKILL") and left behind; a later boot
-attempt from single-user refuses to start a second one), global SIGTERM and
-SIGKILL sweep, `/etc/rc.final`, `reboot(2)`.
+would not die 10 seconds after SIGKILL") and left behind; while it lives, a
+boot attempt from single-user refuses to start a second one, and once it has
+exited, also while the single-user shell ran, the next attempt boots), global
+SIGTERM and SIGKILL sweep, `/etc/rc.final`, `reboot(2)`.
 
 ## What Capsule holds
 

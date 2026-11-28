@@ -219,6 +219,7 @@ static state_t capsule_transition_requested(void);
 static int capsule_await_convergence(void);
 static void capsule_assert_signal_shield(void);
 static void capsule_drain_children(void);
+static void capsule_dispatch_queued(void);
 static void capsule_world_stop(void);
 
 typedef struct init_session {
@@ -1223,7 +1224,14 @@ capsule_engine_start(void)
 		boot_failed("Capsule: no kqueue; entering single-user");
 		return;
 	}
-	/* A switchboard left behind by capsule_world_stop() still runs. */
+	/*
+	 * A switchboard left behind by capsule_world_stop() still runs, unless
+	 * it has died since.  Single-user waits for its shell with waitpid(2)
+	 * and dispatches nothing, so that exit can be queued here unprocessed:
+	 * process what is already queued, without waiting, and then look.
+	 */
+	if (!bootstrap_is_stopped())
+		capsule_dispatch_queued();
 	if (!bootstrap_is_stopped()) {
 		boot_failed("Capsule: switchboard (pid %d) of the previous boot "
 		    "would not die; entering single-user", (int)bootstrap_pid());
@@ -1544,6 +1552,34 @@ capsule_drain_children(void)
 
 	while ((pid = waitpid(-1, (int *)0, WNOHANG)) > 0)
 		collect_child(pid);
+}
+
+/*
+ * Dispatch the events already queued on the engine kqueue, without waiting
+ * for any more: for a state that has not serviced the kqueue (single-user
+ * waits with waitpid(2)) and must see what happened meanwhile.
+ */
+static void
+capsule_dispatch_queued(void)
+{
+	static const struct timespec nowait = { 0, 0 };
+	struct kevent kev;
+	int nev;
+
+	for (;;) {
+		nev = kevent(capsule_kq, NULL, 0, &kev, 1, &nowait);
+		if (nev == 0)
+			break;
+		if (nev == -1) {
+			if (errno == EINTR)
+				continue;
+			warning("kevent: %m");
+			break;
+		}
+		if (kev.filter != EVFILT_SIGNAL || (int)kev.ident != SIGCHLD)
+			capsule_dispatch(&kev);
+	}
+	capsule_drain_children();
 }
 
 /*
