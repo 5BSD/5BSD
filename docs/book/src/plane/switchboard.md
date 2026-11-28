@@ -26,7 +26,8 @@ its registry; applies its shield (`ptrace`, `signal`, `wait`, `sigkill`,
 below); scans the bundle roots; launches; and only after `/etc/rc` has
 completed changes to `/var/crash` (where a core of it then lands, as
 `switchboard.core`, mode 0600, with the default `kern.corefile`; the
-processes it starts begin in `/`) and sends `CAPSULE_OP_READY`. Capsule
+processes it starts still begin in the directory switchboard started in, `/`
+under Capsule) and sends `CAPSULE_OP_READY`. Capsule
 reboots the system when switchboard dies after that, so the core is how the
 cause is found. Running with a software authority makes switchboard set-id
 to the kernel, so the core is written only while `kern.authority_coredump`

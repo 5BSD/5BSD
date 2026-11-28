@@ -51,6 +51,7 @@
 #include <capability.h>
 
 #include "switchboard.h"
+#include "nss_child.h"
 #include "account_nss.h"
 #include "nss-helper/nss_protocol.h"
 #include "authority.h"
@@ -778,11 +779,19 @@ main(int argc, char *argv[])
 	 * /etc/rc has mounted /var: from here on a core lands with the
 	 * system's crash dumps, in savecore(8)'s default directory
 	 * (kern.corefile is relative by default).  What this process starts
-	 * begins in /, as before (execute.c, nss_child.c).
+	 * keeps beginning in the directory it started in (/ under Capsule):
+	 * sb_launch_cwd_fd, used by execute.c and nss_child.c.
 	 */
-	if (chdir("/var/crash") == -1)
+	sb_launch_cwd_fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (sb_launch_cwd_fd == -1)
+		syslog(LOG_WARNING, "open .: %m; staying here, a core would "
+		    "land in it");
+	else if (chdir("/var/crash") == -1) {
 		syslog(LOG_WARNING, "chdir /var/crash: %m; a core would land "
-		    "in /");
+		    "in the start directory");
+		(void)close(sb_launch_cwd_fd);
+		sb_launch_cwd_fd = -1;
+	}
 	if (capsule_send_ready(sd.capsule_channel_fd) != 0) {
 		syslog(LOG_ERR, "failed to send convergence READY to capsule");
 		return (1);

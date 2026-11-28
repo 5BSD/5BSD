@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include "nss_child.h"
 
+int sb_launch_cwd_fd = -1;
+
 /* No NSS, allocation, logging, atfork callbacks, or library cleanup here.
  * Closing libservice's inventory alone would leave other descriptor and
  * attached authority. Start a fresh image with only the selected stdio. */
@@ -32,8 +34,7 @@ sb_nss_child_exec(const char *helper, int input, int output, int diagnostic)
 	    dup2(diagnostic, STDERR_FILENO) == -1)
 		_exit(126);
 	closefrom(STDERR_FILENO + 1);
-	/* switchboard itself works in /var/crash (switchboard.c). */
-	if (chdir("/") == -1)
+	if (sb_launch_cwd_fd >= 0 && fchdir(sb_launch_cwd_fd) == -1)
 		_exit(126);
 	execve(helper, argv, env);
 	_exit(126);

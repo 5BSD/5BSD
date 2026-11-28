@@ -129,8 +129,12 @@ so with the default
 .Va kern.corefile
 the core is
 .Pa /var/crash/switchboard.core ,
-mode 0600, owned by root; the processes it starts begin in
-.Pa / .
+mode 0600, owned by root; the processes it starts begin in the directory
+.Nm
+started in
+.Pa ( /
+under
+.Xr capsule 8 ) .
 Because
 .Nm
 runs with a software authority, the kernel treats it as set-id, and it

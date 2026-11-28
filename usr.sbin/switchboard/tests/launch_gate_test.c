@@ -40,6 +40,7 @@ fault_write(int fd, const void *bytes, size_t length)
 
 struct switchboard_state sd;
 const char *switchboard_run_dir = "run";
+int sb_launch_cwd_fd = -1;	/* this SwitchBoard never moved: see nss_child.h */
 void
 svc_authority_revoke_unit(const struct svc_runtime *svc __unused)
 {
