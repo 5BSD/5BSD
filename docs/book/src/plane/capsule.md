@@ -280,9 +280,13 @@ nothing that `reboot(2)` and `capsulectl` do not. Capsule maps
 them as init(8) does: `SIGUSR2` powers off, `SIGUSR1` halts, `SIGWINCH`
 power-cycles and `SIGINT` reboots, each through the same death path as the
 `capsulectl` request (`capsule_lifecycle_signal_op()` in
-`usr.sbin/capsule/capsule_lifecycle.h`). The wait loops also watch these
-signals with `EVFILT_SIGNAL`, so a request that arrives just before a loop
-blocks still wakes it. `SIGCHLD` reaping, `SIGALRM` shutdown timeouts, and
+`usr.sbin/capsule/capsule_lifecycle.h`). The handler applies nothing: it
+posts the signal in a lock-free atomic slot (`capsule_lc_post()`), and the
+wait loop the signal wakes takes it and applies it in PID 1's main context,
+where `capsulectl` requests are applied too, so a power-button press during a
+`capsulectl` reboot cannot leave a request mixed from the two. The wait loops
+also watch these signals with `EVFILT_SIGNAL`, so a request that arrives just
+before a loop blocks still wakes it. `SIGCHLD` reaping, `SIGALRM` shutdown timeouts, and
 `pdkill(2)` through the switchboard process descriptor keep working under the
 full shield. `init N` (telinit) is a signal path and silently no-ops under
 Capsule.

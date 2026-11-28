@@ -651,6 +651,10 @@ signal action on PID 1 (for example
 powers the system off), or
 .Xr pdkill 2
 given a process descriptor for PID 1, of which none exists.
+The signal handler only records the request; PID 1 applies it from its
+main loop, as it applies a
+.Xr capsulectl 8
+request, so the two never interleave.
 .Xr init 8
 receives the same signals; they give root nothing that
 .Xr reboot 2

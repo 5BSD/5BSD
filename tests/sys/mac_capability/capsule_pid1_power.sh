@@ -23,9 +23,9 @@ if kill -INT 1 2>/tmp/pin-kill.err; then
 else
 	echo "PIN_POWER: kill -INT 1 refused by the kernel: $(cat /tmp/pin-kill.err)"
 fi
-# PID 1 runs the signal's handler before it returns from the kevent(2) that
-# brings it the next request, so an answered request proves the signal
-# requested nothing (an honoured SIGINT would have started the reboot).
+# The signal's handler runs, and PID 1 takes what it posted, before PID 1
+# waits in kevent(2) for the next request, so an answered request proves the
+# signal requested nothing (an honoured SIGINT would have started the reboot).
 if ! capsulectl rescan; then
 	echo "PIN_POWER_FAIL: capsulectl rescan failed after kill -INT 1"
 	exit 1

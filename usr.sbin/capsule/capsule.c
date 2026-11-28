@@ -190,6 +190,8 @@ static bool devfs = false;
 static void transition(state_t) __dead2;
 static const char *get_current_state(void);
 static state_t requested_transition;
+/* Kernel shutdown requests transition_handler() posts for the main context. */
+static struct capsule_lc_posted lc_posted;
 static state_t current_state = death_single;
 
 static void execute_script(char *argv[]);
@@ -212,6 +214,8 @@ static int capsule_ambient_lookup_fd = -1;
 static void capsule_engine_start(void);
 static void capsule_dispatch(struct kevent *);
 static void capsule_lifecycle_apply(int op);
+static void capsule_lifecycle_take(void);
+static state_t capsule_transition_requested(void);
 static int capsule_await_convergence(void);
 static void capsule_assert_signal_shield(void);
 static void capsule_drain_children(void);
@@ -247,6 +251,7 @@ static void start_window_system(session_t *);
 static void collect_child(pid_t);
 static pid_t start_getty(session_t *);
 static void transition_handler(int, siginfo_t *, void *);
+static void boottrace_transition(int);
 static void alrm_handler(int);
 static void setsecuritylevel(int);
 static int getsecuritylevel(void);
@@ -393,10 +398,11 @@ capsule_main(int argc, char *argv[])
 			warning("kevent SIGCHLD: %m");
 		/*
 		 * The kernel's shutdown requests (shutdown_nice(9)) also wake
-		 * the loop.  transition_handler() runs before kevent() returns
-		 * the event, so a request that arrives between a loop's check
-		 * of requested_transition and its kevent() is not left waiting
-		 * for an unrelated event.
+		 * the loop.  transition_handler() posts the request before
+		 * kevent() returns the event, and the loop takes it
+		 * (capsule_transition_requested()) before it waits again, so
+		 * a request that arrives between a loop's check and its
+		 * kevent() is not left waiting for an unrelated event.
 		 */
 		for (sig = 1; sig < NSIG; sig++) {
 			if (capsule_lifecycle_signal_op(sig, SI_KERNEL) == 0)
@@ -860,6 +866,8 @@ single_user(void)
 	char *clear, *password;
 	char altshell[128];
 
+	/* A shutdown signal that arrived during the death path. */
+	capsule_lifecycle_take();
 	if (Reboot) {
 		/* Instead of going single user, reboot the machine */
 		BOOTTRACE("shutting down the system");
@@ -992,7 +1000,7 @@ single_user(void)
 			kill(pid, SIGCONT);
 			wpid = -1;
 		}
-	} while (wpid != pid && !requested_transition);
+	} while (wpid != pid && capsule_transition_requested() == NULL);
 
 	if (requested_transition)
 		return (NEXT_STATE(requested_transition));
@@ -1133,7 +1141,7 @@ capsule_await_convergence(void)
 		 * a simultaneous READY.  The target state stops switchboard before
 		 * running the remaining shutdown path.
 		 */
-		if (requested_transition != 0) {
+		if (capsule_transition_requested() != NULL) {
 			BOOTTRACE("lifecycle interrupted boot convergence");
 			return (1);
 		}
@@ -1150,9 +1158,10 @@ capsule_await_convergence(void)
 
 		/*
 		 * Every state checked above changes in capsule_dispatch() or
-		 * in transition_handler(), each behind an event this kqueue
-		 * delivers: block until the next one.  capsule_engine_start()
-		 * has a kqueue, or the engine is not up and nothing waits here.
+		 * is posted by transition_handler(), each behind an event this
+		 * kqueue delivers: block until the next one.
+		 * capsule_engine_start() has a kqueue, or the engine is not up
+		 * and nothing waits here.
 		 */
 		nev = kevent(capsule_kq, NULL, 0, &kev, 1, NULL);
 		if (nev == -1) {
@@ -1369,8 +1378,9 @@ capsule_engine_start(void)
 /*
  * Translate a lifecycle request into a state-machine transition: an
  * authenticated request switchboard relayed (capsule_lifecycle()), or a
- * kernel shutdown request (transition_handler(), in signal context: this
- * function touches only the state below and a probe).  The op-to-transition
+ * kernel shutdown request transition_handler() posted
+ * (capsule_lifecycle_take()).  Main context only: never from the signal
+ * handler, so two requests cannot interleave here.  The op-to-transition
  * mapping is the signal mapping documented in the init behavior audit
  * (section 14), so both drive the same states.
  */
@@ -1450,11 +1460,40 @@ capsule_lifecycle(int op)
 	return (0);
 }
 
+/*
+ * Apply the kernel shutdown request transition_handler() posted, if any.
+ * Main context only.  The signal that posted it also ended the wait of the
+ * loop that calls this: EINTR from waitpid(2), or kevent(2)'s EINTR or
+ * EVFILT_SIGNAL event.
+ */
+static void
+capsule_lifecycle_take(void)
+{
+	int sig;
+
+	if ((sig = capsule_lc_take(&lc_posted.refused)) != 0)
+		BOOTTRACE("signal %d from %s refused: not from the kernel",
+		    sig, get_current_state());
+	if ((sig = capsule_lc_take(&lc_posted.honoured)) == 0)
+		return;
+	boottrace_transition(sig);
+	capsule_lifecycle_apply(capsule_lifecycle_signal_op(sig, SI_KERNEL));
+}
+
+/* The transition requested of a wait loop, posted signals applied first. */
+static state_t
+capsule_transition_requested(void)
+{
+
+	capsule_lifecycle_take();
+	return (requested_transition);
+}
+
 bool
 capsule_lifecycle_pending(void)
 {
 
-	return (requested_transition != 0);
+	return (capsule_transition_requested() != NULL);
 }
 
 /*
@@ -1730,7 +1769,7 @@ run_script(const char *script)
 	do {
 		if ((wpid = waitpid(-1, &status, WUNTRACED)) != -1)
 			collect_child(wpid);
-		if (requested_transition == death_single ||
+		if (capsule_transition_requested() == death_single ||
 		    requested_transition == reroot)
 			return (NEXT_STATE(requested_transition));
 		if (wpid == -1) {
@@ -2287,20 +2326,16 @@ boottrace_transition(int sig)
  * signal action on PID 1 (and through pdkill(2), had anyone a descriptor
  * for PID 1).  init(8) receives the same signals, and they give root
  * nothing beyond its reboot(2) authority.
+ *
+ * The handler only posts the signal (capsule_lc_post()); the wait loop the
+ * signal wakes applies it (capsule_lifecycle_take()), in the main context,
+ * where a request SwitchBoard relayed is applied too.
  */
 static void
 transition_handler(int sig, siginfo_t *si, void *ctx __unused)
 {
-	int op;
 
-	op = capsule_lifecycle_signal_op(sig, si->si_code);
-	if (op == 0) {
-		BOOTTRACE("signal %d from %s refused: not from the kernel",
-		    sig, get_current_state());
-		return;
-	}
-	boottrace_transition(sig);
-	capsule_lifecycle_apply(op);
+	capsule_lc_post(&lc_posted, sig, si->si_code);
 }
 
 /*
@@ -2349,7 +2384,7 @@ multi_user(void)
 		RUNTRACE("multi-user start");
 	}
 
-	while (!requested_transition) {
+	while (capsule_transition_requested() == NULL) {
 		if (capsule_kq < 0) {
 			/* Degraded mode: no kqueue; stock init behavior. */
 			if ((pid = waitpid(-1, (int *) 0, 0)) != -1)
@@ -2617,6 +2652,9 @@ runshutdown(void)
 	struct stat sb;
 
 	BOOTTRACE("start rc.shutdown");
+
+	/* A shutdown signal that arrived since: rc.shutdown's argument. */
+	capsule_lifecycle_take();
 
 	/*
 	 * rc.shutdown is optional.

@@ -20,6 +20,7 @@
 #include <sys/reboot.h>
 
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 
 #include "capsule_ctl.h"	/* CTL_OP_* */
@@ -167,6 +168,49 @@ capsule_lifecycle_permits(pid_t pid)
 {
 
 	return (pid == 1);
+}
+
+/*
+ * A shutdown signal is caught in signal context but applied in PID 1's main
+ * context.  The main context can be inside capsule_lifecycle_apply() for a
+ * request SwitchBoard relayed when the signal arrives, and an apply from the
+ * handler would interleave with it, leaving howto, Reboot and the requested
+ * transition from different requests.  So transition_handler() only posts
+ * the signal here, and the wait loops, which the same signal wakes through
+ * EVFILT_SIGNAL or EINTR, take it and apply it.
+ *
+ * Each slot is one lock-free atomic int, posted with a store and taken with
+ * an exchange: lock-free atomics are async-signal-safe (C11 7.14.1.1), and a
+ * take reads and clears in one step, so a signal posted while the main context
+ * takes the previous one is never lost.  A plain sig_atomic_t read followed
+ * by a separate clear could lose it.  As with init(8)'s assignments, the
+ * latest request wins.
+ */
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2,
+    "the posted lifecycle signal must be lock-free to be signal-safe");
+
+struct capsule_lc_posted {
+	atomic_int	honoured;	/* latest honoured signal, 0 for none */
+	atomic_int	refused;	/* latest refused signal, for the trace */
+};
+
+/* Signal context: post sig, which arrived with si_code code. */
+static inline void
+capsule_lc_post(struct capsule_lc_posted *p, int sig, int code)
+{
+
+	if (capsule_lifecycle_signal_op(sig, code) != 0)
+		atomic_store(&p->honoured, sig);
+	else
+		atomic_store(&p->refused, sig);
+}
+
+/* Main context: the signal posted in slot, 0 for none, clearing it. */
+static inline int
+capsule_lc_take(atomic_int *slot)
+{
+
+	return (atomic_exchange(slot, 0));
 }
 
 #endif /* CAPSULE_LIFECYCLE_H */
