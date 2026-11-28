@@ -3,7 +3,10 @@
 #include <sys/types.h>
 #include <sys/event.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <inttypes.h>
 #include <login_cap.h>
 #include <stdio.h>
@@ -40,7 +43,8 @@ fault_write(int fd, const void *bytes, size_t length)
 
 struct switchboard_state sd;
 const char *switchboard_run_dir = "run";
-int sb_launch_cwd_fd = -1;	/* this SwitchBoard never moved: see nss_child.h */
+/* -1: this SwitchBoard never moved (nss_child.h); set by start_directory. */
+int sb_launch_cwd_fd = -1;
 void
 svc_authority_revoke_unit(const struct svc_runtime *svc __unused)
 {
@@ -241,6 +245,72 @@ ATF_TC_BODY(command_environment_and_class, tc)
 		    (uintmax_t)expected_nofile);
 }
 
+/*
+ * After READY SwitchBoard works in /var/crash, where its own core lands,
+ * and keeps the directory it started in as sb_launch_cwd_fd (switchboard.c).
+ * A command it starts then (an rc unit's service(8) run, a oneshot) begins
+ * in that start directory: / under Capsule, a test-local SwitchBoard's work
+ * directory otherwise.  At 06a6de66f1c every child changed to / instead,
+ * which this case reports as a wrong directory.
+ */
+ATF_TC(command_start_directory);
+ATF_TC_HEAD(command_start_directory, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "20");
+	atf_tc_set_md_var(tc, "descr",
+	    "a command started after READY begins in SwitchBoard's start "
+	    "directory, not in /var/crash where SwitchBoard then works");
+}
+ATF_TC_BODY(command_start_directory, tc)
+{
+	char start[PATH_MAX], report[PATH_MAX + 16], script[PATH_MAX + 64];
+	char line[PATH_MAX];
+	char *argv[] = { __DECONST(char *, "/bin/sh"),
+	    __DECONST(char *, "-c"), script, NULL };
+	struct svc_runtime svc;
+	struct kevent event;
+	FILE *input;
+	int kq;
+
+	ATF_REQUIRE(mkdir("start", 0755) == 0 && mkdir("crash", 0755) == 0);
+	ATF_REQUIRE(realpath("start", start) != NULL);
+	snprintf(report, sizeof(report), "%s/../cwd.out", start);
+	snprintf(script, sizeof(script), "pwd -P > '%s'", report);
+	/* SwitchBoard after READY: the start directory kept, working elsewhere. */
+	sb_launch_cwd_fd = open(start, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ATF_REQUIRE(sb_launch_cwd_fd >= 3);
+	ATF_REQUIRE(chdir("crash") == 0);
+
+	fault = 0;
+	memset(&svc, 0, sizeof(svc));
+	svc.kind = SVC_KIND_ONESHOT;
+	svc.owner_uid = (uid_t)-1;
+	svc.state = SVC_STATE_STOPPED;
+	strlcpy(svc.manifest.label, "org.test.cwd", sizeof(svc.manifest.label));
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	ATF_REQUIRE_EQ(0, svc_exec_command(&svc, kq, argv, false));
+	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &event, 1, NULL));
+	ATF_REQUIRE_EQ(EVFILT_PROCDESC, event.filter);
+	ATF_REQUIRE((event.fflags & NOTE_EXIT) != 0);
+	ATF_REQUIRE_MSG(WIFEXITED(event.data) && WEXITSTATUS(event.data) == 0,
+	    "command status %#jx", (uintmax_t)event.data);
+	close(svc.pd_fd);
+	close(kq);
+	ATF_REQUIRE(chdir("..") == 0);
+	close(sb_launch_cwd_fd);
+	sb_launch_cwd_fd = -1;
+
+	input = fopen(report, "r");
+	ATF_REQUIRE_MSG(input != NULL, "%s: %s", report, strerror(errno));
+	ATF_REQUIRE(fgets(line, sizeof(line), input) != NULL);
+	fclose(input);
+	line[strcspn(line, "\n")] = '\0';
+	ATF_CHECK_STREQ_MSG(start, line, "the command began in %s, not in "
+	    "SwitchBoard's start directory %s", line, start);
+}
+
 ATF_TC(launch_gate_failures);
 ATF_TC_HEAD(launch_gate_failures, tc)
 {
@@ -409,5 +479,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, launch_gate_failures);
 	ATF_TP_ADD_TC(tp, launch_abort_containers);
 	ATF_TP_ADD_TC(tp, command_environment_and_class);
+	ATF_TP_ADD_TC(tp, command_start_directory);
 	return (atf_no_error());
 }
