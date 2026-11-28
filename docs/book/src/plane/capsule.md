@@ -304,8 +304,9 @@ single source of truth for lifecycle (`usr.sbin/capsule/bootstrap.c`,
 
 | Condition | Action |
 |---|---|
-| the boot had not converged, Capsule is PID 1 and has accepted no lifecycle request | no restart: `Capsule: switchboard killed by signal N before the boot converged; entering single-user`; that single-user asks for root's password whatever /etc/ttys says (as for every failed boot) |
-| the boot had converged, Capsule is PID 1 and has accepted no lifecycle request (that would make the exit part of an orderly shutdown) | fatal: `bootstrap: switchboard killed by signal N after boot; rebooting` (or `exited with status N`), then the ordinary reboot path (death sweep, `/etc/rc.shutdown`, `/etc/rc.final`, `reboot(2)`), which reaches only what runs outside switchboard's tree: the kernel has already killed the units with it; the rows below are the daemon personality's |
+| Capsule is PID 1 and has accepted a shutdown, single-user or reroot request, but not yet stopped switchboard for it | no restart: `bootstrap: switchboard killed by signal N during the requested transition` (also on the console); the request goes on |
+| the boot had not converged, Capsule is PID 1 and has accepted no such request | no restart: `Capsule: switchboard killed by signal N before the boot converged; entering single-user`; that single-user asks for root's password whatever /etc/ttys says (as for every failed boot) |
+| the boot had converged, Capsule is PID 1 and has accepted no such request | fatal: `bootstrap: switchboard killed by signal N after boot; rebooting` (or `exited with status N`), then the ordinary reboot path (death sweep, `/etc/rc.shutdown`, `/etc/rc.final`, `reboot(2)`), which reaches only what runs outside switchboard's tree: the kernel has already killed the units with it; the rows below are the daemon personality's |
 | switchboard ran at least 5 s (`BOOTSTRAP_MIN_UPTIME`) | crash counter reset, immediate restart |
 | died within 5 s | delay `1 << (count - 1)` s, capped at 30 s (`BOOTSTRAP_MAX_DELAY`) |
 | 10 consecutive fast failures (`BOOTSTRAP_MAX_FAILURES`) | circuit breaker trips; `bootstrap: switchboard failed 10 times, giving up` |
@@ -337,8 +338,8 @@ route (`CAPSULE_OP_SET_AMBIENT_LOOKUP` answers `EEXIST`).
 See [Discovery and the Lookup Channel](discovery-and-lookup.md).
 
 As PID 1, Capsule never restarts switchboard: before convergence its loss is
-a failed boot (single-user, authenticated), after it a reboot (the first two
-rows), and a switchboard that dies again in the boot after that reboot ends
+a failed boot (single-user, authenticated), after it a reboot, and during a
+requested transition part of that transition (the first three rows), and a switchboard that dies again in the boot after that reboot ends
 in single-user, so the machine cannot loop. The restart policy is the daemon
 personality's. `Capsule engine started; switchboard pid N` in the log marks
 each successful start.

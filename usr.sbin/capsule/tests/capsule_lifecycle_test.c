@@ -7,7 +7,8 @@
  * (capsule_lifecycle.h): the pure CTL_OP_* -> (howto, Reboot, transition)
  * mapping extracted from capsule_lifecycle_apply(), the signal mapping of
  * transition_handler(), the signal post and take between the handler and
- * the main context, plus the PID-1 guard predicate from
+ * the main context, the SwitchBoard exit decision of
+ * bootstrap_teardown_and_restart(), plus the PID-1 guard predicate from
  * capsule_lifecycle().
  */
 #include <sys/param.h>
@@ -267,6 +268,57 @@ ATF_TC_BODY(posted_from_signal_handler, tc)
 	ATF_CHECK_EQ(SIGUSR2, capsule_lc_take(&handler_posted.refused));
 }
 
+/*
+ * As PID 1 a SwitchBoard exit never takes the daemon personality's restart
+ * policy (owner decision 2026-11-25), with or without a world-stopping
+ * transition pending: before READY it fails the boot, after READY it
+ * reboots, and during an accepted transition it belongs to that transition.
+ * On fix/capsule-pid1 (ee26c53626a) a pending transition before
+ * capsule_world_stop() sent PID 1 to the restart policy.
+ */
+ATF_TC_WITHOUT_HEAD(sb_exit_pid1_never_restarts);
+ATF_TC_BODY(sb_exit_pid1_never_restarts, tc)
+{
+	unsigned m;
+	bool shutting_down, stop_pending, boot_complete;
+
+	for (m = 0; m < 8; m++) {
+		shutting_down = (m & 1) != 0;
+		stop_pending = (m & 2) != 0;
+		boot_complete = (m & 4) != 0;
+		ATF_CHECK_MSG(capsule_sb_exit_decide(true, shutting_down,
+		    stop_pending, boot_complete) != CAPSULE_SB_EXIT_RESTART,
+		    "PID 1 restarts SwitchBoard: shutting_down %d stop_pending "
+		    "%d boot_complete %d", shutting_down, stop_pending,
+		    boot_complete);
+	}
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_TRANSITION,
+	    capsule_sb_exit_decide(true, false, true, false));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_TRANSITION,
+	    capsule_sb_exit_decide(true, false, true, true));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_FAILED_BOOT,
+	    capsule_sb_exit_decide(true, false, false, false));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_REBOOT,
+	    capsule_sb_exit_decide(true, false, false, true));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_STOPPED,
+	    capsule_sb_exit_decide(true, true, true, true));
+}
+
+/*
+ * The daemon personality keeps its restart policy, except for the exit its
+ * own stop asked for.
+ */
+ATF_TC_WITHOUT_HEAD(sb_exit_daemon_restarts);
+ATF_TC_BODY(sb_exit_daemon_restarts, tc)
+{
+
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_RESTART,
+	    capsule_sb_exit_decide(false, false, false, false));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_RESTART,
+	    capsule_sb_exit_decide(false, false, false, true));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_STOPPED,
+	    capsule_sb_exit_decide(false, true, false, true));
+}
 
 ATF_TP_ADD_TCS(tp)
 {
@@ -282,5 +334,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, user_signals_request_nothing);
 	ATF_TP_ADD_TC(tp, posted_signal_taken_once);
 	ATF_TP_ADD_TC(tp, posted_from_signal_handler);
+	ATF_TP_ADD_TC(tp, sb_exit_pid1_never_restarts);
+	ATF_TP_ADD_TC(tp, sb_exit_daemon_restarts);
 	return (atf_no_error());
 }

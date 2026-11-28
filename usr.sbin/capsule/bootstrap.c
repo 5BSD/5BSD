@@ -41,6 +41,7 @@
 
 #include "capsule.h"
 #include "capsule_ctl.h"	/* CTL_OP_SINGLE */
+#include "capsule_lifecycle.h"	/* capsule_sb_exit_decide */
 #include "capsule_daemon.h"
 #include "capsule_svc_proto.h"
 #include "probes.h"
@@ -1089,15 +1090,36 @@ bootstrap_schedule_restart(int kq, unsigned delay_sec)
 }
 
 /*
- * Tear down all switchboard resources and restart with backoff.
- * Called only from the EVFILT_PROCDESC path — process exit is
- * the single source of truth for lifecycle.
+ * Say how PID 1's SwitchBoard ended, in syslog and on the console.  syslogd
+ * can be going down with SwitchBoard's tree, so the reason also goes to the
+ * console directly, without waiting on it, as syslog(3)'s LOG_CONS fallback
+ * writes.
+ */
+static void
+bootstrap_lost_report(const char *why, const char *when)
+{
+	int cfd;
+
+	syslog(LOG_CRIT, "bootstrap: switchboard %s %s", why, when);
+	cfd = open(_PATH_CONSOLE, O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+	if (cfd >= 0) {
+		(void)dprintf(cfd, "capsule: switchboard %s %s\r\n", why, when);
+		(void)close(cfd);
+	}
+}
+
+/*
+ * Tear down all switchboard resources; the daemon personality then restarts
+ * it with backoff (PID 1 never does).  Called only from the EVFILT_PROCDESC
+ * path — process exit is the single source of truth for lifecycle.
  */
 static void
 bootstrap_teardown_and_restart(int kq, int status)
 {
 	struct timespec now;
 	long uptime;
+	enum capsule_sb_exit action;
+	bool pid1;
 
 	if (WIFEXITED(status))
 		syslog(LOG_WARNING, "bootstrap: switchboard exited status %d",
@@ -1129,27 +1151,30 @@ bootstrap_teardown_and_restart(int kq, int status)
 	bs.started = false;
 	capsule_proto_reset();
 
-	if (od.shutting_down)
-		return;
-
 	/*
 	 * Once the boot has converged, SwitchBoard is the running system's
 	 * service manager, and its units go down with it: losing it outside an
 	 * orderly shutdown is fatal to the system, as launchd's or systemd's
-	 * death is (owner decision 2026-11-25).  Orderly means after PID 1
-	 * accepted a lifecycle transition (od.shutting_down is set later, when
-	 * the world is stopped).  PID 1 says why on the console and reboots
-	 * through the ordinary reboot path, which stops what is left outside
-	 * SwitchBoard's tree (the kernel has killed what SwitchBoard started),
-	 * runs /etc/rc.shutdown and syncs.  Before convergence it is a failed
-	 * boot: PID 1 enters single-user with the reason (owner decision
-	 * 2026-11-26), so a SwitchBoard that dies again in the boot after a
-	 * reboot cannot make the machine loop.  The restart policy below is
-	 * the daemon personality's.
+	 * death is (owner decision 2026-11-25).  PID 1 says why on the console
+	 * and reboots through the ordinary reboot path, which stops what is
+	 * left outside SwitchBoard's tree (the kernel has killed what
+	 * SwitchBoard started), runs /etc/rc.shutdown and syncs.  Before
+	 * convergence it is a failed boot: PID 1 enters single-user with the
+	 * reason (owner decision 2026-11-26), so a SwitchBoard that dies again
+	 * in the boot after a reboot cannot make the machine loop.  After PID 1
+	 * accepted a transition that stops the world, and before
+	 * capsule_world_stop() sets od.shutting_down, the exit belongs to that
+	 * transition, which goes on.  PID 1 never restarts SwitchBoard
+	 * (capsule_sb_exit_decide()): the restart policy below is the daemon
+	 * personality's.
 	 */
-	if (getpid() == 1 && !capsule_lifecycle_pending()) {
+	pid1 = getpid() == 1;
+	action = capsule_sb_exit_decide(pid1, od.shutting_down,
+	    pid1 && capsule_lifecycle_stop_pending(), bs.boot_complete);
+	if (action == CAPSULE_SB_EXIT_STOPPED)
+		return;
+	if (action != CAPSULE_SB_EXIT_RESTART) {
 		char why[sizeof(bs.lost_reason)];
-		int cfd;
 
 		if (WIFSIGNALED(status))
 			snprintf(why, sizeof(why), "killed by signal %d%s",
@@ -1158,30 +1183,27 @@ bootstrap_teardown_and_restart(int kq, int status)
 		else
 			snprintf(why, sizeof(why), "exited with status %d",
 			    WEXITSTATUS(status));
-		if (!bs.boot_complete) {
+		switch (action) {
+		case CAPSULE_SB_EXIT_FAILED_BOOT:
 			/* establish_capsule() reports it and stops the world. */
 			strlcpy(bs.lost_reason, why, sizeof(bs.lost_reason));
 			bs.lost_before_ready = true;
 			CAPSULE_PROBE_ERROR("bootstrap",
 			    "switchboard lost before convergence");
-			return;
+			break;
+		case CAPSULE_SB_EXIT_TRANSITION:
+			bootstrap_lost_report(why, "during the requested "
+			    "transition");
+			CAPSULE_PROBE_ERROR("bootstrap",
+			    "switchboard lost during a transition");
+			break;
+		default:
+			bootstrap_lost_report(why, "after boot; rebooting");
+			CAPSULE_PROBE_ERROR("bootstrap",
+			    "switchboard lost after boot");
+			(void)capsule_lifecycle(CTL_OP_REBOOT);
+			break;
 		}
-		syslog(LOG_CRIT, "bootstrap: switchboard %s after boot; "
-		    "rebooting", why);
-		/*
-		 * syslogd can be going down with SwitchBoard's tree, so the
-		 * reason also goes to the console directly, without waiting
-		 * on it, as syslog(3)'s LOG_CONS fallback writes.
-		 */
-		cfd = open(_PATH_CONSOLE, O_WRONLY | O_NONBLOCK | O_NOCTTY |
-		    O_CLOEXEC);
-		if (cfd >= 0) {
-			(void)dprintf(cfd, "capsule: switchboard %s after boot; "
-			    "rebooting\r\n", why);
-			(void)close(cfd);
-		}
-		CAPSULE_PROBE_ERROR("bootstrap", "switchboard lost after boot");
-		(void)capsule_lifecycle(CTL_OP_REBOOT);
 		return;
 	}
 

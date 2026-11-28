@@ -213,4 +213,43 @@ capsule_lc_take(atomic_int *slot)
 	return (atomic_exchange(slot, 0));
 }
 
+/*
+ * What PID 1 or the daemon personality does when its SwitchBoard exits
+ * (bootstrap_teardown_and_restart()).
+ */
+enum capsule_sb_exit {
+	CAPSULE_SB_EXIT_STOPPED,	/* the world stop asked for this exit */
+	CAPSULE_SB_EXIT_TRANSITION,	/* an accepted transition stops the world */
+	CAPSULE_SB_EXIT_FAILED_BOOT,	/* lost before READY: single-user */
+	CAPSULE_SB_EXIT_REBOOT,		/* lost after READY: fatal, reboot */
+	CAPSULE_SB_EXIT_RESTART,	/* the daemon personality's restart */
+};
+
+/*
+ * shutting_down: capsule_world_stop() has stopped SwitchBoard.
+ * stop_pending: PID 1 has accepted a transition that stops the world
+ * (death, death_single, reroot) and has not reached capsule_world_stop().
+ * boot_complete: SwitchBoard sent READY.
+ *
+ * As PID 1 SwitchBoard is never restarted (owner decision 2026-11-25: its
+ * loss is fatal to the running system, as launchd's or systemd's is).  With a
+ * world-stopping transition pending the exit is part of that transition: the
+ * transition goes on and finds SwitchBoard stopped.  Restarting is the daemon
+ * personality's policy only.
+ */
+static inline enum capsule_sb_exit
+capsule_sb_exit_decide(bool pid1, bool shutting_down, bool stop_pending,
+    bool boot_complete)
+{
+
+	if (shutting_down)
+		return (CAPSULE_SB_EXIT_STOPPED);
+	if (!pid1)
+		return (CAPSULE_SB_EXIT_RESTART);
+	if (stop_pending)
+		return (CAPSULE_SB_EXIT_TRANSITION);
+	return (boot_complete ? CAPSULE_SB_EXIT_REBOOT :
+	    CAPSULE_SB_EXIT_FAILED_BOOT);
+}
+
 #endif /* CAPSULE_LIFECYCLE_H */

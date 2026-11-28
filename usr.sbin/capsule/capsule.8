@@ -726,9 +726,7 @@ After the boot converges, as PID 1,
 .Nm
 treats the loss of
 .Xr switchboard 8
-outside an orderly shutdown (one that
-.Nm
-accepted a lifecycle request for) as fatal: it logs the exit status or
+outside an orderly shutdown as fatal: it logs the exit status or
 signal
 .Pq Dq switchboard killed by signal N after boot; rebooting
 and reboots the system through the ordinary reboot path (the death sweep,
@@ -742,6 +740,13 @@ That path reaches only the processes outside its tree, such as login
 sessions and the daemons
 .Pa /etc/rc
 started.
+An exit after
+.Nm
+accepted a shutdown, single-user or reroot request, before it stops
+.Xr switchboard 8
+itself, is logged
+.Pq Dq switchboard killed by signal N during the requested transition
+and that request goes on.
 .Pp
 Each start of
 .Xr switchboard 8

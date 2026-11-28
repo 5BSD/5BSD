@@ -1490,10 +1490,12 @@ capsule_transition_requested(void)
 }
 
 bool
-capsule_lifecycle_pending(void)
+capsule_lifecycle_stop_pending(void)
 {
+	state_t t;
 
-	return (capsule_transition_requested() != NULL);
+	t = capsule_transition_requested();
+	return (t == death || t == death_single || t == reroot);
 }
 
 /*
