@@ -1243,6 +1243,12 @@ capsule_engine_start(void)
 	if (!capsule_mac_up) {
 		conffile = CAPSULE_DEFAULT_CONFFILE;
 		config_init_defaults(&od.cfg);
+		/*
+		 * config_load() sets errno on every failure: the failing call's,
+		 * or EINVAL for content it rejects.  A UCL syntax error is also
+		 * logged with the parser's own message, ahead of this one
+		 * (LOG_CONS: on the console before syslogd runs).
+		 */
 		if (config_load(&od.cfg, conffile) != 0) {
 			boot_failed("Capsule: configuration rejected: %s: %s; "
 			    "entering single-user", conffile, strerror(errno));

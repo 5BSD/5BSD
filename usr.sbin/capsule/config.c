@@ -729,6 +729,8 @@ config_load_fd(struct capsule_config *cfg, int fd)
 		n = pread(fd, text + offset, (size_t)st.st_size - offset, offset);
 		if (n < 0 && errno == EINTR)
 			continue;
+		if (n < 0)
+			error = errno;
 		if (n <= 0)
 			goto out;
 		offset += n;
@@ -750,8 +752,13 @@ config_load_fd(struct capsule_config *cfg, int fd)
 		goto out;
 	}
 	if (!ucl_parser_add_chunk_full(parser, text, offset, 0,
-	    UCL_DUPLICATE_ERROR, UCL_PARSE_UCL))
+	    UCL_DUPLICATE_ERROR, UCL_PARSE_UCL)) {
+		/* Say what the parser found; errno can only say EINVAL. */
+		syslog(LOG_ERR, "configuration: %s",
+		    ucl_parser_get_error(parser) != NULL ?
+		    ucl_parser_get_error(parser) : "not valid UCL");
 		goto out;
+	}
 	root = ucl_parser_get_object(parser);
 	/* Empty/comment-only files are an explicit request for defaults. */
 	if (config_copy(&candidate, cfg) != 0) {
