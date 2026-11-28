@@ -78,6 +78,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <db.h>
@@ -1213,6 +1214,12 @@ capsule_engine_start(void)
 		boot_failed("Capsule: no kqueue; entering single-user");
 		return;
 	}
+	/* A switchboard left behind by capsule_world_stop() still runs. */
+	if (!bootstrap_is_stopped()) {
+		boot_failed("Capsule: switchboard (pid %d) of the previous boot "
+		    "would not die; entering single-user", (int)bootstrap_pid());
+		return;
+	}
 
 	BOOTTRACE("Capsule engine starting...");
 
@@ -1499,13 +1506,57 @@ capsule_drain_children(void)
 }
 
 /*
+ * Arm (or re-arm) the world-stop bound: one EV_ONESHOT EVFILT_TIMER on the
+ * monotonic clock, ident and udata the address of a static.
+ */
+static bool
+world_watch_arm(int kq, void *watch, int seconds)
+{
+	struct kevent kev;
+
+	EV_SET(&kev, (uintptr_t)watch, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
+	    NOTE_SECONDS, seconds, watch);
+	return (kevent(kq, &kev, 1, NULL, 0, NULL) != -1);
+}
+
+/*
+ * SwitchBoard outlived SIGKILL by DEATH_WATCH seconds: it is asleep where
+ * no signal reaches it (a hard NFS mount, say).  Say which process and
+ * where, as init(8)'s "some processes would not die" does for the sweep.
+ */
+static void
+world_stop_abandon(void)
+{
+	struct kinfo_proc kp;
+	size_t len;
+	pid_t pid;
+	int mib[4];
+
+	pid = bootstrap_pid();
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = pid;
+	len = sizeof(kp);
+	if (pid > 0 && sysctl(mib, nitems(mib), &kp, &len, NULL, 0) == 0 &&
+	    len == sizeof(kp))
+		warning("switchboard (pid %d) would not die %d seconds after "
+		    "SIGKILL (wchan \"%s\"); continuing the shutdown",
+		    (int)pid, DEATH_WATCH, kp.ki_wmesg);
+	else
+		warning("switchboard (pid %d) would not die %d seconds after "
+		    "SIGKILL; continuing the shutdown", (int)pid, DEATH_WATCH);
+}
+
+/*
  * Stop the managed capability world: graceful stop via bootstrap, then
  * SIGKILL through the retained procdesc when switchboard has not exited
  * within kern.init_shutdown_timeout, the bound init(8) gives
- * /etc/rc.shutdown.  The bound is one EVFILT_TIMER on the monotonic clock;
- * switchboard's exit arrives as EVFILT_PROCDESC.  After SIGKILL the exit
- * is certain, and is waited for without a deadline.  Runs before the
- * global process sweep.
+ * /etc/rc.shutdown.  After SIGKILL the same timer is armed again for
+ * init(8)'s DEATH_WATCH, the bound of its own SIGKILL sweep: a switchboard
+ * asleep where SIGKILL cannot reach it is reported and left behind, and
+ * the shutdown goes on.  switchboard's exit arrives as EVFILT_PROCDESC.
+ * Runs before the global process sweep.
  */
 static void
 capsule_world_stop(void)
@@ -1513,7 +1564,7 @@ capsule_world_stop(void)
 	static char world_watch;	/* the timer's ident and udata */
 	struct kevent kev;
 	int nev, timeout;
-	bool armed;
+	bool armed, killed;
 
 	/* Even with no SwitchBoard running: the next start is a boot. */
 	bootstrap_world_stopped();
@@ -1525,17 +1576,23 @@ capsule_world_stop(void)
 	od.shutting_down = true;
 	bootstrap_stop();
 
-	armed = false;
+	armed = killed = false;
 	timeout = 0;
 	if (!bootstrap_is_stopped()) {
 		timeout = shutdown_timeout();
-		EV_SET(&kev, (uintptr_t)&world_watch, EVFILT_TIMER,
-		    EV_ADD | EV_ONESHOT, NOTE_SECONDS, timeout, &world_watch);
-		if (kevent(capsule_kq, &kev, 1, NULL, 0, NULL) == -1) {
+		armed = world_watch_arm(capsule_kq, &world_watch, timeout);
+		if (!armed) {
 			warning("switchboard stop timer: %m; killing");
 			bootstrap_signal(SIGKILL);
-		} else
-			armed = true;
+			killed = true;
+			armed = world_watch_arm(capsule_kq, &world_watch,
+			    DEATH_WATCH);
+			if (!armed) {
+				warning("switchboard kill timer: %m; "
+				    "continuing the shutdown");
+				goto out;
+			}
+		}
 	}
 	while (!bootstrap_is_stopped()) {
 		nev = kevent(capsule_kq, NULL, 0, &kev, 1, NULL);
@@ -1549,10 +1606,22 @@ capsule_world_stop(void)
 			continue;
 		if (kev.filter == EVFILT_TIMER && kev.udata == &world_watch) {
 			armed = false;
+			if (killed) {
+				world_stop_abandon();
+				break;
+			}
 			CAPSULE_PROBE_CAPSULE_WORLD_KILL();
 			warning("switchboard did not stop in %d seconds; "
 			    "killing", timeout);
 			bootstrap_signal(SIGKILL);
+			killed = true;
+			armed = world_watch_arm(capsule_kq, &world_watch,
+			    DEATH_WATCH);
+			if (!armed) {
+				warning("switchboard kill timer: %m; "
+				    "continuing the shutdown");
+				break;
+			}
 		} else if (kev.filter == EVFILT_SIGNAL &&
 		    (int)kev.ident == SIGCHLD)
 			capsule_drain_children();
@@ -1565,7 +1634,7 @@ capsule_world_stop(void)
 		    0, 0, NULL);
 		(void)kevent(capsule_kq, &kev, 1, NULL, 0, NULL);
 	}
-
+out:
 	capsule_engine_up = false;
 	CAPSULE_PROBE_CAPSULE_WORLD_STOPPED();
 	BOOTTRACE("capability world stopped");

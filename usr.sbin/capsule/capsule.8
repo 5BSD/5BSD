@@ -816,6 +816,30 @@ has reported that the boot converged, every later start in the same boot
 and does not run
 .Pa /etc/rc
 again.
+To stop the capability world,
+.Nm
+sends
+.Xr switchboard 8
+.Dv SIGTERM
+through its process descriptor and waits
+.Va kern.init_shutdown_timeout
+seconds, the bound
+.Xr init 8
+gives
+.Pa /etc/rc.shutdown ,
+then sends
+.Dv SIGKILL
+and waits 10 seconds more, the bound of
+.Xr init 8 Ns 's
+own kill sweep.
+A
+.Xr switchboard 8
+asleep where
+.Dv SIGKILL
+does not reach it, on a hard NFS mount for example, is logged
+.Pq Dq switchboard (pid N) would not die 10 seconds after SIGKILL
+and left behind, and the shutdown goes on; a boot attempt from single-user
+then refuses to start a second one.
 Stopping the capability world (shutdown or single-user) ends the boot,
 whether or not a
 .Xr switchboard 8
