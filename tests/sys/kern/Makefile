@@ -286,6 +286,8 @@ ATF_TESTS_SH+=	coredump_phnum_test
 ATF_TESTS_SH+=	dtrace_catalog_test
 ATF_TESTS_SH+=	dtrace_fbt_exclusion_test
 TEST_METADATA.dtrace_fbt_exclusion_test+=	is_exclusive="true"
+ATF_TESTS_SH+=	dtrace_signal_actions_test
+TEST_METADATA.dtrace_signal_actions_test+=	is_exclusive="true"
 ATF_TESTS_SH+=	logsigexit_test
 ATF_TESTS_SH+=	jailmeta
 ATF_TESTS_SH+=	sonewconn_overflow
@@ -312,6 +314,7 @@ CAPMODE_INTERP_PAD=	/${:U:range=255:@i@p@:ts}
 LDFLAGS.capmode_interp_foreign_helper+=	-Wl,--dynamic-linker=${CAPMODE_INTERP_PAD}
 PROGS+=		audit_token_helper
 PROGS+=		coredump_phnum_helper
+PROGS+=		dtrace_signal_actions_helper
 PROGS+=		pdeathsig_helper
 PROGS+=		pwd_paths_helper
 .if ${MACHINE_ARCH} == "amd64"
@@ -343,6 +346,7 @@ LIBADD.inotify_test+=			util
 LIBADD.jaildesc_cap_test+=		jail
 LIBADD.audit_token_test+=		bsm
 LIBADD.audit_token_helper+=		bsm
+LIBADD.dtrace_signal_actions_helper+=	pthread
 LIBADD.kcov+=				pthread
 CFLAGS.ktls_test+=			-DOPENSSL_API_COMPAT=0x10100000L
 LIBADD.ktls_test+=			crypto util
