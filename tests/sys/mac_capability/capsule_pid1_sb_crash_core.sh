@@ -5,13 +5,14 @@
 # Copyright (c) 2026 Kory Heard
 #
 # SwitchBoard crashing after boot (SIGSEGV) reboots the system and leaves a
-# root-only core (capsule(8), switchboard(8), core(5) kern.authority_coredump,
-# on by default on INVARIANTS kernels such as GENERIC).  EXTRA_SCRIPT of a
-# plane-on vm-provider.sh run with LOADER_EXTRA='dtraceall_load="YES"'. Pass 1:
-# a debugger still cannot attach to SwitchBoard (gcore, ptrace); DTrace still
-# can, and raises SIGSEGV in it (a core).  Capsule must log the signal and
-# reboot the system (owner decision 2026-11-25); the reboot's process sweep
-# ends this script.  If SwitchBoard is restarted instead (the old Capsule), the
+# root-only core (capsule(8), switchboard(8); core(5): kern.authority_coredump,
+# on by default on every kernel, exempts a root Core-role process).
+# EXTRA_SCRIPT of a plane-on vm-provider.sh run with
+# LOADER_EXTRA='dtraceall_load="YES"'.  Pass 1: a debugger still cannot
+# attach to SwitchBoard (gcore, ptrace); DTrace still can, and raises
+# SIGSEGV in it (a core).  Capsule must log the signal and reboot the
+# system (owner decision 2026-11-25); the reboot's process sweep ends this
+# script.  If SwitchBoard is restarted instead (the old Capsule), the
 # next lookup is answered and the pin fails at once. Pass 2 (after the reboot):
 # the core is /var/crash/switchboard.core, mode 0600, owned by root.
 set -u

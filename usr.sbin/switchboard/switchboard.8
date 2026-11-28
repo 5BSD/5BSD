@@ -137,11 +137,10 @@ under
 .Xr capsule 8 ) .
 Because
 .Nm
-runs with a software authority, the kernel treats it as set-id, and it
-dumps core only while
+runs with a software authority, the kernel treats it as set-id; it dumps
+core because it runs as root with the verified Core role while
 .Va kern.authority_coredump
-is 1: the default on debug and test kernels, not on release kernels
-(see
+is 1, the default on every kernel (see
 .Xr core 5 ) .
 An existing
 .Pa switchboard.core

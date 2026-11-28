@@ -30,9 +30,11 @@ processes it starts still begin in the directory switchboard started in, `/`
 under Capsule) and sends `CAPSULE_OP_READY`. Capsule
 reboots the system when switchboard dies after that, so the core is how the
 cause is found. Running with a software authority makes switchboard set-id
-to the kernel, so the core is written only while `kern.authority_coredump`
-is 1 (the default on INVARIANTS and test kernels, 0 on release kernels;
-core(5)), and an existing `switchboard.core` is not overwritten. The log, in
+to the kernel; the core is written because switchboard runs as root with
+the verified Core role and `kern.authority_coredump` is 1, the default on
+every kernel (GENERIC and GENERIC-NODEBUG alike; core(5)). The exemption
+covers nothing else: a registered application's authority, run by any user,
+stays under `kern.sugid_coredump` like a setuid program. An existing `switchboard.core` is not overwritten. The log, in
 order, on a healthy boot:
 
 ```text

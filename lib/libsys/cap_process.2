@@ -312,10 +312,13 @@ as set-id, although no user or group ID changes:
 .Xr issetugid 2
 returns 1, and the run-time linker runs in its secure mode.
 Whether such a process may dump core is
-.Va kern.authority_coredump ,
-not
 .Va kern.sugid_coredump ,
-as long as no ID changes later; see
+as for a setuid program.
+Only a process with the verified Core role whose real and effective user
+IDs are 0 may dump core while
+.Va kern.authority_coredump
+is 1 (the default), as long as no ID changes later; a registered
+application never does; see
 .Xr core 5 .
 .Sh RETURN VALUES
 GET and ORIGIN_EXPORT return a descriptor on success.

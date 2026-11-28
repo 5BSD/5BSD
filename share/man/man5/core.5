@@ -118,20 +118,23 @@ to 1.
 .Pp
 A process whose exec installed a software authority
 .Pq Xr cap_process 2
-is treated as set-id as well, although no user or group ID changed.
-Such a process, as long as no ID changes later, may create a corefile when
-the
+is treated as set-id as well, although no user or group ID changed, and
+.Va kern.sugid_coredump
+governs its corefile as it does a setuid program's.
+The one exception is a process that runs with the verified Core role
+.Pq base exclusion, Xr switchboard 8
+and whose real and effective user IDs are 0: as long as no ID changes
+later, it may create a corefile when the
 .Xr sysctl 8
 variable and loader tunable
 .Va kern.authority_coredump
 is 1, whatever
 .Va kern.sugid_coredump
 says.
-Its default is 1 on kernels built with
-.Cd "options INVARIANTS"
-or
-.Cd "options MAC_CAPABILITY_TEST_PERMISSIVE"
-and 0 otherwise.
+The corefile is mode 0600 and owned by root.
+The default is 1 on every kernel, GENERIC and GENERIC-NODEBUG alike.
+A registered application's authority, which any user may run, never gets
+this exception, nor does any process run by another user.
 Real setuid and setgid programs stay governed by
 .Va kern.sugid_coredump .
 A capprotect shield with
