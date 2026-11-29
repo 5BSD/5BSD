@@ -47,13 +47,14 @@
  *		transfer) with copy_file_range(2), again and again;
  *	cont	calls getpid(2) in a loop until a SIGCONT handler has run,
  *		then calls _exit(0);
+ *	contread	blocks in read(2) as in mode read;
  *	recycle	calls _exit(0); the parent, bound to one CPU so that UMA
  *		hands it the freed process back, then forks a second child
  *		that sends itself SIGUSR1 (a signal check) and calls _exit(0).
  *
  * The parent prints how each wait ended, "stopped N", "signaled N" or
- * "exited N".  It kills a stopped child with SIGKILL, except in mode cont,
- * where it sends SIGCONT and waits again.  It exits 0.
+ * "exited N".  It kills a stopped child with SIGKILL, except in modes cont and
+ * contread, where it first sends SIGCONT and waits again.  It exits 0.
  */
 
 #include <sys/param.h>
@@ -139,7 +140,8 @@ child(const char *mode, const sigset_t *usr1)
 		_exit(70);
 	if (strcmp(mode, "getpid") == 0) {
 		getpid_loop(NULL);
-	} else if (strcmp(mode, "read") == 0) {
+	} else if (strcmp(mode, "read") == 0 ||
+	    strcmp(mode, "contread") == 0) {
 		if (pipe(fds) != 0)
 			_exit(71);
 		/* Both ends stay open: the read never ends by itself. */
@@ -211,14 +213,19 @@ recycle(void)
 		(void)kill(getpid(), SIGUSR1);
 		_exit(0);
 	}
-	(void)report(pid);
+	if (WIFSTOPPED(report(pid))) {
+		if (kill(pid, SIGKILL) != 0)
+			err(1, "kill");
+		if (waitpid(pid, NULL, 0) != pid)
+			err(1, "waitpid");
+	}
 }
 
 int
 main(int argc, char **argv)
 {
 	static const char *modes[] = { "getpid", "read", "spin", "thread",
-	    "exit", "threxit", "copy", "cont", "recycle" };
+	    "exit", "threxit", "copy", "cont", "contread", "recycle" };
 	cpuset_t mask;
 	sigset_t usr1;
 	FILE *fp;
@@ -263,7 +270,8 @@ main(int argc, char **argv)
 
 	status = report(pid);
 	if (WIFSTOPPED(status)) {
-		if (strcmp(argv[1], "cont") == 0) {
+		if (strcmp(argv[1], "cont") == 0 ||
+		    strcmp(argv[1], "contread") == 0) {
 			if (kill(pid, SIGCONT) != 0)
 				err(1, "kill");
 			status = report(pid);
