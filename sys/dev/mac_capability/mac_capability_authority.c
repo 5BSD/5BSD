@@ -47,6 +47,8 @@
 #include "mac_capability_label.h"
 
 FEATURE(cap_authority, "Protected process authority independent of discovery");
+/* auth_issuer(2), auth_grant(2): rtld(1) asks for auth_libdir(2) only here. */
+FEATURE(launch_grant, "Launch authority system calls (auth_issuer, auth_grant)");
 
 SDT_PROVIDER_DECLARE(mac_capability);
 /*
@@ -1553,6 +1555,8 @@ grant_mint(struct thread *td, int issuer_fd,
 			goto out;
 		}
 		vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+		if (nimages == 0)
+			AUDIT_ARG_VNODE1(vp);	/* the image a role pins */
 		error = vn_text_pin_supported(vp) ? VOP_SET_TEXT(vp) :
 		    EOPNOTSUPP;
 		VOP_UNLOCK(vp);
@@ -1922,6 +1926,7 @@ sys_auth_libdir(struct thread *td, struct auth_libdir_args *uap)
 	struct filecaps caps;
 	int error, fd;
 
+	AUDIT_ARG_VALUE(uap->index);
 	if (uap->index >= LAUNCH_GRANT_LIBDIRS_MAX)
 		return (EINVAL);
 	PROC_LOCK(td->td_proc);
