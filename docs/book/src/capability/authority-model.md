@@ -94,8 +94,9 @@ from a signed `.cap` bundle that carries the named entitlement is the
 issuer's, SwitchBoard's. The kernel bit is the carrier of that decision, not
 the decision. `CAP_AUTH_ROLE_CORE` (base exclusion), `CAP_AUTH_ROLE_SYSTEM`
 (OES fail-open for System bundle launches) and the exec guard roles are
-consulted; `CAP_AUTH_ROLE_DQ_SUPERVISOR` is not consulted by any kernel
-interface yet.
+consulted; so is `CAP_AUTH_ROLE_DQ_SUPERVISOR`, by the dq(4) exec guard: with
+`CAP_AUTH_ROLE_DQ_EXECATTACH` to mint exec attach tokens, and alone to mark
+the exec of a supervisor image.
 
 ### Attached processes
 

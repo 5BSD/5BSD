@@ -118,13 +118,17 @@ in
 .Xr cap_process 2 ;
 .Dv CAP_AUTH_ROLE_SYSTEM :
 .Xr oes 4 ;
+.Dv CAP_AUTH_ROLE_DQ_SUPERVISOR ,
 .Dv CAP_AUTH_ROLE_DQ_EXECATTACH
 and
 .Dv CAP_AUTH_ROLE_EXECGUARD :
 .Xr dq 4
-.Pc ;
-.Dv CAP_AUTH_ROLE_DQ_SUPERVISOR
-is consulted by no interface.
+.Pc .
+The descriptor-queue supervisor role is consulted together with
+.Dv CAP_AUTH_ROLE_DQ_EXECATTACH ,
+to mint exec attach tokens, and alone to mark the exec of a supervisor image
+to the exec guard (EXEC GUARD in
+.Xr dq 4 ) .
 The kernel checks only that the caller holds the issuer; the policy of who
 receives which role belongs to the issuer,
 .Xr switchboard 8 .
@@ -166,9 +170,19 @@ fails with
 .Er ENOTCAPABLE
 .Pq Xr cap_xfer_limit 2 .
 These states only tighten.
-The issuer forks the process it launches right after the mint, and that
-child installs the grant: a grant reaches no process its issuer did not
-hand it to.
+The grant therefore reaches the next child the minting process forks, whatever
+forks it:
+.Xr fork 2 ,
+.Xr pdfork 2 ,
+.Xr vfork 2 ,
+.Xr posix_spawn 3 ,
+.Xr rfork 2
+with
+.Dv RFFDG ,
+from any thread.
+A launcher mints the grant immediately before the fork of the process it
+launches, and that child installs it; the child cannot hand it on, and
+the parent's descriptor no longer crosses a fork.
 .Pp
 .Fn auth_install
 takes the single-use grant

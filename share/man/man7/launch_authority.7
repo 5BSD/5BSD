@@ -69,8 +69,9 @@ It does not change afterwards.
 The issuer forks the process it launches; the child installs the grant
 .Pq Xr auth_install 2
 and executes the pinned image, which makes the grant valid there.
-The grant descriptor reaches no other process: it crosses one fork, is
-closed at exec and cannot be passed.
+The grant descriptor crosses one fork: it reaches the next child the issuer
+forks, whatever forks it, so the issuer mints it immediately before that
+fork; it is closed at exec and cannot be passed, so it goes no further.
 Executing any other image succeeds, as on any system, and leaves the
 grant invalid in that process.
 The issuer revokes a grant when the launch ends
