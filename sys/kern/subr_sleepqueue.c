@@ -437,18 +437,15 @@ sleepq_sleepcnt(const void *wchan, int queue)
 /*
  * The DTrace raise() and stop() requests that one interruptible sleep went
  * back to its signal check for.  A request made after the check is a new one
- * if it names a signal not seen before in this sleep, or a stop not seen
- * before or seen applied (the check's SIGSTOP stopped the process) and since
- * undone by SIGCONT, as illumos stops such a sleeper again.  Any other
- * request was posted by an earlier pass, so making it again (a probe that
- * fires on every attempt to sleep) adds nothing: the signal or the stop is
- * pending already, or was discarded.  Each retry adds a signal or the stop,
- * at most NSIG times, or follows an outside SIGCONT, so the retries end.
+ * if it names a stop or a signal not seen before in this sleep; one already
+ * seen was posted by an earlier pass, so making it again (a probe that fires
+ * on every attempt to sleep) adds nothing: the stop or the signal is pending
+ * already, or was ignored.  Each retry adds a stop or one of fewer than NSIG
+ * signals, so the retries end.
  */
 struct sleepq_dtrace_seen {
 	uint32_t	sigs;
 	bool		stop;
-	bool		stop_applied;
 };
 _Static_assert(NSIG <= 32, "sleepq_dtrace_seen.sigs holds a bit per signal");
 
@@ -460,11 +457,8 @@ sleepq_dtrace_new_request(struct thread *td, struct sleepq_dtrace_seen *seen)
 	bool new;
 
 	new = false;
-	if (atomic_load_char(&td->td_dtrace_stop) != 0 && (!seen->stop ||
-	    (seen->stop_applied &&
-	    (td->td_proc->p_flag & P_STOPPED_SIG) == 0))) {
+	if (atomic_load_char(&td->td_dtrace_stop) != 0 && !seen->stop) {
 		seen->stop = true;
-		seen->stop_applied = false;
 		new = true;
 	}
 	sig = atomic_load_char(&td->td_dtrace_sig);
@@ -479,8 +473,7 @@ sleepq_dtrace_new_request(struct thread *td, struct sleepq_dtrace_seen *seen)
 }
 
 static int
-sleepq_check_ast_sc_locked(struct thread *td, struct sleepqueue_chain *sc,
-    struct sleepq_dtrace_seen *seen)
+sleepq_check_ast_sc_locked(struct thread *td, struct sleepqueue_chain *sc)
 {
 	struct proc *p;
 	int ret;
@@ -508,8 +501,7 @@ sleepq_check_ast_sc_locked(struct thread *td, struct sleepqueue_chain *sc,
 	CTR3(KTR_PROC, "sleepq catching signals: thread %p (pid %ld, %s)",
 	    (void *)td, (long)p->p_pid, td->td_name);
 	PROC_LOCK(p);
-	if (sig_dtrace_post(td))
-		seen->stop_applied = true;
+	sig_dtrace_post(td);
 
 	/*
 	 * Check for suspension first. Checking for signals and then
@@ -601,7 +593,7 @@ sleepq_catch_signals(const void *wchan, int pri)
 	memset(&seen, 0, sizeof(seen));
 
 again:
-	ret = sleepq_check_ast_sc_locked(td, sc, &seen);
+	ret = sleepq_check_ast_sc_locked(td, sc);
 	THREAD_LOCK_ASSERT(td, MA_OWNED);
 	mtx_assert(&sc->sc_lock, MA_OWNED);
 
