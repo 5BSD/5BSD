@@ -70,13 +70,6 @@ extern	dtrace_return_probe_ptr_t	dtrace_return_probe_ptr;
 typedef void (*dtrace_sendsig_ptr_t)(struct thread *, struct trapframe *);
 extern	dtrace_sendsig_ptr_t	dtrace_sendsig_ptr;
 
-/*
- * raise() and stop() leave their signal to the thread's next signal check,
- * which calls this hook (sig_dtrace_post()).
- */
-typedef void (*dtrace_sigpost_func_t)(struct thread *);
-extern	dtrace_sigpost_func_t	dtrace_sigpost_func;
-
 /* Virtual time hook function type. */
 typedef	void (*dtrace_vtime_switch_func_t)(struct thread *);
 
@@ -185,7 +178,6 @@ void	kdtrace_proc_ctor(struct proc *p);
 void	kdtrace_proc_dtor(struct proc *p);
 void	kdtrace_thread_ctor(struct thread *td);
 void	kdtrace_thread_dtor(struct thread *td);
-void	kdtrace_thread_recycle(struct thread *td);
 
 /*
  * OpenSolaris compatible time functions returning nanoseconds.

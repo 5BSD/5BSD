@@ -221,9 +221,6 @@ proc_ctor(void *mem, int size, void *arg, int flags)
 	EVENTHANDLER_DIRECT_INVOKE(process_ctor, p);
 	td = FIRST_THREAD_IN_PROC(p);
 	if (td != NULL) {
-#ifdef KDTRACE_HOOKS
-		kdtrace_thread_recycle(td);
-#endif
 		/* Make sure all thread constructors are executed */
 		EVENTHANDLER_DIRECT_INVOKE(thread_ctor, td);
 	}

@@ -345,6 +345,8 @@ exit1(struct thread *td, int rval, int signo)
 	 * MUST abort all other threads before proceeding past here.
 	 */
 	PROC_LOCK(p);
+	/* A DTrace stop() or raise() that ast_kclear() left unsent. */
+	sig_dtrace_post(td);
 	proc_set_p2_wexit(p);
 
 	/*

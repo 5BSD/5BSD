@@ -356,6 +356,8 @@ kern_thr_exit(struct thread *td)
 	 * in a process are already terminating.
 	 */
 	PROC_LOCK(p);
+	/* A DTrace stop() or raise() that ast_kclear() left unsent. */
+	sig_dtrace_post(td);
 	if (p->p_numthreads == p->p_pendingexits + 1) {
 		/*
 		 * Ignore attempts to shut down last thread in the

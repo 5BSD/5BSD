@@ -56,7 +56,6 @@ dtrace_doubletrap_func_t	dtrace_doubletrap_func;
 dtrace_pid_probe_ptr_t		dtrace_pid_probe_ptr;
 dtrace_return_probe_ptr_t	dtrace_return_probe_ptr;
 dtrace_sendsig_ptr_t		dtrace_sendsig_ptr;
-dtrace_sigpost_func_t		dtrace_sigpost_func;
 
 bool __read_frequently		systrace_enabled;
 systrace_probe_func_t 		systrace_probe_func;
@@ -105,18 +104,4 @@ kdtrace_thread_dtor(struct thread *td)
 
 	free(td->td_dtrace, M_KDTRACE);
 	td->td_dtrace = NULL;
-}
-
-/*
- * A process keeps its last thread when it is freed and gets it back in
- * proc_ctor(), without thread_ctor().  Clear that thread's DTrace data as
- * kdtrace_thread_ctor() does for a new thread, so that nothing a probe left
- * in it, such as a raise() or stop() request that the exiting thread never
- * acted on, carries over to the next process.
- */
-void
-kdtrace_thread_recycle(struct thread *td)
-{
-
-	memset(td->td_dtrace, 0, KDTRACE_THREAD_SIZE);
 }

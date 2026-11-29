@@ -273,7 +273,8 @@ struct thread {
 	const char	*td_wmesg;	/* (t) Reason for sleep. */
 	volatile u_char td_owepreempt;  /* (k*) Preempt on last critical_exit */
 	u_char		td_tsqueue;	/* (t) Turnstile queue blocked on. */
-	u_char		_td_pad0[2];	/* Available. */
+	u_char		td_dtrace_sig;	/* (k) Signal DTrace raise() asked for. */
+	u_char		td_dtrace_stop;	/* (k) DTrace stop() was asked for. */
 	int		td_locks;	/* (k) Debug: count of non-spin locks */
 	int		td_rw_rlocks;	/* (k) Count of rwlock read locks. */
 	int		td_sx_slocks;	/* (k) Count of sx shared locks. */
@@ -1254,18 +1255,17 @@ void	ast_sched(struct thread *td, int tda);
 void	ast_unsched_locked(struct thread *td, int tda);
 
 /*
- * Schedule an AST for the current thread where no lock may be taken: in
- * DTrace probe context, which can fire with any lock held, the thread lock
- * included (dtrace_action_raise(), dtrace_action_stop()).  td_ast is
- * otherwise written under the thread lock, but always with atomic
- * operations, so this bit cannot be lost to another CPU's update.  The
- * return to user mode reads td_ast with interrupts disabled, so the AST is
- * seen before the thread next runs user code even when it was scheduled
- * from an interrupt.  A macro, so that it adds no function that fbt could
- * instrument in probe context.
+ * Schedule an AST for curthread without a lock, from DTrace probe context;
+ * every writer of td_ast updates it atomically.  A macro, so that fbt has no
+ * function to instrument in probe context.
  */
 #define	ast_sched_curthread_nolock(tda)					\
 	atomic_set_int((volatile u_int *)&curthread->td_ast, TDAI(tda))
+
+/* DTrace raise() or stop() made a request that is not sent yet. */
+#define	TD_DTRACE_SIGREQ(td)						\
+	(atomic_load_char(&(td)->td_dtrace_sig) != 0 ||			\
+	    atomic_load_char(&(td)->td_dtrace_stop) != 0)
 
 struct	thread *choosethread(void);
 int	cr_bsd_visible(struct ucred *u1, struct ucred *u2);

@@ -172,7 +172,8 @@ static int	sleepq_init(void *mem, int size, int flags);
 static void	sleepq_resume_thread(struct sleepqueue *sq, struct thread *td,
 		    int pri, int srqflags);
 static void	sleepq_remove_thread(struct sleepqueue *sq, struct thread *td);
-static void	sleepq_switch(const void *wchan, int pri, bool suspend);
+static bool	sleepq_switch(const void *wchan, int pri, bool suspend,
+		    bool dtrace_recheck);
 static void	sleepq_timeout(void *arg);
 
 SDT_PROBE_DECLARE(sched, , , sleep);
@@ -544,12 +545,15 @@ sleepq_catch_signals(const void *wchan, int pri)
 	struct sleepqueue_chain *sc;
 	struct sleepqueue *sq;
 	int ret;
+	bool retried;
 
 	sc = SC_LOOKUP(wchan);
 	mtx_assert(&sc->sc_lock, MA_OWNED);
 	MPASS(wchan != NULL);
 	td = curthread;
+	retried = false;
 
+again:
 	ret = sleepq_check_ast_sc_locked(td, sc);
 	THREAD_LOCK_ASSERT(td, MA_OWNED);
 	mtx_assert(&sc->sc_lock, MA_OWNED);
@@ -557,16 +561,23 @@ sleepq_catch_signals(const void *wchan, int pri)
 	if (ret == 0) {
 		/*
 		 * No pending signals and no suspension requests found.
-		 * Switch the thread off the cpu.
+		 * Switch the thread off the cpu.  A DTrace raise() or
+		 * stop() made after the check (from sched:::sleep, say)
+		 * sends the thread back to the check, once: a request made
+		 * again on the retry comes from a probe that fires on every
+		 * attempt to sleep, and waits for the next check.
 		 */
-		sleepq_switch(wchan, pri, false);
+		if (sleepq_switch(wchan, pri, false, !retried)) {
+			retried = true;
+			goto again;
+		}
 	} else if (ret == TDSC_INPLACE) {
 		/*
 		 * Sleep stopped, as a thread the stop found asleep; the
 		 * sleep's result is read as for any other sleep.
 		 */
 		PROC_SLOCK_ASSERT(td->td_proc, MA_OWNED);
-		sleepq_switch(wchan, pri, true);
+		sleepq_switch(wchan, pri, true, false);
 		ret = 0;
 	} else {
 		/*
@@ -622,9 +633,13 @@ sleepq_suspend_awake(struct sleepqueue_chain *sc, struct thread *td)
  * then held on entry (sleepq_check_ast_sc_locked()) and released.
  *
  * The thread lock is required on entry and is no longer held on return.
+ * With dtrace_recheck (an interruptible sleep, from sleepq_catch_signals()),
+ * returns true without sleeping when DTrace's raise() or stop() made a
+ * request after the signal check: the thread is still queued and holds the
+ * chain lock, as sleepq_check_ast_sc_locked() expects.
  */
-static void
-sleepq_switch(const void *wchan, int pri, bool suspend)
+static bool
+sleepq_switch(const void *wchan, int pri, bool suspend, bool dtrace_recheck)
 {
 	struct sleepqueue_chain *sc;
 	struct sleepqueue *sq;
@@ -645,11 +660,11 @@ sleepq_switch(const void *wchan, int pri, bool suspend)
 	if (td->td_sleepqueue != NULL) {
 		if (suspend) {
 			sleepq_suspend_awake(sc, td);
-			return;
+			return (false);
 		}
 		mtx_unlock_spin(&sc->sc_lock);
 		thread_unlock(td);
-		return;
+		return (false);
 	}
 
 	/*
@@ -681,20 +696,24 @@ sleepq_switch(const void *wchan, int pri, bool suspend)
 		sleepq_remove_thread(sq, td);
 		if (suspend) {
 			sleepq_suspend_awake(sc, td);
-			return;
+			return (false);
 		}
 		mtx_unlock_spin(&sc->sc_lock);
 		thread_unlock(td);
-		return;
+		return (false);
 	}
 #ifdef SLEEPQUEUE_PROFILING
 	if (prof_enabled)
 		sleepq_profile(td->td_wmesg);
 #endif
 	MPASS(td->td_sleepqueue == NULL);
+	SDT_PROBE0(sched, , , sleep);
+	if (dtrace_recheck && TD_DTRACE_SIGREQ(td)) {
+		thread_unlock(td);
+		return (true);
+	}
 	sched_sleep(td, pri);
 	thread_lock_set(td, &sc->sc_lock);
-	SDT_PROBE0(sched, , , sleep);
 	TD_SET_SLEEPING(td);
 	if (suspend) {
 		/*
@@ -711,6 +730,7 @@ sleepq_switch(const void *wchan, int pri, bool suspend)
 	KASSERT(TD_IS_RUNNING(td), ("running but not TDS_RUNNING"));
 	CTR3(KTR_PROC, "sleepq resume: thread %p (pid %ld, %s)",
 	    (void *)td, (long)td->td_proc->p_pid, (void *)td->td_name);
+	return (false);
 }
 
 /*
@@ -758,7 +778,7 @@ sleepq_wait(const void *wchan, int pri)
 	td = curthread;
 	MPASS(!(td->td_flags & TDF_SINTR));
 	thread_lock(td);
-	sleepq_switch(wchan, pri, false);
+	sleepq_switch(wchan, pri, false, false);
 }
 
 /*
@@ -789,7 +809,7 @@ sleepq_timedwait(const void *wchan, int pri)
 	MPASS(!(td->td_flags & TDF_SINTR));
 
 	thread_lock(td);
-	sleepq_switch(wchan, pri, false);
+	sleepq_switch(wchan, pri, false, false);
 
 	return (sleepq_check_timeout());
 }

@@ -128,9 +128,6 @@ dtrace_unload(void)
 	dtrace_vtime_active = 0;
 	dtrace_vtime_switch_func = NULL;
 
-	/* Unhook from the signal checks. */
-	dtrace_sigpost_func = NULL;
-
 	/* Unhook from the trap handler. */
 	dtrace_trap_func = NULL;
 	dtrace_fault_func = NULL;
