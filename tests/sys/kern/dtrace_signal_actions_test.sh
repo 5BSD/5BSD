@@ -24,9 +24,21 @@
 # then; the helper reports how the child's wait(2) ended.
 #
 
-SIGTERM=$(kill -l TERM)
-SIGSTOP=$(kill -l STOP)
-SIGUSR2=$(kill -l USR2)
+# signum NAME: the number of signal NAME.  sh(1)'s kill -l lists the names
+# in signal-number order from 1 and takes no name argument.
+signum()
+{
+	local n=0 s
+
+	for s in $(kill -l); do
+		n=$((n + 1))
+		[ "$s" = "$1" ] && { echo $n; return; }
+	done
+}
+
+SIGTERM=$(signum TERM)
+SIGSTOP=$(signum STOP)
+SIGUSR2=$(signum USR2)
 
 # require_modules MODULE...: skip unless dtrace and the provider modules are
 # loaded (the plane refuses a late kldload).
