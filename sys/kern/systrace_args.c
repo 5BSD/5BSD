@@ -3706,6 +3706,63 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 2;
 		break;
 	}
+	/* auth_issuer */
+	case 1015: {
+		struct auth_issuer_args *p = params;
+		iarg[a++] = p->flags; /* int */
+		*n_args = 1;
+		break;
+	}
+	/* auth_grant */
+	case 1016: {
+		struct auth_grant_args *p = params;
+		iarg[a++] = p->issuer_fd; /* int */
+		uarg[a++] = (intptr_t)p->spec; /* const struct launch_grant_spec * */
+		*n_args = 2;
+		break;
+	}
+	/* auth_install */
+	case 1017: {
+		struct auth_install_args *p = params;
+		iarg[a++] = p->grant_fd; /* int */
+		*n_args = 1;
+		break;
+	}
+	/* auth_revoke */
+	case 1018: {
+		struct auth_revoke_args *p = params;
+		iarg[a++] = p->issuer_fd; /* int */
+		iarg[a++] = p->grant_fd; /* int */
+		*n_args = 2;
+		break;
+	}
+	/* auth_grant_info */
+	case 1019: {
+		struct auth_grant_info_args *p = params;
+		iarg[a++] = p->grant_fd; /* int */
+		uarg[a++] = (intptr_t)p->info; /* struct launch_grant_info * */
+		*n_args = 2;
+		break;
+	}
+	/* auth_self */
+	case 1020: {
+		struct auth_self_args *p = params;
+		uarg[a++] = (intptr_t)p->info; /* struct launch_grant_info * */
+		*n_args = 1;
+		break;
+	}
+	/* auth_clear */
+	case 1021: {
+		*n_args = 0;
+		break;
+	}
+	/* auth_libdir */
+	case 1022: {
+		struct auth_libdir_args *p = params;
+		uarg[a++] = p->index; /* u_int */
+		*n_args = 1;
+		break;
+	}
 	default:
 		*n_args = 0;
 		break;
@@ -9927,6 +9984,88 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* auth_issuer */
+	case 1015:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* auth_grant */
+	case 1016:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland const struct launch_grant_spec *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* auth_install */
+	case 1017:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* auth_revoke */
+	case 1018:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* auth_grant_info */
+	case 1019:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland struct launch_grant_info *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* auth_self */
+	case 1020:
+		switch (ndx) {
+		case 0:
+			p = "userland struct launch_grant_info *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* auth_clear */
+	case 1021:
+		break;
+	/* auth_libdir */
+	case 1022:
+		switch (ndx) {
+		case 0:
+			p = "u_int";
+			break;
+		default:
+			break;
+		};
+		break;
 	default:
 		break;
 	};
@@ -12042,6 +12181,43 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* pdopentoken */
 	case 1014:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* auth_issuer */
+	case 1015:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* auth_grant */
+	case 1016:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* auth_install */
+	case 1017:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* auth_revoke */
+	case 1018:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* auth_grant_info */
+	case 1019:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* auth_self */
+	case 1020:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* auth_clear */
+	case 1021:
+	/* auth_libdir */
+	case 1022:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;

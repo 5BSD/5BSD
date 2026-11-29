@@ -223,8 +223,8 @@ MAC_POLICY_SET(&mac_capability_label_mac_ops, mac_mac_capability, "MAC_CAPABILIT
  * not yet shared, so that it can be read without the process lock: hooks
  * such as the prison checks run with a jail mutex held, which orders
  * after process locks.  Called with the process lock held, where the
- * authority changes and the credential is installed (CAP_AUTH_INSTALL,
- * CAP_AUTH_CLEAR, exec).  Without a label nothing is recorded, and the
+ * authority changes and the credential is installed (auth_install(2),
+ * auth_clear(2), exec).  Without a label nothing is recorded, and the
  * credential carries no authority.
  */
 void

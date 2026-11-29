@@ -370,7 +370,7 @@ main(int argc, char *argv[])
 	 * debug check while the child holds ours.  rtld has already taken its
 	 * library directories as descriptors.
 	 */
-	if (syscall(SYS_cap_process, CAP_AUTH_CLEAR, -1, 0, NULL) == -1)
+	if (auth_clear() == -1)
 		err(1, "drop launch authority");
 	{
 		size_t len;

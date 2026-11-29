@@ -393,6 +393,14 @@ FBSD_1.8 {
 FBSD_1.9 {
 	audit_token_check;
 	audit_token_get;
+	auth_clear;
+	auth_grant;
+	auth_grant_info;
+	auth_install;
+	auth_issuer;
+	auth_libdir;
+	auth_revoke;
+	auth_self;
 	cap_cloexec_limit;
 	cap_clofork_limit;
 	cap_lookup_capmode;

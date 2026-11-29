@@ -21,7 +21,7 @@ struct svc_authority_scope {
  * the listed endpoints, and carries no attributes or administrative rights.
  */
 #define SVC_SERVICE_AUTHORITY_MAX 8
-#define SVC_SERVICE_IMAGES_MAX CAP_AUTH_EXEC_MAX
+#define SVC_SERVICE_IMAGES_MAX LAUNCH_GRANT_IMAGES_MAX
 #define SVC_SERVICE_IMAGE_MAX 128
 struct svc_service_authority {
 	char label[64];
@@ -35,10 +35,10 @@ struct channel_message;
 struct channel_sender;
 
 /* The broker alone owns the issuer. Returned grants are one-use objects. */
-int svc_authority_issue(uid_t, struct svc_domain *,
-    const struct svc_runtime *, int *);
 int svc_authority_applications_sync(void);
-int svc_authority_constrain_application(const struct svc_runtime *, int);
+/* svc's unit grant (auth_grant(2)), recorded for the domain; fd in *out. */
+int svc_authority_issue_application(struct svc_domain *,
+    const struct svc_runtime *, int *);
 bool svc_authority_core(const struct svc_runtime *);
 int svc_authority_resolve(const struct channel_message *, struct svc_domain *,
     struct svc_runtime **);

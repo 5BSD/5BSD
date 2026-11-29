@@ -63,17 +63,17 @@ process_context(int op, int fd, uid_t uid, void *data)
 int
 service_authority_install(int fd)
 {
-	return (process_context(CAP_AUTH_INSTALL, fd, 0, NULL));
+	return (auth_install(fd));
 }
 int
 service_authority_clear(void)
 {
-	return (process_context(CAP_AUTH_CLEAR, -1, 0, NULL));
+	return (auth_clear());
 }
 int
-service_authority_info(struct cap_authority_info *info)
+service_authority_info(struct launch_grant_info *info)
 {
-	return (process_context(CAP_AUTH_INFO, -1, 0, info));
+	return (auth_self(info));
 }
 
 int

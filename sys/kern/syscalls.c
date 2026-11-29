@@ -1020,4 +1020,12 @@ const char *syscallnames[] = {
 	"audit_token_get",			/* 1012 = audit_token_get */
 	"audit_token_check",			/* 1013 = audit_token_check */
 	"pdopentoken",			/* 1014 = pdopentoken */
+	"auth_issuer",			/* 1015 = auth_issuer */
+	"auth_grant",			/* 1016 = auth_grant */
+	"auth_install",			/* 1017 = auth_install */
+	"auth_revoke",			/* 1018 = auth_revoke */
+	"auth_grant_info",			/* 1019 = auth_grant_info */
+	"auth_self",			/* 1020 = auth_self */
+	"auth_clear",			/* 1021 = auth_clear */
+	"auth_libdir",			/* 1022 = auth_libdir */
 };

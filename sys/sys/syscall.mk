@@ -459,4 +459,12 @@ MIASM =  \
 	cap_process.o \
 	audit_token_get.o \
 	audit_token_check.o \
-	pdopentoken.o
+	pdopentoken.o \
+	auth_issuer.o \
+	auth_grant.o \
+	auth_install.o \
+	auth_revoke.o \
+	auth_grant_info.o \
+	auth_self.o \
+	auth_clear.o \
+	auth_libdir.o

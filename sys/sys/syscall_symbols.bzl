@@ -460,4 +460,12 @@ SYSCALL_SYMBOLS = [
     "audit_token_get",
     "audit_token_check",
     "pdopentoken",
+    "auth_issuer",
+    "auth_grant",
+    "auth_install",
+    "auth_revoke",
+    "auth_grant_info",
+    "auth_self",
+    "auth_clear",
+    "auth_libdir",
 ]

@@ -701,6 +701,14 @@
 #define	AUE_AUDIT_TOKEN_CHECK	43964	/* 5BSD: audit_token_check(2) */
 #define	AUE_PDOPENTOKEN		43965	/* 5BSD: pdopentoken(2) */
 #define	AUE_AUDIT_TRAIL_START	43966	/* 5BSD: first record of a trail */
+#define	AUE_AUTH_ISSUER		43967	/* 5BSD: auth_issuer(2) */
+#define	AUE_AUTH_GRANT		43968	/* 5BSD: auth_grant(2) */
+#define	AUE_AUTH_INSTALL	43969	/* 5BSD: auth_install(2) */
+#define	AUE_AUTH_REVOKE		43970	/* 5BSD: auth_revoke(2) */
+#define	AUE_AUTH_GRANT_INFO	43971	/* 5BSD: auth_grant_info(2) */
+#define	AUE_AUTH_SELF		43972	/* 5BSD: auth_self(2) */
+#define	AUE_AUTH_CLEAR		43973	/* 5BSD: auth_clear(2) */
+#define	AUE_AUTH_LIBDIR		43974	/* 5BSD: auth_libdir(2) */
 
 /*
  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the

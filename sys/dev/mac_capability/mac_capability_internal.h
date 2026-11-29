@@ -145,8 +145,6 @@ struct mac_capability_instance {
 	struct mac_capability_callback_state *ci_callback_state; /* (M) lazy */
 	LIST_HEAD(, mac_capability_death_watch) ci_death_watches; /* (M) */
 	void		*ci_priv;		/* (I) service-private data */
-	struct cap_authority_lease *ci_lease; /* (M) Immutable lifetime binding. */
-	LIST_ENTRY(mac_capability_instance) ci_lease_link; /* lease mutex */
 	/* (M) Published once, immutable; owns its software-authority reference. */
 	struct cap_authority_binding ci_binding;
 	uint64_t	ci_badge;		/* (I) connection badge */

@@ -7,7 +7,6 @@
 #include <sys/systm.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
-#include <sys/callout.h>
 #include <sys/event.h>
 #include <sys/counter.h>
 #include <sys/fcntl.h>
@@ -18,6 +17,7 @@
 #include <sys/kernel.h>
 #include <sys/ktrace.h>
 #include <sys/sysent.h>
+#include <sys/sysproto.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <vm/vm.h>
@@ -42,6 +42,7 @@
 #include <sys/taskqueue.h>
 #include <sys/dqres.h>
 #include <machine/atomic.h>
+#include <security/audit/audit.h>
 #include "mac_capability_internal.h"
 #include "mac_capability_label.h"
 
@@ -107,12 +108,10 @@ struct authority_issuer {
 	volatile u_int refs;
 	volatile u_int revoked;
 	struct cap_authority_revocation *rv;
-	struct mtx lock;
 	struct ucred *cred;
 	struct task cleanup;
 	uint64_t identity;
-	uint64_t next;
-	LIST_HEAD(, cap_authority_lease) leases;
+	volatile uint64_t next;		/* last grant identity (next_identity()) */
 #ifdef MAC_CAPABILITY_TEST_PERMISSIVE
 	/* Under mac_capability_test_issuer_lock. */
 	bool test_made;			/* created off PID 1 */
@@ -120,82 +119,32 @@ struct authority_issuer {
 	LIST_ENTRY(authority_issuer) test_link;
 #endif
 };
+/*
+ * A launch grant (DTYPE_LAUNCHGRANT).  Every field but refs, consumed,
+ * revoked and the application linkage is written by grant_mint() before the
+ * grant is published (a descriptor installed or the application table
+ * entered) and never changes afterwards, so a holder of a reference reads
+ * it without a lock.
+ */
 struct cap_authority {
 	volatile u_int refs;
-	volatile u_int consumed;
+	volatile u_int consumed;	/* LG_SINGLE_USE: auth_install() took it */
 	volatile u_int revoked;
 	struct cap_authority_revocation *rv;
 	struct authority_issuer *issuer;
-	uint64_t identity;
-	uint32_t kind;
-	uid_t uid;
+	uint64_t identity;		/* the stamp's (slice LA2 deletes it) */
+	uint32_t mode;			/* LG_SINGLE_USE or LG_REGISTERED */
+	uint32_t roles;			/* CAP_AUTH_ROLE_* */
 	uint32_t nexec;
-	/*
-	 * Role bits of the constraint.  Written once with nexec, under the
-	 * consumed == 2 exclusion, and immutable afterwards.  A reader holds
-	 * that exclusion or reads an installed authority.
-	 */
-	uint32_t roles;
-	struct vnode *executable[CAP_AUTH_EXEC_MAX];
+	struct vnode *executable[LAUNCH_GRANT_IMAGES_MAX];
 	unsigned nlibdirs;
-	struct file *libdirs[CAP_AUTH_LIBDIR_MAX];
-	struct filecaps libcaps[CAP_AUTH_LIBDIR_MAX];
+	struct file *libdirs[LAUNCH_GRANT_LIBDIRS_MAX];
+	struct filecaps libcaps[LAUNCH_GRANT_LIBDIRS_MAX];
 	struct task cleanup;
-	LIST_ENTRY(cap_authority) application_link;
-	bool registered;
+	LIST_ENTRY(cap_authority) application_link;	/* application_lock */
+	bool registered;				/* application_lock */
 };
-/* One lazily allocated dependency state per observed invocation. The process
- * owns one reference; users retain the state, never the process. Revocation is
- * sticky and checked without taking another process lock from storage locks. */
-struct cap_authority_invocation {
-	volatile u_int refs, revoked;
-	struct cap_authority *authority;
-};
-
-void
-cap_authority_invocation_release(struct cap_authority_invocation *invocation)
-{
-	if (invocation != NULL && refcount_release(&invocation->refs)) {
-		cap_authority_drop(invocation->authority);
-		free(invocation, M_CAP_AUTHORITY);
-	}
-}
-
-bool
-cap_authority_invocation_valid(const struct cap_authority_invocation *invocation)
-{
-	return (invocation == NULL ||
-	    (!atomic_load_acq_int(&invocation->revoked) &&
-	    !atomic_load_acq_int(&invocation->authority->revoked) &&
-	    !atomic_load_acq_int(&invocation->authority->issuer->revoked)));
-}
-
-void
-cap_authority_invocation_invalidate_locked(struct proc *p)
-{
-	struct cap_authority_invocation *invocation;
-
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-	invocation = p->p_cap_invocation;
-	p->p_cap_invocation = NULL;
-	if (invocation != NULL) {
-		atomic_store_rel_int(&invocation->revoked, 1);
-		cap_authority_invocation_release(invocation);
-	}
-}
-
-struct cap_authority_lease {
-	volatile u_int refs, revoked;
-	struct authority_issuer *issuer;
-	struct mtx lock;
-	struct callout expiry;
-	struct task cleanup;
-	sbintime_t deadline;
-	LIST_HEAD(, mac_capability_instance) endpoints;
-	LIST_ENTRY(cap_authority_lease) issuer_link;
-};
-static struct fileops issuer_ops, token_ops, lease_control_ops, lease_owner_ops;
-static void lease_revoke(struct cap_authority_lease *);
+static struct fileops issuer_ops, grant_ops;
 /* Pinned executable identity, never a caller-supplied pathname or UID. */
 #define AUTH_APP_BUCKETS 256
 #define AUTH_APP_MAX 4096
@@ -463,7 +412,6 @@ issuer_free(void *context, int pending __unused)
 #endif
 	revocation_drop(issuer->rv);
 	crfree(issuer->cred);
-	mtx_destroy(&issuer->lock);
 	free(issuer, M_CAP_AUTHORITY);
 }
 
@@ -543,7 +491,7 @@ authority_valid(struct proc *p)
 	    a->issuer->cred->cr_prison == p->p_ucred->cr_prison);
 }
 /*
- * True when p holds a valid managed, program-limited grant (CAP_AUTH_CONSTRAIN,
+ * True when p holds a valid launch grant that pins images (auth_grant(2),
  * as switchboard issues for service-authority.ucl) and is executing one of the
  * images pinned in it.  The identity is the pinned vnode, never a path or uid;
  * the exec hooks drop the grant in a process that runs any other image.
@@ -556,8 +504,7 @@ cap_authority_runs_pinned_image(struct proc *p)
 
 	PROC_LOCK(p);
 	a = p->p_cap_authority;
-	if (authority_valid(p) && a->kind == CAP_AUTH_MANAGED &&
-	    p->p_textvp != NULL) {
+	if (authority_valid(p) && p->p_textvp != NULL) {
 		for (unsigned i = 0; i < a->nexec; i++) {
 			if (a->executable[i] == p->p_textvp) {
 				pinned = true;
@@ -580,8 +527,7 @@ cap_authority_roles_locked(struct proc *p, bool *managed)
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	*managed = false;
-	if (!authority_valid(p) || a->kind != CAP_AUTH_MANAGED ||
-	    p->p_textvp == NULL)
+	if (!authority_valid(p) || p->p_textvp == NULL)
 		return (0);
 	for (unsigned i = 0; i < a->nexec; i++) {
 		if (a->executable[i] == p->p_textvp) {
@@ -654,46 +600,57 @@ cap_authority_hold_locked(struct proc *p)
 	refcount_acquire(&p->p_cap_authority->refs);
 	return (p->p_cap_authority);
 }
+/*
+ * The fields of struct launch_grant_info that describe the grant itself;
+ * valid and generation are the caller's to fill.  Everything read here is
+ * immutable once published but consumed, revoked and refs, read atomically.
+ */
 static void
-authority_describe(struct cap_authority *a, struct cap_authority_info *info)
+grant_describe(const struct cap_authority *a, struct launch_grant_info *info)
 {
+
 	bzero(info, sizeof(*info));
 	if (a == NULL)
 		return;
-	info->issuer = a->issuer->identity;
-	info->identity = a->identity;
-	info->kind = a->kind;
-	info->uid = a->uid;
-	info->consumed = atomic_load_acq_int(&a->consumed);
-	info->references = refcount_load(&a->refs);
+	info->mode = a->mode;
+	info->role = a->roles;
 	info->revoked = atomic_load_acq_int(&a->revoked) ||
 	    atomic_load_acq_int(&a->issuer->revoked);
+	info->nimages = a->nexec;
+	info->nlibdirs = a->nlibdirs;
+	info->installed = a->mode == LG_SINGLE_USE &&
+	    atomic_load_acq_int(&a->consumed) != 0;
+	info->references = refcount_load(&a->refs);
+	info->issuer = a->issuer->identity;
+	info->identity = a->identity;
 }
-void
-cap_authority_info_locked(struct proc *p, struct cap_authority_info *info)
+
+/* auth_self(2): the caller's grant, pending or not; valid controls its use. */
+static void
+grant_self_locked(struct proc *p, struct launch_grant_info *info)
 {
+
 	PROC_LOCK_ASSERT(p, MA_OWNED);
-	/* Self-inspection includes a pending context; valid controls its use. */
-	authority_describe(p->p_cap_authority, info);
+	grant_describe(p->p_cap_authority, info);
 	info->generation = p->p_cap_authority_generation;
 	info->valid = authority_valid(p);
 }
+
 void
 cap_authority_stamp_locked(struct proc *p, struct cap_authority_stamp *stamp)
 {
-	struct cap_authority_info info;
+	struct cap_authority *a = p->p_cap_authority;
 
-	cap_authority_info_locked(p, &info);
+	PROC_LOCK_ASSERT(p, MA_OWNED);
 	bzero(stamp, sizeof(*stamp));
-	/* Pending or invalid contexts never identify an authenticated sender. */
-	if (!info.valid)
+	/* Pending or invalid grants never identify an authenticated sender. */
+	if (!authority_valid(p))
 		return;
-	stamp->issuer = info.issuer;
-	stamp->identity = info.identity;
-	stamp->generation = info.generation;
-	stamp->kind = info.kind;
-	stamp->uid = info.uid;
-	stamp->valid = info.valid;
+	stamp->issuer = a->issuer->identity;
+	stamp->identity = a->identity;
+	stamp->generation = p->p_cap_authority_generation;
+	stamp->kind = CAP_AUTH_MANAGED;
+	stamp->valid = 1;
 }
 /*
  * Record p's authority in rec (struct cap_authority_record), replacing what
@@ -717,8 +674,6 @@ cap_authority_record_set(struct cap_authority_record *rec, struct proc *p)
 		rec->issuer_prison = a->issuer->cred->cr_prison;
 		rec->issuer = a->issuer->identity;
 		rec->identity = a->identity;
-		rec->kind = a->kind;
-		rec->uid = a->uid;
 		rec->valid = !p->p_cap_authority_invalid &&
 		    !p->p_cap_authority_pending_exec;
 	}
@@ -769,8 +724,7 @@ cap_authority_record_stamp(const struct cap_authority_record *rec,
 	stamp->issuer = rec->issuer;
 	stamp->identity = rec->identity;
 	stamp->generation = rec->generation;
-	stamp->kind = rec->kind;
-	stamp->uid = rec->uid;
+	stamp->kind = CAP_AUTH_MANAGED;
 	stamp->valid = 1;
 }
 
@@ -795,7 +749,6 @@ void
 cap_authority_fork(struct proc *parent, struct proc *child)
 {
 	PROC_LOCK_ASSERT(parent, MA_OWNED);
-	child->p_cap_invocation = NULL; /* A fork is never the parent invocation. */
 	child->p_cap_authority = parent->p_cap_authority;
 	if (child->p_cap_authority != NULL)
 		refcount_acquire(&child->p_cap_authority->refs);
@@ -811,7 +764,6 @@ cap_authority_exit(struct proc *p)
 	struct cap_authority *old;
 
 	PROC_LOCK(p);
-	cap_authority_invocation_invalidate_locked(p);
 	old = p->p_cap_authority;
 	p->p_cap_authority = NULL;
 	p->p_cap_execution = 0;
@@ -833,7 +785,6 @@ cap_authority_cred_changed(struct proc *p, const struct ucred *old,
 	/* UNIX credential changes do not change software authority. A prison
 	 * transition invalidates it permanently, even if the process returns. */
 	if (old->cr_prison != new->cr_prison) {
-		cap_authority_invocation_invalidate_locked(p);
 		p->p_cap_authority_invalid = true;
 		p->p_cap_authority_generation++;
 	}
@@ -862,7 +813,6 @@ void
 cap_authority_strip_locked(struct proc *p)
 {
 	PROC_LOCK_ASSERT(p, MA_OWNED);
-	cap_authority_invocation_invalidate_locked(p);
 	if (p->p_cap_authority == NULL || p->p_cap_authority_invalid)
 		return;
 	p->p_cap_authority_invalid = true;
@@ -883,7 +833,7 @@ cap_authority_exec_prepare(struct proc *p, struct vnode *image)
 		goto out;
 	/* Preserve an explicitly scoped managed launch of this same image. */
 	a = p->p_cap_authority;
-	if (a != NULL && a->kind == CAP_AUTH_MANAGED &&
+	if (a != NULL &&
 	    !p->p_cap_authority_invalid &&
 	    !atomic_load_acq_int(&a->revoked) &&
 	    !atomic_load_acq_int(&a->issuer->revoked) &&
@@ -921,7 +871,6 @@ cap_authority_exec(struct proc *p, struct vnode *image,
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	/* Called only after a successful image activation, never on failed exec. */
-	cap_authority_invocation_invalidate_locked(p);
 	/*
 	 * The new image holds nothing of the authority's holder.  Stored
 	 * for every process: the flag is already clear unless the process
@@ -1000,7 +949,7 @@ mac_capability_test_issuer_exclusion_refused(void)
  * the prepare already refused tracing, ktrace and no_new_privs and checked
  * revocation and the issuer's prison, and an attached process is never
  * prepared.  A role authority is never a registered application
- * (register_application()), so a selected Core authority is always the
+ * (grant_spec_check()), so a selected Core authority is always the
  * installed one; the identity test below states it anyway.  "interpreted"
  * is true on a pass reached through a #! script or binmisc image: such a
  * pass is never excluded (rule 4).
@@ -1022,7 +971,6 @@ cap_exclusion_exec_will_exclude(struct proc *p, struct cap_authority *selected,
 		excluded = !attached && !interpreted && P_CAP_EXCLUDED(p) &&
 		    selected != NULL &&
 		    selected == p->p_cap_authority &&
-		    selected->kind == CAP_AUTH_MANAGED &&
 		    (selected->roles & CAP_AUTH_ROLE_CORE) != 0 &&
 		    selected->nexec == 1 &&
 		    (p->p_flag & P_TRACED) == 0 &&
@@ -1055,7 +1003,6 @@ cap_exclusion_exec_system_launch(struct proc *p, struct cap_authority *selected)
 		return (false);
 	PROC_LOCK(p);
 	system = P_CAP_EXCLUDED(p) && selected == p->p_cap_authority &&
-	    selected->kind == CAP_AUTH_MANAGED &&
 	    (selected->roles & CAP_AUTH_ROLE_SYSTEM) != 0;
 	PROC_UNLOCK(p);
 	return (system);
@@ -1242,21 +1189,18 @@ cap_authority_check(struct thread *td, struct cap_authority *bound)
 	PROC_UNLOCK(td->td_proc);
 	return (error);
 }
+
 /*
- * Revoke an issuer: its grants, its executable catalogue and its leases.
- * The first caller does the work and returns true; a later one (the last
- * close after a test issuer was revoked by the anchor) returns false.  The
- * flag is set under application_lock, which serialises it against
- * register_application()'s check and insert.  A lease linked after the
- * walk below is never visited; it is invalid all the same, because
- * cap_authority_lease_valid() checks the issuer's flag, and LEASE_CREATE
- * refuses a revoked issuer.
+ * Revoke an issuer: its grants and its executable catalogue.  The first
+ * caller does the work and returns true; a later one (the last close after
+ * a test issuer was revoked by the anchor) returns false.  The flag is set
+ * under application_lock, which serialises it against grant_register()'s
+ * check and insert.
  */
 static bool
 issuer_revoke(struct authority_issuer *issuer)
 {
 	struct cap_authority *a, *next;
-	struct cap_authority_lease *lease;
 	LIST_HEAD(, cap_authority) removed = LIST_HEAD_INITIALIZER(removed);
 
 	mtx_lock(&application_lock);
@@ -1278,10 +1222,6 @@ issuer_revoke(struct authority_issuer *issuer)
 		LIST_REMOVE(a, application_link);
 		cap_authority_drop(a);
 	}
-	mtx_lock(&issuer->lock);
-	LIST_FOREACH(lease, &issuer->leases, issuer_link)
-		lease_revoke(lease);
-	mtx_unlock(&issuer->lock);
 	return (true);
 }
 
@@ -1295,31 +1235,43 @@ issuer_close(struct file *fp, struct thread *td __unused)
 	issuer_drop(issuer);
 	return (0);
 }
+
 static int
-token_close(struct file *fp, struct thread *td __unused)
+grant_close(struct file *fp, struct thread *td __unused)
 {
+
 	cap_authority_drop(fp->f_data);
 	return (0);
 }
+
 static int
 authority_stat(struct file *fp __unused, struct stat *st,
     struct ucred *cred __unused)
 {
+
 	bzero(st, sizeof(*st));
 	st->st_mode = S_IFREG | 0400;
 	return (0);
 }
+
 static int
-authority_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+issuer_fill_kinfo(struct file *fp __unused, struct kinfo_file *kif,
     struct filedesc *fdp __unused)
 {
-	kif->kf_type = KF_TYPE_UNKNOWN;
-	strlcpy(kif->kf_path, fp->f_ops == &issuer_ops ?
-	    "authority-issuer" : fp->f_ops == &lease_control_ops ?
-	    "authority-lease-control" : fp->f_ops == &lease_owner_ops ?
-	    "authority-lease-owner" : "authority-grant", sizeof(kif->kf_path));
+
+	kif->kf_type = KF_TYPE_AUTHISSUER;
 	return (0);
 }
+
+static int
+grant_fill_kinfo(struct file *fp __unused, struct kinfo_file *kif,
+    struct filedesc *fdp __unused)
+{
+
+	kif->kf_type = KF_TYPE_LAUNCHGRANT;
+	return (0);
+}
+
 static struct fileops issuer_ops = {
 	.fo_read = invfo_rdwr, .fo_write = invfo_rdwr,
 	.fo_truncate = invfo_truncate, .fo_ioctl = invfo_ioctl,
@@ -1327,30 +1279,27 @@ static struct fileops issuer_ops = {
 	.fo_stat = authority_stat, .fo_close = issuer_close,
 	.fo_chmod = invfo_chmod, .fo_chown = invfo_chown,
 	.fo_sendfile = invfo_sendfile, .fo_cmp = file_kcmp_generic,
-	.fo_fill_kinfo = authority_fill_kinfo,
+	.fo_fill_kinfo = issuer_fill_kinfo,
 	.fo_flags = DFLAG_PASSABLE,
 };
-static struct fileops token_ops = {
+
+/*
+ * DFLAG_PASSABLE only so that fork(2) can copy the descriptor at all
+ * (fdcopy_internal()); every transfer is refused by the CAP_XFER_NONE state
+ * a grant descriptor is created with (grant_mint()), and states only ever
+ * tighten.
+ */
+static struct fileops grant_ops = {
 	.fo_read = invfo_rdwr, .fo_write = invfo_rdwr,
 	.fo_truncate = invfo_truncate, .fo_ioctl = invfo_ioctl,
 	.fo_poll = invfo_poll, .fo_kqfilter = invfo_kqfilter,
-	.fo_stat = authority_stat, .fo_close = token_close,
+	.fo_stat = authority_stat, .fo_close = grant_close,
 	.fo_chmod = invfo_chmod, .fo_chown = invfo_chown,
 	.fo_sendfile = invfo_sendfile, .fo_cmp = file_kcmp_generic,
-	.fo_fill_kinfo = authority_fill_kinfo,
+	.fo_fill_kinfo = grant_fill_kinfo,
 	.fo_flags = DFLAG_PASSABLE,
 };
-static int
-install_file(struct thread *td, struct file *fp)
-{
-	int error, fd;
 
-	error = finstall(td, fp, &fd, O_CLOEXEC, NULL);
-	fdrop(fp, td);
-	if (error == 0)
-		td->td_retval[0] = fd;
-	return (error);
-}
 static int
 get_object(struct thread *td, int fd, const struct fileops *ops,
     uint64_t right, struct file **fp)
@@ -1364,6 +1313,28 @@ get_object(struct thread *td, int fd, const struct fileops *ops,
 	if ((*fp)->f_ops != ops) {
 		fdrop(*fp, td);
 		return (EINVAL);
+	}
+	return (0);
+}
+
+/*
+ * The issuer named by fd, with CAP_WRITE, usable by td: in td's prison and
+ * not revoked (else EPERM).
+ */
+static int
+get_issuer(struct thread *td, int fd, struct file **fp)
+{
+	struct authority_issuer *issuer;
+	int error;
+
+	error = get_object(td, fd, &issuer_ops, CAP_WRITE, fp);
+	if (error != 0)
+		return (error);
+	issuer = (*fp)->f_data;
+	if (issuer->cred->cr_prison != td->td_ucred->cr_prison ||
+	    atomic_load_acq_int(&issuer->revoked)) {
+		fdrop(*fp, td);
+		return (EPERM);
 	}
 	return (0);
 }
@@ -1384,7 +1355,7 @@ cap_authority_binding_acquire(struct thread *td, int issuer_fd, int token_fd,
 	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer);
 	if (error != 0)
 		return (error);
-	error = get_object(td, token_fd, &token_ops, CAP_FSTAT, &token);
+	error = get_object(td, token_fd, &grant_ops, CAP_FSTAT, &token);
 	if (error == 0) {
 		authority = token->f_data;
 		if (authority->issuer != issuer->f_data ||
@@ -1441,538 +1412,66 @@ cap_authority_binding_matches(const struct cap_authority_binding *binding,
 	    binding->execution_nonce == nonce)));
 }
 
-/* Lock order is issuer -> lease -> channel. Fast permission checks take no
- * lease lock. A channel's final destruction unlinks before destroying its
- * mutex/knlists, so the lease's list contains stable weak pointers while locked.
- * Neither a bound channel nor an internal reference keeps the owner file open.
- */
-bool
-cap_authority_lease_valid(const struct cap_authority_lease *lease)
-{
-	return (lease == NULL || (!atomic_load_acq_int(&lease->revoked) &&
-	    !atomic_load_acq_int(&lease->issuer->revoked) &&
-	    sbinuptime() < lease->deadline));
-}
-
-static void
-lease_notify_locked(struct cap_authority_lease *lease)
-{
-	struct mac_capability_instance *s;
-
-	mtx_assert(&lease->lock, MA_OWNED);
-	atomic_store_rel_int(&lease->revoked, 1);
-	LIST_FOREACH(s, &lease->endpoints, ci_lease_link) {
-		mtx_lock(&s->ci_mtx);
-		wakeup(&s->ci_txq);
-		KNOTE_LOCKED(&s->ci_rknotes, 0);
-		KNOTE_LOCKED(&s->ci_wknotes, 0);
-		wakeup(&s->ci_wknotes);	/* SEND_F_WAIT */
-		mtx_unlock(&s->ci_mtx);
-	}
-}
-
-static void
-lease_revoke(struct cap_authority_lease *lease)
-{
-	mtx_lock(&lease->lock);
-	lease_notify_locked(lease);
-	mtx_unlock(&lease->lock);
-}
-
-static void
-lease_expire(void *context)
-{
-	/* callout_init_mtx holds the lease lock for this callback. */
-	lease_notify_locked(context);
-}
-
-static void
-lease_free(void *context, int pending __unused)
-{
-	struct cap_authority_lease *lease = context;
-
-	/* Final release may occur under descriptor/channel teardown locks. */
-	callout_drain(&lease->expiry);
-	mtx_lock(&lease->issuer->lock);
-	LIST_REMOVE(lease, issuer_link);
-	mtx_unlock(&lease->issuer->lock);
-	mtx_destroy(&lease->lock);
-	issuer_drop(lease->issuer);
-	free(lease, M_CAP_AUTHORITY);
-}
-
-static void
-lease_drop(struct cap_authority_lease *lease)
-{
-	if (refcount_release(&lease->refs))
-		taskqueue_enqueue(taskqueue_thread, &lease->cleanup);
-}
-
-void
-cap_authority_lease_release(struct cap_authority_lease *lease)
-{
-	if (lease != NULL)
-		lease_drop(lease);
-}
-
-int
-cap_authority_lease_acquire(struct thread *td, int issuer_fd, int lease_fd,
-    struct cap_authority_lease **result)
-{
-	struct file *issuer, *control;
-	struct cap_authority_lease *lease;
-	int error;
-
-	*result = NULL;
-	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer);
-	if (error != 0)
-		return (error);
-	error = get_object(td, lease_fd, &lease_control_ops, CAP_FSTAT, &control);
-	if (error == 0) {
-		lease = control->f_data;
-		if (lease->issuer != issuer->f_data ||
-		    lease->issuer->cred->cr_prison != td->td_ucred->cr_prison ||
-		    !cap_authority_lease_valid(lease))
-			error = EPERM;
-		else {
-			refcount_acquire(&lease->refs);
-			*result = lease;
-		}
-		fdrop(control, td);
-	}
-	fdrop(issuer, td);
-	return (error);
-}
-
-void
-cap_authority_lease_detach(struct mac_capability_instance *s)
-{
-	struct cap_authority_lease *lease = s->ci_lease;
-
-	if (lease == NULL)
-		return;
-	mtx_lock(&lease->lock);
-	LIST_REMOVE(s, ci_lease_link);
-	mtx_unlock(&lease->lock);
-	lease_drop(lease);
-}
-
-static int
-lease_close(struct file *fp, struct thread *td __unused)
-{
-	struct cap_authority_lease *lease = fp->f_data;
-
-	lease_revoke(lease);
-	lease_drop(lease);
-	return (0);
-}
-
-#define LEASE_FILEOPS { \
-	.fo_read = invfo_rdwr, .fo_write = invfo_rdwr, \
-	.fo_truncate = invfo_truncate, .fo_ioctl = invfo_ioctl, \
-	.fo_poll = invfo_poll, .fo_kqfilter = invfo_kqfilter, \
-	.fo_stat = authority_stat, .fo_close = lease_close, \
-	.fo_chmod = invfo_chmod, .fo_chown = invfo_chown, \
-	.fo_sendfile = invfo_sendfile, .fo_cmp = file_kcmp_generic, \
-	.fo_fill_kinfo = authority_fill_kinfo, .fo_flags = DFLAG_PASSABLE \
-}
-static struct fileops lease_control_ops = LEASE_FILEOPS;
-static struct fileops lease_owner_ops = LEASE_FILEOPS;
-#undef LEASE_FILEOPS
-
-static int
-lease_create(struct thread *td, int issuer_fd, void *data)
-{
-	struct cap_authority_lease_create req;
-	struct cap_authority_lease *lease;
-	struct file *issuer_file, *control, *owner;
-	struct fdinstall_prop properties = {
-	    .fip_xfer_state = CAP_XFER_NONE,
-	    .fip_clofork_state = CAP_CLOFORK_LOCKED,
-	    .fip_cloexec_state = CAP_CLOEXEC_LOCKED };
-	int error;
-
-	error = copyin(data, &req, sizeof(req));
-	if (error != 0)
-		return (error);
-	if (req.flags != 0 || req.reserved != 0 || req.seconds == 0 ||
-	    req.seconds > CAP_AUTH_LEASE_SECONDS_MAX)
-		return (EINVAL);
-	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer_file);
-	if (error != 0)
-		return (error);
-	struct authority_issuer *issuer = issuer_file->f_data;
-	if (issuer->cred->cr_prison != td->td_ucred->cr_prison ||
-	    atomic_load_acq_int(&issuer->revoked)) {
-		fdrop(issuer_file, td);
-		return (EPERM);
-	}
-	error = falloc_noinstall(td, &control);
-	if (error != 0) { fdrop(issuer_file, td); return (error); }
-	error = falloc_noinstall(td, &owner);
-	if (error != 0) { fdrop(control, td); fdrop(issuer_file, td); return (error); }
-	lease = malloc(sizeof(*lease), M_CAP_AUTHORITY, M_WAITOK | M_ZERO);
-	refcount_init(&lease->refs, 2);
-	lease->issuer = issuer;
-	refcount_acquire(&issuer->refs);
-	lease->deadline = sbinuptime() + (sbintime_t)req.seconds * SBT_1S;
-	mtx_init(&lease->lock, "authority lease", NULL, MTX_DEF);
-	LIST_INIT(&lease->endpoints);
-	callout_init_mtx(&lease->expiry, &lease->lock, 0);
-	TASK_INIT(&lease->cleanup, 0, lease_free, lease);
-	mtx_lock(&issuer->lock);
-	LIST_INSERT_HEAD(&issuer->leases, lease, issuer_link);
-	mtx_unlock(&issuer->lock);
-	mtx_lock(&lease->lock);
-	callout_reset_sbt(&lease->expiry, lease->deadline, 0,
-	    lease_expire, lease, C_ABSOLUTE);
-	mtx_unlock(&lease->lock);
-	finit(control, FREAD, DTYPE_DEV, lease, &lease_control_ops);
-	finit(owner, FREAD, DTYPE_DEV, lease, &lease_owner_ops);
-	req.control_fd = req.owner_fd = -1;
-	error = finstall_prop(td, control, &req.control_fd, O_CLOEXEC, NULL, &properties);
-	if (error == 0) {
-		properties.fip_xfer_state = CAP_XFER_ONCE;
-		error = finstall_prop(td, owner, &req.owner_fd, O_CLOEXEC, NULL, &properties);
-	}
-	if (error == 0)
-		error = copyout(&req, data, sizeof(req));
-	if (error != 0) {
-		if (req.control_fd >= 0) fdclose(td, control, req.control_fd);
-		if (req.owner_fd >= 0) fdclose(td, owner, req.owner_fd);
-	}
-	fdrop(control, td); fdrop(owner, td); fdrop(issuer_file, td);
-	return (error);
-}
-
-static int
-lease_bind(struct thread *td, int issuer_fd, void *data)
-{
-	struct cap_authority_lease_bind req;
-	struct cap_authority_lease *lease;
-	struct mac_capability_instance *instance;
-	struct file *issuer_file, *control, *capability;
-	int error;
-
-	error = copyin(data, &req, sizeof(req));
-	if (error != 0) return (error);
-	if (req.flags != 0 || req.reserved != 0) return (EINVAL);
-	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer_file);
-	if (error != 0) return (error);
-	error = get_object(td, req.lease_fd, &lease_control_ops, CAP_FSTAT, &control);
-	if (error != 0) { fdrop(issuer_file, td); return (error); }
-	lease = control->f_data;
-	if (lease->issuer != issuer_file->f_data ||
-	    lease->issuer->cred->cr_prison != td->td_ucred->cr_prison) {
-		error = EPERM;
-		goto out;
-	}
-	error = get_object(td, req.capability_fd, &mac_capability_instance_ops,
-	    CAP_IOCTL, &capability);
-	if (error != 0) goto out;
-	instance = capability->f_data;
-	/* Restrict this ABI to direct message channels: no service-specific
-	 * mint operation or synchronous kernel handler can bypass the lease. */
-	if (!mac_capability_channel_is_service(instance->ci_service)) {
-		error = EOPNOTSUPP;
-		goto out_capability;
-	}
-	mtx_lock(&lease->lock);
-	mtx_lock(&instance->ci_mtx);
-	if (instance->ci_priv == NULL)
-		error = EOPNOTSUPP; /* Unconnected channel factories are not endpoints. */
-	else if (instance->ci_lease != NULL)
-		error = EALREADY;
-	else if (!cap_authority_lease_valid(lease))
-		error = EPERM;
-	else {
-		refcount_acquire(&lease->refs);
-		instance->ci_lease = lease;
-		atomic_set_int(&instance->ci_restricted, MAC_CAPABILITY_RF_NO_MINT);
-		LIST_INSERT_HEAD(&lease->endpoints, instance, ci_lease_link);
-	}
-	mtx_unlock(&instance->ci_mtx);
-	mtx_unlock(&lease->lock);
-out_capability:
-	fdrop(capability, td);
-out:
-	fdrop(control, td); fdrop(issuer_file, td);
-	return (error);
-}
-
-/* Installing a token must not bypass descriptor inheritance attenuation. */
-static int
-get_install_token(struct thread *td, int fd, struct file **fp)
-{
-	struct filedesc *fdp = td->td_proc->p_fd;
-	struct filedescent *fde;
-	cap_rights_t rights;
-	int error;
-
-	FILEDESC_SLOCK(fdp);
-	error = fget_cap_noref(fdp, fd, cap_rights_init(&rights, CAP_READ),
-	    fp, NULL);
-	if (error == 0) {
-		fde = &fdp->fd_ofiles[fd];
-		if ((*fp)->f_ops != &token_ops)
-			error = EINVAL;
-		else if (fde->fde_clofork_state != CAP_CLOFORK_UNLOCKED ||
-		    fde->fde_cloexec_state != CAP_CLOEXEC_UNLOCKED)
-			error = ENOTCAPABLE;
-		else if (!fhold(*fp))
-			error = EBADF;
-	}
-	FILEDESC_SUNLOCK(fdp);
-	return (error);
-}
-
 /*
- * The constraint flags this kernel accepts.  Kept out of the header: it
- * grows, and userland learns what a running kernel accepts from EINVAL.
- * The retired value is never accepted again.
+ * The role bits this kernel accepts.  Kept out of the header: it grows, and
+ * userland learns what a running kernel accepts from EINVAL.  The retired
+ * value is never accepted again.
  */
 #define	CAP_AUTH_ROLES_ACCEPTED						\
 	(CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_DQ_EXECATTACH |	\
 	CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD | CAP_AUTH_ROLE_SYSTEM)
 CTASSERT((CAP_AUTH_ROLES_ACCEPTED & CAP_AUTH_FLAG_RETIRED_FIXED_UID) == 0);
 
+/*
+ * The shape of a mint request, before any descriptor is examined (EINVAL):
+ * one mode; a role, or registration, only for exactly one image; library
+ * directories only for a grant that pins images.
+ */
 static int
-constrain_authority(struct thread *td, int issuer_fd, void *data)
+grant_spec_check(const struct launch_grant_spec *spec)
 {
-	struct cap_authority_constraint request;
-	struct vnode *images[CAP_AUTH_EXEC_MAX];
-	unsigned held = 0;
-	struct cap_authority *a;
-	struct file *issuer, *token;
-	struct vnode *vp;
-	int error;
 
-	error = copyin(data, &request, sizeof(request));
-	if (error != 0)
-		return (error);
-	if (request.reserved != 0 || request.nexec == 0 ||
-	    request.nexec > CAP_AUTH_EXEC_MAX ||
-	    (request.flags & ~CAP_AUTH_ROLES_ACCEPTED) != 0)
+	if (spec->version != LAUNCH_GRANT_VERSION ||
+	    (spec->mode != LG_SINGLE_USE && spec->mode != LG_REGISTERED) ||
+	    spec->nimages > LAUNCH_GRANT_IMAGES_MAX ||
+	    spec->nlibdirs > LAUNCH_GRANT_LIBDIRS_MAX ||
+	    (spec->role & ~CAP_AUTH_ROLES_ACCEPTED) != 0)
 		return (EINVAL);
-	/* A role belongs to exactly one image. */
-	if (request.flags != 0 && request.nexec != 1)
+	if (spec->role != 0 && spec->nimages != 1)
 		return (EINVAL);
-	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer);
-	if (error != 0)
-		return (error);
-	error = get_object(td, request.token_fd, &token_ops, CAP_FSTAT, &token);
-	if (error != 0) {
-		fdrop(issuer, td);
-		return (error);
-	}
-	a = token->f_data;
-	if (a->issuer != issuer->f_data || a->kind != CAP_AUTH_MANAGED ||
-	    atomic_load_acq_int(&a->revoked) ||
-	    atomic_load_acq_int(&a->issuer->revoked) ||
-	    a->issuer->cred->cr_prison != td->td_ucred->cr_prison) {
-		error = EPERM;
-		goto out;
-	}
-	/* State 2 excludes installation while constraints are prepared. */
-	if (!atomic_cmpset_acq_int(&a->consumed, 0, 2)) {
-		error = EALREADY;
-		goto out;
-	}
-	if (a->nexec != 0) {
-		error = EALREADY;
-		goto unlock;
-	}
-	for (unsigned i = 0; i < request.nexec; i++) {
-		error = fgetvp_exec(td, request.executable_fds[i],
-		    &cap_fexecve_rights, &vp);
-		if (error != 0)
-			goto unlock;
-		if (vp->v_type != VREG) {
-			vrele(vp);
-			error = EINVAL;
-			goto unlock;
-		}
-		/* Pin both identity and contents while an authority can select it. */
-		vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
-		error = vn_text_pin_supported(vp) ? VOP_SET_TEXT(vp) :
-		    EOPNOTSUPP;
-		VOP_UNLOCK(vp);
-		if (error != 0) {
-			vrele(vp);
-			goto unlock;
-		}
-		images[held++] = vp;
-	}
-	memcpy(a->executable, images, request.nexec * sizeof(images[0]));
-	a->nexec = request.nexec;
-	a->roles = request.flags;
-	held = 0; /* References now belong to the immutable grant. */
-unlock:
-	while (held != 0) {
-		vp = images[--held];
-		vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
-		VOP_UNSET_TEXT_CHECKED(vp);
-		vput(vp);
-	}
-	atomic_store_rel_int(&a->consumed, 0);
-out:
-	fdrop(token, td);
-	fdrop(issuer, td);
-	return (error);
+	if (spec->mode == LG_REGISTERED &&
+	    (spec->nimages != 1 || spec->role != 0))
+		return (EINVAL);
+	if (spec->nlibdirs != 0 && spec->nimages == 0)
+		return (EINVAL);
+	return (0);
 }
 
-/* Directory references and their existing rights become immutable at install. */
+/*
+ * Enter a, an LG_REGISTERED grant not yet published, in the application
+ * table.  The table takes a reference.  An issuer revoked meanwhile (EPERM)
+ * is checked under application_lock, which issuer_revoke() holds while it
+ * sets the flag and empties the table of the issuer's grants.
+ */
 static int
-set_library_directories(struct thread *td, int issuer_fd, void *data)
+grant_register(struct cap_authority *a)
 {
-	struct cap_authority_libdirs request;
-	struct cap_authority *a;
-	struct file *issuer, *token, *files[CAP_AUTH_LIBDIR_MAX];
-	struct filecaps caps[CAP_AUTH_LIBDIR_MAX];
-	cap_rights_t rights;
-	unsigned held = 0;
-	int error;
-
-	error = copyin(data, &request, sizeof(request));
-	if (error != 0)
-		return (error);
-	if (request.reserved != 0 || request.count == 0 ||
-	    request.count > CAP_AUTH_LIBDIR_MAX)
-		return (EINVAL);
-	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer);
-	if (error != 0)
-		return (error);
-	error = get_object(td, request.token_fd, &token_ops, CAP_FSTAT, &token);
-	if (error != 0) {
-		fdrop(issuer, td);
-		return (error);
-	}
-	a = token->f_data;
-	if (a->issuer != issuer->f_data || a->kind != CAP_AUTH_MANAGED ||
-	    atomic_load_acq_int(&a->revoked) ||
-	    atomic_load_acq_int(&a->issuer->revoked) ||
-	    a->issuer->cred->cr_prison != td->td_ucred->cr_prison) {
-		error = EPERM;
-		goto out;
-	}
-	if (!atomic_cmpset_acq_int(&a->consumed, 0, 2)) {
-		error = EALREADY;
-		goto out;
-	}
-	if (a->nlibdirs != 0 || a->nexec == 0) {
-		error = EINVAL;
-		goto unlock;
-	}
-	for (unsigned i = 0; i < request.count; i++) {
-		error = fget_cap(td, request.directory_fds[i],
-		    cap_rights_init(&rights, CAP_LOOKUP), NULL, &files[i], &caps[i]);
-		if (error != 0)
-			goto unlock;
-		held++;
-		if (files[i]->f_type != DTYPE_VNODE ||
-		    files[i]->f_vnode->v_type != VDIR ||
-		    (files[i]->f_flag & FREAD) == 0 ||
-		    (files[i]->f_flag & FWRITE) != 0) {
-			error = EINVAL;
-			goto unlock;
-		}
-	}
-	for (unsigned i = 0; i < held; i++) {
-		a->libdirs[i] = files[i];
-		filecaps_move(&caps[i], &a->libcaps[i]);
-	}
-	a->nlibdirs = held;
-	held = 0;
-unlock:
-	while (held != 0) {
-		held--;
-		fdrop(files[held], td);
-		filecaps_free(&caps[held]);
-	}
-	atomic_store_rel_int(&a->consumed, 0);
-out:
-	fdrop(token, td);
-	fdrop(issuer, td);
-	return (error);
-}
-
-static int
-get_library_directory(struct thread *td, int index)
-{
-	struct cap_authority *a;
-	struct filecaps caps;
-	int error, result;
-
-	if (index < 0 || index >= CAP_AUTH_LIBDIR_MAX)
-		return (EINVAL);
-	PROC_LOCK(td->td_proc);
-	a = cap_authority_hold_locked(td->td_proc);
-	PROC_UNLOCK(td->td_proc);
-	if (a == NULL)
-		return (ENOENT);
-	if ((unsigned)index >= a->nlibdirs) {
-		cap_authority_drop(a);
-		return (ENOENT);
-	}
-	filecaps_copy(&a->libcaps[index], &caps, true);
-	error = finstall(td, a->libdirs[index], &result, O_CLOEXEC, &caps);
-	if (error != 0)
-		filecaps_free(&caps);
-	else
-		td->td_retval[0] = result;
-	cap_authority_drop(a);
-	return (error);
-}
-
-static int
-register_application(struct thread *td, int issuer_fd, void *data)
-{
-	struct cap_authority_application request;
-	struct cap_authority *a, *other;
-	struct file *issuer, *token;
+	struct cap_authority *other;
 	unsigned bucket;
 	int error;
 
-	error = copyin(data, &request, sizeof(request));
-	if (error != 0)
-		return (error);
-	if (request.reserved != 0)
-		return (EINVAL);
-	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer);
-	if (error != 0)
-		return (error);
-	error = get_object(td, request.token_fd, &token_ops, CAP_FSTAT, &token);
-	if (error != 0) {
-		fdrop(issuer, td);
-		return (error);
-	}
-	a = token->f_data;
-	if (a->issuer != issuer->f_data || a->kind != CAP_AUTH_MANAGED ||
-	    a->issuer->cred->cr_prison != td->td_ucred->cr_prison) {
-		error = EPERM;
-		goto out;
-	}
-	/* Serializes with constrain/install: a registered token is consumed. */
-	if (!atomic_cmpset_acq_int(&a->consumed, 0, 2)) {
-		error = EALREADY;
-		goto out;
-	}
-	/* A role authority is launched, never registered for ordinary exec. */
-	if (a->nexec != 1 || a->roles != 0) {
-		error = EINVAL;
-		goto reset;
-	}
+	error = 0;
 	bucket = application_bucket(a->executable[0]);
 	mtx_lock(&application_lock);
-	if (atomic_load_acq_int(&a->revoked) ||
-	    atomic_load_acq_int(&a->issuer->revoked))
+	if (atomic_load_acq_int(&a->issuer->revoked))
 		error = EPERM;
 	else if (application_count == AUTH_APP_MAX)
 		error = ENOSPC;
 	else {
 		LIST_FOREACH(other, &applications[bucket], application_link) {
 			if (other->executable[0] == a->executable[0] &&
-			    other->issuer->cred->cr_prison == a->issuer->cred->cr_prison) {
+			    other->issuer->cred->cr_prison ==
+			    a->issuer->cred->cr_prison) {
 				error = EEXIST;
 				break;
 			}
@@ -1983,118 +1482,196 @@ register_application(struct thread *td, int issuer_fd, void *data)
 		a->registered = true;
 		LIST_INSERT_HEAD(&applications[bucket], a, application_link);
 		application_count++;
-		atomic_store_rel_int(&a->consumed, 1);
 	}
 	mtx_unlock(&application_lock);
-reset:
+	return (error);
+}
+
+/* Revoke a: it selects nothing from now on, and leaves the table. */
+static void
+grant_revoke(struct cap_authority *a)
+{
+	struct cap_authority *old;
+
+	mtx_lock(&application_lock);
+	atomic_store_rel_int(&a->revoked, 1);
+	revocation_revoke(a->rv);
+	old = a->registered ? a : NULL;
+	if (old != NULL)
+		application_remove_locked(old);
+	mtx_unlock(&application_lock);
+	cap_authority_drop(old);
+}
+
+/*
+ * auth_grant(2).  The whole grant is built before it is published: images
+ * pinned (text references, so that neither identity nor contents change
+ * while a grant can select them), library directories held with the
+ * rights the caller had, then, for LG_REGISTERED, the application table
+ * entered, then the descriptor installed close-on-exec (locked),
+ * close-on-fork after one fork (CAP_CLOFORK_ONCE: the issuer's launch
+ * child, which installs it) and never transferable (CAP_XFER_NONE).
+ * Nothing in it changes afterwards.
+ */
+static int
+grant_mint(struct thread *td, int issuer_fd,
+    const struct launch_grant_spec *spec)
+{
+	static const struct fdinstall_prop properties = {
+		.fip_xfer_state = CAP_XFER_NONE,
+		.fip_cloexec_state = CAP_CLOEXEC_LOCKED,
+		.fip_clofork_state = CAP_CLOFORK_ONCE,
+	};
+	struct vnode *images[LAUNCH_GRANT_IMAGES_MAX];
+	struct file *dirs[LAUNCH_GRANT_LIBDIRS_MAX];
+	struct filecaps dircaps[LAUNCH_GRANT_LIBDIRS_MAX];
+	struct authority_issuer *issuer;
+	struct cap_authority *a;
+	struct file *ifp, *fresh;
+	struct vnode *vp;
+	cap_rights_t rights;
+	uint64_t identity;
+	unsigned nimages, ndirs;
+	int error, fd;
+
+	error = grant_spec_check(spec);
 	if (error != 0)
-		atomic_store_rel_int(&a->consumed, 0);
+		return (error);
+	error = get_issuer(td, issuer_fd, &ifp);
+	if (error != 0)
+		return (error);
+	issuer = ifp->f_data;
+	nimages = ndirs = 0;
+	for (; nimages < spec->nimages; nimages++) {
+		error = fgetvp_exec(td, spec->image_fds[nimages],
+		    &cap_fexecve_rights, &vp);
+		if (error != 0)
+			goto out;
+		if (vp->v_type != VREG) {
+			vrele(vp);
+			error = EINVAL;
+			goto out;
+		}
+		vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+		error = vn_text_pin_supported(vp) ? VOP_SET_TEXT(vp) :
+		    EOPNOTSUPP;
+		VOP_UNLOCK(vp);
+		if (error != 0) {
+			vrele(vp);
+			goto out;
+		}
+		images[nimages] = vp;
+	}
+	for (; ndirs < spec->nlibdirs; ndirs++) {
+		error = fget_cap(td, spec->libdir_fds[ndirs],
+		    cap_rights_init(&rights, CAP_LOOKUP), NULL, &dirs[ndirs],
+		    &dircaps[ndirs]);
+		if (error != 0)
+			goto out;
+		if (dirs[ndirs]->f_type != DTYPE_VNODE ||
+		    dirs[ndirs]->f_vnode->v_type != VDIR ||
+		    (dirs[ndirs]->f_flag & FREAD) == 0 ||
+		    (dirs[ndirs]->f_flag & FWRITE) != 0) {
+			fdrop(dirs[ndirs], td);
+			filecaps_free(&dircaps[ndirs]);
+			error = EINVAL;
+			goto out;
+		}
+	}
+	/* Collision-free, never reused; exhaustion is final. */
+	identity = next_identity(&issuer->next);
+	if (identity == 0) {
+		error = EOVERFLOW;
+		goto out;
+	}
+	error = falloc_noinstall(td, &fresh);
+	if (error != 0)
+		goto out;
+	a = malloc(sizeof(*a), M_CAP_AUTHORITY, M_WAITOK | M_ZERO);
+	refcount_init(&a->refs, 1);	/* the file's */
+	TASK_INIT(&a->cleanup, 0, authority_free, a);
+	a->issuer = issuer;
+	refcount_acquire(&issuer->refs);
+	a->rv = revocation_alloc(issuer->rv);
+	a->identity = identity;
+	a->mode = spec->mode;
+	a->roles = spec->role;
+	memcpy(a->executable, images, nimages * sizeof(images[0]));
+	a->nexec = nimages;
+	for (unsigned i = 0; i < ndirs; i++) {
+		a->libdirs[i] = dirs[i];
+		filecaps_move(&dircaps[i], &a->libcaps[i]);
+	}
+	a->nlibdirs = ndirs;
+	nimages = ndirs = 0;	/* the grant owns them now */
+	/* From here the file's last close frees the grant. */
+	finit(fresh, FREAD, DTYPE_LAUNCHGRANT, a, &grant_ops);
+	if (a->mode == LG_REGISTERED) {
+		/* Never installable: auth_install(2) refuses the mode. */
+		atomic_store_rel_int(&a->consumed, 1);
+		error = grant_register(a);
+		if (error != 0) {
+			fdrop(fresh, td);
+			goto out;
+		}
+	}
+	error = finstall_prop(td, fresh, &fd, O_CLOEXEC, NULL, &properties);
+	if (error != 0) {
+		/* Registered: it may already have selected an exec. */
+		if (a->registered)
+			grant_revoke(a);
+	} else
+		td->td_retval[0] = fd;
+	fdrop(fresh, td);
 out:
-	fdrop(token, td);
-	fdrop(issuer, td);
+	while (ndirs != 0) {
+		ndirs--;
+		fdrop(dirs[ndirs], td);
+		filecaps_free(&dircaps[ndirs]);
+	}
+	while (nimages != 0) {
+		vp = images[--nimages];
+		vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+		VOP_UNSET_TEXT_CHECKED(vp);
+		vput(vp);
+	}
+	fdrop(ifp, td);
 	return (error);
 }
 
 int
-cap_authority_invocation_acquire(struct thread *td, int issuer_fd,
-    const struct cap_authority_check_invocation *request,
-    struct cap_authority_invocation **result)
+sys_auth_grant(struct thread *td, struct auth_grant_args *uap)
 {
-	struct cap_authority_binding binding;
-	struct cap_authority_invocation *fresh;
-	struct file *fp;
-	struct proc *p;
+	struct launch_grant_spec spec;
 	int error;
 
-	*result = NULL;
-	if (request->flags != 0 || request->reserved != 0 ||
-	    request->process_identity == 0 || request->execution_nonce == 0)
-		return (EINVAL);
-	error = cap_authority_binding_acquire(td, issuer_fd, request->token_fd,
-	    request->process_identity, request->execution_nonce, &binding);
+	AUDIT_ARG_FD(uap->issuer_fd);
+	error = copyin(uap->spec, &spec, sizeof(spec));
 	if (error != 0)
 		return (error);
-	fresh = malloc(sizeof(*fresh), M_CAP_AUTHORITY, M_WAITOK | M_ZERO);
-	refcount_init(&fresh->refs, 1);
-	fresh->authority = binding.authority;
-	cap_authority_retain(fresh->authority);
-	sx_slock(&proctree_lock);
-	error = fget_procdesc(td, request->process_fd, &cap_pdgetpid_rights,
-	    EINVAL, &fp, NULL, &p);
-	if (error == 0) {
-		error = (p->p_flag & P_WEXIT) != 0 ? ESRCH :
-		    cap_authority_binding_check_locked(p, &binding);
-		if (error == 0) {
-			if (p->p_cap_invocation == NULL) {
-				p->p_cap_invocation = fresh;
-				fresh = NULL;
-			}
-			refcount_acquire(&p->p_cap_invocation->refs);
-			*result = p->p_cap_invocation;
-		}
-		PROC_UNLOCK(p);
-	}
-	sx_sunlock(&proctree_lock);
-	if (fp != NULL)
-		fdrop(fp, td);
-	cap_authority_invocation_release(fresh);
-	cap_authority_binding_release(&binding);
-	return (error);
-}
-
-static int
-check_invocation(struct thread *td, int issuer_fd, void *data)
-{
-	struct cap_authority_check_invocation request;
-	struct cap_authority_binding binding;
-	struct file *fp;
-	struct proc *p;
-	int error;
-
-	error = copyin(data, &request, sizeof(request));
-	if (error != 0)
-		return (error);
-	if (request.flags != 0 || request.reserved != 0 ||
-	    request.process_identity == 0 || request.execution_nonce == 0)
-		return (EINVAL);
-	error = cap_authority_binding_acquire(td, issuer_fd, request.token_fd,
-	    request.process_identity, request.execution_nonce, &binding);
-	if (error != 0)
-		return (error);
-	/* fget_procdesc returns the process locked. The procdesc reference must
-	 * be dropped after proctree_lock: its final close acquires that lock. */
-	sx_slock(&proctree_lock);
-	error = fget_procdesc(td, request.process_fd, &cap_pdgetpid_rights,
-	    EINVAL, &fp, NULL, &p);
-	if (error == 0) {
-		error = (p->p_flag & P_WEXIT) != 0 ? ESRCH :
-		    cap_authority_binding_check_locked(p, &binding);
-		PROC_UNLOCK(p);
-	}
-	sx_sunlock(&proctree_lock);
-	if (fp != NULL)
-		fdrop(fp, td);
-	cap_authority_binding_release(&binding);
-	return (error);
+	return (grant_mint(td, uap->issuer_fd, &spec));
 }
 
 /*
- * CAP_AUTH_ISSUER_CREATE.  The issuer is a boot trust anchor, not a
- * superuser privilege: only PID 1 creates one, never a jailed process.  A
- * kernel built with options MAC_CAPABILITY_TEST_PERMISSIVE also creates
- * test issuers, under the conditions of mac_capability_test_issuer_check(),
- * until PID 1's own attempt anchors the boot.
+ * auth_issuer(2).  The issuer is a boot trust anchor, not a superuser
+ * privilege: only PID 1 creates one, never a jailed process.  A kernel built
+ * with options MAC_CAPABILITY_TEST_PERMISSIVE also creates test issuers,
+ * under the conditions of mac_capability_test_issuer_check(), until PID 1's
+ * own attempt anchors the boot.
  */
-static int
-issuer_create(struct thread *td)
+int
+sys_auth_issuer(struct thread *td, struct auth_issuer_args *uap)
 {
 	struct authority_issuer *issuer;
 	struct file *fresh;
 	uint64_t identity = 0;
 	bool test = false;
-	int error;
+	int error, fd;
 	int reason __unused;	/* SDT only: unused without KDTRACE_HOOKS */
 
+	AUDIT_ARG_FFLAGS(uap->flags);
+	if (uap->flags != 0)
+		return (EINVAL);
 	if (jailed(td->td_ucred)) {
 		reason = CAP_AUTH_ISSUER_R_JAILED;
 		error = EPERM;
@@ -2141,8 +1718,6 @@ issuer_create(struct thread *td)
 	issuer = malloc(sizeof(*issuer), M_CAP_AUTHORITY, M_WAITOK | M_ZERO);
 	refcount_init(&issuer->refs, 1);
 	issuer->rv = revocation_alloc(NULL);
-	mtx_init(&issuer->lock, "authority issuer", NULL, MTX_DEF);
-	LIST_INIT(&issuer->leases);
 	issuer->cred = crhold(td->td_ucred);
 	TASK_INIT(&issuer->cleanup, 0, issuer_free, issuer);
 	issuer->identity = identity;
@@ -2156,17 +1731,19 @@ issuer_create(struct thread *td)
 		goto refused;
 	}
 #endif
-	finit(fresh, FREAD | FWRITE, DTYPE_DEV, issuer, &issuer_ops);
+	finit(fresh, FREAD | FWRITE, DTYPE_AUTHISSUER, issuer, &issuer_ops);
 	/*
 	 * An anchor from here on revokes the issuer; the descriptor installed
 	 * is then revoked and inert.  A failed install closes the file, which
 	 * revokes and drops the issuer.
 	 */
-	error = install_file(td, fresh);
+	error = finstall(td, fresh, &fd, O_CLOEXEC, NULL);
+	fdrop(fresh, td);
 	if (error != 0) {
 		reason = CAP_AUTH_ISSUER_R_RESOURCE;
 		goto refused;
 	}
+	td->td_retval[0] = fd;
 	SDT_PROBE5(mac_capability, , , issuer__decision, identity,
 	    CAP_AUTH_ISSUER_O_ALLOW, reason, 0, 0);
 	if (test)
@@ -2183,239 +1760,242 @@ out:
 	return (error);
 }
 
+/*
+ * auth_install(2): take a single-use grant into the caller, pending until
+ * the caller executes an image the grant pins (valid at once for a grant
+ * that pins none).  The grant travels with a credential of its own, so
+ * that it can be read without the process lock (see
+ * mac_capability_cred_set_authority()); crcopysafe() may drop the lock:
+ * copy before testing.
+ */
 int
-cap_authority_call(struct thread *td, int op, int fd, void *data)
+sys_auth_install(struct thread *td, struct auth_install_args *uap)
 {
 	struct ucred *newcred, *oldcred;
-	struct cap_authority_spec spec;
-	struct cap_authority_info info;
-	struct authority_issuer *issuer;
 	struct cap_authority *a, *old;
+	struct proc *p = td->td_proc;
+	struct file *fp;
+	int error;
+
+	AUDIT_ARG_FD(uap->grant_fd);
+	error = get_object(td, uap->grant_fd, &grant_ops, CAP_WRITE, &fp);
+	if (error != 0)
+		return (error);
+	a = fp->f_data;
+	if (a->mode != LG_SINGLE_USE) {
+		fdrop(fp, td);
+		return (EINVAL);
+	}
+	old = NULL;
+	newcred = crget();
+	PROC_LOCK(p);
+	oldcred = crcopysafe(p, newcred);
+	if ((p->p_flag & P_TRACED) != 0 ||
+	    (p->p_traceflag & KTRFAC_MASK) != 0 ||
+	    /* I5 (D137): no authority for an attached process. */
+	    dqres_cred_change_refused(p) ||
+	    atomic_load_acq_int(&a->revoked) ||
+	    atomic_load_acq_int(&a->issuer->revoked) ||
+	    a->issuer->cred->cr_prison != p->p_ucred->cr_prison)
+		error = EPERM;
+	else if (!atomic_cmpset_acq_int(&a->consumed, 0, 1))
+		error = EALREADY;
+	if (error == 0) {
+		refcount_acquire(&a->refs);
+		old = p->p_cap_authority;
+		p->p_cap_authority = a;
+		p->p_cap_execution = new_execution();
+		p->p_cap_authority_invalid = false;
+		p->p_cap_authority_pending_exec = a->nexec != 0;
+		p->p_cap_authority_stripped = false;
+		p->p_cap_authority_generation++;
+		mac_capability_cred_set_authority(newcred, p);
+		proc_set_cred(p, newcred);
+		newcred = NULL;
+	}
+	PROC_UNLOCK(p);
+	fdrop(fp, td);
+	cap_authority_drop(old);
+	crfree(newcred != NULL ? newcred : oldcred);
+	return (error);
+}
+
+/* auth_clear(2): the caller holds no grant afterwards.  Never fails. */
+int
+sys_auth_clear(struct thread *td, struct auth_clear_args *uap __unused)
+{
+	struct ucred *newcred, *oldcred;
+	struct cap_authority *old;
+	struct proc *p = td->td_proc;
+
+	newcred = crget();
+	PROC_LOCK(p);
+	oldcred = crcopysafe(p, newcred);
+	old = p->p_cap_authority;
+	p->p_cap_authority = NULL;
+	p->p_cap_execution = 0;
+	p->p_cap_authority_invalid = false;
+	p->p_cap_authority_pending_exec = false;
+	p->p_cap_authority_stripped = false;
+	p->p_cap_authority_generation++;
+	mac_capability_cred_set_authority(newcred, p);
+	proc_set_cred(p, newcred);
+	PROC_UNLOCK(p);
+	cap_authority_drop(old);
+	crfree(oldcred);
+	return (0);
+}
+
+/* auth_revoke(2).  Revoking a revoked grant succeeds and changes nothing. */
+int
+sys_auth_revoke(struct thread *td, struct auth_revoke_args *uap)
+{
+	struct cap_authority *a;
+	struct file *ifp, *gfp;
+	int error;
+
+	AUDIT_ARG_FD(uap->grant_fd);
+	error = get_object(td, uap->issuer_fd, &issuer_ops, CAP_WRITE, &ifp);
+	if (error != 0)
+		return (error);
+	error = get_object(td, uap->grant_fd, &grant_ops, CAP_FSTAT, &gfp);
+	if (error != 0) {
+		fdrop(ifp, td);
+		return (error);
+	}
+	a = gfp->f_data;
+	if (a->issuer != ifp->f_data ||
+	    a->issuer->cred->cr_prison != td->td_ucred->cr_prison)
+		error = EPERM;
+	else
+		grant_revoke(a);
+	fdrop(gfp, td);
+	fdrop(ifp, td);
+	return (error);
+}
+
+/*
+ * auth_grant_info(2).  valid: the grant can still be selected by an exec
+ * (neither it nor its issuer revoked).  generation is 0: it belongs to a
+ * process (auth_self(2)).
+ */
+int
+sys_auth_grant_info(struct thread *td, struct auth_grant_info_args *uap)
+{
+	struct launch_grant_info info;
+	struct file *fp;
+	int error;
+
+	AUDIT_ARG_FD(uap->grant_fd);
+	error = get_object(td, uap->grant_fd, &grant_ops, CAP_FSTAT, &fp);
+	if (error != 0)
+		return (error);
+	grant_describe(fp->f_data, &info);
+	info.valid = !info.revoked;
+	fdrop(fp, td);
+	return (copyout(&info, uap->info, sizeof(info)));
+}
+
+/* auth_self(2): ENOENT when the caller holds no grant, pending or not. */
+int
+sys_auth_self(struct thread *td, struct auth_self_args *uap)
+{
+	struct launch_grant_info info;
+
+	PROC_LOCK(td->td_proc);
+	grant_self_locked(td->td_proc, &info);
+	PROC_UNLOCK(td->td_proc);
+	if (info.mode == 0)
+		return (ENOENT);
+	return (copyout(&info, uap->info, sizeof(info)));
+}
+
+/*
+ * auth_libdir(2): a fresh close-on-exec descriptor for library directory
+ * index of the caller's valid grant, with the rights the issuer held, as
+ * rtld(1) reads them (never from the environment).
+ */
+int
+sys_auth_libdir(struct thread *td, struct auth_libdir_args *uap)
+{
+	struct cap_authority *a;
+	struct filecaps caps;
+	int error, fd;
+
+	if (uap->index >= LAUNCH_GRANT_LIBDIRS_MAX)
+		return (EINVAL);
+	PROC_LOCK(td->td_proc);
+	a = cap_authority_hold_locked(td->td_proc);
+	PROC_UNLOCK(td->td_proc);
+	if (a == NULL)
+		return (ENOENT);
+	if (uap->index >= a->nlibdirs) {
+		cap_authority_drop(a);
+		return (ENOENT);
+	}
+	filecaps_copy(&a->libcaps[uap->index], &caps, true);
+	error = finstall(td, a->libdirs[uap->index], &fd, O_CLOEXEC, &caps);
+	if (error != 0)
+		filecaps_free(&caps);
+	else
+		td->td_retval[0] = fd;
+	cap_authority_drop(a);
+	return (error);
+}
+
+/*
+ * cap_process(2) CAP_AUTH_BIND and CAP_AUTH_BIND_INVOCATION: tie a channel
+ * end to a grant, or to one invocation under it.  They become channel
+ * properties in slice LA3 (chan_bind_coalition(2), chan_bind_process(2)).
+ */
+int
+cap_authority_bind_call(struct thread *td, int op, int fd, void *data)
+{
 	struct cap_authority_bind binding;
 	struct cap_authority_binding owned_binding;
 	struct cap_authority_bind_invocation invocation = {0};
-	struct cap_authority_revoke revoke;
 	struct mac_capability_instance *instance;
-	struct file *fp, *token, *capability, *fresh;
+	struct file *capability;
 	int error;
 
-	if ((op == CAP_AUTH_ISSUER_CREATE || op == CAP_AUTH_INSTALL ||
-	    op == CAP_AUTH_CLEAR) && data != NULL)
+	if (op == CAP_AUTH_BIND_INVOCATION) {
+		error = copyin(data, &invocation, sizeof(invocation));
+		if (error != 0)
+			return (error);
+		if (invocation.process_identity == 0 ||
+		    invocation.execution_nonce == 0)
+			return (EINVAL);
+		binding.token_fd = invocation.token_fd;
+		binding.capability_fd = invocation.capability_fd;
+		binding.flags = invocation.flags;
+		binding.reserved = invocation.reserved;
+	} else if (op == CAP_AUTH_BIND)
+		error = copyin(data, &binding, sizeof(binding));
+	else
 		return (EINVAL);
-	switch (op) {
-	case CAP_AUTH_CHECK_INVOCATION:
-		return (check_invocation(td, fd, data));
-	case CAP_AUTH_LEASE_CREATE:
-		return (lease_create(td, fd, data));
-	case CAP_AUTH_LEASE_BIND:
-		return (lease_bind(td, fd, data));
-	case CAP_AUTH_LEASE_CHECK:
-		if (data != NULL) return (EINVAL);
-		error = get_object(td, fd, &lease_control_ops, CAP_FSTAT, &fp);
-		if (error != 0) return (error);
-		error = cap_authority_lease_valid(fp->f_data) ? 0 : EPERM;
-		fdrop(fp, td);
+	if (error != 0)
 		return (error);
-	case CAP_AUTH_GET_LIBDIR:
-		if (data != NULL)
-			return (EINVAL);
-		return (get_library_directory(td, fd));
-	case CAP_AUTH_SET_LIBDIRS:
-		return (set_library_directories(td, fd, data));
-	case CAP_AUTH_REGISTER_APP:
-		return (register_application(td, fd, data));
-	case CAP_AUTH_CONSTRAIN:
-		return (constrain_authority(td, fd, data));
-	case CAP_AUTH_ISSUER_CREATE:
-		return (issuer_create(td));
-	case CAP_AUTH_ISSUE:
-		error = copyin(data, &spec, sizeof(spec));
-		if (error != 0)
-			return (error);
-		if (spec.version != CAP_AUTH_VERSION || spec.reserved != 0 ||
-		    spec.kind != CAP_AUTH_MANAGED)
-			return (EINVAL);
-		error = get_object(td, fd, &issuer_ops, CAP_WRITE, &fp);
-		if (error != 0)
-			return (error);
-		issuer = fp->f_data;
-		if (issuer->cred->cr_prison != td->td_ucred->cr_prison ||
-		    atomic_load_acq_int(&issuer->revoked)) {
-			fdrop(fp, td);
-			return (EPERM);
-		}
-		error = falloc_noinstall(td, &fresh);
-		if (error != 0) {
-			fdrop(fp, td);
-			return (error);
-		}
-		a = malloc(sizeof(*a), M_CAP_AUTHORITY, M_WAITOK | M_ZERO);
-		refcount_init(&a->refs, 1);
-		TASK_INIT(&a->cleanup, 0, authority_free, a);
-		a->issuer = issuer;
-		refcount_acquire(&issuer->refs);
-		a->rv = revocation_alloc(issuer->rv);
-		a->kind = spec.kind;
-		a->uid = spec.uid;
-		mtx_lock(&issuer->lock);
-		if (issuer->next == UINT64_MAX)
-			error = EOVERFLOW;
-		else
-			a->identity = ++issuer->next;
-		mtx_unlock(&issuer->lock);
-		fdrop(fp, td);
-		finit(fresh, FREAD, DTYPE_DEV, a, &token_ops);
-		if (error != 0) {
-			fdrop(fresh, td);
-			return (error);
-		}
-		return (install_file(td, fresh));
-	case CAP_AUTH_TOKEN_INFO:
-		error = get_object(td, fd, &token_ops, CAP_FSTAT, &fp);
-		if (error != 0)
-			return (error);
-		authority_describe(fp->f_data, &info);
-		fdrop(fp, td);
-		return (copyout(&info, data, sizeof(info)));
-	case CAP_AUTH_INFO:
-		PROC_LOCK(td->td_proc);
-		cap_authority_info_locked(td->td_proc, &info);
-		PROC_UNLOCK(td->td_proc);
-		return (copyout(&info, data, sizeof(info)));
-	case CAP_AUTH_INSTALL:
-		error = get_install_token(td, fd, &fp);
-		if (error != 0)
-			return (error);
-		a = fp->f_data;
-		/*
-		 * The authority travels with a credential of its own, so that
-		 * it can be read without the process lock (see
-		 * mac_capability_cred_set_authority()).  crcopysafe() may
-		 * drop the lock: copy before testing.
-		 */
-		newcred = crget();
-		PROC_LOCK(td->td_proc);
-		oldcred = crcopysafe(td->td_proc, newcred);
-		if ((td->td_proc->p_flag & P_TRACED) != 0 ||
-		    (td->td_proc->p_traceflag & KTRFAC_MASK) != 0 ||
-		    /* I5 (D137): no authority for an attached process. */
-		    dqres_cred_change_refused(td->td_proc) ||
-		    atomic_load_acq_int(&a->revoked) ||
-		    atomic_load_acq_int(&a->issuer->revoked) ||
-		    a->issuer->cred->cr_prison != td->td_proc->p_ucred->cr_prison)
-			error = EPERM;
-		else if (!atomic_cmpset_acq_int(&a->consumed, 0, 1))
+	if (binding.flags != 0 || binding.reserved != 0)
+		return (EINVAL);
+	error = cap_authority_binding_acquire(td, fd, binding.token_fd,
+	    invocation.process_identity, invocation.execution_nonce,
+	    &owned_binding);
+	if (error != 0)
+		return (error);
+	error = get_object(td, binding.capability_fd,
+	    &mac_capability_instance_ops, CAP_IOCTL, &capability);
+	if (error == 0) {
+		instance = capability->f_data;
+		mtx_lock(&instance->ci_mtx);
+		if (instance->ci_binding.authority != NULL)
 			error = EALREADY;
-		if (error == 0) {
-			refcount_acquire(&a->refs);
-			cap_authority_invocation_invalidate_locked(td->td_proc);
-			old = td->td_proc->p_cap_authority;
-			td->td_proc->p_cap_authority = a;
-			td->td_proc->p_cap_execution = new_execution();
-			td->td_proc->p_cap_authority_invalid = false;
-			td->td_proc->p_cap_authority_pending_exec = a->nexec != 0;
-			td->td_proc->p_cap_authority_stripped = false;
-			td->td_proc->p_cap_authority_generation++;
-			mac_capability_cred_set_authority(newcred, td->td_proc);
-			proc_set_cred(td->td_proc, newcred);
-			newcred = NULL;
-		} else
-			old = NULL;
-		PROC_UNLOCK(td->td_proc);
-		fdrop(fp, td);
-		cap_authority_drop(old);
-		crfree(newcred != NULL ? newcred : oldcred);
-		return (error);
-	case CAP_AUTH_CLEAR:
-		newcred = crget();
-		PROC_LOCK(td->td_proc);
-		oldcred = crcopysafe(td->td_proc, newcred);
-		cap_authority_invocation_invalidate_locked(td->td_proc);
-		old = td->td_proc->p_cap_authority;
-		td->td_proc->p_cap_authority = NULL;
-		td->td_proc->p_cap_execution = 0;
-		td->td_proc->p_cap_authority_invalid = false;
-		td->td_proc->p_cap_authority_pending_exec = false;
-		td->td_proc->p_cap_authority_stripped = false;
-		td->td_proc->p_cap_authority_generation++;
-		mac_capability_cred_set_authority(newcred, td->td_proc);
-		proc_set_cred(td->td_proc, newcred);
-		PROC_UNLOCK(td->td_proc);
-		cap_authority_drop(old);
-		crfree(oldcred);
-		return (0);
-	case CAP_AUTH_REVOKE:
-		error = copyin(data, &revoke, sizeof(revoke));
-		if (error != 0)
-			return (error);
-		if (revoke.reserved != 0)
-			return (EINVAL);
-		error = get_object(td, fd, &issuer_ops, CAP_WRITE, &fp);
-		if (error != 0)
-			return (error);
-		error = get_object(td, revoke.token_fd, &token_ops, CAP_FSTAT, &token);
-		if (error != 0) {
-			fdrop(fp, td);
-			return (error);
-		}
-		a = token->f_data;
-		if (a->issuer != fp->f_data ||
-		    a->issuer->cred->cr_prison != td->td_ucred->cr_prison)
-			error = EPERM;
 		else {
-			mtx_lock(&application_lock);
-			atomic_store_rel_int(&a->revoked, 1);
-			revocation_revoke(a->rv);
-			old = a->registered ? a : NULL;
-			if (old != NULL)
-				application_remove_locked(old);
-			mtx_unlock(&application_lock);
-			cap_authority_drop(old);
+			instance->ci_binding = owned_binding;
+			bzero(&owned_binding, sizeof(owned_binding));
 		}
-		fdrop(token, td);
-		fdrop(fp, td);
-		return (error);
-	case CAP_AUTH_BIND:
-	case CAP_AUTH_BIND_INVOCATION:
-		if (op == CAP_AUTH_BIND_INVOCATION) {
-			error = copyin(data, &invocation, sizeof(invocation));
-			if (error != 0)
-				return (error);
-			if (invocation.process_identity == 0 ||
-			    invocation.execution_nonce == 0)
-				return (EINVAL);
-			binding.token_fd = invocation.token_fd;
-			binding.capability_fd = invocation.capability_fd;
-			binding.flags = invocation.flags;
-			binding.reserved = invocation.reserved;
-		} else
-			error = copyin(data, &binding, sizeof(binding));
-		if (error != 0)
-			return (error);
-		if (binding.flags != 0 || binding.reserved != 0)
-			return (EINVAL);
-		error = cap_authority_binding_acquire(td, fd, binding.token_fd,
-		    invocation.process_identity, invocation.execution_nonce,
-		    &owned_binding);
-		if (error != 0)
-			return (error);
-		error = get_object(td, binding.capability_fd,
-		    &mac_capability_instance_ops, CAP_IOCTL, &capability);
-		if (error == 0) {
-			instance = capability->f_data;
-			mtx_lock(&instance->ci_mtx);
-			if (instance->ci_binding.authority != NULL)
-				error = EALREADY;
-			else {
-				instance->ci_binding = owned_binding;
-				bzero(&owned_binding, sizeof(owned_binding));
-			}
-			mtx_unlock(&instance->ci_mtx);
-			fdrop(capability, td);
-		}
-		cap_authority_binding_release(&owned_binding);
-		return (error);
-	default:
-		return (EINVAL);
+		mtx_unlock(&instance->ci_mtx);
+		fdrop(capability, td);
 	}
+	cap_authority_binding_release(&owned_binding);
+	return (error);
 }

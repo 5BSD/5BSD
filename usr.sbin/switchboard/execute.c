@@ -414,7 +414,7 @@ child_exec(struct svc_manifest *m, int child_channel_fd,
 	unsigned i, envc;
 
 	/* A managed context contains only this launch's manifest grants. */
-	if (syscall(SYS_cap_process, CAP_AUTH_INSTALL, authority_fd, 0, NULL) == -1)
+	if (auth_install(authority_fd) == -1)
 		_exit(126);
 	/* Where switchboard started, not /var/crash (sb_launch_cwd_fd). */
 	if (sb_launch_cwd_fd >= 0 && fchdir(sb_launch_cwd_fd) == -1)
@@ -2028,10 +2028,8 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	if (domain_mint_unit_channel(svc, L->have_creds ? L->uid : getuid(),
 	    &discovery_fd, kq) == -1)
 		goto fail_prefork;
-	if (svc_authority_issue(L->have_creds ? L->uid : getuid(), &svc->domain, svc,
-	    &authority_fd) == -1)
-		goto fail_prefork;
-	if (svc_authority_constrain_application(svc, authority_fd) == -1) {
+	if (svc_authority_issue_application(&svc->domain, svc,
+	    &authority_fd) == -1) {
 		saved_errno = errno;
 		syslog(LOG_ERR, "svc_exec %s: executable authority: %m", m->label);
 		goto fail_prefork;

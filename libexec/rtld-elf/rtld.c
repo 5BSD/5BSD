@@ -79,8 +79,8 @@
 typedef void (*func_ptr_type)(void);
 typedef void *(*path_enum_proc)(const char *path, size_t len, void *arg);
 
-/* Loader directories obtained from kernel authority, never from LD_*. */
-static char authority_directory_buffer[CAP_AUTH_LIBDIR_MAX * 12];
+/* Loader directories of the launch grant (auth_libdir(2)), never from LD_*. */
+static char authority_directory_buffer[LAUNCH_GRANT_LIBDIRS_MAX * 12];
 static const char *authority_library_dirs;
 
 static void
@@ -89,8 +89,8 @@ load_authority_directories(void)
 	size_t used = 0;
 	int fd, n;
 
-	for (unsigned i = 0; i < CAP_AUTH_LIBDIR_MAX; i++) {
-		fd = syscall(SYS_cap_process, CAP_AUTH_GET_LIBDIR, i, 0, NULL);
+	for (unsigned i = 0; i < LAUNCH_GRANT_LIBDIRS_MAX; i++) {
+		fd = syscall(SYS_auth_libdir, i);
 		if (fd == -1) {
 			if (errno == ENOENT || errno == ENOSYS)
 				break;

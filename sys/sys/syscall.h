@@ -559,4 +559,12 @@
 #define	SYS_audit_token_get	1012
 #define	SYS_audit_token_check	1013
 #define	SYS_pdopentoken	1014
-#define	SYS_MAXSYSCALL	1015
+#define	SYS_auth_issuer	1015
+#define	SYS_auth_grant	1016
+#define	SYS_auth_install	1017
+#define	SYS_auth_revoke	1018
+#define	SYS_auth_grant_info	1019
+#define	SYS_auth_self	1020
+#define	SYS_auth_clear	1021
+#define	SYS_auth_libdir	1022
+#define	SYS_MAXSYSCALL	1023

@@ -3,50 +3,112 @@
 #ifndef _SYS_CAP_AUTHORITY_H_
 #define _SYS_CAP_AUTHORITY_H_
 
+#include <sys/cdefs.h>
 #include <sys/types.h>
 
-/* Operations on cap_process(2); software identities are kernel-assigned. */
-#define CAP_AUTH_ISSUER_CREATE 10
-#define CAP_AUTH_ISSUE         11
-#define CAP_AUTH_TOKEN_INFO    12
-#define CAP_AUTH_INSTALL       13
-#define CAP_AUTH_CLEAR         14
-#define CAP_AUTH_INFO          15
-#define CAP_AUTH_BIND          16
-#define CAP_AUTH_REVOKE        17
-#define CAP_AUTH_CONSTRAIN     18
-#define CAP_AUTH_REGISTER_APP  19
-#define CAP_AUTH_SET_LIBDIRS   20
-#define CAP_AUTH_GET_LIBDIR    21
-#define CAP_AUTH_BIND_INVOCATION 22
-#define CAP_AUTH_LEASE_CREATE  23
-#define CAP_AUTH_LEASE_BIND    24
-#define CAP_AUTH_LEASE_CHECK   25
-#define CAP_AUTH_CHECK_INVOCATION 26
+/*
+ * Launch authority (launch_authority(7), auth_issuer(2), auth_grant(2)).
+ * Two descriptor types: the issuer (DTYPE_AUTHISSUER), the per-boot
+ * minting authority, and the launch grant (DTYPE_LAUNCHGRANT), an exec
+ * permission minted whole, in one step, by auth_grant(2) and immutable
+ * afterwards.
+ */
+#define	LAUNCH_GRANT_VERSION		1
+#define	LAUNCH_GRANT_IMAGES_MAX		8	/* image_fds[] */
+#define	LAUNCH_GRANT_LIBDIRS_MAX	3	/* libdir_fds[] */
 
-#define CAP_AUTH_VERSION 1
-#define CAP_AUTH_RETIRED_USER 1 /* Reserved wire value; issuance is rejected. */
-#define CAP_AUTH_MANAGED 2
+/* launch_grant_spec.mode: exactly one of these. */
+#define	LG_SINGLE_USE	0x00000001	/* installed once, by auth_install(2) */
+#define	LG_REGISTERED	0x00000002	/* every exec of its image attributed */
 
-struct cap_authority_spec {
-	uint32_t version;
-	uint32_t kind;
-	uint32_t uid;
+struct launch_grant_spec {
+	uint32_t	version;	/* LAUNCH_GRANT_VERSION */
+	uint32_t	mode;		/* LG_SINGLE_USE or LG_REGISTERED */
+	uint32_t	role;		/* CAP_AUTH_ROLE_* bits; needs nimages 1 */
+	uint32_t	nimages;	/* 0..LAUNCH_GRANT_IMAGES_MAX */
+	int32_t		image_fds[LAUNCH_GRANT_IMAGES_MAX];
+	uint32_t	nlibdirs;	/* 0..LAUNCH_GRANT_LIBDIRS_MAX */
+	int32_t		libdir_fds[LAUNCH_GRANT_LIBDIRS_MAX];
+};
+_Static_assert(sizeof(struct launch_grant_spec) == 64,
+    "launch_grant_spec has a fixed-width ABI");
+
+/*
+ * What auth_grant_info(2) reports of a grant descriptor and auth_self(2)
+ * of the caller's installed grant.  The last block (installed, references,
+ * issuer, identity, generation) serves the channel trailer stamp (struct
+ * cap_authority_stamp) and SwitchBoard's record table keyed on it; it goes
+ * with them (launch-authority-reshape.md slice LA2).
+ */
+struct launch_grant_info {
+	uint32_t	mode;		/* LG_*; 0: no grant (auth_self(2)) */
+	uint32_t	role;		/* CAP_AUTH_ROLE_* */
+	uint32_t	valid;		/* auth_grant(2) VALIDITY */
+	uint32_t	revoked;	/* the grant or its issuer is revoked */
+	uint32_t	nimages;
+	uint32_t	nlibdirs;
+	uint32_t	installed;	/* LG_SINGLE_USE: auth_install(2) took it */
+	uint32_t	references;	/* holders: descriptors, processes, ends */
+	uint64_t	issuer;		/* the stamp's issuer identity */
+	uint64_t	identity;	/* the stamp's grant identity */
+	uint64_t	generation;	/* auth_self(2): the caller's epoch */
+};
+_Static_assert(sizeof(struct launch_grant_info) == 56,
+    "launch_grant_info has a fixed-width ABI");
+
+#ifndef _KERNEL
+__BEGIN_DECLS
+int	auth_issuer(int);
+int	auth_grant(int, const struct launch_grant_spec *);
+int	auth_install(int);
+int	auth_revoke(int, int);
+int	auth_grant_info(int, struct launch_grant_info *);
+int	auth_self(struct launch_grant_info *);
+int	auth_clear(void);
+int	auth_libdir(unsigned int);
+__END_DECLS
+#endif
+
+/*
+ * The channel bindings stay on cap_process(2) until they become channel
+ * properties (chan_bind_process(2), chan_bind_coalition(2): slice LA3).
+ * cap_process(2) op codes 10-15, 17-21 and 23-26 were the other authority
+ * operations, replaced by auth_*(2) or deleted with the lease and the
+ * invocation check; they are never reassigned.
+ */
+#define	CAP_AUTH_BIND			16
+#define	CAP_AUTH_BIND_INVOCATION	22
+
+struct cap_authority_bind {
+	int32_t token_fd;	/* the launch grant */
+	int32_t capability_fd;
+	uint32_t flags;
 	uint32_t reserved;
 };
 
-/* Fixed-width layout is shared by native and compat callers. */
-struct cap_authority_info {
-	uint64_t issuer;
-	uint64_t identity;
-	uint64_t generation;
-	uint32_t kind;
-	uint32_t uid;
-	uint32_t valid;
-	uint32_t consumed;
-	uint32_t references;
-	uint32_t revoked;
+/* Bind a fresh capability to one observed invocation as well as its launch
+ * grant. process_identity and execution_nonce come from kernel-stamped
+ * receive metadata, never from a request payload. Zero identities are invalid.
+ * Fork, successful exec and grant revocation make this handle unusable.
+ * This does not authenticate a person or assign roles. */
+struct cap_authority_bind_invocation {
+	int32_t token_fd;	/* the launch grant */
+	int32_t capability_fd;
+	uint64_t process_identity;
+	uint64_t execution_nonce;
+	uint32_t flags; /* Reserved; must be zero. */
+	uint32_t reserved;
 };
+_Static_assert(sizeof(struct cap_authority_bind_invocation) == 32,
+    "invocation binding has a fixed-width ABI");
+
+/*
+ * The sender's grant on the channel trailer (deleted in slice LA2, when
+ * the audit token alone identifies the sender).  kind is always
+ * CAP_AUTH_MANAGED and uid always 0.
+ */
+#define	CAP_AUTH_RETIRED_USER	1 /* Reserved wire value; never stamped. */
+#define	CAP_AUTH_MANAGED	2
 
 struct cap_authority_stamp {
 	uint64_t issuer;
@@ -58,13 +120,11 @@ struct cap_authority_stamp {
 	uint32_t reserved;
 };
 
-/* Issuer-only, before installation; executable identities are immutable. */
-
 /*
- * Constraint flags.  A role is set once, with the constraint, by a holder
- * of the issuer descriptor in the issuer's prison; that is all the kernel
- * checks.  Which programs are given a role is the issuer's policy.  A role
- * requires nexec == 1 and excludes CAP_AUTH_REGISTER_APP.  Every other bit
+ * Role bits (launch_grant_spec.role).  A role is set once, at the mint, by
+ * a holder of the issuer descriptor in the issuer's prison; that is all the
+ * kernel checks.  Which programs are given a role is the issuer's policy.
+ * A role requires nimages == 1 and excludes LG_REGISTERED.  Every other bit
  * is refused with EINVAL.
  *
  * 0x1 was a fixed-UID flag in development; no committed kernel accepted
@@ -93,9 +153,9 @@ struct cap_authority_stamp {
  *
  * CAP_AUTH_ROLE_CORE: when a process that is already excluded from OES and
  * Capability Brokers (P2_CAP_EXCLUDED; cap_process(2) BASE EXCLUSION)
- * executes the one image the role's authority pins, with the authority
- * installed, the new image is excluded too.  The role grants nothing to a
- * process that is not already excluded.
+ * executes the one image the role's grant pins, with the grant installed,
+ * the new image is excluded too.  The role grants nothing to a process that
+ * is not already excluded.
  */
 #define CAP_AUTH_FLAG_RETIRED_FIXED_UID	0x00000001 /* Always EINVAL. */
 #define CAP_AUTH_ROLE_DQ_SUPERVISOR	0x00000002
@@ -119,99 +179,6 @@ struct cap_authority_stamp {
  * excluded process gets normal OES treatment.  Grants nothing else.
  */
 #define CAP_AUTH_ROLE_SYSTEM		0x00000200
-#define CAP_AUTH_EXEC_MAX 8
-struct cap_authority_constraint {
-	int32_t token_fd;
-	uint32_t flags; /* CAP_AUTH_ROLE_*; other bits must be zero. */
-	uint32_t nexec;
-	uint32_t reserved;
-	int32_t executable_fds[CAP_AUTH_EXEC_MAX];
-};
-
-/* Issuer-owned library directories, never loader environment authority.
- * GET_LIBDIR takes an index in fd and returns a fresh close-on-exec descriptor.
- */
-#define CAP_AUTH_LIBDIR_MAX 3
-struct cap_authority_libdirs {
-	int32_t token_fd;
-	uint32_t count;
-	int32_t directory_fds[CAP_AUTH_LIBDIR_MAX];
-	uint32_t reserved;
-};
-
-/* Register one constrained image for automatic attribution on exec. */
-struct cap_authority_application {
-	int32_t token_fd;
-	uint32_t reserved;
-};
-
-struct cap_authority_revoke {
-	int32_t token_fd;
-	uint32_t reserved;
-};
-
-struct cap_authority_bind {
-	int32_t token_fd;
-	int32_t capability_fd;
-	uint32_t flags;
-	uint32_t reserved;
-};
-
-/* Bind a fresh capability to one observed invocation as well as its software
- * authority. process_identity and execution_nonce come from kernel-stamped
- * receive metadata, never from a request payload. Zero identities are invalid.
- * Fork, successful exec and authority revocation make this handle unusable.
- * This does not authenticate a person or assign roles. */
-struct cap_authority_bind_invocation {
-	int32_t token_fd;
-	int32_t capability_fd;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
-	uint32_t flags; /* Reserved; must be zero. */
-	uint32_t reserved;
-};
-_Static_assert(sizeof(struct cap_authority_bind_invocation) == 32,
-    "invocation binding has a fixed-width ABI");
-
-/* Issuer-only current observation through a held process descriptor. Install
- * an exit/exec watch before checking to cover changes since receive metadata
- * was captured. Success is not a lease: later operations still need invocation
- * binding and independent lifetime enforcement. Requires CAP_PDGETPID. */
-struct cap_authority_check_invocation {
-	int32_t token_fd;
-	int32_t process_fd;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
-	uint32_t flags; /* Reserved; must be zero. */
-	uint32_t reserved;
-};
-_Static_assert(sizeof(struct cap_authority_check_invocation) == 32,
-    "invocation check has a fixed-width ABI");
-
-/* A messaging-channel lifetime is independent of software authority. The
- * issuer retains control_fd; owner_fd is delivered once to the authenticator.
- * Last close of either file, issuer loss, or the monotonic deadline revokes
- * every bound endpoint. Binding is immutable and does not replace software
- * or invocation restrictions. Owner and control descriptors cannot fork/exec.
- */
-#define CAP_AUTH_LEASE_SECONDS_MAX 86400U
-struct cap_authority_lease_create {
-	uint32_t seconds;
-	uint32_t flags;
-	uint64_t reserved;
-	int32_t control_fd; /* output */
-	int32_t owner_fd;   /* output: one permitted delivery, then nontransferable */
-};
-struct cap_authority_lease_bind {
-	int32_t lease_fd;
-	int32_t capability_fd;
-	uint32_t flags;
-	uint32_t reserved;
-};
-_Static_assert(sizeof(struct cap_authority_lease_create) == 24,
-    "lease creation has a fixed-width ABI");
-_Static_assert(sizeof(struct cap_authority_lease_bind) == 16,
-    "lease binding has a fixed-width ABI");
 
 /*
  * The outcome and reason of an issuer creation, as the
@@ -244,22 +211,11 @@ enum cap_auth_issuer_reason {
 
 #ifdef _KERNEL
 struct mac_capability_instance;
-struct cap_authority_lease;
-struct thread;
-/* Retain the lease object, never its owner/control file. Acquisition validates
- * issuer ownership, prison and current validity. Release may defer destruction.
- * These references do not prevent close, deadline or issuer revocation. */
-int cap_authority_lease_acquire(struct thread *, int, int,
-    struct cap_authority_lease **);
-void cap_authority_lease_release(struct cap_authority_lease *);
-bool cap_authority_lease_valid(const struct cap_authority_lease *);
-void cap_authority_lease_detach(struct mac_capability_instance *);
 struct proc;
 struct thread;
 struct ucred;
 struct vnode;
 struct cap_authority;
-struct mac_capability_instance;
 
 /* Immutable after publication; the enclosing object owns the authority reference.
  * This record owns no file, capability instance, or process reference. Issuance
@@ -281,18 +237,8 @@ int cap_authority_binding_check_locked(struct proc *,
 bool cap_authority_binding_matches(const struct cap_authority_binding *,
     const struct cap_authority_stamp *, uint64_t, uint64_t);
 
-/* A dependency observes another invocation without retaining its process or
- * descriptors. NULL means no dependency. Acquire outside policy locks; valid
- * is lock-free; release outside policy locks. Revocation stops
- * later admissions, not already admitted operations. */
-struct cap_authority_invocation;
-int cap_authority_invocation_acquire(struct thread *, int,
-    const struct cap_authority_check_invocation *, struct cap_authority_invocation **);
-bool cap_authority_invocation_valid(const struct cap_authority_invocation *);
-void cap_authority_invocation_release(struct cap_authority_invocation *);
-void cap_authority_invocation_invalidate_locked(struct proc *);
-
-int cap_authority_call(struct thread *, int, int, void *);
+/* cap_process(2) CAP_AUTH_BIND and CAP_AUTH_BIND_INVOCATION (until LA3). */
+int cap_authority_bind_call(struct thread *, int, int, void *);
 int cap_authority_debug_check(struct proc *, struct proc *);
 struct cap_authority *cap_authority_exec_prepare(struct proc *, struct vnode *);
 void cap_authority_exec(struct proc *, struct vnode *, struct cap_authority *);
@@ -301,8 +247,7 @@ void cap_authority_exit(struct proc *);
 void cap_authority_strip_locked(struct proc *);
 void cap_authority_cred_changed(struct proc *, const struct ucred *,
     const struct ucred *);
-void cap_authority_info_locked(struct proc *, struct cap_authority_info *);
-/* Running an image pinned in its valid managed grant; takes the PROC lock. */
+/* Running an image pinned in its valid grant; takes the PROC lock. */
 bool cap_authority_runs_pinned_image(struct proc *);
 struct cap_authority *cap_authority_hold_locked(struct proc *);
 void cap_authority_drop(struct cap_authority *);
@@ -333,8 +278,6 @@ struct cap_authority_record {
 	uint64_t issuer;
 	uint64_t identity;
 	uint64_t generation;
-	uint32_t kind;
-	uid_t uid;
 	bool valid;
 };
 void cap_authority_record_set(struct cap_authority_record *, struct proc *);
