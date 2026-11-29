@@ -9817,6 +9817,10 @@ dtrace_action_panic(dtrace_ecb_t *ecb)
 	    probe->dtpr_func, probe->dtpr_name, (void *)ecb);
 }
 
+#ifndef illumos
+static int dtrace_signal_action_ignored(void);
+#endif
+
 static void
 dtrace_action_raise(uint64_t sig)
 {
@@ -9839,10 +9843,17 @@ dtrace_action_raise(uint64_t sig)
 	curthread->t_sig_check = 1;
 	aston(curthread);
 #else
-	struct proc *p = curproc;
-	PROC_LOCK(p);
-	kern_psignal(p, sig);
-	PROC_UNLOCK(p);
+	/*
+	 * As on illumos, the signal is not sent from probe context, which
+	 * must not take the process lock or fire a probe (tdsendsignal()
+	 * fires proc:::signal-send): the request waits in the thread, and
+	 * the thread sends it at its next signal check (dtrace_sigpost()).
+	 */
+	if (dtrace_signal_action_ignored())
+		return;
+	if (curthread->t_dtrace_sig == 0)
+		curthread->t_dtrace_sig = (uint8_t)sig;
+	ast_sched_curthread_nolock(TDA_SIG);
 #endif
 }
 
@@ -9859,12 +9870,70 @@ dtrace_action_stop(void)
 		aston(curthread);
 	}
 #else
-	struct proc *p = curproc;
-	PROC_LOCK(p);
-	kern_psignal(p, SIGSTOP);
-	PROC_UNLOCK(p);
+	/* See dtrace_action_raise(). */
+	if (dtrace_signal_action_ignored())
+		return;
+	curthread->t_dtrace_stop = 1;
+	ast_sched_curthread_nolock(TDA_SIG);
 #endif
 }
+
+#ifndef illumos
+/*
+ * raise() and stop() act on user processes.  A kernel thread never checks
+ * for signals on the way to user mode, so a request would never be acted
+ * on; on illumos too a kernel thread never acts on t_dtrace_sig or
+ * t_dtrace_stop.
+ */
+static int
+dtrace_signal_action_ignored(void)
+{
+	return ((curthread->td_pflags & TDP_KTHREAD) != 0 ||
+	    (curproc->p_flag & P_SYSTEM) != 0);
+}
+
+/*
+ * Send what raise() and stop() asked for in probe context.  The thread calls
+ * this itself, with its process locked, at every check that acts on TDA_SIG
+ * (sig_dtrace_post()): before it sleeps interruptibly and before it returns
+ * to user mode, so the target has the signal or is stopped before it runs
+ * user code again, and an interruptible sleep is interrupted or stopped as
+ * it would be by a signal sent from outside.  A sleep that cannot be
+ * interrupted delays it as it delays any signal.
+ *
+ * A probe can fire on this thread between the load and the clear of a
+ * request, from an interrupt or inside kern_psignal().  The actions only
+ * set t_dtrace_sig while it is clear (raise() has a queue depth of one) and
+ * only set t_dtrace_stop to 1, so a request made in between is either the
+ * one in hand or left in place, and the action has scheduled TDA_SIG for
+ * it again.
+ */
+static void
+dtrace_sigpost(struct thread *td)
+{
+	struct proc *p;
+	uint8_t sig, stop;
+
+	p = td->td_proc;
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	MPASS(td == curthread);
+
+	sig = atomic_load_8(&td->t_dtrace_sig);
+	if (sig != 0)
+		atomic_store_8(&td->t_dtrace_sig, 0);
+	stop = atomic_load_8(&td->t_dtrace_stop);
+	if (stop != 0)
+		atomic_store_8(&td->t_dtrace_stop, 0);
+
+	/* An exiting process does not run user code again. */
+	if ((p->p_flag & P_WEXIT) != 0)
+		return;
+	if (sig != 0)
+		kern_psignal(p, sig);
+	if (stop != 0)
+		kern_psignal(p, SIGSTOP);
+}
+#endif
 
 static void
 dtrace_action_chill(dtrace_mstate_t *mstate, hrtime_t val)

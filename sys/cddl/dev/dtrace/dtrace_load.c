@@ -67,6 +67,9 @@ dtrace_load(void *dummy)
 	/* Hang our hook for thread switches. */
 	dtrace_vtime_switch_func = dtrace_vtime_switch;
 
+	/* Hang our hook for the signals of raise() and stop(). */
+	dtrace_sigpost_func = dtrace_sigpost;
+
 	/* Hang our hook for exceptions. */
 	dtrace_invop_init();
 

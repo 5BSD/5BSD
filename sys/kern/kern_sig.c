@@ -47,6 +47,7 @@
 #include <sys/capsicum.h>
 #include <sys/condvar.h>
 #include <sys/devctl.h>
+#include <sys/dtrace_bsd.h>
 #include <sys/event.h>
 #include <sys/eventhandler.h>
 #include <sys/exec.h>
@@ -310,6 +311,7 @@ ast_sig(struct thread *td, int tda)
 	    !SIGISEMPTY(p->p_siglist)) {
 		sigfastblock_fetch(td);
 		PROC_LOCK(p);
+		sig_dtrace_post(td);
 		old_boundary = ~TDB_BOUNDARY | (td->td_dbgflags & TDB_BOUNDARY);
 		td->td_dbgflags |= TDB_BOUNDARY;
 		mtx_lock(&p->p_sigacts->ps_mtx);
@@ -3559,6 +3561,29 @@ postsig(int sig)
 	return (1);
 }
 
+/*
+ * DTrace's raise() and stop() actions run in probe context, where no signal
+ * can be sent: they leave the request in the thread and schedule TDA_SIG, as
+ * a signal sent to the thread does.  Every check that acts on TDA_SIG calls
+ * this first, with the process locked, and the dtrace module sends the
+ * signal, so that it is acted on as one that arrived just before the check:
+ * before the thread sleeps interruptibly or returns to user mode.
+ */
+void
+sig_dtrace_post(struct thread *td)
+{
+#ifdef KDTRACE_HOOKS
+	dtrace_sigpost_func_t f;
+
+	PROC_LOCK_ASSERT(td->td_proc, MA_OWNED);
+	MPASS(td == curthread);
+
+	f = dtrace_sigpost_func;
+	if (__predict_false(f != NULL))
+		f(td);
+#endif
+}
+
 int
 sig_ast_checksusp(struct thread *td)
 {
@@ -3639,6 +3664,7 @@ sig_intr(void)
 	p = td->td_proc;
 
 	PROC_LOCK(p);
+	sig_dtrace_post(td);
 	ret = sig_ast_checksusp(td);
 	/*
 	 * Not about to sleep: the thread cannot be stopped in place and
@@ -3667,6 +3693,7 @@ curproc_sigkilled(void)
 
 	p = td->td_proc;
 	PROC_LOCK(p);
+	sig_dtrace_post(td);
 	ps = p->p_sigacts;
 	mtx_lock(&ps->ps_mtx);
 	res = SIGISMEMBER(td->td_sigqueue.sq_signals, SIGKILL) ||

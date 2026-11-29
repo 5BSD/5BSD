@@ -461,6 +461,7 @@ sleepq_check_ast_sc_locked(struct thread *td, struct sleepqueue_chain *sc)
 	CTR3(KTR_PROC, "sleepq catching signals: thread %p (pid %ld, %s)",
 	    (void *)td, (long)p->p_pid, td->td_name);
 	PROC_LOCK(p);
+	sig_dtrace_post(td);
 
 	/*
 	 * Check for suspension first. Checking for signals and then

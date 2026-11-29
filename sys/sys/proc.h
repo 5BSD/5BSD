@@ -263,7 +263,7 @@ struct thread {
 /* Cleared during fork1(), thread_create(), or kthread_add(). */
 #define	td_startzero td_flags
 	int		td_flags;	/* (t) TDF_* flags. */
-	int		td_ast;		/* (t) TDA_* indicators */
+	int		td_ast;		/* (t) TDA_* indicators, atomic */
 	int		td_inhibitors;	/* (t) Why can not run. */
 	int		td_pflags;	/* (k) Private thread (TDP_*) flags. */
 	int		td_pflags2;	/* (k) Private thread (TDP2_*) flags. */
@@ -1252,6 +1252,20 @@ void	ast_sched_locked(struct thread *td, int tda);
 void	ast_sched_mask(struct thread *td, int ast);
 void	ast_sched(struct thread *td, int tda);
 void	ast_unsched_locked(struct thread *td, int tda);
+
+/*
+ * Schedule an AST for the current thread where no lock may be taken: in
+ * DTrace probe context, which can fire with any lock held, the thread lock
+ * included (dtrace_action_raise(), dtrace_action_stop()).  td_ast is
+ * otherwise written under the thread lock, but always with atomic
+ * operations, so this bit cannot be lost to another CPU's update.  The
+ * return to user mode reads td_ast with interrupts disabled, so the AST is
+ * seen before the thread next runs user code even when it was scheduled
+ * from an interrupt.  A macro, so that it adds no function that fbt could
+ * instrument in probe context.
+ */
+#define	ast_sched_curthread_nolock(tda)					\
+	atomic_set_int((volatile u_int *)&curthread->td_ast, TDAI(tda))
 
 struct	thread *choosethread(void);
 int	cr_bsd_visible(struct ucred *u1, struct ucred *u2);
