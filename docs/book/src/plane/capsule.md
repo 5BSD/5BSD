@@ -138,9 +138,10 @@ exited within `kern.init_shutdown_timeout` seconds, the bound init(8) gives
 another `DEATH_WATCH` (10) seconds, init(8)'s bound for its own SIGKILL
 sweep, and a switchboard asleep where SIGKILL does not reach it, a hard NFS
 mount say, is logged with its pid and wait channel ("switchboard (pid N)
-would not die 10 seconds after SIGKILL") and left behind; a later boot
-attempt from single-user refuses to start a second one), global SIGTERM and
-SIGKILL sweep, `/etc/rc.final`, `reboot(2)`.
+would not die 10 seconds after SIGKILL") and left behind; while it lives, a
+boot attempt from single-user refuses to start a second one, and once it has
+exited, also while the single-user shell ran, the next attempt boots), global
+SIGTERM and SIGKILL sweep, `/etc/rc.final`, `reboot(2)`.
 
 ## What Capsule holds
 
@@ -280,12 +281,18 @@ nothing that `reboot(2)` and `capsulectl` do not. Capsule maps
 them as init(8) does: `SIGUSR2` powers off, `SIGUSR1` halts, `SIGWINCH`
 power-cycles and `SIGINT` reboots, each through the same death path as the
 `capsulectl` request (`capsule_lifecycle_signal_op()` in
-`usr.sbin/capsule/capsule_lifecycle.h`). The wait loops also watch these
-signals with `EVFILT_SIGNAL`, so a request that arrives just before a loop
-blocks still wakes it. `SIGCHLD` reaping, `SIGALRM` shutdown timeouts, and
-`pdkill(2)` through the switchboard process descriptor keep working under the
-full shield. `init N` (telinit) is a signal path and silently no-ops under
-Capsule.
+`usr.sbin/capsule/capsule_lifecycle.h`). The handler applies nothing: it
+posts the signal in a lock-free atomic slot (`capsule_lc_post()`), and the
+wait loop the signal wakes takes it and applies it in PID 1's main context,
+where `capsulectl` requests are applied too, so a power-button press during a
+`capsulectl` reboot cannot leave a request mixed from the two. The kqueue wait
+loops (convergence, multi-user) also watch these signals with `EVFILT_SIGNAL`,
+so a request that arrives just before such a loop blocks still wakes it; the
+loops that wait in `waitpid(2)` (single-user, a script) are woken by the
+signal's `EINTR` and keep init(8)'s window between their check and the wait.
+`SIGCHLD` reaping, `SIGALRM` shutdown timeouts, and `pdkill(2)` through the
+switchboard process descriptor keep working under the full shield. `init N`
+(telinit) is a signal path and silently no-ops under Capsule.
 
 `SIGABRT`, `SIGSEGV` and the other disaster signals reboot deliberately
 rather than exiting, because a PID 1 exit panics the kernel.
@@ -300,8 +307,9 @@ single source of truth for lifecycle (`usr.sbin/capsule/bootstrap.c`,
 
 | Condition | Action |
 |---|---|
-| the boot had not converged, Capsule is PID 1 and has accepted no lifecycle request | no restart: `Capsule: switchboard killed by signal N before the boot converged; entering single-user`; that single-user asks for root's password whatever /etc/ttys says (as for every failed boot) |
-| the boot had converged, Capsule is PID 1 and has accepted no lifecycle request (that would make the exit part of an orderly shutdown) | fatal: `bootstrap: switchboard killed by signal N after boot; rebooting` (or `exited with status N`), then the ordinary reboot path (death sweep, `/etc/rc.shutdown`, `/etc/rc.final`, `reboot(2)`), which reaches only what runs outside switchboard's tree: the kernel has already killed the units with it; the rows below are the daemon personality's |
+| Capsule is PID 1 and a kernel shutdown request (power button, say) arrived as switchboard exited | no restart: `bootstrap: switchboard killed by signal N during the requested transition` (also on the console); that shutdown goes on |
+| the boot had not converged, Capsule is PID 1 and no such request arrived | no restart: `Capsule: switchboard killed by signal N before the boot converged; entering single-user`; that single-user asks for root's password whatever /etc/ttys says (as for every failed boot) |
+| the boot had converged, Capsule is PID 1 and no such request arrived | fatal: `bootstrap: switchboard killed by signal N after boot; rebooting` (or `exited with status N`), then the ordinary reboot path (death sweep, `/etc/rc.shutdown`, `/etc/rc.final`, `reboot(2)`), which reaches only what runs outside switchboard's tree: the kernel has already killed the units with it; the rows below are the daemon personality's |
 | switchboard ran at least 5 s (`BOOTSTRAP_MIN_UPTIME`) | crash counter reset, immediate restart |
 | died within 5 s | delay `1 << (count - 1)` s, capped at 30 s (`BOOTSTRAP_MAX_DELAY`) |
 | 10 consecutive fast failures (`BOOTSTRAP_MAX_FAILURES`) | circuit breaker trips; `bootstrap: switchboard failed 10 times, giving up` |
@@ -333,11 +341,12 @@ route (`CAPSULE_OP_SET_AMBIENT_LOOKUP` answers `EEXIST`).
 See [Discovery and the Lookup Channel](discovery-and-lookup.md).
 
 As PID 1, Capsule never restarts switchboard: before convergence its loss is
-a failed boot (single-user, authenticated), after it a reboot (the first two
-rows), and a switchboard that dies again in the boot after that reboot ends
-in single-user, so the machine cannot loop. The restart policy is the daemon
-personality's. `Capsule engine started; switchboard pid N` in the log marks
-each successful start.
+a failed boot (single-user, authenticated), after it a reboot, and with a
+kernel shutdown request arriving at the same moment part of that shutdown
+(the first three rows); a switchboard that dies again in the boot after that
+reboot ends in single-user, so the machine cannot loop. The restart policy is
+the daemon personality's. `Capsule engine started; switchboard pid N` in the
+log marks each successful start.
 
 ## Coexistence with rc
 

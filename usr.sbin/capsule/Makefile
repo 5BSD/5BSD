@@ -82,8 +82,10 @@ CFLAGS+= -I${.OBJDIR} -DWITH_DTRACE
 .include <bsd.prog.mk>
 
 # The seed is a separate program in its own object directory; build it
-# before the object that embeds it, and again when its source changes.
-${REROOT_SEED}: ${SRCTOP}/sbin/reroot_seed/reroot_seed.c
+# before the object that embeds it, and again when its source or the static
+# libc it links changes (its own Makefile relinks on either, but only when
+# this rule runs it).
+${REROOT_SEED}: ${SRCTOP}/sbin/reroot_seed/reroot_seed.c ${LIBC}
 	${_+_}cd ${.CURDIR}/reroot_seed && \
 	    ${MAKE} all DIRPRFX=${DIRPRFX}reroot_seed/
 reroot_seed.embed.${OBJ_EXT}: ${REROOT_SEED}
@@ -93,3 +95,6 @@ reroot_seed.embed.${OBJ_EXT}: ${REROOT_SEED}
 clean: clean_reroot_seed
 clean_reroot_seed: .PHONY
 	${_+_}cd ${.CURDIR}/reroot_seed && ${MAKE} clean
+cleandepend: cleandepend_reroot_seed
+cleandepend_reroot_seed: .PHONY
+	${_+_}cd ${.CURDIR}/reroot_seed && ${MAKE} cleandepend

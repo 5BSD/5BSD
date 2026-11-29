@@ -651,6 +651,10 @@ signal action on PID 1 (for example
 powers the system off), or
 .Xr pdkill 2
 given a process descriptor for PID 1, of which none exists.
+The signal handler only records the request; PID 1 applies it from its
+main loop, as it applies a
+.Xr capsulectl 8
+request, so the two never interleave.
 .Xr init 8
 receives the same signals; they give root nothing that
 .Xr reboot 2
@@ -722,9 +726,7 @@ After the boot converges, as PID 1,
 .Nm
 treats the loss of
 .Xr switchboard 8
-outside an orderly shutdown (one that
-.Nm
-accepted a lifecycle request for) as fatal: it logs the exit status or
+outside an orderly shutdown as fatal: it logs the exit status or
 signal
 .Pq Dq switchboard killed by signal N after boot; rebooting
 and reboots the system through the ordinary reboot path (the death sweep,
@@ -738,6 +740,13 @@ That path reaches only the processes outside its tree, such as login
 sessions and the daemons
 .Pa /etc/rc
 started.
+If a kernel shutdown request (the power button, say; see
+.Sx SIGNALS )
+arrives as
+.Xr switchboard 8
+exits, the exit is logged
+.Pq Dq switchboard killed by signal N during the requested transition
+and that shutdown goes on.
 .Pp
 Each start of
 .Xr switchboard 8
@@ -838,8 +847,10 @@ asleep where
 .Dv SIGKILL
 does not reach it, on a hard NFS mount for example, is logged
 .Pq Dq switchboard (pid N) would not die 10 seconds after SIGKILL
-and left behind, and the shutdown goes on; a boot attempt from single-user
-then refuses to start a second one.
+and left behind, and the shutdown goes on.
+While it lives, a boot attempt from single-user refuses to start a second
+one; once it has exited, even while the single-user shell ran, the next
+attempt boots.
 Stopping the capability world (shutdown or single-user) ends the boot,
 whether or not a
 .Xr switchboard 8

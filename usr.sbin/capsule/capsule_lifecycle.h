@@ -20,6 +20,7 @@
 #include <sys/reboot.h>
 
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 
 #include "capsule_ctl.h"	/* CTL_OP_* */
@@ -167,6 +168,88 @@ capsule_lifecycle_permits(pid_t pid)
 {
 
 	return (pid == 1);
+}
+
+/*
+ * A shutdown signal is caught in signal context but applied in PID 1's main
+ * context.  The main context can be inside capsule_lifecycle_apply() for a
+ * request SwitchBoard relayed when the signal arrives, and an apply from the
+ * handler would interleave with it, leaving howto, Reboot and the requested
+ * transition from different requests.  So transition_handler() only posts
+ * the signal here, and the wait loops, which the same signal wakes through
+ * EVFILT_SIGNAL or EINTR, take it and apply it.
+ *
+ * Each slot is one lock-free atomic int, posted with a store and taken with
+ * an exchange: lock-free atomics are async-signal-safe (C11 7.14.1.1), and a
+ * take reads and clears in one step, so a signal posted while the main context
+ * takes the previous one is never lost.  A plain sig_atomic_t read followed
+ * by a separate clear could lose it.  As with init(8)'s assignments, the
+ * latest request wins.
+ */
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2,
+    "the posted lifecycle signal must be lock-free to be signal-safe");
+
+struct capsule_lc_posted {
+	atomic_int	honoured;	/* latest honoured signal, 0 for none */
+	atomic_int	refused;	/* latest refused signal, traced */
+};
+
+/* Signal context: post sig, which arrived with si_code code. */
+static inline void
+capsule_lc_post(struct capsule_lc_posted *p, int sig, int code)
+{
+
+	if (capsule_lifecycle_signal_op(sig, code) != 0)
+		atomic_store(&p->honoured, sig);
+	else
+		atomic_store(&p->refused, sig);
+}
+
+/* Main context: the signal posted in slot, 0 for none, clearing it. */
+static inline int
+capsule_lc_take(atomic_int *slot)
+{
+
+	return (atomic_exchange(slot, 0));
+}
+
+/*
+ * What PID 1 or the daemon personality does when its SwitchBoard exits
+ * (bootstrap_teardown_and_restart()).
+ */
+enum capsule_sb_exit {
+	CAPSULE_SB_EXIT_STOPPED,	/* the world stop asked for this exit */
+	CAPSULE_SB_EXIT_TRANSITION,	/* an accepted transition's world stop */
+	CAPSULE_SB_EXIT_FAILED_BOOT,	/* lost before READY: single-user */
+	CAPSULE_SB_EXIT_REBOOT,		/* lost after READY: fatal, reboot */
+	CAPSULE_SB_EXIT_RESTART,	/* the daemon personality's restart */
+};
+
+/*
+ * shutting_down: capsule_world_stop() has stopped SwitchBoard.
+ * stop_pending: PID 1 has accepted a transition that stops the world
+ * (death, death_single, reroot) and has not reached capsule_world_stop().
+ * boot_complete: SwitchBoard sent READY.
+ *
+ * As PID 1 SwitchBoard is never restarted (owner decision 2026-11-25: its
+ * loss is fatal to the running system, as launchd's or systemd's is).  With a
+ * world-stopping transition pending the exit is part of that transition: the
+ * transition goes on and finds SwitchBoard stopped.  Restarting is the daemon
+ * personality's policy only.
+ */
+static inline enum capsule_sb_exit
+capsule_sb_exit_decide(bool pid1, bool shutting_down, bool stop_pending,
+    bool boot_complete)
+{
+
+	if (shutting_down)
+		return (CAPSULE_SB_EXIT_STOPPED);
+	if (!pid1)
+		return (CAPSULE_SB_EXIT_RESTART);
+	if (stop_pending)
+		return (CAPSULE_SB_EXIT_TRANSITION);
+	return (boot_complete ? CAPSULE_SB_EXIT_REBOOT :
+	    CAPSULE_SB_EXIT_FAILED_BOOT);
 }
 
 #endif /* CAPSULE_LIFECYCLE_H */

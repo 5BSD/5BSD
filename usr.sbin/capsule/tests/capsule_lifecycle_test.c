@@ -6,14 +6,18 @@
  * Unit tests for the Capsule lifecycle-op decision logic
  * (capsule_lifecycle.h): the pure CTL_OP_* -> (howto, Reboot, transition)
  * mapping extracted from capsule_lifecycle_apply(), the signal mapping of
- * transition_handler(), plus the PID-1 guard predicate from
+ * transition_handler(), the signal post and take between the handler and
+ * the main context, the SwitchBoard exit decision of
+ * bootstrap_teardown_and_restart(), plus the PID-1 guard predicate from
  * capsule_lifecycle().
  */
 #include <sys/param.h>
 #include <sys/reboot.h>
 
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <string.h>
 #include <unistd.h>
 
 #include <atf-c.h>
@@ -202,6 +206,120 @@ ATF_TC_BODY(user_signals_request_nothing, tc)
 	ATF_CHECK_EQ(0, capsule_lifecycle_signal_op(SIGCHLD, SI_KERNEL));
 }
 
+/*
+ * A shutdown signal is posted for the main context, not applied in the
+ * handler (capsule_lc_post()).  An honoured one is taken once, and the
+ * take clears it; a refused one goes to its own slot for the trace and
+ * requests nothing.
+ */
+ATF_TC_WITHOUT_HEAD(posted_signal_taken_once);
+ATF_TC_BODY(posted_signal_taken_once, tc)
+{
+	struct capsule_lc_posted p;
+
+	atomic_init(&p.honoured, 0);
+	atomic_init(&p.refused, 0);
+	capsule_lc_post(&p, SIGUSR2, SI_KERNEL);
+	ATF_CHECK_EQ(0, capsule_lc_take(&p.refused));
+	ATF_CHECK_EQ(SIGUSR2, capsule_lc_take(&p.honoured));
+	ATF_CHECK_EQ_MSG(0, capsule_lc_take(&p.honoured),
+	    "a take must clear the posted signal");
+
+	capsule_lc_post(&p, SIGINT, SI_USER);
+	ATF_CHECK_EQ(0, capsule_lc_take(&p.honoured));
+	ATF_CHECK_EQ(SIGINT, capsule_lc_take(&p.refused));
+	ATF_CHECK_EQ(0, capsule_lc_take(&p.refused));
+
+	/* As with init(8)'s assignments, the latest request wins. */
+	capsule_lc_post(&p, SIGUSR1, SI_KERNEL);
+	capsule_lc_post(&p, SIGINT, SI_KERNEL);
+	ATF_CHECK_EQ(SIGINT, capsule_lc_take(&p.honoured));
+}
+
+static struct capsule_lc_posted handler_posted;
+
+static void
+post_handler(int sig, siginfo_t *si, void *ctx __unused)
+{
+
+	capsule_lc_post(&handler_posted, sig, si->si_code);
+}
+
+/*
+ * The post runs in a real SA_SIGINFO handler, as transition_handler() does,
+ * and leaves the signal for the main context.  raise(3) sends SI_USER (or
+ * SI_LWP), which only the kernel's own requests are not: it lands in the
+ * refused slot.
+ */
+ATF_TC_WITHOUT_HEAD(posted_from_signal_handler);
+ATF_TC_BODY(posted_from_signal_handler, tc)
+{
+	struct sigaction sa;
+
+	atomic_init(&handler_posted.honoured, 0);
+	atomic_init(&handler_posted.refused, 0);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_sigaction = post_handler;
+	sa.sa_flags = SA_SIGINFO;
+	sigfillset(&sa.sa_mask);
+	ATF_REQUIRE(sigaction(SIGUSR2, &sa, NULL) == 0);
+	ATF_REQUIRE(raise(SIGUSR2) == 0);
+	ATF_CHECK_EQ(0, capsule_lc_take(&handler_posted.honoured));
+	ATF_CHECK_EQ(SIGUSR2, capsule_lc_take(&handler_posted.refused));
+}
+
+/*
+ * As PID 1 a SwitchBoard exit never takes the daemon personality's restart
+ * policy (owner decision 2026-11-25), with or without a world-stopping
+ * transition pending: before READY it fails the boot, after READY it
+ * reboots, and during an accepted transition it belongs to that transition.
+ * On fix/capsule-pid1 (ee26c53626a) a pending transition before
+ * capsule_world_stop() sent PID 1 to the restart policy.
+ */
+ATF_TC_WITHOUT_HEAD(sb_exit_pid1_never_restarts);
+ATF_TC_BODY(sb_exit_pid1_never_restarts, tc)
+{
+	unsigned m;
+	bool shutting_down, stop_pending, boot_complete;
+
+	for (m = 0; m < 8; m++) {
+		shutting_down = (m & 1) != 0;
+		stop_pending = (m & 2) != 0;
+		boot_complete = (m & 4) != 0;
+		ATF_CHECK_MSG(capsule_sb_exit_decide(true, shutting_down,
+		    stop_pending, boot_complete) != CAPSULE_SB_EXIT_RESTART,
+		    "PID 1 restarts SwitchBoard: shutting_down %d stop_pending "
+		    "%d boot_complete %d", shutting_down, stop_pending,
+		    boot_complete);
+	}
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_TRANSITION,
+	    capsule_sb_exit_decide(true, false, true, false));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_TRANSITION,
+	    capsule_sb_exit_decide(true, false, true, true));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_FAILED_BOOT,
+	    capsule_sb_exit_decide(true, false, false, false));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_REBOOT,
+	    capsule_sb_exit_decide(true, false, false, true));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_STOPPED,
+	    capsule_sb_exit_decide(true, true, true, true));
+}
+
+/*
+ * The daemon personality keeps its restart policy, except for the exit its
+ * own stop asked for.
+ */
+ATF_TC_WITHOUT_HEAD(sb_exit_daemon_restarts);
+ATF_TC_BODY(sb_exit_daemon_restarts, tc)
+{
+
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_RESTART,
+	    capsule_sb_exit_decide(false, false, false, false));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_RESTART,
+	    capsule_sb_exit_decide(false, false, false, true));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_STOPPED,
+	    capsule_sb_exit_decide(false, true, false, true));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -214,5 +332,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, lifecycle_permits_only_pid1);
 	ATF_TP_ADD_TC(tp, kernel_shutdown_signals_map_as_init);
 	ATF_TP_ADD_TC(tp, user_signals_request_nothing);
+	ATF_TP_ADD_TC(tp, posted_signal_taken_once);
+	ATF_TP_ADD_TC(tp, posted_from_signal_handler);
+	ATF_TP_ADD_TC(tp, sb_exit_pid1_never_restarts);
+	ATF_TP_ADD_TC(tp, sb_exit_daemon_restarts);
 	return (atf_no_error());
 }

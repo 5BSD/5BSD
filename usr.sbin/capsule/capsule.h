@@ -41,9 +41,11 @@ bool	capsule_rc_autoboot(void);
 int	capsule_lifecycle(int op);
 
 /*
- * Whether PID 1 has accepted a lifecycle transition it has not finished:
- * SwitchBoard exiting now is part of an orderly shutdown.
+ * Whether PID 1 has accepted a transition that stops the world (death,
+ * death_single, reroot) and not yet stopped it: SwitchBoard exiting now is
+ * part of that transition.  Applies a posted shutdown signal first.  Main
+ * context only.
  */
-bool	capsule_lifecycle_pending(void);
+bool	capsule_lifecycle_stop_pending(void);
 
 #endif /* CAPSULE_H */

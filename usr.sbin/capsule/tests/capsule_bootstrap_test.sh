@@ -773,7 +773,8 @@ ambient_signals_denied_control_shutdown_allowed_cleanup()
 atf_test_case bootstrap_no_service_manager cleanup
 bootstrap_no_service_manager_head()
 {
-	# Daemon personality only: PID 1 rejects this configuration and halts.
+	# Daemon personality only: PID 1 rejects this configuration and enters
+	# authenticated single-user with the reason (capsule(8)).
 	atf_set "descr" "the daemon personality starts without a service_manager"
 	atf_set "require.user" "root"
 	require_capsule_stack_kmods
