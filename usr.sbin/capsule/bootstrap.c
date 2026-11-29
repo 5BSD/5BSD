@@ -1336,8 +1336,8 @@ bootstrap_is_stopped(void)
 
 /*
  * True once switchboard will not be started again in this boot: PID 1's
- * died before READY, or the restart circuit breaker tripped after
- * BOOTSTRAP_MAX_FAILURES failures.  This is the definitive "switchboard is
+ * died before READY (PID 1 never restarts it), or the daemon personality's
+ * restart circuit breaker tripped after BOOTSTRAP_MAX_FAILURES failures.  This is the definitive "switchboard is
  * permanently dead" signal (as opposed to a transient stop during a restart
  * backoff).
  */

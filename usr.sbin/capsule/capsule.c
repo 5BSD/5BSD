@@ -1116,18 +1116,19 @@ establish_capsule(void)
  * Wait for switchboard to signal boot convergence over its authenticated,
  * per-instance Capsule channel after running /etc/rc and launching native
  * services.  The engine kqueue is serviced meanwhile so switchboard's
- * channel/procdesc events -- including crash and restart -- are handled.
+ * channel and procdesc events are handled, its exit included.
  *
  * There is deliberately no time deadline: /etc/rc has no knowable
  * duration (fsck, key generation, network/entropy waits), and init
  * historically waited on it indefinitely.  Recovery is triggered only by
- * switchboard *permanently* dying -- the restart circuit breaker tripping --
- * not by a clock, so a legitimately slow boot is never cut short.  A
- * wedged-but-alive switchboard hangs boot exactly as a wedged /etc/rc hung
- * init before; that remains an operator/console matter.
+ * switchboard exiting before READY (PID 1 never restarts it: the exit is
+ * a failed boot, bootstrap_has_given_up()), not by a clock, so a
+ * legitimately slow boot is never cut short.  A wedged-but-alive
+ * switchboard hangs boot exactly as a wedged /etc/rc hung init before;
+ * that remains an operator/console matter.
  *
  * Returns 0 on convergence, 1 when an authenticated lifecycle request
- * interrupted startup, and -1 if switchboard has permanently failed.
+ * interrupted startup, and -1 if switchboard exited before READY.
  */
 static int
 capsule_await_convergence(void)

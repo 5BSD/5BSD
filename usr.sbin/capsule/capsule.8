@@ -740,13 +740,13 @@ That path reaches only the processes outside its tree, such as login
 sessions and the daemons
 .Pa /etc/rc
 started.
-An exit after
-.Nm
-accepted a shutdown, single-user or reroot request, before it stops
+If a kernel shutdown request (the power button, say; see
+.Sx SIGNALS )
+arrives as
 .Xr switchboard 8
-itself, is logged
+exits, the exit is logged
 .Pq Dq switchboard killed by signal N during the requested transition
-and that request goes on.
+and that shutdown goes on.
 .Pp
 Each start of
 .Xr switchboard 8
