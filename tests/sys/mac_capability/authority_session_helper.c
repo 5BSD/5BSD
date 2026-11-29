@@ -39,7 +39,7 @@ control_operation(struct service_session *session, uint32_t operation)
 }
 
 int main(int argc, char **argv) {
- struct cap_authority_info info;
+ struct launch_grant_info info;
  int route;
  if (argc == 2 && strcmp(argv[1], "hostile-user-agent") == 0) {
   struct service_session *session;
@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
   route=service_ambient_lookup_fd();
   if (route<0) err(1,"discovery route");
   close(route);
-  if (!info.valid || info.kind!=CAP_AUTH_MANAGED) errx(1,"missing software authority");
+  if (!info.valid || info.mode==0) errx(1,"missing software authority");
   printf("%ju:%ju\n",(uintmax_t)info.issuer,(uintmax_t)info.identity);
   return 0;
  }
@@ -142,7 +142,7 @@ int main(int argc, char **argv) {
   int fd=-1, forbidden=-1; unsigned tries;
   struct mac_capability_sendmsg_args message={0};
   uint32_t operation=1;
-  if (service_authority_info(&info)==-1 || !info.valid || info.kind!=CAP_AUTH_MANAGED) errx(1,"missing managed boot authority");
+  if (service_authority_info(&info)==-1 || !info.valid || info.mode==0) errx(1,"missing managed boot authority");
   route=service_ambient_lookup_fd();
   if (route<0 || service_open("system.SystemExtension",&fd)==-1) err(1,"boot extension lookup");
   if (service_open("system.switchboard",&forbidden)==0) errx(1,"boot obtained forbidden control endpoint");
@@ -156,11 +156,15 @@ int main(int argc, char **argv) {
   close(fd); puts("AUTHORITY_BOOT_REVOCATION_PASS"); return 0;
  }
  if (argc == 3 && strcmp(argv[1], "check") == 0) {
-  if (service_authority_info(&info) == -1) err(1,"authority info");
+  /* auth_self(2) is ENOENT without a grant: report that as mode 0. */
+  if (service_authority_info(&info) == -1) {
+   if (errno != ENOENT) err(1,"authority info");
+   memset(&info, 0, sizeof(info));
+  }
   route=service_ambient_lookup_fd();
   if (route<0) err(1,"discovery route");
   close(route);
-  printf("AUTHORITY_SESSION uid=%u valid=%u kind=%u principal=%u generation=%ju\n",(unsigned)getuid(),info.valid,info.kind,info.uid,(uintmax_t)info.generation);
+  printf("AUTHORITY_SESSION uid=%u valid=%u mode=%u generation=%ju\n",(unsigned)getuid(),info.valid,info.mode,(uintmax_t)info.generation);
   if (strcmp(argv[2],"none")==0) return info.valid ? 1 : 0;
   errx(2,"check accepts only none; use check-application for software authority");
  }

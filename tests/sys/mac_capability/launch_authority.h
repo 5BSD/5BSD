@@ -20,7 +20,8 @@
 #define	LA_HELPER_BROKEN 250	/* the helper itself failed (exit status) */
 
 struct la_report {
-	struct cap_authority_info info;	/* CAP_AUTH_INFO of the reporter */
+	struct launch_grant_info info;	/* auth_self(2) of the reporter */
+	int32_t	self;		/* auth_self(2): 0 or errno (ENOENT: none) */
 	int32_t	pid;
 	int32_t	issetugid;	/* issetugid(2) of the reporter */
 	int32_t	pdeathsig;	/* PROC_PDEATHSIG_STATUS of the reporter */
@@ -29,17 +30,16 @@ struct la_report {
 	int32_t	cleared_probe;	/* from a fork child that cleared its grant */
 	int32_t	send;		/* one message sent on the channel end */
 	int32_t	dq_open;	/* open("/dev/dq", O_RDWR): 0 or errno */
-	int32_t	install;	/* CAP_AUTH_INSTALL: 0 or errno */
+	int32_t	install;	/* auth_install(2): 0 or errno */
 	int32_t	exec_errno;	/* an exec that returned: its errno */
 };
 
-/* What CAP_AUTH_GET_LIBDIR gives the reporter (the libdir command). */
+/* What auth_libdir(2) gives the reporter (the libdir command). */
 struct la_libdir_report {
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 	int32_t	get0;		/* index 0: 0 or errno */
 	int32_t	get1;		/* index 1: 0 or errno (past the count) */
-	int32_t	get3;		/* index CAP_AUTH_LIBDIR_MAX: 0 or errno */
-	int32_t	get_data;	/* index 0 with a data pointer: 0 or errno */
+	int32_t	get3;		/* index LAUNCH_GRANT_LIBDIRS_MAX: 0 or errno */
 	int32_t	cloexec;	/* FD_CLOEXEC of the index 0 descriptor */
 	int32_t	is_dir;		/* S_ISDIR of the index 0 descriptor */
 	uint64_t dev;		/* its st_dev */

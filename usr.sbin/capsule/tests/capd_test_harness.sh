@@ -46,7 +46,7 @@ capd_paths_init()
 # ----------------------------------------------------------------------------
 # Authority issuer.
 #
-# Only PID 1 may create the protected authority issuer (CAP_AUTH_ISSUER_CREATE),
+# Only PID 1 may create the protected authority issuer (auth_issuer(2)),
 # so a test-local Capsule normally cannot issue unit authority and its
 # switchboard fails every unit launch.  A kernel built with
 # options MAC_CAPABILITY_TEST_PERMISSIVE (GENERIC-TEST) and booted with

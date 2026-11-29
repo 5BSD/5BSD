@@ -281,18 +281,32 @@ authority_operation(int command, int fd, void *data)
 	return (syscall(SYS_cap_process, command, fd, 0, data));
 }
 
+/* auth_self(2) validity; a process holding no grant (ENOENT) is not valid. */
+static int
+self_valid(bool *valid)
+{
+	struct launch_grant_info info;
+
+	if (auth_self(&info) == 0) {
+		*valid = info.valid != 0;
+		return (0);
+	}
+	*valid = false;
+	return (errno == ENOENT ? 0 : -1);
+}
+
 /* Keep the token open: denial must follow authority loss, not fd teardown. */
 static int
 bound_authorization_child(int grant, int token, int ready, int proceed,
     bool clear_authority)
 {
-	struct cap_authority_info info;
 	int fd, value;
 	size_t size = sizeof(value);
 	char byte;
+	bool valid;
 
-	CHECK(authority_operation(CAP_AUTH_INSTALL, grant, NULL) == 0);
-	CHECK(authority_operation(CAP_AUTH_INFO, -1, &info) == 0 && info.valid);
+	CHECK(auth_install(grant) == 0);
+	CHECK(self_valid(&valid) == 0 && valid);
 	CHECK(close(grant) == 0);
 	fd = connect_system();
 	CHECK(fd >= 0);
@@ -305,8 +319,8 @@ bound_authorization_child(int grant, int token, int ready, int proceed,
 	CHECK(write(ready, "R", 1) == 1);
 	CHECK(read(proceed, &byte, 1) == 1 && byte == 'G');
 	if (clear_authority)
-		CHECK(authority_operation(CAP_AUTH_CLEAR, -1, NULL) == 0);
-	CHECK(authority_operation(CAP_AUTH_INFO, -1, &info) == 0 && !info.valid);
+		CHECK(auth_clear() == 0);
+	CHECK(self_valid(&valid) == 0 && !valid);
 	CHECK(fcntl(token, F_GETFD) >= 0);
 	CHECK(operation(token, SYS_OP_AUTHORIZE, 0, NULL) == -1 && errno == EPERM);
 	CHECK(adjust(fd) == -1 && errno == EPERM);
@@ -320,17 +334,17 @@ bound_authorization_child(int grant, int token, int ready, int proceed,
 static int
 bound_authorization_test(void)
 {
-	struct cap_authority_spec spec = {CAP_AUTH_VERSION, CAP_AUTH_MANAGED, 0, 0};
+	struct launch_grant_spec spec = { .version = LAUNCH_GRANT_VERSION,
+	    .mode = LG_SINGLE_USE };
 	struct cap_authority_bind binding = {0};
-	struct cap_authority_revoke revoke = {0};
 	int issuer, grant, owner, token, ready[2], proceed[2], status;
 	pid_t child;
 	char byte;
 
 	for (int clear_authority = 0; clear_authority < 2; clear_authority++) {
-		issuer = authority_operation(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+		issuer = auth_issuer(0);
 		CHECK(issuer >= 0);
-		grant = authority_operation(CAP_AUTH_ISSUE, issuer, &spec);
+		grant = auth_grant(issuer, &spec);
 		CHECK(grant >= 0);
 		owner = connect_system();
 		CHECK(owner >= 0);
@@ -354,8 +368,7 @@ bound_authorization_test(void)
 		close(ready[1]); close(proceed[0]);
 		CHECK(read(ready[0], &byte, 1) == 1 && byte == 'R');
 		if (!clear_authority) {
-			revoke.token_fd = grant;
-			CHECK(authority_operation(CAP_AUTH_REVOKE, issuer, &revoke) == 0);
+			CHECK(auth_revoke(issuer, grant) == 0);
 		}
 		CHECK(write(proceed[1], "G", 1) == 1);
 		CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) &&

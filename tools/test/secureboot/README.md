@@ -563,6 +563,9 @@ the lifetime until its last close. Software and invocation restrictions remain
 independent prerequisites. This binding applies to direct messaging channels;
 it does not expose a way to mint an unbound derivative through a kernel service.
 
+The lease and `lease_test.c` were deleted in launch-authority slice LA1
+(launch-authority-reshape.md 1.5): the lease had no shipped creator.
+`LEASE_PASS` is no longer required. The text below describes the deleted fixture.
 `lease_test.c` runs in the static PID 1 fixture. `LEASE_PASS` is required for each
 accepted static boot. The fixture exercises both binding orders with software
 authority, invalid and foreign-issuer requests, immutable binding, both message
@@ -1225,7 +1228,7 @@ VM-only and cannot grant access.
 ### Real-provider invocation inheritance
 
 The storage client result protocol version 4 records retained pread/pwrite after
-fork while software attribution is still valid, then again after CAP_AUTH_CLEAR.
+fork while software attribution is still valid, then again after auth_clear(2).
 The authorized parent still completes all four scope data/reopen/stat checks.
 Provider completion requires independent AFTER_FORK and AFTER_CLEAR denials;
 software attribution alone must not admit a new invocation. The actual provider
@@ -1786,12 +1789,10 @@ storage/observer targets used by build-bsd; the observer must match MAC ABI 27.
 
 ### Current invocation observation gate
 
-The approved case requires INVOCATION_CURRENT_PASS from the PID 1 fixture.
-It exercises issuer/token ownership, fixed request fields, observed process/exec
-identity, descriptor rights, a foreign process, revocation and exit. A handshake
-forces successful re-exec before installing the process watch; the old invocation
-must fail and the newly observed invocation must pass. The fixture obtains child
-descriptors with pdfork: ambient post-exec acquisition remains prohibited.
+The issuer-side current-invocation check (`CAP_AUTH_CHECK_INVOCATION`) had no
+kernel caller and was deleted in launch-authority slice LA1
+(launch-authority-reshape.md 6.5), with `INVOCATION_CURRENT_PASS` and its
+rows; consumers check the sender's audit token (`audit_token_check(2)`).
 
 build-bootstrap.sh now rebuilds secureboot_init as well as service components.
 The full build-bsd flow still builds EFI probes using its selected loader object
@@ -2203,8 +2204,8 @@ The guest System gate fixture additionally requires successful authorization
 before testing software authority revocation and clearing while token descriptors
 remain open. Its `SYSTEM_GATE_AUTHORITY_PASS` marker is required by the boot
 case. This fixture checks the ordinary sysctl path and a separate service
-connection, in addition to the bound token ioctl. It does not use a lease:
-`CAP_AUTH_LEASE_BIND` supports direct message channels, not System tokens.
+connection, in addition to the bound token ioctl. It never used a lease (the
+lease, deleted in launch-authority slice LA1, bound direct message channels only).
 
 Repeated System activation is also covered by the native target: the same nonce
 succeeds, a different nonce receives EALREADY and must obtain a fresh token.

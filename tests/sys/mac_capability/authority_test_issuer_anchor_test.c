@@ -7,6 +7,7 @@
  * booted with kern.mac_capability.test_issuer=1): PID 1's attempt to create
  * its issuer, here debug.mac_capability.test_issuer_anchor, revokes every
  * test issuer still alive, and no test issuer can be created afterwards.
+ * (Its lease rows went with the lease, launch-authority-reshape.md 1.5.)
  *
  * The registered application is gone from exec selection afterwards, and
  * mac_capability:::issuer-decision fires REVOKE (reason ANCHORED) once for
@@ -58,14 +59,27 @@ state(char *buf, size_t size)
 	    strerror(errno));
 }
 
+/* An image-less single-use grant (auth_grant(2)). */
 static int
 issue(int issuer)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
+	struct launch_grant_spec spec = {
+		.version = LAUNCH_GRANT_VERSION, .mode = LG_SINGLE_USE,
 	};
 
-	return (op(CAP_AUTH_ISSUE, issuer, &spec));
+	return (auth_grant(issuer, &spec));
+}
+
+/* A grant registered for every exec of the image open on image. */
+static int
+registered_grant(int issuer, int image)
+{
+	struct launch_grant_spec spec = {
+		.version = LAUNCH_GRANT_VERSION, .mode = LG_REGISTERED,
+		.nimages = 1, .image_fds = { image },
+	};
+
+	return (auth_grant(issuer, &spec));
 }
 
 /* Exec ./image (the issuer helper) and return what authority it ran with. */
@@ -105,7 +119,7 @@ creator(void *arg __unused)
 	int fd, n;
 
 	for (;;) {
-		fd = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+		fd = auth_issuer(0);
 		if (fd < 0) {
 			if (errno != EPERM)
 				return ((void *)(intptr_t)errno);
@@ -138,60 +152,42 @@ ATF_TC_HEAD(anchor, tc)
 }
 ATF_TC_BODY(anchor, tc)
 {
-	struct cap_authority_constraint constraint = { .nexec = 1 };
-	struct cap_authority_lease_create lease = { .seconds = 600 }, refused;
-	struct cap_authority_application app;
 	struct cap_authority_bind bind;
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 	struct probe p;
 	pthread_t threads[THREADS];
 	char buf[32], ran[128], predicate[64], copy[PATH_MAX + 32], expect[64];
 	char *out, *line, *next;
 	uintmax_t identity, issuer_identity, latency;
 	void *result;
-	int issuer, constrained, unregistered, spare, image, one = 1, n;
+	int issuer, registered, spare, image, image2, one = 1, n;
 	int outcome, reason, perrno, revokes, own_revoked, dropped;
 
 	state(buf, sizeof(buf));
 	ATF_REQUIRE_MSG(strcmp(buf, "anchored") != 0,
 	    "the boot is already anchored");
 
-	/* One test issuer with everything it can produce. */
-	issuer = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
-	ATF_REQUIRE_MSG(issuer >= 0, "relaxed create: %s", strerror(errno));
-	constrained = issue(issuer);
-	unregistered = issue(issuer);
-	spare = issue(issuer);
-	ATF_REQUIRE(constrained >= 0 && unregistered >= 0 && spare >= 0);
 	/*
 	 * A private image, the issuer helper: a registration must not touch a
-	 * shared binary, and the helper reports what exec selected.
+	 * shared binary, and the helper reports what exec selected.  Copied
+	 * before any grant is minted: system(3) forks.
 	 */
 	snprintf(copy, sizeof(copy), "cp %s/authority_issuer_helper ./image",
 	    atf_tc_get_config_var(tc, "srcdir"));
 	ATF_REQUIRE(system(copy) == 0);
-	image = open("./image", O_RDONLY);
-	ATF_REQUIRE(image >= 0);
-	constraint.token_fd = constrained;
-	constraint.executable_fds[0] = image;
-	ATF_REQUIRE_MSG(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0,
-	    "constrain: %s", strerror(errno));
-	app = (struct cap_authority_application){ .token_fd = constrained };
-	ATF_REQUIRE_MSG(op(CAP_AUTH_REGISTER_APP, issuer, &app) == 0,
-	    "register: %s", strerror(errno));
-	/* Constrained but not registered: REGISTER_APP's own checks pass. */
 	ATF_REQUIRE(system("cp /usr/bin/true ./image2") == 0);
-	constraint.token_fd = unregistered;
-	constraint.executable_fds[0] = open("./image2", O_RDONLY);
-	ATF_REQUIRE(constraint.executable_fds[0] >= 0);
-	ATF_REQUIRE_MSG(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0,
-	    "constrain: %s", strerror(errno));
-	close(constraint.executable_fds[0]);
-	constraint.executable_fds[0] = image;
-	ATF_REQUIRE_MSG(op(CAP_AUTH_LEASE_CREATE, issuer, &lease) == 0,
-	    "lease: %s", strerror(errno));
-	ATF_REQUIRE(op(CAP_AUTH_LEASE_CHECK, lease.control_fd, NULL) == 0);
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, spare, &info) == 0);
+	image = open("./image", O_RDONLY);
+	image2 = open("./image2", O_RDONLY);
+	ATF_REQUIRE(image >= 0 && image2 >= 0);
+
+	/* One test issuer with everything it can produce. */
+	issuer = auth_issuer(0);
+	ATF_REQUIRE_MSG(issuer >= 0, "relaxed create: %s", strerror(errno));
+	spare = issue(issuer);
+	ATF_REQUIRE(spare >= 0);
+	registered = registered_grant(issuer, image);
+	ATF_REQUIRE_MSG(registered >= 0, "register: %s", strerror(errno));
+	ATF_REQUIRE(auth_grant_info(spare, &info) == 0);
 	ATF_REQUIRE_EQ(info.revoked, 0);
 	issuer_identity = info.issuer;
 	/* Exec of the registered image selects the application. */
@@ -266,31 +262,26 @@ ATF_TC_BODY(anchor, tc)
 	state(buf, sizeof(buf));
 	ATF_CHECK_STREQ(buf, "anchored");
 	/* Nothing can be created any more. */
-	ATF_CHECK_ERRNO(EPERM, op(CAP_AUTH_ISSUER_CREATE, -1, NULL) == -1);
+	ATF_CHECK_ERRNO(EPERM, auth_issuer(0) == -1);
 	/* What the first issuer produced is revoked. */
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, spare, &info) == 0);
+	ATF_REQUIRE(auth_grant_info(spare, &info) == 0);
 	ATF_CHECK_EQ_MSG(info.revoked, 1, "grant not revoked");
-	ATF_CHECK_ERRNO(EPERM,
-	    op(CAP_AUTH_LEASE_CHECK, lease.control_fd, NULL) == -1);
-	/* A revoked issuer refuses new work. */
+	ATF_CHECK_EQ(info.valid, 0);
+	ATF_REQUIRE(auth_grant_info(registered, &info) == 0);
+	ATF_CHECK_EQ_MSG(info.revoked, 1, "registration not revoked");
+	/* A revoked issuer refuses new work: a grant, a registration, a bind. */
 	ATF_CHECK_ERRNO(EPERM, issue(issuer) == -1);
-	constraint.token_fd = spare;
-	ATF_CHECK_ERRNO(EPERM, op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == -1);
-	refused = (struct cap_authority_lease_create){ .seconds = 600 };
-	ATF_CHECK_ERRNO(EPERM, op(CAP_AUTH_LEASE_CREATE, issuer, &refused) == -1);
+	ATF_CHECK_ERRNO(EPERM, registered_grant(issuer, image2) == -1);
 	bind = (struct cap_authority_bind){ .token_fd = spare,
 	    .capability_fd = -1 };
 	ATF_CHECK_ERRNO(EPERM, op(CAP_AUTH_BIND, issuer, &bind) == -1);
-	app = (struct cap_authority_application){ .token_fd = unregistered };
-	ATF_CHECK_ERRNO(EPERM, op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1);
 	/* So does every issuer created during the race. */
 	for (int i = 0; i < n; i++) {
 		ATF_CHECK_ERRNO(EPERM, issue(held[i]) == -1);
 		close(held[i]);
 	}
-	close(spare); close(unregistered); close(constrained); close(image);
+	close(spare); close(registered); close(image); close(image2);
 	close(issuer);
-	close(lease.control_fd); close(lease.owner_fd);
 }
 
 ATF_TP_ADD_TCS(tp)

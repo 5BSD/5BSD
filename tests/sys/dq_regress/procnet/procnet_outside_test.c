@@ -27,7 +27,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
-#include <sys/cap_authority.h>
+#include <bsm/audit.h>
 
 #include <dev/dq/dq.h>
 #include <libdq.h>
@@ -584,7 +584,7 @@ enum {
 	SV_COAL_CONNECT, SV_COAL_RESP_CALL, SV_COAL_RESP_STATUS,
 	SV_COAL_ENLIST_CALL, SV_COAL_ENLIST_STATUS,
 	SV_COAL_RESP2_CALL, SV_COAL_RESP2_STATUS,
-	SV_AUTH_NO_ISSUER, SV_AUTH_PD_ISSUER,
+	SV_TOKEN_GET, SV_TOKEN_CHECK,
 	SV_CP_CONNECT, SV_CP_CALL, SV_CP_KILL0,
 	SV_N
 };
@@ -601,8 +601,8 @@ static const char *const sv_names[SV_N] = {
 	"coalition: ENLIST call", "coalition: ENLIST status",
 	"coalition: SET_RESPONSIBLE call, target enlisted",
 	"coalition: SET_RESPONSIBLE status, target enlisted",
-	"authority: CHECK_INVOCATION, no issuer",
-	"authority: CHECK_INVOCATION, the procdesc as issuer",
+	"audit token: audit_token_get by the procdesc",
+	"audit token: audit_token_check of it",
 	"capprotect: connect", "capprotect: PROTECT call",
 	"kill(pid, 0) by the protector after",
 };
@@ -620,7 +620,7 @@ services(int pd, pid_t pid, int *r, int *coalp)
 	struct coalition_set_responsible_req rreq;
 	struct coalition_req_hdr ereq;
 	struct coalition_reply rrep;
-	struct cap_authority_check_invocation ci;
+	audit_token_t tok;
 	struct cp_request creq;
 	int fd, i;
 
@@ -715,22 +715,17 @@ services(int pd, pid_t pid, int *r, int *coalp)
 		(void)close(fd);
 
 	/*
-	 * Software authority is cap_process(2), not a service.  Only PID 1
-	 * can make an issuer, and the issuer is validated before the
-	 * process descriptor is looked at: what a plain root process can
-	 * reach is the refusal.  These two rows pin the issuer refusal
-	 * only; the path that resolves the process descriptor needs a
-	 * fixture launched by SwitchBoard and is not pinned here.
+	 * The process identity is the audit token, a system call, not a
+	 * service: audit_token_get(2) resolves the descriptor (CAP_PDGETPID)
+	 * and audit_token_check(2) finds the process it names.  These rows
+	 * replace the software-authority CAP_AUTH_CHECK_INVOCATION rows,
+	 * deleted with that operation (launch-authority-reshape.md section
+	 * 6.5), which pinned only an issuer refusal.
 	 */
-	memset(&ci, 0, sizeof(ci));
-	ci.token_fd = -1;
-	ci.process_fd = pd;
-	ci.process_identity = 1;
-	ci.execution_nonce = 1;
-	r[SV_AUTH_NO_ISSUER] = PN_ERR(syscall(SYS_cap_process,
-	    CAP_AUTH_CHECK_INVOCATION, -1, 0, &ci));
-	r[SV_AUTH_PD_ISSUER] = PN_ERR(syscall(SYS_cap_process,
-	    CAP_AUTH_CHECK_INVOCATION, pd, 0, &ci));
+	memset(&tok, 0, sizeof(tok));
+	r[SV_TOKEN_GET] = PN_ERR(audit_token_get(pd, 0, 0, &tok));
+	r[SV_TOKEN_CHECK] = r[SV_TOKEN_GET] != 0 ? BP_NA :
+	    PN_ERR(audit_token_check(&tok, 0));
 
 	/* Last: the shield stays on the target until it exits. */
 	fd = mac_capability_connect("capprotect");
@@ -762,7 +757,7 @@ services_check(const char *scenario, const int *got, const int *want)
 /*
  * Item 12.  Each service of the capability plane that resolves a process
  * descriptor to a process (node, accounting, identity, coalition,
- * capprotect; and software authority, a system call), called by an
+ * capprotect; and the audit token, system calls), called by an
  * unattached root process with the descriptor of an unattached child and
  * of an attached one: the result and status of the cheapest operation of
  * each.  Today the two columns are the same.  b5 (the plane's process
@@ -779,7 +774,7 @@ ATF_TC_BODY(plane_services_procdesc, tc)
 		0, 0, IDENTITY_STATUS_OK, 1,
 		0, 0, ESRCH,
 		0, 0, 0, 0,
-		EBADF, EINVAL,
+		0, 0,
 		0, 0, 0,
 	};
 	struct dqt_ctl c;

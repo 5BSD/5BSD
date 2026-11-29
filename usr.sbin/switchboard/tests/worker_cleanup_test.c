@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
-/* Registry revocation tests use a syscall double and real owned descriptors.
+/* Registry revocation tests use an auth_revoke(2) double and real owned descriptors.
  * These check bookkeeping and fatal error handling, not kernel enforcement. */
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -12,10 +12,10 @@
 #include <unistd.h>
 #include <stdarg.h>
 #include "../switchboard.h"
-static int authority_syscall(int, ...);
-#define syscall(...) authority_syscall(__VA_ARGS__)
+int authority_revoke(int, int);
+#define auth_revoke authority_revoke
 #include "../authority.c"
-#undef syscall
+#undef auth_revoke
 struct switchboard_state sd;
 struct svc_runtime *svc_by_label_scoped(const char *label __unused, uid_t uid __unused)
 { return (NULL); }
@@ -31,22 +31,12 @@ owned_fd(void)
 static unsigned revoked;
 static int expected_token;
 static int revoke_error;
-static int
-authority_syscall(int number, ...)
+int
+authority_revoke(int issuer, int grant)
 {
-	va_list ap;
-	int op, issuer, flags;
-	struct cap_authority_revoke *request;
 
-	ATF_REQUIRE_EQ(SYS_cap_process, number);
-	va_start(ap, number);
-	op = va_arg(ap, int); issuer = va_arg(ap, int); flags = va_arg(ap, int);
-	request = va_arg(ap, struct cap_authority_revoke *);
-	va_end(ap);
-	ATF_REQUIRE_EQ(CAP_AUTH_REVOKE, op);
 	ATF_REQUIRE_EQ(sd.authority_issuer_fd, issuer);
-	ATF_REQUIRE_EQ(0, flags);
-	ATF_REQUIRE_EQ(expected_token, request->token_fd);
+	ATF_REQUIRE_EQ(expected_token, grant);
 	revoked++;
 	if (revoke_error != 0) return (errno = revoke_error, -1);
 	return (0);
@@ -81,8 +71,8 @@ ATF_TC_WITHOUT_HEAD(unit_revocation_selects_exact_launch);
 ATF_TC_BODY(unit_revocation_selects_exact_launch, tc)
 {
 	struct svc_runtime owner = {0};
-	struct authority_record *entries[6];
-	int tokens[6];
+	struct authority_record *entries[5];
+	int tokens[5];
 	(void)tc;
 
 	owner.launch_id = 41;
@@ -96,7 +86,6 @@ ATF_TC_BODY(unit_revocation_selects_exact_launch, tc)
 		r->token = tokens[i] = owned_fd();
 		r->launch_id = owner.launch_id;
 		r->owner_uid = owner.owner_uid;
-		r->kind = CAP_AUTH_MANAGED;
 		strlcpy(r->label, owner.manifest.label, sizeof(r->label));
 		/* A collision chain exercises removal without losing neighbours. */
 		r->next = records[0];
@@ -107,7 +96,7 @@ ATF_TC_BODY(unit_revocation_selects_exact_launch, tc)
 	strlcpy(entries[2]->label, "test.Other/worker", sizeof(entries[2]->label));
 	/* Only entry 3 matches. Application records have a separate lifetime. */
 	entries[4]->application = true;
-	entries[5]->kind = 0;
+	/* The record kind is gone (LA1: every grant is a launch grant). */
 	expected_token = tokens[3];
 	nrecords = nitems(entries);
 	revoked = 0;

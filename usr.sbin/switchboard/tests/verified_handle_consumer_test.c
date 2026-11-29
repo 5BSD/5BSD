@@ -91,26 +91,68 @@ bool bundle_registry_is_system(unsigned idx) { (void)idx; return (false); }
 struct capbundle_service *capbundle_service(const struct capbundle *b, unsigned idx)
 { (void)b; (void)idx; return &unit; }
 const char *capbundle_svc_program(const struct capbundle_service *s) { return s->program; }
-int __wrap_syscall(int, ...);
+/* The mint (auth_grant(2)) and the record table's grant calls. */
+int __wrap_auth_grant(int, const struct launch_grant_spec *);
+int __wrap_auth_grant_info(int, struct launch_grant_info *);
+int __wrap_auth_revoke(int, int);
+static uint64_t next_identity;
 int
-__wrap_syscall(int number, ...)
+__wrap_auth_grant(int issuer, const struct launch_grant_spec *spec)
 {
-	va_list ap;
-	assert(number == SYS_cap_process);
-	va_start(ap, number);
-	int op = va_arg(ap, int);
-	(void)va_arg(ap, int); (void)va_arg(ap, int);
-	void *data = va_arg(ap, void *); va_end(ap);
-	if (op == CAP_AUTH_CONSTRAIN) {
-		struct cap_authority_constraint *c = data;
-		constraint_calls++;
-		if (unit.signed_image) {
-			assert(c->executable_fds[0] == source_fd);
-			assert(fcntl(last_handle, F_GETFD) >= 0);
-		}
-		if (constraint_failure) { errno = EBUSY; return -1; }
-	} else assert(op == CAP_AUTH_SET_LIBDIRS);
+	int fd;
+
+	assert(issuer == sd.authority_issuer_fd);
+	assert(spec->version == LAUNCH_GRANT_VERSION &&
+	    spec->mode == LG_SINGLE_USE && spec->nimages == 1);
+	constraint_calls++;
+	if (unit.signed_image) {
+		assert(spec->image_fds[0] == source_fd);
+		assert(fcntl(last_handle, F_GETFD) >= 0);
+	}
+	if (constraint_failure) { errno = EBUSY; return -1; }
+	fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	assert(fd >= 0);
+	return fd;
+}
+int
+__wrap_auth_grant_info(int grant, struct launch_grant_info *info)
+{
+	assert(fcntl(grant, F_GETFD) >= 0);
+	memset(info, 0, sizeof(*info));
+	info->mode = LG_SINGLE_USE;
+	info->valid = 1;
+	info->references = 2;
+	info->issuer = 1;
+	info->identity = ++next_identity;
 	return 0;
+}
+int
+__wrap_auth_revoke(int issuer, int grant)
+{
+	(void)issuer; (void)grant;
+	abort();	/* No record of this test is ever revoked. */
+}
+int switchboard_fd_budget_check(size_t, const char *);
+int
+switchboard_fd_budget_check(size_t n, const char *what)
+{
+	(void)n; (void)what;
+	return 0;
+}
+/* One unit grant mint; the grant descriptor is closed on success. */
+static int
+issue(struct svc_runtime *runtime)
+{
+	struct svc_domain domain = runtime->domain;
+	int out = -2, rv;
+
+	rv = svc_authority_issue_application(&domain, runtime, &out);
+	if (rv == 0) {
+		assert(out >= 0);
+		close(out);
+	} else
+		assert(out == -1);
+	return (rv);
 }
 int
 main(void)
@@ -189,24 +231,25 @@ main(void)
 	unit.signed_image=true;mode=GOOD;
 	struct svc_runtime *runtime=calloc(1,sizeof(*runtime));assert(runtime);
 	runtime->owner_uid=getuid();runtime->domain.kind=SVC_DOMAIN_USER;
+	runtime->launch_id=1;sd.authority_issuer_fd=77;
 	assert(realpath("client-image",unit.program)!=NULL);
 	strlcpy(runtime->manifest.program,unit.program,sizeof(runtime->manifest.program));
 	assert(fchmod(fd,0700)==0);close(fd);fd=-1;
-	assert(svc_authority_constrain_application(runtime,23)==0);
+	assert(issue(runtime)==0);
 	assert(constraint_calls==1);assert(fcntl(last_handle,F_GETFD)==-1&&errno==EBADF);
 	constraint_failure=1;
-	assert(svc_authority_constrain_application(runtime,23)==-1&&errno==EBUSY);
+	assert(issue(runtime)==-1&&errno==EBUSY);
 	assert(constraint_calls==2);assert(fcntl(last_handle,F_GETFD)==-1&&errno==EBADF);
 	constraint_failure=0;mode=UNSUPPORTED;
-	assert(svc_authority_constrain_application(runtime,23)==-1&&errno==EOPNOTSUPP);
+	assert(issue(runtime)==-1&&errno==EOPNOTSUPP);
 	assert(constraint_calls==2);
 	mode=GOOD;unit.image_digest[0]^=1;
-	assert(svc_authority_constrain_application(runtime,23)==-1&&errno==EAUTH);
+	assert(issue(runtime)==-1&&errno==EAUTH);
 	assert(constraint_calls==2);unit.image_digest[0]^=1;
 	unit.signed_image=false;
-	assert(svc_authority_constrain_application(runtime,23)==0&&constraint_calls==3);
+	assert(issue(runtime)==0&&constraint_calls==3);
 	runtime->manifest.cap_system=1;
-	assert(svc_authority_constrain_application(runtime,23)==-1&&errno==EPERM);
+	assert(issue(runtime)==-1&&errno==EPERM);
 	assert(constraint_calls==3);free(runtime);
 	/* Policy discovery keeps authenticated bytes through profile selection. */
 	struct capbundle *bundle=calloc(1,sizeof(*bundle));assert(bundle);

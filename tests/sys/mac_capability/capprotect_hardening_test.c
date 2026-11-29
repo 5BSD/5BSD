@@ -331,8 +331,7 @@ agent_start_token(struct agent *a, int fixture_end, int token)
 		    dup2(fixture_end, 4) < 0))
 			_exit(121);
 		if (token >= 0 &&
-		    syscall(SYS_cap_process, CAP_AUTH_INSTALL, token, 0,
-		    NULL) != 0)
+		    auth_install(token) != 0)
 			_exit(123);
 		closefrom(fixture_end >= 0 ? 5 : 3);
 		execl(agent_path, AGENT_NAME, fixture_path, (char *)NULL);
@@ -1196,38 +1195,32 @@ ATF_TC_BODY(pin_follow_fork_keeps_child, tc)
 }
 
 /*
- * A managed software authority constrained to the agent's image, from the
+ * A single-use launch grant pinned to the agent's image, from the
  * test issuer of a GENERIC-TEST kernel booted with
  * kern.mac_capability.test_issuer=1 (the stack tier); skips elsewhere.
  */
 static int
 agent_token(int *issuerp)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_constraint c;
+	struct launch_grant_spec spec;
 	size_t len;
 	int enabled, image, issuer, token;
 
 	len = sizeof(enabled);
 	if (sysctlbyname("kern.mac_capability.test_issuer", &enabled, &len,
-	    NULL, 0) != 0 || enabled != 1 ||
-	    (issuer = syscall(SYS_cap_process, CAP_AUTH_ISSUER_CREATE, -1, 0,
-	    NULL)) < 0)
+	    NULL, 0) != 0 || enabled != 1 || (issuer = auth_issuer(0)) < 0)
 		atf_tc_skip("DEFERRED_STACK_TIER: no test issuer: needs "
 		    "GENERIC-TEST with kern.mac_capability.test_issuer=1, boot "
 		    "not anchored (vm-provider.sh STACK_TIER=1)");
-	token = syscall(SYS_cap_process, CAP_AUTH_ISSUE, issuer, 0, &spec);
-	ATF_REQUIRE_MSG(token >= 0, "issue: %s", strerror(errno));
 	image = open(agent_path, O_RDONLY | O_CLOEXEC);
 	ATF_REQUIRE(image >= 0);
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token;
-	c.nexec = 1;
-	c.executable_fds[0] = image;
-	ATF_REQUIRE_MSG(syscall(SYS_cap_process, CAP_AUTH_CONSTRAIN, issuer, 0,
-	    &c) == 0, "constrain: %s", strerror(errno));
+	memset(&spec, 0, sizeof(spec));
+	spec.version = LAUNCH_GRANT_VERSION;
+	spec.mode = LG_SINGLE_USE;
+	spec.nimages = 1;
+	spec.image_fds[0] = image;
+	token = auth_grant(issuer, &spec);
+	ATF_REQUIRE_MSG(token >= 0, "auth_grant: %s", strerror(errno));
 	close(image);
 	*issuerp = issuer;
 	return (token);

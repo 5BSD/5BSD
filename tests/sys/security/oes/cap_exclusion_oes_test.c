@@ -237,7 +237,7 @@ exec_child(void *arg)
 	int devnull, error;
 
 	if (e->token >= 0 &&
-	    syscall(SYS_cap_process, CAP_AUTH_INSTALL, e->token, 0, NULL) != 0)
+	    auth_install(e->token) != 0)
 		return (200);
 	if (e->excluded && (error = exclude_self()) != 0)
 		return (error);
@@ -275,31 +275,44 @@ wait_auth_exec(int fd, pid_t pid, uint32_t result, uint32_t *flags)
 	}
 }
 
-/* A managed token for helper with roles, from a new issuer; -1 on error. */
+/*
+ * A single-use launch grant pinned to helper with roles, from issuer; -1
+ * with errno on error.  It reaches only the next fork child.
+ */
+static int
+role_grant(int issuer, const char *helper, uint32_t roles)
+{
+	struct launch_grant_spec spec;
+	int image, token, saved;
+
+	image = open(helper, O_RDONLY | O_CLOEXEC);
+	if (image < 0)
+		return (-1);
+	memset(&spec, 0, sizeof(spec));
+	spec.version = LAUNCH_GRANT_VERSION;
+	spec.mode = LG_SINGLE_USE;
+	spec.role = roles;
+	spec.nimages = 1;
+	spec.image_fds[0] = image;
+	token = auth_grant(issuer, &spec);
+	saved = errno;
+	close(image);
+	errno = saved;
+	return (token);
+}
+
+/* A grant for helper with roles, from a new issuer; -1 on error. */
 static int
 role_token(const char *helper, uint32_t roles, int *issuerp)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_constraint c;
-	int issuer, token, image;
+	int issuer, token;
 
-	issuer = syscall(SYS_cap_process, CAP_AUTH_ISSUER_CREATE, -1, 0, NULL);
+	issuer = auth_issuer(0);
 	if (issuer < 0)
 		return (-1);
-	token = syscall(SYS_cap_process, CAP_AUTH_ISSUE, issuer, 0, &spec);
-	image = open(helper, O_RDONLY | O_CLOEXEC);
-	if (token < 0 || image < 0)
+	token = role_grant(issuer, helper, roles);
+	if (token < 0)
 		return (-1);
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token;
-	c.flags = roles;
-	c.nexec = 1;
-	c.executable_fds[0] = image;
-	if (syscall(SYS_cap_process, CAP_AUTH_CONSTRAIN, issuer, 0, &c) != 0)
-		return (-1);
-	close(image);
 	*issuerp = issuer;
 	return (token);
 }
@@ -390,32 +403,19 @@ ATF_TC_HEAD(core_exec_no_event, tc)
 }
 ATF_TC_BODY(core_exec_no_event, tc)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_constraint c;
 	struct exec_spec e;
 	char helper[PATH_MAX];
 	test_msg_buf buf;
 	oes_message_t *msg = &buf.msg;
 	pid_t core, ctl;
-	int fd, issuer, token, image;
+	int fd, issuer, token;
 
 	require_knob();
 	helper_path(tc, helper, sizeof(helper));
-	issuer = syscall(SYS_cap_process, CAP_AUTH_ISSUER_CREATE, -1, 0, NULL);
+	issuer = auth_issuer(0);
 	ATF_REQUIRE_MSG(issuer >= 0, "test issuer: %s", strerror(errno));
-	token = syscall(SYS_cap_process, CAP_AUTH_ISSUE, issuer, 0, &spec);
-	ATF_REQUIRE(token >= 0);
-	image = open(helper, O_RDONLY | O_CLOEXEC);
-	ATF_REQUIRE(image >= 0);
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token;
-	c.flags = CAP_AUTH_ROLE_CORE;
-	c.nexec = 1;
-	c.executable_fds[0] = image;
-	ATF_REQUIRE(syscall(SYS_cap_process, CAP_AUTH_CONSTRAIN, issuer, 0,
-	    &c) == 0);
+	token = role_grant(issuer, helper, CAP_AUTH_ROLE_CORE);
+	ATF_REQUIRE_MSG(token >= 0, "auth_grant: %s", strerror(errno));
 
 	fd = exec_client(OES_DEADLINE_MISS_FAIL_CLOSED);
 	e = (struct exec_spec){ .path = helper, .excluded = true,
@@ -437,7 +437,6 @@ ATF_TC_BODY(core_exec_no_event, tc)
 	}
 	ATF_CHECK_EQ(reap(ctl), EACCES);
 	close(fd);
-	close(image);
 	close(token);
 	close(issuer);
 }
@@ -457,35 +456,16 @@ o16_launch(const char *helper, int issuer, uint32_t role)
 {
 	char *argv[] = { __DECONST(char *, "cap_exclusion_helper"),
 	    __DECONST(char *, "report"), NULL };
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_constraint c;
-	int token = -1, image, status, devnull;
+	int token = -1, status, devnull;
 	pid_t pid;
 
-	if (role != 0) {
-		token = syscall(SYS_cap_process, CAP_AUTH_ISSUE, issuer, 0,
-		    &spec);
-		image = open(helper, O_RDONLY | O_CLOEXEC);
-		if (token < 0 || image < 0)
-			return (-1);
-		memset(&c, 0, sizeof(c));
-		c.token_fd = token;
-		c.flags = role;
-		c.nexec = 1;
-		c.executable_fds[0] = image;
-		if (syscall(SYS_cap_process, CAP_AUTH_CONSTRAIN, issuer, 0,
-		    &c) != 0)
-			return (-1);
-		close(image);
-	}
+	if (role != 0 && (token = role_grant(issuer, helper, role)) < 0)
+		return (-1);
 	pid = fork();
 	if (pid < 0)
 		return (-1);
 	if (pid == 0) {
-		if (token >= 0 && syscall(SYS_cap_process, CAP_AUTH_INSTALL,
-		    token, 0, NULL) != 0)
+		if (token >= 0 && auth_install(token) != 0)
 			_exit(200);
 		devnull = open("/dev/null", O_WRONLY);
 		if (devnull >= 0)
@@ -508,7 +488,7 @@ o16_in_excluded(void *arg)
 
 	if (exclude_self() != 0)
 		return (100);
-	issuer = syscall(SYS_cap_process, CAP_AUTH_ISSUER_CREATE, -1, 0, NULL);
+	issuer = auth_issuer(0);
 	if (issuer < 0)
 		return (101);
 	if (sysctlbyname(REQUIRE_AUTH, NULL, NULL, &one, sizeof(one)) != 0)

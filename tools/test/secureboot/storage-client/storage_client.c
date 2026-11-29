@@ -69,7 +69,7 @@ retained_access_probe(int directory, int file, struct storage_test_result *resul
 	    struct storage_operation_result fork_namespace[STORAGE_NAMESPACE_OPERATIONS];
 	    struct storage_operation_result clear_namespace[STORAGE_NAMESPACE_OPERATIONS]; } observed = {0};
 	struct stat original;
-	struct cap_authority_info authority;
+	struct launch_grant_info authority;
 	int channel[2], status;
 	pid_t child;
 	char byte;
@@ -85,7 +85,7 @@ retained_access_probe(int directory, int file, struct storage_test_result *resul
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
 		close(channel[0]);
-		if (syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0, &authority) != 0 ||
+		if (auth_self(&authority) != 0 ||
 		    !authority.valid)
 			_exit(2);
 		/* Software attribution survives fork; execution admission must not. */
@@ -97,9 +97,9 @@ retained_access_probe(int directory, int file, struct storage_test_result *resul
 		observed.fork_write_error = errno;
 		namespace_probe(directory, file, &original, "unauthorized-fork",
 		    observed.fork_namespace);
-		if (syscall(SYS_cap_process, CAP_AUTH_CLEAR, -1, 0, NULL) != 0 ||
-		    syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0, &authority) != 0 ||
-		    authority.valid)
+		/* Cleared: the process holds no grant at all (ENOENT). */
+		if (auth_clear() != 0 || auth_self(&authority) != -1 ||
+		    errno != ENOENT)
 			_exit(2);
 		errno = 0;
 		observed.count = pread(file, &byte, 1, 0);
@@ -148,7 +148,7 @@ static int
 channel_invocation_probe(struct service_context *context,
     struct storage_test_result *result)
 {
-	struct cap_authority_info authority;
+	struct launch_grant_info authority;
 	struct storage_operation_result observed = {-2, 0};
 	struct mac_capability_info_args info;
 	int fd, report[2], status;
@@ -162,7 +162,7 @@ channel_invocation_probe(struct service_context *context,
 		close(report[0]);
 		/* Distinguish invocation denial from missing fd/software authority. */
 		if (fcntl(fd, F_GETFD) == -1 ||
-		    syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0, &authority) == -1 ||
+		    auth_self(&authority) == -1 ||
 		    !authority.valid) _exit(1);
 		errno = 0;
 		observed.result = ioctl(fd, MAC_CAPABILITY_GETINFO, &info);

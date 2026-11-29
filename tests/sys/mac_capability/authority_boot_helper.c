@@ -59,26 +59,67 @@ op(int cmd, int fd, void *data)
 {
 	return (syscall(SYS_cap_process, cmd, fd, 0, data));
 }
-static int
-issue(int issuer, unsigned kind, uid_t uid)
+/*
+ * Launch grants (auth_grant(2)) are minted whole.  A grant descriptor
+ * crosses exactly one fork (CAP_CLOFORK_ONCE) and no exec or transfer, so
+ * every grant a child installs is minted right before that child's fork.
+ */
+static void
+spec_init(struct launch_grant_spec *spec, uint32_t mode)
 {
-	struct cap_authority_spec spec = { CAP_AUTH_VERSION, kind, uid, 0 };
-	int fd = op(CAP_AUTH_ISSUE, issuer, &spec);
+	memset(spec, 0, sizeof(*spec));
+	spec->version = LAUNCH_GRANT_VERSION;
+	spec->mode = mode;
+}
+/* A single-use grant that pins image (none for -1), with role. */
+static int
+mint(int issuer, int image, uint32_t role)
+{
+	struct launch_grant_spec spec;
+
+	spec_init(&spec, LG_SINGLE_USE);
+	spec.role = role;
+	if (image >= 0) {
+		spec.nimages = 1;
+		spec.image_fds[0] = image;
+	}
+	return (auth_grant(issuer, &spec));
+}
+/* An image-less single-use grant: it stays valid across exec (until LA2). */
+static int
+issue(int issuer)
+{
+	int fd = mint(issuer, -1, 0);
 	CHECK(fd >= 0);
 	return (fd);
 }
-static struct cap_authority_info
+/* A grant registered for every exec of image (LG_REGISTERED). */
+static int
+register_app(int issuer, int image)
+{
+	struct launch_grant_spec spec;
+
+	spec_init(&spec, LG_REGISTERED);
+	spec.nimages = 1;
+	spec.image_fds[0] = image;
+	return (auth_grant(issuer, &spec));
+}
+/* The caller's grant (auth_self(2)); all zeros when it holds none. */
+static struct launch_grant_info
 info(void)
 {
-	struct cap_authority_info result;
-	CHECK(op(CAP_AUTH_INFO, -1, &result) == 0);
+	struct launch_grant_info result;
+	if (auth_self(&result) != 0) {
+		CHECK(errno == ENOENT);
+		memset(&result, 0, sizeof(result));
+	}
 	return (result);
 }
-static struct cap_authority_info
+static struct launch_grant_info
 token_info(int token)
 {
-	struct cap_authority_info result;
-	CHECK(op(CAP_AUTH_TOKEN_INFO, token, &result) == 0);
+	struct launch_grant_info result;
+	CHECK(auth_grant_info(token, &result) == 0);
 	return (result);
 }
 static void
@@ -145,8 +186,7 @@ bind_to(int issuer, int token, int fd)
 static void
 revoke_grant(int issuer, int token)
 {
-	struct cap_authority_revoke args = { token, 0 };
-	CHECK(op(CAP_AUTH_REVOKE, issuer, &args) == 0);
+	CHECK(auth_revoke(issuer, token) == 0);
 }
 static int
 coal_call(int fd, uint32_t command, int passed)
@@ -251,14 +291,15 @@ debug_boundary_test(int issuer)
 		wait_ok(driver);
 		return;
 	}
-	for (round = 0; round < 4; round++) {
-		CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
-		token = issue(issuer, CAP_AUTH_MANAGED, round == 3 ? 2101 : 0);
+	/* Round 3, a grant with another informational UID, went with the UID. */
+	for (round = 0; round < 3; round++) {
+		CHECK(auth_clear() == 0);
+		token = issue(issuer);
 		if (round == 1)
-			CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+			CHECK(auth_install(token) == 0);
 		if (round == 2) {
-			own = issue(issuer, CAP_AUTH_MANAGED, 0);
-			CHECK(op(CAP_AUTH_INSTALL, own, NULL) == 0);
+			own = issue(issuer);
+			CHECK(auth_install(own) == 0);
 			close(own);
 		}
 		CHECK(pipe(ready) == 0 && pipe(gate) == 0);
@@ -266,7 +307,7 @@ debug_boundary_test(int issuer)
 		if (child == 0) {
 			close(ready[0]); close(gate[1]);
 			if (round != 1)
-				CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+				CHECK(auth_install(token) == 0);
 			CHECK(write(ready[1], &byte, 1) == 1);
 			CHECK(read(gate[0], &byte, 1) == 1);
 			_exit(0);
@@ -284,31 +325,36 @@ debug_boundary_test(int issuer)
 		wait_ok(child);
 		close(ready[0]); close(gate[1]); close(token);
 	}
-	CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
+	CHECK(auth_clear() == 0);
+	token = issue(issuer);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_install(token) == 0);
 		CHECK(ptrace(PT_TRACE_ME, 0, NULL, 0) == -1 && errno == EPERM);
 		_exit(0);
 	}
 	wait_ok(child); close(token);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
+	token = issue(issuer);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
 		CHECK(ptrace(PT_TRACE_ME, 0, NULL, 0) == 0);
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == -1 && errno == EPERM);
-		CHECK(token_info(token).consumed == 0);
+		CHECK(auth_install(token) == -1 && errno == EPERM);
+		CHECK(token_info(token).installed == 0);
 		_exit(0);
 	}
 	wait_ok(child);
-	CHECK(token_info(token).consumed == 0);
-	CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+	CHECK(token_info(token).installed == 0);
+	CHECK(auth_install(token) == 0);
 	close(token);
 	_exit(0);
 }
 
-/* Release all contenders together: a genuine token still has only one use. */
+/*
+ * Release all contenders together: a genuine grant still has only one use.
+ * A grant descriptor crosses one fork only, so the contenders share this
+ * process's descriptor table (rfork(2) without RFFDG) and must not close
+ * anything in it.
+ */
 static void
 concurrent_install_test(int issuer)
 {
@@ -318,16 +364,14 @@ concurrent_install_test(int issuer)
 	int gate[2], token, status, winners = 0;
 	unsigned i;
 
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
+	token = issue(issuer);
 	CHECK(pipe(gate) == 0);
 	for (i = 0; i < CONTENDERS; i++) {
-		children[i] = fork();
+		children[i] = rfork(RFPROC);
 		CHECK(children[i] >= 0);
 		if (children[i] == 0) {
-			close(gate[1]);
 			CHECK(read(gate[0], &byte, 1) == 1);
-			close(gate[0]);
-			if (op(CAP_AUTH_INSTALL, token, NULL) == 0) {
+			if (auth_install(token) == 0) {
 				CHECK(info().valid);
 				_exit(0);
 			}
@@ -335,47 +379,45 @@ concurrent_install_test(int issuer)
 			_exit(2);
 		}
 	}
-	close(gate[0]);
 	memset(release, 'R', sizeof(release));
 	CHECK(write(gate[1], release, sizeof(release)) == sizeof(release));
-	close(gate[1]);
 	for (i = 0; i < CONTENDERS; i++) {
 		CHECK(waitpid(children[i], &status, 0) == children[i]);
 		CHECK(WIFEXITED(status));
 		CHECK(WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 2);
 		winners += WEXITSTATUS(status) == 0;
 	}
+	close(gate[0]);
+	close(gate[1]);
 	CHECK(winners == 1);
-	CHECK(token_info(token).consumed == 1);
-	CHECK(op(CAP_AUTH_INSTALL, token, NULL) == -1 && errno == EALREADY);
+	CHECK(token_info(token).installed == 1);
+	CHECK(auth_install(token) == -1 && errno == EALREADY);
 	close(token);
 }
 
 static void
 provider_exec_tests(int issuer)
 {
-	struct cap_authority_constraint constraint = {
-	    .nexec = 1 };
-	int token, image, other, pair[2];
+	struct launch_grant_spec spec;
+	int token, image, pair[2];
 	pid_t child;
 	char identity[32], endpoint[32];
 
+	/*
+	 * The mint is immutable: the old "constrain again" (EALREADY) and
+	 * "constrain through another issuer" (EPERM) rows have no operation
+	 * left to refuse.
+	 */
 	image = open("/sbin/authority-test", O_RDONLY);
 	CHECK(image >= 0);
-	constraint.executable_fds[0] = image;
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	constraint.token_fd = token;
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(other >= 0);
-	CHECK(op(CAP_AUTH_CONSTRAIN, other, &constraint) == -1 && errno == EPERM);
-	close(other);
-	constraint.nexec = 2; constraint.executable_fds[1] = -1;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == -1 && errno == EBADF);
-	constraint.nexec = 1;
-	constraint.flags = CAP_AUTH_FLAG_RETIRED_FIXED_UID; /* Never accepted. */
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == -1 && errno == EINVAL);
-	constraint.flags = 0;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == -1 && errno == EALREADY);
+	spec_init(&spec, LG_SINGLE_USE);
+	spec.nimages = 2; spec.image_fds[0] = image; spec.image_fds[1] = -1;
+	CHECK(auth_grant(issuer, &spec) == -1 && errno == EBADF);
+	spec.nimages = 1;
+	spec.role = CAP_AUTH_FLAG_RETIRED_FIXED_UID; /* Never accepted. */
+	CHECK(auth_grant(issuer, &spec) == -1 && errno == EINVAL);
+	spec.role = 0;
+	token = auth_grant(issuer, &spec); CHECK(token >= 0);
 	CHECK(mac_capability_channel_create(pair) == 0);
 	bind_to(issuer, token, pair[0]);
 	CHECK(fcntl(pair[0], F_SETFD, 0) == 0);
@@ -383,20 +425,20 @@ provider_exec_tests(int issuer)
 	snprintf(endpoint, sizeof(endpoint), "%d", pair[0]);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_install(token) == 0);
 		CHECK(!info().valid); /* No issuer/launcher authority before approved exec. */
 		execl("/sbin/authority-test", "authority-test", "--provider", identity,
 		    endpoint, (char *)NULL);
 		CHECK(0);
 	}
 	wait_ok(child);
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == -1 && errno == EALREADY);
+	CHECK(token_info(token).installed == 1);
 	close(pair[0]); close(pair[1]); close(image); close(token);
 }
 static void
 provider_child(char **argv)
 {
-	struct cap_authority_info before = info();
+	struct launch_grant_info before = info();
 	int fd = atoi(argv[3]);
 	pid_t child;
 	char byte = 'x';
@@ -459,7 +501,6 @@ text_backend_test(int issuer)
 	    { fstype_key, sizeof(fstype_key) }, { fstype, sizeof(fstype) },
 	    { fspath_key, sizeof(fspath_key) }, { mountpoint, sizeof(mountpoint) }
 	};
-	struct cap_authority_constraint constraint = { .nexec = 1 };
 	const char *paths[] = { "/authority-pin", "/authority-tmpfs/image" };
 	long page = sysconf(_SC_PAGESIZE);
 	int fd, token;
@@ -478,23 +519,20 @@ text_backend_test(int issuer)
 		CHECK(close(fd) == 0);
 		fd = open(paths[i], O_RDONLY);
 		CHECK(fd >= 0);
-		token = issue(issuer, CAP_AUTH_MANAGED, 0);
-		constraint.token_fd = token;
-		constraint.executable_fds[0] = fd;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == -1);
+		CHECK(mint(issuer, fd, 0) == -1);
 		CHECK(errno == (i == 0 ? ETXTBSY : EOPNOTSUPP));
 		CHECK(mprotect(mapping, page, PROT_READ | PROT_WRITE) == 0);
 		*(char *)mapping = 'x';
 		CHECK(munmap(mapping, page) == 0);
 		if (i == 0) {
-			/* A rejected constraint does not consume the token. */
-			CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
+			/* A rejected mint leaves nothing pinned: a retry works. */
+			token = mint(issuer, fd, 0);
+			CHECK(token >= 0);
 			CHECK(open(paths[i], O_WRONLY) == -1 && errno == ETXTBSY);
+			close(token);
 		} else {
-			CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == -1 &&
-			    errno == EOPNOTSUPP);
+			CHECK(mint(issuer, fd, 0) == -1 && errno == EOPNOTSUPP);
 		}
-		close(token);
 		close(fd);
 		CHECK(unlink(paths[i]) == 0);
 	}
@@ -505,8 +543,6 @@ text_backend_test(int issuer)
 static void
 application_loader_test(int issuer)
 {
-	struct cap_authority_constraint constraint = { .nexec = 1 };
-	struct cap_authority_application app;
 	int token, image, status;
 	pid_t child;
 
@@ -520,18 +556,13 @@ application_loader_test(int issuer)
 	CHECK(waitpid(child, &status, 0) == child);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 91);
 	image = open("/sbin/authority-loader", O_RDONLY); CHECK(image >= 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	constraint.token_fd = token;
-	constraint.executable_fds[0] = image;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
+	token = register_app(issuer, image); CHECK(token >= 0);
 	/* Not currently executing: the catalogue must still pin image contents. */
 	CHECK(open("/sbin/authority-loader", O_WRONLY) == -1 && errno == ETXTBSY);
-	app = (struct cap_authority_application){ token, 0 };
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == 0);
 	for (unsigned i = 0; i < 2; i++) {
 		child = fork(); CHECK(child >= 0);
 		if (child == 0) {
-			CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+			CHECK(auth_clear() == 0);
 			CHECK(setuid(i == 0 ? 0 : 2101) == 0);
 			CHECK(setenv("LD_PRELOAD", "/lib/authority-inject.so", 1) == 0);
 			execl("/sbin/authority-loader", "authority-loader", (char *)NULL);
@@ -546,20 +577,16 @@ application_loader_test(int issuer)
 static void
 sandboxed_loader_test(int issuer)
 {
-	struct cap_authority_constraint constraint = { .nexec = 1 };
-	struct cap_authority_libdirs dirs = { .count = 1 };
+	struct launch_grant_spec spec;
 	int image, directory, token;
 	pid_t child;
 
 	image = open("/sbin/authority-loader", O_RDONLY); CHECK(image >= 0);
 	directory = open("/lib", O_RDONLY | O_DIRECTORY); CHECK(directory >= 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	constraint.token_fd = token;
-	constraint.executable_fds[0] = image;
-	dirs.token_fd = token;
-	dirs.directory_fds[0] = directory;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == 0);
+	spec_init(&spec, LG_SINGLE_USE);
+	spec.nimages = 1; spec.image_fds[0] = image;
+	spec.nlibdirs = 1; spec.libdir_fds[0] = directory;
+	token = auth_grant(issuer, &spec); CHECK(token >= 0);
 	close(directory);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
@@ -569,8 +596,8 @@ sandboxed_loader_test(int issuer)
 		char path[] = "LD_LIBRARY_PATH=/tmp";
 		char *args[] = { arg, NULL };
 		char *env[] = { preload, fds, path, NULL };
-		CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_clear() == 0);
+		CHECK(auth_install(token) == 0);
 		CHECK(cap_enter() == 0);
 		fexecve(image, args, env);
 		CHECK(0);
@@ -586,64 +613,58 @@ library_directory_child(void)
 	cap_rights_t rights;
 	int result;
 
-	result = op(CAP_AUTH_GET_LIBDIR, 0, NULL); CHECK(result >= 0);
+	result = auth_libdir(0); CHECK(result >= 0);
 	CHECK((fcntl(result, F_GETFD) & FD_CLOEXEC) != 0);
 	CHECK(cap_rights_get(result, &rights) == 0);
 	CHECK(cap_rights_is_set(&rights, CAP_LOOKUP, CAP_READ, CAP_FSTAT));
 	CHECK(!cap_rights_is_set(&rights, CAP_CREATE));
 	close(result);
-	CHECK(op(CAP_AUTH_GET_LIBDIR, 1, NULL) == -1 && errno == ENOENT);
-	CHECK(op(CAP_AUTH_GET_LIBDIR, CAP_AUTH_LIBDIR_MAX, NULL) == -1 &&
-	    errno == EINVAL);
-	CHECK(op(CAP_AUTH_GET_LIBDIR, 0, &rights) == -1 && errno == EINVAL);
-	CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
-	CHECK(op(CAP_AUTH_GET_LIBDIR, 0, NULL) == -1 && errno == ENOENT);
+	CHECK(auth_libdir(1) == -1 && errno == ENOENT);
+	CHECK(auth_libdir(LAUNCH_GRANT_LIBDIRS_MAX) == -1 && errno == EINVAL);
+	CHECK(auth_clear() == 0);
+	CHECK(auth_libdir(0) == -1 && errno == ENOENT);
 }
 
 static void
 library_directory_tests(int issuer)
 {
-	struct cap_authority_constraint constraint = { .nexec = 1 };
-	struct cap_authority_libdirs dirs = { .count = 1 };
+	struct launch_grant_spec spec;
 	cap_rights_t rights;
-	int image, directory, token, other;
+	int image, directory, token;
 	pid_t child;
 
 	image = open("/sbin/authority-test", O_RDONLY); CHECK(image >= 0);
 	directory = open("/lib", O_RDONLY | O_DIRECTORY); CHECK(directory >= 0);
 	CHECK(cap_rights_limit(directory, cap_rights_init(&rights,
 	    CAP_LOOKUP, CAP_READ, CAP_FSTAT)) == 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	constraint.token_fd = token;
-	constraint.executable_fds[0] = image;
-	dirs.token_fd = token;
-	dirs.directory_fds[0] = directory;
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == -1 && errno == EINVAL);
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(other >= 0);
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, other, &dirs) == -1 && errno == EPERM);
-	close(other);
-	dirs.directory_fds[0] = image;
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == -1 && errno == EINVAL);
-	dirs.directory_fds[0] = directory;
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == 0);
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == -1 && errno == EINVAL);
+	spec_init(&spec, LG_SINGLE_USE);
+	spec.nlibdirs = 1; spec.libdir_fds[0] = directory;
+	/* Library directories need a grant that pins an image. */
+	CHECK(auth_grant(issuer, &spec) == -1 && errno == EINVAL);
+	spec.nimages = 1; spec.image_fds[0] = image;
+	spec.nlibdirs = LAUNCH_GRANT_LIBDIRS_MAX + 1;
+	CHECK(auth_grant(issuer, &spec) == -1 && errno == EINVAL);
+	spec.nlibdirs = 1;
+	spec.libdir_fds[0] = image;	/* not a directory */
+	CHECK(auth_grant(issuer, &spec) == -1 && errno == EINVAL);
+	spec.libdir_fds[0] = directory;
+	token = auth_grant(issuer, &spec); CHECK(token >= 0);
+	CHECK(token_info(token).nlibdirs == 1);
 	close(directory); /* The kernel reference must survive descriptor reuse. */
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
-		CHECK(op(CAP_AUTH_GET_LIBDIR, 0, NULL) == -1 && errno == ENOENT);
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_clear() == 0);
+		CHECK(auth_libdir(0) == -1 && errno == ENOENT);
+		CHECK(auth_install(token) == 0);
 		CHECK(cap_enter() == 0);
 		char arg[] = "authority-test", mode[] = "--library-dirs";
 		char *args[] = { arg, mode, NULL }, *env[] = { NULL };
-		CHECK(op(CAP_AUTH_GET_LIBDIR, 0, NULL) == -1 && errno == ENOENT);
+		CHECK(auth_libdir(0) == -1 && errno == ENOENT);
 		fexecve(image, args, env);
 		CHECK(0);
 		_exit(0);
 	}
 	wait_ok(child);
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == -1 && errno == EALREADY);
 	revoke_grant(issuer, token);
 	close(token); close(image);
 }
@@ -699,33 +720,25 @@ application_debug_family(void)
 static void
 application_exec_tests(int issuer)
 {
-	struct cap_authority_constraint constraint = { .nexec = 1 };
-	struct cap_authority_application app;
+	struct launch_grant_spec spec;
 	int token, image, duplicate, other, pair[2], ready[2], resume[2];
 	pid_t child;
 	char identity[32], endpoint[32], uid[32], readyfd[32], resumefd[32], byte;
 
 	image = open("/sbin/authority-test", O_RDONLY); CHECK(image >= 0);
-	constraint.executable_fds[0] = image;
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	app = (struct cap_authority_application){ token, 0 };
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1 && errno == EINVAL);
-	CHECK(!token_info(token).consumed);
-	constraint.token_fd = token;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(other >= 0);
-	CHECK(op(CAP_AUTH_REGISTER_APP, other, &app) == -1 && errno == EPERM);
-	close(other);
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == 0);
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1 && errno == EALREADY);
-	CHECK(op(CAP_AUTH_INSTALL, token, NULL) == -1 && errno == EALREADY);
-	duplicate = issue(issuer, CAP_AUTH_MANAGED, 0);
-	constraint.token_fd = duplicate;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
-	app.token_fd = duplicate;
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1 && errno == EEXIST);
-	CHECK(!token_info(duplicate).consumed);
-	close(duplicate);
+	/* A registration pins exactly one image and carries no role. */
+	spec_init(&spec, LG_REGISTERED);
+	CHECK(auth_grant(issuer, &spec) == -1 && errno == EINVAL);
+	spec.nimages = 1; spec.image_fds[0] = image;
+	spec.role = CAP_AUTH_ROLE_DQ_SUPERVISOR;
+	CHECK(auth_grant(issuer, &spec) == -1 && errno == EINVAL);
+	spec.role = 0;
+	token = auth_grant(issuer, &spec); CHECK(token >= 0);
+	CHECK(token_info(token).mode == LG_REGISTERED);
+	/* Never installed: exec attributes it. */
+	CHECK(auth_install(token) == -1 && errno == EINVAL);
+	duplicate = register_app(issuer, image);
+	CHECK(duplicate == -1 && errno == EEXIST);
 	CHECK(mac_capability_channel_create(pair) == 0);
 	bind_to(issuer, token, pair[0]);
 	CHECK(fcntl(pair[0], F_SETFD, 0) == 0);
@@ -734,7 +747,7 @@ application_exec_tests(int issuer)
 	for (unsigned i = 0; i < 4; i++) {
 		child = fork(); CHECK(child >= 0);
 		if (child == 0) {
-			CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+			CHECK(auth_clear() == 0);
 			CHECK(setuid(i == 0 ? 0 : 2101) == 0);
 			CHECK(!info().valid);
 			if (i == 2) {
@@ -751,7 +764,7 @@ application_exec_tests(int issuer)
 	}
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+		CHECK(auth_clear() == 0);
 		execl("/sbin/authority-test", "authority-test",
 		    "--application-debug-family", (char *)NULL);
 		CHECK(0);
@@ -763,7 +776,7 @@ application_exec_tests(int issuer)
 	snprintf(resumefd, sizeof(resumefd), "%d", resume[0]);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+		CHECK(auth_clear() == 0);
 		execl("/sbin/authority-test", "authority-test", "--application",
 		    identity, endpoint, "0", "wait", readyfd, resumefd, (char *)NULL);
 		CHECK(0);
@@ -776,7 +789,7 @@ application_exec_tests(int issuer)
 	close(ready[0]); close(resume[1]);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+		CHECK(auth_clear() == 0);
 		execl("/sbin/authority-test", "authority-test", "--application",
 		    identity, endpoint, "0", "denied", (char *)NULL);
 		CHECK(0);
@@ -784,18 +797,10 @@ application_exec_tests(int issuer)
 	wait_ok(child);
 	close(pair[0]); close(pair[1]); close(token);
 	/* Catalogue ownership outlives its token FD, but never its issuer FD. */
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(other >= 0);
-	token = issue(other, CAP_AUTH_MANAGED, 0);
-	constraint.token_fd = token;
-	CHECK(op(CAP_AUTH_CONSTRAIN, other, &constraint) == 0);
-	app.token_fd = token;
-	CHECK(op(CAP_AUTH_REGISTER_APP, other, &app) == 0);
+	other = auth_issuer(0); CHECK(other >= 0);
+	token = register_app(other, image); CHECK(token >= 0);
 	close(token); close(other);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	constraint.token_fd = token;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
-	app.token_fd = token;
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == 0);
+	token = register_app(issuer, image); CHECK(token >= 0);
 	revoke_grant(issuer, token);
 	close(token); close(image);
 }
@@ -814,7 +819,7 @@ application_child(char **argv)
 		CHECK(send_one(fd, &byte, 1) == -1 && errno == EPERM);
 		return;
 	}
-	CHECK(info().valid && info().kind == CAP_AUTH_MANAGED);
+	CHECK(info().valid && info().mode == LG_REGISTERED);
 	CHECK(info().identity == strtoull(argv[2], NULL, 10));
 	CHECK(issetugid() != 0);
 	CHECK(send_one(fd, &byte, 1) == 0);
@@ -845,7 +850,7 @@ pass(const char *name)
 static void
 prison_transition_tests(int issuer)
 {
-	struct cap_authority_info before, after;
+	struct launch_grant_info before, after;
 	char path[] = "/";
 	char name[] = "authority-prison-test";
 	struct jail prison = {
@@ -858,14 +863,14 @@ prison_transition_tests(int issuer)
 	pid_t child;
 	char byte = 'p';
 
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	spare = issue(issuer, CAP_AUTH_MANAGED, 0);
+	token = issue(issuer);
+	spare = issue(issuer);
 	CHECK(mac_capability_channel_create(pair) == 0);
 	bind_to(issuer, token, pair[0]);
 	child = fork();
 	CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_install(token) == 0);
 		before = info();
 		CHECK(before.valid);
 		CHECK(send_one(pair[0], &byte, 1) == 0);
@@ -875,7 +880,7 @@ prison_transition_tests(int issuer)
 		CHECK(after.identity == before.identity);
 		CHECK(after.generation > before.generation);
 		CHECK(send_one(pair[0], &byte, 1) == -1 && errno == EPERM);
-		CHECK(op(CAP_AUTH_INSTALL, spare, NULL) == -1 && errno == EPERM);
+		CHECK(auth_install(spare) == -1 && errno == EPERM);
 		CHECK(seteuid(65534) == 0);
 		CHECK(seteuid(0) == 0);
 		CHECK(!info().valid);
@@ -916,7 +921,7 @@ dq_legitimacy_pins(int issuer)
 {
 	struct dq_attach_args da;
 	struct dq_stats st;
-	struct cap_authority_info before, after;
+	struct launch_grant_info before, after;
 	pid_t child, holder, parent;
 	int gate[2], pd, q, ready[2], report[2], status, token;
 	char byte = 'q';
@@ -926,8 +931,8 @@ dq_legitimacy_pins(int issuer)
 		wait_pins(holder);
 		return;
 	}
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+	token = issue(issuer);
+	CHECK(auth_install(token) == 0);
 	close(token);
 	before = info();
 	CHECK(before.valid);
@@ -1249,7 +1254,7 @@ attach_target(int q, int pd, uint32_t flags, int want)
 }
 
 struct strip_report {
-	struct cap_authority_info self, forked;
+	struct launch_grant_info self, forked;
 	int	send_error;
 	int	install_error;
 	int	clear_error;
@@ -1260,7 +1265,7 @@ struct strip_report {
 static void
 strip_use_pins(int issuer)
 {
-	struct cap_authority_info before, parked;
+	struct launch_grant_info before, parked;
 	struct strip_report rep;
 	struct debugger outsider;
 	pid_t child, holder, target;
@@ -1272,13 +1277,13 @@ strip_use_pins(int issuer)
 		wait_pins(holder);
 		return;
 	}
-	CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+	CHECK(auth_clear() == 0);
 	debugger_start(&outsider, DEBUGGER_ROOT);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	spare = issue(issuer, CAP_AUTH_MANAGED, 0);
+	token = issue(issuer);
+	spare = issue(issuer);
 	CHECK(mac_capability_channel_create(pair) == 0);
 	bind_to(issuer, token, pair[0]);
-	CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+	CHECK(auth_install(token) == 0);
 	close(token);
 	before = info();
 	CHECK(before.valid);
@@ -1304,7 +1309,7 @@ strip_use_pins(int issuer)
 		rep.self = info();
 		rep.send_error = send_one(pair[0], &byte, 1) == 0 ? 0 : errno;
 		rep.install_error =
-		    op(CAP_AUTH_INSTALL, spare, NULL) == 0 ? 0 : errno;
+		    auth_install(spare) == 0 ? 0 : errno;
 		CHECK(pipe(inner) == 0);
 		child = fork(); CHECK(child >= 0);
 		if (child == 0) {
@@ -1320,7 +1325,7 @@ strip_use_pins(int issuer)
 		/* The target gives the name up itself. */
 		CHECK(read(gate[0], &byte, 1) == 1);
 		memset(&rep, 0, sizeof(rep));
-		rep.clear_error = op(CAP_AUTH_CLEAR, -1, NULL) == 0 ? 0 : errno;
+		rep.clear_error = auth_clear() == 0 ? 0 : errno;
 		rep.self = info();
 		CHECK(write(report[1], &rep, sizeof(rep)) == (ssize_t)sizeof(rep));
 		CHECK(read(gate[0], &byte, 1) == 1);
@@ -1354,7 +1359,7 @@ strip_use_pins(int issuer)
 	PIN_EQ(info().valid, 1);
 	PIN_EQ(info().generation, before.generation);
 	CHECK(send_one(pair[0], &byte, 1) == 0);
-	CHECK(token_info(spare).consumed == 0);
+	CHECK(token_info(spare).installed == 0);
 
 	CHECK(write(gate[1], &byte, 1) == 1);
 	served_read(q, report[0], &rep, sizeof(rep));
@@ -1402,8 +1407,7 @@ protect_target(int pd)
 static void
 strip_debug_pins(int issuer, bool constrained)
 {
-	struct cap_authority_constraint c;
-	struct cap_authority_info i0, i1, i2;
+	struct launch_grant_info i0, i1, i2;
 	struct debugger jailed, nonroot, outsider, sibling;
 	struct dq_attach_args da;
 	const char *image;
@@ -1419,19 +1423,17 @@ strip_debug_pins(int issuer, bool constrained)
 	}
 	image = constrained ? "/sbin/authority-other" : "/sbin/authority-test";
 	shield = -1;
-	CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+	CHECK(auth_clear() == 0);
 	debugger_start(&outsider, DEBUGGER_ROOT);
 	debugger_start(&nonroot, DEBUGGER_NONROOT);
 	debugger_start(&jailed, DEBUGGER_JAILED);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
 	if (constrained) {
 		imagefd = open(image, O_RDONLY); CHECK(imagefd >= 0);
-		memset(&c, 0, sizeof(c));
-		c.token_fd = token; c.nexec = 1; c.executable_fds[0] = imagefd;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0);
+		token = mint(issuer, imagefd, 0); CHECK(token >= 0);
 		close(imagefd);
 	} else {
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		token = issue(issuer);
+		CHECK(auth_install(token) == 0);
 		debugger_start(&sibling, DEBUGGER_ROOT);
 	}
 	q = open("/dev/dq", O_RDWR | O_CLOEXEC);
@@ -1441,7 +1443,7 @@ strip_debug_pins(int issuer, bool constrained)
 	if (target == 0) {
 		close(q); close(gate[1]); close(report[0]);
 		if (constrained)
-			CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+			CHECK(auth_install(token) == 0);
 		close(token);
 		i0 = info();
 		CHECK(write(report[1], &i0, sizeof(i0)) == (ssize_t)sizeof(i0));
@@ -1551,9 +1553,9 @@ strip_actor_pins(int issuer)
 		wait_pins(holder);
 		return;
 	}
-	CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+	CHECK(auth_clear() == 0);
+	token = issue(issuer);
+	CHECK(auth_install(token) == 0);
 	close(token);
 	q = open("/dev/dq", O_RDWR | O_CLOEXEC);
 	CHECK(q >= 0);
@@ -1645,37 +1647,35 @@ dq_strip_pins(int issuer)
 }
 
 /*
- * The constraint's flags word (lg-1 pins).
+ * The role word of a grant (lg-1 pins, rewritten for the one-step mint).
  *
  * lg-1, the base-exclusion work and the exec guard (BX-1a) made five bits
  * roles: CAP_AUTH_ROLE_DQ_SUPERVISOR, CAP_AUTH_ROLE_DQ_EXECATTACH,
  * CAP_AUTH_ROLE_CORE, CAP_AUTH_ROLE_EXECGUARD and CAP_AUTH_ROLE_SYSTEM.
- * A request with one of them alone and one image is now treated as one with flags zero,
- * so in the loop below it gets the answers of the controls; with two
- * images it is EINVAL.  supervisor_role_tests() covers what it grants.
+ * A request with one of them alone and one image mints a grant that
+ * carries it; with two images or none it is EINVAL.
+ * supervisor_role_tests() covers what it grants.
  *
- * Every other bit of flags, the retired 0x1 and any combination among
- * them, like every bit of reserved, is refused EINVAL, and
- * that refusal comes before everything else the operation can answer: the
- * issuer and token lookups (EBADF), ownership and revocation (EPERM), the write-once rule
- * (EALREADY) and the image descriptors (EBADF).  A refused request leaves
- * the token untouched.  With flags zero the same requests give those other
- * answers, two images are accepted, and an authority constrained to two
- * images cannot be registered as an application (EINVAL, not consumed) but
- * installs.  dq_legitimacy_test:constrain_reserved_words pins the refusal
- * only with no issuer; only PID 1 has one.
+ * Every other bit of role, the retired 0x1 and any combination among them,
+ * like every unknown mode, is refused EINVAL, and that refusal comes before
+ * everything else auth_grant(2) can answer: the issuer lookup (EBADF,
+ * EINVAL for another kind of descriptor) and the image descriptors
+ * (EBADF).  With role zero the same requests give those other answers,
+ * two images are accepted, and such a grant cannot be a registration
+ * (EINVAL) but installs.  dq_legitimacy_test:constrain_reserved_words pins
+ * the refusal only with no issuer; only PID 1 has one.
  *
- * No operation derives or narrows a constrained authority: the constraint
- * is written once, and installed or not, a second one is EALREADY.
+ * The rows of the three-step mint (ownership by another issuer, a token
+ * already constrained, a revoked token, the write-once rule) have no
+ * operation left: a grant is minted whole and never changes.
  */
 static void
 constraint_flags_pins(int issuer)
 {
 	static const uint32_t several[] = { 0x3, 0xf, 0x80000001, 0xffffffff };
-	struct cap_authority_constraint c;
-	struct cap_authority_application app;
-	struct cap_authority_info before, after;
-	int image, image2, other, revoked, token, used;
+	struct launch_grant_spec s;
+	struct launch_grant_info g;
+	int image, image2, other, token;
 	uint32_t flags;
 	unsigned i;
 	bool role;
@@ -1683,17 +1683,7 @@ constraint_flags_pins(int issuer)
 
 	image = open("/sbin/authority-test", O_RDONLY); CHECK(image >= 0);
 	image2 = open("/sbin/authority-other", O_RDONLY); CHECK(image2 >= 0);
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(other >= 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	used = issue(issuer, CAP_AUTH_MANAGED, 0);
-	memset(&c, 0, sizeof(c));
-	c.token_fd = used; c.nexec = 1; c.executable_fds[0] = image;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0);
-	revoked = issue(issuer, CAP_AUTH_MANAGED, 0);
-	revoke_grant(issuer, revoked);
-	CHECK(token_info(revoked).revoked);
-	before = token_info(token);
-	CHECK(!before.consumed && !before.revoked);
+	other = auth_issuer(0); CHECK(other >= 0);
 
 	for (i = 0; i < 32 + nitems(several); i++) {
 		flags = i < 32 ? (uint32_t)1 << i : several[i - 32];
@@ -1702,100 +1692,90 @@ constraint_flags_pins(int issuer)
 		    flags == CAP_AUTH_ROLE_CORE ||
 		    flags == CAP_AUTH_ROLE_EXECGUARD ||
 		    flags == CAP_AUTH_ROLE_SYSTEM;
-		memset(&c, 0, sizeof(c));
-		c.token_fd = token; c.nexec = 1; c.executable_fds[0] = image;
-		c.flags = flags;
-		/* Otherwise acceptable (the role would be: not asked here). */
-		if (!role)
-			CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 &&
-			    errno == EINVAL);
-		/* Before the issuer lookup and before ownership. */
-		CHECK(op(CAP_AUTH_CONSTRAIN, -1, &c) == -1 &&
+		spec_init(&s, LG_SINGLE_USE);
+		s.nimages = 1; s.image_fds[0] = image;
+		s.role = flags;
+		token = auth_grant(issuer, &s);
+		if (role) {
+			CHECK(token >= 0);
+			g = token_info(token);
+			CHECK(g.role == flags && g.nimages == 1 && !g.installed &&
+			    g.valid);
+			close(token);
+		} else
+			CHECK(token == -1 && errno == EINVAL);
+		/* Any issuer mints; the grant records the one that did. */
+		token = auth_grant(other, &s);
+		CHECK(role ? token >= 0 : token == -1 && errno == EINVAL);
+		if (token >= 0)
+			close(token);
+		/* Before the issuer lookup. */
+		CHECK(auth_grant(-1, &s) == -1 && errno == (role ? EBADF : EINVAL));
+		CHECK(auth_grant(image, &s) == -1 && errno == EINVAL);
+		/* Before the images, one or two; a role never has two, or none. */
+		s.image_fds[0] = -1;
+		CHECK(auth_grant(issuer, &s) == -1 &&
 		    errno == (role ? EBADF : EINVAL));
-		CHECK(op(CAP_AUTH_CONSTRAIN, other, &c) == -1 &&
-		    errno == (role ? EPERM : EINVAL));
-		/* Before the token lookup and before the write-once rule. */
-		c.token_fd = -1;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 &&
-		    errno == (role ? EBADF : EINVAL));
-		c.token_fd = used;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 &&
-		    errno == (role ? EALREADY : EINVAL));
-		/* Before revocation is seen. */
-		c.token_fd = revoked;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 &&
-		    errno == (role ? EPERM : EINVAL));
-		/* Before the images, one or two; a role never has two. */
-		c.token_fd = token; c.executable_fds[0] = -1;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 &&
-		    errno == (role ? EBADF : EINVAL));
-		c.nexec = 2; c.executable_fds[0] = image; c.executable_fds[1] = image2;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EINVAL);
-		/* The second word likewise. */
-		c.nexec = 1; c.executable_fds[1] = 0;
-		c.flags = 0; c.reserved = flags;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EINVAL);
+		s.nimages = 2; s.image_fds[0] = image; s.image_fds[1] = image2;
+		CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
+		s.nimages = 0;
+		CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
+		/* The mode word likewise (its two values excepted). */
+		if (flags != LG_SINGLE_USE && flags != LG_REGISTERED) {
+			s.nimages = 1; s.role = 0; s.mode = flags;
+			CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
+		}
 	}
-	after = token_info(token);
-	CHECK(memcmp(&before, &after, sizeof(before)) == 0);
 
-	/* Controls: the same requests with flags zero. */
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token; c.nexec = 1; c.executable_fds[0] = image;
-	CHECK(op(CAP_AUTH_CONSTRAIN, -1, &c) == -1 && errno == EBADF);
-	CHECK(op(CAP_AUTH_CONSTRAIN, other, &c) == -1 && errno == EPERM);
-	c.token_fd = -1;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EBADF);
-	c.token_fd = used;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EALREADY);
-	c.token_fd = revoked;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EPERM);
-	c.token_fd = token; c.executable_fds[0] = -1;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EBADF);
-	after = token_info(token);
-	CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+	/* Controls: the same requests with role zero. */
+	spec_init(&s, LG_SINGLE_USE);
+	s.nimages = 1; s.image_fds[0] = image;
+	CHECK(auth_grant(-1, &s) == -1 && errno == EBADF);
+	s.image_fds[0] = -1;
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EBADF);
+	s.version = LAUNCH_GRANT_VERSION + 1; s.image_fds[0] = image;
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
+	s.version = LAUNCH_GRANT_VERSION;
+	s.nimages = LAUNCH_GRANT_IMAGES_MAX + 1;
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
 
-	/* Two images, flags zero: accepted, and nothing of it shows in the info. */
-	c.nexec = 2; c.executable_fds[0] = image; c.executable_fds[1] = image2;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0);
-	after = token_info(token);
-	CHECK(memcmp(&before, &after, sizeof(before)) == 0);
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EALREADY);
-	app = (struct cap_authority_application){ token, 0 };
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1 && errno == EINVAL);
-	CHECK(!token_info(token).consumed);
+	/* Two images, role zero: accepted, but never a registration. */
+	s.nimages = 2; s.image_fds[0] = image; s.image_fds[1] = image2;
+	s.mode = LG_REGISTERED;
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
+	s.mode = LG_SINGLE_USE;
+	token = auth_grant(issuer, &s); CHECK(token >= 0);
+	g = token_info(token);
+	CHECK(g.nimages == 2 && g.role == 0 && g.mode == LG_SINGLE_USE &&
+	    !g.installed);
 
-	/* It installs; a refused bit is still EINVAL, a second constraint EALREADY. */
+	/* It installs, pending until it runs a pinned image. */
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
-		CHECK(!info().valid);
+		CHECK(auth_install(token) == 0);
+		CHECK(!info().valid && info().nimages == 2);
 		_exit(0);
 	}
 	wait_ok(child);
-	CHECK(token_info(token).consumed == 1);
-	c.flags = CAP_AUTH_FLAG_RETIRED_FIXED_UID;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EINVAL);
-	c.flags = 0;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EALREADY);
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1 && errno == EALREADY);
-	close(other); close(revoked); close(used); close(token); close(image2); close(image);
+	CHECK(token_info(token).installed == 1);
+	CHECK(auth_install(token) == -1 && errno == EALREADY);
+	close(other); close(token); close(image2); close(image);
 }
 
 /*
  * The supervisor role bit (lg-1).  It is a carrier: this slice makes no
- * dq check, so all that can be seen of a stored role is that the authority
- * cannot be registered as an application.  The kernel lets the holder of
- * the issuer descriptor, in the issuer's prison, set it; nothing here shows
+ * dq check, so what can be seen of a stored role is the grant's own info
+ * and that it cannot be a registration.  The kernel lets the holder of the
+ * issuer descriptor, in the issuer's prison, set it; nothing here shows
  * more than that.
  *
  * - The role needs exactly one image and no other bit.
- * - A role request that fails after validation stores nothing: the token
- *   then takes a plain constraint and registers as an application.
- * - A role authority is written once, shows nothing in its info, refuses
- *   registration without being consumed, takes library directories as a
- *   plain one does, installs, and the pinned image runs with the identity.
- * - Fork shares the authority; there is nothing to derive or widen.
+ * - A role request that fails after validation mints nothing; a plain
+ *   registration of another image then works.
+ * - A role grant shows its role, is never a registration, takes library
+ *   directories as a plain one does, installs, and the pinned image runs
+ *   with its identity.
+ * - Fork shares the grant; there is nothing to derive or widen.
  */
 static void
 supervisor_role_tests(int issuer)
@@ -1808,10 +1788,8 @@ supervisor_role_tests(int issuer)
 		CAP_AUTH_ROLE_DQ_SUPERVISOR | 0x80000000,
 		0x4, 0x8, 0x10,
 	};
-	struct cap_authority_constraint c;
-	struct cap_authority_application app;
-	struct cap_authority_libdirs dirs = { .count = 1 };
-	struct cap_authority_info before, after;
+	struct launch_grant_spec s;
+	struct launch_grant_info g;
 	cap_rights_t rights;
 	int directory, image, image2, plain, token;
 	unsigned i;
@@ -1824,98 +1802,73 @@ supervisor_role_tests(int issuer)
 	CHECK(cap_rights_limit(directory, cap_rights_init(&rights,
 	    CAP_LOOKUP, CAP_READ, CAP_FSTAT)) == 0);
 
-	/* Shapes that are refused, on a token that could take the role. */
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	before = token_info(token);
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token; c.nexec = 1; c.executable_fds[0] = image;
+	/* Shapes that are refused. */
+	spec_init(&s, LG_SINGLE_USE);
+	s.nimages = 1; s.image_fds[0] = image;
 	for (i = 0; i < nitems(refused); i++) {
-		c.flags = refused[i];
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EINVAL);
+		s.role = refused[i];
+		CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
 	}
-	c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR;
-	c.reserved = 1;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EINVAL);
-	c.reserved = 0;
-	c.nexec = 2; c.executable_fds[1] = image2;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EINVAL);
-	c.nexec = 0;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EINVAL);
-	after = token_info(token);
-	CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+	s.role = CAP_AUTH_ROLE_DQ_SUPERVISOR;
+	s.nimages = 2; s.image_fds[1] = image2;
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
+	s.nimages = 0;
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
 
-	/* A role request that fails at its image leaves no role behind. */
-	plain = issue(issuer, CAP_AUTH_MANAGED, 0);
-	memset(&c, 0, sizeof(c));
-	c.token_fd = plain; c.nexec = 1; c.executable_fds[0] = -1;
-	c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EBADF);
-	c.flags = 0; c.executable_fds[0] = image2;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0);
-	app = (struct cap_authority_application){ plain, 0 };
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == 0);
+	/* A role request that fails at its image mints nothing. */
+	s.nimages = 1; s.image_fds[0] = -1;
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EBADF);
+	plain = register_app(issuer, image2); CHECK(plain >= 0);
 	revoke_grant(issuer, plain); /* Withdraws the registration. */
 	close(plain);
 
-	/* The role, set once. */
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token; c.nexec = 1; c.executable_fds[0] = image;
-	c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0);
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EALREADY);
-	c.flags = 0;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EALREADY);
-	after = token_info(token);
-	CHECK(memcmp(&before, &after, sizeof(before)) == 0);
+	/* The role, set at the mint and shown by the grant. */
+	s.image_fds[0] = image;
+	token = auth_grant(issuer, &s); CHECK(token >= 0);
+	g = token_info(token);
+	CHECK(g.role == CAP_AUTH_ROLE_DQ_SUPERVISOR && g.mode == LG_SINGLE_USE &&
+	    g.nimages == 1 && !g.installed);
 
-	/* Not an application; the refusal consumes nothing and is repeatable. */
-	app = (struct cap_authority_application){ token, 0 };
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1 && errno == EINVAL);
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1 && errno == EINVAL);
-	CHECK(!token_info(token).consumed);
+	/* Never a registration; the refusal is repeatable. */
+	s.mode = LG_REGISTERED;
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
+	CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
+	s.mode = LG_SINGLE_USE;
 
-	/* Library directories as for a plain authority (library_directory_tests). */
-	plain = issue(issuer, CAP_AUTH_MANAGED, 0);
-	dirs.token_fd = plain;
-	dirs.directory_fds[0] = directory;
-	c.token_fd = plain; c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR;
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == -1 && errno == EINVAL);
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0);
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == 0);
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == -1 && errno == EINVAL);
+	/* Library directories as for a plain grant (library_directory_tests). */
+	s.nlibdirs = 1; s.libdir_fds[0] = directory;
+	plain = auth_grant(issuer, &s); CHECK(plain >= 0);
+	CHECK(token_info(plain).nlibdirs == 1 &&
+	    token_info(plain).role == CAP_AUTH_ROLE_DQ_SUPERVISOR);
 	revoke_grant(issuer, plain);
 	close(plain);
-	c.token_fd = token;
 
-	/* It installs, and the pinned image runs with the token's identity. */
+	/* It installs, and the pinned image runs with the grant's identity. */
 	snprintf(identity, sizeof(identity), "%ju",
 	    (uintmax_t)token_info(token).identity);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_install(token) == 0);
 		CHECK(!info().valid);
 		execl("/sbin/authority-test", "authority-test", "--nss-attributed",
 		    identity, (char *)NULL);
 		CHECK(0);
 	}
 	wait_ok(child);
-	CHECK(token_info(token).consumed == 1);
-	c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EALREADY);
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &app) == -1 && errno == EALREADY);
+	CHECK(token_info(token).installed == 1);
 	revoke_grant(issuer, token);
 	close(token); close(directory); close(image2); close(image);
 }
 
 /*
  * The role under the two existing rules lg-3 will lean on.  Neither is new:
- * both are the plain authority's behaviour, seen here with the role set.
+ * both are the plain grant's behaviour, seen here with the role set.
  *
  * - Prison: a process that carries the issuer descriptor into a jail cannot
- *   set a role there (EPERM, as for a plain constraint); a refused bit is
- *   still EINVAL first.  The token is untouched and takes the role outside.
- * - Image: the role authority belongs to its one pinned image.  Another
- *   image run under it has no valid authority.
+ *   mint there, with a role or without (EPERM); a refused bit is still
+ *   EINVAL first.  Outside, the same request mints.
+ * - Image: the role grant belongs to its one pinned image.  Another image
+ *   run under it has no valid grant.
  */
 static void
 supervisor_role_boundary_tests(int issuer)
@@ -1928,39 +1881,34 @@ supervisor_role_boundary_tests(int issuer)
 		.hostname = name,
 		.jailname = name
 	};
-	struct cap_authority_constraint c;
-	struct cap_authority_info before, after;
+	struct launch_grant_spec s;
 	int image, token;
 	pid_t child;
 	char identity[32];
 
 	image = open("/sbin/authority-test", O_RDONLY); CHECK(image >= 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	before = token_info(token);
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token; c.nexec = 1; c.executable_fds[0] = image;
+	spec_init(&s, LG_SINGLE_USE);
+	s.nimages = 1; s.image_fds[0] = image;
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
 		CHECK(jail(&prison) > 0);
-		c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EPERM);
-		c.flags = 0;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EPERM);
-		c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR | 0x4;
-		CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == -1 && errno == EINVAL);
+		s.role = CAP_AUTH_ROLE_DQ_SUPERVISOR;
+		CHECK(auth_grant(issuer, &s) == -1 && errno == EPERM);
+		s.role = 0;
+		CHECK(auth_grant(issuer, &s) == -1 && errno == EPERM);
+		s.role = CAP_AUTH_ROLE_DQ_SUPERVISOR | 0x4;
+		CHECK(auth_grant(issuer, &s) == -1 && errno == EINVAL);
 		_exit(0);
 	}
 	wait_ok(child);
-	after = token_info(token);
-	CHECK(memcmp(&before, &after, sizeof(before)) == 0);
-	c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0);
+	s.role = CAP_AUTH_ROLE_DQ_SUPERVISOR;
+	token = auth_grant(issuer, &s); CHECK(token >= 0);
 
 	snprintf(identity, sizeof(identity), "%ju",
 	    (uintmax_t)token_info(token).identity);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_install(token) == 0);
 		execl("/sbin/authority-other", "authority-other",
 		    "--role-other-image", identity, (char *)NULL);
 		CHECK(0);
@@ -1978,9 +1926,9 @@ binding_lifetime_test(void)
 	struct cap_authority_bind binding;
 	int issuer, other, token, pair[2];
 
-	issuer = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(issuer >= 0);
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(other >= 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
+	issuer = auth_issuer(0); CHECK(issuer >= 0);
+	other = auth_issuer(0); CHECK(other >= 0);
+	token = issue(issuer);
 	CHECK(mac_capability_channel_create(pair) == 0);
 	CHECK(token_info(token).references == 1);
 	binding = (struct cap_authority_bind){ token, -1, 0, 0 };
@@ -2058,7 +2006,7 @@ jail_present(int jid)
  * PID 1 and exits, so the socket's credential is the only thing left of
  * it.  Once the token is closed too, the authority must be gone: its
  * executable opens for writing, the tmpfs unmounts and the jail finishes
- * dying, while the socket is still open.  The same after CAP_AUTH_CLEAR
+ * dying, while the socket is still open.  The same after auth_clear(2)
  * by a service that stays alive.
  */
 static void
@@ -2073,8 +2021,7 @@ credential_lifetime_test(int issuer, bool clear)
 	char root[] = "/", name[] = "authority-cred-jail";
 	struct jail prison = { .version = JAIL_API_VERSION, .path = root,
 	    .hostname = name, .jailname = name };
-	struct cap_authority_constraint constraint = { .nexec = 1 };
-	struct cap_authority_libdirs dirs = { .count = 1 };
+	struct launch_grant_spec spec;
 	const char *image_path = "/authority-cred-image";
 	char buf[8192], byte;
 	cap_rights_t rights;
@@ -2114,13 +2061,10 @@ credential_lifetime_test(int issuer, bool clear)
 	    CAP_LOOKUP, CAP_READ, CAP_FSTAT)) == 0);
 
 	image = open(image_path, O_RDONLY); CHECK(image >= 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	constraint.token_fd = token;
-	constraint.executable_fds[0] = image;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
-	dirs.token_fd = token;
-	dirs.directory_fds[0] = directory;
-	CHECK(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs) == 0);
+	spec_init(&spec, LG_SINGLE_USE);
+	spec.nimages = 1; spec.image_fds[0] = image;
+	spec.nlibdirs = 1; spec.libdir_fds[0] = directory;
+	token = auth_grant(issuer, &spec); CHECK(token >= 0);
 	close(directory);
 	close(image);
 	CHECK(open(image_path, O_WRONLY) == -1 && errno == ETXTBSY);
@@ -2130,7 +2074,7 @@ credential_lifetime_test(int issuer, bool clear)
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
 		close(gate[1]);
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_install(token) == 0);
 		CHECK(info().identity == token_info(token).identity);
 		/* The inherited token would keep the authority by itself. */
 		close(token);
@@ -2140,7 +2084,7 @@ credential_lifetime_test(int issuer, bool clear)
 		pass_fd(sp[1], fd);
 		close(fd);
 		if (clear) {
-			CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+			CHECK(auth_clear() == 0);
 			CHECK(write(sp[1], "c", 1) == 1);
 			/* Stay alive until PID 1 has checked, then see EOF. */
 			CHECK(read(gate[0], &byte, 1) == 0);
@@ -2194,10 +2138,8 @@ nss_isolation_test(void)
 	struct sb_nss_request request = { .version = SB_NSS_VERSION,
 	    .operation = SB_NSS_USER_UID, .id = 1000 };
 	struct sb_nss_reply reply;
-	struct cap_authority_info before, after;
+	struct launch_grant_info before, after;
 	struct mac_cap_process_info context, retained;
-	struct cap_authority_constraint constraint = { .nexec = 1 };
-	struct cap_authority_application application;
 	int pair[2], diagnostic, marker, issuer, token, executable;
 	pid_t child;
 	char identity[32];
@@ -2217,18 +2159,13 @@ nss_isolation_test(void)
 	    1000, 5000, &reply) == 0);
 	CHECK(strcmp(reply.name, "isolation-probe") == 0);
 	/* Prove the exact target gains authority on an ordinary exec first. */
-	issuer = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(issuer >= 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
+	issuer = auth_issuer(0); CHECK(issuer >= 0);
 	executable = open("/sbin/authority-other", O_RDONLY); CHECK(executable >= 0);
-	constraint.token_fd = token;
-	constraint.executable_fds[0] = executable;
-	CHECK(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0);
-	application = (struct cap_authority_application){ .token_fd = token };
-	CHECK(op(CAP_AUTH_REGISTER_APP, issuer, &application) == 0);
+	token = register_app(issuer, executable); CHECK(token >= 0);
 	snprintf(identity, sizeof(identity), "%ju", (uintmax_t)token_info(token).identity);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+		CHECK(auth_clear() == 0);
 		closefrom(3);
 		execl("/sbin/authority-other", "authority-other", "--nss-attributed",
 		    identity, (char *)NULL);
@@ -2262,18 +2199,18 @@ run_tests(void)
 	int issuer, other, token, copy, pair[2], pipefd[2], ready[2], status;
 	unsigned misses;
 	pid_t child;
-	struct cap_authority_info before, after;
+	struct launch_grant_info before, after;
 	cap_rights_t rights;
 	char byte = 'x';
 
 	CHECK(getpid() == 1);
 	CHECK(!info().valid);
-	issuer = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	issuer = auth_issuer(0);
 	CHECK(issuer >= 0);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
 		CHECK(getuid() == 0);
-		CHECK(op(CAP_AUTH_ISSUER_CREATE, -1, NULL) == -1 && errno == EPERM);
+		CHECK(auth_issuer(0) == -1 && errno == EPERM);
 		_exit(0);
 	}
 	wait_ok(child);
@@ -2298,16 +2235,16 @@ run_tests(void)
 	supervisor_role_boundary_tests(issuer);
 	pass("supervisor-role-prison-and-image-rules");
 
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
+	token = issue(issuer);
 	before = token_info(token);
-	CHECK(!before.consumed && !before.revoked && before.references == 1);
+	CHECK(!before.installed && !before.revoked && before.references == 1);
 	copy = dup(token); CHECK(copy >= 0);
-	CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+	CHECK(auth_install(token) == 0);
 	after = info();
-	CHECK(after.valid && after.kind == CAP_AUTH_MANAGED && after.uid == 0);
+	CHECK(after.valid && after.mode == LG_SINGLE_USE && after.nimages == 0);
 	CHECK(after.issuer == before.issuer && after.identity == before.identity);
-	CHECK(op(CAP_AUTH_INSTALL, copy, NULL) == -1 && errno == EALREADY);
-	CHECK(op(CAP_AUTH_INSTALL, issuer, NULL) == -1 && errno == EINVAL);
+	CHECK(auth_install(copy) == -1 && errno == EALREADY);
+	CHECK(auth_install(issuer) == -1 && errno == EINVAL);
 	close(copy);
 	CHECK(token_info(token).references == 2);
 	pass("one-use-object-not-wire-identity");
@@ -2343,7 +2280,7 @@ run_tests(void)
 	bind_to(issuer, token, pair[0]);
 	CHECK(send_one(pair[0], &before, sizeof(before)) == 0);
 	struct mac_capability_recvmsg_v3_args recv = { 0 };
-	struct cap_authority_info payload;
+	struct launch_grant_info payload;
 	recv.message.payload = &payload;
 	recv.message.payload_len = sizeof(payload);
 	for (status = 0; status < 1000; status++) {
@@ -2367,7 +2304,7 @@ run_tests(void)
 
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+		CHECK(auth_clear() == 0);
 		CHECK(send_one(pair[0], &byte, 1) == -1 && errno == EPERM);
 		CHECK(setuid(0) == 0 && !info().valid);
 		CHECK(send_one(pair[0], &byte, 1) == -1 && errno == EPERM);
@@ -2379,24 +2316,33 @@ run_tests(void)
 	CHECK(send_one(pair[0], &byte, 1) == -1 && errno == EPERM);
 	CHECK(token_info(token).revoked);
 	close(pair[0]); close(pair[1]);
-	CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+	CHECK(auth_clear() == 0);
 	CHECK(token_info(token).references == 1);
 	close(token);
 	pass("cached-handle-and-explicit-revocation");
 
-	struct cap_authority_spec retired = {
-	    CAP_AUTH_VERSION, CAP_AUTH_RETIRED_USER, 2101, 0 };
-	CHECK(op(CAP_AUTH_ISSUE, issuer, &retired) == -1 && errno == EINVAL);
+	/*
+	 * The retired user-kind grant has no request shape left (no kind, no
+	 * UID); what remains is that a mint names exactly one known mode.
+	 */
+	{
+		struct launch_grant_spec bad;
+
+		spec_init(&bad, 0);
+		CHECK(auth_grant(issuer, &bad) == -1 && errno == EINVAL);
+		spec_init(&bad, LG_SINGLE_USE | LG_REGISTERED);
+		CHECK(auth_grant(issuer, &bad) == -1 && errno == EINVAL);
+	}
 	pass("retired-user-authority-rejected");
 
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
+	token = issue(issuer);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_install(token) == 0);
 		before = info(); CHECK(before.valid);
 		CHECK(setuid(2101) == 0);
 		CHECK(info().valid && info().identity == before.identity);
-		CHECK(info().kind == CAP_AUTH_MANAGED);
+		CHECK(info().mode == LG_SINGLE_USE);
 		_exit(0);
 	}
 	wait_ok(child); close(token);
@@ -2422,37 +2368,93 @@ run_tests(void)
 	application_loader_test(issuer);
 	pass("application-loader-injection-denial-and-pinned-contents");
 
-	for (status = 0; status < 4; status++) {
-		token = issue(issuer, CAP_AUTH_MANAGED, 0);
-		if (status == 0) CHECK(cap_rights_limit(token,
+	/*
+	 * A grant cannot be laundered to another process.  It is created
+	 * untransferable, close-on-exec (locked) and close-on-fork after one
+	 * fork; the states only tighten.  A grant without CAP_WRITE does not
+	 * install.  Installs happen in fork children: this process keeps none.
+	 */
+	{
+		int sp[2];
+
+		token = issue(issuer);
+		CHECK(cap_rights_limit(token,
 		    cap_rights_init(&rights, CAP_FSTAT)) == 0);
-		if (status == 1) CHECK(syscall(SYS_cap_clofork_limit, token,
+		CHECK(auth_install(token) == -1 && errno == ENOTCAPABLE);
+		CHECK(!token_info(token).installed);
+		close(token);
+		/* Neither state can be loosened. */
+		token = issue(issuer);
+		CHECK(syscall(SYS_cap_cloexec_limit, token, CAP_CLOEXEC_ONCE) ==
+		    -1 && errno == ENOTCAPABLE);
+		CHECK(syscall(SYS_cap_cloexec_limit, token, CAP_CLOEXEC_UNLOCKED) ==
+		    -1 && errno == ENOTCAPABLE);
+		CHECK(syscall(SYS_cap_clofork_limit, token, CAP_CLOFORK_UNLOCKED) ==
+		    -1 && errno == ENOTCAPABLE);
+		CHECK(cap_xfer_limit(token, CAP_XFER_UNLIMITED) == -1 &&
+		    errno == ENOTCAPABLE);
+		/* No SCM_RIGHTS transfer. */
+		CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0);
+		{
+			char cbuf[CMSG_SPACE(sizeof(int))], b = 'f';
+			struct iovec iov = { &b, 1 };
+			struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1,
+			    .msg_control = cbuf, .msg_controllen = sizeof(cbuf) };
+			struct cmsghdr *cmsg;
+
+			memset(cbuf, 0, sizeof(cbuf));
+			cmsg = CMSG_FIRSTHDR(&msg);
+			cmsg->cmsg_level = SOL_SOCKET;
+			cmsg->cmsg_type = SCM_RIGHTS;
+			cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+			memcpy(CMSG_DATA(cmsg), &token, sizeof(int));
+			CHECK(sendmsg(sp[0], &msg, 0) == -1 && errno == ENOTCAPABLE);
+		}
+		close(sp[0]); close(sp[1]);
+		/* The first fork child has it; the next one does not. */
+		for (status = 0; status < 2; status++) {
+			child = fork(); CHECK(child >= 0);
+			if (child == 0) {
+				if (status == 0)
+					CHECK(auth_install(token) == 0);
+				else
+					CHECK(auth_install(token) == -1 &&
+					    errno == EBADF);
+				_exit(0);
+			}
+			wait_ok(child);
+		}
+		CHECK(token_info(token).installed);
+		close(token);
+		/* Locked by the caller before any fork: no child has it. */
+		token = issue(issuer);
+		CHECK(syscall(SYS_cap_clofork_limit, token,
 		    CAP_CLOFORK_LOCKED) == 0);
-		if (status == 2) CHECK(syscall(SYS_cap_cloexec_limit, token,
-		    CAP_CLOEXEC_LOCKED) == 0);
-		if (status == 3) CHECK(syscall(SYS_cap_clofork_limit, token,
-		    CAP_CLOFORK_ONCE) == 0);
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == -1 && errno == ENOTCAPABLE);
-		CHECK(!token_info(token).consumed);
+		child = fork(); CHECK(child >= 0);
+		if (child == 0) {
+			CHECK(auth_install(token) == -1 && errno == EBADF);
+			_exit(0);
+		}
+		wait_ok(child);
+		CHECK(!token_info(token).installed);
 		close(token);
 	}
 	pass("attenuated-tokens-cannot-be-laundered");
 
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(other >= 0);
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
-	struct cap_authority_revoke bad = { token, 0 };
-	CHECK(op(CAP_AUTH_REVOKE, other, &bad) == -1 && errno == EPERM);
+	other = auth_issuer(0); CHECK(other >= 0);
+	token = issue(issuer);
+	CHECK(auth_revoke(other, token) == -1 && errno == EPERM);
 	close(other); close(token);
 	pass("issuers-cannot-revoke-each-other");
 
 	/* The recipient keeps a context, but never a copy of the issuer key. */
-	token = issue(issuer, CAP_AUTH_MANAGED, 0);
+	token = issue(issuer);
 	CHECK(pipe(pipefd) == 0);
 	CHECK(pipe(ready) == 0);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
 		close(pipefd[1]); close(ready[0]); close(issuer);
-		CHECK(op(CAP_AUTH_INSTALL, token, NULL) == 0);
+		CHECK(auth_install(token) == 0);
 		CHECK(info().valid);
 		CHECK(write(ready[1], &byte, 1) == 1);
 		close(ready[1]);
@@ -2846,7 +2848,10 @@ isolation_authority_child(char **argv)
 	int ready = atoi(argv[4]), gate = atoi(argv[5]), authority = atoi(argv[6]);
 	char byte;
 
-	CHECK(op(CAP_AUTH_INSTALL, authority, NULL) == 0);
+	/* Installed by the launcher before exec: a grant descriptor never
+	 * survives exec (CAP_CLOEXEC_LOCKED).  The image-less grant does. */
+	(void)authority;
+	CHECK(info().valid);
 	CHECK(isolation_token_call(token, FI_OP_AUTHORIZE, -1, NULL) == 0);
 	CHECK(pread(file, &byte, 1, 0) == 1 && byte == 's');
 	{
@@ -2858,7 +2863,7 @@ isolation_authority_child(char **argv)
 			/* This token is software-bound, not invocation-bound. Its
 			 * fork heir initially has the same software authority. */
 			CHECK(pread(file, &byte, 1, 0) == 1 && byte == 's');
-			CHECK(op(CAP_AUTH_CLEAR, -1, NULL) == 0);
+			CHECK(auth_clear() == 0);
 			CHECK(isolation_token_call(token, FI_OP_AUTHORIZE, -1, NULL) == -1 && errno == EPERM);
 			errno = 0;
 			result = pread(file, &byte, 1, 0); saved = errno;
@@ -2893,8 +2898,8 @@ isolation_authority_revocation_test(void)
 	int issuer, authority, ctl, file, token = -1, ready[2], gate[2];
 	pid_t child;
 
-	issuer = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(issuer >= 0);
-	authority = issue(issuer, CAP_AUTH_MANAGED, 0);
+	issuer = auth_issuer(0); CHECK(issuer >= 0);
+	authority = issue(issuer);
 	ctl = open("/dev/mac_capability", O_RDWR); CHECK(ctl >= 0);
 	strlcpy(connect.name, "isolation", sizeof(connect.name));
 	CHECK(ioctl(ctl, MAC_CAPABILITY_CONNECT, &connect) == 0); close(ctl);
@@ -2904,7 +2909,6 @@ isolation_authority_revocation_test(void)
 	CHECK(isolation_token_call(connect.fd, FI_OP_MINT, file, &token) == 0);
 	CHECK(token >= 0); bind_to(issuer, authority, token);
 	CHECK(fcntl(token, F_SETFD, 0) == 0);
-	CHECK(fcntl(authority, F_SETFD, 0) == 0);
 	CHECK(pipe(ready) == 0 && pipe(gate) == 0);
 	snprintf(args[0], sizeof(args[0]), "%d", token);
 	snprintf(args[1], sizeof(args[1]), "%d", file);
@@ -2914,6 +2918,7 @@ isolation_authority_revocation_test(void)
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
 		close(issuer); close(connect.fd); close(ready[0]); close(gate[1]);
+		CHECK(auth_install(authority) == 0);
 		execl("/sbin/authority-test", "authority-test", "--isolation-authority",
 		    args[0], args[1], args[2], args[3], args[4], NULL);
 		_exit(127);
@@ -2962,11 +2967,14 @@ isolation_invocation_child(char **argv)
 	char byte;
 	pid_t child;
 
-	CHECK(op(CAP_AUTH_INSTALL, authority, NULL) == 0);
+	/* Installed by the launcher before exec: a grant descriptor never
+	 * survives exec (CAP_CLOEXEC_LOCKED).  The image-less grant does. */
+	(void)authority;
+	CHECK(info().valid);
 	/* The issuer uses receive metadata, not this payload, for admission. */
 	CHECK(send_one(channel, "r", 1) == 0);
 	CHECK(read(gate, &byte, 1) == 1);
-	close(channel); close(gate); close(authority);
+	close(channel); close(gate);
 	CHECK(isolation_token_call(token, FI_OP_AUTHORIZE, -1, NULL) == 0);
 	CHECK(pread(file, &byte, 1, 0) == 1 && byte == 's');
 	child = fork(); CHECK(child >= 0);
@@ -2991,13 +2999,13 @@ isolation_invocation_test(void)
 	struct mac_capability_connect_args connect = { 0 };
 	struct mac_capability_recvmsg_v3_args received = { 0 };
 	struct cap_authority_bind_invocation binding = { 0 };
-	struct cap_authority_info software;
+	struct launch_grant_info software;
 	char args[5][32], byte;
 	int issuer, authority, ctl, file, token = -1, channel[2], gate[2], tries;
 	pid_t child;
 
-	issuer = op(CAP_AUTH_ISSUER_CREATE, -1, NULL); CHECK(issuer >= 0);
-	authority = issue(issuer, CAP_AUTH_MANAGED, 0);
+	issuer = auth_issuer(0); CHECK(issuer >= 0);
+	authority = issue(issuer);
 	software = token_info(authority);
 	ctl = open("/dev/mac_capability", O_RDWR); CHECK(ctl >= 0);
 	strlcpy(connect.name, "isolation", sizeof(connect.name));
@@ -3010,7 +3018,6 @@ isolation_invocation_test(void)
 	CHECK(mac_capability_channel_create(channel) == 0);
 	CHECK(pipe(gate) == 0);
 	CHECK(fcntl(token, F_SETFD, 0) == 0);
-	CHECK(fcntl(authority, F_SETFD, 0) == 0);
 	CHECK(fcntl(channel[0], F_SETFD, 0) == 0);
 	snprintf(args[0], sizeof(args[0]), "%d", token);
 	snprintf(args[1], sizeof(args[1]), "%d", file);
@@ -3020,6 +3027,7 @@ isolation_invocation_test(void)
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
 		close(issuer); close(connect.fd); close(channel[1]); close(gate[1]);
+		CHECK(auth_install(authority) == 0);
 		execl("/sbin/authority-test", "authority-test",
 		    "--isolation-invocation", args[0], args[1], args[2],
 		    args[3], args[4], NULL);
@@ -3124,7 +3132,7 @@ main(int argc, char **argv)
 		return (0);
 	}
 	if (argc == 4 && strcmp(argv[1], "--strip-exec") == 0) {
-		struct cap_authority_info image = info();
+		struct launch_grant_info image = info();
 		char byte;
 		CHECK(write(atoi(argv[2]), &image, sizeof(image)) ==
 		    (ssize_t)sizeof(image));

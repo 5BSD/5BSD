@@ -65,6 +65,20 @@
 #define	NA	(-9999)		/* a step that was not reached */
 #define	ERRNO_OF(rv)	((rv) == -1 ? errno : 0)
 
+/*
+ * auth_self(2)'s valid, 0 when the process holds no grant (ENOENT; the old
+ * CAP_AUTH_INFO answered valid 0 there), -1 on any other failure.
+ */
+static int
+grant_valid(void)
+{
+	struct launch_grant_info info;
+
+	if (auth_self(&info) == 0)
+		return ((int)info.valid);
+	return (errno == ENOENT ? 0 : -1);
+}
+
 #define	ROW(what, got, want) do {					\
 	int got_ = (int)(got), want_ = (int)(want);			\
 	ATF_CHECK_EQ_MSG(want_, got_, "%s: got %d (%s), pinned %d (%s)",	\
@@ -570,7 +584,6 @@ getinfo(int fd)
 static void
 nr7_rows(const void *arg __unused, void *resp)
 {
-	struct cap_authority_info auth;
 	struct nr7_res *r = resp;
 	pid_t pid;
 	int fd, pair[2], p[2], v;
@@ -578,10 +591,8 @@ nr7_rows(const void *arg __unused, void *resp)
 	r->xfer_once = r->xfer_none = r->scm_send = r->chan_send = NA;
 	r->child_getinfo = NA;
 	/* An anonymous requester, whatever the test inherited. */
-	(void)cap_process(CAP_AUTH_CLEAR, -1, 0, NULL);
-	memset(&auth, 0, sizeof(auth));
-	r->auth_valid = cap_process(CAP_AUTH_INFO, -1, 0, &auth) == 0 ?
-	    (int)auth.valid : -1;
+	(void)auth_clear();
+	r->auth_valid = grant_valid();
 	fd = -1;
 	r->open = ERRNO_OF(service_open("system.Notify", &fd));
 	if (fd < 0)
@@ -601,7 +612,7 @@ nr7_rows(const void *arg __unused, void *resp)
 		return;
 	pid = fork();
 	if (pid == 0) {
-		(void)cap_process(CAP_AUTH_CLEAR, -1, 0, NULL);
+		(void)auth_clear();
 		v = getinfo(fd);
 		_exit(write(p[1], &v, sizeof(v)) == sizeof(v) ? 0 : 70);
 	}
@@ -673,7 +684,6 @@ struct nr9_res {
 static void
 nr9_rows(const void *arg __unused, void *resp)
 {
-	struct cap_authority_info auth;
 	struct mac_cap_process_info info;
 	struct nr9_res *r = resp;
 	pid_t pid;
@@ -685,10 +695,8 @@ nr9_rows(const void *arg __unused, void *resp)
 	r->approved_status = -1;
 	for (i = 0; i < NR9_NAMES; i++)
 		r->open[i] = NA;
-	r->parent_clear = ERRNO_OF(cap_process(CAP_AUTH_CLEAR, -1, 0, NULL));
-	memset(&auth, 0, sizeof(auth));
-	r->parent_valid = cap_process(CAP_AUTH_INFO, -1, 0, &auth) == 0 ?
-	    (int)auth.valid : -1;
+	r->parent_clear = ERRNO_OF(auth_clear());
+	r->parent_valid = grant_valid();
 	memset(&info, 0, sizeof(info));
 	(void)cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info);
 	r->parent_generation = info.generation;
@@ -710,9 +718,7 @@ nr9_rows(const void *arg __unused, void *resp)
 		(void)cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info);
 		c.child_present = (int)info.present;
 		c.child_generation = info.generation;
-		memset(&auth, 0, sizeof(auth));
-		c.child_valid = cap_process(CAP_AUTH_INFO, -1, 0, &auth) == 0 ?
-		    (int)auth.valid : -1;
+		c.child_valid = grant_valid();
 		for (i = 0; i < NR9_NAMES; i++) {
 			fd = -1;
 			c.open[i] = ERRNO_OF(service_open(nr9_names[i], &fd));
@@ -748,7 +754,7 @@ ATF_TC(route_grants_nothing);
 ATF_TC_HEAD(route_grants_nothing, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "NR9: a parent that holds no "
-	    "software authority (CAP_AUTH_INFO valid 0) installs the "
+	    "software authority (auth_self(2): no valid grant) installs the "
 	    "SwitchBoard route it holds in its child.  The child, an "
 	    "anonymous caller (authority.c svc_authority_resolve), reaches "
 	    "the public system.Notify and system.Sysctl, and gets ENOENT "
@@ -773,7 +779,7 @@ ATF_TC_BODY(route_grants_nothing, tc)
 	    (uintmax_t)r.parent_generation, r.child_clear, r.child_set,
 	    r.child_present, (uintmax_t)r.child_generation, r.child_valid,
 	    r.approved_status);
-	ROW("parent CAP_AUTH_CLEAR", r.parent_clear, 0);
+	ROW("parent auth_clear", r.parent_clear, 0);
 	ROW("parent holds no software authority", r.parent_valid, 0);
 	ROW("parent GET of its SwitchBoard route", r.parent_get, 0);
 	ROW("child CLEAR", r.child_clear, 0);

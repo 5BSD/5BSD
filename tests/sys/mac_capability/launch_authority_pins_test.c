@@ -3,23 +3,27 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * LA0 (launch-authority-reshape.md rev 1.2, section 3): pins on dev of what
- * the authority objects do today, so that the reshape (LA1-LA3) can prove
- * it kept every property it means to keep, and deletes only what the design
- * deletes.  Every case passes on dev; each row is marked with the slice
- * that owns its future:
+ * Launch authority pins (launch-authority-reshape.md rev 1.2, sections 1
+ * and 3).  LA0 pinned on dev what the authority objects did; LA1 replaced
+ * cap_process(2) ops 10-15, 17-21 and 23-26 by the auth_*(2) system calls,
+ * the issuer and grant descriptor types, and the one-step immutable mint,
+ * and deleted the lease and the invocation check.  Each row is marked with
+ * what LA1 did to it, or with the later slice that owns it:
  *
  *   kept by LA1                the property survives the reshape unchanged
- *   rewritten by LA1 (1.7)     the mint shape or a refusal changes in LA1
+ *   rewritten by LA1           the mint shape or an answer changed in LA1
+ *                              (section 1.2, or the stated change 1.7)
+ *   new in LA1                 an auth_*(2) answer LA0 had no op for
  *   deleted by LA2             image-less grants go with the wire identity
- *   deleted by LA1 (lease)     the lease goes with no replacement
  *   rewritten by LA2 (stamp)   identity on the wire becomes the audit token
  *   rewritten by LA3 (binding) bindings become channel properties
  *
- * The cases need a test issuer (cap_process(2) CAP_AUTH_ISSUER_CREATE off
- * PID 1): the stack tier, GENERIC-TEST booted with
- * kern.mac_capability.test_issuer=1 (vm-provider.sh STACK_TIER=1
- * KERNEL_TIER=test PLANE_OFF=1).  Elsewhere they skip as
+ * LA0's lease cases (lease_deadline_revokes, lease_last_close_revokes) are
+ * deleted with the lease (section 1.5): it had no shipped creator.
+ *
+ * The cases need a test issuer (auth_issuer(2) off PID 1): the stack tier,
+ * GENERIC-TEST booted with kern.mac_capability.test_issuer=1 (vm-provider.sh
+ * STACK_TIER=1 KERNEL_TIER=test PLANE_OFF=1).  Elsewhere they skip as
  * DEFERRED_STACK_TIER; on the stack tier itself an issuer that cannot be
  * created is a failure.  The SwitchBoard-level pins of the same design
  * rows (a unit's lookups, the end it is handed) are
@@ -30,12 +34,14 @@
  * (mac_capability_system.c sys_clock_delegated()), is pinned with the
  * mac_ntpd tests, not here (design section 6.3).
  *
- * Waits are on events only: a child's exit, a pipe's end of file, a
- * message on a channel (MAC_CAPABILITY_RECV_F_WAIT), or the kernel's own
- * lease revocation waking a blocked receive.  The images the grants pin are
- * copies of launch_authority_helper in the work directory, which must not
- * be on a nosuid mount: exec selects no authority there (kept behaviour,
- * design section 6.6), so the pins check the mount first.
+ * A grant descriptor crosses one fork (CAP_CLOFORK_ONCE): every case mints
+ * the grant a child installs right before forking that child, and forks
+ * nothing in between.  Waits are on events only: a child's exit, a pipe's
+ * end of file, a message on a channel (MAC_CAPABILITY_RECV_F_WAIT).  The
+ * images the grants pin are copies of launch_authority_helper in the work
+ * directory, which must not be on a nosuid mount: exec selects no
+ * authority there (kept behaviour, design section 6.6), so the pins check
+ * the mount first.
  */
 
 #include <sys/param.h>
@@ -48,11 +54,13 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <libutil.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -82,11 +90,12 @@
 	    want_ > 0 ? strerror(want_) : "-");				\
 } while (0)
 
+/* The CAP_AUTH_BIND* operations stay on cap_process(2) until LA3. */
 static int
-op(int cmd, int fd, void *data)
+bind_op(int cmd, int issuer, void *data)
 {
 
-	return (syscall(SYS_cap_process, cmd, fd, 0, data));
+	return (syscall(SYS_cap_process, cmd, issuer, 0, data));
 }
 
 /*
@@ -114,77 +123,102 @@ require_issuer(const atf_tc_t *tc)
 		    "not anchored (vm-provider.sh STACK_TIER=1 KERNEL_TIER=test "
 		    "PLANE_OFF=1)");
 	}
-	fd = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	fd = auth_issuer(0);
 	if (fd == -1) {
 		if (stack_tier)
 			atf_tc_fail("the stack tier has no test issuer: "
-			    "CAP_AUTH_ISSUER_CREATE: %s", strerror(errno));
+			    "auth_issuer: %s", strerror(errno));
 		atf_tc_skip("DEFERRED_STACK_TIER: no test issuer: "
-		    "CAP_AUTH_ISSUER_CREATE: %s (boot anchored?)",
-		    strerror(errno));
+		    "auth_issuer: %s (boot anchored?)", strerror(errno));
 	}
 	return (fd);
 }
 
-static int
-managed_token(int issuer)
+/* A spec of mode and role pinning image (none when image < 0). */
+static struct launch_grant_spec
+spec_of(uint32_t mode, uint32_t role, int image)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	int token;
+	struct launch_grant_spec spec;
 
-	token = op(CAP_AUTH_ISSUE, issuer, &spec);
-	ATF_REQUIRE_MSG(token >= 0, "CAP_AUTH_ISSUE: %s", strerror(errno));
-	return (token);
+	memset(&spec, 0, sizeof(spec));
+	spec.version = LAUNCH_GRANT_VERSION;
+	spec.mode = mode;
+	spec.role = role;
+	if (image >= 0) {
+		spec.nimages = 1;
+		spec.image_fds[0] = image;
+	}
+	return (spec);
 }
 
-static struct cap_authority_info
-token_info(int token)
+/* auth_grant(2): 0 or its errno; the descriptor in *fd (-1 on error). */
+static int
+mint(int issuer, const struct launch_grant_spec *spec, int *fd)
 {
-	struct cap_authority_info info;
+
+	*fd = auth_grant(issuer, spec);
+	return (ERRNO_OF(*fd));
+}
+
+/* auth_grant(2) of spec, which must succeed. */
+static int
+mint_ok(int issuer, const struct launch_grant_spec *spec)
+{
+	int fd;
+
+	fd = auth_grant(issuer, spec);
+	ATF_REQUIRE_MSG(fd >= 0, "auth_grant: %s", strerror(errno));
+	return (fd);
+}
+
+/* A single-use grant pinning the image open on image, no role. */
+static int
+pinned_grant(int issuer, int image)
+{
+	struct launch_grant_spec spec = spec_of(LG_SINGLE_USE, 0, image);
+
+	return (mint_ok(issuer, &spec));
+}
+
+/* A single-use grant that pins no image (deleted by LA2). */
+static int
+imageless_grant(int issuer)
+{
+	struct launch_grant_spec spec = spec_of(LG_SINGLE_USE, 0, -1);
+
+	return (mint_ok(issuer, &spec));
+}
+
+/* The refusal of spec, with no descriptor left behind. */
+static int
+mint_refused(int issuer, const struct launch_grant_spec *spec)
+{
+	int error, fd;
+
+	error = mint(issuer, spec, &fd);
+	if (fd >= 0)
+		(void)close(fd);
+	return (error);
+}
+
+static struct launch_grant_info
+grant_info(int grant)
+{
+	struct launch_grant_info info;
 
 	memset(&info, 0, sizeof(info));
-	ATF_REQUIRE_MSG(op(CAP_AUTH_TOKEN_INFO, token, &info) == 0,
-	    "CAP_AUTH_TOKEN_INFO: %s", strerror(errno));
+	ATF_REQUIRE_MSG(auth_grant_info(grant, &info) == 0,
+	    "auth_grant_info: %s", strerror(errno));
 	return (info);
 }
 
-static struct cap_authority_info
-self_info(void)
-{
-	struct cap_authority_info info;
-
-	memset(&info, 0, sizeof(info));
-	ATF_REQUIRE_MSG(op(CAP_AUTH_INFO, -1, &info) == 0, "CAP_AUTH_INFO: %s",
-	    strerror(errno));
-	return (info);
-}
-
-/* CAP_AUTH_CONSTRAIN token to the image open on image, with flags. */
+/* auth_self(2) into info (zeroed when there is no grant): 0 or errno. */
 static int
-constrain(int issuer, int token, int image, uint32_t flags)
+self_info(struct launch_grant_info *info)
 {
-	struct cap_authority_constraint c;
 
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token;
-	c.flags = flags;
-	c.nexec = 1;
-	c.executable_fds[0] = image;
-	return (ERRNO_OF(op(CAP_AUTH_CONSTRAIN, issuer, &c)));
-}
-
-/* A managed token constrained to the image open on image (flags 0). */
-static int
-constrained_token(int issuer, int image)
-{
-	int token;
-
-	token = managed_token(issuer);
-	ATF_REQUIRE_MSG(constrain(issuer, token, image, 0) == 0,
-	    "CAP_AUTH_CONSTRAIN: %s", strerror(errno));
-	return (token);
+	memset(info, 0, sizeof(*info));
+	return (ERRNO_OF(auth_self(info)));
 }
 
 /*
@@ -231,7 +265,7 @@ open_image(const char *path)
 	return (fd);
 }
 
-/* GETINFO: the endpoint's binding and lease check comes before anything. */
+/* GETINFO: the endpoint's binding check comes before anything. */
 static int
 probe(int fd)
 {
@@ -241,8 +275,9 @@ probe(int fd)
 	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_GETINFO, &info)));
 }
 
+/* One byte on a channel end, carrying the descriptors in fds. */
 static int
-send_byte(int fd)
+send_fds(int fd, const int *fds, unsigned nfds)
 {
 	struct mac_capability_sendmsg_args sa;
 	char byte = 'a';
@@ -250,7 +285,16 @@ send_byte(int fd)
 	memset(&sa, 0, sizeof(sa));
 	sa.payload = &byte;
 	sa.payload_len = 1;
+	sa.fds = fds;
+	sa.nfds = nfds;
 	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa)));
+}
+
+static int
+send_byte(int fd)
+{
+
+	return (send_fds(fd, NULL, 0));
 }
 
 /* Receive one message with its stamps, waiting for it. */
@@ -347,7 +391,33 @@ spawn(int (*fn)(void *), void *arg)
 	return (pid);
 }
 
-/* Send fd to a fresh child over a UNIX socket; the child's answer. */
+/* fn(arg) in a fork child: its int answer, written back over a pipe. */
+static int
+in_child(int (*fn)(int), int arg)
+{
+	pid_t pid;
+	int p[2], v;
+
+	ATF_REQUIRE(pipe(p) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		v = fn(arg);
+		_exit(write(p[1], &v, sizeof(v)) == (ssize_t)sizeof(v) ? 0 :
+		    LA_HELPER_BROKEN);
+	}
+	read_all(p[0], &v, sizeof(v));
+	wait_exit(pid, 0);
+	(void)close(p[0]);
+	(void)close(p[1]);
+	return (v);
+}
+
+/*
+ * Send fd to a fresh child over a UNIX socket; the child's answer, or the
+ * sender's sendmsg(2) errno plus 1000 when the descriptor could not be
+ * sent (the child then answers nothing).
+ */
 static int
 sibling_with_fd(int fd, int (*fn)(int))
 {
@@ -356,7 +426,7 @@ sibling_with_fd(int fd, int (*fn)(int))
 	struct msghdr msg;
 	struct iovec iov;
 	pid_t pid;
-	int got, sp[2], status, v;
+	int error, got, sp[2], v;
 
 	ATF_REQUIRE(socketpair(PF_UNIX, SOCK_STREAM, 0, sp) == 0);
 	pid = fork();
@@ -372,7 +442,7 @@ sibling_with_fd(int fd, int (*fn)(int))
 		msg.msg_control = cbuf;
 		msg.msg_controllen = sizeof(cbuf);
 		if (recvmsg(sp[1], &msg, 0) != 1)
-			_exit(LA_HELPER_BROKEN);
+			_exit(0);	/* the sender gave up */
 		cmsg = CMSG_FIRSTHDR(&msg);
 		if (cmsg == NULL || cmsg->cmsg_type != SCM_RIGHTS)
 			_exit(LA_HELPER_BROKEN);
@@ -395,11 +465,14 @@ sibling_with_fd(int fd, int (*fn)(int))
 	cmsg->cmsg_type = SCM_RIGHTS;
 	cmsg->cmsg_len = CMSG_LEN(sizeof(int));
 	memcpy(CMSG_DATA(cmsg), &fd, sizeof(int));
-	ATF_REQUIRE_MSG(sendmsg(sp[0], &msg, 0) == 1, "sendmsg: %s",
-	    strerror(errno));
+	error = ERRNO_OF(sendmsg(sp[0], &msg, 0));
+	if (error != 0) {
+		(void)close(sp[0]);	/* the child's recvmsg sees the end */
+		wait_exit(pid, 0);
+		return (1000 + error);
+	}
 	read_all(sp[0], &v, sizeof(v));
-	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
-	ATF_REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	wait_exit(pid, 0);
 	(void)close(sp[0]);
 	return (v);
 }
@@ -411,28 +484,47 @@ sibling_probe(int fd)
 	return (sibling_with_fd(fd, probe));
 }
 
-/* INSTALL in the sibling; its errno, with 1000 added when valid after. */
+/* auth_install(2) here; its errno, with 1000 added when valid after. */
 static int
 install_here(int fd)
 {
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 	int error;
 
-	error = ERRNO_OF(op(CAP_AUTH_INSTALL, fd, NULL));
-	if (op(CAP_AUTH_INFO, -1, &info) == -1)
+	error = ERRNO_OF(auth_install(fd));
+	if (self_info(&info) != 0 && error == 0)
 		return (LA_HELPER_BROKEN);
 	return (error + (info.valid ? 1000 : 0));
 }
 
+/* fcntl(F_GETFD) here: 0 when the descriptor is open, else errno. */
+static int
+fd_open_here(int fd)
+{
+
+	return (fcntl(fd, F_GETFD) == -1 ? errno : 0);
+}
+
+/* fd_open_here(fd) in a fork child of a fork child. */
+static int
+fd_open_in_grandchild(int fd)
+{
+
+	return (in_child(fd_open_here, fd));
+}
+
 /*
- * A child that installs the token, reports once, and with first set
+ * A child that installs the grant, reports once, and with first set
  * executes it as "bound" (announce, gate, chan passed on; next after).
- * With pdeathsig the child sets SIGUSR1 as its parent death signal before
- * the exec.  Without first, the child exits after its report.
+ * With pregate >= 0 the child waits for one byte on it before it installs,
+ * so that the test can act in between without forking another child
+ * first.  With pdeathsig the child sets SIGUSR1 as its parent death signal
+ * before the exec.  Without first, the child exits after its report.
  */
 struct exec_arg {
 	int		 token;
 	int		 report;
+	int		 pregate;	/* -1 for none */
 	int		 announce;	/* -1 for none */
 	int		 gate;		/* -1 for none */
 	int		 chan;		/* a channel end to probe, or -1 */
@@ -446,12 +538,14 @@ install_then_exec(void *varg)
 {
 	struct exec_arg *a = varg;
 	struct la_report r;
+	char byte;
 	int sig;
 
-	memset(&r, 0, sizeof(r));
-	r.install = ERRNO_OF(op(CAP_AUTH_INSTALL, a->token, NULL));
-	if (op(CAP_AUTH_INFO, -1, &r.info) == -1)
+	if (a->pregate >= 0 && read(a->pregate, &byte, 1) != 1)
 		return (LA_HELPER_BROKEN);
+	memset(&r, 0, sizeof(r));
+	r.install = ERRNO_OF(auth_install(a->token));
+	r.self = self_info(&r.info);
 	r.pid = getpid();
 	r.issetugid = issetugid();
 	r.probe = a->chan >= 0 ? probe(a->chan) : LA_NA;
@@ -483,9 +577,26 @@ exec_arg_init(struct exec_arg *a, int token, int report)
 	memset(a, 0, sizeof(*a));
 	a->token = token;
 	a->report = report;
-	a->announce = a->gate = a->chan = -1;
+	a->pregate = a->announce = a->gate = a->chan = -1;
 	a->first = NULL;
 	a->next = "-";
+}
+
+/* The kinfo_file type of this process's descriptor fd, or -1. */
+static int
+kinfo_type(int fd)
+{
+	struct kinfo_file *files;
+	int n, type;
+
+	files = kinfo_getfile(getpid(), &n);
+	ATF_REQUIRE_MSG(files != NULL, "kinfo_getfile: %s", strerror(errno));
+	type = -1;
+	for (int i = 0; i < n; i++)
+		if (files[i].kf_fd == fd)
+			type = files[i].kf_type;
+	free(files);
+	return (type);
 }
 
 /* ----------------------------------------------------------------
@@ -493,72 +604,335 @@ exec_arg_init(struct exec_arg *a, int token, int report)
  * ---------------------------------------------------------------- */
 
 /*
- * LA0 pin: kept by LA1.  Today's mint is three steps (ISSUE, CONSTRAIN,
- * REGISTER_APP) on a mutable object; LA1 makes it one immutable step with
- * the same outcome: one image, one role, no registration of a role grant.
- * The errno of a second constraint today is EALREADY.
+ * LA0 pin mint_constrain_once, rewritten by LA1 (section 1.2): the
+ * three-step mint (ISSUE, CONSTRAIN, REGISTER_APP) on a mutable object is
+ * one auth_grant(2) of an immutable grant, with the same outcomes kept: one
+ * image per role, no registration of a role grant, roles combine.  There is
+ * no operation that changes a grant, so LA0's "second constrain is
+ * EALREADY" has no counterpart; a second mint is another grant.  New in
+ * LA1: auth_grant_info(2) reports the mode and the role (TOKEN_INFO showed
+ * neither).
  */
-ATF_TC(mint_constrain_once);
-ATF_TC_HEAD(mint_constrain_once, tc)
+ATF_TC(mint_one_step);
+ATF_TC_HEAD(mint_one_step, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "ISSUE then CONSTRAIN pins a grant to "
-	    "one image with a role; a second CONSTRAIN is EALREADY; "
-	    "REGISTER_APP of a role grant is EINVAL and consumes nothing; "
-	    "the role shows nowhere in TOKEN_INFO");
+	atf_tc_set_md_var(tc, "descr", "auth_grant mints a single-use grant "
+	    "with a role on one image and reports it; a second mint is a new "
+	    "grant; a role needs exactly one image; a registered grant needs "
+	    "one image and no role, is refused a second time for the same "
+	    "image (EEXIST) and cannot be installed (EINVAL)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(mint_constrain_once, tc)
+ATF_TC_BODY(mint_one_step, tc)
 {
-	struct cap_authority_application app;
-	struct cap_authority_info before, after;
-	struct cap_authority_revoke revoke;
+	struct launch_grant_spec spec;
+	struct launch_grant_info info, info2;
+	char pinned[MAXPATHLEN], other[MAXPATHLEN];
+	int image, image2, issuer, g, g2, reg;
+
+	issuer = require_issuer(tc);
+	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
+	copy_image(tc, OTHER_IMAGE, other, sizeof(other));
+	image = open_image(pinned);
+	image2 = open_image(other);
+
+	spec = spec_of(LG_SINGLE_USE, CAP_AUTH_ROLE_DQ_SUPERVISOR, image);
+	ROW("mint a role grant on one image", mint(issuer, &spec, &g), 0);
+	info = grant_info(g);
+	ATF_CHECK(info.issuer != 0 && info.identity != 0);
+	ATF_CHECK_EQ(LG_SINGLE_USE, info.mode);
+	ATF_CHECK_EQ(CAP_AUTH_ROLE_DQ_SUPERVISOR, info.role);
+	ATF_CHECK_EQ(1, info.nimages);
+	ATF_CHECK_EQ(0, info.nlibdirs);
+	ATF_CHECK_EQ(1, info.valid);
+	ATF_CHECK_EQ(0, info.revoked);
+	ATF_CHECK_EQ(0, info.installed);
+	ATF_CHECK_EQ(1, info.references);
+	ATF_CHECK_EQ(0, info.generation);	/* a grant has no generation */
+
+	ROW("mint the same spec again", mint(issuer, &spec, &g2), 0);
+	info2 = grant_info(g2);
+	ATF_CHECK_EQ(info.issuer, info2.issuer);
+	ATF_CHECK_MSG(info.identity != info2.identity,
+	    "a second mint is another grant");
+	(void)close(g2);
+
+	spec = spec_of(LG_SINGLE_USE, CAP_AUTH_ROLE_DQ_SUPERVISOR |
+	    CAP_AUTH_ROLE_DQ_EXECATTACH, image);
+	ROW("roles combine", mint(issuer, &spec, &g2), 0);
+	ATF_CHECK_EQ(CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_DQ_EXECATTACH,
+	    grant_info(g2).role);
+	(void)close(g2);
+
+	spec = spec_of(LG_SINGLE_USE, CAP_AUTH_ROLE_CORE, -1);
+	ROW("a role with no image", mint_refused(issuer, &spec), EINVAL);
+	spec = spec_of(LG_SINGLE_USE, CAP_AUTH_ROLE_CORE, image);
+	spec.nimages = 2;
+	spec.image_fds[1] = image2;
+	ROW("a role with two images", mint_refused(issuer, &spec), EINVAL);
+	spec.role = 0;
+	ROW("two images, no role", mint(issuer, &spec, &g2), 0);
+	ATF_CHECK_EQ(2, grant_info(g2).nimages);
+	(void)close(g2);
+
+	spec = spec_of(LG_REGISTERED, CAP_AUTH_ROLE_SYSTEM, image);
+	ROW("register a role grant", mint_refused(issuer, &spec), EINVAL);
+	spec = spec_of(LG_REGISTERED, 0, -1);
+	ROW("register no image", mint_refused(issuer, &spec), EINVAL);
+	spec = spec_of(LG_REGISTERED, 0, image);
+	spec.nimages = 2;
+	spec.image_fds[1] = image2;
+	ROW("register two images", mint_refused(issuer, &spec), EINVAL);
+
+	spec = spec_of(LG_REGISTERED, 0, image);
+	ROW("register a plain grant", mint(issuer, &spec, &reg), 0);
+	info = grant_info(reg);
+	ATF_CHECK_EQ(LG_REGISTERED, info.mode);
+	ATF_CHECK_EQ(0, info.installed);
+	ATF_CHECK_EQ_MSG(2, info.references, "the descriptor and the "
+	    "application table");
+	ROW("register the image again", mint_refused(issuer, &spec), EEXIST);
+	ROW("install a registered grant", ERRNO_OF(auth_install(reg)), EINVAL);
+	ROW("revoke it", ERRNO_OF(auth_revoke(issuer, reg)), 0);
+	info = grant_info(reg);
+	ATF_CHECK_EQ(1, info.revoked);
+	ATF_CHECK_EQ(0, info.valid);
+	ATF_CHECK_EQ_MSG(1, info.references, "revoked: out of the table");
+	ROW("register the image after the revoke", mint(issuer, &spec, &g2),
+	    0);
+	(void)close(g2);
+
+	(void)close(reg);
+	(void)close(g);
+	(void)close(image2);
+	(void)close(image);
+	(void)close(issuer);
+}
+
+/*
+ * New in LA1: auth_grant(2) refusals.  The shape of the request is
+ * refused (EINVAL) before any descriptor in it is examined; then the
+ * issuer, the images and the library directories, in that order.
+ */
+ATF_TC(mint_refusals);
+ATF_TC_HEAD(mint_refusals, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "auth_grant refuses a bad spec shape "
+	    "with EINVAL before looking at descriptors, then a bad issuer "
+	    "(EBADF, EINVAL, ENOTCAPABLE), image (EBADF, EINVAL, ENOTCAPABLE, "
+	    "ETXTBSY) or library directory (EBADF, EINVAL, ENOTCAPABLE), and "
+	    "a bad pointer with EFAULT");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(mint_refusals, tc)
+{
+	static const uint32_t bad_roles[] = { CAP_AUTH_FLAG_RETIRED_FIXED_UID,
+	    0x4, 0x8, 0x10, 0x80, 0x400, 0x80000000 };
+	struct launch_grant_spec spec;
+	cap_rights_t rights;
 	char pinned[MAXPATHLEN];
-	int image, issuer, plain, token;
+	int devnull, dir, g, image, issuer, limited, writer;
 
 	issuer = require_issuer(tc);
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	image = open_image(pinned);
+	devnull = open("/dev/null", O_RDONLY);
+	dir = open("/lib", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(devnull >= 0 && dir >= 0);
 
-	token = managed_token(issuer);
-	before = token_info(token);
-	ATF_CHECK(before.issuer != 0 && before.identity != 0);
-	ATF_CHECK_EQ(CAP_AUTH_MANAGED, before.kind);
-	ATF_CHECK_EQ(0, before.consumed);
-	ATF_CHECK_EQ(0, before.revoked);
-	ATF_CHECK_EQ(1, before.references);
-	ATF_CHECK_EQ(0, before.generation); /* a token has no generation */
+	/* Shape, with a bad issuer: the shape is checked first. */
+	spec = spec_of(LG_SINGLE_USE, 0, image);
+	spec.version = 0;
+	ROW("version 0", mint_refused(-1, &spec), EINVAL);
+	spec.version = LAUNCH_GRANT_VERSION + 1;
+	ROW("a later version", mint_refused(-1, &spec), EINVAL);
+	spec = spec_of(0, 0, image);
+	ROW("no mode", mint_refused(-1, &spec), EINVAL);
+	spec = spec_of(LG_SINGLE_USE | LG_REGISTERED, 0, image);
+	ROW("two modes", mint_refused(-1, &spec), EINVAL);
+	spec = spec_of(0x4, 0, image);
+	ROW("an unknown mode", mint_refused(-1, &spec), EINVAL);
+	spec = spec_of(LG_SINGLE_USE, 0, image);
+	spec.nimages = LAUNCH_GRANT_IMAGES_MAX + 1;
+	ROW("too many images", mint_refused(-1, &spec), EINVAL);
+	spec = spec_of(LG_SINGLE_USE, 0, image);
+	spec.nlibdirs = LAUNCH_GRANT_LIBDIRS_MAX + 1;
+	ROW("too many library directories", mint_refused(-1, &spec), EINVAL);
+	spec = spec_of(LG_SINGLE_USE, 0, -1);
+	spec.nlibdirs = 1;
+	spec.libdir_fds[0] = dir;
+	ROW("library directories without an image", mint_refused(issuer, &spec),
+	    EINVAL);
+	for (size_t i = 0; i < nitems(bad_roles); i++) {
+		spec = spec_of(LG_SINGLE_USE, bad_roles[i], image);
+		ROW("a role bit this kernel does not accept",
+		    mint_refused(-1, &spec), EINVAL);
+	}
+	ROW("the spec at a bad address", ERRNO_OF(auth_grant(issuer,
+	    (const struct launch_grant_spec *)(uintptr_t)1)), EFAULT);
 
-	ROW("constrain role to one image", constrain(issuer, token, image,
-	    CAP_AUTH_ROLE_DQ_SUPERVISOR), 0);
-	ROW("second constrain, same role", constrain(issuer, token, image,
-	    CAP_AUTH_ROLE_DQ_SUPERVISOR), EALREADY);
-	ROW("second constrain, no role", constrain(issuer, token, image, 0),
-	    EALREADY);
-	memset(&app, 0, sizeof(app));
-	app.token_fd = token;
-	ROW("register a role grant", ERRNO_OF(op(CAP_AUTH_REGISTER_APP, issuer,
-	    &app)), EINVAL);
-	ROW("register it again", ERRNO_OF(op(CAP_AUTH_REGISTER_APP, issuer,
-	    &app)), EINVAL);
-	after = token_info(token);
-	ATF_CHECK_EQ_MSG(0, memcmp(&before, &after, sizeof(before)),
-	    "the constraint changed TOKEN_INFO (consumed=%u revoked=%u "
-	    "references=%u)", after.consumed, after.revoked,
-	    after.references);
+	/* The issuer. */
+	spec = spec_of(LG_SINGLE_USE, 0, image);
+	ROW("issuer -1", mint_refused(-1, &spec), EBADF);
+	ROW("/dev/null as the issuer", mint_refused(devnull, &spec), EINVAL);
+	g = pinned_grant(issuer, image);
+	ROW("a grant as the issuer", mint_refused(g, &spec), EINVAL);
+	(void)close(g);
+	limited = dup(issuer);
+	ATF_REQUIRE(limited >= 0);
+	ATF_REQUIRE(cap_rights_limit(limited, cap_rights_init(&rights,
+	    CAP_FSTAT)) == 0);
+	ROW("an issuer without CAP_WRITE", mint_refused(limited, &spec),
+	    ENOTCAPABLE);
+	(void)close(limited);
 
-	/* The contrast: a plain constraint of the same image registers. */
-	plain = constrained_token(issuer, image);
-	app.token_fd = plain;
-	ROW("register a plain grant", ERRNO_OF(op(CAP_AUTH_REGISTER_APP,
-	    issuer, &app)), 0);
-	ATF_CHECK_EQ(1, token_info(plain).consumed);
-	memset(&revoke, 0, sizeof(revoke));
-	revoke.token_fd = plain;
-	ATF_REQUIRE(op(CAP_AUTH_REVOKE, issuer, &revoke) == 0);
-	ATF_CHECK_EQ(1, token_info(plain).revoked);
+	/* The images. */
+	spec.image_fds[0] = -1;
+	ROW("image -1", mint_refused(issuer, &spec), EBADF);
+	spec.image_fds[0] = dir;
+	ROW("a directory as the image", mint_refused(issuer, &spec), EINVAL);
+	spec.image_fds[0] = devnull;
+	ROW("a device as the image", mint_refused(issuer, &spec), EINVAL);
+	limited = dup(image);
+	ATF_REQUIRE(limited >= 0);
+	ATF_REQUIRE(cap_rights_limit(limited, cap_rights_init(&rights,
+	    CAP_READ)) == 0);
+	spec.image_fds[0] = limited;
+	ROW("an image without CAP_FEXECVE", mint_refused(issuer, &spec),
+	    ENOTCAPABLE);
+	(void)close(limited);
+	writer = open(pinned, O_RDWR);
+	ATF_REQUIRE(writer >= 0);
+	spec.image_fds[0] = writer;
+	ROW("an image open for writing", mint_refused(issuer, &spec), EBADF);
+	spec.image_fds[0] = image;
+	ROW("an image someone has open for writing", mint_refused(issuer,
+	    &spec), ETXTBSY);
+	(void)close(writer);
+	ROW("the image once nobody writes it", mint(issuer, &spec, &g), 0);
+	(void)close(g);
 
-	(void)close(plain);
-	(void)close(token);
+	/* The library directories. */
+	spec.nlibdirs = 1;
+	spec.libdir_fds[0] = -1;
+	ROW("library directory -1", mint_refused(issuer, &spec), EBADF);
+	spec.libdir_fds[0] = image;
+	ROW("a file as a library directory", mint_refused(issuer, &spec),
+	    EINVAL);
+	limited = dup(dir);
+	ATF_REQUIRE(limited >= 0);
+	ATF_REQUIRE(cap_rights_limit(limited, cap_rights_init(&rights,
+	    CAP_FSTAT)) == 0);
+	spec.libdir_fds[0] = limited;
+	ROW("a directory without CAP_LOOKUP", mint_refused(issuer, &spec),
+	    ENOTCAPABLE);
+	(void)close(limited);
+	spec.libdir_fds[0] = dir;
+	ROW("a directory", mint(issuer, &spec, &g), 0);
+	ATF_CHECK_EQ(1, grant_info(g).nlibdirs);
+	(void)close(g);
+
+	(void)close(dir);
+	(void)close(devnull);
+	(void)close(image);
+	(void)close(issuer);
+}
+
+/*
+ * New in LA1: the issuer and grant descriptors.  auth_issuer(2) takes no
+ * flags.  Both have their own kinfo_file types.  The stated change 1.7
+ * (rewritten by LA1): a grant is close-on-exec, locked; crosses one fork,
+ * then is close-on-fork, locked; and is never transferable.  Its states
+ * can be tightened, never loosened.  LA0 install_once pinned the bearer
+ * behaviour this replaces.
+ */
+ATF_TC(grant_descriptor);
+ATF_TC_HEAD(grant_descriptor, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "auth_issuer with flags is EINVAL; the "
+	    "issuer and the grant are KF_TYPE_AUTHISSUER and "
+	    "KF_TYPE_LAUNCHGRANT; a grant reaches the first fork child only "
+	    "and not that child's children, is closed at exec, cannot be sent "
+	    "over a UNIX socket or a channel (ENOTCAPABLE), and its propagation "
+	    "states cannot be loosened (ENOTCAPABLE)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(grant_descriptor, tc)
+{
+	struct la_report r;
+	char pinned[MAXPATHLEN];
+	int g, image, issuer, p[2], pair[2];
+	pid_t pid;
+
+	issuer = require_issuer(tc);
+	ROW("auth_issuer with a flag", ERRNO_OF(auth_issuer(1)), EINVAL);
+	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
+	image = open_image(pinned);
+	ATF_REQUIRE(pipe(p) == 0);
+	channel_pair(pair);
+
+	g = pinned_grant(issuer, image);
+	ATF_CHECK_EQ(KF_TYPE_AUTHISSUER, kinfo_type(issuer));
+	ATF_CHECK_EQ(KF_TYPE_LAUNCHGRANT, kinfo_type(g));
+	ATF_CHECK_MSG((fcntl(g, F_GETFD) & FD_CLOEXEC) != 0,
+	    "a fresh grant is not close-on-exec");
+	ROW("loosen close-on-exec", ERRNO_OF(cap_cloexec_limit(g,
+	    CAP_CLOEXEC_ONCE)), ENOTCAPABLE);
+	ROW("loosen close-on-fork", ERRNO_OF(cap_clofork_limit(g,
+	    CAP_CLOFORK_UNLOCKED)), ENOTCAPABLE);
+	ROW("allow transfer", ERRNO_OF(cap_xfer_limit(g, CAP_XFER_ONCE)),
+	    ENOTCAPABLE);
+	ROW("keep close-on-exec locked", ERRNO_OF(cap_cloexec_limit(g,
+	    CAP_CLOEXEC_LOCKED)), 0);
+
+	/* Transfers, before any fork. */
+	ROW("send the grant over a UNIX socket", sibling_with_fd(g,
+	    fd_open_here), 1000 + ENOTCAPABLE);
+	ROW("send the grant on a channel", send_fds(pair[0], &g, 1),
+	    ENOTCAPABLE);
+	(void)close(g);
+
+	/* Fork: the first child has it, not its child; the next has not. */
+	g = pinned_grant(issuer, image);
+	ROW("the first fork child has the grant", in_child(fd_open_here, g), 0);
+	ROW("the second fork child has not", in_child(fd_open_here, g), EBADF);
+	ROW("the grant is still here", fd_open_here(g), 0);
+	(void)close(g);
+	g = pinned_grant(issuer, image);
+	ROW("the first child's own fork child has not",
+	    in_child(fd_open_in_grandchild, g), EBADF);
+	(void)close(g);
+	g = pinned_grant(issuer, image);
+	ROW("tighten close-on-fork", ERRNO_OF(cap_clofork_limit(g,
+	    CAP_CLOFORK_LOCKED)), 0);
+	ROW("locked: no fork child has it", in_child(fd_open_here, g), EBADF);
+	(void)close(g);
+
+	/* Exec: closed, whatever FD_CLOEXEC says. */
+	g = pinned_grant(issuer, image);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (fcntl(g, F_SETFD, 0) != 0 || fcntl(p[1], F_SETFD, 0) != 0)
+			_exit(LA_HELPER_BROKEN);
+		execl(pinned, HELPER, "install", fdstr(p[1]), fdstr(g),
+		    (char *)NULL);
+		_exit(LA_HELPER_BROKEN);
+	}
+	read_report(p[0], &r);
+	wait_exit(pid, 0);
+	ROW("rewritten by LA1 (1.7): install after exec, FD_CLOEXEC cleared",
+	    r.install, EBADF);
+	ROW("the exec'd image holds no grant", r.self, ENOENT);
+	ROW("kept by LA1: an exec without a grant is not set-id", r.issetugid,
+	    0);
+	ATF_CHECK_EQ(0, grant_info(g).installed);
+	(void)close(g);
+
+	(void)close(pair[0]);
+	(void)close(pair[1]);
+	(void)close(p[0]);
+	(void)close(p[1]);
 	(void)close(image);
 	(void)close(issuer);
 }
@@ -569,42 +943,30 @@ ATF_TC_BODY(mint_constrain_once, tc)
 
 /*
  * LA0 pin: kept by LA1 for the one-install rule and its errno (EALREADY,
- * rev 1.2) and for the non-token refusals.  The five attenuation rows and
- * the two bearer rows (a token with its close-on-exec flag cleared installs
- * in the next image; a token passed over a UNIX socket installs in the
- * receiver) are "rewritten by LA1 (1.7)": LA1 refuses the limits on a
- * grant and makes it non-passable, where today the limits are accepted and
- * only INSTALL refuses the attenuated token (ENOTCAPABLE).
+ * rev 1.2) and for the non-grant refusals.  Rewritten by LA1 (1.7): a
+ * second process can no longer be handed the grant at all (it crosses one
+ * fork), the propagation limits are no longer a reason to refuse the
+ * install (the kernel sets the grant's own states), and install needs
+ * CAP_WRITE (section 1.7; LA0 required CAP_READ), so a grant limited to
+ * CAP_FSTAT is still refused with ENOTCAPABLE.  LA0's "install with data"
+ * row has no counterpart: auth_install(2) takes no data argument.
  */
 ATF_TC(install_once);
 ATF_TC_HEAD(install_once, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "INSTALL of a constrained grant succeeds "
-	    "once, in one process; every later INSTALL is EALREADY; a "
-	    "non-token descriptor is EINVAL/EBADF; a token with a propagation "
-	    "limit or reduced rights installs nowhere (ENOTCAPABLE) and stays "
-	    "unconsumed; a token that survived exec, or was passed over a "
-	    "UNIX socket, installs there");
+	atf_tc_set_md_var(tc, "descr", "auth_install of a grant succeeds once, "
+	    "in the first fork child, pending; every later install is "
+	    "EALREADY and the second fork child has no descriptor (EBADF); a "
+	    "descriptor that is not a grant is EINVAL/EBADF; a grant without "
+	    "CAP_WRITE is ENOTCAPABLE and stays uninstalled; a grant whose "
+	    "fork propagation was locked installs here");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(install_once, tc)
 {
-	static const struct {
-		const char	*what;
-		int		 limit;	/* 0 rights, 1 clofork, 2 cloexec */
-		int		 state;
-	} attenuated[] = {
-		{ "rewritten by LA1 (1.7): rights CAP_FSTAT only", 0, 0 },
-		{ "rewritten by LA1 (1.7): clofork locked", 1,
-		    CAP_CLOFORK_LOCKED },
-		{ "rewritten by LA1 (1.7): clofork once", 1, CAP_CLOFORK_ONCE },
-		{ "rewritten by LA1 (1.7): cloexec locked", 2,
-		    CAP_CLOEXEC_LOCKED },
-		{ "rewritten by LA1 (1.7): cloexec once", 2, CAP_CLOEXEC_ONCE },
-	};
 	struct exec_arg a;
 	struct la_report r;
-	struct cap_authority_info tok;
+	struct launch_grant_info tok, self;
 	cap_rights_t rights;
 	char pinned[MAXPATHLEN];
 	int devnull, image, issuer, p[2], token;
@@ -613,9 +975,9 @@ ATF_TC_BODY(install_once, tc)
 	issuer = require_issuer(tc);
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	image = open_image(pinned);
-	token = constrained_token(issuer, image);
-	tok = token_info(token);
 	ATF_REQUIRE(pipe(p) == 0);
+	token = pinned_grant(issuer, image);
+	tok = grant_info(token);
 
 	/* The first install, in a child: pending until the pinned exec. */
 	exec_arg_init(&a, token, p[1]);
@@ -623,99 +985,52 @@ ATF_TC_BODY(install_once, tc)
 	read_report(p[0], &r);
 	wait_exit(pid, 0);
 	ROW("first install", r.install, 0);
+	ROW("auth_self in the installer", r.self, 0);
 	ATF_CHECK_EQ(0, r.info.valid);
 	ATF_CHECK_EQ(tok.identity, r.info.identity);
 	ATF_CHECK_EQ(tok.issuer, r.info.issuer);
-	ATF_CHECK_EQ(CAP_AUTH_MANAGED, r.info.kind);
-	ATF_CHECK_EQ(1, r.info.consumed);
-	ATF_CHECK_EQ(1, token_info(token).consumed);
+	ATF_CHECK_EQ(LG_SINGLE_USE, r.info.mode);
+	ATF_CHECK_EQ(1, r.info.installed);
+	ATF_CHECK_EQ(1, grant_info(token).installed);
 
 	/* The second, in another child, and in this process. */
 	pid = spawn(install_then_exec, &a);
 	read_report(p[0], &r);
 	wait_exit(pid, 0);
-	ROW("second install, another process", r.install, EALREADY);
-	ATF_CHECK_EQ(0, r.info.valid);
-	ATF_CHECK_EQ(0, r.info.identity);
-	ROW("second install, this process", ERRNO_OF(op(CAP_AUTH_INSTALL,
-	    token, NULL)), EALREADY);
-	ATF_CHECK_EQ(0, self_info().valid);
+	ROW("rewritten by LA1 (1.7): second fork child has no descriptor",
+	    r.install, EBADF);
+	ROW("it holds no grant", r.self, ENOENT);
+	ROW("second install, this process", ERRNO_OF(auth_install(token)),
+	    EALREADY);
+	ROW("this process holds no grant", self_info(&self), ENOENT);
 
-	/* Not a token. */
+	/* Not a grant. */
 	devnull = open("/dev/null", O_RDWR);
 	ATF_REQUIRE(devnull >= 0);
-	ROW("install the issuer", ERRNO_OF(op(CAP_AUTH_INSTALL, issuer, NULL)),
-	    EINVAL);
-	ROW("install /dev/null", ERRNO_OF(op(CAP_AUTH_INSTALL, devnull, NULL)),
-	    EINVAL);
-	ROW("install -1", ERRNO_OF(op(CAP_AUTH_INSTALL, -1, NULL)), EBADF);
-	ROW("install with data", ERRNO_OF(op(CAP_AUTH_INSTALL, token, &r)),
-	    EINVAL);
+	ROW("install the issuer", ERRNO_OF(auth_install(issuer)), EINVAL);
+	ROW("install /dev/null", ERRNO_OF(auth_install(devnull)), EINVAL);
+	ROW("install -1", ERRNO_OF(auth_install(-1)), EBADF);
 	(void)close(devnull);
 	(void)close(token);
 
-	/* Attenuated tokens: the limit is accepted, the install refused. */
-	for (size_t i = 0; i < nitems(attenuated); i++) {
-		token = constrained_token(issuer, image);
-		switch (attenuated[i].limit) {
-		case 0:
-			ROW(attenuated[i].what, ERRNO_OF(cap_rights_limit(token,
-			    cap_rights_init(&rights, CAP_FSTAT))), 0);
-			break;
-		case 1:
-			ROW(attenuated[i].what, ERRNO_OF(cap_clofork_limit(token,
-			    attenuated[i].state)), 0);
-			break;
-		default:
-			ROW(attenuated[i].what, ERRNO_OF(cap_cloexec_limit(token,
-			    attenuated[i].state)), 0);
-			break;
-		}
-		ROW(attenuated[i].what, ERRNO_OF(op(CAP_AUTH_INSTALL, token,
-		    NULL)), ENOTCAPABLE);
-		ATF_CHECK_EQ(0, token_info(token).consumed);
-		/* TOKEN_INFO needs only CAP_FSTAT: it still answers. */
-		(void)close(token);
-	}
-
-	/*
-	 * Bearer rows (rewritten by LA1 (1.7)): a token whose close-on-exec
-	 * flag is cleared reaches the next image, which installs it.  The
-	 * exec is an ordinary one (no grant installed): not set-id.
-	 */
-	token = constrained_token(issuer, image);
-	tok = token_info(token);
-	ATF_CHECK_MSG((fcntl(token, F_GETFD) & FD_CLOEXEC) != 0,
-	    "a fresh token is not close-on-exec");
-	pid = fork();
-	ATF_REQUIRE(pid >= 0);
-	if (pid == 0) {
-		if (fcntl(token, F_SETFD, 0) != 0 ||
-		    fcntl(p[1], F_SETFD, 0) != 0)
-			_exit(LA_HELPER_BROKEN);
-		execl(pinned, HELPER, "install", fdstr(p[1]), fdstr(token),
-		    (char *)NULL);
-		_exit(LA_HELPER_BROKEN);
-	}
-	read_report(p[0], &r);
-	wait_exit(pid, 0);
-	ROW("rewritten by LA1 (1.7): install after exec", r.install, 0);
-	ATF_CHECK_EQ(0, r.info.valid);	/* pending: not the pinned exec */
-	ATF_CHECK_EQ(tok.identity, r.info.identity);
-	ATF_CHECK_EQ(1, token_info(token).consumed);
-	ROW("kept by LA1: an exec without a grant is not set-id", r.issetugid,
-	    0);
+	/* Attenuated: rights refused, a locked fork state is not. */
+	token = pinned_grant(issuer, image);
+	ROW("limit to CAP_FSTAT", ERRNO_OF(cap_rights_limit(token,
+	    cap_rights_init(&rights, CAP_FSTAT))), 0);
+	ROW("install a grant without CAP_WRITE", ERRNO_OF(auth_install(token)),
+	    ENOTCAPABLE);
+	ATF_CHECK_EQ(0, grant_info(token).installed);
+	(void)close(token);
+	token = pinned_grant(issuer, image);
+	ROW("lock close-on-fork", ERRNO_OF(cap_clofork_limit(token,
+	    CAP_CLOFORK_LOCKED)), 0);
+	ROW("rewritten by LA1 (1.7): a locked grant installs here",
+	    install_here(token), 0);
+	ATF_CHECK_EQ(1, grant_info(token).installed);
+	ROW("and only once", ERRNO_OF(auth_install(token)), EALREADY);
+	ROW("auth_clear", ERRNO_OF(auth_clear()), 0);
 	(void)close(token);
 
-	/* A token passed over a UNIX socket installs in the receiver. */
-	token = constrained_token(issuer, image);
-	ROW("rewritten by LA1 (1.7): install a token received over SCM_RIGHTS",
-	    sibling_with_fd(token, install_here), 0);
-	ATF_CHECK_EQ(1, token_info(token).consumed);
-	ROW("the sender cannot install it after that", ERRNO_OF(op(
-	    CAP_AUTH_INSTALL, token, NULL)), EALREADY);
-
-	(void)close(token);
 	(void)close(image);
 	(void)close(p[0]);
 	(void)close(p[1]);
@@ -730,11 +1045,11 @@ ATF_TC_BODY(install_once, tc)
  * LA0 pin: kept by LA1 (rev 1.2 section 6.1): with a grant pinned to one
  * image installed, the holder is pending until it executes that image,
  * which is a set-id exec (issetugid 1); valid on it; the exec of another
- * image succeeds and leaves the authority named and invalid (valid 0, same
+ * image succeeds and leaves the grant named and invalid (valid 0, same
  * identity, generation + 1), an ordinary exec (issetugid 0).  The parent
- * death signal is kept across both execs today: kern_exec.c clears it
- * only when the credential changes, which an authority-only set-id exec
- * does not (design section 6.1).
+ * death signal is kept across both execs: kern_exec.c clears it only when
+ * the credential changes, which an authority-only set-id exec does not
+ * (design section 6.1).
  */
 ATF_TC(exec_pin);
 ATF_TC_HEAD(exec_pin, tc)
@@ -743,15 +1058,15 @@ ATF_TC_HEAD(exec_pin, tc)
 	    "installed, the holder is pending until it executes that image "
 	    "(a set-id exec, issetugid 1), valid on it; executing another "
 	    "image, from the pinned one or directly, succeeds as an ordinary "
-	    "exec and leaves the authority named and invalid; the parent "
-	    "death signal survives both execs");
+	    "exec and leaves the grant named and invalid; the parent death "
+	    "signal survives both execs");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(exec_pin, tc)
 {
 	struct exec_arg a;
 	struct la_report pre, pinned_r, other_r;
-	struct cap_authority_info tok;
+	struct launch_grant_info tok;
 	char pinned[MAXPATHLEN], other[MAXPATHLEN];
 	int image, issuer, p[2], token;
 	pid_t pid;
@@ -763,8 +1078,8 @@ ATF_TC_BODY(exec_pin, tc)
 	ATF_REQUIRE(pipe(p) == 0);
 
 	/* Pinned image, then another image from it. */
-	token = constrained_token(issuer, image);
-	tok = token_info(token);
+	token = pinned_grant(issuer, image);
+	tok = grant_info(token);
 	exec_arg_init(&a, token, p[1]);
 	a.first = pinned;
 	a.next = other;
@@ -778,7 +1093,7 @@ ATF_TC_BODY(exec_pin, tc)
 	ROW("install a pinned grant", pre.install, 0);
 	ATF_CHECK_EQ_MSG(0, pre.info.valid, "pending before the exec");
 	ATF_CHECK_EQ(tok.identity, pre.info.identity);
-	ATF_CHECK_EQ(1, pre.info.consumed);
+	ATF_CHECK_EQ(1, pre.info.installed);
 	ROW("the installing process is not set-id", pre.issetugid, 0);
 
 	ATF_CHECK_EQ_MSG(1, pinned_r.info.valid, "valid on the pinned image");
@@ -795,20 +1110,20 @@ ATF_TC_BODY(exec_pin, tc)
 	ROW("exec of another image from the pinned one", other_r.exec_errno,
 	    0);
 	ATF_CHECK_EQ_MSG(0, other_r.info.valid,
-	    "the other image runs with the authority invalid");
+	    "the other image runs with the grant invalid");
 	ATF_CHECK_EQ_MSG(tok.identity, other_r.info.identity,
-	    "the authority stays named");
+	    "the grant stays named");
 	ATF_CHECK_EQ(pinned_r.info.generation + 1, other_r.info.generation);
 	ATF_CHECK_EQ(pre.pid, other_r.pid);
 	ROW("the other image is not set-id", other_r.issetugid, 0);
 	ROW("the other image keeps the parent death signal",
 	    other_r.pdeathsig, SIGUSR1);
-	ATF_CHECK_EQ(1, token_info(token).consumed);
+	ATF_CHECK_EQ(1, grant_info(token).installed);
 	(void)close(token);
 
 	/* Another image directly from the pending state. */
-	token = constrained_token(issuer, image);
-	tok = token_info(token);
+	token = pinned_grant(issuer, image);
+	tok = grant_info(token);
 	exec_arg_init(&a, token, p[1]);
 	a.first = other;
 	pid = spawn(install_then_exec, &a);
@@ -822,7 +1137,7 @@ ATF_TC_BODY(exec_pin, tc)
 	ATF_CHECK_EQ(tok.identity, other_r.info.identity);
 	ATF_CHECK_EQ(pre.info.generation + 1, other_r.info.generation);
 	ROW("another image from pending is not set-id", other_r.issetugid, 0);
-	ATF_CHECK_EQ(1, token_info(token).consumed);
+	ATF_CHECK_EQ(1, grant_info(token).installed);
 
 	(void)close(token);
 	(void)close(image);
@@ -832,15 +1147,14 @@ ATF_TC_BODY(exec_pin, tc)
 }
 
 /*
- * LA0 pin: deleted by LA2 (rev 1.2 section 6.2).  An image-less grant
- * (CONSTRAIN never called, nexec 0) is valid at install and stays valid
- * across the exec of any image, generation unchanged, with no set-id exec.
- * Its one shipped user is SwitchBoard's rc bootstrap grant
+ * LA0 pin: deleted by LA2 (rev 1.2 section 6.2), kept by LA1 (nimages
+ * 0..8).  An image-less grant is valid at install and stays valid across
+ * the exec of any image, generation unchanged, with no set-id exec.  Its
+ * one shipped user is SwitchBoard's rc bootstrap grant
  * (svc_authority_issue_boot(), authority.c; execute.c for the want_console
  * units): the /etc/rc tree executes many images and needs a wire identity
- * that survives them.  Every other unit grant is constrained to its program
- * (svc_authority_constrain_application()) or to its service policy's
- * images.  It lives until the identity moves to the audit token.
+ * that survives them.  It lives until the identity moves to the audit
+ * token.
  */
 ATF_TC(unconstrained_grant_survives_exec);
 ATF_TC_HEAD(unconstrained_grant_survives_exec, tc)
@@ -854,7 +1168,7 @@ ATF_TC_BODY(unconstrained_grant_survives_exec, tc)
 {
 	struct exec_arg a;
 	struct la_report pre, first, second;
-	struct cap_authority_info tok;
+	struct launch_grant_info tok;
 	char pinned[MAXPATHLEN], other[MAXPATHLEN];
 	int issuer, p[2], token;
 	pid_t pid;
@@ -863,8 +1177,9 @@ ATF_TC_BODY(unconstrained_grant_survives_exec, tc)
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	copy_image(tc, OTHER_IMAGE, other, sizeof(other));
 	ATF_REQUIRE(pipe(p) == 0);
-	token = managed_token(issuer);
-	tok = token_info(token);
+	token = imageless_grant(issuer);
+	tok = grant_info(token);
+	ATF_CHECK_EQ(0, tok.nimages);
 	exec_arg_init(&a, token, p[1]);
 	a.first = pinned;
 	a.next = other;
@@ -900,32 +1215,34 @@ ATF_TC_BODY(unconstrained_grant_survives_exec, tc)
  * ---------------------------------------------------------------- */
 
 /*
- * LA0 pin: kept by LA1.  CAP_AUTH_ROLE_DQ_SUPERVISOR is a carrier today:
- * no kernel interface consults it (cap_process(2) says so; sys/dev/dq and
- * kern_dqres.c read no role; the only reader of cap_authority_roles_locked()
- * is the OES process record), so there is no supervisor-only operation to
- * pin as succeeding with the role and refused without it.  What can be
- * pinned is that the role grant installs and runs its pinned image valid
- * exactly as a plain one does, and that the one dq operation a holder can
- * reach, opening /dev/dq, answers the same with and without the role.  The
- * Core role's observable effect (base exclusion of the pinned image) is
- * pinned on this tier by cap_exclusion_test x4_core_exec_sets and
- * x5_x7_other_image_clears; it is not repeated here.
+ * LA0 pin: kept by LA1.  CAP_AUTH_ROLE_DQ_SUPERVISOR is a carrier: no
+ * kernel interface consults it (sys/dev/dq and kern_dqres.c read no role;
+ * the only reader of cap_authority_roles_locked() is the OES process
+ * record), so there is no supervisor-only operation to pin as succeeding
+ * with the role and refused without it.  What is pinned is that the role
+ * grant installs and runs its pinned image valid exactly as a plain one
+ * does, and that the one dq operation a holder can reach, opening /dev/dq,
+ * answers the same with and without the role.  Rewritten by LA1 (section
+ * 1.2): auth_self(2) shows the role, where CAP_AUTH_INFO had no field for
+ * it.  The Core role's observable effect (base exclusion of the pinned
+ * image) is pinned on this tier by cap_exclusion_test x4_core_exec_sets
+ * and x5_x7_other_image_clears.
  */
 ATF_TC(role_dq_supervisor_carried);
 ATF_TC_HEAD(role_dq_supervisor_carried, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "a DQ_SUPERVISOR role grant installs and "
-	    "runs its pinned image valid like a plain grant; INFO shows no "
-	    "role; opening /dev/dq answers the same with and without the "
-	    "role (no kernel interface consults it today)");
+	    "runs its pinned image valid like a plain grant; auth_self shows "
+	    "the role; opening /dev/dq answers the same with and without the "
+	    "role (no kernel interface consults it)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(role_dq_supervisor_carried, tc)
 {
+	struct launch_grant_spec spec;
 	struct exec_arg a;
 	struct la_report pre, with_role, without;
-	struct cap_authority_info tok;
+	struct launch_grant_info tok;
 	char pinned[MAXPATHLEN];
 	int image, issuer, p[2], token;
 	pid_t pid;
@@ -935,10 +1252,9 @@ ATF_TC_BODY(role_dq_supervisor_carried, tc)
 	image = open_image(pinned);
 	ATF_REQUIRE(pipe(p) == 0);
 
-	token = managed_token(issuer);
-	ROW("constrain with the role", constrain(issuer, token, image,
-	    CAP_AUTH_ROLE_DQ_SUPERVISOR), 0);
-	tok = token_info(token);
+	spec = spec_of(LG_SINGLE_USE, CAP_AUTH_ROLE_DQ_SUPERVISOR, image);
+	token = mint_ok(issuer, &spec);
+	tok = grant_info(token);
 	exec_arg_init(&a, token, p[1]);
 	a.first = pinned;
 	pid = spawn(install_then_exec, &a);
@@ -949,13 +1265,13 @@ ATF_TC_BODY(role_dq_supervisor_carried, tc)
 	ATF_CHECK_EQ(0, pre.info.valid);
 	ATF_CHECK_EQ(1, with_role.info.valid);
 	ATF_CHECK_EQ(tok.identity, with_role.info.identity);
-	ATF_CHECK_EQ(CAP_AUTH_MANAGED, with_role.info.kind);
-	ATF_CHECK_EQ(0, with_role.info.uid);
+	ROW("rewritten by LA1: auth_self shows the role", with_role.info.role,
+	    CAP_AUTH_ROLE_DQ_SUPERVISOR);
 	ROW("the role image is set-id like a plain one", with_role.issetugid,
 	    1);
 	(void)close(token);
 
-	token = constrained_token(issuer, image);
+	token = pinned_grant(issuer, image);
 	exec_arg_init(&a, token, p[1]);
 	a.first = pinned;
 	pid = spawn(install_then_exec, &a);
@@ -963,10 +1279,10 @@ ATF_TC_BODY(role_dq_supervisor_carried, tc)
 	read_report(p[0], &without);
 	wait_exit(pid, 0);
 	ATF_CHECK_EQ(1, without.info.valid);
+	ATF_CHECK_EQ(0, without.info.role);
 
-	/* The role is invisible in INFO and makes no difference to dq. */
-	ATF_CHECK_EQ(with_role.info.kind, without.info.kind);
-	ATF_CHECK_EQ(with_role.info.uid, without.info.uid);
+	/* The role makes no difference to dq. */
+	ATF_CHECK_EQ(with_role.info.mode, without.info.mode);
 	ATF_CHECK_EQ(with_role.info.valid, without.info.valid);
 	ATF_CHECK_EQ(with_role.issetugid, without.issetugid);
 	ATF_CHECK_EQ_MSG(without.dq_open, with_role.dq_open,
@@ -988,15 +1304,18 @@ ATF_TC_BODY(role_dq_supervisor_carried, tc)
 /*
  * LA0 pin: kept by LA1 (auth_revoke).  The holder is the pinned image,
  * valid (its announcement carries a valid stamp); the test revokes while
- * it waits, and the image reports what it sees.
+ * it waits, and the image reports what it sees.  New in LA1: the
+ * descriptor refusals of auth_revoke(2).
  */
 ATF_TC(revoke);
 ATF_TC_HEAD(revoke, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "after REVOKE the holder's INFO reports "
-	    "valid 0 and revoked 1 with the identity kept, TOKEN_INFO reports "
-	    "revoked, a later INSTALL is EPERM; another issuer cannot revoke "
-	    "it (EPERM); an unconsumed revoked token never installs");
+	atf_tc_set_md_var(tc, "descr", "after auth_revoke the holder's auth_self "
+	    "reports valid 0 and revoked 1 with the identity kept, "
+	    "auth_grant_info reports revoked, a later install is EPERM; "
+	    "another issuer cannot revoke it (EPERM); an uninstalled revoked "
+	    "grant never installs; bad descriptors are EBADF, EINVAL, "
+	    "ENOTCAPABLE");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(revoke, tc)
@@ -1004,22 +1323,22 @@ ATF_TC_BODY(revoke, tc)
 	struct exec_arg a;
 	struct la_report pre, r;
 	struct mac_capability_recvmsg_v3_args rx;
-	struct cap_authority_revoke revoke;
-	struct cap_authority_info tok;
+	struct launch_grant_info tok;
+	cap_rights_t rights;
 	char pinned[MAXPATHLEN], byte;
-	int announce[2], gate[2], image, issuer, other, p[2], token;
+	int announce[2], gate[2], image, issuer, limited, other, p[2], token;
 	pid_t pid;
 
 	issuer = require_issuer(tc);
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	other = auth_issuer(0);
 	ATF_REQUIRE_MSG(other >= 0, "second issuer: %s", strerror(errno));
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	image = open_image(pinned);
 	channel_pair(announce);
 	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
 
-	token = constrained_token(issuer, image);
-	tok = token_info(token);
+	token = pinned_grant(issuer, image);
+	tok = grant_info(token);
 	exec_arg_init(&a, token, p[1]);
 	a.first = pinned;
 	a.announce = announce[0];
@@ -1031,14 +1350,28 @@ ATF_TC_BODY(revoke, tc)
 	ATF_CHECK_EQ_MSG(1, rx.authority.valid, "the holder is valid before");
 	ATF_CHECK_EQ(tok.identity, rx.authority.identity);
 
-	memset(&revoke, 0, sizeof(revoke));
-	revoke.token_fd = token;
-	ROW("revoke through another issuer", ERRNO_OF(op(CAP_AUTH_REVOKE,
-	    other, &revoke)), EPERM);
-	ATF_CHECK_EQ(0, token_info(token).revoked);
-	ROW("revoke", ERRNO_OF(op(CAP_AUTH_REVOKE, issuer, &revoke)), 0);
-	ATF_CHECK_EQ(1, token_info(token).revoked);
-	ROW("revoke again", ERRNO_OF(op(CAP_AUTH_REVOKE, issuer, &revoke)), 0);
+	ROW("revoke through another issuer", ERRNO_OF(auth_revoke(other,
+	    token)), EPERM);
+	ATF_CHECK_EQ(0, grant_info(token).revoked);
+	ROW("revoke with -1 as the issuer", ERRNO_OF(auth_revoke(-1, token)),
+	    EBADF);
+	ROW("revoke -1", ERRNO_OF(auth_revoke(issuer, -1)), EBADF);
+	ROW("revoke with a grant as the issuer", ERRNO_OF(auth_revoke(token,
+	    token)), EINVAL);
+	ROW("revoke the issuer", ERRNO_OF(auth_revoke(issuer, issuer)),
+	    EINVAL);
+	limited = dup(issuer);
+	ATF_REQUIRE(limited >= 0);
+	ATF_REQUIRE(cap_rights_limit(limited, cap_rights_init(&rights,
+	    CAP_FSTAT)) == 0);
+	ROW("revoke through an issuer without CAP_WRITE", ERRNO_OF(
+	    auth_revoke(limited, token)), ENOTCAPABLE);
+	(void)close(limited);
+	ATF_CHECK_EQ(0, grant_info(token).revoked);
+	ROW("revoke", ERRNO_OF(auth_revoke(issuer, token)), 0);
+	ATF_CHECK_EQ(1, grant_info(token).revoked);
+	ATF_CHECK_EQ(0, grant_info(token).valid);
+	ROW("revoke again", ERRNO_OF(auth_revoke(issuer, token)), 0);
 
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &r);
@@ -1046,20 +1379,19 @@ ATF_TC_BODY(revoke, tc)
 	ATF_CHECK_EQ_MSG(0, r.info.valid, "the holder is invalid after revoke");
 	ATF_CHECK_EQ(1, r.info.revoked);
 	ATF_CHECK_EQ_MSG(tok.identity, r.info.identity, "the identity is kept");
-	ATF_CHECK_EQ(1, r.info.consumed);
+	ATF_CHECK_EQ(1, r.info.installed);
 
-	/* A later install of the revoked token, consumed or not. */
-	ROW("install a revoked, consumed token", ERRNO_OF(op(CAP_AUTH_INSTALL,
-	    token, NULL)), EPERM);
+	/* A later install of the revoked grant, installed or not. */
+	ROW("install a revoked, installed grant", ERRNO_OF(auth_install(token)),
+	    EPERM);
 	(void)close(token);
-	token = constrained_token(issuer, image);
-	revoke.token_fd = token;
-	ROW("revoke an unconsumed token", ERRNO_OF(op(CAP_AUTH_REVOKE, issuer,
-	    &revoke)), 0);
-	ROW("install a revoked, unconsumed token", ERRNO_OF(op(CAP_AUTH_INSTALL,
-	    token, NULL)), EPERM);
-	ATF_CHECK_EQ(0, token_info(token).consumed);
-	ATF_CHECK_EQ(1, token_info(token).revoked);
+	token = pinned_grant(issuer, image);
+	ROW("revoke an uninstalled grant", ERRNO_OF(auth_revoke(issuer, token)),
+	    0);
+	ROW("install a revoked, uninstalled grant", ERRNO_OF(
+	    auth_install(token)), EPERM);
+	ATF_CHECK_EQ(0, grant_info(token).installed);
+	ATF_CHECK_EQ(1, grant_info(token).revoked);
 
 	(void)close(token);
 	(void)close(other);
@@ -1080,36 +1412,34 @@ ATF_TC_BODY(revoke, tc)
 /*
  * LA0 pin: rewritten by LA1 (rev 1.2 section 6.4: the directories stay per
  * grant and become part of the one-step mint; the semantics do not
- * change).  Today SET_LIBDIRS is an issuer step after CONSTRAIN, once per
- * grant, and GET_LIBDIR gives the holder of a valid grant a fresh
+ * change).  auth_libdir(2) gives the holder of a valid grant a fresh
  * close-on-exec descriptor for each directory with the rights the issuer
- * held, as rtld reads them.
+ * held, as rtld reads them.  The mint's refusals of library directories
+ * are in mint_refusals; LA0's "set before CONSTRAIN", "set again" and
+ * "GET_LIBDIR with data" rows have no counterpart in a one-step mint
+ * without a data argument.
  */
 ATF_TC(libdirs_per_grant);
 ATF_TC_HEAD(libdirs_per_grant, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "SET_LIBDIRS needs a constrained, "
-	    "unconsumed grant (EINVAL before CONSTRAIN and for a second set, "
-	    "EPERM through another issuer, EINVAL for a count of 0 or more "
-	    "than the maximum); GET_LIBDIR is ENOENT without a valid grant "
-	    "(none, pending) and past the count, EINVAL at the maximum index "
-	    "or with data, and in the pinned image returns a close-on-exec "
-	    "descriptor of the directory with the issuer's rights");
+	atf_tc_set_md_var(tc, "descr", "a grant minted with a library "
+	    "directory reports it; auth_libdir is ENOENT without a valid grant "
+	    "(none, pending) and past the count, EINVAL at the maximum index, "
+	    "and in the pinned image returns a close-on-exec descriptor of the "
+	    "directory with the issuer's rights");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(libdirs_per_grant, tc)
 {
-	struct cap_authority_libdirs dirs;
+	struct launch_grant_spec spec;
 	struct la_libdir_report lr;
 	struct stat st;
 	cap_rights_t rights;
 	char pinned[MAXPATHLEN];
-	int directory, image, issuer, other, p[2], token;
+	int directory, image, issuer, p[2], token, v;
 	pid_t pid;
 
 	issuer = require_issuer(tc);
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
-	ATF_REQUIRE(other >= 0);
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	image = open_image(pinned);
 	directory = open("/lib", O_RDONLY | O_DIRECTORY);
@@ -1119,48 +1449,23 @@ ATF_TC_BODY(libdirs_per_grant, tc)
 	    CAP_LOOKUP, CAP_READ, CAP_FSTAT)) == 0);
 	ATF_REQUIRE(pipe(p) == 0);
 
-	ROW("GET_LIBDIR without a grant", ERRNO_OF(op(CAP_AUTH_GET_LIBDIR, 0,
-	    NULL)), ENOENT);
-	token = managed_token(issuer);
-	memset(&dirs, 0, sizeof(dirs));
-	dirs.token_fd = token;
-	dirs.count = 1;
-	dirs.directory_fds[0] = directory;
-	ROW("set before CONSTRAIN", ERRNO_OF(op(CAP_AUTH_SET_LIBDIRS, issuer,
-	    &dirs)), EINVAL);
-	ROW("constrain", constrain(issuer, token, image, 0), 0);
-	ROW("set through another issuer", ERRNO_OF(op(CAP_AUTH_SET_LIBDIRS,
-	    other, &dirs)), EPERM);
-	dirs.count = 0;
-	ROW("set none", ERRNO_OF(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs)),
-	    EINVAL);
-	dirs.count = CAP_AUTH_LIBDIR_MAX + 1;
-	ROW("set more than the maximum", ERRNO_OF(op(CAP_AUTH_SET_LIBDIRS,
-	    issuer, &dirs)), EINVAL);
-	dirs.count = 1;
-	dirs.reserved = 1;
-	ROW("set with a reserved bit", ERRNO_OF(op(CAP_AUTH_SET_LIBDIRS,
-	    issuer, &dirs)), EINVAL);
-	dirs.reserved = 0;
-	dirs.directory_fds[0] = image;
-	ROW("set a file, not a directory", ERRNO_OF(op(CAP_AUTH_SET_LIBDIRS,
-	    issuer, &dirs)), EINVAL);
-	dirs.directory_fds[0] = directory;
-	ROW("set", ERRNO_OF(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs)), 0);
-	ROW("set again", ERRNO_OF(op(CAP_AUTH_SET_LIBDIRS, issuer, &dirs)),
-	    EINVAL);
-	ATF_CHECK_EQ(0, token_info(token).consumed);
+	ROW("auth_libdir without a grant", ERRNO_OF(auth_libdir(0)), ENOENT);
+	ROW("auth_libdir at the maximum index, without a grant",
+	    ERRNO_OF(auth_libdir(LAUNCH_GRANT_LIBDIRS_MAX)), EINVAL);
+	spec = spec_of(LG_SINGLE_USE, 0, image);
+	spec.nlibdirs = 1;
+	spec.libdir_fds[0] = directory;
+	token = mint_ok(issuer, &spec);
+	ATF_CHECK_EQ(1, grant_info(token).nlibdirs);
 	(void)close(directory);
 
 	/* The pending holder has no valid grant to read them through. */
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
-		int v;
-
-		if (op(CAP_AUTH_INSTALL, token, NULL) != 0)
+		if (auth_install(token) != 0)
 			_exit(LA_HELPER_BROKEN);
-		v = ERRNO_OF(op(CAP_AUTH_GET_LIBDIR, 0, NULL));
+		v = ERRNO_OF(auth_libdir(0));
 		if (write(p[1], &v, sizeof(v)) != (ssize_t)sizeof(v))
 			_exit(LA_HELPER_BROKEN);
 		if (fcntl(p[1], F_SETFD, 0) != 0)
@@ -1168,16 +1473,13 @@ ATF_TC_BODY(libdirs_per_grant, tc)
 		execl(pinned, HELPER, "libdir", fdstr(p[1]), (char *)NULL);
 		_exit(LA_HELPER_BROKEN);
 	}
-	{
-		int v;
-
-		read_all(p[0], &v, sizeof(v));
-		ROW("GET_LIBDIR while pending", v, ENOENT);
-	}
+	read_all(p[0], &v, sizeof(v));
+	ROW("auth_libdir while pending", v, ENOENT);
 	read_all(p[0], &lr, sizeof(lr));
 	wait_exit(pid, 0);
 	ATF_CHECK_EQ(1, lr.info.valid);
-	ROW("GET_LIBDIR 0 in the pinned image", lr.get0, 0);
+	ATF_CHECK_EQ(1, lr.info.nlibdirs);
+	ROW("auth_libdir 0 in the pinned image", lr.get0, 0);
 	ATF_CHECK_EQ_MSG(1, lr.cloexec, "the descriptor is close-on-exec");
 	ATF_CHECK_EQ_MSG(1, lr.is_dir, "the descriptor is a directory");
 	ATF_CHECK_EQ(st.st_dev, lr.dev);
@@ -1185,20 +1487,105 @@ ATF_TC_BODY(libdirs_per_grant, tc)
 	ATF_CHECK_MSG(cap_rights_contains(&rights, &lr.rights) &&
 	    cap_rights_contains(&lr.rights, &rights),
 	    "the descriptor's rights are not the issuer's");
-	ROW("GET_LIBDIR 1, past the count", lr.get1, ENOENT);
-	ROW("GET_LIBDIR at the maximum index", lr.get3, EINVAL);
-	ROW("GET_LIBDIR with data", lr.get_data, EINVAL);
+	ROW("auth_libdir 1, past the count", lr.get1, ENOENT);
+	ROW("auth_libdir at the maximum index", lr.get3, EINVAL);
 
 	(void)close(token);
 	(void)close(image);
-	(void)close(other);
 	(void)close(p[0]);
 	(void)close(p[1]);
 	(void)close(issuer);
 }
 
 /* ----------------------------------------------------------------
- * 7. Bound channel ends
+ * 7. auth_self, auth_grant_info, auth_clear
+ * ---------------------------------------------------------------- */
+
+/* In a child: install fd, then auth_self at a bad address. */
+static int
+self_efault(int fd)
+{
+
+	if (auth_install(fd) != 0)
+		return (LA_HELPER_BROKEN);
+	return (ERRNO_OF(auth_self((struct launch_grant_info *)(uintptr_t)1)));
+}
+
+/* In a child: install fd, auth_clear, then auth_self. */
+static int
+clear_then_self(int fd)
+{
+	struct launch_grant_info info;
+
+	if (auth_install(fd) != 0 || self_info(&info) != 0)
+		return (LA_HELPER_BROKEN);
+	if (auth_clear() != 0)
+		return (LA_HELPER_BROKEN);
+	return (self_info(&info));
+}
+
+/*
+ * New in LA1.  LA0's CAP_AUTH_INFO answered with zeros for a process
+ * without a grant; auth_self(2) answers ENOENT.  auth_clear(2) never
+ * fails.
+ */
+ATF_TC(self_info_clear);
+ATF_TC_HEAD(self_info_clear, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "auth_self is ENOENT without a grant and "
+	    "EFAULT for a bad address with one; auth_grant_info is EBADF, "
+	    "EINVAL, ENOTCAPABLE (no CAP_FSTAT) or EFAULT for bad arguments; "
+	    "auth_clear succeeds with or without a grant and leaves none");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(self_info_clear, tc)
+{
+	struct launch_grant_info info;
+	cap_rights_t rights;
+	char pinned[MAXPATHLEN];
+	int devnull, image, issuer, limited, token;
+
+	issuer = require_issuer(tc);
+	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
+	image = open_image(pinned);
+	devnull = open("/dev/null", O_RDONLY);
+	ATF_REQUIRE(devnull >= 0);
+
+	ROW("auth_self without a grant", self_info(&info), ENOENT);
+	ROW("auth_clear without a grant", ERRNO_OF(auth_clear()), 0);
+	ROW("still none", self_info(&info), ENOENT);
+
+	token = pinned_grant(issuer, image);
+	ROW("auth_self at a bad address", in_child(self_efault, token),
+	    EFAULT);
+	(void)close(token);
+	token = pinned_grant(issuer, image);
+	ROW("auth_clear leaves no grant", in_child(clear_then_self, token),
+	    ENOENT);
+
+	ROW("auth_grant_info of -1", ERRNO_OF(auth_grant_info(-1, &info)),
+	    EBADF);
+	ROW("auth_grant_info of the issuer", ERRNO_OF(auth_grant_info(issuer,
+	    &info)), EINVAL);
+	ROW("auth_grant_info of /dev/null", ERRNO_OF(auth_grant_info(devnull,
+	    &info)), EINVAL);
+	ROW("auth_grant_info at a bad address", ERRNO_OF(auth_grant_info(token,
+	    (struct launch_grant_info *)(uintptr_t)1)), EFAULT);
+	limited = dup(token);
+	ATF_REQUIRE(limited >= 0);
+	ATF_REQUIRE(cap_rights_limit(limited, cap_rights_init(&rights,
+	    CAP_WRITE)) == 0);
+	ROW("auth_grant_info without CAP_FSTAT", ERRNO_OF(auth_grant_info(
+	    limited, &info)), ENOTCAPABLE);
+	(void)close(limited);
+
+	(void)close(token);
+	(void)close(devnull);
+	(void)close(image);
+	(void)close(issuer);
+}
+/* ----------------------------------------------------------------
+ * 8. Bound channel ends (cap_process(2) CAP_AUTH_BIND*, until LA3)
  * ---------------------------------------------------------------- */
 
 /*
@@ -1225,28 +1612,39 @@ ATF_TC_BODY(bind_to_grant, tc)
 	struct exec_arg a;
 	struct la_report pre, r;
 	char pinned[MAXPATHLEN];
-	int image, issuer, other, p[2], pair[2], plain[2], token;
+	int image, issuer, other, p[2], pair[2], plain[2], pregate[2], token;
 	pid_t pid;
 
 	issuer = require_issuer(tc);
-	other = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	other = auth_issuer(0);
 	ATF_REQUIRE(other >= 0);
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	image = open_image(pinned);
-	token = constrained_token(issuer, image);
+	token = pinned_grant(issuer, image);
 	channel_pair(pair);
 	channel_pair(plain);
-	ATF_REQUIRE(pipe(p) == 0);
+	ATF_REQUIRE(pipe(p) == 0 && pipe(pregate) == 0);
 
 	memset(&bind, 0, sizeof(bind));
 	bind.token_fd = token;
 	bind.capability_fd = pair[0];
-	ROW("bind through another issuer", ERRNO_OF(op(CAP_AUTH_BIND, other,
+	ROW("bind through another issuer", ERRNO_OF(bind_op(CAP_AUTH_BIND, other,
 	    &bind)), EPERM);
-	ROW("bind", ERRNO_OF(op(CAP_AUTH_BIND, issuer, &bind)), 0);
-	ROW("bind again", ERRNO_OF(op(CAP_AUTH_BIND, issuer, &bind)),
+	ROW("bind", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer, &bind)), 0);
+	ROW("bind again", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer, &bind)),
 	    EALREADY);
-	ATF_CHECK_EQ(2, token_info(token).references);
+	ATF_CHECK_EQ(2, grant_info(token).references);
+
+	/*
+	 * The holder (the pinned image) is forked first, the only child the
+	 * grant crosses into, and waits before it installs; the siblings
+	 * forked meanwhile have no descriptor of it.
+	 */
+	exec_arg_init(&a, token, p[1]);
+	a.pregate = pregate[0];
+	a.chan = pair[0];
+	a.first = pinned;
+	pid = spawn(install_then_exec, &a);
 
 	/* Nobody holds the grant yet: not this process, not a sibling. */
 	ROW("the issuer's process probes the bound end", probe(pair[0]),
@@ -1257,11 +1655,8 @@ ATF_TC_BODY(bind_to_grant, tc)
 	ROW("the unbound peer end", probe(pair[1]), 0);
 	ROW("an unbound end anywhere", sibling_probe(plain[0]), 0);
 
-	/* The holder (the pinned image) and its tree. */
-	exec_arg_init(&a, token, p[1]);
-	a.chan = pair[0];
-	a.first = pinned;
-	pid = spawn(install_then_exec, &a);
+	/* The holder and its tree. */
+	write_all(pregate[1], "i", 1);
 	read_report(p[0], &pre);
 	read_report(p[0], &r);
 	wait_exit(pid, 0);
@@ -1270,7 +1665,7 @@ ATF_TC_BODY(bind_to_grant, tc)
 	ATF_CHECK_EQ(1, r.info.valid);
 	ROW("the holder probes the bound end", r.probe, 0);
 	ROW("the holder's fork child", r.child_probe, 0);
-	ROW("the fork child after CAP_AUTH_CLEAR", r.cleared_probe, EPERM);
+	ROW("the fork child after auth_clear", r.cleared_probe, EPERM);
 	ROW("the holder sends on it", r.send, 0);
 
 	/* After the holder's exit the grant is still consumed: nobody else. */
@@ -1286,6 +1681,8 @@ ATF_TC_BODY(bind_to_grant, tc)
 	(void)close(other);
 	(void)close(p[0]);
 	(void)close(p[1]);
+	(void)close(pregate[0]);
+	(void)close(pregate[1]);
 	(void)close(issuer);
 }
 
@@ -1316,13 +1713,13 @@ ATF_TC_BODY(bind_to_grant_across_exec, tc)
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	copy_image(tc, OTHER_IMAGE, other, sizeof(other));
 	image = open_image(pinned);
-	token = constrained_token(issuer, image);
+	token = pinned_grant(issuer, image);
 	channel_pair(pair);
 	ATF_REQUIRE(pipe(p) == 0);
 	memset(&bind, 0, sizeof(bind));
 	bind.token_fd = token;
 	bind.capability_fd = pair[0];
-	ROW("bind", ERRNO_OF(op(CAP_AUTH_BIND, issuer, &bind)), 0);
+	ROW("bind", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer, &bind)), 0);
 
 	exec_arg_init(&a, token, p[1]);
 	a.chan = pair[0];
@@ -1385,7 +1782,7 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	issuer = require_issuer(tc);
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	image = open_image(pinned);
-	token = constrained_token(issuer, image);
+	token = pinned_grant(issuer, image);
 	channel_pair(pair);
 	channel_pair(announce);
 	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
@@ -1412,16 +1809,16 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	inv.token_fd = token;
 	inv.capability_fd = pair[0];
 	inv.process_identity = rx.process.identity;
-	ROW("bind with a zero nonce", ERRNO_OF(op(CAP_AUTH_BIND_INVOCATION,
+	ROW("bind with a zero nonce", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
 	inv.process_identity = 0;
 	inv.execution_nonce = rx.message.trailer.nonce;
-	ROW("bind with a zero identity", ERRNO_OF(op(CAP_AUTH_BIND_INVOCATION,
+	ROW("bind with a zero identity", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
 	inv.process_identity = rx.process.identity;
-	ROW("bind to the invocation", ERRNO_OF(op(CAP_AUTH_BIND_INVOCATION,
+	ROW("bind to the invocation", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), 0);
-	ROW("bind again", ERRNO_OF(op(CAP_AUTH_BIND_INVOCATION, issuer, &inv)),
+	ROW("bind again", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION, issuer, &inv)),
 	    EALREADY);
 	ROW("the issuer's process probes it", probe(pair[0]), EPERM);
 
@@ -1463,182 +1860,7 @@ ATF_TC_BODY(bind_to_invocation, tc)
 }
 
 /* ----------------------------------------------------------------
- * 8. Lease
- * ---------------------------------------------------------------- */
-
-/* A blocked receive on fd, in a child; what it returned. */
-static int
-blocked_recv_child(void *varg)
-{
-	struct mac_capability_recvmsg_v3_args rx;
-	int *fds = varg;
-	char byte;
-	int v;
-
-	v = recv_v3(fds[0], &rx, &byte, sizeof(byte));
-	return (write(fds[1], &v, sizeof(v)) == (ssize_t)sizeof(v) ? 0 :
-	    LA_HELPER_BROKEN);
-}
-
-/*
- * LA0 pin: deleted by LA1 (lease).  The lease has no shipped creator
- * (section 0); these two cases record what it does so that its deletion is
- * a known loss: the deadline revokes every bound end (a blocked receive
- * wakes with EPERM; LEASE_CHECK answers EPERM), and so does the last close
- * of the owner or control descriptor.  Issuer revocation of a lease is
- * authority_test_issuer_anchor_test:anchor.
- */
-ATF_TC(lease_deadline_revokes);
-ATF_TC_HEAD(lease_deadline_revokes, tc)
-{
-	atf_tc_set_md_var(tc, "descr", "a lease of one second binds a channel "
-	    "end (LEASE_BIND, once: EALREADY); when its deadline passes a "
-	    "receive blocked on that end returns EPERM, LEASE_CHECK and the "
-	    "end answer EPERM, the unbound peer still works; the owner "
-	    "descriptor is not a control (EINVAL)");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(lease_deadline_revokes, tc)
-{
-	struct cap_authority_lease_create lease;
-	struct cap_authority_lease_bind lb;
-	struct mac_capability_recvmsg_v3_args rx;
-	char byte;
-	int issuer, pair[2];
-
-	issuer = require_issuer(tc);
-	channel_pair(pair);
-	memset(&lease, 0, sizeof(lease));
-	lease.seconds = 0;
-	ROW("a lease of zero seconds", ERRNO_OF(op(CAP_AUTH_LEASE_CREATE,
-	    issuer, &lease)), EINVAL);
-	lease.seconds = CAP_AUTH_LEASE_SECONDS_MAX + 1;
-	ROW("a lease past the maximum", ERRNO_OF(op(CAP_AUTH_LEASE_CREATE,
-	    issuer, &lease)), EINVAL);
-	lease.seconds = 1;	/* the shortest lease the interface grants */
-	ROW("create", ERRNO_OF(op(CAP_AUTH_LEASE_CREATE, issuer, &lease)), 0);
-	ATF_REQUIRE(lease.control_fd >= 0 && lease.owner_fd >= 0);
-	ROW("check a fresh lease", ERRNO_OF(op(CAP_AUTH_LEASE_CHECK,
-	    lease.control_fd, NULL)), 0);
-	ROW("check through the owner descriptor", ERRNO_OF(op(
-	    CAP_AUTH_LEASE_CHECK, lease.owner_fd, NULL)), EINVAL);
-	/* Both descriptors are nailed to this process. */
-	ROW("owner: loosen close-on-fork", ERRNO_OF(cap_clofork_limit(
-	    lease.owner_fd, CAP_CLOFORK_UNLOCKED)), ENOTCAPABLE);
-	ROW("control: loosen close-on-exec", ERRNO_OF(cap_cloexec_limit(
-	    lease.control_fd, CAP_CLOEXEC_UNLOCKED)), ENOTCAPABLE);
-	ROW("control: allow transfer", ERRNO_OF(cap_xfer_limit(
-	    lease.control_fd, CAP_XFER_ONCE)), ENOTCAPABLE);
-
-	memset(&lb, 0, sizeof(lb));
-	lb.lease_fd = lease.owner_fd;
-	lb.capability_fd = pair[0];
-	ROW("bind through the owner descriptor", ERRNO_OF(op(CAP_AUTH_LEASE_BIND,
-	    issuer, &lb)), EINVAL);
-	lb.lease_fd = lease.control_fd;
-	ROW("bind", ERRNO_OF(op(CAP_AUTH_LEASE_BIND, issuer, &lb)), 0);
-	ROW("bind again", ERRNO_OF(op(CAP_AUTH_LEASE_BIND, issuer, &lb)),
-	    EALREADY);
-	ROW("the bound end before the deadline", probe(pair[0]), 0);
-
-	/*
-	 * Wait for the deadline on the event itself: the expiry wakes every
-	 * receiver blocked on a bound end, and the receive answers EPERM
-	 * (so does a receive entered after the deadline: both orders pass).
-	 */
-	ROW("a receive blocked across the deadline", recv_v3(pair[0], &rx,
-	    &byte, sizeof(byte)), EPERM);
-	ROW("check after the deadline", ERRNO_OF(op(CAP_AUTH_LEASE_CHECK,
-	    lease.control_fd, NULL)), EPERM);
-	ROW("the bound end after the deadline", probe(pair[0]), EPERM);
-	ROW("send on the bound end", send_byte(pair[0]), EPERM);
-	ROW("the unbound peer", probe(pair[1]), 0);
-	ROW("bind to an expired lease", ERRNO_OF(op(CAP_AUTH_LEASE_BIND, issuer,
-	    &(struct cap_authority_lease_bind){ .lease_fd = lease.control_fd,
-	    .capability_fd = pair[1] })), EPERM);
-
-	(void)close(pair[0]);
-	(void)close(pair[1]);
-	(void)close(lease.owner_fd);
-	(void)close(lease.control_fd);
-	(void)close(issuer);
-}
-
-/* LA0 pin: deleted by LA1 (lease). */
-ATF_TC(lease_last_close_revokes);
-ATF_TC_HEAD(lease_last_close_revokes, tc)
-{
-	atf_tc_set_md_var(tc, "descr", "closing the owner descriptor revokes "
-	    "the lease (LEASE_CHECK EPERM, bound ends EPERM, a blocked "
-	    "receive wakes with EPERM); closing the control descriptor of "
-	    "another lease revokes it the same way");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(lease_last_close_revokes, tc)
-{
-	struct cap_authority_lease_create lease;
-	struct cap_authority_lease_bind lb;
-	int fds[2], issuer, p[2], pair[2], v;
-	pid_t pid;
-
-	issuer = require_issuer(tc);
-
-	/* The owner's last close, with a receiver blocked on the end. */
-	channel_pair(pair);
-	ATF_REQUIRE(pipe(p) == 0);
-	memset(&lease, 0, sizeof(lease));
-	lease.seconds = CAP_AUTH_LEASE_SECONDS_MAX;
-	ROW("create", ERRNO_OF(op(CAP_AUTH_LEASE_CREATE, issuer, &lease)), 0);
-	memset(&lb, 0, sizeof(lb));
-	lb.lease_fd = lease.control_fd;
-	lb.capability_fd = pair[0];
-	ROW("bind", ERRNO_OF(op(CAP_AUTH_LEASE_BIND, issuer, &lb)), 0);
-	fds[0] = pair[0];
-	fds[1] = p[1];
-	pid = spawn(blocked_recv_child, fds);
-	/*
-	 * Revocation is sticky: whether the child is blocked already or
-	 * receives after this close, its receive answers EPERM.
-	 */
-	ATF_REQUIRE(close(lease.owner_fd) == 0);
-	read_all(p[0], &v, sizeof(v));
-	wait_exit(pid, 0);
-	ROW("a receive across the owner's close", v, EPERM);
-	ROW("check after the owner's close", ERRNO_OF(op(CAP_AUTH_LEASE_CHECK,
-	    lease.control_fd, NULL)), EPERM);
-	ROW("the bound end after the owner's close", probe(pair[0]), EPERM);
-	ROW("the unbound peer", probe(pair[1]), 0);
-	(void)close(lease.control_fd);
-	(void)close(pair[0]);
-	(void)close(pair[1]);
-
-	/* The control's last close. */
-	channel_pair(pair);
-	memset(&lease, 0, sizeof(lease));
-	lease.seconds = CAP_AUTH_LEASE_SECONDS_MAX;
-	ROW("create another", ERRNO_OF(op(CAP_AUTH_LEASE_CREATE, issuer,
-	    &lease)), 0);
-	lb.lease_fd = lease.control_fd;
-	lb.capability_fd = pair[0];
-	ROW("bind it", ERRNO_OF(op(CAP_AUTH_LEASE_BIND, issuer, &lb)), 0);
-	ROW("the bound end", probe(pair[0]), 0);
-	fds[0] = pair[0];
-	pid = spawn(blocked_recv_child, fds);
-	ATF_REQUIRE(close(lease.control_fd) == 0);
-	read_all(p[0], &v, sizeof(v));
-	wait_exit(pid, 0);
-	ROW("a receive across the control's close", v, EPERM);
-	ROW("the bound end after the control's close", probe(pair[0]), EPERM);
-	(void)close(lease.owner_fd);
-	(void)close(pair[0]);
-	(void)close(pair[1]);
-	(void)close(p[0]);
-	(void)close(p[1]);
-	(void)close(issuer);
-}
-
-/* ----------------------------------------------------------------
- * 9. Stamp
+ * 9. Stamp (until LA2)
  * ---------------------------------------------------------------- */
 
 /* An anonymous sender: no grant; one message on chan, then a report. */
@@ -1654,8 +1876,7 @@ anonymous_sender(void *varg)
 	struct la_report r;
 
 	memset(&r, 0, sizeof(r));
-	if (op(CAP_AUTH_INFO, -1, &r.info) == -1)
-		return (LA_HELPER_BROKEN);
+	r.self = self_info(&r.info);
 	r.pid = getpid();
 	r.send = send_byte(a->chan);
 	r.install = r.probe = r.child_probe = r.cleared_probe = r.dq_open =
@@ -1688,8 +1909,7 @@ ATF_TC_HEAD(stamp_names_grant_holder, tc)
 ATF_TC_BODY(stamp_names_grant_holder, tc)
 {
 	struct mac_capability_recvmsg_v3_args rx;
-	struct cap_authority_revoke revoke;
-	struct cap_authority_info tok;
+	struct launch_grant_info tok;
 	struct exec_arg a;
 	struct anon_arg an;
 	struct la_report pre, r;
@@ -1704,8 +1924,8 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
 
 	/* A grant holder: the pinned image announces on the pair. */
-	token = constrained_token(issuer, image);
-	tok = token_info(token);
+	token = pinned_grant(issuer, image);
+	tok = grant_info(token);
 	exec_arg_init(&a, token, p[1]);
 	a.first = pinned;
 	a.next = pinned;
@@ -1731,9 +1951,7 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	 * its next execution (the same pinned image) announces again with
 	 * the grant revoked.
 	 */
-	memset(&revoke, 0, sizeof(revoke));
-	revoke.token_fd = token;
-	ATF_REQUIRE(op(CAP_AUTH_REVOKE, issuer, &revoke) == 0);
+	ATF_REQUIRE(auth_revoke(issuer, token) == 0);
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &r);
 	ATF_CHECK_EQ_MSG(rx.authority.generation, r.info.generation,
@@ -1763,6 +1981,7 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	read_report(p[0], &r);
 	wait_exit(pid, 0);
 	ROW("the anonymous send", r.send, 0);
+	ROW("the anonymous sender holds no grant", r.self, ENOENT);
 	ATF_CHECK_EQ(0, r.info.valid);
 	ATF_REQUIRE_EQ(0, recv_v3(pair[1], &rx, &byte, sizeof(byte)));
 	ATF_CHECK_EQ(pid, rx.process.pid);
@@ -1788,18 +2007,19 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 ATF_TP_ADD_TCS(tp)
 {
 
-	ATF_TP_ADD_TC(tp, mint_constrain_once);
+	ATF_TP_ADD_TC(tp, mint_one_step);
+	ATF_TP_ADD_TC(tp, mint_refusals);
+	ATF_TP_ADD_TC(tp, grant_descriptor);
 	ATF_TP_ADD_TC(tp, install_once);
 	ATF_TP_ADD_TC(tp, exec_pin);
 	ATF_TP_ADD_TC(tp, unconstrained_grant_survives_exec);
 	ATF_TP_ADD_TC(tp, role_dq_supervisor_carried);
 	ATF_TP_ADD_TC(tp, revoke);
 	ATF_TP_ADD_TC(tp, libdirs_per_grant);
+	ATF_TP_ADD_TC(tp, self_info_clear);
 	ATF_TP_ADD_TC(tp, bind_to_grant);
 	ATF_TP_ADD_TC(tp, bind_to_grant_across_exec);
 	ATF_TP_ADD_TC(tp, bind_to_invocation);
-	ATF_TP_ADD_TC(tp, lease_deadline_revokes);
-	ATF_TP_ADD_TC(tp, lease_last_close_revokes);
 	ATF_TP_ADD_TC(tp, stamp_names_grant_holder);
 	return (atf_no_error());
 }

@@ -1178,94 +1178,155 @@ ATF_TC_CLEANUP(observe_connect_gate, tc)
 }
 
 /*
- * Software authority: the constraint words the role will use
+ * Launch grant: the mint words the role will use (auth_grant(2))
  */
 
 static int
-constrain(const struct cap_authority_constraint *c)
+mint(const struct launch_grant_spec *spec)
 {
 
-	return (syscall(SYS_cap_process, CAP_AUTH_CONSTRAIN, -1, 0, c));
+	return (auth_grant(-1, spec));
 }
 
 /*
- * Changed in lg-1: flags carries the role bits.  CAP_AUTH_ROLE_DQ_SUPERVISOR
- * is accepted, so that request now gets as far as the bad issuer
- * descriptor, like the control; this says nothing about who may set it,
- * which needs an issuer (the PID 1 fixture checks that).  Every other bit
- * of flags, the retired 0x1 among them, is still EINVAL.
+ * Changed in lg-1: the role word carries the role bits.
+ * CAP_AUTH_ROLE_DQ_SUPERVISOR is accepted, so that request now gets as far
+ * as the bad issuer descriptor, like the control; this says nothing about
+ * who may set it, which needs an issuer (the PID 1 fixture checks that).
+ * Every other bit of the role word, the retired 0x1 among them, is still
+ * EINVAL.
  * Changed in exec guard BX-1a: CAP_AUTH_ROLE_DQ_EXECATTACH (0x20) and
  * CAP_AUTH_ROLE_EXECGUARD (0x100) are roles too, alone or with the others
  * (a Broker carries DQ_SUPERVISOR | DQ_EXECATTACH).
- * Changes in lg-11k (the reserved word carries the jail).  Every bit of
- * the reserved word is refused with EINVAL.  The check comes before the
- * issuer descriptor is looked at, so any process can ask: the control with
- * both words zero gets as far as the bad issuer descriptor (EBADF).
- * Preserve: nexec of 0 or more than CAP_AUTH_EXEC_MAX is EINVAL.
+ * Changed in LA1 (launch-authority-reshape.md): the three-step mint
+ * (CAP_AUTH_ISSUE, CAP_AUTH_CONSTRAIN, CAP_AUTH_SET_LIBDIRS) is one
+ * auth_grant(2), whose shape is checked before the issuer descriptor is
+ * looked at, so any process can ask: the control gets as far as the bad
+ * issuer descriptor (EBADF).  The constraint's reserved word (lg-11k) is
+ * gone; the version and mode words take its place: any version but
+ * LAUNCH_GRANT_VERSION and any mode but exactly one of LG_SINGLE_USE and
+ * LG_REGISTERED is EINVAL.  nimages above LAUNCH_GRANT_IMAGES_MAX, a role
+ * or registration without exactly one image, library directories above
+ * LAUNCH_GRANT_LIBDIRS_MAX or without an image, are EINVAL; an image-less
+ * grant (nimages 0) is accepted until LA2 (the rc bootstrap grant).
  */
 ATF_TC(constrain_reserved_words);
 ATF_TC_HEAD(constrain_reserved_words, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "CAP_AUTH_CONSTRAIN refuses every "
-	    "bit of flags and of the reserved word with EINVAL before it "
-	    "looks at the issuer");
+	atf_tc_set_md_var(tc, "descr", "auth_grant(2) refuses every "
+	    "unknown bit of the role, version and mode words, and every bad "
+	    "image or library directory count, with EINVAL before it looks "
+	    "at the issuer");
 }
 ATF_TC_BODY(constrain_reserved_words, tc)
 {
-	struct cap_authority_constraint c;
+	struct launch_grant_spec c;
 	int bit, expect;
 
 	memset(&c, 0, sizeof(c));
-	c.token_fd = -1;
-	c.nexec = 1;
-	c.executable_fds[0] = -1;
+	c.version = LAUNCH_GRANT_VERSION;
+	c.mode = LG_SINGLE_USE;
+	c.nimages = 1;
+	c.image_fds[0] = -1;
 	errno = 0;
-	ATF_REQUIRE_EQ(-1, constrain(&c));
+	ATF_REQUIRE_EQ(-1, mint(&c));
 	ATF_REQUIRE_EQ_MSG(EBADF, errno, "control: errno %d", errno);
 
 	for (bit = 0; bit < 32; bit++) {
-		c.flags = 1U << bit;
+		c.role = 1U << bit;
 		errno = 0;
-		ATF_CHECK_EQ(-1, constrain(&c));
-		expect = c.flags == CAP_AUTH_ROLE_DQ_SUPERVISOR ||
-		    c.flags == CAP_AUTH_ROLE_DQ_EXECATTACH ||
-		    c.flags == CAP_AUTH_ROLE_CORE ||
-		    c.flags == CAP_AUTH_ROLE_EXECGUARD ||
-		    c.flags == CAP_AUTH_ROLE_SYSTEM ? EBADF : EINVAL;
-		ATF_CHECK_EQ_MSG(expect, errno, "flags bit %d: errno %d", bit,
+		ATF_CHECK_EQ(-1, mint(&c));
+		expect = c.role == CAP_AUTH_ROLE_DQ_SUPERVISOR ||
+		    c.role == CAP_AUTH_ROLE_DQ_EXECATTACH ||
+		    c.role == CAP_AUTH_ROLE_CORE ||
+		    c.role == CAP_AUTH_ROLE_EXECGUARD ||
+		    c.role == CAP_AUTH_ROLE_SYSTEM ? EBADF : EINVAL;
+		ATF_CHECK_EQ_MSG(expect, errno, "role bit %d: errno %d", bit,
 		    errno);
-		c.flags = 0;
-		c.reserved = 1U << bit;
+		c.role = 0;
+		c.mode = 1U << bit;
 		errno = 0;
-		ATF_CHECK_EQ(-1, constrain(&c));
-		ATF_CHECK_EQ_MSG(EINVAL, errno, "reserved bit %d: errno %d",
+		ATF_CHECK_EQ(-1, mint(&c));
+		expect = c.mode == LG_SINGLE_USE || c.mode == LG_REGISTERED ?
+		    EBADF : EINVAL;
+		ATF_CHECK_EQ_MSG(expect, errno, "mode bit %d: errno %d", bit,
+		    errno);
+		c.mode = LG_SINGLE_USE;
+		c.version = LAUNCH_GRANT_VERSION ^ (1U << bit);
+		errno = 0;
+		ATF_CHECK_EQ(-1, mint(&c));
+		ATF_CHECK_EQ_MSG(EINVAL, errno, "version bit %d: errno %d",
 		    bit, errno);
-		c.reserved = 0;
+		c.version = LAUNCH_GRANT_VERSION;
 	}
+	c.mode = LG_SINGLE_USE | LG_REGISTERED;
+	errno = 0;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ_MSG(EINVAL, errno, "both modes: errno %d", errno);
+	c.mode = LG_SINGLE_USE;
 
 	/* Roles combine: a Broker's pair, Core with the guard's role. */
-	c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_DQ_EXECATTACH;
+	c.role = CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_DQ_EXECATTACH;
 	errno = 0;
-	ATF_CHECK_EQ(-1, constrain(&c));
+	ATF_CHECK_EQ(-1, mint(&c));
 	ATF_CHECK_EQ_MSG(EBADF, errno, "Broker roles: errno %d", errno);
-	c.flags = CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD;
+	c.role = CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD;
 	errno = 0;
-	ATF_CHECK_EQ(-1, constrain(&c));
+	ATF_CHECK_EQ(-1, mint(&c));
 	ATF_CHECK_EQ_MSG(EBADF, errno, "guard roles: errno %d", errno);
-	c.flags = CAP_AUTH_ROLE_EXECGUARD | 0x400;
+	c.role = CAP_AUTH_ROLE_EXECGUARD | 0x400;
 	errno = 0;
-	ATF_CHECK_EQ(-1, constrain(&c));
+	ATF_CHECK_EQ(-1, mint(&c));
 	ATF_CHECK_EQ_MSG(EINVAL, errno, "an unallocated bit: errno %d", errno);
-	c.flags = 0;
+	/* A role belongs to exactly one image, and is never registered. */
+	c.role = CAP_AUTH_ROLE_DQ_SUPERVISOR;
+	c.nimages = 2;
+	c.image_fds[1] = -1;
+	errno = 0;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ_MSG(EINVAL, errno, "a role, two images: errno %d", errno);
+	c.nimages = 0;
+	errno = 0;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ_MSG(EINVAL, errno, "a role, no image: errno %d", errno);
+	c.nimages = 1;
+	c.mode = LG_REGISTERED;
+	errno = 0;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ_MSG(EINVAL, errno, "a registered role: errno %d", errno);
+	c.role = 0;
+	c.nimages = 0;
+	errno = 0;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ_MSG(EINVAL, errno, "registered, no image: errno %d",
+	    errno);
+	c.mode = LG_SINGLE_USE;
 
-	c.nexec = 0;
+	/* Image-less (until LA2): accepted, as far as the issuer. */
 	errno = 0;
-	ATF_CHECK_EQ(-1, constrain(&c));
-	ATF_CHECK_EQ(EINVAL, errno);
-	c.nexec = CAP_AUTH_EXEC_MAX + 1;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ_MSG(EBADF, errno, "no image: errno %d", errno);
+	c.nimages = LAUNCH_GRANT_IMAGES_MAX + 1;
 	errno = 0;
-	ATF_CHECK_EQ(-1, constrain(&c));
+	ATF_CHECK_EQ(-1, mint(&c));
 	ATF_CHECK_EQ(EINVAL, errno);
+
+	/* Library directories: at most three, and only with an image. */
+	c.nimages = 0;
+	c.nlibdirs = 1;
+	c.libdir_fds[0] = -1;
+	errno = 0;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ_MSG(EINVAL, errno, "libdirs, no image: errno %d", errno);
+	c.nimages = 1;
+	c.nlibdirs = LAUNCH_GRANT_LIBDIRS_MAX + 1;
+	errno = 0;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ(EINVAL, errno);
+	c.nlibdirs = LAUNCH_GRANT_LIBDIRS_MAX;
+	errno = 0;
+	ATF_CHECK_EQ(-1, mint(&c));
+	ATF_CHECK_EQ_MSG(EBADF, errno, "three libdirs: errno %d", errno);
 }
 
 /*
@@ -1476,50 +1537,43 @@ static void
 child_authority_info(void *arg __unused, void *result)
 {
 	struct lg_res *res = result;
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 
 	memset(&info, 0xff, sizeof(info));
-	DQT_RR(res->r[0], syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0, &info));
-	res->r[1].rv = info.valid;
-	res->r[2].rv = info.identity != 0;
-	res->id = info.generation;
+	DQT_RR(res->r[0], auth_self(&info));
 }
 
 /*
  * Preserve, lg-5a included.  lg-5a strips a target's software authority at
- * ATTACH; a target without one has nothing to strip, and its generation,
- * which every process has, must not move.  Only PID 1 can issue an
- * authority, so the targets that hold one are in the fixture
- * (authority_boot_helper.c, dq_strip_pins).
+ * ATTACH; a target without one has nothing to strip, and still has none
+ * afterwards.  Only PID 1 can issue an authority, so the targets that hold
+ * one are in the fixture (authority_boot_helper.c, dq_strip_pins).
+ * Changed in LA1: auth_self(2) answers ENOENT for a process without a
+ * grant where CAP_AUTH_INFO answered zeros, so the generation of such a
+ * process is no longer observable and is not compared.
  */
 ATF_TC(attach_without_authority);
 ATF_TC_HEAD(attach_without_authority, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "a target without a software "
-	    "authority reports the same authority state after ATTACH as "
-	    "its parent did before it");
+	atf_tc_set_md_var(tc, "descr", "a target without a launch grant "
+	    "still has none after ATTACH (auth_self(2) ENOENT), as its "
+	    "parent had none before it");
 }
 ATF_TC_BODY(attach_without_authority, tc)
 {
-	struct cap_authority_info before;
+	struct launch_grant_info before;
 	struct dqt_ctl c;
 	struct dqt_achild ch;
 	struct lg_res res;
 
 	LG_ROOT();
 	memset(&before, 0xff, sizeof(before));
-	ATF_REQUIRE_EQ(0, syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0,
-	    &before));
-	ATF_REQUIRE_EQ(0, before.valid);
-	ATF_REQUIRE_EQ(0, before.identity);
+	ATF_REQUIRE_ERRNO(ENOENT, auth_self(&before) == -1);
 	dqt_init(&c);
 	memset(&res, 0xff, sizeof(res));
 	dqt_attach_spawn(&c, &ch, child_authority_info, NULL);
 	dqt_attach_collect(&ch, &res, sizeof(res));
-	CHECK_OK(res.r[0]);
-	ATF_CHECK_EQ(0, res.r[1].rv);
-	ATF_CHECK_EQ(0, res.r[2].rv);
-	ATF_CHECK_EQ(before.generation, res.id);
+	CHECK_ERR(res.r[0], ENOENT);
 	dqt_fini(&c);
 }
 

@@ -117,13 +117,16 @@ ATF_TC_HEAD(inherited_authority, tc)
 }
 ATF_TC_BODY(inherited_authority, tc)
 {
-	struct cap_authority_info info, after;
+	struct launch_grant_info info, after;
 	require_kernel();
-	ATF_REQUIRE(syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0, &info) == 0);
+	if (auth_self(&info) == -1) {
+		ATF_REQUIRE_EQ_MSG(ENOENT, errno, "auth_self: %s", strerror(errno));
+		atf_tc_skip("requires a supervisor-launched test with valid attached authority");
+	}
 	if (info.identity == 0 || info.valid == 0 || info.revoked != 0)
 		atf_tc_skip("requires a supervisor-launched test with valid attached authority");
 	probe(tc);
-	ATF_REQUIRE(syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0, &after) == 0);
+	ATF_REQUIRE(auth_self(&after) == 0);
 	ATF_REQUIRE_EQ(after.identity, info.identity);
 	ATF_REQUIRE_EQ(after.generation, info.generation);
 	ATF_REQUIRE_EQ(after.valid, 1);

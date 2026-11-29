@@ -59,13 +59,6 @@
 
 extern char **environ;
 
-static int
-op(int cmd, int fd, void *data)
-{
-
-	return (syscall(SYS_cap_process, cmd, fd, 0, data));
-}
-
 static void
 helper_path(const atf_tc_t *tc, char *buf, size_t len)
 {
@@ -111,7 +104,7 @@ test_issuer(void)
 	if (sysctlbyname("kern.mac_capability.test_issuer", &enabled, &len,
 	    NULL, 0) != 0 || enabled != 1)
 		return (-1);
-	fd = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	fd = auth_issuer(0);
 	return (fd);
 }
 
@@ -129,24 +122,33 @@ require_issuer(void)
 	return (issuer);
 }
 
-/* A managed token constrained to the image open on fd, with flags. */
+/*
+ * A single-use launch grant (auth_grant(2)) pinned to the image open on
+ * image, with role flags.  -1 with *error set when the mint is refused.
+ * The grant reaches only the first fork child after the mint
+ * (CAP_CLOFORK_ONCE): callers fork that child next.
+ */
+static int
+mint_grant(int issuer, int image, uint32_t flags)
+{
+	struct launch_grant_spec spec;
+
+	memset(&spec, 0, sizeof(spec));
+	spec.version = LAUNCH_GRANT_VERSION;
+	spec.mode = LG_SINGLE_USE;
+	spec.role = flags;
+	spec.nimages = 1;
+	spec.image_fds[0] = image;
+	return (auth_grant(issuer, &spec));
+}
+
 static int
 constrained_token(int issuer, int image, uint32_t flags, int *error)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_constraint c;
 	int token;
 
-	token = op(CAP_AUTH_ISSUE, issuer, &spec);
-	ATF_REQUIRE_MSG(token >= 0, "issue: %s", strerror(errno));
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token;
-	c.flags = flags;
-	c.nexec = 1;
-	c.executable_fds[0] = image;
-	*error = op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0 ? 0 : errno;
+	token = mint_grant(issuer, image, flags);
+	*error = token >= 0 ? 0 : errno;
 	return (token);
 }
 
@@ -186,7 +188,7 @@ run_child(int token, pre_fn pre, void *arg, const char *path, int fd,
 		if (dup2(out[1], STDOUT_FILENO) < 0)
 			_exit(126);
 		e = 0;
-		if (token >= 0 && op(CAP_AUTH_INSTALL, token, NULL) != 0)
+		if (token >= 0 && auth_install(token) != 0)
 			e = errno;
 		if (e == 0 && pre != NULL)
 			e = pre(arg);
@@ -340,22 +342,23 @@ ATF_TC_BODY(script_authority_flags0, tc)
 static int
 clear_then_info(void *arg)
 {
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 
 	(void)arg;
-	if (op(CAP_AUTH_CLEAR, -1, NULL) != 0)
+	if (auth_clear() != 0)
 		return (errno);
 	memset(&info, 0xff, sizeof(info));
-	if (op(CAP_AUTH_INFO, -1, &info) != 0)
-		return (errno);
-	return (info.valid == 0 ? 0 : 200);
+	/* No grant afterwards: ENOENT (the old INFO reported valid 0). */
+	if (auth_self(&info) == 0)
+		return (200);
+	return (errno == ENOENT ? 0 : errno);
 }
 
 ATF_TC(clear_then_info);
 ATF_TC_HEAD(clear_then_info, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "P18: CAP_AUTH_CLEAR then CAP_AUTH_INFO reports valid == 0 (never)");
+	    "P18: auth_clear(2) then auth_self(2) reports no grant (ENOENT) (never)");
 }
 ATF_TC_BODY(clear_then_info, tc)
 {
@@ -465,7 +468,7 @@ p47_case(const atf_tc_t *tc, uint32_t flags, bool want_authority)
 	if (pid == 0) {
 		int e = 0;
 
-		if (s.token >= 0 && op(CAP_AUTH_INSTALL, s.token, NULL) != 0)
+		if (s.token >= 0 && auth_install(s.token) != 0)
 			e = errno;
 		if (e == 0)
 			e = p47_child(&s);
@@ -503,10 +506,10 @@ ATF_TC_BODY(forced_unmount_opath, tc)
 
 /* P48: a failing IS_CHECK under a selected authority leaks nothing. */
 static int
-cap_token_refs(int token, struct cap_authority_info *info)
+cap_token_refs(int token, struct launch_grant_info *info)
 {
 
-	return (op(CAP_AUTH_TOKEN_INFO, token, info));
+	return (auth_grant_info(token, info));
 }
 
 static void
@@ -514,7 +517,7 @@ p48_case(const atf_tc_t *tc, uint32_t flags)
 {
 	char *const argv[] = { __DECONST(char *, HELPER),
 	    __DECONST(char *, "report"), NULL };
-	struct cap_authority_info before, after;
+	struct launch_grant_info before, after;
 	struct run r;
 	char dir[PATH_MAX], file[PATH_MAX], cmd[PATH_MAX + 64];
 	int issuer, image, token, error;
@@ -540,16 +543,18 @@ p48_case(const atf_tc_t *tc, uint32_t flags)
 	ATF_CHECK_EQ(before.valid, after.valid);
 
 	/*
-	 * (b) noexec mount.  A token is installed once (the child of (a)
-	 * consumed it, though its exec failed): constrain a second one.
+	 * (b) noexec mount.  A grant is installed once (the child of (a)
+	 * consumed it, though its exec failed): mint a second one, after
+	 * the mount: mount(8) forks, and a grant reaches only the first
+	 * fork child after its mint.
 	 */
 	close(token);
-	token = constrained_token(issuer, image, flags, &error);
-	ATF_REQUIRE_EQ_MSG(error, 0, "constrain: %s", strerror(error));
-	ATF_REQUIRE(cap_token_refs(token, &before) == 0);
 	ATF_REQUIRE(chmod(file, 0755) == 0);
 	snprintf(cmd, sizeof(cmd), "mount -u -o noexec %s", dir);
 	ATF_REQUIRE_EQ_MSG(system(cmd), 0, "%s", cmd);
+	token = constrained_token(issuer, image, flags, &error);
+	ATF_REQUIRE_EQ_MSG(error, 0, "constrain: %s", strerror(error));
+	ATF_REQUIRE(cap_token_refs(token, &before) == 0);
 	run_child(token, NULL, NULL, file, -1, argv, &r);
 	ATF_CHECK_EQ_MSG(r.exec_errno, EACCES, "noexec: %d", r.exec_errno);
 	ATF_REQUIRE(cap_token_refs(token, &after) == 0);
@@ -1370,37 +1375,30 @@ ATF_TC(x13_x14_role_shapes);
 ATF_TC_HEAD(x13_x14_role_shapes, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "X13: the Core role with two images is EINVAL; X14: a Core authority cannot be registered as an application (EINVAL)");
+	    "X13: a Core grant with two images is EINVAL; X14: a Core grant cannot be minted LG_REGISTERED (EINVAL)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(x13_x14_role_shapes, tc)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_constraint c;
-	struct cap_authority_application app;
+	struct launch_grant_spec spec;
 	struct xcase x;
-	int token, image2;
+	int image2;
 
 	xcase_init(tc, &x);
 	image2 = open("/bin/sh", O_RDONLY | O_CLOEXEC);
 	ATF_REQUIRE(image2 >= 0);
-	token = op(CAP_AUTH_ISSUE, x.issuer, &spec);
-	ATF_REQUIRE(token >= 0);
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token;
-	c.flags = CAP_AUTH_ROLE_CORE;
-	c.nexec = 2;
-	c.executable_fds[0] = x.image;
-	c.executable_fds[1] = image2;
-	ATF_CHECK_ERRNO(EINVAL, op(CAP_AUTH_CONSTRAIN, x.issuer, &c) == -1);
-	close(token);
-	token = core_token(&x, CAP_AUTH_ROLE_CORE);
-	app.token_fd = token;
-	app.reserved = 0;
-	ATF_CHECK_ERRNO(EINVAL, op(CAP_AUTH_REGISTER_APP, x.issuer, &app) == -1);
-	close(token);
+	memset(&spec, 0, sizeof(spec));
+	spec.version = LAUNCH_GRANT_VERSION;
+	spec.mode = LG_SINGLE_USE;
+	spec.role = CAP_AUTH_ROLE_CORE;
+	spec.nimages = 2;
+	spec.image_fds[0] = x.image;
+	spec.image_fds[1] = image2;
+	ATF_CHECK_ERRNO(EINVAL, auth_grant(x.issuer, &spec) == -1);
+	/* X14: registration is a mode of the mint (LG_REGISTERED). */
+	spec.mode = LG_REGISTERED;
+	spec.nimages = 1;
+	ATF_CHECK_ERRNO(EINVAL, auth_grant(x.issuer, &spec) == -1);
 	close(image2);
 	xcase_fini(&x);
 }
@@ -1496,7 +1494,7 @@ ATF_TC_BODY(x19_revoked_issuer_not_excluded, tc)
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
 		dup2(out[1], STDOUT_FILENO);
-		if (op(CAP_AUTH_INSTALL, s.token, NULL) != 0 ||
+		if (auth_install(s.token) != 0 ||
 		    x19_pre(&s) != 0)
 			_exit(120);
 		execv(helper, argv);
@@ -1672,7 +1670,7 @@ ATF_TC_BODY(d11_d12_core_daemon_debug, tc)
 		dup2(in[0], STDIN_FILENO);
 		dup2(out[1], STDOUT_FILENO);
 		close(in[1]);
-		if (op(CAP_AUTH_INSTALL, token, NULL) != 0 ||
+		if (auth_install(token) != 0 ||
 		    exclude_self(NULL) != 0)
 			_exit(120);
 		close(token);
@@ -1797,11 +1795,12 @@ d5_recv_fd(int sock)
 }
 
 static int
-d5_in_excluded(enum d5_mode mode, const char *helper, int token)
+d5_in_excluded(enum d5_mode mode, const char *helper, int issuer,
+    int image)
 {
 	char *argv[] = { __DECONST(char *, HELPER),
 	    __DECONST(char *, "wait"), NULL };
-	int q, pd, go[2], ready[2], sp[2], error, status;
+	int q, pd, go[2], ready[2], sp[2], error, status, token = -1;
 	unsigned flag2;
 	pid_t k, k2;
 	char c = 0;
@@ -1814,6 +1813,10 @@ d5_in_excluded(enum d5_mode mode, const char *helper, int token)
 	if (pipe(go) != 0 || pipe(ready) != 0 ||
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) != 0)
 		return (102);
+	/* Minted here: a grant reaches only the next fork child (K). */
+	if (mode == D5_EXECD &&
+	    (token = mint_grant(issuer, image, CAP_AUTH_ROLE_CORE)) < 0)
+		return (108);
 	k = pdfork(&pd, 0);
 	if (k < 0)
 		return (103);
@@ -1823,7 +1826,7 @@ d5_in_excluded(enum d5_mode mode, const char *helper, int token)
 		if (mode == D5_EXECD) {
 			dup2(go[0], STDIN_FILENO);
 			dup2(ready[1], STDOUT_FILENO);
-			if (op(CAP_AUTH_INSTALL, token, NULL) != 0)
+			if (auth_install(token) != 0)
 				_exit(110);
 			close(token);
 			execv(helper, argv);
@@ -1918,24 +1921,20 @@ static void
 d5_case(const atf_tc_t *tc, enum d5_mode mode)
 {
 	struct xcase x;
-	int status, token = -1;
+	int status;
 	pid_t e;
 
 	xcase_init(tc, &x);
-	if (mode == D5_EXECD)
-		token = core_token(&x, CAP_AUTH_ROLE_CORE);
 	e = fork();
 	ATF_REQUIRE(e >= 0);
 	if (e == 0)
-		_exit(d5_in_excluded(mode, x.helper, token));
+		_exit(d5_in_excluded(mode, x.helper, x.issuer, x.image));
 	ATF_REQUIRE(waitpid(e, &status, 0) == e);
 	ATF_REQUIRE(WIFEXITED(status));
 	if (WEXITSTATUS(status) == 101)
 		atf_tc_skip("cannot open /dev/dq");
 	ATF_CHECK_EQ_MSG(WEXITSTATUS(status), 0, "scenario %d: %d", mode,
 	    WEXITSTATUS(status));
-	if (token >= 0)
-		close(token);
 	xcase_fini(&x);
 }
 
@@ -2082,11 +2081,11 @@ ATF_TC_CLEANUP(d1_invisible_target_esrch, tc)
  * a sibling (refused).  Returns 0 or a step number.
  */
 static int
-s3_in_excluded(const char *helper, int token)
+s3_in_excluded(const char *helper, int issuer, int image)
 {
 	char *argv[] = { __DECONST(char *, HELPER),
 	    __DECONST(char *, "wait"), NULL };
-	int in[2], out[2], go[2], status, r;
+	int in[2], out[2], go[2], status, r, token;
 	pid_t pre, core, s1, s2;
 	char c, buf[64];
 
@@ -2095,6 +2094,10 @@ s3_in_excluded(const char *helper, int token)
 	/* A Core child that has executed: refused. */
 	if (pipe(in) != 0 || pipe(out) != 0)
 		return (101);
+	/* Minted here: a grant reaches only the next fork child (core). */
+	token = mint_grant(issuer, image, CAP_AUTH_ROLE_CORE);
+	if (token < 0)
+		return (112);
 	core = fork();
 	if (core < 0)
 		return (102);
@@ -2102,8 +2105,7 @@ s3_in_excluded(const char *helper, int token)
 		dup2(in[0], STDIN_FILENO);
 		dup2(out[1], STDOUT_FILENO);
 		close(in[1]);
-		if (syscall(SYS_cap_process, CAP_AUTH_INSTALL, token, 0,
-		    NULL) != 0)
+		if (auth_install(token) != 0)
 			_exit(120);
 		execv(helper, argv);
 		_exit(121);
@@ -2167,19 +2169,17 @@ ATF_TC_HEAD(s3_core_cannot_debug_core, tc)
 ATF_TC_BODY(s3_core_cannot_debug_core, tc)
 {
 	struct xcase x;
-	int token, status;
+	int status;
 	pid_t a;
 
 	xcase_init(tc, &x);
-	token = core_token(&x, CAP_AUTH_ROLE_CORE);
 	a = fork();
 	ATF_REQUIRE(a >= 0);
 	if (a == 0)
-		_exit(s3_in_excluded(x.helper, token));
+		_exit(s3_in_excluded(x.helper, x.issuer, x.image));
 	ATF_REQUIRE(waitpid(a, &status, 0) == a);
 	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "step %d", WEXITSTATUS(status));
-	close(token);
 	xcase_fini(&x);
 }
 

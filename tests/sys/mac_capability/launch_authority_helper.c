@@ -11,9 +11,9 @@
  *
  *   bound REPORTFD ANNOUNCEFD GATEFD CHANFD NEXT
  *	With ANNOUNCEFD >= 0: send one byte on it (the kernel stamps this
- *	process's authority and identity on it), then block on GATEFD until
+ *	process's grant and identity on it), then block on GATEFD until
  *	the test has acted on what it observed.  Write a report: this
- *	process's CAP_AUTH_INFO, issetugid(2), PROC_PDEATHSIG_STATUS, and
+ *	process's auth_self(2), issetugid(2), PROC_PDEATHSIG_STATUS, and
  *	on CHANFD the GETINFO answer here, from a fork child, from a fork
  *	child that cleared its grant, and one send; and the open of /dev/dq.
  *	Then, with the parent death signal set to SIGUSR1, execute NEXT (a
@@ -21,10 +21,10 @@
  *	so the next image announces, waits and reports the same way.  An
  *	exec that returns is reported (exec_errno) and exits 3.
  *   install REPORTFD TOKENFD
- *	CAP_AUTH_INSTALL the token (a descriptor that survived exec or a
- *	transfer), then report.
+ *	auth_install(2) TOKENFD (a grant the test tried to carry across
+ *	exec: LA1 closes it there), then report.
  *   libdir REPORTFD
- *	Write a struct la_libdir_report: what CAP_AUTH_GET_LIBDIR answers
+ *	Write a struct la_libdir_report: what auth_libdir(2) answers
  *	here, and what the descriptor it returns refers to.
  *
  * Exit 0 after the last report; LA_HELPER_BROKEN when the helper itself
@@ -37,7 +37,6 @@
 #include <sys/ioctl.h>
 #include <sys/procctl.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
@@ -52,11 +51,13 @@
 
 #include "launch_authority.h"
 
+/* auth_self(2) into info (zeroed when there is no grant): 0 or its errno. */
 static int
-op(int cmd, int fd, void *data)
+self_info(struct launch_grant_info *info)
 {
 
-	return (syscall(SYS_cap_process, cmd, fd, 0, data));
+	memset(info, 0, sizeof(*info));
+	return (auth_self(info) == -1 ? errno : 0);
 }
 
 static void
@@ -84,7 +85,7 @@ probe(int fd)
 	return (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == -1 ? errno : 0);
 }
 
-/* probe(fd) in a fork child, after CAP_AUTH_CLEAR there when clear. */
+/* probe(fd) in a fork child, after auth_clear(2) there when clear. */
 static int
 child_probe(int fd, bool clear)
 {
@@ -97,7 +98,7 @@ child_probe(int fd, bool clear)
 	if (pid == -1)
 		return (LA_HELPER_BROKEN);
 	if (pid == 0) {
-		if (clear && op(CAP_AUTH_CLEAR, -1, NULL) == -1)
+		if (clear && auth_clear() == -1)
 			_exit(LA_HELPER_BROKEN);
 		v = probe(fd);
 		write_all(p[1], &v, sizeof(v));
@@ -143,8 +144,7 @@ fill(struct la_report *r, int chan)
 	int sig;
 
 	memset(r, 0, sizeof(*r));
-	if (op(CAP_AUTH_INFO, -1, &r->info) == -1)
-		_exit(LA_HELPER_BROKEN);
+	r->self = self_info(&r->info);
 	r->pid = getpid();
 	r->issetugid = issetugid();
 	if (procctl(P_PID, 0, PROC_PDEATHSIG_STATUS, &sig) == -1)
@@ -200,7 +200,7 @@ cmd_install(char **argv)
 
 	report = atoi(argv[2]);
 	token = atoi(argv[3]);
-	error = op(CAP_AUTH_INSTALL, token, NULL) == -1 ? errno : 0;
+	error = auth_install(token) == -1 ? errno : 0;
 	fill(&r, -1);
 	r.install = error;
 	write_all(report, &r, sizeof(r));
@@ -216,9 +216,9 @@ cmd_libdir(char **argv)
 
 	report = atoi(argv[2]);
 	memset(&r, 0, sizeof(r));
-	if (op(CAP_AUTH_INFO, -1, &r.info) == -1)
+	if (self_info(&r.info) != 0)
 		return (LA_HELPER_BROKEN);
-	fd = op(CAP_AUTH_GET_LIBDIR, 0, NULL);
+	fd = auth_libdir(0);
 	r.get0 = fd == -1 ? errno : 0;
 	if (fd >= 0) {
 		flags = fcntl(fd, F_GETFD);
@@ -233,16 +233,12 @@ cmd_libdir(char **argv)
 			return (LA_HELPER_BROKEN);
 		(void)close(fd);
 	}
-	fd = op(CAP_AUTH_GET_LIBDIR, 1, NULL);
+	fd = auth_libdir(1);
 	r.get1 = fd == -1 ? errno : 0;
 	if (fd >= 0)
 		(void)close(fd);
-	fd = op(CAP_AUTH_GET_LIBDIR, CAP_AUTH_LIBDIR_MAX, NULL);
+	fd = auth_libdir(LAUNCH_GRANT_LIBDIRS_MAX);
 	r.get3 = fd == -1 ? errno : 0;
-	if (fd >= 0)
-		(void)close(fd);
-	fd = op(CAP_AUTH_GET_LIBDIR, 0, &st);
-	r.get_data = fd == -1 ? errno : 0;
 	if (fd >= 0)
 		(void)close(fd);
 	write_all(report, &r, sizeof(r));
