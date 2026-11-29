@@ -691,6 +691,14 @@ config_boot_policy_equal(const struct capsule_config *a, const struct capsule_co
 /* Maximum config file size (1 MB). */
 #define	CONFIG_MAX_UCL_SIZE	(1024 * 1024)
 
+/*
+ * The parser's message for the last syntax error config_load_fd() found,
+ * which config_load() logs with the file's name: libucl names a chunk
+ * "<unknown>", and naming the file through ucl_parser_set_filevars() would
+ * also define $FILENAME and $CURDIR, which UCL_PARSER_NO_FILEVARS refuses.
+ */
+static char config_syntax_error[256];
+
 /* Consumes fd, including on failure. No partial policy is installed. */
 int
 config_load_fd(struct capsule_config *cfg, int fd)
@@ -710,6 +718,7 @@ config_load_fd(struct capsule_config *cfg, int fd)
 	ssize_t n;
 	int error = EINVAL, result = -1;
 
+	config_syntax_error[0] = '\0';
 	if (cfg == NULL || fd < 0)
 		goto out;
 	if (fstat(fd, &st) == -1) {
@@ -753,10 +762,10 @@ config_load_fd(struct capsule_config *cfg, int fd)
 	}
 	if (!ucl_parser_add_chunk_full(parser, text, offset, 0,
 	    UCL_DUPLICATE_ERROR, UCL_PARSE_UCL)) {
-		/* Say what the parser found; errno can only say EINVAL. */
-		syslog(LOG_ERR, "configuration: %s",
-		    ucl_parser_get_error(parser) != NULL ?
-		    ucl_parser_get_error(parser) : "not valid UCL");
+		/* What the parser found; errno can only say EINVAL. */
+		strlcpy(config_syntax_error, ucl_parser_get_error(parser) !=
+		    NULL ? ucl_parser_get_error(parser) : "not valid UCL",
+		    sizeof(config_syntax_error));
 		goto out;
 	}
 	root = ucl_parser_get_object(parser);
@@ -822,6 +831,9 @@ config_load(struct capsule_config *cfg, const char *path)
 	if (config_load_fd(cfg, fd) == 0)
 		return (0);
 	error = errno;
+	if (config_syntax_error[0] != '\0')
+		syslog(LOG_ERR, "configuration %s: %s", path,
+		    config_syntax_error);
 	fprintf(stderr, "capsule: invalid configuration: %s: %s\n", path,
 	    strerror(error));
 	return (errno = error, -1);
