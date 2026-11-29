@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 22, 2026
+.Dd November 29, 2026
 .Dt CAPSULE 8
 .Os
 .Sh NAME
@@ -350,6 +350,15 @@ Default:
 If empty, no service manager is started.
 May be overridden with
 .Fl b .
+.It Va service_manager_loss_limit
+As PID 1, the number of service manager losses after READY in a row that
+enter single-user instead of another reboot (see
+.Sx SIGNALS ) .
+Default: 3.
+.It Va service_manager_cores
+As PID 1, the number of service manager cores kept in
+.Pa /var/crash .
+Default: 3.
 .El
 .Ss Integrity
 The
@@ -728,7 +737,7 @@ treats the loss of
 .Xr switchboard 8
 outside an orderly shutdown as fatal: it logs the exit status or
 signal
-.Pq Dq switchboard killed by signal N after boot; rebooting
+.Pq Dq switchboard killed by signal N after boot, loss 1 of 3 in a row; rebooting
 and reboots the system through the ordinary reboot path (the death sweep,
 .Pa /etc/rc.shutdown ,
 .Pa /etc/rc.final ) .
@@ -747,6 +756,69 @@ arrives as
 exits, the exit is logged
 .Pq Dq switchboard killed by signal N during the requested transition
 and that shutdown goes on.
+.Pp
+A
+.Xr switchboard 8
+that reaches READY and is lost again every boot would reboot the machine
+forever, so
+.Nm
+counts these losses across boots in
+.Pa /var/crash/service_manager.losses ,
+written only after READY, when
+.Pa /etc/rc
+has mounted
+.Pa /var .
+The loss that makes
+.Va service_manager_loss_limit
+(default 3) in a row enters single-user instead
+.Pq Dq Capsule: switchboard killed by signal N after boot, 3 times in a row (service_manager_loss_limit 3); entering single-user ,
+and that single-user shell asks for root's password as after a failed boot.
+Every orderly stop removes the count: a reboot, halt, power-off,
+power-cycle, single-user or reroot an operator asks for, a kernel shutdown
+request, a failed boot, and the guard's own single-user; an operator who
+leaves that shell without a fix gets the same number of attempts again.
+A count that cannot be read or written (no
+.Pa /var/crash ,
+a read-only
+.Pa /var )
+is reported
+.Pq Dq loss not counted
+and that loss reboots the system as before.
+Nothing clears the count after a long enough run: only an orderly stop
+does.
+.Pp
+Whenever a
+.Xr switchboard 8
+that reported READY exits,
+.Nm
+keeps its core.
+The kernel writes it as
+.Pa /var/crash/switchboard.core
+with the default
+.Va kern.corefile ,
+opening it
+.Dv O_EXCL
+because
+.Xr switchboard 8
+is set-id through its authority, so a core left there would refuse the
+next one.
+.Nm
+renames it to
+.Pa switchboard.core.0 ,
+first renaming each older
+.Pa switchboard.core.\& Ns Ar N
+to
+.Ar N Ns +1
+and removing those that would reach
+.Va service_manager_cores
+(default 3), as
+.Xr newsyslog 8
+rotates logs; an exit without a core moves nothing.
+The name comes from the command name the kernel uses for
+.Ql \&%N .
+A
+.Va kern.corefile
+that puts the core elsewhere is not rotated.
 .Pp
 Each start of
 .Xr switchboard 8
@@ -1031,6 +1103,14 @@ Default service manager binary.
 Started by
 .Nm
 as its single child process.
+.It Pa /var/crash/service_manager.losses
+As PID 1, the service manager losses after READY since the last orderly
+stop, one decimal number.
+.It Pa /var/crash/switchboard.core.\& Ns Ar N
+As PID 1, the kept cores of
+.Xr switchboard 8 ,
+.Pa .0
+the newest.
 .It Pa /var/run/capsule.pid
 Default pidfile.
 .It Pa /var/run/capsule.sock

@@ -19,6 +19,7 @@
 
 #include <sys/reboot.h>
 
+#include <limits.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -222,6 +223,7 @@ enum capsule_sb_exit {
 	CAPSULE_SB_EXIT_TRANSITION,	/* an accepted transition's world stop */
 	CAPSULE_SB_EXIT_FAILED_BOOT,	/* lost before READY: single-user */
 	CAPSULE_SB_EXIT_REBOOT,		/* lost after READY: fatal, reboot */
+	CAPSULE_SB_EXIT_LOOP,		/* lost after READY, limit reached */
 	CAPSULE_SB_EXIT_RESTART,	/* the daemon personality's restart */
 };
 
@@ -250,6 +252,29 @@ capsule_sb_exit_decide(bool pid1, bool shutting_down, bool stop_pending,
 		return (CAPSULE_SB_EXIT_TRANSITION);
 	return (boot_complete ? CAPSULE_SB_EXIT_REBOOT :
 	    CAPSULE_SB_EXIT_FAILED_BOOT);
+}
+
+/*
+ * The crash-loop guard (owner decision 2026-11-29).  A SwitchBoard that is
+ * lost after READY the same way every boot would reboot the machine
+ * forever, so PID 1 counts those losses across boots (loss_guard.h): every
+ * orderly stop clears the count, and the loss that brings it to limit
+ * enters single-user, which asks for root's password, instead of rebooting
+ * again.  losses is the stored count before this loss; counted is false
+ * when it could not be read, and an uncounted loss reboots, as every loss
+ * after READY did before the guard.  *nextp is the count to store,
+ * saturating.
+ */
+static inline enum capsule_sb_exit
+capsule_sb_loss_decide(bool counted, unsigned losses, unsigned limit,
+    unsigned *nextp)
+{
+
+	*nextp = losses == UINT_MAX ? UINT_MAX : losses + 1;
+	if (!counted)
+		return (CAPSULE_SB_EXIT_REBOOT);
+	return (*nextp >= limit ? CAPSULE_SB_EXIT_LOOP :
+	    CAPSULE_SB_EXIT_REBOOT);
 }
 
 #endif /* CAPSULE_LIFECYCLE_H */

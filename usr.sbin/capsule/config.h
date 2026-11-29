@@ -22,6 +22,13 @@
 #define	CAPSULE_DEFAULT_PIDFILE	"/var/run/capsule.pid"
 #define	CAPSULE_DEFAULT_CTLMODE	0700
 #define	CAPSULE_DEFAULT_SVC_MANAGER	"/usr/libexec/switchboard"
+/*
+ * As PID 1: the service manager losses after READY in a row that end in
+ * single-user instead of another reboot, and the number of service manager
+ * cores kept (capsule.conf(5)); the owner's "a few" (2026-11-29).
+ */
+#define	CAPSULE_DEFAULT_SVC_MANAGER_LOSS_LIMIT	3
+#define	CAPSULE_DEFAULT_SVC_MANAGER_CORES	3
 
 #define	CAPSULE_MAX_NET_CLAIMS		32
 #define	CAPSULE_MAX_VSOCK_CLAIMS	32
@@ -82,6 +89,9 @@ struct capsule_config {
 
 	/* Service manager binary (started by bootstrap) */
 	char		service_manager[PATH_MAX];
+	/* PID 1's crash-loop guard and kept cores (loss_guard.h). */
+	unsigned	service_manager_loss_limit;
+	unsigned	service_manager_cores;
 
 	/* Set by config_load if a file was actually parsed. */
 	bool		loaded_from_file;

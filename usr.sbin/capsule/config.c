@@ -239,6 +239,9 @@ config_init_defaults(struct capsule_config *cfg)
 
 	strlcpy(cfg->service_manager, CAPSULE_DEFAULT_SVC_MANAGER,
 	    sizeof(cfg->service_manager));
+	cfg->service_manager_loss_limit =
+	    CAPSULE_DEFAULT_SVC_MANAGER_LOSS_LIMIT;
+	cfg->service_manager_cores = CAPSULE_DEFAULT_SVC_MANAGER_CORES;
 
 	/* rc(8) administers Capsule through its root-only control socket. */
 	cfg->integrity_flags = CP_SF_PTRACE | CP_SF_WAIT | CP_SF_SCHED |
@@ -309,6 +312,28 @@ cfg_string(const ucl_object_t *obj, const char *key,
 	if (!cfg_text(o) || o->len >= bufsz)
 		return (-1);
 	strlcpy(buf, ucl_object_tostring(o), bufsz);
+	return (0);
+}
+
+/*
+ * An optional count of at least 1 that fits an unsigned int; absent leaves
+ * the default.
+ */
+static int
+cfg_count(const ucl_object_t *obj, const char *key, unsigned *out)
+{
+	const ucl_object_t *o;
+	int64_t value;
+
+	o = ucl_object_lookup(obj, key);
+	if (o == NULL)
+		return (0);
+	if (o->next != NULL || ucl_object_type(o) != UCL_INT)
+		return (-1);
+	value = ucl_object_toint(o);
+	if (value < 1 || (uint64_t)value > UINT_MAX)
+		return (-1);
+	*out = (unsigned)value;
 	return (0);
 }
 
@@ -705,7 +730,8 @@ config_load_fd(struct capsule_config *cfg, int fd)
 {
 	static const char *const keys[] = {
 	    "pidfile", "control_socket", "control_socket_mode", "lookup_route_export",
-	    "service_manager",
+	    "service_manager", "service_manager_loss_limit",
+	    "service_manager_cores",
 	    "integrity", "claims", "storage", "hostuuid", "crypto_recipient"
 	};
 	struct capsule_config candidate = {0};
@@ -783,6 +809,10 @@ config_load_fd(struct capsule_config *cfg, int fd)
 	    sizeof(candidate.control_socket)) ||
 	    cfg_string(root, "service_manager", candidate.service_manager,
 	    sizeof(candidate.service_manager)) ||
+	    cfg_count(root, "service_manager_loss_limit",
+	    &candidate.service_manager_loss_limit) ||
+	    cfg_count(root, "service_manager_cores",
+	    &candidate.service_manager_cores) ||
 	    cfg_bool(root, "lookup_route_export",
 	    &candidate.lookup_route_export) ||
 	    cfg_mode(root, &candidate) || cfg_integrity(root, &candidate) ||
@@ -852,6 +882,9 @@ config_log(const struct capsule_config *cfg)
 	    cfg->control_socket, cfg->control_socket_mode);
 	syslog(LOG_INFO, "config: lookup_route_export=%s",
 	    cfg->lookup_route_export ? "true" : "false");
+	syslog(LOG_INFO, "config: service_manager_loss_limit=%u "
+	    "service_manager_cores=%u", cfg->service_manager_loss_limit,
+	    cfg->service_manager_cores);
 	syslog(LOG_INFO, "config: integrity_flags=0x%x", cfg->integrity_flags);
 	syslog(LOG_INFO, "config: claims network=%d system=0x%x",
 	    cfg->nclaim_net, cfg->claim_system);

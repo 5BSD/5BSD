@@ -320,6 +320,45 @@ ATF_TC_BODY(sb_exit_daemon_restarts, tc)
 	    capsule_sb_exit_decide(false, true, false, true));
 }
 
+/*
+ * The crash-loop guard (owner decision 2026-11-29): the loss after READY
+ * that brings the count in a row to the limit stops the loop; every earlier
+ * one reboots, and so does a loss that could not be counted, as every loss
+ * after READY did before the guard.
+ */
+ATF_TC_WITHOUT_HEAD(sb_loss_limit_stops_loop);
+ATF_TC_BODY(sb_loss_limit_stops_loop, tc)
+{
+	unsigned next;
+
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_REBOOT,
+	    capsule_sb_loss_decide(true, 0, 3, &next));
+	ATF_CHECK_EQ(1, next);
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_REBOOT,
+	    capsule_sb_loss_decide(true, 1, 3, &next));
+	ATF_CHECK_EQ(2, next);
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_LOOP,
+	    capsule_sb_loss_decide(true, 2, 3, &next));
+	ATF_CHECK_EQ(3, next);
+	/* A count left above a lowered limit stops at the next loss. */
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_LOOP,
+	    capsule_sb_loss_decide(true, 7, 3, &next));
+	/* A limit of 1 stops at the first loss. */
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_LOOP,
+	    capsule_sb_loss_decide(true, 0, 1, &next));
+	/* The count saturates. */
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_LOOP,
+	    capsule_sb_loss_decide(true, UINT_MAX, UINT_MAX, &next));
+	ATF_CHECK_EQ(UINT_MAX, next);
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_REBOOT,
+	    capsule_sb_loss_decide(true, UINT_MAX - 2, UINT_MAX, &next));
+	/* Uncounted: reboot whatever the stored value or the limit. */
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_REBOOT,
+	    capsule_sb_loss_decide(false, 2, 3, &next));
+	ATF_CHECK_EQ(CAPSULE_SB_EXIT_REBOOT,
+	    capsule_sb_loss_decide(false, 0, 1, &next));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -336,5 +375,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, posted_from_signal_handler);
 	ATF_TP_ADD_TC(tp, sb_exit_pid1_never_restarts);
 	ATF_TP_ADD_TC(tp, sb_exit_daemon_restarts);
+	ATF_TP_ADD_TC(tp, sb_loss_limit_stops_loop);
 	return (atf_no_error());
 }

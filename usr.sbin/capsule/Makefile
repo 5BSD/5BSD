@@ -6,7 +6,7 @@ MAN=		capsule.8 capsule.conf.5
 SRCS=		main.c bootstrap.c bootstrap_exec.c protected_storage.c protected_crypto.c mac_capability_setup.c mac_capability_claims.c mac_capability_reload.c \
 	mac_capability_status.c mac_capability_mint.c \
 	mac_capability_coal.c commands.c config.c config_report.c control.c event.c \
-	capsule.c capsule_proto.c capsule_proto_claims.c proc.c
+	capsule.c capsule_proto.c capsule_proto_claims.c loss_guard.c proc.c
 CONFS=		capsule-daemon.conf
 CONFSNAME=	capsule.conf
 # Capsule is also the system's PID 1 implementation: run as PID 1 it takes on

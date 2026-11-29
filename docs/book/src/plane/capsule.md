@@ -161,6 +161,8 @@ The keys that matter to PID 1:
 | Key | Meaning | Default |
 |---|---|---|
 | `service_manager` | first child | `/usr/libexec/switchboard` |
+| `service_manager_loss_limit` | losses after READY in a row that enter single-user instead of rebooting (1 or more) | 3 |
+| `service_manager_cores` | service manager cores kept in /var/crash (1 or more) | 3 |
 | `integrity { ptrace, signal, sigkill, sigcont, visible, wait, sched, core, ktrace }` | capprotect flags on Capsule | ptrace, signal, sigkill, sigcont, wait, sched, ktrace on; visible, core off |
 | `claims.network[] { port, protocol, direction, domain, address }` | exclusive endpoint claims (at most 32) | empty |
 | `claims.system[]` | system gates Capsule claims: `kldload`, `kldunload`, `reboot`, `swapon`, `swapoff`, `sysctl`, `kenv`, `kenv_read`, `acct`, `audit`, `settime`, `jail` (`lib/libcapbundle/gates.h`) | empty |
@@ -343,9 +345,23 @@ See [Discovery and the Lookup Channel](discovery-and-lookup.md).
 As PID 1, Capsule never restarts switchboard: before convergence its loss is
 a failed boot (single-user, authenticated), after it a reboot, and with a
 kernel shutdown request arriving at the same moment part of that shutdown
-(the first three rows); a switchboard that dies again in the boot after that
-reboot ends in single-user, so the machine cannot loop. The restart policy is
-the daemon personality's. `Capsule engine started; switchboard pid N` in the
+(the first three rows). A switchboard that dies before READY in the boot
+after that reboot ends in single-user, but one that reaches READY and is
+lost again every boot would reboot the machine forever. So PID 1 counts the
+losses after READY across boots in `/var/crash/service_manager.losses`
+(written only after READY, when /etc/rc has mounted /var), and the loss that
+makes `service_manager_loss_limit` (default 3; capsule.conf(5)) in a row
+enters single-user, which asks for root's password as after a failed boot,
+instead of rebooting again. Every orderly stop removes the count: an
+operator's reboot, halt, power-off, single-user or reroot, a kernel
+shutdown request, a failed boot, and the guard's own single-user, so the
+operator who leaves that shell without a fix gets the same number of
+attempts again. A count that cannot be read or written (no /var/crash, a
+read-only /var) is said on the console, and that loss reboots as before.
+Each loss also keeps switchboard's core: PID 1 renames
+`/var/crash/switchboard.core` to `switchboard.core.0` and keeps the newest
+`service_manager_cores` (default 3), so every crash of a loop leaves its
+own. The restart policy is the daemon personality's. `Capsule engine started; switchboard pid N` in the
 log marks each successful start.
 
 ## Coexistence with rc

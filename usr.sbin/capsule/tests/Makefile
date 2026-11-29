@@ -80,6 +80,11 @@ CFLAGS.capsule_lifecycle_test+=	-I${SRCTOP}/lib/libcapsulert
 ATF_TESTS_C+=	capsule_plane_test
 CFLAGS.capsule_plane_test+=	-I${SRCTOP}/usr.sbin/capsule
 
+# PID 1's loss count and kept cores, on the test's own directory.
+ATF_TESTS_C+=	loss_guard_test
+SRCS.loss_guard_test=	loss_guard_test.c loss_guard.c
+CFLAGS.loss_guard_test+=	-I${SRCTOP}/usr.sbin/capsule
+
 
 ATF_TESTS_C+= system_release_test
 CFLAGS.system_release_test+= -I${SRCTOP}/sys -I${SRCTOP}/usr.sbin/capsule
