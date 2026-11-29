@@ -30,36 +30,48 @@
  *
  * usage: dtrace_signal_actions_helper MODE PIDFIFO
  *
- * Forks a child that blocks SIGUSR1, writes the child's pid to the FIFO
- * PIDFIFO and waits for the child with WUNTRACED.  The child waits for
- * SIGUSR1 (which the D script sends from its BEGIN clause, once every probe
- * is enabled) and then, by MODE:
+ * Opens the FIFO PIDFIFO, forks a child that blocks SIGUSR1, writes the
+ * child's pid to the FIFO and waits for the child with WUNTRACED.  The child
+ * waits for SIGUSR1, which the D script sends from its BEGIN clause once
+ * every probe is enabled, and then, by MODE:
  *
- *	getpid	calls getpid(2) in a loop: the action runs in a system call
- *		that returns to user mode at once;
- *	read	blocks in read(2) on a pipe that nobody writes: the action
- *		runs on the way into an interruptible sleep that never ends
- *		by itself;
- *	spin	spins in user mode without system calls: the action runs in
- *		a profile probe, from the clock interrupt;
+ *	getpid	calls getpid(2) in a loop;
+ *	read	blocks in read(2) on a pipe that nobody writes;
+ *	spin	spins in user mode without system calls;
  *	thread	calls getpid(2) in a loop on a second thread while the main
- *		thread waits in pthread_join(3).
+ *		thread waits in pthread_join(3);
+ *	exit	calls _exit(0);
+ *	threxit	starts a second thread that calls pthread_exit(3); the main
+ *		thread joins it and calls _exit(74);
+ *	copy	copies a file of twice kern.maxphys bytes (more than one
+ *		transfer) with copy_file_range(2), again and again;
+ *	cont	calls getpid(2) in a loop until a SIGCONT handler has run,
+ *		then calls _exit(0);
+ *	recycle	calls _exit(0); the parent, bound to one CPU so that UMA
+ *		hands it the freed process back, then forks a second child
+ *		that sends itself SIGUSR1 (a signal check) and calls _exit(0).
  *
- * The parent prints what ended the wait, "stopped N", "signaled N" or
- * "exited N", kills a stopped child with SIGKILL and reaps it, and exits 0.
+ * The parent prints how each wait ended, "stopped N", "signaled N" or
+ * "exited N".  It kills a stopped child with SIGKILL, except in mode cont,
+ * where it sends SIGCONT and waits again.  It exits 0.
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
+#include <sys/cpuset.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 
 #include <err.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+static volatile sig_atomic_t continued;
 
 static void *
 getpid_loop(void *arg __unused)
@@ -68,14 +80,61 @@ getpid_loop(void *arg __unused)
 		(void)getpid();
 }
 
+static void *
+thread_exit(void *arg __unused)
+{
+	pthread_exit(NULL);
+}
+
+static void
+on_signal(int sig __unused)
+{
+	continued = 1;
+}
+
+static void
+copy_loop(void)
+{
+	static char buf[65536];
+	off_t inoff, outoff;
+	size_t done, size;
+	u_long maxphys;
+	int in, out;
+
+	size = sizeof(maxphys);
+	if (sysctlbyname("kern.maxphys", &maxphys, &size, NULL, 0) != 0)
+		_exit(80);
+	size = 2 * maxphys;
+	memset(buf, 0xa5, sizeof(buf));
+	in = open("copy.in", O_RDWR | O_CREAT | O_TRUNC, 0600);
+	out = open("copy.out", O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (in == -1 || out == -1)
+		_exit(81);
+	for (done = 0; done < size; done += sizeof(buf))
+		if (write(in, buf, sizeof(buf)) != (ssize_t)sizeof(buf))
+			_exit(82);
+	for (;;) {
+		inoff = outoff = 0;
+		if (copy_file_range(in, &inoff, out, &outoff, size, 0) == -1)
+			_exit(83);
+	}
+}
+
 static void
 child(const char *mode, const sigset_t *usr1)
 {
+	struct sigaction sa;
 	volatile unsigned long spins;
 	pthread_t thr;
 	char c;
-	int error, fds[2], sig;
+	int fds[2], sig;
 
+	if (strcmp(mode, "cont") == 0) {
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = on_signal;
+		if (sigaction(SIGCONT, &sa, NULL) != 0)
+			_exit(76);
+	}
 	if (sigwait(usr1, &sig) != 0)
 		_exit(70);
 	if (strcmp(mode, "getpid") == 0) {
@@ -90,28 +149,103 @@ child(const char *mode, const sigset_t *usr1)
 		for (spins = 0;; spins++)
 			;
 	} else if (strcmp(mode, "thread") == 0) {
-		error = pthread_create(&thr, NULL, getpid_loop, NULL);
-		if (error != 0)
+		if (pthread_create(&thr, NULL, getpid_loop, NULL) != 0)
 			_exit(73);
 		(void)pthread_join(thr, NULL);
 		_exit(74);
+	} else if (strcmp(mode, "exit") == 0 ||
+	    strcmp(mode, "recycle") == 0) {
+		_exit(0);
+	} else if (strcmp(mode, "threxit") == 0) {
+		if (pthread_create(&thr, NULL, thread_exit, NULL) != 0)
+			_exit(73);
+		(void)pthread_join(thr, NULL);
+		_exit(74);
+	} else if (strcmp(mode, "copy") == 0) {
+		copy_loop();
+	} else if (strcmp(mode, "cont") == 0) {
+		while (!continued)
+			(void)getpid();
+		_exit(0);
 	}
 	_exit(75);
+}
+
+/* Wait for pid and print how the wait ended; returns the status. */
+static int
+report(pid_t pid)
+{
+	int status;
+
+	if (waitpid(pid, &status, WUNTRACED) != pid)
+		err(1, "waitpid");
+	if (WIFSTOPPED(status))
+		printf("stopped %d\n", WSTOPSIG(status));
+	else if (WIFSIGNALED(status))
+		printf("signaled %d\n", WTERMSIG(status));
+	else
+		printf("exited %d\n", WEXITSTATUS(status));
+	fflush(stdout);
+	return (status);
+}
+
+/* A second child that takes a signal check, after the first one exited. */
+static void
+recycle(void)
+{
+	struct sigaction sa;
+	sigset_t usr1;
+	pid_t pid;
+
+	pid = fork();
+	if (pid == -1)
+		err(1, "fork");
+	if (pid == 0) {
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = on_signal;
+		sigemptyset(&usr1);
+		sigaddset(&usr1, SIGUSR1);
+		if (sigaction(SIGUSR1, &sa, NULL) != 0 ||
+		    sigprocmask(SIG_UNBLOCK, &usr1, NULL) != 0)
+			_exit(77);
+		(void)kill(getpid(), SIGUSR1);
+		_exit(0);
+	}
+	(void)report(pid);
 }
 
 int
 main(int argc, char **argv)
 {
+	static const char *modes[] = { "getpid", "read", "spin", "thread",
+	    "exit", "threxit", "copy", "cont", "recycle" };
+	cpuset_t mask;
 	sigset_t usr1;
 	FILE *fp;
 	pid_t pid;
-	int status;
+	size_t i;
+	int cpu, status;
 
 	if (argc != 3)
 		errx(64, "usage: dtrace_signal_actions_helper MODE PIDFIFO");
-	if (strcmp(argv[1], "getpid") != 0 && strcmp(argv[1], "read") != 0 &&
-	    strcmp(argv[1], "spin") != 0 && strcmp(argv[1], "thread") != 0)
+	for (i = 0; i < nitems(modes); i++)
+		if (strcmp(argv[1], modes[i]) == 0)
+			break;
+	if (i == nitems(modes))
 		errx(64, "unknown mode %s", argv[1]);
+
+	/* The test holds the FIFO open for reading: this does not block. */
+	fp = fopen(argv[2], "w");
+	if (fp == NULL)
+		err(1, "%s", argv[2]);
+
+	if (strcmp(argv[1], "recycle") == 0) {
+		cpu = sched_getcpu();
+		CPU_SETOF(cpu, &mask);
+		if (cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
+		    sizeof(mask), &mask) != 0)
+			err(1, "cpuset_setaffinity");
+	}
 
 	sigemptyset(&usr1);
 	sigaddset(&usr1, SIGUSR1);
@@ -124,25 +258,24 @@ main(int argc, char **argv)
 	if (pid == 0)
 		child(argv[1], &usr1);
 
-	/* Opening the FIFO waits for the test to read it. */
-	fp = fopen(argv[2], "w");
-	if (fp == NULL)
-		err(1, "%s", argv[2]);
 	if (fprintf(fp, "%d\n", (int)pid) < 0 || fclose(fp) != 0)
 		err(1, "%s", argv[2]);
 
-	if (waitpid(pid, &status, WUNTRACED) != pid)
-		err(1, "waitpid");
+	status = report(pid);
 	if (WIFSTOPPED(status)) {
-		printf("stopped %d\n", WSTOPSIG(status));
-		if (kill(pid, SIGKILL) != 0)
-			err(1, "kill");
-		if (waitpid(pid, &status, 0) != pid)
-			err(1, "waitpid");
-	} else if (WIFSIGNALED(status)) {
-		printf("signaled %d\n", WTERMSIG(status));
-	} else {
-		printf("exited %d\n", WEXITSTATUS(status));
+		if (strcmp(argv[1], "cont") == 0) {
+			if (kill(pid, SIGCONT) != 0)
+				err(1, "kill");
+			status = report(pid);
+		}
+		if (WIFSTOPPED(status)) {
+			if (kill(pid, SIGKILL) != 0)
+				err(1, "kill");
+			if (waitpid(pid, &status, 0) != pid)
+				err(1, "waitpid");
+		}
 	}
+	if (strcmp(argv[1], "recycle") == 0)
+		recycle();
 	return (0);
 }

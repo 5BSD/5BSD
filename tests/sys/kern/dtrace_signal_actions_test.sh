@@ -5,74 +5,94 @@
 #
 # DTrace's stop() and raise() actions run in probe context, where nothing
 # may take a lock or fire another probe.  They used to send their signal
-# there with kern_psignal(), which takes the process lock and fires the
-# proc:::signal-send probe in tdsendsignal(): with that probe enabled, the
-# first stop() or raise() ended in
+# there with kern_psignal(), which takes the process lock and fires
+# proc:::signal-send in tdsendsignal():
 #
-#	panic: Recursing into dtrace_probe().
+# - with that probe enabled, the first stop() or raise() ended in
+#   "panic: Recursing into dtrace_probe()";
+# - from a profile probe or sched:::sleep, the process lock was taken with a
+#   spin lock or in a critical section (a WITNESS panic);
+# - raise(0) reached tdsendsignal()'s "invalid signal 0" panic.
 #
-# and raise(0) reached tdsendsignal()'s "invalid signal 0" panic.  Now the
-# action records its request in the thread, as on illumos, and the signal is
-# sent where the thread next checks for signals: before it returns to user
-# mode or goes to sleep interruptibly.
+# Now the action records its request in the thread, as on illumos, and the
+# thread sends the signal at its next signal check: before it returns to
+# user mode, before it sleeps interruptibly (also for a request made on the
+# way into the sleep), or as it exits.
 #
-# Every case enables proc:::signal-send.  The target is the child of
-# dtrace_signal_actions_helper, which starts its work when the BEGIN clause
-# sends it SIGUSR1, so every probe is enabled by then; the helper reports how
-# the child's wait(2) ended.  The cases cover an action in a system call that
-# returns at once, on the way into a sleep that never ends by itself (the
-# request must be acted on there, not after the sleep), from the clock
-# interrupt while the target spins in user mode, and on a second thread of
-# the target.
+# The target is the child of dtrace_signal_actions_helper, which starts its
+# work when the BEGIN clause sends it SIGUSR1, so every probe is enabled by
+# then; the helper reports how the child's wait(2) ended.
 #
 
-SIGTERM=15
-SIGSTOP=17
-SIGUSR2=31
+SIGTERM=$(kill -l TERM)
+SIGSTOP=$(kill -l STOP)
+SIGUSR2=$(kill -l USR2)
 
-# start_target MODE: start the helper in MODE; leaves the helper's pid in
-# helper.pid and the target's in target.pid.
+# require_modules MODULE...: skip unless dtrace and the provider modules are
+# loaded (the plane refuses a late kldload).
+require_modules()
+{
+	for m in dtrace "$@"; do
+		kldstat -q -m "$m" || atf_skip "DEFERRED_GUEST_SETUP: the $m" \
+		    "module is not loaded; boot with dtraceall_load=YES"
+	done
+}
+
+# start_target MODE: start the helper in MODE; leaves the target's pid in
+# target.pid.  The FIFO is held open for reading here, so a helper that dies
+# before it writes the pid ends the read at once.
 start_target()
 {
 	mkfifo pid.fifo || atf_fail "mkfifo"
-	"$(atf_get_srcdir)/dtrace_signal_actions_helper" "$1" pid.fifo \
-	    > helper.out 2> helper.err &
+	exec 3<> pid.fifo
+	{
+		"$(atf_get_srcdir)/dtrace_signal_actions_helper" "$1" pid.fifo \
+		    > helper.out 2> helper.err ||
+		    echo "helper failed: $?" >&3
+	} &
 	echo $! > helper.pid
-	read target < pid.fifo
-	[ -n "$target" ] || atf_fail "no target pid: $(cat helper.err)"
+	read target <&3
+	case "$target" in
+	''|*[!0-9]*)
+		atf_fail "no target pid: $target $(cat helper.err)" ;;
+	esac
 	echo "$target" > target.pid
 }
 
-# run_dtrace CLAUSE: run a destructive D script with proc:::signal-send
-# enabled, the target started by BEGIN and CLAUSE, which ends with exit(0).
+# run_dtrace send|nosend CLAUSE: run a destructive D script, with
+# proc:::signal-send enabled or not, the target started by BEGIN and CLAUSE.
 run_dtrace()
 {
-	cat > actions.d <<EOF
+	if [ "$1" = send ]; then
+		send='proc:::signal-send { sends++; }'
+	else
+		send=
+	fi
+	cat > actions.d <<EOF2
 #pragma D option destructive
 #pragma D option quiet
 
-proc:::signal-send
-{
-	sends++;
-}
+$send
 
 BEGIN
 {
 	system("kill -USR1 %d", \$1);
 }
 
-$1
-EOF
+$2
+EOF2
 	atf_check -s exit:0 -o ignore -e ignore \
 	    dtrace -s actions.d "$(cat target.pid)"
 }
 
-# target_ended "HOW N": wait for the helper and check how its target ended.
+# target_ended "HOW N"...: wait for the helper and check how its targets
+# ended, one line each.
 target_ended()
 {
 	wait "$(cat helper.pid)"
 	rm -f helper.pid
-	atf_check_equal "$1" "$(cat helper.out)"
+	printf '%s\n' "$@" > expected.out
+	atf_check -o file:expected.out cat helper.out
 }
 
 common_head()
@@ -96,8 +116,10 @@ stop_in_syscall_head()
 }
 stop_in_syscall_body()
 {
+	require_modules sdt systrace
 	start_target getpid
-	run_dtrace 'syscall::getpid:entry /pid == $1/ { stop(); exit(0); }'
+	run_dtrace send \
+	    'syscall::getpid:entry /pid == $1/ { stop(); exit(0); }'
 	target_ended "stopped $SIGSTOP"
 }
 stop_in_syscall_cleanup()
@@ -113,11 +135,32 @@ stop_in_sleep_head()
 }
 stop_in_sleep_body()
 {
+	require_modules sdt systrace
 	start_target read
-	run_dtrace 'syscall::read:entry /pid == $1/ { stop(); exit(0); }'
+	run_dtrace send 'syscall::read:entry /pid == $1/ { stop(); exit(0); }'
 	target_ended "stopped $SIGSTOP"
 }
 stop_in_sleep_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case stop_in_sched_sleep cleanup
+stop_in_sched_sleep_head()
+{
+	atf_set descr "stop() from sched:::sleep, after the sleep's signal check, stops the process in an endless sleep"
+	common_head
+}
+stop_in_sched_sleep_body()
+{
+	require_modules sdt systrace
+	start_target read
+	run_dtrace nosend \
+	    'sched:::sleep /pid == $1 && armed/ { stop(); exit(0); }
+	     syscall::read:entry /pid == $1/ { armed = 1; }'
+	target_ended "stopped $SIGSTOP"
+}
+stop_in_sched_sleep_cleanup()
 {
 	common_cleanup
 }
@@ -130,11 +173,30 @@ stop_in_interrupt_head()
 }
 stop_in_interrupt_body()
 {
+	require_modules sdt profile
 	start_target spin
-	run_dtrace 'profile-997 /pid == $1/ { stop(); exit(0); }'
+	run_dtrace send 'profile-997 /pid == $1/ { stop(); exit(0); }'
 	target_ended "stopped $SIGSTOP"
 }
 stop_in_interrupt_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case stop_in_interrupt_nosend cleanup
+stop_in_interrupt_nosend_head()
+{
+	atf_set descr "stop() from the clock interrupt without proc:::signal-send"
+	common_head
+}
+stop_in_interrupt_nosend_body()
+{
+	require_modules profile
+	start_target spin
+	run_dtrace nosend 'profile-997 /pid == $1/ { stop(); exit(0); }'
+	target_ended "stopped $SIGSTOP"
+}
+stop_in_interrupt_nosend_cleanup()
 {
 	common_cleanup
 }
@@ -147,11 +209,72 @@ stop_on_second_thread_head()
 }
 stop_on_second_thread_body()
 {
+	require_modules sdt systrace
 	start_target thread
-	run_dtrace 'syscall::getpid:entry /pid == $1/ { stop(); exit(0); }'
+	run_dtrace send \
+	    'syscall::getpid:entry /pid == $1/ { stop(); exit(0); }'
 	target_ended "stopped $SIGSTOP"
 }
 stop_on_second_thread_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case stop_at_exit cleanup
+stop_at_exit_head()
+{
+	atf_set descr "stop() at exit(2) entry stops the process before it exits"
+	common_head
+}
+stop_at_exit_body()
+{
+	require_modules systrace
+	start_target exit
+	run_dtrace nosend 'syscall::exit:entry /pid == $1/ { stop(); exit(0); }'
+	target_ended "stopped $SIGSTOP"
+}
+stop_at_exit_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case stop_not_rearmed cleanup
+stop_not_rearmed_head()
+{
+	atf_set descr "a stop() made by the SIGSTOP of stop() does not stop the process again after SIGCONT"
+	common_head
+}
+stop_not_rearmed_body()
+{
+	require_modules sdt systrace
+	start_target cont
+	run_dtrace nosend \
+	    'syscall::getpid:entry /pid == $1 && !armed/ { armed = 1; stop(); }
+	     proc:::signal-send /args[1]->pr_pid == $1 && args[2] == SIGSTOP/
+	     { stop(); }
+	     proc:::signal-send /args[1]->pr_pid == $1 && args[2] == SIGCONT/
+	     { exit(0); }'
+	target_ended "stopped $SIGSTOP" "exited 0"
+}
+stop_not_rearmed_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case exit_stop_not_inherited cleanup
+exit_stop_not_inherited_head()
+{
+	atf_set descr "a stop() made after exit(2) has sent its signals does not reach the next process"
+	common_head
+}
+exit_stop_not_inherited_body()
+{
+	require_modules sdt
+	start_target recycle
+	run_dtrace nosend 'proc:::exit /pid == $1/ { stop(); exit(0); }'
+	target_ended "exited 0" "exited 0"
+}
+exit_stop_not_inherited_cleanup()
 {
 	common_cleanup
 }
@@ -164,8 +287,10 @@ raise_in_syscall_head()
 }
 raise_in_syscall_body()
 {
+	require_modules sdt systrace
 	start_target getpid
-	run_dtrace 'syscall::getpid:entry /pid == $1/ { raise(SIGUSR2); exit(0); }'
+	run_dtrace send \
+	    'syscall::getpid:entry /pid == $1/ { raise(SIGUSR2); exit(0); }'
 	target_ended "signaled $SIGUSR2"
 }
 raise_in_syscall_cleanup()
@@ -181,11 +306,52 @@ raise_in_sleep_head()
 }
 raise_in_sleep_body()
 {
+	require_modules sdt systrace
 	start_target read
-	run_dtrace 'syscall::read:entry /pid == $1/ { raise(SIGUSR2); exit(0); }'
+	run_dtrace send \
+	    'syscall::read:entry /pid == $1/ { raise(SIGUSR2); exit(0); }'
 	target_ended "signaled $SIGUSR2"
 }
 raise_in_sleep_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case raise_at_thread_exit cleanup
+raise_at_thread_exit_head()
+{
+	atf_set descr "raise() at thr_exit(2) entry of a second thread reaches the process"
+	common_head
+}
+raise_at_thread_exit_body()
+{
+	require_modules systrace
+	start_target threxit
+	run_dtrace nosend \
+	    'syscall::thr_exit:entry /pid == $1/ { raise(SIGUSR2); exit(0); }'
+	target_ended "signaled $SIGUSR2"
+}
+raise_at_thread_exit_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case raise_in_copy_file_range cleanup
+raise_in_copy_file_range_head()
+{
+	atf_set descr "raise() at copy_file_range(2) entry ends the copy where it checks for signals"
+	common_head
+}
+raise_in_copy_file_range_body()
+{
+	require_modules systrace
+	start_target copy
+	run_dtrace nosend \
+	    'syscall::copy_file_range:entry /pid == $1/
+	     { raise(SIGUSR2); exit(0); }'
+	target_ended "signaled $SIGUSR2"
+}
+raise_in_copy_file_range_cleanup()
 {
 	common_cleanup
 }
@@ -198,8 +364,10 @@ raise_zero_head()
 }
 raise_zero_body()
 {
+	require_modules sdt systrace
 	start_target getpid
-	run_dtrace 'syscall::getpid:entry /pid == $1/ { raise(0); exit(0); }'
+	run_dtrace send \
+	    'syscall::getpid:entry /pid == $1/ { raise(0); exit(0); }'
 	# The target is still running: the first signal it gets is ours.
 	kill -TERM "$(cat target.pid)" || atf_fail "the target is gone"
 	target_ended "signaled $SIGTERM"
@@ -213,9 +381,16 @@ atf_init_test_cases()
 {
 	atf_add_test_case stop_in_syscall
 	atf_add_test_case stop_in_sleep
+	atf_add_test_case stop_in_sched_sleep
 	atf_add_test_case stop_in_interrupt
+	atf_add_test_case stop_in_interrupt_nosend
 	atf_add_test_case stop_on_second_thread
+	atf_add_test_case stop_at_exit
+	atf_add_test_case stop_not_rearmed
+	atf_add_test_case exit_stop_not_inherited
 	atf_add_test_case raise_in_syscall
 	atf_add_test_case raise_in_sleep
+	atf_add_test_case raise_at_thread_exit
+	atf_add_test_case raise_in_copy_file_range
 	atf_add_test_case raise_zero
 }
