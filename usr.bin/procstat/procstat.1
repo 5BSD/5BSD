@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 25, 2026
+.Dd November 28, 2026
 .Dt PROCSTAT 1
 .Os
 .Sh NAME
@@ -398,6 +398,8 @@ file path or socket addresses (if available)
 The following file descriptor types may be displayed:
 .Pp
 .Bl -tag -width X -compact
+.It A
+launch authority issuer
 .It C
 cryptographic capability descriptor
 .It M
@@ -410,6 +412,8 @@ POSIX semaphore
 eventfd
 .It N
 environment descriptor
+.It G
+launch grant
 .It f
 fifo
 .It h

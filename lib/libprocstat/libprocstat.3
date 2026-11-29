@@ -22,7 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd August 16, 2026
+.Dd November 28, 2026
 .Dt LIBPROCSTAT 3
 .Os
 .Sh NAME
@@ -585,6 +585,16 @@ fields identify the environment descriptor.
 No type-specific accessor; the generic
 .Vt filestat
 fields identify the TrustedZFS dataset handle.
+.It Li PS_FST_TYPE_AUTHISSUER
+No type-specific accessor; the generic
+.Vt filestat
+fields identify the launch authority issuer
+.Pq Xr auth_issuer 2 .
+.It Li PS_FST_TYPE_LAUNCHGRANT
+No type-specific accessor; the generic
+.Vt filestat
+fields identify the launch grant
+.Pq Xr auth_grant 2 .
 .El
 .Sh SEE ALSO
 .Xr fstat 1 ,
