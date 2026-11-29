@@ -185,6 +185,9 @@ eg_caps_reset(void)
 	    sizeof(v));
 	(void)sysctlbyname("security.execguard.hold_max_prison", NULL, NULL,
 	    &v, sizeof(v));
+	v = MIN(MAX(max / 2, v + 1), max);
+	(void)sysctlbyname("security.execguard.hold_max_host", NULL, NULL,
+	    &v, sizeof(v));
 	v = 3000;
 	(void)sysctlbyname("security.execguard.deadline_ms", NULL, NULL, &v,
 	    sizeof(v));
@@ -1039,17 +1042,21 @@ ATF_TC_HEAD(hold_caps_sysctls, tc)
 }
 ATF_TC_BODY(hold_caps_sysctls, tc)
 {
-	int max, max_uid, max_prison, deadline;
+	int max, max_uid, max_prison, max_host, deadline;
 
 	max = eg_sysctl_int("security.execguard.hold_max");
 	max_uid = eg_sysctl_int("security.execguard.hold_max_uid");
 	max_prison = eg_sysctl_int("security.execguard.hold_max_prison");
+	max_host = eg_sysctl_int("security.execguard.hold_max_host");
 	deadline = eg_sysctl_int("security.execguard.deadline_ms");
 	ATF_CHECK(max >= 1);
 	ATF_CHECK_EQ_MSG(MIN(MAX(2, max / 4), max), max_uid,
 	    "hold_max %d, uid %d", max, max_uid);
 	ATF_CHECK_EQ_MSG(MIN(MAX(2, max / 4), max), max_prison,
 	    "hold_max %d, prison %d", max, max_prison);
+	/* The host's: half, and more than a uid's (owner, 2026-11-29). */
+	ATF_CHECK_EQ_MSG(MIN(MAX(max / 2, MIN(MAX(2, max / 4), max) + 1), max),
+	    max_host, "hold_max %d, host %d", max, max_host);
 	ATF_CHECK_EQ(3000, deadline);
 	ATF_CHECK_EQ(0, eg_sysctl_int("security.execguard.holds"));
 
@@ -1067,6 +1074,12 @@ ATF_TC_BODY(hold_caps_sysctls, tc)
 	    "security.execguard.hold_max_prison", max + 1));
 	ATF_CHECK_EQ(0, eg_sysctl_set("security.execguard.hold_max_prison",
 	    max_prison));
+	ATF_CHECK_EQ(EINVAL, eg_sysctl_set(
+	    "security.execguard.hold_max_host", 0));
+	ATF_CHECK_EQ(EINVAL, eg_sysctl_set(
+	    "security.execguard.hold_max_host", max + 1));
+	ATF_CHECK_EQ(0, eg_sysctl_set("security.execguard.hold_max_host",
+	    max_host));
 	ATF_CHECK_EQ(EINVAL, eg_sysctl_set("security.execguard.hold_max", 0));
 	ATF_CHECK_EQ(EINVAL, eg_sysctl_set("security.execguard.hold_max",
 	    max + 1));
@@ -2623,11 +2636,10 @@ ATF_TC_BODY(admission_reserves, tc)
 	eg_image(tc);
 	eg_save_set(&cap, "security.execguard.hold_max_uid", EG_PAR_CAP);
 	/*
-	 * The host's bucket defaults to the uid's only on a guest with enough
-	 * exec-args entries (review 2 S4): set it, room for the four that
-	 * are held.
+	 * The host's bucket's default depends on the guest's exec-args
+	 * entries (review 2 S4): set it, room for the four that are held.
 	 */
-	eg_save_set(&pcap, "security.execguard.hold_max_prison", EG_PAR_CAP);
+	eg_save_set(&pcap, "security.execguard.hold_max_host", EG_PAR_CAP);
 	/* Four stay held until the other four sleep: the longest. */
 	eg_save_set(&deadline, "security.execguard.deadline_ms",
 	    EG_DEADLINE_MAX_MS);
@@ -3348,12 +3360,13 @@ ATF_TC_BODY(attach_linux_clone_fs, tc)
 /*
  * Admission and the take against the decision rows (review 2 M1, M2).
  * The caps are made full with security.execguard.hold_max 1, which also
- * clamps the bucket caps: all three are saved first, hold_max restored
+ * clamps the bucket caps: they are saved first, hold_max restored
  * first, and the cleanup does the same for a case that stopped half-way.
  */
 #define	EG_HOLD_MAX	"security.execguard.hold_max"
 #define	EG_HOLD_UID	"security.execguard.hold_max_uid"
 #define	EG_HOLD_PRISON	"security.execguard.hold_max_prison"
+#define	EG_HOLD_HOST	"security.execguard.hold_max_host"
 #define	EG_DEADLINE	"security.execguard.deadline_ms"
 
 static void
@@ -3362,6 +3375,7 @@ eg_caps_full(void)
 
 	dqt_sysctl_save(EG_HOLD_UID);
 	dqt_sysctl_save(EG_HOLD_PRISON);
+	dqt_sysctl_save(EG_HOLD_HOST);
 	dqt_sysctl_save_set_int(EG_HOLD_MAX, 1);
 	/* The held exec stays held while the other is watched: the longest. */
 	dqt_sysctl_save_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
@@ -3374,6 +3388,7 @@ eg_caps_full_restore(void)
 	(void)dqt_sysctl_restore(EG_HOLD_MAX);
 	(void)dqt_sysctl_restore(EG_HOLD_UID);
 	(void)dqt_sysctl_restore(EG_HOLD_PRISON);
+	(void)dqt_sysctl_restore(EG_HOLD_HOST);
 	(void)dqt_sysctl_restore(EG_DEADLINE);
 }
 
@@ -3562,6 +3577,67 @@ ATF_TC_BODY(core_launcher_attach, tc)
 	eg_broker_stop(&b);
 }
 
+/*
+ * The host's bucket and one host user (owner decision 2026-11-29, review 2
+ * S3): with the boot's defaults, one real uid at its cap leaves room in
+ * the host's bucket, so another host uid's exec is held at once, not made
+ * to wait.  The uid's execs are root's; the other's run as PIN_USER.
+ */
+ATF_TC_WITH_CLEANUP(host_bucket_outlasts_uid);
+ATF_TC_HEAD(host_bucket_outlasts_uid, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "review 2 S3 (owner decision): "
+	    "security.execguard.hold_max_host defaults to more than "
+	    "hold_max_uid, so with root's held execs at the uid cap another "
+	    "host uid's exec is still held (posted) at once");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(host_bucket_outlasts_uid, tc)
+{
+	struct eg_target *t, tu;
+	struct eg_guard g;
+	struct eg_run r;
+	struct eg_ev *ev, evu;
+	int i, max, max_uid, max_host;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	max = eg_sysctl_int(EG_HOLD_MAX);
+	max_uid = eg_sysctl_int(EG_HOLD_UID);
+	max_host = eg_sysctl_int(EG_HOLD_HOST);
+	ATF_REQUIRE_MSG(max_host > max_uid && max_uid < max,
+	    "hold_max %d, uid %d, host %d: the defaults leave no room",
+	    max, max_uid, max_host);
+	/* The holds outlast the case's own steps: the longest. */
+	dqt_sysctl_save_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
+	t = calloc(max_uid, sizeof(*t));
+	ev = calloc(max_uid, sizeof(*ev));
+	ATF_REQUIRE(t != NULL && ev != NULL);
+	eg_guard_start(&g, 0);
+	for (i = 0; i < max_uid; i++)
+		eg_held_target(&g, &t[i], NULL, NULL, &ev[i]);
+	ATF_CHECK(eg_sysctl_int("security.execguard.holds") >= max_uid);
+	/* Root is at its cap; uid PIN_USER is held at once. */
+	eg_held_target(&g, &tu, pre_user, NULL, &evu);
+	ATF_CHECK_EQ(0, eg_pass(&g, evu.id));
+	eg_target_finish(&tu, &r);
+	eg_check_ran(&r, "nnp=0");
+	for (i = 0; i < max_uid; i++) {
+		ATF_CHECK_EQ(0, eg_pass(&g, ev[i].id));
+		eg_target_finish(&t[i], &r);
+		eg_check_ran(&r, "nnp=0");
+	}
+	(void)dqt_sysctl_restore(EG_DEADLINE);
+	eg_guard_stop(&g);
+	free(t);
+	free(ev);
+}
+ATF_TC_CLEANUP(host_bucket_outlasts_uid, tc)
+{
+
+	(void)dqt_sysctl_restore(EG_DEADLINE);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -3611,5 +3687,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, admission_unwatched_full);
 	ATF_TP_ADD_TC(tp, core_launcher_waits_for_room);
 	ATF_TP_ADD_TC(tp, core_launcher_attach);
+	ATF_TP_ADD_TC(tp, host_bucket_outlasts_uid);
 	return (atf_no_error());
 }

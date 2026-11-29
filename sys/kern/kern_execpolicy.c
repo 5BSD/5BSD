@@ -24,12 +24,15 @@
  * (at most half the exec-args pool, so that execs that are not held,
  * Core's included, always find a buffer).  Below it, buckets: a host
  * process counts against its real uid (ui_execholds,
- * security.execguard.hold_max_uid) and against prison0; a jailed one
- * against its prison and every ancestor jail (an osd_jail slot per
- * prison), each bounded by security.execguard.hold_max_prison.  The bucket
- * defaults are a quarter of hold_max, so that no single uid, no jail tree
- * and not the host's processes together can reach the global cap.  A
- * jailed process does not count against a uid: its root is not the host's.
+ * security.execguard.hold_max_uid) and against prison0
+ * (security.execguard.hold_max_host); a jailed one against its prison and
+ * every ancestor jail (an osd_jail slot per prison), each bounded by
+ * security.execguard.hold_max_prison.  The uid and jail defaults are a
+ * quarter of hold_max, so that no single uid and no jail tree can reach the
+ * global cap; the host's is half of it and always larger than a uid's
+ * (owner decision 2026-11-29), so one host user cannot fill the host's
+ * share.  A jailed process does not count against a uid: its root is not
+ * the host's.
  *
  * Admission reserves.  exec_hold_admit() waits, catching signals, until
  * the global count and every bucket of the exec have room or the exec's
@@ -105,7 +108,8 @@ static u_int execguard_holds;		/* reserved now, all processes */
 
 static u_int execguard_hold_max;	/* set by execguard_caps_init */
 static u_int execguard_hold_max_uid;
-static u_int execguard_hold_max_prison;
+static u_int execguard_hold_max_prison;	/* each jail tree */
+static u_int execguard_hold_max_host;	/* prison0: the host's processes */
 static int execguard_deadline_ms = 3000;
 
 #define	EXECGUARD_DEADLINE_MIN_MS	100
@@ -139,15 +143,28 @@ execguard_bucket_default(u_int hold_max)
 	return (MIN(MAX(2, hold_max / 4), hold_max));
 }
 
+/*
+ * The host's bucket's default (owner decision 2026-11-29): larger than a
+ * uid's, so one host user cannot fill the host's share, and at most
+ * hold_max: half of it, and never less than one more than the uid
+ * default.
+ */
 static u_int
-execguard_bucket_tunable(const char *name, u_int hold_max)
+execguard_host_default(u_int hold_max)
+{
+
+	return (MIN(MAX(hold_max / 2, execguard_bucket_default(hold_max) + 1),
+	    hold_max));
+}
+
+static u_int
+execguard_bucket_tunable(const char *name, u_int hold_max, u_int def)
 {
 	int value;
 
-	value = (int)execguard_bucket_default(hold_max);
+	value = (int)def;
 	TUNABLE_INT_FETCH(name, &value);
-	return (value >= 1 && (u_int)value <= hold_max ? (u_int)value :
-	    execguard_bucket_default(hold_max));
+	return (value >= 1 && (u_int)value <= hold_max ? (u_int)value : def);
 }
 
 static int
@@ -193,9 +210,14 @@ execguard_caps_init(void *arg __unused)
 	execguard_hold_max = value >= 1 && (u_int)value <= limit ?
 	    (u_int)value : limit;
 	execguard_hold_max_uid = execguard_bucket_tunable(
-	    "security.execguard.hold_max_uid", execguard_hold_max);
+	    "security.execguard.hold_max_uid", execguard_hold_max,
+	    execguard_bucket_default(execguard_hold_max));
 	execguard_hold_max_prison = execguard_bucket_tunable(
-	    "security.execguard.hold_max_prison", execguard_hold_max);
+	    "security.execguard.hold_max_prison", execguard_hold_max,
+	    execguard_bucket_default(execguard_hold_max));
+	execguard_hold_max_host = execguard_bucket_tunable(
+	    "security.execguard.hold_max_host", execguard_hold_max,
+	    execguard_host_default(execguard_hold_max));
 	value = execguard_deadline_ms;
 	TUNABLE_INT_FETCH("security.execguard.deadline_ms", &value);
 	if (value >= EXECGUARD_DEADLINE_MIN_MS &&
@@ -238,7 +260,8 @@ execguard_room_locked(struct uidinfo *uip, struct prison *pr)
 		if (pr == &prison0 && uip == NULL)
 			break;
 		b = execguard_bucket(pr);
-		if (b != NULL && b->holds >= execguard_hold_max_prison)
+		if (b != NULL && b->holds >= (pr == &prison0 ?
+		    execguard_hold_max_host : execguard_hold_max_prison))
 			return (false);
 	}
 	return (true);
@@ -316,6 +339,8 @@ execguard_sysctl_hold_max(SYSCTL_HANDLER_ARGS)
 		execguard_hold_max_uid = value;
 	if (execguard_hold_max_prison > value)
 		execguard_hold_max_prison = value;
+	if (execguard_hold_max_host > value)
+		execguard_hold_max_host = value;
 	/* A raised cap admits waiters. */
 	wakeup(&execguard_admit);
 	mtx_unlock(&execguard_admit_mtx);
@@ -327,7 +352,7 @@ SYSCTL_PROC(_security_execguard, OID_AUTO, hold_max,
     "Execs held for a decision at once, all processes (at most half the "
     "exec-args pool)");
 
-/* hold_max_uid and hold_max_prison: 1..hold_max (arg1: the cap). */
+/* hold_max_uid, _prison and _host: 1..hold_max (arg1: the cap). */
 static int
 execguard_sysctl_bucket_max(SYSCTL_HANDLER_ARGS)
 {
@@ -356,8 +381,12 @@ SYSCTL_PROC(_security_execguard, OID_AUTO, hold_max_uid,
 SYSCTL_PROC(_security_execguard, OID_AUTO, hold_max_prison,
     CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, &execguard_hold_max_prison,
     0, execguard_sysctl_bucket_max, "IU",
-    "Execs held for a decision at once in one jail and its subjails, or "
-    "on the host");
+    "Execs held for a decision at once in one jail and its subjails");
+SYSCTL_PROC(_security_execguard, OID_AUTO, hold_max_host,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, &execguard_hold_max_host,
+    0, execguard_sysctl_bucket_max, "IU",
+    "Execs of the host's processes held for a decision at once (larger "
+    "than hold_max_uid by default)");
 
 SYSCTL_UINT(_security_execguard, OID_AUTO, holds, CTLFLAG_RD,
     &execguard_holds, 0, "Execs holding room for a decision now");

@@ -5031,16 +5031,16 @@ and keeps it until it is decided:
 execs at once in all, at most half the exec-args pool;
 .Va security.execguard.hold_max_uid
 for one real user id of the host;
+.Va security.execguard.hold_max_host
+for the host's processes together;
 .Va security.execguard.hold_max_prison
-for the host's processes together, and for each jail with its subjails
-(a jailed process counts against its jail and every ancestor jail, not
-against a user id).
-The bucket caps default to a quarter of
+for each jail with its subjails (a jailed process counts against its jail
+and every ancestor jail, not against a user id or the host).
+The user and jail caps default to a quarter of
 .Va hold_max ,
-so no user, jail or the host alone can fill the global cap.
-They do not divide the host's bucket among its users: with the defaults
-the host's bucket is no larger than one user's, so one host user's held
-execs can fill it, and the host's other execs then wait for room.
+so no user or jail can fill the global cap; the host's defaults to half
+of it, and always to more than a user's, so one host user's held execs
+leave room for the host's other users.
 .Va security.execguard.holds
 counts the reservations.
 An exec without room waits for it, catching signals: with
@@ -5651,9 +5651,17 @@ Of them, those of one real user id of the host (a quarter of
 .Va hold_max ,
 at least 2, at most
 .Va hold_max ) .
+.It Va security.execguard.hold_max_host
+Of them, those of the host's processes together (half of
+.Va hold_max
+and at least one more than the
+.Va hold_max_uid
+default, at most
+.Va hold_max ) .
 .It Va security.execguard.hold_max_prison
-Of them, those of the host's processes together, and those of one jail
-with its subjails (the same default).
+Of them, those of one jail with its subjails (the
+.Va hold_max_uid
+default).
 .It Va security.execguard.holds
 Read-only: execs holding room now.
 .It Va security.execguard.deadline_ms
