@@ -191,7 +191,7 @@ _Static_assert(ATOMIC_INT_LOCK_FREE == 2,
 
 struct capsule_lc_posted {
 	atomic_int	honoured;	/* latest honoured signal, 0 for none */
-	atomic_int	refused;	/* latest refused signal, for the trace */
+	atomic_int	refused;	/* latest refused signal, traced */
 };
 
 /* Signal context: post sig, which arrived with si_code code. */
@@ -219,7 +219,7 @@ capsule_lc_take(atomic_int *slot)
  */
 enum capsule_sb_exit {
 	CAPSULE_SB_EXIT_STOPPED,	/* the world stop asked for this exit */
-	CAPSULE_SB_EXIT_TRANSITION,	/* an accepted transition stops the world */
+	CAPSULE_SB_EXIT_TRANSITION,	/* an accepted transition's world stop */
 	CAPSULE_SB_EXIT_FAILED_BOOT,	/* lost before READY: single-user */
 	CAPSULE_SB_EXIT_REBOOT,		/* lost after READY: fatal, reboot */
 	CAPSULE_SB_EXIT_RESTART,	/* the daemon personality's restart */
