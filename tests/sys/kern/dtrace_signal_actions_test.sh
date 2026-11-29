@@ -60,7 +60,8 @@ start_target()
 }
 
 # run_dtrace send|nosend CLAUSE: run a destructive D script, with
-# proc:::signal-send enabled or not, the target started by BEGIN and CLAUSE.
+# proc:::signal-send enabled or not, the target started by BEGIN and CLAUSE;
+# $1 is the target, $2 the helper (its parent).  The output is in dtrace.out.
 run_dtrace()
 {
 	if [ "$1" = send ]; then
@@ -81,8 +82,13 @@ BEGIN
 
 $2
 EOF2
-	atf_check -s exit:0 -o ignore -e ignore \
-	    dtrace -s actions.d "$(cat target.pid)"
+	# dtrace refuses a macro argument that the script does not use.
+	args=$(cat target.pid)
+	case "$2" in
+	*'$2'*) args="$args $(ps -o ppid= -p "$args")" ;;
+	esac
+	atf_check -s exit:0 -o save:dtrace.out -e ignore \
+	    dtrace -s actions.d $args
 }
 
 # target_ended "HOW N"...: wait for the helper and check how its targets
@@ -271,8 +277,14 @@ exit_stop_not_inherited_body()
 {
 	require_modules sdt
 	start_target recycle
-	run_dtrace nosend 'proc:::exit /pid == $1/ { stop(); exit(0); }'
+	run_dtrace nosend \
+	    'proc:::exit /pid == $1/ { stop(); first = (uintptr_t)curproc; }
+	     proc:::create /args[1]->pr_pid == $2 && first != 0/
+	     { printf("%s\n", arg0 == first ? "same_proc" : "other_proc");
+	       exit(0); }'
 	target_ended "exited 0" "exited 0"
+	grep -q same_proc dtrace.out || atf_skip "DEFERRED_GUEST_SETUP: the" \
+	    "next fork did not get the exited process back from UMA"
 }
 exit_stop_not_inherited_cleanup()
 {
@@ -339,17 +351,25 @@ raise_at_thread_exit_cleanup()
 atf_test_case raise_in_copy_file_range cleanup
 raise_in_copy_file_range_head()
 {
-	atf_set descr "raise() at copy_file_range(2) entry ends the copy where it checks for signals"
+	atf_set descr "raise() at copy_file_range(2) entry is sent from sig_intr() in the copy loop"
 	common_head
 }
 raise_in_copy_file_range_body()
 {
-	require_modules systrace
+	require_modules systrace fbt
 	start_target copy
 	run_dtrace nosend \
-	    'syscall::copy_file_range:entry /pid == $1/
-	     { raise(SIGUSR2); exit(0); }'
+	    'syscall::copy_file_range:entry /pid == $1 && !raised/
+	     { raised = 1; raise(SIGUSR2); }
+	     fbt::vn_generic_copy_file_range:entry /pid == $1/ { generic = 1; }
+	     fbt::kern_psignal:entry /pid == $1 && arg1 == SIGUSR2/ { stack(); }
+	     proc:::exit /pid == $1/ { printf("generic %d\n", generic); exit(0); }'
 	target_ended "signaled $SIGUSR2"
+	grep -q "generic 1" dtrace.out || atf_skip "DEFERRED_GUEST_SETUP: the" \
+	    "work directory's file system has its own copy_file_range"
+	# The request was sent where the copy checks for signals.
+	grep -q "sig_intr+" dtrace.out ||
+	    atf_fail "SIGUSR2 not sent from sig_intr(): $(cat dtrace.out)"
 }
 raise_in_copy_file_range_cleanup()
 {
