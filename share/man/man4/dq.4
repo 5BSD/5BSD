@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 24, 2026
+.Dd November 28, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -4892,7 +4892,9 @@ is 0 or
 .Pq Er EINVAL otherwise .
 The caller must be excluded
 .Pq Xr cap_process 2 , BASE EXCLUSION
-and run the image of an authority with
+and run the image of a launch grant
+.Pq Xr auth_grant 2
+with
 .Dv CAP_AUTH_ROLE_EXECGUARD ,
 and while
 .Xr mac_veriexec 4
@@ -4970,7 +4972,7 @@ and the queue owner's token
 .Va dat_owner_token ,
 which the owner's children carry into their first exec
 .Pq Va dxe_parent_owner_token .
-The caller must be unattached and run the image of an authority with both
+The caller must be unattached and run the image of a launch grant with both
 .Dv CAP_AUTH_ROLE_DQ_SUPERVISOR
 and
 .Dv CAP_AUTH_ROLE_DQ_EXECATTACH ,
