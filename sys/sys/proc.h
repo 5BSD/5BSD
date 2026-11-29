@@ -843,11 +843,14 @@ struct proc {
 	 * forked this process, cleared by the next exec commit (one
 	 * generation).  p_execguard: this image may bind the exec guard queue
 	 * (an excluded exec whose authority carries CAP_AUTH_ROLE_EXECGUARD);
-	 * set at every exec commit, not inherited.  All three are set by fork.
+	 * set at every exec commit, not inherited.  p_dqqueues: the dq(4)
+	 * queues this process owns and that have not died (atomic).  All
+	 * four are set by fork.
 	 */
 	uint64_t	p_dqowner_token;	/* (c) */
 	uint64_t	p_dqbroker_token;	/* (c) */
 	bool		p_execguard;		/* (c) */
+	u_int		p_dqqueues;		/* atomic */
 };
 
 #define	p_session	p_pgrp->pg_session

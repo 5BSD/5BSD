@@ -38,6 +38,7 @@
 
 #define MAXSHELLCMDLEN	PAGE_SIZE
 
+struct prison;
 struct ucred;
 struct uidinfo;
 
@@ -54,8 +55,15 @@ struct image_args {
 	int argc;		/* count of argument strings */
 	int envc;		/* count of environment strings */
 	int fd;			/* file descriptor of the executable */
-	sbintime_t hold_deadline; /* the exec hold's one deadline (absolute,
-				   getsbinuptime()), or 0: <sys/execpolicy.h> */
+	/*
+	 * The exec hold's admission (<sys/execpolicy.h>): the one deadline
+	 * (absolute, getsbinuptime(), or 0) and the room reserved under the
+	 * caps (hold_pr non-NULL; hold_uip only for a host process), given
+	 * back after the decision or by exec_free_args().
+	 */
+	sbintime_t hold_deadline;
+	struct uidinfo *hold_uip;
+	struct prison *hold_pr;
 };
 
 struct image_params {
@@ -114,16 +122,15 @@ struct image_params {
 	 * 6.2).  authority_roles: the CAP_AUTH_ROLE_* bits of the software
 	 * authority selected for this image (0 for none).  exec_hold_phases:
 	 * the phases that kept a slot reference for the commit and the
-	 * result.  exec_hold_uip: the caps taken (exec_hold_take).
-	 * broker_pending: the guard phase's own state.  broker_named_vp
+	 * result.  broker_pending: the guard phase's own state.  broker_named_vp
 	 * and broker_named: the #! script or binmisc image an interpreter
 	 * runs for, as the exec named it (the first one), referenced while
 	 * a phase is active.
 	 */
 	uint32_t authority_roles;
 	uint8_t exec_hold_phases;
-	bool dq_attached_late;		/* attached at this exec's commit */
-	struct uidinfo *exec_hold_uip;
+	bool exec_hold_restart;		/* a phase's ERESTART (also -1, the
+					   activators' "no match") */
 	void *broker_pending;
 	struct vnode *broker_named_vp;
 	const char *broker_named;

@@ -363,24 +363,30 @@ out:
  * The exec guard's ATTACH at the exec's commit (capability-broker-rules.md
  * 4.15), from dev/dq's exec phase immediately before exec_new_vmspace():
  * td's own process, in exec and single-threaded, attached to b, the
- * binding of the queue whose file is qfp.  As dqres_attach, in one section
- * under FILEDESC_SLOCK -> PROC_LOCK -> PWDDESC_XLOCK, but neither the debug
- * check (the guard's reply ran p_canlaunchattach against the queue's
- * credential, and nothing can change the credential of a process in exec
- * since) nor the child rule (this is the exec'ing process).  The
- * open-directory rule leaves out close-on-exec descriptors, which this
- * exec closes, and refuses with EPERM.  The caller unshared the table and
- * the pwddesc; one still shared is EBUSY.  The record is installed with
- * P2_NO_NEW_PRIVS, so a set-id image runs without the privilege, and the
- * process's authority is stripped, so the new image runs without it.
+ * binding of the queue whose file is qfp.  As dqres_attach, but neither
+ * the debug check (the guard's reply ran p_canlaunchattach against the
+ * queue's credential, and nothing can change the credential of a process
+ * in exec since) nor the child rule (this is the exec'ing process).
+ *
+ * The attached process gets tables of its own, as the exec would give it:
+ * a shared descriptor table is copied (fdunshare), and so is a shared
+ * pwddesc, for every ABI (a Linux CLONE_FS sibling keeps the old one: the
+ * attached process's directories are its Broker's).  The rules are checked
+ * on the copies before either is installed, so a refusal leaves the
+ * process unchanged: the queue's file in the table or an attach already
+ * there is EBUSY; the open-directory rule leaves out close-on-exec
+ * descriptors, which this exec closes, and refuses with EPERM.  The record
+ * is installed with P2_NO_NEW_PRIVS, so a set-id image runs without the
+ * privilege, and the process's authority is stripped, so the new image
+ * runs without it.
  */
 int
 dqres_exec_attach(struct thread *td, struct dqres_binding *b, struct file *qfp,
     struct file **cwdfpp, struct file **rootfpp, uint32_t flags)
 {
-	struct filedesc *fdp;
+	struct filedesc *fdp, *nfdp;
 	struct fdescenttbl *fdt;
-	struct pwddesc *pdp;
+	struct pwddesc *pdp, *npdp;
 	struct dqres *dr;
 	struct proc *p;
 	int error, i;
@@ -393,32 +399,57 @@ dqres_exec_attach(struct thread *td, struct dqres_binding *b, struct file *qfp,
 	    p->p_pid));
 	if (dqres_ops == NULL)
 		return (ENXIO);
-	fdp = p->p_fd;
-	dr = dqres_alloc(M_WAITOK);
+
+	/* The tables the attach installs, checked before they are. */
+	nfdp = fdunshare_copy(td);
+	npdp = NULL;
+	if (refcount_load(&p->p_pd->pd_refcount) != 1)
+		npdp = pdcopy(p->p_pd);
+	fdp = nfdp != NULL ? nfdp : p->p_fd;
+	pdp = npdp != NULL ? npdp : p->p_pd;
 	FILEDESC_SLOCK(fdp);
 	PROC_LOCK(p);
 	KASSERT(!P_CAP_EXCLUDED(p) || p == initproc,
 	    ("dqres_exec_attach: process %d is excluded", p->p_pid));
+	PWDDESC_XLOCK(pdp);
+	error = 0;
+	if (p->p_pd->pd_dqres != NULL || pdp->pd_dqres != NULL)
+		error = EBUSY;
+	fdt = fdp->fd_files;
+	for (i = 0; error == 0 && i < fdt->fdt_nfiles; i++) {
+		if (fdt->fdt_ofiles[i].fde_file == qfp)
+			error = EBUSY;
+	}
+	if (error == 0 && dqres_attach_dirs_check(fdp, pdp, *rootfpp != NULL,
+	    (flags & DQ_ATTACH_F_NODIRS) != 0, true) != 0)
+		error = EPERM;
+	PWDDESC_XUNLOCK(pdp);
+	PROC_UNLOCK(p);
+	FILEDESC_SUNLOCK(fdp);
+	if (error != 0) {
+		fdunshare_discard(td, nfdp);
+		if (npdp != NULL)
+			pdcopy_discard(npdp);
+		return (error);
+	}
+
+	/*
+	 * Install the checked tables.  Nothing below fails: the process is
+	 * single-threaded and the tables are its own, so no other process
+	 * can add to them.
+	 */
+	fdunshare_install(td, nfdp);
+	if (npdp != NULL)
+		pd_replace(td, npdp);
+	dr = dqres_alloc(M_WAITOK);
+	fdp = p->p_fd;
+	FILEDESC_SLOCK(fdp);
+	PROC_LOCK(p);
 	pdp = p->p_pd;
 	PWDDESC_XLOCK(pdp);
-	if (pdp->pd_procs != 1 || refcount_load(&fdp->fd_refcnt) != 1 ||
-	    pdp->pd_dqres != NULL) {
-		error = EBUSY;
-		goto unlock;
-	}
-	fdt = fdp->fd_files;
-	for (i = 0; i < fdt->fdt_nfiles; i++) {
-		if (fdt->fdt_ofiles[i].fde_file == qfp) {
-			error = EBUSY;
-			goto unlock;
-		}
-	}
-	error = dqres_attach_dirs_check(fdp, pdp, *rootfpp != NULL,
-	    (flags & DQ_ATTACH_F_NODIRS) != 0, true);
-	if (error != 0) {
-		error = EPERM;
-		goto unlock;
-	}
+	KASSERT(pdp->pd_procs == 1 && refcount_load(&fdp->fd_refcnt) == 1 &&
+	    pdp->pd_dqres == NULL,
+	    ("dqres_exec_attach: process %d's tables are shared", p->p_pid));
 	dqres_ops->dro_hold(b);
 	dr->dr_binding = b;
 	dr->dr_cwd = *cwdfpp;
@@ -426,19 +457,15 @@ dqres_exec_attach(struct thread *td, struct dqres_binding *b, struct file *qfp,
 	dr->dr_root = *rootfpp;
 	*rootfpp = NULL;
 	pdp->pd_dqres = dr;
-	dr = NULL;
 	p->p_flag2 |= P2_NO_NEW_PRIVS;
 	cap_exclusion_clear_locked(p, CAPX_CLEAR_EXEC_ATTACH);
 	cap_authority_strip_locked(p);
 	/* The new image is not the guard's or a Broker's helper. */
 	p->p_dqbroker_token = 0;
-unlock:
 	PWDDESC_XUNLOCK(pdp);
 	PROC_UNLOCK(p);
 	FILEDESC_SUNLOCK(fdp);
-	if (dr != NULL)
-		dqres_free_unused(dr);
-	return (error);
+	return (0);
 }
 
 /*

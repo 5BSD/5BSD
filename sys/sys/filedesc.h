@@ -334,6 +334,9 @@ void	fdcloseexec(struct thread *td, struct ucred *newcred);
 void	fdsetugidsafety(struct thread *td);
 struct	filedesc *fdcopy(struct filedesc *fdp, struct proc *p1, bool isfork);
 void	fdunshare(struct thread *td);
+struct filedesc *fdunshare_copy(struct thread *td);
+void	fdunshare_install(struct thread *td, struct filedesc *tmp);
+void	fdunshare_discard(struct thread *td, struct filedesc *tmp);
 int	fdunshare_preserving(struct thread *td);
 void	fdescfree(struct thread *td);
 int	fdlastfile(struct filedesc *fdp);
@@ -430,6 +433,7 @@ int	proc_nfiles(struct proc *p);
 
 /* cdir/rdir/jdir manipulation functions. */
 struct pwddesc *pdcopy(struct pwddesc *pdp);
+void	pdcopy_discard(struct pwddesc *pdp);
 void	pdescfree(struct thread *td);
 struct pwddesc *pdinit(struct pwddesc *pdp, bool keeplock);
 struct pwddesc *pdshare(struct pwddesc *pdp);

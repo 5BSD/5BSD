@@ -4897,8 +4897,12 @@ and run the image of an authority with
 and while
 .Xr mac_veriexec 4
 enforces, that image must have a checked fingerprint
-.Pq Er EPERM otherwise ;
-on a test kernel root may bind instead
+.Pq Er EPERM otherwise .
+Without an enforcing
+.Xr mac_veriexec 4 ,
+the fingerprint rule checks nothing: the authority's roles are then the
+only bar.
+On a test kernel root may bind instead
 .Pq Sx TEST KERNELS .
 An attached caller is refused
 .Pq Er EPERM ,
@@ -4951,7 +4955,8 @@ unknown flag is
 .Er EINVAL ,
 a jail that does not exist
 .Er ESRCH .
-A removed jail leaves the list.
+A removed jail leaves the list; a list whose jails are all gone watches
+none, not every jail.
 .Pp
 A Capability Broker gives the guard an exec attach token for its own
 queue.
@@ -5020,20 +5025,35 @@ otherwise it is held and posted to the guard
 .Pq Va posted .
 .El
 .Pp
-A held exec takes one of the execs that may be held at once:
+An exec that may be held reserves room before it allocates its arguments,
+and keeps it until it is decided:
 .Va security.execguard.hold_max
-for every user, at most half the exec-args pool, and
+execs at once in all, at most half the exec-args pool;
 .Va security.execguard.hold_max_uid
-for one real user id.
-An exec that would exceed one waits for room before it allocates its
-arguments, catching signals
-.Pq Er EINTR ,
-until its deadline
-.Pq Er EACCES , Va holdcap ;
-PID 1, Core, attached processes and the guard's own children never wait.
+for one real user id of the host;
+.Va security.execguard.hold_max_prison
+for the host's processes together, and for each jail with its subjails
+(a jailed process counts against its jail and every ancestor jail, not
+against a user id).
+The bucket caps default to a quarter of
+.Va hold_max ,
+so no user, jail or the host alone can fill it.
+.Va security.execguard.holds
+counts the reservations.
+An exec without room waits for it, catching signals: with
+.Dv SA_RESTART
+the
+.Xr execve 2
+is restarted, otherwise it fails with
+.Er EINTR ;
+at its deadline it fails with
+.Er EACCES
+.Pq Va holdcap .
+PID 1, Core, attached processes and, when the caps are full, the guard's
+own children never wait.
 One deadline,
-.Va kern.execguard.deadline_ms
-from the start of that wait (3 s by default, 100 ms to 30 s), bounds the
+.Va security.execguard.deadline_ms
+from the start of the exec (3 s by default, 100 ms to 30 s), bounds the
 wait for room and the wait for the answer together.
 .Pp
 The event is
@@ -5153,7 +5173,12 @@ attached as
 attaches a child, close-on-exec descriptors aside; the open-directory
 rule refuses with
 .Er EPERM .
-The exec then fails before its point of no return, unchanged otherwise.
+The rules are checked on the copies before they are installed, so a
+refused attach fails the exec before its point of no return with the
+process unchanged.
+A Linux process that shares its working directory state with another
+.Pq Dv CLONE_FS
+gets its own at the attach, which a Linux exec does not otherwise do.
 An attached exec runs with
 .Dv PROC_NO_NEW_PRIVS
 and without its software authority, so a set-id image runs without the
@@ -5164,9 +5189,14 @@ A guard that does not answer before the deadline, or that dies, lets the
 exec run, logged at most once a second
 .Pq Va timeout , dead , failopen ;
 a full guard queue is waited for within the same deadline.
-A caught signal ends the wait with
-.Er EINTR
-.Pq Va intr ,
+A caught signal ends the wait
+.Pq Va intr :
+the decision changes nothing, so with
+.Dv SA_RESTART
+the
+.Xr execve 2
+is restarted and posted again, otherwise it fails with
+.Er EINTR ;
 an exec by a process that holds the guard queue fails with
 .Er EACCES
 .Pq Va deadlk .
@@ -5176,6 +5206,19 @@ After a decided exec ends, the guard reads
 with the decision's id, the exec's error and, for an attached exec,
 .Dv DQ_EXEC_R_ATTACHED
 and the token's id.
+The result is best-effort: it is posted without waiting, so it is lost
+when the guard queue is full or dying, and a guard must not wait for it.
+.Pp
+While an exec is held the process is in exec
+.Pq Dv P_INEXEC :
+debuggers cannot attach to it
+.Pq Xr ptrace 2 Dv PT_ATTACH , Er EBUSY ,
+and tools that read its memory or credentials, such as
+.Xr procstat 1
+or
+.Xr ps 1 Fl e ,
+wait for the exec, at most until its deadline.
+A stopping signal stops it in the wait; the deadline keeps running.
 .Pp
 .Dv DQ_IOC_EXEC_FD ,
 .Vt struct dq_exec_fd ,
@@ -5565,25 +5608,6 @@ Read-only counters of the exec guard's decisions
 .Va core_skip , enforce_off , attached , guardchild , unwatched ,
 .Va noguard , failopen , posted , holdcap , timeout , dead , deadlk ,
 .Va intr , reply_refused , attach_commit , commit_refused .
-.El
-.Pp
-Under
-.Va security.execguard
-and
-.Va kern.execguard
-.Pq Sx Exec decisions :
-.Bl -tag -width "security.execguard.hold_max_uid" -offset indent -compact
-.It Va security.execguard.hold_max
-Execs held for a decision at once, by every user (half the exec-args
-pool, also the maximum).
-.It Va security.execguard.hold_max_uid
-Execs of one real user id held at once (a quarter of
-.Va hold_max ,
-at least 2).
-.It Va security.execguard.holds
-Read-only: execs held now.
-.It Va kern.execguard.deadline_ms
-How long one exec waits for room and for the guard together (3000).
 .It Va default_deadline_ms
 The deadline a policy of
 .Dv DQ_DEADLINE_DEFAULT
@@ -5599,6 +5623,28 @@ gone with the queue).
 Read-only: kernel-space lookups by attached threads outside any intent
 or exempt region, over all queues since boot
 .Pq Va ds2_resolve_unmarked .
+.El
+.Pp
+Under
+.Va security.execguard
+.Pq Sx Exec decisions :
+.Bl -tag -width "security.execguard.hold_max_prison" -offset indent -compact
+.It Va security.execguard.hold_max
+Execs holding room for a decision at once, all processes (half the
+exec-args pool, also the maximum).
+.It Va security.execguard.hold_max_uid
+Of them, those of one real user id of the host (a quarter of
+.Va hold_max ,
+at least 2, at most
+.Va hold_max ) .
+.It Va security.execguard.hold_max_prison
+Of them, those of the host's processes together, and those of one jail
+with its subjails (the same default).
+.It Va security.execguard.holds
+Read-only: execs holding room now.
+.It Va security.execguard.deadline_ms
+How long one exec waits for room and for the guard together (3000,
+100 to 30000).
 .El
 .Pp
 Fault injection for the tests, read-write:

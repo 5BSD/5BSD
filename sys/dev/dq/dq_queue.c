@@ -105,6 +105,7 @@ dq_queue_create(struct thread *td, struct file *fp)
 	q->q_owner_token = td->td_proc->p_dqowner_token;
 	/* Unreachable until listed below: the one store of q_owner. */
 	q->q_owner = td->td_proc;
+	atomic_add_int(&td->td_proc->p_dqqueues, 1);
 	q->q_flags = DQ_Q_PINNED;
 	TAILQ_INIT(&q->q_pending);
 	RB_INIT(&q->q_inflight);
@@ -210,6 +211,9 @@ dq_queue_die(struct dq_queue *q)
 	}
 	/* No owner and no mint from here on: one section (dq_queue_enter). */
 	q->q_flags |= DQ_Q_DEAD | DQ_Q_CLOSING;
+	/* The owner outlives its queues: the die runs at its exit at last. */
+	if (q->q_owner != NULL)
+		atomic_subtract_int(&q->q_owner->p_dqqueues, 1);
 	q->q_owner = NULL;
 	q->q_dier = curthread;
 	nobjs = q->q_nobjects;
@@ -2103,21 +2107,8 @@ dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
 bool
 dq_proc_owns_queue(struct proc *p)
 {
-	struct dq_queue *q;
-	bool owns;
 
-	if ((atomic_load_int(&p->p_flag2) & P2_DQOWNER) == 0)
-		return (false);
-	owns = false;
-	mtx_lock(&dq_mtx);
-	LIST_FOREACH(q, &dq_queues, q_all) {
-		if (q->q_owner == p) {
-			owns = true;
-			break;
-		}
-	}
-	mtx_unlock(&dq_mtx);
-	return (owns);
+	return (atomic_load_int(&p->p_dqqueues) != 0);
 }
 
 /*

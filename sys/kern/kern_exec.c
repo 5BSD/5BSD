@@ -855,10 +855,18 @@ interpret:
 		if (execsw[i]->ex_imgact == NULL)
 			continue;
 		error = (*execsw[i]->ex_imgact)(imgp);
+		/*
+		 * ERESTART is -1 too: an exec the exec hold's decision
+		 * restarts (a signal caught with SA_RESTART,
+		 * <sys/execpolicy.h>) is told apart by the flag and tries
+		 * no other activator.
+		 */
+		if (error == -1 && imgp->exec_hold_restart)
+			break;
 	}
 
 	if (error) {
-		if (error == -1)
+		if (error == -1 && !imgp->exec_hold_restart)
 			error = ENOEXEC;
 		goto exec_fail_dealloc;
 	}
@@ -1819,6 +1827,9 @@ void
 exec_free_args(struct image_args *args)
 {
 
+	/* Room the exec hold's admission reserved and nothing gave back. */
+	if (__predict_false(args->hold_pr != NULL))
+		exec_hold_unreserve(args);
 	if (args->buf != NULL) {
 		exec_free_args_kva(args->bufkva);
 		args->buf = NULL;

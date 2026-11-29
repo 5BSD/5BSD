@@ -1411,9 +1411,12 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 	error = cap_exclusion_exec_check_abi(imgp, sv);
 	if (error == 0) {
 		/*
-		 * The exec hold's decision (<sys/execpolicy.h>): after every
-		 * MAC check and the image's own refusals above, before
-		 * anything below changes the process.  It may sleep: the
+		 * The exec hold's decision (<sys/execpolicy.h>): after
+		 * do_execve()'s MAC checks and the header, brand and
+		 * interpreter checks above, and before the set-id ASLR reset
+		 * below, the first change to the process.  The shared-object
+		 * refusal below can still fail a decided exec; a phase that
+		 * kept state learns it from eho_result.  It may sleep: the
 		 * image is unlocked.
 		 */
 		struct exec_elf_facts ex = {

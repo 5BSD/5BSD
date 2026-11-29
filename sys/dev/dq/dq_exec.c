@@ -130,13 +130,24 @@ static u_int dq_execguard_armed;
 static bool dq_execguard_draining;	/* a dead binding's teardown runs */
 static epoch_t dq_execguard_epoch;
 
-/* The watch list: no entry watches every prison.  Entries hold a prison. */
+/*
+ * The watch list, published whole: a decision reads it inside the execguard
+ * epoch without a lock; a change (under dq_execguard_mtx) stores a new list
+ * and frees the old one after an epoch wait.  NULL, or wl_all, watches
+ * every prison.  Entries hold their prison; a removed jail's entry is
+ * dropped, and a list whose entries are all gone watches nothing (it does
+ * not fall back to every prison).
+ */
 struct dq_execguard_watched {
 	struct prison	*pr;
 	bool		 subjails;
 };
-static struct dq_execguard_watched dq_execguard_watch[DQ_EXECGUARD_WATCH_MAX];
-static u_int dq_execguard_nwatch;
+struct dq_execguard_wlist {
+	bool		 wl_all;
+	u_int		 wl_n;
+	struct dq_execguard_watched wl_w[DQ_EXECGUARD_WATCH_MAX];
+};
+static struct dq_execguard_wlist *dq_execguard_wl;
 static osd_method_t dq_execguard_osd_methods[PR_MAXMETHOD];
 static int dq_execguard_osd_slot;
 
@@ -621,24 +632,50 @@ dq_execguard_arm(struct dq_queue *q, struct thread *td)
 	return (error);
 }
 
-/* Release a watch list taken out from under dq_execguard_mtx. */
+/* A list that is no longer published, after the epoch wait. */
 static void
-dq_execguard_watch_free(struct dq_execguard_watched *w, u_int n)
+dq_execguard_wl_free(struct dq_execguard_wlist *wl)
 {
 	u_int i;
 
-	for (i = 0; i < n; i++)
-		prison_free(w[i].pr);
+	if (wl == NULL)
+		return;
+	for (i = 0; i < wl->wl_n; i++)
+		prison_free(wl->wl_w[i].pr);
+	free(wl, M_DQ);
+}
+
+/* Publish wl (dq_execguard_mtx held); the old list is returned. */
+static struct dq_execguard_wlist *
+dq_execguard_wl_swap_locked(struct dq_execguard_wlist *wl)
+{
+	struct dq_execguard_wlist *old;
+
+	mtx_assert(&dq_execguard_mtx, MA_OWNED);
+	old = dq_execguard_wl;
+	atomic_store_rel_ptr((volatile uintptr_t *)&dq_execguard_wl,
+	    (uintptr_t)wl);
+	return (old);
+}
+
+/* After a swap: no reader still sees old once this returns. */
+static void
+dq_execguard_wl_retire(struct dq_execguard_wlist *old)
+{
+
+	if (old == NULL)
+		return;
+	epoch_wait_preempt(dq_execguard_epoch);
+	dq_execguard_wl_free(old);
 }
 
 int
 dq_execguard_set_watch(struct dq_queue *q, const struct dq_execguard_watch *w,
     struct thread *td)
 {
-	struct dq_execguard_watched nw[DQ_EXECGUARD_WATCH_MAX];
-	struct dq_execguard_watched old[DQ_EXECGUARD_WATCH_MAX];
+	struct dq_execguard_wlist *nw, *old;
 	struct prison *pr;
-	u_int i, n, nold;
+	u_int i;
 	int error;
 
 	error = dq_execguard_check(q, td);
@@ -655,7 +692,8 @@ dq_execguard_set_watch(struct dq_queue *q, const struct dq_execguard_watch *w,
 		if (w->dgw_jid[i] != 0 || w->dgw_flags[i] != 0)
 			return (EINVAL);
 	}
-	n = 0;
+	nw = malloc(sizeof(*nw), M_DQ, M_WAITOK | M_ZERO);
+	nw->wl_all = w->dgw_count == 0;
 	sx_slock(&allprison_lock);
 	for (i = 0; i < w->dgw_count; i++) {
 		if (w->dgw_jid[i] == 0) {
@@ -673,51 +711,64 @@ dq_execguard_set_watch(struct dq_queue *q, const struct dq_execguard_watch *w,
 			prison_hold_locked(pr);
 			mtx_unlock(&pr->pr_mtx);
 		}
-		nw[n].pr = pr;
-		nw[n].subjails = (w->dgw_flags[i] & DQ_WATCH_SUBJAILS) != 0;
-		n++;
+		nw->wl_w[nw->wl_n].pr = pr;
+		nw->wl_w[nw->wl_n].subjails =
+		    (w->dgw_flags[i] & DQ_WATCH_SUBJAILS) != 0;
+		nw->wl_n++;
 	}
 	sx_sunlock(&allprison_lock);
 	if (error != 0) {
-		dq_execguard_watch_free(nw, n);
+		dq_execguard_wl_free(nw);
 		return (error);
 	}
 	mtx_lock(&dq_execguard_mtx);
 	if (dq_execguard_q != q) {
 		/* The binding died meanwhile. */
 		mtx_unlock(&dq_execguard_mtx);
-		dq_execguard_watch_free(nw, n);
+		dq_execguard_wl_free(nw);
 		return (EPERM);
 	}
-	nold = dq_execguard_nwatch;
-	memcpy(old, dq_execguard_watch, nold * sizeof(old[0]));
-	memcpy(dq_execguard_watch, nw, n * sizeof(nw[0]));
-	dq_execguard_nwatch = n;
+	old = dq_execguard_wl_swap_locked(nw);
 	mtx_unlock(&dq_execguard_mtx);
-	dq_execguard_watch_free(old, nold);
+	dq_execguard_wl_retire(old);
 	return (0);
 }
 
-/* A removed jail leaves the watch list (its entry would match nothing). */
+/*
+ * A removed jail leaves the watch list: its entry would match nothing,
+ * and it holds the prison.  The list stays a list (wl_all unchanged).
+ */
 static int
 dq_execguard_jail_remove(void *obj, void *data __unused)
 {
-	struct dq_execguard_watched gone[DQ_EXECGUARD_WATCH_MAX];
+	struct dq_execguard_wlist *nw, *old;
 	struct prison *pr;
-	u_int i, j, ngone;
+	u_int i;
+	bool listed;
 
 	pr = obj;
-	ngone = 0;
+	nw = malloc(sizeof(*nw), M_DQ, M_WAITOK | M_ZERO);
 	mtx_lock(&dq_execguard_mtx);
-	for (i = j = 0; i < dq_execguard_nwatch; i++) {
-		if (dq_execguard_watch[i].pr == pr)
-			gone[ngone++] = dq_execguard_watch[i];
-		else
-			dq_execguard_watch[j++] = dq_execguard_watch[i];
+	old = dq_execguard_wl;
+	listed = false;
+	for (i = 0; old != NULL && i < old->wl_n; i++)
+		listed |= old->wl_w[i].pr == pr;
+	if (!listed) {
+		mtx_unlock(&dq_execguard_mtx);
+		free(nw, M_DQ);
+		return (0);
 	}
-	dq_execguard_nwatch = j;
+	nw->wl_all = old->wl_all;
+	for (i = 0; i < old->wl_n; i++) {
+		if (old->wl_w[i].pr == pr)
+			continue;
+		/* The new list holds its own reference. */
+		prison_hold(old->wl_w[i].pr);
+		nw->wl_w[nw->wl_n++] = old->wl_w[i];
+	}
+	old = dq_execguard_wl_swap_locked(nw);
 	mtx_unlock(&dq_execguard_mtx);
-	dq_execguard_watch_free(gone, ngone);
+	dq_execguard_wl_retire(old);
 	return (0);
 }
 
@@ -731,13 +782,12 @@ dq_execguard_jail_remove(void *obj, void *data __unused)
 void
 dq_exec_queue_dying(struct dq_queue *q)
 {
-	struct dq_execguard_watched old[DQ_EXECGUARD_WATCH_MAX];
+	struct dq_execguard_wlist *old;
 	pid_t pid;
-	u_int nold;
 	bool was;
 
 	dq_exec_tokens_die(q);
-	nold = 0;
+	old = NULL;
 	mtx_lock(&dq_execguard_mtx);
 	was = dq_execguard_q == q;
 	if (was) {
@@ -749,16 +799,14 @@ dq_exec_queue_dying(struct dq_queue *q)
 		dq_execguard_pid = 0;
 		dq_execguard_draining = true;
 		exec_hold_set_active(EXEC_HOLD_PHASE_GUARD, false);
-		nold = dq_execguard_nwatch;
-		memcpy(old, dq_execguard_watch, nold * sizeof(old[0]));
-		dq_execguard_nwatch = 0;
+		old = dq_execguard_wl_swap_locked(NULL);
 	}
 	mtx_unlock(&dq_execguard_mtx);
 	if (!was)
 		return;
 	SDT_PROBE1(execguard, , , guard__death, pid);
 	epoch_wait_preempt(dq_execguard_epoch);
-	dq_execguard_watch_free(old, nold);
+	dq_execguard_wl_free(old);
 	mtx_lock(&dq_execguard_mtx);
 	dq_execguard_draining = false;
 	mtx_unlock(&dq_execguard_mtx);
@@ -1014,22 +1062,25 @@ dq_execguard_get(bool *boundp, uint64_t *ownerp)
 	return (gq);
 }
 
-/* Is a process in prison pr watched (row 6)? */
+/* Is a process in prison pr watched (row 6)?  Lock-free (the epoch). */
 static bool
 dq_execguard_watches(struct prison *pr)
 {
+	struct dq_execguard_wlist *wl;
+	struct epoch_tracker et;
 	u_int i;
 	bool watched;
 
-	mtx_lock(&dq_execguard_mtx);
-	watched = dq_execguard_nwatch == 0;
-	for (i = 0; i < dq_execguard_nwatch && !watched; i++) {
-		if (dq_execguard_watch[i].pr == pr ||
-		    (dq_execguard_watch[i].subjails &&
-		    prison_ischild(dq_execguard_watch[i].pr, pr)))
+	epoch_enter_preempt(dq_execguard_epoch, &et);
+	wl = (struct dq_execguard_wlist *)atomic_load_acq_ptr(
+	    (volatile uintptr_t *)&dq_execguard_wl);
+	watched = wl == NULL || wl->wl_all;
+	for (i = 0; wl != NULL && i < wl->wl_n && !watched; i++) {
+		if (wl->wl_w[i].pr == pr || (wl->wl_w[i].subjails &&
+		    prison_ischild(wl->wl_w[i].pr, pr)))
 			watched = true;
 	}
-	mtx_unlock(&dq_execguard_mtx);
+	epoch_exit_preempt(dq_execguard_epoch, &et);
 	return (watched);
 }
 
@@ -1449,18 +1500,25 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 		goto out;
 	case EINTR:
 	case ERESTART:
-		/* execve(2) is not restarted once it waited for the guard. */
-		dq_exec_decision(p->p_pid, 0, DQX_INTR, EINTR);
-		error = EINTR;
+		/*
+		 * A signal: EXEC_DECIDE changes nothing, delivered or not,
+		 * so under SA_RESTART execve(2) is restarted from the start
+		 * (dq-delivered-mutation-wait: only a delivered mutation
+		 * must not be); the guard's late answer finds no event.
+		 */
+		dq_exec_decision(p->p_pid, 0, DQX_INTR, error);
 		goto out;
 	default:
 		/*
 		 * EIO: the deadline passed, or the guard closed or died
 		 * meanwhile; a full guard queue was waited for within the
 		 * same deadline (D205).  Without a required scope the exec
-		 * runs.
+		 * runs.  The waits end at the deadline on sbinuptime() (the
+		 * C_ABSOLUTE sleeps, dq_wait_room's check); getsbinuptime()
+		 * lags it by up to a tick, so it would call a deadline a
+		 * dead guard.
 		 */
-		if (getsbinuptime() >= deadline) {
+		if (sbinuptime() >= deadline) {
 			dq_exec_decision(p->p_pid, 0, DQX_TIMEOUT, 0);
 			dq_exec_log(p, "timeout", false);
 		} else {
@@ -1492,10 +1550,11 @@ out:
 
 /*
  * The commit of an ATTACH, immediately before exec_new_vmspace().  The
- * token queue must still live (EACCES otherwise), the tables are unshared
- * (as the exec would at once), and the process is attached in one section
- * with every attach rule re-checked; the open-directory rule refuses with
- * EPERM.  On an error the exec fails before its point of no return.
+ * token queue must still live (EACCES otherwise); every attach rule is
+ * checked again on the tables the process will have, and only then are
+ * they unshared and the process attached (dqres_exec_attach); the
+ * open-directory rule refuses with EPERM.  On an error the exec fails
+ * before its point of no return, and the process is unchanged.
  */
 static int
 dq_exec_commit(struct thread *td, struct image_params *imgp)
@@ -1511,6 +1570,9 @@ dq_exec_commit(struct thread *td, struct image_params *imgp)
 		return (0);
 	xa = xp->xp_ans;
 	p = td->td_proc;
+#ifdef DQ_FAULT_INJECTION
+	dq_faultinj_exec_commit_park();
+#endif
 	DQ_LOCK(xa->xa_tq);
 	closing = (xa->xa_tq->q_flags & DQ_Q_CLOSING) != 0;
 	DQ_UNLOCK(xa->xa_tq);
@@ -1518,9 +1580,10 @@ dq_exec_commit(struct thread *td, struct image_params *imgp)
 		error = EACCES;
 		goto refused;
 	}
-	fdunshare(td);
-	if (SV_PROC_ABI(p) != SV_ABI_LINUX)
-		pdunshare(td);
+	/*
+	 * dqres_exec_attach() unshares the tables, as the exec would at
+	 * once, after it checked the copies: a refusal changes nothing.
+	 */
 	error = dq_queue_exec_attach(xa->xa_tq, td, &xa->xa_cwdfp,
 	    &xa->xa_rootfp, (xa->xa_flags & DQ_EXEC_A_NODIRS) != 0 ?
 	    DQ_ATTACH_F_NODIRS : 0);
@@ -1530,7 +1593,6 @@ dq_exec_commit(struct thread *td, struct image_params *imgp)
 		goto refused;
 	}
 	xp->xp_attached = true;
-	imgp->dq_attached_late = true;
 	dq_exec_count(DQX_ATTACH_COMMIT);
 	SDT_PROBE3(execguard, , , commit, p->p_pid, xa->xa_token_id, 0);
 	return (0);

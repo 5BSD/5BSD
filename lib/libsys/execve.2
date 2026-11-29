@@ -331,8 +331,20 @@ deadline, or the process holds the exec guard's queue.
 .It Bq Er EINTR
 A signal was caught while the exec waited for the exec guard: for room
 among the execs held at once, or for the guard's answer.
-The call is not restarted.
+Nothing has changed by then: a handler installed with
+.Dv SA_RESTART
+restarts the call instead.
 .El
+.Pp
+While the exec guard decides an exec, the process is in exec: other
+processes that inspect it, such as
+.Xr ps 1 ,
+.Xr procstat 1
+or a debugger, wait until the decision or its deadline, and
+.Xr ptrace 2
+.Dv PT_ATTACH
+fails with
+.Er EBUSY .
 .Pp
 In addition, the
 .Fn fexecve

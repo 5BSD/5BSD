@@ -2993,6 +2993,48 @@ fdunshare(struct thread *td)
 }
 
 /*
+ * fdunshare() in two steps, for a caller that checks the table it would get
+ * before it changes the process (the exec guard's attach at an exec's
+ * commit, which must leave a refused process unchanged): the private copy,
+ * or NULL when the table is not shared; then exactly one of
+ * fdunshare_install() and fdunshare_discard().
+ */
+struct filedesc *
+fdunshare_copy(struct thread *td)
+{
+	struct proc *p;
+
+	p = td->td_proc;
+	if (refcount_load(&p->p_fd->fd_refcnt) == 1)
+		return (NULL);
+	return (fdcopy(p->p_fd, p, false));
+}
+
+void
+fdunshare_install(struct thread *td, struct filedesc *tmp)
+{
+	struct proc *p;
+
+	if (tmp == NULL)
+		return;
+	p = td->td_proc;
+	/* As fdunshare(): the queues pinned to the shared table die. */
+	DQRES_OWNER_GONE(p);
+	fdescfree(td);
+	p->p_fd = tmp;
+}
+
+void
+fdunshare_discard(struct thread *td, struct filedesc *tmp)
+{
+
+	if (tmp == NULL)
+		return;
+	if (refcount_release(&tmp->fd_refcnt))
+		fdescfree_fds(td, tmp);
+}
+
+/*
  * Linux unshare must retain every descriptor and its open description.  The
  * native fork copy path can omit or recreate descriptors, including kqueues
  * that back Linux epoll.  Reject such tables during the source snapshot.
@@ -3258,6 +3300,16 @@ pdcopy(struct pwddesc *pdp)
 	newpdp->pd_cmask = pdp->pd_cmask;
 	PWDDESC_XUNLOCK(pdp);
 	return (newpdp);
+}
+
+/* A pdcopy() result that was never installed. */
+void
+pdcopy_discard(struct pwddesc *pdp)
+{
+
+	KASSERT(refcount_load(&pdp->pd_refcount) == 1,
+	    ("pdcopy_discard: pwddesc %p is in use", pdp));
+	pddrop(pdp);
 }
 
 /*

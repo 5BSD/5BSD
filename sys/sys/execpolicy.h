@@ -74,6 +74,7 @@ bool	exec_hold_active(void);
 
 /* The exec path (kern_exec.c, imgact_elf.c). */
 int	exec_hold_admit(struct thread *td, struct image_args *args);
+void	exec_hold_unreserve(struct image_args *args);	/* exec_free_args */
 int	exec_hold(struct image_params *imgp, struct sysentvec *sv,
 	    const struct exec_elf_facts *ex);
 int	exec_hold_commit(struct image_params *imgp);
@@ -83,7 +84,9 @@ void	exec_hold_drop(struct image_params *imgp);
 /*
  * For a phase that posts the exec and waits (decision row 13): the one
  * deadline of the exec, admission and hold together (absolute,
- * getsbinuptime()), and the caps, taken and released once per exec.
+ * getsbinuptime()), and the caps: admission reserved the room, the take
+ * confirms it (or reserves it for an exec admitted before the phase was
+ * active, EACCES without room), the release gives it back after the wait.
  */
 sbintime_t exec_hold_deadline(struct image_params *imgp);
 int	exec_hold_take(struct image_params *imgp);

@@ -386,3 +386,111 @@ dq_faultinj_quota_sleep(u_int quota)
 	wakeup(&dq_faultinj_quota_slept);
 	mtx_unlock(&dq_faultinj_quota_mtx);
 }
+
+/*
+ * An exec's ATTACH parked at its commit, before the token queue's liveness
+ * is tested, so a test can end the Broker in between and see the commit
+ * refused with the process unchanged.  A write of N to
+ * debug.dq.hold_exec_commit parks the next N commits; a write of N to
+ * debug.dq.exec_commit_wait sleeps (catching signals) until N are parked;
+ * a write to debug.dq.exec_commit_release lets every parked commit go.
+ * A parked commit sleeps catching signals too, so a killed process is not
+ * kept.
+ */
+static struct mtx dq_faultinj_commit_mtx;
+MTX_SYSINIT(dq_faultinj_commit, &dq_faultinj_commit_mtx,
+    "dq faultinj commit", MTX_DEF);
+static u_int dq_faultinj_commit_armed;
+static u_int dq_faultinj_commit_parked;
+static uint64_t dq_faultinj_commit_gen;
+
+static int
+dq_faultinj_commit_hold_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int n;
+	int error;
+
+	mtx_lock(&dq_faultinj_commit_mtx);
+	n = dq_faultinj_commit_armed;
+	mtx_unlock(&dq_faultinj_commit_mtx);
+	error = sysctl_handle_int(oidp, &n, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&dq_faultinj_commit_mtx);
+	dq_faultinj_commit_armed = n;
+	mtx_unlock(&dq_faultinj_commit_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, hold_exec_commit,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_commit_hold_sysctl, "IU",
+    "Test kernel only: park the next N exec ATTACH commits");
+
+static int
+dq_faultinj_commit_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int n;
+	int error;
+
+	n = 0;
+	error = sysctl_handle_int(oidp, &n, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&dq_faultinj_commit_mtx);
+	while (dq_faultinj_commit_parked < n) {
+		error = msleep(&dq_faultinj_commit_parked,
+		    &dq_faultinj_commit_mtx, PCATCH, "dqfjcw", 0);
+		if (error != 0)
+			break;
+	}
+	mtx_unlock(&dq_faultinj_commit_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, exec_commit_wait,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_commit_wait_sysctl, "IU",
+    "Test kernel only: sleep until N exec commits are parked");
+
+static int
+dq_faultinj_commit_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int n;
+	int error;
+
+	n = 0;
+	error = sysctl_handle_int(oidp, &n, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&dq_faultinj_commit_mtx);
+	dq_faultinj_commit_gen++;
+	wakeup(&dq_faultinj_commit_gen);
+	mtx_unlock(&dq_faultinj_commit_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, exec_commit_release,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_commit_release_sysctl, "IU",
+    "Test kernel only: let every parked exec commit go");
+
+void
+dq_faultinj_exec_commit_park(void)
+{
+	uint64_t gen;
+
+	mtx_lock(&dq_faultinj_commit_mtx);
+	if (dq_faultinj_commit_armed == 0) {
+		mtx_unlock(&dq_faultinj_commit_mtx);
+		return;
+	}
+	dq_faultinj_commit_armed--;
+	dq_faultinj_commit_parked++;
+	wakeup(&dq_faultinj_commit_parked);
+	gen = dq_faultinj_commit_gen;
+	while (dq_faultinj_commit_gen == gen) {
+		if (msleep(&dq_faultinj_commit_gen, &dq_faultinj_commit_mtx,
+		    PCATCH, "dqfjcm", 0) != 0)
+			break;
+	}
+	dq_faultinj_commit_parked--;
+	mtx_unlock(&dq_faultinj_commit_mtx);
+}

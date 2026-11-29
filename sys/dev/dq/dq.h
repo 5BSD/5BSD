@@ -810,9 +810,12 @@ struct dq_push_args {
 
 /*
  * Ioctls on the queue, group 'j' (the only unused letter near 'q'/'Q').
- * 10 is ATTACH (stage 1c); 11, 21, 23, 24, 29, 37 and 38 are the exec
- * guard's (capability-broker-rules.md 4.21; 11 was reserved for the
- * superseded REGISTER_NAME); 40-42 are the standing rules.
+ * 10 is ATTACH (stage 1c); 23, 24, 29, 37, 38, 46 and 47 are the exec
+ * guard's (capability-broker-rules.md 4.21); 40-42 are the standing
+ * rules, and 43-45 are reserved for their decision cache
+ * (dq-standing-decisions.md).  11 and 21 stay unused: the superseded
+ * launch design (capability-broker-launch.md D37) published them for its
+ * registration.
  */
 #define	DQ_IOC_MINT		_IOWR('j', 1, struct dq_mint_args)
 #define	DQ_IOC_MINT_OBSERVER	_IOWR('j', 2, struct dq_observer_args)
@@ -1389,8 +1392,8 @@ struct dq_exec_result {
 };
 #define	DQ_EXEC_R_ATTACHED	0x00000001	/* attached at the commit */
 
-#define	DQ_IOC_EXEC_ATTACH_TOKEN _IOWR('j', 11, struct dq_attach_token)
-#define	DQ_IOC_EXEC_TOKEN_INFO	_IOWR('j', 21, struct dq_attach_token_info)
+#define	DQ_IOC_EXEC_ATTACH_TOKEN _IOWR('j', 46, struct dq_attach_token)
+#define	DQ_IOC_EXEC_TOKEN_INFO	_IOWR('j', 47, struct dq_attach_token_info)
 #define	DQ_IOC_EXECGUARD_BIND	_IOW('j', 23, struct dq_execguard_bind)
 #define	DQ_IOC_EXECGUARD_WATCH	_IOW('j', 24, struct dq_execguard_watch)
 #define	DQ_IOC_EXEC_FD		_IOWR('j', 29, struct dq_exec_fd)
