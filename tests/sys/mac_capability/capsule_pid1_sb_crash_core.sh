@@ -14,7 +14,10 @@
 # system (owner decision 2026-11-25); the reboot's process sweep ends this
 # script.  If SwitchBoard is restarted instead (the old Capsule), the
 # next lookup is answered and the pin fails at once. Pass 2 (after the reboot):
-# the core is /var/crash/switchboard.core, mode 0600, owned by root.
+# Capsule kept the core as /var/crash/switchboard.core.0 (capsule(8); the
+# kernel opens a set-id process's core O_EXCL, so the name is left free for
+# the next one), mode 0600, owned by root, and counted the loss: 1 in
+# /var/crash/service_manager.losses (the run's power-off clears it).
 set -u
 M=/var/db/pin-sbcrash.pass1
 if [ -e "$M" ]; then
@@ -25,11 +28,21 @@ if [ -e "$M" ]; then
 	grep -a -E 'exited on signal|switchboard killed by signal|switchboard exited with status' /var/log/messages |
 	    sed 's/^/PIN_SBCRASH_LOG: /'
 	ls -l /var/crash
-	c=/var/crash/switchboard.core
+	c=/var/crash/switchboard.core.0
 	if [ ! -f "$c" ]; then
 		echo "PIN_SBCRASH_FAIL: no $c"
 		exit 1
 	fi
+	if [ -e /var/crash/switchboard.core ]; then
+		echo "PIN_SBCRASH_FAIL: /var/crash/switchboard.core was not moved"
+		exit 1
+	fi
+	n=$(cat /var/crash/service_manager.losses 2>/dev/null)
+	if [ "$n" != 1 ]; then
+		echo "PIN_SBCRASH_FAIL: loss count is '${n}', not 1"
+		exit 1
+	fi
+	echo PIN_SBCRASH_LOSS_COUNTED
 	perm=$(stat -f '%Sp %Su %Sg' "$c")
 	echo "PIN_SBCRASH: core $perm $(stat -f %z "$c") bytes"
 	file "$c" 2>/dev/null || true
@@ -43,7 +56,7 @@ sb=$(ps -ax -o pid= -o ppid= -o comm= | awk '$2 == 1 && ($3 == "switchboard" || 
 echo "PIN_SBCRASH: switchboard pid=$sb"
 ps -o pid,ppid,comm,args -p "$sb"
 [ -n "$sb" ] || { echo "PIN_SBCRASH_FAIL: no switchboard"; exit 1; }
-rm -f /var/crash/switchboard.core
+rm -f /var/crash/switchboard.core /var/crash/switchboard.core.*
 # Debugger protection rests on SwitchBoard's capprotect ptrace shield.
 if gcore -c /tmp/pin-sb.core "$sb" > /tmp/pin-gcore.out 2>&1; then
 	echo "PIN_SBCRASH_FAIL: gcore attached to switchboard"
