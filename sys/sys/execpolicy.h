@@ -84,9 +84,10 @@ void	exec_hold_drop(struct image_params *imgp);
 /*
  * For a phase that posts the exec and waits (decision row 13): the one
  * deadline of the exec, admission and hold together (absolute,
- * getsbinuptime()), and the caps: admission reserved the room, the take
- * confirms it (or reserves it for an exec admitted before the phase was
- * active, EACCES without room), the release gives it back after the wait.
+ * sbinuptime()), and the caps: admission reserved the room, the take
+ * confirms it (or reserves it for an exec admission let through without a
+ * reservation, waiting within the same deadline: EACCES at it, EINTR or
+ * ERESTART for a signal), the release gives it back after the wait.
  */
 sbintime_t exec_hold_deadline(struct image_params *imgp);
 int	exec_hold_take(struct image_params *imgp);

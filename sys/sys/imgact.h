@@ -38,6 +38,7 @@
 
 #define MAXSHELLCMDLEN	PAGE_SIZE
 
+struct exec_hold_ops;
 struct prison;
 struct ucred;
 struct uidinfo;
@@ -57,7 +58,7 @@ struct image_args {
 	int fd;			/* file descriptor of the executable */
 	/*
 	 * The exec hold's admission (<sys/execpolicy.h>): the one deadline
-	 * (absolute, getsbinuptime(), or 0) and the room reserved under the
+	 * (absolute, sbinuptime(), or 0) and the room reserved under the
 	 * caps (hold_pr non-NULL; hold_uip only for a host process), given
 	 * back after the decision or by exec_free_args().
 	 */
@@ -122,13 +123,15 @@ struct image_params {
 	 * 6.2).  authority_roles: the CAP_AUTH_ROLE_* bits of the software
 	 * authority selected for this image (0 for none).  exec_hold_phases:
 	 * the phases that kept a slot reference for the commit and the
-	 * result.  broker_pending: the guard phase's own state.  broker_named_vp
+	 * result, exec_hold_ops the ops each was entered with (indexed by
+	 * phase, EXEC_HOLD_NPHASES).  broker_pending: the guard phase's own state.  broker_named_vp
 	 * and broker_named: the #! script or binmisc image an interpreter
 	 * runs for, as the exec named it (the first one), referenced while
 	 * a phase is active.
 	 */
 	uint32_t authority_roles;
 	uint8_t exec_hold_phases;
+	const struct exec_hold_ops *exec_hold_ops[2];
 	bool exec_hold_restart;		/* a phase's ERESTART (also -1, the
 					   activators' "no match") */
 	void *broker_pending;

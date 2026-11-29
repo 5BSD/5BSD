@@ -1374,6 +1374,14 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
  * The exec phase
  */
 
+/*
+ * Admission's question when the caps are full: will this exec run whatever
+ * its image, by a row that needs no image (4.5)?  Row 3 (enforcement off),
+ * row 5 (the guard's child; a set-id exec of it is held after all and
+ * reserves at the take), row 6 (a prison the guard does not watch), rows 1
+ * and 11 (no armed guard).  Rows 2 and 4 are admission's own (a process
+ * excluded now, an attached one).  Lock-free but for the binding's epoch.
+ */
 static bool
 dq_exec_admit_exempt(struct thread *td)
 {
@@ -1382,12 +1390,16 @@ dq_exec_admit_exempt(struct thread *td)
 	bool bound, exempt;
 	struct dq_queue *gq;
 
-	/* Row 5's test: a child of the guard, at its first exec. */
+	if (!execguard_enforced())
+		return (true);
 	p = td->td_proc;
-	if (p->p_dqbroker_token == 0)
-		return (false);
 	gq = dq_execguard_get(&bound, &owner);
-	exempt = bound && p->p_dqbroker_token == owner;
+	if (gq == NULL)
+		exempt = true;
+	else if (p->p_dqbroker_token != 0 && p->p_dqbroker_token == owner)
+		exempt = true;
+	else
+		exempt = !dq_execguard_watches(td->td_ucred->cr_prison);
 	if (gq != NULL)
 		dq_queue_rele(gq);
 	return (exempt);
@@ -1452,8 +1464,16 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 		return (0);
 	}
 
-	/* Row 13: the caps, then the post. */
+	/*
+	 * Row 13: the caps, then the post.  The take waits for room within
+	 * the exec's deadline when admission reserved none (EACCES at it); a
+	 * signal there ends the exec as one during the wait below does.
+	 */
 	error = exec_hold_take(imgp);
+	if (error == EINTR || error == ERESTART) {
+		dq_exec_decision(p->p_pid, 0, DQX_INTR, error);
+		goto out;
+	}
 	if (error != 0) {
 		dq_exec_decision(p->p_pid, 0, DQX_HOLDCAP, error);
 		dq_exec_log(p, "hold caps", true);
@@ -1513,10 +1533,9 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 		 * EIO: the deadline passed, or the guard closed or died
 		 * meanwhile; a full guard queue was waited for within the
 		 * same deadline (D205).  Without a required scope the exec
-		 * runs.  The waits end at the deadline on sbinuptime() (the
-		 * C_ABSOLUTE sleeps, dq_wait_room's check); getsbinuptime()
-		 * lags it by up to a tick, so it would call a deadline a
-		 * dead guard.
+		 * runs.  The deadline and the waits that end at it are on
+		 * sbinuptime() (the C_ABSOLUTE sleeps, dq_wait_room's
+		 * check), so this tells a deadline from a dead guard.
 		 */
 		if (sbinuptime() >= deadline) {
 			dq_exec_decision(p->p_pid, 0, DQX_TIMEOUT, 0);
@@ -1568,6 +1587,13 @@ dq_exec_commit(struct thread *td, struct image_params *imgp)
 	xp = imgp->broker_pending;
 	if (xp == NULL || xp->xp_ans->xa_verdict != DQ_EXEC_ATTACH)
 		return (0);
+	/*
+	 * Row 2: a Core exec is never held.  The process may still carry
+	 * P2_CAP_EXCLUDED, from an excluded launcher (DQ_EXEC_F_CORE_LAUNCHER):
+	 * the attach clears it, as 4.15 says.
+	 */
+	KASSERT(!imgp->cap_will_exclude,
+	    ("dq_exec_commit: process %d's exec is Core", td->td_proc->p_pid));
 	xa = xp->xp_ans;
 	p = td->td_proc;
 #ifdef DQ_FAULT_INJECTION
@@ -1675,8 +1701,8 @@ dq_exec_find(struct dq_queue *q, uint64_t id, struct dq_exec_hold **xhp)
  * The ATTACH rules of 4.8.1 for a token, against a held exec: the token's
  * queue, held, in *tqp, or the errno.  The queue must live with an owner
  * that may still be given processes (ESRCH) and not be the guard queue;
- * the exec may not be a MAC transition, a queue owner's or a
- * Broker-to-be's (EINVAL); the token queue's credential must be allowed to
+ * the exec may not be a MAC transition, a queue owner's, a
+ * Broker-to-be's, a #! script's or a binmisc image's (EINVAL, as REPLY); the token queue's credential must be allowed to
  * supervise the process (EPERM).
  */
 static int
@@ -1693,7 +1719,8 @@ dq_exec_attach_check(struct dq_queue *gq, struct dq_exec_hold *xh,
 	if (tq == gq)
 		error = EINVAL;
 	else if ((xh->xh_flags & (DQ_EXEC_F_TRANSITION | DQ_EXEC_F_QUEUE_OWNER |
-	    DQ_EXEC_F_SUPERVISOR_IMAGE)) != 0)
+	    DQ_EXEC_F_SUPERVISOR_IMAGE | DQ_EXEC_F_SCRIPT |
+	    DQ_EXEC_F_BINMISC)) != 0)
 		error = EINVAL;
 	else {
 		PROC_LOCK(xh->xh_proc);

@@ -529,6 +529,9 @@ exec_hold_slot_leave(struct exec_hold_slot *s)
 	}
 }
 
+CTASSERT(nitems(((struct image_params *)NULL)->exec_hold_ops) ==
+    EXEC_HOLD_NPHASES);
+
 void
 exec_hold_unregister(int phase)
 {
@@ -577,42 +580,31 @@ exec_hold_admit_exempt(struct thread *td)
 }
 
 /*
- * Admission (4.8.4): before the exec-args buffer, so a held exec never
- * waits holding one.  Returns at once when no phase is active, for PID 1,
- * a Core (excluded) process, an attached one and one a phase exempts (none
- * of them is held).  Otherwise it reserves room under every cap of the
- * exec, waiting for it until the exec's deadline (EACCES) and catching
- * signals: ERESTART under SA_RESTART (nothing has happened yet, so
- * execve(2) is simply restarted), else EINTR.  The deadline set here is
- * the one the decision posts with.
+ * Reserve room under every cap of the exec into args, waiting for it until
+ * deadline (EACCES, holdcap) and catching signals: ERESTART under
+ * SA_RESTART, else EINTR (nothing has happened yet, so execve(2) is simply
+ * restarted).  ask: admission's form; when the caps are full the phases are
+ * asked first whether they will hold this exec at all, and *exemptp is set
+ * (nothing reserved) when none will.
  */
-int
-exec_hold_admit(struct thread *td, struct image_args *args)
+static int
+execguard_reserve(struct thread *td, struct image_args *args,
+    sbintime_t deadline, bool ask, bool *exemptp)
 {
 	struct uidinfo *uip;
 	struct prison *pr;
 	struct proc *p;
-	sbintime_t deadline;
 	int error;
 	bool asked, waited;
 
-	args->hold_deadline = 0;
-	args->hold_uip = NULL;
-	args->hold_pr = NULL;
-	if (__predict_true(!exec_hold_active()))
-		return (0);
 	p = td->td_proc;
-	if (p == initproc ||
-	    (atomic_load_int(&p->p_flag2) & P2_CAP_EXCLUDED) != 0 ||
-	    dqres_proc_attached(p))
-		return (0);
-	deadline = getsbinuptime() +
-	    (sbintime_t)atomic_load_int(&execguard_deadline_ms) * SBT_1MS;
-	args->hold_deadline = deadline;
 	pr = td->td_ucred->cr_prison;
 	uip = pr == &prison0 ? td->td_ucred->cr_ruidinfo : NULL;
 	error = 0;
-	asked = waited = false;
+	asked = !ask;
+	waited = false;
+	if (exemptp != NULL)
+		*exemptp = false;
 	mtx_lock(&execguard_admit_mtx);
 	for (;;) {
 		if (execguard_room_locked(uip, pr)) {
@@ -627,8 +619,10 @@ exec_hold_admit(struct thread *td, struct image_args *args)
 			 */
 			asked = true;
 			mtx_unlock(&execguard_admit_mtx);
-			if (exec_hold_admit_exempt(td))
+			if (exec_hold_admit_exempt(td)) {
+				*exemptp = true;
 				return (0);
+			}
 			mtx_lock(&execguard_admit_mtx);
 			continue;
 		}
@@ -653,6 +647,43 @@ exec_hold_admit(struct thread *td, struct image_args *args)
 	return (error);
 }
 
+/*
+ * Admission (4.8.4): before the exec-args buffer, so a held exec never
+ * waits holding one.  Returns at once when no phase is active, for PID 1,
+ * a process excluded now and an attached one (4.8.4), and, when the caps
+ * are full, for an exec no phase will hold (exec_hold_admit_exempt()).
+ * Otherwise it reserves room (execguard_reserve()).  The deadline set here
+ * is the one the decision posts with.
+ *
+ * A process excluded now is not necessarily a Core exec: the child of an
+ * excluded launcher keeps P2_CAP_EXCLUDED until its exec says otherwise
+ * (cap_will_exclude, known only once the image is), and its non-Core exec
+ * is posted (DQ_EXEC_F_CORE_LAUNCHER).  It reserves at the take instead,
+ * waiting there within the same deadline.
+ */
+int
+exec_hold_admit(struct thread *td, struct image_args *args)
+{
+	struct proc *p;
+	sbintime_t deadline;
+	bool exempt;
+
+	args->hold_deadline = 0;
+	args->hold_uip = NULL;
+	args->hold_pr = NULL;
+	if (__predict_true(!exec_hold_active()))
+		return (0);
+	p = td->td_proc;
+	if (p == initproc ||
+	    (atomic_load_int(&p->p_flag2) & P2_CAP_EXCLUDED) != 0 ||
+	    dqres_proc_attached(p))
+		return (0);
+	deadline = sbinuptime() +
+	    (sbintime_t)atomic_load_int(&execguard_deadline_ms) * SBT_1MS;
+	args->hold_deadline = deadline;
+	return (execguard_reserve(td, args, deadline, true, &exempt));
+}
+
 sbintime_t
 exec_hold_deadline(struct image_params *imgp)
 {
@@ -660,7 +691,7 @@ exec_hold_deadline(struct image_params *imgp)
 
 	args = imgp->args;
 	if (args->hold_deadline == 0)
-		args->hold_deadline = getsbinuptime() +
+		args->hold_deadline = sbinuptime() +
 		    (sbintime_t)atomic_load_int(&execguard_deadline_ms) *
 		    SBT_1MS;
 	return (args->hold_deadline);
@@ -668,33 +699,24 @@ exec_hold_deadline(struct image_params *imgp)
 
 /*
  * The caps at the post (row 13).  Admission reserved the room; an exec
- * that admission let through at once (no phase was active then, or it
- * was found exempt) reserves it here, and fails with EACCES if there is
- * none: then it was not waited for.
+ * that admission let through without a reservation reserves it here,
+ * waiting for room within the same deadline as admission would have: a
+ * process excluded now whose exec is not Core (an excluded launcher's
+ * child), an exec admission found exempt that is held after all (a set-id
+ * exec of the guard's child), one admitted before the phase was active.
+ * This wait holds the exec-args buffer, which admission's does not; the
+ * global cap keeps half the pool for unheld execs either way.
  */
 int
 exec_hold_take(struct image_params *imgp)
 {
 	struct image_args *args;
-	struct uidinfo *uip;
-	struct prison *pr;
-	struct ucred *cred;
 
 	args = imgp->args;
 	if (args->hold_pr != NULL)
 		return (0);
-	cred = curthread->td_ucred;
-	pr = cred->cr_prison;
-	uip = pr == &prison0 ? cred->cr_ruidinfo : NULL;
-	mtx_lock(&execguard_admit_mtx);
-	if (!execguard_room_locked(uip, pr)) {
-		mtx_unlock(&execguard_admit_mtx);
-		return (EACCES);
-	}
-	execguard_charge_locked(uip, pr, 1);
-	mtx_unlock(&execguard_admit_mtx);
-	execguard_reserved(args, uip, pr);
-	return (0);
+	return (execguard_reserve(curthread, args, exec_hold_deadline(imgp),
+	    false, NULL));
 }
 
 /* The decision's wait is over: the room goes back at once. */
@@ -742,9 +764,15 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 		    (uint64_t)imgp->attr->va_gen);
 		keep = false;
 		error = ops->eho_decide(curthread, imgp, sv, ex, &keep);
-		if (keep)
+		if (keep) {
+			/*
+			 * The reference kept for the commit and the result
+			 * keeps these ops: exec_hold_unregister() clears the
+			 * slot's pointer first, then waits for it.
+			 */
 			imgp->exec_hold_phases |= 1u << phase;
-		else
+			imgp->exec_hold_ops[phase] = ops;
+		} else
 			exec_hold_slot_leave(s);
 	}
 	/* Every phase has decided: the room admission reserved goes back. */
@@ -761,7 +789,6 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 int
 exec_hold_commit(struct image_params *imgp)
 {
-	struct exec_hold_slot *s;
 	int error, phase;
 
 	if (__predict_true(imgp->exec_hold_phases == 0))
@@ -769,9 +796,8 @@ exec_hold_commit(struct image_params *imgp)
 	for (phase = 0; phase < EXEC_HOLD_NPHASES; phase++) {
 		if ((imgp->exec_hold_phases & (1u << phase)) == 0)
 			continue;
-		s = &exec_hold_slots[phase];
-		/* A kept reference keeps ops: unregister waits for it. */
-		error = s->ops->eho_commit(curthread, imgp);
+		error = imgp->exec_hold_ops[phase]->eho_commit(curthread,
+		    imgp);
 		if (error != 0)
 			return (error);
 	}
@@ -781,7 +807,6 @@ exec_hold_commit(struct image_params *imgp)
 void
 exec_hold_result(struct image_params *imgp, int error)
 {
-	struct exec_hold_slot *s;
 	int phase;
 
 	if (__predict_true(imgp->exec_hold_phases == 0))
@@ -789,8 +814,7 @@ exec_hold_result(struct image_params *imgp, int error)
 	for (phase = 0; phase < EXEC_HOLD_NPHASES; phase++) {
 		if ((imgp->exec_hold_phases & (1u << phase)) == 0)
 			continue;
-		s = &exec_hold_slots[phase];
-		s->ops->eho_result(imgp, error);
+		imgp->exec_hold_ops[phase]->eho_result(imgp, error);
 	}
 	SDT_PROBE2(execguard, , , hold__done, imgp->proc->p_pid, error);
 }
@@ -808,8 +832,9 @@ exec_hold_drop(struct image_params *imgp)
 		if ((imgp->exec_hold_phases & (1u << phase)) == 0)
 			continue;
 		s = &exec_hold_slots[phase];
-		s->ops->eho_drop(imgp);
+		imgp->exec_hold_ops[phase]->eho_drop(imgp);
 		imgp->exec_hold_phases &= ~(1u << phase);
+		imgp->exec_hold_ops[phase] = NULL;
 		exec_hold_slot_leave(s);
 	}
 	/*

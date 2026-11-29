@@ -2625,8 +2625,11 @@ p_candebug(struct thread *td, struct proc *p)
  * its errnos, made against cred rather than a thread.  Not made, and why:
  * the software-authority check (the attach strips the authority); the MAC
  * debug hook (the exec's own MAC checks ran before the decision); base
- * exclusion (an excluded exec is never held); the refusal of a process in
- * exec (p is in exec: that is when it is attached); init (never held).
+ * exclusion (a Core exec, cap_will_exclude, is never held; a process
+ * excluded now whose exec is not Core, an excluded launcher's child, may
+ * be attached, and the attach clears its exclusion); the refusal of a
+ * process in exec (p is in exec: that is when it is attached); init (never
+ * held).
  *
  * Returns: 0 for permitted, an errno value otherwise.
  * Locks: PROC_LOCK(p) held.

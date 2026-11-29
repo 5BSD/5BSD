@@ -5037,7 +5037,10 @@ for the host's processes together, and for each jail with its subjails
 against a user id).
 The bucket caps default to a quarter of
 .Va hold_max ,
-so no user, jail or the host alone can fill it.
+so no user, jail or the host alone can fill the global cap.
+They do not divide the host's bucket among its users: with the defaults
+the host's bucket is no larger than one user's, so one host user's held
+execs can fill it, and the host's other execs then wait for room.
 .Va security.execguard.holds
 counts the reservations.
 An exec without room waits for it, catching signals: with
@@ -5049,8 +5052,18 @@ is restarted, otherwise it fails with
 at its deadline it fails with
 .Er EACCES
 .Pq Va holdcap .
-PID 1, Core, attached processes and, when the caps are full, the guard's
-own children never wait.
+PID 1, a process excluded when it calls
+.Xr execve 2 ,
+and an attached process never wait for room at the start; nor, when the
+caps are full, does an exec that a row above runs whatever its image: on
+a test kernel with enforcement off, the guard's child, in a jail the
+watch list does not cover, or while no guard is armed.
+An exec that started without a reservation and is held after all (the
+non-Core exec of an excluded launcher's child, flagged
+.Dv DQ_EXEC_F_CORE_LAUNCHER ,
+or a set-id exec of the guard's child) waits for room when it is posted,
+within the same deadline and with the same errors; it waits holding its
+arguments.
 One deadline,
 .Va security.execguard.deadline_ms
 from the start of the exec (3 s by default, 100 ms to 30 s), bounds the
@@ -5154,7 +5167,8 @@ and a directory not served by the token's queue
 counts them.
 .Dv DQ_IOC_EXEC_OFFER_CHECK ,
 .Vt struct dq_exec_offer_check ,
-runs that validation for a token without answering and stores the error,
+runs that validation for a token without answering, the refusal of a
+script's or a binmisc image's exec included, and stores the error,
 or 0, in
 .Va doc_result ;
 it fails itself only for an event that is not pending

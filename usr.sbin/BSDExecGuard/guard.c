@@ -648,9 +648,14 @@ eg_decide_locked(struct eg_guard *g, const struct dq_event *ev)
 		return;
 	}
 	dq_exec_answer_init(&ans, DQ_EXEC_PASS);
-	/* Never attachable: the kernel would refuse the ATTACH. */
+	/*
+	 * Never attachable: the kernel refuses the ATTACH (dq(4), "Exec
+	 * guard": a MAC transition, a queue owner, a supervisor image, the
+	 * interpreter of a #! script or of a binmisc image).
+	 */
 	if ((de->dxe_flags & (DQ_EXEC_F_TRANSITION | DQ_EXEC_F_QUEUE_OWNER |
-	    DQ_EXEC_F_SUPERVISOR_IMAGE)) != 0) {
+	    DQ_EXEC_F_SUPERVISOR_IMAGE | DQ_EXEC_F_SCRIPT |
+	    DQ_EXEC_F_BINMISC)) != 0) {
 		eg_reply(g, ev->de_id, &ans);
 		return;
 	}

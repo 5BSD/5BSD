@@ -409,8 +409,11 @@ dqres_exec_attach(struct thread *td, struct dqres_binding *b, struct file *qfp,
 	pdp = npdp != NULL ? npdp : p->p_pd;
 	FILEDESC_SLOCK(fdp);
 	PROC_LOCK(p);
-	KASSERT(!P_CAP_EXCLUDED(p) || p == initproc,
-	    ("dqres_exec_attach: process %d is excluded", p->p_pid));
+	/*
+	 * A Core exec is never held (dq_exec_commit() asserts it); the
+	 * process may still be excluded from an excluded launcher, and the
+	 * attach below clears that.
+	 */
 	PWDDESC_XLOCK(pdp);
 	error = 0;
 	if (p->p_pd->pd_dqres != NULL || pdp->pd_dqres != NULL)
