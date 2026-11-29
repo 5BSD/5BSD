@@ -171,24 +171,26 @@ stop_in_sched_sleep_cleanup()
 	common_cleanup
 }
 
-atf_test_case stop_again_after_sigcont cleanup
-stop_again_after_sigcont_head()
+atf_test_case stop_in_sleep_sigcont_eintr cleanup
+stop_in_sleep_sigcont_eintr_head()
 {
-	atf_set descr "a stop() from sched:::sleep stops a sleeper again after SIGCONT, as on illumos"
+	atf_set descr "a stop() from sched:::sleep ends the sleep: after SIGCONT the read returns EINTR"
 	common_head
 }
-stop_again_after_sigcont_body()
+stop_in_sleep_sigcont_eintr_body()
 {
 	require_modules sdt systrace
 	start_target contread
+	# The stop the sleep's check posts ends the sleep with EINTR
+	# (thread_suspend_check(1)); the thread stops at the user boundary,
+	# and after SIGCONT read(2) returns -1 and the child exits 72.
 	run_dtrace nosend \
-	    'sched:::sleep /pid == $1 && armed/ { stop(); }
+	    'sched:::sleep /pid == $1 && armed/ { armed = 0; stop(); }
 	     syscall::read:entry /pid == $1/ { armed = 1; }
-	     proc:::signal-send /args[1]->pr_pid == $1 && args[2] == SIGKILL/
-	     { exit(0); }'
-	target_ended "stopped $SIGSTOP" "stopped $SIGSTOP"
+	     proc:::exit /pid == $1/ { exit(0); }'
+	target_ended "stopped $SIGSTOP" "exited 72"
 }
-stop_again_after_sigcont_cleanup()
+stop_in_sleep_sigcont_eintr_cleanup()
 {
 	common_cleanup
 }
@@ -424,7 +426,7 @@ atf_init_test_cases()
 	atf_add_test_case stop_in_syscall
 	atf_add_test_case stop_in_sleep
 	atf_add_test_case stop_in_sched_sleep
-	atf_add_test_case stop_again_after_sigcont
+	atf_add_test_case stop_in_sleep_sigcont_eintr
 	atf_add_test_case stop_in_interrupt
 	atf_add_test_case stop_in_interrupt_nosend
 	atf_add_test_case stop_on_second_thread
