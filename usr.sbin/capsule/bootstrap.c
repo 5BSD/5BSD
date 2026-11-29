@@ -106,8 +106,10 @@ static struct {
 	 */
 	char		ready_comm[MAXCOMLEN + 1];
 	/*
-	 * PID 1 reboots after a loss it counted: the next world stop keeps
-	 * the count (bootstrap_world_stopped()).
+	 * PID 1 reboots after a loss it counted: the world stops of that
+	 * reboot keep the count (bootstrap_world_stopped()).  There is more
+	 * than one: death() and then death_single() each stop the world.  A
+	 * SwitchBoard start (bootstrap_start()) ends it.
 	 */
 	bool		loss_counted;
 } bs = { .issuer_next_fd = -1, .discovery_fd = -1,
@@ -799,12 +801,8 @@ bootstrap_world_stopped(void)
 	bs.boot_complete = false;
 	bs.lost_before_ready = false;
 	bs.lost_reason[0] = '\0';
-	if (getpid() != 1)
+	if (getpid() != 1 || bs.loss_counted)
 		return;
-	if (bs.loss_counted) {
-		bs.loss_counted = false;
-		return;
-	}
 	if ((dirfd = bootstrap_crash_dir()) == -1)
 		return;
 	if (loss_guard_clear(dirfd) == -1)
@@ -870,6 +868,8 @@ bootstrap_start(int kq)
 	pid_t pid;
 
 	bs.issuer_refused = 0;
+	/* A new boot attempt: its world stops are orderly again. */
+	bs.loss_counted = false;
 	if (od.cfg.service_manager[0] == '\0') {
 		syslog(LOG_INFO, "bootstrap: no service_manager configured");
 		return (0);
@@ -1262,7 +1262,7 @@ bootstrap_loss_guard(const char *why)
 		    strerror(error));
 	bootstrap_lost_report(why, when);
 	CAPSULE_PROBE_ERROR("bootstrap", "switchboard lost after boot");
-	/* Keep what was stored for this reboot's world stop. */
+	/* Keep what was stored through this reboot's world stops. */
 	bs.loss_counted = true;
 	(void)capsule_lifecycle(CTL_OP_REBOOT);
 	if (dirfd != -1)
