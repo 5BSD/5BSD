@@ -1262,11 +1262,6 @@ void	ast_unsched_locked(struct thread *td, int tda);
 #define	ast_sched_curthread_nolock(tda)					\
 	atomic_set_int((volatile u_int *)&curthread->td_ast, TDAI(tda))
 
-/* DTrace raise() or stop() made a request that is not sent yet. */
-#define	TD_DTRACE_SIGREQ(td)						\
-	(atomic_load_char(&(td)->td_dtrace_sig) != 0 ||			\
-	    atomic_load_char(&(td)->td_dtrace_stop) != 0)
-
 struct	thread *choosethread(void);
 int	cr_bsd_visible(struct ucred *u1, struct ucred *u2);
 int	cr_cansee(struct ucred *u1, struct ucred *u2);
