@@ -479,12 +479,20 @@ held_vfork(void *argp)
  * (and kern.dq.default_deadline_ms above it) bound it, 5 s by default.  A
  * loaded guest can take longer than that between the hold and the waits
  * this case watches for, and the lookup then fails closed, so this case
- * bounds the hold by its own timeout instead.
+ * bounds the hold by its own timeout instead.  Those two knobs are the
+ * whole guest's: while the case runs, any other dq lookup waits as long,
+ * so nothing may run beside it (is.exclusive; review 2 S8).
  */
 #define	KERNEL_DEADLINE		"kern.dq.kernel_deadline_ms"
 #define	DEFAULT_DEADLINE	"kern.dq.default_deadline_ms"
 
-DQT_TREE_TC_CLEANUP(exec_held_at_interp);
+ATF_TC_WITH_CLEANUP(exec_held_at_interp);
+ATF_TC_HEAD(exec_held_at_interp, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "180");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
 ATF_TC_BODY(exec_held_at_interp, tc)
 {
 	struct dqt_sleepwatch w;

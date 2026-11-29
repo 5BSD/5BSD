@@ -5,13 +5,15 @@
  * dq_execpin_test's image: prints its real and effective uid and whether
  * PROC_NO_NEW_PRIVS is set (a dq ATTACH sets it), then its real,
  * effective and saved uids and gids and its supplementary groups, then
- * stat(2)s each argument, so an attached run posts a RESOLVE the test can
- * find.
+ * whether it is excluded (OES and Capability Brokers, cap_process(2); -1
+ * on a kernel without the test switch that reports it), then stat(2)s
+ * each argument, so an attached run posts a RESOLVE the test can find.
  */
 
 #include <sys/param.h>
 #include <sys/procctl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 
 #include <stdio.h>
 #include <unistd.h>
@@ -22,7 +24,8 @@ main(int argc, char **argv)
 	gid_t groups[NGROUPS_MAX + 1], rg, eg, sg;
 	uid_t ru, eu, su;
 	struct stat sb;
-	int i, n, nnp;
+	size_t len;
+	int i, n, nnp, excl;
 
 	if (procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_STATUS, &nnp) != 0)
 		nnp = -1;
@@ -36,6 +39,11 @@ main(int argc, char **argv)
 	for (i = 0; i < n; i++)
 		printf("%s%d", i == 0 ? "" : ",", (int)groups[i]);
 	printf("\n");
+	len = sizeof(excl);
+	if (sysctlbyname("debug.mac_capability.test_issuer_exclude_self",
+	    &excl, &len, NULL, 0) != 0)
+		excl = -1;
+	printf("excl=%d\n", excl);
 	fflush(stdout);
 	for (i = 1; i < argc; i++)
 		(void)stat(argv[i], &sb);

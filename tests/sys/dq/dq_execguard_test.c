@@ -147,7 +147,15 @@ eg_sysctl_set(const char *name, int v)
 	    errno);
 }
 
-/* A counter of the guard's decisions (kern.dq.exec.<name>). */
+/*
+ * A counter of the guard's decisions (kern.dq.exec.<name>).  They count
+ * every exec, the guest's own included, while a case's guard is bound: a
+ * case checks an exact delta only of a counter that nothing but its own
+ * guard's answers move (attach_commit, commit_refused, guardchild: only
+ * this guard answers ATTACH, parks a commit or has children), and a lower
+ * bound of the others (timeout, failopen, intr, the holds now), which any
+ * other exec posted to the guard may move too (review 2 S6).
+ */
 static uint64_t
 eg_counter(const char *name)
 {
@@ -1980,8 +1988,8 @@ ATF_TC_BODY(silent_guard_fails_open, tc)
 	ATF_CHECK_EQ(0, eg_sysctl_set("security.execguard.deadline_ms",
 	    deadline));
 	eg_check_ran(&r, "nnp=0");
-	ATF_CHECK_EQ(timeout + 1, eg_counter("timeout"));
-	ATF_CHECK_EQ(failopen + 1, eg_counter("failopen"));
+	ATF_CHECK(eg_counter("timeout") >= timeout + 1);
+	ATF_CHECK(eg_counter("failopen") >= failopen + 1);
 	ATF_CHECK_EQ(ESRCH, eg_pass(&g, ev.id));
 	eg_guard_stop(&g);
 }
@@ -2052,8 +2060,8 @@ ATF_TC_BODY(guard_death_releases, tc)
 	eg_target_go(&t);
 	ATF_REQUIRE_EQ_MSG(1, read(sv[0], &c, 1), "the exec was not held");
 	ATF_REQUIRE_EQ('h', c);
-	ATF_CHECK_EQ(holds + 1,
-	    (uint64_t)eg_sysctl_int("security.execguard.holds"));
+	ATF_CHECK((uint64_t)eg_sysctl_int("security.execguard.holds") >=
+	    holds + 1);
 	ATF_REQUIRE_EQ(0, kill(guard, SIGKILL));
 	ATF_REQUIRE_EQ(guard, waitpid(guard, &status, 0));
 	eg_target_finish(&t, &r);
@@ -2367,7 +2375,7 @@ ATF_TC_BODY(hold_signal_eintr, tc)
 	eg_target_finish(&t, &r);
 	ATF_CHECK_EQ_MSG(EINTR, r.exec_errno, "exec: %s",
 	    strerror(r.exec_errno));
-	ATF_CHECK_EQ(intr + 1, eg_counter("intr"));
+	ATF_CHECK(eg_counter("intr") >= intr + 1);
 	ATF_CHECK_EQ(ESRCH, eg_pass(&g, ev.id));
 	eg_guard_stop(&g);
 }
@@ -2599,7 +2607,7 @@ ATF_TC_HEAD(admission_reserves, tc)
 ATF_TC_BODY(admission_reserves, tc)
 {
 	struct eg_target t[EG_PAR];
-	struct eg_saved cap, deadline;
+	struct eg_saved cap, deadline, pcap;
 	struct dqt_sleepwatch sl;
 	struct eg_guard g;
 	struct eg_par x;
@@ -2614,6 +2622,12 @@ ATF_TC_BODY(admission_reserves, tc)
 	eg_require_knob_tier();
 	eg_image(tc);
 	eg_save_set(&cap, "security.execguard.hold_max_uid", EG_PAR_CAP);
+	/*
+	 * The host's bucket defaults to the uid's only on a guest with enough
+	 * exec-args entries (review 2 S4): set it, room for the four that
+	 * are held.
+	 */
+	eg_save_set(&pcap, "security.execguard.hold_max_prison", EG_PAR_CAP);
 	/* Four stay held until the other four sleep: the longest. */
 	eg_save_set(&deadline, "security.execguard.deadline_ms",
 	    EG_DEADLINE_MAX_MS);
@@ -2681,6 +2695,7 @@ ATF_TC_BODY(admission_reserves, tc)
 	(void)close(notify[0]);
 	(void)close(notify[1]);
 	eg_restore(&deadline);
+	eg_restore(&pcap);
 	eg_restore(&cap);
 }
 ATF_TC_CLEANUP(admission_reserves, tc)
@@ -3028,7 +3043,7 @@ ATF_TC_BODY(hold_signal_restart, tc)
 	ATF_CHECK_EQ(0, eg_pass(&g, ev2.id));
 	eg_target_finish(&t, &r);
 	eg_check_ran(&r, "nnp=0");
-	ATF_CHECK_EQ(intr + 1, eg_counter("intr"));
+	ATF_CHECK(eg_counter("intr") >= intr + 1);
 	eg_guard_stop(&g);
 }
 
@@ -3330,6 +3345,223 @@ ATF_TC_BODY(attach_linux_clone_fs, tc)
 	eg_guard_stop(&g);
 }
 
+/*
+ * Admission and the take against the decision rows (review 2 M1, M2).
+ * The caps are made full with security.execguard.hold_max 1, which also
+ * clamps the bucket caps: all three are saved first, hold_max restored
+ * first, and the cleanup does the same for a case that stopped half-way.
+ */
+#define	EG_HOLD_MAX	"security.execguard.hold_max"
+#define	EG_HOLD_UID	"security.execguard.hold_max_uid"
+#define	EG_HOLD_PRISON	"security.execguard.hold_max_prison"
+#define	EG_DEADLINE	"security.execguard.deadline_ms"
+
+static void
+eg_caps_full(void)
+{
+
+	dqt_sysctl_save(EG_HOLD_UID);
+	dqt_sysctl_save(EG_HOLD_PRISON);
+	dqt_sysctl_save_set_int(EG_HOLD_MAX, 1);
+	/* The held exec stays held while the other is watched: the longest. */
+	dqt_sysctl_save_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
+}
+
+static void
+eg_caps_full_restore(void)
+{
+
+	(void)dqt_sysctl_restore(EG_HOLD_MAX);
+	(void)dqt_sysctl_restore(EG_HOLD_UID);
+	(void)dqt_sysctl_restore(EG_HOLD_PRISON);
+	(void)dqt_sysctl_restore(EG_DEADLINE);
+}
+
+/*
+ * The excluded launcher's child: a process that is excluded when it calls
+ * execve(2) and execs an image without a Core authority, as a SwitchBoard
+ * unit does (DQ_EXEC_F_CORE_LAUNCHER).  The test switch marks the target
+ * itself excluded, standing in for the launcher it would inherit it from.
+ */
+static void
+pre_exclude_self(void *arg __unused)
+{
+	int one = 1;
+
+	if (sysctlbyname("debug.mac_capability.test_issuer_exclude_self", NULL,
+	    NULL, &one, sizeof(one)) != 0)
+		_exit(122);
+}
+
+static void
+eg_require_exclude_self(void)
+{
+	size_t len;
+	int v;
+
+	len = sizeof(v);
+	if (sysctlbyname("kern.mac_capability.test_issuer", &v, &len, NULL,
+	    0) != 0 || v != 1)
+		atf_tc_skip("DEFERRED_STACK_TIER: an excluded launcher's "
+		    "child needs the test switch of test issuers: GENERIC-TEST "
+		    "with kern.mac_capability.test_issuer=1 (vm-provider.sh "
+		    "STACK_TIER=1, or LOADER_EXTRA on the knob tier)");
+}
+
+#define	EG_UJAIL	"dqeg_unwatched"
+
+ATF_TC_WITH_CLEANUP(admission_unwatched_full);
+ATF_TC_HEAD(admission_unwatched_full, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "review 2 M1 (row 6): with the caps "
+	    "full, an exec in a jail the guard does not watch runs at once "
+	    "(unwatched +1); it does not wait for room and fail with EACCES");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(admission_unwatched_full, tc)
+{
+	struct dq_execguard_watch w;
+	struct eg_target ta, tb;
+	struct eg_guard g;
+	struct eg_jailed j;
+	struct eg_run r;
+	struct eg_ev eva;
+	uint64_t unwatched;
+	int jid;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	jid = jail_setv(JAIL_CREATE, "name", EG_UJAIL, "path", "/",
+	    "persist", NULL, NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	j.jid = jid;
+	ATF_REQUIRE(realpath(".", j.dir) != NULL);
+	eg_guard_start(&g, 0);
+	/* The guard watches the host only. */
+	memset(&w, 0, sizeof(w));
+	w.dgw_version = DQ_API_VERSION;
+	w.dgw_count = 1;
+	w.dgw_jid[0] = 0;
+	ATF_REQUIRE_MSG(ioctl(g.q, DQ_IOC_EXECGUARD_WATCH, &w) == 0,
+	    "WATCH: %s", strerror(errno));
+	eg_caps_full();
+	/* A held host exec takes the only room. */
+	eg_held_target(&g, &ta, NULL, NULL, &eva);
+	unwatched = eg_counter("unwatched");
+	eg_target_start(&tb, "./image", eg_argv, pre_jail_attach, &j);
+	eg_target_go(&tb);
+	eg_target_finish(&tb, &r);
+	eg_check_ran(&r, "nnp=0");
+	ATF_CHECK(eg_counter("unwatched") >= unwatched + 1);
+	ATF_CHECK_EQ(0, eg_pass(&g, eva.id));
+	eg_target_finish(&ta, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_caps_full_restore();
+	eg_guard_stop(&g);
+	(void)jail_remove(jid);
+}
+ATF_TC_CLEANUP(admission_unwatched_full, tc)
+{
+	int jid;
+
+	eg_caps_full_restore();
+	jid = jail_getid(EG_UJAIL);
+	if (jid > 0)
+		(void)jail_remove(jid);
+}
+
+ATF_TC_WITH_CLEANUP(core_launcher_waits_for_room);
+ATF_TC_HEAD(core_launcher_waits_for_room, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "review 2 M1 (row 13): with the caps "
+	    "full, the non-Core exec of an excluded process (CORE_LAUNCHER), "
+	    "which admission lets through, waits for room at the post "
+	    "(exadmit) within its deadline, and is posted once there is room; "
+	    "it is not refused at once");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(core_launcher_waits_for_room, tc)
+{
+	struct dqt_sleepwatch sl;
+	struct eg_target ta, tb;
+	struct eg_guard g;
+	struct eg_run r;
+	struct eg_ev eva, evb;
+
+	eg_require_knob_tier();
+	eg_require_exclude_self();
+	eg_image(tc);
+	eg_guard_start(&g, 0);
+	eg_caps_full();
+	eg_held_target(&g, &ta, NULL, NULL, &eva);
+	eg_sleeps_start(&sl, "exadmit");
+	eg_target_start(&tb, "./image", eg_argv, pre_exclude_self, NULL);
+	eg_guard_target(&g, tb.pid, EG_HOLD);
+	eg_target_go(&tb);
+	/* tb.err ends (EOF or an errno) once the exec stops waiting. */
+	ATF_CHECK_MSG(dqt_sleepwatch_next_before(&sl, tb.pid, tb.err),
+	    "the excluded process's exec did not wait for room");
+	dqt_sleepwatch_stop(&sl);
+	/* Room: the waiting exec is posted, flagged as a Core launch. */
+	ATF_CHECK_EQ(0, eg_pass(&g, eva.id));
+	eg_guard_wait_event(&g, 1, &evb);
+	ATF_CHECK_MSG((evb.ev.dxe_flags & DQ_EXEC_F_CORE_LAUNCHER) != 0,
+	    "flags %#x", evb.ev.dxe_flags);
+	ATF_CHECK_EQ(0, eg_pass(&g, evb.id));
+	eg_target_finish(&ta, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_target_finish(&tb, &r);
+	/* An exec without a Core authority leaves the process excluded no more. */
+	eg_check_ran(&r, "excl=0");
+	eg_caps_full_restore();
+	eg_guard_stop(&g);
+}
+ATF_TC_CLEANUP(core_launcher_waits_for_room, tc)
+{
+
+	eg_caps_full_restore();
+}
+
+ATF_TC(core_launcher_attach);
+ATF_TC_HEAD(core_launcher_attach, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "review 2 M2: the guard attaches the "
+	    "non-Core exec of an excluded process (a SwitchBoard unit's): the "
+	    "event is flagged CORE_LAUNCHER, the image runs attached "
+	    "(no_new_privs) and not excluded; an INVARIANTS kernel asserted "
+	    "the process was not excluded");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(core_launcher_attach, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	uint64_t attached;
+	int error;
+
+	eg_require_knob_tier();
+	eg_require_exclude_self();
+	eg_image(tc);
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	attached = eg_counter("attach_commit");
+	eg_held_target(&g, &t, pre_exclude_self, NULL, &ev);
+	ATF_CHECK_MSG((ev.ev.dxe_flags & DQ_EXEC_F_CORE_LAUNCHER) != 0,
+	    "flags %#x", ev.ev.dxe_flags);
+	error = eg_attach(&g, ev.id, b.tokenfd, 0);
+	ATF_REQUIRE_EQ_MSG(0, error, "ATTACH: %s", strerror(error));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=1");
+	eg_check_ran(&r, "excl=0");
+	ATF_CHECK(eg_broker_marked(&b) >= 1);
+	ATF_CHECK_EQ(attached + 1, eg_counter("attach_commit"));
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -3376,5 +3608,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, decide_setuid_attached);
 	ATF_TP_ADD_TC(tp, hold_signal_eintr);
 	ATF_TP_ADD_TC(tp, admission_uid_cap);
+	ATF_TP_ADD_TC(tp, admission_unwatched_full);
+	ATF_TP_ADD_TC(tp, core_launcher_waits_for_room);
+	ATF_TP_ADD_TC(tp, core_launcher_attach);
 	return (atf_no_error());
 }
