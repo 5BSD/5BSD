@@ -3573,8 +3573,10 @@ postsig(int sig)
  * request.  The actions set td_dtrace_sig only while it is clear and set
  * td_dtrace_stop only to 1, so such a request is the one in hand or is left
  * in place with TDA_SIG set again.
+ *
+ * Returns true when it sent a SIGSTOP that stopped the process.
  */
-void
+bool
 sig_dtrace_post(struct thread *td)
 {
 #ifdef KDTRACE_HOOKS
@@ -3588,7 +3590,7 @@ sig_dtrace_post(struct thread *td)
 	sig = atomic_load_char(&td->td_dtrace_sig);
 	stop = atomic_load_char(&td->td_dtrace_stop);
 	if (sig == 0 && stop == 0)
-		return;
+		return (false);
 	if (sig != 0)
 		atomic_store_char(&td->td_dtrace_sig, 0);
 	if (stop != 0)
@@ -3596,7 +3598,7 @@ sig_dtrace_post(struct thread *td)
 
 	/* An exiting process does not run user code again. */
 	if ((p->p_flag & P_WEXIT) != 0)
-		return;
+		return (false);
 	if (sig != 0)
 		kern_psignal(p, sig);
 	if (stop != 0) {
@@ -3608,6 +3610,9 @@ sig_dtrace_post(struct thread *td)
 		 */
 		atomic_store_char(&td->td_dtrace_stop, 0);
 	}
+	return (stop != 0 && (p->p_flag & P_STOPPED_SIG) != 0);
+#else
+	return (false);
 #endif
 }
 

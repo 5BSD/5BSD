@@ -395,7 +395,7 @@ int	sigacts_shared(struct sigacts *ps);
 #define	TDSC_INPLACE	INT_MIN
 int	sig_ast_checksusp(struct thread *td);
 int	sig_ast_needsigchk(struct thread *td);
-void	sig_dtrace_post(struct thread *td);
+bool	sig_dtrace_post(struct thread *td);
 void	sig_drop_caught(struct proc *p);
 void	sigexit(struct thread *td, int sig);
 int	sigev_findtd(struct proc *p, struct sigevent *sigev, struct thread **);
