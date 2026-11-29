@@ -306,6 +306,12 @@ sys___mac_execve(struct thread *td, struct __mac_execve_args *uap)
 #endif
 }
 
+/*
+ * pre_execve()'s wait for an exiting sibling: never woken, the exit's
+ * single-threading aborts the sleep.
+ */
+static int exec_wexit_chan;
+
 int
 pre_execve(struct thread *td, struct vmspace **oldvmspace)
 {
@@ -319,6 +325,39 @@ pre_execve(struct thread *td, struct vmspace **oldvmspace)
 		PROC_LOCK(p);
 		if (thread_single(p, SINGLE_BOUNDARY) != 0)
 			error = ERESTART;
+		else if ((p->p_flag2 & P2_WEXIT) != 0) {
+			/*
+			 * Another thread is in exit1() (it took a SIGKILL,
+			 * or called _exit()): it set P2_WEXIT, then found
+			 * this thread single-threading or about to and
+			 * suspended at the boundary.  An exec that went on
+			 * would complete, and its own single-threading
+			 * (SINGLE_EXIT in post_execve()) would then make
+			 * that thread exit without finishing exit1(): the
+			 * exit, and a SIGKILL it had taken, lost.
+			 *
+			 * Give the single-threading back and wait for the
+			 * exiting thread to take it: its
+			 * thread_single(SINGLE_EXIT) sets P_SINGLE_EXIT
+			 * under this lock and aborts this interruptible
+			 * sleep, and this thread then exits at the user
+			 * boundary.  Waiting, rather than restarting at
+			 * once, is what makes progress certain: a restarted
+			 * execve(2) could win the single-threading again
+			 * before the exiting thread ran, as often as the
+			 * scheduler let it.  Nothing else wakes the sleep;
+			 * any other abort (a signal, another
+			 * single-threading) ends the wait too, with
+			 * ERESTART as before, and the next attempt meets
+			 * the exit the same way.
+			 */
+			thread_single_end(p, SINGLE_BOUNDARY);
+			while ((p->p_flag & P_SINGLE_EXIT) == 0 &&
+			    msleep(&exec_wexit_chan, &p->p_mtx, PCATCH,
+			    "exwexit", 0) == 0)
+				;
+			error = ERESTART;
+		}
 		PROC_UNLOCK(p);
 	}
 	KASSERT(error != 0 || (td->td_pflags & TDP_EXECVMSPC) == 0,
