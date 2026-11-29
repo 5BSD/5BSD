@@ -56,6 +56,7 @@
 #include <sys/sysctl.h>
 #include <sys/user.h>
 #include <sys/wait.h>
+#include <sys/procdesc.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -71,7 +72,10 @@
 
 #include "channel.h"
 #include "mac_capability_ioctl.h"
+#include "mac_capability_system_proto.h"
 #include "launch_authority.h"
+
+extern char **environ;
 
 #define	HELPER		"launch_authority_helper"
 #define	PINNED_IMAGE	"pinned-image"
@@ -908,6 +912,43 @@ ATF_TC_BODY(grant_descriptor, tc)
 	ROW("locked: no fork child has it", in_child(fd_open_here, g), EBADF);
 	(void)close(g);
 
+	/* pddupfd(2) from the fork child that holds it: never transferable. */
+	g = pinned_grant(issuer, image);
+	{
+		char byte;
+		int gate[2], pd;
+
+		ATF_REQUIRE(pipe(gate) == 0);
+		pid = pdfork(&pd, 0);
+		ATF_REQUIRE(pid >= 0);
+		if (pid == 0) {
+			(void)close(gate[1]);
+			_exit(read(gate[0], &byte, 1) == 1 && fd_open_here(g) == 0 ?
+			    0 : LA_HELPER_BROKEN);
+		}
+		(void)close(gate[0]);
+		ROW("pddupfd the grant out of the child that holds it",
+		    ERRNO_OF(pddupfd(pd, g, 0)), ENOTCAPABLE);
+		write_all(gate[1], "g", 1);
+		wait_exit(pid, 0);
+		(void)close(gate[1]);
+		(void)close(pd);
+	}
+	(void)close(g);
+
+	/* The retired cap_process(2) authority op codes: EINVAL, never reused. */
+	for (int o = 10; o <= 26; o++) {
+		char what[64];
+
+		if (o == CAP_AUTH_BIND || o == CAP_AUTH_BIND_INVOCATION)
+			continue;
+		snprintf(what, sizeof(what), "retired cap_process op %d", o);
+		ROW(what, ERRNO_OF(syscall(SYS_cap_process, o, -1, 0, NULL)),
+		    EINVAL);
+		ROW(what, ERRNO_OF(syscall(SYS_cap_process, o, issuer, 0, &r)),
+		    EINVAL);
+	}
+
 	/* Exec: closed, whatever FD_CLOEXEC says. */
 	g = pinned_grant(issuer, image);
 	pid = fork();
@@ -1215,11 +1256,11 @@ ATF_TC_BODY(unconstrained_grant_survives_exec, tc)
  * ---------------------------------------------------------------- */
 
 /*
- * LA0 pin: kept by LA1.  CAP_AUTH_ROLE_DQ_SUPERVISOR is a carrier: no
- * kernel interface consults it (sys/dev/dq and kern_dqres.c read no role;
- * the only reader of cap_authority_roles_locked() is the OES process
- * record), so there is no supervisor-only operation to pin as succeeding
- * with the role and refused without it.  What is pinned is that the role
+ * LA0 pin: kept by LA1.  CAP_AUTH_ROLE_DQ_SUPERVISOR alone grants nothing a
+ * holder can reach here: the dq(4) exec guard consults it only together
+ * with CAP_AUTH_ROLE_DQ_EXECATTACH (exec attach tokens, dq_execguard_test)
+ * and to mark a supervisor image's exec to the guard, and the dq open is
+ * PRIV_DRIVER only.  What is pinned is that the role
  * grant installs and runs its pinned image valid exactly as a plain one
  * does, and that the one dq operation a holder can reach, opening /dev/dq,
  * answers the same with and without the role.  Rewritten by LA1 (section
@@ -1584,6 +1625,220 @@ ATF_TC_BODY(self_info_clear, tc)
 	(void)close(image);
 	(void)close(issuer);
 }
+/* ----------------------------------------------------------------
+ * 7b. Registered images and the clock delegation
+ * ---------------------------------------------------------------- */
+
+/*
+ * A child that holds no grant executes path as "bound" (no channel, no
+ * announcement) and reports once; its report in *r.
+ */
+static void
+exec_unattributed(const char *path, int report_fd, int report_rd,
+    struct la_report *r)
+{
+	pid_t pid;
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (auth_clear() != 0 || fcntl(report_fd, F_SETFD, 0) != 0)
+			_exit(LA_HELPER_BROKEN);
+		execl(path, HELPER, "bound", fdstr(report_fd), "-1", "-1",
+		    "-1", "-", (char *)NULL);
+		_exit(LA_HELPER_BROKEN);
+	}
+	read_report(report_rd, r);
+	wait_exit(pid, 0);
+}
+
+/*
+ * New in LA1 (review round 1, M2): LG_REGISTERED moved into the mint, so
+ * exec attribution of a registered image is pinned here, on the stack tier
+ * (the PID-1 anchor fixture pins it too, in its own run).  A process with
+ * no grant that executes the registered image runs with that grant valid,
+ * through a set-id exec; another image is not attributed; after
+ * auth_revoke(2) the image is not attributed either.
+ */
+ATF_TC(registered_exec_attributed);
+ATF_TC_HEAD(registered_exec_attributed, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "an exec of a registered image by a "
+	    "process with no grant is attributed the registered grant (valid, "
+	    "set-id, the minted identity); another image is not; after "
+	    "auth_revoke the image is no longer attributed");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(registered_exec_attributed, tc)
+{
+	struct launch_grant_spec spec;
+	struct launch_grant_info tok;
+	struct la_report r;
+	char pinned[MAXPATHLEN], other[MAXPATHLEN];
+	int image, issuer, p[2], reg;
+
+	issuer = require_issuer(tc);
+	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
+	copy_image(tc, OTHER_IMAGE, other, sizeof(other));
+	image = open_image(pinned);
+	ATF_REQUIRE(pipe(p) == 0);
+	spec = spec_of(LG_REGISTERED, 0, image);
+	reg = mint_ok(issuer, &spec);
+	tok = grant_info(reg);
+
+	exec_unattributed(pinned, p[1], p[0], &r);
+	ROW("auth_self in the registered image", r.self, 0);
+	ATF_CHECK_EQ(LG_REGISTERED, r.info.mode);
+	ATF_CHECK_EQ_MSG(1, r.info.valid, "the registered grant is valid");
+	ATF_CHECK_EQ(tok.identity, r.info.identity);
+	ATF_CHECK_EQ(tok.issuer, r.info.issuer);
+	ROW("the attributed exec is set-id", r.issetugid, 1);
+
+	exec_unattributed(other, p[1], p[0], &r);
+	ROW("another image is not attributed", r.self, ENOENT);
+	ROW("and is not set-id", r.issetugid, 0);
+
+	ROW("revoke the registration", ERRNO_OF(auth_revoke(issuer, reg)), 0);
+	exec_unattributed(pinned, p[1], p[0], &r);
+	ROW("the image after the revoke", r.self, ENOENT);
+	ROW("is not set-id", r.issetugid, 0);
+
+	(void)close(reg);
+	(void)close(image);
+	(void)close(p[0]);
+	(void)close(p[1]);
+	(void)close(issuer);
+}
+
+/* Connect to the system service and claim the clock gate. */
+static int
+claim_clock(void)
+{
+	struct mac_capability_connect_args ca;
+	struct mac_capability_call_args call;
+	struct sys_request req;
+	int ctl;
+
+	ctl = open("/dev/mac_capability", O_RDWR);
+	ATF_REQUIRE_MSG(ctl >= 0, "open /dev/mac_capability: %s",
+	    strerror(errno));
+	memset(&ca, 0, sizeof(ca));
+	strlcpy(ca.name, "system", sizeof(ca.name));
+	ATF_REQUIRE_MSG(ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) == 0,
+	    "connect system: %s", strerror(errno));
+	(void)close(ctl);
+	memset(&req, 0, sizeof(req));
+	req.op = SYS_OP_CLAIM;
+	req.gates = SYS_GATE_SETTIME;
+	memset(&call, 0, sizeof(call));
+	call.req = &req;
+	call.req_len = sizeof(req);
+	ATF_REQUIRE_MSG(ioctl(ca.fd, MAC_CAPABILITY_CALL, &call) == 0,
+	    "claim SYS_GATE_SETTIME: %s", strerror(errno));
+	return (ca.fd);
+}
+
+/*
+ * A child that installs grant (when >= 0), becomes uid, and executes the
+ * image open on image_fd (fexecve: no path search under the new uid) as
+ * "clock".  Its first answer is read here; the second follows one byte on
+ * the gate.
+ */
+static pid_t
+clock_child(int grant, uid_t uid, int image_fd, int report, int gate)
+{
+	char *const argv[] = { __DECONST(char *, HELPER),
+	    __DECONST(char *, "clock"), fdstr(report), fdstr(gate), NULL };
+	pid_t pid;
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid != 0)
+		return (pid);
+	if ((grant >= 0 && auth_install(grant) != 0) ||
+	    setgid(uid) != 0 || setuid(uid) != 0 ||
+	    fcntl(report, F_SETFD, 0) != 0 || fcntl(gate, F_SETFD, 0) != 0)
+		_exit(LA_HELPER_BROKEN);
+	fexecve(image_fd, argv, environ);
+	_exit(LA_HELPER_BROKEN);
+}
+
+/*
+ * New in LA1 (review round 1, S5; design section 6.3): the other kernel
+ * consumer of the grant, cap_authority_runs_pinned_image(), read by the
+ * mac_ntpd clock delegation.  While the clock gate is claimed, the
+ * delegated uid may slew only from an image pinned in its valid grant:
+ * granted, then revoked while the image runs; and refused with no grant
+ * and in an image the grant does not pin.  Needs mac_ntpd(4), preloaded
+ * (late kldload is refused): DEFERRED_GUEST_SETUP otherwise.
+ */
+ATF_TC(clock_delegation);
+ATF_TC_HEAD(clock_delegation, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "with the clock gate claimed, the "
+	    "mac_ntpd uid slews from the image its valid grant pins, not "
+	    "after auth_revoke, not without a grant and not from another "
+	    "image");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(clock_delegation, tc)
+{
+	char pinned[MAXPATHLEN], other[MAXPATHLEN];
+	size_t len;
+	int claim, gate[2], grant, image, issuer, oimage, p[2], uid, v;
+	pid_t pid;
+
+	issuer = require_issuer(tc);
+	len = sizeof(uid);
+	if (sysctlbyname("security.mac.ntpd.uid", &uid, &len, NULL, 0) != 0 ||
+	    uid <= 0)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: mac_ntpd(4) is not loaded "
+		    "with a delegate uid (preload mac_ntpd_load=\"YES\")");
+	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
+	copy_image(tc, OTHER_IMAGE, other, sizeof(other));
+	image = open_image(pinned);
+	oimage = open_image(other);
+	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
+	claim = claim_clock();
+
+	/* Granted, then revoked while the pinned image runs. */
+	grant = pinned_grant(issuer, image);
+	pid = clock_child(grant, uid, image, p[1], gate[0]);
+	read_all(p[0], &v, sizeof(v));
+	ROW("the delegate slews from its pinned image", v, 0);
+	ATF_REQUIRE(auth_revoke(issuer, grant) == 0);
+	write_all(gate[1], "g", 1);
+	read_all(p[0], &v, sizeof(v));
+	wait_exit(pid, 0);
+	ROW("and not once the grant is revoked", v, EPERM);
+	(void)close(grant);
+
+	/* No grant; and a grant that pins another image. */
+	pid = clock_child(-1, uid, image, p[1], gate[0]);
+	read_all(p[0], &v, sizeof(v));
+	ROW("the delegate uid without a grant", v, EPERM);
+	write_all(gate[1], "g", 1);
+	read_all(p[0], &v, sizeof(v));
+	wait_exit(pid, 0);
+	grant = pinned_grant(issuer, image);
+	pid = clock_child(grant, uid, oimage, p[1], gate[0]);
+	read_all(p[0], &v, sizeof(v));
+	ROW("the delegate in an image its grant does not pin", v, EPERM);
+	write_all(gate[1], "g", 1);
+	read_all(p[0], &v, sizeof(v));
+	wait_exit(pid, 0);
+	(void)close(grant);
+
+	(void)close(claim);
+	(void)close(oimage);
+	(void)close(image);
+	(void)close(p[0]);
+	(void)close(p[1]);
+	(void)close(gate[0]);
+	(void)close(gate[1]);
+	(void)close(issuer);
+}
+
 /* ----------------------------------------------------------------
  * 8. Bound channel ends (cap_process(2) CAP_AUTH_BIND*, until LA3)
  * ---------------------------------------------------------------- */
@@ -2017,6 +2272,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, revoke);
 	ATF_TP_ADD_TC(tp, libdirs_per_grant);
 	ATF_TP_ADD_TC(tp, self_info_clear);
+	ATF_TP_ADD_TC(tp, registered_exec_attributed);
+	ATF_TP_ADD_TC(tp, clock_delegation);
 	ATF_TP_ADD_TC(tp, bind_to_grant);
 	ATF_TP_ADD_TC(tp, bind_to_grant_across_exec);
 	ATF_TP_ADD_TC(tp, bind_to_invocation);

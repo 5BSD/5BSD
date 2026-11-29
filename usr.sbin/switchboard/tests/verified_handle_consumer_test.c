@@ -96,6 +96,8 @@ int __wrap_auth_grant(int, const struct launch_grant_spec *);
 int __wrap_auth_grant_info(int, struct launch_grant_info *);
 int __wrap_auth_revoke(int, int);
 static uint64_t next_identity;
+/* S1: auth_grant_info fails once; the grant must be revoked, then closed. */
+static int info_failure, expect_revoke, revokes, revoked_fd = -1;
 int
 __wrap_auth_grant(int issuer, const struct launch_grant_spec *spec)
 {
@@ -118,6 +120,7 @@ int
 __wrap_auth_grant_info(int grant, struct launch_grant_info *info)
 {
 	assert(fcntl(grant, F_GETFD) >= 0);
+	if (info_failure) { errno = EIO; return -1; }
 	memset(info, 0, sizeof(*info));
 	info->mode = LG_SINGLE_USE;
 	info->valid = 1;
@@ -129,8 +132,13 @@ __wrap_auth_grant_info(int grant, struct launch_grant_info *info)
 int
 __wrap_auth_revoke(int issuer, int grant)
 {
-	(void)issuer; (void)grant;
-	abort();	/* No record of this test is ever revoked. */
+	assert(issuer == sd.authority_issuer_fd);
+	if (!expect_revoke)
+		abort();	/* Only the failed record of the S1 step is revoked. */
+	assert(fcntl(grant, F_GETFD) >= 0);	/* revoked before the close */
+	revokes++;
+	revoked_fd = grant;
+	return 0;
 }
 int switchboard_fd_budget_check(size_t, const char *);
 int
@@ -248,9 +256,14 @@ main(void)
 	assert(constraint_calls==2);unit.image_digest[0]^=1;
 	unit.signed_image=false;
 	assert(issue(runtime)==0&&constraint_calls==3);
+	/* S1: a record that fails after the mint revokes the grant, then closes. */
+	info_failure=1;expect_revoke=1;
+	assert(issue(runtime)==-1&&errno==EIO&&constraint_calls==4);
+	assert(revokes==1&&fcntl(revoked_fd,F_GETFD)==-1&&errno==EBADF);
+	info_failure=0;expect_revoke=0;
 	runtime->manifest.cap_system=1;
 	assert(issue(runtime)==-1&&errno==EPERM);
-	assert(constraint_calls==3);free(runtime);
+	assert(constraint_calls==4);free(runtime);
 	/* Policy discovery keeps authenticated bytes through profile selection. */
 	struct capbundle *bundle=calloc(1,sizeof(*bundle));assert(bundle);
 	struct capbundle_service *loaded=calloc(1,sizeof(*loaded));assert(loaded);

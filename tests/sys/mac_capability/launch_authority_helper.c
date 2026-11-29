@@ -23,6 +23,9 @@
  *   install REPORTFD TOKENFD
  *	auth_install(2) TOKENFD (a grant the test tried to carry across
  *	exec: LA1 closes it there), then report.
+ *   clock REPORTFD GATEFD
+ *	A zero-length adjtime(2) here and again after one byte on GATEFD,
+ *	each reported as an int (0 or errno).
  *   libdir REPORTFD
  *	Write a struct la_libdir_report: what auth_libdir(2) answers
  *	here, and what the descriptor it returns refers to.
@@ -37,6 +40,7 @@
 #include <sys/ioctl.h>
 #include <sys/procctl.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
@@ -245,6 +249,36 @@ cmd_libdir(char **argv)
 	return (0);
 }
 
+/*
+ * clock REPORTFD GATEFD: a zero-length adjtime(2) slew (needs PRIV_ADJTIME,
+ * changes nothing) here, reported as an int (0 or errno); then wait for one
+ * byte on GATEFD and report a second one.
+ */
+static int
+null_adjtime(void)
+{
+	struct timeval delta = { 0, 0 };
+
+	return (adjtime(&delta, NULL) == -1 ? errno : 0);
+}
+
+static int
+cmd_clock(char **argv)
+{
+	char byte;
+	int gate, report, v;
+
+	report = atoi(argv[2]);
+	gate = atoi(argv[3]);
+	v = null_adjtime();
+	write_all(report, &v, sizeof(v));
+	if (read(gate, &byte, 1) != 1)
+		return (LA_HELPER_BROKEN);
+	v = null_adjtime();
+	write_all(report, &v, sizeof(v));
+	return (0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -255,5 +289,7 @@ main(int argc, char **argv)
 		return (cmd_install(argv));
 	if (argc == 3 && strcmp(argv[1], "libdir") == 0)
 		return (cmd_libdir(argv));
+	if (argc == 4 && strcmp(argv[1], "clock") == 0)
+		return (cmd_clock(argv));
 	return (LA_HELPER_BROKEN);
 }
