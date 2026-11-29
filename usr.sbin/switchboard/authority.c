@@ -332,11 +332,10 @@ monotonic_seconds(void)
 	return (now.tv_sec);
 }
 static void
-remove_record(struct authority_record **link)
+revoke_or_die(int grant, const char *label)
 {
-	struct authority_record *r = *link;
 
-	if (auth_revoke(sd.authority_issuer_fd, r->token) == -1) {
+	if (auth_revoke(sd.authority_issuer_fd, grant) == -1) {
 		int error = errno;
 
 		/* A registry deletion cannot stand in for kernel revocation. Drop
@@ -345,9 +344,16 @@ remove_record(struct authority_record **link)
 		(void)close(sd.authority_issuer_fd);
 		sd.authority_issuer_fd = -1;
 		syslog(LOG_CRIT, "authority revocation failed for %s: %s; issuer closed",
-		    r->label, strerror(error));
+		    label, strerror(error));
 		_exit(EX_SOFTWARE);
 	}
+}
+static void
+remove_record(struct authority_record **link)
+{
+	struct authority_record *r = *link;
+
+	revoke_or_die(r->token, r->label);
 	*link = r->next;
 	close(r->token);
 	free(r);
@@ -456,8 +462,16 @@ fail:
 	saved = errno;
 	if (r->token >= 0)
 		close(r->token);
-	if (grant >= 0)
+	/*
+	 * Revoked before the close: an LG_REGISTERED grant is in the kernel's
+	 * application table from the mint on, and closing would leave it
+	 * attributing its image with no descriptor left to revoke it by.
+	 */
+	if (grant >= 0) {
+		revoke_or_die(grant, application != NULL ? application :
+		    svc->manifest.label);
 		close(grant);
+	}
 	free(r);
 	return (errno = saved, -1);
 }
@@ -519,7 +533,7 @@ svc_authority_applications_sync(void)
 	struct stat st;
 	struct launch_grant_spec spec;
 	unsigned count = 0;
-	int grant, error = 0, saved;
+	int grant, pin, error = 0, saved;
 
 	m = calloc(1, sizeof(*m));
 	if (m == NULL)
@@ -633,14 +647,24 @@ svc_authority_applications_sync(void)
 			continue;
 		}
 		/*
-		 * Verified before the mint, so that a bad image is never
-		 * registered, and again once the mint pinned it, so that what
-		 * was checked is what exec attributes.
+		 * The image is pinned before it is verified and stays pinned
+		 * until the registration holds it: a throw-away single-use
+		 * grant on it holds the text (VOP_SET_TEXT), so the bytes
+		 * checked are the bytes every attributed exec runs, as when
+		 * the pin, the check and the registration were three steps.
+		 * The pin grant is never installed and goes with its close.
 		 */
+		pin = -1;
 #ifndef CAPIMAGE_EXPERIMENTAL_CONSUMER
-		if (capbundle_svc_verify_image(a->unit, a->image, NULL, NULL,
-		    0) < 0) {
+		spec = (struct launch_grant_spec){ .version = LAUNCH_GRANT_VERSION,
+		    .mode = LG_SINGLE_USE, .nimages = 1,
+		    .image_fds = { a->image } };
+		pin = auth_grant(sd.authority_issuer_fd, &spec);
+		if (pin == -1 || capbundle_svc_verify_image(a->unit, a->image,
+		    NULL, NULL, 0) < 0) {
 			error = errno;
+			if (pin >= 0)
+				close(pin);
 			continue;
 		}
 #endif
@@ -649,24 +673,19 @@ svc_authority_applications_sync(void)
 		    .image_fds = { a->image } };
 		if (issue_record(&a->domain, NULL, a->label, &spec, &grant) == -1) {
 			error = errno;
+			if (pin >= 0)
+				close(pin);
 			if (a->image_handle >= 0) {
 				close(a->image_handle);
 				a->image_handle = -1;
 			}
 			continue;
 		}
+		if (pin >= 0)
+			close(pin);
 		r = find(a->domain.authority_issuer, a->domain.authority_identity);
-#ifndef CAPIMAGE_EXPERIMENTAL_CONSUMER
-		if (capbundle_svc_verify_image(a->unit, a->image, NULL, NULL,
-		    0) < 0) {
-			error = errno;
-			remove_application_record(r);
-		} else
-#endif
-		{
-			r->image_dev = a->dev;
-			r->image_ino = a->ino;
-		}
+		r->image_dev = a->dev;
+		r->image_ino = a->ino;
 		close(grant);
 		if (a->image_handle >= 0) {
 			close(a->image_handle);
