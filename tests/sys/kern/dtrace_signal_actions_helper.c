@@ -41,8 +41,9 @@
  *	thread	calls getpid(2) in a loop on a second thread while the main
  *		thread waits in pthread_join(3);
  *	exit	calls _exit(0);
- *	threxit	starts a second thread that calls pthread_exit(3); the main
- *		thread joins it and calls _exit(74);
+ *	threxit	blocks SIGUSR2 and starts a second thread that unblocks it
+ *		and calls pthread_exit(3); the main thread joins it, waits
+ *		for a second SIGUSR1, unblocks SIGUSR2 and calls _exit(74);
  *	copy	copies a file of twice kern.maxphys bytes (more than one
  *		transfer) with copy_file_range(2), again and again;
  *	cont	calls getpid(2) in a loop until a SIGCONT handler has run,
@@ -82,8 +83,11 @@ getpid_loop(void *arg __unused)
 }
 
 static void *
-thread_exit(void *arg __unused)
+thread_exit(void *arg)
 {
+	/* This thread is the only one that takes SIGUSR2. */
+	if (pthread_sigmask(SIG_UNBLOCK, arg, NULL) != 0)
+		_exit(78);
 	pthread_exit(NULL);
 }
 
@@ -126,6 +130,7 @@ child(const char *mode, const sigset_t *usr1)
 {
 	struct sigaction sa;
 	volatile unsigned long spins;
+	sigset_t usr2;
 	pthread_t thr;
 	char c;
 	int fds[2], sig;
@@ -159,9 +164,25 @@ child(const char *mode, const sigset_t *usr1)
 	    strcmp(mode, "recycle") == 0) {
 		_exit(0);
 	} else if (strcmp(mode, "threxit") == 0) {
-		if (pthread_create(&thr, NULL, thread_exit, NULL) != 0)
+		/*
+		 * The join returns at the thread's thr_exit(2) wakeup, before
+		 * the thread's last signal check, and a signal pending at
+		 * _exit(2) is not delivered.  SIGUSR2 stays blocked here until
+		 * the second SIGUSR1, which the test sends once the thread is
+		 * gone; a SIGUSR2 left to the process is then delivered as the
+		 * unblock returns.
+		 */
+		sigemptyset(&usr2);
+		sigaddset(&usr2, SIGUSR2);
+		if (sigprocmask(SIG_BLOCK, &usr2, NULL) != 0)
+			_exit(79);
+		if (pthread_create(&thr, NULL, thread_exit, &usr2) != 0)
 			_exit(73);
 		(void)pthread_join(thr, NULL);
+		if (sigwait(usr1, &sig) != 0)
+			_exit(70);
+		if (sigprocmask(SIG_UNBLOCK, &usr2, NULL) != 0)
+			_exit(79);
 		_exit(74);
 	} else if (strcmp(mode, "copy") == 0) {
 		copy_loop();

@@ -173,8 +173,10 @@ stop_in_sched_sleep_body()
 {
 	require_modules sdt systrace
 	start_target read
+	# armed is read in a predicate before any clause assigns it.
 	run_dtrace nosend \
-	    'sched:::sleep /pid == $1 && armed/ { stop(); exit(0); }
+	    'int armed;
+	     sched:::sleep /pid == $1 && armed/ { stop(); exit(0); }
 	     syscall::read:entry /pid == $1/ { armed = 1; }'
 	target_ended "stopped $SIGSTOP"
 }
@@ -265,14 +267,16 @@ stop_on_second_thread_cleanup()
 atf_test_case stop_at_exit cleanup
 stop_at_exit_head()
 {
-	atf_set descr "stop() at exit(2) entry stops the process before it exits"
+	atf_set descr "stop() at _exit(2) entry stops the process before it exits"
 	common_head
 }
 stop_at_exit_body()
 {
 	require_modules systrace
 	start_target exit
-	run_dtrace nosend 'syscall::exit:entry /pid == $1/ { stop(); exit(0); }'
+	# systrace names system call 1 as syscalls.master does: _exit.
+	run_dtrace nosend \
+	    'syscall::_exit:entry /pid == $1/ { stop(); exit(0); }'
 	target_ended "stopped $SIGSTOP"
 }
 stop_at_exit_cleanup()
@@ -292,9 +296,9 @@ stop_not_rearmed_body()
 	start_target cont
 	run_dtrace nosend \
 	    'syscall::getpid:entry /pid == $1 && !armed/ { armed = 1; stop(); }
-	     proc:::signal-send /args[1]->pr_pid == $1 && args[2] == SIGSTOP/
+	     proc:::signal-send /args[1]->p_pid == $1 && args[2] == SIGSTOP/
 	     { stop(); }
-	     proc:::signal-send /args[1]->pr_pid == $1 && args[2] == SIGCONT/
+	     proc:::signal-send /args[1]->p_pid == $1 && args[2] == SIGCONT/
 	     { exit(0); }'
 	target_ended "stopped $SIGSTOP" "exited 0"
 }
@@ -314,8 +318,9 @@ exit_stop_not_inherited_body()
 	require_modules sdt
 	start_target recycle
 	run_dtrace nosend \
-	    'proc:::exit /pid == $1/ { stop(); first = (uintptr_t)curproc; }
-	     proc:::create /args[1]->pr_pid == $2 && first != 0/
+	    'proc:::exit /pid == $1/
+	     { stop(); first = (uintptr_t)curthread->td_proc; }
+	     proc:::create /args[1]->p_pid == $2 && first != 0/
 	     { printf("%s\n", arg0 == first ? "same_proc" : "other_proc");
 	       exit(0); }'
 	target_ended "exited 0" "exited 0"
@@ -373,10 +378,17 @@ raise_at_thread_exit_head()
 }
 raise_at_thread_exit_body()
 {
-	require_modules systrace
+	require_modules sdt systrace
 	start_target threxit
+	# The join returns at thr_exit(2)'s wakeup, before kern_thr_exit()
+	# sends the request, and a signal still pending at _exit(2) is not
+	# delivered.  So the main thread blocks SIGUSR2 and unblocks it only
+	# at the SIGUSR1 sent here once the thread is gone: proc:::lwp-exit
+	# fires after tdsigcleanup() has left the signal to the process.
 	run_dtrace nosend \
-	    'syscall::thr_exit:entry /pid == $1/ { raise(SIGUSR2); exit(0); }'
+	    'syscall::thr_exit:entry /pid == $1/ { raise(SIGUSR2); }
+	     proc:::lwp-exit /pid == $1/ { system("kill -USR1 %d", $1); }
+	     proc:::exit /pid == $1/ { exit(0); }'
 	target_ended "signaled $SIGUSR2"
 }
 raise_at_thread_exit_cleanup()
@@ -392,13 +404,16 @@ raise_in_copy_file_range_head()
 }
 raise_in_copy_file_range_body()
 {
-	require_modules systrace fbt
+	require_modules sdt systrace fbt
 	start_target copy
+	# Record the sender at tdsendsignal(): the compiler may inline
+	# kern_psignal() into its callers, and an inlined call fires no fbt
+	# probe.
 	run_dtrace nosend \
 	    'syscall::copy_file_range:entry /pid == $1 && !raised/
 	     { raised = 1; raise(SIGUSR2); }
 	     fbt::vn_generic_copy_file_range:entry /pid == $1/ { generic = 1; }
-	     fbt::kern_psignal:entry /pid == $1 && arg1 == SIGUSR2/ { stack(); }
+	     fbt::tdsendsignal:entry /pid == $1 && arg2 == SIGUSR2/ { stack(); }
 	     proc:::exit /pid == $1/ { printf("generic %d\n", generic); exit(0); }'
 	target_ended "signaled $SIGUSR2"
 	grep -q "generic 1" dtrace.out || atf_skip "DEFERRED_GUEST_SETUP: the" \
