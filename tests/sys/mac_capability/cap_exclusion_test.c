@@ -2428,35 +2428,89 @@ ATF_TC_HEAD(execguard_core_skip_full_caps, tc)
 	/* The caps are the whole guest's while it runs. */
 	atf_tc_set_md_var(tc, "is.exclusive", "true");
 }
+/*
+ * The guard, in a process of its own: a child of the guard's process is
+ * the guard's child (decision row 5), which admission exempts and the
+ * decision runs unposted, so neither the held exec nor the Core exec may
+ * be one.  It binds, writes 'b' (or 'x' and the errno), then writes the
+ * pid of every exec it is posted, and answers none.
+ */
+static pid_t
+xg_guard(int *sockp, int *errp)
+{
+	struct dq_execguard_bind b;
+	const struct dq_event *e;
+	const void *body;
+	size_t bodylen;
+	ssize_t n;
+	char *buf, c;
+	int sv[2], q, e2;
+	pid_t guard, pid;
+
+	ATF_REQUIRE_EQ(0, socketpair(PF_UNIX, SOCK_STREAM, 0, sv));
+	guard = fork();
+	ATF_REQUIRE(guard != -1);
+	if (guard == 0) {
+		(void)close(sv[0]);
+		e2 = 0;
+		q = dq_open();
+		memset(&b, 0, sizeof(b));
+		b.dgb_version = DQ_API_VERSION;
+		if (q == -1 || ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) != 0)
+			e2 = errno;
+		c = e2 == 0 ? 'b' : 'x';
+		(void)write(sv[1], &c, 1);
+		(void)write(sv[1], &e2, sizeof(e2));
+		buf = malloc(1024 * 1024);
+		while (e2 == 0 && buf != NULL &&
+		    (n = read(q, buf, 1024 * 1024)) > 0) {
+			for (e = dq_event_first(buf, (size_t)n); e != NULL;
+			    e = dq_event_next(buf, (size_t)n, e)) {
+				if (e->de_op != DQ_OP_EXEC_DECIDE)
+					continue;
+				body = dq_event_body(e, &bodylen);
+				if (bodylen < sizeof(struct dq_exec_event))
+					continue;
+				pid = ((const struct dq_exec_event *)body)->
+				    dxe_pid;
+				(void)write(sv[1], &pid, sizeof(pid));
+			}
+		}
+		for (;;)
+			pause();
+	}
+	(void)close(sv[1]);
+	ATF_REQUIRE_EQ(1, read(sv[0], &c, 1));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(*errp), read(sv[0], errp,
+	    sizeof(*errp)));
+	*sockp = sv[0];
+	return (guard);
+}
+
 ATF_TC_BODY(execguard_core_skip_full_caps, tc)
 {
 	char *const argv[] = { __DECONST(char *, HELPER),
 	    __DECONST(char *, "report"), NULL };
-	struct dq_execguard_bind b;
 	struct timespec t0, t1;
 	struct xcase x;
 	struct run r;
-	const struct dq_event *e;
-	const void *body;
-	char *buf;
-	size_t bodylen, len, i;
-	uint64_t skip;
-	ssize_t n;
-	pid_t held, got;
+	size_t len, i;
+	uint64_t skip, now;
+	pid_t guard, held, got;
 	long ms;
-	int q, token, v, status;
+	int sock, berr, token, v, status;
 	FILE *f;
 
 	xcase_init(tc, &x);
-	q = dq_open();
-	ATF_REQUIRE(q != -1);
-	memset(&b, 0, sizeof(b));
-	b.dgb_version = DQ_API_VERSION;
-	if (ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) != 0)
+	guard = xg_guard(&sock, &berr);
+	if (berr != 0) {
+		(void)kill(guard, SIGKILL);
+		(void)waitpid(guard, &status, 0);
 		atf_tc_skip("DEFERRED_KNOB_TIER: binding an exec guard as "
 		    "root needs debug.dq.unverified_open=1 (with test issuers: "
 		    "STACK_TIER=1 and the knob in LOADER_EXTRA): %s",
-		    strerror(errno));
+		    strerror(berr));
+	}
 	f = fopen(XG_SAVED, "w");
 	ATF_REQUIRE(f != NULL);
 	for (i = 0; i < nitems(xg_knobs); i++) {
@@ -2474,22 +2528,10 @@ ATF_TC_BODY(execguard_core_skip_full_caps, tc)
 		execv(x.helper, argv);
 		_exit(127);
 	}
-	buf = malloc(1024 * 1024);
-	ATF_REQUIRE(buf != NULL);
 	got = -1;
-	while (got != held && (n = read(q, buf, 1024 * 1024)) > 0) {
-		for (e = dq_event_first(buf, (size_t)n); e != NULL;
-		    e = dq_event_next(buf, (size_t)n, e)) {
-			if (e->de_op != DQ_OP_EXEC_DECIDE)
-				continue;
-			body = dq_event_body(e, &bodylen);
-			if (bodylen >= sizeof(struct dq_exec_event) &&
-			    ((const struct dq_exec_event *)body)->dxe_pid ==
-			    held)
-				got = held;
-		}
-	}
-	ATF_REQUIRE_EQ_MSG(held, got, "the exec was not held");
+	while (got != held)
+		ATF_REQUIRE_EQ((ssize_t)sizeof(got), read(sock, &got,
+		    sizeof(got)));
 	/* The Core exec's admission runs out quickly. */
 	ATF_REQUIRE_EQ(0, xg_set("security.execguard.deadline_ms", 100));
 	len = sizeof(skip);
@@ -2506,19 +2548,16 @@ ATF_TC_BODY(execguard_core_skip_full_caps, tc)
 	    1000000;
 	ATF_CHECK_MSG(ms >= 100, "the Core exec ran after %ld ms, before "
 	    "admission's deadline: it did not wait for room", ms);
-	{
-		uint64_t now;
-
-		len = sizeof(now);
-		ATF_REQUIRE(sysctlbyname("kern.dq.exec.core_skip", &now, &len,
-		    NULL, 0) == 0);
-		ATF_CHECK_MSG(now >= skip + 1, "core_skip %ju -> %ju",
-		    (uintmax_t)skip, (uintmax_t)now);
-	}
+	len = sizeof(now);
+	ATF_REQUIRE(sysctlbyname("kern.dq.exec.core_skip", &now, &len, NULL,
+	    0) == 0);
+	ATF_CHECK_MSG(now >= skip + 1, "core_skip %ju -> %ju",
+	    (uintmax_t)skip, (uintmax_t)now);
 	/* The guard goes: the held exec runs. */
-	free(buf);
-	close(q);
+	ATF_REQUIRE_EQ(0, kill(guard, SIGKILL));
+	ATF_REQUIRE_EQ(guard, waitpid(guard, &status, 0));
 	ATF_REQUIRE_EQ(held, waitpid(held, &status, 0));
+	close(sock);
 	xg_restore();
 	xcase_fini(&x);
 }
