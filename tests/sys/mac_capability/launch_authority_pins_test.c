@@ -1795,7 +1795,8 @@ clock_child(int grant, uid_t uid, int image_fd, int report, int gate)
 ATF_TC(clock_delegation);
 ATF_TC_HEAD(clock_delegation, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "with the clock gate claimed, the "
+	atf_tc_set_md_var(tc, "descr", "with the clock gate claimed, root "
+	    "outside the claim's program cannot slew and the "
 	    "mac_ntpd uid slews from the image its valid grant pins, not "
 	    "after auth_revoke, not without a grant and not from another "
 	    "image");
@@ -1828,7 +1829,18 @@ ATF_TC_BODY(clock_delegation, tc)
 	oimage = open_image(other);
 	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
 	claim = claim_clock();
-	ROW("root, the gate claimed", null_adjtime(), EPERM);
+	/*
+	 * The claim's owner is this process (its nonce; a fork child shares
+	 * it, an exec rotates it): it passes, as BSDTime does.  Root in a
+	 * program that does not own the claim is isolated.
+	 */
+	ROW("the claim's owner, the gate claimed", null_adjtime(), 0);
+	pid = clock_child(-1, 0, image, p[1], gate[0]);
+	read_all(p[0], &v, sizeof(v));
+	ROW("root in another program, the gate claimed", v, EPERM);
+	write_all(gate[1], "g", 1);
+	read_all(p[0], &v, sizeof(v));
+	wait_exit(pid, 0);
 
 	/* Granted, then revoked while the pinned image runs. */
 	grant = pinned_grant(issuer, image);
