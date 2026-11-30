@@ -50,13 +50,6 @@
 #define	NOBODY		65534
 
 static int
-op(int cmd, int fd, void *data)
-{
-
-	return (syscall(SYS_cap_process, cmd, fd, 0, data));
-}
-
-static int
 sysctl_get(const char *name)
 {
 	int v;
@@ -129,7 +122,7 @@ require_issuer(void)
 	int fd;
 
 	if (sysctl_get("kern.mac_capability.test_issuer") != 1 ||
-	    (fd = op(CAP_AUTH_ISSUER_CREATE, -1, NULL)) < 0)
+	    (fd = auth_issuer(0)) < 0)
 		atf_tc_skip("DEFERRED_STACK_TIER: no test issuer: needs "
 		    "GENERIC-TEST with kern.mac_capability.test_issuer=1, boot "
 		    "not anchored (vm-provider.sh STACK_TIER=1)");
@@ -137,33 +130,32 @@ require_issuer(void)
 }
 
 /*
- * A managed token constrained to the image open on fd, with the authority
- * roles in flags (CAP_AUTH_ROLE_CORE for SwitchBoard's role, or 0).
+ * A launch grant (auth_grant(2)) pinned to the image open on image, with
+ * the roles in flags (CAP_AUTH_ROLE_CORE for SwitchBoard's role, or 0) and
+ * mode LG_SINGLE_USE or LG_REGISTERED.  A single-use grant reaches only
+ * the next fork child (CAP_CLOFORK_ONCE): run_helper()'s, minted right
+ * before it.
  */
 static int
-constrained_token(int issuer, int image, uint32_t flags)
+grant(int issuer, int image, uint32_t flags, uint32_t mode)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_constraint c;
+	struct launch_grant_spec spec;
 	int token;
 
-	token = op(CAP_AUTH_ISSUE, issuer, &spec);
-	ATF_REQUIRE_MSG(token >= 0, "issue: %s", strerror(errno));
-	memset(&c, 0, sizeof(c));
-	c.token_fd = token;
-	c.flags = flags;
-	c.nexec = 1;
-	c.executable_fds[0] = image;
-	ATF_REQUIRE_MSG(op(CAP_AUTH_CONSTRAIN, issuer, &c) == 0,
-	    "constrain: %s", strerror(errno));
+	memset(&spec, 0, sizeof(spec));
+	spec.version = LAUNCH_GRANT_VERSION;
+	spec.mode = mode;
+	spec.role = flags;
+	spec.nimages = 1;
+	spec.image_fds[0] = image;
+	token = auth_grant(issuer, &spec);
+	ATF_REQUIRE_MSG(token >= 0, "auth_grant: %s", strerror(errno));
 	return (token);
 }
 
 /*
  * A directory every user can enter and write, for the helper's core.  On a
- * disk file system: an image an authority pins (CAP_AUTH_CONSTRAIN) must
+ * disk file system: an image an authority pins (auth_grant(2)) must
  * support text pinning, which tmpfs does not (EOPNOTSUPP).
  */
 static void
@@ -202,7 +194,7 @@ run_helper(int token, int how, const char *path, const char *dir,
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
-		if (token >= 0 && op(CAP_AUTH_INSTALL, token, NULL) != 0)
+		if (token >= 0 && auth_install(token) != 0)
 			_exit(3);
 		if ((how & RUN_EXCLUDE) != 0 && sysctlbyname(
 		    "debug.mac_capability.test_issuer_exclude_self", NULL,
@@ -283,9 +275,9 @@ authority_case(const atf_tc_t *tc, int authority, bool core_role,
 	helper_path(tc, path, sizeof(path));
 	image = open(path, O_RDONLY);
 	ATF_REQUIRE(image >= 0);
-	token = constrained_token(issuer, image,
-	    core_role ? CAP_AUTH_ROLE_CORE : 0);
 	make_dir(dir, sizeof(dir));
+	token = grant(issuer, image, core_role ? CAP_AUTH_ROLE_CORE : 0,
+	    LG_SINGLE_USE);
 	status = run_helper(token, core_role ? RUN_EXCLUDE : 0, path, dir, mode,
 	    SIGABRT, &st);
 	check_core(status, &st, core_role ? 1 : 0, dir, want, 0);
@@ -389,7 +381,6 @@ COREDUMP_CASE(registered_app_unprivileged_no_core,
     "application run by user 65534 leaves no core on SIGQUIT")
 ATF_TC_BODY(registered_app_unprivileged_no_core, tc)
 {
-	struct cap_authority_application app = { 0 };
 	struct helper_state st;
 	char copy[MAXPATHLEN], dir[MAXPATHLEN];
 	int image, issuer, status, token;
@@ -401,10 +392,7 @@ ATF_TC_BODY(registered_app_unprivileged_no_core, tc)
 	copy_helper(tc, dir, copy, sizeof(copy), 0755);
 	image = open(copy, O_RDONLY);
 	ATF_REQUIRE(image >= 0);
-	token = constrained_token(issuer, image, 0);
-	app.token_fd = token;
-	ATF_REQUIRE_MSG(op(CAP_AUTH_REGISTER_APP, issuer, &app) == 0,
-	    "register: %s", strerror(errno));
+	token = grant(issuer, image, 0, LG_REGISTERED);
 	/* The child installs nothing: the exec selects the registration. */
 	status = run_helper(-1, RUN_NOBODY, copy, dir, "quit", SIGQUIT, &st);
 	check_core(status, &st, 0, dir, false, NOBODY);
