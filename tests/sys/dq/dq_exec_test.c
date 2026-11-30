@@ -20,6 +20,7 @@
 
 #include <libutil.h>
 #include <poll.h>
+#include <signal.h>
 
 #include "dqt_tree.h"
 
@@ -620,6 +621,70 @@ ATF_TC_CLEANUP(exec_held_at_interp, tc)
 	(void)dqt_sysctl_restore(DEFAULT_DEADLINE);
 }
 
+/*
+ * A SIGKILL that ends an exec past its point of no return: the attached
+ * child's exec is held at its served interpreter lookup, after the old
+ * address space is gone (exec_new_vmspace() comes before load_interp()),
+ * and the kill ends that lookup.  The process dies of the SIGKILL, as it
+ * does when the kill lands anywhere else; do_execve()'s "no more process"
+ * exit gave SIGABRT (2026-11-30-sigkill-during-threaded-exec-sigabrt-
+ * under-dqpass.md).  The held event is dropped unanswered: its waiter is
+ * gone.
+ */
+ATF_TC_WITH_CLEANUP(held_interp_sigkill);
+ATF_TC_HEAD(held_interp_sigkill, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a SIGKILL that ends an exec at its "
+	    "served interpreter lookup, past the point of no return, kills "
+	    "the process with SIGKILL, not SIGABRT");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "180");
+	/* The case raises the whole guest's dq lookup deadlines, as below. */
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(held_interp_sigkill, tc)
+{
+	struct dqt_tree s;
+	struct hold h;
+	struct held_arg a;
+	int outp[2], resp[2], pd, status, ms;
+	pid_t pid, held;
+
+	ms = atoi(atf_tc_get_md_var(tc, "timeout")) * 1000;
+	dqt_sysctl_save_set_int(DEFAULT_DEADLINE, ms);
+	dqt_sysctl_save_set_int(KERNEL_DEADLINE, ms);
+	make_exec_tree(tc, "t");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
+	memset(&h, 0, sizeof(h));
+	ATF_REQUIRE_EQ(0, pthread_mutex_init(&h.mtx, NULL));
+	ATF_REQUIRE_EQ(0, pthread_cond_init(&h.cv, NULL));
+	s.hookarg = &h;
+	s.hook = hold_interp;
+	ATF_REQUIRE(pipe(outp) == 0 && pipe(resp) == 0);
+	a.out = outp[1];
+	a.resumed = resp[1];
+	pid = held_child(&s, held_exec, &a, &pd);
+	held = hold_wait(&h);
+	ATF_CHECK_EQ(pid, held);
+	ATF_REQUIRE_EQ(0, kill(pid, SIGKILL));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK_MSG(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+	    "status %#x", status);
+	pthread_mutex_lock(&h.mtx);
+	free(h.ev);
+	h.ev = NULL;
+	h.held = false;
+	pthread_mutex_unlock(&h.mtx);
+	close(pd);
+	dqt_tree_stop(&s);
+}
+ATF_TC_CLEANUP(held_interp_sigkill, tc)
+{
+
+	(void)dqt_sysctl_restore(KERNEL_DEADLINE);
+	(void)dqt_sysctl_restore(DEFAULT_DEADLINE);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -629,5 +694,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, shell_interp);
 	ATF_TP_ADD_TC(tp, interp_errno_kills);
 	ATF_TP_ADD_TC(tp, exec_held_at_interp);
+	ATF_TP_ADD_TC(tp, held_interp_sigkill);
 	return (atf_no_error());
 }

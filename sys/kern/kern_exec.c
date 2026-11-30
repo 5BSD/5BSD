@@ -522,6 +522,7 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	const struct image_source_ops *installed_ops = NULL;
 	struct image_source_old old_image;
 	bool credential_changing;
+	bool killed;
 	bool dq_attached;
 	struct dq_intent dqi;
 	int dqerror;
@@ -1310,7 +1311,18 @@ exec_fail:
 	if (error && imgp->vmspace_destroyed) {
 		/* sorry, no more process anymore. exit gracefully */
 		exec_cleanup(td, oldvmspace);
-		kern_exit(td, 0, SIGABRT);
+		/*
+		 * A SIGKILL that ended the exec past this point (a lookup of
+		 * the interpreter it interrupted) is the process's death, as
+		 * it is had the exec failed earlier: exit with it, not with
+		 * SIGABRT.
+		 */
+		PROC_LOCK(p);
+		killed = (p->p_flag & P_WKILLED) != 0 ||
+		    SIGISMEMBER(p->p_sigqueue.sq_signals, SIGKILL) ||
+		    SIGISMEMBER(td->td_sigqueue.sq_signals, SIGKILL);
+		PROC_UNLOCK(p);
+		kern_exit(td, 0, killed ? SIGKILL : SIGABRT);
 	}
 
 #ifdef KTRACE
