@@ -320,7 +320,35 @@ to an illegal address.
 An I/O error occurred while reading from the file system.
 .It Bq Er EINTEGRITY
 Corrupted data was detected while reading from the file system.
+.It Bq Er EACCES
+The exec guard
+.Pq Xr dq 4
+refused the program, attaching it to a Capability Broker was refused,
+the exec could not be held for the guard's decision before its deadline,
+or the process holds the exec guard's queue.
+These are decisions about an image that was found and could run: the
+other errors in this list come first.
+.It Bq Er EPERM
+Attaching the program to a Capability Broker was refused because of an
+open directory the attachment does not allow.
+.It Bq Er EINTR
+A signal was caught while the exec waited for the exec guard: for room
+among the execs held at once, or for the guard's answer.
+Nothing has changed by then: a handler installed with
+.Dv SA_RESTART
+restarts the call instead.
 .El
+.Pp
+While the exec guard decides an exec, the process is in exec: tools that
+inspect it, such as
+.Xr ps 1
+and
+.Xr procstat 1 ,
+wait until the decision or its deadline, and a debugger cannot attach:
+.Xr ptrace 2
+.Dv PT_ATTACH
+fails with
+.Er EBUSY .
 .Pp
 In addition, the
 .Fn fexecve

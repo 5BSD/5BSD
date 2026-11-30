@@ -19,6 +19,7 @@
 #define	LINUX_SYS_ioctl		16
 #define	LINUX_SYS_pipe		22
 #define	LINUX_SYS_clone		56
+#define	LINUX_SYS_execve	59
 #define	LINUX_SYS_wait4		61
 #define	LINUX_SYS_exit_group	231
 #define	LINUX_SYS_newfstatat	262

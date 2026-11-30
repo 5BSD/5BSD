@@ -52,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define	HELPER			"cap_exclusion_helper"
@@ -2301,6 +2302,286 @@ ATF_TC_BODY(t1c_filemon_excluded_child, tc)
 	xcase_fini(&x);
 }
 
+/*
+ * The exec guard's production binding (capability-broker-rules.md 4.3,
+ * review K12 of dq/exec-guard-2): only an excluded (Core) process whose
+ * image's authority carries CAP_AUTH_ROLE_EXECGUARD binds the exec guard
+ * queue; Core without the role, or the role without Core, is EPERM.  The
+ * Veriexec floor is not shown: no guest tier enforces mac_veriexec, where
+ * it checks nothing.  A test kernel booted with debug.dq.unverified_open=1
+ * lets any root bind, which would hide the refusals: the case defers there.
+ */
+/* So the case builds, and fails, on a kernel before the role (BX-1a). */
+#ifndef CAP_AUTH_ROLE_EXECGUARD
+#define	CAP_AUTH_ROLE_EXECGUARD		0x00000100
+#endif
+
+static void
+execguard_run(struct xcase *x, uint32_t flags, bool exclude, struct run *r)
+{
+	char *const argv[] = { __DECONST(char *, HELPER),
+	    __DECONST(char *, "execguard"), NULL };
+	int token;
+
+	token = core_token(x, flags);
+	run_child(token, exclude ? exclude_self : NULL, NULL, x->helper, -1,
+	    argv, r);
+	close(token);
+}
+
+static int
+execguard_bind_errno(const struct run *r)
+{
+	const char *s;
+	int e;
+
+	s = strstr(r->out, "bind=");
+	ATF_REQUIRE_MSG(s != NULL && sscanf(s, "bind=%d", &e) == 1,
+	    "no bind report: %s", r->out);
+	return (e);
+}
+
+ATF_TC(execguard_bind_roles);
+ATF_TC_HEAD(execguard_bind_roles, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "review K12: Core with CAP_AUTH_ROLE_EXECGUARD binds the exec guard queue; Core alone and the role alone are EPERM");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(execguard_bind_roles, tc)
+{
+	struct xcase x;
+	struct run r;
+	size_t len;
+	int v;
+
+	len = sizeof(v);
+	if (sysctlbyname("debug.dq.unverified_open", &v, &len, NULL, 0) == 0 &&
+	    v != 0)
+		atf_tc_skip("DEFERRED_STACK_TIER: debug.dq.unverified_open=1 "
+		    "lets any root bind; run on the stack tier without it");
+	xcase_init(tc, &x);
+	execguard_run(&x, CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD, true,
+	    &r);
+	expect_report(&r, 0, true, 1);
+	ATF_CHECK_EQ_MSG(0, execguard_bind_errno(&r), "Core with the role: %s",
+	    r.out);
+	execguard_run(&x, CAP_AUTH_ROLE_CORE, true, &r);
+	expect_report(&r, 0, true, 1);
+	ATF_CHECK_EQ_MSG(EPERM, execguard_bind_errno(&r), "Core alone: %s",
+	    r.out);
+	execguard_run(&x, CAP_AUTH_ROLE_EXECGUARD, false, &r);
+	expect_report(&r, 0, false, 1);
+	ATF_CHECK_EQ_MSG(EPERM, execguard_bind_errno(&r), "the role alone: %s",
+	    r.out);
+	xcase_fini(&x);
+}
+
+/*
+ * Review 3 M2 / review 4 S3 of dq/exec-guard-2: Core execs with the exec
+ * guard's caps full.  Only PID 1's fork chain becomes excluded (X6: a
+ * process that is not excluded and execs under a Core token gets the
+ * authority, not exclusion), so a Core exec (decision row 2, core_skip) is
+ * always an excluded process's, which admission never makes wait: it runs
+ * unposted at once.  A process that is not excluded and execs the same
+ * image under a Core token (a fresh one: each allows one exec) is an
+ * ordinary exec: it waits until its
+ * admission deadline and, held, is refused at the take (EACCES), as the
+ * owner's rule has it.  It needs a test issuer (a Core token) and a guard
+ * any root may bind (debug.dq.unverified_open=1): the stack tier with that
+ * knob.  The caps are saved in the work directory for the cleanup,
+ * hold_max first.
+ */
+static const char *const xg_knobs[] = {
+	"security.execguard.hold_max",
+	"security.execguard.hold_max_uid",
+	"security.execguard.hold_max_prison",
+	"security.execguard.hold_max_host",
+	"security.execguard.deadline_ms",
+};
+#define	XG_SAVED	"execguard.knobs"
+
+static int
+xg_set(const char *name, int v)
+{
+
+	return (sysctlbyname(name, NULL, NULL, &v, sizeof(v)) == 0 ? 0 :
+	    errno);
+}
+
+static void
+xg_restore(void)
+{
+	FILE *f;
+	size_t i;
+	int v;
+
+	f = fopen(XG_SAVED, "r");
+	if (f == NULL)
+		return;
+	for (i = 0; i < nitems(xg_knobs) && fscanf(f, "%d", &v) == 1; i++)
+		(void)xg_set(xg_knobs[i], v);
+	(void)fclose(f);
+	(void)unlink(XG_SAVED);
+}
+
+ATF_TC_WITH_CLEANUP(execguard_core_skip_full_caps);
+ATF_TC_HEAD(execguard_core_skip_full_caps, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "review 3 M2 of dq/exec-guard-2: with the exec guard's caps full, an excluded process's Core exec runs unposted at once (core_skip +1); a process that is not excluded, execing under a Core token, waits until its admission deadline and is refused (EACCES)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	/* The caps are the whole guest's while it runs. */
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+/*
+ * The guard, in a process of its own: a child of the guard's process is
+ * the guard's child (decision row 5), which admission exempts and the
+ * decision runs unposted, so neither the held exec nor the Core exec may
+ * be one.  It binds, writes 'b' (or 'x' and the errno), then writes the
+ * pid of every exec it is posted, and answers none.
+ */
+static pid_t
+xg_guard(int *sockp, int *errp)
+{
+	struct dq_execguard_bind b;
+	const struct dq_event *e;
+	const void *body;
+	size_t bodylen;
+	ssize_t n;
+	char *buf, c;
+	int sv[2], q, e2;
+	pid_t guard, pid;
+
+	ATF_REQUIRE_EQ(0, socketpair(PF_UNIX, SOCK_STREAM, 0, sv));
+	guard = fork();
+	ATF_REQUIRE(guard != -1);
+	if (guard == 0) {
+		(void)close(sv[0]);
+		e2 = 0;
+		q = dq_open();
+		memset(&b, 0, sizeof(b));
+		b.dgb_version = DQ_API_VERSION;
+		if (q == -1 || ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) != 0)
+			e2 = errno;
+		c = e2 == 0 ? 'b' : 'x';
+		(void)write(sv[1], &c, 1);
+		(void)write(sv[1], &e2, sizeof(e2));
+		buf = malloc(1024 * 1024);
+		while (e2 == 0 && buf != NULL &&
+		    (n = read(q, buf, 1024 * 1024)) > 0) {
+			for (e = dq_event_first(buf, (size_t)n); e != NULL;
+			    e = dq_event_next(buf, (size_t)n, e)) {
+				if (e->de_op != DQ_OP_EXEC_DECIDE)
+					continue;
+				body = dq_event_body(e, &bodylen);
+				if (bodylen < sizeof(struct dq_exec_event))
+					continue;
+				pid = ((const struct dq_exec_event *)body)->
+				    dxe_pid;
+				(void)write(sv[1], &pid, sizeof(pid));
+			}
+		}
+		for (;;)
+			pause();
+	}
+	(void)close(sv[1]);
+	ATF_REQUIRE_EQ(1, read(sv[0], &c, 1));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(*errp), read(sv[0], errp,
+	    sizeof(*errp)));
+	*sockp = sv[0];
+	return (guard);
+}
+
+ATF_TC_BODY(execguard_core_skip_full_caps, tc)
+{
+	char *const argv[] = { __DECONST(char *, HELPER),
+	    __DECONST(char *, "report"), NULL };
+	struct timespec t0, t1;
+	struct xcase x;
+	struct run r;
+	size_t len, i;
+	uint64_t skip, now;
+	pid_t guard, held, got;
+	long ms;
+	int sock, berr, token, v, status;
+	FILE *f;
+
+	xcase_init(tc, &x);
+	guard = xg_guard(&sock, &berr);
+	if (berr != 0) {
+		(void)kill(guard, SIGKILL);
+		(void)waitpid(guard, &status, 0);
+		atf_tc_skip("DEFERRED_KNOB_TIER: binding an exec guard as "
+		    "root needs debug.dq.unverified_open=1 (with test issuers: "
+		    "STACK_TIER=1 and the knob in LOADER_EXTRA): %s",
+		    strerror(berr));
+	}
+	f = fopen(XG_SAVED, "w");
+	ATF_REQUIRE(f != NULL);
+	for (i = 0; i < nitems(xg_knobs); i++) {
+		len = sizeof(v);
+		ATF_REQUIRE(sysctlbyname(xg_knobs[i], &v, &len, NULL, 0) == 0);
+		fprintf(f, "%d\n", v);
+	}
+	ATF_REQUIRE(fclose(f) == 0);
+	ATF_REQUIRE_EQ(0, xg_set("security.execguard.deadline_ms", 30000));
+	ATF_REQUIRE_EQ(0, xg_set("security.execguard.hold_max", 1));
+	/* An exec the guard holds (it answers nothing) takes the room. */
+	held = fork();
+	ATF_REQUIRE(held != -1);
+	if (held == 0) {
+		execv(x.helper, argv);
+		_exit(127);
+	}
+	got = -1;
+	while (got != held)
+		ATF_REQUIRE_EQ((ssize_t)sizeof(got), read(sock, &got,
+		    sizeof(got)));
+	/* The Core exec's admission runs out quickly. */
+	ATF_REQUIRE_EQ(0, xg_set("security.execguard.deadline_ms", 100));
+	len = sizeof(skip);
+	ATF_REQUIRE(sysctlbyname("kern.dq.exec.core_skip", &skip, &len, NULL,
+	    0) == 0);
+	token = core_token(&x, CAP_AUTH_ROLE_CORE);
+	/* An excluded process's Core exec: row 2, unposted, at once. */
+	run_child(token, exclude_self, NULL, x.helper, -1, argv, &r);
+	expect_report(&r, 0, true, 1);
+	len = sizeof(now);
+	ATF_REQUIRE(sysctlbyname("kern.dq.exec.core_skip", &now, &len, NULL,
+	    0) == 0);
+	ATF_CHECK_MSG(now >= skip + 1, "core_skip %ju -> %ju",
+	    (uintmax_t)skip, (uintmax_t)now);
+	close(token);
+	/*
+	 * A token like it (one exec each), a process that is not excluded:
+	 * an ordinary exec.
+	 */
+	token = core_token(&x, CAP_AUTH_ROLE_CORE);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t0));
+	run_child(token, NULL, NULL, x.helper, -1, argv, &r);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t1));
+	close(token);
+	ATF_CHECK_EQ_MSG(EACCES, r.exec_errno, "not excluded: %s",
+	    strerror(r.exec_errno));
+	ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) /
+	    1000000;
+	ATF_CHECK_MSG(ms >= 100, "refused after %ld ms, before admission's "
+	    "deadline: it did not wait for room", ms);
+	/* The guard goes: the held exec runs. */
+	ATF_REQUIRE_EQ(0, kill(guard, SIGKILL));
+	ATF_REQUIRE_EQ(guard, waitpid(guard, &status, 0));
+	ATF_REQUIRE_EQ(held, waitpid(held, &status, 0));
+	close(sock);
+	xg_restore();
+	xcase_fini(&x);
+}
+ATF_TC_CLEANUP(execguard_core_skip_full_caps, tc)
+{
+
+	xg_restore();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, test_process_not_excluded);
@@ -2325,6 +2606,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x11_jail_clears);
 	ATF_TP_ADD_TC(tp, x13_x14_role_shapes);
 	ATF_TP_ADD_TC(tp, x17_core_script_refused);
+	ATF_TP_ADD_TC(tp, execguard_bind_roles);
 	ATF_TP_ADD_TC(tp, x19_revoked_issuer_not_excluded);
 	ATF_TP_ADD_TC(tp, x21_interpreter_pass_not_excluded);
 	ATF_TP_ADD_TC(tp, d1_d3_debug_excluded_refused);
@@ -2338,5 +2620,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, t1_debug_interfaces_excluded_child);
 	ATF_TP_ADD_TC(tp, t1b_fasttrap_excluded_child);
 	ATF_TP_ADD_TC(tp, t1c_filemon_excluded_child);
+	ATF_TP_ADD_TC(tp, execguard_core_skip_full_caps);
 	return (atf_no_error());
 }

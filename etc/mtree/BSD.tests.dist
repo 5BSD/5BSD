@@ -1515,6 +1515,8 @@
         ..
         BSDDevice
         ..
+        BSDExecGuard
+        ..
         BSDExtension
         ..
         BSDFilesystem

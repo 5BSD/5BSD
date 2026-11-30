@@ -593,6 +593,18 @@ cap_authority_roles_locked(struct proc *p, bool *managed)
 }
 
 /*
+ * The CAP_AUTH_ROLE_* bits of an authority cap_authority_exec_prepare()
+ * selected (0 for none).  The roles are written once with the constraint,
+ * before the authority can be installed or registered, and never change.
+ */
+uint32_t
+cap_authority_selected_roles(const struct cap_authority *a)
+{
+
+	return (a != NULL ? a->roles : 0);
+}
+
+/*
  * Traditional debugging cannot manufacture the target's protected authority.
  * The caller holds target's PROC lock and stabilizes actor (curproc, or the
  * parent under proctree_lock for PT_TRACE_ME). Never wait for a second PROC
@@ -1104,6 +1116,13 @@ cap_exclusion_exec(struct proc *p, struct image_params *imgp)
 		counter_u64_add(cap_exclusion_granted, 1);
 	} else
 		p->p_flag2 &= ~P2_CAP_EXCLUDED;
+	/*
+	 * The exec guard's binding right (capability-broker-rules.md 4.3
+	 * item 2): an excluded image whose authority carries the role.
+	 * Replaced by every exec, never inherited (fork clears it).
+	 */
+	p->p_execguard = imgp->cap_will_exclude &&
+	    (imgp->authority_roles & CAP_AUTH_ROLE_EXECGUARD) != 0;
 	SDT_PROBE2(cap_exclusion, , , exec, p->p_pid, imgp->cap_will_exclude);
 }
 
@@ -1713,7 +1732,8 @@ get_install_token(struct thread *td, int fd, struct file **fp)
  * The retired value is never accepted again.
  */
 #define	CAP_AUTH_ROLES_ACCEPTED						\
-	(CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_SYSTEM)
+	(CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_DQ_EXECATTACH |	\
+	CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD | CAP_AUTH_ROLE_SYSTEM)
 CTASSERT((CAP_AUTH_ROLES_ACCEPTED & CAP_AUTH_FLAG_RETIRED_FIXED_UID) == 0);
 
 static int

@@ -38,7 +38,10 @@
 
 #define MAXSHELLCMDLEN	PAGE_SIZE
 
+struct exec_hold_ops;
+struct prison;
 struct ucred;
+struct uidinfo;
 
 struct image_args {
 	char *buf;		/* pointer to string buffer */
@@ -53,6 +56,17 @@ struct image_args {
 	int argc;		/* count of argument strings */
 	int envc;		/* count of environment strings */
 	int fd;			/* file descriptor of the executable */
+	/*
+	 * The exec hold's admission (<sys/execpolicy.h>): the one deadline
+	 * (absolute, sbinuptime(), or 0), whether admission reached it
+	 * without room (hold_expired: the take refuses a held exec), and the
+	 * room reserved under the caps (hold_pr non-NULL; hold_uip only for
+	 * a host process), given back by exec_free_args().
+	 */
+	sbintime_t hold_deadline;
+	bool hold_expired;
+	struct uidinfo *hold_uip;
+	struct prison *hold_pr;
 };
 
 struct image_params {
@@ -97,11 +111,34 @@ struct image_params {
 	bool textset;
 	u_int map_flags;
 #define IMGP_ASLR_SHARED_PAGE	0x1
+#define	IMGP_MAC_WILL_TRANSITION 0x20000000	/* 5BSD: a MAC credential
+						   transition (this pass) */
+#define	IMGP_EXEC_HELD_DECIDED	0x40000000	/* 5BSD: the exec hold decided
+						   (<sys/execpolicy.h>) */
 	uint32_t imgp_flags;
 	struct vnode *interpreter_vp;	/* vnode of the interpreter */
 	const struct image_source_ops *is_ops;	/* NULL until the source is constructed */
 	void *is_data;			/* the backend's private state */
 	struct label *interpvplabel;	/* label of the #! interpreter's script */
+	/*
+	 * The exec hold (<sys/execpolicy.h>, capability-broker-rules.md
+	 * 6.2).  authority_roles: the CAP_AUTH_ROLE_* bits of the software
+	 * authority selected for this image (0 for none).  exec_hold_phases:
+	 * the phases that kept a slot reference for the commit and the
+	 * result, exec_hold_ops the ops each was entered with (indexed by
+	 * phase, EXEC_HOLD_NPHASES).  broker_pending: the guard phase's own state.  broker_named_vp
+	 * and broker_named: the #! script or binmisc image an interpreter
+	 * runs for, as the exec named it (the first one), referenced while
+	 * a phase is active.
+	 */
+	uint32_t authority_roles;
+	uint8_t exec_hold_phases;
+	const struct exec_hold_ops *exec_hold_ops[2];	/* EXEC_HOLD_NPHASES */
+	bool exec_hold_restart;		/* a phase's ERESTART (also -1, the
+					   activators' "no match") */
+	void *broker_pending;
+	struct vnode *broker_named_vp;
+	const char *broker_named;
 };
 
 /*

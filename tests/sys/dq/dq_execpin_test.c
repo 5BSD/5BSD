@@ -27,6 +27,7 @@
 #include <sys/jail.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/procctl.h>
 #include <sys/uio.h>
 #include <sys/ptrace.h>
 #include <sys/stat.h>
@@ -515,6 +516,42 @@ ATF_TC_BODY(p5_setuid_root, tc)
 	pin_exec(NULL, argv, false, pre_user, NULL, &r);
 	pin_check_ran(&r, "uid=1001 euid=0 nnp=0");
 	pin_check_ran(&r, "res=1001,0,0 gres=1001,1001,1001 groups=1001");
+}
+
+/* uid 1001, then PROC_NO_NEW_PRIVS (what an exec-time attach sets). */
+static void
+pre_user_nnp(void *arg)
+{
+	int enable = PROC_NO_NEW_PRIVS_ENABLE;
+
+	pre_user(arg);
+	if (procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_CTL, &enable) != 0)
+		_exit(123);
+}
+
+ATF_TC(p5b_nnp_setuid);
+ATF_TC_HEAD(p5b_nnp_setuid, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "P5b (review follow-up 1): uid 1001 "
+	    "with PROC_NO_NEW_PRIVS runs a set-uid-root image without the "
+	    "privilege: euid and saved uid stay 1001, by path and by fexecve "
+	    "(never flips: the exec-time attach relies on it)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(p5b_nnp_setuid, tc)
+{
+	char *argv[] = { __DECONST(char *, HELPER), NULL };
+	struct pin_run r;
+
+	pin_image(tc, 04755);
+	pin_exec("./image", argv, false, pre_user_nnp, NULL, &r);
+	pin_check_ran(&r, "uid=1001 euid=1001 nnp=1");
+	pin_check_ran(&r, "res=1001,1001,1001 gres=1001,1001,1001 "
+	    "groups=1001");
+	pin_exec(NULL, argv, false, pre_user_nnp, NULL, &r);
+	pin_check_ran(&r, "uid=1001 euid=1001 nnp=1");
+	pin_check_ran(&r, "res=1001,1001,1001 gres=1001,1001,1001 "
+	    "groups=1001");
 }
 
 ATF_TC(p6_execvp_text);
@@ -1113,6 +1150,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p3_exec_errnos);
 	ATF_TP_ADD_TC(tp, p4_attached_exec);
 	ATF_TP_ADD_TC(tp, p5_setuid_root);
+	ATF_TP_ADD_TC(tp, p5b_nnp_setuid);
 	ATF_TP_ADD_TC(tp, p6_execvp_text);
 	ATF_TP_ADD_TC(tp, p7_rtld_direct);
 	ATF_TP_ADD_TC(tp, p9_memfd_rtld);

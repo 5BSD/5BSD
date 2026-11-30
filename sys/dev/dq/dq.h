@@ -328,6 +328,9 @@ enum dq_op {
 	DQ_OP_UNSET_TEXT = 16,
 	DQ_OP_CLOSE = 17,
 	DQ_OP_INTERRUPT = 18,
+	/* The exec guard queue only (see below). */
+	DQ_OP_EXEC_DECIDE = 23,	/* a held exec: answer struct dq_exec_answer */
+	DQ_OP_EXEC_RESULT = 24,	/* how a decided exec ended; no reply */
 	DQ_OP_REPLY = 64,	/* observer record of a controller reply */
 };
 
@@ -807,8 +810,12 @@ struct dq_push_args {
 
 /*
  * Ioctls on the queue, group 'j' (the only unused letter near 'q'/'Q').
- * 10 is ATTACH (stage 1c); 11 is reserved for REGISTER_NAME; 40-42 are
- * the standing rules.
+ * 10 is ATTACH (stage 1c); 23, 24, 29, 37, 38, 46 and 47 are the exec
+ * guard's (capability-broker-rules.md 4.21); 40-42 are the standing
+ * rules, and 43-45 are reserved for their decision cache
+ * (dq-standing-decisions.md).  11 and 21 stay unused: the superseded
+ * launch design (capability-broker-launch.md D37) published them for its
+ * registration.
  */
 #define	DQ_IOC_MINT		_IOWR('j', 1, struct dq_mint_args)
 #define	DQ_IOC_MINT_OBSERVER	_IOWR('j', 2, struct dq_observer_args)
@@ -1137,6 +1144,262 @@ struct dq_standing_rule {
 #define	DQ_IOC_STANDING_DEL	_IOW('j', 41, uint64_t)
 #define	DQ_IOC_STANDING_FLUSH	_IO('j', 42)
 
+
+/*
+ * The exec guard (capability-broker-rules.md rev 3.1; dq(4) EXEC GUARD).
+ *
+ * One process at a time binds its queue as the exec guard queue
+ * (EXECGUARD_BIND): an excluded (Core) process whose software authority
+ * carries CAP_AUTH_ROLE_EXECGUARD and whose image passes the Veriexec floor,
+ * or root on a test kernel (options DQ_TEST_OPEN with
+ * debug.dq.unverified_open=1).  With DQ_EXECGUARD_F_PREPARE the binding is
+ * prepared, not live, until EXECGUARD_ARM: until then no exec is posted.
+ * While it is live, an exec of an unattached process that is not Core and
+ * not the guard's own child is held after every MAC check and before the
+ * point of no return, and posted as DQ_OP_EXEC_DECIDE (body: struct
+ * dq_exec_event, then its strings).  The guard answers with DQ_IOC_REPLY,
+ * dr_len 48, dr_data a struct dq_exec_answer: PASS (the exec runs), DENY
+ * (it fails with EACCES or EPERM) or ATTACH (the process is attached at
+ * its commit to the queue an exec attach token names).  A refused reply
+ * leaves the event pending: the guard may answer again within the
+ * deadline.  A guard that does not answer by dxe_deadline_ns, or dies,
+ * lets the exec run (fail-open; required scopes, which fail closed, come
+ * with a later slice).  The binding ends when the guard process exits or
+ * executes: its queue dies with it.
+ *
+ * A Capability Broker (a supervisor whose authority also carries
+ * CAP_AUTH_ROLE_DQ_EXECATTACH) mints exec attach tokens for its own queue
+ * (EXEC_ATTACH_TOKEN) and hands one to the guard.  A token is only a
+ * direction: nothing but the guard's ATTACH answer, OFFER_CHECK and
+ * EXEC_FD read it, and every attach rule is applied against the token
+ * queue's own credential.  Tokens die with their queue.
+ */
+struct dq_execguard_bind {
+	uint32_t	dgb_version;		/* DQ_API_VERSION */
+	int32_t		dgb_jid;		/* must be 0 (reserved hook) */
+	uint32_t	dgb_flags;		/* DQ_EXECGUARD_F_* */
+	uint32_t	dgb_pad0;
+};
+#define	DQ_EXECGUARD_F_PREPARE	0x00000001	/* bound, not live until ARM */
+#define	DQ_EXECGUARD_F_VALID	(DQ_EXECGUARD_F_PREPARE)
+
+/* WATCH: the jails the guard wants events for; none means every jail. */
+#define	DQ_EXECGUARD_WATCH_MAX	16
+#define	DQ_WATCH_SUBJAILS	0x00000001
+struct dq_execguard_watch {
+	uint32_t	dgw_version;		/* DQ_API_VERSION */
+	uint32_t	dgw_count;		/* 0: watch every prison */
+	int32_t		dgw_jid[DQ_EXECGUARD_WATCH_MAX];
+	uint32_t	dgw_flags[DQ_EXECGUARD_WATCH_MAX];	/* DQ_WATCH_* */
+};
+
+struct dq_attach_token {
+	uint32_t	dat_version;		/* DQ_API_VERSION */
+	uint32_t	dat_flags;		/* 0 */
+	int32_t		dat_fd;			/* out: the token */
+	uint32_t	dat_pad0;
+	uint64_t	dat_token_id;		/* out */
+	uint64_t	dat_owner_token;	/* out: the queue owner's token */
+};
+#define	DQ_TOKEN_LIVE		1
+#define	DQ_TOKEN_DEAD		2
+struct dq_attach_token_info {
+	int32_t		dti_fd;			/* in: a token descriptor */
+	uint32_t	dti_state;		/* out: DQ_TOKEN_* */
+	int32_t		dti_owner_pid;		/* out: at the mint */
+	int32_t		dti_owner_jid;
+	uint64_t	dti_owner_coalition;	/* 0: none known */
+	uint64_t	dti_token_id;
+	uint64_t	dti_owner_token;
+	uint64_t	dti_owner_nonce;	/* the owner's per-exec identity
+						   nonce at the mint (0: none) */
+};
+
+/* EXEC_FD: a read-only descriptor of a pending event's image. */
+struct dq_exec_fd {
+	uint64_t	dxf_event;		/* de_id of a pending EXEC_DECIDE */
+	uint32_t	dxf_which;		/* DQ_EXEC_FD_* | SEND_ONCE */
+	int32_t		dxf_tokenfd;		/* SEND_ONCE: a Broker's token;
+						   else -1 */
+	int32_t		dxf_fd;			/* out */
+	uint32_t	dxf_pad0;
+};
+#define	DQ_EXEC_FD_IMAGE	1
+#define	DQ_EXEC_FD_NAMED	2		/* the #! script or binmisc file */
+#define	DQ_EXEC_FD_MAPPED	3		/* reserved: mapping decisions */
+#define	DQ_EXEC_FD_F_SEND_ONCE	0x00000100	/* opened with the token queue's
+						   credential, transferable
+						   once */
+
+/* OFFER_CHECK: the ATTACH validation of a token, without answering. */
+struct dq_exec_offer_check {
+	uint64_t	doc_event;		/* de_id of a pending EXEC_DECIDE */
+	int32_t		doc_tokenfd;
+	uint32_t	doc_result;		/* out: 0 or the ATTACH errno */
+};
+
+/* The image and the named file, as the kernel found them. */
+struct dq_exec_file {
+	uint64_t	def_fsid;
+	uint64_t	def_fileid;
+	uint64_t	def_gen;
+	uint64_t	def_size;
+	int64_t		def_mtime_sec;
+	int64_t		def_mtime_nsec;
+	int64_t		def_ctime_sec;
+	int64_t		def_ctime_nsec;
+	uint64_t	def_filerev;
+	uint32_t	def_mode;
+	uint32_t	def_uid;
+	uint32_t	def_gid;
+	uint32_t	def_flags;		/* chflags(2) */
+	uint32_t	def_fp_algo;		/* 0 none, 1 SHA-256, 2 SHA-384,
+						   3 SHA-512 (Veriexec) */
+	uint32_t	def_mntflags;		/* DQ_EXEC_MNT_* */
+	uint8_t		def_fp[64];
+};
+#define	DQ_EXEC_MNT_STABLE	0x0001
+#define	DQ_EXEC_MNT_USER	0x0002
+#define	DQ_EXEC_MNT_LOCAL	0x0004
+#define	DQ_EXEC_MNT_NOSUID	0x0008
+#define	DQ_EXEC_MNT_RDONLY	0x0010
+
+#define	DQ_EXEC_F_SCRIPT	0x00000001	/* the named file is a #! script */
+#define	DQ_EXEC_F_BINMISC	0x00000002	/* ... a binmisc image */
+#define	DQ_EXEC_F_FEXECVE	0x00000004
+#define	DQ_EXEC_F_TRACED	0x00000008
+#define	DQ_EXEC_F_SETID		0x00000010	/* the image is set-id for the
+						   caller (attached: no
+						   privilege) */
+#define	DQ_EXEC_F_REQUIRED	0x00000020	/* a required scope matched */
+/*	0x00000040	reserved (rev 2.1 SYSTEM) */
+#define	DQ_EXEC_F_ARGS_TRUNC	0x00000080
+#define	DQ_EXEC_F_ENV_TRUNC	0x00000100
+#define	DQ_EXEC_F_GROUPS_TRUNC	0x00000200
+#define	DQ_EXEC_F_NAME_UNKNOWN	0x00000400	/* a global name is unknown */
+#define	DQ_EXEC_F_NAMED_FD	0x00000800	/* exec'd from a descriptor */
+#define	DQ_EXEC_F_BASE_MUTED	0x00001000	/* opted-out guard queue only */
+#define	DQ_EXEC_F_CORE_LAUNCHER	0x00002000	/* an excluded process execs */
+#define	DQ_EXEC_F_UNSTABLE	0x00004000	/* image not on a stable mount */
+#define	DQ_EXEC_F_NAMED_UNSTABLE 0x00008000
+#define	DQ_EXEC_F_UNREADABLE	0x00010000	/* DAC would refuse EXEC_FD */
+#define	DQ_EXEC_F_NAMED_MUTABLE	0x00020000	/* at least: the script is
+						   writable by the caller */
+#define	DQ_EXEC_F_TRANSITION	0x00040000	/* MAC transition: ATTACH refused */
+#define	DQ_EXEC_F_BASE_RUNNER	0x00080000	/* base code runner */
+#define	DQ_EXEC_F_QUEUE_OWNER	0x00100000	/* owns a dq queue: ATTACH refused */
+#define	DQ_EXEC_F_ATTACH_ONLY	0x00200000	/* PASS refused */
+#define	DQ_EXEC_F_SUPERVISOR_IMAGE 0x00400000	/* the image's authority has
+						   CAP_AUTH_ROLE_DQ_SUPERVISOR:
+						   ATTACH refused */
+#define	DQ_EXEC_ABI_NATIVE	1
+#define	DQ_EXEC_ABI_LINUX	2
+#define	DQ_EXEC_ELF_DYN		0x0001
+#define	DQ_EXEC_ELF_INTERP	0x0002
+#define	DQ_EXEC_ELF_FCTL	0x0004
+#define	DQ_EXEC_ELF_WXNEEDED	0x0008
+
+/*
+ * EXEC_DECIDE body.  The strings follow, each NUL-terminated and counted
+ * without its NUL in its _len field: named (as the exec named it), exec
+ * (the path in the process's root), image_global, named_global, cwd_global,
+ * root_global (global names; empty and DQ_EXEC_F_NAME_UNKNOWN when unknown),
+ * jailname, interp (PT_INTERP), then dxe_argv_len bytes of argv strings and
+ * dxe_env_len bytes of environment strings (whole strings, NULs included,
+ * bounded by kern.dq.exec_args_max: DQ_EXEC_F_*_TRUNC); the record is
+ * padded to a multiple of 8.  Credentials and ids are the process's before
+ * the exec.
+ */
+struct dq_exec_event {
+	uint32_t	dxe_version;		/* 1 */
+	uint32_t	dxe_flags;		/* DQ_EXEC_F_* */
+	uint64_t	dxe_scope_id;		/* matching required scope, or 0 */
+	uint32_t	dxe_scope_flags;
+	uint32_t	dxe_abi;		/* DQ_EXEC_ABI_* */
+	struct dq_exec_file dxe_image;
+	struct dq_exec_file dxe_named;		/* zero if not #!/binmisc */
+	uint16_t	dxe_e_type;
+	uint16_t	dxe_e_machine;
+	uint32_t	dxe_elf_flags;		/* DQ_EXEC_ELF_* */
+	uint32_t	dxe_fctl0;
+	uint32_t	dxe_osrel;
+	uint32_t	dxe_ruid, dxe_euid, dxe_svuid;
+	uint32_t	dxe_rgid, dxe_egid, dxe_svgid;
+	uint32_t	dxe_ngroups;		/* total */
+	uint32_t	dxe_pad0;
+	uint32_t	dxe_groups[16];
+	char		dxe_login[40];
+	int32_t		dxe_pid, dxe_ppid, dxe_oppid;
+	int32_t		dxe_pgid, dxe_sid, dxe_jid;
+	int32_t		dxe_responsible_pid;
+	uint32_t	dxe_pad1;
+	uint64_t	dxe_tty;		/* NODEV if none */
+	uint64_t	dxe_coalition;		/* 0: none known */
+	uint64_t	dxe_responsible_coalition;
+	uint32_t	dxe_argc, dxe_envc;	/* totals */
+	uint32_t	dxe_named_len;
+	uint32_t	dxe_exec_len;
+	uint32_t	dxe_image_global_len;
+	uint32_t	dxe_named_global_len;
+	uint32_t	dxe_cwd_global_len;
+	uint32_t	dxe_root_global_len;
+	uint32_t	dxe_jailname_len;
+	uint32_t	dxe_interp_len;
+	uint32_t	dxe_argv_len;		/* whole strings, NULs included */
+	uint32_t	dxe_env_len;
+	uint8_t		dxe_signing[128];	/* reserved: 0 */
+	uint64_t	dxe_parent_owner_token;	/* the queue-owner token this
+						   process inherited (one
+						   generation), or 0 */
+	uint64_t	dxe_deadline_ns;	/* CLOCK_MONOTONIC, absolute: when
+						   the kernel stops waiting */
+	uint8_t		dxe_spare[24];		/* 0 */
+};
+#define	DQ_EXEC_EVENT_VERSION	1
+
+/* The answer to EXEC_DECIDE (dr_len 48). */
+#define	DQ_EXEC_PASS		1
+#define	DQ_EXEC_ATTACH		2
+#define	DQ_EXEC_DENY		3
+#define	DQ_EXEC_A_MUTE		0x00000001	/* the verdict cache (later) */
+/*	0x00000002	reserved (rev 2.1 MUTE_ANYRULE) */
+#define	DQ_EXEC_A_MUTE_RUNNER	0x00000004	/* allow MUTE of a code runner */
+#define	DQ_EXEC_A_NODIRS	0x00000008	/* ATTACH: as DQ_ATTACH_F_NODIRS */
+#define	DQ_EXEC_A_VALID		(DQ_EXEC_A_MUTE | DQ_EXEC_A_MUTE_RUNNER | \
+	    DQ_EXEC_A_NODIRS)
+struct dq_exec_answer {
+	uint32_t	dxa_verdict;		/* DQ_EXEC_PASS, _ATTACH, _DENY */
+	uint32_t	dxa_flags;		/* DQ_EXEC_A_* */
+	int32_t		dxa_errno;		/* DENY: EACCES or EPERM; else 0 */
+	int32_t		dxa_rootfd;		/* ATTACH: -1 or a directory served
+						   by the token's queue */
+	int32_t		dxa_cwdfd;		/* ATTACH: -1 or likewise */
+	int32_t		dxa_bootfd;		/* -1 */
+	uint32_t	dxa_ttl_s;		/* MUTE: 0 = until invalid */
+	uint32_t	dxa_pad0;
+	int32_t		dxa_tokenfd;		/* ATTACH: an exec attach token;
+						   else -1 */
+	uint32_t	dxa_pad1;
+	uint64_t	dxa_spare;
+};
+
+/* EXEC_RESULT body: how a decided exec ended (no reply). */
+struct dq_exec_result {
+	uint64_t	dxr_event;		/* the EXEC_DECIDE's de_id */
+	int32_t		dxr_errno;		/* 0: the image runs */
+	uint32_t	dxr_flags;		/* DQ_EXEC_R_* */
+	uint64_t	dxr_token_id;		/* ATTACHED: the token's id */
+};
+#define	DQ_EXEC_R_ATTACHED	0x00000001	/* attached at the commit */
+
+#define	DQ_IOC_EXEC_ATTACH_TOKEN _IOWR('j', 46, struct dq_attach_token)
+#define	DQ_IOC_EXEC_TOKEN_INFO	_IOWR('j', 47, struct dq_attach_token_info)
+#define	DQ_IOC_EXECGUARD_BIND	_IOW('j', 23, struct dq_execguard_bind)
+#define	DQ_IOC_EXECGUARD_WATCH	_IOW('j', 24, struct dq_execguard_watch)
+#define	DQ_IOC_EXEC_FD		_IOWR('j', 29, struct dq_exec_fd)
+#define	DQ_IOC_EXECGUARD_ARM	_IO('j', 37)
+#define	DQ_IOC_EXEC_OFFER_CHECK	_IOWR('j', 38, struct dq_exec_offer_check)
+
 #ifdef _KERNEL
 /* The stage 1b-i PUSH layout, before the INVALIDATE range (24 bytes). */
 struct dq_push_args_v1 {
@@ -1215,6 +1478,26 @@ _Static_assert(__offsetof(struct dq_stats2, ds2_full_waits) == 304 &&
     __offsetof(struct dq_stats2, ds2_reserved) == 344,
     "dq_stats2: the counters, then the reserved words");
 _Static_assert(sizeof(struct dq_readdir_body) == 16, "dq_readdir_body");
+_Static_assert(sizeof(struct dq_execguard_bind) == 16, "dq_execguard_bind");
+_Static_assert(sizeof(struct dq_execguard_watch) == 136, "dq_execguard_watch");
+_Static_assert(sizeof(struct dq_attach_token) == 32, "dq_attach_token");
+_Static_assert(sizeof(struct dq_attach_token_info) == 48,
+    "dq_attach_token_info");
+_Static_assert(sizeof(struct dq_exec_fd) == 24, "dq_exec_fd");
+_Static_assert(sizeof(struct dq_exec_offer_check) == 16,
+    "dq_exec_offer_check");
+_Static_assert(sizeof(struct dq_exec_file) == 160, "dq_exec_file");
+_Static_assert(sizeof(struct dq_exec_event) == 768, "dq_exec_event");
+_Static_assert(__offsetof(struct dq_exec_event, dxe_signing) == 600 &&
+    __offsetof(struct dq_exec_event, dxe_parent_owner_token) == 728 &&
+    __offsetof(struct dq_exec_event, dxe_deadline_ns) == 736 &&
+    __offsetof(struct dq_exec_event, dxe_spare) == 744,
+    "dq_exec_event: the rev 3.1 offsets");
+_Static_assert(sizeof(struct dq_exec_answer) == 48, "dq_exec_answer");
+_Static_assert(sizeof(struct dq_exec_result) == 24, "dq_exec_result");
+_Static_assert((DQ_EXEC_A_NODIRS & DQ_ATTACH_F_NODIRS) == 0 &&
+    (DQ_EXEC_A_MUTE & DQ_EXEC_A_NODIRS) == 0,
+    "an answer's NODIRS is its own bit (F1)");
 _Static_assert(sizeof(struct dq_readdir_reply) == 16, "dq_readdir_reply");
 _Static_assert(sizeof(struct dq_resolve_reply) + sizeof(struct dq_resolve_mint) +
     sizeof(struct dq_resolve_target) + DQ_PATH_MAX == 5008,

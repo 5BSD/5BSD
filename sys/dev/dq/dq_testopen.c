@@ -33,6 +33,7 @@
 #include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
+#include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 
@@ -92,4 +93,19 @@ dq_testopen_bind(struct thread *td __unused)
 	if (dq_testopen_unverified == 0)
 		return;
 	atomic_add_long(&dq_testopen_count, 1);
+}
+
+/*
+ * The exec guard's test binding (capability-broker-rules.md 4.3 item 8,
+ * D-EG19): with the tunable set, root may bind the exec guard queue and
+ * mint exec attach tokens without the Core and Broker roles and the
+ * Veriexec floor they need on every other kernel.  False without the
+ * tunable or for a caller without PRIV_DRIVER.
+ */
+bool
+dq_testopen_root(struct thread *td)
+{
+
+	return (dq_testopen_unverified != 0 &&
+	    priv_check(td, PRIV_DRIVER) == 0);
 }

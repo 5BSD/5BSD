@@ -58,6 +58,7 @@ SUBDIR=	adduser \
 	mpsutil \
 	mptutil \
 	mtest \
+	BSDExecGuard \
 	BSDLog \
 	logctl \
 	BSDNetwork \

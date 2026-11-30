@@ -103,6 +103,7 @@
 #include <security/mac/mac_framework.h>
 
 #include <sys/dqres.h>
+#include <sys/execpolicy.h>
 #include <dev/dq/dq.h>
 
 #ifdef KDTRACE_HOOKS
@@ -305,6 +306,12 @@ sys___mac_execve(struct thread *td, struct __mac_execve_args *uap)
 #endif
 }
 
+/*
+ * pre_execve()'s wait for an exiting sibling: never woken, the exit's
+ * single-threading aborts the sleep.
+ */
+static int exec_wexit_chan;
+
 int
 pre_execve(struct thread *td, struct vmspace **oldvmspace)
 {
@@ -318,6 +325,39 @@ pre_execve(struct thread *td, struct vmspace **oldvmspace)
 		PROC_LOCK(p);
 		if (thread_single(p, SINGLE_BOUNDARY) != 0)
 			error = ERESTART;
+		else if ((p->p_flag2 & P2_WEXIT) != 0) {
+			/*
+			 * Another thread is in exit1() (it took a SIGKILL,
+			 * or called _exit()): it set P2_WEXIT, then found
+			 * this thread single-threading or about to and
+			 * suspended at the boundary.  An exec that went on
+			 * would complete, and its own single-threading
+			 * (SINGLE_EXIT in post_execve()) would then make
+			 * that thread exit without finishing exit1(): the
+			 * exit, and a SIGKILL it had taken, lost.
+			 *
+			 * Give the single-threading back and wait for the
+			 * exiting thread to take it: its
+			 * thread_single(SINGLE_EXIT) sets P_SINGLE_EXIT
+			 * under this lock and aborts this interruptible
+			 * sleep, and this thread then exits at the user
+			 * boundary.  Waiting, rather than restarting at
+			 * once, is what makes progress certain: a restarted
+			 * execve(2) could win the single-threading again
+			 * before the exiting thread ran, as often as the
+			 * scheduler let it.  Nothing else wakes the sleep;
+			 * any other abort (a signal, another
+			 * single-threading) ends the wait too, with
+			 * ERESTART as before, and the next attempt meets
+			 * the exit the same way.
+			 */
+			thread_single_end(p, SINGLE_BOUNDARY);
+			while ((p->p_flag & P_SINGLE_EXIT) == 0 &&
+			    msleep(&exec_wexit_chan, &p->p_mtx, PCATCH,
+			    "exwexit", 0) == 0)
+				;
+			error = ERESTART;
+		}
 		PROC_UNLOCK(p);
 	}
 	KASSERT(error != 0 || (td->td_pflags & TDP_EXECVMSPC) == 0,
@@ -482,6 +522,7 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	const struct image_source_ops *installed_ops = NULL;
 	struct image_source_old old_image;
 	bool credential_changing;
+	bool killed;
 	bool dq_attached;
 	struct dq_intent dqi;
 	int dqerror;
@@ -657,6 +698,8 @@ interpret:
 	    (imgp->interpreted & ~IMGACT_INTERP_ELF) != 0);
 	imgp->cap_system_launch = cap_exclusion_exec_system_launch(p,
 	    exec_authority);
+	/* What the exec guard reads of the selected authority (rev 3.1 P3). */
+	imgp->authority_roles = cap_authority_selected_roles(exec_authority);
 
 	/*
 	 * Check file permissions.  Also 'opens' file and sets its vnode to
@@ -703,6 +746,11 @@ interpret:
 	will_transition = IS_MAC(imgp, IS_MAC_WILL_TRANSITION,
 	    oldcred, NULL) != 0;
 	credential_changing |= will_transition;
+	/* The exec guard refuses to attach across a transition. */
+	if (will_transition)
+		imgp->imgp_flags |= IMGP_MAC_WILL_TRANSITION;
+	else
+		imgp->imgp_flags &= ~IMGP_MAC_WILL_TRANSITION;
 #endif
 	/*
 	 * I5 (D137): an attached process never gains privilege by exec.  A
@@ -808,10 +856,18 @@ interpret:
 		if (execsw[i]->ex_imgact == NULL)
 			continue;
 		error = (*execsw[i]->ex_imgact)(imgp);
+		/*
+		 * ERESTART is -1 too: an exec the exec hold's decision
+		 * restarts (a signal caught with SA_RESTART,
+		 * <sys/execpolicy.h>) is told apart by the flag and tries
+		 * no other activator.
+		 */
+		if (error == -1 && imgp->exec_hold_restart)
+			break;
 	}
 
 	if (error) {
-		if (error == -1)
+		if (error == -1 && !imgp->exec_hold_restart)
 			error = ENOEXEC;
 		goto exec_fail_dealloc;
 	}
@@ -841,6 +897,16 @@ interpret:
 		 */
 		MPASS(imgp->textset);
 		IS_UNSET_TEXT(imgp);
+		/*
+		 * The exec hold decides the interpreter's exec with this file
+		 * as the one the exec named: keep the first (no cost while no
+		 * phase is active).  Released by exec_hold_drop().
+		 */
+		if (imgp->broker_named_vp == NULL && exec_hold_active()) {
+			vref(imgp->vp);
+			imgp->broker_named_vp = imgp->vp;
+			imgp->broker_named = args->fname;
+		}
 		/* free name buffer and old vnode */
 #ifdef MAC
 		IS_MAC(imgp, IS_MAC_INTERP_ENTER, NULL, NULL);
@@ -1075,6 +1141,11 @@ interpret:
 	/* Base exclusion, decided before IS_CHECK (cap_process(2)). */
 	cap_exclusion_exec(p, imgp);
 	/*
+	 * A queue owner's child carries its owner token to this exec only
+	 * (capability-broker-rules.md 6.2: one generation).
+	 */
+	p->p_dqbroker_token = 0;
+	/*
 	 * The credential installed above is this exec's own and not yet
 	 * shared: record in it the authority the new image runs with.
 	 */
@@ -1211,6 +1282,13 @@ exec_fail:
 	mac_execve_exit(imgp);
 	mac_execve_interpreter_exit(imgp->interpvplabel);
 #endif
+	/*
+	 * The exec hold's phases learn how the exec ended and let go
+	 * (<sys/execpolicy.h>), before an exec that destroyed its address
+	 * space ends the process below.
+	 */
+	exec_hold_result(imgp, error);
+	exec_hold_drop(imgp);
 	exec_free_args(args);
 
 	/*
@@ -1233,7 +1311,17 @@ exec_fail:
 	if (error && imgp->vmspace_destroyed) {
 		/* sorry, no more process anymore. exit gracefully */
 		exec_cleanup(td, oldvmspace);
-		kern_exit(td, 0, SIGABRT);
+		/*
+		 * A SIGKILL that ended the exec past this point (a lookup of
+		 * the interpreter it interrupted) is the process's death, as
+		 * it is had the exec failed earlier: exit with it, not with
+		 * SIGABRT.
+		 */
+		PROC_LOCK(p);
+		killed = (p->p_flag & P_WKILLED) != 0 ||
+		    proc_sigkill_pending(p);
+		PROC_UNLOCK(p);
+		kern_exit(td, 0, killed ? SIGKILL : SIGABRT);
 	}
 
 #ifdef KTRACE
@@ -1347,6 +1435,17 @@ exec_new_vmspace(struct image_params *imgp, struct sysentvec *sv)
 	struct thread *td = curthread;
 	vm_offset_t sv_minuser;
 	vm_map_t map;
+
+	/*
+	 * The exec hold's production check: an image activator that did
+	 * not come through the decision (exec_hold()) may not destroy the
+	 * address space while a phase decides execs.
+	 */
+	KASSERT((imgp->imgp_flags & IMGP_EXEC_HELD_DECIDED) != 0,
+	    ("exec_new_vmspace without the exec hold"));
+	if (__predict_false((imgp->imgp_flags & IMGP_EXEC_HELD_DECIDED) == 0 &&
+	    exec_hold_active()))
+		return (EACCES);
 
 	imgp->vmspace_destroyed = true;
 	imgp->sysent = sv;
@@ -1722,7 +1821,15 @@ EVENTHANDLER_DEFINE(vm_lowmem, exec_args_kva_lowmem, NULL,
 int
 exec_alloc_args(struct image_args *args)
 {
+	int error;
 
+	/*
+	 * The exec hold's admission (<sys/execpolicy.h>): before the buffer,
+	 * so an exec waiting for room for its decision holds none.
+	 */
+	error = exec_hold_admit(curthread, args);
+	if (error != 0)
+		return (error);
 	args->buf = exec_alloc_args_kva(&args->bufkva);
 	return (0);
 }
@@ -1731,6 +1838,12 @@ void
 exec_free_args(struct image_args *args)
 {
 
+	/*
+	 * The exec hold's room is given back with the buffer: a held exec
+	 * counts against the caps as long as it holds one.
+	 */
+	if (__predict_false(args->hold_pr != NULL))
+		exec_hold_unreserve(args);
 	if (args->buf != NULL) {
 		exec_free_args_kva(args->bufkva);
 		args->buf = NULL;

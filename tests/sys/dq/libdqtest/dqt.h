@@ -37,6 +37,7 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include <atf-c.h>
 #include <libdq.h>
@@ -533,6 +534,33 @@ void	dqt_msleep(int ms);
  * No ATF call: a forked supervisor may use it.
  */
 bool	dqt_wait_wmesg(pid_t pid, const char *wmesg, int ms);
+/*
+ * Sleeps as events (dqt_sleepwatch.c): dtrace(1) reports each sleep on
+ * wmesg by the test process or a descendant, as the sleeper's pid_t on the
+ * descriptor fd (poll(2) it with others; end of file once dtrace exited).
+ * start returns 0 once the probes are enabled; next reads until pid
+ * sleeps there, any until anyone does; both are false at end of file.
+ * next_before is next that is also false once the descriptor until polls
+ * readable or hung up (pid's process descriptor, or a pipe pid closes when
+ * it stops waiting), so a sleep that can no longer come fails the wait
+ * instead of hanging it.  stop ends dtrace and the reader.  No ATF call.
+ */
+struct dqt_sleepwatch {
+	pid_t		pid;
+	FILE		*out;
+	int		fd;
+	int		wfd;
+	pthread_t	thr;
+	bool		running;
+};
+int	dqt_sleepwatch_start(struct dqt_sleepwatch *w, const char *wmesg);
+bool	dqt_sleepwatch_next(struct dqt_sleepwatch *w, pid_t pid);
+bool	dqt_sleepwatch_next_before(struct dqt_sleepwatch *w, pid_t pid,
+	    int until);
+bool	dqt_sleepwatch_any(struct dqt_sleepwatch *w, pid_t *pidp);
+/* Read and forget every sleep reported so far. */
+void	dqt_sleepwatch_drain(struct dqt_sleepwatch *w);
+void	dqt_sleepwatch_stop(struct dqt_sleepwatch *w);
 /* The kernel's wait channel messages a test waits for (dq_queue.c). */
 #define	DQT_WMESG_REPLY		"dqwait"	/* waiting for a reply */
 #define	DQT_WMESG_INFLIGHT	"dqinfl"	/* the in-flight bound */

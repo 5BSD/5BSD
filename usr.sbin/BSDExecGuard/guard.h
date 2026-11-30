@@ -1,0 +1,115 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ *
+ * bsdexecguard(8), the reference exec guard: its configuration, its policy
+ * declarations and its core.  The core is also built into the tests with
+ * BSDEXECGUARD_TESTING, which leaves main() out (bsdexecguard.c) and lets a
+ * test hand it Broker sessions with the label SwitchBoard would give.
+ */
+
+#ifndef _BSDEXECGUARD_GUARD_H_
+#define	_BSDEXECGUARD_GUARD_H_
+
+#include <sys/types.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#define	EG_LABEL_MAX		64
+#define	EG_DEFAULT_CONFIG	"/etc/execguard.ucl"
+#define	EG_POLICY_BASE		"/usr/share/execguard/policy.d"
+#define	EG_POLICY_LOCAL		"/usr/local/share/execguard/policy.d"
+
+/* A program's declaration (policy.d): never, optional (the default), required. */
+enum eg_broker_policy {
+	EG_POLICY_OPTIONAL = 0,
+	EG_POLICY_NEVER,
+	EG_POLICY_REQUIRED,
+};
+
+/*
+ * A file by identity: the device, inode and generation stat(2) gave when
+ * the configuration was loaded (the exec event's def_fsid, def_fileid and
+ * def_gen).  A hard link or a symbolic link to a declared program is the
+ * same file.
+ */
+struct eg_ident {
+	bool		valid;
+	uint64_t	dev;
+	uint64_t	ino;
+	uint64_t	gen;
+};
+
+struct eg_program {
+	char			*path;		/* absolute, as declared */
+	struct eg_ident		 ident;		/* the file at load, if any */
+	enum eg_broker_policy	 policy;
+	char			 label[EG_LABEL_MAX];	/* broker_label, or "" */
+	char			*source;	/* the drop-in that declared it */
+	bool			 local;		/* from the local directory */
+};
+
+struct eg_broker_conf {
+	char		label[EG_LABEL_MAX];
+	int32_t		priority;
+};
+
+/* An assign rule: every key given must match; the first match wins. */
+struct eg_assign {
+	char		*jail;		/* the jail's name; NULL: any */
+	long		uid;		/* -1: any (the real uid) */
+	char		*path_prefix;	/* NULL: any */
+	char		label[EG_LABEL_MAX];
+};
+
+struct eg_config {
+	int		 workers;		/* 0: hold_max */
+	bool		 no_taker_deny;		/* no_taker = "deny" */
+	struct eg_broker_conf *brokers;
+	size_t		 nbrokers;
+	struct eg_assign *assigns;
+	size_t		 nassigns;
+	char		**allow_never;		/* drop-in names */
+	size_t		 nallow_never;
+	char		**code_runners;		/* beyond the built-in list */
+	size_t		 ncode_runners;
+	struct eg_ident	*runner_idents;		/* every code runner's file */
+	size_t		 nrunner_idents;
+	struct eg_program *programs;
+	size_t		 nprograms;
+};
+
+/* policy.c */
+int	eg_config_load(const char *path, const char *policy_base,
+	    const char *policy_local, struct eg_config **cfgp, char *err,
+	    size_t errlen);
+void	eg_config_free(struct eg_config *cfg);
+const struct eg_program *eg_config_program(const struct eg_config *cfg,
+	    const struct eg_ident *file, const char *path);
+const struct eg_broker_conf *eg_config_broker(const struct eg_config *cfg,
+	    const char *label);
+bool	eg_code_runner(const struct eg_config *cfg, const char *path);
+bool	eg_path_under(const char *prefix, const char *path);
+
+/* guard.c */
+struct eg_guard;
+/*
+ * The guard takes cfg (on success: on an error the caller keeps it), and
+ * eg_guard_stop() frees the one in use.
+ */
+int	eg_guard_start(struct eg_config *cfg, struct eg_guard **gp);
+/* A session's fd is consumed; a label not under brokers is EPERM. */
+int	eg_guard_serve_session(struct eg_guard *g, int session_fd,
+	    const char *label);
+/* A new configuration in place of the old (SIGHUP); the guard takes it. */
+void	eg_guard_reload(struct eg_guard *g, struct eg_config *cfg);
+void	eg_guard_stop(struct eg_guard *g);
+uint64_t eg_guard_epoch(const struct eg_guard *g);
+/* Sessions now; a descriptor readable once one has ended since. */
+size_t	eg_guard_sessions(struct eg_guard *g);
+int	eg_guard_ended_fd(struct eg_guard *g);
+/* Registrations now; wait until there are n (the tests). */
+size_t	eg_guard_registrations(struct eg_guard *g);
+void	eg_guard_wait_registrations(struct eg_guard *g, size_t n);
+
+#endif /* !_BSDEXECGUARD_GUARD_H_ */

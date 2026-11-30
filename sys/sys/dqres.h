@@ -389,14 +389,23 @@ int	dqres_attach(struct thread *td, struct proc *p,
 	    struct dqres_binding *b, struct file *qfp, struct file **cwdfpp,
 	    struct file **rootfpp, uint32_t flags);
 /*
+ * The exec guard's attach of the calling process at its exec's commit
+ * (capability-broker-rules.md 4.15): as dqres_attach without the debug
+ * check and the child rule; EPERM from the open-directory rule.
+ */
+int	dqres_exec_attach(struct thread *td, struct dqres_binding *b,
+	    struct file *qfp, struct file **cwdfpp, struct file **rootfpp,
+	    uint32_t flags);
+/*
  * ATTACH's open-directory rule (kern_descrip.c, D184: the controller
  * chooses the confinement): with a served root, the child's table under
  * chroot(2)'s rule (kern.chroot_allow_open_directories, EPERM); with
- * nodirs, root or not, any open real directory is EBUSY.  Called with
- * FILEDESC_SLOCK and PWDDESC_XLOCK held.
+ * nodirs, root or not, any open real directory is EBUSY.  skip_cloexec
+ * (the exec guard's attach at exec) leaves close-on-exec descriptors out.
+ * Called with FILEDESC_SLOCK and PWDDESC_XLOCK held.
  */
 int	dqres_attach_dirs_check(struct filedesc *fdp, struct pwddesc *pdp,
-	    bool root, bool nodirs);
+	    bool root, bool nodirs, bool skip_cloexec);
 
 /* Intents. */
 void	dq_intent_enter(struct thread *td, struct dq_intent *di, uint32_t op,

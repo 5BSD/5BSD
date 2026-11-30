@@ -53,6 +53,7 @@
 #include <sys/sysctl.h>
 #include <sys/vnode.h>
 #include <sys/dqres.h>
+#include <sys/execpolicy.h>
 #include <dev/dq/dq.h>
 #include <fs/nullfs/null.h>
 #include <security/mac/mac_framework.h>
@@ -896,6 +897,36 @@ mac_veriexec_dq_enforcing(void)
 	return (mac_veriexec_in_state(VERIEXEC_STATE_ENFORCE) != 0);
 }
 
+/*
+ * The exec guard's floor (<sys/execpolicy.h>): while enforcing, the image
+ * of a process that binds the exec guard queue or mints exec attach
+ * tokens must have a checked fingerprint.  The answer is the vnode's
+ * fingerprint status, evaluated now if it was not yet (as an open of the
+ * file would).  EPERM when it is not FINGERPRINT_VALID.
+ */
+static int
+mac_veriexec_execguard_verified(struct vnode *vp, struct thread *td)
+{
+	struct vattr va;
+	int error;
+
+	if (!mac_veriexec_in_state(VERIEXEC_STATE_ENFORCE))
+		return (0);
+	vn_lock(vp, LK_SHARED | LK_RETRY);
+	error = VOP_GETATTR(vp, &va, td->td_ucred);
+	if (error == 0) {
+		error = mac_veriexec_metadata_fetch_fingerprint_status(vp, &va,
+		    td, VERIEXEC_FILES_FIRST);
+		if (error == EAUTH)
+			error = 0;
+	}
+	if (error == 0 &&
+	    mac_veriexec_get_fingerprint_status(vp) != FINGERPRINT_VALID)
+		error = EPERM;
+	VOP_UNLOCK(vp);
+	return (error != 0 ? EPERM : 0);
+}
+
 static void
 mac_veriexec_init(struct mac_policy_conf *mpc __unused)
 {
@@ -920,6 +951,7 @@ mac_veriexec_init(struct mac_policy_conf *mpc __unused)
 
 	/* The policy never unloads (MPC_LOADTIME_FLAG_UNLOADOK unset). */
 	dqres_register_veriexec(mac_veriexec_dq_enforcing);
+	execpolicy_register_veriexec(mac_veriexec_execguard_verified);
 }
 
 

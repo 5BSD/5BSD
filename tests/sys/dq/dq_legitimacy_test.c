@@ -1194,6 +1194,9 @@ constrain(const struct cap_authority_constraint *c)
  * descriptor, like the control; this says nothing about who may set it,
  * which needs an issuer (the PID 1 fixture checks that).  Every other bit
  * of flags, the retired 0x1 among them, is still EINVAL.
+ * Changed in exec guard BX-1a: CAP_AUTH_ROLE_DQ_EXECATTACH (0x20) and
+ * CAP_AUTH_ROLE_EXECGUARD (0x100) are roles too, alone or with the others
+ * (a Broker carries DQ_SUPERVISOR | DQ_EXECATTACH).
  * Changes in lg-11k (the reserved word carries the jail).  Every bit of
  * the reserved word is refused with EINVAL.  The check comes before the
  * issuer descriptor is looked at, so any process can ask: the control with
@@ -1225,7 +1228,9 @@ ATF_TC_BODY(constrain_reserved_words, tc)
 		errno = 0;
 		ATF_CHECK_EQ(-1, constrain(&c));
 		expect = c.flags == CAP_AUTH_ROLE_DQ_SUPERVISOR ||
+		    c.flags == CAP_AUTH_ROLE_DQ_EXECATTACH ||
 		    c.flags == CAP_AUTH_ROLE_CORE ||
+		    c.flags == CAP_AUTH_ROLE_EXECGUARD ||
 		    c.flags == CAP_AUTH_ROLE_SYSTEM ? EBADF : EINVAL;
 		ATF_CHECK_EQ_MSG(expect, errno, "flags bit %d: errno %d", bit,
 		    errno);
@@ -1237,6 +1242,21 @@ ATF_TC_BODY(constrain_reserved_words, tc)
 		    bit, errno);
 		c.reserved = 0;
 	}
+
+	/* Roles combine: a Broker's pair, Core with the guard's role. */
+	c.flags = CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_DQ_EXECATTACH;
+	errno = 0;
+	ATF_CHECK_EQ(-1, constrain(&c));
+	ATF_CHECK_EQ_MSG(EBADF, errno, "Broker roles: errno %d", errno);
+	c.flags = CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD;
+	errno = 0;
+	ATF_CHECK_EQ(-1, constrain(&c));
+	ATF_CHECK_EQ_MSG(EBADF, errno, "guard roles: errno %d", errno);
+	c.flags = CAP_AUTH_ROLE_EXECGUARD | 0x400;
+	errno = 0;
+	ATF_CHECK_EQ(-1, constrain(&c));
+	ATF_CHECK_EQ_MSG(EINVAL, errno, "an unallocated bit: errno %d", errno);
+	c.flags = 0;
 
 	c.nexec = 0;
 	errno = 0;

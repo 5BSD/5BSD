@@ -5,11 +5,15 @@ BINDIR=		${TESTSDIR}
 MAN=
 
 ATF_TESTS_C+=	fexecve_test
+# pre_execve()'s single-threading against an exiting sibling, no guard.
+ATF_TESTS_C+=	execve_thread_test
+LIBADD.execve_thread_test+=	pthread
 ATF_TESTS_SH+=	execve_test
 
 PROGS+=		good_aout
 PROGS+=		execve_helper
 PROGS+=		execve_argc_helper
+PROGS+=		execve_thread_helper
 
 LDFLAGS.goodaout+=	-static
 

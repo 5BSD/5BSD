@@ -16,20 +16,28 @@
  *	enter a new jail (path "/"), then report.
  *   cap_exclusion_helper wait
  *	report, then read standard input until end of file.
+ *   cap_exclusion_helper execguard
+ *	report, then open dq(4) and bind its queue as the exec guard queue,
+ *	prepared (so no exec is held for it), and print "bind=<errno>"; the
+ *	binding ends with the process.
  */
 
 #include <sys/param.h>
 #include <sys/cap_authority.h>
+#include <sys/ioctl.h>
 #include <sys/jail.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#include <dev/dq/dq.h>
 
 static void
 report(void)
@@ -80,6 +88,19 @@ main(int argc, char *argv[])
 			;
 		return (0);
 	}
+	if (argc >= 2 && strcmp(argv[1], "execguard") == 0) {
+		struct dq_execguard_bind b;
+		int q;
+
+		report();
+		memset(&b, 0, sizeof(b));
+		b.dgb_version = DQ_API_VERSION;
+		b.dgb_flags = DQ_EXECGUARD_F_PREPARE;
+		q = open("/dev/dq", O_RDWR | O_CLOEXEC);
+		printf("bind=%d\n", q == -1 ? errno :
+		    ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) == 0 ? 0 : errno);
+		return (0);
+	}
 	if (argc >= 2 && strcmp(argv[1], "jail") == 0) {
 		if (jail(&j) < 0) {
 			printf("jail=%d\n", errno);
@@ -88,6 +109,7 @@ main(int argc, char *argv[])
 		report();
 		return (0);
 	}
-	fprintf(stderr, "usage: cap_exclusion_helper report|exec PATH ...|jail|wait\n");
+	fprintf(stderr, "usage: cap_exclusion_helper "
+	    "report|exec PATH ...|jail|wait|execguard\n");
 	return (64);
 }

@@ -101,8 +101,11 @@ dq_queue_create(struct thread *td, struct file *fp)
 	q->q_file = fp;
 	q->q_cred = crhold(td->td_ucred);
 	q->q_pid = td->td_proc->p_pid;
+	/* Set by dq_open, before this, and never changed (the exec guard). */
+	q->q_owner_token = td->td_proc->p_dqowner_token;
 	/* Unreachable until listed below: the one store of q_owner. */
 	q->q_owner = td->td_proc;
+	atomic_add_int(&td->td_proc->p_dqqueues, 1);
 	q->q_flags = DQ_Q_PINNED;
 	TAILQ_INIT(&q->q_pending);
 	RB_INIT(&q->q_inflight);
@@ -208,11 +211,20 @@ dq_queue_die(struct dq_queue *q)
 	}
 	/* No owner and no mint from here on: one section (dq_queue_enter). */
 	q->q_flags |= DQ_Q_DEAD | DQ_Q_CLOSING;
+	/* The owner outlives its queues: the die runs at its exit at last. */
+	if (q->q_owner != NULL)
+		atomic_subtract_int(&q->q_owner->p_dqqueues, 1);
 	q->q_owner = NULL;
 	q->q_dier = curthread;
 	nobjs = q->q_nobjects;
 	DQ_UNLOCK(q);
 	mtx_unlock(&dq_mtx);
+	/*
+	 * The exec guard: the queue's exec attach tokens die, and if it is
+	 * the guard queue the binding ends before its pending decisions are
+	 * failed below (dq_exec.c).
+	 */
+	dq_exec_queue_dying(q);
 	/*
 	 * The standing rules end with the controller.  Consultations test
 	 * CLOSING before the rules; one that saw it clear finishes before
@@ -886,6 +898,9 @@ dq_event_rele(struct dq_event_k *ev)
 	dq_data_rele(ev->ev_reply);
 	if (ev->ev_object != NULL)
 		dq_object_rele(ev->ev_object);
+	/* The held exec of an EXEC_DECIDE (its process and vnodes). */
+	if (ev->ev_xhold != NULL)
+		dq_exec_hold_rele(ev->ev_xhold);
 	free(ev, M_DQ);
 }
 
@@ -1184,26 +1199,6 @@ dq_wait_mask_leave(struct thread *td, struct dq_wait_mask *wm)
  * core it writes to a served file is still answered.  Returns 0, EINTR
  * (dying) or ERESTART (boundary).  Called with no dq lock held.
  */
-/*
- * A SIGKILL sent and not yet acted on (process lock held): queued on the
- * process, or on whichever thread tdsendsignal chose, which may be the
- * single-threading thread that cannot act on it before this one returns.
- */
-static bool
-dq_proc_sigkill_pending(struct proc *p)
-{
-	struct thread *td;
-
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-	if (SIGISMEMBER(p->p_sigqueue.sq_signals, SIGKILL))
-		return (true);
-	FOREACH_THREAD_IN_PROC(p, td) {
-		if (SIGISMEMBER(td->td_sigqueue.sq_signals, SIGKILL))
-			return (true);
-	}
-	return (false);
-}
-
 static int
 dq_wait_abandon(struct thread *td)
 {
@@ -1216,7 +1211,7 @@ dq_wait_abandon(struct thread *td)
 	error = 0;
 	PROC_LOCK(p);
 	if ((p->p_flag & (P_WEXIT | P_WKILLED)) != 0 ||
-	    dq_proc_sigkill_pending(p) ||
+	    proc_sigkill_pending(p) ||
 	    (((p->p_flag & P_SINGLE_EXIT) != 0 ||
 	    (p->p_flag2 & P2_WEXIT) != 0) && p->p_singlethread != td))
 		error = EINTR;
@@ -1244,6 +1239,7 @@ dq_op_mutates(uint32_t op, const void *body, size_t bodylen)
 	case DQ_OP_READDIR:
 	case DQ_OP_FSYNC:	/* writing back twice is writing back */
 	case DQ_OP_LOCK:	/* the same owner's same range again */
+	case DQ_OP_EXEC_DECIDE:	/* a decision; the kernel applies it */
 		return (false);
 	case DQ_OP_RESOLVE:
 		if (body == NULL || bodylen < sizeof(*rb))
@@ -2059,6 +2055,42 @@ dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 	return (error);
 }
 
+int
+dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
+    struct thread *td, sbintime_t deadline, struct dq_exec_hold *xh,
+    struct dq_data **replyp, uint64_t *idp)
+{
+	struct dq_event_k *ev;
+	struct dq_post_answer pa;
+	int error;
+
+	*replyp = NULL;
+	*idp = 0;
+	if (dq_caller_holds_queue(q, td))
+		return (EDEADLK);
+	ev = dq_event_alloc(NULL, DQ_OP_EXEC_DECIDE, body, bodylen, td);
+	ev->ev_mutates = false;
+	dq_exec_hold_ref(xh);
+	ev->ev_xhold = xh;
+	error = dq_event_post_wait_ev(q, NULL, ev, td, DQ_WAIT_CATCH,
+	    deadline, &pa);
+	*idp = ev->ev_hdr.de_id;
+	if (error == 0) {
+		KASSERT(pa.pa_robj == NULL && pa.pa_rswap.fs_fp == NULL,
+		    ("dq: EXEC_DECIDE %p answered with a RESOLVE kind", ev));
+		*replyp = pa.pa_reply;
+	}
+	dq_event_rele(ev);
+	return (error);
+}
+
+bool
+dq_proc_owns_queue(struct proc *p)
+{
+
+	return (atomic_load_int(&p->p_dqqueues) != 0);
+}
+
 /*
  * read(2) on the queue: whole records, as many as fit, in order.  One
  * reader at a time; an event is dequeued only after its copy succeeded, so
@@ -2658,6 +2690,10 @@ dq_reply_validate(const struct dq_event_k *ev, int rerrno, const void *buf,
 		return (len == 0 ? 0 : EINVAL);
 	case DQ_OP_RESOLVE:
 		return (dq_resolve_reply_validate(ev, rerrno, buf, len));
+	case DQ_OP_EXEC_DECIDE:
+		/* The answer itself was checked before the lock (dq_exec.c). */
+		return (rerrno == 0 && len == sizeof(struct dq_exec_answer) ?
+		    0 : EINVAL);
 	default:
 		return (EINVAL);
 	}
@@ -2707,6 +2743,7 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 	struct dq_data *dd;
 	struct file *fp;
 	struct dq_resolve_rctx rc;
+	struct dq_exec_rctx xc;
 	size_t len;
 	uint32_t op;
 	int error, rerrno, stopdefer, undone __diagused;
@@ -2746,6 +2783,18 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 		dq_data_rele(dd);
 		return (error);
 	}
+	/*
+	 * An exec guard decision's answer is validated here, before the lock:
+	 * it looks up the token and the directories it names and the target
+	 * process, which takes no dq lock (dq_exec.c).  A refusal leaves the
+	 * event pending.  No RESOLVE work ran for it (rc is empty).
+	 */
+	error = dq_exec_reply_pre(q, r, dd, len, postop, td, &xc);
+	if (error != 0) {
+		dq_data_rele(dd);
+		(void)dq_resolve_reply_abort(&rc, td);
+		return (error);
+	}
 
 	key.ev_hdr.de_id = r->dr_id;
 	DQ_LOCK(q);
@@ -2755,6 +2804,7 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 		SDT_PROBE2(dq, , , reply__late, q, r->dr_id);
 		DQ_UNLOCK(q);
 		dq_data_rele(dd);
+		dq_exec_reply_done(&xc, td);
 		/* ESRCH, or ECANCELED when a SWAP answer's take ran. */
 		return (dq_resolve_reply_abort(&rc, td));
 	}
@@ -2772,9 +2822,12 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 	if (error == 0)
 		error = dq_resolve_reply_commit_locked(q, ev, r->dr_errno, dd,
 		    &rc);
+	if (error == 0)
+		error = dq_exec_reply_commit_locked(q, ev, &xc);
 	if (error != 0) {
 		DQ_UNLOCK(q);
 		dq_data_rele(dd);
+		dq_exec_reply_done(&xc, td);
 		/*
 		 * dq_resolve_swap_prepare refused everything the validation
 		 * refuses before it took a file, and the raced-prepare case
@@ -2855,6 +2908,7 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 		DQO_UNLOCK(o);
 	}
 	DQ_UNLOCK(q);
+	dq_exec_reply_done(&xc, td);
 	/*
 	 * The list reference.  Not the event's last unless it has no file
 	 * to release: a delivered event has a waiter, which takes a SWAP

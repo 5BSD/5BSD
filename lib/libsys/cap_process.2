@@ -113,6 +113,15 @@ Fail-open covers the execution of the pinned image itself: for a script,
 only the script's own pass, not its interpreter's.
 .Xr switchboard 8
 therefore launches System bundle units only from ELF programs.
+.It Dv CAP_AUTH_ROLE_DQ_EXECATTACH
+Mark the authority as a Capability Broker that may receive processes from
+the exec guard.
+The same rules apply as for the supervisor role.
+With
+.Dv CAP_AUTH_ROLE_DQ_SUPERVISOR ,
+a process that runs the pinned image with the authority installed may mint
+exec attach tokens for its own descriptor queue
+.Pq Xr dq 4 , Sx EXEC GUARD .
 .It Dv CAP_AUTH_ROLE_CORE
 Mark the authority as a Core launch.
 The same rules apply as for the supervisor role: exactly one image, written
@@ -123,6 +132,14 @@ When a process that is already excluded
 executes the image such an authority pins, with the authority installed,
 the new image is excluded too.
 The role grants nothing to a process that is not already excluded.
+.It Dv CAP_AUTH_ROLE_EXECGUARD
+Mark the authority as the exec guard's.
+The same rules apply as for the supervisor role.
+An excluded process that executes the pinned image with the authority
+installed may bind its descriptor queue as the exec guard queue
+.Pq Xr dq 4 , Sx EXEC GUARD ;
+any other execution clears the right, and a child does not inherit it.
+The role grants nothing to a process that is not excluded.
 .El
 .Pp
 Every other bit, including the retired value 0x1, and a role with more than

@@ -1703,6 +1703,9 @@ uifree(struct uidinfo *uip)
 	if (uip->ui_oesdefer != 0)
 		printf("freeing uidinfo: uid = %d, oesdefer = %ld\n",
 		    uip->ui_uid, uip->ui_oesdefer);
+	if (uip->ui_execholds != 0)
+		printf("freeing uidinfo: uid = %d, execholds = %ld\n",
+		    uip->ui_uid, uip->ui_execholds);
 	free(uip, M_UIDINFO);
 }
 
@@ -1842,6 +1845,17 @@ chgenvfdbytes(struct uidinfo *uip, int diff, rlim_t max)
 {
 
 	return (chglimit(uip, &uip->ui_envfdbytes, diff, max, "envfdbytes"));
+}
+
+/*
+ * The execs of one real uid held for an exec guard decision at once
+ * (security.execguard.hold_max_uid, <sys/execpolicy.h>).
+ */
+int
+chgexechold(struct uidinfo *uip, int diff, rlim_t max)
+{
+
+	return (chglimit(uip, &uip->ui_execholds, diff, max, "execholds"));
 }
 
 static int

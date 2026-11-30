@@ -72,6 +72,7 @@
 #include <sys/eventhandler.h>
 #include <sys/user.h>
 #include <sys/dqres.h>
+#include <sys/execpolicy.h>
 #include <dev/dq/dq.h>
 
 #include <vm/vm.h>
@@ -98,7 +99,8 @@
 
 static int __elfN(check_header)(const Elf_Ehdr *hdr);
 static const Elf_Brandinfo *__elfN(get_brandinfo)(struct image_params *imgp,
-    const Elf_Phdr *phdr, const char *interp, int32_t *osrel, uint32_t *fctl0);
+    const Elf_Phdr *phdr, const char *interp, int32_t *osrel, uint32_t *fctl0,
+    bool *fctl_found);
 static int __elfN(load_interp_file)(struct thread *td, const char *file,
     u_long *addr, u_long *entry, bool brand_interp);
 static int __elfN(load_section)(const struct image_params *imgp,
@@ -384,17 +386,19 @@ __elfN(brand_inuse)(const Elf_Brandinfo *entry)
 
 static const Elf_Brandinfo *
 __elfN(get_brandinfo)(struct image_params *imgp, const Elf_Phdr *phdr,
-    const char *interp, int32_t *osrel, uint32_t *fctl0)
+    const char *interp, int32_t *osrel, uint32_t *fctl0, bool *fctl_found)
 {
 	const Elf_Ehdr *hdr = (const Elf_Ehdr *)imgp->image_header;
 	const Elf_Brandinfo *bi, *bi_m;
 	int32_t saved_osrel = 0;
 	uint32_t saved_fctl0 = 0;
-	bool ret, has_fctl0;
+	bool ret, has_fctl0, saved_has_fctl0 = false;
 	size_t interp_name_len;
 	int i;
 
 	interp_name_len = interp != NULL ? strlen(interp) + 1 : 0;
+	/* Only the note-selected brands below read a feature-control note. */
+	*fctl_found = false;
 
 	/*
 	 * We support four types of branding -- (1) the ELF EI_OSABI field
@@ -441,16 +445,20 @@ __elfN(get_brandinfo)(struct image_params *imgp, const Elf_Phdr *phdr,
 				bi_m = bi;
 				saved_osrel = *osrel;
 				saved_fctl0 = *fctl0;
+				saved_has_fctl0 = has_fctl0;
 				ret = 0;
 			}
-			if (ret)
+			if (ret) {
+				*fctl_found = has_fctl0;
 				return (bi);
+			}
 		}
 	}
 	if (bi_m != NULL) {
 		/* Later rejected candidates may have overwritten the note outputs. */
 		*osrel = saved_osrel;
 		*fctl0 = saved_fctl0;
+		*fctl_found = saved_has_fctl0;
 		return (bi_m);
 	}
 	/* No note-selected brand: do not inherit a vetoed candidate's state. */
@@ -1217,7 +1225,7 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 	u_long maxalign, maxsalign, mapsz, maxv, maxv1, anon_loc;
 	uint32_t fctl0;
 	int32_t osrel;
-	bool free_interp;
+	bool fctl_found, free_interp;
 	int error, i, n;
 
 	hdr = (const Elf_Ehdr *)imgp->image_header;
@@ -1349,7 +1357,8 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 		}
 	}
 
-	brand_info = __elfN(get_brandinfo)(imgp, phdr, interp, &osrel, &fctl0);
+	brand_info = __elfN(get_brandinfo)(imgp, phdr, interp, &osrel, &fctl0,
+	    &fctl_found);
 	if (brand_info == NULL) {
 		uprintf("ELF binary type \"%u\" not known.\n",
 		    hdr->e_ident[EI_OSABI]);
@@ -1400,6 +1409,31 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 	 * process.
 	 */
 	error = cap_exclusion_exec_check_abi(imgp, sv);
+	if (error == 0) {
+		/*
+		 * The exec hold's decision (<sys/execpolicy.h>): after
+		 * do_execve()'s MAC checks and the header, brand and
+		 * interpreter checks above, and before the set-id ASLR reset
+		 * below, the first change to the process.  The shared-object
+		 * refusal below can still fail a decided exec; a phase that
+		 * kept state learns it from eho_result.  It may sleep: the
+		 * image is unlocked.
+		 */
+		struct exec_elf_facts ex = {
+			.e_type = hdr->e_type,
+			.e_machine = hdr->e_machine,
+			.flags = (hdr->e_type == ET_DYN ? EXEC_ELF_DYN : 0) |
+			    (interp != NULL ? EXEC_ELF_INTERP : 0) |
+			    (fctl_found ? EXEC_ELF_FCTL : 0) |
+			    ((fctl0 & NT_FREEBSD_FCTL_WXNEEDED) != 0 ?
+			    EXEC_ELF_WXNEEDED : 0),
+			.fctl0 = fctl0,
+			.osrel = osrel,
+			.interp = interp,
+		};
+
+		error = exec_hold(imgp, sv, &ex);
+	}
 	if (error != 0) {
 		IS_LOCK(imgp);
 		goto ret;
@@ -1479,7 +1513,22 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 	    (imgp->proc->p_flag2 & P2_WXORX_ENABLE_EXEC) != 0)
 		imgp->map_flags |= MAP_WXORX;
 
+	/*
+	 * Commit what the exec hold decided, immediately before the point of
+	 * no return: on an error the process is unchanged.  Every refusal of
+	 * the activation comes before this.
+	 */
+	error = exec_hold_commit(imgp);
+	if (error != 0) {
+		IS_LOCK(imgp);
+		goto ret;
+	}
 	error = exec_new_vmspace(imgp, sv);
+	/* Refused before the old address space was touched. */
+	if (error != 0 && !imgp->vmspace_destroyed) {
+		IS_LOCK(imgp);
+		goto ret;
+	}
 
 	imgp->proc->p_sysent = sv;
 	imgp->proc->p_elf_brandinfo = brand_info;
