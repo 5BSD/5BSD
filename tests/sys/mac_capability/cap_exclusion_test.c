@@ -2384,7 +2384,8 @@ ATF_TC_BODY(execguard_bind_roles, tc)
  * authority, not exclusion), so a Core exec (decision row 2, core_skip) is
  * always an excluded process's, which admission never makes wait: it runs
  * unposted at once.  A process that is not excluded and execs the same
- * image under the same token is an ordinary exec: it waits until its
+ * image under a Core token (a fresh one: each allows one exec) is an
+ * ordinary exec: it waits until its
  * admission deadline and, held, is refused at the take (EACCES), as the
  * owner's rule has it.  It needs a test issuer (a Core token) and a guard
  * any root may bind (debug.dq.unverified_open=1): the stack tier with that
@@ -2428,7 +2429,7 @@ ATF_TC_WITH_CLEANUP(execguard_core_skip_full_caps);
 ATF_TC_HEAD(execguard_core_skip_full_caps, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "review 3 M2 of dq/exec-guard-2: with the exec guard's caps full, an excluded process's Core exec runs unposted at once (core_skip +1); a process that is not excluded, execing under the same Core token, waits until its admission deadline and is refused (EACCES)");
+	    "review 3 M2 of dq/exec-guard-2: with the exec guard's caps full, an excluded process's Core exec runs unposted at once (core_skip +1); a process that is not excluded, execing under a Core token, waits until its admission deadline and is refused (EACCES)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	/* The caps are the whole guest's while it runs. */
 	atf_tc_set_md_var(tc, "is.exclusive", "true");
@@ -2551,7 +2552,12 @@ ATF_TC_BODY(execguard_core_skip_full_caps, tc)
 	    0) == 0);
 	ATF_CHECK_MSG(now >= skip + 1, "core_skip %ju -> %ju",
 	    (uintmax_t)skip, (uintmax_t)now);
-	/* The same token, a process that is not excluded: an ordinary exec. */
+	close(token);
+	/*
+	 * A token like it (one exec each), a process that is not excluded:
+	 * an ordinary exec.
+	 */
+	token = core_token(&x, CAP_AUTH_ROLE_CORE);
 	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t0));
 	run_child(token, NULL, NULL, x.helper, -1, argv, &r);
 	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t1));
