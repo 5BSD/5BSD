@@ -1556,7 +1556,7 @@ grant_mint(struct thread *td, int issuer_fd,
 		}
 		vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
 		if (nimages == 0)
-			AUDIT_ARG_VNODE1(vp);	/* the image a role pins */
+			AUDIT_ARG_VNODE1(vp);	/* the first image pinned */
 		error = vn_text_pin_supported(vp) ? VOP_SET_TEXT(vp) :
 		    EOPNOTSUPP;
 		VOP_UNLOCK(vp);

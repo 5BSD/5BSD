@@ -556,7 +556,7 @@ svc_authority_applications_sync(void)
 			}
 			memset(m, 0, sizeof(*m));
 			if (capbundle_svc_fill_manifest(unit, m) == -1 ||
-			    switchboard_fd_budget_check(3, "application catalogue") == -1)
+			    switchboard_fd_budget_check(4, "application catalogue") == -1)
 				goto invalid;
 			a = calloc(1, sizeof(*a));
 			if (a == NULL)
