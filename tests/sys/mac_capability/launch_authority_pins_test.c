@@ -734,8 +734,8 @@ ATF_TC_BODY(mint_refusals, tc)
 	    0x4, 0x8, 0x10, 0x80, 0x400, 0x80000000 };
 	struct launch_grant_spec spec;
 	cap_rights_t rights;
-	char pinned[MAXPATHLEN];
-	int devnull, dir, g, image, issuer, limited, writer;
+	char other[MAXPATHLEN], pinned[MAXPATHLEN];
+	int devnull, dir, g, image, issuer, limited, oimage, writer;
 
 	issuer = require_issuer(tc);
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
@@ -805,11 +805,18 @@ ATF_TC_BODY(mint_refusals, tc)
 	ROW("an image without CAP_FEXECVE", mint_refused(issuer, &spec),
 	    ENOTCAPABLE);
 	(void)close(limited);
-	writer = open(pinned, O_RDWR);
+	/*
+	 * On an image no grant has pinned yet: the grant closed above releases
+	 * its text reference on the taskqueue (authority_free()), so the first
+	 * image may still be pinned for a moment.
+	 */
+	copy_image(tc, OTHER_IMAGE, other, sizeof(other));
+	oimage = open_image(other);
+	writer = open(other, O_RDWR);
 	ATF_REQUIRE(writer >= 0);
 	spec.image_fds[0] = writer;
 	ROW("an image open for writing", mint_refused(issuer, &spec), EBADF);
-	spec.image_fds[0] = image;
+	spec.image_fds[0] = oimage;
 	ROW("an image someone has open for writing", mint_refused(issuer,
 	    &spec), ETXTBSY);
 	(void)close(writer);
@@ -838,6 +845,7 @@ ATF_TC_BODY(mint_refusals, tc)
 
 	(void)close(dir);
 	(void)close(devnull);
+	(void)close(oimage);
 	(void)close(image);
 	(void)close(issuer);
 }
