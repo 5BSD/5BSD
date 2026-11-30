@@ -1199,26 +1199,6 @@ dq_wait_mask_leave(struct thread *td, struct dq_wait_mask *wm)
  * core it writes to a served file is still answered.  Returns 0, EINTR
  * (dying) or ERESTART (boundary).  Called with no dq lock held.
  */
-/*
- * A SIGKILL sent and not yet acted on (process lock held): queued on the
- * process, or on whichever thread tdsendsignal chose, which may be the
- * single-threading thread that cannot act on it before this one returns.
- */
-static bool
-dq_proc_sigkill_pending(struct proc *p)
-{
-	struct thread *td;
-
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-	if (SIGISMEMBER(p->p_sigqueue.sq_signals, SIGKILL))
-		return (true);
-	FOREACH_THREAD_IN_PROC(p, td) {
-		if (SIGISMEMBER(td->td_sigqueue.sq_signals, SIGKILL))
-			return (true);
-	}
-	return (false);
-}
-
 static int
 dq_wait_abandon(struct thread *td)
 {
@@ -1231,7 +1211,7 @@ dq_wait_abandon(struct thread *td)
 	error = 0;
 	PROC_LOCK(p);
 	if ((p->p_flag & (P_WEXIT | P_WKILLED)) != 0 ||
-	    dq_proc_sigkill_pending(p) ||
+	    proc_sigkill_pending(p) ||
 	    (((p->p_flag & P_SINGLE_EXIT) != 0 ||
 	    (p->p_flag2 & P2_WEXIT) != 0) && p->p_singlethread != td))
 		error = EINTR;

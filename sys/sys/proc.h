@@ -1357,6 +1357,7 @@ void	cpu_sync_core(void);
 void	cpu_throw(struct thread *, struct thread *) __dead2;
 void	cpu_update_pcb(struct thread *);
 bool	curproc_sigkilled(void);
+bool	proc_sigkill_pending(struct proc *p);
 void	userret(struct thread *, struct trapframe *);
 void	wait_fill_siginfo(struct proc *p, struct __siginfo *siginfo);
 void	wait_fill_wrusage(struct proc *p, struct __wrusage *wrusage);

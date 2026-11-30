@@ -3706,6 +3706,27 @@ sig_intr(void)
 	return (ret);
 }
 
+/*
+ * A SIGKILL sent to p and not yet acted on (process lock held): queued on
+ * the process, or on whichever thread tdsendsignal() chose, which may be a
+ * thread that cannot act on it before the caller does (a sibling suspended
+ * by a single-threading).
+ */
+bool
+proc_sigkill_pending(struct proc *p)
+{
+	struct thread *td;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	if (SIGISMEMBER(p->p_sigqueue.sq_signals, SIGKILL))
+		return (true);
+	FOREACH_THREAD_IN_PROC(p, td) {
+		if (SIGISMEMBER(td->td_sigqueue.sq_signals, SIGKILL))
+			return (true);
+	}
+	return (false);
+}
+
 bool
 curproc_sigkilled(void)
 {

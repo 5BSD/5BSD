@@ -1319,8 +1319,7 @@ exec_fail:
 		 */
 		PROC_LOCK(p);
 		killed = (p->p_flag & P_WKILLED) != 0 ||
-		    SIGISMEMBER(p->p_sigqueue.sq_signals, SIGKILL) ||
-		    SIGISMEMBER(td->td_sigqueue.sq_signals, SIGKILL);
+		    proc_sigkill_pending(p);
 		PROC_UNLOCK(p);
 		kern_exit(td, 0, killed ? SIGKILL : SIGABRT);
 	}
