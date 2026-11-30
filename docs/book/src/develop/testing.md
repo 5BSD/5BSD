@@ -331,7 +331,11 @@ single-user asks for root's password, so the run also takes
 `SINGLE_USER_PASSWORDS=sbnoissuer`.  Killing
 SwitchBoard after boot reboots the system (capsule(8)), so the former `crash`
 and `refused` cases are retired; `capsule_pid1_sb_crash_core.sh` and
-`capsule_pid1_sb_kill.sh` pin the reboot.  The other
+`capsule_pid1_sb_kill.sh` pin the reboot, and
+`capsule_pid1_sb_crash_loop.sh` the crash-loop guard and the kept cores
+(five boots and one authenticated single-user: with
+`SINGLE_USER_SHELL=/root/vm-extra.sh` and
+`SINGLE_USER_PASSWORDS="wrongpw looppw1"`).  The other
 `tests/sys/mac_capability/capsule_pid1_*.sh` extra scripts pin the rest of
 Capsule's PID-1 duties, each judged from its `PIN_*` console lines because it
 ends the guest's boot: `capsule_pid1_power.sh` (a kernel shutdown request,
@@ -345,7 +349,7 @@ extra script, `capsule_pid1_policy_single.sh` (a rejected `capsule.conf`
 enters single-user with its reason and asks for root's password; the loader
 variable `pin_case` is `badconf` or `nosm`; with
 `SINGLE_USER_SHELL=/root/vm-extra.sh` and
-`SINGLE_USER_PASSWORDS="wrongpw pinpw1"`, a wrong password first).  The crash, kill and world-stop
+`SINGLE_USER_PASSWORDS="wrongpw pinpw1"`, a wrong password first).  The crash, crash-loop, kill and world-stop
 scripts need `LOADER_EXTRA='dtraceall_load="YES"'`.
 `usr.sbin/switchboard/tests/rc_units_reroot_test.sh` is the extra script of
 the SwitchBoard init pins (`switchboard-init-rescope.md`, SR0) that need boot

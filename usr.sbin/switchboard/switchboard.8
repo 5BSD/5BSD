@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 26, 2026
+.Dd November 29, 2026
 .Dt SWITCHBOARD 8
 .Os
 .Sh NAME
@@ -142,9 +142,16 @@ core because it runs as root with the verified Core role while
 .Va kern.authority_coredump
 is 1, the default on every kernel (see
 .Xr core 5 ) .
-An existing
-.Pa switchboard.core
-is not overwritten; move it away after reading it.
+The kernel does not overwrite an existing
+.Pa switchboard.core ;
+.Xr capsule 8
+renames each one to
+.Pa switchboard.core.0
+.Pq or Pa switchboard.core.gz.0 , switchboard.core.zst.0 No for compressed cores
+when
+.Nm
+exits and keeps the newest few
+.Pq Va service_manager_cores No in Xr capsule.conf 5 .
 The shield fd is retained for the lifetime of
 .Nm ;
 failure to activate it is fatal.

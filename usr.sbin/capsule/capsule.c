@@ -1476,6 +1476,27 @@ capsule_lifecycle(int op)
 }
 
 /*
+ * The crash-loop guard stops a reboot loop (bootstrap.c): the system runs
+ * no better for another reboot, so it goes to single-user, through the
+ * death path as "capsulectl single" does.  As after a failed boot,
+ * single_user() prints the reason and asks for root's password whatever
+ * /etc/ttys says about the console: the shell is the way back to a system
+ * whose service manager cannot run.  establish_capsule() clears the reason
+ * when the shell exits and the boot is tried again.
+ */
+void
+capsule_loss_single_user(const char *why, unsigned losses, unsigned limit)
+{
+
+	snprintf(boot_failure, sizeof(boot_failure), "Capsule: switchboard %s "
+	    "after boot, %u times in a row (service_manager_loss_limit %u); "
+	    "entering single-user", why, losses, limit);
+	/* bootstrap_loss_guard() has logged it and said it on the console. */
+	BOOTTRACE("switchboard lost after boot: loop stopped");
+	capsule_lifecycle_apply(CTL_OP_SINGLE);
+}
+
+/*
  * Apply the kernel shutdown request transition_handler() posted, if any.
  * Main context only.  The signal that posted it also ended the wait of the
  * loop that calls this: EINTR from waitpid(2), or kevent(2)'s EINTR or

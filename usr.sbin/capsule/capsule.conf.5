@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd October 18, 2026
+.Dd November 29, 2026
 .Dt CAPSULE.CONF 5
 .Os
 .Sh NAME
@@ -92,6 +92,49 @@ May be overridden with
 .Xr capsule 8 Ns 's
 .Fl b
 option.
+.It Va service_manager_loss_limit
+Integer, at least 1.
+As PID 1,
+.Xr capsule 8
+counts the service manager's losses after it reported READY across boots,
+and the loss that makes this many in a row enters single-user, which asks
+for root's password, instead of rebooting the system again.
+Every orderly stop that passes through
+.Xr capsule 8
+(an operator's reboot, halt, power-off, single-user or reroot, a kernel
+shutdown request, a failed boot, the guard's own single-user) clears the
+count; a panic, a power loss,
+.Nm reboot Fl q
+or another
+.Xr reboot 2
+outside it does not, so losses far apart can add up.
+The count is kept in
+.Pa /var/crash ,
+which must be persistent: with a
+.Xr tmpfs 4
+or memory-disk
+.Pa /var
+the guard never reaches the limit.
+Read at each boot attempt.
+The daemon personality does not use it.
+Default: 3.
+.It Va service_manager_cores
+Integer, at least 1.
+As PID 1, the number of the service manager's cores
+.Xr capsule 8
+keeps in
+.Pa /var/crash ,
+the newest as
+.Pa switchboard.core.0
+for the default service manager
+.Pa ( switchboard.core.gz.0
+or
+.Pa switchboard.core.zst.0
+with
+.Va kern.compress_user_cores ) .
+Read at each boot attempt.
+The daemon personality does not use it.
+Default: 3.
 .El
 .Ss Integrity
 The

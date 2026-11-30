@@ -24,6 +24,7 @@
 #include <sys/procctl.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -46,6 +47,7 @@
 #include "capsule_svc_proto.h"
 #include "probes.h"
 #include "bootstrap_exec.h"
+#include "loss_guard.h"
 #include "service_bootstrap.h"
 
 /* Restart policy constants. */
@@ -97,6 +99,14 @@ static struct {
 	/* PID 1's SwitchBoard died before READY, and why. */
 	bool		lost_before_ready;
 	char		lost_reason[64];
+	/*
+	 * The running SwitchBoard's command name when it reported READY (it
+	 * then works in LOSS_GUARD_DIR, where its core lands as "<comm>.core"
+	 * with the default kern.corefile), empty before that.  PID 1 only.
+	 */
+	char		ready_comm[MAXCOMLEN + 1];
+	/* Whether a world stop clears the loss count (capsule_lifecycle.h). */
+	struct capsule_loss_keep loss_keep;
 } bs = { .issuer_next_fd = -1, .discovery_fd = -1,
     .reserve_fd = { [0 ... BOOTSTRAP_ISSUER_RESERVE - 1] = -1 } };
 
@@ -752,31 +762,81 @@ bootstrap_owns_discovery(void)
 }
 
 /*
+ * The crash directory, or -1 (logged unless it does not exist, as before
+ * /var is mounted).  It may be a symbolic link to a larger file system, as
+ * for savecore(8).
+ */
+static int
+bootstrap_crash_dir(void)
+{
+	int fd;
+
+	fd = open(LOSS_GUARD_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd == -1 && errno != ENOENT)
+		syslog(LOG_WARNING, "bootstrap: %s: %m", LOSS_GUARD_DIR);
+	return (fd);
+}
+
+/*
  * The capability world stopped (shutdown, single-user): the boot is over, and
  * the next SwitchBoard start runs /etc/rc again.  Called from
  * capsule_world_stop() whether or not a SwitchBoard was running.
+ *
+ * As PID 1 every world stop is orderly except the reboot PID 1 requested
+ * after counting a SwitchBoard loss (bootstrap_loss_guard()): an operator's
+ * reboot, halt, power-off, single-user or reroot, a kernel shutdown
+ * request, a failed boot and the guard's own single-user.  Those end a run
+ * of losses, so the stored count is removed.
  */
 void
 bootstrap_world_stopped(void)
 {
+	int dirfd;
 
 	bs.boot_complete = false;
 	bs.lost_before_ready = false;
 	bs.lost_reason[0] = '\0';
+	if (!capsule_loss_keep_stop_clears(&bs.loss_keep, getpid() == 1))
+		return;
+	if ((dirfd = bootstrap_crash_dir()) == -1)
+		return;
+	if (loss_guard_clear(dirfd) == -1)
+		syslog(LOG_WARNING, "bootstrap: clear %s/%s: %m",
+		    LOSS_GUARD_DIR, LOSS_GUARD_FILE);
+	(void)close(dirfd);
 }
 
 /*
  * The SwitchBoard that was started reported READY: the boot converged, and
  * any later start in this boot is a restart, which must not replay /etc/rc.
+ * As PID 1, note its command name for the core it may leave
+ * (bootstrap_keep_core()).
  */
 void
 bootstrap_note_ready(void)
 {
+	struct kinfo_proc kp;
+	size_t len;
+	int mib[4];
 
 	if (!bs.boot_complete)
 		syslog(LOG_INFO, "bootstrap: boot converged; later switchboard "
 		    "starts do not replay /etc/rc");
 	bs.boot_complete = true;
+	if (getpid() != 1 || bs.pid <= 0)
+		return;
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = bs.pid;
+	len = sizeof(kp);
+	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) == -1) {
+		syslog(LOG_WARNING, "bootstrap: switchboard (pid %d) command "
+		    "name: %m; a core it leaves stays where it lands",
+		    (int)bs.pid);
+		return;
+	}
+	strlcpy(bs.ready_comm, kp.ki_comm, sizeof(bs.ready_comm));
 }
 
 /* The errno that made Capsule refuse to start SwitchBoard, or 0. */
@@ -803,6 +863,8 @@ bootstrap_start(int kq)
 	pid_t pid;
 
 	bs.issuer_refused = 0;
+	/* A new boot attempt: its world stops are orderly again. */
+	capsule_loss_keep_start(&bs.loss_keep);
 	if (od.cfg.service_manager[0] == '\0') {
 		syslog(LOG_INFO, "bootstrap: no service_manager configured");
 		return (0);
@@ -1109,6 +1171,119 @@ bootstrap_lost_report(const char *why, const char *when)
 }
 
 /*
+ * Keep the core of PID 1's SwitchBoard that reported READY and has exited.
+ * The kernel wrote it before the exit was reported (sigexit() dumps before
+ * exit1()), as "<comm>.core" in the crash directory with the default
+ * kern.corefile.  The kernel opens a set-id process's core O_EXCL, and
+ * SwitchBoard is set-id through its authority, so a core left there would
+ * refuse the next one: move it to "<comm>.core.0" and keep the newest
+ * service_manager_cores (capsule.conf(5)).  With kern.compress_user_cores
+ * the kernel adds ".gz" or ".zst" to the name (corefile_open()); each name
+ * is kept in its own series.  An exit without a core moves nothing; one
+ * whose status says a core was dumped but where none is found (a
+ * kern.corefile that puts it elsewhere) is logged.
+ */
+static void
+bootstrap_keep_core(bool dumped)
+{
+	static const char *const suffixes[] = { "", ".gz", ".zst" };
+	char core[sizeof(bs.ready_comm) + sizeof(".core.zst")];
+	int dirfd, kept, found;
+	unsigned i;
+
+	if ((dirfd = bootstrap_crash_dir()) == -1) {
+		bs.ready_comm[0] = '\0';
+		return;
+	}
+	found = 0;
+	for (i = 0; i < nitems(suffixes); i++) {
+		snprintf(core, sizeof(core), "%s.core%s", bs.ready_comm,
+		    suffixes[i]);
+		kept = loss_guard_rotate(dirfd, core,
+		    od.cfg.service_manager_cores);
+		if (kept == -1)
+			syslog(LOG_WARNING, "bootstrap: keep %s/%s: %m",
+			    LOSS_GUARD_DIR, core);
+		else if (kept == 1) {
+			syslog(LOG_NOTICE, "bootstrap: switchboard core kept "
+			    "as %s/%s.0", LOSS_GUARD_DIR, core);
+			found++;
+		}
+	}
+	if (dumped && found == 0)
+		syslog(LOG_WARNING, "bootstrap: switchboard dumped core but "
+		    "none was found at %s/%s.core; not kept", LOSS_GUARD_DIR,
+		    bs.ready_comm);
+	bs.ready_comm[0] = '\0';
+	(void)close(dirfd);
+}
+
+/*
+ * PID 1's SwitchBoard was lost after READY outside an orderly stop: count
+ * the loss and reboot, or stop the loop in single-user once
+ * service_manager_loss_limit losses came in a row (capsule_sb_loss_decide()).
+ */
+static void
+bootstrap_loss_guard(const char *why)
+{
+	char when[160];
+	unsigned losses, next, limit;
+	int dirfd, error;
+	bool counted;
+
+	limit = od.cfg.service_manager_loss_limit;
+	losses = 0;
+	error = 0;
+	dirfd = bootstrap_crash_dir();
+	if (dirfd == -1)
+		error = errno;
+	else if (loss_guard_read(dirfd, &losses) == -1) {
+		error = errno;
+		if (error == EFTYPE) {
+			/* Not a count: this loss is the first. */
+			syslog(LOG_WARNING, "bootstrap: %s/%s is not a loss "
+			    "count; counting from 0", LOSS_GUARD_DIR,
+			    LOSS_GUARD_FILE);
+			losses = 0;
+			error = 0;
+		}
+	}
+	counted = error == 0;
+	if (capsule_sb_loss_decide(counted, losses, limit, &next) ==
+	    CAPSULE_SB_EXIT_LOOP) {
+		/* The single-user world stop removes the count. */
+		snprintf(when, sizeof(when), "after boot, %u times in a row "
+		    "(service_manager_loss_limit %u); entering single-user",
+		    next, limit);
+		bootstrap_lost_report(why, when);
+		CAPSULE_PROBE_ERROR("bootstrap",
+		    "switchboard lost after boot: loop stopped");
+		/* single_user() prints the reason again with the prompt. */
+		capsule_loss_single_user(why, next, limit);
+		(void)close(dirfd);	/* counted: dirfd is open */
+		return;
+	}
+	if (counted && loss_guard_write(dirfd, next) == -1) {
+		error = errno;
+		counted = false;
+	}
+	if (counted)
+		snprintf(when, sizeof(when), "after boot, loss %u of %u in a "
+		    "row; rebooting", next, limit);
+	else
+		snprintf(when, sizeof(when), "after boot; loss not counted "
+		    "(%s/%s: %s); rebooting", LOSS_GUARD_DIR, LOSS_GUARD_FILE,
+		    strerror(error));
+	bootstrap_lost_report(why, when);
+	CAPSULE_PROBE_ERROR("bootstrap", "switchboard lost after boot");
+	/* Keep what was stored through this reboot's world stops. */
+	capsule_loss_keep_counted(&bs.loss_keep);
+	(void)capsule_lifecycle(CTL_OP_REBOOT);
+	if (dirfd != -1)
+		(void)close(dirfd);
+}
+
+/*
  * Tear down all switchboard resources; the daemon personality then restarts
  * it with backoff (PID 1 never does).  Called only from the EVFILT_PROCDESC
  * path — process exit is the single source of truth for lifecycle.
@@ -1150,6 +1325,9 @@ bootstrap_teardown_and_restart(int kq, int status)
 	bs.pid = 0;
 	bs.started = false;
 	capsule_proto_reset();
+	/* Whatever ended it: a crash in an orderly stop leaves a core too. */
+	if (bs.ready_comm[0] != '\0')
+		bootstrap_keep_core(WIFSIGNALED(status) && WCOREDUMP(status));
 
 	/*
 	 * Once the boot has converged, SwitchBoard is the running system's
@@ -1160,9 +1338,11 @@ bootstrap_teardown_and_restart(int kq, int status)
 	 * left outside SwitchBoard's tree (the kernel has killed what
 	 * SwitchBoard started), runs /etc/rc.shutdown and syncs.  Before
 	 * convergence it is a failed boot: PID 1 enters single-user with the
-	 * reason (owner decision 2026-11-26), so a SwitchBoard that dies again
-	 * in the boot after a reboot cannot make the machine loop.  After PID 1
-	 * accepted a transition that stops the world, and before
+	 * reason (owner decision 2026-11-26).  A SwitchBoard that reaches READY
+	 * and is lost again every boot would still reboot the machine forever,
+	 * so PID 1 counts those losses across boots and stops the loop in
+	 * single-user (bootstrap_loss_guard(), owner decision 2026-11-29).
+	 * After PID 1 accepted a transition that stops the world, and before
 	 * capsule_world_stop() sets od.shutting_down, the exit belongs to that
 	 * transition, which goes on.  PID 1 never restarts SwitchBoard
 	 * (capsule_sb_exit_decide()): the restart policy below is the daemon
@@ -1198,10 +1378,7 @@ bootstrap_teardown_and_restart(int kq, int status)
 			    "switchboard lost during a transition");
 			break;
 		default:
-			bootstrap_lost_report(why, "after boot; rebooting");
-			CAPSULE_PROBE_ERROR("bootstrap",
-			    "switchboard lost after boot");
-			(void)capsule_lifecycle(CTL_OP_REBOOT);
+			bootstrap_loss_guard(why);
 			break;
 		}
 		return;

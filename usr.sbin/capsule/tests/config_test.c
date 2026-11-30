@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -135,7 +136,16 @@ ATF_TC_BODY(invalid_policy_is_atomic, tc)
 	    "claims {network=[{prefix=33;}];}",
 	    "claims {network=[{port=22;},{port=22;}];}",
 	    "claims {network=[{port=22;},{protocol=invalid;}];}",
-	    ".include \"missing-policy\";", "[true]"
+	    ".include \"missing-policy\";", "[true]",
+	    "service_manager_loss_limit=0;", "service_manager_loss_limit=-1;",
+	    "service_manager_loss_limit=\"3\";",
+	    "service_manager_loss_limit=2.5;",
+	    "service_manager_loss_limit=true;",
+	    "service_manager_loss_limit=4294967296;",
+	    "service_manager_loss_limit=3s;",
+	    "service_manager_loss_limit=3; service_manager_loss_limit=4;",
+	    "service_manager_cores=0;", "service_manager_cores=[3];",
+	    "service_manager_cores=4294967296;"
 	};
 	struct capsule_config cfg = {0}, before;
 	char *text;
@@ -171,6 +181,30 @@ ATF_TC_BODY(invalid_policy_is_atomic, tc)
 	ATF_REQUIRE_EQ(0, fclose(f));
 	ATF_CHECK_EQ(-1, config_load_fd(&cfg, open("many.conf", O_RDONLY)));
 	ATF_CHECK_EQ(0, memcmp(&cfg, &before, sizeof(cfg)));
+	config_free(&cfg);
+}
+
+/*
+ * PID 1's crash-loop guard keys: documented defaults of 3, any count from 1
+ * to UINT_MAX, and an absent key is the default again.
+ */
+ATF_TC_WITHOUT_HEAD(service_manager_guard_keys);
+ATF_TC_BODY(service_manager_guard_keys, tc)
+{
+	struct capsule_config cfg = {0};
+
+	config_init_defaults(&cfg);
+	ATF_CHECK_EQ(3, cfg.service_manager_loss_limit);
+	ATF_CHECK_EQ(3, cfg.service_manager_cores);
+	ATF_REQUIRE_EQ(0, load(&cfg, "service_manager_loss_limit=1; "
+	    "service_manager_cores=4294967295;"));
+	ATF_CHECK_EQ(1, cfg.service_manager_loss_limit);
+	ATF_CHECK_EQ(UINT_MAX, cfg.service_manager_cores);
+	config_free(&cfg);
+	config_init_defaults(&cfg);
+	ATF_REQUIRE_EQ(0, load(&cfg, "service_manager_cores=5;"));
+	ATF_CHECK_EQ(3, cfg.service_manager_loss_limit);
+	ATF_CHECK_EQ(5, cfg.service_manager_cores);
 	config_free(&cfg);
 }
 
@@ -610,6 +644,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, storage_conflicts);
 	ATF_TP_ADD_TC(tp, selected_inputs);
 	ATF_TP_ADD_TC(tp, invalid_policy_is_atomic);
+	ATF_TP_ADD_TC(tp, service_manager_guard_keys);
 	ATF_TP_ADD_TC(tp, no_external_inputs);
 	ATF_TP_ADD_TC(tp, descriptor_inputs);
 	ATF_TP_ADD_TC(tp, shipped_policy);

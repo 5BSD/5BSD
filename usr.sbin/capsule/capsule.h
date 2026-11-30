@@ -48,4 +48,13 @@ int	capsule_lifecycle(int op);
  */
 bool	capsule_lifecycle_stop_pending(void);
 
+/*
+ * PID 1's SwitchBoard was lost after READY (why: how it ended) for the
+ * losses-th time in a row, reaching service_manager_loss_limit (limit):
+ * enter single-user, which asks for root's password, instead of rebooting
+ * again.
+ */
+void	capsule_loss_single_user(const char *why, unsigned losses,
+	    unsigned limit);
+
 #endif /* CAPSULE_H */
