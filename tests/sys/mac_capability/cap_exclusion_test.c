@@ -2378,13 +2378,18 @@ ATF_TC_BODY(execguard_bind_roles, tc)
 }
 
 /*
- * Review 3 M2 / review 4 S3 of dq/exec-guard-2: with the exec guard's caps
- * full, a Core exec by a process that is not excluded waits for room until
- * its admission deadline, then goes on and runs unposted (decision row 2,
- * core_skip); before M2 it failed with EACCES.  It needs a test issuer (a
- * Core token) and a guard any root may bind (debug.dq.unverified_open=1):
- * the stack tier with that knob.  The caps are saved in the work directory
- * for the cleanup, hold_max first.
+ * Review 3 M2 / review 4 S3 of dq/exec-guard-2: Core execs with the exec
+ * guard's caps full.  Only PID 1's fork chain becomes excluded (X6: a
+ * process that is not excluded and execs under a Core token gets the
+ * authority, not exclusion), so a Core exec (decision row 2, core_skip) is
+ * always an excluded process's, which admission never makes wait: it runs
+ * unposted at once.  A process that is not excluded and execs the same
+ * image under the same token is an ordinary exec: it waits until its
+ * admission deadline and, held, is refused at the take (EACCES), as the
+ * owner's rule has it.  It needs a test issuer (a Core token) and a guard
+ * any root may bind (debug.dq.unverified_open=1): the stack tier with that
+ * knob.  The caps are saved in the work directory for the cleanup,
+ * hold_max first.
  */
 static const char *const xg_knobs[] = {
 	"security.execguard.hold_max",
@@ -2423,7 +2428,7 @@ ATF_TC_WITH_CLEANUP(execguard_core_skip_full_caps);
 ATF_TC_HEAD(execguard_core_skip_full_caps, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "review 3 M2 of dq/exec-guard-2: with the exec guard's caps full, a Core exec by a process that is not excluded waits until its admission deadline, then runs unposted (core_skip +1), not EACCES");
+	    "review 3 M2 of dq/exec-guard-2: with the exec guard's caps full, an excluded process's Core exec runs unposted at once (core_skip +1); a process that is not excluded, execing under the same Core token, waits until its admission deadline and is refused (EACCES)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	/* The caps are the whole guest's while it runs. */
 	atf_tc_set_md_var(tc, "is.exclusive", "true");
@@ -2538,21 +2543,25 @@ ATF_TC_BODY(execguard_core_skip_full_caps, tc)
 	ATF_REQUIRE(sysctlbyname("kern.dq.exec.core_skip", &skip, &len, NULL,
 	    0) == 0);
 	token = core_token(&x, CAP_AUTH_ROLE_CORE);
-	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t0));
-	run_child(token, NULL, NULL, x.helper, -1, argv, &r);
-	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t1));
-	close(token);
-	/* It ran, and as Core: excluded after the exec. */
+	/* An excluded process's Core exec: row 2, unposted, at once. */
+	run_child(token, exclude_self, NULL, x.helper, -1, argv, &r);
 	expect_report(&r, 0, true, 1);
-	ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) /
-	    1000000;
-	ATF_CHECK_MSG(ms >= 100, "the Core exec ran after %ld ms, before "
-	    "admission's deadline: it did not wait for room", ms);
 	len = sizeof(now);
 	ATF_REQUIRE(sysctlbyname("kern.dq.exec.core_skip", &now, &len, NULL,
 	    0) == 0);
 	ATF_CHECK_MSG(now >= skip + 1, "core_skip %ju -> %ju",
 	    (uintmax_t)skip, (uintmax_t)now);
+	/* The same token, a process that is not excluded: an ordinary exec. */
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t0));
+	run_child(token, NULL, NULL, x.helper, -1, argv, &r);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t1));
+	close(token);
+	ATF_CHECK_EQ_MSG(EACCES, r.exec_errno, "not excluded: %s",
+	    strerror(r.exec_errno));
+	ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) /
+	    1000000;
+	ATF_CHECK_MSG(ms >= 100, "refused after %ld ms, before admission's "
+	    "deadline: it did not wait for room", ms);
 	/* The guard goes: the held exec runs. */
 	ATF_REQUIRE_EQ(0, kill(guard, SIGKILL));
 	ATF_REQUIRE_EQ(guard, waitpid(guard, &status, 0));
