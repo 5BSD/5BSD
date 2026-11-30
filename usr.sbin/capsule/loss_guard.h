@@ -29,7 +29,8 @@ bool	loss_guard_parse(const char *buf, size_t len, unsigned *countp);
 
 /*
  * Read the stored count: 0 with *countp set, or -1 with errno set.  An
- * absent file is a count of 0.  A file that is not a count is EFTYPE.
+ * absent file is a count of 0.  A file that is not a count, or a symbolic
+ * link, is EFTYPE.
  */
 int	loss_guard_read(int dirfd, unsigned *countp);
 
@@ -39,7 +40,10 @@ int	loss_guard_read(int dirfd, unsigned *countp);
  */
 int	loss_guard_write(int dirfd, unsigned count);
 
-/* Remove the stored count.  An absent file is success. */
+/*
+ * Remove the stored count, and a temporary file a write left.  An absent
+ * file is success.
+ */
 int	loss_guard_clear(int dirfd);
 
 /*

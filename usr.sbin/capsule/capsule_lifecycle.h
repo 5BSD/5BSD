@@ -277,4 +277,40 @@ capsule_sb_loss_decide(bool counted, unsigned losses, unsigned limit,
 	    CAPSULE_SB_EXIT_REBOOT);
 }
 
+/*
+ * Which world stops clear the stored loss count.  Every PID 1 world stop
+ * does (an operator's or the kernel's shutdown, single-user or reroot, a
+ * failed boot, the guard's own single-user) except those of the reboot
+ * PID 1 requests after a counted loss.  That reboot stops the world more
+ * than once (death() and then death_single() each do), so the keep lasts
+ * until the next SwitchBoard start, which begins a new boot attempt.
+ */
+struct capsule_loss_keep {
+	bool	counted;	/* a counted loss's reboot is in progress */
+};
+
+/* A loss was counted and PID 1 reboots for it. */
+static inline void
+capsule_loss_keep_counted(struct capsule_loss_keep *k)
+{
+
+	k->counted = true;
+}
+
+/* A SwitchBoard start: a new boot attempt. */
+static inline void
+capsule_loss_keep_start(struct capsule_loss_keep *k)
+{
+
+	k->counted = false;
+}
+
+/* Whether this world stop clears the count. */
+static inline bool
+capsule_loss_keep_stop_clears(const struct capsule_loss_keep *k, bool pid1)
+{
+
+	return (pid1 && !k->counted);
+}
+
 #endif /* CAPSULE_LIFECYCLE_H */

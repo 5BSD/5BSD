@@ -62,6 +62,12 @@ loss_guard_read(int dirfd, unsigned *countp)
 	fd = openat(dirfd, LOSS_GUARD_FILE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC |
 	    O_NONBLOCK);
 	if (fd == -1) {
+		/*
+		 * A symbolic link is not a count either (O_NOFOLLOW: EMLINK,
+		 * or ELOOP elsewhere): the next write's rename replaces it.
+		 */
+		if (errno == EMLINK || errno == ELOOP)
+			errno = EFTYPE;
 		if (errno != ENOENT)
 			return (-1);
 		*countp = 0;
@@ -142,8 +148,11 @@ int
 loss_guard_clear(int dirfd)
 {
 
-	if (unlinkat(dirfd, LOSS_GUARD_FILE, 0) == -1)
-		return (errno == ENOENT ? 0 : -1);
+	/* A write cut short leaves its temporary file; it holds no count. */
+	if (unlinkat(dirfd, LOSS_GUARD_TEMP, 0) == -1 && errno != ENOENT)
+		return (-1);
+	if (unlinkat(dirfd, LOSS_GUARD_FILE, 0) == -1 && errno != ENOENT)
+		return (-1);
 	return (fsync(dirfd));
 }
 

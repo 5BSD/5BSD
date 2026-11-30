@@ -1491,7 +1491,7 @@ capsule_loss_single_user(const char *why, unsigned losses, unsigned limit)
 	snprintf(boot_failure, sizeof(boot_failure), "Capsule: switchboard %s "
 	    "after boot, %u times in a row (service_manager_loss_limit %u); "
 	    "entering single-user", why, losses, limit);
-	emergency("%s", boot_failure);
+	/* bootstrap_loss_guard() has logged it and said it on the console. */
 	BOOTTRACE("switchboard lost after boot: loop stopped");
 	capsule_lifecycle_apply(CTL_OP_SINGLE);
 }

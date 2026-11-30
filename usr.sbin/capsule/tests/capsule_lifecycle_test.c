@@ -359,6 +359,28 @@ ATF_TC_BODY(sb_loss_limit_stops_loop, tc)
 	    capsule_sb_loss_decide(false, 0, 1, &next));
 }
 
+/*
+ * The reboot after a counted loss keeps the count through each of its world
+ * stops (death() and death_single() both stop the world; fix/capsule-crash-
+ * loop round 1 cleared it at the second), until the next SwitchBoard start;
+ * every other PID 1 world stop clears it, and the daemon personality keeps
+ * no count.
+ */
+ATF_TC_WITHOUT_HEAD(sb_loss_keep_through_reboot_stops);
+ATF_TC_BODY(sb_loss_keep_through_reboot_stops, tc)
+{
+	struct capsule_loss_keep k = { .counted = false };
+
+	ATF_CHECK(capsule_loss_keep_stop_clears(&k, true));
+	ATF_CHECK(!capsule_loss_keep_stop_clears(&k, false));
+	capsule_loss_keep_counted(&k);
+	ATF_CHECK(!capsule_loss_keep_stop_clears(&k, true));
+	ATF_CHECK(!capsule_loss_keep_stop_clears(&k, true));
+	capsule_loss_keep_start(&k);
+	ATF_CHECK(capsule_loss_keep_stop_clears(&k, true));
+	ATF_CHECK(capsule_loss_keep_stop_clears(&k, true));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -376,5 +398,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, sb_exit_pid1_never_restarts);
 	ATF_TP_ADD_TC(tp, sb_exit_daemon_restarts);
 	ATF_TP_ADD_TC(tp, sb_loss_limit_stops_loop);
+	ATF_TP_ADD_TC(tp, sb_loss_keep_through_reboot_stops);
 	return (atf_no_error());
 }

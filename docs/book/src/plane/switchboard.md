@@ -38,7 +38,8 @@ stays under `kern.sugid_coredump` like a setuid program. The kernel opens a
 set-id process's core `O_EXCL`, so a `switchboard.core` already there would
 refuse the next one: Capsule, as PID 1, renames the core to
 `switchboard.core.0` when switchboard exits and keeps the newest
-`service_manager_cores` (default 3; capsule.conf(5)), `.0` the newest. The log, in
+`service_manager_cores` (default 3; capsule.conf(5)), `.0` the newest
+(`switchboard.core.gz.N` or `.zst.N` with `kern.compress_user_cores`). The log, in
 order, on a healthy boot:
 
 ```text

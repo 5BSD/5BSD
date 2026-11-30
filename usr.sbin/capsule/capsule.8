@@ -774,9 +774,36 @@ The loss that makes
 .Pq Dq Capsule: switchboard killed by signal N after boot, 3 times in a row (service_manager_loss_limit 3); entering single-user ,
 and that single-user shell asks for root's password as after a failed boot.
 Every orderly stop removes the count: a reboot, halt, power-off,
-power-cycle, single-user or reroot an operator asks for, a kernel shutdown
-request, a failed boot, and the guard's own single-user; an operator who
-leaves that shell without a fix gets the same number of attempts again.
+power-cycle, single-user or reroot an operator asks for through
+.Nm
+.Po
+.Xr capsulectl 8 ,
+.Xr shutdown 8 ,
+.Xr reboot 8
+when it reaches
+.Nm
+.Pc ,
+a kernel shutdown request, a failed boot, and the guard's own single-user;
+an operator who leaves that shell without a fix gets the same number of
+attempts again.
+A stop that does not pass through
+.Nm
+keeps the count:
+.Nm reboot Fl q ,
+.Nm halt Fl q ,
+.Xr reboot 8 Ns 's
+fallback to
+.Xr reboot 2 ,
+a panic, a watchdog, a power loss or a hard reset.
+So losses far apart, with only such stops between them, add up, and an
+unattended machine can enter single-user after losses months apart.
+A failed boot before
+.Pa /etc/rc
+has mounted the root file system read-write, with
+.Pa /var
+on it, cannot remove the count: the removal fails with
+.Er EROFS ,
+which is logged, and the next loss counts on from it.
 A count that cannot be read or written (no
 .Pa /var/crash ,
 a read-only
@@ -784,6 +811,18 @@ a read-only
 is reported
 .Pq Dq loss not counted
 and that loss reboots the system as before.
+The count and the kept cores need a persistent
+.Pa /var/crash :
+with
+.Pa /var
+on
+.Xr tmpfs 4
+or a memory disk
+.Pq Va varmfs
+every boot reads an empty count, so the console says
+.Dq loss 1 of 3
+on every loss and the machine reboots in a loop as it would without the
+guard, with no other message.
 Nothing clears the count after a long enough run: only an orderly stop
 does.
 .Pp
@@ -814,11 +853,29 @@ and removing those that would reach
 (default 3), as
 .Xr newsyslog 8
 rotates logs; an exit without a core moves nothing.
+With
+.Va kern.compress_user_cores
+the core is
+.Pa switchboard.core.gz
+or
+.Pa switchboard.core.zst ,
+kept the same way as
+.Pa switchboard.core.gz.0
+and so on, in a series of its own.
 The name comes from the command name the kernel uses for
-.Ql \&%N .
+.Ql \&%N ;
+when that is
+.Dq (fexecv)
+(the name cache no longer held the executed file's name), the cores are
+.Pa (fexecv).core.0
+and so on.
 A
 .Va kern.corefile
-that puts the core elsewhere is not rotated.
+that puts the core elsewhere is not rotated; when the exit status says a
+core was dumped and none is found,
+.Nm
+logs
+.Dq switchboard dumped core but none was found at /var/crash/switchboard.core; not kept .
 .Pp
 Each start of
 .Xr switchboard 8
@@ -1110,7 +1167,11 @@ stop, one decimal number.
 As PID 1, the kept cores of
 .Xr switchboard 8 ,
 .Pa .0
-the newest.
+the newest
+.Pa ( switchboard.core.gz.\& Ns Ar N
+and
+.Pa switchboard.core.zst.\& Ns Ar N
+for compressed cores).
 .It Pa /var/run/capsule.pid
 Default pidfile.
 .It Pa /var/run/capsule.sock

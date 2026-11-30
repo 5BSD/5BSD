@@ -105,13 +105,8 @@ static struct {
 	 * with the default kern.corefile), empty before that.  PID 1 only.
 	 */
 	char		ready_comm[MAXCOMLEN + 1];
-	/*
-	 * PID 1 reboots after a loss it counted: the world stops of that
-	 * reboot keep the count (bootstrap_world_stopped()).  There is more
-	 * than one: death() and then death_single() each stop the world.  A
-	 * SwitchBoard start (bootstrap_start()) ends it.
-	 */
-	bool		loss_counted;
+	/* Whether a world stop clears the loss count (capsule_lifecycle.h). */
+	struct capsule_loss_keep loss_keep;
 } bs = { .issuer_next_fd = -1, .discovery_fd = -1,
     .reserve_fd = { [0 ... BOOTSTRAP_ISSUER_RESERVE - 1] = -1 } };
 
@@ -801,7 +796,7 @@ bootstrap_world_stopped(void)
 	bs.boot_complete = false;
 	bs.lost_before_ready = false;
 	bs.lost_reason[0] = '\0';
-	if (getpid() != 1 || bs.loss_counted)
+	if (!capsule_loss_keep_stop_clears(&bs.loss_keep, getpid() == 1))
 		return;
 	if ((dirfd = bootstrap_crash_dir()) == -1)
 		return;
@@ -869,7 +864,7 @@ bootstrap_start(int kq)
 
 	bs.issuer_refused = 0;
 	/* A new boot attempt: its world stops are orderly again. */
-	bs.loss_counted = false;
+	capsule_loss_keep_start(&bs.loss_keep);
 	if (od.cfg.service_manager[0] == '\0') {
 		syslog(LOG_INFO, "bootstrap: no service_manager configured");
 		return (0);
@@ -1182,26 +1177,44 @@ bootstrap_lost_report(const char *why, const char *when)
  * kern.corefile.  The kernel opens a set-id process's core O_EXCL, and
  * SwitchBoard is set-id through its authority, so a core left there would
  * refuse the next one: move it to "<comm>.core.0" and keep the newest
- * service_manager_cores (capsule.conf(5)).  An exit without a core moves
- * nothing.
+ * service_manager_cores (capsule.conf(5)).  With kern.compress_user_cores
+ * the kernel adds ".gz" or ".zst" to the name (corefile_open()); each name
+ * is kept in its own series.  An exit without a core moves nothing; one
+ * whose status says a core was dumped but where none is found (a
+ * kern.corefile that puts it elsewhere) is logged.
  */
 static void
-bootstrap_keep_core(void)
+bootstrap_keep_core(bool dumped)
 {
-	char core[sizeof(bs.ready_comm) + sizeof(".core")];
-	int dirfd, kept;
+	static const char *const suffixes[] = { "", ".gz", ".zst" };
+	char core[sizeof(bs.ready_comm) + sizeof(".core.zst")];
+	int dirfd, kept, found;
+	unsigned i;
 
-	snprintf(core, sizeof(core), "%s.core", bs.ready_comm);
-	bs.ready_comm[0] = '\0';
-	if ((dirfd = bootstrap_crash_dir()) == -1)
+	if ((dirfd = bootstrap_crash_dir()) == -1) {
+		bs.ready_comm[0] = '\0';
 		return;
-	kept = loss_guard_rotate(dirfd, core, od.cfg.service_manager_cores);
-	if (kept == -1)
-		syslog(LOG_WARNING, "bootstrap: keep %s/%s: %m",
-		    LOSS_GUARD_DIR, core);
-	else if (kept == 1)
-		syslog(LOG_NOTICE, "bootstrap: switchboard core kept as "
-		    "%s/%s.0", LOSS_GUARD_DIR, core);
+	}
+	found = 0;
+	for (i = 0; i < nitems(suffixes); i++) {
+		snprintf(core, sizeof(core), "%s.core%s", bs.ready_comm,
+		    suffixes[i]);
+		kept = loss_guard_rotate(dirfd, core,
+		    od.cfg.service_manager_cores);
+		if (kept == -1)
+			syslog(LOG_WARNING, "bootstrap: keep %s/%s: %m",
+			    LOSS_GUARD_DIR, core);
+		else if (kept == 1) {
+			syslog(LOG_NOTICE, "bootstrap: switchboard core kept "
+			    "as %s/%s.0", LOSS_GUARD_DIR, core);
+			found++;
+		}
+	}
+	if (dumped && found == 0)
+		syslog(LOG_WARNING, "bootstrap: switchboard dumped core but "
+		    "none was found at %s/%s.core; not kept", LOSS_GUARD_DIR,
+		    bs.ready_comm);
+	bs.ready_comm[0] = '\0';
 	(void)close(dirfd);
 }
 
@@ -1245,6 +1258,7 @@ bootstrap_loss_guard(const char *why)
 		bootstrap_lost_report(why, when);
 		CAPSULE_PROBE_ERROR("bootstrap",
 		    "switchboard lost after boot: loop stopped");
+		/* single_user() prints the reason again with the prompt. */
 		capsule_loss_single_user(why, next, limit);
 		(void)close(dirfd);	/* counted: dirfd is open */
 		return;
@@ -1263,7 +1277,7 @@ bootstrap_loss_guard(const char *why)
 	bootstrap_lost_report(why, when);
 	CAPSULE_PROBE_ERROR("bootstrap", "switchboard lost after boot");
 	/* Keep what was stored through this reboot's world stops. */
-	bs.loss_counted = true;
+	capsule_loss_keep_counted(&bs.loss_keep);
 	(void)capsule_lifecycle(CTL_OP_REBOOT);
 	if (dirfd != -1)
 		(void)close(dirfd);
@@ -1313,7 +1327,7 @@ bootstrap_teardown_and_restart(int kq, int status)
 	capsule_proto_reset();
 	/* Whatever ended it: a crash in an orderly stop leaves a core too. */
 	if (bs.ready_comm[0] != '\0')
-		bootstrap_keep_core();
+		bootstrap_keep_core(WIFSIGNALED(status) && WCOREDUMP(status));
 
 	/*
 	 * Once the boot has converged, SwitchBoard is the running system's

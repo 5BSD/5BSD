@@ -157,10 +157,57 @@ ATF_TC_BODY(read_rejects, tc)
 	ATF_CHECK_EQ(-1, loss_guard_read(dirfd, &count));
 	ATF_CHECK_EQ(EFTYPE, errno);
 	ATF_REQUIRE_EQ(0, rmdir(LOSS_GUARD_FILE));
-	/* Not followed. */
+	/* Not followed, and not a count: the next write replaces it. */
 	put("target", "1\n");
 	ATF_REQUIRE_EQ(0, symlink("target", LOSS_GUARD_FILE));
 	ATF_CHECK_EQ(-1, loss_guard_read(dirfd, &count));
+	ATF_CHECK_EQ(EFTYPE, errno);
+	ATF_REQUIRE_EQ(0, loss_guard_write(dirfd, 1));
+	ATF_REQUIRE_EQ(0, loss_guard_read(dirfd, &count));
+	ATF_CHECK_EQ(1, count);
+	ATF_CHECK_STREQ("1\n", get("target"));
+	ATF_REQUIRE_EQ(0, close(dirfd));
+}
+
+/* A clear also removes the temporary file a cut-short write left. */
+ATF_TC_WITHOUT_HEAD(clear_removes_leftover);
+ATF_TC_BODY(clear_removes_leftover, tc)
+{
+	int dirfd;
+
+	dirfd = here();
+	put(LOSS_GUARD_FILE ".new", "2\n");
+	ATF_REQUIRE_EQ(0, loss_guard_clear(dirfd));
+	ATF_CHECK(!exists(LOSS_GUARD_FILE ".new"));
+	ATF_REQUIRE_EQ(0, loss_guard_write(dirfd, 3));
+	put(LOSS_GUARD_FILE ".new", "4\n");
+	ATF_REQUIRE_EQ(0, loss_guard_clear(dirfd));
+	ATF_CHECK(!exists(LOSS_GUARD_FILE));
+	ATF_CHECK(!exists(LOSS_GUARD_FILE ".new"));
+	ATF_REQUIRE_EQ(0, close(dirfd));
+}
+
+/*
+ * A compressed core (kern.compress_user_cores) is kept in its own series,
+ * and the plain series is left alone.
+ */
+ATF_TC_WITHOUT_HEAD(rotate_compressed);
+ATF_TC_BODY(rotate_compressed, tc)
+{
+	int dirfd;
+
+	dirfd = here();
+	put("sm.core.0", "plain");
+	put("sm.core.gz", "gz1");
+	ATF_REQUIRE_EQ(1, loss_guard_rotate(dirfd, "sm.core.gz", 2));
+	put("sm.core.gz", "gz2");
+	ATF_REQUIRE_EQ(1, loss_guard_rotate(dirfd, "sm.core.gz", 2));
+	ATF_CHECK(!exists("sm.core.gz"));
+	ATF_CHECK_STREQ("gz2", get("sm.core.gz.0"));
+	ATF_CHECK_STREQ("gz1", get("sm.core.gz.1"));
+	ATF_CHECK_EQ(0, loss_guard_rotate(dirfd, "sm.core.zst", 2));
+	ATF_CHECK_EQ(0, loss_guard_rotate(dirfd, "sm.core", 2));
+	ATF_CHECK_STREQ("plain", get("sm.core.0"));
 	ATF_REQUIRE_EQ(0, close(dirfd));
 }
 
@@ -258,6 +305,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, count_roundtrip);
 	ATF_TP_ADD_TC(tp, write_replaces_leftover);
 	ATF_TP_ADD_TC(tp, read_rejects);
+	ATF_TP_ADD_TC(tp, clear_removes_leftover);
+	ATF_TP_ADD_TC(tp, rotate_compressed);
 	ATF_TP_ADD_TC(tp, rotate_keeps_newest);
 	ATF_TP_ADD_TC(tp, rotate_without_core);
 	ATF_TP_ADD_TC(tp, rotate_lowered_keep);
