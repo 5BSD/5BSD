@@ -878,7 +878,9 @@ eg_recv_fd(int sock, void *data, size_t len)
 /*
  * The Broker's loop: RESOLVE answered PASS, those naming MARKER counted;
  * a command byte 'c' asks for the count, 's' forks a child that execs
- * ./image (E34c) and answers its pid; EOF ends it.
+ * ./image (E34c) and answers its pid, 'h' makes it keep the next
+ * interpreter lookup (DQ_ROP_EXEC_INTERP) unanswered and write 'i' once
+ * it has one, 'r' answers that one; EOF ends it.
  */
 static void
 eg_broker_main(int sock)
@@ -888,10 +890,12 @@ eg_broker_main(int sock)
 	struct pollfd pfd[2];
 	const char *path;
 	char *buf, cmd;
-	uint64_t marked;
+	const struct dq_resolve_body *rb;
+	uint64_t marked, kept;
 	ssize_t n;
 	pid_t pid;
 	int q, tokenfd;
+	bool keep;
 
 	q = dq_open();
 	memset(&hello, 0, sizeof(hello));
@@ -906,7 +910,8 @@ eg_broker_main(int sock)
 	if (hello.error != 0)
 		_exit(0);
 	buf = malloc(1024 * 1024);
-	marked = 0;
+	marked = kept = 0;
+	keep = false;
 	for (;;) {
 		pfd[0].fd = q;
 		pfd[0].events = POLLIN;
@@ -929,6 +934,11 @@ eg_broker_main(int sock)
 					_exit(126);
 				}
 				(void)write(sock, &pid, sizeof(pid));
+			} else if (cmd == 'h') {
+				keep = true;
+			} else if (cmd == 'r' && kept != 0) {
+				(void)dq_reply_resolve_pass(q, kept);
+				kept = 0;
 			}
 			continue;
 		}
@@ -941,10 +951,18 @@ eg_broker_main(int sock)
 		    e = dq_event_next(buf, (size_t)n, e)) {
 			if (e->de_op != DQ_OP_RESOLVE)
 				continue;
-			if (dq_event_resolve(e, NULL, &path, NULL, NULL,
+			rb = NULL;
+			if (dq_event_resolve(e, &rb, &path, NULL, NULL,
 			    NULL) == 0 && path != NULL &&
 			    strstr(path, MARKER) != NULL)
 				marked++;
+			if (keep && rb != NULL &&
+			    rb->drs_op == DQ_ROP_EXEC_INTERP) {
+				keep = false;
+				kept = e->de_id;
+				(void)write(sock, "i", 1);
+				continue;
+			}
 			(void)dq_reply_resolve_pass(q, e->de_id);
 		}
 	}
@@ -3397,6 +3415,9 @@ eg_caps_full_restore(void)
  * execve(2) and execs an image without a Core authority, as a SwitchBoard
  * unit does (DQ_EXEC_F_CORE_LAUNCHER).  The test switch marks the target
  * itself excluded, standing in for the launcher it would inherit it from.
+ * The cases using it run on the knob tier with the test switch on
+ * (kern.mac_capability.test_issuer=1 in LOADER_EXTRA), not on the stack
+ * tier: the kernel path is the same (review 3 nit).
  */
 static void
 pre_exclude_self(void *arg __unused)
@@ -3638,6 +3659,339 @@ ATF_TC_CLEANUP(host_bucket_outlasts_uid, tc)
 	(void)dqt_sysctl_restore(EG_DEADLINE);
 }
 
+/*
+ * Review 3 of dq/exec-guard-2: the exec-args pool (M1) and the errno order
+ * (M2).
+ */
+
+/*
+ * A guard process that answers nothing, watching the host only: every
+ * exec it is posted stays held until it dies.  It writes each held exec's
+ * pid to sock.  Returns its pid; kill it to let the held execs go.
+ */
+static pid_t
+eg_silent_guard(int *sockp)
+{
+	struct dq_execguard_watch w;
+	const struct dq_event *e;
+	const void *body;
+	size_t bodylen;
+	ssize_t n;
+	char *buf, c;
+	int sv[2], q;
+	pid_t guard, pid;
+
+	ATF_REQUIRE_EQ(0, socketpair(PF_UNIX, SOCK_STREAM, 0, sv));
+	guard = fork();
+	ATF_REQUIRE(guard != -1);
+	if (guard == 0) {
+		(void)close(sv[0]);
+		q = dq_open();
+		memset(&w, 0, sizeof(w));
+		w.dgw_version = DQ_API_VERSION;
+		w.dgw_count = 1;
+		w.dgw_jid[0] = 0;
+		c = q != -1 && eg_bind(q, 0) == 0 &&
+		    ioctl(q, DQ_IOC_EXECGUARD_WATCH, &w) == 0 ? 'b' : 'x';
+		(void)write(sv[1], &c, 1);
+		buf = malloc(1024 * 1024);
+		while (buf != NULL && (n = read(q, buf, 1024 * 1024)) > 0) {
+			for (e = dq_event_first(buf, (size_t)n); e != NULL;
+			    e = dq_event_next(buf, (size_t)n, e)) {
+				if (e->de_op != DQ_OP_EXEC_DECIDE)
+					continue;
+				body = dq_event_body(e, &bodylen);
+				if (bodylen < sizeof(struct dq_exec_event))
+					continue;
+				pid = ((const struct dq_exec_event *)body)->
+				    dxe_pid;
+				(void)write(sv[1], &pid, sizeof(pid));
+			}
+		}
+		for (;;)
+			pause();
+	}
+	(void)close(sv[1]);
+	ATF_REQUIRE_EQ(1, read(sv[0], &c, 1));
+	ATF_REQUIRE_EQ_MSG('b', c, "the silent guard did not bind and watch");
+	*sockp = sv[0];
+	return (guard);
+}
+
+/* The next held pid the silent guard reports. */
+static pid_t
+eg_silent_next(int sock)
+{
+	pid_t pid;
+
+	ATF_REQUIRE_EQ((ssize_t)sizeof(pid), dqt_read_full(sock, &pid,
+	    sizeof(pid)));
+	return (pid);
+}
+
+static void
+eg_caps_save(void)
+{
+
+	dqt_sysctl_save(EG_HOLD_UID);
+	dqt_sysctl_save(EG_HOLD_PRISON);
+	dqt_sysctl_save(EG_HOLD_HOST);
+	dqt_sysctl_save(EG_HOLD_MAX);
+	dqt_sysctl_save(EG_DEADLINE);
+}
+
+/* Whether an end (EOF or an errno) is already readable on fd. */
+static bool
+eg_ended(int fd)
+{
+	struct pollfd pfd;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	ATF_REQUIRE(poll(&pfd, 1, 0) >= 0);
+	return (pfd.revents != 0);
+}
+
+#define	EG_PJAIL	"dqeg_pool"
+
+ATF_TC_WITH_CLEANUP(pool_kept_for_unheld);
+ATF_TC_HEAD(pool_kept_for_unheld, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "review 3 M1: with hold_max 2 and "
+	    "hold_max_uid 1, as many excluded processes' non-Core execs as "
+	    "the exec-args pool has entries take no more than hold_max "
+	    "buffers (one held, one waiting in the take, the rest EACCES at "
+	    "once), so an unheld exec (an unwatched jail's) still finds a "
+	    "buffer while the take still waits");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(pool_kept_for_unheld, tc)
+{
+	struct dqt_sleepwatch sl;
+	struct eg_target t0, t1, *tn, tp;
+	struct eg_jailed j;
+	struct eg_run r;
+	int i, max, entries, sock, jid, status;
+	pid_t guard;
+
+	eg_require_knob_tier();
+	eg_require_exclude_self();
+	eg_image(tc);
+	/* hold_max defaults to its limit, half the pool. */
+	max = eg_sysctl_int(EG_HOLD_MAX);
+	ATF_REQUIRE_EQ_MSG(EINVAL, eg_sysctl_set(EG_HOLD_MAX, max + 1),
+	    "hold_max %d is not at its limit (exec_map_entries / 2)", max);
+	entries = 2 * max;
+	jid = jail_setv(JAIL_CREATE, "name", EG_PJAIL, "path", "/",
+	    "persist", NULL, NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	j.jid = jid;
+	ATF_REQUIRE(realpath(".", j.dir) != NULL);
+	eg_caps_save();
+	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_DEADLINE, EG_DEADLINE_MAX_MS));
+	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_HOLD_MAX, 2));
+	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_HOLD_UID, 1));
+	guard = eg_silent_guard(&sock);
+
+	/* One held: the uid's bucket full, one global unit. */
+	eg_target_start(&t0, "./image", eg_argv, pre_exclude_self, NULL);
+	eg_target_go(&t0);
+	ATF_REQUIRE_EQ(t0.pid, eg_silent_next(sock));
+	/* One waiting in the take for the uid's bucket: the other unit. */
+	eg_sleeps_start(&sl, "exadmit");
+	eg_target_start(&t1, "./image", eg_argv, pre_exclude_self, NULL);
+	eg_target_go(&t1);
+	ATF_REQUIRE_MSG(dqt_sleepwatch_next_before(&sl, t1.pid, t1.err),
+	    "the take did not wait");
+	dqt_sleepwatch_stop(&sl);
+	/* As many more as the pool has buffers: the global cap is full. */
+	tn = calloc(entries, sizeof(*tn));
+	ATF_REQUIRE(tn != NULL);
+	for (i = 0; i < entries; i++) {
+		eg_target_start(&tn[i], "./image", eg_argv, pre_exclude_self,
+		    NULL);
+		eg_target_go(&tn[i]);
+	}
+	/* An unheld exec finds a buffer while the take still waits. */
+	eg_target_start(&tp, "./image", eg_argv, pre_jail_attach, &j);
+	eg_target_go(&tp);
+	eg_target_finish(&tp, &r);
+	eg_check_ran(&r, "nnp=0");
+	ATF_CHECK_MSG(!eg_ended(t1.err), "the unheld exec found a buffer "
+	    "only once the take's wait had ended");
+	for (i = 0; i < entries; i++) {
+		eg_target_finish(&tn[i], &r);
+		ATF_CHECK_EQ_MSG(EACCES, r.exec_errno, "exec %d: %s", i,
+		    strerror(r.exec_errno));
+	}
+	/* The guard goes: the held exec runs, the waiter gets its room. */
+	ATF_REQUIRE_EQ(0, kill(guard, SIGKILL));
+	ATF_REQUIRE_EQ(guard, waitpid(guard, &status, 0));
+	eg_target_finish(&t0, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_target_finish(&t1, &r);
+	eg_check_ran(&r, "nnp=0");
+	free(tn);
+	(void)close(sock);
+	eg_caps_full_restore();
+	(void)jail_remove(jid);
+}
+ATF_TC_CLEANUP(pool_kept_for_unheld, tc)
+{
+	int jid;
+
+	eg_caps_full_restore();
+	jid = jail_getid(EG_PJAIL);
+	if (jid > 0)
+		(void)jail_remove(jid);
+}
+
+ATF_TC_WITH_CLEANUP(attached_interp_keeps_room);
+ATF_TC_HEAD(attached_interp_keeps_room, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "review 3 M1: an attached exec keeps "
+	    "its room while its Broker has not answered its interpreter "
+	    "lookup (security.execguard.holds stays at 1 or more), and gives "
+	    "it back when the exec ends");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(attached_interp_keeps_room, tc)
+{
+	struct eg_broker b;
+	struct eg_guard g;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	int error;
+	char c;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	dqt_sysctl_save_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	ATF_REQUIRE_EQ(1, write(b.sock, "h", 1));
+	eg_held_target(&g, &t, NULL, NULL, &ev);
+	error = eg_attach(&g, ev.id, b.tokenfd, 0);
+	ATF_REQUIRE_EQ_MSG(0, error, "ATTACH: %s", strerror(error));
+	ATF_REQUIRE_EQ(1, read(b.sock, &c, 1));
+	ATF_REQUIRE_EQ('i', c);
+	/* Decided and attached, its interpreter lookup unanswered. */
+	ATF_CHECK_MSG(eg_sysctl_int("security.execguard.holds") >= 1,
+	    "the attached exec gave its room back before it ended");
+	ATF_REQUIRE_EQ(1, write(b.sock, "r", 1));
+	eg_target_finish(&t, &r);
+	eg_check_ran(&r, "nnp=1");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+	(void)dqt_sysctl_restore(EG_DEADLINE);
+}
+ATF_TC_CLEANUP(attached_interp_keeps_room, tc)
+{
+
+	(void)dqt_sysctl_restore(EG_DEADLINE);
+}
+
+/*
+ * The errno order (M2): what a target reports from its own call, made in
+ * its pre function with the caps full; it exits with the errno, or with
+ * 127 or 126 for execvp(3), as sh(1) does.
+ */
+enum eg_probe { EG_P_MISSING, EG_P_NOTDIR, EG_P_E2BIG, EG_P_EXECVP };
+
+static void
+pre_probe(void *arg)
+{
+	char *argv[3] = { __DECONST(char *, "x"), NULL, NULL };
+	enum eg_probe *what = arg;
+	size_t len;
+	int max;
+
+	switch (*what) {
+	case EG_P_MISSING:
+		(void)execve("./dqeg_missing", argv, environ);
+		_exit(errno);
+	case EG_P_NOTDIR:
+		(void)execve("./image/x", argv, environ);
+		_exit(errno);
+	case EG_P_E2BIG:
+		len = sizeof(max);
+		if (sysctlbyname("kern.argmax", &max, &len, NULL, 0) != 0)
+			_exit(120);
+		argv[1] = malloc((size_t)max + 1);
+		if (argv[1] == NULL)
+			_exit(120);
+		memset(argv[1], 'a', (size_t)max);
+		argv[1][max] = '\0';
+		(void)execve("./image", argv, environ);
+		_exit(errno);
+	case EG_P_EXECVP:
+		(void)execvp("dqeg_no_such_command", argv);
+		_exit(errno == ENOENT ? 127 : 126);
+	}
+	_exit(121);
+}
+
+static int
+eg_probe_status(enum eg_probe what)
+{
+	struct eg_target t;
+	struct eg_run r;
+
+	eg_target_start(&t, "./image", eg_argv, pre_probe, &what);
+	eg_target_go(&t);
+	eg_target_finish(&t, &r);
+	ATF_REQUIRE_MSG(WIFEXITED(r.status), "probe %d: status %#x", what,
+	    r.status);
+	return (WEXITSTATUS(r.status));
+}
+
+ATF_TC_WITH_CLEANUP(errno_order_full_caps);
+ATF_TC_HEAD(errno_order_full_caps, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "review 3 M2: with the caps full, an "
+	    "exec fails with its own error first (ENOENT, ENOTDIR, E2BIG; "
+	    "execvp(3) of an unknown command 127, not 126) once admission's "
+	    "deadline has passed, and a held exec is still EACCES");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(errno_order_full_caps, tc)
+{
+	struct eg_target ta, tb;
+	struct eg_guard g;
+	struct eg_run r;
+	struct eg_ev eva;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	eg_guard_start(&g, 0);
+	/* ta holds the only room, for the longest deadline. */
+	eg_caps_full();
+	eg_held_target(&g, &ta, NULL, NULL, &eva);
+	/* The probes' admissions run out quickly. */
+	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_DEADLINE, 100));
+	ATF_CHECK_EQ(ENOENT, eg_probe_status(EG_P_MISSING));
+	ATF_CHECK_EQ(ENOTDIR, eg_probe_status(EG_P_NOTDIR));
+	ATF_CHECK_EQ(E2BIG, eg_probe_status(EG_P_E2BIG));
+	ATF_CHECK_EQ(127, eg_probe_status(EG_P_EXECVP));
+	/* An exec that would be held is refused at the take. */
+	eg_target_start(&tb, "./image", eg_argv, NULL, NULL);
+	eg_target_go(&tb);
+	eg_target_finish(&tb, &r);
+	ATF_CHECK_EQ_MSG(EACCES, r.exec_errno, "held exec: %s",
+	    strerror(r.exec_errno));
+	ATF_CHECK_EQ(0, eg_pass(&g, eva.id));
+	eg_target_finish(&ta, &r);
+	eg_check_ran(&r, "nnp=0");
+	eg_caps_full_restore();
+	eg_guard_stop(&g);
+}
+ATF_TC_CLEANUP(errno_order_full_caps, tc)
+{
+
+	eg_caps_full_restore();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -3688,5 +4042,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, core_launcher_waits_for_room);
 	ATF_TP_ADD_TC(tp, core_launcher_attach);
 	ATF_TP_ADD_TC(tp, host_bucket_outlasts_uid);
+	ATF_TP_ADD_TC(tp, pool_kept_for_unheld);
+	ATF_TP_ADD_TC(tp, attached_interp_keeps_room);
+	ATF_TP_ADD_TC(tp, errno_order_full_caps);
 	return (atf_no_error());
 }

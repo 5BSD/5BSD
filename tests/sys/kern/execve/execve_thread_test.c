@@ -21,10 +21,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define	HELPER		"execve_thread_helper"
-#define	SIBLINGS	4
+/*
+ * The siblings: half spin in user mode (they reach the boundary only on
+ * an AST), half loop on a system call, so they are in the kernel when the
+ * SIGKILL lands and reach ast() with TDA_SIG and TDA_SUSPEND both pending,
+ * the order the defect needs (review 3 S4).
+ */
+#define	SIBLINGS	2
 
 static char helper[PATH_MAX];
 static volatile int spin_sink;
@@ -35,6 +42,15 @@ spin(void *arg __unused)
 
 	for (;;)
 		spin_sink++;
+	return (NULL);
+}
+
+static void *
+in_kernel(void *arg __unused)
+{
+
+	for (;;)
+		(void)getppid();
 	return (NULL);
 }
 
@@ -67,7 +83,8 @@ threaded_exec(int sync, const char *mode)
 	int i;
 
 	for (i = 0; i < SIBLINGS; i++)
-		if (pthread_create(&t, NULL, spin, NULL) != 0)
+		if (pthread_create(&t, NULL, spin, NULL) != 0 ||
+		    pthread_create(&t, NULL, in_kernel, NULL) != 0)
 			_exit(125);
 	if (pthread_create(&t, NULL, sleeper, NULL) != 0)
 		_exit(125);
@@ -115,11 +132,12 @@ ATF_TC_BODY(exec_ends_siblings, tc)
 
 /*
  * The iterations of sigkill_never_lost: each is a new chance for the
- * SIGKILL to land while the exec single-threads.  300 ran into the 300 s
- * timeout on a loaded 4-vCPU guest; 100 still showed losses on a kernel
- * without the fix under dqpass(8) (7 in 600 there, none in 600 with it).
+ * SIGKILL to land while the exec single-threads.  The case runs them for
+ * half its own timeout (a quiet guest runs more than a loaded one) and at
+ * least MIN_ITERATIONS: a fixed 300 ran into the timeout on a loaded
+ * 4-vCPU guest, and a fixed 100 caught the defect in only some runs.
  */
-#define	ITERATIONS	100
+#define	MIN_ITERATIONS	100
 
 ATF_TC(sigkill_never_lost);
 ATF_TC_HEAD(sigkill_never_lost, tc)
@@ -131,13 +149,21 @@ ATF_TC_HEAD(sigkill_never_lost, tc)
 }
 ATF_TC_BODY(sigkill_never_lost, tc)
 {
+	struct timespec start, now;
 	char c;
 	int go[2], sync[2], status, i, lost, other;
+	time_t budget;
 	pid_t pid;
 
 	helper_path(tc);
+	budget = atoi(atf_tc_get_md_var(tc, "timeout")) / 2;
+	ATF_REQUIRE(budget > 0);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &start));
 	lost = other = 0;
-	for (i = 0; i < ITERATIONS; i++) {
+	for (i = 0;; i++) {
+		ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &now));
+		if (i >= MIN_ITERATIONS && now.tv_sec - start.tv_sec >= budget)
+			break;
 		ATF_REQUIRE(pipe(go) == 0 && pipe(sync) == 0);
 		pid = fork();
 		ATF_REQUIRE(pid >= 0);
@@ -172,10 +198,10 @@ ATF_TC_BODY(sigkill_never_lost, tc)
 		close(go[1]);
 		close(sync[0]);
 	}
-	ATF_CHECK_EQ_MSG(0, lost, "%d of %d SIGKILLs lost", lost,
-	    ITERATIONS);
+	printf("%d iterations\n", i);
+	ATF_CHECK_EQ_MSG(0, lost, "%d of %d SIGKILLs lost", lost, i);
 	ATF_CHECK_EQ_MSG(0, other, "%d of %d processes ended otherwise",
-	    other, ITERATIONS);
+	    other, i);
 }
 
 ATF_TP_ADD_TCS(tp)
