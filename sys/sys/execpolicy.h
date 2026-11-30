@@ -85,13 +85,15 @@ void	exec_hold_drop(struct image_params *imgp);
  * For a phase that posts the exec and waits (decision row 13): the one
  * deadline of the exec, admission and hold together (absolute,
  * sbinuptime()), and the caps: admission reserved the room, the take
- * confirms it (or reserves it for an exec admission let through without a
- * reservation, waiting within the same deadline: EACCES at it, EINTR or
- * ERESTART for a signal), the release gives it back after the wait.
+ * confirms it, refuses an exec whose admission reached the deadline
+ * (EACCES), or reserves for an exec admission let through without room
+ * (counted against the global cap at once, then waiting within the same
+ * deadline for its buckets: EACCES at it or with the global cap full,
+ * EINTR or ERESTART for a signal).  The room is given back by
+ * exec_free_args(), when the exec lets go of its buffer.
  */
 sbintime_t exec_hold_deadline(struct image_params *imgp);
 int	exec_hold_take(struct image_params *imgp);
-void	exec_hold_release(struct image_params *imgp);
 
 /*
  * Whether the guard's decisions are enforced.  Always true except on a

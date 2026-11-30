@@ -326,6 +326,8 @@ The exec guard
 refused the program, attaching it to a Capability Broker was refused,
 the exec could not be held for the guard's decision before its deadline,
 or the process holds the exec guard's queue.
+These are decisions about an image that was found and could run: the
+other errors in this list come first.
 .It Bq Er EPERM
 Attaching the program to a Capability Broker was refused because of an
 open directory the attachment does not allow.

@@ -58,11 +58,13 @@ struct image_args {
 	int fd;			/* file descriptor of the executable */
 	/*
 	 * The exec hold's admission (<sys/execpolicy.h>): the one deadline
-	 * (absolute, sbinuptime(), or 0) and the room reserved under the
-	 * caps (hold_pr non-NULL; hold_uip only for a host process), given
-	 * back after the decision or by exec_free_args().
+	 * (absolute, sbinuptime(), or 0), whether admission reached it
+	 * without room (hold_expired: the take refuses a held exec), and the
+	 * room reserved under the caps (hold_pr non-NULL; hold_uip only for
+	 * a host process), given back by exec_free_args().
 	 */
 	sbintime_t hold_deadline;
+	bool hold_expired;
 	struct uidinfo *hold_uip;
 	struct prison *hold_pr;
 };
@@ -131,7 +133,7 @@ struct image_params {
 	 */
 	uint32_t authority_roles;
 	uint8_t exec_hold_phases;
-	const struct exec_hold_ops *exec_hold_ops[2];
+	const struct exec_hold_ops *exec_hold_ops[2];	/* EXEC_HOLD_NPHASES */
 	bool exec_hold_restart;		/* a phase's ERESTART (also -1, the
 					   activators' "no match") */
 	void *broker_pending;

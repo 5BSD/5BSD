@@ -5026,9 +5026,10 @@ otherwise it is held and posted to the guard
 .El
 .Pp
 An exec that may be held reserves room before it allocates its arguments,
-and keeps it until it is decided:
+and keeps it until it lets go of them, at the end of the exec:
 .Va security.execguard.hold_max
-execs at once in all, at most half the exec-args pool;
+execs at once in all, at most half the exec-args pool, so execs that are
+not held, Core included, always find the other half;
 .Va security.execguard.hold_max_uid
 for one real user id of the host;
 .Va security.execguard.hold_max_host
@@ -5037,19 +5038,34 @@ for the host's processes together;
 for each jail with its subjails (a jailed process counts against its jail
 and every ancestor jail, not against a user id or the host).
 The user and jail caps default to a quarter of
-.Va hold_max ,
-so no user or jail can fill the global cap; the host's defaults to half
-of it, and always to more than a user's, so one host user's held execs
-leave room for the host's other users.
+.Va hold_max
+(at least 2), so no user or jail can fill the global cap; the host's
+defaults to half of it and to at least one more than the user default, so
+one host user's held execs leave room for the host's other users.
+Those relations hold for the defaults only: a
+.Va hold_max_uid
+set at or above
+.Va hold_max_host ,
+or a
+.Va hold_max
+of 2 or less, makes the two equal.
+Lowering
+.Va hold_max
+lowers the three bucket caps to it; raising it again restores none of
+them.
 .Va security.execguard.holds
 counts the reservations.
+.Pp
 An exec without room waits for it, catching signals: with
 .Dv SA_RESTART
 the
 .Xr execve 2
 is restarted, otherwise it fails with
-.Er EINTR ;
-at its deadline it fails with
+.Er EINTR .
+At its deadline it goes on without room: it resolves its image and fails
+with its own error first, as without a guard
+.Pf ( Er ENOENT , ENOTDIR , E2BIG , EFAULT ,
+and so on), and only an exec that would be held is refused, with
 .Er EACCES
 .Pq Va holdcap .
 PID 1, a process excluded when it calls
@@ -5058,16 +5074,21 @@ and an attached process never wait for room at the start; nor, when the
 caps are full, does an exec that a row above runs whatever its image: on
 a test kernel with enforcement off, the guard's child, in a jail the
 watch list does not cover, or while no guard is armed.
-An exec that started without a reservation and is held after all (the
-non-Core exec of an excluded launcher's child, flagged
+An exec that started without room and is held after all (the non-Core
+exec of an excluded launcher's child, flagged
 .Dv DQ_EXEC_F_CORE_LAUNCHER ,
-or a set-id exec of the guard's child) waits for room when it is posted,
-within the same deadline and with the same errors; it waits holding its
-arguments.
+or a set-id exec of the guard's child) reserves when it is posted.
+It already holds its arguments, so it counts against
+.Va hold_max
+at once and fails with
+.Er EACCES
+if that cap is full; otherwise it waits within its deadline for its user,
+host and jail caps, with the same errors.
 One deadline,
 .Va security.execguard.deadline_ms
-from the start of the exec (3 s by default, 100 ms to 30 s), bounds the
-wait for room and the wait for the answer together.
+(3 s by default, 100 ms to 30 s), bounds the wait for room and the wait
+for the answer together; it runs from the start of the exec, or, for an
+exec that started without room, from when it is posted.
 .Pp
 The event is
 .Dv DQ_OP_EXEC_DECIDE

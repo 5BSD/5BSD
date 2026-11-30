@@ -35,15 +35,20 @@
  * the host's.
  *
  * Admission reserves.  exec_hold_admit() waits, catching signals, until
- * the global count and every bucket of the exec have room or the exec's
- * one deadline passes, and takes the room at once, under
- * execguard_admit_mtx, into the exec's image_args.  The room is given back
- * when the decision is over (exec_hold()), or by exec_free_args() for an
- * exec that never reached it, and the release wakes the waiters under the
- * same mutex, so a waiter that tested the counts cannot miss it.  The take
- * at the post (exec_hold_take) only marks the reservation; it reserves
- * there, and can fail (EACCES), only for an exec admitted before a phase
- * became active.
+ * the global count and every bucket of the exec have room, and takes the
+ * room at once, under execguard_admit_mtx, into the exec's image_args.  At
+ * the exec's one deadline it goes on without room instead of failing, so
+ * the exec's own errors (ENOENT, E2BIG, ...) come first; a held exec is
+ * then refused at the take.  The room stays taken while the exec holds its
+ * exec-args buffer: exec_free_args() gives it back, so a held exec counts
+ * through its commit and activation too (an attached exec's served
+ * interpreter lookup included), and the release wakes the waiters under
+ * the same mutex, so a waiter that tested the counts cannot miss it.  The
+ * take at the post (exec_hold_take()) confirms the reservation, refuses an
+ * exec whose admission expired, and reserves for one admission let
+ * through without room; that one already holds a buffer, so it is counted
+ * against the global cap before it waits for its buckets.  The buffers on
+ * the guard's account never exceed hold_max, half the pool.
  */
 
 #include "opt_execpolicy.h"
@@ -246,13 +251,11 @@ execguard_bucket(struct prison *pr)
  * cap only.
  */
 static bool
-execguard_room_locked(struct uidinfo *uip, struct prison *pr)
+execguard_buckets_room_locked(struct uidinfo *uip, struct prison *pr)
 {
 	struct execguard_bucket *b;
 
 	mtx_assert(&execguard_admit_mtx, MA_OWNED);
-	if (execguard_holds >= execguard_hold_max)
-		return (false);
 	if (uip != NULL &&
 	    (u_long)uip->ui_execholds >= execguard_hold_max_uid)
 		return (false);
@@ -267,13 +270,23 @@ execguard_room_locked(struct uidinfo *uip, struct prison *pr)
 	return (true);
 }
 
+static bool
+execguard_room_locked(struct uidinfo *uip, struct prison *pr)
+{
+
+	mtx_assert(&execguard_admit_mtx, MA_OWNED);
+	return (execguard_holds < execguard_hold_max &&
+	    execguard_buckets_room_locked(uip, pr));
+}
+
+/* The buckets of the exec only; the global count is charged apart. */
 static void
-execguard_charge_locked(struct uidinfo *uip, struct prison *pr, int diff)
+execguard_charge_buckets_locked(struct uidinfo *uip, struct prison *pr,
+    int diff)
 {
 	struct execguard_bucket *b;
 
 	mtx_assert(&execguard_admit_mtx, MA_OWNED);
-	execguard_holds += diff;
 	if (uip != NULL)
 		(void)chgexechold(uip, diff, 0);
 	for (; pr != NULL; pr = pr == &prison0 ? NULL : pr->pr_parent) {
@@ -283,6 +296,15 @@ execguard_charge_locked(struct uidinfo *uip, struct prison *pr, int diff)
 		if (b != NULL)
 			b->holds += diff;
 	}
+}
+
+static void
+execguard_charge_locked(struct uidinfo *uip, struct prison *pr, int diff)
+{
+
+	mtx_assert(&execguard_admit_mtx, MA_OWNED);
+	execguard_holds += diff;
+	execguard_charge_buckets_locked(uip, pr, diff);
 }
 
 /* Store a reservation taken under the lock into args, referenced. */
@@ -327,7 +349,7 @@ execguard_sysctl_hold_max(SYSCTL_HANDLER_ARGS)
 	u_int value;
 	int error;
 
-	value = execguard_hold_max;
+	value = atomic_load_int(&execguard_hold_max);
 	error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error != 0 || req->newptr == NULL)
 		return (error);
@@ -360,7 +382,7 @@ execguard_sysctl_bucket_max(SYSCTL_HANDLER_ARGS)
 	int error;
 
 	cap = arg1;
-	value = *cap;
+	value = atomic_load_int(cap);
 	error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error != 0 || req->newptr == NULL)
 		return (error);
@@ -609,16 +631,20 @@ exec_hold_admit_exempt(struct thread *td)
 }
 
 /*
- * Reserve room under every cap of the exec into args, waiting for it until
- * deadline (EACCES, holdcap) and catching signals: ERESTART under
+ * Admission's reservation: room under every cap of the exec, into args,
+ * waiting for it until deadline and catching signals: ERESTART under
  * SA_RESTART, else EINTR (nothing has happened yet, so execve(2) is simply
- * restarted).  ask: admission's form; when the caps are full the phases are
- * asked first whether they will hold this exec at all, and *exemptp is set
- * (nothing reserved) when none will.
+ * restarted).  When the caps are full the phases are first asked whether
+ * they will hold this exec at all; *exemptp is set (nothing reserved) when
+ * none will.  At the deadline it does not fail: it marks the admission
+ * expired and returns 0 with nothing reserved, so the exec goes on to
+ * fail for its own reasons first (a missing image is ENOENT, an argument
+ * list too long E2BIG), and a held exec is refused at the take (EACCES)
+ * only once it is known to be one.
  */
 static int
-execguard_reserve(struct thread *td, struct image_args *args,
-    sbintime_t deadline, bool ask, bool *exemptp)
+execguard_admit_wait(struct thread *td, struct image_args *args,
+    sbintime_t deadline, bool *exemptp)
 {
 	struct uidinfo *uip;
 	struct prison *pr;
@@ -630,10 +656,8 @@ execguard_reserve(struct thread *td, struct image_args *args,
 	pr = td->td_ucred->cr_prison;
 	uip = pr == &prison0 ? td->td_ucred->cr_ruidinfo : NULL;
 	error = 0;
-	asked = !ask;
-	waited = false;
-	if (exemptp != NULL)
-		*exemptp = false;
+	asked = waited = false;
+	*exemptp = false;
 	mtx_lock(&execguard_admit_mtx);
 	for (;;) {
 		if (execguard_room_locked(uip, pr)) {
@@ -662,14 +686,15 @@ execguard_reserve(struct thread *td, struct image_args *args,
 		error = msleep_sbt(&execguard_admit, &execguard_admit_mtx,
 		    PCATCH, "exadmit", deadline, 0, C_ABSOLUTE);
 		if (error == EWOULDBLOCK) {
-			error = EACCES;
+			args->hold_expired = true;
+			error = 0;
 			break;
 		}
 		if (error != 0)
 			break;			/* EINTR or ERESTART */
 	}
 	mtx_unlock(&execguard_admit_mtx);
-	if (error == 0)
+	if (error == 0 && !args->hold_expired)
 		execguard_reserved(args, uip, pr);
 	if (waited)
 		SDT_PROBE2(execguard, , , admit__done, p->p_pid, error);
@@ -681,14 +706,14 @@ execguard_reserve(struct thread *td, struct image_args *args,
  * waits holding one.  Returns at once when no phase is active, for PID 1,
  * a process excluded now and an attached one (4.8.4), and, when the caps
  * are full, for an exec no phase will hold (exec_hold_admit_exempt()).
- * Otherwise it reserves room (execguard_reserve()).  The deadline set here
- * is the one the decision posts with.
+ * Otherwise it reserves room (execguard_admit_wait()), waiting until the
+ * exec's one deadline, set here, which the decision posts with; an
+ * admission that reaches it goes on without room (see there).
  *
  * A process excluded now is not necessarily a Core exec: the child of an
  * excluded launcher keeps P2_CAP_EXCLUDED until its exec says otherwise
  * (cap_will_exclude, known only once the image is), and its non-Core exec
- * is posted (DQ_EXEC_F_CORE_LAUNCHER).  It reserves at the take instead,
- * waiting there within the same deadline.
+ * is posted (DQ_EXEC_F_CORE_LAUNCHER).  It reserves at the take instead.
  */
 int
 exec_hold_admit(struct thread *td, struct image_args *args)
@@ -698,6 +723,7 @@ exec_hold_admit(struct thread *td, struct image_args *args)
 	bool exempt;
 
 	args->hold_deadline = 0;
+	args->hold_expired = false;
 	args->hold_uip = NULL;
 	args->hold_pr = NULL;
 	if (__predict_true(!exec_hold_active()))
@@ -710,9 +736,14 @@ exec_hold_admit(struct thread *td, struct image_args *args)
 	deadline = sbinuptime() +
 	    (sbintime_t)atomic_load_int(&execguard_deadline_ms) * SBT_1MS;
 	args->hold_deadline = deadline;
-	return (execguard_reserve(td, args, deadline, true, &exempt));
+	return (execguard_admit_wait(td, args, deadline, &exempt));
 }
 
+/*
+ * The exec's one deadline: admission's, or, for an exec admission let
+ * through at once, set at the post (4.8.4: "0 when admission returned at
+ * once and then set at row 13").
+ */
 sbintime_t
 exec_hold_deadline(struct image_params *imgp)
 {
@@ -727,33 +758,65 @@ exec_hold_deadline(struct image_params *imgp)
 }
 
 /*
- * The caps at the post (row 13).  Admission reserved the room; an exec
- * that admission let through without a reservation reserves it here,
- * waiting for room within the same deadline as admission would have: a
- * process excluded now whose exec is not Core (an excluded launcher's
- * child), an exec admission found exempt that is held after all (a set-id
- * exec of the guard's child), one admitted before the phase was active.
- * This wait holds the exec-args buffer, which admission's does not; the
- * global cap keeps half the pool for unheld execs either way.
+ * The caps at the post (row 13).  An exec admission reserved for has its
+ * room.  One whose admission reached the deadline is refused at once
+ * (EACCES, holdcap).  One admission let through without a reservation (a
+ * process excluded now whose exec is not Core, an excluded launcher's
+ * child; an exec admission found exempt that is held after all, a set-id
+ * exec of the guard's child; one admitted before the phase was active)
+ * reserves here.  It already holds its exec-args buffer, so it takes one
+ * unit of the global count at once, before it sleeps, and waits within
+ * the exec's deadline only for its uid, host and jail buckets: every
+ * buffer on the guard's account is counted, waiting or held, and the
+ * global cap (half the pool) keeps the other half for unheld execs, Core
+ * included.  It fails with EACCES at once when the global cap itself is
+ * full, and at the deadline; a signal is EINTR, or ERESTART under
+ * SA_RESTART.  The unit is given back on every failure.
  */
 int
 exec_hold_take(struct image_params *imgp)
 {
 	struct image_args *args;
+	struct uidinfo *uip;
+	struct prison *pr;
+	struct thread *td;
+	sbintime_t deadline;
+	int error;
 
 	args = imgp->args;
 	if (args->hold_pr != NULL)
 		return (0);
-	return (execguard_reserve(curthread, args, exec_hold_deadline(imgp),
-	    false, NULL));
-}
-
-/* The decision's wait is over: the room goes back at once. */
-void
-exec_hold_release(struct image_params *imgp)
-{
-
-	exec_hold_unreserve(imgp->args);
+	if (args->hold_expired)
+		return (EACCES);
+	td = curthread;
+	pr = td->td_ucred->cr_prison;
+	uip = pr == &prison0 ? td->td_ucred->cr_ruidinfo : NULL;
+	deadline = exec_hold_deadline(imgp);
+	error = 0;
+	mtx_lock(&execguard_admit_mtx);
+	if (execguard_holds >= execguard_hold_max) {
+		mtx_unlock(&execguard_admit_mtx);
+		return (EACCES);
+	}
+	execguard_holds++;
+	while (!execguard_buckets_room_locked(uip, pr)) {
+		error = msleep_sbt(&execguard_admit, &execguard_admit_mtx,
+		    PCATCH, "exadmit", deadline, 0, C_ABSOLUTE);
+		if (error == EWOULDBLOCK)
+			error = EACCES;
+		if (error != 0)
+			break;
+	}
+	if (error == 0)
+		execguard_charge_buckets_locked(uip, pr, 1);
+	else {
+		execguard_holds--;
+		wakeup(&execguard_admit);
+	}
+	mtx_unlock(&execguard_admit_mtx);
+	if (error == 0)
+		execguard_reserved(args, uip, pr);
+	return (error);
 }
 
 /*
@@ -772,12 +835,8 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 	bool keep;
 
 	imgp->imgp_flags |= IMGP_EXEC_HELD_DECIDED;
-	if (__predict_true(!exec_hold_active())) {
-		/* The phase went inactive since admission reserved. */
-		if (__predict_false(imgp->args->hold_pr != NULL))
-			exec_hold_unreserve(imgp->args);
+	if (__predict_true(!exec_hold_active()))
 		return (0);
-	}
 	error = 0;
 	for (phase = 0; phase < EXEC_HOLD_NPHASES && error == 0; phase++) {
 		s = &exec_hold_slots[phase];
@@ -804,8 +863,10 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 		} else
 			exec_hold_slot_leave(s);
 	}
-	/* Every phase has decided: the room admission reserved goes back. */
-	exec_hold_unreserve(imgp->args);
+	/*
+	 * The room stays taken until exec_free_args(): the exec keeps its
+	 * buffer through the commit and the activation.
+	 */
 	/*
 	 * ERESTART is -1, which do_execve() reads from an activator as "no
 	 * match": the flag tells it this is the restart of a held exec.

@@ -1465,9 +1465,15 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 	}
 
 	/*
-	 * Row 13: the caps, then the post.  The take waits for room within
-	 * the exec's deadline when admission reserved none (EACCES at it); a
-	 * signal there ends the exec as one during the wait below does.
+	 * Row 13: the caps, then the post.  The take refuses an exec whose
+	 * admission reached the deadline (EACCES, holdcap), and for one that
+	 * admission let through without room counts it against the global
+	 * cap at once and waits within the deadline for its buckets (EACCES
+	 * at the deadline or with the global cap full); a signal there ends
+	 * the exec as one during the wait below does.  The wait holds gq's
+	 * reference, which only keeps the queue's memory: a guard that dies
+	 * meanwhile fails its pending decisions, whose room going back wakes
+	 * this wait.
 	 */
 	error = exec_hold_take(imgp);
 	if (error == EINTR || error == ERESTART) {
@@ -1495,7 +1501,6 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 	error = dq_event_post_wait_exec(gq, body, len, td, deadline, xh,
 	    &reply, &event);
 	free(body, M_DQ);
-	exec_hold_release(imgp);
 	dq_reply_free(reply);
 	xa = NULL;
 	if (error == 0) {
