@@ -54,6 +54,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 #include <sys/procdesc.h>
@@ -1718,6 +1719,15 @@ ATF_TC_BODY(registered_exec_attributed, tc)
 	(void)close(issuer);
 }
 
+/* A zero-length adjtime(2) slew: needs PRIV_ADJTIME, changes nothing. */
+static int
+null_adjtime(void)
+{
+	struct timeval delta = { 0, 0 };
+
+	return (adjtime(&delta, NULL) == -1 ? errno : 0);
+}
+
 /* Connect to the system service and claim the clock gate. */
 static int
 claim_clock(void)
@@ -1777,8 +1787,10 @@ clock_child(int grant, uid_t uid, int image_fd, int report, int gate)
  * mac_ntpd clock delegation.  While the clock gate is claimed, the
  * delegated uid may slew only from an image pinned in its valid grant:
  * granted, then revoked while the image runs; and refused with no grant
- * and in an image the grant does not pin.  Needs mac_ntpd(4), preloaded
- * (late kldload is refused): DEFERRED_GUEST_SETUP otherwise.
+ * and in an image the grant does not pin.  The case takes the gate itself:
+ * it expects the stack tier, where no plane holds it, and defers when the
+ * gate is already claimed (a live plane).  Needs mac_ntpd(4) preloaded
+ * (late kldload is refused) and enabled: DEFERRED_GUEST_SETUP otherwise.
  */
 ATF_TC(clock_delegation);
 ATF_TC_HEAD(clock_delegation, tc)
@@ -1793,7 +1805,7 @@ ATF_TC_BODY(clock_delegation, tc)
 {
 	char pinned[MAXPATHLEN], other[MAXPATHLEN];
 	size_t len;
-	int claim, gate[2], grant, image, issuer, oimage, p[2], uid, v;
+	int claim, enabled, gate[2], grant, image, issuer, oimage, p[2], uid, v;
 	pid_t pid;
 
 	issuer = require_issuer(tc);
@@ -1802,12 +1814,21 @@ ATF_TC_BODY(clock_delegation, tc)
 	    uid <= 0)
 		atf_tc_skip("DEFERRED_GUEST_SETUP: mac_ntpd(4) is not loaded "
 		    "with a delegate uid (preload mac_ntpd_load=\"YES\")");
+	len = sizeof(enabled);
+	if (sysctlbyname("security.mac.ntpd.enabled", &enabled, &len, NULL,
+	    0) != 0 || enabled == 0)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: mac_ntpd(4) is disabled "
+		    "(security.mac.ntpd.enabled=0): it delegates no uid");
+	if (null_adjtime() != 0)
+		atf_tc_skip("DEFERRED_STACK_TIER: the clock gate is already "
+		    "claimed (a live plane): this case claims it itself");
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
 	copy_image(tc, OTHER_IMAGE, other, sizeof(other));
 	image = open_image(pinned);
 	oimage = open_image(other);
 	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
 	claim = claim_clock();
+	ROW("root, the gate claimed", null_adjtime(), EPERM);
 
 	/* Granted, then revoked while the pinned image runs. */
 	grant = pinned_grant(issuer, image);

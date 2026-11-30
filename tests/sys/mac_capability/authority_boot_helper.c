@@ -1,6 +1,12 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
-/* VM-only PID 1 fixture. No production issuer bypass is used by these tests. */
+/*
+ * VM-only PID 1 fixture. No production issuer bypass is used by these tests.
+ * Booted as init by tools/test/software-authority/run-kernel.py, not by
+ * vm-provider.sh.  Its LA1 conversion to auth_*(2) (launch-authority-reshape.md
+ * section 7) has been compiled but never executed: see
+ * 5bsd-issues/2026-11-30-authority-boot-helper-la1-conversion-unexecuted.md.
+ */
 #include <sys/param.h>
 #include <sys/jail.h>
 #include <sys/types.h>
