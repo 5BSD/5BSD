@@ -9817,6 +9817,19 @@ dtrace_action_panic(dtrace_ecb_t *ecb)
 	    probe->dtpr_func, probe->dtpr_name, (void *)ecb);
 }
 
+#ifndef illumos
+/*
+ * raise() and stop() act on user processes: a kernel thread never checks for
+ * signals on its way to user mode, as on illumos.
+ */
+static bool
+dtrace_signal_action_ignored(void)
+{
+	return ((curthread->td_pflags & TDP_KTHREAD) != 0 ||
+	    (curproc->p_flag & P_SYSTEM) != 0);
+}
+#endif
+
 static void
 dtrace_action_raise(uint64_t sig)
 {
@@ -9839,10 +9852,17 @@ dtrace_action_raise(uint64_t sig)
 	curthread->t_sig_check = 1;
 	aston(curthread);
 #else
-	struct proc *p = curproc;
-	PROC_LOCK(p);
-	kern_psignal(p, sig);
-	PROC_UNLOCK(p);
+	/*
+	 * As on illumos, probe context only records the request (queue depth
+	 * of 1); the thread sends it at its next signal check,
+	 * sig_dtrace_post().  kern_psignal() here would take the process
+	 * lock and fire proc:::signal-send.
+	 */
+	if (sig == 0 || dtrace_signal_action_ignored())
+		return;
+	if (curthread->td_dtrace_sig == 0)
+		curthread->td_dtrace_sig = (u_char)sig;
+	ast_sched_curthread_nolock(TDA_SIG);
 #endif
 }
 
@@ -9859,10 +9879,11 @@ dtrace_action_stop(void)
 		aston(curthread);
 	}
 #else
-	struct proc *p = curproc;
-	PROC_LOCK(p);
-	kern_psignal(p, SIGSTOP);
-	PROC_UNLOCK(p);
+	/* See dtrace_action_raise(). */
+	if (dtrace_signal_action_ignored())
+		return;
+	curthread->td_dtrace_stop = 1;
+	ast_sched_curthread_nolock(TDA_SIG);
 #endif
 }
 
@@ -12857,6 +12878,16 @@ dtrace_instr_excluded(const char *name)
 	 */
 	if (strncmp(name, "__msan", 6) == 0 ||
 	    strncmp(name, "kmsan_", 6) == 0)
+		return (1);
+
+	/*
+	 * Nor the KASAN and KCSAN runtimes: their atomic(9) interceptors are
+	 * called in probe context (ast_sched_curthread_nolock()).
+	 */
+	if (strncmp(name, "__asan", 6) == 0 ||
+	    strncmp(name, "kasan_", 6) == 0 ||
+	    strncmp(name, "__tsan", 6) == 0 ||
+	    strncmp(name, "kcsan_", 6) == 0)
 		return (1);
 
 #if defined(__aarch64__) || defined(__riscv)

@@ -263,7 +263,7 @@ struct thread {
 /* Cleared during fork1(), thread_create(), or kthread_add(). */
 #define	td_startzero td_flags
 	int		td_flags;	/* (t) TDF_* flags. */
-	int		td_ast;		/* (t) TDA_* indicators */
+	int		td_ast;		/* (t) TDA_* indicators, atomic */
 	int		td_inhibitors;	/* (t) Why can not run. */
 	int		td_pflags;	/* (k) Private thread (TDP_*) flags. */
 	int		td_pflags2;	/* (k) Private thread (TDP2_*) flags. */
@@ -273,7 +273,8 @@ struct thread {
 	const char	*td_wmesg;	/* (t) Reason for sleep. */
 	volatile u_char td_owepreempt;  /* (k*) Preempt on last critical_exit */
 	u_char		td_tsqueue;	/* (t) Turnstile queue blocked on. */
-	u_char		_td_pad0[2];	/* Available. */
+	u_char		td_dtrace_sig;	/* (k) Signal DTrace raise() asked for. */
+	u_char		td_dtrace_stop;	/* (k) DTrace stop() was asked for. */
 	int		td_locks;	/* (k) Debug: count of non-spin locks */
 	int		td_rw_rlocks;	/* (k) Count of rwlock read locks. */
 	int		td_sx_slocks;	/* (k) Count of sx shared locks. */
@@ -1252,6 +1253,14 @@ void	ast_sched_locked(struct thread *td, int tda);
 void	ast_sched_mask(struct thread *td, int ast);
 void	ast_sched(struct thread *td, int tda);
 void	ast_unsched_locked(struct thread *td, int tda);
+
+/*
+ * Schedule an AST for curthread without a lock, from DTrace probe context;
+ * every writer of td_ast updates it atomically.  A macro, so that fbt has no
+ * function to instrument in probe context.
+ */
+#define	ast_sched_curthread_nolock(tda)					\
+	atomic_set_int((volatile u_int *)&curthread->td_ast, TDAI(tda))
 
 struct	thread *choosethread(void);
 int	cr_bsd_visible(struct ucred *u1, struct ucred *u2);

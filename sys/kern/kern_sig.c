@@ -310,6 +310,7 @@ ast_sig(struct thread *td, int tda)
 	    !SIGISEMPTY(p->p_siglist)) {
 		sigfastblock_fetch(td);
 		PROC_LOCK(p);
+		sig_dtrace_post(td);
 		old_boundary = ~TDB_BOUNDARY | (td->td_dbgflags & TDB_BOUNDARY);
 		td->td_dbgflags |= TDB_BOUNDARY;
 		mtx_lock(&p->p_sigacts->ps_mtx);
@@ -3559,6 +3560,57 @@ postsig(int sig)
 	return (1);
 }
 
+/*
+ * Send what DTrace's raise() and stop() asked for in probe context, where no
+ * signal can be sent (dtrace_action_raise()).  The action records the
+ * request in the thread and schedules TDA_SIG; the thread calls this, with
+ * its process locked, at every check that acts on TDA_SIG, and in exit1()
+ * and kern_thr_exit(), whose ast_kclear() drops TDA_SIG.  sleepq_switch()
+ * sends an interruptible sleep back to its check for a request made after
+ * it.
+ *
+ * A probe can fire on this thread between the load and the clear of a
+ * request.  The actions set td_dtrace_sig only while it is clear and set
+ * td_dtrace_stop only to 1, so such a request is the one in hand or is left
+ * in place with TDA_SIG set again.
+ */
+void
+sig_dtrace_post(struct thread *td)
+{
+#ifdef KDTRACE_HOOKS
+	struct proc *p;
+	u_char sig, stop;
+
+	p = td->td_proc;
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	MPASS(td == curthread);
+
+	sig = atomic_load_char(&td->td_dtrace_sig);
+	stop = atomic_load_char(&td->td_dtrace_stop);
+	if (sig == 0 && stop == 0)
+		return;
+	if (sig != 0)
+		atomic_store_char(&td->td_dtrace_sig, 0);
+	if (stop != 0)
+		atomic_store_char(&td->td_dtrace_stop, 0);
+
+	/* An exiting process does not run user code again. */
+	if ((p->p_flag & P_WEXIT) != 0)
+		return;
+	if (sig != 0)
+		kern_psignal(p, sig);
+	if (stop != 0) {
+		kern_psignal(p, SIGSTOP);
+		/*
+		 * A stop() made while this SIGSTOP was sent, by
+		 * proc:::signal-send, asks for the stop just sent: it does
+		 * not stop the process again after SIGCONT.
+		 */
+		atomic_store_char(&td->td_dtrace_stop, 0);
+	}
+#endif
+}
+
 int
 sig_ast_checksusp(struct thread *td)
 {
@@ -3639,6 +3691,7 @@ sig_intr(void)
 	p = td->td_proc;
 
 	PROC_LOCK(p);
+	sig_dtrace_post(td);
 	ret = sig_ast_checksusp(td);
 	/*
 	 * Not about to sleep: the thread cannot be stopped in place and
@@ -3667,6 +3720,7 @@ curproc_sigkilled(void)
 
 	p = td->td_proc;
 	PROC_LOCK(p);
+	sig_dtrace_post(td);
 	ps = p->p_sigacts;
 	mtx_lock(&ps->ps_mtx);
 	res = SIGISMEMBER(td->td_sigqueue.sq_signals, SIGKILL) ||

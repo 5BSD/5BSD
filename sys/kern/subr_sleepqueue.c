@@ -172,7 +172,9 @@ static int	sleepq_init(void *mem, int size, int flags);
 static void	sleepq_resume_thread(struct sleepqueue *sq, struct thread *td,
 		    int pri, int srqflags);
 static void	sleepq_remove_thread(struct sleepqueue *sq, struct thread *td);
-static void	sleepq_switch(const void *wchan, int pri, bool suspend);
+struct sleepq_dtrace_seen;
+static bool	sleepq_switch(const void *wchan, int pri, bool suspend,
+		    struct sleepq_dtrace_seen *seen);
 static void	sleepq_timeout(void *arg);
 
 SDT_PROBE_DECLARE(sched, , , sleep);
@@ -432,6 +434,44 @@ sleepq_sleepcnt(const void *wchan, int queue)
 	return (sq->sq_blockedcnt[queue]);
 }
 
+/*
+ * The DTrace raise() and stop() requests that one interruptible sleep went
+ * back to its signal check for.  A request made after the check is a new one
+ * if it names a stop or a signal not seen before in this sleep; one already
+ * seen was posted by an earlier pass, so making it again (a probe that fires
+ * on every attempt to sleep) adds nothing: the stop or the signal is pending
+ * already, or was ignored.  Each retry adds a stop or one of fewer than NSIG
+ * signals, so the retries end.
+ */
+struct sleepq_dtrace_seen {
+	uint32_t	sigs;
+	bool		stop;
+};
+_Static_assert(NSIG <= 32, "sleepq_dtrace_seen.sigs holds a bit per signal");
+
+static bool
+sleepq_dtrace_new_request(struct thread *td, struct sleepq_dtrace_seen *seen)
+{
+#ifdef KDTRACE_HOOKS
+	u_char sig;
+	bool new;
+
+	new = false;
+	if (atomic_load_char(&td->td_dtrace_stop) != 0 && !seen->stop) {
+		seen->stop = true;
+		new = true;
+	}
+	sig = atomic_load_char(&td->td_dtrace_sig);
+	if (sig != 0 && (seen->sigs & (1u << sig)) == 0) {
+		seen->sigs |= 1u << sig;
+		new = true;
+	}
+	return (new);
+#else
+	return (false);
+#endif
+}
+
 static int
 sleepq_check_ast_sc_locked(struct thread *td, struct sleepqueue_chain *sc)
 {
@@ -461,6 +501,7 @@ sleepq_check_ast_sc_locked(struct thread *td, struct sleepqueue_chain *sc)
 	CTR3(KTR_PROC, "sleepq catching signals: thread %p (pid %ld, %s)",
 	    (void *)td, (long)p->p_pid, td->td_name);
 	PROC_LOCK(p);
+	sig_dtrace_post(td);
 
 	/*
 	 * Check for suspension first. Checking for signals and then
@@ -542,13 +583,16 @@ sleepq_catch_signals(const void *wchan, int pri)
 	struct thread *td;
 	struct sleepqueue_chain *sc;
 	struct sleepqueue *sq;
+	struct sleepq_dtrace_seen seen;
 	int ret;
 
 	sc = SC_LOOKUP(wchan);
 	mtx_assert(&sc->sc_lock, MA_OWNED);
 	MPASS(wchan != NULL);
 	td = curthread;
+	memset(&seen, 0, sizeof(seen));
 
+again:
 	ret = sleepq_check_ast_sc_locked(td, sc);
 	THREAD_LOCK_ASSERT(td, MA_OWNED);
 	mtx_assert(&sc->sc_lock, MA_OWNED);
@@ -556,16 +600,19 @@ sleepq_catch_signals(const void *wchan, int pri)
 	if (ret == 0) {
 		/*
 		 * No pending signals and no suspension requests found.
-		 * Switch the thread off the cpu.
+		 * Switch the thread off the cpu, unless DTrace's raise() or
+		 * stop() made a new request after the check (from
+		 * sched:::sleep, say): then check again.
 		 */
-		sleepq_switch(wchan, pri, false);
+		if (sleepq_switch(wchan, pri, false, &seen))
+			goto again;
 	} else if (ret == TDSC_INPLACE) {
 		/*
 		 * Sleep stopped, as a thread the stop found asleep; the
 		 * sleep's result is read as for any other sleep.
 		 */
 		PROC_SLOCK_ASSERT(td->td_proc, MA_OWNED);
-		sleepq_switch(wchan, pri, true);
+		sleepq_switch(wchan, pri, true, NULL);
 		ret = 0;
 	} else {
 		/*
@@ -621,9 +668,14 @@ sleepq_suspend_awake(struct sleepqueue_chain *sc, struct thread *td)
  * then held on entry (sleepq_check_ast_sc_locked()) and released.
  *
  * The thread lock is required on entry and is no longer held on return.
+ * With seen (an interruptible sleep, from sleepq_catch_signals()), returns
+ * true without sleeping when DTrace's raise() or stop() made a new request
+ * after the signal check (sleepq_dtrace_new_request()): the thread is still
+ * queued and holds the chain lock, as sleepq_check_ast_sc_locked() expects.
  */
-static void
-sleepq_switch(const void *wchan, int pri, bool suspend)
+static bool
+sleepq_switch(const void *wchan, int pri, bool suspend,
+    struct sleepq_dtrace_seen *seen)
 {
 	struct sleepqueue_chain *sc;
 	struct sleepqueue *sq;
@@ -644,11 +696,11 @@ sleepq_switch(const void *wchan, int pri, bool suspend)
 	if (td->td_sleepqueue != NULL) {
 		if (suspend) {
 			sleepq_suspend_awake(sc, td);
-			return;
+			return (false);
 		}
 		mtx_unlock_spin(&sc->sc_lock);
 		thread_unlock(td);
-		return;
+		return (false);
 	}
 
 	/*
@@ -680,11 +732,11 @@ sleepq_switch(const void *wchan, int pri, bool suspend)
 		sleepq_remove_thread(sq, td);
 		if (suspend) {
 			sleepq_suspend_awake(sc, td);
-			return;
+			return (false);
 		}
 		mtx_unlock_spin(&sc->sc_lock);
 		thread_unlock(td);
-		return;
+		return (false);
 	}
 #ifdef SLEEPQUEUE_PROFILING
 	if (prof_enabled)
@@ -692,8 +744,12 @@ sleepq_switch(const void *wchan, int pri, bool suspend)
 #endif
 	MPASS(td->td_sleepqueue == NULL);
 	sched_sleep(td, pri);
-	thread_lock_set(td, &sc->sc_lock);
 	SDT_PROBE0(sched, , , sleep);
+	if (seen != NULL && sleepq_dtrace_new_request(td, seen)) {
+		thread_unlock(td);
+		return (true);
+	}
+	thread_lock_set(td, &sc->sc_lock);
 	TD_SET_SLEEPING(td);
 	if (suspend) {
 		/*
@@ -710,6 +766,7 @@ sleepq_switch(const void *wchan, int pri, bool suspend)
 	KASSERT(TD_IS_RUNNING(td), ("running but not TDS_RUNNING"));
 	CTR3(KTR_PROC, "sleepq resume: thread %p (pid %ld, %s)",
 	    (void *)td, (long)td->td_proc->p_pid, (void *)td->td_name);
+	return (false);
 }
 
 /*
@@ -757,7 +814,7 @@ sleepq_wait(const void *wchan, int pri)
 	td = curthread;
 	MPASS(!(td->td_flags & TDF_SINTR));
 	thread_lock(td);
-	sleepq_switch(wchan, pri, false);
+	sleepq_switch(wchan, pri, false, NULL);
 }
 
 /*
@@ -788,7 +845,7 @@ sleepq_timedwait(const void *wchan, int pri)
 	MPASS(!(td->td_flags & TDF_SINTR));
 
 	thread_lock(td);
-	sleepq_switch(wchan, pri, false);
+	sleepq_switch(wchan, pri, false, NULL);
 
 	return (sleepq_check_timeout());
 }

@@ -243,7 +243,7 @@ ast_sched_locked(struct thread *td, int tda)
 	THREAD_LOCK_ASSERT(td, MA_OWNED);
 	MPASS(tda < TDA_MAX);
 
-	td->td_ast |= TDAI(tda);
+	atomic_set_int((volatile u_int *)&td->td_ast, TDAI(tda));
 }
 
 void
@@ -252,7 +252,7 @@ ast_unsched_locked(struct thread *td, int tda)
 	THREAD_LOCK_ASSERT(td, MA_OWNED);
 	MPASS(tda < TDA_MAX);
 
-	td->td_ast &= ~TDAI(tda);
+	atomic_clear_int((volatile u_int *)&td->td_ast, TDAI(tda));
 }
 
 void
@@ -267,7 +267,7 @@ void
 ast_sched_mask(struct thread *td, int ast)
 {
 	thread_lock(td);
-	td->td_ast |= ast;
+	atomic_set_int((volatile u_int *)&td->td_ast, ast);
 	thread_unlock(td);
 }
 
@@ -307,8 +307,7 @@ ast_handler(struct thread *td, struct trapframe *framep, bool dtor)
 		 * ast() will be called again.
 		 */
 		thread_lock(td);
-		td_ast = td->td_ast;
-		td->td_ast = 0;
+		td_ast = atomic_readandclear_int((volatile u_int *)&td->td_ast);
 		thread_unlock(td);
 	} else {
 		/*
