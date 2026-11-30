@@ -55,6 +55,7 @@ ATF_TESTS_C+=	dq_ptrace_test
 ATF_TESTS_C+=	dq_execpin_test
 ATF_TESTS_C+=	dq_present_test
 ATF_TESTS_C+=	dq_execguard_test
+ATF_TESTS_C+=	dq_abi_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -206,6 +207,10 @@ SRCS.dqtree=	dqtree.c
 MAN.dqtree=
 BINDIR.dqtree=	${TESTSDIR}
 ${PACKAGE}FILES+=	dqtree.expected
+
+# dq_abi_test:errset_matrix's oracle, generated from the reviewed errno
+# sets (sys/dev/dq/dq_errsets_audit.txt) by tools/dq/errset-audit.sh.
+${PACKAGE}FILES+=	dq_errsets.expected
 
 # dq_exec_test's dynamic image (copied into a served tree).
 PROGS+=		dq_exec_helper

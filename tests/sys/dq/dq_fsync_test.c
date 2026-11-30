@@ -127,8 +127,8 @@ ATF_TC(fsync_errors);
 ATF_TC_HEAD(fsync_errors, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "an allowed errno reaches the "
-	    "caller (EINVAL, ENOSPC); one outside FSYNC's allow-list (EPERM) "
-	    "arrives as EIO");
+	    "caller (EINVAL, ENOSPC, and EPERM, an nfsclient deferred write "
+	    "error); one outside FSYNC's allow-list (ENOTTY) arrives as EIO");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(fsync_errors, tc)
@@ -163,7 +163,12 @@ ATF_TC_BODY(fsync_errors, tc)
 	memset(&r, 0, sizeof(r));
 	dqt_run_child(child_fsyncs, &o->fd, &r, sizeof(r));
 	ATF_CHECK_EQ(ENOSPC, r.fsync.err);
+	/* D191 review 2 (A4): ncl_flush returns a write RPC's EPERM. */
 	dqt_object_serve_errno(&c, o, EPERM);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_fsyncs, &o->fd, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.fsync.err);
+	dqt_object_serve_errno(&c, o, ENOTTY);
 	memset(&r, 0, sizeof(r));
 	dqt_run_child(child_fsyncs, &o->fd, &r, sizeof(r));
 	ATF_CHECK_EQ(EIO, r.fsync.err);

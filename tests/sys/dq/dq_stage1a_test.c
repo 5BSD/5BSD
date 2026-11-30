@@ -156,7 +156,8 @@ struct setattr_res {
 };
 
 /*
- * As root and owner, set-id bits (the identity rule, I3); then as an
+ * As root and owner, set-id bits: posted (D195: ufs_chmod's rules, which
+ * root passes), and the memory controller's EIO is the answer; then as an
  * unprivileged non-owner (uid nobody against an identity owned by
  * root), and as the owner (uid nobody against the second object, owned by
  * nobody) trying a system flag: refused by the kernel, no event.
@@ -168,7 +169,7 @@ child_setattr_unpriv(void *arg, void *result)
 	struct setattr_res *r = result;
 	struct timespec ts[2];
 
-	/* Root, the owner: only the identity rule refuses (I3). */
+	/* Root, the owner: posted, the controller answers (D195). */
 	r->setuid_bit.rv = fchmod(fds[0], 04644);
 	r->setuid_bit.err = r->setuid_bit.rv == -1 ? errno : 0;
 	r->setgid_bit.rv = fchmod(fds[0], 02644);
@@ -195,9 +196,10 @@ ATF_TC(setattr_local_refusals);
 ATF_TC_HEAD(setattr_local_refusals, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "the attribute calls the kernel refuses "
-	    "before any SETATTR: set-id bits (EPERM, I3), a non-owner without "
-	    "privilege (EPERM), a system flag without privilege (EPERM); "
-	    "served SETATTR is dq_setattr_test's");
+	    "before any SETATTR: a non-owner without privilege (EPERM), a "
+	    "system flag without privilege (EPERM); root's set-id bits are "
+	    "posted (D195) and get the controller's answer; served SETATTR "
+	    "is dq_setattr_test's");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(setattr_local_refusals, tc)
@@ -236,14 +238,20 @@ ATF_TC_BODY(setattr_local_refusals, tc)
 	ATF_CHECK_EQ(EPERM, r.chflags.err);
 	ATF_CHECK_EQ(-1, r.sfflags.rv);
 	ATF_CHECK_EQ(EPERM, r.sfflags.err);
+	/* The memory controller answers every SETATTR EIO. */
 	ATF_CHECK_EQ(-1, r.setuid_bit.rv);
-	ATF_CHECK_EQ(EPERM, r.setuid_bit.err);
+	ATF_CHECK_EQ(EIO, r.setuid_bit.err);
 	ATF_CHECK_EQ(-1, r.setgid_bit.rv);
-	ATF_CHECK_EQ(EPERM, r.setgid_bit.err);
-	/* The identity is untouched and nothing was posted. */
+	ATF_CHECK_EQ(EIO, r.setgid_bit.err);
+	/* The identity is untouched; only the two set-id calls posted. */
 	ATF_REQUIRE_EQ(0, fstat(f.o->fd, &after));
 	dqt_check_stat_eq(&after, &before);
-	teardown(&f);
+	dqt_lock(&f.c);
+	ATF_CHECK_EQ(2, f.c.events[DQ_OP_SETATTR]);
+	ATF_CHECK_EQ(2, f.c.records);
+	dqt_unlock(&f.c);
+	dqt_fini(&f.c);
+	(void)close(f.oracle);
 }
 
 ATF_TC(fsync_ok);

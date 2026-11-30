@@ -518,7 +518,7 @@ c_mutate(struct srv *s, int *r)
 	r[7] = DQT_ERRNO_OF(chmod(a, 0600));
 	r[8] = DQT_ERRNO_OF(truncate(a, 3));
 	r[9] = DQT_ERRNO_OF(utimes(a, NULL));
-	/* Set-id bits never reach a served identity (I3): EPERM. */
+	/* Set-id bits may be presented (D195): root's chmod applies. */
 	r[10] = DQT_ERRNO_OF(chmod(a, 04600));
 	/* A rename across the prefix: EXDEV. */
 	r[11] = DQT_ERRNO_OF(rename(a, "/tmp/dq_served_outside"));
@@ -537,20 +537,21 @@ ATF_TC_BODY(mutate_ok, tc)
 	run_child(&s, c_mutate, r);
 	for (i = 0; i <= 9; i++)
 		ATF_CHECK_EQ_MSG(0, r[i], "step %d: %s", i, strerror(r[i]));
-	ATF_CHECK_EQ(EPERM, r[10]);
+	ATF_CHECK_EQ(0, r[10]);
 	ATF_CHECK_EQ(EXDEV, r[11]);
 	ATF_CHECK(lstat("backing/m", &st) != 0);
 	ATF_CHECK(lstat("backing/f", &st) == 0 && S_ISFIFO(st.st_mode));
 	ATF_CHECK(lstat("backing/c", &st) != 0);
 	ATF_CHECK(readlink("backing/s", buf, sizeof(buf)) == 11);
 	ATF_CHECK(stat("backing/a", &st) == 0 && st.st_size == 3 &&
-	    (st.st_mode & 07777) == 0600);
+	    (st.st_mode & 07777) == 04600);
 	i = srv_find(&s, DQ_ROP_SETATTR, "/a");
 	ATF_REQUIRE(i >= 0);
 	ATF_CHECK(s.seen[i].has_setattr);
-	/* The set-id chmod withholds OK (FD then gives EPERM). */
+	/* The set-id chmod offers OK as any chmod does (D195). */
 	ATF_CHECK_EQ(DQ_RACCEPT(DQ_RESOLVE_PASS) | DQ_RACCEPT(DQ_RESOLVE_FD) |
-	    DQ_RACCEPT(DQ_RESOLVE_REAL), s.seen[i].accept);
+	    DQ_RACCEPT(DQ_RESOLVE_OK) | DQ_RACCEPT(DQ_RESOLVE_REAL),
+	    s.seen[i].accept);
 	ATF_CHECK_EQ(DQ_SETATTR_MODE, s.seen[i].sb.dsa_mask);
 	i = srv_find(&s, DQ_ROP_MKDIR, "/m");
 	ATF_REQUIRE(i >= 0);
