@@ -146,6 +146,8 @@ ATF_TC_HEAD(sigkill_never_lost, tc)
 	    "a multithreaded process execs always kills the process: the new "
 	    "image never runs past it (it would read the byte written after "
 	    "the kill and exit 0)");
+	/* The loop runs for half of it. */
+	atf_tc_set_md_var(tc, "timeout", "300");
 }
 ATF_TC_BODY(sigkill_never_lost, tc)
 {

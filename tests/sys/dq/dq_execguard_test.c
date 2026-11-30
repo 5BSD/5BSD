@@ -3399,6 +3399,18 @@ eg_caps_full(void)
 	dqt_sysctl_save_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
 }
 
+/* The caps and the deadline, saved for the cleanup (restored as above). */
+static void
+eg_caps_save(void)
+{
+
+	dqt_sysctl_save(EG_HOLD_UID);
+	dqt_sysctl_save(EG_HOLD_PRISON);
+	dqt_sysctl_save(EG_HOLD_HOST);
+	dqt_sysctl_save(EG_HOLD_MAX);
+	dqt_sysctl_save(EG_DEADLINE);
+}
+
 static void
 eg_caps_full_restore(void)
 {
@@ -3509,8 +3521,9 @@ ATF_TC_CLEANUP(admission_unwatched_full, tc)
 ATF_TC_WITH_CLEANUP(core_launcher_waits_for_room);
 ATF_TC_HEAD(core_launcher_waits_for_room, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "review 2 M1 (row 13): with the caps "
-	    "full, the non-Core exec of an excluded process (CORE_LAUNCHER), "
+	atf_tc_set_md_var(tc, "descr", "review 2 M1 (row 13): with root's "
+	    "bucket full and room under the global cap, the non-Core exec of "
+	    "an excluded process (CORE_LAUNCHER), "
 	    "which admission lets through, waits for room at the post "
 	    "(exadmit) within its deadline, and is posted once there is room; "
 	    "it is not refused at once");
@@ -3528,7 +3541,15 @@ ATF_TC_BODY(core_launcher_waits_for_room, tc)
 	eg_require_exclude_self();
 	eg_image(tc);
 	eg_guard_start(&g, 0);
-	eg_caps_full();
+	/*
+	 * Room under the global cap, none in root's bucket: the take counts
+	 * against the global cap at once and waits for the bucket (with the
+	 * global cap full it would be EACCES at once, review 3 M1).
+	 */
+	eg_caps_save();
+	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_DEADLINE, EG_DEADLINE_MAX_MS));
+	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_HOLD_MAX, 2));
+	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_HOLD_UID, 1));
 	eg_held_target(&g, &ta, NULL, NULL, &eva);
 	eg_sleeps_start(&sl, "exadmit");
 	eg_target_start(&tb, "./image", eg_argv, pre_exclude_self, NULL);
@@ -3729,17 +3750,6 @@ eg_silent_next(int sock)
 	return (pid);
 }
 
-static void
-eg_caps_save(void)
-{
-
-	dqt_sysctl_save(EG_HOLD_UID);
-	dqt_sysctl_save(EG_HOLD_PRISON);
-	dqt_sysctl_save(EG_HOLD_HOST);
-	dqt_sysctl_save(EG_HOLD_MAX);
-	dqt_sysctl_save(EG_DEADLINE);
-}
-
 /* Whether an end (EOF or an errno) is already readable on fd. */
 static bool
 eg_ended(int fd)
@@ -3791,6 +3801,11 @@ ATF_TC_BODY(pool_kept_for_unheld, tc)
 	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_DEADLINE, EG_DEADLINE_MAX_MS));
 	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_HOLD_MAX, 2));
 	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_HOLD_UID, 1));
+	/*
+	 * The sleep watch's dtrace(1) is an exec too: started before the
+	 * guard that answers nothing, or it would be held and take room.
+	 */
+	eg_sleeps_start(&sl, "exadmit");
 	guard = eg_silent_guard(&sock);
 
 	/* One held: the uid's bucket full, one global unit. */
@@ -3798,7 +3813,6 @@ ATF_TC_BODY(pool_kept_for_unheld, tc)
 	eg_target_go(&t0);
 	ATF_REQUIRE_EQ(t0.pid, eg_silent_next(sock));
 	/* One waiting in the take for the uid's bucket: the other unit. */
-	eg_sleeps_start(&sl, "exadmit");
 	eg_target_start(&t1, "./image", eg_argv, pre_exclude_self, NULL);
 	eg_target_go(&t1);
 	ATF_REQUIRE_MSG(dqt_sleepwatch_next_before(&sl, t1.pid, t1.err),
