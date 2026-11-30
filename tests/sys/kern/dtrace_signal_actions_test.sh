@@ -24,8 +24,9 @@
 # then; the helper reports how the child's wait(2) ended.
 #
 
-# signum NAME: the number of signal NAME.  sh(1)'s kill -l lists the names
-# in signal-number order from 1 and takes no name argument.
+# signum NAME: the number of signal NAME.  sh(1)'s kill -l takes no name
+# argument (kill -l NAME exits with an error, which broke the case list
+# before 12d4e036ac3); it lists the names in signal-number order from 1.
 signum()
 {
 	local n=0 s
@@ -387,7 +388,8 @@ raise_at_thread_exit_body()
 	# fires after tdsigcleanup() has left the signal to the process.
 	run_dtrace nosend \
 	    'syscall::thr_exit:entry /pid == $1/ { raise(SIGUSR2); }
-	     proc:::lwp-exit /pid == $1/ { system("kill -USR1 %d", $1); }
+	     proc:::lwp-exit /pid == $1 && !sent/
+	     { sent = 1; system("kill -USR1 %d", $1); }
 	     proc:::exit /pid == $1/ { exit(0); }'
 	target_ended "signaled $SIGUSR2"
 }

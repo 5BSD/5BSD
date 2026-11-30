@@ -85,7 +85,11 @@ getpid_loop(void *arg __unused)
 static void *
 thread_exit(void *arg)
 {
-	/* This thread is the only one that takes SIGUSR2. */
+	/*
+	 * The only thread that does not block SIGUSR2, so sigtd() picks it
+	 * for the request it sends at thr_exit(2); tdsigcleanup() then
+	 * leaves the signal to the process.
+	 */
 	if (pthread_sigmask(SIG_UNBLOCK, arg, NULL) != 0)
 		_exit(78);
 	pthread_exit(NULL);
