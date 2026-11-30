@@ -1,9 +1,11 @@
 SYSNDI	cam/ctl/ctl_backend_block.c	ctl_be_block_open	be_lun->dev_path	REFUSED
 USERNDI	compat/linux/linux_quota.c	linux_quotactl_dqimpl	args->special	slot0
 MARK	compat/linux/linux_quota.c	linux_quotactl	DQ_ROP_INTERNAL	DQI_USER	PASS	-	-
+ERRSET	compat/linux/linux_quota.c	linux_quotactl	DQ_ES_QUOTACTL
 SLOT	compat/linux/linux_quota.c	linux_quotactl	0	args->special
 VARSEG	compat/linux/linux_stats.c	linux_kern_statat_id_dqimpl	pathseg	slot0
 MARK	compat/linux/linux_stats.c	linux_kern_statat_id	DQ_ROP_STAT	DQI_USER	PASS+ATTR	linux_kern_statat_id_dqserved	ENOTDIR
+ERRSET	compat/linux/linux_stats.c	linux_kern_statat_id	DQ_ES_STAT
 SLOT	compat/linux/linux_stats.c	linux_kern_statat_id	0	path
 SYSNDI	compat/linux/linux_util.c	linux_pwd_onexec	linux_emul_path	EXEMPT
 USERNDI	compat/linux/linux_xattr.c	getxattr_dqimpl	args->path	slot0
@@ -23,9 +25,11 @@ SYSNDI	fs/ext2fs/ext2_vfsops.c	ext2_mount	fspec	via:content@kern/vfs_mount.c:vfs
 SYSNDI	fs/fuse/fuse_vfsops.c	fuse_getdevice	fspec	via:content@kern/vfs_mount.c:vfs_donmount_dqres
 SYSNDI	fs/msdosfs/msdosfs_vfsops.c	msdosfs_mount	from	via:content@kern/vfs_mount.c:vfs_donmount_dqres
 MARK	fs/nfs/nfs_commonport.c	nfsrv_lookupfilename	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	fs/nfs/nfs_commonport.c	nfsrv_lookupfilename	DQ_ES_NFSSVC
 SLOT	fs/nfs/nfs_commonport.c	nfsrv_lookupfilename	0	fname
 USERNDI	fs/nfs/nfs_commonport.c	nfsrv_lookupfilename	fname	slot0
 MARK	fs/nfsserver/nfs_nfsdport.c	nfsrv_v4rootexport	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	fs/nfsserver/nfs_nfsdport.c	nfsrv_v4rootexport	DQ_ES_NFSSVC
 SLOT	fs/nfsserver/nfs_nfsdport.c	nfsrv_v4rootexport	0	nfsexargp->fspec
 USERNDI	fs/nfsserver/nfs_nfsdport.c	nfsrv_v4rootexport	nfsexargp->fspec	slot0
 SYSNDI	fs/nfsserver/nfs_nfsdstate.c	nfsrv_setdsserver	dspathp	REFUSED
@@ -45,6 +49,7 @@ SLOT	kern/imgact_elf.c	__elfN	0	file
 SYSNDI	kern/imgact_elf.c	__elfN	file	MARKED:slot0
 USERNDI	kern/kern_acct.c	sys_acct_dqimpl	uap->path	slot0
 MARK	kern/kern_acct.c	sys_acct	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	kern/kern_acct.c	sys_acct	DQ_ES_ACCT
 SLOT	kern/kern_acct.c	sys_acct	0	uap->path
 SYSNDI	kern/kern_alq.c	alq_open_flags	file	REFUSED
 SYSNDI	kern/kern_ctf.c	link_elf_ctf_get	lf->pathname	via:exempt@kern/kern_linker.c:linker_ctf_get
@@ -58,12 +63,15 @@ MARK	kern/kern_exec.c	do_execve	DQ_ROP_EXEC_INTERP	DQI_KERNEL|DQI_NO_ERESTART	PA
 SLOT	kern/kern_exec.c	do_execve	0	args->fname
 SYSNDI	kern/kern_exec.c	do_execve	args->fname	MARKED:slot0
 MARK	kern/kern_jail.c	kern_jail_set_common	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	kern/kern_jail.c	kern_jail_set_common	DQ_ES_JAIL
 SLOT	kern/kern_jail.c	kern_jail_set_common	0	path
 SYSNDI	kern/kern_jail.c	kern_jail_set_common	path	MARKED:slot0
 USERNDI	kern/kern_ktrace.c	sys_ktrace_dqimpl	uap->fname	slot0
 MARK	kern/kern_ktrace.c	sys_ktrace	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	kern/kern_ktrace.c	sys_ktrace	DQ_ES_KTRACE
 SLOT	kern/kern_ktrace.c	sys_ktrace	0	uap->fname
 MARK	kern/kern_linker.c	kldload_common	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	kern/kern_linker.c	kldload_common	DQ_ES_KLDLOAD
 SLOT	kern/kern_linker.c	kldload_common	0	file
 SYSNDI	kern/kern_linker.c	linker_lookup_file	result	via:exempt@kern/kern_linker.c:linker_load_module
 SYSNDI	kern/kern_linker.c	linker_hints_lookup	pathbuf	via:exempt@kern/kern_linker.c:linker_load_module
@@ -100,6 +108,7 @@ SYSNDI	kern/vfs_default.c	vop_stdvptocnp	".."	EXEMPT
 USERNDI	kern/vfs_extattr.c	sys_extattrctl_dqimpl	uap->filename	slot1
 USERNDI	kern/vfs_extattr.c	sys_extattrctl_dqimpl	uap->path	slot0
 MARK	kern/vfs_extattr.c	sys_extattrctl	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	kern/vfs_extattr.c	sys_extattrctl	DQ_ES_EXTATTRCTL
 SLOT	kern/vfs_extattr.c	sys_extattrctl	0	uap->path
 SLOT	kern/vfs_extattr.c	sys_extattrctl	1	uap->filename
 VARSEG	kern/vfs_extattr.c	kern_extattr_set_path_dqimpl	pathseg	slot0
@@ -122,11 +131,14 @@ CONSULT	kern/vfs_lookup.c	namei_setup	SERVED	1
 CONSULT	kern/vfs_lookup.c	namei_setup	CWDROOT	1
 CONSULT	kern/vfs_lookup.c	namei	SYMLINK	1
 MARK	kern/vfs_mount.c	vfs_donmount_dqres	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	kern/vfs_mount.c	vfs_donmount_dqres	DQ_ES_MOUNT
 SLOT	kern/vfs_mount.c	vfs_donmount_dqres	slot	value
 MARK	kern/vfs_mount.c	vfs_domount	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	kern/vfs_mount.c	vfs_domount	DQ_ES_MOUNT
 SLOT	kern/vfs_mount.c	vfs_domount	0	fspath
 SYSNDI	kern/vfs_mount.c	vfs_domount	fspath	MARKED:slot0
 MARK	kern/vfs_mount.c	kern_unmount	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	kern/vfs_mount.c	kern_unmount	DQ_ES_UNMOUNT
 SLOT	kern/vfs_mount.c	kern_unmount	0	pathbuf
 SYSNDI	kern/vfs_mount.c	kern_unmount	pathbuf	MARKED:slot0
 SYSCALL	kern/vfs_mountroot.c	vfs_mountroot_devfs	kern_symlinkat	via:exempt@kern/vfs_mountroot.c:vfs_mountroot
@@ -140,10 +152,12 @@ SYSNDI	kern/vfs_mountroot.c	vfs_mountroot_readconf	"/.mount.conf"	via:exempt@ker
 SYSNDI	kern/vfs_subr.c	sysctl_try_reclaim_vnode	buf	REFUSED
 USERNDI	kern/vfs_syscalls.c	sys_quotactl_dqimpl	uap->path	slot0
 MARK	kern/vfs_syscalls.c	sys_quotactl	DQ_ROP_INTERNAL	DQI_USER	PASS	-	-
+ERRSET	kern/vfs_syscalls.c	sys_quotactl	DQ_ES_QUOTACTL
 SLOT	kern/vfs_syscalls.c	sys_quotactl	0	uap->path
 SLOT	kern/vfs_syscalls.c	sys_quotactl	1	uap->arg
 VARSEG	kern/vfs_syscalls.c	kern_statfs_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_statfs	DQ_ROP_STAT	DQI_USER	PASS+ATTR	kern_statfs_dqserved	-
+ERRSET	kern/vfs_syscalls.c	kern_statfs	DQ_ES_STATFS
 SLOT	kern/vfs_syscalls.c	kern_statfs	0	path
 VARSEG	kern/vfs_syscalls.c	kern_chdir_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_chdir	DQ_ROP_CHDIR	DQI_USER	PASS+FD	kern_chdir_dqserved	-
@@ -170,6 +184,7 @@ MARK	kern/vfs_syscalls.c	kern_symlinkat	DQ_ROP_SYMLINK	DQI_USER	PASS+OK	dq_ok_dq
 SLOT	kern/vfs_syscalls.c	kern_symlinkat	0	path2
 USERNDI	kern/vfs_syscalls.c	sys_undelete_dqimpl	uap->path	slot0
 MARK	kern/vfs_syscalls.c	sys_undelete	DQ_ROP_INTERNAL	DQI_USER	PASS	-	-
+ERRSET	kern/vfs_syscalls.c	sys_undelete	DQ_ES_UNDELETE
 SLOT	kern/vfs_syscalls.c	sys_undelete	0	uap->path
 VARSEG	kern/vfs_syscalls.c	kern_funlinkat_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_funlinkat	DQ_ROP_UNLINK	DQI_USER	PASS+OK	dq_ok_dqserved	ENOTTY+EINVAL+ERELOOKUP
@@ -179,30 +194,38 @@ MARK	kern/vfs_syscalls.c	kern_accessat	DQ_ROP_ACCESS	DQI_USER	PASS+ATTR	kern_acc
 SLOT	kern/vfs_syscalls.c	kern_accessat	0	path
 VARSEG	kern/vfs_syscalls.c	kern_statat_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_statat	DQ_ROP_STAT	DQI_USER	PASS+ATTR	kern_statat_dqserved	ENOTDIR
+ERRSET	kern/vfs_syscalls.c	kern_statat	DQ_ES_STAT
 SLOT	kern/vfs_syscalls.c	kern_statat	0	path
 VARSEG	kern/vfs_syscalls.c	kern_pathconf_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_pathconf	DQ_ROP_STAT	DQI_USER	PASS+ATTR	kern_pathconf_dqserved	-
+ERRSET	kern/vfs_syscalls.c	kern_pathconf	DQ_ES_PATHCONF
 SLOT	kern/vfs_syscalls.c	kern_pathconf	0	path
 VARSEG	kern/vfs_syscalls.c	kern_readlinkat_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_readlinkat	DQ_ROP_READLINK	DQI_USER	PASS+LINK	kern_readlinkat_dqserved	ENOTDIR
 SLOT	kern/vfs_syscalls.c	kern_readlinkat	0	path
 VARSEG	kern/vfs_syscalls.c	kern_chflagsat_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_chflagsat	DQ_ROP_SETATTR	DQI_USER	PASS+FD+OK?	kern_chflagsat_dqserved	ENOTDIR
+ERRSET	kern/vfs_syscalls.c	kern_chflagsat	DQ_ES_CHFLAGS
 SLOT	kern/vfs_syscalls.c	kern_chflagsat	0	path
 VARSEG	kern/vfs_syscalls.c	kern_fchmodat_dqimpl	pathseg	slot0
-MARK	kern/vfs_syscalls.c	kern_fchmodat	DQ_ROP_SETATTR	DQI_USER	PASS+FD+OK?	dq_setattr_dqserved	ENOTDIR
+MARK	kern/vfs_syscalls.c	kern_fchmodat	DQ_ROP_SETATTR	DQI_USER	PASS+FD+OK	dq_setattr_dqserved	ENOTDIR
+ERRSET	kern/vfs_syscalls.c	kern_fchmodat	DQ_ES_CHMOD
 SLOT	kern/vfs_syscalls.c	kern_fchmodat	0	path
 VARSEG	kern/vfs_syscalls.c	kern_fchownat_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_fchownat	DQ_ROP_SETATTR	DQI_USER	PASS+FD+OK	dq_setattr_dqserved	ENOTDIR
+ERRSET	kern/vfs_syscalls.c	kern_fchownat	DQ_ES_CHOWN
 SLOT	kern/vfs_syscalls.c	kern_fchownat	0	path
 VARSEG	kern/vfs_syscalls.c	kern_utimesat_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_utimesat	DQ_ROP_SETATTR	DQI_USER	PASS+FD+OK	dq_setattr_dqserved	-
+ERRSET	kern/vfs_syscalls.c	kern_utimesat	DQ_ES_UTIMES
 SLOT	kern/vfs_syscalls.c	kern_utimesat	0	path
 VARSEG	kern/vfs_syscalls.c	kern_lutimes_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_lutimes	DQ_ROP_SETATTR	DQI_USER	PASS+FD+OK	dq_setattr_dqserved	-
+ERRSET	kern/vfs_syscalls.c	kern_lutimes	DQ_ES_UTIMES
 SLOT	kern/vfs_syscalls.c	kern_lutimes	0	path
 VARSEG	kern/vfs_syscalls.c	kern_utimensat_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_utimensat	DQ_ROP_SETATTR	DQI_USER	PASS+FD+OK	dq_setattr_dqserved	ENOTDIR
+ERRSET	kern/vfs_syscalls.c	kern_utimensat	DQ_ES_UTIMES
 SLOT	kern/vfs_syscalls.c	kern_utimensat	0	path
 VARSEG	kern/vfs_syscalls.c	kern_truncate_dqimpl	pathseg	slot0
 MARK	kern/vfs_syscalls.c	kern_truncate	DQ_ROP_TRUNCATE	DQI_USER	PASS+FD+OK?	kern_truncate_dqserved	ERELOOKUP
@@ -229,17 +252,21 @@ MARK	kern/vfs_syscalls.c	kern_fhlinkat	DQ_ROP_LINK	DQI_USER|DQI_NO_ERESTART	PASS
 SLOT	kern/vfs_syscalls.c	kern_fhlinkat	0	path
 USERNDI	security/audit/audit_syscalls.c	sys_auditctl_dqimpl	uap->path	slot0
 MARK	security/audit/audit_syscalls.c	sys_auditctl	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	security/audit/audit_syscalls.c	sys_auditctl	DQ_ES_AUDITCTL
 SLOT	security/audit/audit_syscalls.c	sys_auditctl	0	uap->path
 USERNDI	security/mac/mac_syscalls.c	kern___mac_get_path_dqimpl	path_p	slot0
 MARK	security/mac/mac_syscalls.c	kern___mac_get_path	DQ_ROP_INTERNAL	DQI_USER	PASS	-	-
+ERRSET	security/mac/mac_syscalls.c	kern___mac_get_path	DQ_ES_MAC
 SLOT	security/mac/mac_syscalls.c	kern___mac_get_path	0	path_p
 USERNDI	security/mac/mac_syscalls.c	kern___mac_set_path_dqimpl	path_p	slot0
 MARK	security/mac/mac_syscalls.c	kern___mac_set_path	DQ_ROP_INTERNAL	DQI_USER	PASS	-	-
+ERRSET	security/mac/mac_syscalls.c	kern___mac_set_path	DQ_ES_MAC
 SLOT	security/mac/mac_syscalls.c	kern___mac_set_path	0	path_p
 USERNDI	security/mac_veriexec/mac_veriexec.c	mac_veriexec_syscall_dqimpl	arg	slot0
 SLOT	security/mac_veriexec/mac_veriexec.c	mac_veriexec_syscall_dqimpl	0	pargs.u.filename
 USERNDI	security/mac_veriexec/mac_veriexec.c	mac_veriexec_syscall_dqimpl	pargs.u.filename	slot0
 MARK	security/mac_veriexec/mac_veriexec.c	mac_veriexec_syscall	DQ_ROP_INTERNAL	DQI_USER	PASS	-	-
+ERRSET	security/mac_veriexec/mac_veriexec.c	mac_veriexec_syscall	DQ_ES_VERIEXEC
 SLOT	security/mac_veriexec/mac_veriexec.c	mac_veriexec_syscall	0	arg
 SYSNDI	security/mac_veriexec_parser/mac_veriexec_parser.c	open_file	path	EXEMPT
 SYSNDI	security/oes/oes_client.c	oes_client_mute_path	path	REFUSED
@@ -250,9 +277,11 @@ SYSNDI	ufs/ffs/ffs_vfsops.c	ffs_mount	fspec	via:content@kern/vfs_mount.c:vfs_don
 USERNDI	ufs/ufs/ufs_quota.c	quotaon	fname	slot1@kern/vfs_syscalls.c:sys_quotactl
 USERNDI	vm/swap_pager.c	kern_swapon_priority_dqimpl	name	slot0
 MARK	vm/swap_pager.c	kern_swapon_priority	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	vm/swap_pager.c	kern_swapon_priority	DQ_ES_SWAPON
 SLOT	vm/swap_pager.c	kern_swapon_priority	0	name
 VARSEG	vm/swap_pager.c	kern_swapoff_dqimpl	name_seg	slot0
 MARK	vm/swap_pager.c	kern_swapoff	DQ_ROP_INTERNAL	DQI_KCONSUMER	PASS	-	-
+ERRSET	vm/swap_pager.c	kern_swapoff	DQ_ES_SWAPON
 SLOT	vm/swap_pager.c	kern_swapoff	0	name
 SOCKET	cam/ctl/ctl_ha.c	ctl_ha_connect	socreate	KERNEL:CTL HA peer link, from its kthread
 SOCKET	cam/ctl/ctl_ha.c	ctl_ha_listen	socreate	KERNEL:CTL HA peer link, from its kthread

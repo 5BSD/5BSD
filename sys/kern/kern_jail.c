@@ -1548,6 +1548,7 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		 * consulted by this namei, which holds no lock.
 		 */
 		dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+		dq_intent_errset(&dqi, DQ_ES_JAIL);
 		dq_intent_slot(&dqi, 0, path, UIO_SYSSPACE, AT_FDCWD);
 		error = namei(&nd);
 		dq_intent_leave(td, &dqi);

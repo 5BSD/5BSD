@@ -325,6 +325,48 @@ dq_time_valid(const struct dq_timespec *ts)
 	return (ts->tv_nsec >= 0 && ts->tv_nsec < 1000000000L);
 }
 
+/*
+ * The file flags a vnode accepts: ufs_setattr's set (the "settable" masks
+ * of sys/stat.h cover every bit of a 32-bit word, so the ufs list is the
+ * rule).  SETATTR sets no other, and an identity presents no other (the
+ * rest of sys/stat.h's are not used by FreeBSD).
+ */
+#define	DQ_FLAGS_SETTABLE	(SF_APPEND | SF_ARCHIVED | SF_IMMUTABLE | \
+	SF_NOUNLINK | SF_SNAPSHOT | UF_APPEND | UF_ARCHIVE | UF_HIDDEN | \
+	UF_IMMUTABLE | UF_NODUMP | UF_NOUNLINK | UF_OFFLINE | UF_OPAQUE | \
+	UF_READONLY | UF_REPARSE | UF_SPARSE | UF_SYSTEM | UF_NOCACHE)
+
+/*
+ * A statfs a FreeBSD file system can report (rev 8 2.4): no more free
+ * blocks or files than there are, available blocks no more than free (a
+ * negative count is the reserve in use), a non-zero block and I/O size, a
+ * name length a component can have, and a type name.
+ */
+static bool
+dq_statfs_possible(const struct dq_statfs *ds)
+{
+
+	return (ds->ds_bfree <= ds->ds_blocks &&
+	    (ds->ds_bavail < 0 || (uint64_t)ds->ds_bavail <= ds->ds_bfree) &&
+	    (ds->ds_ffree < 0 || (uint64_t)ds->ds_ffree <= ds->ds_files) &&
+	    ds->ds_bsize != 0 && ds->ds_iosize != 0 &&
+	    ds->ds_namemax <= NAME_MAX && ds->ds_fstypename[0] != '\0');
+}
+
+/* The pathconf values a kernel answers within their limits (rev 8 2.4). */
+static bool
+dq_pathconf_possible(const struct dq_pathconf *pc)
+{
+
+	return (((pc->dp_valid & ((uint64_t)1 << DQ_PC_NAME_MAX)) == 0 ||
+	    (pc->dp_value[DQ_PC_NAME_MAX] >= 1 &&
+	    pc->dp_value[DQ_PC_NAME_MAX] <= NAME_MAX)) &&
+	    ((pc->dp_valid & ((uint64_t)1 << DQ_PC_LINK_MAX)) == 0 ||
+	    pc->dp_value[DQ_PC_LINK_MAX] >= 1) &&
+	    ((pc->dp_valid & ((uint64_t)1 << DQ_PC_PATH_MAX)) == 0 ||
+	    pc->dp_value[DQ_PC_PATH_MAX] == PATH_MAX));
+}
+
 int
 dq_ident_validate(u_int kind, const struct dq_ident_file *di, int *reason)
 {
@@ -352,9 +394,8 @@ dq_ident_validate(u_int kind, const struct dq_ident_file *di, int *reason)
 	case DQ_KIND_ANY:
 		/*
 		 * A RESOLVE ATTR or LINK identity (D160): attributes only, no
-		 * object, so any file type and the set-id bits are allowed
-		 * (I3 governs objects) and the block size is what the
-		 * presented node has.
+		 * object, so any file type, and the block size is what the
+		 * presented node has (not 0).
 		 */
 		type = di->di_mode & S_IFMT;
 		switch (type) {
@@ -396,6 +437,10 @@ dq_ident_validate(u_int kind, const struct dq_ident_file *di, int *reason)
 		*reason = DQ_REASON_NAMEMAX;
 		return (EINVAL);
 	}
+	if (!dq_statfs_possible(ds)) {
+		*reason = DQ_REASON_STATFS;
+		return (EINVAL);
+	}
 	if ((di->di_mode & ~(S_IFMT | ALLPERMS)) != 0) {
 		*reason = DQ_REASON_MODE;
 		return (EINVAL);
@@ -404,11 +449,22 @@ dq_ident_validate(u_int kind, const struct dq_ident_file *di, int *reason)
 		*reason = DQ_REASON_TYPE;
 		return (EINVAL);
 	}
-	if (kind != DQ_KIND_ANY && (di->di_mode & (S_ISUID | S_ISGID)) != 0) {
-		*reason = DQ_REASON_SETID;
+	/*
+	 * D195: set-id bits may be presented by an object as by an ATTR
+	 * answer; they are never honoured (a served image never execs
+	 * set-id, I5) and a write or chown clears them as ufs does.
+	 */
+	if ((di->di_uid == (uint32_t)(uid_t)-1) ||
+	    (di->di_gid == (uint32_t)(gid_t)-1)) {
+		*reason = DQ_REASON_OWNER;	/* VNOVAL: no owner */
 		return (EINVAL);
 	}
-	if (kind != DQ_KIND_ANY && di->di_blksize < PAGE_SIZE) {
+	if ((di->di_flags & ~DQ_FLAGS_SETTABLE) != 0) {
+		*reason = DQ_REASON_STFLAGS;
+		return (EINVAL);
+	}
+	if (kind == DQ_KIND_ANY ? di->di_blksize == 0 :
+	    di->di_blksize < PAGE_SIZE) {
 		*reason = DQ_REASON_BLKSIZE;
 		return (EINVAL);
 	}
@@ -421,8 +477,9 @@ dq_ident_validate(u_int kind, const struct dq_ident_file *di, int *reason)
 		*reason = DQ_REASON_TIME;
 		return (EINVAL);
 	}
-	if (DQ_PC_NCOUNT < 64 &&
-	    (di->di_pathconf.dp_valid & ~(((uint64_t)1 << DQ_PC_NCOUNT) - 1)) != 0) {
+	if ((DQ_PC_NCOUNT < 64 &&
+	    (di->di_pathconf.dp_valid & ~(((uint64_t)1 << DQ_PC_NCOUNT) - 1)) != 0) ||
+	    !dq_pathconf_possible(&di->di_pathconf)) {
 		*reason = DQ_REASON_PATHCONF;
 		return (EINVAL);
 	}
@@ -507,16 +564,34 @@ dq_policy_validate_kind(u_int kind, const struct dq_policy *pol, int *reason)
 /*
  * A new identity for a live object (SETIDENT, a GETATTR reply): its own
  * kind's rules, and a symbolic link's size stays its target's length.
+ * N3 (rev 8 2.4): st_dev, st_ino and st_gen, and the file system's id,
+ * are fixed for a vnode's life, so they are for an object's: an identity
+ * that changes one is refused, and the object keeps its place in the
+ * identity index.  *reasonp gets the reason.
  */
 int
-dq_object_ident_check(struct dq_object *o, const struct dq_ident_file *ident)
+dq_object_ident_check(struct dq_object *o, const struct dq_ident_file *ident,
+    int *reasonp)
 {
-	int reason;
+	bool same;
 
-	if (dq_ident_validate(o->o_kind, ident, &reason) != 0)
+	if (dq_ident_validate(o->o_kind, ident, reasonp) != 0)
 		return (EINVAL);
-	if (o->o_kind == DQ_KIND_SYMLINK && ident->di_size != o->o_targetlen)
+	if (o->o_kind == DQ_KIND_SYMLINK && ident->di_size != o->o_targetlen) {
+		*reasonp = DQ_REASON_SIZE;
 		return (EINVAL);
+	}
+	DQO_LOCK(o);
+	same = o->o_ident.di_dev == ident->di_dev &&
+	    o->o_ident.di_ino == ident->di_ino &&
+	    o->o_ident.di_gen == ident->di_gen &&
+	    o->o_ident.di_statfs.ds_fsid[0] == ident->di_statfs.ds_fsid[0] &&
+	    o->o_ident.di_statfs.ds_fsid[1] == ident->di_statfs.ds_fsid[1];
+	DQO_UNLOCK(o);
+	if (!same) {
+		*reasonp = DQ_REASON_IDENT;
+		return (EINVAL);
+	}
 	return (0);
 }
 
@@ -1183,6 +1258,9 @@ out_offset:
 	return (error);
 }
 
+static void	dq_write_clear_setid(struct dq_object *o, struct ucred *cred,
+	    struct thread *td);
+
 /*
  * D95: a write is one WRITE event per max_io chunk, in order, each carrying
  * its data, under the implicit-offset lock and the range lock vn_io_fault
@@ -1377,6 +1455,9 @@ dq_write(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 	 */
 	if (done != 0 && error != EFAULT)
 		error = 0;
+	/* D195: ordered after the write's last chunk, before the offset. */
+	if (done != 0)
+		dq_write_clear_setid(o, fp->f_cred, td);
 out_offset:
 	uio->uio_resid += resid_adj;
 	foffset_unlock_uio(fp, uio, flags);
@@ -1515,14 +1596,8 @@ dq_fill_kinfo(struct file *fp, struct kinfo_file *kif,
  * SETATTR (D96, N4).  Before posting, the kernel applies to the presented
  * identity and the requester's credential the DAC and privilege rules a
  * vnode applies, in ufs_setattr's order, so the controller is asked only
- * what it alone can decide (a read-only backing store, stale state).  The
- * flags a vnode accepts are ufs_setattr's set (the plan's "settable"
- * masks cover every bit of a 32-bit word, so the ufs list is the rule).
+ * what it alone can decide (a read-only backing store, stale state).
  */
-#define	DQ_FLAGS_SETTABLE	(SF_APPEND | SF_ARCHIVED | SF_IMMUTABLE | \
-	SF_NOUNLINK | SF_SNAPSHOT | UF_APPEND | UF_ARCHIVE | UF_HIDDEN | \
-	UF_IMMUTABLE | UF_NODUMP | UF_NOUNLINK | UF_OFFLINE | UF_OPAQUE | \
-	UF_READONLY | UF_REPARSE | UF_SPARSE | UF_SYSTEM | UF_NOCACHE)
 #define	DQ_FLAGS_LOCKED		(SF_IMMUTABLE | UF_IMMUTABLE | SF_APPEND | \
 	UF_APPEND)
 #define	DQ_SETATTR_TIMES	(DQ_SETATTR_ATIME | DQ_SETATTR_MTIME | \
@@ -1641,11 +1716,78 @@ dq_setattr_check(const struct dq_ident_file *di, const struct dq_setattr_body *s
 			if (error != 0)
 				return (error);
 		}
-		/* I3: a served identity never carries set-id bits. */
-		if ((mode & (S_ISUID | S_ISGID)) != 0)
-			return (EPERM);
+		/*
+		 * D195: the set-id bits are ufs_chmod's to decide, above; a
+		 * served identity may present them and never honours them
+		 * (I5: a served image never execs set-id).
+		 */
 	}
 	return (0);
+}
+
+/*
+ * D195: the set-id bits a write clears, as ffs_write clears them in the
+ * inode with no ufs_setattr check (ffs_vnops.c, the fusefs precedent
+ * fuse_internal_clear_suid_on_write): after a write that moved a byte,
+ * by a credential without PRIV_VFS_RETAINSUGID (the write's, fp->f_cred,
+ * as ffs_write's a_cred).  The kernel asks the controller, which changes
+ * its backing file, with a SETATTR it marks DQ_SETATTR_F_IMPLIED.  The
+ * wait is the object's deadline and no signal ends it.  The write's own
+ * result stands whatever happens; a refusal or a deadline leaves the bits
+ * in the identity, as in the backing file, and is counted
+ * (ds2_implied_failed) and traced (dq:::implied-setattr).
+ */
+static void
+dq_write_clear_setid(struct dq_object *o, struct ucred *cred,
+    struct thread *td)
+{
+	struct dq_setattr_body sb;
+	struct dq_data *reply;
+	struct dq_queue *q;
+	struct dq_timespec ts;
+	struct timespec now;
+	uint64_t agen;
+	uint32_t mode;
+	int error, rerror;
+
+	DQO_LOCK(o);
+	mode = o->o_ident.di_mode;
+	DQO_UNLOCK(o);
+	if ((mode & (S_ISUID | S_ISGID)) == 0 ||
+	    priv_check_cred(cred, PRIV_VFS_RETAINSUGID) == 0)
+		return;
+	bzero(&sb, sizeof(sb));
+	sb.dsa_mask = DQ_SETATTR_MODE | DQ_SETATTR_F_IMPLIED;
+	sb.dsa_mode = mode & ALLPERMS & ~(S_ISUID | S_ISGID);
+	error = dq_event_post_wait_agen(o, DQ_OP_SETATTR, &sb, sizeof(sb), td,
+	    DQ_POST_UNINTR, &reply, &rerror, &agen);
+	if (error == 0) {
+		dq_reply_free(reply);
+		error = rerror;
+	}
+	if (error != 0) {
+		q = o->o_queue;
+		DQ_LOCK(q);
+		q->q_stats.ds2_implied_failed++;
+		DQ_UNLOCK(q);
+		SDT_PROBE3(dq, , , implied__setattr, q, o, error);
+		return;
+	}
+	vfs_timestamp(&now);
+	ts.tv_sec = now.tv_sec;
+	ts.tv_nsec = now.tv_nsec;
+	/*
+	 * Relative, as ffs_write clears the bits in the inode: a chmod
+	 * answered meanwhile keeps its other bits (review 2 finding 5).
+	 */
+	DQO_LOCK(o);
+	if (dq_object_gen_newer(o, DQ_GEN_MODE, agen))
+		o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+	if ((o->o_policy.dp_flags & DQ_PF_NO_STAMP) == 0)
+		dq_object_postop_time(o, &o->o_ident.di_ctime, &ts,
+		    DQ_GEN_CTIME, agen);
+	dq_file_knote(o, NOTE_ATTRIB);
+	DQO_UNLOCK(o);
 }
 
 /*
@@ -1678,6 +1820,23 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 	*di = o->o_ident;
 	DQO_UNLOCK(o);
 	error = dq_setattr_check(di, sb, cred);
+	/*
+	 * D195: a chown that gives the file to another owner or group
+	 * clears the set-id bits for a credential without
+	 * PRIV_VFS_RETAINSUGID (ufs_chown), in the same event, as fusefs
+	 * folds them; the mask has no mode of its own (no system call
+	 * builds both).
+	 */
+	if (error == 0 && (sb->dsa_mask & DQ_SETATTR_MODE) == 0 &&
+	    (di->di_mode & (S_ISUID | S_ISGID)) != 0 &&
+	    (((sb->dsa_mask & DQ_SETATTR_UID) != 0 &&
+	    sb->dsa_uid != di->di_uid) ||
+	    ((sb->dsa_mask & DQ_SETATTR_GID) != 0 &&
+	    sb->dsa_gid != di->di_gid)) &&
+	    priv_check_cred(cred, PRIV_VFS_RETAINSUGID) != 0) {
+		sb->dsa_mask |= DQ_SETATTR_MODE | DQ_SETATTR_F_IMPLIED;
+		sb->dsa_mode = di->di_mode & ALLPERMS & ~(S_ISUID | S_ISGID);
+	}
 	/*
 	 * RLIMIT_FSIZE is the truncation's last check, as ufs_setattr
 	 * applies vn_rlimit_trunc only after the flag, owner and snapshot
@@ -1724,9 +1883,14 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 	 * not undo it, and an older chown is not lost to a newer chmod.
 	 */
 	if ((mask & DQ_SETATTR_MODE) != 0 &&
-	    dq_object_gen_newer(o, DQ_GEN_MODE, agen))
-		o->o_ident.di_mode = (o->o_ident.di_mode & S_IFMT) |
-		    sb->dsa_mode;
+	    dq_object_gen_newer(o, DQ_GEN_MODE, agen)) {
+		/* D195's implied clearing is relative (ufs_chown). */
+		if ((mask & DQ_SETATTR_F_IMPLIED) != 0)
+			o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+		else
+			o->o_ident.di_mode = (o->o_ident.di_mode & S_IFMT) |
+			    sb->dsa_mode;
+	}
 	if ((mask & DQ_SETATTR_UID) != 0 &&
 	    dq_object_gen_newer(o, DQ_GEN_UID, agen))
 		o->o_ident.di_uid = sb->dsa_uid;

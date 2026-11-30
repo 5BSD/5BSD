@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 28, 2026
+.Dd November 30, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -681,52 +681,150 @@ the body is followed by a post-operation block
 .Pq Sx Post-operation attributes ;
 the rules apply to what precedes it.
 .Pp
-The errno a controller may answer is allow-listed per operation.
+The errno a controller may answer is the set of the requester's system
+call (D191): what a
+.Fx
+kernel returns for it.
+Each set is the
+.Sx ERRORS
+of the call's manual page, joined with the errnos the in-tree file
+systems (ufs, ZFS, tmpfs, the NFS client, msdosfs) and the generic layer
+return on the operations it reaches, less the kernel-only errnos below.
+The reviewed source, with a citation for every row, is
+.Pa sys/dev/dq/dq_errsets_audit.txt ;
+.In dev/dq/dq_errsets.h
+is generated from it and provides
+.Fn dq_errset_allows ,
+.Fn dq_errset_of_rop ,
+.Fn dq_errset_of_op
+and
+.Fn dq_errset_event_allows .
+A RESOLVE event names its set in
+.Va drs_errset
+.Pq Dv DQ_ES_* ;
+an object operation's set is the operation's
+.Pq Dv DQ_ES_READ No through Dv DQ_ES_READDIR .
 Any other errno reaches the requester as
-.Er EIO
-and is counted in
-.Va ds2_bad_replies ,
+.Er EIO ,
+is counted in
+.Va ds2_bad_replies
+and fires
+.Li dq:::abi-violation ,
 so that, for instance, a controller's
 .Er EPIPE
 can never make
 .Xr write 2
 raise
-.Dv SIGPIPE :
-.Bl -tag -width "DQ_OP_FSPACECTL" -offset indent
-.It Dv DQ_OP_READ , GETATTR
-any errno but
-.Er EINTR .
-.It Dv DQ_OP_WRITE
-.Er EIO , ENOSPC , EDQUOT , EFBIG , EACCES , EPERM , EROFS ,
-.Er EAGAIN , ENXIO , EINVAL , ESTALE .
-.It Dv DQ_OP_SETATTR
-.Er EPERM , EROFS , EINVAL , EOPNOTSUPP , EIO , EFBIG , EDQUOT , ENOSPC ,
-.Er EACCES , ESTALE .
-.It Dv DQ_OP_FSYNC
-.Er EIO , EINVAL , ENOSPC , EDQUOT , ESTALE .
-.It Dv DQ_OP_FALLOCATE
-.Er ENOSPC , EFBIG , EINVAL , EIO , EOPNOTSUPP , EDQUOT .
-.It Dv DQ_OP_FSPACECTL
-.Er ENOSPC , EFBIG , EINVAL , EIO , EOPNOTSUPP , ENODEV .
-.It Dv DQ_OP_LOCK
-.Er EAGAIN , EDEADLK , ENOLCK , EINVAL , EIO .
-.It Dv DQ_OP_IOCTL
-.Er ENOTTY , EINVAL , EIO , EPERM , EACCES , ENXIO .
-.It Dv DQ_OP_RESOLVE
-.Er EPERM , ENOENT , EIO , ENXIO , E2BIG , ENOEXEC , EACCES , EBUSY ,
-.Er EEXIST , EXDEV , ENODEV , ENOTDIR , EISDIR , EINVAL , ETXTBSY , EFBIG ,
-.Er ENOSPC , EROFS , EMLINK , EAGAIN , ENAMETOOLONG , ENOTEMPTY , ELOOP ,
-.Er EDQUOT , ESTALE , EOPNOTSUPP , EAFNOSUPPORT , EPROTONOSUPPORT ,
-.Er EADDRINUSE , EADDRNOTAVAIL , ECONNREFUSED , EPROTOTYPE , EFTYPE ,
-.Er EAUTH , ENOATTR , EINTEGRITY
-(one list for every lookup operation);
+.Dv SIGPIPE .
+The sets themselves are not listed here: they are the generated tables
+of
+.In dev/dq/dq_errsets.h ,
+and each row's source is cited in
+.Pa sys/dev/dq/dq_errsets_audit.txt .
+They model the in-tree file systems (ufs, ZFS, tmpfs, msdosfs, the NFS
+client, and nullfs, unionfs, fusefs, devfs and fdescfs where they pass
+through), including the errnos the kernel itself originates for fusefs
+and the NFS client
+.Po
+.Er ENOTCONN
+for a dead fusefs daemon,
+.Er ENXIO
+for a closing session, the NFS client's own errnos
+.Pc .
+An errno a fusefs daemon or an NFS server chooses is outside them: a
+served tree backed by one may produce an errno outside the set, which
+reaches the requester as
+.Er EIO ,
+as a misbehaving daemon's would.
+.Pp
+The lookup sets are one per system call (or family:
+.Dv DQ_ES_UTIMES
 for
-.Dv DQ_ROP_SOCKET
+.Xr utimes 2
 and
-.Dv DQ_ROP_SOCKETPAIR :
-.Er EPERM , EACCES , EAFNOSUPPORT , EPROTONOSUPPORT , EPROTOTYPE ,
-.Er EOPNOTSUPP , ENOBUFS , EMFILE , ENFILE .
-.El
+.Xr utimensat 2 ,
+.Dv DQ_ES_SWAPON
+for
+.Xr swapon 2
+and
+.Xr swapoff 2 ) ;
+the operations that serve several system calls
+.Pq Dv DQ_ROP_STAT , DQ_ROP_SETATTR , DQ_ROP_INTERNAL
+carry the caller's
+.Pq for instance Dv DQ_ES_STATFS No for Xr statfs 2 ,
+.Dv DQ_ES_CHOWN
+for
+.Xr chown 2 ,
+.Dv DQ_ES_KLDLOAD
+for
+.Xr kldload 2 ) .
+Kernel-only, in no set:
+.Er EFAULT , EBADF , ECAPMODE ,
+.Er EMFILE
+and
+.Er ENFILE
+(descriptor and file-table limits are the kernel's verdict, also for
+.Xr socket 2
+and
+.Xr socketpair 2 ) ,
+.Er EINTR ,
+.Er EDEADLK
+and
+.Er EXDEV
+as lookup verdicts (except
+.Er EXDEV
+for
+.Xr rename 2
+and
+.Xr link 2 :
+another device),
+.Er ENOMEM
+for
+.Xr execve 2 ,
+and
+.Er ENOTCAPABLE ,
+which only a lookup restricted to a subtree may answer
+.Pq Dv DQ_RF_STRICTREL , DQ_RF_BENEATH , DQ_RF_RINROOT .
+A controller's
+.Er ERESTART ,
+a negative number, is refused at the reply
+.Pq Er EINVAL No to the controller
+rather than turned into
+.Er EIO .
+An
+.Xr open 2
+answer is also held to the flags that produce it:
+.Er EISDIR
+only with
+.Dv O_CREAT ,
+or with write access or
+.Dv O_TRUNC
+and without
+.Dv O_PATH ;
+.Er EMLINK
+only with
+.Dv O_NOFOLLOW
+(or for an
+.Dv O_EMPTY_PATH
+reopen of a symbolic link's descriptor) and not
+.Dv O_PATH
+without
+.Dv O_EXEC ;
+.Er EROFS
+only with write access,
+.Dv O_TRUNC
+or
+.Dv O_CREAT ;
+.Er EAGAIN
+only with
+.Dv O_NONBLOCK
+and
+.Dv O_EXLOCK
+or
+.Dv O_SHLOCK ;
+.Er EEXIST
+only with
+.Dv O_CREAT | O_EXCL .
 .Pp
 .Er EINTR
 is never a controller's answer, to any operation (D193): the only
@@ -745,8 +843,18 @@ splits one.
 A buffer smaller than a header is
 .Er EINVAL ;
 when the first record does not fit the call fails with
-.Er ENOBUFS ;
-an empty queue blocks, or answers
+.Er ENOBUFS .
+A buffer of
+.Dv DQ_RESOLVE_EVENT_MAX
+bytes holds the largest RESOLVE record (the 128-byte body, five strings
+of at most
+.Dv DQ_PATH_MAX
+bytes, a SETATTR body and room for
+.Dv DQ_NGROUPS_MAX
+group ids), so it never gets
+.Er ENOBUFS
+for one.
+An empty queue blocks, or answers
 .Er EAGAIN
 under
 .Dv O_NONBLOCK ,
@@ -1128,10 +1236,11 @@ the
 bits are not the kind's
 .Pq Dv S_IFREG .
 .It Dv DQ_REASON_SETID
+unused (D195: an object may present
 .Dv S_ISUID
-or
-.Dv S_ISGID
-is set.
+and
+.Dv S_ISGID ;
+they are never honoured).
 .It Dv DQ_REASON_BLKSIZE
 .Va di_blksize
 below the page size.
@@ -1159,8 +1268,126 @@ or
 with a policy whose
 .Va dp_write
 is not
-.Dv DQ_EVENT .
+.Dv DQ_EVENT ;
+or, for a RESOLVE FD answer to
+.Dv O_CREAT | O_EXCL ,
+no
+.Dv DQ_MINT_F_CREATED
+.Pq only a creation succeeds there; an existing name is the errno Er EEXIST .
 .El
+.Pp
+What no
+.Fx
+kernel presents is refused too (structural validity, D191), counted in
+.Va ds2_abi_data
+and traced by
+.Li dq:::abi-violation :
+.Bl -tag -width "DQ_REASON_STFLAGS"
+.It Dv DQ_REASON_IDENT
+.Va di_dev ,
+.Va di_ino ,
+.Va di_gen
+or
+.Va ds_fsid
+changed for a live object (they are fixed for a vnode's life), or an
+answer presents the
+.Pq Va di_dev , di_ino , di_gen
+of a live object of the queue with another file type or file system id.
+A new generation is another file, and an object no longer live (revoked)
+is not compared.
+An identity with
+.Va di_gen
+0, as a controller without privilege sees every file
+.Pq Va st_gen No is shown to root only ,
+is compared on
+.Pq Va di_dev , di_ino
+alone, which holds while the controller keeps the backing file open.
+.It Dv DQ_REASON_OWNER
+.Va di_uid
+or
+.Va di_gid
+is
+.Po Vt uid_t Pc Ns \-1 .
+.It Dv DQ_REASON_STFLAGS
+.Va di_flags
+holds a bit no
+.Fx
+file flag has.
+.It Dv DQ_REASON_NLINK
+an ATTR, LINK or FD answer for an existing name with
+.Va di_nlink
+0 (an object may reach 0 by
+.Dv DQ_IOC_SETIDENT :
+open and unlinked; a lookup of
+.Ql \&.
+or of an empty path names no entry, and a removed directory answers 0
+there as on a real file system).
+.It Dv DQ_REASON_STATFS
+more free blocks than blocks, more available than free, more free files
+than files, a block or I/O size of 0,
+.Va ds_namemax
+above
+.Dv NAME_MAX ,
+or no
+.Va ds_fstypename .
+.It Dv DQ_REASON_PATHCONF
+also a
+.Dv _PC_NAME_MAX
+outside 1..\&
+.Dv NAME_MAX ,
+a
+.Dv _PC_LINK_MAX
+below 1, or a
+.Dv _PC_PATH_MAX
+other than
+.Dv PATH_MAX .
+.It Dv DQ_REASON_LOCK
+a GETLK answer that does not overlap the requested range or does not
+conflict with the requested type (a read lock conflicts only with a
+write lock), which
+.Fn lf_getlock
+never returns.
+.El
+.Pp
+An ATTR answer to a lookup that follows its final symbolic link cannot be
+a symbolic link, and one for a name with a trailing slash must be a
+directory
+.Pq Dv DQ_REASON_TYPE .
+An FD answer is not refused for the open flags: the kernel applies
+.Fn vn_open_vnode Ns 's
+rules to the presented object, and the requester gets the kernel's own
+errno, as on a real file
+.Po
+.Er EISDIR
+for a directory to
+.Dv O_CREAT ,
+write access or
+.Dv O_TRUNC ;
+.Er ENOTDIR
+for another kind to
+.Dv O_DIRECTORY ;
+.Er EROFS
+for write access on a read-only mount;
+.Er EMLINK
+for a symbolic link outside
+.Dv O_PATH
+.Pc .
+These refusals of a reply are
+.Er EINVAL
+to the controller; the event stays in flight.
+The controller still owns what no bounded kernel state can check: that
+listings agree with lookups,
+.Va d_fileno
+with
+.Va st_ino ,
+.Va st_nlink
+with the entries, the end of a READ with
+.Va di_size ,
+and that
+.Va di_rdev
+is 0 or
+.Dv NODEV
+for a node that is not a device.
 .Ss Policy
 A
 .Vt struct dq_policy
@@ -1328,8 +1555,27 @@ for an id not in the table.
 .It Dv DQ_IOC_SETIDENT Vt "struct dq_setident_args"
 Replace the identity after validation and fire
 .Dv NOTE_ATTRIB .
+.Va di_dev ,
+.Va di_ino ,
+.Va di_gen
+and
+.Va ds_fsid
+are the object's for its life (N3): a new identity that changes one is
+refused, as is a
+.Dv DQ_OP_GETATTR
+reply that does.
+.Va di_gen
+and
+.Va ds_fsid
+read 0 to a reader without
+.Dv PRIV_VFS_GENERATION :
+a controller presents an object's identities with the credential it
+minted it with.
 .Er EINVAL
-without a reason,
+without a reason (counted in
+.Va ds2_abi_data
+and traced with it by
+.Li dq:::abi-violation ) ,
 .Er ESRCH
 for an unknown object.
 .It Dv DQ_IOC_SETPOLICY Vt "struct dq_setpolicy_args"
@@ -1527,9 +1773,18 @@ into a served directory, refused with no event),
 and
 .Va ds2_standing_deny
 (lookups a standing rule decided with no event, see
-.Sx Standing rules ) .
-Two words are reserved for counters planned
-.Pq Va ds2_reserved_abi , ds2_reserved_notes .
+.Sx Standing rules ) ;
+.Va ds2_abi_data
+(replies, identities and mints refused as impossible for a kernel, see
+.Sx Identity )
+and
+.Va ds2_implied_failed
+(the set-id clearing
+.Dv DQ_OP_SETATTR
+of a write was refused or ran out its deadline: the bits stayed, see
+.Sx Attributes ) .
+One word is reserved for a counter planned
+.Pq Va ds2_reserved_notes .
 .Va ds2_quota_waiters
 is a gauge: the waited posts that wait now for an in-flight quota
 .Po
@@ -1971,7 +2226,32 @@ on a descriptor without
 names the fields to set
 .Pq Dv DQ_SETATTR_MODE , UID , GID , SIZE , FLAGS , ATIME , MTIME , BIRTHTIME ;
 .Dv DQ_SETATTR_F_UTIMES_NULL
-marks times set to now by a caller that needed only write permission.
+marks times set to now by a caller that needed only write permission,
+and
+.Dv DQ_SETATTR_F_IMPLIED
+a change the kernel asks for itself (below).
+A controller applies the fields; with
+.Dv DQ_SETATTR_F_IMPLIED ,
+.Dv DQ_SETATTR_MODE
+means: clear
+.Dv S_ISUID
+and
+.Dv S_ISGID
+from the file's current mode, as
+.Fn ffs_write
+clears them in place
+.Pq Va dsa_mode No is the kernel's view, informative ,
+so a chmod answered meanwhile keeps its other bits; the kernel clears
+only those bits in the presented mode when the answer is OK.
+This is a change to the contract in place (before 1.0, without a version
+bump): a controller written to the earlier wording, which applied
+.Va dsa_mode
+as an absolute mode, must be updated to clear only
+.Dv S_ISUID
+and
+.Dv S_ISGID
+from its current mode; otherwise it can undo a chmod answered between the
+write and the clearing.
 An empty change
 .Pq Fn fchown fd -1 -1
 posts nothing.
@@ -1993,9 +2273,10 @@ the sticky bit on a regular file needs
 a set-group-id bit outside the caller's groups needs
 .Dv PRIV_VFS_SETGID ;
 a set-user-id bit by a non-owner needs
-.Dv PRIV_VFS_ADMIN ;
-and a served identity never carries set-id bits, so either is then
-.Er EPERM ;
+.Dv PRIV_VFS_ADMIN
+.Pq Er EPERM ,
+as
+.Fn ufs_chmod ;
 .It
 giving the file away, or to a group the caller is not in, needs
 .Dv PRIV_VFS_CHOWN
@@ -2048,6 +2329,63 @@ holds the whole range lock and applies
 .Dv RLIMIT_FSIZE
 after the attribute checks, so a refused truncation raises no
 .Dv SIGXFSZ .
+.Pp
+Set-id bits (D195).
+A served identity may present
+.Dv S_ISUID
+and
+.Dv S_ISGID ,
+as
+.Xr stat 2
+of the real file shows them; they are never honoured (a served image
+never executes set-id, and an attached process gains no privilege).
+The kernel clears them as
+.Xr ufs 4
+does, and tells the controller, which changes its backing file:
+.Bl -bullet -offset indent
+.It
+after a
+.Xr write 2
+that moved a byte, by a credential without
+.Dv PRIV_VFS_RETAINSUGID
+(the descriptor's, as
+.Fn ffs_write
+uses), the kernel posts
+.Dv DQ_OP_SETATTR
+with
+.Dv DQ_SETATTR_MODE | DQ_SETATTR_F_IMPLIED
+and the mode without the set-id bits, ordered after the write's last
+chunk.
+It waits for the answer up to the object's deadline (with
+.Va dp_deadline_ms
+0, without a bound), and no caught signal ends the wait, whatever
+.Dv DQ_PF_INTR
+says;
+.Dv SIGKILL
+and the process's exit do, as for any uninterruptible wait.
+A
+.Dv DQ_RESOLVE_OK
+answer to a path
+.Xr chown 2
+leaves the clearing to the controller, which performed the change.
+The write's own result stands.
+An OK answer clears the bits in the identity and fires
+.Dv NOTE_ATTRIB ;
+an errno or the deadline leaves them, as in the backing file, counts in
+.Va ds2_implied_failed
+and fires
+.Li dq:::implied-setattr ;
+.It
+an
+.Xr fchown 2
+that changes the owner or the group, by such a credential, carries
+.Dv DQ_SETATTR_MODE
+without the set-id bits in the same event, as
+.Fn ufs_chown
+clears them;
+.It
+a truncation and a change of times clear nothing.
+.El
 .Ss Locks
 The operations table carries
 .Dv DFLAG_RECLOCK
@@ -2088,6 +2426,18 @@ both before any event; an
 .Dv F_UNLCK
 by the user is a waited
 .Dv DQ_LOCK_UNLCK .
+.Pp
+A
+.Dv DQ_LOCK_GETLK
+reply names a lock that blocks the request, as
+.Fn lf_getlock
+returns one: it overlaps the requested range and conflicts with the
+requested type (a read lock conflicts only with a write lock), or is
+.Dv F_UNLCK ;
+any other is
+.Er EINVAL
+to the controller
+.Pq Dv DQ_REASON_LOCK , Va ds2_abi_data .
 .Pp
 Owners are what
 .Xr lockf 9
@@ -2682,8 +3032,10 @@ descriptor
 .Pc ,
 the open flags or mode
 .Pq Va drs_mode ,
-the system call number, and five strings, each NUL-terminated after the
-112-byte
+the system call number, the errno set of that call
+.Pq Va drs_errset , No see Sx Events and replies ,
+and five strings, each NUL-terminated after the
+128-byte
 .Vt struct dq_resolve_body
 and the record padded to 8: the path, the second path of a rename or
 link, a best-effort path of the start relative to the process's root
@@ -3127,12 +3479,11 @@ Observers see both pointers as zero.
 3904 bytes in all: the reply and a
 .Vt struct dq_resolve_attr
 (3896):
-attributes only, no object; any file type and the set-id bits are
-allowed (so
-.Xr stat 2
-of a name can show what
-.Xr fstat 2
-of a served descriptor cannot: set-id bits and device numbers).
+attributes only, no object; any file type, with the set-id bits as the
+node has them (an object presents them too, see
+.Sx Attributes ) ,
+under the structure rules of
+.Sx Identity .
 .It Dv DQ_RESOLVE_LINK
 A
 .Vt struct dq_resolve_attr
@@ -3314,17 +3665,20 @@ write access on the identity,
 .Dv RLIMIT_FSIZE
 and the object's
 .Dv DQ_OP_SETATTR .
-A chmod adding set-id bits, and a truncation past
-.Dv RLIMIT_FSIZE ,
-do not accept
+A truncation past
+.Dv RLIMIT_FSIZE
+does not accept
 .Dv DQ_RESOLVE_OK :
-a served identity never carries set-id bits (so
-.Ql chmod g+s
-of a served name fails with
-.Er EPERM ) ,
-and the signal and
+the signal and
 .Er EFBIG
 come from the kernel.
+A chmod adding set-id bits accepts it as any chmod does (D195;
+.Va dsa_priv
+carries
+.Dv DQ_SAPRIV_SETGID
+for
+.Fn ufs_chmod Ns 's
+rule).
 .Dv DQ_ROP_SYMLINK
 carries the target as the second path (data; no start);
 .Dv DQ_ROP_MKNOD
@@ -4763,13 +5117,24 @@ each cover both get and set.
 .Dv DQ_STANDING_ERRNO
 with
 .Va dqs_errno ,
-an errno of the
-.Dv DQ_OP_RESOLVE
-allow-list other than
+an errno the system call of at least one operation of
+.Va dqs_ops
+can return (its default errno set, and for
+.Dv DQ_ROP_STAT
+and
+.Dv DQ_ROP_SETATTR
+the sets of every system call they serve, see
+.Sx Events and replies ) ,
+other than
 .Er EAGAIN ,
 .Er EINTR
 and
-.Er ENOTCAPABLE ;
+.Er ENOTCAPABLE .
+When the rule decides an event, the errno is held to that event's own set
+and open flags as a reply's is: one outside them reaches the requester as
+.Er EIO
+and counts in
+.Va ds2_bad_replies ;
 or
 .Dv DQ_STANDING_ASK ,
 which posts the event: an exception to a shorter rule.
@@ -5311,7 +5676,7 @@ the generic layer's answer for every non-writable descriptor.
 served as
 .Dv DQ_OP_SETATTR
 .Pq ownership governs, see Sx Attributes ;
-the kernel's own refusals (set-id bits, a non-owner, a system flag
+the kernel's own refusals (a non-owner, a system flag or a set-id bit
 without privilege) come first and post nothing.
 .It Xr fsync 2 , Xr fdatasync 2
 0 without an event under
@@ -5869,6 +6234,31 @@ SDT provider fires:
 .It dq:::event-drop
 .Fa "struct dq_queue *" ,
 .Fa "int op"
+.It dq:::abi-violation
+.Fa "struct dq_queue *" ,
+.Fa "uint32_t op" ,
+.Fa "int kind" ,
+.Fa "int value"
+(an answer no kernel could give:
+.Va kind
+1 an errno outside the event's set, the requester got
+.Er EIO
+.Pq Va value : No the errno ;
+2 an identity or statfs refused, and 3 a GETLK answer refused, each
+.Er EINVAL
+to the controller
+.Pq Va value : No the Dv DQ_REASON_* ;
+.Va op
+0 for
+.Dv DQ_IOC_SETIDENT
+and
+.Dv DQ_IOC_MINT )
+.It dq:::implied-setattr
+.Fa "struct dq_queue *" ,
+.Fa "struct dq_object *" ,
+.Fa "int errno"
+(the set-id clearing SETATTR after a write was refused or expired, see
+.Sx Attributes )
 .It dq:::quota-wait
 .Fa "struct dq_queue *" ,
 .Fa "struct dq_event_k *" ,

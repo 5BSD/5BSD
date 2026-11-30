@@ -1084,6 +1084,8 @@ dq_serve_setattr(int q, const struct dq_event *ev,
 {
 	const struct dq_setattr_body *sb;
 	struct timespec ts[2];
+	struct stat cur;
+	mode_t newmode;
 	uid_t uid;
 	gid_t gid;
 	uint32_t mask;
@@ -1103,11 +1105,25 @@ dq_serve_setattr(int q, const struct dq_event *ev,
 	if (error == 0 && (mask & DQ_SETATTR_SIZE) != 0 &&
 	    ftruncate(backing, (off_t)sb->dsa_size) == -1)
 		error = errno;
-	if (error == 0 && (mask & DQ_SETATTR_MODE) != 0 &&
-	    (opath ? fchmodat(backing, "", (mode_t)(sb->dsa_mode & ALLPERMS),
-	    AT_EMPTY_PATH) :
-	    fchmod(backing, (mode_t)(sb->dsa_mode & ALLPERMS))) == -1)
-		error = errno;
+	/*
+	 * DQ_SETATTR_F_IMPLIED (D195): the set-id bits go from the current
+	 * mode, as ffs_write clears them; a chmod answered meanwhile keeps
+	 * its other bits.  Otherwise the requested mode.
+	 */
+	newmode = 0;
+	if (error == 0 && (mask & DQ_SETATTR_MODE) != 0) {
+		if ((mask & DQ_SETATTR_F_IMPLIED) != 0) {
+			if (fstat(backing, &cur) == -1)
+				error = errno;
+			else
+				newmode = cur.st_mode & ALLPERMS &
+				    ~(S_ISUID | S_ISGID);
+		} else
+			newmode = (mode_t)(sb->dsa_mode & ALLPERMS);
+		if (error == 0 && (opath ? fchmodat(backing, "", newmode,
+		    AT_EMPTY_PATH) : fchmod(backing, newmode)) == -1)
+			error = errno;
+	}
 	if (error == 0 && (mask & (DQ_SETATTR_UID | DQ_SETATTR_GID)) != 0) {
 		uid = (mask & DQ_SETATTR_UID) != 0 ? (uid_t)sb->dsa_uid :
 		    (uid_t)-1;

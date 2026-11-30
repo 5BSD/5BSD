@@ -2819,6 +2819,7 @@ kern_swapon_priority(struct thread *td, const char *name, int priority,
 		return (kern_swapon_priority_dqimpl(td, name, priority,
 		    trimflags));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+	dq_intent_errset(&dqi, DQ_ES_SWAPON);
 	dq_intent_slot(&dqi, 0, name, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern_swapon_priority_dqimpl(td, name, priority, trimflags);
 	dq_intent_leave(td, &dqi);
@@ -2984,6 +2985,7 @@ kern_swapoff(struct thread *td, const char *name, enum uio_seg name_seg,
 	if (!(name_seg == UIO_USERSPACE) || !DQRES_ATTACHED_TD(td))
 		return (kern_swapoff_dqimpl(td, name, name_seg, flags));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+	dq_intent_errset(&dqi, DQ_ES_SWAPON);
 	dq_intent_slot(&dqi, 0, name, name_seg, AT_FDCWD);
 	dqerror = kern_swapoff_dqimpl(td, name, name_seg, flags);
 	dq_intent_leave(td, &dqi);

@@ -1211,6 +1211,7 @@ vfs_donmount_dqres(struct thread *td, struct vfsoptlist *optlist,
 			if (!*enteredp) {
 				dq_intent_enter(td, di, DQ_ROP_INTERNAL,
 				    DQI_KCONSUMER);
+				dq_intent_errset(di, DQ_ES_MOUNT);
 				*enteredp = true;
 			}
 			dq_intent_slot_content(di, slot, value, AT_FDCWD);
@@ -1914,6 +1915,7 @@ vfs_domount(
 	dq = DQRES_ATTACHED_TD(td);
 	if (dq) {
 		dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+		dq_intent_errset(&dqi, DQ_ES_MOUNT);
 		dq_intent_slot(&dqi, 0, fspath, UIO_SYSSPACE, AT_FDCWD);
 	}
 	error = namei(&nd);
@@ -2073,6 +2075,7 @@ kern_unmount(struct thread *td, const char *path, enum uio_seg pathseg,
 		if (dq) {
 			dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL,
 			    DQI_KCONSUMER);
+			dq_intent_errset(&dqi, DQ_ES_UNMOUNT);
 			dq_intent_slot(&dqi, 0, pathbuf, UIO_SYSSPACE,
 			    AT_FDCWD);
 		}

@@ -2134,8 +2134,11 @@ check_stats2_zero(const struct dq_stats2 *st, const char *when)
 
 	u_int i;
 
-	ATF_CHECK_EQ_MSG(0, st->ds2_reserved_abi, "%s: reserved_abi %ju",
-	    when, (uintmax_t)st->ds2_reserved_abi);
+	/* No answer here is outside the structure rules (rev 8 2.4). */
+	ATF_CHECK_EQ_MSG(0, st->ds2_abi_data, "%s: abi_data %ju",
+	    when, (uintmax_t)st->ds2_abi_data);
+	ATF_CHECK_EQ_MSG(0, st->ds2_implied_failed, "%s: implied_failed %ju",
+	    when, (uintmax_t)st->ds2_implied_failed);
 	ATF_CHECK_EQ_MSG(0, st->ds2_reserved_notes, "%s: reserved_notes %ju",
 	    when, (uintmax_t)st->ds2_reserved_notes);
 	/* A gauge: nothing waits on a quota here. */
@@ -2167,7 +2170,7 @@ ATF_TC_BODY(stats2_reserved_zero, tc)
 
 	ATF_REQUIRE_EQ(400, sizeof(struct dq_stats2));
 	ATF_REQUIRE_EQ(DQ_STATS2_RESERVED, nitems(st.ds2_reserved));
-	ATF_REQUIRE_EQ(7, DQ_STATS2_RESERVED);	/* 50 words, 43 used */
+	ATF_REQUIRE_EQ(6, DQ_STATS2_RESERVED);	/* 50 words, 44 used */
 	dqt_init(&c);
 	dqt_stats2(&c, &st);
 	ATF_CHECK_EQ(sizeof(st), st.ds2_size);

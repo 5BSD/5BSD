@@ -272,6 +272,7 @@ sys_quotactl(struct thread *td, struct quotactl_args *uap)
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (sys_quotactl_dqimpl(td, uap));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_USER);
+	dq_intent_errset(&dqi, DQ_ES_QUOTACTL);
 	dq_intent_slot(&dqi, 0, uap->path, UIO_USERSPACE, AT_FDCWD);
 	/* Q_QUOTAON: the quota file, an independent slot (ufs quotaon). */
 	if ((uap->cmd >> SUBCMDSHIFT) == Q_QUOTAON &&
@@ -511,6 +512,7 @@ kern_statfs(struct thread *td, const char *path, enum uio_seg pathseg,
 		return (kern_statfs_dqimpl(td, path, pathseg, buf));
 	dq_intent_enter_served(td, &dqi, DQ_ROP_STAT, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_ATTR));
+	dq_intent_errset(&dqi, DQ_ES_STATFS);
 	dq_intent_slot(&dqi, 0, path, pathseg, AT_FDCWD);
 	dqerror = kern_statfs_dqimpl(td, path, pathseg, buf);
 	DQRES_SERVED(td, &dqi, dqerror, kern_statfs_dqserved(td, &dqi, buf));
@@ -2646,6 +2648,7 @@ sys_undelete(struct thread *td, struct undelete_args *uap)
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (sys_undelete_dqimpl(td, uap));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_USER);
+	dq_intent_errset(&dqi, DQ_ES_UNDELETE);
 	dq_intent_slot(&dqi, 0, uap->path, UIO_USERSPACE, AT_FDCWD);
 	dqerror = sys_undelete_dqimpl(td, uap);
 	dq_intent_leave(td, &dqi);
@@ -3445,6 +3448,7 @@ kern_statat(struct thread *td, int flag, int fd, const char *path,
 		return (kern_statat_dqimpl(td, flag, fd, path, pathseg, sbp));
 	dq_intent_enter_served(td, &dqi, DQ_ROP_STAT, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_ATTR));
+	dq_intent_errset(&dqi, DQ_ES_STAT);
 	dq_intent_slot(&dqi, 0, path, pathseg, fd);
 	dqerror = kern_statat_dqimpl(td, flag, fd, path, pathseg, sbp);
 	DQRES_SERVED(td, &dqi, dqerror, kern_statat_dqserved(td, &dqi, sbp));
@@ -3621,6 +3625,7 @@ kern_pathconf(struct thread *td, const char *path, enum uio_seg pathseg,
 		return (kern_pathconf_dqimpl(td, path, pathseg, name, flags, valuep));
 	dq_intent_enter_served(td, &dqi, DQ_ROP_STAT, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_ATTR));
+	dq_intent_errset(&dqi, DQ_ES_PATHCONF);
 	dq_intent_slot(&dqi, 0, path, pathseg, AT_FDCWD);
 	dqerror = kern_pathconf_dqimpl(td, path, pathseg, name, flags, valuep);
 	DQRES_SERVED(td, &dqi, dqerror, kern_pathconf_dqserved(&dqi, name, valuep));
@@ -3973,6 +3978,7 @@ kern_chflagsat(struct thread *td, int fd, const char *path,
 	 */
 	dq_intent_enter_served(td, &dqi, DQ_ROP_SETATTR, DQI_USER,
 	    dq_setattr_accept(flags > UINT32_MAX));
+	dq_intent_errset(&dqi, DQ_ES_CHFLAGS);
 	bzero(&sb, sizeof(sb));
 	if (flags <= UINT32_MAX) {
 		sb.dsa_mask = DQ_SETATTR_FLAGS;
@@ -4212,11 +4218,13 @@ kern_fchmodat(struct thread *td, int fd, const char *path,
 	if (!(pathseg == UIO_USERSPACE) || !DQRES_ATTACHED_TD(td))
 		return (kern_fchmodat_dqimpl(td, fd, path, pathseg, mode, flag));
 	dq_intent_enter_served(td, &dqi, DQ_ROP_SETATTR, DQI_USER,
-	    dq_setattr_accept((mode & (S_ISUID | S_ISGID)) != 0));
+	    dq_setattr_accept(false));
+	dq_intent_errset(&dqi, DQ_ES_CHMOD);
 	/*
-	 * D161: set-id bits never reach a served identity (I3).  OK is
-	 * withheld so a PASS keeps the real chmod and an FD answer gets
-	 * D96's EPERM; the controller cannot report success.
+	 * D195: set-id bits may be presented (never honoured, I5), so a
+	 * chmod setting them is answered as any other: OK by the
+	 * controller under ufs_chmod's rules (dsa_priv carries SETGID), or
+	 * FD for the kernel's.
 	 */
 	bzero(&sb, sizeof(sb));
 	sb.dsa_mask = DQ_SETATTR_MODE;
@@ -4433,6 +4441,7 @@ kern_fchownat(struct thread *td, int fd, const char *path,
 		return (kern_fchownat_dqimpl(td, fd, path, pathseg, uid, gid, flag));
 	dq_intent_enter_served(td, &dqi, DQ_ROP_SETATTR, DQI_USER,
 	    dq_setattr_accept(false));
+	dq_intent_errset(&dqi, DQ_ES_CHOWN);
 	bzero(&sb, sizeof(sb));
 	if (uid != -1) {
 		sb.dsa_mask |= DQ_SETATTR_UID;
@@ -4746,6 +4755,7 @@ kern_utimesat(struct thread *td, int fd, const char *path,
 	}
 	dq_intent_enter_served(td, &dqi, DQ_ROP_SETATTR, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_OK) | DQ_RACCEPT(DQ_RESOLVE_FD));
+	dq_intent_errset(&dqi, DQ_ES_UTIMES);
 	bzero(&sb, sizeof(sb));
 	if (ktp == NULL)
 		dq_setattr_times(&sb, NULL);	/* the _NOW flags, UTIMES_NULL */
@@ -4846,6 +4856,7 @@ kern_lutimes(struct thread *td, const char *path, enum uio_seg pathseg,
 	}
 	dq_intent_enter_served(td, &dqi, DQ_ROP_SETATTR, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_OK) | DQ_RACCEPT(DQ_RESOLVE_FD));
+	dq_intent_errset(&dqi, DQ_ES_UTIMES);
 	bzero(&sb, sizeof(sb));
 	if (ktp == NULL)
 		dq_setattr_times(&sb, NULL);	/* the _NOW flags, UTIMES_NULL */
@@ -5066,6 +5077,7 @@ kern_utimensat(struct thread *td, int fd, const char *path,
 	}
 	dq_intent_enter_served(td, &dqi, DQ_ROP_SETATTR, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_OK) | DQ_RACCEPT(DQ_RESOLVE_FD));
+	dq_intent_errset(&dqi, DQ_ES_UTIMES);
 	bzero(&sb, sizeof(sb));
 	dq_setattr_times(&sb, ktp);
 	/* Explicit times (not both UTIME_NOW) need ownership or privilege. */

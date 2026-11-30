@@ -96,6 +96,32 @@ dq_standing_count(struct dq_queue *q, bool deny)
 }
 
 /*
+ * Whether some system call of an operation in ops can return error: the
+ * operation's default set, and for the operations that serve several
+ * system calls the sets their entry points name (dq_intent_errset).
+ */
+static bool
+dq_standing_errno_some_op(uint32_t ops, int error)
+{
+	uint32_t rop;
+
+	if ((ops & DQ_STANDING_OP(DQ_ROP_STAT)) != 0 &&
+	    (dq_errset_allows(DQ_ES_STATFS, error) ||
+	    dq_errset_allows(DQ_ES_PATHCONF, error)))
+		return (true);
+	if ((ops & DQ_STANDING_OP(DQ_ROP_SETATTR)) != 0 &&
+	    (dq_errset_allows(DQ_ES_CHOWN, error) ||
+	    dq_errset_allows(DQ_ES_CHFLAGS, error) ||
+	    dq_errset_allows(DQ_ES_UTIMES, error)))
+		return (true);
+	for (rop = 1; rop <= DQ_ROP_MAX; rop++)
+		if ((ops & DQ_STANDING_OP(rop)) != 0 &&
+		    dq_resolve_errno_allowed(rop, error))
+			return (true);
+	return (false);
+}
+
+/*
  * DQ_IOC_STANDING_ADD.  The errnos in dq.4's order: EINVAL for the rule
  * itself, then the root (EBADF, ENOTCAPABLE, EINVAL for a descriptor with
  * no vnode, such as a served one, ENOTDIR), then EEXIST and ENOSPC against
@@ -103,6 +129,7 @@ dq_standing_count(struct dq_queue *q, bool deny)
  * ioctl holds the file, and the owner goes single-threaded before it
  * disowns (dq_queue_owner_gone).
  */
+
 int
 dq_standing_add(struct dq_queue *q, struct dq_standing_rule *r,
     struct thread *td)
@@ -137,14 +164,15 @@ dq_standing_add(struct dq_queue *q, struct dq_standing_rule *r,
 	    !dq_path_normalized(r->dqs_path, len))
 		return (EINVAL);
 	/*
-	 * One call: the allow-list special-cases only SOCKET and
-	 * SOCKETPAIR, which no rule covers.  EAGAIN, EINTR and ENOTCAPABLE
-	 * depend on the event (DQI_NO_ERESTART, a restricted lookup) and are
-	 * refused.
+	 * An errno some covered operation's system call can return (D191:
+	 * the default set of each DQ_ROP_* in dqs_ops).  Each event is held
+	 * to its own set when the rule decides it (dq_standing_decide).
+	 * EAGAIN, EINTR and ENOTCAPABLE depend on the event
+	 * (DQI_NO_ERESTART, a restricted lookup) and are refused.
 	 */
 	if (r->dqs_action == DQ_STANDING_ERRNO ? r->dqs_errno == EAGAIN ||
 	    r->dqs_errno == EINTR || r->dqs_errno == ENOTCAPABLE ||
-	    !dq_resolve_errno_allowed(DQ_ROP_OPEN, r->dqs_errno) :
+	    !dq_standing_errno_some_op(r->dqs_ops, r->dqs_errno) :
 	    r->dqs_errno != 0)
 		return (EINVAL);
 
@@ -441,6 +469,24 @@ dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
 		SDT_PROBE3(dq, , , standing__miss, q, rq->rq_op,
 		    DQ_STANDING_MISS_NOFIT);
 	rm_runlock(&q->q_st_lock, &tracker);
+	/*
+	 * D191: the errno against this event's set and context, as a reply's
+	 * is (dq_queue_reply): one the requester's system call cannot return
+	 * is EIO and counted.  The rule's errno was checked at the add only
+	 * against its operations' default sets; this event's own set (an
+	 * entry point's, e.g. STATFS for a STAT rule) and the open flags
+	 * decide here.
+	 */
+	if (sd == DQ_SD_ERRNO && !dq_errset_event_allows(rq->rq_op,
+	    rq->rq_errset != 0 ? rq->rq_errset : dq_errset_of_rop(rq->rq_op),
+	    rq->rq_mode, rq->rq_rflags, 1, *errorp)) {
+		SDT_PROBE4(dq, , , abi__violation, q, DQ_OP_RESOLVE,
+		    DQ_ABI_ERRNO, *errorp);
+		*errorp = EIO;
+		DQ_LOCK(q);
+		q->q_stats.ds2_bad_replies++;
+		DQ_UNLOCK(q);
+	}
 	if (sd == DQ_SD_PASS) {
 		ans->da_kind = DQ_RESOLVE_PASS;
 		ans->da_qgid = q->q_gid;

@@ -266,6 +266,9 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	rb->drs_flags = rq->rq_class;
 	rb->drs_mode = rq->rq_mode;
 	rb->drs_syscall = rq->rq_syscall;
+	/* D191: the entry point's set, else the operation's own. */
+	rb->drs_errset = rq->rq_errset != 0 ? rq->rq_errset :
+	    dq_errset_of_rop(rq->rq_op);
 	rb->drs_pathlen = rq->rq_pathlen;
 	rb->drs_path2len = rq->rq_path2len;
 	rb->drs_startpathlen = rq->rq_startpathlen;
@@ -593,56 +596,29 @@ dq_resolve_init(void)
 }
 
 /*
- * The errnos a RESOLVE reply may carry: for socket(2) and socketpair(2),
- * what they can fail with; for every lookup, what a lookup and the
- * operation behind it can fail with on a real filesystem.  Anything else
- * is EIO to the requester and counted (N5 of 1b).
+ * The errnos a RESOLVE reply may carry (D191): the set of the requester's
+ * system call (sys/dev/dq/dq_errsets_audit.txt), what a FreeBSD kernel
+ * returns for it.  Anything else is EIO to the requester and counted
+ * (N5 of 1b).  This form, by operation, is the operation's default set.
  */
 bool
 dq_resolve_errno_allowed(uint32_t rop, int error)
 {
 
-	if (rop == DQ_ROP_SOCKET || rop == DQ_ROP_SOCKETPAIR) {
-		switch (error) {
-		case EPERM: case EACCES: case EAFNOSUPPORT:
-		case EPROTONOSUPPORT: case EPROTOTYPE: case EOPNOTSUPP:
-		case ENOBUFS: case EMFILE: case ENFILE:
-			return (true);
-		default:
-			return (false);
-		}
-	}
-	switch (error) {
-	case EPERM: case ENOENT: case EIO: case ENXIO: case E2BIG:
-	case ENOEXEC: case EACCES: case EBUSY: case EEXIST: case EXDEV:
-	case ENODEV: case ENOTDIR: case EISDIR: case EINVAL: case ETXTBSY:
-	case EFBIG: case ENOSPC: case EROFS: case EMLINK: case EAGAIN:
-	case ENAMETOOLONG: case ENOTEMPTY: case ELOOP: case EDQUOT:
-	case ESTALE: case EOPNOTSUPP: case EAFNOSUPPORT:
-	case EPROTONOSUPPORT: case EADDRINUSE: case EADDRNOTAVAIL:
-	case ECONNREFUSED: case EPROTOTYPE: case EFTYPE: case EAUTH:
-	case ENOATTR: case EINTEGRITY:
-		return (true);
-	default:
-		return (false);
-	}
+	return (dq_errset_allows(dq_errset_of_rop(rop), error));
 }
 
 /*
- * The errno allow-list against the event (D158): ENOTCAPABLE only for a
- * lookup restricted to a subtree (STRICTREL, BENEATH, RINROOT), where a
- * real lookup can return it; elsewhere it is EIO and counted.
+ * Against the event: its own set (drs_errset), then the context rules
+ * the open flags and a restricted lookup make (D158; the audit file's
+ * end).
  */
 bool
 dq_resolve_errno_allowed_ev(const struct dq_resolve_body *rb, int error)
 {
 
-	if (error == ENOTCAPABLE)
-		return (rb->drs_op != DQ_ROP_SOCKET &&
-		    rb->drs_op != DQ_ROP_SOCKETPAIR &&
-		    (rb->drs_rflags & (DQ_RF_STRICTREL | DQ_RF_BENEATH |
-		    DQ_RF_RINROOT | DQ_RF_STRICTREL2 | DQ_RF_BENEATH2)) != 0);
-	return (dq_resolve_errno_allowed(rb->drs_op, error));
+	return (dq_errset_event_allows(rb->drs_op, rb->drs_errset,
+	    rb->drs_mode, rb->drs_rflags, 1, error));
 }
 
 static const struct dq_resolve_body *
@@ -653,12 +629,52 @@ dq_resolve_ev_body(const struct dq_event_k *ev)
 	    sizeof(struct dq_event)));
 }
 
-/* dq_resolve_errno_allowed_ev for a RESOLVE event, for dq_queue_reply. */
-bool
-dq_resolve_reply_errno_allowed(const struct dq_event_k *ev, int error)
+/*
+ * Whether the lookup names no directory entry: an empty path
+ * (DQ_RF_EMPTYPATH) or a final "." (cache_lookup_dot, vfs_cache.c), which
+ * FreeBSD resolves in a directory already removed, whose link count is
+ * then 0.  The nlink rule of rev 8 2.4 does not apply to such answers.
+ */
+static bool
+dq_resolve_names_no_entry(const struct dq_resolve_body *rb)
 {
+	const char *path;
+	size_t len;
 
-	return (dq_resolve_errno_allowed_ev(dq_resolve_ev_body(ev), error));
+	if ((rb->drs_rflags & DQ_RF_EMPTYPATH) != 0 || rb->drs_pathlen == 0)
+		return (true);
+	path = (const char *)(rb + 1);
+	len = rb->drs_pathlen;
+	while (len > 1 && path[len - 1] == '/')
+		len--;
+	return (path[len - 1] == '.' && (len == 1 || path[len - 2] == '/'));
+}
+
+/*
+ * dq_resolve_errno_allowed_ev for a RESOLVE event, for dq_queue_reply
+ * (q_mtx held).  An empty-path reopen of a served start may answer EMLINK
+ * only when that start is a symbolic link (vn_open_vnode); a real start's
+ * type is not known here and keeps the bound.
+ */
+bool
+dq_resolve_reply_errno_allowed(struct dq_queue *q, const struct dq_event_k *ev,
+    int error)
+{
+	const struct dq_resolve_body *rb;
+	struct dq_object key, *o;
+	int startlink;
+
+	DQ_LOCK_ASSERT(q);
+	rb = dq_resolve_ev_body(ev);
+	startlink = 1;
+	if ((rb->drs_rflags & DQ_RF_EMPTYPATH) != 0 &&
+	    rb->drs_start_kind == DQ_START_SERVED) {
+		key.o_id = rb->drs_start;
+		o = RB_FIND(dq_object_tree, &q->q_objects, &key);
+		startlink = o != NULL && o->o_kind == DQ_KIND_SYMLINK;
+	}
+	return (dq_errset_event_allows(rb->drs_op, rb->drs_errset,
+	    rb->drs_mode, rb->drs_rflags, startlink, error));
 }
 
 /*
@@ -697,13 +713,14 @@ dq_resolve_target_validate(const struct dq_resolve_target *rt, size_t avail,
  * was validated before the lock (dq_resolve_mint_prepare).
  */
 int
-dq_resolve_reply_validate(const struct dq_event_k *ev, int rerrno,
-    const void *buf, size_t len)
+dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
+    int rerrno, const void *buf, size_t len)
 {
 	const struct dq_resolve_body *rb;
 	const struct dq_resolve_reply *rr;
 	const struct dq_resolve_attr *ra;
 	const struct dq_resolve_target *rt;
+	const struct dq_resolve_mint *rm;
 	int reason;
 
 	if (rerrno != 0)
@@ -727,8 +744,13 @@ dq_resolve_reply_validate(const struct dq_event_k *ev, int rerrno,
 		 */
 		if (len < sizeof(struct dq_resolve_mint))
 			return (EINVAL);
-		if (((const struct dq_resolve_mint *)(rr + 1))->drm_kind !=
-		    DQ_KIND_SYMLINK)
+		rm = (const struct dq_resolve_mint *)(rr + 1);
+		/* A1: the same file as a live object of its identity. */
+		if (dq_ident_sibling_check(q, &rm->drm_ident) != 0) {
+			dq_queue_abi_refuse(q, DQ_OP_RESOLVE, DQ_REASON_IDENT);
+			return (EINVAL);
+		}
+		if (rm->drm_kind != DQ_KIND_SYMLINK)
 			return (len == sizeof(struct dq_resolve_mint) ? 0 :
 			    EINVAL);
 		return (dq_resolve_target_validate(
@@ -752,10 +774,32 @@ dq_resolve_reply_validate(const struct dq_event_k *ev, int rerrno,
 		if (len < sizeof(*ra))
 			return (EINVAL);
 		ra = (const struct dq_resolve_attr *)(rr + 1);
-		if (ra->dra_flags != 0 || ra->dra_pad0 != 0 ||
-		    dq_ident_validate(DQ_KIND_ANY, &ra->dra_ident,
-		    &reason) != 0)
+		if (ra->dra_flags != 0 || ra->dra_pad0 != 0)
 			return (EINVAL);
+		reason = DQ_REASON_NONE;
+		if (dq_ident_validate(DQ_KIND_ANY, &ra->dra_ident,
+		    &reason) != 0)
+			;
+		/* An existing name has a link (rev 8 2.4). */
+		else if (ra->dra_ident.di_nlink == 0 &&
+		    !dq_resolve_names_no_entry(rb))
+			reason = DQ_REASON_NLINK;
+		/*
+		 * What namei would have reached: a followed final symlink
+		 * is not the answer, and a trailing slash names a directory.
+		 */
+		else if (rr->drr_kind == DQ_RESOLVE_ATTR &&
+		    ((S_ISLNK(ra->dra_ident.di_mode) &&
+		    (rb->drs_rflags & DQ_RF_NOFOLLOW) == 0) ||
+		    ((rb->drs_rflags & DQ_RF_TRAILINGSLASH) != 0 &&
+		    !S_ISDIR(ra->dra_ident.di_mode))))
+			reason = DQ_REASON_TYPE;
+		else if (dq_ident_sibling_check(q, &ra->dra_ident) != 0)
+			reason = DQ_REASON_IDENT;
+		if (reason != DQ_REASON_NONE) {
+			dq_queue_abi_refuse(q, DQ_OP_RESOLVE, reason);
+			return (EINVAL);
+		}
 		if (rr->drr_kind == DQ_RESOLVE_ATTR)
 			return (len == sizeof(*ra) ? 0 : EINVAL);
 		/* LINK: a symlink whose size is the target's length. */
@@ -810,6 +854,7 @@ dq_resolve_mint_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	uint32_t rop, mode, rflags;
 	size_t extra;
 	int error, reason;
+	bool noentry;
 
 	*robjp = NULL;
 	*objectpp = NULL;
@@ -832,6 +877,7 @@ dq_resolve_mint_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	rop = rb->drs_op;
 	mode = rb->drs_mode;
 	rflags = rb->drs_rflags;
+	noentry = dq_resolve_names_no_entry(rb);
 	DQ_UNLOCK(q);
 	if (dd->dd_len < sizeof(struct dq_resolve_reply) + sizeof(*rm))
 		return (EINVAL);
@@ -864,6 +910,16 @@ dq_resolve_mint_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 		return (dq_resolve_mint_reason(rm, DQ_REASON_KIND, EINVAL));
 	}
 	error = dq_ident_validate(rm->drm_kind, &rm->drm_ident, &reason);
+	/* An existing name has a link (rev 8 2.4). */
+	if (error == 0 && rm->drm_ident.di_nlink == 0 && !noentry) {
+		reason = DQ_REASON_NLINK;
+		error = EINVAL;
+	}
+	if (error != 0) {
+		DQ_LOCK(q);
+		dq_queue_abi_refuse(q, DQ_OP_RESOLVE, reason);
+		DQ_UNLOCK(q);
+	}
 	if (error == 0)
 		error = dq_policy_validate_kind(rm->drm_kind, &rm->drm_policy,
 		    &reason);
@@ -880,6 +936,13 @@ dq_resolve_mint_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	/* DQ_MINT_F_CREATED only for an open that could create (D166). */
 	if ((rm->drm_flags & DQ_MINT_F_CREATED) != 0 &&
 	    (rop != DQ_ROP_OPEN || (mode & O_CREAT) == 0))
+		return (dq_resolve_mint_reason(rm, DQ_REASON_FLAGS, EINVAL));
+	/*
+	 * O_CREAT | O_EXCL succeeds only by creating (rev 8 2.4): an existing
+	 * name is EEXIST, which the controller answers as an errno.
+	 */
+	if (rop == DQ_ROP_OPEN && (mode & (O_CREAT | O_EXCL)) ==
+	    (O_CREAT | O_EXCL) && (rm->drm_flags & DQ_MINT_F_CREATED) == 0)
 		return (dq_resolve_mint_reason(rm, DQ_REASON_FLAGS, EINVAL));
 	/* A truncate's FD is written through: it must be writable. */
 	if (rop == DQ_ROP_TRUNCATE && (rm->drm_flags & DQ_MINT_F_WRITE) == 0)

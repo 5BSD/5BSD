@@ -63,6 +63,7 @@
 #include <sys/vnode.h>
 
 #include <dev/dq/dq.h>
+#include <dev/dq/dq_errsets.h>
 
 #include <security/audit/audit.h>
 
@@ -510,6 +511,7 @@ dq_intent_enter(struct thread *td, struct dq_intent *di, uint32_t op,
 	di->di_op = op;
 	di->di_flags = flags;
 	di->di_syscall = td->td_sa.code;
+	di->di_errset = dq_errset_of_rop(op);
 	di->di_prev = td->td_dqintent;
 	td->td_dqintent = di;
 }
@@ -1437,6 +1439,7 @@ dqres_namei(struct nameidata *ndp, struct vnode *dp, bool abs,
 		/* A served fd argument goes with the path it names (B4). */
 		rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 		rq.rq_syscall = di->di_syscall;
+		rq.rq_errset = di->di_errset;
 		rq.rq_expected_locks = di->di_expected_locks;
 		rq.rq_no_erestart = (di->di_flags & DQI_NO_ERESTART) != 0;
 	} else {
@@ -1896,6 +1899,7 @@ dqres_namei_served(struct nameidata *ndp, struct file *fp, int how,
 	rq.rq_mode = di->di_mode;
 	rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 	rq.rq_syscall = di->di_syscall;
+	rq.rq_errset = di->di_errset;
 	rq.rq_expected_locks = di->di_expected_locks;
 	rq.rq_no_erestart = (di->di_flags & DQI_NO_ERESTART) != 0;
 	rq.rq_may_restart = s->ds_state == DQS_DECLARED &&
@@ -2125,6 +2129,7 @@ dq_symlink_served_root(struct nameidata *ndp, struct dqres *dr,
 	rq.rq_mode = di->di_mode;
 	rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 	rq.rq_syscall = di->di_syscall;
+	rq.rq_errset = di->di_errset;
 	rq.rq_expected_locks = di->di_expected_locks;
 	rq.rq_no_erestart = (di->di_flags & DQI_NO_ERESTART) != 0;
 	rq.rq_may_restart = false;
@@ -2260,6 +2265,7 @@ dqres_namei_symlink(struct nameidata *ndp, struct vnode *dp,
 	rq.rq_mode = di->di_mode;
 	rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 	rq.rq_syscall = di->di_syscall;
+	rq.rq_errset = di->di_errset;
 	rq.rq_expected_locks = di->di_expected_locks;
 	rq.rq_no_erestart = (di->di_flags & DQI_NO_ERESTART) != 0;
 	rq.rq_may_restart = false;
@@ -2949,6 +2955,7 @@ dqres_consult_slot(struct thread *td, int slot)
 	rq.rq_mode = di->di_mode;
 	rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 	rq.rq_syscall = di->di_syscall;
+	rq.rq_errset = di->di_errset;
 	rq.rq_expected_locks = di->di_expected_locks;
 	rq.rq_no_erestart = (di->di_flags & DQI_NO_ERESTART) != 0;
 	rq.rq_may_restart = !rq.rq_no_erestart;

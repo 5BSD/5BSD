@@ -41,6 +41,7 @@
 #include <sys/sdt.h>
 #include <sys/selinfo.h>
 #include <sys/signalvar.h>
+#include <sys/stat.h>
 #include <sys/syscallsubr.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
@@ -463,9 +464,78 @@ dq_object_hash_locked(struct dq_queue *q, struct dq_object *o, uint64_t dev,
 		if ((s)->o_hdev == (o)->o_hdev && (s)->o_hino == (o)->o_hino)
 
 /*
- * Replace an object's identity (SETIDENT) and keep the
- * index in step when the key changed.  hint, when non-zero, is raised on
- * the object's knotes.
+ * A1 (rev 8 2.5): an answer presenting (dev, ino, gen) of a live object
+ * on this queue presents the same file: its type and file system id.  A
+ * new generation is another file, as a reused inode number is.  Under
+ * q_mtx; o_mtx of each sibling after it (the existing order).
+ */
+int
+dq_ident_sibling_check(struct dq_queue *q, const struct dq_ident_file *di)
+{
+	struct dq_object *s;
+	bool other;
+
+	DQ_LOCK_ASSERT(q);
+	LIST_FOREACH(s, dq_idbucket(q, di->di_dev, di->di_ino), o_idlink) {
+		if (s->o_hdev != di->di_dev || s->o_hino != di->di_ino)
+			continue;
+		DQO_LOCK(s);
+		/*
+		 * A revoked object's backing may be gone and its inode reused.
+		 * A controller that cannot see generations (non-root: st_gen
+		 * 0) is checked on (dev, ino) alone, which holds while it
+		 * keeps the backing file open.
+		 */
+		other = s->o_state == DQ_OBJ_LIVE &&
+		    s->o_ident.di_gen == di->di_gen &&
+		    (((s->o_ident.di_mode ^ di->di_mode) & S_IFMT) != 0 ||
+		    s->o_ident.di_statfs.ds_fsid[0] !=
+		    di->di_statfs.ds_fsid[0] ||
+		    s->o_ident.di_statfs.ds_fsid[1] !=
+		    di->di_statfs.ds_fsid[1]);
+		DQO_UNLOCK(s);
+		if (other)
+			return (EINVAL);
+	}
+	return (0);
+}
+
+/*
+ * A reply refused as impossible for a kernel (rev 8 2.4): counted and
+ * traced; the caller returns EINVAL and the event stays in flight.
+ */
+void
+dq_queue_abi_refuse(struct dq_queue *q, uint32_t op, int reason)
+{
+
+	DQ_LOCK_ASSERT(q);
+	q->q_stats.ds2_abi_data++;
+	SDT_PROBE4(dq, , , abi__violation, q, op, op == DQ_OP_LOCK ?
+	    DQ_ABI_LOCK : DQ_ABI_IDENT, reason);
+}
+
+/*
+ * N4: a GETLK answer is a lock lf_getlock could return, one that overlaps
+ * the requested range and conflicts with the requested type (a read lock
+ * conflicts only with a write lock).  Lengths are normalised: 0 is to the
+ * end of the file.
+ */
+static bool
+dq_getlk_conflicts(const struct dq_lock_body *lb, const struct dq_lock_reply *lr)
+{
+	off_t aend, bend;
+
+	if (lb->dl_type == F_RDLCK && lr->dlr_type != F_WRLCK)
+		return (false);
+	aend = lb->dl_len == 0 ? OFF_MAX : lb->dl_start + lb->dl_len - 1;
+	bend = lr->dlr_len == 0 ? OFF_MAX : lr->dlr_start + lr->dlr_len - 1;
+	return (lb->dl_start <= bend && lr->dlr_start <= aend);
+}
+
+/*
+ * Replace an object's identity (SETIDENT).  The index key (dev, ino) is
+ * fixed for the object's life (N3, dq_object_ident_check), so it stays
+ * where it is.  hint, when non-zero, is raised on the object's knotes.
  */
 static void
 dq_object_set_ident_locked(struct dq_queue *q, struct dq_object *o,
@@ -483,8 +553,8 @@ dq_object_set_ident_locked(struct dq_queue *q, struct dq_object *o,
 	if (hint != 0)
 		dq_file_knote(o, hint);
 	DQO_UNLOCK(o);
-	if (o->o_hashed && (o->o_hdev != di->di_dev || o->o_hino != di->di_ino))
-		dq_object_hash_locked(q, o, di->di_dev, di->di_ino);
+	KASSERT(!o->o_hashed || (o->o_hdev == di->di_dev &&
+	    o->o_hino == di->di_ino), ("dq: object %p identity key changed", o));
 }
 
 /*
@@ -544,8 +614,8 @@ dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
 		o->o_ident.di_birthtime = btime;
 	(void)dq_object_postop_size(o, di->di_size, agen);
 	DQO_UNLOCK(o);
-	if (o->o_hashed && (o->o_hdev != di->di_dev || o->o_hino != di->di_ino))
-		dq_object_hash_locked(q, o, di->di_dev, di->di_ino);
+	KASSERT(!o->o_hashed || (o->o_hdev == di->di_dev &&
+	    o->o_hino == di->di_ino), ("dq: object %p identity key changed", o));
 	DQ_UNLOCK(q);
 	dq_object_sync_vmsize(o);	/* B10 */
 }
@@ -1968,7 +2038,8 @@ dq_event_post_wait_agen(struct dq_object *o, uint32_t op, const void *body,
 		DQO_LOCK(o);
 		deadline = (flags & DQ_POST_NODEADLINE) != 0 ? 0 :
 		    dq_deadline(&o->o_policy);
-		mode = lock || (o->o_policy.dp_flags & DQ_PF_INTR) != 0 ?
+		mode = lock || ((o->o_policy.dp_flags & DQ_PF_INTR) != 0 &&
+		    (flags & DQ_POST_UNINTR) == 0) ?
 		    DQ_WAIT_CATCH : DQ_WAIT_UNINTR;
 		DQO_UNLOCK(o);
 	}
@@ -2480,6 +2551,11 @@ dq_queue_mint(struct dq_queue *q, struct dq_mint_args *args, struct thread *td)
 	if (args->dm_kind != DQ_KIND_FILE && args->dm_kind != DQ_KIND_DIR)
 		return (dq_mint_reason(args, DQ_REASON_KIND, EINVAL));
 	error = dq_ident_validate(args->dm_kind, &args->dm_ident, &reason);
+	if (error != 0) {
+		DQ_LOCK(q);
+		dq_queue_abi_refuse(q, 0, reason);	/* 0: MINT */
+		DQ_UNLOCK(q);
+	}
 	if (error == 0)
 		error = dq_policy_validate_kind(args->dm_kind,
 		    &args->dm_policy, &reason);
@@ -2538,52 +2614,21 @@ dq_queue_mint_observer(struct dq_queue *q, struct dq_observer_args *args,
 }
 
 /*
- * N5: the errnos a controller may answer, per operation.  A regular file
- * never answers EPIPE to write(2), so dofilewrite must never raise SIGPIPE
- * on a controller's word; anything outside the list reaches the requester
- * as EIO and is counted.  READ and GETATTR keep their 1a behaviour (no
- * list).  EINTR is the kernel's alone (D193): only a wait that catches a
- * signal gives it, never a controller's answer.
+ * N5, D191: the errnos a controller may answer, per operation, from the
+ * audit file's object sets.  A regular file never answers EPIPE to
+ * write(2), so dofilewrite must never raise SIGPIPE on a controller's
+ * word; anything outside the set reaches the requester as EIO and is
+ * counted.  EINTR is the kernel's alone (D193): only a wait that catches
+ * a signal gives it, never a controller's answer, and no set has it.
  */
 static bool
 dq_reply_errno_allowed(uint32_t op, int error)
 {
+	uint32_t es;
 
-	if (error == EINTR)
-		return (false);
-	switch (op) {
-	case DQ_OP_WRITE:
-	case DQ_OP_WRITE_ASYNC:
-		return (error == EIO || error == ENOSPC || error == EDQUOT ||
-		    error == EFBIG || error == EACCES || error == EPERM ||
-		    error == EROFS || error == EAGAIN ||
-		    error == ENXIO || error == EINVAL || error == ESTALE);
-	case DQ_OP_SETATTR:
-		return (error == EPERM || error == EROFS || error == EINVAL ||
-		    error == EOPNOTSUPP || error == EIO || error == EFBIG ||
-		    error == EDQUOT || error == ENOSPC || error == EACCES ||
-		    error == ESTALE);
-	case DQ_OP_FSYNC:
-		return (error == EIO || error == EINVAL || error == ENOSPC ||
-		    error == EDQUOT || error == ESTALE);
-	case DQ_OP_FALLOCATE:
-		return (error == ENOSPC || error == EFBIG || error == EINVAL ||
-		    error == EIO || error == EOPNOTSUPP || error == EDQUOT);
-	case DQ_OP_FSPACECTL:
-		return (error == ENOSPC || error == EFBIG || error == EINVAL ||
-		    error == EIO || error == EOPNOTSUPP || error == ENODEV);
-	case DQ_OP_LOCK:
-		return (error == EAGAIN || error == EDEADLK || error == ENOLCK ||
-		    error == EINVAL || error == EIO);
-	case DQ_OP_IOCTL:
-		return (error == ENOTTY || error == EINVAL || error == EIO ||
-		    error == EPERM || error == EACCES || error == ENXIO);
-	case DQ_OP_READDIR:
-		return (dq_readdir_errno_allowed(error));
-	default:
-		/* RESOLVE: per resolve op, dq_resolve_errno_allowed. */
-		return (true);
-	}
+	es = dq_errset_of_op(op);
+	/* RESOLVE is checked against its event (dq_resolve.c). */
+	return (es == 0 ? error != EINTR : dq_errset_allows(es, error));
 }
 
 /*
@@ -2592,8 +2637,8 @@ dq_reply_errno_allowed(uint32_t op, int error)
  * flight.  An errno carries no body except where the row says so.
  */
 static int
-dq_reply_validate(const struct dq_event_k *ev, int rerrno, const void *buf,
-    size_t len)
+dq_reply_validate(struct dq_queue *q, const struct dq_event_k *ev, int rerrno,
+    const void *buf, size_t len)
 {
 	const char *body;
 	const struct dq_read_body *rb;
@@ -2605,7 +2650,9 @@ dq_reply_validate(const struct dq_event_k *ev, int rerrno, const void *buf,
 	const struct dq_lock_reply *lr;
 	const struct dq_ioctl_body *ib;
 	uint64_t end;
+	int reason;
 
+	DQ_LOCK_ASSERT(q);
 	body = (const char *)&ev->ev_hdr + sizeof(struct dq_event);
 	switch (ev->ev_hdr.de_op) {
 	case DQ_OP_READ:
@@ -2617,9 +2664,12 @@ dq_reply_validate(const struct dq_event_k *ev, int rerrno, const void *buf,
 	case DQ_OP_GETATTR:
 		if (rerrno != 0)
 			return (len == 0 ? 0 : EINVAL);
-		if (len != sizeof(struct dq_ident_file) ||
-		    dq_object_ident_check(ev->ev_object, buf) != 0)
+		if (len != sizeof(struct dq_ident_file))
 			return (EINVAL);
+		if (dq_object_ident_check(ev->ev_object, buf, &reason) != 0) {
+			dq_queue_abi_refuse(q, DQ_OP_GETATTR, reason);
+			return (EINVAL);
+		}
 		return (0);
 	case DQ_OP_READDIR:
 		return (dq_readdir_reply_validate(ev, rerrno, buf, len));
@@ -2681,6 +2731,10 @@ dq_reply_validate(const struct dq_event_k *ev, int rerrno, const void *buf,
 		    (lr->dlr_len != 0 && lr->dlr_len - 1 > OFF_MAX - lr->dlr_start) ||
 		    lr->dlr_pid < -1)
 			return (EINVAL);
+		if (!dq_getlk_conflicts(lb, lr)) {
+			dq_queue_abi_refuse(q, DQ_OP_LOCK, DQ_REASON_LOCK);
+			return (EINVAL);
+		}
 		return (0);
 	case DQ_OP_IOCTL:
 		ib = (const struct dq_ioctl_body *)body;
@@ -2689,7 +2743,7 @@ dq_reply_validate(const struct dq_event_k *ev, int rerrno, const void *buf,
 			return (len == IOCPARM_LEN(ib->dio_cmd) ? 0 : EINVAL);
 		return (len == 0 ? 0 : EINVAL);
 	case DQ_OP_RESOLVE:
-		return (dq_resolve_reply_validate(ev, rerrno, buf, len));
+		return (dq_resolve_reply_validate(q, ev, rerrno, buf, len));
 	case DQ_OP_EXEC_DECIDE:
 		/* The answer itself was checked before the lock (dq_exec.c). */
 		return (rerrno == 0 && len == sizeof(struct dq_exec_answer) ?
@@ -2817,7 +2871,7 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 	    op != DQ_OP_FALLOCATE && op != DQ_OP_FSPACECTL)
 		error = EINVAL;		/* not an operation that has one */
 	else
-		error = dq_reply_validate(ev, r->dr_errno,
+		error = dq_reply_validate(q, ev, r->dr_errno,
 		    dd != NULL ? dd->dd_bytes : NULL, len);
 	if (error == 0)
 		error = dq_resolve_reply_commit_locked(q, ev, r->dr_errno, dd,
@@ -2841,8 +2895,10 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 	/* Nothing fails from here: the event owns the taken file. */
 	rerrno = r->dr_errno;
 	if (rerrno != 0 && !(op == DQ_OP_RESOLVE ?
-	    dq_resolve_reply_errno_allowed(ev, rerrno) :
+	    dq_resolve_reply_errno_allowed(q, ev, rerrno) :
 	    dq_reply_errno_allowed(op, rerrno))) {
+		SDT_PROBE4(dq, , , abi__violation, q, op, DQ_ABI_ERRNO,
+		    rerrno);
 		rerrno = EIO;
 		q->q_stats.ds2_bad_replies++;
 	}
@@ -2936,7 +2992,7 @@ int
 dq_queue_setident(struct dq_queue *q, struct dq_setident_args *args)
 {
 	struct dq_object key, *o;
-	int error;
+	int error, reason;
 
 	if (args->dsi_version != DQ_API_VERSION || args->dsi_pad0 != 0)
 		return (EINVAL);
@@ -2947,8 +3003,9 @@ dq_queue_setident(struct dq_queue *q, struct dq_setident_args *args)
 		DQ_UNLOCK(q);
 		return (ESRCH);
 	}
-	error = dq_object_ident_check(o, &args->dsi_ident);
+	error = dq_object_ident_check(o, &args->dsi_ident, &reason);
 	if (error != 0) {
+		dq_queue_abi_refuse(q, 0, reason);	/* 0: SETIDENT */
 		DQ_UNLOCK(q);
 		return (error);
 	}
