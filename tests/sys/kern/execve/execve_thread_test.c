@@ -158,6 +158,11 @@ ATF_TC_BODY(sigkill_never_lost, tc)
 	pid_t pid;
 
 	helper_path(tc);
+	/*
+	 * The byte written after the kill finds the child gone, as a rule:
+	 * EPIPE, not SIGPIPE for the test.
+	 */
+	ATF_REQUIRE(signal(SIGPIPE, SIG_IGN) != SIG_ERR);
 	budget = atoi(atf_tc_get_md_var(tc, "timeout")) / 2;
 	ATF_REQUIRE(budget > 0);
 	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &start));
