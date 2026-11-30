@@ -389,6 +389,13 @@ ATF_TC_BODY(reply_racing_signal, tc)
 	    "%d us)\n", i, ndata, neintr, lo, hi);
 	/* Every record has reached the queue once nothing is in flight. */
 	ATF_CHECK(dqt_wait_stats(&c, inflight_is_zero, 0, DQT_WAIT_MS));
+	/*
+	 * And the controller has answered all it read: a waiter that gave up
+	 * is no longer in flight while the controller still sleeps its reply
+	 * delay before the late reply that counts it (dqt_pause waits for the
+	 * current batch, replies included).
+	 */
+	dqt_pause(&c);
 	dqt_stats(&c, &st);
 	/*
 	 * A READ the controller read ends in exactly one of: its reply
