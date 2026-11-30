@@ -52,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define	HELPER			"cap_exclusion_helper"
@@ -2376,6 +2377,157 @@ ATF_TC_BODY(execguard_bind_roles, tc)
 	xcase_fini(&x);
 }
 
+/*
+ * Review 3 M2 / review 4 S3 of dq/exec-guard-2: with the exec guard's caps
+ * full, a Core exec by a process that is not excluded waits for room until
+ * its admission deadline, then goes on and runs unposted (decision row 2,
+ * core_skip); before M2 it failed with EACCES.  It needs a test issuer (a
+ * Core token) and a guard any root may bind (debug.dq.unverified_open=1):
+ * the stack tier with that knob.  The caps are saved in the work directory
+ * for the cleanup, hold_max first.
+ */
+static const char *const xg_knobs[] = {
+	"security.execguard.hold_max",
+	"security.execguard.hold_max_uid",
+	"security.execguard.hold_max_prison",
+	"security.execguard.hold_max_host",
+	"security.execguard.deadline_ms",
+};
+#define	XG_SAVED	"execguard.knobs"
+
+static int
+xg_set(const char *name, int v)
+{
+
+	return (sysctlbyname(name, NULL, NULL, &v, sizeof(v)) == 0 ? 0 :
+	    errno);
+}
+
+static void
+xg_restore(void)
+{
+	FILE *f;
+	size_t i;
+	int v;
+
+	f = fopen(XG_SAVED, "r");
+	if (f == NULL)
+		return;
+	for (i = 0; i < nitems(xg_knobs) && fscanf(f, "%d", &v) == 1; i++)
+		(void)xg_set(xg_knobs[i], v);
+	(void)fclose(f);
+	(void)unlink(XG_SAVED);
+}
+
+ATF_TC_WITH_CLEANUP(execguard_core_skip_full_caps);
+ATF_TC_HEAD(execguard_core_skip_full_caps, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "review 3 M2 of dq/exec-guard-2: with the exec guard's caps full, a Core exec by a process that is not excluded waits until its admission deadline, then runs unposted (core_skip +1), not EACCES");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	/* The caps are the whole guest's while it runs. */
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(execguard_core_skip_full_caps, tc)
+{
+	char *const argv[] = { __DECONST(char *, HELPER),
+	    __DECONST(char *, "report"), NULL };
+	struct dq_execguard_bind b;
+	struct timespec t0, t1;
+	struct xcase x;
+	struct run r;
+	const struct dq_event *e;
+	const void *body;
+	char *buf;
+	size_t bodylen, len, i;
+	uint64_t skip;
+	ssize_t n;
+	pid_t held, got;
+	long ms;
+	int q, token, v, status;
+	FILE *f;
+
+	xcase_init(tc, &x);
+	q = dq_open();
+	ATF_REQUIRE(q != -1);
+	memset(&b, 0, sizeof(b));
+	b.dgb_version = DQ_API_VERSION;
+	if (ioctl(q, DQ_IOC_EXECGUARD_BIND, &b) != 0)
+		atf_tc_skip("DEFERRED_KNOB_TIER: binding an exec guard as "
+		    "root needs debug.dq.unverified_open=1 (with test issuers: "
+		    "STACK_TIER=1 and the knob in LOADER_EXTRA): %s",
+		    strerror(errno));
+	f = fopen(XG_SAVED, "w");
+	ATF_REQUIRE(f != NULL);
+	for (i = 0; i < nitems(xg_knobs); i++) {
+		len = sizeof(v);
+		ATF_REQUIRE(sysctlbyname(xg_knobs[i], &v, &len, NULL, 0) == 0);
+		fprintf(f, "%d\n", v);
+	}
+	ATF_REQUIRE(fclose(f) == 0);
+	ATF_REQUIRE_EQ(0, xg_set("security.execguard.deadline_ms", 30000));
+	ATF_REQUIRE_EQ(0, xg_set("security.execguard.hold_max", 1));
+	/* An exec the guard holds (it answers nothing) takes the room. */
+	held = fork();
+	ATF_REQUIRE(held != -1);
+	if (held == 0) {
+		execv(x.helper, argv);
+		_exit(127);
+	}
+	buf = malloc(1024 * 1024);
+	ATF_REQUIRE(buf != NULL);
+	got = -1;
+	while (got != held && (n = read(q, buf, 1024 * 1024)) > 0) {
+		for (e = dq_event_first(buf, (size_t)n); e != NULL;
+		    e = dq_event_next(buf, (size_t)n, e)) {
+			if (e->de_op != DQ_OP_EXEC_DECIDE)
+				continue;
+			body = dq_event_body(e, &bodylen);
+			if (bodylen >= sizeof(struct dq_exec_event) &&
+			    ((const struct dq_exec_event *)body)->dxe_pid ==
+			    held)
+				got = held;
+		}
+	}
+	ATF_REQUIRE_EQ_MSG(held, got, "the exec was not held");
+	/* The Core exec's admission runs out quickly. */
+	ATF_REQUIRE_EQ(0, xg_set("security.execguard.deadline_ms", 100));
+	len = sizeof(skip);
+	ATF_REQUIRE(sysctlbyname("kern.dq.exec.core_skip", &skip, &len, NULL,
+	    0) == 0);
+	token = core_token(&x, CAP_AUTH_ROLE_CORE);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t0));
+	run_child(token, NULL, NULL, x.helper, -1, argv, &r);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t1));
+	close(token);
+	/* It ran, and as Core: excluded after the exec. */
+	expect_report(&r, 0, true, 1);
+	ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) /
+	    1000000;
+	ATF_CHECK_MSG(ms >= 100, "the Core exec ran after %ld ms, before "
+	    "admission's deadline: it did not wait for room", ms);
+	{
+		uint64_t now;
+
+		len = sizeof(now);
+		ATF_REQUIRE(sysctlbyname("kern.dq.exec.core_skip", &now, &len,
+		    NULL, 0) == 0);
+		ATF_CHECK_MSG(now >= skip + 1, "core_skip %ju -> %ju",
+		    (uintmax_t)skip, (uintmax_t)now);
+	}
+	/* The guard goes: the held exec runs. */
+	free(buf);
+	close(q);
+	ATF_REQUIRE_EQ(held, waitpid(held, &status, 0));
+	xg_restore();
+	xcase_fini(&x);
+}
+ATF_TC_CLEANUP(execguard_core_skip_full_caps, tc)
+{
+
+	xg_restore();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, test_process_not_excluded);
@@ -2414,5 +2566,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, t1_debug_interfaces_excluded_child);
 	ATF_TP_ADD_TC(tp, t1b_fasttrap_excluded_child);
 	ATF_TP_ADD_TC(tp, t1c_filemon_excluded_child);
+	ATF_TP_ADD_TC(tp, execguard_core_skip_full_caps);
 	return (atf_no_error());
 }

@@ -153,20 +153,22 @@ ATF_TC_BODY(sigkill_never_lost, tc)
 {
 	struct timespec start, now;
 	char c;
-	int go[2], sync[2], status, i, lost, other;
+	int go[2], sync[2], status, i, lost, other, epipe;
 	time_t budget;
 	pid_t pid;
 
 	helper_path(tc);
 	/*
-	 * The byte written after the kill finds the child gone, as a rule:
-	 * EPIPE, not SIGPIPE for the test.
+	 * The byte written after the kill can find the child gone (EPIPE):
+	 * not a loss, since a lost kill leaves the reader alive.  Counted
+	 * and reported (review 4 S1: the fix makes the death fast exactly in
+	 * the window where a kernel without it kills late or not at all).
 	 */
 	ATF_REQUIRE(signal(SIGPIPE, SIG_IGN) != SIG_ERR);
 	budget = atoi(atf_tc_get_md_var(tc, "timeout")) / 2;
 	ATF_REQUIRE(budget > 0);
 	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &start));
-	lost = other = 0;
+	lost = other = epipe = 0;
 	for (i = 0;; i++) {
 		ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &now));
 		if (i >= MIN_ITERATIONS && now.tv_sec - start.tv_sec >= budget)
@@ -186,7 +188,8 @@ ATF_TC_BODY(sigkill_never_lost, tc)
 		ATF_REQUIRE_EQ(1, read(sync[0], &c, 1));
 		ATF_REQUIRE_EQ(0, kill(pid, SIGKILL));
 		/* After the kill: an image that reads this was not killed. */
-		(void)write(go[1], "k", 1);
+		if (write(go[1], "k", 1) == -1 && errno == EPIPE)
+			epipe++;
 		ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
 		/*
 		 * Exit 0: the image read the byte, so it ran past the
@@ -205,7 +208,8 @@ ATF_TC_BODY(sigkill_never_lost, tc)
 		close(go[1]);
 		close(sync[0]);
 	}
-	printf("%d iterations\n", i);
+	printf("%d iterations, %d writes after the kill found the child "
+	    "gone (EPIPE)\n", i, epipe);
 	ATF_CHECK_EQ_MSG(0, lost, "%d of %d SIGKILLs lost", lost, i);
 	ATF_CHECK_EQ_MSG(0, other, "%d of %d processes ended otherwise",
 	    other, i);

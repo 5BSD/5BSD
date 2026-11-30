@@ -3764,6 +3764,13 @@ eg_ended(int fd)
 
 #define	EG_PJAIL	"dqeg_pool"
 
+/*
+ * Against a kernel without review 3's M1, whether the pool is empty when
+ * the unheld exec allocates its buffer depends on how far the other execs
+ * have got by then, so the case catches the old behaviour only most of the
+ * time; with the fix those execs end at once, so there is no steady state
+ * to wait for first (review 4 nit).
+ */
 ATF_TC_WITH_CLEANUP(pool_kept_for_unheld);
 ATF_TC_HEAD(pool_kept_for_unheld, tc)
 {
@@ -3912,22 +3919,46 @@ ATF_TC_CLEANUP(attached_interp_keeps_room, tc)
  * 127 or 126 for execvp(3), as sh(1) does.
  */
 enum eg_probe { EG_P_MISSING, EG_P_NOTDIR, EG_P_E2BIG, EG_P_EXECVP };
+/* security.execguard.deadline_ms's floor (its description: 100..30000). */
+#define	EG_PROBE_DEADLINE_MS	100
+
+/*
+ * The probe's call and how long it took, on standard output ("waited=N"
+ * ms): every probe must have waited for room until admission's deadline
+ * and then gone on, or it never went through admission at all.
+ */
+static void
+probe_exit(const struct timespec *t0, int status)
+{
+	struct timespec t1;
+	int e;
+
+	e = errno;
+	(void)clock_gettime(CLOCK_MONOTONIC, &t1);
+	printf("waited=%jd\n", (intmax_t)((t1.tv_sec - t0->tv_sec) * 1000 +
+	    (t1.tv_nsec - t0->tv_nsec) / 1000000));
+	fflush(stdout);
+	errno = e;
+	_exit(status);
+}
 
 static void
 pre_probe(void *arg)
 {
 	char *argv[3] = { __DECONST(char *, "x"), NULL, NULL };
 	enum eg_probe *what = arg;
+	struct timespec t0;
 	size_t len;
 	int max;
 
+	(void)clock_gettime(CLOCK_MONOTONIC, &t0);
 	switch (*what) {
 	case EG_P_MISSING:
 		(void)execve("./dqeg_missing", argv, environ);
-		_exit(errno);
+		probe_exit(&t0, errno);
 	case EG_P_NOTDIR:
 		(void)execve("./image/x", argv, environ);
-		_exit(errno);
+		probe_exit(&t0, errno);
 	case EG_P_E2BIG:
 		len = sizeof(max);
 		if (sysctlbyname("kern.argmax", &max, &len, NULL, 0) != 0)
@@ -3938,25 +3969,37 @@ pre_probe(void *arg)
 		memset(argv[1], 'a', (size_t)max);
 		argv[1][max] = '\0';
 		(void)execve("./image", argv, environ);
-		_exit(errno);
+		probe_exit(&t0, errno);
 	case EG_P_EXECVP:
 		(void)execvp("dqeg_no_such_command", argv);
-		_exit(errno == ENOENT ? 127 : 126);
+		probe_exit(&t0, errno == ENOENT ? 127 : 126);
 	}
 	_exit(121);
 }
 
+/*
+ * The probe's exit status; it must have waited at least waited_ms (the
+ * admission deadline it ran out) before its call returned.
+ */
 static int
-eg_probe_status(enum eg_probe what)
+eg_probe_status(enum eg_probe what, int waited_ms)
 {
 	struct eg_target t;
 	struct eg_run r;
+	const char *w;
+	long ms;
 
 	eg_target_start(&t, "./image", eg_argv, pre_probe, &what);
 	eg_target_go(&t);
 	eg_target_finish(&t, &r);
 	ATF_REQUIRE_MSG(WIFEXITED(r.status), "probe %d: status %#x", what,
 	    r.status);
+	w = strstr(r.out, "waited=");
+	ATF_REQUIRE_MSG(w != NULL && sscanf(w, "waited=%ld", &ms) == 1,
+	    "probe %d: no time reported: %s", what, r.out);
+	ATF_CHECK_MSG(ms >= waited_ms, "probe %d returned after %ld ms, "
+	    "before admission's deadline (%d ms): it did not wait for room",
+	    what, ms, waited_ms);
 	return (WEXITSTATUS(r.status));
 }
 
@@ -3982,12 +4025,21 @@ ATF_TC_BODY(errno_order_full_caps, tc)
 	/* ta holds the only room, for the longest deadline. */
 	eg_caps_full();
 	eg_held_target(&g, &ta, NULL, NULL, &eva);
-	/* The probes' admissions run out quickly. */
-	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_DEADLINE, 100));
-	ATF_CHECK_EQ(ENOENT, eg_probe_status(EG_P_MISSING));
-	ATF_CHECK_EQ(ENOTDIR, eg_probe_status(EG_P_NOTDIR));
-	ATF_CHECK_EQ(E2BIG, eg_probe_status(EG_P_E2BIG));
-	ATF_CHECK_EQ(127, eg_probe_status(EG_P_EXECVP));
+	/*
+	 * The probes' admissions run out quickly; each waits for room until
+	 * then (it is not exempt: the host is watched), and fails with its
+	 * own errno after (review 4 S3).  A kernel without review 3's M2
+	 * gives EACCES.
+	 */
+	ATF_REQUIRE_EQ(0, eg_sysctl_set(EG_DEADLINE, EG_PROBE_DEADLINE_MS));
+	ATF_CHECK_EQ(ENOENT, eg_probe_status(EG_P_MISSING,
+	    EG_PROBE_DEADLINE_MS));
+	ATF_CHECK_EQ(ENOTDIR, eg_probe_status(EG_P_NOTDIR,
+	    EG_PROBE_DEADLINE_MS));
+	ATF_CHECK_EQ(E2BIG, eg_probe_status(EG_P_E2BIG,
+	    EG_PROBE_DEADLINE_MS));
+	ATF_CHECK_EQ(127, eg_probe_status(EG_P_EXECVP,
+	    EG_PROBE_DEADLINE_MS));
 	/* An exec that would be held is refused at the take. */
 	eg_target_start(&tb, "./image", eg_argv, NULL, NULL);
 	eg_target_go(&tb);
