@@ -115,9 +115,11 @@ ATF_TC_BODY(exec_ends_siblings, tc)
 
 /*
  * The iterations of sigkill_never_lost: each is a new chance for the
- * SIGKILL to land while the exec single-threads.
+ * SIGKILL to land while the exec single-threads.  300 ran into the 300 s
+ * timeout on a loaded 4-vCPU guest; 100 still showed losses on a kernel
+ * without the fix under dqpass(8) (7 in 600 there, none in 600 with it).
  */
-#define	ITERATIONS	300
+#define	ITERATIONS	100
 
 ATF_TC(sigkill_never_lost);
 ATF_TC_HEAD(sigkill_never_lost, tc)
@@ -130,11 +132,11 @@ ATF_TC_HEAD(sigkill_never_lost, tc)
 ATF_TC_BODY(sigkill_never_lost, tc)
 {
 	char c;
-	int go[2], sync[2], status, i, lost;
+	int go[2], sync[2], status, i, lost, other;
 	pid_t pid;
 
 	helper_path(tc);
-	lost = 0;
+	lost = other = 0;
 	for (i = 0; i < ITERATIONS; i++) {
 		ATF_REQUIRE(pipe(go) == 0 && pipe(sync) == 0);
 		pid = fork();
@@ -153,8 +155,18 @@ ATF_TC_BODY(sigkill_never_lost, tc)
 		/* After the kill: an image that reads this was not killed. */
 		(void)write(go[1], "k", 1);
 		ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
-		if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) {
+		/*
+		 * Exit 0: the image read the byte, so it ran past the
+		 * SIGKILL.  Any other end but SIGKILL is reported apart
+		 * (2026-11-30-sigkill-during-threaded-exec-sigabrt-under-
+		 * dqpass.md).
+		 */
+		if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
 			lost++;
+			printf("iteration %d: exit 0, the SIGKILL was lost\n",
+			    i);
+		} else if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) {
+			other++;
 			printf("iteration %d: status %#x\n", i, status);
 		}
 		close(go[1]);
@@ -162,6 +174,8 @@ ATF_TC_BODY(sigkill_never_lost, tc)
 	}
 	ATF_CHECK_EQ_MSG(0, lost, "%d of %d SIGKILLs lost", lost,
 	    ITERATIONS);
+	ATF_CHECK_EQ_MSG(0, other, "%d of %d processes ended otherwise",
+	    other, ITERATIONS);
 }
 
 ATF_TP_ADD_TCS(tp)
