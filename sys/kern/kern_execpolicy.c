@@ -77,7 +77,7 @@
 #include <vm/vm_kern.h>
 
 SDT_PROVIDER_DEFINE(execguard);
-/* Admission (pid; errno). */
+/* Admission (pid; errno, EWOULDBLOCK when it went on without room). */
 SDT_PROBE_DEFINE1(execguard, , , admit__start, "pid_t");
 SDT_PROBE_DEFINE2(execguard, , , admit__done, "pid_t", "int");
 /* A phase was asked (pid, image fsid, fileid, gen). */
@@ -696,8 +696,10 @@ execguard_admit_wait(struct thread *td, struct image_args *args,
 	mtx_unlock(&execguard_admit_mtx);
 	if (error == 0 && !args->hold_expired)
 		execguard_reserved(args, uip, pr);
+	/* An expired admission reports EWOULDBLOCK: it goes on without room. */
 	if (waited)
-		SDT_PROBE2(execguard, , , admit__done, p->p_pid, error);
+		SDT_PROBE2(execguard, , , admit__done, p->p_pid,
+		    args->hold_expired ? EWOULDBLOCK : error);
 	return (error);
 }
 
@@ -916,7 +918,7 @@ exec_hold_drop(struct image_params *imgp)
 	int phase;
 
 	if (__predict_true(imgp->exec_hold_phases == 0 &&
-	    imgp->args->hold_pr == NULL && imgp->broker_named_vp == NULL))
+	    imgp->broker_named_vp == NULL))
 		return;
 	for (phase = 0; phase < EXEC_HOLD_NPHASES; phase++) {
 		if ((imgp->exec_hold_phases & (1u << phase)) == 0)
@@ -927,11 +929,7 @@ exec_hold_drop(struct image_params *imgp)
 		imgp->exec_hold_ops[phase] = NULL;
 		exec_hold_slot_leave(s);
 	}
-	/*
-	 * The decision gives the room back; this is the backstop for an exec
-	 * that failed before it (exec_free_args() is the last one).
-	 */
-	exec_hold_unreserve(imgp->args);
+	/* The room goes back with the buffer, in exec_free_args(). */
 	if (imgp->broker_named_vp != NULL) {
 		vrele(imgp->broker_named_vp);
 		imgp->broker_named_vp = NULL;

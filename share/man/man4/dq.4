@@ -5039,16 +5039,22 @@ for each jail with its subjails (a jailed process counts against its jail
 and every ancestor jail, not against a user id or the host).
 The user and jail caps default to a quarter of
 .Va hold_max
-(at least 2), so no user or jail can fill the global cap; the host's
-defaults to half of it and to at least one more than the user default, so
-one host user's held execs leave room for the host's other users.
+(at least 2), so no user's or jail's held execs can fill the global cap
+by themselves; the host's defaults to half of it and to at least one more
+than the user default, so one host user's held execs leave room for the
+host's other users.
+Execs waiting to be posted (below) count against the global cap while
+they wait for their user's, host's or jail's cap, so a burst of them, from
+the privileged launchers that reach that wait, can fill the global cap for
+up to one deadline; other execs that would be held then wait in turn, and
+are refused at their deadline.
 Those relations hold for the defaults only: a
 .Va hold_max_uid
 set at or above
 .Va hold_max_host ,
 or a
 .Va hold_max
-of 2 or less, makes the two equal.
+of 2 or less, makes the host's cap no longer larger than a user's.
 Lowering
 .Va hold_max
 lowers the three bucket caps to it; raising it again restores none of
@@ -5068,6 +5074,13 @@ with its own error first, as without a guard
 and so on), and only an exec that would be held is refused, with
 .Er EACCES
 .Pq Va holdcap .
+Each
+.Xr execve 2
+waits its own deadline: with the caps full,
+.Xr execvp 3
+of a command that is not in the first
+.Ev PATH
+entries waits a deadline for each entry it tries.
 PID 1, a process excluded when it calls
 .Xr execve 2 ,
 and an attached process never wait for room at the start; nor, when the
@@ -5088,7 +5101,7 @@ One deadline,
 .Va security.execguard.deadline_ms
 (3 s by default, 100 ms to 30 s), bounds the wait for room and the wait
 for the answer together; it runs from the start of the exec, or, for an
-exec that started without room, from when it is posted.
+exec that started without room, from when it reaches the decision.
 .Pp
 The event is
 .Dv DQ_OP_EXEC_DECIDE

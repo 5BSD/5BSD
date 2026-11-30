@@ -1838,7 +1838,10 @@ void
 exec_free_args(struct image_args *args)
 {
 
-	/* Room the exec hold's admission reserved and nothing gave back. */
+	/*
+	 * The exec hold's room is given back with the buffer: a held exec
+	 * counts against the caps as long as it holds one.
+	 */
 	if (__predict_false(args->hold_pr != NULL))
 		exec_hold_unreserve(args);
 	if (args->buf != NULL) {
