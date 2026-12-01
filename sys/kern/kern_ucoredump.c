@@ -79,7 +79,7 @@ SYSCTL_INT(_kern, OID_AUTO, sugid_coredump, CTLFLAG_RWTUN,
 
 /*
  * A process set-id only because an exec installed a software authority
- * (P2_AUTHSETID: no id changed) stays under kern.sugid_coredump, like a
+ * (p_cap_authsetid: no id changed) stays under kern.sugid_coredump, like a
  * setuid program, except one case this switch allows: a base-excluded
  * (P2_CAP_EXCLUDED, the verified Core role, which is SwitchBoard) process
  * whose real user ID is 0.  Its core is the evidence of why the system
@@ -101,8 +101,7 @@ authority_core_allowed(struct proc *p)
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	return (authority_coredump &&
-	    (p->p_flag2 & (P2_AUTHSETID | P2_CAP_EXCLUDED)) ==
-	    (P2_AUTHSETID | P2_CAP_EXCLUDED) &&
+	    p->p_cap_authsetid && P_CAP_EXCLUDED(p) &&
 	    p->p_ucred->cr_ruid == 0 && p->p_ucred->cr_uid == 0);
 }
 
@@ -262,7 +261,7 @@ coredump(struct thread *td, const char **errmsg)
 	MPASS((p->p_flag & P_HADTHREADS) == 0 || p->p_singlethread == td);
 
 	if (!do_coredump || (!sugid_coredump && P_SUGID_IDS(p)) ||
-	    (!sugid_coredump && (p->p_flag2 & P2_AUTHSETID) != 0 &&
+	    (!sugid_coredump && p->p_cap_authsetid &&
 	    !authority_core_allowed(p)) ||
 	    (p->p_flag2 & P2_NOTRACE) != 0) {
 		PROC_UNLOCK(p);

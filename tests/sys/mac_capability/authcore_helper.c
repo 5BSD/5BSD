@@ -8,9 +8,10 @@
  *
  * Usage: authcore_helper <dir> <mode>
  *   Changes to <dir> (where a core lands with kern.corefile "%N.core"),
- *   writes "<issetugid()> <excluded>" to <dir>/sugid, where <excluded> is 1
- *   when the process runs base-excluded (P2_CAP_EXCLUDED, the Core role),
- *   then:
+ *   writes "<issetugid()> <excluded> <negative>" to <dir>/sugid, where
+ *   <excluded> is 1 when the process runs base-excluded (P2_CAP_EXCLUDED,
+ *   the Core role) and <negative> is 1 when its ki_flag2 is negative
+ *   (0x80000000, the sign bit, which no P2_* flag uses), then:
  *     plain   aborts;
  *     quit    sends itself SIGQUIT, as ^\ on its terminal would;
  *     setuid  changes its user ID to 65534 (a real id change), then aborts;
@@ -63,7 +64,7 @@ shield_core(void)
 }
 
 static int
-excluded(void)
+flag2(void)
 {
 	struct kinfo_proc kp;
 	size_t len = sizeof(kp);
@@ -71,7 +72,7 @@ excluded(void)
 
 	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) != 0 || len == 0)
 		err(2, "kern.proc.pid");
-	return (((unsigned)kp.ki_flag2 & P2_CAP_EXCLUDED) != 0);
+	return (kp.ki_flag2);
 }
 
 int
@@ -79,6 +80,7 @@ main(int argc, char *argv[])
 {
 	struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
 	FILE *f;
+	int f2;
 
 	if (argc != 3)
 		errx(2, "usage: authcore_helper dir plain|quit|setuid|shield");
@@ -88,7 +90,9 @@ main(int argc, char *argv[])
 		err(2, "setrlimit");
 	if ((f = fopen("sugid", "w")) == NULL)
 		err(2, "sugid");
-	fprintf(f, "%d %d\n", issetugid(), excluded());
+	f2 = flag2();
+	fprintf(f, "%d %d %d\n", issetugid(),
+	    ((unsigned)f2 & P2_CAP_EXCLUDED) != 0, f2 < 0);
 	if (fclose(f) != 0)
 		err(2, "sugid");
 	if (strcmp(argv[2], "setuid") == 0) {

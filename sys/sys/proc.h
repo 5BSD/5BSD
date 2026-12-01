@@ -816,6 +816,12 @@ struct proc {
 	bool p_cap_authority_pending_exec; /* (c) Await approved provider image. */
 	bool		p_noambient;	/* Immutable after fork; inherited protection. */
 	bool p_cap_authority_stripped; /* (c) Stripped at dq attach, no exec yet. */
+	/*
+	 * P_SUGID only because an exec installed a software authority, every
+	 * id unchanged (kern.authority_coredump); cleared by any other
+	 * setsugid(), inherited with P_SUGID.
+	 */
+	bool p_cap_authsetid;		/* (c) */
 	struct mac_cap_process_context *p_cap_context; /* (c) Held discovery. */
 	uint64_t	p_cap_identity; /* (c) Process lifetime identity. */
 	uint64_t	p_cap_responsible; /* (c) Responsible process identity. */
@@ -985,17 +991,17 @@ struct proc {
 #define	P2_DQOWNER		0x40000000	/* Has opened a dq(4) queue;
 						   never cleared, not
 						   inherited. */
-#define	P2_AUTHSETID		0x80000000	/* P_SUGID only because an
-						   exec installed a software
-						   authority, every id
-						   unchanged; cleared by any
-						   other setsugid().
-						   Inherited with P_SUGID. */
+/*
+ * 0x80000000 is left free: it is the sign bit of p_flag2 and of the int
+ * ki_flag2 that exports it.  The bits from 0x04000000 up are 5BSD's, above
+ * FreeBSD's; an upstream sync that brings a new P2_* bit moves 5BSD's
+ * instead of overlapping them.
+ */
 
 #define	P_CAP_EXCLUDED(p)	(((p)->p_flag2 & P2_CAP_EXCLUDED) != 0)
 /* P_SUGID for a reason other than an authority-bearing exec alone. */
 #define	P_SUGID_IDS(p)		(((p)->p_flag & P_SUGID) != 0 &&	\
-				    ((p)->p_flag2 & P2_AUTHSETID) == 0)
+				    !(p)->p_cap_authsetid)
 
 /* Flags protected by proctree_lock, kept in p_treeflags. */
 #define	P_TREE_ORPHANED		0x00000001	/* Reparented, on orphan list */

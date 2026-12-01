@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Kory Heard
  *
  * kern.authority_coredump: a process that is set-id only because its exec
- * installed a software authority, with every id unchanged (P2_AUTHSETID),
+ * installed a software authority, with every id unchanged (p_cap_authsetid),
  * may dump core when the switch is on only if it runs with the verified
  * Core role (base-excluded, P2_CAP_EXCLUDED, as SwitchBoard does) as root.
  * Every other authority-only set-id process, a registered application run
@@ -24,6 +24,10 @@
  * sets kern.sugid_coredump and kern.authority_coredump and puts them back
  * in its cleanup.  A core is seen in the wait status (WCOREDUMP) and as the
  * file kern.corefile "%N.core" names in the helper's directory.
+ *
+ * authsetid_flag2_sign_bit_free pins where that state lives: not in
+ * p_flag2's sign bit (0x80000000), which ki_flag2, an int, would show as a
+ * negative number (5bsd-issues 2026-11-28-p2-authsetid-takes-last-p-flag2-bit).
  */
 
 #include <sys/param.h>
@@ -171,6 +175,7 @@ make_dir(char *dir, size_t len)
 struct helper_state {
 	int	sugid;		/* issetugid() */
 	int	excluded;	/* 1: it ran base-excluded (the Core role) */
+	int	negative;	/* 1: its ki_flag2 was negative */
 };
 
 /* How the child sets itself up before its exec of the helper. */
@@ -212,7 +217,8 @@ run_helper(int token, int how, const char *path, const char *dir,
 	snprintf(file, sizeof(file), "%s/sugid", dir);
 	f = fopen(file, "r");
 	ATF_REQUIRE_MSG(f != NULL, "%s: %s", file, strerror(errno));
-	ATF_REQUIRE(fscanf(f, "%d %d", &st->sugid, &st->excluded) == 2);
+	ATF_REQUIRE(fscanf(f, "%d %d %d", &st->sugid, &st->excluded,
+	    &st->negative) == 3);
 	fclose(f);
 	return (status);
 }
@@ -370,6 +376,39 @@ ATF_TC_BODY(authority_shield_core_no_core, tc)
 }
 
 /*
+ * The authority-only set-id state is not a p_flag2 bit: a process that has
+ * it (a root Core-role authority exec, which still dumps core with the
+ * switch on, so the state is there) reads a non-negative ki_flag2.  Before
+ * the move it was P2_AUTHSETID, 0x80000000, and ki_flag2 read negative.
+ */
+COREDUMP_CASE(authsetid_flag2_sign_bit_free,
+    "kern.authority_coredump=1: a root Core-role authority-only set-id "
+    "process has a non-negative ki_flag2 and still leaves a core")
+ATF_TC_BODY(authsetid_flag2_sign_bit_free, tc)
+{
+	struct helper_state st;
+	char path[MAXPATHLEN], dir[MAXPATHLEN];
+	int image, issuer, status, token;
+
+	issuer = require_issuer();
+	set_switches(0, 1);
+	helper_path(tc, path, sizeof(path));
+	image = open(path, O_RDONLY);
+	ATF_REQUIRE(image >= 0);
+	make_dir(dir, sizeof(dir));
+	token = grant(issuer, image, CAP_AUTH_ROLE_CORE, LG_SINGLE_USE);
+	status = run_helper(token, RUN_EXCLUDE, path, dir, "plain", SIGABRT,
+	    &st);
+	ATF_CHECK_EQ_MSG(0, st.negative,
+	    "ki_flag2 is negative: the authority-only set-id state takes "
+	    "p_flag2's sign bit (P2_AUTHSETID 0x80000000)");
+	check_core(status, &st, 1, dir, true, 0);
+	close(token);
+	close(image);
+	close(issuer);
+}
+
+/*
  * The review's scenario (capsule-pid1 review 1, M1): any user who runs a
  * registered application gets its authority, and so a set-id exec with no
  * id changed.  With RLIMIT_CORE unlimited and ^\ (SIGQUIT) the process
@@ -426,6 +465,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, authority_without_core_role_no_core);
 	ATF_TP_ADD_TC(tp, authority_then_setuid_no_core);
 	ATF_TP_ADD_TC(tp, authority_shield_core_no_core);
+	ATF_TP_ADD_TC(tp, authsetid_flag2_sign_bit_free);
 	ATF_TP_ADD_TC(tp, registered_app_unprivileged_no_core);
 	ATF_TP_ADD_TC(tp, setuid_program_no_core);
 	return (atf_no_error());
