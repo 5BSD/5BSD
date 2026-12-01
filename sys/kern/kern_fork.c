@@ -627,6 +627,7 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	    P2_WXORX_DISABLE | P2_WXORX_ENABLE_EXEC | P2_LOGSIGEXIT_CTL |
 	    P2_LOGSIGEXIT_ENABLE | P2_CAP_EXCLUDED);
 	p2->p_cap_authsetid = p1->p_cap_authsetid;
+	p2->p_cap_grantcore = false;
 	/*
 	 * The exec guard (capability-broker-rules.md 6.2): a queue owner's
 	 * child carries its owner token to its first exec, so a decision can

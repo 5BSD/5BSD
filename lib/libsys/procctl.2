@@ -27,7 +27,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd April 21, 2025
+.Dd December 1, 2026
 .Dt PROCCTL 2
 .Os
 .Sh NAME
@@ -127,6 +127,73 @@ If the currently executed image in the process itself has ASLR enabled,
 the
 .Dv PROC_ASLR_ACTIVE
 flag is or-ed with the value listed above.
+.It Dv PROC_GRANTCORE_CTL
+Lets a process that is set-id only because its
+.Xr execve 2
+installed a software authority from its launch grant
+.Pq Xr cap_process 2 , SET-ID STATUS ,
+with every user and group ID unchanged, dump core although
+.Va kern.sugid_coredump
+is 0
+.Pq Xr core 5 .
+The
+.Fa data
+parameter must point to an integer variable holding one of the following
+values:
+.Bl -tag -width PROC_GRANTCORE_CTL_DISABLE
+.It Dv PROC_GRANTCORE_CTL_ENABLE
+Opt in.
+Only the calling process may opt in, and only while it is set-id solely
+through its authority; a process whose IDs changed, by a set-user-ID or
+set-group-ID image or later, cannot.
+.Pp
+The core is readable by the process's effective user: for a registered
+application, which any user may run, that is the user who ran it.
+It contains whatever the authority let the process read, such as keystore
+material and data served to it through descriptors, and anyone who can make
+the process crash, for example through its input, can produce it.
+A program that holds such material should not opt in, or should opt out
+with
+.Dv PROC_GRANTCORE_CTL_DISABLE ,
+or shield itself with
+.Dv CP_SF_CORE
+.Pq Xr mac_capability_capprotect 4 ,
+before it acquires the material.
+.It Dv PROC_GRANTCORE_CTL_DISABLE
+Opt out.
+Any process that may debug the target may opt it out; while the target
+holds its launch grant, only processes inside that authority may debug it
+.Pq Xr cap_process 2 .
+.El
+.Pp
+The opt-in is cleared by every
+.Xr execve 2
+and by any change of the process's IDs, and is not inherited by
+.Xr fork 2 .
+The core is written as any set-id process's, mode 0600, owned by the
+process's effective user, and never over an existing file.
+.Dv PROC_TRACE_CTL_DISABLE
+and a capprotect
+.Dv CP_SF_CORE
+shield
+.Pq Xr mac_capability_capprotect 4
+still prevent it.
+The
+.Fa idtype
+must be
+.Dv P_PID .
+.Xr switchboard 8
+opts in as the service manager, so that its core records why the system
+rebooted.
+.It Dv PROC_GRANTCORE_STATUS
+Returns whether the target process has opted in.
+The
+.Fa data
+parameter must point to an integer variable, where
+.Dv PROC_GRANTCORE_CTL_ENABLE
+or
+.Dv PROC_GRANTCORE_CTL_DISABLE
+is written.
 .It Dv PROC_LOGSIGEXIT_CTL
 Controls the logging of exits due to signals that would normally cause a core
 dump.
@@ -900,6 +967,21 @@ is not equal to the pid of the calling process, for
 or
 .Dv PROC_REAP_RELEASE
 requests.
+.It Bq Er EPERM
+A
+.Dv PROC_GRANTCORE_CTL_ENABLE
+request specified a target process other than the calling process, or the
+calling process is not set-id solely through its software authority.
+.It Bq Er EINVAL
+The
+.Fa idtype
+argument is not equal to
+.Dv P_PID
+for a
+.Dv PROC_GRANTCORE_CTL
+or
+.Dv PROC_GRANTCORE_STATUS
+request.
 .It Bq Er EINVAL
 Invalid or undefined flags were passed to a
 .Dv PROC_REAP_KILL
@@ -936,9 +1018,10 @@ specified a target process other than the calling process.
 The value of the integer
 .Fa data
 parameter for the
-.Dv PROC_TRACE_CTL
-or
+.Dv PROC_TRACE_CTL ,
 .Dv PROC_TRAPCAP_CTL
+or
+.Dv PROC_GRANTCORE_CTL
 request is invalid.
 .It Bq Er EINVAL
 The
@@ -985,3 +1068,9 @@ and first appeared in
 .Pp
 ASLR support was added for checklist compliance in
 .Fx 13.0 .
+.Pp
+The
+.Dv PROC_GRANTCORE_CTL
+and
+.Dv PROC_GRANTCORE_STATUS
+commands are 5BSD extensions.

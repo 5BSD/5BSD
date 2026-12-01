@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 28, 2026
+.Dd December 1, 2026
 .Dt CAP_PROCESS 2
 .Os
 .Sh NAME
@@ -267,12 +267,16 @@ returns 1, and the run-time linker runs in its secure mode.
 Whether such a process may dump core is
 .Va kern.sugid_coredump ,
 as for a setuid program.
-Only a process with the verified Core role whose real and effective user
-IDs are 0 may dump core while
-.Va kern.authority_coredump
-is 1 (the default), as long as no ID changes later; a registered
-application never does; see
+Such a process may opt in to its own core with
+.Xr procctl 2
+.Dv PROC_GRANTCORE_CTL ,
+as long as no ID has changed; see
 .Xr core 5 .
+The core then belongs to the effective user, for a registered application
+the user who ran it, and holds whatever the authority let the process
+read; see
+.Xr procctl 2
+for when a program should not opt in.
 .Sh RETURN VALUES
 GET and ORIGIN_EXPORT return a descriptor on success.
 Other operations return

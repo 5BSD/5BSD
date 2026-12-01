@@ -817,11 +817,14 @@ struct proc {
 	bool		p_noambient;	/* Immutable after fork; inherited protection. */
 	bool p_cap_authority_stripped; /* (c) Stripped at dq attach, no exec yet. */
 	/*
-	 * P_SUGID only because an exec installed a software authority, every
-	 * id unchanged (kern.authority_coredump); cleared by any other
-	 * setsugid(), inherited with P_SUGID.
+	 * p_cap_authsetid: P_SUGID only because an exec installed a software
+	 * authority, every id unchanged; cleared by any other setsugid(),
+	 * inherited with P_SUGID.  p_cap_grantcore: such a process opted in
+	 * to its own core dump (procctl(2) PROC_GRANTCORE_CTL); cleared by
+	 * every exec and every setsugid(), never inherited.
 	 */
 	bool p_cap_authsetid;		/* (c) */
+	bool p_cap_grantcore;		/* (c) */
 	struct mac_cap_process_context *p_cap_context; /* (c) Held discovery. */
 	uint64_t	p_cap_identity; /* (c) Process lifetime identity. */
 	uint64_t	p_cap_responsible; /* (c) Responsible process identity. */

@@ -128,6 +128,12 @@ SDT_PROBE_DEFINE3(procctl, , , logsigexit__ctl,
 SDT_PROBE_DEFINE3(procctl, , , logsigexit__status,
     "pid_t", "pid_t", "int");
 
+/* Core of a grant-only set-id process (PROC_GRANTCORE_CTL / STATUS). */
+SDT_PROBE_DEFINE3(procctl, , , grantcore__ctl,
+    "pid_t", "pid_t", "int");
+SDT_PROBE_DEFINE3(procctl, , , grantcore__status,
+    "pid_t", "pid_t", "int");
+
 /* Parent-death signal (PROC_PDEATHSIG_CTL / STATUS): third arg is signum. */
 SDT_PROBE_DEFINE3(procctl, , , pdeathsig__ctl,
     "pid_t", "pid_t", "int");
@@ -1159,6 +1165,55 @@ logsigexit_status(struct thread *td, struct proc *p, void *data)
 	return (0);
 }
 
+/*
+ * PROC_GRANTCORE_CTL: a process that is set-id only because its exec
+ * installed a software authority, every id unchanged (p_cap_authsetid),
+ * may enable its own core dump whatever kern.sugid_coredump says.  Only the
+ * process itself may enable it (EPERM for another, as PROC_TRACE_CTL_ENABLE
+ * answers), and only while no id has changed (EPERM otherwise: a real
+ * set-id process stays under kern.sugid_coredump).  Anyone who may debug
+ * the process may disable it.  Every exec and every setsugid() clears it;
+ * fork does not pass it on.  P2_NOTRACE still refuses the core.
+ */
+static int
+grantcore_ctl(struct thread *td, struct proc *p, void *data)
+{
+	int state;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	state = *(int *)data;
+	SDT_PROBE3(procctl, , , grantcore__ctl, p->p_pid, td->td_proc->p_pid,
+	    state);
+
+	switch (state) {
+	case PROC_GRANTCORE_CTL_ENABLE:
+		if (td->td_proc != p || !p->p_cap_authsetid)
+			return (EPERM);
+		p->p_cap_grantcore = true;
+		break;
+	case PROC_GRANTCORE_CTL_DISABLE:
+		p->p_cap_grantcore = false;
+		break;
+	default:
+		return (EINVAL);
+	}
+	return (0);
+}
+
+static int
+grantcore_status(struct thread *td, struct proc *p, void *data)
+{
+	int state;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	state = p->p_cap_grantcore ? PROC_GRANTCORE_CTL_ENABLE :
+	    PROC_GRANTCORE_CTL_DISABLE;
+	*(int *)data = state;
+	SDT_PROBE3(procctl, , , grantcore__status, p->p_pid,
+	    td->td_proc->p_pid, state);
+	return (0);
+}
+
 enum {
 	PCTL_SLOCKED,
 	PCTL_XLOCKED,
@@ -1328,6 +1383,47 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	      .exec = logsigexit_status, .copyout_on_error = false, },
 };
 
+/*
+ * 5BSD's verbs, from PROC_PROCCTL_5BSD_MIN (procctl.h), indexed from it;
+ * entry 0 is unused, as PROC_* 0 is in procctl_cmds_info.
+ */
+static const struct procctl_cmd_info procctl_5bsd_cmds_info[] = {
+	[PROC_GRANTCORE_CTL - PROC_PROCCTL_5BSD_MIN] =
+	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
+	      .esrch_is_einval = false, .no_nonnull_data = false,
+	      .need_candebug = true,
+	      .copyin_sz = sizeof(int), .copyout_sz = 0,
+	      .exec = grantcore_ctl, .copyout_on_error = false, },
+	[PROC_GRANTCORE_STATUS - PROC_PROCCTL_5BSD_MIN] =
+	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
+	      .esrch_is_einval = false, .no_nonnull_data = false,
+	      .need_candebug = false,
+	      .copyin_sz = 0, .copyout_sz = sizeof(int),
+	      .exec = grantcore_status, .copyout_on_error = false, },
+};
+
+CTASSERT(PROC_GRANTCORE_CTL == PROC_PROCCTL_5BSD_MIN + 1);
+CTASSERT(PROC_GRANTCORE_STATUS == PROC_PROCCTL_5BSD_MIN + 2);
+CTASSERT(PROC_PROCCTL_5BSD_MIN + nitems(procctl_5bsd_cmds_info) <=
+    PROC_PROCCTL_MD_MIN);
+
+/* The table entry for a machine-independent verb, or NULL. */
+static const struct procctl_cmd_info *
+procctl_cmd_info(int com)
+{
+	const struct procctl_cmd_info *info;
+
+	if (com > 0 && com < nitems(procctl_cmds_info))
+		info = &procctl_cmds_info[com];
+	else if (com > PROC_PROCCTL_5BSD_MIN &&
+	    com - PROC_PROCCTL_5BSD_MIN < nitems(procctl_5bsd_cmds_info))
+		info = &procctl_5bsd_cmds_info[com - PROC_PROCCTL_5BSD_MIN];
+	else
+		return (NULL);
+	/* An unused slot of either table. */
+	return (info->exec != NULL ? info : NULL);
+}
+
 int
 sys_procctl(struct thread *td, struct procctl_args *uap)
 {
@@ -1343,9 +1439,9 @@ sys_procctl(struct thread *td, struct procctl_args *uap)
 	if (uap->com >= PROC_PROCCTL_MD_MIN)
 		return (cpu_procctl(td, uap->idtype, uap->id,
 		    uap->com, uap->data));
-	if (uap->com <= 0 || uap->com >= nitems(procctl_cmds_info))
+	cmd_info = procctl_cmd_info(uap->com);
+	if (cmd_info == NULL)
 		return (EINVAL);
-	cmd_info = &procctl_cmds_info[uap->com];
 	bzero(&x, sizeof(x));
 
 	if (cmd_info->copyin_sz > 0) {
@@ -1376,7 +1472,7 @@ kern_procctl_single(struct thread *td, struct proc *p, int com, void *data)
 	if ((p->p_flag & P_WEXIT) != 0)
 		return (ESRCH);
 	_PHOLD(p);
-	error = procctl_cmds_info[com].exec(td, p, data);
+	error = procctl_cmd_info(com)->exec(td, p, data);
 	_PRELE(p);
 	SDT_PROBE3(procctl, , , cmd, com, p->p_pid, error);
 	return (error);
@@ -1391,8 +1487,8 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 	int error, first_error, ok;
 	bool sapblk;
 
-	MPASS(com > 0 && com < nitems(procctl_cmds_info));
-	cmd_info = &procctl_cmds_info[com];
+	cmd_info = procctl_cmd_info(com);
+	MPASS(cmd_info != NULL);
 	if (idtype != P_PID && cmd_info->one_proc)
 		return (EINVAL);
 

@@ -26,6 +26,7 @@
 #include <sys/capsicum.h>
 #include <sys/event.h>
 #include <sys/mount.h>
+#include <sys/procctl.h>
 #include <sys/sysctl.h>
 #include <sys/syscall.h>
 #include <sys/user.h>
@@ -360,6 +361,21 @@ main(int argc, char *argv[])
 	struct kevent kev;
 	const char *channel_fd_str, *s;
 	int ch;
+	int grantcore, grantcore_error;
+
+	/*
+	 * Our launch grant leaves us set-id with no id changed, so the kernel
+	 * refuses our core under kern.sugid_coredump like a setuid program's.
+	 * As the service manager our core is the evidence of why the system
+	 * rebooted (capsule(8)): opt in first, before anything that could
+	 * crash.  Only this process: fork does not pass the opt-in to the
+	 * units we start, and their exec clears it anyway.  A kernel without
+	 * the verb (EINVAL), or a refusal while set-id (EPERM), is logged
+	 * below and SwitchBoard runs on.
+	 */
+	grantcore = PROC_GRANTCORE_CTL_ENABLE;
+	grantcore_error = procctl(P_PID, 0, PROC_GRANTCORE_CTL,
+	    &grantcore) == -1 ? errno : 0;
 
 	/*
 	 * Capsule's Core authority only carried the Core role across this
@@ -389,6 +405,18 @@ main(int argc, char *argv[])
 	 */
 	openlog("switchboard", LOG_PID | LOG_NDELAY | LOG_PERROR | LOG_CONS,
 	    LOG_DAEMON);
+	/*
+	 * EPERM is the expected answer when we are not set-id at all (no
+	 * grant: daemon-runtime, a test run off PID 1); it means something only
+	 * when we are.  Any other refusal, EINVAL from an older kernel above
+	 * all, is always worth a warning.
+	 */
+	if (grantcore_error != 0 &&
+	    (grantcore_error != EPERM || issetugid() != 0))
+		syslog(LOG_WARNING, "core dump opt-in (PROC_GRANTCORE_CTL) "
+		    "refused: %s; a crash dumps core only as "
+		    "kern.sugid_coredump allows",
+		    strerror(grantcore_error));
 
 	/*
 	 * Started by PID 1, we must be excluded.  PID 1 never starts us

@@ -1060,7 +1060,8 @@ interpret:
 		/*
 		 * Set-id only because the image runs with a software authority,
 		 * every id unchanged: the core gate tells this apart
-		 * (kern.authority_coredump).
+		 * (procctl(2) PROC_GRANTCORE_CTL).  setsugid() above cleared
+		 * this image's predecessor's opt-in.
 		 */
 		if (!imgp->credential_setid &&
 		    oldcred->cr_uid == oldcred->cr_ruid &&
@@ -1097,6 +1098,7 @@ interpret:
 		    oldcred->cr_gid == oldcred->cr_rgid)
 			p->p_flag &= ~P_SUGID;
 		p->p_cap_authsetid = false;
+		p->p_cap_grantcore = false;
 	}
 	/*
 	 * If the exec produced no new credential — an ordinary exec, or a
