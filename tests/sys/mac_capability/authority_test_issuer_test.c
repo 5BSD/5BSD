@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Who may create an authority issuer (cap_process(2) CAP_AUTH_ISSUER_CREATE),
+ * Who may create an authority issuer (auth_issuer(2)),
  * and what the issuer operations answer to a descriptor that is not an
  * issuer.  Only PID 1 creates the boot trust anchor.  A GENERIC-TEST kernel
  * booted with kern.mac_capability.test_issuer=1 also lets an unjailed root
@@ -37,6 +37,17 @@ op(int cmd, int fd, void *data)
 {
 
 	return (syscall(SYS_cap_process, cmd, fd, 0, data));
+}
+
+/* An image-less single-use grant (auth_grant(2)). */
+static int
+issue(int issuer)
+{
+	struct launch_grant_spec spec = {
+		.version = LAUNCH_GRANT_VERSION, .mode = LG_SINGLE_USE,
+	};
+
+	return (auth_grant(issuer, &spec));
 }
 
 /* The kernel's switch: present, its value and its state. */
@@ -104,7 +115,7 @@ create_errno(void)
 {
 	int fd;
 
-	fd = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	fd = auth_issuer(0);
 	if (fd >= 0) {
 		close(fd);
 		return (0);
@@ -130,8 +141,9 @@ ATF_TC_BODY(create_refused, tc)
 		    strerror(error));
 	else
 		ATF_CHECK_EQ_MSG(error, EPERM, "create: %s", strerror(error));
-	/* Data must be NULL whatever the caller. */
-	ATF_CHECK_ERRNO(EINVAL, op(CAP_AUTH_ISSUER_CREATE, -1, &error) == -1);
+	/* Flags must be zero whatever the caller. */
+	ATF_CHECK_ERRNO(EINVAL, auth_issuer(1) == -1);
+	ATF_CHECK_ERRNO(EINVAL, auth_issuer(-1) == -1);
 }
 
 static int
@@ -170,36 +182,28 @@ ATF_TC_BODY(create_refused_jailed, tc)
  * one (EBADF) and an open file of another kind (EINVAL).  The request data
  * is valid, so the descriptor is what is refused.
  */
-static int
-issuer_op_errno(int cmd, int fd)
-{
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_constraint constraint = {
-		.token_fd = -1, .nexec = 1,
-	};
-	struct cap_authority_lease_create lease = { .seconds = 1 };
-	struct cap_authority_bind bind = { .token_fd = -1, .capability_fd = -1 };
-	struct cap_authority_application app = { .token_fd = -1 };
-	struct cap_authority_libdirs libdirs = { .token_fd = -1, .count = 1 };
-	struct cap_authority_revoke revoke = { .token_fd = -1 };
-	void *data;
+enum issuer_op { OP_GRANT, OP_BIND, OP_REVOKE };
 
-	constraint.executable_fds[0] = -1;
-	libdirs.directory_fds[0] = -1;
-	switch (cmd) {
-	case CAP_AUTH_ISSUE:		data = &spec; break;
-	case CAP_AUTH_CONSTRAIN:	data = &constraint; break;
-	case CAP_AUTH_LEASE_CREATE:	data = &lease; break;
-	case CAP_AUTH_BIND:		data = &bind; break;
-	case CAP_AUTH_REGISTER_APP:	data = &app; break;
-	case CAP_AUTH_SET_LIBDIRS:	data = &libdirs; break;
-	case CAP_AUTH_REVOKE:		data = &revoke; break;
-	default:			atf_tc_fail("op %d", cmd);
+static int
+issuer_op_errno(enum issuer_op which, int fd)
+{
+	struct launch_grant_spec spec = {
+		.version = LAUNCH_GRANT_VERSION, .mode = LG_SINGLE_USE,
+	};
+	struct cap_authority_bind bind = { .token_fd = -1, .capability_fd = -1 };
+	int rv;
+
+	switch (which) {
+	case OP_GRANT:	rv = auth_grant(fd, &spec); break;
+	case OP_BIND:	rv = op(CAP_AUTH_BIND, fd, &bind); break;
+	case OP_REVOKE:	rv = auth_revoke(fd, -1); break;
+	default:	atf_tc_fail("op %d", which);
 	}
-	if (op(cmd, fd, data) == 0)
+	if (rv >= 0) {
+		if (which == OP_GRANT)
+			close(rv);
 		return (0);
+	}
 	return (errno);
 }
 
@@ -207,28 +211,24 @@ ATF_TC(issuer_ops_need_an_issuer);
 ATF_TC_HEAD(issuer_ops_need_an_issuer, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "ISSUE, CONSTRAIN, LEASE_CREATE, BIND, REGISTER_APP, SET_LIBDIRS and REVOKE refuse a non-issuer descriptor");
+	    "auth_grant, CAP_AUTH_BIND and auth_revoke refuse a non-issuer descriptor");
 }
 ATF_TC_BODY(issuer_ops_need_an_issuer, tc)
 {
-	static const struct { int cmd; const char *name; } ops[] = {
-		{ CAP_AUTH_ISSUE, "ISSUE" },
-		{ CAP_AUTH_CONSTRAIN, "CONSTRAIN" },
-		{ CAP_AUTH_LEASE_CREATE, "LEASE_CREATE" },
-		{ CAP_AUTH_BIND, "BIND" },
-		{ CAP_AUTH_REGISTER_APP, "REGISTER_APP" },
-		{ CAP_AUTH_SET_LIBDIRS, "SET_LIBDIRS" },
-		{ CAP_AUTH_REVOKE, "REVOKE" },
+	static const struct { enum issuer_op which; const char *name; } ops[] = {
+		{ OP_GRANT, "auth_grant" },
+		{ OP_BIND, "BIND" },
+		{ OP_REVOKE, "auth_revoke" },
 	};
 	int devnull, error;
 
 	devnull = open("/dev/null", O_RDWR);
 	ATF_REQUIRE(devnull >= 0);
 	for (size_t i = 0; i < nitems(ops); i++) {
-		error = issuer_op_errno(ops[i].cmd, -1);
+		error = issuer_op_errno(ops[i].which, -1);
 		ATF_CHECK_EQ_MSG(error, EBADF, "%s on -1: %s", ops[i].name,
 		    strerror(error));
-		error = issuer_op_errno(ops[i].cmd, devnull);
+		error = issuer_op_errno(ops[i].which, devnull);
 		ATF_CHECK_EQ_MSG(error, EINVAL, "%s on /dev/null: %s",
 		    ops[i].name, strerror(error));
 	}
@@ -347,10 +347,7 @@ ATF_TC_HEAD(relaxed_issuer, tc)
 }
 ATF_TC_BODY(relaxed_issuer, tc)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 	struct test_switch sw;
 	u_long created;
 	u_int live;
@@ -358,25 +355,25 @@ ATF_TC_BODY(relaxed_issuer, tc)
 
 	if (!relaxed()) {
 		ATF_CHECK_ERRNO(EPERM,
-		    op(CAP_AUTH_ISSUER_CREATE, -1, NULL) == -1);
+		    auth_issuer(0) == -1);
 		return;
 	}
 	created = test_issuers();
 	live = test_issuers_live();
-	issuer = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	issuer = auth_issuer(0);
 	ATF_REQUIRE_MSG(issuer >= 0, "relaxed create: %s", strerror(errno));
 	ATF_CHECK_EQ(test_issuers(), created + 1);
 	ATF_CHECK_EQ(test_issuers_live(), live + 1);
 	test_switch(&sw);
 	ATF_CHECK_STREQ(sw.state, "test");
-	token = op(CAP_AUTH_ISSUE, issuer, &spec);
+	token = issue(issuer);
 	ATF_REQUIRE_MSG(token >= 0, "issue: %s", strerror(errno));
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, token, &info) == 0);
+	ATF_REQUIRE(auth_grant_info(token, &info) == 0);
 	ATF_CHECK(info.issuer != 0 && info.identity != 0);
 	ATF_CHECK_EQ(info.revoked, 0);
 	/* The token keeps the issuer; closing both frees it, asynchronously. */
 	ATF_REQUIRE(close(issuer) == 0);
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, token, &info) == 0);
+	ATF_REQUIRE(auth_grant_info(token, &info) == 0);
 	ATF_CHECK_EQ_MSG(info.revoked, 1, "closing the issuer revokes its grants");
 	ATF_REQUIRE(close(token) == 0);
 	/* Wait for the free (no polling; the case's timeout bounds it). */
@@ -402,50 +399,47 @@ ATF_TC_HEAD(held_issuer_independent, tc)
 }
 ATF_TC_BODY(held_issuer_independent, tc)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
-	};
-	struct cap_authority_info a_info, b_info, info;
+	struct launch_grant_info a_info, b_info, info;
 	int a, b, a_token, a_token2, b_token;
 
 	if (!relaxed())
 		atf_tc_skip("DEFERRED_STACK_TIER: needs a relaxed test kernel "
 		    "(kern.mac_capability.test_issuer=1, boot not anchored) to "
 		    "create issuers off PID 1");
-	a = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	a = auth_issuer(0);
 	ATF_REQUIRE_MSG(a >= 0, "create a: %s", strerror(errno));
-	b = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	b = auth_issuer(0);
 	ATF_REQUIRE_MSG(b >= 0, "create b: %s", strerror(errno));
 
 	/* Closing the held issuer revokes none of the running one's grants. */
-	a_token = op(CAP_AUTH_ISSUE, a, &spec);
+	a_token = issue(a);
 	ATF_REQUIRE_MSG(a_token >= 0, "issue a: %s", strerror(errno));
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, a_token, &a_info) == 0);
+	ATF_REQUIRE(auth_grant_info(a_token, &a_info) == 0);
 	ATF_REQUIRE(close(b) == 0);
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, a_token, &info) == 0);
+	ATF_REQUIRE(auth_grant_info(a_token, &info) == 0);
 	ATF_CHECK_EQ_MSG(info.revoked, 0, "closing a held issuer revoked "
 	    "another issuer's grant");
 
 	/* With a second issuer held, closing the first still revokes its own. */
-	b = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	b = auth_issuer(0);
 	ATF_REQUIRE_MSG(b >= 0, "create b again: %s", strerror(errno));
-	a_token2 = op(CAP_AUTH_ISSUE, a, &spec);
+	a_token2 = issue(a);
 	ATF_REQUIRE_MSG(a_token2 >= 0, "issue a again: %s", strerror(errno));
 	ATF_REQUIRE(close(a) == 0);
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, a_token, &info) == 0);
+	ATF_REQUIRE(auth_grant_info(a_token, &info) == 0);
 	ATF_CHECK_EQ_MSG(info.revoked, 1, "a held issuer kept the closed "
 	    "issuer's grant alive");
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, a_token2, &info) == 0);
+	ATF_REQUIRE(auth_grant_info(a_token2, &info) == 0);
 	ATF_CHECK_EQ(info.revoked, 1);
 
 	/* The held issuer issues normally once used, under its own identity. */
-	b_token = op(CAP_AUTH_ISSUE, b, &spec);
+	b_token = issue(b);
 	ATF_REQUIRE_MSG(b_token >= 0, "issue b: %s", strerror(errno));
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, b_token, &b_info) == 0);
+	ATF_REQUIRE(auth_grant_info(b_token, &b_info) == 0);
 	ATF_CHECK_EQ(b_info.revoked, 0);
 	ATF_CHECK(b_info.issuer != a_info.issuer);
 	ATF_REQUIRE(close(b) == 0);
-	ATF_REQUIRE(op(CAP_AUTH_TOKEN_INFO, b_token, &info) == 0);
+	ATF_REQUIRE(auth_grant_info(b_token, &info) == 0);
 	ATF_CHECK_EQ(info.revoked, 1);
 	(void)close(a_token);
 	(void)close(a_token2);
@@ -456,28 +450,22 @@ ATF_TC_BODY(held_issuer_independent, tc)
 static int
 register_image(int issuer, const char *path)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
+	struct launch_grant_spec spec = {
+		.version = LAUNCH_GRANT_VERSION, .mode = LG_REGISTERED,
+		.nimages = 1,
 	};
-	struct cap_authority_constraint constraint = { .nexec = 1 };
-	struct cap_authority_application app = { 0 };
-	int error, image, token, rv;
+	int error, image, token;
 
-	token = op(CAP_AUTH_ISSUE, issuer, &spec);
-	ATF_REQUIRE_MSG(token >= 0, "issue: %s", strerror(errno));
 	image = open(path, O_RDONLY);
 	ATF_REQUIRE_MSG(image >= 0, "%s: %s", path, strerror(errno));
-	constraint.token_fd = token;
-	constraint.executable_fds[0] = image;
-	ATF_REQUIRE_MSG(op(CAP_AUTH_CONSTRAIN, issuer, &constraint) == 0,
-	    "constrain: %s", strerror(errno));
-	app.token_fd = token;
-	rv = op(CAP_AUTH_REGISTER_APP, issuer, &app);
+	spec.image_fds[0] = image;
+	token = auth_grant(issuer, &spec);
 	error = errno;
 	(void)close(image);
-	(void)close(token);
+	if (token >= 0)
+		(void)close(token);	/* the registration keeps the grant */
 	errno = error;
-	return (rv);
+	return (token >= 0 ? 0 : -1);
 }
 
 /* Fork a child that holds every inherited descriptor until released. */
@@ -545,9 +533,9 @@ ATF_TC_BODY(held_issuer_fork, tc)
 	    "cp /usr/bin/true ./image2") == 0);
 
 	/* Without close-on-fork the stalled child keeps A's catalogue. */
-	a = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	a = auth_issuer(0);
 	ATF_REQUIRE_MSG(a >= 0, "create a: %s", strerror(errno));
-	b = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	b = auth_issuer(0);
 	ATF_REQUIRE_MSG(b >= 0, "create b: %s", strerror(errno));
 	ATF_REQUIRE(fcntl(b, F_SETFD, FD_CLOEXEC | FD_CLOFORK) == 0);
 	ATF_REQUIRE_MSG(register_image(a, "./image1") == 0, "register a: %s",
@@ -562,10 +550,10 @@ ATF_TC_BODY(held_issuer_fork, tc)
 	ATF_REQUIRE(close(b) == 0);
 
 	/* Close-on-fork: the stalled child holds nothing; the close revokes. */
-	c = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	c = auth_issuer(0);
 	ATF_REQUIRE_MSG(c >= 0, "create c: %s", strerror(errno));
 	ATF_REQUIRE(fcntl(c, F_SETFD, FD_CLOEXEC | FD_CLOFORK) == 0);
-	b = op(CAP_AUTH_ISSUER_CREATE, -1, NULL);
+	b = auth_issuer(0);
 	ATF_REQUIRE_MSG(b >= 0, "create b again: %s", strerror(errno));
 	ATF_REQUIRE(fcntl(b, F_SETFD, FD_CLOEXEC | FD_CLOFORK) == 0);
 	ATF_REQUIRE_MSG(register_image(c, "./image2") == 0, "register c: %s",

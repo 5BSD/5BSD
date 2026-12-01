@@ -75,6 +75,8 @@
 #define	PS_FST_TYPE_MAC_CAPABILITY		17
 #define	PS_FST_TYPE_ENVFD			18
 #define	PS_FST_TYPE_ZFSHANDLE			19
+#define	PS_FST_TYPE_AUTHISSUER			20
+#define	PS_FST_TYPE_LAUNCHGRANT			21
 
 /*
  * Special descriptor numbers.

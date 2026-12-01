@@ -593,15 +593,12 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 	{
 		struct mac_cap_process_info info;
 		struct cap_authority_binding bound;
-		struct cap_authority_lease *lease;
 
 		mtx_lock(&s->ci_mtx);
 		bound = s->ci_binding;
-		lease = s->ci_lease;
 		mtx_unlock(&s->ci_mtx);
 		PROC_LOCK(td->td_proc);
-		error = cap_authority_lease_valid(lease) ?
-		    cap_authority_binding_check_locked(td->td_proc, &bound) : EPERM;
+		error = cap_authority_binding_check_locked(td->td_proc, &bound);
 		if (error == 0) {
 			mac_capability_process_info(td->td_proc, &info);
 			cap_authority_stamp_locked(td->td_proc, &msg->cm_auth_stamp);
@@ -1040,12 +1037,6 @@ mac_capability_instance_do_recvmsg(struct mac_capability_instance *s, struct fil
 
 	mtx_lock(&s->ci_mtx);
 	for (;;) {
-		/* Recheck after every wake and before dequeuing even buffered data. */
-		if (!cap_authority_lease_valid(s->ci_lease)) {
-			mtx_unlock(&s->ci_mtx);
-			error = EPERM;
-			goto out;
-		}
 		if (!STAILQ_EMPTY(&s->ci_txq))
 			break;
 		if (s->ci_flags & MAC_CAPABILITY_SF_REVOKED) {
@@ -1214,10 +1205,6 @@ mac_capability_instance_do_channel_call(struct mac_capability_instance *s,
 			error = 0;
 			break;
 		}
-		if (!cap_authority_lease_valid(s->ci_lease)) {
-			error = EPERM;
-			break;
-		}
 		if (s->ci_flags & MAC_CAPABILITY_SF_DEAD) {
 			error = ECONNRESET;
 			break;
@@ -1291,9 +1278,8 @@ out:
  * every path that frees room or kills the instance wakes &ci_wknotes under
  * the same mutex (next to the EVFILT_WRITE note), so no wakeup is lost.  A
  * dead instance ends the wait with EPIPE, as the send would, without a retry
- * that would look at its service (which a destroy may have unloaded); a
- * revoked lease ends it with EPERM; `deadline` (sbinuptime, 0: none) with
- * ETIMEDOUT.
+ * that would look at its service (which a destroy may have unloaded);
+ * `deadline` (sbinuptime, 0: none) ends it with ETIMEDOUT.
  */
 static int
 mac_capability_instance_wait_room(struct mac_capability_instance *s,
@@ -1306,10 +1292,6 @@ mac_capability_instance_wait_room(struct mac_capability_instance *s,
 	while (s->ci_rxqlen + s->ci_rxheld >= s->ci_rxqlimit) {
 		if (s->ci_flags & MAC_CAPABILITY_SF_DEAD) {
 			error = EPIPE;
-			break;
-		}
-		if (!cap_authority_lease_valid(s->ci_lease)) {
-			error = EPERM;
 			break;
 		}
 		error = msleep_sbt(&s->ci_wknotes, &s->ci_mtx, PCATCH,
@@ -1368,18 +1350,15 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 {
 	struct mac_capability_instance *s;
 	struct cap_authority_binding bound;
-	struct cap_authority_lease *lease;
 	int error;
 
 	s = fp->f_data;
 	mtx_lock(&s->ci_mtx);
 	bound = s->ci_binding;
-	lease = s->ci_lease;
 	mtx_unlock(&s->ci_mtx);
 	/* Bindings are immutable and live at least as long as this instance. */
 	PROC_LOCK(td->td_proc);
-	error = cap_authority_lease_valid(lease) ?
-	    cap_authority_binding_check_locked(td->td_proc, &bound) : EPERM;
+	error = cap_authority_binding_check_locked(td->td_proc, &bound);
 	PROC_UNLOCK(td->td_proc);
 	if (error != 0)
 		return (error);
@@ -2008,8 +1987,7 @@ mac_capability_rkqops_event(struct knote *kn, long hint __unused)
 	s = kn->kn_fp->f_data;
 	mtx_assert(&s->ci_mtx, MA_OWNED);
 
-	if ((s->ci_flags & MAC_CAPABILITY_SF_DEAD) ||
-	    !cap_authority_lease_valid(s->ci_lease)) {
+	if ((s->ci_flags & MAC_CAPABILITY_SF_DEAD) != 0) {
 		kn->kn_flags |= EV_EOF;
 		return (1);
 	}
@@ -2042,8 +2020,7 @@ mac_capability_wkqops_event(struct knote *kn, long hint __unused)
 	s = kn->kn_fp->f_data;
 	mtx_assert(&s->ci_mtx, MA_OWNED);
 
-	if ((s->ci_flags & MAC_CAPABILITY_SF_DEAD) ||
-	    !cap_authority_lease_valid(s->ci_lease)) {
+	if ((s->ci_flags & MAC_CAPABILITY_SF_DEAD) != 0) {
 		kn->kn_flags |= EV_EOF;
 		return (1);
 	}

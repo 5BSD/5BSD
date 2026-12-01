@@ -483,7 +483,8 @@ CFLAGS.verified_handle_consumer_test+= -DCAPIMAGE_EXPERIMENTAL_CONSUMER \
     -I${SRCTOP}/lib/libservice -I${SRCTOP}/contrib/libucl/include \
     -I${SRCTOP}/sys -ffunction-sections -fdata-sections
 LDFLAGS.verified_handle_consumer_test+= -Wl,--gc-sections \
-    -Wl,--wrap=mac_syscall -Wl,--wrap=syscall
+    -Wl,--wrap=mac_syscall -Wl,--wrap=auth_grant \
+    -Wl,--wrap=auth_grant_info -Wl,--wrap=auth_revoke
 LIBADD.verified_handle_consumer_test= crypto md ucl
 
 

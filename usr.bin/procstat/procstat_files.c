@@ -450,6 +450,16 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
 			xo_emit("{eq:fd_type/zfshandle}");
 			break;
 
+		case PS_FST_TYPE_AUTHISSUER:
+			str = "A";
+			xo_emit("{eq:fd_type/authissuer}");
+			break;
+
+		case PS_FST_TYPE_LAUNCHGRANT:
+			str = "G";
+			xo_emit("{eq:fd_type/launchgrant}");
+			break;
+
 
 		case PS_FST_TYPE_NONE:
 			str = "?";

@@ -79,9 +79,29 @@
 typedef void (*func_ptr_type)(void);
 typedef void *(*path_enum_proc)(const char *path, size_t len, void *arg);
 
-/* Loader directories obtained from kernel authority, never from LD_*. */
-static char authority_directory_buffer[CAP_AUTH_LIBDIR_MAX * 12];
+/* Loader directories of the launch grant (auth_libdir(2)), never from LD_*. */
+static char authority_directory_buffer[LAUNCH_GRANT_LIBDIRS_MAX * 12];
 static const char *authority_library_dirs;
+
+/*
+ * A kernel without the launch authority calls (one booted before the world
+ * that carries this rtld was installed) answers auth_libdir(2) with SIGSYS
+ * under kern.signosys, not ENOSYS, and would kill every set-id program:
+ * ask only a kernel that reports kern.features.launch_grant.  Processes on
+ * an older kernel hold no launch grant, so there is nothing to read.
+ */
+static bool
+authority_directories_supported(void)
+{
+	int mib[CTL_MAXNAME], value;
+	size_t len, sz;
+
+	len = nitems(mib);
+	if (sysctlnametomib("kern.features.launch_grant", mib, &len) != 0)
+		return (false);
+	sz = sizeof(value);
+	return (sysctl(mib, len, &value, &sz, NULL, 0) == 0 && value != 0);
+}
 
 static void
 load_authority_directories(void)
@@ -89,10 +109,12 @@ load_authority_directories(void)
 	size_t used = 0;
 	int fd, n;
 
-	for (unsigned i = 0; i < CAP_AUTH_LIBDIR_MAX; i++) {
-		fd = syscall(SYS_cap_process, CAP_AUTH_GET_LIBDIR, i, 0, NULL);
+	if (!authority_directories_supported())
+		return;
+	for (unsigned i = 0; i < LAUNCH_GRANT_LIBDIRS_MAX; i++) {
+		fd = syscall(SYS_auth_libdir, i);
 		if (fd == -1) {
-			if (errno == ENOENT || errno == ENOSYS)
+			if (errno == ENOENT)
 				break;
 			_rtld_error("cannot acquire authorized library directory: %s",
 			    strerror(errno));

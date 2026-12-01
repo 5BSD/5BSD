@@ -335,6 +335,12 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 		printf(" [zfshandle] %s",
 		    fst->fs_path != NULL ? fst->fs_path : "-");
 		break;
+	case PS_FST_TYPE_AUTHISSUER:
+		printf(" [authissuer]");
+		break;
+	case PS_FST_TYPE_LAUNCHGRANT:
+		printf(" [launchgrant]");
+		break;
 	default:
 		if (vflg)
 			fprintf(stderr,

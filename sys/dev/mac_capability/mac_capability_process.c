@@ -119,7 +119,6 @@ context_exit(void *arg __unused, struct proc *p)
 static void
 context_ctor(void *arg __unused, struct proc *p)
 {
-	p->p_cap_invocation = NULL;
 	p->p_cap_authority = NULL;
 	p->p_cap_authority_generation = 0;
 	p->p_cap_execution = 0;
@@ -274,10 +273,10 @@ sys_cap_process(struct thread *td, struct cap_process_args *a)
 	struct origin_token *t;
 	struct file *fp;
 	int error, fd;
-	if (a->op >= CAP_AUTH_ISSUER_CREATE && a->op <= CAP_AUTH_CHECK_INVOCATION) {
+	if (a->op == CAP_AUTH_BIND || a->op == CAP_AUTH_BIND_INVOCATION) {
 		if (a->uid != 0)
 			return (EINVAL);
-		return (cap_authority_call(td, a->op, a->fd, a->data));
+		return (cap_authority_bind_call(td, a->op, a->fd, a->data));
 	}
 	if (a->data != NULL && a->op != MAC_CAP_PROCESS_INFO)
 		return (EINVAL);

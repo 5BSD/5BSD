@@ -17,8 +17,8 @@
  *
  * Not written: LA-0 (f1) and (f2), the software-authority rule of
  * cap_authority_debug_check().  They need a launcher that holds valid
- * software authority, and a test run by kyua holds none (CAP_AUTH_INFO
- * reports identity 0, valid 0 in the plane-on guest); nothing a test may
+ * software authority, and a test run by kyua holds none (auth_self(2)
+ * answers ENOENT in the plane-on guest); nothing a test may
  * do gives it one.  With no authority on the target the rule does not
  * apply, which every case here already exercises.
  *

@@ -5,7 +5,7 @@
  *
  * The argument contract of mac_capability:::issuer-decision, which every
  * kernel carries: (identity, outcome, reason, latency_ns, errno), one firing
- * for each CAP_AUTH_ISSUER_CREATE.  The creates here run in children of the
+ * for each auth_issuer(2).  The creates here run in children of the
  * test, off PID 1, so the expected reason follows from the kernel and the
  * boot: NOT_INIT without the test-issuer switch (every production kernel),
  * TEST on a test-issuer kernel with the switch on and the boot not anchored,
@@ -80,8 +80,7 @@ create_in_child(enum where where)
 			_exit(200);
 		if (where == CAPMODE && cap_enter() != 0)
 			_exit(201);
-		if (syscall(SYS_cap_process, CAP_AUTH_ISSUER_CREATE, -1, 0,
-		    NULL) >= 0)
+		if (auth_issuer(0) >= 0)
 			_exit(0);
 		_exit(errno > 0 && errno < 200 ? errno : 199);
 	}

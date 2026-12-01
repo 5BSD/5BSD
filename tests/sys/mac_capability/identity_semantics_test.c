@@ -274,23 +274,23 @@ require_test_issuer(void)
 	len = sizeof(enabled);
 	if (sysctlbyname("kern.mac_capability.test_issuer", &enabled, &len,
 	    NULL, 0) != 0 || enabled != 1 ||
-	    (issuer = cap_op(CAP_AUTH_ISSUER_CREATE, -1, NULL)) < 0)
+	    (issuer = auth_issuer(0)) < 0)
 		atf_tc_skip("DEFERRED_STACK_TIER: no test issuer: needs "
 		    "GENERIC-TEST with kern.mac_capability.test_issuer=1, boot "
 		    "not anchored (vm-provider.sh STACK_TIER=1)");
 	return (issuer);
 }
 
-/* A managed authority from issuer, unconstrained: it survives exec. */
+/* An image-less grant from issuer: it survives exec (until LA2). */
 static int
 managed_token(int issuer)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED,
+	struct launch_grant_spec spec = {
+		.version = LAUNCH_GRANT_VERSION, .mode = LG_SINGLE_USE,
 	};
 	int token;
 
-	token = cap_op(CAP_AUTH_ISSUE, issuer, &spec);
+	token = auth_grant(issuer, &spec);
 	ATF_REQUIRE_MSG(token >= 0, "issue: %s", strerror(errno));
 	return (token);
 }
@@ -650,7 +650,7 @@ bind_child(enum bind_mode mode, int authority, int token, int spare,
 	pid_t pid;
 	char byte = 'r';
 
-	if (cap_op(CAP_AUTH_INSTALL, authority, NULL) != 0)
+	if (auth_install(authority) != 0)
 		return (HELPER_BROKEN);
 	memset(&tx, 0, sizeof(tx));
 	tx.payload = &byte;
@@ -941,7 +941,7 @@ attach_from_fork(pid_t target)
 
 /* What the holder process reports to the test. */
 struct debug_report {
-	int	install;	/* CAP_AUTH_INSTALL errno */
+	int	install;	/* auth_install(2) errno */
 	int	r[4];		/* per-case answers */
 };
 
@@ -997,7 +997,7 @@ same_image_holder(int token, struct debug_report *r, int go __unused)
 	int tgt[2];
 	pid_t c;
 
-	r->install = cap_op(CAP_AUTH_INSTALL, token, NULL) == 0 ? 0 : errno;
+	r->install = auth_install(token) == 0 ? 0 : errno;
 	if (pipe(tgt) != 0)
 		_exit(HELPER_BROKEN);
 	c = waiter(tgt[0]);
@@ -1045,7 +1045,7 @@ after_exec_holder(int token, struct debug_report *r, int go __unused)
 	pid_t c;
 	char byte;
 
-	r->install = cap_op(CAP_AUTH_INSTALL, token, NULL) == 0 ? 0 : errno;
+	r->install = auth_install(token) == 0 ? 0 : errno;
 	if (pipe(tgt) != 0 || pipe(start) != 0 || (kq = kqueue()) < 0)
 		_exit(HELPER_BROKEN);
 	c = fork();
@@ -1139,7 +1139,7 @@ install_after_fork_holder(int token, struct debug_report *r, int go __unused)
 	}
 	close(cmd[0]);
 	close(res[1]);
-	r->install = cap_op(CAP_AUTH_INSTALL, token, NULL) == 0 ? 0 : errno;
+	r->install = auth_install(token) == 0 ? 0 : errno;
 	c = waiter(tgt[0]);
 #define	B_ATTACH(pid, slot) do {					\
 	target = (pid);							\

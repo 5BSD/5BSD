@@ -3,8 +3,11 @@
 #
 # Copyright (c) 2026 Kory Heard
 #
-# LA0 pins on dev that need SwitchBoard units (launch-authority-reshape.md
-# rev 1, section 3: "handed-out end dead in another process / after exec"),
+# Launch authority pins that need SwitchBoard units (launch-authority-reshape.md
+# rev 1.2, section 3: "handed-out end dead in another process / after exec";
+# LA0, kept by LA1: the unit now installs a grant minted whole by
+# auth_grant(2) and reads it with auth_self(2), the ends are still bound by
+# cap_process(2) CAP_AUTH_BIND*),
 # run against a test-local Capsule and SwitchBoard: the stack tier
 # (GENERIC-TEST, plane off, kern.mac_capability.test_issuer=1), which gives
 # the units software authority.  Elsewhere the case skips as

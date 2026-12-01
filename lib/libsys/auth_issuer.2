@@ -1,0 +1,111 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd November 28, 2026
+.Dt AUTH_ISSUER 2
+.Os
+.Sh NAME
+.Nm auth_issuer
+.Nd create the launch authority issuer
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/cap_authority.h
+.Ft int
+.Fn auth_issuer "int flags"
+.Sh DESCRIPTION
+The issuer is the per-boot authority that mints launch grants
+.Pq Xr auth_grant 2 .
+.Fn auth_issuer
+creates one and returns a descriptor of its own type
+.Pq Dv DTYPE_AUTHISSUER ;
+.Xr procstat 1
+shows it as
+.Sq A .
+.Fa flags
+must be 0.
+.Pp
+Only process 1 creates an issuer, and never a jailed one.
+.Xr capsule 8
+creates it and hands it to
+.Xr switchboard 8 .
+On a test kernel
+.Pq Cd options MAC_CAPABILITY_TEST_PERMISSIVE ,
+booted with
+.Va kern.mac_capability.test_issuer=1 ,
+an unjailed process holding
+.Dv PRIV_DRIVER
+outside capability mode may also create test issuers until process 1
+attempts its own: that attempt anchors the boot and revokes every test
+issuer
+.Pq Xr mac_capability 4 , TEST KERNELS .
+.Pp
+The descriptor is close-on-exec; it can be inherited and passed.
+Its last close revokes every grant it minted and removes its
+registrations.
+The
+.Va mac_capability:::issuer-decision
+DTrace probe reports every creation, allowed or refused, with the reason
+.Pq Dv CAP_AUTH_ISSUER_R_* No in In sys/cap_authority.h .
+.Sh RETURN VALUES
+On success a descriptor is returned.
+On failure \-1 is returned and
+.Va errno
+is set to indicate the error.
+.Sh ERRORS
+The
+.Fn auth_issuer
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa flags
+is not 0.
+.It Bq Er EPERM
+The caller is jailed, or is not process 1 and test issuers are not
+available to it (no test kernel, the tunable off, in capability mode,
+without
+.Dv PRIV_DRIVER ,
+or the boot anchored).
+.It Bq Er ENOSPC
+Every issuer identity of the boot has been used.
+.It Bq Er EMFILE
+The process descriptor table is full.
+.It Bq Er ENFILE
+The system file table is full.
+.El
+.Sh SEE ALSO
+.Xr procstat 1 ,
+.Xr auth_grant 2 ,
+.Xr mac_capability 4 ,
+.Xr launch_authority 7 ,
+.Xr capsule 8 ,
+.Xr switchboard 8
+.Sh HISTORY
+The
+.Fn auth_issuer
+system call first appeared in 5BSD.
+It replaces operation 10 of
+.Xr cap_process 2 .

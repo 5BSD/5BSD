@@ -809,7 +809,6 @@ struct proc {
 	TAILQ_HEAD(, kq_timer_cb_data)	p_kqtim_stop;	/* (c) */
 	LIST_ENTRY(proc) p_jaillist;	/* (d) Jail process linkage. */
 
-	struct cap_authority_invocation *p_cap_invocation; /* (c) Current dependency. */
 	struct cap_authority *p_cap_authority; /* (c) Issued authority. */
 	uint64_t p_cap_authority_generation; /* (c) Install/invalidation epoch. */
 	uint64_t p_cap_execution; /* (c) Authority-bearing fork/exec family. */

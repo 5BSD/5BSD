@@ -1063,4 +1063,12 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(audit_token_get_args), .sy_call = (sy_call_t *)sys_audit_token_get, .sy_auevent = AUE_AUDIT_TOKEN_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1012 = audit_token_get */
 	{ .sy_narg = AS(audit_token_check_args), .sy_call = (sy_call_t *)sys_audit_token_check, .sy_auevent = AUE_AUDIT_TOKEN_CHECK, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1013 = audit_token_check */
 	{ .sy_narg = AS(pdopentoken_args), .sy_call = (sy_call_t *)sys_pdopentoken, .sy_auevent = AUE_PDOPENTOKEN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1014 = pdopentoken */
+	{ .sy_narg = AS(auth_issuer_args), .sy_call = (sy_call_t *)sys_auth_issuer, .sy_auevent = AUE_AUTH_ISSUER, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1015 = auth_issuer */
+	{ .sy_narg = AS(auth_grant_args), .sy_call = (sy_call_t *)sys_auth_grant, .sy_auevent = AUE_AUTH_GRANT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1016 = auth_grant */
+	{ .sy_narg = AS(auth_install_args), .sy_call = (sy_call_t *)sys_auth_install, .sy_auevent = AUE_AUTH_INSTALL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1017 = auth_install */
+	{ .sy_narg = AS(auth_revoke_args), .sy_call = (sy_call_t *)sys_auth_revoke, .sy_auevent = AUE_AUTH_REVOKE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1018 = auth_revoke */
+	{ .sy_narg = AS(auth_grant_info_args), .sy_call = (sy_call_t *)sys_auth_grant_info, .sy_auevent = AUE_AUTH_GRANT_INFO, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1019 = auth_grant_info */
+	{ .sy_narg = AS(auth_self_args), .sy_call = (sy_call_t *)sys_auth_self, .sy_auevent = AUE_AUTH_SELF, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1020 = auth_self */
+	{ .sy_narg = 0, .sy_call = (sy_call_t *)sys_auth_clear, .sy_auevent = AUE_AUTH_CLEAR, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1021 = auth_clear */
+	{ .sy_narg = AS(auth_libdir_args), .sy_call = (sy_call_t *)sys_auth_libdir, .sy_auevent = AUE_AUTH_LIBDIR, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1022 = auth_libdir */
 };

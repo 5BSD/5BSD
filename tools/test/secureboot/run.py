@@ -294,9 +294,8 @@ def boot_completed(text, fw, forced, returncode, integrity, name):
         and 'RUNTIME_PROCESS_NAMESPACE_PASS' in text
         and 'RUNTIME_PROCESS_NAMESPACE_SHARING_PASS' in text
         and 'RUNTIME_PROCESS_NAMESPACE_FAIL' not in text
-        and 'INVOCATION_PASS' in text and text.splitlines().count('INVOCATION_CURRENT_PASS') == 1
+        and 'INVOCATION_PASS' in text
         and 'INVOCATION_FAIL' not in text
-        and 'LEASE_PASS' in text and 'LEASE_FAIL' not in text
         and text.count('SECUREBOOT_DENIED ') == 20 and text.count('AUTHROOT_CHECK ') == 8
         and 'ResetType Shutdown' in fw
         and not forced and returncode == 0)
@@ -408,8 +407,6 @@ def main():
         Path(__file__).resolve().parents[3] / "sys/dev/mac_capability/mac_capability_process.c",
         Path(__file__).with_name("invocation_test.c").resolve(),
         Path(__file__).with_name("invocation_test.h").resolve(),
-        Path(__file__).with_name("lease_test.c").resolve(),
-        Path(__file__).with_name("lease_test.h").resolve(),
         Path(__file__).with_name("storage_test.c").resolve(),
         Path(__file__).with_name("storage_test.h").resolve(),
         Path(__file__).with_name("capsule_policy_test.c").resolve(),
@@ -770,7 +767,7 @@ def main():
         'capsule_shutdown': 'unauthorized guest poweroff denied; host cleanup after full evidence; authorized guest shutdown not qualified',
         'capsule_scope': 'actual PID 1, manager and authenticated READY with selected fixture catalogue and bounded rc probe; installed-world services not qualified',
         'session_authorization': 'protected broker leases and management roles; test-only enrolled issuer; human authentication not qualified',
-        'session_lifetime': 'kernel lease; both provider endpoints, queued data, blocked receive, descriptor duplication and issuer/owner/deadline revocation',
+        'session_lifetime': 'not-tested: the kernel lease was deleted (launch-authority-reshape.md 1.5)',
         'invocation_binding': 'process identity and exec nonce; fork/exec reuse and revoked software denied; no human authentication',
         'native_services': 'signed BSDAudit, BSDNotify and BSDCrypto; scoped rc client, invocation-bound SwitchBoard control and explicit Crypto boot grant' if any(c.startswith('capsule-native') for c in cases) else 'not-tested',
         'mandatory_integrity': integrity, 'protected_spawn': integrity, 'kernel_config': kernel_config, 'rollback_protection': 'not-tested',
@@ -1048,7 +1045,7 @@ def main():
                     if expected == 'loader' and (generation_trust_rejected(text, name) if name in GENERATION_TRUST_CASES else any(marker in text for marker in policy_errors)):
                         evidence = True
                         break
-                    if (name in PROVIDER_CASES and ('service test.StorageClient/client: exited' in text or not provider_exits_ok(text, a.provider_crash))) or 'RC_HOSTID_FAIL' in text or 'STORAGE_PROVIDER_FAIL' in text or 'BOOT_STORAGE_FAIL' in text or (expected in ('boot', 'capsule') and 'panic:' in text) or 'SYSTEM_GATE_FAIL' in text or 'STORAGE_FAIL' in text or 'STORAGE_POLICY_FAIL' in text or 'LEASE_FAIL' in text or 'INVOCATION_FAIL' in text or 'NATIVE_SERVICE_FAIL' in text or 'CAPSULE_BOOTSTRAP_FAIL' in text or 'SECUREBOOT_VM_FAIL' in text or 'Fatal trap' in text or 'mountroot>' in text or (expected == 'boot' and any(marker in text for marker in policy_errors)):
+                    if (name in PROVIDER_CASES and ('service test.StorageClient/client: exited' in text or not provider_exits_ok(text, a.provider_crash))) or 'RC_HOSTID_FAIL' in text or 'STORAGE_PROVIDER_FAIL' in text or 'BOOT_STORAGE_FAIL' in text or (expected in ('boot', 'capsule') and 'panic:' in text) or 'SYSTEM_GATE_FAIL' in text or 'STORAGE_FAIL' in text or 'STORAGE_POLICY_FAIL' in text or 'INVOCATION_FAIL' in text or 'NATIVE_SERVICE_FAIL' in text or 'CAPSULE_BOOTSTRAP_FAIL' in text or 'SECUREBOOT_VM_FAIL' in text or 'Fatal trap' in text or 'mountroot>' in text or (expected == 'boot' and any(marker in text for marker in policy_errors)):
                         break
                     if expected == 'capsule' and capsule_case_completed(text, name) and (name not in PROVIDER_CASES or storage_case_completed(text, name, storage_phase, storage_challenge, a.provider_crash)):
                         terminated_after_completion = True

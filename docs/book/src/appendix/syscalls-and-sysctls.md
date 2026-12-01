@@ -28,10 +28,20 @@ it implies `CAPENABLED`). Today one call carries it.
 | 1008 | `pdincapmode(fd)` | CAPENABLED | pdincapmode(2) | Reports whether the process behind a descriptor is in capability mode |
 | 1009 | `cap_mmap_capmode(fd)` | CAPENABLED | cap_mmap_capmode(2) | Marks a descriptor so that mmap on it requires capability mode; one-way |
 | 1010 | `cap_lookup_capmode(fd)` | CAPENABLED | cap_lookup_capmode(2) | Marks a directory descriptor so that `*at()` lookups through it require capability mode; one-way |
-| 1011 | `cap_process(op, fd, uid, data)` | CAPENABLED | cap_process(2) | Manages the calling process's kernel-held discovery context (`MAC_CAP_PROCESS_SET`, `GET`, `CLEAR`, `INFO`) and its origin attribution (`MAC_CAP_PROCESS_ORIGIN_EXPORT`, `ORIGIN_SET`); declared in `<sys/cap_process.h>`, implemented in `sys/dev/mac_capability/mac_capability_process.c`. The same call carries the issuer's software-authority operations (`CAP_AUTH_*`, `<sys/cap_authority.h>`); of those the manual describes the constraint's role flag, `CAP_AUTH_ROLE_DQ_SUPERVISOR` |
+| 1011 | `cap_process(op, fd, uid, data)` | CAPENABLED | cap_process(2) | Manages the calling process's kernel-held discovery context (`MAC_CAP_PROCESS_SET`, `GET`, `CLEAR`, `INFO`) and its origin attribution (`MAC_CAP_PROCESS_ORIGIN_EXPORT`, `ORIGIN_SET`); declared in `<sys/cap_process.h>`, implemented in `sys/dev/mac_capability/mac_capability_process.c`. Until slice LA3 it also carries the two channel bindings `CAP_AUTH_BIND` and `CAP_AUTH_BIND_INVOCATION` (`<sys/cap_authority.h>`); its other authority operations, 10-15, 17-21 and 23-26, were replaced by 1015-1022 and are refused (`EINVAL`) |
+| 1015 | `auth_issuer(flags)` | CAPENABLED | auth_issuer(2) | Creates the launch authority issuer (`DTYPE_AUTHISSUER`); PID 1 only (test issuers on a test kernel); `<sys/cap_authority.h>`, `sys/dev/mac_capability/mac_capability_authority.c` |
+| 1016 | `auth_grant(issuer_fd, spec)` | CAPENABLED | auth_grant(2) | Mints a launch grant (`DTYPE_LAUNCHGRANT`) whole from `struct launch_grant_spec`: mode, roles, pinned images, library directories; close-on-exec locked, crosses one fork, never transferable |
+| 1017 | `auth_install(grant_fd)` | CAPENABLED | auth_grant(2) | Installs a single-use grant into the caller, once (`EALREADY`) |
+| 1018 | `auth_revoke(issuer_fd, grant_fd)` | CAPENABLED | auth_grant(2) | Revokes a grant the issuer minted |
+| 1019 | `auth_grant_info(grant_fd, info)` | CAPENABLED | auth_grant(2) | Describes a grant descriptor |
+| 1020 | `auth_self(info)` | CAPENABLED | auth_grant(2) | Describes the caller's grant; `ENOENT` without one |
+| 1021 | `auth_clear()` | CAPENABLED | auth_grant(2) | Removes the caller's grant |
+| 1022 | `auth_libdir(index)` | CAPENABLED | auth_grant(2) | A descriptor of a library directory of the caller's valid grant, as rtld reads them |
 | dynamic | `mac_capability_channel_create(int fds[2])` | CAPENABLED | none | A `SYSCALL_MODULE` in `sys/dev/mac_capability/mac_capability_channel.c`; returns a self-owned channel pair; `lib/libchannel/channel_syscall.c` finds the number with `modfind("sys/mac_capability_channel_create")` |
 
-Numbers 1000 to 1011 (twelve calls) belong to the capability core.
+Numbers 1000 to 1011 (twelve calls) belong to the capability core, 1012 to
+1014 to the audit token (audit_token_get(2), pdopentoken(2)) and 1015 to
+1022 to launch authority (auth_issuer(2), auth_grant(2)).
 5BSD-local calls start at 1000 so that FreeBSD, which allocates upward
 (its newest calls are 603 `pdopenpid` and 604 `pddupfd`), cannot collide
 with them; everything below 1000 is left to FreeBSD.

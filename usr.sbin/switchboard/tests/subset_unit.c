@@ -64,6 +64,20 @@ static int result_dir = -1;
 static char result_text[8192];
 static size_t result_len;
 
+/*
+ * auth_self(2)'s valid, 0 when the process holds no grant (ENOENT; the old
+ * CAP_AUTH_INFO answered valid 0 there), -1 on any other failure.
+ */
+static int
+grant_valid(void)
+{
+	struct launch_grant_info info;
+
+	if (auth_self(&info) == 0)
+		return ((int)info.valid);
+	return (errno == ENOENT ? 0 : -1);
+}
+
 /* The one writable directory SwitchBoard granted (the test's work dir). */
 static int
 open_result_dir(void)
@@ -353,7 +367,7 @@ getinfo(int fd)
 	return (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == -1 ? errno : 0);
 }
 
-/* GETINFO on fd from a fork child, before and after CAP_AUTH_CLEAR. */
+/* GETINFO on fd from a fork child, before and after auth_clear(2). */
 static void
 child_use(int fd, int *before, int *after)
 {
@@ -366,7 +380,7 @@ child_use(int fd, int *before, int *after)
 	pid = fork();
 	if (pid == 0) {
 		v[0] = getinfo(fd);
-		(void)cap_process(CAP_AUTH_CLEAR, -1, 0, NULL);
+		(void)auth_clear();
 		v[1] = getinfo(fd);
 		_exit(write(p[1], v, sizeof(v)) == sizeof(v) ? 0 : 1);
 	}
@@ -424,7 +438,6 @@ static int
 scenario_requester_exec(const char *result, const char *probe_name, int n,
     char **names)
 {
-	struct cap_authority_info auth;
 	int before, after, error, fd, i, probe;
 
 	error = init();
@@ -441,9 +454,7 @@ scenario_requester_exec(const char *result, const char *probe_name, int n,
 		flush_result(result);
 		return (1);
 	}
-	memset(&auth, 0, sizeof(auth));
-	add("authority_valid=%d\n", cap_process(CAP_AUTH_INFO, -1, 0,
-	    &auth) == 0 ? (int)auth.valid : -1);
+	add("authority_valid=%d\n", grant_valid());
 	for (i = 0; i < n; i++) {
 		fd = -1;
 		error = service_connect(context, names[i], &fd) == -1 ?
@@ -466,7 +477,6 @@ scenario_requester_exec(const char *result, const char *probe_name, int n,
 static int
 scenario_requester(const char *result, int n, char **names)
 {
-	struct cap_authority_info auth;
 	int before, after, error, fd, i;
 
 	error = init();
@@ -481,9 +491,7 @@ scenario_requester(const char *result, int n, char **names)
 		flush_result(result);
 		return (1);
 	}
-	memset(&auth, 0, sizeof(auth));
-	add("authority_valid=%d\n", cap_process(CAP_AUTH_INFO, -1, 0,
-	    &auth) == 0 ? (int)auth.valid : -1);
+	add("authority_valid=%d\n", grant_valid());
 	for (i = 0; i < n; i++) {
 		fd = -1;
 		error = service_connect(context, names[i], &fd) == -1 ?

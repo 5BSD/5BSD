@@ -1,0 +1,100 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd November 28, 2026
+.Dt LAUNCH_AUTHORITY 7
+.Os
+.Sh NAME
+.Nm launch_authority
+.Nd issuers and launch grants
+.Sh DESCRIPTION
+Launch authority decides which executable image a process may run with a
+role the kernel honours: base exclusion
+.Pq Dv CAP_AUTH_ROLE_CORE , Xr cap_process 2 ,
+fail-open
+.Xr oes 4
+events for a System bundle launch
+.Pq Dv CAP_AUTH_ROLE_SYSTEM ,
+and the exec guard roles of
+.Xr dq 4 .
+It is not a user identity and not a privilege: it confers nothing on a
+process that does not run the image it names, and nothing that
+.Xr setuid 2
+or a MAC policy decides.
+.Pp
+Two kernel objects carry it, each a descriptor of its own type:
+.Bl -tag -width "launch grant"
+.It issuer
+Created once per boot by process 1
+.Pq Xr auth_issuer 2 ;
+.Xr capsule 8
+creates it and
+.Xr switchboard 8
+holds it.
+Its last close revokes everything it minted.
+.It launch grant
+Minted whole by the issuer
+.Pq Xr auth_grant 2 :
+the images it pins, the role, the library directories the run-time linker
+uses, and whether it is installed once by the launched process
+.Pq Dv LG_SINGLE_USE
+or attributed to every execution of its image
+.Pq Dv LG_REGISTERED .
+It does not change afterwards.
+.El
+.Pp
+The issuer forks the process it launches; the child installs the grant
+.Pq Xr auth_install 2
+and executes the pinned image, which makes the grant valid there.
+The grant descriptor crosses one fork: it reaches the next child the issuer
+forks, whatever forks it, so the issuer mints it immediately before that
+fork; it is closed at exec and cannot be passed, so it goes no further.
+Executing any other image succeeds, as on any system, and leaves the
+grant invalid in that process.
+The issuer revokes a grant when the launch ends
+.Pq Xr auth_revoke 2 .
+A process reads its own grant with
+.Xr auth_self 2 ;
+the kernel records the grant on the trailer of every capability channel
+message the process sends
+.Pq Xr mac_capability 4 ,
+which is how
+.Xr switchboard 8
+recognises the units it launched.
+.Sh SEE ALSO
+.Xr auth_grant 2 ,
+.Xr auth_issuer 2 ,
+.Xr cap_process 2 ,
+.Xr dq 4 ,
+.Xr mac_capability 4 ,
+.Xr oes 4 ,
+.Xr capsule 8 ,
+.Xr switchboard 8
+.Sh HISTORY
+Launch authority first appeared in 5BSD.
+Until the issuer and grant system calls it was a set of
+.Xr cap_process 2
+operations on anonymous device descriptors.

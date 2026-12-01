@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 21, 2026
+.Dd November 28, 2026
 .Dt OES 4
 .Os
 .Sh NAME
@@ -363,7 +363,7 @@ and
 .Dv OES_EVENT_NOTIFY_EXEC
 as usual.
 If the program is a unit of a System bundle
-.Pq its authority carries Dv CAP_AUTH_ROLE_SYSTEM , see Xr cap_process 2 ,
+.Pq its launch grant carries Dv CAP_AUTH_ROLE_SYSTEM , see Xr auth_grant 2 ,
 the strict settings above, fail-closed deadlines, a client that closes
 without answering and an allocation failure do not deny it: a missing or
 slow client allows the execution, while a client's explicit denial still

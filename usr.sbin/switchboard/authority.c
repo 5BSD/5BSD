@@ -38,8 +38,6 @@
 struct authority_record {
 	struct authority_record *next;
 	uint64_t issuer, identity;
-	unsigned kind;
-	uid_t uid;
 	uid_t owner_uid; /* Installation namespace; distinct from process credentials. */
 	int token;
 	time_t created;
@@ -57,20 +55,38 @@ static struct authority_record *records[AUTH_BUCKETS];
 static size_t nrecords;
 static unsigned collect_bucket;
 
+/* The channel bindings (cap_process(2) CAP_AUTH_BIND*, until slice LA3). */
 static int
 authority_call(int op, int fd, void *data)
 {
 	return (syscall(SYS_cap_process, op, fd, 0, data));
 }
-/* Only the issuer selects loader directories; no LD_* input is consulted. */
-static int
-set_loader_directories(const struct svc_manifest *m, int token, bool private_libraries)
+
+/* Close what a grant request holds; errno is kept. */
+static void
+spec_close(struct launch_grant_spec *spec)
 {
-	struct cap_authority_libdirs request = { .token_fd = token };
+	int saved = errno;
+
+	for (unsigned i = 0; i < spec->nimages; i++)
+		close(spec->image_fds[i]);
+	for (unsigned i = 0; i < spec->nlibdirs; i++)
+		close(spec->libdir_fds[i]);
+	spec->nimages = spec->nlibdirs = 0;
+	errno = saved;
+}
+
+/*
+ * Only the issuer selects loader directories; no LD_* input is consulted.
+ * Opens them into spec (spec_close() closes them).
+ */
+static int
+grant_library_directories(const struct svc_manifest *m, bool private_libraries,
+    struct launch_grant_spec *spec)
+{
 	struct stat st;
 	char private[PATH_MAX], *slash;
-	const char *paths[CAP_AUTH_LIBDIR_MAX] = { "/lib", "/usr/lib", NULL };
-	int result = -1, saved;
+	const char *paths[LAUNCH_GRANT_LIBDIRS_MAX] = { "/lib", "/usr/lib", NULL };
 
 	if (strlcpy(private, m->program, sizeof(private)) >= sizeof(private))
 		return (errno = ENAMETOOLONG, -1);
@@ -84,31 +100,28 @@ set_loader_directories(const struct svc_manifest *m, int token, bool private_lib
 			paths[2] = private;
 		}
 	}
-	for (unsigned i = 0; i < CAP_AUTH_LIBDIR_MAX && paths[i] != NULL; i++) {
+	for (unsigned i = 0; i < LAUNCH_GRANT_LIBDIRS_MAX && paths[i] != NULL; i++) {
 		int fd = open(paths[i], O_RDONLY | O_DIRECTORY | O_CLOEXEC |
 		    O_NOFOLLOW);
 		if (fd == -1) {
 			if (i == 2 && errno == ENOENT)
 				break;
-			goto out;
+			return (-1);
 		}
-		request.directory_fds[request.count++] = fd;
+		spec->libdir_fds[spec->nlibdirs++] = fd;
 		if (fstat(fd, &st) == -1)
-			goto out;
-		if (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
-			errno = EPERM;
-			goto out;
-		}
+			return (-1);
+		if (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
+			return (errno = EPERM, -1);
 	}
-	result = authority_call(CAP_AUTH_SET_LIBDIRS, sd.authority_issuer_fd,
-	    &request);
-out:
-	saved = errno;
-	for (unsigned i = 0; i < request.count; i++)
-		close(request.directory_fds[i]);
-	errno = saved;
-	return (result);
+	return (0);
 }
+
+static int issue_record(struct svc_domain *, const struct svc_runtime *,
+    const char *, const struct launch_grant_spec *, int *);
+#ifndef CAPIMAGE_EXPERIMENTAL_CONSUMER
+static void discard_issued(struct svc_domain *, int *);
+#endif
 
 /*
  * Is svc a Core unit: control = "core" in a root-owned System bundle?  The
@@ -182,18 +195,24 @@ svc_authority_core_image(const struct svc_runtime *svc, int image)
 	return (0);
 }
 
-/* Image policy names executable objects; no authentication program is special. */
+/*
+ * Mint svc's unit grant into *out, recorded for domain (issue_record()):
+ * pinned to its program, with the Core and System roles its bundle earns
+ * and its library directories.  Image policy names executable objects; no
+ * authentication program is special.
+ */
 int
-svc_authority_constrain_application(const struct svc_runtime *svc, int token)
+svc_authority_issue_application(struct svc_domain *domain,
+    const struct svc_runtime *svc, int *out)
 {
-	struct cap_authority_constraint constraint = {
-	    .token_fd = token };
+	struct launch_grant_spec spec = { .version = LAUNCH_GRANT_VERSION,
+	    .mode = LG_SINGLE_USE };
 	const struct svc_manifest *m = &svc->manifest;
 	struct stat st;
-	unsigned i, opened = 0;
 	int result = -1, saved, image_handle = -1;
 	uid_t image_owner = svc->owner_uid == (uid_t)-1 ? 0 : svc->owner_uid;
 
+	*out = -1;
 	/* User-owned units receive an identity for their supervised process,
 	 * never software grants from their writable manifest. Pin that image
 	 * only after checking the effective confinement, and use system libraries. */
@@ -203,7 +222,6 @@ svc_authority_constrain_application(const struct svc_runtime *svc, int token)
 	    m->nanointments != 0 || m->cap_system != 0 || m->ambient))
 		return (errno = EPERM, -1);
 
-	constraint.nexec = 1;
 	/*
 	 * Core units are excluded from OES and Capability Brokers by the
 	 * kernel (cap_process(2) BASE EXCLUSION).  Only units of a root-owned
@@ -211,7 +229,7 @@ svc_authority_constrain_application(const struct svc_runtime *svc, int token)
 	 * per-user bundles (rev 3 delta 3.4, Q15).
 	 */
 	if (svc_authority_core(svc))
-		constraint.flags |= CAP_AUTH_ROLE_CORE;
+		spec.role |= CAP_AUTH_ROLE_CORE;
 	/*
 	 * Every unit of a System bundle: its launch by our (excluded)
 	 * pre-exec child is delivered to OES fail-open (oes(4)); Apps,
@@ -219,28 +237,25 @@ svc_authority_constrain_application(const struct svc_runtime *svc, int token)
 	 */
 	if (svc->owner_uid == (uid_t)-1 &&
 	    bundle_registry_is_system(svc->bundle_idx))
-		constraint.flags |= CAP_AUTH_ROLE_SYSTEM;
-	for (i = 0; i < constraint.nexec; i++) {
-		const char *path = m->program;
-		constraint.executable_fds[i] = open(path,
-		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_VERIFY);
-		if (constraint.executable_fds[i] < 0)
-			goto out;
-		opened++;
-		if (fstat(constraint.executable_fds[i], &st) == -1)
-			goto out;
-		if (!S_ISREG(st.st_mode) || st.st_uid != image_owner ||
-		    (st.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
-		    (st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0) {
-			errno = EPERM;
-			goto out;
-		}
-	}
-	if ((constraint.flags & CAP_AUTH_ROLE_CORE) != 0 &&
-	    svc_authority_core_image(svc, constraint.executable_fds[0]) == -1)
+		spec.role |= CAP_AUTH_ROLE_SYSTEM;
+	spec.image_fds[0] = open(m->program,
+	    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_VERIFY);
+	if (spec.image_fds[0] < 0)
 		goto out;
-	if ((constraint.flags & CAP_AUTH_ROLE_SYSTEM) != 0 &&
-	    svc_authority_elf_image(svc, constraint.executable_fds[0],
+	spec.nimages = 1;
+	if (fstat(spec.image_fds[0], &st) == -1)
+		goto out;
+	if (!S_ISREG(st.st_mode) || st.st_uid != image_owner ||
+	    (st.st_mode & (S_IWGRP | S_IWOTH)) != 0 ||
+	    (st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0) {
+		errno = EPERM;
+		goto out;
+	}
+	if ((spec.role & CAP_AUTH_ROLE_CORE) != 0 &&
+	    svc_authority_core_image(svc, spec.image_fds[0]) == -1)
+		goto out;
+	if ((spec.role & CAP_AUTH_ROLE_SYSTEM) != 0 &&
+	    svc_authority_elf_image(svc, spec.image_fds[0],
 	    "a System bundle unit") == -1)
 		goto out;
 #ifdef CAPIMAGE_EXPERIMENTAL_CONSUMER
@@ -251,31 +266,38 @@ svc_authority_constrain_application(const struct svc_runtime *svc, int token)
 			errno = EAUTH;
 			goto out;
 		}
-		if (capbundle_svc_prepare_image(unit, constraint.executable_fds[0], NULL,
+		if (capbundle_svc_prepare_image(unit, spec.image_fds[0], NULL,
 		    &image_handle, NULL, 0) < 0)
 			goto out;
 	}
 #endif
-	result = authority_call(CAP_AUTH_CONSTRAIN, sd.authority_issuer_fd,
-	    &constraint);
+	if (grant_library_directories(m, svc->owner_uid == (uid_t)-1,
+	    &spec) == -1)
+		goto out;
+	if (issue_record(domain, svc, NULL, &spec, out) == -1)
+		goto out;
 #ifndef CAPIMAGE_EXPERIMENTAL_CONSUMER
-	if (result == 0) {
+	/*
+	 * Verified once the image is pinned, so that what was checked is what
+	 * runs.  Nothing holds the grant yet: the launch child installs it.
+	 */
+	{
 		struct capbundle *bundle = bundle_registry_get(svc->bundle_idx);
 		struct capbundle_service *unit = capbundle_service(bundle, svc->bundle_svc_idx);
 		char error[256];
 		if (unit == NULL || strcmp(capbundle_svc_program(unit), m->program) != 0 ||
-		    capbundle_svc_verify_image(unit, constraint.executable_fds[0], NULL,
-		    error, sizeof(error)) < 0)
-			result = -1;
+		    capbundle_svc_verify_image(unit, spec.image_fds[0], NULL,
+		    error, sizeof(error)) < 0) {
+			discard_issued(domain, out);
+			goto out;
+		}
 	}
 #endif
-	if (result == 0)
-		result = set_loader_directories(m, token, svc->owner_uid == (uid_t)-1);
+	result = 0;
 out:
 	saved = errno;
 	if (image_handle >= 0) close(image_handle);
-	for (i = 0; i < opened; i++)
-		close(constraint.executable_fds[i]);
+	spec_close(&spec);
 	errno = saved;
 	return (result);
 }
@@ -310,12 +332,10 @@ monotonic_seconds(void)
 	return (now.tv_sec);
 }
 static void
-remove_record(struct authority_record **link)
+revoke_or_die(int grant, const char *label)
 {
-	struct authority_record *r = *link;
-	struct cap_authority_revoke revoke = { .token_fd = r->token };
 
-	if (authority_call(CAP_AUTH_REVOKE, sd.authority_issuer_fd, &revoke) == -1) {
+	if (auth_revoke(sd.authority_issuer_fd, grant) == -1) {
 		int error = errno;
 
 		/* A registry deletion cannot stand in for kernel revocation. Drop
@@ -324,30 +344,48 @@ remove_record(struct authority_record **link)
 		(void)close(sd.authority_issuer_fd);
 		sd.authority_issuer_fd = -1;
 		syslog(LOG_CRIT, "authority revocation failed for %s: %s; issuer closed",
-		    r->label, strerror(error));
+		    label, strerror(error));
 		_exit(EX_SOFTWARE);
 	}
+}
+static void
+remove_record(struct authority_record **link)
+{
+	struct authority_record *r = *link;
+
+	revoke_or_die(r->token, r->label);
 	*link = r->next;
 	close(r->token);
 	free(r);
 	nrecords--;
 }
 
-/* Bounded maintenance work, never a full table scan on every request. */
+/*
+ * Bounded maintenance work, never a full table scan on every request.  A
+ * record goes when its grant is revoked; a unit grant once it was installed
+ * and only our descriptor still holds it (every holder has exited or
+ * dropped it), or when it was never installed within AUTH_PENDING_SECONDS;
+ * an application grant once only our descriptor holds it.
+ */
 void
 svc_authority_collect(void)
 {
 	struct authority_record **link, *r;
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 	time_t now = monotonic_seconds();
 	unsigned i;
+	bool gone;
 
 	for (i = 0; i < 16; i++) {
 		link = &records[collect_bucket++ % AUTH_BUCKETS];
 		while ((r = *link) != NULL) {
-			if (authority_call(CAP_AUTH_TOKEN_INFO, r->token, &info) == -1 ||
-			    info.revoked || (info.consumed && info.references == 1) ||
-			    (!info.consumed && now - r->created >= AUTH_PENDING_SECONDS))
+			if (auth_grant_info(r->token, &info) == -1 || info.revoked)
+				gone = true;
+			else if (r->application || info.installed)
+				gone = info.references == 1;
+			else
+				gone = now - r->created >= AUTH_PENDING_SECONDS;
+			if (gone)
 				remove_record(link);
 			else
 				link = &r->next;
@@ -355,14 +393,19 @@ svc_authority_collect(void)
 	}
 }
 
+/*
+ * Mint the grant spec describes (auth_grant(2)) and record it for domain:
+ * for svc's launch, or as the application registration named application.
+ * The grant descriptor is returned in *out; the record keeps its own,
+ * limited to CAP_FSTAT (auth_grant_info(2), auth_revoke(2), the bindings)
+ * and locked against fork as the kernel already locks it against exec and
+ * transfer.
+ */
 static int
-issue_record(uid_t uid, struct svc_domain *domain,
-    const struct svc_runtime *svc, const char *application, int *out)
+issue_record(struct svc_domain *domain, const struct svc_runtime *svc,
+    const char *application, const struct launch_grant_spec *spec, int *out)
 {
-	struct cap_authority_spec spec = {
-		.version = CAP_AUTH_VERSION, .kind = CAP_AUTH_MANAGED, .uid = uid,
-	};
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 	struct authority_record *r;
 	cap_rights_t rights;
 	int grant, saved;
@@ -383,22 +426,18 @@ issue_record(uid_t uid, struct svc_domain *domain,
 	if (r == NULL)
 		return (-1);
 	r->token = -1;
-	grant = authority_call(CAP_AUTH_ISSUE, sd.authority_issuer_fd, &spec);
+	grant = auth_grant(sd.authority_issuer_fd, spec);
 	if (grant < 0)
 		goto fail;
-	if (authority_call(CAP_AUTH_TOKEN_INFO, grant, &info) == -1)
+	if (auth_grant_info(grant, &info) == -1)
 		goto fail;
 	r->token = fcntl(grant, F_DUPFD_CLOEXEC, 0);
 	if (r->token < 0 ||
 	    cap_rights_limit(r->token, cap_rights_init(&rights, CAP_FSTAT)) == -1 ||
-	    cap_xfer_limit(r->token, CAP_XFER_NONE) == -1 ||
-	    cap_clofork_limit(r->token, CAP_CLOFORK_LOCKED) == -1 ||
-	    cap_cloexec_limit(r->token, CAP_CLOEXEC_LOCKED) == -1)
+	    cap_clofork_limit(r->token, CAP_CLOFORK_LOCKED) == -1)
 		goto fail;
 	r->issuer = info.issuer;
 	r->identity = info.identity;
-	r->kind = CAP_AUTH_MANAGED;
-	r->uid = uid;
 	r->owner_uid = svc != NULL ? svc->owner_uid : (uid_t)-1;
 	r->created = monotonic_seconds();
 	r->domain = *domain;
@@ -423,18 +462,41 @@ fail:
 	saved = errno;
 	if (r->token >= 0)
 		close(r->token);
-	if (grant >= 0)
+	/*
+	 * Revoked before the close: an LG_REGISTERED grant is in the kernel's
+	 * application table from the mint on, and closing would leave it
+	 * attributing its image with no descriptor left to revoke it by.
+	 */
+	if (grant >= 0) {
+		revoke_or_die(grant, application != NULL ? application :
+		    svc->manifest.label);
 		close(grant);
+	}
 	free(r);
 	return (errno = saved, -1);
 }
 
-int
-svc_authority_issue(uid_t uid, struct svc_domain *domain,
-    const struct svc_runtime *svc, int *out)
+#ifndef CAPIMAGE_EXPERIMENTAL_CONSUMER
+/* Undo issue_record() for domain's grant in *out: revoked, record gone. */
+static void
+discard_issued(struct svc_domain *domain, int *out)
 {
-	return (issue_record(uid, domain, svc, NULL, out));
+	struct authority_record **link;
+	int saved = errno;
+
+	link = &records[bucket(domain->authority_issuer,
+	    domain->authority_identity)];
+	while (*link != NULL && ((*link)->issuer != domain->authority_issuer ||
+	    (*link)->identity != domain->authority_identity))
+		link = &(*link)->next;
+	if (*link != NULL)
+		remove_record(link);
+	close(*out);
+	domain->authority_issuer = domain->authority_identity = 0;
+	*out = -1;
+	errno = saved;
 }
+#endif
 
 /* Exec policies are not runtime service slots and never own provider names. */
 struct application_policy {
@@ -469,10 +531,9 @@ svc_authority_applications_sync(void)
 	struct capbundle_service *unit;
 	struct svc_manifest *m;
 	struct stat st;
-	struct cap_authority_constraint constraint;
-	struct cap_authority_application registration;
+	struct launch_grant_spec spec;
 	unsigned count = 0;
-	int grant, error = 0, saved;
+	int grant, pin, error = 0, saved;
 
 	m = calloc(1, sizeof(*m));
 	if (m == NULL)
@@ -495,7 +556,7 @@ svc_authority_applications_sync(void)
 			}
 			memset(m, 0, sizeof(*m));
 			if (capbundle_svc_fill_manifest(unit, m) == -1 ||
-			    switchboard_fd_budget_check(3, "application catalogue") == -1)
+			    switchboard_fd_budget_check(4, "application catalogue") == -1)
 				goto invalid;
 			a = calloc(1, sizeof(*a));
 			if (a == NULL)
@@ -585,33 +646,46 @@ svc_authority_applications_sync(void)
 			}
 			continue;
 		}
-		if (issue_record((uid_t)-1, &a->domain, NULL, a->label, &grant) == -1) {
+		/*
+		 * The image is pinned before it is verified and stays pinned
+		 * until the registration holds it: a throw-away single-use
+		 * grant on it holds the text (VOP_SET_TEXT), so the bytes
+		 * checked are the bytes every attributed exec runs, as when
+		 * the pin, the check and the registration were three steps.
+		 * The pin grant is never installed and goes with its close.
+		 */
+		pin = -1;
+#ifndef CAPIMAGE_EXPERIMENTAL_CONSUMER
+		spec = (struct launch_grant_spec){ .version = LAUNCH_GRANT_VERSION,
+		    .mode = LG_SINGLE_USE, .nimages = 1,
+		    .image_fds = { a->image } };
+		pin = auth_grant(sd.authority_issuer_fd, &spec);
+		if (pin == -1 || capbundle_svc_verify_image(a->unit, a->image,
+		    NULL, NULL, 0) < 0) {
 			error = errno;
+			if (pin >= 0)
+				close(pin);
+			continue;
+		}
+#endif
+		spec = (struct launch_grant_spec){ .version = LAUNCH_GRANT_VERSION,
+		    .mode = LG_REGISTERED, .nimages = 1,
+		    .image_fds = { a->image } };
+		if (issue_record(&a->domain, NULL, a->label, &spec, &grant) == -1) {
+			error = errno;
+			if (pin >= 0)
+				close(pin);
 			if (a->image_handle >= 0) {
 				close(a->image_handle);
 				a->image_handle = -1;
 			}
 			continue;
 		}
+		if (pin >= 0)
+			close(pin);
 		r = find(a->domain.authority_issuer, a->domain.authority_identity);
-		memset(&constraint, 0, sizeof(constraint));
-		constraint.token_fd = grant;
-		constraint.nexec = 1;
-		constraint.executable_fds[0] = a->image;
-		registration = (struct cap_authority_application){ grant, 0 };
-		if (authority_call(CAP_AUTH_CONSTRAIN, sd.authority_issuer_fd,
-		    &constraint) == -1 ||
-#ifndef CAPIMAGE_EXPERIMENTAL_CONSUMER
-		    capbundle_svc_verify_image(a->unit, a->image, NULL, NULL, 0) < 0 ||
-#endif
-		    authority_call(CAP_AUTH_REGISTER_APP, sd.authority_issuer_fd,
-		    &registration) == -1) {
-			error = errno;
-			remove_application_record(r);
-		} else {
-			r->image_dev = a->dev;
-			r->image_ino = a->ino;
-		}
+		r->image_dev = a->dev;
+		r->image_ino = a->ino;
 		close(grant);
 		if (a->image_handle >= 0) {
 			close(a->image_handle);
@@ -663,10 +737,10 @@ svc_authority_resolve(const struct channel_message *request,
 	if (stamp == NULL)
 		return (0);
 	r = find(stamp->issuer, stamp->identity);
-	if (r == NULL || stamp->kind != r->kind || stamp->uid != r->uid ||
+	if (r == NULL || stamp->kind != CAP_AUTH_MANAGED ||
 	    stamp->generation == 0)
 		return (errno = EACCES, -1);
-	if (r->kind == CAP_AUTH_MANAGED && !r->application) {
+	if (!r->application) {
 		owner = r->boot_owner != NULL ? r->boot_owner : svc_by_label_scoped(r->label, r->owner_uid);
 		if (owner == NULL || owner->launch_id != r->launch_id)
 			return (errno = EACCES, -1);
@@ -744,7 +818,7 @@ svc_authority_revoke_unit(const struct svc_runtime *svc)
 	for (h = 0; h < AUTH_BUCKETS; h++) {
 		link = &records[h];
 		while ((r = *link) != NULL) {
-			if (!r->application && r->kind == CAP_AUTH_MANAGED &&
+			if (!r->application &&
 			    r->launch_id == svc->launch_id && r->owner_uid == svc->owner_uid &&
 			    strcmp(r->label, svc->manifest.label) == 0)
 				remove_record(link);
@@ -758,11 +832,14 @@ int
 svc_authority_issue_boot(struct svc_runtime *svc, int *out)
 {
 	const struct svc_authority_scope *scope;
+	/* The rc tree executes many images: a grant that pins none (until LA2). */
+	static const struct launch_grant_spec boot_spec = {
+	    .version = LAUNCH_GRANT_VERSION, .mode = LG_SINGLE_USE };
 	struct authority_record *r;
 
 	*out = -1;
 	if (svc_authority_boot_policy(&svc->domain, &scope) == -1 ||
-	    svc_authority_issue(0, &svc->domain, svc, out) == -1)
+	    issue_record(&svc->domain, svc, NULL, &boot_spec, out) == -1)
 		return (-1);
 	r = find(svc->domain.authority_issuer, svc->domain.authority_identity);
 	r->boot_owner = svc;
@@ -801,10 +878,10 @@ svc_authority_issue_service(struct svc_runtime *svc, int *out)
 {
 	const struct svc_service_authority *policy;
 	struct svc_domain domain = { .kind = SVC_DOMAIN_SYSTEM, .uid = (uid_t)-1 };
-	struct cap_authority_constraint constraint = { 0 };
+	struct launch_grant_spec spec = { .version = LAUNCH_GRANT_VERSION,
+	    .mode = LG_SINGLE_USE };
 	struct authority_record *r;
-	const char *what = "grant";
-	unsigned i, opened = 0;
+	const char *what = "image";
 	int grant = -1, saved;
 
 	*out = -1;
@@ -812,7 +889,18 @@ svc_authority_issue_service(struct svc_runtime *svc, int *out)
 	if (policy == NULL || svc->kind != SVC_KIND_RC ||
 	    svc->owner_uid != (uid_t)-1)
 		return (errno = ENOENT, -1);
-	if (svc_authority_issue(0, &domain, svc, &grant) == -1)
+	for (unsigned i = 0; i < policy->nimages; i++) {
+		what = policy->images[i];
+		spec.image_fds[i] = svc_authority_open_image(what);
+		if (spec.image_fds[i] < 0)
+			goto fail;
+		spec.nimages++;
+	}
+	what = "library directories";
+	if (grant_library_directories(&svc->manifest, false, &spec) == -1)
+		goto fail;
+	what = "grant";
+	if (issue_record(&domain, svc, NULL, &spec, &grant) == -1)
 		goto fail;
 	/* Fail closed: a record without its scope would reach every endpoint. */
 	r = find(domain.authority_issuer, domain.authority_identity);
@@ -820,22 +908,7 @@ svc_authority_issue_service(struct svc_runtime *svc, int *out)
 		errno = ESRCH;
 		goto fail;
 	}
-	constraint.token_fd = grant;
-	constraint.nexec = policy->nimages;
-	for (i = 0; i < policy->nimages; i++) {
-		what = policy->images[i];
-		constraint.executable_fds[i] = svc_authority_open_image(what);
-		if (constraint.executable_fds[i] < 0)
-			goto fail;
-		opened++;
-	}
-	what = "image constraint";
-	if (authority_call(CAP_AUTH_CONSTRAIN, sd.authority_issuer_fd,
-	    &constraint) == -1 ||
-	    set_loader_directories(&svc->manifest, grant, false) == -1)
-		goto fail;
-	for (i = 0; i < opened; i++)
-		close(constraint.executable_fds[i]);
+	spec_close(&spec);
 	r->scope = &policy->scope;
 	syslog(LOG_NOTICE, "unit %s: lasting service authority issued "
 	    "(%u endpoint(s), %u image(s))", svc->manifest.label,
@@ -846,8 +919,7 @@ fail:
 	saved = errno;
 	syslog(LOG_ERR, "unit %s: service authority %s: %s", svc->manifest.label,
 	    what, strerror(saved));
-	for (i = 0; i < opened; i++)
-		close(constraint.executable_fds[i]);
+	spec_close(&spec);
 	if (grant >= 0)
 		close(grant);
 	svc_authority_revoke_unit(svc);

@@ -17,10 +17,11 @@ int service_install_ambient_lookup(int fd);
 int service_clear_ambient_lookup(void);
 /* A new descriptor for this process's discovery route (its kernel slot). */
 int service_get_ambient_lookup(void);
-/* Install a genuine, one-use issued grant, independently of discovery. */
+/* auth_install(2) of a single-use launch grant, independently of discovery. */
 int service_authority_install(int token_fd);
 int service_authority_clear(void);
-int service_authority_info(struct cap_authority_info *);
+/* auth_self(2): ENOENT when this process holds no grant. */
+int service_authority_info(struct launch_grant_info *);
 int service_process_info(struct mac_cap_process_info *info);
 int service_origin_export(void);
 int service_origin_set(int token_fd);

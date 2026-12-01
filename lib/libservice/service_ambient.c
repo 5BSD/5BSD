@@ -60,20 +60,49 @@ process_context(int op, int fd, uid_t uid, void *data)
 	return (syscall(SYS_cap_process, op, fd, uid, data));
 }
 
+/*
+ * The auth_*(2) launch grant calls exist only on a kernel that reports
+ * kern.features.launch_grant; an older kernel would answer them with
+ * SIGSYS, so answer ENOSYS here, as process_context() does for its call.
+ */
+static int
+launch_grant_available(void)
+{
+	static _Atomic int available;
+	int value = 0;
+	size_t len = sizeof(value);
+
+	if (atomic_load(&available) == 0) {
+		if (sysctlbyname("kern.features.launch_grant", &value, &len,
+		    NULL, 0) < 0 || value != 1) {
+			errno = ENOSYS;
+			return (-1);
+		}
+		atomic_store(&available, 1);
+	}
+	return (0);
+}
+
 int
 service_authority_install(int fd)
 {
-	return (process_context(CAP_AUTH_INSTALL, fd, 0, NULL));
+	if (launch_grant_available() == -1)
+		return (-1);
+	return (auth_install(fd));
 }
 int
 service_authority_clear(void)
 {
-	return (process_context(CAP_AUTH_CLEAR, -1, 0, NULL));
+	if (launch_grant_available() == -1)
+		return (-1);
+	return (auth_clear());
 }
 int
-service_authority_info(struct cap_authority_info *info)
+service_authority_info(struct launch_grant_info *info)
 {
-	return (process_context(CAP_AUTH_INFO, -1, 0, info));
+	if (launch_grant_available() == -1)
+		return (-1);
+	return (auth_self(info));
 }
 
 int

@@ -192,8 +192,7 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	 * excluded, so switchboard's exec of the pinned image keeps it.
 	 */
 	if (d->core_token >= 0) {
-		if (syscall(SYS_cap_process, CAP_AUTH_INSTALL, d->core_token, 0,
-		    NULL) == -1)
+		if (auth_install(d->core_token) == -1)
 			_exit(126);
 		(void)close(d->core_token);
 	}
@@ -479,45 +478,35 @@ bootstrap_core_verified_warning(const char *image_path)
 }
 
 /*
- * Issue and constrain the managed authority that carries the Core role
- * into switchboard's exec (cap_process(2) BASE EXCLUSION).  The image is
- * opened O_VERIFY; library directories are the system ones, checked as
- * switchboard checks its units' (authority.c set_loader_directories()).
- * The token cannot be passed on (CAP_XFER_NONE).
+ * Mint the launch grant that carries the Core role into switchboard's exec
+ * (cap_process(2) BASE EXCLUSION; auth_grant(2)).  The image is opened
+ * O_VERIFY; library directories are the system ones, checked as switchboard
+ * checks its units' (authority.c grant_library_directories()).  The kernel
+ * creates the descriptor untransferable and close-on-exec, and lets it
+ * cross one fork: the pdfork() of switchboard, whose child installs it.
  */
 static int
 bootstrap_core_authority(int issuer, const char *image_path, int *tokenp,
     int *imagep)
 {
 	static const char *const libdirs[] = { "/lib", "/usr/lib" };
-	struct cap_authority_spec spec = { .version = CAP_AUTH_VERSION,
-	    .kind = CAP_AUTH_MANAGED };
-	struct cap_authority_constraint c = { .flags = CAP_AUTH_ROLE_CORE,
-	    .nexec = 1 };
-	struct cap_authority_libdirs dirs = { .count = 0 };
+	struct launch_grant_spec spec = { .version = LAUNCH_GRANT_VERSION,
+	    .mode = LG_SINGLE_USE, .role = CAP_AUTH_ROLE_CORE, .nimages = 1 };
 	struct stat st;
 	int image = -1, token = -1, saved, result = -1;
 	unsigned i;
 
-	token = syscall(SYS_cap_process, CAP_AUTH_ISSUE, issuer, 0, &spec);
-	if (token == -1)
-		goto out;
 	image = open(image_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_VERIFY);
 	if (image == -1)
 		goto out;
-	c.token_fd = token;
-	c.executable_fds[0] = image;
-	if (syscall(SYS_cap_process, CAP_AUTH_CONSTRAIN, issuer, 0, &c) == -1)
-		goto out;
-	bootstrap_core_verified_warning(image_path);
-	dirs.token_fd = token;
+	spec.image_fds[0] = image;
 	for (i = 0; i < nitems(libdirs); i++) {
 		int fd = open(libdirs[i], O_RDONLY | O_DIRECTORY | O_CLOEXEC |
 		    O_NOFOLLOW);
 
 		if (fd == -1)
 			goto out;
-		dirs.directory_fds[dirs.count++] = fd;
+		spec.libdir_fds[spec.nlibdirs++] = fd;
 		if (fstat(fd, &st) == -1)
 			goto out;
 		if (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
@@ -525,11 +514,10 @@ bootstrap_core_authority(int issuer, const char *image_path, int *tokenp,
 			goto out;
 		}
 	}
-	if (syscall(SYS_cap_process, CAP_AUTH_SET_LIBDIRS, issuer, 0,
-	    &dirs) == -1)
+	token = auth_grant(issuer, &spec);
+	if (token == -1)
 		goto out;
-	if (cap_xfer_limit(token, CAP_XFER_NONE) == -1)
-		goto out;
+	bootstrap_core_verified_warning(image_path);
 	*tokenp = token;
 	token = -1;
 	*imagep = image;
@@ -537,8 +525,8 @@ bootstrap_core_authority(int issuer, const char *image_path, int *tokenp,
 	result = 0;
 out:
 	saved = errno;
-	for (i = 0; i < dirs.count; i++)
-		close(dirs.directory_fds[i]);
+	for (i = 0; i < spec.nlibdirs; i++)
+		close(spec.libdir_fds[i]);
 	if (image != -1)
 		close(image);
 	if (token != -1)
@@ -583,11 +571,11 @@ bootstrap_test_no_sigkill(void)
  * at that moment.  A held issuer authorises nothing: authority exists only as
  * grants an issuer has made, and Capsule makes none.  Holding it does not
  * change the running SwitchBoard's revocation either: issuer_revoke() acts on
- * one issuer's own grants, leases and applications, and every grant records
+ * one issuer's own grants and applications, and every grant records
  * the issuer that made it (tests/sys/mac_capability
  * authority_test_issuer_test:held_issuer_independent).
  *
- * No failure of CAP_AUTH_ISSUER_CREATE ends with an event Capsule could wait
+ * No failure of auth_issuer(2) ends with an event Capsule could wait
  * on.  EPERM, EINVAL, ENOSPC (the identity sequence never wraps) and a kernel
  * without the operation are permanent.  ENFILE, the system file table full,
  * clears only when something closes a file, which nothing reports.  So a
@@ -633,7 +621,7 @@ bootstrap_issuer_create(void)
 {
 	int fd;
 
-	fd = syscall(SYS_cap_process, CAP_AUTH_ISSUER_CREATE, -1, 0, NULL);
+	fd = auth_issuer(0);
 	if (fd < 0)
 		return (-1);
 	/* Held: close on fork and exec, never transferable (see above). */

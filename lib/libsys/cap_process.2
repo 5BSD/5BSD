@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 26, 2026
+.Dd November 28, 2026
 .Dt CAP_PROCESS 2
 .Os
 .Sh NAME
@@ -79,114 +79,50 @@ discovery context.
 Service admission uses the requesting software's protected identity and
 attributes; installing a route does not create or replace that identity.
 The kernel-held reference does not reconnect to a terminated peer.
-.Sh SOFTWARE AUTHORITY CONSTRAINT FLAGS
-The same system call carries the software-authority operations declared in
-.In sys/cap_authority.h .
-They are an interface between the kernel and the system's issuer and are
-not otherwise described here, except for the two points below that other
-interfaces depend on.
-.Pp
-.Dv CAP_AUTH_CONSTRAIN
-binds a managed authority to its executable images before it is installed.
-Its request,
-.Vt struct cap_authority_constraint ,
-has a
-.Va flags
-word:
-.Bl -tag -width CAP_AUTH_ROLE_DQ_SUPERVISOR
-.It Dv CAP_AUTH_ROLE_DQ_SUPERVISOR
-Mark the authority as a descriptor-queue supervisor.
-The role requires exactly one image
-.Pq Va nexec No of 1 .
-An authority with a role cannot be registered as an application
-.Pq Dv CAP_AUTH_REGISTER_APP No fails with Er EINVAL .
-The role is written once with the constraint and cannot be added, removed
-or changed afterwards; a child shares its parent's authority and there is
-no operation that derives another from it.
-.It Dv CAP_AUTH_ROLE_SYSTEM
-Mark the authority as the launch of a unit of a System bundle.
-The same rules apply as for the supervisor role.
-When an excluded process executes the image with this authority installed,
-.Xr oes 4
-delivers the exec events fail-open; it grants nothing else.
-Fail-open covers the execution of the pinned image itself: for a script,
-only the script's own pass, not its interpreter's.
-.Xr switchboard 8
-therefore launches System bundle units only from ELF programs.
-.It Dv CAP_AUTH_ROLE_DQ_EXECATTACH
-Mark the authority as a Capability Broker that may receive processes from
-the exec guard.
-The same rules apply as for the supervisor role.
-With
-.Dv CAP_AUTH_ROLE_DQ_SUPERVISOR ,
-a process that runs the pinned image with the authority installed may mint
-exec attach tokens for its own descriptor queue
-.Pq Xr dq 4 , Sx EXEC GUARD .
-.It Dv CAP_AUTH_ROLE_CORE
-Mark the authority as a Core launch.
-The same rules apply as for the supervisor role: exactly one image, written
-once, never registered as an application.
-The two roles may be combined.
-When a process that is already excluded
-.Pq see Sx BASE EXCLUSION
-executes the image such an authority pins, with the authority installed,
-the new image is excluded too.
-The role grants nothing to a process that is not already excluded.
-.It Dv CAP_AUTH_ROLE_EXECGUARD
-Mark the authority as the exec guard's.
-The same rules apply as for the supervisor role.
-An excluded process that executes the pinned image with the authority
-installed may bind its descriptor queue as the exec guard queue
-.Pq Xr dq 4 , Sx EXEC GUARD ;
-any other execution clears the right, and a child does not inherit it.
-The role grants nothing to a process that is not excluded.
-.El
-.Pp
-Every other bit, including the retired value 0x1, and a role with more than
-one image, fails with
-.Er EINVAL
-before any descriptor in the request is examined.
-A kernel that does not know a role refuses it the same way, which is how a
-caller detects support.
-A request whose
-.Va flags
-are zero behaves as it did before roles existed.
-.Pp
-The kernel's only requirement for setting a role is the one for the
-constraint itself: the caller holds the issuer descriptor, with
-.Dv CAP_WRITE ,
-in the issuer's prison.
-The kernel does not examine a bundle, a signature or an entitlement.
-The policy that a role is given only to a program from a signed bundle that
-carries the entitlement for it belongs to the issuer,
-.Xr switchboard 8 ;
-this bit only carries the issuer's decision.
-At present no kernel interface consults the supervisor role;
-.Sx BASE EXCLUSION
-consults the Core role.
+.Sh CHANNEL BINDINGS
+Two operations declared in
+.In sys/cap_authority.h
+remain here until channel bindings become properties of the channel:
+.Dv CAP_AUTH_BIND
+ties a capability channel end to a launch grant, and
+.Dv CAP_AUTH_BIND_INVOCATION
+to one invocation under it.
+They are an interface between the kernel and the issuer,
+.Xr switchboard 8 ,
+and are not otherwise described here.
+The other software-authority operations, 10 to 15, 17 to 21 and 23 to 26,
+are no longer accepted
+.Pq Er EINVAL ;
+launch grants are minted, installed and read with
+.Xr auth_grant 2 ,
+and the issuer is created with
+.Xr auth_issuer 2 .
+The role bits a grant carries are described there.
 .Sh SOFTWARE AUTHORITY OF AN ATTACHED PROCESS
 A process attached to a descriptor queue
 .Po Dv DQ_IOC_ATTACH ,
-.Xr dq 4
+.Xr dq 4 ,
+.Xr launch_authority 7
 .Pc
-loses the use of its software authority at the attach, whether the
-authority was valid or installed and still waiting for its image.
-.Dv CAP_AUTH_INFO
+loses the use of its launch grant
+.Pq Xr auth_grant 2
+at the attach, whether the
+grant was valid or installed and still waiting for its image.
+.Xr auth_self 2
 then reports the same identity, a
 .Va valid
 of zero and a
 .Va generation
 advanced by one, as it does after the process moves to another prison;
-operations on endpoints bound to the authority fail with
-.Er EPERM ,
-and the process's invocation binding is dropped.
+operations on endpoints bound to the grant fail with
+.Er EPERM .
 The state is inherited by children and is not undone by
 .Xr execve 2 :
-.Dv CAP_AUTH_INSTALL
-is refused for an attached process and no image activates an authority in
+.Xr auth_install 2
+is refused for an attached process and no image activates a grant in
 one.
-.Dv CAP_AUTH_CLEAR
-still removes the authority.
+.Xr auth_clear 2
+still removes the grant.
 A process whose authority was already invalid, or that has none, is not
 changed, and neither is the attaching process.
 .Pp
@@ -221,7 +157,7 @@ interposition by
 and by Capability Brokers
 .Pq Xr dq 4 :
 process 1, and any image a process that is already excluded executes
-under a valid installed authority that carries
+under a valid installed launch grant that carries
 .Dv CAP_AUTH_ROLE_CORE
 and pins that image.
 Exclusion is decided at every
@@ -361,9 +297,12 @@ The calling process cannot allocate another descriptor.
 The INFO output address is invalid.
 .El
 .Sh SEE ALSO
+.Xr auth_grant 2 ,
+.Xr auth_issuer 2 ,
 .Xr closefrom 2 ,
 .Xr execve 2 ,
 .Xr fork 2 ,
 .Xr issetugid 2 ,
 .Xr libservice 3 ,
-.Xr dq 4
+.Xr dq 4 ,
+.Xr launch_authority 7

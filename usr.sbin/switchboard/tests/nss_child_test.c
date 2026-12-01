@@ -25,13 +25,21 @@ check(bool condition)
 {
 	if (!condition) _exit(125);
 }
+static int
+clear_grant(void)
+{
+	check(step == 0);
+	step++;
+	if (fail_step == step) { errno = EPERM; return (-1); }
+	return (0);
+}
 static long
 clear_authority(long number, ...)
 {
 	va_list ap;
-	check((step == 0 || step == 1) && number == SYS_cap_process);
+	check(step == 1 && number == SYS_cap_process);
 	va_start(ap, number);
-	check(va_arg(ap, int) == (step == 0 ? CAP_AUTH_CLEAR : MAC_CAP_PROCESS_CLEAR));
+	check(va_arg(ap, int) == MAC_CAP_PROCESS_CLEAR);
 	check(va_arg(ap, int) == -1);
 	check(va_arg(ap, int) == 0);
 	check(va_arg(ap, void *) == NULL);
@@ -97,6 +105,7 @@ exit_child(int status)
 	check(status == 126 && step == fail_step);
 	_exit(status);
 }
+#define auth_clear clear_grant
 #define syscall clear_authority
 #define procctl no_new_privs
 #define dup2 replace_stdio
@@ -104,6 +113,7 @@ exit_child(int status)
 #define execve execute_helper
 #define _exit exit_child
 #include "../nss_child.c"
+#undef auth_clear
 #undef syscall
 #undef procctl
 #undef dup2

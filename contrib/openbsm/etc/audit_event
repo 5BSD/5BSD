@@ -626,6 +626,14 @@
 43964:AUE_AUDIT_TOKEN_CHECK:audit_token_check(2):pc
 43965:AUE_PDOPENTOKEN:pdopentoken(2):pc
 43966:AUE_AUDIT_TRAIL_START:audit trail start:ad
+43967:AUE_AUTH_ISSUER:auth_issuer(2):pc
+43968:AUE_AUTH_GRANT:auth_grant(2):pc
+43969:AUE_AUTH_INSTALL:auth_install(2):pc
+43970:AUE_AUTH_REVOKE:auth_revoke(2):pc
+43971:AUE_AUTH_GRANT_INFO:auth_grant_info(2):pc
+43972:AUE_AUTH_SELF:auth_self(2):pc
+43973:AUE_AUTH_CLEAR:auth_clear(2):pc
+43974:AUE_AUTH_LIBDIR:auth_libdir(2):pc
 #
 # Solaris userspace events.
 #

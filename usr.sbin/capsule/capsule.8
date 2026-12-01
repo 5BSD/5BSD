@@ -150,7 +150,9 @@ Start
 as a single child process via
 .Xr pdfork 2 .
 .Nm
-gives the child an authority constrained to the service manager's image
+gives the child a launch grant
+.Pq Xr auth_grant 2
+pinning the service manager's image
 with
 .Dv CAP_AUTH_ROLE_CORE ,
 so the service manager runs excluded from

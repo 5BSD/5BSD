@@ -3414,4 +3414,45 @@
 		    int flags
 		);
 	}
+1015	AUE_AUTH_ISSUER	STD|CAPENABLED {
+		int auth_issuer(
+		    int flags
+		);
+	}
+1016	AUE_AUTH_GRANT	STD|CAPENABLED {
+		int auth_grant(
+		    int issuer_fd,
+		    _In_ const struct launch_grant_spec *spec
+		);
+	}
+1017	AUE_AUTH_INSTALL	STD|CAPENABLED {
+		int auth_install(
+		    int grant_fd
+		);
+	}
+1018	AUE_AUTH_REVOKE	STD|CAPENABLED {
+		int auth_revoke(
+		    int issuer_fd,
+		    int grant_fd
+		);
+	}
+1019	AUE_AUTH_GRANT_INFO	STD|CAPENABLED {
+		int auth_grant_info(
+		    int grant_fd,
+		    _Out_ struct launch_grant_info *info
+		);
+	}
+1020	AUE_AUTH_SELF	STD|CAPENABLED {
+		int auth_self(
+		    _Out_ struct launch_grant_info *info
+		);
+	}
+1021	AUE_AUTH_CLEAR	STD|CAPENABLED {
+		int auth_clear(void);
+	}
+1022	AUE_AUTH_LIBDIR	STD|CAPENABLED {
+		int auth_libdir(
+		    u_int index
+		);
+	}
 ; vim: syntax=off

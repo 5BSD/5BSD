@@ -18,14 +18,13 @@ static bool clean;
 static void __attribute__((constructor))
 inspect_startup(void)
 {
-	struct cap_authority_info authority;
+	struct launch_grant_info authority;
 	struct mac_cap_process_info process;
 	int state;
 	if (environ == NULL || environ[0] != NULL ||
 	    procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_STATUS, &state) == -1 ||
 	    state != PROC_NO_NEW_PRIVS_ENABLE ||
-	    syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0, &authority) == -1 ||
-	    authority.identity != 0 ||
+	    auth_self(&authority) != -1 || errno != ENOENT ||
 	    syscall(SYS_cap_process, MAC_CAP_PROCESS_INFO, -1, 0, &process) == -1 ||
 	    process.present != 0) return;
 	/* The test deliberately installs a non-CLOEXEC marker at fd 128. */

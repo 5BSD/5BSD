@@ -35,6 +35,8 @@ struct jail;
 struct kevent;
 struct kexec_segment;
 struct kld_file_stat;
+struct launch_grant_info;
+struct launch_grant_spec;
 struct mac;
 struct module_stat;
 struct mq_attr;
@@ -494,6 +496,14 @@ typedef int (__sys_cap_process_t)(int, int, uid_t, void *);
 typedef int (__sys_audit_token_get_t)(int, pid_t, int, struct audit_token *);
 typedef int (__sys_audit_token_check_t)(const struct audit_token *, int);
 typedef int (__sys_pdopentoken_t)(const struct audit_token *, int);
+typedef int (__sys_auth_issuer_t)(int);
+typedef int (__sys_auth_grant_t)(int, const struct launch_grant_spec *);
+typedef int (__sys_auth_install_t)(int);
+typedef int (__sys_auth_revoke_t)(int, int);
+typedef int (__sys_auth_grant_info_t)(int, struct launch_grant_info *);
+typedef int (__sys_auth_self_t)(struct launch_grant_info *);
+typedef int (__sys_auth_clear_t)(void);
+typedef int (__sys_auth_libdir_t)(u_int);
 
 _Noreturn void __sys__exit(int rval);
 int __sys_fork(void);
@@ -922,6 +932,14 @@ int __sys_cap_process(int op, int fd, uid_t uid, void * data);
 int __sys_audit_token_get(int pd, pid_t pid, int flags, struct audit_token * out);
 int __sys_audit_token_check(const struct audit_token * tok, int flags);
 int __sys_pdopentoken(const struct audit_token * tok, int flags);
+int __sys_auth_issuer(int flags);
+int __sys_auth_grant(int issuer_fd, const struct launch_grant_spec * spec);
+int __sys_auth_install(int grant_fd);
+int __sys_auth_revoke(int issuer_fd, int grant_fd);
+int __sys_auth_grant_info(int grant_fd, struct launch_grant_info * info);
+int __sys_auth_self(struct launch_grant_info * info);
+int __sys_auth_clear(void);
+int __sys_auth_libdir(u_int index);
 __END_DECLS
 
 #endif /* __LIBSYS_H_ */

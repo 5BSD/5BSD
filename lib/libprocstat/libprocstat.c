@@ -641,6 +641,14 @@ procstat_getfiles_kvm(struct procstat *procstat, struct kinfo_proc *kp, int mmap
 			type = PS_FST_TYPE_CRYPTO;
 			data = file.f_data;
 			break;
+		case DTYPE_AUTHISSUER:
+			type = PS_FST_TYPE_AUTHISSUER;
+			data = file.f_data;
+			break;
+		case DTYPE_LAUNCHGRANT:
+			type = PS_FST_TYPE_LAUNCHGRANT;
+			data = file.f_data;
+			break;
 		case DTYPE_ZFSHANDLE:
 			type = PS_FST_TYPE_ZFSHANDLE;
 			data = file.f_data;
@@ -743,6 +751,8 @@ kinfo_type2fst(int kftype)
 		{ KF_TYPE_MAC_CAPABILITY, PS_FST_TYPE_MAC_CAPABILITY },
 		{ KF_TYPE_ENVFD, PS_FST_TYPE_ENVFD },
 		{ KF_TYPE_ZFSHANDLE, PS_FST_TYPE_ZFSHANDLE },
+		{ KF_TYPE_AUTHISSUER, PS_FST_TYPE_AUTHISSUER },
+		{ KF_TYPE_LAUNCHGRANT, PS_FST_TYPE_LAUNCHGRANT },
 		{ KF_TYPE_UNKNOWN, PS_FST_TYPE_UNKNOWN }
 	};
 #define NKFTYPES	(sizeof(kftypes2fst) / sizeof(*kftypes2fst))

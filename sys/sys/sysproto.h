@@ -2011,6 +2011,33 @@ struct pdopentoken_args {
 	char tok_l_[PADL_(const struct audit_token *)]; const struct audit_token * tok; char tok_r_[PADR_(const struct audit_token *)];
 	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
 };
+struct auth_issuer_args {
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct auth_grant_args {
+	char issuer_fd_l_[PADL_(int)]; int issuer_fd; char issuer_fd_r_[PADR_(int)];
+	char spec_l_[PADL_(const struct launch_grant_spec *)]; const struct launch_grant_spec * spec; char spec_r_[PADR_(const struct launch_grant_spec *)];
+};
+struct auth_install_args {
+	char grant_fd_l_[PADL_(int)]; int grant_fd; char grant_fd_r_[PADR_(int)];
+};
+struct auth_revoke_args {
+	char issuer_fd_l_[PADL_(int)]; int issuer_fd; char issuer_fd_r_[PADR_(int)];
+	char grant_fd_l_[PADL_(int)]; int grant_fd; char grant_fd_r_[PADR_(int)];
+};
+struct auth_grant_info_args {
+	char grant_fd_l_[PADL_(int)]; int grant_fd; char grant_fd_r_[PADR_(int)];
+	char info_l_[PADL_(struct launch_grant_info *)]; struct launch_grant_info * info; char info_r_[PADR_(struct launch_grant_info *)];
+};
+struct auth_self_args {
+	char info_l_[PADL_(struct launch_grant_info *)]; struct launch_grant_info * info; char info_r_[PADR_(struct launch_grant_info *)];
+};
+struct auth_clear_args {
+	syscallarg_t dummy;
+};
+struct auth_libdir_args {
+	char index_l_[PADL_(u_int)]; u_int index; char index_r_[PADR_(u_int)];
+};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2439,6 +2466,14 @@ int	sys_cap_process(struct thread *, struct cap_process_args *);
 int	sys_audit_token_get(struct thread *, struct audit_token_get_args *);
 int	sys_audit_token_check(struct thread *, struct audit_token_check_args *);
 int	sys_pdopentoken(struct thread *, struct pdopentoken_args *);
+int	sys_auth_issuer(struct thread *, struct auth_issuer_args *);
+int	sys_auth_grant(struct thread *, struct auth_grant_args *);
+int	sys_auth_install(struct thread *, struct auth_install_args *);
+int	sys_auth_revoke(struct thread *, struct auth_revoke_args *);
+int	sys_auth_grant_info(struct thread *, struct auth_grant_info_args *);
+int	sys_auth_self(struct thread *, struct auth_self_args *);
+int	sys_auth_clear(struct thread *, struct auth_clear_args *);
+int	sys_auth_libdir(struct thread *, struct auth_libdir_args *);
 
 #ifdef COMPAT_43
 
@@ -3285,6 +3320,14 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_audit_token_get	AUE_AUDIT_TOKEN_GET
 #define	SYS_AUE_audit_token_check	AUE_AUDIT_TOKEN_CHECK
 #define	SYS_AUE_pdopentoken	AUE_PDOPENTOKEN
+#define	SYS_AUE_auth_issuer	AUE_AUTH_ISSUER
+#define	SYS_AUE_auth_grant	AUE_AUTH_GRANT
+#define	SYS_AUE_auth_install	AUE_AUTH_INSTALL
+#define	SYS_AUE_auth_revoke	AUE_AUTH_REVOKE
+#define	SYS_AUE_auth_grant_info	AUE_AUTH_GRANT_INFO
+#define	SYS_AUE_auth_self	AUE_AUTH_SELF
+#define	SYS_AUE_auth_clear	AUE_AUTH_CLEAR
+#define	SYS_AUE_auth_libdir	AUE_AUTH_LIBDIR
 
 #undef PAD_
 #undef PADL_

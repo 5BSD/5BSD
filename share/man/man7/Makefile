@@ -24,6 +24,7 @@ MAN=	arch.7 \
 	hier.7 \
 	hostname.7 \
 	intro.7 \
+	launch_authority.7 \
 	maclabel.7 \
 	memory_model.7 \
 	mitigations.7 \

@@ -473,7 +473,7 @@ dqres_exec_attach(struct thread *td, struct dqres_binding *b, struct file *qfp,
 
 /*
  * I5 (D137): a credential change an attached process may not make
- * (setcred, __mac_set_proc, CAP_AUTH_INSTALL).  PROC_LOCK held: ATTACH
+ * (setcred, __mac_set_proc, auth_install(2)).  PROC_LOCK held: ATTACH
  * installs the record under it.
  */
 bool

@@ -62,41 +62,50 @@ is not a signature-verification claim.
 
 ## Issuance and revocation
 
-The kernel issuer is a boot-established capability. An ordinary root process
-cannot create one merely because its UID is zero. SwitchBoard uses its issuer
-to register applications and constrain managed launches. The retired kernel
-user-principal authority kind is rejected.
+The kernel issuer (`auth_issuer(2)`, a `DTYPE_AUTHISSUER` descriptor) is a
+boot-established capability. An ordinary root process cannot create one merely
+because its UID is zero: only PID 1 does, and Capsule hands it to SwitchBoard.
+SwitchBoard mints from it one launch grant per launch and one registered grant
+per exec-only application (`auth_grant(2)`, `DTYPE_LAUNCHGRANT`). A grant is
+minted whole, in one call, and never changes: the images it pins, its role
+bits, its library directories, and its mode, single-use (installed by the
+launched process with `auth_install(2)`) or registered (attributed to every
+execution of its one image). The grant descriptor is close-on-exec and
+locked, crosses one fork (the launch child) and cannot be transferred, so it
+reaches no process the issuer did not hand it to. Revoking it
+(`auth_revoke(2)`), or closing the issuer, invalidates it everywhere. The
+lease and the issuer-side invocation check of earlier releases are gone
+(launch-authority-reshape.md, slice LA1).
 
 ### Roles
 
-A constraint can mark a managed authority with a role. One exists:
-`CAP_AUTH_ROLE_DQ_SUPERVISOR` (`0x2` in the constraint's `flags`), the mark a
-descriptor-queue supervisor will carry. A role needs exactly one executable
-image, is written once together with the constraint, and cannot be added,
-removed or changed afterwards. Fork shares the authority; no operation derives
-a second one from it, so there is nothing to widen. An authority with a role
-cannot be registered as an application. Every other bit of the word is refused
-with `EINVAL`, including `0x1`, a value retired before the interface was first
-committed and never reassigned. A constraint with no flags behaves exactly as
-before.
+A grant can carry role bits (`launch_grant_spec.role`). A role needs exactly
+one executable image and cannot be registered; bits combine
+(`CAP_AUTH_ROLE_DQ_SUPERVISOR` with `CAP_AUTH_ROLE_DQ_EXECATTACH`). Fork shares
+the grant; no operation derives a second one from it, so there is nothing to
+widen. Every bit this kernel does not accept is refused with `EINVAL`,
+including `0x1`, a value retired before the interface was first committed and
+never reassigned. `auth_self(2)` and `auth_grant_info(2)` report the roles.
 
-Be precise about what this is. The kernel checks only what it checks for any
-constraint: the caller holds the issuer descriptor, in the issuer's prison.
-It does not see a bundle, a signature or an entitlement. The rule that the
-supervisor role is granted only to a program from a signed `.cap` bundle that
-carries the named entitlement is the issuer's, SwitchBoard's, and is not yet
-implemented; SwitchBoard sets no role today. The kernel bit is the carrier of
-that decision, not the decision. Nothing in the kernel consults the role yet:
-the descriptor queue's checks arrive separately.
+Be precise about what this is. The kernel checks only that the caller holds the
+issuer descriptor, in the issuer's prison. It does not see a bundle, a
+signature or an entitlement. The rule that a role is granted only to a program
+from a signed `.cap` bundle that carries the named entitlement is the
+issuer's, SwitchBoard's. The kernel bit is the carrier of that decision, not
+the decision. `CAP_AUTH_ROLE_CORE` (base exclusion), `CAP_AUTH_ROLE_SYSTEM`
+(OES fail-open for System bundle launches) and the exec guard roles are
+consulted; so is `CAP_AUTH_ROLE_DQ_SUPERVISOR`, by the dq(4) exec guard: with
+`CAP_AUTH_ROLE_DQ_EXECATTACH` to mint exec attach tokens, and alone to mark
+the exec of a supervisor image.
 
 ### Attached processes
 
 A process attached to a descriptor queue (`DQ_IOC_ATTACH`) is run by its
 supervisor, so it stops acting with a software authority at the attach. The
 kernel does there what it does when a process moves to another prison: the
-authority stays named, so `CAP_AUTH_INFO` still reports its identity, but it is
-marked invalid, the generation advances by one and the invocation binding is
-dropped. An authority that was installed and still waiting for its image is
+authority stays named, so `auth_self(2)` still reports its identity, but it is
+marked invalid and the generation advances by one.
+An authority that was installed and still waiting for its image is
 stripped the same way. Sends on endpoints bound to the authority then fail
 with `EPERM`. The state is inherited and permanent: an attached process cannot
 install an authority and no image it executes activates one. A target with no

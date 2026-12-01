@@ -150,7 +150,7 @@ static const char *const group_proc[] = {
 	"procctl", "prctl", "arch_prctl", "ptrace",
 	"thr_*", "_umtx_*", "futex*", "sys_futex*", "membarrier",
 	"pdgetpid", "pdkill", "pdopenpid", "pdopentoken", "pidfd_open",
-	"pidfd_getfd", "audit_token_*",
+	"pidfd_getfd", "audit_token_*", "auth_*",
 	"jail*", "kcmp", "getcontext", "setcontext", "swapcontext", "yield",
 	"getrusage", "getrlimit", "setrlimit", "getrlimitusage",
 	"old_getrlimit", "prlimit64", "personality", "times", "vhangup",

@@ -9,7 +9,7 @@
  *
  *   cap_exclusion_helper report
  *	print "flag2=<hex> valid=<0|1>": this process's p_flag2 (ki_flag2)
- *	and whether it holds a valid software authority (CAP_AUTH_INFO).
+ *	and whether it holds a valid software authority (auth_self(2)).
  *   cap_exclusion_helper exec PATH [ARGS...]
  *	report, then execv(PATH, ARGS); on failure print "exec=<errno>".
  *   cap_exclusion_helper jail
@@ -43,7 +43,7 @@ static void
 report(void)
 {
 	struct kinfo_proc kp;
-	struct cap_authority_info info;
+	struct launch_grant_info info;
 	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, 0 };
 	size_t len = sizeof(kp);
 	unsigned valid = 0;
@@ -54,7 +54,7 @@ report(void)
 		return;
 	}
 	memset(&info, 0, sizeof(info));
-	if (syscall(SYS_cap_process, CAP_AUTH_INFO, -1, 0, &info) == 0)
+	if (auth_self(&info) == 0)
 		valid = info.valid;
 	printf("flag2=%#x valid=%u\n", (unsigned)kp.ki_flag2, valid);
 	fflush(stdout);

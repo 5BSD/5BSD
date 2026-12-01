@@ -1,0 +1,488 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd November 28, 2026
+.Dt AUTH_GRANT 2
+.Os
+.Sh NAME
+.Nm auth_grant ,
+.Nm auth_install ,
+.Nm auth_revoke ,
+.Nm auth_grant_info ,
+.Nm auth_self ,
+.Nm auth_clear ,
+.Nm auth_libdir
+.Nd mint, install and inspect launch grants
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/cap_authority.h
+.Ft int
+.Fn auth_grant "int issuer_fd" "const struct launch_grant_spec *spec"
+.Ft int
+.Fn auth_install "int grant_fd"
+.Ft int
+.Fn auth_revoke "int issuer_fd" "int grant_fd"
+.Ft int
+.Fn auth_grant_info "int grant_fd" "struct launch_grant_info *info"
+.Ft int
+.Fn auth_self "struct launch_grant_info *info"
+.Ft int
+.Fn auth_clear void
+.Ft int
+.Fn auth_libdir "unsigned int index"
+.Sh DESCRIPTION
+A launch grant is the permission, made by the holder of an issuer
+.Pq Xr auth_issuer 2 ,
+for a process to run particular executable images with a role.
+It is a descriptor of its own type
+.Pq Dv DTYPE_LAUNCHGRANT ;
+.Xr procstat 1
+shows it as
+.Sq G .
+A grant is minted whole by
+.Fn auth_grant
+and never changes afterwards.
+.Pp
+.Fn auth_grant
+mints the grant
+.Fa spec
+describes, with the issuer descriptor
+.Fa issuer_fd ,
+and returns its descriptor:
+.Bd -literal
+struct launch_grant_spec {
+	uint32_t version;	/* LAUNCH_GRANT_VERSION */
+	uint32_t mode;		/* LG_SINGLE_USE or LG_REGISTERED */
+	uint32_t role;		/* CAP_AUTH_ROLE_* bits */
+	uint32_t nimages;	/* 0..LAUNCH_GRANT_IMAGES_MAX (8) */
+	int32_t  image_fds[LAUNCH_GRANT_IMAGES_MAX];
+	uint32_t nlibdirs;	/* 0..LAUNCH_GRANT_LIBDIRS_MAX (3) */
+	int32_t  libdir_fds[LAUNCH_GRANT_LIBDIRS_MAX];
+};
+.Ed
+.Pp
+The grant pins the
+.Fa nimages
+executable images open on
+.Fa image_fds ,
+the vnodes, not their paths: as long as a grant can select an image the
+file cannot be opened for writing
+.Pq Er ETXTBSY .
+A grant that pins no image is valid in every image its holder executes.
+The
+.Fa nlibdirs
+directories open on
+.Fa libdir_fds
+are the library directories the run-time linker
+.Xr rtld 1
+of a process holding the grant searches, with the rights the descriptors
+had; they need an image.
+Slots past
+.Fa nimages
+and
+.Fa nlibdirs
+are not examined.
+.Fa role
+is a set of role bits from
+.In sys/cap_authority.h ;
+a role needs exactly one image.
+What a role means is stated with the interface that consults it
+.Po
+.Dv CAP_AUTH_ROLE_CORE :
+.Sx BASE EXCLUSION
+in
+.Xr cap_process 2 ;
+.Dv CAP_AUTH_ROLE_SYSTEM :
+.Xr oes 4 ;
+.Dv CAP_AUTH_ROLE_DQ_SUPERVISOR ,
+.Dv CAP_AUTH_ROLE_DQ_EXECATTACH
+and
+.Dv CAP_AUTH_ROLE_EXECGUARD :
+.Xr dq 4
+.Pc .
+The descriptor-queue supervisor role is consulted together with
+.Dv CAP_AUTH_ROLE_DQ_EXECATTACH ,
+to mint exec attach tokens, and alone to mark the exec of a supervisor image
+to the exec guard (EXEC GUARD in
+.Xr dq 4 ) .
+The kernel checks only that the caller holds the issuer; the policy of who
+receives which role belongs to the issuer,
+.Xr switchboard 8 .
+A role bit this kernel does not accept is refused with
+.Er EINVAL ,
+which is how a caller detects support.
+.Pp
+The mode is one of:
+.Bl -tag -width LG_SINGLE_USE
+.It Dv LG_SINGLE_USE
+The grant is taken by one process with
+.Fn auth_install .
+.It Dv LG_REGISTERED
+Every execution of the one image the grant pins, by any process in the
+issuer's jail that holds no grant of its own for that image, is attributed
+the grant.
+A registered grant has no role and cannot be installed.
+One image is registered at most once per jail
+.Pq Er EEXIST .
+.El
+.Pp
+The grant descriptor is close-on-exec, and the state is locked
+.Pq Xr cap_cloexec_limit 2 ;
+it crosses the next
+.Xr fork 2 ,
+.Xr pdfork 2
+or
+.Xr rfork 2
+with
+.Dv RFFDG
+once, into that child, and is then close-on-fork, locked, in the child and
+in the parent
+.Pq Xr cap_clofork_limit 2 ;
+and it cannot be transferred: sending it with
+.Dv SCM_RIGHTS
+or on a capability channel, or taking it with
+.Xr pddupfd 2 ,
+fails with
+.Er ENOTCAPABLE
+.Pq Xr cap_xfer_limit 2 .
+These states only tighten.
+The grant therefore reaches the next child the minting process forks, whatever
+forks it:
+.Xr fork 2 ,
+.Xr pdfork 2 ,
+.Xr vfork 2 ,
+.Xr posix_spawn 3 ,
+.Xr rfork 2
+with
+.Dv RFFDG ,
+from any thread.
+A launcher mints the grant immediately before the fork of the process it
+launches, and that child installs it; the child cannot hand it on, and
+the parent's descriptor no longer crosses a fork.
+.Pp
+.Fn auth_install
+takes the single-use grant
+.Fa grant_fd
+into the calling process, replacing a grant it held.
+A grant is installed once.
+A grant that pins images is pending until the process executes one of
+them: that
+.Xr execve 2
+is a set-id execution
+.Po
+.Xr issetugid 2
+is 1 in the new image, the run-time linker is in secure mode and
+.Xr ktrace 2
+tracing stops
+.Pc
+and makes the grant valid; executing any other image succeeds and leaves
+the grant installed but invalid, for good.
+An exec selects no grant on a file system mounted
+.Cm nosuid ,
+nor for a process that is traced, ktraced or has
+.Dv PROC_NO_NEW_PRIVS_CTL
+set.
+A child shares its parent's grant; nothing derives another grant from it.
+A process that enters another jail, or is attached to a Capability Broker
+queue
+.Pq Xr dq 4 ,
+keeps the grant named and invalid.
+.Pp
+.Fn auth_revoke
+revokes
+.Fa grant_fd ,
+minted with
+.Fa issuer_fd :
+from then on it is invalid in every process that holds it, it selects no
+image and it cannot be installed.
+A registered grant leaves the registration.
+Revoking a revoked grant succeeds.
+Closing the issuer revokes every grant it minted.
+.Pp
+.Fn auth_grant_info
+stores in
+.Fa info
+what the grant descriptor
+.Fa grant_fd
+is, and
+.Fn auth_self
+what the grant of the calling process is:
+.Bd -literal
+struct launch_grant_info {
+	uint32_t mode;		/* LG_* */
+	uint32_t role;		/* CAP_AUTH_ROLE_* */
+	uint32_t valid;
+	uint32_t revoked;	/* the grant or its issuer is revoked */
+	uint32_t nimages;
+	uint32_t nlibdirs;
+	uint32_t installed;	/* LG_SINGLE_USE: auth_install() took it */
+	uint32_t references;
+	uint64_t issuer;
+	uint64_t identity;
+	uint64_t generation;
+};
+.Ed
+.Pp
+For
+.Fn auth_grant_info ,
+.Va valid
+is 1 while neither the grant nor its issuer is revoked; for
+.Fn auth_self
+it is 1 while the grant is installed, not pending, not invalidated by an
+exec, a jail change or an attach, not revoked, and the process is in the
+issuer's jail.
+.Va references
+counts what holds the grant: descriptors, processes, the registration and
+channel ends bound to it.
+.Va issuer
+and
+.Va identity
+name the grant as the capability channel trailer of a message names its
+sender's grant, and
+.Va generation
+is the calling process's epoch of that trailer, which changes at every
+install, clear and invalidation; it is 0 from
+.Fn auth_grant_info .
+.Pp
+.Fn auth_clear
+removes the grant of the calling process.
+.Pp
+.Fn auth_libdir
+returns a new close-on-exec descriptor for library directory
+.Fa index
+of the calling process's valid grant, with the rights the issuer gave it.
+.Xr rtld 1
+reads the directories this way, never from the environment.
+.Ss Capsicum
+.Fn auth_grant
+and
+.Fn auth_revoke
+need
+.Dv CAP_WRITE
+on the issuer,
+.Fn auth_install
+needs it on the grant;
+.Fn auth_revoke
+and
+.Fn auth_grant_info
+need
+.Dv CAP_FSTAT
+on the grant.
+Images need
+.Dv CAP_FEXECVE ,
+library directories
+.Dv CAP_LOOKUP .
+All of these calls are permitted in capability mode.
+.Sh RETURN VALUES
+.Fn auth_grant
+and
+.Fn auth_libdir
+return a descriptor on success.
+The other calls return 0 on success.
+On failure \-1 is returned and
+.Va errno
+is set to indicate the error.
+.Sh ERRORS
+The
+.Fn auth_grant
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EFAULT
+.Fa spec
+points outside the process's address space.
+.It Bq Er EINVAL
+The request is malformed: a
+.Va version
+other than
+.Dv LAUNCH_GRANT_VERSION ;
+a
+.Va mode
+other than one of the two;
+more than 8 images or 3 library directories;
+a role bit this kernel does not accept, including the retired 0x1;
+a role without exactly one image;
+.Dv LG_REGISTERED
+without exactly one image or with a role;
+or library directories without an image.
+These are checked before any descriptor in the request.
+.It Bq Er EBADF
+.Fa issuer_fd ,
+an image or a library directory is not an open descriptor, or an image is
+open for writing or neither for reading nor for execution.
+.It Bq Er EINVAL
+.Fa issuer_fd
+is not an issuer, an image is not a regular file, or a library directory
+is not a directory open for reading only.
+.It Bq Er ENOTCAPABLE
+.Fa issuer_fd
+lacks
+.Dv CAP_WRITE ,
+an image
+.Dv CAP_FEXECVE ,
+or a library directory
+.Dv CAP_LOOKUP .
+.It Bq Er EPERM
+The issuer is revoked or belongs to another jail.
+.It Bq Er EACCES
+An image is a file served by a Capability Broker
+.Pq Xr dq 4 .
+.It Bq Er ETXTBSY
+An image is open for writing.
+.It Bq Er EOPNOTSUPP
+The file system of an image cannot pin its contents.
+.It Bq Er EEXIST
+.Dv LG_REGISTERED :
+the image is already registered in the issuer's jail.
+.It Bq Er ENOSPC
+.Dv LG_REGISTERED :
+the registration table is full.
+.It Bq Er EOVERFLOW
+The issuer has minted every grant identity it has.
+.It Bq Er EMFILE
+The process descriptor table is full.
+.It Bq Er ENFILE
+The system file table is full.
+.El
+.Pp
+The
+.Fn auth_install
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EBADF
+.Fa grant_fd
+is not an open descriptor.
+.It Bq Er EINVAL
+.Fa grant_fd
+is not a launch grant, or it is an
+.Dv LG_REGISTERED
+grant.
+.It Bq Er ENOTCAPABLE
+.Fa grant_fd
+lacks
+.Dv CAP_WRITE .
+.It Bq Er EPERM
+The process is traced or ktraced, or attached to a Capability Broker queue;
+the grant or its issuer is revoked; or the process is not in the issuer's
+jail.
+.It Bq Er EALREADY
+The grant was installed already.
+.El
+.Pp
+The
+.Fn auth_revoke
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EBADF
+.Fa issuer_fd
+or
+.Fa grant_fd
+is not an open descriptor.
+.It Bq Er EINVAL
+.Fa issuer_fd
+is not an issuer, or
+.Fa grant_fd
+is not a launch grant.
+.It Bq Er ENOTCAPABLE
+.Fa issuer_fd
+lacks
+.Dv CAP_WRITE
+or
+.Fa grant_fd
+lacks
+.Dv CAP_FSTAT .
+.It Bq Er EPERM
+Another issuer minted the grant, or the caller is not in the issuer's
+jail.
+.El
+.Pp
+The
+.Fn auth_grant_info
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EBADF
+.Fa grant_fd
+is not an open descriptor.
+.It Bq Er EINVAL
+.Fa grant_fd
+is not a launch grant.
+.It Bq Er ENOTCAPABLE
+.Fa grant_fd
+lacks
+.Dv CAP_FSTAT .
+.It Bq Er EFAULT
+.Fa info
+points outside the process's address space.
+.El
+.Pp
+The
+.Fn auth_self
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er ENOENT
+The process holds no grant.
+.It Bq Er EFAULT
+.Fa info
+points outside the process's address space.
+.El
+.Pp
+The
+.Fn auth_clear
+system call does not fail.
+.Pp
+The
+.Fn auth_libdir
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa index
+is
+.Dv LAUNCH_GRANT_LIBDIRS_MAX
+or more.
+.It Bq Er ENOENT
+The process holds no valid grant, or the grant has no library directory
+.Fa index .
+.It Bq Er EMFILE
+The process descriptor table is full.
+.El
+.Sh SEE ALSO
+.Xr procstat 1 ,
+.Xr rtld 1 ,
+.Xr auth_issuer 2 ,
+.Xr cap_process 2 ,
+.Xr execve 2 ,
+.Xr fork 2 ,
+.Xr capsicum 4 ,
+.Xr dq 4 ,
+.Xr mac_capability 4 ,
+.Xr oes 4 ,
+.Xr launch_authority 7 ,
+.Xr switchboard 8
+.Sh HISTORY
+These system calls first appeared in 5BSD.
+They replace operations 10 to 26 of
+.Xr cap_process 2
+except the channel bindings.

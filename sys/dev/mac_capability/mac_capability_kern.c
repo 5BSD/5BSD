@@ -1556,7 +1556,6 @@ mac_capability_instance_authorization_allows(struct mac_capability_instance *s,
 
 	mtx_lock(&s->ci_mtx);
 	allowed = (s->ci_flags & MAC_CAPABILITY_SF_DEAD) == 0 &&
-	    cap_authority_lease_valid(s->ci_lease) &&
 	    cap_authority_binding_matches(&s->ci_binding, &context->authority,
 	    context->process_identity, context->execution_nonce);
 	if (allowed && s->ci_binding.authority != NULL)

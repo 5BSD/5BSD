@@ -25,7 +25,7 @@ sb_nss_child_exec(const char *helper, int input, int output, int diagnostic)
 	    diagnostic < 3 || input == output || input == diagnostic ||
 	    output == diagnostic)
 		_exit(126);
-	if (syscall(SYS_cap_process, CAP_AUTH_CLEAR, -1, 0, NULL) == -1 ||
+	if (auth_clear() == -1 ||
 	    syscall(SYS_cap_process, MAC_CAP_PROCESS_CLEAR, -1, 0, NULL) == -1 ||
 	    procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_CTL, &state) == -1)
 		_exit(126);
