@@ -45,6 +45,7 @@
 #include <sys/syscallsubr.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
+#include <sys/taskqueue.h>
 #include <sys/time.h>
 #include <sys/tree.h>
 #include <sys/ucred.h>
@@ -278,7 +279,7 @@ dq_queue_die(struct dq_queue *q)
 		dq_event_rele(ev);
 	callout_drain(&q->q_callout);
 	for (i = 0; i < n; i++) {
-		dq_object_vm_teardown(objs[i], false);
+		dq_object_vm_teardown(objs[i]);
 		dq_object_rele(objs[i]);
 	}
 	free(objs, M_DQ);
@@ -628,6 +629,12 @@ dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
  * queue; the controller shares POSIX owners per identity and releases them
  * whichever sibling closes.  flock and OFD locks belong to one open file
  * and stay on the object.
+ *
+ * A sibling whose last descriptor is closed (o_fdclosed; it may live on in
+ * its mappings, C9) has no close left that would release a POSIX lock, so
+ * it is not marked: the mark would only be copied to a later sibling
+ * (dq_object_link_locked), whose close would post an UNLOCK_ALL that no
+ * lock taken through it needed.
  */
 void
 dq_object_mark_locked(struct dq_object *o, u_int bit)
@@ -640,7 +647,8 @@ dq_object_mark_locked(struct dq_object *o, u_int bit)
 	if (bit == DQ_LOCKED_POSIX && o->o_hashed) {
 		DQ_SIBLINGS_FOREACH(s, q, o) {
 			DQO_LOCK(s);
-			s->o_locked |= bit;
+			if (!s->o_fdclosed)
+				s->o_locked |= bit;
 			DQO_UNLOCK(s);
 		}
 	} else {
@@ -666,7 +674,7 @@ dq_object_rele(struct dq_object *o)
 	if (!refcount_release(&o->o_refs))
 		return;
 	KASSERT(o->o_retired, ("dq: freeing an object still on its queue"));
-	KASSERT(o->o_async == 0 && o->o_vmusers == 0,
+	KASSERT(o->o_async == 0,
 	    ("dq: freeing an object with page operations"));
 	KASSERT(o->o_notify == 0,
 	    ("dq: freeing an object a reply is telling the policies about"));
@@ -794,34 +802,69 @@ dq_queue_revoke(struct dq_queue *q, uint64_t object)
 	TAILQ_FOREACH_SAFE(ev, &freed, ev_link, evtmp)
 		dq_event_rele(ev);
 	/* The pages go too (D11): a mapping now faults SIGBUS. */
-	dq_object_vm_teardown(o, false);
+	dq_object_vm_teardown(o);
 	dq_object_rele(o);
 	return (0);
 }
 
 /*
- * The object's last file reference is gone (dq_close, which may run with
- * td == NULL from a socket's garbage collector).  Retire the id, post
- * CLOSE if the controller asked for it, never wait.
+ * Retire an object no file ever referenced (dq_file_install's falloc
+ * failure, dq_object_retire_unbound), in thread context: the CLOSE record
+ * follows the live policy and is allocated here, which may sleep; never
+ * from dq_taskq, whose passes and release task post only records
+ * allocated at the close (C9, review 2 N4).
  */
 void
 dq_object_retire(struct dq_object *o, struct thread *td)
 {
+	struct dq_event_k *ev;
+	bool sub;
 
-	dq_object_retire_ev(o, td, NULL);
+	/*
+	 * Never on dq_taskq: its passes and release task post only records
+	 * allocated at the close.  The fileless callers run in thread context:
+	 * dq_file_install, dq_file_bind and a RESOLVE FD answer nobody took
+	 * (dq_event_rele of an event with ev_robj).  ev_robj is set only
+	 * inside a reply that its waiter then claims, and no dq_taskq task
+	 * releases a RESOLVE event (the async completions carry none, and a
+	 * waited event's deadline is its waiter's), so that release runs in the
+	 * waiter's or the replier's thread (review 1 L3).
+	 */
+	KASSERT(!taskqueue_member(dq_taskq, curthread),
+	    ("dq: an allocating retire of %p on dq_taskq", o));
+	DQO_LOCK(o);
+	sub = (o->o_policy.dp_events & DQ_EVENTS_CLOSE) != 0;
+	DQO_UNLOCK(o);
+	ev = sub ? dq_event_alloc_flags(o, DQ_OP_CLOSE, NULL, 0, td, false,
+	    M_WAITOK) : NULL;
+	dq_object_retire_ev(o, td, ev);
+}
+
+/* Stamp a record with the time it is enqueued, not allocated (N11). */
+void
+dq_event_stamp(struct dq_event_k *ev)
+{
+	struct timespec ts;
+
+	nanouptime(&ts);
+	ev->ev_hdr.de_time.tv_sec = ts.tv_sec;
+	ev->ev_hdr.de_time.tv_nsec = ts.tv_nsec;
 }
 
 /*
- * As dq_object_retire, with the CLOSE record already allocated (closeev,
- * consumed; NULL to allocate here, which may sleep).  The deferred close
- * on dq_taskq allocates it M_NOWAIT beforehand.
+ * Retire the id and post its terminal record ev (CLOSE or RELEASE, or
+ * NULL: none), which is consumed: posted unless the queue is closing,
+ * released either way.  Never allocates.  The id is unhashed and
+ * ds2_objects_live lowered before the record is enqueued, under the same
+ * q_mtx, so a controller that reads the record and then the count sees the
+ * id gone, whichever record ended it.  td is unused (the record carries
+ * the caller it was allocated with).
  */
 void
-dq_object_retire_ev(struct dq_object *o, struct thread *td,
-    struct dq_event_k *closeev)
+dq_object_retire_ev(struct dq_object *o, struct thread *td __unused,
+    struct dq_event_k *ev)
 {
 	struct dq_queue *q;
-	bool post_close;
 
 	q = o->o_queue;
 	DQO_LOCK(o);
@@ -837,8 +880,6 @@ dq_object_retire_ev(struct dq_object *o, struct thread *td,
 	DQ_LOCK(q);
 	KASSERT(o->o_inflight == 0 && o->o_locks == 0,
 	    ("dq: closing an object with events"));
-	post_close = (q->q_flags & DQ_Q_CLOSING) == 0 &&
-	    (o->o_policy.dp_events & DQ_EVENTS_CLOSE) != 0;
 	if (!o->o_retired) {
 		RB_REMOVE(dq_object_tree, &q->q_objects, o);
 		dq_object_unhash_locked(q, o);
@@ -846,18 +887,13 @@ dq_object_retire_ev(struct dq_object *o, struct thread *td,
 		q->q_nobjects--;
 		q->q_stats.ds2_objects_live--;
 	}
-	DQ_UNLOCK(q);
-
-	if (post_close && closeev == NULL)
-		dq_event_post_nowait(q, o, DQ_OP_CLOSE, NULL, 0, td);
-	else if (post_close) {
-		DQ_LOCK(q);
-		if ((q->q_flags & DQ_Q_CLOSING) == 0)
-			(void)dq_event_enqueue_locked(q, closeev);
-		DQ_UNLOCK(q);
+	if (ev != NULL && (q->q_flags & DQ_Q_CLOSING) == 0) {
+		dq_event_stamp(ev);
+		(void)dq_event_enqueue_locked(q, ev);
 	}
-	if (closeev != NULL)
-		dq_event_rele(closeev);
+	DQ_UNLOCK(q);
+	if (ev != NULL)
+		dq_event_rele(ev);
 	SDT_PROBE2(dq, , , object__close, q, o);
 }
 
@@ -1124,11 +1160,16 @@ dq_event_alloc(struct dq_object *o, uint32_t op, const void *body,
  * depth test so a drop leaves a visible gap (design 8.6).  Returns EIO on
  * a full queue; the list reference is taken on success.
  *
- * UNLOCK_ALL and INTERRUPT are exempt from the depth: losing one would
- * leave a lock held for a closed file or a cancelled request running at
- * the controller.  Both are bounded by events that already happened (one
- * per close of a locking owner, one per abandoned waiter), so the overrun
- * is bounded too; it is counted in ds2_overdepth.
+ * UNLOCK_ALL, INTERRUPT and RELEASE are exempt from the depth: losing one
+ * would leave a lock held for a closed file, a cancelled request running at
+ * the controller, or an id that never ends with the controller holding its
+ * backing file (C9).  Each is bounded by events that already happened (one
+ * per close of a locking owner, one per abandoned waiter, one per object
+ * that ended mapped until the controller reads it: not by
+ * kern.dq.max_objects, since a retired object frees its slot), so the
+ * overrun is bounded too; it is counted in ds2_overdepth.  CLOSE, with or
+ * without DQ_EVENT_F_MAPPED, stays droppable (a visible sequence gap): a
+ * controller that missed a CLOSE+MAPPED still gets the RELEASE.
  */
 int
 dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev)
@@ -1139,7 +1180,8 @@ dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev)
 	ev->ev_hdr.de_seq = ++q->q_seq;
 	if (q->q_count >= q->q_depth) {
 		op = ev->ev_hdr.de_op;
-		if (op != DQ_OP_UNLOCK_ALL && op != DQ_OP_INTERRUPT) {
+		if (op != DQ_OP_UNLOCK_ALL && op != DQ_OP_INTERRUPT &&
+		    op != DQ_OP_RELEASE) {
 			q->q_stats.ds2_events_dropped++;
 			SDT_PROBE2(dq, , , event__drop, q, op);
 			return (EIO);
@@ -2465,7 +2507,7 @@ dq_object_destroy_unlinked(struct dq_object *o)
 	knlist_destroy(&o->o_sel.si_note);
 	rangelock_destroy(&o->o_rl);
 	/* Its release reaches o through pgo_dealloc and dq_taskq. */
-	o->o_vmdropped = true;
+	o->o_vmowned = false;
 	vm_object_deallocate(o->o_object);
 	dq_object_rele(o);
 }
@@ -2483,9 +2525,15 @@ dq_object_link_locked(struct dq_queue *q, struct dq_object *o)
 	 * B4: a sibling's POSIX locks are the process's on this file too, so
 	 * a close through this new object owes their UNLOCK_ALL.  o is not
 	 * yet visible to anyone else; o_mtx is not needed for it.
+	 * A sibling with no descriptor left (o_fdclosed) is skipped: its mark
+	 * is inert (dq_object_mark_locked).  o_fdclosed and o_locked are read
+	 * under q_mtx without the sibling's o_mtx: a stale read can only copy
+	 * the mark (one unneeded UNLOCK_ALL), never lose a needed one, since a
+	 * lock taken through o marks o itself.
 	 */
 	DQ_SIBLINGS_FOREACH(s, q, o) {
-		if (s != o && (s->o_locked & DQ_LOCKED_POSIX) != 0) {
+		if (s != o && !s->o_fdclosed &&
+		    (s->o_locked & DQ_LOCKED_POSIX) != 0) {
 			o->o_locked |= DQ_LOCKED_POSIX;
 			break;
 		}
@@ -2528,7 +2576,7 @@ dq_object_retire_unbound(struct dq_object *o, struct thread *td)
 	struct dq_queue *q;
 
 	q = o->o_queue;
-	dq_object_vm_teardown(o, true);
+	dq_object_vm_unbound(o);
 	dq_object_retire(o, td);
 	DQ_LOCK(q);
 	q->q_stats.ds2_resolve_retired++;

@@ -18,8 +18,10 @@
  *
  * The pager object's teardown (B2): o_closing is set under the VM object
  * write lock first, so no new page I/O starts; the pending operations are
- * then completed with an error and waited for (dq's own work only), the
- * pages removed, and at close the dq object's VM reference dropped.  The
+ * then completed with an error and waited for (dq's own work only), and the
+ * pages removed.  The object's close gives the dq object's creation VM
+ * reference up in the deferred close below; a mapping that outlives the
+ * descriptor keeps the pager object, and the id, until it goes (C9).  The
  * controller is never waited for (I11).
  */
 
@@ -160,19 +162,29 @@ dq_async_noroom_locked(struct dq_queue *q, struct dq_object *o, bool mem)
  * A page never waits forever (B1): the policy's deadline, else the default,
  * else DQ_PAGE_DEADLINE_MS.
  */
-sbintime_t
-dq_page_deadline(struct dq_object *o)
+static sbintime_t
+dq_page_deadline_locked(struct dq_object *o)
 {
 	int ms;
 
-	DQO_LOCK(o);
+	DQO_LOCK_ASSERT(o);
 	ms = o->o_policy.dp_deadline_ms;
-	DQO_UNLOCK(o);
 	if (ms == DQ_DEADLINE_DEFAULT || ms == 0)
 		ms = dq_default_deadline_ms;
 	if (ms <= 0)
 		ms = DQ_PAGE_DEADLINE_MS;
 	return (sbinuptime() + (sbintime_t)ms * SBT_1MS);
+}
+
+sbintime_t
+dq_page_deadline(struct dq_object *o)
+{
+	sbintime_t deadline;
+
+	DQO_LOCK(o);
+	deadline = dq_page_deadline_locked(o);
+	DQO_UNLOCK(o);
+	return (deadline);
 }
 
 static void
@@ -293,6 +305,16 @@ dq_async_timeout(void *arg)
  * pagers rely on), through pmap_quick_enter_page.  A WRITE_ASYNC's caller
  * is the kernel: the write-back is the kernel's, not a requester's, and
  * no process lock is taken under the VM object lock.
+ *
+ * A WRITE_ASYNC is counted in o_async from before it first drops the VM
+ * object lock (its caller busied the pages under that lock) until its
+ * completion or its refusal here (C9, review 4 R4-1): under the VM object
+ * write lock, o_async == 0 means no dq write-back holds a page of the
+ * object busy or its paging in progress, which the destroy task's settle
+ * section relies on.  A refused post uncounts itself and, at 0, kicks
+ * only a pass that waits for exactly that (o_asyncwait), never the pass
+ * that posted it (review 5 R5-1).  A READ_ASYNC (sendfile) has no copy
+ * window and is counted once posted.
  */
 int
 dq_async_post(struct dq_object *o, vm_object_t obj, vm_page_t *ma, int count,
@@ -328,6 +350,11 @@ dq_async_post(struct dq_object *o, vm_object_t obj, vm_page_t *ma, int count,
 	}
 	body = (char *)&ev->ev_hdr + sizeof(struct dq_event);
 	if (write) {
+		DQO_LOCK(o);
+		KASSERT(o->o_vmowned || o->o_writemappings > 0 || o->o_flushref,
+		    ("dq: write-back of object %p with no writer", o));
+		o->o_async++;
+		DQO_UNLOCK(o);
 		wb = (struct dq_write_body *)body;
 		wb->dw_offset = offset;
 		wb->dw_len = len;
@@ -372,6 +399,9 @@ dq_async_post(struct dq_object *o, vm_object_t obj, vm_page_t *ma, int count,
 	 * After the last close only write-back is posted (the deferred
 	 * close flushes); nothing reaches past the pager's size, which a
 	 * shrink moves before it fails what already does (dq_object_cut).
+	 * A write counts itself before its copy, so posts copying at once all
+	 * count: at the per-object limit one may be refused AGAIN, and is
+	 * retried on the room event (review 1 L2).
 	 */
 	if ((q->q_flags & DQ_Q_CLOSING) != 0 || o->o_state != DQ_OBJ_LIVE ||
 	    o->o_closing || (!write && o->o_closed) ||
@@ -379,14 +409,22 @@ dq_async_post(struct dq_object *o, vm_object_t obj, vm_page_t *ma, int count,
 		rv = VM_PAGER_ERROR;
 	else if (q->q_count >= q->q_depth ||
 	    q->q_async_bytes + len > dq_max_inflight_bytes ||
-	    o->o_async >= dq_max_inflight_per_object) {
+	    (write ? o->o_async > dq_max_inflight_per_object :
+	    o->o_async >= dq_max_inflight_per_object)) {
 		rv = VM_PAGER_AGAIN;
 		dq_async_noroom_locked(q, o, false);
-	}
-	else {
+	} else if (write)
+		o->o_awrites++;
+	else
 		o->o_async++;
-		if (write)
-			o->o_awrites++;
+	if (rv != VM_PAGER_PEND && write) {
+		/* The refused write-back's uncount, as a completion's. */
+		KASSERT(o->o_async > 0, ("dq: async count"));
+		o->o_async--;
+		cv_broadcast(&o->o_async_cv);
+		if (o->o_async == 0 && o->o_asyncwait &&
+		    DQ_WAKE(DQ_WAKE_DESTROY))
+			dq_object_destroy_kick_locked(o);
 	}
 	DQO_UNLOCK(o);
 	if (rv == VM_PAGER_PEND) {
@@ -547,8 +585,8 @@ dq_async_complete(struct dq_async *da)
 	}
 	o->o_async_done++;
 	cv_broadcast(&o->o_async_cv);
-	/* The destroy task waits for the last of them. */
-	if (o->o_async == 0 && DQ_WAKE(DQ_WAKE_DESTROY))
+	/* A pass that returned on o_async != 0 waits for the last of them. */
+	if (o->o_async == 0 && o->o_asyncwait && DQ_WAKE(DQ_WAKE_DESTROY))
 		dq_object_destroy_kick_locked(o);
 	DQO_UNLOCK(o);
 	dq_queue_room_locked(q);
@@ -672,67 +710,84 @@ dq_object_cancel_async(struct dq_object *o)
 
 /*
  * The controller-side users of the pager object (revoke, queue close,
- * INVALIDATE, SETIDENT) may run while the descriptor closes; they count
- * themselves so dq_close drops the dq object's VM reference only after
- * them.  False once it has been dropped.
+ * INVALIDATE, SETIDENT) hold a real VM reference on it while they work
+ * (C9): nothing waits for them, and the deferred close decides its ending
+ * from the references it finds (a hold present then makes the ending
+ * mapped).  o_mtx excludes pgo_dealloc's clear of o_object, so the object
+ * read under it is not freed while it is referenced; a reference count of
+ * 0 means it is terminating.  False when there is no pager object to use.
  */
 bool
 dq_object_vm_hold(struct dq_object *o, vm_object_t *objp)
 {
+	vm_object_t obj;
 
 	DQO_LOCK(o);
-	if (o->o_vmdropped || o->o_object == NULL) {
+	obj = o->o_object;
+	if (obj == NULL || !refcount_acquire_if_not_zero(&obj->ref_count)) {
 		DQO_UNLOCK(o);
 		return (false);
 	}
-	o->o_vmusers++;
-	*objp = o->o_object;
 	DQO_UNLOCK(o);
-	/* This tree's holds test no o_closing: both points are here. */
+	*objp = obj;
 	DQ_FI_PAUSE(DQ_FI_VM_HOLD, 1);
-	DQ_FI_PAUSE(DQ_FI_VM_HOLD, 2);
 	return (true);
 }
 
+/*
+ * The hold's release.  It may be the last reference and terminate the
+ * object here, in the controller's thread: by then no dq write-back is
+ * counted or can start (I11, see "The deferred close" below), so
+ * vm_object_terminate's paging wait never waits for the controller, and
+ * pgo_dealloc only queues the release task.
+ */
 void
-dq_object_vm_drop(struct dq_object *o)
+dq_object_vm_drop(struct dq_object *o, vm_object_t obj)
 {
 
+	DQO_LOCK_ASSERT_NOTOWNED(o);
+	vm_object_deallocate(obj);
+}
+
+/* The hold's o_closing test (C9 U4): revoke or an ending removed the pages. */
+static bool
+dq_object_vm_closing(struct dq_object *o)
+{
+	bool closing;
+
 	DQO_LOCK(o);
-	KASSERT(o->o_vmusers > 0, ("dq: vm users"));
-	if (--o->o_vmusers == 0) {
-		wakeup(&o->o_vmusers);
-		if (DQ_WAKE(DQ_WAKE_DESTROY))
-			dq_object_destroy_kick_locked(o);
-	}
+	closing = o->o_closing;
 	DQO_UNLOCK(o);
+	if (!closing)
+		DQ_FI_PAUSE(DQ_FI_VM_HOLD, 2);
+	return (closing);
 }
 
 /*
- * B2, in this order: o_closing under the VM object write lock (no new page
- * I/O: putpages and getpages answer VM_PAGER_ERROR), the pending async
- * operations completed with an error and waited for (dq's own work; td may
- * be NULL here), every page removed with pmap_remove_all (a mapping sees
- * the change on its next access; wired pages are handled by
- * vm_object_page_remove), and for a close the dq object's VM reference
- * dropped once no controller-side user holds it.  Revoke and queue close
- * use it without close: the VM object lives on with its mappings, which
- * now fault SIGBUS.
+ * B2, for revoke and queue close, in this order: o_closing under the VM
+ * object write lock (no new page I/O: putpages and getpages answer
+ * VM_PAGER_ERROR), the pending async operations completed with an error
+ * and waited for (dq's own work), every page removed with pmap_remove_all
+ * (a mapping sees the change on its next access; wired pages are handled
+ * by vm_object_page_remove).  The VM object lives on with its mappings,
+ * which now fault SIGBUS.  A closed object's destroy pass parked on an
+ * event the teardown takes away (a room, its deadline, a write-back it
+ * cancels before it was counted) is kicked in the section that sets
+ * o_closing (review 6 R6-3): it then settles once the cancelled
+ * write-backs have uncounted.  A kick in any other state does nothing.
  */
 void
-dq_object_vm_teardown(struct dq_object *o, bool close)
+dq_object_vm_teardown(struct dq_object *o)
 {
 	vm_object_t obj;
 
-	if (close) {
-		obj = o->o_object;
-		if (obj == NULL)
-			return;
-	} else if (!dq_object_vm_hold(o, &obj))
+	if (!dq_object_vm_hold(o, &obj))
 		return;
 	VM_OBJECT_WLOCK(obj);
 	DQO_LOCK(o);
 	o->o_closing = true;
+	if (DQ_WAKE(DQ_WAKE_DESTROY))
+		dq_object_destroy_kick_locked(o);
 	DQO_UNLOCK(o);
 	VM_OBJECT_WUNLOCK(obj);
 	dq_object_cancel_async(o);
@@ -743,14 +798,34 @@ dq_object_vm_teardown(struct dq_object *o, bool close)
 	VM_OBJECT_WLOCK(obj);
 	vm_object_page_remove(obj, 0, 0, 0);
 	VM_OBJECT_WUNLOCK(obj);
-	if (!close) {
-		dq_object_vm_drop(o);
-		return;
-	}
+	dq_object_vm_drop(o, obj);
+}
+
+/*
+ * The pager object of an object no file ever referenced (a mint whose
+ * falloc failed, a RESOLVE FD answer refused or never taken): no mapping
+ * was ever made, so the creation reference is shared at most with a
+ * transient one, whose drop then terminates.  As B2, without the wait
+ * for async operations a file never posted.
+ */
+void
+dq_object_vm_unbound(struct dq_object *o)
+{
+	vm_object_t obj;
+
+	obj = o->o_object;
+	VM_OBJECT_WLOCK(obj);
 	DQO_LOCK(o);
-	o->o_vmdropped = true;
-	while (o->o_vmusers > 0)
-		msleep(&o->o_vmusers, &o->o_mtx, PVM, "dqvmu", 0);
+	KASSERT(!o->o_fdclosed && o->o_async == 0,
+	    ("dq: unbound object %p with a file's state", o));
+	o->o_closing = true;
+	DQO_UNLOCK(o);
+	vm_object_page_remove(obj, 0, 0, 0);
+	VM_OBJECT_WUNLOCK(obj);
+	DQO_LOCK(o);
+	KASSERT(o->o_vmowned, ("dq: unbound object %p without its reference",
+	    o));
+	o->o_vmowned = false;
 	DQO_UNLOCK(o);
 	vm_object_deallocate(obj);
 }
@@ -785,6 +860,10 @@ dq_object_sync_vmsize(struct dq_object *o)
 
 	if (!dq_object_vm_hold(o, &obj))
 		return;
+	if (dq_object_vm_closing(o)) {
+		dq_object_vm_drop(o, obj);
+		return;
+	}
 	VM_OBJECT_WLOCK(obj);
 	DQO_LOCK(o);
 	newsize = (off_t)o->o_ident.di_size;
@@ -792,7 +871,7 @@ dq_object_sync_vmsize(struct dq_object *o)
 	nobjsize = OFF_TO_IDX((uint64_t)newsize + PAGE_MASK);
 	if (newsize == o->o_vmsize) {
 		VM_OBJECT_WUNLOCK(obj);
-		dq_object_vm_drop(o);
+		dq_object_vm_drop(o, obj);
 		return;
 	}
 	if (newsize > o->o_vmsize) {
@@ -814,7 +893,7 @@ dq_object_sync_vmsize(struct dq_object *o)
 		DQO_UNLOCK(o);
 		obj->size = nobjsize;
 		VM_OBJECT_WUNLOCK(obj);
-		dq_object_vm_drop(o);
+		dq_object_vm_drop(o, obj);
 		return;
 	}
 
@@ -869,7 +948,7 @@ dq_object_sync_vmsize(struct dq_object *o)
 	}
 	obj->size = OFF_TO_IDX((uint64_t)o->o_vmsize + PAGE_MASK);
 	VM_OBJECT_WUNLOCK(obj);
-	dq_object_vm_drop(o);
+	dq_object_vm_drop(o, obj);
 }
 
 /*
@@ -893,6 +972,10 @@ dq_object_invalidate(struct dq_object *o, off_t offset, off_t len)
 
 	if (!dq_object_vm_hold(o, &obj))
 		return;
+	if (dq_object_vm_closing(o)) {
+		dq_object_vm_drop(o, obj);
+		return;
+	}
 	start = OFF_TO_IDX(offset);
 	end = len == 0 ? 0 : OFF_TO_IDX((uint64_t)offset + len + PAGE_MASK);
 	VM_OBJECT_WLOCK(obj);
@@ -937,33 +1020,95 @@ dq_object_invalidate(struct dq_object *o, off_t offset, off_t len)
 	}
 out:
 	VM_OBJECT_WUNLOCK(obj);
-	dq_object_vm_drop(o);
+	dq_object_vm_drop(o, obj);
 }
 
 /*
- * The deferred close (A).  The last reference to a served object (a
- * mapping holds one, so this is after the last munmap) must not lose what a
- * program wrote through MAP_SHARED, as a real file does not: dq_close stops
- * new page-ins (o_closed) and returns at once; this task, on dq_taskq,
- * posts WRITE_ASYNC for every dirty page run until no async operation of
- * the object is pending (a pending sendfile READ_ASYNC keeps its pages
- * until its own completion) and no dirty page is left unposted, or until
- * the page deadline; then pages are removed (a page whose write-back
- * failed or expired is dropped and counted in ds2_close_dropped), the dq
- * object's VM reference dropped, the object retired (its CLOSE record, if
- * asked for, follows the write-backs) and the file's reference released.
- * A pass never sleeps for dq's own work: the completions it waits for run
- * on the same task queue (two threads).  When the object has not settled
- * the pass returns, and the event it waits for kicks it again, with no
- * polling (owner, 2026-11-19): the completion that drops o_async to 0 or
- * the release that drops o_vmusers to 0, or a room event for a write-back
- * refused AGAIN, a busy page skipped, or a CLOSE record short of memory
- * (q_roomq, dq_queue_room_locked).  The page deadline, the caller's, is
- * armed as the one timeout (o_destroy_co): then the task settles with
- * what is left.  A kick never queues the task while a pass runs
- * (o_destroy_state): dq_taskq's second thread would run it at the same
- * time.
+ * The deferred close (A; C9, dq-ux4-close-vs-unmap-r2.md).  dq_close runs at
+ * the last reference to the open file, which for a native process is the
+ * last descriptor: its mappings hold the pager object, not the file
+ * (dq_mmap), as vn_mmap's mappings of a vnode do.  It records the CLOSE
+ * subscription, allocates the records, and queues this task, which
+ * finishes the object without ever waiting for the controller (I11).
+ *
+ * The first phase writes back what a shared writable mapping dirtied:
+ * while no such mapping is left (o_writemappings) it posts WRITE_ASYNC for
+ * every dirty page run until none is pending or unposted, or until the
+ * page deadline.  A pass that has not settled returns, and the event it
+ * waits for kicks it again, with no polling (owner, 2026-11-19): the last
+ * counted write-back's completion or refusal (o_asyncwait), a room event
+ * for a write-back refused AGAIN (q_roomq, dq_queue_room_locked), a
+ * revoke or queue close, a late-flush request, or the page deadline, the
+ * one timeout (o_destroy_co).  A kick never queues the task while a pass
+ * runs (o_destroy_state): dq_taskq's second thread would run it at the
+ * same time.
+ *
+ * Settled (the settle section: the VM object write lock and o_mtx), the
+ * first phase decides its ending from the VM references it finds:
+ *  - unmapped (the creation reference only): no page service is needed
+ *    any more.  o_closing, the pages freed (a dirty one counted in
+ *    ds2_close_dropped), the creation reference dropped, the id retired
+ *    with its CLOSE (DONE);
+ *  - mapped (mappings, or a transient holder: a controller push, a
+ *    vm.objects reader): the pages stay and are served; with no writable
+ *    mapping left a page still dirty is given up, counted and undirtied.
+ *    CLOSE is posted with DQ_EVENT_F_MAPPED and the id lives on; the
+ *    creation reference is dropped (DETACHED), and the release task posts
+ *    RELEASE at the last VM reference (dq_pager.c).
+ * A writable mapping that outlives the close is written back when its
+ * last unmap comes: the release of the write count makes a late-flush
+ * request (dq_object_flush_request_locked), which a running first phase
+ * absorbs, or which starts a late pass that owns a VM reference and a hold
+ * on o (o_flushref) for as long as it runs: it flushes and settles like
+ * the first phase, gives up what it must, and drops its reference.
+ *
+ * I11: the last VM reference can drop anywhere (a controller push's
+ * thread, the page daemon's munmap of a dying process), and
+ * vm_object_terminate waits for paging in progress there.  No dq
+ * write-back can be in flight then: every one is counted in o_async from
+ * before it unlocks its pages (dq_async_post); a pass drops a reference
+ * that can be the last only after a settle section, under the VM object
+ * write lock, found o_async == 0, no writable mapping, and every dirty
+ * page given up and undirtied; pages are dirtied only through a writable
+ * mapping, none can be made after the close (one file per object, and the
+ * file is gone), and a writable mapping's last unmap requests a pass, with
+ * its own reference, before the mapping's reference goes.
  */
+
+/* Count the pages a pass gave up (no dq lock held). */
+static void
+dq_object_count_dropped(struct dq_queue *q, uint64_t dropped)
+{
+
+	if (dropped == 0)
+		return;
+	DQ_LOCK(q);
+	q->q_stats.ds2_close_dropped += dropped;
+	DQ_UNLOCK(q);
+}
+
+/*
+ * A pass that drops a VM reference that can be the last (its settle
+ * section found no writable mapping) leaves no write-back and no dirty
+ * page behind (I11).
+ */
+static void
+dq_object_assert_settled(struct dq_object *o __unused, vm_object_t obj __unused)
+{
+#ifdef INVARIANTS
+	struct pctrie_iter pages;
+	vm_page_t p;
+
+	VM_OBJECT_ASSERT_WLOCKED(obj);
+	DQO_LOCK_ASSERT(o);
+	KASSERT(o->o_async == 0, ("dq: settled object %p with write-backs", o));
+	vm_page_iter_init(&pages, obj);
+	for (p = vm_radix_iter_lookup_ge(&pages, 0); p != NULL;
+	    p = vm_radix_iter_step(&pages))
+		KASSERT(p->dirty == 0,
+		    ("dq: settled object %p with dirty page %p", o, p));
+#endif
+}
 
 /*
  * Post write-back for the dirty runs nobody is writing yet, without
@@ -1060,48 +1205,70 @@ dq_object_destroy_park(struct dq_object *o, uint64_t roomgen)
 }
 
 /*
- * What became of the valid pages the flush skipped because they were busy
- * (the object write-locked).  DQ_DBUSY_SLEPT: one was exclusive busy (a
- * page-in, a moment's use), and this slept until it was released, which
- * needs nothing of dq_taskq; the object is unlocked.  DQ_DBUSY_SHARED:
- * only shared-busy ones are left, a write-back being posted (dq_async_post
- * copies the data with the object unlocked before it counts itself in
- * o_async): its completion, on dq_taskq, is a room event, so the task
- * parks for it; sleeping on such a page could block both dq_taskq threads
- * on write-backs whose completions need them (review 3 re-review #4).
- * DQ_DBUSY_NONE: none is busy any more (released meanwhile): pass again.
+ * A valid page the flush skipped because it was busy (the object
+ * write-locked, o_async 0): no dq write-back holds it (they are counted),
+ * so its holder (a fault on a mapping, the page daemon for a moment) needs
+ * nothing of dq_taskq or the controller: sleep until it is released.
+ * True when this slept (the object is unlocked), false when none is busy
+ * any more (still locked).
  */
-#define	DQ_DBUSY_NONE		0
-#define	DQ_DBUSY_SLEPT		1
-#define	DQ_DBUSY_SHARED		2
-
-static int
+static bool
 dq_object_destroy_wait_busy(vm_object_t obj)
 {
 	struct pctrie_iter pages;
 	vm_page_t p;
-	bool shared;
 
 	VM_OBJECT_ASSERT_WLOCKED(obj);
-	shared = false;
 	vm_page_iter_init(&pages, obj);
 	for (p = vm_radix_iter_lookup_ge(&pages, 0); p != NULL;
 	    p = vm_radix_iter_step(&pages)) {
 		if (!vm_page_all_valid(p) || !vm_page_busied(p))
 			continue;
-		if (vm_page_xbusied(p) && vm_page_busy_sleep(p, "dqdflb",
-		    VM_ALLOC_IGN_SBUSY))
-			return (DQ_DBUSY_SLEPT);
-		/*
-		 * Not slept: shared busy, or the exclusive holder released
-		 * it between the look and the sleep.  Only a shared-busy
-		 * page has a completion to park for; a released one is no
-		 * room event (DQ_DBUSY_NONE: pass again).
-		 */
-		if (vm_page_sbusied(p))
-			shared = true;
+		if (vm_page_busy_sleep(p, "dqdflb", 0))
+			return (true);
+		/* Released between the look and the sleep: look on. */
 	}
-	return (shared ? DQ_DBUSY_SHARED : DQ_DBUSY_NONE);
+	return (false);
+}
+
+/*
+ * The given-up pages (settle step 4; review 3 R3-1, review 4 R4-1): with no
+ * writable mapping left, every page still dirty was refused or is past the
+ * deadline.  Count and undirty each under its own exclusive busy
+ * (vm_page_undirty asserts only some busy); a page that is not dirty is
+ * skipped without busying it (a page-in in flight holds an invalid page,
+ * never a dirty one).  A busy dirty page is no dq write-back's (o_async is
+ * 0 under the VM object write lock), so this sleeps on it, with o_mtx and
+ * the VM object unlocked, and returns false: the caller runs its settle
+ * section again.  It does not park: past the deadline a park passes again
+ * at once, and nothing would kick it.
+ */
+static bool
+dq_object_give_up(struct dq_object *o, vm_object_t obj, uint64_t *dropped)
+{
+	struct pctrie_iter pages;
+	vm_page_t p;
+
+	VM_OBJECT_ASSERT_WLOCKED(obj);
+	DQO_LOCK_ASSERT(o);
+	vm_page_iter_init(&pages, obj);
+	for (p = vm_radix_iter_lookup_ge(&pages, 0); p != NULL;
+	    p = vm_radix_iter_step(&pages)) {
+		if (p->dirty == 0)
+			continue;
+		if (vm_page_tryxbusy(p) == 0) {
+			DQO_UNLOCK(o);
+			if (!vm_page_busy_sleep(p, "dqgvup", 0))
+				VM_OBJECT_WUNLOCK(obj);
+			return (false);
+		}
+		if (p->dirty != 0) {
+			vm_page_undirty(p);
+			(*dropped)++;
+		}
+		vm_page_xunbusy(p);
+	}
+	return (true);
 }
 
 static void
@@ -1110,19 +1277,32 @@ dq_object_destroy_task(void *arg, int pending __unused)
 	struct pctrie_iter pages;
 	struct dq_object *o;
 	struct dq_queue *q;
-	struct dq_event_k *closeev;
+	struct dq_event_k *closeev, *relev;
 	vm_object_t obj;
 	vm_page_t p;
+	sbintime_t deadline;
 	uint64_t dropped, roomgen;
-	bool again, flush, skipped, wantclose;
+	bool again, flush, late, mapped, skipped;
 
 	o = arg;
 	q = o->o_queue;
-	obj = o->o_object;
+	/*
+	 * Pass start: a first-phase pass holds the creation reference, a late
+	 * pass (o_flushref) its own, so o_object is set.
+	 */
 	DQO_LOCK(o);
 	KASSERT(o->o_destroy_state == DQ_DESTROY_QUEUED,
 	    ("dq: destroy task state %d", o->o_destroy_state));
 	o->o_destroy_state = DQ_DESTROY_RUNNING;
+	o->o_lateflush = false;
+	o->o_asyncwait = false;
+	late = o->o_flushref;
+	obj = o->o_object;
+	KASSERT(obj != NULL && (late || o->o_vmowned),
+	    ("dq: destroy pass of %p without a VM reference", o));
+	if (o->o_destroy_deadline == 0)
+		o->o_destroy_deadline = dq_page_deadline_locked(o);
+	deadline = o->o_destroy_deadline;
 	DQO_UNLOCK(o);
 	DQ_FI_COUNT(DQ_FI_DESTROY_PASSES);
 	DQ_LOCK(q);
@@ -1132,173 +1312,313 @@ dq_object_destroy_task(void *arg, int pending __unused)
 	}
 	roomgen = q->q_roomgen;
 	DQ_UNLOCK(q);
-	if (o->o_destroy_deadline == 0)
-		o->o_destroy_deadline = dq_page_deadline(o);
 	DQ_FI_PAUSE(DQ_FI_DESTROY_PASS, 1);
+	/*
+	 * Flush only with no writable mapping left: that mapping's last
+	 * unmap requests the flush (a late-flush request).
+	 */
 	DQO_LOCK(o);
 	flush = o->o_state == DQ_OBJ_LIVE && !o->o_closing &&
-	    (q->q_flags & DQ_Q_CLOSING) == 0 &&
-	    sbinuptime() < o->o_destroy_deadline;
+	    (q->q_flags & DQ_Q_CLOSING) == 0 && o->o_writemappings == 0 &&
+	    sbinuptime() < deadline;
 	DQO_UNLOCK(o);
 	DQ_FI_PAUSE(DQ_FI_DESTROY_PASS, 2);
 	again = skipped = false;
+	dropped = 0;
+	mapped = false;
 	VM_OBJECT_WLOCK(obj);
 	if (flush)
 		again = dq_pager_flush_nowait(o, obj, &skipped);
+settle:
 	DQO_LOCK(o);
-	if (o->o_async != 0 || o->o_vmusers != 0) {
-		/* The completion or release that ends them kicks us. */
+	if (o->o_async != 0) {
+		/* Step 1: the last write-back's completion or refusal kicks. */
+		o->o_asyncwait = true;
 		DQO_UNLOCK(o);
 		VM_OBJECT_WUNLOCK(obj);
+		dq_object_count_dropped(q, dropped);
 		dq_object_destroy_pass_end(o);
 		return;
 	}
 	if (flush && (again || skipped)) {
 		DQO_UNLOCK(o);
-		if (!again && skipped) {
-			/*
-			 * Only skipped pages, no AGAIN: they were busy.  Sleep
-			 * on one exclusive busy; park for the completion of a
-			 * shared-busy one; or, when the release came between
-			 * the flush and this look (none is busy now), pass
-			 * again at once: a release is no room event, so
-			 * parking would drop the page at the deadline.
-			 */
-			switch (dq_object_destroy_wait_busy(obj)) {
-			case DQ_DBUSY_SHARED:
-				VM_OBJECT_WUNLOCK(obj);
-				dq_object_destroy_park(o, roomgen);
-				return;
-			case DQ_DBUSY_NONE:
-				VM_OBJECT_WUNLOCK(obj);
-				break;
-			}
-			DQO_LOCK(o);
-			o->o_destroy_state = DQ_DESTROY_AGAIN;
-			DQO_UNLOCK(o);
-			dq_object_destroy_pass_end(o);
-			return;
-		}
-		VM_OBJECT_WUNLOCK(obj);
-		dq_object_destroy_park(o, roomgen);
-		return;
-	}
-	/*
-	 * Settled: nothing pending, so the dirty pages left were refused or
-	 * expired.  From here no page I/O starts (o_closing) and no
-	 * controller-side user can take the object (o_vmdropped).
-	 */
-	o->o_closing = true;
-	o->o_vmdropped = true;
-	wantclose = (o->o_policy.dp_events & DQ_EVENTS_CLOSE) != 0;
-	DQO_UNLOCK(o);
-	/*
-	 * The CLOSE record is allocated first, M_NOWAIT (a task never sleeps
-	 * for memory: the page daemon's write-backs complete on this task
-	 * queue).  Without it nothing irreversible is done yet: the task
-	 * waits for a room event (a completion or a slot frees memory too)
-	 * until the page deadline; past it the record is dropped and counted
-	 * (ds2_task_drops), as a task's INTERRUPT is, and the object goes.
-	 */
-	if (wantclose && o->o_closeev == NULL) {
-		o->o_closeev = dq_event_alloc_flags(o, DQ_OP_CLOSE, NULL, 0,
-		    NULL, true, M_NOWAIT);
-		if (o->o_closeev == NULL &&
-		    sbinuptime() < o->o_destroy_deadline) {
+		dq_object_count_dropped(q, dropped);
+		if (again) {
+			/* Refused for the bounds: a room event kicks. */
 			VM_OBJECT_WUNLOCK(obj);
 			dq_object_destroy_park(o, roomgen);
 			return;
 		}
-		if (o->o_closeev == NULL) {
-			DQ_LOCK(q);
-			q->q_stats.ds2_task_drops++;
-			DQ_UNLOCK(q);
-		}
+		/* Only skipped busy pages: wait for one, then pass again. */
+		if (!dq_object_destroy_wait_busy(obj))
+			VM_OBJECT_WUNLOCK(obj);
+		DQO_LOCK(o);
+		o->o_destroy_state = DQ_DESTROY_AGAIN;
+		DQO_UNLOCK(o);
+		dq_object_destroy_pass_end(o);
+		return;
 	}
-	/*
-	 * The pages go.  None of dq's own I/O can hold one busy now
-	 * (o_async is 0, and o_closing makes the pager refuse new I/O at
-	 * once), so a busy page is someone's for a moment (the page daemon)
-	 * whose release needs nothing of this task queue: sleep until it is
-	 * released and look again; what was already removed stays removed.
-	 */
-	dropped = 0;
+	if (o->o_lateflush) {
+		/* Step 2: a request after the flush test; it set AGAIN. */
+		KASSERT(o->o_destroy_state == DQ_DESTROY_AGAIN,
+		    ("dq: late-flush request in state %d",
+		    o->o_destroy_state));
+		DQO_UNLOCK(o);
+		VM_OBJECT_WUNLOCK(obj);
+		dq_object_count_dropped(q, dropped);
+		dq_object_destroy_pass_end(o);
+		return;
+	}
+	/* Step 3, the first phase only: the mode. */
+	if (!late) {
+		mapped = refcount_load(&obj->ref_count) != 1;
+		o->o_mapped = mapped;
+	}
+	/* Step 4: with no writable mapping left, the given-up pages. */
+	if ((late || mapped) && o->o_writemappings == 0 &&
+	    !dq_object_give_up(o, obj, &dropped)) {
+		VM_OBJECT_WLOCK(obj);
+		goto settle;
+	}
+
+	if (late) {
+		/* A late pass's end. */
+		KASSERT(o->o_writemappings == 0,
+		    ("dq: late pass of %p with a writable mapping", o));
+		dq_object_assert_settled(o, obj);
+		callout_stop(&o->o_destroy_co);
+		o->o_flushref = false;
+		o->o_destroy_state = DQ_DESTROY_DETACHED;
+		DQO_UNLOCK(o);
+		VM_OBJECT_WUNLOCK(obj);
+		dq_object_count_dropped(q, dropped);
+		vm_object_deallocate(obj);	/* the late pass's */
+		dq_object_rele(o);		/* the late pass's hold, last */
+		return;
+	}
+
+	if (!mapped) {
+		/*
+		 * The unmapped ending.  From here no page I/O starts
+		 * (o_closing) and the creation reference is the last but for
+		 * a holder that came since, whose drop then terminates.  The
+		 * pages go: none of dq's own I/O can hold one busy now
+		 * (o_async is 0, o_closing refuses new I/O at once), so a busy
+		 * page is someone's for a moment whose release needs nothing
+		 * of this task queue: sleep until it is released and look
+		 * again; what was already removed stays removed.
+		 */
+		o->o_closing = true;
+		o->o_vmowned = false;
+		DQO_UNLOCK(o);
 restart:
-	vm_page_iter_init(&pages, obj);
-	for (p = vm_radix_iter_lookup_ge(&pages, 0); p != NULL;
-	    p = vm_radix_iter_step(&pages)) {
-		if (vm_page_tryxbusy(p) == 0) {
-			if (vm_page_busy_sleep(p, "dqdbsy", 0))
-				VM_OBJECT_WLOCK(obj);
-			goto restart;
+		vm_page_iter_init(&pages, obj);
+		for (p = vm_radix_iter_lookup_ge(&pages, 0); p != NULL;
+		    p = vm_radix_iter_step(&pages)) {
+			if (vm_page_tryxbusy(p) == 0) {
+				if (vm_page_busy_sleep(p, "dqdbsy", 0))
+					VM_OBJECT_WLOCK(obj);
+				goto restart;
+			}
+			if (p->dirty != 0)
+				dropped++;
+			if (vm_page_wired(p) || !vm_page_try_remove_all(p)) {
+				/* sendfile still holds it: unmap, invalidate. */
+				pmap_remove_all(p);
+				vm_page_invalid(p);
+				vm_page_undirty(p);
+				vm_page_xunbusy(p);
+				continue;
+			}
+			vm_page_iter_free(&pages, p);
 		}
-		if (p->dirty != 0)
-			dropped++;
-		if (vm_page_wired(p) || !vm_page_try_remove_all(p)) {
-			/* sendfile still holds it: unmap and invalidate. */
-			pmap_remove_all(p);
-			vm_page_invalid(p);
-			vm_page_undirty(p);
-			vm_page_xunbusy(p);
-			continue;
-		}
-		vm_page_iter_free(&pages, p);
+		VM_OBJECT_WUNLOCK(obj);
+		dq_object_count_dropped(q, dropped);
+		DQ_FI_PAUSE(DQ_FI_DESTROY_ENDING, 1);
+		/*
+		 * This pass is the last: no kick queues the task again (DONE),
+		 * and a softclock thread already past the callout and blocked
+		 * on o_mtx is drained before the object can go.
+		 */
+		DQO_LOCK(o);
+		o->o_destroy_state = DQ_DESTROY_DONE;
+		closeev = o->o_closeev;
+		o->o_closeev = NULL;
+		relev = o->o_releaseev;
+		o->o_releaseev = NULL;
+		DQO_UNLOCK(o);
+		callout_drain(&o->o_destroy_co);
+		vm_object_deallocate(obj);	/* the creation reference */
+		dq_object_retire_ev(o, NULL, closeev);
+		if (relev != NULL)
+			dq_event_rele(relev);
+		dq_object_rele(o);		/* the file's reference */
+		return;
 	}
-	if (dropped != 0) {
-		DQ_LOCK(q);
-		q->q_stats.ds2_close_dropped += dropped;
-		DQ_UNLOCK(q);
-	}
+
+	/*
+	 * The mapped ending.  With no writable mapping left the given-up
+	 * pages were counted and undirtied and stay readable through the
+	 * mappings; with one left nothing was undirtied, and its last unmap
+	 * requests the flush.
+	 */
+	if (o->o_writemappings == 0)
+		dq_object_assert_settled(o, obj);
+	DQO_UNLOCK(o);
 	VM_OBJECT_WUNLOCK(obj);
-	/* The first point of the settled pass with no lock held. */
+	dq_object_count_dropped(q, dropped);
 	DQ_FI_PAUSE(DQ_FI_DESTROY_ENDING, 1);
 	/*
-	 * This pass is the last: no kick may queue the task again (the state
-	 * is DONE), and the page deadline an earlier park armed is drained,
-	 * so it cannot run after the object is gone.
+	 * CLOSE with DQ_EVENT_F_MAPPED: droppable over the depth, as any
+	 * CLOSE (RELEASE ends the id); the list takes its own reference.
 	 */
 	DQO_LOCK(o);
-	o->o_destroy_state = DQ_DESTROY_DONE;
-	DQO_UNLOCK(o);
-	/*
-	 * A softclock thread may already be past the callout and blocked on
-	 * o_mtx; drain it before the object can go (it finds DONE and does
-	 * nothing).
-	 */
-	callout_drain(&o->o_destroy_co);
-	/*
-	 * The bounded sleeps left (dq_var.h): the terminate's pip wait when
-	 * this was the last VM reference, knlist_clear in the retire.
-	 */
-	vm_object_deallocate(obj);
 	closeev = o->o_closeev;
 	o->o_closeev = NULL;
-	dq_object_retire_ev(o, NULL, closeev);
-	dq_object_rele(o);		/* the file's reference */
+	DQO_UNLOCK(o);
+	if (closeev != NULL) {
+		closeev->ev_hdr.de_flags |= DQ_EVENT_F_MAPPED;
+		dq_event_stamp(closeev);
+		DQ_LOCK(q);
+		if ((q->q_flags & DQ_Q_CLOSING) == 0)
+			(void)dq_event_enqueue_locked(q, closeev);
+		DQ_UNLOCK(q);
+		dq_event_rele(closeev);
+	}
+	/*
+	 * The detach section (review 2 N1, N2).  A late-flush request that
+	 * came after the settle section found this pass running and took no
+	 * reference: the ending becomes a late pass, with a reference taken
+	 * while the creation one is still held.  From here the first phase
+	 * changes no shared field.
+	 */
+	DQO_LOCK(o);
+	o->o_vmowned = false;
+	callout_stop(&o->o_destroy_co);
+	if (o->o_lateflush) {
+		vm_object_reference(obj);
+		dq_object_hold(o);
+		o->o_flushref = true;
+		o->o_destroy_deadline = 0;
+		o->o_destroy_state = DQ_DESTROY_QUEUED;
+		taskqueue_enqueue(dq_taskq, &o->o_destroy);
+	} else
+		o->o_destroy_state = DQ_DESTROY_DETACHED;
+	DQO_UNLOCK(o);
+	/*
+	 * The creation reference: the last when no mapping and no late pass
+	 * holds one (the mappings may all have gone since the decision);
+	 * then the release task posts RELEASE.
+	 */
+	vm_object_deallocate(obj);
+	dq_object_rele(o);		/* the file's reference, last */
 }
 
 /*
- * The last reference is gone (dq_close).  Page-ins stop now; the
- * write-back and the teardown are the task's.  The file's reference on o
- * passes to the task.
+ * The last file reference is gone (dq_close, td the closing thread or
+ * NULL).  The CLOSE subscription is read once (review 2 N4): a SETPOLICY
+ * after the close changes neither record of this object.  The records
+ * are allocated here, sleeping as dq_close's UNLOCK_ALL posts do (fo_close
+ * may wait for memory, never for the controller): never on the task.
+ * Then, in one o_mtx section, o_fdclosed and QUEUED are published
+ * together, so a late-flush request never finds a closed object idle in
+ * NONE, and page-ins stop (o_closed) only when no VM reference besides
+ * the creation one exists: a mapping keeps its page service.  The file's
+ * reference on o passes to the task.
  */
 void
-dq_object_close_deferred(struct dq_object *o)
+dq_object_close_deferred(struct dq_object *o, struct thread *td)
 {
+	struct dq_event_k *closeev, *relev;
 	vm_object_t obj;
+	bool sub;
 
+	DQO_LOCK(o);
+	sub = (o->o_policy.dp_events & DQ_EVENTS_CLOSE) != 0;
+	DQO_UNLOCK(o);
+	closeev = relev = NULL;
+	if (sub) {
+		closeev = dq_event_alloc_flags(o, DQ_OP_CLOSE, NULL, 0, td,
+		    false, M_WAITOK);
+		/*
+		 * RELEASE is a VM event: the last mapping can go much later,
+		 * in another process, after the closer has exited and its pid
+		 * was reused.  It carries the kernel caller (pid 0) with the
+		 * closer's credential ids, as a write-back does.
+		 */
+		relev = dq_event_alloc_flags(o, DQ_OP_RELEASE, NULL, 0, td,
+		    true, M_WAITOK);
+	}
 	obj = o->o_object;
 	VM_OBJECT_WLOCK(obj);
 	DQO_LOCK(o);
-	o->o_closed = true;
+	KASSERT(o->o_destroy_state == DQ_DESTROY_NONE && o->o_vmowned,
+	    ("dq: close of %p in state %d", o, o->o_destroy_state));
+	o->o_fdclosed = true;
 	o->o_fp = NULL;		/* already (dq_object_close_begin) */
-	DQO_UNLOCK(o);
-	VM_OBJECT_WUNLOCK(obj);
+	o->o_closeev = closeev;
+	o->o_releaseev = relev;
+	if (refcount_load(&obj->ref_count) == 1)
+		o->o_closed = true;
 	o->o_destroy_deadline = 0;
-	TASK_INIT(&o->o_destroy, 0, dq_object_destroy_task, o);
-	callout_init_mtx(&o->o_destroy_co, &o->o_mtx, 0);
-	DQO_LOCK(o);
-	o->o_destroy_state = DQ_DESTROY_QUEUED;	/* events kick it now */
+	o->o_destroy_state = DQ_DESTROY_QUEUED;
 	taskqueue_enqueue(dq_taskq, &o->o_destroy);
 	DQO_UNLOCK(o);
+	VM_OBJECT_WUNLOCK(obj);
+}
+
+/*
+ * A late-flush request (o_mtx held): the last shared writable mapping of
+ * an object whose descriptor is closed went (dq_pager_release_writecount),
+ * so its dirty pages are written back now, with a fresh page deadline for
+ * the bytes written after the close (review 2 N5).  One reference per
+ * late pass, taken only where a late pass starts (review 2 N1).
+ */
+void
+dq_object_flush_request_locked(struct dq_object *o)
+{
+
+	DQO_LOCK_ASSERT(o);
+	DQ_FI_COUNT(DQ_FI_FLUSH_REQUESTS);
+	o->o_lateflush = true;
+	o->o_destroy_deadline = 0;
+	switch (o->o_destroy_state) {
+	case DQ_DESTROY_QUEUED:
+	case DQ_DESTROY_AGAIN:
+		/* The pass clears o_lateflush at its start, or settles again. */
+		break;
+	case DQ_DESTROY_RUNNING:
+		o->o_destroy_state = DQ_DESTROY_AGAIN;
+		break;
+	case DQ_DESTROY_IDLE:
+		if (DQ_WAKE(DQ_WAKE_LATEFLUSH))
+			dq_object_destroy_kick_locked(o);
+		break;
+	case DQ_DESTROY_DETACHED:
+		/* The unmapping entry still holds a VM reference. */
+		KASSERT(!o->o_flushref, ("dq: two late passes of %p", o));
+		vm_object_reference(o->o_object);
+		dq_object_hold(o);
+		o->o_flushref = true;
+		o->o_destroy_state = DQ_DESTROY_QUEUED;
+		taskqueue_enqueue(dq_taskq, &o->o_destroy);
+		break;
+	default:
+		/*
+		 * NONE: o_fdclosed and QUEUED are published together.  DONE:
+		 * an unmapped ending had no mapping, so no write count.
+		 */
+		KASSERT(false, ("dq: late-flush request of %p in state %d",
+		    o, o->o_destroy_state));
+		break;
+	}
+}
+
+/* At mint (dq_object_vm_create): the deferred close's task and callout. */
+void
+dq_object_destroy_init(struct dq_object *o)
+{
+
+	TASK_INIT(&o->o_destroy, 0, dq_object_destroy_task, o);
+	callout_init_mtx(&o->o_destroy_co, &o->o_mtx, 0);
 }

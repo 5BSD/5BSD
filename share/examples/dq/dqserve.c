@@ -74,9 +74,24 @@ redact(unsigned char *buf, size_t len, const char *word)
 }
 
 /*
+ * The object's id ends at CLOSE, or, when mappings outlived the close
+ * (DQ_EVENT_F_MAPPED: the mappings still fault pages in), at the RELEASE
+ * that follows it (dq(4)).
+ */
+static bool
+id_ended(const struct dq_event *ev)
+{
+
+	return ((ev->de_op == DQ_OP_CLOSE &&
+	    (ev->de_flags & DQ_EVENT_F_MAPPED) == 0) ||
+	    ev->de_op == DQ_OP_RELEASE);
+}
+
+/*
  * Read-only mode: one handler call per record.  A READ is answered from
  * the redacted copy; a short answer (or a zero-length one past the end) is
- * the end of the file.  CLOSE needs no reply and ends the loop.
+ * the end of the file.  The end of the object's id (id_ended) ends the
+ * loop; CLOSE and RELEASE need no reply.
  */
 static int
 handler(int q, const struct dq_event *ev, const void *body, size_t bodylen,
@@ -99,6 +114,9 @@ handler(int q, const struct dq_event *ev, const void *body, size_t bodylen,
 			warn("dq_reply");
 		return (0);
 	case DQ_OP_CLOSE:
+	case DQ_OP_RELEASE:
+		if (!id_ended(ev))
+			return (0);
 		s->done = 1;
 		return (1);
 	default:
@@ -123,7 +141,7 @@ serve_handler(int q, const struct dq_event *ev, const void *body,
 
 	if (dq_serve_file(q, ev, body, bodylen, s->backing, &s->opts) == -1)
 		warn("dq_serve_file (op %u)", ev->de_op);
-	if (ev->de_op == DQ_OP_CLOSE) {
+	if (id_ended(ev)) {
 		s->done = 1;
 		return (1);
 	}
@@ -295,7 +313,7 @@ main(int argc, char **argv)
 	}
 	(void)close(s.fd);		/* the controller keeps only the queue */
 
-	/* Serve until the child closes the descriptor (DQ_OP_CLOSE). */
+	/* Serve until the object's id ends (id_ended). */
 	while (!s.done) {
 		if (dq_dispatch(q, writable ? serve_handler : handler, &s) == -1)
 			err(1, "dq_dispatch");

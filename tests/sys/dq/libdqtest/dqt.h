@@ -57,17 +57,6 @@
 #define	DQT_WAIT_MS		5000
 
 /*
- * The close-versus-unmap record and flag (C9).  Pinned before the kernel
- * has them: a kernel without them never posts op 19 and never sets 0x4.
- */
-#ifndef DQ_OP_RELEASE
-#define	DQ_OP_RELEASE		19
-#endif
-#ifndef DQ_EVENT_F_MAPPED
-#define	DQ_EVENT_F_MAPPED	0x00000004
-#endif
-
-/*
  * An object is served from memory (data, len: READ and GETATTR answered by
  * the harness, every other event answered with serve_errno or EIO, locks
  * with ENOLCK) or from a backing file (backing != -1: every event goes to

@@ -46,10 +46,14 @@
  * revoke, close) unlinks its event under q_mtx, hands it to dq_taskq, and
  * the task takes the VM object lock with no dq lock held.  The reply ioctl
  * never takes a VM object lock.  o_closing is written with the VM object
- * write lock and o_mtx both held (read under either).  Waits for dq's own
- * completions (o_async_cv on o_mtx) and for the VM-object users count
- * (o_vmusers) are the only sleeps close, revoke and queue close add; the
- * task never waits for anything but the VM object lock and page busy, so
+ * write lock and o_mtx both held (read under either).  The pager's
+ * writecount callbacks take o_mtx under a vm_map lock (the fork copy and
+ * vm_map_insert's replace run with the maps locked), so vm_map lock ->
+ * o_mtx; dq never takes a map lock.  Waits for dq's own completions
+ * (o_async_cv on o_mtx) are the only sleeps revoke and queue close add;
+ * controller-side users of the pager hold real VM references, which
+ * nothing waits for (C9).  The task never waits for anything but the VM
+ * object lock and page busy, so
  * nothing in fo_close, pgo_dealloc, the page daemon or
  * vm_object_terminate waits for the controller (I11).  fo_close also
  * waits for o_notify: a reply ioctl that is telling the MAC policies about
@@ -63,11 +67,13 @@
  * help.  The per-queue
  * callout runs with q_mtx held (callout_init_mtx) and only hands expired
  * events to the task.  The task queue's own mutex ("dq_taskq") is a leaf:
- * taskqueue_enqueue runs under q_mtx (reply, deadline, revoke, close) and
- * under the VM object lock (pgo_dealloc), and nothing dq owns is taken
- * with it held (tasks run without it; the deferred close's timeout callout
- * only re-enqueues).  So: dq_mtx -> q_mtx -> o_mtx, VM object -> q_mtx,
- * and q_mtx or VM object -> dq_taskq's mutex, with no cycle.
+ * taskqueue_enqueue runs under q_mtx (reply, deadline, revoke, close),
+ * under o_mtx (the destroy kicks) and under the VM object lock
+ * (pgo_dealloc), and nothing dq owns is taken with it held (tasks run
+ * without it; the deferred close's timeout callout only re-enqueues).
+ * So: dq_mtx -> q_mtx -> o_mtx, VM object -> q_mtx, VM object -> o_mtx,
+ * vm_map -> o_mtx, and q_mtx, o_mtx or VM object -> dq_taskq's mutex,
+ * with no cycle.
  *
  * What a dq_taskq task may sleep on (two threads serve every queue's
  * completions, so a task never waits for dq_taskq work, for the controller
@@ -76,12 +82,14 @@
  * without waiting, msync, a shrink and vm_page_busy_sleep drop it before
  * they sleep) and q_mtx/o_mtx; its INTERRUPT is M_NOWAIT and counted in
  * ds2_task_drops when it fails.  The deferred close (dq_object_destroy_task)
- * re-arms itself instead of waiting, allocates its CLOSE M_NOWAIT (re-arming
- * on failure) and frees pages with vm_page_tryxbusy (re-arming on a busy
- * page).  The sleeps that remain are bounded and wait on nothing dq queues:
- * vm_object_deallocate's terminate waits for paging in progress when the
- * creation reference was the last, and by then o_async is 0 and o_closing
- * refuses new posts, so only the page daemon's momentary pip can remain;
+ * returns instead of waiting for an event and is kicked by it; its CLOSE
+ * and RELEASE records are allocated by dq_close, never on the task; it
+ * sleeps only on a busy page that no dq write-back holds (every dq
+ * write-back is counted in o_async from before it unlocks its pages).  The
+ * sleeps that remain are bounded and wait on nothing dq queues:
+ * vm_object_deallocate's terminate waits for paging in progress when a
+ * pass drops the last VM reference, and by then no write-back is counted
+ * or can start (dq_async.c, I11), so only a momentary pip can remain;
  * knlist_clear (in the retire and the final queue release, also reached
  * from the pgo_dealloc release task) sleeps while a kevent scan has one of
  * the object's knotes in flux, which ends without dq; seldrain only wakes.
@@ -430,21 +438,22 @@ struct dq_object {
 	uint64_t		 o_hino;	/* indexed di_ino, under q_mtx */
 	bool			 o_hashed;	/* on q_idhash */
 	/*
-	 * Pages (D102).  o_object is the pager object, created at mint with
-	 * handle = o; it holds a reference on o, dropped from dq_taskq after
-	 * pgo_dealloc (o_rele_task), and o holds a VM reference on it until
-	 * dq_close (o_vmdropped).  Controller-side users (revoke, queue
-	 * close, INVALIDATE, SETIDENT) count themselves in o_vmusers so the
-	 * close does not drop that reference under them.
+	 * Pages (D102, C9).  o_object is the pager object, created at mint
+	 * with handle = o; it holds a reference on o, dropped from dq_taskq
+	 * after pgo_dealloc (o_rele_task), and o holds the creation VM
+	 * reference on it until the deferred close's first phase gives it up
+	 * (o_vmowned).  o_object is cleared under o_mtx by pgo_dealloc, so a
+	 * controller-side user (revoke, queue close, INVALIDATE, SETIDENT)
+	 * takes a real VM reference under o_mtx while it is set
+	 * (dq_object_vm_hold), never one of a terminating object.
 	 */
 	struct vm_object	*o_object;
 	bool			 o_closing;	/* B2: no new page I/O; VM object
 						   lock and o_mtx to write */
-	bool			 o_vmdropped;	/* o_mtx: dq_close dropped the VM
+	bool			 o_vmowned;	/* o_mtx: o holds the creation VM
 						   reference */
 	bool			 o_again;	/* VM object lock: putpages said
 						   AGAIN (msync retries) */
-	u_int			 o_vmusers;	/* o_mtx */
 	u_int			 o_async;	/* o_mtx: async ops posted, not
 						   completed */
 	u_int			 o_awrites;	/* o_mtx: of which WRITE_ASYNC */
@@ -473,13 +482,36 @@ struct dq_object {
 	bool			 o_closed;	/* last close: no new page-ins;
 						   write-back continues (VM
 						   object lock and o_mtx) */
-	u_long			 o_writemappings; /* atomic: bytes mapped
-						   shared and writable */
+	u_long			 o_writemappings; /* o_mtx: bytes mapped shared
+						   and writable */
+	/*
+	 * The deferred close (C9; dq_async.c, "The deferred close").  Under
+	 * o_mtx.  o_fdclosed: the last file reference is gone (dq_close).
+	 * o_mapped: the first phase ended with VM references besides its
+	 * own (CLOSE carried DQ_EVENT_F_MAPPED; RELEASE follows at the last
+	 * VM reference).
+	 * o_lateflush: the last shared writable mapping went after the
+	 * close and no pass has looked at the count since.  o_asyncwait: a
+	 * pass returned from its settle section on o_async != 0 and waits
+	 * for the last write-back's kick.  o_flushref: a late pass exists
+	 * and owns one VM reference and one hold on o.  o_closeev and
+	 * o_releaseev: the CLOSE and RELEASE records, allocated at the close
+	 * when the policy then subscribed to CLOSE (NULL otherwise: the only
+	 * subscription the endings and the release task use).
+	 */
+	bool			 o_fdclosed;
+	bool			 o_mapped;
+	bool			 o_lateflush;
+	bool			 o_asyncwait;
+	bool			 o_flushref;
 	struct task		 o_rele_task;	/* pgo_dealloc's release */
-	struct task		 o_destroy;	/* deferred close (dq_taskq) */
+	struct task		 o_destroy;	/* the deferred close (dq_taskq),
+						   initialised at mint */
 	struct callout		 o_destroy_co;	/* its page deadline (o_mtx) */
-	struct dq_event_k	*o_closeev;	/* its CLOSE, allocated ahead */
-	sbintime_t		 o_destroy_deadline; /* the destroy task's */
+	struct dq_event_k	*o_closeev;
+	struct dq_event_k	*o_releaseev;
+	sbintime_t		 o_destroy_deadline; /* o_mtx; 0: compute at
+						   the next pass */
 	/*
 	 * o_mtx: the destroy task's state.  dq_taskq has two threads and
 	 * runs a task queued while it runs on the other one, so the kicks
@@ -492,11 +524,13 @@ struct dq_object {
 		DQ_DESTROY_QUEUED,
 		DQ_DESTROY_RUNNING,
 		DQ_DESTROY_AGAIN,	/* running, kicked meanwhile */
-		DQ_DESTROY_DONE,	/* the last pass ran */
+		DQ_DESTROY_DONE,	/* the unmapped ending ran */
+		DQ_DESTROY_DETACHED,	/* the mapped ending (or a late
+					   pass) ran; a late-flush request
+					   starts a late pass */
 	}			 o_destroy_state;
 	/*
-	 * Room (q_mtx): an async post refused AGAIN, or the destroy task
-	 * short of memory, records q_roomgen in o_roomgen; the next room
+	 * Room (q_mtx): an async post refused AGAIN records q_roomgen in o_roomgen; the next room
 	 * event (dq_queue_room_locked) wakes msync's wait and enqueues a
 	 * destroy task parked on q_roomq.
 	 */
@@ -582,6 +616,7 @@ struct dq_queue {
 #define	DQO_LOCK(o)		mtx_lock(&(o)->o_mtx)
 #define	DQO_UNLOCK(o)		mtx_unlock(&(o)->o_mtx)
 #define	DQO_LOCK_ASSERT(o)	mtx_assert(&(o)->o_mtx, MA_OWNED)
+#define	DQO_LOCK_ASSERT_NOTOWNED(o) mtx_assert(&(o)->o_mtx, MA_NOTOWNED)
 
 /*
  * Test access (dq_testopen.c), declared and defined only in a kernel built
@@ -631,7 +666,7 @@ void	dq_object_hold(struct dq_object *o);
 void	dq_object_rele(struct dq_object *o);
 void	dq_object_retire(struct dq_object *o, struct thread *td);
 void	dq_object_retire_ev(struct dq_object *o, struct thread *td,
-	    struct dq_event_k *closeev);
+	    struct dq_event_k *ev);
 void	dq_object_knote_siblings(struct dq_object *o, long hint);
 void	dq_object_mark_locked(struct dq_object *o, u_int bit);
 void	dq_object_cut(struct dq_object *o, off_t newsize, off_t pagecut);
@@ -642,6 +677,7 @@ struct dq_event_k *dq_event_alloc_flags(struct dq_object *o, uint32_t op,
 	    const void *body, size_t bodylen, struct thread *td, bool kcaller,
 	    int mflags);
 int	dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev);
+void	dq_event_stamp(struct dq_event_k *ev);
 sbintime_t dq_page_deadline(struct dq_object *o);
 void	dq_data_hold(struct dq_data *dd);
 void	dq_data_rele(struct dq_data *dd);
@@ -858,11 +894,14 @@ void	dq_queue_room_locked(struct dq_queue *q);
 void	dq_object_destroy_kick_locked(struct dq_object *o);
 void	dq_object_cancel_async(struct dq_object *o);
 bool	dq_object_vm_hold(struct dq_object *o, struct vm_object **objp);
-void	dq_object_vm_drop(struct dq_object *o);
-void	dq_object_vm_teardown(struct dq_object *o, bool close);
+void	dq_object_vm_drop(struct dq_object *o, struct vm_object *obj);
+void	dq_object_vm_teardown(struct dq_object *o);
+void	dq_object_vm_unbound(struct dq_object *o);
 void	dq_object_sync_vmsize(struct dq_object *o);
 void	dq_object_close_begin(struct dq_object *o);
-void	dq_object_close_deferred(struct dq_object *o);
+void	dq_object_close_deferred(struct dq_object *o, struct thread *td);
+void	dq_object_flush_request_locked(struct dq_object *o);
+void	dq_object_destroy_init(struct dq_object *o);
 void	dq_async_cut_locked(struct dq_queue *q, struct dq_object *o,
 	    off_t newsize);
 void	dq_object_invalidate(struct dq_object *o, off_t offset, off_t len);

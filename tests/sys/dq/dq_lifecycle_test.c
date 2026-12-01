@@ -117,12 +117,12 @@ ATF_TC_BODY(close_once, tc)
 	dqt_unlock(&c);
 	/*
 	 * Series ii: CLOSE is posted by the deferred destroy task after the
-	 * write-back of any dirty pages, as a kernel caller (pid 0); the
-	 * record needs no answer.
+	 * write-back of any dirty pages; the record, allocated at the last
+	 * close, carries the closing process (C9), and needs no answer.
 	 */
 	dqt_lock(&c);
-	ATF_CHECK((c.op_caller[DQ_OP_CLOSE].dc_flags & DQ_CALLER_F_KERNEL) != 0);
-	ATF_CHECK_EQ(0, c.op_caller[DQ_OP_CLOSE].dc_pid);
+	ATF_CHECK_EQ(0, c.op_caller[DQ_OP_CLOSE].dc_flags & DQ_CALLER_F_KERNEL);
+	ATF_CHECK_EQ(getpid(), c.op_caller[DQ_OP_CLOSE].dc_pid);
 	dqt_unlock(&c);
 	dqt_fini(&c);
 	(void)close(oracle);
