@@ -218,7 +218,9 @@ ATF_TC_BODY(async_accessors, tc)
 	ATF_CHECK_EQ('p', ((const char *)p)[4095]);
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_WRITE_ASYNC, ENOSPC));
 	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_WRITE_ASYNC, EPIPE));
-	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_READ_ASYNC, EPIPE));
+	/* READ has its own set now (D191): EPIPE is no read's errno. */
+	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_READ_ASYNC, EPIPE));
+	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_READ_ASYNC, ETIMEDOUT));
 	/* EINTR is the kernel's alone, for every operation (D193). */
 	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_WRITE, EINTR));
 	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_LOCK, EINTR));
@@ -240,7 +242,7 @@ ATF_TC_BODY(resolve_accessor, tc)
 	char *s;
 
 	/* 1c-iii-c appended the served root (drs_root, a fifth string). */
-	ATF_REQUIRE_EQ(112, sizeof(struct dq_resolve_body));
+	ATF_REQUIRE_EQ(128, sizeof(struct dq_resolve_body));
 	memset(body, 0, sizeof(body));
 	rb = (struct dq_resolve_body *)(void *)body;
 	rb->drs_op = DQ_ROP_RENAME;
@@ -299,7 +301,9 @@ ATF_TC_BODY(resolve_accessor, tc)
 	/* socket(2) and socketpair(2) have their own list (1c-ii). */
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_RESOLVE, ENOBUFS));
 	ATF_CHECK(dq_resolve_errno_allowed(DQ_ROP_SOCKET, EACCES));
-	ATF_CHECK(dq_resolve_errno_allowed(DQ_ROP_SOCKETPAIR, EMFILE));
+	/* A7: descriptor limits are the kernel's verdict. */
+	ATF_CHECK(!dq_resolve_errno_allowed(DQ_ROP_SOCKETPAIR, EMFILE));
+	ATF_CHECK(!dq_resolve_errno_allowed(DQ_ROP_SOCKET, ENFILE));
 	ATF_CHECK(!dq_resolve_errno_allowed(DQ_ROP_SOCKET, ENOENT));
 	ATF_CHECK(!dq_resolve_errno_allowed(DQ_ROP_OPEN, ENOBUFS));
 	ATF_CHECK(dq_resolve_errno_allowed(DQ_ROP_OPEN, ENOENT));
@@ -335,21 +339,39 @@ ATF_TC_BODY(errno_allow_lists, tc)
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_SETATTR, EROFS));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_SETATTR, EACCES));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_SETATTR, ESTALE));
-	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_SETATTR, EAGAIN));
+	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_SETATTR, ESPIPE));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_WRITE, ESTALE));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_FALLOCATE, EDQUOT));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_FSYNC, EIO));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_FSYNC, ENOSPC));
-	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_FSYNC, EPERM));
+	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_FSYNC, EPERM));	/* ncl_flush */
+	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_FSYNC, ENOTTY));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_FALLOCATE, EOPNOTSUPP));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_FSPACECTL, ENODEV));
-	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_FALLOCATE, ENODEV));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_LOCK, EDEADLK));
 	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_LOCK, EPERM));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_IOCTL, ENOTTY));
-	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_IOCTL, ENOSPC));
-	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_READ, EPIPE));
+	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_IOCTL, EMLINK));
+	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_READ, EPIPE));
 	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_WRITE, 0));
+	/*
+	 * D191 rev 8 2.2: WRITE drops EAGAIN, gains ETIMEDOUT; review 2 keeps
+	 * ENXIO (fuse_isdeadfs, ffs_fsfail_cleanup).
+	 */
+	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_WRITE, EAGAIN));
+	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_WRITE, ENXIO));
+	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_WRITE, ETIMEDOUT));
+	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_GETATTR, ESTALE));
+	ATF_CHECK(!dq_reply_errno_allowed(DQ_OP_GETATTR, EISDIR));
+	ATF_CHECK(dq_reply_errno_allowed(DQ_OP_FSYNC, ETIMEDOUT));
+	/* Per system call: stat cannot fail EXDEV, a rename can. */
+	ATF_CHECK(!dq_resolve_errno_allowed(DQ_ROP_STAT, EXDEV));
+	ATF_CHECK(dq_resolve_errno_allowed(DQ_ROP_RENAME, EXDEV));
+	ATF_CHECK(dq_resolve_errno_allowed(DQ_ROP_RMDIR, ENOTEMPTY));
+	ATF_CHECK(!dq_resolve_errno_allowed(DQ_ROP_OPEN, ENOTTY));
+	/* Every path walk reaches zfs_lookup (review 2 A1). */
+	ATF_CHECK(dq_resolve_errno_allowed(DQ_ROP_STAT, EILSEQ));
+	ATF_CHECK(dq_resolve_errno_allowed(DQ_ROP_RENAME, EILSEQ));
 }
 
 /*

@@ -1161,6 +1161,7 @@ mac_veriexec_syscall(struct thread *td, int call, void *arg)
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (mac_veriexec_syscall_dqimpl(td, call, arg));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_USER);
+	dq_intent_errset(&dqi, DQ_ES_VERIEXEC);
 	dq_intent_slot(&dqi, 0, arg, UIO_USERSPACE, AT_FDCWD);
 	dqerror = mac_veriexec_syscall_dqimpl(td, call, arg);
 	dq_intent_leave(td, &dqi);

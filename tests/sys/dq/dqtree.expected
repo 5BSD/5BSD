@@ -10,10 +10,10 @@
 
 # Q11: dq_serve_tree checks a requester's access to parent directories
 # with its effective uid and gid only; supplementary groups are not seen.
-# Q13: a path stat(2) of a served object can show set-id bits and device
-# numbers that fstat(2) of its descriptor does not.  No case of the
-# default suites differs for either (getgroups, setid and st_rdev cases
-# agree); entries are added by name when one does.
+# Q13 (closed by D195, R2-6): a served object presents the backing file's
+# set-id bits as a path stat(2) does; st_rdev is the controller's
+# obligation (0 or NODEV for a non-device).  No case of the default suites
+# differs; entries are added by name when one does.
 
 # D201: statfs(2) of a served name presents f_mntonname against the served
 # root ("/dev" for the tree's devfs), while fstatfs(2) of the device, FIFO

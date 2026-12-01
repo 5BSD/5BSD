@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 18, 2026
+.Dd November 30, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -1039,46 +1039,69 @@ and is counted in
 .Fn dq_reply_errno_allowed
 returns nonzero when
 .Fa error
-reaches the requester as itself:
-.Bl -tag -width "DQ_OP_FSPACECTL" -offset indent
-.It Dv DQ_OP_READ , READ_ASYNC , GETATTR
-any errno but
-.Er EINTR .
-.It Dv DQ_OP_WRITE , WRITE_ASYNC
-.Er EIO , ENOSPC , EDQUOT , EFBIG , EACCES , EPERM , EROFS ,
-.Er EAGAIN , ENXIO , EINVAL , ESTALE .
-.It Dv DQ_OP_SETATTR
-.Er EPERM , EROFS , EINVAL , EOPNOTSUPP , EIO , EFBIG , EDQUOT , ENOSPC ,
-.Er EACCES , ESTALE .
-.It Dv DQ_OP_FSYNC
-.Er EIO , EINVAL , ENOSPC , EDQUOT , ESTALE .
-.It Dv DQ_OP_FALLOCATE
-.Er ENOSPC , EFBIG , EINVAL , EIO , EOPNOTSUPP , EDQUOT .
-.It Dv DQ_OP_FSPACECTL
-.Er ENOSPC , EFBIG , EINVAL , EIO , EOPNOTSUPP , ENODEV .
-.It Dv DQ_OP_LOCK
-.Er EAGAIN , EDEADLK , ENOLCK , EINVAL , EIO .
-.It Dv DQ_OP_IOCTL
-.Er ENOTTY , EINVAL , EIO , EPERM , EACCES , ENXIO .
-.It Dv DQ_OP_RESOLVE
-an errno some resolve operation allows; per operation,
+reaches the requester as itself.
+The sets are the kernel's (D191): one per system call, what a
+.Fx
+kernel returns for it, from the reviewed
+.Pa sys/dev/dq/dq_errsets_audit.txt
+.Po
+.Xr dq 4
+lists the object operations' sets
+.Pc .
+For an object operation the answer is its set
+.Po
+.Er EPIPE
+is no read's errno,
+.Er EAGAIN
+no regular file's write's
+.Pc ;
+for
+.Dv DQ_OP_RESOLVE ,
+whether some lookup's set has it.
 .Fn dq_resolve_errno_allowed
-answers for
+answers for the default set of the lookup operation
 .Fa rop
-.Pq a Dv DQ_ROP_* No value :
-.Bl -tag -width "DQ_ROP_SOCKETPAIR" -compact
-.It Dv DQ_ROP_SOCKET , DQ_ROP_SOCKETPAIR
-.Er EPERM , EACCES , EAFNOSUPPORT , EPROTONOSUPPORT , EPROTOTYPE ,
-.Er EOPNOTSUPP , ENOBUFS , EMFILE , ENFILE .
-.It every lookup operation
-.Er EPERM , ENOENT , EIO , ENXIO , E2BIG , ENOEXEC , EACCES , EBUSY ,
-.Er EEXIST , EXDEV , ENODEV , ENOTDIR , EISDIR , EINVAL , ETXTBSY , EFBIG ,
-.Er ENOSPC , EROFS , EMLINK , EAGAIN , ENAMETOOLONG , ENOTEMPTY , ELOOP ,
-.Er EDQUOT , ESTALE , EOPNOTSUPP , EAFNOSUPPORT , EPROTONOSUPPORT ,
-.Er EADDRINUSE , EADDRNOTAVAIL , ECONNREFUSED , EPROTOTYPE , EFTYPE ,
-.Er EAUTH , ENOATTR , EINTEGRITY .
-.El
-.El
+.Pq a Dv DQ_ROP_* No value ;
+the event's own set, which an operation serving several system calls
+names in
+.Va drs_errset
+.Pq Dv DQ_ROP_STAT No for Xr stat 2 , Xr statfs 2 No and Xr pathconf 2 ,
+and the context rules of an
+.Xr open 2
+are
+.Fn dq_resolve_errno_allowed_ev Ns 's .
+.In dev/dq/dq_errsets.h
+provides the tables themselves:
+.Fn dq_errset_allows "uint32_t es" "int error" ,
+.Fn dq_errset_of_rop ,
+.Fn dq_errset_of_op
+and
+.Fn dq_errset_event_allows "uint32_t rop" "uint32_t es" "uint32_t mode" "uint32_t rflags" "int error" .
+.Fn dq_serve_file
+and
+.Fn dq_serve_tree
+answer a backing errno outside the set as
+.Er EIO .
+The sets model the in-tree file systems and the errnos the kernel
+originates for fusefs
+.Pq Er ENOTCONN , ENXIO
+and the NFS client; an errno a fusefs daemon or an NFS server chooses is
+outside them, so a tree backed by one may answer
+.Er EIO
+where the backing call failed otherwise.
+For a
+.Dv DQ_OP_SETATTR
+with
+.Dv DQ_SETATTR_F_IMPLIED
+(the kernel clearing set-id bits after a write or with a chown),
+.Fn dq_serve_file
+clears
+.Dv S_ISUID
+and
+.Dv S_ISGID
+from the backing file's current mode, not to
+.Va dsa_mode ,
+so a chmod answered meanwhile keeps its other bits.
 .Pp
 .Er EINTR
 is on no list: only the kernel's own wait gives it (D193).
@@ -1181,7 +1204,7 @@ An attached process gains no privilege; see
 .Fn dq_event_resolve
 checks a
 .Dv DQ_OP_RESOLVE
-record and returns its fixed body (112 bytes) and its first four strings:
+record and returns its fixed body (128 bytes) and its first four strings:
 the path, the second path of a rename or link, the start hint and the
 second path's start hint, each
 NUL-terminated, possibly empty, and checked to end where its length
@@ -1225,8 +1248,8 @@ answers
 the lookup proceeds unchanged.
 .Fn dq_reply_resolve_errno
 answers an errno, which becomes the system call's result; an errno
-outside the operation's list
-.Pq Fn dq_resolve_errno_allowed
+outside the event's set
+.Pq Fn dq_resolve_errno_allowed_ev
 reaches the requester as
 .Er EIO .
 Every lookup must be answered: an unanswered one fails with
@@ -1256,14 +1279,18 @@ kind (see
 .Xr dq 4
 for which operations and lookups take which kinds);
 .Fn dq_resolve_errno_allowed_ev
-is the errno allow-list of this event
-.Er ( ENOTCAPABLE
+is the errno set of this event
+.Pq Va drs_errset
+with the context rules: the
+.Xr open 2
+errnos only some flags produce, and
+.Er ENOTCAPABLE
 only for a
 .Dv DQ_RF_STRICTREL ,
 .Dv DQ_RF_BENEATH
 or
 .Dv DQ_RF_RINROOT
-lookup).
+lookup.
 .Fn dq_event_resolve_ext
 is
 .Fn dq_event_resolve

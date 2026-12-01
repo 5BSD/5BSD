@@ -19,6 +19,12 @@
 #                                             (FUNC_dqimpl) tests and may
 #                                             transform, for sign-off (D157)
 #   SLOT     file function slot pointer       a slot the intent declares
+#   ERRSET   file function errset             the errno set an entry point
+#                                             names (dq_intent_errset, D191);
+#                                             every MARK of DQ_ROP_STAT,
+#                                             DQ_ROP_SETATTR or
+#                                             DQ_ROP_INTERNAL needs one in
+#                                             its function, else FLAG
 #   CONSULT  file function op class           dqres_consult_sun,
 #                                             dqres_consult_socket; and
 #                                             the served-start choke
@@ -265,6 +271,12 @@ scan()
 				r = r "?"
 			return (r)
 		}
+		/dq_intent_errset\(/ && !/^dq_intent_errset/ && fn != "" {
+			es = $0
+			sub(/.*dq_intent_errset\([^,]*,[ \t]*/, "", es)
+			sub(/\).*/, "", es)
+			printf("Y\t%s\t%s\t%s\n", file, fn, es)
+		}
 		/dq_intent_enter(_served)?\(/ && !/^dq_intent_enter/ && \
 		    fn != "dq_intent_enter_served" { me = 1; mel = "" }
 		me { mel = mel $0 }
@@ -433,6 +445,7 @@ generate()
 		    "+" $4 "+") == 0)
 			xf[$2 "\t" $3] = xf[$2 "\t" $3] \
 			    (xf[$2 "\t" $3] == "" ? "" : "+") $4
+		if ($1 == "Y") errset[$2 "\t" $3] = 1
 		if ($1 == "F" && $3 ~ /_dqimpl$/) {
 			b = $3; sub(/_dqimpl$/, "", b); wrapped[b] = 1
 		}
@@ -514,6 +527,8 @@ generate()
 		    ((($2 "\t" $3 "_dqimpl") in xf) ? xf[$2 "\t" $3 "_dqimpl"] : \
 		    "-")
 		bad = ($6 != "PASS") != (comp != "-")
+		if ($4 ~ /^DQ_ROP_(STAT|SETATTR|INTERNAL)$/ && !(k in errset))
+			bad = 1
 		if (!bad && comp != "-")
 			bad = !((k in order) && order[k] == 1) ||
 			    unhandled($2, comp, $6)
@@ -525,6 +540,7 @@ generate()
 		mserved[$2 "\t" $3] = 1
 	}
 	$1 == "S" { printf("SLOT\t%s\t%s\t%s\t%s\n", $2, $3, $4, $5) }
+	$1 == "Y" { printf("ERRSET\t%s\t%s\t%s\n", $2, $3, $4) }
 	$1 == "C" { printf("CONSULT\t%s\t%s\t%s\t%s\n", $2, $3, $4, $5) }
 	$1 == "N" && $4 == "UIO_USERSPACE" {
 		c = cover($2, $3, $5)

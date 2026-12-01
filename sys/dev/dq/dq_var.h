@@ -109,6 +109,7 @@
 #include <sys/fdswap.h>
 
 #include <dev/dq/dq.h>
+#include <dev/dq/dq_errsets.h>
 
 MALLOC_DECLARE(M_DQ);
 
@@ -141,6 +142,19 @@ SDT_PROBE_DECLARE(dq, , , quota__wait);
 SDT_PROBE_DECLARE(dq, , , wait__full);
 SDT_PROBE_DECLARE(dq, , , wait__abandon);
 SDT_PROBE_DECLARE(dq, , , postop__attr);
+/*
+ * dq:::abi-violation(q, op, kind, value): an answer a FreeBSD kernel could
+ * not give (unix-illusion rev 8 2.2, 2.4).  ERRNO: an errno outside the
+ * event's set, the requester got EIO (value: the errno); IDENT, LOCK:
+ * the reply (or SETIDENT or MINT, op 0) was refused EINVAL and an event stays in
+ * flight (value: the DQ_REASON_*).
+ */
+#define	DQ_ABI_ERRNO		1
+#define	DQ_ABI_IDENT		2
+#define	DQ_ABI_LOCK		3
+SDT_PROBE_DECLARE(dq, , , abi__violation);
+/* dq:::implied-setattr(q, o, errno): D195's set-id clearing failed. */
+SDT_PROBE_DECLARE(dq, , , implied__setattr);
 
 /* dq:::quota-wait's quota (args: queue, event, DQ_QUOTA_*, errno). */
 #define	DQ_QUOTA_OBJECT		1	/* kern.dq.max_inflight_per_object */
@@ -653,6 +667,12 @@ void	dq_data_rele(struct dq_data *dd);
  */
 #define	DQ_POST_FAULT		0x4
 /*
+ * DQ_POST_UNINTR (D195): wait as a local file system does whatever
+ * DQ_PF_INTR says: the kernel's own set-id clearing after a write, which
+ * no signal of the writer may cut short.
+ */
+#define	DQ_POST_UNINTR		0x8
+/*
  * How a requester waits (D192).  UNINTR: no signal ends the wait, only
  * the answer, the deadline, SIGKILL or the process exiting (a local file
  * system's I/O wait); CATCH: a signal ends it with EINTR or ERESTART (an
@@ -722,9 +742,10 @@ struct dqres_binding;
 void	dq_resolve_init(void);
 bool	dq_resolve_errno_allowed(uint32_t rop, int error);
 bool	dq_resolve_errno_allowed_ev(const struct dq_resolve_body *rb, int error);
-int	dq_resolve_reply_validate(const struct dq_event_k *ev, int rerrno,
-	    const void *buf, size_t len);
-bool	dq_resolve_reply_errno_allowed(const struct dq_event_k *ev, int error);
+int	dq_resolve_reply_validate(struct dq_queue *q,
+	    const struct dq_event_k *ev, int rerrno, const void *buf, size_t len);
+bool	dq_resolve_reply_errno_allowed(struct dq_queue *q,
+	    const struct dq_event_k *ev, int error);
 /*
  * A RESOLVE reply's own work (M11): an FD answer's object, minted before
  * the lock and linked under it, and where its id was written; a SWAP
@@ -905,7 +926,10 @@ int	dq_policy_validate_kind(u_int kind, const struct dq_policy *pol,
 	    int *reason);
 bool	dq_path_normalized(const char *path, size_t len);
 int	dq_object_ident_check(struct dq_object *o,
+	    const struct dq_ident_file *ident, int *reasonp);
+int	dq_ident_sibling_check(struct dq_queue *q,
 	    const struct dq_ident_file *ident);
+void	dq_queue_abi_refuse(struct dq_queue *q, uint32_t op, int reason);
 int	dq_file_object_setattr(struct file *fp, struct dq_setattr_body *sb,
 	    struct ucred *cred, struct thread *td);
 int	dq_file_target(struct file *fp, char **targetp, size_t *lenp);
@@ -938,7 +962,6 @@ int	dq_dir_readdir(struct file *fp, struct dq_object *o, struct uio *uio,
 	    off_t *basep, struct thread *td);
 int	dq_readdir_reply_validate(const struct dq_event_k *ev, int rerrno,
 	    const void *buf, size_t len);
-bool	dq_readdir_errno_allowed(int error);
 
 /* dq_observer.c */
 extern const struct fileops dq_observer_fileops;

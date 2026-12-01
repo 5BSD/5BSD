@@ -2204,7 +2204,11 @@ ATF_TC_BODY(swap_excl_exlock_third_locker, tc)
 	 * A created file without the supervisor's lock is refused: a third
 	 * locker could come between the creation and the program's lock
 	 * (its exclusive lock waited for one; base never waits here,
-	 * F_FIRSTOPEN).  The supervisor then answers EAGAIN, at once.
+	 * F_FIRSTOPEN).  This supervisor then answers EAGAIN, at once,
+	 * which no blocking open(2) can return (D191's context rule: only
+	 * O_NONBLOCK with O_EXLOCK or O_SHLOCK): the program gets EIO.  A
+	 * conforming supervisor locks what it creates before it answers
+	 * (below), or answers FD and lets the open's own lock wait.
 	 */
 	pin_reset();
 	pin.fallback_errno = EAGAIN;
@@ -2213,7 +2217,7 @@ ATF_TC_BODY(swap_excl_exlock_third_locker, tc)
 	pin_join();
 	ATF_CHECK_EQ(EFTYPE, pin.reply_err);
 	ATF_CHECK_EQ(-1, res.r[0].rv);
-	ATF_CHECK_EQ(EAGAIN, res.r[0].err);
+	ATF_CHECK_EQ(EIO, res.r[0].err);
 	ATF_CHECK_MSG(res.size < 1300, "the open took %jd ms",
 	    (intmax_t)res.size);
 	dqt_fini(&x.c);

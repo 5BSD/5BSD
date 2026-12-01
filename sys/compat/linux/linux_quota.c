@@ -70,6 +70,7 @@ linux_quotactl(struct thread *td, struct linux_quotactl_args *args)
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (linux_quotactl_dqimpl(td, args));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_USER);
+	dq_intent_errset(&dqi, DQ_ES_QUOTACTL);
 	dq_intent_slot(&dqi, 0, args->special, UIO_USERSPACE, AT_FDCWD);
 	dqerror = linux_quotactl_dqimpl(td, args);
 	dq_intent_leave(td, &dqi);

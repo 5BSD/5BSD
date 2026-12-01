@@ -4732,6 +4732,7 @@ nfsrv_v4rootexport(void *argp, struct ucred *cred, struct thread *p)
 		 */
 		/* nfssvc(2): the v4 root export path (class 2). */
 		dq_intent_enter(p, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+		dq_intent_errset(&dqi, DQ_ES_NFSSVC);
 		dq_intent_slot(&dqi, 0, nfsexargp->fspec, UIO_USERSPACE,
 		    AT_FDCWD);
 		NDINIT(&nd, LOOKUP, FOLLOW, UIO_USERSPACE, nfsexargp->fspec);

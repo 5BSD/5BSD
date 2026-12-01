@@ -324,6 +324,7 @@ sys_acct(struct thread *td, struct acct_args *uap)
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (sys_acct_dqimpl(td, uap));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+	dq_intent_errset(&dqi, DQ_ES_ACCT);
 	dq_intent_slot(&dqi, 0, uap->path, UIO_USERSPACE, AT_FDCWD);
 	dqerror = sys_acct_dqimpl(td, uap);
 	dq_intent_leave(td, &dqi);

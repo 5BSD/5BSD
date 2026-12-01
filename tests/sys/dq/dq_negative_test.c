@@ -220,7 +220,7 @@ ATF_TC_BODY(mint_reasons_identity, tc)
 	id->di_statfs.ds_namemax = 0;
 	expect_reason(&f, id, &f.pol, DQ_REASON_NAMEMAX, "namemax 0");
 
-	/* DQ_REASON_MODE, TYPE, SETID */
+	/* DQ_REASON_MODE, TYPE (set-id bits: accepted, D195) */
 	*id = f.ident;
 	id->di_mode = S_IFREG | 0644 | 0200000;
 	expect_reason(&f, id, &f.pol, DQ_REASON_MODE, "mode bits outside");
@@ -231,11 +231,14 @@ ATF_TC_BODY(mint_reasons_identity, tc)
 	id->di_mode = S_IFCHR | 0644;
 	expect_reason(&f, id, &f.pol, DQ_REASON_TYPE, "character device type");
 	*id = f.ident;
+	/* D195: set-id bits are presented, never honoured. */
 	id->di_mode = S_IFREG | S_ISUID | 0755;
-	expect_reason(&f, id, &f.pol, DQ_REASON_SETID, "setuid");
+	ATF_CHECK_EQ(0, dq_mint_file(f.c.q, id, &f.pol, &object, &fd, NULL));
+	(void)close(fd);
 	*id = f.ident;
 	id->di_mode = S_IFREG | S_ISGID | 0755;
-	expect_reason(&f, id, &f.pol, DQ_REASON_SETID, "setgid");
+	ATF_CHECK_EQ(0, dq_mint_file(f.c.q, id, &f.pol, &object, &fd, NULL));
+	(void)close(fd);
 	/* The sticky bit is an ordinary permission bit. */
 	*id = f.ident;
 	id->di_mode = S_IFREG | S_ISVTX | 0644;

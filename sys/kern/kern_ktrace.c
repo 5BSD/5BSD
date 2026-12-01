@@ -1268,6 +1268,7 @@ sys_ktrace(struct thread *td, struct ktrace_args *uap)
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (sys_ktrace_dqimpl(td, uap));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+	dq_intent_errset(&dqi, DQ_ES_KTRACE);
 	dq_intent_slot(&dqi, 0, uap->fname, UIO_USERSPACE, AT_FDCWD);
 	dqerror = sys_ktrace_dqimpl(td, uap);
 	dq_intent_leave(td, &dqi);

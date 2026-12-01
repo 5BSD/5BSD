@@ -43,13 +43,16 @@
  * reports; the kernel accepts this one only.  2 (D184): the RESOLVE body
  * grew from 96 to 112 bytes and moved its strings (drs_root,
  * drs_rootpathlen, the served root's path), which a version-1 controller
- * would misparse.
+ * would misparse.  The unix-illusion rev 8 2.3 growth to 128 bytes is
+ * made in place under the same number: the owner's rule of 2026-11-15,
+ * no version bumps of any kind before 5BSD 1.0, ABIs change in place.
  */
 #define	DQ_API_VERSION		2
 
 #define	DQ_PATH_MAX		1024	/* presented path, NUL included */
 #define	DQ_MNAMELEN		1024	/* == MNAMELEN, sys/mount.h */
 #define	DQ_MFSNAMELEN		16	/* == MFSNAMELEN */
+#define	DQ_NGROUPS_MAX		1023	/* == NGROUPS_MAX, sys/syslimits.h */
 
 /*
  * Kinds (design 7.3).  Stage 1a serves DQ_KIND_FILE; stage 1c-iii-b adds
@@ -196,7 +199,8 @@ struct dq_ident_file {
 	uint64_t	di_gen;			/* st_gen */
 	uint64_t	di_filerev;		/* st_filerev */
 	uint32_t	di_mode;		/* S_IFMT bits match the kind;
-						   S_ISUID|S_ISGID rejected */
+						   set-id bits may be presented,
+						   never honoured (D195) */
 	uint32_t	di_nlink;
 	uint32_t	di_uid;
 	uint32_t	di_gid;
@@ -473,6 +477,14 @@ struct dq_setattr_body {
 #define	DQ_SETATTR_ATIME_NOW	0x00000200	/* RESOLVE: UTIME_NOW, the
 						   kernel's time is in dsa_atime */
 #define	DQ_SETATTR_MTIME_NOW	0x00000400
+#define	DQ_SETATTR_F_IMPLIED	0x00000800	/* object SETATTR (D195): the
+						   kernel clears the set-id bits
+						   after a write or with a chown;
+						   with DQ_SETATTR_MODE it means
+						   "clear S_ISUID|S_ISGID from the
+						   current mode" (relative, as
+						   ffs_write); dsa_mode is the
+						   kernel's view, informative */
 /*
  * dsa_priv (RESOLVE SETATTR/TRUNCATE, 1c-iii): the privileges the kernel
  * evaluated on the requester's credential for this operation only (chmod:
@@ -618,6 +630,19 @@ enum dq_reason {
 	DQ_REASON_FLAGS,	/* dm_flags unknown, or DQ_MINT_F_WRITE without
 				   dp_write == DQ_EVENT */
 	DQ_REASON_TARGET,	/* a bad symlink target or REAL path (1c-iii) */
+	/* Structural validity (unix-illusion rev 8 2.4, D191). */
+	DQ_REASON_IDENT,	/* di_dev, di_ino, di_gen or ds_fsid changed for
+				   a live object (N3), or a live object of the
+				   same (dev, ino, gen) has another type or
+				   fsid (A1) */
+	DQ_REASON_OWNER,	/* di_uid or di_gid is (uid_t)-1 (VNOVAL) */
+	DQ_REASON_STFLAGS,	/* di_flags outside the settable flags */
+	DQ_REASON_NLINK,	/* di_nlink 0 for an existing name */
+	DQ_REASON_STATFS,	/* an impossible statfs (free > total, a zero
+				   block or I/O size, namemax > NAME_MAX, no
+				   type name) */
+	DQ_REASON_LOCK,		/* a GETLK answer that does not overlap or
+				   conflict with the request (N4) */
 };
 
 /*
@@ -709,7 +734,7 @@ struct dq_stats {
  * program built against another size fails cleanly.
  */
 #define	DQ_STATS2_WORDS		50	/* the size in words: 400 bytes */
-#define	DQ_STATS2_USED		43	/* the words before ds2_reserved */
+#define	DQ_STATS2_USED		44	/* the words before ds2_reserved */
 #define	DQ_STATS2_RESERVED	(DQ_STATS2_WORDS - DQ_STATS2_USED)
 struct dq_stats2 {
 	uint32_t	ds2_size;		/* sizeof(struct dq_stats2) */
@@ -769,8 +794,10 @@ struct dq_stats2 {
 	uint64_t	ds2_resolve_exdev;	/* refused EXDEV with no event
 						   (1c-iii-b/c) */
 	uint64_t	ds2_readdirs;		/* READDIR events (1c-iii-b) */
-	uint64_t	ds2_reserved_abi;	/* reserved: ds2_abi_data
-						   (Unix-illusion rev 8 0.3) */
+	uint64_t	ds2_abi_data;		/* answers refused as impossible
+						   for a kernel: an identity, a
+						   statfs or a lock outside the
+						   structure rules (rev 8 2.4) */
 	uint64_t	ds2_full_waits;		/* waited posts that waited for a
 						   slot of a full queue */
 	uint64_t	ds2_standing_pass;	/* lookups a standing rule passed,
@@ -780,6 +807,10 @@ struct dq_stats2 {
 	uint64_t	ds2_reserved_notes;	/* reserved: ds2_notes_raised */
 	uint64_t	ds2_quota_waiters;	/* gauge: waited posts in a wait
 						   for an in-flight quota now */
+	uint64_t	ds2_implied_failed;	/* the set-id clearing SETATTR of
+						   a write or chown (D195) was
+						   refused or expired: the bits
+						   stayed */
 	uint64_t	ds2_reserved[DQ_STATS2_RESERVED];	/* 0 */
 };
 
@@ -900,7 +931,94 @@ struct dq_resolve_body {
 						   0 (D184) */
 	uint32_t	drs_rootpathlen;	/* its path, the 5th string */
 	uint32_t	drs_pad2;		/* 0 */
+	/* Unix-illusion rev 8 2.3: appended once, 112 -> 128 bytes. */
+	uint32_t	drs_errset;		/* DQ_ES_*: the errnos this event's
+						   system call can return (D191) */
+	uint32_t	drs_ngroups;		/* 0 (ux-6: the supplementary
+						   groups, <= DQ_NGROUPS_MAX) */
+	uint32_t	drs_priv;		/* 0 (ux-6: DQ_SAPRIV_*) */
+	uint32_t	drs_groupoff;		/* 0 (ux-6: the group array's
+						   offset from the body) */
 };
+
+/*
+ * The largest RESOLVE record (rev 8 2.3): the header, the body, five
+ * strings of at most DQ_PATH_MAX bytes each with its NUL (path, path2,
+ * the two start hints and the served root) padded to 8, a SETATTR body,
+ * and room for DQ_NGROUPS_MAX group ids (ux-6).  A controller reading
+ * with a buffer of at least this many bytes never gets ENOBUFS for a
+ * RESOLVE event (dq(4), Reading the queue).
+ */
+#define	DQ_RESOLVE_EVENT_MAX						\
+	(sizeof(struct dq_event) +					\
+	__align_up(sizeof(struct dq_resolve_body) + 5 * DQ_PATH_MAX, 8) + \
+	sizeof(struct dq_setattr_body) +				\
+	__align_up(DQ_NGROUPS_MAX * sizeof(uint32_t), 8))
+
+/*
+ * Errno sets (drs_errset, D191): which errnos a reply may carry, one set
+ * per system call, from sys/dev/dq/dq_errsets_audit.txt (dq_errsets.h is
+ * generated from it).  1-63 name lookups, 64 and up object operations.
+ * The values are ABI.
+ */
+#define	DQ_ES_OPEN		1
+#define	DQ_ES_STAT		2
+#define	DQ_ES_STATFS		3
+#define	DQ_ES_PATHCONF		4
+#define	DQ_ES_ACCESS		5
+#define	DQ_ES_READLINK		6
+#define	DQ_ES_REALPATH		7
+#define	DQ_ES_GETFH		8
+#define	DQ_ES_UNLINK		9
+#define	DQ_ES_RMDIR		10
+#define	DQ_ES_RENAME		11
+#define	DQ_ES_LINK		12
+#define	DQ_ES_SYMLINK		13
+#define	DQ_ES_MKDIR		14
+#define	DQ_ES_MKNOD		15
+#define	DQ_ES_MKFIFO		16
+#define	DQ_ES_CHMOD		17
+#define	DQ_ES_CHOWN		18
+#define	DQ_ES_CHFLAGS		19
+#define	DQ_ES_UTIMES		20
+#define	DQ_ES_TRUNCATE		21
+#define	DQ_ES_EXECVE		22
+#define	DQ_ES_CONNECT		23
+#define	DQ_ES_BIND		24
+#define	DQ_ES_SOCKET		25
+#define	DQ_ES_SOCKETPAIR	26
+#define	DQ_ES_CHDIR		27
+#define	DQ_ES_CHROOT		28
+#define	DQ_ES_INOTIFY		29
+#define	DQ_ES_EXTATTR		30
+#define	DQ_ES_ACL		31
+#define	DQ_ES_REVOKE		32
+#define	DQ_ES_INTERNAL		33	/* a kernel consumer's lookup with
+						   no set of its own */
+#define	DQ_ES_KTRACE		34
+#define	DQ_ES_ACCT		35
+#define	DQ_ES_SWAPON		36	/* swapon(2), swapoff(2) */
+#define	DQ_ES_KLDLOAD		37
+#define	DQ_ES_MOUNT		38	/* mount(2), nmount(2) */
+#define	DQ_ES_UNMOUNT		39
+#define	DQ_ES_QUOTACTL		40
+#define	DQ_ES_JAIL		41
+#define	DQ_ES_UNDELETE		42
+#define	DQ_ES_MAC		43	/* __mac_get_path, __mac_set_path */
+#define	DQ_ES_AUDITCTL		44
+#define	DQ_ES_NFSSVC		45
+#define	DQ_ES_VERIEXEC		46
+#define	DQ_ES_EXTATTRCTL	47
+#define	DQ_ES_READ		64
+#define	DQ_ES_GETATTR		65
+#define	DQ_ES_WRITE		66
+#define	DQ_ES_SETATTR		67
+#define	DQ_ES_FSYNC		68
+#define	DQ_ES_FALLOCATE		69
+#define	DQ_ES_FSPACECTL		70
+#define	DQ_ES_LOCK		71
+#define	DQ_ES_IOCTL		72
+#define	DQ_ES_READDIR		73
 #define	DQ_RACCEPT(k)		(1u << (k))
 
 /* Operations (drs_op). */
@@ -1446,7 +1564,13 @@ _Static_assert(sizeof(struct dq_stats2) == DQ_STATS2_WORDS * 8 &&
 _Static_assert(sizeof(struct dq_stats2) == 400, "dq_stats2");
 _Static_assert(sizeof(struct dq_queue_flags) == 16, "dq_queue_flags");
 _Static_assert(sizeof(struct dq_push_args) == 40, "dq_push_args");
-_Static_assert(sizeof(struct dq_resolve_body) == 112, "dq_resolve_body");
+_Static_assert(sizeof(struct dq_resolve_body) == 128, "dq_resolve_body");
+_Static_assert(__offsetof(struct dq_resolve_body, drs_errset) == 112 &&
+    __offsetof(struct dq_resolve_body, drs_ngroups) == 116 &&
+    __offsetof(struct dq_resolve_body, drs_priv) == 120 &&
+    __offsetof(struct dq_resolve_body, drs_groupoff) == 124,
+    "dq_resolve_body: the unix-illusion rev 8 2.3 fields are appended");
+_Static_assert(DQ_RESOLVE_EVENT_MAX == 9528, "DQ_RESOLVE_EVENT_MAX");
 _Static_assert(__offsetof(struct dq_resolve_body, drs_root) == 96 &&
     __offsetof(struct dq_resolve_body, drs_rootpathlen) == 104 &&
     __offsetof(struct dq_resolve_body, drs_pad2) == 108,
@@ -1475,7 +1599,8 @@ _Static_assert(__offsetof(struct dq_standing_rule, dqs_id) == 32 &&
 _Static_assert(__offsetof(struct dq_stats2, ds2_full_waits) == 304 &&
     __offsetof(struct dq_stats2, ds2_standing_pass) == 312 &&
     __offsetof(struct dq_stats2, ds2_quota_waiters) == 336 &&
-    __offsetof(struct dq_stats2, ds2_reserved) == 344,
+    __offsetof(struct dq_stats2, ds2_implied_failed) == 344 &&
+    __offsetof(struct dq_stats2, ds2_reserved) == 352,
     "dq_stats2: the counters, then the reserved words");
 _Static_assert(sizeof(struct dq_readdir_body) == 16, "dq_readdir_body");
 _Static_assert(sizeof(struct dq_execguard_bind) == 16, "dq_execguard_bind");

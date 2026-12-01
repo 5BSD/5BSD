@@ -236,6 +236,7 @@ linux_kern_statat_id(struct thread *td, int flag, int fd, const char *path,
 		    pathseg, sbp, mntid));
 	dq_intent_enter_served(td, &dqi, DQ_ROP_STAT, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_ATTR));
+	dq_intent_errset(&dqi, DQ_ES_STAT);
 	dq_intent_slot(&dqi, 0, path, pathseg, fd);
 	dqerror = linux_kern_statat_id_dqimpl(td, flag, fd, path, pathseg,
 	    sbp, mntid);

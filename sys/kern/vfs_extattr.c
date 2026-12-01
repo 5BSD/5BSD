@@ -192,6 +192,7 @@ sys_extattrctl(struct thread *td, struct extattrctl_args *uap)
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (sys_extattrctl_dqimpl(td, uap));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+	dq_intent_errset(&dqi, DQ_ES_EXTATTRCTL);
 	dq_intent_slot(&dqi, 0, uap->path, UIO_USERSPACE, AT_FDCWD);
 	/*
 	 * The attribute backing file is optional and is looked up first, on

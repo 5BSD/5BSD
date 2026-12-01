@@ -239,14 +239,12 @@ child_unpriv(void *arg, void *result)
 	BOTH(r, fchflags(_fd, SF_ARCHIVED));	/* system flag: EPERM */
 	BOTH(r, fchown(_fd, 0, -1));		/* give away: EPERM */
 	BOTH(r, fchown(_fd, -1, 0));		/* foreign group: EPERM */
+	BOTH(r, fchmod(_fd, 04600));		/* the owner's set-uid (D195) */
 	BOTH(r, fchmod(_fd, 0600));		/* allowed */
 	BOTH(r, futimens(_fd, NULL));		/* allowed */
 	(void)fstat(a->sfd, &r->sst);
 	(void)fstat(a->ofd, &r->ost);
-	/* Served only: the kernel's own refusals. */
-	r->p[r->n].s.rv = fchmod(a->sfd, 04600);
-	r->p[r->n].s.err = errno;
-	r->n++;
+	/* Served only: the kernel's own refusal. */
 	r->p[r->n].s.rv = fchflags(a->sfd, 0x00400000 | 0x40000000);
 	r->p[r->n].s.err = errno;
 	r->n++;
@@ -257,8 +255,9 @@ ATF_TC_HEAD(owner_unprivileged, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "the owner without privilege: sticky "
 	    "EFTYPE, a system flag EPERM, giving the file or its group away "
-	    "EPERM, chmod and utimes(NULL) served; set-id bits EPERM (I3) and "
-	    "unknown flags EOPNOTSUPP, refused by the kernel");
+	    "EPERM, chmod (set-uid included, ufs_chmod's rule: D195) and "
+	    "utimes(NULL) served; unknown flags EOPNOTSUPP, refused by the "
+	    "kernel");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(owner_unprivileged, tc)
@@ -275,20 +274,19 @@ ATF_TC_BODY(owner_unprivileged, tc)
 	memset(&r, 0, sizeof(r));
 	dqt_run_child(child_unpriv, &a, &r, sizeof(r));
 	ATF_REQUIRE_EQ_MSG(0, r.failed, "setuid: %s", strerror(r.failed));
-	for (i = 0; i < 6; i++)
+	for (i = 0; i < 7; i++)
 		check_pair(&r, i, "unprivileged owner");
 	ATF_CHECK_EQ(EFTYPE, r.p[0].s.err);
 	ATF_CHECK_EQ(EPERM, r.p[1].s.err);
 	ATF_CHECK_EQ(EPERM, r.p[2].s.err);
 	ATF_CHECK_EQ(EPERM, r.p[3].s.err);
+	ATF_CHECK_EQ(0, r.p[4].s.rv);
 	check_attrs(&r.sst, &r.ost, false);
-	ATF_CHECK_EQ(-1, r.p[6].s.rv);
-	ATF_CHECK_EQ(EPERM, r.p[6].s.err);
 	ATF_CHECK_EQ(-1, r.p[7].s.rv);
 	ATF_CHECK_EQ(EOPNOTSUPP, r.p[7].s.err);
-	/* Only the two allowed calls reached the controller. */
+	/* Only the three allowed calls reached the controller. */
 	dqt_lock(&f.c);
-	ATF_CHECK_EQ(2, f.c.events[DQ_OP_SETATTR]);
+	ATF_CHECK_EQ(3, f.c.events[DQ_OP_SETATTR]);
 	ATF_CHECK((f.o->last_setattr.dsa_mask & DQ_SETATTR_F_UTIMES_NULL) != 0);
 	dqt_unlock(&f.c);
 	dqt_fixture_fini(&f);

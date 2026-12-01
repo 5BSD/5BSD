@@ -22,6 +22,8 @@
 #define	DQ_WANT_PC_NAMES
 #include "libdq.h"
 
+#include <dev/dq/dq_errsets.h>
+
 #include <capability.h>
 
 /*
@@ -641,87 +643,35 @@ dq_event_reply_record(const struct dq_event *ev,
 }
 
 /*
- * N5: the kernel's per-operation allow-list, mirrored so a controller can
- * see which of its errnos reach the requester as themselves.
+ * N5, D191: the kernel's errno sets (<dev/dq/dq_errsets.h>, generated from
+ * the kernel's audit file), so a controller can see which of its errnos
+ * reach the requester as themselves.  For an object operation, its set;
+ * for DQ_OP_RESOLVE, whether some lookup's set has it (the event decides:
+ * dq_resolve_errno_allowed_ev).  EINTR is the kernel's alone (D193).
  */
 int
 dq_reply_errno_allowed(uint32_t op, int error)
 {
+	uint32_t es;
 
 	if (error == 0)
 		return (1);
-	/* The kernel's alone: a controller never answers it (D193). */
-	if (error == EINTR)
+	if (op == DQ_OP_RESOLVE) {
+		for (es = 1; es < DQ_ES_READ; es++)
+			if (dq_errset_allows(es, error))
+				return (1);
 		return (0);
-	switch (op) {
-	case DQ_OP_WRITE:
-	case DQ_OP_WRITE_ASYNC:
-		return (error == EIO || error == ENOSPC || error == EDQUOT ||
-		    error == EFBIG || error == EACCES || error == EPERM ||
-		    error == EROFS || error == EAGAIN ||
-		    error == ENXIO || error == EINVAL || error == ESTALE);
-	case DQ_OP_SETATTR:
-		return (error == EPERM || error == EROFS || error == EINVAL ||
-		    error == EOPNOTSUPP || error == EIO || error == EFBIG ||
-		    error == EDQUOT || error == ENOSPC || error == EACCES ||
-		    error == ESTALE);
-	case DQ_OP_FSYNC:
-		return (error == EIO || error == EINVAL || error == ENOSPC ||
-		    error == EDQUOT || error == ESTALE);
-	case DQ_OP_FALLOCATE:
-		return (error == ENOSPC || error == EFBIG || error == EINVAL ||
-		    error == EIO || error == EOPNOTSUPP || error == EDQUOT);
-	case DQ_OP_FSPACECTL:
-		return (error == ENOSPC || error == EFBIG || error == EINVAL ||
-		    error == EIO || error == EOPNOTSUPP || error == ENODEV);
-	case DQ_OP_LOCK:
-		return (error == EAGAIN || error == EDEADLK || error == ENOLCK ||
-		    error == EINVAL || error == EIO);
-	case DQ_OP_IOCTL:
-		return (error == ENOTTY || error == EINVAL || error == EIO ||
-		    error == EPERM || error == EACCES || error == ENXIO);
-	case DQ_OP_READDIR:
-		return (error == EIO || error == ENOENT || error == EACCES ||
-		    error == EINVAL || error == ENOTDIR || error == ESTALE ||
-		    error == EINTEGRITY);
-	case DQ_OP_RESOLVE:
-		/* Allowed for some RESOLVE op (dq_resolve_errno_allowed). */
-		return (dq_resolve_errno_allowed(DQ_ROP_OPEN, error) ||
-		    dq_resolve_errno_allowed(DQ_ROP_SOCKET, error));
-	default:
-		return (1);
 	}
+	es = dq_errset_of_op(op);
+	return (es == 0 ? error != EINTR : dq_errset_allows(es, error));
 }
 
-/* The kernel's RESOLVE list per resolve op (dev/dq dq_resolve.c). */
+/* The default set of a lookup operation (the kernel's dq_intent_enter). */
 int
 dq_resolve_errno_allowed(uint32_t rop, int error)
 {
 
-	if (rop == DQ_ROP_SOCKET || rop == DQ_ROP_SOCKETPAIR) {
-		switch (error) {
-		case EPERM: case EACCES: case EAFNOSUPPORT:
-		case EPROTONOSUPPORT: case EPROTOTYPE: case EOPNOTSUPP:
-		case ENOBUFS: case EMFILE: case ENFILE:
-			return (1);
-		default:
-			return (0);
-		}
-	}
-	switch (error) {
-	case EPERM: case ENOENT: case EIO: case ENXIO: case E2BIG:
-	case ENOEXEC: case EACCES: case EBUSY: case EEXIST: case EXDEV:
-	case ENODEV: case ENOTDIR: case EISDIR: case EINVAL: case ETXTBSY:
-	case EFBIG: case ENOSPC: case EROFS: case EMLINK: case EAGAIN:
-	case ENAMETOOLONG: case ENOTEMPTY: case ELOOP: case EDQUOT:
-	case ESTALE: case EOPNOTSUPP: case EAFNOSUPPORT:
-	case EPROTONOSUPPORT: case EADDRINUSE: case EADDRNOTAVAIL:
-	case ECONNREFUSED: case EPROTOTYPE: case EFTYPE: case EAUTH:
-	case ENOATTR: case EINTEGRITY:
-		return (1);
-	default:
-		return (0);
-	}
+	return (dq_errset_allows(dq_errset_of_rop(rop), error));
 }
 
 int
@@ -1452,16 +1402,14 @@ dq_resolve_accepts(const struct dq_resolve_body *rb, uint32_t kind)
 	return (kind < 32 && (rb->drs_accept & DQ_RACCEPT(kind)) != 0);
 }
 
+/* The event's own set and context rules, as the kernel checks them. */
 int
 dq_resolve_errno_allowed_ev(const struct dq_resolve_body *rb, int error)
 {
 
-	if (error == ENOTCAPABLE)
-		return (rb->drs_op != DQ_ROP_SOCKET &&
-		    rb->drs_op != DQ_ROP_SOCKETPAIR &&
-		    (rb->drs_rflags & (DQ_RF_STRICTREL | DQ_RF_BENEATH |
-		    DQ_RF_RINROOT | DQ_RF_STRICTREL2 | DQ_RF_BENEATH2)) != 0);
-	return (dq_resolve_errno_allowed(rb->drs_op, error));
+	/* The controller knows its starts' kinds; this is the upper bound. */
+	return (dq_errset_event_allows(rb->drs_op, rb->drs_errset,
+	    rb->drs_mode, rb->drs_rflags, 1, error));
 }
 
 int

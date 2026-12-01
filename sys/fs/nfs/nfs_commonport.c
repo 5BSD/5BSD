@@ -242,6 +242,7 @@ nfsrv_lookupfilename(struct nameidata *ndp, char *fname, NFSPROC_T *p __unused)
 
 	/* nfssvc(2): an export path for the NFS server (class 2). */
 	dq_intent_enter(curthread, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+	dq_intent_errset(&dqi, DQ_ES_NFSSVC);
 	dq_intent_slot(&dqi, 0, fname, UIO_USERSPACE, AT_FDCWD);
 	NDINIT(ndp, LOOKUP, FOLLOW | LOCKLEAF, UIO_USERSPACE, fname);
 	error = namei(ndp);

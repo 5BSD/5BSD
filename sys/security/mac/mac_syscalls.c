@@ -637,6 +637,7 @@ kern___mac_get_path(struct thread *td, const char *path_p, struct mac *mac_p,
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (kern___mac_get_path_dqimpl(td, path_p, mac_p, follow));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_USER);
+	dq_intent_errset(&dqi, DQ_ES_MAC);
 	dq_intent_slot(&dqi, 0, path_p, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern___mac_get_path_dqimpl(td, path_p, mac_p, follow);
 	dq_intent_leave(td, &dqi);
@@ -824,6 +825,7 @@ kern___mac_set_path(struct thread *td, const char *path_p, struct mac *mac_p,
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (kern___mac_set_path_dqimpl(td, path_p, mac_p, follow));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_USER);
+	dq_intent_errset(&dqi, DQ_ES_MAC);
 	dq_intent_slot(&dqi, 0, path_p, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern___mac_set_path_dqimpl(td, path_p, mac_p, follow);
 	dq_intent_leave(td, &dqi);

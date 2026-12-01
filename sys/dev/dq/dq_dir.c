@@ -33,20 +33,6 @@
 #include <dev/dq/dq_kern.h>
 #include <dev/dq/dq_var.h>
 
-/* The errnos a READDIR reply may carry (dq(4)); anything else is EIO. */
-bool
-dq_readdir_errno_allowed(int error)
-{
-
-	switch (error) {
-	case EIO: case ENOENT: case EACCES: case EINVAL: case ENOTDIR:
-	case ESTALE: case EINTEGRITY:
-		return (true);
-	default:
-		return (false);
-	}
-}
-
 static bool
 dq_dirent_type_known(uint8_t type)
 {

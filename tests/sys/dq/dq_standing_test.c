@@ -296,6 +296,48 @@ rule_init(struct dq_standing_rule *r, const char *path, uint32_t ops)
 	DQT_CHECK_REFUSED(ioctl((q), DQ_IOC_STANDING_ADD, (r)), (want));\
 } while (0)
 
+/*
+ * errno_rule_by_ops (D191): an ERRNO rule's errno is checked at the add
+ * against the default errno sets of the operations it covers: ENOTEMPTY
+ * for rmdir, EBUSY for unlink and ENOEXEC for execve are accepted
+ * whatever open(2)'s set holds; ENOTEMPTY for stat alone, which no
+ * stat(2), statfs(2) or pathconf(2) returns, is refused (rev 8 2.10 #4).
+ * (rename and link take no rules.)
+ */
+DQ_TC(errno_rule_by_ops);
+ATF_TC_BODY(errno_rule_by_ops, tc)
+{
+	static const struct {
+		uint32_t	 ops;
+		int		 error;
+		const char	*what;
+	} ok[] = {
+		{ OP(RMDIR), ENOTEMPTY, "rmdir ENOTEMPTY" },
+		{ OP(UNLINK), EBUSY, "unlink EBUSY" },
+		{ OP(EXEC), ENOEXEC, "execve ENOEXEC" },
+		{ OP(RMDIR) | OP(STAT), ENOTEMPTY, "rmdir|stat ENOTEMPTY" },
+	};
+	struct dqt_ctl c;
+	struct dq_standing_rule r;
+	char path[32];
+	size_t i;
+
+	dqt_init(&c);
+	for (i = 0; i < nitems(ok); i++) {
+		(void)snprintf(path, sizeof(path), "/abi-rule-%zu", i);
+		rule_init(&r, path, ok[i].ops);
+		r.dqs_action = DQ_STANDING_ERRNO;
+		r.dqs_errno = ok[i].error;
+		ATF_CHECK_EQ_MSG(0, ioctl(c.q, DQ_IOC_STANDING_ADD, &r),
+		    "%s: %s", ok[i].what, strerror(errno));
+	}
+	rule_init(&r, "/abi-rule-stat", OP(STAT));
+	r.dqs_action = DQ_STANDING_ERRNO;
+	r.dqs_errno = ENOTEMPTY;	/* rev 8 2.10 #4: no stat(2) returns it */
+	ADD_REFUSED(c.q, &r, EINVAL);
+	dqt_fini(&c);
+}
+
 DQ_TC(validation);
 ATF_TC_BODY(validation, tc)
 {
@@ -1940,6 +1982,7 @@ ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, validation);
+	ATF_TP_ADD_TC(tp, errno_rule_by_ops);
 	ATF_TP_ADD_TC(tp, add_after_death);
 	ATF_TP_ADD_TC(tp, pass_no_event);
 	ATF_TP_ADD_TC(tp, exact_vs_subtree);

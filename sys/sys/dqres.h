@@ -186,6 +186,10 @@ struct dq_intent {
 					   while consulting (0 everywhere in 1c-i) */
 	uint64_t	 di_drs_object;
 	uint32_t	 di_syscall;
+	uint32_t	 di_errset;	/* DQ_ES_* (D191): the op's default
+					   set; an entry point of an op that
+					   serves several system calls names
+					   its own (dq_intent_errset) */
 	struct dq_islot	 di_slot[DQ_INTENT_SLOTS];
 	struct dq_intent *di_prev;	/* an outer intent */
 	/*
@@ -234,6 +238,8 @@ struct dqres_req {
 	uint32_t	 rq_class;	/* 1, 2 or 3 (D127) */
 	uint32_t	 rq_mode;
 	uint32_t	 rq_syscall;
+	uint32_t	 rq_errset;	/* DQ_ES_* (D191); 0: the op's
+					   default */
 	uint32_t	 rq_expected_locks;
 	bool		 rq_may_restart; /* the first consultation of a slot in
 					   namei_setup, ERESTART allowed (a
@@ -415,6 +421,17 @@ void	dq_intent_slot(struct dq_intent *di, int slot, const char *path,
 void	dq_intent_enter_served(struct thread *td, struct dq_intent *di,
 	    uint32_t op, uint32_t flags, uint32_t accept);
 void	dq_intent_leave(struct thread *td, struct dq_intent *di);
+/*
+ * The errno set of this entry point's system call (D191), for the ops
+ * that serve several (STAT, SETATTR, INTERNAL): one constant store right
+ * after dq_intent_enter, which the ledger checks each such mark makes.
+ */
+static __inline void
+dq_intent_errset(struct dq_intent *di, uint32_t errset)
+{
+
+	di->di_errset = errset;
+}
 /* The rights a slot's own lookup needs of its dirfd (beyond CAP_LOOKUP). */
 static __inline void
 dq_intent_slot_rights(struct dq_intent *di, int slot,

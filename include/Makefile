@@ -175,6 +175,7 @@ HIDDIR=		${INCLUDEDIR}/dev/hid
 # kernel-private.
 .PATH: ${SRCTOP}/sys/dev/dq
 DQ=		dq.h \
+		dq_errsets.h \
 		dq_observe_proto.h
 DQDIR=		${INCLUDEDIR}/dev/dq
 

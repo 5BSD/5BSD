@@ -1336,6 +1336,7 @@ kldload_common(struct thread *td, const char *file, int *fileid, bool priv)
 	if (strchr(file, '/') == NULL || !DQRES_ATTACHED_TD(td))
 		return (kldload_common_dqimpl(td, file, fileid, priv));
 	dq_intent_enter(td, &dqi, DQ_ROP_INTERNAL, DQI_KCONSUMER);
+	dq_intent_errset(&dqi, DQ_ES_KLDLOAD);
 	dq_intent_slot_content(&dqi, 0, file, AT_FDCWD);
 	error = dqres_consult_slot(td, 0);
 	if (error == 0)
