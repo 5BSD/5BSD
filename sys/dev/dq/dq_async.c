@@ -118,7 +118,14 @@ dq_object_destroy_kick_locked(struct dq_object *o)
 static void
 dq_object_destroy_deadline(void *arg)
 {
+#ifdef DQ_FAULT_INJECTION
+	struct dq_object *o = arg;
 
+	/* debug.dq.destroy_deadline_kicks: the kicks that make a pass. */
+	if (o->o_destroy_state == DQ_DESTROY_IDLE ||
+	    o->o_destroy_state == DQ_DESTROY_RUNNING)
+		DQ_FI_COUNT(DQ_FI_DEADLINE_KICKS);
+#endif
 	dq_object_destroy_kick_locked(arg);
 }
 
@@ -333,6 +340,7 @@ dq_async_post(struct dq_object *o, vm_object_t obj, vm_page_t *ma, int count,
 			memcpy((char *)(wb + 1) + off, va, n);
 			pmap_quick_remove_page(va);
 		}
+		DQ_FI_PAUSE(DQ_FI_ASYNC_POST_COPY, 1);
 		VM_OBJECT_WLOCK(obj);
 	} else {
 		rb = (struct dq_read_body *)body;
@@ -680,6 +688,9 @@ dq_object_vm_hold(struct dq_object *o, vm_object_t *objp)
 	o->o_vmusers++;
 	*objp = o->o_object;
 	DQO_UNLOCK(o);
+	/* This tree's holds test no o_closing: both points are here. */
+	DQ_FI_PAUSE(DQ_FI_VM_HOLD, 1);
+	DQ_FI_PAUSE(DQ_FI_VM_HOLD, 2);
 	return (true);
 }
 
@@ -1035,10 +1046,13 @@ dq_object_destroy_park(struct dq_object *o, uint64_t roomgen)
 		o->o_onroomq = true;
 	}
 	now = sbinuptime();
-	if (o->o_destroy_deadline > now)
+	if (o->o_destroy_deadline > now) {
 		callout_reset_sbt(&o->o_destroy_co, o->o_destroy_deadline, 0,
 		    dq_object_destroy_deadline, o, C_ABSOLUTE);
-	else
+		/* debug.dq.destroy_parks: parked for room, deadline ahead. */
+		if (o->o_onroomq && o->o_destroy_state == DQ_DESTROY_RUNNING)
+			DQ_FI_COUNT(DQ_FI_DESTROY_PARKS);
+	} else
 		o->o_destroy_state = DQ_DESTROY_AGAIN;
 	DQO_UNLOCK(o);
 	DQ_UNLOCK(q);
@@ -1110,6 +1124,7 @@ dq_object_destroy_task(void *arg, int pending __unused)
 	    ("dq: destroy task state %d", o->o_destroy_state));
 	o->o_destroy_state = DQ_DESTROY_RUNNING;
 	DQO_UNLOCK(o);
+	DQ_FI_COUNT(DQ_FI_DESTROY_PASSES);
 	DQ_LOCK(q);
 	if (o->o_onroomq) {
 		TAILQ_REMOVE(&q->q_roomq, o, o_roomlink);
@@ -1119,11 +1134,13 @@ dq_object_destroy_task(void *arg, int pending __unused)
 	DQ_UNLOCK(q);
 	if (o->o_destroy_deadline == 0)
 		o->o_destroy_deadline = dq_page_deadline(o);
+	DQ_FI_PAUSE(DQ_FI_DESTROY_PASS, 1);
 	DQO_LOCK(o);
 	flush = o->o_state == DQ_OBJ_LIVE && !o->o_closing &&
 	    (q->q_flags & DQ_Q_CLOSING) == 0 &&
 	    sbinuptime() < o->o_destroy_deadline;
 	DQO_UNLOCK(o);
+	DQ_FI_PAUSE(DQ_FI_DESTROY_PASS, 2);
 	again = skipped = false;
 	VM_OBJECT_WLOCK(obj);
 	if (flush)
@@ -1233,6 +1250,8 @@ restart:
 		DQ_UNLOCK(q);
 	}
 	VM_OBJECT_WUNLOCK(obj);
+	/* The first point of the settled pass with no lock held. */
+	DQ_FI_PAUSE(DQ_FI_DESTROY_ENDING, 1);
 	/*
 	 * This pass is the last: no kick may queue the task again (the state
 	 * is DONE), and the page deadline an earlier park armed is drained,

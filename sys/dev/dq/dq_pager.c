@@ -28,6 +28,8 @@
  *   kinfo           a vnode-looking report from the presented identity.
  */
 
+#include "opt_dq.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/condvar.h>
@@ -246,8 +248,14 @@ dq_pager_dealloc(vm_object_t obj)
 	obj->handle = NULL;
 	/* Every pager marks its object dead here (vm_object_zdtor asserts it). */
 	obj->type = OBJT_DEAD;
-	if (o != NULL)
-		taskqueue_enqueue(dq_taskq, &o->o_rele_task);
+	if (o == NULL)
+		return;
+#ifdef DQ_FAULT_INJECTION
+	/* debug.dq.drop_wakeup DQ_WAKE_RELE holds it until cleared. */
+	if (dq_faultinj_defer(DQ_WAKE_RELE, dq_taskq, &o->o_rele_task))
+		return;
+#endif
+	taskqueue_enqueue(dq_taskq, &o->o_rele_task);
 }
 
 static struct dq_object *
@@ -617,8 +625,20 @@ dq_pager_release_writecount(vm_object_t obj, vm_offset_t start,
 	struct dq_object *o;
 
 	o = obj->handle;
-	if (o != NULL)
-		atomic_subtract_long(&o->o_writemappings, end - start);
+	if (o == NULL)
+		return;
+#ifdef DQ_FAULT_INJECTION
+	/*
+	 * debug.dq.flush_requests: the last shared writable mapping went
+	 * after the descriptor's close.  This tree closes the descriptor at
+	 * the last munmap (the mapping holds the file), so it counts none.
+	 */
+	if (atomic_fetchadd_long(&o->o_writemappings, -(end - start)) ==
+	    end - start && atomic_load_bool(&o->o_closed))
+		DQ_FI_COUNT(DQ_FI_FLUSH_REQUESTS);
+#else
+	atomic_subtract_long(&o->o_writemappings, end - start);
+#endif
 }
 
 /*

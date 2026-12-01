@@ -878,6 +878,7 @@ bool	dq_faultinj_postop_refuse(void);
 bool	dq_faultinj_wake(u_int site);
 void	dq_faultinj_quota_sleep(u_int quota);
 void	dq_faultinj_exec_commit_park(void);
+bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
 #endif
 /*
  * The wakeups a waiter depends on (dq-served-wait-model.md, section 3).
@@ -895,11 +896,48 @@ void	dq_faultinj_exec_commit_park(void);
 #define	DQ_WAKE_ASYNC_ROOM	0x0100	/* room for an async post */
 #define	DQ_WAKE_DESTROY		0x0200	/* a closing object's settle */
 #define	DQ_WAKE_PASS		0x0400	/* a slot waiter's unused wakeup */
-#define	DQ_WAKE_NSITES		11	/* the bits above */
+#define	DQ_WAKE_LATEFLUSH	0x0800	/* a late-flush request's kick (C9) */
+#define	DQ_WAKE_RELE		0x1000	/* the last VM reference's release
+					   task (C9): held, not lost */
+#define	DQ_WAKE_NSITES		13	/* the bits above */
 #ifdef DQ_FAULT_INJECTION
 #define	DQ_WAKE(site)		dq_faultinj_wake(site)
 #else
 #define	DQ_WAKE(site)		true
+#endif
+/*
+ * Pause points and counters of the deferred close (C9; dq_faultinj.c).
+ * Each pause knob parks the next thread that reaches the armed point:
+ *   DQ_FI_VM_HOLD          a controller-side hold of the pager object,
+ *                          point 1 inside the hold, point 2 after the
+ *                          caller's o_closing test;
+ *   DQ_FI_DESTROY_PASS     a destroy-task pass, point 1 before its flush
+ *                          test (the deadline computed), point 2 after it,
+ *                          both before the VM object lock is taken;
+ *   DQ_FI_DESTROY_ENDING   a settled first-phase pass between its mode
+ *                          decision and its detach section (point 1);
+ *   DQ_FI_ASYNC_POST_COPY  a write-back post in its copy window, the VM
+ *                          object unlocked (point 1).
+ * No lock is held at any point.
+ */
+#define	DQ_FI_VM_HOLD		0
+#define	DQ_FI_DESTROY_PASS	1
+#define	DQ_FI_DESTROY_ENDING	2
+#define	DQ_FI_ASYNC_POST_COPY	3
+#define	DQ_FI_NHOLDS		4
+#define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
+#define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
+#define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
+#define	DQ_FI_FLUSH_REQUESTS	3	/* debug.dq.flush_requests */
+#define	DQ_FI_NCOUNTS		4
+#ifdef DQ_FAULT_INJECTION
+void	dq_faultinj_pause_at(u_int knob, u_int point);
+void	dq_faultinj_count(u_int counter);
+#define	DQ_FI_PAUSE(knob, point)	dq_faultinj_pause_at((knob), (point))
+#define	DQ_FI_COUNT(counter)		dq_faultinj_count(counter)
+#else
+#define	DQ_FI_PAUSE(knob, point)	do { } while (0)
+#define	DQ_FI_COUNT(counter)		do { } while (0)
 #endif
 int	dq_object_vm_create(struct dq_object *o);
 boolean_t dq_pager_flush(struct dq_object *o, struct vm_object *obj,
