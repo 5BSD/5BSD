@@ -36,8 +36,9 @@ PROGS+=		cap_exclusion_helper
 NO_SHARED.cap_exclusion_helper=	yes
 # dq(4)'s exec guard bind (the execguard mode).
 CFLAGS.cap_exclusion_helper+=	-I${SRCTOP}/sys
-# kern.authority_coredump: the core of a process set-id only by a software
-# authority (stack tier: test issuers; changes global core switches).
+# The core of a process set-id only by a software authority and its opt-in,
+# procctl(2) PROC_GRANTCORE_CTL (stack tier: test issuers; sets
+# kern.sugid_coredump).
 ATF_TESTS_C+=	authority_coredump_test
 TEST_METADATA.authority_coredump_test+=	is_exclusive="true"
 PROGS+=		authcore_helper

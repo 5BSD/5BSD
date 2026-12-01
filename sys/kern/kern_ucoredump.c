@@ -79,31 +79,19 @@ SYSCTL_INT(_kern, OID_AUTO, sugid_coredump, CTLFLAG_RWTUN,
 
 /*
  * A process set-id only because an exec installed a software authority
- * (P2_AUTHSETID: no id changed) stays under kern.sugid_coredump, like a
- * setuid program, except one case this switch allows: a base-excluded
- * (P2_CAP_EXCLUDED, the verified Core role, which is SwitchBoard) process
- * whose real user ID is 0.  Its core is the evidence of why the system
- * rebooted, and it is written mode 0600 owned by root.  A registered
- * application's authority, which any user may run, never gets the
- * exemption: its core would hand that user what the authority protects.
- * On by default on every kernel.
+ * (p_cap_authsetid: no id changed) stays under kern.sugid_coredump, like a
+ * setuid program, unless it opted in to its own core with procctl(2)
+ * PROC_GRANTCORE_CTL (p_cap_grantcore).  The opt-in is the process's own
+ * decision about memory the authority let it read; the core is written as
+ * any set-id process's, mode 0600, owned by its effective user, never over
+ * an existing file.  P2_NOTRACE still refuses it.
  */
-static int authority_coredump = 1;
-SYSCTL_INT(_kern, OID_AUTO, authority_coredump, CTLFLAG_RWTUN,
-    &authority_coredump, 0,
-    "Allow a root Core-role process set-id only by its software authority "
-    "to dump core");
-
-/* The one authority-only set-id process kern.authority_coredump exempts. */
 static bool
-authority_core_allowed(struct proc *p)
+grant_core_allowed(struct proc *p)
 {
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
-	return (authority_coredump &&
-	    (p->p_flag2 & (P2_AUTHSETID | P2_CAP_EXCLUDED)) ==
-	    (P2_AUTHSETID | P2_CAP_EXCLUDED) &&
-	    p->p_ucred->cr_ruid == 0 && p->p_ucred->cr_uid == 0);
+	return (p->p_cap_authsetid && p->p_cap_grantcore);
 }
 
 static int do_coredump = 1;
@@ -262,8 +250,8 @@ coredump(struct thread *td, const char **errmsg)
 	MPASS((p->p_flag & P_HADTHREADS) == 0 || p->p_singlethread == td);
 
 	if (!do_coredump || (!sugid_coredump && P_SUGID_IDS(p)) ||
-	    (!sugid_coredump && (p->p_flag2 & P2_AUTHSETID) != 0 &&
-	    !authority_core_allowed(p)) ||
+	    (!sugid_coredump && p->p_cap_authsetid &&
+	    !grant_core_allowed(p)) ||
 	    (p->p_flag2 & P2_NOTRACE) != 0) {
 		PROC_UNLOCK(p);
 
@@ -275,7 +263,7 @@ coredump(struct thread *td, const char **errmsg)
 			*errmsg = "sugid process denied by kern.sugid_coredump";
 		else
 			*errmsg = "authority set-id process denied by "
-			    "kern.sugid_coredump";
+			    "kern.sugid_coredump (no PROC_GRANTCORE_CTL)";
 		return (EFAULT);
 	}
 

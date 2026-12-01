@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 29, 2026
+.Dd December 1, 2026
 .Dt CAPSULE 8
 .Os
 .Sh NAME
@@ -833,7 +833,11 @@ Whenever a
 that reported READY exits,
 .Nm
 keeps its core.
-The kernel writes it as
+The kernel writes it, because
+.Xr switchboard 8
+opts in to its own core
+.Pq Xr procctl 2 Dv PROC_GRANTCORE_CTL ,
+as
 .Pa /var/crash/switchboard.core
 with the default
 .Va kern.corefile ,

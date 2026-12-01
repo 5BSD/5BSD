@@ -68,6 +68,16 @@
 #define	PROC_LOGSIGEXIT_CTL	23	/* en/dis logging on sigexit */
 #define	PROC_LOGSIGEXIT_STATUS	24	/* query logging on sigexit */
 
+/*
+ * 5BSD verbs, numbered from PROC_PROCCTL_5BSD_MIN so that FreeBSD's next
+ * verbs never collide with them on an upstream sync (and below the MD
+ * range).  The values are written out so that libsysdecode's table names
+ * them; kern_procctl.c asserts each against PROC_PROCCTL_5BSD_MIN.
+ */
+#define	PROC_PROCCTL_5BSD_MIN	0x01000000
+#define	PROC_GRANTCORE_CTL	0x01000001	/* en/dis own core */
+#define	PROC_GRANTCORE_STATUS	0x01000002	/* query it */
+
 /* Operations for PROC_SPROTECT (passed in integer arg). */
 #define	PPROT_OP(x)	((x) & 0xf)
 #define	PPROT_SET	1
@@ -158,6 +168,9 @@ struct procctl_reaper_kill {
 #define	PROC_LOGSIGEXIT_CTL_NOFORCE		1
 #define	PROC_LOGSIGEXIT_CTL_FORCE_ENABLE	2
 #define	PROC_LOGSIGEXIT_CTL_FORCE_DISABLE	3
+
+#define	PROC_GRANTCORE_CTL_ENABLE	1
+#define	PROC_GRANTCORE_CTL_DISABLE	2
 
 #ifndef _KERNEL
 __BEGIN_DECLS

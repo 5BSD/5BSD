@@ -5,8 +5,8 @@
 # Copyright (c) 2026 Kory Heard
 #
 # SwitchBoard crashing after boot (SIGSEGV) reboots the system and leaves a
-# root-only core (capsule(8), switchboard(8); core(5): kern.authority_coredump,
-# on by default on every kernel, exempts a root Core-role process).
+# root-only core (capsule(8), switchboard(8); core(5): switchboard opts in
+# to its own core with procctl(2) PROC_GRANTCORE_CTL).
 # EXTRA_SCRIPT of a plane-on vm-provider.sh run with
 # LOADER_EXTRA='dtraceall_load="YES"'.  Pass 1: a debugger still cannot
 # attach to SwitchBoard (gcore, ptrace); DTrace still can, and raises

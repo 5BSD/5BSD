@@ -1925,7 +1925,8 @@ sys___setugid(struct thread *td, struct __setugid_args *uap)
 	case 0:
 		PROC_LOCK(p);
 		p->p_flag &= ~P_SUGID;
-		p->p_flag2 &= ~P2_AUTHSETID;
+		p->p_cap_authsetid = false;
+		p->p_cap_grantcore = false;
 		PROC_UNLOCK(p);
 		return (0);
 	case 1:
@@ -3465,7 +3466,8 @@ setsugid(struct proc *p)
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	p->p_flag |= P_SUGID;
-	p->p_flag2 &= ~P2_AUTHSETID;
+	p->p_cap_authsetid = false;
+	p->p_cap_grantcore = false;
 }
 
 SDT_PROVIDER_DEFINE(cred);
