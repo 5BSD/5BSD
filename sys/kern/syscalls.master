@@ -3455,4 +3455,7 @@
 		    u_int index
 		);
 	}
+; Reserved for responsibility_set(2); implemented by slice R1
+; (kernel-identity-and-coalitions.md 3.3).
+1023	AUE_NULL	UNIMPL	responsibility_set
 ; vim: syntax=off

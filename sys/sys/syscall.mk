@@ -467,4 +467,4 @@ MIASM =  \
 	auth_grant_info.o \
 	auth_self.o \
 	auth_clear.o \
-	auth_libdir.o
+	auth_libdir.o \

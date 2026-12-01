@@ -1028,4 +1028,5 @@ const char *syscallnames[] = {
 	"auth_self",			/* 1020 = auth_self */
 	"auth_clear",			/* 1021 = auth_clear */
 	"auth_libdir",			/* 1022 = auth_libdir */
+	"#1023",			/* 1023 = responsibility_set */
 };

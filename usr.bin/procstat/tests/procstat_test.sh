@@ -233,9 +233,46 @@ audit_token_body()
 	    [ "$3" = 0 ] || atf_fail "proc0 ids: $*"
 }
 
+atf_test_case responsible_pid
+responsible_pid_head()
+{
+	atf_set "descr" "procstat coalition's RPID column is the " \
+	    "responsible process (responsibility_set(2)): a child is " \
+	    "attributed to its parent, or to the parent's responsible process"
+	atf_set "require.progs" "ps"
+}
+responsible_pid_body()
+{
+	start_program bogus-arg
+
+	header_re=$(printf "$SP*%s$SP+%s$SP+%s$SP+%s$SP+%s$SP+%s$SP*" \
+	    PID COMM COALITION RESPONSIBLE RPID RELATION)
+	atf_check -o save:procstat.out procstat coalition $PROG_PID
+	atf_check -o match:"$header_re" head -n 1 procstat.out
+	set -- $(tail -n 1 procstat.out)
+	[ "$1" = "$PROG_PID" ] || atf_fail "pid $1, wanted $PROG_PID"
+	rpid=$5
+	# The shell forked the program: it is attributed to the shell when
+	# the shell is responsible for itself, else to the shell's own.
+	shell_rpid=$(ps -o rpid= -p $$ | tr -d ' ')
+	if [ "$shell_rpid" = "$$" ]; then
+		want=$$
+	else
+		want=$shell_rpid
+	fi
+	[ "$rpid" = "$want" ] ||
+	    atf_fail "RPID $rpid, wanted $want (shell $$, its rpid $shell_rpid)"
+	[ "$rpid" -gt 0 ] || atf_fail "RPID $rpid: no responsible process"
+	# ps(1) reads the same field.
+	atf_check -o inline:"$rpid\n" sh -c \
+	    "ps -o rpid= -p $PROG_PID | tr -d ' '"
+	kill $PROG_PID
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case audit_token
+	atf_add_test_case responsible_pid
 	atf_add_test_case binary_info
 	atf_add_test_case binary_info_unsignalable
 	atf_add_test_case command_line_arguments

@@ -685,6 +685,69 @@ ATF_TC_CLEANUP(held_interp_sigkill, tc)
 	(void)dqt_sysctl_restore(DEFAULT_DEADLINE);
 }
 
+/*
+ * R1 pin (kernel-identity-and-coalitions.md 3.3,
+ * responsibility_test:in_exec_ebusy, kept here beside the means to hold an
+ * exec): responsibility_set(2) refuses a process in exec (P_INEXEC) with
+ * EBUSY, as it does a process that has executed, and the refusal leaves
+ * the exec to finish.  The call is made through syscall(2) at the number
+ * syscalls.master reserves for it, so the case fails with ENOSYS on a tree
+ * that only reserves it.
+ */
+#define	PIN_SYS_responsibility_set	1023
+
+ATF_TC_WITH_CLEANUP(responsibility_in_exec_ebusy);
+ATF_TC_HEAD(responsibility_in_exec_ebusy, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "responsibility_set(2) on a process "
+	    "whose exec is held inside its commit is EBUSY");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "180");
+	/* The case raises the whole guest's dq lookup deadlines, as above. */
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(responsibility_in_exec_ebusy, tc)
+{
+	struct dqt_tree s;
+	struct hold h;
+	struct held_arg a;
+	int outp[2], resp[2], pd, status, ms, rv, error;
+	pid_t pid, held;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	ms = atoi(atf_tc_get_md_var(tc, "timeout")) * 1000;
+	dqt_sysctl_save_set_int(DEFAULT_DEADLINE, ms);
+	dqt_sysctl_save_set_int(KERNEL_DEADLINE, ms);
+	make_exec_tree(tc, "t");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
+	memset(&h, 0, sizeof(h));
+	ATF_REQUIRE_EQ(0, pthread_mutex_init(&h.mtx, NULL));
+	ATF_REQUIRE_EQ(0, pthread_cond_init(&h.cv, NULL));
+	s.hookarg = &h;
+	s.hook = hold_interp;
+	ATF_REQUIRE(pipe(outp) == 0 && pipe(resp) == 0);
+	a.out = outp[1];
+	a.resumed = resp[1];
+	pid = held_child(&s, held_exec, &a, &pd);
+	held = hold_wait(&h);
+	ATF_CHECK_EQ(pid, held);
+	rv = syscall(PIN_SYS_responsibility_set, pd, NULL, 0);
+	error = rv == -1 ? errno : 0;
+	ATF_CHECK_EQ_MSG(EBUSY, error, "in exec: %s", strerror(error));
+	hold_release(&s, &h);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "held exec: status %#x", status);
+	close(pd);
+	dqt_tree_stop(&s);
+}
+ATF_TC_CLEANUP(responsibility_in_exec_ebusy, tc)
+{
+
+	(void)dqt_sysctl_restore(KERNEL_DEADLINE);
+	(void)dqt_sysctl_restore(DEFAULT_DEADLINE);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -695,5 +758,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, interp_errno_kills);
 	ATF_TP_ADD_TC(tp, exec_held_at_interp);
 	ATF_TP_ADD_TC(tp, held_interp_sigkill);
+	ATF_TP_ADD_TC(tp, responsibility_in_exec_ebusy);
 	return (atf_no_error());
 }
