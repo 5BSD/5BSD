@@ -341,6 +341,9 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 	case PS_FST_TYPE_LAUNCHGRANT:
 		printf(" [launchgrant]");
 		break;
+	case PS_FST_TYPE_CHANNEL:
+		printf(" [channel]");
+		break;
 	default:
 		if (vflg)
 			fprintf(stderr,

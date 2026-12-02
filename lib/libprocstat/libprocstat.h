@@ -77,6 +77,7 @@
 #define	PS_FST_TYPE_ZFSHANDLE			19
 #define	PS_FST_TYPE_AUTHISSUER			20
 #define	PS_FST_TYPE_LAUNCHGRANT			21
+#define	PS_FST_TYPE_CHANNEL			22
 
 /*
  * Special descriptor numbers.

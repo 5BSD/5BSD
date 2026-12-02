@@ -29,6 +29,7 @@
 .Nm sysdecode_enum ,
 .Nm sysdecode_acltype ,
 .Nm sysdecode_atfd ,
+.Nm sysdecode_chan_ctl_op ,
 .Nm sysdecode_extattrnamespace ,
 .Nm sysdecode_fadvice ,
 .Nm sysdecode_fcntl_cmd ,
@@ -81,6 +82,8 @@
 .Fn sysdecode_acltype "int type"
 .Ft const char *
 .Fn sysdecode_atfd "int fd"
+.Ft const char *
+.Fn sysdecode_chan_ctl_op "int op"
 .Ft const char *
 .Fn sysdecode_extattrnamespace "int namespace"
 .Ft const char *
@@ -179,6 +182,7 @@ Most of these functions decode an argument passed to a system call:
 .It Sy Function Ta Sy System Call Ta Sy Argument
 .It Fn sysdecode_acltype Ta Xr acl_get_file 3 Ta Fa type
 .It Fn sysdecode_atfd Ta Xr openat 2 Ta Fa fd
+.It Fn sysdecode_chan_ctl_op Ta Xr chan_ctl 2 Ta Fa op
 .It Fn sysdecode_extattrnamespace Ta Xr extattr_get_fd 2 Ta Fa attrnamespace
 .It Fn sysdecode_fadvice Ta Xr posix_fadvise 2 Ta Fa advice
 .It Fn sysdecode_fcntl_cmd Ta Xr fcntl 2 Ta Fa cmd

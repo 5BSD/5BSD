@@ -38,12 +38,21 @@ it implies `CAPENABLED`). Today one call carries it.
 | 1021 | `auth_clear()` | CAPENABLED | auth_grant(2) | Removes the caller's grant |
 | 1022 | `auth_libdir(index)` | CAPENABLED | auth_grant(2) | A descriptor of a library directory of the caller's valid grant, as rtld reads them |
 | 1023 | `responsibility_set(pd, resp, flags)` | CAPENABLED | responsibility_set(2) | Makes a process that has not executed since its fork (the caller, or a process descriptor's with `CAP_PDKILL`) responsible for itself, or attributes it to the caller or, with `CAP_AUTH_ROLE_RESPONSIBILITY`, to any process an audit token names; `<bsm/audit.h>`, `sys/kern/kern_audit_token.c` |
+| 1024 | `chan_pair(fds, flags, charge_fd)` | CAPENABLED | chan_pair(2) | A connected pair of channel ends (`DTYPE_CHANNEL`, channel(4)); each end's bound reserved against `RLIMIT_SBSIZE`; `charge_fd` names a bootstrap connection whose client pays; `<sys/channel.h>`, `sys/kern/sys_channel.c` |
+| 1025 | `chan_listen(fds, flags, cookie, backlog)` | CAPENABLED | chan_listen(2) | A listener and its connector |
+| 1026 | `chan_connect(connector, flags)` | CAPENABLED | chan_listen(2) | A new pair through a connector, one end returned, the other queued on the listener |
+| 1027 | `chan_accept(listener, flags, peer)` | CAPENABLED | chan_listen(2) | The oldest pending connection, with its description |
+| 1028 | `chan_send(fd, msg, flags, deadline)` | CAPENABLED | chan_send(2) | Sends a message with descriptors (validate, then commit); events, async requests, replies |
+| 1029 | `chan_recv(fd, msg, flags, deadline)` | CAPENABLED | chan_send(2) | Receives the head message with its kernel stamp; EMSGSIZE reports the sizes |
+| 1030 | `chan_call(fd, request, reply, flags, deadline)` | CAPENABLED | chan_call(2) | A request and its reply through a kernel call record; SA_RESTART resumes, never resends |
+| 1031 | `chan_ctl(fd, op, arg)` | CAPENABLED | chan_ctl(2) | `CHAN_CTL_INFO`, `CHAN_CTL_SHUTDOWN`, `CHAN_CTL_CANCEL` |
 | dynamic | `mac_capability_channel_create(int fds[2])` | CAPENABLED | none | A `SYSCALL_MODULE` in `sys/dev/mac_capability/mac_capability_channel.c`; returns a self-owned channel pair; `lib/libchannel/channel_syscall.c` finds the number with `modfind("sys/mac_capability_channel_create")` |
 
 Numbers 1000 to 1011 (twelve calls) belong to the capability core, 1012 to
 1014 to the audit token (audit_token_get(2), pdopentoken(2)), 1015 to
-1022 to launch authority (auth_issuer(2), auth_grant(2)) and 1023 to the
-responsible process (responsibility_set(2)).
+1022 to launch authority (auth_issuer(2), auth_grant(2)), 1023 to the
+responsible process (responsibility_set(2)) and 1024 to 1031 to channels
+(channel(4)).
 5BSD-local calls start at 1000 so that FreeBSD, which allocates upward
 (its newest calls are 603 `pdopenpid` and 604 `pddupfd`), cannot collide
 with them; everything below 1000 is left to FreeBSD.
@@ -105,6 +114,8 @@ the end rather than listed one by one.
 | `kern.mac_capability_isolation.enforce` | int RDTUN | 1 | 0 traces resource-access denials instead of enforcing them; ownership denials stay enforced | same |
 | `kern.mac_capability_system.max_auth` | uint RW | 4096 | Cap on outstanding gate authorizations across all nonces (0 = unlimited) | `mac_capability_system.c` |
 | `kern.mac_capability_system.auth_count` | uint RD | | Current gate authorizations | same |
+| `kern.ipc.chan.recvspace` | uint RW | 65536 | Bound of each channel end's queue in bytes of charge, for ends made later; unix(4) SOCK_SEQPACKET's receive space by default, never below `kern.ipc.chan.max_charge` | `sys/kern/sys_channel.c` |
+| `kern.ipc.chan.max_charge` | uint RD | | Charge of the largest channel message | same |
 | `kern.elf64.capmode_interp`, `kern.elf32.capmode_interp` | bool RWTUN | 1 | Let a capability-mode exec load the brand's own ELF interpreter | `sys/kern/imgact_elf.c` |
 | `kern.envfd.max_objects` | ulong RWTUN | 16384 | System-wide envfd objects (0 = unlimited) | `sys/kern/kern_envfd.c` |
 | `kern.envfd.max_bytes` | ulong RWTUN | 64 MiB | System-wide envfd kernel bytes (0 = unlimited) | same |

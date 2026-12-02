@@ -2022,6 +2022,42 @@ ATF_TC_BODY(no_wakeup_without_sleeper, tc)
 	close(P[1]);
 }
 
+/*
+ * 5.5: procstat -f shows a channel end with the "c" type letter and
+ * fstat(1) as [channel].
+ */
+ATF_TC_WITHOUT_HEAD(procstat_files);
+ATF_TC_BODY(procstat_files, tc)
+{
+	char cmd[128], line[512], want[32];
+	bool found;
+	FILE *fp;
+	int P[2];
+
+	pair(P);
+	snprintf(cmd, sizeof(cmd), "procstat -f %d", (int)getpid());
+	fp = popen(cmd, "r");
+	ATF_REQUIRE(fp != NULL);
+	snprintf(want, sizeof(want), " %d c ", P[0]);
+	found = false;
+	while (fgets(line, sizeof(line), fp) != NULL)
+		if (strstr(line, want) != NULL)
+			found = true;
+	ATF_CHECK_EQ(0, pclose(fp));
+	ATF_CHECK_MSG(found, "no line with \"%s\"", want);
+	snprintf(cmd, sizeof(cmd), "fstat -p %d", (int)getpid());
+	fp = popen(cmd, "r");
+	ATF_REQUIRE(fp != NULL);
+	found = false;
+	while (fgets(line, sizeof(line), fp) != NULL)
+		if (strstr(line, "[channel]") != NULL)
+			found = true;
+	ATF_CHECK_EQ(0, pclose(fp));
+	ATF_CHECK(found);
+	close(P[0]);
+	close(P[1]);
+}
+
 
 /*
  * R13: a process shielded with capprotect's CP_SF_NOFDRECV refuses
@@ -2381,5 +2417,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, readiness);
 	ATF_TP_ADD_TC(tp, deadline_rules);
 	ATF_TP_ADD_TC(tp, no_wakeup_without_sleeper);
+	ATF_TP_ADD_TC(tp, procstat_files);
 	return (atf_no_error());
 }
