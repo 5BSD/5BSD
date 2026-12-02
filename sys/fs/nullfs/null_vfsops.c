@@ -84,11 +84,12 @@ nullfs_mount(struct mount *mp)
 	struct nameidata nd, *ndp;
 	char *target;
 	int error, len;
-	bool isvnunlocked;
+	bool isvnunlocked, privlocks;
 	static const char cache_opt_name[] = "cache";
 	static const char nocache_opt_name[] = "nocache";
 	static const char unixbypass_opt_name[] = "unixbypass";
 	static const char nounixbypass_opt_name[] = "nounixbypass";
+	static const char privlocks_opt_name[] = "privlocks";
 
 	NULLFSDEBUG("nullfs_mount(mp = %p)\n", (void *)mp);
 
@@ -100,6 +101,24 @@ nullfs_mount(struct mount *mp)
 	 */
 	if (mp->mnt_flag & MNT_UPDATE) {
 		/*
+		 * privlocks only on a read-only layer.  No update can make a
+		 * layer read-write: vfs_domount_update() only adds the
+		 * requested MNT_RDONLY to mnt_flag and the null layer never
+		 * clears it, so a privlocks layer stays read-only.  An explicit
+		 * read-write request is still refused, with EINVAL rather than
+		 * EOPNOTSUPP, so that it fails for the reason that matters.
+		 * mnt_optnew is the update's options merged with the mount's,
+		 * and vfs_sanitizeopts() keeps the last of "ro", "rw" and their
+		 * synonyms, so "rw" or "noro" there is the request.  A layer
+		 * made read-only by the MNT_RDONLY flag of nmount(2) has no
+		 * "ro" option, and mountd(8)'s export update of it, which
+		 * passes the file system's f_flags, must still succeed.
+		 */
+		if ((MOUNTTONULLMOUNT(mp)->nullm_flags & NULLM_PRIVLOCKS) != 0 &&
+		    (vfs_flagopt(mp->mnt_optnew, "rw", NULL, 0) ||
+		    vfs_flagopt(mp->mnt_optnew, "noro", NULL, 0)))
+			return (EINVAL);
+		/*
 		 * Only support update mounts for NFS export.
 		 */
 		if (vfs_flagopt(mp->mnt_optnew, "export", NULL, 0))
@@ -107,6 +126,18 @@ nullfs_mount(struct mount *mp)
 		else
 			return (EOPNOTSUPP);
 	}
+
+	/*
+	 * privlocks: advisory locks taken through the layer are on its own
+	 * vnodes, not the lower files'.  Only on a read-only layer: two
+	 * writable views whose locks do not exclude each other would let
+	 * writers corrupt data.  noprivlocks, the default, wins when it
+	 * comes last (vfs_sanitizeopts()).
+	 */
+	privlocks = vfs_getopt(mp->mnt_optnew, privlocks_opt_name, NULL,
+	    NULL) == 0;
+	if (privlocks && (mp->mnt_flag & MNT_RDONLY) == 0)
+		return (EINVAL);
 
 	/*
 	 * Get argument
@@ -240,6 +271,8 @@ nullfs_mount(struct mount *mp)
 	    NULL) == 0) {
 		xmp->nullm_flags |= NULLM_NOUNPBYPASS;
 	}
+	if (privlocks)
+		xmp->nullm_flags |= NULLM_PRIVLOCKS;
 
 	if (lowerrootvp == mp->mnt_vnodecovered) {
 		vn_lock(lowerrootvp, LK_EXCLUSIVE | LK_RETRY | LK_CANRECURSE);

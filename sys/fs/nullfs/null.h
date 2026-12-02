@@ -40,6 +40,7 @@
 
 #define	NULLM_CACHE		0x0001
 #define	NULLM_NOUNPBYPASS	0x0002
+#define	NULLM_PRIVLOCKS		0x0004	/* advisory locks on the null vnode */
 
 struct null_mount {
 	struct mount	*nullm_vfs;
