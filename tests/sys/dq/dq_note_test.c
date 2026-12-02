@@ -14,6 +14,7 @@
 
 #include <sys/param.h>
 #include <sys/event.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 
 #include <atf-c.h>
@@ -354,6 +355,116 @@ ATF_TC_BODY(push_refusals, tc)
 	teardown(&c);
 }
 
+
+/*
+ * C9: a mapping that outlives the last close does not delay NOTE_CLOSE:
+ * the sibling's note arrives after the close and before the munmap, as the
+ * real file's does (vn_close1 raises it at the last close of the open
+ * file).
+ */
+struct mapclose_arg {
+	struct dqt_sync	 s;
+	int		 sfd;
+	char		 opath[DQT_PATH_MAX];
+};
+
+static void
+child_mapclose(void *arg, void *result __unused)
+{
+	struct mapclose_arg *a = arg;
+	unsigned char *p, *q;
+	int ofd;
+
+	ofd = open(a->opath, O_RDWR);
+	if (ofd == -1)
+		_exit(3);
+	p = mmap(NULL, DATA_LEN, PROT_READ, MAP_SHARED, a->sfd, 0);
+	q = mmap(NULL, DATA_LEN, PROT_READ, MAP_SHARED, ofd, 0);
+	if (p == MAP_FAILED || q == MAP_FAILED)
+		_exit(4);
+	(void)dqt_touch(p, false, 0, NULL);
+	(void)dqt_touch(q, false, 0, NULL);
+	if (close(a->sfd) != 0 || close(ofd) != 0)
+		_exit(5);
+	dqt_sync_post(a->s.toparent[1]);
+	if (!dqt_sync_wait(a->s.tochild[0], 4 * DQT_WAIT_MS))
+		_exit(6);
+	(void)munmap(p, DATA_LEN);
+	(void)munmap(q, DATA_LEN);
+}
+
+/* The notes that arrived until want did, or ms passed. */
+static u_int
+notes_until(int kq, u_int want, int ms)
+{
+	struct kevent kev;
+	struct timespec ts;
+	u_int got;
+
+	got = 0;
+	ts.tv_sec = ms / 1000;
+	ts.tv_nsec = (ms % 1000) * 1000000L;
+	while ((got & want) != want &&
+	    kevent(kq, NULL, 0, &kev, 1, &ts) == 1)
+		got |= kev.fflags;
+	return (got);
+}
+
+ATF_TC(note_close_while_mapped);
+ATF_TC_HEAD(note_close_while_mapped, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "C9: a sibling's kqueue gets "
+	    "NOTE_CLOSE_WRITE at the last close of a writable descriptor whose "
+	    "mapping is still live, before the munmap, as the real file's "
+	    "kqueue does");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(note_close_while_mapped, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o, *rw;
+	struct mapclose_arg a;
+	struct dqt_child ch;
+	struct dq_policy pol;
+	char opath[DQT_PATH_MAX];
+	u_int sgot, ogot;
+	int dummy, kq, okq, oracle, ofd;
+
+	o = setup(&c, 5);
+	oracle = dqt_make_rw("oracle", data, sizeof(data), opath,
+	    sizeof(opath));
+	kq = watch(o->fd);
+	ofd = open(opath, O_RDONLY);
+	ATF_REQUIRE(ofd != -1);
+	okq = watch(ofd);
+	dqt_policy_write(&pol);
+	rw = dqt_mint_backing(&c, backing, path, &pol, DQ_MINT_F_WRITE);
+	ATF_CHECK_EQ(NOTE_OPEN, notes_until(kq, NOTE_OPEN, DQT_WAIT_MS));
+	memset(&a, 0, sizeof(a));
+	dqt_sync_init(&a.s);
+	a.sfd = rw->fd;
+	(void)strlcpy(a.opath, opath, sizeof(a.opath));
+	dqt_spawn(&ch, child_mapclose, &a);
+	/* The requester holds the last descriptor of rw's open file. */
+	ATF_REQUIRE_EQ(0, close(rw->fd));
+	rw->fd = -1;
+	ATF_REQUIRE(dqt_sync_wait(a.s.toparent[0], 4 * DQT_WAIT_MS));
+	/* Closed, both mappings live. */
+	ogot = notes_until(okq, NOTE_CLOSE_WRITE, DQT_WAIT_MS);
+	sgot = notes_until(kq, NOTE_CLOSE_WRITE, DQT_WAIT_MS);
+	ATF_CHECK_MSG((ogot & NOTE_CLOSE_WRITE) != 0, "the real file: notes "
+	    "%#x", ogot);
+	ATF_CHECK_MSG((sgot & NOTE_CLOSE_WRITE) != 0, "the served sibling: "
+	    "notes %#x before the munmap: NOTE_CLOSE_WRITE waits for the "
+	    "last munmap (N9)", sgot);
+	dqt_sync_post(a.s.tochild[1]);
+	dqt_collect(&ch, &dummy, sizeof(dummy));
+	(void)close(okq);
+	(void)close(ofd);
+	(void)close(oracle);
+	(void)close(kq);
+	teardown(&c);
+}
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -361,5 +472,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, siblings);
 	ATF_TP_ADD_TC(tp, pushed);
 	ATF_TP_ADD_TC(tp, push_refusals);
+	ATF_TP_ADD_TC(tp, note_close_while_mapped);
 	return (atf_no_error());
 }

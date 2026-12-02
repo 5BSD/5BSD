@@ -76,6 +76,18 @@ struct dqt_tree {
 	struct dqt_tree_ev	 ev[DQT_TREE_NEV];
 	dqt_tree_hook_fn	 hook;
 	void		*hookarg;
+	/*
+	 * Every CLOSE and RELEASE the tree served, with its flags and the
+	 * tree's object count right after (under mtx; cv announces one).
+	 */
+	pthread_cond_t	 cv;
+	int		 nterm;
+	struct dqt_tree_term {
+		uint64_t	 object;
+		uint32_t	 op;
+		uint32_t	 flags;
+		int		 objs;
+	}		 term[DQT_TREE_NEV];
 };
 
 /* A file with contents, a directory and a symlink under dir. */
@@ -94,6 +106,14 @@ void	dqt_tree_stop(struct dqt_tree *s);
 int	dqt_tree_nev(struct dqt_tree *s);
 /* How many recorded events, from index from, have this op. */
 int	dqt_tree_count_op(struct dqt_tree *s, int from, uint32_t op);
+/*
+ * Wait until a record of op (DQ_OP_CLOSE, DQ_OP_RELEASE) with flags set
+ * in its de_flags was served for an object other than the root, at most
+ * ms; its object and the tree's object count after it go to *objectp and
+ * *objsp.  False on the bound.
+ */
+bool	dqt_tree_wait_term(struct dqt_tree *s, uint32_t op, uint32_t flags,
+	    int ms, uint64_t *objectp, int *objsp);
 
 typedef void (*dqt_tree_child_fn)(void *arg, void *out);
 

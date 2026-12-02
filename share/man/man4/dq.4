@@ -373,9 +373,30 @@ The reply is an errno and, when it is 0, exactly one
 .Vt struct dq_ident_file ,
 which is validated as at mint and becomes the presented identity.
 .It Dv DQ_OP_CLOSE
-No body, no reply, posted at the object's last reference when the policy
-has
-.Dv DQ_EVENTS_CLOSE .
+No body, no reply, posted after the last close of the object's open file
+when the policy had
+.Dv DQ_EVENTS_CLOSE
+at that close (see
+.Sx Close ) .
+With
+.Dv DQ_EVENT_F_MAPPED
+in
+.Va de_flags
+VM references (mappings) outlived the close: the id does not end, and
+the controller keeps serving its page-ins and write-backs until
+.Dv DQ_OP_RELEASE .
+.It Dv DQ_OP_RELEASE
+No body, no reply: the last VM reference of an object whose
+.Dv DQ_OP_CLOSE
+carried
+.Dv DQ_EVENT_F_MAPPED
+is gone, and the id ends.
+Its caller is the kernel's
+.Pq Dv DQ_CALLER_F_KERNEL , No pid 0 ,
+with the closer's credential ids.
+Posted for the objects whose close was subscribed, never dropped over the
+depth (see
+.Sx Waiting, deadlines and interruption ) .
 .It Dv DQ_OP_INTERRUPT
 Body
 .Vt struct dq_interrupt_body :
@@ -897,7 +918,7 @@ wait, and is counted in
 a slot read off the queue, or withdrawn, wakes one such waiter, and a
 waiter that cannot use it (its quota is full) passes it on.
 A record that waits for nothing and is not exempt
-.Pq Dv DQ_OP_CLOSE
+.Pq Dv DQ_OP_CLOSE , with or without Dv DQ_EVENT_F_MAPPED
 is dropped on a full queue and counted in
 .Va ds_events_dropped .
 Before that bound a requester waits for a slot when an object has
@@ -1130,22 +1151,62 @@ never holds a slot readers and writers need) and bounded by the queue
 depth alone; a signal ends one, with
 .Dv DQ_OP_INTERRUPT .
 .Dv DQ_OP_UNLOCK_ALL ,
-.Dv DQ_OP_CLOSE
+.Dv DQ_OP_CLOSE ,
+.Dv DQ_OP_RELEASE
 and
 .Dv DQ_OP_INTERRUPT
 carry
 .Va de_id
 0, take no reply and are never waited for.
-.Dv DQ_OP_UNLOCK_ALL
-and
+.Dv DQ_OP_UNLOCK_ALL ,
 .Dv DQ_OP_INTERRUPT
+and
+.Dv DQ_OP_RELEASE
 are never dropped: they are queued beyond the depth when the queue is
-full (a lost one would leave a lock held or a waiter granted for good),
-and each such enqueue counts in
+full (a lost one would leave a lock held, a waiter granted for good, or
+an id that never ends while the controller holds its backing file), and
+each such enqueue counts in
 .Va ds2_overdepth .
+The overrun is bounded by events that already happened: one per close of
+a locking owner, one per abandoned waiter, one per object that ended
+mapped until the controller reads it (not by
+.Va kern.dq.max_objects :
+a retired object frees its slot).
 A
 .Dv DQ_OP_CLOSE
-on a full queue is dropped like any other event.
+on a full queue is dropped like any other event; a controller that missed
+a
+.Dv DQ_OP_CLOSE
+carrying
+.Dv DQ_EVENT_F_MAPPED
+still gets the
+.Dv DQ_OP_RELEASE ,
+which then stands for both.
+.Pp
+.Sy Records a controller does not know .
+A record
+.Pq Va de_id No 0
+whose operation the controller does not know takes no reply and should be
+ignored; an event with a
+.Va de_id
+of an unknown operation should be answered
+.Er EIO .
+New kernel records are added only as such records, and anything that
+needs an answer from the controller only behind a subscription or policy
+bit the controller sets.
+.Dv DQ_OP_RELEASE
+is such a record, but it follows the
+.Dv DQ_EVENTS_CLOSE
+subscription, and changes what
+.Dv DQ_OP_CLOSE
+means: a controller written before it that frees its backing file at a
+.Dv DQ_OP_CLOSE
+carrying
+.Dv DQ_EVENT_F_MAPPED
+fails the later page-ins of the mappings that outlived the close, and a
+program sees
+.Dv SIGBUS
+on such a mapping.
 .Ss Identity
 A
 .Vt struct dq_ident_file
@@ -1950,6 +2011,12 @@ every other body (a read's offset and length, an ioctl's argument, a lock)
 is copied whole to both.
 .El
 .Pp
+Records reach observers as they are posted:
+.Dv DQ_OP_CLOSE
+with its
+.Dv DQ_EVENT_F_MAPPED
+flag, and
+.Dv DQ_OP_RELEASE .
 The bytes are shared with the waiter rather than copied (a reference to
 the event or to the reply buffer), so a data observer costs no copy under
 the queue lock.
@@ -2676,20 +2743,25 @@ presents it
 .Pq see Sx Served working directory and root :
 relative to the reader's served root of the same queue, the raw
 .Va di_path
-for any other reader; a mapping
-holds the open file, so a mapping that outlives the descriptor delays
-the last close (and with it the release of
+for any other reader.
+As for a vnode, a mapping holds the object's pages, not the open file:
+the last close of the descriptors is the open file's last close, and the
+release of
 .Xr flock 2
 and OFD locks,
-.Dv DQ_OP_CLOSE
+.Dv NOTE_CLOSE
 and
-.Dv NOTE_CLOSE )
-to the last
-.Xr munmap 2 ,
-where a vnode releases at the last close (declared).
-A mapping made into another process's map (not the caller's own) does
-not hold the open file, so its dirty pages can be dropped when the file
-is closed (declared).
+.Dv DQ_OP_CLOSE
+happen there, while a mapping that outlives the descriptor keeps reading
+and writing the object's pages (see
+.Sx Close ) .
+A Linux 64-bit process's mapping into its own map holds the open file,
+as
+.Xr mmap 2
+of a vnode does for that ABI on this system (a mapping holds the
+.Vt struct file
+on Linux): its close is at the last
+.Xr munmap 2 .
 .Pp
 .Sy Faults .
 A fault on a page that is not resident posts
@@ -2771,16 +2843,61 @@ Its
 counts only the write-backs it started.
 .Pp
 .Sy Close .
-After the last reference to the open file (descriptors and mappings), the
-dirty pages are written back first; when every write-back completed or
-its deadline passed,
+After the last reference to the open file (its descriptors, and the
+mappings of a Linux 64-bit process), the dirty pages are written back
+first, and the id ends with
 .Dv DQ_OP_CLOSE
-is posted, carrying
+when every write-back completed or its deadline passed.
+The subscription at that close decides: the records are allocated then.
+.Dv DQ_OP_CLOSE
+carries the closing thread's
+.Va de_caller
+.Pq Dv DQ_CALLER_F_KERNEL No and pid 0 when no thread closed it ;
+.Dv DQ_OP_RELEASE ,
+a VM event that can come much later and from another process, carries
 .Dv DQ_CALLER_F_KERNEL
-and pid 0 (it comes from the kernel's deferred destroy, not the closing
-process).
-Pages whose write-back failed or expired are then dropped and counted in
-.Va ds2_close_dropped .
+and pid 0 with the closer's credential ids, as a write-back does.
+Both are stamped with
+.Va de_time
+when they are posted;
+.Dv DQ_EVENTS_CLOSE
+set by
+.Dv DQ_IOC_SETPOLICY
+after the close gets neither record for that object, and cleared after it
+does not stop them (set it before the close, as
+.Xr libdq 3
+does at mint).
+When VM references outlived the close (a mapping, or a moment's holder
+such as a controller push or a
+.Va vm.objects
+reader),
+.Dv DQ_OP_CLOSE
+carries
+.Dv DQ_EVENT_F_MAPPED
+and the id lives on, counted in
+.Va ds2_objects_live :
+the controller keeps serving its page-ins and write-backs, and may push
+.Dv INVALIDATE ,
+.Dv SETIDENT
+or
+.Dv REVOKE
+for it, until
+.Dv DQ_OP_RELEASE
+is posted at the last VM reference.
+A controller that frees its backing file at such a
+.Dv DQ_OP_CLOSE
+makes the mappings' later page-ins fail with
+.Dv SIGBUS .
+A shared writable mapping that outlives the close is written back at its
+last
+.Xr munmap 2 ,
+with a page deadline counted from then;
+.Xr msync 2
+through it works after the close as before.
+Pages whose write-back failed or expired are dropped and counted in
+.Va ds2_close_dropped ;
+an object closed while mapped keeps them readable through its mappings,
+clean.
 Neither
 .Xr munmap 2
 nor
@@ -5878,16 +5995,12 @@ Declared differences that remain:
 No rollback across the chunks of a large write (see
 .Sx Writes ) .
 .It
-A mapping keeps the open file alive: the
-.Xr flock 2
-and OFD release,
-.Dv DQ_OP_CLOSE
-and
-.Dv NOTE_CLOSE
-happen at the last
-.Xr munmap 2
-when a mapping outlives the descriptor, where a vnode releases at the last
-close.
+A dirty page whose write-back the controller refused, or did not answer
+by the page deadline, after the last close is given up: a later
+.Xr msync 2
+over it through a mapping that outlived the close returns 0, where a
+vnode would retry it through the syncer or report
+.Er EIO .
 .It
 A controller faulting on its own served mapping waits until the deadline
 and gets

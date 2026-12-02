@@ -312,6 +312,9 @@ struct dq_event {
 #define	DQ_EVENT_F_OBSERVED	0x00000001	/* a copy on an observer queue */
 #define	DQ_EVENT_F_NODATA	0x00000002	/* observer copy with the data
 						   removed, lengths kept */
+#define	DQ_EVENT_F_MAPPED	0x00000004	/* CLOSE: VM references remained
+						   at the last close; the id lives
+						   until DQ_OP_RELEASE */
 
 enum dq_op {
 	DQ_OP_READ = 1,
@@ -332,6 +335,9 @@ enum dq_op {
 	DQ_OP_UNSET_TEXT = 16,
 	DQ_OP_CLOSE = 17,
 	DQ_OP_INTERRUPT = 18,
+	DQ_OP_RELEASE = 19,	/* the last VM reference of an object whose
+				   CLOSE carried DQ_EVENT_F_MAPPED is gone;
+				   a record, no reply */
 	/* The exec guard queue only (see below). */
 	DQ_OP_EXEC_DECIDE = 23,	/* a held exec: answer struct dq_exec_answer */
 	DQ_OP_EXEC_RESULT = 24,	/* how a decided exec ended; no reply */

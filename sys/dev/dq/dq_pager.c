@@ -8,9 +8,11 @@
  * Every served object has its own VM object of the dq pager type, created
  * at MINT with handle = the dq object, so two objects presenting the same
  * identity never share pages.  Pages exist while mapped, wired (sendfile
- * in flight) or cached under dp_cache = DATA; REVOKE, queue close and
- * object close remove them.  The pager is its own dynamic type and never
- * OBJ_SWAP (with OBJ_SWAP vm_fault zero-fills without asking the pager):
+ * in flight) or cached under dp_cache = DATA; REVOKE, queue close and an
+ * object's close with no mapping left remove them (a mapping that
+ * outlives the close keeps them, C9).  The pager is its own dynamic type
+ * and never OBJ_SWAP (with OBJ_SWAP vm_fault zero-fills without asking
+ * the pager):
  *
  *   getpages        posts READ for the run and waits as a fault waits
  *                   (DQ_POST_FAULT, B4); a failure is VM_PAGER_ERROR (FAIL
@@ -27,6 +29,8 @@
  *                   and, under MS_SYNC, a wait for the completions (D42).
  *   kinfo           a vnode-looking report from the presented identity.
  */
+
+#include "opt_dq.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -191,19 +195,50 @@ dq_pager_maxpages(void)
 /*
  * pgo_dealloc runs at vm_object_terminate with the object write-locked.
  * The VM object's reference on the dq object is dropped from dq_taskq: the
- * last release may free the queue, which sleeps (knlist_clear).
+ * last release may free the queue, which sleeps (knlist_clear).  An object
+ * whose first phase ended mapped (C9) retires its id here, at its last VM
+ * reference, with the RELEASE record allocated at its close (posted unless
+ * the queue is closing, released either way).  Every pass that armed the
+ * page deadline held a VM reference, so none is parked now; the callout is
+ * drained before the object can go.
  */
 static void
 dq_pager_rele_task(void *arg, int pending __unused)
 {
+	struct dq_object *o;
+	struct dq_event_k *relev;
+	bool mapped;
 
-	dq_object_rele(arg);
+	o = arg;
+	callout_drain(&o->o_destroy_co);
+	DQ_LOCK(o->o_queue);
+	KASSERT(!o->o_onroomq, ("dq: released object %p on the room list", o));
+	DQ_UNLOCK(o->o_queue);
+	DQO_LOCK(o);
+	KASSERT(!o->o_flushref && !o->o_vmowned,
+	    ("dq: released object %p still referenced", o));
+	KASSERT(o->o_destroy_state == DQ_DESTROY_DONE ||
+	    o->o_destroy_state == DQ_DESTROY_DETACHED ||
+	    (o->o_destroy_state == DQ_DESTROY_NONE && !o->o_fdclosed),
+	    ("dq: released object %p in state %d", o, o->o_destroy_state));
+	mapped = o->o_mapped;
+	relev = o->o_releaseev;
+	o->o_releaseev = NULL;
+	DQO_UNLOCK(o);
+	if (mapped)
+		dq_object_retire_ev(o, NULL, relev);
+	else
+		KASSERT(relev == NULL, ("dq: unposted RELEASE of %p", o));
+	dq_object_rele(o);
 }
 
 /*
  * The pager object of a minted object.  It holds a reference on the dq
  * object (released after pgo_dealloc); the dq object holds the creation
- * reference on it until dq_close.
+ * reference on it (o_vmowned) until the deferred close's first phase or
+ * the fileless teardown gives it up.  The deferred close's task and its
+ * deadline callout are initialised here, so every path that can kick
+ * them finds them initialised.
  */
 int
 dq_object_vm_create(struct dq_object *o)
@@ -217,12 +252,14 @@ dq_object_vm_create(struct dq_object *o)
 	obj = vm_object_allocate_dyn(dq_pager_type,
 	    OFF_TO_IDX((uint64_t)size + PAGE_MASK), OBJ_COLORED);
 	TASK_INIT(&o->o_rele_task, 0, dq_pager_rele_task, o);
+	dq_object_destroy_init(o);
 	dq_object_hold(o);		/* the VM object's */
 	VM_OBJECT_WLOCK(obj);
 	obj->handle = o;
 	o->o_vmsize = size;
 	VM_OBJECT_WUNLOCK(obj);
 	o->o_object = obj;
+	o->o_vmowned = true;
 	return (0);
 }
 
@@ -236,6 +273,10 @@ dq_pager_alloc(void *handle __unused, vm_ooffset_t size __unused,
 	return (NULL);
 }
 
+/*
+ * The last VM reference is gone.  o_object is cleared under o_mtx, so no
+ * controller-side hold can return it from here on (dq_object_vm_hold).
+ */
 static void
 dq_pager_dealloc(vm_object_t obj)
 {
@@ -246,8 +287,18 @@ dq_pager_dealloc(vm_object_t obj)
 	obj->handle = NULL;
 	/* Every pager marks its object dead here (vm_object_zdtor asserts it). */
 	obj->type = OBJT_DEAD;
-	if (o != NULL)
-		taskqueue_enqueue(dq_taskq, &o->o_rele_task);
+	if (o == NULL)
+		return;
+	DQO_LOCK(o);
+	KASSERT(o->o_object == obj, ("dq: pager object %p of %p", obj, o));
+	o->o_object = NULL;
+	DQO_UNLOCK(o);
+#ifdef DQ_FAULT_INJECTION
+	/* debug.dq.drop_wakeup DQ_WAKE_RELE holds it until cleared. */
+	if (dq_faultinj_defer(DQ_WAKE_RELE, dq_taskq, &o->o_rele_task))
+		return;
+#endif
+	taskqueue_enqueue(dq_taskq, &o->o_rele_task);
 }
 
 static struct dq_object *
@@ -596,9 +647,15 @@ dq_pager_haspage(vm_object_t obj, vm_pindex_t pindex, int *before, int *after)
 }
 
 /*
- * Shared writable mappings, in bytes (D103).  A served file has no text
- * accounting to keep (dp_exec is DENY), so this is bookkeeping a debugger
- * and the tests can read.
+ * Shared writable mappings, in bytes (D103), under o_mtx (C9 U3): the
+ * deferred close flushes only while none is left, and the release that
+ * takes the count to 0 after the descriptor's close makes a late-flush
+ * request (dq_object_flush_request_locked); dq_close sets o_fdclosed in
+ * the same mutex, so a release before it leaves a count of 0 for the
+ * close's first pass to see, and one after it makes the request.  Called with no
+ * lock (dq_mmap, vm_map_process_deferred) or with vm_map locks held (the
+ * fork copy, vm_map_insert's replace): vm_map lock -> o_mtx.  The handle
+ * is stable: the entry being counted holds a VM reference.
  */
 static void
 dq_pager_update_writecount(vm_object_t obj, vm_offset_t start, vm_offset_t end)
@@ -606,8 +663,11 @@ dq_pager_update_writecount(vm_object_t obj, vm_offset_t start, vm_offset_t end)
 	struct dq_object *o;
 
 	o = obj->handle;
-	if (o != NULL)
-		atomic_add_long(&o->o_writemappings, end - start);
+	if (o == NULL)
+		return;
+	DQO_LOCK(o);
+	o->o_writemappings += end - start;
+	DQO_UNLOCK(o);
 }
 
 static void
@@ -617,8 +677,15 @@ dq_pager_release_writecount(vm_object_t obj, vm_offset_t start,
 	struct dq_object *o;
 
 	o = obj->handle;
-	if (o != NULL)
-		atomic_subtract_long(&o->o_writemappings, end - start);
+	if (o == NULL)
+		return;
+	DQO_LOCK(o);
+	KASSERT(o->o_writemappings >= end - start,
+	    ("dq: write count of %p below 0", o));
+	o->o_writemappings -= end - start;
+	if (o->o_writemappings == 0 && o->o_fdclosed)
+		dq_object_flush_request_locked(o);
+	DQO_UNLOCK(o);
 }
 
 /*

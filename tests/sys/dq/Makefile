@@ -132,6 +132,8 @@ TEST_METADATA.dq_oes_test+=	is_exclusive="true"
 TEST_METADATA.dq_mac_test+=	is_exclusive="true"
 # Changes kern.dq.max_inflight_bytes and stalls page write-back: run alone.
 TEST_METADATA.dq_async_test+=	is_exclusive="true"
+# C9: the debug.dq pause knobs and counters are system-wide (review 4 R4-3).
+TEST_METADATA.dq_mmap_test+=	is_exclusive="true"
 # Changes kern.dq.default_deadline_ms and creates a jail: run alone.
 TEST_METADATA.dq_resolve_test+=	is_exclusive="true"
 # debug.dq.delay_reply_notify acts on every queue.
@@ -238,7 +240,7 @@ MAN.dq_legitimacy_helper=
 BINDIR.dq_legitimacy_helper=	${TESTSDIR}
 
 # The foreign-ABI programs: freestanding amd64 Linux programs for the
-# Linux rows of dq_owner_test, dq_served_test, dq_swap_test,
+# Linux rows of dq_owner_test, dq_served_test, dq_swap_test, dq_mmap_test,
 # dq_legitimacy_test, dq_standing_test and dq_execguard_test, and the
 # i386 FreeBSD and Linux images of dq_legitimacy_test's ilp32_no_abi.  No libc and no
 # headers but dq_linux.h: they are built here with the cross compiler
@@ -258,7 +260,7 @@ DQ_FOREIGN_CFLAGS= -fuse-ld=lld -nostdlib -static -fno-stack-protector \
 DQ_FOREIGN_CFLAGS+= -Werror
 .endif
 DQ_LINUX=	dq_owner_linux dq_opath_linux dq_swap_linux dq_legitimacy_linux \
-		dq_standing_linux dq_execguard_linux
+		dq_standing_linux dq_execguard_linux dq_mmap_linux
 DQ_ILP32=	dq_legitimacy_ilp32_freebsd dq_legitimacy_ilp32_linux
 .for _p in ${DQ_LINUX}
 DQ_TARGET.${_p}=	x86_64-unknown-linux-gnu

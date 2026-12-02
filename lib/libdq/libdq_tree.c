@@ -1493,7 +1493,16 @@ dq_serve_tree(struct dq_tree *t, const struct dq_event *ev, const void *body,
 	 */
 	opts.so_flags = DQ_SERVE_F_SYNC_IDENT;
 	ret = dq_serve_file(t->t_q, ev, body, bodylen, o->to_fd, &opts);
-	if (ev->de_op == DQ_OP_CLOSE) {
+	/*
+	 * The id ends at a CLOSE, or, when the CLOSE says mappings outlived
+	 * the descriptor (DQ_EVENT_F_MAPPED), at the RELEASE that follows:
+	 * until then page-ins and write-backs of the mappings are still
+	 * served from the backing file (C9).  A RELEASE without its CLOSE (a
+	 * CLOSE dropped over the depth) ends it too.
+	 */
+	if ((ev->de_op == DQ_OP_CLOSE &&
+	    (ev->de_flags & DQ_EVENT_F_MAPPED) == 0) ||
+	    ev->de_op == DQ_OP_RELEASE) {
 		close(o->to_fd);
 		free(o);
 		t->t_objs[i] = t->t_objs[--t->t_nobjs];

@@ -1126,17 +1126,20 @@ otherwise
 .Pc ,
 so that no requester waits out its deadline or, for a lock, its signal,
 for a record nobody will see; those that wait for nothing
-.Pq Dv DQ_OP_CLOSE , DQ_OP_INTERRUPT , DQ_OP_UNLOCK_ALL ,
+.Pq Dv DQ_OP_CLOSE , DQ_OP_RELEASE , DQ_OP_INTERRUPT , DQ_OP_UNLOCK_ALL ,
 observer records
 are dropped, their state left to the kernel's close of the queue.
 .Fn dq_dispatch
 returns the number of records handed to the handler, or -1 with the errno
 of the read.
 Records needing no answer
-.Pq Dv DQ_OP_CLOSE , DQ_OP_INTERRUPT , DQ_OP_UNLOCK_ALL
+.Pq Dv DQ_OP_CLOSE , DQ_OP_RELEASE , DQ_OP_INTERRUPT , DQ_OP_UNLOCK_ALL
 carry
 .Va de_id
-0.
+0;
+a record of an operation the controller does not know takes no answer
+and is ignored
+.Pq Xr dq 4 .
 .Ss Resolution
 .Fn dq_attach_starts
 is
@@ -1330,7 +1333,16 @@ of an
 Every id a successful reply returned ends exactly once, with
 .Dv DQ_OP_CLOSE
 when the policy subscribes, also when the requester could not use the
-answer.
+answer;
+a
+.Dv DQ_OP_CLOSE
+carrying
+.Dv DQ_EVENT_F_MAPPED
+does not end it: the
+.Dv DQ_OP_RELEASE
+that follows does, with the kernel caller
+.Pq Dv DQ_CALLER_F_KERNEL , No pid 0 :
+the last mapping may go in another process, after the closer exited.
 .Fn dq_reply_resolve_attr
 answers attributes only (stat, access, realpath; any file type).
 .Fn dq_reply_resolve_link
@@ -1415,7 +1427,12 @@ on the backing file, with
 .Dv DQ_SERVE_F_SYNC_IDENT
 so that the whole identity follows the backing file after a write;
 .Dv DQ_OP_CLOSE
-closes it.
+closes it, or, when it carries
+.Dv DQ_EVENT_F_MAPPED ,
+the
+.Dv DQ_OP_RELEASE
+that follows, since the mappings that outlived the close are still
+served until then.
 .Dv DQ_TREE_F_WRITE
 serves writes; without it every creation, removal, rename, link,
 truncation and write open is
@@ -2102,10 +2119,24 @@ passed and everything else is refused with
 .Er EACCES .
 An errno outside the allow-list is sent as
 .Er EIO .
-.It Dv DQ_OP_CLOSE
-drops the object's flock and OFD owners and cancels their waits; POSIX
+.It Dv DQ_OP_CLOSE , DQ_OP_RELEASE
+drop the object's flock and OFD owners and cancel their waits; POSIX
 owners belong to the identity and go with
 .Dv DQ_OP_UNLOCK_ALL .
+The backing descriptor is the caller's: a controller keeps it, and keeps
+serving the object, until the object's id ends
+.Po
+.Dv DQ_OP_CLOSE
+without
+.Dv DQ_EVENT_F_MAPPED ,
+or
+.Dv DQ_OP_RELEASE
+.Pc .
+Any other record
+.Pq Va de_id No 0
+of an operation it does not know is ignored; an unknown operation
+waiting for a reply is answered
+.Er EIO .
 .El
 .Pp
 Post-operation blocks go only to a kernel that lists the
@@ -2302,7 +2333,11 @@ handler(int q, const struct dq_event *ev, const void *body,
 		    MIN(rb->dr_len, s->len - rb->dr_offset);
 		return (dq_reply(q, ev->de_id, 0, s->data + rb->dr_offset,
 		    n) == -1);
-	case DQ_OP_CLOSE:
+	case DQ_OP_CLOSE:	/* the id ends, unless mappings outlived it */
+		if ((ev->de_flags & DQ_EVENT_F_MAPPED) == 0)
+			s->closed = true;
+		return (0);
+	case DQ_OP_RELEASE:	/* the mappings are gone: it ends */
 		s->closed = true;
 		return (0);
 	default:
@@ -2333,7 +2368,10 @@ serve(int q, const struct dq_event *ev, const void *body,
 {
 	if (dq_serve_file(q, ev, body, bodylen, backing, &opts) == -1)
 		warn("dq_serve_file");
-	return (ev->de_op == DQ_OP_CLOSE);
+	/* The id ends at CLOSE, or at RELEASE after a CLOSE+MAPPED. */
+	return ((ev->de_op == DQ_OP_CLOSE &&
+	    (ev->de_flags & DQ_EVENT_F_MAPPED) == 0) ||
+	    ev->de_op == DQ_OP_RELEASE);
 }
 .Ed
 .Pp

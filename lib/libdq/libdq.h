@@ -307,7 +307,9 @@ int	dq_reply_resolve_errno(int q, uint64_t id, int error);
  * (zeroed where possible); reasonp (may be NULL) gets the dq_reason of an
  * EINVAL.  Every id a successful reply returned ends exactly once: CLOSE,
  * when the policy subscribes, comes after the requester's last close or
- * when the answer was refused after the reply.
+ * when the answer was refused after the reply; a CLOSE that carries
+ * DQ_EVENT_F_MAPPED (mappings outlived the close) is followed by the
+ * RELEASE that ends the id.
  * dq_reply_resolve_attr(): attributes only (stat, access, realpath); any
  * file type, set-id bits allowed.  dq_reply_resolve_link(): readlink, an
  * S_IFLNK identity whose di_size is strlen(target).  dq_reply_resolve_ok():
@@ -473,9 +475,9 @@ int	dq_dispatch(int q, dq_handler_t handler, void *arg);
  * by fspacectl(2), LOCK and UNLOCK_ALL by OFD locks on a separate open of
  * the backing file per owner so distinct owners are distinct lockers (a
  * POSIX owner per identity, a flock or OFD owner per object), IOCTL by
- * the caller's handler or ENOTTY.  CLOSE, INTERRUPT and
- * UNLOCK_ALL need no reply and update the lock state.  A backing errno the
- * operation's allow-list refuses is sent as EIO.
+ * the caller's handler or ENOTTY.  CLOSE, RELEASE, INTERRUPT and
+ * UNLOCK_ALL need no reply and update the lock state.  A backing errno
+ * the operation's allow-list refuses is sent as EIO.
  *
  * The lock state (one per queue, shared by all its objects) holds the
  * owner opens and the threads blocked in a DQ_LOCK_SETLKW; without it
@@ -496,8 +498,9 @@ int	dq_dispatch(int q, dq_handler_t handler, void *arg);
  *
  * Returns 0 once the record is answered (or needed no answer), -1 with the
  * errno of the failing reply ioctl.  An operation it does not know is
- * answered EIO; a record of another queue's ABI (too short for its body)
- * is answered EIO too.
+ * answered EIO when it waits for a reply, and ignored when it is a record
+ * (de_id 0: dq(4), new records need no answer); a record of another
+ * queue's ABI (too short for its body) is answered EIO too.
  */
 struct dq_serve_state;
 
@@ -562,7 +565,9 @@ int	dq_serve_file(int q, const struct dq_event *ev, const void *body,
  * in the same namespace (a mount inside the tree under prefix, one at or
  * above it by its real name when prefix is the tree's real path, else
  * "/"), which the kernel presents to each reader.  Object events are served
- * by dq_serve_file() on the backing file; CLOSE closes it.  Parent
+ * by dq_serve_file() on the backing file; CLOSE closes it, or, when it
+ * carries DQ_EVENT_F_MAPPED, the RELEASE that follows (the mappings keep
+ * being served until then).  Parent
  * directory permissions are not checked by the controller (the kernel's
  * DAC applies to FD answers).  DQ_TREE_F_WRITE serves writes; without it
  * every mutation (creation, removal, rename, link, truncation, a write or

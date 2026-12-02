@@ -40,7 +40,10 @@
 #include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/dqres.h>
+#include <sys/queue.h>
 #include <sys/sysctl.h>
+#include <sys/taskqueue.h>
+#include <sys/time.h>
 #include <sys/user.h>
 
 #include <machine/atomic.h>
@@ -118,12 +121,17 @@ SYSCTL_UINT(_debug_dq, OID_AUTO, refuse_postop_reply, CTLFLAG_RW,
 /*
  * Wakeups a test drops to prove that its waiter has no other way out
  * (DQ_WAKE_* of dq_var.h, a mask): with the bit set, that wakeup is not
- * issued until the bit is cleared.  The dq waits are event-driven (no
- * polling), so a dropped wakeup leaves its waiter asleep.
+ * issued.  The dq waits are event-driven (no polling), so a dropped
+ * wakeup leaves its waiter asleep until another event the test then
+ * makes.  A wakeup with no other event behind it (DQ_WAKE_RELE: the task
+ * the last VM reference queues) is held instead, and queued when the bit
+ * is cleared (dq_faultinj_defer).
  */
 static u_int dq_faultinj_drop_wakeups;
-SYSCTL_UINT(_debug_dq, OID_AUTO, drop_wakeup, CTLFLAG_RW,
-    &dq_faultinj_drop_wakeups, 0,
+static int	dq_faultinj_drop_sysctl(SYSCTL_HANDLER_ARGS);
+SYSCTL_PROC(_debug_dq, OID_AUTO, drop_wakeup,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_drop_sysctl, "IU",
     "Test kernel only: a mask of DQ_WAKE_* wakeups not issued");
 
 /*
@@ -200,6 +208,77 @@ dq_faultinj_wake(u_int site)
 	wakeup(&dq_faultinj_dropped);
 	mtx_unlock(&dq_faultinj_drop_mtx);
 	return (false);
+}
+
+/*
+ * The held wakeups: a task the site's bit kept from being queued, queued
+ * when the bit is cleared (no lock of the caller is needed for that:
+ * taskqueue_enqueue takes only the queue's own).
+ */
+struct dq_faultinj_held {
+	STAILQ_ENTRY(dq_faultinj_held) dh_link;
+	u_int			 dh_site;
+	struct taskqueue	*dh_tq;
+	struct task		*dh_task;
+};
+static STAILQ_HEAD(, dq_faultinj_held) dq_faultinj_held =
+    STAILQ_HEAD_INITIALIZER(dq_faultinj_held);
+
+/*
+ * Hold task instead of queueing it while site's bit is set: true when it
+ * is held (counted as a dropped wakeup), false to queue it now.  Called
+ * where the caller would queue it, possibly with a VM object lock held:
+ * never sleeps (an allocation failure queues it).
+ */
+bool
+dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task)
+{
+	struct dq_faultinj_held *dh;
+
+	if ((atomic_load_int(&dq_faultinj_drop_wakeups) & site) == 0)
+		return (false);
+	dh = malloc(sizeof(*dh), M_TEMP, M_NOWAIT);
+	if (dh == NULL)
+		return (false);
+	dh->dh_site = site;
+	dh->dh_tq = tq;
+	dh->dh_task = task;
+	mtx_lock(&dq_faultinj_drop_mtx);
+	STAILQ_INSERT_TAIL(&dq_faultinj_held, dh, dh_link);
+	dq_faultinj_dropped[ffs(site) - 1]++;
+	wakeup(&dq_faultinj_dropped);
+	mtx_unlock(&dq_faultinj_drop_mtx);
+	return (true);
+}
+
+static int
+dq_faultinj_drop_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	STAILQ_HEAD(, dq_faultinj_held) go;
+	struct dq_faultinj_held *dh, *tmp;
+	u_int mask;
+	int error;
+
+	mask = atomic_load_int(&dq_faultinj_drop_wakeups);
+	error = sysctl_handle_int(oidp, &mask, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	STAILQ_INIT(&go);
+	mtx_lock(&dq_faultinj_drop_mtx);
+	atomic_store_int(&dq_faultinj_drop_wakeups, mask);
+	STAILQ_FOREACH_SAFE(dh, &dq_faultinj_held, dh_link, tmp) {
+		if ((mask & dh->dh_site) != 0)
+			continue;
+		STAILQ_REMOVE(&dq_faultinj_held, dh, dq_faultinj_held,
+		    dh_link);
+		STAILQ_INSERT_TAIL(&go, dh, dh_link);
+	}
+	mtx_unlock(&dq_faultinj_drop_mtx);
+	STAILQ_FOREACH_SAFE(dh, &go, dh_link, tmp) {
+		taskqueue_enqueue(dh->dh_tq, dh->dh_task);
+		free(dh, M_TEMP);
+	}
+	return (0);
 }
 
 /*
@@ -494,3 +573,253 @@ dq_faultinj_exec_commit_park(void)
 	dq_faultinj_commit_parked--;
 	mtx_unlock(&dq_faultinj_commit_mtx);
 }
+
+/*
+ * Pause points of the close-versus-unmap work (C9, R2-7), so a test can
+ * hold one side of a race while it drives the other: a controller-side VM
+ * hold (debug.dq.vm_hold_pause), a destroy-task pass before or after its
+ * flush test (debug.dq.destroy_pass_pause), a settled pass at its ending
+ * (debug.dq.destroy_ending_pause) and a write-back post in the window in
+ * which it copies the pages with the VM object unlocked
+ * (debug.dq.async_post_copy_pause).  A write of a point (1 or 2, the
+ * places dq_var.h names; 0 disarms) arms one pause: the next thread that
+ * reaches that point parks there.  A write of struct
+ * dq_faultinj_hookwait to <knob>_wait sleeps until that many threads are
+ * parked, or until its wa_ms pass (ETIMEDOUT: the point was not reached,
+ * which is a test's failure, not something to retry); a write to
+ * <knob>_release lets every parked thread go.  Every point holds no lock
+ * while parked (checked with WITNESS), so the other side of the race can
+ * run.  A parked thread sleeps catching signals, so a killed process is
+ * not kept.
+ */
+struct dq_faultinj_hookwait {
+	uint64_t	wa_count;	/* parked threads, or a counter's value */
+	uint32_t	wa_ms;		/* the wait's bound */
+	uint32_t	wa_pad;
+};
+
+struct dq_faultinj_hold {
+	const char	*fh_wmesg;
+	u_int		 fh_point;	/* armed point; 0: off */
+	u_int		 fh_parked;
+	uint64_t	 fh_gen;	/* released generations */
+};
+
+static struct mtx dq_faultinj_hold_mtx;
+MTX_SYSINIT(dq_faultinj_hold, &dq_faultinj_hold_mtx, "dq faultinj hold",
+    MTX_DEF);
+static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
+	[DQ_FI_VM_HOLD] =		{ .fh_wmesg = "dqfivh" },
+	[DQ_FI_DESTROY_PASS] =		{ .fh_wmesg = "dqfidp" },
+	[DQ_FI_DESTROY_ENDING] =	{ .fh_wmesg = "dqfide" },
+	[DQ_FI_ASYNC_POST_COPY] =	{ .fh_wmesg = "dqfiac" },
+};
+
+void
+dq_faultinj_pause_at(u_int knob, u_int point)
+{
+	struct dq_faultinj_hold *fh;
+	uint64_t gen;
+
+	KASSERT(knob < DQ_FI_NHOLDS && point != 0,
+	    ("dq_faultinj_pause_at: knob %u point %u", knob, point));
+	fh = &dq_faultinj_holds[knob];
+	if (atomic_load_int(&fh->fh_point) != point)
+		return;
+	mtx_lock(&dq_faultinj_hold_mtx);
+	if (fh->fh_point != point) {
+		mtx_unlock(&dq_faultinj_hold_mtx);
+		return;
+	}
+	fh->fh_point = 0;
+	WITNESS_WARN(0, &dq_faultinj_hold_mtx.lock_object,
+	    "dq: pause point %s with a lock held", fh->fh_wmesg);
+	fh->fh_parked++;
+	wakeup(&fh->fh_parked);
+	gen = fh->fh_gen;
+	while (fh->fh_gen == gen) {
+		if (msleep(&fh->fh_gen, &dq_faultinj_hold_mtx, PCATCH,
+		    fh->fh_wmesg, 0) != 0)
+			break;
+	}
+	fh->fh_parked--;
+	mtx_unlock(&dq_faultinj_hold_mtx);
+}
+
+static int
+dq_faultinj_hold_arm_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct dq_faultinj_hold *fh;
+	u_int n;
+	int error;
+
+	fh = &dq_faultinj_holds[arg2];
+	n = atomic_load_int(&fh->fh_point);
+	error = sysctl_handle_int(oidp, &n, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (n > 2)
+		return (EINVAL);
+	mtx_lock(&dq_faultinj_hold_mtx);
+	atomic_store_int(&fh->fh_point, n);
+	mtx_unlock(&dq_faultinj_hold_mtx);
+	return (0);
+}
+
+/*
+ * Sleep (catching signals) until *valp reaches the hook's count, under
+ * mtx; ETIMEDOUT once wa_ms have passed.
+ */
+static int
+dq_faultinj_hookwait(struct sysctl_req *req, struct mtx *mtx, void *chan,
+    const volatile void *valp, bool wide, const char *wmesg)
+{
+	struct dq_faultinj_hookwait wa;
+	sbintime_t deadline;
+	uint64_t v;
+	int error;
+
+	if (req->newptr == NULL)
+		return (SYSCTL_OUT(req, NULL, 0));
+	error = SYSCTL_IN(req, &wa, sizeof(wa));
+	if (error != 0)
+		return (error);
+	if (wa.wa_pad != 0 || wa.wa_ms == 0)
+		return (EINVAL);
+	deadline = sbinuptime() + (sbintime_t)wa.wa_ms * SBT_1MS;
+	mtx_lock(mtx);
+	for (;;) {
+		v = wide ? *(const volatile uint64_t *)valp :
+		    *(const volatile u_int *)valp;
+		if (v >= wa.wa_count)
+			break;
+		error = msleep_sbt(chan, mtx, PCATCH, wmesg, deadline, 0,
+		    C_ABSOLUTE);
+		if (error == EWOULDBLOCK) {
+			error = ETIMEDOUT;
+			break;
+		}
+		if (error != 0)
+			break;
+	}
+	mtx_unlock(mtx);
+	return (error);
+}
+
+static int
+dq_faultinj_hold_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct dq_faultinj_hold *fh;
+
+	fh = &dq_faultinj_holds[arg2];
+	return (dq_faultinj_hookwait(req, &dq_faultinj_hold_mtx,
+	    &fh->fh_parked, &fh->fh_parked, false, "dqfihw"));
+}
+
+static int
+dq_faultinj_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct dq_faultinj_hold *fh;
+	u_int n;
+	int error;
+
+	fh = &dq_faultinj_holds[arg2];
+	n = 0;
+	error = sysctl_handle_int(oidp, &n, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&dq_faultinj_hold_mtx);
+	fh->fh_gen++;
+	wakeup(&fh->fh_gen);
+	mtx_unlock(&dq_faultinj_hold_mtx);
+	return (0);
+}
+
+#define	DQ_FAULTINJ_HOLD_SYSCTLS(name, knob, what)			\
+SYSCTL_PROC(_debug_dq, OID_AUTO, name,					\
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, (knob),		\
+    dq_faultinj_hold_arm_sysctl, "IU",					\
+    "Test kernel only: park the next " what " at this point (1 or 2)");	\
+SYSCTL_PROC(_debug_dq, OID_AUTO, name##_wait,				\
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, (knob),	\
+    dq_faultinj_hold_wait_sysctl, "S",					\
+    "Test kernel only: sleep until N are parked at " #name);		\
+SYSCTL_PROC(_debug_dq, OID_AUTO, name##_release,			\
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, (knob),		\
+    dq_faultinj_hold_release_sysctl, "IU",				\
+    "Test kernel only: let every thread parked at " #name " go")
+
+DQ_FAULTINJ_HOLD_SYSCTLS(vm_hold_pause, DQ_FI_VM_HOLD,
+    "controller-side VM hold");
+DQ_FAULTINJ_HOLD_SYSCTLS(destroy_pass_pause, DQ_FI_DESTROY_PASS,
+    "destroy-task pass");
+DQ_FAULTINJ_HOLD_SYSCTLS(destroy_ending_pause, DQ_FI_DESTROY_ENDING,
+    "settled destroy-task pass");
+DQ_FAULTINJ_HOLD_SYSCTLS(async_post_copy_pause, DQ_FI_ASYNC_POST_COPY,
+    "write-back post in its copy window");
+
+/*
+ * Counters of the deferred close (C9): destroy-task passes run, kicks the
+ * page-deadline callout made (it queued an idle task or marked a running
+ * one to run again), parks on the queue's room list with a deadline still
+ * ahead, and late-flush requests (the last shared writable mapping of an
+ * object whose descriptor is closed went).  Read-only; debug.dq.
+ * destroy_park_wait sleeps, as the hooks above, until the park count
+ * reaches wa_count.
+ */
+static struct mtx dq_faultinj_count_mtx;
+MTX_SYSINIT(dq_faultinj_count, &dq_faultinj_count_mtx, "dq faultinj count",
+    MTX_DEF);
+static uint64_t dq_faultinj_counts[DQ_FI_NCOUNTS];
+
+void
+dq_faultinj_count(u_int counter)
+{
+
+	KASSERT(counter < DQ_FI_NCOUNTS, ("dq_faultinj_count: %u", counter));
+	mtx_lock(&dq_faultinj_count_mtx);
+	dq_faultinj_counts[counter]++;
+	wakeup(&dq_faultinj_counts[counter]);
+	mtx_unlock(&dq_faultinj_count_mtx);
+}
+
+static int
+dq_faultinj_count_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	uint64_t v;
+
+	mtx_lock(&dq_faultinj_count_mtx);
+	v = dq_faultinj_counts[arg2];
+	mtx_unlock(&dq_faultinj_count_mtx);
+	return (SYSCTL_OUT(req, &v, sizeof(v)));
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, destroy_passes,
+    CTLTYPE_U64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_DESTROY_PASSES,
+    dq_faultinj_count_sysctl, "QU",
+    "Test kernel only: deferred-close destroy-task passes run");
+SYSCTL_PROC(_debug_dq, OID_AUTO, destroy_deadline_kicks,
+    CTLTYPE_U64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_DEADLINE_KICKS,
+    dq_faultinj_count_sysctl, "QU",
+    "Test kernel only: destroy-task kicks made by the page-deadline callout");
+SYSCTL_PROC(_debug_dq, OID_AUTO, destroy_parks,
+    CTLTYPE_U64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_DESTROY_PARKS,
+    dq_faultinj_count_sysctl, "QU",
+    "Test kernel only: destroy-task parks on the room list, deadline ahead");
+SYSCTL_PROC(_debug_dq, OID_AUTO, flush_requests,
+    CTLTYPE_U64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_FLUSH_REQUESTS,
+    dq_faultinj_count_sysctl, "QU",
+    "Test kernel only: late-flush requests (last shared writable unmap "
+    "after the close)");
+
+static int
+dq_faultinj_park_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+
+	return (dq_faultinj_hookwait(req, &dq_faultinj_count_mtx,
+	    &dq_faultinj_counts[DQ_FI_DESTROY_PARKS],
+	    &dq_faultinj_counts[DQ_FI_DESTROY_PARKS], true, "dqfipw"));
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, destroy_park_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_park_wait_sysctl, "S",
+    "Test kernel only: sleep until debug.dq.destroy_parks reaches N");

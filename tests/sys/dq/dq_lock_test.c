@@ -15,6 +15,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -1735,6 +1736,127 @@ ATF_TC_BODY(raced_grant_undo_keeps_shadow, tc)
 	dqt_fixture_fini(&f);
 }
 
+
+/*
+ * C9 (D106/B4): an object whose last descriptor is closed has no close
+ * left that would release a POSIX lock, so its DQ_LOCKED_POSIX is inert
+ * and is not copied to a new object of the same identity.  A takes a
+ * POSIX lock, maps and closes; B, minted after, takes no lock: its close,
+ * by a process that holds POSIX locks elsewhere, posts no POSIX
+ * UNLOCK_ALL.
+ */
+struct mapped_lock_arg {
+	struct dqt_sync	 s;
+	int		 fd;
+};
+
+struct mapped_lock_res {
+	struct dqt_rr	 lock, close;
+};
+
+static void
+child_lock_map_close(void *arg, void *result)
+{
+	struct mapped_lock_arg *a = arg;
+	struct mapped_lock_res *r = result;
+	struct flock fl;
+	unsigned char *p;
+
+	setfl(&fl, F_WRLCK, 0, 100);
+	DQT_RR(r->lock, fcntl(a->fd, F_SETLK, &fl));
+	p = mmap(NULL, DATA_LEN, PROT_READ, MAP_SHARED, a->fd, 0);
+	if (p == MAP_FAILED)
+		_exit(3);
+	(void)dqt_touch(p, false, 0, NULL);
+	DQT_RR(r->close, close(a->fd));
+	dqt_sync_post(a->s.toparent[1]);
+	(void)dqt_sync_wait(a->s.tochild[0], 4 * DQT_WAIT_MS);
+	(void)munmap(p, DATA_LEN);
+}
+
+struct other_lock_arg {
+	int		 ofd;		/* a real file: P_ADVLOCK */
+	int		 bfd;
+};
+
+static void
+child_lock_other_close(void *arg, void *result)
+{
+	struct other_lock_arg *a = arg;
+	struct dqt_rr *r = result;
+	struct flock fl;
+
+	setfl(&fl, F_WRLCK, 0, 1);
+	if (fcntl(a->ofd, F_SETLK, &fl) != 0)
+		_exit(3);
+	DQT_RR(*r, close(a->bfd));
+}
+
+static int
+posix_unlocks(struct dqt_ctl *c, const struct dqt_object *o)
+    __requires_unlocked(c->mtx)
+{
+	int i, n;
+
+	dqt_lock(c);
+	for (i = n = 0; i < o->nunlocks; i++)
+		if (o->unlocks[i].dua_kind == DQ_LOCK_POSIX)
+			n++;
+	dqt_unlock(c);
+	return (n);
+}
+
+ATF_TC(closed_mapped_owns_no_lock);
+ATF_TC_HEAD(closed_mapped_owns_no_lock, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "C9: an object closed while mapped "
+	    "does not lend its POSIX lock mark to a new object of the same "
+	    "identity: that object's close, which took no lock, posts no "
+	    "POSIX UNLOCK_ALL");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(closed_mapped_owns_no_lock, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_object *b;
+	struct mapped_lock_arg a;
+	struct mapped_lock_res r;
+	struct other_lock_arg oa;
+	struct dqt_child ch, ch2;
+	struct dqt_rr cr;
+
+	setup(&f, 20);
+	memset(&a, 0, sizeof(a));
+	dqt_sync_init(&a.s);
+	a.fd = f.o->fd;
+	dqt_spawn(&ch, child_lock_map_close, &a);
+	ATF_REQUIRE_EQ(0, close(f.o->fd));
+	f.o->fd = -1;
+	ATF_REQUIRE(dqt_sync_wait(a.s.toparent[0], 4 * DQT_WAIT_MS));
+	/* A's close released its owner's POSIX locks. */
+	ATF_REQUIRE(wait_unlocks(&f.c, f.o, 1));
+	ATF_CHECK_EQ(1, posix_unlocks(&f.c, f.o));
+	b = dqt_mint_backing(&f.c, f.backing, backing_path, NULL,
+	    DQ_MINT_F_WRITE);
+	oa.ofd = f.oracle;
+	oa.bfd = b->fd;
+	memset(&cr, 0, sizeof(cr));
+	dqt_spawn(&ch2, child_lock_other_close, &oa);
+	ATF_REQUIRE_EQ(0, close(b->fd));
+	b->fd = -1;
+	dqt_collect(&ch2, &cr, sizeof(cr));
+	ATF_CHECK_EQ(0, cr.rv);
+	/* Every record B's close posted has been read. */
+	dqt_fence(&f.c);
+	ATF_CHECK_EQ_MSG(0, posix_unlocks(&f.c, b), "B's close posted a POSIX "
+	    "UNLOCK_ALL for a lock mark copied from the closed-and-mapped A");
+	dqt_sync_post(a.s.tochild[1]);
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_EQ(0, r.lock.rv);
+	ATF_CHECK_EQ(0, r.close.rv);
+	dqt_fixture_fini(&f);
+}
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1752,5 +1874,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, getlk_pid_posix_owner);
 	ATF_TP_ADD_TC(tp, flock_upgrade_pair);
 	ATF_TP_ADD_TC(tp, raced_grant_undo_keeps_shadow);
+	ATF_TP_ADD_TC(tp, closed_mapped_owns_no_lock);
 	return (atf_no_error());
 }

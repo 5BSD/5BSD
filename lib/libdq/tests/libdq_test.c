@@ -1079,10 +1079,58 @@ ATF_TC_BODY(exec_accessors, tc)
 	ATF_CHECK_EQ(0, a.dxa_spare);
 }
 
+/*
+ * C9 D1, the forward-compatibility rule of dq.4: a record (de_id 0) whose
+ * op the controller does not know takes no reply and is ignored; an
+ * unknown op with an id is answered EIO.  dq_serve_file and dq_serve_tree
+ * both follow it.  No device: the queue descriptor is -1, so an attempted
+ * reply fails EBADF and shows that one was made.
+ */
+#define	OP_UNKNOWN	25	/* unassigned (dq.h) */
+
+ATF_TC_WITHOUT_HEAD(serve_unknown_record);
+ATF_TC_BODY(serve_unknown_record, tc)
+{
+	char buf[256];
+	struct dq_event *ev;
+	struct dq_tree *t;
+	size_t off;
+	int rootfd;
+
+	off = 0;
+	ev = put_record(buf, &off, OP_UNKNOWN, 0, NULL, 0);
+	ev->de_id = 0;
+	ev->de_object = 7;
+	errno = 0;
+	ATF_CHECK_EQ_MSG(0, dq_serve_file(-1, ev, NULL, 0, -1, NULL),
+	    "dq_serve_file answered an unknown record: %s", strerror(errno));
+	ev->de_id = 1;
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_serve_file(-1, ev, NULL, 0, -1, NULL));
+	ATF_CHECK_EQ(EBADF, errno);
+
+	rootfd = open(".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(rootfd != -1);
+	t = dq_tree_create(-1, rootfd, "/", 0);
+	ATF_REQUIRE_MSG(t != NULL, "dq_tree_create: %s", strerror(errno));
+	ev->de_id = 0;
+	ev->de_object = 0;
+	ATF_CHECK_EQ(0, dq_serve_tree(t, ev, NULL, 0));
+	ev->de_object = 7;
+	ATF_CHECK_EQ(0, dq_serve_tree(t, ev, NULL, 0));
+	ev->de_id = 1;
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_serve_tree(t, ev, NULL, 0));
+	ATF_CHECK_EQ(EBADF, errno);
+	dq_tree_destroy(t);
+	(void)close(rootfd);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, walk_padded_records);
+	ATF_TP_ADD_TC(tp, serve_unknown_record);
 	ATF_TP_ADD_TC(tp, accessor_bounds);
 	ATF_TP_ADD_TC(tp, errno_allow_lists);
 	ATF_TP_ADD_TC(tp, serve_each_op);

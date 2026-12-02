@@ -132,7 +132,7 @@ dqt_open_queue(void)
 }
 
 /* DQ_WAKE_NSITES and struct dq_faultinj_* of sys/dev/dq (test kernel). */
-#define	DQT_WAKE_NSITES	11
+#define	DQT_WAKE_NSITES	13
 
 uint64_t
 dqt_drop_count(u_int site)
@@ -237,4 +237,103 @@ dqt_sleep_left(pid_t pid, const char *wmesg, uint64_t *left_ms)
 	}
 	free(ds);
 	return (found);
+}
+
+/*
+ * The pause hooks and counters of the deferred close (C9; dq_faultinj.c,
+ * struct dq_faultinj_hookwait).  See dqt.h.
+ */
+struct dqt_hookwait {
+	uint64_t	count;
+	uint32_t	ms;
+	uint32_t	pad;
+};
+
+static const char *const dqt_hook_knobs[] = {
+	DQT_HOOK_VM_HOLD,
+	DQT_HOOK_DESTROY_PASS,
+	DQT_HOOK_DESTROY_ENDING,
+	DQT_HOOK_ASYNC_POST_COPY,
+};
+
+void
+dqt_hook_arm(const char *knob, u_int point)
+{
+
+	dqt_require_fault_knob(knob);
+	ATF_REQUIRE_MSG(sysctlbyname(knob, NULL, NULL, &point,
+	    sizeof(point)) == 0, "%s: %s", knob, strerror(errno));
+}
+
+static bool
+dqt_hookwait(const char *name, uint64_t count, int ms)
+{
+	struct dqt_hookwait wa;
+
+	ATF_REQUIRE(ms > 0);
+	wa.count = count;
+	wa.ms = (uint32_t)ms;
+	wa.pad = 0;
+	if (sysctlbyname(name, NULL, NULL, &wa, sizeof(wa)) == 0)
+		return (true);
+	ATF_REQUIRE_MSG(errno == ETIMEDOUT, "%s: %s", name, strerror(errno));
+	return (false);
+}
+
+bool
+dqt_hook_wait(const char *knob, uint64_t parked, int ms)
+{
+	char name[128];
+
+	(void)snprintf(name, sizeof(name), "%s_wait", knob);
+	return (dqt_hookwait(name, parked, ms));
+}
+
+void
+dqt_hook_release(const char *knob)
+{
+	char name[128];
+	u_int one;
+
+	one = 1;
+	(void)snprintf(name, sizeof(name), "%s_release", knob);
+	ATF_REQUIRE_MSG(sysctlbyname(name, NULL, NULL, &one, sizeof(one)) == 0,
+	    "%s: %s", name, strerror(errno));
+}
+
+void
+dqt_hooks_cleanup(void)
+{
+	char name[128];
+	u_int v;
+	size_t i;
+
+	for (i = 0; i < nitems(dqt_hook_knobs); i++) {
+		v = 0;
+		(void)sysctlbyname(dqt_hook_knobs[i], NULL, NULL, &v,
+		    sizeof(v));
+		(void)snprintf(name, sizeof(name), "%s_release",
+		    dqt_hook_knobs[i]);
+		v = 1;
+		(void)sysctlbyname(name, NULL, NULL, &v, sizeof(v));
+	}
+}
+
+uint64_t
+dqt_counter(const char *name)
+{
+	uint64_t v;
+	size_t len;
+
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0 &&
+	    len == sizeof(v), "%s: %s", name, strerror(errno));
+	return (v);
+}
+
+bool
+dqt_park_wait(uint64_t parks, int ms)
+{
+
+	return (dqt_hookwait("debug.dq.destroy_park_wait", parks, ms));
 }

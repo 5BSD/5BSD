@@ -1400,10 +1400,21 @@ dq_serve_file_op(int q, const struct dq_event *ev, int backing_fd,
 	case DQ_OP_RESOLVE:
 		return (dq_serve_resolve(q, ev, opts));
 	case DQ_OP_CLOSE:
+	case DQ_OP_RELEASE:
+		/*
+		 * The object's flock and OFD owners go at its last close: the
+		 * close released their locks (UNLOCK_ALL), with or without
+		 * DQ_EVENT_F_MAPPED.  RELEASE ends the id of a CLOSE that
+		 * carried it (and stands for a CLOSE that was dropped).
+		 */
 		dq_serve_close(st, ev->de_object);
 		return (0);
 	default:
-		/* An operation this routine does not know; never leave it waiting. */
+		/*
+		 * An operation this routine does not know: answered EIO when
+		 * it waits for a reply, ignored when it is a record (de_id 0;
+		 * dq.4: new records need no answer).
+		 */
 		if (ev->de_id != 0)
 			return (dq_reply(q, ev->de_id, EIO, NULL, 0));
 		return (0);

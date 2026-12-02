@@ -46,6 +46,7 @@
 #include <sys/selinfo.h>
 #include <sys/sf_buf.h>
 #include <sys/stat.h>
+#include <sys/sysent.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/unistd.h>
@@ -619,7 +620,7 @@ dq_file_install(struct thread *td, struct dq_object *o,
 		DQO_LOCK(o);
 		o->o_policy.dp_events &= ~DQ_EVENTS_CLOSE;
 		DQO_UNLOCK(o);
-		dq_object_vm_teardown(o, true);
+		dq_object_vm_unbound(o);
 		dq_object_retire(o, td);
 		return (error);
 	}
@@ -2732,9 +2733,15 @@ dq_fcntl(struct file *fp, int cmd, intptr_t arg, struct thread *td)
  * anonymous shadow: DFLAG_PRIVWRITE); a shared one only with FWRITE and
  * dp_mmap_shared_write = ALLOW, else PROT_WRITE is EACCES as on a read-only
  * descriptor; then the capability's maximum.  mac_file_check_mmap ran at
- * the boundary.  The mapping holds the file (vm_mmap_file with the owner,
- * N15), so dq_close and its flock/OFD release, CLOSE and NOTE_CLOSE happen
- * at the last munmap when a mapping outlives the descriptor (N9).
+ * the boundary.  The mapping owner follows vn_mmap's predicate (C9, D2):
+ * the mapping holds the pager object, which holds o until its last
+ * reference, and the open file only for a Linux 64-bit process mapping
+ * into its own map, as vn_mmap holds the file for that ABI (a mapping
+ * holds the struct file on Linux).  So a native process's last close is
+ * the descriptor's: its flock/OFD release, NOTE_CLOSE and CLOSE happen
+ * there, and a mapping that outlives it keeps page service.  dq_fileops
+ * does not carry DFLAG_VNODE_OPENFILE: the pages need the dq object, not
+ * the open file.
  */
 static int
 dq_mmap(struct file *fp, vm_map_t map, vm_offset_t *addr, vm_size_t size,
@@ -2742,6 +2749,7 @@ dq_mmap(struct file *fp, vm_map_t map, vm_offset_t *addr, vm_size_t size,
     struct thread *td)
 {
 	struct dq_object *o;
+	struct file *owner;
 	vm_object_t obj;
 	vm_prot_t maxprot;
 	uint64_t fsflags;
@@ -2795,8 +2803,12 @@ dq_mmap(struct file *fp, vm_map_t map, vm_offset_t *addr, vm_size_t size,
 	vm_object_reference(obj);
 	if (writecnt)
 		vm_pager_update_writecount(obj, 0, size);
+	/* vn_mmap has no own-map test; no Linux64 path maps another map. */
+	owner = map == &td->td_proc->p_vmspace->vm_map &&
+	    SV_PROC_ABI(td->td_proc) == SV_ABI_LINUX &&
+	    !SV_PROC_FLAG(td->td_proc, SV_ILP32) ? fp : NULL;
 	error = vm_mmap_file(map, addr, size, prot, maxprot, flags, obj, foff,
-	    writecnt, td, map == &td->td_proc->p_vmspace->vm_map ? fp : NULL);
+	    writecnt, td, owner);
 	if (error != 0) {
 		if (writecnt)
 			vm_pager_release_writecount(obj, 0, size);
@@ -3078,15 +3090,17 @@ dq_extattr(struct file *fp __unused, int op __unused, int attrnamespace __unused
 }
 
 /*
- * The last reference: descriptor entries, SCM_RIGHTS in flight, and later
- * mappings and attachments.  td may be NULL (closef_nothread from the
- * unix-domain garbage collector).  Never waits for the controller: the
- * flock/OFD release vn_closefile owes the open file is an UNLOCK_ALL posted
- * without waiting.  It does wait, without a signal ending the wait, for a
- * reply ioctl that is inside mac_file_notify_reply with this file
- * (dq_object_close_begin): kernel code on the controller's thread, which
- * the hook's contract bounds.  NOTE_CLOSE (CLOSE_WRITE for a writable descriptor)
- * reaches the identity's other objects (B7) before the id retires.
+ * The last reference: descriptor entries, SCM_RIGHTS in flight,
+ * attachments, and a Linux 64-bit process's mappings (dq_mmap); a native
+ * process's mappings hold the pager object, not the file (C9).  td may be
+ * NULL (closef_nothread from the unix-domain garbage collector).  Never
+ * waits for the controller: the flock/OFD release vn_closefile owes the
+ * open file is an UNLOCK_ALL posted without waiting.  It does wait,
+ * without a signal ending the wait, for a reply ioctl that is inside
+ * mac_file_notify_reply with this file (dq_object_close_begin): kernel
+ * code on the controller's thread, which the hook's contract bounds.
+ * NOTE_CLOSE (CLOSE_WRITE for a writable descriptor) reaches the
+ * identity's other objects (B7) before the id retires.
  */
 static int
 dq_close(struct file *fp, struct thread *td)
@@ -3126,12 +3140,15 @@ dq_close(struct file *fp, struct thread *td)
 	    (fp->f_flag & FWRITE) != 0 ? NOTE_CLOSE_WRITE : NOTE_CLOSE);
 	fp->f_data = NULL;
 	/*
-	 * The last reference (a mapping holds one, so this is after the last
-	 * munmap: N9).  What was written through MAP_SHARED is not lost: the
-	 * dirty pages are written back by a deferred close on dq_taskq, which
-	 * then removes the pages, retires the id (CLOSE follows the
-	 * write-backs) and drops this reference.  Nothing here waits (I11).
+	 * What was written through MAP_SHARED is not lost: the dirty pages are
+	 * written back by the deferred close on dq_taskq, now or, for a shared
+	 * writable mapping that outlives the descriptor, at its last unmap;
+	 * the id ends with CLOSE, or with CLOSE+MAPPED and later RELEASE when
+	 * mappings outlive it.  It records the CLOSE subscription and
+	 * allocates the records here (they may sleep for memory, as the
+	 * UNLOCK_ALL posts above); nothing waits for the controller (I11).
+	 * The file's reference on o passes to the task.
 	 */
-	dq_object_close_deferred(o);
+	dq_object_close_deferred(o, td);
 	return (0);
 }

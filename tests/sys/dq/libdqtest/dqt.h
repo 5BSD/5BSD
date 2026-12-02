@@ -217,6 +217,17 @@ struct dqt_ctl {
 	struct dqt_object *fence_obj;
 	unsigned	 fence_reads DQT_GUARDED;
 	unsigned	 fence_closes DQT_GUARDED;
+	/*
+	 * Every terminal record (CLOSE, RELEASE) seen, with its flags, in
+	 * delivery order: a CLOSE carrying DQ_EVENT_F_MAPPED does not end
+	 * its id, the RELEASE that follows does (C9).
+	 */
+	struct dqt_term_seen {
+		uint64_t	 object;
+		uint32_t	 op;
+		uint32_t	 flags;
+	}		 term[DQT_MAX_SEQS] DQT_GUARDED;
+	int		 nterm DQT_GUARDED;
 };
 
 /*
@@ -259,6 +270,31 @@ bool	dqt_sleep_left(pid_t pid, const char *wmesg, uint64_t *left_ms);
 #define	DQT_QUOTA_REQUESTER	2	/* kern.dq.max_inflight_per_requester */
 uint64_t dqt_quota_sleeps(u_int quota);
 void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
+/*
+ * The pause hooks of the deferred close (C9, options DQ_FAULT_INJECTION;
+ * sys/dev/dq/dq_var.h names the points).  dqt_hook_arm parks the next
+ * thread that reaches point (1 or 2) of knob (dqt_require_fault_knob
+ * first); dqt_hook_wait blocks until parked threads are parked there and
+ * is false when ms pass first (the point was not reached: a failure, never
+ * a retry); dqt_hook_release lets them go.  dqt_hooks_cleanup disarms and
+ * releases every hook, no ATF call: a case that arms one is
+ * ATF_TC_WITH_CLEANUP and calls it, so no kernel thread stays parked.
+ * dqt_counter reads a debug.dq counter (destroy_passes,
+ * destroy_deadline_kicks, destroy_parks, flush_requests); dqt_park_wait
+ * blocks until debug.dq.destroy_parks reaches parks, false after ms.
+ * These knobs and counters are system-wide: a program that uses them is
+ * is_exclusive.
+ */
+#define	DQT_HOOK_VM_HOLD	"debug.dq.vm_hold_pause"
+#define	DQT_HOOK_DESTROY_PASS	"debug.dq.destroy_pass_pause"
+#define	DQT_HOOK_DESTROY_ENDING	"debug.dq.destroy_ending_pause"
+#define	DQT_HOOK_ASYNC_POST_COPY "debug.dq.async_post_copy_pause"
+void	dqt_hook_arm(const char *knob, u_int point);
+bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
+void	dqt_hook_release(const char *knob);
+void	dqt_hooks_cleanup(void);
+uint64_t dqt_counter(const char *name);
+bool	dqt_park_wait(uint64_t parks, int ms);
 /* Fails, never skips, when the queue device is absent or refuses. */
 int	dqt_open_queue(void);
 void	dqt_init(struct dqt_ctl *c);		/* queue + 1 reader thread */
@@ -519,6 +555,21 @@ bool	dqt_wait_events(struct dqt_ctl *c, uint32_t op, unsigned n, int ms)
 bool	dqt_wait_held(struct dqt_ctl *c, int n, int ms)
 	    __requires_unlocked(c->mtx);
 bool	dqt_wait_interrupts(struct dqt_ctl *c, int n, int ms)
+	    __requires_unlocked(c->mtx);
+/*
+ * Terminal records of object: op (DQ_OP_CLOSE or DQ_OP_RELEASE) with
+ * mapped DQT_TERM_ANY, DQT_TERM_PLAIN (no DQ_EVENT_F_MAPPED) or
+ * DQT_TERM_MAPPED.  dqt_term_count counts those seen; dqt_wait_term waits
+ * until n have been, false after ms.
+ */
+#define	DQT_TERM_ANY		0
+#define	DQT_TERM_PLAIN		1
+#define	DQT_TERM_MAPPED		2
+unsigned dqt_term_count(struct dqt_ctl *c, uint64_t object, uint32_t op,
+	    int mapped)
+	    __requires_unlocked(c->mtx);
+bool	dqt_wait_term(struct dqt_ctl *c, uint64_t object, uint32_t op,
+	    int mapped, unsigned n, int ms)
 	    __requires_unlocked(c->mtx);
 /* Wait until the object has seen n LOCK bodies. */
 bool	dqt_wait_locks(struct dqt_ctl *c, struct dqt_object *o, int n, int ms)
