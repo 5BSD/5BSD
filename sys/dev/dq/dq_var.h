@@ -997,15 +997,25 @@ bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
 #define	DQ_FI_FLUSH_REQUESTS	3	/* debug.dq.flush_requests */
-#define	DQ_FI_NCOUNTS		4
+#define	DQ_FI_IDENT_WALKS	4	/* debug.dq.ident_walks */
+#define	DQ_FI_NCOUNTS		5
+/*
+ * Gauges (C10): debug.dq.proofs_live, the size proofs kept on every
+ * object's o_proofs; DQ_FI_GAUGE adds a signed delta.
+ */
+#define	DQ_FI_PROOFS_LIVE	0
+#define	DQ_FI_NGAUGES		1
 #ifdef DQ_FAULT_INJECTION
 void	dq_faultinj_pause_at(u_int knob, u_int point);
 void	dq_faultinj_count(u_int counter);
+void	dq_faultinj_gauge(u_int gauge, int delta);
 #define	DQ_FI_PAUSE(knob, point)	dq_faultinj_pause_at((knob), (point))
 #define	DQ_FI_COUNT(counter)		dq_faultinj_count(counter)
+#define	DQ_FI_GAUGE(gauge, delta)	dq_faultinj_gauge((gauge), (delta))
 #else
 #define	DQ_FI_PAUSE(knob, point)	do { } while (0)
 #define	DQ_FI_COUNT(counter)		do { } while (0)
+#define	DQ_FI_GAUGE(gauge, delta)	do { } while (0)
 #endif
 int	dq_object_vm_create(struct dq_object *o);
 boolean_t dq_pager_flush(struct dq_object *o, struct vm_object *obj,

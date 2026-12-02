@@ -821,6 +821,45 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, flush_requests,
     "Test kernel only: late-flush requests (last shared writable unmap "
     "after the close)");
 
+SYSCTL_PROC(_debug_dq, OID_AUTO, ident_walks,
+    CTLTYPE_U64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_IDENT_WALKS,
+    dq_faultinj_count_sysctl, "QU",
+    "Test kernel only: answers applied to an identity's other objects "
+    "(C10 sibling walks)");
+
+/*
+ * Gauges (C10): the size proofs kept on the objects' o_proofs lists
+ * (dq_object_size_proven adds one, every free removes one).  Read-only.
+ */
+static int64_t dq_faultinj_gauges[DQ_FI_NGAUGES];
+
+void
+dq_faultinj_gauge(u_int gauge, int delta)
+{
+
+	KASSERT(gauge < DQ_FI_NGAUGES, ("dq_faultinj_gauge: %u", gauge));
+	mtx_lock(&dq_faultinj_count_mtx);
+	dq_faultinj_gauges[gauge] += delta;
+	KASSERT(dq_faultinj_gauges[gauge] >= 0,
+	    ("dq_faultinj_gauge: %u below 0", gauge));
+	mtx_unlock(&dq_faultinj_count_mtx);
+}
+
+static int
+dq_faultinj_gauge_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int64_t v;
+
+	mtx_lock(&dq_faultinj_count_mtx);
+	v = dq_faultinj_gauges[arg2];
+	mtx_unlock(&dq_faultinj_count_mtx);
+	return (SYSCTL_OUT(req, &v, sizeof(v)));
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, proofs_live,
+    CTLTYPE_S64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_PROOFS_LIVE,
+    dq_faultinj_gauge_sysctl, "Q",
+    "Test kernel only: size proofs kept on all objects (o_proofs)");
+
 static int
 dq_faultinj_park_wait_sysctl(SYSCTL_HANDLER_ARGS)
 {

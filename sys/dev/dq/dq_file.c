@@ -846,6 +846,7 @@ dq_object_proofs_prune(struct dq_object *o, uint64_t gen)
 	while ((sp = TAILQ_FIRST(&o->o_proofs)) != NULL && sp->sp_gen <= gen) {
 		TAILQ_REMOVE(&o->o_proofs, sp, sp_link);
 		free(sp, M_DQ);
+		DQ_FI_GAUGE(DQ_FI_PROOFS_LIVE, -1);
 	}
 }
 
@@ -879,12 +880,14 @@ dq_object_size_proven(struct dq_object *o, uint64_t end, uint64_t agen,
 			if (sp->sp_gen <= agen && sp->sp_end <= end) {
 				TAILQ_REMOVE(&o->o_proofs, sp, sp_link);
 				free(sp, M_DQ);
+				DQ_FI_GAUGE(DQ_FI_PROOFS_LIVE, -1);
 			} else if (sp->sp_gen < agen)
 				after = sp;
 		}
 		sp = *spare;
 		*spare = NULL;
 		KASSERT(sp != NULL, ("dq: no spare size proof"));
+		DQ_FI_GAUGE(DQ_FI_PROOFS_LIVE, 1);
 		sp->sp_gen = agen;
 		sp->sp_end = end;
 		if (after != NULL)
