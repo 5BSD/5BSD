@@ -580,6 +580,40 @@ null_setattr(struct vop_setattr_args *ap)
 }
 
 /*
+ * Extended attribute and ACL writes.  The lower file system checks its own
+ * mount, so a read-only null layer must refuse them itself, as
+ * null_setattr() does for attributes.  Label writes need no refusal here:
+ * vn_setlabel() refuses them (EOPNOTSUPP) unless the layer is mounted
+ * multilabel, and no policy in the tree claims a vnode label.
+ */
+static int
+null_setextattr(struct vop_setextattr_args *ap)
+{
+
+	if ((ap->a_vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
+	return (null_bypass(&ap->a_gen));
+}
+
+static int
+null_deleteextattr(struct vop_deleteextattr_args *ap)
+{
+
+	if ((ap->a_vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
+	return (null_bypass(&ap->a_gen));
+}
+
+static int
+null_setacl(struct vop_setacl_args *ap)
+{
+
+	if ((ap->a_vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
+	return (null_bypass(&ap->a_gen));
+}
+
+/*
  *  We handle stat and getattr only to change the fsid.
  */
 static int
@@ -1252,6 +1286,7 @@ struct vop_vector null_vnodeops = {
 	.vop_advlock =		null_advlock,
 	.vop_advlockpurge =	vop_stdadvlockpurge,
 	.vop_bmap =		VOP_EOPNOTSUPP,
+	.vop_deleteextattr =	null_deleteextattr,
 	.vop_stat =		null_stat,
 	.vop_getattr =		null_getattr,
 	.vop_getlowvnode =	null_getlowvnode,
@@ -1268,7 +1303,9 @@ struct vop_vector null_vnodeops = {
 	.vop_remove =		null_remove,
 	.vop_rename =		null_rename,
 	.vop_rmdir =		null_rmdir,
+	.vop_setacl =		null_setacl,
 	.vop_setattr =		null_setattr,
+	.vop_setextattr =	null_setextattr,
 	.vop_strategy =		VOP_EOPNOTSUPP,
 	.vop_unlock =		null_unlock,
 	.vop_vptocnp =		null_vptocnp,

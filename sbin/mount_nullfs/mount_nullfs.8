@@ -30,7 +30,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd August 24, 2026
+.Dd December 2, 2026
 .Dt MOUNT_NULLFS 8
 .Os
 .Sh NAME
@@ -72,6 +72,27 @@ and
 must be the same type.
 Mounting directories to files or files to
 directories is not supported.
+.Pp
+A layer mounted read-only
+.Pq Cm ro
+refuses changes made through it with
+.Er EROFS ,
+also where the lower file system is writable:
+writes, creation, removal and renaming, attribute changes
+.Pq Xr chmod 2 , Xr chown 2 , Xr chflags 2 , Xr utimes 2 ,
+and extended attribute and ACL changes
+.Pq Xr extattr 2 , Xr acl 3 .
+MAC label changes
+.Pq Xr mac 3
+are refused with
+.Er EOPNOTSUPP
+unless the layer is mounted
+.Cm multilabel ,
+as on any mount
+.Pq see Sx BUGS .
+Advisory locks taken through it
+.Pq Xr flock 2 , Xr fcntl 2
+are locks on the lower file.
 .Pp
 The
 .Nm
@@ -299,3 +320,9 @@ It was renamed to
 .Nm
 in
 .Fx 5.0 .
+.Sh BUGS
+A read-only layer mounted
+.Cm multilabel
+does not refuse MAC label changes
+.Pq Xr mac 3 :
+they are passed to the lower file system.
