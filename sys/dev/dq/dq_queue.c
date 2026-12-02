@@ -534,9 +534,12 @@ dq_getlk_conflicts(const struct dq_lock_body *lb, const struct dq_lock_reply *lr
 }
 
 /*
- * Replace an object's identity (SETIDENT).  The index key (dev, ino) is
- * fixed for the object's life (N3, dq_object_ident_check), so it stays
- * where it is.  hint, when non-zero, is raised on the object's knotes.
+ * Replace an object's identity (SETIDENT).  st_dev, st_gen and the file
+ * system's id are fixed for its life (N3, dq_object_ident_check); st_ino
+ * may change where the file system changes it (an msdosfs rename moves a
+ * file's directory entry and with it its st_ino; fusefs takes it from each
+ * attribute reply), and the object moves in the identity index with it.
+ * hint, when non-zero, is raised on the object's knotes.
  */
 static void
 dq_object_set_ident_locked(struct dq_queue *q, struct dq_object *o,
@@ -554,8 +557,8 @@ dq_object_set_ident_locked(struct dq_queue *q, struct dq_object *o,
 	if (hint != 0)
 		dq_file_knote(o, hint);
 	DQO_UNLOCK(o);
-	KASSERT(!o->o_hashed || (o->o_hdev == di->di_dev &&
-	    o->o_hino == di->di_ino), ("dq: object %p identity key changed", o));
+	if (o->o_hashed && o->o_hino != di->di_ino)
+		dq_object_hash_locked(q, o, di->di_dev, di->di_ino);
 }
 
 /*
@@ -615,8 +618,9 @@ dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
 		o->o_ident.di_birthtime = btime;
 	(void)dq_object_postop_size(o, di->di_size, agen);
 	DQO_UNLOCK(o);
-	KASSERT(!o->o_hashed || (o->o_hdev == di->di_dev &&
-	    o->o_hino == di->di_ino), ("dq: object %p identity key changed", o));
+	/* A new st_ino (msdosfs rename, fusefs): re-indexed, as SETIDENT. */
+	if (o->o_hashed && o->o_hino != di->di_ino)
+		dq_object_hash_locked(q, o, di->di_dev, di->di_ino);
 	DQ_UNLOCK(q);
 	dq_object_sync_vmsize(o);	/* B10 */
 }
@@ -1103,6 +1107,18 @@ dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
 	dc->dc_egid = cred->cr_gid;
 	dc->dc_jid = cred->cr_prison->pr_id;
 	dc->dc_nonce = mac_capability_proc_nonce(cred);
+}
+
+/* A caller's credential ids from cred (a file's f_cred). */
+void
+dq_caller_set_ids(struct dq_caller *dc, struct ucred *cred)
+{
+
+	dc->dc_uid = cred->cr_ruid;
+	dc->dc_euid = cred->cr_uid;
+	dc->dc_gid = cred->cr_rgid;
+	dc->dc_egid = cred->cr_gid;
+	dc->dc_jid = cred->cr_prison->pr_id;
 }
 
 /*
@@ -2670,13 +2686,27 @@ dq_queue_mint_observer(struct dq_queue *q, struct dq_observer_args *args,
  * a signal gives it, never a controller's answer, and no set has it.
  */
 static bool
-dq_reply_errno_allowed(uint32_t op, int error)
+dq_reply_errno_allowed(struct dq_object *o, uint32_t op, int error)
 {
 	uint32_t es;
+	int fsclass;
 
 	es = dq_errset_of_op(op);
 	/* RESOLVE is checked against its event (dq_resolve.c). */
-	return (es == 0 ? error != EINTR : dq_errset_allows(es, error));
+	if (es == 0)
+		return (error != EINTR);
+	if (dq_errset_allows(es, error))
+		return (true);
+	/*
+	 * An object presented on fusefs or NFS: the errnos FreeBSD passes
+	 * from a daemon or a server (audit 2026-12-02 1b).
+	 */
+	if (o == NULL)
+		return (false);
+	DQO_LOCK(o);
+	fsclass = dq_errset_fs_class(o->o_ident.di_statfs.ds_fstypename);
+	DQO_UNLOCK(o);
+	return (dq_errset_allows_fs(es, fsclass, error));
 }
 
 /*
@@ -2944,7 +2974,7 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 	rerrno = r->dr_errno;
 	if (rerrno != 0 && !(op == DQ_OP_RESOLVE ?
 	    dq_resolve_reply_errno_allowed(q, ev, rerrno) :
-	    dq_reply_errno_allowed(op, rerrno))) {
+	    dq_reply_errno_allowed(o, op, rerrno))) {
 		SDT_PROBE4(dq, , , abi__violation, q, op, DQ_ABI_ERRNO,
 		    rerrno);
 		rerrno = EIO;

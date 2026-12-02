@@ -127,12 +127,23 @@ struct dq_serve_state {
 	int		 ss_nwaits;
 };
 
-/* An errno the operation's allow-list refuses reaches the requester as EIO. */
+/*
+ * An errno the operation's allow-list refuses reaches the requester as EIO.
+ * The list is the backing file's file system's (audit 2026-12-02 1b): a
+ * fusefs daemon's or an NFS server's errno passes as FreeBSD passes it;
+ * backing -1 (a lock's waiter) is the local list.
+ */
 static int
-dq_serve_map(uint32_t op, int error)
+dq_serve_map(uint32_t op, int backing, int error)
 {
+	struct statfs sfs;
 
-	return (dq_reply_errno_allowed(op, error) ? error : EIO);
+	if (dq_reply_errno_allowed(op, error))
+		return (error);
+	if (backing >= 0 && fstatfs(backing, &sfs) == 0 &&
+	    dq_reply_errno_allowed_fs(op, sfs.f_fstypename, error))
+		return (error);
+	return (EIO);
 }
 
 /*
@@ -598,7 +609,7 @@ dq_serve_waiter(void *arg)
 	 * that finds this grant on the backing file names its owner.
 	 */
 	pthread_mutex_lock(&st->ss_mtx);
-	rv = dq_reply(w->sw_q, w->sw_id, dq_serve_map(DQ_OP_LOCK, error), NULL,
+	rv = dq_reply(w->sw_q, w->sw_id, dq_serve_map(DQ_OP_LOCK, -1, error), NULL,
 	    0);
 	if (rv == -1 && errno == ESRCH && error == 0) {
 		/*
@@ -734,7 +745,7 @@ dq_serve_lock(int q, const struct dq_event *ev, const struct dq_lock_body *lb,
 			error = errno;
 			pthread_mutex_unlock(&st->ss_mtx);
 			return (dq_reply(q, ev->de_id,
-			    dq_serve_map(DQ_OP_LOCK, error), NULL, 0));
+			    dq_serve_map(DQ_OP_LOCK, -1, error), NULL, 0));
 		}
 		rv = fcntl(fd, F_OFD_GETLK, &fl);
 		error = rv == -1 ? errno : 0;
@@ -763,7 +774,7 @@ dq_serve_lock(int q, const struct dq_event *ev, const struct dq_lock_body *lb,
 		pthread_mutex_unlock(&st->ss_mtx);
 		if (rv == -1)
 			return (dq_reply(q, ev->de_id,
-			    dq_serve_map(DQ_OP_LOCK, error), NULL, 0));
+			    dq_serve_map(DQ_OP_LOCK, -1, error), NULL, 0));
 		return (dq_reply_lock(q, ev->de_id, &lr));
 	case DQ_LOCK_SETLK:
 	case DQ_LOCK_UNLCK:
@@ -807,7 +818,7 @@ dq_serve_lock(int q, const struct dq_event *ev, const struct dq_lock_body *lb,
 	pthread_mutex_unlock(&st->ss_mtx);
 	if (lb->dl_op != DQ_LOCK_GETLK)
 		dq_serve_spare_put(&sp);
-	return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_LOCK, error), NULL, 0));
+	return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_LOCK, -1, error), NULL, 0));
 }
 
 
@@ -1034,13 +1045,13 @@ dq_serve_write(int q, const struct dq_event *ev,
 		/* The authoritative end of file is the backing file's. */
 		if (fstat(backing, &sb) == -1)
 			return (dq_reply(q, ev->de_id,
-			    dq_serve_map(DQ_OP_WRITE, errno), NULL, 0));
+			    dq_serve_map(DQ_OP_WRITE, backing, errno), NULL, 0));
 		off = sb.st_size;
 	} else
 		off = (off_t)wb->dw_offset;
 	n = pwrite(backing, data, len, off);
 	if (n == -1)
-		return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_WRITE, errno),
+		return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_WRITE, backing, errno),
 		    NULL, 0));
 	error = 0;
 	if ((wb->dw_flags & DQ_WRITE_F_SYNC) != 0) {
@@ -1051,7 +1062,7 @@ dq_serve_write(int q, const struct dq_event *ev,
 			error = errno;
 	}
 	if (error != 0)
-		return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_WRITE, error),
+		return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_WRITE, backing, error),
 		    NULL, 0));
 	if (ev->de_op == DQ_OP_WRITE) {
 		wr.dwr_written = (uint64_t)n;
@@ -1149,7 +1160,7 @@ dq_serve_setattr(int q, const struct dq_event *ev,
 	    fchflags(backing, sb->dsa_flags)) == -1)
 		error = errno;
 	if (error != 0)
-		return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_SETATTR, error),
+		return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_SETATTR, backing, error),
 		    NULL, 0));
 	rv = dq_reply(q, ev->de_id, 0, NULL, 0);
 	if (rv == 0)
@@ -1183,8 +1194,7 @@ dq_serve_readdir(int q, const struct dq_event *ev, int backing)
 		n = getdirentries(backing, buf, rb->drd_len, &base);
 	next = n >= 0 ? lseek(backing, 0, SEEK_CUR) : -1;
 	if (n < 0 || next < 0) {
-		error = dq_reply_errno_allowed(DQ_OP_READDIR, errno) ?
-		    errno : EIO;
+		error = dq_serve_map(DQ_OP_READDIR, backing, errno);
 		rv = dq_reply(q, ev->de_id, error, NULL, 0);
 	} else
 		rv = dq_reply_readdir(q, ev->de_id, (uint64_t)next, n == 0,
@@ -1207,7 +1217,7 @@ dq_serve_fsync(int q, const struct dq_event *ev, int backing)
 		error = fdatasync(backing) == -1 ? errno : 0;
 	else
 		error = fsync(backing) == -1 ? errno : 0;
-	return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_FSYNC, error), NULL,
+	return (dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_FSYNC, backing, error), NULL,
 	    0));
 }
 
@@ -1230,7 +1240,7 @@ dq_serve_fallocate(int q, const struct dq_event *ev,
 		    DQ_PA_SIZE | DQ_PA_MTIME | DQ_PA_CTIME | DQ_PA_BLOCKS);
 	else
 		rv = dq_reply(q, ev->de_id, dq_serve_map(DQ_OP_FALLOCATE,
-		    error), NULL, 0);
+		    backing, error), NULL, 0);
 	if (rv == 0 && error == 0 && opts != NULL &&
 	    (opts->so_flags & DQ_SERVE_F_SYNC_IDENT) != 0)
 		rv = dq_serve_ident_sync(q, ev, opts, backing);
@@ -1254,7 +1264,7 @@ dq_serve_fspacectl(int q, const struct dq_event *ev,
 	if (fspacectl(backing, (int)sb->dsc_cmd, &rqsr, (int)sb->dsc_flags,
 	    &rmsr) == -1)
 		return (dq_reply(q, ev->de_id,
-		    dq_serve_map(DQ_OP_FSPACECTL, errno), NULL, 0));
+		    dq_serve_map(DQ_OP_FSPACECTL, backing, errno), NULL, 0));
 	sr.dscr_offset = (uint64_t)rmsr.r_offset;
 	sr.dscr_len = (uint64_t)rmsr.r_len;
 	/* A deallocation changes no size: none is reported. */
@@ -1290,7 +1300,7 @@ dq_serve_ioctl(int q, const struct dq_event *ev,
 	error = opts->so_ioctl(backing, ib, in, out, outlen, opts->so_arg);
 	if (error < 0)
 		error = errno != 0 ? errno : EIO;
-	error = dq_serve_map(DQ_OP_IOCTL, error);
+	error = dq_serve_map(DQ_OP_IOCTL, backing, error);
 	rv = dq_reply_ioctl(q, ev->de_id, error, error == 0 ? out : NULL,
 	    error == 0 ? outlen : 0);
 	error = errno;

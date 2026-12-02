@@ -49,9 +49,17 @@
 # fusefs and nfsclient: the errnos the kernel originates for them
 # (fusefs ENOTCONN for a dead daemon, ENXIO for a closing session; the
 # nfsclient's own errnos) are in every set whose operations they
-# implement.  An errno a fusefs daemon or an NFS server chooses is out of
-# scope: a served tree backed by one may produce an errno outside the set,
-# which reaches the requester as EIO, as a misbehaving daemon's would.
+# implement.  An errno a fusefs daemon or an NFS server chooses is not in
+# these sets, but FreeBSD passes it through (audit 2026-12-02 1b): fusefs
+# gives the program any daemon errno 1..ELAST (fuse_device.c:532-540; EIO
+# only out of range), and the NFS client an NFSv2/v3 status below 10000 as
+# the errno itself (nfscl_maperr, nfs_clport.c:1132-1133).  So an object
+# presented on such a file system ("presented", by ds_fstypename) has a
+# wider set: for fusefs, 1..ELAST without the kernel-only rows of scope
+# "all" and of the set itself (a lookup's own refusals, EDEADLK and EXDEV,
+# are a daemon's to give); for nfs, the set and the RFC 1813 status list
+# ("nfsrow").  The generated header has both (dq_errset_allows_fs), and
+# the expected file lists them as "@fusefs" and "@nfs" lines.
 #
 # Context rules that narrow a set by the event (open flags, a restricted
 # lookup) are code, in dq_resolve.c and libdq.c, and are listed at the end
@@ -62,6 +70,8 @@
 #	row	NAME	ERRNO	man|vop|code	citation
 #	kernelonly	ERRNO	all|lookup|NAME	reason
 #	keep	NAME	ERRNO	reason
+#	presented	FSTYPE	rule	a presented file system's wider sets
+#	nfsrow	ERRNO	citation	an RFC 1813 status the NFS client passes
 #	rop	DQ_ROP_X	NAME	the default set of a lookup operation
 #	op	DQ_OP_X	NAME	the set of an object operation
 #
@@ -94,6 +104,29 @@ kernelonly	ESRCH	LOCK	fcntl(2)'s F_SETOWN errno, no lock's
 kernelonly	ENOTTY	LOCK	fcntl(2)'s errno for a terminal command, no lock's
 kernelonly	EBUSY	LOCK	fcntl(2)'s F_SETOWN errno, no lock's
 kernelonly	EPERM	LOCK	fcntl(2)'s F_SETOWN errno, no lock's
+
+presented	fusefs	fuse_device.c:532-540: a daemon's errno 1..ELAST is passed through
+presented	nfs	nfs_clport.c:1132-1133 nfscl_maperr: an NFSv2/v3 status below 10000 is the errno
+nfsrow	EPERM	RFC 1813 2.6 NFS3ERR_PERM
+nfsrow	ENOENT	RFC 1813 2.6 NFS3ERR_NOENT
+nfsrow	EIO	RFC 1813 2.6 NFS3ERR_IO
+nfsrow	ENXIO	RFC 1813 2.6 NFS3ERR_NXIO
+nfsrow	EACCES	RFC 1813 2.6 NFS3ERR_ACCES
+nfsrow	EEXIST	RFC 1813 2.6 NFS3ERR_EXIST
+nfsrow	EXDEV	RFC 1813 2.6 NFS3ERR_XDEV
+nfsrow	ENODEV	RFC 1813 2.6 NFS3ERR_NODEV
+nfsrow	ENOTDIR	RFC 1813 2.6 NFS3ERR_NOTDIR
+nfsrow	EISDIR	RFC 1813 2.6 NFS3ERR_ISDIR
+nfsrow	EINVAL	RFC 1813 2.6 NFS3ERR_INVAL
+nfsrow	EFBIG	RFC 1813 2.6 NFS3ERR_FBIG
+nfsrow	ENOSPC	RFC 1813 2.6 NFS3ERR_NOSPC
+nfsrow	EROFS	RFC 1813 2.6 NFS3ERR_ROFS
+nfsrow	EMLINK	RFC 1813 2.6 NFS3ERR_MLINK
+nfsrow	ENAMETOOLONG	RFC 1813 2.6 NFS3ERR_NAMETOOLONG
+nfsrow	ENOTEMPTY	RFC 1813 2.6 NFS3ERR_NOTEMPTY
+nfsrow	EDQUOT	RFC 1813 2.6 NFS3ERR_DQUOT
+nfsrow	ESTALE	RFC 1813 2.6 NFS3ERR_STALE
+nfsrow	EREMOTE	RFC 1813 2.6 NFS3ERR_REMOTE
 
 set	OPEN	1	lookup
 row	OPEN	ENOTDIR	man	open.2@3f330ee172d
@@ -142,7 +175,7 @@ row	OPEN	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only 
 row	OPEN	ENOATTR	vop	fs/nfsclient/nfs_clvnops.c:1237 (nfs_lookup)
 row	OPEN	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	OPEN	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	OPEN	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	OPEN	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	OPEN	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	OPEN	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	OPEN	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -212,7 +245,7 @@ row	STAT	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died 
 row	STAT	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	STAT	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	STAT	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	STAT	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	STAT	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	STAT	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	STAT	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	STAT	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -261,7 +294,7 @@ row	STATFS	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon die
 row	STATFS	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	STATFS	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	STATFS	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	STATFS	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	STATFS	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	STATFS	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	STATFS	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	STATFS	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -310,7 +343,7 @@ row	PATHCONF	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon d
 row	PATHCONF	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	PATHCONF	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	PATHCONF	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	PATHCONF	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	PATHCONF	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	PATHCONF	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	PATHCONF	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	PATHCONF	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -363,7 +396,7 @@ row	ACCESS	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon die
 row	ACCESS	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	ACCESS	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	ACCESS	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	ACCESS	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	ACCESS	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	ACCESS	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	ACCESS	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	ACCESS	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -415,7 +448,7 @@ row	READLINK	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon d
 row	READLINK	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	READLINK	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	READLINK	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	READLINK	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	READLINK	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	READLINK	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	READLINK	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	READLINK	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -457,7 +490,7 @@ row	REALPATH	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon d
 row	REALPATH	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	REALPATH	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	REALPATH	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	REALPATH	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	REALPATH	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	REALPATH	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	REALPATH	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	REALPATH	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -509,7 +542,7 @@ row	GETFH	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died
 row	GETFH	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	GETFH	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	GETFH	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	GETFH	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	GETFH	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	GETFH	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	GETFH	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	GETFH	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -784,7 +817,7 @@ row	LINK	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdq: over the block limit)
 row	LINK	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only mount)
 row	LINK	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	LINK	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	LINK	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	LINK	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	LINK	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	LINK	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	LINK	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -849,7 +882,7 @@ row	SYMLINK	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdq: over the block limit)
 row	SYMLINK	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only mount)
 row	SYMLINK	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	SYMLINK	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	SYMLINK	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	SYMLINK	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	SYMLINK	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	SYMLINK	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	SYMLINK	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -914,7 +947,7 @@ row	MKDIR	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdq: over the block limit)
 row	MKDIR	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only mount)
 row	MKDIR	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	MKDIR	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	MKDIR	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	MKDIR	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	MKDIR	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	MKDIR	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	MKDIR	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -981,7 +1014,7 @@ row	MKNOD	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdq: over the block limit)
 row	MKNOD	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only mount)
 row	MKNOD	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	MKNOD	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	MKNOD	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	MKNOD	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	MKNOD	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	MKNOD	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	MKNOD	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1045,7 +1078,7 @@ row	MKFIFO	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdq: over the block limit)
 row	MKFIFO	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only mount)
 row	MKFIFO	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	MKFIFO	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	MKFIFO	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	MKFIFO	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	MKFIFO	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	MKFIFO	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	MKFIFO	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1107,7 +1140,7 @@ row	CHMOD	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (ufs_chown chkdq; ZFS dsl_dir.c:882
 row	CHMOD	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
 row	CHMOD	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	CHMOD	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	CHMOD	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	CHMOD	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	CHMOD	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	CHMOD	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	CHMOD	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1170,7 +1203,7 @@ row	CHOWN	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (ufs_chown chkdq; ZFS dsl_dir.c:882
 row	CHOWN	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
 row	CHOWN	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	CHOWN	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	CHOWN	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	CHOWN	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	CHOWN	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	CHOWN	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	CHOWN	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1234,7 +1267,7 @@ row	CHFLAGS	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (ufs_chown chkdq; ZFS dsl_dir.c:8
 row	CHFLAGS	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
 row	CHFLAGS	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	CHFLAGS	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	CHFLAGS	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	CHFLAGS	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	CHFLAGS	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	CHFLAGS	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	CHFLAGS	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1309,7 +1342,7 @@ row	UTIMES	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (ufs_chown chkdq; ZFS dsl_dir.c:88
 row	UTIMES	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
 row	UTIMES	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	UTIMES	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	UTIMES	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	UTIMES	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	UTIMES	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	UTIMES	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	UTIMES	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1374,7 +1407,7 @@ row	TRUNCATE	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (ufs_chown chkdq; ZFS dsl_dir.c:
 row	TRUNCATE	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
 row	TRUNCATE	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	TRUNCATE	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	TRUNCATE	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	TRUNCATE	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	TRUNCATE	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	TRUNCATE	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	TRUNCATE	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1436,7 +1469,7 @@ row	EXECVE	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon die
 row	EXECVE	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	EXECVE	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	EXECVE	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	EXECVE	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	EXECVE	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	EXECVE	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	EXECVE	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	EXECVE	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1504,7 +1537,7 @@ row	CONNECT	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon di
 row	CONNECT	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	CONNECT	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	CONNECT	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	CONNECT	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	CONNECT	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	CONNECT	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	CONNECT	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	CONNECT	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1569,7 +1602,7 @@ row	BIND	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdq: over the block limit)
 row	BIND	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only mount)
 row	BIND	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	BIND	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	BIND	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	BIND	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	BIND	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	BIND	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	BIND	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1648,7 +1681,7 @@ row	CHDIR	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died
 row	CHDIR	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	CHDIR	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	CHDIR	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	CHDIR	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	CHDIR	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	CHDIR	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	CHDIR	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	CHDIR	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1700,7 +1733,7 @@ row	CHROOT	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon die
 row	CHROOT	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	CHROOT	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	CHROOT	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	CHROOT	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	CHROOT	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	CHROOT	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	CHROOT	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	CHROOT	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1750,7 +1783,7 @@ row	INOTIFY	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon di
 row	INOTIFY	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	INOTIFY	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	INOTIFY	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	INOTIFY	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	INOTIFY	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	INOTIFY	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	INOTIFY	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	INOTIFY	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1801,7 +1834,7 @@ row	EXTATTR	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
 row	EXTATTR	ENOATTR	vop	fs/nfsclient/nfs_clvnops.c:1237 (nfs_lookup)
 row	EXTATTR	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	EXTATTR	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	EXTATTR	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	EXTATTR	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	EXTATTR	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	EXTATTR	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	EXTATTR	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1868,7 +1901,7 @@ row	ACL	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
 row	ACL	ENOATTR	vop	fs/nfsclient/nfs_clvnops.c:1237 (nfs_lookup)
 row	ACL	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	ACL	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	ACL	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	ACL	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	ACL	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	ACL	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	ACL	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1918,7 +1951,7 @@ row	REVOKE	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon die
 row	REVOKE	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	REVOKE	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	REVOKE	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	REVOKE	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	REVOKE	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	REVOKE	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	REVOKE	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	REVOKE	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -1958,7 +1991,7 @@ row	INTERNAL	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon d
 row	INTERNAL	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	INTERNAL	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	INTERNAL	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	INTERNAL	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	INTERNAL	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	INTERNAL	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	INTERNAL	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	INTERNAL	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2010,7 +2043,7 @@ row	KTRACE	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdq: over the block limit)
 row	KTRACE	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only mount)
 row	KTRACE	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	KTRACE	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	KTRACE	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	KTRACE	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	KTRACE	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	KTRACE	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	KTRACE	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2070,7 +2103,7 @@ row	ACCT	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died 
 row	ACCT	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	ACCT	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	ACCT	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	ACCT	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	ACCT	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	ACCT	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	ACCT	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	ACCT	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2129,7 +2162,7 @@ row	SWAPON	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon die
 row	SWAPON	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	SWAPON	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	SWAPON	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	SWAPON	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	SWAPON	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	SWAPON	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	SWAPON	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	SWAPON	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2179,7 +2212,7 @@ row	KLDLOAD	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon di
 row	KLDLOAD	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	KLDLOAD	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	KLDLOAD	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	KLDLOAD	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	KLDLOAD	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	KLDLOAD	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	KLDLOAD	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	KLDLOAD	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2240,7 +2273,7 @@ row	MOUNT	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died
 row	MOUNT	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	MOUNT	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	MOUNT	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	MOUNT	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	MOUNT	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	MOUNT	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	MOUNT	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	MOUNT	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2297,7 +2330,7 @@ row	UNMOUNT	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon di
 row	UNMOUNT	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	UNMOUNT	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	UNMOUNT	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	UNMOUNT	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	UNMOUNT	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	UNMOUNT	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	UNMOUNT	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	UNMOUNT	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2350,7 +2383,7 @@ row	QUOTACTL	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon d
 row	QUOTACTL	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	QUOTACTL	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	QUOTACTL	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	QUOTACTL	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	QUOTACTL	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	QUOTACTL	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	QUOTACTL	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	QUOTACTL	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2399,7 +2432,7 @@ row	JAIL	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died 
 row	JAIL	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	JAIL	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	JAIL	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	JAIL	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	JAIL	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	JAIL	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	JAIL	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	JAIL	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2455,7 +2488,7 @@ row	UNDELETE	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdq: over the block limit)
 row	UNDELETE	EROFS	vop	kern/vfs_lookup.c:1651 (lookup: CREATE/RENAME on a read-only mount)
 row	UNDELETE	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	UNDELETE	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	UNDELETE	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	UNDELETE	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	UNDELETE	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	UNDELETE	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	UNDELETE	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2512,7 +2545,7 @@ row	MAC	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died w
 row	MAC	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	MAC	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	MAC	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	MAC	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	MAC	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	MAC	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	MAC	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	MAC	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2554,7 +2587,7 @@ row	AUDITCTL	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon d
 row	AUDITCTL	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	AUDITCTL	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	AUDITCTL	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	AUDITCTL	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	AUDITCTL	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	AUDITCTL	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	AUDITCTL	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	AUDITCTL	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2601,7 +2634,7 @@ row	NFSSVC	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon die
 row	NFSSVC	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	NFSSVC	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	NFSSVC	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	NFSSVC	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	NFSSVC	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	NFSSVC	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	NFSSVC	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	NFSSVC	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2641,7 +2674,7 @@ row	VERIEXEC	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon d
 row	VERIEXEC	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	VERIEXEC	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	VERIEXEC	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	VERIEXEC	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	VERIEXEC	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	VERIEXEC	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	VERIEXEC	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	VERIEXEC	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2688,7 +2721,7 @@ row	EXTATTRCTL	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon
 row	EXTATTRCTL	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
 row	EXTATTRCTL	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:1280 (nfs_lookup)
 row	EXTATTRCTL	ENOENT	vop	fs/nfsclient/nfs_clvnops.c:1351 (nfs_lookup)
-row	EXTATTRCTL	EROFS	vop	fs/nullfs/null_vnops.c:436 (null_lookup)
+row	EXTATTRCTL	EROFS	vop	fs/nullfs/null_vnops.c:437 (null_lookup)
 row	EXTATTRCTL	ENXIO	vop	fs/fuse/fuse_vnops.c:1687 (fuse_vnop_lookup)
 row	EXTATTRCTL	ESTALE	vop	fs/fuse/fuse_vnops.c:1709 (fuse_vnop_lookup)
 row	EXTATTRCTL	EIO	vop	fs/fuse/fuse_vnops.c:1837 (fuse_vnop_lookup)
@@ -2752,7 +2785,7 @@ row	GETATTR	ENOENT	vop	fs/nfsclient/nfs_clsubs.c:224 (ncl_getattrcache)
 row	GETATTR	EACCES	vop	fs/nfsclient/nfs_clrpcops.c:1250 (nfsrpc_getattr)
 row	GETATTR	EPERM	vop	fs/nfsclient/nfs_clport.c:1143 (nfscl_maperr)
 row	GETATTR	EIO	vop	fs/nfsclient/nfs_clport.c:1154 (nfscl_maperr)
-row	GETATTR	EINVAL	vop	fs/nullfs/null_vnops.c:325 (null_bypass)
+row	GETATTR	EINVAL	vop	fs/nullfs/null_vnops.c:326 (null_bypass)
 row	GETATTR	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ)
 row	GETATTR	ETIMEDOUT	vop	fs/fuse/fuse_ipc.c:451 (fticket_wait_answer)
 row	GETATTR	ENXIO	vop	fs/fuse/fuse_ipc.c:507 (fticket_wait_answer)

@@ -249,6 +249,14 @@ int	dq_reply_ioctl(int q, uint64_t id, int error, const void *out,
  */
 int	dq_reply_errno_allowed(uint32_t op, int error);
 int	dq_resolve_errno_allowed(uint32_t rop, int error);
+/*
+ * The same for an object (or a lookup's start) presented on the file
+ * system fstypename: FreeBSD passes a fusefs daemon's errnos and an NFS
+ * server's statuses through, so a "fusefs" object allows every errno but
+ * the kernel's own and an "nfs" one the RFC 1813 statuses too.
+ */
+int	dq_reply_errno_allowed_fs(uint32_t op, const char *fstypename,
+	    int error);
 
 /*
  * Resolution (stage 1c-i)
@@ -318,6 +326,8 @@ int	dq_reply_resolve_errno(int q, uint64_t id, int error);
 int	dq_resolve_accepts(const struct dq_resolve_body *rb, uint32_t kind);
 int	dq_resolve_errno_allowed_ev(const struct dq_resolve_body *rb,
 	    int error);
+int	dq_resolve_errno_allowed_ev_fs(const struct dq_resolve_body *rb,
+	    const char *fstypename, int error);
 int	dq_event_resolve_root(const struct dq_event *ev,
 	    const struct dq_resolve_body **body, uint64_t *rootp,
 	    const char **rootpathp);

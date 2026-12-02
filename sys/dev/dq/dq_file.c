@@ -565,10 +565,13 @@ dq_policy_validate_kind(u_int kind, const struct dq_policy *pol, int *reason)
 /*
  * A new identity for a live object (SETIDENT, a GETATTR reply): its own
  * kind's rules, and a symbolic link's size stays its target's length.
- * N3 (rev 8 2.4): st_dev, st_ino and st_gen, and the file system's id,
- * are fixed for a vnode's life, so they are for an object's: an identity
- * that changes one is refused, and the object keeps its place in the
- * identity index.  *reasonp gets the reason.
+ * N3 (rev 8 2.4): st_dev and st_gen, and the file system's id, are fixed
+ * for a vnode's life on every file system, so they are for an object's:
+ * an identity that changes one is refused.  st_ino is not: msdosfs takes
+ * a file's from its directory entry, which a rename moves
+ * (msdosfs_getattr, msdosfs_rename), and fusefs from each attribute reply
+ * (fuse_internal_cache_attrs), so a new st_ino is accepted and the object
+ * is re-indexed under it (audit 2026-12-02 1g).  *reasonp gets the reason.
  */
 int
 dq_object_ident_check(struct dq_object *o, const struct dq_ident_file *ident,
@@ -584,7 +587,6 @@ dq_object_ident_check(struct dq_object *o, const struct dq_ident_file *ident,
 	}
 	DQO_LOCK(o);
 	same = o->o_ident.di_dev == ident->di_dev &&
-	    o->o_ident.di_ino == ident->di_ino &&
 	    o->o_ident.di_gen == ident->di_gen &&
 	    o->o_ident.di_statfs.ds_fsid[0] == ident->di_statfs.ds_fsid[0] &&
 	    o->o_ident.di_statfs.ds_fsid[1] == ident->di_statfs.ds_fsid[1];
@@ -3149,6 +3151,6 @@ dq_close(struct file *fp, struct thread *td)
 	 * UNLOCK_ALL posts above); nothing waits for the controller (I11).
 	 * The file's reference on o passes to the task.
 	 */
-	dq_object_close_deferred(o, td);
+	dq_object_close_deferred(o, td, fp->f_cred);
 	return (0);
 }

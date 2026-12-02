@@ -393,7 +393,12 @@ carried
 is gone, and the id ends.
 Its caller is the kernel's
 .Pq Dv DQ_CALLER_F_KERNEL , No pid 0 ,
-with the closer's credential ids.
+with the file's own credential ids (the
+.Va f_cred
+it was opened with, as
+.Fx Ns 's
+deferred I/O on behalf of a file uses), whoever dropped the last
+reference.
 Posted for the objects whose close was subscribed, never dropped over the
 depth (see
 .Sx Waiting, deadlines and interruption ) .
@@ -752,11 +757,26 @@ for a dead fusefs daemon,
 .Er ENXIO
 for a closing session, the NFS client's own errnos
 .Pc .
-An errno a fusefs daemon or an NFS server chooses is outside them: a
-served tree backed by one may produce an errno outside the set, which
-reaches the requester as
-.Er EIO ,
-as a misbehaving daemon's would.
+An errno a fusefs daemon or an NFS server chooses is not in them, but
+.Fx
+passes it through: fusefs gives the program any errno 1..\&
+.Dv ELAST
+a daemon answers
+.Pq only an out-of-range one is Er EIO ,
+and the NFS client an NFSv2 or NFSv3 status below 10000 as the errno
+itself.
+So an object presented on fusefs or NFS, by its
+.Va ds_fstypename ,
+and a lookup from a served start presented so, have a wider set:
+.Ql fusefs
+allows every errno 1..\&
+.Dv ELAST
+but the kernel-only ones of every set and of the operation's own
+.Pq Er EFAULT , EBADF , EMFILE , ENFILE , ECAPMODE , EINTR , ENOTCAPABLE ; Er EPIPE No and Er EAGAIN No for a write, and so on ,
+and
+.Ql nfs
+the set and the RFC 1813 statuses
+.Pq Er EPERM , ENOENT , EIO , ENXIO , EACCES , EEXIST , EXDEV , ENODEV , ENOTDIR , EISDIR , EINVAL , EFBIG , ENOSPC , EROFS , EMLINK , ENAMETOOLONG , ENOTEMPTY , EDQUOT , ESTALE , EREMOTE .
 .Pp
 The lookup sets are one per system call (or family:
 .Dv DQ_ES_UTIMES
@@ -1346,7 +1366,6 @@ and traced by
 .Bl -tag -width "DQ_REASON_STFLAGS"
 .It Dv DQ_REASON_IDENT
 .Va di_dev ,
-.Va di_ino ,
 .Va di_gen
 or
 .Va ds_fsid
@@ -1356,6 +1375,12 @@ answer presents the
 of a live object of the queue with another file type or file system id.
 A new generation is another file, and an object no longer live (revoked)
 is not compared.
+.Va di_ino
+may change where the file system changes it: msdosfs takes a file's
+.Va st_ino
+from its directory entry, which a rename moves, and fusefs from each
+attribute reply; the object then answers with the new one and is found
+under it as a sibling.
 An identity with
 .Va di_gen
 0, as a controller without privilege sees every file
@@ -2856,7 +2881,14 @@ carries the closing thread's
 .Dv DQ_OP_RELEASE ,
 a VM event that can come much later and from another process, carries
 .Dv DQ_CALLER_F_KERNEL
-and pid 0 with the closer's credential ids, as a write-back does.
+and pid 0 with the file's own credential ids
+.Pq its Va f_cred ,
+as
+.Fn vn_closefile
+passes it to
+.Xr VOP_CLOSE 9
+and the NFS client its write-back credential, so the unix-domain garbage
+collector's close is not root's.
 Both are stamped with
 .Va de_time
 when they are posted;

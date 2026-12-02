@@ -899,7 +899,9 @@ void	dq_object_vm_teardown(struct dq_object *o);
 void	dq_object_vm_unbound(struct dq_object *o);
 void	dq_object_sync_vmsize(struct dq_object *o);
 void	dq_object_close_begin(struct dq_object *o);
-void	dq_object_close_deferred(struct dq_object *o, struct thread *td);
+void	dq_object_close_deferred(struct dq_object *o, struct thread *td,
+	    struct ucred *fcred);
+void	dq_caller_set_ids(struct dq_caller *dc, struct ucred *cred);
 void	dq_object_flush_request_locked(struct dq_object *o);
 void	dq_object_destroy_init(struct dq_object *o);
 void	dq_async_cut_locked(struct dq_queue *q, struct dq_object *o,

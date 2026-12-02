@@ -837,12 +837,22 @@ dq_tree_unserved(struct dq_tree *t, uint64_t evid,
 	return (dq_reply_resolve_errno(t->t_q, evid, error));
 }
 
+/*
+ * A lookup's errno, by the event's set for the tree's file system (audit
+ * 2026-12-02 1b): over a fusefs or NFS backing a daemon's or a server's
+ * errno passes as FreeBSD passes it.
+ */
 static int
 dq_tree_errno(struct dq_tree *t, uint64_t evid,
     const struct dq_resolve_body *rb, int error)
 {
+	struct statfs sfs;
 
-	if (error <= 0 || !dq_resolve_errno_allowed_ev(rb, error))
+	if (error > 0 && !dq_resolve_errno_allowed_ev(rb, error) &&
+	    !(fstatfs(t->t_rootfd, &sfs) == 0 &&
+	    dq_resolve_errno_allowed_ev_fs(rb, sfs.f_fstypename, error)))
+		error = EIO;
+	if (error <= 0)
 		error = EIO;
 	return (dq_reply_resolve_errno(t->t_q, evid, error));
 }

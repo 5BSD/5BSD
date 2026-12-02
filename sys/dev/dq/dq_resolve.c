@@ -662,19 +662,33 @@ dq_resolve_reply_errno_allowed(struct dq_queue *q, const struct dq_event_k *ev,
 {
 	const struct dq_resolve_body *rb;
 	struct dq_object key, *o;
-	int startlink;
+	int fsclass, startlink;
 
 	DQ_LOCK_ASSERT(q);
 	rb = dq_resolve_ev_body(ev);
 	startlink = 1;
-	if ((rb->drs_rflags & DQ_RF_EMPTYPATH) != 0 &&
-	    rb->drs_start_kind == DQ_START_SERVED) {
+	fsclass = DQ_ES_FS_LOCAL;
+	o = NULL;
+	if (rb->drs_start_kind == DQ_START_SERVED) {
 		key.o_id = rb->drs_start;
 		o = RB_FIND(dq_object_tree, &q->q_objects, &key);
-		startlink = o != NULL && o->o_kind == DQ_KIND_SYMLINK;
 	}
-	return (dq_errset_event_allows(rb->drs_op, rb->drs_errset,
-	    rb->drs_mode, rb->drs_rflags, startlink, error));
+	if ((rb->drs_rflags & DQ_RF_EMPTYPATH) != 0 &&
+	    rb->drs_start_kind == DQ_START_SERVED)
+		startlink = o != NULL && o->o_kind == DQ_KIND_SYMLINK;
+	/*
+	 * A lookup from a served start presented on fusefs or NFS: the
+	 * errnos FreeBSD passes from a daemon or a server (audit 2026-12-02
+	 * 1b).
+	 */
+	if (o != NULL) {
+		DQO_LOCK(o);
+		fsclass = dq_errset_fs_class(
+		    o->o_ident.di_statfs.ds_fstypename);
+		DQO_UNLOCK(o);
+	}
+	return (dq_errset_event_allows_fs(rb->drs_op, rb->drs_errset,
+	    rb->drs_mode, rb->drs_rflags, startlink, fsclass, error));
 }
 
 /*

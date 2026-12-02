@@ -289,6 +289,13 @@ compute()
 		next
 	}
 	$1 == "keep" { keep[$2, num[$3]] = 1; next }
+	$1 == "presented" { fsname[++nfs] = $2; next }
+	$1 == "nfsrow" {
+		if (!($2 in num)) { print "unknown errno " $2 > "/dev/stderr"; bad = 1 }
+		if ($3 == "") { print "uncited nfsrow " $2 > "/dev/stderr"; bad = 1 }
+		nfsrow[num[$2]] = 1
+		next
+	}
 	$1 == "rop" || $1 == "op" {
 		if (!($3 in value)) { print "map to unknown set " $3 > "/dev/stderr"; bad = 1 }
 		next
@@ -299,18 +306,42 @@ compute()
 			exit 1
 		for (i = 1; i <= nsets; i++) {
 			s = order[i]
+			# The nfs set: this one and the RFC 1813 statuses.
+			for (e = 1; e <= elast; e++)
+				if ((s, e) in allow || e in nfsrow)
+					nallow[s, e] = 1
+			# The fusefs set: every errno but the kernel-only rows of
+			# scope "all" and of this set.
+			for (e = 1; e <= elast; e++)
+				fallow[s, e] = 1
 			for (k = 1; k <= nko; k++) {
 				sc = koscope[k]
 				if ((sc == "all" || sc == s ||
 				    (sc == "lookup" && kind[s] == "lookup")) &&
-				    !((s, ko[k]) in keep))
+				    !((s, ko[k]) in keep)) {
 					delete allow[s, ko[k]]
+					delete nallow[s, ko[k]]
+				}
+				if ((sc == "all" || sc == s) &&
+				    !((s, ko[k]) in keep))
+					delete fallow[s, ko[k]]
 			}
 			line = s " " value[s] " " kind[s]
 			for (e = 1; e <= elast; e++)
 				if ((s, e) in allow)
 					line = line " " e
 			print line
+		}
+		for (f = 1; f <= nfs; f++) {
+			for (i = 1; i <= nsets; i++) {
+				s = order[i]
+				line = "@" fsname[f] " " s " " value[s] " " kind[s]
+				for (e = 1; e <= elast; e++)
+					if ((fsname[f] == "fusefs" && (s, e) in fallow) ||
+					    (fsname[f] == "nfs" && (s, e) in nallow))
+						line = line " " e
+				print line
+			}
 		}
 	}' "$1/dev/dq/dq_errsets_audit.txt"
 }
@@ -321,9 +352,42 @@ maps()
 	    "$1/dev/dq/dq_errsets_audit.txt"
 }
 
+# The case lines of a set switch, from "NAME VALUE KIND ERRNOS..." lines on
+# standard input.
+masks()
+{
+	awk '{
+		w0 = 0; w1 = 0
+		for (i = 4; i <= NF; i++) {
+			if ($i < 64)
+				bit0[$i] = 1
+			else
+				bit1[$i - 64] = 1
+		}
+		s0 = hex(bit0); s1 = hex(bit1)
+		delete bit0; delete bit1
+		printf("\tcase DQ_ES_%s:\n\t\tw0 = %s;\n\t\tw1 = %s;\n\t\tbreak;\n",
+		    $1, s0, s1)
+	}
+	# A 64-bit mask as hex, from 4-bit digits (awk numbers are doubles).
+	function hex(b,    d, i, j, v, s) {
+		s = ""
+		for (d = 15; d >= 0; d--) {
+			v = 0
+			for (j = 3; j >= 0; j--) {
+				i = d * 4 + j
+				v = v * 2 + ((i in b) ? 1 : 0)
+			}
+			s = s sprintf("%x", v)
+		}
+		return ("0x" s "ULL")
+	}'
+}
+
 header()
 {
-	compute "$1" > "$tmpc"
+	compute "$1" > "$tmpe.all"
+	grep -v '^@' "$tmpe.all" > "$tmpc"
 	maps "$1" > "$tmpm"
 	cat <<'EOF'
 /*
@@ -386,36 +450,66 @@ dq_errset_allows(uint32_t es, int error)
 
 	switch (es) {
 EOF
-	awk '{
-		w0 = 0; w1 = 0
-		for (i = 4; i <= NF; i++) {
-			if ($i < 64)
-				bit0[$i] = 1
-			else
-				bit1[$i - 64] = 1
-		}
-		s0 = hex(bit0); s1 = hex(bit1)
-		delete bit0; delete bit1
-		printf("\tcase DQ_ES_%s:\n\t\tw0 = %s;\n\t\tw1 = %s;\n\t\tbreak;\n",
-		    $1, s0, s1)
-	}
-	# A 64-bit mask as hex, from 4-bit digits (awk numbers are doubles).
-	function hex(b,    d, i, j, v, s) {
-		s = ""
-		for (d = 15; d >= 0; d--) {
-			v = 0
-			for (j = 3; j >= 0; j--) {
-				i = d * 4 + j
-				v = v * 2 + ((i in b) ? 1 : 0)
-			}
-			s = s sprintf("%x", v)
-		}
-		return ("0x" s "ULL")
-	}' "$tmpc"
+	masks < "$tmpc"
 	cat <<'EOF'
 	default:
 		return (0);
 	}
+	if (error <= 0 || error >= 128)
+		return (0);
+	return (((error < 64 ? w0 >> error : w1 >> (error - 64)) & 1) != 0);
+}
+
+/*
+ * The presented file system of an object or a served start (its
+ * ds_fstypename), for the errnos FreeBSD passes through from a daemon or a
+ * server (the audit file's "presented" rows, audit 2026-12-02 1b).
+ */
+#define	DQ_ES_FS_LOCAL		0	/* the sets above */
+#define	DQ_ES_FS_FUSEFS		1	/* a fusefs daemon's errnos */
+#define	DQ_ES_FS_NFS		2	/* an NFS server's statuses */
+
+static __inline int
+dq_errset_fs_class(const char *fstypename)
+{
+	static const char fuse[] = "fusefs", nfs[] = "nfs";
+	int i;
+
+	for (i = 0; fuse[i] != '\0' && fstypename[i] == fuse[i]; i++)
+		;
+	if (fuse[i] == '\0' && fstypename[i] == '\0')
+		return (DQ_ES_FS_FUSEFS);
+	for (i = 0; nfs[i] != '\0' && fstypename[i] == nfs[i]; i++)
+		;
+	if (nfs[i] == '\0' && fstypename[i] == '\0')
+		return (DQ_ES_FS_NFS);
+	return (DQ_ES_FS_LOCAL);
+}
+
+/* Whether set es allows error for an object of the class fsclass. */
+static __inline int
+dq_errset_allows_fs(uint32_t es, int fsclass, int error)
+{
+	uint64_t w0, w1;
+
+	if (fsclass == DQ_ES_FS_FUSEFS) {
+		switch (es) {
+EOF
+	grep '^@fusefs ' "$tmpe.all" | cut -d ' ' -f 2- | masks | sed 's/^/	/'
+	cat <<'EOF'
+		default:
+			return (0);
+		}
+	} else if (fsclass == DQ_ES_FS_NFS) {
+		switch (es) {
+EOF
+	grep '^@nfs ' "$tmpe.all" | cut -d ' ' -f 2- | masks | sed 's/^/	/'
+	cat <<'EOF'
+		default:
+			return (0);
+		}
+	} else
+		return (dq_errset_allows(es, error));
 	if (error <= 0 || error >= 128)
 		return (0);
 	return (((error < 64 ? w0 >> error : w1 >> (error - 64)) & 1) != 0);
@@ -430,8 +524,8 @@ EOF
  * served start's kind; a controller passes 1).
  */
 static __inline int
-dq_errset_event_allows(uint32_t rop, uint32_t es, uint32_t mode,
-    uint32_t rflags, int startlink, int error)
+dq_errset_event_allows_fs(uint32_t rop, uint32_t es, uint32_t mode,
+    uint32_t rflags, int startlink, int fsclass, int error)
 {
 	int write;
 
@@ -440,7 +534,7 @@ dq_errset_event_allows(uint32_t rop, uint32_t es, uint32_t mode,
 		return (rop != DQ_ROP_SOCKET && rop != DQ_ROP_SOCKETPAIR &&
 		    (rflags & (DQ_RF_STRICTREL | DQ_RF_BENEATH |
 		    DQ_RF_RINROOT | DQ_RF_STRICTREL2 | DQ_RF_BENEATH2)) != 0);
-	if (!dq_errset_allows(es, error))
+	if (!dq_errset_allows_fs(es, fsclass, error))
 		return (0);
 	if (rop != DQ_ROP_OPEN)
 		return (1);
@@ -476,6 +570,16 @@ dq_errset_event_allows(uint32_t rop, uint32_t es, uint32_t mode,
 	}
 }
 
+/* The same for an object or a start on a local file system. */
+static __inline int
+dq_errset_event_allows(uint32_t rop, uint32_t es, uint32_t mode,
+    uint32_t rflags, int startlink, int error)
+{
+
+	return (dq_errset_event_allows_fs(rop, es, mode, rflags, startlink,
+	    DQ_ES_FS_LOCAL, error));
+}
+
 #endif /* !_DEV_DQ_DQ_ERRSETS_H_ */
 EOF
 }
@@ -494,7 +598,7 @@ EOF
 tmpe=$(mktemp -t dqerrset)
 tmpc=$(mktemp -t dqerrset)
 tmpm=$(mktemp -t dqerrset)
-trap 'rm -f "$tmpe" "$tmpc" "$tmpm"' EXIT
+trap 'rm -f "$tmpe" "$tmpe.all" "$tmpc" "$tmpm"' EXIT
 
 case "$1" in
 generate)
