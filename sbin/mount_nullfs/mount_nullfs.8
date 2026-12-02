@@ -30,7 +30,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd August 24, 2026
+.Dd December 2, 2026
 .Dt MOUNT_NULLFS 8
 .Os
 .Sh NAME
@@ -73,6 +73,28 @@ must be the same type.
 Mounting directories to files or files to
 directories is not supported.
 .Pp
+A layer mounted read-only
+.Pq Cm ro
+refuses changes made through it with
+.Er EROFS ,
+also where the lower file system is writable:
+writes, creation, removal and renaming, attribute changes
+.Pq Xr chmod 2 , Xr chown 2 , Xr chflags 2 , Xr utimes 2 ,
+and extended attribute and ACL changes
+.Pq Xr extattr 2 , Xr acl 3 .
+MAC label changes
+.Pq Xr mac 3
+are refused with
+.Er EOPNOTSUPP
+unless the layer is mounted
+.Cm multilabel ,
+as on any mount
+.Pq see Sx BUGS .
+Advisory locks taken through it
+.Pq Xr flock 2 , Xr fcntl 2
+are locks on the lower file unless it is mounted with
+.Cm privlocks .
+.Pp
 The
 .Nm
 file system differs from a traditional
@@ -92,7 +114,7 @@ See the
 .Xr mount 8
 man page for possible options and their meanings.
 Additionally the following option is supported:
-.Bl -tag -width nounixbypass
+.Bl -tag -width noprivlocks
 .It Cm nocache
 Disable metadata caching in the null layer.
 Some lower-layer file systems may force this option.
@@ -126,6 +148,60 @@ For instance, if a server
 is done on a socket in the lower layer, then
 .Xr connect 2
 on the socket file accessed via the nullfs mount, connects to the server.
+.It Cm privlocks
+Keep advisory locks taken through the layer
+.Po
+.Xr flock 2 ,
+.Xr fcntl 2
+.Dv F_SETLK
+and
+.Dv F_SETLKW ,
+and the
+.Dv O_EXLOCK
+and
+.Dv O_SHLOCK
+flags of
+.Xr open 2
+.Pc
+in the layer itself instead of passing them to the lower file system.
+Locks taken through the layer then exclude each other, but neither
+exclude nor wait for locks on the lower files, taken directly or through
+another layer.
+A reader through the layer therefore no longer coordinates with writers
+that use the lower files; it can see a file that a writer holding a lock
+on the lower file is in the middle of changing.
+Locks are released as usual
+.Po
+a
+.Xr flock 2
+lock at the last close of its open file, an
+.Xr fcntl 2
+lock at any close by its process
+.Pc ,
+and all of them when the layer is forcibly unmounted, which wakes any
+process waiting for one with
+.Er EINTR .
+Such a layer does not serve remote locks:
+.Dv F_SETLK_REMOTE
+and the requests of the NFS lock manager are refused with
+.Er EOPNOTSUPP ,
+because a remote lock is held without an open file and would not keep
+the layer's vnode for the file, and so its lock, alive.
+.Pp
+.Cm privlocks
+is accepted only together with
+.Cm ro :
+a read-write mount with it, or an update of a
+.Cm privlocks
+layer that asks for
+.Cm rw ,
+fails with
+.Er EINVAL .
+Two writable views of the same files whose locks did not exclude each
+other would let writers corrupt data.
+.It Cm noprivlocks
+Pass advisory locks to the lower file system.
+This is the default.
 .El
 .El
 .Pp
@@ -299,3 +375,9 @@ It was renamed to
 .Nm
 in
 .Fx 5.0 .
+.Sh BUGS
+A read-only layer mounted
+.Cm multilabel
+does not refuse MAC label changes
+.Pq Xr mac 3 :
+they are passed to the lower file system.

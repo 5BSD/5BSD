@@ -168,6 +168,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/conf.h>
+#include <sys/fcntl.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -576,6 +577,40 @@ null_setattr(struct vop_setattr_args *ap)
 		}
 	}
 
+	return (null_bypass(&ap->a_gen));
+}
+
+/*
+ * Extended attribute and ACL writes.  The lower file system checks its own
+ * mount, so a read-only null layer must refuse them itself, as
+ * null_setattr() does for attributes.  Label writes need no refusal here:
+ * vn_setlabel() refuses them (EOPNOTSUPP) unless the layer is mounted
+ * multilabel, and no policy in the tree claims a vnode label.
+ */
+static int
+null_setextattr(struct vop_setextattr_args *ap)
+{
+
+	if ((ap->a_vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
+	return (null_bypass(&ap->a_gen));
+}
+
+static int
+null_deleteextattr(struct vop_deleteextattr_args *ap)
+{
+
+	if ((ap->a_vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
+	return (null_bypass(&ap->a_gen));
+}
+
+static int
+null_setacl(struct vop_setacl_args *ap)
+{
+
+	if ((ap->a_vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
 	return (null_bypass(&ap->a_gen));
 }
 
@@ -1138,6 +1173,35 @@ null_read_pgcache(struct vop_read_pgcache_args *ap)
 	return (error);
 }
 
+/*
+ * Advisory locks.  Without privlocks they are the lower file's: the lower
+ * vnode is referenced and the request goes to it.  With privlocks (a
+ * read-only layer, NULLM_PRIVLOCKS) they are this vnode's own, kept in its
+ * v_lockf by vop_stdadvlock(), so they exclude each other and not the
+ * lower file's; vop_stdadvlockpurge() frees them, waking their sleepers, at
+ * reclaim.  That is right only for locks owned by an open file (flock,
+ * O_EXLOCK and POSIX locks, released at close), which keeps this vnode
+ * alive.  A remote lock (F_REMOTE: F_SETLK_REMOTE, and every
+ * VOP_ADVLOCKASYNC, which only the NFS lock manager makes) is held by a
+ * system id with no open file, so the vnode could be recycled under it and
+ * the lock silently purged: privlocks refuses those with EOPNOTSUPP.
+ * vop_stdadvlock() takes only this vnode's shared lock, which is the lower
+ * vnode's, and only for SEEK_END: no new lock order.
+ *
+ * The mount's flags are read under the vnode interlock while v_data is
+ * set: null_reclaim() clears it under the interlock before delmntque()
+ * clears v_mount, and the flags do not change after the mount.
+ */
+static bool
+null_privlocks_locked(struct vnode *vp)
+{
+
+	ASSERT_VI_LOCKED(vp, __func__);
+	MPASS(VTONULL(vp) != NULL);
+	return ((MOUNTTONULLMOUNT(vp->v_mount)->nullm_flags &
+	    NULLM_PRIVLOCKS) != 0);
+}
+
 static int
 null_advlock(struct vop_advlock_args *ap)
 {
@@ -1152,12 +1216,38 @@ null_advlock(struct vop_advlock_args *ap)
 		VI_UNLOCK(vp);
 		return (EBADF);
 	}
+	if (null_privlocks_locked(vp)) {
+		VI_UNLOCK(vp);
+		if ((ap->a_flags & F_REMOTE) != 0)
+			return (EOPNOTSUPP);
+		return (vop_stdadvlock(ap));
+	}
 	lvp = xp->null_lowervp;
 	vref(lvp);
 	VI_UNLOCK(vp);
 	error = VOP_ADVLOCK(lvp, ap->a_id, ap->a_op, ap->a_fl, ap->a_flags);
 	vrele(lvp);
 	return (error);
+}
+
+static int
+null_advlockasync(struct vop_advlockasync_args *ap)
+{
+	struct vnode *vp;
+	bool privlocks;
+
+	vp = ap->a_vp;
+	VI_LOCK(vp);
+	if (VTONULL(vp) == NULL) {
+		/* Reclaimed under us: no lower vnode to bypass to. */
+		VI_UNLOCK(vp);
+		return (EBADF);
+	}
+	privlocks = null_privlocks_locked(vp);
+	VI_UNLOCK(vp);
+	if (privlocks)
+		return (EOPNOTSUPP);
+	return (null_bypass(&ap->a_gen));
 }
 
 /*
@@ -1250,8 +1340,10 @@ struct vop_vector null_vnodeops = {
 	.vop_access =		null_access,
 	.vop_accessx =		null_accessx,
 	.vop_advlock =		null_advlock,
+	.vop_advlockasync =	null_advlockasync,
 	.vop_advlockpurge =	vop_stdadvlockpurge,
 	.vop_bmap =		VOP_EOPNOTSUPP,
+	.vop_deleteextattr =	null_deleteextattr,
 	.vop_stat =		null_stat,
 	.vop_getattr =		null_getattr,
 	.vop_getlowvnode =	null_getlowvnode,
@@ -1268,7 +1360,9 @@ struct vop_vector null_vnodeops = {
 	.vop_remove =		null_remove,
 	.vop_rename =		null_rename,
 	.vop_rmdir =		null_rmdir,
+	.vop_setacl =		null_setacl,
 	.vop_setattr =		null_setattr,
+	.vop_setextattr =	null_setextattr,
 	.vop_strategy =		VOP_EOPNOTSUPP,
 	.vop_unlock =		null_unlock,
 	.vop_vptocnp =		null_vptocnp,
