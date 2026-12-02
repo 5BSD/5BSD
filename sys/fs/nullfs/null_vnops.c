@@ -581,11 +581,11 @@ null_setattr(struct vop_setattr_args *ap)
 }
 
 /*
- * Extended attribute and ACL writes.  The lower file system checks its own
- * mount, so a read-only null layer must refuse them itself, as
- * null_setattr() does for attributes.  Label writes need no refusal here:
- * vn_setlabel() refuses them (EOPNOTSUPP) unless the layer is mounted
- * multilabel, and no policy in the tree claims a vnode label.
+ * Extended attribute, ACL and MAC label writes.  The lower file system
+ * checks its own mount, so a read-only null layer must refuse them itself,
+ * as null_setattr() does for attributes and unionfs_setlabel() does for
+ * labels.  A label write reaches VOP_SETLABEL only on a multilabel layer
+ * (vn_setlabel() refuses it with EOPNOTSUPP elsewhere).
  */
 static int
 null_setextattr(struct vop_setextattr_args *ap)
@@ -607,6 +607,15 @@ null_deleteextattr(struct vop_deleteextattr_args *ap)
 
 static int
 null_setacl(struct vop_setacl_args *ap)
+{
+
+	if ((ap->a_vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
+		return (EROFS);
+	return (null_bypass(&ap->a_gen));
+}
+
+static int
+null_setlabel(struct vop_setlabel_args *ap)
 {
 
 	if ((ap->a_vp->v_mount->mnt_flag & MNT_RDONLY) != 0)
@@ -1363,6 +1372,7 @@ struct vop_vector null_vnodeops = {
 	.vop_setacl =		null_setacl,
 	.vop_setattr =		null_setattr,
 	.vop_setextattr =	null_setextattr,
+	.vop_setlabel =		null_setlabel,
 	.vop_strategy =		VOP_EOPNOTSUPP,
 	.vop_unlock =		null_unlock,
 	.vop_vptocnp =		null_vptocnp,
