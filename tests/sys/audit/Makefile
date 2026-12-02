@@ -20,6 +20,8 @@ ATF_TESTS_C+=	procident
 ATF_TESTS_C+=	trail_boot_id
 # DescriptorQueue served starts (dq(4) stage 1c-iii-b): skips without /dev/dq.
 ATF_TESTS_C+=	dq_served
+# Launch authority calls leave records (AUE_AUTH_*).
+ATF_TESTS_C+=	launch_authority
 
 SRCS.file-attribute-access+=	file-attribute-access.c
 SRCS.file-attribute-access+=	utils.c
@@ -52,6 +54,8 @@ SRCS.miscellaneous+=		utils.c
 SRCS.procident+=		procident.c
 SRCS.procident+=		utils.c
 SRCS.trail_boot_id+=		trail_boot_id.c
+SRCS.launch_authority+=		launch_authority.c
+SRCS.launch_authority+=		utils.c
 SRCS.dq_served+=		dq_served.c
 SRCS.dq_served+=		utils.c
 CFLAGS.dq_served.c+=		-I${SRCTOP}/sys -I${SRCTOP}/lib/libdq
