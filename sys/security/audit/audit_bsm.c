@@ -1941,7 +1941,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 			kau_write(rec, tok);
 		}
 		if (ARG_IS_VALID(kar, ARG_CMD)) {
-			tok = au_to_arg32(2, "mode", ar->ar_arg_cmd);
+			tok = au_to_arg32(3, "mode", ar->ar_arg_cmd);
 			kau_write(rec, tok);
 		}
 		if (ARG_IS_VALID(kar, ARG_VNODE1)) {
