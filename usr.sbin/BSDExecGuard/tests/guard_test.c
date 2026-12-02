@@ -270,13 +270,13 @@ copy_image(const atf_tc_t *tc)
 }
 
 /*
- * Run ./eg_image as a grandchild, so that the guard decides it, and return
- * its exec errno (0: it ran) and output.
+ * Run prog ("./eg_image", or a script) as a grandchild, so that the guard
+ * decides it, and return its exec errno (0: it ran) and output.
  */
 static int
-run_image(const atf_tc_t *tc, char *out, size_t outlen)
+run_prog(const atf_tc_t *tc, const char *prog, char *out, size_t outlen)
 {
-	char *argv[] = { __DECONST(char *, "eg_image"),
+	char *argv[] = { __DECONST(char *, prog),
 	    __DECONST(char *, MARKER), NULL };
 	int err[2], o[2], e, status;
 	pid_t mid, pid;
@@ -299,7 +299,7 @@ run_image(const atf_tc_t *tc, char *out, size_t outlen)
 		(void)close(o[0]);
 		if (dup2(o[1], STDOUT_FILENO) == -1)
 			_exit(125);
-		execve("./eg_image", argv, environ);
+		execve(prog, argv, environ);
 		e = errno;
 		(void)write(err[1], &e, sizeof(e));
 		_exit(126);
@@ -320,6 +320,13 @@ run_image(const atf_tc_t *tc, char *out, size_t outlen)
 	/* The grandchild, reparented to this reaper. */
 	ATF_REQUIRE(wait(&status) != -1);
 	return (e);
+}
+
+static int
+run_image(const atf_tc_t *tc, char *out, size_t outlen)
+{
+
+	return (run_prog(tc, "./eg_image", out, outlen));
 }
 
 static void
@@ -517,6 +524,62 @@ ATF_TC_BODY(policy_never_required, tc)
 	broker_start(tc, g, LABEL, -1, &b);
 	ATF_REQUIRE_MSG(strncmp(b.line, "registered", 10) == 0, "%s", b.line);
 	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	broker_stop(&b);
+	guard_stop(cfg, g);
+}
+
+/*
+ * confine pin CF0-18 (confine-and-learning-mode.md H5): a #! script
+ * declared broker = "required" for a listed, registered Broker runs, and is
+ * not attached: the guard passes every DQ_EXEC_F_SCRIPT exec unattached
+ * ("Never attachable" in guard.c), so the exec guard does not route an
+ * installer script to a profile today (mode E is deferred).
+ */
+ATF_TC(cf0_script_required_passes);
+ATF_TC_HEAD(cf0_script_required_passes, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "CF0-18: a #! script declared "
+	    "required for a registered Broker runs, not attached");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(cf0_script_required_passes, tc)
+{
+	char dir[PATH_MAX], decl[2 * PATH_MAX + 256], script[PATH_MAX + 8];
+	char out[256];
+	struct eg_config *cfg;
+	struct eg_guard *g;
+	struct broker b;
+
+	require_knob_tier();
+	workdir(dir);
+	copy_image(tc);
+	snprintf(script, sizeof(script), "#!%s/eg_image\n", dir);
+	write_file("cf0s.sh", script, 0755);
+	(void)mkdir("base", 0755);
+	/*
+	 * The control (review 1, C4): eg_image2, a second copy of the image
+	 * declared the same way in the same drop-in, is attached to the
+	 * Broker, so the declarations were read and matched by path.  It is
+	 * not the script's interpreter (eg_image), which stays undeclared
+	 * (review 2, D2): this case pins script routing, not interpreters.
+	 */
+	ATF_REQUIRE_EQ(0, rename("eg_image", "eg_image2"));
+	copy_image(tc);
+	snprintf(decl, sizeof(decl), "program \"%s/cf0s.sh\" { "
+	    "broker = \"required\"; broker_label = \"" LABEL "\"; }\n"
+	    "program \"%s/eg_image2\" { "
+	    "broker = \"required\"; broker_label = \"" LABEL "\"; }\n", dir,
+	    dir);
+	write_file("base/cf0.ucl", decl, 0644);
+	guard_start("consult = \"never\";\n"
+	    "brokers { \"" LABEL "\" { priority = 1; } }\n", &cfg, &g);
+	broker_start(tc, g, LABEL, -1, &b);
+	ATF_REQUIRE_MSG(strncmp(b.line, "registered", 10) == 0, "%s", b.line);
+	check_ran(run_prog(tc, "./cf0s.sh", out, sizeof(out)), out, "nnp=0");
+	ATF_CHECK_EQ(0, broker_marked(&b));
+	check_ran(run_prog(tc, "./eg_image2", out, sizeof(out)), out,
+	    "nnp=1");
+	ATF_CHECK(broker_marked(&b) >= 1);
 	broker_stop(&b);
 	guard_stop(cfg, g);
 }
@@ -952,6 +1015,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, foreign_token);
 	ATF_TP_ADD_TC(tp, default_pass);
 	ATF_TP_ADD_TC(tp, policy_never_required);
+	ATF_TP_ADD_TC(tp, cf0_script_required_passes);
 	ATF_TP_ADD_TC(tp, policy_local_never);
 	ATF_TP_ADD_TC(tp, deregister_and_exit);
 	ATF_TP_ADD_TC(tp, config_errors);

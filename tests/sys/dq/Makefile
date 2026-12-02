@@ -56,6 +56,7 @@ ATF_TESTS_C+=	dq_execpin_test
 ATF_TESTS_C+=	dq_present_test
 ATF_TESTS_C+=	dq_execguard_test
 ATF_TESTS_C+=	dq_abi_test
+ATF_TESTS_C+=	dq_confine_pins_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -102,6 +103,9 @@ LIBADD.dq_execpin_test+=	jail
 LIBADD.dq_present_test+=	jail
 # jail_setv(3) for the jail buckets and the watch list.
 LIBADD.dq_execguard_test+=	jail
+# confine CF0: the OES client of CF0-22.
+CFLAGS.dq_confine_pins_test+=	-I${SRCTOP}/lib/liboes
+LIBADD.dq_confine_pins_test+=	oes
 
 # jail_setv(3) for the jailed rows; capability_service_connect(3) on a
 # device descriptor the caller did not open.
@@ -166,6 +170,10 @@ TEST_METADATA.dq_kclass_test+=	is_exclusive="true"
 # The exec guard is one per host: while a case binds it, every exec in the
 # guest is posted to the case's guard.
 TEST_METADATA.dq_execguard_test+=	is_exclusive="true"
+# confine CF0: creates jails and nullfs and devfs mounts, attaches a
+# jail-scoped OES client, writes /compat/linux/etc/cf0, and creates and
+# revokes a memory disk of its own (CF0-26): run alone.
+TEST_METADATA.dq_confine_pins_test+=	is_exclusive="true"
 # Runs whole suites in a served root and in chroot(8): alone, with time.
 TEST_METADATA.dq_tree_suites_test+=	is_exclusive="true" timeout="7200"
 # Runs one served-root case 200 times beside CPU burners; only with
@@ -226,6 +234,14 @@ SRCS.dq_execpin_helper=	dq_execpin_helper.c
 MAN.dq_execpin_helper=
 BINDIR.dq_execpin_helper=	${TESTSDIR}
 
+# dq_confine_pins_test's image (CF0-12, CF0-16).
+PROGS+=		dq_confine_helper
+SRCS.dq_confine_helper=	dq_confine_helper.c
+LIBADD.dq_confine_helper=	service
+CFLAGS.dq_confine_helper+=	-I${SRCTOP}/lib/libservice
+MAN.dq_confine_helper=
+BINDIR.dq_confine_helper=	${TESTSDIR}
+
 # dq_owner_test's exec'd image.
 PROGS+=		dq_owner_helper
 SRCS.dq_owner_helper=	dq_owner_helper.c
@@ -260,7 +276,8 @@ DQ_FOREIGN_CFLAGS= -fuse-ld=lld -nostdlib -static -fno-stack-protector \
 DQ_FOREIGN_CFLAGS+= -Werror
 .endif
 DQ_LINUX=	dq_owner_linux dq_opath_linux dq_swap_linux dq_legitimacy_linux \
-		dq_standing_linux dq_execguard_linux dq_mmap_linux
+		dq_standing_linux dq_execguard_linux dq_mmap_linux \
+		dq_confine_linux
 DQ_ILP32=	dq_legitimacy_ilp32_freebsd dq_legitimacy_ilp32_linux
 .for _p in ${DQ_LINUX}
 DQ_TARGET.${_p}=	x86_64-unknown-linux-gnu

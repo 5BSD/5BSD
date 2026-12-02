@@ -200,6 +200,10 @@ ATF_TESTS_C+=	kinfo_proc_layout_test
 ATF_TESTS_C+=	jail_thread
 ATF_TESTS_C+=	jail_remove_sync
 ATF_TESTS_C+=	jaildesc
+ATF_TESTS_C+=	jail_posixipc_test
+# Creates jails, a POSIX shm object and a message queue: alone.
+TEST_METADATA.jail_posixipc_test+=	is_exclusive="true"
+LIBADD.jail_posixipc_test+=	rt
 ATF_TESTS_C+=	inotify_test
 ATF_TESTS_SH+=	inotify_lifetime_test
 ${PACKAGE}FILES+=	linux_inotify_lifetime.c
