@@ -29,6 +29,8 @@ ATF_TESTS_C+=	dq_fsync_test
 ATF_TESTS_C+=	dq_lock_test
 ATF_TESTS_C+=	dq_ioctl_test
 ATF_TESTS_C+=	dq_note_test
+ATF_TESTS_C+=	dq_group_test
+ATF_TESTS_C+=	dq_kqueue_oracle_test
 ATF_TESTS_C+=	dq_mac_test
 ATF_TESTS_C+=	dq_mmap_test
 ATF_TESTS_C+=	dq_sendfile_test
@@ -145,6 +147,10 @@ TEST_METADATA.dq_mac_test+=	is_exclusive="true"
 TEST_METADATA.dq_async_test+=	is_exclusive="true"
 # C9: the debug.dq pause knobs and counters are system-wide (review 4 R4-3).
 TEST_METADATA.dq_mmap_test+=	is_exclusive="true"
+# C10: debug.dq.proofs_live and ident_walks are system-wide.
+TEST_METADATA.dq_group_test+=	is_exclusive="true"
+# Mounts and force-unmounts a tmpfs: run alone.
+TEST_METADATA.dq_kqueue_oracle_test+=	is_exclusive="true"
 # Changes kern.dq.default_deadline_ms and creates a jail: run alone.
 TEST_METADATA.dq_resolve_test+=	is_exclusive="true"
 # debug.dq.delay_reply_notify acts on every queue.
