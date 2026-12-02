@@ -7,7 +7,7 @@
 PACKAGE=	dq
 LIB=		dq
 SHLIB_MAJOR=	1
-SRCS=		libdq.c libdq_serve.c libdq_tree.c
+SRCS=		libdq.c libdq_serve.c libdq_tree.c libdq_walk.c
 LIBADD=		capability pthread
 
 MAN=		libdq.3
