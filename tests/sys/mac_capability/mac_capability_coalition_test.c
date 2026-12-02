@@ -1667,9 +1667,10 @@ ATF_TC(responsible_kinfo_export);
 ATF_TC_HEAD(responsible_kinfo_export, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "kinfo_proc reports a member's coalition id, responsible id and "
-	    "responsible leader pid; a fork child inherits all three; a "
-	    "process in no coalition reports zeros");
+	    "kinfo_proc reports a member's coalition id and responsible "
+	    "coalition id; a fork child inherits both; a process in no "
+	    "coalition reports zeros.  ki_rpid is the responsible process "
+	    "(responsibility_set(2)), which coalitions do not change");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
 }
 ATF_TC_BODY(responsible_kinfo_export, tc)
@@ -1678,13 +1679,18 @@ ATF_TC_BODY(responsible_kinfo_export, tc)
 	struct kinfo_proc kp;
 	int pfd, me, ppd, wstatus;
 	int32_t status;
-	pid_t leader, child;
+	pid_t leader, child, rpid;
 
-	/* Not in a coalition yet: all zero. */
+	/*
+	 * Not in a coalition yet: both ids zero.  The responsible process is
+	 * this program's (kernel-identity-and-coalitions.md 3.2: before R1
+	 * ki_rpid was the responsible coalition's leader, 0 here).
+	 */
 	ATF_REQUIRE(kinfo_of(getpid(), &kp) == 0);
 	ATF_CHECK_EQ(kp.ki_coalition, 0);
 	ATF_CHECK_EQ(kp.ki_rcoalition, 0);
-	ATF_CHECK_EQ(kp.ki_rpid, 0);
+	rpid = kp.ki_rpid;
+	ATF_CHECK_MSG(rpid > 0, "responsible pid %d", (int)rpid);
 
 	pfd = mac_capability_connect("coalition");
 	me = mac_capability_connect("coalition");
@@ -1721,12 +1727,17 @@ ATF_TC_BODY(responsible_kinfo_export, tc)
 	ATF_REQUIRE(kinfo_of(getpid(), &kp) == 0);
 	ATF_CHECK_EQ(kp.ki_coalition, mine.id);
 	ATF_CHECK_EQ(kp.ki_rcoalition, parent.id);
-	ATF_CHECK_EQ(kp.ki_rpid, leader);
-	/* The leader itself: own coalition, no edge. */
+	/* The responsible coalition's leader is not the responsible process. */
+	ATF_CHECK_EQ(kp.ki_rpid, rpid);
+	ATF_CHECK(kp.ki_rpid != leader);
+	/*
+	 * The leader itself: own coalition, no edge; a fork child of this
+	 * program, it has the same responsible process.
+	 */
 	ATF_REQUIRE(kinfo_of(leader, &kp) == 0);
 	ATF_CHECK_EQ(kp.ki_coalition, parent.id);
 	ATF_CHECK_EQ(kp.ki_rcoalition, 0);
-	ATF_CHECK_EQ(kp.ki_rpid, 0);
+	ATF_CHECK_EQ(kp.ki_rpid, rpid);
 
 	/* A plain fork child inherits membership and so the identity. */
 	child = fork();
@@ -1739,20 +1750,17 @@ ATF_TC_BODY(responsible_kinfo_export, tc)
 	ATF_REQUIRE(kinfo_of(child, &kp) == 0);
 	ATF_CHECK_EQ(kp.ki_coalition, mine.id);
 	ATF_CHECK_EQ(kp.ki_rcoalition, parent.id);
-	ATF_CHECK_EQ(kp.ki_rpid, leader);
+	ATF_CHECK_EQ(kp.ki_rpid, rpid);
 	ATF_REQUIRE_EQ(kill(child, SIGKILL), 0);
 	ATF_REQUIRE_EQ(waitpid(child, &wstatus, 0), child);
 
-	/*
-	 * Leader exit: the responsible leader pid decays to 0.  The leader's
-	 * process_exit handler clears it before waitpid(2) can reap it.
-	 */
+	/* Leader exit: the coalition ids stay, and so does ki_rpid. */
 	ATF_REQUIRE_EQ(pdkill(ppd, SIGKILL), 0);
 	ATF_REQUIRE_EQ(waitpid(leader, &wstatus, 0), leader);
 	ATF_REQUIRE(kinfo_of(getpid(), &kp) == 0);
 	ATF_CHECK_EQ(kp.ki_coalition, mine.id);
 	ATF_CHECK_EQ(kp.ki_rcoalition, parent.id);
-	ATF_CHECK_EQ(kp.ki_rpid, 0);
+	ATF_CHECK_EQ(kp.ki_rpid, rpid);
 	close(ppd);
 	close(pfd);
 	close(me);

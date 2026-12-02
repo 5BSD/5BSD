@@ -468,4 +468,5 @@ SYSCALL_SYMBOLS = [
     "auth_self",
     "auth_clear",
     "auth_libdir",
+    "responsibility_set",
 ]

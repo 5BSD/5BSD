@@ -1919,6 +1919,89 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		}
 		break;
 
+	/*
+	 * Launch authority (auth_issuer(2), auth_grant(2)): the descriptor
+	 * the call names, its flags or index, and for auth_grant(2) the
+	 * first image the grant pins.
+	 */
+	case AUE_AUTH_ISSUER:
+		if (ARG_IS_VALID(kar, ARG_FFLAGS)) {
+			tok = au_to_arg32(1, "flags", ar->ar_arg_fflags);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_AUTH_GRANT:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "issuer fd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_VALUE)) {
+			tok = au_to_arg32(2, "role", ar->ar_arg_value);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_CMD)) {
+			tok = au_to_arg32(2, "mode", ar->ar_arg_cmd);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_VNODE1)) {
+			tok = au_to_attr32(&ar->ar_arg_vnode1);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_AUTH_REVOKE:
+		if (ARG_IS_VALID(kar, ARG_VALUE)) {
+			tok = au_to_arg32(1, "issuer fd", ar->ar_arg_value);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(2, "grant fd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_AUTH_INSTALL:
+	case AUE_AUTH_GRANT_INFO:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "grant fd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_AUTH_LIBDIR:
+		if (ARG_IS_VALID(kar, ARG_VALUE)) {
+			tok = au_to_arg32(1, "index", ar->ar_arg_value);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_AUTH_SELF:
+	case AUE_AUTH_CLEAR:
+		break;
+
+	case AUE_RESPONSIBILITY_SET:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "pd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		/* The requested responsible process (none: itself). */
+		if (ARG_IS_VALID(kar, ARG_RESPTOKEN)) {
+			tok = au_to_arg32(2, "responsible pid",
+			    ar->ar_arg_resp_pid);
+			kau_write(rec, tok);
+			tok = au_to_arg64(2, "responsible uniqueid",
+			    ar->ar_arg_resp_uniqueid);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_VALUE)) {
+			tok = au_to_arg32(3, "flags", ar->ar_arg_value);
+			kau_write(rec, tok);
+		}
+		/* The process whose attribution changed. */
+		PROCESS_PID_TOKENS(4);
+		break;
+
 	case AUE_PDCMP:
 		if (ARG_IS_VALID(kar, ARG_FD)) {
 			tok = au_to_arg32(1, "fd1", ar->ar_arg_fd);
@@ -1983,6 +2066,9 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		pi.api_execgen = ar->ar_subj_execgen;
 		pi.api_imageid = ar->ar_subj_imageid;
 		pi.api_jid = ar->ar_subj_jid;
+		pi.api_r_uniqueid = ar->ar_subj_r_uniqueid;
+		pi.api_r_execgen = ar->ar_subj_r_execgen;
+		pi.api_r_pid = ar->ar_subj_r_pid;
 		pi.api_image_after = ar->ar_imageid_after;
 		tok = au_to_procident(&pi);
 		kau_write(rec, tok);

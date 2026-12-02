@@ -20,6 +20,8 @@
 #include <sys/types.h>
 #include <sys/endian.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <bsm/audit_kevents.h>
@@ -60,6 +62,10 @@ struct ids {
 	uint64_t	execgen;
 	uint64_t	imageid;
 	int		jid;
+	/* Its responsible process, from kinfo_proc (slice R1). */
+	pid_t		r_pid;
+	uint64_t	r_uniqueid;
+	uint64_t	r_execgen;
 };
 
 /* The procident token as read from a record. */
@@ -94,6 +100,34 @@ be64(const u_char *p)
 	return (be64dec(p));
 }
 
+/*
+ * The responsible process kinfo_proc reports; before R1 its uniqueid and
+ * exec generation are the last two spare longs, which read 0.
+ */
+static void
+kinfo_responsible(pid_t pid, struct ids *ids)
+{
+	struct kinfo_proc kp;
+	size_t len;
+	int mib[4];
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = pid;
+	len = sizeof(kp);
+	ATF_REQUIRE_EQ_MSG(0, sysctl(mib, nitems(mib), &kp, &len, NULL, 0),
+	    "kern.proc.pid.%d: %s", (int)pid, strerror(errno));
+	ids->r_pid = kp.ki_rpid;
+#if KI_NSPARE_LONG == 7
+	ids->r_uniqueid = (uint64_t)kp.ki_sparelongs[5];
+	ids->r_execgen = (uint64_t)kp.ki_sparelongs[6];
+#else
+	ids->r_uniqueid = kp.ki_r_uniqueid;
+	ids->r_execgen = kp.ki_r_execgen;
+#endif
+}
+
 /* The ids by pid; fails on a tree without the call. */
 static void
 ids_get(pid_t pid, struct ids *ids)
@@ -109,6 +143,7 @@ ids_get(pid_t pid, struct ids *ids)
 	ids->imageid = w[2];
 	ids->pid = (pid_t)(uint32_t)w[3];
 	ids->jid = (int)(w[3] >> 32);
+	kinfo_responsible(pid, ids);
 }
 
 static void
@@ -307,10 +342,14 @@ ATF_TC_BODY(procident_token, tc)
 	/* ... and the image it runs after it. */
 	ATF_CHECK_EQ(post.imageid, r.pi.image_after);
 	ATF_CHECK(post.imageid != pre.imageid);
-	/* No responsibility yet (slice R1). */
-	ATF_CHECK_EQ(0, r.pi.r_uniqueid);
-	ATF_CHECK_EQ(0, r.pi.r_execgen);
-	ATF_CHECK_EQ(0, r.pi.r_pid);
+	/*
+	 * Its responsible process as the call started (slice R1; zero before
+	 * it): every process has one.
+	 */
+	ATF_CHECK(pre.r_uniqueid != 0);
+	ATF_CHECK_EQ(pre.r_uniqueid, r.pi.r_uniqueid);
+	ATF_CHECK_EQ(pre.r_execgen, r.pi.r_execgen);
+	ATF_CHECK_EQ(pre.r_pid, r.pi.r_pid);
 	free(r.raw);
 	ATF_REQUIRE_EQ(0, fclose(pipestream));
 }
@@ -351,9 +390,10 @@ ATF_TC_BODY(procident_printed, tc)
 	ATF_REQUIRE(mem != NULL);
 	au_print_flags_tok(mem, &tok, __DECONST(char *, ","), AU_OFLAG_NONE);
 	ATF_REQUIRE_EQ(0, fclose(mem));
-	snprintf(want, sizeof(want), "procident,1,%ju,%ju,%ju,%d,0,0,0,%ju",
+	snprintf(want, sizeof(want), "procident,1,%ju,%ju,%ju,%d,%ju,%ju,%d,%ju",
 	    (uintmax_t)pre.uniqueid, (uintmax_t)pre.execgen,
-	    (uintmax_t)pre.imageid, pre.jid, (uintmax_t)post.imageid);
+	    (uintmax_t)pre.imageid, pre.jid, (uintmax_t)pre.r_uniqueid,
+	    (uintmax_t)pre.r_execgen, (int)pre.r_pid, (uintmax_t)post.imageid);
 	ATF_CHECK_STREQ(want, buf);
 	free(buf);
 
@@ -361,9 +401,10 @@ ATF_TC_BODY(procident_printed, tc)
 	ATF_REQUIRE(mem != NULL);
 	au_print_flags_tok(mem, &tok, __DECONST(char *, ","), AU_OFLAG_RAW);
 	ATF_REQUIRE_EQ(0, fclose(mem));
-	snprintf(want, sizeof(want), "%u,1,%ju,%ju,%ju,%d,0,0,0,%ju",
+	snprintf(want, sizeof(want), "%u,1,%ju,%ju,%ju,%d,%ju,%ju,%d,%ju",
 	    AUT_PROCIDENT, (uintmax_t)pre.uniqueid, (uintmax_t)pre.execgen,
-	    (uintmax_t)pre.imageid, pre.jid, (uintmax_t)post.imageid);
+	    (uintmax_t)pre.imageid, pre.jid, (uintmax_t)pre.r_uniqueid,
+	    (uintmax_t)pre.r_execgen, (int)pre.r_pid, (uintmax_t)post.imageid);
 	ATF_CHECK_STREQ(want, buf);
 	free(buf);
 
@@ -373,10 +414,11 @@ ATF_TC_BODY(procident_printed, tc)
 	ATF_REQUIRE_EQ(0, fclose(mem));
 	snprintf(want, sizeof(want), "<procident version=\"1\" "
 	    "uniqueid=\"%ju\" execgen=\"%ju\" imageid=\"%ju\" jid=\"%d\" "
-	    "r_uniqueid=\"0\" r_execgen=\"0\" r_pid=\"0\" "
+	    "r_uniqueid=\"%ju\" r_execgen=\"%ju\" r_pid=\"%d\" "
 	    "image_after=\"%ju\" />",
 	    (uintmax_t)pre.uniqueid, (uintmax_t)pre.execgen,
-	    (uintmax_t)pre.imageid, pre.jid, (uintmax_t)post.imageid);
+	    (uintmax_t)pre.imageid, pre.jid, (uintmax_t)pre.r_uniqueid,
+	    (uintmax_t)pre.r_execgen, (int)pre.r_pid, (uintmax_t)post.imageid);
 	ATF_CHECK_STREQ(want, buf);
 	free(buf);
 	free(r.raw);

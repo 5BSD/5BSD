@@ -4,6 +4,8 @@ PACKAGE=	runtime
 SHLIBDIR?= /lib
 SHLIB_MAJOR=	7
 CFLAGS+=-DNO__SCCSID -I${.CURDIR}
+# The responsible process's audit token, read from a dump (kvm_proc.c).
+CFLAGS.kvm_proc.c+=	-I${SRCTOP}/sys/bsm
 
 SRCS=	kvm.c kvm_cptime.c kvm_getloadavg.c \
 	kvm_getswapinfo.c kvm_pcpu.c kvm_private.c kvm_proc.c kvm_vnet.c \

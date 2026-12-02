@@ -408,6 +408,41 @@ is 0.
 itself has
 .Dv EP_FLAG_CAP_EXCLUDED
 and neither of the other two.
+.Pp
+A message carries two audit tokens
+.Pq see Xr audit_token 3
+for each of its process records, in an area appended after
+.Va em_event_data ,
+so that no earlier offset moves:
+.Va em_process_tokens
+for
+.Va em_process
+and
+.Va em_target_tokens
+for the event's own process record
+.Pq the exec target, the fork child, the signal, ptrace or scheduling target ;
+zero for an event without one.
+In each,
+.Va et_responsible
+names the process's responsible process
+.Pq see Xr responsibility_set 2 ,
+whose process ID is
+.Va ep_responsible_pid ,
+and
+.Va et_parent
+its parent.
+The parent's token is all zero when
+.Dv OES_PROC_META_PARENT_UNAVAILABLE
+.Pq nothing about the parent was taken
+or
+.Dv OES_PROC_META_PARENT_TOKEN_UNAVAILABLE
+.Pq the parent's lock was busy
+is set in the record's
+.Va ep_meta_flags .
+.Fn oes_message_has_tokens
+tells whether a message has the area;
+.Dv OES_PROCESS_AUDIT_TOKENS
+is defined by headers that know it.
 .Ss MAC hooks
 Events are generated from MAC policy hooks, including process execution and
 credential changes, the file lifecycle
@@ -719,6 +754,8 @@ client device
 .Xr dtrace 1 ,
 .Xr cap_process 2 ,
 .Xr jail_attach 2 ,
+.Xr responsibility_set 2 ,
+.Xr audit_token 3 ,
 .Xr liboes 3 ,
 .Xr mac 4 ,
 .Xr jail 8

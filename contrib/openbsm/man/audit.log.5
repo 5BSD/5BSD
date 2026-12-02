@@ -651,6 +651,9 @@ do not get it.
 For
 .Xr execve 2 ,
 the last field gives the image ID the exec installed.
+The responsible fields name the subject's responsible process
+.Pq see Xr responsibility_set 2 ;
+records from a kernel without it carry 0 there.
 The body length counts the bytes after it; a later version may add fields
 after those below, which a reader skips.
 A
@@ -666,9 +669,9 @@ token can be created using
 .It "Exec generation	8 bytes	Subject's execgen"
 .It "Image ID	8 bytes	Subject's imageid (0: no image)"
 .It "Jail ID	4 bytes	Subject's jail"
-.It "Responsible lifetime ID	8 bytes	Responsible process (0: unset)"
-.It "Responsible exec generation	8 bytes	Responsible process"
-.It "Responsible PID	4 bytes	Responsible process"
+.It "Responsible lifetime ID	8 bytes	Responsible process's uniqueid"
+.It "Responsible exec generation	8 bytes	Responsible process's execgen"
+.It "Responsible PID	4 bytes	Responsible process's PID"
 .It "Image ID after	8 bytes	Image installed by execve, else 0"
 .El
 .Ss Rights Token
@@ -686,6 +689,7 @@ version in the top two bits of the first word gives plus two.
 .Sh SEE ALSO
 .Xr auditreduce 1 ,
 .Xr praudit 1 ,
+.Xr responsibility_set 2 ,
 .Xr audit_token 3 ,
 .Xr libbsm 3 ,
 .Xr audit 4 ,

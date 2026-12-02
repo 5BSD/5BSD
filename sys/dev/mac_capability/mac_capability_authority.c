@@ -1421,7 +1421,8 @@ cap_authority_binding_matches(const struct cap_authority_binding *binding,
  */
 #define	CAP_AUTH_ROLES_ACCEPTED						\
 	(CAP_AUTH_ROLE_DQ_SUPERVISOR | CAP_AUTH_ROLE_DQ_EXECATTACH |	\
-	CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD | CAP_AUTH_ROLE_SYSTEM)
+	CAP_AUTH_ROLE_CORE | CAP_AUTH_ROLE_EXECGUARD | CAP_AUTH_ROLE_SYSTEM |	\
+	CAP_AUTH_ROLE_RESPONSIBILITY)
 CTASSERT((CAP_AUTH_ROLES_ACCEPTED & CAP_AUTH_FLAG_RETIRED_FIXED_UID) == 0);
 
 /*
@@ -1653,6 +1654,9 @@ sys_auth_grant(struct thread *td, struct auth_grant_args *uap)
 	error = copyin(uap->spec, &spec, sizeof(spec));
 	if (error != 0)
 		return (error);
+	/* What the grant would carry: its role and its mode. */
+	AUDIT_ARG_VALUE(spec.role);
+	AUDIT_ARG_CMD(spec.mode);
 	return (grant_mint(td, uap->issuer_fd, &spec));
 }
 
@@ -1859,6 +1863,7 @@ sys_auth_revoke(struct thread *td, struct auth_revoke_args *uap)
 	int error;
 
 	AUDIT_ARG_FD(uap->grant_fd);
+	AUDIT_ARG_VALUE(uap->issuer_fd);
 	error = get_object(td, uap->issuer_fd, &issuer_ops, CAP_WRITE, &ifp);
 	if (error != 0)
 		return (error);

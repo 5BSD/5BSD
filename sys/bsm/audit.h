@@ -353,6 +353,7 @@ int	getaudit_addr(struct auditinfo_addr *, int);
 int	setaudit_addr(const struct auditinfo_addr *, int);
 int	audit_token_get(int, pid_t, int, audit_token_t *);
 int	audit_token_check(const audit_token_t *, int);
+int	responsibility_set(int, const audit_token_t *, int);
 
 #ifdef __APPLE_API_PRIVATE
 #include <mach/port.h>

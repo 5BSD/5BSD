@@ -3455,4 +3455,11 @@
 		    u_int index
 		);
 	}
+1023	AUE_RESPONSIBILITY_SET	STD|CAPENABLED {
+		int responsibility_set(
+		    int pd,
+		    _In_opt_ const struct audit_token *resp,
+		    int flags
+		);
+	}
 ; vim: syntax=off

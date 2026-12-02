@@ -189,7 +189,9 @@ Display binary information for the process.
 .It Ar coalition
 Display the capability-plane coalition identity of the process: the
 permanent id of the coalition it belongs to, the id of the coalition
-responsible for it, that coalition's leader pid, and the relation
+responsible for it, the pid of the process responsible for it
+.Pq see Xr responsibility_set 2 ,
+and the relation of the two coalitions
 .Pq Li self , Li parent , Li unset , or Li - for no coalition .
 See
 .Xr mac_capability_coalition 4 .
@@ -900,6 +902,7 @@ procstat: procstat_getprocs()
 .Xr inotify 2 ,
 .Xr mlock 2 ,
 .Xr mlockall 2 ,
+.Xr responsibility_set 2 ,
 .Xr libprocstat 3 ,
 .Xr libxo 3 ,
 .Xr audit_token 3 ,

@@ -634,6 +634,7 @@
 43972:AUE_AUTH_SELF:auth_self(2):pc
 43973:AUE_AUTH_CLEAR:auth_clear(2):pc
 43974:AUE_AUTH_LIBDIR:auth_libdir(2):pc
+43975:AUE_RESPONSIBILITY_SET:responsibility_set(2):pc
 #
 # Solaris userspace events.
 #

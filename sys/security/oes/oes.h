@@ -19,6 +19,8 @@
 #include <sys/ioccom.h>
 #include <sys/param.h>
 
+#include <bsm/audit.h>
+
 #include "oes_event_table.h"
 
 #ifndef __LP64__
@@ -240,16 +242,39 @@ typedef struct {
 	 * switchboard launches and supervises; its id is permanent and never
 	 * reused.  The responsible coalition is the one on whose behalf this
 	 * process's coalition exists (the requesting unit, a login session, or
-	 * itself for a shared provider), the analogue of EndpointSecurity's
-	 * responsible audit token.  All zero when the process is in no
-	 * coalition or the coalition module is not loaded.
+	 * itself for a shared provider).  Both zero when the process is in no
+	 * coalition.  ep_responsible_pid is the responsible process's pid,
+	 * whatever the coalitions (ep_responsible_token, below).
 	 */
 	uint64_t	ep_coalition;		/* coalition id, 0 = none */
 	uint64_t	ep_responsible_coalition; /* responsible id, 0 = unset */
-	pid_t		ep_responsible_pid;	/* responsible coalition's leader */
+	pid_t		ep_responsible_pid;	/* the responsible process */
 	uint32_t	ep_cap_roles;	/* CAP_AUTH_ROLE_* of a valid managed
 					   authority (EP_FLAG_CAP_MANAGED) */
+
 } oes_process_t;
+
+/*
+ * Audit tokens of a process record (audit_token(3); read with libbsm's
+ * accessors): its responsible process (responsibility_set(2); the process
+ * itself when it is responsible for itself), whose pid is
+ * ep_responsible_pid, and its parent.  The parent's token is zero when
+ * OES_PROC_META_PARENT_TOKEN_UNAVAILABLE (or PARENT_UNAVAILABLE) is set in
+ * the record's ep_meta_flags: it is taken only when the parent's lock is
+ * free at once.  These live in an area appended to oes_message_t, so that
+ * no earlier offset moves: em_process_tokens for em_process and
+ * em_target_tokens for the event's own process record (the exec target,
+ * the fork child, the signal, ptrace or scheduling target), zero when the
+ * event has none.  A message carries them when em_struct_size covers them
+ * (oes_message_has_tokens()).
+ */
+typedef struct {
+	audit_token_t	et_responsible;
+	audit_token_t	et_parent;
+} oes_process_tokens_t;
+
+/* oes_message_t carries em_process_tokens and em_target_tokens. */
+#define	OES_PROCESS_AUDIT_TOKENS	1
 
 /* Process flags */
 #define EP_FLAG_SETUID		0x0001	/* Running setuid */
@@ -838,6 +863,12 @@ typedef struct {
 		oes_event_lost_t	lost;		/* NOTIFY_LOST */
 		uint8_t			_reserved[128]; /* Future expansion */
 	} em_event_data;
+	/*
+	 * Appended fixed data (the extension rule above): present when
+	 * em_struct_size reaches past it.
+	 */
+	oes_process_tokens_t em_process_tokens;	/* em_process's */
+	oes_process_tokens_t em_target_tokens;	/* the event's own process's */
 } oes_message_t;
 
 #define OES_MESSAGE_VERSION	2
@@ -856,6 +887,7 @@ typedef struct {
 #define OES_PROC_META_GROUPS_TRUNCATED	0x00000020
 #define OES_PROC_META_CREDENTIALS_UNAVAILABLE 0x00000040
 #define OES_PROC_META_JAIL_FULLNAME	0x00000080
+#define OES_PROC_META_PARENT_TOKEN_UNAVAILABLE 0x00000100
 #define OES_FILE_META_PATH_UNAVAILABLE	0x00000001
 #define OES_FILE_META_PATH_REQUESTED	0x00000002
 #define OES_FILE_META_PATH_TRUNCATED	0x00000004
@@ -922,6 +954,16 @@ oes_message_is_compatible(const oes_message_t *msg)
 	    (((msg->em_flags & OES_MSG_FLAG_AUTH_RESULT) == 0) ||
 	    msg->em_result == OES_AUTH_ALLOW ||
 	    msg->em_result == OES_AUTH_DENY));
+}
+
+/* Whether the message carries the appended audit tokens. */
+static inline int
+oes_message_has_tokens(const oes_message_t *msg)
+{
+
+	return (oes_message_is_compatible(msg) &&
+	    msg->em_struct_size >= __offsetof(oes_message_t, em_target_tokens) +
+	    sizeof(msg->em_target_tokens));
 }
 
 static inline int

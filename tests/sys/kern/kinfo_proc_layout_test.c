@@ -133,6 +133,36 @@ ATF_TC_BODY(offsets_unchanged, tc)
 		    fields[i].now);
 }
 
+/*
+ * Fields taken from the end of ki_sparelongs, the last first: the audit
+ * token's (T0) and the responsible process's (R1).  The R1 pins read the
+ * responsible fields on kernels without them through ki_sparelongs[5] and
+ * [6], so they must stay where those were.
+ */
+static const struct {
+	const char	*name;
+	size_t		 now;
+	size_t		 then;
+} taken[] = {
+	F(ki_r_uniqueid, 1016),
+	F(ki_r_execgen, 1024),
+	F(ki_uniqueid, 1032),
+	F(ki_execgen, 1040),
+	F(ki_imageid, 1048),
+};
+
+ATF_TC_WITHOUT_HEAD(spare_fields_placed);
+ATF_TC_BODY(spare_fields_placed, tc)
+{
+	size_t i;
+
+	ATF_CHECK_EQ(976 + 5 * sizeof(long), taken[0].now);
+	for (i = 0; i < nitems(taken); i++)
+		ATF_CHECK_EQ_MSG(taken[i].then, taken[i].now,
+		    "%s at %zu, not %zu", taken[i].name, taken[i].now,
+		    taken[i].then);
+}
+
 ATF_TC_WITHOUT_HEAD(size_unchanged);
 ATF_TC_BODY(size_unchanged, tc)
 {
@@ -144,5 +174,6 @@ ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, offsets_unchanged);
 	ATF_TP_ADD_TC(tp, size_unchanged);
+	ATF_TP_ADD_TC(tp, spare_fields_placed);
 	return (atf_no_error());
 }

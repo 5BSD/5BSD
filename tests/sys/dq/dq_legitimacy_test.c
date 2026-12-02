@@ -1240,7 +1240,8 @@ ATF_TC_BODY(constrain_reserved_words, tc)
 		    c.role == CAP_AUTH_ROLE_DQ_EXECATTACH ||
 		    c.role == CAP_AUTH_ROLE_CORE ||
 		    c.role == CAP_AUTH_ROLE_EXECGUARD ||
-		    c.role == CAP_AUTH_ROLE_SYSTEM ? EBADF : EINVAL;
+		    c.role == CAP_AUTH_ROLE_SYSTEM ||
+		    c.role == CAP_AUTH_ROLE_RESPONSIBILITY ? EBADF : EINVAL;
 		ATF_CHECK_EQ_MSG(expect, errno, "role bit %d: errno %d", bit,
 		    errno);
 		c.role = 0;
@@ -1274,7 +1275,7 @@ ATF_TC_BODY(constrain_reserved_words, tc)
 	errno = 0;
 	ATF_CHECK_EQ(-1, mint(&c));
 	ATF_CHECK_EQ_MSG(EBADF, errno, "guard roles: errno %d", errno);
-	c.role = CAP_AUTH_ROLE_EXECGUARD | 0x400;
+	c.role = CAP_AUTH_ROLE_EXECGUARD | 0x800;
 	errno = 0;
 	ATF_CHECK_EQ(-1, mint(&c));
 	ATF_CHECK_EQ_MSG(EINVAL, errno, "an unallocated bit: errno %d", errno);

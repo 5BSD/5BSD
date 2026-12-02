@@ -38,6 +38,11 @@ ATF_TESTS_C+=	defer_bound_test
 # fork and exec, readers per process and execution, mutes per process
 # (oes_mute_pid_reuse lowers kern.pid_max to drive pid reuse).
 ATF_TESTS_C+=	identity_semantics_test
+# R1 pin (kernel-identity-and-coalitions.md 3.2): the responsible and parent
+# audit tokens of a process record.
+ATF_TESTS_C+=	responsibility_oes_test
+CFLAGS.responsibility_oes_test+=	-I${SRCTOP}/tests/sys/kern
+LIBADD.responsibility_oes_test+=	bsm
 PROGS+=		oes_join_helper
 BINDIR=		${TESTSDIR}
 

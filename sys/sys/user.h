@@ -85,7 +85,7 @@
  * function kvm_proclist in lib/libkvm/kvm_proc.c .
  */
 #define	KI_NSPARE_INT	2
-#define	KI_NSPARE_LONG	7
+#define	KI_NSPARE_LONG	5
 #define	KI_NSPARE_PTR	4
 
 #ifndef _KERNEL
@@ -188,7 +188,7 @@ struct kinfo_proc {
 	 */
 	char	ki_sparestrings[34];	/* spare string space */
 	int	ki_spareints[KI_NSPARE_INT];	/* spare room for growth */
-	pid_t	ki_rpid;		/* leader pid of responsible coalition */
+	pid_t	ki_rpid;		/* pid of the responsible process */
 	pid_t	ki_reaper;		/* pid of reaper process */
 	pid_t	ki_reapsubtree;		/* reaper subtree id */
 	uint64_t ki_tdev;		/* controlling tty dev */
@@ -218,6 +218,8 @@ struct kinfo_proc {
 	void	*ki_uerrmsg;		/* address of the ext err msg place */
 	void	*ki_spareptrs[KI_NSPARE_PTR];	/* spare room for growth */
 	long	ki_sparelongs[KI_NSPARE_LONG];	/* spare room for growth */
+	uint64_t ki_r_uniqueid;		/* responsible process's uniqueid */
+	uint64_t ki_r_execgen;		/* responsible process's execgen */
 	uint64_t ki_uniqueid;		/* audit token lifetime id */
 	uint64_t ki_execgen;		/* audit token exec generation */
 	uint64_t ki_imageid;		/* audit token image id, 0 = none */

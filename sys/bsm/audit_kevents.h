@@ -709,6 +709,7 @@
 #define	AUE_AUTH_SELF		43972	/* 5BSD: auth_self(2) */
 #define	AUE_AUTH_CLEAR		43973	/* 5BSD: auth_clear(2) */
 #define	AUE_AUTH_LIBDIR		43974	/* 5BSD: auth_libdir(2) */
+#define	AUE_RESPONSIBILITY_SET	43975	/* 5BSD: responsibility_set(2) */
 
 /*
  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the

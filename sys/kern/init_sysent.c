@@ -1071,4 +1071,5 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(auth_self_args), .sy_call = (sy_call_t *)sys_auth_self, .sy_auevent = AUE_AUTH_SELF, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1020 = auth_self */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)sys_auth_clear, .sy_auevent = AUE_AUTH_CLEAR, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1021 = auth_clear */
 	{ .sy_narg = AS(auth_libdir_args), .sy_call = (sy_call_t *)sys_auth_libdir, .sy_auevent = AUE_AUTH_LIBDIR, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1022 = auth_libdir */
+	{ .sy_narg = AS(responsibility_set_args), .sy_call = (sy_call_t *)sys_responsibility_set, .sy_auevent = AUE_RESPONSIBILITY_SET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1023 = responsibility_set */
 };

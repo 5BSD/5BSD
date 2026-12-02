@@ -13,6 +13,10 @@ ATF_TESTS_C+=	aslr
 # audit_token(3) ids and calls; pid_reuse_check lowers kern.pid_max.
 ATF_TESTS_C+=	audit_token_test
 TEST_METADATA.audit_token_test+=	is_exclusive="true" timeout="600"
+# The responsible process (responsibility_set(2)); the role cases mint grants
+# from a test issuer, which is global.
+ATF_TESTS_C+=	responsibility_test
+TEST_METADATA.responsibility_test+=	is_exclusive="true"
 ATF_TESTS_C+=	basic_signal
 .if ${MACHINE_ARCH} == "amd64"
 # Audit registration is global guest state.
@@ -313,6 +317,10 @@ SRCS.capmode_interp_foreign_helper=	capmode_interp_helper.c
 CAPMODE_INTERP_PAD=	/${:U:range=255:@i@p@:ts}
 LDFLAGS.capmode_interp_foreign_helper+=	-Wl,--dynamic-linker=${CAPMODE_INTERP_PAD}
 PROGS+=		audit_token_helper
+# The image a role grant pins: static, as the exec of a pinned image is a
+# set-id exec whose loader would take the grant's library directories.
+PROGS+=		responsibility_helper
+NO_SHARED.responsibility_helper=	yes
 PROGS+=		coredump_phnum_helper
 PROGS+=		dtrace_signal_actions_helper
 PROGS+=		pdeathsig_helper
@@ -346,6 +354,7 @@ LIBADD.inotify_test+=			util
 LIBADD.jaildesc_cap_test+=		jail
 LIBADD.audit_token_test+=		bsm
 LIBADD.audit_token_helper+=		bsm
+LIBADD.responsibility_test+=		bsm
 LIBADD.dtrace_signal_actions_helper+=	pthread
 LIBADD.kcov+=				pthread
 CFLAGS.ktls_test+=			-DOPENSSL_API_COMPAT=0x10100000L

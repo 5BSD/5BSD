@@ -2038,6 +2038,11 @@ struct auth_clear_args {
 struct auth_libdir_args {
 	char index_l_[PADL_(u_int)]; u_int index; char index_r_[PADR_(u_int)];
 };
+struct responsibility_set_args {
+	char pd_l_[PADL_(int)]; int pd; char pd_r_[PADR_(int)];
+	char resp_l_[PADL_(const struct audit_token *)]; const struct audit_token * resp; char resp_r_[PADR_(const struct audit_token *)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2474,6 +2479,7 @@ int	sys_auth_grant_info(struct thread *, struct auth_grant_info_args *);
 int	sys_auth_self(struct thread *, struct auth_self_args *);
 int	sys_auth_clear(struct thread *, struct auth_clear_args *);
 int	sys_auth_libdir(struct thread *, struct auth_libdir_args *);
+int	sys_responsibility_set(struct thread *, struct responsibility_set_args *);
 
 #ifdef COMPAT_43
 
@@ -3328,6 +3334,7 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_auth_self	AUE_AUTH_SELF
 #define	SYS_AUE_auth_clear	AUE_AUTH_CLEAR
 #define	SYS_AUE_auth_libdir	AUE_AUTH_LIBDIR
+#define	SYS_AUE_responsibility_set	AUE_RESPONSIBILITY_SET
 
 #undef PAD_
 #undef PADL_

@@ -38,8 +38,10 @@ fail-open
 .Xr oes 4
 events for a System bundle launch
 .Pq Dv CAP_AUTH_ROLE_SYSTEM ,
-and the exec guard roles of
-.Xr dq 4 .
+the exec guard roles of
+.Xr dq 4 ,
+and the attribution of other processes to a third responsible process
+.Pq Dv CAP_AUTH_ROLE_RESPONSIBILITY , Xr responsibility_set 2 .
 It is not a user identity and not a privilege: it confers nothing on a
 process that does not run the image it names, and nothing that
 .Xr setuid 2
@@ -88,6 +90,7 @@ recognises the units it launched.
 .Xr auth_grant 2 ,
 .Xr auth_issuer 2 ,
 .Xr cap_process 2 ,
+.Xr responsibility_set 2 ,
 .Xr dq 4 ,
 .Xr mac_capability 4 ,
 .Xr oes 4 ,

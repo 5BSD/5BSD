@@ -504,6 +504,7 @@ typedef int (__sys_auth_grant_info_t)(int, struct launch_grant_info *);
 typedef int (__sys_auth_self_t)(struct launch_grant_info *);
 typedef int (__sys_auth_clear_t)(void);
 typedef int (__sys_auth_libdir_t)(u_int);
+typedef int (__sys_responsibility_set_t)(int, const struct audit_token *, int);
 
 _Noreturn void __sys__exit(int rval);
 int __sys_fork(void);
@@ -940,6 +941,7 @@ int __sys_auth_grant_info(int grant_fd, struct launch_grant_info * info);
 int __sys_auth_self(struct launch_grant_info * info);
 int __sys_auth_clear(void);
 int __sys_auth_libdir(u_int index);
+int __sys_responsibility_set(int pd, const struct audit_token * resp, int flags);
 __END_DECLS
 
 #endif /* __LIBSYS_H_ */

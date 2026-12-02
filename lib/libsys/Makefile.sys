@@ -333,6 +333,7 @@ MAN+=	abort2.2 \
 	reboot.2 \
 	recv.2 \
 	rename.2 \
+	responsibility_set.2 \
 	revoke.2 \
 	rfork.2 \
 	rmdir.2 \

@@ -877,4 +877,6 @@ FBSDprivate_1.0 {
 	__sys_auth_clear;
 	_auth_libdir;
 	__sys_auth_libdir;
+	_responsibility_set;
+	__sys_responsibility_set;
 };

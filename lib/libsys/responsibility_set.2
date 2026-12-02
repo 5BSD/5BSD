@@ -1,0 +1,193 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd December 2, 2026
+.Dt RESPONSIBILITY_SET 2
+.Os
+.Sh NAME
+.Nm responsibility_set
+.Nd attribute a process to its responsible process
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In bsm/audit.h
+.Ft int
+.Fn responsibility_set "int pd" "const audit_token_t *resp" "int flags"
+.Sh DESCRIPTION
+Every process has a responsible process: the process on whose behalf it
+runs, as a launcher records it.
+It is either the process itself, or the process an audit token
+.Pq see Xr audit_token 3
+names.
+Process 1 and process 0, the first kernel process, are responsible for
+themselves.
+Other kernel processes are attributed to process 0, so they report a
+responsible process ID of 0.
+A process created by
+.Xr fork 2 ,
+.Xr rfork 2 ,
+.Xr vfork 2
+or
+.Xr pdfork 2
+is attributed to its parent, as the parent is at the fork, when the parent
+is responsible for itself; otherwise it is attributed to the parent's
+responsible process.
+An
+.Xr execve 2
+and a change of credentials keep the attribution.
+The responsible process is reported by
+.Xr ps 1
+.Pq Cm rpid ,
+by
+.Va ki_rpid ,
+.Va ki_r_uniqueid
+and
+.Va ki_r_execgen
+of
+.Vt struct kinfo_proc ,
+in the
+.Dq procident
+token of audit records
+.Pq see Xr audit.log 5
+and in the process records of
+.Xr oes 4 .
+.Pp
+The
+.Fn responsibility_set
+system call changes the attribution of the process the process descriptor
+.Fa pd
+refers to, or of the caller when
+.Fa pd
+is \-1.
+The process must not have executed since it was created: a launcher
+attributes the process it creates between its
+.Xr pdfork 2
+and the process's first
+.Xr execve 2 ,
+and a process can disclaim before its first
+.Xr execve 2 .
+.Pp
+If
+.Fa resp
+is
+.Dv NULL ,
+the process becomes responsible for itself.
+Otherwise the process is attributed to the process
+.Fa resp
+names, which is accepted when it is the caller (any execution of it), or,
+when the caller's valid launch grant carries
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY
+.Pq see Xr auth_grant 2 ,
+any process that exists or has exited and not yet been reaped
+and that the caller may see: one
+.Xr audit_token_check 2
+would find, which in capability mode is only a descendant of the caller.
+The kernel stores the token of that process as it is at the call, not the
+one given: only the process ID and the lifetime ID of
+.Fa resp
+are compared.
+.Pp
+The
+.Fa flags
+argument must be 0.
+.Pp
+Attribution is advisory: it records what a launcher said about a process,
+for accounting and for observers such as
+.Xr oes 4
+clients, and is not a security boundary.
+A process that has not executed can make itself responsible for itself
+without any privilege and then execute; consumers of the responsible
+process must not treat it as a confinement or an authorization.
+A responsible process ID alone can name an unrelated process once the
+responsible process has been reaped and its ID reused: compare the
+lifetime ID
+.Pq Va ki_r_uniqueid
+as well.
+.Sh RETURN VALUES
+.Rv -std responsibility_set
+.Sh ERRORS
+The
+.Fn responsibility_set
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa flags
+is not 0.
+.It Bq Er EBADF
+.Fa pd
+is less than \-1, or is not an open descriptor of a process descriptor.
+.It Bq Er ENOTCAPABLE
+.Fa pd
+lacks the
+.Dv CAP_PDKILL
+right.
+.It Bq Er EFAULT
+.Fa resp
+points outside the process's address space.
+.It Bq Er EPERM
+.Fa resp
+names a process other than the caller and the caller's valid launch grant
+does not carry
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY .
+.It Bq Er ESRCH
+.Fa resp
+names no process, one that has been reaped, or one the caller may not
+see (in capability mode, one that is not its descendant); or the process
+.Fa pd
+refers to has exited or is exiting.
+.It Bq Er EBUSY
+The process has executed, or is executing, since it was created.
+.El
+.Pp
+The errors are checked in this order:
+.Er EINVAL ,
+.Er EBADF
+.Pq a negative Fa pd ,
+.Er EFAULT ,
+.Er EPERM ,
+the errors of the process
+.Fa pd
+refers to
+.Pq Er EBADF , Er ENOTCAPABLE , Er ESRCH , Er EBUSY ,
+then
+.Er ESRCH
+for
+.Fa resp .
+.Sh SEE ALSO
+.Xr ps 1 ,
+.Xr audit_token_check 2 ,
+.Xr audit_token_get 2 ,
+.Xr auth_grant 2 ,
+.Xr pdfork 2 ,
+.Xr audit_token 3 ,
+.Xr capsicum 4 ,
+.Xr oes 4 ,
+.Xr audit.log 5
+.Sh HISTORY
+The
+.Fn responsibility_set
+system call first appeared in 5BSD; the responsible process follows the
+responsible process of macOS.

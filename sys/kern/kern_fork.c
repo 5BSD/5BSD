@@ -493,6 +493,17 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	p2->p_noambient = p1->p_noambient ||
 	    ((fr->fr_flags & RFPROCDESC) != 0 &&
 	    (fr->fr_pd_flags & PD_PROTECTED) != 0);
+	/*
+	 * The responsible process (audit_token(3); kernel-identity-and-
+	 * coalitions.md 3.1): a self-responsible parent makes the child its
+	 * own, with its token as of this fork; any other parent hands on the
+	 * process it names.  p_responsible lies outside the copied range.
+	 */
+	if (p1->p_resp_kind == RESP_SELF)
+		audit_token_fill_proc(p1, &p2->p_responsible);
+	else
+		p2->p_responsible = p1->p_responsible;
+	p2->p_resp_kind = RESP_TOKEN;
 	pargs_hold(p2->p_args);
 	PROC_UNLOCK(p1);
 

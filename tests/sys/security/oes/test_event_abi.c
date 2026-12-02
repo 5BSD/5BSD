@@ -29,9 +29,17 @@ _Static_assert(sizeof(void *) == 8, "OES is available only on LP64 targets");
  * v2 (API 2): oes_process_t grew by 24 bytes at its end for the capability
  * plane's coalition identity (ep_coalition, ep_responsible_coalition,
  * ep_responsible_pid), which moves the event payload by the same amount.
+ * Slice R1 of kernel-identity-and-coalitions.md appended the responsible
+ * and parent audit tokens after em_event_data (oes_process_tokens_t, once
+ * for em_process and once for the event's own process; the extension
+ * rule of oes.h): no earlier offset moved, the message grew by 256 bytes.
  */
-_Static_assert(sizeof(oes_message_t) == 1248,
+_Static_assert(sizeof(oes_message_t) == 1504,
     "message v2 wire size changed");
+_Static_assert(offsetof(oes_message_t, em_process_tokens) == 1248 &&
+    offsetof(oes_message_t, em_target_tokens) == 1376 &&
+    sizeof(oes_process_tokens_t) == 128,
+    "the audit tokens follow the earlier message layout unchanged");
 _Static_assert(sizeof(oes_process_t) == 432,
     "process v2 wire size changed");
 _Static_assert(offsetof(oes_process_t, ep_coalition) == 408,
