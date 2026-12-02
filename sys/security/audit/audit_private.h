@@ -214,6 +214,10 @@ struct audit_record {
 	u_int64_t		ar_subj_execgen;
 	u_int64_t		ar_subj_imageid;
 	int			ar_subj_jid;
+	/* Its responsible process as the call started (slice R1). */
+	u_int64_t		ar_subj_r_uniqueid;
+	u_int64_t		ar_subj_r_execgen;
+	pid_t			ar_subj_r_pid;
 	u_int64_t		ar_imageid_after;
 
 	/* Operation arguments. */
@@ -270,6 +274,8 @@ struct audit_record {
 	uint32_t		ar_arg_fcntl_rights;
 	uint64_t		ar_arg_dqstart;	/* DescriptorQueue objects */
 	uint64_t		ar_arg_dqobj;
+	pid_t			ar_arg_resp_pid;	/* responsibility_set(2) */
+	uint64_t		ar_arg_resp_uniqueid;
 	char			ar_jailname[MAXHOSTNAMELEN];
 
 #ifdef KDTRACE_HOOKS
@@ -342,6 +348,7 @@ struct audit_record {
 #define	ARG_FCNTL_RIGHTS	0x0020000000000000ULL
 #define	ARG_DQSTART		0x0040000000000000ULL	/* served start */
 #define	ARG_DQOBJ		0x0080000000000000ULL	/* served result */
+#define	ARG_RESPTOKEN		0x0100000000000000ULL	/* requested responsible */
 #define	ARG_SVIPC_WHICH		0x0200000000000000ULL
 #define	ARG_NONE		0x0000000000000000ULL
 #define	ARG_ALL			0xFFFFFFFFFFFFFFFFULL

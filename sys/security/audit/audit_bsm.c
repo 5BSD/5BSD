@@ -1919,6 +1919,28 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		}
 		break;
 
+	case AUE_RESPONSIBILITY_SET:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "pd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		/* The requested responsible process (none: itself). */
+		if (ARG_IS_VALID(kar, ARG_RESPTOKEN)) {
+			tok = au_to_arg32(2, "responsible pid",
+			    ar->ar_arg_resp_pid);
+			kau_write(rec, tok);
+			tok = au_to_arg64(2, "responsible uniqueid",
+			    ar->ar_arg_resp_uniqueid);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_VALUE)) {
+			tok = au_to_arg32(3, "flags", ar->ar_arg_value);
+			kau_write(rec, tok);
+		}
+		/* The process whose attribution changed. */
+		PROCESS_PID_TOKENS(4);
+		break;
+
 	case AUE_PDCMP:
 		if (ARG_IS_VALID(kar, ARG_FD)) {
 			tok = au_to_arg32(1, "fd1", ar->ar_arg_fd);
@@ -1983,6 +2005,9 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		pi.api_execgen = ar->ar_subj_execgen;
 		pi.api_imageid = ar->ar_subj_imageid;
 		pi.api_jid = ar->ar_subj_jid;
+		pi.api_r_uniqueid = ar->ar_subj_r_uniqueid;
+		pi.api_r_execgen = ar->ar_subj_r_execgen;
+		pi.api_r_pid = ar->ar_subj_r_pid;
 		pi.api_image_after = ar->ar_imageid_after;
 		tok = au_to_procident(&pi);
 		kau_write(rec, tok);

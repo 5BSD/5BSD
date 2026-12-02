@@ -96,7 +96,10 @@ the decision. `CAP_AUTH_ROLE_CORE` (base exclusion), `CAP_AUTH_ROLE_SYSTEM`
 (OES fail-open for System bundle launches) and the exec guard roles are
 consulted; so is `CAP_AUTH_ROLE_DQ_SUPERVISOR`, by the dq(4) exec guard: with
 `CAP_AUTH_ROLE_DQ_EXECATTACH` to mint exec attach tokens, and alone to mark
-the exec of a supervisor image.
+the exec of a supervisor image. `CAP_AUTH_ROLE_RESPONSIBILITY` lets
+`responsibility_set(2)` attribute a process to any third process the caller
+may see, not only to the caller itself; attribution is advisory (a record of
+the launcher's, not a boundary).
 
 ### Attached processes
 

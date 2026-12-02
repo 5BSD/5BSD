@@ -859,7 +859,21 @@ struct proc {
 	uint64_t	p_dqbroker_token;	/* (c) */
 	bool		p_execguard;		/* (c) */
 	u_int		p_dqqueues;		/* atomic */
+	/*
+	 * The responsible process (kernel-identity-and-coalitions.md 3.1):
+	 * RESP_SELF, this process itself, read as its current token; or
+	 * RESP_TOKEN, the process p_responsible names, a token the kernel
+	 * filled.  Written by do_fork() for every new process (outside the
+	 * zeroed and copied ranges) and by responsibility_set(2) before the
+	 * first exec; read by audit_token_responsible().
+	 */
+	audit_token_t	p_responsible;	/* (c) */
+	uint8_t		p_resp_kind;	/* (c) RESP_* */
 };
+
+/* p_resp_kind */
+#define	RESP_SELF	1	/* responsible for itself */
+#define	RESP_TOKEN	2	/* p_responsible names the process */
 
 #define	p_session	p_pgrp->pg_session
 #define	p_pgid		p_pgrp->pg_id

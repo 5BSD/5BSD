@@ -166,9 +166,12 @@ What consumes it: `switchboardctl services` prints `coal=` and `resp=` per
 unit and `switchboardctl tree` draws the chains; `ps -o coal,rcoal,rpid`
 and `procstat coalition` read the kinfo export; every switchboard launch
 audit record carries `coalition=` and `responsible=`; and OES stamps
-`ep_coalition`, `ep_responsible_coalition` and `ep_responsible_pid` into
-each event's process record, the analogue of EndpointSecurity's
-responsible audit token. rc-adopted and oneshot units have no coalition
+`ep_coalition` and `ep_responsible_coalition` into each event's process
+record. The responsible *process* is separate from the coalitions: the
+kernel keeps it per process (`responsibility_set(2)`), `ps -o rpid` and
+`ki_rpid` report its pid, and OES carries its audit token in
+`ep_responsible_token` (with `ep_responsible_pid`), the analogue of
+EndpointSecurity's responsible audit token. rc-adopted and oneshot units have no coalition
 today, so they show no identity.
 
 The kernel watchdog is not what the manifest `watchdog { interval }` key

@@ -732,7 +732,7 @@ ATF_TC_HEAD(mint_refusals, tc)
 ATF_TC_BODY(mint_refusals, tc)
 {
 	static const uint32_t bad_roles[] = { CAP_AUTH_FLAG_RETIRED_FIXED_UID,
-	    0x4, 0x8, 0x10, 0x80, 0x400, 0x80000000 };
+	    0x4, 0x8, 0x10, 0x80, 0x800, 0x80000000 };
 	struct launch_grant_spec spec;
 	cap_rights_t rights;
 	char other[MAXPATHLEN], pinned[MAXPATHLEN];

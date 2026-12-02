@@ -421,6 +421,7 @@ FBSD_1.9 {
 	pdrfork;
 	pdrfork_thread;
 	renameat2;
+	responsibility_set;
 };
 
 FBSDprivate_1.0 {

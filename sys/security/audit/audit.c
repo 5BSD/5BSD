@@ -69,6 +69,7 @@
 #include <bsm/audit.h>
 #include <bsm/audit_internal.h>
 #include <bsm/audit_kevents.h>
+#include <bsm/audit_token.h>
 
 #include <netinet/in.h>
 #include <netinet/in_pcb.h>
@@ -262,6 +263,7 @@ static int
 audit_record_ctor(void *mem, int size, void *arg, int flags)
 {
 	struct kaudit_record *ar;
+	audit_token_t rtok;
 	struct thread *td;
 	struct ucred *cred;
 	struct prison *pr;
@@ -296,6 +298,16 @@ audit_record_ctor(void *mem, int size, void *arg, int flags)
 	ar->k_ar.ar_subj_execgen = td->td_proc->p_execgen;
 	ar->k_ar.ar_subj_imageid = cred->cr_imageid;
 	ar->k_ar.ar_subj_jid = cred->cr_prison->pr_id;
+	/*
+	 * And its responsible process (slice R1), which another process may
+	 * set before this one first executes: read under the process lock.
+	 */
+	PROC_LOCK(td->td_proc);
+	audit_token_responsible(td->td_proc, &rtok);
+	PROC_UNLOCK(td->td_proc);
+	ar->k_ar.ar_subj_r_uniqueid = audit_token_to_uniqueid(&rtok);
+	ar->k_ar.ar_subj_r_execgen = audit_token_to_execgen(&rtok);
+	ar->k_ar.ar_subj_r_pid = audit_token_to_pid(&rtok);
 	ar->k_ar.ar_subj_amask = cred->cr_audit.ai_mask;
 	ar->k_ar.ar_subj_term_addr = cred->cr_audit.ai_termid;
 	/*

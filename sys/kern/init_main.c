@@ -541,6 +541,8 @@ proc0_init(void *dummy __unused)
 	offset = audit_token_boot_offset();
 	p->p_uniqueid = fork_uniqueid_boot(offset);
 	p->p_execgen = audit_token_next_execgen();
+	/* The first process is responsible for itself (and PID 1, below). */
+	p->p_resp_kind = RESP_SELF;
 
 	/*
 	 * Initialize thread and process structures.
@@ -896,6 +898,12 @@ create_init(const void *udata __unused)
 	PROC_LOCK(initproc);
 	initproc->p_flag |= P_SYSTEM | P_INMEM;
 	initproc->p_treeflag |= P_TREE_REAPER;
+	/*
+	 * PID 1 is responsible for itself, not attributed to proc0 as a fork
+	 * child of a self-responsible process would be (audit_token(3)).
+	 */
+	memset(&initproc->p_responsible, 0, sizeof(initproc->p_responsible));
+	initproc->p_resp_kind = RESP_SELF;
 	oldcred = initproc->p_ucred;
 	crcopy(newcred, oldcred);
 #ifdef MAC

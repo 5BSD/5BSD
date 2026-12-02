@@ -77,6 +77,8 @@
 #include <paths.h>
 
 #include "kvm_private.h"
+/* audit_token(3)'s private layout, shared with the kernel and libbsm. */
+#include "audit_token_internal.h"
 
 #define KREAD(kd, addr, obj) \
 	(kvm_read(kd, addr, (char *)(obj), sizeof(*obj)) != sizeof(*obj))
@@ -145,6 +147,19 @@ kvm_proclist(kvm_t *kd, int what, int arg, struct proc *p,
 			continue;
 		kp->ki_uniqueid = proc.p_uniqueid;
 		kp->ki_execgen = proc.p_execgen;
+		/* The responsible process: itself, or the one its token names. */
+		if (proc.p_resp_kind == RESP_TOKEN) {
+			kp->ki_rpid = (pid_t)AUDIT_TOKEN_LO(&proc.p_responsible,
+			    AUDIT_TOKEN_W_PID_JID);
+			kp->ki_r_uniqueid =
+			    proc.p_responsible.__at_w[AUDIT_TOKEN_W_UNIQUEID];
+			kp->ki_r_execgen =
+			    proc.p_responsible.__at_w[AUDIT_TOKEN_W_EXECGEN];
+		} else {
+			kp->ki_rpid = proc.p_pid;
+			kp->ki_r_uniqueid = proc.p_uniqueid;
+			kp->ki_r_execgen = proc.p_execgen;
+		}
 		if (KREAD(kd, (u_long)proc.p_ucred, &ucred) == 0) {
 			kp->ki_imageid = ucred.cr_imageid;
 			kp->ki_uid = ucred.cr_uid;
@@ -378,7 +393,7 @@ nopgrp:
 		kp->ki_reaper = rproc.p_pid;
 		kp->ki_reapsubtree = proc.p_reapsubtree;
 		/*
-		 * Coalition identity (ki_coalition, ki_rcoalition, ki_rpid) is
+		 * Coalition identity (ki_coalition, ki_rcoalition) is
 		 * kept by the mac_capability coalition module in a hash keyed
 		 * by proc pointer; it is not reconstructed from a crash dump
 		 * and stays 0 here.  The live sysctl path fills it.

@@ -18,10 +18,11 @@
 #include "procstat.h"
 
 /*
- * Display the coalition a process belongs to and the coalition responsible
- * for it.  Every column comes straight from kinfo_proc, so this works on
- * live systems and on cores alike (a core reports 0 for all three: the
- * identity lives in the coalition module, not in struct proc).
+ * Display the coalition a process belongs to, the coalition responsible for
+ * it and its responsible process (responsibility_set(2)).  Every column
+ * comes straight from kinfo_proc, so this works on live systems and on cores
+ * alike (a core reports 0 for both coalitions: they live in the coalition
+ * module, not in struct proc).
  */
 void
 procstat_coalition(struct procstat *procstat __unused,

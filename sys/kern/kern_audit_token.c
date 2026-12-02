@@ -29,6 +29,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/cap_authority.h>
 #include <sys/capsicum.h>
 #include <sys/file.h>
 #include <sys/jail.h>
@@ -287,5 +288,176 @@ sys_audit_token_check(struct thread *td, struct audit_token_check_args *uap)
 		PROC_UNLOCK(p);
 	}
 	sx_sunlock(&proctree_lock);
+	return (error);
+}
+
+/*
+ * The responsible process (kernel-identity-and-coalitions.md 3.1).  Every
+ * process has one: itself (RESP_SELF: proc0, PID 1 and a process that
+ * disclaimed), or the process p_responsible names (RESP_TOKEN), a token the
+ * kernel filled when it was set.  A fork child of a self-responsible
+ * process is attributed to that parent as it was at the fork; any other
+ * fork child copies its parent's attribution (do_fork()).  Exec and
+ * credential changes keep it.  Tokens are compared by uniqueid: a
+ * responsible process's execgen changes at its execs.
+ */
+
+/* p's responsible process; p is locked. */
+void
+audit_token_responsible(struct proc *p, audit_token_t *tok)
+{
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	KASSERT(p->p_resp_kind == RESP_SELF || p->p_resp_kind == RESP_TOKEN,
+	    ("audit_token_responsible: proc %p kind %u", p, p->p_resp_kind));
+	if (p->p_resp_kind == RESP_SELF)
+		audit_token_fill_proc(p, tok);
+	else
+		*tok = p->p_responsible;
+}
+
+/*
+ * Whether the caller may name responsible processes other than itself:
+ * CAP_AUTH_ROLE_RESPONSIBILITY in its valid launch grant.
+ */
+static bool
+responsibility_role(struct thread *td)
+{
+	struct proc *p;
+	uint32_t roles;
+	bool managed;
+
+	p = td->td_proc;
+	PROC_LOCK(p);
+	roles = cap_authority_roles_locked(p, &managed);
+	PROC_UNLOCK(p);
+	return (managed && (roles & CAP_AUTH_ROLE_RESPONSIBILITY) != 0);
+}
+
+/* The target's state allows an attribution; the target is locked. */
+static int
+responsibility_target_check(struct proc *p)
+{
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	if ((p->p_flag & P_WEXIT) != 0)
+		return (ESRCH);
+	if ((p->p_flag & (P_EXEC | P_INEXEC)) != 0)
+		return (EBUSY);
+	return (0);
+}
+
+/*
+ * The token of the third process req names, as the kernel fills it, for a
+ * caller with the role: a process that matches by pid and uniqueid (any exec
+ * of it, a zombie included), and that the caller may see, by the rule of
+ * audit_token_check(2): p_cansee(), and in capability mode only the
+ * caller's descendants.  Otherwise ESRCH: the kernel never stores an
+ * attribution it cannot verify, and a sandbox cannot probe the process
+ * table.  proctree_lock is held (inferior()).
+ */
+static int
+responsibility_lookup(struct thread *td, const audit_token_t *req,
+    audit_token_t *tok)
+{
+	struct proc *q;
+	int error;
+
+	sx_assert(&proctree_lock, SX_LOCKED);
+	q = audit_token_find(req, AUDIT_TOKEN_MAY_EXEC | AUDIT_TOKEN_MAY_EXIT);
+	if (q == NULL)
+		return (ESRCH);
+	if ((IN_CAPABILITY_MODE(td) && !inferior(q)) || p_cansee(td, q) != 0)
+		error = ESRCH;
+	else {
+		audit_token_fill_proc(q, tok);
+		error = 0;
+	}
+	PROC_UNLOCK(q);
+	return (error);
+}
+
+/*
+ * responsibility_set(2): make the process pd names (pd >= 0, CAP_PDKILL)
+ * or the caller (pd -1) responsible for itself (resp NULL), or attribute
+ * it to the caller (resp the caller's own token, any exec of it) or, with
+ * CAP_AUTH_ROLE_RESPONSIBILITY, to the third process resp names
+ * (responsibility_lookup()).  The kernel stores a token it fills itself,
+ * never the caller's bytes.  Only before the target's first exec since its
+ * fork, while its launcher still decides what it is: a process that has
+ * executed, or is executing, is EBUSY (as setpgid(2) after exec); one that
+ * is exiting is ESRCH.  Errors come in this order: EINVAL, EBADF, EFAULT,
+ * EPERM (before any lookup), the target's (EBADF, ENOTCAPABLE, ESRCH,
+ * EBUSY), then the third process's ESRCH.
+ */
+int
+sys_responsibility_set(struct thread *td,
+    struct responsibility_set_args *uap)
+{
+	audit_token_t req, tok;
+	struct file *fp;
+	struct proc *p;
+	bool third;
+	int error;
+
+	if (uap->pd >= 0)
+		AUDIT_ARG_FD(uap->pd);
+	AUDIT_ARG_VALUE(uap->flags);
+	if (uap->flags != 0)
+		return (EINVAL);
+	if (uap->pd < -1)
+		return (EBADF);
+	third = false;
+	if (uap->resp != NULL) {
+		error = copyin(uap->resp, &req, sizeof(req));
+		if (error != 0)
+			return (error);
+		AUDIT_ARG_RESPTOKEN(audit_token_to_pid(&req),
+		    audit_token_to_uniqueid(&req));
+		p = td->td_proc;
+		PROC_LOCK(p);
+		if (audit_token_match_proc(p, &req, AUDIT_TOKEN_MAY_EXEC))
+			audit_token_fill_proc(p, &tok);
+		else
+			third = true;
+		PROC_UNLOCK(p);
+		if (third && !responsibility_role(td))
+			return (EPERM);
+	}
+
+	/* proctree_lock keeps pd_proc and serves inferior(). */
+	fp = NULL;
+	sx_slock(&proctree_lock);
+	if (uap->pd >= 0) {
+		error = fget_procdesc(td, uap->pd, &cap_pdkill_rights, EBADF,
+		    &fp, NULL, &p);
+		if (error != 0)
+			goto out;
+	} else {
+		p = td->td_proc;
+		PROC_LOCK(p);
+	}
+	AUDIT_ARG_PROCESS(p);
+	error = responsibility_target_check(p);
+	if (error == 0 && third) {
+		/* The third process's lock is taken alone. */
+		PROC_UNLOCK(p);
+		error = responsibility_lookup(td, &req, &tok);
+		PROC_LOCK(p);
+		if (error == 0)
+			error = responsibility_target_check(p);
+	}
+	if (error == 0) {
+		if (uap->resp == NULL) {
+			memset(&p->p_responsible, 0, sizeof(p->p_responsible));
+			p->p_resp_kind = RESP_SELF;
+		} else {
+			p->p_responsible = tok;
+			p->p_resp_kind = RESP_TOKEN;
+		}
+	}
+	PROC_UNLOCK(p);
+out:
+	sx_sunlock(&proctree_lock);
+	if (fp != NULL)
+		fdrop(fp, td);
 	return (error);
 }

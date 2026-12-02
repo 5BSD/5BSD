@@ -82,6 +82,8 @@
 #include <sys/ktrace.h>
 #endif
 
+#include <bsm/audit_token.h>
+
 #ifdef DDB
 #include <ddb/ddb.h>
 #endif
@@ -1118,6 +1120,14 @@ fill_kinfo_proc_only(struct proc *p, struct kinfo_proc *kp)
 	kp->ki_flag2 = p->p_flag2;
 	kp->ki_uniqueid = p->p_uniqueid;
 	kp->ki_execgen = p->p_execgen;
+	{
+		audit_token_t rtok;
+
+		audit_token_responsible(p, &rtok);
+		kp->ki_rpid = audit_token_to_pid(&rtok);
+		kp->ki_r_uniqueid = audit_token_to_uniqueid(&rtok);
+		kp->ki_r_execgen = audit_token_to_execgen(&rtok);
+	}
 	cred = p->p_ucred;
 	if (cred) {
 		kp->ki_imageid = cred->cr_imageid;
@@ -1212,7 +1222,6 @@ fill_kinfo_proc_only(struct proc *p, struct kinfo_proc *kp)
 		if (mac_capability_proc_coalition(p, &mc)) {
 			kp->ki_coalition = mc.id;
 			kp->ki_rcoalition = mc.responsible_id;
-			kp->ki_rpid = mc.responsible_leader_pid;
 		}
 	}
 }

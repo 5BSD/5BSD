@@ -468,3 +468,4 @@ MIASM =  \
 	auth_self.o \
 	auth_clear.o \
 	auth_libdir.o \
+	responsibility_set.o

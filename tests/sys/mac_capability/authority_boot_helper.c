@@ -1655,9 +1655,10 @@ dq_strip_pins(int issuer)
 /*
  * The role word of a grant (lg-1 pins, rewritten for the one-step mint).
  *
- * lg-1, the base-exclusion work and the exec guard (BX-1a) made five bits
- * roles: CAP_AUTH_ROLE_DQ_SUPERVISOR, CAP_AUTH_ROLE_DQ_EXECATTACH,
- * CAP_AUTH_ROLE_CORE, CAP_AUTH_ROLE_EXECGUARD and CAP_AUTH_ROLE_SYSTEM.
+ * lg-1, the base-exclusion work, the exec guard (BX-1a) and the
+ * responsible process (R1) made six bits roles: CAP_AUTH_ROLE_DQ_SUPERVISOR,
+ * CAP_AUTH_ROLE_DQ_EXECATTACH, CAP_AUTH_ROLE_CORE, CAP_AUTH_ROLE_EXECGUARD,
+ * CAP_AUTH_ROLE_SYSTEM and CAP_AUTH_ROLE_RESPONSIBILITY.
  * A request with one of them alone and one image mints a grant that
  * carries it; with two images or none it is EINVAL.
  * supervisor_role_tests() covers what it grants.
@@ -1697,7 +1698,8 @@ constraint_flags_pins(int issuer)
 		    flags == CAP_AUTH_ROLE_DQ_EXECATTACH ||
 		    flags == CAP_AUTH_ROLE_CORE ||
 		    flags == CAP_AUTH_ROLE_EXECGUARD ||
-		    flags == CAP_AUTH_ROLE_SYSTEM;
+		    flags == CAP_AUTH_ROLE_SYSTEM ||
+		    flags == CAP_AUTH_ROLE_RESPONSIBILITY;
 		spec_init(&s, LG_SINGLE_USE);
 		s.nimages = 1; s.image_fds[0] = image;
 		s.role = flags;

@@ -148,6 +148,23 @@ audit_arg_dqobj(uint64_t object)
 }
 
 /*
+ * The responsible process responsibility_set(2) was asked for, by the pid
+ * and uniqueid of its audit token (verified when the call succeeds).
+ */
+void
+audit_arg_resptoken(pid_t pid, uint64_t uniqueid)
+{
+	struct kaudit_record *ar;
+
+	ar = currecord();
+	if (ar == NULL)
+		return;
+	ar->k_ar.ar_arg_resp_pid = pid;
+	ar->k_ar.ar_arg_resp_uniqueid = uniqueid;
+	ARG_SET_VALID(ar, ARG_RESPTOKEN);
+}
+
+/*
  * The image id an execve(2) installed (audit_token(3)); the procident
  * token carries it after the subject's pre-exec ids.
  */

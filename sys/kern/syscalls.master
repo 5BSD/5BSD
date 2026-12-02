@@ -3455,7 +3455,11 @@
 		    u_int index
 		);
 	}
-; Reserved for responsibility_set(2); implemented by slice R1
-; (kernel-identity-and-coalitions.md 3.3).
-1023	AUE_NULL	UNIMPL	responsibility_set
+1023	AUE_RESPONSIBILITY_SET	STD|CAPENABLED {
+		int responsibility_set(
+		    int pd,
+		    _In_opt_ const struct audit_token *resp,
+		    int flags
+		);
+	}
 ; vim: syntax=off

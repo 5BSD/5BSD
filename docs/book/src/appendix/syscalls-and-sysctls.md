@@ -37,11 +37,13 @@ it implies `CAPENABLED`). Today one call carries it.
 | 1020 | `auth_self(info)` | CAPENABLED | auth_grant(2) | Describes the caller's grant; `ENOENT` without one |
 | 1021 | `auth_clear()` | CAPENABLED | auth_grant(2) | Removes the caller's grant |
 | 1022 | `auth_libdir(index)` | CAPENABLED | auth_grant(2) | A descriptor of a library directory of the caller's valid grant, as rtld reads them |
+| 1023 | `responsibility_set(pd, resp, flags)` | CAPENABLED | responsibility_set(2) | Makes a process that has not executed since its fork (the caller, or a process descriptor's with `CAP_PDKILL`) responsible for itself, or attributes it to the caller or, with `CAP_AUTH_ROLE_RESPONSIBILITY`, to any process an audit token names; `<bsm/audit.h>`, `sys/kern/kern_audit_token.c` |
 | dynamic | `mac_capability_channel_create(int fds[2])` | CAPENABLED | none | A `SYSCALL_MODULE` in `sys/dev/mac_capability/mac_capability_channel.c`; returns a self-owned channel pair; `lib/libchannel/channel_syscall.c` finds the number with `modfind("sys/mac_capability_channel_create")` |
 
 Numbers 1000 to 1011 (twelve calls) belong to the capability core, 1012 to
-1014 to the audit token (audit_token_get(2), pdopentoken(2)) and 1015 to
-1022 to launch authority (auth_issuer(2), auth_grant(2)).
+1014 to the audit token (audit_token_get(2), pdopentoken(2)), 1015 to
+1022 to launch authority (auth_issuer(2), auth_grant(2)) and 1023 to the
+responsible process (responsibility_set(2)).
 5BSD-local calls start at 1000 so that FreeBSD, which allocates upward
 (its newest calls are 603 `pdopenpid` and 604 `pddupfd`), cannot collide
 with them; everything below 1000 is left to FreeBSD.

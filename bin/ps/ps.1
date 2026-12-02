@@ -582,7 +582,9 @@ real group ID
 .It Cm rgroup
 group name (from rgid)
 .It Cm rpid
-leader process ID of the responsible coalition (0 if none)
+process ID of the responsible process: the process itself, or the one it
+is attributed to
+.Pq see Xr responsibility_set 2
 .It Cm rss
 resident set size in KiB
 .It Cm rtprio
@@ -944,6 +946,7 @@ Display information on all system processes:
 .Xr pkill 1 ,
 .Xr procstat 1 ,
 .Xr w 1 ,
+.Xr responsibility_set 2 ,
 .Xr audit_token 3 ,
 .Xr kvm 3 ,
 .Xr libxo 3 ,

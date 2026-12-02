@@ -567,4 +567,5 @@
 #define	SYS_auth_self	1020
 #define	SYS_auth_clear	1021
 #define	SYS_auth_libdir	1022
+#define	SYS_responsibility_set	1023
 #define	SYS_MAXSYSCALL	1024

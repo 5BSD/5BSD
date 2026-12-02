@@ -35,6 +35,7 @@
 #include <sys/time.h>
 #include <sys/sysent.h>
 #include <sys/dqres.h>
+#include <bsm/audit_token.h>
 #include <security/audit/audit.h>
 
 #include <security/oes/oes.h>
@@ -2655,6 +2656,9 @@ void
 oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
     struct oes_strtab *st, void *msg_base)
 {
+	oes_process_tokens_t *tokens;
+	oes_message_t *msg;
+	audit_token_t rtok;
 	char jail_fullname[MAXHOSTNAMELEN];
 	struct ucred *cred;
 	struct session *sess;
@@ -2667,6 +2671,17 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 
 	bzero(ep, sizeof(*ep));
+	/*
+	 * The record's audit tokens, in the message's appended area: the
+	 * slot of em_process, or of the event's own process record.
+	 */
+	tokens = NULL;
+	if (msg_base != NULL) {
+		msg = msg_base;
+		tokens = ep == &msg->em_process ? &msg->em_process_tokens :
+		    &msg->em_target_tokens;
+		bzero(tokens, sizeof(*tokens));
+	}
 
 	/* Process token: pid + start time for unique identity */
 	ep->ep_token.ept_id = p->p_pid;
@@ -2708,6 +2723,20 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 			ep->ep_ppid = pptr->p_pid;
 			strlcpy(ep->ep_pcomm, pptr->p_comm,
 			    sizeof(ep->ep_pcomm));
+			/*
+			 * The parent's audit token needs its process lock:
+			 * held already by a caller that locked both, or taken
+			 * only if free at once (a third process lock taken
+			 * while the caller holds two could deadlock).
+			 */
+			if (tokens != NULL && mtx_owned(&pptr->p_mtx))
+				audit_token_fill_proc(pptr, &tokens->et_parent);
+			else if (tokens != NULL && mtx_trylock(&pptr->p_mtx)) {
+				audit_token_fill_proc(pptr, &tokens->et_parent);
+				PROC_UNLOCK(pptr);
+			} else if (tokens != NULL)
+				ep->ep_meta_flags |=
+				    OES_PROC_META_PARENT_TOKEN_UNAVAILABLE;
 		} else
 			ep->ep_meta_flags |= OES_PROC_META_PARENT_UNAVAILABLE;
 		if (p->p_reaper != NULL)
@@ -2742,6 +2771,12 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 		    OES_PROC_META_SESSION_UNAVAILABLE;
 	}
 
+	/* The responsible process (audit_token(3)). */
+	audit_token_responsible(p, &rtok);
+	ep->ep_responsible_pid = audit_token_to_pid(&rtok);
+	if (tokens != NULL)
+		tokens->et_responsible = rtok;
+
 	/* Capability-plane coalition identity (non-sleepable lookup). */
 	{
 		struct mac_capability_proc_coalition mc;
@@ -2749,7 +2784,6 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 		if (mac_capability_proc_coalition(p, &mc)) {
 			ep->ep_coalition = mc.id;
 			ep->ep_responsible_coalition = mc.responsible_id;
-			ep->ep_responsible_pid = mc.responsible_leader_pid;
 		}
 	}
 

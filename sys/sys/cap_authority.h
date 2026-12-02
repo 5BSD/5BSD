@@ -149,7 +149,11 @@ struct cap_authority_stamp {
  *   0x00000200  CAP_AUTH_ROLE_SYSTEM               base exclusion: a System
  *                                                 bundle launch (OES fail-open)
  *
- * Bits 0x400 and up are unallocated.
+ *   0x00000400  CAP_AUTH_ROLE_RESPONSIBILITY       responsibility_set(2): may
+ *                                                 attribute a process to a
+ *                                                 third process
+ *
+ * Bits 0x800 and up are unallocated.
  *
  * CAP_AUTH_ROLE_CORE: when a process that is already excluded from OES and
  * Capability Brokers (P2_CAP_EXCLUDED; cap_process(2) BASE EXCLUSION)
@@ -179,6 +183,12 @@ struct cap_authority_stamp {
  * excluded process gets normal OES treatment.  Grants nothing else.
  */
 #define CAP_AUTH_ROLE_SYSTEM		0x00000200
+/*
+ * CAP_AUTH_ROLE_RESPONSIBILITY: the process may attribute a process it
+ * launches (before that process executes) to any process an audit token
+ * names, not only to itself (responsibility_set(2)).  Grants nothing else.
+ */
+#define CAP_AUTH_ROLE_RESPONSIBILITY	0x00000400
 
 /*
  * The outcome and reason of an issuer creation, as the
