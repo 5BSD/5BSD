@@ -106,7 +106,8 @@ abi_load_sets(const atf_tc_t *tc)
 	ATF_REQUIRE_MSG(f != NULL, "%s: %s", path, strerror(errno));
 	abi_nsets = 0;
 	while (fgets(line, sizeof(line), f) != NULL) {
-		if (line[0] == '#' || line[0] == '\n')
+		/* "@fusefs" and "@nfs": presented file systems' sets (1b). */
+		if (line[0] == '#' || line[0] == '\n' || line[0] == '@')
 			continue;
 		ATF_REQUIRE((size_t)abi_nsets < nitems(abi_sets));
 		p = line;
@@ -761,15 +762,16 @@ ATF_TC_BODY(errset_object_ops, tc)
 
 /*
  * setident_dev_change_refused (N3): an identity that changes st_dev,
- * st_ino, st_gen or the file system id of a live object is EINVAL, the
- * object keeps what it presented, and ds2_abi_data counts each refusal.
+ * st_gen or the file system id of a live object is EINVAL, the object
+ * keeps what it presented, and ds2_abi_data counts each refusal.  st_ino
+ * may change (audit 2026-12-02 1g: setident_ino_change_accepted).
  */
 ATF_TC(setident_dev_change_refused);
 ATF_TC_HEAD(setident_dev_change_refused, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "SETIDENT changing di_dev, di_ino, "
-	    "di_gen or ds_fsid is EINVAL; fstat is unchanged and "
-	    "ds2_abi_data counts each (N3)");
+	atf_tc_set_md_var(tc, "descr", "SETIDENT changing di_dev, di_gen or "
+	    "ds_fsid is EINVAL; fstat is unchanged and ds2_abi_data counts "
+	    "each (N3)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(setident_dev_change_refused, tc)
@@ -790,13 +792,12 @@ ATF_TC_BODY(setident_dev_change_refused, tc)
 	id = calloc(1, sizeof(*id));
 	ATF_REQUIRE(id != NULL);
 	dqt_stats2(&c, &st0);
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < 3; i++) {
 		*id = o->ident;
 		switch (i) {
 		case 0: id->di_dev++; break;
-		case 1: id->di_ino++; break;
-		case 2: id->di_gen++; break;
-		case 3: id->di_statfs.ds_fsid[0]++; break;
+		case 1: id->di_gen++; break;
+		case 2: id->di_statfs.ds_fsid[0]++; break;
 		}
 		errno = 0;
 		ATF_CHECK_EQ_MSG(-1, dq_set_ident(c.q, o->id, id),
@@ -804,7 +805,7 @@ ATF_TC_BODY(setident_dev_change_refused, tc)
 		ATF_CHECK_EQ_MSG(EINVAL, errno, "field %d: errno %d", i, errno);
 	}
 	dqt_stats2(&c, &st1);
-	ATF_CHECK_EQ(4, ABI_DS2_ABI_DATA(&st1) - ABI_DS2_ABI_DATA(&st0));
+	ATF_CHECK_EQ(3, ABI_DS2_ABI_DATA(&st1) - ABI_DS2_ABI_DATA(&st0));
 	ATF_REQUIRE_EQ(0, fstat(o->fd, &after));
 	ATF_CHECK_EQ(before.st_dev, after.st_dev);
 	ATF_CHECK_EQ(before.st_ino, after.st_ino);
@@ -814,6 +815,158 @@ ATF_TC_BODY(setident_dev_change_refused, tc)
 	ATF_CHECK_EQ(0, dq_set_ident(c.q, o->id, id));
 	ATF_REQUIRE_EQ(0, fstat(o->fd, &after));
 	ATF_CHECK_EQ(2, after.st_nlink);
+	free(id);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+/*
+ * Audit 2026-12-02 1g: st_ino is not fixed for a vnode's life (an msdosfs
+ * rename moves the file's directory entry, which is its st_ino; fusefs
+ * takes it from each attribute reply), so SETIDENT with a new di_ino is
+ * applied, the object is re-indexed under it (a NOTE_OPEN of a sibling
+ * minted with the new identity reaches it, one minted with the old one
+ * does not), and nothing is counted.
+ */
+ATF_TC(setident_ino_change_accepted);
+ATF_TC_HEAD(setident_ino_change_accepted, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "SETIDENT changing di_ino is applied: "
+	    "fstat shows the new st_ino, the identity index follows it, "
+	    "ds2_abi_data counts nothing (audit 2026-12-02 1g)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(setident_ino_change_accepted, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o, *s1;
+	struct dq_ident_file *id;
+	struct dq_policy pol;
+	struct dq_stats2 st0, st1;
+	struct kevent kev;
+	struct timespec ts = { 1, 0 };
+	struct stat after;
+	int kq, oracle, n;
+
+	dqt_fill(data, sizeof(data), 64);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	*id = o->ident;
+	id->di_ino += 1000;
+	dqt_stats2(&c, &st0);
+	ATF_REQUIRE_MSG(dq_set_ident(c.q, o->id, id) == 0, "SETIDENT with a "
+	    "new di_ino: %s", strerror(errno));
+	dqt_stats2(&c, &st1);
+	ATF_CHECK_EQ(0, ABI_DS2_ABI_DATA(&st1) - ABI_DS2_ABI_DATA(&st0));
+	ATF_REQUIRE_EQ(0, fstat(o->fd, &after));
+	ATF_CHECK_EQ((ino_t)id->di_ino, after.st_ino);
+	/* The index: a sibling of the new identity is one. */
+	kq = kqueue();
+	ATF_REQUIRE(kq != -1);
+	EV_SET(&kev, o->fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_OPEN, 0,
+	    NULL);
+	ATF_REQUIRE_EQ(0, kevent(kq, &kev, 1, NULL, 0, NULL));
+	dq_policy_default(&pol);
+	s1 = dqt_mint_ident(&c, id, &pol, data, sizeof(data));
+	n = kevent(kq, NULL, 0, &kev, 1, &ts);
+	ATF_CHECK_MSG(n == 1 && (kev.fflags & NOTE_OPEN) != 0, "no NOTE_OPEN "
+	    "from a sibling of the new identity");
+	(void)s1;
+	(void)close(kq);
+	free(id);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+/*
+ * Audit 2026-12-02 1b: FreeBSD passes a fusefs daemon's errno 1..ELAST
+ * through (fuse_device.c:532-540) and an NFS server's NFSv2/v3 status
+ * below 10000 (nfscl_maperr), so a served object presented as fusefs or
+ * nfs (ds_fstypename) has the wider set: a fusefs object's controller
+ * answering ENOATTR to a read or EXDEV to a write, or ENOTSUP and ESTALE,
+ * reaches the program unchanged; the kernel's own errnos are still EIO;
+ * an nfs object passes an RFC 1813 status (ENOTEMPTY to a read) and
+ * nothing else; a local one neither.
+ */
+ATF_TC(errset_presented_fs);
+ATF_TC_HEAD(errset_presented_fs, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "an object presented as fusefs passes "
+	    "a daemon's errno (ENOATTR, EXDEV, ENOTSUP, ESTALE) but not the "
+	    "kernel's (EINTR, EBADF); as nfs an RFC 1813 status (ENOTEMPTY); "
+	    "as ufs neither (audit 2026-12-02 1b)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(errset_presented_fs, tc)
+{
+	static const struct {
+		const char	*fs;
+		int		 op;	/* 0 read, 1 write */
+		int		 answer, want;
+	} rows[] = {
+		{ "fusefs", 0, ENOATTR, ENOATTR },
+		{ "fusefs", 1, EXDEV, EXDEV },
+		{ "fusefs", 0, ENOTSUP, ENOTSUP },
+		{ "fusefs", 1, ESTALE, ESTALE },
+		{ "fusefs", 0, EINTR, EIO },
+		{ "fusefs", 1, EBADF, EIO },
+		{ "fusefs", 1, EPIPE, EIO },
+		{ "nfs", 0, ENOTEMPTY, ENOTEMPTY },
+		{ "nfs", 0, ENOATTR, EIO },
+		{ "ufs", 0, ENOATTR, EIO },
+		{ "ufs", 1, EXDEV, EIO },
+	};
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dq_ident_file *id;
+	struct dq_policy pol;
+	struct dqt_read_arg a;
+	struct dqt_rr rr;
+	struct stat sb;
+	struct statfs sfs;
+	char what[64];
+	size_t i;
+	int fd, oracle;
+
+	dqt_fill(data, sizeof(data), 65);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	dqt_policy_write(&pol);
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	o = NULL;
+	for (i = 0; i < nitems(rows); i++) {
+		/* One object per file system (the harness holds a few). */
+		if (i == 0 || strcmp(rows[i].fs, rows[i - 1].fs) != 0) {
+			dqt_ident_of(oracle, oracle_path, id, &sb, &sfs);
+			id->di_ino += i;
+			(void)strlcpy(id->di_statfs.ds_fstypename, rows[i].fs,
+			    sizeof(id->di_statfs.ds_fstypename));
+			o = dqt_mint_ident_flags(&c, id, &pol, DQ_MINT_F_WRITE,
+			    data, sizeof(data));
+		}
+		memset(&rr, 0, sizeof(rr));
+		fd = o->fd;
+		if (rows[i].op == 0) {
+			dqt_object_read_errno(&c, o, rows[i].answer);
+			a.fd = fd;
+			a.len = 16;
+			dqt_run_child(dqt_child_read, &a, &rr, sizeof(rr));
+		} else {
+			dqt_object_serve_errno(&c, o, rows[i].answer);
+			dqt_run_child(child_write1, &fd, &rr, sizeof(rr));
+		}
+		(void)snprintf(what, sizeof(what), "%s %s answered %d",
+		    rows[i].fs, rows[i].op == 0 ? "read" : "write",
+		    rows[i].answer);
+		ATF_CHECK_EQ_MSG(-1, rr.rv, "%s: rv %ld", what, rr.rv);
+		DQT_CHECK_ERRNO(rows[i].want, rr.err, what);
+	}
 	free(id);
 	dqt_fini(&c);
 	(void)close(oracle);
@@ -3152,6 +3305,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, resolve_body_size);
 	ATF_TP_ADD_TC(tp, intr_reply_eintr_refused);
 	ATF_TP_ADD_TC(tp, errset_object_ops);
+	ATF_TP_ADD_TC(tp, errset_presented_fs);
+	ATF_TP_ADD_TC(tp, setident_ino_change_accepted);
 	ATF_TP_ADD_TC(tp, setident_dev_change_refused);
 	ATF_TP_ADD_TC(tp, ident_hostile);
 	ATF_TP_ADD_TC(tp, setid_presented);

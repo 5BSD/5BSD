@@ -622,6 +622,138 @@ ATF_TC_BODY(stat_gen_unpriv, tc)
 	dqt_tree_stop(&s);
 }
 
+/*
+ * Audit 2026-12-02 1g: msdosfs takes a regular file's st_ino from the
+ * position of its directory entry (msdosfs_getattr), which a rename moves
+ * (msdosfs_rename), so fstat(2) of an open FAT file shows a new st_ino
+ * after a rename.  A served file backed by one does the same: the GETATTR
+ * answer with the new st_ino is applied (N3 keeps st_dev, st_gen and the
+ * file system id fixed, not st_ino).
+ */
+#define	MSDOS_UNIT	"msdos.unit"
+
+struct fstat_res {
+	long		 rv;
+	int		 err;
+	struct stat	 st;
+};
+
+static void
+child_fstat(void *arg, void *result)
+{
+	struct fstat_res *r = result;
+
+	r->rv = fstat(*(int *)arg, &r->st);
+	r->err = r->rv == -1 ? errno : 0;
+}
+
+static void
+msdos_cmd(const char *cmd, char *out, size_t outlen)
+{
+	FILE *fp;
+	size_t n;
+	int status;
+
+	fp = popen(cmd, "r");
+	ATF_REQUIRE_MSG(fp != NULL, "%s: %s", cmd, strerror(errno));
+	n = fread(out, 1, outlen - 1, fp);
+	out[n] = '\0';
+	while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == ' '))
+		out[--n] = '\0';
+	/* One line: an ATF reason is one. */
+	for (; n > 0; n--)
+		if (out[n - 1] == '\n')
+			out[n - 1] = ' ';
+	status = pclose(fp);
+	ATF_REQUIRE_MSG(status == 0, "%s: status %d: %s", cmd, status, out);
+}
+
+ATF_TC_WITH_CLEANUP(msdosfs_rename_ino);
+ATF_TC_HEAD(msdosfs_rename_ino, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a served file backed by an msdosfs "
+	    "file, renamed while open, still fstats (GETATTR), with the new "
+	    "st_ino msdosfs gives it, as the real file does (audit 2026-12-02 "
+	    "1g)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "mdconfig newfs_msdos");
+}
+ATF_TC_BODY(msdosfs_rename_ino, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dq_policy pol;
+	struct fstat_res r;
+	struct stat bst0, bst1;
+	char unit[64], cmd[256], out[256], path[PATH_MAX], cwd[PATH_MAX];
+	FILE *fp;
+	int backing, fd;
+
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	msdos_cmd("mdconfig -a -t malloc -s 8m", unit, sizeof(unit));
+	ATF_REQUIRE(strncmp(unit, "md", 2) == 0);
+	fp = fopen(MSDOS_UNIT, "w");
+	ATF_REQUIRE(fp != NULL);
+	(void)fprintf(fp, "%s\n", unit);
+	(void)fclose(fp);
+	(void)snprintf(cmd, sizeof(cmd), "newfs_msdos -F 12 /dev/%s 2>&1",
+	    unit);
+	msdos_cmd(cmd, out, sizeof(out));
+	ATF_REQUIRE(mkdir("fat", 0755) == 0);
+	(void)snprintf(cmd, sizeof(cmd), "mount -t msdosfs /dev/%s fat 2>&1",
+	    unit);
+	msdos_cmd(cmd, out, sizeof(out));
+	(void)snprintf(path, sizeof(path), "%s/fat/a", cwd);
+	fd = open(path, O_CREAT | O_RDWR, 0644);
+	ATF_REQUIRE(fd != -1);
+	ATF_REQUIRE_EQ(4, write(fd, "fat\n", 4));
+	(void)close(fd);
+	backing = open(path, O_RDWR);
+	ATF_REQUIRE(backing != -1);
+	ATF_REQUIRE_EQ(0, fstat(backing, &bst0));
+
+	dqt_init(&c);
+	dqt_policy_write(&pol);
+	pol.dp_events |= DQ_EVENTS_GETATTR;
+	o = dqt_mint_backing(&c, backing, path, &pol, DQ_MINT_F_WRITE);
+	fd = o->fd;
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_fstat, &fd, &r, sizeof(r));
+	ATF_REQUIRE_EQ_MSG(0, r.rv, "fstat before: %s", strerror(r.err));
+	ATF_CHECK_EQ(bst0.st_ino, r.st.st_ino);
+
+	/* Another name in the directory, then the rename to a new entry. */
+	ATF_REQUIRE(close(open("fat/b", O_CREAT | O_WRONLY, 0644)) == 0);
+	ATF_REQUIRE_EQ(0, rename("fat/a", "fat/c"));
+	ATF_REQUIRE_EQ(0, fstat(backing, &bst1));
+	ATF_REQUIRE_MSG(bst1.st_ino != bst0.st_ino, "msdosfs kept st_ino %ju "
+	    "across the rename: the case proves nothing",
+	    (uintmax_t)bst0.st_ino);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_fstat, &fd, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(0, r.rv, "fstat after the rename: %s",
+	    strerror(r.err));
+	ATF_CHECK_EQ_MSG(bst1.st_ino, r.st.st_ino, "served st_ino %ju, the "
+	    "file's %ju", (uintmax_t)r.st.st_ino, (uintmax_t)bst1.st_ino);
+	dqt_fini(&c);
+	(void)close(backing);
+}
+ATF_TC_CLEANUP(msdosfs_rename_ino, tc)
+{
+	char unit[64], cmd[128];
+	FILE *fp;
+
+	(void)system("umount -f fat 2>/dev/null");
+	fp = fopen(MSDOS_UNIT, "r");
+	if (fp == NULL)
+		return;
+	if (fscanf(fp, "%63s", unit) == 1) {
+		(void)snprintf(cmd, sizeof(cmd), "mdconfig -d -u %s", unit);
+		(void)system(cmd);
+	}
+	(void)fclose(fp);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -635,5 +767,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, setident_changes_stat);
 	ATF_TP_ADD_TC(tp, pathconf_async_io_agree);
 	ATF_TP_ADD_TC(tp, stat_gen_unpriv);
+	ATF_TP_ADD_TC(tp, msdosfs_rename_ino);
 	return (atf_no_error());
 }
