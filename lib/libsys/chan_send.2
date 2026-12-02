@@ -80,7 +80,13 @@ is 0 or the bitwise OR of:
 .It Dv CHAN_WAIT
 Wait for room even on a non-blocking descriptor.
 .It Dv CHAN_MOVE
-Close the sent descriptors once the message is accepted.
+Close the sent descriptors once the message is accepted, as
+.Xr close 2
+does: their knotes go, the process's POSIX locks on their files are
+released, and the close is audited in the send's record.
+A descriptor number that no longer holds the file that was sent
+.Pq another thread closed it, or the message named it twice
+is left alone.
 .It Dv CHAN_LOCK_INHERIT
 Deliver every descriptor with close-on-exec and close-on-fork locked.
 .It Dv CHAN_REPLY
@@ -154,12 +160,48 @@ for a request, whose token is in
 for the reply, and
 .Dv CHAN_RF_REPLY
 for the reply to an asynchronous request, with its token.
-The only
+The type and rights in
+.Va cm_fdinfo
+are
+.Dv CHAN_FD_RIGHT_READ ,
+.Dv CHAN_FD_RIGHT_WRITE
+and
+.Dv CHAN_FD_RIGHT_FSTAT
+as the descriptor has them, with
+.Dv CHAN_FD_RIGHTS_ALL
+for a descriptor without any limit and
+.Dv CHAN_FD_RIGHTS_EXACT
+when it has no rights besides those.
+.Pp
+A receive consumes nothing until it commits.
+If the payload, the stamp or the descriptor arrays cannot be written,
+if the receiver's policy refuses a carried descriptor, or if the
+descriptors do not fit the descriptor table
+.Pq Dv RLIMIT_NOFILE ,
+the receive fails and the message stays at the head of the queue, its
+descriptors with it; all its descriptors are installed together, or none.
+Only a write of the descriptor numbers that fails after they were
+installed
+.Pq the array unmapped meanwhile by another thread
+reports
+.Er EFAULT
+with the message received.
+.Pp
+The
 .Fa flags
 of
 .Fn chan_recv
-is
-.Dv CHAN_WAIT .
+are 0 or the bitwise OR of
+.Dv CHAN_WAIT ,
+and
+.Dv CHAN_CLOEXEC
+and
+.Dv CHAN_CLOFORK ,
+which set close-on-exec and close-on-fork on the descriptors the message
+delivers, as
+.Dv MSG_CMSG_CLOEXEC
+does for
+.Xr recvmsg 2 .
 .Ss Waits
 On a blocking descriptor,
 .Fn chan_send
@@ -238,10 +280,16 @@ The deadline passed.
 .It Bq Er EINTR
 A signal interrupted the wait.
 .It Bq Er ECONNRESET
-The peer is gone or the end is shut down
+The peer is gone, revoked, or the end is shut down
 .Pq for Fn chan_recv , No once the queue is empty .
 .It Bq Er EPERM
 The end is revoked, or the MAC policy refuses.
+.It Bq Er EACCES
+The receiver's policy refuses a carried descriptor; the message stays
+queued.
+.It Bq Er EMFILE
+The message's descriptors do not fit the descriptor table; the message
+stays queued.
 .It Bq Er EFAULT
 An argument points outside the process's address space, or, with
 .Dv CHAN_ASYNC_CALL ,

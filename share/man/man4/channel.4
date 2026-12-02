@@ -110,6 +110,10 @@ over the limit a creation fails with
 A pair made by
 .Xr chan_connect 2
 is charged to the connecting process.
+The same bound holds the end's call records, each from its request's
+commit, and the replies its parked calls keep
+.Pq Sx Calls ,
+so what one end can pin is bounded by it however its calls are used.
 .Ss Calls
 .Xr chan_call 2
 commits its request as a send does, stores the request's token in
@@ -127,10 +131,13 @@ The kernel keeps a
 .Em call record
 for each such call, found by the token and the address of the caller's
 request.
-A reply goes to the record, never to the queue: the replier does not
-wait for room, and the reply is charged to the caller's
-.Dv RLIMIT_SBSIZE
-while the record keeps it.
+A reply goes to the record, never to the queue, and the replier does not
+wait for room.
+The record and a reply it keeps while parked are charged to the caller
+end's bound: a call that finds no room for its record fails at once with
+.Er EAGAIN ,
+and a reply the bound cannot keep is discarded and its call ends with
+.Er ENOBUFS .
 A reply whose record is gone is discarded.
 .Pp
 A call interrupted by a signal leaves its record
@@ -151,8 +158,14 @@ and the sizes needed; it stays in the record for the resume.
 On every other return the record is gone and
 .Dv CHAN_RF_REQUEST
 is cleared, so a request structure reused after a call starts a new call.
-A parked record is freed when its thread exits or the process executes a
-new image, and is charged to the caller in the meantime.
+A reply that cannot be delivered
+.Pq Er EFAULT , Er EMFILE , No a policy's refusal
+stays in the parked record too.
+A parked record is freed when it is cancelled, when its thread exits or
+when the process executes a new image; when its end is closed the record
+ends, but keeps the pair's memory until its thread's next
+.Xr chan_call 2
+or its exit.
 .Pp
 A request sent with
 .Dv CHAN_ASYNC_CALL
@@ -183,9 +196,31 @@ with
 set to
 .Er ECONNRESET .
 .Dv CHAN_CTL_SHUTDOWN
-does the same to both ends for every holder of either.
-An end revoked by a policy refuses sending and receiving with
+on an end does the same to both ends for every holder of either, and
+discards what is queued on the end it was asked of
+.Pq Xr chan_ctl 2 .
+.Ss Revocation
+A policy can revoke an end for every holder
+.Pq Xr mac 9 .
+The revoked end refuses sending, receiving and calls with
+.Er EPERM ,
+and nothing is delivered on it after the revocation: a reply a parked
+call kept is not delivered either.
+Its filters report
+.Dv EV_EOF
+with
+.Va fflags
+set to
 .Er EPERM .
+Its peer sees it gone, as if it had closed: the peer's sends and calls
+fail with
+.Er ECONNRESET ,
+what was queued for the peer before stays readable, then
+.Er ECONNRESET ,
+and the peer's filters report
+.Dv EV_EOF
+with
+.Er ECONNRESET .
 .Ss Stamps
 Each message carries a
 .Vt struct chan_stamp
@@ -214,6 +249,17 @@ and
 once the listener is closed.
 .Dv FIONREAD
 is the payload length of the message at the head of the queue.
+On an end,
+.Dv O_ASYNC
+.Pq Xr fcntl 2
+with an owner set by
+.Dv F_SETOWN
+sends
+.Dv SIGIO
+when a message arrives, when room is made in the peer's queue and when
+the end or its peer goes, as on a socket; a listener or a connector
+refuses
+.Dv O_ASYNC .
 .Xr fstat 2
 reports the queued messages in
 .Va st_size .
@@ -250,7 +296,9 @@ The default is that of
 .Xr unix 4
 .Dv SOCK_SEQPACKET
 receive buffers, 64 KB; it cannot be set below
-.Va kern.ipc.chan.max_charge .
+.Va kern.ipc.chan.max_charge
+nor above
+.Va kern.ipc.maxsockbuf .
 .It Va kern.ipc.chan.max_charge
 The charge of the largest message (read only).
 .El
@@ -272,9 +320,11 @@ provider has the probes
 .Nm peer-close ,
 .Nm shutdown ,
 .Nm revoke ,
-.Nm free-defer
+.Nm free-defer ,
+.Nm end-free ,
+.Nm pair-free
 and
-.Nm end-free .
+.Nm call-free .
 .Nm wait-start
 fires as a thread is about to sleep, with the end and the kind of wait
 .Po
@@ -288,7 +338,25 @@ a call's reply,
 accept,
 .Ql n
 room to connect
+,
+.Ql b
+another receiver delivering the head
 .Pc .
+.Sh TEST KERNELS
+A kernel built with
+.Cd "options CHAN_TEST_HOOKS"
+(the configuration
+.Pa GENERIC-TEST ,
+a row of the test-kernel option ledger
+.Pa sys/conf/test-options )
+is a test kernel and is never published.
+On such a kernel only, writing a descriptor number of the writing process
+to
+.Va debug.chan.test_revoke
+revokes that end as a policy would, and a nonzero
+.Va debug.chan.test_refuse_recv
+makes every receive check of a carried descriptor refuse with
+.Er EACCES .
 .Sh SEE ALSO
 .Xr procstat 1 ,
 .Xr chan_call 2 ,

@@ -362,7 +362,7 @@ LIBADD.jaildesc_cap_test+=		jail
 LIBADD.audit_token_test+=		bsm
 LIBADD.audit_token_helper+=		bsm
 LIBADD.responsibility_test+=		bsm
-LIBADD.channel_test+=			bsm memstat pthread
+LIBADD.channel_test+=			bsm pthread rt
 # R13 reaches capprotect through the mac_capability(4) device headers.
 CFLAGS.channel_test+=			-I${SRCTOP}/sys
 LIBADD.dtrace_signal_actions_helper+=	pthread

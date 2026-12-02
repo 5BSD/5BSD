@@ -2511,6 +2511,23 @@ fdallocn(struct thread *td, int minfd, int *fds, int n)
 }
 
 /*
+ * Give back n descriptors fdallocn() reserved and nothing was installed
+ * in, the table still exclusively locked since: a receive that reserves
+ * its slots before it takes a message and then cannot take it
+ * (channel(4)).
+ */
+void
+fdunallocn(struct thread *td, const int *fds, int n)
+{
+	struct filedesc *fdp = td->td_proc->p_fd;
+	int i;
+
+	FILEDESC_XLOCK_ASSERT(fdp);
+	for (i = 0; i < n; i++)
+		fdunused(fdp, fds[i]);
+}
+
+/*
  * Whether n more descriptors would fit in td's table now, by fdalloc's
  * limit test: the first n free descriptors from fd_freefile must be below
  * getmaxfd (RLIMIT_NOFILE, maxfilesperproc), and growing the table to hold

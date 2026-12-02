@@ -55,20 +55,35 @@ is
 or
 .Dv CHAN_S_REVOKED
 for an end, and
-.Dv CHAN_S_LISTENING
+.Dv CHAN_S_LISTENING ,
+.Dv CHAN_S_SHUTDOWN
 or
 .Dv CHAN_S_DEAD
 for a listener or a connector.
 .Va ci_rcv_bytes
-counts the charge queued and the reservations of asynchronous requests.
+counts the charge queued, the call records of the end and the replies its
+parked calls keep
+.Pq Xr chan_call 2 .
 Needs
 .Dv CAP_FSTAT .
 .It Dv CHAN_CTL_SHUTDOWN
-Shut down the end for every holder of either end: what is queued on it is
-discarded, its waiters and the peer's wake with
-.Er ECONNRESET ,
-and the peer reads what was sent to it before, then
+Shut down the end for every holder of either end.
+What is queued on the end itself is discarded: its messages are freed and
+the descriptors they carry closed, and its account
+.Pq Va ci_rcv_bytes
+is zeroed, the reservations of its call records with it.
+Its waiters and the peer's wake with
 .Er ECONNRESET .
+The peer's own queue is kept: the peer reads what was sent to it before,
+then
+.Er ECONNRESET .
+On a listener, as
+.Xr shutdown 2
+on a listening socket: its accepts fail with
+.Er ECONNABORTED
+once no connection is pending, and connecting with
+.Er ECONNRESET
+.Pq Xr chan_listen 2 .
 .Fa arg
 is ignored.
 Needs
@@ -94,9 +109,11 @@ Needs
 .Fa op
 is unknown,
 .Fa fd
-is not a channel descriptor, or the operation is for ends and
+is not a channel descriptor, the operation is for ends and
 .Fa fd
-is a listener or a connector.
+is a listener or a connector, or
+.Dv CHAN_CTL_SHUTDOWN
+is asked of a connector.
 .It Bq Er EBADF
 .Fa fd
 is not open.

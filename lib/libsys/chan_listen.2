@@ -41,8 +41,23 @@ a negative or larger value means
 .Va kern.ipc.somaxconn ,
 as for
 .Xr listen 2 .
+A backlog of 0 admits one connection, as
+.Xr listen 2
+does.
 The listener goes away at its last close: its unaccepted connections are
 closed, and connecting fails from then on.
+.Dv CHAN_CTL_SHUTDOWN
+.Pq Xr chan_ctl 2
+on the listener, as
+.Xr shutdown 2
+on a listening socket, makes
+.Fn chan_accept ,
+sleeping or later, fail with
+.Er ECONNABORTED
+once no connection is pending
+.Pq those pending can still be accepted ,
+and connecting fail with
+.Er ECONNRESET .
 .Pp
 The
 .Fn chan_connect
@@ -139,7 +154,11 @@ or
 .Fa listener
 .Dv CAP_ACCEPT .
 .It Bq Er ECONNRESET
-The listener is closed.
+The listener is closed or shut down
+.Pq Fn chan_connect .
+.It Bq Er ECONNABORTED
+The listener is shut down and no connection is pending
+.Pq Fn chan_accept .
 .It Bq Er EAGAIN
 The backlog is full and
 .Dv CHAN_WAIT

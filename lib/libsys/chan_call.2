@@ -77,22 +77,23 @@ as they were read: a request struct that cannot be written fails with
 and nothing is sent.
 .Pp
 How the call returns:
-.Bl -tag -width ERESTART
+.Bl -tag -width EMSGSIZE
 .It 0
 The reply is in
 .Fa reply ;
 the record is gone and
 .Dv CHAN_RF_REQUEST
 is cleared.
-.It Er EINTR , Er ERESTART
+.It Er EINTR
 A signal interrupted the wait.
 The record is parked and
 .Dv CHAN_RF_REQUEST
-stays set; a handler with
-.Dv SA_RESTART
-makes the kernel run the call again, which resumes the wait without
-sending again.
+stays set.
 A reply that comes meanwhile is kept.
+With a handler installed with
+.Dv SA_RESTART
+the call does not return: the kernel runs it again, and it resumes the
+wait without sending again.
 .It Er EMSGSIZE
 The reply does not fit
 .Fa reply :
@@ -103,6 +104,13 @@ and
 of
 .Fa reply ;
 it is kept and the record is parked.
+.It Er EFAULT , Er EMFILE , Er EACCES
+The reply cannot be delivered: a buffer of
+.Fa reply
+cannot be written, its descriptors do not fit the descriptor table
+.Pq Dv RLIMIT_NOFILE ,
+or the policy refuses one.
+Nothing of it is delivered; it is kept and the record is parked.
 .It other
 The record is gone and
 .Dv CHAN_RF_REQUEST
@@ -135,15 +143,44 @@ argument is 0 or the bitwise OR of
 .Dv CHAN_WAIT ,
 .Dv CHAN_MOVE ,
 .Dv CHAN_LOCK_INHERIT
-.Pq see Xr chan_send 2
+.Pq see Xr chan_send 2 ,
+.Dv CHAN_CLOEXEC ,
+.Dv CHAN_CLOFORK
+.Pq for the reply's descriptors, as in Xr chan_recv 2
 and
 .Dv CHAN_CALL_RESUME .
-A parked record is charged to the caller's
-.Dv RLIMIT_SBSIZE
-with its reply, and is freed when it is cancelled
+.Pp
+A call record is charged to the bound of its end
+.Pq Sx Bounds and charges No in Xr channel 4 ,
+as the end's queued messages are: the record from its request's commit,
+and a reply the record keeps while it is parked.
+When that bound has no room for a new record,
+.Fn chan_call
+fails at once with
+.Er EAGAIN
+and sends nothing, on a blocking descriptor too: only the end's own
+receives, replies and cancels make that room.
+When it has no room for a reply that comes for a parked record, or for
+the reply of a record that parks, the reply is discarded and the call
+ends with
+.Er ENOBUFS ;
+the peer's reply never waits.
+So what one end's calls can keep is bounded by its bound however they
+are used.
+A parked record is freed when it is cancelled
 .Pq Dv CHAN_CTL_CANCEL , Xr chan_ctl 2 ,
-when its end is closed, when its thread exits, or when the process
-executes a new image, which could neither see nor resume it.
+when its thread exits, or when the process executes a new image, which
+could neither see nor resume it.
+When its end is closed the record ends
+.Pq a later resume gives Er ECANCELED
+but keeps the pair's memory until this thread's next
+.Fn chan_call
+or its exit.
+A revoked end
+.Pq Sx Revocation No in Xr channel 4
+gives
+.Er EPERM ,
+and a reply its record kept is not delivered.
 .Sh RETURN VALUES
 .Rv -std chan_call
 .Sh ERRORS
@@ -165,10 +202,21 @@ is set and this thread has no such parked record: it was cancelled, ended
 another way, or its end was closed.
 .It Bq Er ECONNRESET
 The peer went away before replying.
+.It Bq Er EAGAIN
+The bound of
+.Fa fd
+has no room for a new call record
+.Pq on any descriptor ;
+nothing is sent.
 .It Bq Er ENOBUFS
-Keeping the reply would exceed the caller's
-.Dv RLIMIT_SBSIZE ;
-the reply is discarded.
+The bound of
+.Fa fd
+had no room to keep the reply of a parked call; the reply is discarded.
+.It Bq Er EPERM
+The end is revoked; a reply kept for the call is not delivered.
+.It Bq Er EMFILE
+The reply's descriptors do not fit the descriptor table; the reply is
+kept and the record parked.
 .It Bq Er EMSGSIZE
 The reply does not fit
 .Pq see above .

@@ -37,6 +37,7 @@ struct chanlistener;
 struct chanpair;
 struct file;
 struct label;
+struct sigio;
 struct thread;
 struct ucred;
 
@@ -47,7 +48,8 @@ struct chan_kfd {
 	uint8_t		kf_xfer;	/* CAP_XFER_* */
 	uint8_t		kf_cloexec;	/* CAP_CLOEXEC_* */
 	uint8_t		kf_clofork;	/* CAP_CLOFORK_* */
-	uint8_t		kf_pad;
+	uint8_t		kf_allrights;	/* the sender's had no limit: installed
+					   unrestricted (kf_caps unused) */
 	int		kf_fde_flags;	/* UF_MMAP_CAPMODE, UF_LOOKUP_CAPMODE */
 };
 
@@ -77,9 +79,15 @@ STAILQ_HEAD(chan_msgq, chan_kmsg);
 #define	CC_DEAD		4	/* its end closed; freed by its owner */
 
 /* cc_flags */
-#define	CC_NOBUFS	0x0001	/* a charge failed: the call ends ENOBUFS */
-#define	CC_RESERVED	0x0002	/* async: holds sizeof(*cc) of the end's bound */
+#define	CC_NOBUFS	0x0001	/* a reply found no room: the call ends ENOBUFS */
+#define	CC_REPLYCHG	0x0002	/* cc_reply is in cc_charged */
 
+/*
+ * A record and the reply it keeps are charged to its end's own bound
+ * (ce_rcv_bytes), as queued messages are (5.3, 5.4 rule 8): the record from
+ * its commit, a reply kept while the record is parked from then on.
+ * cc_charged is what the record holds of ce_rcv_bytes now.
+ */
 struct chan_call {
 	LIST_ENTRY(chan_call) cc_elink;	/* (p) on cc_end->ce_calls */
 	LIST_ENTRY(chan_call) cc_tlink;	/* (t) on cc_td->td_chan_parked */
@@ -91,9 +99,7 @@ struct chan_call {
 	u_int		cc_state;	/* (p) CC_* */
 	u_int		cc_flags;	/* (p) */
 	struct chan_kmsg *cc_reply;	/* (p) the reply, once it came */
-	struct ucred	*cc_cred;	/* (c) charged for a kept reply */
-	rlim_t		cc_rlim;	/* (c) its RLIMIT_SBSIZE at the call */
-	u_int		cc_sbsize;	/* (p) charged now */
+	u_int		cc_charged;	/* (p) held of cc_end->ce_rcv_bytes */
 };
 LIST_HEAD(chan_calls, chan_call);
 
@@ -105,6 +111,9 @@ LIST_HEAD(chan_calls, chan_call);
 #define	CE_RCVWAIT	0x0010	/* a receiver sleeps for a message */
 #define	CE_SNDWAIT	0x0020	/* a sender sleeps for room here */
 #define	CE_BOOTSTRAP	0x0040	/* server end of a route connection */
+#define	CE_RCVBUSY	0x0080	/* a receiver is delivering the head */
+#define	CE_RCVBUSYWAIT	0x0100	/* a thread waits for CE_RCVBUSY to clear */
+#define	CE_ASYNC	0x0200	/* FIOASYNC: SIGIO to ce_sigio */
 
 struct chan_end {
 	struct chanpair	*ce_pair;	/* (c) */
@@ -124,6 +133,7 @@ struct chan_end {
 	u_int		ce_sbsize;	/* (c) charged: ce_rcv_hiwat */
 	struct label	*ce_label;	/* (c) MAC label, if a policy wants one */
 	struct selinfo	ce_sel;		/* (p) */
+	struct sigio	*ce_sigio;	/* fsetown(9) */
 	struct chanlistener *ce_listener; /* (l) set while not yet accepted */
 	TAILQ_ENTRY(chan_end) ce_plink;	/* (l) on cl_pending */
 };
@@ -139,6 +149,7 @@ struct chanpair {
 #define	CL_DEAD		0x0001	/* the listener's file is closed */
 #define	CL_ACCWAIT	0x0002	/* an accept sleeps */
 #define	CL_CONWAIT	0x0004	/* a connect sleeps for room */
+#define	CL_SHUTDOWN	0x0008	/* CHAN_CTL_SHUTDOWN: no new connections */
 
 struct chanlistener {
 	struct mtx	cl_mtx;
@@ -155,9 +166,12 @@ struct chanlistener {
 };
 
 /*
- * Revoke an end for all holders: send and receive give EPERM and both
- * filters report EV_EOF.  Never sleeps and frees nothing: callable with a
- * policy's locks held (they come before cp_mtx).
+ * Revoke an end for all holders: its send, receive and calls give EPERM
+ * (a reply kept for a call is not delivered) and both its filters report
+ * EV_EOF with EPERM.  Its peer sees it as gone: the peer's sends and calls
+ * give ECONNRESET, its queued messages stay readable, and its filters
+ * report EV_EOF with ECONNRESET.  Never sleeps and frees nothing: callable
+ * with a policy's locks held (they come before cp_mtx).
  */
 void	chan_end_revoke(struct chan_end *ce);
 /* The end a DTYPE_CHANNEL file holds, or NULL for a listener or connector. */

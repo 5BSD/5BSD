@@ -42,7 +42,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <memstat.h>
+#include <mqueue.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pthread_np.h>
@@ -961,41 +961,92 @@ ATF_TC_BODY(call_handler_nested_call, tc)
 	close(P[1]);
 }
 
-/* M_CHANNEL allocations in use (libmemstat). */
-static uint64_t
-chan_mem_count(void)
+/*
+ * Count this process's frees of pairs and of call records from now until
+ * chan_free_count() (chan:::pair-free, chan:::call-free): the objects of
+ * this case, not the system-wide M_CHANNEL count, which every other user
+ * of channels moves.
+ */
+static void
+chan_free_watch(struct chan_watch *w)
 {
-	struct memory_type_list *mtlp;
-	struct memory_type *mtp;
-	uint64_t n;
+	chan_watch_dtrace(w,
+	    "BEGIN { printf(\"READY\\n\"); }\n"
+	    "chan:::pair-free /pid == $1/ { p++; }\n"
+	    "chan:::call-free /pid == $1/ { c++; }\n"
+	    "syscall::getpgid:entry /pid == $1 && arg0 == 0x7ffffff0/ {\n"
+	    "	printf(\"COUNT %d\\n\", p * 100000 + c); exit(0); }\n");
+}
 
-	mtlp = memstat_mtl_alloc();
-	ATF_REQUIRE(mtlp != NULL);
-	ATF_REQUIRE(memstat_sysctl_malloc(mtlp, 0) == 0);
-	mtp = memstat_mtl_find(mtlp, ALLOCATOR_MALLOC, "channel");
-	n = mtp != NULL ? memstat_get_count(mtp) : 0;
-	memstat_mtl_free(mtlp);
-	return (n);
+/*
+ * Wait, from now, until this process has freed at least `calls' call
+ * records and `pairs' pairs (chan_frees_wait()).
+ */
+static void
+chan_frees_watch_until(struct chan_watch *w, int calls, int pairs)
+{
+	char script[512];
+
+	snprintf(script, sizeof(script),
+	    "BEGIN { printf(\"READY\\n\"); }\n"
+	    "chan:::pair-free /pid == $1/ { p++; }\n"
+	    "chan:::call-free /pid == $1/ { c++; }\n"
+	    "chan:::pair-free,chan:::call-free\n"
+	    "/pid == $1 && c >= %d && p >= %d/ {\n"
+	    "	printf(\"FREED\\n\"); exit(0); }\n", calls, pairs);
+	chan_watch_dtrace(w, script);
+}
+
+static void
+chan_frees_wait(struct chan_watch *w)
+{
+	char line[128];
+
+	while (fgets(line, sizeof(line), w->out) != NULL)
+		if (strcmp(line, "FREED\n") == 0) {
+			chan_watch_stop(w);
+			return;
+		}
+	atf_tc_fail("dtrace exited before the frees");
+}
+
+struct chan_frees {
+	long	pairs;
+	long	calls;
+};
+
+static struct chan_frees
+chan_free_count(struct chan_watch *w)
+{
+	struct chan_frees f;
+	long n;
+
+	n = chan_watch_count(w);
+	ATF_REQUIRE(n >= 0);
+	f.pairs = n / 100000;
+	f.calls = n % 100000;
+	return (f);
 }
 
 /*
  * Rule 6 and rule 10: a parked call cancelled with CHAN_CTL_CANCEL resumes
  * with ECANCELED; one whose end is closed while it is parked too, and its
- * record, reply and pair are freed (M_CHANNEL back where it was).
+ * record, reply and pair are freed (chan:::call-free, chan:::pair-free).
  */
 ATF_TC_WITHOUT_HEAD(call_cancel_and_closed_end);
 ATF_TC_BODY(call_cancel_and_closed_end, tc)
 {
 	struct chan_watch cw;
+	struct chan_watch fw;
+	struct chan_frees fr;
 	struct chan_msg req, rep;
 	struct killer k;
 	char buf[64], rbuf[64];
-	uint64_t base, token;
+	uint64_t token;
 	int P[2];
 
 	catch_signal(SIGUSR1, false);
 	chan_watch_start(&cw);
-	base = chan_mem_count();
 	pair(P);
 	call_init(&req, &rep, "c", rbuf, sizeof(rbuf));
 	killer_start(&k, &cw, SIGUSR1);
@@ -1017,14 +1068,20 @@ ATF_TC_BODY(call_cancel_and_closed_end, tc)
 	ATF_REQUIRE(pthread_join(k.thr, NULL) == 0);
 	token = take_request(P[1], buf, sizeof(buf), NULL);
 	ATF_REQUIRE(reply_to(P[1], token, "kept") == 0);
+	chan_free_watch(&fw);
 	close(P[0]);
 	close(P[1]);
 	/* The record holds the pair until this thread's next call. */
-	ATF_CHECK(chan_mem_count() > base);
+	fr = chan_free_count(&fw);
+	ATF_CHECK_EQ(0, fr.pairs);
+	ATF_CHECK_EQ(0, fr.calls);
+	chan_free_watch(&fw);
 	ATF_CHECK_EQ(ECANCELED, fails(chan_call(-1, &req, &rep,
 	    CHAN_CALL_RESUME, NULL)));
 	ATF_CHECK_EQ(0u, req.cm_flags & CHAN_RF_REQUEST);
-	ATF_CHECK_EQ(base, chan_mem_count());
+	fr = chan_free_count(&fw);
+	ATF_CHECK_EQ(1, fr.pairs);
+	ATF_CHECK_EQ(1, fr.calls);
 	chan_watch_stop(&cw);
 }
 
@@ -1072,8 +1129,10 @@ ATF_TC_BODY(call_two_parked_independent, tc)
 
 /*
  * Rule 5 and 10: a handler that leaves by siglongjmp() leaves its record
- * parked; the thread's exit frees it (M_CHANNEL back where it was once the
- * ends are closed), and its late reply finds no record.
+ * parked; the thread's exit frees it (chan:::call-free; the pair goes
+ * once the ends are closed, chan:::pair-free), and its late reply finds no
+ * record.  pthread_join() returns before the thread's kernel
+ * exit, so the case waits for the frees.
  */
 static sigjmp_buf jump_env;
 static struct killer jump_killer;
@@ -1113,10 +1172,11 @@ ATF_TC_WITHOUT_HEAD(call_siglongjmp_thread_exit);
 ATF_TC_BODY(call_siglongjmp_thread_exit, tc)
 {
 	struct chan_watch cw, cnt;
+	struct chan_watch fw;
 	struct sigaction sa;
 	struct jumper j;
 	char buf[64];
-	uint64_t base, token;
+	uint64_t token;
 	int P[2];
 
 	memset(&sa, 0, sizeof(sa));
@@ -1124,8 +1184,8 @@ ATF_TC_BODY(call_siglongjmp_thread_exit, tc)
 	sigemptyset(&sa.sa_mask);
 	ATF_REQUIRE(sigaction(SIGUSR1, &sa, NULL) == 0);
 	chan_watch_start(&cw);
-	base = chan_mem_count();
 	pair(P);
+	chan_frees_watch_until(&fw, 1, 1);
 	memset(&j, 0, sizeof(j));
 	j.fd = P[0];
 	j.cw = &cw;
@@ -1144,7 +1204,12 @@ ATF_TC_BODY(call_siglongjmp_thread_exit, tc)
 	ATF_CHECK_EQ(1, chan_watch_count(&cnt));
 	close(P[0]);
 	close(P[1]);
-	ATF_CHECK_EQ(base, chan_mem_count());
+	/*
+	 * The thread's exit frees its record and, with the closes, the pair.
+	 * pthread_join() returns as the thread leaves user space, before its
+	 * kernel exit (chan_thread_exit()): wait for the frees themselves.
+	 */
+	chan_frees_wait(&fw);
 	chan_watch_stop(&cw);
 }
 
@@ -1304,56 +1369,6 @@ ATF_TC_BODY(bound_reserved_enobufs, tc)
 }
 
 /*
- * Rule 8: a reply kept for a caller is charged to the caller's credential
- * outside the end's bound; when that charge fails, the reply is discarded
- * and the call ends with ENOBUFS, the flag cleared.
- */
-ATF_TC(call_reply_charge_enobufs);
-ATF_TC_HEAD(call_reply_charge_enobufs, tc)
-{
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(call_reply_charge_enobufs, tc)
-{
-	struct chan_msg req, rep, m;
-	static char big[CHAN_MAX_MSG], rbuf[CHAN_MAX_MSG], buf[64];
-	u_int hiwat;
-	pid_t pid, peer;
-	int P[2];
-
-	hiwat = recvspace();
-	pid = fork();
-	ATF_REQUIRE(pid >= 0);
-	if (pid == 0) {
-		child_uid();
-		/* Both bounds, and less than one large reply more. */
-		child_sbsize(2 * (rlim_t)hiwat + 1024);
-		if (chan_pair(P, 0, -1) != 0)
-			_exit(1);
-		peer = fork();
-		if (peer == -1)
-			_exit(2);
-		if (peer == 0) {
-			msg_init(&m, buf, sizeof(buf), NULL, 0);
-			if (chan_recv(P[1], &m, 0, NULL) != 0)
-				_exit(1);
-			m.cm_data = big;
-			m.cm_len = sizeof(big);
-			_exit(chan_send(P[1], &m, CHAN_REPLY, NULL) == 0 ?
-			    0 : 2);
-		}
-		call_init(&req, &rep, "x", rbuf, sizeof(rbuf));
-		if (chan_call(P[0], &req, &rep, 0, NULL) != -1 ||
-		    errno != ENOBUFS)
-			_exit(3);
-		if ((req.cm_flags & CHAN_RF_REQUEST) != 0)
-			_exit(4);
-		_exit(0);
-	}
-	wait_child(pid);
-}
-
-/*
  * N5: an async request (CHAN_ASYNC_CALL) learns its token, reserves a
  * record's size in the caller end's own bound until its reply comes, and
  * the reply arrives queued as CHAN_RF_REPLY with that token.  Once the
@@ -1500,8 +1515,8 @@ ATF_TC_BODY(bound_and_empty_queue, tc)
 /*
  * 5.4: a chain of 10000 ends, each in the queue of the one before, is
  * freed from the closing thread without recursion (an INVARIANTS kernel's
- * stack would not take it): every end goes (chan:::end-free) and M_CHANNEL
- * is back where it was.
+ * stack would not take it): every end goes (chan:::end-free) and every
+ * pair with it (chan:::pair-free).
  */
 ATF_TC(free_chain_iterative);
 ATF_TC_HEAD(free_chain_iterative, tc)
@@ -1511,10 +1526,8 @@ ATF_TC_HEAD(free_chain_iterative, tc)
 ATF_TC_BODY(free_chain_iterative, tc)
 {
 	struct chan_watch cnt;
-	uint64_t base;
 	int a, b0, i, next[2], cur[2];
 
-	base = chan_mem_count();
 	pair(cur);
 	b0 = cur[1];
 	a = cur[0];
@@ -1530,12 +1543,12 @@ ATF_TC_BODY(free_chain_iterative, tc)
 	chan_watch_dtrace(&cnt,
 	    "BEGIN { printf(\"READY\\n\"); }\n"
 	    "chan:::end-free /pid == $1/ { n++; }\n"
+	    "chan:::pair-free /pid == $1/ { p++; }\n"
 	    "syscall::getpgid:entry /pid == $1 && arg0 == 0x7ffffff0/ {\n"
-	    "	printf(\"COUNT %d\\n\", n); exit(0); }\n");
+	    "	printf(\"COUNT %d\\n\", n * 100000 + p); exit(0); }\n");
 	close(b0);
-	/* The b ends: 10001; the a ends went when closed. */
-	ATF_CHECK_EQ(10001, chan_watch_count(&cnt));
-	ATF_CHECK_EQ(base, chan_mem_count());
+	/* The b ends: 10001, and their pairs; the a ends went when closed. */
+	ATF_CHECK_EQ(10001L * 100000 + 10001, chan_watch_count(&cnt));
 }
 
 /*
@@ -1750,7 +1763,8 @@ ATF_TC_BODY(capability_mode_and_rights, tc)
 	ATF_CHECK_EQ(EINVAL, fails(chan_connect(L[0], 0)));
 	ATF_CHECK_EQ(EINVAL, fails(chan_accept(L[1], 0, NULL)));
 	ATF_CHECK_EQ(EINVAL, fails(send_str(L[1], "x")));
-	ATF_CHECK_EQ(EINVAL, fails(chan_ctl(L[0], CHAN_CTL_SHUTDOWN, NULL)));
+	/* A connector has nothing to shut down (a listener has: below). */
+	ATF_CHECK_EQ(EINVAL, fails(chan_ctl(L[1], CHAN_CTL_SHUTDOWN, NULL)));
 	close(L[0]);
 	close(L[1]);
 	close(P[0]);
@@ -2378,6 +2392,790 @@ ATF_TC_BODY(call_parked_freed_at_exec, tc)
 	close(P[1]);
 }
 
+/*
+ * Review 1 of S1 (channel-s1-review-1.md): bounds, moves, revocation,
+ * receives that fail, listeners, SIGIO, receive flags.
+ */
+
+/* An end's charge (CHAN_CTL_INFO). */
+static u_int
+end_bytes(int fd)
+{
+	struct chan_info ci;
+
+	ATF_REQUIRE(chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0);
+	return (ci.ci_rcv_bytes);
+}
+
+/*
+ * Rule 8 (review H1): a call's record and the reply a parked call keeps
+ * are charged to the caller end's own bound, as queued messages and async
+ * reservations are.  A caller that starts call after call on one struct
+ * (CHAN_RF_REQUEST cleared and cm_token zeroed each time, so that no
+ * earlier record is found and abandoned), with a reply buffer of no
+ * capacity, against a peer that answers each with a full message and
+ * CHAN_MAX_FDS descriptors, parks only what its end's bound holds: its
+ * charge never passes the bound, the parked calls are at most the bound
+ * over one full reply, and every call past them ends with ENOBUFS (a reply
+ * the bound cannot keep) or EAGAIN (no room for a record) without parking.
+ */
+ATF_TC(call_parked_bounded_by_end);
+ATF_TC_HEAD(call_parked_bounded_by_end, tc)
+{
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_BODY(call_parked_bounded_by_end, tc)
+{
+	static char big[CHAN_MAX_MSG], buf[CHAN_MAX_MSG];
+	struct chan_msg req, rep, m;
+	u_int hiwat, i, iters, parked, refused;
+	int P[2], fds[CHAN_MAX_FDS], pfd[2], e, k;
+	pid_t pid;
+
+	pair(P);
+	ATF_REQUIRE(pipe(pfd) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(P[0]);
+		for (k = 0; k < CHAN_MAX_FDS; k++)
+			fds[k] = pfd[0];
+		for (;;) {
+			msg_init(&m, buf, sizeof(buf), NULL, 0);
+			if (chan_recv(P[1], &m, 0, NULL) != 0)
+				_exit(errno == ECONNRESET ? 0 : 1);
+			if ((m.cm_flags & CHAN_RF_REQUEST) == 0)
+				_exit(2);
+			msg_init(&req, big, sizeof(big), fds, CHAN_MAX_FDS);
+			req.cm_token = m.cm_token;
+			if (chan_send(P[1], &req, CHAN_REPLY, NULL) != 0)
+				_exit(3);
+		}
+	}
+	close(P[1]);
+	hiwat = recvspace();
+	/* Enough calls to park many bounds' worth if nothing stopped them. */
+	iters = 4 * (hiwat / max_charge() + 1) + 64;
+	parked = refused = 0;
+	for (i = 0; i < iters; i++) {
+		msg_init(&req, __DECONST(char *, "q"), 1, NULL, 0);
+		req.cm_flags = 0;
+		req.cm_token = 0;
+		msg_init(&rep, NULL, 0, NULL, 0);
+		e = fails(chan_call(P[0], &req, &rep, 0, NULL));
+		if (e == EMSGSIZE) {
+			parked++;
+			ATF_CHECK((req.cm_flags & CHAN_RF_REQUEST) != 0);
+		} else if (e == ENOBUFS || e == EAGAIN) {
+			refused++;
+			ATF_CHECK_EQ(0u, req.cm_flags & CHAN_RF_REQUEST);
+		} else
+			ATF_REQUIRE_MSG(false, "call %u: %s", i, strerror(e));
+		ATF_REQUIRE_MSG(end_bytes(P[0]) <= hiwat,
+		    "call %u: charge %u over the bound %u", i, end_bytes(P[0]),
+		    hiwat);
+	}
+	ATF_CHECK(parked > 0);
+	ATF_CHECK_MSG(parked <= hiwat / max_charge(),
+	    "%u parked full replies in a bound of %u", parked, hiwat);
+	ATF_CHECK_EQ(iters - parked, refused);
+	close(P[0]);
+	wait_child(pid);
+	close(pfd[0]);
+	close(pfd[1]);
+}
+
+/*
+ * Rule 8, N5: every record reserves its size in its end's bound from its
+ * commit.  With the bound full of async reservations, a chan_call(2) on a
+ * blocking descriptor fails at once with EAGAIN and sends nothing (only
+ * its own end's receives make that room); once a reply is received it is
+ * sent.
+ */
+ATF_TC_WITHOUT_HEAD(call_own_bound_full_eagain);
+ATF_TC_BODY(call_own_bound_full_eagain, tc)
+{
+	struct chan_msg req, rep, m;
+	struct timespec past;
+	char buf[64], rbuf[16];
+	uint64_t token;
+	u_int n;
+	int P[2];
+
+	pair(P);
+	set_nonblock(P[0]);
+	for (n = 0;; n++) {
+		ATF_REQUIRE(n < recvspace());
+		msg_init(&m, __DECONST(char *, "f"), 1, NULL, 0);
+		if (chan_send(P[0], &m, CHAN_ASYNC_CALL, NULL) != 0)
+			break;
+		token = take_request(P[1], buf, sizeof(buf), NULL);
+	}
+	ATF_REQUIRE_EQ(EAGAIN, errno);
+	/* Blocking again: the call still does not wait for its own room. */
+	ATF_REQUIRE(fcntl(P[0], F_SETFL, 0) == 0);
+	call_init(&req, &rep, "c", rbuf, sizeof(rbuf));
+	ATF_CHECK_EQ(EAGAIN, fails(chan_call(P[0], &req, &rep, 0, NULL)));
+	ATF_CHECK_EQ(0u, req.cm_flags & CHAN_RF_REQUEST);
+	ATF_CHECK_EQ(0u, queued(P[1]));
+	/* A reply received gives a reservation's room back. */
+	ATF_REQUIRE(reply_to(P[1], token, "r") == 0);
+	msg_init(&m, buf, sizeof(buf), NULL, 0);
+	ATF_REQUIRE(chan_recv(P[0], &m, 0, NULL) == 0);
+	ATF_REQUIRE(clock_gettime(CLOCK_MONOTONIC, &past) == 0);
+	ATF_CHECK_EQ(ETIMEDOUT, fails(chan_call(P[0], &req, &rep, 0, &past)));
+	ATF_CHECK_EQ(1u, queued(P[1]));
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Rule 8: a reply that comes for a parked call is kept charged to the
+ * caller end's bound (its charge grows by the reply's, and goes back when
+ * the call is resumed); when the bound cannot take it, the reply is
+ * refused, the replier does not wait, and the resumed call ends with
+ * ENOBUFS, the flag cleared.
+ */
+ATF_TC_WITHOUT_HEAD(call_parked_reply_enobufs);
+ATF_TC_BODY(call_parked_reply_enobufs, tc)
+{
+	static char big[CHAN_MAX_MSG];
+	struct chan_watch cw;
+	struct chan_msg req, rep;
+	struct killer k;
+	char buf[64], rbuf[64];
+	uint64_t token;
+	u_int before;
+	int P[2];
+
+	pair(P);
+	catch_signal(SIGUSR1, false);
+	chan_watch_start(&cw);
+	/* Kept and charged. */
+	call_init(&req, &rep, "k", rbuf, sizeof(rbuf));
+	killer_start(&k, &cw, SIGUSR1);
+	ATF_REQUIRE_EQ(EINTR, fails(chan_call(P[0], &req, &rep, 0, NULL)));
+	ATF_REQUIRE(pthread_join(k.thr, NULL) == 0);
+	token = take_request(P[1], buf, sizeof(buf), NULL);
+	before = end_bytes(P[0]);
+	ATF_CHECK(before > 0);	/* the record's reservation */
+	ATF_REQUIRE(reply_to(P[1], token, "kept") == 0);
+	ATF_CHECK(end_bytes(P[0]) > before);
+	ATF_CHECK_EQ(0, fails(chan_call(P[0], &req, &rep, CHAN_CALL_RESUME,
+	    NULL)));
+	ATF_CHECK(rep.cm_len == 4 && memcmp(rbuf, "kept", 4) == 0);
+	ATF_CHECK_EQ(0u, end_bytes(P[0]));
+
+	/* Parked, then its end's bound filled by the peer's messages. */
+	call_init(&req, &rep, "n", rbuf, sizeof(rbuf));
+	killer_start(&k, &cw, SIGUSR1);
+	ATF_REQUIRE_EQ(EINTR, fails(chan_call(P[0], &req, &rep, 0, NULL)));
+	ATF_REQUIRE(pthread_join(k.thr, NULL) == 0);
+	token = take_request(P[1], buf, sizeof(buf), NULL);
+	set_nonblock(P[1]);
+	while (send_fds(P[1], big, sizeof(big), NULL, 0, 0) == 0)
+		;
+	ATF_REQUIRE_EQ(EAGAIN, errno);
+	while (send_fds(P[1], "e", 1, NULL, 0, 0) == 0)
+		;
+	ATF_REQUIRE_EQ(EAGAIN, errno);
+	/* The replier never waits: its reply is refused, not queued. */
+	ATF_REQUIRE(reply_to(P[1], token, "lost") == 0);
+	ATF_CHECK_EQ(ENOBUFS, fails(chan_call(P[0], &req, &rep,
+	    CHAN_CALL_RESUME, NULL)));
+	ATF_CHECK_EQ(0u, req.cm_flags & CHAN_RF_REQUEST);
+	chan_watch_stop(&cw);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review M1: CHAN_MOVE closes the sender's descriptors as close(2) does.
+ * A knote on a moved descriptor goes with it: a new file at that number
+ * gets a knote of its own, whose events are reported (a knote left behind
+ * would take the EV_ADD and keep watching the moved file).
+ */
+ATF_TC_WITHOUT_HEAD(move_closes_knote);
+ATF_TC_BODY(move_closes_knote, tc)
+{
+	struct kevent ev;
+	struct timespec zero = { 0, 0 };
+	int P[2], a[2], b[2], kq, num;
+
+	pair(P);
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	ATF_REQUIRE(pipe(a) == 0 && pipe(b) == 0);
+	num = a[0];
+	EV_SET(&ev, num, EVFILT_READ, EV_ADD, 0, 0, (void *)1);
+	ATF_REQUIRE(kevent(kq, &ev, 1, NULL, 0, NULL) == 0);
+	ATF_REQUIRE(send_fds(P[0], "m", 1, &a[0], 1, CHAN_MOVE) == 0);
+	ATF_CHECK_EQ(-1, fcntl(num, F_GETFD));
+	/* Another file at the moved number, watched anew. */
+	ATF_REQUIRE(dup2(b[0], num) == num);
+	EV_SET(&ev, num, EVFILT_READ, EV_ADD, 0, 0, (void *)2);
+	ATF_REQUIRE(kevent(kq, &ev, 1, NULL, 0, NULL) == 0);
+	ATF_REQUIRE_EQ(1, write(b[1], "n", 1));
+	memset(&ev, 0, sizeof(ev));
+	ATF_CHECK_EQ(1, kevent(kq, NULL, 0, &ev, 1, &zero));
+	ATF_CHECK_EQ((uintptr_t)num, ev.ident);
+	ATF_CHECK_EQ((void *)2, ev.udata);
+	/* The moved pipe's events reach no knote of this process. */
+	ATF_REQUIRE(kevent(kq, NULL, 0, &ev, 1, &zero) >= 0);
+	ATF_REQUIRE_EQ(1, write(a[1], "o", 1));
+	ATF_CHECK_EQ(1, kevent(kq, NULL, 0, &ev, 1, &zero));
+	ATF_CHECK_EQ((void *)2, ev.udata);
+	close(kq);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review M1: a moved descriptor's close releases the process's POSIX
+ * locks on the file (as any close(2) of it does).
+ */
+ATF_TC_WITHOUT_HEAD(move_closes_lock);
+ATF_TC_BODY(move_closes_lock, tc)
+{
+	struct flock fl;
+	pid_t pid;
+	int P[2], fd;
+
+	pair(P);
+	fd = open("locked", O_RDWR | O_CREAT, 0600);
+	ATF_REQUIRE(fd >= 0);
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_WRLCK;
+	fl.l_whence = SEEK_SET;
+	ATF_REQUIRE(fcntl(fd, F_SETLK, &fl) == 0);
+	ATF_REQUIRE(send_fds(P[0], "m", 1, &fd, 1, CHAN_MOVE) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		fd = open("locked", O_RDWR);
+		if (fd < 0)
+			_exit(1);
+		memset(&fl, 0, sizeof(fl));
+		fl.l_type = F_WRLCK;
+		fl.l_whence = SEEK_SET;
+		if (fcntl(fd, F_GETLK, &fl) != 0)
+			_exit(2);
+		_exit(fl.l_type == F_UNLCK ? 0 : 3);
+	}
+	wait_child(pid);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review M1: a moved message queue descriptor's close runs the file's
+ * fo_fdclose, which removes the process's notification registered through
+ * it: the queue takes a new one.
+ */
+ATF_TC(move_closes_mqueue);
+ATF_TC_HEAD(move_closes_mqueue, tc)
+{
+	atf_tc_set_md_var(tc, "require.kmods", "mqueuefs");
+}
+ATF_TC_BODY(move_closes_mqueue, tc)
+{
+	struct sigevent sev;
+	char name[64];
+	mqd_t q, q2;
+	int P[2], fd;
+
+	snprintf(name, sizeof(name), "/channel_test_%d", (int)getpid());
+	q = mq_open(name, O_RDWR | O_CREAT, 0600, NULL);
+	ATF_REQUIRE_MSG(q != (mqd_t)-1, "mq_open: %s", strerror(errno));
+	memset(&sev, 0, sizeof(sev));
+	sev.sigev_notify = SIGEV_SIGNAL;
+	sev.sigev_signo = SIGUSR2;
+	ATF_REQUIRE(mq_notify(q, &sev) == 0);
+	pair(P);
+	fd = mq_getfd_np(q);
+	ATF_REQUIRE(send_fds(P[0], "m", 1, &fd, 1, CHAN_MOVE) == 0);
+	q2 = mq_open(name, O_RDWR);
+	ATF_REQUIRE(q2 != (mqd_t)-1);
+	ATF_CHECK_EQ_MSG(0, fails(mq_notify(q2, &sev)),
+	    "the moved descriptor's notification is still registered");
+	(void)mq_close(q2);
+	(void)mq_unlink(name);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review M2, 5.9 (test kernel): an end revoked while a call of its holder
+ * is parked with its reply gives EPERM on the resume and delivers nothing;
+ * the record and its reply go.
+ */
+static void
+require_test_hooks(void)
+{
+	if (sysctlbyname("debug.chan.test_revoke", NULL, NULL, NULL, 0) != 0)
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs the channel(4) "
+		    "test hooks of a test kernel (GENERIC-TEST, options "
+		    "CHAN_TEST_HOOKS)");
+}
+
+static void
+test_revoke(int fd)
+{
+	ATF_REQUIRE_MSG(sysctlbyname("debug.chan.test_revoke", NULL, NULL, &fd,
+	    sizeof(fd)) == 0, "debug.chan.test_revoke: %s", strerror(errno));
+}
+
+ATF_TC(revoke_parked_reply_not_delivered);
+ATF_TC_HEAD(revoke_parked_reply_not_delivered, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(revoke_parked_reply_not_delivered, tc)
+{
+	struct chan_watch cw;
+	struct chan_msg req, rep;
+	struct killer k;
+	char buf[64], rbuf[64];
+	uint64_t token;
+	int P[2];
+
+	require_test_hooks();
+	pair(P);
+	catch_signal(SIGUSR1, false);
+	chan_watch_start(&cw);
+	call_init(&req, &rep, "r", rbuf, sizeof(rbuf));
+	killer_start(&k, &cw, SIGUSR1);
+	ATF_REQUIRE_EQ(EINTR, fails(chan_call(P[0], &req, &rep, 0, NULL)));
+	ATF_REQUIRE(pthread_join(k.thr, NULL) == 0);
+	token = take_request(P[1], buf, sizeof(buf), NULL);
+	ATF_REQUIRE(reply_to(P[1], token, "secret") == 0);
+	test_revoke(P[0]);
+	memset(rbuf, 0, sizeof(rbuf));
+	ATF_CHECK_EQ(EPERM, fails(chan_call(P[0], &req, &rep, CHAN_CALL_RESUME,
+	    NULL)));
+	ATF_CHECK_EQ(0u, req.cm_flags & CHAN_RF_REQUEST);
+	ATF_CHECK_EQ(0, rbuf[0]);
+	chan_watch_stop(&cw);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review M2, 5.9 (test kernel): the peer of a revoked end sees it gone.
+ * Its sends and calls give ECONNRESET at once (none queues into an end
+ * nobody can read), what was queued for it before stays readable and then
+ * ECONNRESET, and its filters report EV_EOF with ECONNRESET; the revoked
+ * end's own operations give EPERM.
+ */
+ATF_TC(revoke_peer_sees_gone);
+ATF_TC_HEAD(revoke_peer_sees_gone, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(revoke_peer_sees_gone, tc)
+{
+	struct kevent ev;
+	struct timespec zero = { 0, 0 };
+	struct pollfd pfd;
+	char buf[16];
+	int P[2], kq;
+
+	require_test_hooks();
+	pair(P);
+	ATF_REQUIRE(send_str(P[1], "before") == 0);
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&ev, P[0], EVFILT_WRITE, EV_ADD, 0, 0, NULL);
+	ATF_REQUIRE(kevent(kq, &ev, 1, NULL, 0, NULL) == 0);
+	test_revoke(P[1]);
+	ATF_CHECK_EQ(ECONNRESET, fails(send_str(P[0], "x")));
+	memset(&ev, 0, sizeof(ev));
+	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &ev, 1, &zero));
+	ATF_CHECK((ev.flags & EV_EOF) != 0);
+	ATF_CHECK_EQ((u_int)ECONNRESET, ev.fflags);
+	pfd.fd = P[0];
+	pfd.events = POLLOUT;
+	ATF_REQUIRE_EQ(1, poll(&pfd, 1, 0));
+	ATF_CHECK((pfd.revents & POLLHUP) != 0);
+	recv_str(P[0], buf, sizeof(buf));
+	ATF_CHECK_STREQ("before", buf);
+	ATF_CHECK_EQ(ECONNRESET, fails(recv_fds(P[0], buf, sizeof(buf), NULL,
+	    0, NULL, NULL, 0)));
+	ATF_CHECK_EQ(EPERM, fails(send_str(P[1], "y")));
+	ATF_CHECK_EQ(EPERM, fails(recv_fds(P[1], buf, sizeof(buf), NULL, 0,
+	    NULL, NULL, 0)));
+	close(kq);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review M3, 5.2: a receive that cannot install its descriptors (EMFILE
+ * at RLIMIT_NOFILE) consumes nothing: the message stays at the head of
+ * the queue and a later receive gets it whole; a request so kept can
+ * still be answered, and its caller gets the reply.
+ */
+ATF_TC_WITHOUT_HEAD(recv_emfile_keeps_message);
+ATF_TC_BODY(recv_emfile_keeps_message, tc)
+{
+	struct chan_watch cw;
+	struct rlimit rl, low;
+	struct chan_msg m;
+	char buf[16];
+	uint64_t token;
+	int P[2], pfd[2], got[2], lowest;
+	u_int nfds;
+	pid_t pid;
+
+	pair(P);
+	ATF_REQUIRE(pipe(pfd) == 0);
+	/* Watching before the fork: the child's wait for its reply. */
+	chan_watch_dtrace(&cw,
+	    "BEGIN { printf(\"READY\\n\"); }\n"
+	    "chan:::wait-start /ppid == $1 && arg1 == 99/ {\n"
+	    "	printf(\"W %d\\n\", tid); exit(0); }\n");
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		struct chan_msg req, rep;
+		char rbuf[16];
+
+		/* A request carrying two descriptors. */
+		msg_init(&req, __DECONST(char *, "q"), 1, pfd, 2);
+		msg_init(&rep, rbuf, sizeof(rbuf), NULL, 0);
+		if (chan_call(P[0], &req, &rep, 0, NULL) != 0)
+			_exit(1);
+		_exit(rep.cm_len == 1 && rbuf[0] == 'a' ? 0 : 2);
+	}
+	/* The child's call waits ('c', 99): its request is queued. */
+	ATF_REQUIRE(fgets(buf, sizeof(buf), cw.out) != NULL);
+	chan_watch_stop(&cw);
+	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+	lowest = dup(0);
+	ATF_REQUIRE(lowest >= 0);
+	close(lowest);
+	low = rl;
+	low.rlim_cur = lowest;
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &low) == 0);
+	msg_init(&m, buf, sizeof(buf), got, 2);
+	ATF_CHECK_EQ(EMFILE, fails(chan_recv(P[1], &m, 0, NULL)));
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &rl) == 0);
+	ATF_CHECK_EQ(1u, queued(P[1]));
+	ATF_CHECK_EQ(-1, fcntl(lowest, F_GETFD));
+	msg_init(&m, buf, sizeof(buf), got, 2);
+	ATF_REQUIRE(chan_recv(P[1], &m, 0, NULL) == 0);
+	nfds = m.cm_nfds;
+	token = m.cm_token;
+	ATF_CHECK_EQ(2u, nfds);
+	ATF_CHECK((m.cm_flags & CHAN_RF_REQUEST) != 0);
+	ATF_REQUIRE(reply_to(P[1], token, "a") == 0);
+	wait_child(pid);
+	close(got[0]);
+	close(got[1]);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review M3 (test kernel): a receive check that refuses a carried
+ * descriptor (the place of mac_file_check_receive()) consumes nothing:
+ * the message stays queued and is received once the check admits it.
+ */
+ATF_TC(recv_refused_keeps_message);
+ATF_TC_HEAD(recv_refused_keeps_message, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(recv_refused_keeps_message, tc)
+{
+	char buf[16];
+	int P[2], pfd[2], got, on, off;
+	u_int nfds;
+
+	require_test_hooks();
+	pair(P);
+	ATF_REQUIRE(pipe(pfd) == 0);
+	ATF_REQUIRE(send_fds(P[0], "d", 1, &pfd[0], 1, 0) == 0);
+	on = 1;
+	off = 0;
+	ATF_REQUIRE(sysctlbyname("debug.chan.test_refuse_recv", NULL, NULL,
+	    &on, sizeof(on)) == 0);
+	ATF_CHECK_EQ(EACCES, fails(recv_fds(P[1], buf, sizeof(buf), &got, 1,
+	    NULL, NULL, 0)));
+	ATF_REQUIRE(sysctlbyname("debug.chan.test_refuse_recv", NULL, NULL,
+	    &off, sizeof(off)) == 0);
+	ATF_CHECK_EQ(1u, queued(P[1]));
+	ATF_REQUIRE(recv_fds(P[1], buf, sizeof(buf), &got, 1, NULL, &nfds,
+	    0) == 0);
+	ATF_CHECK_EQ(1u, nfds);
+	close(got);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review L2: a listener with a backlog of 0 admits one connection, as
+ * listen(2) does.
+ */
+ATF_TC_WITHOUT_HEAD(listen_backlog_zero_admits_one);
+ATF_TC_BODY(listen_backlog_zero_admits_one, tc)
+{
+	struct chan_info ci;
+	int L[2], c1, s1;
+
+	ATF_REQUIRE(chan_listen(L, 0, 0, 0) == 0);
+	c1 = chan_connect(L[1], 0);
+	ATF_REQUIRE_MSG(c1 >= 0, "connect: %s", strerror(errno));
+	ATF_CHECK_EQ(EAGAIN, fails(chan_connect(L[1], 0)));
+	s1 = chan_accept(L[0], 0, &ci);
+	ATF_CHECK(s1 >= 0);
+	close(s1);
+	close(c1);
+	close(L[0]);
+	close(L[1]);
+}
+
+/*
+ * Review L3: CHAN_CTL_SHUTDOWN on a listener, as shutdown(2) on a
+ * listening socket, wakes an accept that sleeps with ECONNABORTED; a
+ * connection pending before can still be accepted, later accepts give
+ * ECONNABORTED and new connections ECONNRESET.
+ */
+struct accepter {
+	int		listener;
+	int		error;
+	pthread_t	thr;
+};
+
+static void *
+accepter_main(void *arg)
+{
+	struct accepter *a = arg;
+	int fd;
+
+	fd = chan_accept(a->listener, 0, NULL);
+	a->error = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	return (NULL);
+}
+
+ATF_TC_WITHOUT_HEAD(listener_shutdown_wakes_accept);
+ATF_TC_BODY(listener_shutdown_wakes_accept, tc)
+{
+	struct chan_watch cw;
+	struct chan_info ci;
+	struct accepter a;
+	int L[2], c1, s1;
+
+	ATF_REQUIRE(chan_listen(L, 0, 0, 2) == 0);
+	chan_watch_start(&cw);
+	a.listener = L[0];
+	a.error = -1;
+	ATF_REQUIRE(pthread_create(&a.thr, NULL, accepter_main, &a) == 0);
+	(void)watch_any(&cw, 'a');
+	ATF_REQUIRE(chan_ctl(L[0], CHAN_CTL_SHUTDOWN, NULL) == 0);
+	ATF_REQUIRE(pthread_join(a.thr, NULL) == 0);
+	ATF_CHECK_EQ(ECONNABORTED, a.error);
+	chan_watch_stop(&cw);
+	ATF_CHECK_EQ(ECONNRESET, fails(chan_connect(L[1], 0)));
+	ATF_REQUIRE(chan_ctl(L[0], CHAN_CTL_INFO, &ci) == 0);
+	ATF_CHECK_EQ((uint32_t)CHAN_S_SHUTDOWN, ci.ci_state);
+	close(L[0]);
+	close(L[1]);
+
+	/* Pending before the shutdown: still accepted, then ECONNABORTED. */
+	ATF_REQUIRE(chan_listen(L, 0, 0, 2) == 0);
+	c1 = chan_connect(L[1], 0);
+	ATF_REQUIRE(c1 >= 0);
+	ATF_REQUIRE(chan_ctl(L[0], CHAN_CTL_SHUTDOWN, NULL) == 0);
+	s1 = chan_accept(L[0], 0, NULL);
+	ATF_CHECK(s1 >= 0);
+	ATF_CHECK_EQ(ECONNABORTED, fails(chan_accept(L[0], 0, NULL)));
+	close(s1);
+	close(c1);
+	close(L[0]);
+	close(L[1]);
+}
+
+/*
+ * Review L4: a cancel after CHAN_CTL_SHUTDOWN does not take its
+ * reservation from an account the shutdown already zeroed.
+ */
+ATF_TC_WITHOUT_HEAD(shutdown_then_cancel_accounting);
+ATF_TC_BODY(shutdown_then_cancel_accounting, tc)
+{
+	struct chan_msg m;
+	uint64_t token;
+	int P[2];
+
+	pair(P);
+	msg_init(&m, __DECONST(char *, "a"), 1, NULL, 0);
+	ATF_REQUIRE(chan_send(P[0], &m, CHAN_ASYNC_CALL, NULL) == 0);
+	token = m.cm_token;
+	ATF_CHECK(end_bytes(P[0]) > 0);
+	ATF_REQUIRE(chan_ctl(P[0], CHAN_CTL_SHUTDOWN, NULL) == 0);
+	ATF_CHECK_EQ(0u, end_bytes(P[0]));
+	ATF_REQUIRE(chan_ctl(P[0], CHAN_CTL_CANCEL, &token) == 0);
+	ATF_CHECK_EQ(0u, end_bytes(P[0]));
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review L6: O_ASYNC on an end, with an owner set (F_SETOWN), sends SIGIO
+ * when a message arrives, as on a socket; a listener refuses O_ASYNC.
+ */
+ATF_TC_WITHOUT_HEAD(sigio_on_message);
+ATF_TC_BODY(sigio_on_message, tc)
+{
+	struct timespec ts = { 30, 0 };
+	sigset_t set;
+	int P[2], L[2];
+
+	pair(P);
+	/*
+	 * SIGIO is ignored by default, and an ignored signal is discarded
+	 * even while blocked (kern.sig_discard_ign): catch it.
+	 */
+	catch_signal(SIGIO, false);
+	sigemptyset(&set);
+	sigaddset(&set, SIGIO);
+	ATF_REQUIRE(sigprocmask(SIG_BLOCK, &set, NULL) == 0);
+	ATF_REQUIRE(fcntl(P[1], F_SETOWN, getpid()) == 0);
+	ATF_CHECK_EQ(getpid(), fcntl(P[1], F_GETOWN));
+	ATF_REQUIRE(fcntl(P[1], F_SETFL, O_ASYNC) == 0);
+	ATF_CHECK((fcntl(P[1], F_GETFL) & O_ASYNC) != 0);
+	ATF_REQUIRE(send_str(P[0], "s") == 0);
+	ATF_CHECK_EQ(SIGIO, sigtimedwait(&set, NULL, &ts));
+	ATF_REQUIRE(chan_listen(L, 0, 0, 1) == 0);
+	ATF_CHECK_EQ(-1, fcntl(L[0], F_SETFL, O_ASYNC));
+	ATF_CHECK((fcntl(L[0], F_GETFL) & O_ASYNC) == 0);
+	close(L[0]);
+	close(L[1]);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review L7: CHAN_CLOEXEC (and CHAN_CLOFORK) on chan_recv(2) and
+ * chan_call(2) set close-on-exec on the descriptors a message delivers, as
+ * recvmsg(2)'s MSG_CMSG_CLOEXEC; without it they arrive without.
+ */
+ATF_TC_WITHOUT_HEAD(recv_cloexec);
+ATF_TC_BODY(recv_cloexec, tc)
+{
+	char buf[16];
+	int P[2], pfd[2], got;
+
+	pair(P);
+	ATF_REQUIRE(pipe(pfd) == 0);
+	ATF_REQUIRE(send_fds(P[0], "c", 1, &pfd[0], 1, 0) == 0);
+	ATF_REQUIRE(recv_fds(P[1], buf, sizeof(buf), &got, 1, NULL, NULL,
+	    CHAN_CLOEXEC) == 0);
+	ATF_CHECK((fcntl(got, F_GETFD) & FD_CLOEXEC) != 0);
+	close(got);
+	ATF_REQUIRE(send_fds(P[0], "c", 1, &pfd[0], 1, 0) == 0);
+	ATF_REQUIRE(recv_fds(P[1], buf, sizeof(buf), &got, 1, NULL, NULL,
+	    0) == 0);
+	ATF_CHECK((fcntl(got, F_GETFD) & FD_CLOEXEC) == 0);
+	close(got);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review L10: the reply struct of a chan_call(2) reports no receive flags
+ * (cm_flags 0), whatever the caller left there.
+ */
+ATF_TC_WITHOUT_HEAD(call_reply_flags_zero);
+ATF_TC_BODY(call_reply_flags_zero, tc)
+{
+	struct chan_watch cw;
+	struct chan_msg req, rep;
+	struct killer k;
+	char buf[64], rbuf[64];
+	uint64_t token;
+	int P[2];
+
+	pair(P);
+	catch_signal(SIGUSR1, false);
+	chan_watch_start(&cw);
+	call_init(&req, &rep, "f", rbuf, sizeof(rbuf));
+	killer_start(&k, &cw, SIGUSR1);
+	ATF_REQUIRE_EQ(EINTR, fails(chan_call(P[0], &req, &rep, 0, NULL)));
+	ATF_REQUIRE(pthread_join(k.thr, NULL) == 0);
+	token = take_request(P[1], buf, sizeof(buf), NULL);
+	ATF_REQUIRE(reply_to(P[1], token, "r") == 0);
+	rep.cm_flags = 0xdead;
+	ATF_CHECK_EQ(0, fails(chan_call(P[0], &req, &rep, CHAN_CALL_RESUME,
+	    NULL)));
+	ATF_CHECK_EQ(0u, rep.cm_flags);
+	chan_watch_stop(&cw);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * Review L8: kern.ipc.chan.recvspace refuses a bound above a socket
+ * buffer's (kern.ipc.maxsockbuf), so that no bound check can wrap.
+ */
+ATF_TC(recvspace_bounded_by_maxsockbuf);
+ATF_TC_HEAD(recvspace_bounded_by_maxsockbuf, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(recvspace_bounded_by_maxsockbuf, tc)
+{
+	u_long maxsb;
+	size_t len;
+	u_int v;
+
+	len = sizeof(maxsb);
+	ATF_REQUIRE(sysctlbyname("kern.ipc.maxsockbuf", &maxsb, &len, NULL,
+	    0) == 0);
+	v = maxsb < UINT_MAX ? (u_int)maxsb + 1 : UINT_MAX;
+	ATF_CHECK_EQ(EINVAL, fails(sysctlbyname("kern.ipc.chan.recvspace",
+	    NULL, NULL, &v, sizeof(v))));
+	v = UINT_MAX - 1;
+	ATF_CHECK_EQ(EINVAL, fails(sysctlbyname("kern.ipc.chan.recvspace",
+	    NULL, NULL, &v, sizeof(v))));
+}
+
+/*
+ * Review I1: a descriptor without limits is described as unlimited
+ * (CHAN_FD_RIGHTS_ALL); one limited to reading as exactly that.
+ */
+ATF_TC_WITHOUT_HEAD(fdinfo_unlimited_and_limited);
+ATF_TC_BODY(fdinfo_unlimited_and_limited, tc)
+{
+	struct chan_fdinfo info;
+	struct chan_msg m;
+	cap_rights_t r;
+	char buf[16];
+	int P[2], pfd[2], got;
+
+	pair(P);
+	ATF_REQUIRE(pipe(pfd) == 0);
+	ATF_REQUIRE(send_fds(P[0], "u", 1, &pfd[0], 1, 0) == 0);
+	msg_init(&m, buf, sizeof(buf), &got, 1);
+	m.cm_fdinfo = &info;
+	ATF_REQUIRE(chan_recv(P[1], &m, 0, NULL) == 0);
+	ATF_CHECK((info.rights & CHAN_FD_RIGHTS_ALL) != 0);
+	ATF_CHECK((info.rights & CHAN_FD_RIGHTS_EXACT) == 0);
+	close(got);
+	cap_rights_init(&r, CAP_READ);
+	ATF_REQUIRE(cap_rights_limit(pfd[0], &r) == 0);
+	ATF_REQUIRE(send_fds(P[0], "l", 1, &pfd[0], 1, 0) == 0);
+	msg_init(&m, buf, sizeof(buf), &got, 1);
+	m.cm_fdinfo = &info;
+	ATF_REQUIRE(chan_recv(P[1], &m, 0, NULL) == 0);
+	ATF_CHECK_EQ(CHAN_FD_RIGHT_READ | CHAN_FD_RIGHTS_EXACT, info.rights);
+	close(got);
+	close(P[0]);
+	close(P[1]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, r1_fifo_with_descriptors);
@@ -2401,7 +3199,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, call_siglongjmp_thread_exit);
 	ATF_TP_ADD_TC(tp, call_timeout_late_reply_discarded);
 	ATF_TP_ADD_TC(tp, call_oversized_reply_resume);
-	ATF_TP_ADD_TC(tp, call_reply_charge_enobufs);
 	ATF_TP_ADD_TC(tp, async_calls_reserve);
 	ATF_TP_ADD_TC(tp, charge_fd_needs_bootstrap);
 	ATF_TP_ADD_TC(tp, bound_reserved_enobufs);
@@ -2418,5 +3215,23 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, deadline_rules);
 	ATF_TP_ADD_TC(tp, no_wakeup_without_sleeper);
 	ATF_TP_ADD_TC(tp, procstat_files);
+	ATF_TP_ADD_TC(tp, call_parked_bounded_by_end);
+	ATF_TP_ADD_TC(tp, call_own_bound_full_eagain);
+	ATF_TP_ADD_TC(tp, call_parked_reply_enobufs);
+	ATF_TP_ADD_TC(tp, move_closes_knote);
+	ATF_TP_ADD_TC(tp, move_closes_lock);
+	ATF_TP_ADD_TC(tp, move_closes_mqueue);
+	ATF_TP_ADD_TC(tp, revoke_parked_reply_not_delivered);
+	ATF_TP_ADD_TC(tp, revoke_peer_sees_gone);
+	ATF_TP_ADD_TC(tp, recv_emfile_keeps_message);
+	ATF_TP_ADD_TC(tp, recv_refused_keeps_message);
+	ATF_TP_ADD_TC(tp, listen_backlog_zero_admits_one);
+	ATF_TP_ADD_TC(tp, listener_shutdown_wakes_accept);
+	ATF_TP_ADD_TC(tp, shutdown_then_cancel_accounting);
+	ATF_TP_ADD_TC(tp, sigio_on_message);
+	ATF_TP_ADD_TC(tp, recv_cloexec);
+	ATF_TP_ADD_TC(tp, call_reply_flags_zero);
+	ATF_TP_ADD_TC(tp, recvspace_bounded_by_maxsockbuf);
+	ATF_TP_ADD_TC(tp, fdinfo_unlimited_and_limited);
 	return (atf_no_error());
 }

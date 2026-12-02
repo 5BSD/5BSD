@@ -25,7 +25,12 @@
 #define	CHAN_MAX_MSG		14336	/* payload bytes of one message */
 #define	CHAN_MAX_FDS		32	/* descriptors of one message */
 
-/* Descriptor flags: chan_pair(2), chan_listen(2), chan_connect(2), chan_accept(2). */
+/*
+ * Descriptor flags: chan_pair(2), chan_listen(2), chan_connect(2),
+ * chan_accept(2); CHAN_CLOEXEC and CHAN_CLOFORK also for chan_recv(2) and
+ * chan_call(2), for the descriptors a message delivers (as recvmsg(2)'s
+ * MSG_CMSG_CLOEXEC).
+ */
 #define	CHAN_CLOEXEC		0x00000001
 #define	CHAN_CLOFORK		0x00000002
 #define	CHAN_NONBLOCK		0x00000004

@@ -27,5 +27,6 @@ options 	DQ_TEST_OPEN		# dq(4) test access: never published
 options 	MAC_CAPABILITY_TEST_PERMISSIVE	# test issuers: never published
 options 	DQ_FAULT_INJECTION	# dq(4) fault knobs: never published
 options 	FFS_TEST_HOOKS		# ffs(4) resume hold: never published
+options 	CHAN_TEST_HOOKS		# channel(4) revoke, receive refusal: never published
 options 	CAPPROTECT_TEST_ALLOW_TRACED	# shield a traced process: never published
 options 	CAPABILITY_BROKER_TEST_PERMISSIVE	# exec guard switch: never published
