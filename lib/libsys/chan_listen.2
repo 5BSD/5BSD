@@ -1,0 +1,170 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 2, 2026
+.Dt CHAN_LISTEN 2
+.Os
+.Sh NAME
+.Nm chan_listen ,
+.Nm chan_connect ,
+.Nm chan_accept
+.Nd make channel connections on demand
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/channel.h
+.Ft int
+.Fn chan_listen "int fds[2]" "int flags" "uint64_t cookie" "int backlog"
+.Ft int
+.Fn chan_connect "int connector" "int flags"
+.Ft int
+.Fn chan_accept "int listener" "int flags" "struct chan_info *peer"
+.Sh DESCRIPTION
+The
+.Fn chan_listen
+system call creates a listener and its connector
+.Pq Xr channel 4
+and stores their descriptors in
+.Fa fds[0]
+and
+.Fa fds[1] .
+.Fa cookie
+is reported by every end the listener makes
+.Pq Va ci_cookie .
+At most
+.Fa backlog
+connections wait for
+.Fn chan_accept ;
+a negative or larger value means
+.Va kern.ipc.somaxconn ,
+as for
+.Xr listen 2 .
+The listener goes away at its last close: its unaccepted connections are
+closed, and connecting fails from then on.
+.Pp
+The
+.Fn chan_connect
+system call makes a new pair of ends through
+.Fa connector
+and returns the descriptor of one; the other waits on the listener.
+Both ends are charged to the caller
+.Pq Sx Bounds and charges No in Xr channel 4 .
+When the listener's backlog is full,
+.Fn chan_connect
+fails with
+.Er EAGAIN ,
+or, with
+.Dv CHAN_WAIT
+in
+.Fa flags ,
+waits for room, whether or not
+.Fa connector
+is non-blocking.
+A blocking
+.Fa connector
+without
+.Dv CHAN_WAIT
+also fails with
+.Er EAGAIN
+at once, as a
+.Xr unix 4
+connect never waits on a full backlog: only
+.Dv CHAN_WAIT
+makes it wait.
+A connection whose end is closed before it is accepted is removed.
+.Pp
+The
+.Fn chan_accept
+system call takes the oldest waiting connection of
+.Fa listener
+and returns its descriptor; with no connection it waits, or fails with
+.Er EAGAIN
+if
+.Fa listener
+is non-blocking and
+.Dv CHAN_WAIT
+is not given.
+If
+.Fa peer
+is not
+.Dv NULL ,
+it receives the description of the new end
+.Pq Vt struct chan_info , see Xr chan_ctl 2 ,
+whose
+.Va ci_peer
+names the process that connected.
+.Pp
+.Fa flags
+of each call takes
+.Dv CHAN_CLOEXEC ,
+.Dv CHAN_CLOFORK
+and
+.Dv CHAN_NONBLOCK
+for the descriptors it returns
+.Pq Xr chan_pair 2 ;
+.Fn chan_connect
+and
+.Fn chan_accept
+also take
+.Dv CHAN_WAIT .
+Any other bit is refused.
+.Sh RETURN VALUES
+.Fn chan_listen
+returns 0 on success.
+.Fn chan_connect
+and
+.Fn chan_accept
+return a descriptor.
+Otherwise \-1 is returned and
+.Va errno
+is set.
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa flags
+has an unknown bit, or
+.Fa connector
+or
+.Fa listener
+is a channel descriptor of another kind.
+.It Bq Er EBADF
+The descriptor is not open.
+.It Bq Er ENOTCAPABLE
+.Fa connector
+lacks
+.Dv CAP_CONNECT ,
+or
+.Fa listener
+.Dv CAP_ACCEPT .
+.It Bq Er ECONNRESET
+The listener is closed.
+.It Bq Er EAGAIN
+The backlog is full and
+.Dv CHAN_WAIT
+is not given, or no connection waits on a non-blocking listener
+without
+.Dv CHAN_WAIT .
+.It Bq Er EINTR
+A signal interrupted the wait.
+.It Bq Er ENOBUFS
+The caller's
+.Dv RLIMIT_SBSIZE
+does not hold two more bounds.
+.It Bq Er EMFILE
+The process has too many open descriptors.
+.It Bq Er EFAULT
+.Fa fds
+or
+.Fa peer
+points outside the process's address space.
+.El
+.Sh SEE ALSO
+.Xr chan_ctl 2 ,
+.Xr chan_pair 2 ,
+.Xr chan_send 2 ,
+.Xr listen 2 ,
+.Xr channel 4
+.Sh HISTORY
+These system calls first appeared in 5BSD.

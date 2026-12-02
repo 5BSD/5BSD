@@ -55,6 +55,8 @@ struct auditinfo;
 struct auditinfo_addr;
 struct bpf_d;
 struct cdev;
+struct chan_end;
+struct chanlistener;
 struct componentname;
 struct devfs_dirent;
 struct file;
@@ -114,6 +116,84 @@ void	mac_bpfdesc_create(struct ucred *cred, struct bpf_d *d);
 void	mac_bpfdesc_create_mbuf(struct bpf_d *d, struct mbuf *m);
 void	mac_bpfdesc_destroy(struct bpf_d *);
 void	mac_bpfdesc_init(struct bpf_d *);
+
+/*
+ * channel(4).  Each check is called with no channel lock held and sits
+ * behind the per-hook fast path: unused, it costs a load and a branch.
+ */
+void	mac_chan_init(struct chan_end *ce);
+void	mac_chan_destroy(struct chan_end *ce);
+int	mac_chan_check_create_impl(struct ucred *cred);
+#ifdef MAC
+extern bool mac_chan_check_create_fp_flag;
+#else
+#define mac_chan_check_create_fp_flag false
+#endif
+static inline int
+mac_chan_check_create(struct ucred *cred)
+{
+
+	if (__predict_false(mac_chan_check_create_fp_flag))
+		return (mac_chan_check_create_impl(cred));
+	return (0);
+}
+int	mac_chan_check_connect_impl(struct ucred *cred, struct chanlistener *cl);
+#ifdef MAC
+extern bool mac_chan_check_connect_fp_flag;
+#else
+#define mac_chan_check_connect_fp_flag false
+#endif
+static inline int
+mac_chan_check_connect(struct ucred *cred, struct chanlistener *cl)
+{
+
+	if (__predict_false(mac_chan_check_connect_fp_flag))
+		return (mac_chan_check_connect_impl(cred, cl));
+	return (0);
+}
+int	mac_chan_check_accept_impl(struct ucred *cred, struct chanlistener *cl);
+#ifdef MAC
+extern bool mac_chan_check_accept_fp_flag;
+#else
+#define mac_chan_check_accept_fp_flag false
+#endif
+static inline int
+mac_chan_check_accept(struct ucred *cred, struct chanlistener *cl)
+{
+
+	if (__predict_false(mac_chan_check_accept_fp_flag))
+		return (mac_chan_check_accept_impl(cred, cl));
+	return (0);
+}
+int	mac_chan_check_send_impl(struct ucred *cred, struct chan_end *ce,
+	    u_int nfds);
+#ifdef MAC
+extern bool mac_chan_check_send_fp_flag;
+#else
+#define mac_chan_check_send_fp_flag false
+#endif
+static inline int
+mac_chan_check_send(struct ucred *cred, struct chan_end *ce, u_int nfds)
+{
+
+	if (__predict_false(mac_chan_check_send_fp_flag))
+		return (mac_chan_check_send_impl(cred, ce, nfds));
+	return (0);
+}
+int	mac_chan_check_recv_impl(struct ucred *cred, struct chan_end *ce);
+#ifdef MAC
+extern bool mac_chan_check_recv_fp_flag;
+#else
+#define mac_chan_check_recv_fp_flag false
+#endif
+static inline int
+mac_chan_check_recv(struct ucred *cred, struct chan_end *ce)
+{
+
+	if (__predict_false(mac_chan_check_recv_fp_flag))
+		return (mac_chan_check_recv_impl(cred, ce));
+	return (0);
+}
 
 void	mac_cred_associate_nfsd(struct ucred *cred);
 int	mac_cred_check_setaudit(struct ucred *cred, struct auditinfo *ai);

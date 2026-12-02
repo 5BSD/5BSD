@@ -129,6 +129,111 @@
       }
     ]
   },
+  "chan_check_accept": {
+    "result": "int",
+    "arguments": [
+      {
+        "name": "cred",
+        "type": "struct ucred *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "cl",
+        "type": "struct chanlistener *",
+        "encoding": "pointer"
+      }
+    ]
+  },
+  "chan_check_connect": {
+    "result": "int",
+    "arguments": [
+      {
+        "name": "cred",
+        "type": "struct ucred *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "cl",
+        "type": "struct chanlistener *",
+        "encoding": "pointer"
+      }
+    ]
+  },
+  "chan_check_create": {
+    "result": "int",
+    "arguments": [
+      {
+        "name": "cred",
+        "type": "struct ucred *",
+        "encoding": "pointer"
+      }
+    ]
+  },
+  "chan_check_recv": {
+    "result": "int",
+    "arguments": [
+      {
+        "name": "cred",
+        "type": "struct ucred *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "ce",
+        "type": "struct chan_end *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "celabel",
+        "type": "struct label *",
+        "encoding": "pointer"
+      }
+    ]
+  },
+  "chan_check_send": {
+    "result": "int",
+    "arguments": [
+      {
+        "name": "cred",
+        "type": "struct ucred *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "ce",
+        "type": "struct chan_end *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "celabel",
+        "type": "struct label *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "nfds",
+        "type": "u_int",
+        "encoding": "scalar"
+      }
+    ]
+  },
+  "chan_destroy_label": {
+    "result": "void",
+    "arguments": [
+      {
+        "name": "label",
+        "type": "struct label *",
+        "encoding": "pointer"
+      }
+    ]
+  },
+  "chan_init_label": {
+    "result": "void",
+    "arguments": [
+      {
+        "name": "label",
+        "type": "struct label *",
+        "encoding": "pointer"
+      }
+    ]
+  },
   "cred_associate_nfsd": {
     "result": "void",
     "arguments": [

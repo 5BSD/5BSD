@@ -1,0 +1,2773 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Kory Heard
+ */
+
+/*
+ * Channels (channel(4); channel-ipc-promotion.md 5.1-5.5, 5.8): pairs of
+ * message ends, listeners and connectors, all DTYPE_CHANNEL descriptors.
+ *
+ * An end's queue holds the messages its peer sent: events, requests and
+ * the replies to asynchronous calls.  A send inserts into the peer's queue
+ * under the pair's mutex, so one lock and one queue per direction keep
+ * FIFO order.  Replies to chan_call(2) never enter a queue: they go to the
+ * call record of the thread that waits for them (5.4).  Each end's queue
+ * is bounded by kern.ipc.chan.recvspace bytes of charge, reserved with
+ * chgsbsize() against the RLIMIT_SBSIZE of the credential that created the
+ * end, as soreserve() does; an empty queue always takes one message.
+ *
+ * Locks: a pair's cp_mtx covers both ends; a listener's cl_mtx covers its
+ * pending connections; neither is ever held with the other, nor with any
+ * other pair's.  A send takes the sender's descriptor table lock and then
+ * cp_mtx (FILEDESC_XLOCK -> cp_mtx), never the reverse.  MAC Framework hooks
+ * run with neither held; a policy that revokes an end from under its own
+ * locks calls chan_end_revoke(), which takes cp_mtx only (policy -> cp_mtx).
+ *
+ * Wakeups go only to sleepers: a receiver sets CE_RCVWAIT on its own end
+ * and a sender CE_SNDWAIT on the peer before sleeping; the side that makes
+ * the change calls wakeup() only when the flag is set.  selwakeup() and
+ * knotes are cheap with no waiters and are always posted.
+ *
+ * Messages are freed by the thread that detaches them, with no lock held.
+ * A carried descriptor whose last close frees another end's queue hands
+ * that queue to the outermost free on the same thread (td_chan_defer), so
+ * a chain of ends sent over each other is freed iteratively.
+ */
+
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/capsicum.h>
+#include <sys/cap_authority.h>
+#include <sys/channel.h>
+#include <sys/channelvar.h>
+#include <sys/event.h>
+#include <sys/fcntl.h>
+#include <sys/file.h>
+#include <sys/filedesc.h>
+#include <sys/filio.h>
+#include <sys/jail.h>
+#include <sys/kernel.h>
+#include <sys/limits.h>
+#include <sys/lock.h>
+#include <sys/malloc.h>
+#include <sys/mutex.h>
+#include <sys/poll.h>
+#include <sys/proc.h>
+#include <sys/refcount.h>
+#include <sys/resourcevar.h>
+#include <sys/sdt.h>
+#include <sys/selinfo.h>
+#include <sys/socket.h>
+#include <sys/socketvar.h>
+#include <sys/stat.h>
+#include <sys/sx.h>
+#include <sys/sysctl.h>
+#include <sys/sysent.h>
+#include <sys/syscallsubr.h>
+#include <sys/sysproto.h>
+#include <sys/ucred.h>
+#include <sys/user.h>
+
+#include <net/vnet.h>
+
+#include <bsm/audit_token.h>
+#include <security/audit/audit.h>
+#include <security/mac/mac_framework.h>
+
+static MALLOC_DEFINE(M_CHANNEL, "channel", "channel ends and messages");
+
+SDT_PROVIDER_DEFINE(chan);
+/* An end was made: end id, peer id, cookie (0 for a pair). */
+SDT_PROBE_DEFINE3(chan, , , create, "uint64_t", "uint64_t", "uint64_t");
+/* A connection was queued on a listener: listener id, client end id. */
+SDT_PROBE_DEFINE2(chan, , , connect, "uint64_t", "uint64_t");
+/* A connection was accepted: listener id, server end id. */
+SDT_PROBE_DEFINE2(chan, , , accept, "uint64_t", "uint64_t");
+/* A message entered a queue: sending end, kind, length, descriptors. */
+SDT_PROBE_DEFINE4(chan, , , send, "uint64_t", "u_int", "size_t", "u_int");
+/* A message left a queue to its receiver: end, kind, length, descriptors. */
+SDT_PROBE_DEFINE4(chan, , , recv, "uint64_t", "u_int", "size_t", "u_int");
+/* A chan_call(2) committed its request: end, token. */
+SDT_PROBE_DEFINE2(chan, , , call__start, "uint64_t", "uint64_t");
+/* A chan_call(2) resumed a parked record: end, token. */
+SDT_PROBE_DEFINE2(chan, , , call__resume, "uint64_t", "uint64_t");
+/* A chan_call(2) left the kernel: end, token, errno. */
+SDT_PROBE_DEFINE3(chan, , , call__done, "uint64_t", "uint64_t", "int");
+/* A reply found no record to take it: end it was sent to, token. */
+SDT_PROBE_DEFINE2(chan, , , reply__discard, "uint64_t", "uint64_t");
+/*
+ * A thread goes to sleep, and is back: end (a listener's id for accept
+ * and connect), kind: 'r' receive, 's' send room, 'c' call reply,
+ * 'a' accept, 'n' connect room.
+ */
+SDT_PROBE_DEFINE2(chan, , , wait__start, "uint64_t", "int");
+SDT_PROBE_DEFINE3(chan, , , wait__done, "uint64_t", "int", "int");
+/* An end's peer went away: the end that sees it. */
+SDT_PROBE_DEFINE1(chan, , , peer__close, "uint64_t");
+SDT_PROBE_DEFINE1(chan, , , shutdown, "uint64_t");
+SDT_PROBE_DEFINE1(chan, , , revoke, "uint64_t");
+/* A queue was handed to the outermost free on this thread: messages. */
+SDT_PROBE_DEFINE1(chan, , , free__defer, "u_int");
+/* An end's last reference is gone: end id. */
+SDT_PROBE_DEFINE1(chan, , , end__free, "uint64_t");
+
+/*
+ * The charge of a message: what it pins, header and descriptor slots,
+ * payload and each carried file (5.3).
+ */
+#define	CHAN_KMSG_SIZE(len, nfds)					\
+	(sizeof(struct chan_kmsg) + (nfds) * sizeof(struct chan_kfd) + (len))
+#define	CHAN_KMSG_CHARGE(len, nfds)					\
+	(CHAN_KMSG_SIZE(len, nfds) + (nfds) * sizeof(struct file))
+#define	CHAN_MAX_CHARGE	CHAN_KMSG_CHARGE(CHAN_MAX_MSG, CHAN_MAX_FDS)
+
+/*
+ * Each end's bound, in bytes of charge.  The default is unix(4)'s
+ * SOCK_SEQPACKET receive space (net.local.seqpacket.recvspace); the
+ * smallest accepted value holds one message of the largest charge.
+ */
+static u_int chan_recvspace = 64 * 1024;
+
+static int
+sysctl_chan_recvspace(SYSCTL_HANDLER_ARGS)
+{
+	u_int val;
+	int error;
+
+	val = chan_recvspace;
+	error = sysctl_handle_int(oidp, &val, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (val < CHAN_MAX_CHARGE)
+		return (EINVAL);
+	chan_recvspace = val;
+	return (0);
+}
+
+SYSCTL_DECL(_kern_ipc);
+static SYSCTL_NODE(_kern_ipc, OID_AUTO, chan, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "channel(4)");
+SYSCTL_PROC(_kern_ipc_chan, OID_AUTO, recvspace,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    sysctl_chan_recvspace, "IU",
+    "Bound of each channel end's queue, in bytes of charge");
+SYSCTL_UINT(_kern_ipc_chan, OID_AUTO, max_charge, CTLFLAG_RD,
+    SYSCTL_NULL_UINT_PTR, CHAN_MAX_CHARGE,
+    "Charge of the largest message (kern.ipc.chan.recvspace minimum)");
+
+/* End and listener ids, never reused. */
+static uint64_t chan_next_id;
+
+static fo_rdwr_t	chan_read;
+static fo_rdwr_t	chan_write;
+static fo_ioctl_t	chan_ioctl;
+static fo_poll_t	chan_end_poll;
+static fo_poll_t	chan_listener_poll;
+static fo_poll_t	chan_connector_poll;
+static fo_kqfilter_t	chan_end_kqfilter;
+static fo_kqfilter_t	chan_listener_kqfilter;
+static fo_kqfilter_t	chan_connector_kqfilter;
+static fo_stat_t	chan_stat;
+static fo_close_t	chan_end_fo_close;
+static fo_close_t	chan_listener_fo_close;
+static fo_close_t	chan_connector_fo_close;
+static fo_fill_kinfo_t	chan_fill_kinfo;
+
+#define	CHAN_FILEOPS(poll, kqfilter, close) {				\
+	.fo_read = chan_read,						\
+	.fo_write = chan_write,						\
+	.fo_truncate = invfo_truncate,					\
+	.fo_ioctl = chan_ioctl,						\
+	.fo_poll = (poll),						\
+	.fo_kqfilter = (kqfilter),					\
+	.fo_stat = chan_stat,						\
+	.fo_close = (close),						\
+	.fo_chmod = invfo_chmod,					\
+	.fo_chown = invfo_chown,					\
+	.fo_sendfile = invfo_sendfile,					\
+	.fo_fill_kinfo = chan_fill_kinfo,				\
+	.fo_cmp = file_kcmp_generic,					\
+	.fo_flags = DFLAG_PASSABLE,					\
+}
+
+/* Three kinds of DTYPE_CHANNEL file, told apart by their operations. */
+static const struct fileops chan_end_ops =
+    CHAN_FILEOPS(chan_end_poll, chan_end_kqfilter, chan_end_fo_close);
+static const struct fileops chan_listener_ops =
+    CHAN_FILEOPS(chan_listener_poll, chan_listener_kqfilter,
+    chan_listener_fo_close);
+static const struct fileops chan_connector_ops =
+    CHAN_FILEOPS(chan_connector_poll, chan_connector_kqfilter,
+    chan_connector_fo_close);
+
+static void	chan_msgq_free(struct thread *td, struct chan_msgq *q);
+static void	chan_end_release(struct thread *td, struct chan_end *ce);
+static void	chan_pending_drop(struct thread *td, struct chanpair *cp);
+static void	chan_listener_rele(struct chanlistener *cl);
+static void	chan_call_free(struct chan_call *cc);
+
+/*
+ * Stamps.
+ */
+
+/* What the kernel records of the sender of a message, or of a creator. */
+static void
+chan_stamp_fill(struct thread *td, uint64_t end, struct chan_stamp *st)
+{
+	struct proc *p;
+
+	p = td->td_proc;
+	memset(st, 0, sizeof(*st));
+	st->cs_end = end;
+	audit_token_fill(td, &st->cs_token);
+	PROC_LOCK(p);
+	audit_token_responsible(p, &st->cs_responsible);
+	cap_authority_stamp_locked(p, &st->cs_authority);
+	PROC_UNLOCK(p);
+	st->cs_abi = SV_PROC_ABI(p);
+}
+
+/*
+ * Deadlines (5.2).  An absolute CLOCK_MONOTONIC time; both it and
+ * sbinuptime() count from boot.  A time already past still makes a wait
+ * end at once; one beyond what sbintime_t holds is the latest it can.
+ */
+static int
+chan_deadline(const struct timespec *uts, int flags, struct file *fp,
+    bool *waitp, sbintime_t *sbtp)
+{
+	struct timespec ts;
+	int error;
+
+	*waitp = (flags & CHAN_WAIT) != 0 || (fp->f_flag & FNONBLOCK) == 0;
+	*sbtp = 0;
+	if (uts == NULL)
+		return (0);
+	/* A deadline with no wait is malformed (today's rule). */
+	if (!*waitp)
+		return (EINVAL);
+	error = copyin(uts, &ts, sizeof(ts));
+	if (error != 0)
+		return (error);
+	if (ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000)
+		return (EINVAL);
+	if (ts.tv_sec < 0)
+		*sbtp = 1;
+	else {
+		*sbtp = tstosbt_sat(ts);
+		if (*sbtp == 0)
+			*sbtp = 1;	/* 0 would mean "none" to msleep_sbt() */
+	}
+	return (0);
+}
+
+/*
+ * One sleep under cp_mtx (or cl_mtx) for a change on chan, bounded by the
+ * absolute deadline sbt (0: none).  Signals interrupt it: ERESTART for an
+ * SA_RESTART handler, which re-runs the call with the same arguments and
+ * so the same deadline.  The timeout is ETIMEDOUT.
+ */
+static int
+chan_sleep(void *chan, struct mtx *mtx, const char *wmesg, sbintime_t sbt,
+    uint64_t id, int kind)
+{
+	int error;
+
+	if (sbt != 0 && sbt <= sbinuptime())
+		return (ETIMEDOUT);
+	SDT_PROBE2(chan, , , wait__start, id, kind);
+	error = msleep_sbt(chan, mtx, PSOCK | PCATCH, wmesg, sbt, 0,
+	    sbt != 0 ? C_ABSOLUTE : 0);
+	SDT_PROBE3(chan, , , wait__done, id, kind, error);
+	if (error == EWOULDBLOCK)
+		error = ETIMEDOUT;
+	return (error);
+}
+
+/*
+ * Messages.
+ */
+
+static struct chan_kmsg *
+chan_kmsg_alloc(size_t len, u_int nfds)
+{
+	struct chan_kmsg *km;
+
+	km = malloc(CHAN_KMSG_SIZE(len, nfds), M_CHANNEL, M_WAITOK | M_ZERO);
+	km->km_len = len;
+	km->km_data = (char *)&km->km_fds[nfds];
+	km->km_charge = CHAN_KMSG_CHARGE(len, nfds);
+	return (km);
+}
+
+/*
+ * Free one message: drop the files it still carries.  A carried end whose
+ * last reference goes here frees its own queue through chan_msgq_free(),
+ * which appends it to this thread's outermost free.
+ */
+static void
+chan_kmsg_free(struct thread *td, struct chan_kmsg *km)
+{
+	struct chan_kfd *kf;
+	u_int i;
+
+	for (i = 0; i < km->km_nfds; i++) {
+		kf = &km->km_fds[i];
+		filecaps_free(&kf->kf_caps);
+		if (kf->kf_fp != NULL)
+			fdrop(kf->kf_fp, td);
+	}
+	free(km, M_CHANNEL);
+}
+
+static void
+chan_msgq_free(struct thread *td, struct chan_msgq *q)
+{
+	struct chan_msgq local;
+	struct chan_kmsg *km;
+	u_int n;
+
+	if (STAILQ_EMPTY(q))
+		return;
+	if (td->td_chan_defer != NULL) {
+		n = 0;
+		STAILQ_FOREACH(km, q, km_link)
+			n++;
+		SDT_PROBE1(chan, , , free__defer, n);
+		STAILQ_CONCAT(td->td_chan_defer, q);
+		return;
+	}
+	STAILQ_INIT(&local);
+	STAILQ_CONCAT(&local, q);
+	td->td_chan_defer = &local;
+	while ((km = STAILQ_FIRST(&local)) != NULL) {
+		STAILQ_REMOVE_HEAD(&local, km_link);
+		chan_kmsg_free(td, km);
+	}
+	td->td_chan_defer = NULL;
+}
+
+static void
+chan_kmsg_free1(struct thread *td, struct chan_kmsg *km)
+{
+	struct chan_msgq q;
+
+	if (km == NULL)
+		return;
+	STAILQ_INIT(&q);
+	STAILQ_INSERT_TAIL(&q, km, km_link);
+	chan_msgq_free(td, &q);
+}
+
+/*
+ * Pairs and ends.
+ */
+
+static void
+chan_pair_rele(struct chanpair *cp)
+{
+	struct chanlistener *cl;
+	int i;
+
+	if (!refcount_release(&cp->cp_refs))
+		return;
+	for (i = 0; i < 2; i++) {
+		KASSERT(STAILQ_EMPTY(&cp->cp_end[i].ce_rcvq),
+		    ("chan_pair_rele: end %d queue not empty", i));
+		KASSERT(LIST_EMPTY(&cp->cp_end[i].ce_calls),
+		    ("chan_pair_rele: end %d has call records", i));
+		knlist_destroy(&cp->cp_end[i].ce_sel.si_note);
+	}
+	mtx_destroy(&cp->cp_mtx);
+	cl = cp->cp_listener;
+	free(cp, M_CHANNEL);
+	if (cl != NULL)
+		chan_listener_rele(cl);
+}
+
+/*
+ * Make a pair whose ends are charged to cred, with its RLIMIT_SBSIZE rlim:
+ * each end's bound is reserved with chgsbsize(), as soreserve() does
+ * (ENOBUFS over the limit, as socketpair(2)).  Both ends' creator stamp
+ * is the calling thread's.
+ */
+static int
+chan_pair_alloc(struct thread *td, struct ucred *cred, rlim_t rlim,
+    struct chanlistener *cl, struct chanpair **cpp)
+{
+	struct chanpair *cp;
+	struct chan_end *ce;
+	u_int hiwat;
+	int error, i;
+
+	hiwat = atomic_load_int(&chan_recvspace);
+	cp = malloc(sizeof(*cp), M_CHANNEL, M_WAITOK | M_ZERO);
+	mtx_init(&cp->cp_mtx, "chanpair", NULL, MTX_DEF);
+	refcount_init(&cp->cp_refs, 2);
+	for (i = 0; i < 2; i++) {
+		ce = &cp->cp_end[i];
+		ce->ce_pair = cp;
+		ce->ce_peer = &cp->cp_end[1 - i];
+		STAILQ_INIT(&ce->ce_rcvq);
+		LIST_INIT(&ce->ce_calls);
+		ce->ce_rcv_hiwat = hiwat;
+		ce->ce_id = atomic_fetchadd_64(&chan_next_id, 1) + 1;
+		knlist_init_mtx(&ce->ce_sel.si_note, &cp->cp_mtx);
+	}
+	for (i = 0; i < 2; i++) {
+		ce = &cp->cp_end[i];
+		if (!chgsbsize(cred->cr_uidinfo, &ce->ce_sbsize, hiwat, rlim)) {
+			error = ENOBUFS;
+			goto fail;
+		}
+		ce->ce_charge = crhold(cred);
+		ce->ce_rlim = rlim;
+		chan_stamp_fill(td, ce->ce_id, &ce->ce_creator);
+#ifdef MAC
+		mac_chan_init(ce);
+#endif
+	}
+	if (cl != NULL) {
+		refcount_acquire(&cl->cl_refs);
+		cp->cp_listener = cl;
+		cp->cp_end[0].ce_cookie = cp->cp_end[1].ce_cookie =
+		    cl->cl_cookie;
+	}
+	*cpp = cp;
+	SDT_PROBE3(chan, , , create, cp->cp_end[0].ce_id, cp->cp_end[1].ce_id,
+	    cp->cp_end[0].ce_cookie);
+	return (0);
+
+fail:
+	for (i = 0; i < 2; i++) {
+		ce = &cp->cp_end[i];
+		if (ce->ce_sbsize != 0)
+			(void)chgsbsize(cred->cr_uidinfo, &ce->ce_sbsize, 0,
+			    RLIM_INFINITY);
+		if (ce->ce_charge != NULL)
+			crfree(ce->ce_charge);
+#ifdef MAC
+		if (ce->ce_charge != NULL)
+			mac_chan_destroy(ce);
+#endif
+		knlist_destroy(&ce->ce_sel.si_note);
+	}
+	mtx_destroy(&cp->cp_mtx);
+	free(cp, M_CHANNEL);
+	return (error);
+}
+
+/*
+ * Wake every thread of ce's holders that waits on the pair: receivers of
+ * ce, its own sends waiting for room in its peer (CE_SNDWAIT on the peer)
+ * and its async requests waiting for room in ce, and its callers.  Called
+ * when ce or its peer dies, is shut down or revoked.
+ */
+static void
+chan_end_wake_locked(struct chan_end *ce)
+{
+	struct chan_end *peer = ce->ce_peer;
+	struct chan_call *cc;
+
+	mtx_assert(&ce->ce_pair->cp_mtx, MA_OWNED);
+	if ((ce->ce_flags & (CE_RCVWAIT | CE_SNDWAIT)) != 0) {
+		ce->ce_flags &= ~(CE_RCVWAIT | CE_SNDWAIT);
+		wakeup(&ce->ce_rcvq);
+		wakeup(&ce->ce_rcv_hiwat);
+	}
+	if ((peer->ce_flags & CE_SNDWAIT) != 0) {
+		peer->ce_flags &= ~CE_SNDWAIT;
+		wakeup(&peer->ce_rcv_hiwat);
+	}
+	/* Callers waiting on ce's records for replies from its peer. */
+	LIST_FOREACH(cc, &ce->ce_calls, cc_elink)
+		if (cc->cc_state == CC_WAITING)
+			wakeup(cc);
+	selwakeuppri(&ce->ce_sel, PSOCK);
+	KNOTE_LOCKED(&ce->ce_sel.si_note, 0);
+}
+
+/*
+ * The end can carry nothing more: refused with ECONNRESET (EPERM when
+ * revoked) for send and call, and for receive once its queue is empty.
+ */
+static int
+chan_end_dead_error(const struct chan_end *ce)
+{
+	if ((ce->ce_flags & CE_REVOKED) != 0)
+		return (EPERM);
+	if ((ce->ce_flags & (CE_PEER_CLOSED | CE_SHUTDOWN)) != 0)
+		return (ECONNRESET);
+	return (0);
+}
+
+/*
+ * Detach ce's state for freeing: its queue and the replies of its call
+ * records.  Records owned by a thread are left on that thread's list,
+ * marked CC_DEAD, holding the pair; async records are freed here.
+ */
+static void
+chan_end_detach_locked(struct chan_end *ce, struct chan_msgq *freeq,
+    struct chan_calls *freecalls)
+{
+	struct chan_call *cc, *tcc;
+
+	mtx_assert(&ce->ce_pair->cp_mtx, MA_OWNED);
+	STAILQ_CONCAT(freeq, &ce->ce_rcvq);
+	ce->ce_rcv_msgs = 0;
+	ce->ce_rcv_bytes = 0;
+	LIST_FOREACH_SAFE(cc, &ce->ce_calls, cc_elink, tcc) {
+		LIST_REMOVE(cc, cc_elink);
+		if (cc->cc_reply != NULL) {
+			STAILQ_INSERT_TAIL(freeq, cc->cc_reply, km_link);
+			cc->cc_reply = NULL;
+		}
+		if (cc->cc_sbsize != 0)
+			(void)chgsbsize(cc->cc_cred->cr_uidinfo, &cc->cc_sbsize,
+			    0, RLIM_INFINITY);
+		if (cc->cc_td != NULL) {
+			cc->cc_state = CC_DEAD;
+			/* A WAITING owner wakes and finds it dead. */
+			wakeup(cc);
+		} else {
+			/* Freed by the caller, with no lock held. */
+			LIST_INSERT_HEAD(freecalls, cc, cc_elink);
+		}
+	}
+}
+
+/*
+ * The end is gone: its file's last close, or a pending server end freed
+ * by its listener or its client.  Messages it held are freed in this
+ * thread; its peer sees ECONNRESET once its own queue is drained.
+ */
+static void
+chan_end_release(struct thread *td, struct chan_end *ce)
+{
+	struct chanpair *cp;
+	struct chan_end *peer;
+	struct chan_msgq freeq;
+	struct chan_calls freecalls;
+	struct chan_call *cc;
+
+	cp = ce->ce_pair;
+	peer = ce->ce_peer;
+	STAILQ_INIT(&freeq);
+	LIST_INIT(&freecalls);
+	mtx_lock(&cp->cp_mtx);
+	KASSERT((ce->ce_flags & CE_CLOSED) == 0,
+	    ("chan_end_release: end %ju closed twice", (uintmax_t)ce->ce_id));
+	ce->ce_flags |= CE_CLOSED;
+	chan_end_detach_locked(ce, &freeq, &freecalls);
+	if ((peer->ce_flags & CE_CLOSED) == 0) {
+		peer->ce_flags |= CE_PEER_CLOSED;
+		SDT_PROBE1(chan, , , peer__close, peer->ce_id);
+		chan_end_wake_locked(peer);
+	}
+	seldrain(&ce->ce_sel);
+	mtx_unlock(&cp->cp_mtx);
+
+	(void)chgsbsize(ce->ce_charge->cr_uidinfo, &ce->ce_sbsize, 0,
+	    RLIM_INFINITY);
+#ifdef MAC
+	/* The label leaves any policy list before the pair can go (5.9). */
+	mac_chan_destroy(ce);
+#endif
+	crfree(ce->ce_charge);
+	ce->ce_charge = NULL;
+	SDT_PROBE1(chan, , , end__free, ce->ce_id);
+	chan_msgq_free(td, &freeq);
+	while ((cc = LIST_FIRST(&freecalls)) != NULL) {
+		LIST_REMOVE(cc, cc_elink);
+		chan_call_free(cc);
+	}
+	chan_pair_rele(cp);
+}
+
+void
+chan_end_revoke(struct chan_end *ce)
+{
+	struct chanpair *cp;
+
+	cp = ce->ce_pair;
+	mtx_lock(&cp->cp_mtx);
+	if ((ce->ce_flags & (CE_CLOSED | CE_REVOKED)) == 0) {
+		ce->ce_flags |= CE_REVOKED;
+		SDT_PROBE1(chan, , , revoke, ce->ce_id);
+		chan_end_wake_locked(ce);
+		/* The peer's writers see no room, and nothing else. */
+		KNOTE_LOCKED(&ce->ce_peer->ce_sel.si_note, 0);
+	}
+	mtx_unlock(&cp->cp_mtx);
+}
+
+/*
+ * Files.
+ */
+
+struct chan_end *
+chan_file_end(struct file *fp)
+{
+	if (fp->f_type != DTYPE_CHANNEL || fp->f_ops != &chan_end_ops)
+		return (NULL);
+	return (fp->f_data);
+}
+
+static int
+chan_fget(struct thread *td, int fd, const cap_rights_t *rights,
+    const struct fileops *ops, struct file **fpp)
+{
+	struct file *fp;
+	int error;
+
+	error = fget(td, fd, rights, &fp);
+	if (error != 0)
+		return (error);
+	if (fp->f_type != DTYPE_CHANNEL || fp->f_ops != ops) {
+		fdrop(fp, td);
+		return (EINVAL);
+	}
+	*fpp = fp;
+	return (0);
+}
+
+/*
+ * O_* falloc_caps() flags and FNONBLOCK of the CHAN_* descriptor flags;
+ * extra names the operation flags the call also takes (CHAN_WAIT for
+ * chan_connect(2) and chan_accept(2)).  Any other bit is EINVAL.
+ */
+static int
+chan_fdflags(int flags, int extra, int *oflagsp, int *fflagsp)
+{
+	if ((flags & ~(CHAN_CLOEXEC | CHAN_CLOFORK | CHAN_NONBLOCK | extra)) !=
+	    0)
+		return (EINVAL);
+	*oflagsp = ((flags & CHAN_CLOEXEC) != 0 ? O_CLOEXEC : 0) |
+	    ((flags & CHAN_CLOFORK) != 0 ? O_CLOFORK : 0);
+	*fflagsp = FREAD | FWRITE |
+	    ((flags & CHAN_NONBLOCK) != 0 ? FNONBLOCK : 0);
+	return (0);
+}
+
+static int
+chan_read(struct file *fp __unused, struct uio *uio __unused,
+    struct ucred *cred __unused, int flags __unused,
+    struct thread *td __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+static int
+chan_write(struct file *fp __unused, struct uio *uio __unused,
+    struct ucred *cred __unused, int flags __unused,
+    struct thread *td __unused)
+{
+	return (EOPNOTSUPP);
+}
+
+/*
+ * FIONBIO and FIOASYNC are what fcntl(F_SETFL) asks of every file, and are
+ * kept in f_flag; FIONREAD is the payload length of the message at the
+ * head of an end's queue.
+ */
+static int
+chan_ioctl(struct file *fp, u_long com, void *data,
+    struct ucred *active_cred __unused, struct thread *td __unused)
+{
+	struct chan_end *ce;
+	struct chan_kmsg *km;
+
+	switch (com) {
+	case FIONBIO:
+	case FIOASYNC:
+		return (0);
+	case FIONREAD:
+		ce = chan_file_end(fp);
+		if (ce == NULL)
+			return (ENOTTY);
+		mtx_lock(&ce->ce_pair->cp_mtx);
+		km = STAILQ_FIRST(&ce->ce_rcvq);
+		*(int *)data = km != NULL ? (int)km->km_len : 0;
+		mtx_unlock(&ce->ce_pair->cp_mtx);
+		return (0);
+	}
+	return (ENOTTY);
+}
+
+/*
+ * Whether x's queue takes a message of this charge now; an empty queue
+ * always takes one.  Writability (poll, EVFILT_WRITE) asks for room for the
+ * largest message, so that any send then succeeds.
+ */
+static bool
+chan_room(const struct chan_end *x, u_int charge)
+{
+	return (STAILQ_EMPTY(&x->ce_rcvq) ||
+	    x->ce_rcv_bytes + charge <= x->ce_rcv_hiwat);
+}
+
+static bool
+chan_end_dead(const struct chan_end *ce)
+{
+	return ((ce->ce_flags &
+	    (CE_PEER_CLOSED | CE_SHUTDOWN | CE_REVOKED)) != 0);
+}
+
+static int
+chan_end_poll(struct file *fp, int events, struct ucred *active_cred __unused,
+    struct thread *td)
+{
+	struct chan_end *ce;
+	int revents;
+
+	ce = fp->f_data;
+	revents = 0;
+	mtx_lock(&ce->ce_pair->cp_mtx);
+	if ((events & (POLLIN | POLLRDNORM)) != 0 &&
+	    !STAILQ_EMPTY(&ce->ce_rcvq) && (ce->ce_flags & CE_REVOKED) == 0)
+		revents |= events & (POLLIN | POLLRDNORM);
+	if (chan_end_dead(ce))
+		revents |= POLLHUP;
+	else if ((events & (POLLOUT | POLLWRNORM)) != 0 &&
+	    chan_room(ce->ce_peer, CHAN_MAX_CHARGE))
+		revents |= events & (POLLOUT | POLLWRNORM);
+	if (revents == 0 && (events &
+	    (POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM)) != 0)
+		selrecord(td, &ce->ce_sel);
+	mtx_unlock(&ce->ce_pair->cp_mtx);
+	return (revents);
+}
+
+static void
+filt_chandetach(struct knote *kn)
+{
+	struct chan_end *ce = kn->kn_hook;
+
+	knlist_remove(&ce->ce_sel.si_note, kn, 0);
+}
+
+/*
+ * EV_EOF with the errno a call would give: ECONNRESET once the peer is
+ * gone or the end shut down, EPERM once revoked.
+ */
+static void
+filt_chaneof(struct knote *kn, const struct chan_end *ce)
+{
+	kn->kn_flags |= EV_EOF;
+	kn->kn_fflags = (ce->ce_flags & CE_REVOKED) != 0 ? EPERM : ECONNRESET;
+}
+
+static int
+filt_chanread(struct knote *kn, long hint __unused)
+{
+	struct chan_end *ce = kn->kn_hook;
+
+	mtx_assert(&ce->ce_pair->cp_mtx, MA_OWNED);
+	kn->kn_data = (ce->ce_flags & CE_REVOKED) != 0 ? 0 : ce->ce_rcv_msgs;
+	if (chan_end_dead(ce)) {
+		filt_chaneof(kn, ce);
+		return (1);
+	}
+	return (kn->kn_data > 0);
+}
+
+static int
+filt_chanwrite(struct knote *kn, long hint __unused)
+{
+	struct chan_end *ce = kn->kn_hook;
+	const struct chan_end *peer = ce->ce_peer;
+
+	mtx_assert(&ce->ce_pair->cp_mtx, MA_OWNED);
+	if (chan_end_dead(ce)) {
+		kn->kn_data = 0;
+		filt_chaneof(kn, ce);
+		return (1);
+	}
+	kn->kn_data = peer->ce_rcv_bytes < peer->ce_rcv_hiwat ?
+	    peer->ce_rcv_hiwat - peer->ce_rcv_bytes : 0;
+	return (chan_room(peer, CHAN_MAX_CHARGE));
+}
+
+static const struct filterops chan_rfiltops = {
+	.f_isfd = 1,
+	.f_detach = filt_chandetach,
+	.f_event = filt_chanread,
+};
+
+static const struct filterops chan_wfiltops = {
+	.f_isfd = 1,
+	.f_detach = filt_chandetach,
+	.f_event = filt_chanwrite,
+};
+
+static int
+chan_end_kqfilter(struct file *fp, struct knote *kn)
+{
+	struct chan_end *ce;
+
+	ce = fp->f_data;
+	switch (kn->kn_filter) {
+	case EVFILT_READ:
+		kn->kn_fop = &chan_rfiltops;
+		break;
+	case EVFILT_WRITE:
+		kn->kn_fop = &chan_wfiltops;
+		break;
+	default:
+		return (EINVAL);
+	}
+	kn->kn_hook = ce;
+	knlist_add(&ce->ce_sel.si_note, kn, 0);
+	return (0);
+}
+
+/*
+ * As a mac_capability(4) channel instance: a regular file whose size is
+ * the number of messages queued (a listener's: connections pending).
+ */
+static int
+chan_stat(struct file *fp, struct stat *sb, struct ucred *active_cred __unused)
+{
+	struct chan_end *ce;
+	struct chanlistener *cl;
+
+	memset(sb, 0, sizeof(*sb));
+	sb->st_mode = S_IFREG | S_IRWXU;
+	if ((ce = chan_file_end(fp)) != NULL)
+		sb->st_size = atomic_load_int(&ce->ce_rcv_msgs);
+	else {
+		cl = fp->f_data;
+		sb->st_size = fp->f_ops == &chan_listener_ops ?
+		    atomic_load_int(&cl->cl_npending) : 0;
+	}
+	return (0);
+}
+
+static int
+chan_end_fo_close(struct file *fp, struct thread *td)
+{
+	struct chan_end *ce;
+
+	ce = fp->f_data;
+	fp->f_ops = &badfileops;
+	fp->f_data = NULL;
+	/*
+	 * A client end whose connection was not accepted takes the server
+	 * end off its listener first.
+	 */
+	if (ce->ce_pair->cp_listener != NULL && ce == &ce->ce_pair->cp_end[0])
+		chan_pending_drop(td, ce->ce_pair);
+	chan_end_release(td, ce);
+	return (0);
+}
+
+static void
+chan_info_fill_end(struct chan_end *ce, struct chan_info *ci)
+{
+	struct chan_end *peer;
+
+	mtx_assert(&ce->ce_pair->cp_mtx, MA_OWNED);
+	peer = ce->ce_peer;
+	memset(ci, 0, sizeof(*ci));
+	ci->ci_end = ce->ce_id;
+	ci->ci_peer_end = peer->ce_id;
+	ci->ci_cookie = ce->ce_cookie;
+	ci->ci_kind = CHAN_END;
+	if ((ce->ce_flags & CE_REVOKED) != 0)
+		ci->ci_state = CHAN_S_REVOKED;
+	else if ((ce->ce_flags & CE_SHUTDOWN) != 0)
+		ci->ci_state = CHAN_S_SHUTDOWN;
+	else if ((ce->ce_flags & CE_PEER_CLOSED) != 0)
+		ci->ci_state = CHAN_S_PEER_CLOSED;
+	else
+		ci->ci_state = CHAN_S_CONNECTED;
+	if ((ce->ce_flags & CE_BOOTSTRAP) != 0)
+		ci->ci_flags |= CHAN_IF_BOOTSTRAP;
+	ci->ci_rcv_msgs = ce->ce_rcv_msgs;
+	ci->ci_rcv_bytes = ce->ce_rcv_bytes;
+	ci->ci_rcv_hiwat = ce->ce_rcv_hiwat;
+	ci->ci_peer_space = peer->ce_rcv_bytes < peer->ce_rcv_hiwat ?
+	    peer->ce_rcv_hiwat - peer->ce_rcv_bytes : 0;
+	ci->ci_peer = peer->ce_creator;
+}
+
+static void
+chan_info_fill_listener(struct file *fp, struct chanlistener *cl,
+    struct chan_info *ci)
+{
+	mtx_assert(&cl->cl_mtx, MA_OWNED);
+	memset(ci, 0, sizeof(*ci));
+	ci->ci_end = cl->cl_id;
+	ci->ci_cookie = cl->cl_cookie;
+	ci->ci_kind = fp->f_ops == &chan_listener_ops ? CHAN_LISTENER :
+	    CHAN_CONNECTOR;
+	ci->ci_state = (cl->cl_flags & CL_DEAD) != 0 ? CHAN_S_DEAD :
+	    CHAN_S_LISTENING;
+	ci->ci_pending = cl->cl_npending;
+	ci->ci_peer = cl->cl_creator;
+}
+
+static int
+chan_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+    struct filedesc *fdp __unused)
+{
+	struct chan_info ci;
+	struct chan_end *ce;
+	struct chanlistener *cl;
+
+	kif->kf_type = KF_TYPE_CHANNEL;
+	if ((ce = chan_file_end(fp)) != NULL) {
+		mtx_lock(&ce->ce_pair->cp_mtx);
+		chan_info_fill_end(ce, &ci);
+		mtx_unlock(&ce->ce_pair->cp_mtx);
+	} else {
+		cl = fp->f_data;
+		mtx_lock(&cl->cl_mtx);
+		chan_info_fill_listener(fp, cl, &ci);
+		mtx_unlock(&cl->cl_mtx);
+	}
+	kif->kf_un.kf_channel.kf_chan_end = ci.ci_end;
+	kif->kf_un.kf_channel.kf_chan_peer_end = ci.ci_peer_end;
+	kif->kf_un.kf_channel.kf_chan_cookie = ci.ci_cookie;
+	kif->kf_un.kf_channel.kf_chan_kind = ci.ci_kind;
+	kif->kf_un.kf_channel.kf_chan_state = ci.ci_state;
+	kif->kf_un.kf_channel.kf_chan_peer_pid =
+	    audit_token_to_pid(&ci.ci_peer.cs_token);
+	kif->kf_un.kf_channel.kf_chan_rcv_msgs = ci.ci_rcv_msgs;
+	kif->kf_un.kf_channel.kf_chan_rcv_bytes = ci.ci_rcv_bytes;
+	kif->kf_un.kf_channel.kf_chan_rcv_hiwat = ci.ci_rcv_hiwat;
+	kif->kf_un.kf_channel.kf_chan_pending = ci.ci_pending;
+	return (0);
+}
+
+/*
+ * Install a new end as a descriptor.  Takes the caller's file reference.
+ */
+static int
+chan_end_install(struct thread *td, struct chan_end *ce, int oflags,
+    int fflags, int *fdp)
+{
+	struct file *fp;
+	int error;
+
+	error = falloc_caps(td, &fp, fdp, oflags, NULL);
+	if (error != 0)
+		return (error);
+	finit(fp, fflags, DTYPE_CHANNEL, ce, &chan_end_ops);
+	fdrop(fp, td);
+	return (0);
+}
+
+/*
+ * chan_pair(2).
+ */
+
+/*
+ * The credential and RLIMIT_SBSIZE a new pair is charged to (5.3): the
+ * caller's; or, with a charge descriptor, that of the client whose route
+ * connection the descriptor is: the server side of a bootstrap connection
+ * the caller accepted (CHAN_IF_BOOTSTRAP), anything else EPERM.
+ */
+static int
+chan_pair_charge(struct thread *td, int charge_fd, struct ucred **credp,
+    rlim_t *rlimp)
+{
+	struct file *fp;
+	struct chan_end *ce, *client;
+	int error;
+
+	if (charge_fd == -1) {
+		*credp = crhold(td->td_ucred);
+		*rlimp = lim_cur(td, RLIMIT_SBSIZE);
+		return (0);
+	}
+	error = chan_fget(td, charge_fd, &cap_no_rights, &chan_end_ops, &fp);
+	if (error != 0)
+		return (error == EINVAL ? EPERM : error);
+	ce = fp->f_data;
+	client = ce->ce_peer;
+	mtx_lock(&ce->ce_pair->cp_mtx);
+	if ((ce->ce_flags & CE_BOOTSTRAP) == 0)
+		error = EPERM;
+	else if ((client->ce_flags & CE_CLOSED) != 0)
+		error = ECONNRESET;
+	else {
+		*credp = crhold(client->ce_charge);
+		*rlimp = client->ce_rlim;
+	}
+	mtx_unlock(&ce->ce_pair->cp_mtx);
+	fdrop(fp, td);
+	return (error);
+}
+
+static int
+kern_chan_pair(struct thread *td, int *fds, int flags, int charge_fd)
+{
+	struct chanpair *cp;
+	struct ucred *cred;
+	rlim_t rlim;
+	int error, fflags, oflags;
+
+	error = chan_fdflags(flags, 0, &oflags, &fflags);
+	if (error != 0)
+		return (error);
+#ifdef MAC
+	error = mac_chan_check_create(td->td_ucred);
+	if (error != 0)
+		return (error);
+#endif
+	error = chan_pair_charge(td, charge_fd, &cred, &rlim);
+	if (error != 0)
+		return (error);
+	error = chan_pair_alloc(td, cred, rlim, NULL, &cp);
+	crfree(cred);
+	if (error != 0)
+		return (error);
+	error = chan_end_install(td, &cp->cp_end[0], oflags, fflags, &fds[0]);
+	if (error != 0) {
+		chan_end_release(td, &cp->cp_end[0]);
+		chan_end_release(td, &cp->cp_end[1]);
+		return (error);
+	}
+	error = chan_end_install(td, &cp->cp_end[1], oflags, fflags, &fds[1]);
+	if (error != 0) {
+		/* The first descriptor may be in use already: close it. */
+		chan_end_release(td, &cp->cp_end[1]);
+		(void)kern_close(td, fds[0]);
+		return (error);
+	}
+	return (0);
+}
+
+int
+sys_chan_pair(struct thread *td, struct chan_pair_args *uap)
+{
+	int error, fds[2];
+
+	AUDIT_ARG_FFLAGS(uap->flags);
+	error = kern_chan_pair(td, fds, uap->flags, uap->charge_fd);
+	if (error != 0)
+		return (error);
+	error = copyout(fds, uap->fds, sizeof(fds));
+	if (error != 0) {
+		(void)kern_close(td, fds[0]);
+		(void)kern_close(td, fds[1]);
+	}
+	return (error);
+}
+
+/*
+ * Listeners and connectors.
+ */
+
+static void
+chan_listener_rele(struct chanlistener *cl)
+{
+	if (!refcount_release(&cl->cl_refs))
+		return;
+	KASSERT(TAILQ_EMPTY(&cl->cl_pending),
+	    ("chan_listener_rele: pending connections"));
+	knlist_destroy(&cl->cl_sel.si_note);
+	knlist_destroy(&cl->cl_csel.si_note);
+	mtx_destroy(&cl->cl_mtx);
+	free(cl, M_CHANNEL);
+}
+
+int
+sys_chan_listen(struct thread *td, struct chan_listen_args *uap)
+{
+	struct chanlistener *cl;
+	struct file *lfp, *cfp;
+	u_int maxconn;
+	int backlog, error, fds[2], fflags, oflags;
+
+	AUDIT_ARG_FFLAGS(uap->flags);
+	error = chan_fdflags(uap->flags, 0, &oflags, &fflags);
+	if (error != 0)
+		return (error);
+#ifdef MAC
+	error = mac_chan_check_create(td->td_ucred);
+	if (error != 0)
+		return (error);
+#endif
+	/* As listen(2): kern.ipc.somaxconn bounds the backlog. */
+	CURVNET_SET(TD_TO_VNET(td));
+	maxconn = somaxconn_get();
+	CURVNET_RESTORE();
+	backlog = uap->backlog;
+	if (backlog < 0 || (u_int)backlog > maxconn)
+		backlog = maxconn;
+	cl = malloc(sizeof(*cl), M_CHANNEL, M_WAITOK | M_ZERO);
+	mtx_init(&cl->cl_mtx, "chanlistener", NULL, MTX_DEF);
+	refcount_init(&cl->cl_refs, 2);
+	TAILQ_INIT(&cl->cl_pending);
+	cl->cl_backlog = backlog;
+	cl->cl_cookie = uap->cookie;
+	cl->cl_id = atomic_fetchadd_64(&chan_next_id, 1) + 1;
+	chan_stamp_fill(td, cl->cl_id, &cl->cl_creator);
+	knlist_init_mtx(&cl->cl_sel.si_note, &cl->cl_mtx);
+	knlist_init_mtx(&cl->cl_csel.si_note, &cl->cl_mtx);
+
+	error = falloc_caps(td, &lfp, &fds[0], oflags, NULL);
+	if (error != 0) {
+		refcount_release(&cl->cl_refs);
+		chan_listener_rele(cl);
+		return (error);
+	}
+	finit(lfp, fflags, DTYPE_CHANNEL, cl, &chan_listener_ops);
+	error = falloc_caps(td, &cfp, &fds[1], oflags, NULL);
+	if (error != 0) {
+		chan_listener_rele(cl);	/* the connector's reference */
+		fdclose(td, lfp, fds[0]);
+		fdrop(lfp, td);
+		return (error);
+	}
+	finit(cfp, fflags, DTYPE_CHANNEL, cl, &chan_connector_ops);
+	SDT_PROBE3(chan, , , create, cl->cl_id, 0, cl->cl_cookie);
+	error = copyout(fds, uap->fds, sizeof(fds));
+	if (error != 0) {
+		fdclose(td, lfp, fds[0]);
+		fdclose(td, cfp, fds[1]);
+	}
+	fdrop(cfp, td);
+	fdrop(lfp, td);
+	return (error);
+}
+
+/*
+ * The listener's file is closed: connectors and new connections see
+ * ECONNRESET, and connections it had not accepted are freed (their
+ * clients see ECONNRESET).
+ */
+static int
+chan_listener_fo_close(struct file *fp, struct thread *td)
+{
+	struct chanlistener *cl;
+	struct chan_end *ce;
+	TAILQ_HEAD(, chan_end) pending;
+
+	cl = fp->f_data;
+	fp->f_ops = &badfileops;
+	fp->f_data = NULL;
+	TAILQ_INIT(&pending);
+	mtx_lock(&cl->cl_mtx);
+	cl->cl_flags |= CL_DEAD;
+	TAILQ_CONCAT(&pending, &cl->cl_pending, ce_plink);
+	TAILQ_FOREACH(ce, &pending, ce_plink)
+		ce->ce_listener = NULL;
+	cl->cl_npending = 0;
+	if ((cl->cl_flags & (CL_ACCWAIT | CL_CONWAIT)) != 0) {
+		cl->cl_flags &= ~(CL_ACCWAIT | CL_CONWAIT);
+		wakeup(&cl->cl_pending);
+		wakeup(&cl->cl_npending);
+	}
+	seldrain(&cl->cl_sel);
+	selwakeuppri(&cl->cl_csel, PSOCK);
+	KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
+	mtx_unlock(&cl->cl_mtx);
+	while ((ce = TAILQ_FIRST(&pending)) != NULL) {
+		TAILQ_REMOVE(&pending, ce, ce_plink);
+		chan_end_release(td, ce);
+	}
+	chan_listener_rele(cl);
+	return (0);
+}
+
+static int
+chan_connector_fo_close(struct file *fp, struct thread *td __unused)
+{
+	struct chanlistener *cl;
+
+	cl = fp->f_data;
+	fp->f_ops = &badfileops;
+	fp->f_data = NULL;
+	chan_listener_rele(cl);
+	return (0);
+}
+
+static int
+chan_listener_poll(struct file *fp, int events,
+    struct ucred *active_cred __unused, struct thread *td)
+{
+	struct chanlistener *cl;
+	int revents;
+
+	cl = fp->f_data;
+	revents = 0;
+	mtx_lock(&cl->cl_mtx);
+	if ((events & (POLLIN | POLLRDNORM)) != 0 && cl->cl_npending > 0)
+		revents |= events & (POLLIN | POLLRDNORM);
+	if (revents == 0 && (events & (POLLIN | POLLRDNORM)) != 0)
+		selrecord(td, &cl->cl_sel);
+	mtx_unlock(&cl->cl_mtx);
+	return (revents);
+}
+
+static int
+chan_connector_poll(struct file *fp, int events,
+    struct ucred *active_cred __unused, struct thread *td)
+{
+	struct chanlistener *cl;
+	int revents;
+
+	cl = fp->f_data;
+	revents = 0;
+	mtx_lock(&cl->cl_mtx);
+	if ((cl->cl_flags & CL_DEAD) != 0)
+		revents |= POLLHUP;
+	else if ((events & (POLLOUT | POLLWRNORM)) != 0 &&
+	    cl->cl_npending < cl->cl_backlog)
+		revents |= events & (POLLOUT | POLLWRNORM);
+	else if ((events & (POLLOUT | POLLWRNORM)) != 0)
+		selrecord(td, &cl->cl_csel);
+	mtx_unlock(&cl->cl_mtx);
+	return (revents);
+}
+
+static void
+filt_chanldetach(struct knote *kn)
+{
+	struct chanlistener *cl = kn->kn_hook;
+
+	knlist_remove(&cl->cl_sel.si_note, kn, 0);
+}
+
+static int
+filt_chanlread(struct knote *kn, long hint __unused)
+{
+	struct chanlistener *cl = kn->kn_hook;
+
+	mtx_assert(&cl->cl_mtx, MA_OWNED);
+	kn->kn_data = cl->cl_npending;
+	return (kn->kn_data > 0);
+}
+
+static void
+filt_chancdetach(struct knote *kn)
+{
+	struct chanlistener *cl = kn->kn_hook;
+
+	knlist_remove(&cl->cl_csel.si_note, kn, 0);
+}
+
+/* A connector is writable while its listener has room for a connection. */
+static int
+filt_chancwrite(struct knote *kn, long hint __unused)
+{
+	struct chanlistener *cl = kn->kn_hook;
+
+	mtx_assert(&cl->cl_mtx, MA_OWNED);
+	if ((cl->cl_flags & CL_DEAD) != 0) {
+		kn->kn_flags |= EV_EOF;
+		kn->kn_fflags = ECONNRESET;
+		kn->kn_data = 0;
+		return (1);
+	}
+	kn->kn_data = cl->cl_backlog - cl->cl_npending;
+	return (kn->kn_data > 0);
+}
+
+static const struct filterops chan_lfiltops = {
+	.f_isfd = 1,
+	.f_detach = filt_chanldetach,
+	.f_event = filt_chanlread,
+};
+
+static const struct filterops chan_cfiltops = {
+	.f_isfd = 1,
+	.f_detach = filt_chancdetach,
+	.f_event = filt_chancwrite,
+};
+
+static int
+chan_listener_kqfilter(struct file *fp, struct knote *kn)
+{
+	struct chanlistener *cl;
+
+	cl = fp->f_data;
+	if (kn->kn_filter != EVFILT_READ)
+		return (EINVAL);
+	kn->kn_fop = &chan_lfiltops;
+	kn->kn_hook = cl;
+	knlist_add(&cl->cl_sel.si_note, kn, 0);
+	return (0);
+}
+
+static int
+chan_connector_kqfilter(struct file *fp, struct knote *kn)
+{
+	struct chanlistener *cl;
+
+	cl = fp->f_data;
+	if (kn->kn_filter != EVFILT_WRITE)
+		return (EINVAL);
+	kn->kn_fop = &chan_cfiltops;
+	kn->kn_hook = cl;
+	knlist_add(&cl->cl_csel.si_note, kn, 0);
+	return (0);
+}
+
+/*
+ * chan_connect(2): a new pair, both ends charged to the caller (5.3); the
+ * client end is returned, the server end waits on the listener for
+ * chan_accept(2).  A full listener (backlog pending) gives EAGAIN, or is
+ * waited for with CHAN_WAIT (5.3); a dead listener gives ECONNRESET.
+ */
+int
+sys_chan_connect(struct thread *td, struct chan_connect_args *uap)
+{
+	struct chanlistener *cl;
+	struct chanpair *cp;
+	struct chan_end *server;
+	struct file *cfp, *fp;
+	int error, fd, fflags, oflags;
+
+	AUDIT_ARG_FD(uap->connector);
+	AUDIT_ARG_FFLAGS(uap->flags);
+	error = chan_fdflags(uap->flags, CHAN_WAIT, &oflags, &fflags);
+	if (error != 0)
+		return (error);
+	error = chan_fget(td, uap->connector, &cap_connect_rights,
+	    &chan_connector_ops, &cfp);
+	if (error != 0)
+		return (error);
+	cl = cfp->f_data;
+#ifdef MAC
+	error = mac_chan_check_connect(td->td_ucred, cl);
+	if (error != 0)
+		goto out;
+#endif
+	error = chan_pair_alloc(td, td->td_ucred, lim_cur(td, RLIMIT_SBSIZE),
+	    cl, &cp);
+	if (error != 0)
+		goto out;
+	server = &cp->cp_end[1];
+	error = falloc_caps(td, &fp, &fd, oflags, NULL);
+	if (error != 0) {
+		chan_end_release(td, &cp->cp_end[0]);
+		chan_end_release(td, server);
+		goto out;
+	}
+	mtx_lock(&cl->cl_mtx);
+	for (;;) {
+		if ((cl->cl_flags & CL_DEAD) != 0) {
+			error = ECONNRESET;
+			break;
+		}
+		if (cl->cl_npending < cl->cl_backlog)
+			break;
+		if ((uap->flags & CHAN_WAIT) == 0) {
+			error = EAGAIN;
+			break;
+		}
+		cl->cl_flags |= CL_CONWAIT;
+		error = chan_sleep(&cl->cl_npending, &cl->cl_mtx, "chancon", 0,
+		    cl->cl_id, 'n');
+		if (error != 0)
+			break;
+	}
+	if (error == 0) {
+		server->ce_listener = cl;
+		TAILQ_INSERT_TAIL(&cl->cl_pending, server, ce_plink);
+		cl->cl_npending++;
+		if ((cl->cl_flags & CL_ACCWAIT) != 0) {
+			cl->cl_flags &= ~CL_ACCWAIT;
+			wakeup(&cl->cl_pending);
+		}
+		selwakeuppri(&cl->cl_sel, PSOCK);
+		KNOTE_LOCKED(&cl->cl_sel.si_note, 0);
+		KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
+	}
+	mtx_unlock(&cl->cl_mtx);
+	if (error != 0) {
+		fdclose(td, fp, fd);
+		fdrop(fp, td);
+		chan_end_release(td, &cp->cp_end[0]);
+		chan_end_release(td, server);
+		goto out;
+	}
+	SDT_PROBE2(chan, , , connect, cl->cl_id, cp->cp_end[0].ce_id);
+	finit(fp, fflags, DTYPE_CHANNEL, &cp->cp_end[0], &chan_end_ops);
+	fdrop(fp, td);
+	td->td_retval[0] = fd;
+out:
+	fdrop(cfp, td);
+	return (error);
+}
+
+/*
+ * The client end of a connection its listener has not accepted goes away:
+ * the server end is taken off the listener and freed with it.  The caller
+ * has released the client end; cl_mtx decides who frees the server end.
+ */
+static void
+chan_pending_drop(struct thread *td, struct chanpair *cp)
+{
+	struct chanlistener *cl;
+	struct chan_end *server;
+	bool mine;
+
+	cl = cp->cp_listener;
+	server = &cp->cp_end[1];
+	mine = false;
+	mtx_lock(&cl->cl_mtx);
+	if (server->ce_listener != NULL) {
+		TAILQ_REMOVE(&cl->cl_pending, server, ce_plink);
+		server->ce_listener = NULL;
+		cl->cl_npending--;
+		mine = true;
+		if ((cl->cl_flags & CL_CONWAIT) != 0) {
+			cl->cl_flags &= ~CL_CONWAIT;
+			wakeup(&cl->cl_npending);
+		}
+		KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
+	}
+	mtx_unlock(&cl->cl_mtx);
+	if (mine)
+		chan_end_release(td, server);
+}
+
+int
+sys_chan_accept(struct thread *td, struct chan_accept_args *uap)
+{
+	struct chanlistener *cl;
+	struct chan_end *server;
+	struct chan_info ci;
+	struct file *fp, *lfp;
+	int error, fd, fflags, oflags;
+
+	AUDIT_ARG_FD(uap->listener);
+	AUDIT_ARG_FFLAGS(uap->flags);
+	error = chan_fdflags(uap->flags, CHAN_WAIT, &oflags, &fflags);
+	if (error != 0)
+		return (error);
+	error = chan_fget(td, uap->listener, &cap_accept_rights,
+	    &chan_listener_ops, &lfp);
+	if (error != 0)
+		return (error);
+	cl = lfp->f_data;
+#ifdef MAC
+	error = mac_chan_check_accept(td->td_ucred, cl);
+	if (error != 0)
+		goto out;
+#endif
+	error = falloc_caps(td, &fp, &fd, oflags, NULL);
+	if (error != 0)
+		goto out;
+	server = NULL;
+	mtx_lock(&cl->cl_mtx);
+	for (;;) {
+		server = TAILQ_FIRST(&cl->cl_pending);
+		if (server != NULL)
+			break;
+		if ((lfp->f_flag & FNONBLOCK) != 0 &&
+		    (uap->flags & CHAN_WAIT) == 0) {
+			error = EAGAIN;
+			break;
+		}
+		cl->cl_flags |= CL_ACCWAIT;
+		error = chan_sleep(&cl->cl_pending, &cl->cl_mtx, "chanacc", 0,
+		    cl->cl_id, 'a');
+		if (error != 0)
+			break;
+	}
+	if (server != NULL) {
+		TAILQ_REMOVE(&cl->cl_pending, server, ce_plink);
+		server->ce_listener = NULL;
+		cl->cl_npending--;
+		if ((cl->cl_flags & CL_CONWAIT) != 0) {
+			cl->cl_flags &= ~CL_CONWAIT;
+			wakeup(&cl->cl_npending);
+		}
+		KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
+	}
+	mtx_unlock(&cl->cl_mtx);
+	if (error != 0) {
+		fdclose(td, fp, fd);
+		fdrop(fp, td);
+		goto out;
+	}
+	mtx_lock(&server->ce_pair->cp_mtx);
+	chan_info_fill_end(server, &ci);
+	mtx_unlock(&server->ce_pair->cp_mtx);
+	finit(fp, fflags, DTYPE_CHANNEL, server, &chan_end_ops);
+	SDT_PROBE2(chan, , , accept, cl->cl_id, server->ce_id);
+	if (uap->peer != NULL) {
+		error = copyout(&ci, uap->peer, sizeof(ci));
+		if (error != 0) {
+			fdclose(td, fp, fd);
+			fdrop(fp, td);
+			goto out;
+		}
+	}
+	fdrop(fp, td);
+	td->td_retval[0] = fd;
+out:
+	fdrop(lfp, td);
+	return (error);
+}
+
+/*
+ * Sending (5.8): validate the whole message, then wait for room, then
+ * commit.  Nothing of the sender's is consumed before the commit.
+ */
+
+/* The type a descriptor is described and checked as. */
+static uint32_t
+chan_fd_type(struct file *fp)
+{
+	if (fp->f_type == DTYPE_SOCKET)
+		return (CHAN_FD_TYPE_SOCKET);
+	if (chan_file_end(fp) != NULL)
+		return (CHAN_FD_TYPE_CHANNEL);
+	return (CHAN_FD_TYPE_OTHER);
+}
+
+/*
+ * Check one descriptor against its expectation and narrow the copy that is
+ * delivered, never the sender's descriptor, as cap_rights_limit(2) would:
+ * READ and WRITE, and FSTAT for sockets; the ioctl and fcntl limits go.
+ */
+static int
+chan_fd_expect(struct file *fp, struct filecaps *fc,
+    const struct chan_fdspec *spec)
+{
+	cap_rights_t needed;
+
+	if (spec->type > CHAN_FD_TYPE_CHANNEL ||
+	    (spec->rights & ~(CHAN_FD_RIGHT_READ | CHAN_FD_RIGHT_WRITE)) != 0 ||
+	    (spec->flags & ~CHAN_FD_LOCK_INHERIT) != 0 ||
+	    spec->_reserved != 0 ||
+	    (spec->type == CHAN_FD_TYPE_CHANNEL && spec->rights != 0))
+		return (EOPNOTSUPP);
+	if (spec->type != CHAN_FD_TYPE_ANY && chan_fd_type(fp) != spec->type)
+		return (EFTYPE);
+	if (spec->rights == 0)
+		return (0);
+	cap_rights_init(&needed);
+	if (spec->type == CHAN_FD_TYPE_SOCKET)
+		cap_rights_set(&needed, CAP_FSTAT);
+	if ((spec->rights & CHAN_FD_RIGHT_READ) != 0)
+		cap_rights_set(&needed, CAP_READ);
+	if ((spec->rights & CHAN_FD_RIGHT_WRITE) != 0)
+		cap_rights_set(&needed, CAP_WRITE);
+	if (!cap_rights_contains(&fc->fc_rights, &needed))
+		return (ENOTCAPABLE);
+	filecaps_free(fc);
+	fc->fc_rights = needed;
+	return (0);
+}
+
+static void
+chan_fd_describe(struct file *fp, const struct filecaps *fc,
+    struct chan_fdinfo *info)
+{
+	cap_rights_t reported;
+
+	info->type = chan_fd_type(fp);
+	if (fc->fc_rights.cr_rights[0] == 0 && fc->fc_rights.cr_rights[1] == 0) {
+		info->rights = CHAN_FD_RIGHT_READ | CHAN_FD_RIGHT_WRITE |
+		    CHAN_FD_RIGHT_FSTAT | CHAN_FD_RIGHTS_ALL;
+		return;
+	}
+	info->rights = 0;
+	cap_rights_init(&reported);
+	if (cap_rights_is_set(&fc->fc_rights, CAP_READ)) {
+		info->rights |= CHAN_FD_RIGHT_READ;
+		cap_rights_set(&reported, CAP_READ);
+	}
+	if (cap_rights_is_set(&fc->fc_rights, CAP_WRITE)) {
+		info->rights |= CHAN_FD_RIGHT_WRITE;
+		cap_rights_set(&reported, CAP_WRITE);
+	}
+	if (cap_rights_is_set(&fc->fc_rights, CAP_FSTAT)) {
+		info->rights |= CHAN_FD_RIGHT_FSTAT;
+		cap_rights_set(&reported, CAP_FSTAT);
+	}
+	if (cap_rights_contains(&reported, &fc->fc_rights))
+		info->rights |= CHAN_FD_RIGHTS_EXACT;
+}
+
+/* A send being built: the message and what the sender named. */
+struct chan_sendctx {
+	struct chan_kmsg *sc_km;
+	int		sc_fds[CHAN_MAX_FDS];
+	struct chan_fdspec sc_specs[CHAN_MAX_FDS];
+	bool		sc_have_specs;
+	int		sc_flags;
+};
+
+/*
+ * Build a message from the user's description: payload, descriptors held
+ * (each passable), expectations.  Transfer rules are checked at commit.
+ */
+static int
+chan_send_build(struct thread *td, struct chan_end *ce,
+    const struct chan_msg *m, int flags, struct chan_sendctx *sc)
+{
+	struct chan_kmsg *km;
+	struct chan_kfd *kf;
+	u_int i;
+	int error;
+
+	if (m->cm_len > CHAN_MAX_MSG)
+		return (EMSGSIZE);
+	if (m->cm_nfds > CHAN_MAX_FDS)
+		return (EINVAL);
+	km = chan_kmsg_alloc(m->cm_len, m->cm_nfds);
+	sc->sc_km = km;
+	sc->sc_flags = flags;
+	if (m->cm_len > 0) {
+		error = copyin(m->cm_data, km->km_data, m->cm_len);
+		if (error != 0)
+			return (error);
+	}
+	if (m->cm_nfds > 0) {
+		error = copyin(m->cm_fds, sc->sc_fds,
+		    m->cm_nfds * sizeof(int));
+		if (error != 0)
+			return (error);
+		sc->sc_have_specs = m->cm_fdspec != NULL;
+		if (sc->sc_have_specs) {
+			error = copyin(m->cm_fdspec, sc->sc_specs,
+			    m->cm_nfds * sizeof(sc->sc_specs[0]));
+			if (error != 0)
+				return (error);
+		}
+		for (i = 0; i < m->cm_nfds; i++) {
+			kf = &km->km_fds[i];
+			error = fget_cap(td, sc->sc_fds[i], &cap_no_rights,
+			    NULL, &kf->kf_fp, &kf->kf_caps);
+			if (error != 0)
+				return (error);
+			km->km_nfds++;
+			if ((kf->kf_fp->f_ops->fo_flags & DFLAG_PASSABLE) == 0)
+				return (EINVAL);
+		}
+	}
+	chan_stamp_fill(td, ce->ce_id, &km->km_stamp);
+	return (0);
+}
+
+/* Whether sc_fds[n] already appears earlier: CAP_XFER_ONCE sends once. */
+static bool
+chan_fd_repeated(const int *fds, u_int n)
+{
+	u_int i;
+
+	for (i = 0; i < n; i++)
+		if (fds[i] == fds[n])
+			return (true);
+	return (false);
+}
+
+/*
+ * Validate every descriptor of the message under the sender's table lock
+ * (shape of unp_internalize()): still the file that was held, not pinned,
+ * transferable, a CAP_XFER_ONCE one named once; then the rights delivered
+ * (the sender's, within its transfer ceiling, narrowed by the expectation).
+ * Consumes nothing.
+ */
+static int
+chan_send_validate(struct filedesc *fdp, struct chan_sendctx *sc)
+{
+	struct chan_kmsg *km = sc->sc_km;
+	struct filedescent *fde;
+	struct chan_kfd *kf;
+	u_int i;
+	int error;
+
+	FILEDESC_XLOCK_ASSERT(fdp);
+	for (i = 0; i < km->km_nfds; i++) {
+		kf = &km->km_fds[i];
+		if ((u_int)sc->sc_fds[i] >= (u_int)fdp->fd_nfiles)
+			return (EBADF);
+		fde = &fdp->fd_ofiles[sc->sc_fds[i]];
+		if (fde->fde_file != kf->kf_fp)
+			return (EBADF);
+		/* A pinned file goes nowhere. */
+		if ((kf->kf_fp->f_flag & FPINNED) != 0)
+			return (ENOTCAPABLE);
+		if (fde->fde_xfer_state == CAP_XFER_NONE)
+			return (ENOTCAPABLE);
+		if (fde->fde_xfer_state == CAP_XFER_ONCE &&
+		    chan_fd_repeated(sc->sc_fds, i))
+			return (ENOTCAPABLE);
+	}
+	for (i = 0; i < km->km_nfds; i++) {
+		kf = &km->km_fds[i];
+		fde = &fdp->fd_ofiles[sc->sc_fds[i]];
+		filecaps_free(&kf->kf_caps);
+		filecaps_copy(&fde->fde_caps, &kf->kf_caps, true);
+		filecaps_restrict(&kf->kf_caps, &fde->fde_xfer_caps);
+		if (sc->sc_have_specs) {
+			error = chan_fd_expect(kf->kf_fp, &kf->kf_caps,
+			    &sc->sc_specs[i]);
+			if (error != 0)
+				return (error);
+		}
+	}
+	return (0);
+}
+
+/*
+ * Commit: consume each CAP_XFER_ONCE and record the states the receiver
+ * gets.  The sender's table lock and cp_mtx are held, so it is consumed
+ * only once the message is accepted.
+ */
+static void
+chan_send_commit_fds(struct filedesc *fdp, struct chan_sendctx *sc)
+{
+	struct chan_kmsg *km = sc->sc_km;
+	struct filedescent *fde;
+	struct chan_kfd *kf;
+	bool lock;
+	u_int i;
+
+	for (i = 0; i < km->km_nfds; i++) {
+		kf = &km->km_fds[i];
+		fde = &fdp->fd_ofiles[sc->sc_fds[i]];
+		if (fde->fde_xfer_state == CAP_XFER_ONCE) {
+			fde->fde_xfer_state = CAP_XFER_NONE;
+			kf->kf_xfer = CAP_XFER_NONE;
+		} else
+			kf->kf_xfer = fde->fde_xfer_state;
+		lock = (sc->sc_flags & CHAN_LOCK_INHERIT) != 0 ||
+		    (sc->sc_have_specs &&
+		    (sc->sc_specs[i].flags & CHAN_FD_LOCK_INHERIT) != 0);
+		kf->kf_cloexec = lock ? CAP_CLOEXEC_LOCKED :
+		    fde->fde_cloexec_state;
+		kf->kf_clofork = lock ? CAP_CLOFORK_LOCKED :
+		    fde->fde_clofork_state;
+		kf->kf_fde_flags = fde->fde_flags &
+		    (UF_MMAP_CAPMODE | UF_LOOKUP_CAPMODE);
+	}
+}
+
+
+/* Put km on x's queue; x's receivers and knotes learn of it. */
+static void
+chan_enqueue_locked(struct chan_end *x, struct chan_kmsg *km)
+{
+	mtx_assert(&x->ce_pair->cp_mtx, MA_OWNED);
+	STAILQ_INSERT_TAIL(&x->ce_rcvq, km, km_link);
+	x->ce_rcv_msgs++;
+	x->ce_rcv_bytes += km->km_charge;
+	if ((x->ce_flags & CE_RCVWAIT) != 0) {
+		x->ce_flags &= ~CE_RCVWAIT;
+		wakeup(&x->ce_rcvq);
+	}
+	selwakeuppri(&x->ce_sel, PSOCK);
+	KNOTE_LOCKED(&x->ce_sel.si_note, 0);
+}
+
+/*
+ * Room was made in x's queue: wake the senders waiting for it (CE_SNDWAIT)
+ * and tell the writers of x's peer (poll, EVFILT_WRITE).
+ */
+static void
+chan_room_made_locked(struct chan_end *x)
+{
+	mtx_assert(&x->ce_pair->cp_mtx, MA_OWNED);
+	if ((x->ce_flags & CE_SNDWAIT) != 0) {
+		x->ce_flags &= ~CE_SNDWAIT;
+		wakeup(&x->ce_rcv_hiwat);
+	}
+	selwakeuppri(&x->ce_peer->ce_sel, PSOCK);
+	KNOTE_LOCKED(&x->ce_peer->ce_sel.si_note, 0);
+}
+
+/* The record on x waiting for the reply token, or NULL. */
+static struct chan_call *
+chan_call_find_locked(struct chan_end *x, uint64_t token)
+{
+	struct chan_call *cc;
+
+	LIST_FOREACH(cc, &x->ce_calls, cc_elink)
+		if (cc->cc_token == token)
+			return (cc);
+	return (NULL);
+}
+
+/*
+ * Charge a kept reply, or a parked record without one, to its caller
+ * (5.4 rule 8): outside the end's bound, against the caller's
+ * RLIMIT_SBSIZE as it was at the call.
+ */
+static bool
+chan_call_charge_locked(struct chan_call *cc, u_int amount)
+{
+	return (chgsbsize(cc->cc_cred->cr_uidinfo, &cc->cc_sbsize, amount,
+	    cc->cc_rlim) != 0);
+}
+
+/*
+ * Route a reply (CHAN_REPLY) on the caller's end x (5.4 rule 2): to the
+ * record of a waiting or parked chan_call(2), kept there and charged to its
+ * caller; to x's queue for an async record, ending the record and its
+ * reservation; or nowhere (no record, or a dead one).  Returns whether km
+ * was taken; otherwise the reply is discarded by the replier.
+ */
+static bool
+chan_reply_route_locked(struct chan_end *x, struct chan_kmsg *km,
+    struct chan_call **donep)
+{
+	struct chan_call *cc;
+
+	*donep = NULL;
+	cc = chan_call_find_locked(x, km->km_token);
+	if (cc == NULL)
+		return (false);
+	switch (cc->cc_state) {
+	case CC_ASYNC:
+		LIST_REMOVE(cc, cc_elink);
+		if ((cc->cc_flags & CC_RESERVED) != 0)
+			x->ce_rcv_bytes -= sizeof(*cc);
+		km->km_kind = CHAN_K_REPLY;
+		chan_enqueue_locked(x, km);
+		/* The record is freed by the caller, with no lock held. */
+		*donep = cc;
+		return (true);
+	case CC_WAITING:
+	case CC_PARKED:
+		if (cc->cc_reply != NULL || (cc->cc_flags & CC_NOBUFS) != 0)
+			return (false);
+		if (!chan_call_charge_locked(cc, km->km_charge)) {
+			cc->cc_flags |= CC_NOBUFS;
+			if (cc->cc_state == CC_WAITING)
+				wakeup(cc);
+			return (false);
+		}
+		cc->cc_reply = km;
+		if (cc->cc_state == CC_WAITING)
+			wakeup(cc);
+		return (true);
+	default:
+		return (false);
+	}
+}
+
+/*
+ * The end whose room a message waits for, or NULL if it can go now: the
+ * peer's queue for anything but a reply to a call (which never waits,
+ * rule 8), whose async reply takes the place of the record's reservation;
+ * and, for an async request, our own bound for its reservation (N5).
+ */
+static struct chan_end *
+chan_send_blocked_locked(struct chan_end *ce, struct chan_kmsg *km,
+    u_int reserve)
+{
+	struct chan_end *peer = ce->ce_peer;
+	struct chan_call *cc;
+	u_int charge;
+
+	charge = km->km_charge;
+	if (km->km_kind == CHAN_K_REPLY) {
+		cc = chan_call_find_locked(peer, km->km_token);
+		if (cc == NULL || cc->cc_state != CC_ASYNC)
+			return (NULL);
+		if ((cc->cc_flags & CC_RESERVED) != 0)
+			charge = charge > sizeof(*cc) ? charge - sizeof(*cc) : 0;
+	}
+	if (!chan_room(peer, charge))
+		return (peer);
+	if (reserve != 0 && ce->ce_rcv_bytes + reserve > ce->ce_rcv_hiwat)
+		return (ce);
+	return (NULL);
+}
+
+/*
+ * The send common to chan_send(2) and chan_call(2): with the sender's
+ * table locked and cp_mtx, validate, check the room, and commit; else
+ * wait for room (or EAGAIN) and start again.  With a record (chan_call(2)
+ * or CHAN_ASYNC_CALL) the token is assigned and the record entered at the
+ * commit.  On success sc_km has been consumed.
+ */
+static int
+chan_send_commit(struct thread *td, struct chan_end *ce,
+    struct chan_sendctx *sc, bool wait, sbintime_t sbt, struct chan_call *cc,
+    uint64_t *tokenp)
+{
+	struct filedesc *fdp;
+	struct chanpair *cp;
+	struct chan_end *peer, *blocked;
+	struct chan_kmsg *km, *discard;
+	struct chan_call *done;
+	u_int kind, len, nfds, reserve;
+	int error;
+
+	fdp = td->td_proc->p_fd;
+	cp = ce->ce_pair;
+	peer = ce->ce_peer;
+	km = sc->sc_km;
+	kind = km->km_kind;
+	len = km->km_len;
+	nfds = km->km_nfds;
+	reserve = (cc != NULL && cc->cc_td == NULL) ? sizeof(*cc) : 0;
+	discard = NULL;
+	done = NULL;
+	for (;;) {
+		if (nfds > 0) {
+			FILEDESC_XLOCK(fdp);
+			error = chan_send_validate(fdp, sc);
+			if (error != 0) {
+				FILEDESC_XUNLOCK(fdp);
+				return (error);
+			}
+		}
+		mtx_lock(&cp->cp_mtx);
+		error = chan_end_dead_error(ce);
+		if (error != 0)
+			break;
+		blocked = chan_send_blocked_locked(ce, km, reserve);
+		if (blocked == NULL)
+			break;
+		if (nfds > 0)
+			FILEDESC_XUNLOCK(fdp);
+		if (!wait) {
+			mtx_unlock(&cp->cp_mtx);
+			return (EAGAIN);
+		}
+		blocked->ce_flags |= CE_SNDWAIT;
+		error = chan_sleep(&blocked->ce_rcv_hiwat, &cp->cp_mtx,
+		    "chansnd", sbt, ce->ce_id, 's');
+		mtx_unlock(&cp->cp_mtx);
+		if (error != 0)
+			return (error);
+	}
+	if (error == 0) {
+		if (nfds > 0)
+			chan_send_commit_fds(fdp, sc);
+		if (kind == CHAN_K_REPLY) {
+			if (!chan_reply_route_locked(peer, km, &done)) {
+				SDT_PROBE2(chan, , , reply__discard,
+				    peer->ce_id, km->km_token);
+				discard = km;
+			}
+		} else {
+			if (cc != NULL) {
+				km->km_token = ++ce->ce_next_token;
+				cc->cc_token = km->km_token;
+				*tokenp = km->km_token;
+				LIST_INSERT_HEAD(&ce->ce_calls, cc, cc_elink);
+				if (reserve != 0) {
+					ce->ce_rcv_bytes += reserve;
+					cc->cc_flags |= CC_RESERVED;
+				}
+			}
+			chan_enqueue_locked(peer, km);
+		}
+		SDT_PROBE4(chan, , , send, ce->ce_id, kind, len, nfds);
+		sc->sc_km = NULL;
+	}
+	mtx_unlock(&cp->cp_mtx);
+	if (nfds > 0)
+		FILEDESC_XUNLOCK(fdp);
+	if (done != NULL)
+		chan_call_free(done);
+	/* A discarded reply's descriptors are closed here (rule 2). */
+	chan_kmsg_free1(td, discard);
+	return (error);
+}
+
+/* Close the descriptors a CHAN_MOVE send handed over. */
+static void
+chan_send_move(struct thread *td, const struct chan_sendctx *sc,
+    struct file **moved, u_int nfds)
+{
+	u_int i;
+
+	for (i = 0; i < nfds; i++)
+		fdclose(td, moved[i], sc->sc_fds[i]);
+}
+
+#define	CHAN_SEND_FLAGS							\
+	(CHAN_WAIT | CHAN_MOVE | CHAN_LOCK_INHERIT | CHAN_REPLY | CHAN_ASYNC_CALL)
+
+static struct chan_call *
+chan_call_alloc(struct thread *td, struct chan_end *ce, struct thread *owner,
+    const void *ureq)
+{
+	struct chan_call *cc;
+
+	cc = malloc(sizeof(*cc), M_CHANNEL, M_WAITOK | M_ZERO);
+	cc->cc_pair = ce->ce_pair;
+	cc->cc_end = ce;
+	cc->cc_td = owner;
+	cc->cc_ureq = ureq;
+	cc->cc_state = owner != NULL ? CC_WAITING : CC_ASYNC;
+	cc->cc_cred = crhold(td->td_ucred);
+	cc->cc_rlim = lim_cur(td, RLIMIT_SBSIZE);
+	return (cc);
+}
+
+static void
+chan_call_free(struct chan_call *cc)
+{
+	KASSERT(cc->cc_sbsize == 0 && cc->cc_reply == NULL,
+	    ("chan_call_free: record %p still charged", cc));
+	crfree(cc->cc_cred);
+	free(cc, M_CHANNEL);
+}
+
+int
+sys_chan_send(struct thread *td, struct chan_send_args *uap)
+{
+	struct file *moved[CHAN_MAX_FDS];
+	struct chan_sendctx *sc;
+	struct chan_call *cc;
+	struct chan_end *ce;
+	struct chan_msg m;
+	struct file *fp;
+	sbintime_t sbt;
+	uint64_t token;
+	u_int i, nfds;
+	bool wait;
+	int error;
+
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_FFLAGS(uap->flags);
+	if ((uap->flags & ~CHAN_SEND_FLAGS) != 0 ||
+	    (uap->flags & (CHAN_REPLY | CHAN_ASYNC_CALL)) ==
+	    (CHAN_REPLY | CHAN_ASYNC_CALL))
+		return (EINVAL);
+	error = copyin(uap->msg, &m, sizeof(m));
+	if (error != 0)
+		return (error);
+	error = chan_fget(td, uap->fd, &cap_send_rights, &chan_end_ops, &fp);
+	if (error != 0)
+		return (error);
+	ce = fp->f_data;
+	error = chan_deadline(uap->deadline, uap->flags, fp, &wait, &sbt);
+	if (error != 0)
+		goto out;
+#ifdef MAC
+	error = mac_chan_check_send(td->td_ucred, ce, m.cm_nfds);
+	if (error != 0)
+		goto out;
+#endif
+	/*
+	 * An asynchronous call learns its token in cm_token: a struct that
+	 * cannot take it is EFAULT before anything is sent, as for
+	 * chan_call(2) (the probe writes back the value read).
+	 */
+	if ((uap->flags & CHAN_ASYNC_CALL) != 0) {
+		error = copyout(&m.cm_token, &uap->msg->cm_token,
+		    sizeof(m.cm_token));
+		if (error != 0)
+			goto out;
+	}
+	sc = malloc(sizeof(*sc), M_TEMP, M_WAITOK | M_ZERO);
+	error = chan_send_build(td, ce, &m, uap->flags, sc);
+	if (error != 0)
+		goto free;
+	cc = NULL;
+	if ((uap->flags & CHAN_REPLY) != 0) {
+		sc->sc_km->km_kind = CHAN_K_REPLY;
+		sc->sc_km->km_token = m.cm_token;
+	} else if ((uap->flags & CHAN_ASYNC_CALL) != 0) {
+		sc->sc_km->km_kind = CHAN_K_REQUEST;
+		cc = chan_call_alloc(td, ce, NULL, NULL);
+	} else
+		sc->sc_km->km_kind = CHAN_K_EVENT;
+	nfds = sc->sc_km->km_nfds;
+	for (i = 0; i < nfds; i++)
+		moved[i] = sc->sc_km->km_fds[i].kf_fp;
+	error = chan_send_commit(td, ce, sc, wait, sbt, cc, &token);
+	if (error != 0) {
+		if (cc != NULL)
+			chan_call_free(cc);
+		goto free;
+	}
+	if (cc != NULL) {
+		/*
+		 * The caller learns its token in cm_token of its message, as
+		 * chan_call(2) does: the reply comes as CHAN_RF_REPLY with it.
+		 * (The record may be gone already: its reply may have come.)
+		 * The probe above proved the field writable; only another
+		 * thread unmapping it since can make this fail, and the
+		 * request is sent by then.
+		 */
+		(void)copyout(&token, &uap->msg->cm_token, sizeof(token));
+	}
+	if ((uap->flags & CHAN_MOVE) != 0)
+		chan_send_move(td, sc, moved, nfds);
+free:
+	chan_kmsg_free1(td, sc->sc_km);
+	free(sc, M_TEMP);
+out:
+	fdrop(fp, td);
+	return (error);
+}
+
+/*
+ * Receiving.
+ */
+
+#ifdef MAC
+/*
+ * The receiver's policy admits a descriptor arriving over a channel, with
+ * the thread marked so that capprotect's CP_SF_NOFDRECV can tell it from
+ * SCM_RIGHTS (owner N4; mac_capability_capprotect(4)).
+ */
+static int
+chan_check_receive(struct thread *td, struct file *fp)
+{
+	int error;
+
+	MPASS(td == curthread);
+	MPASS((td->td_pflags2 & TDP2_CAPCHAN_RECV) == 0);
+	td->td_pflags2 |= TDP2_CAPCHAN_RECV;
+	error = mac_file_check_receive(td->td_ucred, fp);
+	td->td_pflags2 &= ~TDP2_CAPCHAN_RECV;
+	return (error);
+}
+#endif
+
+/*
+ * Whether km fits the receive buffers of m; if not, m reports the sizes
+ * the message needs (EMSGSIZE).
+ */
+static bool
+chan_kmsg_fits(const struct chan_kmsg *km, struct chan_msg *m)
+{
+	bool fits;
+
+	fits = km->km_len <= m->cm_len && (km->km_nfds == 0 ||
+	    (m->cm_fds != NULL && km->km_nfds <= m->cm_nfds));
+	if (!fits) {
+		m->cm_len = km->km_len;
+		m->cm_nfds = km->km_nfds;
+	}
+	return (fits);
+}
+
+/*
+ * Deliver a message taken off a queue (or out of a call record): payload,
+ * descriptors installed with the sender's states, their descriptions, the
+ * stamp, then the receive fields of m (cm_len, cm_nfds, cm_token; the
+ * caller sets cm_flags).  Consumes km.  A failure loses the message, as on
+ * mac_capability(4).
+ */
+static int
+chan_deliver(struct thread *td, struct chan_kmsg *km, struct chan_msg *m)
+{
+	struct chan_fdinfo info[CHAN_MAX_FDS];
+	struct fdinstall_prop prop;
+	struct filedesc *fdp;
+	struct chan_kfd *kf;
+	struct filecaps *fc;
+	int error, fds[CHAN_MAX_FDS];
+	u_int i, installed, nfds;
+
+	nfds = km->km_nfds;
+	error = 0;
+	if (km->km_len > 0)
+		error = copyout(km->km_data, m->cm_data, km->km_len);
+	if (error == 0 && m->cm_stamp != NULL)
+		error = copyout(&km->km_stamp, m->cm_stamp,
+		    sizeof(km->km_stamp));
+	if (error != 0)
+		goto fail;
+#ifdef MAC
+	/* The receiver's policy admits each before any is installed. */
+	for (i = 0; i < nfds; i++) {
+		error = chan_check_receive(td, km->km_fds[i].kf_fp);
+		if (error != 0)
+			goto fail;
+	}
+#endif
+	for (i = 0; i < nfds; i++)
+		chan_fd_describe(km->km_fds[i].kf_fp, &km->km_fds[i].kf_caps,
+		    &info[i]);
+	fdp = td->td_proc->p_fd;
+	FILEDESC_XLOCK(fdp);
+	for (installed = 0; installed < nfds; installed++) {
+		kf = &km->km_fds[installed];
+		error = fdalloc(td, 0, &fds[installed]);
+		if (error != 0)
+			break;
+		fc = &kf->kf_caps;
+		if (fc->fc_rights.cr_rights[0] == 0 &&
+		    fc->fc_rights.cr_rights[1] == 0)
+			fc = NULL;
+		prop.fip_xfer_state = kf->kf_xfer;
+		prop.fip_cloexec_state = kf->kf_cloexec;
+		prop.fip_clofork_state = kf->kf_clofork;
+		prop.fip_fde_flags = kf->kf_fde_flags;
+		/* The message's reference goes to the table. */
+		_finstall_prop(fdp, kf->kf_fp, fds[installed], 0, fc, &prop);
+		kf->kf_fp = NULL;
+		if (fc != NULL)
+			memset(&kf->kf_caps, 0, sizeof(kf->kf_caps));
+	}
+	FILEDESC_XUNLOCK(fdp);
+	if (error == 0 && nfds > 0) {
+		error = copyout(fds, m->cm_fds, nfds * sizeof(int));
+		if (error == 0 && m->cm_fdinfo != NULL)
+			error = copyout(info, m->cm_fdinfo,
+			    nfds * sizeof(info[0]));
+	}
+	if (error != 0) {
+		for (i = 0; i < installed; i++)
+			(void)kern_close(td, fds[i]);
+		goto fail;
+	}
+	m->cm_len = km->km_len;
+	m->cm_nfds = nfds;
+	m->cm_token = km->km_kind == CHAN_K_EVENT ? 0 : km->km_token;
+	chan_kmsg_free1(td, km);
+	return (0);
+fail:
+	m->cm_len = 0;
+	m->cm_nfds = 0;
+	chan_kmsg_free1(td, km);
+	return (error);
+}
+
+#define	CHAN_RECV_FLAGS	CHAN_WAIT
+
+int
+sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
+{
+	struct chanpair *cp;
+	struct chan_end *ce;
+	struct chan_kmsg *km;
+	struct chan_msg m;
+	struct file *fp;
+	sbintime_t sbt;
+	bool empty, wait;
+	int error;
+
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_FFLAGS(uap->flags);
+	if ((uap->flags & ~CHAN_RECV_FLAGS) != 0)
+		return (EINVAL);
+	error = copyin(uap->msg, &m, sizeof(m));
+	if (error != 0)
+		return (error);
+	error = chan_fget(td, uap->fd, &cap_recv_rights, &chan_end_ops, &fp);
+	if (error != 0)
+		return (error);
+	ce = fp->f_data;
+	cp = ce->ce_pair;
+	error = chan_deadline(uap->deadline, uap->flags, fp, &wait, &sbt);
+	if (error != 0)
+		goto out;
+#ifdef MAC
+	error = mac_chan_check_recv(td->td_ucred, ce);
+	if (error != 0)
+		goto out;
+#endif
+	km = NULL;
+	mtx_lock(&cp->cp_mtx);
+	for (;;) {
+		if ((ce->ce_flags & CE_REVOKED) != 0) {
+			error = EPERM;
+			break;
+		}
+		km = STAILQ_FIRST(&ce->ce_rcvq);
+		if (km != NULL) {
+			if (!chan_kmsg_fits(km, &m)) {
+				km = NULL;
+				error = EMSGSIZE;
+			}
+			break;
+		}
+		error = chan_end_dead_error(ce);
+		if (error != 0)
+			break;
+		if (!wait) {
+			error = EAGAIN;
+			break;
+		}
+		ce->ce_flags |= CE_RCVWAIT;
+		error = chan_sleep(&ce->ce_rcvq, &cp->cp_mtx, "chanrcv", sbt,
+		    ce->ce_id, 'r');
+		if (error != 0)
+			break;
+	}
+	if (km != NULL) {
+		STAILQ_REMOVE_HEAD(&ce->ce_rcvq, km_link);
+		ce->ce_rcv_msgs--;
+		ce->ce_rcv_bytes -= km->km_charge;
+		empty = STAILQ_EMPTY(&ce->ce_rcvq);
+		chan_room_made_locked(ce);
+		SDT_PROBE4(chan, , , recv, ce->ce_id, km->km_kind, km->km_len,
+		    km->km_nfds);
+	}
+	mtx_unlock(&cp->cp_mtx);
+	if (km != NULL) {
+		m.cm_flags = (empty ? CHAN_RF_EMPTY : 0) |
+		    (km->km_kind == CHAN_K_REQUEST ? CHAN_RF_REQUEST : 0) |
+		    (km->km_kind == CHAN_K_REPLY ? CHAN_RF_REPLY : 0);
+		error = chan_deliver(td, km, &m);
+	}
+	if (error == 0 || error == EMSGSIZE) {
+		int error2;
+
+		/* EMSGSIZE reports the sizes the message needs (R6). */
+		error2 = copyout(&m, uap->msg, sizeof(m));
+		if (error == 0)
+			error = error2;
+	}
+out:
+	fdrop(fp, td);
+	return (error);
+}
+
+/*
+ * Calls (5.4).
+ */
+
+/*
+ * This thread's parked record with this token for this request struct, or
+ * NULL.  Dead records found on the way are freed: their ends are closed.
+ */
+static struct chan_call *
+chan_parked_find(struct thread *td, uint64_t token, const void *ureq)
+{
+	struct chan_call *cc;
+
+	LIST_FOREACH(cc, &td->td_chan_parked, cc_tlink)
+		if (cc->cc_token == token && cc->cc_ureq == ureq)
+			return (cc);
+	return (NULL);
+}
+
+/*
+ * Take this thread's record off its lists and free it, with its reply.
+ * The record's own pair mutex only (rule 10): never another's.
+ */
+static void
+chan_call_abandon(struct thread *td, struct chan_call *cc)
+{
+	struct chanpair *cp;
+	struct chan_kmsg *reply;
+
+	MPASS(cc->cc_td == td);
+	cp = cc->cc_pair;
+	reply = NULL;
+	LIST_REMOVE(cc, cc_tlink);
+	mtx_lock(&cp->cp_mtx);
+	if (cc->cc_state != CC_DEAD)
+		LIST_REMOVE(cc, cc_elink);
+	reply = cc->cc_reply;
+	cc->cc_reply = NULL;
+	if (cc->cc_sbsize != 0)
+		(void)chgsbsize(cc->cc_cred->cr_uidinfo, &cc->cc_sbsize, 0,
+		    RLIM_INFINITY);
+	mtx_unlock(&cp->cp_mtx);
+	chan_call_free(cc);
+	chan_kmsg_free1(td, reply);
+	chan_pair_rele(cp);
+}
+
+/* Free this thread's dead records (rule 10). */
+static void
+chan_parked_reap(struct thread *td)
+{
+	struct chan_call *cc, *tcc;
+
+	LIST_FOREACH_SAFE(cc, &td->td_chan_parked, cc_tlink, tcc)
+		if (atomic_load_int(&cc->cc_state) == CC_DEAD)
+			chan_call_abandon(td, cc);
+}
+
+void
+chan_thread_exit(struct thread *td)
+{
+	struct chan_call *cc;
+
+	while ((cc = LIST_FIRST(&td->td_chan_parked)) != NULL)
+		chan_call_abandon(td, cc);
+}
+
+/* The caller's request struct: cm_flags and cm_token as it left them. */
+static int
+chan_call_write_req(struct chan_msg *ureq, uint32_t flags, uint64_t token)
+{
+	int error;
+
+	error = copyout(&flags, &ureq->cm_flags, sizeof(flags));
+	if (error == 0)
+		error = copyout(&token, &ureq->cm_token, sizeof(token));
+	return (error);
+}
+
+#define	CHAN_CALL_FLAGS	(CHAN_WAIT | CHAN_MOVE | CHAN_LOCK_INHERIT |	\
+	CHAN_CALL_RESUME)
+
+/*
+ * Wait for, and take, the reply of cc, which is this thread's and on its
+ * end's list (CC_WAITING).  Returns with cc either finished (freed, the
+ * reply delivered into *reply) or, on ERESTART, EINTR and EMSGSIZE,
+ * parked on this thread's list (rule 3).
+ */
+static int
+chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
+    sbintime_t sbt)
+{
+	struct chanpair *cp;
+	struct chan_end *ce;
+	struct chan_kmsg *km;
+	int error;
+
+	cp = cc->cc_pair;
+	ce = cc->cc_end;
+	km = NULL;
+	mtx_lock(&cp->cp_mtx);
+	for (;;) {
+		if (cc->cc_state == CC_DEAD) {
+			error = ECANCELED;
+			break;
+		}
+		if ((cc->cc_flags & CC_NOBUFS) != 0) {
+			error = ENOBUFS;
+			break;
+		}
+		if (cc->cc_reply != NULL) {
+			if (!chan_kmsg_fits(cc->cc_reply, rep)) {
+				error = EMSGSIZE;
+				break;
+			}
+			km = cc->cc_reply;
+			cc->cc_reply = NULL;
+			error = 0;
+			break;
+		}
+		error = chan_end_dead_error(ce);
+		if (error != 0)
+			break;
+		error = chan_sleep(cc, &cp->cp_mtx, "chancall", sbt, ce->ce_id,
+		    'c');
+		if (error != 0)
+			break;
+	}
+	switch (error) {
+	case ERESTART:
+	case EINTR:
+	case EMSGSIZE:
+		/* Parked: a reply that comes is kept and charged. */
+		cc->cc_state = CC_PARKED;
+		if (cc->cc_reply == NULL &&
+		    !chan_call_charge_locked(cc, sizeof(*cc)))
+			cc->cc_flags |= CC_NOBUFS;
+		mtx_unlock(&cp->cp_mtx);
+		LIST_INSERT_HEAD(&td->td_chan_parked, cc, cc_tlink);
+		return (error);
+	default:
+		if (cc->cc_state != CC_DEAD)
+			LIST_REMOVE(cc, cc_elink);
+		if (cc->cc_sbsize != 0)
+			(void)chgsbsize(cc->cc_cred->cr_uidinfo,
+			    &cc->cc_sbsize, 0, RLIM_INFINITY);
+		if (km == NULL && cc->cc_reply != NULL) {
+			/* Over: a reply already here is discarded. */
+			km = cc->cc_reply;
+			cc->cc_reply = NULL;
+			mtx_unlock(&cp->cp_mtx);
+			chan_kmsg_free1(td, km);
+			km = NULL;
+		} else
+			mtx_unlock(&cp->cp_mtx);
+		break;
+	}
+	chan_call_free(cc);
+	chan_pair_rele(cp);
+	if (km != NULL)
+		error = chan_deliver(td, km, rep);
+	return (error);
+}
+
+int
+sys_chan_call(struct thread *td, struct chan_call_args *uap)
+{
+	cap_rights_t rights;
+	struct file *moved[CHAN_MAX_FDS];
+	struct chan_sendctx *sc;
+	struct chan_call *cc;
+	struct chan_end *ce;
+	struct chan_msg req, rep;
+	struct file *fp;
+	sbintime_t sbt;
+	uint64_t token;
+	bool resume, set, wait;
+	u_int i, nfds;
+	int error, error2;
+
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_FFLAGS(uap->flags);
+	if ((uap->flags & ~CHAN_CALL_FLAGS) != 0)
+		return (EINVAL);
+	error = copyin(uap->request, &req, sizeof(req));
+	if (error == 0)
+		error = copyin(uap->reply, &rep, sizeof(rep));
+	if (error != 0)
+		return (error);
+	/* This thread's dead records go first (rule 10). */
+	chan_parked_reap(td);
+	resume = (uap->flags & CHAN_CALL_RESUME) != 0;
+	set = (req.cm_flags & CHAN_RF_REQUEST) != 0;
+	if (resume && !set)
+		return (EINVAL);
+	cc = chan_parked_find(td, req.cm_token, uap->request);
+	if (!set && cc != NULL) {
+		/* The caller reused the struct: the old call is abandoned. */
+		chan_call_abandon(td, cc);
+		cc = NULL;
+	}
+	if (set && cc == NULL) {
+		/* Cancelled, timed out another way, or its end closed. */
+		(void)chan_call_write_req(uap->request,
+		    req.cm_flags & ~CHAN_RF_REQUEST, req.cm_token);
+		return (ECANCELED);
+	}
+
+	/* A call sends and receives. */
+	cap_rights_init(&rights, CAP_SEND, CAP_RECV);
+	error = chan_fget(td, uap->fd, &rights, &chan_end_ops, &fp);
+	if (error != 0) {
+		fp = NULL;
+		goto drop;
+	}
+	ce = fp->f_data;
+	/*
+	 * A call may always wait for its reply, whatever O_NONBLOCK: what it
+	 * returns is the answer, so a deadline is never malformed here.  The
+	 * wait for room to send the request follows chan_send(2): EAGAIN on
+	 * a non-blocking descriptor without CHAN_WAIT.
+	 */
+	error = chan_deadline(uap->deadline, uap->flags | CHAN_WAIT, fp, &wait,
+	    &sbt);
+	wait = (uap->flags & CHAN_WAIT) != 0 || (fp->f_flag & FNONBLOCK) == 0;
+	if (error == 0 && cc != NULL && cc->cc_end != ce)
+		error = EINVAL;	/* a resume names the record's end */
+	if (error != 0)
+		goto drop;
+	if (cc != NULL) {
+		/* Resume (rule 4): no send. */
+		LIST_REMOVE(cc, cc_tlink);
+		mtx_lock(&cc->cc_pair->cp_mtx);
+		if (cc->cc_state == CC_PARKED) {
+			cc->cc_state = CC_WAITING;
+			if (cc->cc_reply == NULL && cc->cc_sbsize != 0)
+				(void)chgsbsize(cc->cc_cred->cr_uidinfo,
+				    &cc->cc_sbsize, 0, RLIM_INFINITY);
+		}
+		mtx_unlock(&cc->cc_pair->cp_mtx);
+		SDT_PROBE2(chan, , , call__resume, ce->ce_id, cc->cc_token);
+	} else {
+#ifdef MAC
+		error = mac_chan_check_send(td->td_ucred, ce, req.cm_nfds);
+		if (error == 0)
+			error = mac_chan_check_recv(td->td_ucred, ce);
+		if (error != 0)
+			goto drop;
+#endif
+		/*
+		 * The token and CHAN_RF_REQUEST go back into the request
+		 * struct once the request is sent: a struct that cannot take
+		 * them is EFAULT before anything is sent (the probe writes
+		 * back the values read).
+		 */
+		error = chan_call_write_req(uap->request, req.cm_flags,
+		    req.cm_token);
+		if (error != 0)
+			goto drop;
+		sc = malloc(sizeof(*sc), M_TEMP, M_WAITOK | M_ZERO);
+		error = chan_send_build(td, ce, &req, uap->flags, sc);
+		if (error != 0) {
+			chan_kmsg_free1(td, sc->sc_km);
+			free(sc, M_TEMP);
+			goto drop;
+		}
+		sc->sc_km->km_kind = CHAN_K_REQUEST;
+		nfds = sc->sc_km->km_nfds;
+		for (i = 0; i < nfds; i++)
+			moved[i] = sc->sc_km->km_fds[i].kf_fp;
+		cc = chan_call_alloc(td, ce, td, uap->request);
+		refcount_acquire(&ce->ce_pair->cp_refs);
+		error = chan_send_commit(td, ce, sc, wait, sbt, cc, &token);
+		chan_kmsg_free1(td, sc->sc_km);
+		if (error != 0) {
+			free(sc, M_TEMP);
+			chan_call_free(cc);
+			chan_pair_rele(ce->ce_pair);
+			cc = NULL;
+			goto drop;
+		}
+		if ((uap->flags & CHAN_MOVE) != 0)
+			chan_send_move(td, sc, moved, nfds);
+		free(sc, M_TEMP);
+		SDT_PROBE2(chan, , , call__start, ce->ce_id, cc->cc_token);
+		/*
+		 * Committed: the token and CHAN_RF_REQUEST reach the caller's
+		 * struct before any sleep (rule 1).  A failure abandons the
+		 * record; the request stays sent.
+		 */
+		error = chan_call_write_req(uap->request,
+		    req.cm_flags | CHAN_RF_REQUEST, cc->cc_token);
+		if (error != 0) {
+			LIST_INSERT_HEAD(&td->td_chan_parked, cc, cc_tlink);
+			/* Abandoned at drop. */
+			goto drop;
+		}
+		req.cm_token = cc->cc_token;
+	}
+	req.cm_flags |= CHAN_RF_REQUEST;
+	error = chan_call_wait(td, cc, &rep, sbt);
+	SDT_PROBE3(chan, , , call__done, ce->ce_id, req.cm_token, error);
+	if (error == 0 || error == EMSGSIZE) {
+		error2 = copyout(&rep, uap->reply, sizeof(rep));
+		if (error == 0)
+			error = error2;
+	}
+	fdrop(fp, td);
+	if (error == ERESTART || error == EINTR || error == EMSGSIZE)
+		return (error);
+	goto clear;
+drop:
+	/* A resume that fails before its wait ends the record (rule 3). */
+	if (cc != NULL)
+		chan_call_abandon(td, cc);
+	if (fp != NULL)
+		fdrop(fp, td);
+clear:
+	/* Every other return clears CHAN_RF_REQUEST (rule 3). */
+	if (set || (req.cm_flags & CHAN_RF_REQUEST) != 0)
+		(void)chan_call_write_req(uap->request,
+		    req.cm_flags & ~CHAN_RF_REQUEST, req.cm_token);
+	return (error);
+}
+
+/*
+ * chan_ctl(2).
+ */
+
+static int
+chan_ctl_shutdown(struct chan_end *ce, struct thread *td)
+{
+	struct chanpair *cp;
+	struct chan_msgq freeq;
+
+	cp = ce->ce_pair;
+	STAILQ_INIT(&freeq);
+	mtx_lock(&cp->cp_mtx);
+	if ((ce->ce_flags & CE_SHUTDOWN) == 0) {
+		ce->ce_flags |= CE_SHUTDOWN;
+		SDT_PROBE1(chan, , , shutdown, ce->ce_id);
+		/* What it held cannot be received any more. */
+		STAILQ_CONCAT(&freeq, &ce->ce_rcvq);
+		ce->ce_rcv_msgs = 0;
+		ce->ce_rcv_bytes = 0;
+		chan_end_wake_locked(ce);
+		if ((ce->ce_peer->ce_flags & CE_CLOSED) == 0) {
+			ce->ce_peer->ce_flags |= CE_PEER_CLOSED;
+			SDT_PROBE1(chan, , , peer__close, ce->ce_peer->ce_id);
+			chan_end_wake_locked(ce->ce_peer);
+		}
+	}
+	mtx_unlock(&cp->cp_mtx);
+	chan_msgq_free(td, &freeq);
+	return (0);
+}
+
+/*
+ * Cancel a call record by token (rule 6): this thread's parked record on
+ * this end, else this end's async record.
+ */
+static int
+chan_ctl_cancel(struct chan_end *ce, struct thread *td, uint64_t token)
+{
+	struct chanpair *cp;
+	struct chan_call *cc;
+
+	LIST_FOREACH(cc, &td->td_chan_parked, cc_tlink)
+		if (cc->cc_end == ce && cc->cc_token == token)
+			break;
+	if (cc != NULL) {
+		chan_call_abandon(td, cc);
+		return (0);
+	}
+	cp = ce->ce_pair;
+	mtx_lock(&cp->cp_mtx);
+	cc = chan_call_find_locked(ce, token);
+	if (cc == NULL || cc->cc_state != CC_ASYNC) {
+		mtx_unlock(&cp->cp_mtx);
+		return (ENOENT);
+	}
+	LIST_REMOVE(cc, cc_elink);
+	if ((cc->cc_flags & CC_RESERVED) != 0) {
+		ce->ce_rcv_bytes -= sizeof(*cc);
+		chan_room_made_locked(ce);
+	}
+	mtx_unlock(&cp->cp_mtx);
+	chan_call_free(cc);
+	return (0);
+}
+
+int
+sys_chan_ctl(struct thread *td, struct chan_ctl_args *uap)
+{
+	struct chan_info ci;
+	struct chan_end *ce;
+	struct chanlistener *cl;
+	struct file *fp;
+	uint64_t token;
+	const cap_rights_t *rights;
+	int error;
+
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_CMD(uap->op);
+	switch (uap->op) {
+	case CHAN_CTL_INFO:
+		rights = &cap_fstat_rights;
+		break;
+	case CHAN_CTL_SHUTDOWN:
+	case CHAN_CTL_CANCEL:
+		rights = &cap_shutdown_rights;
+		break;
+	default:
+		return (EINVAL);
+	}
+	error = fget(td, uap->fd, rights, &fp);
+	if (error != 0)
+		return (error);
+	if (fp->f_type != DTYPE_CHANNEL) {
+		error = EINVAL;
+		goto out;
+	}
+	ce = chan_file_end(fp);
+	switch (uap->op) {
+	case CHAN_CTL_INFO:
+		if (ce != NULL) {
+			mtx_lock(&ce->ce_pair->cp_mtx);
+			chan_info_fill_end(ce, &ci);
+			mtx_unlock(&ce->ce_pair->cp_mtx);
+		} else {
+			cl = fp->f_data;
+			mtx_lock(&cl->cl_mtx);
+			chan_info_fill_listener(fp, cl, &ci);
+			mtx_unlock(&cl->cl_mtx);
+		}
+		error = copyout(&ci, uap->arg, sizeof(ci));
+		break;
+	case CHAN_CTL_SHUTDOWN:
+		error = ce != NULL ? chan_ctl_shutdown(ce, td) : EINVAL;
+		break;
+	case CHAN_CTL_CANCEL:
+		if (ce == NULL) {
+			error = EINVAL;
+			break;
+		}
+		error = copyin(uap->arg, &token, sizeof(token));
+		if (error == 0)
+			error = chan_ctl_cancel(ce, td, token);
+		break;
+	}
+out:
+	fdrop(fp, td);
+	return (error);
+}

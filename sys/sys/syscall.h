@@ -568,4 +568,12 @@
 #define	SYS_auth_clear	1021
 #define	SYS_auth_libdir	1022
 #define	SYS_responsibility_set	1023
-#define	SYS_MAXSYSCALL	1024
+#define	SYS_chan_pair	1024
+#define	SYS_chan_listen	1025
+#define	SYS_chan_connect	1026
+#define	SYS_chan_accept	1027
+#define	SYS_chan_send	1028
+#define	SYS_chan_recv	1029
+#define	SYS_chan_call	1030
+#define	SYS_chan_ctl	1031
+#define	SYS_MAXSYSCALL	1032

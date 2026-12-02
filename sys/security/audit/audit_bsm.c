@@ -2002,6 +2002,40 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		PROCESS_PID_TOKENS(4);
 		break;
 
+	case AUE_CHAN_PAIR:
+	case AUE_CHAN_LISTEN:
+		if (ARG_IS_VALID(kar, ARG_FFLAGS)) {
+			tok = au_to_arg32(2, "flags", ar->ar_arg_fflags);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_CHAN_CONNECT:
+	case AUE_CHAN_ACCEPT:
+	case AUE_CHAN_SEND:
+	case AUE_CHAN_RECV:
+	case AUE_CHAN_CALL:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "fd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_FFLAGS)) {
+			tok = au_to_arg32(2, "flags", ar->ar_arg_fflags);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_CHAN_CTL:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "fd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_CMD)) {
+			tok = au_to_arg32(2, "op", ar->ar_arg_cmd);
+			kau_write(rec, tok);
+		}
+		break;
+
 	case AUE_PDCMP:
 		if (ARG_IS_VALID(kar, ARG_FD)) {
 			tok = au_to_arg32(1, "fd1", ar->ar_arg_fd);

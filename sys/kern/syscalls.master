@@ -3462,4 +3462,65 @@
 		    int flags
 		);
 	}
+; channel(4) (channel-ipc-promotion.md 5.2).
+1024	AUE_CHAN_PAIR	STD|CAPENABLED {
+		int chan_pair(
+		    _Out_writes_(2) int *fds,
+		    int flags,
+		    int charge_fd
+		);
+	}
+1025	AUE_CHAN_LISTEN	STD|CAPENABLED {
+		int chan_listen(
+		    _Out_writes_(2) int *fds,
+		    int flags,
+		    uint64_t cookie,
+		    int backlog
+		);
+	}
+1026	AUE_CHAN_CONNECT	STD|CAPENABLED {
+		int chan_connect(
+		    int connector,
+		    int flags
+		);
+	}
+1027	AUE_CHAN_ACCEPT	STD|CAPENABLED {
+		int chan_accept(
+		    int listener,
+		    int flags,
+		    _Out_opt_ struct chan_info *peer
+		);
+	}
+1028	AUE_CHAN_SEND	STD|CAPENABLED {
+		int chan_send(
+		    int fd,
+		    _Inout_ struct chan_msg *msg,
+		    int flags,
+		    _In_opt_ const struct timespec *deadline
+		);
+	}
+1029	AUE_CHAN_RECV	STD|CAPENABLED {
+		int chan_recv(
+		    int fd,
+		    _Inout_ struct chan_msg *msg,
+		    int flags,
+		    _In_opt_ const struct timespec *deadline
+		);
+	}
+1030	AUE_CHAN_CALL	STD|CAPENABLED {
+		int chan_call(
+		    int fd,
+		    _Inout_ struct chan_msg *request,
+		    _Inout_ struct chan_msg *reply,
+		    int flags,
+		    _In_opt_ const struct timespec *deadline
+		);
+	}
+1031	AUE_CHAN_CTL	STD|CAPENABLED {
+		int chan_ctl(
+		    int fd,
+		    int op,
+		    _Inout_opt_ void *arg
+		);
+	}
 ; vim: syntax=off

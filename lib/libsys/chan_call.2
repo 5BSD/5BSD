@@ -1,0 +1,187 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 2, 2026
+.Dt CHAN_CALL 2
+.Os
+.Sh NAME
+.Nm chan_call
+.Nd send a channel request and wait for its reply
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/channel.h
+.Ft int
+.Fn chan_call "int fd" "struct chan_msg *request" "struct chan_msg *reply" "int flags" "const struct timespec *deadline"
+.Sh DESCRIPTION
+The
+.Fn chan_call
+system call sends
+.Fa request
+on the channel end
+.Fa fd
+as
+.Xr chan_send 2
+does, as a request, and waits for the peer's reply, which it receives into
+.Fa reply
+as
+.Xr chan_recv 2
+does.
+Before it waits, the kernel stores the request's token in
+.Va cm_token
+and sets
+.Dv CHAN_RF_REQUEST
+in
+.Va cm_flags
+of
+.Fa request .
+The kernel keeps a call record, found by that token and the address of
+.Fa request ,
+for this thread; the reply goes to the record and never to the queue of
+.Fa fd .
+A call waits twice, by two rules:
+.Bl -bullet
+.It
+The wait for room to send the request follows
+.Xr chan_send 2 :
+on a non-blocking descriptor without
+.Dv CHAN_WAIT
+the call fails with
+.Er EAGAIN
+and sends nothing; a blocking descriptor, or
+.Dv CHAN_WAIT ,
+waits.
+.It
+The wait for the reply ignores
+.Dv O_NONBLOCK :
+a call always waits for its answer, so a
+.Fa deadline
+is accepted on any descriptor.
+.El
+.Pp
+The
+.Fa deadline ,
+an absolute
+.Dv CLOCK_MONOTONIC
+time, bounds both waits.
+Before anything is sent the call writes back
+.Va cm_flags
+and
+.Va cm_token
+of
+.Fa request
+as they were read: a request struct that cannot be written fails with
+.Er EFAULT
+and nothing is sent.
+.Pp
+How the call returns:
+.Bl -tag -width ERESTART
+.It 0
+The reply is in
+.Fa reply ;
+the record is gone and
+.Dv CHAN_RF_REQUEST
+is cleared.
+.It Er EINTR , Er ERESTART
+A signal interrupted the wait.
+The record is parked and
+.Dv CHAN_RF_REQUEST
+stays set; a handler with
+.Dv SA_RESTART
+makes the kernel run the call again, which resumes the wait without
+sending again.
+A reply that comes meanwhile is kept.
+.It Er EMSGSIZE
+The reply does not fit
+.Fa reply :
+its sizes are in
+.Va cm_len
+and
+.Va cm_nfds
+of
+.Fa reply ;
+it is kept and the record is parked.
+.It other
+The record is gone and
+.Dv CHAN_RF_REQUEST
+is cleared.
+.El
+.Pp
+On entry,
+.Fn chan_call
+resumes this thread's parked record whose token is
+.Va cm_token
+and whose request is
+.Fa request
+when
+.Dv CHAN_RF_REQUEST
+is set, with or without
+.Dv CHAN_CALL_RESUME
+in
+.Fa flags ;
+if there is no such record, it fails with
+.Er ECANCELED
+and sends nothing.
+When the flag is clear, the call is new, and a parked record of the same
+request is abandoned.
+A signal handler that makes its own call, with another request structure,
+does not touch the interrupted call.
+.Pp
+The
+.Fa flags
+argument is 0 or the bitwise OR of
+.Dv CHAN_WAIT ,
+.Dv CHAN_MOVE ,
+.Dv CHAN_LOCK_INHERIT
+.Pq see Xr chan_send 2
+and
+.Dv CHAN_CALL_RESUME .
+A parked record is charged to the caller's
+.Dv RLIMIT_SBSIZE
+with its reply, and is freed when it is cancelled
+.Pq Dv CHAN_CTL_CANCEL , Xr chan_ctl 2 ,
+when its end is closed, when its thread exits, or when the process
+executes a new image, which could neither see nor resume it.
+.Sh RETURN VALUES
+.Rv -std chan_call
+.Sh ERRORS
+In addition to the errors of
+.Xr chan_send 2 :
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Dv CHAN_CALL_RESUME
+is given without
+.Dv CHAN_RF_REQUEST ,
+or the parked record is of another end.
+.It Bq Er EFAULT
+.Fa request
+cannot be written (its token and flags go back into it); nothing is
+sent.
+.It Bq Er ECANCELED
+.Dv CHAN_RF_REQUEST
+is set and this thread has no such parked record: it was cancelled, ended
+another way, or its end was closed.
+.It Bq Er ECONNRESET
+The peer went away before replying.
+.It Bq Er ENOBUFS
+Keeping the reply would exceed the caller's
+.Dv RLIMIT_SBSIZE ;
+the reply is discarded.
+.It Bq Er EMSGSIZE
+The reply does not fit
+.Pq see above .
+.It Bq Er ETIMEDOUT
+The deadline passed; a reply that comes later is discarded.
+.El
+.Sh SEE ALSO
+.Xr chan_ctl 2 ,
+.Xr chan_pair 2 ,
+.Xr chan_send 2 ,
+.Xr sigaction 2 ,
+.Xr channel 4
+.Sh HISTORY
+The
+.Fn chan_call
+system call first appeared in 5BSD.

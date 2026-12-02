@@ -17,6 +17,9 @@ TEST_METADATA.audit_token_test+=	is_exclusive="true" timeout="600"
 # from a test issuer, which is global.
 ATF_TESTS_C+=	responsibility_test
 TEST_METADATA.responsibility_test+=	is_exclusive="true"
+# channel(4) (slice S1): M_CHANNEL counts and DTrace consumers are global.
+ATF_TESTS_C+=	channel_test
+TEST_METADATA.channel_test+=	is_exclusive="true"
 ATF_TESTS_C+=	basic_signal
 .if ${MACHINE_ARCH} == "amd64"
 # Audit registration is global guest state.
@@ -359,6 +362,9 @@ LIBADD.jaildesc_cap_test+=		jail
 LIBADD.audit_token_test+=		bsm
 LIBADD.audit_token_helper+=		bsm
 LIBADD.responsibility_test+=		bsm
+LIBADD.channel_test+=			bsm memstat pthread
+# R13 reaches capprotect through the mac_capability(4) device headers.
+CFLAGS.channel_test+=			-I${SRCTOP}/sys
 LIBADD.dtrace_signal_actions_helper+=	pthread
 LIBADD.kcov+=				pthread
 CFLAGS.ktls_test+=			-DOPENSSL_API_COMPAT=0x10100000L

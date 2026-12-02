@@ -42,6 +42,7 @@
 #include <sys/acct.h>		/* for acct_process() function prototype */
 #include <sys/capsicum.h>
 #include <sys/cap_authority.h>
+#include <sys/channelvar.h>
 #include <sys/dqres.h>
 #include <sys/eventhandler.h>
 #include <sys/exterrvar.h>
@@ -510,6 +511,12 @@ exit1(struct thread *td, int rval, int signo)
 	 * F_SETOWN with our pid.  The P_WEXIT flag interlocks with fsetown().
 	 */
 	funsetownlst(&p->p_sigiolst);
+
+	/*
+	 * The last thread's parked channel calls; the others' went in
+	 * kern_thr_exit().
+	 */
+	chan_thread_exit(td);
 
 	/*
 	 * Close open files and release open-file table.

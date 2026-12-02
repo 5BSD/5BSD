@@ -469,4 +469,12 @@ SYSCALL_SYMBOLS = [
     "auth_clear",
     "auth_libdir",
     "responsibility_set",
+    "chan_pair",
+    "chan_listen",
+    "chan_connect",
+    "chan_accept",
+    "chan_send",
+    "chan_recv",
+    "chan_call",
+    "chan_ctl",
 ]

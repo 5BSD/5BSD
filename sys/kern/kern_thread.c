@@ -421,6 +421,8 @@ thread_dtor(void *mem, int size, void *arg)
 
 	td = (struct thread *)mem;
 	KASSERT(td->td_vnfile == NULL, ("thread exits with vnode file context"));
+	KASSERT(td->td_chan_defer == NULL && LIST_EMPTY(&td->td_chan_parked),
+	    ("thread %p exits with channel state", td));
 
 #ifdef INVARIANTS
 	/* Verify that this thread is in a safe state to free. */
@@ -471,6 +473,8 @@ thread_init(void *mem, int size, int flags)
 	umtx_thread_init(td);
 	td->td_kstack = NULL;
 	td->td_sel = NULL;
+	td->td_chan_defer = NULL;
+	LIST_INIT(&td->td_chan_parked);
 	return (0);
 }
 

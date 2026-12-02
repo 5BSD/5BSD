@@ -175,6 +175,8 @@ struct pargs {
  * either lock is sufficient for read access, but both locks must be held
  * for write access.
  */
+struct chan_call;
+struct chan_msgq;
 struct cpuset;
 struct filecaps;
 struct filemon;
@@ -394,6 +396,13 @@ struct thread {
 	int		td_pmcpend;
 	void		*td_remotereq;	/* (c) dbg remote request. */
 	off_t		td_ktr_io_lim;	/* (k) limit for ktrace file size */
+	/*
+	 * channel(4): the queue of messages the outermost free on this thread
+	 * takes over (NULL when none runs), and this thread's parked call
+	 * records.  Both are empty when the thread exits (chan_thread_exit()).
+	 */
+	struct chan_msgq *td_chan_defer;	/* (k) */
+	LIST_HEAD(, chan_call) td_chan_parked;	/* (k) */
 #ifdef EPOCH_TRACE
 	SLIST_HEAD(, epoch_tracker) td_epochs;
 #endif

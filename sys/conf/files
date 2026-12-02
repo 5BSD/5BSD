@@ -3923,6 +3923,7 @@ kern/subr_unit.c		standard
 kern/subr_vmem.c		standard
 kern/subr_witness.c		optional witness
 kern/sys_capability.c		standard
+kern/sys_channel.c		standard
 kern/sys_eventfd.c		standard
 kern/kern_envfd.c		standard
 kern/sys_generic.c		standard
@@ -5189,6 +5190,7 @@ security/audit/bsm_socket_type.c	optional audit
 security/audit/bsm_token.c	optional audit
 security/audit/audit_ret.c	optional audit
 security/mac/mac_audit.c	optional mac audit
+security/mac/mac_channel.c	optional mac
 security/mac/mac_cred.c		optional mac
 security/mac/mac_kdb.c		optional mac
 security/mac/mac_framework.c	optional mac

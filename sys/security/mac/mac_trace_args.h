@@ -44,6 +44,41 @@
 	    (policy)->mpc_name, 1, \
 	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct label *)(a0) }))
 
+#define MAC_HOOK_ARGS_chan_check_accept(policy, a0, a1) \
+	SDT_PROBE4(mac_framework, , , hook__args, "chan_check_accept", \
+	    (policy)->mpc_name, 2, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0), (uint64_t)(uintptr_t)(struct chanlistener *)(a1) }))
+
+#define MAC_HOOK_ARGS_chan_check_connect(policy, a0, a1) \
+	SDT_PROBE4(mac_framework, , , hook__args, "chan_check_connect", \
+	    (policy)->mpc_name, 2, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0), (uint64_t)(uintptr_t)(struct chanlistener *)(a1) }))
+
+#define MAC_HOOK_ARGS_chan_check_create(policy, a0) \
+	SDT_PROBE4(mac_framework, , , hook__args, "chan_check_create", \
+	    (policy)->mpc_name, 1, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0) }))
+
+#define MAC_HOOK_ARGS_chan_check_recv(policy, a0, a1, a2) \
+	SDT_PROBE4(mac_framework, , , hook__args, "chan_check_recv", \
+	    (policy)->mpc_name, 3, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0), (uint64_t)(uintptr_t)(struct chan_end *)(a1), (uint64_t)(uintptr_t)(struct label *)(a2) }))
+
+#define MAC_HOOK_ARGS_chan_check_send(policy, a0, a1, a2, a3) \
+	SDT_PROBE4(mac_framework, , , hook__args, "chan_check_send", \
+	    (policy)->mpc_name, 4, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0), (uint64_t)(uintptr_t)(struct chan_end *)(a1), (uint64_t)(uintptr_t)(struct label *)(a2), (uint64_t)(u_int)(a3) }))
+
+#define MAC_HOOK_ARGS_chan_destroy_label(policy, a0) \
+	SDT_PROBE4(mac_framework, , , hook__args, "chan_destroy_label", \
+	    (policy)->mpc_name, 1, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct label *)(a0) }))
+
+#define MAC_HOOK_ARGS_chan_init_label(policy, a0) \
+	SDT_PROBE4(mac_framework, , , hook__args, "chan_init_label", \
+	    (policy)->mpc_name, 1, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct label *)(a0) }))
+
 #define MAC_HOOK_ARGS_cred_associate_nfsd(policy, a0) \
 	SDT_PROBE4(mac_framework, , , hook__args, "cred_associate_nfsd", \
 	    (policy)->mpc_name, 1, \

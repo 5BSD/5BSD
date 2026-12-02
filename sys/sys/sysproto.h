@@ -2043,6 +2043,50 @@ struct responsibility_set_args {
 	char resp_l_[PADL_(const struct audit_token *)]; const struct audit_token * resp; char resp_r_[PADR_(const struct audit_token *)];
 	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
 };
+struct chan_pair_args {
+	char fds_l_[PADL_(int *)]; int * fds; char fds_r_[PADR_(int *)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+	char charge_fd_l_[PADL_(int)]; int charge_fd; char charge_fd_r_[PADR_(int)];
+};
+struct chan_listen_args {
+	char fds_l_[PADL_(int *)]; int * fds; char fds_r_[PADR_(int *)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+	char cookie_l_[PADL_(uint64_t)]; uint64_t cookie; char cookie_r_[PADR_(uint64_t)];
+	char backlog_l_[PADL_(int)]; int backlog; char backlog_r_[PADR_(int)];
+};
+struct chan_connect_args {
+	char connector_l_[PADL_(int)]; int connector; char connector_r_[PADR_(int)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct chan_accept_args {
+	char listener_l_[PADL_(int)]; int listener; char listener_r_[PADR_(int)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+	char peer_l_[PADL_(struct chan_info *)]; struct chan_info * peer; char peer_r_[PADR_(struct chan_info *)];
+};
+struct chan_send_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char msg_l_[PADL_(struct chan_msg *)]; struct chan_msg * msg; char msg_r_[PADR_(struct chan_msg *)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+	char deadline_l_[PADL_(const struct timespec *)]; const struct timespec * deadline; char deadline_r_[PADR_(const struct timespec *)];
+};
+struct chan_recv_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char msg_l_[PADL_(struct chan_msg *)]; struct chan_msg * msg; char msg_r_[PADR_(struct chan_msg *)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+	char deadline_l_[PADL_(const struct timespec *)]; const struct timespec * deadline; char deadline_r_[PADR_(const struct timespec *)];
+};
+struct chan_call_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char request_l_[PADL_(struct chan_msg *)]; struct chan_msg * request; char request_r_[PADR_(struct chan_msg *)];
+	char reply_l_[PADL_(struct chan_msg *)]; struct chan_msg * reply; char reply_r_[PADR_(struct chan_msg *)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+	char deadline_l_[PADL_(const struct timespec *)]; const struct timespec * deadline; char deadline_r_[PADR_(const struct timespec *)];
+};
+struct chan_ctl_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char op_l_[PADL_(int)]; int op; char op_r_[PADR_(int)];
+	char arg_l_[PADL_(void *)]; void * arg; char arg_r_[PADR_(void *)];
+};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2480,6 +2524,14 @@ int	sys_auth_self(struct thread *, struct auth_self_args *);
 int	sys_auth_clear(struct thread *, struct auth_clear_args *);
 int	sys_auth_libdir(struct thread *, struct auth_libdir_args *);
 int	sys_responsibility_set(struct thread *, struct responsibility_set_args *);
+int	sys_chan_pair(struct thread *, struct chan_pair_args *);
+int	sys_chan_listen(struct thread *, struct chan_listen_args *);
+int	sys_chan_connect(struct thread *, struct chan_connect_args *);
+int	sys_chan_accept(struct thread *, struct chan_accept_args *);
+int	sys_chan_send(struct thread *, struct chan_send_args *);
+int	sys_chan_recv(struct thread *, struct chan_recv_args *);
+int	sys_chan_call(struct thread *, struct chan_call_args *);
+int	sys_chan_ctl(struct thread *, struct chan_ctl_args *);
 
 #ifdef COMPAT_43
 
@@ -3335,6 +3387,14 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_auth_clear	AUE_AUTH_CLEAR
 #define	SYS_AUE_auth_libdir	AUE_AUTH_LIBDIR
 #define	SYS_AUE_responsibility_set	AUE_RESPONSIBILITY_SET
+#define	SYS_AUE_chan_pair	AUE_CHAN_PAIR
+#define	SYS_AUE_chan_listen	AUE_CHAN_LISTEN
+#define	SYS_AUE_chan_connect	AUE_CHAN_CONNECT
+#define	SYS_AUE_chan_accept	AUE_CHAN_ACCEPT
+#define	SYS_AUE_chan_send	AUE_CHAN_SEND
+#define	SYS_AUE_chan_recv	AUE_CHAN_RECV
+#define	SYS_AUE_chan_call	AUE_CHAN_CALL
+#define	SYS_AUE_chan_ctl	AUE_CHAN_CTL
 
 #undef PAD_
 #undef PADL_

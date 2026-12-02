@@ -635,6 +635,14 @@
 43973:AUE_AUTH_CLEAR:auth_clear(2):pc
 43974:AUE_AUTH_LIBDIR:auth_libdir(2):pc
 43975:AUE_RESPONSIBILITY_SET:responsibility_set(2):pc
+43976:AUE_CHAN_PAIR:chan_pair(2):ip
+43977:AUE_CHAN_LISTEN:chan_listen(2):ip
+43978:AUE_CHAN_CONNECT:chan_connect(2):ip
+43979:AUE_CHAN_ACCEPT:chan_accept(2):ip
+43980:AUE_CHAN_SEND:chan_send(2):ip
+43981:AUE_CHAN_RECV:chan_recv(2):ip
+43982:AUE_CHAN_CALL:chan_call(2):ip
+43983:AUE_CHAN_CTL:chan_ctl(2):ip
 #
 # Solaris userspace events.
 #

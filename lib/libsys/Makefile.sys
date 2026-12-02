@@ -205,6 +205,11 @@ MAN+=	abort2.2 \
 	cap_xfer_rights_limit.2 \
 	cap_lookup_capmode.2 \
 	cap_mmap_capmode.2 \
+	chan_call.2 \
+	chan_ctl.2 \
+	chan_listen.2 \
+	chan_pair.2 \
+	chan_send.2 \
 	chdir.2 \
 	chflags.2 \
 	chmod.2 \
@@ -524,6 +529,9 @@ MLINKS+=open.2 openat.2
 MLINKS+=pathconf.2 fpathconf.2
 MLINKS+=pathconf.2 lpathconf.2
 MLINKS+=audit_token_get.2 audit_token_check.2
+MLINKS+=chan_listen.2 chan_accept.2 \
+	chan_listen.2 chan_connect.2
+MLINKS+=chan_send.2 chan_recv.2
 MLINKS+=auth_grant.2 auth_clear.2 \
 	auth_grant.2 auth_grant_info.2 \
 	auth_grant.2 auth_install.2 \

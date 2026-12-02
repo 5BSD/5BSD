@@ -468,4 +468,12 @@ MIASM =  \
 	auth_self.o \
 	auth_clear.o \
 	auth_libdir.o \
-	responsibility_set.o
+	responsibility_set.o \
+	chan_pair.o \
+	chan_listen.o \
+	chan_connect.o \
+	chan_accept.o \
+	chan_send.o \
+	chan_recv.o \
+	chan_call.o \
+	chan_ctl.o

@@ -37,6 +37,7 @@
 #include <sys/asan.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
+#include <sys/channelvar.h>
 #include <sys/compressor.h>
 #include <sys/dirent.h>
 #include <sys/eventhandler.h>
@@ -978,6 +979,11 @@ interpret:
 		pdunshare(td);
 	/* close files on exec */
 	fdcloseexec(td, imgp->newcred);
+	/*
+	 * This thread's parked channel calls (channel(4)): the new image can
+	 * neither see nor resume them.
+	 */
+	chan_thread_exit(td);
 
 	/*
 	 * Malloc things before we need locks.

@@ -6620,6 +6620,8 @@ file_type_to_name(short type)
 		return ("authissuer");
 	case DTYPE_LAUNCHGRANT:
 		return ("launchgrant");
+	case DTYPE_CHANNEL:
+		return ("channel");
 	case DTYPE_DQ:
 		return ("dq");
 	default:

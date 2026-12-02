@@ -3772,6 +3772,82 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 3;
 		break;
 	}
+	/* chan_pair */
+	case 1024: {
+		struct chan_pair_args *p = params;
+		uarg[a++] = (intptr_t)p->fds; /* int * */
+		iarg[a++] = p->flags; /* int */
+		iarg[a++] = p->charge_fd; /* int */
+		*n_args = 3;
+		break;
+	}
+	/* chan_listen */
+	case 1025: {
+		struct chan_listen_args *p = params;
+		uarg[a++] = (intptr_t)p->fds; /* int * */
+		iarg[a++] = p->flags; /* int */
+		uarg[a++] = p->cookie; /* uint64_t */
+		iarg[a++] = p->backlog; /* int */
+		*n_args = 4;
+		break;
+	}
+	/* chan_connect */
+	case 1026: {
+		struct chan_connect_args *p = params;
+		iarg[a++] = p->connector; /* int */
+		iarg[a++] = p->flags; /* int */
+		*n_args = 2;
+		break;
+	}
+	/* chan_accept */
+	case 1027: {
+		struct chan_accept_args *p = params;
+		iarg[a++] = p->listener; /* int */
+		iarg[a++] = p->flags; /* int */
+		uarg[a++] = (intptr_t)p->peer; /* struct chan_info * */
+		*n_args = 3;
+		break;
+	}
+	/* chan_send */
+	case 1028: {
+		struct chan_send_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->msg; /* struct chan_msg * */
+		iarg[a++] = p->flags; /* int */
+		uarg[a++] = (intptr_t)p->deadline; /* const struct timespec * */
+		*n_args = 4;
+		break;
+	}
+	/* chan_recv */
+	case 1029: {
+		struct chan_recv_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->msg; /* struct chan_msg * */
+		iarg[a++] = p->flags; /* int */
+		uarg[a++] = (intptr_t)p->deadline; /* const struct timespec * */
+		*n_args = 4;
+		break;
+	}
+	/* chan_call */
+	case 1030: {
+		struct chan_call_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->request; /* struct chan_msg * */
+		uarg[a++] = (intptr_t)p->reply; /* struct chan_msg * */
+		iarg[a++] = p->flags; /* int */
+		uarg[a++] = (intptr_t)p->deadline; /* const struct timespec * */
+		*n_args = 5;
+		break;
+	}
+	/* chan_ctl */
+	case 1031: {
+		struct chan_ctl_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		iarg[a++] = p->op; /* int */
+		uarg[a++] = (intptr_t)p->arg; /* void * */
+		*n_args = 3;
+		break;
+	}
 	default:
 		*n_args = 0;
 		break;
@@ -10091,6 +10167,146 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* chan_pair */
+	case 1024:
+		switch (ndx) {
+		case 0:
+			p = "userland int *";
+			break;
+		case 1:
+			p = "int";
+			break;
+		case 2:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* chan_listen */
+	case 1025:
+		switch (ndx) {
+		case 0:
+			p = "userland int *";
+			break;
+		case 1:
+			p = "int";
+			break;
+		case 2:
+			p = "uint64_t";
+			break;
+		case 3:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* chan_connect */
+	case 1026:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* chan_accept */
+	case 1027:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		case 2:
+			p = "userland struct chan_info *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* chan_send */
+	case 1028:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland struct chan_msg *";
+			break;
+		case 2:
+			p = "int";
+			break;
+		case 3:
+			p = "userland const struct timespec *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* chan_recv */
+	case 1029:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland struct chan_msg *";
+			break;
+		case 2:
+			p = "int";
+			break;
+		case 3:
+			p = "userland const struct timespec *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* chan_call */
+	case 1030:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland struct chan_msg *";
+			break;
+		case 2:
+			p = "userland struct chan_msg *";
+			break;
+		case 3:
+			p = "int";
+			break;
+		case 4:
+			p = "userland const struct timespec *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* chan_ctl */
+	case 1031:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		case 2:
+			p = "userland void *";
+			break;
+		default:
+			break;
+		};
+		break;
 	default:
 		break;
 	};
@@ -12248,6 +12464,46 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* responsibility_set */
 	case 1023:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* chan_pair */
+	case 1024:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* chan_listen */
+	case 1025:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* chan_connect */
+	case 1026:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* chan_accept */
+	case 1027:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* chan_send */
+	case 1028:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* chan_recv */
+	case 1029:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* chan_call */
+	case 1030:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* chan_ctl */
+	case 1031:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;

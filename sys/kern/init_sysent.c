@@ -1072,4 +1072,12 @@ struct sysent sysent[] = {
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)sys_auth_clear, .sy_auevent = AUE_AUTH_CLEAR, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1021 = auth_clear */
 	{ .sy_narg = AS(auth_libdir_args), .sy_call = (sy_call_t *)sys_auth_libdir, .sy_auevent = AUE_AUTH_LIBDIR, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1022 = auth_libdir */
 	{ .sy_narg = AS(responsibility_set_args), .sy_call = (sy_call_t *)sys_responsibility_set, .sy_auevent = AUE_RESPONSIBILITY_SET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1023 = responsibility_set */
+	{ .sy_narg = AS(chan_pair_args), .sy_call = (sy_call_t *)sys_chan_pair, .sy_auevent = AUE_CHAN_PAIR, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1024 = chan_pair */
+	{ .sy_narg = AS(chan_listen_args), .sy_call = (sy_call_t *)sys_chan_listen, .sy_auevent = AUE_CHAN_LISTEN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1025 = chan_listen */
+	{ .sy_narg = AS(chan_connect_args), .sy_call = (sy_call_t *)sys_chan_connect, .sy_auevent = AUE_CHAN_CONNECT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1026 = chan_connect */
+	{ .sy_narg = AS(chan_accept_args), .sy_call = (sy_call_t *)sys_chan_accept, .sy_auevent = AUE_CHAN_ACCEPT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1027 = chan_accept */
+	{ .sy_narg = AS(chan_send_args), .sy_call = (sy_call_t *)sys_chan_send, .sy_auevent = AUE_CHAN_SEND, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1028 = chan_send */
+	{ .sy_narg = AS(chan_recv_args), .sy_call = (sy_call_t *)sys_chan_recv, .sy_auevent = AUE_CHAN_RECV, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1029 = chan_recv */
+	{ .sy_narg = AS(chan_call_args), .sy_call = (sy_call_t *)sys_chan_call, .sy_auevent = AUE_CHAN_CALL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1030 = chan_call */
+	{ .sy_narg = AS(chan_ctl_args), .sy_call = (sy_call_t *)sys_chan_ctl, .sy_auevent = AUE_CHAN_CTL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1031 = chan_ctl */
 };
