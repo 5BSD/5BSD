@@ -1032,6 +1032,8 @@
             ..
             fusefs
             ..
+            nullfs
+            ..
             pjdfstest
             ..
             tarfs
