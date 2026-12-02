@@ -57,6 +57,17 @@
 #define	DQT_WAIT_MS		5000
 
 /*
+ * The close-versus-unmap record and flag (C9).  Pinned before the kernel
+ * has them: a kernel without them never posts op 19 and never sets 0x4.
+ */
+#ifndef DQ_OP_RELEASE
+#define	DQ_OP_RELEASE		19
+#endif
+#ifndef DQ_EVENT_F_MAPPED
+#define	DQ_EVENT_F_MAPPED	0x00000004
+#endif
+
+/*
  * An object is served from memory (data, len: READ and GETATTR answered by
  * the harness, every other event answered with serve_errno or EIO, locks
  * with ENOLCK) or from a backing file (backing != -1: every event goes to
@@ -217,6 +228,17 @@ struct dqt_ctl {
 	struct dqt_object *fence_obj;
 	unsigned	 fence_reads DQT_GUARDED;
 	unsigned	 fence_closes DQT_GUARDED;
+	/*
+	 * Every terminal record (CLOSE, RELEASE) seen, with its flags, in
+	 * delivery order: a CLOSE carrying DQ_EVENT_F_MAPPED does not end
+	 * its id, the RELEASE that follows does (C9).
+	 */
+	struct dqt_term_seen {
+		uint64_t	 object;
+		uint32_t	 op;
+		uint32_t	 flags;
+	}		 term[DQT_MAX_SEQS] DQT_GUARDED;
+	int		 nterm DQT_GUARDED;
 };
 
 /*
@@ -544,6 +566,21 @@ bool	dqt_wait_events(struct dqt_ctl *c, uint32_t op, unsigned n, int ms)
 bool	dqt_wait_held(struct dqt_ctl *c, int n, int ms)
 	    __requires_unlocked(c->mtx);
 bool	dqt_wait_interrupts(struct dqt_ctl *c, int n, int ms)
+	    __requires_unlocked(c->mtx);
+/*
+ * Terminal records of object: op (DQ_OP_CLOSE or DQ_OP_RELEASE) with
+ * mapped DQT_TERM_ANY, DQT_TERM_PLAIN (no DQ_EVENT_F_MAPPED) or
+ * DQT_TERM_MAPPED.  dqt_term_count counts those seen; dqt_wait_term waits
+ * until n have been, false after ms.
+ */
+#define	DQT_TERM_ANY		0
+#define	DQT_TERM_PLAIN		1
+#define	DQT_TERM_MAPPED		2
+unsigned dqt_term_count(struct dqt_ctl *c, uint64_t object, uint32_t op,
+	    int mapped)
+	    __requires_unlocked(c->mtx);
+bool	dqt_wait_term(struct dqt_ctl *c, uint64_t object, uint32_t op,
+	    int mapped, unsigned n, int ms)
 	    __requires_unlocked(c->mtx);
 /* Wait until the object has seen n LOCK bodies. */
 bool	dqt_wait_locks(struct dqt_ctl *c, struct dqt_object *o, int n, int ms)

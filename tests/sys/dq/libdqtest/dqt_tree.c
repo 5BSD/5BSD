@@ -59,6 +59,20 @@ dqt_tree_handler(int q, const struct dq_event *ev, const void *body,
 			return (0);
 	}
 	(void)dq_serve_tree(s->tree, ev, body, bodylen);
+	if ((ev->de_op == DQ_OP_CLOSE || ev->de_op == DQ_OP_RELEASE) &&
+	    ev->de_object != s->rootid) {
+		pthread_mutex_lock(&s->mtx);
+		if (s->nterm < DQT_TREE_NEV) {
+			s->term[s->nterm].object = ev->de_object;
+			s->term[s->nterm].op = ev->de_op;
+			s->term[s->nterm].flags = ev->de_flags;
+			/* The server thread is the tree's only user. */
+			s->term[s->nterm].objs = dq_tree_objects(s->tree);
+			s->nterm++;
+		}
+		pthread_cond_broadcast(&s->cv);
+		pthread_mutex_unlock(&s->mtx);
+	}
 	return (0);
 }
 
@@ -126,6 +140,7 @@ dqt_tree_start(struct dqt_tree *s, const char *dir, uint32_t flags)
 	s->bfd = open(s->backing, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	ATF_REQUIRE(s->bfd >= 0);
 	pthread_mutex_init(&s->mtx, NULL);
+	pthread_cond_init(&s->cv, NULL);
 	s->q = dqt_open_queue();
 	s->tree = dq_tree_create(s->q, s->bfd, s->backing,
 	    DQ_TREE_F_SERVED | flags);
@@ -276,4 +291,36 @@ dqt_tree_child_uid(struct dqt_tree *s, int rootfd, int cwdfd, uid_t uid, dqt_tre
 
 	return (dqt_tree_child_impl(s, rootfd, cwdfd, false, false, uid, fn, arg,
 	    out, outlen));
+}
+
+bool
+dqt_tree_wait_term(struct dqt_tree *s, uint32_t op, uint32_t flags, int ms,
+    uint64_t *objectp, int *objsp)
+{
+	struct timespec ts;
+	int i;
+
+	(void)clock_gettime(CLOCK_REALTIME, &ts);
+	ts.tv_sec += ms / 1000;
+	ts.tv_nsec += (long)(ms % 1000) * 1000000;
+	if (ts.tv_nsec >= 1000000000) {
+		ts.tv_sec++;
+		ts.tv_nsec -= 1000000000;
+	}
+	pthread_mutex_lock(&s->mtx);
+	for (;;) {
+		for (i = 0; i < s->nterm; i++) {
+			if (s->term[i].op == op &&
+			    (s->term[i].flags & flags) == flags) {
+				*objectp = s->term[i].object;
+				*objsp = s->term[i].objs;
+				pthread_mutex_unlock(&s->mtx);
+				return (true);
+			}
+		}
+		if (pthread_cond_timedwait(&s->cv, &s->mtx, &ts) == ETIMEDOUT)
+			break;
+	}
+	pthread_mutex_unlock(&s->mtx);
+	return (false);
 }

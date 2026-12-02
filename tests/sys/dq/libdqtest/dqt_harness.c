@@ -273,6 +273,13 @@ dqt_handle_record(struct dqt_ctl *c, const struct dq_event *ev,
 		return (true);
 	}
 	c->records++;
+	if ((ev->de_op == DQ_OP_CLOSE || ev->de_op == DQ_OP_RELEASE) &&
+	    c->nterm < DQT_MAX_SEQS) {
+		c->term[c->nterm].object = ev->de_object;
+		c->term[c->nterm].op = ev->de_op;
+		c->term[c->nterm].flags = ev->de_flags;
+		c->nterm++;
+	}
 	if (ev->de_op <= DQ_OP_REPLY)
 		c->events[ev->de_op]++;
 	dqt_record_seq(c, ev->de_seq);
@@ -1529,6 +1536,65 @@ dqt_wait_held(struct dqt_ctl *c, int n, int ms)
 	return (dqt_wait_cond(c, dqt_cond_held, (uintptr_t)n, 0, ms));
 }
 
+static unsigned
+dqt_term_count_locked(struct dqt_ctl *c, uint64_t object, uint32_t op,
+    int mapped)
+    __requires_exclusive(c->mtx)
+{
+	unsigned n;
+	int i;
+	bool m;
+
+	n = 0;
+	for (i = 0; i < c->nterm; i++) {
+		if (c->term[i].object != object || c->term[i].op != op)
+			continue;
+		m = (c->term[i].flags & DQ_EVENT_F_MAPPED) != 0;
+		if (mapped == DQT_TERM_ANY ||
+		    (mapped == DQT_TERM_MAPPED) == m)
+			n++;
+	}
+	return (n);
+}
+
+unsigned
+dqt_term_count(struct dqt_ctl *c, uint64_t object, uint32_t op, int mapped)
+{
+	unsigned n;
+
+	pthread_mutex_lock(&c->mtx);
+	n = dqt_term_count_locked(c, object, op, mapped);
+	pthread_mutex_unlock(&c->mtx);
+	return (n);
+}
+
+struct dqt_term_want {
+	uint64_t	 object;
+	uint32_t	 op;
+	int		 mapped;
+};
+
+static bool
+dqt_cond_term(struct dqt_ctl *c, uintptr_t a, uintptr_t n)
+    __requires_exclusive(c->mtx)
+{
+	const struct dqt_term_want *w = (const void *)a;
+
+	return (dqt_term_count_locked(c, w->object, w->op, w->mapped) >=
+	    (unsigned)n);
+}
+
+bool
+dqt_wait_term(struct dqt_ctl *c, uint64_t object, uint32_t op, int mapped,
+    unsigned n, int ms)
+{
+	struct dqt_term_want w;
+
+	w.object = object;
+	w.op = op;
+	w.mapped = mapped;
+	return (dqt_wait_cond(c, dqt_cond_term, (uintptr_t)&w, n, ms));
+}
 bool
 dqt_wait_interrupts(struct dqt_ctl *c, int n, int ms)
 {
