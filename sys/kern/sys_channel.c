@@ -71,6 +71,7 @@
 #include <sys/sysent.h>
 #include <sys/syscallsubr.h>
 #include <sys/sysproto.h>
+#include <sys/taskqueue.h>
 #include <sys/ucred.h>
 #include <sys/user.h>
 
@@ -120,6 +121,12 @@ SDT_PROBE_DEFINE1(chan, , , end__free, "uint64_t");
 SDT_PROBE_DEFINE2(chan, , , pair__free, "uint64_t", "uint64_t");
 /* A call record is freed: its end, its token (0 before its commit). */
 SDT_PROBE_DEFINE2(chan, , , call__free, "uint64_t", "uint64_t");
+/* A collector pass starts: files in flight, carrier ends not in flight. */
+SDT_PROBE_DEFINE2(chan, , , gc__pass, "u_int", "u_int");
+/* The collector frees what it found unreachable: an end's or listener's id. */
+SDT_PROBE_DEFINE1(chan, , , gc__free, "uint64_t");
+/* A collector pass is over (what it found freed): files in flight it held. */
+SDT_PROBE_DEFINE1(chan, , , gc__done, "u_int");
 
 /*
  * The charge of a message: what it pins, header and descriptor slots,
@@ -185,6 +192,7 @@ static fo_close_t	chan_end_fo_close;
 static fo_close_t	chan_listener_fo_close;
 static fo_close_t	chan_connector_fo_close;
 static fo_fill_kinfo_t	chan_fill_kinfo;
+static fo_fdclose_t	chan_fo_fdclose;
 
 #define	CHAN_FILEOPS(poll, kqfilter, close) {				\
 	.fo_read = chan_read,						\
@@ -195,6 +203,7 @@ static fo_fill_kinfo_t	chan_fill_kinfo;
 	.fo_kqfilter = (kqfilter),					\
 	.fo_stat = chan_stat,						\
 	.fo_close = (close),						\
+	.fo_fdclose = chan_fo_fdclose,					\
 	.fo_chmod = invfo_chmod,					\
 	.fo_chown = invfo_chown,					\
 	.fo_sendfile = invfo_sendfile,					\
@@ -218,6 +227,9 @@ static void	chan_end_release(struct thread *td, struct chan_end *ce);
 static void	chan_pending_drop(struct thread *td, struct chanpair *cp);
 static void	chan_listener_rele(struct chanlistener *cl);
 static void	chan_call_free(struct chan_call *cc);
+static void	chan_gc_inflight_sub(struct file *fp);
+static void	chan_gc_carry_locked(struct chan_end *ce, int delta);
+static void	chan_gc_maybe(void);
 
 /*
  * Stamps.
@@ -327,8 +339,12 @@ chan_kmsg_free(struct thread *td, struct chan_kmsg *km)
 	for (i = 0; i < km->km_nfds; i++) {
 		kf = &km->km_fds[i];
 		filecaps_free(&kf->kf_caps);
-		if (kf->kf_fp != NULL)
+		if (kf->kf_fp != NULL) {
+			/* Counted down before the reference goes (5.8). */
+			if (km->km_inflight)
+				chan_gc_inflight_sub(kf->kf_fp);
 			fdrop(kf->kf_fp, td);
+		}
 	}
 	free(km, M_CHANNEL);
 }
@@ -428,6 +444,7 @@ chan_pair_alloc(struct thread *td, struct ucred *cred, rlim_t rlim,
 		ce->ce_rcv_hiwat = hiwat;
 		ce->ce_id = atomic_fetchadd_64(&chan_next_id, 1) + 1;
 		knlist_init_mtx(&ce->ce_sel.si_note, &cp->cp_mtx);
+		ce->ce_gc.gn_kind = CHAN_GC_END;
 	}
 	for (i = 0; i < 2; i++) {
 		ce = &cp->cp_end[i];
@@ -546,6 +563,8 @@ chan_end_detach_locked(struct chan_end *ce, struct chan_msgq *freeq,
 	STAILQ_CONCAT(freeq, &ce->ce_rcvq);
 	ce->ce_rcv_msgs = 0;
 	ce->ce_rcv_bytes = 0;
+	/* The records' replies go too (below). */
+	chan_gc_carry_locked(ce, -(int)ce->ce_carrying);
 	LIST_FOREACH_SAFE(cc, &ce->ce_calls, cc_elink, tcc) {
 		LIST_REMOVE(cc, cc_elink);
 		if (cc->cc_reply != NULL) {
@@ -591,6 +610,10 @@ chan_end_release(struct thread *td, struct chan_end *ce)
 	    ("chan_end_release: end %ju has a receiver", (uintmax_t)ce->ce_id));
 	ce->ce_flags |= CE_CLOSED;
 	chan_end_detach_locked(ce, &freeq, &freecalls);
+	KASSERT(ce->ce_carrying == 0 &&
+	    atomic_load_int(&ce->ce_gc.gn_inflight) == 0,
+	    ("chan_end_release: end %ju still counted by the collector",
+	    (uintmax_t)ce->ce_id));
 	if ((peer->ce_flags & CE_CLOSED) == 0) {
 		peer->ce_flags |= CE_PEER_CLOSED;
 		SDT_PROBE1(chan, , , peer__close, peer->ce_id);
@@ -615,6 +638,8 @@ chan_end_release(struct thread *td, struct chan_end *ce)
 		chan_call_free(cc);
 	}
 	chan_pair_rele(cp);
+	/* Its queue may have been all that held a cycle's last link. */
+	chan_gc_maybe();
 }
 
 void
@@ -715,7 +740,544 @@ SYSCTL_PROC(_debug_chan, OID_AUTO, test_revoke,
 SYSCTL_INT(_debug_chan, OID_AUTO, test_refuse_recv, CTLFLAG_RW,
     &chan_test_refuse_recv, 0,
     "Refuse every receive check of a carried descriptor (EACCES)");
+
+/*
+ * The receive hold (S6): writing 1 to debug.chan.test_hold_recv arms it;
+ * the next receive of a message carrying ends or listeners stops after it
+ * has taken the message off its queue and before it installs the
+ * descriptors (the collector held off), until debug.chan.test_hold_release
+ * is written.  A write of debug.chan.test_hold_wait sleeps (interruptibly)
+ * until a receive is held.  An unarmed receive reads one word.
+ */
+static struct mtx chan_test_hold_mtx;
+MTX_SYSINIT(chan_test_hold, &chan_test_hold_mtx, "chan test hold", MTX_DEF);
+static int chan_test_hold_armed;		/* (atomic) */
+static bool chan_test_hold_held;		/* (mtx) */
+
+static void
+chan_test_hold_recv(void)
+{
+	if (atomic_load_int(&chan_test_hold_armed) == 0)
+		return;
+	mtx_lock(&chan_test_hold_mtx);
+	if (atomic_load_int(&chan_test_hold_armed) == 0) {
+		mtx_unlock(&chan_test_hold_mtx);
+		return;
+	}
+	atomic_store_int(&chan_test_hold_armed, 0);
+	chan_test_hold_held = true;
+	wakeup(&chan_test_hold_held);
+	while (chan_test_hold_held)
+		mtx_sleep(&chan_test_hold_held, &chan_test_hold_mtx, 0,
+		    "chanhold", 0);
+	mtx_unlock(&chan_test_hold_mtx);
+}
+
+static int
+chan_test_hold_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, v;
+
+	v = 0;
+	error = sysctl_handle_int(oidp, &v, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&chan_test_hold_mtx);
+	switch (arg2) {
+	case 0:		/* arm */
+		atomic_store_int(&chan_test_hold_armed, v != 0);
+		break;
+	case 1:		/* wait for a held receive */
+		while (!chan_test_hold_held && error == 0)
+			error = mtx_sleep(&chan_test_hold_held,
+			    &chan_test_hold_mtx, PCATCH, "chanhwt", 0);
+		break;
+	case 2:		/* release */
+		chan_test_hold_held = false;
+		wakeup(&chan_test_hold_held);
+		break;
+	}
+	mtx_unlock(&chan_test_hold_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_recv,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
+    chan_test_hold_sysctl, "I",
+    "Arm the hold of the next receive carrying ends");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_wait,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 1,
+    chan_test_hold_sysctl, "I",
+    "Wait until a receive is held");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_release,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 2,
+    chan_test_hold_sysctl, "I",
+    "Release the held receive");
 #endif
+
+/*
+ * The cycle collector (5.8, slice S6).  An end can be carried in a message,
+ * so ends can be referenced only from each other's queues (A sent over A, B
+ * over B, both descriptors closed): nothing else can reach them, nothing
+ * frees them.  The collector finds such files and frees their queues, after
+ * unp_gc() (uipc_usrreq.c).
+ *
+ * State: every end and listener has a node (chan_gcnode); a node whose file
+ * is carried by at least one queued message (gn_inflight) is on
+ * chan_gc_inflight, and an end whose queue or records' replies carry at
+ * least one end or listener (ce_carrying) is on chan_gc_carriers.  Sends and
+ * receives of messages that carry ends or listeners hold chan_gc_lock
+ * shared from before the commit (or the dequeue) until the carried files
+ * are in the destination queue (or installed in the receiver's table), so
+ * a pass, which holds it exclusive, sees each carried file either in a queue
+ * or held elsewhere, never in between.  Other messages never take it.
+ * Lowering a count needs no lock: a file whose count is lowered before its
+ * reference is dropped only looks held for a moment.
+ *
+ * A pass: a file on the in-flight list is a root when it has a reference
+ * besides the messages that carry it (f_count > gn_inflight: a descriptor
+ * table, a thread inside a system call); a carrier end that is not in flight
+ * itself is a root (its file is held elsewhere).  From the roots the pass
+ * marks every end and listener carried in a reachable queue, and a marked
+ * listener's pending connections (5.8 step 5a); what is left unmarked on
+ * the in-flight list is garbage.  Its queues are detached (and a garbage
+ * listener's pending connections taken off it), and freed by the pass's
+ * thread with no lock held, which closes the files they carry.  Lock order:
+ * chan_gc_lock, then the descriptor table lock, then one cp_mtx or one
+ * cl_mtx, then chan_gc_list_mtx.
+ *
+ * Triggers, no timer: a close(2) of a channel descriptor (fo_fdclose), an
+ * end's last close, and a process's exit after its descriptor table is
+ * gone (chan_gc_exit()), each only while something is in flight.
+ */
+static struct sx chan_gc_lock;
+SX_SYSINIT(chan_gc_lock, &chan_gc_lock, "chan gc");
+static struct mtx chan_gc_list_mtx;
+MTX_SYSINIT(chan_gc_list, &chan_gc_list_mtx, "chan gc list", MTX_DEF);
+static TAILQ_HEAD(, chan_gcnode) chan_gc_inflight =
+    TAILQ_HEAD_INITIALIZER(chan_gc_inflight);
+static TAILQ_HEAD(, chan_end) chan_gc_carriers =
+    TAILQ_HEAD_INITIALIZER(chan_gc_carriers);
+static u_int chan_gc_inflight_total;	/* (atomic) */
+static u_int chan_gc_ncarriers;		/* (g) */
+static struct taskqueue *chan_gc_tq;
+static struct task chan_gc_task;
+
+SYSCTL_UINT(_kern_ipc_chan, OID_AUTO, inflight, CTLFLAG_RD,
+    &chan_gc_inflight_total, 0,
+    "Ends and listeners carried in queued messages");
+
+/* The node of a file that can travel and own a queue, or NULL. */
+static struct chan_gcnode *
+chan_gc_node(struct file *fp)
+{
+	if (fp->f_type != DTYPE_CHANNEL)
+		return (NULL);
+	if (fp->f_ops == &chan_end_ops)
+		return (&((struct chan_end *)fp->f_data)->ce_gc);
+	if (fp->f_ops == &chan_listener_ops)
+		return (&((struct chanlistener *)fp->f_data)->cl_gc);
+	return (NULL);
+}
+
+static struct chan_end *
+chan_gc_end(struct chan_gcnode *gn)
+{
+	MPASS(gn->gn_kind == CHAN_GC_END);
+	return (__containerof(gn, struct chan_end, ce_gc));
+}
+
+static struct chanlistener *
+chan_gc_listener(struct chan_gcnode *gn)
+{
+	MPASS(gn->gn_kind == CHAN_GC_LISTENER);
+	return (__containerof(gn, struct chanlistener, cl_gc));
+}
+
+/* Ask for a pass if anything is in flight (coalesced). */
+static void
+chan_gc_maybe(void)
+{
+	if (atomic_load_int(&chan_gc_inflight_total) != 0)
+		taskqueue_enqueue(chan_gc_tq, &chan_gc_task);
+}
+
+void
+chan_gc_exit(void)
+{
+	chan_gc_maybe();
+}
+
+/* The message's carried ends and listeners are queued: chan_gc_lock shared. */
+static void
+chan_gc_inflight_add(struct chan_kmsg *km)
+{
+	struct chan_gcnode *gn;
+	u_int i;
+
+	if (km->km_nchan == 0)
+		return;
+	sx_assert(&chan_gc_lock, SA_SLOCKED);
+	km->km_inflight = true;
+	for (i = 0; i < km->km_nfds; i++) {
+		if (km->km_fds[i].kf_fp == NULL ||
+		    (gn = chan_gc_node(km->km_fds[i].kf_fp)) == NULL)
+			continue;
+		atomic_add_int(&chan_gc_inflight_total, 1);
+		if (atomic_fetchadd_int(&gn->gn_inflight, 1) == 0) {
+			mtx_lock(&chan_gc_list_mtx);
+			if (!gn->gn_listed) {
+				TAILQ_INSERT_TAIL(&chan_gc_inflight, gn,
+				    gn_link);
+				gn->gn_listed = true;
+			}
+			mtx_unlock(&chan_gc_list_mtx);
+		}
+	}
+}
+
+/* One carried file leaves a message (installed or about to be dropped). */
+static void
+chan_gc_inflight_sub(struct file *fp)
+{
+	struct chan_gcnode *gn;
+
+	if ((gn = chan_gc_node(fp)) == NULL)
+		return;
+	MPASS(atomic_load_int(&gn->gn_inflight) > 0);
+	if (atomic_fetchadd_int(&gn->gn_inflight, -1) == 1) {
+		mtx_lock(&chan_gc_list_mtx);
+		if (gn->gn_listed && atomic_load_int(&gn->gn_inflight) == 0) {
+			TAILQ_REMOVE(&chan_gc_inflight, gn, gn_link);
+			gn->gn_listed = false;
+		}
+		mtx_unlock(&chan_gc_list_mtx);
+	}
+	atomic_subtract_int(&chan_gc_inflight_total, 1);
+}
+
+/* ce's queue and records' replies carry delta more (or fewer) ends. */
+static void
+chan_gc_carry_locked(struct chan_end *ce, int delta)
+{
+	u_int was;
+
+	mtx_assert(&ce->ce_pair->cp_mtx, MA_OWNED);
+	if (delta == 0)
+		return;
+	was = ce->ce_carrying;
+	MPASS(delta > 0 || was >= (u_int)-delta);
+	ce->ce_carrying += delta;
+	if ((was == 0) == (ce->ce_carrying == 0))
+		return;
+	mtx_lock(&chan_gc_list_mtx);
+	if (ce->ce_carrying != 0 && !ce->ce_carrier) {
+		TAILQ_INSERT_TAIL(&chan_gc_carriers, ce, ce_clink);
+		ce->ce_carrier = true;
+		chan_gc_ncarriers++;
+	} else if (ce->ce_carrying == 0 && ce->ce_carrier) {
+		TAILQ_REMOVE(&chan_gc_carriers, ce, ce_clink);
+		ce->ce_carrier = false;
+		chan_gc_ncarriers--;
+	}
+	mtx_unlock(&chan_gc_list_mtx);
+}
+
+/* A pass's work list. */
+struct chan_gcwork {
+	struct chan_gcnode **gw_nodes;	/* held: in flight, then carriers */
+	u_int		gw_n;
+	u_int		gw_cap;
+	struct chan_gcnode **gw_stack;	/* marked, to scan */
+	u_int		gw_top;
+};
+
+/* Mark the node of a file carried in a queue being scanned. */
+static void
+chan_gc_mark_file(struct chan_gcwork *gw, struct file *fp)
+{
+	struct chan_gcnode *gn;
+
+	if ((gn = chan_gc_node(fp)) == NULL || gn->gn_mark)
+		return;
+	gn->gn_mark = true;
+	/*
+	 * Every carried file is in flight, so its node is in the pass's
+	 * snapshot and held (the shared lock that raises counts is excluded).
+	 */
+	if (gn->gn_held) {
+		MPASS(gw->gw_top < gw->gw_cap);
+		gw->gw_stack[gw->gw_top++] = gn;
+	}
+}
+
+/* Mark what ce's queue and its records' replies carry. */
+static void
+chan_gc_scan_end(struct chan_gcwork *gw, struct chan_end *ce)
+{
+	struct chan_kmsg *km;
+	struct chan_call *cc;
+	u_int i;
+
+	mtx_lock(&ce->ce_pair->cp_mtx);
+	if (ce->ce_carrying != 0) {
+		STAILQ_FOREACH(km, &ce->ce_rcvq, km_link)
+			for (i = 0; i < km->km_nfds; i++)
+				if (km->km_fds[i].kf_fp != NULL)
+					chan_gc_mark_file(gw,
+					    km->km_fds[i].kf_fp);
+		LIST_FOREACH(cc, &ce->ce_calls, cc_elink) {
+			if ((km = cc->cc_reply) == NULL)
+				continue;
+			for (i = 0; i < km->km_nfds; i++)
+				if (km->km_fds[i].kf_fp != NULL)
+					chan_gc_mark_file(gw,
+					    km->km_fds[i].kf_fp);
+		}
+	}
+	mtx_unlock(&ce->ce_pair->cp_mtx);
+}
+
+/*
+ * The pending connections of a listener, each with a reference on its
+ * pair, taken under cl_mtx alone (never with a cp_mtx): *np of them.
+ */
+static struct chan_end **
+chan_gc_pending(struct chanlistener *cl, u_int *np)
+{
+	struct chan_end **v, *ce;
+	u_int cap, n;
+
+	v = NULL;
+	cap = 0;
+	for (;;) {
+		mtx_lock(&cl->cl_mtx);
+		if (cl->cl_npending <= cap)
+			break;
+		cap = cl->cl_npending;
+		mtx_unlock(&cl->cl_mtx);
+		free(v, M_TEMP);
+		v = malloc(cap * sizeof(*v), M_TEMP, M_WAITOK);
+	}
+	n = 0;
+	TAILQ_FOREACH(ce, &cl->cl_pending, ce_plink) {
+		refcount_acquire(&ce->ce_pair->cp_refs);
+		v[n++] = ce;
+	}
+	mtx_unlock(&cl->cl_mtx);
+	*np = n;
+	return (v);
+}
+
+/*
+ * Whether a pending end (no file) that carries ends is a root: its
+ * listener is held other than by messages (not in flight), or it is no
+ * longer pending (being accepted or released: counted as held).  A pending
+ * end of a listener in flight is reached through its listener, if at all.
+ */
+static bool
+chan_gc_pending_root(struct chan_end *ce)
+{
+	struct chanlistener *cl;
+	bool root;
+
+	cl = ce->ce_pair->cp_listener;
+	if (cl == NULL)
+		return (true);
+	mtx_lock(&cl->cl_mtx);
+	if (ce->ce_listener == NULL)
+		root = true;
+	else {
+		mtx_lock(&chan_gc_list_mtx);
+		root = !cl->cl_gc.gn_listed;
+		mtx_unlock(&chan_gc_list_mtx);
+	}
+	mtx_unlock(&cl->cl_mtx);
+	return (root);
+}
+
+static void
+chan_gc_pass(void *arg __unused, int pending __unused)
+{
+	struct chan_gcwork gw;
+	struct chan_msgq freeq;
+	struct chan_calls freecalls;
+	TAILQ_HEAD(, chan_end) pendq;
+	struct chan_gcnode *gn;
+	struct chan_end *ce, **carriers, **pv;
+	struct chanlistener *cl;
+	struct chan_call *cc;
+	struct thread *td;
+	u_int i, j, n, ncarriers;
+	bool root;
+
+	td = curthread;
+	STAILQ_INIT(&freeq);
+	LIST_INIT(&freecalls);
+	TAILQ_INIT(&pendq);
+	memset(&gw, 0, sizeof(gw));
+	carriers = NULL;
+	ncarriers = 0;
+	sx_xlock(&chan_gc_lock);
+
+	/*
+	 * Snapshot.  No count can rise while the lock is held exclusive, so
+	 * the lists only shrink: their lengths now are enough room.  Files
+	 * in flight are held by a reference of the pass; carrier ends by a
+	 * reference on their pair (an end on the carrier list has not passed
+	 * its release's detach, so its pair is live).
+	 */
+	mtx_lock(&chan_gc_list_mtx);
+	n = 0;
+	TAILQ_FOREACH(gn, &chan_gc_inflight, gn_link)
+		n++;
+	j = chan_gc_ncarriers;
+	mtx_unlock(&chan_gc_list_mtx);
+	if (n + j == 0)
+		goto out;
+	gw.gw_cap = n + j;
+	gw.gw_nodes = malloc(gw.gw_cap * sizeof(*gw.gw_nodes), M_TEMP,
+	    M_WAITOK);
+	gw.gw_stack = malloc(gw.gw_cap * sizeof(*gw.gw_stack), M_TEMP,
+	    M_WAITOK);
+	carriers = malloc((j + 1) * sizeof(*carriers), M_TEMP, M_WAITOK);
+	mtx_lock(&chan_gc_list_mtx);
+	TAILQ_FOREACH(gn, &chan_gc_inflight, gn_link) {
+		MPASS(gw.gw_n < n);
+		gn->gn_mark = false;
+		gn->gn_held = gn->gn_file != NULL &&
+		    refcount_acquire_if_not_zero(&gn->gn_file->f_count);
+		if (gn->gn_held)
+			gw.gw_nodes[gw.gw_n++] = gn;
+	}
+	TAILQ_FOREACH(ce, &chan_gc_carriers, ce_clink) {
+		MPASS(ncarriers < j);
+		if (ce->ce_gc.gn_listed)
+			continue;	/* in flight: judged as a file */
+		ce->ce_gc.gn_mark = false;
+		refcount_acquire(&ce->ce_pair->cp_refs);
+		carriers[ncarriers++] = ce;
+	}
+	mtx_unlock(&chan_gc_list_mtx);
+	SDT_PROBE2(chan, , , gc__pass, gw.gw_n, ncarriers);
+
+	/*
+	 * Roots: a file in flight with a reference besides the messages that
+	 * carry it (the pass's own aside); a carrier end not in flight whose
+	 * file is held, or a pending one whose listener is (above).
+	 */
+	for (i = 0; i < gw.gw_n; i++) {
+		gn = gw.gw_nodes[i];
+		root = refcount_load(&gn->gn_file->f_count) - 1 >
+		    atomic_load_int(&gn->gn_inflight);
+		if (root && !gn->gn_mark) {
+			gn->gn_mark = true;
+			gw.gw_stack[gw.gw_top++] = gn;
+		}
+	}
+	for (i = 0; i < ncarriers; i++) {
+		ce = carriers[i];
+		gn = &ce->ce_gc;
+		if (gn->gn_mark)
+			continue;
+		if (gn->gn_file != NULL || chan_gc_pending_root(ce)) {
+			gn->gn_mark = true;
+			gw.gw_stack[gw.gw_top++] = gn;
+		}
+	}
+	/* Mark everything carried by a reachable queue. */
+	while (gw.gw_top > 0) {
+		gn = gw.gw_stack[--gw.gw_top];
+		if (gn->gn_kind == CHAN_GC_END) {
+			chan_gc_scan_end(&gw, chan_gc_end(gn));
+			continue;
+		}
+		/* A listener reaches its pending connections (step 5a). */
+		pv = chan_gc_pending(chan_gc_listener(gn), &j);
+		for (i = 0; i < j; i++) {
+			chan_gc_scan_end(&gw, pv[i]);
+			chan_pair_rele(pv[i]->ce_pair);
+		}
+		free(pv, M_TEMP);
+	}
+
+	/* Collect: what is left unmarked in flight is unreachable. */
+	for (i = 0; i < gw.gw_n; i++) {
+		gn = gw.gw_nodes[i];
+		if (gn->gn_mark)
+			continue;
+		if (gn->gn_kind == CHAN_GC_LISTENER) {
+			cl = chan_gc_listener(gn);
+			SDT_PROBE1(chan, , , gc__free, cl->cl_id);
+			/* No accept can come: its connections go. */
+			mtx_lock(&cl->cl_mtx);
+			TAILQ_FOREACH(ce, &cl->cl_pending, ce_plink)
+				ce->ce_listener = NULL;
+			TAILQ_CONCAT(&pendq, &cl->cl_pending, ce_plink);
+			cl->cl_npending = 0;
+			if ((cl->cl_flags & CL_CONWAIT) != 0) {
+				cl->cl_flags &= ~CL_CONWAIT;
+				wakeup(&cl->cl_npending);
+			}
+			mtx_unlock(&cl->cl_mtx);
+			continue;
+		}
+		ce = chan_gc_end(gn);
+		SDT_PROBE1(chan, , , gc__free, ce->ce_id);
+		mtx_lock(&ce->ce_pair->cp_mtx);
+		if ((ce->ce_flags & CE_CLOSED) == 0) {
+			chan_end_detach_locked(ce, &freeq, &freecalls);
+			if ((ce->ce_peer->ce_flags & CE_CLOSED) == 0) {
+				ce->ce_peer->ce_flags |= CE_PEER_CLOSED;
+				SDT_PROBE1(chan, , , peer__close,
+				    ce->ce_peer->ce_id);
+				chan_end_wake_locked(ce->ce_peer);
+			}
+		}
+		mtx_unlock(&ce->ce_pair->cp_mtx);
+	}
+out:
+	sx_xunlock(&chan_gc_lock);
+
+	/* Free with no lock held: the carried files close here. */
+	while ((ce = TAILQ_FIRST(&pendq)) != NULL) {
+		TAILQ_REMOVE(&pendq, ce, ce_plink);
+		chan_end_release(td, ce);
+	}
+	chan_msgq_free(td, &freeq);
+	while ((cc = LIST_FIRST(&freecalls)) != NULL) {
+		LIST_REMOVE(cc, cc_elink);
+		chan_call_free(cc);
+	}
+	for (i = 0; i < ncarriers; i++)
+		chan_pair_rele(carriers[i]->ce_pair);
+	for (i = 0; i < gw.gw_n; i++) {
+		gn = gw.gw_nodes[i];
+		gn->gn_held = false;
+		fdrop(gn->gn_file, td);
+	}
+	free(carriers, M_TEMP);
+	free(gw.gw_nodes, M_TEMP);
+	free(gw.gw_stack, M_TEMP);
+	SDT_PROBE1(chan, , , gc__done, gw.gw_n);
+}
+
+static void
+chan_gc_init(void *arg __unused)
+{
+	TASK_INIT(&chan_gc_task, 0, chan_gc_pass, NULL);
+	chan_gc_tq = taskqueue_create("chan_gc", M_WAITOK,
+	    taskqueue_thread_enqueue, &chan_gc_tq);
+	taskqueue_start_threads(&chan_gc_tq, 1, PWAIT, "chan gc");
+}
+SYSINIT(chan_gc, SI_SUB_TASKQ, SI_ORDER_ANY, chan_gc_init, NULL);
+
+/* A close(2) of a channel descriptor: a pass, if anything is in flight. */
+static void
+chan_fo_fdclose(struct file *fp __unused, int fd __unused,
+    struct thread *td __unused)
+{
+	chan_gc_maybe();
+}
 
 /*
  * O_* falloc_caps() flags and FNONBLOCK of the CHAN_* descriptor flags;
@@ -1131,6 +1693,8 @@ kern_chan_pair(struct thread *td, int *fds, int flags, int charge_fd)
 		fdrop(fp1, td);
 		goto free;
 	}
+	cp->cp_end[0].ce_gc.gn_file = fp1;
+	cp->cp_end[1].ce_gc.gn_file = fp2;
 	finit(fp1, fflags, DTYPE_CHANNEL, &cp->cp_end[0], &chan_end_ops);
 	finit(fp2, fflags, DTYPE_CHANNEL, &cp->cp_end[1], &chan_end_ops);
 	fdrop(fp1, td);
@@ -1170,6 +1734,9 @@ chan_listener_rele(struct chanlistener *cl)
 		return;
 	KASSERT(TAILQ_EMPTY(&cl->cl_pending),
 	    ("chan_listener_rele: pending connections"));
+	KASSERT(atomic_load_int(&cl->cl_gc.gn_inflight) == 0 &&
+	    !cl->cl_gc.gn_listed,
+	    ("chan_listener_rele: listener still in flight"));
 	knlist_destroy(&cl->cl_sel.si_note);
 	knlist_destroy(&cl->cl_csel.si_note);
 	mtx_destroy(&cl->cl_mtx);
@@ -1211,6 +1778,7 @@ sys_chan_listen(struct thread *td, struct chan_listen_args *uap)
 	chan_stamp_fill(td, cl->cl_id, &cl->cl_creator);
 	knlist_init_mtx(&cl->cl_sel.si_note, &cl->cl_mtx);
 	knlist_init_mtx(&cl->cl_csel.si_note, &cl->cl_mtx);
+	cl->cl_gc.gn_kind = CHAN_GC_LISTENER;
 
 	error = falloc_caps(td, &lfp, &fds[0], oflags, NULL);
 	if (error != 0) {
@@ -1218,6 +1786,7 @@ sys_chan_listen(struct thread *td, struct chan_listen_args *uap)
 		chan_listener_rele(cl);
 		return (error);
 	}
+	cl->cl_gc.gn_file = lfp;
 	finit(lfp, fflags, DTYPE_CHANNEL, cl, &chan_listener_ops);
 	error = falloc_caps(td, &cfp, &fds[1], oflags, NULL);
 	if (error != 0) {
@@ -1497,6 +2066,7 @@ sys_chan_connect(struct thread *td, struct chan_connect_args *uap)
 		goto out;
 	}
 	SDT_PROBE2(chan, , , connect, cl->cl_id, cp->cp_end[0].ce_id);
+	cp->cp_end[0].ce_gc.gn_file = fp;
 	finit(fp, fflags, DTYPE_CHANNEL, &cp->cp_end[0], &chan_end_ops);
 	fdrop(fp, td);
 	td->td_retval[0] = fd;
@@ -1605,6 +2175,7 @@ sys_chan_accept(struct thread *td, struct chan_accept_args *uap)
 	mtx_lock(&server->ce_pair->cp_mtx);
 	chan_info_fill_end(server, &ci);
 	mtx_unlock(&server->ce_pair->cp_mtx);
+	server->ce_gc.gn_file = fp;
 	finit(fp, fflags, DTYPE_CHANNEL, server, &chan_end_ops);
 	SDT_PROBE2(chan, , , accept, cl->cl_id, server->ce_id);
 	if (uap->peer != NULL) {
@@ -1772,6 +2343,8 @@ chan_send_build(struct thread *td, struct chan_end *ce,
 			if (error != 0)
 				return (error);
 			km->km_nfds++;
+			if (chan_gc_node(kf->kf_fp) != NULL)
+				km->km_nchan++;
 			if ((kf->kf_fp->f_ops->fo_flags & DFLAG_PASSABLE) == 0)
 				return (EINVAL);
 		}
@@ -1883,6 +2456,7 @@ chan_enqueue_locked(struct chan_end *x, struct chan_kmsg *km)
 {
 	mtx_assert(&x->ce_pair->cp_mtx, MA_OWNED);
 	STAILQ_INSERT_TAIL(&x->ce_rcvq, km, km_link);
+	chan_gc_carry_locked(x, km->km_nchan);
 	x->ce_rcv_msgs++;
 	x->ce_rcv_bytes += km->km_charge;
 	if ((x->ce_flags & CE_RCVWAIT) != 0) {
@@ -2022,6 +2596,7 @@ chan_reply_route_locked(struct chan_end *x, struct chan_kmsg *km,
 			cc->cc_flags |= CC_NOBUFS;
 			return (false);
 		}
+		chan_gc_carry_locked(x, km->km_nchan);
 		if (cc->cc_state == CC_WAITING)
 			wakeup(cc);
 		return (true);
@@ -2077,6 +2652,7 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 	struct chan_kmsg *km, *discard;
 	struct chan_call *done;
 	u_int kind, len, nfds, reserve;
+	bool gclock;
 	int error;
 
 	fdp = td->td_proc->p_fd;
@@ -2095,12 +2671,21 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 	reserve = cc != NULL ? sizeof(*cc) : 0;
 	discard = NULL;
 	done = NULL;
+	gclock = km->km_nchan > 0;
 	for (;;) {
+		/*
+		 * A message carrying ends or listeners holds the collector
+		 * off from before its validation until it is queued (5.8).
+		 */
+		if (gclock)
+			sx_slock(&chan_gc_lock);
 		if (nfds > 0) {
 			FILEDESC_XLOCK(fdp);
 			error = chan_send_validate(fdp, sc);
 			if (error != 0) {
 				FILEDESC_XUNLOCK(fdp);
+				if (gclock)
+					sx_sunlock(&chan_gc_lock);
 				return (error);
 			}
 		}
@@ -2113,6 +2698,8 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 			break;
 		if (nfds > 0)
 			FILEDESC_XUNLOCK(fdp);
+		if (gclock)
+			sx_sunlock(&chan_gc_lock);
 		if (!wait || (blocked == ce && cc->cc_td != NULL)) {
 			mtx_unlock(&cp->cp_mtx);
 			return (EAGAIN);
@@ -2133,6 +2720,8 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 				    peer->ce_id, km->km_token);
 				discard = km;
 			}
+			if (discard == NULL)
+				chan_gc_inflight_add(km);
 		} else {
 			if (cc != NULL) {
 				km->km_token = ++ce->ce_next_token;
@@ -2142,6 +2731,7 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 				ce->ce_rcv_bytes += reserve;
 				cc->cc_charged = reserve;
 			}
+			chan_gc_inflight_add(km);
 			chan_enqueue_locked(peer, km);
 		}
 		SDT_PROBE4(chan, , , send, ce->ce_id, kind, len, nfds);
@@ -2150,6 +2740,8 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 	mtx_unlock(&cp->cp_mtx);
 	if (nfds > 0)
 		FILEDESC_XUNLOCK(fdp);
+	if (gclock)
+		sx_sunlock(&chan_gc_lock);
 	if (done != NULL)
 		chan_call_free(done);
 	/* A discarded reply's descriptors are closed here (rule 2). */
@@ -2495,6 +3087,10 @@ chan_deliver_commit(struct thread *td, struct chan_kmsg *km,
 
 	nfds = km->km_nfds;
 	MPASS(rc->rc_nfds == nfds);
+#ifdef CHAN_TEST_HOOKS
+	if (km->km_nchan > 0)
+		chan_test_hold_recv();
+#endif
 	fdp = td->td_proc->p_fd;
 	error = 0;
 	for (i = 0; i < nfds; i++) {
@@ -2506,6 +3102,9 @@ chan_deliver_commit(struct thread *td, struct chan_kmsg *km,
 		/* The message's reference goes to the table. */
 		_finstall_prop(fdp, kf->kf_fp, rc->rc_fds[i], rc->rc_oflags,
 		    kf->kf_allrights ? NULL : &kf->kf_caps, &prop);
+		/* Held by the table now, not in flight (5.8). */
+		if (km->km_inflight)
+			chan_gc_inflight_sub(kf->kf_fp);
 		kf->kf_fp = NULL;
 		if (!kf->kf_allrights)
 			memset(&kf->kf_caps, 0, sizeof(kf->kf_caps));
@@ -2546,7 +3145,7 @@ sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
 	struct chan_msg m;
 	struct file *fp;
 	sbintime_t sbt;
-	bool empty, wait;
+	bool empty, gcheld, wait;
 	int error;
 
 	AUDIT_ARG_FD(uap->fd);
@@ -2572,6 +3171,7 @@ sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
 #endif
 	km = NULL;
 	empty = false;
+	gcheld = false;
 	mtx_lock(&cp->cp_mtx);
 	for (;;) {
 		if ((ce->ce_flags & CE_REVOKED) != 0) {
@@ -2627,6 +3227,13 @@ sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
 		 */
 		ce->ce_flags |= CE_RCVBUSY;
 		mtx_unlock(&cp->cp_mtx);
+		/*
+		 * Ends or listeners it carries: the collector waits until they
+		 * are installed (5.8), so it sees them queued or held.
+		 */
+		gcheld = km->km_nchan > 0;
+		if (gcheld)
+			sx_slock(&chan_gc_lock);
 		error = chan_deliver_prep(td, km, &m, &rc);
 		/* Slots reserved, the table is locked: FILEDESC -> cp_mtx. */
 		mtx_lock(&cp->cp_mtx);
@@ -2638,6 +3245,7 @@ sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
 		if (error == 0) {
 			STAILQ_REMOVE_HEAD(&ce->ce_rcvq, km_link);
 			ce->ce_rcv_msgs--;
+			chan_gc_carry_locked(ce, -(int)km->km_nchan);
 			ce->ce_rcv_bytes -= km->km_charge;
 			empty = STAILQ_EMPTY(&ce->ce_rcvq);
 			chan_room_made_locked(ce);
@@ -2655,6 +3263,8 @@ sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
 		    (km->km_kind == CHAN_K_REPLY ? CHAN_RF_REPLY : 0);
 		error = chan_deliver_commit(td, km, &m, &rc);
 	}
+	if (gcheld)
+		sx_sunlock(&chan_gc_lock);
 	if (error == 0 || error == EMSGSIZE) {
 		int error2;
 
@@ -2705,6 +3315,9 @@ chan_call_abandon(struct thread *td, struct chan_call *cc)
 	if (cc->cc_state != CC_DEAD) {
 		LIST_REMOVE(cc, cc_elink);
 		chan_call_uncharge_locked(cc);
+		if (cc->cc_reply != NULL)
+			chan_gc_carry_locked(cc->cc_end,
+			    -(int)cc->cc_reply->km_nchan);
 	}
 	reply = cc->cc_reply;
 	cc->cc_reply = NULL;
@@ -2768,13 +3381,13 @@ chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
 	struct chanpair *cp;
 	struct chan_end *ce;
 	struct chan_kmsg *km, *discard;
-	bool park;
+	bool gcheld, park;
 	int error;
 
 	cp = cc->cc_pair;
 	ce = cc->cc_end;
 	km = discard = NULL;
-	park = false;
+	gcheld = park = false;
 	*parkedp = false;
 	rc.rc_oflags = oflags;
 	rc.rc_nfds = 0;
@@ -2824,15 +3437,20 @@ chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
 		 * leaves a record's reply alone.
 		 */
 		mtx_unlock(&cp->cp_mtx);
+		/* Ends or listeners it carries: the collector waits (5.8). */
+		gcheld = km->km_nchan > 0;
+		if (gcheld)
+			sx_slock(&chan_gc_lock);
 		error = chan_deliver_prep(td, km, rep, &rc);
 		mtx_lock(&cp->cp_mtx);
 		if (error != 0)
 			park = true;
 		else if ((ce->ce_flags & CE_REVOKED) != 0)
 			error = EPERM;
-		if (error == 0)
+		if (error == 0) {
 			cc->cc_reply = NULL;
-		else
+			chan_gc_carry_locked(ce, -(int)km->km_nchan);
+		} else
 			km = NULL;
 	}
 	if (park) {
@@ -2841,6 +3459,9 @@ chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
 		if (!chan_call_charge_reply_locked(cc)) {
 			discard = cc->cc_reply;
 			cc->cc_reply = NULL;
+			if (discard != NULL)
+				chan_gc_carry_locked(ce,
+				    -(int)discard->km_nchan);
 			error = ENOBUFS;
 			park = false;
 		}
@@ -2850,6 +3471,8 @@ chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
 		LIST_INSERT_HEAD(&td->td_chan_parked, cc, cc_tlink);
 		*parkedp = true;
 		chan_deliver_abort(td, &rc);
+		if (gcheld)
+			sx_sunlock(&chan_gc_lock);
 		return (error);
 	}
 	if (cc->cc_state != CC_DEAD) {
@@ -2860,6 +3483,8 @@ chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
 		/* Over: a reply already here is discarded. */
 		discard = cc->cc_reply;
 		cc->cc_reply = NULL;
+		if (cc->cc_state != CC_DEAD)
+			chan_gc_carry_locked(ce, -(int)discard->km_nchan);
 	}
 	mtx_unlock(&cp->cp_mtx);
 	/*
@@ -2871,6 +3496,8 @@ chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
 		error = chan_deliver_commit(td, km, rep, &rc);
 	} else
 		chan_deliver_abort(td, &rc);
+	if (gcheld)
+		sx_sunlock(&chan_gc_lock);
 	chan_kmsg_free1(td, discard);
 	chan_call_free(cc);
 	chan_pair_rele(cp);
@@ -3053,6 +3680,7 @@ chan_ctl_shutdown(struct chan_end *ce, struct thread *td)
 {
 	struct chanpair *cp;
 	struct chan_msgq freeq;
+	struct chan_kmsg *km;
 	struct chan_call *cc;
 
 	cp = ce->ce_pair;
@@ -3072,6 +3700,8 @@ chan_ctl_shutdown(struct chan_end *ce, struct thread *td)
 		 * What it held cannot be received any more; its account
 		 * goes, the reservations of its records with it.
 		 */
+		STAILQ_FOREACH(km, &ce->ce_rcvq, km_link)
+			chan_gc_carry_locked(ce, -(int)km->km_nchan);
 		STAILQ_CONCAT(&freeq, &ce->ce_rcvq);
 		ce->ce_rcv_msgs = 0;
 		ce->ce_rcv_bytes = 0;

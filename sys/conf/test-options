@@ -42,5 +42,5 @@ DQ_FAULT_INJECTION|live|GENERIC-TEST|dq_faultinj_|@(#)5BSD DQ_FAULT_INJECTION te
 CAPPROTECT_TEST_ALLOW_TRACED|live|GENERIC-TEST|capprotect_test_|@(#)5BSD CAPPROTECT_TEST_ALLOW_TRACED test kernel: not for publication|-
 CAPABILITY_BROKER_TEST_PERMISSIVE|live|GENERIC-TEST|execguard_test_|@(#)5BSD CAPABILITY_BROKER_TEST_PERMISSIVE test kernel: not for publication|security.execguard.enforce
 FFS_TEST_HOOKS|live|GENERIC-TEST|ffs_test_hold_|@(#)5BSD FFS_TEST_HOOKS test kernel: not for publication|debug.ffs.test_hold_fsid,debug.ffs.test_hold_wait,debug.ffs.test_hold_release
-CHAN_TEST_HOOKS|live|GENERIC-TEST|chan_test_|@(#)5BSD CHAN_TEST_HOOKS test kernel: not for publication|debug.chan.test_revoke,debug.chan.test_refuse_recv
+CHAN_TEST_HOOKS|live|GENERIC-TEST|chan_test_|@(#)5BSD CHAN_TEST_HOOKS test kernel: not for publication|debug.chan.test_revoke,debug.chan.test_refuse_recv,debug.chan.test_hold_recv,debug.chan.test_hold_wait,debug.chan.test_hold_release
 SDT_5BSD_OMIT|reserved|-|-|@(#)5BSD SDT_5BSD_OMIT measurement kernel: not for publication|-

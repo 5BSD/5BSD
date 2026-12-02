@@ -1540,15 +1540,20 @@ ATF_TC_BODY(free_chain_iterative, tc)
 		a = next[0];
 	}
 	close(a);
+	/*
+	 * The b ends, 10001, and their pairs; the a ends went when closed.
+	 * Counted in any thread: the cycle collector (5.8) may free some of
+	 * them while this close frees the chain.  Nothing else in the guest
+	 * uses channels.
+	 */
 	chan_watch_dtrace(&cnt,
-	    "BEGIN { printf(\"READY\\n\"); }\n"
-	    "chan:::end-free /pid == $1/ { n++; }\n"
-	    "chan:::pair-free /pid == $1/ { p++; }\n"
-	    "syscall::getpgid:entry /pid == $1 && arg0 == 0x7ffffff0/ {\n"
-	    "	printf(\"COUNT %d\\n\", n * 100000 + p); exit(0); }\n");
+	    "BEGIN /$1 > 0/ { printf(\"READY\\n\"); }\n"
+	    "chan:::end-free { n++; }\n"
+	    "chan:::pair-free { p++; }\n"
+	    "chan:::end-free,chan:::pair-free /n >= 10001 && p >= 10001/ {\n"
+	    "	printf(\"FREED\\n\"); exit(0); }\n");
 	close(b0);
-	/* The b ends: 10001, and their pairs; the a ends went when closed. */
-	ATF_CHECK_EQ(10001L * 100000 + 10001, chan_watch_count(&cnt));
+	chan_frees_wait(&cnt);
 }
 
 /*

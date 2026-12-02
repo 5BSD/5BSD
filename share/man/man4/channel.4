@@ -221,6 +221,24 @@ and the peer's filters report
 .Dv EV_EOF
 with
 .Er ECONNRESET .
+.Ss Cycles
+An end or a listener can be carried in a message, so a set of them can be
+referenced only from one another's queues: an end sent over itself into
+its peer's queue, its peer sent over itself, both descriptors closed.
+Nothing could receive such messages again.
+The kernel finds such sets, after
+.Xr unix 4 Ns 's
+garbage collection of descriptors in flight, and frees their queues, which
+closes the files they carry; the peer of a collected end sees it gone
+.Pq Er ECONNRESET .
+An end or listener held by a descriptor, by a thread inside a system call,
+or by a queue of one so held is never collected, nor a listener's pending
+connections while the listener is held.
+A pass runs, in a kernel thread of its own, after a
+.Xr close 2
+of a channel descriptor, the last close of an end, or the exit of a
+process, and only while an end or a listener is carried in a message;
+messages that carry none cost it nothing.
 .Ss Stamps
 Each message carries a
 .Vt struct chan_stamp
@@ -301,6 +319,8 @@ nor above
 .Va kern.ipc.maxsockbuf .
 .It Va kern.ipc.chan.max_charge
 The charge of the largest message (read only).
+.It Va kern.ipc.chan.inflight
+The number of ends and listeners carried in queued messages (read only).
 .El
 .Sh DTRACE PROBES
 The
@@ -322,9 +342,12 @@ provider has the probes
 .Nm revoke ,
 .Nm free-defer ,
 .Nm end-free ,
-.Nm pair-free
+.Nm pair-free ,
+.Nm call-free ,
+.Nm gc-pass ,
+.Nm gc-free
 and
-.Nm call-free .
+.Nm gc-done .
 .Nm wait-start
 fires as a thread is about to sleep, with the end and the kind of wait
 .Po
@@ -356,7 +379,16 @@ to
 revokes that end as a policy would, and a nonzero
 .Va debug.chan.test_refuse_recv
 makes every receive check of a carried descriptor refuse with
-.Er EACCES .
+.Er EACCES ;
+writing 1 to
+.Va debug.chan.test_hold_recv
+makes the next receive of a message carrying ends or listeners stop after
+it has taken the message off its queue and before it installs the
+descriptors, until
+.Va debug.chan.test_hold_release
+is written, and a write of
+.Va debug.chan.test_hold_wait
+waits until a receive is held.
 .Sh SEE ALSO
 .Xr procstat 1 ,
 .Xr chan_call 2 ,

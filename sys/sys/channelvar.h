@@ -65,6 +65,8 @@ struct chan_kmsg {
 	u_int		km_nfds;
 	size_t		km_len;
 	u_int		km_charge;	/* against the receiving bound */
+	u_int		km_nchan;	/* carried ends and listeners (5.8) */
+	bool		km_inflight;	/* counted in flight (queued once) */
 	uint64_t	km_token;
 	struct chan_stamp km_stamp;
 	char		*km_data;	/* after km_fds[km_nfds] */
@@ -88,6 +90,25 @@ STAILQ_HEAD(chan_msgq, chan_kmsg);
  * its commit, a reply kept while the record is parked from then on.
  * cc_charged is what the record holds of ce_rcv_bytes now.
  */
+/*
+ * The cycle collector's view (5.8) of a file that can travel in a
+ * message and own a queue, directly or through its pending connections: an
+ * end's or a listener's.  Locking key: (g) chan_gc_list_mtx, (G) the pass
+ * (chan_gc_lock held exclusive), (s) atomic with chan_gc_lock held shared
+ * to raise it (lowering never needs it).
+ */
+struct chan_gcnode {
+	TAILQ_ENTRY(chan_gcnode) gn_link;	/* (g) on the in-flight list */
+	struct file	*gn_file;	/* its file; NULL for a pending end */
+	u_int		gn_inflight;	/* (s) queued messages carrying gn_file */
+	uint8_t		gn_kind;	/* CHAN_GC_END, CHAN_GC_LISTENER */
+	bool		gn_listed;	/* (g) on the in-flight list */
+	bool		gn_mark;	/* (G) reachable in this pass */
+	bool		gn_held;	/* (G) the pass holds gn_file */
+};
+#define	CHAN_GC_END		1
+#define	CHAN_GC_LISTENER	2
+
 struct chan_call {
 	LIST_ENTRY(chan_call) cc_elink;	/* (p) on cc_end->ce_calls */
 	LIST_ENTRY(chan_call) cc_tlink;	/* (t) on cc_td->td_chan_parked */
@@ -136,6 +157,11 @@ struct chan_end {
 	struct sigio	*ce_sigio;	/* fsetown(9) */
 	struct chanlistener *ce_listener; /* (l) set while not yet accepted */
 	TAILQ_ENTRY(chan_end) ce_plink;	/* (l) on cl_pending */
+	struct chan_gcnode ce_gc;	/* the collector's view of its file */
+	u_int		ce_carrying;	/* (p) ends and listeners carried in its
+					   queue and its records' replies */
+	bool		ce_carrier;	/* (g) on the carrier list */
+	TAILQ_ENTRY(chan_end) ce_clink;	/* (g) on the carrier list */
 };
 
 struct chanpair {
@@ -163,6 +189,7 @@ struct chanlistener {
 	struct chan_stamp cl_creator;	/* (c) */
 	struct selinfo	cl_sel;		/* (l) the listener's knotes */
 	struct selinfo	cl_csel;	/* (l) the connectors' knotes */
+	struct chan_gcnode cl_gc;	/* the collector's view of its file */
 };
 
 /*
@@ -176,6 +203,8 @@ struct chanlistener {
 void	chan_end_revoke(struct chan_end *ce);
 /* The end a DTYPE_CHANNEL file holds, or NULL for a listener or connector. */
 struct chan_end *chan_file_end(struct file *fp);
+/* A process's descriptor table is gone (exit1()): a collector pass, if due. */
+void	chan_gc_exit(void);
 /* Free a thread's parked call records (thread exit). */
 void	chan_thread_exit(struct thread *td);
 

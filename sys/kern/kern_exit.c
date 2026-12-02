@@ -524,6 +524,8 @@ exit1(struct thread *td, int rval, int signo)
 	 */
 	pdescfree(td);
 	fdescfree(td);
+	/* Its descriptors may have held a cycle's last links (5.8). */
+	chan_gc_exit();
 
 	/*
 	 * Remove ourself from our leader's peer list and wake our leader.
