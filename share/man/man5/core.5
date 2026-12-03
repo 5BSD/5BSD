@@ -131,12 +131,13 @@ does: it may create one whatever
 says.
 The opt-in lifts only that check:
 .Va kern.coredump
-set to 0, an
+set to 0, and an
 .Dv RLIMIT_CORE
-of 0 and an
+or an
 .Xr rctl 8
 .Cm coredumpsize
-rule still stop its corefile.
+.Cm deny
+rule that the corefile would exceed, still stop its corefile.
 Only the process itself may opt in, and only while no user or group ID has
 changed; the opt-in is cleared by every
 .Xr execve 2

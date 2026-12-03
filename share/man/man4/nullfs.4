@@ -47,8 +47,8 @@ The
 driver will permit the
 .Fx
 kernel to mount a loopback file system sub-tree.
-A layer mounted read-only refuses writes and attribute, extended attribute
-and ACL changes made through it, also where the lower file system is
+A layer mounted read-only refuses writes and attribute, extended attribute,
+ACL and MAC label changes made through it, also where the lower file system is
 writable, and with the
 .Cm privlocks
 option keeps the advisory locks taken through it to itself; see
