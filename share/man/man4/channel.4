@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 2, 2026
+.Dd December 3, 2026
 .Dt CHANNEL 4
 .Os
 .Sh NAME
@@ -226,19 +226,31 @@ An end or a listener can be carried in a message, so a set of them can be
 referenced only from one another's queues: an end sent over itself into
 its peer's queue, its peer sent over itself, both descriptors closed.
 Nothing could receive such messages again.
-The kernel finds such sets, after
-.Xr unix 4 Ns 's
-garbage collection of descriptors in flight, and frees their queues, which
-closes the files they carry; the peer of a collected end sees it gone
+Ends and listeners can also travel in
+.Dv SCM_RIGHTS
+messages of
+.Xr unix 4
+sockets, and channel messages can carry unix sockets, so such a set can
+mix both kinds.
+The kernel finds such sets with one collector for both, the garbage
+collection of
+.Xr unix 4 ,
+and frees their queues and socket buffers, which closes the files they
+carry; the peer of a collected end sees it gone
 .Pq Er ECONNRESET .
-An end or listener held by a descriptor, by a thread inside a system call,
-or by a queue of one so held is never collected, nor a listener's pending
-connections while the listener is held.
-A pass runs, in a kernel thread of its own, after a
+An end, listener or socket held by a descriptor, by a thread inside a
+system call, or by a queue of one so held is never collected, nor a
+listener's pending connections while the listener is held.
+A pass runs after a
 .Xr close 2
 of a channel descriptor, the last close of an end, or the exit of a
-process, and only while an end or a listener is carried in a message;
-messages that carry none cost it nothing.
+process while an end or a listener is carried in a message, and when
+.Xr unix 4
+schedules one; messages that carry neither cost it nothing.
+The
+.Xr mac_capability 4
+device does not carry channel ends or listeners
+.Pq Er EOPNOTSUPP .
 .Ss Stamps
 Each message carries a
 .Vt struct chan_stamp
@@ -388,7 +400,14 @@ descriptors, until
 .Va debug.chan.test_hold_release
 is written, and a write of
 .Va debug.chan.test_hold_wait
-waits until a receive is held.
+waits until a receive is held;
+likewise
+.Va debug.chan.test_gc_hold ,
+.Va debug.chan.test_gc_release
+and
+.Va debug.chan.test_gc_wait
+stop the next collector pass that has channel candidates left, between
+its search and its re-check, and release it.
 .Sh SEE ALSO
 .Xr procstat 1 ,
 .Xr chan_call 2 ,

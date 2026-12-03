@@ -67,6 +67,9 @@ struct chan_kmsg {
 	u_int		km_charge;	/* against the receiving bound */
 	u_int		km_nchan;	/* carried ends and listeners (5.8) */
 	bool		km_inflight;	/* counted in flight (queued once) */
+	bool		km_unpcounted;	/* raised its unix sockets' unp_msgcount
+					   (5.8b); lowered once, at install
+					   or at free */
 	uint64_t	km_token;
 	struct chan_stamp km_stamp;
 	char		*km_data;	/* after km_fds[km_nfds] */
@@ -91,20 +94,26 @@ STAILQ_HEAD(chan_msgq, chan_kmsg);
  * cc_charged is what the record holds of ce_rcv_bytes now.
  */
 /*
- * The cycle collector's view (5.8) of a file that can travel in a
- * message and own a queue, directly or through its pending connections: an
- * end's or a listener's.  Locking key: (g) chan_gc_list_mtx, (G) the pass
- * (chan_gc_lock held exclusive), (s) atomic with chan_gc_lock held shared
- * to raise it (lowering never needs it).
+ * The collector's view (5.8, 5.8b) of a file that can travel in a message
+ * and own a queue, directly or through its pending connections: an end's
+ * or a listener's.  The collector is unp_gc() (uipc_usrreq.c), which
+ * judges these nodes together with unix(4) sockets.  Locking key: (g)
+ * chan_gc_list_mtx, (G) the pass (one at a time, on taskqueue_thread),
+ * (s) atomic, raised only with chan_gc_lock held shared (a channel
+ * message) or with UNP_LINK held for write (a unix(4) message), lowered
+ * without either.
  */
 struct chan_gcnode {
 	TAILQ_ENTRY(chan_gcnode) gn_link;	/* (g) on the in-flight list */
 	struct file	*gn_file;	/* its file; NULL for a pending end */
-	u_int		gn_inflight;	/* (s) queued messages carrying gn_file */
+	u_int		gn_inflight;	/* (s) queued messages carrying gn_file,
+					   of either kind */
+	int		gn_gcrefs;	/* (G) gn_inflight less the references
+					   found in dead queues */
 	uint8_t		gn_kind;	/* CHAN_GC_END, CHAN_GC_LISTENER */
 	bool		gn_listed;	/* (g) on the in-flight list */
-	bool		gn_mark;	/* (G) reachable in this pass */
-	bool		gn_held;	/* (G) the pass holds gn_file */
+	bool		gn_dead;	/* (G) a candidate not yet found reachable */
+	bool		gn_dispose;	/* (G) passed the re-check: detach */
 };
 #define	CHAN_GC_END		1
 #define	CHAN_GC_LISTENER	2
@@ -158,10 +167,6 @@ struct chan_end {
 	struct chanlistener *ce_listener; /* (l) set while not yet accepted */
 	TAILQ_ENTRY(chan_end) ce_plink;	/* (l) on cl_pending */
 	struct chan_gcnode ce_gc;	/* the collector's view of its file */
-	u_int		ce_carrying;	/* (p) ends and listeners carried in its
-					   queue and its records' replies */
-	bool		ce_carrier;	/* (g) on the carrier list */
-	TAILQ_ENTRY(chan_end) ce_clink;	/* (g) on the carrier list */
 };
 
 struct chanpair {
@@ -209,5 +214,42 @@ void	chan_gc_exit(void);
 void	chan_gc_closed(void);
 /* Free a thread's parked call records (thread exit). */
 void	chan_thread_exit(struct thread *td);
+
+/*
+ * The channel side of the one collector for unix(4) and channels (5.8b),
+ * called by uipc_usrreq.c.  A pass: chan_gc_pass_alloc(), then with
+ * chan_gc_pass_lock() and UNP_LINK held for read chan_gc_pass_hold() (EAGAIN:
+ * the in-flight list outgrew the allocation; unlock, free, retry), the
+ * removal scan and restore rounds with the unix ops, then with UNP_LINK
+ * dropped chan_gc_pass_gap(); with UNP_LINK read chan_gc_pass_recheck();
+ * with it dropped chan_gc_pass_detach(); chan_gc_pass_unlock(); last, with
+ * no lock held, chan_gc_pass_done().
+ */
+struct chan_gcpass;
+struct chan_gcpass *chan_gc_pass_alloc(void);
+void	chan_gc_pass_free(struct chan_gcpass *cg);
+void	chan_gc_pass_lock(void);
+void	chan_gc_pass_unlock(void);
+int	chan_gc_pass_hold(struct chan_gcpass *cg);
+void	chan_gc_pass_scan(struct chan_gcpass *cg, void (*op)(struct file *));
+void	chan_gc_pass_restore(struct chan_gcpass *cg,
+	    void (*op)(struct file *));
+u_int	chan_gc_pass_ndead(const struct chan_gcpass *cg);
+void	chan_gc_pass_gap(struct chan_gcpass *cg);
+void	chan_gc_pass_recheck(struct chan_gcpass *cg);
+void	chan_gc_pass_detach(struct chan_gcpass *cg);
+void	chan_gc_pass_done(struct thread *td, struct chan_gcpass *cg);
+/* fp is a dead candidate channel node: its gcrefs += delta, true. */
+bool	chan_gc_ref(struct file *fp, int delta);
+/* A unix(4) message carries fp (+1) or no longer (-1): UNP_LINK write held. */
+bool	chan_gc_carry(struct file *fp, int delta);
+/* Channel nodes are carried in messages of either kind. */
+bool	chan_gc_due(void);
+
+/* The unix(4) side (uipc_usrreq.c). */
+/* A channel message carries fp (+1) or no longer (-1): whether a socket. */
+bool	unp_gc_carry(struct file *fp, int delta);
+/* Ask for a collector pass if anything of either kind is in flight. */
+void	unp_gc_schedule(void);
 
 #endif /* !_SYS_CHANNELVAR_H_ */
