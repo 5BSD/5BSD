@@ -57,6 +57,7 @@ ATF_TESTS_C+=	dq_present_test
 ATF_TESTS_C+=	dq_execguard_test
 ATF_TESTS_C+=	dq_abi_test
 ATF_TESTS_C+=	dq_confine_pins_test
+ATF_TESTS_C+=	dq_realp_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -177,6 +178,9 @@ TEST_METADATA.dq_execguard_test+=	is_exclusive="true"
 # jail-scoped OES client, writes /compat/linux/etc/cf0, and creates and
 # revokes a memory disk of its own (CF0-26): run alone.
 TEST_METADATA.dq_confine_pins_test+=	is_exclusive="true"
+# CF-K2: sets kern.dq.default_deadline_ms, mounts nullfs, traces with
+# ktrace(2): run alone.
+TEST_METADATA.dq_realp_test+=	is_exclusive="true"
 # Runs whole suites in a served root and in chroot(8): alone, with time.
 TEST_METADATA.dq_tree_suites_test+=	is_exclusive="true" timeout="7200"
 # Runs one served-root case 200 times beside CPU burners; only with
@@ -260,7 +264,8 @@ BINDIR.dq_legitimacy_helper=	${TESTSDIR}
 
 # The foreign-ABI programs: freestanding amd64 Linux programs for the
 # Linux rows of dq_owner_test, dq_served_test, dq_swap_test, dq_mmap_test,
-# dq_legitimacy_test, dq_standing_test and dq_execguard_test, and the
+# dq_legitimacy_test, dq_standing_test, dq_execguard_test,
+# dq_confine_pins_test and dq_realp_test (openat2 RINROOT and NOXDEV), and the
 # i386 FreeBSD and Linux images of dq_legitimacy_test's ilp32_no_abi.  No libc and no
 # headers but dq_linux.h: they are built here with the cross compiler
 # for their own target and installed beside the tests, which run them.
@@ -280,7 +285,7 @@ DQ_FOREIGN_CFLAGS+= -Werror
 .endif
 DQ_LINUX=	dq_owner_linux dq_opath_linux dq_swap_linux dq_legitimacy_linux \
 		dq_standing_linux dq_execguard_linux dq_mmap_linux \
-		dq_confine_linux
+		dq_confine_linux dq_realp_linux
 DQ_ILP32=	dq_legitimacy_ilp32_freebsd dq_legitimacy_ilp32_linux
 .for _p in ${DQ_LINUX}
 DQ_TARGET.${_p}=	x86_64-unknown-linux-gnu
