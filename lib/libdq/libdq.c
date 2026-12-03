@@ -666,6 +666,25 @@ dq_reply_errno_allowed(uint32_t op, int error)
 	return (es == 0 ? error != EINTR : dq_errset_allows(es, error));
 }
 
+/*
+ * The same for an object presented on the file system fstypename (its
+ * ds_fstypename): a fusefs daemon's and an NFS server's errnos pass as
+ * FreeBSD passes them (audit 2026-12-02 1b).
+ */
+int
+dq_reply_errno_allowed_fs(uint32_t op, const char *fstypename, int error)
+{
+	uint32_t es;
+
+	if (error == 0)
+		return (1);
+	if (op == DQ_OP_RESOLVE)
+		return (dq_reply_errno_allowed(op, error));
+	es = dq_errset_of_op(op);
+	return (es == 0 ? error != EINTR : dq_errset_allows_fs(es,
+	    dq_errset_fs_class(fstypename), error));
+}
+
 /* The default set of a lookup operation (the kernel's dq_intent_enter). */
 int
 dq_resolve_errno_allowed(uint32_t rop, int error)
@@ -1410,6 +1429,17 @@ dq_resolve_errno_allowed_ev(const struct dq_resolve_body *rb, int error)
 	/* The controller knows its starts' kinds; this is the upper bound. */
 	return (dq_errset_event_allows(rb->drs_op, rb->drs_errset,
 	    rb->drs_mode, rb->drs_rflags, 1, error));
+}
+
+/* The same when the lookup's start is presented on fstypename. */
+int
+dq_resolve_errno_allowed_ev_fs(const struct dq_resolve_body *rb,
+    const char *fstypename, int error)
+{
+
+	return (dq_errset_event_allows_fs(rb->drs_op, rb->drs_errset,
+	    rb->drs_mode, rb->drs_rflags, 1, dq_errset_fs_class(fstypename),
+	    error));
 }
 
 int

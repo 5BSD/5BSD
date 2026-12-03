@@ -59,7 +59,9 @@
 /*
  * An object is served from memory (data, len: READ and GETATTR answered by
  * the harness, every other event answered with serve_errno or EIO, locks
- * with ENOLCK) or from a backing file (backing != -1: every event goes to
+ * with ENOLCK, or granted (0, no body) when grant_locks is set: a SETLK
+ * a test only counts records of, with no lock table) or from a backing
+ * file (backing != -1: every event goes to
  * dq_serve_file() with the object's lock state and identity copy).
  */
 /*
@@ -78,6 +80,7 @@ struct dqt_object {
 	int		 read_errno;	/* 0: serve bytes; else this errno */
 	int		 serve_errno;	/* != 0: answer write-path events so */
 	bool		 fence;		/* a fence sentinel */
+	bool		 grant_locks;	/* memory object: LOCK answered 0 */
 	int		 backing;	/* -1, or the file dq_serve_file serves */
 	struct dq_serve_state *lockstate;	/* the queue's (dqt_ctl), shared */
 	struct dq_serve_opts sopts;
@@ -289,6 +292,8 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
 #define	DQT_HOOK_DESTROY_PASS	"debug.dq.destroy_pass_pause"
 #define	DQT_HOOK_DESTROY_ENDING	"debug.dq.destroy_ending_pause"
 #define	DQT_HOOK_ASYNC_POST_COPY "debug.dq.async_post_copy_pause"
+#define	DQT_HOOK_SETATTR_APPLY	"debug.dq.setattr_apply_pause"
+#define	DQT_HOOK_GETATTR_APPLY	"debug.dq.getattr_apply_pause"
 void	dqt_hook_arm(const char *knob, u_int point);
 bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
 void	dqt_hook_release(const char *knob);

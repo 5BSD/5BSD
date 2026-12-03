@@ -1527,7 +1527,8 @@ restart:
  * reference on o passes to the task.
  */
 void
-dq_object_close_deferred(struct dq_object *o, struct thread *td)
+dq_object_close_deferred(struct dq_object *o, struct thread *td,
+    struct ucred *fcred)
 {
 	struct dq_event_k *closeev, *relev;
 	vm_object_t obj;
@@ -1541,13 +1542,20 @@ dq_object_close_deferred(struct dq_object *o, struct thread *td)
 		closeev = dq_event_alloc_flags(o, DQ_OP_CLOSE, NULL, 0, td,
 		    false, M_WAITOK);
 		/*
-		 * RELEASE is a VM event: the last mapping can go much later,
-		 * in another process, after the closer has exited and its pid
-		 * was reused.  It carries the kernel caller (pid 0) with the
-		 * closer's credential ids, as a write-back does.
+		 * RELEASE is a VM event: the last VM reference can go much
+		 * later, in another process, after the closer has exited and
+		 * its pid was reused (the last attachment, a Linux64
+		 * process's munmap, also in a child that inherited the
+		 * mapping, the exit or exec of another process).  It carries
+		 * the kernel caller (pid 0) with the file's own credential
+		 * ids (f_cred), taken here, as deferred I/O on behalf of a
+		 * file does (vn_closefile's VOP_CLOSE, NFS write-back): the
+		 * requester's for a file a lookup bound, the controller's
+		 * for a descriptor it minted (audit 2026-12-02 2b).
 		 */
 		relev = dq_event_alloc_flags(o, DQ_OP_RELEASE, NULL, 0, td,
 		    true, M_WAITOK);
+		dq_caller_set_ids(&relev->ev_hdr.de_caller, fcred);
 	}
 	obj = o->o_object;
 	VM_OBJECT_WLOCK(obj);

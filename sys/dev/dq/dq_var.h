@@ -161,6 +161,11 @@ SDT_PROBE_DECLARE(dq, , , postop__attr);
 #define	DQ_ABI_IDENT		2
 #define	DQ_ABI_LOCK		3
 SDT_PROBE_DECLARE(dq, , , abi__violation);
+/*
+ * dq:::ident-unkey(q, o, ino): an answer presented o's (dev, ino, gen) with
+ * another type or file system id, so o (stale) left the identity index.
+ */
+SDT_PROBE_DECLARE(dq, , , ident__unkey);
 /* dq:::implied-setattr(q, o, errno): D195's set-id clearing failed. */
 SDT_PROBE_DECLARE(dq, , , implied__setattr);
 
@@ -414,8 +419,11 @@ struct dq_object {
 #define	DQ_GEN_FLAGS		8
 #define	DQ_GEN_NLINK		9
 #define	DQ_GEN_BIRTHTIME	10
-#define	DQ_GEN_N		11
+#define	DQ_GEN_INO		11	/* di_ino and the index key */
+#define	DQ_GEN_N		12
 	uint64_t		 o_gen[DQ_GEN_N];
+	uint64_t		 o_clrgen;	/* o_mtx: the newest implied
+						   set-id clearing applied */
 	/*
 	 * o_mtx: the sizes writes and allocations proved (dq_object_size_
 	 * proven) that an older reply's size cannot go below: the proofs no
@@ -437,6 +445,10 @@ struct dq_object {
 	uint64_t		 o_hdev;	/* indexed di_dev, under q_mtx */
 	uint64_t		 o_hino;	/* indexed di_ino, under q_mtx */
 	bool			 o_hashed;	/* on q_idhash */
+	bool			 o_unkeyed;	/* q_mtx: out of q_idhash while
+						   live, until its next identity
+						   (dq_ident_unkey_conflicts_
+						   locked) */
 	/*
 	 * Pages (D102, C9).  o_object is the pager object, created at mint
 	 * with handle = o; it holds a reference on o, dropped from dq_taskq
@@ -899,7 +911,9 @@ void	dq_object_vm_teardown(struct dq_object *o);
 void	dq_object_vm_unbound(struct dq_object *o);
 void	dq_object_sync_vmsize(struct dq_object *o);
 void	dq_object_close_begin(struct dq_object *o);
-void	dq_object_close_deferred(struct dq_object *o, struct thread *td);
+void	dq_object_close_deferred(struct dq_object *o, struct thread *td,
+	    struct ucred *fcred);
+void	dq_caller_set_ids(struct dq_caller *dc, struct ucred *cred);
 void	dq_object_flush_request_locked(struct dq_object *o);
 void	dq_object_destroy_init(struct dq_object *o);
 void	dq_async_cut_locked(struct dq_queue *q, struct dq_object *o,
@@ -956,14 +970,23 @@ bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
  *   DQ_FI_DESTROY_ENDING   a settled first-phase pass between its mode
  *                          decision and its detach section (point 1);
  *   DQ_FI_ASYNC_POST_COPY  a write-back post in its copy window, the VM
- *                          object unlocked (point 1).
+ *                          object unlocked (point 1);
+ *   DQ_FI_SETATTR_APPLY    a requester's SETATTR (chmod, chown, utimes,
+ *                          truncate) between its reply and the apply of
+ *                          what it set (point 1).  A write's implied
+ *                          set-id clearing has its own apply and does not
+ *                          stop there;
+ *   DQ_FI_GETATTR_APPLY    an fstat(2) GETATTR between its reply and the
+ *                          apply of its identity (point 1).
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
 #define	DQ_FI_DESTROY_PASS	1
 #define	DQ_FI_DESTROY_ENDING	2
 #define	DQ_FI_ASYNC_POST_COPY	3
-#define	DQ_FI_NHOLDS		4
+#define	DQ_FI_SETATTR_APPLY	4
+#define	DQ_FI_GETATTR_APPLY	5
+#define	DQ_FI_NHOLDS		6
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
@@ -1004,8 +1027,8 @@ int	dq_policy_validate_kind(u_int kind, const struct dq_policy *pol,
 bool	dq_path_normalized(const char *path, size_t len);
 int	dq_object_ident_check(struct dq_object *o,
 	    const struct dq_ident_file *ident, int *reasonp);
-int	dq_ident_sibling_check(struct dq_queue *q,
-	    const struct dq_ident_file *ident);
+void	dq_ident_unkey_conflicts_locked(struct dq_queue *q,
+	    const struct dq_ident_file *ident, struct dq_object *self);
 void	dq_queue_abi_refuse(struct dq_queue *q, uint32_t op, int reason);
 int	dq_file_object_setattr(struct file *fp, struct dq_setattr_body *sb,
 	    struct ucred *cred, struct thread *td);
@@ -1024,6 +1047,8 @@ void	dq_object_postop(struct dq_object *o, uint32_t op,
 	    const struct dq_data *reply, uint64_t minsize, size_t done,
 	    uint64_t agen);
 bool	dq_object_gen_newer(struct dq_object *o, int field, uint64_t agen);
+void	dq_object_mode_clear_setid(struct dq_object *o, uint64_t agen);
+bool	dq_object_mode_set(struct dq_object *o, uint32_t mode, uint64_t agen);
 bool	dq_object_postop_size(struct dq_object *o, uint64_t size,
 	    uint64_t agen);
 bool	dq_object_size_proven(struct dq_object *o, uint64_t end,

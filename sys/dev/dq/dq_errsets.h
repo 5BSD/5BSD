@@ -421,6 +421,511 @@ dq_errset_allows(uint32_t es, int error)
 }
 
 /*
+ * The presented file system of an object or a served start (its
+ * ds_fstypename), for the errnos FreeBSD passes through from a daemon or a
+ * server (the audit file's "presented" rows, audit 2026-12-02 1b).
+ */
+#define	DQ_ES_FS_LOCAL		0	/* the sets above */
+#define	DQ_ES_FS_FUSEFS		1	/* a fusefs daemon's errnos */
+#define	DQ_ES_FS_NFS		2	/* an NFS server's statuses */
+
+static __inline int
+dq_errset_fs_class(const char *fstypename)
+{
+	static const char fuse[] = "fusefs", nfs[] = "nfs";
+	int i;
+
+	for (i = 0; fuse[i] != '\0' && fstypename[i] == fuse[i]; i++)
+		;
+	if (fuse[i] == '\0' && fstypename[i] == '\0')
+		return (DQ_ES_FS_FUSEFS);
+	for (i = 0; nfs[i] != '\0' && fstypename[i] == nfs[i]; i++)
+		;
+	if (nfs[i] == '\0' && fstypename[i] == '\0')
+		return (DQ_ES_FS_NFS);
+	return (DQ_ES_FS_LOCAL);
+}
+
+/* Whether set es allows error for an object of the class fsclass. */
+static __inline int
+dq_errset_allows_fs(uint32_t es, int fsclass, int error)
+{
+	uint64_t w0, w1;
+
+	if (fsclass == DQ_ES_FS_FUSEFS) {
+		switch (es) {
+		case DQ_ES_OPEN:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_STAT:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_STATFS:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_PATHCONF:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_ACCESS:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_READLINK:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_REALPATH:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_GETFH:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_UNLINK:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_RMDIR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_RENAME:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_LINK:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_SYMLINK:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_MKDIR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_MKNOD:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_MKFIFO:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_CHMOD:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_CHOWN:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_CHFLAGS:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_UTIMES:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_TRUNCATE:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_EXECVE:
+			w0 = 0xfffffffffe7fadeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_CONNECT:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_BIND:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_SOCKET:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_SOCKETPAIR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_CHDIR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_CHROOT:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_INOTIFY:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_EXTATTR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_ACL:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_REVOKE:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_INTERNAL:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_KTRACE:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_ACCT:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_SWAPON:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_KLDLOAD:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_MOUNT:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_UNMOUNT:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_QUOTACTL:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_JAIL:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_UNDELETE:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_MAC:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_AUDITCTL:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_NFSSVC:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_VERIEXEC:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_EXTATTRCTL:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_READ:
+			w0 = 0xfffffff7de7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_GETATTR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_WRITE:
+			w0 = 0xfffffff6fe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_SETATTR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_FSYNC:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_FALLOCATE:
+			w0 = 0xffffffffde7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_FSPACECTL:
+			w0 = 0xffffffffde7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_LOCK:
+			w0 = 0xfffffffffc7ebde4ULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_IOCTL:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_READDIR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		default:
+			return (0);
+		}
+	} else if (fsclass == DQ_ES_FS_NFS) {
+		switch (es) {
+		case DQ_ES_OPEN:
+			w0 = 0xd2002008dc7b2066ULL;
+			w1 = 0x0000000200c080f4ULL;
+			break;
+		case DQ_ES_STAT:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002005000f4ULL;
+			break;
+		case DQ_ES_STATFS:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_PATHCONF:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_ACCESS:
+			w0 = 0xd2002000dc7b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_READLINK:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_REALPATH:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_GETFH:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002005000f4ULL;
+			break;
+		case DQ_ES_UNLINK:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_RMDIR:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_RENAME:
+			w0 = 0xd2002000d87f2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_LINK:
+			w0 = 0xd2002000d87f2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_SYMLINK:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_MKDIR:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_MKNOD:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_MKFIFO:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_CHMOD:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004080f4ULL;
+			break;
+		case DQ_ES_CHOWN:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004080f4ULL;
+			break;
+		case DQ_ES_CHFLAGS:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004080f4ULL;
+			break;
+		case DQ_ES_UTIMES:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004080f4ULL;
+			break;
+		case DQ_ES_TRUNCATE:
+			w0 = 0xd2002000dc7b2066ULL;
+			w1 = 0x00000002004080f4ULL;
+			break;
+		case DQ_ES_EXECVE:
+			w0 = 0xd2002000dc7b21e6ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_CONNECT:
+			w0 = 0xf34ba278d87b2066ULL;
+			w1 = 0x00000002004000f6ULL;
+			break;
+		case DQ_ES_BIND:
+			w0 = 0xd203a048d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_SOCKET:
+			w0 = 0x8080aa00d87a2066ULL;
+			w1 = 0x00000000000000e4ULL;
+			break;
+		case DQ_ES_SOCKETPAIR:
+			w0 = 0x8080aa00d87a2066ULL;
+			w1 = 0x00000000000000e4ULL;
+			break;
+		case DQ_ES_CHDIR:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_CHROOT:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_INOTIFY:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_EXTATTR:
+			w0 = 0xd2002004d87b2066ULL;
+			w1 = 0x0000000200c000f4ULL;
+			break;
+		case DQ_ES_ACL:
+			w0 = 0xd2002000d87b3066ULL;
+			w1 = 0x0000000200c000f4ULL;
+			break;
+		case DQ_ES_REVOKE:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_INTERNAL:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_KTRACE:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004040f4ULL;
+			break;
+		case DQ_ES_ACCT:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_SWAPON:
+			w0 = 0xd2002000d87bb066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_KLDLOAD:
+			w0 = 0xd2002000d87b3166ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_MOUNT:
+			w0 = 0xd2002000d87bb066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_UNMOUNT:
+			w0 = 0xd2002000d87bb066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_QUOTACTL:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_JAIL:
+			w0 = 0xd2002008d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_UNDELETE:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_MAC:
+			w0 = 0xd2002000d87b3066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_AUDITCTL:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_NFSSVC:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004200f4ULL;
+			break;
+		case DQ_ES_VERIEXEC:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
+			break;
+		case DQ_ES_EXTATTRCTL:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x0000000200c000f4ULL;
+			break;
+		case DQ_ES_READ:
+			w0 = 0x92002000d87e2066ULL;
+			w1 = 0x00000002001000e4ULL;
+			break;
+		case DQ_ES_GETATTR:
+			w0 = 0x92002000d87e2066ULL;
+			w1 = 0x00000002001000e4ULL;
+			break;
+		case DQ_ES_WRITE:
+			w0 = 0x92002000d87e2066ULL;
+			w1 = 0x00000002000000f4ULL;
+			break;
+		case DQ_ES_SETATTR:
+			w0 = 0x92002000d87e2066ULL;
+			w1 = 0x00000002000080f4ULL;
+			break;
+		case DQ_ES_FSYNC:
+			w0 = 0x92002000d87f2066ULL;
+			w1 = 0x00000002000000e4ULL;
+			break;
+		case DQ_ES_FALLOCATE:
+			w0 = 0x92002000d87f2066ULL;
+			w1 = 0x00000002000000e4ULL;
+			break;
+		case DQ_ES_FSPACECTL:
+			w0 = 0x92002000d87e2066ULL;
+			w1 = 0x00000002000000e4ULL;
+			break;
+		case DQ_ES_LOCK:
+			w0 = 0x92002008d87e2864ULL;
+			w1 = 0x00000000001020f4ULL;
+			break;
+		case DQ_ES_IOCTL:
+			w0 = 0x92002000da7f2066ULL;
+			w1 = 0x00000000000000e4ULL;
+			break;
+		case DQ_ES_READDIR:
+			w0 = 0x92002000d87e2066ULL;
+			w1 = 0x00000002000000e4ULL;
+			break;
+		default:
+			return (0);
+		}
+	} else
+		return (dq_errset_allows(es, error));
+	if (error <= 0 || error >= 128)
+		return (0);
+	return (((error < 64 ? w0 >> error : w1 >> (error - 64)) & 1) != 0);
+}
+
+/*
  * A lookup's answer against its event (the audit file's context rules):
  * the set, then what the open flags and a restricted lookup allow, each
  * as FreeBSD's own code paths produce it.  mode is drs_mode (the open(2)
@@ -429,8 +934,8 @@ dq_errset_allows(uint32_t es, int error)
  * served start's kind; a controller passes 1).
  */
 static __inline int
-dq_errset_event_allows(uint32_t rop, uint32_t es, uint32_t mode,
-    uint32_t rflags, int startlink, int error)
+dq_errset_event_allows_fs(uint32_t rop, uint32_t es, uint32_t mode,
+    uint32_t rflags, int startlink, int fsclass, int error)
 {
 	int write;
 
@@ -439,7 +944,7 @@ dq_errset_event_allows(uint32_t rop, uint32_t es, uint32_t mode,
 		return (rop != DQ_ROP_SOCKET && rop != DQ_ROP_SOCKETPAIR &&
 		    (rflags & (DQ_RF_STRICTREL | DQ_RF_BENEATH |
 		    DQ_RF_RINROOT | DQ_RF_STRICTREL2 | DQ_RF_BENEATH2)) != 0);
-	if (!dq_errset_allows(es, error))
+	if (!dq_errset_allows_fs(es, fsclass, error))
 		return (0);
 	if (rop != DQ_ROP_OPEN)
 		return (1);
@@ -473,6 +978,16 @@ dq_errset_event_allows(uint32_t rop, uint32_t es, uint32_t mode,
 	default:
 		return (1);
 	}
+}
+
+/* The same for an object or a start on a local file system. */
+static __inline int
+dq_errset_event_allows(uint32_t rop, uint32_t es, uint32_t mode,
+    uint32_t rflags, int startlink, int error)
+{
+
+	return (dq_errset_event_allows_fs(rop, es, mode, rflags, startlink,
+	    DQ_ES_FS_LOCAL, error));
 }
 
 #endif /* !_DEV_DQ_DQ_ERRSETS_H_ */

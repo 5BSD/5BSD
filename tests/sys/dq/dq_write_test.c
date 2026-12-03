@@ -13,6 +13,7 @@
 #include <sys/param.h>
 #include <sys/event.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -2640,6 +2641,218 @@ ATF_TC_BODY(cfr_fsize_at_buffer_boundary, tc)
 	free(in);
 }
 
+
+/*
+ * setid_clear_applied_before_chmod (review 1 F6 of the 2026-12-02 audit
+ * fix): the deterministic form of dq_abi_test:setid_clear_vs_chmod.  The
+ * owner writes to its 04770 file; the controller holds the write's implied
+ * SETATTR, answers the owner's chmod 0750 first and the clearing second.
+ * debug.dq.setattr_apply_pause parks the chmod's requester between its
+ * reply and its apply, so the clearing (the newer answer) is applied first
+ * and the chmod (the older) after it: the order the old rule got wrong
+ * (the clearing recorded its number as the mode's, the chmod was then
+ * skipped and 0770 stayed).  The real file ends 0750.
+ */
+#define	SC_UID		1001
+#define	SC_GID		1002
+#define	SC_NAME		"wr-scl"
+#define	SC_SYNC		"wr-scl-sync"
+
+struct scl_srv {
+	int		 q;
+	int		 wakefd;	/* tells the chmod thread to go */
+	struct dq_ident_file *ident;	/* 04770, 1001:1002 */
+	mode_t		 backing;	/* the controller's file mode */
+	uint64_t	 held;		/* the implied SETATTR, unanswered */
+	bool		 parked;	/* the chmod was parked at the sync */
+	int		 failures;
+};
+
+static void
+scl_handle(const struct dq_event *ev, void *arg)
+{
+	struct scl_srv *s = arg;
+	const struct dq_resolve_body *rb;
+	const struct dq_write_body *wb;
+	const struct dq_setattr_body *sb;
+	const char *p1, *p2, *sp, *sp2;
+	const void *wdata;
+	struct dq_policy pol;
+	uint64_t object;
+	size_t wlen;
+	char b = 'g';
+
+	switch (ev->de_op) {
+	case DQ_OP_RESOLVE:
+		if (dq_event_resolve(ev, &rb, &p1, &p2, &sp, &sp2) != 0) {
+			s->failures++;
+			return;
+		}
+		if (strstr(p1, SC_SYNC) != NULL) {
+			/*
+			 * The write returned, its clearing applied: the
+			 * chmod's requester is parked before its apply.
+			 */
+			s->parked = dqt_hook_wait(DQT_HOOK_SETATTR_APPLY, 1,
+			    DQT_WAIT_MS);
+			dqt_hook_release(DQT_HOOK_SETATTR_APPLY);
+			(void)dq_reply_resolve_errno(s->q, ev->de_id, ENOENT);
+			return;
+		}
+		if (strstr(p1, SC_NAME) == NULL ||
+		    !dq_resolve_accepts(rb, DQ_RESOLVE_FD)) {
+			(void)dq_reply_resolve_pass(s->q, ev->de_id);
+			return;
+		}
+		dqt_policy_write(&pol);
+		if (dq_reply_resolve_fd(s->q, ev->de_id, DQ_KIND_FILE,
+		    DQ_MINT_F_WRITE, s->ident, &pol, &object, NULL) != 0) {
+			s->failures++;
+			(void)dq_reply_resolve_errno(s->q, ev->de_id, EIO);
+		}
+		return;
+	case DQ_OP_WRITE:
+		if (dq_event_write(ev, &wb, &wdata, &wlen) != 0 ||
+		    dq_reply_write(s->q, ev->de_id, wlen, wb->dw_offset) != 0)
+			s->failures++;
+		return;
+	case DQ_OP_SETATTR:
+		if (dq_event_setattr(ev, &sb) != 0) {
+			s->failures++;
+			return;
+		}
+		if ((sb->dsa_mask & DQ_SETATTR_F_IMPLIED) != 0 &&
+		    s->held == 0) {
+			/* Hold it; let the owner's chmod be answered first. */
+			s->held = ev->de_id;
+			if (write(s->wakefd, &b, 1) != 1)
+				s->failures++;
+			return;
+		}
+		/* The chmod (absolute), then the held clearing (relative). */
+		s->backing = sb->dsa_mode & ALLPERMS;
+		(void)dq_reply(s->q, ev->de_id, 0, NULL, 0);
+		if (s->held != 0) {
+			s->backing &= ~(S_ISUID | S_ISGID);
+			(void)dq_reply(s->q, s->held, 0, NULL, 0);
+		}
+		return;
+	default:
+		if (ev->de_id != 0)
+			(void)dq_reply(s->q, ev->de_id, EIO, NULL, 0);
+		return;
+	}
+}
+
+struct scl_res {
+	struct dqt_rr	 open, write, chmod;
+	mode_t		 mode;
+};
+
+static int scl_fd, scl_waitfd;
+static struct dqt_rr scl_chmod;
+
+static void *
+scl_chmodder(void *arg __unused)
+{
+	char b;
+
+	if (read(scl_waitfd, &b, 1) != 1)
+		return (NULL);
+	DQT_RR(scl_chmod, fchmod(scl_fd, 0750));
+	return (NULL);
+}
+
+static void
+child_scl(void *arg, void *result)
+{
+	struct scl_res *r = result;
+	struct stat sb;
+	pthread_t t;
+	gid_t g;
+
+	g = SC_GID;
+	if (setgroups(1, &g) != 0 || setgid(g) != 0 || setuid(SC_UID) != 0)
+		_exit(2);
+	scl_waitfd = *(int *)arg;
+	DQT_RR(r->open, scl_fd = open(SC_NAME, O_RDWR));
+	if (scl_fd == -1)
+		return;
+	if (pthread_create(&t, NULL, scl_chmodder, NULL) != 0)
+		_exit(3);
+	DQT_RR(r->write, write(scl_fd, "xy", 2));
+	/* The write's clearing is applied: release the parked chmod. */
+	(void)stat(SC_SYNC, &sb);
+	(void)pthread_join(t, NULL);
+	r->chmod = scl_chmod;
+	if (fstat(scl_fd, &sb) == 0)
+		r->mode = sb.st_mode;
+}
+
+ATF_TC_WITH_CLEANUP(setid_clear_applied_before_chmod);
+ATF_TC_HEAD(setid_clear_applied_before_chmod, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "the owner's chmod 0750, answered "
+	    "before its write's implied set-id clearing, is applied after "
+	    "it (debug.dq.setattr_apply_pause): the mode is 0750, as on the "
+	    "real file (audit fix review 1 F6)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(setid_clear_applied_before_chmod, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_achild ch;
+	struct scl_srv s;
+	struct scl_res r;
+	struct stat sb;
+	struct statfs sfs;
+	int oracle, p[2];
+
+	dqt_require_fault_knob(DQT_HOOK_SETATTR_APPLY);
+	ATF_REQUIRE_EQ(0, chmod(".", 0755));
+	dqt_fill(data, sizeof(data), 77);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	ATF_REQUIRE_EQ(0, fchown(oracle, SC_UID, SC_GID));
+	ATF_REQUIRE_EQ(0, fchmod(oracle, 04770));
+	memset(&s, 0, sizeof(s));
+	s.ident = calloc(1, sizeof(*s.ident));
+	ATF_REQUIRE(s.ident != NULL);
+	dqt_ident_of(oracle, oracle_path, s.ident, &sb, &sfs);
+	s.backing = 04770;
+	ATF_REQUIRE_EQ(0, pipe(p));
+	s.wakefd = p[1];
+	dqt_init_manual(&c);
+	s.q = c.q;
+	memset(&r, 0, sizeof(r));
+	dqt_hook_arm(DQT_HOOK_SETATTR_APPLY, 1);
+	dqt_attach_spawn(&c, &ch, child_scl, &p[0]);
+	ATF_REQUIRE_EQ(0, dqt_serve_until(c.q, ch.pd, NULL, scl_handle, &s,
+	    60 * 1000));
+	dqt_attach_collect(&ch, &r, sizeof(r));
+	dqt_hooks_cleanup();
+	ATF_CHECK_EQ(0, s.failures);
+	ATF_REQUIRE_EQ_MSG(0, r.open.rv < 0 ? r.open.err : 0, "open: %s",
+	    strerror(r.open.err));
+	ATF_CHECK_EQ(2, r.write.rv);
+	ATF_CHECK_EQ_MSG(0, r.chmod.rv, "fchmod: %s", strerror(r.chmod.err));
+	ATF_CHECK_MSG(s.parked, "the chmod's requester never parked before "
+	    "its apply: the order was not forced");
+	ATF_CHECK_EQ_MSG(S_IFREG | 0750, r.mode, "presented mode %o, the "
+	    "chmod's 0750 undone by the older-numbered clearing", r.mode);
+	ATF_CHECK_EQ(0750, s.backing);
+	free(s.ident);
+	(void)close(p[0]);
+	(void)close(p[1]);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+ATF_TC_CLEANUP(setid_clear_applied_before_chmod, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2677,5 +2890,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, cfr_overlap_same_identity);
 	ATF_TP_ADD_TC(tp, cfr_partial_count);
 	ATF_TP_ADD_TC(tp, cfr_fsize_at_buffer_boundary);
+	ATF_TP_ADD_TC(tp, setid_clear_applied_before_chmod);
 	return (atf_no_error());
 }

@@ -96,6 +96,8 @@ SDT_PROBE_DEFINE2(dq, , , wait__abandon, "struct dq_queue *",
     "struct dq_event_k *");
 SDT_PROBE_DEFINE4(dq, , , postop__attr, "struct dq_object *", "uint32_t",
     "uint32_t", "int");
+SDT_PROBE_DEFINE3(dq, , , ident__unkey, "struct dq_queue *",
+    "struct dq_object *", "uint64_t");
 SDT_PROBE_DEFINE4(dq, , , abi__violation, "struct dq_queue *", "uint32_t",
     "int", "int");
 SDT_PROBE_DEFINE3(dq, , , implied__setattr, "struct dq_queue *",

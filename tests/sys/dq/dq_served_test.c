@@ -2075,6 +2075,147 @@ ATF_TC_BODY(rename_noreplace, tc)
 	srv_stop(&s);
 }
 
+
+/*
+ * Review 1 F10 of the 2026-12-02 audit fix: logrotate's "mv log log.1;
+ * touch log" over an msdosfs backing while a writer holds log open.
+ * msdosfs takes a file's st_ino from its directory entry: the rename gives
+ * the open file a new one, and the new log takes the freed entry, so the
+ * held object's st_ino is the new file's until it learns its own.  On
+ * FreeBSD the writer's descriptor fstats with log.1's st_ino at once, and
+ * an open of the new log is not an open of log.1 (no NOTE_OPEN on the
+ * writer's kqueue).  The tree performed the rename, so it states the moved
+ * file's new identity before it answers (SETIDENT), as msdosfs_rename
+ * rehashes the vnode.
+ */
+#define	MSDOS_UNIT	"msdos.unit"
+
+static void
+msdos_cmd(const char *cmd, char *out, size_t outlen)
+{
+	FILE *fp;
+	size_t n;
+	int status;
+
+	fp = popen(cmd, "r");
+	ATF_REQUIRE_MSG(fp != NULL, "%s: %s", cmd, strerror(errno));
+	n = fread(out, 1, outlen - 1, fp);
+	out[n] = '\0';
+	for (; n > 0; n--)
+		if (out[n - 1] == '\n')
+			out[n - 1] = ' ';
+	status = pclose(fp);
+	ATF_REQUIRE_MSG(status == 0, "%s: status %d: %s", cmd, status, out);
+}
+
+static void
+c_logrotate(struct srv *s, int *r)
+{
+	char log[PATH_MAX], log1[PATH_MAX], blog1[PATH_MAX];
+	struct kevent kev;
+	struct timespec zero = { 0, 0 };
+	struct stat w0, w1, n0, b1;
+	int kq, n, w;
+
+	snprintf(log, sizeof(log), "%s/log", s->prefix);
+	snprintf(log1, sizeof(log1), "%s/log.1", s->prefix);
+	snprintf(blog1, sizeof(blog1), "%s/log.1", s->backing);
+	memset(&n0, 0, sizeof(n0));
+	memset(&b1, 0, sizeof(b1));
+	w = open(log, O_CREAT | O_WRONLY | O_APPEND, 0644);
+	r[0] = w == -1 ? errno : 0;
+	if (w == -1)
+		return;
+	r[1] = DQT_ERRNO_OF(fstat(w, &w0));
+	kq = kqueue();
+	EV_SET(&kev, w, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_OPEN | NOTE_CLOSE,
+	    0, NULL);
+	r[2] = DQT_ERRNO_OF(kevent(kq, &kev, 1, NULL, 0, NULL));
+	r[3] = DQT_ERRNO_OF(rename(log, log1));
+	r[4] = DQT_ERRNO_OF(fstat(w, &w1));
+	n = open(log, O_CREAT | O_WRONLY, 0644);
+	r[5] = n == -1 ? errno : 0;
+	if (n != -1) {
+		r[6] = DQT_ERRNO_OF(fstat(n, &n0));
+		(void)close(n);
+	}
+	/* Notes on the writer's descriptor: none belong to it. */
+	r[7] = kevent(kq, NULL, 0, &kev, 1, &zero);
+	r[8] = r[7] == 1 ? (int)kev.fflags : 0;
+	/* The real log.1, through its backing name (outside the prefix). */
+	r[9] = DQT_ERRNO_OF(stat(blog1, &b1));
+	r[10] = n0.st_ino == w0.st_ino;		/* the entry was reused */
+	r[11] = w1.st_ino == b1.st_ino;		/* the writer follows log.1 */
+	r[12] = w1.st_ino != w0.st_ino;
+	(void)close(kq);
+	(void)close(w);
+}
+
+ATF_TC_WITH_CLEANUP(msdosfs_logrotate_siblings);
+ATF_TC_HEAD(msdosfs_logrotate_siblings, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "logrotate's rename and re-create over "
+	    "an msdosfs backing tree while a writer holds the log: the writer "
+	    "fstats with log.1's st_ino and sees no NOTE_OPEN or NOTE_CLOSE "
+	    "for the new log, which took the old entry (audit fix review 1 "
+	    "F10)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "mdconfig newfs_msdos");
+}
+ATF_TC_BODY(msdosfs_logrotate_siblings, tc)
+{
+	struct srv s;
+	char unit[64], cmd[256], out[256];
+	int r[RES_MAX], i;
+	FILE *fp;
+
+	msdos_cmd("mdconfig -a -t malloc -s 8m", unit, sizeof(unit));
+	for (i = (int)strlen(unit); i > 0 && unit[i - 1] == ' '; i--)
+		unit[i - 1] = '\0';
+	ATF_REQUIRE(strncmp(unit, "md", 2) == 0);
+	fp = fopen(MSDOS_UNIT, "w");
+	ATF_REQUIRE(fp != NULL);
+	(void)fprintf(fp, "%s\n", unit);
+	(void)fclose(fp);
+	(void)snprintf(cmd, sizeof(cmd), "newfs_msdos -F 12 /dev/%s 2>&1",
+	    unit);
+	msdos_cmd(cmd, out, sizeof(out));
+	ATF_REQUIRE(mkdir("backing", 0755) == 0);
+	(void)snprintf(cmd, sizeof(cmd),
+	    "mount -t msdosfs /dev/%s backing 2>&1", unit);
+	msdos_cmd(cmd, out, sizeof(out));
+
+	srv_start(&s, DQ_TREE_F_WRITE);
+	memset(r, 0, sizeof(r));
+	run_child(&s, c_logrotate, r);
+	for (i = 0; i <= 6; i++)
+		ATF_CHECK_EQ_MSG(0, r[i], "step %d: %s", i, strerror(r[i]));
+	ATF_CHECK_EQ(0, r[9]);
+	ATF_REQUIRE_MSG(r[10] == 1, "msdosfs gave the new log another entry "
+	    "than the old one's: the case proves nothing");
+	ATF_CHECK_MSG(r[12] == 1 && r[11] == 1, "the writer's fstat after "
+	    "the rename is not log.1's st_ino (moved %d, matches %d)", r[12],
+	    r[11]);
+	ATF_CHECK_EQ_MSG(0, r[7], "the writer's kqueue got %d note(s), "
+	    "fflags %#x, from the new log's open and close", r[7], r[8]);
+	srv_stop(&s);
+}
+ATF_TC_CLEANUP(msdosfs_logrotate_siblings, tc)
+{
+	char unit[64], cmd[128];
+	FILE *fp;
+
+	(void)system("umount -f backing 2>/dev/null");
+	fp = fopen(MSDOS_UNIT, "r");
+	if (fp == NULL)
+		return;
+	if (fscanf(fp, "%63s", unit) == 1) {
+		(void)snprintf(cmd, sizeof(cmd), "mdconfig -d -u %s", unit);
+		(void)system(cmd);
+	}
+	(void)fclose(fp);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2104,5 +2245,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, truncate_rlimit_otrunc);
 	ATF_TP_ADD_TC(tp, chflags_readonly_tree);
 	ATF_TP_ADD_TC(tp, rename_noreplace);
+	ATF_TP_ADD_TC(tp, msdosfs_logrotate_siblings);
 	return (atf_no_error());
 }

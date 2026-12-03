@@ -42,6 +42,7 @@
 .Nm dq_reply_resolve_errno ,
 .Nm dq_resolve_accepts ,
 .Nm dq_resolve_errno_allowed_ev ,
+.Nm dq_resolve_errno_allowed_ev_fs ,
 .Nm dq_event_resolve_ext ,
 .Nm dq_reply_resolve_fd ,
 .Nm dq_reply_resolve_attr ,
@@ -93,6 +94,7 @@
 .Nm dq_reply_lock ,
 .Nm dq_reply_ioctl ,
 .Nm dq_reply_errno_allowed ,
+.Nm dq_reply_errno_allowed_fs ,
 .Nm dq_resolve_errno_allowed ,
 .Nm dq_serve_state_create ,
 .Nm dq_serve_state_destroy ,
@@ -209,6 +211,10 @@ DescriptorQueue controller library
 .Fn dq_resolve_accepts "const struct dq_resolve_body *rb" "uint32_t kind"
 .Ft int
 .Fn dq_resolve_errno_allowed_ev "const struct dq_resolve_body *rb" "int error"
+.Ft int
+.Fo dq_resolve_errno_allowed_ev_fs
+.Fa "const struct dq_resolve_body *rb" "const char *fstypename" "int error"
+.Fc
 .Ft int
 .Fo dq_event_resolve_ext
 .Fa "const struct dq_event *ev" "const struct dq_resolve_body **body"
@@ -363,6 +369,8 @@ DescriptorQueue controller library
 .Fc
 .Ft int
 .Fn dq_reply_errno_allowed "uint32_t op" "int error"
+.Ft int
+.Fn dq_reply_errno_allowed_fs "uint32_t op" "const char *fstypename" "int error"
 .Ft int
 .Fn dq_resolve_errno_allowed "uint32_t rop" "int error"
 .Ft "struct dq_serve_state *"
@@ -1070,6 +1078,26 @@ and the context rules of an
 .Xr open 2
 are
 .Fn dq_resolve_errno_allowed_ev Ns 's .
+.Fn dq_reply_errno_allowed_fs
+and
+.Fn dq_resolve_errno_allowed_ev_fs
+answer the same for an object, or a lookup's served start, presented on
+the file system
+.Fa fstypename
+(its
+.Va ds_fstypename ) :
+.Fx
+passes a fusefs daemon's errno and an NFS server's status through, so
+.Ql fusefs
+allows every errno but the kernel's own and
+.Ql nfs
+the RFC 1813 statuses besides the set
+.Pq see Xr dq 4 .
+.Fn dq_serve_file
+maps an errno by its backing file's file system, and
+.Fn dq_serve_tree
+a lookup's as the kernel classes it: by the file system the tree presented
+its served start on, the local sets from a real start.
 .In dev/dq/dq_errsets.h
 provides the tables themselves:
 .Fn dq_errset_allows "uint32_t es" "int error" ,
@@ -1391,7 +1419,12 @@ of the target, the creating and removing operations with
 after performing them (a rename or link across
 .Fa prefix
 is
-.Er EXDEV ) ,
+.Er EXDEV ;
+after a rename, the moved file's open objects whose
+.Va st_ino
+the rename changed, as msdosfs's, get their new identity with
+.Fn dq_set_ident
+before the rename is answered),
 exec
 .Er EACCES ,
 extended attributes and ACLs

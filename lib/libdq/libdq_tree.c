@@ -837,14 +837,75 @@ dq_tree_unserved(struct dq_tree *t, uint64_t evid,
 	return (dq_reply_resolve_errno(t->t_q, evid, error));
 }
 
+/*
+ * A lookup's errno, by the event's set for the file system of its start,
+ * as the kernel classes it (dq_resolve_reply_errno_allowed; audit fix
+ * review 1 F4): from a served start of this tree, the file system that
+ * object was presented on (over a fusefs or NFS backing a daemon's or a
+ * server's errno passes as FreeBSD passes it); from a real start, or a
+ * served start this tree did not mint, the local sets.
+ */
 static int
 dq_tree_errno(struct dq_tree *t, uint64_t evid,
     const struct dq_resolve_body *rb, int error)
 {
+	const struct dq_tree_obj *o;
 
-	if (error <= 0 || !dq_resolve_errno_allowed_ev(rb, error))
+	o = rb->drs_start_kind == DQ_START_SERVED ?
+	    dq_tree_find(t, rb->drs_start, NULL) : NULL;
+	if (error > 0 && !(o != NULL ?
+	    dq_resolve_errno_allowed_ev_fs(rb,
+	    o->to_ident.di_statfs.ds_fstypename, error) :
+	    dq_resolve_errno_allowed_ev(rb, error)))
+		error = EIO;
+	if (error <= 0)
 		error = EIO;
 	return (dq_reply_resolve_errno(t->t_q, evid, error));
+}
+
+/*
+ * After a rename the tree performed (audit fix review 1 F10).  Where a
+ * file's st_ino follows its directory entry (msdosfs), the renamed file's
+ * open objects now have another st_ino, and the entry they leave can go to
+ * the next file created there (logrotate's "mv log log.1; touch log").
+ * msdosfs_rename rehashes the vnode in the same call; the tree states the
+ * new identity (SETIDENT) before the RENAME is answered, so no later open
+ * of the file that takes the old entry is a sibling of theirs (B4 lock
+ * marks, NOTE_OPEN/NOTE_CLOSE).  Only objects of the source's (dev, ino)
+ * before the rename can have moved.  Their presented statfs is kept (its
+ * mount point is the tree's presented one); the rest is the backing
+ * file's, as after a SETATTR.
+ */
+static void
+dq_tree_renamed(struct dq_tree *t, const struct stat *src)
+{
+	struct dq_tree_obj *o;
+	struct dq_ident_file *id;
+	struct statfs sfs;
+	struct stat sb;
+	size_t i;
+
+	id = NULL;
+	for (i = 0; i < t->t_nobjs; i++) {
+		o = t->t_objs[i];
+		if (o->to_ident.di_dev != (uint64_t)src->st_dev ||
+		    o->to_ident.di_ino != (uint64_t)src->st_ino)
+			continue;
+		if (fstat(o->to_fd, &sb) == -1 ||
+		    (uint64_t)sb.st_ino == o->to_ident.di_ino ||
+		    fstatfs(o->to_fd, &sfs) == -1)
+			continue;
+		if (id == NULL && (id = malloc(sizeof(*id))) == NULL)
+			return;
+		if (dq_ident_from_stat(id, o->to_ident.di_path, &sb, &sfs,
+		    o->to_fd) == -1)
+			continue;
+		id->di_statfs = o->to_ident.di_statfs;
+		/* An object the program closed since needs nothing. */
+		if (dq_set_ident(t->t_q, o->to_id, id) == 0 || errno == ESRCH)
+			o->to_ident = *id;
+	}
+	free(id);
 }
 
 /* A creating or removing operation, performed in the backing tree. */
@@ -1328,6 +1389,9 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 		/* The creating and removing operations: OK once done. */
 		error = writable ? dq_tree_mutate(t, rb, res, res2, path2) :
 		    EROFS;
+		if (error == 0 && rb->drs_op == DQ_ROP_RENAME &&
+		    res->tr_exists)
+			dq_tree_renamed(t, &res->tr_st);
 		break;
 	}
 	if (error != 0)

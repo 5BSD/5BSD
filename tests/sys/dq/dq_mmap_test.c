@@ -1431,6 +1431,7 @@ enum sc_op {
 	SC_TRUNC,	/* ftruncate(fd[fd], off) */
 	SC_FORK,	/* a grandchild sharing the maps waits for SC_GSTORE */
 	SC_GSTORE,	/* the grandchild stores val at map[m][off], exits */
+	SC_SETUID,	/* setuid(val) */
 	SC_EXIT,
 };
 
@@ -1520,6 +1521,9 @@ sc_child(void *arg, void *result __unused)
 			break;
 		case SC_TRUNC:
 			r.rv = ftruncate(a->fds[c.fd], c.off);
+			break;
+		case SC_SETUID:
+			r.rv = setuid((uid_t)c.val);
 			break;
 		case SC_FORK:
 			if (pipe(gp) != 0) {
@@ -1900,6 +1904,57 @@ ATF_TC_BODY(close_unlocks_while_mapped, tc)
 	    "the last close: %s", strerror(pr.s.err));
 	sc_unmap(&s, 0);
 	sc_unmap(&s, 1);
+	sc_end(&s);
+	dqt_fixture_fini(&f);
+}
+
+/*
+ * Audit 2026-12-02 2b: RELEASE's credential ids are the file's own
+ * (f_cred), as deferred I/O on behalf of a file uses (vn_closefile's
+ * VOP_CLOSE, NFS write-back), not those of whoever drops the last
+ * reference; CLOSE's are the closing thread's.  The controller opened the
+ * object (f_cred root); a requester that became uid 1234 closes it and
+ * unmaps it last.
+ */
+ATF_TC(release_ids_file_cred);
+ATF_TC_HEAD(release_ids_file_cred, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "audit 2026-12-02 2b: a mapped object "
+	    "closed and unmapped by a requester that is uid 1234: CLOSE carries "
+	    "uid 1234, RELEASE the kernel caller with the file's credential "
+	    "(uid 0)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(release_ids_file_cred, tc)
+{
+	struct dqt_fixture f;
+	struct dq_caller cl, rl;
+	struct sc s;
+	uint64_t id;
+
+	setup_close(&f, 32, DQ_DEADLINE_DEFAULT);
+	id = f.o->id;
+	sc_start(&s, &f.o->fd, NULL, -1);
+	sc_map(&s, 0, 0, PROT_READ, MAP_SHARED);
+	ATF_REQUIRE_EQ(0, sc_load(&s, 0, 0, NULL));
+	ATF_REQUIRE_EQ(0, sc_do(&s, SC_SETUID, 0, 0, 0, 0, 0, 1234).rv);
+	sc_close(&s, 0);
+	ATF_REQUIRE(dqt_wait_term(&f.c, id, DQ_OP_CLOSE, DQT_TERM_MAPPED, 1,
+	    SC_WAIT_MS));
+	sc_unmap(&s, 0);
+	ATF_REQUIRE(dqt_wait_term(&f.c, id, DQ_OP_RELEASE, DQT_TERM_ANY, 1,
+	    SC_WAIT_MS));
+	dqt_lock(&f.c);
+	cl = f.c.op_caller[DQ_OP_CLOSE];
+	rl = f.c.op_caller[DQ_OP_RELEASE];
+	dqt_unlock(&f.c);
+	ATF_CHECK_EQ(1234, cl.dc_uid);
+	ATF_CHECK_EQ(1234, cl.dc_euid);
+	ATF_CHECK((rl.dc_flags & DQ_CALLER_F_KERNEL) != 0);
+	ATF_CHECK_EQ(0, rl.dc_pid);
+	ATF_CHECK_EQ_MSG(0, rl.dc_uid, "RELEASE uid %u: not the file's "
+	    "credential", rl.dc_uid);
+	ATF_CHECK_EQ(0, rl.dc_euid);
 	sc_end(&s);
 	dqt_fixture_fini(&f);
 }
@@ -3360,6 +3415,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, abandoned_pagein_quiet);
 	ATF_TP_ADD_TC(tp, close_unlocks_while_mapped);
 	ATF_TP_ADD_TC(tp, close_record_mapped_flag);
+	ATF_TP_ADD_TC(tp, release_ids_file_cred);
 	ATF_TP_ADD_TC(tp, revoke_after_close_sigbus);
 	ATF_TP_ADD_TC(tp, release_after_revoke);
 	ATF_TP_ADD_TC(tp, invalidate_after_close);

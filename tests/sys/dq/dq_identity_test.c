@@ -622,6 +622,411 @@ ATF_TC_BODY(stat_gen_unpriv, tc)
 	dqt_tree_stop(&s);
 }
 
+/*
+ * Audit 2026-12-02 1g: msdosfs takes a regular file's st_ino from the
+ * position of its directory entry (msdosfs_getattr), which a rename moves
+ * (msdosfs_rename), so fstat(2) of an open FAT file shows a new st_ino
+ * after a rename.  A served file backed by one does the same: the GETATTR
+ * answer with the new st_ino is applied (N3 keeps st_dev, st_gen and the
+ * file system id fixed, not st_ino).
+ */
+#define	MSDOS_UNIT	"msdos.unit"
+
+struct fstat_res {
+	long		 rv;
+	int		 err;
+	struct stat	 st;
+};
+
+static void
+child_fstat(void *arg, void *result)
+{
+	struct fstat_res *r = result;
+
+	r->rv = fstat(*(int *)arg, &r->st);
+	r->err = r->rv == -1 ? errno : 0;
+}
+
+static void
+msdos_cmd(const char *cmd, char *out, size_t outlen)
+{
+	FILE *fp;
+	size_t n;
+	int status;
+
+	fp = popen(cmd, "r");
+	ATF_REQUIRE_MSG(fp != NULL, "%s: %s", cmd, strerror(errno));
+	n = fread(out, 1, outlen - 1, fp);
+	out[n] = '\0';
+	while (n > 0 && (out[n - 1] == '\n' || out[n - 1] == ' '))
+		out[--n] = '\0';
+	/* One line: an ATF reason is one. */
+	for (; n > 0; n--)
+		if (out[n - 1] == '\n')
+			out[n - 1] = ' ';
+	status = pclose(fp);
+	ATF_REQUIRE_MSG(status == 0, "%s: status %d: %s", cmd, status, out);
+}
+
+/* An 8 MB FAT12 file system on a malloc md(4), mounted on "fat". */
+static void
+msdos_mount(void)
+{
+	char unit[64], cmd[256], out[256];
+	FILE *fp;
+
+	msdos_cmd("mdconfig -a -t malloc -s 8m", unit, sizeof(unit));
+	ATF_REQUIRE(strncmp(unit, "md", 2) == 0);
+	fp = fopen(MSDOS_UNIT, "w");
+	ATF_REQUIRE(fp != NULL);
+	(void)fprintf(fp, "%s\n", unit);
+	(void)fclose(fp);
+	(void)snprintf(cmd, sizeof(cmd), "newfs_msdos -F 12 /dev/%s 2>&1",
+	    unit);
+	msdos_cmd(cmd, out, sizeof(out));
+	ATF_REQUIRE(mkdir("fat", 0755) == 0);
+	(void)snprintf(cmd, sizeof(cmd), "mount -t msdosfs /dev/%s fat 2>&1",
+	    unit);
+	msdos_cmd(cmd, out, sizeof(out));
+}
+
+static void
+msdos_cleanup(void)
+{
+	char unit[64], cmd[128];
+	FILE *fp;
+
+	(void)system("umount -f fat 2>/dev/null");
+	fp = fopen(MSDOS_UNIT, "r");
+	if (fp == NULL)
+		return;
+	if (fscanf(fp, "%63s", unit) == 1) {
+		(void)snprintf(cmd, sizeof(cmd), "mdconfig -d -u %s", unit);
+		(void)system(cmd);
+	}
+	(void)fclose(fp);
+}
+
+/* Create fat/<name> with a few bytes; its descriptor, open O_RDWR. */
+static int
+msdos_file(const char *cwd, const char *name, char *path, size_t pathlen)
+{
+	int fd;
+
+	(void)snprintf(path, pathlen, "%s/fat/%s", cwd, name);
+	fd = open(path, O_CREAT | O_RDWR, 0644);
+	ATF_REQUIRE_MSG(fd != -1, "%s: %s", path, strerror(errno));
+	ATF_REQUIRE_EQ(4, pwrite(fd, "fat\n", 4, 0));
+	return (fd);
+}
+
+/* Rename fat/<from> to fat/<to>, requiring that st_ino moved with it. */
+static void
+msdos_rename(int backing, const char *from, const char *to, ino_t *oldino,
+    ino_t *newino)
+{
+	char a[64], b[64];
+	struct stat st0, st1;
+
+	ATF_REQUIRE_EQ(0, fstat(backing, &st0));
+	(void)snprintf(a, sizeof(a), "fat/%s", from);
+	(void)snprintf(b, sizeof(b), "fat/%s", to);
+	ATF_REQUIRE_EQ(0, rename(a, b));
+	ATF_REQUIRE_EQ(0, fstat(backing, &st1));
+	ATF_REQUIRE_MSG(st1.st_ino != st0.st_ino, "msdosfs kept st_ino %ju "
+	    "across the rename: the case proves nothing",
+	    (uintmax_t)st0.st_ino);
+	*oldino = st0.st_ino;
+	*newino = st1.st_ino;
+}
+
+ATF_TC_WITH_CLEANUP(msdosfs_rename_ino);
+ATF_TC_HEAD(msdosfs_rename_ino, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a served file backed by an msdosfs "
+	    "file, renamed while open, still fstats (GETATTR), with the new "
+	    "st_ino msdosfs gives it, as the real file does (audit 2026-12-02 "
+	    "1g)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "mdconfig newfs_msdos");
+}
+ATF_TC_BODY(msdosfs_rename_ino, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dq_policy pol;
+	struct fstat_res r;
+	char path[PATH_MAX], cwd[PATH_MAX];
+	ino_t ino0, ino1;
+	int backing, fd;
+
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	msdos_mount();
+	backing = msdos_file(cwd, "a", path, sizeof(path));
+
+	dqt_init(&c);
+	dqt_policy_write(&pol);
+	pol.dp_events |= DQ_EVENTS_GETATTR;
+	o = dqt_mint_backing(&c, backing, path, &pol, DQ_MINT_F_WRITE);
+	fd = o->fd;
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_fstat, &fd, &r, sizeof(r));
+	ATF_REQUIRE_EQ_MSG(0, r.rv, "fstat before: %s", strerror(r.err));
+
+	/* Another name in the directory, then the rename to a new entry. */
+	ATF_REQUIRE(close(open("fat/b", O_CREAT | O_WRONLY, 0644)) == 0);
+	msdos_rename(backing, "a", "c", &ino0, &ino1);
+	ATF_CHECK_EQ(ino0, r.st.st_ino);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_fstat, &fd, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(0, r.rv, "fstat after the rename: %s",
+	    strerror(r.err));
+	ATF_CHECK_EQ_MSG(ino1, r.st.st_ino, "served st_ino %ju, the "
+	    "file's %ju", (uintmax_t)r.st.st_ino, (uintmax_t)ino1);
+	dqt_fini(&c);
+	(void)close(backing);
+}
+ATF_TC_CLEANUP(msdosfs_rename_ino, tc)
+{
+
+	msdos_cleanup();
+}
+
+/*
+ * Review 1 F1 of the 2026-12-02 audit fix (B4): POSIX locks are the
+ * process's on the file, and FreeBSD releases them at the process's close
+ * of any descriptor of it.  On msdosfs a rename gives an open file a new
+ * st_ino; the served object that learns it (fstat, GETATTR) moves to the
+ * new key, where another object of the same file may already be, and the
+ * lock marks must follow in both directions:
+ *   round 0: the lock is taken through B (minted at the new st_ino); A
+ *            moves onto B's key, and A's close releases the lock;
+ *   round 1: the lock is taken through A before it moves; B's close
+ *            releases it.
+ * The close in the child is not the last (the test holds every
+ * descriptor), as for any close(2): the UNLOCK_ALL is posted at close.
+ */
+struct pm_arg {
+	struct dqt_sync	 s;
+	int		 lockfd, statfd, closefd;
+};
+
+struct pm_res {
+	struct dqt_rr	 lock, stat, close;
+	pid_t		 pid;
+};
+
+static void
+child_lock_move_close(void *arg, void *result)
+{
+	struct pm_arg *a = arg;
+	struct pm_res *r = result;
+	struct flock fl;
+	struct stat st;
+
+	r->pid = getpid();
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_WRLCK;
+	fl.l_whence = SEEK_SET;
+	fl.l_len = 2;
+	DQT_RR(r->lock, fcntl(a->lockfd, F_SETLK, &fl));
+	DQT_RR(r->stat, fstat(a->statfd, &st));
+	DQT_RR(r->close, close(a->closefd));
+	dqt_sync_post(a->s.toparent[1]);
+	(void)dqt_sync_wait(a->s.tochild[0], 4 * DQT_WAIT_MS);
+}
+
+static int
+pm_posix_unlocks(struct dqt_ctl *c, const struct dqt_object *o, pid_t pid)
+    __requires_unlocked(c->mtx)
+{
+	int i, n;
+
+	dqt_lock(c);
+	for (i = n = 0; i < o->nunlocks; i++)
+		if (o->unlocks[i].dua_kind == DQ_LOCK_POSIX &&
+		    o->unlocks[i].dua_owner == (uint64_t)pid)
+			n++;
+	dqt_unlock(c);
+	return (n);
+}
+
+ATF_TC_WITH_CLEANUP(msdosfs_rename_posix_marks);
+ATF_TC_HEAD(msdosfs_rename_posix_marks, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "an msdosfs-backed object that moves "
+	    "to the new st_ino of its renamed file (fstat, GETATTR) shares "
+	    "POSIX lock marks with the objects already there, both ways: the "
+	    "process's close of either releases its locks (UNLOCK_ALL), as "
+	    "FreeBSD's close(2) does (audit fix review 1 F1, B4)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "mdconfig newfs_msdos");
+}
+ATF_TC_BODY(msdosfs_rename_posix_marks, tc)
+{
+	static const char *const names[2][2] = { { "a0", "c0" },
+	    { "a1", "c1" } };
+	static const unsigned char fat[4] = { 'f', 'a', 't', '\n' };
+	struct dqt_ctl c;
+	struct dqt_object *oa, *ob, *closed;
+	struct dqt_child ch;
+	struct dq_ident_file *id;
+	struct dq_policy pol;
+	struct pm_arg a;
+	struct pm_res r;
+	struct stat sb;
+	struct statfs sfs;
+	char path[PATH_MAX], cwd[PATH_MAX];
+	ino_t ino0, ino1;
+	int ba, bb, round;
+
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	msdos_mount();
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	dqt_init(&c);
+	for (round = 0; round < 2; round++) {
+		ba = msdos_file(cwd, names[round][0], path, sizeof(path));
+		/*
+		 * Served from memory with the backing file's identity: the
+		 * harness answers GETATTR from its copy (refreshed below, as
+		 * a controller refreshes it from its backing file) and grants
+		 * the locks.  libdq's lock manager cannot serve an msdosfs
+		 * backing (OFD locks need VFCF_OFDLOCKS; recorded).
+		 */
+		dqt_ident_of(ba, path, id, &sb, &sfs);
+		dqt_policy_write(&pol);
+		pol.dp_events |= DQ_EVENTS_GETATTR;
+		oa = dqt_mint_ident_flags(&c, id, &pol, DQ_MINT_F_WRITE, fat,
+		    sizeof(fat));
+		msdos_rename(ba, names[round][0], names[round][1], &ino0,
+		    &ino1);
+		ATF_CHECK_EQ(ino0, (ino_t)oa->ident.di_ino);
+		/* B: the renamed file opened again, at its new st_ino. */
+		(void)snprintf(path, sizeof(path), "%s/fat/%s", cwd,
+		    names[round][1]);
+		bb = open(path, O_RDWR);
+		ATF_REQUIRE(bb != -1);
+		dqt_ident_of(bb, path, id, &sb, &sfs);
+		ATF_CHECK_EQ(ino1, (ino_t)id->di_ino);
+		dqt_policy_write(&pol);
+		ob = dqt_mint_ident_flags(&c, id, &pol, DQ_MINT_F_WRITE, fat,
+		    sizeof(fat));
+		dqt_lock(&c);
+		oa->ident.di_ino = ino1;	/* A's next GETATTR answer */
+		oa->grant_locks = true;
+		ob->grant_locks = true;
+		dqt_unlock(&c);
+
+		memset(&a, 0, sizeof(a));
+		dqt_sync_init(&a.s);
+		a.lockfd = round == 0 ? ob->fd : oa->fd;
+		a.statfd = oa->fd;
+		a.closefd = round == 0 ? oa->fd : ob->fd;
+		closed = round == 0 ? oa : ob;
+		dqt_spawn(&ch, child_lock_move_close, &a);
+		ATF_REQUIRE(dqt_sync_wait(a.s.toparent[0], 4 * DQT_WAIT_MS));
+		/* Every record the child's close posted has been read. */
+		dqt_fence(&c);
+		memset(&r, 0, sizeof(r));
+		dqt_sync_post(a.s.tochild[1]);
+		dqt_collect(&ch, &r, sizeof(r));
+		ATF_CHECK_EQ_MSG(0, r.lock.rv, "round %d: F_SETLK: %s", round,
+		    strerror(r.lock.err));
+		ATF_CHECK_EQ_MSG(0, r.stat.rv, "round %d: fstat: %s", round,
+		    strerror(r.stat.err));
+		ATF_CHECK_EQ(0, r.close.rv);
+		ATF_CHECK_EQ_MSG(1, pm_posix_unlocks(&c, closed, r.pid),
+		    "round %d: the close through %s posted no POSIX UNLOCK_ALL: "
+		    "the lock taken through %s outlives it", round,
+		    round == 0 ? "A (moved)" : "B", round == 0 ? "B" : "A");
+		(void)close(bb);
+		(void)close(ba);
+	}
+	free(id);
+	dqt_fini(&c);
+}
+ATF_TC_CLEANUP(msdosfs_rename_posix_marks, tc)
+{
+
+	msdos_cleanup();
+}
+
+/*
+ * Review 1 F2 of the 2026-12-02 audit fix: st_ino follows the generation
+ * rule as the other attributes do.  Two fstat(2)s of an msdosfs-backed
+ * object around a rename: the first is answered before the rename (the old
+ * st_ino) and parked before its apply (debug.dq.getattr_apply_pause), the
+ * second answered after it (the new st_ino) and applied.  When the first
+ * is then applied, the object keeps the new st_ino (and its index key);
+ * F_KINFO, which reads the presented identity without an event, shows it.
+ */
+ATF_TC_WITH_CLEANUP(msdosfs_stale_getattr_ino);
+ATF_TC_HEAD(msdosfs_stale_getattr_ino, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a GETATTR answered before an msdosfs "
+	    "rename and applied after a newer one does not take st_ino back "
+	    "(audit fix review 1 F2)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "mdconfig newfs_msdos");
+}
+ATF_TC_BODY(msdosfs_stale_getattr_ino, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dqt_child ch;
+	struct dq_policy pol;
+	struct fstat_res r0, r1;
+	struct kinfo_file kif;
+	char path[PATH_MAX], cwd[PATH_MAX];
+	ino_t ino0, ino1;
+	int backing, fd;
+
+	dqt_require_fault_knob(DQT_HOOK_GETATTR_APPLY);
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	msdos_mount();
+	backing = msdos_file(cwd, "a", path, sizeof(path));
+	dqt_init(&c);
+	dqt_policy_write(&pol);
+	pol.dp_events |= DQ_EVENTS_GETATTR;
+	o = dqt_mint_backing(&c, backing, path, &pol, DQ_MINT_F_WRITE);
+	fd = o->fd;
+
+	/* The first fstat: answered now, parked before its apply. */
+	dqt_hook_arm(DQT_HOOK_GETATTR_APPLY, 1);
+	dqt_spawn(&ch, child_fstat, &fd);
+	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_GETATTR_APPLY, 1, DQT_WAIT_MS),
+	    "the first fstat never reached its apply");
+	ATF_REQUIRE(close(open("fat/b", O_CREAT | O_WRONLY, 0644)) == 0);
+	msdos_rename(backing, "a", "c", &ino0, &ino1);
+	/* The second: answered after the rename and applied first. */
+	memset(&r1, 0, sizeof(r1));
+	dqt_run_child(child_fstat, &fd, &r1, sizeof(r1));
+	ATF_CHECK_EQ_MSG(0, r1.rv, "second fstat: %s", strerror(r1.err));
+	ATF_CHECK_EQ(ino1, r1.st.st_ino);
+	dqt_hook_release(DQT_HOOK_GETATTR_APPLY);
+	memset(&r0, 0, sizeof(r0));
+	dqt_collect(&ch, &r0, sizeof(r0));
+	ATF_CHECK_EQ_MSG(0, r0.rv, "first fstat: %s", strerror(r0.err));
+
+	memset(&kif, 0, sizeof(kif));
+	kif.kf_structsize = sizeof(kif);
+	ATF_REQUIRE_EQ(0, fcntl(fd, F_KINFO, &kif));
+	ATF_CHECK_EQ_MSG((uint64_t)ino1, kif.kf_un.kf_file.kf_file_fileid,
+	    "presented st_ino %ju after the older answer was applied, the "
+	    "file's %ju (before the rename %ju)",
+	    (uintmax_t)kif.kf_un.kf_file.kf_file_fileid, (uintmax_t)ino1,
+	    (uintmax_t)ino0);
+	dqt_fini(&c);
+	(void)close(backing);
+}
+ATF_TC_CLEANUP(msdosfs_stale_getattr_ino, tc)
+{
+
+	dqt_hooks_cleanup();
+	msdos_cleanup();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -635,5 +1040,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, setident_changes_stat);
 	ATF_TP_ADD_TC(tp, pathconf_async_io_agree);
 	ATF_TP_ADD_TC(tp, stat_gen_unpriv);
+	ATF_TP_ADD_TC(tp, msdosfs_rename_ino);
+	ATF_TP_ADD_TC(tp, msdosfs_rename_posix_marks);
+	ATF_TP_ADD_TC(tp, msdosfs_stale_getattr_ino);
 	return (atf_no_error());
 }

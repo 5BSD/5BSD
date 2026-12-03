@@ -62,6 +62,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_reply_lock.3 \
 		libdq.3 dq_reply_ioctl.3 \
 		libdq.3 dq_reply_errno_allowed.3 \
+		libdq.3 dq_reply_errno_allowed_fs.3 \
 		libdq.3 dq_resolve_errno_allowed.3 \
 		libdq.3 dq_serve_state_create.3 \
 		libdq.3 dq_serve_state_destroy.3 \
@@ -69,6 +70,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_serve_file.3 \
 		libdq.3 dq_resolve_accepts.3 \
 		libdq.3 dq_resolve_errno_allowed_ev.3 \
+		libdq.3 dq_resolve_errno_allowed_ev_fs.3 \
 		libdq.3 dq_event_resolve_ext.3 \
 		libdq.3 dq_reply_resolve_fd.3 \
 		libdq.3 dq_reply_resolve_attr.3 \

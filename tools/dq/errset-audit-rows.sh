@@ -271,9 +271,17 @@ cat <<'EOF'
 # fusefs and nfsclient: the errnos the kernel originates for them
 # (fusefs ENOTCONN for a dead daemon, ENXIO for a closing session; the
 # nfsclient's own errnos) are in every set whose operations they
-# implement.  An errno a fusefs daemon or an NFS server chooses is out of
-# scope: a served tree backed by one may produce an errno outside the set,
-# which reaches the requester as EIO, as a misbehaving daemon's would.
+# implement.  An errno a fusefs daemon or an NFS server chooses is not in
+# these sets, but FreeBSD passes it through (audit 2026-12-02 1b): fusefs
+# gives the program any daemon errno 1..ELAST (fuse_device.c:532-540; EIO
+# only out of range), and the NFS client an NFSv2/v3 status below 10000 as
+# the errno itself (nfscl_maperr, nfs_clport.c:1132-1133).  So an object
+# presented on such a file system ("presented", by ds_fstypename) has a
+# wider set: for fusefs, 1..ELAST without the kernel-only rows of scope
+# "all" and of the set itself (a lookup's own refusals, EDEADLK and EXDEV,
+# are a daemon's to give); for nfs, the set and the RFC 1813 status list
+# ("nfsrow").  The generated header has both (dq_errset_allows_fs), and
+# the expected file lists them as "@fusefs" and "@nfs" lines.
 #
 # Context rules that narrow a set by the event (open flags, a restricted
 # lookup) are code, in dq_resolve.c and libdq.c, and are listed at the end
@@ -284,6 +292,8 @@ cat <<'EOF'
 #	row	NAME	ERRNO	man|vop|code	citation
 #	kernelonly	ERRNO	all|lookup|NAME	reason
 #	keep	NAME	ERRNO	reason
+#	presented	FSTYPE	rule	a presented file system's wider sets
+#	nfsrow	ERRNO	citation	an RFC 1813 status the NFS client passes
 #	rop	DQ_ROP_X	NAME	the default set of a lookup operation
 #	op	DQ_OP_X	NAME	the set of an object operation
 #
@@ -316,6 +326,29 @@ kernelonly	ESRCH	LOCK	fcntl(2)'s F_SETOWN errno, no lock's
 kernelonly	ENOTTY	LOCK	fcntl(2)'s errno for a terminal command, no lock's
 kernelonly	EBUSY	LOCK	fcntl(2)'s F_SETOWN errno, no lock's
 kernelonly	EPERM	LOCK	fcntl(2)'s F_SETOWN errno, no lock's
+
+presented	fusefs	fuse_device.c:532-540: a daemon's errno 1..ELAST is passed through
+presented	nfs	nfs_clport.c:1132-1133 nfscl_maperr: an NFSv2/v3 status below 10000 is the errno
+nfsrow	EPERM	RFC 1813 2.6 NFS3ERR_PERM
+nfsrow	ENOENT	RFC 1813 2.6 NFS3ERR_NOENT
+nfsrow	EIO	RFC 1813 2.6 NFS3ERR_IO
+nfsrow	ENXIO	RFC 1813 2.6 NFS3ERR_NXIO
+nfsrow	EACCES	RFC 1813 2.6 NFS3ERR_ACCES
+nfsrow	EEXIST	RFC 1813 2.6 NFS3ERR_EXIST
+nfsrow	EXDEV	RFC 1813 2.6 NFS3ERR_XDEV
+nfsrow	ENODEV	RFC 1813 2.6 NFS3ERR_NODEV
+nfsrow	ENOTDIR	RFC 1813 2.6 NFS3ERR_NOTDIR
+nfsrow	EISDIR	RFC 1813 2.6 NFS3ERR_ISDIR
+nfsrow	EINVAL	RFC 1813 2.6 NFS3ERR_INVAL
+nfsrow	EFBIG	RFC 1813 2.6 NFS3ERR_FBIG
+nfsrow	ENOSPC	RFC 1813 2.6 NFS3ERR_NOSPC
+nfsrow	EROFS	RFC 1813 2.6 NFS3ERR_ROFS
+nfsrow	EMLINK	RFC 1813 2.6 NFS3ERR_MLINK
+nfsrow	ENAMETOOLONG	RFC 1813 2.6 NFS3ERR_NAMETOOLONG
+nfsrow	ENOTEMPTY	RFC 1813 2.6 NFS3ERR_NOTEMPTY
+nfsrow	EDQUOT	RFC 1813 2.6 NFS3ERR_DQUOT
+nfsrow	ESTALE	RFC 1813 2.6 NFS3ERR_STALE
+nfsrow	EREMOTE	RFC 1813 2.6 NFS3ERR_REMOTE
 
 EOF
 

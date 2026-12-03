@@ -662,19 +662,33 @@ dq_resolve_reply_errno_allowed(struct dq_queue *q, const struct dq_event_k *ev,
 {
 	const struct dq_resolve_body *rb;
 	struct dq_object key, *o;
-	int startlink;
+	int fsclass, startlink;
 
 	DQ_LOCK_ASSERT(q);
 	rb = dq_resolve_ev_body(ev);
 	startlink = 1;
-	if ((rb->drs_rflags & DQ_RF_EMPTYPATH) != 0 &&
-	    rb->drs_start_kind == DQ_START_SERVED) {
+	fsclass = DQ_ES_FS_LOCAL;
+	o = NULL;
+	if (rb->drs_start_kind == DQ_START_SERVED) {
 		key.o_id = rb->drs_start;
 		o = RB_FIND(dq_object_tree, &q->q_objects, &key);
-		startlink = o != NULL && o->o_kind == DQ_KIND_SYMLINK;
 	}
-	return (dq_errset_event_allows(rb->drs_op, rb->drs_errset,
-	    rb->drs_mode, rb->drs_rflags, startlink, error));
+	if ((rb->drs_rflags & DQ_RF_EMPTYPATH) != 0 &&
+	    rb->drs_start_kind == DQ_START_SERVED)
+		startlink = o != NULL && o->o_kind == DQ_KIND_SYMLINK;
+	/*
+	 * A lookup from a served start presented on fusefs or NFS: the
+	 * errnos FreeBSD passes from a daemon or a server (audit 2026-12-02
+	 * 1b).
+	 */
+	if (o != NULL) {
+		DQO_LOCK(o);
+		fsclass = dq_errset_fs_class(
+		    o->o_ident.di_statfs.ds_fstypename);
+		DQO_UNLOCK(o);
+	}
+	return (dq_errset_event_allows_fs(rb->drs_op, rb->drs_errset,
+	    rb->drs_mode, rb->drs_rflags, startlink, fsclass, error));
 }
 
 /*
@@ -745,11 +759,6 @@ dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
 		if (len < sizeof(struct dq_resolve_mint))
 			return (EINVAL);
 		rm = (const struct dq_resolve_mint *)(rr + 1);
-		/* A1: the same file as a live object of its identity. */
-		if (dq_ident_sibling_check(q, &rm->drm_ident) != 0) {
-			dq_queue_abi_refuse(q, DQ_OP_RESOLVE, DQ_REASON_IDENT);
-			return (EINVAL);
-		}
 		if (rm->drm_kind != DQ_KIND_SYMLINK)
 			return (len == sizeof(struct dq_resolve_mint) ? 0 :
 			    EINVAL);
@@ -794,8 +803,6 @@ dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
 		    ((rb->drs_rflags & DQ_RF_TRAILINGSLASH) != 0 &&
 		    !S_ISDIR(ra->dra_ident.di_mode))))
 			reason = DQ_REASON_TYPE;
-		else if (dq_ident_sibling_check(q, &ra->dra_ident) != 0)
-			reason = DQ_REASON_IDENT;
 		if (reason != DQ_REASON_NONE) {
 			dq_queue_abi_refuse(q, DQ_OP_RESOLVE, reason);
 			return (EINVAL);
@@ -1151,6 +1158,17 @@ dq_resolve_reply_commit_locked(struct dq_queue *q, struct dq_event_k *ev,
 			return (EINVAL);
 		ev->ev_rswap = rc->rc_swap;	/* the event owns the file */
 		bzero(&rc->rc_swap, sizeof(rc->rc_swap));
+		return (0);
+	case DQ_RESOLVE_ATTR:
+	case DQ_RESOLVE_LINK:
+		/*
+		 * A1: the newest statement of what its key is; a stale
+		 * object under it leaves the identity index (an FD answer's
+		 * object does the same when it is linked).
+		 */
+		dq_ident_unkey_conflicts_locked(q,
+		    &((const struct dq_resolve_attr *)((const struct
+		    dq_resolve_reply *)dd->dd_bytes + 1))->dra_ident, NULL);
 		return (0);
 	default:
 		return (0);

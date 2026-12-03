@@ -393,7 +393,16 @@ carried
 is gone, and the id ends.
 Its caller is the kernel's
 .Pq Dv DQ_CALLER_F_KERNEL , No pid 0 ,
-with the closer's credential ids.
+with the file's own credential ids (the
+.Va f_cred
+it was opened with, as
+.Fx Ns 's
+deferred I/O on behalf of a file uses), whoever dropped the last
+reference.
+For a file a lookup answered (an FD answer, bound to the requester's
+open) those are the requester's; for a descriptor the controller minted
+.Pq Dv DQ_IOC_MINT
+they are the controller's own.
 Posted for the objects whose close was subscribed, never dropped over the
 depth (see
 .Sx Waiting, deadlines and interruption ) .
@@ -752,11 +761,39 @@ for a dead fusefs daemon,
 .Er ENXIO
 for a closing session, the NFS client's own errnos
 .Pc .
-An errno a fusefs daemon or an NFS server chooses is outside them: a
-served tree backed by one may produce an errno outside the set, which
-reaches the requester as
-.Er EIO ,
-as a misbehaving daemon's would.
+An errno a fusefs daemon or an NFS server chooses is not in them, but
+.Fx
+passes it through: fusefs gives the program any errno 1..\&
+.Dv ELAST
+a daemon answers
+.Pq only an out-of-range one is Er EIO ,
+and the NFS client an NFSv2 or NFSv3 status below 10000 as the errno
+itself.
+So an object presented on fusefs or NFS, by its
+.Va ds_fstypename ,
+and a lookup from a served start presented so, have a wider set:
+.Ql fusefs
+allows every errno 1..\&
+.Dv ELAST
+but the kernel-only ones of every set and of the operation's own
+.Pq Er EFAULT , EBADF , EMFILE , ENFILE , ECAPMODE , EINTR , ENOTCAPABLE ; Er EPIPE No and Er EAGAIN No for a write, and so on ,
+and
+.Ql nfs
+the set and the RFC 1813 statuses
+.Pq Er EPERM , ENOENT , EIO , ENXIO , EACCES , EEXIST , EXDEV , ENODEV , ENOTDIR , EISDIR , EINVAL , EFBIG , ENOSPC , EROFS , EMLINK , ENAMETOOLONG , ENOTEMPTY , EDQUOT , ESTALE , EREMOTE .
+A lookup is classed by its start alone, not by the file systems its walk
+crosses: from a served start presented on ufs, a name below a fusefs
+mount gets the local set (a daemon's
+.Er ENOATTR
+is
+.Er EIO
+where
+.Fx
+passes it), and from one presented on fusefs a name on a ufs below it
+gets the wider set.
+A real start is always local.
+.Xr libdq 3
+classes a lookup the same way.
 .Pp
 The lookup sets are one per system call (or family:
 .Dv DQ_ES_UTIMES
@@ -1346,14 +1383,43 @@ and traced by
 .Bl -tag -width "DQ_REASON_STFLAGS"
 .It Dv DQ_REASON_IDENT
 .Va di_dev ,
-.Va di_ino ,
 .Va di_gen
 or
 .Va ds_fsid
-changed for a live object (they are fixed for a vnode's life), or an
-answer presents the
+changed for a live object (they are fixed for a vnode's life).
+.Va di_ino
+may change where the file system changes it: msdosfs takes a regular
+file's
+.Va st_ino
+from its directory entry, which a rename moves, and fusefs from each
+attribute reply.
+The object then answers with the new one and is found under it as a
+sibling: its POSIX lock marks are exchanged with the objects already
+there in both directions, as at a mint, so the process's close of any of
+them releases its locks.
+A GETATTR answer applies
+.Va di_ino
+only when it is newer than the one that set it (the generation rule), so
+an answer from before a rename, applied after one from after it, does not
+take the object back; SETIDENT always applies it.
+.Pp
+The identity index holds one file per
 .Pq Va di_dev , di_ino , di_gen
-of a live object of the queue with another file type or file system id.
+(A1).
+An answer that presents the key of a live object of the queue with
+another file type or file system id is not refused: it is the newer
+statement of what that key is, as after "mv a b; mkdir a" on a file
+system whose
+.Va st_ino
+follows the name, where the held object keeps the old number until its
+next answer.
+The older object leaves the index (traced by
+.Li dq:::ident-unkey ) :
+its siblings' notes and lock marks stop reaching it, it is marked as
+holding POSIX locks while it has a descriptor (a spare
+.Dv DQ_OP_UNLOCK_ALL
+at its close), and its next identity (SETIDENT, a newer GETATTR answer)
+puts it back under its own key.
 A new generation is another file, and an object no longer live (revoked)
 is not compared.
 An identity with
@@ -1362,7 +1428,17 @@ An identity with
 .Pq Va st_gen No is shown to root only ,
 is compared on
 .Pq Va di_dev , di_ino
-alone, which holds while the controller keeps the backing file open.
+alone.
+A same-type reuse cannot be told from a second open of the same file
+("mv log log.1; touch log" with log held open makes the two objects
+siblings), so a controller that renames a file states the new identity of
+that file's open objects before it answers the RENAME, as
+.Fn msdosfs_rename
+rehashes the vnode in the same call;
+.Xr libdq 3 Ns 's
+tree does.
+A rename made outside the controller leaves the old key until the
+object's next answer.
 .It Dv DQ_REASON_OWNER
 .Va di_uid
 or
@@ -2856,7 +2932,23 @@ carries the closing thread's
 .Dv DQ_OP_RELEASE ,
 a VM event that can come much later and from another process, carries
 .Dv DQ_CALLER_F_KERNEL
-and pid 0 with the closer's credential ids, as a write-back does.
+and pid 0 with the file's own credential ids
+.Pq its Va f_cred ,
+as
+.Fn vn_closefile
+passes it to
+.Xr VOP_CLOSE 9
+and the NFS client its write-back credential.
+The ids are taken at the close, never from the thread that drops the
+last reference, which may belong to another process: the last
+attachment's, a Linux 64-bit process's
+.Xr munmap 2
+(also in a child that inherited the mapping), the exit or exec of a
+process other than the opener.
+For a file a lookup answered they are the requester's that opened it;
+for a descriptor the controller minted
+.Pq Dv DQ_IOC_MINT
+they are the controller's own, as for a vnode the opener's.
 Both are stamped with
 .Va de_time
 when they are posted;
@@ -6366,6 +6458,14 @@ to the controller
 .Dv DQ_IOC_SETIDENT
 and
 .Dv DQ_IOC_MINT )
+.It dq:::ident-unkey
+.Fa "struct dq_queue *" ,
+.Fa "struct dq_object *" ,
+.Fa "uint64_t ino"
+(an answer presented the object's
+.Pq Va di_dev , ino , di_gen
+with another file type or file system id; the object, whose number is
+stale, left the identity index until its next identity)
 .It dq:::implied-setattr
 .Fa "struct dq_queue *" ,
 .Fa "struct dq_object *" ,

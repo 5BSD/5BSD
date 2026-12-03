@@ -637,10 +637,11 @@ enum dq_reason {
 				   dp_write == DQ_EVENT */
 	DQ_REASON_TARGET,	/* a bad symlink target or REAL path (1c-iii) */
 	/* Structural validity (unix-illusion rev 8 2.4, D191). */
-	DQ_REASON_IDENT,	/* di_dev, di_ino, di_gen or ds_fsid changed for
-				   a live object (N3), or a live object of the
-				   same (dev, ino, gen) has another type or
-				   fsid (A1) */
+	DQ_REASON_IDENT,	/* di_dev, di_gen or ds_fsid changed for a live
+				   object (N3; di_ino may change, and an answer
+				   presenting another file at a live object's
+				   key is accepted: A1 takes the stale one out
+				   of the identity index) */
 	DQ_REASON_OWNER,	/* di_uid or di_gid is (uid_t)-1 (VNOVAL) */
 	DQ_REASON_STFLAGS,	/* di_flags outside the settable flags */
 	DQ_REASON_NLINK,	/* di_nlink 0 for an existing name */

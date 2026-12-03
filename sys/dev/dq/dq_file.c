@@ -565,10 +565,13 @@ dq_policy_validate_kind(u_int kind, const struct dq_policy *pol, int *reason)
 /*
  * A new identity for a live object (SETIDENT, a GETATTR reply): its own
  * kind's rules, and a symbolic link's size stays its target's length.
- * N3 (rev 8 2.4): st_dev, st_ino and st_gen, and the file system's id,
- * are fixed for a vnode's life, so they are for an object's: an identity
- * that changes one is refused, and the object keeps its place in the
- * identity index.  *reasonp gets the reason.
+ * N3 (rev 8 2.4): st_dev and st_gen, and the file system's id, are fixed
+ * for a vnode's life on every file system, so they are for an object's:
+ * an identity that changes one is refused.  st_ino is not: msdosfs takes
+ * a file's from its directory entry, which a rename moves
+ * (msdosfs_getattr, msdosfs_rename), and fusefs from each attribute reply
+ * (fuse_internal_cache_attrs), so a new st_ino is accepted and the object
+ * is re-indexed under it (audit 2026-12-02 1g).  *reasonp gets the reason.
  */
 int
 dq_object_ident_check(struct dq_object *o, const struct dq_ident_file *ident,
@@ -584,7 +587,6 @@ dq_object_ident_check(struct dq_object *o, const struct dq_ident_file *ident,
 	}
 	DQO_LOCK(o);
 	same = o->o_ident.di_dev == ident->di_dev &&
-	    o->o_ident.di_ino == ident->di_ino &&
 	    o->o_ident.di_gen == ident->di_gen &&
 	    o->o_ident.di_statfs.ds_fsid[0] == ident->di_statfs.ds_fsid[0] &&
 	    o->o_ident.di_statfs.ds_fsid[1] == ident->di_statfs.ds_fsid[1];
@@ -741,10 +743,39 @@ dq_object_gen_newer(struct dq_object *o, int field, uint64_t agen)
 }
 
 /*
- * A size the controller's post-operation attributes report (o_mtx held),
- * by the generation rule.  Returns whether the pager's size must follow
- * (dq_object_sync_vmsize, with no dq lock).
+ * D195's implied set-id clearing (o_mtx held) is relative, as ffs_write and
+ * ufs_chown clear the bits in the inode: it applies to the mode as it is
+ * unless a newer mode was set, and records no number of the mode, so an
+ * older mode (a chmod answered before it, applied after it) is not lost
+ * and is cleared in turn (dq_object_mode_set).  The mode then ends as the
+ * real file's whichever order the requesters apply the answers in.
  */
+void
+dq_object_mode_clear_setid(struct dq_object *o, uint64_t agen)
+{
+
+	DQO_LOCK_ASSERT(o);
+	if (agen != 0 && agen <= o->o_gen[DQ_GEN_MODE])
+		return;
+	o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+	if (agen > o->o_clrgen)
+		o->o_clrgen = agen;
+}
+
+/* An absolute mode by the number rule, then a newer clearing's effect. */
+bool
+dq_object_mode_set(struct dq_object *o, uint32_t mode, uint64_t agen)
+{
+
+	DQO_LOCK_ASSERT(o);
+	if (!dq_object_gen_newer(o, DQ_GEN_MODE, agen))
+		return (false);
+	o->o_ident.di_mode = mode;
+	if (o->o_clrgen > agen)
+		o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+	return (true);
+}
+
 /*
  * A reply's post-operation block, copied to *pa (unaligned after a READ's
  * data): whether it is well formed for op, its size no smaller than
@@ -769,6 +800,11 @@ dq_postop_block(const struct dq_data *reply, uint32_t op, uint64_t minsize,
 	    dq_time_valid(&pa->dpa_atime)));
 }
 
+/*
+ * A size the controller's post-operation attributes report (o_mtx held),
+ * by the generation rule.  Returns whether the pager's size must follow
+ * (dq_object_sync_vmsize, with no dq lock).
+ */
 bool
 dq_object_postop_size(struct dq_object *o, uint64_t size, uint64_t agen)
 {
@@ -1495,6 +1531,8 @@ dq_stat(struct file *fp, struct stat *sb, struct ucred *active_cred)
 			dq_reply_free(reply);
 			return (rerror);
 		}
+		/* A test holds this answer's apply behind a newer one's. */
+		DQ_FI_PAUSE(DQ_FI_GETATTR_APPLY, 1);
 		/*
 		 * The reply path validated it against the kind; the identity
 		 * index follows a changed (di_dev, di_ino).  Its size, block
@@ -1782,8 +1820,7 @@ dq_write_clear_setid(struct dq_object *o, struct ucred *cred,
 	 * answered meanwhile keeps its other bits (review 2 finding 5).
 	 */
 	DQO_LOCK(o);
-	if (dq_object_gen_newer(o, DQ_GEN_MODE, agen))
-		o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+	dq_object_mode_clear_setid(o, agen);
 	if ((o->o_policy.dp_flags & DQ_PF_NO_STAMP) == 0)
 		dq_object_postop_time(o, &o->o_ident.di_ctime, &ts,
 		    DQ_GEN_CTIME, agen);
@@ -1868,6 +1905,8 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 	dq_reply_free(reply);
 	if (rerror != 0)
 		return (rerror);
+	/* A test holds this answer's apply behind a newer one's. */
+	DQ_FI_PAUSE(DQ_FI_SETATTR_APPLY, 1);
 
 	/*
 	 * The size and the times by the generation rule, with this reply's
@@ -1883,14 +1922,13 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 	 * older reply, applied after a newer GETATTR answer or chmod, does
 	 * not undo it, and an older chown is not lost to a newer chmod.
 	 */
-	if ((mask & DQ_SETATTR_MODE) != 0 &&
-	    dq_object_gen_newer(o, DQ_GEN_MODE, agen)) {
+	if ((mask & DQ_SETATTR_MODE) != 0) {
 		/* D195's implied clearing is relative (ufs_chown). */
 		if ((mask & DQ_SETATTR_F_IMPLIED) != 0)
-			o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+			dq_object_mode_clear_setid(o, agen);
 		else
-			o->o_ident.di_mode = (o->o_ident.di_mode & S_IFMT) |
-			    sb->dsa_mode;
+			(void)dq_object_mode_set(o, (o->o_ident.di_mode &
+			    S_IFMT) | sb->dsa_mode, agen);
 	}
 	if ((mask & DQ_SETATTR_UID) != 0 &&
 	    dq_object_gen_newer(o, DQ_GEN_UID, agen))
@@ -3149,6 +3187,6 @@ dq_close(struct file *fp, struct thread *td)
 	 * UNLOCK_ALL posts above); nothing waits for the controller (I11).
 	 * The file's reference on o passes to the task.
 	 */
-	dq_object_close_deferred(o, td);
+	dq_object_close_deferred(o, td, fp->f_cred);
 	return (0);
 }

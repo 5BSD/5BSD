@@ -125,7 +125,7 @@ TEST_METADATA.dq_deadline_test+=	is_exclusive="true"
 # dq_deadline_test's: alone.
 TEST_METADATA.dq_dtrace_test+=	is_exclusive="true"
 # Reads the system-wide kern.dq.postop_ignored around its own replies and
-# sets debug.dq.delay_postop_apply: alone.
+# sets debug.dq.delay_postop_apply and debug.dq.setattr_apply_pause: alone.
 TEST_METADATA.dq_write_test+=	is_exclusive="true"
 # swap_late_reply_consumed sets debug.dq.delay_swap_take, which delays
 # any swap reply: alone.
@@ -146,6 +146,9 @@ TEST_METADATA.dq_lock_test+=	is_exclusive="true"
 # net.inet.tcp.udp_tunneling_port, traces with dtrace: run alone.
 TEST_METADATA.dq_socket_test+=	is_exclusive="true"
 TEST_METADATA.dq_served_test+=	is_exclusive="true"
+# msdosfs_stale_getattr_ino sets debug.dq.getattr_apply_pause, which parks
+# any fstat of a served file: run alone.
+TEST_METADATA.dq_identity_test+=	is_exclusive="true"
 # Changes the mode of /dev/dq and security.bsd.unprivileged_proc_debug,
 # creates jails: run alone.
 TEST_METADATA.dq_legitimacy_test+=	is_exclusive="true"

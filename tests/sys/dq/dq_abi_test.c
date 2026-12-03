@@ -83,14 +83,18 @@ static unsigned char data[DATA_LEN];
 static char oracle_path[DQT_PATH_MAX];
 
 /*
- * The sets, from dq_errsets.expected: "NAME VALUE lookup|object E...".
+ * The sets, from dq_errsets.expected: "NAME VALUE lookup|object E..." for
+ * the local file systems, "@CLASS NAME VALUE lookup|object E..." for an
+ * object or a served start presented as fusefs or nfs (audit 2026-12-02
+ * 1b).
  */
 struct abi_set {
+	char		 fs[8];		/* "" (local), "fusefs", "nfs" */
 	char		 name[32];
 	uint32_t	 value;
 	bool		 allow[ELAST + 1];
 };
-static struct abi_set abi_sets[96];
+static struct abi_set abi_sets[256];
 static int abi_nsets;
 
 static void
@@ -110,6 +114,14 @@ abi_load_sets(const atf_tc_t *tc)
 			continue;
 		ATF_REQUIRE((size_t)abi_nsets < nitems(abi_sets));
 		p = line;
+		abi_sets[abi_nsets].fs[0] = '\0';
+		if (line[0] == '@') {
+			w = strsep(&p, " \n");
+			ATF_REQUIRE(w != NULL &&
+			    strlen(w + 1) < sizeof(abi_sets[0].fs));
+			strlcpy(abi_sets[abi_nsets].fs, w + 1,
+			    sizeof(abi_sets[abi_nsets].fs));
+		}
 		w = strsep(&p, " \n");
 		ATF_REQUIRE(w != NULL && strlen(w) < sizeof(abi_sets[0].name));
 		strlcpy(abi_sets[abi_nsets].name, w,
@@ -118,6 +130,8 @@ abi_load_sets(const atf_tc_t *tc)
 		ATF_REQUIRE(w != NULL);
 		abi_sets[abi_nsets].value = (uint32_t)strtoul(w, NULL, 10);
 		(void)strsep(&p, " \n");		/* lookup|object */
+		memset(abi_sets[abi_nsets].allow, 0,
+		    sizeof(abi_sets[abi_nsets].allow));
 		while ((w = strsep(&p, " \n")) != NULL) {
 			if (*w == '\0')
 				continue;
@@ -131,15 +145,25 @@ abi_load_sets(const atf_tc_t *tc)
 	ATF_REQUIRE(abi_nsets > 0);
 }
 
+/* fs: "" for the local sets, else "fusefs" or "nfs". */
 static const struct abi_set *
-abi_set(const char *name)
+abi_set_fs(const char *fs, const char *name)
 {
 	int i;
 
 	for (i = 0; i < abi_nsets; i++)
-		if (strcmp(abi_sets[i].name, name) == 0)
+		if (strcmp(abi_sets[i].fs, fs) == 0 &&
+		    strcmp(abi_sets[i].name, name) == 0)
 			return (&abi_sets[i]);
-	atf_tc_fail("no set %s in dq_errsets.expected", name);
+	atf_tc_fail("no set %s%s%s in dq_errsets.expected", fs,
+	    fs[0] != '\0' ? " " : "", name);
+}
+
+static const struct abi_set *
+abi_set(const char *name)
+{
+
+	return (abi_set_fs("", name));
 }
 
 /*
@@ -761,15 +785,16 @@ ATF_TC_BODY(errset_object_ops, tc)
 
 /*
  * setident_dev_change_refused (N3): an identity that changes st_dev,
- * st_ino, st_gen or the file system id of a live object is EINVAL, the
- * object keeps what it presented, and ds2_abi_data counts each refusal.
+ * st_gen or the file system id of a live object is EINVAL, the object
+ * keeps what it presented, and ds2_abi_data counts each refusal.  st_ino
+ * may change (audit 2026-12-02 1g: setident_ino_change_accepted).
  */
 ATF_TC(setident_dev_change_refused);
 ATF_TC_HEAD(setident_dev_change_refused, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "SETIDENT changing di_dev, di_ino, "
-	    "di_gen or ds_fsid is EINVAL; fstat is unchanged and "
-	    "ds2_abi_data counts each (N3)");
+	atf_tc_set_md_var(tc, "descr", "SETIDENT changing di_dev, di_gen or "
+	    "ds_fsid is EINVAL; fstat is unchanged and ds2_abi_data counts "
+	    "each (N3)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(setident_dev_change_refused, tc)
@@ -790,13 +815,12 @@ ATF_TC_BODY(setident_dev_change_refused, tc)
 	id = calloc(1, sizeof(*id));
 	ATF_REQUIRE(id != NULL);
 	dqt_stats2(&c, &st0);
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < 3; i++) {
 		*id = o->ident;
 		switch (i) {
 		case 0: id->di_dev++; break;
-		case 1: id->di_ino++; break;
-		case 2: id->di_gen++; break;
-		case 3: id->di_statfs.ds_fsid[0]++; break;
+		case 1: id->di_gen++; break;
+		case 2: id->di_statfs.ds_fsid[0]++; break;
 		}
 		errno = 0;
 		ATF_CHECK_EQ_MSG(-1, dq_set_ident(c.q, o->id, id),
@@ -804,7 +828,7 @@ ATF_TC_BODY(setident_dev_change_refused, tc)
 		ATF_CHECK_EQ_MSG(EINVAL, errno, "field %d: errno %d", i, errno);
 	}
 	dqt_stats2(&c, &st1);
-	ATF_CHECK_EQ(4, ABI_DS2_ABI_DATA(&st1) - ABI_DS2_ABI_DATA(&st0));
+	ATF_CHECK_EQ(3, ABI_DS2_ABI_DATA(&st1) - ABI_DS2_ABI_DATA(&st0));
 	ATF_REQUIRE_EQ(0, fstat(o->fd, &after));
 	ATF_CHECK_EQ(before.st_dev, after.st_dev);
 	ATF_CHECK_EQ(before.st_ino, after.st_ino);
@@ -817,6 +841,415 @@ ATF_TC_BODY(setident_dev_change_refused, tc)
 	free(id);
 	dqt_fini(&c);
 	(void)close(oracle);
+}
+
+/*
+ * Audit 2026-12-02 1g: st_ino is not fixed for a vnode's life (an msdosfs
+ * rename moves the file's directory entry, which is its st_ino; fusefs
+ * takes it from each attribute reply), so SETIDENT with a new di_ino is
+ * applied, the object is re-indexed under it (a NOTE_OPEN of a sibling
+ * minted with the new identity reaches it, one minted with the old one
+ * does not), and nothing is counted.
+ */
+ATF_TC(setident_ino_change_accepted);
+ATF_TC_HEAD(setident_ino_change_accepted, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "SETIDENT changing di_ino is applied: "
+	    "fstat shows the new st_ino, the identity index follows it, "
+	    "ds2_abi_data counts nothing (audit 2026-12-02 1g)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(setident_ino_change_accepted, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o, *s1, *s2;
+	struct dq_ident_file *id;
+	struct dq_policy pol;
+	struct dq_stats2 st0, st1;
+	struct kevent kev;
+	struct timespec ts = { 1, 0 };
+	struct stat after;
+	int kq, oracle, n;
+
+	dqt_fill(data, sizeof(data), 64);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	*id = o->ident;
+	id->di_ino += 1000;
+	dqt_stats2(&c, &st0);
+	ATF_REQUIRE_MSG(dq_set_ident(c.q, o->id, id) == 0, "SETIDENT with a "
+	    "new di_ino: %s", strerror(errno));
+	dqt_stats2(&c, &st1);
+	ATF_CHECK_EQ(0, ABI_DS2_ABI_DATA(&st1) - ABI_DS2_ABI_DATA(&st0));
+	ATF_REQUIRE_EQ(0, fstat(o->fd, &after));
+	ATF_CHECK_EQ((ino_t)id->di_ino, after.st_ino);
+	/* The index: a sibling of the new identity is one. */
+	kq = kqueue();
+	ATF_REQUIRE(kq != -1);
+	EV_SET(&kev, o->fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_OPEN, 0,
+	    NULL);
+	ATF_REQUIRE_EQ(0, kevent(kq, &kev, 1, NULL, 0, NULL));
+	dq_policy_default(&pol);
+	s1 = dqt_mint_ident(&c, id, &pol, data, sizeof(data));
+	n = kevent(kq, NULL, 0, &kev, 1, &ts);
+	ATF_CHECK_MSG(n == 1 && (kev.fflags & NOTE_OPEN) != 0, "no NOTE_OPEN "
+	    "from a sibling of the new identity");
+	(void)s1;
+	/* One of the old identity is not (the object left that key). */
+	s2 = dqt_mint_ident(&c, &o->ident, &pol, data, sizeof(data));
+	ts.tv_sec = 0;
+	n = kevent(kq, NULL, 0, &kev, 1, &ts);
+	ATF_CHECK_EQ_MSG(0, n, "NOTE_OPEN from a sibling of the old identity");
+	(void)s2;
+	(void)close(kq);
+	free(id);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+/*
+ * Audit 2026-12-02 1b: FreeBSD passes a fusefs daemon's errno 1..ELAST
+ * through (fuse_device.c:532-540) and an NFS server's NFSv2/v3 status
+ * below 10000 (nfscl_maperr), so a served object presented as fusefs or
+ * nfs (ds_fstypename) has the wider set: a fusefs object's controller
+ * answering ENOATTR to a read or EXDEV to a write, or ENOTSUP and ESTALE,
+ * reaches the program unchanged; the kernel's own errnos are still EIO;
+ * an nfs object passes an RFC 1813 status (ENOTEMPTY to a read) and
+ * nothing else; a local one neither.
+ */
+ATF_TC(errset_presented_fs);
+ATF_TC_HEAD(errset_presented_fs, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "an object presented as fusefs passes "
+	    "a daemon's errno (ENOATTR, EXDEV, ENOTSUP, ESTALE) but not the "
+	    "kernel's (EINTR, EBADF); as nfs an RFC 1813 status (ENOTEMPTY); "
+	    "as ufs neither (audit 2026-12-02 1b)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(errset_presented_fs, tc)
+{
+	static const struct {
+		const char	*fs;
+		int		 op;	/* 0 read, 1 write */
+		int		 answer, want;
+	} rows[] = {
+		{ "fusefs", 0, ENOATTR, ENOATTR },
+		{ "fusefs", 1, EXDEV, EXDEV },
+		{ "fusefs", 0, ENOTSUP, ENOTSUP },
+		{ "fusefs", 1, ESTALE, ESTALE },
+		{ "fusefs", 0, EINTR, EIO },
+		{ "fusefs", 1, EBADF, EIO },
+		{ "fusefs", 1, EPIPE, EIO },
+		{ "nfs", 0, ENOTEMPTY, ENOTEMPTY },
+		{ "nfs", 0, ENOATTR, EIO },
+		{ "ufs", 0, ENOATTR, EIO },
+		{ "ufs", 1, EXDEV, EIO },
+	};
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dq_ident_file *id;
+	struct dq_policy pol;
+	struct dqt_read_arg a;
+	struct dqt_rr rr;
+	struct stat sb;
+	struct statfs sfs;
+	char what[64];
+	size_t i;
+	int fd, oracle;
+
+	dqt_fill(data, sizeof(data), 65);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	dqt_policy_write(&pol);
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	o = NULL;
+	for (i = 0; i < nitems(rows); i++) {
+		/* One object per file system (the harness holds a few). */
+		if (i == 0 || strcmp(rows[i].fs, rows[i - 1].fs) != 0) {
+			dqt_ident_of(oracle, oracle_path, id, &sb, &sfs);
+			id->di_ino += i;
+			(void)strlcpy(id->di_statfs.ds_fstypename, rows[i].fs,
+			    sizeof(id->di_statfs.ds_fstypename));
+			o = dqt_mint_ident_flags(&c, id, &pol, DQ_MINT_F_WRITE,
+			    data, sizeof(data));
+		}
+		memset(&rr, 0, sizeof(rr));
+		fd = o->fd;
+		if (rows[i].op == 0) {
+			dqt_object_read_errno(&c, o, rows[i].answer);
+			a.fd = fd;
+			a.len = 16;
+			dqt_run_child(dqt_child_read, &a, &rr, sizeof(rr));
+		} else {
+			dqt_object_serve_errno(&c, o, rows[i].answer);
+			dqt_run_child(child_write1, &fd, &rr, sizeof(rr));
+		}
+		(void)snprintf(what, sizeof(what), "%s %s answered %d",
+		    rows[i].fs, rows[i].op == 0 ? "read" : "write",
+		    rows[i].answer);
+		ATF_CHECK_EQ_MSG(-1, rr.rv, "%s: rv %ld", what, rr.rv);
+		DQT_CHECK_ERRNO(rows[i].want, rr.err, what);
+	}
+	free(id);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+/*
+ * errset_presented_matrix (audit fix review 1 F5): the object sets of the
+ * three classes, every errno 1..ELAST, against dq_errsets.expected's
+ * local, "@fusefs" and "@nfs" lines: one object per class presented on a
+ * local file system, fusefs and nfs, its READ and WRITE answered with
+ * errno offset / 16.  The program sees the errno iff its class's set
+ * allows it, else EIO.
+ */
+#define	PMX_NCLASS	3
+static const char *const pmx_fs[PMX_NCLASS] = { "ufs", "fusefs", "nfs" };
+static const char *const pmx_set[PMX_NCLASS] = { "", "fusefs", "nfs" };
+
+struct pmx_srv {
+	int		 q;
+	int		 failures;
+};
+
+static void
+pmx_handle(const struct dq_event *ev, void *arg)
+{
+	struct pmx_srv *s = arg;
+	const struct dq_read_body *rb;
+	const struct dq_write_body *wb;
+	const void *wdata;
+	size_t wlen;
+	int e;
+
+	if (ev->de_id == 0)
+		return;
+	e = EIO;
+	if ((ev->de_op == DQ_OP_READ || ev->de_op == DQ_OP_READ_ASYNC) &&
+	    dq_event_read(ev, &rb) == 0)
+		e = (int)(rb->dr_offset / 16);
+	else if (ev->de_op == DQ_OP_WRITE &&
+	    dq_event_write(ev, &wb, &wdata, &wlen) == 0)
+		e = (int)(wb->dw_offset / 16);
+	else if (ev->de_op == DQ_OP_RESOLVE) {
+		if (dq_reply_resolve_pass(s->q, ev->de_id) != 0)
+			s->failures++;
+		return;
+	}
+	if (e < 1 || e > ELAST)
+		e = EIO;
+	if (dq_reply(s->q, ev->de_id, e, NULL, 0) != 0)
+		s->failures++;
+}
+
+struct pmx_res {
+	int		 rd[PMX_NCLASS][ELAST + 1];
+	int		 wr[PMX_NCLASS][ELAST + 1];
+};
+
+static void
+child_pmx(void *arg, void *result)
+{
+	const int *fds = arg;
+	struct pmx_res *r = result;
+	char b;
+	int i, e;
+
+	(void)signal(SIGPIPE, SIG_IGN);
+	for (i = 0; i < PMX_NCLASS; i++) {
+		for (e = 1; e <= ELAST; e++) {
+			errno = 0;
+			r->rd[i][e] = pread(fds[i], &b, 1, (off_t)e * 16) == -1 ?
+			    errno : 0;
+			errno = 0;
+			r->wr[i][e] = pwrite(fds[i], "x", 1, (off_t)e * 16) ==
+			    -1 ? errno : 0;
+		}
+	}
+}
+
+ATF_TC(errset_presented_matrix);
+ATF_TC_HEAD(errset_presented_matrix, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "READ and WRITE of an object presented "
+	    "as ufs, fusefs and nfs, answered with every errno 1..ELAST: the "
+	    "program sees it iff the class's set in dq_errsets.expected allows "
+	    "it, else EIO (audit fix review 1 F5)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "600");
+}
+ATF_TC_BODY(errset_presented_matrix, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_achild ch;
+	struct pmx_srv s;
+	struct pmx_res *r;
+	struct dq_ident_file *id;
+	struct dq_policy pol;
+	const struct abi_set *rs, *ws;
+	struct stat sb;
+	struct statfs sfs;
+	uint64_t object;
+	unsigned bad;
+	int fds[PMX_NCLASS], i, e, oracle, want;
+
+	abi_load_sets(tc);
+	dqt_fill(data, sizeof(data), 79);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init_manual(&c);
+	dqt_policy_write(&pol);
+	id = calloc(1, sizeof(*id));
+	r = calloc(1, sizeof(*r));
+	ATF_REQUIRE(id != NULL && r != NULL);
+	for (i = 0; i < PMX_NCLASS; i++) {
+		dqt_ident_of(oracle, oracle_path, id, &sb, &sfs);
+		id->di_ino += (uint64_t)i;
+		(void)strlcpy(id->di_statfs.ds_fstypename, pmx_fs[i],
+		    sizeof(id->di_statfs.ds_fstypename));
+		ATF_REQUIRE_MSG(dq_mint_file_flags(c.q, id, &pol,
+		    DQ_MINT_F_WRITE, &object, &fds[i], NULL) == 0,
+		    "mint %s: %s", pmx_fs[i], strerror(errno));
+	}
+	memset(&s, 0, sizeof(s));
+	s.q = c.q;
+	dqt_attach_spawn(&c, &ch, child_pmx, fds);
+	ATF_REQUIRE_EQ_MSG(0, dqt_serve_until(c.q, ch.pd, NULL, pmx_handle,
+	    &s, 300 * 1000), "the controller's wait ran out");
+	dqt_attach_collect(&ch, r, sizeof(*r));
+	ATF_CHECK_EQ(0, s.failures);
+	for (i = 0; i < PMX_NCLASS; i++) {
+		rs = abi_set_fs(pmx_set[i], "READ");
+		ws = abi_set_fs(pmx_set[i], "WRITE");
+		bad = 0;
+		for (e = 1; e <= ELAST; e++) {
+			want = rs->allow[e] ? e : EIO;
+			if (r->rd[i][e] != want && bad++ < 8)
+				ATF_CHECK_MSG(false, "%s READ answered %d (%s): "
+				    "got %d, want %d", pmx_fs[i], e,
+				    strerror(e), r->rd[i][e], want);
+			want = ws->allow[e] ? e : EIO;
+			if (r->wr[i][e] != want && bad++ < 8)
+				ATF_CHECK_MSG(false, "%s WRITE answered %d "
+				    "(%s): got %d, want %d", pmx_fs[i], e,
+				    strerror(e), r->wr[i][e], want);
+		}
+		if (bad != 0)
+			printf("%s: %u rows differ\n", pmx_fs[i], bad);
+	}
+	for (i = 0; i < PMX_NCLASS; i++)
+		(void)close(fds[i]);
+	free(r);
+	free(id);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+/*
+ * errset_presented_lookup (audit fix review 1 F5): a lookup is classed by
+ * its served start's file system (dq_resolve_reply_errno_allowed).  From a
+ * directory presented as ufs, fusefs and nfs, a stat answered ENOATTR,
+ * EXDEV, ESTALE, ENOTEMPTY and EINTR: each errno the start's class's STAT
+ * set allows reaches the program, every other is EIO (EINTR always).
+ */
+static const int pl_errnos[] = { ENOATTR, EXDEV, ESTALE, ENOTEMPTY, EINTR };
+
+struct pl_res {
+	int		 err[PMX_NCLASS][nitems(pl_errnos)];
+};
+
+static void
+child_pl(void *arg, void *result)
+{
+	const int *dfds = arg;
+	struct pl_res *r = result;
+	struct stat sb;
+	char name[32];
+	size_t j;
+	int i;
+
+	for (i = 0; i < PMX_NCLASS; i++) {
+		for (j = 0; j < nitems(pl_errnos); j++) {
+			(void)snprintf(name, sizeof(name), PFX "%d",
+			    pl_errnos[j]);
+			errno = 0;
+			r->err[i][j] = fstatat(dfds[i], name, &sb, 0) == 0 ?
+			    0 : errno;
+		}
+	}
+}
+
+ATF_TC(errset_presented_lookup);
+ATF_TC_HEAD(errset_presented_lookup, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a stat from a served directory "
+	    "presented as ufs, fusefs or nfs passes the errnos its class's "
+	    "STAT set allows (ENOATTR from fusefs) and turns the rest into "
+	    "EIO (EINTR always) (audit fix review 1 F5)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(errset_presented_lookup, tc)
+{
+	struct dqt_ctl c;
+	struct abi_srv s;
+	struct pl_res r;
+	struct dq_ident_file *id;
+	struct dq_policy pol;
+	const struct abi_set *set;
+	struct stat sb;
+	struct statfs sfs;
+	uint64_t object;
+	size_t j;
+	char dpath[PATH_MAX];
+	int dfds[PMX_NCLASS], dfd, i, reason, want;
+
+	abi_load_sets(tc);
+	ATF_REQUIRE_EQ(0, mkdir("pl-dir", 0755));
+	dfd = open("pl-dir", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(realpath("pl-dir", dpath) != NULL);
+	ATF_REQUIRE(dfd != -1);
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	dqt_init_manual(&c);
+	dq_policy_default(&pol);
+	for (i = 0; i < PMX_NCLASS; i++) {
+		dqt_ident_of(dfd, dpath, id, &sb, &sfs);
+		reason = -1;
+		(void)strlcpy(id->di_statfs.ds_fstypename, pmx_fs[i],
+		    sizeof(id->di_statfs.ds_fstypename));
+		ATF_REQUIRE_MSG(dq_mint_dir(c.q, id, &pol, &object, &dfds[i],
+		    &reason) == 0, "mint dir %s: %s (reason %d)", pmx_fs[i],
+		    strerror(errno), reason);
+	}
+	memset(&s, 0, sizeof(s));
+	memset(&r, 0, sizeof(r));
+	abi_run(&c, &s, child_pl, dfds, &r, sizeof(r));
+	ATF_CHECK_EQ(0, s.failures);
+	for (i = 0; i < PMX_NCLASS; i++) {
+		set = abi_set_fs(pmx_set[i], "STAT");
+		for (j = 0; j < nitems(pl_errnos); j++) {
+			want = set->allow[pl_errnos[j]] ? pl_errnos[j] : EIO;
+			ATF_CHECK_EQ_MSG(want, r.err[i][j], "stat from a %s "
+			    "start answered %d (%s): got %d, want %d",
+			    pmx_fs[i], pl_errnos[j], strerror(pl_errnos[j]),
+			    r.err[i][j], want);
+		}
+	}
+	/* The rows this case is for, whatever the file says. */
+	ATF_CHECK_EQ_MSG(ENOATTR, r.err[1][0], "fusefs ENOATTR");
+	ATF_CHECK_EQ_MSG(EIO, r.err[1][4], "fusefs EINTR");
+	ATF_CHECK_EQ_MSG(EIO, r.err[0][0], "ufs ENOATTR");
+	for (i = 0; i < PMX_NCLASS; i++)
+		(void)close(dfds[i]);
+	(void)close(dfd);
+	free(id);
+	dqt_fini(&c);
 }
 
 /*
@@ -1501,8 +1934,9 @@ ATF_TC_BODY(getlk_hostile, tc)
 
 /*
  * attr_context, sibling_type: ATTR answers a following lookup cannot
- * have (a symlink, a non-directory for "x/", no link), and an identity of
- * a live object presented as another type (A1).
+ * have (a symlink, a non-directory for "x/", no link); an identity of a
+ * live object presented as another type is accepted (A1 keeps the index
+ * one file per key by taking the stale object out of it).
  */
 struct attr_srv {
 	struct abi_srv	 s;
@@ -1592,10 +2026,12 @@ ATF_TC(attr_context);
 ATF_TC_HEAD(attr_context, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "an ATTR answer of a symlink to a "
-	    "following stat, of a file to \"x/\", with no link, or presenting "
-	    "a live object's (dev, ino, gen) as another type is EINVAL to the "
-	    "controller; a new generation is another file, and a revoked "
-	    "object is not compared (2.4, A1)");
+	    "following stat, of a file to \"x/\" or with no link is EINVAL to "
+	    "the controller; one presenting a live object's (dev, ino, gen) "
+	    "as another type is the newer statement and is accepted (the "
+	    "object's st_ino is stale: a reused msdosfs entry, a fusefs "
+	    "daemon's number; audit fix review 1 F3/F10); a new generation "
+	    "is another file, and a revoked object is not compared (2.4, A1)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(attr_context, tc)
@@ -1640,17 +2076,188 @@ ATF_TC_BODY(attr_context, tc)
 	ATF_CHECK_EQ_MSG(1, a.nrefused[0], "symlink to a following stat");
 	ATF_CHECK_EQ_MSG(1, a.nrefused[1], "file for x/");
 	ATF_CHECK_EQ_MSG(1, a.nrefused[2], "nlink 0");
-	ATF_CHECK_EQ_MSG(1, a.nrefused[3], "a live file as a directory");
+	ATF_CHECK_EQ_MSG(0, a.nrefused[3], "a live file's st_ino presented "
+	    "as a directory: refused");
 	ATF_CHECK_EQ_MSG(0, a.nrefused[4], "a new generation");
 	DQT_CHECK_ERRNO(ENOENT, r.err[0], "symlink");
 	DQT_CHECK_ERRNO(ENOENT, r.err[1], "x/");
 	DQT_CHECK_ERRNO(ENOENT, r.err[2], "nlink 0");
-	DQT_CHECK_ERRNO(ENOENT, r.err[3], "type");
+	DQT_CHECK_ERRNO(0, r.err[3], "another type at a live st_ino");
 	DQT_CHECK_ERRNO(0, r.err[4], "new generation");
 	ATF_CHECK_EQ_MSG(0, a.nrefused[5], "a revoked object's triple");
 	DQT_CHECK_ERRNO(0, r.err[5], "revoked sibling");
 	(void)close(fd2);
 	(void)close(fd);
+	free(id);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+/*
+ * reused_ino_other_type (audit fix review 1 F3 and F10): a file system
+ * whose st_ino follows a name (msdosfs's directory entries, a fusefs
+ * daemon that numbers by path) gives a renamed file a new number and a
+ * new node the old one: "mv a b; mkdir a" while a is held open.  The held
+ * object keeps the old number until its next answer.  The new directory's
+ * answers present that number with another type; they are the newer
+ * statement and are accepted (FreeBSD has no check that could refuse
+ * them), the stale object leaves the identity index (its siblings' notes
+ * stop reaching it), and its next identity puts it back under its own key.
+ */
+struct ro_srv {
+	struct abi_srv	 s;
+	struct dq_ident_file *dir;	/* the file's (dev, ino, gen), S_IFDIR */
+	int		 refused;
+};
+
+static void
+ro_handle(const struct dq_event *ev, void *arg)
+{
+	struct ro_srv *a = arg;
+	const struct dq_resolve_body *rb;
+	const char *p1, *p2, *sp, *sp2;
+	struct dq_policy pol;
+	uint64_t object;
+	int rv;
+
+	if (ev->de_op != DQ_OP_RESOLVE) {
+		if (ev->de_id != 0)
+			(void)dq_reply(a->s.q, ev->de_id, EIO, NULL, 0);
+		return;
+	}
+	if (dq_event_resolve(ev, &rb, &p1, &p2, &sp, &sp2) != 0 ||
+	    strstr(p1, "abi-ro-") == NULL) {
+		(void)dq_reply_resolve_pass(a->s.q, ev->de_id);
+		return;
+	}
+	if (strstr(p1, "abi-ro-open") != NULL &&
+	    dq_resolve_accepts(rb, DQ_RESOLVE_FD)) {
+		dq_policy_default(&pol);
+		rv = dq_reply_resolve_fd(a->s.q, ev->de_id, DQ_KIND_DIR, 0,
+		    a->dir, &pol, &object, NULL);
+	} else
+		rv = dq_reply_resolve_attr(a->s.q, ev->de_id, a->dir);
+	if (rv != 0) {
+		a->refused++;
+		(void)dq_reply_resolve_errno(a->s.q, ev->de_id, ENOENT);
+	}
+}
+
+struct ro_res {
+	int		 open, stat, kev, fflags, fstat;
+	mode_t		 mode;
+};
+
+static void
+child_ro(void *arg, void *result)
+{
+	struct ro_res *r = result;
+	struct kevent kev;
+	struct timespec zero = { 0, 0 };
+	struct stat sb;
+	int fd, held, kq;
+
+	held = *(int *)arg;
+	kq = kqueue();
+	EV_SET(&kev, held, EVFILT_VNODE, EV_ADD | EV_CLEAR,
+	    NOTE_OPEN | NOTE_CLOSE, 0, NULL);
+	if (kq == -1 || kevent(kq, &kev, 1, NULL, 0, NULL) != 0)
+		_exit(3);
+	errno = 0;
+	fd = open("abi-ro-open", O_RDONLY | O_DIRECTORY);
+	r->open = fd == -1 ? errno : 0;
+	if (fd != -1)
+		(void)close(fd);
+	r->kev = kevent(kq, NULL, 0, &kev, 1, &zero);
+	r->fflags = r->kev == 1 ? (int)kev.fflags : 0;
+	errno = 0;
+	r->stat = stat("abi-ro-stat", &sb) == 0 ? 0 : errno;
+	r->mode = sb.st_mode;
+	/* The held file is still the file it was. */
+	r->fstat = fstat(held, &sb) == 0 && S_ISREG(sb.st_mode) ? 0 : EIO;
+	(void)close(kq);
+}
+
+ATF_TC(reused_ino_other_type);
+ATF_TC_HEAD(reused_ino_other_type, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "an FD and an ATTR answer presenting "
+	    "a held file's (dev, ino, gen) as a directory (mv a b; mkdir a "
+	    "on a file system whose st_ino follows the name) are accepted; "
+	    "the directory's open sends the held file no NOTE_OPEN, and the "
+	    "held file's next identity puts it back among its siblings "
+	    "(audit fix review 1 F3, F10)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(reused_ino_other_type, tc)
+{
+	struct dqt_ctl c;
+	struct ro_srv a;
+	struct ro_res r;
+	struct dq_ident_file *id, *dir;
+	struct dq_policy pol;
+	struct dq_stats2 st0, st1;
+	struct kevent kev;
+	struct timespec ts = { 1, 0 };
+	struct stat sb;
+	struct statfs sfs;
+	uint64_t object, object2;
+	int fd, fd2, kq, n, oracle;
+
+	dqt_fill(data, sizeof(data), 78);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	id = calloc(1, sizeof(*id));
+	dir = calloc(1, sizeof(*dir));
+	ATF_REQUIRE(id != NULL && dir != NULL);
+	dqt_ident_of(oracle, oracle_path, id, &sb, &sfs);
+	*dir = *id;
+	dir->di_mode = S_IFDIR | 0755;
+	dir->di_size = 512;
+	dir->di_nlink = 2;
+	dqt_init_manual(&c);
+	dq_policy_default(&pol);
+	ATF_REQUIRE_EQ(0, dq_mint_file(c.q, id, &pol, &object, &fd, NULL));
+	dqt_stats2(&c, &st0);
+	memset(&a, 0, sizeof(a));
+	a.s.q = c.q;
+	a.dir = dir;
+	memset(&r, 0, sizeof(r));
+	{
+		struct dqt_achild ch;
+
+		dqt_attach_spawn(&c, &ch, child_ro, &fd);
+		ATF_REQUIRE_EQ(0, dqt_serve_until(c.q, ch.pd, NULL,
+		    ro_handle, &a, 60 * 1000));
+		dqt_attach_collect(&ch, &r, sizeof(r));
+	}
+	dqt_stats2(&c, &st1);
+	ATF_CHECK_EQ_MSG(0, a.refused, "%d answer(s) presenting the held "
+	    "file's st_ino as a directory refused", a.refused);
+	ATF_CHECK_EQ(0, ABI_DS2_ABI_DATA(&st1) - ABI_DS2_ABI_DATA(&st0));
+	DQT_CHECK_ERRNO(0, r.open, "open of the new directory");
+	DQT_CHECK_ERRNO(0, r.stat, "stat of the new directory");
+	ATF_CHECK_MSG(S_ISDIR(r.mode), "stat mode %o", r.mode);
+	ATF_CHECK_EQ_MSG(0, r.kev, "the held file got %d note(s), fflags %#x, "
+	    "from the directory's open", r.kev, r.fflags);
+	DQT_CHECK_ERRNO(0, r.fstat, "fstat of the held file");
+
+	/* Its own new number: a sibling there reaches it again. */
+	id->di_ino += 1000;
+	ATF_REQUIRE_MSG(dq_set_ident(c.q, object, id) == 0, "SETIDENT: %s",
+	    strerror(errno));
+	kq = kqueue();
+	ATF_REQUIRE(kq != -1);
+	EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_OPEN, 0, NULL);
+	ATF_REQUIRE_EQ(0, kevent(kq, &kev, 1, NULL, 0, NULL));
+	ATF_REQUIRE_EQ(0, dq_mint_file(c.q, id, &pol, &object2, &fd2, NULL));
+	n = kevent(kq, NULL, 0, &kev, 1, &ts);
+	ATF_CHECK_MSG(n == 1 && (kev.fflags & NOTE_OPEN) != 0, "no NOTE_OPEN "
+	    "from a sibling at the held file's new st_ino");
+	(void)close(kq);
+	(void)close(fd2);
+	(void)close(fd);
+	free(dir);
 	free(id);
 	dqt_fini(&c);
 	(void)close(oracle);
@@ -3152,6 +3759,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, resolve_body_size);
 	ATF_TP_ADD_TC(tp, intr_reply_eintr_refused);
 	ATF_TP_ADD_TC(tp, errset_object_ops);
+	ATF_TP_ADD_TC(tp, errset_presented_fs);
+	ATF_TP_ADD_TC(tp, errset_presented_matrix);
+	ATF_TP_ADD_TC(tp, errset_presented_lookup);
+	ATF_TP_ADD_TC(tp, setident_ino_change_accepted);
 	ATF_TP_ADD_TC(tp, setident_dev_change_refused);
 	ATF_TP_ADD_TC(tp, ident_hostile);
 	ATF_TP_ADD_TC(tp, setid_presented);
@@ -3159,6 +3770,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, setid_clear_on_chown);
 	ATF_TP_ADD_TC(tp, getlk_hostile);
 	ATF_TP_ADD_TC(tp, attr_context);
+	ATF_TP_ADD_TC(tp, reused_ino_other_type);
 	ATF_TP_ADD_TC(tp, fd_context);
 	ATF_TP_ADD_TC(tp, setid_clear_deadline);
 	ATF_TP_ADD_TC(tp, errset_vop_gaps);
