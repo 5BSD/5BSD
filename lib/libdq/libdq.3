@@ -1096,7 +1096,8 @@ the RFC 1813 statuses besides the set
 .Fn dq_serve_file
 maps an errno by its backing file's file system, and
 .Fn dq_serve_tree
-a lookup's by the tree's.
+a lookup's as the kernel classes it: by the file system the tree presented
+its served start on, the local sets from a real start.
 .In dev/dq/dq_errsets.h
 provides the tables themselves:
 .Fn dq_errset_allows "uint32_t es" "int error" ,
@@ -1418,7 +1419,12 @@ of the target, the creating and removing operations with
 after performing them (a rename or link across
 .Fa prefix
 is
-.Er EXDEV ) ,
+.Er EXDEV ;
+after a rename, the moved file's open objects whose
+.Va st_ino
+the rename changed, as msdosfs's, get their new identity with
+.Fn dq_set_ident
+before the rename is answered),
 exec
 .Er EACCES ,
 extended attributes and ACLs

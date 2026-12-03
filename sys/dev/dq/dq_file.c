@@ -743,11 +743,6 @@ dq_object_gen_newer(struct dq_object *o, int field, uint64_t agen)
 }
 
 /*
- * A size the controller's post-operation attributes report (o_mtx held),
- * by the generation rule.  Returns whether the pager's size must follow
- * (dq_object_sync_vmsize, with no dq lock).
- */
-/*
  * D195's implied set-id clearing (o_mtx held) is relative, as ffs_write and
  * ufs_chown clear the bits in the inode: it applies to the mode as it is
  * unless a newer mode was set, and records no number of the mode, so an
@@ -805,6 +800,11 @@ dq_postop_block(const struct dq_data *reply, uint32_t op, uint64_t minsize,
 	    dq_time_valid(&pa->dpa_atime)));
 }
 
+/*
+ * A size the controller's post-operation attributes report (o_mtx held),
+ * by the generation rule.  Returns whether the pager's size must follow
+ * (dq_object_sync_vmsize, with no dq lock).
+ */
 bool
 dq_object_postop_size(struct dq_object *o, uint64_t size, uint64_t agen)
 {

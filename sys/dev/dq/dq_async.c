@@ -1542,14 +1542,16 @@ dq_object_close_deferred(struct dq_object *o, struct thread *td,
 		closeev = dq_event_alloc_flags(o, DQ_OP_CLOSE, NULL, 0, td,
 		    false, M_WAITOK);
 		/*
-		 * RELEASE is a VM event: the last mapping can go much later,
-		 * in another process, after the closer has exited and its pid
-		 * was reused.  It carries the kernel caller (pid 0) with the
-		 * file's own credential ids (f_cred), as deferred I/O on
-		 * behalf of a file does (vn_closefile's VOP_CLOSE, NFS
-		 * write-back), whoever drops the last reference: the
-		 * unix-domain garbage collector's close is not root's (audit
-		 * 2026-12-02 2b).
+		 * RELEASE is a VM event: the last VM reference can go much
+		 * later, in another process, after the closer has exited and
+		 * its pid was reused (the last attachment, a Linux64
+		 * process's munmap, also in a child that inherited the
+		 * mapping, the exit or exec of another process).  It carries
+		 * the kernel caller (pid 0) with the file's own credential
+		 * ids (f_cred), taken here, as deferred I/O on behalf of a
+		 * file does (vn_closefile's VOP_CLOSE, NFS write-back): the
+		 * requester's for a file a lookup bound, the controller's
+		 * for a descriptor it minted (audit 2026-12-02 2b).
 		 */
 		relev = dq_event_alloc_flags(o, DQ_OP_RELEASE, NULL, 0, td,
 		    true, M_WAITOK);

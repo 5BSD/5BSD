@@ -161,6 +161,11 @@ SDT_PROBE_DECLARE(dq, , , postop__attr);
 #define	DQ_ABI_IDENT		2
 #define	DQ_ABI_LOCK		3
 SDT_PROBE_DECLARE(dq, , , abi__violation);
+/*
+ * dq:::ident-unkey(q, o, ino): an answer presented o's (dev, ino, gen) with
+ * another type or file system id, so o (stale) left the identity index.
+ */
+SDT_PROBE_DECLARE(dq, , , ident__unkey);
 /* dq:::implied-setattr(q, o, errno): D195's set-id clearing failed. */
 SDT_PROBE_DECLARE(dq, , , implied__setattr);
 
@@ -414,7 +419,8 @@ struct dq_object {
 #define	DQ_GEN_FLAGS		8
 #define	DQ_GEN_NLINK		9
 #define	DQ_GEN_BIRTHTIME	10
-#define	DQ_GEN_N		11
+#define	DQ_GEN_INO		11	/* di_ino and the index key */
+#define	DQ_GEN_N		12
 	uint64_t		 o_gen[DQ_GEN_N];
 	uint64_t		 o_clrgen;	/* o_mtx: the newest implied
 						   set-id clearing applied */
@@ -439,6 +445,10 @@ struct dq_object {
 	uint64_t		 o_hdev;	/* indexed di_dev, under q_mtx */
 	uint64_t		 o_hino;	/* indexed di_ino, under q_mtx */
 	bool			 o_hashed;	/* on q_idhash */
+	bool			 o_unkeyed;	/* q_mtx: out of q_idhash while
+						   live, until its next identity
+						   (dq_ident_unkey_conflicts_
+						   locked) */
 	/*
 	 * Pages (D102, C9).  o_object is the pager object, created at mint
 	 * with handle = o; it holds a reference on o, dropped from dq_taskq
@@ -1017,8 +1027,8 @@ int	dq_policy_validate_kind(u_int kind, const struct dq_policy *pol,
 bool	dq_path_normalized(const char *path, size_t len);
 int	dq_object_ident_check(struct dq_object *o,
 	    const struct dq_ident_file *ident, int *reasonp);
-int	dq_ident_sibling_check(struct dq_queue *q,
-	    const struct dq_ident_file *ident);
+void	dq_ident_unkey_conflicts_locked(struct dq_queue *q,
+	    const struct dq_ident_file *ident, struct dq_object *self);
 void	dq_queue_abi_refuse(struct dq_queue *q, uint32_t op, int reason);
 int	dq_file_object_setattr(struct file *fp, struct dq_setattr_body *sb,
 	    struct ucred *cred, struct thread *td);

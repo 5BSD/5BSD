@@ -465,28 +465,40 @@ dq_object_hash_locked(struct dq_queue *q, struct dq_object *o, uint64_t dev,
 		if ((s)->o_hdev == (o)->o_hdev && (s)->o_hino == (o)->o_hino)
 
 /*
- * A1 (rev 8 2.5): an answer presenting (dev, ino, gen) of a live object
- * on this queue presents the same file: its type and file system id.  A
- * new generation is another file, as a reused inode number is.  Under
- * q_mtx; o_mtx of each sibling after it (the existing order).
+ * A1 (rev 8 2.5): the identity index holds one file per (dev, ino, gen).
+ * An answer that presents a live object's key with another type or file
+ * system id is the newer statement of what that key now is (audit fix
+ * review 1 F3/F10): st_ino follows the name where a file system numbers
+ * by directory entry (msdosfs) or by path (a fusefs daemon), so a rename
+ * gives a held file a new number and a new node the old one ("mv a b;
+ * mkdir a"), and the held object keeps the old number until its next
+ * answer.  FreeBSD has no check that could refuse the new node, so
+ * neither does dq: the stale objects leave the index instead (o_unkeyed)
+ * and come back under their own key with their next identity
+ * (dq_object_rekey_locked).  A new generation is another file, as a
+ * reused inode number is, and a revoked object (its backing may be gone)
+ * is not compared.  A controller that cannot see generations (non-root:
+ * st_gen 0) is compared on (dev, ino) alone.
+ *
+ * An unkeyed object no longer hears of its real siblings' POSIX locks
+ * (B4), so it is marked while it has a descriptor: a spare UNLOCK_ALL at
+ * its close is harmless, a missing one is not.  Under q_mtx; o_mtx of
+ * each in turn.  self, when not NULL, is the object taking the key.
  */
-int
-dq_ident_sibling_check(struct dq_queue *q, const struct dq_ident_file *di)
+void
+dq_ident_unkey_conflicts_locked(struct dq_queue *q,
+    const struct dq_ident_file *di, struct dq_object *self)
 {
-	struct dq_object *s;
+	struct dq_object *s, *tmp;
 	bool other;
 
 	DQ_LOCK_ASSERT(q);
-	LIST_FOREACH(s, dq_idbucket(q, di->di_dev, di->di_ino), o_idlink) {
-		if (s->o_hdev != di->di_dev || s->o_hino != di->di_ino)
+	LIST_FOREACH_SAFE(s, dq_idbucket(q, di->di_dev, di->di_ino), o_idlink,
+	    tmp) {
+		if (s == self || s->o_hdev != di->di_dev ||
+		    s->o_hino != di->di_ino)
 			continue;
 		DQO_LOCK(s);
-		/*
-		 * A revoked object's backing may be gone and its inode reused.
-		 * A controller that cannot see generations (non-root: st_gen
-		 * 0) is checked on (dev, ino) alone, which holds while it
-		 * keeps the backing file open.
-		 */
 		other = s->o_state == DQ_OBJ_LIVE &&
 		    s->o_ident.di_gen == di->di_gen &&
 		    (((s->o_ident.di_mode ^ di->di_mode) & S_IFMT) != 0 ||
@@ -494,11 +506,69 @@ dq_ident_sibling_check(struct dq_queue *q, const struct dq_ident_file *di)
 		    di->di_statfs.ds_fsid[0] ||
 		    s->o_ident.di_statfs.ds_fsid[1] !=
 		    di->di_statfs.ds_fsid[1]);
+		if (other && !s->o_fdclosed)
+			s->o_locked |= DQ_LOCKED_POSIX;
 		DQO_UNLOCK(s);
-		if (other)
-			return (EINVAL);
+		if (!other)
+			continue;
+		dq_object_unhash_locked(q, s);
+		s->o_unkeyed = true;
+		SDT_PROBE3(dq, , , ident__unkey, q, s, di->di_ino);
 	}
-	return (0);
+}
+
+/*
+ * o's identity now says di_ino (SETIDENT, or a GETATTR answer newer than
+ * the one that set its key): move it in the index (a stale object under
+ * that key leaves it first), and exchange the B4 POSIX lock marks with
+ * the objects already there in both directions, as dq_object_link_locked
+ * does for a new object: a process's close of any descriptor of the file
+ * releases its POSIX locks (review 1 F1).  A sibling with no descriptor
+ * left is neither a source nor a target (dq_object_mark_locked).  Under
+ * q_mtx, without o_mtx; o_mtx of each object in turn.
+ */
+static void
+dq_object_rekey_locked(struct dq_queue *q, struct dq_object *o,
+    const struct dq_ident_file *di)
+{
+	struct dq_object *s;
+	bool mark;
+
+	DQ_LOCK_ASSERT(q);
+	if (o->o_retired || (o->o_hashed ? o->o_hino == di->di_ino :
+	    !o->o_unkeyed))
+		return;
+	dq_ident_unkey_conflicts_locked(q, di, o);
+	dq_object_hash_locked(q, o, di->di_dev, di->di_ino);
+	o->o_unkeyed = false;
+	mark = false;
+	DQ_SIBLINGS_FOREACH(s, q, o) {
+		if (s == o)
+			continue;
+		DQO_LOCK(s);
+		mark = !s->o_fdclosed && (s->o_locked & DQ_LOCKED_POSIX) != 0;
+		DQO_UNLOCK(s);
+		if (mark)
+			break;
+	}
+	DQO_LOCK(o);
+	if (o->o_fdclosed)
+		mark = false;
+	else if (mark)
+		o->o_locked |= DQ_LOCKED_POSIX;
+	else
+		mark = (o->o_locked & DQ_LOCKED_POSIX) != 0;
+	DQO_UNLOCK(o);
+	if (!mark)
+		return;
+	DQ_SIBLINGS_FOREACH(s, q, o) {
+		if (s == o)
+			continue;
+		DQO_LOCK(s);
+		if (!s->o_fdclosed)
+			s->o_locked |= DQ_LOCKED_POSIX;
+		DQO_UNLOCK(s);
+	}
 }
 
 /*
@@ -557,8 +627,7 @@ dq_object_set_ident_locked(struct dq_queue *q, struct dq_object *o,
 	if (hint != 0)
 		dq_file_knote(o, hint);
 	DQO_UNLOCK(o);
-	if (o->o_hashed && o->o_hino != di->di_ino)
-		dq_object_hash_locked(q, o, di->di_dev, di->di_ino);
+	dq_object_rekey_locked(q, o, di);
 }
 
 /*
@@ -566,9 +635,13 @@ dq_object_set_ident_locked(struct dq_queue *q, struct dq_object *o,
  * times and attributes (mode, owner, flags, link count, birth time)
  * follow the generation rule, so an answer older than a newer reply
  * already applied does not take them back (review 2 #6, review 3: an old
- * answer must not revert a chmod or chown).  The rest (identity, path,
- * statfs, pathconf) is the answer's.  SETIDENT, the controller's own
- * statement, sets everything (dq_object_set_ident_locked).
+ * answer must not revert a chmod or chown), and so does st_ino with the
+ * object's index key (audit fix review 1 F2: an answer from before an
+ * msdosfs rename, applied after one from after it, must not move the
+ * object back to a number the file system may give another file).  The
+ * rest (dev, gen, path, statfs, pathconf) is the answer's.  SETIDENT, the
+ * controller's own statement, sets everything
+ * (dq_object_set_ident_locked).
  */
 void
 dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
@@ -576,8 +649,9 @@ dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
 {
 	struct dq_timespec atime, ctime, mtime, btime;
 	struct dq_queue *q;
-	uint64_t blocks, size;
+	uint64_t blocks, ino, size;
 	uint32_t flags, gid, mode, nlink, uid;
+	bool newino;
 
 	q = o->o_queue;
 	DQ_LOCK(q);
@@ -593,6 +667,7 @@ dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
 	gid = o->o_ident.di_gid;
 	flags = o->o_ident.di_flags;
 	nlink = o->o_ident.di_nlink;
+	ino = o->o_ident.di_ino;
 	o->o_ident = *di;
 	o->o_ident.di_size = size;
 	if (!dq_object_gen_newer(o, DQ_GEN_BLOCKS, agen))
@@ -619,11 +694,14 @@ dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
 		o->o_ident.di_nlink = nlink;
 	if (!dq_object_gen_newer(o, DQ_GEN_BIRTHTIME, agen))
 		o->o_ident.di_birthtime = btime;
+	newino = dq_object_gen_newer(o, DQ_GEN_INO, agen);
+	if (!newino)
+		o->o_ident.di_ino = ino;
 	(void)dq_object_postop_size(o, di->di_size, agen);
 	DQO_UNLOCK(o);
-	/* A new st_ino (msdosfs rename, fusefs): re-indexed, as SETIDENT. */
-	if (o->o_hashed && o->o_hino != di->di_ino)
-		dq_object_hash_locked(q, o, di->di_dev, di->di_ino);
+	/* A newer st_ino (msdosfs rename, fusefs): re-indexed, as SETIDENT. */
+	if (newino)
+		dq_object_rekey_locked(q, o, di);
 	DQ_UNLOCK(q);
 	dq_object_sync_vmsize(o);	/* B10 */
 }
@@ -1066,7 +1144,10 @@ dq_reply_free(struct dq_data *reply)
  * process, which in the aio daemons is the requester's (aio_process_rw
  * swaps td_ucred); a kernel process or no thread at all is flagged
  * DQ_CALLER_F_KERNEL with pid 0.  Never the file's credential, which in
- * stage 1a is the controller's.
+ * stage 1a is the controller's, with one exception: RELEASE (C9) carries
+ * the kernel caller with the file's credential ids (f_cred, set by
+ * dq_caller_set_ids at the close), as deferred I/O on behalf of a file
+ * does; for a descriptor the controller minted those are its own.
  */
 static void
 dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
@@ -2539,6 +2620,8 @@ dq_object_link_locked(struct dq_queue *q, struct dq_object *o)
 
 	DQ_LOCK_ASSERT(q);
 	RB_INSERT(dq_object_tree, &q->q_objects, o);
+	/* A1: a stale object under this key leaves the index. */
+	dq_ident_unkey_conflicts_locked(q, &o->o_ident, o);
 	dq_object_hash_locked(q, o, o->o_ident.di_dev, o->o_ident.di_ino);
 	/*
 	 * B4: a sibling's POSIX locks are the process's on this file too, so

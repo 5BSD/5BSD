@@ -759,11 +759,6 @@ dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
 		if (len < sizeof(struct dq_resolve_mint))
 			return (EINVAL);
 		rm = (const struct dq_resolve_mint *)(rr + 1);
-		/* A1: the same file as a live object of its identity. */
-		if (dq_ident_sibling_check(q, &rm->drm_ident) != 0) {
-			dq_queue_abi_refuse(q, DQ_OP_RESOLVE, DQ_REASON_IDENT);
-			return (EINVAL);
-		}
 		if (rm->drm_kind != DQ_KIND_SYMLINK)
 			return (len == sizeof(struct dq_resolve_mint) ? 0 :
 			    EINVAL);
@@ -808,8 +803,6 @@ dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
 		    ((rb->drs_rflags & DQ_RF_TRAILINGSLASH) != 0 &&
 		    !S_ISDIR(ra->dra_ident.di_mode))))
 			reason = DQ_REASON_TYPE;
-		else if (dq_ident_sibling_check(q, &ra->dra_ident) != 0)
-			reason = DQ_REASON_IDENT;
 		if (reason != DQ_REASON_NONE) {
 			dq_queue_abi_refuse(q, DQ_OP_RESOLVE, reason);
 			return (EINVAL);
@@ -1165,6 +1158,17 @@ dq_resolve_reply_commit_locked(struct dq_queue *q, struct dq_event_k *ev,
 			return (EINVAL);
 		ev->ev_rswap = rc->rc_swap;	/* the event owns the file */
 		bzero(&rc->rc_swap, sizeof(rc->rc_swap));
+		return (0);
+	case DQ_RESOLVE_ATTR:
+	case DQ_RESOLVE_LINK:
+		/*
+		 * A1: the newest statement of what its key is; a stale
+		 * object under it leaves the identity index (an FD answer's
+		 * object does the same when it is linked).
+		 */
+		dq_ident_unkey_conflicts_locked(q,
+		    &((const struct dq_resolve_attr *)((const struct
+		    dq_resolve_reply *)dd->dd_bytes + 1))->dra_ident, NULL);
 		return (0);
 	default:
 		return (0);
