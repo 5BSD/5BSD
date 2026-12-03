@@ -41,6 +41,7 @@
 #define EXTERR_CATEGORY	EXTERR_CAT_FILEDESC
 #include <sys/systm.h>
 #include <sys/capsicum.h>
+#include <sys/channelvar.h>
 #include <sys/conf.h>
 #include <sys/exterrvar.h>
 #include <sys/fcntl.h>
@@ -1546,6 +1547,7 @@ static int
 closefp_impl(struct filedesc *fdp, int fd, struct file *fp, struct thread *td,
     bool audit)
 {
+	bool chan;
 	int error;
 
 	FILEDESC_XLOCK_ASSERT(fdp);
@@ -1572,7 +1574,15 @@ closefp_impl(struct filedesc *fdp, int fd, struct file *fp, struct thread *td,
 	if (AUDITING_TD(td) && audit)
 		audit_sysclose(td, fd, fp);
 #endif
+	/* fp may be freed by closef(). */
+	chan = fp->f_type == DTYPE_CHANNEL;
 	error = closef(fp, td);
+	/*
+	 * A channel descriptor's reference is gone: the cycle collector may
+	 * now find what only queues hold (channel(4), sys_channel.c).
+	 */
+	if (chan)
+		chan_gc_closed();
 
 	/*
 	 * All paths leading up to closefp() will have already removed or

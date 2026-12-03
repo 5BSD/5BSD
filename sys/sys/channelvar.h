@@ -205,6 +205,8 @@ void	chan_end_revoke(struct chan_end *ce);
 struct chan_end *chan_file_end(struct file *fp);
 /* A process's descriptor table is gone (exit1()): a collector pass, if due. */
 void	chan_gc_exit(void);
+/* A channel descriptor was closed, its reference dropped: a pass, if due. */
+void	chan_gc_closed(void);
 /* Free a thread's parked call records (thread exit). */
 void	chan_thread_exit(struct thread *td);
 

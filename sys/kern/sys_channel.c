@@ -192,7 +192,6 @@ static fo_close_t	chan_end_fo_close;
 static fo_close_t	chan_listener_fo_close;
 static fo_close_t	chan_connector_fo_close;
 static fo_fill_kinfo_t	chan_fill_kinfo;
-static fo_fdclose_t	chan_fo_fdclose;
 
 #define	CHAN_FILEOPS(poll, kqfilter, close) {				\
 	.fo_read = chan_read,						\
@@ -203,7 +202,6 @@ static fo_fdclose_t	chan_fo_fdclose;
 	.fo_kqfilter = (kqfilter),					\
 	.fo_stat = chan_stat,						\
 	.fo_close = (close),						\
-	.fo_fdclose = chan_fo_fdclose,					\
 	.fo_chmod = invfo_chmod,					\
 	.fo_chown = invfo_chown,					\
 	.fo_sendfile = invfo_sendfile,					\
@@ -845,7 +843,8 @@ SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_release,
  * chan_gc_lock, then the descriptor table lock, then one cp_mtx or one
  * cl_mtx, then chan_gc_list_mtx.
  *
- * Triggers, no timer: a close(2) of a channel descriptor (fo_fdclose), an
+ * Triggers, no timer: a close(2) of a channel descriptor, after closef()
+ * has dropped the descriptor's reference (closefp(): chan_gc_closed()), an
  * end's last close, and a process's exit after its descriptor table is
  * gone (chan_gc_exit()), each only while something is in flight.
  */
@@ -903,6 +902,12 @@ chan_gc_maybe(void)
 
 void
 chan_gc_exit(void)
+{
+	chan_gc_maybe();
+}
+
+void
+chan_gc_closed(void)
 {
 	chan_gc_maybe();
 }
@@ -1270,14 +1275,6 @@ chan_gc_init(void *arg __unused)
 	taskqueue_start_threads(&chan_gc_tq, 1, PWAIT, "chan gc");
 }
 SYSINIT(chan_gc, SI_SUB_TASKQ, SI_ORDER_ANY, chan_gc_init, NULL);
-
-/* A close(2) of a channel descriptor: a pass, if anything is in flight. */
-static void
-chan_fo_fdclose(struct file *fp __unused, int fd __unused,
-    struct thread *td __unused)
-{
-	chan_gc_maybe();
-}
 
 /*
  * O_* falloc_caps() flags and FNONBLOCK of the CHAN_* descriptor flags;
@@ -2982,11 +2979,15 @@ chan_kmsg_fits(const struct chan_kmsg *km, struct chan_msg *m)
  * there by CE_RCVBUSY, or the reply in this thread's own call record): it
  * copies out the payload and the stamp, has the receiver's policy admit
  * each descriptor, writes the descriptor arrays once to prove them
- * writable, and reserves every slot with fdallocn(), the table then staying
- * locked.  A failure (EFAULT, a policy's refusal, EMFILE) leaves the
- * message where it was, to be received again.  The caller then takes the
- * message, and chan_deliver_commit() installs all its descriptors under
- * that one hold of the table lock.
+ * writable; then chan_deliver_reserve() reserves every slot with
+ * fdallocn(), the table then staying locked.  A failure (EFAULT, a policy's
+ * refusal, EMFILE) leaves the message where it was, to be received again.
+ * The caller then takes the message, and chan_deliver_commit() installs all
+ * its descriptors under that one hold of the table lock.  A message that
+ * carries ends or listeners holds the collector's lock shared (5.8) from
+ * the reservation to the install only: no user memory and no policy check
+ * under it, so a slow page-in cannot hold every carrying send and receive
+ * behind a waiting pass.
  */
 struct chan_rcvctx {
 	int		rc_fds[CHAN_MAX_FDS];
@@ -3007,7 +3008,6 @@ static int
 chan_deliver_prep(struct thread *td, struct chan_kmsg *km, struct chan_msg *m,
     struct chan_rcvctx *rc)
 {
-	struct filedesc *fdp;
 	u_int i, nfds;
 	int error;
 
@@ -3045,14 +3045,33 @@ chan_deliver_prep(struct thread *td, struct chan_kmsg *km, struct chan_msg *m,
 		    nfds * sizeof(rc->rc_info[0]));
 	if (error != 0)
 		return (error);
+	return (0);
+}
+
+/*
+ * Reserve the message's descriptor slots (fdallocn()); with slots the
+ * table stays locked until chan_deliver_commit() or chan_deliver_abort().
+ * Kernel work only: the collector's shared lock (5.8) may be held here,
+ * and is held across nothing that touches user memory or a policy.
+ */
+static int
+chan_deliver_reserve(struct thread *td, struct chan_kmsg *km,
+    struct chan_rcvctx *rc)
+{
+	struct filedesc *fdp;
+	int error;
+
+	rc->rc_nfds = 0;
+	if (km->km_nfds == 0)
+		return (0);
 	fdp = td->td_proc->p_fd;
 	FILEDESC_XLOCK(fdp);
-	error = fdallocn(td, 0, rc->rc_fds, nfds);
+	error = fdallocn(td, 0, rc->rc_fds, km->km_nfds);
 	if (error != 0) {
 		FILEDESC_XUNLOCK(fdp);
 		return (error);
 	}
-	rc->rc_nfds = nfds;
+	rc->rc_nfds = km->km_nfds;
 	return (0);
 }
 
@@ -3077,7 +3096,7 @@ chan_deliver_abort(struct thread *td, struct chan_rcvctx *rc)
  */
 static int
 chan_deliver_commit(struct thread *td, struct chan_kmsg *km,
-    struct chan_msg *m, struct chan_rcvctx *rc)
+    struct chan_msg *m, struct chan_rcvctx *rc, bool *gcheldp)
 {
 	struct fdinstall_prop prop;
 	struct filedesc *fdp;
@@ -3109,10 +3128,15 @@ chan_deliver_commit(struct thread *td, struct chan_kmsg *km,
 		if (!kf->kf_allrights)
 			memset(&kf->kf_caps, 0, sizeof(kf->kf_caps));
 	}
-	if (nfds > 0) {
+	if (nfds > 0)
 		FILEDESC_XUNLOCK(fdp);
-		error = copyout(rc->rc_fds, m->cm_fds, nfds * sizeof(int));
+	/* Installed: the collector may run; user memory comes after. */
+	if (*gcheldp) {
+		sx_sunlock(&chan_gc_lock);
+		*gcheldp = false;
 	}
+	if (nfds > 0)
+		error = copyout(rc->rc_fds, m->cm_fds, nfds * sizeof(int));
 	rc->rc_nfds = 0;
 	m->cm_len = km->km_len;
 	m->cm_nfds = nfds;
@@ -3227,14 +3251,19 @@ sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
 		 */
 		ce->ce_flags |= CE_RCVBUSY;
 		mtx_unlock(&cp->cp_mtx);
-		/*
-		 * Ends or listeners it carries: the collector waits until they
-		 * are installed (5.8), so it sees them queued or held.
-		 */
-		gcheld = km->km_nchan > 0;
-		if (gcheld)
-			sx_slock(&chan_gc_lock);
 		error = chan_deliver_prep(td, km, &m, &rc);
+		/*
+		 * Ends or listeners it carries: the collector waits from the
+		 * slot reservation until they are installed (5.8), so it sees
+		 * them queued or held.  User memory and the policy checks are
+		 * done above, outside that lock.
+		 */
+		if (error == 0) {
+			gcheld = km->km_nchan > 0;
+			if (gcheld)
+				sx_slock(&chan_gc_lock);
+			error = chan_deliver_reserve(td, km, &rc);
+		}
 		/* Slots reserved, the table is locked: FILEDESC -> cp_mtx. */
 		mtx_lock(&cp->cp_mtx);
 		KASSERT(STAILQ_FIRST(&ce->ce_rcvq) == km,
@@ -3261,7 +3290,7 @@ sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
 		m.cm_flags = (empty ? CHAN_RF_EMPTY : 0) |
 		    (km->km_kind == CHAN_K_REQUEST ? CHAN_RF_REQUEST : 0) |
 		    (km->km_kind == CHAN_K_REPLY ? CHAN_RF_REPLY : 0);
-		error = chan_deliver_commit(td, km, &m, &rc);
+		error = chan_deliver_commit(td, km, &m, &rc, &gcheld);
 	}
 	if (gcheld)
 		sx_sunlock(&chan_gc_lock);
@@ -3437,11 +3466,14 @@ chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
 		 * leaves a record's reply alone.
 		 */
 		mtx_unlock(&cp->cp_mtx);
-		/* Ends or listeners it carries: the collector waits (5.8). */
-		gcheld = km->km_nchan > 0;
-		if (gcheld)
-			sx_slock(&chan_gc_lock);
 		error = chan_deliver_prep(td, km, rep, &rc);
+		/* Ends or listeners it carries: the collector waits (5.8). */
+		if (error == 0) {
+			gcheld = km->km_nchan > 0;
+			if (gcheld)
+				sx_slock(&chan_gc_lock);
+			error = chan_deliver_reserve(td, km, &rc);
+		}
 		mtx_lock(&cp->cp_mtx);
 		if (error != 0)
 			park = true;
@@ -3493,7 +3525,7 @@ chan_call_wait(struct thread *td, struct chan_call *cc, struct chan_msg *rep,
 	 */
 	if (km != NULL) {
 		MPASS(discard == NULL);
-		error = chan_deliver_commit(td, km, rep, &rc);
+		error = chan_deliver_commit(td, km, rep, &rc, &gcheld);
 	} else
 		chan_deliver_abort(td, &rc);
 	if (gcheld)

@@ -9,12 +9,15 @@
  * Ends referenced only from each other's queues are found and freed; ends
  * and listeners reachable from a descriptor are never collected.
  *
- * Every wait is on an event: chan:::gc-free for the expected ends (a dtrace
- * consumer started before the closes prints FREED once it has seen them
- * all), EOF on a pipe whose write end rides in the cycle, chan:::gc-done
- * for a pass that must leave something alone.  No timeout but the test's
- * own.  dtraceall must be preloaded
- * (vm-provider.sh LOADER_EXTRA='dtraceall_load="YES"').
+ * Every case asserts behaviour: a cycle's collection is EOF on a pipe whose
+ * write end rides in it (kern.ipc.chan.inflight for the stress case); a
+ * pass that must leave something alone is waited for (chan:::gc-pass then
+ * gc-done) and then checked by what the kept end still does and by its
+ * peer's state (a collection marks the peer CHAN_S_PEER_CLOSED).  The
+ * chan:::gc-free watches are diagnostics, armed only where the probes exist,
+ * so on a kernel without the collector the cycle cases fail on their EOF.
+ * Every wait is on an event; no timeout but the test's own.  dtraceall
+ * must be preloaded (vm-provider.sh LOADER_EXTRA='dtraceall_load="YES"').
  */
 
 #include <sys/param.h>
@@ -56,6 +59,19 @@ send_fds(int fd, const char *s, int *fds, u_int nfds)
 	return (chan_send(fd, &m, 0, NULL));
 }
 
+/*
+ * An end's state: a collection of its peer marks it CHAN_S_PEER_CLOSED
+ * (5.8 step 6), the behavioural sign of a premature collection.
+ */
+static uint32_t
+end_state(int fd)
+{
+	struct chan_info ci;
+
+	ATF_REQUIRE(chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0);
+	return (ci.ci_state);
+}
+
 static uint64_t
 end_id(int fd)
 {
@@ -63,6 +79,20 @@ end_id(int fd)
 
 	ATF_REQUIRE(chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0);
 	return (ci.ci_end);
+}
+
+/*
+ * Whether this kernel has the collector (S6): its probes exist only then.
+ * The cases assert behaviour (a riding pipe's EOF, an end that still
+ * works, its peer's state); dtrace only adds a diagnostic where the
+ * probes exist, so on a kernel without the collector a cycle case fails on
+ * its EOF, not on a missing probe.
+ */
+static bool
+collector_present(void)
+{
+	return (sysctlbyname("kern.ipc.chan.inflight", NULL, NULL, NULL,
+	    0) == 0);
 }
 
 /*
@@ -80,6 +110,9 @@ watch_freed(struct chan_watch *w, const uint64_t *ids, int n)
 	for (i = 0; i < n; i++)
 		off += snprintf(pred + off, sizeof(pred) - off, "%sarg0 == %ju",
 		    i == 0 ? "" : " || ", (uintmax_t)ids[i]);
+	w->out = NULL;
+	if (!collector_present())
+		return;
 	snprintf(script, sizeof(script),
 	    "BEGIN /$1 > 0/ { printf(\"READY\\n\"); }\n"
 	    "chan:::gc-free /%s/ { n++; }\n"
@@ -93,6 +126,8 @@ wait_freed(struct chan_watch *w)
 {
 	char line[128];
 
+	if (w->out == NULL)
+		return;
 	while (fgets(line, sizeof(line), w->out) != NULL)
 		if (strcmp(line, "FREED\n") == 0) {
 			chan_watch_stop(w);
@@ -139,8 +174,8 @@ ATF_TC_BODY(gc_one_pair_two_messages, tc)
 	watch_freed(&w, ids, 2);
 	close(P[0]);
 	close(P[1]);
-	wait_freed(&w);
 	wait_eof(pp[0]);
+	wait_freed(&w);
 	close(pp[0]);
 }
 
@@ -170,8 +205,8 @@ ATF_TC_BODY(gc_end_in_own_queue, tc)
 	watch_freed(&w, &id, 1);
 	close(P[1]);
 	close(P[0]);
-	wait_freed(&w);
 	wait_eof(pp[0]);
+	wait_freed(&w);
 	close(pp[0]);
 }
 
@@ -208,8 +243,8 @@ ATF_TC_BODY(gc_two_pair_cycle, tc)
 	close(Q[1]);
 	close(P[0]);
 	close(Q[0]);
-	wait_freed(&w);
 	wait_eof(pp[0]);
+	wait_freed(&w);
 	close(pp[0]);
 }
 
@@ -223,21 +258,31 @@ watch_pass(struct chan_watch *w, uint64_t id)
 {
 	char script[512];
 
+	w->out = NULL;
+	if (!collector_present())
+		return;
 	snprintf(script, sizeof(script),
 	    "BEGIN /$1 > 0/ { printf(\"READY\\n\"); }\n"
-	    "chan:::gc-free /arg0 == %ju/ { printf(\"GONE\\n\"); }\n"
-	    "chan:::gc-done { printf(\"DONE\\n\"); exit(0); }\n",
+	    "chan:::gc-pass { started = 1; }\n"
+	    "chan:::gc-free /started && arg0 == %ju/ { printf(\"GONE\\n\"); }\n"
+	    "chan:::gc-done /started/ { printf(\"DONE\\n\"); exit(0); }\n",
 	    (uintmax_t)id);
 	chan_watch_dtrace(w, script);
 }
 
-/* Whether the end id was freed by the pass the watch saw. */
+/*
+ * Diagnostic: whether the end id was freed by the first pass that began
+ * after the watch (and the wait for that pass to end, after its frees, so
+ * that a check after it is not vacuous; passes run one at a time).
+ */
 static bool
 pass_freed(struct chan_watch *w)
 {
 	char line[128];
 	bool gone;
 
+	if (w->out == NULL)
+		return (false);
 	gone = false;
 	while (fgets(line, sizeof(line), w->out) != NULL) {
 		if (strcmp(line, "GONE\n") == 0)
@@ -283,6 +328,8 @@ ATF_TC_BODY(gc_reachable_kept, tc)
 	watch_pass(&w, id);
 	force_pass();
 	ATF_CHECK_MSG(!pass_freed(&w), "a reachable end was collected");
+	ATF_CHECK_EQ_MSG((uint32_t)CHAN_S_CONNECTED, end_state(E[1]),
+	    "the held end's peer was collected");
 	memset(&m, 0, sizeof(m));
 	m.cm_data = buf;
 	m.cm_len = sizeof(buf);
@@ -396,6 +443,8 @@ ATF_TC_BODY(gc_receive_held_not_collected, tc)
 	ATF_REQUIRE(pthread_join(r.thr, NULL) == 0);
 	ATF_REQUIRE_EQ(0, r.error);
 	ATF_CHECK_MSG(!pass_freed(&w), "the end being received was collected");
+	ATF_CHECK_EQ_MSG((uint32_t)CHAN_S_CONNECTED, end_state(E[1]),
+	    "the received end's peer was collected");
 	ATF_REQUIRE(send_fds(r.got, "x", NULL, 0) == 0);
 	memset(&m, 0, sizeof(m));
 	m.cm_data = buf;
@@ -406,6 +455,51 @@ ATF_TC_BODY(gc_receive_held_not_collected, tc)
 	close(E[1]);
 	close(P[0]);
 	close(P[1]);
+}
+
+/*
+ * The close trigger (5.8 trigger a) fires after the closed descriptor's
+ * reference is dropped (closefp(), after closef()), for every path that
+ * closes through it: a cycle whose last descriptor goes by close_range(2),
+ * or by dup2(2) over it, is collected by that close's own pass (S6 review
+ * F3: a pass that ran before the drop saw the end held and nothing asked
+ * again).  Nothing else closes a channel descriptor meanwhile.
+ */
+static void
+cycle_closed_by(int how)
+{
+	int P[2], pp[2], fds[2], nul;
+
+	pair(P);
+	ATF_REQUIRE(pipe(pp) == 0);
+	ATF_REQUIRE(send_fds(P[0], "A", &P[0], 1) == 0);
+	fds[0] = P[1];
+	fds[1] = pp[1];
+	ATF_REQUIRE(send_fds(P[1], "B", fds, 2) == 0);
+	close(pp[1]);
+	close(P[0]);
+	if (how == 0)
+		ATF_REQUIRE(close_range(P[1], P[1], 0) == 0);
+	else {
+		nul = open("/dev/null", O_RDONLY);
+		ATF_REQUIRE(nul >= 0);
+		ATF_REQUIRE(dup2(nul, P[1]) == P[1]);
+		close(nul);
+		close(P[1]);
+	}
+	wait_eof(pp[0]);
+	close(pp[0]);
+}
+
+ATF_TC(gc_close_paths_trigger);
+ATF_TC_HEAD(gc_close_paths_trigger, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(gc_close_paths_trigger, tc)
+{
+	cycle_closed_by(0);
+	cycle_closed_by(1);
 }
 
 /*
@@ -480,8 +574,8 @@ ATF_TC_BODY(gc_listener_cycle, tc)
 	close(L[1]);
 	close(L[0]);
 	close(c);
-	wait_freed(&w);
 	wait_eof(pp[0]);
+	wait_freed(&w);
 	close(pp[0]);
 }
 
@@ -526,6 +620,10 @@ ATF_TC_BODY(gc_listener_reachable_kept, tc)
 	m.cm_nfds = 2;
 	ATF_REQUIRE(chan_recv(P[1], &m, 0, NULL) == 0);
 	ATF_REQUIRE_EQ(2u, m.cm_nfds);
+	/* A premature collection would have ended the pending connection. */
+	ATF_CHECK_EQ_MSG((uint32_t)CHAN_S_CONNECTED, end_state(got[1]),
+	    "the pending connection was collected");
+	ATF_REQUIRE(fcntl(got[0], F_SETFL, O_NONBLOCK) == 0);
 	s = chan_accept(got[0], 0, NULL);
 	ATF_REQUIRE_MSG(s >= 0, "accept: %s", strerror(errno));
 	memset(&m, 0, sizeof(m));
@@ -543,8 +641,8 @@ ATF_TC_BODY(gc_listener_reachable_kept, tc)
 
 /*
  * 10 000 cycles, made and closed one after another: every carried end is
- * collected (chan:::gc-free counted, up to the end of the pass that
- * freed the last, chan:::gc-done), and nothing stays in flight
+ * collected (a pipe's write end rides in each: EOF once every cycle is
+ * freed), and nothing stays in flight
  * (kern.ipc.chan.inflight).  The guest's WITNESS reports any lock order
  * reversal between chan_gc_lock and the pair mutexes on the console.
  */
@@ -559,36 +657,46 @@ ATF_TC_HEAD(gc_stress_cycles, tc)
 ATF_TC_BODY(gc_stress_cycles, tc)
 {
 	struct chan_watch w;
-	char script[512], line[128];
 	u_int inflight;
 	size_t len;
-	int P[2], i;
+	int E[2], K[2], P[2], pp[2], fds[2], i;
 
-	snprintf(script, sizeof(script),
-	    "BEGIN /$1 > 0/ { printf(\"READY\\n\"); }\n"
-	    "chan:::gc-free { n++; }\n"
-	    "chan:::gc-done /n >= %d/ { printf(\"FREED\\n\"); exit(0); }\n",
-	    2 * STRESS_CYCLES);
-	chan_watch_dtrace(&w, script);
+	/* One pipe's write end rides in every cycle: EOF once all are gone. */
+	ATF_REQUIRE(pipe(pp) == 0);
 	for (i = 0; i < STRESS_CYCLES; i++) {
 		pair(P);
 		ATF_REQUIRE_MSG(send_fds(P[0], "A", &P[0], 1) == 0,
 		    "cycle %d: %s", i, strerror(errno));
-		ATF_REQUIRE(send_fds(P[1], "B", &P[1], 1) == 0);
+		fds[0] = P[1];
+		fds[1] = pp[1];
+		ATF_REQUIRE(send_fds(P[1], "B", fds, 2) == 0);
 		close(P[0]);
 		close(P[1]);
 	}
-	while (fgets(line, sizeof(line), w.out) != NULL)
-		if (strcmp(line, "FREED\n") == 0)
-			break;
-	ATF_REQUIRE_MSG(strcmp(line, "FREED\n") == 0,
-	    "dtrace exited before every cycle was collected");
-	chan_watch_stop(&w);
-	/* The pass that freed the last of them is over: nothing in flight. */
+	close(pp[1]);
+	wait_eof(pp[0]);
+	close(pp[0]);
+	/*
+	 * The pass that freed the pipe's last reference may still be freeing
+	 * the rest.  A pass asked for now runs after it: one end is put in
+	 * flight (a pass runs only then) and a channel descriptor closed.
+	 * Once that pass is over (chan:::gc-done, after its frees) only that
+	 * one end of this case is in flight.  Nothing else in the guest
+	 * carries ends.
+	 */
+	pair(K);
+	pair(E);
+	ATF_REQUIRE(send_fds(K[0], "e", &E[0], 1) == 0);
+	watch_pass(&w, 0);
+	close(E[0]);
+	(void)pass_freed(&w);
 	len = sizeof(inflight);
 	ATF_REQUIRE(sysctlbyname("kern.ipc.chan.inflight", &inflight, &len,
 	    NULL, 0) == 0);
-	ATF_CHECK_EQ(0u, inflight);
+	ATF_CHECK_EQ(1u, inflight);
+	close(E[1]);
+	close(K[0]);
+	close(K[1]);
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -599,6 +707,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, gc_reachable_kept);
 	ATF_TP_ADD_TC(tp, gc_receive_held_not_collected);
 	ATF_TP_ADD_TC(tp, gc_cycle_by_exit);
+	ATF_TP_ADD_TC(tp, gc_close_paths_trigger);
 	ATF_TP_ADD_TC(tp, gc_listener_cycle);
 	ATF_TP_ADD_TC(tp, gc_listener_reachable_kept);
 	ATF_TP_ADD_TC(tp, gc_stress_cycles);
