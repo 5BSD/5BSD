@@ -2881,7 +2881,7 @@ ATF_TC_BODY(recv_emfile_keeps_message, tc)
  * descriptor (the place of mac_file_check_receive()) consumes nothing:
  * the message stays queued and is received once the check admits it.
  */
-ATF_TC(recv_refused_keeps_message);
+ATF_TC_WITH_CLEANUP(recv_refused_keeps_message);
 ATF_TC_HEAD(recv_refused_keeps_message, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
@@ -2911,6 +2911,14 @@ ATF_TC_BODY(recv_refused_keeps_message, tc)
 	close(got);
 	close(P[0]);
 	close(P[1]);
+}
+ATF_TC_CLEANUP(recv_refused_keeps_message, tc)
+{
+	int off = 0;
+
+	/* A failed body must not leave every receive check refusing. */
+	(void)sysctlbyname("debug.chan.test_refuse_recv", NULL, NULL, &off,
+	    sizeof(off));
 }
 
 /*

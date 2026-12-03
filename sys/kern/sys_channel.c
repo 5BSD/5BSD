@@ -2578,6 +2578,15 @@ sys_chan_recv(struct thread *td, struct chan_recv_args *uap)
 			error = EPERM;
 			break;
 		}
+		/*
+		 * A shut-down end delivers nothing more: its queue is being
+		 * discarded, and a shutdown waiting for CE_RCVBUSY must not be
+		 * starved by receivers that keep taking the head.
+		 */
+		if ((ce->ce_flags & CE_SHUTDOWN) != 0) {
+			error = ECONNRESET;
+			break;
+		}
 		km = STAILQ_FIRST(&ce->ce_rcvq);
 		if (km != NULL && (ce->ce_flags & CE_RCVBUSY) == 0) {
 			if (!chan_kmsg_fits(km, &m)) {
