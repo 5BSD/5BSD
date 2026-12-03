@@ -416,6 +416,8 @@ struct dq_object {
 #define	DQ_GEN_BIRTHTIME	10
 #define	DQ_GEN_N		11
 	uint64_t		 o_gen[DQ_GEN_N];
+	uint64_t		 o_clrgen;	/* o_mtx: the newest implied
+						   set-id clearing applied */
 	/*
 	 * o_mtx: the sizes writes and allocations proved (dq_object_size_
 	 * proven) that an older reply's size cannot go below: the proofs no
@@ -1032,6 +1034,8 @@ void	dq_object_postop(struct dq_object *o, uint32_t op,
 	    const struct dq_data *reply, uint64_t minsize, size_t done,
 	    uint64_t agen);
 bool	dq_object_gen_newer(struct dq_object *o, int field, uint64_t agen);
+void	dq_object_mode_clear_setid(struct dq_object *o, uint64_t agen);
+bool	dq_object_mode_set(struct dq_object *o, uint32_t mode, uint64_t agen);
 bool	dq_object_postop_size(struct dq_object *o, uint64_t size,
 	    uint64_t agen);
 bool	dq_object_size_proven(struct dq_object *o, uint64_t end,

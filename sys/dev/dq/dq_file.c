@@ -748,6 +748,40 @@ dq_object_gen_newer(struct dq_object *o, int field, uint64_t agen)
  * (dq_object_sync_vmsize, with no dq lock).
  */
 /*
+ * D195's implied set-id clearing (o_mtx held) is relative, as ffs_write and
+ * ufs_chown clear the bits in the inode: it applies to the mode as it is
+ * unless a newer mode was set, and records no number of the mode, so an
+ * older mode (a chmod answered before it, applied after it) is not lost
+ * and is cleared in turn (dq_object_mode_set).  The mode then ends as the
+ * real file's whichever order the requesters apply the answers in.
+ */
+void
+dq_object_mode_clear_setid(struct dq_object *o, uint64_t agen)
+{
+
+	DQO_LOCK_ASSERT(o);
+	if (agen != 0 && agen <= o->o_gen[DQ_GEN_MODE])
+		return;
+	o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+	if (agen > o->o_clrgen)
+		o->o_clrgen = agen;
+}
+
+/* An absolute mode by the number rule, then a newer clearing's effect. */
+bool
+dq_object_mode_set(struct dq_object *o, uint32_t mode, uint64_t agen)
+{
+
+	DQO_LOCK_ASSERT(o);
+	if (!dq_object_gen_newer(o, DQ_GEN_MODE, agen))
+		return (false);
+	o->o_ident.di_mode = mode;
+	if (o->o_clrgen > agen)
+		o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+	return (true);
+}
+
+/*
  * A reply's post-operation block, copied to *pa (unaligned after a READ's
  * data): whether it is well formed for op, its size no smaller than
  * minsize.  dq_object_postop ignores a block that is not.
@@ -1784,8 +1818,7 @@ dq_write_clear_setid(struct dq_object *o, struct ucred *cred,
 	 * answered meanwhile keeps its other bits (review 2 finding 5).
 	 */
 	DQO_LOCK(o);
-	if (dq_object_gen_newer(o, DQ_GEN_MODE, agen))
-		o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+	dq_object_mode_clear_setid(o, agen);
 	if ((o->o_policy.dp_flags & DQ_PF_NO_STAMP) == 0)
 		dq_object_postop_time(o, &o->o_ident.di_ctime, &ts,
 		    DQ_GEN_CTIME, agen);
@@ -1887,14 +1920,13 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 	 * older reply, applied after a newer GETATTR answer or chmod, does
 	 * not undo it, and an older chown is not lost to a newer chmod.
 	 */
-	if ((mask & DQ_SETATTR_MODE) != 0 &&
-	    dq_object_gen_newer(o, DQ_GEN_MODE, agen)) {
+	if ((mask & DQ_SETATTR_MODE) != 0) {
 		/* D195's implied clearing is relative (ufs_chown). */
 		if ((mask & DQ_SETATTR_F_IMPLIED) != 0)
-			o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
+			dq_object_mode_clear_setid(o, agen);
 		else
-			o->o_ident.di_mode = (o->o_ident.di_mode & S_IFMT) |
-			    sb->dsa_mode;
+			(void)dq_object_mode_set(o, (o->o_ident.di_mode &
+			    S_IFMT) | sb->dsa_mode, agen);
 	}
 	if ((mask & DQ_SETATTR_UID) != 0 &&
 	    dq_object_gen_newer(o, DQ_GEN_UID, agen))

@@ -603,9 +603,12 @@ dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
 		o->o_ident.di_ctime = ctime;
 	if (!dq_object_gen_newer(o, DQ_GEN_ATIME, agen))
 		o->o_ident.di_atime = atime;
-	/* Each by its own generation: an older chown and a newer chmod. */
-	if (!dq_object_gen_newer(o, DQ_GEN_MODE, agen))
-		o->o_ident.di_mode = mode;
+	/*
+	 * Each by its own generation: an older chown and a newer chmod.  The
+	 * mode as an absolute one: a newer implied clearing still applies.
+	 */
+	o->o_ident.di_mode = mode;
+	(void)dq_object_mode_set(o, di->di_mode, agen);
 	if (!dq_object_gen_newer(o, DQ_GEN_UID, agen))
 		o->o_ident.di_uid = uid;
 	if (!dq_object_gen_newer(o, DQ_GEN_GID, agen))
