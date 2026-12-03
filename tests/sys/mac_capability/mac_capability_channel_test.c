@@ -3345,8 +3345,46 @@ ATF_TC_BODY(close_frees_chained_endpoints, tc)
 	free(b);
 }
 
+/*
+ * channel 5.8b step 9: a native channel(4) end never enters a device
+ * queue (no collector counts what the device holds): SENDMSG refuses it
+ * with EOPNOTSUPP; a unix socket in the same position is still carried.
+ */
+ATF_TC(sendmsg_native_channel_refused);
+ATF_TC_HEAD(sendmsg_native_channel_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "SENDMSG refuses a native channel(4) end with EOPNOTSUPP");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_channel");
+}
+ATF_TC_BODY(sendmsg_native_channel_refused, tc)
+{
+	int P[2], N[2], sv[2], rfds[MAC_CAPABILITY_MAX_FDS];
+	struct mac_capability_fd_info info[MAC_CAPABILITY_MAX_FDS];
+	uint32_t nfds;
+
+	ATF_REQUIRE(chan_create_required(P) == 0);
+	ATF_REQUIRE_MSG(syscall(SYS_chan_pair, N, 0, -1) == 0,
+	    "chan_pair: %s", strerror(errno));
+	ATF_REQUIRE(send_v2(P[0], N, 1, NULL, 0) == -1);
+	ATF_CHECK_EQ(EOPNOTSUPP, errno);
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	ATF_REQUIRE(send_v2(P[0], sv, 1, NULL, 0) == 0);
+	ATF_REQUIRE(recv_v4(P[1], rfds, info, &nfds) == 0);
+	ATF_REQUIRE_EQ(1, nfds);
+	close(rfds[0]);
+	close(sv[0]);
+	close(sv[1]);
+	close(N[0]);
+	close(N[1]);
+	close(P[0]);
+	close(P[1]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
+	ATF_TP_ADD_TC(tp, sendmsg_native_channel_refused);
 	ATF_TP_ADD_TC(tp, create_pair);
 	ATF_TP_ADD_TC(tp, bidirectional);
 	ATF_TP_ADD_TC(tp, carries_nonce);

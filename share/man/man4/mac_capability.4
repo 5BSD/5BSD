@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 28, 2026
+.Dd December 3, 2026
 .Dt MAC_CAPABILITY 4
 .Os
 .Sh NAME
@@ -789,7 +789,12 @@ forward, forward-done, revoke, revoke-done, close.
 .Ss FD lifecycle
 fd-install, fd-close, fd-receive, fd-mint.
 .Ss Control
-control, ioctl-deny, rights-change, state, error.
+control, ioctl-deny, rights-change, state, error,
+native-refuse (a native channel end or listener refused at
+.Dv MAC_CAPABILITY_SENDMSG
+or
+.Dv MAC_CAPABILITY_CALL ;
+arguments: the file, the descriptor).
 .Ss Instance lifecycle
 instance-create, instance-finalize, instance-lastclose.
 .Ss Service lifecycle
@@ -946,7 +951,18 @@ on a sync-only service,
 .Dv MAC_CAPABILITY_CALL
 on an async-only service, or
 .Dv MAC_CAPABILITY_MINT_INSTANCE
-on a non-mintable service.
+on a non-mintable service,
+or a native
+.Xr channel 4
+end or listener among the descriptors of
+.Dv MAC_CAPABILITY_SENDMSG ,
+.Dv MAC_CAPABILITY_CALL
+or a coalition enlist:
+no collector counts what the device holds, so the device never carries
+them
+.Pq a descriptor that is not passable at all gives Er EINVAL ;
+unix sockets stay passable.
+A service that keeps a request file must refuse a native channel too.
 .It Bq Er EPIPE
 Instance dead on
 .Dv MAC_CAPABILITY_SENDMSG .

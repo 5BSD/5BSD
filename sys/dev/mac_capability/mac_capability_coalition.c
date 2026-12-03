@@ -1094,6 +1094,16 @@ coalition_enlist(struct coalition *co, struct thread *td, struct file *fp,
 	bool is_nested;
 
 	dtype = fp->f_type;
+	/*
+	 * A native channel(4) end or listener would be a file no collector
+	 * counts (channel 5.8b step 9).
+	 */
+	if (dtype == DTYPE_CHANNEL) {
+		SDT_PROBE3(mac_capability_coalition, , , deny,
+		    (uintptr_t)"enlist-channel", EOPNOTSUPP,
+		    curthread->td_proc->p_pid);
+		return (EOPNOTSUPP);
+	}
 	/* Observation must not create cleanup/reference cycles. */
 	if (dtype == DTYPE_MAC_CAPABILITY && fp->f_data != NULL &&
 	    ((struct mac_capability_instance *)fp->f_data)->ci_service ==
