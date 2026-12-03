@@ -99,6 +99,19 @@ static void NDVALIDATE_impl(struct nameidata *, int);
 #define	NIKTRCAPFAIL(path)
 #endif
 
+/*
+ * NOXDEV refuses a mount crossing, except on the real walk of a dq REALP
+ * answer (K2a): D165 checked NOXDEV on the answer's presented device, and
+ * the real path may cross the mirror mounts the presented tree hides.
+ */
+static __inline bool
+namei_noxdev(const struct nameidata *ndp)
+{
+
+	return ((ndp->ni_cnd.cn_flags & NOXDEV) != 0 &&
+	    (ndp->ni_lcf & NI_LCF_DQREALP) == 0);
+}
+
 #define	NI_CAP_VIOLATION(ndp, path)	do {			\
 	NIKTRCAPFAIL(path);					\
 	(ndp)->ni_lcf &= ~NI_LCF_KTR_FLAGS;			\
@@ -520,7 +533,12 @@ namei_setup(struct nameidata *ndp, struct vnode **dpp, struct pwd **pwdp,
 		if (error != 0)
 			goto out;
 	}
-	if (error == 0 && (cnp->cn_flags & RINROOT) != 0) {
+	/*
+	 * A dq REALP answer (K2a) rewrote the path to a real one that D165
+	 * held under the start already: neither block applies to it.
+	 */
+	if (error == 0 && (cnp->cn_flags & RINROOT) != 0 &&
+	    (ndp->ni_lcf & NI_LCF_DQREALP) == 0) {
 		/* Never relax pre-existing capability or descriptor restrictions. */
 		if ((ndp->ni_lcf & NI_LCF_STRICTREL) != 0 ||
 		    (cnp->cn_flags & RBENEATH) != 0) {
@@ -538,7 +556,8 @@ namei_setup(struct nameidata *ndp, struct vnode **dpp, struct pwd **pwdp,
 			}
 		}
 	}
-	if (error == 0 && (cnp->cn_flags & RBENEATH) != 0) {
+	if (error == 0 && (cnp->cn_flags & RBENEATH) != 0 &&
+	    (ndp->ni_lcf & NI_LCF_DQREALP) == 0) {
 		if (cnp->cn_pnbuf[0] == '/') {
 			error = ENOTCAPABLE;
 		} else if ((ndp->ni_lcf & NI_LCF_STRICTREL) == 0) {
@@ -711,7 +730,7 @@ namei_follow_link(struct nameidata *ndp)
 	}
 	/* An absolute symlink restarts at root, potentially crossing mounts. */
 	if (auio.uio_resid < MAXPATHLEN && cp[0] == '/' &&
-	    (cnp->cn_flags & NOXDEV) != 0 &&
+	    namei_noxdev(ndp) &&
 	    ndp->ni_vp->v_mount != ndp->ni_rootdir->v_mount) {
 		if (ndp->ni_pathlen > 1)
 			uma_zfree(namei_zone, cp);
@@ -951,7 +970,8 @@ restart:
 		 * namei would find the signal still pending (TDA_SIG is cleared
 		 * at the boundary) and abort its next wait at once.
 		 */
-		if (DQRES_ATTACHED_TD(td)) {
+		if (DQRES_ATTACHED_TD(td) ||
+		    (ndp->ni_lcf & NI_LCF_DQREALP) != 0) {
 			bool dqreal;
 
 			error = dqres_namei_symlink(ndp, dp, &dqsnap, &dqreal);
@@ -1541,7 +1561,7 @@ dirloop:
 				if (error != 0)
 					goto bad;
 			}
-			if ((cnp->cn_flags & NOXDEV) != 0) {
+			if (namei_noxdev(ndp)) {
 				error = EXDEV;
 				goto bad;
 			}
@@ -1614,7 +1634,10 @@ unionlookup:
 		    (dp->v_vflag & VV_ROOT) && (dp->v_mount != NULL) &&
 		    (dp->v_mount->mnt_flag & MNT_UNION) &&
 		    (dp->v_mount->mnt_vnodecovered != NULL)) {
-			if ((cnp->cn_flags & (NOXDEV | RINROOT)) != 0) {
+			/* A REALP walk is not scoped (namei_noxdev). */
+			if (namei_noxdev(ndp) ||
+			    ((cnp->cn_flags & RINROOT) != 0 &&
+			    (ndp->ni_lcf & NI_LCF_DQREALP) == 0)) {
 				error = EXDEV;
 				goto bad;
 			}
@@ -1671,7 +1694,7 @@ good:
 	dp = ndp->ni_vp;
 
 	/* Catch filesystem vnode handoffs as well as ordinary mount points. */
-	if ((cnp->cn_flags & NOXDEV) != 0 &&
+	if (namei_noxdev(ndp) &&
 	    dp->v_mount != ndp->ni_dvp->v_mount) {
 		error = EXDEV;
 		goto bad2;
@@ -1727,7 +1750,7 @@ good:
 
 	if ((vn_irflag_read(dp) & VIRF_MOUNTPOINT) != 0 &&
 	    (cnp->cn_flags & NOCROSSMOUNT) == 0) {
-		if ((cnp->cn_flags & NOXDEV) != 0) {
+		if (namei_noxdev(ndp)) {
 			error = EXDEV;
 			goto bad2;
 		}

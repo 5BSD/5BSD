@@ -212,6 +212,7 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	sbintime_t deadline;
 	size_t bodylen, strlen_;
 	char *p;
+	uint32_t qflags;
 	int error, rerror, ms;
 	bool catching, dead, mutates;
 
@@ -294,11 +295,15 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	if (rq->rq_rootpathlen != 0)
 		memcpy(p, rq->rq_rootpath, rq->rq_rootpathlen);
 
+	DQ_LOCK(q);
+	qflags = q->q_qflags;
+	DQ_UNLOCK(q);
 	/*
 	 * The deadline (B1 of 1b and 0c item 1): the default for the
-	 * requester's own paths (0 = none); a kernel consumer, a kernel
+	 * requester's own paths (0 = none), or none on a DQ_QF_NODEADLINE
+	 * queue (K2b, an NFS hard mount); a kernel consumer, a kernel
 	 * lookup and a caller that holds a lock wait at most
-	 * kern.dq.kernel_deadline_ms, never unbounded.
+	 * kern.dq.kernel_deadline_ms, never unbounded, whatever the flag.
 	 */
 	ms = dq_default_deadline_ms;
 	if (rq->rq_class != 1 || rq->rq_expected_locks != 0) {
@@ -306,7 +311,8 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 			ms = dq_kernel_deadline_ms;
 		if (ms <= 0)
 			ms = 1;
-	}
+	} else if ((qflags & DQ_QF_NODEADLINE) != 0)
+		ms = 0;
 	deadline = ms > 0 ? sbinuptime() + (sbintime_t)ms * SBT_1MS : 0;
 
 	/*
@@ -314,9 +320,7 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	 * pending, unless the controller asked for intr (DQ_QF_INTR); a
 	 * kernel consumer's and a kernel lookup's never catch.
 	 */
-	DQ_LOCK(q);
-	catching = rq->rq_class == 1 && (q->q_qflags & DQ_QF_INTR) != 0;
-	DQ_UNLOCK(q);
+	catching = rq->rq_class == 1 && (qflags & DQ_QF_INTR) != 0;
 	error = dq_event_post_wait_q(q, DQ_OP_RESOLVE, rb, bodylen, td,
 	    deadline, catching, &reply, &rerror, &robj, &rswap);
 	mutates = dq_op_mutates(DQ_OP_RESOLVE, rb, bodylen);
@@ -402,11 +406,13 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 		break;
 	case DQ_RESOLVE_ATTR:
 	case DQ_RESOLVE_LINK:
+	case DQ_RESOLVE_REALP:
 		ra = (const struct dq_resolve_attr *)(rr + 1);
 		ans->da_ident = malloc(sizeof(*ans->da_ident), M_TEMP,
 		    M_WAITOK);
 		*ans->da_ident = ra->dra_ident;
-		if (rr->drr_kind == DQ_RESOLVE_LINK) {
+		/* LINK's target; REALP's real path (K2a). */
+		if (rr->drr_kind != DQ_RESOLVE_ATTR) {
 			rt = (const struct dq_resolve_target *)(ra + 1);
 			ans->da_targetlen = rt->drt_len;
 			ans->da_target = malloc(rt->drt_len + 1, M_TEMP,
@@ -420,16 +426,18 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	/* rr points into reply: only ans is read from here on. */
 	dq_reply_free(reply);
 	DQ_LOCK(q);
-	/* REAL is neither: dq:::resolve-real counts it. */
+	/* REAL and REALP are neither: dq:::resolve-real counts them. */
 	if (ans->da_kind == DQ_RESOLVE_PASS)
 		q->q_stats.ds2_resolve_pass++;
-	else if (ans->da_kind != DQ_RESOLVE_REAL)
+	else if (ans->da_kind != DQ_RESOLVE_REAL &&
+	    ans->da_kind != DQ_RESOLVE_REALP)
 		q->q_stats.ds2_resolve_served++;
 	DQ_UNLOCK(q);
 	if ((rq->rq_rflags & DQ_RF_SYMLINK_RESTART) != 0)
 		SDT_PROBE3(dq, , , resolve__symlink, q, rq->rq_op,
 		    ans->da_kind);
-	if (ans->da_kind == DQ_RESOLVE_REAL)
+	if (ans->da_kind == DQ_RESOLVE_REAL ||
+	    ans->da_kind == DQ_RESOLVE_REALP)
 		SDT_PROBE3(dq, , , resolve__real, q, rq->rq_op,
 		    ans->da_target);
 	else if (ans->da_kind != DQ_RESOLVE_PASS)
@@ -780,6 +788,13 @@ dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
 		    EINVAL);
 	case DQ_RESOLVE_ATTR:
 	case DQ_RESOLVE_LINK:
+	case DQ_RESOLVE_REALP:
+		/*
+		 * REALP (K2a): a well-formed presented identity, which serves
+		 * only D165 (its path, device and file system; the result is
+		 * the real vnode, and the identity enters no index, A1), then
+		 * the real path under REAL's rules.
+		 */
 		if (len < sizeof(*ra))
 			return (EINVAL);
 		ra = (const struct dq_resolve_attr *)(rr + 1);
@@ -790,7 +805,8 @@ dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
 		    &reason) != 0)
 			;
 		/* An existing name has a link (rev 8 2.4). */
-		else if (ra->dra_ident.di_nlink == 0 &&
+		else if (rr->drr_kind != DQ_RESOLVE_REALP &&
+		    ra->dra_ident.di_nlink == 0 &&
 		    !dq_resolve_names_no_entry(rb))
 			reason = DQ_REASON_NLINK;
 		/*
@@ -809,6 +825,14 @@ dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
 		}
 		if (rr->drr_kind == DQ_RESOLVE_ATTR)
 			return (len == sizeof(*ra) ? 0 : EINVAL);
+		if (rr->drr_kind == DQ_RESOLVE_REALP) {
+			rt = (const struct dq_resolve_target *)(ra + 1);
+			if (dq_resolve_target_validate(rt, len - sizeof(*ra),
+			    false) != 0)
+				return (EINVAL);
+			return (dq_path_normalized(rt->drt_target,
+			    rt->drt_len) ? 0 : EINVAL);
+		}
 		/* LINK: a symlink whose size is the target's length. */
 		if (!S_ISLNK(ra->dra_ident.di_mode) ||
 		    dq_resolve_target_validate(
@@ -1164,7 +1188,8 @@ dq_resolve_reply_commit_locked(struct dq_queue *q, struct dq_event_k *ev,
 		/*
 		 * A1: the newest statement of what its key is; a stale
 		 * object under it leaves the identity index (an FD answer's
-		 * object does the same when it is linked).
+		 * object does the same when it is linked).  A REALP
+		 * identity is no such statement: it serves only D165 (K2a).
 		 */
 		dq_ident_unkey_conflicts_locked(q,
 		    &((const struct dq_resolve_attr *)((const struct

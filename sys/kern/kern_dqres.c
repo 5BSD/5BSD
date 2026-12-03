@@ -33,6 +33,7 @@
 
 #include "opt_capsicum.h"
 #include "opt_dq.h"
+#include "opt_ktrace.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -44,6 +45,7 @@
 #include <sys/filedesc.h>
 #include <sys/jail.h>
 #include <sys/kernel.h>
+#include <sys/ktrace.h>
 #include <sys/limits.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -629,6 +631,13 @@ dq_islot_forget(struct dq_islot *s)
 		free(s->ds_real, M_TEMP);
 		s->ds_real = NULL;
 	}
+	if (s->ds_rstart != NULL) {
+		free(s->ds_rstart, M_TEMP);
+		s->ds_rstart = NULL;
+	}
+	s->ds_rlcf = 0;
+	s->ds_rdirfd = false;
+	s->ds_rcapdotdot = false;
 	if (s->ds_root != NULL) {
 		fdrop(s->ds_root, curthread);
 		s->ds_root = NULL;
@@ -888,9 +897,14 @@ dq_served_root_guard(const struct dq_ident_file *root,
  * O_RESOLVE_BENEATH alone keeps "..", as namei does.  Everything else is
  * posted: "link/../../x" with link -> a/b is legal and only the
  * controller knows the link; the post-check holds a result inside.
+ * With link, p is a symbolic link's text met by a REALP answer's real
+ * walk (K2a; namei_handle_root's and nameicap_check_dotdot's refusals of a
+ * real start's walk): relative to the link's directory, not the start, so
+ * a leading ".." is not refused for itself.
  */
 static int
-dq_path_precheck(const char *p, uint32_t rflags, bool strict, bool capdotdot)
+dq_path_precheck(const char *p, uint32_t rflags, bool strict, bool capdotdot,
+    bool link)
 {
 	const char *q;
 	size_t n;
@@ -900,7 +914,7 @@ dq_path_precheck(const char *p, uint32_t rflags, bool strict, bool capdotdot)
 		return (0);
 	if (p[0] == '/' || (rflags & DQ_RF_RINROOT) != 0)
 		return (ENOTCAPABLE);
-	first = true;
+	first = !link;
 	for (;;) {
 		while (*p == '/')
 			p++;
@@ -1173,7 +1187,7 @@ dq_islot_fetch(struct thread *td, struct dq_islot *s, uint32_t class,
 		if (error == 0 && served && (s->ds_flags & DQS_F_PATH2) != 0)
 			error = dq_path_precheck(buf, s->ds_frf,
 			    (s->ds_frf & DQ_RF_STRICTREL) != 0,
-			    namei_cap_dotdot());
+			    namei_cap_dotdot(), false);
 		if (error != 0 || served)
 			goto out;
 	}
@@ -1197,7 +1211,7 @@ dq_islot_fetch(struct thread *td, struct dq_islot *s, uint32_t class,
 		    s->ds_start_kind == DQ_START_SERVED && s->ds_ferr == 0)
 			error = dq_path_precheck(buf, s->ds_frf,
 			    (s->ds_frf & DQ_RF_STRICTREL) != 0,
-			    namei_cap_dotdot());
+			    namei_cap_dotdot(), false);
 		if (error != 0) {
 			if (vp != NULL)
 				vrele(vp);
@@ -1276,7 +1290,13 @@ dq_islot_mismatch(struct dq_intent *di, struct dq_islot *s)
  * whatever the restrictions (D165 checks them after the reply), REAL as
  * above; an empty path is an O_EMPTY_PATH open (D164): served kinds only.
  * A re-consultation of a two-path operation's slot 0 (resymlink) takes no
- * served kind: its event does not carry the second path.
+ * served kind: its event does not carry the second path.  REALP (K2a) is
+ * REAL for a restricted lookup: offered where the restrictions withhold
+ * REAL, for slot 0 of any intent but DQI_PATH2 consulted in its own namei,
+ * not an O_NAMEDATTR open, with a non-empty path, and again at the links
+ * its real walk meets (DQ_RF_RESTRICTED_RESTART), not at a served root's
+ * re-entry.  Its presented identity is what D165 checks; REAL, which has
+ * none, stays withheld.
  */
 #define	DQ_RF_NOREAL	(DQ_RF_STRICTREL | DQ_RF_BENEATH | DQ_RF_RINROOT | \
 	DQ_RF_NOSYMLINKS | DQ_RF_NOMAGICLINKS | DQ_RF_NOXDEV)
@@ -1296,6 +1316,12 @@ dq_accept(struct dq_intent *di, struct dq_islot *s, int slot, uint32_t class,
 	    (ndp->ni_cnd.cn_flags & OPENNAMED) == 0 && !empty;
 	if (unrestricted && (di->di_flags & DQI_PATH2) == 0)
 		a |= DQ_RACCEPT(DQ_RESOLVE_REAL);
+	if (served && slot == 0 && (rflags & DQ_RF_NOREAL) != 0 &&
+	    (!resymlink || (rflags & DQ_RF_RESTRICTED_RESTART) != 0) &&
+	    (di->di_flags & DQI_PATH2) == 0 &&
+	    (s->ds_flags & (DQS_F_PATH2 | DQS_F_AHEAD | DQS_F_CONTENT)) == 0 &&
+	    (ndp->ni_cnd.cn_flags & OPENNAMED) == 0 && !empty)
+		a |= DQ_RACCEPT(DQ_RESOLVE_REALP);
 	if (slot != 0 || (di->di_flags & DQI_SERVED) == 0 ||
 	    (s->ds_flags & (DQS_F_PATH2 | DQS_F_AHEAD | DQS_F_CONTENT)) != 0 ||
 	    (resymlink && (di->di_flags & DQI_PATH2) != 0))
@@ -1356,6 +1382,93 @@ dq_real_rewrite(struct nameidata *ndp, const char *real)
 	cnp->cn_nameptr = cnp->cn_pnbuf;
 	ndp->ni_pathlen = len + 1;
 	return (0);
+}
+
+/*
+ * A REALP answer (K2a), after D165 accepted its presented identity: the
+ * real path replaces the remaining path as REAL's does, and the walk of
+ * it is no longer bound to the start's subtree, which D165 checked on the
+ * presented path.  The capability-mode and O_RESOLVE_BENEATH state
+ * (NI_LCF_STRICTREL, NI_LCF_CAP_DOTDOT and their ktrace pair, which would
+ * otherwise refuse or report the absolute path) is cleared, and
+ * NI_LCF_DQREALP set: namei_setup's RINROOT and RBENEATH blocks then skip
+ * and the walk lets the real path cross mounts under NOXDEV (checked on
+ * the presented device).  The component flags themselves (RBENEATH,
+ * RINROOT, NOXDEV) stay in cn_flags: ni_lcf is reset at every namei
+ * restart, so a restart (ERESTART, or a caller's NDREINIT loop) is
+ * restricted again and replays this answer from the slot.  NOSYMLINKS
+ * and NOMAGICLINKS, which do not depend on the start, keep applying.
+ * NIRES_STRICTREL and NIRES_BENEATH stay in ni_resflags and ni_filecaps
+ * keeps the start descriptor's capabilities (fgetvp_lookup_start), so
+ * kern_openat installs the result with the start's rights and inherits
+ * O_RESOLVE_BENEATH, as a real openat under STRICTREL does.  Every link
+ * the walk meets is consulted again (dq_symlink_restricted).
+ *
+ * NI_LCF_SCOPEDROOT and ni_rbeneath_dpp are set only by namei_setup's
+ * blocks after the served branch: the first rewrite runs before them and
+ * every later one on a walk that skips them, so SCOPEDROOT is never set
+ * here (asserted); ni_rbeneath_dpp, which holds no reference without it,
+ * is cleared.
+ */
+static int
+dq_realp_rewrite(struct nameidata *ndp, const char *real)
+{
+	int error;
+
+	error = dq_real_rewrite(ndp, real);
+	if (error != 0)
+		return (error);
+	KASSERT((ndp->ni_lcf & NI_LCF_SCOPEDROOT) == 0,
+	    ("dq: REALP rewrite of a scoped walk, lcf %#x", ndp->ni_lcf));
+	/* Unreferenced without SCOPEDROOT; may be a reused ndp's. */
+	ndp->ni_rbeneath_dpp = NULL;
+	ndp->ni_lcf &= ~(NI_LCF_STRICTREL | NI_LCF_CAP_DOTDOT |
+	    NI_LCF_KTR_FLAGS);
+	ndp->ni_lcf |= NI_LCF_DQREALP;
+	return (0);
+}
+
+/*
+ * D165 refused a lookup (rev 3.2, R6-3b): a capability-traced lookup
+ * (lcf, its NI_LCF_KTR_FLAGS) reports ENOTCAPABLE as namei reports a
+ * capability violation, with the path refused (the presented one after a
+ * reply), so ktrace -t p shows what a real start's lookup would show.
+ */
+static void
+dq_capfail(int lcf, int error, const char *path)
+{
+
+#ifdef KTRACE
+	if (error == ENOTCAPABLE && (lcf & NI_LCF_KTR_FLAGS) != 0)
+		ktrcapfail(CAPFAIL_NAMEI, path);
+#endif
+}
+
+/*
+ * A served answer's start capabilities (D159): a served descriptor's
+ * (ni_filecaps, from fgetvp_lookup_start), intersected at install; a
+ * served cwd or root has none to intersect.
+ */
+static void
+dq_intent_startcaps(struct dq_intent *di, struct nameidata *ndp,
+    bool limited)
+{
+
+	di->di_startlimited = limited;
+	di->di_startrights = ndp->ni_filecaps.fc_rights;
+	di->di_startfcntls = ndp->ni_filecaps.fc_fcntls;
+	/* The start's ioctl list, installed as real openat would (D159). */
+	free(di->di_startioctls, M_TEMP);
+	di->di_startioctls = NULL;
+	di->di_startnioctls = ndp->ni_filecaps.fc_nioctls;
+	if (ndp->ni_filecaps.fc_nioctls > 0 &&
+	    ndp->ni_filecaps.fc_ioctls != NULL) {
+		di->di_startioctls = malloc(sizeof(u_long) *
+		    ndp->ni_filecaps.fc_nioctls, M_TEMP, M_WAITOK);
+		memcpy(di->di_startioctls, ndp->ni_filecaps.fc_ioctls,
+		    sizeof(u_long) * ndp->ni_filecaps.fc_nioctls);
+	} else if (ndp->ni_filecaps.fc_nioctls > 0)
+		di->di_startnioctls = 0;	/* a dropped list permits none */
 }
 
 /* The bytes a slot cached are the lookup's. */
@@ -1747,7 +1860,7 @@ dq_served_precheck(struct nameidata *ndp, uint32_t rflags, bool capdotdot)
 {
 
 	return (dq_path_precheck(ndp->ni_cnd.cn_pnbuf, rflags,
-	    (ndp->ni_lcf & NI_LCF_STRICTREL) != 0, capdotdot));
+	    (ndp->ni_lcf & NI_LCF_STRICTREL) != 0, capdotdot, false));
 }
 
 /* Is path at or under the directory dir (a component-boundary prefix)? */
@@ -1884,14 +1997,23 @@ dqres_namei_served(struct nameidata *ndp, struct file *fp, int how,
 	if (s->ds_state == DQS_PASSED && s->ds_start_kind == DQ_START_SERVED &&
 	    s->ds_start_obj == obj && s->ds_rflags == rflags &&
 	    dq_islot_same_bytes(s, ndp, len) && s->ds_real != NULL) {
-		/* An identical restart after REAL. */
+		/* An identical restart after REAL or REALP. */
 		*realp = true;
-		error = dq_real_rewrite(ndp, s->ds_real);
+		error = s->ds_rstart != NULL ?
+		    dq_realp_rewrite(ndp, s->ds_real) :
+		    dq_real_rewrite(ndp, s->ds_real);
 		goto out;
 	}
 	error = dq_served_precheck(ndp, rflags, capdotdot);
-	if (error != 0)
+	if (error != 0) {
+		/*
+		 * RINROOT under capability mode or O_RESOLVE_BENEATH is
+		 * refused without a record, as namei_setup refuses it.
+		 */
+		if ((rflags & DQ_RF_RINROOT) == 0)
+			dq_capfail(ndp->ni_lcf, error, cnp->cn_pnbuf);
 		goto out;
+	}
 
 	bzero(&rq, sizeof(rq));
 	rq.rq_class = class;
@@ -2014,8 +2136,38 @@ dqres_namei_served(struct nameidata *ndp, struct file *fp, int how,
 	if (error == 0)
 		error = dq_served_root_guard(rootid, &ans);
 	if (error != 0) {
+		dq_capfail(ndp->ni_lcf, error, ans.da_ident->di_path);
 		/* The object retires (D171). */
 		dqres_answer_free(td, &ans);
+		goto out;
+	}
+	if (ans.da_kind == DQ_RESOLVE_REALP) {
+		/*
+		 * K2a: D165 held on the presented identity, before anything
+		 * real is walked.  The slot keeps the answer, so an identical
+		 * restart replays it, with the start's identity and ktrace
+		 * state, against which every link the real walk meets is
+		 * checked and reported (dq_symlink_restricted).
+		 */
+		KASSERT(s1 == NULL, ("dq: REALP for a two-path operation"));
+		dq_islot_forget(s);
+		s->ds_bytes = malloc(len + 1, M_TEMP, M_WAITOK);
+		memcpy(s->ds_bytes, cnp->cn_pnbuf, len + 1);
+		s->ds_len = len;
+		s->ds_start_kind = DQ_START_SERVED;
+		s->ds_start_obj = obj;
+		s->ds_rflags = rflags;
+		s->ds_state = DQS_PASSED;
+		s->ds_rstart = start;
+		start = NULL;
+		s->ds_rlcf = ndp->ni_lcf & NI_LCF_KTR_FLAGS;
+		s->ds_rdirfd = how == DQRES_START_DIRFD;
+		s->ds_rcapdotdot = capdotdot;
+		free(ans.da_ident, M_TEMP);
+		ans.da_ident = NULL;
+		dq_islot_take_real(s, &ans);
+		*realp = true;
+		error = dq_realp_rewrite(ndp, s->ds_real);
 		goto out;
 	}
 	if (ans.da_kind == DQ_RESOLVE_FD)
@@ -2025,25 +2177,12 @@ dqres_namei_served(struct nameidata *ndp, struct file *fp, int how,
 	di->di_startobj = obj;
 	di->di_resflags = ndp->ni_resflags;
 	/* A served cwd or root has no descriptor rights to intersect. */
-	di->di_startlimited = how == DQRES_START_DIRFD;
-	di->di_startrights = ndp->ni_filecaps.fc_rights;
-	di->di_startfcntls = ndp->ni_filecaps.fc_fcntls;
-	/* The start's ioctl list, installed as real openat would (D159). */
-	free(di->di_startioctls, M_TEMP);
-	di->di_startioctls = NULL;
-	di->di_startnioctls = ndp->ni_filecaps.fc_nioctls;
-	if (ndp->ni_filecaps.fc_nioctls > 0 &&
-	    ndp->ni_filecaps.fc_ioctls != NULL) {
-		di->di_startioctls = malloc(sizeof(u_long) *
-		    ndp->ni_filecaps.fc_nioctls, M_TEMP, M_WAITOK);
-		memcpy(di->di_startioctls, ndp->ni_filecaps.fc_ioctls,
-		    sizeof(u_long) * ndp->ni_filecaps.fc_nioctls);
-	} else if (ndp->ni_filecaps.fc_nioctls > 0)
-		di->di_startnioctls = 0;	/* a dropped list permits none */
+	dq_intent_startcaps(di, ndp, how == DQRES_START_DIRFD);
 	error = EDQRESOLVED;
 out:
 	SDT_PROBE3(dqres, , , namei__served, (di != NULL ? di->di_op : 0),
-	    (*realp ? DQ_RESOLVE_REAL : error == EDQRESOLVED ?
+	    (*realp ? (s->ds_rstart != NULL ? DQ_RESOLVE_REALP :
+	    DQ_RESOLVE_REAL) : error == EDQRESOLVED ?
 	    di->di_res.da_kind : 0), (error == EDQRESOLVED ? 0 : error));
 	if (s1 != NULL)
 		dq_islot_forget(s1);
@@ -2194,6 +2333,144 @@ out:
 }
 
 /*
+ * A link met by the real walk of a REALP answer (K2a): the walk is no
+ * longer bound to the start's subtree, so the link is never followed
+ * here.  It is consulted again as dqres_namei_symlink consults a PASSed
+ * lookup's links (what remains of the path, DQ_RF_SYMLINK_RESTART; for a
+ * relative target drs_start2_kind DQ_START_REAL_SYMDIR and, when it can be
+ * named, the link's real directory as the second start hint), plus
+ * DQ_RF_RESTRICTED_RESTART,
+ * the original restrictions and the original served start (its object
+ * and presented path).  It takes a served kind, REALP or an errno, never
+ * PASS or REAL, and D165 checks the answer against that start, so a link
+ * cannot move the result out from under it.  Under capability mode, a
+ * limited-rights start or O_RESOLVE_BENEATH an absolute target, and a
+ * ".." when vfs.lookup_cap_dotdot is 0, are refused ENOTCAPABLE before
+ * posting, as on a real start.  A process that left the queue mid-walk
+ * fails closed (EIO).
+ */
+static int
+dq_symlink_restricted(struct nameidata *ndp, struct dqres *dr,
+    struct dq_intent *di, struct vnode *dp, const struct dqres_snap *snap,
+    bool *realp)
+{
+	struct componentname *cnp;
+	struct thread *td;
+	struct dq_islot *s;
+	struct dqres_req rq;
+	struct dqres_answer ans;
+	struct dq_ident_file *rootid;
+	char *fullpath, *freepath;
+	int error, slot;
+
+	td = curthread;
+	cnp = &ndp->ni_cnd;
+	slot = di != NULL ? dq_islot_find(di, ndp) : -1;
+	if (dqres_ops == NULL || dr == NULL || slot != 0 ||
+	    di->di_slot[0].ds_rstart == NULL)
+		return (EIO);
+	s = &di->di_slot[0];
+	KASSERT(s->ds_state == DQS_PASSED &&
+	    s->ds_start_kind == DQ_START_SERVED,
+	    ("dq: REALP walk of slot state %u", s->ds_state));
+	/*
+	 * What a real start's walk refuses at a link under capability mode,
+	 * a limited-rights descriptor or O_RESOLVE_BENEATH
+	 * (namei_handle_root, nameicap_check_dotdot) is refused here, before
+	 * anything is posted, with the same ktrace record: an absolute
+	 * target, and a ".." when strict and vfs.lookup_cap_dotdot is 0
+	 * (coordinator decision 2026-12-04).  A RINROOT-only lookup keeps
+	 * posting: an absolute target resolves at its scoped root.
+	 */
+	error = dq_path_precheck(cnp->cn_pnbuf, s->ds_rflags,
+	    (s->ds_rflags & DQ_RF_STRICTREL) != 0, s->ds_rcapdotdot, true);
+	if (error != 0) {
+		dq_capfail(s->ds_rlcf, error, cnp->cn_pnbuf);
+		return (error);
+	}
+	bzero(&rq, sizeof(rq));
+	rq.rq_class = 1;
+	rq.rq_op = di->di_op;
+	rq.rq_mode = di->di_mode;
+	rq.rq_object = di->di_drs_object;
+	rq.rq_syscall = di->di_syscall;
+	rq.rq_errset = di->di_errset;
+	rq.rq_expected_locks = di->di_expected_locks;
+	rq.rq_no_erestart = (di->di_flags & DQI_NO_ERESTART) != 0;
+	rq.rq_may_restart = false;
+	/* The walk's own flags, and the strictness its rewrite cleared. */
+	rq.rq_rflags = dq_rflags(ndp, 1) | (s->ds_rflags & DQ_RF_STRICTREL) |
+	    DQ_RF_SYMLINK_RESTART | DQ_RF_RESTRICTED_RESTART |
+	    DQ_RF_STARTPATH_VALID;
+	rq.rq_start_kind = DQ_START_SERVED;
+	rq.rq_start = s->ds_start_obj;
+	rq.rq_startpath = s->ds_rstart->di_path;
+	rq.rq_startpathlen = s->ds_rstart->di_pathlen;
+	rq.rq_path = cnp->cn_pnbuf;
+	rq.rq_pathlen = strlen(cnp->cn_pnbuf);
+	rq.rq_accept = dq_accept(di, s, 0, 1, rq.rq_rflags, ndp, true, true);
+	rq.rq_cmode = di->di_cmode;
+	rq.rq_dev = di->di_dev;
+	rq.rq_setattr = di->di_setattr;
+	if (di->di_text != NULL) {
+		rq.rq_path2 = di->di_text;
+		rq.rq_path2len = di->di_textlen;
+	}
+	error = dq_req_root(&rq, snap->dsn_root,
+	    (snap->dsn_flags & DR_ROOT_DEAD) != 0, &rootid);
+	if (error != 0)
+		return (error);
+	/*
+	 * A relative target is always marked relative to the link's
+	 * directory; the hint is left out only when that directory cannot
+	 * be named, as for dqres_namei_symlink's DQ_START_REAL_SYMDIR.
+	 */
+	freepath = NULL;
+	if (cnp->cn_pnbuf[0] != '/') {
+		rq.rq_start2_kind = DQ_START_REAL_SYMDIR;
+		if (dq_fullpath(dp, &fullpath, &freepath) == 0) {
+			rq.rq_startpath2 = fullpath;
+			rq.rq_startpath2len = strlen(fullpath);
+			rq.rq_rflags |= DQ_RF_STARTPATH2_VALID;
+		}
+	}
+	if (AUDITING_TD(td))
+		AUDIT_ARG_DQSTART(s->ds_start_obj);
+	error = dqres_ops->dro_consult(td, dr->dr_binding, &rq, &ans);
+	free(freepath, M_TEMP);
+	if (error != 0) {
+		free(rootid, M_TEMP);
+		return (error);
+	}
+	KASSERT(ans.da_kind != DQ_RESOLVE_PASS &&
+	    ans.da_kind != DQ_RESOLVE_REAL && di->di_res.da_kind == 0,
+	    ("dq: restricted re-consultation answered %u", ans.da_kind));
+	error = dq_served_postcheck(s->ds_rstart, rq.rq_rflags, &ans);
+	if (error == 0)
+		error = dq_served_root_guard(rootid, &ans);
+	free(rootid, M_TEMP);
+	if (error != 0) {
+		dq_capfail(s->ds_rlcf, error, ans.da_ident->di_path);
+		dqres_answer_free(td, &ans);
+		return (error);
+	}
+	if (ans.da_kind == DQ_RESOLVE_REALP) {
+		/* The slot keeps the first answer; this one is the walk's. */
+		*realp = true;
+		error = dq_realp_rewrite(ndp, ans.da_target);
+		dqres_answer_free(td, &ans);
+		return (error);
+	}
+	if (ans.da_kind == DQ_RESOLVE_FD)
+		AUDIT_ARG_DQOBJ(ans.da_objid);
+	di->di_res = ans;
+	di->di_startobj = s->ds_start_obj;
+	di->di_resflags = ndp->ni_resflags;
+	dq_intent_startcaps(di, ndp, s->ds_rdirfd);
+	return (EDQRESOLVED);
+}
+
+/*
  * Symlink re-entry (D172 (b)), from namei's loop after the link was read
  * into cn_pnbuf: every symlink a PASSed (or REAL-rewritten) class-1 lookup
  * meets is consulted again with what remains, start REAL_ROOT for an
@@ -2224,6 +2501,11 @@ dqres_namei_symlink(struct nameidata *ndp, struct vnode *dp,
 	td = curthread;
 	cnp = &ndp->ni_cnd;
 	*realp = false;
+	/* The real walk of a REALP answer (K2a): every link, fail closed. */
+	if ((ndp->ni_lcf & NI_LCF_DQREALP) != 0)
+		return (dq_symlink_restricted(ndp,
+		    atomic_load_ptr(&td->td_proc->p_pd->pd_dqres),
+		    td->td_dqintent, dp, snap, realp));
 	if (dqres_ops == NULL || (td->td_pflags2 & TDP2_DQ_NORESOLVE) != 0)
 		return (0);
 	dr = atomic_load_ptr(&td->td_proc->p_pd->pd_dqres);

@@ -71,7 +71,8 @@ int	dq_set_queue_depth(int q, uint32_t depth);
 /*
  * Set and clear queue flags (DQ_QF_*, disjoint); *oldp, unless NULL,
  * receives the flags from before.  DQ_QF_INTR: the requesters' lookups
- * end on a signal (dq(4) "Waiting, deadlines and interruption").
+ * end on a signal; DQ_QF_NODEADLINE: they wait with no deadline (dq(4)
+ * "Waiting, deadlines and interruption").
  */
 int	dq_queue_set_flags(int q, uint32_t set, uint32_t clear, uint32_t *oldp);
 
@@ -392,6 +393,13 @@ int	dq_reply_resolve_swap(int q, uint64_t id, int fd, uint32_t flags);
  * dq_reply_resolve_real(): the name is the real absolute normalized path
  * (never under STRICTREL, BENEATH, RINROOT, NOSYMLINKS, NOMAGICLINKS or
  * NOXDEV, nor for rename and link); the lookup continues there.
+ * dq_reply_resolve_realp(): the same for a restricted lookup from a
+ * served start (drs_accept has DQ_RACCEPT(DQ_RESOLVE_REALP)): ident is the
+ * result's presented identity, its di_path the view path, which the
+ * kernel checks is under the start (and, under NOXDEV, ident's device is
+ * the start's) before it walks realpath.  The kernel never checks realpath
+ * against the start: keeping the real walk inside the view is the
+ * controller's mapping (dq(4), Served answers).
  *
  * READDIR: dq_event_readdir() returns the body (drd_cookie, drd_len);
  * dq_dirent_add() appends a struct dirent record to a buffer;
@@ -408,6 +416,8 @@ int	dq_reply_resolve_fd_symlink(int q, uint64_t id,
 	    const struct dq_ident_file *ident, const struct dq_policy *pol,
 	    const char *target, uint64_t *objectp, int32_t *reasonp);
 int	dq_reply_resolve_real(int q, uint64_t id, const char *path);
+int	dq_reply_resolve_realp(int q, uint64_t id,
+	    const struct dq_ident_file *ident, const char *realpath);
 int	dq_event_readdir(const struct dq_event *ev,
 	    const struct dq_readdir_body **body);
 int	dq_dirent_add(void *buf, size_t cap, size_t *lenp, uint64_t fileno,

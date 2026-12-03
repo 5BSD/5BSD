@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 30, 2026
+.Dd December 4, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -53,6 +53,7 @@
 .Nm dq_ident_from_lstat ,
 .Nm dq_reply_resolve_fd_symlink ,
 .Nm dq_reply_resolve_real ,
+.Nm dq_reply_resolve_realp ,
 .Nm dq_reply_resolve_swap ,
 .Nm dq_event_readdir ,
 .Nm dq_dirent_add ,
@@ -256,6 +257,11 @@ DescriptorQueue controller library
 .Fc
 .Ft int
 .Fn dq_reply_resolve_real "int q" "uint64_t id" "const char *path"
+.Ft int
+.Fo dq_reply_resolve_realp
+.Fa "int q" "uint64_t id" "const struct dq_ident_file *ident"
+.Fa "const char *realpath"
+.Fc
 .Ft int
 .Fn dq_reply_resolve_swap "int q" "uint64_t id" "int fd" "uint32_t flags"
 .Ft int
@@ -516,6 +522,17 @@ makes the attached processes' own lookups end on a signal, as on an NFS
 .Cm intr
 mount; without it they wait as a local file system's lookups do
 .Pq Xr dq 4 , Sx Waiting, deadlines and interruption .
+.Dv DQ_QF_NODEADLINE
+makes those lookups wait with no deadline instead of
+.Va kern.dq.default_deadline_ms ,
+as on an NFS hard mount: the wait ends on the answer,
+.Dv SIGKILL ,
+the requester's exit or the queue's death, and, with
+.Dv DQ_QF_INTR ,
+on a caught signal.
+A lookup made while the kernel holds a lock, a kernel consumer's and a
+kernel lookup keep
+.Va kern.dq.kernel_deadline_ms .
 The data and attribute waits of an object take the same choice from
 .Dv DQ_PF_INTR
 in its policy's
@@ -1526,6 +1543,53 @@ open or an operation that does not follow the link.
 answers that the name is the real absolute normalized
 .Fa path ;
 the lookup continues there.
+.Fn dq_reply_resolve_realp
+answers the same for a restricted lookup from a served start, one whose
+event accepts
+.Dv DQ_RESOLVE_REALP
+(capability mode, a rights-limited or
+.Dv O_RESOLVE_BENEATH
+start, or the Linux
+.Fn openat2
+resolve flags):
+.Fa ident
+is the result's presented identity, its
+.Va di_path
+the name in the presented tree, and
+.Fa realpath
+the real absolute normalized path.
+The kernel checks that
+.Va di_path
+is at or under the start's presented path
+.Pq Er ENOTCAPABLE
+and, under
+.Dv DQ_RF_NOXDEV ,
+that
+.Fa ident
+is on the start's file system
+.Pq Er EXDEV ,
+before it walks
+.Fa realpath ;
+the result carries the start's rights.
+.Fa ident
+serves only those checks: its link count and type are not checked and it
+enters no identity index.
+The kernel never checks
+.Fa realpath
+against the start: the controller's mapping alone keeps the real walk
+inside what the view presents, and the program opens whatever
+.Fa realpath
+names with its own credential.
+That trust is bounded by
+.Dv PRIV_DRIVER
+on the device and
+.Fn p_candebug
+over the attached process
+.Pq Xr dq 4 , Sx Served answers .
+Every symbolic link that walk meets is posted again with
+.Dv DQ_RF_RESTRICTED_RESTART
+and the original start
+.Pq Xr dq 4 , Sx Served answers .
 .Pp
 .Fn dq_reply_resolve_swap
 answers an open that accepts
