@@ -712,20 +712,22 @@ dq_file_knote(struct dq_object *o, long hint)
 }
 
 /*
- * Reply generations (C10's rule, review 2 and the bad-fix audit).  Every
- * reply to an object's event is numbered under q_mtx in the order the
- * controller answered (ev_agen, from o_agen), and each presented
- * attribute remembers the generation it was last set from (o_gen[]).  A
- * value from a reply is applied only when its generation is newer, so
- * replies applied in the order their requesters wake, not the order they
- * were answered, never put an older value over a newer one, while a newer
- * one replaces whatever is presented: a smaller size after another party
- * truncated the backing file, a modification time of now after
- * futimens(2) set it in the future.  A change the kernel applies from a
- * SETATTR reply follows the same rule with that reply's generation;
- * SETIDENT and a GETATTR answer set every attribute from the newest
- * generation so far.  Generation 0 is the kernel's own (no reply): it
- * stamps unconditionally and records nothing.
+ * Answer numbers (C10; review 2, review 3 and the bad-fix audit).  Every
+ * answer that sets an identity's presented attributes is numbered under
+ * q_mtx from its queue's q_agen, in the order the controller gave it: a
+ * reply (ev_agen, at DQ_IOC_REPLY), SETIDENT, and the mint or RESOLVE FD
+ * answer that created the object (dq_object_link_locked).  Each presented
+ * attribute remembers the number it was last set from (o_gen[]).  A value
+ * is applied only when its number is newer, so answers applied in the order
+ * their requesters wake, not the order they were given, never put an older
+ * value over a newer one, while a newer one replaces whatever is presented:
+ * a smaller size after another party truncated the backing file, a
+ * modification time of now after futimens(2) set it in the future.  The
+ * numbering is per queue, so the objects of one identity share it and an
+ * answer applied to the whole identity group (dq_object_ident_apply) is
+ * ordered the same way on each of them.  Number 0 is the kernel's own, for
+ * a read served from the pages, which had no answer: it records nothing,
+ * and its stamp only ever moves the time forward (R5-L3).
  */
 bool
 dq_object_gen_newer(struct dq_object *o, int field, uint64_t agen)
@@ -743,43 +745,9 @@ dq_object_gen_newer(struct dq_object *o, int field, uint64_t agen)
 }
 
 /*
- * D195's implied set-id clearing (o_mtx held) is relative, as ffs_write and
- * ufs_chown clear the bits in the inode: it applies to the mode as it is
- * unless a newer mode was set, and records no number of the mode, so an
- * older mode (a chmod answered before it, applied after it) is not lost
- * and is cleared in turn (dq_object_mode_set).  The mode then ends as the
- * real file's whichever order the requesters apply the answers in.
- */
-void
-dq_object_mode_clear_setid(struct dq_object *o, uint64_t agen)
-{
-
-	DQO_LOCK_ASSERT(o);
-	if (agen != 0 && agen <= o->o_gen[DQ_GEN_MODE])
-		return;
-	o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
-	if (agen > o->o_clrgen)
-		o->o_clrgen = agen;
-}
-
-/* An absolute mode by the number rule, then a newer clearing's effect. */
-bool
-dq_object_mode_set(struct dq_object *o, uint32_t mode, uint64_t agen)
-{
-
-	DQO_LOCK_ASSERT(o);
-	if (!dq_object_gen_newer(o, DQ_GEN_MODE, agen))
-		return (false);
-	o->o_ident.di_mode = mode;
-	if (o->o_clrgen > agen)
-		o->o_ident.di_mode &= ~(S_ISUID | S_ISGID);
-	return (true);
-}
-
-/*
  * A reply's post-operation block, copied to *pa (unaligned after a READ's
  * data): whether it is well formed for op, its size no smaller than
- * minsize.  dq_object_postop ignores a block that is not.
+ * minsize.  dq_object_postop_fill ignores a block that is not.
  */
 static bool
 dq_postop_block(const struct dq_data *reply, uint32_t op, uint64_t minsize,
@@ -801,8 +769,9 @@ dq_postop_block(const struct dq_data *reply, uint32_t op, uint64_t minsize,
 }
 
 /*
- * A size the controller's post-operation attributes report (o_mtx held),
- * by the generation rule.  Returns whether the pager's size must follow
+ * An absolute size (a post-operation block, a GETATTR answer, SETIDENT, a
+ * SETATTR of the size), by the number rule (o_mtx held).  Returns whether
+ * the presented size changed; the pager's size must then follow
  * (dq_object_sync_vmsize, with no dq lock).
  */
 bool
@@ -818,8 +787,8 @@ dq_object_postop_size(struct dq_object *o, uint64_t size, uint64_t agen)
 	 * larger size cannot bring the size below that proof: the proof was
 	 * answered later, so the file was at least that large then (review
 	 * 2 #7).  The first proof newer than this reply has the largest end
-	 * of all newer ones (o_proofs: ends fall as generations rise).  A
-	 * reply newer than every proof can (another party truncated it).
+	 * of all newer ones (o_proofs: ends fall as numbers rise).  A reply
+	 * newer than every proof can (another party truncated it).
 	 */
 	TAILQ_FOREACH(sp, &o->o_proofs, sp_link) {
 		if (sp->sp_gen > agen) {
@@ -835,8 +804,11 @@ dq_object_postop_size(struct dq_object *o, uint64_t size, uint64_t agen)
 }
 
 /*
- * The size's generation moved to gen (o_mtx held): no reply older than it
- * is applied any more, so the proofs at or below it are dropped.
+ * The proofs at or below gen are dropped (o_mtx held): the size's number
+ * moved past them, so no reply that old is applied any more, or gen is
+ * below the queue's low-water mark (dq_agen_done), so every reply that old
+ * has been applied and none is left for them to hold up (C10; issue
+ * 2026-11-20-dq-size-proof-staircase-unbounded).
  */
 void
 dq_object_proofs_prune(struct dq_object *o, uint64_t gen)
@@ -852,18 +824,19 @@ dq_object_proofs_prune(struct dq_object *o, uint64_t gen)
 
 /*
  * The size a write or an allocation proves (its end), with its reply's
- * generation (o_mtx held): it grows the size unless a newer reply set
- * it, and is kept as a floor that older replies' sizes cannot go below
- * (review 3: one floor is not enough; after A (gen 5, end 8192) and C
- * (gen 7, end 10), B (gen 4, size 4096) must still not go below 8192).
- * The proofs form a staircase: a proof no newer and no larger than
- * another is dropped.  It does not set the size's generation: the proof
- * is only a lower bound, and an older reply may report a larger size.
- * *spare is the caller's entry, allocated with no lock held; it is taken
- * (set to NULL) when kept.  The proof is kept even when the reply carries
- * a size block of its own: that block is applied later (dq_object_postop),
- * and until then an older reply's size must not go below the proof; the
- * block's own generation then prunes it.  Returns whether the size grew.
+ * number (o_mtx held): it grows the size unless a newer answer set it, and
+ * is kept as a floor that older replies' sizes cannot go below (review 3:
+ * one floor is not enough; after A (number 5, end 8192) and C (number 7,
+ * end 10), B (number 4, size 4096) must still not go below 8192).  The
+ * proofs form a staircase: a proof no newer and no larger than another is
+ * dropped.  It does not set the size's number: the proof is only a lower
+ * bound, and an older reply may report a larger size.  *spare is the
+ * caller's entry, allocated with no lock held; it is taken (set to NULL)
+ * when kept.  The proof is kept even when the reply carries a size block
+ * of its own, which is applied after it in the same answer; the block's
+ * number then prunes it.  The staircase is bounded by the numbered replies
+ * still to be applied: dq_agen_done's low-water mark prunes the rest.
+ * Returns whether the size grew.
  */
 bool
 dq_object_size_proven(struct dq_object *o, uint64_t end, uint64_t agen,
@@ -902,43 +875,377 @@ dominated:
 	return (true);
 }
 
-/* One time of a block or a stamp, by the generation rule. */
-static void
-dq_object_postop_time(struct dq_object *o, struct dq_timespec *cur,
-    const struct dq_timespec *ts, int field, uint64_t agen)
+static int
+dq_ts_cmp(const struct dq_timespec *a, const struct dq_timespec *b)
 {
 
+	if (a->tv_sec != b->tv_sec)
+		return (a->tv_sec < b->tv_sec ? -1 : 1);
+	if (a->tv_nsec != b->tv_nsec)
+		return (a->tv_nsec < b->tv_nsec ? -1 : 1);
+	return (0);
+}
+
+/*
+ * One time of an answer.  An absolute value or a numbered stamp follows the
+ * number rule; a stamp with no number (a read served from the pages) only
+ * moves the time forward, so it never takes back a newer answer's time.
+ */
+static bool
+dq_apply_time(struct dq_object *o, struct dq_timespec *cur,
+    const struct dq_timespec *ts, int field, uint64_t gen, bool stamp)
+{
+
+	if (gen == 0 && stamp) {
+		if (dq_ts_cmp(ts, cur) <= 0)
+			return (false);
+	} else if (!dq_object_gen_newer(o, field, gen))
+		return (false);
+	*cur = *ts;
+	return (true);
+}
+
+/*
+ * Apply an answer to one object (o_mtx held).  Returns DQ_AR_*: the
+ * presented size changed (and grew), an attribute was set.  *spare is the
+ * entry a DQ_AP_END proof may keep (dq_object_size_proven).
+ */
+static int
+dq_object_apply_locked(struct dq_object *o, const struct dq_apply *ap,
+    struct dq_sizeproof **spare)
+{
+	struct dq_ident_file *di;
+	const struct dq_ident_file *src;
+	uint64_t gen, old;
+	uint32_t all, set, st;
+	int r;
+
 	DQO_LOCK_ASSERT(o);
-	if (dq_object_gen_newer(o, field, agen))
-		*cur = *ts;
+	di = &o->o_ident;
+	gen = ap->ap_gen;
+	set = ap->ap_set;
+	st = ap->ap_stamp;
+	all = set | st;
+	r = 0;
+	old = di->di_size;
+	if ((set & DQ_AP_END) != 0)
+		(void)dq_object_size_proven(o, ap->ap_end, gen, spare);
+	if ((set & DQ_AP_SIZE) != 0)
+		(void)dq_object_postop_size(o, ap->ap_size, gen);
+	if (di->di_size != old)
+		r |= DQ_AR_SIZE | (di->di_size > old ? DQ_AR_GREW : 0);
+	if ((set & DQ_AP_BLOCKS) != 0 &&
+	    dq_object_gen_newer(o, DQ_GEN_BLOCKS, gen)) {
+		di->di_blocks = ap->ap_blocks;
+		r |= DQ_AR_ATTR;
+	}
+	if ((all & DQ_AP_ATIME) != 0 && dq_apply_time(o, &di->di_atime,
+	    &ap->ap_atime, DQ_GEN_ATIME, gen, (st & DQ_AP_ATIME) != 0))
+		r |= DQ_AR_ATTR;
+	if ((all & DQ_AP_MTIME) != 0 && dq_apply_time(o, &di->di_mtime,
+	    &ap->ap_mtime, DQ_GEN_MTIME, gen, (st & DQ_AP_MTIME) != 0))
+		r |= DQ_AR_ATTR;
+	if ((all & DQ_AP_CTIME) != 0 && dq_apply_time(o, &di->di_ctime,
+	    &ap->ap_ctime, DQ_GEN_CTIME, gen, (st & DQ_AP_CTIME) != 0))
+		r |= DQ_AR_ATTR;
+	if ((all & DQ_AP_BTIME) != 0 && dq_apply_time(o, &di->di_birthtime,
+	    &ap->ap_btime, DQ_GEN_BIRTHTIME, gen, (st & DQ_AP_BTIME) != 0))
+		r |= DQ_AR_ATTR;
+	if ((set & DQ_AP_MODE) != 0 &&
+	    dq_object_gen_newer(o, DQ_GEN_MODE, gen)) {
+		di->di_mode = (di->di_mode & S_IFMT) | (ap->ap_mode & ~S_IFMT);
+		/* A clearing answered after this mode still applies to it. */
+		if (o->o_clrgen > gen)
+			di->di_mode &= ~(S_ISUID | S_ISGID);
+		r |= DQ_AR_ATTR;
+	}
+	/*
+	 * D195's implied clearing is relative (ufs_chown, ffs_write): it
+	 * applies to the mode as it is when no newer mode was set, and
+	 * records no number of the mode, so an older absolute mode applied
+	 * after it is not lost; that one is cleared too (o_clrgen), as the
+	 * real file's mode ends whichever order the answers are applied in.
+	 */
+	if ((set & DQ_AP_CLRSETID) != 0 &&
+	    (gen == 0 || gen > o->o_gen[DQ_GEN_MODE])) {
+		di->di_mode &= ~(S_ISUID | S_ISGID);
+		if (gen > o->o_clrgen)
+			o->o_clrgen = gen;
+		r |= DQ_AR_ATTR;
+	}
+	if ((set & DQ_AP_UID) != 0 && dq_object_gen_newer(o, DQ_GEN_UID, gen)) {
+		di->di_uid = ap->ap_uid;
+		r |= DQ_AR_ATTR;
+	}
+	if ((set & DQ_AP_GID) != 0 && dq_object_gen_newer(o, DQ_GEN_GID, gen)) {
+		di->di_gid = ap->ap_gid;
+		r |= DQ_AR_ATTR;
+	}
+	if ((set & DQ_AP_FLAGS) != 0 &&
+	    dq_object_gen_newer(o, DQ_GEN_FLAGS, gen)) {
+		di->di_flags = ap->ap_fflags;
+		r |= DQ_AR_ATTR;
+	}
+	if ((set & DQ_AP_NLINK) != 0 &&
+	    dq_object_gen_newer(o, DQ_GEN_NLINK, gen)) {
+		di->di_nlink = ap->ap_nlink;
+		r |= DQ_AR_ATTR;
+	}
+	/*
+	 * The rest of a whole identity (a GETATTR answer, SETIDENT), one
+	 * group: an older answer applied after a newer one no longer brings
+	 * back the path or the file system it described (R5-L1).  di_dev is
+	 * fixed for the object's life (N3); di_ino is not (audit 1g), and it
+	 * moves the object in the identity index, which needs q_mtx: it is
+	 * applied by dq_object_ident_set before the walk (DQ_GEN_INO), never
+	 * here.
+	 */
+	if ((set & DQ_AP_OTHER) != 0 &&
+	    dq_object_gen_newer(o, DQ_GEN_OTHER, gen)) {
+		src = ap->ap_ident;
+		KASSERT(src->di_dev == di->di_dev,
+		    ("dq: object %p st_dev changed", o));
+		di->di_gen = src->di_gen;
+		di->di_filerev = src->di_filerev;
+		di->di_blksize = src->di_blksize;
+		di->di_rdev = src->di_rdev;
+		di->di_pathlen = src->di_pathlen;
+		memcpy(di->di_path, src->di_path, sizeof(di->di_path));
+		di->di_statfs = src->di_statfs;
+		di->di_pathconf = src->di_pathconf;
+		r |= DQ_AR_ATTR;
+	}
+	return (r);
+}
+
+/* The notes an applied answer raises on one object. */
+static long
+dq_apply_hint(const struct dq_apply *ap, int r)
+{
+	long hint;
+
+	hint = ap->ap_hint;
+	if (hint != 0 && (r & DQ_AR_GREW) != 0)
+		hint |= NOTE_EXTEND;
+	return (hint);
+}
+
+/*
+ * A read's walk (R5-M1): its atime moved the object's by at least the
+ * timestamp grain.  FreeBSD records no per-file-system granularity, so the
+ * grain is DQ_ATIME_GRAIN for every presentation; a coarser file system
+ * only walks more often.
+ */
+static bool
+dq_atime_moved(const struct dq_timespec *was, const struct dq_timespec *now)
+{
+	int64_t d;
+
+	d = now->tv_sec - was->tv_sec;
+	if (d < 0)
+		d = -d;
+	return (d > DQ_ATIME_GRAIN || (d == DQ_ATIME_GRAIN &&
+	    (now->tv_sec > was->tv_sec ? now->tv_nsec >= was->tv_nsec :
+	    was->tv_nsec >= now->tv_nsec)));
+}
+
+/* The probe's applied bits: 1, the size; 2, an attribute. */
+static inline int
+dq_apply_bits(int r)
+{
+
+	return (((r & DQ_AR_SIZE) != 0 ? 1 : 0) |
+	    ((r & DQ_AR_ATTR) != 0 ? 2 : 0));
+}
+
+/*
+ * Apply an answer to o and, when it walks, to every other object of its
+ * identity on the queue (C10, D243), so that all descriptors of one served
+ * file present one size, one set of attributes and one set of notes, and
+ * their resident pages carry the bytes a write wrote, as the descriptors of
+ * one vnode do.  No dq lock is held; it may sleep.
+ *
+ * o first, under its o_mtx: the size and attribute rules, then its notes
+ * (ap_hint unless DQ_APF_SIBNOTE, plus NOTE_EXTEND when the size grew).  The
+ * answer walks when DQ_APF_WALK and o_hassib; a read's atime walks only
+ * when it moved o's atime by the grain or a sibling has an EVFILT_VNODE
+ * knote (o_sibwatch, R5-M1).  The siblings are held (dq_object_group_hold),
+ * q_mtx is dropped, and each is applied in turn under its own o_mtx alone,
+ * never two at once: the same rules with the answer's number, so an older
+ * answer is skipped on every member alike; notes on the live ones with a
+ * descriptor; then, with no dq lock, its pager size follows and the written
+ * bytes go into its resident pages through a real VM reference
+ * (dq_object_vm_hold), which a closed-but-mapped sibling still has.
+ * Finally the waiter's numbered reply is done (ar), and the size proofs
+ * below the queue's low-water mark are dropped from every object touched.
+ * Returns o's DQ_AR_*.
+ */
+int
+dq_object_ident_apply(struct dq_object *o, const struct dq_apply *ap,
+    struct dq_agenrec *ar)
+{
+	struct dq_object *sib[DQ_APPLY_SIBS], **sibs, *s;
+	struct dq_timespec was;
+	struct dq_sizeproof *spare;
+	struct dq_queue *q;
+	vm_object_t obj;
+	uint64_t low;
+	u_int cap, i, n;
+	long hint;
+	int r, rs;
+	bool proofs, walk;
+
+	SDT_PROBE2(dq, , , ident__apply__start, o, ap->ap_gen);
+	q = o->o_queue;
+	spare = (ap->ap_set & DQ_AP_END) != 0 ?
+	    malloc(sizeof(*spare), M_DQ, M_WAITOK) : NULL;
+	DQO_LOCK(o);
+	was = o->o_ident.di_atime;
+	r = dq_object_apply_locked(o, ap, &spare);
+	proofs = !TAILQ_EMPTY(&o->o_proofs);
+	hint = dq_apply_hint(ap, r);
+	if (hint != 0 && (ap->ap_flags & DQ_APF_SIBNOTE) == 0)
+		dq_file_knote(o, hint);
+	walk = (ap->ap_flags & DQ_APF_WALK) != 0 && o->o_hassib;
+	if (walk && (ap->ap_flags & DQ_APF_READ) != 0)
+		walk = o->o_sibwatch || dq_atime_moved(&was,
+		    &o->o_ident.di_atime);
+	DQO_UNLOCK(o);
+	free(spare, M_DQ);	/* NULL when kept */
+	if ((r & DQ_AR_SIZE) != 0)
+		dq_object_sync_vmsize(o);	/* B10 */
+	SDT_PROBE4(dq, , , ident__apply, o, ap->ap_gen, dq_apply_bits(r), 0);
+
+	sibs = sib;
+	cap = nitems(sib);
+	n = 0;
+	if (walk) {
+		DQ_FI_COUNT(DQ_FI_IDENT_WALKS);
+		n = dq_object_group_hold(o, &sibs, &cap);
+	}
+	for (i = 0; i < n; i++) {
+		s = sibs[i];
+		spare = (ap->ap_set & DQ_AP_END) != 0 ?
+		    malloc(sizeof(*spare), M_DQ, M_WAITOK) : NULL;
+		DQO_LOCK(s);
+		rs = dq_object_apply_locked(s, ap, &spare);
+		hint = dq_apply_hint(ap, rs);
+		/* Recheck: a revoke or a last close may have come since. */
+		if (hint != 0 && s->o_state == DQ_OBJ_LIVE && !s->o_fdclosed &&
+		    !s->o_closing) {
+			dq_file_knote(s, hint);
+			SDT_PROBE3(dq, , , knote__identity, s, hint, n);
+		}
+		DQO_UNLOCK(s);
+		free(spare, M_DQ);
+		if ((rs & DQ_AR_SIZE) != 0)
+			dq_object_sync_vmsize(s);
+		if (ap->ap_data != NULL && dq_object_vm_hold(s, &obj)) {
+			dq_pager_write_resident_obj(obj, ap->ap_off,
+			    ap->ap_data, ap->ap_len);
+			dq_object_vm_drop(s, obj);
+		}
+		SDT_PROBE4(dq, , , ident__apply, s, ap->ap_gen,
+		    dq_apply_bits(rs), n);
+	}
+	if (ar != NULL && ar->ar_linked) {
+		low = dq_agen_done(q, ar);
+		if (proofs) {
+			DQO_LOCK(o);
+			dq_object_proofs_prune(o, low - 1);
+			DQO_UNLOCK(o);
+		}
+		for (i = 0; i < n; i++) {
+			DQO_LOCK(sibs[i]);
+			dq_object_proofs_prune(sibs[i], low - 1);
+			DQO_UNLOCK(sibs[i]);
+		}
+	}
+	for (i = 0; i < n; i++)
+		dq_object_rele(sibs[i]);
+	if (sibs != sib)
+		free(sibs, M_DQ);
+	return (r);
+}
+
+/*
+ * A whole identity (a GETATTR answer, SETIDENT) applied to o's group with
+ * its number gen: every field but the key, absolute (C10).
+ *
+ * The key first.  st_ino may change where the file system changes it (an
+ * msdosfs rename, fusefs; audit 1g) and follows the number rule
+ * (DQ_GEN_INO, audit fix review 1 F2): a newer one, or a newer answer for
+ * an object an answer took out of the index (o_unkeyed, A1), moves o in
+ * the index with its lock marks exchanged (dq_object_rekey_locked) before
+ * the walk, so the group the rest is applied to is the new key's.  Only o
+ * moves: the old key's other objects keep it until their own answer (one
+ * of them may be another file that took the old number).
+ */
+void
+dq_object_ident_set(struct dq_object *o, const struct dq_ident_file *di,
+    uint64_t gen, long hint, struct dq_agenrec *ar)
+{
+	struct dq_apply ap;
+	struct dq_queue *q;
+	bool rekey;
+
+	q = o->o_queue;
+	DQ_LOCK(q);
+	DQO_LOCK(o);
+	rekey = dq_object_gen_newer(o, DQ_GEN_INO, gen) &&
+	    (o->o_hashed ? o->o_hino != di->di_ino : o->o_unkeyed);
+	if (rekey)
+		o->o_ident.di_ino = di->di_ino;
+	DQO_UNLOCK(o);
+	if (rekey)
+		dq_object_rekey_locked(q, o, di);
+	DQ_UNLOCK(q);
+
+	bzero(&ap, sizeof(ap));
+	ap.ap_gen = gen;
+	ap.ap_set = DQ_AP_IDENT;
+	ap.ap_flags = DQ_APF_WALK;
+	ap.ap_hint = hint;
+	ap.ap_size = di->di_size;
+	ap.ap_blocks = di->di_blocks;
+	ap.ap_atime = di->di_atime;
+	ap.ap_mtime = di->di_mtime;
+	ap.ap_ctime = di->di_ctime;
+	ap.ap_btime = di->di_birthtime;
+	ap.ap_mode = di->di_mode;
+	ap.ap_uid = di->di_uid;
+	ap.ap_gid = di->di_gid;
+	ap.ap_fflags = di->di_flags;
+	ap.ap_nlink = di->di_nlink;
+	ap.ap_ident = di;
+	(void)dq_object_ident_apply(o, &ap, ar);
 }
 
 /*
  * The times (and the size and blocks) after a served operation (T-A02,
- * Q2): the controller's post-operation attributes when its reply carried
- * a valid block, else the kernel's stamp, as the file systems under
- * vn_write and vn_read stamp: mtime and ctime for an operation that
- * changed the file (op WRITE with done > 0 bytes, FALLOCATE, FSPACECTL,
- * SETATTR of the size), atime for every successful READ chunk, the one at
- * the end of the file included, unless the presented file system is
- * MNT_NOATIME or MNT_RDONLY (ffs_read, zfs_read).  DQ_PF_NO_STAMP leaves
- * the times to the controller.  A block that fails its checks (minsize:
- * the size the operation itself proves) is ignored and counted, never an
- * error: the operation has happened.  Each value of a block, and each
- * stamp, is applied by the generation rule above (agen: the reply's
- * generation, from dq_event_post_wait_agen; 0 for a read served from the
- * pages, which had no reply).  A deallocation changes no size
- * (vn_deallocate), so an FSPACECTL block's size is not applied.  No dq
- * lock is held.
+ * Q2), into *ap: the controller's post-operation attributes when its reply
+ * carried a valid block, else the kernel's stamp, as the file systems under
+ * vn_write and vn_read stamp: mtime and ctime for an operation that changed
+ * the file (op WRITE with done > 0 bytes, FALLOCATE, FSPACECTL, SETATTR of
+ * the size), atime for every successful READ chunk, the one at the end of
+ * the file included, unless the presented file system is MNT_NOATIME or
+ * MNT_RDONLY (ffs_read, zfs_read).  DQ_PF_NO_STAMP leaves the times to the
+ * controller.  A block that fails its checks (minsize: the size the
+ * operation itself proves) is ignored and counted, never an error: the
+ * operation has happened.  A deallocation changes no size (vn_deallocate),
+ * so an FSPACECTL block's size is not applied.  The caller applies *ap
+ * (dq_object_ident_apply) with the reply's number, 0 for a read served from
+ * the pages.  No dq lock is held.
  */
 void
-dq_object_postop(struct dq_object *o, uint32_t op, const struct dq_data *reply,
-    uint64_t minsize, size_t done, uint64_t agen)
+dq_object_postop_fill(struct dq_object *o, uint32_t op,
+    const struct dq_data *reply, uint64_t minsize, size_t done,
+    struct dq_apply *ap)
 {
 	struct dq_postop_attr pa;
 	struct dq_timespec ts;
 	struct timespec now;
-	bool block, resize, stamp;
+	bool block, nostamp, stamp;
 
 	block = reply != NULL && reply->dd_postop;
 #ifdef DQ_FAULT_INJECTION
@@ -950,48 +1257,51 @@ dq_object_postop(struct dq_object *o, uint32_t op, const struct dq_data *reply,
 		counter_u64_add(dq_postop_ignored, 1);
 		block = false;
 	}
-	resize = false;
-	DQO_LOCK(o);
 	if (block) {
-		if ((pa.dpa_valid & DQ_PA_SIZE) != 0 && op != DQ_OP_FSPACECTL)
-			resize = dq_object_postop_size(o, pa.dpa_size, agen);
-		if ((pa.dpa_valid & DQ_PA_MTIME) != 0)
-			dq_object_postop_time(o, &o->o_ident.di_mtime,
-			    &pa.dpa_mtime, DQ_GEN_MTIME, agen);
-		if ((pa.dpa_valid & DQ_PA_CTIME) != 0)
-			dq_object_postop_time(o, &o->o_ident.di_ctime,
-			    &pa.dpa_ctime, DQ_GEN_CTIME, agen);
-		if ((pa.dpa_valid & DQ_PA_ATIME) != 0)
-			dq_object_postop_time(o, &o->o_ident.di_atime,
-			    &pa.dpa_atime, DQ_GEN_ATIME, agen);
-		if ((pa.dpa_valid & DQ_PA_BLOCKS) != 0 &&
-		    dq_object_gen_newer(o, DQ_GEN_BLOCKS, agen))
-			o->o_ident.di_blocks = pa.dpa_blocks;
-		SDT_PROBE4(dq, , , postop__attr, o, op, pa.dpa_valid, 0);
-	} else if ((o->o_policy.dp_flags & DQ_PF_NO_STAMP) == 0) {
-		if (op == DQ_OP_READ)
-			stamp = (o->o_ident.di_statfs.ds_flags &
-			    (MNT_NOATIME | MNT_RDONLY)) == 0;
-		else
-			stamp = op != DQ_OP_WRITE || done > 0;
-		if (stamp) {
-			vfs_timestamp(&now);
-			ts.tv_sec = now.tv_sec;
-			ts.tv_nsec = now.tv_nsec;
-			if (op == DQ_OP_READ)
-				dq_object_postop_time(o, &o->o_ident.di_atime,
-				    &ts, DQ_GEN_ATIME, agen);
-			else {
-				dq_object_postop_time(o, &o->o_ident.di_mtime,
-				    &ts, DQ_GEN_MTIME, agen);
-				dq_object_postop_time(o, &o->o_ident.di_ctime,
-				    &ts, DQ_GEN_CTIME, agen);
-			}
+		if ((pa.dpa_valid & DQ_PA_SIZE) != 0 && op != DQ_OP_FSPACECTL) {
+			ap->ap_set |= DQ_AP_SIZE;
+			ap->ap_size = pa.dpa_size;
 		}
+		if ((pa.dpa_valid & DQ_PA_MTIME) != 0) {
+			ap->ap_set |= DQ_AP_MTIME;
+			ap->ap_mtime = pa.dpa_mtime;
+		}
+		if ((pa.dpa_valid & DQ_PA_CTIME) != 0) {
+			ap->ap_set |= DQ_AP_CTIME;
+			ap->ap_ctime = pa.dpa_ctime;
+		}
+		if ((pa.dpa_valid & DQ_PA_ATIME) != 0) {
+			ap->ap_set |= DQ_AP_ATIME;
+			ap->ap_atime = pa.dpa_atime;
+		}
+		if ((pa.dpa_valid & DQ_PA_BLOCKS) != 0) {
+			ap->ap_set |= DQ_AP_BLOCKS;
+			ap->ap_blocks = pa.dpa_blocks;
+		}
+		SDT_PROBE4(dq, , , postop__attr, o, op, pa.dpa_valid, 0);
+		return;
 	}
+	DQO_LOCK(o);
+	nostamp = (o->o_policy.dp_flags & DQ_PF_NO_STAMP) != 0;
+	if (op == DQ_OP_READ)
+		stamp = (o->o_ident.di_statfs.ds_flags &
+		    (MNT_NOATIME | MNT_RDONLY)) == 0;
+	else
+		stamp = op != DQ_OP_WRITE || done > 0;
 	DQO_UNLOCK(o);
-	if (resize)
-		dq_object_sync_vmsize(o);	/* B10 */
+	if (nostamp || !stamp)
+		return;
+	vfs_timestamp(&now);
+	ts.tv_sec = now.tv_sec;
+	ts.tv_nsec = now.tv_nsec;
+	if (op == DQ_OP_READ) {
+		ap->ap_stamp |= DQ_AP_ATIME;
+		ap->ap_atime = ts;
+	} else {
+		ap->ap_stamp |= DQ_AP_MTIME | DQ_AP_CTIME;
+		ap->ap_mtime = ts;
+		ap->ap_ctime = ts;
+	}
 }
 
 static inline struct dq_object *
@@ -1140,8 +1450,9 @@ dq_read_events(struct dq_object *o, struct uio *uio, struct thread *td)
 {
 	struct dq_read_body rb;
 	struct dq_data *reply;
+	struct dq_agenrec ar;
+	struct dq_apply ap;
 	size_t replylen, chunk;
-	uint64_t agen;
 	int error, rerror;
 
 	error = 0;
@@ -1155,7 +1466,7 @@ dq_read_events(struct dq_object *o, struct uio *uio, struct thread *td)
 		rb.dr_len = chunk;
 		rb.dr_pad0 = 0;
 		error = dq_event_post_wait_agen(o, DQ_OP_READ, &rb, sizeof(rb),
-		    td, 0, &reply, &rerror, &agen);
+		    td, 0, &reply, &rerror, &ar);
 		if (error != 0)
 			break;
 		if (rerror != 0) {
@@ -1166,9 +1477,21 @@ dq_read_events(struct dq_object *o, struct uio *uio, struct thread *td)
 		replylen = reply != NULL ? reply->dd_plen : 0;
 		if (replylen != 0)
 			error = uiomove(reply->dd_bytes, replylen, uio);
+		/*
+		 * The access time, to the identity's group when it moved by
+		 * the grain or a sibling watches, which then gets NOTE_READ
+		 * (dq_read raises the reader's own).
+		 */
+		bzero(&ap, sizeof(ap));
+		ap.ap_gen = ar.ar_gen;
+		ap.ap_flags = DQ_APF_WALK | DQ_APF_READ | DQ_APF_SIBNOTE;
+		ap.ap_hint = NOTE_READ;
 		if (error == 0)
-			dq_object_postop(o, DQ_OP_READ, reply, 0, replylen,
-			    agen);
+			dq_object_postop_fill(o, DQ_OP_READ, reply, 0,
+			    replylen, &ap);
+		else
+			ap.ap_flags = ap.ap_hint = 0;
+		(void)dq_object_ident_apply(o, &ap, &ar);
 		dq_reply_free(reply);
 		if (error != 0 || replylen < chunk)
 			break;	/* a short answer is the end of the file */
@@ -1242,6 +1565,7 @@ static int
 dq_read(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
     int flags, struct thread *td)
 {
+	struct dq_apply ap;
 	struct dq_object *o;
 	void *cookie;
 	off_t start, end;
@@ -1281,9 +1605,15 @@ dq_read(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 		 * No event carried the times: the kernel's stamp (T-A02),
 		 * for any read that asked for bytes, as ffs_read stamps.
 		 */
-		if (error == 0 && resid > 0)
-			dq_object_postop(o, DQ_OP_READ, NULL, 0,
-			    resid - uio->uio_resid, 0);
+		if (error == 0 && resid > 0) {
+			bzero(&ap, sizeof(ap));
+			ap.ap_flags = DQ_APF_WALK | DQ_APF_READ |
+			    DQ_APF_SIBNOTE;
+			ap.ap_hint = NOTE_READ;
+			dq_object_postop_fill(o, DQ_OP_READ, NULL, 0,
+			    resid - uio->uio_resid, &ap);
+			(void)dq_object_ident_apply(o, &ap, NULL);
+		}
 	} else
 		error = dq_read_events(o, uio, td);
 	rangelock_unlock(&o->o_rl, cookie);
@@ -1316,24 +1646,22 @@ static int
 dq_write(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
     int flags, struct thread *td)
 {
-	struct dq_sizeproof *spare;
 	struct dq_object *o;
 	struct dq_write_body *wb;
 	const struct dq_write_reply *wr;
 	struct dq_data *reply;
+	struct dq_agenrec ar;
+	struct dq_apply ap;
 	struct dq_uio_save us;
 	void *cookie;
 	ssize_t resid, resid_adj, done;
 	off_t start, lim, newend, woff;
 	size_t chunk, bodylen, written;
-	uint64_t agen;
 	uint32_t wflags;
-	long hint;
 	int error, rerror;
-	bool append, extended;
+	bool append;
 
 	o = dq_fp_object(fp);
-	extended = false;
 	error = dq_object_usable(o);
 	if (error != 0)
 		return (error);
@@ -1419,7 +1747,7 @@ dq_write(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 			break;
 		}
 		error = dq_event_post_wait_agen(o, DQ_OP_WRITE, wb, bodylen,
-		    td, 0, &reply, &rerror, &agen);
+		    td, 0, &reply, &rerror, &ar);
 		if (error != 0) {
 			free(wb, M_DQ);
 			break;
@@ -1441,7 +1769,6 @@ dq_write(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 		 */
 		dq_pager_write_resident(o, woff, (const char *)(wb + 1),
 		    written);
-		free(wb, M_DQ);
 
 		dq_uio_advance(uio, written);
 		/*
@@ -1455,29 +1782,27 @@ dq_write(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 			uio->uio_offset += written;
 		done += written;
 		newend = woff + written;
-		spare = malloc(sizeof(*spare), M_DQ, M_WAITOK);
-		DQO_LOCK(o);
-		hint = NOTE_WRITE;
 		/*
-		 * The size the write proves, unless a newer reply set the
-		 * size (another party may have truncated the file since).
+		 * The size the write proves, unless a newer answer set the
+		 * size (another party may have truncated the file since), the
+		 * times and the controller's size (T-A02, Q2), NOTE_WRITE
+		 * (+ NOTE_EXTEND); to the identity's whole group, whose
+		 * resident pages also take the bytes (C10, D243).  The body
+		 * is freed only after (R2-L5).
 		 */
-		if (dq_object_size_proven(o, (uint64_t)newend, agen,
-		    &spare)) {
-			hint |= NOTE_EXTEND;
-			extended = true;
-		}
-		if (written != 0)
-			dq_file_knote(o, hint);
-		DQO_UNLOCK(o);
-		free(spare, M_DQ);	/* NULL when kept */
-		if (extended) {
-			dq_object_sync_vmsize(o);	/* B10 */
-			extended = false;
-		}
-		/* The times, and the controller's size (T-A02, Q2). */
-		dq_object_postop(o, DQ_OP_WRITE, reply, newend, written,
-		    agen);
+		bzero(&ap, sizeof(ap));
+		ap.ap_gen = ar.ar_gen;
+		ap.ap_set = DQ_AP_END;
+		ap.ap_end = (uint64_t)newend;
+		ap.ap_flags = DQ_APF_WALK;
+		ap.ap_hint = written != 0 ? NOTE_WRITE : 0;
+		ap.ap_data = (const char *)(wb + 1);
+		ap.ap_off = woff;
+		ap.ap_len = written;
+		dq_object_postop_fill(o, DQ_OP_WRITE, reply, newend, written,
+		    &ap);
+		(void)dq_object_ident_apply(o, &ap, &ar);
+		free(wb, M_DQ);
 		dq_reply_free(reply);
 		if (written < chunk)
 			break;	/* a short write ends the call */
@@ -1509,44 +1834,57 @@ out_offset:
  * Attributes
  */
 
+/*
+ * Under DQ_EVENTS_GETATTR, the controller's identity before an answer that
+ * depends on it (fstat, and the size an lseek(SEEK_END), FIONREAD or a
+ * lock's SEEK_END reads, as a vnode's VOP_GETATTR gives the file's size
+ * now): a GETATTR whose answer is applied to the identity's group with its
+ * number (C10), so an answer older than a write's does not undo it (review
+ * 2 #6).  The reply path validated it against the kind.  0 without the
+ * event, or once revoked or the queue closed (the frozen identity answers).
+ */
 static int
-dq_stat(struct file *fp, struct stat *sb, struct ucred *active_cred)
+dq_ident_refresh(struct dq_object *o, struct thread *td)
 {
-	struct dq_object *o;
-	struct dq_ident_file *di;
 	struct dq_data *reply;
+	struct dq_agenrec ar;
 	bool event;
-	uint64_t agen;
 	int error, rerror;
 
-	o = dq_fp_object(fp);
 	DQO_LOCK(o);
 	event = (o->o_policy.dp_events & DQ_EVENTS_GETATTR) != 0 &&
 	    o->o_state == DQ_OBJ_LIVE &&
 	    (o->o_queue->q_flags & DQ_Q_CLOSING) == 0;
 	DQO_UNLOCK(o);
-	if (event) {
-		error = dq_event_post_wait_agen(o, DQ_OP_GETATTR, NULL, 0,
-		    curthread, 0, &reply, &rerror, &agen);
-		if (error != 0)
-			return (error);
-		if (rerror != 0) {
-			dq_reply_free(reply);
-			return (rerror);
-		}
-		/* A test holds this answer's apply behind a newer one's. */
-		DQ_FI_PAUSE(DQ_FI_GETATTR_APPLY, 1);
-		/*
-		 * The reply path validated it against the kind; the identity
-		 * index follows a changed (di_dev, di_ino).  Its size, block
-		 * count and times are applied by the generation rule with its
-		 * own reply's generation: an answer older than a write's block
-		 * does not undo it (review 2 #6).
-		 */
-		dq_object_set_ident_agen(o,
-		    (const struct dq_ident_file *)reply->dd_bytes, agen);
+	if (!event)
+		return (0);
+	error = dq_event_post_wait_agen(o, DQ_OP_GETATTR, NULL, 0, td, 0,
+	    &reply, &rerror, &ar);
+	if (error != 0)
+		return (error);
+	if (rerror != 0) {
 		dq_reply_free(reply);
+		return (rerror);
 	}
+	/* A test holds this answer's apply behind a newer one's. */
+	DQ_FI_PAUSE(DQ_FI_GETATTR_APPLY, 1);
+	dq_object_ident_set(o, (const struct dq_ident_file *)reply->dd_bytes,
+	    ar.ar_gen, 0, &ar);
+	dq_reply_free(reply);
+	return (0);
+}
+
+static int
+dq_stat(struct file *fp, struct stat *sb, struct ucred *active_cred)
+{
+	struct dq_object *o;
+	struct dq_ident_file *di;
+	int error;
+
+	o = dq_fp_object(fp);
+	error = dq_ident_refresh(o, curthread);
+	if (error != 0)
+		return (error);
 	/* After a revoke the frozen identity keeps answering (design 9). */
 	di = malloc(sizeof(*di), M_DQ, M_WAITOK);
 	DQO_LOCK(o);
@@ -1786,9 +2124,9 @@ dq_write_clear_setid(struct dq_object *o, struct ucred *cred,
 	struct dq_setattr_body sb;
 	struct dq_data *reply;
 	struct dq_queue *q;
-	struct dq_timespec ts;
+	struct dq_agenrec ar;
+	struct dq_apply ap;
 	struct timespec now;
-	uint64_t agen;
 	uint32_t mode;
 	int error, rerror;
 
@@ -1802,7 +2140,7 @@ dq_write_clear_setid(struct dq_object *o, struct ucred *cred,
 	sb.dsa_mask = DQ_SETATTR_MODE | DQ_SETATTR_F_IMPLIED;
 	sb.dsa_mode = mode & ALLPERMS & ~(S_ISUID | S_ISGID);
 	error = dq_event_post_wait_agen(o, DQ_OP_SETATTR, &sb, sizeof(sb), td,
-	    DQ_POST_UNINTR, &reply, &rerror, &agen);
+	    DQ_POST_UNINTR, &reply, &rerror, &ar);
 	if (error == 0) {
 		dq_reply_free(reply);
 		error = rerror;
@@ -1815,20 +2153,25 @@ dq_write_clear_setid(struct dq_object *o, struct ucred *cred,
 		SDT_PROBE3(dq, , , implied__setattr, q, o, error);
 		return;
 	}
-	vfs_timestamp(&now);
-	ts.tv_sec = now.tv_sec;
-	ts.tv_nsec = now.tv_nsec;
 	/*
 	 * Relative, as ffs_write clears the bits in the inode: a chmod
-	 * answered meanwhile keeps its other bits (review 2 finding 5).
+	 * answered meanwhile keeps its other bits (review 2 finding 5).  To
+	 * the identity's group (C10).
 	 */
+	bzero(&ap, sizeof(ap));
+	ap.ap_gen = ar.ar_gen;
+	ap.ap_set = DQ_AP_CLRSETID;
+	ap.ap_flags = DQ_APF_WALK;
+	ap.ap_hint = NOTE_ATTRIB;
 	DQO_LOCK(o);
-	dq_object_mode_clear_setid(o, agen);
-	if ((o->o_policy.dp_flags & DQ_PF_NO_STAMP) == 0)
-		dq_object_postop_time(o, &o->o_ident.di_ctime, &ts,
-		    DQ_GEN_CTIME, agen);
-	dq_file_knote(o, NOTE_ATTRIB);
+	if ((o->o_policy.dp_flags & DQ_PF_NO_STAMP) == 0) {
+		vfs_timestamp(&now);
+		ap.ap_stamp = DQ_AP_CTIME;
+		ap.ap_ctime.tv_sec = now.tv_sec;
+		ap.ap_ctime.tv_nsec = now.tv_nsec;
+	}
 	DQO_UNLOCK(o);
+	(void)dq_object_ident_apply(o, &ap, &ar);
 }
 
 /*
@@ -1844,9 +2187,10 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 {
 	struct dq_ident_file *di;
 	struct dq_data *reply;
+	struct dq_agenrec ar;
+	struct dq_apply ap;
 	struct dq_timespec ts;
 	struct timespec now;
-	uint64_t agen;
 	uint32_t mask;
 	int error, rerror;
 
@@ -1902,7 +2246,7 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 		sb->dsa_mode &= ALLPERMS;	/* as ufs_chmod applies it */
 
 	error = dq_event_post_wait_agen(o, DQ_OP_SETATTR, sb, sizeof(*sb), td,
-	    0, &reply, &rerror, &agen);
+	    0, &reply, &rerror, &ar);
 	if (error != 0)
 		return (error);
 	dq_reply_free(reply);
@@ -1912,65 +2256,76 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 	DQ_FI_PAUSE(DQ_FI_SETATTR_APPLY, 1);
 
 	/*
-	 * The size and the times by the generation rule, with this reply's
-	 * generation: a newer reply already applied keeps its values.
+	 * The requested fields by the number rule, each by its own number:
+	 * an older reply, applied after a newer GETATTR answer or chmod,
+	 * does not undo it, and an older chown is not lost to a newer chmod.
+	 * The size is absolute (a truncation older than a write's proof does
+	 * not undo the write, dq_object_postop_size).  To the identity's
+	 * whole group, with NOTE_ATTRIB (+ NOTE_EXTEND where it grew, the
+	 * vnode post hook's), and the pager sizes follow (C10, T-A29).
 	 */
-	vfs_timestamp(&now);
-	ts.tv_sec = now.tv_sec;
-	ts.tv_nsec = now.tv_nsec;
 	mask = sb->dsa_mask;
-	DQO_LOCK(o);
-	/*
-	 * The attributes by the same rule, each by its own generation: an
-	 * older reply, applied after a newer GETATTR answer or chmod, does
-	 * not undo it, and an older chown is not lost to a newer chmod.
-	 */
+	bzero(&ap, sizeof(ap));
+	ap.ap_gen = ar.ar_gen;
+	ap.ap_flags = DQ_APF_WALK;
+	ap.ap_hint = NOTE_ATTRIB;
 	if ((mask & DQ_SETATTR_MODE) != 0) {
 		/* D195's implied clearing is relative (ufs_chown). */
 		if ((mask & DQ_SETATTR_F_IMPLIED) != 0)
-			dq_object_mode_clear_setid(o, agen);
-		else
-			(void)dq_object_mode_set(o, (o->o_ident.di_mode &
-			    S_IFMT) | sb->dsa_mode, agen);
+			ap.ap_set |= DQ_AP_CLRSETID;
+		else {
+			ap.ap_set |= DQ_AP_MODE;
+			ap.ap_mode = sb->dsa_mode;
+		}
 	}
-	if ((mask & DQ_SETATTR_UID) != 0 &&
-	    dq_object_gen_newer(o, DQ_GEN_UID, agen))
-		o->o_ident.di_uid = sb->dsa_uid;
-	if ((mask & DQ_SETATTR_GID) != 0 &&
-	    dq_object_gen_newer(o, DQ_GEN_GID, agen))
-		o->o_ident.di_gid = sb->dsa_gid;
-	if ((mask & DQ_SETATTR_SIZE) != 0 &&
-	    dq_object_gen_newer(o, DQ_GEN_SIZE, agen))
-		o->o_ident.di_size = sb->dsa_size;
-	if ((mask & DQ_SETATTR_FLAGS) != 0 &&
-	    dq_object_gen_newer(o, DQ_GEN_FLAGS, agen))
-		o->o_ident.di_flags = sb->dsa_flags;
-	if ((mask & DQ_SETATTR_ATIME) != 0)
-		dq_object_postop_time(o, &o->o_ident.di_atime, &sb->dsa_atime,
-		    DQ_GEN_ATIME, agen);
-	if ((mask & DQ_SETATTR_MTIME) != 0)
-		dq_object_postop_time(o, &o->o_ident.di_mtime, &sb->dsa_mtime,
-		    DQ_GEN_MTIME, agen);
-	if ((mask & DQ_SETATTR_BIRTHTIME) != 0 &&
-	    dq_object_gen_newer(o, DQ_GEN_BIRTHTIME, agen))
-		o->o_ident.di_birthtime = sb->dsa_birthtime;
+	if ((mask & DQ_SETATTR_UID) != 0) {
+		ap.ap_set |= DQ_AP_UID;
+		ap.ap_uid = sb->dsa_uid;
+	}
+	if ((mask & DQ_SETATTR_GID) != 0) {
+		ap.ap_set |= DQ_AP_GID;
+		ap.ap_gid = sb->dsa_gid;
+	}
+	if ((mask & DQ_SETATTR_SIZE) != 0) {
+		ap.ap_set |= DQ_AP_SIZE;
+		ap.ap_size = sb->dsa_size;
+	}
+	if ((mask & DQ_SETATTR_FLAGS) != 0) {
+		ap.ap_set |= DQ_AP_FLAGS;
+		ap.ap_fflags = sb->dsa_flags;
+	}
+	if ((mask & DQ_SETATTR_ATIME) != 0) {
+		ap.ap_set |= DQ_AP_ATIME;
+		ap.ap_atime = sb->dsa_atime;
+	}
+	if ((mask & DQ_SETATTR_MTIME) != 0) {
+		ap.ap_set |= DQ_AP_MTIME;
+		ap.ap_mtime = sb->dsa_mtime;
+	}
+	if ((mask & DQ_SETATTR_BIRTHTIME) != 0) {
+		ap.ap_set |= DQ_AP_BTIME;
+		ap.ap_btime = sb->dsa_birthtime;
+	}
 	/*
 	 * The change time, and for a truncation the data's (ffs_truncate),
 	 * unless the controller keeps the times (DQ_PF_NO_STAMP, review 1
 	 * L4).
 	 */
+	DQO_LOCK(o);
 	if ((o->o_policy.dp_flags & DQ_PF_NO_STAMP) == 0) {
-		dq_object_postop_time(o, &o->o_ident.di_ctime, &ts,
-		    DQ_GEN_CTIME, agen);
+		vfs_timestamp(&now);
+		ts.tv_sec = now.tv_sec;
+		ts.tv_nsec = now.tv_nsec;
+		ap.ap_stamp |= DQ_AP_CTIME;
+		ap.ap_ctime = ts;
 		if ((mask & (DQ_SETATTR_SIZE | DQ_SETATTR_MTIME)) ==
-		    DQ_SETATTR_SIZE)
-			dq_object_postop_time(o, &o->o_ident.di_mtime, &ts,
-			    DQ_GEN_MTIME, agen);
+		    DQ_SETATTR_SIZE) {
+			ap.ap_stamp |= DQ_AP_MTIME;
+			ap.ap_mtime = ts;
+		}
 	}
-	dq_file_knote(o, NOTE_ATTRIB);
 	DQO_UNLOCK(o);
-	if ((mask & DQ_SETATTR_SIZE) != 0)
-		dq_object_sync_vmsize(o);	/* B10 */
+	(void)dq_object_ident_apply(o, &ap, &ar);
 	return (0);
 }
 
@@ -2113,13 +2468,13 @@ dq_setattr(struct file *fp, struct vattr *vap, struct ucred *active_cred,
 static int
 dq_fallocate(struct file *fp, off_t offset, off_t len, struct thread *td)
 {
-	struct dq_sizeproof *spare;
 	struct dq_object *o;
 	struct dq_fallocate_body fb;
 	struct dq_data *reply;
+	struct dq_agenrec ar;
+	struct dq_apply ap;
 	void *cookie;
-	uint64_t end, agen;
-	long hint;
+	uint64_t end;
 	int error, rerror;
 
 	o = dq_fp_object(fp);
@@ -2133,23 +2488,21 @@ dq_fallocate(struct file *fp, off_t offset, off_t len, struct thread *td)
 	fb.dfa_len = len;
 	cookie = rangelock_wlock(&o->o_rl, offset, offset + len);
 	error = dq_event_post_wait_agen(o, DQ_OP_FALLOCATE, &fb, sizeof(fb), td,
-	    0, &reply, &rerror, &agen);
+	    0, &reply, &rerror, &ar);
 	if (error == 0 && rerror != 0) {
 		dq_reply_free(reply);
 		error = rerror;
 	} else if (error == 0) {
+		/* As a write's: the end it proves, to the group (C10). */
 		end = (uint64_t)offset + (uint64_t)len;
-		spare = malloc(sizeof(*spare), M_DQ, M_WAITOK);
-		DQO_LOCK(o);
-		hint = NOTE_WRITE;
-		if (dq_object_size_proven(o, end, agen, &spare))
-			hint |= NOTE_EXTEND;
-		dq_file_knote(o, hint);
-		DQO_UNLOCK(o);
-		free(spare, M_DQ);	/* NULL when kept */
-		if ((hint & NOTE_EXTEND) != 0)
-			dq_object_sync_vmsize(o);	/* B10 */
-		dq_object_postop(o, DQ_OP_FALLOCATE, reply, end, 0, agen);
+		bzero(&ap, sizeof(ap));
+		ap.ap_gen = ar.ar_gen;
+		ap.ap_set = DQ_AP_END;
+		ap.ap_end = end;
+		ap.ap_flags = DQ_APF_WALK;
+		ap.ap_hint = NOTE_WRITE;
+		dq_object_postop_fill(o, DQ_OP_FALLOCATE, reply, end, 0, &ap);
+		(void)dq_object_ident_apply(o, &ap, &ar);
 		dq_reply_free(reply);
 	}
 	rangelock_unlock(&o->o_rl, cookie);
@@ -2164,8 +2517,9 @@ dq_fspacectl(struct file *fp, int cmd, off_t *offset, off_t *length,
 	struct dq_fspacectl_body sb;
 	const struct dq_fspacectl_reply *sr;
 	struct dq_data *reply;
+	struct dq_agenrec ar;
+	struct dq_apply ap;
 	void *cookie;
-	uint64_t agen;
 	int error, rerror;
 
 	o = dq_fp_object(fp);
@@ -2181,17 +2535,22 @@ dq_fspacectl(struct file *fp, int cmd, off_t *offset, off_t *length,
 	sb.dsc_len = *length;
 	cookie = rangelock_wlock(&o->o_rl, *offset, *offset + *length);
 	error = dq_event_post_wait_agen(o, DQ_OP_FSPACECTL, &sb, sizeof(sb), td,
-	    0, &reply, &rerror, &agen);
+	    0, &reply, &rerror, &ar);
 	if (error == 0 && rerror == 0) {
 		/* Validated by the reply path against the invariant. */
 		sr = (const struct dq_fspacectl_reply *)reply->dd_bytes;
 		*offset = sr->dscr_offset;
 		*length = sr->dscr_len;
-		DQO_LOCK(o);
-		dq_file_knote(o, NOTE_WRITE);	/* B7 */
-		DQO_UNLOCK(o);
-		/* A deallocation proves no size. */
-		dq_object_postop(o, DQ_OP_FSPACECTL, reply, 0, 0, agen);
+		/*
+		 * NOTE_WRITE (B7) and the times, to the group (C10); a
+		 * deallocation proves no size.
+		 */
+		bzero(&ap, sizeof(ap));
+		ap.ap_gen = ar.ar_gen;
+		ap.ap_flags = DQ_APF_WALK;
+		ap.ap_hint = NOTE_WRITE;
+		dq_object_postop_fill(o, DQ_OP_FSPACECTL, reply, 0, 0, &ap);
+		(void)dq_object_ident_apply(o, &ap, &ar);
 	}
 	if (error == 0) {
 		dq_reply_free(reply);
@@ -2338,6 +2697,10 @@ dq_advlock(struct file *fp, void *id, int op, struct flock *fl, int flags,
 		start = fl->l_start;
 		break;
 	case SEEK_END:
+		/* The end of the file as the controller has it now (C10). */
+		error = dq_ident_refresh(o, curthread);
+		if (error != 0)
+			return (error);
 		DQO_LOCK(o);
 		size = o->o_ident.di_size;
 		DQO_UNLOCK(o);
@@ -2537,6 +2900,12 @@ dq_ioctl(struct file *fp, u_long com, void *data, struct ucred *active_cred,
 	int error;
 
 	o = dq_fp_object(fp);
+	/* FIONREAD: the end of the file as the controller has it (C10). */
+	if (com == FIONREAD) {
+		error = dq_ident_refresh(o, td);
+		if (error != 0)
+			return (error);
+	}
 	DQO_LOCK(o);
 	size = o->o_ident.di_size;
 	event = o->o_policy.dp_ioctl == DQ_EVENT;
@@ -2578,6 +2947,9 @@ dq_kqdetach(struct knote *kn)
 	struct dq_object *o = kn->kn_hook;
 
 	knlist_remove(&o->o_sel.si_note, kn, 0);
+	/* A sibling's read raises NOTE_READ here no more (C10, R5-M2). */
+	if (kn->kn_filter == EVFILT_VNODE)
+		dq_object_vnknotes(o, -1);
 }
 
 static int
@@ -2660,6 +3032,9 @@ dq_kqfilter(struct file *fp, struct knote *kn)
 	}
 	kn->kn_hook = o;
 	knlist_add(&o->o_sel.si_note, kn, 0);
+	/* A sibling's read now raises NOTE_READ here (C10, R5-M2). */
+	if (kn->kn_filter == EVFILT_VNODE)
+		dq_object_vnknotes(o, 1);
 	return (0);
 }
 
@@ -2678,6 +3053,12 @@ dq_seek(struct file *fp, off_t offset, int whence, struct thread *td)
 			return (EOVERFLOW);
 		td->td_uretoff.tdu_off = foffset;
 		return (0);
+	}
+	/* The end of the file as the controller has it now (C10). */
+	if (whence == L_XTND) {
+		error = dq_ident_refresh(o, td);
+		if (error != 0)
+			return (error);
 	}
 	DQO_LOCK(o);
 	size = o->o_ident.di_size;

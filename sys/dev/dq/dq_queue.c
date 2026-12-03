@@ -110,6 +110,7 @@ dq_queue_create(struct thread *td, struct file *fp)
 	atomic_add_int(&td->td_proc->p_dqqueues, 1);
 	q->q_flags = DQ_Q_PINNED;
 	TAILQ_INIT(&q->q_pending);
+	TAILQ_INIT(&q->q_agenq);
 	RB_INIT(&q->q_inflight);
 	RB_INIT(&q->q_objects);
 	LIST_INIT(&q->q_observers);
@@ -435,6 +436,51 @@ dq_idbucket(struct dq_queue *q, uint64_t dev, uint64_t ino)
 	return (&q->q_idhash[h % DQ_IDHASH]);
 }
 
+#define	DQ_SIBLINGS_FOREACH(s, q, o)					\
+	LIST_FOREACH((s), dq_idbucket((q), (o)->o_hdev, (o)->o_hino),	\
+	    o_idlink)							\
+		if ((s)->o_hdev == (o)->o_hdev && (s)->o_hino == (o)->o_hino)
+
+/*
+ * The identity group's markers (C10), for every hashed member of (dev,
+ * ino): o_hassib, another member exists; o_sibwatch, another member has an
+ * EVFILT_VNODE knote.  Under q_mtx, each member's o_mtx in turn (both
+ * locks held to write, either to read).  Run at hash and unhash, and when
+ * a member's o_vnknotes crosses 0 (dq_object_vnknotes); hash and unhash are
+ * rare (mint, RESOLVE FD, retirement), so the walk is off the I/O path.
+ * A member's count changing between the two passes is followed by its own
+ * recompute.
+ */
+static void
+dq_object_group_recompute_locked(struct dq_queue *q, uint64_t dev,
+    uint64_t ino)
+{
+	struct dq_object *s;
+	u_int n, watched;
+	bool w;
+
+	DQ_LOCK_ASSERT(q);
+	n = watched = 0;
+	LIST_FOREACH(s, dq_idbucket(q, dev, ino), o_idlink) {
+		if (s->o_hdev != dev || s->o_hino != ino)
+			continue;
+		n++;
+		DQO_LOCK(s);
+		if (s->o_vnknotes > 0)
+			watched++;
+		DQO_UNLOCK(s);
+	}
+	LIST_FOREACH(s, dq_idbucket(q, dev, ino), o_idlink) {
+		if (s->o_hdev != dev || s->o_hino != ino)
+			continue;
+		DQO_LOCK(s);
+		w = s->o_vnknotes > 0;
+		s->o_hassib = n > 1;
+		s->o_sibwatch = watched > (w ? 1u : 0u);
+		DQO_UNLOCK(s);
+	}
+}
+
 static void
 dq_object_unhash_locked(struct dq_queue *q, struct dq_object *o)
 {
@@ -443,6 +489,11 @@ dq_object_unhash_locked(struct dq_queue *q, struct dq_object *o)
 	if (o->o_hashed) {
 		LIST_REMOVE(o, o_idlink);
 		o->o_hashed = false;
+		DQO_LOCK(o);
+		o->o_hassib = false;
+		o->o_sibwatch = false;
+		DQO_UNLOCK(o);
+		dq_object_group_recompute_locked(q, o->o_hdev, o->o_hino);
 	}
 }
 
@@ -457,12 +508,87 @@ dq_object_hash_locked(struct dq_queue *q, struct dq_object *o, uint64_t dev,
 	o->o_hino = ino;
 	LIST_INSERT_HEAD(dq_idbucket(q, dev, ino), o, o_idlink);
 	o->o_hashed = true;
+	dq_object_group_recompute_locked(q, dev, ino);
 }
 
-#define	DQ_SIBLINGS_FOREACH(s, q, o)					\
-	LIST_FOREACH((s), dq_idbucket((q), (o)->o_hdev, (o)->o_hino),	\
-	    o_idlink)							\
-		if ((s)->o_hdev == (o)->o_hdev && (s)->o_hino == (o)->o_hino)
+/*
+ * Hold the other objects of o's identity the group apply reaches: hashed,
+ * live, page service not stopped (revoked objects keep their frozen
+ * identity, R3-H2; o_closing ones serve no page).  Closed-but-mapped ones
+ * (o_fdclosed) are reached: their mappings take the size and the bytes.
+ * Counted under q_mtx, each state read under its o_mtx; the array grows
+ * until the count fits (R3-L3), and a heap array replaces *arrp.
+ */
+u_int
+dq_object_group_hold(struct dq_object *o, struct dq_object ***arrp,
+    u_int *capp)
+{
+	struct dq_object **arr, *s;
+	struct dq_queue *q;
+	u_int cap, i, n;
+	bool ok;
+
+	q = o->o_queue;
+	arr = *arrp;
+	cap = *capp;
+	for (;;) {
+		n = 0;
+		DQ_LOCK(q);
+		if (o->o_hashed) {
+			DQ_SIBLINGS_FOREACH(s, q, o) {
+				if (s == o)
+					continue;
+				DQO_LOCK(s);
+				ok = s->o_state == DQ_OBJ_LIVE && !s->o_closing;
+				DQO_UNLOCK(s);
+				if (!ok)
+					continue;
+				if (n < cap)
+					arr[n] = s;
+				n++;
+			}
+		}
+		if (n <= cap)
+			break;
+		DQ_UNLOCK(q);
+		if (arr != *arrp)
+			free(arr, M_DQ);
+		cap = n + 4;
+		arr = malloc(cap * sizeof(*arr), M_DQ, M_WAITOK);
+	}
+	for (i = 0; i < n; i++)
+		dq_object_hold(arr[i]);
+	DQ_UNLOCK(q);
+	*arrp = arr;
+	*capp = cap;
+	return (n);
+}
+
+/*
+ * An EVFILT_VNODE knote was attached to o (delta 1) or detached (-1):
+ * o_vnknotes under o_mtx, and the group's o_sibwatch recomputed when it
+ * crossed 0, under q_mtx (taken after o_mtx is dropped: q_mtx, then
+ * o_mtx).  No dq lock held.
+ */
+void
+dq_object_vnknotes(struct dq_object *o, int delta)
+{
+	struct dq_queue *q;
+	bool cross;
+
+	q = o->o_queue;
+	DQO_LOCK(o);
+	KASSERT(delta > 0 || o->o_vnknotes > 0, ("dq: o_vnknotes underflow"));
+	o->o_vnknotes += delta;
+	cross = o->o_vnknotes == (delta > 0 ? 1u : 0u);
+	DQO_UNLOCK(o);
+	if (!cross)
+		return;
+	DQ_LOCK(q);
+	if (o->o_hashed)
+		dq_object_group_recompute_locked(q, o->o_hdev, o->o_hino);
+	DQ_UNLOCK(q);
+}
 
 /*
  * A1 (rev 8 2.5): the identity index holds one file per (dev, ino, gen).
@@ -527,7 +653,7 @@ dq_ident_unkey_conflicts_locked(struct dq_queue *q,
  * left is neither a source nor a target (dq_object_mark_locked).  Under
  * q_mtx, without o_mtx; o_mtx of each object in turn.
  */
-static void
+void
 dq_object_rekey_locked(struct dq_queue *q, struct dq_object *o,
     const struct dq_ident_file *di)
 {
@@ -601,109 +727,6 @@ dq_getlk_conflicts(const struct dq_lock_body *lb, const struct dq_lock_reply *lr
 	aend = lb->dl_len == 0 ? OFF_MAX : lb->dl_start + lb->dl_len - 1;
 	bend = lr->dlr_len == 0 ? OFF_MAX : lr->dlr_start + lr->dlr_len - 1;
 	return (lb->dl_start <= bend && lr->dlr_start <= aend);
-}
-
-/*
- * Replace an object's identity (SETIDENT).  st_dev, st_gen and the file
- * system's id are fixed for its life (N3, dq_object_ident_check); st_ino
- * may change where the file system changes it (an msdosfs rename moves a
- * file's directory entry and with it its st_ino; fusefs takes it from each
- * attribute reply), and the object moves in the identity index with it.
- * hint, when non-zero, is raised on the object's knotes.
- */
-static void
-dq_object_set_ident_locked(struct dq_queue *q, struct dq_object *o,
-    const struct dq_ident_file *di, long hint)
-{
-	int i;
-
-	DQ_LOCK_ASSERT(q);
-	DQO_LOCK(o);
-	o->o_ident = *di;
-	/* Every attribute is now as of the newest reply so far. */
-	for (i = 0; i < DQ_GEN_N; i++)
-		o->o_gen[i] = o->o_agen;
-	dq_object_proofs_prune(o, o->o_agen);
-	if (hint != 0)
-		dq_file_knote(o, hint);
-	DQO_UNLOCK(o);
-	dq_object_rekey_locked(q, o, di);
-}
-
-/*
- * A GETATTR answer (agen: its reply's generation).  Its size, block count,
- * times and attributes (mode, owner, flags, link count, birth time)
- * follow the generation rule, so an answer older than a newer reply
- * already applied does not take them back (review 2 #6, review 3: an old
- * answer must not revert a chmod or chown), and so does st_ino with the
- * object's index key (audit fix review 1 F2: an answer from before an
- * msdosfs rename, applied after one from after it, must not move the
- * object back to a number the file system may give another file).  The
- * rest (dev, gen, path, statfs, pathconf) is the answer's.  SETIDENT, the
- * controller's own statement, sets everything
- * (dq_object_set_ident_locked).
- */
-void
-dq_object_set_ident_agen(struct dq_object *o, const struct dq_ident_file *di,
-    uint64_t agen)
-{
-	struct dq_timespec atime, ctime, mtime, btime;
-	struct dq_queue *q;
-	uint64_t blocks, ino, size;
-	uint32_t flags, gid, mode, nlink, uid;
-	bool newino;
-
-	q = o->o_queue;
-	DQ_LOCK(q);
-	DQO_LOCK(o);
-	size = o->o_ident.di_size;
-	blocks = o->o_ident.di_blocks;
-	atime = o->o_ident.di_atime;
-	mtime = o->o_ident.di_mtime;
-	ctime = o->o_ident.di_ctime;
-	btime = o->o_ident.di_birthtime;
-	mode = o->o_ident.di_mode;
-	uid = o->o_ident.di_uid;
-	gid = o->o_ident.di_gid;
-	flags = o->o_ident.di_flags;
-	nlink = o->o_ident.di_nlink;
-	ino = o->o_ident.di_ino;
-	o->o_ident = *di;
-	o->o_ident.di_size = size;
-	if (!dq_object_gen_newer(o, DQ_GEN_BLOCKS, agen))
-		o->o_ident.di_blocks = blocks;
-	if (!dq_object_gen_newer(o, DQ_GEN_MTIME, agen))
-		o->o_ident.di_mtime = mtime;
-	if (!dq_object_gen_newer(o, DQ_GEN_CTIME, agen))
-		o->o_ident.di_ctime = ctime;
-	if (!dq_object_gen_newer(o, DQ_GEN_ATIME, agen))
-		o->o_ident.di_atime = atime;
-	/*
-	 * Each by its own generation: an older chown and a newer chmod.  The
-	 * mode as an absolute one: a newer implied clearing still applies.
-	 */
-	o->o_ident.di_mode = mode;
-	(void)dq_object_mode_set(o, di->di_mode, agen);
-	if (!dq_object_gen_newer(o, DQ_GEN_UID, agen))
-		o->o_ident.di_uid = uid;
-	if (!dq_object_gen_newer(o, DQ_GEN_GID, agen))
-		o->o_ident.di_gid = gid;
-	if (!dq_object_gen_newer(o, DQ_GEN_FLAGS, agen))
-		o->o_ident.di_flags = flags;
-	if (!dq_object_gen_newer(o, DQ_GEN_NLINK, agen))
-		o->o_ident.di_nlink = nlink;
-	if (!dq_object_gen_newer(o, DQ_GEN_BIRTHTIME, agen))
-		o->o_ident.di_birthtime = btime;
-	newino = dq_object_gen_newer(o, DQ_GEN_INO, agen);
-	if (!newino)
-		o->o_ident.di_ino = ino;
-	(void)dq_object_postop_size(o, di->di_size, agen);
-	DQO_UNLOCK(o);
-	/* A newer st_ino (msdosfs rename, fusefs): re-indexed, as SETIDENT. */
-	if (newino)
-		dq_object_rekey_locked(q, o, di);
-	DQ_UNLOCK(q);
-	dq_object_sync_vmsize(o);	/* B10 */
 }
 
 /*
@@ -1892,15 +1915,14 @@ dq_wait_event(struct dq_queue *q, struct dq_event_k *ev, struct thread *td,
 
 /*
  * What a waited post's answer carries to its caller: the reply data (its
- * own reference), the controller's errno, an object event's reply
- * generation (dq_object_gen_newer), and for a RESOLVE an FD answer's
+ * own reference), the controller's errno, and for a RESOLVE an FD answer's
  * object and a SWAP answer's file, each moved out of the event under
- * q_mtx (D91: the state before the wake reason).
+ * q_mtx (D91: the state before the wake reason).  An object event's reply
+ * number goes to the waiter's dq_agenrec when the reply is accepted.
  */
 struct dq_post_answer {
 	struct dq_data	*pa_reply;
 	int		 pa_errno;
-	uint64_t	 pa_agen;
 	struct dq_object *pa_robj;
 	struct fdswap	 pa_rswap;
 };
@@ -2072,7 +2094,6 @@ dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
 	case DQ_EV_REPLIED:
 		pa->pa_reply = ev->ev_reply;	/* the reply's own reference */
 		pa->pa_errno = ev->ev_errno;
-		pa->pa_agen = ev->ev_agen;
 		pa->pa_robj = ev->ev_robj;
 		pa->pa_rswap = ev->ev_rswap;	/* SWAP: the reference moves */
 		ev->ev_reply = NULL;
@@ -2127,14 +2148,17 @@ dq_event_post_wait(struct dq_object *o, uint32_t op, const void *body,
 }
 
 /*
- * dq_event_post_wait, and the reply's generation in *agenp (0 when no
- * reply came): the order the replies reached the kernel (DQ_IOC_REPLY),
- * for dq_object_gen_newer.
+ * dq_event_post_wait for an answer the caller applies (C10): when it
+ * returns 0 with *errnop 0, *ar holds the reply's number (ar_gen), the
+ * order the replies reached the kernel (DQ_IOC_REPLY), and is on the
+ * queue's q_agenq until the caller is done with it (dq_agen_done, through
+ * dq_object_ident_apply); after an error or an errno answer it is not.
+ * ar is the caller's, on its stack.
  */
 int
 dq_event_post_wait_agen(struct dq_object *o, uint32_t op, const void *body,
     size_t bodylen, struct thread *td, int flags, struct dq_data **replyp,
-    int *errnop, uint64_t *agenp)
+    int *errnop, struct dq_agenrec *ar)
 {
 	struct dq_queue *q;
 	struct dq_event_k *ev;
@@ -2146,8 +2170,10 @@ dq_event_post_wait_agen(struct dq_object *o, uint32_t op, const void *body,
 	q = o->o_queue;
 	*replyp = NULL;
 	*errnop = 0;
-	if (agenp != NULL)
-		*agenp = 0;
+	if (ar != NULL) {
+		ar->ar_gen = 0;
+		ar->ar_linked = false;
+	}
 	lock = (flags & DQ_POST_LOCK) != 0;
 	fault = (flags & DQ_POST_FAULT) != 0;
 	KASSERT(!fault || (td == curthread && !lock),
@@ -2165,6 +2191,7 @@ dq_event_post_wait_agen(struct dq_object *o, uint32_t op, const void *body,
 
 	ev = dq_event_alloc(o, op, body, bodylen, td);
 	ev->ev_lock = lock;
+	ev->ev_agenrec = ar;
 	ev->ev_pagein = fault && op == DQ_OP_READ;
 	ev->ev_mutates = dq_op_mutates(op, body, bodylen);
 
@@ -2203,11 +2230,48 @@ dq_event_post_wait_agen(struct dq_object *o, uint32_t op, const void *body,
 			fdswap_release(&pa.pa_rswap, curthread);
 		*replyp = pa.pa_reply;
 		*errnop = pa.pa_errno;
-		if (agenp != NULL)
-			*agenp = pa.pa_agen;
 	}
+	if (ar != NULL && (error != 0 || *errnop != 0)) {
+		/*
+		 * The record lives on the caller's stack: off the event, so a
+		 * reply that comes after this wait gave up cannot reach it,
+		 * and off the list (an errno answer applies nothing).  After
+		 * a reply was taken nothing writes the event's record again.
+		 */
+		DQ_LOCK(q);
+		ev->ev_agenrec = NULL;
+		if (ar->ar_linked) {
+			TAILQ_REMOVE(&q->q_agenq, ar, ar_link);
+			ar->ar_linked = false;
+		}
+		DQ_UNLOCK(q);
+	} else if (ar != NULL)
+		ev->ev_agenrec = NULL;
 	dq_event_rele(ev);
 	return (error);
+}
+
+/*
+ * The caller has applied (or given up) the reply ar numbered: off the
+ * queue's q_agenq.  Returns the queue's low-water mark, the oldest number
+ * still to be applied (the next number when none is): a size proof below
+ * it holds up no reply any more (dq_object_ident_apply prunes them).
+ */
+uint64_t
+dq_agen_done(struct dq_queue *q, struct dq_agenrec *ar)
+{
+	struct dq_agenrec *first;
+	uint64_t low;
+
+	DQ_LOCK(q);
+	if (ar->ar_linked) {
+		TAILQ_REMOVE(&q->q_agenq, ar, ar_link);
+		ar->ar_linked = false;
+	}
+	first = TAILQ_FIRST(&q->q_agenq);
+	low = first != NULL ? first->ar_gen : q->q_agen + 1;
+	DQ_UNLOCK(q);
+	return (low);
 }
 
 /*
@@ -2643,8 +2707,18 @@ void
 dq_object_link_locked(struct dq_queue *q, struct dq_object *o)
 {
 	struct dq_object *s;
+	uint64_t gen;
+	int i;
 
 	DQ_LOCK_ASSERT(q);
+	/*
+	 * The creation's answer is numbered (C10): an answer the controller
+	 * gave before it, applied to the identity's group after it, does not
+	 * take back what the new object was created with.
+	 */
+	gen = ++q->q_agen;
+	for (i = 0; i < DQ_GEN_N; i++)
+		o->o_gen[i] = gen;
 	RB_INSERT(dq_object_tree, &q->q_objects, o);
 	/* A1: a stale object under this key leaves the index. */
 	dq_ident_unkey_conflicts_locked(q, &o->o_ident, o);
@@ -3110,9 +3184,19 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 	ev->ev_linked = false;
 	ev->ev_reply = dd;	/* the waiter takes this reference */
 	ev->ev_errno = rerrno;
-	/* The order the controller answered in (dq_object_gen_newer). */
-	if (o != NULL)
-		ev->ev_agen = ++o->o_agen;
+	/*
+	 * The order the controller answered in (dq_object_gen_newer), one
+	 * numbering per queue (C10); a waiter that applies the answer has
+	 * its record on q_agenq until it is done (dq_agen_done).
+	 */
+	if (o != NULL) {
+		ev->ev_agen = ++q->q_agen;
+		if (ev->ev_agenrec != NULL) {
+			ev->ev_agenrec->ar_gen = ev->ev_agen;
+			ev->ev_agenrec->ar_linked = true;
+			TAILQ_INSERT_TAIL(&q->q_agenq, ev->ev_agenrec, ar_link);
+		}
+	}
 	ev->ev_state = DQ_EV_REPLIED;
 	async = ev->ev_async != NULL;
 	if (async) {
@@ -3182,6 +3266,7 @@ int
 dq_queue_setident(struct dq_queue *q, struct dq_setident_args *args)
 {
 	struct dq_object key, *o;
+	uint64_t gen;
 	int error, reason;
 
 	if (args->dsi_version != DQ_API_VERSION || args->dsi_pad0 != 0)
@@ -3199,11 +3284,16 @@ dq_queue_setident(struct dq_queue *q, struct dq_setident_args *args)
 		DQ_UNLOCK(q);
 		return (error);
 	}
-	dq_object_set_ident_locked(q, o, &args->dsi_ident, NOTE_ATTRIB);
+	/*
+	 * Numbered here, where the queue accepts it, so it is ordered with
+	 * the replies in the controller's order (C10); applied to the
+	 * identity's group with no dq lock held, and the pager sizes follow
+	 * (B10).
+	 */
+	gen = ++q->q_agen;
 	dq_object_hold(o);
 	DQ_UNLOCK(q);
-	/* B10: the pager object's size follows, with no dq lock held. */
-	dq_object_sync_vmsize(o);
+	dq_object_ident_set(o, &args->dsi_ident, gen, NOTE_ATTRIB, NULL);
 	dq_object_rele(o);
 	return (0);
 }

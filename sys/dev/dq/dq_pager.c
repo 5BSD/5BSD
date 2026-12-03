@@ -850,13 +850,27 @@ dq_pager_write_resident(struct dq_object *o, off_t offset, const char *data,
     size_t len)
 {
 	vm_object_t obj;
+
+	obj = o->o_object;
+	if (obj == NULL)
+		return;
+	dq_pager_write_resident_obj(obj, offset, data, len);
+}
+
+/*
+ * The same into a VM object the caller holds a reference on: a sibling's,
+ * through dq_object_vm_hold, for an identity's group (C10).
+ */
+void
+dq_pager_write_resident_obj(vm_object_t obj, off_t offset, const char *data,
+    size_t len)
+{
 	vm_page_t m;
 	void *va;
 	off_t off, end;
 	size_t n, pgoff;
 
-	obj = o->o_object;
-	if (obj == NULL || len == 0)
+	if (len == 0)
 		return;
 	end = offset + (off_t)len;
 	VM_OBJECT_WLOCK(obj);
