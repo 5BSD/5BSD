@@ -15,12 +15,12 @@
  * unix socket is detached while rights are in flight (maybe_schedule_gc());
  * the cases detach one (kick()) after making a cycle.  Every wait is on an
  * event; no timeout but the test's own.
+ * The listener cycle has its own program (unix_gc_listener_test).
  */
 
 #include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
-#include <sys/un.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -247,42 +247,6 @@ ATF_TC_BODY(unix_rights_truncated_freed, tc)
 	close(s[1]);
 }
 
-/*
- * A listening socket carried only in the buffer of its own unaccepted
- * connection: connect, send the listener (and the client, which keeps the
- * connection alive) over the client into the pending server socket, close
- * all: unp_gc scans the accept queue (unp_gc_scan) and frees them.
- */
-ATF_TC_WITHOUT_HEAD(unix_listener_cycle_collected);
-ATF_TC_BODY(unix_listener_cycle_collected, tc)
-{
-	struct sockaddr_un sun;
-	int l, c, pp[2], fds[3];
-
-	memset(&sun, 0, sizeof(sun));
-	sun.sun_family = AF_UNIX;
-	strlcpy(sun.sun_path, "gc.sock", sizeof(sun.sun_path));
-	l = socket(PF_UNIX, SOCK_STREAM, 0);
-	ATF_REQUIRE(l >= 0);
-	ATF_REQUIRE(bind(l, (struct sockaddr *)&sun, SUN_LEN(&sun)) == 0);
-	ATF_REQUIRE(listen(l, 1) == 0);
-	c = socket(PF_UNIX, SOCK_STREAM, 0);
-	ATF_REQUIRE(c >= 0);
-	ATF_REQUIRE(connect(c, (struct sockaddr *)&sun, SUN_LEN(&sun)) == 0);
-	ATF_REQUIRE(pipe(pp) == 0);
-	fds[0] = l;
-	fds[1] = c;
-	fds[2] = pp[1];
-	send_rights(c, fds, 3);
-	close(pp[1]);
-	close(l);
-	close(c);
-	kick();
-	wait_eof(pp[0]);
-	close(pp[0]);
-	(void)unlink(sun.sun_path);
-}
-
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, unix_stream_cycle_collected);
@@ -291,6 +255,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, unix_reachable_kept);
 	ATF_TP_ADD_TC(tp, unix_dgram_peeked_cycle_collected);
 	ATF_TP_ADD_TC(tp, unix_rights_truncated_freed);
-	ATF_TP_ADD_TC(tp, unix_listener_cycle_collected);
 	return (atf_no_error());
 }

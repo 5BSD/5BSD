@@ -5705,8 +5705,12 @@ unp_gc_scan(struct unpcb *unp, void (*op)(struct filedescent **, int))
 		/*
 		 * Mark all sockets in our accept queue.
 		 */
-		TAILQ_FOREACH(soa, &so->sol_comp, so_list)
+		TAILQ_FOREACH(soa, &so->sol_comp, so_list) {
+			/* A listener's lock comes before its connections'. */
+			SOCK_LOCK(soa);
 			unp_scan_socket(soa, op);
+			SOCK_UNLOCK(soa);
+		}
 	} else {
 		/*
 		 * Mark all sockets we reference with RIGHTS.
@@ -5714,6 +5718,44 @@ unp_gc_scan(struct unpcb *unp, void (*op)(struct filedescent **, int))
 		unp_scan_socket(so, op);
 	}
 	SOCK_UNLOCK(so);
+}
+
+/*
+ * A dead listening socket: what its unaccepted connections' buffers carry
+ * goes, as a dead socket's own buffer does (the listener's own file can
+ * be there, as unp_gc_scan() found).  Its connections themselves go when
+ * the listener's last reference does.
+ */
+static void
+unp_gc_dispose_listener(struct socket *so)
+{
+	struct socket **v, *soa;
+	u_int cap, i, n;
+
+	v = NULL;
+	cap = 0;
+	for (;;) {
+		SOCK_LOCK(so);
+		if (so->sol_qlen <= cap)
+			break;
+		cap = so->sol_qlen;
+		SOCK_UNLOCK(so);
+		free(v, M_TEMP);
+		v = malloc(cap * sizeof(*v), M_TEMP, M_WAITOK);
+	}
+	n = 0;
+	TAILQ_FOREACH(soa, &so->sol_comp, so_list) {
+		MPASS(n < cap);
+		soref(soa);
+		v[n++] = soa;
+	}
+	SOCK_UNLOCK(so);
+	for (i = 0; i < n; i++) {
+		socantrcvmore(v[i]);
+		unp_dispose(v[i]);
+		sorele(v[i]);
+	}
+	free(v, M_TEMP);
 }
 
 static int unp_recycled;
@@ -5873,12 +5915,13 @@ unp_gc(__unused void *arg, int pending)
 		struct socket *so;
 
 		so = unref[i]->f_data;
+		CURVNET_SET(so->so_vnet);
 		if (!SOLISTENING(so)) {
-			CURVNET_SET(so->so_vnet);
 			socantrcvmore(so);
 			unp_dispose(so);
-			CURVNET_RESTORE();
-		}
+		} else
+			unp_gc_dispose_listener(so);
+		CURVNET_RESTORE();
 	}
 
 	/* Free the channel queues detached, then drop the pass's holds. */
