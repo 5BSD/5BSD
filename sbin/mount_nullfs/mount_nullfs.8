@@ -85,11 +85,12 @@ and extended attribute and ACL changes
 MAC label changes
 .Pq Xr mac 3
 are refused with
-.Er EOPNOTSUPP
-unless the layer is mounted
+.Er EROFS
+on a layer mounted
 .Cm multilabel ,
-as on any mount
-.Pq see Sx BUGS .
+and with
+.Er EOPNOTSUPP ,
+as on any mount, without it.
 Advisory locks taken through it
 .Pq Xr flock 2 , Xr fcntl 2
 are locks on the lower file unless it is mounted with
@@ -375,9 +376,3 @@ It was renamed to
 .Nm
 in
 .Fx 5.0 .
-.Sh BUGS
-A read-only layer mounted
-.Cm multilabel
-does not refuse MAC label changes
-.Pq Xr mac 3 :
-they are passed to the lower file system.
