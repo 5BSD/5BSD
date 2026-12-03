@@ -408,7 +408,8 @@ dqt_handle_record(struct dqt_ctl *c, const struct dq_event *ev,
 		if (o != NULL && o->serve_errno != 0)
 			pr->error = o->serve_errno;
 		else
-			pr->error = ev->de_op == DQ_OP_LOCK ? ENOLCK : EIO;
+			pr->error = ev->de_op != DQ_OP_LOCK ? EIO :
+			    o != NULL && o->grant_locks ? 0 : ENOLCK;
 		return (true);
 	}
 }

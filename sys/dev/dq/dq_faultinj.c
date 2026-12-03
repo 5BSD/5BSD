@@ -583,7 +583,8 @@ dq_faultinj_exec_commit_park(void)
  * which it copies the pages with the VM object unlocked
  * (debug.dq.async_post_copy_pause); and, for the reply generations, a
  * requester's SETATTR between its reply and its apply
- * (debug.dq.setattr_apply_pause), so a test can apply an older answer
+ * (debug.dq.setattr_apply_pause) or an fstat(2) GETATTR's
+ * (debug.dq.getattr_apply_pause), so a test can apply an older answer
  * after a newer one.  A write of a point (1 or 2, the
  * places dq_var.h names; 0 disarms) arms one pause: the next thread that
  * reaches that point parks there.  A write of struct
@@ -617,6 +618,7 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_DESTROY_ENDING] =	{ .fh_wmesg = "dqfide" },
 	[DQ_FI_ASYNC_POST_COPY] =	{ .fh_wmesg = "dqfiac" },
 	[DQ_FI_SETATTR_APPLY] =		{ .fh_wmesg = "dqfisa" },
+	[DQ_FI_GETATTR_APPLY] =		{ .fh_wmesg = "dqfiga" },
 };
 
 void
@@ -763,6 +765,8 @@ DQ_FAULTINJ_HOLD_SYSCTLS(async_post_copy_pause, DQ_FI_ASYNC_POST_COPY,
     "write-back post in its copy window");
 DQ_FAULTINJ_HOLD_SYSCTLS(setattr_apply_pause, DQ_FI_SETATTR_APPLY,
     "SETATTR between its reply and its apply");
+DQ_FAULTINJ_HOLD_SYSCTLS(getattr_apply_pause, DQ_FI_GETATTR_APPLY,
+    "GETATTR between its reply and its apply");
 
 /*
  * Counters of the deferred close (C9): destroy-task passes run, kicks the

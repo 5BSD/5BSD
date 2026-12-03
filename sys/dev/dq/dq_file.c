@@ -1531,6 +1531,8 @@ dq_stat(struct file *fp, struct stat *sb, struct ucred *active_cred)
 			dq_reply_free(reply);
 			return (rerror);
 		}
+		/* A test holds this answer's apply behind a newer one's. */
+		DQ_FI_PAUSE(DQ_FI_GETATTR_APPLY, 1);
 		/*
 		 * The reply path validated it against the kind; the identity
 		 * index follows a changed (di_dev, di_ino).  Its size, block

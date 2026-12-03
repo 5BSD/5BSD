@@ -146,6 +146,9 @@ TEST_METADATA.dq_lock_test+=	is_exclusive="true"
 # net.inet.tcp.udp_tunneling_port, traces with dtrace: run alone.
 TEST_METADATA.dq_socket_test+=	is_exclusive="true"
 TEST_METADATA.dq_served_test+=	is_exclusive="true"
+# msdosfs_stale_getattr_ino sets debug.dq.getattr_apply_pause, which parks
+# any fstat of a served file: run alone.
+TEST_METADATA.dq_identity_test+=	is_exclusive="true"
 # Changes the mode of /dev/dq and security.bsd.unprivileged_proc_debug,
 # creates jails: run alone.
 TEST_METADATA.dq_legitimacy_test+=	is_exclusive="true"
