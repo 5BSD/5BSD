@@ -58,6 +58,7 @@ ATF_TESTS_C+=	dq_execguard_test
 ATF_TESTS_C+=	dq_abi_test
 ATF_TESTS_C+=	dq_confine_pins_test
 ATF_TESTS_C+=	dq_realp_test
+ATF_TESTS_C+=	dq_jailscope_pins_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -107,6 +108,8 @@ LIBADD.dq_execguard_test+=	jail
 # confine CF0: the OES client of CF0-22.
 CFLAGS.dq_confine_pins_test+=	-I${SRCTOP}/lib/liboes
 LIBADD.dq_confine_pins_test+=	oes
+# jail_setv(3) and jail_getid(3) for the jail-supervision pins (S0).
+LIBADD.dq_jailscope_pins_test+=	jail
 
 # jail_setv(3) for the jailed rows; capability_service_connect(3) on a
 # device descriptor the caller did not open.
@@ -181,6 +184,9 @@ TEST_METADATA.dq_confine_pins_test+=	is_exclusive="true"
 # CF-K2: sets kern.dq.default_deadline_ms, mounts nullfs, traces with
 # ktrace(2): run alone.
 TEST_METADATA.dq_realp_test+=	is_exclusive="true"
+# dq jail supervision S0: creates jails, opens queues, counts kernel
+# functions with DTrace: run alone.
+TEST_METADATA.dq_jailscope_pins_test+=	is_exclusive="true"
 # Runs whole suites in a served root and in chroot(8): alone, with time.
 TEST_METADATA.dq_tree_suites_test+=	is_exclusive="true" timeout="7200"
 # Runs one served-root case 200 times beside CPU burners; only with
@@ -248,6 +254,12 @@ LIBADD.dq_confine_helper=	service
 CFLAGS.dq_confine_helper+=	-I${SRCTOP}/lib/libservice
 MAN.dq_confine_helper=
 BINDIR.dq_confine_helper=	${TESTSDIR}
+
+# dq_jailscope_pins_test's DTrace target (S0-J11, S0-J13).
+PROGS+=		dq_jailscope_helper
+SRCS.dq_jailscope_helper=	dq_jailscope_helper.c
+MAN.dq_jailscope_helper=
+BINDIR.dq_jailscope_helper=	${TESTSDIR}
 
 # dq_owner_test's exec'd image.
 PROGS+=		dq_owner_helper
