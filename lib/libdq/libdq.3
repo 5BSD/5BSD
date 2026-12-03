@@ -2174,6 +2174,16 @@ read-write where allowed, on which every kind is applied as an OFD lock
 .Pq Dv F_OFD_SETLK , F_OFD_GETLK :
 the backing file's lock table then decides between owners as it would
 between processes.
+A backing on a file system that takes no OFD locks (only ufs, tmpfs, ZFS
+and fusefs take them; msdosfs, nullfs and the NFS client do not, where
+.Xr fcntl 2
+locks work) has its owners' locks taken the same way on a stand-in file
+of its identity in a private directory under
+.Ev TMPDIR
+.Pq else Pa /tmp ,
+removed with the state: served owners conflict with each other as on the
+real file, but a process that locks the backing file directly does not
+see their locks, nor they its.
 A flock or OFD owner is an open file, so it is one object's
 .Pq Va de_object , dl_kind , dl_owner .
 A POSIX owner is a process, which holds one set of locks per file however

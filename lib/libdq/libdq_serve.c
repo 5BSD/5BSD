@@ -14,7 +14,8 @@
  * share lockf's table, a flock is a whole-file lock, and the owner of an
  * OFD lock is the open, so two requesters that conflict on the served file
  * conflict on the backing file and one requester's locks never conflict
- * with its own.
+ * with its own.  A backing whose file system takes no OFD locks (msdosfs,
+ * nullfs, NFS) has them taken on a stand-in file (dq_serve_open_lockfile).
  *
  * A POSIX owner is a process, and a process holds one set of POSIX locks
  * per file however many descriptors it has: its owner is shared by every
@@ -54,9 +55,12 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <paths.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -125,6 +129,13 @@ struct dq_serve_state {
 	LIST_HEAD(, dq_serve_wait) ss_waits;
 	int		 ss_nowners;
 	int		 ss_nwaits;
+	/*
+	 * Stand-in lock files for backings whose file system takes no OFD
+	 * locks (dq_serve_open_lockfile): a private directory, made on first
+	 * need, under ss_mtx.
+	 */
+	int		 ss_lockdir;	/* -1: none yet */
+	char		 ss_lockpath[PATH_MAX];
 };
 
 /*
@@ -382,6 +393,7 @@ dq_serve_state_create(void)
 	}
 	LIST_INIT(&st->ss_owners);
 	LIST_INIT(&st->ss_waits);
+	st->ss_lockdir = -1;
 	return (st);
 }
 
@@ -421,6 +433,9 @@ dq_serve_owner_close(struct dq_serve_state *st, struct dq_serve_owner *so)
 	free(so);
 }
 
+static void	dq_serve_lockdir_remove(struct dq_serve_state *st)
+		    __requires_exclusive(st->ss_mtx);
+
 void
 dq_serve_state_destroy(struct dq_serve_state *st)
 {
@@ -436,6 +451,7 @@ dq_serve_state_destroy(struct dq_serve_state *st)
 		pthread_cond_wait(&st->ss_cv, &st->ss_mtx);
 	LIST_FOREACH_SAFE(so, &st->ss_owners, so_link, sotmp)
 		dq_serve_owner_close(st, so);
+	dq_serve_lockdir_remove(st);
 	pthread_mutex_unlock(&st->ss_mtx);
 	(void)pthread_cond_destroy(&st->ss_cv);
 	(void)pthread_mutex_destroy(&st->ss_mtx);
@@ -522,6 +538,121 @@ dq_serve_open_backing(int backing)
 }
 
 /*
+ * Locks for a backing whose file system takes no OFD locks.  fcntl(2)'s
+ * OFD commands need VFCF_OFDLOCKS (ufs, tmpfs, ZFS, fusefs): on msdosfs,
+ * nullfs, the NFS client and others they are EOPNOTSUPP, while the served
+ * program's fcntl(2) and flock(2) locks work there on FreeBSD
+ * (vop_stdadvlock).  Such a backing's owners take their locks on a
+ * stand-in file instead, one per backing identity (st_dev, st_ino when the
+ * owner is made), in a private directory under $TMPDIR (else /tmp), whose
+ * file system must take OFD locks.  Served owners then conflict with each
+ * other as on the real file; a process that locks the backing file
+ * directly, outside the controller, does not see their locks, nor they its
+ * (libdq.3).  Where st_ino changes with a rename (msdosfs), owners made
+ * before and after it use different stand-ins, as their POSIX keys already
+ * differ.  The mutex is held.
+ */
+static int
+dq_serve_lockdir(struct dq_serve_state *st)
+{
+	const char *tmp;
+	size_t len;
+	int fd;
+
+	if (st->ss_lockdir != -1)
+		return (st->ss_lockdir);
+	tmp = issetugid() ? NULL : getenv("TMPDIR");
+	if (tmp == NULL || *tmp == '\0')
+		tmp = _PATH_TMP;
+	len = strlen(tmp);
+	if ((size_t)snprintf(st->ss_lockpath, sizeof(st->ss_lockpath),
+	    "%s%sdq_locks.XXXXXX", tmp, tmp[len - 1] == '/' ? "" : "/") >=
+	    sizeof(st->ss_lockpath)) {
+		st->ss_lockpath[0] = '\0';
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	if (mkdtemp(st->ss_lockpath) == NULL) {
+		st->ss_lockpath[0] = '\0';
+		return (-1);
+	}
+	fd = open(st->ss_lockpath, O_DIRECTORY | O_RDONLY | O_CLOEXEC |
+	    O_CLOFORK);
+	if (fd == -1) {
+		(void)rmdir(st->ss_lockpath);
+		st->ss_lockpath[0] = '\0';
+		return (-1);
+	}
+	st->ss_lockdir = fd;
+	return (fd);
+}
+
+/* The stand-ins go with the state; every owner is closed first. */
+static void
+dq_serve_lockdir_remove(struct dq_serve_state *st)
+{
+	struct dirent *de;
+	DIR *d;
+	int fd;
+
+	if (st->ss_lockdir == -1)
+		return;
+	fd = dup(st->ss_lockdir);
+	d = fd != -1 ? fdopendir(fd) : NULL;
+	if (d != NULL) {
+		while ((de = readdir(d)) != NULL) {
+			if (strcmp(de->d_name, ".") != 0 &&
+			    strcmp(de->d_name, "..") != 0)
+				(void)unlinkat(st->ss_lockdir, de->d_name, 0);
+		}
+		(void)closedir(d);
+	} else if (fd != -1)
+		(void)close(fd);
+	(void)close(st->ss_lockdir);
+	(void)rmdir(st->ss_lockpath);
+	st->ss_lockdir = -1;
+	st->ss_lockpath[0] = '\0';
+}
+
+/*
+ * The open an owner's locks are taken on: a new open of the backing file
+ * (dq_serve_open_backing), or of its stand-in when the backing's file
+ * system takes no OFD locks.  A stand-in is opened with the backing open's
+ * access mode, so a write lock still fails on a read-only one.  A failure
+ * to make the stand-in is ENOLCK.  The mutex is held.
+ */
+static int
+dq_serve_open_lockfile(struct dq_serve_state *st, int backing)
+{
+	struct flock probe;
+	struct stat sb;
+	char name[64];
+	int dfd, fd, flags, sfd;
+
+	fd = dq_serve_open_backing(backing);
+	if (fd == -1)
+		return (-1);
+	memset(&probe, 0, sizeof(probe));
+	probe.l_type = F_WRLCK;
+	probe.l_whence = SEEK_SET;
+	if (fcntl(fd, F_OFD_GETLK, &probe) == 0 || errno != EOPNOTSUPP)
+		return (fd);
+	sfd = -1;
+	flags = fcntl(fd, F_GETFL);
+	if (flags != -1 && fstat(fd, &sb) == 0 &&
+	    (dfd = dq_serve_lockdir(st)) != -1) {
+		(void)snprintf(name, sizeof(name), "%ju.%ju",
+		    (uintmax_t)sb.st_dev, (uintmax_t)sb.st_ino);
+		sfd = openat(dfd, name, (flags & O_ACCMODE) | O_CREAT |
+		    O_CLOEXEC | O_CLOFORK, 0600);
+	}
+	(void)close(fd);
+	if (sfd == -1)
+		errno = ENOLCK;
+	return (sfd);
+}
+
+/*
  * The owner's open, made on first use when create is set (SETLK and
  * SETLKW only; a GETLK or an UNLCK by an owner that holds nothing makes
  * none).  The mutex is held.
@@ -539,7 +670,7 @@ dq_serve_owner_get(struct dq_serve_state *st, int backing,
 	}
 	if (!create)
 		return (NULL);
-	fd = dq_serve_open_backing(backing);
+	fd = dq_serve_open_lockfile(st, backing);
 	if (fd == -1)
 		return (NULL);
 	so = calloc(1, sizeof(*so));
@@ -740,7 +871,8 @@ dq_serve_lock(int q, const struct dq_event *ev, const struct dq_lock_body *lb,
 		 * closed at once: a query creates no owner.
 		 */
 		so = dq_serve_owner_get(st, backing, &k, lb->dl_pid, false);
-		fd = so != NULL ? so->so_fd : dq_serve_open_backing(backing);
+		fd = so != NULL ? so->so_fd : dq_serve_open_lockfile(st,
+		    backing);
 		if (fd == -1) {
 			error = errno;
 			pthread_mutex_unlock(&st->ss_mtx);
