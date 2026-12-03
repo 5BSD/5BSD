@@ -23,6 +23,7 @@
 #include <sys/param.h>
 #include <sys/channel.h>
 #include <sys/event.h>
+#include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 
@@ -699,6 +700,139 @@ ATF_TC_BODY(gc_stress_cycles, tc)
 	close(K[1]);
 }
 
+/*
+ * 5.8b, S6 review F1: cycles that cross unix(4) and channels.  One
+ * collector sees both kinds of message; before it neither unp_gc nor the
+ * channel pass collected these (they time out on their EOF).
+ */
+static void
+send_scm(int s, const int *fds, int n)
+{
+	union {
+		struct cmsghdr	hdr;
+		char		buf[CMSG_SPACE(4 * sizeof(int))];
+	} c;
+	struct msghdr msg;
+	struct cmsghdr *cm;
+	struct iovec iov;
+	char b = 'u';
+
+	ATF_REQUIRE(n > 0 && n <= 4);
+	memset(&msg, 0, sizeof(msg));
+	memset(&c, 0, sizeof(c));
+	iov.iov_base = &b;
+	iov.iov_len = 1;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = c.buf;
+	msg.msg_controllen = CMSG_SPACE(n * sizeof(int));
+	cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	cm->cmsg_len = CMSG_LEN(n * sizeof(int));
+	memcpy(CMSG_DATA(cm), fds, n * sizeof(int));
+	ATF_REQUIRE_MSG(sendmsg(s, &msg, 0) == 1, "sendmsg: %s",
+	    strerror(errno));
+}
+
+/*
+ * The review's loop: A in s1's receive buffer (with a pipe's write end),
+ * s1 in A's channel queue; s0, s1, A, B closed.
+ */
+ATF_TC(gc_cross_unix_channel_cycle);
+ATF_TC_HEAD(gc_cross_unix_channel_cycle, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(gc_cross_unix_channel_cycle, tc)
+{
+	int s[2], P[2], pp[2], fds[2];
+
+	ATF_REQUIRE(socketpair(PF_UNIX, SOCK_STREAM, 0, s) == 0);
+	pair(P);
+	ATF_REQUIRE(pipe(pp) == 0);
+	fds[0] = P[0];
+	fds[1] = pp[1];
+	send_scm(s[0], fds, 2);
+	ATF_REQUIRE(send_fds(P[1], "s", &s[1], 1) == 0);
+	close(pp[1]);
+	close(s[0]);
+	close(s[1]);
+	close(P[0]);
+	close(P[1]);
+	wait_eof(pp[0]);
+	close(pp[0]);
+}
+
+/*
+ * The reverse crossing: a unix socket in a channel queue (with a pipe's
+ * write end), the channel end that owns that queue in the socket's peer's
+ * buffer.
+ */
+ATF_TC(gc_cross_channel_unix_cycle);
+ATF_TC_HEAD(gc_cross_channel_unix_cycle, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(gc_cross_channel_unix_cycle, tc)
+{
+	int s[2], P[2], pp[2], fds[2];
+
+	ATF_REQUIRE(socketpair(PF_UNIX, SOCK_DGRAM, 0, s) == 0);
+	pair(P);
+	ATF_REQUIRE(pipe(pp) == 0);
+	/* s[0] (with the pipe) waits in P[0]'s queue. */
+	fds[0] = s[0];
+	fds[1] = pp[1];
+	ATF_REQUIRE(send_fds(P[1], "s", fds, 2) == 0);
+	/* P[0] waits in s[0]'s buffer. */
+	send_scm(s[1], &P[0], 1);
+	close(pp[1]);
+	close(s[0]);
+	close(s[1]);
+	close(P[0]);
+	close(P[1]);
+	wait_eof(pp[0]);
+	close(pp[0]);
+}
+
+/*
+ * A mixed listener cycle: the channel listener rides in a unix buffer,
+ * that unix socket and the connection's client end in the listener's
+ * pending server end's queue.
+ */
+ATF_TC(gc_cross_listener_cycle);
+ATF_TC_HEAD(gc_cross_listener_cycle, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(gc_cross_listener_cycle, tc)
+{
+	int L[2], c, s[2], pp[2], fds[3];
+
+	ATF_REQUIRE(chan_listen(L, 0, 0, 1) == 0);
+	c = chan_connect(L[1], 0);
+	ATF_REQUIRE(c >= 0);
+	ATF_REQUIRE(socketpair(PF_UNIX, SOCK_STREAM, 0, s) == 0);
+	ATF_REQUIRE(pipe(pp) == 0);
+	/* The listener (and the pipe) in s[1]'s buffer. */
+	fds[0] = L[0];
+	fds[1] = pp[1];
+	send_scm(s[0], fds, 2);
+	/* s[1] and the client end in the pending server end's queue. */
+	fds[0] = s[1];
+	fds[1] = c;
+	ATF_REQUIRE(send_fds(c, "x", fds, 2) == 0);
+	close(pp[1]);
+	close(s[0]);
+	close(s[1]);
+	close(c);
+	close(L[0]);
+	close(L[1]);
+	wait_eof(pp[0]);
+	close(pp[0]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, gc_one_pair_two_messages);
@@ -711,5 +845,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, gc_listener_cycle);
 	ATF_TP_ADD_TC(tp, gc_listener_reachable_kept);
 	ATF_TP_ADD_TC(tp, gc_stress_cycles);
+	ATF_TP_ADD_TC(tp, gc_cross_unix_channel_cycle);
+	ATF_TP_ADD_TC(tp, gc_cross_channel_unix_cycle);
+	ATF_TP_ADD_TC(tp, gc_cross_listener_cycle);
 	return (atf_no_error());
 }

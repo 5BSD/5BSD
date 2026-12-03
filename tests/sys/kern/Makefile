@@ -22,6 +22,8 @@ ATF_TESTS_C+=	channel_test
 TEST_METADATA.channel_test+=	is_exclusive="true"
 ATF_TESTS_C+=	channel_gc_test
 TEST_METADATA.channel_gc_test+=	is_exclusive="true"
+ATF_TESTS_C+=	unix_gc_test
+TEST_METADATA.unix_gc_test+=	is_exclusive="true"
 ATF_TESTS_C+=	basic_signal
 .if ${MACHINE_ARCH} == "amd64"
 # Audit registration is global guest state.
