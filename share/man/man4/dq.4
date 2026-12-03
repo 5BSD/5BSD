@@ -1428,6 +1428,13 @@ holding POSIX locks while it has a descriptor (a spare
 .Dv DQ_OP_UNLOCK_ALL
 at its close), and its next identity (SETIDENT, a newer GETATTR answer)
 puts it back under its own key.
+The reverse holds too until then: a POSIX lock taken through it does not
+mark its real siblings, so their close does not release it, and its own
+opens and closes raise no
+.Dv NOTE_OPEN
+or
+.Dv NOTE_CLOSE
+on them.
 A new generation is another file, and an object no longer live (revoked)
 is not compared.
 An identity with
