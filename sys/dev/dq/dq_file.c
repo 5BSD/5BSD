@@ -1870,6 +1870,8 @@ dq_setattr_post(struct dq_object *o, struct dq_setattr_body *sb,
 	dq_reply_free(reply);
 	if (rerror != 0)
 		return (rerror);
+	/* A test holds this answer's apply behind a newer one's. */
+	DQ_FI_PAUSE(DQ_FI_SETATTR_APPLY, 1);
 
 	/*
 	 * The size and the times by the generation rule, with this reply's

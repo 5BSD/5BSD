@@ -289,6 +289,7 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
 #define	DQT_HOOK_DESTROY_PASS	"debug.dq.destroy_pass_pause"
 #define	DQT_HOOK_DESTROY_ENDING	"debug.dq.destroy_ending_pause"
 #define	DQT_HOOK_ASYNC_POST_COPY "debug.dq.async_post_copy_pause"
+#define	DQT_HOOK_SETATTR_APPLY	"debug.dq.setattr_apply_pause"
 void	dqt_hook_arm(const char *knob, u_int point);
 bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
 void	dqt_hook_release(const char *knob);

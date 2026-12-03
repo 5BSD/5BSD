@@ -958,14 +958,20 @@ bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
  *   DQ_FI_DESTROY_ENDING   a settled first-phase pass between its mode
  *                          decision and its detach section (point 1);
  *   DQ_FI_ASYNC_POST_COPY  a write-back post in its copy window, the VM
- *                          object unlocked (point 1).
+ *                          object unlocked (point 1);
+ *   DQ_FI_SETATTR_APPLY    a requester's SETATTR (chmod, chown, utimes,
+ *                          truncate) between its reply and the apply of
+ *                          what it set (point 1).  A write's implied
+ *                          set-id clearing has its own apply and does not
+ *                          stop there.
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
 #define	DQ_FI_DESTROY_PASS	1
 #define	DQ_FI_DESTROY_ENDING	2
 #define	DQ_FI_ASYNC_POST_COPY	3
-#define	DQ_FI_NHOLDS		4
+#define	DQ_FI_SETATTR_APPLY	4
+#define	DQ_FI_NHOLDS		5
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
