@@ -1861,6 +1861,51 @@ jt_jrec_cond(struct dqt_ctl *c, uintptr_t kind, uintptr_t serial)
 	return (false);
 }
 
+/* The same by jid (0: any). */
+static bool
+jt_jrec_cond_jid(struct dqt_ctl *c, uintptr_t kind, uintptr_t jid)
+    __requires_exclusive(c->mtx)
+{
+	int i;
+
+	for (i = 0; i < c->njs; i++)
+		if (c->js[i].kind == kind &&
+		    (jid == 0 || c->js[i].jid == (int32_t)jid))
+			return (true);
+	return (false);
+}
+
+/* At least n records of kind. */
+static bool
+jt_jrec_cond_n(struct dqt_ctl *c, uintptr_t kind, uintptr_t n)
+    __requires_exclusive(c->mtx)
+{
+	uintptr_t k;
+	int i;
+
+	k = 0;
+	for (i = 0; i < c->njs; i++)
+		if (c->js[i].kind == kind)
+			k++;
+	return (k >= n);
+}
+
+/*
+ * Wait for a record (the reader thread records it after the kernel posted
+ * it): by serial, or by jid when serial is 0.
+ */
+static void
+jt_jrec_wait(struct dqt_ctl *c, uint32_t kind, uint64_t serial, int jid)
+{
+
+	ATF_REQUIRE_MSG(serial != 0 ?
+	    dqt_wait_cond(c, jt_jrec_cond, kind, (uintptr_t)serial,
+	    DQT_WAIT_MS) :
+	    dqt_wait_cond(c, jt_jrec_cond_jid, kind, (uintptr_t)jid,
+	    DQT_WAIT_MS), "no record of kind %u serial %ju jid %d", kind,
+	    (uintmax_t)serial, jid);
+}
+
 /* A creation failing in PR_METHOD_SET (jailmeta), after every CREATE. */
 static void
 child_badcreate(void *arg, void *result)
@@ -1907,6 +1952,7 @@ ATF_TC_BODY(jtr_records, tc)
 	ATF_CHECK(b.serial != 0);
 	cjid = jt_create("dqjt_r.c", 0, NULL, NULL);
 	ATF_CHECK_EQ(2, jt_param(cjid, "dq.state"));
+	jt_jrec_wait(&b.c, DQ_JAIL_CHILD, 0, cjid);
 	ci = jt_jrec(&b.c, DQ_JAIL_CHILD, 0, cjid);
 	ATF_REQUIRE_MSG(ci >= 0, "no CHILD for %d", cjid);
 	child = jt_jrec_at(&b.c, ci);
@@ -1938,6 +1984,7 @@ ATF_TC_BODY(jtr_records, tc)
 	ATF_CHECK(jt_jrec(&b.c, DQ_JAIL_ENTER, b.serial, b.jid) >= 0);
 
 	ATF_REQUIRE_EQ(0, jail_remove(cjid));
+	jt_jrec_wait(&b.c, DQ_JAIL_GONE, child.serial, 0);
 	gi = jt_jrec(&b.c, DQ_JAIL_GONE, child.serial, 0);
 	ATF_REQUIRE_MSG(gi > ei, "GONE %d", gi);
 	gone = jt_jrec_at(&b.c, gi);
@@ -1973,14 +2020,20 @@ ATF_TC_BODY(jtr6_failed_creation, tc)
 	    sizeof(err));
 	ATF_CHECK_EQ(EINVAL, err);
 	ATF_CHECK_EQ(-1, jail_getid("dqjt_r6.f"));
+	jt_jrec_wait(&b.c, DQ_JAIL_CHILD, 0, 0);
 	fi = jt_jrec(&b.c, DQ_JAIL_CHILD, 0, 0);
 	ATF_REQUIRE_MSG(fi >= 0, "no CHILD for the failed creation");
 	f = jt_jrec_at(&b.c, fi);
 	ATF_CHECK_STREQ("dqjt_r6.f", f.name);
 	gjid = jt_create("dqjt_r6.g", 0, NULL, NULL);
-	gi = jt_jrec(&b.c, DQ_JAIL_CHILD, 0, gjid);
-	ATF_REQUIRE(gi >= 0);
+	/* Its CHILD is the second (its jid may be the failed one's). */
+	ATF_REQUIRE(dqt_wait_cond(&b.c, jt_jrec_cond_n, DQ_JAIL_CHILD, 2,
+	    DQT_WAIT_MS));
+	for (gi = fi + 1; jt_jrec_at(&b.c, gi).kind != DQ_JAIL_CHILD; gi++)
+		;
 	g = jt_jrec_at(&b.c, gi);
+	ATF_CHECK_EQ(gjid, g.jid);
+	ATF_CHECK_STREQ("dqjt_r6.g", g.name);
 	ATF_CHECK(g.serial != f.serial);
 	ATF_REQUIRE_MSG(dqt_wait_cond(&b.c, jt_jrec_cond, DQ_JAIL_GONE,
 	    (uintptr_t)f.serial, DQT_WAIT_MS), "no GONE for the failed "
