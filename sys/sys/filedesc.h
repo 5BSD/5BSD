@@ -327,6 +327,7 @@ void	fdclose_taken(struct thread *td, struct filedesc *fdp, int fd,
 	    struct file *fp);
 int	fdalloc(struct thread *td, int minfd, int *result);
 int	fdallocn(struct thread *td, int minfd, int *fds, int n);
+void	fdunallocn(struct thread *td, const int *fds, int n);
 int	fdroom(struct thread *td, int n);
 int	fdcheckstd(struct thread *td);
 void	fdclose(struct thread *td, struct file *fp, int idx);

@@ -191,10 +191,32 @@ static const struct syscall_decode decoded_syscalls[] = {
 		    { Int, 4 }, { QuadHex, 5 } } },
 	{ .name = "cap_mmap_capmode", .ret_type = 1, .nargs = 1,
 	  .args = { { Int, 0 } } },
+	{ .name = "cap_process", .ret_type = 1, .nargs = 4,
+	  .args = { { Int, 0 }, { Int, 1 }, { Int, 2 }, { Ptr, 3 } } },
 	{ .name = "cap_rights_limit", .ret_type = 1, .nargs = 2,
 	  .args = { { Int, 0 }, { CapRights, 1 } } },
 	{ .name = "cap_xfer_limit", .ret_type = 1, .nargs = 2,
 	  .args = { { Int, 0 }, { Int, 1 } } },
+	{ .name = "chan_accept", .ret_type = 1, .nargs = 3,
+	  .args = { { Int, 0 }, { ChanFdFlags, 1 }, { Ptr | OUT, 2 } } },
+	{ .name = "chan_call", .ret_type = 1, .nargs = 5,
+	  .args = { { Int, 0 }, { Ptr | IN, 1 }, { Ptr | OUT, 2 },
+		    { ChanFlags, 3 }, { Timespec | IN, 4 } } },
+	{ .name = "chan_connect", .ret_type = 1, .nargs = 2,
+	  .args = { { Int, 0 }, { ChanFdFlags, 1 } } },
+	{ .name = "chan_ctl", .ret_type = 1, .nargs = 3,
+	  .args = { { Int, 0 }, { ChanCtlOp, 1 }, { Ptr, 2 } } },
+	{ .name = "chan_listen", .ret_type = 1, .nargs = 4,
+	  .args = { { Ptr, 0 }, { ChanFdFlags, 1 }, { QuadHex, 2 },
+		    { Int, 3 } } },
+	{ .name = "chan_pair", .ret_type = 1, .nargs = 3,
+	  .args = { { Ptr, 0 }, { ChanFdFlags, 1 }, { Int, 2 } } },
+	{ .name = "chan_recv", .ret_type = 1, .nargs = 4,
+	  .args = { { Int, 0 }, { Ptr | OUT, 1 }, { ChanFlags, 2 },
+		    { Timespec | IN, 3 } } },
+	{ .name = "chan_send", .ret_type = 1, .nargs = 4,
+	  .args = { { Int, 0 }, { Ptr | IN, 1 }, { ChanFlags, 2 },
+		    { Timespec | IN, 3 } } },
 	{ .name = "chdir", .ret_type = 1, .nargs = 1,
 	  .args = { { Name, 0 } } },
 	{ .name = "chflags", .ret_type = 1, .nargs = 2,
@@ -2618,6 +2640,15 @@ print_arg(struct syscall_arg *sc, syscallarg_t *args, syscallarg_t *retval,
 	}
 	case Pipe2:
 		print_mask_arg(sysdecode_pipe2_flags, fp, args[sc->offset]);
+		break;
+	case ChanFdFlags:
+		print_mask_arg(sysdecode_chan_fdflags, fp, args[sc->offset]);
+		break;
+	case ChanFlags:
+		print_mask_arg(sysdecode_chan_flags, fp, args[sc->offset]);
+		break;
+	case ChanCtlOp:
+		print_integer_arg(sysdecode_chan_ctl_op, fp, args[sc->offset]);
 		break;
 	case CapFcntlRights: {
 		uint32_t rights;

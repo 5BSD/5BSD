@@ -26,6 +26,8 @@ struct aiocb;
 struct audit_token;
 struct auditinfo;
 struct auditinfo_addr;
+struct chan_info;
+struct chan_msg;
 struct ffclock_estimate;
 struct fhandle;
 struct iovec;
@@ -505,6 +507,14 @@ typedef int (__sys_auth_self_t)(struct launch_grant_info *);
 typedef int (__sys_auth_clear_t)(void);
 typedef int (__sys_auth_libdir_t)(u_int);
 typedef int (__sys_responsibility_set_t)(int, const struct audit_token *, int);
+typedef int (__sys_chan_pair_t)(int *, int, int);
+typedef int (__sys_chan_listen_t)(int *, int, uint64_t, int);
+typedef int (__sys_chan_connect_t)(int, int);
+typedef int (__sys_chan_accept_t)(int, int, struct chan_info *);
+typedef int (__sys_chan_send_t)(int, struct chan_msg *, int, const struct timespec *);
+typedef int (__sys_chan_recv_t)(int, struct chan_msg *, int, const struct timespec *);
+typedef int (__sys_chan_call_t)(int, struct chan_msg *, struct chan_msg *, int, const struct timespec *);
+typedef int (__sys_chan_ctl_t)(int, int, void *);
 
 _Noreturn void __sys__exit(int rval);
 int __sys_fork(void);
@@ -942,6 +952,14 @@ int __sys_auth_self(struct launch_grant_info * info);
 int __sys_auth_clear(void);
 int __sys_auth_libdir(u_int index);
 int __sys_responsibility_set(int pd, const struct audit_token * resp, int flags);
+int __sys_chan_pair(int * fds, int flags, int charge_fd);
+int __sys_chan_listen(int * fds, int flags, uint64_t cookie, int backlog);
+int __sys_chan_connect(int connector, int flags);
+int __sys_chan_accept(int listener, int flags, struct chan_info * peer);
+int __sys_chan_send(int fd, struct chan_msg * msg, int flags, const struct timespec * deadline);
+int __sys_chan_recv(int fd, struct chan_msg * msg, int flags, const struct timespec * deadline);
+int __sys_chan_call(int fd, struct chan_msg * request, struct chan_msg * reply, int flags, const struct timespec * deadline);
+int __sys_chan_ctl(int fd, int op, void * arg);
 __END_DECLS
 
 #endif /* __LIBSYS_H_ */

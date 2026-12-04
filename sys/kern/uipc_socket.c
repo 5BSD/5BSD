@@ -322,6 +322,17 @@ sysctl_somaxconn(SYSCTL_HANDLER_ARGS)
 	V_somaxconn = val;
 	return (0);
 }
+/*
+ * The listen(2) backlog bound of the current vnet, for other kernel
+ * listeners that follow it (channel(4)).
+ */
+u_int
+somaxconn_get(void)
+{
+
+	return (V_somaxconn);
+}
+
 SYSCTL_PROC(_kern_ipc, OID_AUTO, soacceptqueue,
     CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE | CTLFLAG_VNET, 0, sizeof(u_int),
     sysctl_somaxconn, "IU",

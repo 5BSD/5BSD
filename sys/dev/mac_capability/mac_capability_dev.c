@@ -61,6 +61,9 @@ SDT_PROBE_DEFINE4(mac_capability, , , channel__call, "const char *",
     "uint64_t", "uint64_t", "uint32_t");
 SDT_PROBE_DEFINE6(mac_capability, , , channel__call__done, "const char *",
     "uint64_t", "uint64_t", "uint32_t", "int", "sbintime_t");
+/* A native channel(4) end or listener offered to the device (channel 5.8b). */
+SDT_PROBE_DEFINE2(mac_capability, , , native__refuse, "struct file *",
+    "int");
 
 MALLOC_DECLARE(M_MAC_CAPABILITY);
 
@@ -644,6 +647,17 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 			if (!(msg->cm_fdset->fds[i]->f_ops->fo_flags &
 			    DFLAG_PASSABLE)) {
 				error = EINVAL;
+				goto sendmsg_fd_err;
+			}
+			/*
+			 * Native channel ends and listeners never enter a
+			 * device queue: no collector counts these (channel
+			 * 5.8b step 9).
+			 */
+			if (msg->cm_fdset->fds[i]->f_type == DTYPE_CHANNEL) {
+				SDT_PROBE2(mac_capability, , , native__refuse,
+				    msg->cm_fdset->fds[i], fdbuf[i]);
+				error = EOPNOTSUPP;
 				goto sendmsg_fd_err;
 			}
 		}
@@ -1551,6 +1565,16 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 			for (i = 0; i < (int)ca->req_nfds; i++) {
 				error = fget_cap(td, fdbuf[i], &cap_no_rights,
 				    NULL, &files[i], &call_fcaps[i]);
+				/* As in sendmsg: no native channel (5.8b). */
+				if (error == 0 &&
+				    files[i]->f_type == DTYPE_CHANNEL) {
+					SDT_PROBE2(mac_capability, , ,
+					    native__refuse, files[i],
+					    fdbuf[i]);
+					fdrop(files[i], td);
+					files[i] = NULL;
+					error = EOPNOTSUPP;
+				}
 				if (error != 0) {
 					while (--i >= 0) {
 						fdrop(files[i], td);

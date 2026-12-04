@@ -165,6 +165,11 @@ FPFLAG_RARE(vnode_check_readlink);
 FPFLAG_RARE(pipe_check_stat);
 FPFLAG_RARE(pipe_check_poll);
 FPFLAG_RARE(pipe_check_read);
+FPFLAG_RARE(chan_check_create);
+FPFLAG_RARE(chan_check_connect);
+FPFLAG_RARE(chan_check_accept);
+FPFLAG_RARE(chan_check_send);
+FPFLAG_RARE(chan_check_recv);
 FPFLAG_RARE(ifnet_create_mbuf);
 FPFLAG_RARE(ifnet_check_transmit);
 FPFLAG(file_check_ioctl);
@@ -416,6 +421,7 @@ mac_policy_getlabeled(struct mac_policy_conf *mpc)
 	MPC_FLAG(ifnet_init_label, MPC_OBJECT_IFNET);
 	MPC_FLAG(bpfdesc_init_label, MPC_OBJECT_BPFDESC);
 	MPC_FLAG(pipe_init_label, MPC_OBJECT_PIPE);
+	MPC_FLAG(chan_init_label, MPC_OBJECT_CHANNEL);
 	MPC_FLAG(mount_init_label, MPC_OBJECT_MOUNT);
 	MPC_FLAG(posixsem_init_label, MPC_OBJECT_POSIXSEM);
 	MPC_FLAG(posixshm_init_label, MPC_OBJECT_POSIXSHM);
@@ -509,6 +515,11 @@ struct mac_policy_fastpath_elem mac_policy_fastpath_array[] = {
 	FPE(socket_check_receive),
 	FPE(socket_check_poll),
 	FPE(socket_check_stat),
+	FPE(chan_check_create),
+	FPE(chan_check_connect),
+	FPE(chan_check_accept),
+	FPE(chan_check_send),
+	FPE(chan_check_recv),
 };
 
 /*

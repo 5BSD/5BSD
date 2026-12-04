@@ -22,6 +22,7 @@ ATF_TESTS_C+=	trail_boot_id
 ATF_TESTS_C+=	dq_served
 # Launch authority calls leave records (AUE_AUTH_*).
 ATF_TESTS_C+=	launch_authority
+ATF_TESTS_C+=	channel
 
 SRCS.file-attribute-access+=	file-attribute-access.c
 SRCS.file-attribute-access+=	utils.c
@@ -56,6 +57,8 @@ SRCS.procident+=		utils.c
 SRCS.trail_boot_id+=		trail_boot_id.c
 SRCS.launch_authority+=		launch_authority.c
 SRCS.launch_authority+=		utils.c
+SRCS.channel+=		channel.c
+SRCS.channel+=		utils.c
 SRCS.dq_served+=		dq_served.c
 SRCS.dq_served+=		utils.c
 CFLAGS.dq_served.c+=		-I${SRCTOP}/sys -I${SRCTOP}/lib/libdq

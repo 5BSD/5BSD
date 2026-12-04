@@ -1,0 +1,425 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 3, 2026
+.Dt CHANNEL 4
+.Os
+.Sh NAME
+.Nm channel
+.Nd message channels with descriptor passing and matched calls
+.Sh SYNOPSIS
+.In sys/channel.h
+.Sh DESCRIPTION
+A channel is a connected pair of
+.Em ends .
+Each end is a descriptor of type
+.Dv DTYPE_CHANNEL .
+A message sent on one end is queued on the other, in the order sent,
+with up to
+.Dv CHAN_MAX_MSG
+bytes and up to
+.Dv CHAN_MAX_FDS
+descriptors.
+The kernel records who sent each message, never from its contents
+.Pq Sx STAMPS .
+.Pp
+.Xr chan_pair 2
+makes a pair.
+.Xr chan_listen 2
+makes a
+.Em listener
+and its
+.Em connector :
+.Xr chan_connect 2
+on the connector makes a new pair, returns one end and queues the other on
+the listener, where
+.Xr chan_accept 2
+takes it.
+A connector can only connect: it can be passed to a process that should
+reach the listener without being able to accept.
+.Pp
+.Xr chan_send 2
+and
+.Xr chan_recv 2
+send and receive messages;
+.Xr chan_call 2
+sends a request and waits for its reply
+.Pq Sx CALLS ;
+.Xr chan_ctl 2
+describes, shuts down or cancels.
+.Xr read 2
+and
+.Xr write 2
+fail with
+.Er EOPNOTSUPP .
+.Ss Messages
+A message is an
+.Em event ,
+a
+.Em request ,
+which expects a reply and carries a token the kernel assigned, or a
+.Em reply ,
+which answers a request.
+The kernel sets the kind from the flags of the send, so a reply is never
+received as a request.
+Each end has its own token counter; tokens are never reused.
+.Ss Descriptors
+A send validates every descriptor of a message before anything is
+consumed: the descriptor must be passable, not pinned and transferable
+.Pq Xr cap_xfer_limit 2 ;
+one whose transfer state is
+.Dv CAP_XFER_ONCE
+may be named once per message, and is consumed only when the message is
+accepted.
+The receiver gets the sender's rights within the descriptor's transfer
+ceiling
+.Pq Xr cap_xfer_rights_limit 2 ,
+narrowed further by an optional expectation
+.Pq Vt struct chan_fdspec ,
+and the sender's close-on-exec and close-on-fork states
+.Po
+locked with
+.Dv CHAN_LOCK_INHERIT
+.Pc .
+The sender keeps its own descriptors unless it sends with
+.Dv CHAN_MOVE .
+A descriptor received over a channel is admitted by the receiver's MAC
+policy; capprotect's
+.Dv CP_SF_NOFDRECV
+refuses only descriptors received with
+.Dv SCM_RIGHTS
+.Pq Xr mac_capability_capprotect 4 .
+.Ss Bounds and charges
+Each end's queue holds at most
+.Va kern.ipc.chan.recvspace
+bytes of charge: a message's header, payload and one
+.Vt struct file
+per descriptor.
+An empty queue always takes one message.
+When the peer's queue is full, a send waits for room, or fails with
+.Er EAGAIN
+on a non-blocking descriptor.
+Each end's bound is reserved against the
+.Dv RLIMIT_SBSIZE
+of the credential that created it, as socket buffers are
+.Pq Xr setrlimit 2 ;
+over the limit a creation fails with
+.Er ENOBUFS .
+A pair made by
+.Xr chan_connect 2
+is charged to the connecting process.
+The same bound holds the end's call records, each from its request's
+commit, and the replies its parked calls keep
+.Pq Sx Calls ,
+so what one end can pin is bounded by it however its calls are used.
+.Ss Calls
+.Xr chan_call 2
+commits its request as a send does, stores the request's token in
+.Va cm_token
+and sets
+.Dv CHAN_RF_REQUEST
+in
+.Va cm_flags
+of the caller's request, then waits for the reply.
+Its wait for room to send follows
+.Xr chan_send 2 ;
+it waits for the reply whatever
+.Dv O_NONBLOCK .
+The kernel keeps a
+.Em call record
+for each such call, found by the token and the address of the caller's
+request.
+A reply goes to the record, never to the queue, and the replier does not
+wait for room.
+The record and a reply it keeps while parked are charged to the caller
+end's bound: a call that finds no room for its record fails at once with
+.Er EAGAIN ,
+and a reply the bound cannot keep is discarded and its call ends with
+.Er ENOBUFS .
+A reply whose record is gone is discarded.
+.Pp
+A call interrupted by a signal leaves its record
+.Em parked :
+with
+.Dv SA_RESTART
+the kernel runs the call again with the same arguments, which resumes the
+wait without sending again; without it the call fails with
+.Er EINTR
+and
+.Dv CHAN_RF_REQUEST
+stays set, and a later
+.Xr chan_call 2
+with the same request resumes it.
+A reply larger than the caller's buffers ends the call with
+.Er EMSGSIZE
+and the sizes needed; it stays in the record for the resume.
+On every other return the record is gone and
+.Dv CHAN_RF_REQUEST
+is cleared, so a request structure reused after a call starts a new call.
+A reply that cannot be delivered
+.Pq Er EFAULT , Er EMFILE , No a policy's refusal
+stays in the parked record too.
+A parked record is freed when it is cancelled, when its thread exits or
+when the process executes a new image; when its end is closed the record
+ends, but keeps the pair's memory until its thread's next
+.Xr chan_call 2
+or its exit.
+.Pp
+A request sent with
+.Dv CHAN_ASYNC_CALL
+is not waited for: its reply is queued for
+.Xr chan_recv 2
+with
+.Dv CHAN_RF_REPLY
+and the request's token, and until then the record takes its size of the
+caller end's own bound.
+.Ss Peer death
+Messages queued before the peer went away are still received; then
+.Xr chan_recv 2 ,
+.Xr chan_send 2
+and
+.Xr chan_call 2
+fail with
+.Er ECONNRESET ,
+without
+.Dv SIGPIPE .
+.Xr poll 2
+reports
+.Dv POLLHUP
+and
+.Xr kevent 2
+.Dv EV_EOF
+with
+.Va fflags
+set to
+.Er ECONNRESET .
+.Dv CHAN_CTL_SHUTDOWN
+on an end does the same to both ends for every holder of either, and
+discards what is queued on the end it was asked of
+.Pq Xr chan_ctl 2 .
+.Ss Revocation
+A policy can revoke an end for every holder
+.Pq Xr mac 9 .
+The revoked end refuses sending, receiving and calls with
+.Er EPERM ,
+and nothing is delivered on it after the revocation: a reply a parked
+call kept is not delivered either.
+Its filters report
+.Dv EV_EOF
+with
+.Va fflags
+set to
+.Er EPERM .
+Its peer sees it gone, as if it had closed: the peer's sends and calls
+fail with
+.Er ECONNRESET ,
+what was queued for the peer before stays readable, then
+.Er ECONNRESET ,
+and the peer's filters report
+.Dv EV_EOF
+with
+.Er ECONNRESET .
+.Ss Cycles
+An end or a listener can be carried in a message, so a set of them can be
+referenced only from one another's queues: an end sent over itself into
+its peer's queue, its peer sent over itself, both descriptors closed.
+Nothing could receive such messages again.
+Ends and listeners can also travel in
+.Dv SCM_RIGHTS
+messages of
+.Xr unix 4
+sockets, and channel messages can carry unix sockets, so such a set can
+mix both kinds.
+The kernel finds such sets with one collector for both, the garbage
+collection of
+.Xr unix 4 ,
+and frees their queues and socket buffers, which closes the files they
+carry; the peer of a collected end sees it gone
+.Pq Er ECONNRESET .
+An end, listener or socket held by a descriptor, by a thread inside a
+system call, or by a queue of one so held is never collected, nor a
+listener's pending connections while the listener is held.
+A pass runs after a
+.Xr close 2
+of a channel descriptor, the last close of an end, or the exit of a
+process while an end or a listener is carried in a message, and when
+.Xr unix 4
+schedules one; messages that carry neither cost it nothing.
+The
+.Xr mac_capability 4
+device does not carry channel ends or listeners
+.Pq Er EOPNOTSUPP .
+.Ss Stamps
+Each message carries a
+.Vt struct chan_stamp
+recorded when it was sent: the sending end's id, the sender's audit token
+and that of its responsible process
+.Pq Xr audit_token 3 , Xr responsibility_set 2 ,
+the sender's ABI and the stamp of its launch grant
+.Pq Xr auth_grant 2 .
+The stamp is authoritative for who sent a message, also when several
+processes share an end.
+.Ss Readiness
+An end is readable
+.Pq Dv POLLIN , EVFILT_READ
+when a message is queued, with the number of messages in
+.Va data ,
+and writable
+.Pq Dv POLLOUT , EVFILT_WRITE
+when the peer's queue has room for a message of any size, with the free
+bytes in
+.Va data .
+A listener is readable while connections are pending; a connector is
+writable while its listener has room for one, and reports
+.Dv POLLHUP
+and
+.Dv EV_EOF
+once the listener is closed.
+.Dv FIONREAD
+is the payload length of the message at the head of the queue.
+On an end,
+.Dv O_ASYNC
+.Pq Xr fcntl 2
+with an owner set by
+.Dv F_SETOWN
+sends
+.Dv SIGIO
+when a message arrives, when room is made in the peer's queue and when
+the end or its peer goes, as on a socket; a listener or a connector
+refuses
+.Dv O_ASYNC .
+.Xr fstat 2
+reports the queued messages in
+.Va st_size .
+.Ss Capsicum
+.Xr chan_send 2
+needs
+.Dv CAP_SEND ,
+.Xr chan_recv 2
+.Dv CAP_RECV ,
+.Xr chan_call 2
+both,
+.Xr chan_accept 2
+.Dv CAP_ACCEPT ,
+.Xr chan_connect 2
+.Dv CAP_CONNECT ,
+.Dv CHAN_CTL_INFO
+.Dv CAP_FSTAT ,
+.Dv CHAN_CTL_SHUTDOWN
+and
+.Dv CHAN_CTL_CANCEL
+.Dv CAP_SHUTDOWN ,
+and
+.Xr poll 2
+and
+.Xr kevent 2
+.Dv CAP_EVENT .
+Every call is allowed in capability mode.
+.Sh SYSCTL VARIABLES
+.Bl -tag -width "kern.ipc.chan.max_charge"
+.It Va kern.ipc.chan.recvspace
+The bound of each end's queue, in bytes of charge, for ends made after it
+is set.
+The default is that of
+.Xr unix 4
+.Dv SOCK_SEQPACKET
+receive buffers, 64 KB; it cannot be set below
+.Va kern.ipc.chan.max_charge
+nor above
+.Va kern.ipc.maxsockbuf .
+.It Va kern.ipc.chan.max_charge
+The charge of the largest message (read only).
+.It Va kern.ipc.chan.inflight
+The number of ends and listeners carried in queued messages (read only).
+.El
+.Sh DTRACE PROBES
+The
+.Nm chan
+provider has the probes
+.Nm create ,
+.Nm connect ,
+.Nm accept ,
+.Nm send ,
+.Nm recv ,
+.Nm call-start ,
+.Nm call-resume ,
+.Nm call-done ,
+.Nm reply-discard ,
+.Nm wait-start ,
+.Nm wait-done ,
+.Nm peer-close ,
+.Nm shutdown ,
+.Nm revoke ,
+.Nm free-defer ,
+.Nm end-free ,
+.Nm pair-free ,
+.Nm call-free ,
+.Nm gc-pass ,
+.Nm gc-free
+and
+.Nm gc-done .
+.Nm wait-start
+fires as a thread is about to sleep, with the end and the kind of wait
+.Po
+.Ql r
+receive,
+.Ql s
+room to send,
+.Ql c
+a call's reply,
+.Ql a
+accept,
+.Ql n
+room to connect
+,
+.Ql b
+another receiver delivering the head
+.Pc .
+.Sh TEST KERNELS
+A kernel built with
+.Cd "options CHAN_TEST_HOOKS"
+(the configuration
+.Pa GENERIC-TEST ,
+a row of the test-kernel option ledger
+.Pa sys/conf/test-options )
+is a test kernel and is never published.
+On such a kernel only, writing a descriptor number of the writing process
+to
+.Va debug.chan.test_revoke
+revokes that end as a policy would, and a nonzero
+.Va debug.chan.test_refuse_recv
+makes every receive check of a carried descriptor refuse with
+.Er EACCES ;
+writing 1 to
+.Va debug.chan.test_hold_recv
+makes the next receive of a message carrying ends or listeners stop after
+it has taken the message off its queue and before it installs the
+descriptors, until
+.Va debug.chan.test_hold_release
+is written, and a write of
+.Va debug.chan.test_hold_wait
+waits until a receive is held;
+likewise
+.Va debug.chan.test_gc_hold ,
+.Va debug.chan.test_gc_release
+and
+.Va debug.chan.test_gc_wait
+stop the next collector pass that has channel candidates left, between
+its search and its re-check, and release it.
+.Sh SEE ALSO
+.Xr procstat 1 ,
+.Xr chan_call 2 ,
+.Xr chan_ctl 2 ,
+.Xr chan_listen 2 ,
+.Xr chan_pair 2 ,
+.Xr chan_send 2 ,
+.Xr responsibility_set 2 ,
+.Xr audit_token 3 ,
+.Xr capsicum 4 ,
+.Xr mac_capability 4
+.Sh HISTORY
+Channels first appeared in 5BSD as a kernel service of
+.Xr mac_capability 4 ;
+they became a descriptor type of their own in 5BSD.

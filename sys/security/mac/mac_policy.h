@@ -106,6 +106,8 @@ struct flock;
 struct vfsconf;
 struct vfsoptlist;
 struct vnode;
+struct chan_end;
+struct chanlistener;
 
 struct in_addr;
 struct in6_addr;
@@ -140,6 +142,18 @@ typedef void	(*mpo_bpfdesc_create_mbuf_t)(struct bpf_d *d,
 		    struct label *mlabel);
 typedef void	(*mpo_bpfdesc_destroy_label_t)(struct label *label);
 typedef void	(*mpo_bpfdesc_init_label_t)(struct label *label);
+
+typedef int	(*mpo_chan_check_accept_t)(struct ucred *cred,
+		    struct chanlistener *cl);
+typedef int	(*mpo_chan_check_connect_t)(struct ucred *cred,
+		    struct chanlistener *cl);
+typedef int	(*mpo_chan_check_create_t)(struct ucred *cred);
+typedef int	(*mpo_chan_check_recv_t)(struct ucred *cred,
+		    struct chan_end *ce, struct label *celabel);
+typedef int	(*mpo_chan_check_send_t)(struct ucred *cred,
+		    struct chan_end *ce, struct label *celabel, u_int nfds);
+typedef void	(*mpo_chan_destroy_label_t)(struct label *label);
+typedef void	(*mpo_chan_init_label_t)(struct label *label);
 
 typedef void	(*mpo_cred_associate_nfsd_t)(struct ucred *cred);
 typedef int	(*mpo_cred_check_relabel_t)(struct ucred *cred,
@@ -946,6 +960,14 @@ struct mac_policy_ops {
 	mpo_bpfdesc_create_mbuf_t		mpo_bpfdesc_create_mbuf;
 	mpo_bpfdesc_destroy_label_t		mpo_bpfdesc_destroy_label;
 	mpo_bpfdesc_init_label_t		mpo_bpfdesc_init_label;
+
+	mpo_chan_check_accept_t			mpo_chan_check_accept;
+	mpo_chan_check_connect_t		mpo_chan_check_connect;
+	mpo_chan_check_create_t			mpo_chan_check_create;
+	mpo_chan_check_recv_t			mpo_chan_check_recv;
+	mpo_chan_check_send_t			mpo_chan_check_send;
+	mpo_chan_destroy_label_t		mpo_chan_destroy_label;
+	mpo_chan_init_label_t			mpo_chan_init_label;
 
 	mpo_cred_associate_nfsd_t		mpo_cred_associate_nfsd;
 	mpo_cred_check_relabel_t		mpo_cred_check_relabel;

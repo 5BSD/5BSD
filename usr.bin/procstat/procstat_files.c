@@ -460,6 +460,11 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
 			xo_emit("{eq:fd_type/launchgrant}");
 			break;
 
+		case PS_FST_TYPE_CHANNEL:
+			str = "c";
+			xo_emit("{eq:fd_type/channel}");
+			break;
+
 
 		case PS_FST_TYPE_NONE:
 			str = "?";

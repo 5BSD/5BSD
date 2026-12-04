@@ -1941,7 +1941,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 			kau_write(rec, tok);
 		}
 		if (ARG_IS_VALID(kar, ARG_CMD)) {
-			tok = au_to_arg32(2, "mode", ar->ar_arg_cmd);
+			tok = au_to_arg32(3, "mode", ar->ar_arg_cmd);
 			kau_write(rec, tok);
 		}
 		if (ARG_IS_VALID(kar, ARG_VNODE1)) {
@@ -2000,6 +2000,52 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		}
 		/* The process whose attribution changed. */
 		PROCESS_PID_TOKENS(4);
+		break;
+
+	case AUE_CHAN_PAIR:
+	case AUE_CHAN_LISTEN:
+		if (ARG_IS_VALID(kar, ARG_FFLAGS)) {
+			tok = au_to_arg32(2, "flags", ar->ar_arg_fflags);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_CHAN_CONNECT:
+	case AUE_CHAN_ACCEPT:
+	case AUE_CHAN_SEND:
+	case AUE_CHAN_RECV:
+	case AUE_CHAN_CALL:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "fd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		/* The flags are argument 2, 3 (send, recv) or 4 (call). */
+		if (ARG_IS_VALID(kar, ARG_FFLAGS)) {
+			tok = au_to_arg32(ar->ar_event == AUE_CHAN_CALL ? 4 :
+			    ar->ar_event == AUE_CHAN_SEND ||
+			    ar->ar_event == AUE_CHAN_RECV ? 3 : 2, "flags",
+			    ar->ar_arg_fflags);
+			kau_write(rec, tok);
+		}
+		/*
+		 * A CHAN_MOVE send closes the moved descriptors as close(2)
+		 * does (audit_sysclose()): a moved vnode's attributes.
+		 */
+		if (ARG_IS_VALID(kar, ARG_VNODE1)) {
+			tok = au_to_attr32(&ar->ar_arg_vnode1);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_CHAN_CTL:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "fd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_CMD)) {
+			tok = au_to_arg32(2, "op", ar->ar_arg_cmd);
+			kau_write(rec, tok);
+		}
 		break;
 
 	case AUE_PDCMP:

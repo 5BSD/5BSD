@@ -410,6 +410,14 @@ FBSD_1.9 {
 	cap_xfer_ioctls_limit;
 	cap_xfer_limit;
 	cap_xfer_rights_limit;
+	chan_accept;
+	chan_call;
+	chan_connect;
+	chan_ctl;
+	chan_listen;
+	chan_pair;
+	chan_recv;
+	chan_send;
 	kexec_load;
 	pdcmp;
 	pddupfd;

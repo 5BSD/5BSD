@@ -41,6 +41,7 @@
 #define EXTERR_CATEGORY	EXTERR_CAT_FILEDESC
 #include <sys/systm.h>
 #include <sys/capsicum.h>
+#include <sys/channelvar.h>
 #include <sys/conf.h>
 #include <sys/exterrvar.h>
 #include <sys/fcntl.h>
@@ -1546,6 +1547,7 @@ static int
 closefp_impl(struct filedesc *fdp, int fd, struct file *fp, struct thread *td,
     bool audit)
 {
+	bool chan;
 	int error;
 
 	FILEDESC_XLOCK_ASSERT(fdp);
@@ -1572,7 +1574,15 @@ closefp_impl(struct filedesc *fdp, int fd, struct file *fp, struct thread *td,
 	if (AUDITING_TD(td) && audit)
 		audit_sysclose(td, fd, fp);
 #endif
+	/* fp may be freed by closef(). */
+	chan = fp->f_type == DTYPE_CHANNEL;
 	error = closef(fp, td);
+	/*
+	 * A channel descriptor's reference is gone: the cycle collector may
+	 * now find what only queues hold (channel(4), sys_channel.c).
+	 */
+	if (chan)
+		chan_gc_closed();
 
 	/*
 	 * All paths leading up to closefp() will have already removed or
@@ -2508,6 +2518,23 @@ fdallocn(struct thread *td, int minfd, int *fds, int n)
 	}
 
 	return (0);
+}
+
+/*
+ * Give back n descriptors fdallocn() reserved and nothing was installed
+ * in, the table still exclusively locked since: a receive that reserves
+ * its slots before it takes a message and then cannot take it
+ * (channel(4)).
+ */
+void
+fdunallocn(struct thread *td, const int *fds, int n)
+{
+	struct filedesc *fdp = td->td_proc->p_fd;
+	int i;
+
+	FILEDESC_XLOCK_ASSERT(fdp);
+	for (i = 0; i < n; i++)
+		fdunused(fdp, fds[i]);
 }
 
 /*
@@ -6620,6 +6647,8 @@ file_type_to_name(short type)
 		return ("authissuer");
 	case DTYPE_LAUNCHGRANT:
 		return ("launchgrant");
+	case DTYPE_CHANNEL:
+		return ("channel");
 	case DTYPE_DQ:
 		return ("dq");
 	default:

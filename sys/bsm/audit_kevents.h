@@ -710,6 +710,14 @@
 #define	AUE_AUTH_CLEAR		43973	/* 5BSD: auth_clear(2) */
 #define	AUE_AUTH_LIBDIR		43974	/* 5BSD: auth_libdir(2) */
 #define	AUE_RESPONSIBILITY_SET	43975	/* 5BSD: responsibility_set(2) */
+#define	AUE_CHAN_PAIR		43976	/* 5BSD: chan_pair(2) */
+#define	AUE_CHAN_LISTEN		43977	/* 5BSD: chan_listen(2) */
+#define	AUE_CHAN_CONNECT	43978	/* 5BSD: chan_connect(2) */
+#define	AUE_CHAN_ACCEPT		43979	/* 5BSD: chan_accept(2) */
+#define	AUE_CHAN_SEND		43980	/* 5BSD: chan_send(2) */
+#define	AUE_CHAN_RECV		43981	/* 5BSD: chan_recv(2) */
+#define	AUE_CHAN_CALL		43982	/* 5BSD: chan_call(2) */
+#define	AUE_CHAN_CTL		43983	/* 5BSD: chan_ctl(2) */
 
 /*
  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the

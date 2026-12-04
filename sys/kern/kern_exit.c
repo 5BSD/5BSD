@@ -42,6 +42,7 @@
 #include <sys/acct.h>		/* for acct_process() function prototype */
 #include <sys/capsicum.h>
 #include <sys/cap_authority.h>
+#include <sys/channelvar.h>
 #include <sys/dqres.h>
 #include <sys/eventhandler.h>
 #include <sys/exterrvar.h>
@@ -512,11 +513,19 @@ exit1(struct thread *td, int rval, int signo)
 	funsetownlst(&p->p_sigiolst);
 
 	/*
+	 * The last thread's parked channel calls; the others' went in
+	 * kern_thr_exit().
+	 */
+	chan_thread_exit(td);
+
+	/*
 	 * Close open files and release open-file table.
 	 * This may block!
 	 */
 	pdescfree(td);
 	fdescfree(td);
+	/* Its descriptors may have held a cycle's last links (5.8). */
+	chan_gc_exit();
 
 	/*
 	 * Remove ourself from our leader's peer list and wake our leader.

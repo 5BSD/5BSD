@@ -30,6 +30,8 @@
 .Nm sysdecode_accessmode ,
 .Nm sysdecode_atflags ,
 .Nm sysdecode_capfcntlrights ,
+.Nm sysdecode_chan_fdflags ,
+.Nm sysdecode_chan_flags ,
 .Nm sysdecode_close_range_flags ,
 .Nm sysdecode_fcntl_fileflags ,
 .Nm sysdecode_fileflags ,
@@ -70,6 +72,10 @@
 .Fn sysdecode_atflags "FILE *fp" "int flags" "int *rem"
 .Ft bool
 .Fn sysdecode_cap_fcntlrights "FILE *fp" "uint32_t rights" "uint32_t *rem"
+.Ft bool
+.Fn sysdecode_chan_fdflags "FILE *fp" "int flags" "int *rem"
+.Ft bool
+.Fn sysdecode_chan_flags "FILE *fp" "int flags" "int *rem"
 .Ft bool
 .Fn sysdecode_close_range_flags "FILE *fp" "int flags" "int *rem"
 .Ft bool
@@ -163,6 +169,8 @@ Most of these functions decode an argument passed to a system call:
 .It Fn sysdecode_access_mode Ta Xr access 2 Ta Fa mode
 .It Fn sysdecode_atflags Ta Xr chflagsat 2 , Xr fstatat 2 Ta Fa atflag , Fa flag
 .It Fn sysdecode_cap_fcntlrights Ta Xr cap_fcntls_limit 2 Ta Fa fcntlrights
+.It Fn sysdecode_chan_fdflags Ta Xr chan_pair 2 , Xr chan_listen 2 Ta Fa flags
+.It Fn sysdecode_chan_flags Ta Xr chan_send 2 , Xr chan_recv 2 , Xr chan_call 2 Ta Fa flags
 .It Fn sysdecode_fileflags Ta Xr chflags 2 Ta Fa flags
 .It Fn sysdecode_filemode Ta Xr chmod 2 , Xr open 2 Ta mode
 .It Fn sysdecode_flock_operation Ta Xr flock 2 Ta Fa operation

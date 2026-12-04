@@ -62,6 +62,7 @@
 #define	EXTERR_CATEGORY	EXTERR_CAT_CAPSICUM
 #include <sys/param.h>
 #include <sys/capsicum.h>
+#include <sys/channelvar.h>
 #include <sys/domain.h>
 #include <sys/eventhandler.h>
 #include <sys/fcntl.h>
@@ -1304,8 +1305,15 @@ uipc_connect2(struct socket *so1, struct socket *so2)
 static void
 maybe_schedule_gc(void)
 {
-	if (atomic_load_int(&unp_rights) != 0)
+	/* channel(4) ends are judged by the same pass (channel 5.8b). */
+	if (atomic_load_int(&unp_rights) != 0 || chan_gc_due())
 		taskqueue_enqueue_timeout(taskqueue_thread, &unp_gc_task, -1);
+}
+
+void
+unp_gc_schedule(void)
+{
+	maybe_schedule_gc();
 }
 
 static void
@@ -5538,11 +5546,17 @@ unp_internalize_fp(struct file *fp)
 	if ((unp = fptounp(fp)) != NULL) {
 		unp->unp_file = fp;
 		unp->unp_msgcount++;
-	}
+	} else
+		(void)chan_gc_carry(fp, 1);
 	unp_rights++;
 	UNP_LINK_WUNLOCK();
 }
 
+/*
+ * Returns 1 for a file that can hold carried files (a unix socket, a
+ * channel end or listener): unp_discard() closes those through the
+ * deferred list, so that a close never recurses from unp_gc().
+ */
 static int
 unp_externalize_fp(struct file *fp)
 {
@@ -5554,10 +5568,36 @@ unp_externalize_fp(struct file *fp)
 		unp->unp_msgcount--;
 		ret = 1;
 	} else
-		ret = 0;
+		ret = chan_gc_carry(fp, -1) ? 1 : 0;
 	unp_rights--;
 	UNP_LINK_WUNLOCK();
 	return (ret);
+}
+
+/*
+ * A channel(4) message carries fp (+1, from its build) or no longer (-1,
+ * at its install or its free): fp's unp_msgcount counts it as a unix
+ * message's would.  Whether fp is a unix socket.
+ */
+bool
+unp_gc_carry(struct file *fp, int delta)
+{
+	struct unpcb *unp;
+
+	if (fptounp(fp) == NULL)
+		return (false);
+	UNP_LINK_WLOCK();
+	unp = fptounp(fp);
+	if (delta > 0) {
+		unp->unp_file = fp;
+		unp->unp_msgcount++;
+	} else {
+		KASSERT(unp->unp_msgcount > 0,
+		    ("%s: unp %p msgcount underflow", __func__, unp));
+		unp->unp_msgcount--;
+	}
+	UNP_LINK_WUNLOCK();
+	return (true);
 }
 
 /*
@@ -5567,53 +5607,65 @@ unp_externalize_fp(struct file *fp)
  */
 static int	unp_marked;
 
+/*
+ * The ops of a pass on one carried file, of either kind of node (channel
+ * 5.8b): a dead candidate's gcrefs goes down (a reference found in a dead
+ * queue) or back up (found in a queue proved reachable).
+ */
 static void
-unp_remove_dead_ref(struct filedescent **fdep, int fdcount)
+unp_gc_remove_fp(struct file *fp)
 {
 	struct unpcb *unp;
-	struct file *fp;
-	int i;
 
-	/*
-	 * This function can only be called from the gc task.
-	 */
 	KASSERT(taskqueue_member(taskqueue_thread, curthread) != 0,
 	    ("%s: not on gc callout", __func__));
 	UNP_LINK_LOCK_ASSERT();
 
-	for (i = 0; i < fdcount; i++) {
-		fp = fdep[i]->fde_file;
-		if ((unp = fptounp(fp)) == NULL)
-			continue;
-		if ((unp->unp_gcflag & UNPGC_DEAD) == 0)
-			continue;
-		unp->unp_gcrefs--;
+	if ((unp = fptounp(fp)) == NULL) {
+		(void)chan_gc_ref(fp, -1);
+		return;
 	}
+	if ((unp->unp_gcflag & UNPGC_DEAD) == 0)
+		return;
+	unp->unp_gcrefs--;
+}
+
+static void
+unp_gc_restore_fp(struct file *fp)
+{
+	struct unpcb *unp;
+
+	KASSERT(taskqueue_member(taskqueue_thread, curthread) != 0,
+	    ("%s: not on gc callout", __func__));
+	UNP_LINK_LOCK_ASSERT();
+
+	if ((unp = fptounp(fp)) == NULL) {
+		if (chan_gc_ref(fp, 1))
+			unp_marked++;
+		return;
+	}
+	if ((unp->unp_gcflag & UNPGC_DEAD) == 0)
+		return;
+	unp->unp_gcrefs++;
+	unp_marked++;
+}
+
+static void
+unp_remove_dead_ref(struct filedescent **fdep, int fdcount)
+{
+	int i;
+
+	for (i = 0; i < fdcount; i++)
+		unp_gc_remove_fp(fdep[i]->fde_file);
 }
 
 static void
 unp_restore_undead_ref(struct filedescent **fdep, int fdcount)
 {
-	struct unpcb *unp;
-	struct file *fp;
 	int i;
 
-	/*
-	 * This function can only be called from the gc task.
-	 */
-	KASSERT(taskqueue_member(taskqueue_thread, curthread) != 0,
-	    ("%s: not on gc callout", __func__));
-	UNP_LINK_LOCK_ASSERT();
-
-	for (i = 0; i < fdcount; i++) {
-		fp = fdep[i]->fde_file;
-		if ((unp = fptounp(fp)) == NULL)
-			continue;
-		if ((unp->unp_gcflag & UNPGC_DEAD) == 0)
-			continue;
-		unp->unp_gcrefs++;
-		unp_marked++;
-	}
+	for (i = 0; i < fdcount; i++)
+		unp_gc_restore_fp(fdep[i]->fde_file);
 }
 
 static void
@@ -5653,8 +5705,12 @@ unp_gc_scan(struct unpcb *unp, void (*op)(struct filedescent **, int))
 		/*
 		 * Mark all sockets in our accept queue.
 		 */
-		TAILQ_FOREACH(soa, &so->sol_comp, so_list)
+		TAILQ_FOREACH(soa, &so->sol_comp, so_list) {
+			/* A listener's lock comes before its connections'. */
+			SOCK_LOCK(soa);
 			unp_scan_socket(soa, op);
+			SOCK_UNLOCK(soa);
+		}
 	} else {
 		/*
 		 * Mark all sockets we reference with RIGHTS.
@@ -5662,6 +5718,44 @@ unp_gc_scan(struct unpcb *unp, void (*op)(struct filedescent **, int))
 		unp_scan_socket(so, op);
 	}
 	SOCK_UNLOCK(so);
+}
+
+/*
+ * A dead listening socket: what its unaccepted connections' buffers carry
+ * goes, as a dead socket's own buffer does (the listener's own file can
+ * be there, as unp_gc_scan() found).  Its connections themselves go when
+ * the listener's last reference does.
+ */
+static void
+unp_gc_dispose_listener(struct socket *so)
+{
+	struct socket **v, *soa;
+	u_int cap, i, n;
+
+	v = NULL;
+	cap = 0;
+	for (;;) {
+		SOCK_LOCK(so);
+		if (so->sol_qlen <= cap)
+			break;
+		cap = so->sol_qlen;
+		SOCK_UNLOCK(so);
+		free(v, M_TEMP);
+		v = malloc(cap * sizeof(*v), M_TEMP, M_WAITOK);
+	}
+	n = 0;
+	TAILQ_FOREACH(soa, &so->sol_comp, so_list) {
+		MPASS(n < cap);
+		soref(soa);
+		v[n++] = soa;
+	}
+	SOCK_UNLOCK(so);
+	for (i = 0; i < n; i++) {
+		socantrcvmore(v[i]);
+		unp_dispose(v[i]);
+		sorele(v[i]);
+	}
+	free(v, M_TEMP);
 }
 
 static int unp_recycled;
@@ -5684,12 +5778,28 @@ unp_gc(__unused void *arg, int pending)
 	struct unp_head unp_deadhead;	/* List of potentially-dead sockets. */
 	struct file *f, **unref;
 	struct unpcb *unp, *unptmp;
+	struct chan_gcpass *cg;
 	int i, total, unp_unreachable;
 
 	LIST_INIT(&unp_deadhead);
 	unp_taskcount++;
 	SDT_PROBE2(unpcb, , , gc, pending, unp_taskcount);
-	UNP_LINK_RLOCK();
+	/*
+	 * channel(4) ends and listeners are a second kind of node (channel
+	 * 5.8b).  With both locks held no count of either kind can rise; the
+	 * channel nodes in flight are held for the whole pass, so that no
+	 * concurrent free can take one from under it.
+	 */
+	for (;;) {
+		cg = chan_gc_pass_alloc();
+		chan_gc_pass_lock();
+		UNP_LINK_RLOCK();
+		if (chan_gc_pass_hold(cg) == 0)
+			break;
+		UNP_LINK_RUNLOCK();
+		chan_gc_pass_unlock();
+		chan_gc_pass_free(cg);
+	}
 	/*
 	 * First determine which sockets may be in cycles.
 	 */
@@ -5727,6 +5837,7 @@ unp_gc(__unused void *arg, int pending)
 	 */
 	LIST_FOREACH(unp, &unp_deadhead, unp_dead)
 		unp_gc_scan(unp, unp_remove_dead_ref);
+	chan_gc_pass_scan(cg, unp_gc_remove_fp);
 
 	/*
 	 * If a socket still has a non-negative refcount, it cannot be in a
@@ -5746,12 +5857,16 @@ unp_gc(__unused void *arg, int pending)
 				unp_unreachable--;
 				unp_gc_scan(unp, unp_restore_undead_ref);
 			}
+		chan_gc_pass_restore(cg, unp_gc_restore_fp);
 	} while (unp_marked);
 
 	UNP_LINK_RUNLOCK();
 
-	if (unp_unreachable == 0)
+	if (unp_unreachable == 0 && chan_gc_pass_ndead(cg) == 0) {
+		chan_gc_pass_unlock();
+		chan_gc_pass_done(curthread, cg);
 		return;
+	}
 
 	/*
 	 * Allocate space for a local array of dead unpcbs.
@@ -5759,8 +5874,9 @@ unp_gc(__unused void *arg, int pending)
 	 * dead list at unp_deadhead, after taking out references
 	 * on the file object and/or unpcb and dropping the link lock?
 	 */
-	unref = malloc(unp_unreachable * sizeof(struct file *),
-	    M_TEMP, M_WAITOK);
+	unref = unp_unreachable == 0 ? NULL :
+	    malloc(unp_unreachable * sizeof(struct file *), M_TEMP, M_WAITOK);
+	chan_gc_pass_gap(cg);
 
 	/*
 	 * Iterate looking for sockets which have been specifically marked
@@ -5781,7 +5897,14 @@ unp_gc(__unused void *arg, int pending)
 		KASSERT(total <= unp_unreachable,
 		    ("%s: incorrect unreachable count.", __func__));
 	}
+	chan_gc_pass_recheck(cg);
 	UNP_LINK_RUNLOCK();
+	/*
+	 * Channel queues are detached under chan_gc_lock alone; sockets are
+	 * disposed of after it is dropped (unp_dispose() takes SOCK_IO_RECV).
+	 */
+	chan_gc_pass_detach(cg);
+	chan_gc_pass_unlock();
 
 	/*
 	 * Now flush all sockets, free'ing rights.  This will free the
@@ -5792,13 +5915,17 @@ unp_gc(__unused void *arg, int pending)
 		struct socket *so;
 
 		so = unref[i]->f_data;
+		CURVNET_SET(so->so_vnet);
 		if (!SOLISTENING(so)) {
-			CURVNET_SET(so->so_vnet);
 			socantrcvmore(so);
 			unp_dispose(so);
-			CURVNET_RESTORE();
-		}
+		} else
+			unp_gc_dispose_listener(so);
+		CURVNET_RESTORE();
 	}
+
+	/* Free the channel queues detached, then drop the pass's holds. */
+	chan_gc_pass_done(curthread, cg);
 
 	/*
 	 * And finally release the sockets so they can be reclaimed.

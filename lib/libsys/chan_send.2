@@ -1,0 +1,309 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 2, 2026
+.Dt CHAN_SEND 2
+.Os
+.Sh NAME
+.Nm chan_send ,
+.Nm chan_recv
+.Nd send and receive channel messages
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/channel.h
+.Ft int
+.Fn chan_send "int fd" "struct chan_msg *msg" "int flags" "const struct timespec *deadline"
+.Ft int
+.Fn chan_recv "int fd" "struct chan_msg *msg" "int flags" "const struct timespec *deadline"
+.Sh DESCRIPTION
+A message is described by:
+.Bd -literal
+struct chan_msg {
+	void		*cm_data;
+	size_t		cm_len;
+	int		*cm_fds;
+	uint32_t	cm_nfds;
+	uint32_t	cm_flags;
+	uint64_t	cm_token;
+	const struct chan_fdspec *cm_fdspec;
+	struct chan_fdinfo *cm_fdinfo;
+	struct chan_stamp *cm_stamp;
+};
+.Ed
+.Pp
+The
+.Fn chan_send
+system call sends
+.Va cm_len
+bytes at
+.Va cm_data
+.Pq at most Dv CHAN_MAX_MSG
+and the
+.Va cm_nfds
+descriptors at
+.Va cm_fds
+.Pq at most Dv CHAN_MAX_FDS
+on the channel end
+.Fa fd
+.Pq Xr channel 4 .
+If
+.Va cm_fdspec
+is not
+.Dv NULL ,
+it points to one expectation per descriptor:
+.Bd -literal
+struct chan_fdspec {
+	uint32_t	type;		/* CHAN_FD_TYPE_ANY, _SOCKET, _CHANNEL */
+	uint32_t	rights;		/* CHAN_FD_RIGHT_READ, _WRITE */
+	uint32_t	flags;		/* CHAN_FD_LOCK_INHERIT */
+	uint32_t	_reserved;
+};
+.Ed
+.Pp
+A descriptor of another type is refused with
+.Er EFTYPE ;
+one without the rights named with
+.Er ENOTCAPABLE ;
+with rights named, the copy delivered has exactly those rights
+.Pq and Dv CAP_FSTAT No for a socket ;
+the sender's descriptor keeps its own.
+.Pp
+The
+.Fa flags
+argument of
+.Fn chan_send
+is 0 or the bitwise OR of:
+.Bl -tag -width CHAN_LOCK_INHERIT
+.It Dv CHAN_WAIT
+Wait for room even on a non-blocking descriptor.
+.It Dv CHAN_MOVE
+Close the sent descriptors once the message is accepted, as
+.Xr close 2
+does: their knotes go, the process's POSIX locks on their files are
+released, and the close is audited in the send's record.
+A descriptor number that no longer holds the file that was sent
+.Pq another thread closed it, or the message named it twice
+is left alone.
+.It Dv CHAN_LOCK_INHERIT
+Deliver every descriptor with close-on-exec and close-on-fork locked.
+.It Dv CHAN_REPLY
+The message is the reply to the request whose token is
+.Va cm_token .
+.It Dv CHAN_ASYNC_CALL
+The message is a request whose reply is queued
+.Pq Dv CHAN_RF_REPLY ;
+the request's token is stored in
+.Va cm_token
+of
+.Fa msg .
+This is the one case where
+.Fn chan_send
+writes to
+.Fa msg .
+If
+.Va cm_token
+cannot be written,
+.Fn chan_send
+fails with
+.Er EFAULT
+before anything is sent, as
+.Xr chan_call 2
+does.
+The token is stored even if the reply has already come.
+.El
+.Pp
+The
+.Fn chan_recv
+system call receives the message at the head of the queue of
+.Fa fd .
+On input
+.Va cm_len
+and
+.Va cm_nfds
+are the capacities of
+.Va cm_data
+and
+.Va cm_fds ;
+on output, the message's.
+If the message does not fit,
+.Fn chan_recv
+fails with
+.Er EMSGSIZE ,
+stores the sizes it needs in
+.Va cm_len
+and
+.Va cm_nfds ,
+and leaves it queued.
+Received descriptors are new descriptors of the receiver.
+If
+.Va cm_fdinfo
+is not
+.Dv NULL ,
+it receives the type and rights of each
+.Pq Vt struct chan_fdinfo ;
+if
+.Va cm_stamp
+is not
+.Dv NULL ,
+it receives the sender's stamp
+.Pq Vt struct chan_stamp , see Sx Stamps No in Xr channel 4 .
+.Va cm_flags
+receives
+.Dv CHAN_RF_EMPTY
+when the queue is empty after this message,
+.Dv CHAN_RF_REQUEST
+for a request, whose token is in
+.Va cm_token
+for the reply, and
+.Dv CHAN_RF_REPLY
+for the reply to an asynchronous request, with its token.
+The type and rights in
+.Va cm_fdinfo
+are
+.Dv CHAN_FD_RIGHT_READ ,
+.Dv CHAN_FD_RIGHT_WRITE
+and
+.Dv CHAN_FD_RIGHT_FSTAT
+as the descriptor has them, with
+.Dv CHAN_FD_RIGHTS_ALL
+for a descriptor without any limit and
+.Dv CHAN_FD_RIGHTS_EXACT
+when it has no rights besides those.
+.Pp
+A receive consumes nothing until it commits.
+If the payload, the stamp or the descriptor arrays cannot be written,
+if the receiver's policy refuses a carried descriptor, or if the
+descriptors do not fit the descriptor table
+.Pq Dv RLIMIT_NOFILE ,
+the receive fails and the message stays at the head of the queue, its
+descriptors with it; all its descriptors are installed together, or none.
+Only a write of the descriptor numbers that fails after they were
+installed
+.Pq the array unmapped meanwhile by another thread
+reports
+.Er EFAULT
+with the message received.
+.Pp
+The
+.Fa flags
+of
+.Fn chan_recv
+are 0 or the bitwise OR of
+.Dv CHAN_WAIT ,
+and
+.Dv CHAN_CLOEXEC
+and
+.Dv CHAN_CLOFORK ,
+which set close-on-exec and close-on-fork on the descriptors the message
+delivers, as
+.Dv MSG_CMSG_CLOEXEC
+does for
+.Xr recvmsg 2 .
+.Ss Waits
+On a blocking descriptor,
+.Fn chan_send
+waits for room in the peer's queue and
+.Fn chan_recv
+for a message.
+On a non-blocking descriptor they fail with
+.Er EAGAIN
+instead, unless
+.Dv CHAN_WAIT
+is given.
+When the call may wait,
+.Fa deadline ,
+if not
+.Dv NULL ,
+is an absolute
+.Dv CLOCK_MONOTONIC
+time that bounds the wait; a deadline already past fails at once with
+.Er ETIMEDOUT
+if the call would wait.
+A signal interrupts the wait: a handler with
+.Dv SA_RESTART
+re-runs the call with the same arguments, deadline included; otherwise
+the call fails with
+.Er EINTR .
+Nothing is sent, received or consumed before the call succeeds.
+.Sh RETURN VALUES
+.Rv -std chan_send chan_recv
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa flags
+has an unknown bit, or both
+.Dv CHAN_REPLY
+and
+.Dv CHAN_ASYNC_CALL ;
+.Fa fd
+is a listener or a connector;
+.Fa deadline
+is given on a non-blocking descriptor without
+.Dv CHAN_WAIT ,
+or has a nanosecond field out of range;
+.Va cm_nfds
+exceeds
+.Dv CHAN_MAX_FDS ;
+or a descriptor sent is not passable.
+.It Bq Er EMSGSIZE
+.Va cm_len
+exceeds
+.Dv CHAN_MAX_MSG ,
+or the message does not fit the receive buffers.
+.It Bq Er EBADF
+.Fa fd ,
+or a descriptor sent, is not open.
+.It Bq Er ENOTCAPABLE
+.Fa fd
+lacks
+.Dv CAP_SEND
+.Pq Fn chan_send
+or
+.Dv CAP_RECV
+.Pq Fn chan_recv ;
+a descriptor sent is pinned or not transferable, a
+.Dv CAP_XFER_ONCE
+one is named twice, or one lacks the rights its expectation names.
+.It Bq Er EFTYPE
+A descriptor sent is not of the type its expectation names.
+.It Bq Er EOPNOTSUPP
+An expectation is malformed.
+.It Bq Er EAGAIN
+No room, or no message, on a non-blocking descriptor without
+.Dv CHAN_WAIT ,
+or the caller's reservations for asynchronous requests fill its bound.
+.It Bq Er ETIMEDOUT
+The deadline passed.
+.It Bq Er EINTR
+A signal interrupted the wait.
+.It Bq Er ECONNRESET
+The peer is gone, revoked, or the end is shut down
+.Pq for Fn chan_recv , No once the queue is empty .
+.It Bq Er EPERM
+The end is revoked, or the MAC policy refuses.
+.It Bq Er EACCES
+The receiver's policy refuses a carried descriptor; the message stays
+queued.
+.It Bq Er EMFILE
+The message's descriptors do not fit the descriptor table; the message
+stays queued.
+.It Bq Er EFAULT
+An argument points outside the process's address space, or, with
+.Dv CHAN_ASYNC_CALL ,
+.Va cm_token
+of
+.Fa msg
+cannot be written; nothing is sent.
+.El
+.Sh SEE ALSO
+.Xr cap_xfer_limit 2 ,
+.Xr cap_xfer_rights_limit 2 ,
+.Xr chan_call 2 ,
+.Xr chan_ctl 2 ,
+.Xr chan_pair 2 ,
+.Xr channel 4
+.Sh HISTORY
+These system calls first appeared in 5BSD.

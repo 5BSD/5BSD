@@ -1,0 +1,138 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 2, 2026
+.Dt CHAN_CTL 2
+.Os
+.Sh NAME
+.Nm chan_ctl
+.Nd describe, shut down and cancel on channel descriptors
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/channel.h
+.Ft int
+.Fn chan_ctl "int fd" "int op" "void *arg"
+.Sh DESCRIPTION
+The
+.Fn chan_ctl
+system call applies
+.Fa op
+to the channel descriptor
+.Fa fd
+.Pq Xr channel 4 :
+.Bl -tag -width CHAN_CTL_SHUTDOWN
+.It Dv CHAN_CTL_INFO
+Store the description of
+.Fa fd
+in the
+.Vt struct chan_info
+.Fa arg
+points to:
+.Bd -literal
+struct chan_info {
+	uint64_t	ci_end;		/* this end; a listener's id */
+	uint64_t	ci_peer_end;
+	uint64_t	ci_cookie;
+	uint32_t	ci_kind;	/* CHAN_END, CHAN_LISTENER,
+					   CHAN_CONNECTOR */
+	uint32_t	ci_state;	/* CHAN_S_* */
+	uint32_t	ci_flags;	/* CHAN_IF_BOOTSTRAP */
+	uint32_t	ci_rcv_msgs, ci_rcv_bytes, ci_rcv_hiwat;
+	uint32_t	ci_peer_space;
+	uint32_t	ci_pending;	/* listener */
+	struct chan_stamp ci_peer;	/* who made the peer end */
+};
+.Ed
+.Pp
+.Va ci_state
+is
+.Dv CHAN_S_CONNECTED ,
+.Dv CHAN_S_PEER_CLOSED ,
+.Dv CHAN_S_SHUTDOWN
+or
+.Dv CHAN_S_REVOKED
+for an end, and
+.Dv CHAN_S_LISTENING ,
+.Dv CHAN_S_SHUTDOWN
+or
+.Dv CHAN_S_DEAD
+for a listener or a connector.
+.Va ci_rcv_bytes
+counts the charge queued, the call records of the end and the replies its
+parked calls keep
+.Pq Xr chan_call 2 .
+Needs
+.Dv CAP_FSTAT .
+.It Dv CHAN_CTL_SHUTDOWN
+Shut down the end for every holder of either end.
+What is queued on the end itself is discarded: its messages are freed and
+the descriptors they carry closed, and its account
+.Pq Va ci_rcv_bytes
+is zeroed, the reservations of its call records with it.
+Its waiters and the peer's wake with
+.Er ECONNRESET .
+The peer's own queue is kept: the peer reads what was sent to it before,
+then
+.Er ECONNRESET .
+On a listener, as
+.Xr shutdown 2
+on a listening socket: its accepts fail with
+.Er ECONNABORTED
+once no connection is pending, and connecting with
+.Er ECONNRESET
+.Pq Xr chan_listen 2 .
+.Fa arg
+is ignored.
+Needs
+.Dv CAP_SHUTDOWN .
+.It Dv CHAN_CTL_CANCEL
+End the call record whose token is the
+.Vt uint64_t
+.Fa arg
+points to: this thread's parked call on the end
+.Pq Xr chan_call 2 ,
+which a later resume finds cancelled
+.Pq Er ECANCELED ,
+or else the end's asynchronous request, whose reservation is released.
+A reply that comes later is discarded.
+Needs
+.Dv CAP_SHUTDOWN .
+.El
+.Sh RETURN VALUES
+.Rv -std chan_ctl
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa op
+is unknown,
+.Fa fd
+is not a channel descriptor, the operation is for ends and
+.Fa fd
+is a listener or a connector, or
+.Dv CHAN_CTL_SHUTDOWN
+is asked of a connector.
+.It Bq Er EBADF
+.Fa fd
+is not open.
+.It Bq Er ENOTCAPABLE
+.Fa fd
+lacks the right the operation needs.
+.It Bq Er ENOENT
+No call record has the token.
+.It Bq Er EFAULT
+.Fa arg
+points outside the process's address space.
+.El
+.Sh SEE ALSO
+.Xr chan_call 2 ,
+.Xr chan_listen 2 ,
+.Xr chan_pair 2 ,
+.Xr chan_send 2 ,
+.Xr channel 4
+.Sh HISTORY
+The
+.Fn chan_ctl
+system call first appeared in 5BSD.

@@ -1,0 +1,97 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 2, 2026
+.Dt CHAN_PAIR 2
+.Os
+.Sh NAME
+.Nm chan_pair
+.Nd create a pair of channel ends
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/channel.h
+.Ft int
+.Fn chan_pair "int fds[2]" "int flags" "int charge_fd"
+.Sh DESCRIPTION
+The
+.Fn chan_pair
+system call creates a connected pair of channel ends
+.Pq Xr channel 4
+and stores their descriptors in
+.Fa fds .
+What is sent on one end is received on the other.
+.Pp
+The
+.Fa flags
+argument is 0 or the bitwise OR of:
+.Bl -tag -width CHAN_NONBLOCK
+.It Dv CHAN_CLOEXEC
+Set close-on-exec on both descriptors.
+.It Dv CHAN_CLOFORK
+Set close-on-fork on both descriptors.
+.It Dv CHAN_NONBLOCK
+Make both descriptors non-blocking
+.Pq Dv O_NONBLOCK .
+.El
+.Pp
+Each end's bound,
+.Va kern.ipc.chan.recvspace ,
+is reserved against the
+.Dv RLIMIT_SBSIZE
+of a credential.
+With
+.Fa charge_fd
+\-1 that is the caller's.
+Otherwise
+.Fa charge_fd
+must be the server end of a bootstrap connection the caller accepted
+.Pq Dv CHAN_IF_BOOTSTRAP ,
+and the pair is charged to the process that made that connection, so a
+server can make a pair for a client at the client's cost.
+.Sh RETURN VALUES
+.Rv -std chan_pair
+.Sh ERRORS
+The
+.Fn chan_pair
+system call fails if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa flags
+has an unknown bit.
+.It Bq Er EBADF
+.Fa charge_fd
+is neither \-1 nor an open descriptor.
+.It Bq Er EPERM
+.Fa charge_fd
+is not the server end of a bootstrap connection.
+.It Bq Er ECONNRESET
+The client of
+.Fa charge_fd
+has gone away.
+.It Bq Er ENOBUFS
+The charged credential's
+.Dv RLIMIT_SBSIZE
+does not hold two more bounds.
+.It Bq Er EMFILE
+The process has too many open descriptors.
+.It Bq Er ENFILE
+The system file table is full.
+.It Bq Er EFAULT
+.Fa fds
+points outside the process's address space.
+.El
+.Sh SEE ALSO
+.Xr chan_call 2 ,
+.Xr chan_ctl 2 ,
+.Xr chan_listen 2 ,
+.Xr chan_send 2 ,
+.Xr setrlimit 2 ,
+.Xr socketpair 2 ,
+.Xr channel 4
+.Sh HISTORY
+The
+.Fn chan_pair
+system call first appeared in 5BSD.

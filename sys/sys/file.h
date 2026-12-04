@@ -85,6 +85,7 @@ struct nameidata;
 /* 135 is reserved for DTYPE_RDOM (resource-domain identity; draft). */
 #define	DTYPE_AUTHISSUER 136	/* launch authority issuer (auth_issuer(2)) */
 #define	DTYPE_LAUNCHGRANT 137	/* launch grant (auth_grant(2)) */
+#define	DTYPE_CHANNEL	138	/* channel end, listener, connector (channel(4)) */
 
 #ifdef _KERNEL
 

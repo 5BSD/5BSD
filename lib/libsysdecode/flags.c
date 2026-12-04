@@ -28,6 +28,7 @@
 #include <sys/types.h>
 #include <sys/acl.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/extattr.h>
 #include <sys/inotify.h>
@@ -804,6 +805,27 @@ sysdecode_sockopt_name(int level, int optname)
 	if (level == SOL_VSOCK)
 		return (lookup_value(sockoptvsock, optname));
 	return (NULL);
+}
+
+bool
+sysdecode_chan_fdflags(FILE *fp, int flags, int *rem)
+{
+
+	return (print_mask_int(fp, chanfdflags, flags, rem));
+}
+
+bool
+sysdecode_chan_flags(FILE *fp, int flags, int *rem)
+{
+
+	return (print_mask_int(fp, chanflags, flags, rem));
+}
+
+const char *
+sysdecode_chan_ctl_op(int op)
+{
+
+	return (lookup_value(chanctlop, op));
 }
 
 bool

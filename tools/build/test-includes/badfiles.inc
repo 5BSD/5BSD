@@ -16,6 +16,7 @@ BADHDRS= \
 	sys/caprights.h \
 	sys/cdrio.h \
 	sys/cfictl.h \
+	sys/channelvar.h \
 	sys/conf.h \
 	sys/cons.h \
 	sys/copyright.h \

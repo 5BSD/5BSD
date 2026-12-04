@@ -21,6 +21,7 @@
 #include <sys/procctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/proc.h>
 #include <sys/user.h>
@@ -5950,8 +5951,40 @@ ATF_TC_CLEANUP(jail_tree_cleanup_waits_for_users, tc)
 	remove_jail_by_name(COALITION_TEST_JAIL_NAME "_tree");
 }
 
+/*
+ * channel 5.8b step 9: the device's CALL refuses a native channel(4) end
+ * among the request's descriptors (EOPNOTSUPP), so a coalition never
+ * enlists one; a socket is still enlisted (enlist_socket).
+ */
+ATF_TC(enlist_native_channel_refused);
+ATF_TC_HEAD(enlist_native_channel_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Enlisting a native channel(4) end fails with EOPNOTSUPP");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
+}
+ATF_TC_BODY(enlist_native_channel_refused, tc)
+{
+	struct coalition_stat_reply sr;
+	int fd, N[2];
+	int32_t status;
+
+	fd = mac_capability_connect("coalition");
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_MSG(syscall(SYS_chan_pair, N, 0, -1) == 0,
+	    "chan_pair: %s", strerror(errno));
+	ATF_REQUIRE(coalition_enlist(fd, N[0], &status) == -1);
+	ATF_CHECK_EQ(EOPNOTSUPP, errno);
+	ATF_REQUIRE(coalition_stat(fd, &sr) == 0);
+	ATF_CHECK_EQ(sr.member_count, 0);
+	close(N[0]);
+	close(N[1]);
+	close(fd);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
+	ATF_TP_ADD_TC(tp, enlist_native_channel_refused);
 	ATF_TP_ADD_TC(tp, leader_death_wakes_monitor);
 	ATF_TP_ADD_TC(tp, graceful_returns_when_members_exit);
 	ATF_TP_ADD_TC(tp, capability_dependency_waits_for_callback);

@@ -129,6 +129,7 @@ MAN=	aac.4 \
 	cfumass.4 \
 	${_cgem.4} \
 	ch.4 \
+	channel.4 \
 	chromebook_platform.4 \
 	${_chvgpio.4} \
 	ciss.4 \

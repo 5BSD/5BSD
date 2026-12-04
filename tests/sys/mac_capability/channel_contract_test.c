@@ -14,7 +14,10 @@
  *   p0_* fails-before pins: what dev does wrong, marked with
  *        atf_tc_expect_fail() or atf_tc_expect_timeout() naming dev's
  *        behaviour; the slice that fixes it removes the marker (P0.1, P0.2,
- *        P0.4, P0.5, P0.7).
+ *        P0.4, P0.5).  P0.7, the cycle leak, is retired by S6: its pins
+ *        are the native ones of tests/sys/kern/channel_gc_test; the
+ *        device's channels keep the leak until S5 removes them
+ *        (2026-11-24-mac-capability-channel-end-cycle-leak.md).
  *
  * Nothing here waits for a guessed time.  A case that must act while a
  * thread sleeps learns of the sleep from dtrace(1) (sched:::sleep, through
@@ -1598,134 +1601,6 @@ ATF_TC_CLEANUP(p0_5_dispatch_no_wakeup_without_sleeper, tc)
 	fclose(fp);
 }
 
-/*
- * P0.7 (case restated in S1, retired in S6): channel ends referenced only
- * from each other's queues are never freed
- * (2026-11-24-mac-capability-channel-end-cycle-leak.md).  A dtrace
- * consumer started before the closes exits when
- * mac_capability:::instance-finalize fires for B's badge; the case waits,
- * without a limit, for that consumer's exit and for EOF on a pipe whose
- * write end rides with B.  On dev neither comes: the case runs into its
- * timeout, which is expected.
- */
-static const char finalize_script[] =
-    "BEGIN { printf(\"READY\\n\"); }\n"
-    "mac_capability:::instance-finalize /arg1 == $2/ { exit(0); }\n";
-
-static void
-cycle_wait_freed(int fd_a, int fd_b, int pipe_read, uint64_t badge)
-{
-	struct kevent ev[2];
-	struct sleep_watch dt;
-	char arg[32];
-	bool exited, eof;
-	int kq, n;
-
-	snprintf(arg, sizeof(arg), "%ju", (uintmax_t)badge);
-	sleep_watch_dtrace(&dt, finalize_script, arg, NULL);
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	EV_SET(&ev[0], dt.pid, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
-	EV_SET(&ev[1], pipe_read, EVFILT_READ, EV_ADD, 0, 0, NULL);
-	ATF_REQUIRE(kevent(kq, ev, 2, NULL, 0, NULL) == 0);
-	ATF_REQUIRE(close(fd_a) == 0);
-	ATF_REQUIRE(close(fd_b) == 0);
-	atf_tc_expect_timeout("dev: channel end cycle leak");
-	exited = eof = false;
-	while (!exited || !eof) {
-		n = kevent(kq, NULL, 0, ev, 1, NULL);
-		if (n == -1 && errno == EINTR)
-			continue;
-		ATF_REQUIRE(n == 1);
-		if (ev[0].filter == EVFILT_PROC)
-			exited = true;
-		else if ((ev[0].flags & EV_EOF) != 0)
-			eof = true;
-		else {
-			/* Readable without EOF: nothing was written. */
-			ATF_REQUIRE_MSG(false, "pipe readable without EOF");
-		}
-	}
-	close(kq);
-	fclose(dt.out);
-	dt.out = NULL;
-	(void)waitpid(dt.pid, NULL, 0);
-}
-
-ATF_TC(p0_7_cycle_two_messages_freed);
-ATF_TC_HEAD(p0_7_cycle_two_messages_freed, tc)
-{
-	atf_tc_set_md_var(tc, "descr", "P0.7: two ends each carried only in "
-	    "the other's queue are freed once both descriptors close");
-	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
-	atf_tc_set_md_var(tc, "require.progs", SLEEP_WATCH_PROG);
-	atf_tc_set_md_var(tc, "require.user", "root");
-	/*
-	 * The only bound on the case, which on dev always runs into it; on
-	 * a kernel without the leak the wait ends on the finalize and EOF
-	 * events.  Below the 300 s default to limit what a dev run costs.
-	 */
-	atf_tc_set_md_var(tc, "timeout", "120");
-}
-ATF_TC_BODY(p0_7_cycle_two_messages_freed, tc)
-{
-	int P[2], pp[2], fds[2];
-	uint64_t badge_b;
-
-	pair(P);
-	ATF_REQUIRE(pipe(pp) == 0);
-	badge_b = badge_of(P[1]);
-	/* A over A: it waits in B's queue. */
-	ATF_REQUIRE_MSG(send_fds(P[0], "A", 1, &P[0], 1, 0, 0) == 0,
-	    "send A on A: %s", strerror(errno));
-	/* B over B, with the pipe's write end: it waits in A's queue. */
-	fds[0] = P[1];
-	fds[1] = pp[1];
-	ATF_REQUIRE_MSG(send_fds(P[1], "B", 1, fds, 2, 0, 0) == 0,
-	    "send B on B: %s", strerror(errno));
-	ATF_REQUIRE(close(pp[1]) == 0);
-	cycle_wait_freed(P[0], P[1], pp[0], badge_b);
-	close(pp[0]);
-}
-
-/*
- * The record's first shape, as a second case: B sent on A waits in B's
- * own queue; closing B, then A (which revokes B), leaves B referenced
- * only from its own queue.
- */
-ATF_TC(p0_7_own_peer_in_own_queue_freed);
-ATF_TC_HEAD(p0_7_own_peer_in_own_queue_freed, tc)
-{
-	atf_tc_set_md_var(tc, "descr", "P0.7: an end carried only in its own "
-	    "queue is freed once both descriptors close");
-	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
-	atf_tc_set_md_var(tc, "require.progs", SLEEP_WATCH_PROG);
-	atf_tc_set_md_var(tc, "require.user", "root");
-	/*
-	 * The only bound on the case, which on dev always runs into it; on
-	 * a kernel without the leak the wait ends on the finalize and EOF
-	 * events.  Below the 300 s default to limit what a dev run costs.
-	 */
-	atf_tc_set_md_var(tc, "timeout", "120");
-}
-ATF_TC_BODY(p0_7_own_peer_in_own_queue_freed, tc)
-{
-	int P[2], pp[2], fds[2];
-	uint64_t badge_b;
-
-	pair(P);
-	ATF_REQUIRE(pipe(pp) == 0);
-	badge_b = badge_of(P[1]);
-	/* B over A, with the pipe's write end: it waits in B's own queue. */
-	fds[0] = P[1];
-	fds[1] = pp[1];
-	ATF_REQUIRE_MSG(send_fds(P[0], "B", 1, fds, 2, 0, 0) == 0,
-	    "send B on A: %s", strerror(errno));
-	ATF_REQUIRE(close(pp[1]) == 0);
-	cycle_wait_freed(P[1], P[0], pp[0], badge_b);
-	close(pp[0]);
-}
-
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1748,7 +1623,5 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p0_2_send_after_peer_close_econnreset);
 	ATF_TP_ADD_TC(tp, p0_4_last_close_frees_in_closer);
 	ATF_TP_ADD_TC(tp, p0_5_dispatch_no_wakeup_without_sleeper);
-	ATF_TP_ADD_TC(tp, p0_7_cycle_two_messages_freed);
-	ATF_TP_ADD_TC(tp, p0_7_own_peer_in_own_queue_freed);
 	return (atf_no_error());
 }

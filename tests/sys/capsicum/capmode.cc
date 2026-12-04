@@ -23,6 +23,7 @@
 #include <errno.h>
 #ifdef __FreeBSD__
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/linker.h>
 #include <sys/module.h>
 #endif
@@ -417,6 +418,45 @@ FORK_TEST(Capmode, AllowedPipeSyscalls) {
   };
 #endif
 }
+
+#ifdef __FreeBSD__
+// channel(4): every call is allowed in capability mode.
+FORK_TEST(Capmode, AllowedChannelSyscalls) {
+  EXPECT_OK(cap_enter());  // Enter capability mode
+  int p[2], l[2];
+  EXPECT_OK(chan_pair(p, 0, -1));
+  EXPECT_OK(chan_listen(l, 0, 0, 1));
+  int c = chan_connect(l[1], 0);
+  EXPECT_OK(c);
+  int s = chan_accept(l[0], 0, NULL);
+  EXPECT_OK(s);
+  char buf[4] = "ab";
+  struct chan_msg m;
+  memset(&m, 0, sizeof(m));
+  m.cm_data = buf;
+  m.cm_len = 2;
+  EXPECT_OK(chan_send(p[0], &m, 0, NULL));
+  m.cm_len = sizeof(buf);
+  EXPECT_OK(chan_recv(p[1], &m, 0, NULL));
+  struct chan_info ci;
+  EXPECT_OK(chan_ctl(p[0], CHAN_CTL_INFO, &ci));
+  struct chan_msg req, rep;
+  memset(&req, 0, sizeof(req));
+  memset(&rep, 0, sizeof(rep));
+  req.cm_data = buf;
+  req.cm_len = 1;
+  rep.cm_data = buf;
+  rep.cm_len = sizeof(buf);
+  // The call is allowed; its peer is gone, so it ends ECONNRESET.
+  close(s);
+  EXPECT_SYSCALL_FAIL(ECONNRESET, chan_call(c, &req, &rep, 0, NULL));
+  close(c);
+  close(l[0]);
+  close(l[1]);
+  close(p[0]);
+  close(p[1]);
+}
+#endif
 
 TEST(Capmode, AllowedAtSyscalls) {
   int rc = mkdir(TmpFile("cap_at_syscalls"), 0755);

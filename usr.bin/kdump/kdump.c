@@ -1463,6 +1463,35 @@ ktrsyscall_freebsd(struct ktr_syscall *ktr, register_t **resip,
 				ip++;
 				narg--;
 				break;
+			case SYS_chan_pair:
+			case SYS_chan_listen:
+			case SYS_chan_connect:
+			case SYS_chan_accept:
+				print_number(ip, narg, c);
+				putchar(',');
+				print_mask_arg0(sysdecode_chan_fdflags, *ip);
+				ip++;
+				narg--;
+				break;
+			case SYS_chan_call:
+				print_number(ip, narg, c);
+				/* FALLTHROUGH */
+			case SYS_chan_send:
+			case SYS_chan_recv:
+				print_number(ip, narg, c);
+				print_number(ip, narg, c);
+				putchar(',');
+				print_mask_arg0(sysdecode_chan_flags, *ip);
+				ip++;
+				narg--;
+				break;
+			case SYS_chan_ctl:
+				print_number(ip, narg, c);
+				putchar(',');
+				print_integer_arg(sysdecode_chan_ctl_op, *ip);
+				ip++;
+				narg--;
+				break;
 			case SYS_thr_kill:
 				print_number(ip, narg, c);
 				putchar(',');

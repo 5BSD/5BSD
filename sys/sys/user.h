@@ -284,6 +284,7 @@ struct user {
 #define	KF_TYPE_ZFSHANDLE	130
 #define	KF_TYPE_AUTHISSUER	131
 #define	KF_TYPE_LAUNCHGRANT	132
+#define	KF_TYPE_CHANNEL		133
 #define	KF_TYPE_UNKNOWN	255
 
 #define	KF_VTYPE_VNON	0
@@ -514,6 +515,19 @@ struct kinfo_file {
 				uint32_t	kf_zh_flags;
 				uint32_t	kf_zh_valid;
 			} kf_zfshandle;
+			struct {
+				uint64_t	kf_chan_end;
+				uint64_t	kf_chan_peer_end;
+				uint64_t	kf_chan_cookie;
+				uint32_t	kf_chan_kind;
+				uint32_t	kf_chan_state;
+				int32_t		kf_chan_peer_pid;
+				uint32_t	kf_chan_rcv_msgs;
+				uint32_t	kf_chan_rcv_bytes;
+				uint32_t	kf_chan_rcv_hiwat;
+				uint32_t	kf_chan_pending;
+				uint32_t	kf_chan_pad;
+			} kf_channel;
 			struct {
 				uint32_t	kf_ntsync_type;
 				uint64_t	kf_ntsync_dev;

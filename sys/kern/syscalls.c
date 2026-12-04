@@ -1029,4 +1029,12 @@ const char *syscallnames[] = {
 	"auth_clear",			/* 1021 = auth_clear */
 	"auth_libdir",			/* 1022 = auth_libdir */
 	"responsibility_set",			/* 1023 = responsibility_set */
+	"chan_pair",			/* 1024 = chan_pair */
+	"chan_listen",			/* 1025 = chan_listen */
+	"chan_connect",			/* 1026 = chan_connect */
+	"chan_accept",			/* 1027 = chan_accept */
+	"chan_send",			/* 1028 = chan_send */
+	"chan_recv",			/* 1029 = chan_recv */
+	"chan_call",			/* 1030 = chan_call */
+	"chan_ctl",			/* 1031 = chan_ctl */
 };

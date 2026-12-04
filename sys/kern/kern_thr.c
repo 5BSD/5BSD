@@ -31,6 +31,7 @@
 #include "opt_hwpmc_hooks.h"
 #include "opt_hwt_hooks.h"
 #include <sys/systm.h>
+#include <sys/channelvar.h>
 #include <sys/kernel.h>
 #ifdef KTRACE
 #include <sys/ktrace.h>
@@ -329,6 +330,9 @@ kern_thr_exit(struct thread *td)
 	struct proc *p;
 
 	p = td->td_proc;
+
+	/* This thread's parked channel calls, while it may still sleep. */
+	chan_thread_exit(td);
 
 	/*
 	 * Clear kernel ASTs in advance of selecting the last exiting
