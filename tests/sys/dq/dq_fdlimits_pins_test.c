@@ -259,7 +259,8 @@ ATF_TC_BODY(real_answer_full, tc)
 
 /*
  * BRP10: an open a standing PASS rule covers gets the default states, and
- * no DQ_IOC_STANDING_ADD exists for a rule with an appended block.
+ * no DQ_IOC_STANDING_ADD existed for a rule with an appended block (BR2
+ * adds it: a zero rule is then EINVAL).
  */
 ATF_TC_WITHOUT_HEAD(standing_pass_defaults);
 ATF_TC_BODY(standing_pass_defaults, tc)
@@ -287,7 +288,8 @@ ATF_TC_BODY(standing_pass_defaults, tc)
 	len = 1064 + 64 + 256 * sizeof(uint64_t);
 	big = calloc(1, len);
 	ATF_REQUIRE(big != NULL);
-	ATF_CHECK_ERRNO(ENOTTY, ioctl(x.c.q, _IOC(IOC_INOUT, 'j', 40, len),
+	/* Slice BR2: that is DQ_IOC_STANDING_ADD (BR0 pinned ENOTTY). */
+	ATF_CHECK_ERRNO(EINVAL, ioctl(x.c.q, _IOC(IOC_INOUT, 'j', 40, len),
 	    big) == -1);
 	free(big);
 	dqt_fini(&x.c);

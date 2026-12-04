@@ -538,6 +538,16 @@ int	dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 	DQ_STANDING_OP(DQ_ROP_CHDIR))
 int	dq_standing_add(int q, int rootfd, const char *path, uint32_t flags,
 	    uint32_t ops, uint32_t action, int error, uint64_t *idp);
+/*
+ * dq_standing_add_limits(): dq_standing_add() with an answer block (a PASS
+ * rule for DQ_ROP_OPEN only, DQ_STANDING_F_LIMITS): an open the rule
+ * decides installs what a PASS reply with lim installs.  An open whose
+ * flags need rights lim does not give is not decided by the rule; it is
+ * posted.  The two ioctl lists of lim together hold at most 256 commands.
+ */
+int	dq_standing_add_limits(int q, int rootfd, const char *path,
+	    uint32_t flags, uint32_t ops, uint32_t action, int error,
+	    const struct dq_limits *lim, uint64_t *idp);
 int	dq_standing_del(int q, uint64_t id);
 int	dq_standing_flush(int q);
 

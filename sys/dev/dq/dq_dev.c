@@ -423,6 +423,23 @@ dq_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t data, int fflag __unused
 	case DQ_IOC_STANDING_ADD:
 		return (dq_standing_add(q, (struct dq_standing_rule *)data,
 		    td));
+	case DQ_IOC_STANDING_ADD_V1: {
+		/* The layout before the answer block: a rule without one. */
+		struct dq_standing_rule_v1 *v1 =
+		    (struct dq_standing_rule_v1 *)data;
+		struct dq_standing_rule *r;
+		int error;
+
+		r = malloc(sizeof(*r), M_TEMP, M_WAITOK | M_ZERO);
+		memcpy(r, v1, sizeof(*v1));
+		if ((r->dqs_flags & DQ_STANDING_F_LIMITS) != 0)
+			error = EINVAL;
+		else
+			error = dq_standing_add(q, r, td);
+		v1->dqs_id = r->dqs_id;
+		free(r, M_TEMP);
+		return (error);
+	}
 	case DQ_IOC_STANDING_DEL:
 		return (dq_standing_del(q, *(uint64_t *)data));
 	case DQ_IOC_STANDING_FLUSH:

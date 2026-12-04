@@ -241,11 +241,12 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	sbintime_t deadline;
 	struct dq_fd_limits dfl;
 	struct fdlimits fl;
+	struct dq_st_limits *stlim;
 	size_t body, bodylen, strlen_;
 	char *p;
 	uint32_t qflags;
 	int error, rerror, ms;
-	bool catching, dead, limits, mutates;
+	bool catching, dead, limits, mutates, noinstall;
 
 	bzero(ans, sizeof(*ans));
 	q = b->db_queue;
@@ -265,8 +266,21 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	 * have produced.  After the guard, so a refusal there stays counted
 	 * and traced and the rules' readers hold no lock.
 	 */
-	switch (dq_standing_decide(q, rq, ans, &error)) {
+	noinstall = td->td_dqintent != NULL &&
+	    (td->td_dqintent->di_flags & DQI_NOINSTALL) != 0;
+	switch (dq_standing_decide(q, rq, noinstall, ans, &error, &stlim)) {
 	case DQ_SD_PASS:
+		/* A rule's block applies as a PASS reply's (Part C, BR2). */
+		if (stlim != NULL) {
+			dq_fd_limits_build(&stlim->sl_block, stlim->sl_cmds,
+			    &fl);
+			dq_st_limits_rele(stlim);
+			error = dqres_limits_add(td, &fl);
+			if (error != 0) {
+				bzero(ans, sizeof(*ans));
+				return (error);
+			}
+		}
 		return (0);
 	case DQ_SD_ERRNO:
 		return (error);
@@ -292,8 +306,7 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	rb->drs_op = rq->rq_op;
 	rb->drs_rflags = rq->rq_rflags;
 	/* An open whose file is not installed takes no answer block. */
-	if (td->td_dqintent != NULL &&
-	    (td->td_dqintent->di_flags & DQI_NOINSTALL) != 0)
+	if (noinstall)
 		rb->drs_rflags |= DQ_RF_NOINSTALL;
 	rb->drs_start_kind = rq->rq_start_kind;
 	rb->drs_start = rq->rq_start;
@@ -838,31 +851,15 @@ dq_fdl_count_ok(bool set, uint32_t n)
 }
 
 /*
- * The answer block of a RESOLVE reply (DQ_RR_F_LIMITS), what does not
- * depend on the event: the reply's flags, the trailer's layout and every
- * part and value of the block.  *bodyp is the reply without the trailer
- * (the whole reply without the flag); with the flag *hasp is set, *dfl is
- * a copy of the block, and the commands start at *bodyp.  The block is
- * copied, not cast: the reply's bytes need not be aligned.
+ * An answer block's own parts and values (a reply's trailer, a standing
+ * rule's block): unset parts zero, rights valid at CAP_RIGHTS_VERSION,
+ * states of their kind, at most DQ_FDL_IOCTLS_MAX commands in each list.
  */
 int
-dq_resolve_trailer(const void *buf, size_t len, size_t *bodyp,
-    struct dq_fd_limits *dfl, bool *hasp)
+dq_fd_limits_check(const struct dq_fd_limits *dfl)
 {
-	const struct dq_resolve_reply *rr = buf;
-	size_t i, n, tlen;
-	uint64_t cmd;
 	uint32_t f;
 
-	*hasp = false;
-	*bodyp = len;
-	if (len < sizeof(*rr) || (rr->drr_flags & ~DQ_RR_F_VALID) != 0)
-		return (EINVAL);
-	if ((rr->drr_flags & DQ_RR_F_LIMITS) == 0)
-		return (0);
-	if (len < sizeof(*rr) + sizeof(*dfl))
-		return (EINVAL);
-	memcpy(dfl, (const char *)buf + len - sizeof(*dfl), sizeof(*dfl));
 	f = dfl->dfl_flags;
 	if ((f & ~DQ_FDL_VALID) != 0 ||
 	    dfl->dfl_rights_version != CAP_RIGHTS_VERSION ||
@@ -884,19 +881,73 @@ dq_resolve_trailer(const void *buf, size_t len, size_t *bodyp,
 	    !dq_fdl_state_ok((f & DQ_FDL_CLOFORK) != 0, CAP_STATE_CLOFORK,
 	    dfl->dfl_clofork_state))
 		return (EINVAL);
-	n = (size_t)dfl->dfl_nioctls + dfl->dfl_xfer_nioctls;
-	tlen = sizeof(*dfl) + n * sizeof(cmd);
-	if (len < sizeof(*rr) + tlen)
-		return (EINVAL);
-	*bodyp = len - tlen;
+	return (0);
+}
+
+/* n commands (uint64_t, unaligned) each fit the kernel's u_long. */
+int
+dq_fd_limits_cmds_check(const void *cmds, size_t n)
+{
+	uint64_t cmd;
+	size_t i;
+
 	for (i = 0; i < n; i++) {
-		memcpy(&cmd, (const char *)buf + *bodyp + i * sizeof(cmd),
+		memcpy(&cmd, (const char *)cmds + i * sizeof(cmd),
 		    sizeof(cmd));
 		if ((uint64_t)(u_long)cmd != cmd)
 			return (EINVAL);
 	}
+	return (0);
+}
+
+/*
+ * The answer block of a RESOLVE reply (DQ_RR_F_LIMITS), what does not
+ * depend on the event: the reply's flags, the trailer's layout and every
+ * part and value of the block.  *bodyp is the reply without the trailer
+ * (the whole reply without the flag); with the flag *hasp is set, *dfl is
+ * a copy of the block, and the commands start at *bodyp.  The block is
+ * copied, not cast: the reply's bytes need not be aligned.
+ */
+int
+dq_resolve_trailer(const void *buf, size_t len, size_t *bodyp,
+    struct dq_fd_limits *dfl, bool *hasp)
+{
+	const struct dq_resolve_reply *rr = buf;
+	size_t n, tlen;
+
+	*hasp = false;
+	*bodyp = len;
+	if (len < sizeof(*rr) || (rr->drr_flags & ~DQ_RR_F_VALID) != 0)
+		return (EINVAL);
+	if ((rr->drr_flags & DQ_RR_F_LIMITS) == 0)
+		return (0);
+	if (len < sizeof(*rr) + sizeof(*dfl))
+		return (EINVAL);
+	memcpy(dfl, (const char *)buf + len - sizeof(*dfl), sizeof(*dfl));
+	if (dq_fd_limits_check(dfl) != 0)
+		return (EINVAL);
+	n = (size_t)dfl->dfl_nioctls + dfl->dfl_xfer_nioctls;
+	tlen = sizeof(*dfl) + n * sizeof(uint64_t);
+	if (len < sizeof(*rr) + tlen)
+		return (EINVAL);
+	*bodyp = len - tlen;
+	if (dq_fd_limits_cmds_check((const char *)buf + *bodyp, n) != 0)
+		return (EINVAL);
 	*hasp = true;
 	return (0);
+}
+
+/* With DQ_FDL_RIGHTS, do the block's rights cover what open flags need? */
+bool
+dq_fd_limits_cover(const struct dq_fd_limits *dfl, uint32_t mode)
+{
+	cap_rights_t need;
+
+	if ((dfl->dfl_flags & DQ_FDL_RIGHTS) == 0)
+		return (true);
+	cap_rights_init_zero(&need);
+	flags_to_rights((int)mode, &need);
+	return (cap_rights_contains(&dfl->dfl_rights, &need));
 }
 
 /*
@@ -911,7 +962,6 @@ static int
 dq_resolve_limits_admit(uint32_t op, uint32_t mode, uint32_t rflags,
     uint32_t kind, const struct dq_fd_limits *dfl)
 {
-	cap_rights_t need;
 
 	if (op != DQ_ROP_OPEN || (rflags & DQ_RF_NOINSTALL) != 0)
 		return (EINVAL);
@@ -925,13 +975,7 @@ dq_resolve_limits_admit(uint32_t op, uint32_t mode, uint32_t rflags,
 	default:
 		return (EINVAL);
 	}
-	if ((dfl->dfl_flags & DQ_FDL_RIGHTS) != 0) {
-		cap_rights_init_zero(&need);
-		flags_to_rights((int)mode, &need);
-		if (!cap_rights_contains(&dfl->dfl_rights, &need))
-			return (EINVAL);
-	}
-	return (0);
+	return (dq_fd_limits_cover(dfl, mode) ? 0 : EINVAL);
 }
 
 /* n commands of a trailer (uint64_t, unaligned) as an M_FILECAPS list. */

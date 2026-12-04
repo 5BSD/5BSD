@@ -691,6 +691,109 @@ ATF_TC_BODY(block_storm, tc)
 	dqt_fini(&x.c);
 }
 
+/*
+ * BR2 (BT11): a standing PASS rule with a block.  An open it decides posts
+ * nothing and installs what a PASS reply with the block would; an open
+ * whose flags the block does not cover is posted instead (H4).
+ */
+static void
+p_two_opens(void *arg, void *result)
+{
+	struct pn_res *res = result;
+	int fd;
+
+	fd = open(arg, O_RDONLY);
+	res->v[R_OPEN] = fd == -1 ? errno : 0;
+	if (fd != -1) {
+		res->v[R_SEND] = pn_send(fd);
+		res->v[R_CLOEXEC_LOOSEN] = DQT_ERRNO_OF(cap_cloexec_limit(fd,
+		    CAP_CLOEXEC_UNLOCKED));
+		(void)close(fd);
+	}
+	fd = open(arg, O_RDWR);
+	res->v[R_OPEN2] = fd == -1 ? errno : 0;
+	if (fd != -1) {
+		res->v[R_SEND2] = pn_send(fd);
+		(void)close(fd);
+	}
+}
+
+ATF_TC_WITHOUT_HEAD(standing_rule_block);
+ATF_TC_BODY(standing_rule_block, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	struct dq_limits l;
+	cap_rights_t r;
+	char path[PATH_MAX];
+
+	pn_write_file("stand", "STAND");
+	pn_init(&x);
+	ATF_REQUIRE(snprintf(path, sizeof(path), "%s/stand", x.cwd) <
+	    (int)sizeof(path));
+	dq_limits_init(&l);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT, CAP_SEEK);
+	ATF_REQUIRE_EQ(0, dq_limits_rights(&l, &r));
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&l, CAP_XFER_NONE));
+	ATF_REQUIRE_EQ(0, dq_limits_cloexec(&l, CAP_CLOEXEC_LOCKED));
+	ATF_REQUIRE_MSG(dq_standing_add_limits(x.c.q, -1, path,
+	    DQ_STANDING_F_OPEN_WRITE, DQ_STANDING_OP(DQ_ROP_OPEN),
+	    DQ_STANDING_PASS, 0, &l, NULL) == 0, "dq_standing_add_limits: %s",
+	    strerror(errno));
+	pn_on(&x, 0, "stand", a_pass);
+	pn_run(&x, p_two_opens, path, &res);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_SEND]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_CLOEXEC_LOOSEN]);
+	/* The O_RDWR open was posted and passed: a default entry. */
+	ATF_CHECK_EQ(1, x.seen[0]);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN2]);
+	ATF_CHECK_EQ(0, res.v[R_SEND2]);
+	dqt_fini(&x.c);
+}
+
+/* BT11: the scope of a rule's block, and the old layout's command. */
+ATF_TC_WITHOUT_HEAD(standing_rule_block_scope);
+ATF_TC_BODY(standing_rule_block_scope, tc)
+{
+	struct dq_standing_rule_v1 v1;
+	struct dq_limits l;
+	int q;
+
+	dqt_require_plane();
+	q = dqt_open_queue();
+	dq_limits_init(&l);
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&l, CAP_XFER_NONE));
+	/* Only a PASS rule for opens alone carries one. */
+	ATF_CHECK_ERRNO(EINVAL, dq_standing_add_limits(q, -1, "/a", 0,
+	    DQ_STANDING_OP(DQ_ROP_OPEN), DQ_STANDING_ERRNO, EACCES, &l,
+	    NULL) == -1);
+	ATF_CHECK_ERRNO(EINVAL, dq_standing_add_limits(q, -1, "/a", 0,
+	    DQ_STANDING_OP(DQ_ROP_OPEN), DQ_STANDING_ASK, 0, &l,
+	    NULL) == -1);
+	ATF_CHECK_ERRNO(EINVAL, dq_standing_add_limits(q, -1, "/a", 0,
+	    DQ_STANDING_OP(DQ_ROP_OPEN) | DQ_STANDING_OP(DQ_ROP_STAT),
+	    DQ_STANDING_PASS, 0, &l, NULL) == -1);
+	ATF_CHECK_EQ(0, dq_standing_add_limits(q, -1, "/a", 0,
+	    DQ_STANDING_OP(DQ_ROP_OPEN), DQ_STANDING_PASS, 0, &l, NULL));
+	/* The layout without the block is still accepted. */
+	memset(&v1, 0, sizeof(v1));
+	v1.dqs_version = DQ_API_VERSION;
+	v1.dqs_ops = DQ_STANDING_OP(DQ_ROP_STAT);
+	v1.dqs_action = DQ_STANDING_PASS;
+	v1.dqs_rootfd = -1;
+	v1.dqs_pathlen = 2;
+	memcpy(v1.dqs_path, "/b", 2);
+	ATF_CHECK_EQ_MSG(0, ioctl(q, DQ_IOC_STANDING_ADD_V1, &v1),
+	    "DQ_IOC_STANDING_ADD_V1: %s", strerror(errno));
+	ATF_CHECK(v1.dqs_id != 0);
+	/* ... and never with DQ_STANDING_F_LIMITS. */
+	v1.dqs_flags = DQ_STANDING_F_LIMITS;
+	memcpy(v1.dqs_path, "/c", 2);
+	ATF_CHECK_ERRNO(EINVAL, ioctl(q, DQ_IOC_STANDING_ADD_V1, &v1) == -1);
+	(void)close(q);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -705,5 +808,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, block_on_stat_refused);
 	ATF_TP_ADD_TC(tp, devfd_block);
 	ATF_TP_ADD_TC(tp, block_storm);
+	ATF_TP_ADD_TC(tp, standing_rule_block);
+	ATF_TP_ADD_TC(tp, standing_rule_block_scope);
 	return (atf_no_error());
 }

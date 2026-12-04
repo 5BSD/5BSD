@@ -1448,8 +1448,23 @@ int
 dq_standing_add(int q, int rootfd, const char *path, uint32_t flags,
     uint32_t ops, uint32_t action, int error, uint64_t *idp)
 {
+
+	return (dq_standing_add_limits(q, rootfd, path, flags, ops, action,
+	    error, NULL, idp));
+}
+
+/*
+ * A standing rule; with lim, a PASS rule for opens whose answer block is
+ * lim's (DQ_STANDING_F_LIMITS): the two ioctl lists share dqs_ioctls.
+ */
+int
+dq_standing_add_limits(int q, int rootfd, const char *path, uint32_t flags,
+    uint32_t ops, uint32_t action, int error, const struct dq_limits *lim,
+    uint64_t *idp)
+{
 	struct dq_standing_rule r;
-	size_t len;
+	struct dq_standing_rule_v1 v1;
+	size_t i, len, n, xn;
 
 	if (path == NULL) {
 		errno = EINVAL;
@@ -1461,6 +1476,20 @@ dq_standing_add(int q, int rootfd, const char *path, uint32_t flags,
 		return (-1);
 	}
 	memset(&r, 0, sizeof(r));
+	if (lim != NULL) {
+		n = lim->dl_block.dfl_nioctls;
+		xn = lim->dl_block.dfl_xfer_nioctls;
+		if (n + xn > nitems(r.dqs_ioctls)) {
+			errno = EINVAL;
+			return (-1);
+		}
+		flags |= DQ_STANDING_F_LIMITS;
+		r.dqs_limits = lim->dl_block;
+		for (i = 0; i < n; i++)
+			r.dqs_ioctls[i] = lim->dl_ioctls[i];
+		for (i = 0; i < xn; i++)
+			r.dqs_ioctls[n + i] = lim->dl_xfer_ioctls[i];
+	}
 	r.dqs_version = DQ_API_VERSION;
 	r.dqs_flags = flags;
 	r.dqs_ops = ops;
@@ -1469,7 +1498,19 @@ dq_standing_add(int q, int rootfd, const char *path, uint32_t flags,
 	r.dqs_rootfd = rootfd;
 	r.dqs_pathlen = (uint32_t)len;
 	memcpy(r.dqs_path, path, len);
-	if (ioctl(q, DQ_IOC_STANDING_ADD, &r) == -1)
+	/*
+	 * A rule without a block goes in the layout that has none
+	 * (DQ_IOC_STANDING_ADD_V1, its leading part), which every kernel
+	 * with standing rules takes.
+	 */
+	if (lim == NULL) {
+		_Static_assert(sizeof(v1) == __offsetof(struct dq_standing_rule,
+		    dqs_limits), "the rev 1 layout leads the rule");
+		memcpy(&v1, &r, sizeof(v1));
+		if (ioctl(q, DQ_IOC_STANDING_ADD_V1, &v1) == -1)
+			return (-1);
+		r.dqs_id = v1.dqs_id;
+	} else if (ioctl(q, DQ_IOC_STANDING_ADD, &r) == -1)
 		return (-1);
 	if (idp != NULL)
 		*idp = r.dqs_id;

@@ -51,6 +51,7 @@
 #include <sys/malloc.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
+#include <sys/refcount.h>
 #include <sys/rmlock.h>
 #include <sys/sdt.h>
 #include <sys/vnode.h>
@@ -66,6 +67,17 @@
 	DQ_STANDING_OP(DQ_ROP_CONNECT) | DQ_STANDING_OP(DQ_ROP_BIND) |	\
 	DQ_STANDING_OP(DQ_ROP_INTERNAL)))
 CTASSERT(DQ_ROP_MAX < 32);
+
+/* A rule without DQ_STANDING_F_LIMITS: its block is all zero. */
+static const struct dq_fd_limits dq_st_nolimits;
+
+void
+dq_st_limits_rele(struct dq_st_limits *sl)
+{
+
+	if (refcount_release(&sl->sl_refs))
+		free(sl, M_DQ);
+}
 
 void
 dq_standing_init(struct dq_queue *q)
@@ -139,7 +151,7 @@ dq_standing_add(struct dq_queue *q, struct dq_standing_rule *r,
 	struct vnode *vp;
 	struct pwd *pwd;
 	uint64_t id;
-	size_t len;
+	size_t len, nc;
 	u_int i, n;
 	int error;
 
@@ -176,6 +188,32 @@ dq_standing_add(struct dq_queue *q, struct dq_standing_rule *r,
 	    r->dqs_errno != 0)
 		return (EINVAL);
 
+	/*
+	 * An answer block (DQ_STANDING_F_LIMITS, Part C BR2): a PASS rule for
+	 * opens only, checked as a reply's block is; without the flag the
+	 * block and the commands are zero.
+	 */
+	nc = (size_t)r->dqs_limits.dfl_nioctls +
+	    r->dqs_limits.dfl_xfer_nioctls;
+	if ((r->dqs_flags & DQ_STANDING_F_LIMITS) != 0) {
+		if (r->dqs_action != DQ_STANDING_PASS ||
+		    r->dqs_ops != DQ_STANDING_OP(DQ_ROP_OPEN) ||
+		    dq_fd_limits_check(&r->dqs_limits) != 0 ||
+		    nc > nitems(r->dqs_ioctls) ||
+		    dq_fd_limits_cmds_check(r->dqs_ioctls, nc) != 0)
+			return (EINVAL);
+		for (i = nc; i < nitems(r->dqs_ioctls); i++)
+			if (r->dqs_ioctls[i] != 0)
+				return (EINVAL);
+	} else {
+		if (memcmp(&r->dqs_limits, &dq_st_nolimits,
+		    sizeof(dq_st_nolimits)) != 0)
+			return (EINVAL);
+		for (i = 0; i < nitems(r->dqs_ioctls); i++)
+			if (r->dqs_ioctls[i] != 0)
+				return (EINVAL);
+	}
+
 	/* The root, held with vhold; no lock is held here. */
 	if (r->dqs_rootfd >= 0) {
 		error = fgetvp(td, r->dqs_rootfd,
@@ -204,6 +242,13 @@ dq_standing_add(struct dq_queue *q, struct dq_standing_rule *r,
 	k->sk_errno = r->dqs_errno;
 	k->sk_len = len;
 	memcpy(k->sk_path, r->dqs_path, len + 1);
+	if ((r->dqs_flags & DQ_STANDING_F_LIMITS) != 0) {
+		k->sk_lim = malloc(sizeof(*k->sk_lim) + nc * sizeof(uint64_t),
+		    M_DQ, M_WAITOK);
+		refcount_init(&k->sk_lim->sl_refs, 1);
+		k->sk_lim->sl_block = r->dqs_limits;
+		memcpy(k->sk_lim->sl_cmds, r->dqs_ioctls, nc * sizeof(uint64_t));
+	}
 
 	error = 0;
 	id = 0;
@@ -239,6 +284,8 @@ dq_standing_add(struct dq_queue *q, struct dq_standing_rule *r,
 	rm_wunlock(&q->q_st_lock);
 	if (error != 0) {
 		vdrop(vp);
+		if (k->sk_lim != NULL)
+			dq_st_limits_rele(k->sk_lim);
 		free(k, M_DQ);
 		return (error);
 	}
@@ -272,6 +319,8 @@ dq_standing_del(struct dq_queue *q, uint64_t id)
 	if (k == NULL)
 		return (ESRCH);
 	vdrop(k->sk_root);
+	if (k->sk_lim != NULL)
+		dq_st_limits_rele(k->sk_lim);
 	free(k, M_DQ);
 	SDT_PROBE4(dq, , , standing__change, q, DQ_STANDING_CHANGE_DEL, id,
 	    n - 1);
@@ -306,6 +355,8 @@ dq_standing_flush(struct dq_queue *q, uint32_t what)
 	rm_wunlock(&q->q_st_lock);
 	for (i = 0; i < n; i++) {
 		vdrop(gone[i]->sk_root);
+		if (gone[i]->sk_lim != NULL)
+			dq_st_limits_rele(gone[i]->sk_lim);
 		free(gone[i], M_DQ);
 	}
 	free(gone, M_TEMP);
@@ -405,15 +456,17 @@ dq_st_open_read(uint32_t mode)
  */
 int
 dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
-    struct dqres_answer *ans, int *errorp)
+    bool noinstall, struct dqres_answer *ans, int *errorp,
+    struct dq_st_limits **limp)
 {
 	struct rm_priotracker tracker;
 	const struct dq_standing_k *k;
 	uint32_t bit;
 	u_int i, n;
 	int sd, verdict;
-	bool eligible, write;
+	bool eligible, unfit, write;
 
+	*limp = NULL;
 	/* Absolute names only (dq-standing-decisions Q16, §4.9). */
 	eligible = rq->rq_st_root != NULL && rq->rq_root == 0 &&
 	    rq->rq_start_kind == DQ_START_REAL_ROOT &&
@@ -435,6 +488,7 @@ dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
 	bit = DQ_STANDING_OP(rq->rq_op);
 	write = rq->rq_op == DQ_ROP_OPEN && !dq_st_open_read(rq->rq_mode);
 	sd = DQ_SD_NONE;
+	unfit = false;
 	rm_rlock(&q->q_st_lock, &tracker);
 	n = q->q_st_n;
 	for (i = 0; i < n; i++) {
@@ -446,6 +500,23 @@ dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
 			continue;
 		switch (k->sk_action) {
 		case DQ_STANDING_PASS:
+			/*
+			 * A block that cannot stand for this open (its flags
+			 * need more rights, or it installs nothing) does not
+			 * decide it: the event is posted (Part C, H4).
+			 */
+			if (k->sk_lim != NULL && (noinstall ||
+			    !dq_fd_limits_cover(&k->sk_lim->sl_block,
+			    rq->rq_mode))) {
+				SDT_PROBE3(dq, , , standing__miss, q, rq->rq_op,
+				    DQ_STANDING_MISS_LIMITS);
+				unfit = true;
+				break;
+			}
+			if (k->sk_lim != NULL) {
+				refcount_acquire(&k->sk_lim->sl_refs);
+				*limp = k->sk_lim;
+			}
 			KASSERT((rq->rq_accept & DQ_RACCEPT(DQ_RESOLVE_PASS)) != 0,
 			    ("dq: standing PASS for an event without PASS"));
 			counter_u64_add(q->q_st_pass, 1);
@@ -461,8 +532,9 @@ dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
 			verdict = -1;	/* ASK */
 			break;
 		}
-		SDT_PROBE4(dq, , , standing__match, q, rq->rq_op, k->sk_id,
-		    verdict);
+		if (!unfit)
+			SDT_PROBE4(dq, , , standing__match, q, rq->rq_op,
+			    k->sk_id, verdict);
 		break;
 	}
 	if (i == n)

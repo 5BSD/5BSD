@@ -1413,6 +1413,16 @@ struct dq_jail_record {
  * exact or with everything beneath it, the operations it covers and the
  * answer.  A rule is a function of (root, op, open class, class, path text)
  * only.  Among the rules that fit an event the longest path wins.
+ *
+ * DQ_STANDING_F_LIMITS (design dq-jail-scope-and-capmode Part C, BR2): a
+ * PASS rule for DQ_ROP_OPEN only carries an answer block, dqs_limits, as a
+ * PASS reply's (Answer blocks in dq(4)); its ioctl commands are
+ * dqs_ioctls, the descriptor's dfl_nioctls and then the transfer
+ * ceiling's dfl_xfer_nioctls, together at most DQ_FDL_IOCTLS_MAX.  A rule
+ * whose block does not cover a matched open's flags does not decide that
+ * open: the event is posted.  Without the flag the block and the commands
+ * are zero.  The layout before the block is struct dq_standing_rule_v1,
+ * still accepted as DQ_IOC_STANDING_ADD_V1.
  */
 struct dq_standing_rule {
 	uint32_t	dqs_version;		/* DQ_API_VERSION */
@@ -1426,10 +1436,25 @@ struct dq_standing_rule {
 	uint32_t	dqs_pad0;		/* 0 */
 	uint64_t	dqs_id;			/* out */
 	char		dqs_path[DQ_PATH_MAX];	/* NUL-terminated */
+	struct dq_fd_limits dqs_limits;		/* DQ_STANDING_F_LIMITS */
+	uint64_t	dqs_ioctls[DQ_FDL_IOCTLS_MAX];
+};
+struct dq_standing_rule_v1 {
+	uint32_t	dqs_version;
+	uint32_t	dqs_flags;
+	uint32_t	dqs_ops;
+	uint32_t	dqs_action;
+	int32_t		dqs_errno;
+	int32_t		dqs_rootfd;
+	uint32_t	dqs_pathlen;
+	uint32_t	dqs_pad0;
+	uint64_t	dqs_id;
+	char		dqs_path[DQ_PATH_MAX];
 };
 #define	DQ_STANDING_F_SUBTREE		0x00000001
 #define	DQ_STANDING_F_OPEN_WRITE	0x00000002	/* write-class opens */
-#define	DQ_STANDING_F_VALID		0x00000003
+#define	DQ_STANDING_F_LIMITS		0x00000004	/* dqs_limits applies */
+#define	DQ_STANDING_F_VALID		0x00000007
 #define	DQ_STANDING_OP(rop)		(1u << (rop))
 #define	DQ_STANDING_PASS		1
 #define	DQ_STANDING_ERRNO		2
@@ -1437,6 +1462,7 @@ struct dq_standing_rule {
 #define	DQ_STANDING_MAX			128	/* rules per queue */
 
 #define	DQ_IOC_STANDING_ADD	_IOWR('j', 40, struct dq_standing_rule)
+#define	DQ_IOC_STANDING_ADD_V1	_IOWR('j', 40, struct dq_standing_rule_v1)
 #define	DQ_IOC_STANDING_DEL	_IOW('j', 41, uint64_t)
 #define	DQ_IOC_STANDING_FLUSH	_IO('j', 42)
 
@@ -1781,7 +1807,12 @@ _Static_assert(sizeof(struct dq_resolve_mint) == 3968, "dq_resolve_mint");
 _Static_assert(sizeof(struct dq_attach_args) == 24, "dq_attach_args");
 _Static_assert(sizeof(struct dq_jail_bind) == 32, "dq_jail_bind");
 _Static_assert(sizeof(struct dq_jail_record) == 96, "dq_jail_record");
-_Static_assert(sizeof(struct dq_standing_rule) == 1064, "dq_standing_rule");
+_Static_assert(sizeof(struct dq_standing_rule_v1) == 1064,
+    "dq_standing_rule_v1");
+_Static_assert(sizeof(struct dq_standing_rule) == 1064 +
+    sizeof(struct dq_fd_limits) + DQ_FDL_IOCTLS_MAX * sizeof(uint64_t) &&
+    __offsetof(struct dq_standing_rule, dqs_limits) == 1064,
+    "dq_standing_rule: the block is appended");
 _Static_assert(__offsetof(struct dq_standing_rule, dqs_id) == 32 &&
     __offsetof(struct dq_standing_rule, dqs_path) == 40,
     "dq_standing_rule: no padding");

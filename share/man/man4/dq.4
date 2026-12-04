@@ -1956,6 +1956,12 @@ Install a standing rule
 .Pq Sx Standing rules
 and return its id in
 .Va dqs_id .
+The rule's answer block
+.Pq Dv DQ_STANDING_F_LIMITS
+is checked with the rest of the rule, before its root.
+.Dv DQ_IOC_STANDING_ADD_V1
+.Pq Vt struct dq_standing_rule_v1
+takes the layout without the block.
 In this order:
 .Er EINVAL
 for a wrong version, an unknown flag or action, nonzero padding, an empty
@@ -5962,6 +5968,38 @@ and counts in
 or
 .Dv DQ_STANDING_ASK ,
 which posts the event: an exception to a shorter rule.
+.It Va dqs_limits , dqs_ioctls
+with
+.Dv DQ_STANDING_F_LIMITS ,
+an answer block
+.Pq Sx Answer blocks
+for a
+.Dv DQ_STANDING_PASS
+rule whose
+.Va dqs_ops
+is
+.Dv DQ_ROP_OPEN
+alone
+.Pq Er EINVAL No otherwise ;
+.Va dqs_ioctls
+holds the block's
+.Va dfl_nioctls
+commands and then its
+.Va dfl_xfer_nioctls ,
+at most 256 together.
+An open the rule decides installs what a
+.Dv DQ_RESOLVE_PASS
+reply with that block installs.
+An open whose flags need rights the block does not give is not decided
+by the rule: its event is posted
+.Pq Li dq:::standing-miss No reason 3 .
+Without the flag both are zero.
+The layout before them,
+.Vt struct dq_standing_rule_v1
+(1064 bytes), is still accepted as
+.Dv DQ_IOC_STANDING_ADD_V1 ,
+never with
+.Dv DQ_STANDING_F_LIMITS .
 .El
 .Pp
 Among the rules whose root, operation and open class fit an event, the
@@ -7631,7 +7669,8 @@ which posts it; aggregate on the id for per-rule counts)
 (a queue with rules posts a lookup: 0 no rule fits, 1 the lookup is not
 one a rule decides, 2 its name has a
 .Ql ..
-component)
+component, 3 the fitting rule's answer block does not cover the open's
+flags or the open installs no descriptor)
 .It dq:::standing-change
 .Fa "struct dq_queue *" ,
 .Fa "uint32_t what" ,
