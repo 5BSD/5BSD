@@ -1571,6 +1571,18 @@ knote: the access times of two objects read within a second of each other
 may differ below the second.
 A page-in applies nothing and reaches no sibling.
 .Pp
+The group is the objects under one key at the moment the answer is
+applied.
+An answer that gives an object a new
+.Va di_ino
+(a GETATTR answer newer than the one that set it,
+.Dv DQ_IOC_SETIDENT )
+first moves that object to the new key, so the rest of the identity is
+applied to the objects it joins; the other objects under its old key keep
+it until their own answer, since one of them may be another file that
+took the old number (see
+.Dv DQ_REASON_IDENT ) .
+.Pp
 The controller's part: it answers the operations of one identity that
 change its size or attributes in the order they completed in the backing
 file (its
@@ -1763,7 +1775,6 @@ for an id not in the table.
 Replace the identity after validation and fire
 .Dv NOTE_ATTRIB .
 .Va di_dev ,
-.Va di_ino ,
 .Va di_gen
 and
 .Va ds_fsid
@@ -1771,6 +1782,11 @@ are the object's for its life (N3): a new identity that changes one is
 refused, as is a
 .Dv DQ_OP_GETATTR
 reply that does.
+.Va di_ino
+may change where the file system changes it (see
+.Dv DQ_REASON_IDENT ) :
+the object then moves to its new key, before the rest of the identity is
+applied to the objects under it.
 .Va di_gen
 and
 .Va ds_fsid
