@@ -701,6 +701,9 @@ int cap_xfer_ioctls_limit(int fd, const cap_ioctl_t *cmds, size_t ncmds);
 int cap_xfer_fcntls_limit(int fd, uint32_t fcntlrights);
 int cap_cloexec_limit(int fd, int state);
 int cap_clofork_limit(int fd, int state);
+int cap_xfer_get(int fd, int *statep);
+int cap_cloexec_get(int fd, int *statep);
+int cap_clofork_get(int fd, int *statep);
 /*
  * Requires capability mode before the descriptor may be mmap(2)'d.
  * Monotonic: once set, cannot be cleared.

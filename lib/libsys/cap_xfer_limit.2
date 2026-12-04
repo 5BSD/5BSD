@@ -27,7 +27,8 @@
 .Dt CAP_XFER_LIMIT 2
 .Os
 .Sh NAME
-.Nm cap_xfer_limit
+.Nm cap_xfer_limit ,
+.Nm cap_xfer_get
 .Nd limit descriptor transfer state
 .Sh LIBRARY
 .Lb libc
@@ -35,6 +36,8 @@
 .In sys/capsicum.h
 .Ft int
 .Fn cap_xfer_limit "int fd" "int state"
+.Ft int
+.Fn cap_xfer_get "int fd" "int *statep"
 .Sh DESCRIPTION
 The
 .Fn cap_xfer_limit
@@ -95,6 +98,24 @@ Closing and reopening the underlying file resets the state to
 .Pp
 This system call is allowed in capability mode
 .Pq see Xr cap_enter 2 .
+.Pp
+The
+.Fn cap_xfer_get
+system call stores the transfer state of
+.Fa fd
+in
+.Fa *statep :
+.Dv CAP_XFER_UNLIMITED ,
+.Dv CAP_XFER_ONCE
+or
+.Dv CAP_XFER_NONE.
+The state is not otherwise visible: it is set by
+.Fn cap_xfer_limit ,
+kept by
+.Xr dup 2 ,
+a transfer and a reopen, and may be set for a descriptor a
+.Xr dq 4
+supervisor hands over.
 .Sh RETURN VALUES
 .Rv -std
 .Sh EXAMPLES
@@ -131,6 +152,12 @@ The requested
 .Fa state
 is less restrictive than the current transfer state.
 Transfer states can only be tightened, never relaxed.
+.It Bq Er EFAULT
+The
+.Fa statep
+argument of
+.Fn cap_xfer_get
+points outside the process's allocated address space.
 .It Bq Er ENOSYS
 The running kernel was compiled without
 .Cd "options CAPABILITY_MODE" .

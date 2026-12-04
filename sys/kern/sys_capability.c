@@ -1279,6 +1279,63 @@ out_probe:
 	return (error);
 }
 
+/*
+ * The Boundary states of entry fd (cap_xfer_get(2), cap_cloexec_get(2),
+ * cap_clofork_get(2)): what cap_rights_get(2) is for the rights.  Under
+ * the table lock, as the limit calls read them.
+ */
+static int
+kern_cap_state_get(struct thread *td, int fd, int kind, int *statep)
+{
+	struct filedesc *fdp;
+	struct filedescent *fdep;
+	int state;
+
+	fdp = td->td_proc->p_fd;
+	FILEDESC_SLOCK(fdp);
+	fdep = fdeget_noref(fdp, fd);
+	if (fdep == NULL) {
+		FILEDESC_SUNLOCK(fdp);
+		return (EBADF);
+	}
+	switch (kind) {
+	case CAP_STATE_XFER:
+		state = fdep->fde_xfer_state;
+		break;
+	case CAP_STATE_CLOEXEC:
+		state = fdep->fde_cloexec_state;
+		break;
+	default:
+		state = fdep->fde_clofork_state;
+		break;
+	}
+	FILEDESC_SUNLOCK(fdp);
+	return (copyout(&state, statep, sizeof(state)));
+}
+
+int
+sys_cap_xfer_get(struct thread *td, struct cap_xfer_get_args *uap)
+{
+
+	return (kern_cap_state_get(td, uap->fd, CAP_STATE_XFER, uap->statep));
+}
+
+int
+sys_cap_cloexec_get(struct thread *td, struct cap_cloexec_get_args *uap)
+{
+
+	return (kern_cap_state_get(td, uap->fd, CAP_STATE_CLOEXEC,
+	    uap->statep));
+}
+
+int
+sys_cap_clofork_get(struct thread *td, struct cap_clofork_get_args *uap)
+{
+
+	return (kern_cap_state_get(td, uap->fd, CAP_STATE_CLOFORK,
+	    uap->statep));
+}
+
 int
 sys_cap_lookup_capmode(struct thread *td, struct cap_lookup_capmode_args *uap)
 {
@@ -1407,6 +1464,27 @@ sys_cap_clofork_limit(struct thread *td, struct cap_clofork_limit_args *uap)
 
 int
 sys_cap_mmap_capmode(struct thread *td, struct cap_mmap_capmode_args *uap)
+{
+
+	return (ENOSYS);
+}
+
+int
+sys_cap_xfer_get(struct thread *td, struct cap_xfer_get_args *uap)
+{
+
+	return (ENOSYS);
+}
+
+int
+sys_cap_cloexec_get(struct thread *td, struct cap_cloexec_get_args *uap)
+{
+
+	return (ENOSYS);
+}
+
+int
+sys_cap_clofork_get(struct thread *td, struct cap_clofork_get_args *uap)
 {
 
 	return (ENOSYS);

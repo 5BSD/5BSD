@@ -895,4 +895,10 @@ FBSDprivate_1.0 {
 	__sys_chan_call;
 	_chan_ctl;
 	__sys_chan_ctl;
+	_cap_xfer_get;
+	__sys_cap_xfer_get;
+	_cap_cloexec_get;
+	__sys_cap_cloexec_get;
+	_cap_clofork_get;
+	__sys_cap_clofork_get;
 };

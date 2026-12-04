@@ -273,6 +273,39 @@ width_capability(cap_rights_t *rightsp)
 	return (width);
 }
 
+/*
+ * The Boundary states, three columns: transfer (o once, n none),
+ * close-on-exec and close-on-fork (o once, l locked); "-" is the default.
+ */
+static void
+print_states(int fflags)
+{
+	char s[4];
+
+	s[0] = (fflags & PS_FST_FFLAG_XFER_NONE) != 0 ? 'n' :
+	    (fflags & PS_FST_FFLAG_XFER_ONCE) != 0 ? 'o' : '-';
+	s[1] = (fflags & PS_FST_FFLAG_CLOEXEC_LOCKED) != 0 ? 'l' :
+	    (fflags & PS_FST_FFLAG_CLOEXEC_ONCE) != 0 ? 'o' : '-';
+	s[2] = (fflags & PS_FST_FFLAG_CLOFORK_LOCKED) != 0 ? 'l' :
+	    (fflags & PS_FST_FFLAG_CLOFORK_ONCE) != 0 ? 'o' : '-';
+	s[3] = '\0';
+	xo_emit("{d:fd_states/%3s} ", s);
+	xo_open_list("fd_states");
+	if ((fflags & PS_FST_FFLAG_XFER_ONCE) != 0)
+		xo_emit("{elq:fd_states/xfer_once}");
+	if ((fflags & PS_FST_FFLAG_XFER_NONE) != 0)
+		xo_emit("{elq:fd_states/xfer_none}");
+	if ((fflags & PS_FST_FFLAG_CLOEXEC_ONCE) != 0)
+		xo_emit("{elq:fd_states/cloexec_once}");
+	if ((fflags & PS_FST_FFLAG_CLOEXEC_LOCKED) != 0)
+		xo_emit("{elq:fd_states/cloexec_locked}");
+	if ((fflags & PS_FST_FFLAG_CLOFORK_ONCE) != 0)
+		xo_emit("{elq:fd_states/clofork_once}");
+	if ((fflags & PS_FST_FFLAG_CLOFORK_LOCKED) != 0)
+		xo_emit("{elq:fd_states/clofork_locked}");
+	xo_close_list("fd_states");
+}
+
 static void
 print_capability(cap_rights_t *rightsp, u_int capwidth)
 {
@@ -330,9 +363,9 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
 
 	if ((procstat_opts & PS_OPT_NOHEADER) == 0) {
 		if ((procstat_opts & PS_OPT_CAPABILITIES) != 0)
-			xo_emit("{T:/%5s %-16s %5s %1s %-8s %-*s "
+			xo_emit("{T:/%5s %-16s %5s %1s %-8s %-*s %3s "
 			    "%-3s %-12s}\n", "PID", "COMM", "FD", "T",
-			    "FLAGS", capwidth, "CAPABILITIES", "PRO",
+			    "FLAGS", capwidth, "CAPABILITIES", "STA", "PRO",
 			    "NAME");
 		else
 			xo_emit("{T:/%5s %-16s %5s %1s %1s %-8s "
@@ -590,6 +623,7 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
 		if ((procstat_opts & PS_OPT_CAPABILITIES) != 0) {
 			print_capability(&fst->fs_cap_rights, capwidth);
 			xo_emit(" ");
+			print_states(fst->fs_fflags);
 		}
 		switch (fst->fs_type) {
 		case PS_FST_TYPE_SOCKET:

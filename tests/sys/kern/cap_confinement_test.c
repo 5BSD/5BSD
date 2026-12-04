@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -1001,6 +1002,52 @@ ATF_TC_BODY(dot_lookup_new_entry, tc)
 	close(fd);
 }
 
+/*
+ * cap_xfer_get(2), cap_cloexec_get(2), cap_clofork_get(2) (design
+ * dq-jail-scope-and-capmode BR4): each reads its state, follows a limit
+ * and is EBADF for a closed descriptor; F_KINFO reports the same states.
+ */
+ATF_TC_WITHOUT_HEAD(state_getters);
+ATF_TC_BODY(state_getters, tc)
+{
+	struct kinfo_file kif;
+	int fd, s;
+
+	fd = open("f", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(cap_xfer_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_XFER_UNLIMITED, s);
+	ATF_REQUIRE(cap_cloexec_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_CLOEXEC_UNLOCKED, s);
+	ATF_REQUIRE(cap_clofork_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_CLOFORK_UNLOCKED, s);
+	ATF_REQUIRE(cap_xfer_limit(fd, CAP_XFER_ONCE) == 0);
+	ATF_REQUIRE(cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED) == 0);
+	ATF_REQUIRE(cap_clofork_limit(fd, CAP_CLOFORK_ONCE) == 0);
+	ATF_REQUIRE(cap_xfer_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_XFER_ONCE, s);
+	ATF_REQUIRE(cap_cloexec_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_CLOEXEC_LOCKED, s);
+	ATF_REQUIRE(cap_clofork_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_CLOFORK_ONCE, s);
+	memset(&kif, 0, sizeof(kif));
+	kif.kf_structsize = sizeof(kif);
+	ATF_REQUIRE(fcntl(fd, F_KINFO, &kif) == 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_XFER_ONCE) != 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_XFER_NONE) == 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_CLOEXEC_LOCKED) != 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_CLOFORK_ONCE) != 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_CLOFORK_LOCKED) == 0);
+	close(fd);
+	ATF_CHECK_ERRNO(EBADF, cap_xfer_get(fd, &s) == -1);
+	ATF_CHECK_ERRNO(EBADF, cap_cloexec_get(fd, &s) == -1);
+	ATF_CHECK_ERRNO(EBADF, cap_clofork_get(-1, &s) == -1);
+	fd = open("f", O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_CHECK_ERRNO(EFAULT, cap_xfer_get(fd, NULL) == -1);
+	close(fd);
+}
+
 /* ---- test registration ---- */
 
 ATF_TP_ADD_TCS(tp)
@@ -1042,6 +1089,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, emptypath_reopen_states);
 	ATF_TP_ADD_TC(tp, emptypath_reopen_default);
 	ATF_TP_ADD_TC(tp, dot_lookup_new_entry);
+
+	/* state getters */
+	ATF_TP_ADD_TC(tp, state_getters);
 
 	return (atf_no_error());
 }

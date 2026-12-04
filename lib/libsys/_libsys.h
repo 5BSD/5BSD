@@ -515,6 +515,9 @@ typedef int (__sys_chan_send_t)(int, struct chan_msg *, int, const struct timesp
 typedef int (__sys_chan_recv_t)(int, struct chan_msg *, int, const struct timespec *);
 typedef int (__sys_chan_call_t)(int, struct chan_msg *, struct chan_msg *, int, const struct timespec *);
 typedef int (__sys_chan_ctl_t)(int, int, void *);
+typedef int (__sys_cap_xfer_get_t)(int, int *);
+typedef int (__sys_cap_cloexec_get_t)(int, int *);
+typedef int (__sys_cap_clofork_get_t)(int, int *);
 
 _Noreturn void __sys__exit(int rval);
 int __sys_fork(void);
@@ -960,6 +963,9 @@ int __sys_chan_send(int fd, struct chan_msg * msg, int flags, const struct times
 int __sys_chan_recv(int fd, struct chan_msg * msg, int flags, const struct timespec * deadline);
 int __sys_chan_call(int fd, struct chan_msg * request, struct chan_msg * reply, int flags, const struct timespec * deadline);
 int __sys_chan_ctl(int fd, int op, void * arg);
+int __sys_cap_xfer_get(int fd, int * statep);
+int __sys_cap_cloexec_get(int fd, int * statep);
+int __sys_cap_clofork_get(int fd, int * statep);
 __END_DECLS
 
 #endif /* __LIBSYS_H_ */

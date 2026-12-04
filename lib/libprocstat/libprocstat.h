@@ -108,6 +108,13 @@
 #define	PS_FST_FFLAG_DIRECT	0x1000
 #define	PS_FST_FFLAG_EXEC	0x2000
 #define	PS_FST_FFLAG_HASLOCK	0x4000
+/* Boundary states (cap_xfer_get(2) and its relatives); none: default. */
+#define	PS_FST_FFLAG_XFER_ONCE		0x00010000
+#define	PS_FST_FFLAG_XFER_NONE		0x00020000
+#define	PS_FST_FFLAG_CLOEXEC_ONCE	0x00040000
+#define	PS_FST_FFLAG_CLOEXEC_LOCKED	0x00080000
+#define	PS_FST_FFLAG_CLOFORK_ONCE	0x00100000
+#define	PS_FST_FFLAG_CLOFORK_LOCKED	0x00200000
 
 #if !defined(__ILP32__) && !defined(__riscv)
 /* Target architecture supports 32-bit compat */

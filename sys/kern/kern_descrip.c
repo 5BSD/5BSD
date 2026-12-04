@@ -6418,11 +6418,25 @@ export_file_to_kinfo(struct file *fp, int fd, cap_rights_t *rightsp,
 	kif->kf_type = KF_TYPE_UNKNOWN;
 	kif->kf_flags = xlate_fflags(fp->f_flag);
 	if (fd >= 0 && fdp != NULL) {
-		uint8_t fde_flags = fdp->fd_ofiles[fd].fde_flags;
+		const struct filedescent *fde = &fdp->fd_ofiles[fd];
+		uint8_t fde_flags = fde->fde_flags;
+
 		if (fde_flags & UF_MMAP_CAPMODE)
 			kif->kf_flags |= KF_FLAG_MMAP_CAPMODE;
 		if (fde_flags & UF_LOOKUP_CAPMODE)
 			kif->kf_flags |= KF_FLAG_LOOKUP_CAPMODE;
+		if (fde->fde_xfer_state == CAP_XFER_ONCE)
+			kif->kf_flags |= KF_FLAG_XFER_ONCE;
+		else if (fde->fde_xfer_state == CAP_XFER_NONE)
+			kif->kf_flags |= KF_FLAG_XFER_NONE;
+		if (fde->fde_cloexec_state == CAP_CLOEXEC_ONCE)
+			kif->kf_flags |= KF_FLAG_CLOEXEC_ONCE;
+		else if (fde->fde_cloexec_state == CAP_CLOEXEC_LOCKED)
+			kif->kf_flags |= KF_FLAG_CLOEXEC_LOCKED;
+		if (fde->fde_clofork_state == CAP_CLOFORK_ONCE)
+			kif->kf_flags |= KF_FLAG_CLOFORK_ONCE;
+		else if (fde->fde_clofork_state == CAP_CLOFORK_LOCKED)
+			kif->kf_flags |= KF_FLAG_CLOFORK_LOCKED;
 	}
 	if (rightsp != NULL)
 		kif->kf_cap_rights = *rightsp;

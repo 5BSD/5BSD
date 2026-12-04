@@ -153,7 +153,7 @@ p_open_all(void *arg, void *result)
 	cap_rights_t r;
 	cap_ioctl_t cmds[4];
 	ssize_t n;
-	int fd;
+	int e, f, fd, x;
 
 	fd = open(a->name, a->flags, 0644);
 	res->v[R_OPEN] = fd == -1 ? errno : 0;
@@ -172,6 +172,12 @@ p_open_all(void *arg, void *result)
 	if (n == 1)
 		res->v[R_SIZE] = cmds[0] == FIONREAD;
 	res->v[R_READ] = DQT_ERRNO_OF(lseek(fd, 0, SEEK_SET));
+	/* BR4: the states as the getters report them, before the probes. */
+	if (cap_xfer_get(fd, &x) == 0 && cap_cloexec_get(fd, &e) == 0 &&
+	    cap_clofork_get(fd, &f) == 0)
+		res->v[R_GET] = x | e << 8 | f << 16;
+	else
+		res->v[R_GET] = -errno;
 	pn_states(fd, res);
 	(void)close(fd);
 }
@@ -217,6 +223,8 @@ ATF_TC_BODY(pass_block_all_parts, tc)
 	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_XFER_LOOSEN]);
 	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_CLOEXEC_LOOSEN]);
 	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_CLOFORK_LOOSEN]);
+	ATF_CHECK_EQ(CAP_XFER_NONE | CAP_CLOEXEC_LOCKED << 8 |
+	    CAP_CLOFORK_LOCKED << 16, res.v[R_GET]);
 	ATF_CHECK(dqt_counter("kern.dq.limits_applied") > applied);
 	dqt_fini(&x.c);
 }

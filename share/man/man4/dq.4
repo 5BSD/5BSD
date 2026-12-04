@@ -4925,10 +4925,13 @@ one reaches one child;
 .Dv F_GETFD
 shows only
 .Dv FD_CLOEXEC ;
-the states are seen only by what they do, and a
-.Fn cap_*_limit
-call that would loosen one fails
-.Er ENOTCAPABLE .
+the states are seen with
+.Xr cap_xfer_get 2 ,
+.Xr cap_cloexec_get 2 ,
+.Xr cap_clofork_get 2
+and
+.Xr procstat 1
+.Fl C .
 .El
 .Pp
 .Xr dup 2
