@@ -1592,6 +1592,9 @@ chan_end_fo_close(struct file *fp, struct thread *td)
 {
 	struct chan_end *ce;
 
+	/* closef_nothread() (unix(4) discards) passes no thread. */
+	if (td == NULL)
+		td = curthread;
 	ce = fp->f_data;
 	fp->f_ops = &badfileops;
 	fp->f_data = NULL;
@@ -1891,6 +1894,9 @@ chan_listener_fo_close(struct file *fp, struct thread *td)
 	struct chan_end *ce;
 	TAILQ_HEAD(, chan_end) pending;
 
+	/* closef_nothread() (unix(4) discards) passes no thread. */
+	if (td == NULL)
+		td = curthread;
 	cl = fp->f_data;
 	fp->f_ops = &badfileops;
 	fp->f_data = NULL;

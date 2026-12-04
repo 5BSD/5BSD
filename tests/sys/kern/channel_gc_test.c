@@ -1406,6 +1406,39 @@ ATF_TC_BODY(gc_concurrent_free_parked, tc)
 	ATF_CHECK_EQ(base, inflight());
 }
 
+/*
+ * A channel end whose last reference is a unix(4) message, with messages
+ * in its own queue, discarded unread: the socket's close disposes of its
+ * buffer and closes the end without a thread (closef_nothread(), from the
+ * deferred list), and the end's queue is freed.  The end's peer sees it
+ * gone; a pipe riding in its queue reaches EOF.
+ */
+ATF_TC(gc_unix_discard_end_with_queue);
+ATF_TC_HEAD(gc_unix_discard_end_with_queue, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(gc_unix_discard_end_with_queue, tc)
+{
+	int s[2], P[2], pp[2];
+
+	ATF_REQUIRE(socketpair(PF_UNIX, SOCK_STREAM, 0, s) == 0);
+	pair(P);
+	ATF_REQUIRE(pipe(pp) == 0);
+	/* The pipe in P[0]'s queue; P[0] in s[1]'s buffer. */
+	ATF_REQUIRE(send_fds(P[1], "p", &pp[1], 1) == 0);
+	close(pp[1]);
+	send_scm(s[0], &P[0], 1);
+	close(P[0]);
+	/* s[1] goes unread: its buffer's rights are discarded. */
+	close(s[1]);
+	wait_peer_gone(P[1]);
+	wait_eof(pp[0]);
+	close(pp[0]);
+	close(P[1]);
+	close(s[0]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, gc_one_pair_two_messages);
@@ -1428,5 +1461,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, gc_unix_recv_close_race);
 	ATF_TP_ADD_TC(tp, gc_concurrent_free_pending);
 	ATF_TP_ADD_TC(tp, gc_concurrent_free_parked);
+	ATF_TP_ADD_TC(tp, gc_unix_discard_end_with_queue);
 	return (atf_no_error());
 }
