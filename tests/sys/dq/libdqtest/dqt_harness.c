@@ -242,6 +242,35 @@ dqt_handle_resolve(struct dqt_ctl *c, const struct dq_event *ev,
 	return (true);
 }
 
+/* A served-jail record (DQ_OP_JAIL), under the mutex. */
+static void
+dqt_record_jail(struct dqt_ctl *c, const struct dq_event *ev,
+    const void *body, size_t bodylen)
+    __requires_exclusive(c->mtx)
+{
+	const struct dq_jail_record *jr;
+	struct dqt_jail_seen *js;
+	size_t n;
+
+	if (bodylen < sizeof(*jr) || c->njs >= DQT_MAX_JAILREC)
+		return;
+	jr = body;
+	js = &c->js[c->njs++];
+	js->kind = jr->djr_kind;
+	js->jid = jr->djr_jid;
+	js->parent = jr->djr_parent_jid;
+	js->pid = jr->djr_pid;
+	js->serial = jr->djr_serial;
+	js->seq = ev->de_seq;
+	js->token0 = jr->djr_token[0];
+	js->nrs = c->nrs;
+	js->caller_jid = (int32_t)ev->de_caller.dc_jid;
+	n = MIN(jr->djr_namelen, bodylen - sizeof(*jr));
+	n = MIN(n, sizeof(js->name) - 1);
+	memcpy(js->name, (const char *)(jr + 1), n);
+	js->name[n] = '\0';
+}
+
 /* Decide one record under the mutex; the reply itself is made later. */
 static bool
 dqt_handle_record(struct dqt_ctl *c, const struct dq_event *ev,
@@ -314,6 +343,10 @@ dqt_handle_record(struct dqt_ctl *c, const struct dq_event *ev,
 		return (true);
 	}
 
+	if (ev->de_op == DQ_OP_JAIL) {
+		dqt_record_jail(c, ev, body, bodylen);
+		return (false);
+	}
 	switch (ev->de_op) {
 	case DQ_OP_READ:
 	case DQ_OP_READ_ASYNC:	/* sendfile: answered as READ */

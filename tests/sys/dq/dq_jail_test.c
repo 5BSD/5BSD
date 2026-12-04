@@ -5,7 +5,7 @@
  * dq(4) served jails (dq-jail-scope-and-capmode.md rev 3.1 Part A): the
  * jail record and dq.supervised (JS1, JT1-JT6); the bind, entry, I5j,
  * controller death, take-over and the empty-jail wait (JS2: JT-B, JT-E,
- * JT-D, JT-W, JT-L).
+ * JT-D, JT-W, JT-L); the jail records (JS3: JT-R).
  *
  * Every jail here has path "/", so entering one changes no name a case
  * opens.  The counter cases count dqres SDT probes with DTrace (the guest
@@ -1781,6 +1781,312 @@ ATF_TC_BODY(jtl1_parallel, tc)
 	 */
 }
 
+/* ---------------------------------------------------------------- JS3 --- */
+
+/* The index of the first jail record of kind with serial (0: any) or -1. */
+static int
+jt_jrec(struct dqt_ctl *c, uint32_t kind, uint64_t serial, int jid)
+{
+	int i, found;
+
+	found = -1;
+	dqt_lock(c);
+	for (i = 0; i < c->njs; i++) {
+		if (c->js[i].kind == kind &&
+		    (serial == 0 || c->js[i].serial == serial) &&
+		    (jid == 0 || c->js[i].jid == jid)) {
+			found = i;
+			break;
+		}
+	}
+	dqt_unlock(c);
+	return (found);
+}
+
+static int
+jt_jrec_count(struct dqt_ctl *c, uint32_t kind, uint64_t serial)
+{
+	int i, n;
+
+	n = 0;
+	dqt_lock(c);
+	for (i = 0; i < c->njs; i++)
+		if (c->js[i].kind == kind && c->js[i].serial == serial)
+			n++;
+	dqt_unlock(c);
+	return (n);
+}
+
+static struct dqt_jail_seen
+jt_jrec_at(struct dqt_ctl *c, int i)
+{
+	struct dqt_jail_seen js;
+
+	dqt_lock(c);
+	ATF_REQUIRE(i >= 0 && i < c->njs);
+	js = c->js[i];
+	dqt_unlock(c);
+	return (js);
+}
+
+/* The rs[] index of pid's first RESOLVE, or -1. */
+static int
+jt_first_resolve(struct dqt_ctl *c, pid_t pid)
+{
+	int i, found;
+
+	found = -1;
+	dqt_lock(c);
+	for (i = 0; i < c->nrs; i++) {
+		if (c->rs[i].pid == pid) {
+			found = i;
+			break;
+		}
+	}
+	dqt_unlock(c);
+	return (found);
+}
+
+/* Wait for a record of kind and serial (the reader announces each batch). */
+static bool
+jt_jrec_cond(struct dqt_ctl *c, uintptr_t kind, uintptr_t serial)
+    __requires_exclusive(c->mtx)
+{
+	int i;
+
+	for (i = 0; i < c->njs; i++)
+		if (c->js[i].kind == kind && c->js[i].serial == serial)
+			return (true);
+	return (false);
+}
+
+/* A creation failing in PR_METHOD_SET (jailmeta), after every CREATE. */
+static void
+child_badcreate(void *arg, void *result)
+{
+	const char *name = arg;
+	int *err = result;
+	struct iovec iov[6];
+	char meta[3] = { 'a', 'b', 'c' };
+
+	iov[0].iov_base = __DECONST(char *, "path");
+	iov[0].iov_len = sizeof("path");
+	iov[1].iov_base = __DECONST(char *, "/");
+	iov[1].iov_len = sizeof("/");
+	iov[2].iov_base = __DECONST(char *, "name");
+	iov[2].iov_len = sizeof("name");
+	iov[3].iov_base = __DECONST(char *, name);
+	iov[3].iov_len = strlen(name) + 1;
+	iov[4].iov_base = __DECONST(char *, "meta");
+	iov[4].iov_len = sizeof("meta");
+	iov[5].iov_base = meta;
+	iov[5].iov_len = sizeof(meta);
+	*err = JT_ERR(jail_set(iov, 6, JAIL_CREATE | JAIL_ATTACH));
+}
+
+/*
+ * JT-R1, R2, R3: CHILD precedes every event from the child jail, ENTER
+ * precedes the entrant's first RESOLVE, every CHILD gets exactly one GONE;
+ * records pair by serial.
+ */
+JT_TC(jtr_records, "JT-R1..R3: CHILD before any event of the new jail, "
+    "ENTER (with the entrant's pid and token) before its first RESOLVE, "
+    "one GONE per CHILD at jail_remove, all with one serial")
+ATF_TC_BODY(jtr_records, tc)
+{
+	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
+	struct dqt_jail_seen child, enter, gone;
+	struct bound b;
+	struct ent_arg a;
+	struct ent_res r;
+	int ci, cjid, ei, gi, ri;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_r", 0, max);
+	ATF_CHECK(b.serial != 0);
+	cjid = jt_create("dqjt_r.c", 0, NULL, NULL);
+	ATF_CHECK_EQ(2, jt_param(cjid, "dq.state"));
+	ci = jt_jrec(&b.c, DQ_JAIL_CHILD, 0, cjid);
+	ATF_REQUIRE_MSG(ci >= 0, "no CHILD for %d", cjid);
+	child = jt_jrec_at(&b.c, ci);
+	ATF_CHECK_EQ(b.jid, child.parent);
+	ATF_CHECK_STREQ("dqjt_r.c", child.name);
+	ATF_CHECK(child.serial != 0 && child.serial != b.serial);
+
+	ent_init(&a, cjid);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.enter);
+	ei = jt_jrec(&b.c, DQ_JAIL_ENTER, child.serial, cjid);
+	ATF_REQUIRE_MSG(ei > ci, "ENTER %d after CHILD %d", ei, ci);
+	enter = jt_jrec_at(&b.c, ei);
+	ATF_CHECK_EQ(r.pid, enter.pid);
+	ATF_CHECK(enter.token0 != 0);
+	ATF_CHECK_EQ(0, enter.caller_jid);	/* it came from the host */
+	ri = jt_first_resolve(&b.c, r.pid);
+	ATF_REQUIRE(ri >= 0);
+	ATF_CHECK_MSG(enter.nrs <= ri, "the entrant's RESOLVE %d came before "
+	    "its ENTER (%d)", ri, enter.nrs);
+	ATF_CHECK(child.nrs <= ri);
+
+	/* The bound jail's own entrant: ENTER with the bind's serial. */
+	ent_init(&a, b.jid);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.enter);
+	ATF_CHECK(jt_jrec(&b.c, DQ_JAIL_ENTER, b.serial, b.jid) >= 0);
+
+	ATF_REQUIRE_EQ(0, jail_remove(cjid));
+	gi = jt_jrec(&b.c, DQ_JAIL_GONE, child.serial, 0);
+	ATF_REQUIRE_MSG(gi > ei, "GONE %d", gi);
+	gone = jt_jrec_at(&b.c, gi);
+	ATF_CHECK_EQ(cjid, gone.jid);
+	ATF_CHECK_STREQ("dqjt_r.c", gone.name);
+	ATF_CHECK_EQ(1, jt_jrec_count(&b.c, DQ_JAIL_GONE, child.serial));
+	ATF_CHECK_EQ(1, jt_jrec_count(&b.c, DQ_JAIL_CHILD, child.serial));
+	dqt_fini(&b.c);
+}
+
+/*
+ * JT-R3 (failed creation), JT-R6: a creation that fails after its CHILD
+ * gets its GONE from the record's destructor; a creation right after it
+ * (which may reuse the jid) gets a CHILD of its own serial; GONE carries
+ * the failed jail's name.
+ */
+JT_TC(jtr6_failed_creation, "JT-R3, R6: a child jail creation failing in "
+    "PR_METHOD_SET after its CHILD gets exactly one GONE (from the "
+    "destructor) with its name; the next creation's CHILD has another "
+    "serial")
+ATF_TC_BODY(jtr6_failed_creation, tc)
+{
+	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
+	struct dqt_jail_seen f, g, gone;
+	struct bound b;
+	int err, fi, gi, gjid, goi;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_r6", 0, max);
+	jt_made("dqjt_r6.f");
+	err = 0;
+	dqt_run_child(child_badcreate, __DECONST(char *, "dqjt_r6.f"), &err,
+	    sizeof(err));
+	ATF_CHECK_EQ(EINVAL, err);
+	ATF_CHECK_EQ(-1, jail_getid("dqjt_r6.f"));
+	fi = jt_jrec(&b.c, DQ_JAIL_CHILD, 0, 0);
+	ATF_REQUIRE_MSG(fi >= 0, "no CHILD for the failed creation");
+	f = jt_jrec_at(&b.c, fi);
+	ATF_CHECK_STREQ("dqjt_r6.f", f.name);
+	gjid = jt_create("dqjt_r6.g", 0, NULL, NULL);
+	gi = jt_jrec(&b.c, DQ_JAIL_CHILD, 0, gjid);
+	ATF_REQUIRE(gi >= 0);
+	g = jt_jrec_at(&b.c, gi);
+	ATF_CHECK(g.serial != f.serial);
+	ATF_REQUIRE_MSG(dqt_wait_cond(&b.c, jt_jrec_cond, DQ_JAIL_GONE,
+	    (uintptr_t)f.serial, DQT_WAIT_MS), "no GONE for the failed "
+	    "creation");
+	goi = jt_jrec(&b.c, DQ_JAIL_GONE, f.serial, 0);
+	gone = jt_jrec_at(&b.c, goi);
+	ATF_CHECK_STREQ("dqjt_r6.f", gone.name);
+	ATF_CHECK_EQ(f.jid, gone.jid);
+	ATF_CHECK_EQ(1, jt_jrec_count(&b.c, DQ_JAIL_GONE, f.serial));
+	ATF_CHECK_EQ(0, jt_jrec_count(&b.c, DQ_JAIL_GONE, g.serial));
+	dqt_fini(&b.c);
+}
+
+/* JT-R4: a full queue fails the creation of a child jail with EAGAIN. */
+JT_TC(jtr4_full_queue, "JT-R4: with the queue full, creating a jail "
+    "beneath a bound jail fails with EAGAIN and leaves no jail")
+ATF_TC_BODY(jtr4_full_queue, tc)
+{
+	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
+	struct bound b;
+	uint64_t before;
+	int rc;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_r4", 0, max);
+	dqt_pause(&b.c);
+	ATF_REQUIRE_EQ(0, dq_set_queue_depth(b.c.q, 1));
+	(void)jt_create("dqjt_r4.a", 0, NULL, NULL);
+	before = jt_counter("child_refused");
+	rc = jt_set("dqjt_r4.b", JAIL_CREATE, NULL, NULL, NULL, 0);
+	ATF_CHECK_EQ(-1, rc);
+	ATF_CHECK_EQ(EAGAIN, errno);
+	ATF_CHECK_EQ(-1, jail_getid("dqjt_r4.b"));
+	ATF_CHECK_EQ(before + 1, jt_counter("child_refused"));
+	dqt_resume(&b.c);
+	dqt_fini(&b.c);
+}
+
+/* JT-R5: names as a jailed controller sees them. */
+struct r5_arg {
+	int	pjid, cjd;
+};
+struct r5_res {
+	int	open, enter, bind, create, read;
+	char	name[64];
+	char	bindname[64];
+};
+
+static void
+child_jailed_names(void *arg, void *result)
+{
+	struct r5_arg *a = arg;
+	struct r5_res *r = result;
+	const struct dq_jail_record *jr;
+	const struct dq_event *ev;
+	char buf[4096];
+	ssize_t got;
+	size_t bodylen;
+	int q;
+
+	q = open("/dev/dq", O_RDWR);
+	r->open = q == -1 ? errno : 0;
+	if (q == -1)
+		return;
+	r->enter = JT_ERR(jail_attach(a->pjid));
+	r->bind = jt_bind(q, a->cjd, -1, 0, NULL, NULL);
+	r->create = JT_ERR(jail_setv(JAIL_CREATE, "path", "/", "name",
+	    "c.g", "persist", NULL, NULL));
+	r->read = dq_read_events(q, buf, sizeof(buf), &got);
+	if (r->read != 0)
+		r->read = errno;
+	for (ev = dq_event_first(buf, (size_t)got); r->read == 0 && ev != NULL;
+	    ev = dq_event_next(buf, (size_t)got, ev)) {
+		if (ev->de_op != DQ_OP_JAIL)
+			continue;
+		jr = dq_event_body(ev, &bodylen);
+		if (jr != NULL && bodylen > sizeof(*jr) &&
+		    jr->djr_kind == DQ_JAIL_CHILD)
+			strlcpy(r->name, (const char *)(jr + 1),
+			    sizeof(r->name));
+	}
+	(void)close(q);
+}
+
+JT_TC(jtr5_jailed_names, "JT-R5: a jailed controller's records name jails "
+    "as its jail sees them")
+ATF_TC_BODY(jtr5_jailed_names, tc)
+{
+	struct jt_int pmax[] = { { "children.max", 2 }, { NULL, 0 } };
+	struct jt_int cmax[] = { { "children.max", 1 }, { NULL, 0 } };
+	struct r5_arg a;
+	struct r5_res r;
+
+	dqt_require_plane();
+	a.pjid = jt_create("dqjt_r5", 0, NULL, pmax);
+	(void)jt_create("dqjt_r5.c", JAIL_GET_DESC, &a.cjd, cmax);
+	jt_made("dqjt_r5.c.g");
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_jailed_names, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.open);
+	ATF_REQUIRE_EQ(0, r.enter);
+	ATF_REQUIRE_EQ(0, r.bind);
+	ATF_REQUIRE_EQ(0, r.create);
+	ATF_REQUIRE_EQ(0, r.read);
+	ATF_CHECK_STREQ("c.g", r.name);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1807,5 +2113,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jtw2_child_releases);
 	ATF_TP_ADD_TC(tp, jtw6_churn);
 	ATF_TP_ADD_TC(tp, jtl1_parallel);
+	ATF_TP_ADD_TC(tp, jtr_records);
+	ATF_TP_ADD_TC(tp, jtr6_failed_creation);
+	ATF_TP_ADD_TC(tp, jtr4_full_queue);
+	ATF_TP_ADD_TC(tp, jtr5_jailed_names);
 	return (atf_no_error());
 }

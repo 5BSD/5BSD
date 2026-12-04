@@ -576,6 +576,18 @@ dq_resolve_swap_gate(struct dqres_binding *b, struct fdinstall_gate *g)
 	g->fg_arg = b->db_queue;
 }
 
+/* A served-jail record (dqres_ops dro_jail_post). */
+static int
+dq_binding_jail_post(struct dqres_binding *b, const void *body, size_t len,
+    bool depth)
+{
+	int error;
+
+	error = dq_event_post_record(b->db_queue, DQ_OP_JAIL, body, len,
+	    curthread);
+	return (error != 0 && depth ? EAGAIN : 0);
+}
+
 /* The binding's queue is closing: lock-free (the consultation's own test). */
 static bool
 dq_binding_dead(struct dqres_binding *b)
@@ -603,6 +615,7 @@ static const struct dqres_ops dq_resolve_ops = {
 	.dro_swap_gate = dq_resolve_swap_gate,
 	.dro_bad_answer = dq_binding_bad_answer,
 	.dro_binding_dead = dq_binding_dead,
+	.dro_jail_post = dq_binding_jail_post,
 };
 
 void

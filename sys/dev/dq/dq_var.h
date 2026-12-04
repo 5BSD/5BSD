@@ -737,6 +737,8 @@ int	dq_event_post_wait(struct dq_object *o, uint32_t op, const void *body,
 int	dq_event_post_wait_agen(struct dq_object *o, uint32_t op,
 	    const void *body, size_t bodylen, struct thread *td, int flags,
 	    struct dq_data **replyp, int *errnop, uint64_t *agenp);
+int	dq_event_post_record(struct dq_queue *q, uint32_t op, const void *body,
+	    size_t bodylen, struct thread *td);
 void	dq_event_post_nowait(struct dq_queue *q, struct dq_object *o,
 	    uint32_t op, const void *body, size_t bodylen, struct thread *td);
 void	dq_reply_free(struct dq_data *reply);

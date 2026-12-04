@@ -350,6 +350,14 @@ struct dqres_ops {
 	void	(*dro_bad_answer)(struct dqres_binding *);
 	/* Is the binding's queue closing (DQ_Q_CLOSING)?  Lock-free. */
 	bool	(*dro_binding_dead)(struct dqres_binding *);
+	/*
+	 * Post a DQ_OP_JAIL record (body: struct dq_jail_record and its name,
+	 * a multiple of 8 bytes).  depth: a full queue is EAGAIN (CHILD);
+	 * otherwise the record is dropped as a de_seq gap.  A closing queue
+	 * takes nothing and is not an error.  No dq lock held; may sleep.
+	 */
+	int	(*dro_jail_post)(struct dqres_binding *, const void *, size_t,
+		    bool);
 };
 
 void	dqres_register(const struct dqres_ops *ops);
@@ -703,6 +711,11 @@ struct dqres_entry {
 						   (de_root may be NULL when its
 						   reference could not be taken) */
 	bool			 de_install;	/* set in the locked section */
+	/* ENTER (an entrant from outside the binding): the record, filled
+	   but for the entrant, and a binding reference to post it with */
+	void			*de_rec;
+	size_t			 de_reclen;
+	struct dqres_binding	*de_recb;
 };
 int	dqres_jail_entry_check(struct prison *pr, struct thread *td,
 	    struct dqres_entry *de);

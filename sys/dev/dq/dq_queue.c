@@ -2231,6 +2231,29 @@ dq_event_post_nowait(struct dq_queue *q, struct dq_object *o, uint32_t op,
 }
 
 /*
+ * Post a queue-level record that needs no answer, reporting whether it was
+ * queued: 0, EIO when the queue was full (a de_seq gap), or 0 for a
+ * closing queue, whose controller is gone.  As dq_event_post_nowait
+ * otherwise.
+ */
+int
+dq_event_post_record(struct dq_queue *q, uint32_t op, const void *body,
+    size_t bodylen, struct thread *td)
+{
+	struct dq_event_k *ev;
+	int error;
+
+	ev = dq_event_alloc(NULL, op, body, bodylen, td);
+	error = 0;
+	DQ_LOCK(q);
+	if ((q->q_flags & DQ_Q_CLOSING) == 0)
+		error = dq_event_enqueue_locked(q, ev);
+	DQ_UNLOCK(q);
+	dq_event_rele(ev);
+	return (error);
+}
+
+/*
  * A queue-level event a requester waits for (RESOLVE, stage 1c): as
  * dq_event_post_wait without an object, so no per-object quota and no
  * revoke; the queue closing fails it.  The caller is flagged ATTACHED.

@@ -49,6 +49,7 @@
 #define	DQT_MAX_LOCKS		32
 #define	DQT_MAX_IOCTL_IN	64
 #define	DQT_MAX_RESOLVES	1024
+#define	DQT_MAX_JAILREC		256
 #define	DQT_RPATH		128
 #define	DQT_READERS_MAX		2
 #define	DQT_PATH_MAX		1024
@@ -231,6 +232,20 @@ struct dqt_ctl {
 		uint32_t	 flags;
 	}		 term[DQT_MAX_SEQS] DQT_GUARDED;
 	int		 nterm DQT_GUARDED;
+	/*
+	 * Every served-jail record (DQ_OP_JAIL), in delivery order, with the
+	 * number of RESOLVE events recorded before it (an index into rs[]).
+	 */
+	struct dqt_jail_seen {
+		uint32_t	 kind;
+		int32_t		 jid, parent, pid;
+		uint64_t	 serial, seq;
+		uint64_t	 token0;	/* the first audit token word */
+		int		 nrs;
+		int32_t		 caller_jid;	/* the header's dc_jid */
+		char		 name[64];
+	}		 js[DQT_MAX_JAILREC] DQT_GUARDED;
+	int		 njs DQT_GUARDED;
 };
 
 /*

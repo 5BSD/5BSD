@@ -406,6 +406,11 @@ they are the controller's own.
 Posted for the objects whose close was subscribed, never dropped over the
 depth (see
 .Sx Waiting, deadlines and interruption ) .
+.It Dv DQ_OP_JAIL
+.Vt struct dq_jail_record
+and a name, no reply, queue-level: a record about a jail the queue is
+bound to
+.Pq Sx Served jails .
 .It Dv DQ_OP_INTERRUPT
 Body
 .Vt struct dq_interrupt_body :
@@ -5813,6 +5818,56 @@ dump of a set-id process.
 Every acquisition stays consulted: the image of a set-id exec is looked
 up through the controller as any other.
 .Pp
+.Sy Records .
+The controller is told of its jails by queue-level records,
+.Dv DQ_OP_JAIL
+.Po
+.Va de_id
+and
+.Va de_object
+0, no reply
+.Pc ,
+whose body is
+.Vt struct dq_jail_record
+followed by the jail's name as the binder's jail saw it at the bind or
+at the jail's creation
+.Pq Va djr_namelen No bytes, a NUL, zeros to 8 bytes .
+.Dv DQ_JAIL_CHILD
+announces a jail created beneath a bound jail
+.Pq Va djr_parent_jid ,
+before the jail is alive, so before any event from it; it counts
+against the queue depth, and a full queue fails the creation with
+.Er EAGAIN .
+.Dv DQ_JAIL_ENTER
+announces a process that entered a bound jail from outside the binding
+.Pq Va djr_pid , and its audit token in the jail in Va djr_token ,
+before it returns to user mode, so before its first
+.Dv DQ_OP_RESOLVE ;
+the header's
+.Va dc_jid
+is the jail it came from.
+.Dv DQ_JAIL_GONE
+reports that a jail began dying; a creation that fails after its
+.Dv DQ_JAIL_CHILD
+also gets its
+.Dv DQ_JAIL_GONE ,
+posted when the failed jail is freed.
+Every
+.Dv DQ_JAIL_CHILD
+is followed by exactly one
+.Dv DQ_JAIL_GONE .
+The records about one jail carry the same
+.Va djr_serial ,
+never reused, which the bind returns in
+.Va djb_serial
+for the jail it bound: pair records by serial, as a jid is only a label
+and a failed creation's jid may be reused at once.
+.Dv DQ_JAIL_ENTER
+and
+.Dv DQ_JAIL_GONE
+are dropped on a full queue, as a gap in
+.Va de_seq .
+.Pp
 .Sy Controller death
 kills nothing.
 The processes in the jail keep what they hold; their lookups fail closed
@@ -7067,6 +7122,11 @@ returned; jid 0 when it failed)
 .Fa "int errno"
 (a jail created beneath a bound jail inherited the binding, or was
 refused)
+.It dqres:::jail-gone
+.Fa "int jid"
+(a bound jail began dying, or a creation announced by
+.Dv DQ_JAIL_CHILD
+failed)
 .El
 .Pp
 The exec guard's provider

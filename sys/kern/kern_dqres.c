@@ -73,6 +73,9 @@
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_errsets.h>
 
+#include <bsm/audit.h>
+#include <bsm/audit_token.h>
+
 #include <security/audit/audit.h>
 
 static MALLOC_DEFINE(M_DQRES, "dqres", "DescriptorQueue attachments");
@@ -4030,6 +4033,19 @@ struct dqres_jail {
 #define	DJ_ROOT			0x0002	/* this jail is the binding root */
 #define	DJ_SETID		0x0004	/* entrants get DR_SETID (12.4) */
 #define	DJ_GONE			0x0010	/* PR_METHOD_REMOVE ran */
+#define	DJ_CHILD_POSTED		0x0020	/* CHILD was posted (3.11) */
+	/*
+	 * The records' view of the jail (JS3, 3.12): the serial every record
+	 * about it carries, and the jid and name (as dj_viewpr, the binder's
+	 * jail, sees it) snapshotted at CHILD or at the bind, which GONE
+	 * uses: the GONE of a failed creation runs after the prison is freed.
+	 * dj_viewpr is an ancestor of the jail, so it outlives every use
+	 * (CHILD, the bind and ENTER, all with the jail held).
+	 */
+	struct prison		*dj_viewpr;
+	uint64_t		 dj_serial;
+	int			 dj_jid;
+	char			 dj_name[MAXHOSTNAMELEN];
 	STAILQ_ENTRY(dqres_jail) dj_rel;	/* a release list */
 };
 STAILQ_HEAD(dqres_jail_list, dqres_jail);
@@ -4050,6 +4066,7 @@ SDT_PROBE_DEFINE3(dqres, , , jail__bind, "struct dqres_binding *", "int",
     "int");
 SDT_PROBE_DEFINE3(dqres, , , jail__enter, "pid_t", "int", "int");
 SDT_PROBE_DEFINE3(dqres, , , jail__child, "int", "int", "int");
+SDT_PROBE_DEFINE1(dqres, , , jail__gone, "int");
 
 /* dqres:::jail-enter reasons (dq.4): 0 attached, else the refusal E1-E6. */
 #define	DQRES_JE_ATTACHED	0
@@ -4177,6 +4194,79 @@ dqres_jail_state(const struct dqres_jail *dj)
 	return (dqres_jail_dead(dj) ? 3 : 2);
 }
 
+/*
+ * Jail records (JS3, 3.12): struct dq_jail_record and the name, NUL and
+ * zeros to 8 bytes.
+ */
+struct dqres_jail_rec {
+	struct dq_jail_record	jr_rec;
+	char			jr_name[roundup2(MAXHOSTNAMELEN + 1, 8)];
+};
+static uint64_t dqres_jail_serial_next;
+
+/* The record's serial, given once (never reused). */
+static void
+dqres_jail_serial(struct dqres_jail *dj)
+{
+
+	if (dj->dj_serial == 0)
+		dj->dj_serial = atomic_fetchadd_64(&dqres_jail_serial_next,
+		    1) + 1;
+}
+
+/* Snapshot pr's jid and name as viewpr sees it (allprison_lock held). */
+static void
+dqres_jail_snapshot(struct dqres_jail *dj, struct prison *pr,
+    struct prison *viewpr)
+{
+
+	sx_assert(&allprison_lock, SA_LOCKED);
+	dqres_jail_serial(dj);
+	dj->dj_viewpr = viewpr;
+	dj->dj_jid = pr->pr_id;
+	strlcpy(dj->dj_name, prison_name(viewpr, pr), sizeof(dj->dj_name));
+}
+
+/* Fill a record of kind from dj's snapshot; returns the body's length. */
+static size_t
+dqres_jail_rec_fill(struct dqres_jail_rec *jr, const struct dqres_jail *dj,
+    uint32_t kind)
+{
+	size_t len;
+
+	bzero(jr, sizeof(*jr));
+	jr->jr_rec.djr_kind = kind;
+	jr->jr_rec.djr_jid = dj->dj_jid;
+	jr->jr_rec.djr_serial = dj->dj_serial;
+	len = strlcpy(jr->jr_name, dj->dj_name, sizeof(jr->jr_name));
+	jr->jr_rec.djr_namelen = len;
+	return (sizeof(jr->jr_rec) + roundup2(len + 1, 8));
+}
+
+/* CHILD for pr (PR_METHOD_CREATE): EAGAIN when the queue is full. */
+static int
+dqres_jail_post_child(struct dqres_jail *dj, struct prison *pr)
+{
+	struct dqres_jail_rec jr;
+	size_t len;
+
+	len = dqres_jail_rec_fill(&jr, dj, DQ_JAIL_CHILD);
+	jr.jr_rec.djr_parent_jid = pr->pr_parent->pr_id;
+	return (dqres_ops->dro_jail_post(dj->dj_binding, &jr, len, true));
+}
+
+/* GONE from dj's snapshot, to its binding; no lock needed by the post. */
+static void
+dqres_jail_post_gone(struct dqres_jail *dj)
+{
+	struct dqres_jail_rec jr;
+	size_t len;
+
+	len = dqres_jail_rec_fill(&jr, dj, DQ_JAIL_GONE);
+	(void)dqres_ops->dro_jail_post(dj->dj_binding, &jr, len, false);
+	SDT_PROBE1(dqres, , , jail__gone, dj->dj_jid);
+}
+
 /* Release what a record (or a carrier of replaced references) holds. */
 static void
 dqres_jail_drop(struct dqres_jail *dj)
@@ -4202,6 +4292,14 @@ dqres_jail_release_task(void *arg __unused, int pending __unused)
 	mtx_unlock(&dqres_jail_rel_mtx);
 	while ((dj = STAILQ_FIRST(&list)) != NULL) {
 		STAILQ_REMOVE_HEAD(&list, dj_rel);
+		/*
+		 * A creation that failed after its CHILD never reached
+		 * PR_METHOD_REMOVE: its GONE comes from here, so every
+		 * CHILD has exactly one.
+		 */
+		if ((dj->dj_flags & (DJ_CHILD_POSTED | DJ_GONE)) ==
+		    DJ_CHILD_POSTED && dj->dj_binding != NULL)
+			dqres_jail_post_gone(dj);
 		dqres_jail_drop(dj);
 	}
 }
@@ -4296,18 +4394,32 @@ dqres_jail_create(void *obj, void *data)
 	if (!supervised && (pdj == NULL || pdj->dj_binding == NULL))
 		return (0);
 	dj = malloc(sizeof(*dj), M_DQJAIL, M_WAITOK | M_ZERO);
+	dqres_jail_serial(dj);
 	if (supervised)
 		dj->dj_flags |= DJ_SUPERVISED;
 	if (pdj != NULL && pdj->dj_binding != NULL) {
 		dqres_ops->dro_hold(pdj->dj_binding);
 		dj->dj_binding = pdj->dj_binding;
 		dj->dj_flags |= pdj->dj_flags & DJ_SETID;
+		dqres_jail_snapshot(dj, pr, pdj->dj_viewpr);
 	}
 	dqres_jail_set(pr, dj);
-	if (dj->dj_binding != NULL)
-		SDT_PROBE3(dqres, , , jail__child, pr->pr_parent->pr_id,
-		    pr->pr_id, 0);
-	return (0);
+	if (dj->dj_binding == NULL)
+		return (0);
+	/*
+	 * CHILD, before the jail is alive, so before any event from it.  It
+	 * counts against the queue depth: a full queue fails the creation
+	 * (EAGAIN), so a process inside cannot grow the queue by making
+	 * jails.  The record set above is released by the destructor.
+	 */
+	error = dqres_jail_post_child(dj, pr);
+	if (error == 0)
+		dj->dj_flags |= DJ_CHILD_POSTED;
+	else
+		counter_u64_add(dqres_jailc_child_refused, 1);
+	SDT_PROBE3(dqres, , , jail__child, pr->pr_parent->pr_id, pr->pr_id,
+	    error);
+	return (error);
 }
 
 static int
@@ -4331,7 +4443,7 @@ dqres_jail_get_params(void *obj, void *data)
 
 /*
  * PR_METHOD_REMOVE (allprison_lock exclusive, the prison unlocked): the
- * jail began dying.  Nothing is released here (3.11).
+ * jail began dying: GONE to its binding.  Nothing is released here (3.11).
  */
 static int
 dqres_jail_remove(void *obj, void *data __unused)
@@ -4341,8 +4453,11 @@ dqres_jail_remove(void *obj, void *data __unused)
 
 	sx_assert(&allprison_lock, SA_XLOCKED);
 	dj = dqres_jail_get(pr);
-	if (dj != NULL)
-		dj->dj_flags |= DJ_GONE;
+	if (dj == NULL)
+		return (0);
+	if (dj->dj_binding != NULL && (dj->dj_flags & DJ_GONE) == 0)
+		dqres_jail_post_gone(dj);
+	dj->dj_flags |= DJ_GONE;
 	return (0);
 }
 
@@ -4484,12 +4599,14 @@ dqres_jail_bind_target(struct prison *d)
 
 /*
  * Bind d (allprison_lock exclusive): its record, from *spare when it has
- * none, gets b and the flags; a replaced dead binding and root are moved
- * into a carrier from *spare onto rel, released after unlocking.
+ * none, gets b and the flags, and the snapshot of d as viewpr (the
+ * binder's jail) sees it; a replaced dead binding and root are moved into
+ * a carrier from *spare onto rel, released after unlocking.  Returns the
+ * record.
  */
-static void
+static struct dqres_jail *
 dqres_jail_bind_one(struct prison *d, struct dqres_binding *b, u_int flags,
-    struct file **rootfpp, struct dqres_jail_list *spare,
+    struct file **rootfpp, struct prison *viewpr, struct dqres_jail_list *spare,
     struct dqres_jail_list *rel)
 {
 	struct dqres_jail *c, *dj;
@@ -4510,11 +4627,15 @@ dqres_jail_bind_one(struct prison *d, struct dqres_binding *b, u_int flags,
 	}
 	dqres_ops->dro_hold(b);
 	dj->dj_binding = b;
-	dj->dj_flags = (dj->dj_flags & ~(DJ_ROOT | DJ_SETID)) | flags;
+	/* No CHILD of this binding announced it: the bind did. */
+	dj->dj_flags = (dj->dj_flags & ~(DJ_ROOT | DJ_SETID | DJ_CHILD_POSTED)) |
+	    flags;
 	if (rootfpp != NULL) {
 		dj->dj_root = *rootfpp;
 		*rootfpp = NULL;
 	}
+	dqres_jail_snapshot(dj, d, viewpr);
+	return (dj);
 }
 
 /*
@@ -4586,12 +4707,14 @@ dqres_jail_bind(struct thread *td, struct dqres_binding *b,
 			 * fixed across the allocations (M_WAITOK, allprison_lock
 			 * alone held, as jail creation allocates).
 			 */
-			dqres_jail_bind_one(pr, b, djflags, rootfpp, &spare,
-			    &rel);
+			dj = dqres_jail_bind_one(pr, b, djflags, rootfpp,
+			    td->td_ucred->cr_prison, &spare, &rel);
+			*serialp = dj->dj_serial;
 			FOREACH_PRISON_DESCENDANT(pr, d, descend) {
 				if (dqres_jail_bind_target(d))
-					dqres_jail_bind_one(d, b,
-					    djflags & DJ_SETID, NULL, &spare,
+					(void)dqres_jail_bind_one(d, b,
+					    djflags & DJ_SETID, NULL,
+					    td->td_ucred->cr_prison, &spare,
 					    &rel);
 			}
 			*jidp = pr->pr_id;
@@ -4640,7 +4763,8 @@ int
 dqres_jail_entry_check(struct prison *pr, struct thread *td,
     struct dqres_entry *de)
 {
-	struct dqres_jail *dj;
+	struct dqres_jail_rec *jr;
+	struct dqres_jail *dj, *odj;
 	struct dqres *dr;
 	struct proc *p;
 	struct pwddesc *pdp;
@@ -4690,6 +4814,19 @@ dqres_jail_entry_check(struct prison *pr, struct thread *td,
 		de->de_flags |= DR_SETID;
 	if (!attached)
 		de->de_prealloc = dqres_alloc(M_WAITOK);
+	/*
+	 * ENTER (JS3) for an entrant from outside the binding: from an
+	 * unbound jail, or a jail of another binding.  Its credential still
+	 * names the jail it comes from.
+	 */
+	odj = dqres_jail_get(td->td_ucred->cr_prison);
+	if (odj == NULL || odj->dj_binding != dj->dj_binding) {
+		jr = malloc(sizeof(*jr), M_TEMP, M_WAITOK);
+		de->de_reclen = dqres_jail_rec_fill(jr, dj, DQ_JAIL_ENTER);
+		de->de_rec = jr;
+		dqres_ops->dro_hold(dj->dj_binding);
+		de->de_recb = dj->dj_binding;
+	}
 	return (0);
 }
 
@@ -4789,6 +4926,10 @@ void
 dqres_jail_entry_release(struct dqres_entry *de)
 {
 
+	if (de->de_rec != NULL)
+		free(de->de_rec, M_TEMP);
+	if (de->de_recb != NULL)
+		dqres_ops->dro_rele(de->de_recb);
 	if (de->de_prealloc != NULL)
 		dqres_free_unused(de->de_prealloc);
 	if (de->de_root != NULL)
@@ -4799,12 +4940,28 @@ dqres_jail_entry_release(struct dqres_entry *de)
 }
 
 /*
- * The entry succeeded (do_jail_attach, no lock held): count an attached
- * entrant and release what was not used.
+ * The entry succeeded (do_jail_attach, no lock held): post ENTER, with the
+ * entrant's audit token in its new jail, before it returns to user mode
+ * (so before its first RESOLVE), count an attached entrant, and release
+ * what was not used.
  */
 void
 dqres_jail_entered(struct thread *td, struct dqres_entry *de)
 {
+	struct dqres_jail_rec *jr;
+	struct proc *p;
+
+	p = td->td_proc;
+	if (de->de_rec != NULL) {
+		jr = de->de_rec;
+		jr->jr_rec.djr_pid = p->p_pid;
+		PROC_LOCK(p);
+		audit_token_fill_proc(p,
+		    (audit_token_t *)(void *)jr->jr_rec.djr_token);
+		PROC_UNLOCK(p);
+		(void)dqres_ops->dro_jail_post(de->de_recb, jr, de->de_reclen,
+		    false);
+	}
 
 	if (de->de_install) {
 		counter_u64_add(dqres_jailc_entered, 1);
