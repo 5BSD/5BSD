@@ -68,13 +68,19 @@ struct filedescent {
 #define	fde_ioctls	fde_caps.fc_ioctls
 #define	fde_nioctls	fde_caps.fc_nioctls
 
-#ifdef _KERNEL
+/*
+ * The Boundary states and capability-mode flags an entry is installed
+ * with (_finstall_prop); all zero is the default entry.  Visible outside
+ * the kernel only as part of struct nameidata.
+ */
 struct fdinstall_prop {
 	uint8_t	fip_xfer_state;
 	uint8_t	fip_cloexec_state;
 	uint8_t	fip_clofork_state;
 	uint8_t	fip_fde_flags;	/* only UF_MMAP_CAPMODE, UF_LOOKUP_CAPMODE */
 };
+
+#ifdef _KERNEL
 
 /*
  * A gate on an install (finstall_refed_gate): the caller's last word,
@@ -325,6 +331,17 @@ int	fdxfer_source_locked(struct thread *td, struct filedesc *fdp, int fd,
 	    void *arg);
 void	fdclose_taken(struct thread *td, struct filedesc *fdp, int fd,
 	    struct file *fp);
+/*
+ * Boundary states only tighten: dst becomes the tighter of dst and src,
+ * state by state, with src's capability-mode flags added.  fdprop_reopen
+ * does that with the states of entry fd, which must still hold fp: the
+ * entry a reopen of fp (O_EMPTY_PATH, an fdescfs nodup handoff) starts
+ * from.  EBADF when it no longer does.
+ */
+void	fdinstall_prop_tighten(struct fdinstall_prop *dst,
+	    const struct fdinstall_prop *src);
+int	fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
+	    struct fdinstall_prop *prop);
 int	fdalloc(struct thread *td, int minfd, int *result);
 int	fdallocn(struct thread *td, int minfd, int *fds, int n);
 void	fdunallocn(struct thread *td, const int *fds, int n);

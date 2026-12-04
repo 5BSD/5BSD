@@ -1678,6 +1678,52 @@ kern_close(struct thread *td, int fd)
 	return (closefp(fdp, fd, fp, td, true, true));
 }
 
+void
+fdinstall_prop_tighten(struct fdinstall_prop *dst,
+    const struct fdinstall_prop *src)
+{
+
+	dst->fip_xfer_state = cap_state_tighter(CAP_STATE_XFER,
+	    dst->fip_xfer_state, src->fip_xfer_state);
+	dst->fip_cloexec_state = cap_state_tighter(CAP_STATE_CLOEXEC,
+	    dst->fip_cloexec_state, src->fip_cloexec_state);
+	dst->fip_clofork_state = cap_state_tighter(CAP_STATE_CLOFORK,
+	    dst->fip_clofork_state, src->fip_clofork_state);
+	dst->fip_fde_flags |= src->fip_fde_flags &
+	    (UF_MMAP_CAPMODE | UF_LOOKUP_CAPMODE);
+}
+
+/*
+ * A reopen of the file behind entry fd carries the entry's Boundary states
+ * and capability-mode flags, as a transfer does (fdxfer_source_locked), so
+ * the new entry is never looser than the one it was made from.  An entry
+ * that no longer holds fp (closed or replaced since the lookup took fp)
+ * is EBADF; any entry that still holds it is one the process has.
+ */
+int
+fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
+    struct fdinstall_prop *prop)
+{
+	struct filedescent *fde;
+	struct fdinstall_prop src;
+	int error;
+
+	FILEDESC_SLOCK(fdp);
+	fde = fdeget_noref(fdp, fd);
+	if (fde == NULL || fde->fde_file != fp) {
+		error = EBADF;
+	} else {
+		src.fip_xfer_state = fde->fde_xfer_state;
+		src.fip_cloexec_state = fde->fde_cloexec_state;
+		src.fip_clofork_state = fde->fde_clofork_state;
+		src.fip_fde_flags = fde->fde_flags;
+		fdinstall_prop_tighten(prop, &src);
+		error = 0;
+	}
+	FILEDESC_SUNLOCK(fdp);
+	return (error);
+}
+
 /*
  * Close descriptor fd of the current process, whose file fp a transfer
  * has just taken (fdxfer_source_locked, with its own reference), as
@@ -4375,6 +4421,17 @@ fgetvp_lookup_start(struct nameidata *ndp, struct vnode **vpp,
 		goto out_free;
 	}
 #endif
+	/*
+	 * An empty path names the descriptor itself: an O_EMPTY_PATH open
+	 * is a reopen of its file, and the new entry keeps this entry's
+	 * Boundary states (ni_fdprop, installed by the open).
+	 */
+	if ((cnp->cn_flags & EMPTYPATH) != 0 && cnp->cn_pnbuf[0] == '\0') {
+		error = fdprop_reopen(td->td_proc->p_fd, ndp->ni_dirfd, fp,
+		    &ndp->ni_fdprop);
+		if (error != 0)
+			goto out_free;
+	}
 	vp = fp->f_vnode;
 	if (__predict_false(vp == NULL)) {
 		error = ENOTDIR;

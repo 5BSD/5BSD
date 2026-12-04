@@ -954,12 +954,12 @@ emptypath_states(bool dir, int want)
 	close(fd);
 }
 
-/* Pin of slice BR0: today the reopen installs the default states. */
+/* Slice BRE: the reopen keeps the entry's states (BR0 pinned 0). */
 ATF_TC_WITHOUT_HEAD(emptypath_reopen_states);
 ATF_TC_BODY(emptypath_reopen_states, tc)
 {
-	emptypath_states(false, 0);
-	emptypath_states(true, 0);
+	emptypath_states(false, ENOTCAPABLE);
+	emptypath_states(true, ENOTCAPABLE);
 }
 
 /* A reopen of a default entry is a default entry. */

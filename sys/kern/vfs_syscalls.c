@@ -1520,8 +1520,10 @@ success:
 			flags |= O_RESOLVE_BENEATH;
 		else
 			flags &= ~O_RESOLVE_BENEATH;
-		error = finstall_refed(td, fp, &indx, flags, fcaps);
-		/* On success finstall_refed() consumes fcaps. */
+		/* An O_EMPTY_PATH reopen keeps the entry's states (ni_fdprop). */
+		error = finstall_refed_prop(td, fp, &indx, flags, fcaps,
+		    &nd.ni_fdprop);
+		/* On success finstall_refed_prop() consumes fcaps. */
 		if (error != 0) {
 			goto bad;
 		}

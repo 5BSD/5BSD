@@ -561,11 +561,11 @@ ATF_TC_BODY(states, tc)
 	check_states(NULL, ENOTCAPABLE);
 }
 
-FDESCFS_TC(nodup_states, "nodup mounts and the Boundary states");
+FDESCFS_TC(nodup_states, "nodup mounts keep the Boundary states");
 ATF_TC_BODY(nodup_states, tc)
 {
-	/* Today a nodup reopen drops them (pin of slice BR0). */
-	check_states(nodup, 0);
+	/* Slice BRE: kept, as O_EMPTY_PATH keeps them (BR0 pinned 0). */
+	check_states(nodup, ENOTCAPABLE);
 }
 
 ATF_TP_ADD_TCS(tp)

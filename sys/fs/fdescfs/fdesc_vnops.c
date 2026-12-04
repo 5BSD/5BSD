@@ -296,6 +296,7 @@ fdesc_lookup(struct vop_lookup_args *ap)
 	struct thread *td = curthread;
 	struct file *fp;
 	struct filecaps fcaps;
+	struct fdinstall_prop prop = { 0 };
 	struct fdesc_get_ino_args arg;
 	struct vnode *fvp;
 	int nlen = cnp->cn_namelen;
@@ -390,6 +391,15 @@ fdesc_lookup(struct vop_lookup_args *ap)
 		error = fget_cap(td, fd, &cap_no_rights, &fflags, &fp, &fcaps);
 		if (error != 0)
 			goto bad;
+		/* And its Boundary states, for the same handoff. */
+		error = fdprop_reopen(td->td_proc->p_fd, fd, fp, &prop);
+		if (error != 0) {
+			VOP_UNLOCK(dvp);
+			fdrop(fp, td);
+			vn_lock(dvp, LK_EXCLUSIVE | LK_RETRY);
+			filecaps_free(&fcaps);
+			goto bad;
+		}
 	}
 
 	/* Descriptor duplication and vnode handoffs can jump between mounts. */
@@ -453,11 +463,15 @@ fdesc_lookup(struct vop_lookup_args *ap)
 
 	/*
 	 * Make sure that a nodup mount can't be used to launder away monotonic
-	 * file descriptor metadata, namely UF_RESOLVE_BENEATH and capability
-	 * rights.
+	 * file descriptor metadata, namely UF_RESOLVE_BENEATH, capability
+	 * rights and the Boundary states (installed by the open as an
+	 * O_EMPTY_PATH reopen's are).
 	 */
 	if (error == 0 && fvp->v_mount != dvp->v_mount &&
-	    ((fflags & UF_RESOLVE_BENEATH) != 0 || !filecaps_full(&fcaps))) {
+	    ((fflags & UF_RESOLVE_BENEATH) != 0 || !filecaps_full(&fcaps) ||
+	    prop.fip_xfer_state != CAP_XFER_UNLIMITED ||
+	    prop.fip_cloexec_state != CAP_CLOEXEC_UNLOCKED ||
+	    prop.fip_clofork_state != CAP_CLOFORK_UNLOCKED)) {
 		struct nameidata *ndp;
 
 		ndp = vfs_lookup_nameidata(cnp);
@@ -467,6 +481,7 @@ fdesc_lookup(struct vop_lookup_args *ap)
 		} else {
 			if ((fflags & UF_RESOLVE_BENEATH) != 0)
 				ndp->ni_resflags |= NIRES_BENEATH;
+			fdinstall_prop_tighten(&ndp->ni_fdprop, &prop);
 			if (!filecaps_full(&fcaps)) {
 				if (cap_rights_is_valid(
 				    &ndp->ni_filecaps.fc_rights))

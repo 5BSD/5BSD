@@ -1467,6 +1467,8 @@ dq_intent_startcaps(struct dq_intent *di, struct nameidata *ndp,
 	di->di_startlimited = limited;
 	di->di_startrights = ndp->ni_filecaps.fc_rights;
 	di->di_startfcntls = ndp->ni_filecaps.fc_fcntls;
+	/* An O_EMPTY_PATH reopen's source entry: its states (fdprop_reopen). */
+	di->di_startprop = ndp->ni_fdprop;
 	/* The start's ioctl list, installed as real openat would (D159). */
 	free(di->di_startioctls, M_TEMP);
 	di->di_startioctls = NULL;
@@ -2346,6 +2348,7 @@ dq_symlink_served_root(struct nameidata *ndp, struct dqres *dr,
 	di->di_startobj = obj;
 	di->di_resflags = ndp->ni_resflags;
 	di->di_startlimited = false;
+	memset(&di->di_startprop, 0, sizeof(di->di_startprop));
 	error = EDQRESOLVED;
 out:
 	free(start, M_TEMP);
@@ -3943,6 +3946,12 @@ dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
 	if ((di->di_resflags & NIRES_BENEATH) != 0)
 		flags |= O_RESOLVE_BENEATH;
 	flags &= O_CLOEXEC | O_CLOFORK | O_RESOLVE_BENEATH;
+	/*
+	 * An O_EMPTY_PATH reopen of a served descriptor keeps that entry's
+	 * states, as a real descriptor's reopen does (fdprop_reopen).
+	 */
+	fdinstall_prop_tighten(sw != NULL ? &sw->fs_prop : &prop,
+	    &di->di_startprop);
 	if (sw != NULL) {
 		/*
 		 * The carrier gets its file back and is consumed, also on

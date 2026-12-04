@@ -4858,10 +4858,13 @@ cache_can_fplookup(struct cache_fpl *fpl)
 	/*
 	 * namei() answers ENOENT for "" without EMPTYPATH before it looks at
 	 * the start directory; the walk below would answer ENOTDIR for a
-	 * descriptor that is not a directory.  Leave it to namei().
+	 * descriptor that is not a directory.  Leave it to namei().  With
+	 * EMPTYPATH the path names the descriptor itself, and an open of it
+	 * is a reopen whose new entry keeps the entry's Boundary states: the
+	 * locked fetch (fgetvp_lookup_start) reads them, the lockless one
+	 * does not, so that is left to namei() as well.
 	 */
-	if (__predict_false(cnp->cn_pnbuf[0] == '\0' &&
-	    (cnp->cn_flags & EMPTYPATH) == 0)) {
+	if (__predict_false(cnp->cn_pnbuf[0] == '\0')) {
 		cache_fpl_aborted_early(fpl);
 		return (false);
 	}

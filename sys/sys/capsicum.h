@@ -590,6 +590,17 @@ int	cap_fcntl_check(struct filedesc *fdp, int fd, int cmd);
 
 extern bool trap_enotcap;
 
+/*
+ * The Boundary states (fde_xfer_state, fde_cloexec_state,
+ * fde_clofork_state) compared in restriction order, never by value:
+ * cap_state_rank() is -1 for a value that is not a state of the kind.
+ */
+#define	CAP_STATE_XFER		0
+#define	CAP_STATE_CLOEXEC	1
+#define	CAP_STATE_CLOFORK	2
+int	cap_state_rank(int kind, int state);
+int	cap_state_tighter(int kind, int a, int b);
+
 #else /* !_KERNEL */
 
 __BEGIN_DECLS

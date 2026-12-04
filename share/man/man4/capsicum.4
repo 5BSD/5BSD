@@ -125,6 +125,29 @@ or fully locked
 .Pq Dv CAP_XFER_NONE .
 Transfer state is orthogonal to capability rights.
 .Pp
+The transfer state and the close-on-exec and close-on-fork states of
+.Xr cap_cloexec_limit 2
+and
+.Xr cap_clofork_limit 2
+belong to the descriptor table entry.
+.Xr dup 2 ,
+an open of
+.Pa /dev/fd/ Ns Ar N
+and a transfer carry them to the new entry, and so does a reopen of the
+same open file: an
+.Xr openat 2
+of an empty path with
+.Dv O_EMPTY_PATH ,
+and an open through an
+.Xr fdescfs 4
+mount with the
+.Cm nodup
+option.
+Every other lookup, including
+.Fn openat fd \[dq].\[dq] ,
+creates a new entry with the default states, as it creates new
+capability rights.
+.Pp
 .Xr cap_mmap_capmode 2
 sets a monotonic per-descriptor flag that requires the calling process
 to be in capability mode before the descriptor may be mapped with

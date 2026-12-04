@@ -862,8 +862,7 @@ kern_cap_xfer_limit(struct thread *td, int fd, int state)
 	struct filedescent *fdep;
 	int error, old_state __unused = -1;
 
-	if (state != CAP_XFER_UNLIMITED &&
-	    state != CAP_XFER_ONCE && state != CAP_XFER_NONE)
+	if (cap_state_rank(CAP_STATE_XFER, state) < 0)
 		return (EINVAL);
 
 	fdp = td->td_proc->p_fd;
@@ -875,10 +874,7 @@ kern_cap_xfer_limit(struct thread *td, int fd, int state)
 		goto out_probe;
 	}
 	old_state = fdep->fde_xfer_state;
-	if (old_state != CAP_XFER_UNLIMITED &&
-	    !(old_state == CAP_XFER_ONCE &&
-	    (state == CAP_XFER_ONCE || state == CAP_XFER_NONE)) &&
-	    !(old_state == CAP_XFER_NONE && state == CAP_XFER_NONE)) {
+	if (cap_state_tighter(CAP_STATE_XFER, old_state, state) != state) {
 		FILEDESC_XUNLOCK(fdp);
 		error = ENOTCAPABLE;
 		goto out_probe;
@@ -1150,21 +1146,10 @@ kern_cap_cloexec_limit(struct thread *td, int fd, int state)
 {
 	struct filedesc *fdp;
 	struct filedescent *fdep;
-	int error, new_rank, old_rank, old_state = -1;
+	int error, old_state = -1;
 
-	switch (state) {
-	case CAP_CLOEXEC_UNLOCKED:
-		new_rank = 0;
-		break;
-	case CAP_CLOEXEC_ONCE:
-		new_rank = 1;
-		break;
-	case CAP_CLOEXEC_LOCKED:
-		new_rank = 2;
-		break;
-	default:
+	if (cap_state_rank(CAP_STATE_CLOEXEC, state) < 0)
 		return (EINVAL);
-	}
 
 	fdp = td->td_proc->p_fd;
 	FILEDESC_XLOCK(fdp);
@@ -1175,20 +1160,9 @@ kern_cap_cloexec_limit(struct thread *td, int fd, int state)
 		goto out_probe;
 	}
 	old_state = fdep->fde_cloexec_state;
-	switch (old_state) {
-	case CAP_CLOEXEC_UNLOCKED:
-		old_rank = 0;
-		break;
-	case CAP_CLOEXEC_ONCE:
-		old_rank = 1;
-		break;
-	case CAP_CLOEXEC_LOCKED:
-		old_rank = 2;
-		break;
-	default:
+	if (cap_state_rank(CAP_STATE_CLOEXEC, old_state) < 0)
 		panic("%s: invalid cloexec state %d", __func__, old_state);
-	}
-	if (new_rank < old_rank) {
+	if (cap_state_tighter(CAP_STATE_CLOEXEC, old_state, state) != state) {
 		FILEDESC_XUNLOCK(fdp);
 		error = ENOTCAPABLE;
 		goto out_probe;
@@ -1225,21 +1199,10 @@ kern_cap_clofork_limit(struct thread *td, int fd, int state)
 {
 	struct filedesc *fdp;
 	struct filedescent *fdep;
-	int error, new_rank, old_rank, old_state = -1;
+	int error, old_state = -1;
 
-	switch (state) {
-	case CAP_CLOFORK_UNLOCKED:
-		new_rank = 0;
-		break;
-	case CAP_CLOFORK_ONCE:
-		new_rank = 1;
-		break;
-	case CAP_CLOFORK_LOCKED:
-		new_rank = 2;
-		break;
-	default:
+	if (cap_state_rank(CAP_STATE_CLOFORK, state) < 0)
 		return (EINVAL);
-	}
 
 	fdp = td->td_proc->p_fd;
 	FILEDESC_XLOCK(fdp);
@@ -1250,20 +1213,9 @@ kern_cap_clofork_limit(struct thread *td, int fd, int state)
 		goto out_probe;
 	}
 	old_state = fdep->fde_clofork_state;
-	switch (old_state) {
-	case CAP_CLOFORK_UNLOCKED:
-		old_rank = 0;
-		break;
-	case CAP_CLOFORK_ONCE:
-		old_rank = 1;
-		break;
-	case CAP_CLOFORK_LOCKED:
-		old_rank = 2;
-		break;
-	default:
+	if (cap_state_rank(CAP_STATE_CLOFORK, old_state) < 0)
 		panic("%s: invalid clofork state %d", __func__, old_state);
-	}
-	if (new_rank < old_rank) {
+	if (cap_state_tighter(CAP_STATE_CLOFORK, old_state, state) != state) {
 		FILEDESC_XUNLOCK(fdp);
 		error = ENOTCAPABLE;
 		goto out_probe;
@@ -1468,3 +1420,55 @@ sys_cap_lookup_capmode(struct thread *td, struct cap_lookup_capmode_args *uap)
 }
 
 #endif /* CAPABILITIES */
+
+/*
+ * The Boundary states of a descriptor entry only tighten.  Their numeric
+ * values are not in restriction order (the exec and fork states keep LOCKED
+ * at 1 for ABI compatibility), so every comparison goes through the rank:
+ * UNLIMITED < ONCE < NONE, UNLOCKED < ONCE < LOCKED.  -1 for a value that
+ * is not a state of the kind.
+ */
+_Static_assert(CAP_CLOEXEC_UNLOCKED == CAP_CLOFORK_UNLOCKED &&
+    CAP_CLOEXEC_ONCE == CAP_CLOFORK_ONCE &&
+    CAP_CLOEXEC_LOCKED == CAP_CLOFORK_LOCKED,
+    "the exec and fork states share their values");
+
+int
+cap_state_rank(int kind, int state)
+{
+
+	switch (kind) {
+	case CAP_STATE_XFER:
+		switch (state) {
+		case CAP_XFER_UNLIMITED:
+			return (0);
+		case CAP_XFER_ONCE:
+			return (1);
+		case CAP_XFER_NONE:
+			return (2);
+		}
+		break;
+	case CAP_STATE_CLOEXEC:
+	case CAP_STATE_CLOFORK:
+		switch (state) {
+		case CAP_CLOEXEC_UNLOCKED:
+			return (0);
+		case CAP_CLOEXEC_ONCE:
+			return (1);
+		case CAP_CLOEXEC_LOCKED:
+			return (2);
+		}
+		break;
+	}
+	return (-1);
+}
+
+/* The tighter of two valid states of one kind. */
+int
+cap_state_tighter(int kind, int a, int b)
+{
+
+	KASSERT(cap_state_rank(kind, a) >= 0 && cap_state_rank(kind, b) >= 0,
+	    ("cap_state_tighter: kind %d states %d %d", kind, a, b));
+	return (cap_state_rank(kind, a) >= cap_state_rank(kind, b) ? a : b);
+}

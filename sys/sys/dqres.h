@@ -17,6 +17,7 @@
 #include <sys/types.h>
 #include <sys/_uio.h>
 #include <sys/caprights.h>
+#include <sys/filedesc.h>
 #include <sys/sdt.h>
 
 struct dqres_binding;
@@ -241,6 +242,8 @@ struct dq_intent {
 	 * them at an OK answer.  0: none.
 	 */
 	uint64_t	 di_noteobj[2];
+	struct fdinstall_prop di_startprop; /* an O_EMPTY_PATH reopen's start:
+					   its states, kept by the install */
 };
 #define	DQI_SERVED		0x0020	/* di_accept declared */
 #define	DQI_COMPLETING		0x0040	/* the completion runs: no lookup */

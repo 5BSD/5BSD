@@ -83,6 +83,7 @@ struct nameidata {
 	 * Results: returned from namei
 	 */
 	struct filecaps ni_filecaps;	/* rights the *at base has */
+	struct fdinstall_prop ni_fdprop; /* a reopen's states (fdprop_reopen) */
 	/*
 	 * Results: returned from/manipulated by lookup
 	 */
@@ -274,6 +275,7 @@ do {										\
 	_ndp->ni_startdir = startdir;						\
 	_ndp->ni_resflags = 0;							\
 	filecaps_init(&_ndp->ni_filecaps);					\
+	memset(&_ndp->ni_fdprop, 0, sizeof(_ndp->ni_fdprop));			\
 	_ndp->ni_rightsneeded = _rightsp;					\
 	_ndp->ni_rbeneath_dpp = NULL;						\
 	_ndp->ni_nctrack_mnt = NULL;						\
@@ -285,6 +287,7 @@ do {										\
 	NDREINIT_DBG(_ndp);							\
 	filecaps_free(&_ndp->ni_filecaps);					\
 	_ndp->ni_resflags = 0;							\
+	memset(&_ndp->ni_fdprop, 0, sizeof(_ndp->ni_fdprop));			\
 	_ndp->ni_startdir = NULL;						\
 	_ndp->ni_cnd.cn_flags &= ~NAMEI_INTERNAL_FLAGS;				\
 } while (0)
