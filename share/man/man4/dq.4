@@ -5608,6 +5608,52 @@ change rarely.
 The rules end with the queue's death, after which every lookup of the
 attached processes fails closed
 .Pq Er EIO .
+.Ss Served jails
+A jail may be served: every process that comes to be in it, or in any
+jail beneath it, is attached to one controller.
+.Pp
+.Sy Closed until bound .
+A jail created with the jail parameter
+.Va dq.supervised
+set to 1
+.Pq Xr jail 8
+admits nobody until a controller binds it:
+.Xr jail_attach 2 ,
+.Xr jail_attach_jd 2
+and
+.Xr jail_set 2
+with
+.Dv JAIL_ATTACH
+into it are refused with
+.Er EPERM ,
+so
+.Xr jexec 8
+and
+.Ql jail -c ... command=
+fail, and a jail created that way without
+.Va persist
+is removed by the failure.
+The parameter is set at creation only and never changes; every jail
+created beneath a supervised jail is supervised (an explicit
+.Ql dq.supervised=0
+there is
+.Er EPERM ) .
+The read-only parameter
+.Va dq.state
+is 0 for a jail that is neither supervised nor bound, 1 for a supervised
+jail that waits for its binding, 2 for a bound jail and 3 for a jail
+bound to a controller that has gone.
+A supervised jail is closed with or without the
+.Nm
+driver: without it nothing can bind the jail, so nothing enters.
+.Pp
+Each refusal is counted in a
+.Va kern.dq.jail
+counter
+.Pq Sx SYSCTL VARIABLES
+and fires
+.Li dqres:::jail-enter
+.Pq Sx DTRACE .
 .Ss The exec guard
 One queue on the host may be bound as the exec guard queue.
 Its owner, the exec guard, decides the execs of unattached processes and
@@ -6380,6 +6426,11 @@ Live objects per queue (65536).
 .It Va execguard.bound , execguard.pid
 Read-only: whether an exec guard queue is bound, and its owner
 .Pq 0 inside a jail .
+.It Va jail.*
+Read-only counters of served jails
+.Pq Sx Served jails :
+.Va refused_closed ,
+entries refused because the jail is supervised and not bound.
 .It Va exec_args_max
 Bytes of argument and environment strings an exec decision carries
 (16384), at most what
@@ -6801,6 +6852,13 @@ held or cannot be taken, 27 a descriptor entry with states of its own,
 object's
 .Va f_mntonname
 under a served root)
+.It dqres:::jail-enter
+.Fa "pid_t pid" ,
+.Fa "int jid" ,
+.Fa "int reason"
+(an entry into a served jail:
+.Va reason
+0 attached, 1 refused because the jail is supervised and not bound)
 .El
 .Pp
 The exec guard's provider

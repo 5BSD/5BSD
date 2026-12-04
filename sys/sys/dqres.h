@@ -668,6 +668,15 @@ EVENTHANDLER_DECLARE(dq_queue_closed, dq_queue_closed_fn);
 bool	dqres_cred_change_refused(struct proc *p);
 
 /*
+ * Served jails (dq-jail-scope-and-capmode.md Part A): the jail record is
+ * jail OSD of kern_dqres.c.  do_jail_attach asks whether pr admits the
+ * entering process, with allprison_lock held and the entry's user
+ * reference taken; an error is EPERM and is returned as the I5 test's.
+ */
+struct prison;
+int	dqres_jail_entry_check(struct prison *pr, struct thread *td);
+
+/*
  * A kernel-space path an attached process hands a driver or subsystem
  * that cannot be consulted where it is looked up (md vnode attach, a CTL
  * block backend file, veriexec manifest entries, ZFS file opens and cache

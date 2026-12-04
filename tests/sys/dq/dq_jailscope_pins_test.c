@@ -8,7 +8,7 @@
  * dying child jails.  Each case pins today's behaviour as the design
  * states it from source; Part A keeps every row for jails that are not
  * bound and not supervised (JS2 reruns them), except S0-J10, which JS1
- * turns into the presence of the dq.supervised parameter.
+ * turned into the presence of the dq.supervised parameter.
  *
  * Every jail here has path "/", so entering one changes no name a case
  * opens.  S0-J11 and S0-J13 count kernel functions with DTrace (fbt;
@@ -778,12 +778,14 @@ ATF_TC_BODY(s0_j9_create_attach_eperm, tc)
 }
 
 /*
- * S0-J10: dev has no dq jail parameter: jail_set with dq.supervised is
- * EINVAL ("unknown parameter"), and security.jail.param.dq does not exist.
+ * S0-J10: dev had no dq jail parameter (jail_set with dq.supervised was
+ * EINVAL, "unknown parameter", and security.jail.param.dq did not exist).
+ * JS1 adds it: the creation succeeds and the parameter is listed under
+ * security.jail.param.dq (dq_jail_test JT1 reads it back).
  */
-JS_TC(s0_j10_no_dq_parameter, "S0-J10: dq.supervised is an unknown jail "
-    "parameter (EINVAL) and security.jail.param.dq does not exist")
-ATF_TC_BODY(s0_j10_no_dq_parameter, tc)
+JS_TC(s0_j10_dq_parameter, "S0-J10 (changed by JS1): dq.supervised is a "
+    "jail parameter, listed under security.jail.param.dq")
+ATF_TC_BODY(s0_j10_dq_parameter, tc)
 {
 	struct iovec iov[10];
 	char errmsg[256];
@@ -815,14 +817,10 @@ ATF_TC_BODY(s0_j10_no_dq_parameter, tc)
 	iov[9].iov_len = 0;
 	js_made("dqjs_j10");
 	rv = jail_set(iov, 10, JAIL_CREATE);
-	ATF_CHECK_EQ(-1, rv);
-	ATF_CHECK_EQ(EINVAL, errno);
-	ATF_CHECK_MSG(strstr(errmsg, "unknown parameter") != NULL, "errmsg "
-	    "'%s'", errmsg);
+	ATF_CHECK_MSG(rv > 0, "jail_set: %s (%s)", strerror(errno), errmsg);
 	len = 0;
-	ATF_CHECK_EQ(-1, sysctlbyname("security.jail.param.dq.supervised",
+	ATF_CHECK_EQ(0, sysctlbyname("security.jail.param.dq.supervised",
 	    NULL, &len, NULL, 0));
-	ATF_CHECK_EQ(ENOENT, errno);
 }
 
 /*
@@ -1107,7 +1105,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, s0_j7_controller_death);
 	ATF_TP_ADD_TC(tp, s0_j8_fork_inherits);
 	ATF_TP_ADD_TC(tp, s0_j9_create_attach_eperm);
-	ATF_TP_ADD_TC(tp, s0_j10_no_dq_parameter);
+	ATF_TP_ADD_TC(tp, s0_j10_dq_parameter);
 	ATF_TP_ADD_TC(tp, s0_j11_failed_create_reaches_remove);
 	ATF_TP_ADD_TC(tp, s0_j12_dying_child_listed);
 	ATF_TP_ADD_TC(tp, s0_j13_note_exit_before_uref);

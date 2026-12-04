@@ -3276,6 +3276,12 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 		prison_deref(pr, drflags);
 		return (EPERM);
 	}
+	/* A served jail decides who enters (dq(4) "Served jails"). */
+	error = dqres_jail_entry_check(pr, td);
+	if (error != 0) {
+		prison_deref(pr, drflags);
+		return (error);
+	}
 	error = osd_jail_call(pr, PR_METHOD_ATTACH, td);
 	if (error)
 		goto e_revert_osd;

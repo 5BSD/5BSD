@@ -38,6 +38,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/capsicum.h>
+#include <sys/counter.h>
 #include <sys/cap_authority.h>
 #include <sys/fcntl.h>
 #include <sys/fdswap.h>
@@ -51,6 +52,7 @@
 #include <sys/malloc.h>
 #include <sys/mutex.h>
 #include <sys/mount.h>
+#include <sys/osd.h>
 #include <sys/namei.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
@@ -61,6 +63,7 @@
 #include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
+#include <sys/taskqueue.h>
 #include <sys/un.h>
 #include <sys/vnode.h>
 
@@ -3978,4 +3981,275 @@ dqres_queue_closed(uint64_t qgid)
 	if (dqres_ops == NULL)
 		return (true);
 	return (dqres_ops->dro_queue_closed(qgid));
+}
+
+/*
+ * Served jails (dq-jail-scope-and-capmode.md Part A, JS-D2): the jail
+ * record, kept as jail OSD by this always-compiled file so that a jail
+ * created supervised stays closed whether or not dev/dq is loaded.
+ *
+ * A record exists for a jail that is supervised (dq.supervised=1, set at
+ * creation, never changed, inherited by every jail created beneath) and,
+ * with JS2, for a jail that is bound or beneath a bound jail.  The record
+ * is written only with allprison_lock held exclusively and read with it
+ * held at least shared; the OSD slot itself is read and set under the
+ * prison mutex, as every jail module does.  Nothing on the lookup, open,
+ * socket, fork or exec paths reads it (JI4).
+ *
+ * Release (3.11, review 1 H1): a jail whose creation fails never reaches
+ * PR_METHOD_REMOVE, so the OSD destructor, which every prison reaches, is
+ * the one release point.  It runs under the OSD lock (an rmlock read), so
+ * it only links the record onto a list and enqueues a task; the task drops
+ * the references with no lock held.
+ */
+static MALLOC_DEFINE(M_DQJAIL, "dqjail", "DescriptorQueue jail records");
+
+struct dqres_jail {
+	u_int			 dj_flags;
+#define	DJ_SUPERVISED		0x0001	/* dq.supervised=1: closed until bound */
+#define	DJ_GONE			0x0010	/* PR_METHOD_REMOVE ran */
+	STAILQ_ENTRY(dqres_jail) dj_rel;	/* the release list */
+};
+
+static u_int dqres_jail_slot;
+static STAILQ_HEAD(, dqres_jail) dqres_jail_rel =
+    STAILQ_HEAD_INITIALIZER(dqres_jail_rel);
+static struct mtx dqres_jail_rel_mtx;
+static struct task dqres_jail_rel_task;
+
+SDT_PROBE_DEFINE3(dqres, , , jail__enter, "pid_t", "int", "int");
+
+/* dqres:::jail-enter reasons (dq.4): 0 attached, else the refusal. */
+#define	DQRES_JE_ATTACHED	0
+#define	DQRES_JE_CLOSED		1	/* E1: supervised, not bound */
+
+#ifdef DEV_DQ
+SYSCTL_DECL(_kern_dq);
+static SYSCTL_NODE(_kern_dq, OID_AUTO, jail, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "DescriptorQueue served jails");
+#define	DQRES_JAIL_COUNTER(name, descr)					\
+	static COUNTER_U64_DEFINE_EARLY(dqres_jail_##name);		\
+	SYSCTL_COUNTER_U64(_kern_dq_jail, OID_AUTO, name, CTLFLAG_RD,	\
+	    &dqres_jail_##name, descr)
+#else
+#define	DQRES_JAIL_COUNTER(name, descr)					\
+	static COUNTER_U64_DEFINE_EARLY(dqres_jail_##name)
+#endif
+DQRES_JAIL_COUNTER(refused_closed,
+    "Jail entries refused: supervised and not bound (E1)");
+
+SYSCTL_JAIL_PARAM_NODE(dq, "DescriptorQueue");
+SYSCTL_JAIL_PARAM(_dq, supervised, CTLTYPE_INT | CTLFLAG_RW, "I",
+    "Closed until a supervisor binds it");
+SYSCTL_JAIL_PARAM(_dq, state, CTLTYPE_INT | CTLFLAG_RD, "I",
+    "0 none, 1 awaiting, 2 bound, 3 orphaned");
+
+/* The record of pr, or NULL; allprison_lock held (the slot under pr_mtx). */
+static struct dqres_jail *
+dqres_jail_get(struct prison *pr)
+{
+	struct dqres_jail *dj;
+
+	sx_assert(&allprison_lock, SA_LOCKED);
+	mtx_lock(&pr->pr_mtx);
+	dj = osd_jail_get(pr, dqres_jail_slot);
+	mtx_unlock(&pr->pr_mtx);
+	return (dj);
+}
+
+/* Give pr the record dj (allprison_lock exclusive, pr has none). */
+static void
+dqres_jail_set(struct prison *pr, struct dqres_jail *dj)
+{
+	void **rsv;
+
+	sx_assert(&allprison_lock, SA_XLOCKED);
+	rsv = osd_reserve(dqres_jail_slot);
+	mtx_lock(&pr->pr_mtx);
+	KASSERT(osd_jail_get(pr, dqres_jail_slot) == NULL,
+	    ("dqres: jail %d has a record", pr->pr_id));
+	(void)osd_jail_set_reserved(pr, dqres_jail_slot, rsv, dj);
+	mtx_unlock(&pr->pr_mtx);
+}
+
+/* dq.state (JS-D6). */
+static int
+dqres_jail_state(const struct dqres_jail *dj)
+{
+
+	if (dj == NULL)
+		return (0);
+	return ((dj->dj_flags & DJ_SUPERVISED) != 0 ? 1 : 0);
+}
+
+/* The release task: no lock held. */
+static void
+dqres_jail_release_task(void *arg __unused, int pending __unused)
+{
+	STAILQ_HEAD(, dqres_jail) list;
+	struct dqres_jail *dj;
+
+	STAILQ_INIT(&list);
+	mtx_lock(&dqres_jail_rel_mtx);
+	STAILQ_CONCAT(&list, &dqres_jail_rel);
+	mtx_unlock(&dqres_jail_rel_mtx);
+	while ((dj = STAILQ_FIRST(&list)) != NULL) {
+		STAILQ_REMOVE_HEAD(&list, dj_rel);
+		free(dj, M_DQJAIL);
+	}
+}
+
+/*
+ * The OSD destructor, under the OSD lock (an rmlock read; review 1 H1,
+ * review 2 N9): it only links the record and enqueues the task.
+ */
+static void
+dqres_jail_destructor(void *data)
+{
+	struct dqres_jail *dj = data;
+
+	mtx_lock(&dqres_jail_rel_mtx);
+	STAILQ_INSERT_TAIL(&dqres_jail_rel, dj, dj_rel);
+	mtx_unlock(&dqres_jail_rel_mtx);
+	taskqueue_enqueue(taskqueue_thread, &dqres_jail_rel_task);
+}
+
+/*
+ * PR_METHOD_CHECK: dq.supervised is 0 or 1 and is set at creation only (an
+ * update may repeat the jail's value); dq.state is read-only.
+ */
+static int
+dqres_jail_check(void *obj, void *data)
+{
+	struct prison *pr = obj;
+	struct vfsoptlist *opts = data;
+	struct dqres_jail *dj;
+	void *p;
+	int error, len, v;
+	bool cur;
+
+	if (vfs_getopt(opts, "dq.state", &p, &len) == 0)
+		return (EINVAL);
+	error = vfs_copyopt(opts, "dq.supervised", &v, sizeof(v));
+	if (error == ENOENT)
+		return (0);
+	if (error != 0)
+		return (error);
+	if (v != 0 && v != 1)
+		return (EINVAL);
+	/* A prison not yet alive is the one this jail_set creates. */
+	if (pr->pr_state == PRISON_STATE_INVALID)
+		return (0);
+	dj = dqres_jail_get(pr);
+	cur = dj != NULL && (dj->dj_flags & DJ_SUPERVISED) != 0;
+	return ((v != 0) == cur ? 0 : EINVAL);
+}
+
+/*
+ * PR_METHOD_CREATE (kern_jail.c, allprison_lock exclusive, the new prison
+ * unlocked and not yet alive): a jail created with dq.supervised=1, or
+ * beneath a supervised jail, is supervised; an explicit 0 beneath one is
+ * EPERM.
+ */
+static int
+dqres_jail_create(void *obj, void *data)
+{
+	struct prison *pr = obj;
+	struct vfsoptlist *opts = data;
+	struct dqres_jail *dj, *pdj;
+	int error, v;
+	bool given, supervised;
+
+	sx_assert(&allprison_lock, SA_XLOCKED);
+	error = vfs_copyopt(opts, "dq.supervised", &v, sizeof(v));
+	given = error == 0;
+	if (error != 0 && error != ENOENT)
+		return (error);
+	pdj = dqres_jail_get(pr->pr_parent);
+	supervised = given && v != 0;
+	if (pdj != NULL && (pdj->dj_flags & DJ_SUPERVISED) != 0) {
+		if (given && v == 0)
+			return (EPERM);
+		supervised = true;
+	}
+	if (!supervised)
+		return (0);
+	dj = malloc(sizeof(*dj), M_DQJAIL, M_WAITOK | M_ZERO);
+	dj->dj_flags = DJ_SUPERVISED;
+	dqres_jail_set(pr, dj);
+	return (0);
+}
+
+static int
+dqres_jail_get_params(void *obj, void *data)
+{
+	struct prison *pr = obj;
+	struct vfsoptlist *opts = data;
+	struct dqres_jail *dj;
+	int error, state, supervised;
+
+	dj = dqres_jail_get(pr);
+	supervised = dj != NULL && (dj->dj_flags & DJ_SUPERVISED) != 0;
+	state = dqres_jail_state(dj);
+	error = vfs_setopt(opts, "dq.supervised", &supervised,
+	    sizeof(supervised));
+	if (error != 0 && error != ENOENT)
+		return (error);
+	error = vfs_setopt(opts, "dq.state", &state, sizeof(state));
+	return (error == ENOENT ? 0 : error);
+}
+
+/*
+ * PR_METHOD_REMOVE (allprison_lock exclusive, the prison unlocked): the
+ * jail began dying.  Nothing is released here (3.11).
+ */
+static int
+dqres_jail_remove(void *obj, void *data __unused)
+{
+	struct prison *pr = obj;
+	struct dqres_jail *dj;
+
+	sx_assert(&allprison_lock, SA_XLOCKED);
+	dj = dqres_jail_get(pr);
+	if (dj != NULL)
+		dj->dj_flags |= DJ_GONE;
+	return (0);
+}
+
+static void
+dqres_jail_init(void *arg __unused)
+{
+	osd_method_t methods[PR_MAXMETHOD] = {
+		[PR_METHOD_CHECK] = dqres_jail_check,
+		[PR_METHOD_CREATE] = dqres_jail_create,
+		[PR_METHOD_GET] = dqres_jail_get_params,
+		[PR_METHOD_REMOVE] = dqres_jail_remove,
+	};
+
+	mtx_init(&dqres_jail_rel_mtx, "dqres jail release", NULL, MTX_DEF);
+	TASK_INIT(&dqres_jail_rel_task, 0, dqres_jail_release_task, NULL);
+	dqres_jail_slot = osd_jail_register(dqres_jail_destructor, methods);
+}
+SYSINIT(dqres_jail, SI_SUB_DRIVERS, SI_ORDER_ANY, dqres_jail_init, NULL);
+
+/*
+ * Jail entry (JS-D7, JS-D8), from do_jail_attach with allprison_lock held
+ * and the entry's user reference taken: a supervised jail admits nobody
+ * until a supervisor binds it (E1, EPERM).
+ */
+int
+dqres_jail_entry_check(struct prison *pr, struct thread *td)
+{
+	struct dqres_jail *dj;
+
+	dj = dqres_jail_get(pr);
+	if (dj == NULL)
+		return (0);
+	if ((dj->dj_flags & DJ_SUPERVISED) != 0) {
+		counter_u64_add(dqres_jail_refused_closed, 1);
+		SDT_PROBE3(dqres, , , jail__enter, td->td_proc->p_pid,
+		    pr->pr_id, DQRES_JE_CLOSED);
+		return (EPERM);
+	}
+	return (0);
 }

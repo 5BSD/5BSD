@@ -844,6 +844,31 @@ driver, and thus must not be configured in untrusted jails.
 This flag is only available when the
 .Xr vmm 4
 kernel module is loaded.
+.It Va dq.supervised
+Set to 1 at creation, the jail is closed until a supervisor binds it
+.Pq Xr dq 4 , Dq Served jails :
+every entry
+.Po
+.Xr jail_attach 2 ,
+.Xr jexec 8 ,
+.Va command
+.Pc
+is refused with
+.Er EPERM
+until a
+.Xr dq 4
+controller binds the jail with
+.Dv DQ_IOC_JAIL_BIND ,
+and after the binding every process that comes to be in the jail is
+attached to that controller.
+The value is fixed at creation and is forced to 1 in every jail created
+beneath a supervised jail; an explicit 0 there is refused with
+.Er EPERM .
+.It Va dq.state
+Read-only: 0 when the jail is neither supervised nor bound, 1 when it is
+supervised and waits for a binding, 2 when it is bound, and 3 when the
+controller it is bound to has gone (orphaned: closed until a new
+controller takes it over).
 .It Va linux
 Determine how a jail's Linux emulation environment appears.
 A value of
