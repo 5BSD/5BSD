@@ -246,6 +246,11 @@ ATF_TC_BODY(real_answer_full, tc)
 	struct pn_arg a = { "realsrc", O_RDWR };
 
 	pn_write_file("realdst", "REALDST");
+	/*
+	 * The REAL answer names reallink, an absolute symbolic link to
+	 * realdst: the walk is consulted again at it (DQ_RF_SYMLINK_RESTART).
+	 */
+	pn_link_abs("realdst", "reallink");
 	pn_init(&x);
 	pn_on(&x, 0, "realsrc", a_real);
 	pn_on(&x, 1, "realdst", a_pass);

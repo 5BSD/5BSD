@@ -79,6 +79,18 @@ pn_init(struct pn *x)
 	ATF_REQUIRE(getcwd(x->cwd, sizeof(x->cwd)) != NULL);
 }
 
+/* An absolute symbolic link name -> <cwd>/target. */
+static inline void
+pn_link_abs(const char *target, const char *name)
+{
+	char cwd[PATH_MAX], path[PATH_MAX];
+
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	ATF_REQUIRE(snprintf(path, sizeof(path), "%s/%s", cwd, target) <
+	    (int)sizeof(path));
+	ATF_REQUIRE_EQ(0, symlink(path, name));
+}
+
 static inline void
 pn_on(struct pn *x, int i, const char *name, pn_answer_t *answer)
 {
@@ -288,7 +300,7 @@ a_real(struct pn *x, const struct dq_event *ev,
 {
 	char real[PATH_MAX];
 
-	ATF_REQUIRE(snprintf(real, sizeof(real), "%s/realdst", x->cwd) <
+	ATF_REQUIRE(snprintf(real, sizeof(real), "%s/reallink", x->cwd) <
 	    (int)sizeof(real));
 	ATF_CHECK_EQ(0, dq_reply_resolve_real(x->c.q, ev->de_id, real));
 }
@@ -331,7 +343,10 @@ pn_fork(int fd)
 
 /*
  * 0: an exec'd image (depth 1), or the image that image execs (depth 2),
- * can read from the descriptor; non-zero: it cannot.
+ * can read from the descriptor; non-zero: it cannot.  The probe forks, and
+ * every table copy (a fork's, and the one an exec makes of a shared
+ * table) leaves out close-on-fork entries: a descriptor with
+ * CAP_CLOFORK_LOCKED is probed with pn_open_exec instead.
  */
 static inline int
 pn_exec(int fd, int depth)
@@ -341,15 +356,52 @@ pn_exec(int fd, int depth)
 	int status;
 
 	if (depth == 1)
-		(void)snprintf(cmd, sizeof(cmd), ": <&%d", fd);
+		(void)snprintf(cmd, sizeof(cmd), "exec 2>/dev/null; : <&%d",
+		    fd);
 	else
 		(void)snprintf(cmd, sizeof(cmd),
-		    ": <&%d && exec /bin/sh -c ': <&%d'", fd, fd);
+		    "exec 2>/dev/null; : <&%d && exec /bin/sh -c ': <&%d'",
+		    fd, fd);
 	pid = fork();
 	if (pid == -1)
 		return (-1);
 	if (pid == 0) {
-		(void)close(STDERR_FILENO);
+		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+		_exit(126);
+	}
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		return (-1);
+	return (WEXITSTATUS(status));
+}
+
+
+/*
+ * The exec probe for a descriptor whose states forbid any fork: a child
+ * opens name itself (the open is consulted and answered as the program's)
+ * and execs sh with no fork between, the descriptor its own; depth 2 has
+ * that sh exec another.  0: the image (depth 1) or the next (depth 2) can
+ * read from the descriptor; non-zero: it cannot; 125: the open failed.
+ */
+static inline int
+pn_open_exec(const char *name, int flags, int depth)
+{
+	char cmd[128];
+	pid_t pid;
+	int fd, status;
+
+	pid = fork();
+	if (pid == -1)
+		return (-1);
+	if (pid == 0) {
+		fd = open(name, flags);
+		if (fd == -1)
+			_exit(125);
+		if (depth == 1)
+			(void)snprintf(cmd, sizeof(cmd),
+			    "exec 2>/dev/null; true <&%d", fd);
+		else
+			(void)snprintf(cmd, sizeof(cmd), "exec 2>/dev/null; "
+			    "true <&%d && exec /bin/sh -c 'true <&%d'", fd, fd);
 		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
 		_exit(126);
 	}

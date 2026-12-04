@@ -357,7 +357,10 @@ ATF_TC_BODY(validation, tc)
 	u_int i;
 	int fd, dfd, ofd, q, rop;
 
-	ATF_REQUIRE_EQ(1064, sizeof(struct dq_standing_rule));
+	/* The rev 1 layout, and the answer block appended to it (BR2). */
+	ATF_REQUIRE_EQ(1064, sizeof(struct dq_standing_rule_v1));
+	ATF_REQUIRE_EQ(1064, __offsetof(struct dq_standing_rule, dqs_limits));
+	ATF_REQUIRE_EQ(1064 + 64 + 256 * 8, sizeof(struct dq_standing_rule));
 	ATF_REQUIRE_EQ(32, __offsetof(struct dq_standing_rule, dqs_id));
 	ATF_REQUIRE_EQ(400, sizeof(struct dq_stats2));
 	q = dqt_open_queue();

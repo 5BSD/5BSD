@@ -138,7 +138,7 @@ a_real_blk(struct pn *x, const struct dq_event *ev,
 {
 	char real[PATH_MAX];
 
-	ATF_REQUIRE(snprintf(real, sizeof(real), "%s/realdst", x->cwd) <
+	ATF_REQUIRE(snprintf(real, sizeof(real), "%s/reallink", x->cwd) <
 	    (int)sizeof(real));
 	ATF_CHECK_EQ_MSG(0, dq_reply_resolve_real_limits(x->c.q, ev->de_id,
 	    real, &blk), "REAL with a block: %s", strerror(errno));
@@ -233,6 +233,18 @@ ATF_TC_BODY(pass_block_all_parts, tc)
  * BT5: CLOEXEC_ONCE, CLOFORK_LOCKED and XFER_NONE: the next image has it,
  * the one after does not, a fork child does not, and it cannot be sent.
  */
+/* BT5: the exec probes open in the probing process (pn_open_exec). */
+static void
+p_open_next(void *arg, void *result)
+{
+	struct pn_arg *a = arg;
+	struct pn_res *res = result;
+
+	p_open_all(arg, result);
+	res->v[R_EXEC] = pn_open_exec(a->name, a->flags, 1);
+	res->v[R_EXEC2] = pn_open_exec(a->name, a->flags, 2);
+}
+
 ATF_TC_WITHOUT_HEAD(pass_block_next_program_only);
 ATF_TC_BODY(pass_block_next_program_only, tc)
 {
@@ -247,7 +259,7 @@ ATF_TC_BODY(pass_block_next_program_only, tc)
 	ATF_REQUIRE_EQ(0, dq_limits_clofork(&blk, CAP_CLOFORK_LOCKED));
 	pn_init(&x);
 	pn_on(&x, 0, "plain", a_pass_blk);
-	pn_run(&x, p_open_all, &a, &res);
+	pn_run(&x, p_open_next, &a, &res);
 	ATF_REQUIRE_EQ(0, res.v[R_OPEN]);
 	ATF_CHECK_EQ(0, res.v[R_EXEC]);
 	ATF_CHECK(res.v[R_EXEC2] != 0);
@@ -361,6 +373,11 @@ ATF_TC_BODY(real_block_accumulates, tc)
 	cap_rights_t r;
 
 	pn_write_file("realdst", "REALDST");
+	/*
+	 * The REAL answer names reallink, an absolute symbolic link to
+	 * realdst: the walk is consulted again at it (DQ_RF_SYMLINK_RESTART).
+	 */
+	pn_link_abs("realdst", "reallink");
 	dq_limits_init(&blk);
 	cap_rights_init(&r, CAP_READ, CAP_FSTAT, CAP_SEEK);
 	ATF_REQUIRE_EQ(0, dq_limits_rights(&blk, &r));
@@ -607,7 +624,7 @@ static void
 p_devfd_blk(void *arg __unused, void *result)
 {
 	struct pn_res *res = result;
-	int fd, nfd;
+	int e, f, fd, nfd, x;
 
 	fd = open("src", O_RDONLY);
 	if (fd == -1 || dup2(fd, STDIN_FILENO) != STDIN_FILENO) {
@@ -619,6 +636,9 @@ p_devfd_blk(void *arg __unused, void *result)
 	res->v[R_OPEN2] = nfd == -1 ? errno : 0;
 	if (nfd == -1)
 		return;
+	if (cap_xfer_get(nfd, &x) == 0 && cap_cloexec_get(nfd, &e) == 0 &&
+	    cap_clofork_get(nfd, &f) == 0)
+		res->v[R_GET] = x | e << 8 | f << 16;
 	pn_states(nfd, res);
 	/* The source entry is untouched. */
 	res->v[R_SEND2] = pn_send(STDIN_FILENO);
@@ -643,7 +663,9 @@ ATF_TC_BODY(devfd_block, tc)
 	    strerror(res.v[R_OPEN2]));
 	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_SEND]);
 	ATF_CHECK_EQ(1, res.v[R_FORK]);
-	ATF_CHECK_EQ(0, res.v[R_EXEC]);
+	/* The block's states, the exec state fd 0's (default). */
+	ATF_CHECK_EQ(CAP_XFER_NONE | CAP_CLOEXEC_UNLOCKED << 8 |
+	    CAP_CLOFORK_LOCKED << 16, res.v[R_GET]);
 	ATF_CHECK_EQ(0, res.v[R_SEND2]);
 	dqt_fini(&x.c);
 }
