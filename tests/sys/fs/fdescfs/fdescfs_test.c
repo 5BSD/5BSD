@@ -265,6 +265,45 @@ check_ioctl_caps(const char *const *opts)
 	ATF_REQUIRE_EQ(0, unmount("mnt", 0));
 }
 
+/*
+ * The Boundary states of the descriptor a /dev/fd open reopens (design
+ * dq-jail-scope-and-capmode.md 12.6, issue
+ * 2026-12-03-empty-path-reopen-drops-boundary-states).  A dup mount copies
+ * the entry; a nodup mount reopens the vnode.  The states are probed by
+ * loosening each to its default, which succeeds only from the default.
+ */
+static void
+check_states(const char *const *opts, int want)
+{
+	char path[64];
+	int copy, fd;
+
+	mount_fdescfs(opts);
+	fd = open("file", O_RDONLY | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, cap_xfer_limit(fd, CAP_XFER_NONE));
+	ATF_REQUIRE_EQ(0, cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED));
+	ATF_REQUIRE_EQ(0, cap_clofork_limit(fd, CAP_CLOFORK_LOCKED));
+	fdpath(path, sizeof(path), fd, "");
+	copy = open(path, O_RDONLY);
+	ATF_REQUIRE_MSG(copy >= 0, "open(%s): %s", path, strerror(errno));
+	if (want == 0) {
+		ATF_CHECK_EQ(0, cap_xfer_limit(copy, CAP_XFER_UNLIMITED));
+		ATF_CHECK_EQ(0, cap_cloexec_limit(copy, CAP_CLOEXEC_UNLOCKED));
+		ATF_CHECK_EQ(0, cap_clofork_limit(copy, CAP_CLOFORK_UNLOCKED));
+	} else {
+		ATF_CHECK_ERRNO(want,
+		    cap_xfer_limit(copy, CAP_XFER_UNLIMITED) == -1);
+		ATF_CHECK_ERRNO(want,
+		    cap_cloexec_limit(copy, CAP_CLOEXEC_UNLOCKED) == -1);
+		ATF_CHECK_ERRNO(want,
+		    cap_clofork_limit(copy, CAP_CLOFORK_UNLOCKED) == -1);
+	}
+	ATF_REQUIRE_EQ(0, close(copy));
+	ATF_REQUIRE_EQ(0, close(fd));
+	ATF_REQUIRE_EQ(0, unmount("mnt", 0));
+}
+
 #define FDESCFS_TC(name, description)                          \
 	ATF_TC_WITH_CLEANUP(name);                             \
 	ATF_TC_HEAD(name, tc)                                  \
@@ -516,6 +555,19 @@ ATF_TC_BODY(nodup_ioctl_cap_intersection, tc)
 	ATF_REQUIRE_EQ(0, unmount("mnt", 0));
 }
 
+FDESCFS_TC(states, "fdescfs copies the Boundary states");
+ATF_TC_BODY(states, tc)
+{
+	check_states(NULL, ENOTCAPABLE);
+}
+
+FDESCFS_TC(nodup_states, "nodup mounts and the Boundary states");
+ATF_TC_BODY(nodup_states, tc)
+{
+	/* Today a nodup reopen drops them (pin of slice BR0). */
+	check_states(nodup, 0);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, traverse_dir);
@@ -535,5 +587,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, ioctl_caps);
 	ATF_TP_ADD_TC(tp, nodup_ioctl_caps);
 	ATF_TP_ADD_TC(tp, nodup_ioctl_cap_intersection);
+	ATF_TP_ADD_TC(tp, states);
+	ATF_TP_ADD_TC(tp, nodup_states);
 	return (atf_no_error());
 }

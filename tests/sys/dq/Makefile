@@ -64,6 +64,7 @@ ATF_TESTS_C+=	dq_jailscope_pins_test
 ATF_TESTS_C+=	dq_jail_test
 ATF_TESTS_C+=	dq_fullpath_under_test
 ATF_TESTS_C+=	dq_follow_pins_test
+ATF_TESTS_C+=	dq_fdlimits_pins_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test

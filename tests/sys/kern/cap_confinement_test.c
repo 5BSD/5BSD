@@ -13,6 +13,7 @@
 #include <sys/capsicum.h>
 #include <sys/procdesc.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
@@ -20,6 +21,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -911,6 +913,94 @@ ATF_TC_BODY(confinement_capmode, tc)
 	close(fd);
 }
 
+/*
+ * An O_EMPTY_PATH reopen and the Boundary states (design
+ * dq-jail-scope-and-capmode.md 12.6, issue
+ * 2026-12-03-empty-path-reopen-drops-boundary-states).  The new entry's
+ * states are probed by loosening each to its default, which succeeds only
+ * from the default; want is 0 when the reopen drops them, ENOTCAPABLE when
+ * it keeps them.  dir reopens a directory, otherwise a regular file.
+ */
+static void
+emptypath_states(bool dir, int want)
+{
+	int fd, nfd;
+
+	if (dir) {
+		ATF_REQUIRE(mkdir("d", 0755) == 0);
+		fd = open("d", O_RDONLY | O_DIRECTORY);
+	} else
+		fd = open("f", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(cap_xfer_limit(fd, CAP_XFER_NONE) == 0);
+	ATF_REQUIRE(cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED) == 0);
+	ATF_REQUIRE(cap_clofork_limit(fd, CAP_CLOFORK_LOCKED) == 0);
+	nfd = openat(fd, "", O_EMPTY_PATH | O_RDONLY |
+	    (dir ? O_DIRECTORY : 0));
+	ATF_REQUIRE_MSG(nfd >= 0, "reopen: %s", strerror(errno));
+	if (want == 0) {
+		ATF_CHECK(cap_xfer_limit(nfd, CAP_XFER_UNLIMITED) == 0);
+		ATF_CHECK(cap_cloexec_limit(nfd, CAP_CLOEXEC_UNLOCKED) == 0);
+		ATF_CHECK(cap_clofork_limit(nfd, CAP_CLOFORK_UNLOCKED) == 0);
+	} else {
+		ATF_CHECK_ERRNO(want,
+		    cap_xfer_limit(nfd, CAP_XFER_UNLIMITED) == -1);
+		ATF_CHECK_ERRNO(want,
+		    cap_cloexec_limit(nfd, CAP_CLOEXEC_UNLOCKED) == -1);
+		ATF_CHECK_ERRNO(want,
+		    cap_clofork_limit(nfd, CAP_CLOFORK_UNLOCKED) == -1);
+	}
+	close(nfd);
+	close(fd);
+}
+
+/* Pin of slice BR0: today the reopen installs the default states. */
+ATF_TC_WITHOUT_HEAD(emptypath_reopen_states);
+ATF_TC_BODY(emptypath_reopen_states, tc)
+{
+	emptypath_states(false, 0);
+	emptypath_states(true, 0);
+}
+
+/* A reopen of a default entry is a default entry. */
+ATF_TC_WITHOUT_HEAD(emptypath_reopen_default);
+ATF_TC_BODY(emptypath_reopen_default, tc)
+{
+	int fd, nfd;
+
+	fd = open("f", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	nfd = openat(fd, "", O_EMPTY_PATH | O_RDONLY);
+	ATF_REQUIRE(nfd >= 0);
+	ATF_CHECK(cap_xfer_limit(nfd, CAP_XFER_UNLIMITED) == 0);
+	ATF_CHECK(cap_cloexec_limit(nfd, CAP_CLOEXEC_UNLOCKED) == 0);
+	ATF_CHECK(cap_clofork_limit(nfd, CAP_CLOFORK_UNLOCKED) == 0);
+	close(nfd);
+	close(fd);
+}
+
+/*
+ * openat(dirfd, ".") is a new lookup and a new entry, with default states,
+ * as Capsicum creates new rights for it.
+ */
+ATF_TC_WITHOUT_HEAD(dot_lookup_new_entry);
+ATF_TC_BODY(dot_lookup_new_entry, tc)
+{
+	int fd, nfd;
+
+	ATF_REQUIRE(mkdir("d", 0755) == 0);
+	fd = open("d", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(cap_xfer_limit(fd, CAP_XFER_NONE) == 0);
+	ATF_REQUIRE(cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED) == 0);
+	nfd = openat(fd, ".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(nfd >= 0);
+	ATF_CHECK(cap_xfer_limit(nfd, CAP_XFER_UNLIMITED) == 0);
+	ATF_CHECK(cap_cloexec_limit(nfd, CAP_CLOEXEC_UNLOCKED) == 0);
+	close(nfd);
+	close(fd);
+}
+
 /* ---- test registration ---- */
 
 ATF_TP_ADD_TCS(tp)
@@ -947,6 +1037,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, propagation_once_dup);
 	ATF_TP_ADD_TC(tp, full_confinement);
 	ATF_TP_ADD_TC(tp, confinement_capmode);
+
+	/* O_EMPTY_PATH reopen */
+	ATF_TP_ADD_TC(tp, emptypath_reopen_states);
+	ATF_TP_ADD_TC(tp, emptypath_reopen_default);
+	ATF_TP_ADD_TC(tp, dot_lookup_new_entry);
 
 	return (atf_no_error());
 }
