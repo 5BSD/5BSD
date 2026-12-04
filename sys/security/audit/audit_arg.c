@@ -148,6 +148,24 @@ audit_arg_dqobj(uint64_t object)
 }
 
 /*
+ * DescriptorQueue answer block (design dq-jail-scope-and-capmode Part C):
+ * the rights and the packed Boundary states (transfer | close-on-exec << 8
+ * | close-on-fork << 16) of the descriptor installed under it.
+ */
+void
+audit_arg_dqlimits(const cap_rights_t *rightsp, uint32_t states)
+{
+	struct kaudit_record *ar;
+
+	ar = currecord();
+	if (ar == NULL)
+		return;
+	ar->k_ar.ar_arg_rights = *rightsp;
+	ar->k_ar.ar_arg_dqstates = states;
+	ARG_SET_VALID(ar, ARG_DQLIMITS);
+}
+
+/*
  * The responsible process responsibility_set(2) was asked for, by the pid
  * and uniqueid of its audit token (verified when the call succeeds).
  */

@@ -298,6 +298,9 @@ void	closef_nothread(struct file *fp);
 int	descrip_check_write_mp(struct filedesc *fdp, struct mount *mp);
 int	dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 	    int openerror, int *indxp);
+struct fdlimits;
+int	dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd,
+	    int mode, int openerror, int *indxp, const struct fdlimits *lim);
 int	falloc_caps(struct thread *td, struct file **resultfp, int *resultfd,
 	    int flags, struct filecaps *fcaps);
 void	falloc_abort(struct thread *td, struct file *fp);
@@ -308,6 +311,16 @@ void	_finstall(struct filedesc *fdp, struct file *fp, int fd, int flags,
 void	_finstall_prop(struct filedesc *fdp, struct file *fp, int fd,
 	    int flags, struct filecaps *fcaps,
 	    const struct fdinstall_prop *prop);
+/*
+ * As _finstall_prop, with the entry's transfer ceiling: xcaps (moved into
+ * fde_xfer_caps) or, NULL, everything.  Trap: four callers fill a struct
+ * fdinstall_prop on the stack field by field (fdup_remote, unp_externalize,
+ * mac_capability_dev's two installs); a field added to it must be
+ * initialised there.
+ */
+void	_finstall_prop_xcaps(struct filedesc *fdp, struct file *fp, int fd,
+	    int flags, struct filecaps *fcaps,
+	    const struct fdinstall_prop *prop, struct filecaps *xcaps);
 int	finstall(struct thread *td, struct file *fp, int *resultfd, int flags,
 	    struct filecaps *fcaps);
 int	finstall_prop(struct thread *td, struct file *fp, int *resultfd,
@@ -322,6 +335,39 @@ int	finstall_refed_gate(struct thread *td, struct file *fp, int *resultfd,
 	    int flags, struct filecaps *fcaps,
 	    const struct fdinstall_prop *prop,
 	    const struct fdinstall_gate *gate);
+int	finstall_refed_gate_xcaps(struct thread *td, struct file *fp,
+	    int *resultfd, int flags, struct filecaps *fcaps,
+	    const struct fdinstall_prop *prop, struct filecaps *xcaps,
+	    const struct fdinstall_gate *gate);
+
+/*
+ * A ceiling on an entry about to be installed (dq(4)'s answer block):
+ * the most it may hold.  fl_caps bounds its rights, fcntl limit and ioctl
+ * list, fl_xcaps its transfer ceiling, fl_prop its Boundary states (the
+ * entry gets the tighter of its own and these).  fl_set names the parts a
+ * caller set (FDL_*), so that asking for more than the entry would hold
+ * can be told apart from not asking.  fdlimits_init: no limit at all;
+ * fdlimits_tighten: dst becomes the tighter of the two; fdlimits_apply:
+ * fcaps, prop and xcaps (an entry's, to be installed) become the tighter
+ * of themselves and lim, true when a part lim set asked for more than
+ * they held.  Allocating with M_WAITOK: no seqc section, no mutex.
+ */
+struct fdlimits {
+	struct filecaps		fl_caps;
+	struct filecaps		fl_xcaps;
+	struct fdinstall_prop	fl_prop;
+	u_int			fl_set;
+#define	FDL_CAPS	0x0001		/* rights, fcntls or ioctls */
+#define	FDL_XCAPS	0x0002		/* the transfer ceiling */
+#define	FDL_XFER	0x0004
+#define	FDL_CLOEXEC	0x0008
+#define	FDL_CLOFORK	0x0010
+};
+void	fdlimits_init(struct fdlimits *fl);
+void	fdlimits_free(struct fdlimits *fl);
+void	fdlimits_tighten(struct fdlimits *dst, const struct fdlimits *src);
+bool	fdlimits_apply(const struct fdlimits *lim, struct filecaps *fcaps,
+	    struct fdinstall_prop *prop, struct filecaps *xcaps);
 /* fdxfer_source_locked xflags. */
 #define	FDXFER_PLAIN	0x0001	/* refuse an entry carrying states of its own */
 int	fdxfer_source_locked(struct thread *td, struct filedesc *fdp, int fd,

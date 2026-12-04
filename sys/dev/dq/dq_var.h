@@ -866,6 +866,17 @@ int	dq_resolve_reply_validate(struct dq_queue *q,
 bool	dq_resolve_reply_errno_allowed(struct dq_queue *q,
 	    const struct dq_event_k *ev, int error);
 /*
+ * Answer blocks (DQ_RR_F_LIMITS, design dq-jail-scope-and-capmode Part C):
+ * a reply's trailer checked and located; a checked block as the kernel's
+ * ceiling (sys/filedesc.h struct fdlimits).
+ */
+struct dq_fd_limits;
+struct fdlimits;
+int	dq_resolve_trailer(const void *buf, size_t len, size_t *bodyp,
+	    struct dq_fd_limits *dfl, bool *hasp);
+void	dq_fd_limits_build(const struct dq_fd_limits *dfl, const void *cmds,
+	    struct fdlimits *fl);
+/*
  * A RESOLVE reply's own work (M11): an FD answer's object, minted before
  * the lock and linked under it, and where its id was written; a SWAP
  * answer's file, taken before the lock and moved to the event under it.

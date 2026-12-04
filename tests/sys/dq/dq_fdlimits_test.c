@@ -6,7 +6,9 @@
  * Descriptor rights of what dq(4) hands over (design
  * dq-jail-scope-and-capmode.md rev 3.1, Part C), the behaviour the slices
  * change: BRE (an O_EMPTY_PATH reopen of a served descriptor keeps its
- * Boundary states).  dq_fdlimits_pins_test holds today's behaviour.
+ * Boundary states), BR1 (the answer block, DQ_RR_F_LIMITS) and BR2 (a
+ * standing PASS rule's block).  dq_fdlimits_pins_test holds today's
+ * behaviour.
  */
 
 #include "dq_fdlimits.h"
@@ -71,9 +73,637 @@ ATF_TC_BODY(served_emptypath_keeps_states, tc)
 	dqt_fini(&x.c);
 }
 
+/*
+ * BR1: the answer block (DQ_RR_F_LIMITS).  Each answer of BR-D3 carries a
+ * block from the test's own copy; the program's entry is the tighter of
+ * what the kernel would install and the block (BR-D4).
+ */
+static struct dq_limits blk;
+static int blk_refused[8];
+static const cap_ioctl_t blk_cmds[] = { FIONREAD, FIOCLEX };
+
+static void
+a_pass_blk(struct pn *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused, const char *path __unused)
+{
+
+	ATF_CHECK_EQ_MSG(0, dq_reply_resolve_pass_limits(x->c.q, ev->de_id,
+	    &blk), "PASS with a block: %s", strerror(errno));
+}
+
+static void
+a_fd_blk(struct pn *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused, const char *path __unused)
+{
+	struct dq_ident_file ident;
+	struct dq_policy pol;
+	struct statfs sfs;
+	struct stat st;
+	char path2[PATH_MAX];
+	uint64_t obj;
+	int fd;
+
+	ATF_REQUIRE(snprintf(path2, sizeof(path2), "%s/oracle", x->cwd) <
+	    (int)sizeof(path2));
+	fd = open(path2, O_RDONLY | O_CLOEXEC);
+	ATF_REQUIRE(fd != -1);
+	dqt_ident_of(fd, path2, &ident, &st, &sfs);
+	dq_policy_default(&pol);
+	ATF_CHECK_EQ_MSG(0, dq_reply_resolve_fd_limits(x->c.q, ev->de_id,
+	    DQ_KIND_FILE, 0, &ident, &pol, &obj, NULL, &blk),
+	    "FD with a block: %s", strerror(errno));
+	(void)close(fd);
+}
+
+/* SWAP of an entry limited to READ|FSTAT|IOCTL, ioctls FIONREAD, FIONBIO. */
+static void
+a_swap_limited_blk(struct pn *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused, const char *path __unused)
+{
+	static const cap_ioctl_t own[] = { FIONREAD, FIONBIO };
+	cap_rights_t r;
+	int fd;
+
+	fd = pn_swap_fd("subst", O_RDONLY);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT, CAP_IOCTL);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(fd, &r));
+	ATF_REQUIRE_EQ(0, cap_ioctls_limit(fd, own, nitems(own)));
+	ATF_CHECK_EQ_MSG(0, dq_reply_resolve_swap_limits(x->c.q, ev->de_id,
+	    fd, 0, &blk), "SWAP with a block: %s", strerror(errno));
+}
+
+static void
+a_real_blk(struct pn *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused, const char *path __unused)
+{
+	char real[PATH_MAX];
+
+	ATF_REQUIRE(snprintf(real, sizeof(real), "%s/realdst", x->cwd) <
+	    (int)sizeof(real));
+	ATF_CHECK_EQ_MSG(0, dq_reply_resolve_real_limits(x->c.q, ev->de_id,
+	    real, &blk), "REAL with a block: %s", strerror(errno));
+}
+
+/* The full set of probes of an open with the given flags. */
+static void
+p_open_all(void *arg, void *result)
+{
+	struct pn_arg *a = arg;
+	struct pn_res *res = result;
+	cap_rights_t r;
+	cap_ioctl_t cmds[4];
+	ssize_t n;
+	int fd;
+
+	fd = open(a->name, a->flags, 0644);
+	res->v[R_OPEN] = fd == -1 ? errno : 0;
+	if (fd == -1)
+		return;
+	if (cap_rights_get(fd, &r) == 0)
+		res->v[R_RIGHTS] = (cap_rights_is_set(&r, CAP_READ) ? 1 : 0) |
+		    (cap_rights_is_set(&r, CAP_WRITE) ? 2 : 0) |
+		    (cap_rights_is_set(&r, CAP_FSTAT) ? 4 : 0) |
+		    (cap_rights_is_set(&r, CAP_SEEK) ? 8 : 0) |
+		    (cap_rights_is_set(&r, CAP_IOCTL) ? 16 : 0) |
+		    (cap_rights_is_set(&r, CAP_MMAP) ? 32 : 0) |
+		    (cap_rights_is_set(&r, CAP_FCHMOD) ? 64 : 0);
+	n = cap_ioctls_get(fd, cmds, nitems(cmds));
+	res->v[R_IOCTLS] = n == CAP_IOCTLS_ALL ? -1 : (int)n;
+	if (n == 1)
+		res->v[R_SIZE] = cmds[0] == FIONREAD;
+	res->v[R_READ] = DQT_ERRNO_OF(lseek(fd, 0, SEEK_SET));
+	pn_states(fd, res);
+	(void)close(fd);
+}
+
+#define	RB_READ		1
+#define	RB_WRITE	2
+#define	RB_FSTAT	4
+#define	RB_SEEK		8
+#define	RB_IOCTL	16
+
+/* BT1, BT6, BT9: a PASS with a block of every part. */
+ATF_TC_WITHOUT_HEAD(pass_block_all_parts);
+ATF_TC_BODY(pass_block_all_parts, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	struct pn_arg a = { "plain", O_RDONLY };
+	cap_rights_t r;
+	uint64_t applied;
+
+	pn_write_file("plain", "PLAIN");
+	dq_limits_init(&blk);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT, CAP_IOCTL);
+	ATF_REQUIRE_EQ(0, dq_limits_rights(&blk, &r));
+	ATF_REQUIRE_EQ(0, dq_limits_ioctls(&blk, blk_cmds, 1));
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&blk, CAP_XFER_NONE));
+	ATF_REQUIRE_EQ(0, dq_limits_cloexec(&blk, CAP_CLOEXEC_LOCKED));
+	ATF_REQUIRE_EQ(0, dq_limits_clofork(&blk, CAP_CLOFORK_LOCKED));
+	applied = dqt_counter("kern.dq.limits_applied");
+	pn_init(&x);
+	pn_on(&x, 0, "plain", a_pass_blk);
+	pn_run(&x, p_open_all, &a, &res);
+	ATF_REQUIRE_EQ_MSG(0, res.v[R_OPEN], "open: %s",
+	    strerror(res.v[R_OPEN]));
+	ATF_CHECK_EQ(RB_READ | RB_FSTAT | RB_IOCTL, res.v[R_RIGHTS]);
+	ATF_CHECK_EQ(1, res.v[R_IOCTLS]);
+	ATF_CHECK_EQ(1, res.v[R_SIZE]);
+	/* No CAP_SEEK: Capsicum's order, ENOTCAPABLE (11.7). */
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_READ]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_SEND]);
+	ATF_CHECK_EQ(1, res.v[R_FORK]);
+	ATF_CHECK(res.v[R_EXEC] != 0);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_XFER_LOOSEN]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_CLOEXEC_LOOSEN]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_CLOFORK_LOOSEN]);
+	ATF_CHECK(dqt_counter("kern.dq.limits_applied") > applied);
+	dqt_fini(&x.c);
+}
+
+/*
+ * BT5: CLOEXEC_ONCE, CLOFORK_LOCKED and XFER_NONE: the next image has it,
+ * the one after does not, a fork child does not, and it cannot be sent.
+ */
+ATF_TC_WITHOUT_HEAD(pass_block_next_program_only);
+ATF_TC_BODY(pass_block_next_program_only, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	struct pn_arg a = { "plain", O_RDONLY };
+
+	pn_write_file("plain", "PLAIN");
+	dq_limits_init(&blk);
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&blk, CAP_XFER_NONE));
+	ATF_REQUIRE_EQ(0, dq_limits_cloexec(&blk, CAP_CLOEXEC_ONCE));
+	ATF_REQUIRE_EQ(0, dq_limits_clofork(&blk, CAP_CLOFORK_LOCKED));
+	pn_init(&x);
+	pn_on(&x, 0, "plain", a_pass_blk);
+	pn_run(&x, p_open_all, &a, &res);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN]);
+	ATF_CHECK_EQ(0, res.v[R_EXEC]);
+	ATF_CHECK(res.v[R_EXEC2] != 0);
+	ATF_CHECK_EQ(1, res.v[R_FORK]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_SEND]);
+	/* Rights were not named: the kernel's own open's. */
+	ATF_CHECK_EQ(0, res.v[R_READ]);
+	ATF_CHECK_EQ(-1, res.v[R_IOCTLS]);
+	dqt_fini(&x.c);
+}
+
+/* BT1, BT3: an FD answer's block narrows rights; transfer stays NONE. */
+ATF_TC_WITHOUT_HEAD(fd_block);
+ATF_TC_BODY(fd_block, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	struct pn_arg a = { "fdx", O_RDONLY };
+	cap_rights_t r;
+	uint64_t clipped;
+
+	pn_write_file("oracle", "ORACLE");
+	dq_limits_init(&blk);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT);
+	ATF_REQUIRE_EQ(0, dq_limits_rights(&blk, &r));
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&blk, CAP_XFER_UNLIMITED));
+	ATF_REQUIRE_EQ(0, dq_limits_cloexec(&blk, CAP_CLOEXEC_ONCE));
+	clipped = dqt_counter("kern.dq.limits_clipped");
+	pn_init(&x);
+	pn_on(&x, 0, "fdx", a_fd_blk);
+	pn_run(&x, p_open_all, &a, &res);
+	ATF_REQUIRE_EQ_MSG(0, res.v[R_OPEN], "open: %s",
+	    strerror(res.v[R_OPEN]));
+	ATF_CHECK_EQ(RB_READ | RB_FSTAT, res.v[R_RIGHTS]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_SEND]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_XFER_LOOSEN]);
+	ATF_CHECK_EQ(0, res.v[R_EXEC]);
+	ATF_CHECK(res.v[R_EXEC2] != 0);
+	/* XFER UNLIMITED asked of a NONE entry is clipped (BR-D5). */
+	ATF_CHECK(dqt_counter("kern.dq.limits_clipped") > clipped);
+	dqt_fini(&x.c);
+}
+
+/*
+ * BT4, BT7: a SWAP of an UNLIMITED entry with a block asking ONCE: the
+ * first send works and the second does not; rights are the tighter of the
+ * entry's and the block's, ioctls the intersection of the two lists.
+ */
+static void
+p_once(void *arg __unused, void *result)
+{
+	struct pn_res *res = result;
+	cap_ioctl_t cmds[4];
+	cap_rights_t r;
+	ssize_t n;
+	int fd;
+
+	fd = open("orig", O_RDONLY);
+	res->v[R_OPEN] = fd == -1 ? errno : 0;
+	if (fd == -1)
+		return;
+	if (cap_rights_get(fd, &r) == 0)
+		res->v[R_RIGHTS] = (cap_rights_is_set(&r, CAP_READ) ? 1 : 0) |
+		    (cap_rights_is_set(&r, CAP_FSTAT) ? 4 : 0) |
+		    (cap_rights_is_set(&r, CAP_IOCTL) ? 16 : 0);
+	n = cap_ioctls_get(fd, cmds, nitems(cmds));
+	res->v[R_IOCTLS] = n == CAP_IOCTLS_ALL ? -1 : (int)n;
+	res->v[R_SIZE] = n == 1 && cmds[0] == FIONREAD;
+	res->v[R_SEND] = pn_send(fd);
+	res->v[R_SEND2] = pn_send(fd);
+	(void)close(fd);
+}
+
+ATF_TC_WITHOUT_HEAD(swap_block_once_and_intersection);
+ATF_TC_BODY(swap_block_once_and_intersection, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	cap_rights_t r;
+
+	pn_write_file("orig", "ORIGINAL");
+	pn_write_file("subst", "SUBSTITUTE");
+	dq_limits_init(&blk);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT, CAP_IOCTL, CAP_WRITE);
+	ATF_REQUIRE_EQ(0, dq_limits_rights(&blk, &r));
+	ATF_REQUIRE_EQ(0, dq_limits_ioctls(&blk, blk_cmds, nitems(blk_cmds)));
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&blk, CAP_XFER_ONCE));
+	pn_init(&x);
+	pn_on(&x, 0, "orig", a_swap_limited_blk);
+	pn_run(&x, p_once, NULL, &res);
+	ATF_REQUIRE_EQ_MSG(0, res.v[R_OPEN], "open: %s",
+	    strerror(res.v[R_OPEN]));
+	ATF_CHECK_EQ(RB_READ | RB_FSTAT | RB_IOCTL, res.v[R_RIGHTS]);
+	ATF_CHECK_EQ(1, res.v[R_IOCTLS]);
+	ATF_CHECK_EQ(1, res.v[R_SIZE]);
+	ATF_CHECK_EQ(0, res.v[R_SEND]);
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_SEND2]);
+	dqt_fini(&x.c);
+}
+
+/*
+ * M10: a REAL answer's block holds through the re-consultation, which a
+ * plain PASS answers: an answer without a block loosens nothing.
+ */
+ATF_TC_WITHOUT_HEAD(real_block_accumulates);
+ATF_TC_BODY(real_block_accumulates, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	struct pn_arg a = { "realsrc", O_RDONLY };
+	cap_rights_t r;
+
+	pn_write_file("realdst", "REALDST");
+	dq_limits_init(&blk);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT, CAP_SEEK);
+	ATF_REQUIRE_EQ(0, dq_limits_rights(&blk, &r));
+	ATF_REQUIRE_EQ(0, dq_limits_clofork(&blk, CAP_CLOFORK_LOCKED));
+	pn_init(&x);
+	pn_on(&x, 0, "realsrc", a_real_blk);
+	pn_on(&x, 1, "realdst", a_pass);
+	pn_run(&x, p_open_all, &a, &res);
+	ATF_CHECK_EQ(1, x.seen[0]);
+	ATF_CHECK_EQ(1, x.seen[1]);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN]);
+	ATF_CHECK_EQ(RB_READ | RB_FSTAT | RB_SEEK, res.v[R_RIGHTS]);
+	ATF_CHECK_EQ(1, res.v[R_FORK]);
+	ATF_CHECK_EQ(0, res.v[R_SEND]);
+	dqt_fini(&x.c);
+}
+
+/*
+ * BT8: the transfer ceiling.  The entry keeps its rights; what a send of
+ * it conveys is the ceiling.
+ */
+static void
+p_ceiling(void *arg __unused, void *result)
+{
+	struct pn_res *res = result;
+	cap_rights_t r;
+	int fd, nfd, sv[2];
+
+	fd = open("plain", O_RDONLY);
+	res->v[R_OPEN] = fd == -1 ? errno : 0;
+	if (fd == -1)
+		return;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		return;
+	res->v[R_SEND] = dqt_send_fd(sv[0], fd) == 0 ? 0 : errno;
+	nfd = dqt_recv_fd(sv[1]);
+	res->v[R_OPEN2] = nfd == -1 ? errno : 0;
+	if (nfd != -1 && cap_rights_get(nfd, &r) == 0)
+		res->v[R_RIGHTS2] = (cap_rights_is_set(&r, CAP_READ) ? 1 : 0) |
+		    (cap_rights_is_set(&r, CAP_FSTAT) ? 4 : 0) |
+		    (cap_rights_is_set(&r, CAP_SEEK) ? 8 : 0);
+	if (cap_rights_get(fd, &r) == 0)
+		res->v[R_RIGHTS] = cap_rights_is_set(&r, CAP_SEEK) ? 8 : 0;
+}
+
+ATF_TC_WITHOUT_HEAD(pass_block_xfer_ceiling);
+ATF_TC_BODY(pass_block_xfer_ceiling, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	cap_rights_t r;
+
+	pn_write_file("plain", "PLAIN");
+	dq_limits_init(&blk);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT);
+	ATF_REQUIRE_EQ(0, dq_limits_xfer_rights(&blk, &r));
+	pn_init(&x);
+	pn_on(&x, 0, "plain", a_pass_blk);
+	pn_run(&x, p_ceiling, NULL, &res);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN]);
+	ATF_CHECK_EQ(0, res.v[R_SEND]);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN2]);
+	ATF_CHECK_EQ(RB_READ | RB_FSTAT, res.v[R_RIGHTS2]);
+	ATF_CHECK_EQ(RB_SEEK, res.v[R_RIGHTS]);
+	dqt_fini(&x.c);
+}
+
+/*
+ * BT10 and H4: refused blocks, each EINVAL with the event still pending,
+ * then a plain PASS answers it.  The open's own flags (O_RDWR | O_TRUNC)
+ * need CAP_READ, CAP_WRITE and CAP_FTRUNCATE; a read-only block is
+ * refused before the open truncates anything.
+ */
+static int
+blk_raw(struct pn *x, uint64_t id, const struct dq_fd_limits *dfl,
+    size_t ncmds)
+{
+	struct {
+		struct dq_resolve_reply	rr;
+		uint64_t		cmds[DQ_FDL_IOCTLS_MAX + 1];
+		struct dq_fd_limits	dfl;
+	} r;
+	char *p;
+
+	memset(&r, 0, sizeof(r));
+	r.rr.drr_kind = DQ_RESOLVE_PASS;
+	r.rr.drr_flags = DQ_RR_F_LIMITS;
+	p = (char *)r.cmds + ncmds * sizeof(uint64_t);
+	memcpy(p, dfl, sizeof(*dfl));
+	return (dq_reply(x->c.q, id, 0, &r, sizeof(r.rr) +
+	    ncmds * sizeof(uint64_t) + sizeof(*dfl)));
+}
+
+static void
+a_refusals(struct pn *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused, const char *path __unused)
+{
+	struct dq_fd_limits dfl;
+	struct dq_limits l;
+	cap_rights_t r;
+
+	/* Rights that do not cover O_RDWR | O_TRUNC (H4). */
+	dq_limits_init(&l);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT);
+	ATF_REQUIRE_EQ(0, dq_limits_rights(&l, &r));
+	blk_refused[0] = DQT_ERRNO_OF(dq_reply_resolve_pass_limits(x->c.q,
+	    ev->de_id, &l));
+	/* A state value outside its kind. */
+	dq_limits_init(&l);
+	dfl = l.dl_block;
+	dfl.dfl_flags = DQ_FDL_CLOEXEC;
+	dfl.dfl_cloexec_state = 7;
+	blk_refused[1] = DQT_ERRNO_OF(blk_raw(x, ev->de_id, &dfl, 0));
+	/* A rights version that is not CAP_RIGHTS_VERSION. */
+	dfl = l.dl_block;
+	dfl.dfl_rights_version = CAP_RIGHTS_VERSION + 1;
+	blk_refused[2] = DQT_ERRNO_OF(blk_raw(x, ev->de_id, &dfl, 0));
+	/* More than 256 commands. */
+	dfl = l.dl_block;
+	dfl.dfl_flags = DQ_FDL_IOCTLS;
+	dfl.dfl_nioctls = DQ_FDL_IOCTLS_MAX + 1;
+	blk_refused[3] = DQT_ERRNO_OF(blk_raw(x, ev->de_id, &dfl,
+	    DQ_FDL_IOCTLS_MAX + 1));
+	/* A part set without its flag; a flag outside DQ_FDL_VALID. */
+	dfl = l.dl_block;
+	dfl.dfl_xfer_state = CAP_XFER_NONE;
+	blk_refused[4] = DQT_ERRNO_OF(blk_raw(x, ev->de_id, &dfl, 0));
+	dfl = l.dl_block;
+	dfl.dfl_flags = 0x200;
+	blk_refused[5] = DQT_ERRNO_OF(blk_raw(x, ev->de_id, &dfl, 0));
+	/* A block with fewer bytes than it says. */
+	dfl = l.dl_block;
+	dfl.dfl_flags = DQ_FDL_IOCTLS;
+	dfl.dfl_nioctls = 2;
+	blk_refused[6] = DQT_ERRNO_OF(blk_raw(x, ev->de_id, &dfl, 1));
+	ATF_CHECK_EQ(0, dq_reply_resolve_pass(x->c.q, ev->de_id));
+}
+
+/* A block on a lookup that installs nothing (stat): EINVAL. */
+static void
+a_stat_blk(struct pn *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb, const char *path __unused)
+{
+	struct dq_limits l;
+
+	if (rb->drs_op != DQ_ROP_STAT) {
+		ATF_CHECK_EQ(0, dq_reply_resolve_pass(x->c.q, ev->de_id));
+		return;
+	}
+	dq_limits_init(&l);
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&l, CAP_XFER_NONE));
+	blk_refused[7] = DQT_ERRNO_OF(dq_reply_resolve_pass_limits(x->c.q,
+	    ev->de_id, &l));
+	ATF_CHECK_EQ(0, dq_reply_resolve_pass(x->c.q, ev->de_id));
+}
+
+static void
+p_refusals(void *arg __unused, void *result)
+{
+	struct pn_res *res = result;
+	struct stat st;
+	int fd;
+
+	fd = open("trunc", O_RDWR | O_TRUNC);
+	res->v[R_OPEN] = fd == -1 ? errno : 0;
+	if (fd != -1) {
+		res->v[R_SIZE] = fstat(fd, &st) == 0 ? (int)st.st_size : -1;
+		(void)close(fd);
+	}
+	res->v[R_OPEN2] = DQT_ERRNO_OF(stat("statme", &st));
+}
+
+ATF_TC_WITHOUT_HEAD(block_refusals);
+ATF_TC_BODY(block_refusals, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	int i;
+
+	pn_write_file("trunc", "TRUNCATE ME");
+	pn_write_file("statme", "STAT");
+	memset(blk_refused, 0, sizeof(blk_refused));
+	pn_init(&x);
+	pn_on(&x, 0, "trunc", a_refusals);
+	pn_run(&x, p_refusals, NULL, &res);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN]);
+	ATF_CHECK_EQ(0, res.v[R_SIZE]);
+	for (i = 0; i < 7; i++)
+		ATF_CHECK_EQ_MSG(EINVAL, blk_refused[i], "refusal %d: %d", i,
+		    blk_refused[i]);
+	dqt_fini(&x.c);
+}
+
+/*
+ * BT10: a block on an answer to a lookup that is not an open (stat) is
+ * EINVAL; the event stays pending.  The handler sees every op on the name.
+ */
+static void
+pn_event_any(const struct dq_event *ev, void *arg)
+{
+	struct pn *x = arg;
+	const struct dq_resolve_body *rb;
+	const char *path;
+
+	if (ev->de_op != DQ_OP_RESOLVE) {
+		if (ev->de_id != 0)
+			(void)dq_reply(x->c.q, ev->de_id, EIO, NULL, 0);
+		return;
+	}
+	ATF_REQUIRE_EQ(0, dq_event_resolve(ev, &rb, &path, NULL, NULL, NULL));
+	if (pn_match("statme", path)) {
+		a_stat_blk(x, ev, rb, path);
+		return;
+	}
+	(void)dq_reply_resolve_pass(x->c.q, ev->de_id);
+}
+
+ATF_TC_WITHOUT_HEAD(block_on_stat_refused);
+ATF_TC_BODY(block_on_stat_refused, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	struct dqt_achild ch;
+	int error;
+
+	pn_write_file("trunc", "T");
+	pn_write_file("statme", "STAT");
+	blk_refused[7] = 0;
+	pn_init(&x);
+	dqt_attach_spawn(&x.c, &ch, p_refusals, NULL);
+	error = dqt_serve_until(x.c.q, ch.pd, NULL, pn_event_any, &x, 30000);
+	ATF_REQUIRE_EQ(0, error);
+	(void)dqt_attach_wait(&ch, &res, sizeof(res));
+	ATF_CHECK_EQ(0, res.v[R_OPEN2]);
+	ATF_CHECK_EQ(EINVAL, blk_refused[7]);
+	dqt_fini(&x.c);
+}
+
+/*
+ * M8: /dev/fd/N answered PASS with a block: the copy dupfdopen makes is
+ * the tighter of fd N's entry and the block.
+ */
+static void
+p_devfd_blk(void *arg __unused, void *result)
+{
+	struct pn_res *res = result;
+	int fd, nfd;
+
+	fd = open("src", O_RDONLY);
+	if (fd == -1 || dup2(fd, STDIN_FILENO) != STDIN_FILENO) {
+		res->v[R_OPEN] = errno;
+		return;
+	}
+	(void)close(fd);
+	nfd = open("/dev/fd/0", O_RDONLY);
+	res->v[R_OPEN2] = nfd == -1 ? errno : 0;
+	if (nfd == -1)
+		return;
+	pn_states(nfd, res);
+	/* The source entry is untouched. */
+	res->v[R_SEND2] = pn_send(STDIN_FILENO);
+	(void)close(nfd);
+}
+
+ATF_TC_WITHOUT_HEAD(devfd_block);
+ATF_TC_BODY(devfd_block, tc)
+{
+	struct pn x;
+	struct pn_res res;
+
+	pn_write_file("src", "SOURCE");
+	dq_limits_init(&blk);
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&blk, CAP_XFER_NONE));
+	ATF_REQUIRE_EQ(0, dq_limits_clofork(&blk, CAP_CLOFORK_LOCKED));
+	pn_init(&x);
+	pn_on(&x, 0, "/dev/fd/0", a_pass_blk);
+	pn_run(&x, p_devfd_blk, NULL, &res);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN]);
+	ATF_REQUIRE_EQ_MSG(0, res.v[R_OPEN2], "open /dev/fd/0: %s",
+	    strerror(res.v[R_OPEN2]));
+	ATF_CHECK_EQ(ENOTCAPABLE, res.v[R_SEND]);
+	ATF_CHECK_EQ(1, res.v[R_FORK]);
+	ATF_CHECK_EQ(0, res.v[R_EXEC]);
+	ATF_CHECK_EQ(0, res.v[R_SEND2]);
+	dqt_fini(&x.c);
+}
+
+/*
+ * BT13 (bounded): many opens answered with blocks while the program forks
+ * and execs; every descriptor is installed with the block's states.
+ */
+#define	STORM_N		200
+static void
+p_storm(void *arg __unused, void *result)
+{
+	struct pn_res *res = result;
+	int fd, i;
+
+	for (i = 0; i < STORM_N; i++) {
+		fd = open("plain", O_RDONLY);
+		if (fd == -1) {
+			res->v[R_OPEN]++;
+			continue;
+		}
+		if (cap_clofork_limit(fd, CAP_CLOFORK_UNLOCKED) != -1 ||
+		    errno != ENOTCAPABLE)
+			res->v[R_CLOFORK_LOOSEN]++;
+		if ((i % 20) == 0) {
+			if (pn_fork(fd) != 1)
+				res->v[R_FORK]++;
+			if (pn_exec(fd, 1) == 0)
+				res->v[R_EXEC]++;
+		}
+		(void)close(fd);
+	}
+}
+
+ATF_TC_WITHOUT_HEAD(block_storm);
+ATF_TC_BODY(block_storm, tc)
+{
+	struct pn x;
+	struct pn_res res;
+
+	pn_write_file("plain", "PLAIN");
+	dq_limits_init(&blk);
+	ATF_REQUIRE_EQ(0, dq_limits_cloexec(&blk, CAP_CLOEXEC_LOCKED));
+	ATF_REQUIRE_EQ(0, dq_limits_clofork(&blk, CAP_CLOFORK_LOCKED));
+	pn_init(&x);
+	pn_on(&x, 0, "plain", a_pass_blk);
+	pn_run(&x, p_storm, NULL, &res);
+	ATF_CHECK_EQ(STORM_N, x.seen[0]);
+	ATF_CHECK_EQ(0, res.v[R_OPEN]);
+	ATF_CHECK_EQ(0, res.v[R_CLOFORK_LOOSEN]);
+	ATF_CHECK_EQ(0, res.v[R_FORK]);
+	ATF_CHECK_EQ(0, res.v[R_EXEC]);
+	dqt_fini(&x.c);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, served_emptypath_keeps_states);
+	ATF_TP_ADD_TC(tp, pass_block_all_parts);
+	ATF_TP_ADD_TC(tp, pass_block_next_program_only);
+	ATF_TP_ADD_TC(tp, fd_block);
+	ATF_TP_ADD_TC(tp, swap_block_once_and_intersection);
+	ATF_TP_ADD_TC(tp, real_block_accumulates);
+	ATF_TP_ADD_TC(tp, pass_block_xfer_ceiling);
+	ATF_TP_ADD_TC(tp, block_refusals);
+	ATF_TP_ADD_TC(tp, block_on_stat_refused);
+	ATF_TP_ADD_TC(tp, devfd_block);
+	ATF_TP_ADD_TC(tp, block_storm);
 	return (atf_no_error());
 }

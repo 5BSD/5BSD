@@ -92,6 +92,8 @@ SDT_PROBE_DEFINE3(dqres, , , namei__served, "uint32_t", "uint32_t", "int");
 SDT_PROBE_DEFINE3(dqres, , , subst__refuse, "uint32_t", "int", "int");
 SDT_PROBE_DEFINE2(dqres, , , subst__install, "uint32_t", "int");
 SDT_PROBE_DEFINE2(dqres, , , subst__consume, "void *", "int");
+SDT_PROBE_DEFINE5(dqres, , , limits__apply, "uint32_t", "int",
+    "cap_rights_t *", "uint32_t", "bool");
 /* A path presented to a viewer: viewer pid, DQRES_PRESENT_*, errno. */
 SDT_PROBE_DEFINE3(dqres, , , present, "pid_t", "int", "int");
 
@@ -676,7 +678,66 @@ dq_intent_leave(struct thread *td, struct dq_intent *di)
 	if (di->di_res.da_kind != 0)
 		dqres_answer_free(td, &di->di_res);
 	free(di->di_startioctls, M_TEMP);
+	if (di->di_haslimits)
+		fdlimits_free(&di->di_limits);
 	td->td_dqintent = di->di_prev;
+}
+
+/*
+ * Answer blocks (design dq-jail-scope-and-capmode Part C, BR-D4).  An
+ * open can be answered more than once (a REAL rewrite, a REALP walk's
+ * links, a served root re-entered): every block tightens what the earlier
+ * ones left, and none can loosen it.  dev/dq validated the block against
+ * the event (an open that installs a descriptor, flags the rights cover);
+ * a block that still meets another intent is refused, fail closed.
+ */
+int
+dqres_limits_add(struct thread *td, struct fdlimits *fl)
+{
+	struct dq_intent *di;
+
+	di = td->td_dqintent;
+	if (di == NULL || di->di_op != DQ_ROP_OPEN ||
+	    (di->di_flags & DQI_NOINSTALL) != 0) {
+		fdlimits_free(fl);
+		return (EIO);
+	}
+	if (!di->di_haslimits) {
+		di->di_limits = *fl;
+		bzero(fl, sizeof(*fl));
+		di->di_haslimits = true;
+		return (0);
+	}
+	fdlimits_tighten(&di->di_limits, fl);
+	fdlimits_free(fl);
+	return (0);
+}
+
+const struct fdlimits *
+dqres_open_limits(struct thread *td)
+{
+	struct dq_intent *di;
+
+	di = td->td_dqintent;
+	if (__predict_true(di == NULL) || di->di_op != DQ_ROP_OPEN ||
+	    !di->di_haslimits)
+		return (NULL);
+	return (&di->di_limits);
+}
+
+void
+dqres_limits_note(struct thread *td, int fd, const cap_rights_t *rights,
+    const struct fdinstall_prop *prop, bool clipped)
+{
+	uint32_t op, states;
+
+	states = prop->fip_xfer_state | prop->fip_cloexec_state << 8 |
+	    prop->fip_clofork_state << 16;
+	if (dqres_ops != NULL && dqres_ops->dro_limits_count != NULL)
+		dqres_ops->dro_limits_count(clipped);
+	op = td->td_dqintent != NULL ? td->td_dqintent->di_op : 0;
+	SDT_PROBE5(dqres, , , limits__apply, op, fd, rights, states, clipped);
+	AUDIT_ARG_DQLIMITS(rights, states);
 }
 
 static int
@@ -3881,11 +3942,13 @@ dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
     int flags, int *fdp)
 {
 	struct fdinstall_prop prop = { .fip_xfer_state = CAP_XFER_NONE };
-	struct filecaps fcaps, start, copy, *fc;
+	struct fdinstall_prop *pp, applied;
+	struct filecaps fcaps, start, xcaps, *fc, *xcp;
 	struct fdinstall_gate gate;
 	struct fdswap *sw;
-	cap_rights_t outside;
+	cap_rights_t rights;
 	int error;
+	bool clipped;
 
 	sw = di->di_res.da_kind == DQ_RESOLVE_SWAP ? di->di_res.da_swap : NULL;
 	if (sw != NULL) {
@@ -3896,17 +3959,22 @@ dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
 		 */
 		KASSERT(sw->fs_fp == NULL, ("dq: install over a held swap"));
 		fc = &sw->fs_caps;
+		pp = &sw->fs_prop;
 	} else {
 		fc = &fcaps;
 		filecaps_fill(fc);
 		fc->fc_rights = di->di_res.da_rights;
+		pp = &prop;
 	}
 	if (di->di_startlimited) {
 		/*
 		 * From a served start (D159, I8): the start descriptor's
 		 * rights, fcntl limit and ioctl list intersected with the
 		 * policy's (or the swapped entry's), as a real openat under
-		 * STRICTREL installs the start's capabilities.
+		 * STRICTREL installs the start's capabilities, and as
+		 * cap_rights_limit(2) leaves them: two ioctl lists meet in
+		 * their intersection (issue 2026-12-03-dqres-install-two-
+		 * ioctl-lists-not-intersected).
 		 *
 		 * For SWAP this narrows nothing today: a start descriptor
 		 * that is limited in any of the three makes the lookup
@@ -3914,28 +3982,12 @@ dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
 		 * from a restricted lookup.  Kept so the rule holds if that
 		 * changes.
 		 */
-		outside = fc->fc_rights;
-		cap_rights_remove(&outside, &di->di_startrights);
-		cap_rights_remove(&fc->fc_rights, &outside);
-		fc->fc_fcntls &= di->di_startfcntls;
-		if (di->di_startnioctls == 0)
-			dqres_caps_noioctls(fc);
-		else if (di->di_startnioctls > 0 && fc->fc_nioctls < 0 &&
-		    cap_rights_is_set(&fc->fc_rights, CAP_IOCTL)) {
-			/* An M_FILECAPS copy of the list, for the table. */
-			bzero(&start, sizeof(start));
-			start.fc_ioctls = di->di_startioctls;
-			start.fc_nioctls = di->di_startnioctls;
-			(void)filecaps_copy(&start, &copy, true);
-			fc->fc_ioctls = copy.fc_ioctls;
-			fc->fc_nioctls = copy.fc_nioctls;
-		} else if (di->di_startnioctls > 0 && fc->fc_nioctls > 0) {
-			/*
-			 * Two lists (a swapped entry with its own): the
-			 * intersection is not computed; none are allowed.
-			 */
-			dqres_caps_noioctls(fc);
-		}
+		bzero(&start, sizeof(start));
+		start.fc_rights = di->di_startrights;
+		start.fc_fcntls = di->di_startfcntls;
+		start.fc_nioctls = di->di_startnioctls;
+		start.fc_ioctls = di->di_startioctls;
+		filecaps_restrict(fc, &start);
 	}
 	if (!cap_rights_is_set(&fc->fc_rights, CAP_FCNTL))
 		fc->fc_fcntls = 0;
@@ -3950,8 +4002,21 @@ dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
 	 * An O_EMPTY_PATH reopen of a served descriptor keeps that entry's
 	 * states, as a real descriptor's reopen does (fdprop_reopen).
 	 */
-	fdinstall_prop_tighten(sw != NULL ? &sw->fs_prop : &prop,
-	    &di->di_startprop);
+	fdinstall_prop_tighten(pp, &di->di_startprop);
+	/*
+	 * The answer blocks (BR-D4): the entry gets the tighter of the above
+	 * and the blocks, never more; an FD answer stays CAP_XFER_NONE
+	 * (BR-D7).
+	 */
+	xcp = NULL;
+	clipped = false;
+	if (di->di_haslimits) {
+		filecaps_fill(&xcaps);
+		clipped = fdlimits_apply(&di->di_limits, fc, pp, &xcaps);
+		xcp = &xcaps;
+	}
+	rights = fc->fc_rights;
+	applied = *pp;
 	if (sw != NULL) {
 		/*
 		 * The carrier gets its file back and is consumed, also on
@@ -3964,19 +4029,27 @@ dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
 		if (!dqres_swap_gate(td, &gate)) {
 			/* No queue to ask: fail closed, as for a dead one. */
 			fdswap_release(sw, td);
-			return (EIO);
-		}
-		error = fdswap_install(td, sw, flags, &gate, fdp);
+			error = EIO;
+		} else
+			error = fdswap_install(td, sw, flags, &gate, xcp, fdp);
 		if (error == 0)
 			SDT_PROBE2(dqres, , , subst__install, di->di_op, *fdp);
+	} else {
+		error = finstall_refed_gate_xcaps(td, fp, fdp, flags, fc, pp,
+		    xcp, NULL);
+		if (error != 0) {
+			filecaps_free(fc);
+			fdrop(fp, td);
+		}
+	}
+	if (error != 0) {
+		if (xcp != NULL)
+			filecaps_free(xcp);
 		return (error);
 	}
-	error = finstall_refed_prop(td, fp, fdp, flags, fc, &prop);
-	if (error != 0) {
-		filecaps_free(fc);
-		fdrop(fp, td);
-	}
-	return (error);
+	if (xcp != NULL)
+		dqres_limits_note(td, *fdp, &rights, &applied, clipped);
+	return (0);
 }
 
 /*

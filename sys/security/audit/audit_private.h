@@ -274,6 +274,7 @@ struct audit_record {
 	uint32_t		ar_arg_fcntl_rights;
 	uint64_t		ar_arg_dqstart;	/* DescriptorQueue objects */
 	uint64_t		ar_arg_dqobj;
+	uint32_t		ar_arg_dqstates; /* answer block: the states */
 	pid_t			ar_arg_resp_pid;	/* responsibility_set(2) */
 	uint64_t		ar_arg_resp_uniqueid;
 	char			ar_jailname[MAXHOSTNAMELEN];
@@ -350,6 +351,7 @@ struct audit_record {
 #define	ARG_DQOBJ		0x0080000000000000ULL	/* served result */
 #define	ARG_RESPTOKEN		0x0100000000000000ULL	/* requested responsible */
 #define	ARG_SVIPC_WHICH		0x0200000000000000ULL
+#define	ARG_DQLIMITS		0x0400000000000000ULL	/* answer block applied */
 #define	ARG_NONE		0x0000000000000000ULL
 #define	ARG_ALL			0xFFFFFFFFFFFFFFFFULL
 

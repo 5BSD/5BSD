@@ -158,10 +158,12 @@ fdswap_receive(struct thread *td, const struct fdswap *sw)
  * (finstall_refed_gate): the front end's "this may still be installed"
  * holds until the descriptor exists, and its refusal is the result.  The
  * carrier is consumed whatever the result; EMFILE comes before the gate.
+ * 'xcaps' (may be NULL: everything) is the entry's transfer ceiling,
+ * consumed on success only.
  */
 int
 fdswap_install(struct thread *td, struct fdswap *sw, int fdflags,
-    const struct fdinstall_gate *gate, int *fdp)
+    const struct fdinstall_gate *gate, struct filecaps *xcaps, int *fdp)
 {
 	struct prison *pr1, *pr2;
 	int error;
@@ -173,8 +175,8 @@ fdswap_install(struct thread *td, struct fdswap *sw, int fdflags,
 	pr2 = td->td_ucred->cr_prison;
 	if (pr1 != pr2 && pr1->pr_root != pr2->pr_root && pr2 != &prison0)
 		fdflags |= O_RESOLVE_BENEATH;
-	error = finstall_refed_gate(td, sw->fs_fp, fdp, fdflags,
-	    &sw->fs_caps, &sw->fs_prop, gate);
+	error = finstall_refed_gate_xcaps(td, sw->fs_fp, fdp, fdflags,
+	    &sw->fs_caps, &sw->fs_prop, xcaps, gate);
 	if (error != 0)
 		fdswap_release(sw, td);
 	else

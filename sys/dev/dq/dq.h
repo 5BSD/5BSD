@@ -1111,6 +1111,9 @@ struct dq_resolve_body {
 						   with the original
 						   restrictions and served
 						   start (K2a) */
+#define	DQ_RF_NOINSTALL		0x00080000	/* an open whose file goes to the
+						   kernel, not into the table:
+						   no answer block (EINVAL) */
 
 /* Start kinds (drs_start_kind). */
 #define	DQ_START_SERVED		1	/* drs_start names it (1c-iii) */
@@ -1152,11 +1155,36 @@ struct dq_resolve_body {
  * A target is drt_len bytes, a NUL, and zeros to the next 8-byte boundary;
  * no inner NUL.  An errno reply carries no body.  The reply may be up to
  * MAX(kern.dq.max_io, DQ_RESOLVE_REPLY_MAX) bytes.
+ *
+ * The answer block (design dq-jail-scope-and-capmode Part C): with
+ * DQ_RR_F_LIMITS in drr_flags, the reply ends with a trailer after the
+ * kind's payload: dfl_nioctls uint64_t ioctl commands, then
+ * dfl_xfer_nioctls more, then struct dq_fd_limits.  It is accepted only
+ * for an open (DQ_ROP_OPEN) answered PASS, FD, REAL, REALP or SWAP, never
+ * for an open that installs no descriptor (DQ_RF_NOINSTALL); otherwise, or
+ * malformed, the reply is EINVAL and the event stays in flight.  The
+ * entry the open installs gets, part by part, the tighter of what the
+ * kernel installs without a block and the block: rights, fcntl limit and
+ * ioctl list as cap_rights_limit(2), cap_fcntls_limit(2) and
+ * cap_ioctls_limit(2) leave them; the transfer ceiling as
+ * cap_xfer_rights_limit(2) and its relatives; the transfer, close-on-exec
+ * and close-on-fork states in the order cap_xfer_limit(2),
+ * cap_cloexec_limit(2) and cap_clofork_limit(2) use.  Nothing a block
+ * names widens an entry: a part looser than the kernel's is clipped
+ * (kern.dq.limits_clipped).  With DQ_FDL_RIGHTS the rights must hold
+ * every right the open's own flags need (cap_rights of open(2): CAP_READ,
+ * CAP_WRITE, CAP_SEEK, CAP_CREATE, CAP_FTRUNCATE, CAP_FSYNC, CAP_FLOCK,
+ * CAP_FEXECVE as drs_mode asks), or the reply is EINVAL before the open
+ * creates or truncates anything.  Several answers to one open (a REAL
+ * rewrite, a REALP walk's links) accumulate: each block tightens what the
+ * earlier ones left.  A part whose flag is clear must be zero.
  */
 struct dq_resolve_reply {
 	uint32_t	drr_kind;		/* DQ_RESOLVE_* */
-	uint32_t	drr_pad0;
+	uint32_t	drr_flags;		/* DQ_RR_F_* (was drr_pad0) */
 };
+#define	DQ_RR_F_LIMITS		0x00000001	/* a dq_fd_limits trailer */
+#define	DQ_RR_F_VALID		DQ_RR_F_LIMITS
 #define	DQ_RESOLVE_PASS		1
 #define	DQ_RESOLVE_FD		2	/* + struct dq_resolve_mint (iii) */
 #define	DQ_RESOLVE_ATTR		3	/* (iii) */
@@ -1166,7 +1194,46 @@ struct dq_resolve_reply {
 #define	DQ_RESOLVE_SWAP		7	/* + struct dq_resolve_swap */
 #define	DQ_RESOLVE_REALP	8	/* + struct dq_resolve_attr
 					   + struct dq_resolve_target (K2a) */
-#define	DQ_RESOLVE_REPLY_MAX	8192
+/*
+ * The reply bound.  The largest payload (REALP, 8008 bytes) and the
+ * largest trailer (2 x 256 commands and the block, 4160) fit.
+ */
+#define	DQ_RESOLVE_REPLY_MAX	12288
+
+/*
+ * The answer block (DQ_RR_F_LIMITS).  dfl_flags names the parts that
+ * apply; a part left out is what the kernel installs anyway.  Rights are
+ * built with dfl_rights_version CAP_RIGHTS_VERSION; dfl_nioctls (with
+ * DQ_FDL_IOCTLS) and dfl_xfer_nioctls (with DQ_FDL_XFER_IOCTLS) count the
+ * commands before the block, at most 256 each.  States are CAP_XFER_*,
+ * CAP_CLOEXEC_* and CAP_CLOFORK_* of <sys/capsicum.h>.
+ */
+#define	DQ_FDL_RIGHTS		0x00000001	/* dfl_rights */
+#define	DQ_FDL_FCNTLS		0x00000002	/* dfl_fcntls */
+#define	DQ_FDL_IOCTLS		0x00000004	/* the first list */
+#define	DQ_FDL_XFER_RIGHTS	0x00000008	/* dfl_xfer_rights: ceiling */
+#define	DQ_FDL_XFER_FCNTLS	0x00000010	/* dfl_xfer_fcntls */
+#define	DQ_FDL_XFER		0x00000020	/* dfl_xfer_state */
+#define	DQ_FDL_CLOEXEC		0x00000040	/* dfl_cloexec_state */
+#define	DQ_FDL_CLOFORK		0x00000080	/* dfl_clofork_state */
+#define	DQ_FDL_XFER_IOCTLS	0x00000100	/* the second list */
+#define	DQ_FDL_VALID		0x000001ff
+#define	DQ_FDL_IOCTLS_MAX	256		/* as cap_ioctls_limit(2) */
+struct dq_fd_limits {
+	uint32_t	dfl_flags;		/* DQ_FDL_* */
+	uint32_t	dfl_rights_version;	/* CAP_RIGHTS_VERSION */
+	cap_rights_t	dfl_rights;
+	cap_rights_t	dfl_xfer_rights;
+	uint32_t	dfl_fcntls;		/* CAP_FCNTL_* */
+	uint32_t	dfl_xfer_fcntls;
+	uint32_t	dfl_nioctls;
+	uint8_t		dfl_xfer_state;
+	uint8_t		dfl_cloexec_state;
+	uint8_t		dfl_clofork_state;
+	uint8_t		dfl_pad0;		/* 0 */
+	uint32_t	dfl_xfer_nioctls;
+	uint32_t	dfl_spare;		/* 0 */
+};
 
 /*
  * SWAP: the open file behind drw_fd, a descriptor of the replying
@@ -1594,6 +1661,10 @@ struct dq_exec_event {
 /*	0x00000002	reserved (rev 2.1 MUTE_ANYRULE) */
 #define	DQ_EXEC_A_MUTE_RUNNER	0x00000004	/* allow MUTE of a code runner */
 #define	DQ_EXEC_A_NODIRS	0x00000008	/* ATTACH: as DQ_ATTACH_F_NODIRS */
+/*			0x00000040	   reserved: DQ_EXEC_A_LIMITS, an answer
+					   block for dxa_bootfd (design Part C,
+					   Q30), EINVAL until a guard answer
+					   installs a descriptor */
 #define	DQ_EXEC_A_VALID		(DQ_EXEC_A_MUTE | DQ_EXEC_A_MUTE_RUNNER | \
 	    DQ_EXEC_A_NODIRS)
 struct dq_exec_answer {
@@ -1701,6 +1772,11 @@ _Static_assert(sizeof(struct dq_resolve_reply) + sizeof(struct dq_resolve_attr) 
     sizeof(struct dq_resolve_target) + DQ_PATH_MAX <= DQ_RESOLVE_REPLY_MAX,
     "a LINK or REALP reply fits");
 _Static_assert(sizeof(struct dq_resolve_reply) == 8, "dq_resolve_reply");
+_Static_assert(sizeof(struct dq_fd_limits) == 64, "dq_fd_limits");
+_Static_assert(sizeof(struct dq_resolve_reply) + sizeof(struct dq_resolve_attr) +
+    sizeof(struct dq_resolve_target) + DQ_PATH_MAX +
+    2 * DQ_FDL_IOCTLS_MAX * sizeof(uint64_t) + sizeof(struct dq_fd_limits) <=
+    DQ_RESOLVE_REPLY_MAX, "a REALP reply with the largest trailer fits");
 _Static_assert(sizeof(struct dq_resolve_mint) == 3968, "dq_resolve_mint");
 _Static_assert(sizeof(struct dq_attach_args) == 24, "dq_attach_args");
 _Static_assert(sizeof(struct dq_jail_bind) == 32, "dq_jail_bind");

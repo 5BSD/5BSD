@@ -2223,6 +2223,75 @@ filecaps_restrict(struct filecaps *dst, const struct filecaps *limit)
 }
 
 /*
+ * Ceilings on an entry to be installed (struct fdlimits, sys/filedesc.h).
+ */
+void
+fdlimits_init(struct fdlimits *fl)
+{
+
+	bzero(fl, sizeof(*fl));
+	filecaps_fill(&fl->fl_caps);
+	filecaps_fill(&fl->fl_xcaps);
+}
+
+void
+fdlimits_free(struct fdlimits *fl)
+{
+
+	filecaps_free(&fl->fl_caps);
+	filecaps_free(&fl->fl_xcaps);
+	bzero(fl, sizeof(*fl));
+}
+
+void
+fdlimits_tighten(struct fdlimits *dst, const struct fdlimits *src)
+{
+
+	filecaps_restrict(&dst->fl_caps, &src->fl_caps);
+	filecaps_restrict(&dst->fl_xcaps, &src->fl_xcaps);
+	fdinstall_prop_tighten(&dst->fl_prop, &src->fl_prop);
+	dst->fl_set |= src->fl_set;
+}
+
+/* Does limit ask for a right or fcntl that have does not hold? */
+static bool
+filecaps_exceeds(const struct filecaps *limit, const struct filecaps *have)
+{
+
+	return (!cap_rights_contains(&have->fc_rights, &limit->fc_rights) ||
+	    (limit->fc_fcntls & ~have->fc_fcntls) != 0);
+}
+
+bool
+fdlimits_apply(const struct fdlimits *lim, struct filecaps *fcaps,
+    struct fdinstall_prop *prop, struct filecaps *xcaps)
+{
+	bool clipped;
+
+	clipped = false;
+	if ((lim->fl_set & FDL_CAPS) != 0)
+		clipped |= filecaps_exceeds(&lim->fl_caps, fcaps);
+	if ((lim->fl_set & FDL_XCAPS) != 0)
+		clipped |= filecaps_exceeds(&lim->fl_xcaps, xcaps);
+	if ((lim->fl_set & FDL_XFER) != 0)
+		clipped |= cap_state_tighter(CAP_STATE_XFER,
+		    prop->fip_xfer_state, lim->fl_prop.fip_xfer_state) !=
+		    lim->fl_prop.fip_xfer_state;
+	if ((lim->fl_set & FDL_CLOEXEC) != 0)
+		clipped |= cap_state_tighter(CAP_STATE_CLOEXEC,
+		    prop->fip_cloexec_state, lim->fl_prop.fip_cloexec_state) !=
+		    lim->fl_prop.fip_cloexec_state;
+	if ((lim->fl_set & FDL_CLOFORK) != 0)
+		clipped |= cap_state_tighter(CAP_STATE_CLOFORK,
+		    prop->fip_clofork_state, lim->fl_prop.fip_clofork_state) !=
+		    lim->fl_prop.fip_clofork_state;
+	filecaps_restrict(fcaps, &lim->fl_caps);
+	filecaps_restrict(xcaps, &lim->fl_xcaps);
+	fdinstall_prop_tighten(prop, &lim->fl_prop);
+	return (clipped);
+}
+
+/*
  * Find the intersection of two filecaps structures and store the result in the
  * first structure.  This is a destructive operation on the src structure.
  */
@@ -2738,6 +2807,15 @@ void
 _finstall_prop(struct filedesc *fdp, struct file *fp, int fd, int flags,
     struct filecaps *fcaps, const struct fdinstall_prop *prop)
 {
+
+	_finstall_prop_xcaps(fdp, fp, fd, flags, fcaps, prop, NULL);
+}
+
+void
+_finstall_prop_xcaps(struct filedesc *fdp, struct file *fp, int fd,
+    int flags, struct filecaps *fcaps, const struct fdinstall_prop *prop,
+    struct filecaps *xcaps)
+{
 	struct filedescent *fde;
 
 	MPASS(fp != NULL);
@@ -2786,7 +2864,10 @@ _finstall_prop(struct filedesc *fdp, struct file *fp, int fd, int flags,
 		filecaps_move(fcaps, &fde->fde_caps);
 	else
 		filecaps_fill(&fde->fde_caps);
-	filecaps_fill(&fde->fde_xfer_caps);
+	if (xcaps != NULL)
+		filecaps_move(xcaps, &fde->fde_xfer_caps);
+	else
+		filecaps_fill(&fde->fde_xfer_caps);
 #ifdef CAPABILITIES
 	seqc_write_end(&fde->fde_seqc);
 #endif
@@ -2828,6 +2909,20 @@ finstall_refed_gate(struct thread *td, struct file *fp, int *fd, int flags,
     struct filecaps *fcaps, const struct fdinstall_prop *prop,
     const struct fdinstall_gate *gate)
 {
+
+	return (finstall_refed_gate_xcaps(td, fp, fd, flags, fcaps, prop, NULL,
+	    gate));
+}
+
+/*
+ * As finstall_refed_gate(), with the entry's transfer ceiling (xcaps,
+ * consumed on success like fcaps; NULL: everything).
+ */
+int
+finstall_refed_gate_xcaps(struct thread *td, struct file *fp, int *fd,
+    int flags, struct filecaps *fcaps, const struct fdinstall_prop *prop,
+    struct filecaps *xcaps, const struct fdinstall_gate *gate)
+{
 	struct filedesc *fdp = td->td_proc->p_fd;
 	int error;
 
@@ -2841,7 +2936,7 @@ finstall_refed_gate(struct thread *td, struct file *fp, int *fd, int flags,
 			fdunused(fdp, *fd);
 	}
 	if (__predict_true(error == 0)) {
-		_finstall_prop(fdp, fp, *fd, flags, fcaps, prop);
+		_finstall_prop_xcaps(fdp, fp, *fd, flags, fcaps, prop, xcaps);
 		if (gate != NULL)
 			gate->fg_exit(gate->fg_arg);
 		SDT_PROBE6(fd, , , install, fp, *fd, td->td_proc->p_pid,
@@ -5144,7 +5239,40 @@ int
 dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
     int openerror, int *indxp)
 {
+
+	return (dupfdopen_limits(td, fdp, dfd, mode, openerror, indxp, NULL));
+}
+
+/*
+ * The limited copy of entry fde for dupfdopen_limits: its rights, transfer
+ * ceiling and states, each the tighter of the entry's and lim's.
+ */
+static void
+dupfdopen_limit(const struct filedescent *fde, const struct fdlimits *lim,
+    struct filecaps *caps, struct filecaps *xcaps, struct fdinstall_prop *prop)
+{
+
+	filecaps_copy(&fde->fde_caps, caps, true);
+	filecaps_copy(&fde->fde_xfer_caps, xcaps, true);
+	prop->fip_xfer_state = fde->fde_xfer_state;
+	prop->fip_cloexec_state = fde->fde_cloexec_state;
+	prop->fip_clofork_state = fde->fde_clofork_state;
+	prop->fip_fde_flags = 0;
+	(void)fdlimits_apply(lim, caps, prop, xcaps);
+}
+
+/*
+ * As dupfdopen, the new entry no looser than lim (dq(4)'s answer block):
+ * the limited copy is made before the entry is written, so the entry never
+ * exists with the source's looser rights or states.
+ */
+int
+dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd, int mode,
+    int openerror, int *indxp, const struct fdlimits *lim)
+{
 	struct filedescent *newfde, *oldfde;
+	struct filecaps caps, xcaps;
+	struct fdinstall_prop prop;
 	struct file *fp;
 	u_long *ioctls, *xioctls;
 	int error, indx;
@@ -5177,6 +5305,7 @@ dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 	 * For ENXIO steal away the file structure from (dfd) and store it in
 	 * (indx).  (dfd) is effectively closed by this operation.
 	 */
+	ioctls = xioctls = NULL;
 	switch (openerror) {
 	case ENODEV:
 		/*
@@ -5195,19 +5324,32 @@ dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 		}
 		newfde = &fdp->fd_ofiles[indx];
 		oldfde = &fdp->fd_ofiles[dfd];
-		ioctls = filecaps_copy_prep(&oldfde->fde_caps);
-		xioctls = filecaps_copy_prep(&oldfde->fde_xfer_caps);
+		if (lim != NULL)
+			dupfdopen_limit(oldfde, lim, &caps, &xcaps, &prop);
+		else {
+			ioctls = filecaps_copy_prep(&oldfde->fde_caps);
+			xioctls = filecaps_copy_prep(&oldfde->fde_xfer_caps);
+		}
 #ifdef CAPABILITIES
 		seqc_write_begin(&newfde->fde_seqc);
 #endif
 		fde_copy(oldfde, newfde);
-		filecaps_copy_finish(&oldfde->fde_caps, &newfde->fde_caps,
-		    ioctls);
-		filecaps_copy_finish(&oldfde->fde_xfer_caps,
-		    &newfde->fde_xfer_caps, xioctls);
+		if (lim != NULL) {
+			newfde->fde_caps = caps;
+			newfde->fde_xfer_caps = xcaps;
+			newfde->fde_xfer_state = prop.fip_xfer_state;
+			newfde->fde_cloexec_state = prop.fip_cloexec_state;
+			newfde->fde_clofork_state = prop.fip_clofork_state;
+		} else {
+			filecaps_copy_finish(&oldfde->fde_caps,
+			    &newfde->fde_caps, ioctls);
+			filecaps_copy_finish(&oldfde->fde_xfer_caps,
+			    &newfde->fde_xfer_caps, xioctls);
+		}
 #ifdef CAPABILITIES
 		seqc_write_end(&newfde->fde_seqc);
 #endif
+		ioctls = xioctls = NULL;
 		break;
 	case ENXIO:
 		/*
@@ -5215,11 +5357,24 @@ dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 		 */
 		newfde = &fdp->fd_ofiles[indx];
 		oldfde = &fdp->fd_ofiles[dfd];
+		if (lim != NULL) {
+			dupfdopen_limit(oldfde, lim, &caps, &xcaps, &prop);
+			/* The source's lists go with it; freed below. */
+			ioctls = oldfde->fde_caps.fc_ioctls;
+			xioctls = oldfde->fde_xfer_caps.fc_ioctls;
+		}
 #ifdef CAPABILITIES
 		seqc_write_begin(&oldfde->fde_seqc);
 		seqc_write_begin(&newfde->fde_seqc);
 #endif
 		fde_copy(oldfde, newfde);
+		if (lim != NULL) {
+			newfde->fde_caps = caps;
+			newfde->fde_xfer_caps = xcaps;
+			newfde->fde_xfer_state = prop.fip_xfer_state;
+			newfde->fde_cloexec_state = prop.fip_cloexec_state;
+			newfde->fde_clofork_state = prop.fip_clofork_state;
+		}
 		oldfde->fde_file = NULL;
 		fdunused(fdp, dfd);
 #ifdef CAPABILITIES
@@ -5229,6 +5384,8 @@ dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 		break;
 	}
 	FILEDESC_XUNLOCK(fdp);
+	free(ioctls, M_FILECAPS);
+	free(xioctls, M_FILECAPS);
 	*indxp = indx;
 	return (0);
 }

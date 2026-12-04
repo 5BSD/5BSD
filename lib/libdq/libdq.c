@@ -725,6 +725,187 @@ dq_reply(int q, uint64_t id, int error, const void *data, size_t len)
 	return (ioctl(q, DQ_IOC_REPLY, &r));
 }
 
+/*
+ * Answer blocks (dq(4), DQ_RR_F_LIMITS): what a RESOLVE answer to an open
+ * installs, narrowed.  dq_limits_init() starts with nothing set; each
+ * setter sets one part (EINVAL for a value outside it).
+ */
+void
+dq_limits_init(struct dq_limits *lim)
+{
+
+	memset(lim, 0, sizeof(*lim));
+	lim->dl_block.dfl_rights_version = CAP_RIGHTS_VERSION;
+}
+
+int
+dq_limits_rights(struct dq_limits *lim, const cap_rights_t *rights)
+{
+
+	if (rights == NULL || !cap_rights_is_valid(rights)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_block.dfl_rights = *rights;
+	lim->dl_block.dfl_flags |= DQ_FDL_RIGHTS;
+	return (0);
+}
+
+int
+dq_limits_fcntls(struct dq_limits *lim, uint32_t fcntls)
+{
+
+	if ((fcntls & ~CAP_FCNTL_ALL) != 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_block.dfl_fcntls = fcntls;
+	lim->dl_block.dfl_flags |= DQ_FDL_FCNTLS;
+	return (0);
+}
+
+int
+dq_limits_ioctls(struct dq_limits *lim, const cap_ioctl_t *cmds,
+    size_t ncmds)
+{
+
+	if (ncmds > DQ_FDL_IOCTLS_MAX || (ncmds != 0 && cmds == NULL)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_ioctls = cmds;
+	lim->dl_block.dfl_nioctls = (uint32_t)ncmds;
+	lim->dl_block.dfl_flags |= DQ_FDL_IOCTLS;
+	return (0);
+}
+
+int
+dq_limits_xfer_rights(struct dq_limits *lim, const cap_rights_t *rights)
+{
+
+	if (rights == NULL || !cap_rights_is_valid(rights)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_block.dfl_xfer_rights = *rights;
+	lim->dl_block.dfl_flags |= DQ_FDL_XFER_RIGHTS;
+	return (0);
+}
+
+int
+dq_limits_xfer_fcntls(struct dq_limits *lim, uint32_t fcntls)
+{
+
+	if ((fcntls & ~CAP_FCNTL_ALL) != 0) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_block.dfl_xfer_fcntls = fcntls;
+	lim->dl_block.dfl_flags |= DQ_FDL_XFER_FCNTLS;
+	return (0);
+}
+
+int
+dq_limits_xfer_ioctls(struct dq_limits *lim, const cap_ioctl_t *cmds,
+    size_t ncmds)
+{
+
+	if (ncmds > DQ_FDL_IOCTLS_MAX || (ncmds != 0 && cmds == NULL)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_xfer_ioctls = cmds;
+	lim->dl_block.dfl_xfer_nioctls = (uint32_t)ncmds;
+	lim->dl_block.dfl_flags |= DQ_FDL_XFER_IOCTLS;
+	return (0);
+}
+
+int
+dq_limits_xfer(struct dq_limits *lim, int state)
+{
+
+	if (state != CAP_XFER_UNLIMITED && state != CAP_XFER_ONCE &&
+	    state != CAP_XFER_NONE) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_block.dfl_xfer_state = (uint8_t)state;
+	lim->dl_block.dfl_flags |= DQ_FDL_XFER;
+	return (0);
+}
+
+int
+dq_limits_cloexec(struct dq_limits *lim, int state)
+{
+
+	if (state != CAP_CLOEXEC_UNLOCKED && state != CAP_CLOEXEC_ONCE &&
+	    state != CAP_CLOEXEC_LOCKED) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_block.dfl_cloexec_state = (uint8_t)state;
+	lim->dl_block.dfl_flags |= DQ_FDL_CLOEXEC;
+	return (0);
+}
+
+int
+dq_limits_clofork(struct dq_limits *lim, int state)
+{
+
+	if (state != CAP_CLOFORK_UNLOCKED && state != CAP_CLOFORK_ONCE &&
+	    state != CAP_CLOFORK_LOCKED) {
+		errno = EINVAL;
+		return (-1);
+	}
+	lim->dl_block.dfl_clofork_state = (uint8_t)state;
+	lim->dl_block.dfl_flags |= DQ_FDL_CLOFORK;
+	return (0);
+}
+
+/*
+ * A RESOLVE reply, with lim's block as its trailer when lim is not NULL:
+ * the descriptor's ioctl commands, the transfer ceiling's, then the block.
+ */
+static int
+dq_reply_lim(int q, uint64_t id, const void *data, size_t len,
+    const struct dq_limits *lim)
+{
+	struct dq_resolve_reply *rr;
+	const struct dq_fd_limits *dfl;
+	size_t i, n, xn, tlen;
+	uint64_t cmd;
+	char *buf, *p;
+	int error, ret;
+
+	if (lim == NULL)
+		return (dq_reply(q, id, 0, data, len));
+	dfl = &lim->dl_block;
+	n = dfl->dfl_nioctls;
+	xn = dfl->dfl_xfer_nioctls;
+	tlen = (n + xn) * sizeof(cmd) + sizeof(*dfl);
+	buf = malloc(len + tlen);
+	if (buf == NULL)
+		return (-1);
+	memcpy(buf, data, len);
+	rr = (struct dq_resolve_reply *)(void *)buf;
+	rr->drr_flags |= DQ_RR_F_LIMITS;
+	p = buf + len;
+	for (i = 0; i < n; i++, p += sizeof(cmd)) {
+		cmd = lim->dl_ioctls[i];
+		memcpy(p, &cmd, sizeof(cmd));
+	}
+	for (i = 0; i < xn; i++, p += sizeof(cmd)) {
+		cmd = lim->dl_xfer_ioctls[i];
+		memcpy(p, &cmd, sizeof(cmd));
+	}
+	memcpy(p, dfl, sizeof(*dfl));
+	ret = dq_reply(q, id, 0, buf, len + tlen);
+	error = errno;
+	free(buf);
+	errno = error;
+	return (ret);
+}
+
 int
 dq_reply_postop(int q, uint64_t id, const void *data, size_t len,
     const struct dq_postop_attr *pa)
@@ -1391,11 +1572,18 @@ dq_event_resolve_root(const struct dq_event *ev,
 int
 dq_reply_resolve_pass(int q, uint64_t id)
 {
+
+	return (dq_reply_resolve_pass_limits(q, id, NULL));
+}
+
+int
+dq_reply_resolve_pass_limits(int q, uint64_t id, const struct dq_limits *lim)
+{
 	struct dq_resolve_reply rr;
 
 	memset(&rr, 0, sizeof(rr));
 	rr.drr_kind = DQ_RESOLVE_PASS;
-	return (dq_reply(q, id, 0, &rr, sizeof(rr)));
+	return (dq_reply_lim(q, id, &rr, sizeof(rr), lim));
 }
 
 int
@@ -1412,6 +1600,14 @@ dq_reply_resolve_errno(int q, uint64_t id, int error)
 int
 dq_reply_resolve_swap(int q, uint64_t id, int fd, uint32_t flags)
 {
+
+	return (dq_reply_resolve_swap_limits(q, id, fd, flags, NULL));
+}
+
+int
+dq_reply_resolve_swap_limits(int q, uint64_t id, int fd, uint32_t flags,
+    const struct dq_limits *lim)
+{
 	struct {
 		struct dq_resolve_reply	rr;
 		struct dq_resolve_swap	rw;
@@ -1422,9 +1618,9 @@ dq_reply_resolve_swap(int q, uint64_t id, int fd, uint32_t flags)
 	r.rr.drr_kind = DQ_RESOLVE_SWAP;
 	r.rw.drw_fd = fd;
 	r.rw.drw_flags = flags;
-	ret = dq_reply(q, id, 0, &r, sizeof(r));
+	ret = dq_reply_lim(q, id, &r, sizeof(r), lim);
 	if (ret == -1 && errno == EBUSY)
-		ret = dq_reply(q, id, 0, &r, sizeof(r));
+		ret = dq_reply_lim(q, id, &r, sizeof(r), lim);
 	return (ret);
 }
 
@@ -1494,6 +1690,16 @@ dq_reply_resolve_fd(int q, uint64_t id, uint32_t kind, uint32_t flags,
     const struct dq_ident_file *ident, const struct dq_policy *pol,
     uint64_t *objectp, int32_t *reasonp)
 {
+
+	return (dq_reply_resolve_fd_limits(q, id, kind, flags, ident, pol,
+	    objectp, reasonp, NULL));
+}
+
+int
+dq_reply_resolve_fd_limits(int q, uint64_t id, uint32_t kind, uint32_t flags,
+    const struct dq_ident_file *ident, const struct dq_policy *pol,
+    uint64_t *objectp, int32_t *reasonp, const struct dq_limits *lim)
+{
 	struct {
 		struct dq_resolve_reply	rr;
 		struct dq_resolve_mint	rm;
@@ -1514,7 +1720,7 @@ dq_reply_resolve_fd(int q, uint64_t id, uint32_t kind, uint32_t flags,
 	r->rm.drm_policy = *pol;
 	r->rm.drm_objectp = objectp;
 	r->rm.drm_reasonp = reasonp;
-	ret = dq_reply(q, id, 0, r, sizeof(*r));
+	ret = dq_reply_lim(q, id, r, sizeof(*r), lim);
 	error = errno;
 	free(r);
 	errno = error;
@@ -1716,6 +1922,14 @@ dq_reply_resolve_fd_symlink(int q, uint64_t id,
 int
 dq_reply_resolve_real(int q, uint64_t id, const char *path)
 {
+
+	return (dq_reply_resolve_real_limits(q, id, path, NULL));
+}
+
+int
+dq_reply_resolve_real_limits(int q, uint64_t id, const char *path,
+    const struct dq_limits *lim)
+{
 	struct dq_resolve_reply *rr;
 	struct dq_resolve_target *rt;
 	size_t len, tlen;
@@ -1740,7 +1954,7 @@ dq_reply_resolve_real(int q, uint64_t id, const char *path)
 	rr->drr_kind = DQ_RESOLVE_REAL;
 	rt->drt_len = (uint32_t)tlen;
 	memcpy(rt->drt_target, path, tlen);
-	ret = dq_reply(q, id, 0, buf, len);
+	ret = dq_reply_lim(q, id, buf, len, lim);
 	error = errno;
 	free(buf);
 	errno = error;
@@ -1754,6 +1968,15 @@ dq_reply_resolve_real(int q, uint64_t id, const char *path)
 int
 dq_reply_resolve_realp(int q, uint64_t id, const struct dq_ident_file *ident,
     const char *realpath)
+{
+
+	return (dq_reply_resolve_realp_limits(q, id, ident, realpath, NULL));
+}
+
+int
+dq_reply_resolve_realp_limits(int q, uint64_t id,
+    const struct dq_ident_file *ident, const char *realpath,
+    const struct dq_limits *lim)
 {
 	struct dq_resolve_reply *rr;
 	struct dq_resolve_attr *ra;
@@ -1782,7 +2005,7 @@ dq_reply_resolve_realp(int q, uint64_t id, const struct dq_ident_file *ident,
 	ra->dra_ident = *ident;
 	rt->drt_len = (uint32_t)tlen;
 	memcpy(rt->drt_target, realpath, tlen);
-	ret = dq_reply(q, id, 0, buf, len);
+	ret = dq_reply_lim(q, id, buf, len, lim);
 	error = errno;
 	free(buf);
 	errno = error;

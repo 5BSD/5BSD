@@ -1276,42 +1276,6 @@ change_dir(struct vnode *vp, struct thread *td)
 	return (VOP_ACCESS(vp, VEXEC, td->td_ucred, td));
 }
 
-static __inline void
-flags_to_rights(int flags, cap_rights_t *rightsp)
-{
-	if (flags & O_EXEC) {
-		cap_rights_set_one(rightsp, CAP_FEXECVE);
-		if (flags & O_PATH)
-			return;
-	} else {
-		switch ((flags & O_ACCMODE)) {
-		case O_RDONLY:
-			cap_rights_set_one(rightsp, CAP_READ);
-			break;
-		case O_RDWR:
-			cap_rights_set_one(rightsp, CAP_READ);
-			/* FALLTHROUGH */
-		case O_WRONLY:
-			cap_rights_set_one(rightsp, CAP_WRITE);
-			if (!(flags & (O_APPEND | O_TRUNC)))
-				cap_rights_set_one(rightsp, CAP_SEEK);
-			break;
-		}
-	}
-
-	if (flags & O_CREAT)
-		cap_rights_set_one(rightsp, CAP_CREATE);
-
-	if (flags & O_TRUNC)
-		cap_rights_set_one(rightsp, CAP_FTRUNCATE);
-
-	if (flags & (O_SYNC | O_FSYNC | O_DSYNC))
-		cap_rights_set_one(rightsp, CAP_FSYNC);
-
-	if (flags & (O_EXLOCK | O_SHLOCK))
-		cap_rights_set_one(rightsp, CAP_FLOCK);
-}
-
 /*
  * Check permissions, allocate an open file structure, and call the device
  * open routine if any.
@@ -1424,7 +1388,10 @@ openatfp_dqimpl(struct thread *td, int dirfd, const char *path,
 	struct filecaps *fcaps;
 	struct nameidata nd;
 	cap_rights_t rights;
+	const struct fdlimits *lim;
+	struct filecaps xcaps;
 	int cmode, error, indx;
+	bool clipped;
 
 	indx = -1;
 	p = td->td_proc;
@@ -1479,8 +1446,9 @@ openatfp_dqimpl(struct thread *td, int dirfd, const char *path,
 		    (error == ENODEV || error == ENXIO) &&
 		    td->td_dupfd >= 0) {
 			MPASS(fpp == NULL);
-			error = dupfdopen(td, fdp, td->td_dupfd, flags, error,
-			    &indx);
+			/* An answer block limits the copy (dq(4)). */
+			error = dupfdopen_limits(td, fdp, td->td_dupfd, flags,
+			    error, &indx, dqres_open_limits(td));
 			if (error == 0)
 				goto success;
 		}
@@ -1520,6 +1488,32 @@ success:
 			flags |= O_RESOLVE_BENEATH;
 		else
 			flags &= ~O_RESOLVE_BENEATH;
+		/*
+		 * An attached program's open answered with a block (dq(4)):
+		 * the entry is the tighter of this open's and the block's,
+		 * written once with its states.
+		 */
+		lim = dqres_open_limits(td);
+		if (__predict_false(lim != NULL)) {
+			if (fcaps == NULL) {
+				filecaps_free(&nd.ni_filecaps);
+				filecaps_fill(&nd.ni_filecaps);
+				fcaps = &nd.ni_filecaps;
+			}
+			filecaps_fill(&xcaps);
+			clipped = fdlimits_apply(lim, fcaps, &nd.ni_fdprop,
+			    &xcaps);
+			rights = fcaps->fc_rights;
+			error = finstall_refed_gate_xcaps(td, fp, &indx, flags,
+			    fcaps, &nd.ni_fdprop, &xcaps, NULL);
+			if (error != 0) {
+				filecaps_free(&xcaps);
+				goto bad;
+			}
+			dqres_limits_note(td, indx, &rights, &nd.ni_fdprop,
+			    clipped);
+			goto installed;
+		}
 		/* An O_EMPTY_PATH reopen keeps the entry's states (ni_fdprop). */
 		error = finstall_refed_prop(td, fp, &indx, flags, fcaps,
 		    &nd.ni_fdprop);
@@ -1532,6 +1526,7 @@ success:
 		falloc_abort(td, fp);
 	}
 
+installed:
 	td->td_retval[0] = indx;
 	return (0);
 bad:
@@ -1864,8 +1859,8 @@ openatfp(struct thread *td, int dirfd, const char *path,
 	 * holds and through the queue's gate (dqres_install): it is not
 	 * offered to a caller that takes the file itself.
 	 */
-	dq_intent_enter_served(td, &dqi, DQ_ROP_OPEN, DQI_USER,
-	    DQ_RACCEPT(DQ_RESOLVE_FD) |
+	dq_intent_enter_served(td, &dqi, DQ_ROP_OPEN, DQI_USER |
+	    (fpp != NULL ? DQI_NOINSTALL : 0), DQ_RACCEPT(DQ_RESOLVE_FD) |
 	    (fpp == NULL ? DQ_RACCEPT(DQ_RESOLVE_SWAP) : 0));
 	dqi.di_cmode = ((mode & ~td->td_proc->p_pd->pd_cmask) & ALLPERMS) &
 	    ~S_ISTXT;

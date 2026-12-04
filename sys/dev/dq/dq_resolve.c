@@ -49,6 +49,9 @@ struct dqres_binding {
 	struct dq_queue		*db_queue;	/* held */
 };
 
+static void	dq_resolve_answer_release(struct thread *td,
+	    struct dqres_answer *ans);
+
 static void
 dq_binding_hold(struct dqres_binding *b)
 {
@@ -109,6 +112,32 @@ static COUNTER_U64_DEFINE_EARLY(dq_gstat_resolve_unmarked);
 SYSCTL_COUNTER_U64(_kern_dq_stats, OID_AUTO, resolve_unmarked, CTLFLAG_RD,
     &dq_gstat_resolve_unmarked,
     "Kernel-space lookups by attached threads outside any intent or region");
+
+/*
+ * Answer blocks (design dq-jail-scope-and-capmode Part C, BR-D5): the
+ * descriptors installed under one, and those whose block asked for more
+ * than the kernel installs (clipped, never refused).
+ */
+MALLOC_DECLARE(M_FILECAPS);
+SDT_PROBE_DEFINE(dq, , , limits__clipped);
+static COUNTER_U64_DEFINE_EARLY(dq_limits_applied);
+SYSCTL_COUNTER_U64(_kern_dq, OID_AUTO, limits_applied, CTLFLAG_RD,
+    &dq_limits_applied, "Descriptors installed under an answer block");
+static COUNTER_U64_DEFINE_EARLY(dq_limits_clipped);
+SYSCTL_COUNTER_U64(_kern_dq, OID_AUTO, limits_clipped, CTLFLAG_RD,
+    &dq_limits_clipped,
+    "Answer blocks that asked for more than the kernel installs");
+
+static void
+dq_limits_count(bool clipped)
+{
+
+	counter_u64_add(dq_limits_applied, 1);
+	if (clipped) {
+		counter_u64_add(dq_limits_clipped, 1);
+		SDT_PROBE0(dq, , , limits__clipped);
+	}
+}
 
 static void
 dq_binding_unmarked(struct dqres_binding *b)
@@ -210,11 +239,13 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	struct dq_object *robj;
 	struct fdswap rswap;
 	sbintime_t deadline;
-	size_t bodylen, strlen_;
+	struct dq_fd_limits dfl;
+	struct fdlimits fl;
+	size_t body, bodylen, strlen_;
 	char *p;
 	uint32_t qflags;
 	int error, rerror, ms;
-	bool catching, dead, mutates;
+	bool catching, dead, limits, mutates;
 
 	bzero(ans, sizeof(*ans));
 	q = b->db_queue;
@@ -260,6 +291,10 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	rb->drs_dev = rq->rq_dev;
 	rb->drs_op = rq->rq_op;
 	rb->drs_rflags = rq->rq_rflags;
+	/* An open whose file is not installed takes no answer block. */
+	if (td->td_dqintent != NULL &&
+	    (td->td_dqintent->di_flags & DQI_NOINSTALL) != 0)
+		rb->drs_rflags |= DQ_RF_NOINSTALL;
 	rb->drs_start_kind = rq->rq_start_kind;
 	rb->drs_start = rq->rq_start;
 	rb->drs_start2_kind = rq->rq_start2_kind;
@@ -422,6 +457,23 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 		break;
 	default:
 		break;
+	}
+	/*
+	 * An answer block (Part C) tightens the open's intent; an intent
+	 * that cannot take it (dqres_limits_add) fails the answer closed.
+	 */
+	if (dq_resolve_trailer(reply->dd_bytes, reply->dd_len, &body, &dfl,
+	    &limits) == 0 && limits) {
+		dq_fd_limits_build(&dfl, reply->dd_bytes + body, &fl);
+		error = dqres_limits_add(td, &fl);
+		if (error != 0) {
+			dq_reply_free(reply);
+			dq_resolve_answer_release(td, ans);
+			free(ans->da_ident, M_TEMP);
+			free(ans->da_target, M_TEMP);
+			bzero(ans, sizeof(*ans));
+			return (error);
+		}
 	}
 	/* rr points into reply: only ans is read from here on. */
 	dq_reply_free(reply);
@@ -625,6 +677,7 @@ static const struct dqres_ops dq_resolve_ops = {
 	.dro_binding_dead = dq_binding_dead,
 	.dro_jail_post = dq_binding_jail_post,
 	.dro_note = dq_binding_note,
+	.dro_limits_count = dq_limits_count,
 };
 
 void
@@ -758,12 +811,218 @@ dq_resolve_target_validate(const struct dq_resolve_target *rt, size_t avail,
 	return (0);
 }
 
+/* A rights part of the block: valid when set, all zero when not. */
+static bool
+dq_fdl_rights_ok(bool set, const cap_rights_t *r)
+{
+	static const cap_rights_t zero;
+
+	return (set ? cap_rights_is_valid(r) :
+	    memcmp(r, &zero, sizeof(zero)) == 0);
+}
+
+/* A state part of the block: a state of its kind, or 0 when not set. */
+static bool
+dq_fdl_state_ok(bool set, int kind, uint8_t v)
+{
+
+	return (set ? cap_state_rank(kind, v) >= 0 : v == 0);
+}
+
+/* A count part: at most DQ_FDL_IOCTLS_MAX when set, 0 when not. */
+static bool
+dq_fdl_count_ok(bool set, uint32_t n)
+{
+
+	return (set ? n <= DQ_FDL_IOCTLS_MAX : n == 0);
+}
+
+/*
+ * The answer block of a RESOLVE reply (DQ_RR_F_LIMITS), what does not
+ * depend on the event: the reply's flags, the trailer's layout and every
+ * part and value of the block.  *bodyp is the reply without the trailer
+ * (the whole reply without the flag); with the flag *hasp is set, *dfl is
+ * a copy of the block, and the commands start at *bodyp.  The block is
+ * copied, not cast: the reply's bytes need not be aligned.
+ */
+int
+dq_resolve_trailer(const void *buf, size_t len, size_t *bodyp,
+    struct dq_fd_limits *dfl, bool *hasp)
+{
+	const struct dq_resolve_reply *rr = buf;
+	size_t i, n, tlen;
+	uint64_t cmd;
+	uint32_t f;
+
+	*hasp = false;
+	*bodyp = len;
+	if (len < sizeof(*rr) || (rr->drr_flags & ~DQ_RR_F_VALID) != 0)
+		return (EINVAL);
+	if ((rr->drr_flags & DQ_RR_F_LIMITS) == 0)
+		return (0);
+	if (len < sizeof(*rr) + sizeof(*dfl))
+		return (EINVAL);
+	memcpy(dfl, (const char *)buf + len - sizeof(*dfl), sizeof(*dfl));
+	f = dfl->dfl_flags;
+	if ((f & ~DQ_FDL_VALID) != 0 ||
+	    dfl->dfl_rights_version != CAP_RIGHTS_VERSION ||
+	    dfl->dfl_pad0 != 0 || dfl->dfl_spare != 0 ||
+	    !dq_fdl_rights_ok((f & DQ_FDL_RIGHTS) != 0, &dfl->dfl_rights) ||
+	    !dq_fdl_rights_ok((f & DQ_FDL_XFER_RIGHTS) != 0,
+	    &dfl->dfl_xfer_rights) ||
+	    (dfl->dfl_fcntls & ~((f & DQ_FDL_FCNTLS) != 0 ?
+	    CAP_FCNTL_ALL : 0)) != 0 ||
+	    (dfl->dfl_xfer_fcntls & ~((f & DQ_FDL_XFER_FCNTLS) != 0 ?
+	    CAP_FCNTL_ALL : 0)) != 0 ||
+	    !dq_fdl_count_ok((f & DQ_FDL_IOCTLS) != 0, dfl->dfl_nioctls) ||
+	    !dq_fdl_count_ok((f & DQ_FDL_XFER_IOCTLS) != 0,
+	    dfl->dfl_xfer_nioctls) ||
+	    !dq_fdl_state_ok((f & DQ_FDL_XFER) != 0, CAP_STATE_XFER,
+	    dfl->dfl_xfer_state) ||
+	    !dq_fdl_state_ok((f & DQ_FDL_CLOEXEC) != 0, CAP_STATE_CLOEXEC,
+	    dfl->dfl_cloexec_state) ||
+	    !dq_fdl_state_ok((f & DQ_FDL_CLOFORK) != 0, CAP_STATE_CLOFORK,
+	    dfl->dfl_clofork_state))
+		return (EINVAL);
+	n = (size_t)dfl->dfl_nioctls + dfl->dfl_xfer_nioctls;
+	tlen = sizeof(*dfl) + n * sizeof(cmd);
+	if (len < sizeof(*rr) + tlen)
+		return (EINVAL);
+	*bodyp = len - tlen;
+	for (i = 0; i < n; i++) {
+		memcpy(&cmd, (const char *)buf + *bodyp + i * sizeof(cmd),
+		    sizeof(cmd));
+		if ((uint64_t)(u_long)cmd != cmd)
+			return (EINVAL);
+	}
+	*hasp = true;
+	return (0);
+}
+
+/*
+ * The block against the event: only an open that installs a descriptor
+ * (not DQ_RF_NOINSTALL) answered PASS, FD, REAL, REALP or SWAP, and, with
+ * DQ_FDL_RIGHTS, rights that cover the open's own flags (BR-D4, review 1
+ * H4): an open's effects (O_CREAT, O_TRUNC, a write open) happen before
+ * the install, so a block that could not stand for them is refused before
+ * the open acts, as Capsicum refuses such an openat before vn_open.
+ */
+static int
+dq_resolve_limits_admit(uint32_t op, uint32_t mode, uint32_t rflags,
+    uint32_t kind, const struct dq_fd_limits *dfl)
+{
+	cap_rights_t need;
+
+	if (op != DQ_ROP_OPEN || (rflags & DQ_RF_NOINSTALL) != 0)
+		return (EINVAL);
+	switch (kind) {
+	case DQ_RESOLVE_PASS:
+	case DQ_RESOLVE_FD:
+	case DQ_RESOLVE_REAL:
+	case DQ_RESOLVE_REALP:
+	case DQ_RESOLVE_SWAP:
+		break;
+	default:
+		return (EINVAL);
+	}
+	if ((dfl->dfl_flags & DQ_FDL_RIGHTS) != 0) {
+		cap_rights_init_zero(&need);
+		flags_to_rights((int)mode, &need);
+		if (!cap_rights_contains(&dfl->dfl_rights, &need))
+			return (EINVAL);
+	}
+	return (0);
+}
+
+/* n commands of a trailer (uint64_t, unaligned) as an M_FILECAPS list. */
+static void
+dq_fdl_ioctls(struct filecaps *fc, const char *cmds, size_t n)
+{
+	uint64_t cmd;
+	size_t i;
+
+	fc->fc_nioctls = n;
+	fc->fc_ioctls = NULL;
+	if (n == 0)
+		return;
+	fc->fc_ioctls = mallocarray(n, sizeof(u_long), M_FILECAPS, M_WAITOK);
+	for (i = 0; i < n; i++) {
+		memcpy(&cmd, cmds + i * sizeof(cmd), sizeof(cmd));
+		fc->fc_ioctls[i] = (u_long)cmd;
+	}
+}
+
+/* Rights without CAP_FCNTL or CAP_IOCTL limit nothing further. */
+static void
+dq_fdl_normalize(struct filecaps *fc)
+{
+
+	if (!cap_rights_is_set(&fc->fc_rights, CAP_FCNTL))
+		fc->fc_fcntls = 0;
+	if (!cap_rights_is_set(&fc->fc_rights, CAP_IOCTL)) {
+		free(fc->fc_ioctls, M_FILECAPS);
+		fc->fc_ioctls = NULL;
+		fc->fc_nioctls = 0;
+	}
+}
+
+/*
+ * A validated block (dq_resolve_trailer, or a standing rule's) as the
+ * kernel's ceiling: a part left out allows everything.  cmds are the
+ * block's commands, the descriptor's list and then the transfer
+ * ceiling's.
+ */
+void
+dq_fd_limits_build(const struct dq_fd_limits *dfl, const void *cmds,
+    struct fdlimits *fl)
+{
+	uint32_t f;
+
+	fdlimits_init(fl);
+	f = dfl->dfl_flags;
+	if ((f & DQ_FDL_RIGHTS) != 0)
+		fl->fl_caps.fc_rights = dfl->dfl_rights;
+	if ((f & DQ_FDL_FCNTLS) != 0)
+		fl->fl_caps.fc_fcntls = dfl->dfl_fcntls;
+	if ((f & DQ_FDL_IOCTLS) != 0)
+		dq_fdl_ioctls(&fl->fl_caps, cmds, dfl->dfl_nioctls);
+	if ((f & (DQ_FDL_RIGHTS | DQ_FDL_FCNTLS | DQ_FDL_IOCTLS)) != 0)
+		fl->fl_set |= FDL_CAPS;
+	if ((f & DQ_FDL_XFER_RIGHTS) != 0)
+		fl->fl_xcaps.fc_rights = dfl->dfl_xfer_rights;
+	if ((f & DQ_FDL_XFER_FCNTLS) != 0)
+		fl->fl_xcaps.fc_fcntls = dfl->dfl_xfer_fcntls;
+	if ((f & DQ_FDL_XFER_IOCTLS) != 0)
+		dq_fdl_ioctls(&fl->fl_xcaps, (const char *)cmds +
+		    (size_t)dfl->dfl_nioctls * sizeof(uint64_t),
+		    dfl->dfl_xfer_nioctls);
+	if ((f & (DQ_FDL_XFER_RIGHTS | DQ_FDL_XFER_FCNTLS |
+	    DQ_FDL_XFER_IOCTLS)) != 0)
+		fl->fl_set |= FDL_XCAPS;
+	dq_fdl_normalize(&fl->fl_caps);
+	dq_fdl_normalize(&fl->fl_xcaps);
+	if ((f & DQ_FDL_XFER) != 0) {
+		fl->fl_prop.fip_xfer_state = dfl->dfl_xfer_state;
+		fl->fl_set |= FDL_XFER;
+	}
+	if ((f & DQ_FDL_CLOEXEC) != 0) {
+		fl->fl_prop.fip_cloexec_state = dfl->dfl_cloexec_state;
+		fl->fl_set |= FDL_CLOEXEC;
+	}
+	if ((f & DQ_FDL_CLOFORK) != 0) {
+		fl->fl_prop.fip_clofork_state = dfl->dfl_clofork_state;
+		fl->fl_set |= FDL_CLOFORK;
+	}
+}
+
 /*
  * The reply body of a RESOLVE (D128, D158): an errno carries none;
  * otherwise a struct dq_resolve_reply of a kind the event accepts
  * (drs_accept) with exactly that kind's payload.  Anything else is EINVAL
  * to the controller and the event stays in flight.  An FD answer's mint
- * was validated before the lock (dq_resolve_mint_prepare).
+ * was validated before the lock (dq_resolve_mint_prepare).  An answer
+ * block (DQ_RR_F_LIMITS) is checked first, then removed: each kind's
+ * payload is checked as without one.
  */
 int
 dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
@@ -774,16 +1033,21 @@ dq_resolve_reply_validate(struct dq_queue *q, const struct dq_event_k *ev,
 	const struct dq_resolve_attr *ra;
 	const struct dq_resolve_target *rt;
 	const struct dq_resolve_mint *rm;
+	struct dq_fd_limits dfl;
 	int reason;
+	bool limits;
 
 	if (rerrno != 0)
 		return (len == 0 ? 0 : EINVAL);
-	if (len < sizeof(*rr))
+	if (dq_resolve_trailer(buf, len, &len, &dfl, &limits) != 0)
 		return (EINVAL);
 	rb = dq_resolve_ev_body(ev);
 	rr = buf;
-	if (rr->drr_pad0 != 0 || rr->drr_kind >= 32 ||
+	if (rr->drr_kind >= 32 ||
 	    (rb->drs_accept & DQ_RACCEPT(rr->drr_kind)) == 0)
+		return (EINVAL);
+	if (limits && dq_resolve_limits_admit(rb->drs_op, rb->drs_mode,
+	    rb->drs_rflags, rr->drr_kind, &dfl) != 0)
 		return (EINVAL);
 	len -= sizeof(*rr);
 	switch (rr->drr_kind) {
@@ -914,9 +1178,10 @@ dq_resolve_mint_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	const struct dq_resolve_target *rt;
 	uint64_t oid;
 	uint32_t rop, mode, rflags;
-	size_t extra;
+	struct dq_fd_limits dfl;
+	size_t body, extra;
 	int error, reason;
-	bool noentry;
+	bool limits, noentry;
 
 	*robjp = NULL;
 	*objectpp = NULL;
@@ -941,11 +1206,14 @@ dq_resolve_mint_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	rflags = rb->drs_rflags;
 	noentry = dq_resolve_names_no_entry(rb);
 	DQ_UNLOCK(q);
-	if (dd->dd_len < sizeof(struct dq_resolve_reply) + sizeof(*rm))
+	if (dq_resolve_trailer(dd->dd_bytes, dd->dd_len, &body, &dfl,
+	    &limits) != 0)
+		return (EINVAL);
+	if (body < sizeof(struct dq_resolve_reply) + sizeof(*rm))
 		return (EINVAL);
 	rm = (struct dq_resolve_mint *)(dd->dd_bytes +
 	    sizeof(struct dq_resolve_reply));
-	extra = dd->dd_len - sizeof(struct dq_resolve_reply) - sizeof(*rm);
+	extra = body - sizeof(struct dq_resolve_reply) - sizeof(*rm);
 	/*
 	 * FILE (iii-a), DIR and SYMLINK (iii-b, D168).  A SYMLINK carries its
 	 * target after the mint, its size the target's length, and answers
@@ -1076,8 +1344,10 @@ dq_resolve_swap_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	const struct dq_resolve_body *rb;
 	struct dq_event_k key, *ev;
 	struct dq_swap_req sr;
+	struct dq_fd_limits dfl;
+	size_t body;
 	int error, fd, flags, mode;
-	bool plain;
+	bool limits, plain;
 
 	bzero(sw, sizeof(*sw));
 	key.ev_hdr.de_id = id;
@@ -1096,9 +1366,15 @@ dq_resolve_swap_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	sr.mode = mode;
 	sr.rflags = rb->drs_rflags;
 	DQ_UNLOCK(q);
-	/* Everything dq_resolve_reply_validate refuses, before the take. */
-	if (dd->dd_len != sizeof(struct dq_resolve_reply) + sizeof(*rw) ||
-	    ((const struct dq_resolve_reply *)dd->dd_bytes)->drr_pad0 != 0) {
+	/*
+	 * Everything dq_resolve_reply_validate refuses, before the take: an
+	 * answer block's form and its fit to the open as well.
+	 */
+	if (dq_resolve_trailer(dd->dd_bytes, dd->dd_len, &body, &dfl,
+	    &limits) != 0 ||
+	    body != sizeof(struct dq_resolve_reply) + sizeof(*rw) ||
+	    (limits && dq_resolve_limits_admit(DQ_ROP_OPEN, (uint32_t)mode,
+	    sr.rflags, DQ_RESOLVE_SWAP, &dfl) != 0)) {
 		error = EINVAL;
 		goto refused;
 	}

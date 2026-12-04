@@ -601,6 +601,46 @@ extern bool trap_enotcap;
 int	cap_state_rank(int kind, int state);
 int	cap_state_tighter(int kind, int a, int b);
 
+/*
+ * The rights an open(2) with these flags needs of its start directory, and
+ * that an entry must hold to stand for such an open (dq(4)'s answer block).
+ */
+static __inline void
+flags_to_rights(int flags, cap_rights_t *rightsp)
+{
+	if (flags & O_EXEC) {
+		cap_rights_set_one(rightsp, CAP_FEXECVE);
+		if (flags & O_PATH)
+			return;
+	} else {
+		switch ((flags & O_ACCMODE)) {
+		case O_RDONLY:
+			cap_rights_set_one(rightsp, CAP_READ);
+			break;
+		case O_RDWR:
+			cap_rights_set_one(rightsp, CAP_READ);
+			/* FALLTHROUGH */
+		case O_WRONLY:
+			cap_rights_set_one(rightsp, CAP_WRITE);
+			if (!(flags & (O_APPEND | O_TRUNC)))
+				cap_rights_set_one(rightsp, CAP_SEEK);
+			break;
+		}
+	}
+
+	if (flags & O_CREAT)
+		cap_rights_set_one(rightsp, CAP_CREATE);
+
+	if (flags & O_TRUNC)
+		cap_rights_set_one(rightsp, CAP_FTRUNCATE);
+
+	if (flags & (O_SYNC | O_FSYNC | O_DSYNC))
+		cap_rights_set_one(rightsp, CAP_FSYNC);
+
+	if (flags & (O_EXLOCK | O_SHLOCK))
+		cap_rights_set_one(rightsp, CAP_FLOCK);
+}
+
 #else /* !_KERNEL */
 
 __BEGIN_DECLS

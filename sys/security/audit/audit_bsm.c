@@ -2092,6 +2092,12 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		tok = au_to_arg64(0, "dq_object", ar->ar_arg_dqobj);
 		kau_write(rec, tok);
 	}
+	if (ARG_IS_VALID(kar, ARG_DQLIMITS)) {
+		tok = au_to_rights(&ar->ar_arg_rights);
+		kau_write(rec, tok);
+		tok = au_to_arg32(0, "dq states", ar->ar_arg_dqstates);
+		kau_write(rec, tok);
+	}
 
 	if (jail_tok != NULL)
 		kau_write(rec, jail_tok);
