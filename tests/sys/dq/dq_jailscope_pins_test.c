@@ -828,14 +828,16 @@ ATF_TC_BODY(s0_j10_no_dq_parameter, tc)
 /*
  * S0-J11 (review 1 H1): a jail whose creation fails in a module's
  * PR_METHOD_SET (jailmeta: a "meta" value without its NUL, EINVAL) ran
- * PR_METHOD_CREATE, never reaches PR_METHOD_REMOVE (prison_deref drops
- * PD_KILL for a prison that is not alive), and is freed (osd_jail_exit).
- * So the only release point every prison reaches is the OSD destructor.
+ * PR_METHOD_CREATE and is freed (osd_jail_exit).  On dev it never reached
+ * PR_METHOD_REMOVE (prison_deref dropped PD_KILL for a prison that is not
+ * alive, which also leaked a persistent one, S0-J15); since the prison_deref
+ * fix it is killed like any jail and reaches PR_METHOD_REMOVE once.  The
+ * OSD destructor stays the one release point every prison reaches.
  */
-JS_TC(s0_j11_failed_create_skips_remove, "S0-J11: a jail creation that "
-    "fails in PR_METHOD_SET ran PR_METHOD_CREATE, never PR_METHOD_REMOVE, "
-    "and its prison is freed")
-ATF_TC_BODY(s0_j11_failed_create_skips_remove, tc)
+JS_TC(s0_j11_failed_create_reaches_remove, "S0-J11 (changed by the "
+    "prison_deref fix): a jail creation that fails in PR_METHOD_SET ran "
+    "PR_METHOD_CREATE, then PR_METHOD_REMOVE once, and its prison is freed")
+ATF_TC_BODY(s0_j11_failed_create_reaches_remove, tc)
 {
 	char cmd[1024], helper[PATH_MAX], out[4096];
 	int creates, removes, exits, err;
@@ -862,7 +864,7 @@ ATF_TC_BODY(s0_j11_failed_create_skips_remove, tc)
 	    sscanf(strstr(out, "COUNTS "), "COUNTS %d %d %d", &creates,
 	    &removes, &exits) == 3, "no counts:\n%s", out);
 	ATF_CHECK_EQ_MSG(1, creates, "PR_METHOD_CREATE calls:\n%s", out);
-	ATF_CHECK_EQ_MSG(0, removes, "PR_METHOD_REMOVE calls:\n%s", out);
+	ATF_CHECK_EQ_MSG(1, removes, "PR_METHOD_REMOVE calls:\n%s", out);
 	ATF_CHECK_EQ_MSG(1, exits, "osd_jail_exit calls:\n%s", out);
 	ATF_CHECK_EQ(-1, jail_getid("dqjs_j11"));
 }
@@ -1106,7 +1108,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, s0_j8_fork_inherits);
 	ATF_TP_ADD_TC(tp, s0_j9_create_attach_eperm);
 	ATF_TP_ADD_TC(tp, s0_j10_no_dq_parameter);
-	ATF_TP_ADD_TC(tp, s0_j11_failed_create_skips_remove);
+	ATF_TP_ADD_TC(tp, s0_j11_failed_create_reaches_remove);
 	ATF_TP_ADD_TC(tp, s0_j12_dying_child_listed);
 	ATF_TP_ADD_TC(tp, s0_j13_note_exit_before_uref);
 	ATF_TP_ADD_TC(tp, s0_j14_privilege_mechanisms);

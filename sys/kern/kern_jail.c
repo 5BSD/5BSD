@@ -3787,8 +3787,14 @@ prison_deref(struct prison *pr, int flags)
 			/* Kill the prison and its descendents. */
 			KASSERT(pr != &prison0,
 			    ("prison_deref trying to kill prison0"));
-			if (!prison_isalive(pr)) {
-				/* Silently ignore already-dying prisons. */
+			/*
+			 * Silently ignore already-dying prisons.  A prison
+			 * whose creation failed was never alive (it is still
+			 * PRISON_STATE_INVALID): kill it, so that the persist
+			 * references kern_jail_set took are dropped and it is
+			 * freed, as prison_deref_kill() expects.
+			 */
+			if (pr->pr_state == PRISON_STATE_DYING) {
 				flags &= ~PD_KILL;
 			} else {
 				if (!(flags & PD_DEREF)) {
