@@ -152,6 +152,15 @@ struct dq_islot {
 	char		*ds_real;	/* a REAL answer (M_TEMP): a restart,
 					   or a carried slot's own lookup,
 					   applies it without waiting (D167) */
+	struct dq_ident_file *ds_rstart; /* a REALP answer (K2a, M_TEMP): the
+					   served start's presented identity,
+					   which every link the real walk
+					   meets is checked against (D165);
+					   set, ds_real is REALP's real path
+					   and ds_rflags the lookup's */
+	int		 ds_rlcf;	/* REALP: its NI_LCF_KTR_FLAGS */
+	bool		 ds_rdirfd;	/* REALP: the start was a descriptor */
+	bool		 ds_rcapdotdot;	/* REALP: vfs.lookup_cap_dotdot then */
 	char		*ds_bytes;	/* M_TEMP copy of the path consulted */
 	size_t		 ds_len;
 	uint8_t		 ds_state;

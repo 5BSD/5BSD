@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 30, 2026
+.Dd December 4, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -1119,6 +1119,9 @@ Its only timeout is the deadline.
 A deadline of 0 is then a hard mount: only the answer,
 .Dv SIGKILL
 or an exit ends the wait.
+A queue's lookups have no deadline when the queue has
+.Dv DQ_QF_NODEADLINE
+.Pq Sx Attachment and resolution .
 .It interruptible
 An object minted or set with
 .Dv DQ_PF_INTR
@@ -1742,8 +1745,11 @@ and clear
 for an unknown bit, overlapping masks or a nonzero
 .Va dqf_pad0 .
 .Dv DQ_QF_INTR :
-the attached processes' own lookups end on a signal
-.Pq Sx Waiting, deadlines and interruption .
+the attached processes' own lookups end on a signal.
+.Dv DQ_QF_NODEADLINE :
+those lookups wait with no deadline instead of
+.Va kern.dq.default_deadline_ms
+.Pq Sx Waiting, deadlines and interruption , Sx Attachment and resolution .
 .It Dv DQ_IOC_PUSH Vt "struct dq_push_args"
 With
 .Va dp_op
@@ -3453,10 +3459,18 @@ refused creates nothing.
 .Pp
 .Sy Waiting .
 A class 1 consultation waits with
-.Va kern.dq.default_deadline_ms ;
-classes 2 and 3 at most
+.Va kern.dq.default_deadline_ms ,
+or with no deadline on a queue with
+.Dv DQ_QF_NODEADLINE
+(an NFS hard mount: only the answer,
+.Dv SIGKILL ,
+the process's exit, the queue's death and, with
+.Dv DQ_QF_INTR ,
+a caught signal end it);
+classes 2 and 3, and a class 1 consultation made while the kernel holds a
+lock, at most
 .Va kern.dq.kernel_deadline_ms ,
-never without bound.
+never without bound, whatever the queue's flags.
 A missed deadline fails the lookup with
 .Er EIO
 and posts
@@ -3721,6 +3735,20 @@ holding an absolute, normalized real path, at most 1040 bytes: the name
 is that path, and the lookup continues there from the real root
 (stage 1c-iii-b,
 .Sx Served directories and starts ) .
+.It Dv DQ_RESOLVE_REALP
+The reply, a
+.Vt struct dq_resolve_attr
+holding the result's presented identity (its
+.Va di_path
+is the name in the presented tree; checked as for
+.Dv DQ_RESOLVE_ATTR )
+and a
+.Vt struct dq_resolve_target
+holding the real path, as for
+.Dv DQ_RESOLVE_REAL :
+.Dv DQ_RESOLVE_REAL
+for a restricted lookup from a served directory
+.Pq Sx Served directories and starts .
 .It Dv DQ_RESOLVE_SWAP
 40 bytes in all: the reply and a
 .Vt struct dq_resolve_swap
@@ -4828,7 +4856,10 @@ names), never under capability mode,
 .Dv NOSYMLINKS ,
 .Dv NOMAGICLINKS ,
 .Dv NOXDEV ,
-or for an empty path.
+or for an empty path
+(a restricted lookup from a served directory takes
+.Dv DQ_RESOLVE_REALP
+instead, below).
 Each rewrite counts as one step toward
 .Dv MAXSYMLINKS
 .Pq Er ELOOP ,
@@ -4837,6 +4868,138 @@ A restart of the same lookup applies the same answer without a new
 event.
 The audit record holds the rewritten path.
 The result is a real vnode, with every vnode check.
+.Pp
+.Sy REALP .
+.Dv DQ_RESOLVE_REALP
+is
+.Dv DQ_RESOLVE_REAL
+for the lookups it is withheld from: from a served directory (a
+descriptor, the working directory), the first path of a user-origin
+lookup of any operation except
+.Xr rename 2
+and
+.Xr link 2 ,
+not an
+.Dv O_NAMEDATTR
+open nor an empty path, under capability mode, a limited or
+.Dv FD_RESOLVE_BENEATH
+descriptor,
+.Dv O_RESOLVE_BENEATH ,
+or the Linux
+.Fn openat2
+flags
+.Dv RESOLVE_IN_ROOT
+.Pq Dv DQ_RF_RINROOT ,
+.Dv RESOLVE_NO_XDEV
+.Pq Dv DQ_RF_NOXDEV ,
+.Dv RESOLVE_NO_SYMLINKS
+and
+.Dv RESOLVE_NO_MAGICLINKS .
+The answer carries the result's presented identity and its real path.
+The kernel first checks the presented identity as above, before anything
+real is walked: its
+.Va di_path
+must be at or under the start's presented path
+.Pq Er ENOTCAPABLE
+and under the served root, and under
+.Dv NOXDEV
+its
+.Va di_dev
+and
+.Va ds_fsid
+must be the start's
+.Pq Er EXDEV .
+The identity serves only these checks: its link count and type are not
+checked against the operation, and it is not entered in the queue's
+identity index (it states nothing about a served object).
+It then continues from the real path as for
+.Dv DQ_RESOLVE_REAL ,
+with the program's credential, no longer confined to the start's subtree
+and free to cross mounts.
+.Sy The kernel never checks the real path against the start :
+it cannot relate a real path to a presented one, so the containment of
+the real walk is the controller's mapping, and a controller that answers a
+real path outside what the view presents under the start makes the
+program open it, with the program's own credential, whatever its
+capability mode.
+That trust is bounded by who can be a controller: opening the device needs
+.Dv PRIV_DRIVER
+(no jailed root), and attaching a process needs
+.Fn p_candebug
+over it, which already lets the controller do anything the program can.
+Refusing symbolic and kernel-generated links
+.Pq Dv NOSYMLINKS , NOMAGICLINKS
+still applies, as it does not depend on the start.
+The result is installed as a real
+.Xr openat 2
+from the start installs it: with the start descriptor's rights, fcntl
+and ioctl limits when it was limited or in capability mode, and with
+.Dv O_RESOLVE_BENEATH
+inherited from an
+.Dv FD_RESOLVE_BENEATH
+start.
+A path stat, access or open of the same name therefore reaches the same
+real file
+.Pq Xr fstatat 2 No agrees with Xr fstat 2 .
+The name is resolved again by path, not from the start's vnode: a
+process outside the restriction that renames the start away and another
+directory into its place between the answer and the walk can make the
+result lie under the start's name but not under the start itself.
+A restricted process cannot do this alone.
+Every symbolic link the real walk meets is posted again with
+.Dv DQ_RF_SYMLINK_RESTART ,
+.Dv DQ_RF_RESTRICTED_RESTART ,
+the original restrictions in
+.Va drs_rflags
+and the original start
+.Pq Dv DQ_START_SERVED , Va drs_start , No its presented path as the hint ;
+the path is what remains after the link's target was inserted.
+A relative target is always marked
+.Va drs_start2_kind
+.Dv DQ_START_REAL_SYMDIR ,
+with the link's real directory as the second hint
+.Pq Dv DQ_RF_STARTPATH2_VALID
+when the kernel can name it; a controller refuses such an event without
+the hint (for example
+.Er EIO ) ,
+as it refuses a real start it cannot place.
+Under capability mode, a limited-rights or
+.Dv FD_RESOLVE_BENEATH
+start, or
+.Dv O_RESOLVE_BENEATH ,
+an absolute target, and a
+.Ql ..
+in the target when strict and
+.Va vfs.lookup_cap_dotdot
+is 0, are refused
+.Er ENOTCAPABLE
+before anything is posted, as on a real start; a
+.Dv RINROOT
+lookup posts an absolute target, which it resolves at its scoped root.
+Such an event takes the operation's served kinds,
+.Dv DQ_RESOLVE_REALP
+or an errno, never
+.Dv DQ_RESOLVE_PASS
+or
+.Dv DQ_RESOLVE_REAL ,
+and its answer is checked against the original start.
+A refusal of these checks with
+.Er ENOTCAPABLE
+(and of the pre-checks above) is reported to
+.Xr ktrace 1
+.Fl t Cm p
+as a capability violation of the lookup
+.Pq Dv CAPFAIL_NAMEI , No the presented or given path ,
+as a real start's lookup would be; the real walk itself reports none,
+and a refused
+.Dv RINROOT
+under capability mode or
+.Dv O_RESOLVE_BENEATH
+reports none, as
+.Xr namei 9
+does not.
+A restart of the same lookup applies the same answer without a new
+event.
 .Pp
 .Sy Symbolic links .
 A user-origin lookup answered
@@ -6231,7 +6394,9 @@ Read-only counters of the exec guard's decisions
 .It Va default_deadline_ms
 The deadline a policy of
 .Dv DQ_DEADLINE_DEFAULT
-gets (30000); 0 means none.
+gets, and a process's own lookups unless the queue has
+.Dv DQ_QF_NODEADLINE
+(30000); 0 means none.
 .It Va queues
 Read-only: open queues.
 .It Va stats.resolve_failclosed

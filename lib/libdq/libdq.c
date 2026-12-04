@@ -1733,6 +1733,48 @@ dq_reply_resolve_real(int q, uint64_t id, const char *path)
 	return (ret);
 }
 
+/*
+ * REALP (K2a): the presented identity, then the real path as REAL's.  The
+ * kernel validates both (EINVAL); only the path's shape is checked here.
+ */
+int
+dq_reply_resolve_realp(int q, uint64_t id, const struct dq_ident_file *ident,
+    const char *realpath)
+{
+	struct dq_resolve_reply *rr;
+	struct dq_resolve_attr *ra;
+	struct dq_resolve_target *rt;
+	size_t len, tlen;
+	char *buf;
+	int error, ret;
+
+	if (ident == NULL || realpath == NULL || realpath[0] != '/') {
+		errno = EINVAL;
+		return (-1);
+	}
+	tlen = strlen(realpath);
+	if (tlen >= DQ_PATH_MAX) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	len = sizeof(*rr) + sizeof(*ra) + dq_target_size(tlen);
+	buf = calloc(1, len);
+	if (buf == NULL)
+		return (-1);
+	rr = (struct dq_resolve_reply *)(void *)buf;
+	ra = (struct dq_resolve_attr *)(void *)(rr + 1);
+	rt = (struct dq_resolve_target *)(void *)(ra + 1);
+	rr->drr_kind = DQ_RESOLVE_REALP;
+	ra->dra_ident = *ident;
+	rt->drt_len = (uint32_t)tlen;
+	memcpy(rt->drt_target, realpath, tlen);
+	ret = dq_reply(q, id, 0, buf, len);
+	error = errno;
+	free(buf);
+	errno = error;
+	return (ret);
+}
+
 int
 dq_event_readdir(const struct dq_event *ev,
     const struct dq_readdir_body **body)

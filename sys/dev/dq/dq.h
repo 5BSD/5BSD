@@ -872,7 +872,12 @@ struct dq_push_args {
  * before.  DQ_QF_INTR: the requesters' own lookups (RESOLVE) end on a
  * signal, with the first consultation's ERESTART (an NFS intr mount; EINTR
  * for a mutation marked delivered); without it they wait as a local file
- * system's lookups do.
+ * system's lookups do.  DQ_QF_NODEADLINE: the requesters' own lookups
+ * (class 1, no lock held) wait with no deadline instead of
+ * kern.dq.default_deadline_ms (an NFS hard mount); the wait still ends on
+ * SIGKILL, the requester's exit and the queue's death, and on a caught
+ * signal with DQ_QF_INTR.  Kernel consumers' and kernel lookups (classes
+ * 2 and 3) keep their bound.
  */
 struct dq_queue_flags {
 	uint32_t	dqf_set;
@@ -881,7 +886,8 @@ struct dq_queue_flags {
 	uint32_t	dqf_pad0;
 };
 #define	DQ_QF_INTR		0x00000001
-#define	DQ_QF_VALID		(DQ_QF_INTR)
+#define	DQ_QF_NODEADLINE	0x00000002
+#define	DQ_QF_VALID		(DQ_QF_INTR | DQ_QF_NODEADLINE)
 #define	DQ_IOC_QUEUE_FLAGS	_IOWR('j', 13, struct dq_queue_flags)
 
 /*
@@ -1084,6 +1090,12 @@ struct dq_resolve_body {
 						   relative (1c-iii-b) */
 #define	DQ_RF_BENEATH2		0x00020000	/* path2's start descriptor is
 						   FD_RESOLVE_BENEATH */
+#define	DQ_RF_RESTRICTED_RESTART 0x00040000	/* with DQ_RF_SYMLINK_RESTART:
+						   a link met by the real walk
+						   of a REALP answer, posted
+						   with the original
+						   restrictions and served
+						   start (K2a) */
 
 /* Start kinds (drs_start_kind). */
 #define	DQ_START_SERVED		1	/* drs_start names it (1c-iii) */
@@ -1114,6 +1126,11 @@ struct dq_resolve_body {
  *			+ struct dq_resolve_target (<= 4936)
  *	REAL		+ struct dq_resolve_target (1c-iii-b): an absolute,
  *			normalized real path the lookup continues from
+ *	REALP		+ struct dq_resolve_attr (the presented identity of
+ *			the result, dra_ident.di_path its view path)
+ *			+ struct dq_resolve_target (the real path, as REAL's):
+ *			REAL for a restricted lookup from a served start
+ *			(K2a; <= 8008)
  *	FD (SYMLINK)	+ struct dq_resolve_mint + struct dq_resolve_target
  *			(the link's target, drt_len == di_size; <= 5008)
  *
@@ -1132,6 +1149,8 @@ struct dq_resolve_reply {
 #define	DQ_RESOLVE_OK		5	/* (iii) */
 #define	DQ_RESOLVE_REAL		6	/* + struct dq_resolve_target (iii-b) */
 #define	DQ_RESOLVE_SWAP		7	/* + struct dq_resolve_swap */
+#define	DQ_RESOLVE_REALP	8	/* + struct dq_resolve_attr
+					   + struct dq_resolve_target (K2a) */
 #define	DQ_RESOLVE_REPLY_MAX	8192
 
 /*
@@ -1177,13 +1196,13 @@ struct dq_resolve_swap {
 						   the flag is ignored */
 #define	DQ_SWAP_F_VALID		(DQ_SWAP_F_NOXFER | DQ_SWAP_F_CREATED)
 
-struct dq_resolve_attr {		/* ATTR, LINK */
+struct dq_resolve_attr {		/* ATTR, LINK, REALP */
 	uint32_t	dra_flags;		/* 0 */
 	uint32_t	dra_pad0;
 	struct dq_ident_file dra_ident;		/* any S_IFMT; set-id bits allowed */
 };
 
-struct dq_resolve_target {		/* LINK, REAL */
+struct dq_resolve_target {		/* LINK, REAL, REALP */
 	uint32_t	drt_len;		/* 1..DQ_PATH_MAX-1, NUL excluded */
 	uint32_t	drt_pad0;
 	char		drt_target[];		/* drt_len bytes, NUL, zero pad */
@@ -1595,7 +1614,7 @@ _Static_assert(sizeof(struct dq_resolve_reply) + sizeof(struct dq_resolve_mint) 
     "an FD reply fits");
 _Static_assert(sizeof(struct dq_resolve_reply) + sizeof(struct dq_resolve_attr) +
     sizeof(struct dq_resolve_target) + DQ_PATH_MAX <= DQ_RESOLVE_REPLY_MAX,
-    "a LINK reply fits");
+    "a LINK or REALP reply fits");
 _Static_assert(sizeof(struct dq_resolve_reply) == 8, "dq_resolve_reply");
 _Static_assert(sizeof(struct dq_resolve_mint) == 3968, "dq_resolve_mint");
 _Static_assert(sizeof(struct dq_attach_args) == 24, "dq_attach_args");

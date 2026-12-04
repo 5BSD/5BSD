@@ -87,6 +87,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_ident_from_lstat.3 \
 		libdq.3 dq_reply_resolve_fd_symlink.3 \
 		libdq.3 dq_reply_resolve_real.3 \
+		libdq.3 dq_reply_resolve_realp.3 \
 		libdq.3 dq_event_readdir.3 \
 		libdq.3 dq_dirent_add.3 \
 		libdq.3 dq_reply_readdir.3 \

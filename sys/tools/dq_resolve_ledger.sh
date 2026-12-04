@@ -92,7 +92,7 @@
 # code (not comments) names EDQRESOLVED is a row, ALLOWED only for its
 # definition (errno.h), the consumer macro DQRES_SERVED (dqres.h), the
 # producers dqres_namei, dqres_namei_served, dqres_namei_symlink and
-# dq_symlink_served_root (1c-iii-c)
+# dq_symlink_served_root (1c-iii-c), dq_symlink_restricted (K2a)
 # (1c-iii-b) and the stray mapping in syscall_dq_stray and syscallret,
 # STRAY otherwise (the build fails).  A MARK row is FLAG when
 # a served intent has no DQRES_SERVED completion or the reverse, when the
@@ -610,6 +610,7 @@ scan_edq()
 					    key == "kern/kern_dqres.c:dqres_namei_served" ||
 					    key == "kern/kern_dqres.c:dqres_namei_symlink" ||
 					    key == "kern/kern_dqres.c:dq_symlink_served_root" ||
+					    key == "kern/kern_dqres.c:dq_symlink_restricted" ||
 					    key == "kern/subr_syscall.c:syscall_dq_stray" ||
 					    key == "kern/subr_syscall.c:syscallret"
 					printf("EDQRESOLVED\t%s\t%s\n", key,

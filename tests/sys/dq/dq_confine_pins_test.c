@@ -27,6 +27,22 @@
  * and CF0-25 need the confine daemon and land with CF2a.  CF0-4b is not
  * pinned: no 5BSD policy claims a vnode label element, so a label write
  * fails at internalisation before vn_setlabel.
+ *
+ * Verification pins of rev 3 (the decision audit's section 7), landing
+ * with CF-K2; each records dev's behaviour that rev 3 relies on:
+ *   CF0-27 (D20)  /dev/tty, ttyname(0) and posix_openpt in a jail whose
+ *                 devfs has (a) rev 2.3's devfsrules_confine, no pts, and
+ *                 (b) rev 3's, with ptmx, pts and the pts nodes unhidden;
+ *   CF0-28 (U4)   a negative nice set on the host survives jail_attach_jd;
+ *                 lowering it further inside the jail is refused;
+ *   CF0-29 (Q20)  a login session's credential carries the default label
+ *                 of every loaded label policy (a failure stops CF2a and
+ *                 goes back to the owner);
+ *   CF0-30 (Q26)  Veriexec's state on a default install (a failure, an
+ *                 enforcing default, makes the VOP_GETLOWVNODE follow-up a
+ *                 CF2a prerequisite);
+ *   CF0-31 (G2)   no 5BSD host has a procfs (retired in 486ee1a2d47), so
+ *                 G2's procfs rows never apply.
  */
 
 #include <sys/param.h>
@@ -34,28 +50,35 @@
 #include <sys/cap_process.h>
 #include <sys/extattr.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/jail.h>
 #include <sys/linker.h>
+#include <sys/mac.h>
 #include <sys/module.h>
 #include <sys/mount.h>
 #include <sys/procdesc.h>
 #include <sys/ptrace.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
 #include <atf-c.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <jail.h>
+#include <libutil.h>
+#include <login_cap.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
@@ -117,7 +140,7 @@ become(uid_t uid, gid_t gid)
 
 /*
  * Remember what the cleanup must undo: "d <dir>", "m <dir>", "j <jid>",
- * "u <md unit>".
+ * "u <md unit>", "r <devfs ruleset>".
  */
 static void
 made(char kind, const char *what)
@@ -156,6 +179,11 @@ made_undo(void)
 		case 'u':
 			snprintf(cmd, sizeof(cmd), "mdconfig -d -u '%s'",
 			    lines[n] + 2);
+			(void)system(cmd);
+			break;
+		case 'r':
+			snprintf(cmd, sizeof(cmd), "devfs rule -s %d delset",
+			    atoi(lines[n] + 2));
 			(void)system(cmd);
 			break;
 		case 'd':
@@ -2206,6 +2234,509 @@ ATF_TC_CLEANUP(cf0_26_jail_revoke_host_md, tc)
 	made_undo();
 }
 
+/* ------------------------------------------------------------ CF0-27 --- */
+
+/*
+ * D20.  devfsrules_confine hides everything, then unhides the nodes below
+ * (5.5.1); rev 3 adds ptmx, pts and the pts nodes, as
+ * devfsrules_unhide_login does for every jail.  The ruleset is made the
+ * jail devfs's current one and applied, as the controller does with
+ * DEVFSIO_SUSE and DEVFSIO_SAPPLY (5.2.2); devfs(8) issues the same
+ * ioctls.  Ruleset numbers are the case's own (from its pid), deleted by
+ * the cleanup.
+ */
+static const char *const cf27_rules[] = {
+	"add hide",
+	"add path null unhide",
+	"add path zero unhide",
+	"add path random unhide",
+	"add path urandom unhide",
+	"add path crypto unhide",
+	"add path fd unhide",
+	"add path stdin unhide",
+	"add path stdout unhide",
+	"add path stderr unhide",
+	NULL
+};
+static const char *const cf27_rules_rev3[] = {
+	"add path ptmx unhide",
+	"add path pts unhide",
+	"add path 'pts/*' unhide",
+	NULL
+};
+
+static void
+cf_system(const char *cmd)
+{
+	int rv;
+
+	rv = system(cmd);
+	ATF_REQUIRE_MSG(rv == 0, "\"%s\": status %#x", cmd, rv);
+}
+
+/* A devfs at devd with devfsrules_confine (rev 3 when rev3) applied. */
+static void
+cf27_devfs(const char *devd, bool rev3)
+{
+	char cmd[PATH_MAX + 64], num[16];
+	const char *const *r;
+	int rs;
+
+	rs = 30000 + (int)(getpid() % 15000) * 2 + (rev3 ? 1 : 0);
+	snprintf(num, sizeof(num), "%d", rs);
+	made('r', num);
+	for (r = cf27_rules; *r != NULL; r++) {
+		snprintf(cmd, sizeof(cmd), "devfs rule -s %d %s", rs, *r);
+		cf_system(cmd);
+	}
+	for (r = cf27_rules_rev3; rev3 && *r != NULL; r++) {
+		snprintf(cmd, sizeof(cmd), "devfs rule -s %d %s", rs, *r);
+		cf_system(cmd);
+	}
+	ATF_REQUIRE_EQ(0, mkdir(devd, 0755));
+	ATF_REQUIRE_EQ_MSG(0, mount_devfs(devd), "devfs: %s",
+	    strerror(errno));
+	made('m', devd);
+	snprintf(cmd, sizeof(cmd), "devfs -m '%s' ruleset %d", devd, rs);
+	cf_system(cmd);
+	snprintf(cmd, sizeof(cmd), "devfs -m '%s' rule applyset", devd);
+	cf_system(cmd);
+}
+
+#define	CF27_NPTS	8
+struct cf27_res {
+	int	setup;			/* 0, or the step that failed */
+	int	tty;			/* open("/dev/tty") */
+	int	ttyname_err;
+	char	name[64];		/* ttyname(0) */
+	int	open_name;		/* open(ttyname(0)) */
+	int	openpt;			/* posix_openpt() */
+	char	newpts[64];		/* its ptsname() */
+	int	ptsdir;			/* opendir("/dev/pts") */
+	int	npts;
+	char	pts[CF27_NPTS][16];
+};
+
+static bool
+cf27_listed(const struct cf27_res *r, const char *path)
+{
+	const char *base;
+	int i;
+
+	base = strrchr(path, '/');
+	base = base != NULL ? base + 1 : path;
+	for (i = 0; i < r->npts && i < CF27_NPTS; i++)
+		if (strcmp(r->pts[i], base) == 0)
+			return (true);
+	return (false);
+}
+
+/*
+ * A root child takes the host pty slave as its controlling terminal
+ * (setsid, TIOCSCTTY, standard input), enters the jail by descriptor,
+ * and tries the terminal names.
+ */
+static void
+cf27_run(bool rev3)
+{
+	char dir[PATH_MAX], devd[PATH_MAX], name[64], slave[64], *n;
+	struct cf27_res r;
+	struct dirent *de;
+	DIR *d;
+	int master, jd, jid, p[2], status, s, fd, m;
+	pid_t pid;
+
+	master = posix_openpt(O_RDWR | O_NOCTTY);
+	ATF_REQUIRE_MSG(master >= 0, "posix_openpt: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, grantpt(master));
+	ATF_REQUIRE_EQ(0, unlockpt(master));
+	n = ptsname(master);
+	ATF_REQUIRE(n != NULL);
+	strlcpy(slave, n, sizeof(slave));
+	real_dir(JAIL_BASE, 0, 0, 0755, dir, sizeof(dir));
+	snprintf(devd, sizeof(devd), "%s/dev", dir);
+	cf27_devfs(devd, rev3);
+	snprintf(name, sizeof(name), "cf0t_%d_%c", (int)getpid(),
+	    rev3 ? 'b' : 'a');
+	jd = jail_own(dir, name, &jid, NULL);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(p[0]);
+		close(master);
+		memset(&r, 0, sizeof(r));
+		r.setup = 1;
+		if (setsid() == -1)
+			goto out;
+		r.setup = 2;
+		s = open(slave, O_RDWR);
+		if (s < 0 || ioctl(s, TIOCSCTTY, 0) == -1 ||
+		    dup2(s, STDIN_FILENO) == -1)
+			goto out;
+		r.setup = 3;
+		if (jail_attach_jd(jd) != 0)
+			goto out;
+		r.setup = 0;
+		fd = open("/dev/tty", O_RDWR);
+		r.tty = DQT_ERRNO_OF(fd);
+		if (fd >= 0)
+			close(fd);
+		n = ttyname(STDIN_FILENO);
+		if (n == NULL)
+			r.ttyname_err = errno;
+		else {
+			strlcpy(r.name, n, sizeof(r.name));
+			fd = open(r.name, O_RDWR);
+			r.open_name = DQT_ERRNO_OF(fd);
+			if (fd >= 0)
+				close(fd);
+		}
+		m = posix_openpt(O_RDWR | O_NOCTTY);
+		r.openpt = DQT_ERRNO_OF(m);
+		if (m >= 0 && (n = ptsname(m)) != NULL)
+			strlcpy(r.newpts, n, sizeof(r.newpts));
+		d = opendir("/dev/pts");
+		if (d == NULL)
+			r.ptsdir = errno;
+		while (d != NULL && (de = readdir(d)) != NULL) {
+			if (strcmp(de->d_name, ".") == 0 ||
+			    strcmp(de->d_name, "..") == 0)
+				continue;
+			if (r.npts < CF27_NPTS)
+				strlcpy(r.pts[r.npts], de->d_name,
+				    sizeof(r.pts[0]));
+			r.npts++;
+		}
+		if (d != NULL)
+			closedir(d);
+out:
+		_exit(write(p[1], &r, sizeof(r)) == sizeof(r) ? 0 : 3);
+	}
+	close(p[1]);
+	ATF_REQUIRE_EQ(sizeof(r), dqt_read_full(p[0], &r, sizeof(r)));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_EQ_MSG(0, r.setup, "the child's setup failed at step %d "
+	    "(1 setsid, 2 controlling terminal, 3 jail_attach_jd)", r.setup);
+	printf("CF0-27 (%s): host pty %s; in the jail: /dev/tty %s; "
+	    "ttyname(0) \"%s\" (%s); open of it %s; posix_openpt %s \"%s\"; "
+	    "/dev/pts %s, %d entries:", rev3 ? "rev 3 ruleset" :
+	    "rev 2.3 ruleset", slave, strerror(r.tty), r.name,
+	    strerror(r.ttyname_err), strerror(r.open_name), strerror(r.openpt),
+	    r.newpts, strerror(r.ptsdir), r.npts);
+	for (s = 0; s < r.npts && s < CF27_NPTS; s++)
+		printf(" %s", r.pts[s]);
+	printf("\n");
+	DQT_CHECK_ERRNO(0, r.ttyname_err, "ttyname(0) in the jail");
+	ATF_CHECK_MSG(strcmp(r.name, slave) == 0, "ttyname(0) in the jail is "
+	    "\"%s\", the host's name of the pty is \"%s\"", r.name, slave);
+	if (!rev3) {
+		DQT_CHECK_ERRNO(ENOENT, r.tty, "open /dev/tty without pts");
+		DQT_CHECK_ERRNO(ENOENT, r.open_name, "open(ttyname(0)) "
+		    "without pts");
+	} else {
+		DQT_CHECK_ERRNO(0, r.tty, "open /dev/tty with pts unhidden");
+		DQT_CHECK_ERRNO(0, r.open_name, "open(ttyname(0)) with pts "
+		    "unhidden");
+		DQT_CHECK_ERRNO(0, r.openpt, "posix_openpt in the jail");
+		DQT_CHECK_ERRNO(0, r.ptsdir, "opendir /dev/pts");
+		ATF_CHECK_EQ_MSG(2, r.npts, "/dev/pts in the jail lists %d "
+		    "entries, not the controlling pty and the jail's own",
+		    r.npts);
+		ATF_CHECK_MSG(cf27_listed(&r, slave), "/dev/pts in the jail "
+		    "does not list the controlling pty %s", slave);
+		ATF_CHECK_MSG(r.newpts[0] != '\0' && cf27_listed(&r, r.newpts),
+		    "/dev/pts in the jail does not list its own pty \"%s\"",
+		    r.newpts);
+	}
+	close(p[0]);
+	close(jd);
+	close(master);
+}
+
+CF_TC_CLEANUP(cf0_27a_tty_rules_rev23);
+ATF_TC_BODY(cf0_27a_tty_rules_rev23, tc)
+{
+
+	cf27_run(false);
+}
+ATF_TC_CLEANUP(cf0_27a_tty_rules_rev23, tc)
+{
+
+	made_undo();
+}
+
+CF_TC_CLEANUP(cf0_27b_tty_rules_rev3);
+ATF_TC_BODY(cf0_27b_tty_rules_rev3, tc)
+{
+
+	cf27_run(true);
+}
+ATF_TC_CLEANUP(cf0_27b_tty_rules_rev3, tc)
+{
+
+	made_undo();
+}
+
+/* ------------------------------------------------------------ CF0-28 --- */
+
+/*
+ * U4: the controller applies the login class's priority before the
+ * attach (5.2.3 step 4a); the jail keeps it and cannot lower it further
+ * (no PRIV_SCHED_SETPRIORITY in a jail: donice's EACCES).
+ */
+CF_TC(cf0_28_nice_across_attach);
+ATF_TC_BODY(cf0_28_nice_across_attach, tc)
+{
+	char name[64];
+	int r[5], jd, jid, p[2], status;
+	pid_t pid;
+
+	snprintf(name, sizeof(name), "cf0n_%d", (int)getpid());
+	jd = jail_own("/", name, &jid, NULL);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(p[0]);
+		r[0] = DQT_ERRNO_OF(setpriority(PRIO_PROCESS, 0, -5));
+		r[1] = -1;
+		r[2] = r[3] = r[4] = 0;
+		if (r[0] == 0 && jail_attach_jd(jd) == 0) {
+			r[1] = 0;
+			errno = 0;
+			r[2] = getpriority(PRIO_PROCESS, 0);
+			if (r[2] == -1 && errno != 0)
+				r[1] = errno;
+			r[3] = DQT_ERRNO_OF(setpriority(PRIO_PROCESS, 0, -6));
+			r[4] = getpriority(PRIO_PROCESS, 0);
+		}
+		_exit(write(p[1], r, sizeof(r)) == sizeof(r) ? 0 : 3);
+	}
+	close(p[1]);
+	ATF_REQUIRE_EQ(sizeof(r), dqt_read_full(p[0], r, sizeof(r)));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	DQT_CHECK_ERRNO(0, r[0], "setpriority -5 on the host");
+	ATF_REQUIRE_EQ_MSG(0, r[1], "jail_attach_jd or getpriority failed "
+	    "(%d)", r[1]);
+	printf("CF0-28: nice after jail_attach_jd %d; setpriority -6 in the "
+	    "jail: %s; nice then %d\n", r[2], strerror(r[3]), r[4]);
+	ATF_CHECK_EQ_MSG(-5, r[2], "nice after jail_attach_jd is %d", r[2]);
+	ATF_CHECK_MSG(r[3] == EACCES || r[3] == EPERM, "lowering the nice "
+	    "in the jail: %s", r[3] == 0 ? "allowed" : strerror(r[3]));
+	ATF_CHECK_EQ_MSG(-5, r[4], "nice after the refused lowering is %d",
+	    r[4]);
+	close(p[0]);
+	close(jd);
+}
+
+/* ------------------------------------------------------------ CF0-29 --- */
+
+/*
+ * Q20: confine refuses a caller whose credential carries a label other
+ * than the default of every loaded label policy (5.2.1).  A login
+ * session's label comes from setusercontext(LOGIN_SETMAC), the login
+ * class's "label" capability, as login(1), su(1) and sshd apply it.  The
+ * policies of the tree that externalize a credential label are listed
+ * here with their default (mpo_cred_externalize_label: mac_abac, whose
+ * subjects default to type=unlabeled, abac_label_set_default(); mac_test
+ * is a test policy and has no default to compare with).  A loaded policy
+ * is found with mac_is_present(3).  The users: root and "tests" (the
+ * default login class).
+ */
+static const struct {
+	const char	*policy;	/* mac_is_present() name */
+	const char	*text;		/* the default, as mac_to_text() */
+} cf29_policies[] = {
+	{ "mac_abac", "mac_abac/type=unlabeled" },
+};
+
+struct cf29_res {
+	int	step;			/* 0, or the step that failed */
+	int	error;
+	char	text[256];
+};
+
+static void
+cf29_session_label(const char *user, const char *policy,
+    struct cf29_res *r)
+{
+	struct passwd *pw;
+	login_cap_t *lc;
+	mac_t label;
+	char *text;
+	int p[2], status;
+	pid_t pid;
+
+	ATF_REQUIRE_EQ(0, pipe(p));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(p[0]);
+		memset(r, 0, sizeof(*r));
+		/* A session of its own: setusercontext sets the login name. */
+		r->step = 1;
+		if (setsid() == -1 || (pw = getpwnam(user)) == NULL)
+			goto out;
+		r->step = 2;
+		lc = login_getpwclass(pw);
+		if (setusercontext(lc, pw, pw->pw_uid, LOGIN_SETALL) != 0)
+			goto out;
+		login_close(lc);
+		r->step = 3;
+		if (mac_prepare(&label, policy) != 0)
+			goto out;
+		r->step = 4;
+		if (mac_get_proc(label) != 0)
+			goto out;
+		r->step = 5;
+		if (mac_to_text(label, &text) != 0)
+			goto out;
+		strlcpy(r->text, text, sizeof(r->text));
+		r->step = 0;
+out:
+		r->error = r->step != 0 ? errno : 0;
+		_exit(write(p[1], r, sizeof(*r)) == sizeof(*r) ? 0 : 3);
+	}
+	close(p[1]);
+	ATF_REQUIRE_EQ(sizeof(*r), dqt_read_full(p[0], r, sizeof(*r)));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	close(p[0]);
+}
+
+CF_TC(cf0_29_login_default_labels);
+ATF_TC_BODY(cf0_29_login_default_labels, tc)
+{
+	static const char *const users[] = { "root", TESTS_USER };
+	struct cf29_res r;
+	size_t i, u;
+	int loaded;
+
+	if (mac_is_present(NULL) != 1) {
+		printf("CF0-29: no MAC framework policy is loaded\n");
+		return;
+	}
+	for (i = 0; i < nitems(cf29_policies); i++) {
+		loaded = mac_is_present(cf29_policies[i].policy);
+		printf("CF0-29: %s %s\n", cf29_policies[i].policy,
+		    loaded == 1 ? "loaded" : "not loaded");
+		if (loaded != 1)
+			continue;
+		for (u = 0; u < nitems(users); u++) {
+			cf29_session_label(users[u], cf29_policies[i].policy,
+			    &r);
+			ATF_REQUIRE_EQ_MSG(0, r.step, "%s login session: step "
+			    "%d (1 setsid, 2 setusercontext, 3 mac_prepare, "
+			    "4 mac_get_proc, 5 mac_to_text): %s", users[u],
+			    r.step, strerror(r.error));
+			printf("CF0-29: %s login session: \"%s\" (default "
+			    "\"%s\")\n", users[u], r.text,
+			    cf29_policies[i].text);
+			ATF_CHECK_MSG(strcmp(r.text, cf29_policies[i].text) ==
+			    0, "a %s login session carries \"%s\", not the "
+			    "default \"%s\": confine would refuse every such "
+			    "caller (5.2.1); CF2a stops and goes back to the "
+			    "owner (Q20)", users[u], r.text,
+			    cf29_policies[i].text);
+		}
+	}
+}
+
+/* ------------------------------------------------------------ CF0-30 --- */
+
+/*
+ * Q26: confine refuses every request while Veriexec enforces (5.2.1 step
+ * 5).  The guest stage is the GENERIC kernel (the release kernel
+ * configuration, MAC_VERIEXEC built in) with installworld and
+ * distribution's /boot and /etc, as release media install them; no
+ * manifest is loaded by default.
+ */
+CF_TC(cf0_30_veriexec_default);
+ATF_TC_BODY(cf0_30_veriexec_default, tc)
+{
+	char state[256];
+	size_t len;
+	int err, loaded;
+
+	loaded = modfind("mac_veriexec") != -1;
+	len = sizeof(state) - 1;
+	err = DQT_ERRNO_OF(sysctlbyname("security.mac.veriexec.state", state,
+	    &len, NULL, 0));
+	state[err == 0 ? len : 0] = '\0';
+	printf("CF0-30: mac_veriexec %s; security.mac.veriexec.state %s "
+	    "\"%s\"\n", loaded ? "loaded" : "not loaded",
+	    err == 0 ? "is" : strerror(err), state);
+	ATF_CHECK_MSG(err != 0 || strstr(state, "enforce") == NULL,
+	    "Veriexec enforces by default (\"%s\"): the mac_veriexec "
+	    "VOP_GETLOWVNODE follow-up becomes a CF2a prerequisite (Q26)",
+	    state);
+}
+
+/* ------------------------------------------------------------ CF0-31 --- */
+
+/*
+ * G2 serves /proc from the session's own procfs "where the host has
+ * them".  5BSD retired procfs (486ee1a2d47): no 5BSD host has one, so
+ * the design's procfs ".." rows never apply and its /proc row takes the
+ * no-procfs branch (ENOENT beyond an empty served /proc).  The pin is
+ * that fact: "procfs" is not a configured file system type, no procfs
+ * module is loaded or installed, and a mount of it is refused with the
+ * unknown type's EINVAL.  linprocfs, the Linux ABI's, is separate and waits
+ * for confine's Linux support (D16).
+ */
+CF_TC_CLEANUP(cf0_31_no_host_procfs);
+ATF_TC_BODY(cf0_31_no_host_procfs, tc)
+{
+	struct xvfsconf vfc;
+	struct stat st;
+	struct iovec iov[6];
+	char dir[PATH_MAX];
+	int error, rv;
+
+	rv = getvfsbyname("procfs", &vfc);
+	error = errno;
+	ATF_CHECK_EQ_MSG(-1, rv, "procfs is a configured file system type "
+	    "(typenum %d): G2's procfs rows apply and need pins",
+	    vfc.vfc_typenum);
+	if (rv == -1)
+		ATF_CHECK_EQ_MSG(ENOENT, error, "getvfsbyname(procfs): %s",
+		    strerror(error));
+	real_dir(JAIL_BASE, 0, 0, 0755, dir, sizeof(dir));
+	iov[0].iov_base = __DECONST(char *, "fstype");
+	iov[0].iov_len = sizeof("fstype");
+	iov[1].iov_base = __DECONST(char *, "procfs");
+	iov[1].iov_len = sizeof("procfs");
+	iov[2].iov_base = __DECONST(char *, "fspath");
+	iov[2].iov_len = sizeof("fspath");
+	iov[3].iov_base = dir;
+	iov[3].iov_len = strlen(dir) + 1;
+	iov[4].iov_base = __DECONST(char *, "from");
+	iov[4].iov_len = sizeof("from");
+	iov[5].iov_base = __DECONST(char *, "proc");
+	iov[5].iov_len = sizeof("proc");
+	rv = nmount(iov, 6, 0);
+	error = errno;
+	if (rv == 0)
+		made('m', dir);
+	ATF_CHECK_EQ_MSG(-1, rv, "a procfs mounted at %s", dir);
+	/* vfs_domount's answer for a type it cannot find or load. */
+	if (rv == -1)
+		ATF_CHECK_EQ_MSG(EINVAL, error, "nmount(procfs): %s, not the "
+		    "unknown type's EINVAL", strerror(error));
+	ATF_CHECK_EQ_MSG(-1, modfind("procfs"), "a procfs module is loaded");
+	ATF_CHECK_MSG(stat("/boot/kernel/procfs.ko", &st) == -1 &&
+	    errno == ENOENT, "/boot/kernel/procfs.ko is installed");
+	printf("CF0-31: getvfsbyname(procfs) and nmount(procfs) refused "
+	    "(nmount: %s), no procfs module loaded or installed; /proc in "
+	    "a session is the no-procfs branch\n", strerror(error));
+}
+
+ATF_TC_CLEANUP(cf0_31_no_host_procfs, tc)
+{
+
+	made_undo();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2228,5 +2759,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, cf0_22_oes_jail_notify);
 	ATF_TP_ADD_TC(tp, cf0_23_jail_statfs_restricted);
 	ATF_TP_ADD_TC(tp, cf0_26_jail_revoke_host_md);
+	ATF_TP_ADD_TC(tp, cf0_27a_tty_rules_rev23);
+	ATF_TP_ADD_TC(tp, cf0_27b_tty_rules_rev3);
+	ATF_TP_ADD_TC(tp, cf0_28_nice_across_attach);
+	ATF_TP_ADD_TC(tp, cf0_29_login_default_labels);
+	ATF_TP_ADD_TC(tp, cf0_30_veriexec_default);
+	ATF_TP_ADD_TC(tp, cf0_31_no_host_procfs);
 	return (atf_no_error());
 }

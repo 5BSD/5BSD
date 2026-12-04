@@ -320,6 +320,7 @@ SOCKET	rpc/rpc_generic.c	__rpc_nconf2socket	socreate	KERNEL:kernel RPC client so
 EDQRESOLVED	kern/kern_dqres.c:dqres_namei	ALLOWED
 EDQRESOLVED	kern/kern_dqres.c:dqres_namei_served	ALLOWED
 EDQRESOLVED	kern/kern_dqres.c:dq_symlink_served_root	ALLOWED
+EDQRESOLVED	kern/kern_dqres.c:dq_symlink_restricted	ALLOWED
 EDQRESOLVED	kern/kern_dqres.c:dqres_namei_symlink	ALLOWED
 EDQRESOLVED	kern/subr_syscall.c:syscall_dq_stray	ALLOWED
 EDQRESOLVED	kern/subr_syscall.c:syscallret	ALLOWED
