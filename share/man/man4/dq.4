@@ -1849,8 +1849,27 @@ again;
 must be 0.
 Dirty pages of a shared mapping the controller has not yet seen survive
 and are written back.
-A note of 0 for
+With
+.Dv DQ_PUSH_NOTIFY_IDENT
+(ux-5, D198), raise
+.Va dp_note ,
+as for
 .Dv DQ_PUSH_NOTIFY_VNODE ,
+on every object of the identity
+.Pq Va dp_dev , dp_ino
+(the last two words, named so for this op) on the queue that has a
+descriptor, for an entry the kernel cannot name: the removed, renamed,
+replaced or linked file, a directory deeper than one component;
+.Va dp_object
+must be 0, and an identity with no object is no error.
+A note of 0 for
+.Dv DQ_PUSH_NOTIFY_VNODE
+or
+.Dv DQ_PUSH_NOTIFY_IDENT ,
+a
+.Va dp_object
+on
+.Dv DQ_PUSH_NOTIFY_IDENT ,
 one with
 .Dv NOTE_REVOKE
 (the
@@ -2863,9 +2882,48 @@ a read raises
 on its siblings when one of them has an
 .Dv EVFILT_VNODE
 knote.
-What happened elsewhere (a delete, link or rename, a write by another
-client) the controller raises with
-.Dv DQ_IOC_PUSH .
+A served directory gets the note
+.Fx Ns 's
+post hooks raise on a parent when an operation the controller answered
+.Dv DQ_RESOLVE_OK
+(or an FD answer with
+.Dv DQ_MINT_F_CREATED )
+changed an entry named by a single component of it (D198): a name that,
+with runs of
+.Ql /
+taken as one, trailing slashes dropped and leading
+.Ql ./
+components removed, is one component other than
+.Ql \&.
+and
+.Ql .. ,
+or an absolute such name when the start is the served root.
+Creation of a file, a symbolic link, a node or a FIFO and removal of a
+file raise
+.Dv NOTE_WRITE ;
+of a directory,
+.Dv NOTE_WRITE | NOTE_LINK ;
+a rename raises
+.Dv NOTE_WRITE
+on each of its two starts, a link on its target's directory.
+.Xr funlinkat 2
+and
+.Xr frmdirat 2
+naming a served descriptor raise
+.Dv NOTE_DELETE
+on it.
+Nothing is raised for an error.
+What happened elsewhere (a delete, link or rename, the notes of a
+directory deeper than one component, a write by another client) the
+controller raises with
+.Dv DQ_IOC_PUSH :
+.Dv DQ_PUSH_NOTIFY_VNODE
+for one object,
+.Dv DQ_PUSH_NOTIFY_IDENT
+for every object of an identity;
+.Fn dq_serve_tree
+pushes them
+.Pq Xr libdq 3 .
 .Dv EVFILT_READ
 reports the presented size minus the offset;
 .Dv EVFILT_WRITE

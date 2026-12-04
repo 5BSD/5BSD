@@ -733,6 +733,9 @@ void	dq_object_retire(struct dq_object *o, struct thread *td);
 void	dq_object_retire_ev(struct dq_object *o, struct thread *td,
 	    struct dq_event_k *ev);
 void	dq_object_knote_siblings(struct dq_object *o, long hint);
+void	dq_queue_knote_ident_locked(struct dq_queue *q, uint64_t dev,
+	    uint64_t ino, long note);
+void	dq_queue_note_object(struct dq_queue *q, uint64_t id, long note);
 void	dq_object_mark_locked(struct dq_object *o, u_int bit);
 void	dq_object_cut(struct dq_object *o, off_t newsize, off_t pagecut);
 

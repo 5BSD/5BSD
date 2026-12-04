@@ -1078,6 +1078,52 @@ dq_object_knote_siblings(struct dq_object *o, long hint)
 }
 
 /*
+ * D198, D243: raise note on every live object of the identity (dev, ino)
+ * on q that has a descriptor, as a vnode raises it on all its knotes.
+ * Under q_mtx, each object's o_mtx in turn.
+ */
+void
+dq_queue_knote_ident_locked(struct dq_queue *q, uint64_t dev, uint64_t ino,
+    long note)
+{
+	struct dq_object *s;
+
+	DQ_LOCK_ASSERT(q);
+	LIST_FOREACH(s, dq_idbucket(q, dev, ino), o_idlink) {
+		if (s->o_hdev != dev || s->o_hino != ino)
+			continue;
+		DQO_LOCK(s);
+		if (s->o_state == DQ_OBJ_LIVE && !s->o_fdclosed)
+			dq_file_knote(s, note);
+		DQO_UNLOCK(s);
+	}
+}
+
+/*
+ * D198: a kernel-raised note on the object id of q and its identity's
+ * other objects (a served directory a mutating answer changed, an object
+ * funlinkat(2) named).  An object no longer on q gets nothing.
+ */
+void
+dq_queue_note_object(struct dq_queue *q, uint64_t id, long note)
+{
+	struct dq_object key, *o;
+
+	key.o_id = id;
+	DQ_LOCK(q);
+	o = RB_FIND(dq_object_tree, &q->q_objects, &key);
+	if (o != NULL && o->o_hashed)
+		dq_queue_knote_ident_locked(q, o->o_hdev, o->o_hino, note);
+	else if (o != NULL) {
+		DQO_LOCK(o);
+		if (o->o_state == DQ_OBJ_LIVE && !o->o_fdclosed)
+			dq_file_knote(o, note);
+		DQO_UNLOCK(o);
+	}
+	DQ_UNLOCK(q);
+}
+
+/*
  * Events
  */
 
@@ -3424,6 +3470,16 @@ dq_queue_push(struct dq_queue *q, const struct dq_push_args *args)
 		    args->dp_len > (uint64_t)OFF_MAX - args->dp_offset)
 			return (EINVAL);
 		break;
+	case DQ_PUSH_NOTIFY_IDENT:
+		if (args->dp_note == 0 || (args->dp_note & ~DQ_PUSH_NOTES) != 0 ||
+		    args->dp_object != 0)
+			return (EINVAL);
+		DQ_LOCK(q);
+		q->q_stats.ds2_pushes++;
+		dq_queue_knote_ident_locked(q, args->dp_dev, args->dp_ino,
+		    args->dp_note);
+		DQ_UNLOCK(q);
+		return (0);
 	default:
 		return (EINVAL);
 	}

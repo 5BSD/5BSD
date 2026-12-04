@@ -234,6 +234,13 @@ struct dq_intent {
 	bool		 di_startlimited; /* di_startrights apply */
 	int16_t		 di_startnioctls; /* -1: all */
 	u_long		*di_startioctls; /* M_TEMP copy of the start's list */
+	/*
+	 * D198: the served starts whose name the answer's path is a single
+	 * component of (slot 0, and a rename's or link's slot 1), decided at
+	 * the served answer; dqres_note_parent raises the parent's note on
+	 * them at an OK answer.  0: none.
+	 */
+	uint64_t	 di_noteobj[2];
 };
 #define	DQI_SERVED		0x0020	/* di_accept declared */
 #define	DQI_COMPLETING		0x0040	/* the completion runs: no lookup */
@@ -363,6 +370,11 @@ struct dqres_ops {
 #define	DQRES_JREC_DEPTH	0
 #define	DQRES_JREC_DROP		1
 #define	DQRES_JREC_FORCE	2
+	/*
+	 * D198: a kernel-raised note on a served object of the binding's
+	 * queue and the other objects of its identity.
+	 */
+	void	(*dro_note)(struct dqres_binding *, uint64_t, uint32_t);
 };
 
 void	dqres_register(const struct dqres_ops *ops);
@@ -663,6 +675,14 @@ int	dqres_file_setattr(struct thread *td, struct file *fp,
 int	dqres_file_target(struct file *fp, char **targetp, size_t *lenp);
 int	dqres_file_ident(struct file *fp, struct dq_ident_file *ident,
 	    uint64_t *qgidp, bool *closedp);
+/*
+ * D198 (ux-5): is path one component relative to its start (start_is_root:
+ * the start is the served root, where an absolute name counts too)?  And
+ * the parent's note at an OK answer (dq_ok_dqserved, an FD answer that
+ * created its file).
+ */
+bool	dqres_single_component(const char *path, bool start_is_root);
+void	dqres_note_parent(struct thread *td, struct dq_intent *di);
 /* Is path at or under root, at a component boundary (D174)? */
 bool	dqres_path_under(const char *root, size_t rlen, const char *path,
 	    size_t plen);

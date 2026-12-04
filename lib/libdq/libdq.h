@@ -134,6 +134,14 @@ int	dq_set_policy(int q, uint64_t object, const struct dq_policy *pol);
  * NOTE_REVOKE are EINVAL (revoke is dq_revoke()).
  */
 int	dq_push_vnode_note(int q, uint64_t object, uint32_t note);
+/*
+ * The same note on every object of the identity (dev, ino) on the queue
+ * that has a descriptor (DQ_PUSH_NOTIFY_IDENT, D198): for an entry the
+ * controller changed that the kernel cannot name (the unlinked, renamed
+ * or replaced file, a link's target, a directory deeper than one
+ * component).  None is no error.
+ */
+int	dq_push_notify_ident(int q, uint64_t dev, uint64_t ino, uint32_t note);
 
 /*
  * Drop the object's clean cached pages in [offset, offset + len) (len 0:

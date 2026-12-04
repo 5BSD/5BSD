@@ -49,6 +49,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/event.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -864,51 +865,141 @@ dq_tree_errno(struct dq_tree *t, uint64_t evid,
 }
 
 /*
- * After a rename the tree performed (audit fix review 1 F10).  Where a
- * file's st_ino follows its directory entry (msdosfs), the renamed file's
- * open objects now have another st_ino, and the entry they leave can go to
- * the next file created there (logrotate's "mv log log.1; touch log").
- * msdosfs_rename rehashes the vnode in the same call; the tree states the
- * new identity (SETIDENT) before the RENAME is answered, so no later open
- * of the file that takes the old entry is a sibling of theirs (B4 lock
- * marks, NOTE_OPEN/NOTE_CLOSE).  Only objects of the source's (dev, ino)
- * before the rename can have moved.  Their presented statfs is kept (its
- * mount point is the tree's presented one); the rest is the backing
- * file's, as after a SETATTR.
+ * After a namespace change (ux-5, D198): the identity of each of the
+ * tree's objects for (dev, ino) as the backing file now has it (its link
+ * count and change time; a renamed entry's new path; and its st_ino,
+ * which an msdosfs rename moves with the directory entry, so a file that
+ * takes the old entry is not a sibling of theirs: audit fix review 1 F10,
+ * as msdosfs_rename rehashes the vnode in the same call), pushed with
+ * SETIDENT before the operation is answered.
  */
 static void
-dq_tree_renamed(struct dq_tree *t, const struct stat *src)
+dq_tree_refresh_ident(struct dq_tree *t, dev_t dev, ino_t ino,
+    const char *newpath)
 {
 	struct dq_tree_obj *o;
-	struct dq_ident_file *id;
-	struct statfs sfs;
-	struct stat sb;
+	struct stat st;
 	size_t i;
 
-	id = NULL;
 	for (i = 0; i < t->t_nobjs; i++) {
 		o = t->t_objs[i];
-		if (o->to_ident.di_dev != (uint64_t)src->st_dev ||
-		    o->to_ident.di_ino != (uint64_t)src->st_ino)
+		if (o->to_ident.di_dev != (uint64_t)dev ||
+		    o->to_ident.di_ino != (uint64_t)ino)
 			continue;
-		if (fstat(o->to_fd, &sb) == -1 ||
-		    (uint64_t)sb.st_ino == o->to_ident.di_ino ||
-		    fstatfs(o->to_fd, &sfs) == -1)
+		if (fstat(o->to_fd, &st) != 0)
 			continue;
-		if (id == NULL && (id = malloc(sizeof(*id))) == NULL)
-			return;
-		if (dq_ident_from_stat(id, o->to_ident.di_path, &sb, &sfs,
-		    o->to_fd) == -1)
-			continue;
-		id->di_statfs = o->to_ident.di_statfs;
-		/* An object the program closed since needs nothing. */
-		if (dq_set_ident(t->t_q, o->to_id, id) == 0 || errno == ESRCH)
-			o->to_ident = *id;
+		o->to_ident.di_ino = (uint64_t)st.st_ino;
+		o->to_ident.di_nlink = st.st_nlink;
+		o->to_ident.di_ctime.tv_sec = st.st_ctim.tv_sec;
+		o->to_ident.di_ctime.tv_nsec = st.st_ctim.tv_nsec;
+		if (newpath != NULL && strlen(newpath) <
+		    sizeof(o->to_ident.di_path)) {
+			strlcpy(o->to_ident.di_path, newpath,
+			    sizeof(o->to_ident.di_path));
+			o->to_ident.di_pathlen = strlen(newpath);
+		}
+		(void)dq_set_ident(t->t_q, o->to_id, &o->to_ident);
 	}
-	free(id);
 }
 
-/* A creating or removing operation, performed in the backing tree. */
+/* A note on every object of a backing file's identity (D198). */
+static void
+dq_tree_note(struct dq_tree *t, const struct stat *st, uint32_t note)
+{
+
+	if (note != 0)
+		(void)dq_push_notify_ident(t->t_q, (uint64_t)st->st_dev,
+		    (uint64_t)st->st_ino, note);
+}
+
+/*
+ * The notes of a namespace change the kernel cannot raise (ux-5, D198), as
+ * FreeBSD's vop post hooks raise them (vfs_subr.c): the parents' (the
+ * kernel raises them only for a name that is one component of a served
+ * start; a second one is harmless), the removed, renamed, replaced or
+ * linked entry's, and the identities those entries now present.  before
+ * and before2 are the entries as they were (tr_exists, tr_st).
+ */
+static void
+dq_tree_notes(struct dq_tree *t, const struct dq_resolve_body *rb,
+    const struct dq_tree_res *res, const struct dq_tree_res *res2,
+    int dfd, int dfd2)
+{
+	struct stat d, d2;
+	uint32_t hint;
+	bool fdir, tdir, same;
+
+	if (fstat(dfd, &d) != 0)
+		return;
+	if (dfd2 >= 0 && fstat(dfd2, &d2) != 0)
+		return;
+	switch (rb->drs_op) {
+	case DQ_ROP_MKDIR:
+	case DQ_ROP_RMDIR:
+		dq_tree_note(t, &d, NOTE_WRITE | NOTE_LINK);
+		break;
+	case DQ_ROP_MKFIFO:
+	case DQ_ROP_MKNOD:
+	case DQ_ROP_SYMLINK:
+	case DQ_ROP_UNLINK:
+		dq_tree_note(t, &d, NOTE_WRITE);
+		break;
+	case DQ_ROP_LINK:
+		dq_tree_note(t, &d2, NOTE_WRITE);
+		if (res->tr_exists) {
+			dq_tree_note(t, &res->tr_st, NOTE_LINK);
+			dq_tree_refresh_ident(t, res->tr_st.st_dev,
+			    res->tr_st.st_ino, NULL);
+		}
+		break;
+	case DQ_ROP_RENAME:
+		/* vop_rename_post. */
+		fdir = res->tr_exists && S_ISDIR(res->tr_st.st_mode);
+		tdir = res2->tr_exists && S_ISDIR(res2->tr_st.st_mode);
+		same = d.st_dev == d2.st_dev && d.st_ino == d2.st_ino;
+		hint = NOTE_WRITE;
+		if (same) {
+			if (tdir)
+				hint |= NOTE_LINK;
+			dq_tree_note(t, &d, hint);
+		} else {
+			hint |= NOTE_EXTEND;
+			if (fdir)
+				hint |= NOTE_LINK;
+			dq_tree_note(t, &d, hint);
+			if (fdir && tdir)
+				hint &= ~NOTE_LINK;
+			dq_tree_note(t, &d2, hint);
+		}
+		if (res->tr_exists) {
+			dq_tree_note(t, &res->tr_st, NOTE_RENAME);
+			dq_tree_refresh_ident(t, res->tr_st.st_dev,
+			    res->tr_st.st_ino, res2->tr_name[0] != '\0' ?
+			    res2->tr_name : NULL);
+		}
+		if (res2->tr_exists && (res2->tr_st.st_dev !=
+		    res->tr_st.st_dev || res2->tr_st.st_ino !=
+		    res->tr_st.st_ino)) {
+			dq_tree_note(t, &res2->tr_st, NOTE_DELETE);
+			dq_tree_refresh_ident(t, res2->tr_st.st_dev,
+			    res2->tr_st.st_ino, NULL);
+		}
+		return;
+	default:
+		break;
+	}
+	if ((rb->drs_op == DQ_ROP_UNLINK || rb->drs_op == DQ_ROP_RMDIR) &&
+	    res->tr_exists) {
+		dq_tree_note(t, &res->tr_st, NOTE_DELETE);
+		dq_tree_refresh_ident(t, res->tr_st.st_dev, res->tr_st.st_ino,
+		    NULL);
+	}
+}
+
+/*
+ * A creating or removing operation, performed in the backing tree; on
+ * success its notes and the identities it changed are pushed.
+ */
 static int
 dq_tree_mutate(struct dq_tree *t, const struct dq_resolve_body *rb,
     const struct dq_tree_res *res, const struct dq_tree_res *res2,
@@ -963,6 +1054,8 @@ dq_tree_mutate(struct dq_tree *t, const struct dq_resolve_body *rb,
 		break;
 	}
 	error = r != 0 ? errno : 0;
+	if (error == 0)
+		dq_tree_notes(t, rb, res, res2, dfd, dfd2);
 	close(dfd);
 	if (dfd2 >= 0)
 		close(dfd2);
@@ -1389,9 +1482,6 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 		/* The creating and removing operations: OK once done. */
 		error = writable ? dq_tree_mutate(t, rb, res, res2, path2) :
 		    EROFS;
-		if (error == 0 && rb->drs_op == DQ_ROP_RENAME &&
-		    res->tr_exists)
-			dq_tree_renamed(t, &res->tr_st);
 		break;
 	}
 	if (error != 0)

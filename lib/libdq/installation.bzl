@@ -29,6 +29,7 @@ MANUAL_ALIASES = [
     "dq_get_stats2_sized",
     "dq_mint_file_flags",
     "dq_push_vnode_note",
+    "dq_push_notify_ident",
     "dq_push_invalidate",
     "dq_attach",
     "dq_attach_starts",
