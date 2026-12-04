@@ -818,6 +818,8 @@ int	dq_attach_start_get(struct thread *td, struct dq_queue *q, int fd,
 	    const cap_rights_t *rights, struct file **fpp);
 int	dq_queue_exec_attach(struct dq_queue *q, struct thread *td,
 	    struct file **cwdfpp, struct file **rootfpp, uint32_t flags);
+int	dq_queue_jail_bind(struct dq_queue *q, struct dq_jail_bind *args,
+	    struct thread *td);
 
 /*
  * dq_standing.c: a rule as the queue keeps it.  Immutable once linked;

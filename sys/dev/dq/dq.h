@@ -1255,6 +1255,43 @@ struct dq_attach_args {
 #define	DQ_IOC_ATTACH		_IOW('j', 10, struct dq_attach_args)
 
 /*
+ * Served jails (dq(4) "Served jails"): DQ_IOC_JAIL_BIND binds the queue to
+ * the jail djb_jailfd names (a jail descriptor with CAP_JAIL_SET whose
+ * credential holds PRIV_JAIL_SET), strictly beneath the caller's jail and
+ * empty with every jail beneath it.  From then on every process that comes
+ * to be in that subtree is attached to this queue.  djb_rootfd, -1 or a
+ * served directory of this queue, is every entrant's served root and cwd
+ * (the jail must then have no child jails).  DQ_JAIL_F_WAIT sleeps until
+ * the subtree is empty instead of EBUSY; DQ_JAIL_F_SETID lets set-id work
+ * inside the jail (entrants get no P2_NO_NEW_PRIVS).  Errnos, in order:
+ * EINVAL (version, flags, pads, djb_serial nonzero), EPERM (the caller is
+ * attached), djb_rootfd's (EBADF, EINVAL, ENOTDIR, EIO), djb_jailfd's
+ * (EBADF, ENOTCAPABLE, EINVAL, ENOENT), EPERM (no PRIV_JAIL_SET), ENOENT
+ * (not alive), EPERM (not strictly beneath the caller's jail), EBUSY (a
+ * live binding on the jail or beneath it, any binding above it), EBUSY (a
+ * process or an entry in the subtree; with WAIT: EINTR, ERESTART, or
+ * ENOENT when the jail dies), EBUSY (a served root and child jails),
+ * ENXIO (the queue is closing).  Out: djb_jid, and djb_serial, the jail
+ * record's serial that its DQ_OP_JAIL records carry.
+ */
+#define	DQ_JAIL_F_WAIT		0x00000008	/* wait for an empty subtree */
+#define	DQ_JAIL_F_SETID		0x00000010	/* set-id inside the jail */
+#define	DQ_JAIL_F_VALID		(DQ_JAIL_F_WAIT | DQ_JAIL_F_SETID)
+struct dq_jail_bind {
+	uint32_t	djb_version;		/* DQ_API_VERSION */
+	uint32_t	djb_flags;		/* DQ_JAIL_F_* */
+	int32_t		djb_jailfd;		/* jail descriptor, CAP_JAIL_SET */
+	int32_t		djb_rootfd;		/* -1 or a served DIR of this
+						   queue: every entrant's served
+						   root and cwd */
+	int32_t		djb_jid;		/* out: the jid bound */
+	uint32_t	djb_pad0;		/* 0 */
+	uint64_t	djb_serial;		/* out: the jail record serial;
+						   in: 0 */
+};
+#define	DQ_IOC_JAIL_BIND	_IOWR('j', 48, struct dq_jail_bind)
+
+/*
  * Standing rules (dq-standing-decisions, stage 1): answers the queue gives
  * without posting RESOLVE.  A rule names a root (a directory; the lookup's
  * process root must be it), a normalized absolute path under that root,
@@ -1618,6 +1655,7 @@ _Static_assert(sizeof(struct dq_resolve_reply) + sizeof(struct dq_resolve_attr) 
 _Static_assert(sizeof(struct dq_resolve_reply) == 8, "dq_resolve_reply");
 _Static_assert(sizeof(struct dq_resolve_mint) == 3968, "dq_resolve_mint");
 _Static_assert(sizeof(struct dq_attach_args) == 24, "dq_attach_args");
+_Static_assert(sizeof(struct dq_jail_bind) == 32, "dq_jail_bind");
 _Static_assert(sizeof(struct dq_standing_rule) == 1064, "dq_standing_rule");
 _Static_assert(__offsetof(struct dq_standing_rule, dqs_id) == 32 &&
     __offsetof(struct dq_standing_rule, dqs_path) == 40,

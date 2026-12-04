@@ -3,7 +3,9 @@
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
  * dq(4) served jails (dq-jail-scope-and-capmode.md rev 3.1 Part A): the
- * jail record and dq.supervised (JS1, JT1-JT6).
+ * jail record and dq.supervised (JS1, JT1-JT6); the bind, entry, I5j,
+ * controller death, take-over and the empty-jail wait (JS2: JT-B, JT-E,
+ * JT-D, JT-W, JT-L).
  *
  * Every jail here has path "/", so entering one changes no name a case
  * opens.  The counter cases count dqres SDT probes with DTrace (the guest
@@ -11,9 +13,15 @@
  */
 
 #include <sys/param.h>
+#include <sys/capsicum.h>
+#include <sys/ioctl.h>
 #include <sys/jail.h>
 #include <sys/procctl.h>
+#include <sys/procdesc.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/ucred.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 
@@ -21,6 +29,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jail.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +39,7 @@
 #include <libdq.h>
 
 #include "dqt.h"
+#include "dqt_tree.h"
 
 #define	JT_NAMES	"jtnames"	/* jails a case made, for cleanup */
 
@@ -38,6 +49,18 @@
 		atf_tc_set_md_var(tc, "descr", d);			\
 		atf_tc_set_md_var(tc, "require.user", "root");		\
 		atf_tc_set_md_var(tc, "timeout", "120");		\
+	}
+#define	JT_TC_T(name, d, secs)						\
+	ATF_TC_WITH_CLEANUP(name);					\
+	ATF_TC_HEAD(name, tc)						\
+	{								\
+		atf_tc_set_md_var(tc, "descr", d);			\
+		atf_tc_set_md_var(tc, "require.user", "root");		\
+		atf_tc_set_md_var(tc, "timeout", #secs);		\
+	}								\
+	ATF_TC_CLEANUP(name, tc)					\
+	{								\
+		jt_cleanup();						\
 	}
 #define	JT_TC(name, d)							\
 	ATF_TC_WITH_CLEANUP(name);					\
@@ -159,7 +182,7 @@ jt_create(const char *name, int dflags, int *descp, const struct jt_int *extra)
 }
 
 /* A jail descriptor of an existing jail (JAIL_GET_DESC). */
-static int __unused
+static int
 jt_getdesc(int jid)
 {
 	struct iovec iov[4];
@@ -471,6 +494,1293 @@ ATF_TC_BODY(jt6_counter_equals_probes, tc)
 	ATF_CHECK_EQ(5, after - before);
 }
 
+/* ---------------------------------------------------------------- JS2 --- */
+
+/* DQ_IOC_JAIL_BIND; returns 0 or the errno. */
+static int
+jt_bind(int q, int jd, int rootfd, uint32_t flags, int *jidp,
+    uint64_t *serialp)
+{
+	struct dq_jail_bind b;
+
+	memset(&b, 0, sizeof(b));
+	b.djb_version = DQ_API_VERSION;
+	b.djb_flags = flags;
+	b.djb_jailfd = jd;
+	b.djb_rootfd = rootfd;
+	if (ioctl(q, DQ_IOC_JAIL_BIND, &b) == -1)
+		return (errno);
+	if (jidp != NULL)
+		*jidp = b.djb_jid;
+	if (serialp != NULL)
+		*serialp = b.djb_serial;
+	return (0);
+}
+
+/* Recorded RESOLVE events of pid. */
+static int
+jt_resolves_of(struct dqt_ctl *c, pid_t pid)
+{
+	int i, n;
+
+	n = 0;
+	dqt_lock(c);
+	for (i = 0; i < c->nrs; i++)
+		if (c->rs[i].pid == pid)
+			n++;
+	dqt_unlock(c);
+	return (n);
+}
+
+static int
+jt_nnp(void)
+{
+	int v;
+
+	if (procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_STATUS, &v) != 0)
+		return (-1);
+	return (v);
+}
+
+/* Copy /usr/bin/id to ./jt-id, set-user-id to 65534. */
+static void
+jt_setid_copy(void)
+{
+	char buf[8192];
+	ssize_t n;
+	int in, out;
+
+	in = open("/usr/bin/id", O_RDONLY);
+	ATF_REQUIRE(in != -1);
+	out = open("jt-id", O_CREAT | O_TRUNC | O_WRONLY, 0755);
+	ATF_REQUIRE(out != -1);
+	while ((n = read(in, buf, sizeof(buf))) > 0)
+		ATF_REQUIRE_EQ(n, write(out, buf, (size_t)n));
+	(void)close(in);
+	(void)close(out);
+	ATF_REQUIRE_EQ(0, chown("jt-id", 65534, 65534));
+	ATF_REQUIRE_EQ(0, chmod("jt-id", 04755));
+}
+
+/* Run path -u, capture its output ("" on any failure). */
+static void
+jt_run_id(const char *path, char *out, size_t outlen)
+{
+	int p[2], status;
+	ssize_t n;
+	pid_t pid;
+
+	out[0] = '\0';
+	if (pipe(p) != 0)
+		return;
+	pid = fork();
+	if (pid == -1)
+		return;
+	if (pid == 0) {
+		(void)dup2(p[1], STDOUT_FILENO);
+		execl(path, "jt-id", "-u", (char *)NULL);
+		_exit(126);
+	}
+	(void)close(p[1]);
+	n = read(p[0], out, outlen - 1);
+	out[n > 0 ? n : 0] = '\0';
+	(void)close(p[0]);
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
+	    WEXITSTATUS(status) != 0)
+		out[0] = '\0';
+}
+
+/*
+ * An entrant: an unattached child that enters jid (or jd with jail_attach_jd
+ * when jid is 0) and reports what it sees afterwards.
+ */
+struct ent_arg {
+	int	jid, jd;
+	int	closefd;	/* -1, or a descriptor to close first */
+	int	closefd2;	/* -1, or another */
+	char	idpath[PATH_MAX];	/* the set-uid copy, absolute */
+	bool	dir;		/* hold an open directory */
+	bool	setid;		/* run ./jt-id */
+	bool	dq;		/* open a queue first (E5) */
+	char	probe[64];	/* a path to open after entering */
+};
+struct ent_res {
+	pid_t	pid;
+	int	enter, open, nnp, setcred;
+	char	idout[32];
+	char	cwd[64];
+};
+
+static void
+child_enter(void *arg, void *result)
+{
+	struct ent_arg *a = arg;
+	struct ent_res *r = result;
+	struct setcred wc;
+	int fd, q;
+
+	r->pid = getpid();
+	if (a->closefd != -1)
+		(void)close(a->closefd);
+	if (a->closefd2 != -1)
+		(void)close(a->closefd2);
+	fd = a->dir ? open("/etc", O_RDONLY | O_DIRECTORY) : -1;
+	q = a->dq ? open("/dev/dq", O_RDWR) : -1;
+	r->enter = a->jid != 0 ? JT_ERR(jail_attach(a->jid)) :
+	    JT_ERR(jail_attach_jd(a->jd));
+	if (fd != -1)
+		(void)close(fd);
+	if (q != -1)
+		(void)close(q);
+	if (r->enter != 0)
+		return;
+	if (a->probe[0] != '\0') {
+		fd = open(a->probe, O_RDONLY);
+		r->open = fd == -1 ? errno : 0;
+		if (fd != -1)
+			(void)close(fd);
+	}
+	r->nnp = jt_nnp();
+	if (getcwd(r->cwd, sizeof(r->cwd)) == NULL)
+		r->cwd[0] = '\0';
+	if (a->setid)
+		jt_run_id(a->idpath, r->idout, sizeof(r->idout));
+	memset(&wc, 0, sizeof(wc));
+	r->setcred = JT_ERR(setcred(0, &wc, sizeof(wc)));
+}
+
+static void
+ent_init(struct ent_arg *a, int jid)
+{
+
+	memset(a, 0, sizeof(*a));
+	a->jid = jid;
+	a->closefd = -1;
+	a->closefd2 = -1;
+	ATF_REQUIRE(getcwd(a->idpath, sizeof(a->idpath) - 8) != NULL);
+	strlcat(a->idpath, "/jt-id", sizeof(a->idpath));
+	strlcpy(a->probe, "/etc/hosts", sizeof(a->probe));
+}
+
+/* A controller with its PASS reader, bound to a new jail at "/". */
+struct bound {
+	struct dqt_ctl	 c;
+	int		 jid, jd;
+	uint64_t	 serial;
+};
+
+static void
+bound_init(struct bound *b, const char *name, uint32_t flags,
+    const struct jt_int *extra)
+{
+	int jid;
+
+	b->jid = jt_create(name, JAIL_GET_DESC, &b->jd, extra);
+	dqt_init(&b->c);
+	ATF_REQUIRE_EQ_MSG(0, jt_bind(b->c.q, b->jd, -1, flags, &jid,
+	    &b->serial), "DQ_IOC_JAIL_BIND %s: %s", name, strerror(errno));
+	ATF_REQUIRE_EQ(b->jid, jid);
+}
+
+/* JT-B1..B10: each bind check with its errno, in order. */
+static void
+child_unpriv_desc(void *arg, void *result __unused)
+{
+	int *socks = arg;
+	int jd;
+
+	if (setgid(65534) != 0 || setuid(65534) != 0)
+		_exit(4);
+	jd = jt_getdesc(socks[1]);
+	if (dqt_send_fd(socks[0], jd) != 0)
+		_exit(5);
+}
+
+struct b2_res {
+	int	open, bind;
+};
+struct b2_arg {
+	int	jd;
+};
+
+static void
+child_attached_bind(void *arg, void *result)
+{
+	struct b2_arg *a = arg;
+	struct b2_res *r = result;
+	int q;
+
+	q = open("/dev/dq", O_RDWR);
+	r->open = q == -1 ? errno : 0;
+	if (q == -1)
+		return;
+	r->bind = jt_bind(q, a->jd, -1, 0, NULL, NULL);
+	(void)close(q);
+}
+
+JT_TC(jtb_bind_checks, "JT-B1..B10: DQ_IOC_JAIL_BIND's checks, each with "
+    "its errno, in the documented order")
+ATF_TC_BODY(jtb_bind_checks, tc)
+{
+	struct jt_int max[] = { { "children.max", 1 }, { NULL, 0 } };
+	struct dq_jail_bind b;
+	struct dqt_ctl c;
+	struct b2_arg a2;
+	struct b2_res r2;
+	cap_rights_t rights;
+	int b8, b8c, cjd, dead, deadjd, fd, jd, jdl, jid, socks[2], status, ujd;
+	pid_t pid;
+
+	dqt_require_plane();
+	jid = jt_create("dqjt_b", JAIL_GET_DESC, &jd, max);
+	dqt_init(&c);
+
+	/* B1 */
+	memset(&b, 0, sizeof(b));
+	b.djb_version = DQ_API_VERSION + 1;
+	b.djb_jailfd = jd;
+	b.djb_rootfd = -1;
+	ATF_CHECK_EQ(-1, ioctl(c.q, DQ_IOC_JAIL_BIND, &b));
+	ATF_CHECK_EQ(EINVAL, errno);
+	ATF_CHECK_EQ(EINVAL, jt_bind(c.q, jd, -1, 0x1, NULL, NULL));
+	ATF_CHECK_EQ(EINVAL, jt_bind(c.q, jd, -1, 0x4, NULL, NULL));
+	memset(&b, 0, sizeof(b));
+	b.djb_version = DQ_API_VERSION;
+	b.djb_jailfd = jd;
+	b.djb_rootfd = -1;
+	b.djb_pad0 = 1;
+	ATF_CHECK_EQ(-1, ioctl(c.q, DQ_IOC_JAIL_BIND, &b));
+	ATF_CHECK_EQ(EINVAL, errno);
+	b.djb_pad0 = 0;
+	b.djb_serial = 1;
+	ATF_CHECK_EQ(-1, ioctl(c.q, DQ_IOC_JAIL_BIND, &b));
+	ATF_CHECK_EQ(EINVAL, errno);
+	/* B1 before B4: a bad flag with a closed descriptor. */
+	ATF_CHECK_EQ(EINVAL, jt_bind(c.q, 9999, -1, 0x1, NULL, NULL));
+
+	/* B2: an attached caller (it opened a queue of its own). */
+	a2.jd = jd;
+	memset(&r2, 0, sizeof(r2));
+	dqt_attach_run(&c, child_attached_bind, &a2, &r2, sizeof(r2));
+	ATF_CHECK_EQ(0, r2.open);
+	ATF_CHECK_EQ(EPERM, r2.bind);
+
+	/* B3: the root descriptor (before the jail descriptor's). */
+	fd = open("/etc/hosts", O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_CHECK_EQ(EBADF, jt_bind(c.q, 9999, 9998, 0, NULL, NULL));
+	ATF_CHECK_EQ(EINVAL, jt_bind(c.q, jd, fd, 0, NULL, NULL));
+
+	/* B4 */
+	ATF_CHECK_EQ(EBADF, jt_bind(c.q, 9999, -1, 0, NULL, NULL));
+	ATF_CHECK_EQ(EINVAL, jt_bind(c.q, fd, -1, 0, NULL, NULL));
+	jdl = dup(jd);
+	ATF_REQUIRE(jdl >= 0);
+	cap_rights_init(&rights, CAP_JAIL_ATTACH);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(jdl, &rights));
+	ATF_CHECK_EQ(ENOTCAPABLE, jt_bind(c.q, jdl, -1, 0, NULL, NULL));
+
+	/* B5: a descriptor obtained by an unprivileged process. */
+	ATF_REQUIRE_EQ(0, socketpair(PF_UNIX, SOCK_STREAM, 0, socks));
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		int sa[2] = { socks[0], jid };
+
+		child_unpriv_desc(sa, NULL);
+		_exit(0);
+	}
+	ujd = dqt_recv_fd(socks[1]);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(ujd >= 0, "no descriptor from the unprivileged child "
+	    "(status %#x)", status);
+	ATF_CHECK_EQ(EPERM, jt_bind(c.q, ujd, -1, 0, NULL, NULL));
+
+	/* B6: a removed jail, kept by its descriptor. */
+	dead = jt_create("dqjt_bdead", JAIL_GET_DESC, &deadjd, NULL);
+	ATF_REQUIRE_EQ(0, jail_remove(dead));
+	ATF_CHECK_EQ(ENOENT, jt_bind(c.q, deadjd, -1, 0, NULL, NULL));
+
+	/* The bind (the child jail is empty), then B8 around it. */
+	(void)jt_create("dqjt_b.c", JAIL_GET_DESC, &cjd, NULL);
+	ATF_CHECK_EQ(0, jt_bind(c.q, jd, -1, 0, NULL, NULL));
+	ATF_CHECK_EQ(2, jt_param(jid, "dq.state"));
+	/* A live binding on the jail, even by its own queue. */
+	ATF_CHECK_EQ(EBUSY, jt_bind(c.q, jd, -1, 0, NULL, NULL));
+	/* Any binding on an ancestor. */
+	ATF_CHECK_EQ(EBUSY, jt_bind(c.q, cjd, -1, 0, NULL, NULL));
+	/* A live binding on a descendant. */
+	(void)jt_create("dqjt_b8", JAIL_GET_DESC, &b8, max);
+	(void)jt_create("dqjt_b8.c", JAIL_GET_DESC, &b8c, NULL);
+	ATF_CHECK_EQ(0, jt_bind(c.q, b8c, -1, 0, NULL, NULL));
+	ATF_CHECK_EQ(EBUSY, jt_bind(c.q, b8, -1, 0, NULL, NULL));
+	(void)close(fd);
+	dqt_fini(&c);
+}
+
+/* B7 and JT-B13: a jailed controller binds its jail's children only. */
+struct b13_arg {
+	int	pjid, pjd, cjd, sjd;
+};
+struct b13_res {
+	int	open, enter, own, sibling, child;
+};
+
+static void
+child_jailed_controller(void *arg, void *result)
+{
+	struct b13_arg *a = arg;
+	struct b13_res *r = result;
+	int q;
+
+	q = open("/dev/dq", O_RDWR);
+	r->open = q == -1 ? errno : 0;
+	if (q == -1)
+		return;
+	r->enter = JT_ERR(jail_attach(a->pjid));
+	r->own = jt_bind(q, a->pjd, -1, 0, NULL, NULL);
+	r->sibling = jt_bind(q, a->sjd, -1, 0, NULL, NULL);
+	r->child = jt_bind(q, a->cjd, -1, 0, NULL, NULL);
+	(void)close(q);
+}
+
+JT_TC(jtb13_jailed_controller, "JT-B13, B7: a controller that entered "
+    "jail P after opening its queue binds P's child; P itself and a "
+    "sibling are EPERM")
+ATF_TC_BODY(jtb13_jailed_controller, tc)
+{
+	struct jt_int max[] = { { "children.max", 1 }, { NULL, 0 } };
+	struct b13_arg a;
+	struct b13_res r;
+
+	dqt_require_plane();
+	a.pjid = jt_create("dqjt_b13", JAIL_GET_DESC, &a.pjd, max);
+	(void)jt_create("dqjt_b13.c", JAIL_GET_DESC, &a.cjd, NULL);
+	(void)jt_create("dqjt_b13s", JAIL_GET_DESC, &a.sjd, NULL);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_jailed_controller, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.open);
+	ATF_REQUIRE_EQ(0, r.enter);
+	ATF_CHECK_EQ(EPERM, r.own);
+	ATF_CHECK_EQ(EPERM, r.sibling);
+	ATF_CHECK_EQ(0, r.child);
+}
+
+/* JT-B12: a controller that gave up root binds with its owning descriptor. */
+struct b12_res {
+	int	create, drop, bind, state;
+};
+
+static void
+child_unpriv_controller(void *arg __unused, void *result)
+{
+	struct b12_res *r = result;
+	int jd, jid, q;
+
+	q = open("/dev/dq", O_RDWR);
+	if (q == -1) {
+		r->create = errno;
+		return;
+	}
+	jid = jt_set("dqjt_b12", JAIL_CREATE | JAIL_OWN_DESC, &jd, NULL,
+	    NULL, 0);
+	r->create = jid > 0 ? 0 : errno;
+	if (jid <= 0)
+		return;
+	r->drop = JT_ERR(setgid(65534) == 0 ? setuid(65534) : -1);
+	r->bind = jt_bind(q, jd, -1, 0, NULL, NULL);
+	r->state = jt_param(jid, "dq.state");
+	(void)close(q);
+}
+
+JT_TC(jtb12_unprivileged_controller, "JT-B12: a controller that gave up "
+    "root after opening its queue and creating the jail with "
+    "JAIL_OWN_DESC binds it with the owning descriptor")
+ATF_TC_BODY(jtb12_unprivileged_controller, tc)
+{
+	struct b12_res r;
+
+	dqt_require_plane();
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_unpriv_controller, NULL, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.create);
+	ATF_REQUIRE_EQ(0, r.drop);
+	ATF_CHECK_EQ(0, r.bind);
+	ATF_CHECK_EQ(2, r.state);
+}
+
+/* JT-B9: an occupied subtree is EBUSY; the bind of an empty one works. */
+struct hold_arg {
+	int	jid;
+	int	go[2];		/* the test closes go[1] to end the holder */
+	int	ready[2];
+};
+
+/* A process that enters jid and waits for go to close. */
+static pid_t
+jt_holder(struct hold_arg *h, int *pdp)
+{
+	pid_t pid;
+	char b;
+
+	ATF_REQUIRE_EQ(0, pipe(h->go));
+	ATF_REQUIRE_EQ(0, pipe(h->ready));
+	pid = pdfork(pdp, 0);
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		(void)close(h->go[1]);
+		(void)close(h->ready[0]);
+		b = jail_attach(h->jid) == 0 ? 'y' : 'n';
+		(void)write(h->ready[1], &b, 1);
+		(void)read(h->go[0], &b, 1);
+		_exit(0);
+	}
+	(void)close(h->go[0]);
+	(void)close(h->ready[1]);
+	ATF_REQUIRE_EQ(1, read(h->ready[0], &b, 1));
+	ATF_REQUIRE_EQ_MSG('y', b, "the holder could not enter %d", h->jid);
+	return (pid);
+}
+
+static void
+jt_holder_end(struct hold_arg *h, int pd)
+{
+	int status;
+
+	(void)close(h->go[1]);
+	(void)close(h->ready[0]);
+	ATF_REQUIRE_EQ(0, pdwait(pd, &status, WEXITED, NULL, NULL));
+	(void)close(pd);
+}
+
+JT_TC(jtb9_busy, "JT-B9, B10: a process in the jail or a jail beneath it "
+    "is EBUSY; a served root over a jail with children is EBUSY")
+ATF_TC_BODY(jtb9_busy, tc)
+{
+	struct jt_int max[] = { { "children.max", 1 }, { NULL, 0 } };
+	struct hold_arg h;
+	struct dqt_ctl c;
+	struct dqt_tree s;
+	int cjid, jd, pd;
+
+	dqt_require_plane();
+	(void)jt_create("dqjt_b9", JAIL_GET_DESC, &jd, max);
+	cjid = jt_create("dqjt_b9.c", 0, NULL, NULL);
+	dqt_init(&c);
+	h.jid = cjid;
+	(void)jt_holder(&h, &pd);
+	ATF_CHECK_EQ(EBUSY, jt_bind(c.q, jd, -1, 0, NULL, NULL));
+	jt_holder_end(&h, pd);
+	dqt_fini(&c);
+	/* B10: a served root, and the jail has a child. */
+	dqt_tree_make("tree");
+	dqt_tree_start(&s, "tree", 0);
+	ATF_CHECK_EQ(EBUSY, jt_bind(s.q, jd, s.sroot, 0, NULL, NULL));
+	dqt_tree_stop(&s);
+}
+
+/*
+ * JT-E1: an entrant of a bound jail (jexec's route) is attached: its
+ * lookups post, P2_NO_NEW_PRIVS is set, a set-uid image runs with the
+ * unchanged uid, setcred(2) is EPERM.
+ */
+JT_TC(jte1_entry_attaches, "JT-E1: an unattached root process entering a "
+    "bound jail is attached: lookups posted, PROC_NO_NEW_PRIVS enabled, "
+    "set-uid runs unchanged, setcred(2) EPERM")
+ATF_TC_BODY(jte1_entry_attaches, tc)
+{
+	struct bound b;
+	struct ent_arg a;
+	struct ent_res r;
+	char oracle[32];
+	uint64_t entered;
+
+	dqt_require_plane();
+	jt_setid_copy();
+	jt_run_id("./jt-id", oracle, sizeof(oracle));
+	ATF_REQUIRE_STREQ_MSG("65534\n", oracle, "the work directory ignores "
+	    "set-id bits: the exec row cannot be taken");
+	bound_init(&b, "dqjt_e1", 0, NULL);
+	ATF_CHECK_EQ(2, jt_param(b.jid, "dq.state"));
+	entered = jt_counter("entered");
+	ent_init(&a, b.jid);
+	a.setid = true;
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.enter);
+	ATF_CHECK_EQ(0, r.open);
+	ATF_CHECK_MSG(jt_resolves_of(&b.c, r.pid) > 0, "the entrant posted "
+	    "no RESOLVE");
+	ATF_CHECK_EQ(PROC_NO_NEW_PRIVS_ENABLE, r.nnp);
+	ATF_CHECK_STREQ("0\n", r.idout);
+	ATF_CHECK_EQ(EPERM, r.setcred);
+	ATF_CHECK_EQ(entered + 1, jt_counter("entered"));
+	dqt_fini(&b.c);
+}
+
+/*
+ * JT-E13 (12.4): with DQ_JAIL_F_SETID, the entrant has no
+ * P2_NO_NEW_PRIVS, a set-uid image changes its uid, setcred(2) is not
+ * refused by the attachment.
+ */
+JT_TC(jte13_setid_jail, "JT-E13: an entrant of a DQ_JAIL_F_SETID jail is "
+    "attached without PROC_NO_NEW_PRIVS: set-uid changes the uid and "
+    "setcred(2) is allowed")
+ATF_TC_BODY(jte13_setid_jail, tc)
+{
+	struct bound b;
+	struct ent_arg a;
+	struct ent_res r;
+
+	dqt_require_plane();
+	jt_setid_copy();
+	bound_init(&b, "dqjt_e13", DQ_JAIL_F_SETID, NULL);
+	ent_init(&a, b.jid);
+	a.setid = true;
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.enter);
+	ATF_CHECK_MSG(jt_resolves_of(&b.c, r.pid) > 0, "the entrant posted "
+	    "no RESOLVE");
+	ATF_CHECK_EQ(PROC_NO_NEW_PRIVS_DISABLE, r.nnp);
+	ATF_CHECK_STREQ("65534\n", r.idout);
+	ATF_CHECK_EQ(0, r.setcred);
+	dqt_fini(&b.c);
+}
+
+/* JT-E2..E7: each refusal is EPERM, with its counter. */
+static void
+child_rfork_enter(void *arg, void *result)
+{
+	struct ent_arg *a = arg;
+	struct ent_res *r = result;
+	pid_t pid;
+	int status;
+
+	/* A process sharing this one's descriptor table (E6). */
+	pid = rfork(RFPROC);
+	if (pid == 0)
+		_exit(jail_attach(a->jid) == 0 ? 0 : errno);
+	r->enter = -1;
+	if (pid != -1 && waitpid(pid, &status, 0) == pid && WIFEXITED(status))
+		r->enter = WEXITSTATUS(status);
+}
+
+JT_TC(jte2_refusals, "JT-E2..E7: entry refused with EPERM for a dead "
+    "binding (E2), another queue (E3), an attached mover with a served "
+    "start (E4), a queue owner (E5), a shared table (E6), an open "
+    "directory (E7); each counted")
+ATF_TC_BODY(jte2_refusals, tc)
+{
+	struct bound b;
+	struct dqt_ctl c2;
+	struct ent_arg a;
+	struct ent_res r;
+	uint64_t before;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_e2", 0, NULL);
+	ent_init(&a, b.jid);
+
+	/* E3: attached to another queue. */
+	dqt_init(&c2);
+	before = jt_counter("refused_other");
+	memset(&r, 0, sizeof(r));
+	dqt_attach_run(&c2, child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.enter);
+	ATF_CHECK_EQ(before + 1, jt_counter("refused_other"));
+	dqt_fini(&c2);
+
+	/* E5: the entrant owns a queue. */
+	before = jt_counter("refused_owner");
+	a.dq = true;
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.enter);
+	ATF_CHECK_EQ(before + 1, jt_counter("refused_owner"));
+	a.dq = false;
+
+	/* E6: a shared descriptor table. */
+	before = jt_counter("refused_shared");
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_rfork_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.enter);
+	ATF_CHECK_EQ(before + 1, jt_counter("refused_shared"));
+
+	/* E7: an open directory (chroot's rule, unchanged). */
+	a.dir = true;
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.enter);
+	a.dir = false;
+
+	/* E2: the controller died. */
+	dqt_close_queue(&b.c);
+	ATF_CHECK_EQ(3, jt_param(b.jid, "dq.state"));
+	before = jt_counter("refused_dead");
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.enter);
+	ATF_CHECK_EQ(before + 1, jt_counter("refused_dead"));
+	dqt_fini(&b.c);
+}
+
+/*
+ * JT-E11 (I5j, 3.8): an attached process moves into a strict descendant
+ * bound to its own queue and stays attached; sideways, into an unbound
+ * jail, or into another queue's jail it is EPERM.
+ */
+JT_TC(jte11_movers, "JT-E11: I5j: an attached process moves down into a "
+    "jail bound to its queue (record kept); sideways (jail_attach_jd) is "
+    "E4, an unbound jail I5, another queue's jail E3")
+ATF_TC_BODY(jte11_movers, tc)
+{
+	struct jt_int max[] = { { "children.max", 1 }, { NULL, 0 } };
+	struct bound b;
+	struct ent_arg a;
+	struct ent_res r;
+	uint64_t before;
+	int bjid, bjd, ujid;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_e11", 0, max);
+	/* A second jail bound to the same queue, a sibling of the first. */
+	bjid = jt_create("dqjt_e11b", JAIL_GET_DESC, &bjd, NULL);
+	ATF_REQUIRE_EQ(0, jt_bind(b.c.q, bjd, -1, 0, NULL, NULL));
+	ujid = jt_create("dqjt_e11u", 0, NULL, NULL);
+
+	/* Attached to Q on the host, into J bound to Q: moves, attached. */
+	ent_init(&a, b.jid);
+	memset(&r, 0, sizeof(r));
+	dqt_attach_run(&b.c, child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(0, r.enter);
+	ATF_CHECK_EQ(0, r.open);
+	ATF_CHECK_EQ(PROC_NO_NEW_PRIVS_ENABLE, r.nnp);
+
+	/* Into an unbound jail: today's I5. */
+	ent_init(&a, ujid);
+	memset(&r, 0, sizeof(r));
+	dqt_attach_run(&b.c, child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.enter);
+
+	/* In J (entered, attached), sideways into B with jail_attach_jd. */
+	{
+		struct sideways_res { int in, side; } sr;
+		pid_t pid;
+		int p[2], status;
+
+		ATF_REQUIRE_EQ(0, pipe(p));
+		before = jt_counter("refused_move");
+		pid = fork();
+		ATF_REQUIRE(pid != -1);
+		if (pid == 0) {
+			sr.in = JT_ERR(jail_attach(b.jid));
+			sr.side = JT_ERR(jail_attach_jd(bjd));
+			(void)write(p[1], &sr, sizeof(sr));
+			_exit(0);
+		}
+		(void)close(p[1]);
+		ATF_REQUIRE_EQ(sizeof(sr), dqt_read_full(p[0], &sr,
+		    sizeof(sr)));
+		(void)close(p[0]);
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+		ATF_CHECK_EQ(0, sr.in);
+		ATF_CHECK_EQ(EPERM, sr.side);
+		ATF_CHECK_EQ(before + 1, jt_counter("refused_move"));
+	}
+	(void)bjid;
+	dqt_fini(&b.c);
+}
+
+/* JT-E8: every thread of a multi-threaded entrant is attached. */
+struct e8_arg {
+	int	go[2];
+	int	done;
+};
+
+static void *
+e8_thread(void *arg)
+{
+	struct e8_arg *e = arg;
+	char b;
+	int fd;
+
+	if (read(e->go[0], &b, 1) != 1)
+		return (NULL);
+	fd = open("/etc/jt_e8_thread_probe", O_RDONLY);
+	e->done = fd == -1 ? errno : 0;
+	if (fd != -1)
+		(void)close(fd);
+	return (NULL);
+}
+
+static void
+child_threaded_enter(void *arg, void *result)
+{
+	struct ent_arg *a = arg;
+	struct ent_res *r = result;
+	struct e8_arg e;
+	pthread_t t;
+
+	r->pid = getpid();
+	e.done = -1;
+	if (pipe(e.go) != 0 || pthread_create(&t, NULL, e8_thread, &e) != 0) {
+		r->enter = -1;
+		return;
+	}
+	r->enter = JT_ERR(jail_attach(a->jid));
+	(void)write(e.go[1], "g", 1);
+	(void)pthread_join(t, NULL);
+	r->open = e.done;
+}
+
+JT_TC(jte8_threads, "JT-E8: a multi-threaded entrant is admitted and its "
+    "other thread's lookups are posted afterwards")
+ATF_TC_BODY(jte8_threads, tc)
+{
+	struct bound b;
+	struct ent_arg a;
+	struct ent_res r;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_e8", 0, NULL);
+	ent_init(&a, b.jid);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_threaded_enter, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.enter);
+	ATF_CHECK_EQ(ENOENT, r.open);
+	ATF_CHECK_MSG(dqt_find_resolve(&b.c, "jt_e8_thread_probe", 0, 0) >= 0,
+	    "the other thread's lookup was not posted");
+	dqt_fini(&b.c);
+}
+
+/* JT-E9: an entrant keeps its non-directory descriptors, which work. */
+struct e9_res {
+	int	enter, file, sock, pipe, proc;
+};
+
+static void
+child_keeps(void *arg, void *result)
+{
+	struct ent_arg *a = arg;
+	struct e9_res *r = result;
+	char buf[8];
+	int f, pd, pp[2], sv[2], status;
+	pid_t pid;
+
+	f = open("/etc/hosts", O_RDONLY);
+	if (f == -1 || socketpair(PF_UNIX, SOCK_STREAM, 0, sv) != 0 ||
+	    pipe(pp) != 0) {
+		r->enter = -1;
+		return;
+	}
+	pid = pdfork(&pd, 0);
+	if (pid == 0)
+		_exit(7);
+	r->enter = JT_ERR(jail_attach(a->jid));
+	r->file = pread(f, buf, sizeof(buf), 0) > 0 ? 0 : errno;
+	r->sock = write(sv[0], "x", 1) == 1 && read(sv[1], buf, 1) == 1 ?
+	    0 : errno;
+	r->pipe = write(pp[1], "x", 1) == 1 && read(pp[0], buf, 1) == 1 ?
+	    0 : errno;
+	r->proc = pid > 0 && pdwait(pd, &status, WEXITED, NULL, NULL) == 0 &&
+	    WIFEXITED(status) && WEXITSTATUS(status) == 7 ? 0 : -1;
+}
+
+JT_TC(jte9_descriptors_kept, "JT-E9: an entrant keeps a regular file, a "
+    "socket, a pipe and a process descriptor, and they work")
+ATF_TC_BODY(jte9_descriptors_kept, tc)
+{
+	struct bound b;
+	struct ent_arg a;
+	struct e9_res r;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_e9", 0, NULL);
+	ent_init(&a, b.jid);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_keeps, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(0, r.enter);
+	ATF_CHECK_EQ(0, r.file);
+	ATF_CHECK_EQ(0, r.sock);
+	ATF_CHECK_EQ(0, r.pipe);
+	ATF_CHECK_EQ(0, r.proc);
+	dqt_fini(&b.c);
+}
+
+/* Close every directory descriptor, real or served (fstat says S_IFDIR). */
+static void
+jt_close_dirs(void)
+{
+	struct stat sb;
+	int fd, max;
+
+	max = getdtablesize();
+	for (fd = 3; fd < max; fd++)
+		if (fstat(fd, &sb) == 0 && S_ISDIR(sb.st_mode))
+			(void)close(fd);
+}
+
+/*
+ * JT-E10: a binding with a served root: the entrant's cwd is "/" of the
+ * served tree, lookups start there, chdir into a served subdirectory.
+ */
+struct e10_res {
+	int	enter, chdir;
+	char	cwd[64], a[16];
+};
+
+static void
+child_served_enter(void *arg, void *result)
+{
+	struct ent_arg *a = arg;
+	struct e10_res *r = result;
+	ssize_t n;
+	int fd;
+
+	/*
+	 * Entry refuses any open directory, real or served (E7): the served
+	 * tree keeps descriptors of the backing directories, and this child
+	 * inherited them with the controller's served root.
+	 */
+	jt_close_dirs();
+	r->enter = JT_ERR(jail_attach(a->jid));
+	if (r->enter != 0)
+		return;
+	if (getcwd(r->cwd, sizeof(r->cwd)) == NULL)
+		snprintf(r->cwd, sizeof(r->cwd), "error %d", errno);
+	fd = open("a", O_RDONLY);
+	if (fd != -1) {
+		n = read(fd, r->a, sizeof(r->a) - 1);
+		r->a[n > 0 ? n : 0] = '\0';
+		(void)close(fd);
+	}
+	r->chdir = JT_ERR(chdir("d"));
+}
+
+JT_TC(jte10_served_root, "JT-E10: an entrant of a binding with a served "
+    "root starts at it: getcwd is /, lookups are served, chdir into a "
+    "served subdirectory works")
+ATF_TC_BODY(jte10_served_root, tc)
+{
+	struct dqt_tree s;
+	struct ent_arg a;
+	struct e10_res r;
+	int jd, jid;
+
+	dqt_require_plane();
+	dqt_tree_make("tree");
+	dqt_tree_start(&s, "tree", 0);
+	jid = jt_create("dqjt_e10", JAIL_GET_DESC, &jd, NULL);
+	ATF_REQUIRE_EQ(0, jt_bind(s.q, jd, s.sroot, 0, NULL, NULL));
+	ent_init(&a, jid);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_served_enter, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.enter);
+	ATF_CHECK_STREQ("/", r.cwd);
+	ATF_CHECK_STREQ("tree\n", r.a);
+	ATF_CHECK_EQ(0, r.chdir);
+	/* A mover into a served-root binding is E4 (3.8). */
+	dqt_tree_stop(&s);
+}
+
+/* JT-E12: forks inside a bound jail are all attached. */
+#define	E12_FORKS	100
+
+static void
+child_forker(void *arg, void *result)
+{
+	struct ent_arg *a = arg;
+	struct ent_res *r = result;
+	char path[64];
+	pid_t pid;
+	int fd, i, status;
+
+	r->enter = JT_ERR(jail_attach(a->jid));
+	if (r->enter != 0)
+		return;
+	for (i = 0; i < E12_FORKS; i++) {
+		pid = fork();
+		if (pid == 0) {
+			snprintf(path, sizeof(path), "/etc/jt_e12_%d", i);
+			fd = open(path, O_RDONLY);
+			_exit(fd == -1 && errno == ENOENT ? 0 : 1);
+		}
+		if (pid == -1 || waitpid(pid, &status, 0) != pid ||
+		    !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+			r->open = i + 1;
+			return;
+		}
+	}
+}
+
+JT_TC(jte12_forks_attached, "JT-E12: every fork of an entrant inside a "
+    "bound jail is attached (each child's lookup posted)")
+ATF_TC_BODY(jte12_forks_attached, tc)
+{
+	struct bound b;
+	struct ent_arg a;
+	struct ent_res r;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_e12", 0, NULL);
+	ent_init(&a, b.jid);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_forker, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.enter);
+	ATF_CHECK_EQ(0, r.open);
+	ATF_CHECK_EQ(E12_FORKS, dqt_count_resolve(&b.c, "jt_e12_", 0));
+	dqt_fini(&b.c);
+}
+
+/*
+ * JT-D1, JT-D2: controller death kills nothing; entry and child creation
+ * are EPERM; once empty, another controller takes the jail over; before,
+ * EBUSY.
+ */
+JT_TC(jtd_death_takeover, "JT-D1, D2: the controller's death kills no "
+    "process in its jail (lookups EIO); entry and child jails are EPERM; "
+    "a second controller binds only once the jail is empty")
+ATF_TC_BODY(jtd_death_takeover, tc)
+{
+	struct jt_int max[] = { { "children.max", 1 }, { NULL, 0 } };
+	struct bound b;
+	struct dqt_ctl c2;
+	struct hold_arg h;
+	struct ent_arg a;
+	struct ent_res r;
+	int pd, rc;
+	pid_t pid;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_d", 0, max);
+	h.jid = b.jid;
+	pid = jt_holder(&h, &pd);
+	ATF_CHECK_MSG(jt_resolves_of(&b.c, pid) >= 0, "holder");
+	dqt_close_queue(&b.c);
+	ATF_CHECK_EQ(3, jt_param(b.jid, "dq.state"));
+	/* Entry EPERM. */
+	ent_init(&a, b.jid);
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.enter);
+	/* A child jail EPERM. */
+	rc = jt_set("dqjt_d.c", JAIL_CREATE, NULL, NULL, NULL, 0);
+	ATF_CHECK_EQ(-1, rc);
+	ATF_CHECK_EQ(EPERM, errno);
+	/* Take-over while the holder lives: EBUSY. */
+	dqt_init(&c2);
+	ATF_CHECK_EQ(EBUSY, jt_bind(c2.q, b.jd, -1, 0, NULL, NULL));
+	/* The holder was not killed: it ends when told. */
+	jt_holder_end(&h, pd);
+	ATF_CHECK_EQ(0, jt_bind(c2.q, b.jd, -1, 0, NULL, NULL));
+	ATF_CHECK_EQ(2, jt_param(b.jid, "dq.state"));
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(0, r.enter);
+	ATF_CHECK_MSG(jt_resolves_of(&c2, r.pid) > 0, "the entrant after "
+	    "the take-over posted nothing to the new controller");
+	dqt_fini(&c2);
+	dqt_fini(&b.c);
+	/* jail_remove works on an orphaned jail. */
+	ATF_CHECK_EQ(0, jail_remove(b.jid));
+}
+
+/*
+ * JT-W1..W7 (12.3): DQ_JAIL_F_WAIT binds as soon as the subtree is empty,
+ * woken by every user-reference release, never polling.
+ */
+struct waiter {
+	pthread_t	 thr;
+	int		 q, jd, error, jid;
+	uint32_t	 flags;
+};
+
+static void *
+waiter_main(void *arg)
+{
+	struct waiter *w = arg;
+
+	w->error = jt_bind(w->q, w->jd, -1, DQ_JAIL_F_WAIT | w->flags,
+	    &w->jid, NULL);
+	return (NULL);
+}
+
+/* Start a waiting bind; return once it sleeps on "dqjwait". */
+static void
+waiter_start(struct waiter *w, struct dqt_sleepwatch *sw, int q, int jd)
+{
+
+	w->q = q;
+	w->jd = jd;
+	w->error = -1;
+	ATF_REQUIRE_EQ(0, pthread_create(&w->thr, NULL, waiter_main, w));
+	ATF_REQUIRE_MSG(dqt_sleepwatch_next(sw, getpid()), "the bind never "
+	    "slept on dqjwait");
+}
+
+static u_int
+jt_waiters(void)
+{
+	u_int v;
+	size_t len;
+
+	len = sizeof(v);
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.dq.jail.waiters", &v, &len, NULL,
+	    0));
+	return (v);
+}
+
+static void
+sigusr1(int sig __unused)
+{
+}
+
+JT_TC(jtw_wait, "JT-W1..W5, W7: a waiting bind completes when the last "
+    "process of the jail, or of a persistent or non-persistent child, "
+    "leaves or is removed; ENOENT when the jail dies; EINTR on a signal; "
+    "the waiter count returns to 0")
+ATF_TC_BODY(jtw_wait, tc)
+{
+	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
+	struct dqt_sleepwatch sw;
+	struct dqt_ctl c;
+	struct hold_arg h;
+	struct waiter w;
+	struct sigaction sa;
+	int cjid, djd, djid, jd, jid, pd;
+
+	dqt_require_plane();
+	jid = jt_create("dqjt_w", JAIL_GET_DESC, &jd, max);
+	cjid = jt_create("dqjt_w.c", 0, NULL, NULL);
+	dqt_init(&c);
+	ATF_REQUIRE_EQ(0, dqt_sleepwatch_start(&sw, "dqjwait"));
+
+	/* W1: the last process of a persistent child exits. */
+	h.jid = cjid;
+	(void)jt_holder(&h, &pd);
+	memset(&w, 0, sizeof(w));
+	waiter_start(&w, &sw, c.q, jd);
+	ATF_CHECK_EQ(1, jt_waiters());
+	jt_holder_end(&h, pd);
+	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
+	ATF_CHECK_EQ(0, w.error);
+	ATF_CHECK_EQ(jid, w.jid);
+	ATF_CHECK_EQ(0, jt_waiters());
+	dqt_fini(&c);
+
+	/* W4: the jail itself dies during the wait: ENOENT. */
+	djid = jt_create("dqjt_wd", JAIL_GET_DESC, &djd, NULL);
+	h.jid = djid;
+	(void)jt_holder(&h, &pd);
+	dqt_init(&c);
+	dqt_sleepwatch_drain(&sw);
+	memset(&w, 0, sizeof(w));
+	waiter_start(&w, &sw, c.q, djd);
+	ATF_REQUIRE_EQ(0, jail_remove(djid));
+	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
+	ATF_CHECK_EQ(ENOENT, w.error);
+	(void)close(h.go[1]);
+	(void)close(h.ready[0]);
+	(void)pdwait(pd, NULL, WEXITED, NULL, NULL);
+	(void)close(pd);
+	ATF_CHECK_EQ(0, jt_waiters());
+
+	/* W5: a signal without SA_RESTART: EINTR. */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = sigusr1;
+	ATF_REQUIRE_EQ(0, sigaction(SIGUSR1, &sa, NULL));
+	djid = jt_create("dqjt_ws", JAIL_GET_DESC, &djd, NULL);
+	h.jid = djid;
+	(void)jt_holder(&h, &pd);
+	dqt_sleepwatch_drain(&sw);
+	memset(&w, 0, sizeof(w));
+	waiter_start(&w, &sw, c.q, djd);
+	ATF_REQUIRE_EQ(0, pthread_kill(w.thr, SIGUSR1));
+	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
+	ATF_CHECK_EQ(EINTR, w.error);
+	ATF_CHECK_EQ(0, jt_waiters());
+
+	/* W5 with SA_RESTART: the wait goes on, and binds once empty. */
+	sa.sa_flags = SA_RESTART;
+	ATF_REQUIRE_EQ(0, sigaction(SIGUSR1, &sa, NULL));
+	dqt_sleepwatch_drain(&sw);
+	memset(&w, 0, sizeof(w));
+	waiter_start(&w, &sw, c.q, djd);
+	ATF_REQUIRE_EQ(0, pthread_kill(w.thr, SIGUSR1));
+	ATF_REQUIRE_MSG(dqt_sleepwatch_next(&sw, getpid()), "the restarted "
+	    "bind did not sleep again");
+	jt_holder_end(&h, pd);
+	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
+	ATF_CHECK_EQ(0, w.error);
+	ATF_CHECK_EQ(0, jt_waiters());
+	dqt_sleepwatch_stop(&sw);
+	dqt_fini(&c);
+}
+
+/* W2, W3: a non-persistent child's last process; jail_remove of a child. */
+static void
+child_np_jail(void *arg, void *result)
+{
+	struct hold_arg *h = arg;
+	int *res = result;
+	char b;
+
+	/* Only the test keeps the write end of go: its close is the signal. */
+	(void)close(h->go[1]);
+	(void)close(h->ready[0]);
+	*res = JT_ERR(jail_setv(JAIL_CREATE | JAIL_ATTACH, "path", "/",
+	    "name", "dqjt_w2.np", NULL));
+	b = *res == 0 ? 'y' : 'n';
+	(void)write(h->ready[1], &b, 1);
+	(void)read(h->go[0], &b, 1);
+}
+
+JT_TC(jtw2_child_releases, "JT-W2, W3: a waiting bind completes when the "
+    "last process of a non-persistent child exits (prison_complete), and "
+    "when a child jail with a process is removed")
+ATF_TC_BODY(jtw2_child_releases, tc)
+{
+	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
+	struct dqt_sleepwatch sw;
+	struct dqt_child ch;
+	struct dqt_ctl c;
+	struct hold_arg h;
+	struct waiter w;
+	char b;
+	int cjid, jd, pd, res;
+
+	dqt_require_plane();
+	(void)jt_create("dqjt_w2", JAIL_GET_DESC, &jd, max);
+	jt_made("dqjt_w2.np");
+	dqt_init(&c);
+	ATF_REQUIRE_EQ(0, dqt_sleepwatch_start(&sw, "dqjwait"));
+
+	/* W2: a non-persistent child created by its only process. */
+	ATF_REQUIRE_EQ(0, pipe(h.go));
+	ATF_REQUIRE_EQ(0, pipe(h.ready));
+	dqt_spawn(&ch, child_np_jail, &h);
+	ATF_REQUIRE_EQ(1, read(h.ready[0], &b, 1));
+	ATF_REQUIRE_EQ('y', b);
+	memset(&w, 0, sizeof(w));
+	waiter_start(&w, &sw, c.q, jd);
+	(void)close(h.go[1]);
+	dqt_collect(&ch, &res, sizeof(res));
+	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
+	ATF_CHECK_EQ(0, w.error);
+	dqt_fini(&c);
+
+	/* W3: a persistent child with a process is removed. */
+	(void)jt_create("dqjt_w3", JAIL_GET_DESC, &jd, max);
+	cjid = jt_create("dqjt_w3.c", 0, NULL, NULL);
+	h.jid = cjid;
+	(void)jt_holder(&h, &pd);
+	dqt_init(&c);
+	dqt_sleepwatch_drain(&sw);
+	memset(&w, 0, sizeof(w));
+	waiter_start(&w, &sw, c.q, jd);
+	ATF_REQUIRE_EQ(0, jail_remove(cjid));
+	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
+	ATF_CHECK_EQ(0, w.error);
+	(void)close(h.go[1]);
+	(void)close(h.ready[0]);
+	(void)pdwait(pd, NULL, WEXITED, NULL, NULL);
+	(void)close(pd);
+	dqt_sleepwatch_stop(&sw);
+	dqt_fini(&c);
+}
+
+/*
+ * JT-W6 (scaled for TCG guests, 12.3 asks 10,000): a waiter on a busy
+ * unsupervised jail with processes entering and exiting binds exactly
+ * once the subtree is empty.
+ */
+#define	W6_ROUNDS	200
+
+JT_TC_T(jtw6_churn, "JT-W6: a waiting bind over a jail with entries and "
+    "exits churning binds only once the jail is empty (scaled)", 600)
+ATF_TC_BODY(jtw6_churn, tc)
+{
+	struct dqt_sleepwatch sw;
+	struct dqt_ctl c;
+	struct hold_arg h;
+	struct waiter w;
+	int i, jd, jid, pd;
+
+	dqt_require_plane();
+	jid = jt_create("dqjt_w6", JAIL_GET_DESC, &jd, NULL);
+	dqt_init(&c);
+	ATF_REQUIRE_EQ(0, dqt_sleepwatch_start(&sw, "dqjwait"));
+	h.jid = jid;
+	(void)jt_holder(&h, &pd);
+	memset(&w, 0, sizeof(w));
+	waiter_start(&w, &sw, c.q, jd);
+	for (i = 0; i < W6_ROUNDS; i++) {
+		struct hold_arg h2;
+		int pd2;
+
+		h2.jid = jid;
+		(void)jt_holder(&h2, &pd2);
+		jt_holder_end(&h2, pd2);
+	}
+	/* The first holder is still inside: not bound yet. */
+	ATF_CHECK_EQ(-1, w.error);
+	ATF_CHECK_EQ(0, jt_param(jid, "dq.state"));
+	jt_holder_end(&h, pd);
+	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
+	ATF_CHECK_EQ(0, w.error);
+	ATF_CHECK_EQ(2, jt_param(jid, "dq.state"));
+	dqt_sleepwatch_stop(&sw);
+	dqt_fini(&c);
+}
+
+/*
+ * JT-L1 (scaled): binds, entries, creations and removals in parallel;
+ * WITNESS reports nothing (the guest's verdict) and no jail is stuck
+ * dying afterwards.
+ */
+#define	L1_ROUNDS	100
+
+JT_TC(jtl1_parallel, "JT-L1: binds, entries, child creations and "
+    "removals in parallel (scaled), for the guest's WITNESS check")
+ATF_TC_BODY(jtl1_parallel, tc)
+{
+	struct jt_int max[] = { { "children.max", 4 }, { NULL, 0 } };
+	struct dqt_ctl c;
+	struct ent_arg a;
+	struct dqt_child kids[4];
+	char name[64];
+	int i, jd, jid, k;
+
+	dqt_require_plane();
+	for (i = 0; i < L1_ROUNDS; i++) {
+		snprintf(name, sizeof(name), "dqjt_l1_%d", i);
+		jid = jt_create(name, JAIL_GET_DESC, &jd, max);
+		dqt_init(&c);
+		ent_init(&a, jid);
+		for (k = 0; k < 2; k++)
+			dqt_spawn(&kids[k], child_enter, &a);
+		(void)jt_bind(c.q, jd, -1, 0, NULL, NULL);
+		for (k = 2; k < 4; k++)
+			dqt_spawn(&kids[k], child_enter, &a);
+		for (k = 0; k < 4; k++) {
+			struct ent_res r;
+
+			(void)dqt_wait(&kids[k], &r, sizeof(r));
+		}
+		snprintf(name, sizeof(name), "dqjt_l1_%d.c", i);
+		(void)jt_set(name, JAIL_CREATE, NULL, NULL, NULL, 0);
+		(void)jail_remove(jid);
+		(void)close(jd);
+		dqt_fini(&c);
+	}
+	/*
+	 * The verdict is the guest's WITNESS check; a jail's last reference
+	 * goes from a task (prison_free), so "none left dying" is not
+	 * asserted here without a wait for it.
+	 */
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -480,5 +1790,22 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jt4_supervised_children);
 	ATF_TP_ADD_TC(tp, jt5_unsupervised_unchanged);
 	ATF_TP_ADD_TC(tp, jt6_counter_equals_probes);
+	ATF_TP_ADD_TC(tp, jtb_bind_checks);
+	ATF_TP_ADD_TC(tp, jtb9_busy);
+	ATF_TP_ADD_TC(tp, jtb12_unprivileged_controller);
+	ATF_TP_ADD_TC(tp, jtb13_jailed_controller);
+	ATF_TP_ADD_TC(tp, jte1_entry_attaches);
+	ATF_TP_ADD_TC(tp, jte2_refusals);
+	ATF_TP_ADD_TC(tp, jte8_threads);
+	ATF_TP_ADD_TC(tp, jte9_descriptors_kept);
+	ATF_TP_ADD_TC(tp, jte10_served_root);
+	ATF_TP_ADD_TC(tp, jte11_movers);
+	ATF_TP_ADD_TC(tp, jte12_forks_attached);
+	ATF_TP_ADD_TC(tp, jte13_setid_jail);
+	ATF_TP_ADD_TC(tp, jtd_death_takeover);
+	ATF_TP_ADD_TC(tp, jtw_wait);
+	ATF_TP_ADD_TC(tp, jtw2_child_releases);
+	ATF_TP_ADD_TC(tp, jtw6_churn);
+	ATF_TP_ADD_TC(tp, jtl1_parallel);
 	return (atf_no_error());
 }

@@ -98,6 +98,7 @@ static MALLOC_DEFINE(M_PRISON_RACCT, "prison_racct", "Prison racct structures");
 
 SDT_PROVIDER_DEFINE(jail);
 EVENTHANDLER_LIST_DEFINE(prison_uref_release);
+EVENTHANDLER_LIST_DEFINE(prison_uref_drop);
 SDT_PROBE_DEFINE1(jail, kernel, prison, uref_release, "struct prison *");
 /* A new prison was instantiated (JAIL_CREATE): jid, name, path, flags. */
 SDT_PROBE_DEFINE4(jail, kernel, kern_jail_set, create, "int", "const char *",
@@ -3246,6 +3247,7 @@ sys_jail_attach_jd(struct thread *td, struct jail_attach_jd_args *uap)
 static int
 do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 {
+	struct dqres_entry de;
 	struct proc *p;
 	struct ucred *newcred, *oldcred;
 	int drflags, error;
@@ -3268,16 +3270,14 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 		drflags &= ~PD_LOCKED;
 	}
 	/*
-	 * I5 (D137): an attached process never changes jail.  Tested here
-	 * to avoid the OSD side effects; authoritative (atomic with ATTACH)
-	 * in pwd_chroot_chdir, whose refusal reverts OSD below.
+	 * I5 (D137), I5j and served jails (dq(4) "Served jails"): an attached
+	 * process changes jail only into a strict descendant bound to its own
+	 * queue, and a bound jail attaches its entrant (supervised: closed
+	 * until bound).  Tested here, with the user reference above counted
+	 * by any bind, to avoid the OSD side effects; authoritative (atomic
+	 * with ATTACH) in pwd_chroot_chdir, whose refusal reverts OSD below.
 	 */
-	if (dqres_proc_attached(td->td_proc)) {
-		prison_deref(pr, drflags);
-		return (EPERM);
-	}
-	/* A served jail decides who enters (dq(4) "Served jails"). */
-	error = dqres_jail_entry_check(pr, td);
+	error = dqres_jail_entry_check(pr, td, &de);
 	if (error != 0) {
 		prison_deref(pr, drflags);
 		return (error);
@@ -3304,7 +3304,7 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 		goto e_unlock;
 #endif
 	VOP_UNLOCK(pr->pr_root);
-	if ((error = pwd_chroot_chdir(td, pr->pr_root)))
+	if ((error = pwd_chroot_chdir(td, pr->pr_root, &de)))
 		goto e_revert_osd;
 
 	newcred = crget();
@@ -3355,6 +3355,9 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 		PROC_UNLOCK(p);
 	}
 
+	/* Tell a served jail's controller (ENTER), release what is left. */
+	dqres_jail_entered(td, &de);
+
 	SDT_PROBE2(jail, kernel, do_jail_attach, attach, p->p_pid, pr->pr_id);
 	return (0);
 
@@ -3368,6 +3371,8 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	}
 	(void)osd_jail_call(td->td_ucred->cr_prison, PR_METHOD_ATTACH, td);
 	prison_deref(pr, drflags);
+	/* With no lock held now (review 1 Low 4). */
+	dqres_jail_entry_release(&de);
 	return (error);
 }
 
@@ -3629,8 +3634,9 @@ prison_proc_free(struct prison *pr)
 }
 
 /*
- * A user reference was dropped: tell prison_uref_release handlers, for a
- * prison that is no longer alive only (see sys/jail.h).
+ * A user reference was dropped: tell prison_uref_drop handlers, and the
+ * prison_uref_release handlers for a prison that is no longer alive only
+ * (see sys/eventhandler.h).
  */
 static void
 prison_uref_released(struct prison *pr)
@@ -3642,6 +3648,12 @@ prison_uref_released(struct prison *pr)
 	 * either sees our release or is seen here as not alive.
 	 */
 	atomic_thread_fence_seq_cst();
+	/*
+	 * Every release, of a live or a dying prison (dq(4) served jails wait
+	 * for an empty subtree on it, 12.3); after the fence, so a handler's
+	 * load of its waiter count is ordered after the release.
+	 */
+	EVENTHANDLER_DIRECT_INVOKE(prison_uref_drop, pr);
 	if (prison_isalive(pr))
 		return;
 	SDT_PROBE1(jail, kernel, prison, uref_release, pr);

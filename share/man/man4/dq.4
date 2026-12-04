@@ -3596,6 +3596,13 @@ are refused with
 .Er EPERM ,
 and an attached process dumps no core.
 The process can still lower its privileges.
+Two exceptions come with served jails
+.Pq Sx Served jails :
+an attached process may enter a strict descendant of its jail bound to
+its own queue (I5j), and an entrant of a jail bound with
+.Dv DQ_JAIL_F_SETID
+may run set-id images and call
+.Xr setcred 2 .
 .Ss Served answers
 From stage 1c-iii-a a consultation may be answered with a served result
 instead of
@@ -5647,6 +5654,183 @@ A supervised jail is closed with or without the
 .Nm
 driver: without it nothing can bind the jail, so nothing enters.
 .Pp
+.Sy Binding .
+.Dv DQ_IOC_JAIL_BIND ,
+.Vt struct dq_jail_bind ,
+binds the queue to the jail named by
+.Va djb_jailfd ,
+a jail descriptor
+.Pq Xr jail_get 2 Dv JAIL_GET_DESC , or Dv JAIL_OWN_DESC at creation
+with
+.Dv CAP_JAIL_SET
+whose credential holds
+.Dv PRIV_JAIL_SET ,
+the rule of
+.Xr jail_set 2
+with
+.Dv JAIL_USE_DESC :
+the caller's own credential is not asked, so a controller that gave up
+root after opening its queue and creating the jail can still bind it.
+The jail must be strictly beneath the caller's jail (a controller never
+serves its own jail, I17; a controller that entered jail P after opening
+its queue binds P's children only), and the jail and every jail beneath
+it must hold no process and no entry in flight: processes already in a
+jail are never adopted.
+From then on every process that comes to be in the jail or in any jail
+beneath it, now or created later, is attached to the queue.
+One binding covers a subtree: a jail with a live binding on it or beneath
+it, or any binding above it, cannot be bound
+.Pq Er EBUSY .
+.Pp
+In this order the bind fails with
+.Er EINVAL
+for a wrong version, a flag outside
+.Dv DQ_JAIL_F_WAIT
+and
+.Dv DQ_JAIL_F_SETID ,
+nonzero
+.Va djb_pad0
+or
+.Va djb_serial ;
+.Er EPERM
+when the caller is attached;
+.Va djb_rootfd Ns 's
+errors as an attach's served root
+.Pq Er EBADF , EINVAL , ENOTDIR , EIO ;
+.Va djb_jailfd Ns 's
+.Pq Er EBADF , ENOTCAPABLE , EINVAL , ENOENT ;
+.Er EPERM
+when the descriptor's credential lacks
+.Dv PRIV_JAIL_SET ;
+.Er ENOENT
+for a jail that is not alive;
+.Er EPERM
+for a jail not strictly beneath the caller's;
+.Er EBUSY
+for a binding as above;
+.Er EBUSY
+for a process or entry in the subtree;
+.Er EBUSY
+for a served root over a jail with child jails;
+.Er ENXIO
+when the queue is closing.
+.Pp
+.Dv DQ_JAIL_F_WAIT
+waits instead of failing for a busy subtree: the call sleeps until the
+last process leaves (exits, moves out, or is killed by
+.Xr jail_remove 2 )
+and binds in the section that saw the subtree empty.
+The wait is woken by every release of a jail user reference, never by a
+timer; it has no deadline, a signal ends it with
+.Er EINTR
+.Po or restarts it under
+.Dv SA_RESTART
+.Pc ,
+and it ends with
+.Er ENOENT
+when the jail itself dies.
+.Va kern.dq.jail.waiters
+counts the binds waiting.
+.Pp
+.Va djb_rootfd ,
+-1 or a served directory of this queue, becomes every entrant's served
+root and working directory
+.Pq Sx Served working directory and root ;
+the jail must then have no child jails, and none can be created beneath
+it.
+.Pp
+.Sy Entry .
+Every route into a jail,
+.Xr jail_attach 2 ,
+.Xr jail_attach_jd 2 ,
+and
+.Xr jail_set 2
+with
+.Dv JAIL_ATTACH
+.Po
+.Xr jexec 8 ,
+.Ql jail -c ... command=
+.Pc ,
+attaches an entrant of a bound jail in the section that switches its
+root, so a bound jail never holds an unattached process.
+The entrant is attached as
+.Dv DQ_IOC_ATTACH
+attaches: its base exclusion is cleared, its software authority
+stripped, and it gets
+.Dv P2_NO_NEW_PRIVS .
+It keeps every descriptor but directories (an open directory refuses
+entry, as it always has); multi-threaded entrants are admitted, every
+thread being stopped at the user boundary for the entry.
+An entry is refused with
+.Er EPERM ,
+the errno these calls already return, when:
+.Bl -tag -width "E1" -offset indent -compact
+.It E1
+the jail is supervised and not bound;
+.It E2
+its binding's queue is closing (the controller has gone);
+.It E3
+the entrant is attached to another queue;
+.It E4
+the entrant is attached to this queue and the jail is not strictly
+beneath its current jail, or its record has a served working directory
+or root, or the binding has a served root;
+.It E5
+the entrant has opened a queue (sticky:
+.Dv P2_DQOWNER
+is never cleared);
+.It E6
+its working-directory state or descriptor table is shared;
+.It E7
+it has an open directory (or a served directory under a served root).
+.El
+.Pp
+.Sy Attached processes and jails
+(I5j): an attached process changes jail only into a strict descendant of
+its current jail bound to its own queue, with no served working
+directory or root of its own, into a binding without a served root; its
+record is kept as it is.
+Fork inside a bound jail inherits the attachment, as for any attached
+process.
+.Dv DQ_IOC_ATTACH
+of a process in a bound jail is
+.Er EBUSY .
+.Pp
+.Sy Set-id .
+Entrants of a jail bound with
+.Dv DQ_JAIL_F_SETID
+are attached without
+.Dv P2_NO_NEW_PRIVS :
+set-id images change the ids and
+.Xr setcred 2
+works as in any jail, bounded by jailed root.
+Still refused: a MAC label change
+.Pq Fn __mac_set_proc , Xr setcred 2 with Dv SETCREDF_MAC_LABEL ,
+an exec that would make a MAC transition
+.Pq Er EACCES ,
+the capability authority's install, changing jail but by I5j, and a core
+dump of a set-id process.
+Every acquisition stays consulted: the image of a set-id exec is looked
+up through the controller as any other.
+.Pp
+.Sy Controller death
+kills nothing.
+The processes in the jail keep what they hold; their lookups fail closed
+.Pq Er EIO , Er EACCES for sockets ,
+as for any attached process.
+Entry into the jail or a jail beneath it, and the creation of a jail
+beneath it, are
+.Er EPERM .
+Updates,
+.Xr jail_get 2 ,
+signals and
+.Xr jail_remove 2
+work as before.
+Once the jail and every jail beneath it are empty, another controller
+may bind it (a take-over, starting at the orphaned binding's root); a
+live binding is never replaced.
+There is no unbind: a binding ends with its queue or its jail.
+.Pp
 Each refusal is counted in a
 .Va kern.dq.jail
 counter
@@ -6429,8 +6613,18 @@ Read-only: whether an exec guard queue is bound, and its owner
 .It Va jail.*
 Read-only counters of served jails
 .Pq Sx Served jails :
-.Va refused_closed ,
-entries refused because the jail is supervised and not bound.
+.Va bound ,
+binds;
+.Va entered ,
+entrants attached;
+.Va refused_closed , refused_dead , refused_other , refused_move ,
+.Va refused_owner , refused_shared ,
+entries refused for E1 to E6;
+.Va child_refused ,
+jails refused beneath a dead or served-root binding;
+and the gauge
+.Va waiters ,
+binds waiting for an empty jail.
 .It Va exec_args_max
 Bytes of argument and environment strings an exec decision carries
 (16384), at most what
@@ -6852,13 +7046,27 @@ held or cannot be taken, 27 a descriptor entry with states of its own,
 object's
 .Va f_mntonname
 under a served root)
+.It dqres:::jail-bind
+.Fa "struct dqres_binding *" ,
+.Fa "int jid" ,
+.Fa "int errno"
+(a
+.Dv DQ_IOC_JAIL_BIND
+returned; jid 0 when it failed)
 .It dqres:::jail-enter
 .Fa "pid_t pid" ,
 .Fa "int jid" ,
 .Fa "int reason"
 (an entry into a served jail:
 .Va reason
-0 attached, 1 refused because the jail is supervised and not bound)
+0 attached, 1 to 6 refused for E1 to E6 of
+.Sx Served jails )
+.It dqres:::jail-child
+.Fa "int parent" ,
+.Fa "int jid" ,
+.Fa "int errno"
+(a jail created beneath a bound jail inherited the binding, or was
+refused)
 .El
 .Pp
 The exec guard's provider

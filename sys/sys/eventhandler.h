@@ -266,6 +266,15 @@ typedef void (*prison_uref_release_fn)(void *, struct prison *);
 EVENTHANDLER_DECLARE(prison_uref_release, prison_uref_release_fn);
 
 /*
+ * A user reference of any prison, alive or dying, was dropped (every call
+ * that prison_uref_release sees, and the releases of live prisons too).
+ * Same context and rules as prison_uref_release; handlers must be cheap
+ * when they have nothing to do (one load), as every process exit runs
+ * them.  dq(4) served jails wait on it for an empty jail subtree.
+ */
+EVENTHANDLER_DECLARE(prison_uref_drop, prison_uref_release_fn);
+
+/*
  * application dump event
  */
 typedef void (*app_coredump_start_fn)(void *, struct thread *, char *name);
