@@ -1,0 +1,106 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.\"
+.Dd December 4, 2026
+.Dt DQJAILCTL 8
+.Os
+.Sh NAME
+.Nm dqjailctl
+.Nd start a served jail under its supervisor
+.Sh SYNOPSIS
+.Nm
+.Cm bind-wait
+.Op Fl s Ar socket
+.Ar jail
+.Sh DESCRIPTION
+A jail created with the
+.Xr jail 8
+parameter
+.Va dq.supervised
+set to 1 admits nobody until a
+.Xr dq 4
+supervisor binds it
+.Pq Xr dq 4 , Dq Served jails .
+.Nm
+.Cm bind-wait
+is the
+.Xr jail 8
+side of starting such a jail:
+it takes a descriptor of
+.Ar jail
+.Pq a name or a jid, Xr jail_get 2 Dv JAIL_GET_DESC ,
+hands it to the supervisor over the
+.Ux Ns -domain
+stream socket
+.Ar socket
+.Pq default Pa /var/run/dqjail.sock ,
+and waits for the supervisor's answer, which the supervisor sends once
+its
+.Dv DQ_IOC_JAIL_BIND
+returned.
+.Nm
+exits 0 when the jail is bound, and non-zero, after reporting the
+supervisor's error, when the supervisor refused, could not be reached or
+did not answer.
+.Pp
+The supervisor learns of the jail from the descriptor it is handed: no
+.Xr jls 8
+polling.
+It receives one message,
+.Bd -literal -offset indent
+struct dqjail_msg {
+	uint32_t	dm_version;	/* 1 */
+	int32_t		dm_jid;
+	char		dm_name[MAXHOSTNAMELEN];
+};
+.Ed
+.Pp
+carrying the jail descriptor as
+.Dv SCM_RIGHTS ,
+and answers with
+.Bd -literal -offset indent
+struct dqjail_reply {
+	uint32_t	dr_version;	/* 1 */
+	int32_t		dr_errno;	/* 0: bound */
+};
+.Ed
+.Pp
+.Pa /usr/share/examples/dq/dqjail.c
+is such a supervisor.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+A jail started under its supervisor from
+.Xr jail.conf 5 :
+.Bd -literal -offset indent
+web {
+	path = /jails/web;
+	persist;
+	dq.supervised = 1;
+	exec.created = "/usr/sbin/dqjailctl bind-wait web";
+	exec.start = "sh /etc/rc";
+}
+.Ed
+.Pp
+.Ql jail -c web
+creates the jail persistent and closed and runs
+.Va exec.created
+in the host environment before anything runs in the jail.
+Once the supervisor has bound it,
+.Va exec.start
+runs, and its shell is attached to the supervisor at its entry.
+If the supervisor is absent or refuses,
+.Va exec.created
+fails and
+.Xr jail 8
+removes the jail: a supervised jail never runs unserved.
+.Sh SEE ALSO
+.Xr jail_get 2 ,
+.Xr dq 4 ,
+.Xr jail.conf 5 ,
+.Xr jail 8
+.Sh HISTORY
+.Nm
+first appeared in 5BSD.

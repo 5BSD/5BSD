@@ -282,6 +282,24 @@ int	dq_attach_starts_flags(int q, int procfd, int rootfd, int cwdfd,
 	    uint32_t flags);
 
 /*
+ * Served jails (dq(4) "Served jails"): bind the queue to the jail the jail
+ * descriptor jailfd names (DQ_IOC_JAIL_BIND).  rootfd is -1 or a served
+ * directory of q, every entrant's served root and cwd; flags are
+ * DQ_JAIL_F_WAIT (sleep until the jail and every jail beneath it are
+ * empty) and DQ_JAIL_F_SETID.  On success *jidp and *serialp (each may be
+ * NULL) are the jid and the jail record's serial.  -1 with errno: dq(4).
+ */
+int	dq_jail_bind(int q, int jailfd, int rootfd, uint32_t flags, int *jidp,
+	    uint64_t *serialp);
+/*
+ * A DQ_OP_JAIL record: *rec gets a copy of struct dq_jail_record and *name
+ * (may be NULL) the jail's NUL-terminated name inside the record.  -1 with
+ * EINVAL for another operation or a malformed record.
+ */
+int	dq_event_jail(const struct dq_event *ev, struct dq_jail_record *rec,
+	    const char **name);
+
+/*
  * A RESOLVE event's fixed body and its strings (the path, the second path
  * of RENAME/LINK, the start hint, the second path's start hint, and the
  * process's served root's path), each NUL-terminated and possibly empty;

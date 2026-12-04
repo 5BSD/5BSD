@@ -1525,6 +1525,36 @@ These variables are
 .Va kern.hostid ,
 and
 .Va kern.hostuuid .
+.Ss "Served Jails"
+A jail may be served by a
+.Xr dq 4
+supervisor, which every process in it is attached to.
+Created with
+.Va dq.supervised
+and
+.Va persist ,
+it admits nobody until the supervisor binds it; its
+.Va exec.created
+command hands it to the supervisor with
+.Xr dqjailctl 8
+and waits for the binding, and only then does
+.Va exec.start
+run:
+.Bd -literal -offset indent
+web {
+	path = /jails/web;
+	persist;
+	dq.supervised = 1;
+	exec.created = "/usr/sbin/dqjailctl bind-wait web";
+	exec.start = "sh /etc/rc";
+}
+.Ed
+.Pp
+If the supervisor is absent or refuses,
+.Va exec.created
+fails and
+.Nm
+removes the jail, so a supervised jail never runs unserved.
 .Ss "Hierarchical Jails"
 By setting a jail's
 .Va children.max
@@ -1594,6 +1624,7 @@ environment of the first jail.
 .Xr ntp_adjtime 2 ,
 .Xr mac 3 ,
 .Xr devfs 4 ,
+.Xr dq 4 ,
 .Xr fdescfs 4 ,
 .Xr linprocfs 4 ,
 .Xr linsysfs 4 ,
@@ -1605,6 +1636,7 @@ environment of the first jail.
 .Xr bsdconfig 8 ,
 .Xr chroot 8 ,
 .Xr devfs 8 ,
+.Xr dqjailctl 8 ,
 .Xr halt 8 ,
 .Xr ifconfig 8 ,
 .Xr inetd 8 ,

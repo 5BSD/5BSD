@@ -5868,6 +5868,47 @@ and
 are dropped on a full queue, as a gap in
 .Va de_seq .
 .Pp
+.Sy Starting a supervised jail from
+.Xr jail.conf 5 .
+With
+.Va persist ,
+.Va dq.supervised
+and an
+.Va exec.created
+of
+.Ql dqjailctl bind-wait name ,
+.Xr jail 8
+creates the jail closed, hands its descriptor to the supervisor and
+runs
+.Va exec.start
+only once the supervisor answered that its bind returned; an absent or
+refusing supervisor fails
+.Va exec.created ,
+and
+.Xr jail 8
+removes the jail
+.Pq Xr dqjailctl 8 .
+A supervisor that creates its own jail binds it before anyone enters
+and needs neither.
+.Pa /usr/share/examples/dq/dqjail.c
+does both.
+.Pp
+.Sy Residuals .
+An entrant brings in what its launcher left open, directories aside, as
+a process attached by
+.Dv DQ_IOC_ATTACH
+does; a descriptor passed in later over a socket it carried in is not
+consulted.
+Host root's
+.Xr jexec 8
+into a served jail places its command, with the host descriptors it
+carries, under the jail's controller, which may be a jailed controller
+that gave up root.
+Restarting a supervisor means restarting its jails: live processes are
+never handed over.
+.Xr jail_attach_jd 2
+keeps its lack of an ancestry test for unattached processes.
+.Pp
 .Sy Controller death
 kills nothing.
 The processes in the jail keep what they hold; their lookups fail closed
@@ -7201,6 +7242,7 @@ a complete controller
 .Xr fcntl 2 ,
 .Xr flock 2 ,
 .Xr fspacectl 2 ,
+.Xr jail_attach 2 ,
 .Xr mmap 2 ,
 .Xr msync 2 ,
 .Xr pdfork 2 ,
@@ -7213,6 +7255,9 @@ a complete controller
 .Xr mac_abac 4 ,
 .Xr mac_capability 4 ,
 .Xr oes 4 ,
+.Xr jail.conf 5 ,
+.Xr dqjailctl 8 ,
+.Xr jail 8 ,
 .Xr fileops 9 ,
 .Xr lockf 9 ,
 .Xr mac 9

@@ -1840,3 +1840,51 @@ dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 	errno = error;
 	return (ret);
 }
+
+/*
+ * Served jails (dq(4) "Served jails").
+ */
+int
+dq_jail_bind(int q, int jailfd, int rootfd, uint32_t flags, int *jidp,
+    uint64_t *serialp)
+{
+	struct dq_jail_bind b;
+
+	memset(&b, 0, sizeof(b));
+	b.djb_version = DQ_API_VERSION;
+	b.djb_flags = flags;
+	b.djb_jailfd = jailfd;
+	b.djb_rootfd = rootfd;
+	if (ioctl(q, DQ_IOC_JAIL_BIND, &b) != 0)
+		return (-1);
+	if (jidp != NULL)
+		*jidp = b.djb_jid;
+	if (serialp != NULL)
+		*serialp = b.djb_serial;
+	return (0);
+}
+
+int
+dq_event_jail(const struct dq_event *ev, struct dq_jail_record *rec,
+    const char **name)
+{
+	const char *body, *n;
+	size_t bodylen;
+
+	if (ev == NULL || rec == NULL || ev->de_op != DQ_OP_JAIL ||
+	    ev->de_size < sizeof(*ev) + sizeof(*rec)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	body = dq_event_body(ev, &bodylen);
+	memcpy(rec, body, sizeof(*rec));
+	n = body + sizeof(*rec);
+	if (rec->djr_namelen >= bodylen - sizeof(*rec) ||
+	    n[rec->djr_namelen] != '\0') {
+		errno = EINVAL;
+		return (-1);
+	}
+	if (name != NULL)
+		*name = n;
+	return (0);
+}

@@ -23,6 +23,7 @@
 #include <sys/sysctl.h>
 #include <sys/ucred.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -2033,11 +2034,11 @@ child_jailed_names(void *arg, void *result)
 {
 	struct r5_arg *a = arg;
 	struct r5_res *r = result;
-	const struct dq_jail_record *jr;
+	struct dq_jail_record jr;
 	const struct dq_event *ev;
+	const char *name;
 	char buf[4096];
 	ssize_t got;
-	size_t bodylen;
 	int q;
 
 	q = open("/dev/dq", O_RDWR);
@@ -2055,11 +2056,9 @@ child_jailed_names(void *arg, void *result)
 	    ev = dq_event_next(buf, (size_t)got, ev)) {
 		if (ev->de_op != DQ_OP_JAIL)
 			continue;
-		jr = dq_event_body(ev, &bodylen);
-		if (jr != NULL && bodylen > sizeof(*jr) &&
-		    jr->djr_kind == DQ_JAIL_CHILD)
-			strlcpy(r->name, (const char *)(jr + 1),
-			    sizeof(r->name));
+		if (dq_event_jail(ev, &jr, &name) == 0 &&
+		    jr.djr_kind == DQ_JAIL_CHILD)
+			strlcpy(r->name, name, sizeof(r->name));
 	}
 	(void)close(q);
 }
@@ -2085,6 +2084,154 @@ ATF_TC_BODY(jtr5_jailed_names, tc)
 	ATF_REQUIRE_EQ(0, r.create);
 	ATF_REQUIRE_EQ(0, r.read);
 	ATF_CHECK_STREQ("c.g", r.name);
+}
+
+/* ---------------------------------------------------------------- JS4 --- */
+
+/*
+ * The jail.conf two-phase start (12.2): exec.created runs dqjailctl
+ * bind-wait, which hands the jail to the supervisor over a socket and
+ * waits for its bind; exec.start then runs attached.  The supervisor here
+ * is a thread of the test: dq_jail_bind with DQ_JAIL_F_WAIT on the
+ * descriptor it receives, then the answer.
+ */
+#define	J4_SOCK		"dqjail.sock"
+
+struct dqjail_msg {
+	uint32_t	dm_version;
+	int32_t		dm_jid;
+	char		dm_name[MAXHOSTNAMELEN];
+};
+struct dqjail_reply {
+	uint32_t	dr_version;
+	int32_t		dr_errno;
+};
+
+struct j4_sup {
+	pthread_t	thr;
+	int		q, s;
+	int		error, jid;
+	uint64_t	serial;
+	char		name[MAXHOSTNAMELEN];
+};
+
+static void *
+j4_supervisor(void *arg)
+{
+	struct j4_sup *sv = arg;
+	struct dqjail_msg m;
+	struct dqjail_reply r;
+	struct msghdr msg;
+	struct cmsghdr *cmsg;
+	struct iovec iov;
+	char cbuf[CMSG_SPACE(sizeof(int))];
+	int c, jd;
+
+	sv->error = -1;
+	c = accept(sv->s, NULL, NULL);
+	if (c == -1)
+		return (NULL);
+	memset(&msg, 0, sizeof(msg));
+	iov.iov_base = &m;
+	iov.iov_len = sizeof(m);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cbuf;
+	msg.msg_controllen = sizeof(cbuf);
+	if (recvmsg(c, &msg, MSG_WAITALL) != (ssize_t)sizeof(m) ||
+	    (cmsg = CMSG_FIRSTHDR(&msg)) == NULL ||
+	    cmsg->cmsg_type != SCM_RIGHTS) {
+		(void)close(c);
+		return (NULL);
+	}
+	memcpy(&jd, CMSG_DATA(cmsg), sizeof(jd));
+	strlcpy(sv->name, m.dm_name, sizeof(sv->name));
+	sv->error = dq_jail_bind(sv->q, jd, -1, DQ_JAIL_F_WAIT, &sv->jid,
+	    &sv->serial) == 0 ? 0 : errno;
+	(void)close(jd);
+	r.dr_version = 1;
+	r.dr_errno = sv->error;
+	(void)send(c, &r, sizeof(r), 0);
+	(void)close(c);
+	return (NULL);
+}
+
+static int
+j4_listen(void)
+{
+	struct sockaddr_un sun;
+	int s;
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	strlcpy(sun.sun_path, J4_SOCK, sizeof(sun.sun_path));
+	sun.sun_len = SUN_LEN(&sun);
+	s = socket(PF_UNIX, SOCK_STREAM, 0);
+	ATF_REQUIRE(s >= 0);
+	(void)unlink(J4_SOCK);
+	ATF_REQUIRE_EQ(0, bind(s, (struct sockaddr *)&sun, sun.sun_len));
+	ATF_REQUIRE_EQ(0, listen(s, 1));
+	return (s);
+}
+
+/* jail.conf for name: persist, supervised, the two phases. */
+static void
+j4_conf(const char *name, const char *sock, const char *start)
+{
+	char cwd[PATH_MAX];
+	FILE *f;
+
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	f = fopen("jail.conf", "w");
+	ATF_REQUIRE(f != NULL);
+	fprintf(f, "%s {\n\tpath = /;\n\tpersist;\n\tdq.supervised = 1;\n"
+	    "\texec.created = \"/usr/sbin/dqjailctl bind-wait -s %s/%s %s\";\n"
+	    "\texec.start = \"%s\";\n}\n", name, cwd, sock, name, start);
+	ATF_REQUIRE_EQ(0, fclose(f));
+}
+
+JT_TC(jtj4_jail_conf_start, "JS4 (12.2): jail -c of a dq.supervised jail "
+    "whose exec.created is dqjailctl bind-wait: the supervisor binds it "
+    "from the descriptor it is handed, then exec.start runs attached; "
+    "with no supervisor, jail(8) removes the jail")
+ATF_TC_BODY(jtj4_jail_conf_start, tc)
+{
+	struct j4_sup sv;
+	struct dqt_ctl c;
+	char out[4096];
+	int jid, status;
+
+	dqt_require_plane();
+	dqt_init(&c);
+	memset(&sv, 0, sizeof(sv));
+	sv.q = c.q;
+	sv.s = j4_listen();
+	ATF_REQUIRE_EQ(0, pthread_create(&sv.thr, NULL, j4_supervisor, &sv));
+	jt_made("dqjt_j4");
+	j4_conf("dqjt_j4", J4_SOCK,
+	    "/bin/sh -c 'test -e /etc/jt_j4_start_probe || exit 0'");
+	status = jt_run("jail -f jail.conf -c dqjt_j4 2>&1", out, sizeof(out));
+	ATF_REQUIRE_EQ(0, pthread_join(sv.thr, NULL));
+	ATF_CHECK_EQ(0, sv.error);
+	ATF_CHECK_STREQ("dqjt_j4", sv.name);
+	jid = jail_getid("dqjt_j4");
+	ATF_REQUIRE_MSG(jid > 0, "the jail is gone (jail(8): %s)", out);
+	ATF_CHECK_EQ(jid, sv.jid);
+	ATF_CHECK_EQ(2, jt_param(jid, "dq.state"));
+	/* exec.start's lookup was posted: it ran attached. */
+	ATF_CHECK_MSG(dqt_find_resolve(&c, "jt_j4_start_probe", 0, 0) >= 0,
+	    "exec.start was not attached (jail(8) %#x: %s)", status, out);
+	ATF_CHECK_EQ(0, jail_remove(jid));
+	(void)close(sv.s);
+	dqt_fini(&c);
+
+	/* No supervisor: exec.created fails, the jail does not remain. */
+	jt_made("dqjt_j4n");
+	j4_conf("dqjt_j4n", "nosuchsock", "/usr/bin/true");
+	status = jt_run("jail -f jail.conf -c dqjt_j4n 2>&1", out,
+	    sizeof(out));
+	ATF_CHECK_MSG(status != 0, "jail -c succeeded: %s", out);
+	ATF_CHECK_EQ(-1, jail_getid("dqjt_j4n"));
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -2117,5 +2264,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jtr6_failed_creation);
 	ATF_TP_ADD_TC(tp, jtr4_full_queue);
 	ATF_TP_ADD_TC(tp, jtr5_jailed_names);
+	ATF_TP_ADD_TC(tp, jtj4_jail_conf_start);
 	return (atf_no_error());
 }
