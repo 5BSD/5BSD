@@ -291,7 +291,7 @@ struct prison {
 	struct osd	 pr_osd;			/* (p) additional data */
 	struct rdom	*pr_rdom;			/* (a) bound resource domain */
 	u_int		 pr_rdom_made;			/* (rdom_lock) domains created here */
-	bool		 pr_rdom_bound;			/* (a) pr_rdom set explicitly */
+	u_char		 pr_rdom_bound;			/* (a) pr_rdom set explicitly */
 	struct cpuset	*pr_cpuset;			/* (p) cpuset */
 	struct vnet	*pr_vnet;			/* (c) network stack */
 	struct vnode	*pr_root;			/* (c) vnode to rdir */

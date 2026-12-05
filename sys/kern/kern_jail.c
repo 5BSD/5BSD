@@ -3305,20 +3305,16 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	drflags = PD_DEREF | PD_DEUREF | (*drflagsp & PD_LOCK_FLAGS);
 	*drflagsp &= PD_OP_FLAGS;
 
-	/* A jail bound to a retired resource domain takes no new processes. */
-	error = rdom_prison_enter(pr);
-	if (error != 0) {
-		if (drflags & PD_LOCKED)
-			mtx_unlock(&pr->pr_mtx);
-		drflags &= ~PD_LOCKED;
-		prison_deref(pr, drflags);
-		return (error);
-	}
-
 	/* Let modules do whatever they need to prepare for attaching. */
 	if (drflags & PD_LOCKED) {
 		mtx_unlock(&pr->pr_mtx);
 		drflags &= ~PD_LOCKED;
+	}
+	/* A jail bound to a retired resource domain takes no new processes. */
+	error = rdom_prison_enter(pr);
+	if (error != 0) {
+		prison_deref(pr, drflags);
+		return (error);
 	}
 	/*
 	 * I5 (D137), I5j and served jails (dq(4) "Served jails"): an attached
