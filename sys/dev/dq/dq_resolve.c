@@ -567,6 +567,14 @@ dq_swap_gate_exit(void *arg)
 	DQ_UNLOCK((struct dq_queue *)arg);
 }
 
+/* dro_note (D198): a kernel-raised note on an object and its identity. */
+static void
+dq_binding_note(struct dqres_binding *b, uint64_t id, uint32_t note)
+{
+
+	dq_queue_note_object(b->db_queue, id, note);
+}
+
 static void
 dq_resolve_swap_gate(struct dqres_binding *b, struct fdinstall_gate *g)
 {
@@ -616,6 +624,7 @@ static const struct dqres_ops dq_resolve_ops = {
 	.dro_bad_answer = dq_binding_bad_answer,
 	.dro_binding_dead = dq_binding_dead,
 	.dro_jail_post = dq_binding_jail_post,
+	.dro_note = dq_binding_note,
 };
 
 void

@@ -32,6 +32,7 @@
 .Nm dq_get_stats2_sized ,
 .Nm dq_mint_file_flags ,
 .Nm dq_push_vnode_note ,
+.Nm dq_push_notify_ident ,
 .Nm dq_push_invalidate ,
 .Nm dq_attach ,
 .Nm dq_attach_starts ,
@@ -183,6 +184,8 @@ DescriptorQueue controller library
 .Fc
 .Ft int
 .Fn dq_push_vnode_note "int q" "uint64_t object" "uint32_t note"
+.Ft int
+.Fn dq_push_notify_ident "int q" "uint64_t dev" "uint64_t ino" "uint32_t note"
 .Ft int
 .Fo dq_push_invalidate
 .Fa "int q" "uint64_t object" "uint64_t offset" "uint64_t len"
@@ -815,6 +818,17 @@ for 0, for
 and for an unknown bit,
 .Er ESRCH
 for an unknown object.
+.Fn dq_push_notify_ident
+raises
+.Fa note ,
+checked the same way, on every object of the identity
+.Pq Fa dev , Fa ino
+on the queue that has a descriptor
+.Pq Dv DQ_PUSH_NOTIFY_IDENT
+(ux-5): for an entry the kernel cannot name, a removed, renamed, replaced
+or linked file or a directory deeper than one component of a served
+start.
+An identity with no object is no error.
 The kernel raises the notes of the object's own operations itself, and
 .Dv NOTE_OPEN
 and
@@ -1494,11 +1508,15 @@ after performing them (a rename or link across
 .Fa prefix
 is
 .Er EXDEV ;
-after a rename, the moved file's open objects whose
+after one, the tree pushes the notes the kernel does not raise, the
+parents' and the entry's, with
+.Fn dq_push_notify_ident ,
+and the link count, path and
 .Va st_ino
-the rename changed, as msdosfs's, get their new identity with
-.Fn dq_set_ident
-before the rename is answered),
+(which an msdosfs rename moves) its objects of the changed files now
+present with
+.Fn dq_set_ident ,
+before the operation is answered),
 exec
 .Er EACCES ,
 extended attributes and ACLs
@@ -2174,6 +2192,26 @@ read-write where allowed, on which every kind is applied as an OFD lock
 .Pq Dv F_OFD_SETLK , F_OFD_GETLK :
 the backing file's lock table then decides between owners as it would
 between processes.
+A backing on a file system that takes no OFD locks (only ufs, tmpfs, ZFS
+and fusefs take them; msdosfs, nullfs and the NFS client do not, where
+.Xr fcntl 2
+locks work) has its owners' locks taken the same way on a stand-in file
+of its identity in a private directory under
+.Ev TMPDIR
+.Pq else Pa /tmp ,
+removed with the state: served owners conflict with each other as on the
+real file, but a process that locks the backing file directly does not
+see their locks, nor they its.
+The stand-in is keyed by the backing file's
+.Pq Va st_dev , st_ino
+when the owner is made: where that number follows the name (msdosfs), a
+rename splits a file's owners between two stand-ins, and a new file that
+takes a held file's directory entry shares its stand-in and can see its
+locks.
+A
+.Ev TMPDIR
+on a file system without OFD locks makes every such lock
+.Er EOPNOTSUPP .
 A flock or OFD owner is an open file, so it is one object's
 .Pq Va de_object , dl_kind , dl_owner .
 A POSIX owner is a process, which holds one set of locks per file however

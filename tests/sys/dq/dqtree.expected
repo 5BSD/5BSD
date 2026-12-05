@@ -53,10 +53,6 @@
 # linkat(2) of a served descriptor (D203).
 ^path_test:path_empty_root[[:space:]]  # ux-8: linkat(served O_PATH, "", AT_EMPTY_PATH) EXDEV (vfs_syscalls.c), item 14 (D203)
 
-# kqueue and identity on served objects (ux-5).
-^path_test:path_event[[:space:]]  # ux-5: no NOTE_DELETE on a served object after funlinkat (plan 6, D198); kevent with no timeout (path_test.c) waits forever, a test-side wait
-^path_test:path_unlinked[[:space:]]  # ux-5: the served identity keeps st_nlink 1 after unlink: no SETIDENT push from dq_serve_tree (plan 6)
-
 # SCM_RIGHTS of a served descriptor (plan 12: excluded until series iv).
 ^path_test:path_rights[[:space:]]  # by-design D159: served descriptors are installed CAP_XFER_NONE until stage 1c-iv (I6; kern_dqres.c), sendmsg ENOTCAPABLE
 

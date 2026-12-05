@@ -12,10 +12,12 @@
  */
 
 #include <sys/param.h>
+#include <sys/event.h>
 #include <sys/procdesc.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -473,11 +475,285 @@ ATF_TC_BODY(fstat_stat_after_write, tc)
 	dqt_tree_stop(&s);
 }
 
+/*
+ * ux-5 (D198): dq_serve_tree pushes what the kernel cannot know of a
+ * namespace change: the identities it changed (SETIDENT: link count,
+ * path) and the notes of the entries themselves and of parents deeper
+ * than one component (DQ_PUSH_NOTIFY_IDENT).  Each script runs from the
+ * served root in an attached child and from a real copy of the tree in
+ * the test; the transcripts must be equal.  The descriptors and their
+ * kqueues are the script's own.
+ */
+typedef void (*nscript_fn)(int D, struct out *o);
+
+static u_int
+kq_notes(int kq, int ms)
+{
+	struct kevent kev;
+	struct timespec ts;
+	u_int got;
+
+	got = 0;
+	ts.tv_sec = ms / 1000;
+	ts.tv_nsec = (ms % 1000) * 1000000L;
+	while (kevent(kq, NULL, 0, &kev, 1, &ts) == 1) {
+		got |= kev.fflags;
+		ts.tv_sec = 0;
+		ts.tv_nsec = 50 * 1000000L;
+	}
+	return (got);
+}
+
+static int
+kq_watch(int fd, u_int notes)
+{
+	struct kevent kev;
+	int kq;
+
+	kq = kqueue();
+	if (kq == -1)
+		return (-1);
+	EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, notes, 0, NULL);
+	if (kevent(kq, &kev, 1, NULL, 0, NULL) != 0) {
+		(void)close(kq);
+		return (-1);
+	}
+	return (kq);
+}
+
+#define	ALLV	(NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | \
+	NOTE_LINK | NOTE_RENAME)
+
+/* The served file's path through F_KINFO, relative to D's path. */
+static void
+kinfo_line(struct out *o, const char *what, int fd)
+{
+	struct kinfo_file kif;
+	const char *slash;
+
+	memset(&kif, 0, sizeof(kif));
+	kif.kf_structsize = sizeof(kif);
+	if (fcntl(fd, F_KINFO, &kif) != 0) {
+		emit(o, "%s kinfo err %d\n", what, errno);
+		return;
+	}
+	slash = strrchr(kif.kf_path, '/');
+	emit(o, "%s kinfo name %s\n", what, slash != NULL ? slash + 1 :
+	    kif.kf_path);
+}
+
+/* T-A04: unlink of an open file: its st_nlink 0 and NOTE_DELETE. */
+static void
+ns_unlink(int D, struct out *o)
+{
+	struct stat st;
+	int fd, kq;
+
+	fd = openat(D, "a", O_RDONLY);
+	kq = fd >= 0 ? kq_watch(fd, ALLV) : -1;
+	if (kq < 0) {
+		emit(o, "setup err %d\n", errno);
+		return;
+	}
+	RET(o, "unlink a", unlinkat(D, "a", 0));
+	emit(o, "notes %#x\n", kq_notes(kq, 1000) & (NOTE_DELETE |
+	    NOTE_LINK | NOTE_RENAME));
+	if (fstat(fd, &st) == 0)
+		emit(o, "nlink %u\n", (unsigned)st.st_nlink);
+	(void)close(kq);
+	(void)close(fd);
+}
+
+/* T-A04: rename of an open file: F_KINFO's path and NOTE_RENAME. */
+static void
+ns_rename(int D, struct out *o)
+{
+	int fd, kq;
+
+	fd = openat(D, "a", O_RDONLY);
+	kq = fd >= 0 ? kq_watch(fd, ALLV) : -1;
+	if (kq < 0) {
+		emit(o, "setup err %d\n", errno);
+		return;
+	}
+	kinfo_line(o, "before", fd);
+	RET(o, "rename a b", renameat(D, "a", D, "b"));
+	emit(o, "notes %#x\n", kq_notes(kq, 1000) & (NOTE_DELETE |
+	    NOTE_LINK | NOTE_RENAME));
+	kinfo_line(o, "after", fd);
+	(void)close(kq);
+	(void)close(fd);
+}
+
+/* A link of an open file: NOTE_LINK and st_nlink 2. */
+static void
+ns_link(int D, struct out *o)
+{
+	struct stat st;
+	int fd, kq;
+
+	fd = openat(D, "a", O_RDONLY);
+	kq = fd >= 0 ? kq_watch(fd, ALLV) : -1;
+	if (kq < 0) {
+		emit(o, "setup err %d\n", errno);
+		return;
+	}
+	RET(o, "link a h", linkat(D, "a", D, "h", 0));
+	emit(o, "notes %#x\n", kq_notes(kq, 1000) & (NOTE_DELETE |
+	    NOTE_LINK | NOTE_RENAME));
+	if (fstat(fd, &st) == 0)
+		emit(o, "nlink %u\n", (unsigned)st.st_nlink);
+	/* A rename over it: the replaced file is deleted. */
+	RET(o, "rename d/f h", renameat(D, "d/f", D, "h"));
+	emit(o, "notes after replace %#x\n", kq_notes(kq, 1000) &
+	    (NOTE_DELETE | NOTE_LINK | NOTE_RENAME));
+	(void)close(kq);
+	(void)close(fd);
+}
+
+/* A directory deeper than one component: its notes come from the controller. */
+static void
+ns_deep(int D, struct out *o)
+{
+	int d, kq;
+
+	d = openat(D, "d", O_RDONLY | O_DIRECTORY);
+	kq = d >= 0 ? kq_watch(d, ALLV) : -1;
+	if (kq < 0) {
+		emit(o, "setup err %d\n", errno);
+		return;
+	}
+	RET(o, "mkdir d/x", mkdirat(D, "d/x", 0755));
+	emit(o, "mkdir notes %#x\n", kq_notes(kq, 1000));
+	RET(o, "rename d/x d/y", renameat(D, "d/x", D, "d/y"));
+	emit(o, "rename notes %#x\n", kq_notes(kq, 1000));
+	RET(o, "unlink d/f", unlinkat(D, "d/f", 0));
+	emit(o, "unlink notes %#x\n", kq_notes(kq, 1000));
+	RET(o, "rmdir d/y", unlinkat(D, "d/y", AT_REMOVEDIR));
+	emit(o, "rmdir notes %#x\n", kq_notes(kq, 1000));
+	(void)close(kq);
+	(void)close(d);
+}
+
+/*
+ * C10 (R4-M1), by path: utimes(2) of the name while two descriptors of the
+ * file are open, GETATTR off: both descriptors' fstat show the time.
+ */
+static void
+ns_utimes(int D, struct out *o)
+{
+	struct timespec ts[2];
+	struct stat st;
+	int f1, f2;
+
+	f1 = openat(D, "a", O_RDONLY);
+	f2 = openat(D, "a", O_RDONLY);
+	if (f1 < 0 || f2 < 0) {
+		emit(o, "setup err %d\n", errno);
+		return;
+	}
+	ts[0].tv_sec = ts[1].tv_sec = 978307200;
+	ts[0].tv_nsec = ts[1].tv_nsec = 0;
+	RET(o, "utimensat a", utimensat(D, "a", ts, 0));
+	if (fstat(f1, &st) == 0)
+		emit(o, "f1 mtime %jd atime %jd\n", (intmax_t)st.st_mtim.tv_sec,
+		    (intmax_t)st.st_atim.tv_sec);
+	if (fstat(f2, &st) == 0)
+		emit(o, "f2 mtime %jd atime %jd\n", (intmax_t)st.st_mtim.tv_sec,
+		    (intmax_t)st.st_atim.tv_sec);
+	(void)close(f1);
+	(void)close(f2);
+}
+
+static void
+ns_child(void *arg, void *out)
+{
+	nscript_fn fn = *(nscript_fn *)arg;
+	struct out *o = out;
+
+	memset(o, 0, sizeof(*o));
+	fn(AT_FDCWD, o);
+}
+
+static void
+ns_run(nscript_fn fn)
+{
+	struct dqt_tree s;
+	struct out *real, *served;
+	int cwd, ofd;
+
+	dqt_tree_make("t");
+	dqt_tree_make("o");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_WRITE);
+	served = calloc(1, sizeof(*served));
+	real = calloc(1, sizeof(*real));
+	ATF_REQUIRE(served != NULL && real != NULL);
+	ofd = open("o", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(ofd >= 0);
+	cwd = open(".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(cwd >= 0 && fchdir(ofd) == 0);
+	fn(AT_FDCWD, real);
+	ATF_REQUIRE(fchdir(cwd) == 0);
+	(void)close(cwd);
+	(void)close(ofd);
+	dqt_require_exit0(dqt_tree_child(&s, s.sroot, s.sroot, ns_child, &fn,
+	    served, sizeof(*served)), "the served script");
+	ATF_CHECK(!real->truncated && !served->truncated);
+	if (strcmp(real->buf, served->buf) != 0) {
+		fprintf(stderr, "--- real\n%s--- served\n%s", real->buf,
+		    served->buf);
+		atf_tc_fail("the served transcript differs from the real one");
+	}
+	free(real);
+	free(served);
+	dqt_tree_stop(&s);
+}
+
+DQT_TREE_TC(unlink_nlink);
+ATF_TC_BODY(unlink_nlink, tc)
+{
+
+	ns_run(ns_unlink);
+}
+
+DQT_TREE_TC(rename_kinfo_path);
+ATF_TC_BODY(rename_kinfo_path, tc)
+{
+
+	ns_run(ns_rename);
+}
+
+DQT_TREE_TC(file_notes_unlink_rename_link);
+ATF_TC_BODY(file_notes_unlink_rename_link, tc)
+{
+
+	ns_run(ns_link);
+}
+
+DQT_TREE_TC(deep_path_controller_push);
+ATF_TC_BODY(deep_path_controller_push, tc)
+{
+
+	ns_run(ns_deep);
+}
+
+DQT_TREE_TC(sibling_utimes_by_path);
+ATF_TC_BODY(sibling_utimes_by_path, tc)
+{
+
+	ns_run(ns_utimes);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, tree_oracle);
 	ATF_TP_ADD_TC(tp, lpathconf_symlink);
 	ATF_TP_ADD_TC(tp, fstat_stat_after_write);
+	ATF_TP_ADD_TC(tp, unlink_nlink);
+	ATF_TP_ADD_TC(tp, rename_kinfo_path);
+	ATF_TP_ADD_TC(tp, file_notes_unlink_rename_link);
+	ATF_TP_ADD_TC(tp, deep_path_controller_push);
+	ATF_TP_ADD_TC(tp, sibling_utimes_by_path);
 	return (atf_no_error());
 }

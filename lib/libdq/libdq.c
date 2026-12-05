@@ -398,6 +398,20 @@ dq_push_vnode_note(int q, uint64_t object, uint32_t note)
 }
 
 int
+dq_push_notify_ident(int q, uint64_t dev, uint64_t ino, uint32_t note)
+{
+	struct dq_push_args args;
+
+	memset(&args, 0, sizeof(args));
+	args.dp_version = DQ_API_VERSION;
+	args.dp_op = DQ_PUSH_NOTIFY_IDENT;
+	args.dp_note = note;
+	args.dp_dev = dev;
+	args.dp_ino = ino;
+	return (ioctl(q, DQ_IOC_PUSH, &args));
+}
+
+int
 dq_push_invalidate(int q, uint64_t object, uint64_t offset, uint64_t len)
 {
 	struct dq_push_args args;

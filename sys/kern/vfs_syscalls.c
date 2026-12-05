@@ -377,12 +377,18 @@ sys_statfs(struct thread *td, struct statfs_args *uap)
  * is the controller's FD, ATTR, LINK or OK, of a kind the event accepted.
  */
 
-/* A mutating operation the controller performed: OK. */
+/*
+ * A mutating operation the controller performed: OK, and the parent's
+ * note on a served start (D198).
+ */
 static int
 dq_ok_dqserved(struct dq_intent *di)
 {
 
-	return (di->di_res.da_kind == DQ_RESOLVE_OK ? 0 : EIO);
+	if (di->di_res.da_kind != DQ_RESOLVE_OK)
+		return (EIO);
+	dqres_note_parent(curthread, di);
+	return (0);
 }
 
 /*
@@ -1823,6 +1829,9 @@ openatfp_dqserved(struct thread *td, struct dq_intent *di, int flags,
 			return (error);
 		}
 	}
+	/* An FD answer that created the file: its directory's note (D198). */
+	if (!swap && (di->di_res.da_mflags & DQ_MINT_F_CREATED) != 0)
+		dqres_note_parent(td, di);
 	if (fpp != NULL) {
 		*fpp = fp;
 		return (0);

@@ -1027,6 +1027,108 @@ ATF_TC_CLEANUP(msdosfs_stale_getattr_ino, tc)
 	msdos_cleanup();
 }
 
+/*
+ * libdq's lock manager over a backing whose file system takes no OFD
+ * locks (msdosfs; issue 2026-12-03-libdq-lock-manager-no-ofd-backing-
+ * eopnotsupp).  FreeBSD's msdosfs takes POSIX locks: a process locks a
+ * range, another process's F_SETLK on it is EAGAIN, and after the holder
+ * unlocks it is granted.  Served from an msdosfs backing by dq_serve_file
+ * with a lock state, the same; libdq takes them on a stand-in file.
+ */
+struct bl_arg {
+	struct dqt_sync	 s;
+	int		 fd;
+};
+
+static int
+bl_setlk(int fd, short type)
+{
+	struct flock fl;
+
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = type;
+	fl.l_whence = SEEK_SET;
+	fl.l_len = 2;
+	return (fcntl(fd, F_SETLK, &fl) == 0 ? 0 : errno);
+}
+
+static void
+child_bl_holder(void *arg, void *result)
+{
+	struct bl_arg *a = arg;
+	int *r = result;
+
+	r[0] = bl_setlk(a->fd, F_WRLCK);
+	dqt_sync_post(a->s.toparent[1]);
+	(void)dqt_sync_wait(a->s.tochild[0], 4 * DQT_WAIT_MS);
+	r[1] = bl_setlk(a->fd, F_UNLCK);
+	dqt_sync_post(a->s.toparent[1]);
+	(void)dqt_sync_wait(a->s.tochild[0], 4 * DQT_WAIT_MS);
+}
+
+static void
+child_bl_probe(void *arg, void *result)
+{
+	int *r = result;
+
+	*r = bl_setlk(*(int *)arg, F_WRLCK);
+}
+
+ATF_TC_WITH_CLEANUP(msdosfs_backing_locks);
+ATF_TC_HEAD(msdosfs_backing_locks, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a served file backed by an msdosfs "
+	    "file takes POSIX locks as msdosfs does: held, another process's "
+	    "F_SETLK is EAGAIN; released, it is granted (libdq's lock manager "
+	    "without OFD locks on the backing)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "mdconfig newfs_msdos");
+}
+ATF_TC_BODY(msdosfs_backing_locks, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dqt_child ch;
+	struct bl_arg a;
+	char path[PATH_MAX], cwd[PATH_MAX];
+	int backing, held[2], probe;
+
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	msdos_mount();
+	backing = msdos_file(cwd, "a", path, sizeof(path));
+	dqt_init(&c);
+	o = dqt_mint_backing(&c, backing, path, NULL, DQ_MINT_F_WRITE);
+	memset(&a, 0, sizeof(a));
+	dqt_sync_init(&a.s);
+	a.fd = o->fd;
+	memset(held, 0, sizeof(held));
+	dqt_spawn(&ch, child_bl_holder, &a);
+	ATF_REQUIRE(dqt_sync_wait(a.s.toparent[0], 4 * DQT_WAIT_MS));
+	probe = -1;
+	dqt_run_child(child_bl_probe, &a.fd, &probe, sizeof(probe));
+	ATF_CHECK_EQ_MSG(EAGAIN, probe, "another process's F_SETLK while "
+	    "held: %s", strerror(probe));
+	dqt_sync_post(a.s.tochild[1]);
+	ATF_REQUIRE(dqt_sync_wait(a.s.toparent[0], 4 * DQT_WAIT_MS));
+	probe = -1;
+	dqt_run_child(child_bl_probe, &a.fd, &probe, sizeof(probe));
+	ATF_CHECK_EQ_MSG(0, probe, "another process's F_SETLK after the "
+	    "unlock: %s", strerror(probe));
+	dqt_sync_post(a.s.tochild[1]);
+	dqt_collect(&ch, held, sizeof(held));
+	ATF_CHECK_EQ_MSG(0, held[0], "the holder's F_SETLK: %s",
+	    strerror(held[0]));
+	ATF_CHECK_EQ_MSG(0, held[1], "the holder's unlock: %s",
+	    strerror(held[1]));
+	dqt_fini(&c);
+	(void)close(backing);
+}
+ATF_TC_CLEANUP(msdosfs_backing_locks, tc)
+{
+
+	msdos_cleanup();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1043,5 +1145,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, msdosfs_rename_ino);
 	ATF_TP_ADD_TC(tp, msdosfs_rename_posix_marks);
 	ATF_TP_ADD_TC(tp, msdosfs_stale_getattr_ino);
+	ATF_TP_ADD_TC(tp, msdosfs_backing_locks);
 	return (atf_no_error());
 }

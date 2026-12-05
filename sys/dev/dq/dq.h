@@ -833,7 +833,10 @@ struct dq_stats2 {
  * to the end), so the next access faults or reads them again; dirty pages
  * of shared mappings the controller has not yet seen survive and are
  * written back (OBJPR_CLEANONLY).  dp_note is 0 for it and the range is 0
- * for NOTIFY_VNODE.  The 24-byte stage 1b-i layout (no range) is still
+ * for NOTIFY_VNODE.  DQ_PUSH_NOTIFY_IDENT (ux-5, D198) raises dp_note, as
+ * NOTIFY_VNODE checks it, on every live object of the identity (dp_dev,
+ * dp_ino) on the queue that has a descriptor, none being no error;
+ * dp_object is 0.  The 24-byte stage 1b-i layout (no range) is still
  * accepted under its own command word for NOTIFY_VNODE.
  */
 struct dq_push_args {
@@ -842,11 +845,21 @@ struct dq_push_args {
 	uint64_t	dp_object;
 	uint32_t	dp_note;		/* NOTE_* of <sys/event.h> */
 	uint32_t	dp_pad0;
-	uint64_t	dp_offset;		/* INVALIDATE: page-rounded out */
-	uint64_t	dp_len;			/* INVALIDATE: 0 = to the end */
+	union {
+		struct {
+			uint64_t dp_offset;	/* INVALIDATE: page-rounded
+						   out */
+			uint64_t dp_len;	/* INVALIDATE: 0 = to the end */
+		};
+		struct {
+			uint64_t dp_dev;	/* NOTIFY_IDENT: di_dev */
+			uint64_t dp_ino;	/* NOTIFY_IDENT: di_ino */
+		};
+	};
 };
 #define	DQ_PUSH_NOTIFY_VNODE	1
 #define	DQ_PUSH_INVALIDATE	2
+#define	DQ_PUSH_NOTIFY_IDENT	3
 
 /*
  * Ioctls on the queue, group 'j' (the only unused letter near 'q'/'Q').

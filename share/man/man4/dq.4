@@ -1428,6 +1428,13 @@ holding POSIX locks while it has a descriptor (a spare
 .Dv DQ_OP_UNLOCK_ALL
 at its close), and its next identity (SETIDENT, a newer GETATTR answer)
 puts it back under its own key.
+The reverse holds too until then: a POSIX lock taken through it does not
+mark its real siblings, so their close does not release it, and its own
+opens and closes raise no
+.Dv NOTE_OPEN
+or
+.Dv NOTE_CLOSE
+on them.
 A new generation is another file, and an object no longer live (revoked)
 is not compared.
 An identity with
@@ -1533,6 +1540,83 @@ and that
 is 0 or
 .Dv NODEV
 for a node that is not a device.
+.Ss The identity group
+The objects of one queue that present the same
+.Pq Va di_dev , di_ino , di_gen
+are one file opened several times, and present it as the descriptors of
+one vnode do (C10, D243): an answer that changes the size or an attribute
+through one of them is applied to every one of them, by the number the
+queue gave it
+.Pq see Sx Post-operation attributes ,
+so an answer is never undone on any of them by an older one, whatever
+order the waiting threads apply in.
+A write's bytes are also written into the other objects' resident pages,
+so their mappings and
+.Dv DQ_CACHE_DATA
+reads see them, and their pages follow a size change: a truncation through
+one object removes the other objects' pages past the new end, so an access
+there is
+.Dv SIGBUS
+and their dirty pages past it are not written back.
+The notes the answer raises go to each of them that has a descriptor.
+A revoked object keeps its frozen identity and is not reached; an object
+whose page service stopped (revoked, its queue closing, its pages torn
+down) is not reached either; an object closed but still mapped gets the
+size, the attributes and the bytes, and no note.
+.Pp
+A read's access time reaches the other objects only when it moved the
+reader's by a second or more, or when one of them has an
+.Dv EVFILT_VNODE
+knote.
+.Xr fstat 2
+of any of them presents the newest access time of the group, so two
+descriptors of one file show one access time, as on a vnode.
+A page-in applies nothing and reaches no sibling.
+.Pp
+An object of another generation under the same
+.Pq Va di_dev , di_ino
+(a reused inode number, which A1 keeps in the index) is another file and
+not in the group: it gets none of the group's answers, bytes or notes.
+A write's bytes go into the other objects' pages in the order the writes
+were answered: an older write applied after a newer one invalidates its
+range in a page cache that already holds the newer bytes, so it is read
+again from the controller.
+The group is the objects under one key at the moment the answer is
+applied.
+An answer that gives an object a new
+.Va di_ino
+(a GETATTR answer newer than the one that set it,
+.Dv DQ_IOC_SETIDENT )
+first moves that object to the new key, so the rest of the identity is
+applied to the objects it joins; the other objects under its old key keep
+it until their own answer, since one of them may be another file that
+took the old number (see
+.Dv DQ_REASON_IDENT ) .
+.Pp
+The controller's part: it answers the operations of one identity that
+change its size or attributes in the order they completed in the backing
+file (its
+.Dv DQ_IOC_SETIDENT
+calls are ordered with its replies by the same numbers), and an identity
+it sends with a mint, an FD answer or
+.Dv DQ_IOC_SETIDENT
+is read after every operation on that identity it has already answered.
+A controller that breaks either rule presents an identity that follows
+its answers' order.
+.Pp
+With
+.Dv DQ_EVENTS_GETATTR ,
+.Xr fstat 2 ,
+and the size an
+.Xr lseek 2
+.Dv SEEK_END ,
+a
+.Dv FIONREAD
+or a lock's
+.Dv SEEK_END
+reads, come from a
+.Dv DQ_OP_GETATTR
+answer first, as a vnode's do from the file system.
 .Ss Policy
 A
 .Vt struct dq_policy
@@ -1701,7 +1785,6 @@ for an id not in the table.
 Replace the identity after validation and fire
 .Dv NOTE_ATTRIB .
 .Va di_dev ,
-.Va di_ino ,
 .Va di_gen
 and
 .Va ds_fsid
@@ -1709,6 +1792,11 @@ are the object's for its life (N3): a new identity that changes one is
 refused, as is a
 .Dv DQ_OP_GETATTR
 reply that does.
+.Va di_ino
+may change where the file system changes it (see
+.Dv DQ_REASON_IDENT ) :
+the object then moves to its new key, before the rest of the identity is
+applied to the objects under it.
 .Va di_gen
 and
 .Va ds_fsid
@@ -1787,8 +1875,27 @@ again;
 must be 0.
 Dirty pages of a shared mapping the controller has not yet seen survive
 and are written back.
-A note of 0 for
+With
+.Dv DQ_PUSH_NOTIFY_IDENT
+(ux-5, D198), raise
+.Va dp_note ,
+as for
 .Dv DQ_PUSH_NOTIFY_VNODE ,
+on every object of the identity
+.Pq Va dp_dev , dp_ino
+(the last two words, named so for this op) on the queue that has a
+descriptor, for an entry the kernel cannot name: the removed, renamed,
+replaced or linked file, a directory deeper than one component;
+.Va dp_object
+must be 0, and an identity with no object is no error.
+A note of 0 for
+.Dv DQ_PUSH_NOTIFY_VNODE
+or
+.Dv DQ_PUSH_NOTIFY_IDENT ,
+a
+.Va dp_object
+on
+.Dv DQ_PUSH_NOTIFY_IDENT ,
 one with
 .Dv NOTE_REVOKE
 (the
@@ -2297,12 +2404,21 @@ writer.
 Requesters apply their replies' blocks in the order they wake, not the
 order the controller answered, so a block can be older than what another
 writer's reply has already presented.
-The kernel numbers the replies to an object's events in the order the
-replies reach the kernel (the order of the controller's
+The kernel numbers every answer that sets a presented identity from one
+counter per queue, in the order the answers reach the kernel: the replies
+(the order of the controller's
 .Dv DQ_IOC_REPLY
-calls), and each presented attribute (the size, the
-block count, and each time) remembers the number of the reply it was last
-set from: a block's value is applied only when its reply is newer.
+calls),
+.Dv DQ_IOC_SETIDENT ,
+and the mint or FD answer that created the object; each presented
+attribute (the size, the block count, each time, the mode, the owner, the
+group, the flags, the link count, and as one group the rest of a whole
+identity: the generation, the file revision, the block size, the device,
+the path, the file system and the
+.Xr pathconf 2
+values) remembers the number of the answer it was last set from, and a
+value is applied only when its answer is newer
+.Pq see also Sx The identity group .
 An older block never takes the size or a time back, and a newer one
 replaces what is presented, smaller or older included: the size after
 another party truncated the backing file, the modification time of a write
@@ -2313,12 +2429,20 @@ The size a write or an allocation proves, the kernel's stamps and a
 .Dv DQ_OP_SETATTR
 the kernel applies follow the same rule with their own reply's number;
 .Dv DQ_IOC_SETIDENT
-sets every attribute as of the newest reply so far; a
+and a
 .Dv DQ_OP_GETATTR
-answer applies its size, block count and times by its own reply's
-number, like a block.
+answer apply their whole identity by their own number, so a
+.Dv DQ_OP_GETATTR
+answer the controller gave before a
+.Dv DQ_IOC_SETIDENT
+does not bring back the link count, the path or the file system the
+newer one set, whenever its requester applies it.
 The end a write or an allocation proves is a floor that the size of an
-older reply cannot go below.
+older reply cannot go below; the kernel keeps such floors only while a
+reply older than them is still to be applied, so their number stays
+bounded by the replies in flight.
+A read served from the cached pages has no answer: its access time only
+ever moves the presented one forward.
 A
 .Dv DQ_OP_FSPACECTL
 block sets no size, whatever it names: a deallocation changes none.
@@ -2775,9 +2899,57 @@ on the same queue, which is how a vnode's other opens see them.
 Objects of other identities and of other queues see nothing.
 .El
 .Pp
-What happened elsewhere (a delete, link or rename, a write by another
-client) the controller raises with
-.Dv DQ_IOC_PUSH .
+The notes of a read, a write, an allocation, a deallocation and an
+attribute change reach every object of the identity on the queue, as a
+vnode raises them on all its knotes
+.Pq see Sx The identity group ;
+a read raises
+.Dv NOTE_READ
+on its siblings when one of them has an
+.Dv EVFILT_VNODE
+knote.
+A served directory gets the note
+.Fx Ns 's
+post hooks raise on a parent when an operation the controller answered
+.Dv DQ_RESOLVE_OK
+(or an FD answer with
+.Dv DQ_MINT_F_CREATED )
+changed an entry named by a single component of it (D198): a name that,
+with runs of
+.Ql /
+taken as one, trailing slashes dropped and leading
+.Ql ./
+components removed, is one component other than
+.Ql \&.
+and
+.Ql .. ,
+or an absolute such name when the start is the served root.
+Creation of a file, a symbolic link, a node or a FIFO and removal of a
+file raise
+.Dv NOTE_WRITE ;
+of a directory,
+.Dv NOTE_WRITE | NOTE_LINK ;
+a rename raises
+.Dv NOTE_WRITE
+on each of its two starts, a link on its target's directory.
+.Xr funlinkat 2
+and
+.Xr frmdirat 2
+naming a served descriptor raise
+.Dv NOTE_DELETE
+on it.
+Nothing is raised for an error.
+What happened elsewhere (a delete, link or rename, the notes of a
+directory deeper than one component, a write by another client) the
+controller raises with
+.Dv DQ_IOC_PUSH :
+.Dv DQ_PUSH_NOTIFY_VNODE
+for one object,
+.Dv DQ_PUSH_NOTIFY_IDENT
+for every object of an identity;
+.Fn dq_serve_tree
+pushes them
+.Pq Xr libdq 3 .
 .Dv EVFILT_READ
 reports the presented size minus the offset;
 .Dv EVFILT_WRITE
@@ -7081,6 +7253,24 @@ reply refused before the event was answered)
 .Fa "int errno"
 (a reply's post-operation attributes applied, or ignored with
 .Er EINVAL )
+.It dq:::ident-apply-start
+.Fa "struct dq_object *" ,
+.Fa "uint64_t number"
+(an answer's apply begins, no lock held)
+.It dq:::ident-apply
+.Fa "struct dq_object *" ,
+.Fa "uint64_t number" ,
+.Fa "int applied" ,
+.Fa "u_int nsiblings"
+(the answer applied to one object of its identity group: bit 0, the size
+changed; bit 1, an attribute was set; 0, all skipped as older;
+.Va nsiblings
+is 0 for the object the answer was for)
+.It dq:::knote-identity
+.Fa "struct dq_object *" ,
+.Fa "long hint" ,
+.Fa "u_int nsiblings"
+(notes raised on a sibling)
 .It dq:::fop-local
 .Fa "struct file *" ,
 .Fa "int op" ,

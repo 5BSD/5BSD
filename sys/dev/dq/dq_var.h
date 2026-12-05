@@ -151,6 +151,16 @@ SDT_PROBE_DECLARE(dq, , , wait__full);
 SDT_PROBE_DECLARE(dq, , , wait__abandon);
 SDT_PROBE_DECLARE(dq, , , postop__attr);
 /*
+ * C10: dq:::ident-apply-start(object, number) at the entry of an answer's
+ * apply, no lock held; dq:::ident-apply(object, number, applied, nsiblings)
+ * for each object it reached (applied: 1, the size; 2, an attribute; 0,
+ * all skipped as older); dq:::knote-identity(object, hint, nsiblings) for
+ * each sibling it raised notes on.
+ */
+SDT_PROBE_DECLARE(dq, , , ident__apply__start);
+SDT_PROBE_DECLARE(dq, , , ident__apply);
+SDT_PROBE_DECLARE(dq, , , knote__identity);
+/*
  * dq:::abi-violation(q, op, kind, value): an answer a FreeBSD kernel could
  * not give (unix-illusion rev 8 2.2, 2.4).  ERRNO: an errno outside the
  * event's set, the requester got EIO (value: the errno); IDENT, LOCK:
@@ -244,6 +254,21 @@ enum dq_event_state {
 	DQ_EV_FAILED,		/* revoke, close, deadline or drop */
 };
 
+/*
+ * A numbered answer whose waiter has not yet applied it (C10's size rule):
+ * on the stack of the thread that posted the event, linked on its queue's
+ * q_agenq (under q_mtx, in number order) from the moment the reply is
+ * accepted and numbered until the waiter has applied it (dq_agen_done) or
+ * gave the reply up.  The oldest number on the list is the queue's
+ * low-water mark: a size proof older than it protects no reply still to be
+ * applied, and is dropped.
+ */
+struct dq_agenrec {
+	TAILQ_ENTRY(dq_agenrec)	 ar_link;	/* q_agenq */
+	uint64_t		 ar_gen;	/* the reply's number */
+	bool			 ar_linked;
+};
+
 /* A size a write's or an allocation's reply proved (o_proofs). */
 struct dq_sizeproof {
 	TAILQ_ENTRY(dq_sizeproof) sp_link;
@@ -280,8 +305,11 @@ struct dq_event_k {
 	bool			 ev_pagein;	/* a pager READ (DQ_POST_FAULT):
 						   a shrink may fail it */
 	sbintime_t		 ev_deadline;	/* 0 = none */
-	uint64_t		 ev_agen;	/* the reply's generation
-						   (o_agen), q_mtx */
+	uint64_t		 ev_agen;	/* the reply's number (q_agen),
+						   q_mtx */
+	struct dq_agenrec	*ev_agenrec;	/* q_mtx: the waiter's record,
+						   linked on q_agenq when the
+						   reply is numbered */
 	struct dq_object	*ev_object;	/* held; NULL for queue-level */
 	struct dq_object	*ev_robj;	/* RESOLVE FD (1c-iii): the object
 						   minted at the reply, linked,
@@ -404,12 +432,12 @@ struct dq_object {
 	size_t			 o_targetlen;	/* == o_ident.di_size */
 	struct dq_ident_file	 o_ident;
 	/*
-	 * Reply generations (dq_object_gen_newer): o_agen numbers the
-	 * replies to this object's events in the order the controller
-	 * answered (q_mtx); o_gen[] is the generation each presented
-	 * attribute was last set from (o_mtx, and q_mtx too for SETIDENT).
+	 * Answer numbers (C10, dq_object_gen_newer): every answer that sets
+	 * the identity (a reply, SETIDENT, the mint) is numbered from its
+	 * queue's q_agen in the order the controller gave it, so all the
+	 * objects of one identity share one numbering; o_gen[] is the number
+	 * each presented attribute was last set from (o_mtx).
 	 */
-	uint64_t		 o_agen;
 #define	DQ_GEN_SIZE		0
 #define	DQ_GEN_BLOCKS		1
 #define	DQ_GEN_MTIME		2
@@ -421,11 +449,13 @@ struct dq_object {
 #define	DQ_GEN_FLAGS		8
 #define	DQ_GEN_NLINK		9
 #define	DQ_GEN_BIRTHTIME	10
-#define	DQ_GEN_INO		11	/* di_ino and the index key */
-#define	DQ_GEN_N		12
+#define	DQ_GEN_OTHER		11	/* gen, filerev, blksize, rdev, path,
+					   statfs, pathconf: one group */
+#define	DQ_GEN_INO		12	/* di_ino and the index key */
+#define	DQ_GEN_N		13
 	uint64_t		 o_gen[DQ_GEN_N];
-	uint64_t		 o_clrgen;	/* o_mtx: the newest implied
-						   set-id clearing applied */
+	uint64_t		 o_clrgen;	/* o_mtx: the newest set-id
+						   clearing applied (relative) */
 	/*
 	 * o_mtx: the sizes writes and allocations proved (dq_object_size_
 	 * proven) that an older reply's size cannot go below: the proofs no
@@ -446,11 +476,26 @@ struct dq_object {
 	LIST_ENTRY(dq_object)	 o_idlink;	/* q_idhash, under q_mtx */
 	uint64_t		 o_hdev;	/* indexed di_dev, under q_mtx */
 	uint64_t		 o_hino;	/* indexed di_ino, under q_mtx */
+	uint64_t		 o_hgen;	/* indexed di_gen, under q_mtx: the
+						   group is (dev, ino, gen) */
 	bool			 o_hashed;	/* on q_idhash */
 	bool			 o_unkeyed;	/* q_mtx: out of q_idhash while
 						   live, until its next identity
 						   (dq_ident_unkey_conflicts_
 						   locked) */
+	/*
+	 * The identity group (C10).  o_hassib: another hashed object of this
+	 * identity is on the queue; o_sibwatch: another one has an
+	 * EVFILT_VNODE knote (o_vnknotes > 0), so a read raises NOTE_READ on
+	 * the group.  Both are written with q_mtx and o_mtx held and read
+	 * under either; recomputed for the identity's members at hash, at
+	 * unhash and when a member's o_vnknotes crosses 0
+	 * (dq_object_group_recompute_locked).  o_vnknotes: EVFILT_VNODE
+	 * knotes on this object, o_mtx.
+	 */
+	bool			 o_hassib;
+	bool			 o_sibwatch;
+	u_int			 o_vnknotes;
 	/*
 	 * Pages (D102, C9).  o_object is the pager object, created at mint
 	 * with handle = o; it holds a reference on o, dropped from dq_taskq
@@ -484,6 +529,10 @@ struct dq_object {
 		off_t		 er_start;
 		off_t		 er_end;
 	}			 o_errring[DQ_ERRRING];
+	uint64_t		 o_dgen;	/* VM object lock: the newest write
+						   number whose bytes are in the
+						   pages (dq_pager_write_resident,
+						   C10 review 1 M2) */
 	uint64_t		 o_invalgen;	/* o_mtx: INVALIDATEs; a page-in
 						   that saw it change re-reads */
 	struct cv		 o_async_cv;	/* o_mtx: a completion */
@@ -591,6 +640,14 @@ struct dq_queue {
 	uint64_t		 q_next_object;	/* q_mtx; ids are taken before
 						   the object is linked (1c-iii) */
 	u_int			 q_nobjects;
+	/*
+	 * Answer numbers (C10): q_agen numbers every answer that sets an
+	 * identity on this queue, in the order the controller gave it;
+	 * q_agenq lists the numbered replies whose waiters have not applied
+	 * them yet, oldest first (struct dq_agenrec).  Both under q_mtx.
+	 */
+	uint64_t		 q_agen;
+	TAILQ_HEAD(, dq_agenrec) q_agenq;
 	u_int			 q_nobservers;
 	LIST_HEAD(, dq_observer) q_observers;
 	LIST_HEAD(, dq_requester) q_requesters[DQ_REQUESTER_HASH];
@@ -682,6 +739,9 @@ void	dq_object_retire(struct dq_object *o, struct thread *td);
 void	dq_object_retire_ev(struct dq_object *o, struct thread *td,
 	    struct dq_event_k *ev);
 void	dq_object_knote_siblings(struct dq_object *o, long hint);
+void	dq_queue_knote_ident_locked(struct dq_queue *q, uint64_t dev,
+	    uint64_t ino, long note);
+void	dq_queue_note_object(struct dq_queue *q, uint64_t id, long note);
 void	dq_object_mark_locked(struct dq_object *o, u_int bit);
 void	dq_object_cut(struct dq_object *o, off_t newsize, off_t pagecut);
 
@@ -738,7 +798,8 @@ int	dq_event_post_wait(struct dq_object *o, uint32_t op, const void *body,
 	    struct dq_data **replyp, int *errnop);
 int	dq_event_post_wait_agen(struct dq_object *o, uint32_t op,
 	    const void *body, size_t bodylen, struct thread *td, int flags,
-	    struct dq_data **replyp, int *errnop, uint64_t *agenp);
+	    struct dq_data **replyp, int *errnop, struct dq_agenrec *ar);
+uint64_t dq_agen_done(struct dq_queue *q, struct dq_agenrec *ar);
 int	dq_event_post_record(struct dq_queue *q, uint32_t op, const void *body,
 	    size_t bodylen, struct thread *td, bool force);
 void	dq_event_post_nowait(struct dq_queue *q, struct dq_object *o,
@@ -983,7 +1044,11 @@ bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
  *                          set-id clearing has its own apply and does not
  *                          stop there;
  *   DQ_FI_GETATTR_APPLY    an fstat(2) GETATTR between its reply and the
- *                          apply of its identity (point 1).
+ *                          apply of its identity (point 1);
+ *   DQ_FI_SETIDENT_APPLY   DQ_IOC_SETIDENT between its number and its
+ *                          apply (point 1);
+ *   DQ_FI_WRITE_APPLY      a WRITE between its reply and the copy of its
+ *                          bytes into the pages (point 1).
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
@@ -992,27 +1057,39 @@ bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
 #define	DQ_FI_ASYNC_POST_COPY	3
 #define	DQ_FI_SETATTR_APPLY	4
 #define	DQ_FI_GETATTR_APPLY	5
-#define	DQ_FI_NHOLDS		6
+#define	DQ_FI_SETIDENT_APPLY	6
+#define	DQ_FI_WRITE_APPLY	7
+#define	DQ_FI_NHOLDS		8
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
 #define	DQ_FI_FLUSH_REQUESTS	3	/* debug.dq.flush_requests */
-#define	DQ_FI_NCOUNTS		4
+#define	DQ_FI_IDENT_WALKS	4	/* debug.dq.ident_walks */
+#define	DQ_FI_NCOUNTS		5
+/*
+ * Gauges (C10): debug.dq.proofs_live, the size proofs kept on every
+ * object's o_proofs; DQ_FI_GAUGE adds a signed delta.
+ */
+#define	DQ_FI_PROOFS_LIVE	0
+#define	DQ_FI_NGAUGES		1
 #ifdef DQ_FAULT_INJECTION
 void	dq_faultinj_pause_at(u_int knob, u_int point);
 void	dq_faultinj_count(u_int counter);
+void	dq_faultinj_gauge(u_int gauge, int delta);
 #define	DQ_FI_PAUSE(knob, point)	dq_faultinj_pause_at((knob), (point))
 #define	DQ_FI_COUNT(counter)		dq_faultinj_count(counter)
+#define	DQ_FI_GAUGE(gauge, delta)	dq_faultinj_gauge((gauge), (delta))
 #else
 #define	DQ_FI_PAUSE(knob, point)	do { } while (0)
 #define	DQ_FI_COUNT(counter)		do { } while (0)
+#define	DQ_FI_GAUGE(gauge, delta)	do { } while (0)
 #endif
 int	dq_object_vm_create(struct dq_object *o);
 boolean_t dq_pager_flush(struct dq_object *o, struct vm_object *obj,
 	    vm_ooffset_t offset, vm_size_t size, boolean_t syncio,
 	    boolean_t invalidate);
-void	dq_pager_write_resident(struct dq_object *o, off_t offset,
-	    const char *data, size_t len);
+void	dq_pager_write_resident(struct dq_object *o, struct vm_object *obj,
+	    off_t offset, const char *data, size_t len, uint64_t gen);
 void	dq_pager_fill_run(struct vm_page **ma, int count, const char *data,
 	    size_t dlen);
 void	dq_pager_zero_past(struct dq_object *o, struct vm_page **ma, int count,
@@ -1033,6 +1110,8 @@ int	dq_policy_validate_kind(u_int kind, const struct dq_policy *pol,
 bool	dq_path_normalized(const char *path, size_t len);
 int	dq_object_ident_check(struct dq_object *o,
 	    const struct dq_ident_file *ident, int *reasonp);
+void	dq_object_rekey_locked(struct dq_queue *q, struct dq_object *o,
+	    const struct dq_ident_file *ident);
 void	dq_ident_unkey_conflicts_locked(struct dq_queue *q,
 	    const struct dq_ident_file *ident, struct dq_object *self);
 void	dq_queue_abi_refuse(struct dq_queue *q, uint32_t op, int reason);
@@ -1049,19 +1128,92 @@ int	dq_file_install(struct thread *td, struct dq_object *o,
 	    const struct dq_policy *pol, u_int mflags, int *fdp);
 void	dq_file_knote(struct dq_object *o, long hint);
 extern counter_u64_t dq_postop_ignored;	/* kern.dq.postop_ignored */
-void	dq_object_postop(struct dq_object *o, uint32_t op,
+
+/*
+ * An answer to apply to an object and its identity group (C10,
+ * dq_object_ident_apply): ap_set's fields are absolute values, ap_stamp's
+ * times are the kernel's stamps, all with the answer's number ap_gen (0:
+ * the kernel's own, no answer).  DQ_AP_END is a lower bound a write or an
+ * allocation proved; DQ_AP_SIZE an absolute size; DQ_AP_OTHER the rest of
+ * a whole identity (ap_ident); DQ_AP_CLRSETID clears the set-id bits
+ * (D195, relative).  ap_hint is raised on every member that applies it
+ * (NOTE_EXTEND added where the size grew); DQ_APF_SIBNOTE raises it on the
+ * siblings only.  DQ_APF_WALK applies it to the group; DQ_APF_READ walks
+ * only when the atime moved by DQ_ATIME_GRAIN seconds or a sibling
+ * watches (R5-M1).  ap_data/ap_off/ap_len: bytes a write wrote, put in the
+ * siblings' resident pages (the writer's own are its caller's).
+ */
+struct dq_apply {
+	uint64_t		 ap_gen;
+	uint32_t		 ap_set;
+	uint32_t		 ap_stamp;
+	uint32_t		 ap_flags;
+	uint64_t		 ap_end;
+	uint64_t		 ap_size;
+	uint64_t		 ap_blocks;
+	uint32_t		 ap_mode;
+	uint32_t		 ap_uid;
+	uint32_t		 ap_gid;
+	uint32_t		 ap_fflags;
+	uint32_t		 ap_nlink;
+	struct dq_timespec	 ap_atime;
+	struct dq_timespec	 ap_mtime;
+	struct dq_timespec	 ap_ctime;
+	struct dq_timespec	 ap_btime;
+	const struct dq_ident_file *ap_ident;
+	long			 ap_hint;
+	const char		*ap_data;
+	off_t			 ap_off;
+	size_t			 ap_len;
+};
+#define	DQ_AP_END		0x00000001
+#define	DQ_AP_SIZE		0x00000002
+#define	DQ_AP_BLOCKS		0x00000004
+#define	DQ_AP_ATIME		0x00000008
+#define	DQ_AP_MTIME		0x00000010
+#define	DQ_AP_CTIME		0x00000020
+#define	DQ_AP_BTIME		0x00000040
+#define	DQ_AP_MODE		0x00000080
+#define	DQ_AP_UID		0x00000100
+#define	DQ_AP_GID		0x00000200
+#define	DQ_AP_FLAGS		0x00000400
+#define	DQ_AP_NLINK		0x00000800
+#define	DQ_AP_OTHER		0x00001000
+#define	DQ_AP_CLRSETID		0x00002000
+/* A whole identity: every field but the key. */
+#define	DQ_AP_IDENT		(DQ_AP_SIZE | DQ_AP_BLOCKS | DQ_AP_ATIME | \
+	    DQ_AP_MTIME | DQ_AP_CTIME | DQ_AP_BTIME | DQ_AP_MODE | \
+	    DQ_AP_UID | DQ_AP_GID | DQ_AP_FLAGS | DQ_AP_NLINK | DQ_AP_OTHER)
+#define	DQ_APF_WALK		0x00000001
+#define	DQ_APF_READ		0x00000002
+#define	DQ_APF_SIBNOTE		0x00000004
+#define	DQ_AR_SIZE		0x1	/* di_size changed */
+#define	DQ_AR_GREW		0x2	/* di_size grew */
+#define	DQ_AR_ATTR		0x4	/* an attribute was set */
+#define	DQ_ATIME_GRAIN		1	/* seconds */
+/*
+ * The siblings a group apply holds in a stack array, so the usual group (a
+ * file opened a few times) needs no allocation on the I/O path; a larger
+ * group gets a heap array of exactly its size (dq_object_group_hold).
+ */
+#define	DQ_APPLY_SIBS		8
+int	dq_object_ident_apply(struct dq_object *o, const struct dq_apply *ap,
+	    struct dq_agenrec *ar);
+void	dq_object_group_atime(struct dq_object *o, struct dq_timespec *at);
+u_int	dq_object_group_hold(struct dq_object *o, struct dq_object ***arrp,
+	    u_int *capp);
+void	dq_object_vnknotes(struct dq_object *o, int delta);
+void	dq_object_ident_set(struct dq_object *o, const struct dq_ident_file *di,
+	    uint64_t gen, long hint, struct dq_agenrec *ar);
+void	dq_object_postop_fill(struct dq_object *o, uint32_t op,
 	    const struct dq_data *reply, uint64_t minsize, size_t done,
-	    uint64_t agen);
+	    struct dq_apply *ap);
 bool	dq_object_gen_newer(struct dq_object *o, int field, uint64_t agen);
-void	dq_object_mode_clear_setid(struct dq_object *o, uint64_t agen);
-bool	dq_object_mode_set(struct dq_object *o, uint32_t mode, uint64_t agen);
 bool	dq_object_postop_size(struct dq_object *o, uint64_t size,
 	    uint64_t agen);
 bool	dq_object_size_proven(struct dq_object *o, uint64_t end,
 	    uint64_t agen, struct dq_sizeproof **spare);
 void	dq_object_proofs_prune(struct dq_object *o, uint64_t gen);
-void	dq_object_set_ident_agen(struct dq_object *o,
-	    const struct dq_ident_file *di, uint64_t agen);
 int	dq_file_bind(struct thread *td, struct dq_object *o, int fflags,
 	    struct file **fpp);
 

@@ -2108,6 +2108,8 @@ struct ro_srv {
 	struct abi_srv	 s;
 	struct dq_ident_file *dir;	/* the file's (dev, ino, gen), S_IFDIR */
 	int		 refused;
+	uint64_t	 held;		/* the held object's id */
+	int		 unlock_alls;	/* POSIX UNLOCK_ALL records on it */
 };
 
 static void
@@ -2115,11 +2117,15 @@ ro_handle(const struct dq_event *ev, void *arg)
 {
 	struct ro_srv *a = arg;
 	const struct dq_resolve_body *rb;
+	const struct dq_unlock_all_body *ub;
 	const char *p1, *p2, *sp, *sp2;
 	struct dq_policy pol;
 	uint64_t object;
 	int rv;
 
+	if (ev->de_op == DQ_OP_UNLOCK_ALL && ev->de_object == a->held &&
+	    dq_event_unlock_all(ev, &ub) == 0 && ub->dua_kind == DQ_LOCK_POSIX)
+		a->unlock_alls++;
 	if (ev->de_op != DQ_OP_RESOLVE) {
 		if (ev->de_id != 0)
 			(void)dq_reply(a->s.q, ev->de_id, EIO, NULL, 0);
@@ -2144,7 +2150,7 @@ ro_handle(const struct dq_event *ev, void *arg)
 }
 
 struct ro_res {
-	int		 open, stat, kev, fflags, fstat;
+	int		 open, stat, kev, fflags, fstat, lock, close;
 	mode_t		 mode;
 };
 
@@ -2155,7 +2161,8 @@ child_ro(void *arg, void *result)
 	struct kevent kev;
 	struct timespec zero = { 0, 0 };
 	struct stat sb;
-	int fd, held, kq;
+	struct flock fl;
+	int fd, held, kq, ofd;
 
 	held = *(int *)arg;
 	kq = kqueue();
@@ -2175,6 +2182,18 @@ child_ro(void *arg, void *result)
 	r->mode = sb.st_mode;
 	/* The held file is still the file it was. */
 	r->fstat = fstat(held, &sb) == 0 && S_ISREG(sb.st_mode) ? 0 : EIO;
+	/*
+	 * Review 2 L2: the held object left the index, so it is marked as
+	 * holding POSIX locks: a process with locks elsewhere (P_ADVLOCK)
+	 * that closes it posts one POSIX UNLOCK_ALL for it (a spare one).
+	 */
+	ofd = open(oracle_path, O_RDWR);
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_WRLCK;
+	fl.l_whence = SEEK_SET;
+	fl.l_len = 1;
+	r->lock = ofd != -1 && fcntl(ofd, F_SETLK, &fl) == 0 ? 0 : errno;
+	r->close = close(held) == 0 ? 0 : errno;
 	(void)close(kq);
 }
 
@@ -2222,6 +2241,7 @@ ATF_TC_BODY(reused_ino_other_type, tc)
 	memset(&a, 0, sizeof(a));
 	a.s.q = c.q;
 	a.dir = dir;
+	a.held = object;
 	memset(&r, 0, sizeof(r));
 	{
 		struct dqt_achild ch;
@@ -2241,6 +2261,11 @@ ATF_TC_BODY(reused_ino_other_type, tc)
 	ATF_CHECK_EQ_MSG(0, r.kev, "the held file got %d note(s), fflags %#x, "
 	    "from the directory's open", r.kev, r.fflags);
 	DQT_CHECK_ERRNO(0, r.fstat, "fstat of the held file");
+	DQT_CHECK_ERRNO(0, r.lock, "a lock on another file");
+	DQT_CHECK_ERRNO(0, r.close, "close of the held file");
+	ATF_CHECK_EQ_MSG(1, a.unlock_alls, "%d POSIX UNLOCK_ALL for the "
+	    "unkeyed held object at its close, want 1 (review 2 L2)",
+	    a.unlock_alls);
 
 	/* Its own new number: a sibling there reaches it again. */
 	id->di_ino += 1000;

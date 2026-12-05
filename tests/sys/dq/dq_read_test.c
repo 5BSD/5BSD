@@ -756,6 +756,7 @@ ATF_TC_BODY(two_objects_same_identity, tc)
 	struct io_arg a;
 	struct io_res r1, r2;
 	struct stat st1, st2;
+	int64_t d;
 	int oracle;
 
 	dqt_fill(data, sizeof(data), 20);
@@ -764,12 +765,11 @@ ATF_TC_BODY(two_objects_same_identity, tc)
 	    sizeof(oracle_path));
 	dqt_init(&c);
 	/*
-	 * The controller keeps the times: each object stamps its own access
-	 * time at its own reads (C7b), and two objects of one identity do
-	 * not share one until the identity group (C10).
+	 * The kernel stamps the access time at each read (C7b), and the two
+	 * objects of one identity share it (C10): fstat cannot tell them
+	 * apart.
 	 */
 	dq_policy_default(&pol);
-	pol.dp_flags = DQ_PF_NO_STAMP;
 	o1 = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), &pol);
 	o2 = dqt_mint(&c, oracle, oracle_path, data2, sizeof(data2), &pol);
 	ATF_CHECK(o1->id != o2->id);
@@ -783,9 +783,16 @@ ATF_TC_BODY(two_objects_same_identity, tc)
 	ATF_CHECK_EQ(dqt_digest(data, sizeof(data)), r1.hash);
 	ATF_CHECK_EQ(dqt_digest(data2, sizeof(data2)), r2.hash);
 	ATF_CHECK(r1.hash != r2.hash);
-	/* Same identity: fstat cannot tell them apart. */
+	/*
+	 * Same identity: fstat cannot tell them apart, the access time
+	 * included (fstat presents the group's newest, C10 review 1 M3).
+	 */
 	ATF_REQUIRE_EQ(0, fstat(o1->fd, &st1));
 	ATF_REQUIRE_EQ(0, fstat(o2->fd, &st2));
+	d = ((int64_t)st1.st_atim.tv_sec - st2.st_atim.tv_sec) * 1000000000 +
+	    (st1.st_atim.tv_nsec - st2.st_atim.tv_nsec);
+	ATF_CHECK_MSG(d == 0, "the access times "
+	    "differ by %jd ns", (intmax_t)d);
 	dqt_check_stat_eq(&st1, &st2);
 	dqt_lock(&c);
 	ATF_CHECK_EQ(6, o1->reads);
@@ -1089,9 +1096,9 @@ ATF_TC_BODY(sigalrm_no_restart, tc)
 ATF_TC(same_identity_atime_diverges);
 ATF_TC_HEAD(same_identity_atime_diverges, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "pin (review 1 L7): two objects of one "
-	    "identity stamp their own access times, where two opens of one "
-	    "file share the inode's; the identity group (C10) flips it");
+	atf_tc_set_md_var(tc, "descr", "review 1 L7, flipped by the identity "
+	    "group (C10): two objects of one identity present one access time "
+	    "exactly (review 1 M3), as two opens of one file share the inode's");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(same_identity_atime_diverges, tc)
@@ -1100,6 +1107,7 @@ ATF_TC_BODY(same_identity_atime_diverges, tc)
 	struct dqt_object *o1, *o2;
 	struct atime_res r1, r2;
 	struct stat st1, st2;
+	int64_t d;
 	int fd, oracle;
 
 	dqt_fill(data, sizeof(data), 27);
@@ -1118,8 +1126,15 @@ ATF_TC_BODY(same_identity_atime_diverges, tc)
 	ATF_REQUIRE_EQ(16, r2.rv);
 	ATF_REQUIRE_EQ(0, fstat(o1->fd, &st1));
 	ATF_REQUIRE_EQ(0, fstat(o2->fd, &st2));
-	/* Pin: each kept its own stamp (one file would show one atime). */
-	ATF_CHECK(timespeccmp(&st1.st_atim, &st2.st_atim, !=));
+	/*
+	 * One file shows one access time: fstat(2) of either presents the
+	 * newest access time of the group (C10 review 1 M3, option (c)), so
+	 * the two agree exactly, as two opens of one file do.
+	 */
+	d = ((int64_t)st1.st_atim.tv_sec - st2.st_atim.tv_sec) * 1000000000 +
+	    (st1.st_atim.tv_nsec - st2.st_atim.tv_nsec);
+	ATF_CHECK_MSG(d == 0, "the access times "
+	    "differ by %jd ns", (intmax_t)d);
 	dqt_fini(&c);
 	(void)close(oracle);
 }

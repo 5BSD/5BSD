@@ -1228,6 +1228,7 @@ struct treemap_res {
 	int		 err[3];	/* open, mmap, close */
 	int		 sig;
 	unsigned char	 val;
+	int		 resident;	/* page 2 before the touch: 1, -1 error */
 };
 
 static void
@@ -1236,7 +1237,7 @@ tree_map_fn(void *argp, void *out)
 	struct treemap_arg *a = argp;
 	struct treemap_res *r = out;
 	unsigned char *p;
-	char c;
+	char c, inc;
 	int fd;
 
 	fd = open("/big", O_RDONLY);
@@ -1247,13 +1248,20 @@ tree_map_fn(void *argp, void *out)
 	r->err[1] = p == MAP_FAILED ? errno : 0;
 	if (p == MAP_FAILED)
 		return;
+	/* No read-ahead: page 2 stays out until it is touched. */
+	(void)madvise(p, TREE_PAGES * 4096, MADV_RANDOM);
 	(void)dqt_touch(p, false, 0, NULL);
 	r->err[2] = close(fd) == 0 ? 0 : errno;
 	c = 'c';
 	(void)write(a->posted[1], &c, 1);
 	if (read(a->go[0], &c, 1) != 1)
 		return;
-	/* Not resident: a page-in after the close. */
+	/*
+	 * Not resident (mincore says so, or the case proves nothing): the
+	 * touch is a page-in after the close.
+	 */
+	r->resident = mincore(p + 2 * 4096, 4096, &inc) == 0 ?
+	    ((inc & MINCORE_INCORE) != 0 ? 1 : 0) : -1;
 	r->sig = dqt_touch(p + 2 * 4096 + 7, false, 0, &r->val);
 	(void)munmap(p, TREE_PAGES * 4096);
 }
@@ -1318,6 +1326,9 @@ ATF_TC_BODY(served_tree_mapping_outlives_close, tc)
 	ATF_CHECK_EQ(0, t.r.err[0]);
 	ATF_CHECK_EQ(0, t.r.err[1]);
 	ATF_CHECK_EQ(0, t.r.err[2]);
+	ATF_REQUIRE_EQ_MSG(0, t.r.resident, "page 2 was %s before the touch: "
+	    "no page-in to prove", t.r.resident == 1 ? "resident" :
+	    "unknown (mincore failed)");
 	ATF_CHECK_EQ_MSG(0, t.r.sig, "a page-in after the close: signal %d",
 	    t.r.sig);
 	ATF_CHECK_EQ(buf[2 * 4096 + 7], t.r.val);
@@ -1432,6 +1443,7 @@ enum sc_op {
 	SC_FORK,	/* a grandchild sharing the maps waits for SC_GSTORE */
 	SC_GSTORE,	/* the grandchild stores val at map[m][off], exits */
 	SC_SETUID,	/* setuid(val) */
+	SC_PWRITE,	/* pwrite(fd[fd], &val, 1, off) */
 	SC_EXIT,
 };
 
@@ -1524,6 +1536,10 @@ sc_child(void *arg, void *result __unused)
 			break;
 		case SC_SETUID:
 			r.rv = setuid((uid_t)c.val);
+			break;
+		case SC_PWRITE:
+			r.val = (unsigned char)c.val;
+			r.rv = pwrite(a->fds[c.fd], &r.val, 1, c.off);
 			break;
 		case SC_FORK:
 			if (pipe(gp) != 0) {
@@ -2173,10 +2189,10 @@ ATF_TC_BODY(msync_sync_after_close, tc)
 ATF_TC(sibling_truncate_mapped_after_close);
 ATF_TC_HEAD(sibling_truncate_mapped_after_close, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "T-A29, pinned for C10: another open "
-	    "file of the identity truncates while an object closed while "
-	    "mapped keeps its pages; its access past the new end is not "
-	    "SIGBUS (separate caches; the real file's is)");
+	atf_tc_set_md_var(tc, "descr", "T-A29 (C10): another open file of "
+	    "the identity truncates while an object closed while mapped keeps "
+	    "its pages; its access past the new end is SIGBUS, as the real "
+	    "file's is");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(sibling_truncate_mapped_after_close, tc)
@@ -2202,8 +2218,165 @@ ATF_TC_BODY(sibling_truncate_mapped_after_close, tc)
 	ATF_REQUIRE_EQ(0, sc_do(&s, SC_TRUNC, 0, 2, 0, 0, 4096, 0).rv);
 	ATF_REQUIRE_EQ(0, sc_do(&s, SC_TRUNC, 0, 1, 0, 0, 4096, 0).rv);
 	ATF_CHECK_EQ(SIGBUS, sc_load(&s, 1, 2 * 4096, NULL));
-	/* C10 makes this SIGBUS, as the oracle above. */
-	ATF_CHECK_EQ(0, sc_load(&s, 0, 2 * 4096, NULL));
+	/* The sibling's truncation reached the closed, mapped object. */
+	ATF_CHECK_EQ(SIGBUS, sc_load(&s, 0, 2 * 4096, NULL));
+	sc_unmap(&s, 0);
+	sc_unmap(&s, 1);
+	sc_end(&s);
+	dqt_fixture_fini(&f);
+}
+
+/*
+ * T-A29 (C10): a truncation through one open reaches another open's
+ * mapping, as one vnode's pages: an access past the new end is SIGBUS, and
+ * a page it had dirtied past the end is dropped, so its write-back does
+ * not regrow the file.  The oracle is mapped and truncated the same way.
+ */
+ATF_TC(sibling_truncate_mapped);
+ATF_TC_HEAD(sibling_truncate_mapped, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "T-A29 (C10): ftruncate through one "
+	    "open while another maps the file and dirtied a page past the new "
+	    "end: the mapping's access past the end is SIGBUS and msync does "
+	    "not regrow the file, as on the real file");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sibling_truncate_mapped, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_object *o2;
+	struct dq_policy pol;
+	struct stat st;
+	struct sc s;
+
+	policy_shared(&pol, 0, DQ_DEADLINE_DEFAULT);
+	setup_pol(&f, 38, &pol, DQ_MINT_F_WRITE);
+	o2 = dqt_mint_backing(&f.c, f.backing, backing_path, &pol,
+	    DQ_MINT_F_WRITE);
+	sc_start(&s, &f.o->fd, oracle_path, o2->fd);
+	ATF_REQUIRE(sc_do(&s, SC_OPEN, 0, 1, 0, 0, 0, 0).rv >= 0);
+	sc_map(&s, 0, 0, PROT_READ | PROT_WRITE, MAP_SHARED);
+	sc_map(&s, 1, 1, PROT_READ | PROT_WRITE, MAP_SHARED);
+	ATF_REQUIRE_EQ(0, sc_store(&s, 0, 2 * 4096 + 5, 0xa5));
+	ATF_REQUIRE_EQ(0, sc_store(&s, 1, 2 * 4096 + 5, 0xa5));
+	ATF_REQUIRE_EQ(0, sc_do(&s, SC_TRUNC, 0, 2, 0, 0, 4096, 0).rv);
+	ATF_REQUIRE_EQ(0, sc_do(&s, SC_TRUNC, 0, 1, 0, 0, 4096, 0).rv);
+	ATF_REQUIRE_EQ(SIGBUS, sc_load(&s, 1, 2 * 4096, NULL));
+	ATF_CHECK_EQ_MSG(SIGBUS, sc_load(&s, 0, 2 * 4096, NULL), "the "
+	    "sibling's mapping past the truncated end");
+	ATF_REQUIRE_EQ(0, sc_do(&s, SC_MSYNC, 1, 0, 0, 0, 0, MS_SYNC).rv);
+	ATF_CHECK_EQ(0, sc_do(&s, SC_MSYNC, 0, 0, 0, 0, 0, MS_SYNC).rv);
+	ATF_REQUIRE_EQ(0, fstat(f.oracle, &st));
+	ATF_REQUIRE_EQ(4096, st.st_size);
+	ATF_REQUIRE_EQ(0, fstat(f.backing, &st));
+	ATF_CHECK_EQ_MSG(4096, st.st_size, "the write-back regrew the backing "
+	    "file to %jd", (intmax_t)st.st_size);
+	sc_unmap(&s, 0);
+	sc_unmap(&s, 1);
+	sc_end(&s);
+	dqt_fixture_fini(&f);
+}
+
+/*
+ * T-A03 (C10): bytes written through one open are in another open's
+ * mapping, as in one vnode's pages (write_resident on the siblings).
+ */
+ATF_TC(sibling_write_visible_in_mapping);
+ATF_TC_HEAD(sibling_write_visible_in_mapping, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "T-A03 (C10): a byte pwritten through "
+	    "one open is read through another open's resident mapping, as on "
+	    "the real file");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sibling_write_visible_in_mapping, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_object *o2;
+	struct dq_policy pol;
+	struct sc s;
+	unsigned char v;
+
+	policy_shared(&pol, 0, DQ_DEADLINE_DEFAULT);
+	setup_pol(&f, 39, &pol, DQ_MINT_F_WRITE);
+	o2 = dqt_mint_backing(&f.c, f.backing, backing_path, &pol,
+	    DQ_MINT_F_WRITE);
+	sc_start(&s, &f.o->fd, oracle_path, o2->fd);
+	ATF_REQUIRE(sc_do(&s, SC_OPEN, 0, 1, 0, 0, 0, 0).rv >= 0);
+	ATF_REQUIRE(sc_do(&s, SC_OPEN, 0, 3, 0, 0, 0, 0).rv >= 0);
+	sc_map(&s, 0, 2, PROT_READ, MAP_SHARED);	/* the sibling */
+	sc_map(&s, 1, 1, PROT_READ, MAP_SHARED);	/* the oracle */
+	ATF_REQUIRE_EQ(0, sc_load(&s, 0, 10, NULL));
+	ATF_REQUIRE_EQ(0, sc_load(&s, 1, 10, NULL));
+	ATF_REQUIRE_EQ(1, sc_do(&s, SC_PWRITE, 0, 3, 0, 0, 10, 0x5a).rv);
+	ATF_REQUIRE_EQ(1, sc_do(&s, SC_PWRITE, 0, 0, 0, 0, 10, 0x5a).rv);
+	v = 0;
+	ATF_REQUIRE_EQ(0, sc_load(&s, 1, 10, &v));
+	ATF_REQUIRE_EQ(0x5a, v);
+	v = 0;
+	ATF_REQUIRE_EQ(0, sc_load(&s, 0, 10, &v));
+	ATF_CHECK_EQ_MSG(0x5a, v, "the sibling's mapping reads %#x", v);
+	sc_unmap(&s, 0);
+	sc_unmap(&s, 1);
+	sc_end(&s);
+	dqt_fixture_fini(&f);
+}
+
+/*
+ * T-A03 (C10): B dirties its partial last page through a mapping, A
+ * appends, B msyncs: A's appended bytes survive B's write-back of its
+ * page, as one vnode's page carries both.
+ */
+ATF_TC(sibling_partial_page_append);
+ATF_TC_HEAD(sibling_partial_page_append, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "T-A03 (C10): an open dirties the "
+	    "file's partial last page through a mapping, another open appends "
+	    "past the end, the first msyncs: the appended bytes and the "
+	    "mapped byte both stay, as on the real file");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sibling_partial_page_append, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_object *o2;
+	struct dq_policy pol;
+	struct sc s;
+	unsigned char v;
+	off_t last;
+	int fd;
+
+	policy_shared(&pol, 0, DQ_DEADLINE_DEFAULT);
+	setup_pol(&f, 40, &pol, DQ_MINT_F_WRITE);
+	o2 = dqt_mint_backing(&f.c, f.backing, backing_path, &pol,
+	    DQ_MINT_F_WRITE);
+	last = NPAGES * 4096;	/* the partial last page: TAIL bytes */
+	sc_start(&s, &f.o->fd, oracle_path, o2->fd);
+	ATF_REQUIRE(sc_do(&s, SC_OPEN, 0, 1, 0, 0, 0, 0).rv >= 0);
+	ATF_REQUIRE(sc_do(&s, SC_OPEN, 0, 3, 0, 0, 0, 0).rv >= 0);
+	sc_map(&s, 0, 2, PROT_READ | PROT_WRITE, MAP_SHARED);	/* B */
+	sc_map(&s, 1, 1, PROT_READ | PROT_WRITE, MAP_SHARED);	/* oracle */
+	ATF_REQUIRE_EQ(0, sc_store(&s, 0, last + 5, 0xb1));
+	ATF_REQUIRE_EQ(0, sc_store(&s, 1, last + 5, 0xb1));
+	/* A appends inside the page, past the old end. */
+	ATF_REQUIRE_EQ(1, sc_do(&s, SC_PWRITE, 0, 3, 0, 0, last + TAIL + 7,
+	    0xa7).rv);
+	ATF_REQUIRE_EQ(1, sc_do(&s, SC_PWRITE, 0, 0, 0, 0, last + TAIL + 7,
+	    0xa7).rv);
+	ATF_REQUIRE_EQ(0, sc_do(&s, SC_MSYNC, 1, 0, 0, 0, 0, MS_SYNC).rv);
+	ATF_CHECK_EQ(0, sc_do(&s, SC_MSYNC, 0, 0, 0, 0, 0, MS_SYNC).rv);
+	for (fd = 0; fd < 2; fd++) {
+		int bf = fd == 0 ? f.oracle : f.backing;
+
+		v = 0;
+		ATF_REQUIRE_EQ(1, pread(bf, &v, 1, last + 5));
+		ATF_CHECK_EQ_MSG(0xb1, v, "%s: the mapped byte %#x",
+		    fd == 0 ? "oracle" : "served", v);
+		v = 0;
+		ATF_REQUIRE_EQ(1, pread(bf, &v, 1, last + TAIL + 7));
+		ATF_CHECK_EQ_MSG(0xa7, v, "%s: the appended byte %#x",
+		    fd == 0 ? "oracle" : "served", v);
+	}
 	sc_unmap(&s, 0);
 	sc_unmap(&s, 1);
 	sc_end(&s);
@@ -3422,6 +3595,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, shrink_after_close);
 	ATF_TP_ADD_TC(tp, msync_sync_after_close);
 	ATF_TP_ADD_TC(tp, sibling_truncate_mapped_after_close);
+	ATF_TP_ADD_TC(tp, sibling_truncate_mapped);
+	ATF_TP_ADD_TC(tp, sibling_write_visible_in_mapping);
+	ATF_TP_ADD_TC(tp, sibling_partial_page_append);
 	ATF_TP_ADD_TC(tp, close_vs_last_writable_munmap);
 	ATF_TP_ADD_TC(tp, ending_pause_lateflush);
 	ATF_TP_ADD_TC(tp, late_flush_while_queued);

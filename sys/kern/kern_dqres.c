@@ -42,6 +42,7 @@
 #include <sys/counter.h>
 #include <sys/eventhandler.h>
 #include <sys/cap_authority.h>
+#include <sys/event.h>
 #include <sys/fcntl.h>
 #include <sys/fdswap.h>
 #include <sys/file.h>
@@ -2181,6 +2182,16 @@ dqres_namei_served(struct nameidata *ndp, struct file *fp, int how,
 	}
 	if (ans.da_kind == DQ_RESOLVE_FD)
 		AUDIT_ARG_DQOBJ(ans.da_objid);
+	/*
+	 * D198: the starts whose name the path is a single component of,
+	 * for the parent's note at an OK answer (dqres_note_parent).
+	 */
+	di->di_noteobj[0] = dqres_single_component(cnp->cn_pnbuf,
+	    how == DQRES_START_ROOT) ? obj : 0;
+	/* An absolute second path starts at the served root. */
+	di->di_noteobj[1] = s1 != NULL && s1->ds_bytes != NULL &&
+	    dqres_single_component(s1->ds_bytes, s1->ds_bytes[0] == '/') ?
+	    s1->ds_start_obj : 0;
 	dq_islot_forget(s);
 	di->di_res = ans;
 	di->di_startobj = obj;
@@ -3404,6 +3415,104 @@ dqres_consult_socket(struct thread *td, uint32_t op, int domain, int type,
 	rq.rq_protocol = protocol;
 	rq.rq_accept = DQ_RACCEPT(DQ_RESOLVE_PASS);	/* FD sockets: stage 2 */
 	return (dqres_ops->dro_consult(td, dr->dr_binding, &rq, &ans));
+}
+
+/*
+ * D198 (ux-5), the single-component rule (A3): path names an entry of its
+ * start directory itself.  Runs of '/' are one, trailing '/'s are dropped
+ * (they name the same entry), leading "./" components are removed; what is
+ * left must be one non-empty component that is not "." or "..".  An
+ * absolute path counts only when its start is the served root, whose
+ * entry it then names.
+ */
+bool
+dqres_single_component(const char *path, bool start_is_root)
+{
+	const char *p, *end;
+
+	p = path;
+	if (*p == '/') {
+		if (!start_is_root)
+			return (false);
+		while (*p == '/')
+			p++;
+	}
+	for (;;) {
+		/* A leading "." component. */
+		if (p[0] == '.' && p[1] == '/') {
+			p += 1;
+			while (*p == '/')
+				p++;
+			continue;
+		}
+		break;
+	}
+	end = p + strlen(p);
+	while (end > p && end[-1] == '/')
+		end--;
+	if (end == p)
+		return (false);
+	if (memchr(p, '/', (size_t)(end - p)) != NULL)
+		return (false);
+	if ((end - p == 1 && p[0] == '.') ||
+	    (end - p == 2 && p[0] == '.' && p[1] == '.'))
+		return (false);
+	return (true);
+}
+
+/*
+ * D198: the note FreeBSD's vop post hook raises on the parent directory of
+ * the entry an operation changed (vfs_subr.c: vop_create_post,
+ * vop_mkdir_post, vop_remove_post, ...), for an operation the controller
+ * answered OK, raised on the served start it was looked up from when the
+ * path is a single component of it, and on the other objects of the
+ * start's identity; for each start of a rename, the target directory of a
+ * link.  The notes that depend on what the entry was (NOTE_LINK of a
+ * renamed directory, NOTE_EXTEND of a move between directories) and the
+ * notes of the entry itself are the controller's (DQ_PUSH_NOTIFY_IDENT);
+ * funlinkat(2) and frmdirat(2) naming a served descriptor raise
+ * NOTE_DELETE on it here.  Nothing on an error.
+ */
+void
+dqres_note_parent(struct thread *td, struct dq_intent *di)
+{
+	struct dqres *dr;
+	uint32_t hint[2];
+	int i;
+
+	dr = atomic_load_ptr(&td->td_proc->p_pd->pd_dqres);
+	if (dr == NULL)
+		return;
+	hint[0] = hint[1] = 0;
+	switch (di->di_op) {
+	case DQ_ROP_OPEN:		/* an FD answer that created the file */
+	case DQ_ROP_MKNOD:
+	case DQ_ROP_MKFIFO:
+	case DQ_ROP_SYMLINK:
+	case DQ_ROP_UNLINK:
+		hint[0] = NOTE_WRITE;
+		break;
+	case DQ_ROP_MKDIR:
+	case DQ_ROP_RMDIR:
+		hint[0] = NOTE_WRITE | NOTE_LINK;
+		break;
+	case DQ_ROP_RENAME:
+		hint[0] = hint[1] = NOTE_WRITE;
+		break;
+	case DQ_ROP_LINK:
+		hint[1] = NOTE_WRITE;	/* the new name's directory */
+		break;
+	default:
+		break;
+	}
+	for (i = 0; i < 2; i++)
+		if (hint[i] != 0 && di->di_noteobj[i] != 0)
+			dqres_ops->dro_note(dr->dr_binding, di->di_noteobj[i],
+			    hint[i]);
+	if ((di->di_op == DQ_ROP_UNLINK || di->di_op == DQ_ROP_RMDIR) &&
+	    di->di_drs_object != 0)
+		dqres_ops->dro_note(dr->dr_binding, di->di_drs_object,
+		    NOTE_DELETE);
 }
 
 /*

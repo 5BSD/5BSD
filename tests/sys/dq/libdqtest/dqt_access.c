@@ -97,8 +97,9 @@ dqt_require_fault_knob(const char *name)
 	size_t len;
 	u_int v;
 
-	len = sizeof(v);
-	if (sysctlbyname(name, &v, &len, NULL, 0) == 0)
+	/* Its size only: a knob or a 64-bit counter or gauge. */
+	len = 0;
+	if (sysctlbyname(name, NULL, &len, NULL, 0) == 0)
 		return;
 	if (errno != ENOENT)
 		atf_tc_fail("%s: %s", name, strerror(errno));
@@ -256,6 +257,8 @@ static const char *const dqt_hook_knobs[] = {
 	DQT_HOOK_ASYNC_POST_COPY,
 	DQT_HOOK_SETATTR_APPLY,
 	DQT_HOOK_GETATTR_APPLY,
+	DQT_HOOK_SETIDENT_APPLY,
+	DQT_HOOK_WRITE_APPLY,
 };
 
 void

@@ -30,6 +30,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <setjmp.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -2216,6 +2217,107 @@ ATF_TC_CLEANUP(msdosfs_logrotate_siblings, tc)
 	(void)fclose(fp);
 }
 
+
+/*
+ * C10 review 1 H2: after a namespace change the tree pushes the changed
+ * file's identity (ux-5), and SETIDENT applies to the identity's whole
+ * group.  Two opens of a file, a write through the first (which grows it)
+ * and a chmod, a shared mapping through the second, then a link and an
+ * unlink of another name of it: both opens must still present the grown
+ * size, the mode and the backing file's mtime, and the mapping must still
+ * read the written bytes (a stale size pushed through the second open
+ * would shrink the group and make the mapping SIGBUS).
+ */
+static sigjmp_buf h2_jmp;
+
+static void
+h2_sigbus(int sig __unused)
+{
+
+	siglongjmp(h2_jmp, 1);
+}
+
+static void
+c_two_opens_namespace(struct srv *s, int *r)
+{
+	char f[PATH_MAX], g[PATH_MAX], buf[8192];
+	struct stat sa, sb, bf;
+	unsigned char *p;
+	int a, b, step;
+
+	snprintf(f, sizeof(f), "%s/a", s->prefix);
+	snprintf(g, sizeof(g), "%s/g", s->prefix);
+	memset(buf, 'w', sizeof(buf));
+	a = open(f, O_RDWR);
+	b = open(f, O_RDWR);
+	r[0] = a == -1 || b == -1 ? errno : 0;
+	if (r[0] != 0)
+		return;
+	r[1] = pwrite(a, buf, sizeof(buf), 0) == (ssize_t)sizeof(buf) ? 0 :
+	    errno;
+	r[2] = DQT_ERRNO_OF(fchmod(a, 0640));
+	p = mmap(NULL, sizeof(buf), PROT_READ, MAP_SHARED, b, 0);
+	r[3] = p == MAP_FAILED ? errno : 0;
+	if (p == MAP_FAILED)
+		return;
+	(void)signal(SIGBUS, h2_sigbus);
+	(void)signal(SIGSEGV, h2_sigbus);
+	r[4] = p[0] == 'w' ? 0 : EIO;		/* resident before */
+	for (step = 0; step < 2; step++) {
+		/* A namespace change on the file: ln, then rm of that name. */
+		r[5 + step] = step == 0 ? DQT_ERRNO_OF(link(f, g)) :
+		    DQT_ERRNO_OF(unlink(g));
+		if (fstat(a, &sa) != 0 || fstat(b, &sb) != 0 ||
+		    stat(s->backing, &bf) != 0)
+			r[7 + step] = errno;
+		/* The backing file under the prefix: a's real name. */
+		if (r[7 + step] == 0) {
+			char real[PATH_MAX];
+
+			snprintf(real, sizeof(real), "%s/a", s->backing);
+			if (stat(real, &bf) != 0)
+				r[7 + step] = errno;
+		}
+		if (r[7 + step] == 0 && (sa.st_size != (off_t)sizeof(buf) ||
+		    sb.st_size != (off_t)sizeof(buf)))
+			r[7 + step] = EFBIG;		/* size reverted */
+		if (r[7 + step] == 0 && ((sa.st_mode & 07777) != 0640 ||
+		    (sb.st_mode & 07777) != 0640))
+			r[7 + step] = EPERM;		/* mode reverted */
+		if (r[7 + step] == 0 && (sb.st_mtim.tv_sec != bf.st_mtim.tv_sec ||
+		    sb.st_mtim.tv_nsec != bf.st_mtim.tv_nsec))
+			r[7 + step] = ETIMEDOUT;	/* mtime reverted */
+		if (r[7 + step] == 0) {
+			if (sigsetjmp(h2_jmp, 1) == 0)
+				r[7 + step] = p[sizeof(buf) - 1] == 'w' ? 0 :
+				    EIO;
+			else
+				r[7 + step] = EFAULT;	/* SIGBUS */
+		}
+	}
+	(void)munmap(p, sizeof(buf));
+	(void)close(a);
+	(void)close(b);
+}
+
+ATF_TC_WITHOUT_HEAD(two_opens_namespace_change);
+ATF_TC_BODY(two_opens_namespace_change, tc)
+{
+	static const char *const what[] = { "open", "write", "fchmod", "mmap",
+	    "mapping before", "link", "unlink", "after link", "after unlink" };
+	struct srv s;
+	int r[RES_MAX], i;
+
+	srv_start(&s, DQ_TREE_F_WRITE);
+	memset(r, 0, sizeof(r));
+	run_child(&s, c_two_opens_namespace, r);
+	for (i = 0; i < (int)nitems(what); i++)
+		ATF_CHECK_EQ_MSG(0, r[i], "%s: %s (EFBIG: size reverted, EPERM: "
+		    "mode reverted, ETIMEDOUT: mtime reverted, EFAULT: SIGBUS "
+		    "on the mapping)", what[i], strerror(r[i]));
+	srv_stop(&s);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2246,5 +2348,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, chflags_readonly_tree);
 	ATF_TP_ADD_TC(tp, rename_noreplace);
 	ATF_TP_ADD_TC(tp, msdosfs_logrotate_siblings);
+	ATF_TP_ADD_TC(tp, two_opens_namespace_change);
 	return (atf_no_error());
 }

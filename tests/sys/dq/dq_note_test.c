@@ -14,6 +14,8 @@
 
 #include <sys/param.h>
 #include <sys/event.h>
+#include <sys/filio.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 
@@ -24,7 +26,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "dqt.h"
+#include "dqt_tree.h"
 
 #define	DATA_LEN	4096
 
@@ -465,6 +467,587 @@ ATF_TC_BODY(note_close_while_mapped, tc)
 	(void)close(kq);
 	teardown(&c);
 }
+/*
+ * T-A03 (C10, D243): a write through one open of a served file is seen
+ * through another open of it, as through two descriptors of one vnode:
+ * the other's SEEK_END, FIONREAD, EVFILT_READ data and EVFILT_VNODE notes.
+ * The control is a plain file opened twice.
+ */
+enum sibview { SV_SEEK_END, SV_FIONREAD, SV_KQREAD, SV_NOTE_WRITE };
+
+struct sibwrite_res {
+	off_t		 seek_end;
+	int		 fionread;
+	intptr_t	 kqdata;
+	u_int		 notes;
+};
+
+static void
+sibling_write_view(int writer, int other, enum sibview view,
+    struct sibwrite_res *res)
+{
+	struct op_arg a;
+	struct dqt_rr r;
+	struct kevent kev;
+	struct timespec ts;
+	int kq;
+
+	memset(res, 0, sizeof(*res));
+	kq = -1;
+	if (view == SV_KQREAD) {
+		kq = kqueue();
+		ATF_REQUIRE(kq != -1);
+		EV_SET(&kev, other, EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
+		ATF_REQUIRE_EQ(0, kevent(kq, &kev, 1, NULL, 0, NULL));
+		/* The registration reports the data before the write. */
+		ts.tv_sec = 0;
+		ts.tv_nsec = 0;
+		(void)kevent(kq, NULL, 0, &kev, 1, &ts);
+	} else if (view == SV_NOTE_WRITE)
+		kq = watch(other);
+	a.fd = writer;
+	a.op = OP_WRITE_EXTEND;
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_op, &a, &r, sizeof(r));
+	ATF_REQUIRE_MSG(r.rv == 16, "the write: %s", strerror(r.err));
+	switch (view) {
+	case SV_SEEK_END:
+		res->seek_end = lseek(other, 0, SEEK_END);
+		ATF_REQUIRE(lseek(other, 0, SEEK_SET) == 0);
+		break;
+	case SV_FIONREAD:
+		ATF_REQUIRE_EQ(0, ioctl(other, FIONREAD, &res->fionread));
+		break;
+	case SV_KQREAD:
+		ts.tv_sec = 1;
+		ts.tv_nsec = 0;
+		if (kevent(kq, NULL, 0, &kev, 1, &ts) == 1)
+			res->kqdata = kev.data;
+		else
+			res->kqdata = -1;
+		break;
+	case SV_NOTE_WRITE:
+		res->notes = notes(kq, 500);
+		break;
+	}
+	if (kq != -1)
+		(void)close(kq);
+}
+
+static void
+sibling_write_case(enum sibview view, unsigned seed)
+{
+	struct sibwrite_res sres, cres;
+	struct dqt_ctl c;
+	struct dqt_object *o, *b;
+	char opath[DQT_PATH_MAX];
+	int oracle, o1, o2;
+
+	o = setup(&c, seed);
+	b = dqt_mint_backing(&c, backing, path, NULL, DQ_MINT_F_WRITE);
+	oracle = dqt_make_rw("oracle", data, sizeof(data), opath,
+	    sizeof(opath));
+	o1 = open(opath, O_RDWR);
+	o2 = open(opath, O_RDWR);
+	ATF_REQUIRE(o1 != -1 && o2 != -1);
+	sibling_write_view(o1, o2, view, &cres);
+	sibling_write_view(o->fd, b->fd, view, &sres);
+	switch (view) {
+	case SV_SEEK_END:
+		ATF_REQUIRE_EQ(DATA_LEN * 4 + 16, cres.seek_end);
+		ATF_CHECK_EQ_MSG(cres.seek_end, sres.seek_end, "the sibling's "
+		    "SEEK_END %jd", (intmax_t)sres.seek_end);
+		break;
+	case SV_FIONREAD:
+		ATF_REQUIRE_EQ(DATA_LEN * 4 + 16, cres.fionread);
+		ATF_CHECK_EQ_MSG(cres.fionread, sres.fionread, "the sibling's "
+		    "FIONREAD %d", sres.fionread);
+		break;
+	case SV_KQREAD:
+		ATF_REQUIRE_EQ(DATA_LEN * 4 + 16, cres.kqdata);
+		ATF_CHECK_EQ_MSG(cres.kqdata, sres.kqdata, "the sibling's "
+		    "EVFILT_READ data %jd", (intmax_t)sres.kqdata);
+		break;
+	case SV_NOTE_WRITE:
+		ATF_REQUIRE_EQ(NOTE_WRITE | NOTE_EXTEND, cres.notes);
+		ATF_CHECK_EQ_MSG(cres.notes, sres.notes, "the sibling's notes "
+		    "%#x", sres.notes);
+		break;
+	}
+	(void)close(o1);
+	(void)close(o2);
+	(void)close(oracle);
+	teardown(&c);
+}
+
+ATF_TC(sibling_write_seek_end);
+ATF_TC_HEAD(sibling_write_seek_end, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "T-A03 (C10): after an extending write "
+	    "through one open, another open's lseek(SEEK_END) is the new end, "
+	    "as on a vnode");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sibling_write_seek_end, tc)
+{
+
+	sibling_write_case(SV_SEEK_END, 6);
+}
+
+ATF_TC(sibling_write_fionread);
+ATF_TC_HEAD(sibling_write_fionread, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "T-A03 (C10): after an extending write "
+	    "through one open, another open's FIONREAD counts the new bytes");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sibling_write_fionread, tc)
+{
+
+	sibling_write_case(SV_FIONREAD, 7);
+}
+
+ATF_TC(sibling_write_kqread);
+ATF_TC_HEAD(sibling_write_kqread, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "T-A03 (C10): an extending write "
+	    "through one open fires another open's EVFILT_READ with the new "
+	    "data count");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sibling_write_kqread, tc)
+{
+
+	sibling_write_case(SV_KQREAD, 8);
+}
+
+ATF_TC(sibling_write_note_write);
+ATF_TC_HEAD(sibling_write_note_write, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "T-A03 (C10): an extending write "
+	    "through one open raises NOTE_WRITE|NOTE_EXTEND on another open's "
+	    "EVFILT_VNODE knote");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sibling_write_note_write, tc)
+{
+
+	sibling_write_case(SV_NOTE_WRITE, 9);
+}
+
+/*
+ * ux-5 (D198): the notes the kernel raises on a served directory at an OK
+ * answer, as FreeBSD's vop post hooks raise them on the parent: NOTE_WRITE
+ * for a created or removed entry, NOTE_WRITE|NOTE_LINK for a directory,
+ * when the name is one component of the served start (A3).  A hook in the
+ * controller performs the operation on the backing tree and answers OK
+ * itself, so no controller push adds a note: what the watcher of the
+ * served root sees is the kernel's.  An FD answer that created its file
+ * comes from dq_serve_tree, which pushes none either.  The oracle is a
+ * plain directory with the same entries, watched the same way.
+ */
+static const char *
+rel_of(const char *p)
+{
+
+	while (*p == '/')
+		p++;
+	return (*p == '\0' ? "." : p);
+}
+
+static int
+ok_hook(struct dqt_tree *s, const struct dq_event *ev,
+    const struct dq_resolve_body *rb, const char *rpath)
+{
+	const struct dq_resolve_body *rb2;
+	const struct dq_setattr_body *sb;
+	const char *p1, *p2, *sp, *sp2;
+	int r;
+
+	switch (rb->drs_op) {
+	case DQ_ROP_MKDIR:
+	case DQ_ROP_MKFIFO:
+	case DQ_ROP_SYMLINK:
+	case DQ_ROP_UNLINK:
+	case DQ_ROP_RMDIR:
+	case DQ_ROP_RENAME:
+	case DQ_ROP_LINK:
+		break;
+	default:
+		return (0);
+	}
+	if (dq_event_resolve_ext(ev, &rb2, &p1, &p2, &sp, &sp2, &sb) != 0)
+		return (0);
+	(void)rpath;
+	switch (rb->drs_op) {
+	case DQ_ROP_MKDIR:
+		r = mkdirat(s->bfd, rel_of(p1), rb->drs_cmode);
+		break;
+	case DQ_ROP_MKFIFO:
+		r = mkfifoat(s->bfd, rel_of(p1), rb->drs_cmode);
+		break;
+	case DQ_ROP_SYMLINK:
+		r = symlinkat(p2, s->bfd, rel_of(p1));
+		break;
+	case DQ_ROP_UNLINK:
+		r = unlinkat(s->bfd, rel_of(p1), 0);
+		break;
+	case DQ_ROP_RMDIR:
+		r = unlinkat(s->bfd, rel_of(p1), AT_REMOVEDIR);
+		break;
+	case DQ_ROP_RENAME:
+		r = renameat(s->bfd, rel_of(p1), s->bfd, rel_of(p2));
+		break;
+	default:	/* DQ_ROP_LINK */
+		r = linkat(s->bfd, rel_of(p1), s->bfd, rel_of(p2), 0);
+		break;
+	}
+	if (r != 0)
+		(void)dq_reply_resolve_errno(s->q, ev->de_id, errno);
+	else
+		(void)dq_reply_resolve_ok(s->q, ev->de_id);
+	return (1);
+}
+
+enum dop { D_CREATE, D_MKDIR, D_RMDIR, D_SYMLINK, D_MKFIFO, D_LINK,
+    D_RENAME, D_UNLINK };
+
+struct dop_arg {
+	enum dop	 op;
+	char		 a[64], b[64];
+	int		 dfd;		/* -1: AT_FDCWD (the served cwd) */
+};
+
+static void
+dop_run(const struct dop_arg *a, struct dqt_rr *r)
+{
+	int d, fd;
+
+	d = a->dfd == -1 ? AT_FDCWD : a->dfd;
+	errno = 0;
+	switch (a->op) {
+	case D_CREATE:
+		fd = openat(d, a->a, O_CREAT | O_EXCL | O_WRONLY, 0644);
+		r->rv = fd;
+		if (fd >= 0)
+			(void)close(fd);
+		break;
+	case D_MKDIR:
+		r->rv = mkdirat(d, a->a, 0755);
+		break;
+	case D_RMDIR:
+		r->rv = unlinkat(d, a->a, AT_REMOVEDIR);
+		break;
+	case D_SYMLINK:
+		r->rv = symlinkat(a->b, d, a->a);
+		break;
+	case D_MKFIFO:
+		r->rv = mkfifoat(d, a->a, 0644);
+		break;
+	case D_LINK:
+		r->rv = linkat(d, a->a, d, a->b, 0);
+		break;
+	case D_RENAME:
+		r->rv = renameat(d, a->a, d, a->b);
+		break;
+	case D_UNLINK:
+		r->rv = unlinkat(d, a->a, 0);
+		break;
+	}
+	r->err = r->rv == -1 ? errno : 0;
+}
+
+static void
+dop_child(void *arg, void *out)
+{
+
+	dop_run(arg, out);
+}
+
+/*
+ * One operation from the served cwd (the served root) and the same from
+ * the oracle directory: equal results, and the notes each directory's
+ * watcher saw.
+ */
+static void
+dop_pair(struct dqt_tree *s, int skq, int odir, int okq, enum dop op,
+    const char *a, const char *b, const char *oa)
+{
+	struct dop_arg da;
+	struct dqt_rr sr, or;
+	u_int sgot, ogot;
+
+	memset(&da, 0, sizeof(da));
+	da.op = op;
+	(void)strlcpy(da.a, oa != NULL ? oa : a, sizeof(da.a));
+	if (b != NULL)
+		(void)strlcpy(da.b, b, sizeof(da.b));
+	da.dfd = odir;
+	memset(&or, 0, sizeof(or));
+	dop_run(&da, &or);
+	ogot = notes(okq, 300);
+	(void)strlcpy(da.a, a, sizeof(da.a));
+	da.dfd = -1;
+	memset(&sr, 0, sizeof(sr));
+	dqt_require_exit0(dqt_tree_child(s, s->sroot, s->sroot, dop_child,
+	    &da, &sr, sizeof(sr)), "the served operation");
+	sgot = notes(skq, 300);
+	ATF_CHECK_EQ_MSG(or.rv == -1 ? -1 : 0, sr.rv == -1 ? -1 : 0,
+	    "op %d %s: served %ld/%d, oracle %ld/%d", op, a, sr.rv, sr.err,
+	    or.rv, or.err);
+	ATF_CHECK_EQ_MSG(or.err, sr.err, "op %d %s: errno", op, a);
+	ATF_CHECK_EQ_MSG(ogot, sgot, "op %d %s: the served directory's notes "
+	    "%#x, the oracle's %#x", op, a, sgot, ogot);
+}
+
+static void
+dir_setup(struct dqt_tree *s, int *skqp, int *odirp, int *okqp)
+{
+
+	dqt_tree_make("t");
+	dqt_tree_make("o");
+	dqt_tree_start(s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_WRITE);
+	s->hook = ok_hook;
+	*skqp = watch(s->sroot);
+	*odirp = open("o", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(*odirp != -1);
+	*okqp = watch(*odirp);
+}
+
+static void
+dir_teardown(struct dqt_tree *s, int skq, int odir, int okq)
+{
+
+	(void)close(skq);
+	(void)close(okq);
+	(void)close(odir);
+	dqt_tree_stop(s);
+}
+
+DQT_TREE_TC(dir_notes_single_component);
+ATF_TC_BODY(dir_notes_single_component, tc)
+{
+	struct dqt_tree s;
+	int skq, odir, okq;
+
+	dir_setup(&s, &skq, &odir, &okq);
+	dop_pair(&s, skq, odir, okq, D_MKDIR, "x", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_RMDIR, "x", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_SYMLINK, "s", "a", NULL);
+	dop_pair(&s, skq, odir, okq, D_MKFIFO, "p", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_LINK, "a", "h", NULL);
+	dop_pair(&s, skq, odir, okq, D_RENAME, "h", "r", NULL);
+	dop_pair(&s, skq, odir, okq, D_UNLINK, "r", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_UNLINK, "s", NULL, NULL);
+	dir_teardown(&s, skq, odir, okq);
+}
+
+DQT_TREE_TC(single_component_shapes);
+ATF_TC_BODY(single_component_shapes, tc)
+{
+	struct dqt_tree s;
+	int skq, odir, okq;
+
+	dir_setup(&s, &skq, &odir, &okq);
+	dop_pair(&s, skq, odir, okq, D_MKDIR, "x1", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_MKDIR, "x2/", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_MKDIR, "./x3", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_MKDIR, ".//./x4//", NULL, NULL);
+	/* Deeper than one component: the note is d's, not the root's. */
+	dop_pair(&s, skq, odir, okq, D_MKDIR, "d/x5", NULL, NULL);
+	/* Absolute from a served root: the root's own entry. */
+	dop_pair(&s, skq, odir, okq, D_MKDIR, "/x6", NULL, "x6");
+	dir_teardown(&s, skq, odir, okq);
+}
+
+DQT_TREE_TC(created_fd_note);
+ATF_TC_BODY(created_fd_note, tc)
+{
+	struct dqt_tree s;
+	int skq, odir, okq;
+
+	dir_setup(&s, &skq, &odir, &okq);
+	dop_pair(&s, skq, odir, okq, D_CREATE, "new", NULL, NULL);
+	/* An existing file opened again creates nothing. */
+	dop_pair(&s, skq, odir, okq, D_CREATE, "new", NULL, NULL);
+	dir_teardown(&s, skq, odir, okq);
+}
+
+DQT_TREE_TC(no_note_on_error);
+ATF_TC_BODY(no_note_on_error, tc)
+{
+	struct dqt_tree s;
+	int skq, odir, okq;
+
+	dir_setup(&s, &skq, &odir, &okq);
+	dop_pair(&s, skq, odir, okq, D_MKDIR, "d", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_UNLINK, "nope", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_RMDIR, "d", NULL, NULL);
+	dop_pair(&s, skq, odir, okq, D_RENAME, "nope", "x", NULL);
+	dir_teardown(&s, skq, odir, okq);
+}
+
+/*
+ * DQ_PUSH_NOTIFY_IDENT (D198): every object of the identity, no other.  The
+ * push is made by hand (its last two words are the identity), so the pins
+ * build against a kernel without it, which refuses the op with EINVAL.
+ */
+#ifndef DQ_PUSH_NOTIFY_IDENT
+#define	DQ_PUSH_NOTIFY_IDENT	3
+#endif
+static int
+push_ident(int q, uint64_t object, uint64_t dev, uint64_t ino, uint32_t note)
+{
+	struct dq_push_args pa;
+
+	memset(&pa, 0, sizeof(pa));
+	pa.dp_version = DQ_API_VERSION;
+	pa.dp_op = DQ_PUSH_NOTIFY_IDENT;
+	pa.dp_object = object;
+	pa.dp_note = note;
+	pa.dp_offset = dev;	/* dp_dev */
+	pa.dp_len = ino;	/* dp_ino */
+	return (ioctl(q, DQ_IOC_PUSH, &pa));
+}
+
+ATF_TC(ident_push_hits_all_siblings);
+ATF_TC_HEAD(ident_push_hits_all_siblings, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "ux-5 (D198): DQ_PUSH_NOTIFY_IDENT "
+	    "raises its note on every object of the identity on the queue and "
+	    "on no other identity's");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(ident_push_hits_all_siblings, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o, *b, *other;
+	struct dq_ident_file *id;
+	struct dq_policy pol;
+	int kq, bkq, xkq;
+
+	o = setup(&c, 30);
+	dqt_policy_write(&pol);
+	b = dqt_mint_ident(&c, &o->ident, &pol, data, sizeof(data));
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	*id = o->ident;
+	id->di_ino++;
+	other = dqt_mint_ident(&c, id, &pol, data, sizeof(data));
+	kq = watch(o->fd);
+	bkq = watch(b->fd);
+	xkq = watch(other->fd);
+	(void)notes(kq, 100);
+	ATF_REQUIRE_MSG(push_ident(c.q, 0, o->ident.di_dev,
+	    o->ident.di_ino, NOTE_DELETE | NOTE_LINK) == 0, "push: %s",
+	    strerror(errno));
+	ATF_CHECK_EQ(NOTE_DELETE | NOTE_LINK, notes(kq, 500));
+	ATF_CHECK_EQ(NOTE_DELETE | NOTE_LINK, notes(bkq, 500));
+	ATF_CHECK_EQ(0, notes(xkq, 300));
+	free(id);
+	(void)close(kq);
+	(void)close(bkq);
+	(void)close(xkq);
+	teardown(&c);
+}
+
+ATF_TC(ident_push_validation);
+ATF_TC_HEAD(ident_push_validation, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "ux-5 (D198): DQ_PUSH_NOTIFY_IDENT "
+	    "refuses note 0, NOTE_REVOKE, an unknown bit and a non-zero "
+	    "dp_object with EINVAL; an identity with no object is no error");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(ident_push_validation, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+
+	o = setup(&c, 31);
+	/* Accepted at all: then each refusal is the op's own. */
+	ATF_REQUIRE_MSG(push_ident(c.q, 0, o->ident.di_dev, o->ident.di_ino,
+	    NOTE_WRITE) == 0, "DQ_PUSH_NOTIFY_IDENT: %s", strerror(errno));
+	DQT_CHECK_REFUSED(push_ident(c.q, 0, o->ident.di_dev,
+	    o->ident.di_ino, 0), EINVAL);
+	DQT_CHECK_REFUSED(push_ident(c.q, 0, o->ident.di_dev,
+	    o->ident.di_ino, NOTE_REVOKE), EINVAL);
+	DQT_CHECK_REFUSED(push_ident(c.q, 0, o->ident.di_dev,
+	    o->ident.di_ino, 0x80000000u), EINVAL);
+	DQT_CHECK_REFUSED(push_ident(c.q, o->id, o->ident.di_dev,
+	    o->ident.di_ino, NOTE_WRITE), EINVAL);
+	ATF_CHECK_EQ(0, push_ident(c.q, 0, o->ident.di_dev,
+	    o->ident.di_ino + 1000, NOTE_WRITE));
+	teardown(&c);
+}
+
+/*
+ * T-A04 (D198): funlinkat(2) naming a served descriptor of the file
+ * raises NOTE_DELETE on it, as vop_remove_post raises it on the vnode.
+ */
+struct funl_res {
+	struct dqt_rr	 r;
+	u_int		 notes;
+};
+
+static void
+funl_child(void *arg, void *out)
+{
+	struct funl_res *res = out;
+	struct kevent kev;
+	int fd, kq;
+
+	(void)arg;
+	fd = open("a", O_RDONLY);
+	if (fd == -1) {
+		res->r.rv = -1;
+		res->r.err = errno;
+		return;
+	}
+	kq = kqueue();
+	EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_DELETE, 0,
+	    NULL);
+	if (kq == -1 || kevent(kq, &kev, 1, NULL, 0, NULL) != 0) {
+		res->r.rv = -1;
+		res->r.err = errno;
+		return;
+	}
+	DQT_RR(res->r, funlinkat(AT_FDCWD, "a", fd, 0));
+	res->notes = notes(kq, 1000);
+	(void)close(kq);
+	(void)close(fd);
+}
+
+DQT_TREE_TC(funlinkat_fd_delete);
+ATF_TC_BODY(funlinkat_fd_delete, tc)
+{
+	struct funl_res sres, ores;
+	struct dqt_tree s;
+	int cwd;
+
+	dqt_tree_make("t");
+	dqt_tree_make("o");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_WRITE);
+	s.hook = ok_hook;
+	cwd = open(".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(cwd != -1 && chdir("o") == 0);
+	memset(&ores, 0, sizeof(ores));
+	funl_child(NULL, &ores);
+	ATF_REQUIRE(fchdir(cwd) == 0);
+	(void)close(cwd);
+	ATF_REQUIRE_EQ_MSG(0, ores.r.rv, "oracle funlinkat: %s",
+	    strerror(ores.r.err));
+	ATF_REQUIRE_EQ(NOTE_DELETE, ores.notes);
+	memset(&sres, 0, sizeof(sres));
+	dqt_require_exit0(dqt_tree_child(&s, s.sroot, s.sroot, funl_child,
+	    NULL, &sres, sizeof(sres)), "the served funlinkat");
+	ATF_CHECK_EQ_MSG(0, sres.r.rv, "served funlinkat: %s",
+	    strerror(sres.r.err));
+	ATF_CHECK_EQ_MSG(NOTE_DELETE, sres.notes, "the served file's notes "
+	    "%#x", sres.notes);
+	dqt_tree_stop(&s);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -473,5 +1056,16 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, pushed);
 	ATF_TP_ADD_TC(tp, push_refusals);
 	ATF_TP_ADD_TC(tp, note_close_while_mapped);
+	ATF_TP_ADD_TC(tp, sibling_write_seek_end);
+	ATF_TP_ADD_TC(tp, sibling_write_fionread);
+	ATF_TP_ADD_TC(tp, sibling_write_kqread);
+	ATF_TP_ADD_TC(tp, sibling_write_note_write);
+	ATF_TP_ADD_TC(tp, dir_notes_single_component);
+	ATF_TP_ADD_TC(tp, single_component_shapes);
+	ATF_TP_ADD_TC(tp, created_fd_note);
+	ATF_TP_ADD_TC(tp, no_note_on_error);
+	ATF_TP_ADD_TC(tp, ident_push_hits_all_siblings);
+	ATF_TP_ADD_TC(tp, ident_push_validation);
+	ATF_TP_ADD_TC(tp, funlinkat_fd_delete);
 	return (atf_no_error());
 }

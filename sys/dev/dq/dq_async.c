@@ -856,7 +856,7 @@ dq_object_sync_vmsize(struct dq_object *o)
 	vm_page_t m;
 	off_t newsize;
 	int base, start;
-	bool busy;
+	bool busy, tail;
 
 	if (!dq_object_vm_hold(o, &obj))
 		return;
@@ -923,8 +923,18 @@ dq_object_sync_vmsize(struct dq_object *o)
 		 */
 		if (nobjsize < obj->size)
 			vm_object_page_remove(obj, nobjsize, obj->size, 0);
+		/*
+		 * The new last page's tail, unless the size grew again
+		 * meanwhile (C10 review 1 L1): that growth's sync is waiting
+		 * on this object lock and owns the page, which may be wired
+		 * and so would keep zeros inside the file.
+		 */
+		DQO_LOCK(o);
+		tail = (off_t)o->o_ident.di_size == newsize;
+		DQO_UNLOCK(o);
 		base = newsize & PAGE_MASK;
-		m = base != 0 ? vm_page_lookup(obj, OFF_TO_IDX(newsize)) : NULL;
+		m = base != 0 && tail ? vm_page_lookup(obj,
+		    OFF_TO_IDX(newsize)) : NULL;
 		if (m != NULL) {
 			/*
 			 * The new last page.  Busy (a page-in in flight, which
