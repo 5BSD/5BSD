@@ -758,11 +758,15 @@ dq_execguard_set_watch(struct dq_queue *q, const struct dq_execguard_watch *w,
  * enter a jail, EPERM from jail_attach(2) (PR_METHOD_ATTACH, called before
  * the process changes; data is the attaching thread).  BIND refuses a
  * jailed caller, so with this the binder is in prison0 for the whole
- * binding.  Not covered: a second thread of the binder that enters a jail
- * while the first is inside BIND, past BIND's jail test and before the
- * binding is published; the guard is a Core program that would race
- * itself.  The revert call kern_jail.c makes after a refusal passes the
- * old prison and is refused again, which it ignores.
+ * binding.  No thread of the binder can enter a jail while another is
+ * inside BIND: every attach path first single-threads the process at the
+ * user boundary (prison_attach_thread_single, SINGLE_BOUNDARY), and
+ * BIND's window has no interruptible sleep, so an attach either ends
+ * before BIND starts (BIND then sees the jail) or waits until BIND has
+ * published the binding (and is refused here).  This holds as long as
+ * kern_jail.c keeps that single-threading.  The revert call kern_jail.c
+ * makes after a refusal passes the old prison and is refused again,
+ * which it ignores.
  */
 static int
 dq_execguard_jail_attach(void *obj __unused, void *data)
