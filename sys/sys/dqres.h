@@ -244,6 +244,8 @@ struct dq_intent {
 	uint64_t	 di_noteobj[2];
 	struct fdinstall_prop di_startprop; /* an O_EMPTY_PATH reopen's start:
 					   its states, kept by the install */
+	struct filecaps	 di_startxcaps;	/* and its transfer ceiling (unset:
+					   invalid rights), M_FILECAPS */
 	/*
 	 * The answer blocks of an open's answers (design
 	 * dq-jail-scope-and-capmode Part C, dqres_limits_add): each answer

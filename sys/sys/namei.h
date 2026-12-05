@@ -84,6 +84,8 @@ struct nameidata {
 	 */
 	struct filecaps ni_filecaps;	/* rights the *at base has */
 	struct fdinstall_prop ni_fdprop; /* a reopen's states (fdprop_reopen) */
+	struct filecaps ni_xfercaps;	/* a reopen's transfer ceiling (unset:
+					   invalid rights; fdprop_reopen) */
 	/*
 	 * Results: returned from/manipulated by lookup
 	 */
@@ -276,6 +278,7 @@ do {										\
 	_ndp->ni_resflags = 0;							\
 	filecaps_init(&_ndp->ni_filecaps);					\
 	memset(&_ndp->ni_fdprop, 0, sizeof(_ndp->ni_fdprop));			\
+	filecaps_init(&_ndp->ni_xfercaps);					\
 	_ndp->ni_rightsneeded = _rightsp;					\
 	_ndp->ni_rbeneath_dpp = NULL;						\
 	_ndp->ni_nctrack_mnt = NULL;						\
@@ -288,6 +291,7 @@ do {										\
 	filecaps_free(&_ndp->ni_filecaps);					\
 	_ndp->ni_resflags = 0;							\
 	memset(&_ndp->ni_fdprop, 0, sizeof(_ndp->ni_fdprop));			\
+	filecaps_free(&_ndp->ni_xfercaps);					\
 	_ndp->ni_startdir = NULL;						\
 	_ndp->ni_cnd.cn_flags &= ~NAMEI_INTERNAL_FLAGS;				\
 } while (0)
@@ -300,6 +304,7 @@ do {										\
 #define NDFREE_IOCTLCAPS(ndp) do {						\
 	struct nameidata *_ndp = (ndp);						\
 	filecaps_free(&_ndp->ni_filecaps);					\
+	filecaps_free(&_ndp->ni_xfercaps);					\
 } while (0)
 
 #define	NDFREE_PNBUF(ndp) do {							\

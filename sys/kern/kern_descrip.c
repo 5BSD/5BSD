@@ -1694,18 +1694,22 @@ fdinstall_prop_tighten(struct fdinstall_prop *dst,
 }
 
 /*
- * A reopen of the file behind entry fd carries the entry's Boundary states
- * and capability-mode flags, as a transfer does (fdxfer_source_locked), so
- * the new entry is never looser than the one it was made from.  An entry
- * that no longer holds fp (closed or replaced since the lookup took fp)
- * is EBADF; any entry that still holds it is one the process has.
+ * A reopen of the file behind entry fd carries the entry's Boundary states,
+ * capability-mode flags and, with xcaps, its transfer ceiling, as a
+ * transfer does (fdxfer_source_locked), so the new entry is never looser
+ * than the one it was made from.  *prop becomes the tighter of itself and
+ * the entry's states; *xcaps (may be NULL) the entry's ceiling, or, when
+ * already set (valid rights), the intersection of both.  An entry that no
+ * longer holds fp (closed or replaced since the lookup took fp) is EBADF;
+ * any entry that still holds it is one the process has.
  */
 int
 fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
-    struct fdinstall_prop *prop)
+    struct fdinstall_prop *prop, struct filecaps *xcaps)
 {
 	struct filedescent *fde;
 	struct fdinstall_prop src;
+	struct filecaps ceiling;
 	int error;
 
 	FILEDESC_SLOCK(fdp);
@@ -1718,6 +1722,14 @@ fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
 		src.fip_clofork_state = fde->fde_clofork_state;
 		src.fip_fde_flags = fde->fde_flags;
 		fdinstall_prop_tighten(prop, &src);
+		if (xcaps != NULL && !cap_rights_is_valid(&xcaps->fc_rights))
+			(void)filecaps_copy(&fde->fde_xfer_caps, xcaps, true);
+		else if (xcaps != NULL) {
+			(void)filecaps_copy(&fde->fde_xfer_caps, &ceiling,
+			    true);
+			filecaps_restrict(xcaps, &ceiling);
+			filecaps_free(&ceiling);
+		}
 		error = 0;
 	}
 	FILEDESC_SUNLOCK(fdp);
@@ -2253,13 +2265,32 @@ fdlimits_tighten(struct fdlimits *dst, const struct fdlimits *src)
 	dst->fl_set |= src->fl_set;
 }
 
-/* Does limit ask for a right or fcntl that have does not hold? */
+/*
+ * Does limit ask for more than have holds, in the parts named (rights,
+ * fcntls, ioctls)?  A named ioctl list asks for each of its commands.
+ */
 static bool
-filecaps_exceeds(const struct filecaps *limit, const struct filecaps *have)
+filecaps_exceeds(const struct filecaps *limit, const struct filecaps *have,
+    bool rights, bool fcntls, bool ioctls)
 {
+	int i, j;
 
-	return (!cap_rights_contains(&have->fc_rights, &limit->fc_rights) ||
-	    (limit->fc_fcntls & ~have->fc_fcntls) != 0);
+	if (rights && !cap_rights_contains(&have->fc_rights,
+	    &limit->fc_rights))
+		return (true);
+	if (fcntls && (limit->fc_fcntls & ~have->fc_fcntls) != 0)
+		return (true);
+	if (!ioctls || have->fc_nioctls == -1)
+		return (false);
+	for (i = 0; i < limit->fc_nioctls; i++) {
+		for (j = 0; j < have->fc_nioctls; j++)
+			if (have->fc_ioctls != NULL &&
+			    have->fc_ioctls[j] == limit->fc_ioctls[i])
+				break;
+		if (j == have->fc_nioctls)
+			return (true);
+	}
+	return (false);
 }
 
 bool
@@ -2268,11 +2299,13 @@ fdlimits_apply(const struct fdlimits *lim, struct filecaps *fcaps,
 {
 	bool clipped;
 
-	clipped = false;
-	if ((lim->fl_set & FDL_CAPS) != 0)
-		clipped |= filecaps_exceeds(&lim->fl_caps, fcaps);
-	if ((lim->fl_set & FDL_XCAPS) != 0)
-		clipped |= filecaps_exceeds(&lim->fl_xcaps, xcaps);
+	clipped = filecaps_exceeds(&lim->fl_caps, fcaps,
+	    (lim->fl_set & FDL_RIGHTS) != 0, (lim->fl_set & FDL_FCNTLS) != 0,
+	    (lim->fl_set & FDL_IOCTLS) != 0) ||
+	    filecaps_exceeds(&lim->fl_xcaps, xcaps,
+	    (lim->fl_set & FDL_XRIGHTS) != 0,
+	    (lim->fl_set & FDL_XFCNTLS) != 0,
+	    (lim->fl_set & FDL_XIOCTLS) != 0);
 	if ((lim->fl_set & FDL_XFER) != 0)
 		clipped |= cap_state_tighter(CAP_STATE_XFER,
 		    prop->fip_xfer_state, lim->fl_prop.fip_xfer_state) !=
@@ -4518,12 +4551,17 @@ fgetvp_lookup_start(struct nameidata *ndp, struct vnode **vpp,
 #endif
 	/*
 	 * An empty path names the descriptor itself: an O_EMPTY_PATH open
-	 * is a reopen of its file, and the new entry keeps this entry's
-	 * Boundary states (ni_fdprop, installed by the open).
+	 * (ISOPEN) is a reopen of its file, and the new entry keeps this
+	 * entry's Boundary states (ni_fdprop) and, for an open that frees
+	 * what namei returns (WANTIOCTLCAPS), its transfer ceiling
+	 * (ni_xfercaps).  Other empty-path lookups (fstatat, statx with
+	 * AT_EMPTY_PATH) install nothing and skip this.
 	 */
-	if ((cnp->cn_flags & EMPTYPATH) != 0 && cnp->cn_pnbuf[0] == '\0') {
+	if ((cnp->cn_flags & (EMPTYPATH | ISOPEN)) == (EMPTYPATH | ISOPEN) &&
+	    cnp->cn_pnbuf[0] == '\0') {
 		error = fdprop_reopen(td->td_proc->p_fd, ndp->ni_dirfd, fp,
-		    &ndp->ni_fdprop);
+		    &ndp->ni_fdprop, (cnp->cn_flags & WANTIOCTLCAPS) != 0 ?
+		    &ndp->ni_xfercaps : NULL);
 		if (error != 0)
 			goto out_free;
 	}
@@ -5240,14 +5278,16 @@ dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
     int openerror, int *indxp)
 {
 
-	return (dupfdopen_limits(td, fdp, dfd, mode, openerror, indxp, NULL));
+	return (dupfdopen_limits(td, fdp, dfd, mode, openerror, indxp, NULL,
+	    NULL, NULL, NULL));
 }
 
 /*
  * The limited copy of entry fde for dupfdopen_limits: its rights, transfer
  * ceiling and states, each the tighter of the entry's and lim's.
+ * True when lim asked for more than the entry holds (fdlimits_apply).
  */
-static void
+static bool
 dupfdopen_limit(const struct filedescent *fde, const struct fdlimits *lim,
     struct filecaps *caps, struct filecaps *xcaps, struct fdinstall_prop *prop)
 {
@@ -5258,21 +5298,25 @@ dupfdopen_limit(const struct filedescent *fde, const struct fdlimits *lim,
 	prop->fip_cloexec_state = fde->fde_cloexec_state;
 	prop->fip_clofork_state = fde->fde_clofork_state;
 	prop->fip_fde_flags = 0;
-	(void)fdlimits_apply(lim, caps, prop, xcaps);
+	return (fdlimits_apply(lim, caps, prop, xcaps));
 }
 
 /*
  * As dupfdopen, the new entry no looser than lim (dq(4)'s answer block):
  * the limited copy is made before the entry is written, so the entry never
- * exists with the source's looser rights or states.
+ * exists with the source's looser rights or states.  With lim, *rightsp,
+ * *propp and *clippedp (each may be NULL) receive what the new entry got,
+ * for the caller's note (dqres_limits_note).
  */
 int
 dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd, int mode,
-    int openerror, int *indxp, const struct fdlimits *lim)
+    int openerror, int *indxp, const struct fdlimits *lim,
+    cap_rights_t *rightsp, struct fdinstall_prop *propp, bool *clippedp)
 {
 	struct filedescent *newfde, *oldfde;
 	struct filecaps caps, xcaps;
 	struct fdinstall_prop prop;
+	bool clipped;
 	struct file *fp;
 	u_long *ioctls, *xioctls;
 	int error, indx;
@@ -5306,6 +5350,7 @@ dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 	 * (indx).  (dfd) is effectively closed by this operation.
 	 */
 	ioctls = xioctls = NULL;
+	clipped = false;
 	switch (openerror) {
 	case ENODEV:
 		/*
@@ -5325,7 +5370,8 @@ dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 		newfde = &fdp->fd_ofiles[indx];
 		oldfde = &fdp->fd_ofiles[dfd];
 		if (lim != NULL)
-			dupfdopen_limit(oldfde, lim, &caps, &xcaps, &prop);
+			clipped = dupfdopen_limit(oldfde, lim, &caps, &xcaps,
+			    &prop);
 		else {
 			ioctls = filecaps_copy_prep(&oldfde->fde_caps);
 			xioctls = filecaps_copy_prep(&oldfde->fde_xfer_caps);
@@ -5358,7 +5404,8 @@ dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 		newfde = &fdp->fd_ofiles[indx];
 		oldfde = &fdp->fd_ofiles[dfd];
 		if (lim != NULL) {
-			dupfdopen_limit(oldfde, lim, &caps, &xcaps, &prop);
+			clipped = dupfdopen_limit(oldfde, lim, &caps, &xcaps,
+			    &prop);
 			/* The source's lists go with it; freed below. */
 			ioctls = oldfde->fde_caps.fc_ioctls;
 			xioctls = oldfde->fde_xfer_caps.fc_ioctls;
@@ -5375,6 +5422,11 @@ dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 			newfde->fde_cloexec_state = prop.fip_cloexec_state;
 			newfde->fde_clofork_state = prop.fip_clofork_state;
 		}
+		if (lim != NULL) {
+			/* No stale list pointers left in the unused slot. */
+			oldfde->fde_caps.fc_ioctls = NULL;
+			oldfde->fde_xfer_caps.fc_ioctls = NULL;
+		}
 		oldfde->fde_file = NULL;
 		fdunused(fdp, dfd);
 #ifdef CAPABILITIES
@@ -5386,6 +5438,14 @@ dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 	FILEDESC_XUNLOCK(fdp);
 	free(ioctls, M_FILECAPS);
 	free(xioctls, M_FILECAPS);
+	if (lim != NULL) {
+		if (rightsp != NULL)
+			*rightsp = caps.fc_rights;
+		if (propp != NULL)
+			*propp = prop;
+		if (clippedp != NULL)
+			*clippedp = clipped;
+	}
 	*indxp = indx;
 	return (0);
 }

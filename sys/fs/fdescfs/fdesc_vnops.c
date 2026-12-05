@@ -297,6 +297,7 @@ fdesc_lookup(struct vop_lookup_args *ap)
 	struct file *fp;
 	struct filecaps fcaps;
 	struct fdinstall_prop prop = { 0 };
+	struct filecaps xc;
 	struct fdesc_get_ino_args arg;
 	struct vnode *fvp;
 	int nlen = cnp->cn_namelen;
@@ -306,6 +307,7 @@ fdesc_lookup(struct vop_lookup_args *ap)
 	uint8_t fflags;
 	bool traverse;
 
+	filecaps_init(&xc);
 	if ((cnp->cn_flags & ISLASTCN) &&
 	    (cnp->cn_nameiop == DELETE || cnp->cn_nameiop == RENAME)) {
 		error = EROFS;
@@ -391,8 +393,14 @@ fdesc_lookup(struct vop_lookup_args *ap)
 		error = fget_cap(td, fd, &cap_no_rights, &fflags, &fp, &fcaps);
 		if (error != 0)
 			goto bad;
-		/* And its Boundary states, for the same handoff. */
-		error = fdprop_reopen(td->td_proc->p_fd, fd, fp, &prop);
+		/*
+		 * And, for an open, its Boundary states and transfer ceiling,
+		 * for the same handoff (the ceiling when the open frees what
+		 * namei returns, WANTIOCTLCAPS).
+		 */
+		error = (cnp->cn_flags & ISOPEN) == 0 ? 0 :
+		    fdprop_reopen(td->td_proc->p_fd, fd, fp, &prop,
+		    (cnp->cn_flags & WANTIOCTLCAPS) != 0 ? &xc : NULL);
 		if (error != 0) {
 			VOP_UNLOCK(dvp);
 			fdrop(fp, td);
@@ -414,6 +422,7 @@ fdesc_lookup(struct vop_lookup_args *ap)
 		fdrop(fp, td);
 		vn_lock(dvp, LK_EXCLUSIVE | LK_RETRY);
 		filecaps_free(&fcaps);
+		filecaps_free(&xc);
 		goto bad;
 	}
 
@@ -464,14 +473,15 @@ fdesc_lookup(struct vop_lookup_args *ap)
 	/*
 	 * Make sure that a nodup mount can't be used to launder away monotonic
 	 * file descriptor metadata, namely UF_RESOLVE_BENEATH, capability
-	 * rights and the Boundary states (installed by the open as an
-	 * O_EMPTY_PATH reopen's are).
+	 * rights, the Boundary states and the transfer ceiling (installed by
+	 * the open as an O_EMPTY_PATH reopen's are).
 	 */
 	if (error == 0 && fvp->v_mount != dvp->v_mount &&
 	    ((fflags & UF_RESOLVE_BENEATH) != 0 || !filecaps_full(&fcaps) ||
 	    prop.fip_xfer_state != CAP_XFER_UNLIMITED ||
 	    prop.fip_cloexec_state != CAP_CLOEXEC_UNLOCKED ||
-	    prop.fip_clofork_state != CAP_CLOFORK_UNLOCKED)) {
+	    prop.fip_clofork_state != CAP_CLOFORK_UNLOCKED ||
+	    (cap_rights_is_valid(&xc.fc_rights) && !filecaps_full(&xc)))) {
 		struct nameidata *ndp;
 
 		ndp = vfs_lookup_nameidata(cnp);
@@ -482,6 +492,15 @@ fdesc_lookup(struct vop_lookup_args *ap)
 			if ((fflags & UF_RESOLVE_BENEATH) != 0)
 				ndp->ni_resflags |= NIRES_BENEATH;
 			fdinstall_prop_tighten(&ndp->ni_fdprop, &prop);
+			if (cap_rights_is_valid(&xc.fc_rights) &&
+			    !filecaps_full(&xc)) {
+				if (cap_rights_is_valid(
+				    &ndp->ni_xfercaps.fc_rights))
+					filecaps_restrict(&ndp->ni_xfercaps,
+					    &xc);
+				else
+					filecaps_move(&xc, &ndp->ni_xfercaps);
+			}
 			if (!filecaps_full(&fcaps)) {
 				if (cap_rights_is_valid(
 				    &ndp->ni_filecaps.fc_rights))
@@ -495,6 +514,7 @@ fdesc_lookup(struct vop_lookup_args *ap)
 		}
 	}
 	filecaps_free(&fcaps);
+	filecaps_free(&xc);
 
 	if (error)
 		goto bad;

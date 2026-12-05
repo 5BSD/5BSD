@@ -680,6 +680,7 @@ dq_intent_leave(struct thread *td, struct dq_intent *di)
 	free(di->di_startioctls, M_TEMP);
 	if (di->di_haslimits)
 		fdlimits_free(&di->di_limits);
+	filecaps_free(&di->di_startxcaps);
 	td->td_dqintent = di->di_prev;
 }
 
@@ -1530,6 +1531,10 @@ dq_intent_startcaps(struct dq_intent *di, struct nameidata *ndp,
 	di->di_startfcntls = ndp->ni_filecaps.fc_fcntls;
 	/* An O_EMPTY_PATH reopen's source entry: its states (fdprop_reopen). */
 	di->di_startprop = ndp->ni_fdprop;
+	filecaps_free(&di->di_startxcaps);
+	if (cap_rights_is_valid(&ndp->ni_xfercaps.fc_rights))
+		(void)filecaps_copy(&ndp->ni_xfercaps, &di->di_startxcaps,
+		    true);
 	/* The start's ioctl list, installed as real openat would (D159). */
 	free(di->di_startioctls, M_TEMP);
 	di->di_startioctls = NULL;
@@ -2410,6 +2415,7 @@ dq_symlink_served_root(struct nameidata *ndp, struct dqres *dr,
 	di->di_resflags = ndp->ni_resflags;
 	di->di_startlimited = false;
 	memset(&di->di_startprop, 0, sizeof(di->di_startprop));
+	filecaps_free(&di->di_startxcaps);
 	error = EDQRESOLVED;
 out:
 	free(start, M_TEMP);
@@ -4008,12 +4014,22 @@ dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
 	 * and the blocks, never more; an FD answer stays CAP_XFER_NONE
 	 * (BR-D7).
 	 */
+	/*
+	 * The transfer ceiling: a served empty-path reopen's start's
+	 * (di_startxcaps), then the blocks'.
+	 */
 	xcp = NULL;
+	if (cap_rights_is_valid(&di->di_startxcaps.fc_rights)) {
+		(void)filecaps_copy(&di->di_startxcaps, &xcaps, true);
+		xcp = &xcaps;
+	}
 	clipped = false;
 	if (di->di_haslimits) {
-		filecaps_fill(&xcaps);
-		clipped = fdlimits_apply(&di->di_limits, fc, pp, &xcaps);
-		xcp = &xcaps;
+		if (xcp == NULL) {
+			filecaps_fill(&xcaps);
+			xcp = &xcaps;
+		}
+		clipped = fdlimits_apply(&di->di_limits, fc, pp, xcp);
 	}
 	rights = fc->fc_rights;
 	applied = *pp;
@@ -4047,7 +4063,7 @@ dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
 			filecaps_free(xcp);
 		return (error);
 	}
-	if (xcp != NULL)
+	if (di->di_haslimits)
 		dqres_limits_note(td, *fdp, &rights, &applied, clipped);
 	return (0);
 }

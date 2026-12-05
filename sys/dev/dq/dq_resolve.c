@@ -907,6 +907,10 @@ dq_fd_limits_cmds_check(const void *cmds, size_t n)
  * (the whole reply without the flag); with the flag *hasp is set, *dfl is
  * a copy of the block, and the commands start at *bodyp.  The block is
  * copied, not cast: the reply's bytes need not be aligned.
+ *
+ * The callers: dq_resolve_reply_validate, dq_resolve_mint_prepare,
+ * dq_resolve_swap_prepare and dq_resolve_consult.  Each measures its
+ * payload by *bodyp; a new kind's payload parse must as well.
  */
 int
 dq_resolve_trailer(const void *buf, size_t len, size_t *bodyp,
@@ -1024,25 +1028,32 @@ dq_fd_limits_build(const struct dq_fd_limits *dfl, const void *cmds,
 
 	fdlimits_init(fl);
 	f = dfl->dfl_flags;
-	if ((f & DQ_FDL_RIGHTS) != 0)
+	if ((f & DQ_FDL_RIGHTS) != 0) {
 		fl->fl_caps.fc_rights = dfl->dfl_rights;
-	if ((f & DQ_FDL_FCNTLS) != 0)
+		fl->fl_set |= FDL_RIGHTS;
+	}
+	if ((f & DQ_FDL_FCNTLS) != 0) {
 		fl->fl_caps.fc_fcntls = dfl->dfl_fcntls;
-	if ((f & DQ_FDL_IOCTLS) != 0)
+		fl->fl_set |= FDL_FCNTLS;
+	}
+	if ((f & DQ_FDL_IOCTLS) != 0) {
 		dq_fdl_ioctls(&fl->fl_caps, cmds, dfl->dfl_nioctls);
-	if ((f & (DQ_FDL_RIGHTS | DQ_FDL_FCNTLS | DQ_FDL_IOCTLS)) != 0)
-		fl->fl_set |= FDL_CAPS;
-	if ((f & DQ_FDL_XFER_RIGHTS) != 0)
+		fl->fl_set |= FDL_IOCTLS;
+	}
+	if ((f & DQ_FDL_XFER_RIGHTS) != 0) {
 		fl->fl_xcaps.fc_rights = dfl->dfl_xfer_rights;
-	if ((f & DQ_FDL_XFER_FCNTLS) != 0)
+		fl->fl_set |= FDL_XRIGHTS;
+	}
+	if ((f & DQ_FDL_XFER_FCNTLS) != 0) {
 		fl->fl_xcaps.fc_fcntls = dfl->dfl_xfer_fcntls;
-	if ((f & DQ_FDL_XFER_IOCTLS) != 0)
+		fl->fl_set |= FDL_XFCNTLS;
+	}
+	if ((f & DQ_FDL_XFER_IOCTLS) != 0) {
 		dq_fdl_ioctls(&fl->fl_xcaps, (const char *)cmds +
 		    (size_t)dfl->dfl_nioctls * sizeof(uint64_t),
 		    dfl->dfl_xfer_nioctls);
-	if ((f & (DQ_FDL_XFER_RIGHTS | DQ_FDL_XFER_FCNTLS |
-	    DQ_FDL_XFER_IOCTLS)) != 0)
-		fl->fl_set |= FDL_XCAPS;
+		fl->fl_set |= FDL_XIOCTLS;
+	}
 	dq_fdl_normalize(&fl->fl_caps);
 	dq_fdl_normalize(&fl->fl_xcaps);
 	if ((f & DQ_FDL_XFER) != 0) {

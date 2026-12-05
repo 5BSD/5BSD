@@ -1389,7 +1389,8 @@ openatfp_dqimpl(struct thread *td, int dirfd, const char *path,
 	struct nameidata nd;
 	cap_rights_t rights;
 	const struct fdlimits *lim;
-	struct filecaps xcaps;
+	struct fdinstall_prop dprop;
+	struct filecaps *xcp;
 	int cmode, error, indx;
 	bool clipped;
 
@@ -1446,9 +1447,16 @@ openatfp_dqimpl(struct thread *td, int dirfd, const char *path,
 		    (error == ENODEV || error == ENXIO) &&
 		    td->td_dupfd >= 0) {
 			MPASS(fpp == NULL);
-			/* An answer block limits the copy (dq(4)). */
+			/*
+			 * An answer block limits the copy (dq(4)); the install
+			 * is noted as any other under a block.
+			 */
+			lim = dqres_open_limits(td);
 			error = dupfdopen_limits(td, fdp, td->td_dupfd, flags,
-			    error, &indx, dqres_open_limits(td));
+			    error, &indx, lim, &rights, &dprop, &clipped);
+			if (error == 0 && lim != NULL)
+				dqres_limits_note(td, indx, &rights, &dprop,
+				    clipped);
 			if (error == 0)
 				goto success;
 		}
@@ -1489,6 +1497,12 @@ success:
 		else
 			flags &= ~O_RESOLVE_BENEATH;
 		/*
+		 * An O_EMPTY_PATH reopen keeps the entry's states (ni_fdprop)
+		 * and transfer ceiling (ni_xfercaps, when set).
+		 */
+		xcp = cap_rights_is_valid(&nd.ni_xfercaps.fc_rights) ?
+		    &nd.ni_xfercaps : NULL;
+		/*
 		 * An attached program's open answered with a block (dq(4)):
 		 * the entry is the tighter of this open's and the block's,
 		 * written once with its states.
@@ -1500,24 +1514,23 @@ success:
 				filecaps_fill(&nd.ni_filecaps);
 				fcaps = &nd.ni_filecaps;
 			}
-			filecaps_fill(&xcaps);
-			clipped = fdlimits_apply(lim, fcaps, &nd.ni_fdprop,
-			    &xcaps);
+			if (xcp == NULL) {
+				filecaps_fill(&nd.ni_xfercaps);
+				xcp = &nd.ni_xfercaps;
+			}
+			clipped = fdlimits_apply(lim, fcaps, &nd.ni_fdprop, xcp);
 			rights = fcaps->fc_rights;
 			error = finstall_refed_gate_xcaps(td, fp, &indx, flags,
-			    fcaps, &nd.ni_fdprop, &xcaps, NULL);
-			if (error != 0) {
-				filecaps_free(&xcaps);
+			    fcaps, &nd.ni_fdprop, xcp, NULL);
+			if (error != 0)
 				goto bad;
-			}
 			dqres_limits_note(td, indx, &rights, &nd.ni_fdprop,
 			    clipped);
 			goto installed;
 		}
-		/* An O_EMPTY_PATH reopen keeps the entry's states (ni_fdprop). */
-		error = finstall_refed_prop(td, fp, &indx, flags, fcaps,
-		    &nd.ni_fdprop);
-		/* On success finstall_refed_prop() consumes fcaps. */
+		error = finstall_refed_gate_xcaps(td, fp, &indx, flags, fcaps,
+		    &nd.ni_fdprop, xcp, NULL);
+		/* On success the install consumes fcaps and the ceiling. */
 		if (error != 0) {
 			goto bad;
 		}

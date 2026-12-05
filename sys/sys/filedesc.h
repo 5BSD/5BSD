@@ -300,7 +300,8 @@ int	dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 	    int openerror, int *indxp);
 struct fdlimits;
 int	dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd,
-	    int mode, int openerror, int *indxp, const struct fdlimits *lim);
+	    int mode, int openerror, int *indxp, const struct fdlimits *lim,
+	    cap_rights_t *rightsp, struct fdinstall_prop *propp, bool *clippedp);
 int	falloc_caps(struct thread *td, struct file **resultfp, int *resultfd,
 	    int flags, struct filecaps *fcaps);
 void	falloc_abort(struct thread *td, struct file *fp);
@@ -357,11 +358,15 @@ struct fdlimits {
 	struct filecaps		fl_xcaps;
 	struct fdinstall_prop	fl_prop;
 	u_int			fl_set;
-#define	FDL_CAPS	0x0001		/* rights, fcntls or ioctls */
-#define	FDL_XCAPS	0x0002		/* the transfer ceiling */
-#define	FDL_XFER	0x0004
-#define	FDL_CLOEXEC	0x0008
-#define	FDL_CLOFORK	0x0010
+#define	FDL_RIGHTS	0x0001		/* the entry's rights, fcntls, ioctls */
+#define	FDL_FCNTLS	0x0002
+#define	FDL_IOCTLS	0x0004
+#define	FDL_XRIGHTS	0x0008		/* the transfer ceiling's */
+#define	FDL_XFCNTLS	0x0010
+#define	FDL_XIOCTLS	0x0020
+#define	FDL_XFER	0x0040
+#define	FDL_CLOEXEC	0x0080
+#define	FDL_CLOFORK	0x0100
 };
 void	fdlimits_init(struct fdlimits *fl);
 void	fdlimits_free(struct fdlimits *fl);
@@ -380,14 +385,15 @@ void	fdclose_taken(struct thread *td, struct filedesc *fdp, int fd,
 /*
  * Boundary states only tighten: dst becomes the tighter of dst and src,
  * state by state, with src's capability-mode flags added.  fdprop_reopen
- * does that with the states of entry fd, which must still hold fp: the
- * entry a reopen of fp (O_EMPTY_PATH, an fdescfs nodup handoff) starts
- * from.  EBADF when it no longer does.
+ * does that with the states of entry fd (and, with xcaps, its transfer
+ * ceiling), which must still hold fp: the entry a reopen of fp
+ * (O_EMPTY_PATH, an fdescfs nodup handoff) starts from.  EBADF when it
+ * no longer does.
  */
 void	fdinstall_prop_tighten(struct fdinstall_prop *dst,
 	    const struct fdinstall_prop *src);
 int	fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
-	    struct fdinstall_prop *prop);
+	    struct fdinstall_prop *prop, struct filecaps *xcaps);
 int	fdalloc(struct thread *td, int minfd, int *result);
 int	fdallocn(struct thread *td, int minfd, int *fds, int n);
 void	fdunallocn(struct thread *td, const int *fds, int n);
