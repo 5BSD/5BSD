@@ -579,13 +579,13 @@ dq_resolve_swap_gate(struct dqres_binding *b, struct fdinstall_gate *g)
 /* A served-jail record (dqres_ops dro_jail_post). */
 static int
 dq_binding_jail_post(struct dqres_binding *b, const void *body, size_t len,
-    bool depth)
+    int mode)
 {
 	int error;
 
 	error = dq_event_post_record(b->db_queue, DQ_OP_JAIL, body, len,
-	    curthread);
-	return (error != 0 && depth ? EAGAIN : 0);
+	    curthread, mode == DQRES_JREC_FORCE);
+	return (error != 0 && mode == DQRES_JREC_DEPTH ? EAGAIN : 0);
 }
 
 /* The binding's queue is closing: lock-free (the consultation's own test). */

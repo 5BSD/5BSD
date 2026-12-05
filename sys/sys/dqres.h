@@ -352,12 +352,17 @@ struct dqres_ops {
 	bool	(*dro_binding_dead)(struct dqres_binding *);
 	/*
 	 * Post a DQ_OP_JAIL record (body: struct dq_jail_record and its name,
-	 * a multiple of 8 bytes).  depth: a full queue is EAGAIN (CHILD);
-	 * otherwise the record is dropped as a de_seq gap.  A closing queue
-	 * takes nothing and is not an error.  No dq lock held; may sleep.
+	 * a multiple of 8 bytes), in a DQRES_JREC_* mode: DEPTH, a full queue
+	 * is EAGAIN (a creation's CHILD); DROP, a full queue drops it as a
+	 * de_seq gap (ENTER, GONE); FORCE, posted over the depth (the bind's
+	 * CHILDs).  A closing queue takes nothing and is not an error.  No dq
+	 * lock held; may sleep.
 	 */
 	int	(*dro_jail_post)(struct dqres_binding *, const void *, size_t,
-		    bool);
+		    int);
+#define	DQRES_JREC_DEPTH	0
+#define	DQRES_JREC_DROP		1
+#define	DQRES_JREC_FORCE	2
 };
 
 void	dqres_register(const struct dqres_ops *ops);

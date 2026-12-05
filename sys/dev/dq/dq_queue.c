@@ -1270,6 +1270,8 @@ dq_event_alloc(struct dq_object *o, uint32_t op, const void *body,
  * overrun is bounded too; it is counted in ds2_overdepth.  CLOSE, with or
  * without DQ_EVENT_F_MAPPED, stays droppable (a visible sequence gap): a
  * controller that missed a CLOSE+MAPPED still gets the RELEASE.
+ * A served jail's bind posts its CHILD records the same way (ev_force):
+ * bounded by the jails the binder chose to bind.
  */
 int
 dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev)
@@ -1281,7 +1283,7 @@ dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev)
 	if (q->q_count >= q->q_depth) {
 		op = ev->ev_hdr.de_op;
 		if (op != DQ_OP_UNLOCK_ALL && op != DQ_OP_INTERRUPT &&
-		    op != DQ_OP_RELEASE) {
+		    op != DQ_OP_RELEASE && !ev->ev_force) {
 			q->q_stats.ds2_events_dropped++;
 			SDT_PROBE2(dq, , , event__drop, q, op);
 			return (EIO);
@@ -2238,12 +2240,13 @@ dq_event_post_nowait(struct dq_queue *q, struct dq_object *o, uint32_t op,
  */
 int
 dq_event_post_record(struct dq_queue *q, uint32_t op, const void *body,
-    size_t bodylen, struct thread *td)
+    size_t bodylen, struct thread *td, bool force)
 {
 	struct dq_event_k *ev;
 	int error;
 
 	ev = dq_event_alloc(NULL, op, body, bodylen, td);
+	ev->ev_force = force;
 	error = 0;
 	DQ_LOCK(q);
 	if ((q->q_flags & DQ_Q_CLOSING) == 0)

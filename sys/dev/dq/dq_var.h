@@ -260,6 +260,8 @@ struct dq_event_k {
 	u_int			 ev_refs;
 	enum dq_event_state	 ev_state;
 	bool			 ev_waited;	/* a poster waits for a reply */
+	bool			 ev_force;	/* enqueued over the depth (a
+						   served jail's bind CHILDs) */
 	bool			 ev_linked;	/* on q_pending or in q_inflight */
 	struct cv		 ev_cv;
 	int			 ev_errno;	/* reply errno or failure */
@@ -738,7 +740,7 @@ int	dq_event_post_wait_agen(struct dq_object *o, uint32_t op,
 	    const void *body, size_t bodylen, struct thread *td, int flags,
 	    struct dq_data **replyp, int *errnop, uint64_t *agenp);
 int	dq_event_post_record(struct dq_queue *q, uint32_t op, const void *body,
-	    size_t bodylen, struct thread *td);
+	    size_t bodylen, struct thread *td, bool force);
 void	dq_event_post_nowait(struct dq_queue *q, struct dq_object *o,
 	    uint32_t op, const void *body, size_t bodylen, struct thread *td);
 void	dq_reply_free(struct dq_data *reply);

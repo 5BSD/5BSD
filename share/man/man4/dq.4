@@ -5834,11 +5834,20 @@ followed by the jail's name as the binder's jail saw it at the bind or
 at the jail's creation
 .Pq Va djr_namelen No bytes, a NUL, zeros to 8 bytes .
 .Dv DQ_JAIL_CHILD
-announces a jail created beneath a bound jail
-.Pq Va djr_parent_jid ,
-before the jail is alive, so before any event from it; it counts
-against the queue depth, and a full queue fails the creation with
-.Er EAGAIN .
+announces a jail beneath a bound jail
+.Pq Va djr_parent_jid .
+For a jail created beneath it, it is posted before the jail is alive,
+so before any event from it; it counts against the queue depth, and a
+full queue fails the creation with
+.Er EAGAIN ,
+after which no
+.Dv DQ_JAIL_GONE
+follows for that jail.
+For the jails already beneath the jail being bound, the bind posts one
+each, parents first, before it returns, over the queue depth (the binder
+chose them).
+The bound jail itself is announced by
+.Va djb_serial .
 .Dv DQ_JAIL_ENTER
 announces a process that entered a bound jail from outside the binding
 .Pq Va djr_pid , and its audit token in the jail in Va djr_token ,
@@ -5848,15 +5857,13 @@ the header's
 .Va dc_jid
 is the jail it came from.
 .Dv DQ_JAIL_GONE
-reports that a jail began dying; a creation that fails after its
+reports that an announced jail began dying, a jail whose creation failed
+after its
 .Dv DQ_JAIL_CHILD
-also gets its
+included.
+Every announced jail gets exactly one
 .Dv DQ_JAIL_GONE ,
-posted when the failed jail is freed.
-Every
-.Dv DQ_JAIL_CHILD
-is followed by exactly one
-.Dv DQ_JAIL_GONE .
+and no other jail gets one.
 The records about one jail carry the same
 .Va djr_serial ,
 never reused, which the bind returns in

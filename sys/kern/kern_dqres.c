@@ -4009,9 +4009,10 @@ dqres_queue_closed(uint64_t qgid)
  * so the binding cannot change before the install, which happens in
  * pwd_chroot_chdir's locked section together with the root switch.
  *
- * Release (3.11, review 1 H1): a jail whose creation fails never reaches
- * PR_METHOD_REMOVE, so the OSD destructor, which every prison reaches, is
- * the one release point.  It runs under the OSD lock (an rmlock read), so
+ * Release (3.11, review 1 H1): the OSD destructor, which every prison
+ * reaches, is the one release point.  (Since the prison_deref fix a failed
+ * creation also reaches PR_METHOD_REMOVE, which posts GONE for an
+ * announced jail; the destructor only releases.)  It runs under the OSD lock (an rmlock read), so
  * it only links the record onto a list and enqueues a task; the task drops
  * the binding and the root with no lock held.  No reference is dropped
  * under allprison_lock, a pwd lock or the OSD lock.
@@ -4033,7 +4034,10 @@ struct dqres_jail {
 #define	DJ_ROOT			0x0002	/* this jail is the binding root */
 #define	DJ_SETID		0x0004	/* entrants get DR_SETID (12.4) */
 #define	DJ_GONE			0x0010	/* PR_METHOD_REMOVE ran */
-#define	DJ_CHILD_POSTED		0x0020	/* CHILD was posted (3.11) */
+#define	DJ_ANNOUNCED		0x0020	/* the controller was told of it: CHILD at
+					   creation, CHILD at the bind (a
+					   descendant), or djb_serial (the bound
+					   jail); only such a jail gets a GONE */
 	/*
 	 * The records' view of the jail (JS3, 3.12): the serial every record
 	 * about it carries, and the jid and name (as dj_viewpr, the binder's
@@ -4261,16 +4265,20 @@ dqres_jail_rec_fill(struct dqres_jail_rec *jr, const struct dqres_jail *dj,
 	return (sizeof(jr->jr_rec) + roundup2(len + 1, 8));
 }
 
-/* CHILD for pr (PR_METHOD_CREATE): EAGAIN when the queue is full. */
+/*
+ * CHILD for pr: at its creation (DQRES_JREC_DEPTH: EAGAIN when the queue is
+ * full) or at the bind (DQRES_JREC_FORCE: over the depth, bounded by the
+ * jails the binder chose to bind).
+ */
 static int
-dqres_jail_post_child(struct dqres_jail *dj, struct prison *pr)
+dqres_jail_post_child(struct dqres_jail *dj, struct prison *pr, int mode)
 {
 	struct dqres_jail_rec jr;
 	size_t len;
 
 	len = dqres_jail_rec_fill(&jr, dj, DQ_JAIL_CHILD);
 	jr.jr_rec.djr_parent_jid = pr->pr_parent->pr_id;
-	return (dqres_ops->dro_jail_post(dj->dj_binding, &jr, len, true));
+	return (dqres_ops->dro_jail_post(dj->dj_binding, &jr, len, mode));
 }
 
 /* GONE from dj's snapshot, to its binding; no lock needed by the post. */
@@ -4281,7 +4289,8 @@ dqres_jail_post_gone(struct dqres_jail *dj)
 	size_t len;
 
 	len = dqres_jail_rec_fill(&jr, dj, DQ_JAIL_GONE);
-	(void)dqres_ops->dro_jail_post(dj->dj_binding, &jr, len, false);
+	(void)dqres_ops->dro_jail_post(dj->dj_binding, &jr, len,
+	    DQRES_JREC_DROP);
 	SDT_PROBE1(dqres, , , jail__gone, dj->dj_jid);
 }
 
@@ -4310,14 +4319,6 @@ dqres_jail_release_task(void *arg __unused, int pending __unused)
 	mtx_unlock(&dqres_jail_rel_mtx);
 	while ((dj = STAILQ_FIRST(&list)) != NULL) {
 		STAILQ_REMOVE_HEAD(&list, dj_rel);
-		/*
-		 * A creation that failed after its CHILD never reached
-		 * PR_METHOD_REMOVE: its GONE comes from here, so every
-		 * CHILD has exactly one.
-		 */
-		if ((dj->dj_flags & (DJ_CHILD_POSTED | DJ_GONE)) ==
-		    DJ_CHILD_POSTED && dj->dj_binding != NULL)
-			dqres_jail_post_gone(dj);
 		dqres_jail_drop(dj);
 	}
 }
@@ -4331,6 +4332,13 @@ dqres_jail_destructor(void *data)
 {
 	struct dqres_jail *dj = data;
 
+	/*
+	 * Every prison reaches PR_METHOD_REMOVE before it is freed, a failed
+	 * creation too (prison_deref kills a prison that was never alive), so
+	 * an announced jail has had its GONE.
+	 */
+	KASSERT((dj->dj_flags & (DJ_ANNOUNCED | DJ_GONE)) != DJ_ANNOUNCED,
+	    ("dqres: announced jail record %p freed without GONE", dj));
 	mtx_lock(&dqres_jail_rel_mtx);
 	STAILQ_INSERT_TAIL(&dqres_jail_rel, dj, dj_rel);
 	mtx_unlock(&dqres_jail_rel_mtx);
@@ -4428,11 +4436,12 @@ dqres_jail_create(void *obj, void *data)
 	 * CHILD, before the jail is alive, so before any event from it.  It
 	 * counts against the queue depth: a full queue fails the creation
 	 * (EAGAIN), so a process inside cannot grow the queue by making
-	 * jails.  The record set above is released by the destructor.
+	 * jails.  Not announced, the failed jail gets no GONE at its
+	 * PR_METHOD_REMOVE; the record set above goes with the prison.
 	 */
-	error = dqres_jail_post_child(dj, pr);
+	error = dqres_jail_post_child(dj, pr, DQRES_JREC_DEPTH);
 	if (error == 0)
-		dj->dj_flags |= DJ_CHILD_POSTED;
+		dj->dj_flags |= DJ_ANNOUNCED;
 	else
 		counter_u64_add(dqres_jailc_child_refused, 1);
 	SDT_PROBE3(dqres, , , jail__child, pr->pr_parent->pr_id, pr->pr_id,
@@ -4461,7 +4470,8 @@ dqres_jail_get_params(void *obj, void *data)
 
 /*
  * PR_METHOD_REMOVE (allprison_lock exclusive, the prison unlocked): the
- * jail began dying: GONE to its binding.  Nothing is released here (3.11).
+ * jail began dying: GONE to its binding, for a jail its controller was
+ * told of.  Nothing is released here (3.11).
  */
 static int
 dqres_jail_remove(void *obj, void *data __unused)
@@ -4473,7 +4483,8 @@ dqres_jail_remove(void *obj, void *data __unused)
 	dj = dqres_jail_get(pr);
 	if (dj == NULL)
 		return (0);
-	if (dj->dj_binding != NULL && (dj->dj_flags & DJ_GONE) == 0)
+	if (dj->dj_binding != NULL &&
+	    (dj->dj_flags & (DJ_ANNOUNCED | DJ_GONE)) == DJ_ANNOUNCED)
 		dqres_jail_post_gone(dj);
 	dj->dj_flags |= DJ_GONE;
 	return (0);
@@ -4654,7 +4665,7 @@ dqres_jail_bind_one(struct prison *d, struct dqres_binding *b, u_int flags,
 	dqres_ops->dro_hold(b);
 	dj->dj_binding = b;
 	/* No CHILD of this binding announced it: the bind did. */
-	dj->dj_flags = (dj->dj_flags & ~(DJ_ROOT | DJ_SETID | DJ_CHILD_POSTED)) |
+	dj->dj_flags = (dj->dj_flags & ~(DJ_ROOT | DJ_SETID | DJ_ANNOUNCED)) |
 	    flags;
 	if (rootfpp != NULL) {
 		dj->dj_root = *rootfpp;
@@ -4746,13 +4757,22 @@ dqres_jail_bind(struct thread *td, struct dqres_binding *b,
 			 */
 			dj = dqres_jail_bind_one(pr, b, djflags, rootfpp,
 			    td->td_ucred->cr_prison, &spare, &rel);
+			/* The bound jail is announced by djb_serial. */
+			dj->dj_flags |= DJ_ANNOUNCED;
 			*serialp = dj->dj_serial;
+			/*
+			 * Each jail already beneath it is announced by a CHILD,
+			 * parents first (the walk is pre-order), before the
+			 * bind returns: over the depth, the binder chose them.
+			 */
 			FOREACH_PRISON_DESCENDANT(pr, d, descend) {
-				if (dqres_jail_bind_target(d))
-					(void)dqres_jail_bind_one(d, b,
-					    djflags & DJ_SETID, NULL,
-					    td->td_ucred->cr_prison, &spare,
-					    &rel);
+				if (!dqres_jail_bind_target(d))
+					continue;
+				dj = dqres_jail_bind_one(d, b, djflags & DJ_SETID,
+				    NULL, td->td_ucred->cr_prison, &spare, &rel);
+				(void)dqres_jail_post_child(dj, d,
+				    DQRES_JREC_FORCE);
+				dj->dj_flags |= DJ_ANNOUNCED;
 			}
 			*jidp = pr->pr_id;
 		}
@@ -5004,7 +5024,7 @@ dqres_jail_entered(struct thread *td, struct dqres_entry *de)
 		    (audit_token_t *)(void *)jr->jr_rec.djr_token);
 		PROC_UNLOCK(p);
 		(void)dqres_ops->dro_jail_post(de->de_recb, jr, de->de_reclen,
-		    false);
+		    DQRES_JREC_DROP);
 	}
 
 	if (de->de_install) {

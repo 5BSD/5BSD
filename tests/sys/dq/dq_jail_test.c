@@ -2002,9 +2002,9 @@ ATF_TC_BODY(jtr_records, tc)
  * the failed jail's name.
  */
 JT_TC(jtr6_failed_creation, "JT-R3, R6: a child jail creation failing in "
-    "PR_METHOD_SET after its CHILD gets exactly one GONE (from the "
-    "destructor) with its name; the next creation's CHILD has another "
-    "serial")
+    "PR_METHOD_SET after its CHILD gets exactly one GONE (from its "
+    "PR_METHOD_REMOVE) with its name; the next creation's CHILD has "
+    "another serial")
 ATF_TC_BODY(jtr6_failed_creation, tc)
 {
 	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
@@ -2049,7 +2049,8 @@ ATF_TC_BODY(jtr6_failed_creation, tc)
 
 /* JT-R4: a full queue fails the creation of a child jail with EAGAIN. */
 JT_TC(jtr4_full_queue, "JT-R4: with the queue full, creating a jail "
-    "beneath a bound jail fails with EAGAIN and leaves no jail")
+    "beneath a bound jail fails with EAGAIN, leaves no jail, and is followed "
+    "by no GONE")
 ATF_TC_BODY(jtr4_full_queue, tc)
 {
 	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
@@ -2069,6 +2070,9 @@ ATF_TC_BODY(jtr4_full_queue, tc)
 	ATF_CHECK_EQ(-1, jail_getid("dqjt_r4.b"));
 	ATF_CHECK_EQ(before + 1, jt_counter("child_refused"));
 	dqt_resume(&b.c);
+	/* Not announced, the refused jail gets no GONE (review 1 M3). */
+	dqt_fence(&b.c);
+	ATF_CHECK_EQ(-1, jt_jrec(&b.c, DQ_JAIL_GONE, 0, 0));
 	dqt_fini(&b.c);
 }
 
@@ -2287,6 +2291,51 @@ ATF_TC_BODY(jtj4_jail_conf_start, tc)
 	ATF_CHECK_EQ(-1, jail_getid("dqjt_j4n"));
 }
 
+/*
+ * JT-R7 (review 1 M3): the bind announces the jails already beneath the
+ * bound jail with CHILD records, parents first, before it returns; each
+ * gets its GONE when it dies.
+ */
+JT_TC(jtr7_bind_announces, "JT-R7: DQ_IOC_JAIL_BIND posts a CHILD for each "
+    "jail already beneath the bound jail, before it returns; that jail's "
+    "GONE carries the same serial")
+ATF_TC_BODY(jtr7_bind_announces, tc)
+{
+	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
+	struct jt_int cmax[] = { { "children.max", 1 }, { NULL, 0 } };
+	struct dqt_jail_seen cs, gs, gone;
+	struct dqt_ctl c;
+	uint64_t serial;
+	int ci, cjid, gi, gjid, jd, jid;
+
+	dqt_require_plane();
+	jid = jt_create("dqjt_r7", JAIL_GET_DESC, &jd, max);
+	cjid = jt_create("dqjt_r7.c", 0, NULL, cmax);
+	gjid = jt_create("dqjt_r7.c.g", 0, NULL, NULL);
+	dqt_init(&c);
+	ATF_REQUIRE_EQ(0, jt_bind(c.q, jd, -1, 0, NULL, &serial));
+	jt_jrec_wait(&c, DQ_JAIL_CHILD, 0, gjid);
+	ci = jt_jrec(&c, DQ_JAIL_CHILD, 0, cjid);
+	gi = jt_jrec(&c, DQ_JAIL_CHILD, 0, gjid);
+	ATF_REQUIRE(ci >= 0 && gi >= 0);
+	ATF_CHECK_MSG(ci < gi, "the parent's CHILD (%d) after its child's (%d)",
+	    ci, gi);
+	cs = jt_jrec_at(&c, ci);
+	gs = jt_jrec_at(&c, gi);
+	ATF_CHECK_EQ(jid, cs.parent);
+	ATF_CHECK_EQ(cjid, gs.parent);
+	ATF_CHECK_STREQ("dqjt_r7.c", cs.name);
+	ATF_CHECK_STREQ("dqjt_r7.c.g", gs.name);
+	ATF_CHECK(cs.serial != serial && gs.serial != serial &&
+	    cs.serial != gs.serial);
+	ATF_REQUIRE_EQ(0, jail_remove(gjid));
+	jt_jrec_wait(&c, DQ_JAIL_GONE, gs.serial, 0);
+	gone = jt_jrec_at(&c, jt_jrec(&c, DQ_JAIL_GONE, gs.serial, 0));
+	ATF_CHECK_EQ(gjid, gone.jid);
+	ATF_CHECK_EQ(1, jt_jrec_count(&c, DQ_JAIL_GONE, gs.serial));
+	dqt_fini(&c);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2317,6 +2366,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jtr6_failed_creation);
 	ATF_TP_ADD_TC(tp, jtr4_full_queue);
 	ATF_TP_ADD_TC(tp, jtr5_jailed_names);
+	ATF_TP_ADD_TC(tp, jtr7_bind_announces);
 	ATF_TP_ADD_TC(tp, jtj4_jail_conf_start);
 	return (atf_no_error());
 }

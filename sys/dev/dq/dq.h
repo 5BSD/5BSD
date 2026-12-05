@@ -1295,14 +1295,17 @@ struct dq_jail_bind {
 
 /*
  * DQ_OP_JAIL: what a served jail's controller is told (de_id 0, no reply,
- * de_object 0).  CHILD: a jail was created beneath a bound jail, posted
- * before the new jail is alive, so before any event from it; a full queue
- * fails the creation (EAGAIN).  ENTER: a process entered a bound jail from
- * outside the binding, posted before it returns to user mode, so before
- * its first RESOLVE (the header's dc_jid is the jail it came from).  GONE:
- * a bound jail began dying, or a creation announced by CHILD failed; every
- * CHILD is followed by exactly one GONE.  ENTER and GONE are dropped on a
- * full queue (a gap in de_seq).  Records about one jail carry the same
+ * de_object 0).  CHILD announces a jail: one created beneath a bound jail,
+ * posted before the new jail is alive, so before any event from it (a full
+ * queue fails the creation, EAGAIN, and no GONE follows); and each jail
+ * beneath the bound one at the bind, posted before the bind returns, over
+ * the queue depth.  The bound jail itself is announced by the bind's
+ * djb_serial.  ENTER: a process entered a bound jail from outside the
+ * binding, posted before it returns to user mode, so before its first
+ * RESOLVE (the header's dc_jid is the jail it came from).  GONE: an
+ * announced jail began dying, its creation failed included; every
+ * announced jail gets exactly one GONE, and no other jail gets one.  ENTER
+ * and GONE are dropped on a full queue (a gap in de_seq).  Records about one jail carry the same
  * djr_serial, never reused: pair them by it (a jid is only a label, and is
  * reused).  The jail's name, as the binder's jail sees it, follows the
  * structure: djr_namelen bytes, a NUL, zeros to 8 bytes.
