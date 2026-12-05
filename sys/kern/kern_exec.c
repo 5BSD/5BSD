@@ -684,6 +684,16 @@ interpret:
 		    &newtextvp);
 		if (error != 0)
 			goto exec_fail;
+		/*
+		 * A supervised process whose supervisor is gone cannot
+		 * fexecve: EIO (attached), EACCES (launched), after
+		 * fexecve's own errors (dq-supervision-follows-
+		 * responsibility.md 6.4).
+		 */
+		if (dq_attached && (error = dqres_fexec_dead(td)) != 0) {
+			vrele(newtextvp);
+			goto exec_fail;
+		}
 
 		exec_image_vnode_from_vnode(imgp, newtextvp, IS_FORM_FD);
 	}

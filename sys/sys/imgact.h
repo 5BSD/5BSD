@@ -126,17 +126,19 @@ struct image_params {
 	 * authority selected for this image (0 for none).  exec_hold_phases:
 	 * the phases that kept a slot reference for the commit and the
 	 * result, exec_hold_ops the ops each was entered with (indexed by
-	 * phase, EXEC_HOLD_NPHASES).  broker_pending: the guard phase's own state.  broker_named_vp
-	 * and broker_named: the #! script or binmisc image an interpreter
-	 * runs for, as the exec named it (the first one), referenced while
-	 * a phase is active.
+	 * phase, EXEC_HOLD_NPHASES).  broker_pending: the guard phase's own
+	 * state; supervised_pending: the supervisor phase's (BROKER).
+	 * broker_named_vp and broker_named: the #! script or binmisc image
+	 * an interpreter runs for, as the exec named it (the first one),
+	 * referenced while a phase is active.
 	 */
 	uint32_t authority_roles;
 	uint8_t exec_hold_phases;
-	const struct exec_hold_ops *exec_hold_ops[2];	/* EXEC_HOLD_NPHASES */
+	const struct exec_hold_ops *exec_hold_ops[3];	/* EXEC_HOLD_NPHASES */
 	bool exec_hold_restart;		/* a phase's ERESTART (also -1, the
 					   activators' "no match") */
 	void *broker_pending;
+	void *supervised_pending;
 	struct vnode *broker_named_vp;
 	const char *broker_named;
 };

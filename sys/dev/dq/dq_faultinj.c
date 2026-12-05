@@ -624,6 +624,8 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_GETATTR_APPLY] =		{ .fh_wmesg = "dqfiga" },
 	[DQ_FI_SETIDENT_APPLY] =	{ .fh_wmesg = "dqfisi" },
 	[DQ_FI_WRITE_APPLY] =		{ .fh_wmesg = "dqfiwa" },
+	[DQ_FI_EXECDECIDE_SET] =	{ .fh_wmesg = "dqfies" },
+	[DQ_FI_OWNER_PWD] =		{ .fh_wmesg = "dqfiop" },
 };
 
 void
@@ -776,6 +778,47 @@ DQ_FAULTINJ_HOLD_SYSCTLS(setident_apply_pause, DQ_FI_SETIDENT_APPLY,
     "SETIDENT between its number and its apply");
 DQ_FAULTINJ_HOLD_SYSCTLS(write_apply_pause, DQ_FI_WRITE_APPLY,
     "WRITE between its reply and its page copy");
+DQ_FAULTINJ_HOLD_SYSCTLS(execdecide_set_pause, DQ_FI_EXECDECIDE_SET,
+    "set of DQ_QF_EXECDECIDE between its reference and its section");
+DQ_FAULTINJ_HOLD_SYSCTLS(owner_pwd_pause, DQ_FI_OWNER_PWD,
+    "read of a queue owner's root before PWDDESC_XLOCK");
+
+/*
+ * debug.dq.queue_die: write a queue's id (ds2_queue_id) to make it die now,
+ * from this thread, as the owner's exit or the last close would
+ * (dq_queue_die).  Only a test can make a queue die while its owner is
+ * inside one of its ioctls (X-22: a set of DQ_QF_EXECDECIDE parked at
+ * debug.dq.execdecide_set_pause); ENOENT for an unknown id.
+ */
+static int
+dq_faultinj_queue_die_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct dq_queue *q;
+	uint64_t id;
+	int error;
+
+	id = 0;
+	error = sysctl_handle_64(oidp, &id, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&dq_mtx);
+	LIST_FOREACH(q, &dq_queues, q_all) {
+		if (q->q_gid == id) {
+			dq_queue_hold(q);
+			break;
+		}
+	}
+	mtx_unlock(&dq_mtx);
+	if (q == NULL)
+		return (ENOENT);
+	dq_queue_die(q);
+	dq_queue_rele(q);
+	return (0);
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, queue_die,
+    CTLTYPE_U64 | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_queue_die_sysctl, "QU",
+    "Test kernel only: make the queue with this id die now");
 
 /*
  * Counters of the deferred close (C9): destroy-task passes run, kicks the

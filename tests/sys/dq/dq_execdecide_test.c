@@ -71,18 +71,6 @@
 
 #define	SV_STR		256
 
-/*
- * The pins commit builds against dev, whose <dev/dq/dq.h> has none of
- * XK1's names: there the flag is refused (EINVAL) and every case fails.
- * Removed with the implementation.
- */
-#ifndef DQ_QF_EXECDECIDE
-#define	DQ_QF_EXECDECIDE	0x00000004
-#endif
-#ifndef DQ_EXEC_F_SUPERVISED
-#define	DQ_EXEC_F_SUPERVISED	0x01000000
-#endif
-
 extern char **environ;
 
 /*
