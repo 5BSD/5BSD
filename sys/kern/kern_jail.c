@@ -54,6 +54,7 @@
 #include <sys/fcntl.h>
 #include <sys/jail.h>
 #include <sys/jaildesc.h>
+#include <sys/rdom.h>
 #include <sys/capsicum.h>
 #include <sys/linker.h>
 #include <sys/lock.h>
@@ -1053,7 +1054,7 @@ static int
 kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
     bool priv)
 {
-	struct file *jfp_out;
+	struct file *jfp_out, *rdom_fp;
 	struct nameidata nd;
 	struct dq_intent dqi;
 #ifdef INET
@@ -1084,7 +1085,7 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 	int error, errmsg_len, errmsg_pos;
 	int gotchildmax, gotenforce, gothid, gotrsnum, gotslevel;
 	int deadid, jfd_in, jfd_out, jfd_pos, jid, jsys, len, level;
-	int childmax, osreldt, rsnum, slevel;
+	int childmax, osreldt, rsnum, slevel, rdom_fd;
 #ifdef INET
 	int ip4s;
 	bool redo_ip4;
@@ -1124,6 +1125,7 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 #endif
 	g_path = NULL;
 	jfp_out = NULL;
+	rdom_fp = NULL;
 	jfd_out = -1;
 	prison_hold(mypr);
 	/*
@@ -1148,6 +1150,20 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		vfs_opterror(opts, "no valid operation (create or update)");
 		goto done_errmsg;
 	}
+	/*
+	 * A resource-domain descriptor binds the jail to that domain, once
+	 * (rdom(4)).  The right to do so is the descriptor's ATTACH right.
+	 */
+	error = vfs_copyopt(opts, JAIL_PARAM_RDOM_FD, &rdom_fd,
+	    sizeof(rdom_fd));
+	if (error == 0) {
+		error = rdom_fd_get(td, rdom_fd, &rdom_fp);
+		if (error != 0) {
+			vfs_opterror(opts, "bad resource-domain descriptor");
+			goto done_errmsg;
+		}
+	} else if (error != ENOENT)
+		goto done_free;
 	error = vfs_copyopt(opts, JAIL_PARAM_DESC, &jfd_in, sizeof(jfd_in));
 	if (error == ENOENT) {
 		if (flags & (JAIL_USE_DESC | JAIL_AT_DESC | JAIL_GET_DESC |
@@ -2332,6 +2348,20 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		if (error)
 			goto done_deref;
 	}
+	/*
+	 * Bind the resource domain after every module that can refuse the
+	 * creation (dq's CREATE can fail with EAGAIN) has agreed.  A failure
+	 * from here on, like any later one, reaches the prison's last free,
+	 * which releases the binding (rdom_prison_release).  Holds
+	 * allprison_lock exclusive and no pr_mtx.
+	 */
+	if (created || rdom_fp != NULL) {
+		error = rdom_prison_bind(pr, rdom_fp);
+		if (error != 0) {
+			vfs_opterror(opts, "cannot bind resource domain");
+			goto done_deref;
+		}
+	}
 	error = osd_jail_call(pr, PR_METHOD_SET, opts);
 	if (error)
 		goto done_deref;
@@ -2459,6 +2489,8 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 	}
  done_free:
 	/* Clean up other resources. */
+	if (rdom_fp != NULL)
+		fdrop(rdom_fp, td);
 #ifdef INET
 	prison_ip_free(ip4);
 #endif
@@ -2663,6 +2695,7 @@ kern_jail_get(struct thread *td, struct uio *optuio, int flags)
 	int drflags, error, errmsg_len, errmsg_pos, i, jid, len, pos;
 	int jfd_in, jfd_out;
 	unsigned f;
+	uint64_t rdom_id;
 
 	if (flags & ~JAIL_GET_MASK)
 		return (EINVAL);
@@ -2851,6 +2884,15 @@ kern_jail_get(struct thread *td, struct uio *optuio, int flags)
 			goto done;
 		jaildesc_set_prison(jfp_out, pr);
 	}
+	rdom_id = rdom_prison_id(pr);
+	error = vfs_setopt(opts, JAIL_PARAM_RDOM_ID, &rdom_id, sizeof(rdom_id));
+	if (error != 0 && error != ENOENT)
+		goto done;
+	/* The descriptor is creation input only. */
+	i = -1;
+	error = vfs_setopt(opts, JAIL_PARAM_RDOM_FD, &i, sizeof(i));
+	if (error != 0 && error != ENOENT)
+		goto done;
 	error = vfs_setopt(opts, JAIL_PARAM_JID, &pr->pr_id, sizeof(pr->pr_id));
 	if (error != 0 && error != ENOENT)
 		goto done;
@@ -3262,6 +3304,16 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	refcount_acquire(&pr->pr_uref);
 	drflags = PD_DEREF | PD_DEUREF | (*drflagsp & PD_LOCK_FLAGS);
 	*drflagsp &= PD_OP_FLAGS;
+
+	/* A jail bound to a retired resource domain takes no new processes. */
+	error = rdom_prison_enter(pr);
+	if (error != 0) {
+		if (drflags & PD_LOCKED)
+			mtx_unlock(&pr->pr_mtx);
+		drflags &= ~PD_LOCKED;
+		prison_deref(pr, drflags);
+		return (error);
+	}
 
 	/* Let modules do whatever they need to prepare for attaching. */
 	if (drflags & PD_LOCKED) {
@@ -3985,6 +4037,7 @@ prison_deref(struct prison *pr, int flags)
 		if (rpr->pr_cpuset != NULL)
 			cpuset_rel(rpr->pr_cpuset);
 		osd_jail_exit(rpr);
+		rdom_prison_release(rpr);
 #ifdef RACCT
 		if (racct_enable)
 			prison_racct_detach(rpr);
@@ -5045,6 +5098,14 @@ prison_priv_check_impl(struct ucred *cred, int priv)
 		 */
 		return (0);
 
+	case PRIV_RDOM_CREATE:
+		/*
+		 * A jail's root may create resource domains.  What it can do
+		 * with them is bounded by the descriptor rights it holds and by
+		 * the per-jail and per-uid limits (kern.rdom.*).
+		 */
+		return (0);
+
 	case PRIV_VMM_PPTDEV:
 		/*
 		 * Allow jailed root to manage passthrough devices.  vmm(4) also
@@ -5410,12 +5471,16 @@ int
 sysctl_jail_param(SYSCTL_HANDLER_ARGS)
 {
 	int i;
+	uint64_t u64;
 	long l;
 	size_t s;
 	char numbuf[12];
 
 	switch (oidp->oid_kind & CTLTYPE)
 	{
+	case CTLTYPE_U64:
+		u64 = 0;
+		return (SYSCTL_OUT(req, &u64, sizeof(u64)));
 	case CTLTYPE_LONG:
 	case CTLTYPE_ULONG:
 		l = 0;
@@ -5442,6 +5507,10 @@ sysctl_jail_param(SYSCTL_HANDLER_ARGS)
  * CTLFLAG_RDTUN in the following indicates jail parameters that can be set at
  * jail creation time but cannot be changed in an existing jail.
  */
+SYSCTL_JAIL_PARAM(, rdom_id, CTLTYPE_U64 | CTLFLAG_RD, "QU",
+    "Bound resource-domain identity (1 is the root domain)");
+SYSCTL_JAIL_PARAM(, rdom_fd, CTLTYPE_INT | CTLFLAG_RDTUN, "I",
+    "Resource-domain descriptor (needs CAP_RDOM_ATTACH; binds once)");
 SYSCTL_JAIL_PARAM(, jid, CTLTYPE_INT | CTLFLAG_RDTUN, "I", "Jail ID");
 SYSCTL_JAIL_PARAM(, parent, CTLTYPE_INT | CTLFLAG_RD, "I", "Jail parent ID");
 SYSCTL_JAIL_PARAM_STRING(, name, CTLFLAG_RW, MAXHOSTNAMELEN, "Jail name");
