@@ -1767,6 +1767,8 @@ dq_write(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 		 * and as clean as they were (D103), so mappings and DATA reads
 		 * see the write.
 		 */
+		/* A test holds an older write's copy behind a newer one's (M2). */
+		DQ_FI_PAUSE(DQ_FI_WRITE_APPLY, 1);
 		dq_pager_write_resident(o, woff, (const char *)(wb + 1),
 		    written);
 

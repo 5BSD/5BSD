@@ -1038,7 +1038,11 @@ bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
  *                          set-id clearing has its own apply and does not
  *                          stop there;
  *   DQ_FI_GETATTR_APPLY    an fstat(2) GETATTR between its reply and the
- *                          apply of its identity (point 1).
+ *                          apply of its identity (point 1);
+ *   DQ_FI_SETIDENT_APPLY   DQ_IOC_SETIDENT between its number and its
+ *                          apply (point 1);
+ *   DQ_FI_WRITE_APPLY      a WRITE between its reply and the copy of its
+ *                          bytes into the pages (point 1).
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
@@ -1047,7 +1051,9 @@ bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
 #define	DQ_FI_ASYNC_POST_COPY	3
 #define	DQ_FI_SETATTR_APPLY	4
 #define	DQ_FI_GETATTR_APPLY	5
-#define	DQ_FI_NHOLDS		6
+#define	DQ_FI_SETIDENT_APPLY	6
+#define	DQ_FI_WRITE_APPLY	7
+#define	DQ_FI_NHOLDS		8
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

@@ -784,19 +784,15 @@ ATF_TC_BODY(two_objects_same_identity, tc)
 	ATF_CHECK_EQ(dqt_digest(data2, sizeof(data2)), r2.hash);
 	ATF_CHECK(r1.hash != r2.hash);
 	/*
-	 * Same identity: fstat cannot tell them apart, but for the access
-	 * time below its grain.  A read's atime reaches the other objects of
-	 * the identity only once it moved the reader's by DQ_ATIME_GRAIN, one
-	 * second, or a sibling watches with EVFILT_VNODE (C10, R5-M1), so two
-	 * objects read within a second of each other differ below it.
+	 * Same identity: fstat cannot tell them apart, the access time
+	 * included (fstat presents the group's newest, C10 review 1 M3).
 	 */
 	ATF_REQUIRE_EQ(0, fstat(o1->fd, &st1));
 	ATF_REQUIRE_EQ(0, fstat(o2->fd, &st2));
 	d = ((int64_t)st1.st_atim.tv_sec - st2.st_atim.tv_sec) * 1000000000 +
 	    (st1.st_atim.tv_nsec - st2.st_atim.tv_nsec);
-	ATF_CHECK_MSG(d > -1000000000 && d < 1000000000, "the access times "
+	ATF_CHECK_MSG(d == 0, "the access times "
 	    "differ by %jd ns", (intmax_t)d);
-	st2.st_atim = st1.st_atim;
 	dqt_check_stat_eq(&st1, &st2);
 	dqt_lock(&c);
 	ATF_CHECK_EQ(6, o1->reads);
@@ -1101,8 +1097,8 @@ ATF_TC(same_identity_atime_diverges);
 ATF_TC_HEAD(same_identity_atime_diverges, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "review 1 L7, flipped by the identity "
-	    "group (C10): two objects of one identity share their access time, "
-	    "to its grain, as two opens of one file share the inode's");
+	    "group (C10): two objects of one identity present one access time "
+	    "exactly (review 1 M3), as two opens of one file share the inode's");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(same_identity_atime_diverges, tc)
@@ -1131,13 +1127,13 @@ ATF_TC_BODY(same_identity_atime_diverges, tc)
 	ATF_REQUIRE_EQ(0, fstat(o1->fd, &st1));
 	ATF_REQUIRE_EQ(0, fstat(o2->fd, &st2));
 	/*
-	 * One file shows one access time.  A read's reaches the other
-	 * objects once it moved the reader's by a second (C10, R5-M1), so
-	 * they agree to that grain.
+	 * One file shows one access time: fstat(2) of either presents the
+	 * newest access time of the group (C10 review 1 M3, option (c)), so
+	 * the two agree exactly, as two opens of one file do.
 	 */
 	d = ((int64_t)st1.st_atim.tv_sec - st2.st_atim.tv_sec) * 1000000000 +
 	    (st1.st_atim.tv_nsec - st2.st_atim.tv_nsec);
-	ATF_CHECK_MSG(d > -1000000000 && d < 1000000000, "the access times "
+	ATF_CHECK_MSG(d == 0, "the access times "
 	    "differ by %jd ns", (intmax_t)d);
 	dqt_fini(&c);
 	(void)close(oracle);

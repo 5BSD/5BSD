@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
@@ -584,6 +585,10 @@ ATF_TC_BODY(proofs_bounded, tc)
 	uint64_t after, before;
 	int i;
 
+	/*
+	 * debug.dq.proofs_live is system-wide: this relies on no other dq
+	 * test running at once (dq_group_test is is_exclusive; review 1 L7).
+	 */
 	dqt_require_fault_knob("debug.dq.proofs_live");
 	grp_init(&g, 12);
 	before = dqt_counter("debug.dq.proofs_live");
@@ -1390,6 +1395,279 @@ ATF_TC_BODY(ident_cost_rows, tc)
 	}
 }
 
+
+/*
+ * Review 1 H1: the group is (dev, ino, gen).  A held object of another
+ * generation under the same (dev, ino) is another file (a reused inode
+ * number, A1): a write through the current file's object, and a SETIDENT
+ * of it, leave the held object's size, generation and notes alone, and
+ * its own GETATTR answer (its generation) is accepted, not refused
+ * DQ_REASON_IDENT with fstat(2) waiting.
+ */
+ATF_TC(other_generation_not_member);
+ATF_TC_HEAD(other_generation_not_member, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "an object of another generation under "
+	    "the same (dev, ino) is not in the identity group: a write and a "
+	    "SETIDENT through the current file's object change neither its "
+	    "size, st_gen nor notes, and its GETATTR answer is accepted "
+	    "(review 1 H1)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(other_generation_not_member, tc)
+{
+	static unsigned char old[LEN];
+	struct dqt_ctl c;
+	struct dqt_object *a, *b;
+	struct dq_ident_file *ia, *ib;
+	struct dq_policy pol;
+	struct dq_stats2 st0, st1;
+	struct gop_res r;
+	struct stat sb;
+	struct statfs sfs;
+	u_int got;
+	int backing, kq;
+
+	dqt_fill(data, sizeof(data), 90);
+	dqt_fill(old, sizeof(old), 91);
+	backing = dqt_make_rw("backing", data, sizeof(data), bpath,
+	    sizeof(bpath));
+	ia = calloc(1, sizeof(*ia));
+	ib = calloc(1, sizeof(*ib));
+	ATF_REQUIRE(ia != NULL && ib != NULL);
+	dqt_ident_of(backing, bpath, ib, &sb, &sfs);
+	dqt_init(&c);
+	/* B: the current file, served from the backing file. */
+	b = dqt_mint_backing(&c, backing, bpath, NULL, DQ_MINT_F_WRITE);
+	/* A: the held file that had the number before (another generation). */
+	*ia = *ib;
+	ia->di_gen = ib->di_gen + 1;
+	dq_policy_default(&pol);
+	pol.dp_events |= DQ_EVENTS_GETATTR;
+	dqt_stats2(&c, &st0);
+	a = dqt_mint_ident(&c, ia, &pol, old, sizeof(old));
+	kq = watch(a->fd, NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB);
+
+	/* A write through B that extends the file, then a SETIDENT of B. */
+	gop_ok(b->fd, G_PWRITE, LEN, 4096, 0);
+	dqt_ident_of(backing, bpath, ib, &sb, &sfs);
+	ATF_REQUIRE_EQ(LEN + 4096, sb.st_size);
+	ATF_REQUIRE_MSG(dq_set_ident(c.q, b->id, ib) == 0, "SETIDENT of B: %s",
+	    strerror(errno));
+	got = notes_until(kq, NOTE_WRITE, 0);
+	ATF_CHECK_EQ_MSG(0u, got, "the held object of the other generation got "
+	    "notes %#x from the current file's write and SETIDENT", got);
+
+	/* A's own fstat: its GETATTR answer (its generation) is taken. */
+	r = gop(a->fd, G_FSTAT, 0, 0, 0);
+	ATF_CHECK_EQ_MSG(0, r.rv, "fstat of the held object: %s",
+	    strerror(r.err));
+	ATF_CHECK_EQ_MSG((off_t)LEN, r.st.st_size, "held object's size %jd",
+	    (intmax_t)r.st.st_size);
+	ATF_CHECK_EQ_MSG((uint32_t)ia->di_gen, (uint32_t)r.st.st_gen,
+	    "held object's st_gen %u, its own %u", (u_int)r.st.st_gen,
+	    (u_int)ia->di_gen);
+	dqt_stats2(&c, &st1);
+	ATF_CHECK_EQ_MSG(0, st1.ds2_abi_data - st0.ds2_abi_data, "%ju "
+	    "answers refused (DQ_REASON_IDENT)",
+	    (uintmax_t)(st1.ds2_abi_data - st0.ds2_abi_data));
+	(void)close(kq);
+	free(ia);
+	free(ib);
+	dqt_fini(&c);
+	(void)close(backing);
+}
+
+
+/*
+ * C10 review 1 M1: a SETIDENT numbered before a write's reply but applied
+ * after it must not take the size below the end the write proved.  The
+ * SETIDENT is parked between its number and its apply
+ * (debug.dq.setident_apply_pause); the write's reply carries no
+ * post-operation size, so only its proof says the file reaches its end.
+ * Its waiter must not prune that proof while the older SETIDENT is still
+ * to be applied.
+ */
+struct m1_arg {
+	int			 q;
+	uint64_t		 id;
+	struct dq_ident_file	*ident;
+	int			 rv, err;
+};
+
+static void *
+m1_setident(void *arg)
+{
+	struct m1_arg *a = arg;
+
+	a->rv = dq_set_ident(a->q, a->id, a->ident);
+	a->err = a->rv == -1 ? errno : 0;
+	return (NULL);
+}
+
+static void
+child_write_far(void *arg, void *result)
+{
+	struct dqt_rr *r = result;
+	char x;
+
+	x = 'm';
+	DQT_RR(*r, pwrite(*(int *)arg, &x, 1, (off_t)LEN + 8192));
+}
+
+ATF_TC_WITH_CLEANUP(setident_keeps_newer_write_proof);
+ATF_TC_HEAD(setident_keeps_newer_write_proof, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a SETIDENT numbered before a write's "
+	    "reply and applied after it keeps the end the write proved: the "
+	    "write's waiter does not prune a proof the older SETIDENT still "
+	    "needs (C10 review 1 M1)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(setident_keeps_newer_write_proof, tc)
+{
+	struct m1_arg ma;
+	struct dqt_child ch;
+	struct dqt_held h;
+	struct dqt_rr r;
+	struct grp g;
+	pthread_t t;
+	int fd;
+
+	dqt_require_fault_knob(DQT_HOOK_SETIDENT_APPLY);
+	grp_init(&g, 13);
+	/* The SETIDENT: the size the controller had, numbered, then parked. */
+	memset(&ma, 0, sizeof(ma));
+	ma.q = g.c.q;
+	ma.id = g.a->id;
+	ma.ident = &g.a->ident;
+	dqt_hook_arm(DQT_HOOK_SETIDENT_APPLY, 1);
+	ATF_REQUIRE_EQ(0, pthread_create(&t, NULL, m1_setident, &ma));
+	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_SETIDENT_APPLY, 1, DQT_WAIT_MS),
+	    "the SETIDENT never reached its apply");
+	/* A write past the end, answered without a post-operation size. */
+	dqt_hold(&g.c, true);
+	fd = g.a->fd;
+	dqt_spawn(&ch, child_write_far, &fd);
+	ATF_REQUIRE(dqt_wait_held(&g.c, 1, DQT_WAIT_MS));
+	dqt_lock(&g.c);
+	h = g.c.held[0];
+	dqt_unlock(&g.c);
+	ATF_REQUIRE_EQ(DQ_OP_WRITE, h.op);
+	ATF_REQUIRE_EQ(0, dq_reply_write(g.c.q, h.id, 1, h.offset));
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	ATF_REQUIRE_EQ_MSG(1, r.rv, "the write: %s", strerror(r.err));
+	/* Then the older SETIDENT applies. */
+	dqt_hook_release(DQT_HOOK_SETIDENT_APPLY);
+	ATF_REQUIRE_EQ(0, pthread_join(t, NULL));
+	ATF_CHECK_EQ_MSG(0, ma.rv, "SETIDENT: %s", strerror(ma.err));
+	ATF_CHECK_EQ_MSG((off_t)LEN + 8193, st_of(g.a->fd).st_size,
+	    "size %jd: the older SETIDENT took it below the write's end",
+	    (intmax_t)st_of(g.a->fd).st_size);
+	ATF_CHECK_EQ((off_t)LEN + 8193, st_of(g.b->fd).st_size);
+	dqt_hold(&g.c, false);
+	grp_fini(&g);
+}
+ATF_TC_CLEANUP(setident_keeps_newer_write_proof, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/*
+ * C10 review 1 M2: overlapping writes through two objects of one file put
+ * their bytes in the group's pages in the order the controller answered
+ * them, as one vnode serialises them.  W1 through a (answered first) is
+ * parked before its page copy (debug.dq.write_apply_pause); W2 through b
+ * (answered second) copies into both objects' pages; then W1 is released.
+ * The cached reads of both must return W2's bytes, the backing file's.
+ */
+struct m2_arg {
+	int	 fd;
+	char	 c;
+};
+
+static void
+child_write_page(void *arg, void *result)
+{
+	struct m2_arg *a = arg;
+	struct dqt_rr *r = result;
+	char buf[4096];
+
+	memset(buf, a->c, sizeof(buf));
+	DQT_RR(*r, pwrite(a->fd, buf, sizeof(buf), 0));
+}
+
+static void
+child_read_byte(void *arg, void *result)
+{
+	struct m2_arg *a = arg;
+	char *c = result;
+
+	if (pread(a->fd, c, 1, 100) != 1)
+		*c = '?';
+}
+
+ATF_TC_WITH_CLEANUP(overlapping_writes_pages_by_number);
+ATF_TC_HEAD(overlapping_writes_pages_by_number, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "two overlapping writes through two "
+	    "objects of one file, the older one's page copy applied last: the "
+	    "cached reads through both return the newer write's bytes, as the "
+	    "backing file holds them (C10 review 1 M2)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(overlapping_writes_pages_by_number, tc)
+{
+	struct dq_policy pol;
+	struct dqt_child ch;
+	struct m2_arg w1, w2, ra, rb;
+	struct dqt_rr r1, r2;
+	struct grp g;
+	char ca, cb, real;
+
+	dqt_require_fault_knob(DQT_HOOK_WRITE_APPLY);
+	dqt_policy_write(&pol);
+	pol.dp_cache = DQ_CACHE_DATA;
+	grp_init_pol(&g, 14, &pol);
+	/* Both objects' first page resident. */
+	gop_ok(g.a->fd, G_PREAD, 0, 4096, 0);
+	gop_ok(g.b->fd, G_PREAD, 0, 4096, 0);
+	dqt_hook_arm(DQT_HOOK_WRITE_APPLY, 1);
+	w1.fd = g.a->fd;
+	w1.c = '1';
+	dqt_spawn(&ch, child_write_page, &w1);
+	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_WRITE_APPLY, 1, DQT_WAIT_MS),
+	    "the first write never reached its page copy");
+	w2.fd = g.b->fd;
+	w2.c = '2';
+	memset(&r2, 0, sizeof(r2));
+	dqt_run_child(child_write_page, &w2, &r2, sizeof(r2));
+	ATF_CHECK_EQ(4096, r2.rv);
+	dqt_hook_release(DQT_HOOK_WRITE_APPLY);
+	memset(&r1, 0, sizeof(r1));
+	dqt_collect(&ch, &r1, sizeof(r1));
+	ATF_CHECK_EQ(4096, r1.rv);
+	ATF_REQUIRE_EQ(1, pread(g.backing, &real, 1, 100));
+	ATF_REQUIRE_EQ_MSG('2', real, "the backing file holds '%c'", real);
+	ra.fd = g.a->fd;
+	rb.fd = g.b->fd;
+	ca = cb = 0;
+	dqt_run_child(child_read_byte, &ra, &ca, sizeof(ca));
+	dqt_run_child(child_read_byte, &rb, &cb, sizeof(cb));
+	ATF_CHECK_MSG(ca == '2', "the cached read through a returns '%c', the "
+	    "file holds '2'", ca);
+	ATF_CHECK_MSG(cb == '2', "the cached read through b returns '%c', the "
+	    "file holds '2'", cb);
+	grp_fini(&g);
+}
+ATF_TC_CLEANUP(overlapping_writes_pages_by_number, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1409,5 +1687,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, getattr_stale_after_setident_nlink);
 	ATF_TP_ADD_TC(tp, sibling_apply_witness);
 	ATF_TP_ADD_TC(tp, ident_cost_rows);
+	ATF_TP_ADD_TC(tp, other_generation_not_member);
+	ATF_TP_ADD_TC(tp, setident_keeps_newer_write_proof);
+	ATF_TP_ADD_TC(tp, overlapping_writes_pages_by_number);
 	return (atf_no_error());
 }

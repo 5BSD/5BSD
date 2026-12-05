@@ -619,6 +619,8 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_ASYNC_POST_COPY] =	{ .fh_wmesg = "dqfiac" },
 	[DQ_FI_SETATTR_APPLY] =		{ .fh_wmesg = "dqfisa" },
 	[DQ_FI_GETATTR_APPLY] =		{ .fh_wmesg = "dqfiga" },
+	[DQ_FI_SETIDENT_APPLY] =	{ .fh_wmesg = "dqfisi" },
+	[DQ_FI_WRITE_APPLY] =		{ .fh_wmesg = "dqfiwa" },
 };
 
 void
@@ -767,6 +769,10 @@ DQ_FAULTINJ_HOLD_SYSCTLS(setattr_apply_pause, DQ_FI_SETATTR_APPLY,
     "SETATTR between its reply and its apply");
 DQ_FAULTINJ_HOLD_SYSCTLS(getattr_apply_pause, DQ_FI_GETATTR_APPLY,
     "GETATTR between its reply and its apply");
+DQ_FAULTINJ_HOLD_SYSCTLS(setident_apply_pause, DQ_FI_SETIDENT_APPLY,
+    "SETIDENT between its number and its apply");
+DQ_FAULTINJ_HOLD_SYSCTLS(write_apply_pause, DQ_FI_WRITE_APPLY,
+    "WRITE between its reply and its page copy");
 
 /*
  * Counters of the deferred close (C9): destroy-task passes run, kicks the

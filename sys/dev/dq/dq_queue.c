@@ -3339,6 +3339,8 @@ dq_queue_setident(struct dq_queue *q, struct dq_setident_args *args)
 	gen = ++q->q_agen;
 	dq_object_hold(o);
 	DQ_UNLOCK(q);
+	/* A test holds the apply behind a newer reply's (M1). */
+	DQ_FI_PAUSE(DQ_FI_SETIDENT_APPLY, 1);
 	dq_object_ident_set(o, &args->dsi_ident, gen, NOTE_ATTRIB, NULL);
 	dq_object_rele(o);
 	return (0);
