@@ -576,6 +576,26 @@ dq_resolve_swap_gate(struct dqres_binding *b, struct fdinstall_gate *g)
 	g->fg_arg = b->db_queue;
 }
 
+/* A served-jail record (dqres_ops dro_jail_post). */
+static int
+dq_binding_jail_post(struct dqres_binding *b, const void *body, size_t len,
+    int mode)
+{
+	int error;
+
+	error = dq_event_post_record(b->db_queue, DQ_OP_JAIL, body, len,
+	    curthread, mode == DQRES_JREC_FORCE);
+	return (error != 0 && mode == DQRES_JREC_DEPTH ? EAGAIN : 0);
+}
+
+/* The binding's queue is closing: lock-free (the consultation's own test). */
+static bool
+dq_binding_dead(struct dqres_binding *b)
+{
+
+	return ((atomic_load_int(&b->db_queue->q_flags) & DQ_Q_CLOSING) != 0);
+}
+
 static const struct dqres_ops dq_resolve_ops = {
 	.dro_hold = dq_binding_hold,
 	.dro_rele = dq_binding_rele,
@@ -594,6 +614,8 @@ static const struct dqres_ops dq_resolve_ops = {
 	.dro_file_objid = dq_file_objid,
 	.dro_swap_gate = dq_resolve_swap_gate,
 	.dro_bad_answer = dq_binding_bad_answer,
+	.dro_binding_dead = dq_binding_dead,
+	.dro_jail_post = dq_binding_jail_post,
 };
 
 void
@@ -1369,6 +1391,47 @@ dq_queue_exec_attach(struct dq_queue *q, struct thread *td,
 		q->q_stats.ds2_attached++;
 		DQ_UNLOCK(q);
 		SDT_PROBE2(dq, , , attach, q, td->td_proc->p_pid);
+	}
+	return (error);
+}
+
+/*
+ * DQ_IOC_JAIL_BIND (dq(4) "Served jails"; dq-jail-scope-and-capmode.md
+ * 3.13): B1 and B3 here, B2 first, the rest in the kernel core
+ * (dqres_jail_bind).  The served root is held before any lock and passed
+ * on; the core consumes it on success.
+ */
+int
+dq_queue_jail_bind(struct dq_queue *q, struct dq_jail_bind *args,
+    struct thread *td)
+{
+	struct dqres_binding *b;
+	struct file *rootfp;
+	uint64_t serial;
+	int error, jid;
+
+	/* B1 */
+	if (args->djb_version != DQ_API_VERSION ||
+	    (args->djb_flags & ~DQ_JAIL_F_VALID) != 0 ||
+	    args->djb_pad0 != 0 || args->djb_serial != 0)
+		return (EINVAL);
+	/* B2: an attached caller would bind past its own supervisor. */
+	if (dqres_proc_attached(td->td_proc))
+		return (EPERM);
+	/* B3 */
+	error = dq_attach_start_get(td, q, args->djb_rootfd,
+	    &cap_fchroot_rights, &rootfp);
+	if (error != 0)
+		return (error);
+	b = dq_binding_get(q);
+	error = dqres_jail_bind(td, b, &rootfp, args->djb_flags,
+	    args->djb_jailfd, &jid, &serial);
+	dq_binding_rele(b);
+	if (rootfp != NULL)
+		fdrop(rootfp, td);
+	if (error == 0) {
+		args->djb_jid = jid;
+		args->djb_serial = serial;
 	}
 	return (error);
 }

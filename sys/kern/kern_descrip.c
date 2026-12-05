@@ -5653,31 +5653,46 @@ pwd_altroot(struct thread *td, struct vnode *altroot_vp)
 }
 
 /*
- * jail_attach(2) changes both root and working directories.
+ * jail_attach(2) changes both root and working directories.  de is the
+ * entry's served-jail decision (dqres_jail_entry_check): an entrant of a
+ * bound jail is attached here, in the section that switches the root.
  */
 int
-pwd_chroot_chdir(struct thread *td, struct vnode *vp)
+pwd_chroot_chdir(struct thread *td, struct vnode *vp, struct dqres_entry *de)
 {
 	struct pwddesc *pdp;
 	struct filedesc *fdp;
 	struct pwd *newpwd, *oldpwd;
+	struct dqres *dr __diagused;
+	struct proc *p;
 	int error;
+	bool proclock;
 
-	fdp = td->td_proc->p_fd;
-	pdp = td->td_proc->p_pd;
+	p = td->td_proc;
+	fdp = p->p_fd;
+	pdp = p->p_pd;
 	newpwd = pwd_alloc();
 	FILEDESC_SLOCK(fdp);
+	/* ATTACH's order: the record and its process flags go together. */
+	proclock = de->de_binding != NULL;
+	if (proclock)
+		PROC_LOCK(p);
 	PWDDESC_XLOCK(pdp);
 	oldpwd = PWDDESC_XLOCKED_LOAD_PWD(pdp);
 	/*
-	 * I5 (D137): jail_attach of an attached process is refused here,
-	 * under the lock ATTACH commits under, so the two cannot interleave.
+	 * I5 (D137) and I5j: an attached process's entry is decided here,
+	 * under the lock ATTACH commits under, so the two cannot interleave;
+	 * so is a served jail's entrant (E3-E6).  Then the open-directory
+	 * rule (E7), with served directories too under a served root.
 	 */
-	error = pdp->pd_dqres != NULL ? EPERM :
-	    chroot_refuse_vdir_fds(fdp, false, false);
+	error = dqres_jail_entry_locked(td, fdp, pdp, de);
+	if (error == 0)
+		error = chroot_refuse_vdir_fds(fdp, de->de_served, false);
 	FILEDESC_SUNLOCK(fdp);
 	if (error != 0) {
 		PWDDESC_XUNLOCK(pdp);
+		if (proclock)
+			PROC_UNLOCK(p);
 		pwd_drop(newpwd);
 		return (error);
 	}
@@ -5694,9 +5709,19 @@ pwd_chroot_chdir(struct thread *td, struct vnode *vp)
 	newpwd->pwd_adir = vp;
 	pwd_fill(oldpwd, newpwd);
 	pwd_set(pdp, newpwd);
-	/* Never attached here (I5 above), so no served cwd or root to clear. */
-	MPASS(pdp->pd_dqres == NULL);
+	/*
+	 * An unattached entrant of a bound jail is attached now; a mover
+	 * (I5j) keeps its record, which has no served cwd or root to clear.
+	 */
+	dr = pdp->pd_dqres;
+	if (de->de_install)
+		dqres_jail_install(td, pdp, de);
+	MPASS(de->de_install ? pdp->pd_dqres != NULL && dr == NULL :
+	    pdp->pd_dqres == dr && (dr == NULL ||
+	    (dr->dr_cwd == NULL && dr->dr_root == NULL)));
 	PWDDESC_XUNLOCK(pdp);
+	if (proclock)
+		PROC_UNLOCK(p);
 	pwd_drop(oldpwd);
 	return (0);
 }

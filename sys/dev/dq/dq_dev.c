@@ -376,6 +376,8 @@ dq_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t data, int fflag __unused
 	case DQ_IOC_ATTACH:
 		return (dq_queue_attach(q, (const struct dq_attach_args *)data,
 		    td));
+	case DQ_IOC_JAIL_BIND:
+		return (dq_queue_jail_bind(q, (struct dq_jail_bind *)data, td));
 	case DQ_IOC_GET_STATS2:
 		dq_queue_stats2(q, (struct dq_stats2 *)data);
 		return (0);

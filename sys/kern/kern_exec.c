@@ -524,7 +524,7 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	struct image_source_old old_image;
 	bool credential_changing;
 	bool killed;
-	bool dq_attached;
+	bool dq_attached, dq_noprivchange;
 	struct dq_intent dqi;
 	int dqerror;
 	struct cap_authority *exec_authority = NULL;
@@ -564,6 +564,11 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	 * the whole exec.
 	 */
 	dq_attached = dqres_cred_change_refused(p);
+	/*
+	 * 12.4: a process that entered a DQ_JAIL_F_SETID jail (DR_SETID) may
+	 * run set-id images; everything else dq_attached governs stays.
+	 */
+	dq_noprivchange = dqres_privchange_refused(p);
 	PROC_UNLOCK(p);
 
 	/*
@@ -758,7 +763,10 @@ interpret:
 	 * MAC transition is refused outright; a set-id image runs with the
 	 * credential unchanged, keeping p_pdeathsig (D68).  P2_NO_NEW_PRIVS,
 	 * set at ATTACH (D150), already suppresses set-id; this keeps the
-	 * EACCES contract.  Re-evaluated on every #! pass.
+	 * EACCES contract.  Re-evaluated on every #! pass.  The set-id part
+	 * is lifted for an entrant of a DQ_JAIL_F_SETID jail (dq(4) "Served
+	 * jails"), whose ids change as in any jail; the MAC transition stays
+	 * refused.
 	 */
 	if (dq_attached) {
 #ifdef MAC
@@ -767,7 +775,8 @@ interpret:
 			goto exec_fail_dealloc;
 		}
 #endif
-		credential_changing = false;
+		if (dq_noprivchange)
+			credential_changing = false;
 	}
 
 	/* Don't inherit PROC_PDEATHSIG_CTL value if setuid/setgid. */

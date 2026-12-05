@@ -561,6 +561,44 @@ error when the process to join a jail has open directories.
 Please consult the
 .Xr chroot 2
 manual page for details.
+.Pp
+The
+.Fn jail_attach ,
+.Fn jail_attach_jd ,
+and
+.Fn jail_set
+with
+.Dv JAIL_ATTACH
+system calls also return
+.Bq Er EPERM
+for a served jail
+.Pq Xr dq 4 , Dq Served jails :
+the jail was created with
+.Va dq.supervised
+and no supervisor has bound it, or the supervisor bound to it has gone;
+the calling process is attached to a
+.Xr dq 4
+queue other than the jail's, or is attached and the jail is not bound
+to its queue, is not strictly beneath its current jail, or serves it a
+root;
+the calling process has opened a
+.Xr dq 4
+queue;
+or its descriptor table or working-directory state is shared with
+another process.
+.Pp
+.Fn jail_set
+with
+.Dv JAIL_CREATE
+of a jail beneath a served jail fails with
+.Bq Er EPERM
+when the served jail's supervisor has gone, when its binding gives a
+served root, or when
+.Va dq.supervised
+is given as 0 beneath a supervised or bound jail, and with
+.Bq Er EAGAIN
+when the supervisor's queue is full
+.Pq Xr dq 4 , Dq Served jails .
 .Sh SEE ALSO
 .Xr chdir 2 ,
 .Xr chroot 2 ,

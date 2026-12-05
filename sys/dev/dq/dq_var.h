@@ -260,6 +260,8 @@ struct dq_event_k {
 	u_int			 ev_refs;
 	enum dq_event_state	 ev_state;
 	bool			 ev_waited;	/* a poster waits for a reply */
+	bool			 ev_force;	/* enqueued over the depth (a
+						   served jail's bind CHILDs) */
 	bool			 ev_linked;	/* on q_pending or in q_inflight */
 	struct cv		 ev_cv;
 	int			 ev_errno;	/* reply errno or failure */
@@ -737,6 +739,8 @@ int	dq_event_post_wait(struct dq_object *o, uint32_t op, const void *body,
 int	dq_event_post_wait_agen(struct dq_object *o, uint32_t op,
 	    const void *body, size_t bodylen, struct thread *td, int flags,
 	    struct dq_data **replyp, int *errnop, uint64_t *agenp);
+int	dq_event_post_record(struct dq_queue *q, uint32_t op, const void *body,
+	    size_t bodylen, struct thread *td, bool force);
 void	dq_event_post_nowait(struct dq_queue *q, struct dq_object *o,
 	    uint32_t op, const void *body, size_t bodylen, struct thread *td);
 void	dq_reply_free(struct dq_data *reply);
@@ -818,6 +822,8 @@ int	dq_attach_start_get(struct thread *td, struct dq_queue *q, int fd,
 	    const cap_rights_t *rights, struct file **fpp);
 int	dq_queue_exec_attach(struct dq_queue *q, struct thread *td,
 	    struct file **cwdfpp, struct file **rootfpp, uint32_t flags);
+int	dq_queue_jail_bind(struct dq_queue *q, struct dq_jail_bind *args,
+	    struct thread *td);
 
 /*
  * dq_standing.c: a rule as the queue keeps it.  Immutable once linked;

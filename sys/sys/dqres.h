@@ -49,6 +49,8 @@ struct dqres {
 	u_int			 dr_flags;
 #define	DR_CWD_DEAD		0x0001	/* fhold overflowed at inheritance */
 #define	DR_ROOT_DEAD		0x0002
+#define	DR_SETID		0x0004	/* entered a DQ_JAIL_F_SETID jail: set-id
+					   works (dqres_privchange_refused) */
 };
 
 /*
@@ -346,6 +348,21 @@ struct dqres_ops {
 	 * contract (EIO to the requester): ds2_bad_replies.
 	 */
 	void	(*dro_bad_answer)(struct dqres_binding *);
+	/* Is the binding's queue closing (DQ_Q_CLOSING)?  Lock-free. */
+	bool	(*dro_binding_dead)(struct dqres_binding *);
+	/*
+	 * Post a DQ_OP_JAIL record (body: struct dq_jail_record and its name,
+	 * a multiple of 8 bytes), in a DQRES_JREC_* mode: DEPTH, a full queue
+	 * is EAGAIN (a creation's CHILD); DROP, a full queue drops it as a
+	 * de_seq gap (ENTER, GONE); FORCE, posted over the depth (the bind's
+	 * CHILDs).  A closing queue takes nothing and is not an error.  No dq
+	 * lock held; may sleep.
+	 */
+	int	(*dro_jail_post)(struct dqres_binding *, const void *, size_t,
+		    int);
+#define	DQRES_JREC_DEPTH	0
+#define	DQRES_JREC_DROP		1
+#define	DQRES_JREC_FORCE	2
 };
 
 void	dqres_register(const struct dqres_ops *ops);
@@ -664,8 +681,73 @@ typedef void (*dq_queue_closed_fn)(void *, uint64_t);
 EVENTHANDLER_DECLARE(dq_queue_closed, dq_queue_closed_fn);
 #endif
 
-/* I5 (D137, D153). */
+/*
+ * I5 (D137, D153): dqres_cred_change_refused is "attached" (the exec
+ * guard's row 4, the authority install, __mac_set_proc, the MAC
+ * transition at exec); dqres_privchange_refused is "attached and not
+ * entered through a DQ_JAIL_F_SETID jail" (DR_SETID), the set-id
+ * suppression at exec and setcred(2) only.  PROC_LOCK held.
+ */
 bool	dqres_cred_change_refused(struct proc *p);
+bool	dqres_privchange_refused(struct proc *p);
+
+/*
+ * Served jails (dq-jail-scope-and-capmode.md Part A): the jail record is
+ * jail OSD of kern_dqres.c.
+ *
+ * An entry (jail_attach, jail_attach_jd, jail_set with JAIL_ATTACH) runs
+ * dqres_jail_entry_check in do_jail_attach, with allprison_lock held and
+ * the entry's user reference taken: it refuses (EPERM) or fills de with
+ * the jail's binding and served root, held, and a preallocated record.
+ * pwd_chroot_chdir runs dqres_jail_entry_locked in its section
+ * (FILEDESC_SLOCK -> PROC_LOCK when de_binding -> PWDDESC_XLOCK), the
+ * authoritative test, and installs the record after switching the root
+ * (dqres_jail_install).  do_jail_attach then calls dqres_jail_entered
+ * (success) or dqres_jail_entry_release (failure) with no lock held.
+ */
+struct prison;
+struct dqres_entry {
+	struct dqres_binding	*de_binding;	/* held, or NULL: not bound */
+	struct file		*de_root;	/* held, or NULL */
+	struct dqres		*de_prealloc;	/* M_WAITOK, or NULL */
+	struct prison		*de_prison;	/* the jail entered */
+	u_int			 de_flags;	/* DR_* the record gets */
+	bool			 de_served;	/* the binding has a served root
+						   (de_root may be NULL when its
+						   reference could not be taken) */
+	bool			 de_install;	/* set in the locked section */
+	/* ENTER (an entrant from outside the binding): the record, filled
+	   but for the entrant, and a binding reference to post it with */
+	void			*de_rec;
+	size_t			 de_reclen;
+	struct dqres_binding	*de_recb;
+};
+int	dqres_jail_entry_check(struct prison *pr, struct thread *td,
+	    struct dqres_entry *de);
+int	dqres_jail_entry_locked(struct thread *td, struct filedesc *fdp,
+	    struct pwddesc *pdp, struct dqres_entry *de);
+void	dqres_jail_install(struct thread *td, struct pwddesc *pdp,
+	    struct dqres_entry *de);
+void	dqres_jail_entered(struct thread *td, struct dqres_entry *de);
+void	dqres_jail_entry_release(struct dqres_entry *de);
+/*
+ * prison_uref_released (kern_jail.c) reports every jail user-reference
+ * release here, after its seq_cst fence.  With no bind waiting for an
+ * empty jail (DQ_JAIL_F_WAIT) it costs this one load.
+ */
+extern u_int dqres_jailwaiters;
+void	dqres_jail_uref_drop(struct prison *pr);
+static __inline void
+dqres_jail_uref_dropped(struct prison *pr)
+{
+
+	if (__predict_false(atomic_load_acq_int(&dqres_jailwaiters) != 0))
+		dqres_jail_uref_drop(pr);
+}
+/* DQ_IOC_JAIL_BIND's core (dev/dq checks the arguments and the root). */
+int	dqres_jail_bind(struct thread *td, struct dqres_binding *b,
+	    struct file **rootfpp, uint32_t flags, int jailfd, int *jidp,
+	    uint64_t *serialp);
 
 /*
  * A kernel-space path an attached process hands a driver or subsystem

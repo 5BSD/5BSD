@@ -808,9 +808,14 @@ kern_setcred(struct thread *const td, const u_int flags,
 #endif
 	/*
 	 * I5 (D137): an attached process takes no new credential through
-	 * setcred(2), whatever the flags.
+	 * setcred(2), whatever the flags, unless it entered a
+	 * DQ_JAIL_F_SETID jail (dq(4) "Served jails"; then jailed root's
+	 * privileges bound it).  A MAC label stays refused, as
+	 * __mac_set_proc() is: labels are policy above the jail.
 	 */
-	if (dqres_cred_change_refused(p)) {
+	if (dqres_privchange_refused(p) ||
+	    ((flags & SETCREDF_MAC_LABEL) != 0 &&
+	    dqres_cred_change_refused(p))) {
 		error = EPERM;
 		goto unlock_finish;
 	}

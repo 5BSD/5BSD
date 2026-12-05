@@ -87,6 +87,21 @@ The user name from jailed environment as whom the
 .Ar command
 should run.
 .El
+.Pp
+In a jail served by a
+.Xr dq 4
+supervisor
+.Pq Xr dq 4 , Dq Served jails
+the command is attached to the supervisor as it enters, with the
+descriptors it inherits from the host (an open directory refuses the
+entry); in a jail created with
+.Va dq.supervised
+that no supervisor has bound, and when
+.Nm
+itself is attached or has opened a
+.Xr dq 4
+queue, entry fails with
+.Er EPERM .
 .Sh EXAMPLES
 .Ss Example 1 : Open a shell in a jail
 The following command specifies a jail by its name and utilizes the current
@@ -127,6 +142,7 @@ message:
 .Dl # jexec -l name login -f root
 .Sh SEE ALSO
 .Xr jail_attach 2 ,
+.Xr dq 4 ,
 .Xr jail 8 ,
 .Xr jls 8
 .Sh HISTORY

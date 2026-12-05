@@ -36,6 +36,8 @@
 .Nm dq_attach ,
 .Nm dq_attach_starts ,
 .Nm dq_attach_starts_flags ,
+.Nm dq_jail_bind ,
+.Nm dq_event_jail ,
 .Nm dq_event_resolve_root ,
 .Nm dq_event_resolve ,
 .Nm dq_reply_resolve_pass ,
@@ -192,6 +194,16 @@ DescriptorQueue controller library
 .Ft int
 .Fo dq_attach_starts_flags
 .Fa "int q" "int procfd" "int rootfd" "int cwdfd" "uint32_t flags"
+.Fc
+.Ft int
+.Fo dq_jail_bind
+.Fa "int q" "int jailfd" "int rootfd" "uint32_t flags" "int *jidp"
+.Fa "uint64_t *serialp"
+.Fc
+.Ft int
+.Fo dq_event_jail
+.Fa "const struct dq_event *ev" "struct dq_jail_record *rec"
+.Fa "const char **name"
 .Fc
 .Ft int
 .Fo dq_event_resolve_root
@@ -1220,6 +1232,51 @@ with
 refuses a child with any real directory open
 .Pq Er EBUSY ,
 with or without a root.
+.Pp
+.Fn dq_jail_bind
+binds the queue to the jail named by the jail descriptor
+.Fa jailfd
+.Pq Dv DQ_IOC_JAIL_BIND , see Xr dq 4 Dq Served jails :
+from then on every process that comes to be in that jail or any jail
+beneath it is attached to the queue at its entry.
+The jail must be strictly beneath the caller's jail and empty, with
+every jail beneath it;
+.Dv DQ_JAIL_F_WAIT
+in
+.Fa flags
+sleeps until it is, without polling.
+.Dv DQ_JAIL_F_SETID
+lets set-id work inside the jail.
+.Fa rootfd
+is -1 or a served directory of the queue that becomes every entrant's
+served root and working directory.
+On success
+.Fa *jidp
+and
+.Fa *serialp ,
+each of which may be
+.Dv NULL ,
+receive the jail's id and its record's serial, which every
+.Dv DQ_OP_JAIL
+record about the jail carries.
+.Fn dq_event_jail
+copies a
+.Dv DQ_OP_JAIL
+record into
+.Fa rec
+and points
+.Fa *name
+.Pq when not Dv NULL
+at the jail's NUL-terminated name inside the event; it fails with
+.Er EINVAL
+for another operation or a malformed record.
+A supervisor started by
+.Xr jail 8
+receives the jail descriptor from
+.Xr dqjailctl 8
+.Cm bind-wait
+and answers it after the bind
+.Pq see Xr dqjailctl 8 .
 .Pp
 .Fn dq_attach
 attaches the process named by the process descriptor

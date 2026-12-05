@@ -74,6 +74,7 @@ SE_DIRS+=	dq
 SE_DQ=		dqserve.c \
 		dqpass.c \
 		dqswap.c \
+		dqjail.c \
 		Makefile
 
 SE_DIRS+=	etc
