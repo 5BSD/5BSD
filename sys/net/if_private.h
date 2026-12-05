@@ -52,7 +52,6 @@ struct ifnet {
 	int	if_dunit;		/* unit or IF_DUNIT_NONE */
 	u_short	if_index;		/* numeric abbreviation for this if  */
 	u_short	if_idxgen;		/* ... and its generation count */
-	uint64_t if_instance;		/* immutable identity for this boot */
 	char	if_xname[IFNAMSIZ];	/* external name (name + unit) */
 	char	*if_description;	/* interface description */
 
@@ -199,6 +198,27 @@ struct ifnet {
  * layout is unchanged (if_ispare[0] is the OpenBSD PF glue's if_xflags).
  */
 #define	if_kflags	if_ispare[1]
+
+/* Slots 2 and 3 hold the immutable, boot-local interface generation.
+ * Copying avoids alignment and strict-aliasing assumptions. Set only before
+ * the interface is published in ifindex_table.
+ */
+_Static_assert(sizeof(((struct ifnet *)0)->if_ispare[0]) * 2 ==
+    sizeof(uint64_t), "ifnet generation needs two spare slots");
+static inline void
+if_instance_set(struct ifnet *ifp, uint64_t instance)
+{
+	__builtin_memcpy(&ifp->if_ispare[2], &instance, sizeof(instance));
+}
+
+static inline uint64_t
+if_instance_get(const struct ifnet *ifp)
+{
+	uint64_t instance;
+
+	__builtin_memcpy(&instance, &ifp->if_ispare[2], sizeof(instance));
+	return (instance);
+}
 #define	IFKF_NOVMOVE	0x00000001	/* refuse SIOCSIFVNET/SIOCSIFRVNET */
 
 #define IF_LLADDR(ifp)							\

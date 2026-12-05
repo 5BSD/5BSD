@@ -462,8 +462,8 @@ if_clone_destroy_instance(const char *name, uint64_t instance)
 		error = ENXIO;
 		goto out_unlock;
 	}
-	if (ifp->if_vnet != curvnet || ifp->if_instance == 0 ||
-	    ifp->if_instance != instance) {
+	if (ifp->if_vnet != curvnet || if_instance_get(ifp) == 0 ||
+	    if_instance_get(ifp) != instance) {
 		error = ESTALE;
 		goto out_ref;
 	}

@@ -518,7 +518,7 @@ if_alloc_domain(u_char type, int numa_domain)
 		if_index = idx;
 
 	if (if_instance_next != ~(uint64_t)0)
-		ifp->if_instance = ++if_instance_next;
+		if_instance_set(ifp, ++if_instance_next);
 	ifp->if_index = idx;
 	ifp->if_idxgen = ifindex_table[idx].ife_gencnt;
 	ck_pr_store_ptr(&ifindex_table[idx].ife_ifnet, ifp);
@@ -3117,11 +3117,11 @@ ifioctl(struct socket *so, u_long cmd, caddr_t data, struct thread *td)
 			ifp = ifunit_ref(req->ifir_name);
 			if (ifp == NULL) {
 				error = ENXIO;
-			} else if (ifp->if_instance == 0) {
+			} else if (if_instance_get(ifp) == 0) {
 				error = EOVERFLOW;
 				if_rele(ifp);
 			} else {
-				instance = ifp->if_instance;
+				instance = if_instance_get(ifp);
 				req->ifir_instance_hi = instance >> 32;
 				req->ifir_instance_lo = (uint32_t)instance;
 				if_rele(ifp);
