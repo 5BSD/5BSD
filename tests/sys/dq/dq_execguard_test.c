@@ -2367,6 +2367,116 @@ ATF_TC_CLEANUP(bind_jailed, tc)
 		(void)jail_remove(jid);
 }
 
+/*
+ * A guard that enters a jail after BIND (GX0 review 1 M1): BIND refuses a
+ * jailed caller, so the jail_attach(2) of a bound or prepared guard is
+ * the other way into the state L-5 rules out.
+ */
+struct eg_guard_jail {
+	int	attach;		/* jail_attach while bound */
+	int	jailed;		/* security.jail.jailed afterwards */
+	int	bound;		/* kern.dq.execguard.bound afterwards */
+	int	pid;		/* kern.dq.execguard.pid afterwards */
+	int	attach_after;	/* jail_attach once the queue is closed */
+};
+
+static void
+eg_guard_jail_child(int jid, uint32_t flags, int out)
+{
+	struct eg_guard_jail res;
+	size_t len;
+	int q;
+
+	memset(&res, 0, sizeof(res));
+	q = dq_open();
+	if (q == -1 || eg_bind(q, flags) != 0)
+		_exit(2);
+	res.attach = jail_attach(jid) == 0 ? 0 : errno;
+	len = sizeof(res.jailed);
+	(void)sysctlbyname("security.jail.jailed", &res.jailed, &len, NULL,
+	    0);
+	len = sizeof(res.bound);
+	(void)sysctlbyname("kern.dq.execguard.bound", &res.bound, &len, NULL,
+	    0);
+	len = sizeof(res.pid);
+	(void)sysctlbyname("kern.dq.execguard.pid", &res.pid, &len, NULL, 0);
+	(void)close(q);
+	res.attach_after = res.jailed ? 0 :
+	    (jail_attach(jid) == 0 ? 0 : errno);
+	(void)write(out, &res, sizeof(res));
+	_exit(0);
+}
+
+static void
+eg_guard_jail_run(int jid, uint32_t flags, struct eg_guard_jail *res,
+    pid_t *pidp)
+{
+	int p[2], status;
+	pid_t pid;
+
+	ATF_REQUIRE_EQ(0, pipe(p));
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		(void)close(p[0]);
+		eg_guard_jail_child(jid, flags, p[1]);
+	}
+	(void)close(p[1]);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(*res), dqt_read_full(p[0], res,
+	    sizeof(*res)));
+	(void)close(p[0]);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	dqt_require_exit0(status, "the guard");
+	*pidp = pid;
+}
+
+#define	EG_AJAIL	"dqeg_guard_attach"
+
+ATF_TC_WITH_CLEANUP(bound_guard_jail_attach);
+ATF_TC_HEAD(bound_guard_jail_attach, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a test-root guard bound in prison0 "
+	    "(armed, and prepared) calls jail_attach(2): it enters the jail "
+	    "and stays the bound guard");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bound_guard_jail_attach, tc)
+{
+	struct eg_guard_jail res;
+	const uint32_t flags[2] = { 0, DQ_EXECGUARD_F_PREPARE };
+	const char *what[2] = { "armed", "prepared" };
+	pid_t pid;
+	int i, jid;
+
+	eg_require_knob_tier();
+	jid = jail_setv(JAIL_CREATE, "name", EG_AJAIL, "path", "/",
+	    "persist", NULL, NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	for (i = 0; i < 2; i++) {
+		eg_guard_jail_run(jid, flags[i], &res, &pid);
+		ATF_CHECK_EQ_MSG(0, res.attach, "%s: jail_attach: %s",
+		    what[i], strerror(res.attach));
+		ATF_CHECK_EQ_MSG(1, res.jailed, "%s: jailed %d", what[i],
+		    res.jailed);
+		ATF_CHECK_EQ_MSG(1, res.bound, "%s: bound %d", what[i],
+		    res.bound);
+		/* kern.dq.execguard.pid reads 0 in a jail. */
+		ATF_CHECK_EQ_MSG(0, res.pid, "%s: guard pid %d", what[i],
+		    res.pid);
+		(void)pid;
+		ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.bound"));
+	}
+	(void)jail_remove(jid);
+}
+ATF_TC_CLEANUP(bound_guard_jail_attach, tc)
+{
+	int jid;
+
+	jid = jail_getid(EG_AJAIL);
+	if (jid > 0)
+		(void)jail_remove(jid);
+}
+
 ATF_TC_WITH_CLEANUP(silent_guard_fails_open);
 ATF_TC_HEAD(silent_guard_fails_open, tc)
 {
@@ -4479,6 +4589,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, exec_fd_script);
 	ATF_TP_ADD_TC(tp, exec_fd_jailed_broker);
 	ATF_TP_ADD_TC(tp, bind_jailed);
+	ATF_TP_ADD_TC(tp, bound_guard_jail_attach);
 	ATF_TP_ADD_TC(tp, silent_guard_fails_open);
 	ATF_TP_ADD_TC(tp, guard_death_releases);
 	ATF_TP_ADD_TC(tp, guard_child_exempt);

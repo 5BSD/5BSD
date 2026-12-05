@@ -2479,6 +2479,72 @@ ATF_TC_BODY(unshare_pwd_alone_keeps_queue, tc)
 	ATF_CHECK_EQ_MSG(-LINUX_EAGAIN, lr[9], "the read: %ld", lr[9]);
 }
 
+/*
+ * pdunshare() for processes that own no queue (GX0 review 1 M3): it tests
+ * the number of processes sharing a working-directory state (pd_procs)
+ * where upstream tests the reference count, so it must still separate
+ * every sharer.  The child's chdir("/") is seen by the parent while they
+ * share; after the child leaves the shared state it is not.  Native:
+ * rfork(RFPROC) without RFFDG shares the state (and the table), and
+ * rfork(RFFDG) without RFPROC in the child leaves it.
+ */
+static bool
+native_child_moves_parent(bool leave)
+{
+	char after[PATH_MAX];
+	pid_t pid;
+	int home, status;
+
+	home = open(".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(home != -1);
+	pid = rfork(RFPROC);
+	ATF_REQUIRE_MSG(pid != -1, "rfork(RFPROC): %s", strerror(errno));
+	if (pid == 0) {
+		if (leave && rfork(RFFDG) != 0)
+			_exit(2);
+		_exit(chdir("/") == 0 ? 0 : 3);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "the rfork child: status %#x", status);
+	ATF_REQUIRE(getcwd(after, sizeof(after)) != NULL);
+	ATF_REQUIRE_EQ(0, fchdir(home));
+	(void)close(home);
+	return (strcmp(after, "/") == 0);
+}
+
+ATF_TC(unshare_paths_separates_cwd);
+ATF_TC_HEAD(unshare_paths_separates_cwd, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a process that shares its "
+	    "working-directory state sees the other's chdir; once one of "
+	    "them leaves it (Linux unshare(CLONE_FS) after clone with "
+	    "CLONE_FS; native rfork(RFFDG) after rfork(RFPROC) without "
+	    "RFFDG) it does not.  No queue is involved: pdunshare's "
+	    "sharing test must hold for every process (GX0 review 1 M3)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.arch", "amd64");
+}
+ATF_TC_BODY(unshare_paths_separates_cwd, tc)
+{
+	long lr[LX_NRES];
+
+	ATF_CHECK_MSG(native_child_moves_parent(false), "native: a child "
+	    "sharing the state did not move the parent");
+	ATF_CHECK_MSG(!native_child_moves_parent(true), "native: a child "
+	    "that left with rfork(RFFDG) still moved the parent");
+
+	memset(lr, 0x55, sizeof(lr));
+	run_owner_linux(tc, 4, 0, 0, 0, lr);
+	ATF_CHECK_EQ_MSG(1, lr[0], "Linux: the sharer's cwd after the "
+	    "other's chdir(\"/\"): %ld (1: \"/\")", lr[0]);
+	ATF_CHECK_EQ_MSG(0, lr[1], "Linux: unshare(CLONE_FS): %ld", lr[1]);
+	ATF_CHECK_EQ_MSG(0, lr[2], "Linux: the former sharer's cwd after "
+	    "unshare(CLONE_FS) and chdir(\"/\"): %ld (0: not \"/\")", lr[2]);
+	ATF_CHECK_EQ_MSG(0, lr[3], "Linux: the process is back home: %ld",
+	    lr[3]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2500,5 +2566,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, linux_unshare_files);
 	ATF_TP_ADD_TC(tp, linux_unshare_fs_shared);
 	ATF_TP_ADD_TC(tp, unshare_pwd_alone_keeps_queue);
+	ATF_TP_ADD_TC(tp, unshare_paths_separates_cwd);
 	return (atf_no_error());
 }

@@ -20,6 +20,7 @@
  * unshare(CLONE_FS), then reads the queue without blocking.
  * Mode 3: as mode 2 without the sharer, so the state it unshares is used
  * by no other process.
+ * Mode 4: no queue; see unshare_cwd_rows().
  */
 
 #include "dq_linux.h"
@@ -31,6 +32,8 @@
 #define	LINUX_CLONE_FS		0x200
 #define	LINUX_CLONE_FILES	0x400
 #define	LINUX_SIGCHLD		17
+#define	LINUX_SYS_getcwd	79
+#define	LINUX_SYS_chdir		80
 
 void	_start(void);
 
@@ -116,6 +119,75 @@ unshare_fs_rows(long *r, int shared)
 	}
 }
 
+/*
+ * Mode 4 (no queue): whether a process that shares this one's
+ * working-directory state (clone with CLONE_FS) sees this one's chdir("/"),
+ * first without and then after this one's unshare(CLONE_FS).  r[0] and
+ * r[2]: the sharer's getcwd is "/" (1), is not (0), or a negated errno;
+ * r[1] the unshare; r[3] the chdir back to the start directory.
+ */
+static long
+cwd_is_root(void)
+{
+	char buf[256];
+	long n;
+
+	n = SC3(LINUX_SYS_getcwd, buf, sizeof(buf), 0);
+	if (n < 0)
+		return (n);
+	return (buf[0] == '/' && buf[1] == '\0');
+}
+
+static long
+fs_phase(int unshare, long *ur, const char *home)
+{
+	long child, rep;
+	int p1[2], p2[2];
+	char b;
+
+	if (SC1(LINUX_SYS_pipe, p1) != 0 || SC1(LINUX_SYS_pipe, p2) != 0)
+		return (-1000);
+	/* No CLONE_VM: the child runs on its copy of this stack. */
+	child = SC3(LINUX_SYS_clone, LINUX_CLONE_FS | LINUX_SIGCHLD, 0, 0);
+	if (child == 0) {
+		(void)SC3(LINUX_SYS_read, p2[0], &b, 1);
+		rep = cwd_is_root();
+		(void)SC3(LINUX_SYS_write, p1[1], &rep, sizeof(rep));
+		(void)SC1(LINUX_SYS_exit_group, 0);
+	}
+	if (child < 0)
+		return (child);
+	if (unshare)
+		*ur = SC1(LINUX_SYS_unshare, LINUX_CLONE_FS);
+	rep = SC1(LINUX_SYS_chdir, "/");
+	if (rep == 0) {
+		(void)SC3(LINUX_SYS_write, p2[1], "x", 1);
+		rep = -1001;
+		(void)SC3(LINUX_SYS_read, p1[0], &rep, sizeof(rep));
+	} else
+		(void)SC3(LINUX_SYS_write, p2[1], "x", 1);
+	(void)linux_syscall(LINUX_SYS_wait4, child, 0, 0, 0, 0, 0);
+	(void)SC1(LINUX_SYS_close, p1[0]);
+	(void)SC1(LINUX_SYS_close, p1[1]);
+	(void)SC1(LINUX_SYS_close, p2[0]);
+	(void)SC1(LINUX_SYS_close, p2[1]);
+	/* Back home: after the unshare this moves this process alone. */
+	(void)SC1(LINUX_SYS_chdir, home);
+	return (rep);
+}
+
+static void
+unshare_cwd_rows(long *r)
+{
+	static char home[256];
+
+	if (SC3(LINUX_SYS_getcwd, home, sizeof(home), 0) < 0)
+		return;
+	r[0] = fs_phase(0, &r[1], home);
+	r[2] = fs_phase(1, &r[1], home);
+	r[3] = cwd_is_root();
+}
+
 __attribute__((force_align_arg_pointer)) void
 _start(void)
 {
@@ -132,8 +204,10 @@ _start(void)
 		r[2] = SC3(LINUX_SYS_pidfd_getfd, r[0], in[3], 0);
 	} else if (in[0] == 1)
 		unshare_rows(r);
-	else
+	else if (in[0] == 2 || in[0] == 3)
 		unshare_fs_rows(r, in[0] == 2);
+	else
+		unshare_cwd_rows(r);
 	(void)SC3(LINUX_SYS_write, 1, r, sizeof(r));
 	(void)SC1(LINUX_SYS_exit_group, 0);
 	for (;;)
