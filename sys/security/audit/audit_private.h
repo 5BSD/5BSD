@@ -274,6 +274,7 @@ struct audit_record {
 	uint32_t		ar_arg_fcntl_rights;
 	uint64_t		ar_arg_dqstart;	/* DescriptorQueue objects */
 	uint64_t		ar_arg_dqobj;
+	cap_rights_t		ar_arg_dqrights; /* answer block: the rights */
 	uint32_t		ar_arg_dqstates; /* answer block: the states */
 	pid_t			ar_arg_resp_pid;	/* responsibility_set(2) */
 	uint64_t		ar_arg_resp_uniqueid;

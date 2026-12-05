@@ -3410,9 +3410,9 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_chan_recv	AUE_CHAN_RECV
 #define	SYS_AUE_chan_call	AUE_CHAN_CALL
 #define	SYS_AUE_chan_ctl	AUE_CHAN_CTL
-#define	SYS_AUE_cap_xfer_get	AUE_NULL
-#define	SYS_AUE_cap_cloexec_get	AUE_NULL
-#define	SYS_AUE_cap_clofork_get	AUE_NULL
+#define	SYS_AUE_cap_xfer_get	AUE_CAP_XFER_GET
+#define	SYS_AUE_cap_cloexec_get	AUE_CAP_CLOEXEC_GET
+#define	SYS_AUE_cap_clofork_get	AUE_CAP_CLOFORK_GET
 
 #undef PAD_
 #undef PADL_

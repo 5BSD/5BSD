@@ -1080,7 +1080,7 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(chan_recv_args), .sy_call = (sy_call_t *)sys_chan_recv, .sy_auevent = AUE_CHAN_RECV, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1029 = chan_recv */
 	{ .sy_narg = AS(chan_call_args), .sy_call = (sy_call_t *)sys_chan_call, .sy_auevent = AUE_CHAN_CALL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1030 = chan_call */
 	{ .sy_narg = AS(chan_ctl_args), .sy_call = (sy_call_t *)sys_chan_ctl, .sy_auevent = AUE_CHAN_CTL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1031 = chan_ctl */
-	{ .sy_narg = AS(cap_xfer_get_args), .sy_call = (sy_call_t *)sys_cap_xfer_get, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1032 = cap_xfer_get */
-	{ .sy_narg = AS(cap_cloexec_get_args), .sy_call = (sy_call_t *)sys_cap_cloexec_get, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1033 = cap_cloexec_get */
-	{ .sy_narg = AS(cap_clofork_get_args), .sy_call = (sy_call_t *)sys_cap_clofork_get, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1034 = cap_clofork_get */
+	{ .sy_narg = AS(cap_xfer_get_args), .sy_call = (sy_call_t *)sys_cap_xfer_get, .sy_auevent = AUE_CAP_XFER_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1032 = cap_xfer_get */
+	{ .sy_narg = AS(cap_cloexec_get_args), .sy_call = (sy_call_t *)sys_cap_cloexec_get, .sy_auevent = AUE_CAP_CLOEXEC_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1033 = cap_cloexec_get */
+	{ .sy_narg = AS(cap_clofork_get_args), .sy_call = (sy_call_t *)sys_cap_clofork_get, .sy_auevent = AUE_CAP_CLOFORK_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1034 = cap_clofork_get */
 };

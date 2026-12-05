@@ -160,7 +160,7 @@ audit_arg_dqlimits(const cap_rights_t *rightsp, uint32_t states)
 	ar = currecord();
 	if (ar == NULL)
 		return;
-	ar->k_ar.ar_arg_rights = *rightsp;
+	ar->k_ar.ar_arg_dqrights = *rightsp;
 	ar->k_ar.ar_arg_dqstates = states;
 	ARG_SET_VALID(ar, ARG_DQLIMITS);
 }

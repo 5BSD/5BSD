@@ -1291,6 +1291,7 @@ kern_cap_state_get(struct thread *td, int fd, int kind, int *statep)
 	struct filedescent *fdep;
 	int state;
 
+	AUDIT_ARG_FD(fd);
 	fdp = td->td_proc->p_fd;
 	FILEDESC_SLOCK(fdp);
 	fdep = fdeget_noref(fdp, fd);
