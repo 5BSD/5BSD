@@ -1048,6 +1048,70 @@ ATF_TC_BODY(state_getters, tc)
 	close(fd);
 }
 
+/*
+ * Review 1 of dq/fd-rights, H2: an O_EMPTY_PATH reopen keeps the entry's
+ * transfer ceiling (cap_xfer_rights_limit(2)): a send of the reopened
+ * descriptor conveys no more than a send of the original.  Dev: the
+ * reopen had a full ceiling.
+ */
+static void
+ceiling_send(int fd, cap_rights_t *got)
+{
+	char ch = 0, buf[CMSG_SPACE(sizeof(int))];
+	struct msghdr msg;
+	struct cmsghdr *cm;
+	struct iovec iov;
+	int sv[2], rfd;
+
+	ATF_REQUIRE(socketpair(PF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	memset(&msg, 0, sizeof(msg));
+	memset(buf, 0, sizeof(buf));
+	iov.iov_base = &ch;
+	iov.iov_len = 1;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = buf;
+	msg.msg_controllen = sizeof(buf);
+	cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	memcpy(CMSG_DATA(cm), &fd, sizeof(fd));
+	ATF_REQUIRE(sendmsg(sv[0], &msg, 0) == 1);
+	memset(buf, 0, sizeof(buf));
+	msg.msg_controllen = sizeof(buf);
+	ATF_REQUIRE(recvmsg(sv[1], &msg, 0) == 1);
+	cm = CMSG_FIRSTHDR(&msg);
+	ATF_REQUIRE(cm != NULL && cm->cmsg_type == SCM_RIGHTS);
+	memcpy(&rfd, CMSG_DATA(cm), sizeof(rfd));
+	ATF_REQUIRE(cap_rights_get(rfd, got) == 0);
+	close(rfd);
+	close(sv[0]);
+	close(sv[1]);
+}
+
+ATF_TC_WITHOUT_HEAD(emptypath_reopen_ceiling);
+ATF_TC_BODY(emptypath_reopen_ceiling, tc)
+{
+	cap_rights_t ceiling, got;
+	int fd, nfd;
+
+	fd = open("f", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	cap_rights_init(&ceiling, CAP_READ, CAP_FSTAT);
+	ATF_REQUIRE(cap_xfer_rights_limit(fd, &ceiling) == 0);
+	ceiling_send(fd, &got);
+	ATF_REQUIRE(cap_rights_contains(&ceiling, &got));
+	nfd = openat(fd, "", O_EMPTY_PATH | O_RDONLY);
+	ATF_REQUIRE(nfd >= 0);
+	ceiling_send(nfd, &got);
+	ATF_CHECK_MSG(cap_rights_contains(&ceiling, &got),
+	    "a send of the reopened descriptor conveys more than the ceiling");
+	ATF_CHECK(cap_rights_is_set(&got, CAP_READ));
+	close(nfd);
+	close(fd);
+}
+
 /* ---- test registration ---- */
 
 ATF_TP_ADD_TCS(tp)
@@ -1089,6 +1153,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, emptypath_reopen_states);
 	ATF_TP_ADD_TC(tp, emptypath_reopen_default);
 	ATF_TP_ADD_TC(tp, dot_lookup_new_entry);
+	ATF_TP_ADD_TC(tp, emptypath_reopen_ceiling);
 
 	/* state getters */
 	ATF_TP_ADD_TC(tp, state_getters);

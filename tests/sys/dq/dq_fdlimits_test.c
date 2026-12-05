@@ -87,8 +87,16 @@ a_pass_blk(struct pn *x, const struct dq_event *ev,
     const struct dq_resolve_body *rb __unused, const char *path __unused)
 {
 
-	ATF_CHECK_EQ_MSG(0, dq_reply_resolve_pass_limits(x->c.q, ev->de_id,
-	    &blk), "PASS with a block: %s", strerror(errno));
+	/*
+	 * A kernel without answer blocks refuses it (EINVAL, the event
+	 * pending): the failure is recorded and the open passed plainly,
+	 * so the program fails its checks instead of waiting forever.
+	 */
+	if (dq_reply_resolve_pass_limits(x->c.q, ev->de_id, &blk) != 0) {
+		ATF_CHECK_EQ_MSG(0, errno, "PASS with a block: %s",
+		    strerror(errno));
+		(void)dq_reply_resolve_pass(x->c.q, ev->de_id);
+	}
 }
 
 static void
@@ -140,8 +148,11 @@ a_real_blk(struct pn *x, const struct dq_event *ev,
 
 	ATF_REQUIRE(snprintf(real, sizeof(real), "%s/reallink", x->cwd) <
 	    (int)sizeof(real));
-	ATF_CHECK_EQ_MSG(0, dq_reply_resolve_real_limits(x->c.q, ev->de_id,
-	    real, &blk), "REAL with a block: %s", strerror(errno));
+	if (dq_reply_resolve_real_limits(x->c.q, ev->de_id, real, &blk) != 0) {
+		ATF_CHECK_EQ_MSG(0, errno, "REAL with a block: %s",
+		    strerror(errno));
+		(void)dq_reply_resolve_pass(x->c.q, ev->de_id);
+	}
 }
 
 /* The full set of probes of an open with the given flags. */
@@ -650,11 +661,13 @@ ATF_TC_BODY(devfd_block, tc)
 {
 	struct pn x;
 	struct pn_res res;
+	uint64_t applied;
 
 	pn_write_file("src", "SOURCE");
 	dq_limits_init(&blk);
 	ATF_REQUIRE_EQ(0, dq_limits_xfer(&blk, CAP_XFER_NONE));
 	ATF_REQUIRE_EQ(0, dq_limits_clofork(&blk, CAP_CLOFORK_LOCKED));
+	applied = dqt_counter("kern.dq.limits_applied");
 	pn_init(&x);
 	pn_on(&x, 0, "/dev/fd/0", a_pass_blk);
 	pn_run(&x, p_devfd_blk, NULL, &res);
@@ -667,6 +680,8 @@ ATF_TC_BODY(devfd_block, tc)
 	ATF_CHECK_EQ(CAP_XFER_NONE | CAP_CLOEXEC_UNLOCKED << 8 |
 	    CAP_CLOFORK_LOCKED << 16, res.v[R_GET]);
 	ATF_CHECK_EQ(0, res.v[R_SEND2]);
+	/* M2: the /dev/fd install under a block is noted as any other. */
+	ATF_CHECK(dqt_counter("kern.dq.limits_applied") > applied);
 	dqt_fini(&x.c);
 }
 
@@ -824,6 +839,226 @@ ATF_TC_BODY(standing_rule_block_scope, tc)
 	(void)close(q);
 }
 
+/*
+ * Review 1, H1 (issue 2026-12-05-filecaps-restrict-ioctl-intersection-heap-
+ * overflow), the block's reach: a start whose ioctl list names FIONREAD 256
+ * times makes the open STRICTREL, so the entry before the block carries
+ * that list; a block of {FIONREAD} is intersected with it
+ * (fdlimits_apply, filecaps_restrict).  With the fix all 256 copies are
+ * kept in an allocation of 256; before it the intersection wrote 256 into
+ * one.  The opens repeat and small M_FILECAPS allocations churn, so an
+ * INVARIANTS kernel's trash check would meet an overwrite.
+ */
+#define	DUP_CMDS	256
+static void
+p_dup_ioctls(void *arg __unused, void *result)
+{
+	struct pn_res *res = result;
+	cap_ioctl_t cmds[DUP_CMDS], got[DUP_CMDS + 1], one;
+	cap_rights_t r;
+	ssize_t n;
+	int d, fd, i, j, k;
+
+	for (i = 0; i < DUP_CMDS; i++)
+		cmds[i] = FIONREAD;
+	one = FIONREAD;
+	d = open(".", O_RDONLY | O_DIRECTORY);
+	cap_rights_init(&r, CAP_LOOKUP, CAP_READ, CAP_FSTAT, CAP_IOCTL);
+	if (d == -1 || cap_rights_limit(d, &r) != 0 ||
+	    cap_ioctls_limit(d, cmds, DUP_CMDS) != 0) {
+		res->v[R_OPEN] = errno;
+		return;
+	}
+	for (k = 0; k < 32; k++) {
+		fd = openat(d, "plain", O_RDONLY);
+		if (fd == -1) {
+			res->v[R_OPEN] = errno;
+			return;
+		}
+		n = cap_ioctls_get(fd, got, nitems(got));
+		if (n != DUP_CMDS)
+			res->v[R_IOCTLS]++;
+		for (i = 0; i < n && i < DUP_CMDS; i++)
+			if (got[i] != FIONREAD)
+				res->v[R_SIZE]++;
+		(void)close(fd);
+		for (j = 0; j < 64; j++) {
+			fd = openat(d, "plain", O_RDONLY | O_CLOEXEC);
+			if (fd != -1) {
+				(void)cap_ioctls_limit(fd, &one, 1);
+				(void)close(fd);
+			}
+		}
+	}
+	(void)close(d);
+}
+
+ATF_TC_WITHOUT_HEAD(block_ioctls_duplicate_start);
+ATF_TC_BODY(block_ioctls_duplicate_start, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	static const cap_ioctl_t one[] = { FIONREAD };
+
+	pn_write_file("plain", "PLAIN");
+	dq_limits_init(&blk);
+	ATF_REQUIRE_EQ(0, dq_limits_ioctls(&blk, one, nitems(one)));
+	pn_init(&x);
+	pn_on(&x, 0, "plain", a_pass_blk);
+	pn_run(&x, p_dup_ioctls, NULL, &res);
+	ATF_REQUIRE_EQ_MSG(0, res.v[R_OPEN], "open: %s",
+	    strerror(res.v[R_OPEN]));
+	ATF_CHECK_EQ(0, res.v[R_IOCTLS]);
+	ATF_CHECK_EQ(0, res.v[R_SIZE]);
+	dqt_fini(&x.c);
+}
+
+/*
+ * Review 1, H2: a reopen of a descriptor installed under a block keeps the
+ * block's transfer ceiling.  The block sets only DQ_FDL_XFER_RIGHTS, so
+ * the entry has every right (not STRICTREL); its O_EMPTY_PATH reopen,
+ * sent, conveys no more than the ceiling.  The reopen is consulted (an
+ * attached empty-path open) and passed plainly.
+ */
+static void
+p_reopen_ceiling(void *arg __unused, void *result)
+{
+	struct pn_res *res = result;
+	cap_rights_t r;
+	int fd, nfd, rfd, sv[2];
+
+	fd = open("plain", O_RDONLY);
+	res->v[R_OPEN] = fd == -1 ? errno : 0;
+	if (fd == -1)
+		return;
+	nfd = openat(fd, "", O_EMPTY_PATH | O_RDONLY);
+	res->v[R_OPEN2] = nfd == -1 ? errno : 0;
+	if (nfd == -1)
+		return;
+	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0)
+		return;
+	res->v[R_SEND] = dqt_send_fd(sv[0], nfd) == 0 ? 0 : errno;
+	rfd = dqt_recv_fd(sv[1]);
+	if (rfd != -1 && cap_rights_get(rfd, &r) == 0)
+		res->v[R_RIGHTS2] = (cap_rights_is_set(&r, CAP_READ) ? 1 : 0) |
+		    (cap_rights_is_set(&r, CAP_FSTAT) ? 4 : 0) |
+		    (cap_rights_is_set(&r, CAP_SEEK) ? 8 : 0) |
+		    (cap_rights_is_set(&r, CAP_WRITE) ? 2 : 0);
+	if (cap_rights_get(nfd, &r) == 0)
+		res->v[R_RIGHTS] = cap_rights_is_set(&r, CAP_SEEK) ? 8 : 0;
+}
+
+ATF_TC_WITHOUT_HEAD(reopen_keeps_block_ceiling);
+ATF_TC_BODY(reopen_keeps_block_ceiling, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	cap_rights_t r;
+
+	pn_write_file("plain", "PLAIN");
+	dq_limits_init(&blk);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT);
+	ATF_REQUIRE_EQ(0, dq_limits_xfer_rights(&blk, &r));
+	pn_init(&x);
+	pn_on(&x, 0, "plain", a_pass_blk);
+	pn_on(&x, 1, "", a_pass);	/* the empty-path reopen */
+	pn_run(&x, p_reopen_ceiling, NULL, &res);
+	ATF_REQUIRE_EQ(0, res.v[R_OPEN]);
+	ATF_REQUIRE_EQ_MSG(0, res.v[R_OPEN2], "reopen: %s",
+	    strerror(res.v[R_OPEN2]));
+	ATF_CHECK_EQ(0, res.v[R_SEND]);
+	/* The reopened entry has every right; a send conveys the ceiling. */
+	ATF_CHECK_EQ(RB_SEEK, res.v[R_RIGHTS]);
+	ATF_CHECK_EQ(RB_READ | RB_FSTAT, res.v[R_RIGHTS2]);
+	dqt_fini(&x.c);
+}
+
+/*
+ * Review 1, L7: standing rules with a block deleted and added again while
+ * the program opens what they cover.  A decision takes a reference to the
+ * rule's block under the read lock and builds the ceiling after it; DEL
+ * and FLUSH drop the rule's own.  Each open is either decided by a rule
+ * (CAP_XFER_NONE) or posted and passed (unlimited); nothing else.
+ */
+#define	RACE_OPENS	400
+struct race {
+	int		 q;
+	char		 path[PATH_MAX];
+	volatile int	 stop;
+	int		 adds;
+};
+
+static void *
+race_rules(void *arg)
+{
+	struct race *rc = arg;
+	struct dq_limits l;
+	uint64_t id;
+
+	dq_limits_init(&l);
+	(void)dq_limits_xfer(&l, CAP_XFER_NONE);
+	while (!rc->stop) {
+		if (dq_standing_add_limits(rc->q, -1, rc->path, 0,
+		    DQ_STANDING_OP(DQ_ROP_OPEN), DQ_STANDING_PASS, 0, &l,
+		    &id) != 0)
+			continue;
+		rc->adds++;
+		if ((rc->adds & 1) != 0)
+			(void)dq_standing_del(rc->q, id);
+		else
+			(void)dq_standing_flush(rc->q);
+	}
+	return (NULL);
+}
+
+static void
+p_race_opens(void *arg, void *result)
+{
+	struct pn_res *res = result;
+	int fd, i, s;
+
+	for (i = 0; i < RACE_OPENS; i++) {
+		fd = open(arg, O_RDONLY);
+		if (fd == -1) {
+			res->v[R_OPEN]++;
+			continue;
+		}
+		if (cap_xfer_get(fd, &s) != 0)
+			res->v[R_GET]++;
+		else if (s == CAP_XFER_NONE)
+			res->v[R_EXISTS]++;
+		else if (s != CAP_XFER_UNLIMITED)
+			res->v[R_GET]++;
+		(void)close(fd);
+	}
+}
+
+ATF_TC_WITHOUT_HEAD(standing_rule_block_del_race);
+ATF_TC_BODY(standing_rule_block_del_race, tc)
+{
+	struct pn x;
+	struct pn_res res;
+	struct race rc;
+	pthread_t t;
+
+	pn_write_file("race", "RACE");
+	pn_init(&x);
+	memset(&rc, 0, sizeof(rc));
+	rc.q = x.c.q;
+	ATF_REQUIRE(snprintf(rc.path, sizeof(rc.path), "%s/race", x.cwd) <
+	    (int)sizeof(rc.path));
+	pn_on(&x, 0, "race", a_pass);
+	ATF_REQUIRE_EQ(0, pthread_create(&t, NULL, race_rules, &rc));
+	pn_run(&x, p_race_opens, rc.path, &res);
+	rc.stop = 1;
+	ATF_REQUIRE_EQ(0, pthread_join(t, NULL));
+	ATF_CHECK_EQ(0, res.v[R_OPEN]);
+	ATF_CHECK_EQ(0, res.v[R_GET]);
+	ATF_CHECK(rc.adds > 0);
+	ATF_CHECK_EQ(RACE_OPENS, res.v[R_EXISTS] + x.seen[0]);
+	dqt_fini(&x.c);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -840,5 +1075,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, block_storm);
 	ATF_TP_ADD_TC(tp, standing_rule_block);
 	ATF_TP_ADD_TC(tp, standing_rule_block_scope);
+	ATF_TP_ADD_TC(tp, block_ioctls_duplicate_start);
+	ATF_TP_ADD_TC(tp, reopen_keeps_block_ceiling);
+	ATF_TP_ADD_TC(tp, standing_rule_block_del_race);
 	return (atf_no_error());
 }
