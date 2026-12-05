@@ -1,0 +1,11 @@
+Experimental source-only interface identity checks. These are not integrated
+into the normal test tree or approved for installation. abi.c and
+bootid_errno.c are non-destructive userspace compile/checks. The latter must
+also be built with -DNDEBUG so it cannot pass by compiling out assertions.
+
+conditional_destroy.c and replacement_race.c create, rename and destroy
+network interfaces. Run them ONLY in an explicitly disposable isolated guest
+booted with the candidate kernel and supplied with unique throwaway interface
+names; never run them on a shared or production host. They have not yet been
+run against this kernel. They do not prove owned epair creation, crash recovery,
+IPAM fencing, VNET movement, privilege boundaries in jails, or KLD ABI safety.

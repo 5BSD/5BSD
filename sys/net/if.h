@@ -463,6 +463,14 @@ struct if_parent {
 	char	ifp_parent[IFNAMSIZ];
 };
 
+/* Fixed-width ABI for an interface instance within one kernel boot. */
+struct if_instance_req {
+	char ifir_name[IFNAMSIZ];
+	uint8_t ifir_bootid[16];
+	uint32_t ifir_instance_hi;
+	uint32_t ifir_instance_lo;
+};
+
 struct ifreq {
 	char	ifr_name[IFNAMSIZ];		/* if name, e.g. "en0" */
 	union {

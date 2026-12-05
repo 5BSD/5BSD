@@ -506,11 +506,12 @@ SYSCTL_PROC(_kern, KERN_HOSTID, hostid,
 static struct mtx bootid_lk;
 MTX_SYSINIT(bootid_lock, &bootid_lk, "bootid generator lock", MTX_DEF);
 
-static int
-sysctl_bootid(SYSCTL_HANDLER_ARGS)
+/* Returns an opaque, entropy-backed identity for this kernel boot. */
+int
+kern_get_bootid(uint8_t out[16])
 {
 	static uint8_t boot_id[16];
-	static bool initialized = false;
+	static bool initialized;
 
 	mtx_lock(&bootid_lk);
 	if (!initialized) {
@@ -521,8 +522,20 @@ sysctl_bootid(SYSCTL_HANDLER_ARGS)
 		arc4random_buf(boot_id, sizeof(boot_id));
 		initialized = true;
 	}
+	memcpy(out, boot_id, sizeof(boot_id));
 	mtx_unlock(&bootid_lk);
+	return (0);
+}
 
+static int
+sysctl_bootid(SYSCTL_HANDLER_ARGS)
+{
+	uint8_t boot_id[16];
+	int error;
+
+	error = kern_get_bootid(boot_id);
+	if (error != 0)
+		return (error);
 	return (SYSCTL_OUT(req, boot_id, sizeof(boot_id)));
 }
 SYSCTL_PROC(_kern, OID_AUTO, boot_id,

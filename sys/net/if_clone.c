@@ -116,6 +116,7 @@ struct if_clone {
 
 
 
+static int if_clone_destroyif_flags(struct if_clone *, struct ifnet *, uint32_t);
 static void	if_clone_free(struct if_clone *ifc);
 static int	if_clone_createif_nl(struct if_clone *ifc, const char *name,
 		    struct ifc_data_nl *ifd);
@@ -444,6 +445,41 @@ if_clone_destroy(const char *name)
 	err = if_clone_destroyif(ifc, ifp);
 	if_rele(ifp);
 	return err;
+}
+
+/* Compare immutable identity on the same referenced ifnet we destroy. */
+int
+if_clone_destroy_instance(const char *name, uint64_t instance)
+{
+	struct if_clone *ifc;
+	struct ifnet *ifp;
+	int error;
+
+	/* Prevent VNET movement and detachment while resolving and destroying. */
+	sx_xlock(&ifnet_detach_sxlock);
+	ifp = ifunit_ref(name);
+	if (ifp == NULL) {
+		error = ENXIO;
+		goto out_unlock;
+	}
+	if (ifp->if_vnet != curvnet || ifp->if_instance == 0 ||
+	    ifp->if_instance != instance) {
+		error = ESTALE;
+		goto out_ref;
+	}
+	ifc = ifc_find_cloner_in_vnet(ifp->if_dname, ifp->if_home_vnet);
+	if (ifc == NULL) {
+		error = EINVAL;
+		goto out_ref;
+	}
+	error = if_clone_destroyif_flags(ifc, ifp, 0);
+out_ref:
+	sx_xunlock(&ifnet_detach_sxlock);
+	if_rele(ifp);
+	return (error);
+out_unlock:
+	sx_xunlock(&ifnet_detach_sxlock);
+	return (error);
 }
 
 /*

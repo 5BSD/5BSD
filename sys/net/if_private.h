@@ -52,6 +52,7 @@ struct ifnet {
 	int	if_dunit;		/* unit or IF_DUNIT_NONE */
 	u_short	if_index;		/* numeric abbreviation for this if  */
 	u_short	if_idxgen;		/* ... and its generation count */
+	uint64_t if_instance;		/* immutable identity for this boot */
 	char	if_xname[IFNAMSIZ];	/* external name (name + unit) */
 	char	*if_description;	/* interface description */
 

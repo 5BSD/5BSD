@@ -150,6 +150,7 @@ EVENTHANDLER_DECLARE(if_clone_event, if_clone_event_handler_t);
 /* The below interfaces used only by net/if.c. */
 int	if_clone_create(char *, size_t, caddr_t);
 int	if_clone_destroy(const char *);
+int	if_clone_destroy_instance(const char *, uint64_t);
 int	if_clone_list(struct if_clonereq *);
 void	if_clone_restoregroup(struct ifnet *);
 

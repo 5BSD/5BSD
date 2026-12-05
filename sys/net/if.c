@@ -76,6 +76,7 @@
 
 #include <net/bpf.h>
 #include <net/if.h>
+#include <net/if_instance_error.h>
 #include <net/if_arp.h>
 #include <net/if_clone.h>
 #include <net/if_dl.h>
@@ -225,6 +226,8 @@ VNET_DEFINE(struct ifgrouphead, ifg_head);
 /* Table of ifnet by index. */
 static int if_index;
 static int if_indexlim = 8;
+/* Protected by IFNET_WLOCK; zero means no safe identity. */
+static uint64_t if_instance_next;
 static struct ifindex_entry {
 	struct ifnet	*ife_ifnet;
 	uint16_t	ife_gencnt;
@@ -514,6 +517,8 @@ if_alloc_domain(u_char type, int numa_domain)
 	if (idx > if_index)
 		if_index = idx;
 
+	if (if_instance_next != ~(uint64_t)0)
+		ifp->if_instance = ++if_instance_next;
 	ifp->if_index = idx;
 	ifp->if_idxgen = ifindex_table[idx].ife_gencnt;
 	ck_pr_store_ptr(&ifindex_table[idx].ife_ifnet, ifp);
@@ -3076,6 +3081,55 @@ ifioctl(struct socket *so, u_long cmd, caddr_t data, struct thread *td)
 			    sizeof(ifr->ifr_name), cmd == SIOCIFCREATE2 ?
 			    ifr_data_get_ptr(ifr) : NULL);
 		goto out_noref;
+	case SIOCGIFINSTANCE:
+	case SIOCIFDESTROYINSTANCE:
+	{
+		struct if_instance_req *req = (struct if_instance_req *)data;
+		uint64_t instance;
+		uint8_t bootid[16];
+
+		error = priv_check(td, PRIV_NET_IFDESTROY);
+		if (error != 0)
+			goto out_noref;
+		if (req->ifir_name[0] == '\0' ||
+		    strnlen(req->ifir_name, IFNAMSIZ) == IFNAMSIZ) {
+			error = EINVAL;
+			goto out_noref;
+		}
+		error = if_instance_bootid_error(kern_get_bootid(bootid));
+		if (error != 0)
+			goto out_noref;
+		if (cmd == SIOCIFDESTROYINSTANCE &&
+		    memcmp(bootid, req->ifir_bootid, sizeof(bootid)) != 0) {
+			error = ESTALE;
+			goto out_noref;
+		}
+		if (cmd == SIOCGIFINSTANCE)
+			memcpy(req->ifir_bootid, bootid, sizeof(bootid));
+		if (cmd == SIOCIFDESTROYINSTANCE) {
+			instance = ((uint64_t)req->ifir_instance_hi << 32) |
+			    req->ifir_instance_lo;
+			if (instance == 0)
+				error = EINVAL;
+			else
+				error = if_clone_destroy_instance(req->ifir_name, instance);
+		} else {
+			ifp = ifunit_ref(req->ifir_name);
+			if (ifp == NULL) {
+				error = ENXIO;
+			} else if (ifp->if_instance == 0) {
+				error = EOVERFLOW;
+				if_rele(ifp);
+			} else {
+				instance = ifp->if_instance;
+				req->ifir_instance_hi = instance >> 32;
+				req->ifir_instance_lo = (uint32_t)instance;
+				if_rele(ifp);
+				error = 0;
+			}
+		}
+		goto out_noref;
+	}
 	case SIOCIFDESTROY:
 		error = priv_check(td, PRIV_NET_IFDESTROY);
 

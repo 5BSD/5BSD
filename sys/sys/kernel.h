@@ -47,6 +47,8 @@
 #include <sys/linker_set.h>
 
 #ifdef _KERNEL
+int kern_get_bootid(unsigned char out[16]);
+
 
 /* for intrhook and sysinit linked list below */
 #include <sys/queue.h>

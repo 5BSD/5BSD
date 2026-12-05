@@ -126,6 +126,9 @@
 
 #define	SIOCIFCREATE	_IOWR('i', 122, struct ifreq)	/* create clone if */
 #define	SIOCIFCREATE2	_IOWR('i', 124, struct ifreq)	/* create clone if */
+/* Conditional destruction by immutable per-boot interface identity. */
+#define SIOCGIFINSTANCE _IOWR('i', 200, struct if_instance_req)
+#define SIOCIFDESTROYINSTANCE _IOW('i', 201, struct if_instance_req)
 #define	SIOCIFDESTROY	 _IOW('i', 121, struct ifreq)	/* destroy clone if */
 #define	SIOCIFGCLONERS	_IOWR('i', 120, struct if_clonereq) /* get cloners */
 
