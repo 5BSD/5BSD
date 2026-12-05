@@ -693,8 +693,8 @@ eg_reaper(void)
 }
 
 static void
-eg_target_start(struct eg_target *t, const char *path, char *const argv[],
-    eg_pre_fn pre, void *arg)
+eg_target_start_how(struct eg_target *t, const char *path, int fd,
+    char *const argv[], eg_pre_fn pre, void *arg)
 {
 	int go[2], err[2], out[2], pidp[2], e;
 	pid_t mid, pid;
@@ -727,7 +727,10 @@ eg_target_start(struct eg_target *t, const char *path, char *const argv[],
 		(void)close(go[0]);
 		if (pre != NULL)
 			pre(arg);
-		execve(path, argv, environ);
+		if (fd != -1)
+			fexecve(fd, argv, environ);
+		else
+			execve(path, argv, environ);
 		e = errno;
 		(void)write(err[1], &e, sizeof(e));
 		_exit(126);
@@ -743,6 +746,23 @@ eg_target_start(struct eg_target *t, const char *path, char *const argv[],
 	t->go = go[1];
 	t->err = err[0];
 	t->out = out[0];
+}
+
+static void
+eg_target_start(struct eg_target *t, const char *path, char *const argv[],
+    eg_pre_fn pre, void *arg)
+{
+
+	eg_target_start_how(t, path, -1, argv, pre, arg);
+}
+
+/* As eg_target_start, the target running fexecve(2) of fd. */
+static void
+eg_target_start_fd(struct eg_target *t, int fd, char *const argv[],
+    eg_pre_fn pre, void *arg)
+{
+
+	eg_target_start_how(t, NULL, fd, argv, pre, arg);
 }
 
 static void
@@ -876,11 +896,69 @@ eg_recv_fd(int sock, void *data, size_t len)
 }
 
 /*
+ * A descriptor handed to a Broker ('x'): the path the test names, as the
+ * Broker would try to open it itself, then the descriptor.
+ */
+struct eg_probe_req {
+	char		path[PATH_MAX];
+};
+
+struct eg_probe_res {
+	int		got_fd;		/* a descriptor came with the request */
+	int		read_errno;	/* pread(2) of its first bytes */
+	ssize_t		nread;
+	char		magic[4];
+	int		open_errno;	/* open(2) of the path, by the Broker */
+};
+
+/* In the Broker: the 'x' request, answered on sock. */
+static void
+eg_broker_probe(int sock)
+{
+	char cbuf[CMSG_SPACE(sizeof(int))];
+	struct eg_probe_req req;
+	struct eg_probe_res res;
+	struct cmsghdr *cm;
+	struct msghdr mh;
+	struct iovec iov;
+	int fd, pfd;
+
+	memset(&mh, 0, sizeof(mh));
+	memset(&res, 0, sizeof(res));
+	iov.iov_base = &req;
+	iov.iov_len = sizeof(req);
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = cbuf;
+	mh.msg_controllen = sizeof(cbuf);
+	if (recvmsg(sock, &mh, MSG_WAITALL) != (ssize_t)sizeof(req))
+		_exit(122);
+	req.path[sizeof(req.path) - 1] = '\0';
+	fd = -1;
+	cm = CMSG_FIRSTHDR(&mh);
+	if (cm != NULL && cm->cmsg_type == SCM_RIGHTS)
+		memcpy(&fd, CMSG_DATA(cm), sizeof(int));
+	res.got_fd = fd != -1;
+	if (fd != -1) {
+		res.nread = pread(fd, res.magic, sizeof(res.magic), 0);
+		res.read_errno = res.nread == -1 ? errno : 0;
+		(void)close(fd);
+	}
+	pfd = open(req.path, O_RDONLY);
+	res.open_errno = pfd == -1 ? errno : 0;
+	if (pfd != -1)
+		(void)close(pfd);
+	(void)write(sock, &res, sizeof(res));
+}
+
+/*
  * The Broker's loop: RESOLVE answered PASS, those naming MARKER counted;
  * a command byte 'c' asks for the count, 's' forks a child that execs
  * ./image (E34c) and answers its pid, 'h' makes it keep the next
  * interpreter lookup (DQ_ROP_EXEC_INTERP) unanswered and write 'i' once
- * it has one, 'r' answers that one; EOF ends it.
+ * it has one, 'r' answers that one, 'j' and a jail id makes it enter that
+ * jail and answers the errno, 'x' takes a descriptor (eg_broker_probe);
+ * EOF ends it.
  */
 static void
 eg_broker_main(int sock)
@@ -894,7 +972,7 @@ eg_broker_main(int sock)
 	uint64_t marked, kept;
 	ssize_t n;
 	pid_t pid;
-	int q, tokenfd;
+	int jerr, jid, q, tokenfd;
 	bool keep;
 
 	q = dq_open();
@@ -939,6 +1017,14 @@ eg_broker_main(int sock)
 			} else if (cmd == 'r' && kept != 0) {
 				(void)dq_reply_resolve_pass(q, kept);
 				kept = 0;
+			} else if (cmd == 'j') {
+				if (dqt_read_full(sock, &jid, sizeof(jid)) !=
+				    (ssize_t)sizeof(jid))
+					_exit(122);
+				jerr = jail_attach(jid) == 0 ? 0 : errno;
+				(void)write(sock, &jerr, sizeof(jerr));
+			} else if (cmd == 'x') {
+				eg_broker_probe(sock);
 			}
 			continue;
 		}
@@ -1009,6 +1095,39 @@ eg_broker_marked(struct eg_broker *b)
 	ATF_REQUIRE_EQ((ssize_t)sizeof(n), dqt_read_full(b->sock, &n,
 	    sizeof(n)));
 	return (n);
+}
+
+/* The Broker enters jail jid ('j'); its errno. */
+static int
+eg_broker_jail(struct eg_broker *b, int jid)
+{
+	int error;
+
+	ATF_REQUIRE_EQ(1, write(b->sock, "j", 1));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(jid), write(b->sock, &jid,
+	    sizeof(jid)));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(error), dqt_read_full(b->sock, &error,
+	    sizeof(error)));
+	return (error);
+}
+
+/*
+ * Hand the Broker fd ('x', fd -1 for none); it reads the descriptor and
+ * tries to open path itself.
+ */
+static void
+eg_broker_probe_fd(struct eg_broker *b, int fd, const char *path,
+    struct eg_probe_res *res)
+{
+	struct eg_probe_req req;
+
+	memset(&req, 0, sizeof(req));
+	ATF_REQUIRE(strlcpy(req.path, path, sizeof(req.path)) <
+	    sizeof(req.path));
+	ATF_REQUIRE_EQ(1, write(b->sock, "x", 1));
+	eg_send_fd(b->sock, fd, &req, sizeof(req));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(*res), dqt_read_full(b->sock, res,
+	    sizeof(*res)));
 }
 
 /* The Broker is gone, and with it its queue and its tokens' life. */
@@ -1983,6 +2102,236 @@ ATF_TC_BODY(exec_fd_script, tc)
 	eg_check_ran(&r, "script-ran");
 	eg_guard_stop(&g);
 	eg_broker_stop(&b);
+}
+
+/*
+ * A jailed Broker (dq-supervision-follows-responsibility.md 6.2, pin P20;
+ * issue 2026-12-05-execguard-exec-fd-hands-jailed-broker-out-of-root-file).
+ * A test-root Broker cannot mint inside a jail (PRIV_DRIVER), so it opens
+ * its queue and mints on the host and then enters jail J, rooted at
+ * ./jroot; the token's queue owner is then a jailed process.  Targets in
+ * J run fexecve(2) of a descriptor opened before they entered it, so the
+ * image may lie outside J's root.
+ */
+#define	EG_BJAIL	"dqeg_broker"
+
+struct eg_jail_fd {
+	int	jid;
+};
+
+static void
+pre_jail_only(void *arg)
+{
+	struct eg_jail_fd *j = arg;
+
+	if (jail_attach(j->jid) != 0)
+		_exit(124);
+}
+
+/*
+ * Hold the target's fexecve of fd in jail jid, ask EXEC_FD with SEND_ONCE
+ * for b's token and hand what came to b, which also tries to open path;
+ * then DENY the exec.  The EXEC_FD errno.
+ */
+static int
+eg_jailed_exec_fd(struct eg_guard *g, struct eg_broker *b, int jid, int fd,
+    const char *path, struct eg_probe_res *res)
+{
+	struct dq_exec_answer a;
+	struct eg_jail_fd j;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	int error, xfd;
+
+	j.jid = jid;
+	eg_target_start_fd(&t, fd, eg_argv, pre_jail_only, &j);
+	eg_guard_target(g, t.pid, EG_HOLD);
+	eg_target_go(&t);
+	eg_guard_wait_event(g, 1, &ev);
+	ATF_CHECK_EQ(jid, ev.ev.dxe_jid);
+	xfd = -1;
+	error = eg_exec_fd(g->q, ev.id, DQ_EXEC_FD_IMAGE |
+	    DQ_EXEC_FD_F_SEND_ONCE, b->tokenfd, &xfd);
+	eg_broker_probe_fd(b, error == 0 ? xfd : -1, path, res);
+	if (xfd != -1)
+		(void)close(xfd);
+	eg_answer_init(&a, DQ_EXEC_DENY);
+	a.dxa_errno = EACCES;
+	ATF_CHECK_EQ(0, eg_reply_answer(g->q, ev.id, &a));
+	/* (m) the target's fexecve returned, with the guard's errno. */
+	eg_target_finish(&t, &r);
+	ATF_CHECK_EQ_MSG(EACCES, r.exec_errno, "the target's fexecve: %s",
+	    strerror(r.exec_errno));
+	return (error);
+}
+
+static void
+eg_check_probe(const char *row, const struct eg_probe_res *res,
+    int open_errno)
+{
+
+	ATF_CHECK_MSG(res->got_fd, "%s: the Broker received no descriptor",
+	    row);
+	ATF_CHECK_EQ_MSG(4, res->nread, "%s: the Broker's pread: %s", row,
+	    strerror(res->read_errno));
+	ATF_CHECK_MSG(memcmp(res->magic, "\177ELF", 4) == 0,
+	    "%s: the Broker read no ELF header", row);
+	ATF_CHECK_EQ_MSG(open_errno, res->open_errno,
+	    "%s: the Broker's open of the file by name: %s", row,
+	    strerror(res->open_errno));
+}
+
+ATF_TC_WITH_CLEANUP(exec_fd_jailed_broker);
+ATF_TC_HEAD(exec_fd_jailed_broker, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "P20: a Broker whose queue owner is "
+	    "in jail J; a process in J runs fexecve(2) of a host file "
+	    "outside J's root; EXEC_FD with SEND_ONCE for that Broker's "
+	    "token gives a descriptor of the host file, which the Broker "
+	    "reads though it cannot open the file by name (the defect).  "
+	    "Controls: a file inside J's root for the jailed Broker, and the "
+	    "outside file for a Broker on the host, give a readable "
+	    "descriptor");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(exec_fd_jailed_broker, tc)
+{
+	struct eg_broker bh, bj;
+	struct eg_probe_res res;
+	struct eg_guard g;
+	char jroot[PATH_MAX], outside[PATH_MAX], wd[PATH_MAX];
+	int error, ifd, jid, ofd;
+
+	eg_require_knob_tier();
+	eg_image(tc);
+	ATF_REQUIRE_EQ(0, mkdir("jroot", 0755));
+	dqt_copy_helper(tc, HELPER, "jroot/image");
+	ATF_REQUIRE(realpath(".", wd) != NULL);
+	ATF_REQUIRE((size_t)snprintf(jroot, sizeof(jroot), "%s/jroot", wd) <
+	    sizeof(jroot));
+	ATF_REQUIRE((size_t)snprintf(outside, sizeof(outside), "%s/image",
+	    wd) < sizeof(outside));
+	ofd = open("image", O_RDONLY);
+	ATF_REQUIRE(ofd != -1);
+	ifd = open("jroot/image", O_RDONLY);
+	ATF_REQUIRE(ifd != -1);
+	jid = jail_setv(JAIL_CREATE, "name", EG_BJAIL, "path", jroot,
+	    "persist", NULL, NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	eg_broker_start(&bj);
+	eg_broker_start(&bh);
+	ATF_REQUIRE_EQ_MSG(0, eg_broker_jail(&bj, jid), "the Broker's "
+	    "jail_attach");
+	eg_guard_start(&g, 0);
+
+	/* The outside file, for the jailed Broker. */
+	error = eg_jailed_exec_fd(&g, &bj, jid, ofd, outside, &res);
+	ATF_CHECK_EQ_MSG(0, error, "jailed Broker, outside file: EXEC_FD %s",
+	    strerror(error));
+	eg_check_probe("jailed Broker, outside file", &res, ENOENT);
+
+	/* (+) a file inside J's root, which the Broker can open itself. */
+	error = eg_jailed_exec_fd(&g, &bj, jid, ifd, "/image", &res);
+	ATF_CHECK_EQ_MSG(0, error, "jailed Broker, inside file: EXEC_FD %s",
+	    strerror(error));
+	eg_check_probe("jailed Broker, inside file", &res, 0);
+
+	/* (+) the outside file, for a Broker on the host. */
+	error = eg_jailed_exec_fd(&g, &bh, jid, ofd, outside, &res);
+	ATF_CHECK_EQ_MSG(0, error, "host Broker, outside file: EXEC_FD %s",
+	    strerror(error));
+	eg_check_probe("host Broker, outside file", &res, 0);
+
+	eg_guard_stop(&g);
+	eg_broker_stop(&bh);
+	eg_broker_stop(&bj);
+	(void)close(ifd);
+	(void)close(ofd);
+	(void)jail_remove(jid);
+}
+ATF_TC_CLEANUP(exec_fd_jailed_broker, tc)
+{
+	int jid;
+
+	jid = jail_getid(EG_BJAIL);
+	if (jid > 0)
+		(void)jail_remove(jid);
+}
+
+/*
+ * BIND by a jailed caller (dq-supervision-follows-responsibility.md X-D8
+ * L-5, pin P21).  /dev/dq cannot be opened in a jail, so the owner opens
+ * its queue on the host and then enters the jail.
+ */
+#define	EG_GJAIL	"dqeg_guard"
+
+struct eg_jailed_bind {
+	int	mint_host;	/* MINT on the host, before the jail */
+	int	mint_jailed;	/* MINT in the jail */
+	int	bind_jailed;	/* BIND in the jail */
+	int	attach;		/* jail_attach */
+};
+
+ATF_TC_WITH_CLEANUP(bind_jailed);
+ATF_TC_HEAD(bind_jailed, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "P21: a test-root queue owner that "
+	    "opened its queue on the host and entered a jail cannot bind the "
+	    "guard queue (EPERM).  The case records which rule refuses: "
+	    "MINT, which has the same test-root rule and no jail test, is "
+	    "allowed on the host and EPERM in the jail");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bind_jailed, tc)
+{
+	struct eg_jailed_bind res;
+	int fd, jid, p[2], q, status;
+	pid_t pid;
+
+	eg_require_knob_tier();
+	jid = jail_setv(JAIL_CREATE, "name", EG_GJAIL, "path", "/",
+	    "persist", NULL, NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		memset(&res, 0, sizeof(res));
+		q = dq_open();
+		if (q == -1)
+			_exit(2);
+		res.mint_host = eg_mint(q, &fd, NULL, NULL);
+		res.attach = jail_attach(jid) == 0 ? 0 : errno;
+		res.mint_jailed = eg_mint(q, &fd, NULL, NULL);
+		res.bind_jailed = eg_bind(q, 0);
+		(void)write(p[1], &res, sizeof(res));
+		_exit(0);
+	}
+	(void)close(p[1]);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(res), dqt_read_full(p[0], &res,
+	    sizeof(res)));
+	(void)close(p[0]);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	dqt_require_exit0(status, "the jailed owner");
+	ATF_REQUIRE_EQ_MSG(0, res.attach, "jail_attach: %s",
+	    strerror(res.attach));
+	ATF_CHECK_EQ_MSG(0, res.mint_host, "MINT on the host: %s",
+	    strerror(res.mint_host));
+	ATF_CHECK_EQ_MSG(EPERM, res.mint_jailed, "MINT in the jail: %s",
+	    strerror(res.mint_jailed));
+	ATF_CHECK_EQ_MSG(EPERM, res.bind_jailed, "BIND in the jail: %s",
+	    strerror(res.bind_jailed));
+	ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.bound"));
+	(void)jail_remove(jid);
+}
+ATF_TC_CLEANUP(bind_jailed, tc)
+{
+	int jid;
+
+	jid = jail_getid(EG_GJAIL);
+	if (jid > 0)
+		(void)jail_remove(jid);
 }
 
 ATF_TC_WITH_CLEANUP(silent_guard_fails_open);
@@ -4095,6 +4444,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, offer_check);
 	ATF_TP_ADD_TC(tp, exec_fd);
 	ATF_TP_ADD_TC(tp, exec_fd_script);
+	ATF_TP_ADD_TC(tp, exec_fd_jailed_broker);
+	ATF_TP_ADD_TC(tp, bind_jailed);
 	ATF_TP_ADD_TC(tp, silent_guard_fails_open);
 	ATF_TP_ADD_TC(tp, guard_death_releases);
 	ATF_TP_ADD_TC(tp, guard_child_exempt);

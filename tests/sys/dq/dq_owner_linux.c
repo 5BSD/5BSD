@@ -15,6 +15,11 @@
  * Mode 1: it opens a queue itself, makes a process that shares its
  * descriptor table (clone with CLONE_FILES), and both call
  * unshare(CLONE_FILES); the sharer also reads the queue.
+ * Mode 2: it opens a queue itself, makes a process that shares its
+ * working-directory state and not its table (clone with CLONE_FS), calls
+ * unshare(CLONE_FS), then reads the queue without blocking.
+ * Mode 3: as mode 2 without the sharer, so the state it unshares is used
+ * by no other process.
  */
 
 #include "dq_linux.h"
@@ -23,6 +28,7 @@
 
 #define	LINUX_O_RDWR		2
 #define	LINUX_FIONBIO		0x5421
+#define	LINUX_CLONE_FS		0x200
 #define	LINUX_CLONE_FILES	0x400
 #define	LINUX_SIGCHLD		17
 
@@ -69,6 +75,47 @@ unshare_rows(long *r)
 	(void)linux_syscall(LINUX_SYS_wait4, child, 0, 0, 0, 0, 0);
 }
 
+/*
+ * Modes 2 and 3: r[3] the queue, r[4] the sharer (0 without one), r[7]
+ * unshare(CLONE_FS), r[8] FIONBIO and r[9] the read of the queue after it:
+ * -EAGAIN while the queue lives, -ENXIO once it has died.
+ */
+static void
+unshare_fs_rows(long *r, int shared)
+{
+	static char buf[4096];
+	long child, q;
+	int on, p2[2];
+	char b;
+
+	on = 1;
+	q = SC3(LINUX_SYS_open, "/dev/dq", LINUX_O_RDWR, 0);
+	r[3] = q;
+	if (q < 0 || SC1(LINUX_SYS_pipe, p2) != 0)
+		return;
+	child = 0;
+	if (shared) {
+		/* No CLONE_VM: the child runs on its copy of this stack. */
+		child = SC3(LINUX_SYS_clone, LINUX_CLONE_FS | LINUX_SIGCHLD,
+		    0, 0);
+		if (child == 0) {
+			/* Keep the shared state until the owner is done. */
+			(void)SC3(LINUX_SYS_read, p2[0], &b, 1);
+			(void)SC1(LINUX_SYS_exit_group, 0);
+		}
+		r[4] = child;
+		if (child < 0)
+			return;
+	}
+	r[7] = SC1(LINUX_SYS_unshare, LINUX_CLONE_FS);
+	r[8] = SC3(LINUX_SYS_ioctl, q, LINUX_FIONBIO, &on);
+	r[9] = SC3(LINUX_SYS_read, q, buf, sizeof(buf));
+	if (child > 0) {
+		(void)SC3(LINUX_SYS_write, p2[1], "x", 1);
+		(void)linux_syscall(LINUX_SYS_wait4, child, 0, 0, 0, 0, 0);
+	}
+}
+
 __attribute__((force_align_arg_pointer)) void
 _start(void)
 {
@@ -83,8 +130,10 @@ _start(void)
 		r[0] = SC3(LINUX_SYS_pidfd_open, in[1], 0, 0);
 		r[1] = SC3(LINUX_SYS_pidfd_getfd, r[0], in[2], 0);
 		r[2] = SC3(LINUX_SYS_pidfd_getfd, r[0], in[3], 0);
-	} else
+	} else if (in[0] == 1)
 		unshare_rows(r);
+	else
+		unshare_fs_rows(r, in[0] == 2);
 	(void)SC3(LINUX_SYS_write, 1, r, sizeof(r));
 	(void)SC1(LINUX_SYS_exit_group, 0);
 	for (;;)

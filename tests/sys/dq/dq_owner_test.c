@@ -2405,6 +2405,73 @@ ATF_TC_BODY(linux_unshare_files, tc)
 	    lr[9]);
 }
 
+/*
+ * A queue owner that leaves a working-directory state it shares
+ * (dq-supervision-follows-responsibility.md 6.2a, pin P19).  Only the
+ * Linux ABI shares that state without the descriptor table (clone with
+ * CLONE_FS, FR2_SHARE_PATHS): a native rfork(RFPROC) without RFFDG shares
+ * both, and leaving that table already ends the queue
+ * (owner_leaves_shared_table).
+ */
+ATF_TC(linux_unshare_fs_shared);
+ATF_TC_HEAD(linux_unshare_fs_shared, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "P19: a Linux queue owner that "
+	    "shares its working-directory state and not its table (clone "
+	    "with CLONE_FS) calls unshare(CLONE_FS): the call succeeds and "
+	    "the queue lives on (its read is EAGAIN)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.arch", "amd64");
+}
+ATF_TC_BODY(linux_unshare_fs_shared, tc)
+{
+	long lr[LX_NRES];
+
+	dqt_require_test_access();
+	memset(lr, 0x55, sizeof(lr));
+	run_owner_linux(tc, 2, 0, 0, 0, lr);
+	ATF_REQUIRE_MSG(lr[3] >= 0, "open: %ld", lr[3]);
+	ATF_REQUIRE_MSG(lr[4] > 0, "clone: %ld", lr[4]);
+	ATF_CHECK_EQ_MSG(0, lr[7], "the owner's unshare(CLONE_FS): %ld",
+	    lr[7]);
+	ATF_CHECK_EQ_MSG(0, lr[8], "the owner's FIONBIO: %ld", lr[8]);
+	ATF_CHECK_EQ_MSG(-LINUX_EAGAIN, lr[9], "the owner's read: %ld",
+	    lr[9]);
+}
+
+ATF_TC(unshare_pwd_alone_keeps_queue);
+ATF_TC_HEAD(unshare_pwd_alone_keeps_queue, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "P19's control: a queue owner whose "
+	    "working-directory state no other process uses calls "
+	    "rfork(RFFDG) without RFPROC, and a Linux owner "
+	    "unshare(CLONE_FS): nothing is shared, so nothing is left, and "
+	    "the queue lives on");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.arch", "amd64");
+}
+ATF_TC_BODY(unshare_pwd_alone_keeps_queue, tc)
+{
+	struct dq_stats st;
+	long lr[LX_NRES];
+	int q;
+
+	q = dqt_open_queue();
+	ATF_REQUIRE_EQ(0, dq_get_stats(q, &st));
+	ATF_REQUIRE_EQ_MSG(0, rfork(RFFDG), "rfork(RFFDG): %s",
+	    strerror(errno));
+	ATF_CHECK_EQ_MSG(0, dq_get_stats(q, &st) == 0 ? 0 : errno,
+	    "the queue after rfork(RFFDG): %s", strerror(errno));
+	(void)close(q);
+
+	memset(lr, 0x55, sizeof(lr));
+	run_owner_linux(tc, 3, 0, 0, 0, lr);
+	ATF_REQUIRE_MSG(lr[3] >= 0, "open: %ld", lr[3]);
+	ATF_CHECK_EQ_MSG(0, lr[7], "unshare(CLONE_FS): %ld", lr[7]);
+	ATF_CHECK_EQ_MSG(0, lr[8], "FIONBIO: %ld", lr[8]);
+	ATF_CHECK_EQ_MSG(-LINUX_EAGAIN, lr[9], "the read: %ld", lr[9]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2424,5 +2491,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, inspect_vs_close);
 	ATF_TP_ADD_TC(tp, linux_pidfd_getfd_refused);
 	ATF_TP_ADD_TC(tp, linux_unshare_files);
+	ATF_TP_ADD_TC(tp, linux_unshare_fs_shared);
+	ATF_TP_ADD_TC(tp, unshare_pwd_alone_keeps_queue);
 	return (atf_no_error());
 }
