@@ -862,7 +862,7 @@ controller binds the jail with
 and after the binding every process that comes to be in the jail is
 attached to that controller.
 The value is fixed at creation and is forced to 1 in every jail created
-beneath a supervised jail; an explicit 0 there is refused with
+beneath a supervised or a bound jail; an explicit 0 there is refused with
 .Er EPERM .
 .It Va dq.state
 Read-only: 0 when the jail is neither supervised nor bound, 1 when it is

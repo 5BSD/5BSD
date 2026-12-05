@@ -5646,7 +5646,7 @@ fail, and a jail created that way without
 .Va persist
 is removed by the failure.
 The parameter is set at creation only and never changes; every jail
-created beneath a supervised jail is supervised (an explicit
+created beneath a supervised or a bound jail is supervised (an explicit
 .Ql dq.supervised=0
 there is
 .Er EPERM ) .
@@ -5737,6 +5737,8 @@ and it ends with
 when the jail itself dies.
 .Va kern.dq.jail.waiters
 counts the binds waiting.
+A waiting bind holds the queue's file, so closing the queue in another
+thread does not end it; a signal does.
 .Pp
 .Va djb_rootfd ,
 -1 or a served directory of this queue, becomes every entrant's served
@@ -6725,15 +6727,26 @@ entrants attached;
 .Va refused_owner , refused_shared ,
 entries refused for E1 to E6;
 .Va child_refused ,
-jails refused beneath a dead or served-root binding;
+jail creations refused beneath a served jail (a dead or served-root
+binding, or a
+.Dv DQ_JAIL_CHILD
+that did not fit:
+.Er EPERM , EAGAIN ) ;
 .Va wait_releases ,
 jail user-reference releases seen while a bind waited, and
 .Va wait_wakeups ,
 the waiting binds those releases woke (only those whose jail contains
 the released one);
-and the gauge
+and the gauges
 .Va waiters ,
-binds waiting for an empty jail.
+binds waiting for an empty jail, and
+.Va records ,
+jail records held by prisons.
+They exist when the kernel is built with
+.Cd "device dq" ;
+with the
+.Nm
+module the jail rules apply but these sysctls are not exported.
 .It Va exec_args_max
 Bytes of argument and environment strings an exec decision carries
 (16384), at most what

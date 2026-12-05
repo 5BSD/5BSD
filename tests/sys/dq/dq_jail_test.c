@@ -261,6 +261,21 @@ jt_update_int(int jid, const char *param, int value)
 	return (jail_set(iov, 4, JAIL_UPDATE));
 }
 
+/* A kern.dq.jail gauge (u_int). */
+static u_int
+jt_gauge(const char *name)
+{
+	char full[128];
+	u_int v;
+	size_t len;
+
+	snprintf(full, sizeof(full), "kern.dq.jail.%s", name);
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname(full, &v, &len, NULL, 0) == 0, "%s: %s",
+	    full, strerror(errno));
+	return (v);
+}
+
 static uint64_t
 jt_counter(const char *name)
 {
@@ -797,7 +812,11 @@ ATF_TC_BODY(jtb_bind_checks, tc)
 	    "(status %#x)", status);
 	ATF_CHECK_EQ(EPERM, jt_bind(c.q, ujd, -1, 0, NULL, NULL));
 
-	/* B6: a removed jail, kept by its descriptor. */
+	/*
+	 * B4's dead-jail arm (ENOENT from jaildesc_find): jail_remove detaches
+	 * the jail's descriptors (jaildesc_prison_cleanup), so the bind never
+	 * reaches B6, which only a race can reach (design 10, not verified).
+	 */
 	dead = jt_create("dqjt_bdead", JAIL_GET_DESC, &deadjd, NULL);
 	ATF_REQUIRE_EQ(0, jail_remove(dead));
 	ATF_CHECK_EQ(ENOENT, jt_bind(c.q, deadjd, -1, 0, NULL, NULL));
@@ -1067,10 +1086,9 @@ child_rfork_enter(void *arg, void *result)
 		r->enter = WEXITSTATUS(status);
 }
 
-JT_TC(jte2_refusals, "JT-E2..E7: entry refused with EPERM for a dead "
-    "binding (E2), another queue (E3), an attached mover with a served "
-    "start (E4), a queue owner (E5), a shared table (E6), an open "
-    "directory (E7); each counted")
+JT_TC(jte2_refusals, "JT-E2, E3, E5-E7: entry refused with EPERM for a "
+    "dead binding (E2), another queue (E3), a queue owner (E5), a shared "
+    "table (E6), an open directory (E7); each counted (E4: jte4, jte11)")
 ATF_TC_BODY(jte2_refusals, tc)
 {
 	struct bound b;
@@ -1132,8 +1150,9 @@ ATF_TC_BODY(jte2_refusals, tc)
  * jail, or into another queue's jail it is EPERM.
  */
 JT_TC(jte11_movers, "JT-E11: I5j: an attached process moves down into a "
-    "jail bound to its queue (record kept); sideways (jail_attach_jd) is "
-    "E4, an unbound jail I5, another queue's jail E3")
+    "jail bound to its queue (record kept, ENTER posted); sideways and "
+    "upward (jail_attach_jd) are E4, an unbound jail I5, another queue's "
+    "jail E3")
 ATF_TC_BODY(jte11_movers, tc)
 {
 	struct jt_int max[] = { { "children.max", 1 }, { NULL, 0 } };
@@ -1385,6 +1404,61 @@ ATF_TC_BODY(jte10_served_root, tc)
 	dqt_tree_stop(&s);
 }
 
+/*
+ * JT-E4 (I5j, 3.8): an attached mover is refused (E4) when its record has
+ * a served root, and when the target binding has a served root.
+ */
+struct e4_arg {
+	int	jid;
+};
+
+static void
+tree_child_enter(void *arg, void *out)
+{
+	struct e4_arg *a = arg;
+	int *err = out;
+
+	*err = JT_ERR(jail_attach(a->jid));
+}
+
+JT_TC(jte4_served_movers, "JT-E4: an attached process is refused (E4) "
+    "entering a jail bound to its queue when its record has a served root, "
+    "and when the binding has a served root")
+ATF_TC_BODY(jte4_served_movers, tc)
+{
+	struct dqt_tree s;
+	struct e4_arg a;
+	uint64_t before;
+	int err, jd, jid, rjd, rjid, status;
+
+	dqt_require_plane();
+	dqt_tree_make("tree");
+	dqt_tree_start(&s, "tree", 0);
+	jid = jt_create("dqjt_e4", JAIL_GET_DESC, &jd, NULL);
+	ATF_REQUIRE_EQ(0, jt_bind(s.q, jd, -1, 0, NULL, NULL));
+	rjid = jt_create("dqjt_e4r", JAIL_GET_DESC, &rjd, NULL);
+	ATF_REQUIRE_EQ(0, jt_bind(s.q, rjd, s.sroot, 0, NULL, NULL));
+	before = jt_counter("refused_move");
+
+	/* The mover's record has a served root and cwd. */
+	a.jid = jid;
+	err = -1;
+	status = dqt_tree_child(&s, s.sroot, -1, tree_child_enter, &a, &err,
+	    sizeof(err));
+	dqt_require_exit0(status, "served-root mover");
+	ATF_CHECK_EQ(EPERM, err);
+
+	/* No served start of its own, into the served-root binding. */
+	a.jid = rjid;
+	err = -1;
+	status = dqt_tree_child(&s, -1, -1, tree_child_enter, &a, &err,
+	    sizeof(err));
+	dqt_require_exit0(status, "mover into a served root");
+	ATF_CHECK_EQ(EPERM, err);
+	ATF_CHECK_EQ(before + 2, jt_counter("refused_move"));
+	dqt_tree_stop(&s);
+}
+
 /* JT-E12: forks inside a bound jail are all attached. */
 #define	E12_FORKS	100
 
@@ -1444,6 +1518,7 @@ JT_TC(jtd_death_takeover, "JT-D1, D2: the controller's death kills no "
     "a second controller binds only once the jail is empty")
 ATF_TC_BODY(jtd_death_takeover, tc)
 {
+	u_int records;
 	struct jt_int max[] = { { "children.max", 1 }, { NULL, 0 } };
 	struct bound b;
 	struct dqt_ctl c2;
@@ -1454,6 +1529,7 @@ ATF_TC_BODY(jtd_death_takeover, tc)
 	pid_t pid;
 
 	dqt_require_plane();
+	records = jt_gauge("records");
 	bound_init(&b, "dqjt_d", 0, max);
 	h.jid = b.jid;
 	pid = jt_holder(&h, &pd);
@@ -1483,8 +1559,11 @@ ATF_TC_BODY(jtd_death_takeover, tc)
 	    "the take-over posted nothing to the new controller");
 	dqt_fini(&c2);
 	dqt_fini(&b.c);
-	/* jail_remove works on an orphaned jail. */
+	/* jail_remove works on an orphaned jail; its records go with it. */
+	ATF_REQUIRE_EQ(0, close(b.jd));
 	ATF_CHECK_EQ(0, jail_remove(b.jid));
+	ATF_CHECK_MSG(jt_gauge("records") <= records, "jail records leaked: "
+	    "%u, baseline %u", jt_gauge("records"), records);
 }
 
 /*
@@ -1743,43 +1822,62 @@ ATF_TC_BODY(jtw6_churn, tc)
 #define	L1_ROUNDS	100
 
 JT_TC(jtl1_parallel, "JT-L1: binds, entries, child creations and "
-    "removals in parallel (scaled), for the guest's WITNESS check")
+    "removals in parallel (scaled): every bind is 0 or EBUSY, at least one "
+    "succeeds, entrants after a bind are attached, and the jail records "
+    "return to their baseline")
 ATF_TC_BODY(jtl1_parallel, tc)
 {
 	struct jt_int max[] = { { "children.max", 4 }, { NULL, 0 } };
 	struct dqt_ctl c;
 	struct ent_arg a;
+	struct ent_res r[4];
 	struct dqt_child kids[4];
 	char name[64];
-	int i, jd, jid, k;
+	u_int records;
+	int bound, err, i, jd, jid, k;
 
 	dqt_require_plane();
+	records = jt_gauge("records");
+	bound = 0;
 	for (i = 0; i < L1_ROUNDS; i++) {
 		snprintf(name, sizeof(name), "dqjt_l1_%d", i);
 		jid = jt_create(name, JAIL_GET_DESC, &jd, max);
 		dqt_init(&c);
 		ent_init(&a, jid);
+		/* Entrants before the bind race it; those after follow it. */
 		for (k = 0; k < 2; k++)
 			dqt_spawn(&kids[k], child_enter, &a);
-		(void)jt_bind(c.q, jd, -1, 0, NULL, NULL);
+		err = jt_bind(c.q, jd, -1, 0, NULL, NULL);
+		ATF_CHECK_MSG(err == 0 || err == EBUSY, "round %d: bind %d", i,
+		    err);
 		for (k = 2; k < 4; k++)
 			dqt_spawn(&kids[k], child_enter, &a);
-		for (k = 0; k < 4; k++) {
-			struct ent_res r;
-
-			(void)dqt_wait(&kids[k], &r, sizeof(r));
+		memset(r, 0, sizeof(r));
+		for (k = 0; k < 4; k++)
+			dqt_collect(&kids[k], &r[k], sizeof(r[k]));
+		if (err == 0) {
+			bound++;
+			for (k = 2; k < 4; k++) {
+				ATF_CHECK_EQ(0, r[k].enter);
+				ATF_CHECK_MSG(jt_resolves_of(&c, r[k].pid) > 0,
+				    "round %d: an entrant after the bind is "
+				    "not attached", i);
+			}
 		}
 		snprintf(name, sizeof(name), "dqjt_l1_%d.c", i);
-		(void)jt_set(name, JAIL_CREATE, NULL, NULL, NULL, 0);
-		(void)jail_remove(jid);
-		(void)close(jd);
+		ATF_CHECK(jt_set(name, JAIL_CREATE, NULL, NULL, NULL, 0) > 0);
+		/* The descriptor first, so the removal frees the jails. */
+		ATF_REQUIRE_EQ(0, close(jd));
+		ATF_CHECK_EQ(0, jail_remove(jid));
 		dqt_fini(&c);
 	}
+	ATF_CHECK_MSG(bound > 0, "no bind succeeded in %d rounds", L1_ROUNDS);
 	/*
-	 * The verdict is the guest's WITNESS check; a jail's last reference
-	 * goes from a task (prison_free), so "none left dying" is not
-	 * asserted here without a wait for it.
+	 * No record outlives its jail.  At most the baseline: an earlier
+	 * case's jail may be freed (from a task) meanwhile.
 	 */
+	ATF_CHECK_MSG(jt_gauge("records") <= records, "jail records leaked: "
+	    "%u, baseline %u", jt_gauge("records"), records);
 }
 
 /* ---------------------------------------------------------------- JS3 --- */
@@ -2007,12 +2105,14 @@ JT_TC(jtr6_failed_creation, "JT-R3, R6: a child jail creation failing in "
     "another serial")
 ATF_TC_BODY(jtr6_failed_creation, tc)
 {
+	u_int records;
 	struct jt_int max[] = { { "children.max", 2 }, { NULL, 0 } };
 	struct dqt_jail_seen f, g, gone;
 	struct bound b;
 	int err, fi, gi, gjid, goi;
 
 	dqt_require_plane();
+	records = jt_gauge("records");
 	bound_init(&b, "dqjt_r6", 0, max);
 	jt_made("dqjt_r6.f");
 	err = 0;
@@ -2044,6 +2144,12 @@ ATF_TC_BODY(jtr6_failed_creation, tc)
 	ATF_CHECK_EQ(f.jid, gone.jid);
 	ATF_CHECK_EQ(1, jt_jrec_count(&b.c, DQ_JAIL_GONE, f.serial));
 	ATF_CHECK_EQ(0, jt_jrec_count(&b.c, DQ_JAIL_GONE, g.serial));
+	/* The failed jail's record went with it; the others go now. */
+	ATF_CHECK_EQ(0, jail_remove(gjid));
+	ATF_REQUIRE_EQ(0, close(b.jd));
+	ATF_CHECK_EQ(0, jail_remove(b.jid));
+	ATF_CHECK_MSG(jt_gauge("records") <= records, "jail records leaked: "
+	    "%u, baseline %u", jt_gauge("records"), records);
 	dqt_fini(&b.c);
 }
 
@@ -2336,6 +2442,82 @@ ATF_TC_BODY(jtr7_bind_announces, tc)
 	dqt_fini(&c);
 }
 
+/*
+ * JT-E11b (I5j, 3.8): the rows jte11 lacks.  A mover attached to Q into a
+ * jail bound to Q' is E3; a process in a child jail moving up into its
+ * parent (both bound to Q) is E4.  The mover from the host keeps its
+ * record (its lookups still post) and is announced by ENTER.
+ */
+struct e11b_res {
+	pid_t	pid;
+	int	in, up;
+};
+
+static void
+child_up(void *arg, void *result)
+{
+	int *ids = arg;		/* [0] child jid, [1] parent jail descriptor */
+	struct e11b_res *r = result;
+
+	r->pid = getpid();
+	r->in = JT_ERR(jail_attach(ids[0]));
+	r->up = JT_ERR(jail_attach_jd(ids[1]));
+}
+
+JT_TC(jte11b_movers_more, "JT-E11b: I5j: a mover into another queue's "
+    "jail is E3, a move up into the parent jail is E4; a mover from the "
+    "host keeps its record and gets an ENTER")
+ATF_TC_BODY(jte11b_movers_more, tc)
+{
+	struct jt_int max[] = { { "children.max", 1 }, { NULL, 0 } };
+	struct bound b;
+	struct dqt_ctl c2;
+	struct ent_arg a;
+	struct ent_res r;
+	struct e11b_res u;
+	uint64_t before;
+	int cjid, ids[2], qjd, qjid;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_e11m", 0, max);
+	cjid = jt_create("dqjt_e11m.c", 0, NULL, NULL);
+	dqt_init(&c2);
+	qjid = jt_create("dqjt_e11q", JAIL_GET_DESC, &qjd, NULL);
+	ATF_REQUIRE_EQ(0, jt_bind(c2.q, qjd, -1, 0, NULL, NULL));
+
+	/* Attached to Q, into Q2's jail: E3. */
+	before = jt_counter("refused_other");
+	ent_init(&a, qjid);
+	memset(&r, 0, sizeof(r));
+	dqt_attach_run(&b.c, child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.enter);
+	ATF_CHECK_EQ(before + 1, jt_counter("refused_other"));
+
+	/* From the host into J: kept, attached, announced by ENTER. */
+	ent_init(&a, b.jid);
+	memset(&r, 0, sizeof(r));
+	dqt_attach_run(&b.c, child_enter, &a, &r, sizeof(r));
+	ATF_CHECK_EQ(0, r.enter);
+	ATF_CHECK_EQ(0, r.open);
+	ATF_CHECK_MSG(jt_resolves_of(&b.c, r.pid) > 0, "the mover's lookups "
+	    "were not posted after the move");
+	jt_jrec_wait(&b.c, DQ_JAIL_ENTER, b.serial, b.jid);
+	ATF_CHECK_EQ(r.pid, jt_jrec_at(&b.c, jt_jrec(&b.c, DQ_JAIL_ENTER,
+	    b.serial, b.jid)).pid);
+
+	/* In the child jail (an entrant there), up into its parent: E4. */
+	before = jt_counter("refused_move");
+	ids[0] = cjid;
+	ids[1] = b.jd;
+	memset(&u, 0, sizeof(u));
+	dqt_run_child(child_up, ids, &u, sizeof(u));
+	ATF_CHECK_EQ(0, u.in);
+	ATF_CHECK_EQ(EPERM, u.up);
+	ATF_CHECK_EQ(before + 1, jt_counter("refused_move"));
+	dqt_fini(&c2);
+	dqt_fini(&b.c);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2355,6 +2537,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jte9_descriptors_kept);
 	ATF_TP_ADD_TC(tp, jte10_served_root);
 	ATF_TP_ADD_TC(tp, jte11_movers);
+	ATF_TP_ADD_TC(tp, jte11b_movers_more);
+	ATF_TP_ADD_TC(tp, jte4_served_movers);
 	ATF_TP_ADD_TC(tp, jte12_forks_attached);
 	ATF_TP_ADD_TC(tp, jte13_setid_jail);
 	ATF_TP_ADD_TC(tp, jtd_death_takeover);
