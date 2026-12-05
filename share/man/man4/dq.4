@@ -268,10 +268,29 @@ with
 .Dv RFFDG
 or
 .Dv RFCFDG
+.Pc
+or a working-directory state it shares
+.Po
+the Linux
+.Fn unshare CLONE_FS
+after a
+.Fn clone
+with
+.Dv CLONE_FS
 .Pc ,
 the queue dies at that point, whoever still holds its file, with the
 effects of
 .Sx Object lifecycle .
+The queue is pinned to the owner's descriptor table and working-directory
+state: it holds the owner's working-directory state, which follows the
+owner's
+.Xr chdir 2 ,
+.Xr chroot 2
+and
+.Xr jail_attach 2 ,
+until it dies.
+Leaving a state that no other process shares copies nothing and leaves
+the queue alive.
 A queue also dies when its last descriptor is closed.
 A dead queue answers
 .Er ENXIO
@@ -2091,7 +2110,8 @@ controller does) and then releases the
 and OFD locks before it returns, as the last close of a vnode does.
 When the queue dies
 .Po
-its owner exits, execs or leaves a shared descriptor table, or its last
+its owner exits, execs or leaves a shared descriptor table or
+working-directory state, or its last
 descriptor is closed, see
 .Sx The queue descriptor and its owner
 .Pc ,
@@ -6135,6 +6155,20 @@ are 0, and
 is 0 or
 .Dv DQ_EXECGUARD_F_PREPARE
 .Pq Er EINVAL otherwise .
+The caller must not be in a jail
+.Pq Er EPERM :
+the guard's events name files by their paths from the host's root, and
+no jailed process receives them.
+This is the first permission check, so it also refuses the test-kernel
+binding below.
+The queue may have been opened before the caller entered the jail;
+.Pa /dev/dq
+cannot be opened inside one.
+A bound or prepared guard cannot enter a jail either: its
+.Xr jail_attach 2
+is
+.Er EPERM
+until the binding ends.
 The caller must be excluded
 .Pq Xr cap_process 2 , BASE EXCLUSION
 and run the image of a launch grant
@@ -6531,6 +6565,34 @@ and a Broker's token in
 against the token queue's credential instead, and transferable once, so
 the guard can forward it to that Broker
 .Pq Er EINVAL without a token .
+The file must then also be one that Broker can reach: when the token
+queue's owner has a root other than the host's (it entered a jail or
+called
+.Xr chroot 2 ) ,
+the file's name is followed up to that root, and the request is
+.Er EPERM
+unless it reaches it.
+The rule fails closed.
+A file outside the root is refused, and so is a file whose name the name
+cache does not hold and its file system cannot give.
+So is a
+.Xr nullfs 4
+lower file: a jail rooted on a
+.Xr nullfs 4
+mount sees its files through the upper mount, which leads to its root,
+but a descriptor opened through the lower file system's own path leads to
+the host's root and is refused, although the file is visible in the jail.
+For the same reason a file reached through a different mount than the one
+the root lies on (for example a
+.Xr nullfs 4
+of a directory above the root) is refused.
+A file with several links is judged by the name the cache holds.
+A Broker whose root is the host's root (on the host, or in a jail whose
+path is
+.Pa / )
+is not checked.
+When the token's queue dies meanwhile the request is
+.Er ESRCH .
 The descriptor outlives the event.
 .Pp
 Required scopes, which fail closed while the guard is down, the base mute
@@ -7100,6 +7162,16 @@ requester can leave and the reply answer
 a requester woken with its reply, before it applies the reply's
 post-operation attributes.
 .El
+.Pp
+.Va debug.dq.fullpath_fail
+holds a count of the walks that decide whether a file is under a queue
+owner's root
+.Pq Dv DQ_IOC_EXEC_FD , Sx The exec guard :
+the next that many fail as a name the name cache does not hold would.
+.Va debug.dq.fullpath_under
+runs one such walk for a test: a write of a file descriptor and a root
+directory descriptor reads back the walk's error and, without one, the
+file's path from that root.
 .Pp
 .Va debug.dqres.fail_fhold
 holds a process ID instead: that process's next inheritance of its

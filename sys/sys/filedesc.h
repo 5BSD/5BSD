@@ -449,6 +449,10 @@ int	pwd_chroot_chdir(struct thread *td, struct vnode *vp,
 void	pwd_ensure_dirs(void);
 void	pwd_set_rootvnode(void);
 
+/* 5BSD: exported for dq(4) (kern_descrip.c, pdhold). */
+struct pwddesc *pdhold(struct proc *p);
+void	pdref(struct pwddesc *pdp);
+void	pddrop(struct pwddesc *pdp);
 struct pwd *pwd_hold_pwddesc(struct pwddesc *pdp);
 bool	pwd_hold_smr(struct pwd *pwd);
 struct pwd *pwd_hold_proc(struct proc *p);

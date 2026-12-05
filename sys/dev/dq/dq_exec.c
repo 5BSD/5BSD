@@ -5,12 +5,14 @@
  * DescriptorQueue: the exec guard (capability-broker-rules.md rev 3.1).
  *
  * The binding (4.3).  One queue at a time is the exec guard queue.  The
- * binder must own it, be unattached, share neither its descriptor table
- * nor its pwddesc, and be Core (P2_CAP_EXCLUDED) with p_execguard, which
- * an excluded exec whose authority carries CAP_AUTH_ROLE_EXECGUARD sets,
- * and its image must pass the Veriexec floor; on a test kernel with test
- * access (options DQ_TEST_OPEN, debug.dq.unverified_open=1) root may bind
- * instead.  A binding made with DQ_EXECGUARD_F_PREPARE is not consulted
+ * binder must own it, be in prison0 and stay there (its events carry host
+ * names; dq_execguard_jail_attach), be unattached, share neither its
+ * descriptor table nor its pwddesc, and be Core (P2_CAP_EXCLUDED) with
+ * p_execguard, which an excluded exec whose authority carries
+ * CAP_AUTH_ROLE_EXECGUARD sets, and its image must pass the Veriexec
+ * floor; on a test kernel with test access (options DQ_TEST_OPEN,
+ * debug.dq.unverified_open=1) root may bind instead of Core.  A binding
+ * made with DQ_EXECGUARD_F_PREPARE is not consulted
  * until DQ_IOC_EXECGUARD_ARM.  The guard queue's ioctls (ARM, WATCH,
  * TOKEN_INFO, and the decision's) are refused with EPERM on any other
  * queue and to any process but the binder, compared by pointer and pid
@@ -18,7 +20,9 @@
  *
  * Lifetime.  A queue is pinned to its opener (dq_dev.c): it cannot reach a
  * child, survive an exec or be sent, and it dies when its owner exits,
- * execs or leaves a table it shares (DQRES_OWNER_GONE), whoever still
+ * execs or leaves a table or a working-directory state it shares
+ * (DQRES_OWNER_GONE, five call sites: exit1, do_execve, fdunshare and
+ * fdunshare_install, fork_norfproc's RFCFDG, pdunshare), whoever still
  * holds the file.  The binding therefore ends exactly with the guard
  * process or its image, in the queue's die section: dq_exec_queue_dying()
  * clears the pointer, then waits out every reader that loaded it
@@ -32,7 +36,10 @@
  * authority lease control are), close-on-exec locked, transferable.  A
  * token names the queue through a counted anchor the queue clears in its
  * die section, so a token never keeps a queue alive and dies with it.
- * Nothing but the guard's ioctls read a token.
+ * Nothing but the guard's ioctls read a token.  EXEC_FD with SEND_ONCE
+ * opens a held exec's file for a token's Broker: when that Broker's root
+ * is not the global root (a jailed or chrooted owner), only a file the
+ * walk finds under that root (dq_exec_fd_reach).
  *
  * Decisions (4.2, 4.5, 4.7, 4.8).  dq is the exec hold's guard phase
  * (<sys/execpolicy.h>), active while a guard is bound.  An exec that is
@@ -562,6 +569,18 @@ dq_execguard_bind(struct dq_queue *q, const struct dq_execguard_bind *b,
 		error = EINVAL;
 		goto out;
 	}
+	/*
+	 * The guard is in prison0 (4.3 item 4; L-5 of
+	 * dq-supervision-follows-responsibility.md): its events carry host
+	 * paths (dq_exec_global), which no jailed process may receive.  The
+	 * first of the legitimacy checks, so that it covers the test-root
+	 * binding too.  A bound or prepared guard cannot enter a jail later
+	 * (dq_execguard_jail_attach).
+	 */
+	if (jailed(td->td_ucred)) {
+		error = EPERM;
+		goto out;
+	}
 	error = dq_execguard_legitimate(td);
 	if (error != 0)
 		goto out;
@@ -732,6 +751,35 @@ dq_execguard_set_watch(struct dq_queue *q, const struct dq_execguard_watch *w,
 	mtx_unlock(&dq_execguard_mtx);
 	dq_execguard_wl_retire(old);
 	return (0);
+}
+
+/*
+ * The guard stays in prison0 (L-5): a bound or prepared guard may not
+ * enter a jail, EPERM from jail_attach(2) (PR_METHOD_ATTACH, called before
+ * the process changes; data is the attaching thread).  BIND refuses a
+ * jailed caller, so with this the binder is in prison0 for the whole
+ * binding.  No thread of the binder can enter a jail while another is
+ * inside BIND: every attach path first single-threads the process at the
+ * user boundary (prison_attach_thread_single, SINGLE_BOUNDARY), and
+ * BIND's window has no interruptible sleep, so an attach either ends
+ * before BIND starts (BIND then sees the jail) or waits until BIND has
+ * published the binding (and is refused here).  This holds as long as
+ * kern_jail.c keeps that single-threading.  The revert call kern_jail.c
+ * makes after a refusal passes the old prison and is refused again,
+ * which it ignores.
+ */
+static int
+dq_execguard_jail_attach(void *obj __unused, void *data)
+{
+	struct thread *td;
+	int error;
+
+	td = data;
+	mtx_lock(&dq_execguard_mtx);
+	error = dq_execguard_q != NULL && dq_execguard_proc == td->td_proc &&
+	    dq_execguard_pid == td->td_proc->p_pid ? EPERM : 0;
+	mtx_unlock(&dq_execguard_mtx);
+	return (error);
 }
 
 /*
@@ -1874,10 +1922,58 @@ dq_exec_reply_done(struct dq_exec_rctx *xc, struct thread *td)
 }
 
 /*
+ * vn_fullpath_under for dq: the reachability walk of a queue owner's root.
+ * On a test kernel debug.dq.fullpath_fail makes the next walks fail as a
+ * name the cache does not hold would.
+ */
+int
+dq_fullpath_under(struct vnode *vp, struct vnode *rdir, char **retbuf,
+    char **freebuf)
+{
+
+#ifdef DQ_FAULT_INJECTION
+	if (dq_faultinj_fullpath_fail())
+		return (ENOENT);
+#endif
+	return (vn_fullpath_under(vp, rdir, retbuf, freebuf));
+}
+
+/*
+ * May the Broker that owns token queue tq receive a descriptor of vp
+ * (EXEC_FD with SEND_ONCE)?  Only if vp is under that Broker's root, which
+ * is read from the queue's hold of its owner's pwddesc: this thread is the
+ * guard's.  A Broker on the host (its root the global root) is not walked.
+ * A failed walk refuses, EPERM, so a file is handed out only when the walk
+ * shows it under the root (fail closed): a file outside it, a lower vnode
+ * of the nullfs mount the Broker's root is on, a name the cache lacks.
+ * ESRCH when the queue dies meanwhile, as dq_exec_token_queue answers.
+ */
+static int
+dq_exec_fd_reach(struct dq_queue *tq, struct vnode *vp)
+{
+	struct pwd *pwd;
+	char *freebuf, *path;
+	int error;
+
+	if (dq_queue_owner_pwd(tq, &pwd) != 0)
+		return (ESRCH);
+	error = 0;
+	if (pwd->pwd_rdir != rootvnode) {
+		if (dq_fullpath_under(vp, pwd->pwd_rdir, &path, &freebuf) == 0)
+			free(freebuf, M_TEMP);
+		else
+			error = EPERM;
+	}
+	pwd_drop(pwd);
+	return (error);
+}
+
+/*
  * EXEC_FD (4.7.3): a read-only descriptor of the held exec's image or
  * named file, opened with the MAC and DAC checks of open(2) against the
  * guard thread's credential, or with SEND_ONCE against a Broker token
- * queue's, then transferable once.  Close-on-exec locked.
+ * queue's, then transferable once.  Close-on-exec locked.  With SEND_ONCE
+ * the file must also be under the Broker's root (dq_exec_fd_reach).
  */
 int
 dq_exec_fd(struct dq_queue *q, struct dq_exec_fd *xf, struct thread *td)
@@ -1928,6 +2024,11 @@ dq_exec_fd(struct dq_queue *q, struct dq_exec_fd *xf, struct thread *td)
 	if (vp == NULL) {
 		error = ENOENT;
 		goto out;
+	}
+	if (tq != NULL) {
+		error = dq_exec_fd_reach(tq, vp);
+		if (error != 0)
+			goto out;
 	}
 	error = falloc_noinstall(td, &fp);
 	if (error != 0)
@@ -1994,6 +2095,7 @@ dq_exec_init(void)
 
 	mtx_init(&dq_execguard_mtx, "dq execguard", NULL, MTX_DEF);
 	dq_execguard_epoch = epoch_alloc("dq execguard", EPOCH_PREEMPT);
+	dq_execguard_osd_methods[PR_METHOD_ATTACH] = dq_execguard_jail_attach;
 	dq_execguard_osd_methods[PR_METHOD_REMOVE] = dq_execguard_jail_remove;
 	dq_execguard_osd_slot = osd_jail_register(NULL,
 	    dq_execguard_osd_methods);

@@ -812,11 +812,13 @@ int	dqres_kpath_refused(struct thread *td);
 
 /*
  * A queue dies with the process that opened it.  Called by that process
- * where it exits, execs or leaves a descriptor table it shares (exit1,
- * do_execve, fdunshare, fork1's RFCFDG), with no lock held: every queue it
- * owns fails closed there, whoever else still holds the queue's file.  The
- * flag is the process's own and is never cleared, so the test needs no
- * lock; a process that never opened a queue pays for the test alone.
+ * where it exits, execs or leaves a descriptor table or a working-
+ * directory state it shares (exit1, do_execve, fdunshare and
+ * fdunshare_install, fork_norfproc's RFCFDG, pdunshare), with no lock
+ * held: every queue it owns fails closed there, whoever else still holds
+ * the queue's file.  The flag is the process's own and is never cleared,
+ * so the test needs no lock; a process that never opened a queue pays for
+ * the test alone.
  */
 #define	DQRES_OWNER_GONE(p) do {					\
 	if (__predict_false(((p)->p_flag2 & P2_DQOWNER) != 0) &&	\

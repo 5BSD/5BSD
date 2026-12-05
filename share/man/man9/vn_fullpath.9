@@ -32,7 +32,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
 .\" DAMAGE.
 .\"
-.Dd September 29, 2025
+.Dd December 5, 2026
 .Dt VN_FULLPATH 9
 .Os
 .Sh NAME
@@ -47,6 +47,11 @@
 .Fn vn_fullpath_jail "struct vnode *vp" "char **retbuf" "char **freebuf"
 .Ft int
 .Fn vn_fullpath_global "struct vnode *vp" "char **retbuf" "char **freebuf"
+.Ft int
+.Fo vn_fullpath_under
+.Fa "struct vnode *vp" "struct vnode *rdir"
+.Fa "char **retbuf" "char **freebuf"
+.Fc
 .Ft int
 .Fo vn_fullpath_hardlink
 .Fa "struct vnode *vp" "struct vnode *dvp"
@@ -180,6 +185,48 @@ must point to a valid storage containing the size of the desired buffer, which
 will be reduced to
 .Dv MAXPATHLEN
 if in excess of it.
+.Pp
+The
+.Fn vn_fullpath_under
+function, a 5BSD addition, returns the path of
+.Fa vp
+relative to the directory
+.Fa rdir ,
+for a caller that must decide whether a file lies under a given root, for
+example another process's
+.Xr chroot 2
+or jail root.
+It behaves as
+.Fn vn_fullpath_global
+with
+.Fa rdir
+in place of the system root, except that it fails closed: when the walk
+up from
+.Fa vp
+reaches the system root without meeting
+.Fa rdir ,
+it fails with
+.Er ENOENT
+instead of returning a path from the system root.
+Every error, including the ones the other functions can return, means
+that
+.Fa vp
+was not shown to be under
+.Fa rdir ;
+callers must treat any error as
+.Dq not under .
+The walk follows the name cache, so a file whose name the cache does not
+hold and its file system cannot give fails, a file with several hard
+links is judged by the name the cache holds, and a
+.Xr nullfs 4
+lower vnode walks its own file system and is not under a root that only
+the upper mount lies in.
+With
+.Fa rdir
+equal to the system root it is
+.Fn vn_fullpath_global .
+Both vnodes must be referenced and need not be locked; the caller holds
+no lock, since the walk may sleep.
 .Sh RETURN VALUES
 If the vnode is successfully converted to a pathname, 0 is returned;
 otherwise, an error number is returned.

@@ -5,10 +5,11 @@
  * DescriptorQueue: /dev/dq, tunables, tracing and module glue.
  *
  * One open is one queue, owned by the process that opened it and pinned
- * to that process's descriptor table (FPINNED): the descriptor is not
- * inherited by fork, is gone at exec and cannot be sent, only the opening
- * process operates the queue, and the queue dies when that process exits,
- * execs or leaves a table it shares.
+ * to that process's descriptor table (FPINNED) and working-directory
+ * state: the descriptor is not inherited by fork, is gone at exec and
+ * cannot be sent, only the opening process operates the queue, and the
+ * queue dies when that process exits, execs or leaves a table or a
+ * working-directory state it shares.
  *
  * The node is 0600 root:wheel and every open runs
  * priv_check(PRIV_DRIVER), exactly as /dev/oes does (D85): in stage 1a
@@ -24,6 +25,7 @@
 #include <sys/conf.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
+#include <sys/filedesc.h>
 #include <sys/filio.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
@@ -262,6 +264,7 @@ static int
 dq_open(struct cdev *dev __unused, int oflags __unused, int devtype __unused,
     struct thread *td)
 {
+	struct pwddesc *pdp;
 	struct dq_queue *q;
 	struct proc *p;
 	int error;
@@ -307,8 +310,16 @@ dq_open(struct cdev *dev __unused, int oflags __unused, int devtype __unused,
 	if (p->p_dqowner_token == 0)
 		p->p_dqowner_token = atomic_fetchadd_64(&dq_owner_token_next,
 		    1) + 1;
+	/*
+	 * The queue holds the owner's pwddesc until it dies, so that another
+	 * thread can read the owner's root (dq_queue_owner_pwd).  The owner
+	 * changes that pwddesc in place, and a replacement kills the queue
+	 * (pdunshare), so the held one stays the owner's.
+	 */
+	pdp = pdhold(p);
 	PROC_UNLOCK(p);
-	q = dq_queue_create(td, td->td_fpop);
+	MPASS(pdp != NULL);
+	q = dq_queue_create(td, td->td_fpop, pdp);
 	error = devfs_set_cdevpriv(q, dq_cdevpriv_dtor);
 	if (error != 0)
 		dq_queue_close(q);

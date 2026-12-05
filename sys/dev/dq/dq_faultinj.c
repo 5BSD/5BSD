@@ -34,17 +34,20 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/capsicum.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/dqres.h>
+#include <sys/file.h>
 #include <sys/queue.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
 #include <sys/time.h>
 #include <sys/user.h>
+#include <sys/vnode.h>
 
 #include <machine/atomic.h>
 
@@ -878,3 +881,97 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, destroy_park_wait,
     CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
     dq_faultinj_park_wait_sysctl, "S",
     "Test kernel only: sleep until debug.dq.destroy_parks reaches N");
+
+/*
+ * The reachability walk of a queue owner's root (dq_fullpath_under, over
+ * vn_fullpath_under): debug.dq.fullpath_fail makes the next N walks fail
+ * with ENOENT, as a name the cache does not hold makes the walk fail, and
+ * debug.dq.fullpath_under runs one walk for a test.  A write of struct
+ * dq_faultinj_fullpath names a file and a root directory by descriptor;
+ * the same call reads back the walk's errno and, on success, the path
+ * from that root.  Descriptors without a vnode, or a root that is not a
+ * directory, are EINVAL.
+ */
+static u_int dq_faultinj_fullpath_fails;
+SYSCTL_UINT(_debug_dq, OID_AUTO, fullpath_fail, CTLFLAG_RW,
+    &dq_faultinj_fullpath_fails, 0,
+    "Test kernel only: the next N root reachability walks fail (ENOENT)");
+
+bool
+dq_faultinj_fullpath_fail(void)
+{
+
+	return (dq_faultinj_take(&dq_faultinj_fullpath_fails));
+}
+
+struct dq_faultinj_fullpath {
+	int32_t		fp_fd;		/* in: the file */
+	int32_t		fp_rootfd;	/* in: the root directory */
+	int32_t		fp_error;	/* out: the walk's errno */
+	int32_t		fp_pad;
+	char		fp_path[MAXPATHLEN];	/* out: the path, or "" */
+};
+
+static int
+dq_faultinj_fullpath_vnode(struct thread *td, int fd, struct file **fpp)
+{
+	struct file *fp;
+	int error;
+
+	error = fget(td, fd, &cap_no_rights, &fp);
+	if (error != 0)
+		return (error);
+	if (fp->f_type != DTYPE_VNODE || fp->f_vnode == NULL) {
+		fdrop(fp, td);
+		return (EINVAL);
+	}
+	*fpp = fp;
+	return (0);
+}
+
+static int
+dq_faultinj_fullpath_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct dq_faultinj_fullpath *fpa;
+	struct file *fp, *rfp;
+	char *freebuf, *path;
+	int error;
+
+	if (req->newptr == NULL || req->oldptr == NULL)
+		return (EINVAL);
+	fpa = malloc(sizeof(*fpa), M_TEMP, M_WAITOK | M_ZERO);
+	error = SYSCTL_IN(req, fpa, sizeof(*fpa));
+	if (error != 0)
+		goto out;
+	error = dq_faultinj_fullpath_vnode(req->td, fpa->fp_fd, &fp);
+	if (error != 0)
+		goto out;
+	error = dq_faultinj_fullpath_vnode(req->td, fpa->fp_rootfd, &rfp);
+	if (error != 0) {
+		fdrop(fp, req->td);
+		goto out;
+	}
+	if (rfp->f_vnode->v_type != VDIR)
+		error = EINVAL;
+	else {
+		memset(fpa->fp_path, 0, sizeof(fpa->fp_path));
+		fpa->fp_error = dq_fullpath_under(fp->f_vnode, rfp->f_vnode,
+		    &path, &freebuf);
+		if (fpa->fp_error == 0) {
+			strlcpy(fpa->fp_path, path, sizeof(fpa->fp_path));
+			free(freebuf, M_TEMP);
+		}
+	}
+	fdrop(rfp, req->td);
+	fdrop(fp, req->td);
+	if (error == 0)
+		error = SYSCTL_OUT(req, fpa, sizeof(*fpa));
+out:
+	free(fpa, M_TEMP);
+	return (error);
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, fullpath_under,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_fullpath_sysctl, "S",
+    "Test kernel only: vn_fullpath_under of a file and a root, by "
+    "descriptor (struct dq_faultinj_fullpath)");
