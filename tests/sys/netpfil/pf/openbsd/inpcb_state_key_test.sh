@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 Kory Heard
+#
+# pf_find_state() cached an inpcb's state key and reused it for every later
+# packet from that socket.  An unconnected UDP socket that answers several
+# peers then matched the wrong flow's state.  With "block all" and a
+# keep-state pass-in, a reply passes only if it finds its own flow's state,
+# so a single unconnected socket answering two peers pins the fix.
+#
+# This must be shown to FAIL on a kernel without the pf_find_state change
+# (pre-change run recorded with the test results) before it counts as a pin.
+. $(atf_get_srcdir)/../../../common/vnet.subr
+
+inpcb_topology()
+{
+	vnet_init
+	kldstat -q -m pf || atf_skip "pf is not loaded"
+	e1=$(vnet_mkepair)
+	e2=$(vnet_mkepair)
+	vnet_mkjail pfsrv ${e1}b ${e2}b
+	vnet_mkjail pfpeera ${e1}a
+	vnet_mkjail pfpeerb ${e2}a
+	jexec pfsrv ifconfig ${e1}b inet 192.0.2.2/30 up
+	jexec pfsrv ifconfig ${e2}b inet 198.51.100.2/30 up
+	jexec pfpeera ifconfig ${e1}a inet 192.0.2.1/30 up
+	jexec pfpeerb ifconfig ${e2}a inet 198.51.100.1/30 up
+	printf '%s\n' \
+	    'block all' \
+	    'pass in proto { udp tcp } from any to any port 5000 keep state' |
+	    atf_check -s exit:0 -o ignore -e ignore jexec pfsrv pfctl -f -
+	atf_check -s exit:0 -o ignore -e ignore jexec pfsrv pfctl -e
+	helper=$(atf_get_srcdir)/inpcb_state_key.py
+}
+
+wait_ready()
+{
+	n=0
+	until grep -q ready $1; do
+		n=$((n + 1))
+		[ $n -lt 100 ] || atf_fail "server did not start"
+		sleep 0.1
+	done
+}
+
+atf_test_case udp_unconnected_two_peers cleanup
+udp_unconnected_two_peers_head()
+{
+	atf_set descr 'One unconnected UDP socket answers two peers through pf states'
+	atf_set require.user root
+	atf_set require.progs python3.12
+}
+udp_unconnected_two_peers_body()
+{
+	inpcb_topology
+	jexec pfsrv python3.12 $helper serve-udp 4 > server.out 2>&1 &
+	wait_ready server.out
+	# Alternate peers so the cached key from the first flow is stale for
+	# the second, then valid again.
+	atf_check -s exit:0 jexec pfpeera python3.12 $helper udp 192.0.2.2 a1
+	atf_check -s exit:0 jexec pfpeerb python3.12 $helper udp 198.51.100.2 b1
+	atf_check -s exit:0 jexec pfpeera python3.12 $helper udp 192.0.2.2 a2
+	atf_check -s exit:0 jexec pfpeerb python3.12 $helper udp 198.51.100.2 b2
+	wait
+	# Two distinct flows, each with its own state.
+	jexec pfsrv pfctl -ss > states.out
+	atf_check -s exit:0 -o inline:'2\n' sh -c "grep -c 'udp.*:5000' states.out"
+}
+udp_unconnected_two_peers_cleanup() { vnet_cleanup; }
+
+atf_test_case tcp_control cleanup
+tcp_control_head()
+{
+	atf_set descr 'TCP through the same rules is unaffected (control)'
+	atf_set require.user root
+	atf_set require.progs python3.12
+}
+tcp_control_body()
+{
+	inpcb_topology
+	jexec pfsrv python3.12 $helper serve-tcp 2 > server.out 2>&1 &
+	wait_ready server.out
+	atf_check -s exit:0 jexec pfpeera python3.12 $helper tcp 192.0.2.2 a1
+	atf_check -s exit:0 jexec pfpeerb python3.12 $helper tcp 198.51.100.2 b1
+	wait
+}
+tcp_control_cleanup() { vnet_cleanup; }
+
+atf_init_test_cases()
+{
+	atf_add_test_case udp_unconnected_two_peers
+	atf_add_test_case tcp_control
+}

@@ -90,3 +90,12 @@ bsd.regress.mk: ${SRCTOP}/contrib/openbsd-pf/share/mk/bsd.regress.mk \
 
 .include "${SRCTOP}/tests/srctree.mk"
 .include <bsd.test.mk>
+
+# pf_find_state() must not reuse an inpcb's cached state key for another flow
+# (one unconnected UDP socket answering two peers; TCP control).
+ATF_TESTS_SH+= inpcb_state_key_test
+TEST_METADATA.inpcb_state_key_test+= execenv="" execenv_jail_params="" \
+    required_user="root" is_exclusive="true" \
+    required_programs="python3.12"
+${PACKAGE}FILES+= inpcb_state_key.py
+${PACKAGE}FILESMODE_inpcb_state_key.py= 0555
