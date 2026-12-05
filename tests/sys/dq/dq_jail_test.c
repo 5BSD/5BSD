@@ -920,6 +920,7 @@ ATF_TC_BODY(jtb12_unprivileged_controller, tc)
 /* JT-B9: an occupied subtree is EBUSY; the bind of an empty one works. */
 struct hold_arg {
 	int	jid;
+	pid_t	pid;		/* set by jt_holder */
 	int	go[2];		/* the test closes go[1] to end the holder */
 	int	ready[2];
 };
@@ -947,9 +948,17 @@ jt_holder(struct hold_arg *h, int *pdp)
 	(void)close(h->ready[1]);
 	ATF_REQUIRE_EQ(1, read(h->ready[0], &b, 1));
 	ATF_REQUIRE_EQ_MSG('y', b, "the holder could not enter %d", h->jid);
+	h->pid = pid;
 	return (pid);
 }
 
+/*
+ * End the holder and reap it.  A pdfork(2) child keeps two zombie
+ * references, pdwait(2)'s and the parent's waitpid(2)'s, and is freed only
+ * when both are collected.  Until then its credential holds the jail: a
+ * jail_remove(2) would leave the jail dying, with its record, until the
+ * test program exits.
+ */
 static void
 jt_holder_end(struct hold_arg *h, int pd)
 {
@@ -959,6 +968,8 @@ jt_holder_end(struct hold_arg *h, int pd)
 	(void)close(h->ready[0]);
 	ATF_REQUIRE_EQ(0, pdwait(pd, &status, WEXITED, NULL, NULL));
 	(void)close(pd);
+	ATF_REQUIRE_EQ_MSG(h->pid, waitpid(h->pid, &status, 0),
+	    "waitpid of holder %d: %s", (int)h->pid, strerror(errno));
 }
 
 JT_TC(jtb9_busy, "JT-B9, B10: a process in the jail or a jail beneath it "
@@ -1648,10 +1659,8 @@ ATF_TC_BODY(jtw_wait, tc)
 	ATF_REQUIRE_EQ(0, jail_remove(djid));
 	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
 	ATF_CHECK_EQ(ENOENT, w.error);
-	(void)close(h.go[1]);
-	(void)close(h.ready[0]);
-	(void)pdwait(pd, NULL, WEXITED, NULL, NULL);
-	(void)close(pd);
+	/* The removal killed the holder; pdwait reports its SIGKILL. */
+	jt_holder_end(&h, pd);
 	ATF_CHECK_EQ(0, jt_waiters());
 
 	/* W5: a signal without SA_RESTART: EINTR. */
@@ -1750,10 +1759,8 @@ ATF_TC_BODY(jtw2_child_releases, tc)
 	ATF_REQUIRE_EQ(0, jail_remove(cjid));
 	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
 	ATF_CHECK_EQ(0, w.error);
-	(void)close(h.go[1]);
-	(void)close(h.ready[0]);
-	(void)pdwait(pd, NULL, WEXITED, NULL, NULL);
-	(void)close(pd);
+	/* The removal killed the holder; pdwait reports its SIGKILL. */
+	jt_holder_end(&h, pd);
 	dqt_sleepwatch_stop(&sw);
 	dqt_fini(&c);
 }
