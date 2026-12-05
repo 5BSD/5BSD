@@ -121,27 +121,32 @@ unshare_fs_rows(long *r, int shared)
 
 /*
  * Mode 4 (no queue): whether a process that shares this one's
- * working-directory state (clone with CLONE_FS) sees this one's chdir("/"),
- * first without and then after this one's unshare(CLONE_FS).  r[0] and
- * r[2]: the sharer's getcwd is "/" (1), is not (0), or a negated errno;
- * r[1] the unshare; r[3] the chdir back to the start directory.
+ * working-directory state (clone with CLONE_FS) follows this one's chdir
+ * to a directory above the start one, first without and then after this
+ * one's unshare(CLONE_FS).  r[0] and r[2]: the sharer's getcwd equals this
+ * one's new cwd (1), equals the start directory (0), neither (2), or a
+ * negated errno; r[1] the unshare; r[3] this process is back in the start
+ * directory (1).  Paths are compared as getcwd gives them, so the Linux
+ * ABI's path translation does not matter.
  */
-static long
-cwd_is_root(void)
-{
-	char buf[256];
-	long n;
+#define	CWDLEN	256
 
-	n = SC3(LINUX_SYS_getcwd, buf, sizeof(buf), 0);
-	if (n < 0)
-		return (n);
-	return (buf[0] == '/' && buf[1] == '\0');
+static int
+same(const char *a, const char *b)
+{
+
+	while (*a != '\0' && *a == *b) {
+		a++;
+		b++;
+	}
+	return (*a == *b);
 }
 
 static long
 fs_phase(int unshare, long *ur, const char *home)
 {
-	long child, rep;
+	static char mine[CWDLEN], theirs[CWDLEN];
+	long child, n, rep;
 	int p1[2], p2[2];
 	char b;
 
@@ -151,21 +156,27 @@ fs_phase(int unshare, long *ur, const char *home)
 	child = SC3(LINUX_SYS_clone, LINUX_CLONE_FS | LINUX_SIGCHLD, 0, 0);
 	if (child == 0) {
 		(void)SC3(LINUX_SYS_read, p2[0], &b, 1);
-		rep = cwd_is_root();
-		(void)SC3(LINUX_SYS_write, p1[1], &rep, sizeof(rep));
+		n = SC3(LINUX_SYS_getcwd, theirs, sizeof(theirs), 0);
+		if (n < 0)
+			theirs[0] = '\0';
+		(void)SC3(LINUX_SYS_write, p1[1], theirs, sizeof(theirs));
 		(void)SC1(LINUX_SYS_exit_group, 0);
 	}
 	if (child < 0)
 		return (child);
 	if (unshare)
 		*ur = SC1(LINUX_SYS_unshare, LINUX_CLONE_FS);
-	rep = SC1(LINUX_SYS_chdir, "/");
+	rep = SC1(LINUX_SYS_chdir, "..");
+	(void)SC3(LINUX_SYS_write, p2[1], "x", 1);
 	if (rep == 0) {
-		(void)SC3(LINUX_SYS_write, p2[1], "x", 1);
-		rep = -1001;
-		(void)SC3(LINUX_SYS_read, p1[0], &rep, sizeof(rep));
-	} else
-		(void)SC3(LINUX_SYS_write, p2[1], "x", 1);
+		rep = SC3(LINUX_SYS_getcwd, mine, sizeof(mine), 0);
+		if (SC3(LINUX_SYS_read, p1[0], theirs, sizeof(theirs)) !=
+		    (long)sizeof(theirs))
+			rep = -1001;
+		if (rep >= 0)
+			rep = same(theirs, mine) ? 1 : same(theirs, home) ? 0 :
+			    2;
+	}
 	(void)linux_syscall(LINUX_SYS_wait4, child, 0, 0, 0, 0, 0);
 	(void)SC1(LINUX_SYS_close, p1[0]);
 	(void)SC1(LINUX_SYS_close, p1[1]);
@@ -179,13 +190,14 @@ fs_phase(int unshare, long *ur, const char *home)
 static void
 unshare_cwd_rows(long *r)
 {
-	static char home[256];
+	static char home[CWDLEN], now[CWDLEN];
 
 	if (SC3(LINUX_SYS_getcwd, home, sizeof(home), 0) < 0)
 		return;
 	r[0] = fs_phase(0, &r[1], home);
 	r[2] = fs_phase(1, &r[1], home);
-	r[3] = cwd_is_root();
+	r[3] = SC3(LINUX_SYS_getcwd, now, sizeof(now), 0) >= 0 &&
+	    same(now, home);
 }
 
 __attribute__((force_align_arg_pointer)) void

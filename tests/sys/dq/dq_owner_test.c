@@ -2536,12 +2536,13 @@ ATF_TC_BODY(unshare_paths_separates_cwd, tc)
 
 	memset(lr, 0x55, sizeof(lr));
 	run_owner_linux(tc, 4, 0, 0, 0, lr);
+	/* 1: the sharer's cwd is the other's new one; 0: still the start. */
 	ATF_CHECK_EQ_MSG(1, lr[0], "Linux: the sharer's cwd after the "
-	    "other's chdir(\"/\"): %ld (1: \"/\")", lr[0]);
+	    "other's chdir(\"..\"): %ld", lr[0]);
 	ATF_CHECK_EQ_MSG(0, lr[1], "Linux: unshare(CLONE_FS): %ld", lr[1]);
 	ATF_CHECK_EQ_MSG(0, lr[2], "Linux: the former sharer's cwd after "
-	    "unshare(CLONE_FS) and chdir(\"/\"): %ld (0: not \"/\")", lr[2]);
-	ATF_CHECK_EQ_MSG(0, lr[3], "Linux: the process is back home: %ld",
+	    "unshare(CLONE_FS) and the other's chdir(\"..\"): %ld", lr[2]);
+	ATF_CHECK_EQ_MSG(1, lr[3], "Linux: the process is back home: %ld",
 	    lr[3]);
 }
 
