@@ -1141,8 +1141,8 @@ dq_object_ident_apply(struct dq_object *o, const struct dq_apply *ap,
 		if ((rs & DQ_AR_SIZE) != 0)
 			dq_object_sync_vmsize(s);
 		if (ap->ap_data != NULL && dq_object_vm_hold(s, &obj)) {
-			dq_pager_write_resident_obj(obj, ap->ap_off,
-			    ap->ap_data, ap->ap_len);
+			dq_pager_write_resident(s, obj, ap->ap_off,
+			    ap->ap_data, ap->ap_len, ap->ap_gen);
 			dq_object_vm_drop(s, obj);
 		}
 		SDT_PROBE4(dq, , , ident__apply, s, ap->ap_gen,
@@ -1765,12 +1765,12 @@ dq_write(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 		/*
 		 * Accepted: the cached pages the bytes cover take them, valid
 		 * and as clean as they were (D103), so mappings and DATA reads
-		 * see the write.
+		 * see the write, by the write's number (M2).
 		 */
 		/* A test holds an older write's copy behind a newer one's (M2). */
 		DQ_FI_PAUSE(DQ_FI_WRITE_APPLY, 1);
-		dq_pager_write_resident(o, woff, (const char *)(wb + 1),
-		    written);
+		dq_pager_write_resident(o, o->o_object, woff,
+		    (const char *)(wb + 1), written, ar.ar_gen);
 
 		dq_uio_advance(uio, written);
 		/*
@@ -1846,7 +1846,7 @@ out_offset:
  * event, or once revoked or the queue closed (the frozen identity answers).
  */
 static int
-dq_ident_refresh(struct dq_object *o, struct thread *td)
+dq_ident_refresh(struct dq_object *o, struct thread *td, bool *postedp)
 {
 	struct dq_data *reply;
 	struct dq_agenrec ar;
@@ -1858,6 +1858,8 @@ dq_ident_refresh(struct dq_object *o, struct thread *td)
 	    o->o_state == DQ_OBJ_LIVE &&
 	    (o->o_queue->q_flags & DQ_Q_CLOSING) == 0;
 	DQO_UNLOCK(o);
+	if (postedp != NULL)
+		*postedp = event;
 	if (!event)
 		return (0);
 	error = dq_event_post_wait_agen(o, DQ_OP_GETATTR, NULL, 0, td, 0,
@@ -1882,16 +1884,21 @@ dq_stat(struct file *fp, struct stat *sb, struct ucred *active_cred)
 	struct dq_object *o;
 	struct dq_ident_file *di;
 	int error;
+	bool group;
 
 	o = dq_fp_object(fp);
-	error = dq_ident_refresh(o, curthread);
+	error = dq_ident_refresh(o, curthread, NULL);
 	if (error != 0)
 		return (error);
 	/* After a revoke the frozen identity keeps answering (design 9). */
 	di = malloc(sizeof(*di), M_DQ, M_WAITOK);
 	DQO_LOCK(o);
 	*di = o->o_ident;
+	group = o->o_hassib && o->o_state == DQ_OBJ_LIVE;
 	DQO_UNLOCK(o);
+	/* One file, one access time (C10 review 1 M3). */
+	if (group)
+		dq_object_group_atime(o, &di->di_atime);
 	dqres_ident_to_stat(di, active_cred, sb);
 	free(di, M_DQ);
 	return (0);
@@ -2700,7 +2707,7 @@ dq_advlock(struct file *fp, void *id, int op, struct flock *fl, int flags,
 		break;
 	case SEEK_END:
 		/* The end of the file as the controller has it now (C10). */
-		error = dq_ident_refresh(o, curthread);
+		error = dq_ident_refresh(o, curthread, NULL);
 		if (error != 0)
 			return (error);
 		DQO_LOCK(o);
@@ -2898,13 +2905,14 @@ dq_ioctl(struct file *fp, u_long com, void *data, struct ucred *active_cred,
 {
 	struct dq_object *o;
 	off_t size;
-	bool event, local;
+	bool event, local, refreshed;
 	int error;
 
 	o = dq_fp_object(fp);
+	refreshed = false;
 	/* FIONREAD: the end of the file as the controller has it (C10). */
 	if (com == FIONREAD) {
-		error = dq_ident_refresh(o, td);
+		error = dq_ident_refresh(o, td, &refreshed);
 		if (error != 0)
 			return (error);
 	}
@@ -2916,7 +2924,8 @@ dq_ioctl(struct file *fp, u_long com, void *data, struct ucred *active_cred,
 	case FIONREAD:
 		/* As vn_ioctl: the int truncation is the real file's too. */
 		*(int *)data = size - fp->f_offset;
-		return (dq_fop_local(fp, DQ_FOP_IOCTL, 0));
+		/* fop-local only when no GETATTR was posted (review 1 L4). */
+		return (refreshed ? 0 : dq_fop_local(fp, DQ_FOP_IOCTL, 0));
 	case FIONBIO:
 	case FIOASYNC:
 		return (dq_fop_local(fp, DQ_FOP_IOCTL, 0));
@@ -3058,7 +3067,7 @@ dq_seek(struct file *fp, off_t offset, int whence, struct thread *td)
 	}
 	/* The end of the file as the controller has it now (C10). */
 	if (whence == L_XTND) {
-		error = dq_ident_refresh(o, td);
+		error = dq_ident_refresh(o, td, NULL);
 		if (error != 0)
 			return (error);
 	}

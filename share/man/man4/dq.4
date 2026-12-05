@@ -1542,7 +1542,7 @@ is 0 or
 for a node that is not a device.
 .Ss The identity group
 The objects of one queue that present the same
-.Pq Va di_dev , di_ino
+.Pq Va di_dev , di_ino , di_gen
 are one file opened several times, and present it as the descriptors of
 one vnode do (C10, D243): an answer that changes the size or an attribute
 through one of them is applied to every one of them, by the number the
@@ -1567,10 +1567,20 @@ size, the attributes and the bytes, and no note.
 A read's access time reaches the other objects only when it moved the
 reader's by a second or more, or when one of them has an
 .Dv EVFILT_VNODE
-knote: the access times of two objects read within a second of each other
-may differ below the second.
+knote.
+.Xr fstat 2
+of any of them presents the newest access time of the group, so two
+descriptors of one file show one access time, as on a vnode.
 A page-in applies nothing and reaches no sibling.
 .Pp
+An object of another generation under the same
+.Pq Va di_dev , di_ino
+(a reused inode number, which A1 keeps in the index) is another file and
+not in the group: it gets none of the group's answers, bytes or notes.
+A write's bytes go into the other objects' pages in the order the writes
+were answered: an older write applied after a newer one invalidates its
+range in a page cache that already holds the newer bytes, so it is read
+again from the controller.
 The group is the objects under one key at the moment the answer is
 applied.
 An answer that gives an object a new

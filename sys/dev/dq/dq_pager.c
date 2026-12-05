@@ -838,44 +838,45 @@ dq_pager_kinfo(vm_object_t obj, struct vm_object_kinfo *ki, struct thread *td)
 
 /*
  * After the controller accepted a WRITE (D103), its bytes replace those of
- * the resident, fully valid pages they cover, so a mapping and a cached
- * read see what write(2) wrote, as on a vnode.  The dirty state is left as
- * it is: a page dirtied through a mapping still owes its writeback.  A page
- * share-busied by a pending WRITE_ASYNC is waited for (vm_page_grab sleeps
- * with the object lock dropped; the async deadline bounds it).  Called with
- * the descriptor held, so the VM object is the dq object's.
+ * the resident, fully valid pages of obj (the VM object of o, or of one of
+ * its identity group, through dq_object_vm_hold, C10) they cover, so a
+ * mapping and a cached read see what write(2) wrote, as on a vnode.  The
+ * dirty state is left as it is: a page dirtied through a mapping still owes
+ * its writeback.  A page share-busied by a pending WRITE_ASYNC is waited
+ * for (vm_page_grab sleeps with the object lock dropped; the async
+ * deadline bounds it).
+ *
+ * The bytes go in by the write's number gen (C10 review 1 M2): one vnode
+ * serialises writes, so its pages end with the last write's bytes, but two
+ * objects of a group copy at wake time, in whatever order their waiters
+ * run.  o_dgen (under the VM object lock) is the newest write number whose
+ * bytes went into o's pages; an older write does not copy over them but
+ * invalidates its range (dq_object_invalidate), so the pages are read
+ * again from the controller, which has the newer bytes.  The range is
+ * dropped only after the object lock is released, since the invalidation
+ * takes it.
  */
 void
-dq_pager_write_resident(struct dq_object *o, off_t offset, const char *data,
-    size_t len)
-{
-	vm_object_t obj;
-
-	obj = o->o_object;
-	if (obj == NULL)
-		return;
-	dq_pager_write_resident_obj(obj, offset, data, len);
-}
-
-/*
- * The same into a VM object the caller holds a reference on: a sibling's,
- * through dq_object_vm_hold, for an identity's group (C10).
- */
-void
-dq_pager_write_resident_obj(vm_object_t obj, off_t offset, const char *data,
-    size_t len)
+dq_pager_write_resident(struct dq_object *o, vm_object_t obj, off_t offset,
+    const char *data, size_t len, uint64_t gen)
 {
 	vm_page_t m;
 	void *va;
 	off_t off, end;
 	size_t n, pgoff;
+	bool stale;
 
-	if (len == 0)
+	if (len == 0 || obj == NULL)
 		return;
 	end = offset + (off_t)len;
 	VM_OBJECT_WLOCK(obj);
-	if (obj->resident_page_count == 0) {
+	stale = gen != 0 && gen < o->o_dgen;
+	if (!stale && gen > o->o_dgen)
+		o->o_dgen = gen;
+	if (stale || obj->resident_page_count == 0) {
 		VM_OBJECT_WUNLOCK(obj);
+		if (stale)
+			dq_object_invalidate(o, offset, (off_t)len);
 		return;
 	}
 	for (off = offset; off < end; off += n, data += n) {

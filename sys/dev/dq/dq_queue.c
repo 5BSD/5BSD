@@ -442,18 +442,33 @@ dq_idbucket(struct dq_queue *q, uint64_t dev, uint64_t ino)
 		if ((s)->o_hdev == (o)->o_hdev && (s)->o_hino == (o)->o_hino)
 
 /*
+ * The identity group (C10): the objects of one file, (dev, ino, gen).  A1
+ * keeps one file per (dev, ino, gen) in the index, and an object of
+ * another generation under the same (dev, ino) is another file (a
+ * reused inode number), so it is never a member: it gets no other
+ * member's answers, bytes, generation or NOTE_OPEN/NOTE_CLOSE (review 1
+ * H1).  B4 lock marks keep (dev, ino) (DQ_SIBLINGS_FOREACH): a
+ * spare mark there costs one UNLOCK_ALL.
+ */
+#define	DQ_GROUP_FOREACH(s, q, o)					\
+	LIST_FOREACH((s), dq_idbucket((q), (o)->o_hdev, (o)->o_hino),	\
+	    o_idlink)							\
+		if ((s)->o_hdev == (o)->o_hdev && (s)->o_hino == (o)->o_hino && \
+		    (s)->o_hgen == (o)->o_hgen)
+
+/*
  * The identity group's markers (C10), for every hashed member of (dev,
- * ino): o_hassib, another member exists; o_sibwatch, another member has an
- * EVFILT_VNODE knote.  Under q_mtx, each member's o_mtx in turn (both
- * locks held to write, either to read).  Run at hash and unhash, and when
- * a member's o_vnknotes crosses 0 (dq_object_vnknotes); hash and unhash are
- * rare (mint, RESOLVE FD, retirement), so the walk is off the I/O path.
- * A member's count changing between the two passes is followed by its own
- * recompute.
+ * ino, gen): o_hassib, another member exists; o_sibwatch, another member
+ * has an EVFILT_VNODE knote.  Under q_mtx, each member's o_mtx in turn
+ * (both locks held to write, either to read).  Run at hash and unhash, and
+ * when a member's o_vnknotes crosses 0 (dq_object_vnknotes); hash and
+ * unhash are rare (mint, RESOLVE FD, retirement), so the walk is off the
+ * I/O path.  A member's count changing between the two passes is followed
+ * by its own recompute.
  */
 static void
 dq_object_group_recompute_locked(struct dq_queue *q, uint64_t dev,
-    uint64_t ino)
+    uint64_t ino, uint64_t gen)
 {
 	struct dq_object *s;
 	u_int n, watched;
@@ -462,7 +477,7 @@ dq_object_group_recompute_locked(struct dq_queue *q, uint64_t dev,
 	DQ_LOCK_ASSERT(q);
 	n = watched = 0;
 	LIST_FOREACH(s, dq_idbucket(q, dev, ino), o_idlink) {
-		if (s->o_hdev != dev || s->o_hino != ino)
+		if (s->o_hdev != dev || s->o_hino != ino || s->o_hgen != gen)
 			continue;
 		n++;
 		DQO_LOCK(s);
@@ -471,7 +486,7 @@ dq_object_group_recompute_locked(struct dq_queue *q, uint64_t dev,
 		DQO_UNLOCK(s);
 	}
 	LIST_FOREACH(s, dq_idbucket(q, dev, ino), o_idlink) {
-		if (s->o_hdev != dev || s->o_hino != ino)
+		if (s->o_hdev != dev || s->o_hino != ino || s->o_hgen != gen)
 			continue;
 		DQO_LOCK(s);
 		w = s->o_vnknotes > 0;
@@ -493,7 +508,8 @@ dq_object_unhash_locked(struct dq_queue *q, struct dq_object *o)
 		o->o_hassib = false;
 		o->o_sibwatch = false;
 		DQO_UNLOCK(o);
-		dq_object_group_recompute_locked(q, o->o_hdev, o->o_hino);
+		dq_object_group_recompute_locked(q, o->o_hdev, o->o_hino,
+		    o->o_hgen);
 	}
 }
 
@@ -506,9 +522,12 @@ dq_object_hash_locked(struct dq_queue *q, struct dq_object *o, uint64_t dev,
 	dq_object_unhash_locked(q, o);
 	o->o_hdev = dev;
 	o->o_hino = ino;
+	DQO_LOCK(o);
+	o->o_hgen = o->o_ident.di_gen;	/* fixed for the object's life (N3) */
+	DQO_UNLOCK(o);
 	LIST_INSERT_HEAD(dq_idbucket(q, dev, ino), o, o_idlink);
 	o->o_hashed = true;
-	dq_object_group_recompute_locked(q, dev, ino);
+	dq_object_group_recompute_locked(q, dev, ino, o->o_hgen);
 }
 
 /*
@@ -535,7 +554,7 @@ dq_object_group_hold(struct dq_object *o, struct dq_object ***arrp,
 		n = 0;
 		DQ_LOCK(q);
 		if (o->o_hashed) {
-			DQ_SIBLINGS_FOREACH(s, q, o) {
+			DQ_GROUP_FOREACH(s, q, o) {
 				if (s == o)
 					continue;
 				DQO_LOCK(s);
@@ -553,7 +572,7 @@ dq_object_group_hold(struct dq_object *o, struct dq_object ***arrp,
 		DQ_UNLOCK(q);
 		if (arr != *arrp)
 			free(arr, M_DQ);
-		cap = n + 4;
+		cap = n;	/* exactly: the walk retries if it grew */
 		arr = malloc(cap * sizeof(*arr), M_DQ, M_WAITOK);
 	}
 	for (i = 0; i < n; i++)
@@ -562,6 +581,42 @@ dq_object_group_hold(struct dq_object *o, struct dq_object ***arrp,
 	*arrp = arr;
 	*capp = cap;
 	return (n);
+}
+
+/*
+ * The newest presented access time of o's identity group into *at, which
+ * holds o's own (C10 review 1 M3, option (c)).  A read stamps the reader's
+ * atime and reaches the other members only past the grain
+ * (dq_atime_moved), so the members may hold different access times below
+ * it; one vnode has one, so fstat(2) of any member presents the newest.
+ * Access times only move forward under the number rule but for a
+ * futimens(2) backdate, which is applied to every member with its number,
+ * so the maximum stays right after it.  Live members only: a revoked
+ * object keeps its frozen identity.  q_mtx, each member's o_mtx in turn;
+ * no lock held on entry.
+ */
+void
+dq_object_group_atime(struct dq_object *o, struct dq_timespec *at)
+{
+	struct dq_queue *q;
+	struct dq_object *s;
+
+	q = o->o_queue;
+	DQ_LOCK(q);
+	if (o->o_hashed) {
+		DQ_GROUP_FOREACH(s, q, o) {
+			if (s == o)
+				continue;
+			DQO_LOCK(s);
+			if (s->o_state == DQ_OBJ_LIVE &&
+			    (s->o_ident.di_atime.tv_sec > at->tv_sec ||
+			    (s->o_ident.di_atime.tv_sec == at->tv_sec &&
+			    s->o_ident.di_atime.tv_nsec > at->tv_nsec)))
+				*at = s->o_ident.di_atime;
+			DQO_UNLOCK(s);
+		}
+	}
+	DQ_UNLOCK(q);
 }
 
 /*
@@ -586,7 +641,8 @@ dq_object_vnknotes(struct dq_object *o, int delta)
 		return;
 	DQ_LOCK(q);
 	if (o->o_hashed)
-		dq_object_group_recompute_locked(q, o->o_hdev, o->o_hino);
+		dq_object_group_recompute_locked(q, o->o_hdev, o->o_hino,
+		    o->o_hgen);
 	DQ_UNLOCK(q);
 }
 
@@ -1052,9 +1108,10 @@ dq_object_cut(struct dq_object *o, off_t newsize, off_t pagecut)
 /*
  * B7: an object has one struct file, so NOTE_OPEN at install and
  * NOTE_CLOSE at close can reach no knote on the object itself; they are
- * raised on the other objects of the same identity (di_dev, di_ino) on the
- * queue, which is how a vnode's other opens see them.  Only the identity's
- * index bucket is walked; q_mtx, then each sibling's o_mtx in turn.
+ * raised on the other objects of the same file (di_dev, di_ino, di_gen: the
+ * identity group) on the queue, which is how a vnode's other opens see
+ * them.  Only the identity's index bucket is walked; q_mtx, then each
+ * sibling's o_mtx in turn.
  */
 void
 dq_object_knote_siblings(struct dq_object *o, long hint)
@@ -1065,7 +1122,7 @@ dq_object_knote_siblings(struct dq_object *o, long hint)
 	q = o->o_queue;
 	DQ_LOCK(q);
 	if (o->o_hashed) {
-		DQ_SIBLINGS_FOREACH(s, q, o) {
+		DQ_GROUP_FOREACH(s, q, o) {
 			if (s == o)
 				continue;
 			DQO_LOCK(s);
@@ -1079,8 +1136,9 @@ dq_object_knote_siblings(struct dq_object *o, long hint)
 
 /*
  * D198, D243: raise note on every live object of the identity (dev, ino)
- * on q that has a descriptor, as a vnode raises it on all its knotes.
- * Under q_mtx, each object's o_mtx in turn.
+ * on q that has a descriptor, as a vnode raises it on all its knotes: a
+ * controller's push names (dev, ino) only, so every generation under it
+ * (DQ_PUSH_NOTIFY_IDENT).  Under q_mtx, each object's o_mtx in turn.
  */
 void
 dq_queue_knote_ident_locked(struct dq_queue *q, uint64_t dev, uint64_t ino,
@@ -1107,14 +1165,20 @@ dq_queue_knote_ident_locked(struct dq_queue *q, uint64_t dev, uint64_t ino,
 void
 dq_queue_note_object(struct dq_queue *q, uint64_t id, long note)
 {
-	struct dq_object key, *o;
+	struct dq_object key, *o, *s;
 
 	key.o_id = id;
 	DQ_LOCK(q);
 	o = RB_FIND(dq_object_tree, &q->q_objects, &key);
-	if (o != NULL && o->o_hashed)
-		dq_queue_knote_ident_locked(q, o->o_hdev, o->o_hino, note);
-	else if (o != NULL) {
+	if (o != NULL && o->o_hashed) {
+		/* The object's own file: its group (H1). */
+		DQ_GROUP_FOREACH(s, q, o) {
+			DQO_LOCK(s);
+			if (s->o_state == DQ_OBJ_LIVE && !s->o_fdclosed)
+				dq_file_knote(s, note);
+			DQO_UNLOCK(s);
+		}
+	} else if (o != NULL) {
 		DQO_LOCK(o);
 		if (o->o_state == DQ_OBJ_LIVE && !o->o_fdclosed)
 			dq_file_knote(o, note);
@@ -3311,8 +3375,8 @@ dq_queue_reply(struct dq_queue *q, const struct dq_reply *r, struct thread *td)
 int
 dq_queue_setident(struct dq_queue *q, struct dq_setident_args *args)
 {
+	struct dq_agenrec ar;
 	struct dq_object key, *o;
-	uint64_t gen;
 	int error, reason;
 
 	if (args->dsi_version != DQ_API_VERSION || args->dsi_pad0 != 0)
@@ -3334,14 +3398,18 @@ dq_queue_setident(struct dq_queue *q, struct dq_setident_args *args)
 	 * Numbered here, where the queue accepts it, so it is ordered with
 	 * the replies in the controller's order (C10); applied to the
 	 * identity's group with no dq lock held, and the pager sizes follow
-	 * (B10).
+	 * (B10).  Its record is on q_agenq until the apply is done, so a
+	 * newer reply's waiter does not prune a size proof this older
+	 * number still needs (review 1 M1).
 	 */
-	gen = ++q->q_agen;
+	ar.ar_gen = ++q->q_agen;
+	ar.ar_linked = true;
+	TAILQ_INSERT_TAIL(&q->q_agenq, &ar, ar_link);
 	dq_object_hold(o);
 	DQ_UNLOCK(q);
 	/* A test holds the apply behind a newer reply's (M1). */
 	DQ_FI_PAUSE(DQ_FI_SETIDENT_APPLY, 1);
-	dq_object_ident_set(o, &args->dsi_ident, gen, NOTE_ATTRIB, NULL);
+	dq_object_ident_set(o, &args->dsi_ident, ar.ar_gen, NOTE_ATTRIB, &ar);
 	dq_object_rele(o);
 	return (0);
 }

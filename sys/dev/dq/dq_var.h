@@ -476,6 +476,8 @@ struct dq_object {
 	LIST_ENTRY(dq_object)	 o_idlink;	/* q_idhash, under q_mtx */
 	uint64_t		 o_hdev;	/* indexed di_dev, under q_mtx */
 	uint64_t		 o_hino;	/* indexed di_ino, under q_mtx */
+	uint64_t		 o_hgen;	/* indexed di_gen, under q_mtx: the
+						   group is (dev, ino, gen) */
 	bool			 o_hashed;	/* on q_idhash */
 	bool			 o_unkeyed;	/* q_mtx: out of q_idhash while
 						   live, until its next identity
@@ -527,6 +529,10 @@ struct dq_object {
 		off_t		 er_start;
 		off_t		 er_end;
 	}			 o_errring[DQ_ERRRING];
+	uint64_t		 o_dgen;	/* VM object lock: the newest write
+						   number whose bytes are in the
+						   pages (dq_pager_write_resident,
+						   C10 review 1 M2) */
 	uint64_t		 o_invalgen;	/* o_mtx: INVALIDATEs; a page-in
 						   that saw it change re-reads */
 	struct cv		 o_async_cv;	/* o_mtx: a completion */
@@ -1082,10 +1088,8 @@ int	dq_object_vm_create(struct dq_object *o);
 boolean_t dq_pager_flush(struct dq_object *o, struct vm_object *obj,
 	    vm_ooffset_t offset, vm_size_t size, boolean_t syncio,
 	    boolean_t invalidate);
-void	dq_pager_write_resident_obj(struct vm_object *obj, off_t offset,
-	    const char *data, size_t len);
-void	dq_pager_write_resident(struct dq_object *o, off_t offset,
-	    const char *data, size_t len);
+void	dq_pager_write_resident(struct dq_object *o, struct vm_object *obj,
+	    off_t offset, const char *data, size_t len, uint64_t gen);
 void	dq_pager_fill_run(struct vm_page **ma, int count, const char *data,
 	    size_t dlen);
 void	dq_pager_zero_past(struct dq_object *o, struct vm_page **ma, int count,
@@ -1187,9 +1191,15 @@ struct dq_apply {
 #define	DQ_AR_GREW		0x2	/* di_size grew */
 #define	DQ_AR_ATTR		0x4	/* an attribute was set */
 #define	DQ_ATIME_GRAIN		1	/* seconds */
-#define	DQ_APPLY_SIBS		8	/* holds on the stack */
+/*
+ * The siblings a group apply holds in a stack array, so the usual group (a
+ * file opened a few times) needs no allocation on the I/O path; a larger
+ * group gets a heap array of exactly its size (dq_object_group_hold).
+ */
+#define	DQ_APPLY_SIBS		8
 int	dq_object_ident_apply(struct dq_object *o, const struct dq_apply *ap,
 	    struct dq_agenrec *ar);
+void	dq_object_group_atime(struct dq_object *o, struct dq_timespec *at);
 u_int	dq_object_group_hold(struct dq_object *o, struct dq_object ***arrp,
 	    u_int *capp);
 void	dq_object_vnknotes(struct dq_object *o, int delta);

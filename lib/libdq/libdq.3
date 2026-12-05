@@ -2202,6 +2202,16 @@ of its identity in a private directory under
 removed with the state: served owners conflict with each other as on the
 real file, but a process that locks the backing file directly does not
 see their locks, nor they its.
+The stand-in is keyed by the backing file's
+.Pq Va st_dev , st_ino
+when the owner is made: where that number follows the name (msdosfs), a
+rename splits a file's owners between two stand-ins, and a new file that
+takes a held file's directory entry shares its stand-in and can see its
+locks.
+A
+.Ev TMPDIR
+on a file system without OFD locks makes every such lock
+.Er EOPNOTSUPP .
 A flock or OFD owner is an open file, so it is one object's
 .Pq Va de_object , dl_kind , dl_owner .
 A POSIX owner is a process, which holds one set of locks per file however

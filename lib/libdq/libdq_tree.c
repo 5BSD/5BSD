@@ -865,41 +865,63 @@ dq_tree_errno(struct dq_tree *t, uint64_t evid,
 }
 
 /*
- * After a namespace change (ux-5, D198): the identity of each of the
- * tree's objects for (dev, ino) as the backing file now has it (its link
- * count and change time; a renamed entry's new path; and its st_ino,
- * which an msdosfs rename moves with the directory entry, so a file that
- * takes the old entry is not a sibling of theirs: audit fix review 1 F10,
- * as msdosfs_rename rehashes the vnode in the same call), pushed with
- * SETIDENT before the operation is answered.
+ * After a namespace change (ux-5, D198): the identity of the backing file
+ * of (dev, ino) as it now is, built fresh from fstat(2) and fstatfs(2) of
+ * the backing file (its link count and change time, and its st_ino, which
+ * an msdosfs rename moves with the directory entry, so a file that takes
+ * the old entry is not a sibling of theirs: audit fix review 1 F10, as
+ * msdosfs_rename rehashes the vnode in the same call), with the presented
+ * statfs kept and a renamed entry's new path, pushed with SETIDENT before
+ * the operation is answered.  Every field is the backing file's own: a
+ * tree object's cached copy may be older than another object's write, and
+ * SETIDENT applies to the identity's whole group (C10), so a stale size
+ * pushed through one object would shrink every sibling and drop a
+ * mapping's dirty pages (C10 review 1 H2).  One push per identity: the
+ * kernel applies it to the group.  An object whose st_ino the change
+ * moved is pushed too (each object of the old key moves to the new one
+ * only with an answer of its own).  Every tree object of the identity
+ * takes the fresh copy.
  */
 static void
 dq_tree_refresh_ident(struct dq_tree *t, dev_t dev, ino_t ino,
     const char *newpath)
 {
 	struct dq_tree_obj *o;
+	struct dq_ident_file *id;
+	struct statfs sfs;
 	struct stat st;
 	size_t i;
+	bool pushed;
 
+	id = NULL;
+	pushed = false;
 	for (i = 0; i < t->t_nobjs; i++) {
 		o = t->t_objs[i];
 		if (o->to_ident.di_dev != (uint64_t)dev ||
 		    o->to_ident.di_ino != (uint64_t)ino)
 			continue;
-		if (fstat(o->to_fd, &st) != 0)
-			continue;
-		o->to_ident.di_ino = (uint64_t)st.st_ino;
-		o->to_ident.di_nlink = st.st_nlink;
-		o->to_ident.di_ctime.tv_sec = st.st_ctim.tv_sec;
-		o->to_ident.di_ctime.tv_nsec = st.st_ctim.tv_nsec;
-		if (newpath != NULL && strlen(newpath) <
-		    sizeof(o->to_ident.di_path)) {
-			strlcpy(o->to_ident.di_path, newpath,
-			    sizeof(o->to_ident.di_path));
-			o->to_ident.di_pathlen = strlen(newpath);
+		if (id == NULL) {
+			if (fstat(o->to_fd, &st) != 0 ||
+			    fstatfs(o->to_fd, &sfs) != 0 ||
+			    (id = malloc(sizeof(*id))) == NULL)
+				return;
+			if (dq_ident_from_stat(id, newpath != NULL &&
+			    strlen(newpath) < sizeof(id->di_path) ? newpath :
+			    o->to_ident.di_path, &st, &sfs, o->to_fd) == -1) {
+				free(id);
+				return;
+			}
+			id->di_statfs = o->to_ident.di_statfs;
 		}
-		(void)dq_set_ident(t->t_q, o->to_id, &o->to_ident);
+		if (!pushed || id->di_ino != o->to_ident.di_ino) {
+			/* An object the program closed since needs nothing. */
+			if (dq_set_ident(t->t_q, o->to_id, id) == 0 ||
+			    errno == ESRCH)
+				pushed = true;
+		}
+		o->to_ident = *id;
 	}
+	free(id);
 }
 
 /* A note on every object of a backing file's identity (D198). */
