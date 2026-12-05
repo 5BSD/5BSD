@@ -60,6 +60,20 @@ TEST_METADATA.jail_test+=	required_user="root" \
 				is_exclusive="true"
 ${PACKAGE}FILESMODE_tproxy.py=	0555
 
+# Exact ownership-scoped conditional UDP state deletion (5BSD ABI V1).
+ATF_TESTS_SH+= udp_state_cond_test
+TEST_METADATA.udp_state_cond_test+= execenv="" execenv_jail_params="" \
+    required_user="root" is_exclusive="true" \
+    required_programs="python3.12"
+PROGS+= udp_state_cond
+BINDIR= ${TESTSDIR}
+MAN.udp_state_cond=
+CFLAGS.udp_state_cond+= -I${SRCTOP}/sys/netpfil/openbsd-pf/user
+CFLAGS.udp_state_cond+= -I${SRCTOP}/contrib/openbsd-pf/sys
+CFLAGS.udp_state_cond+= -include ${SRCTOP}/sys/netpfil/openbsd-pf/user/openbsd_compat.h
+${PACKAGE}FILES+= udp_state_cond_fixture.py
+${PACKAGE}FILESMODE_udp_state_cond_fixture.py= 0555
+
 SRCTREE_FILES!=	cd ${SRCTOP} && find contrib/openbsd-pf -type f \
 		    ! -name README.5BSD | sort
 

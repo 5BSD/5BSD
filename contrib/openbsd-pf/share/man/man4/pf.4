@@ -360,6 +360,76 @@ and
 fields of the
 .Va state
 structure from the state table.
+.It Dv DIOCUDPSTATECOND Fa "struct pfioc_udp_cond *q"
+5BSD extension: conditionally remove one locally created IPv4 UDP state.
+The version-1 request has a fixed, pointer-free layout declared in
+.In net/pfvar.h .
+It requires a writable descriptor, the usual ioctl capability rights,
+and securelevel no greater than 1, including for dry runs.
+.Pp
+The caller supplies the exact state ID and creator ID as stored in the state
+(as returned by
+.Dv DIOCGETSTATES ) ,
+direction, interface name, and both complete state keys.
+Key IPv4 addresses and ports are in network byte order;
+routing domains and other scalar fields are in host byte order.
+The protocol must be UDP and both address families must be IPv4.
+Reserved fields and the input result must be zero.
+Strings must be NUL-terminated with zero-filled tails.
+.Pp
+The state must retain exactly one translating RDR match rule with the
+specified retired owner label; pass-rule labels alone are insufficient.
+The rule that created the state must not itself be a translating RDR rule;
+such a state is reported as
+.Dv PF_UDP_COND_MISMATCH .
+Imported states without retained match ownership and ambiguous translations
+are not eligible.
+The ticket must identify a live
+.Dv DIOCGETRULES
+transaction on the same open PF descriptor, referencing the named anchor
+and its current active version.
+The anchor must have the specified generation label,
+and must no longer contain the retired owner label.
+Alternatively,
+.Dv PF_UDP_COND_NO_RULES
+requires an absent or empty anchor, a zero ticket, and an empty generation.
+The anchor cannot be the root or a wildcard.
+A stored ticket cannot authorize a call through a newly opened descriptor.
+Truncated internal tickets with a matching lower-width alias are rejected.
+The caller must use unique generation and owner labels and retire the old
+translation before requesting deletion.
+Labels are an administrator-managed ownership convention, not protection
+against another privileged PF administrator reusing them.
+.Pp
+The active-generation check, exact state comparison, retained ownership check,
+and deletion occur under the rules and state locks.
+An already admitted packet may complete after deletion.
+Concurrent unrelated anchor transactions are not made atomic by this ioctl.
+The operation does not enumerate or delete any additional states.
+.Pp
+On successful ioctl return,
+.Fa result
+is one of
+.Dv PF_UDP_COND_DELETED ,
+.Dv PF_UDP_COND_ABSENT ,
+.Dv PF_UDP_COND_MISMATCH ,
+.Dv PF_UDP_COND_STALE ,
+or
+.Dv PF_UDP_COND_MATCH .
+The last result is returned only with
+.Dv PF_UDP_COND_DRYRUN ;
+it never removes a state.
+A stale generation is reported before checking state existence.
+An anchor that no longer exists is reported as
+.Dv PF_UDP_COND_STALE
+with a zero return, and cannot be told apart from a stale ticket;
+only
+.Dv PF_UDP_COND_NO_RULES
+proceeds to the state check for an absent anchor.
+Absence is an observation, not proof that this operation removed a state.
+Invalid versions, fields, or unsupported address-family combinations return
+.Er EINVAL .
+There is no fallback to a broader state-kill operation.
 .It Dv DIOCKILLSTATES Fa "struct pfioc_state_kill *psk"
 Remove matching entries from the state table.
 This ioctl returns the number of killed states in
