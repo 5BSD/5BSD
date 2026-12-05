@@ -490,6 +490,7 @@ MAN=	aac.4 \
 	${_qlnxe.4} \
 	ral.4 \
 	random.4 \
+	rdom.4 \
 	rctl.4 \
 	rdomain.4 \
 	re.4 \
