@@ -2931,7 +2931,13 @@ fdhold(struct proc *p)
 	return (fdp);
 }
 
-static struct pwddesc *
+/*
+ * 5BSD: pdhold, pddrop and pdref are exported (upstream keeps the first
+ * two static) for dq(4), whose queue holds its owner's pwddesc so that
+ * another thread can read the owner's root (dq owner pwddesc,
+ * dq-supervision-follows-responsibility.md 6.2a).
+ */
+struct pwddesc *
 pdhold(struct proc *p)
 {
 	struct pwddesc *pdp;
@@ -2941,6 +2947,14 @@ pdhold(struct proc *p)
 	if (pdp != NULL)
 		refcount_acquire(&pdp->pd_refcount);
 	return (pdp);
+}
+
+/* 5BSD: one more reference of a pwddesc already held (see pdhold). */
+void
+pdref(struct pwddesc *pdp)
+{
+
+	refcount_acquire(&pdp->pd_refcount);
 }
 
 void
@@ -2956,7 +2970,7 @@ fddrop(struct filedesc *fdp)
 	uma_zfree(filedesc0_zone, fdp);
 }
 
-static void
+void
 pddrop(struct pwddesc *pdp)
 {
 	struct pwd *pwd;
@@ -3100,12 +3114,28 @@ pdunshare(struct thread *td)
 {
 	struct pwddesc *pdp;
 	struct proc *p;
+	u_int procs;
 
 	p = td->td_proc;
-	/* Not shared. */
-	if (refcount_load(&p->p_pd->pd_refcount) == 1)
+	/*
+	 * Not shared.  5BSD: counted in processes, not references, so that
+	 * a pdhold by anything else (a sysctl reader, a dq queue holding its
+	 * owner's pwddesc) does not force a copy (dq owner pwddesc,
+	 * dq-supervision-follows-responsibility.md 6.2a).
+	 */
+	pdp = p->p_pd;
+	PWDDESC_XLOCK(pdp);
+	procs = pdp->pd_procs;
+	PWDDESC_XUNLOCK(pdp);
+	if (procs == 1)
 		return;
 
+	/*
+	 * 5BSD: the process leaves a working-directory state others keep.
+	 * Its queues are pinned to its tables: they die here, as in
+	 * fdunshare (dq owner pwddesc, 6.2a).
+	 */
+	DQRES_OWNER_GONE(p);
 	pdp = pdcopy(p->p_pd);
 	pd_replace(td, pdp);
 }

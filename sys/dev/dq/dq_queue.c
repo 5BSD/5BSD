@@ -91,7 +91,7 @@ static void	dq_mutwait_wake_locked(struct dq_event_k *ev);
  */
 
 struct dq_queue *
-dq_queue_create(struct thread *td, struct file *fp)
+dq_queue_create(struct thread *td, struct file *fp, struct pwddesc *pdp)
 {
 	struct dq_queue *q;
 	int i;
@@ -102,6 +102,8 @@ dq_queue_create(struct thread *td, struct file *fp)
 	refcount_init(&q->q_refs, 1);
 	q->q_file = fp;
 	q->q_cred = crhold(td->td_ucred);
+	/* dq_open's hold of the owner's pwddesc; the die drops it. */
+	q->q_owner_pd = pdp;
 	q->q_pid = td->td_proc->p_pid;
 	/* Set by dq_open, before this, and never changed (the exec guard). */
 	q->q_owner_token = td->td_proc->p_dqowner_token;
@@ -192,6 +194,7 @@ dq_queue_die(struct dq_queue *q)
 	struct dq_event_k *ev, *evtmp;
 	struct dq_object *o, **objs;
 	struct dq_async *da;
+	struct pwddesc *pdp;
 	u_int i, n, nobjs;
 
 	TAILQ_INIT(&freed);
@@ -218,10 +221,21 @@ dq_queue_die(struct dq_queue *q)
 	if (q->q_owner != NULL)
 		atomic_subtract_int(&q->q_owner->p_dqqueues, 1);
 	q->q_owner = NULL;
+	/*
+	 * The owner's pwddesc goes with the owner, not with the last
+	 * reference to the queue, which an orphaned attached process may
+	 * keep indefinitely: the dead owner's directories and their mounts
+	 * are not kept with it.
+	 */
+	pdp = q->q_owner_pd;
+	q->q_owner_pd = NULL;
 	q->q_dier = curthread;
 	nobjs = q->q_nobjects;
 	DQ_UNLOCK(q);
 	mtx_unlock(&dq_mtx);
+	/* It may be the last reference: it frees and vrele's (no lock). */
+	if (pdp != NULL)
+		pddrop(pdp);
 	/*
 	 * The exec guard: the queue's exec attach tokens die, and if it is
 	 * the guard queue the binding ends before its pending decisions are
@@ -315,16 +329,21 @@ dq_queue_close(struct dq_queue *q)
 
 /*
  * The owner is gone (DQRES_OWNER_GONE): the process exits, execs or leaves
- * a descriptor table it shares.  Every queue it owns dies now, whoever
- * else still holds the queue's file; a holder is answered ENXIO from then
- * on and the last close only unlists the queue.  The process is
- * single-threaded here, so it has no queue call in flight and can open no
- * queue meanwhile; each queue found is dead, hence disowned, when
- * dq_queue_die returns, which ends the loop.  q_owner is compared, never
- * dereferenced.
+ * a descriptor table or a working-directory state it shares.  Every queue
+ * it owns dies now, whoever else still holds the queue's file; a holder is
+ * answered ENXIO from then on and the last close only unlists the queue.
+ * The process is single-threaded here, so it has no queue call in flight
+ * and can open no queue meanwhile; each queue found is dead, hence
+ * disowned, when dq_queue_die returns, which ends the loop.  q_owner is
+ * compared, never dereferenced.
  *
- * This function and its four call sites are the whole of "the queue dies
- * with its owner"; without them a queue dies at the last close alone.
+ * This function and its five call sites (exit1, do_execve, fdunshare and
+ * fdunshare_install, fork_norfproc's RFCFDG, pdunshare) are the whole of
+ * "the queue dies with its owner"; without them a queue dies at the last
+ * close alone.  The working-directory state is pdunshare's: the queue
+ * holds the owner's pwddesc (q_owner_pd), which the owner keeps changing
+ * in place (chdir, chroot, jail_attach) and replaces only there, at exec
+ * and at RFCFDG, so the held pwddesc is always the owner's own.
  */
 void
 dq_queue_owner_gone(struct proc *p)
@@ -346,6 +365,39 @@ dq_queue_owner_gone(struct proc *p)
 		dq_queue_die(q);
 		dq_queue_rele(q);
 	}
+}
+
+/*
+ * The owner's current directories, for a thread that is not the owner's
+ * (dq-supervision-follows-responsibility.md 6.2a): a reference to the
+ * held pwddesc is taken under q_mtx, then its pwd under PWDDESC_XLOCK,
+ * never one lock under the other.  ENXIO once the queue is closing, as
+ * for the owner's own calls (dq_queue_enter).  The caller drops *pwdp with
+ * pwd_drop() and holds no lock: the pwddesc reference dropped here may be
+ * the last, which frees it.
+ */
+int
+dq_queue_owner_pwd(struct dq_queue *q, struct pwd **pwdp)
+{
+	struct pwddesc *pdp;
+	struct pwd *pwd;
+
+	DQ_LOCK(q);
+	if ((q->q_flags & DQ_Q_CLOSING) != 0) {
+		DQ_UNLOCK(q);
+		return (ENXIO);
+	}
+	pdp = q->q_owner_pd;
+	pdref(pdp);
+	DQ_UNLOCK(q);
+	PWDDESC_XLOCK(pdp);
+	pwd = pwd_hold_pwddesc(pdp);
+	PWDDESC_XUNLOCK(pdp);
+	pddrop(pdp);
+	KASSERT(pwd != NULL, ("dq: queue %p: its owner's pwddesc has no pwd",
+	    q));
+	*pwdp = pwd;
+	return (0);
 }
 
 /*

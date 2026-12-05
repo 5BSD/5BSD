@@ -2112,6 +2112,8 @@ ATF_TC_BODY(exec_fd_script, tc)
  * ./jroot; the token's queue owner is then a jailed process.  Targets in
  * J run fexecve(2) of a descriptor opened before they entered it, so the
  * image may lie outside J's root.
+ * Changed in GX0 (G-1): the outside file is refused, EPERM, and the
+ * Broker receives nothing.
  */
 #define	EG_BJAIL	"dqeg_broker"
 
@@ -2185,14 +2187,14 @@ eg_check_probe(const char *row, const struct eg_probe_res *res,
 ATF_TC_WITH_CLEANUP(exec_fd_jailed_broker);
 ATF_TC_HEAD(exec_fd_jailed_broker, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "P20: a Broker whose queue owner is "
-	    "in jail J; a process in J runs fexecve(2) of a host file "
-	    "outside J's root; EXEC_FD with SEND_ONCE for that Broker's "
-	    "token gives a descriptor of the host file, which the Broker "
-	    "reads though it cannot open the file by name (the defect).  "
-	    "Controls: a file inside J's root for the jailed Broker, and the "
-	    "outside file for a Broker on the host, give a readable "
-	    "descriptor");
+	atf_tc_set_md_var(tc, "descr", "G-1 (P20 before GX0): a Broker "
+	    "whose queue owner is in jail J; a process in J runs "
+	    "fexecve(2) of a host file outside J's root; EXEC_FD with "
+	    "SEND_ONCE for that Broker's token is EPERM and the Broker gets "
+	    "nothing.  Controls: a file inside J's root for the jailed "
+	    "Broker, and the outside file for a Broker on the host, give a "
+	    "readable descriptor; a failed walk (debug.dq.fullpath_fail) "
+	    "refuses the inside file too, and a host Broker is not walked");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(exec_fd_jailed_broker, tc)
@@ -2204,6 +2206,7 @@ ATF_TC_BODY(exec_fd_jailed_broker, tc)
 	int error, ifd, jid, ofd;
 
 	eg_require_knob_tier();
+	dqt_require_fault_knob("debug.dq.fullpath_fail");
 	eg_image(tc);
 	ATF_REQUIRE_EQ(0, mkdir("jroot", 0755));
 	dqt_copy_helper(tc, HELPER, "jroot/image");
@@ -2225,11 +2228,14 @@ ATF_TC_BODY(exec_fd_jailed_broker, tc)
 	    "jail_attach");
 	eg_guard_start(&g, 0);
 
-	/* The outside file, for the jailed Broker. */
+	/* The outside file, for the jailed Broker: refused, nothing sent. */
 	error = eg_jailed_exec_fd(&g, &bj, jid, ofd, outside, &res);
-	ATF_CHECK_EQ_MSG(0, error, "jailed Broker, outside file: EXEC_FD %s",
-	    strerror(error));
-	eg_check_probe("jailed Broker, outside file", &res, ENOENT);
+	ATF_CHECK_EQ_MSG(EPERM, error, "jailed Broker, outside file: "
+	    "EXEC_FD %s", strerror(error));
+	ATF_CHECK_MSG(!res.got_fd, "jailed Broker, outside file: the "
+	    "Broker received a descriptor");
+	ATF_CHECK_EQ_MSG(ENOENT, res.open_errno, "jailed Broker, outside "
+	    "file: the Broker's open by name: %s", strerror(res.open_errno));
 
 	/* (+) a file inside J's root, which the Broker can open itself. */
 	error = eg_jailed_exec_fd(&g, &bj, jid, ifd, "/image", &res);
@@ -2243,6 +2249,27 @@ ATF_TC_BODY(exec_fd_jailed_broker, tc)
 	    strerror(error));
 	eg_check_probe("host Broker, outside file", &res, 0);
 
+	/*
+	 * A walk that fails (debug.dq.fullpath_fail: as a name the cache
+	 * does not hold) refuses the inside file too: the rule fails closed.
+	 * A Broker on the host is not walked, so the knob is left unused.
+	 */
+	ATF_REQUIRE_EQ(0, eg_sysctl_set("debug.dq.fullpath_fail", 1));
+	error = eg_jailed_exec_fd(&g, &bj, jid, ifd, "/image", &res);
+	ATF_CHECK_EQ_MSG(EPERM, error, "jailed Broker, inside file, failed "
+	    "walk: EXEC_FD %s", strerror(error));
+	ATF_CHECK_MSG(!res.got_fd, "jailed Broker, failed walk: the Broker "
+	    "received a descriptor");
+	ATF_CHECK_EQ(0, eg_sysctl_int("debug.dq.fullpath_fail"));
+	ATF_REQUIRE_EQ(0, eg_sysctl_set("debug.dq.fullpath_fail", 1));
+	error = eg_jailed_exec_fd(&g, &bh, jid, ofd, outside, &res);
+	ATF_CHECK_EQ_MSG(0, error, "host Broker, knob set: EXEC_FD %s",
+	    strerror(error));
+	eg_check_probe("host Broker, knob set", &res, 0);
+	ATF_CHECK_EQ_MSG(1, eg_sysctl_int("debug.dq.fullpath_fail"),
+	    "the host Broker's request walked");
+	ATF_REQUIRE_EQ(0, eg_sysctl_set("debug.dq.fullpath_fail", 0));
+
 	eg_guard_stop(&g);
 	eg_broker_stop(&bh);
 	eg_broker_stop(&bj);
@@ -2254,6 +2281,7 @@ ATF_TC_CLEANUP(exec_fd_jailed_broker, tc)
 {
 	int jid;
 
+	(void)eg_sysctl_set("debug.dq.fullpath_fail", 0);
 	jid = jail_getid(EG_BJAIL);
 	if (jid > 0)
 		(void)jail_remove(jid);
@@ -2263,6 +2291,11 @@ ATF_TC_CLEANUP(exec_fd_jailed_broker, tc)
  * BIND by a jailed caller (dq-supervision-follows-responsibility.md X-D8
  * L-5, pin P21).  /dev/dq cannot be opened in a jail, so the owner opens
  * its queue on the host and then enters the jail.
+ * Changed in GX0 (G-2): BIND's first permission check refuses a jailed
+ * caller.  The errno is the one the test-root rule gave before (a jail
+ * has no PRIV_DRIVER), so on a test kernel the change is not visible
+ * here; it matters for a Core guard that enters a jail, which no test
+ * can make until SwitchBoard grants the EXECGUARD role.
  */
 #define	EG_GJAIL	"dqeg_guard"
 
@@ -2276,9 +2309,9 @@ struct eg_jailed_bind {
 ATF_TC_WITH_CLEANUP(bind_jailed);
 ATF_TC_HEAD(bind_jailed, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "P21: a test-root queue owner that "
-	    "opened its queue on the host and entered a jail cannot bind the "
-	    "guard queue (EPERM).  The case records which rule refuses: "
+	atf_tc_set_md_var(tc, "descr", "G-2 (P21 before GX0): a test-root "
+	    "queue owner that opened its queue on the host and entered a "
+	    "jail cannot bind the guard queue (EPERM, BIND's jail test).  "
 	    "MINT, which has the same test-root rule and no jail test, is "
 	    "allowed on the host and EPERM in the jail");
 	atf_tc_set_md_var(tc, "require.user", "root");

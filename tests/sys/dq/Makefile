@@ -62,6 +62,7 @@ ATF_TESTS_C+=	dq_confine_pins_test
 ATF_TESTS_C+=	dq_realp_test
 ATF_TESTS_C+=	dq_jailscope_pins_test
 ATF_TESTS_C+=	dq_jail_test
+ATF_TESTS_C+=	dq_fullpath_under_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -198,6 +199,9 @@ TEST_METADATA.dq_realp_test+=	is_exclusive="true"
 TEST_METADATA.dq_jailscope_pins_test+=	is_exclusive="true"
 # Served jails: creates jails, binds them, counts probes: run alone.
 TEST_METADATA.dq_jail_test+=	is_exclusive="true"
+# GX0 (G-3): mounts tmpfs and nullfs, sets vfs.cache.param.fast_lookup and
+# debug.dq.fullpath_fail: run alone.
+TEST_METADATA.dq_fullpath_under_test+=	is_exclusive="true"
 # Runs whole suites in a served root and in chroot(8): alone, with time.
 TEST_METADATA.dq_tree_suites_test+=	is_exclusive="true" timeout="7200"
 # Runs one served-root case 200 times beside CPU burners; only with

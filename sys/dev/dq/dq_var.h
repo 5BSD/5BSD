@@ -221,6 +221,8 @@ struct dq_event_k;
 struct dq_async;
 struct vm_object;
 struct vm_page;
+struct pwd;
+struct pwddesc;
 int	dq_event_cmp(const struct dq_event_k *, const struct dq_event_k *);
 int	dq_object_cmp(const struct dq_object *, const struct dq_object *);
 
@@ -626,6 +628,8 @@ struct dq_queue {
 	uint64_t		 q_gid;		/* kernel-wide, never reused */
 	struct file		*q_file;	/* the opener's file, identity only */
 	struct ucred		*q_cred;	/* controller credential */
+	struct pwddesc		*q_owner_pd;	/* the owner's pwddesc, held from
+						   the open to the die; q_mtx */
 	pid_t			 q_pid;		/* controller pid at open */
 	TAILQ_HEAD(, dq_event_k) q_pending;
 	struct dq_inflight_tree	 q_inflight;
@@ -706,12 +710,14 @@ extern u_int dq_nqueues;
 extern uint64_t dq_next_gid;
 
 /* dq_queue.c */
-struct dq_queue *dq_queue_create(struct thread *td, struct file *fp);
+struct dq_queue *dq_queue_create(struct thread *td, struct file *fp,
+	    struct pwddesc *pdp);
 void	dq_queue_hold(struct dq_queue *q);
 void	dq_queue_rele(struct dq_queue *q);
 void	dq_queue_die(struct dq_queue *q);
 void	dq_queue_close(struct dq_queue *q);
 void	dq_queue_owner_gone(struct proc *p);
+int	dq_queue_owner_pwd(struct dq_queue *q, struct pwd **pwdp);
 int	dq_queue_enter(struct dq_queue *q, struct thread *td);
 int	dq_queue_read(struct dq_queue *q, struct uio *uio, int ioflag);
 int	dq_queue_poll(struct dq_queue *q, int events, struct thread *td);
@@ -955,6 +961,8 @@ int	dq_exec_reply_pre(struct dq_queue *q, const struct dq_reply *r,
 int	dq_exec_reply_commit_locked(struct dq_queue *q, struct dq_event_k *ev,
 	    struct dq_exec_rctx *xc);
 void	dq_exec_reply_done(struct dq_exec_rctx *xc, struct thread *td);
+int	dq_fullpath_under(struct vnode *vp, struct vnode *rdir, char **retbuf,
+	    char **freebuf);
 int	dq_exec_fd(struct dq_queue *q, struct dq_exec_fd *xf, struct thread *td);
 int	dq_exec_offer_check(struct dq_queue *q, struct dq_exec_offer_check *oc,
 	    struct thread *td);
@@ -999,6 +1007,7 @@ bool	dq_faultinj_wake(u_int site);
 void	dq_faultinj_quota_sleep(u_int quota);
 void	dq_faultinj_exec_commit_park(void);
 bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
+bool	dq_faultinj_fullpath_fail(void);
 #endif
 /*
  * The wakeups a waiter depends on (dq-served-wait-model.md, section 3).
