@@ -75,7 +75,10 @@
 #define	EG_HOLD_UID	"security.execguard.hold_max_uid"
 #define	EG_HOLD_PRISON	"security.execguard.hold_max_prison"
 #define	EG_HOLD_HOST	"security.execguard.hold_max_host"
-/* security.execguard.deadline_ms's range (its description: 100..30000). */
+/*
+ * security.execguard.deadline_ms's range: the bounds execguard_sysctl_deadline
+ * accepts (kern_execpolicy.c; its description says 100..30000).
+ */
 #define	EG_DEADLINE_MIN_MS	100
 #define	EG_DEADLINE_MAX_MS	30000
 
@@ -129,12 +132,59 @@ fs_check_posted(struct dqt_ctl *c, const char *match, uint32_t op, pid_t pid,
 	    "%s: caller flags %#x lack ATTACHED", what, rs.caller_flags);
 }
 
+/*
+ * A negative check is vacuous if the harness dropped events: it records at
+ * most DQT_MAX_RESOLVES RESOLVEs and drops the rest silently.
+ */
+static void
+fs_require_all_recorded(struct dqt_ctl *c)
+{
+	int n;
+
+	dqt_lock(c);
+	n = c->nrs;
+	dqt_unlock(c);
+	ATF_REQUIRE_MSG(n < DQT_MAX_RESOLVES, "%d RESOLVEs recorded: the "
+	    "harness may have dropped some", n);
+}
+
 static void
 fs_check_not_posted(struct dqt_ctl *c, const char *match, const char *what)
 {
 
+	fs_require_all_recorded(c);
 	ATF_CHECK_EQ_MSG(0, dqt_count_resolve(c, match, 0),
 	    "%s: a RESOLVE names %s", what, match);
+}
+
+/*
+ * The execs pid posted, by pid and op, whatever their path (an fexecve
+ * names none): exactly n, the i-th naming want[i], in that order; and no
+ * EXEC_DECIDE at all on the queue.
+ */
+static void
+fs_check_execs_of(struct dqt_ctl *c, pid_t pid, const char *const *want,
+    int n, const char *what)
+{
+	int got, i;
+
+	fs_require_all_recorded(c);
+	got = 0;
+	dqt_lock(c);
+	for (i = 0; i < c->nrs; i++) {
+		if (c->rs[i].pid != pid || c->rs[i].op != DQ_ROP_EXEC)
+			continue;
+		if (got < n)
+			ATF_CHECK_MSG(strstr(c->rs[i].path, want[got]) != NULL,
+			    "%s: exec %d of pid %d names \"%s\", not %s", what,
+			    got, (int)pid, c->rs[i].path, want[got]);
+		got++;
+	}
+	ATF_CHECK_EQ_MSG(0u, c->events[DQ_OP_EXEC_DECIDE], "%s: %u "
+	    "EXEC_DECIDE records", what, c->events[DQ_OP_EXEC_DECIDE]);
+	dqt_unlock(c);
+	ATF_CHECK_EQ_MSG(n, got, "%s: pid %d posted %d EXEC lookups, not %d",
+	    what, (int)pid, got, n);
 }
 
 /* The rest of what fd delivers, up to len - 1 bytes, NUL-terminated. */
@@ -535,6 +585,7 @@ p4_run(const atf_tc_t *tc, bool scm, const char *fx, const char *path)
 	struct dqt_ctl c;
 	struct fs_kid k;
 	struct p4_arg a;
+	const char *want[1];
 	char marks[8], what[64];
 	int fd;
 
@@ -565,9 +616,13 @@ p4_run(const atf_tc_t *tc, bool scm, const char *fx, const char *path)
 	fs_check_exit(fs_kid_wait(&k), 0, what);
 	ATF_CHECK_MSG(strcmp(marks, "cm") == 0, "%s: markers \"%s\", not "
 	    "\"cm\"", what, marks);
-	/* G1: nothing is posted for the fexecve'd image. */
+	/*
+	 * G1: nothing is posted for the fexecve'd image: the kid's only EXEC
+	 * lookup is (+) its path exec after it, by the same pid.
+	 */
+	want[0] = path + 2;
+	fs_check_execs_of(&c, k.pid, want, 1, what);
 	fs_check_not_posted(&c, fx + 2, what);
-	/* (+): the same process's path exec is. */
 	fs_check_posted(&c, path + 2, DQ_ROP_EXEC, k.pid, "the path exec");
 	dqt_fini(&c);
 }
@@ -620,6 +675,8 @@ p4l_body(void *arg)
 	lx_exec(a->ip[0], a->op[1]);
 }
 
+static const char *const p4l_want[2] = { LINUX_HELPER, "path_image" };
+
 ATF_TC(p4l_linux_execveat_unposted);
 ATF_TC_HEAD(p4l_linux_execveat_unposted, tc)
 {
@@ -662,6 +719,11 @@ ATF_TC_BODY(p4l_linux_execveat_unposted, tc)
 	fs_check_exit(fs_kid_wait(&k), 0, "execveat(AT_EMPTY_PATH)");
 	ATF_CHECK_MSG(strcmp(marks, "cm") == 0, "markers \"%s\", not \"cm\"",
 	    marks);
+	/*
+	 * The kid's EXEC lookups: the Linux program's, then (+) the path
+	 * exec after execveat; none for execveat itself.
+	 */
+	fs_check_execs_of(&c, k.pid, p4l_want, 2, "execveat(AT_EMPTY_PATH)");
 	fs_check_not_posted(&c, "fxl_image", "execveat(AT_EMPTY_PATH)");
 	fs_check_posted(&c, "path_image", DQ_ROP_EXEC, k.pid,
 	    "the path exec");
@@ -1249,6 +1311,7 @@ ATF_TC_BODY(p15_ptrace_unattached, tc)
 	struct p15_arg a;
 	struct p15_res r;
 	char marks[8];
+	ssize_t n;
 	int go[2], mark[2], status, tpd;
 	char b;
 
@@ -1263,7 +1326,14 @@ ATF_TC_BODY(p15_ptrace_unattached, tc)
 	if (a.t == 0) {
 		(void)close(go[1]);
 		(void)close(mark[0]);
-		if (read(go[0], &b, 1) != 1)
+		/*
+		 * A non-transparent PT_ATTACH that lands just before the read
+		 * sleeps makes it fail with EINTR (FreeBSD behaviour, recorded
+		 * 2026-11-19-ptrace-attach-before-sleep-eintr.md): retry it.
+		 */
+		while ((n = read(go[0], &b, 1)) == -1 && errno == EINTR)
+			;
+		if (n != 1)
 			_exit(121);
 		/* Only what the debugger wrote: nothing, unless it did. */
 		if (p15_path[0] == '\0')
@@ -1688,7 +1758,10 @@ fs_exec_counter(const char *name)
 	return (v);
 }
 
-#define	FG_RING	64
+struct fg_seen {
+	pid_t		 pid;
+	uint32_t	 flags;
+};
 
 struct fs_guard {
 	int		 q;
@@ -1701,9 +1774,9 @@ struct fs_guard {
 	pid_t		 hold;		/* its exec is left unanswered */
 	bool		 held;
 	uint64_t	 held_id;
-	pid_t		 seen[FG_RING];
-	uint32_t	 seen_flags[FG_RING];
-	unsigned	 nseen;
+	/* Every EXEC_DECIDE read, so a negative check sees them all. */
+	struct fg_seen	*seen;
+	unsigned	 nseen, maxseen;
 	int		 error;
 };
 
@@ -1724,6 +1797,28 @@ fg_answer(int q, uint64_t id, uint32_t verdict)
 	return (ioctl(q, DQ_IOC_REPLY, &r) == 0 ? 0 : errno);
 }
 
+/* Keep an event's pid and flags; g->mtx is held. */
+static void
+fg_record(struct fs_guard *g, const struct dq_exec_event *xe)
+{
+	struct fg_seen *ns;
+	unsigned max;
+
+	if (g->nseen == g->maxseen) {
+		max = MAX(64, 2 * g->maxseen);
+		ns = reallocarray(g->seen, max, sizeof(*ns));
+		if (ns == NULL) {
+			g->error = ENOMEM;
+			return;
+		}
+		g->seen = ns;
+		g->maxseen = max;
+	}
+	g->seen[g->nseen].pid = xe->dxe_pid;
+	g->seen[g->nseen].flags = xe->dxe_flags;
+	g->nseen++;
+}
+
 static void *
 fg_main(void *arg)
 {
@@ -1738,6 +1833,13 @@ fg_main(void *arg)
 	bool answer;
 
 	buf = malloc(1024 * 1024);
+	if (buf == NULL) {
+		pthread_mutex_lock(&g->mtx);
+		g->error = ENOMEM;
+		pthread_cond_broadcast(&g->cv);
+		pthread_mutex_unlock(&g->mtx);
+		return (NULL);
+	}
 	for (;;) {
 		pfd[0].fd = g->q;
 		pfd[0].events = POLLIN;
@@ -1768,9 +1870,7 @@ fg_main(void *arg)
 			memset(&xe, 0, sizeof(xe));
 			memcpy(&xe, body, MIN(bodylen, sizeof(xe)));
 			pthread_mutex_lock(&g->mtx);
-			g->seen[g->nseen % FG_RING] = xe.dxe_pid;
-			g->seen_flags[g->nseen % FG_RING] = xe.dxe_flags;
-			g->nseen++;
+			fg_record(g, &xe);
 			answer = true;
 			if (g->hold != 0 && xe.dxe_pid == g->hold &&
 			    !g->held) {
@@ -1820,6 +1920,9 @@ fg_stop(struct fs_guard *g)
 	(void)close(g->stop[1]);
 	(void)close(g->q);
 	g->q = -1;
+	free(g->seen);
+	g->seen = NULL;
+	g->nseen = g->maxseen = 0;
 }
 
 static void
@@ -1852,24 +1955,26 @@ fg_wait_held(struct fs_guard *g)
 	return (id);
 }
 
-/* Did the guard see an exec of pid (in its last FG_RING)? */
+/* Did the guard see an exec of pid?  It keeps every event. */
 static bool
 fg_saw(struct fs_guard *g, pid_t pid, uint32_t *flags)
 {
-	unsigned i, first;
+	unsigned i;
 	bool found;
+	int error;
 
 	found = false;
 	pthread_mutex_lock(&g->mtx);
-	first = g->nseen > FG_RING ? g->nseen - FG_RING : 0;
-	for (i = first; i < g->nseen; i++) {
-		if (g->seen[i % FG_RING] == pid) {
+	for (i = 0; i < g->nseen; i++) {
+		if (g->seen[i].pid == pid) {
 			found = true;
 			if (flags != NULL)
-				*flags = g->seen_flags[i % FG_RING];
+				*flags = g->seen[i].flags;
 		}
 	}
+	error = g->error;
 	pthread_mutex_unlock(&g->mtx);
+	ATF_REQUIRE_EQ_MSG(0, error, "guard reader: %s", strerror(error));
 	return (found);
 }
 
@@ -2367,7 +2472,8 @@ ATF_TC_BODY(p3_attached_core_image_not_posted, tc)
 	ATF_CHECK_EQ_MSG(0u, valid, "K's image holds a valid authority");
 	ATF_CHECK_EQ_MSG(1, nnp, "K's image is not attached (no_new_privs)");
 	/* The guard: counted, not posted. */
-	ATF_CHECK(fs_exec_counter("attached") >= attached + 1);
+	/* Exact: the program runs alone, and only K's exec was attached. */
+	ATF_CHECK_EQ(attached + 1, fs_exec_counter("attached"));
 	ATF_CHECK_MSG(!fg_saw(&g, r.k, NULL), "K's exec was posted to the "
 	    "guard");
 	/* (+) S's exec was posted (and answered PASS); (m) it ran. */
@@ -2415,6 +2521,11 @@ ATF_TC_BODY(p11_attached_exec_not_admitted, tc)
 	ft_start(&u2);
 	fg_start(&g);
 	fs_caps_save();
+	/*
+	 * The cap is host-wide: while u1 holds the only room every
+	 * unattached exec on the guest is refused (EACCES after the 100 ms
+	 * deadline below).
+	 */
 	fs_sysctl_set(EG_HOLD_MAX, 1);
 	/* u1 holds the only room for the longest deadline. */
 	fs_sysctl_set(EG_DEADLINE, EG_DEADLINE_MAX_MS);
@@ -2469,6 +2580,11 @@ ATF_TC_BODY(p17_holds_reserved_for_held_only, tc)
 	ft_start(&u);
 	dqt_sysctl_save_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
 	fg_start(&g);
+	/*
+	 * holds counts every held exec on the host: an exec of the guest's own
+	 * admitted at the instant of a read would make it one higher (the
+	 * program runs alone, so a rare intermittent, not a pass).
+	 */
 	h0 = fs_sysctl_int(EG_HOLDS);
 	ATF_CHECK_EQ_MSG(0, h0, "holds %d before any exec", h0);
 	fg_hold(&g, u.pid);

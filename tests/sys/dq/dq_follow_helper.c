@@ -32,7 +32,8 @@
  *	execute "IMAGE open PATH" and print "tstatus=<wait status>".
  *
  * Every line ends with a newline and is flushed before anything else
- * happens.  Exit 2: the helper could not do its part.
+ * happens.  Exit 125: the helper could not do its part (not an errno a
+ * probe reports).
  */
 
 #include <sys/param.h>
@@ -57,7 +58,7 @@
 
 #include "responsibility_pins.h"
 
-#define	BROKEN	2
+#define	BROKEN	125	/* distinct from any errno a probe reports */
 
 static int
 kinfo(pid_t pid, struct kinfo_proc *kp)

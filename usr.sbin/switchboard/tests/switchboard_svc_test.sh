@@ -1603,7 +1603,6 @@ fs0_p12_attached_lookup_launches_unattached_provider_head()
 	    "launch per name and uid); both requesters connect." \
 	    "Stack tier with debug.dq.unverified_open=1"
 	atf_set "require.user" "root"
-	atf_set "timeout" "90"
 	require_capsule_stack_kmods
 }
 fs0_p12_attached_lookup_launches_unattached_provider_body()
@@ -1689,18 +1688,20 @@ fs0_p13_attached_switchboardctl_start_head()
 {
 	atf_set "descr" "FS0 P13 (dq-supervision-follows-responsibility.md" \
 	    "8.1, R-D13) as dev behaves: an attached switchboardctl selects no" \
-	    "software authority at its exec (D336), so it cannot reach the" \
-	    "control plane and its start of a stopped unit is refused" \
-	    "(EX_UNAVAILABLE) and launches nothing; the same start by the" \
-	    "unattached switchboardctl starts the unit." \
+	    "software authority at its exec (the attach sets P2_NO_NEW_PRIVS," \
+	    "D150, and cap_authority_exec_prepare() then selects none), so" \
+	    "its lookup of the control plane is refused and its start of a" \
+	    "stopped unit fails (EX_UNAVAILABLE) and launches nothing, while" \
+	    "an attached lookup of a plain service over the same route" \
+	    "succeeds; the same start by the unattached switchboardctl" \
+	    "starts the unit." \
 	    "Stack tier with debug.dq.unverified_open=1"
 	atf_set "require.user" "root"
-	atf_set "timeout" "90"
 	require_capsule_stack_kmods
 }
 fs0_p13_attached_switchboardctl_start_body()
 {
-	local apid ctl rc starts
+	local apid ctl prc rc starts
 
 	use_private_control
 	fs0_require_dqpass
@@ -1715,6 +1716,14 @@ fs0_p13_attached_switchboardctl_start_body()
 	    'restart = "never";
 activation { boot = true; }' \
 	    lifecycle-exit "${WORK}/p13.pid" 0 >/dev/null
+	# A plain on-demand service: the attached route's positive control.
+	find_capd_service_fixture
+	make_svc_bin system org.test.fs0p13.svc \
+	    "activation { ipc = [\"org.test.fs0p13.svc\"]; }
+visible = [\"user\"];
+arguments = [\"idle-provider\", \"org.test.fs0p13.svc\", \"3600\",
+    \"$(pwd)/p13svc\"];" \
+	    "$capd_service_fixture" >/dev/null
 	start_stack
 	svc_wait p13.pid || fail_case "the unit did not start"
 	svc_wait "$logfile" "service org.test.fs0p13.unit/unit: stopped" ||
@@ -1734,6 +1743,22 @@ activation { boot = true; }' \
 		cat p13a.events >&2
 		fail_case "switchboardctl's exec was not posted: not attached"
 	}
+	# (+) the route itself works for an attached process: an attached
+	# lookup of a plain service through the same capd_lookup_exec and
+	# dqpass path connects.  So the refusal below is the control plane's
+	# (no software authority), not a broken discovery route.
+	prc=0
+	"$capd_lookup_exec_bin" -s "$CAPD_CAPSULE_SOCKET" \
+	    "$fs0_dqpass" -v -o p13p.report \
+	    "$(atf_get_srcdir)/service_probe" org.test.fs0p13.svc \
+	    >p13p.out 2>p13p.events || prc=$?
+	if [ "$prc" -ne 0 ] ||
+	    ! grep -Eq '^OK org\.test\.fs0p13\.svc fd=' p13p.out; then
+		cat p13p.out p13p.events >&2
+		fail_case "attached lookup of a plain service: exit $prc"
+	fi
+	[ -n "$(fs0_attached_exec_pid service_probe p13p.events)" ] ||
+	    fail_case "the control probe's exec was not posted: not attached"
 	# (m) it returned, refused: no control session without authority.
 	if [ "$rc" -ne 69 ] || ! grep -q \
 	    'cannot reach switchboard control plane (system.switchboard)' \
@@ -1741,6 +1766,12 @@ activation { boot = true; }' \
 		cat p13a.out p13a.events >&2
 		fail_case "attached start: exit $rc, want 69 (refused)"
 	fi
+	# The refusal is not a transport failure of the route.
+	if grep -q 'Input/output error' p13a.events; then
+		cat p13a.events >&2
+		fail_case "attached start: the route failed (EIO)"
+	fi
+	grep 'cannot reach switchboard control plane' p13a.events
 	[ ! -e p13.pid ] || fail_case "the attached start launched the unit"
 	[ "$(grep -c 'service org\.test\.fs0p13\.unit/unit: started pid' \
 	    "$logfile")" -eq "$starts" ] ||
@@ -1757,7 +1788,8 @@ activation { boot = true; }' \
 fs0_p13_attached_switchboardctl_start_cleanup()
 {
 	cleanup_common
-	rm -f p13a.out p13a.events p13a.report p13.pid
+	rm -f p13a.out p13a.events p13a.report p13.pid p13p.out p13p.events \
+	    p13p.report p13svc.count p13svc.launch1
 }
 
 # ===================================================================
