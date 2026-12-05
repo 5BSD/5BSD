@@ -169,6 +169,8 @@ filegroup(
         "//packages/mac-abac-tests:family",
         "//packages/mac-capability-tests:family",
         "//packages/mandoc:family",
+        "//packages/mapstate:family",
+        "//packages/mapstate-tests:family",
         "//packages/mlx-tools:family",
         "//packages/mtree:family",
         "//packages/ncurses:family",

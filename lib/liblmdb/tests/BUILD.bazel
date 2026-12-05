@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# libprivatelmdb tests (lib/liblmdb/tests/Makefile), installed in
+# /usr/tests/lib/liblmdb as the mapstate-tests package.  No case runs on the
+# build host: they run in a guest (tools/build/fuchsia/vm-provider.sh).
+load(":tests.bzl", "lmdb_tests")
+lmdb_tests()

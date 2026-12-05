@@ -12471,3 +12471,14 @@ not by itself a missing audit event. These artifact checks do not execute module
 changes, validate linked ARM64 patch instructions or establish live firing,
 audit delivery or tracing overhead. The earlier general review rows remain
 applicable. Evidence is in the module-tool checkpoint in COMPLETION-PLAN.md.
+
+
+## 2026-12-05 libprivatelmdb (mapped-state library L0)
+
+libprivatelmdb (contrib/lmdb) has no DTrace provider and no audit events in
+Make, and its Bazel graph adds none. Its operations are file I/O, mmap and
+process-shared mutexes, observable at the existing syscall and pid providers;
+the mapped-state library that consumes it (L1a) owns any probes. Absence is
+not a defect here. See LMDB-QUALIFICATION.md: only the compile-only targets
+are built so far; the shared object, tests and packages wait on the stale
+libc graph.
