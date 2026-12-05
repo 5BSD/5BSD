@@ -2215,8 +2215,11 @@ ATF_TC_BODY(jtr4_full_queue, tc)
 /*
  * JT-R8 (rdom(4), E0a): a creation bound to a resource domain that dq refuses
  * with EAGAIN leaves nothing bound, and the domain's counts return.  The bind
- * is made after dq's CREATE, so the refused jail never took the domain; the
- * jail that was created counts once, and goes with its last free.
+ * is made after dq's CREATE and PR_METHOD_SET, so the refused jail never took
+ * the domain.  This case cannot tell that order from a bind made earlier and
+ * released on the failure path: both end with the same counts.  It pins that
+ * nothing leaks on the dq EAGAIN path; the order is by construction in
+ * kern_jail_set_common().
  */
 JT_TC(jtr8_rdom_full_queue, "JT-R8: a jail creation bound to a resource "
     "domain and refused by a full queue (EAGAIN) leaves the domain's prison "
