@@ -1756,6 +1756,10 @@ struct MDB_env {
 #endif
 	void		*me_userctx;	 /**< User-settable context */
 	MDB_assert_func *me_assert_func; /**< Callback for assertion failures */
+#ifndef _WIN32
+	/* 5BSD local: open by descriptor */
+	int		me_dirfd;	/**< #mdb_env_openat() directory while opening, else AT_FDCWD */
+#endif
 };
 
 	/** Nested transaction */
@@ -5052,6 +5056,10 @@ mdb_env_create(MDB_env **env)
 	e->me_wmutex->semid = -1;
 #endif
 	e->me_pid = getpid();
+#ifndef _WIN32
+	/* 5BSD local: open by descriptor */
+	e->me_dirfd = AT_FDCWD;
+#endif
 	GET_PAGESIZE(e->me_os_psize);
 	VGMEMP_CREATE(e,0,0);
 	*env = e;
@@ -5428,7 +5436,8 @@ mdb_fopen(const MDB_env *env, MDB_name *fname,
 	}
 	fd = CreateFileW(fname->mn_val, acc, share, NULL, disp, attrs, NULL);
 #else
-	fd = open(fname->mn_val, (which & MDB_O_MASK)|MDB_CLOEXEC, mode);
+	/* 5BSD local: #mdb_env_openat() opens relative to its directory */
+	fd = openat(env->me_dirfd, fname->mn_val, (which & MDB_O_MASK)|MDB_CLOEXEC, mode);
 #endif
 
 	if (fd == INVALID_HANDLE_VALUE)
@@ -6314,7 +6323,9 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 	{
 		struct stat st;
 		flags &= ~MDB_RAWPART;
-		if (!stat(path, &st) && (S_ISBLK(st.st_mode) || S_ISCHR(st.st_mode)))
+		/* 5BSD local: a descriptor open never names a raw partition */
+		if (env->me_dirfd == AT_FDCWD &&
+			!stat(path, &st) && (S_ISBLK(st.st_mode) || S_ISCHR(st.st_mode)))
 			flags |= MDB_RAWPART | MDB_NOSUBDIR;
 	}
 #endif
@@ -6450,6 +6461,23 @@ leave:
 	mdb_fname_destroy(fname);
 	return rc;
 }
+
+#ifndef _WIN32
+/* 5BSD local: open by directory descriptor (L0-1). */
+int ESECT
+mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode)
+{
+	int rc;
+
+	if (dirfd < 0 || (flags & MDB_NOSUBDIR))
+		return EINVAL;
+	/* mdb_fopen() opens "./data.mdb" and "./lock.mdb" under dirfd */
+	env->me_dirfd = dirfd;
+	rc = mdb_env_open(env, ".", flags, mode);
+	env->me_dirfd = AT_FDCWD;
+	return rc;
+}
+#endif /* !_WIN32 */
 
 /** When #MDB_ENV_ACTIVE: Clear #mdb_env_open()ed resources, release readers */
 static void ESECT

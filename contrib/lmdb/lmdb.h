@@ -728,6 +728,34 @@ int  mdb_env_create(MDB_env **env);
 	 */
 int  mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode);
 
+#ifndef _WIN32
+/* 5BSD local: open by directory descriptor (L0-1). */
+	/** @brief Open an environment in a directory given by descriptor.
+	 *
+	 * As #mdb_env_open(), but the data file "data.mdb" and the lock file
+	 * "lock.mdb" are opened with openat(2) relative to \b dirfd, so a
+	 * process in capability mode can open an environment in a directory
+	 * it holds a descriptor for.  Every file is opened with O_CLOEXEC.
+	 * The descriptor must carry the rights the open needs: lookup, create,
+	 * read, write, seek, fstat, ftruncate, fsync, record locks, and mmap
+	 * with read and write access (the lock file is mapped read-write and
+	 * shared; the data file is mapped read-only unless #MDB_WRITEMAP).
+	 *
+	 * \b dirfd is used only during the call; the environment keeps no
+	 * reference to it, and the caller may close it afterwards.  Later
+	 * calls that take a path, such as #mdb_env_copy(), are unaffected.
+	 * #mdb_env_get_path() returns ".".
+	 * @param[in] env An environment handle returned by #mdb_env_create()
+	 * @param[in] dirfd A descriptor of the environment directory.
+	 * @param[in] flags As for #mdb_env_open(), except that #MDB_NOSUBDIR
+	 * is refused: the environment is always a directory.
+	 * @param[in] mode As for #mdb_env_open().
+	 * @return As #mdb_env_open(); EINVAL for #MDB_NOSUBDIR or a negative
+	 * \b dirfd.
+	 */
+int  mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode);
+#endif /* !_WIN32 */
+
 	/** @brief Copy an LMDB environment to the specified path.
 	 *
 	 * This function may be used to make a backup of an existing environment.
