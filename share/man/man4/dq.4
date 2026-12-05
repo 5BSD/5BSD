@@ -6164,6 +6164,11 @@ binding below.
 The queue may have been opened before the caller entered the jail;
 .Pa /dev/dq
 cannot be opened inside one.
+A bound or prepared guard cannot enter a jail either: its
+.Xr jail_attach 2
+is
+.Er EPERM
+until the binding ends.
 The caller must be excluded
 .Pq Xr cap_process 2 , BASE EXCLUSION
 and run the image of a launch grant
@@ -6577,8 +6582,15 @@ lower file: a jail rooted on a
 mount sees its files through the upper mount, which leads to its root,
 but a descriptor opened through the lower file system's own path leads to
 the host's root and is refused, although the file is visible in the jail.
+For the same reason a file reached through a different mount than the one
+the root lies on (for example a
+.Xr nullfs 4
+of a directory above the root) is refused.
 A file with several links is judged by the name the cache holds.
-A Broker on the host is not checked.
+A Broker whose root is the host's root (on the host, or in a jail whose
+path is
+.Pa / )
+is not checked.
 When the token's queue dies meanwhile the request is
 .Er ESRCH .
 The descriptor outlives the event.

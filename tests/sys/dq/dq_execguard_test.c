@@ -2371,6 +2371,7 @@ ATF_TC_CLEANUP(bind_jailed, tc)
  * A guard that enters a jail after BIND (GX0 review 1 M1): BIND refuses a
  * jailed caller, so the jail_attach(2) of a bound or prepared guard is
  * the other way into the state L-5 rules out.
+ * Changed by the review fix: the guard's jail_attach is EPERM.
  */
 struct eg_guard_jail {
 	int	attach;		/* jail_attach while bound */
@@ -2436,8 +2437,10 @@ ATF_TC_WITH_CLEANUP(bound_guard_jail_attach);
 ATF_TC_HEAD(bound_guard_jail_attach, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "a test-root guard bound in prison0 "
-	    "(armed, and prepared) calls jail_attach(2): it enters the jail "
-	    "and stays the bound guard");
+	    "(armed, and prepared) calls jail_attach(2): EPERM, it stays in "
+	    "prison0 and bound; once its queue is closed the same "
+	    "jail_attach succeeds (GX0 review 1 M1; before the fix it "
+	    "entered the jail and stayed the bound guard)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(bound_guard_jail_attach, tc)
@@ -2454,16 +2457,18 @@ ATF_TC_BODY(bound_guard_jail_attach, tc)
 	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
 	for (i = 0; i < 2; i++) {
 		eg_guard_jail_run(jid, flags[i], &res, &pid);
-		ATF_CHECK_EQ_MSG(0, res.attach, "%s: jail_attach: %s",
+		ATF_CHECK_EQ_MSG(EPERM, res.attach, "%s: jail_attach: %s",
 		    what[i], strerror(res.attach));
-		ATF_CHECK_EQ_MSG(1, res.jailed, "%s: jailed %d", what[i],
+		ATF_CHECK_EQ_MSG(0, res.jailed, "%s: jailed %d", what[i],
 		    res.jailed);
 		ATF_CHECK_EQ_MSG(1, res.bound, "%s: bound %d", what[i],
 		    res.bound);
-		/* kern.dq.execguard.pid reads 0 in a jail. */
-		ATF_CHECK_EQ_MSG(0, res.pid, "%s: guard pid %d", what[i],
+		ATF_CHECK_EQ_MSG(pid, res.pid, "%s: guard pid %d", what[i],
 		    res.pid);
-		(void)pid;
+		/* (+) the refusal ends with the binding. */
+		ATF_CHECK_EQ_MSG(0, res.attach_after, "%s: jail_attach after "
+		    "the queue closed: %s", what[i],
+		    strerror(res.attach_after));
 		ATF_CHECK_EQ(0, eg_sysctl_int("kern.dq.execguard.bound"));
 	}
 	(void)jail_remove(jid);

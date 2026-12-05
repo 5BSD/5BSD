@@ -5,13 +5,14 @@
  * DescriptorQueue: the exec guard (capability-broker-rules.md rev 3.1).
  *
  * The binding (4.3).  One queue at a time is the exec guard queue.  The
- * binder must own it, be in prison0 (its events carry host names), be
- * unattached, share neither its descriptor table nor its pwddesc, and be
- * Core (P2_CAP_EXCLUDED) with p_execguard, which an excluded exec whose
- * authority carries CAP_AUTH_ROLE_EXECGUARD sets, and its image must pass
- * the Veriexec floor; on a test kernel with test access (options
- * DQ_TEST_OPEN, debug.dq.unverified_open=1) root may bind instead of
- * Core.  A binding made with DQ_EXECGUARD_F_PREPARE is not consulted
+ * binder must own it, be in prison0 and stay there (its events carry host
+ * names; dq_execguard_jail_attach), be unattached, share neither its
+ * descriptor table nor its pwddesc, and be Core (P2_CAP_EXCLUDED) with
+ * p_execguard, which an excluded exec whose authority carries
+ * CAP_AUTH_ROLE_EXECGUARD sets, and its image must pass the Veriexec
+ * floor; on a test kernel with test access (options DQ_TEST_OPEN,
+ * debug.dq.unverified_open=1) root may bind instead of Core.  A binding
+ * made with DQ_EXECGUARD_F_PREPARE is not consulted
  * until DQ_IOC_EXECGUARD_ARM.  The guard queue's ioctls (ARM, WATCH,
  * TOKEN_INFO, and the decision's) are refused with EPERM on any other
  * queue and to any process but the binder, compared by pointer and pid
@@ -573,7 +574,8 @@ dq_execguard_bind(struct dq_queue *q, const struct dq_execguard_bind *b,
 	 * dq-supervision-follows-responsibility.md): its events carry host
 	 * paths (dq_exec_global), which no jailed process may receive.  The
 	 * first of the legitimacy checks, so that it covers the test-root
-	 * binding too.
+	 * binding too.  A bound or prepared guard cannot enter a jail later
+	 * (dq_execguard_jail_attach).
 	 */
 	if (jailed(td->td_ucred)) {
 		error = EPERM;
@@ -749,6 +751,31 @@ dq_execguard_set_watch(struct dq_queue *q, const struct dq_execguard_watch *w,
 	mtx_unlock(&dq_execguard_mtx);
 	dq_execguard_wl_retire(old);
 	return (0);
+}
+
+/*
+ * The guard stays in prison0 (L-5): a bound or prepared guard may not
+ * enter a jail, EPERM from jail_attach(2) (PR_METHOD_ATTACH, called before
+ * the process changes; data is the attaching thread).  BIND refuses a
+ * jailed caller, so with this the binder is in prison0 for the whole
+ * binding.  Not covered: a second thread of the binder that enters a jail
+ * while the first is inside BIND, past BIND's jail test and before the
+ * binding is published; the guard is a Core program that would race
+ * itself.  The revert call kern_jail.c makes after a refusal passes the
+ * old prison and is refused again, which it ignores.
+ */
+static int
+dq_execguard_jail_attach(void *obj __unused, void *data)
+{
+	struct thread *td;
+	int error;
+
+	td = data;
+	mtx_lock(&dq_execguard_mtx);
+	error = dq_execguard_q != NULL && dq_execguard_proc == td->td_proc &&
+	    dq_execguard_pid == td->td_proc->p_pid ? EPERM : 0;
+	mtx_unlock(&dq_execguard_mtx);
+	return (error);
 }
 
 /*
@@ -2064,6 +2091,7 @@ dq_exec_init(void)
 
 	mtx_init(&dq_execguard_mtx, "dq execguard", NULL, MTX_DEF);
 	dq_execguard_epoch = epoch_alloc("dq execguard", EPOCH_PREEMPT);
+	dq_execguard_osd_methods[PR_METHOD_ATTACH] = dq_execguard_jail_attach;
 	dq_execguard_osd_methods[PR_METHOD_REMOVE] = dq_execguard_jail_remove;
 	dq_execguard_osd_slot = osd_jail_register(NULL,
 	    dq_execguard_osd_methods);
