@@ -528,6 +528,21 @@ An alias to
 .Dv CAP_SEEK
 and
 .Dv CAP_WRITE .
+.It Dv CAP_RDOM_ATTACH
+Permit binding a resource domain to a jail with
+.Xr jail_set 2
+and the
+.Va rdom_fd
+parameter.
+.It Dv CAP_RDOM_CONFIGURE
+Permit creating, opening and configuring child resource domains through
+.Xr rdom 4 .
+.It Dv CAP_RDOM_DELETE
+Permit retiring a resource domain through
+.Xr rdom 4 .
+.It Dv CAP_RDOM_OBSERVE
+Permit reading the state of a resource domain through
+.Xr rdom 4 .
 .It Dv CAP_READ
 Permit
 .Xr aio_read 2
