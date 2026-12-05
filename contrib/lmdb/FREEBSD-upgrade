@@ -56,7 +56,11 @@ L0-2	mdb_env_openfd(env, datafd, lockfd, flags): open an environment on
 	to the process: no fcntl(2) record locks (shared memory objects
 	refuse them), the lock region is initialized at every open, and
 	meta writes go through the data descriptor (there is no O_DSYNC
-	descriptor; mdb_env_write_meta() syncs it unless MDB_NOSYNC).
+	descriptor; mdb_env_write_meta() syncs it unless MDB_NOSYNC, and a
+	failed sync restores the old meta and makes the environment
+	unusable, as a failed O_DSYNC write does).  MDB_PREVSNAPSHOT is
+	refused (its first commit takes a record lock), as are two
+	descriptors of one object.
 
 L0-3	mdb_env_verify_fd(), mdb_env_read_fd() and mdb_env_node_overhead():
 	a verifier and a one-key reader that read the data file with

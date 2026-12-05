@@ -306,16 +306,23 @@ ATF_TC_BODY(notls_txns_across_threads, tc)
  * parker suspends each reader in turn for two commits at a time
  * (pthread_suspend_np(3)), so a reader is stopped at arbitrary points of
  * its renew while the meta pages and freed pages turn over.  Each commit
- * writes "a" and "b" to its own transaction ID; a snapshot is consistent
- * when both equal the ID of the transaction that reads them.
+ * writes "a" and "z" to its own transaction ID; filler keys between them
+ * put the two in different leaves, so a copy of the meta mixing two
+ * commits' roots can read them unequal ("torn").  The main signal is
+ * "mislabeled": both equal, but not the ID of the transaction that read
+ * them (a newer snapshot under an older ID).  A torn copy may also end in
+ * an error, which "errors" counts.
  */
 #define	RENEW_READERS	4
 /* Each park spans two commits: every reader is parked about
  * RENEW_COMMITS / (2 * RENEW_READERS) times. */
 #define	RENEW_COMMITS	4096
-/* A commit here rewrites the main leaf and the free database: at most a
- * few pages, rounded up. */
-#define	RENEW_PAGES_PER_COMMIT	4
+/* A commit here rewrites two leaves, their branch and the free database:
+ * a few pages, rounded up. */
+#define	RENEW_PAGES_PER_COMMIT	8
+/* Filler keys between "a" and "z": two pages' worth of entries. */
+#define	RENEW_FILLER_SIZE	64
+#define	RENEW_FILLERS		(2 * getpagesize() / RENEW_FILLER_SIZE)
 
 static struct {
 	MDB_env		*env;
@@ -326,7 +333,7 @@ static struct {
 	bool		writer_done;	/* under mtx */
 	atomic_bool	stop;
 	atomic_ulong	reads;
-	atomic_ulong	torn;		/* a != b */
+	atomic_ulong	torn;		/* a != z */
 	atomic_ulong	mislabeled;	/* a == b != mdb_txn_id() */
 	atomic_ulong	newer;		/* of those, a > mdb_txn_id() */
 	atomic_ulong	errors;
@@ -338,7 +345,7 @@ static void *
 renew_writer(void *p __unused)
 {
 	MDB_txn *txn;
-	MDB_val ka = lt_val("a"), kb = lt_val("b"), v;
+	MDB_val ka = lt_val("a"), kb = lt_val("z"), v;
 	uint64_t id;
 	int i, rc;
 
@@ -374,7 +381,7 @@ static void *
 renew_reader(void *p)
 {
 	MDB_txn *txn = p;
-	MDB_val ka = lt_val("a"), kb = lt_val("b"), va, vb;
+	MDB_val ka = lt_val("a"), kb = lt_val("z"), va, vb;
 	uint64_t a, b;
 
 	while (!atomic_load(&rn.stop)) {
@@ -440,7 +447,7 @@ ATF_TC_BODY(renew_recheck_under_preemption, tc)
 {
 	pthread_t writer, parker, rthr[RENEW_READERS];
 	MDB_txn *txns[RENEW_READERS], *txn;
-	MDB_val ka = lt_val("a"), kb = lt_val("b"), v;
+	MDB_val ka = lt_val("a"), kb = lt_val("z"), v;
 	uint64_t id;
 	int i;
 
@@ -460,7 +467,32 @@ ATF_TC_BODY(renew_recheck_under_preemption, tc)
 	v.mv_data = &id;
 	LT_OK(mdb_put(txn, rn.dbi, &ka, &v, 0));
 	LT_OK(mdb_put(txn, rn.dbi, &kb, &v, 0));
+	for (i = 0; i < RENEW_FILLERS; i++) {
+		char fk[16], fv[RENEW_FILLER_SIZE];
+		MDB_val k, fval;
+
+		snprintf(fk, sizeof(fk), "m%05d", i);
+		memset(fv, 'f', sizeof(fv));
+		k = lt_val(fk);
+		fval.mv_size = sizeof(fv);
+		fval.mv_data = fv;
+		LT_OK(mdb_put(txn, rn.dbi, &k, &fval, 0));
+	}
 	LT_OK(mdb_txn_commit(txn));
+	{
+		/* "a" and "z" sit in different leaves. */
+		MDB_envinfo info;
+		MDB_val va, vz;
+		size_t ps = getpagesize();
+
+		LT_OK(mdb_env_info(rn.env, &info));
+		LT_OK(mdb_txn_begin(rn.env, NULL, MDB_RDONLY, &txn));
+		LT_OK(mdb_get(txn, rn.dbi, &ka, &va));
+		LT_OK(mdb_get(txn, rn.dbi, &kb, &vz));
+		ATF_REQUIRE((((char *)va.mv_data - (char *)info.me_mapaddr) / ps) !=
+		    (((char *)vz.mv_data - (char *)info.me_mapaddr) / ps));
+		mdb_txn_abort(txn);
+	}
 
 	for (i = 0; i < RENEW_READERS; i++) {
 		LT_OK(mdb_txn_begin(rn.env, NULL, MDB_RDONLY, &txns[i]));
@@ -804,7 +836,7 @@ ATF_TC_WITHOUT_HEAD(openfd_refusal_consumes);
 ATF_TC_BODY(openfd_refusal_consumes, tc)
 {
 	static const unsigned int bad[] = { MDB_RDONLY, MDB_NOLOCK,
-	    MDB_NOSUBDIR };
+	    MDB_NOSUBDIR, MDB_PREVSNAPSHOT | MDB_NOSYNC };
 	MDB_env *env;
 	unsigned int i;
 	int dfd, lfd;
@@ -823,6 +855,40 @@ ATF_TC_BODY(openfd_refusal_consumes, tc)
 	LT_RC(EINVAL, mdb_env_openfd(env, dfd, dfd, MDB_NOSYNC));
 	ATF_CHECK(!fd_open(dfd));
 	mdb_env_close(env);
+	/* One object behind two descriptors. */
+	ATF_REQUIRE((dfd = anon_object()) >= 0);
+	ATF_REQUIRE((lfd = dup(dfd)) >= 0);
+	LT_OK(mdb_env_create(&env));
+	LT_RC(EINVAL, mdb_env_openfd(env, dfd, lfd, MDB_NOSYNC));
+	ATF_CHECK(!fd_open(dfd));
+	ATF_CHECK(!fd_open(lfd));
+	mdb_env_close(env);
+}
+
+/*
+ * A failure inside the open, after mdb_fopen() took both descriptors: a
+ * data object of garbage is MDB_INVALID, both descriptors are closed, and
+ * mdb_env_close() afterwards is harmless.
+ */
+ATF_TC_WITHOUT_HEAD(openfd_failure_after_takeover);
+ATF_TC_BODY(openfd_failure_after_takeover, tc)
+{
+	MDB_env *env;
+	char *junk;
+	size_t len = 2 * (size_t)getpagesize();
+	int dfd, lfd;
+
+	ATF_REQUIRE((junk = malloc(len)) != NULL);
+	memset(junk, 0xa5, len);
+	ATF_REQUIRE((dfd = anon_object()) >= 0);
+	ATF_REQUIRE((lfd = anon_object()) >= 0);
+	ATF_REQUIRE_EQ(pwrite(dfd, junk, len, 0), (ssize_t)len);
+	free(junk);
+	LT_OK(mdb_env_create(&env));
+	LT_RC(MDB_INVALID, mdb_env_openfd(env, dfd, lfd, MDB_NOSYNC));
+	ATF_CHECK(!fd_open(dfd));
+	ATF_CHECK(!fd_open(lfd));
+	mdb_env_close(env);
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -838,6 +904,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, openfd_anon);
 	ATF_TP_ADD_TC(tp, openfd_shm_sync_refused);
 	ATF_TP_ADD_TC(tp, openfd_refusal_consumes);
+	ATF_TP_ADD_TC(tp, openfd_failure_after_takeover);
 
 	return (atf_no_error());
 }

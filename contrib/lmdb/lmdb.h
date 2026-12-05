@@ -778,13 +778,20 @@ int  mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode
 	 * #mdb_reader_check() never needs to probe another process.  A shared
 	 * memory object has no stable storage and refuses fsync(2): open it
 	 * with #MDB_NOSYNC, and do not call #mdb_env_sync() with \b force set.
+	 * The call is meant for memory objects: an environment in a file
+	 * should use #mdb_env_openat(), which keeps the O_DSYNC meta writes.
+	 *
+	 * The descriptors are used as handed over: whether they are closed
+	 * on exec is the caller's choice (memfd_create(2) with MFD_CLOEXEC
+	 * sets it).
 	 * @param[in] env An environment handle returned by #mdb_env_create()
 	 * @param[in] datafd The data file descriptor, consumed by the call.
 	 * @param[in] lockfd The lock region descriptor, consumed by the call.
 	 * @param[in] flags As for #mdb_env_open(), except that #MDB_NOSUBDIR,
-	 * #MDB_NOLOCK and #MDB_RDONLY are refused.
-	 * @return As #mdb_env_open(); EINVAL for a refused flag or a negative
-	 * descriptor.
+	 * #MDB_NOLOCK, #MDB_RDONLY and #MDB_PREVSNAPSHOT (whose first commit
+	 * takes a record lock) are refused.
+	 * @return As #mdb_env_open(); EINVAL for a refused flag, a negative
+	 * descriptor, or two descriptors of one object.
 	 */
 int  mdb_env_openfd(MDB_env *env, mdb_filehandle_t datafd, mdb_filehandle_t lockfd,
 	unsigned int flags);

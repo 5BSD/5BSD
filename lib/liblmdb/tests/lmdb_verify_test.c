@@ -13,6 +13,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 
 #include <atf-c.h>
@@ -36,18 +37,29 @@
 #define	PG_TXNID	SZ			/* mp_txnid */
 #define	PG_FLAGS	(2 * SZ + 2)		/* mp_flags */
 #define	PG_PAGES	(2 * SZ + 4)		/* mp_pages (overflow) */
+#define	PG_LOWER	(2 * SZ + 4)		/* mp_lower */
 #define	PG_PTRS		(2 * SZ + 8)		/* PAGEHDRSZ: mp_ptrs[] */
 #define	P_META_		0x08
 #define	MM_MAGIC	PG_PTRS			/* MDB_meta follows the header */
+#define	MM_VERSION	(MM_MAGIC + 4)
+#define	MM_MAPSIZE	(PG_PTRS + 8 + sizeof(void *))
 #define	MM_DBS		(PG_PTRS + 8 + sizeof(void *) + SZ)
 #define	DB_SIZE		(8 + 5 * SZ)		/* MDB_db */
+#define	DB_FLAGS	4
 #define	DB_DEPTH	6
 #define	DB_ENTRIES	(8 + 3 * SZ)
 #define	DB_ROOT		(8 + 4 * SZ)
+#define	MM_LAST		(MM_DBS + 2 * DB_SIZE)
 #define	MM_TXNID	(MM_DBS + 2 * DB_SIZE + SZ)
 #define	FREE_DBI_	0
 #define	MAIN_DBI_	1
 #define	NODE_HDR	8			/* NODESIZE */
+#define	F_BIGDATA_	0x01
+#define	MDB_ENCRYPT_	0x2000
+
+struct node_hdr {
+	uint16_t	lo, hi, flags, ksize;
+};
 
 #define	COPY		"copy.mdb"
 
@@ -95,6 +107,49 @@ latest_db(int fd, unsigned int psize, int dbi)
 	    psize : 0;
 
 	return (m + MM_DBS + dbi * DB_SIZE);
+}
+
+/* The node of leaf page \b leaf whose key is \b key (\b klen bytes). */
+static off_t
+find_node(int fd, off_t leaf, const void *key, size_t klen)
+{
+	struct node_hdr n;
+	uint16_t lower, ptr;
+	char kb[64];
+	unsigned int i;
+
+	ATF_REQUIRE(klen <= sizeof(kb));
+	rd(fd, leaf + PG_LOWER, &lower, sizeof(lower));
+	for (i = 0; i < lower / 2u; i++) {
+		rd(fd, leaf + PG_PTRS + 2 * i, &ptr, sizeof(ptr));
+		rd(fd, leaf + PG_PTRS + ptr, &n, sizeof(n));
+		if (n.ksize != klen)
+			continue;
+		rd(fd, leaf + PG_PTRS + ptr + NODE_HDR, kb, klen);
+		if (memcmp(kb, key, klen) == 0)
+			return (leaf + PG_PTRS + ptr);
+	}
+	atf_tc_fail("no node for the key");
+}
+
+/* Node 0 of the latest free database's root, which must be its only leaf:
+ * an inline record (an 8-byte txnid key, then the IDL). */
+static off_t
+free_rec(int fd, unsigned int psize, struct node_hdr *n)
+{
+	off_t free_db, leaf, rec;
+	uint16_t ptr;
+
+	free_db = latest_db(fd, psize, FREE_DBI_);
+	ATF_REQUIRE_EQ(db_depth(fd, free_db), 1);
+	ATF_REQUIRE(rd_size(fd, free_db + DB_ENTRIES) > 0);
+	leaf = (off_t)rd_size(fd, free_db + DB_ROOT) * psize;
+	rd(fd, leaf + PG_PTRS, &ptr, sizeof(ptr));
+	rec = leaf + PG_PTRS + ptr;
+	rd(fd, rec, n, sizeof(*n));
+	ATF_REQUIRE_EQ(n->flags, 0);
+	ATF_REQUIRE_EQ(n->ksize, SZ);
+	return (rec);
 }
 
 /* Copy LT_DATA to COPY; return a read-write descriptor of the copy. */
@@ -584,27 +639,15 @@ ATF_TC_WITHOUT_HEAD(corrupt_freelist_overlaps_tree);
 ATF_TC_BODY(corrupt_freelist_overlaps_tree, tc)
 {
 	MDB_verify_report r;
-	struct {
-		uint16_t	lo, hi, flags, ksize;
-	} node;
+	struct node_hdr node;
 	unsigned int psize;
-	uint16_t ptr;
 	size_t idl[2];
-	off_t free_db, leaf, rec;
+	off_t rec;
 	int fd;
 
 	psize = small_env();
 	fd = copy_data();
-	free_db = latest_db(fd, psize, FREE_DBI_);
-	ATF_REQUIRE_EQ(db_depth(fd, free_db), 1);
-	ATF_REQUIRE(rd_size(fd, free_db + DB_ENTRIES) > 0);
-	leaf = (off_t)rd_size(fd, free_db + DB_ROOT) * psize;
-	rd(fd, leaf + PG_PTRS, &ptr, sizeof(ptr));
-	rec = leaf + PG_PTRS + ptr;
-	rd(fd, rec, &node, sizeof(node));
-	/* An inline record: an 8-byte txnid key, then the IDL. */
-	ATF_REQUIRE_EQ(node.flags, 0);
-	ATF_REQUIRE_EQ(node.ksize, SZ);
+	rec = free_rec(fd, psize, &node);
 	ATF_REQUIRE((node.lo | (size_t)node.hi << 16) >= sizeof(idl));
 	idl[0] = 1;
 	idl[1] = main_root_off(fd, psize) / psize;
@@ -612,6 +655,225 @@ ATF_TC_BODY(corrupt_freelist_overlaps_tree, tc)
 	expect(fd, MDB_VERIFY_META_LATEST, MDB_VERIFY_TWICE, &r);
 	ATF_CHECK_EQ(r.mvr_pgno, idl[1]);
 	close(fd);
+}
+
+/* A freelist record whose count exceeds its data. */
+ATF_TC_WITHOUT_HEAD(corrupt_freelist_count);
+ATF_TC_BODY(corrupt_freelist_count, tc)
+{
+	MDB_verify_report r;
+	struct node_hdr node;
+	unsigned int psize;
+	size_t n;
+	off_t rec;
+	int fd;
+
+	psize = small_env();
+	fd = copy_data();
+	rec = free_rec(fd, psize, &node);
+	n = (node.lo | (size_t)node.hi << 16) / SZ;	/* one more than fits */
+	wr_size(fd, rec + NODE_HDR + SZ, n);
+	expect(fd, MDB_VERIFY_META_LATEST, MDB_VERIFY_FREELIST, &r);
+	close(fd);
+}
+
+/* A leaf where the record says the tree is deeper. */
+ATF_TC_WITHOUT_HEAD(corrupt_depth);
+ATF_TC_BODY(corrupt_depth, tc)
+{
+	MDB_verify_report r;
+	unsigned int psize;
+	uint16_t depth = 2;
+	int fd;
+
+	psize = small_env();
+	fd = copy_data();
+	wr(fd, latest_db(fd, psize, MAIN_DBI_) + DB_DEPTH, &depth,
+	    sizeof(depth));
+	expect(fd, MDB_VERIFY_META_LATEST, MDB_VERIFY_DEPTH, &r);
+	close(fd);
+}
+
+/* A named database record with flags no database can have. */
+ATF_TC_WITHOUT_HEAD(corrupt_named_db_record);
+ATF_TC_BODY(corrupt_named_db_record, tc)
+{
+	MDB_verify_report r;
+	unsigned int psize;
+	uint16_t flags = 0x4000;
+	off_t node;
+	int fd;
+
+	psize = small_env();
+	fd = copy_data();
+	node = find_node(fd, main_root_off(fd, psize), "big", sizeof("big"));
+	/* The key "big\0" is 4 bytes, even: the MDB_db follows it. */
+	wr(fd, node + NODE_HDR + sizeof("big") + DB_FLAGS, &flags,
+	    sizeof(flags));
+	expect(fd, MDB_VERIFY_META_LATEST, MDB_VERIFY_SUBDB, &r);
+	close(fd);
+}
+
+/* A node pointer that is odd: outside any node boundary. */
+ATF_TC_WITHOUT_HEAD(corrupt_node_pointer);
+ATF_TC_BODY(corrupt_node_pointer, tc)
+{
+	MDB_verify_report r;
+	unsigned int psize;
+	uint16_t ptr = 1;
+	int fd;
+
+	psize = small_env();
+	fd = copy_data();
+	wr(fd, main_root_off(fd, psize) + PG_PTRS, &ptr, sizeof(ptr));
+	expect(fd, MDB_VERIFY_META_LATEST, MDB_VERIFY_NODE, &r);
+	close(fd);
+}
+
+/* Another data format, and files the verifier cannot read as plain
+ * pages (page checksums recorded in page 0's tail; encryption). */
+ATF_TC_WITHOUT_HEAD(version_and_incompatible);
+ATF_TC_BODY(version_and_incompatible, tc)
+{
+	MDB_verify_report r;
+	unsigned int psize;
+	uint32_t version = 999;
+	uint16_t v16;
+	char buf[16];
+	size_t len;
+	int fd;
+
+	psize = small_env();
+	fd = copy_data();
+	wr(fd, MM_VERSION, &version, sizeof(version));
+	LT_RC(MDB_VERSION_MISMATCH, mdb_env_verify_fd(fd, 0,
+	    MDB_VERIFY_META_LATEST, &r));
+	LT_RC(MDB_VERSION_MISMATCH, mdb_env_read_fd(fd, 0,
+	    MDB_VERIFY_META_LATEST, NULL, "ver", 3, buf, sizeof(buf), &len));
+	close(fd);
+
+	fd = copy_data();
+	v16 = 4;	/* a checksum size */
+	wr(fd, psize - sizeof(v16), &v16, sizeof(v16));
+	LT_RC(MDB_INCOMPATIBLE, mdb_env_verify_fd(fd, 0,
+	    MDB_VERIFY_META_LATEST, &r));
+	close(fd);
+
+	fd = copy_data();
+	rd(fd, MM_DBS + DB_FLAGS, &v16, sizeof(v16));
+	v16 |= MDB_ENCRYPT_;
+	wr(fd, MM_DBS + DB_FLAGS, &v16, sizeof(v16));
+	LT_RC(MDB_INCOMPATIBLE, mdb_env_verify_fd(fd, 0,
+	    MDB_VERIFY_META_PREV, &r));
+	close(fd);
+}
+
+/*
+ * Hostile sizes: a meta whose map and last page are huge must fail at
+ * once (bounded by the file, never ENOMEM), and an overflow run whose
+ * length is huge must fail before a page of it is marked.
+ */
+ATF_TC_WITHOUT_HEAD(hostile_sizes);
+ATF_TC_BODY(hostile_sizes, tc)
+{
+	static const size_t last[] = { (size_t)1 << 37, (size_t)1 << 50 };
+	MDB_verify_report r;
+	struct node_hdr node;
+	unsigned int psize, i;
+	off_t db, rec;
+	struct {
+		size_t	pgno, txnid, pages;
+	} ovp;
+	int fd, rc;
+
+	psize = small_env();
+	for (i = 0; i < nitems(last); i++) {
+		fd = copy_data();
+		db = latest_db(fd, psize, FREE_DBI_) - MM_DBS;
+		wr_size(fd, db + MM_MAPSIZE, (size_t)1 << 60);
+		wr_size(fd, db + MM_LAST, last[i]);
+		expect(fd, MDB_VERIFY_META_LATEST, MDB_VERIFY_META, &r);
+		close(fd);
+	}
+
+	fd = copy_data();
+	rec = free_rec(fd, psize, &node);
+	node.flags = F_BIGDATA_;
+	wr(fd, rec, &node, sizeof(node));
+	ovp.pgno = 2;
+	ovp.txnid = 0;
+	ovp.pages = (size_t)1 << 37;
+	wr(fd, rec + NODE_HDR + SZ, &ovp, sizeof(ovp));
+	rc = mdb_env_verify_fd(fd, 0, MDB_VERIFY_META_LATEST, &r);
+	printf("overflow run of 2^37 pages: %s reason %d\n",
+	    mdb_strerror(rc), r.mvr_reason);
+	ATF_REQUIRE_EQ(rc, MDB_CORRUPTED);
+	ATF_CHECK(r.mvr_reason == MDB_VERIFY_OVERFLOW ||
+	    r.mvr_reason == MDB_VERIFY_NODE);
+	close(fd);
+}
+
+/*
+ * Every single-byte change of the small environment's file, one at a
+ * time, on both snapshots and through the reader: the result is always a
+ * defined one, and nothing faults.
+ */
+ATF_TC(byte_flip_fuzz);
+ATF_TC_HEAD(byte_flip_fuzz, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "verifier and reader survive every "
+	    "single-byte change of a data file");
+	atf_tc_set_md_var(tc, "timeout", "1800");
+}
+ATF_TC_BODY(byte_flip_fuzz, tc)
+{
+	MDB_verify_report r;
+	struct stat st;
+	unsigned char c;
+	char buf[64];
+	size_t len;
+	off_t off;
+	unsigned long n[2] = { 0, 0 };
+	int fd, mfd, rc, m;
+
+	(void)small_env();
+	fd = copy_data();
+	ATF_REQUIRE(fstat(fd, &st) == 0);
+	/* A memory copy: pread(2) is cheap. */
+	ATF_REQUIRE((mfd = memfd_create("byte_flip_fuzz", MFD_CLOEXEC)) >= 0);
+	for (off = 0; off < st.st_size; off++) {
+		rd(fd, off, &c, 1);
+		wr(mfd, off, &c, 1);
+	}
+	close(fd);
+	for (off = 0; off < st.st_size; off++) {
+		rd(mfd, off, &c, 1);
+		c ^= 0xff;
+		wr(mfd, off, &c, 1);
+		for (m = MDB_VERIFY_META_LATEST; m <= MDB_VERIFY_META_PREV; m++) {
+			rc = mdb_env_verify_fd(mfd, 0, m, &r);
+			ATF_REQUIRE_MSG(rc == 0 || rc == MDB_VERSION_MISMATCH ||
+			    rc == MDB_INCOMPATIBLE || (rc == MDB_CORRUPTED &&
+			    r.mvr_reason > MDB_VERIFY_OK &&
+			    r.mvr_reason <= MDB_VERIFY_SUBDB),
+			    "offset %jd meta %d: %s reason %d", (intmax_t)off, m,
+			    mdb_strerror(rc), r.mvr_reason);
+			n[rc != 0]++;
+			rc = mdb_env_read_fd(mfd, 0, m, NULL, "ver", 3, buf,
+			    sizeof(buf), &len);
+			ATF_REQUIRE_MSG(rc == 0 || rc == MDB_NOTFOUND ||
+			    rc == MDB_CORRUPTED || rc == MDB_VERSION_MISMATCH ||
+			    rc == MDB_INCOMPATIBLE || rc == MDB_BAD_VALSIZE ||
+			    rc == ERANGE, "read offset %jd meta %d: %s",
+			    (intmax_t)off, m, mdb_strerror(rc));
+		}
+		c ^= 0xff;
+		wr(mfd, off, &c, 1);
+	}
+	printf("%jd bytes, verifies passed %lu failed %lu\n",
+	    (intmax_t)st.st_size, n[0], n[1]);
+	ATF_CHECK(n[1] > 0);
+	close(mfd);
 }
 
 /* A file cut short of its pages in use. */
@@ -682,6 +944,13 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, corrupt_entry_count);
 	ATF_TP_ADD_TC(tp, corrupt_overflow);
 	ATF_TP_ADD_TC(tp, corrupt_freelist_overlaps_tree);
+	ATF_TP_ADD_TC(tp, corrupt_freelist_count);
+	ATF_TP_ADD_TC(tp, corrupt_depth);
+	ATF_TP_ADD_TC(tp, corrupt_named_db_record);
+	ATF_TP_ADD_TC(tp, corrupt_node_pointer);
+	ATF_TP_ADD_TC(tp, version_and_incompatible);
+	ATF_TP_ADD_TC(tp, hostile_sizes);
+	ATF_TP_ADD_TC(tp, byte_flip_fuzz);
 	ATF_TP_ADD_TC(tp, corrupt_truncated);
 	ATF_TP_ADD_TC(tp, corrupt_meta);
 	ATF_TP_ADD_TC(tp, read_error_is_a_reason);

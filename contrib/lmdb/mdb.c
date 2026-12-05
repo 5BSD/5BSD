@@ -3311,7 +3311,7 @@ mdb_txn_renew0(MDB_txn *txn)
 	int rc, new_notls = 0;
 	int recheck = 0;	/* 5BSD local: see after the copy below */
 
-renew:
+renew:	/* 5BSD local: L0-4 retries from here */
 	if ((flags &= MDB_TXN_RDONLY) != 0) {
 		if (!ti) {
 			meta = mdb_env_pick_meta(env);
@@ -5015,6 +5015,9 @@ retry_write:
 			goto retry_write;
 #endif
 		DPUTS("write failed, disk error?");
+#ifndef _WIN32
+meta_restore:	/* 5BSD local: also a failed sync of me_fd, below */
+#endif
 		/* On a failure, the pagecache still contains the new data.
 		 * Write some old data back, to prevent it from being used.
 		 * Use the non-SYNC fd; we know it will fail anyway.
@@ -5040,11 +5043,14 @@ fail:
 	}
 #endif
 #ifndef _WIN32
-	/* 5BSD local: no O_DSYNC descriptor, see above */
+	/* 5BSD local: no O_DSYNC descriptor, see above.  A failed sync is
+	 * a failed meta write: restore the old meta, and the environment
+	 * is unusable, as for the O_DSYNC write.
+	 */
 	if (env->me_mfd == INVALID_HANDLE_VALUE &&
 		!(flags & (MDB_NOSYNC|MDB_NOMETASYNC)) && MDB_FDATASYNC(env->me_fd)) {
 		rc = ErrCode();
-		return rc;
+		goto meta_restore;
 	}
 #endif
 	MDB_Invalidate(env, toggle * env->me_psize, env->me_psize);
@@ -6556,11 +6562,18 @@ mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode)
 int ESECT
 mdb_env_openfd(MDB_env *env, HANDLE datafd, HANDLE lockfd, unsigned int flags)
 {
+	struct stat dst, lst;
 	int rc;
 
+	/* MDB_PREVSNAPSHOT keeps the open exclusive until a commit shares
+	 * it with fcntl(2) record locks, which these objects refuse.  One
+	 * object as both data and lock region is refused too.
+	 */
 	if (datafd < 0 || lockfd < 0 || datafd == lockfd ||
-		(flags & (MDB_NOSUBDIR|MDB_NOLOCK|MDB_RDONLY)) ||
-		env->me_fd != INVALID_HANDLE_VALUE) {
+		(flags & (MDB_NOSUBDIR|MDB_NOLOCK|MDB_RDONLY|MDB_PREVSNAPSHOT)) ||
+		env->me_fd != INVALID_HANDLE_VALUE ||
+		fstat(datafd, &dst) != 0 || fstat(lockfd, &lst) != 0 ||
+		(dst.st_dev == lst.st_dev && dst.st_ino == lst.st_ino)) {
 		rc = EINVAL;
 	} else {
 		/* mdb_fopen() takes the descriptors from me_ofd[] */
@@ -13180,8 +13193,14 @@ mdb_vmeta(MDB_vfy *v, unsigned int psize, unsigned int which)
 	/* As #mdb_env_open2() */
 	v->v_maxkey = (((ps - PAGEHDRSZ) / MDB_MINKEYS) & -2) - sizeof(indx_t)
 		- (NODESIZE + sizeof(MDB_db));
-	/* A snapshot never ends beyond its map */
-	if (v->v_last >= v->v_meta.mm_mapsize / ps)
+	/* A snapshot never ends beyond its map.  Nor beyond the file, but
+	 * for free pages never written (pages freed in the transaction
+	 * that allocated them); each of those is an IDL entry stored in the
+	 * file.  This bounds what the walk allocates and marks by the file's
+	 * size, whatever the meta says.
+	 */
+	if (v->v_last >= v->v_meta.mm_mapsize / ps ||
+		v->v_last >= v->v_filepgs + (pgno_t)st.st_size / sizeof(MDB_ID))
 		return mdb_vfail(v, MDB_VERIFY_META, slot, 0);
 	v->v_rep->mvr_meta = slot;
 	v->v_rep->mvr_txnid = v->v_meta.mm_txnid;
@@ -13299,10 +13318,15 @@ mdb_vover(MDB_vfy *v, MDB_vtree *t, MDB_node *node, pgno_t leaf, char **data)
 	memcpy(&ovp, NODEDATA(node), sizeof(ovp));
 	if (ovp.op_pages < OVPAGES(env, NODEDSZ(node)) || ovp.op_txnid > v->v_meta.mm_txnid)
 		return mdb_vfail(v, MDB_VERIFY_OVERFLOW, leaf, 0);
-	if ((rc = mdb_vmark(v, ovp.op_pgno, ovp.op_pages, MDB_VERIFY_OVERFLOW)) != 0)
-		return rc;
+	/* In the snapshot, then in the file, before marking: a run's
+	 * length is the file's to state */
+	if (ovp.op_pgno < NUM_METAS || ovp.op_pgno > v->v_last ||
+		ovp.op_pages > v->v_last - ovp.op_pgno + 1)
+		return mdb_vfail(v, MDB_VERIFY_OVERFLOW, leaf, 0);
 	if (ovp.op_pgno + ovp.op_pages > v->v_filepgs)
 		return mdb_vfail(v, MDB_VERIFY_SHORT, ovp.op_pgno, 0);
+	if ((rc = mdb_vmark(v, ovp.op_pgno, ovp.op_pages, MDB_VERIFY_OVERFLOW)) != 0)
+		return rc;
 	if (ovp.op_pages > SIZE_MAX / v->v_psize)
 		return ENOMEM;
 	len = ovp.op_pages * v->v_psize;
@@ -13747,9 +13771,17 @@ mdb_env_verify_fd(HANDLE datafd, unsigned int psize, unsigned int flags,
 		goto done;
 	}
 
-	/* The free database: its flags are the environment's */
+	/* The free database: its flags are the environment's persistent
+	 * ones (#mdb_env_init_meta0(); MDB_ENCRYPT was refused above), and
+	 * always MDB_INTEGERKEY.
+	 */
 	db = &v->v_meta.mm_dbs[FREE_DBI];
-	if ((rc = mdb_vdb(v, db, db->md_flags, MDB_VERIFY_META, report->mvr_meta)) != 0)
+	if (!(db->md_flags & MDB_INTEGERKEY)) {
+		rc = mdb_vfail(v, MDB_VERIFY_META, report->mvr_meta, 0);
+		goto done;
+	}
+	if ((rc = mdb_vdb(v, db, MDB_INTEGERKEY|MDB_FIXEDMAP|MDB_NOSUBDIR,
+		MDB_VERIFY_META, report->mvr_meta)) != 0)
 		goto done;
 	memset(&t, 0, sizeof(t));
 	t.vt_kind = MDB_VT_FREE;
