@@ -1432,6 +1432,40 @@ pf_compare_state_keys(struct pf_state_key *a, struct pf_state_key *b,
 	}
 }
 
+static __inline int
+pf_state_key_matches_packet(const struct pf_state_key_cmp *key,
+    const struct pf_state_key *sk)
+{
+	if (key->af != sk->af || key->proto != sk->proto ||
+	    key->rdomain != sk->rdomain)
+		return (0);
+	return ((PF_AEQ(&key->addr[0], &sk->addr[0], key->af) &&
+	    PF_AEQ(&key->addr[1], &sk->addr[1], key->af) &&
+	    key->port[0] == sk->port[0] && key->port[1] == sk->port[1]) ||
+	    (PF_AEQ(&key->addr[0], &sk->addr[1], key->af) &&
+	    PF_AEQ(&key->addr[1], &sk->addr[0], key->af) &&
+	    key->port[0] == sk->port[1] && key->port[1] == sk->port[0]));
+}
+
+static __inline int
+pf_inpcb_state_key_matches_packet(const struct pf_state_key_cmp *key,
+    const struct pf_state_key *sk, struct pfi_kif *kif)
+{
+	struct pf_state_item *si;
+
+	TAILQ_FOREACH(si, &sk->sk_states, si_entry) {
+		struct pf_state *st = si->si_st;
+
+		if (st->timeout == PFTM_PURGE ||
+		    (st->kif != pfi_all && st->kif != kif))
+			continue;
+		if (pf_state_key_matches_packet(key, st->key[PF_SK_WIRE]) ||
+		    pf_state_key_matches_packet(key, st->key[PF_SK_STACK]))
+			return (1);
+	}
+	return (0);
+}
+
 int
 pf_find_state(struct pf_pdesc *pd, struct pf_state_key_cmp *key,
     struct pf_state **stp)
@@ -1473,7 +1507,17 @@ pf_find_state(struct pf_pdesc *pd, struct pf_state_key_cmp *key,
 				mtx_enter(&pf_inp_mtx);
 				inp_sk = inp->inp_pf_sk;
 				if (pf_state_key_isvalid(inp_sk)) {
-					sk = inp_sk;
+					/*
+					 * An unconnected UDP socket may send replies to
+					 * multiple peers.  Its first packet can link an
+					 * unrelated flow's state key to the inpcb, so
+					 * reuse it only if this packet belongs to one of
+					 * its states.  Translations can make the cached
+					 * socket key differ from the packet tuple.
+					 */
+					if (pf_inpcb_state_key_matches_packet(key,
+					    inp_sk, pd->kif))
+						sk = inp_sk;
 					mtx_leave(&pf_inp_mtx);
 				} else if (inp_sk != NULL) {
 					KASSERT(inp_sk->sk_inp == inp);
