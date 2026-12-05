@@ -4019,7 +4019,7 @@ dqres_queue_closed(uint64_t qgid)
  * Lock order: allprison_lock -> pr_mtx (one at a time); entry adds
  * nothing to pwd_chroot_chdir's FILEDESC_SLOCK -> PROC_LOCK ->
  * PWDDESC_XLOCK (ATTACH's order).  The empty-subtree wait takes only
- * dqres_jailwait_mtx, a leaf, which the prison_uref_drop handler takes
+ * dqres_jailwait_mtx, a leaf, which the release side (dqres_jail_uref_drop) takes
  * under process locks.
  */
 static MALLOC_DEFINE(M_DQJAIL, "dqjail", "DescriptorQueue jail records");
@@ -4057,10 +4057,24 @@ static struct mtx dqres_jail_rel_mtx;
 static struct task dqres_jail_rel_task;
 
 /* The empty-subtree wait (12.3). */
-static u_int dqres_jailwaiters;
+/*
+ * The empty-subtree wait (12.3, review 1 M1).  A waiting bind registers
+ * its jail on dqres_jailwaits; every user-reference release, while at
+ * least one bind waits, walks the released jail and its ancestors and
+ * wakes only the binds whose jail is among them.  With no waiter, the
+ * release costs one load (dqres_jail_uref_dropped(), sys/dqres.h).
+ * dqres_jailwait_mtx is a leaf: the release side may hold process locks.
+ */
+struct dqres_jailwait {
+	TAILQ_ENTRY(dqres_jailwait) jw_link;
+	struct prison	*jw_pr;		/* the bind's jail, held by the bind */
+	u_int		 jw_gen;	/* releases seen in its subtree */
+	struct cv	 jw_cv;
+};
+u_int dqres_jailwaiters;
+static TAILQ_HEAD(, dqres_jailwait) dqres_jailwaits =
+    TAILQ_HEAD_INITIALIZER(dqres_jailwaits);
 static struct mtx dqres_jailwait_mtx;
-static struct cv dqres_jailwait_cv;
-static u_int dqres_jailwait_gen;
 
 SDT_PROBE_DEFINE3(dqres, , , jail__bind, "struct dqres_binding *", "int",
     "int");
@@ -4105,6 +4119,10 @@ DQRES_JAIL_COUNTER(refused_shared,
     "Jail entries refused: shared pwddesc or descriptor table (E6)");
 DQRES_JAIL_COUNTER(child_refused,
     "Child jails refused beneath a served jail");
+DQRES_JAIL_COUNTER(wait_releases,
+    "Jail user-reference releases seen while a bind waits");
+DQRES_JAIL_COUNTER(wait_wakeups,
+    "Waiting binds woken by a release in their subtree");
 #ifdef DEV_DQ
 SYSCTL_UINT(_kern_dq_jail, OID_AUTO, waiters, CTLFLAG_RD, &dqres_jailwaiters, 0,
     "Binds waiting for an empty jail (DQ_JAIL_F_WAIT)");
@@ -4462,22 +4480,33 @@ dqres_jail_remove(void *obj, void *data __unused)
 }
 
 /*
- * prison_uref_drop: a jail user reference was released (every release,
- * of a live or a dying prison).  Registered once at boot and never
- * removed: with no waiter the cost is the call and one load.  May run
- * under process locks (exit1): takes only dqres_jailwait_mtx.  The load
+ * A user reference of pr was released (prison_uref_released, through
+ * dqres_jail_uref_dropped() while a bind waits): wake the binds waiting on
+ * pr or an ancestor of it.  May run under process locks (exit1): takes
+ * only dqres_jailwait_mtx.  pr is held by the releaser (its credential or
+ * prison_deref's hold) and holds its ancestors, so the walk up pr_parent
+ * is safe without allprison_lock.  The caller's load of dqres_jailwaiters
  * follows prison_uref_released's seq_cst fence, which pairs with the
  * waiter's fence after its increment (12.3).
  */
-static void
-dqres_jail_uref_drop(void *arg __unused, struct prison *pr __unused)
+void
+dqres_jail_uref_drop(struct prison *pr)
 {
+	struct dqres_jailwait *jw;
+	struct prison *a;
 
-	if (atomic_load_acq_int(&dqres_jailwaiters) == 0)
-		return;
+	counter_u64_add(dqres_jailc_wait_releases, 1);
 	mtx_lock(&dqres_jailwait_mtx);
-	dqres_jailwait_gen++;
-	cv_broadcast(&dqres_jailwait_cv);
+	TAILQ_FOREACH(jw, &dqres_jailwaits, jw_link) {
+		for (a = pr; a != NULL; a = a->pr_parent) {
+			if (a == jw->jw_pr) {
+				jw->jw_gen++;
+				cv_signal(&jw->jw_cv);
+				counter_u64_add(dqres_jailc_wait_wakeups, 1);
+				break;
+			}
+		}
+	}
 	mtx_unlock(&dqres_jailwait_mtx);
 }
 
@@ -4494,10 +4523,7 @@ dqres_jail_init(void *arg __unused)
 	mtx_init(&dqres_jail_rel_mtx, "dqres jail release", NULL, MTX_DEF);
 	TASK_INIT(&dqres_jail_rel_task, 0, dqres_jail_release_task, NULL);
 	mtx_init(&dqres_jailwait_mtx, "dqres jail wait", NULL, MTX_DEF);
-	cv_init(&dqres_jailwait_cv, "dqjwait");
 	dqres_jail_slot = osd_jail_register(dqres_jail_destructor, methods);
-	(void)EVENTHANDLER_REGISTER(prison_uref_drop, dqres_jail_uref_drop,
-	    NULL, EVENTHANDLER_PRI_ANY);
 }
 SYSINIT(dqres_jail, SI_SUB_DRIVERS, SI_ORDER_ANY, dqres_jail_init, NULL);
 
@@ -4647,6 +4673,7 @@ dqres_jail_bind(struct thread *td, struct dqres_binding *b,
     struct file **rootfpp, uint32_t flags, int jailfd, int *jidp,
     uint64_t *serialp)
 {
+	struct dqres_jailwait jw;
 	struct dqres_jail_list rel, spare;
 	struct dqres_jail *dj;
 	struct prison *d, *pr;
@@ -4673,14 +4700,24 @@ dqres_jail_bind(struct thread *td, struct dqres_binding *b,
 	waiting = (flags & DQ_JAIL_F_WAIT) != 0;
 	gen = 0;
 	if (waiting) {
-		/* Store -> load against prison_uref_released (12.3, D2). */
+		/*
+		 * Registered before the count goes up, so a release that sees
+		 * the count finds the entry.  Store -> load against
+		 * prison_uref_released (12.3, D2).
+		 */
+		jw.jw_pr = pr;
+		jw.jw_gen = 0;
+		cv_init(&jw.jw_cv, "dqjwait");
+		mtx_lock(&dqres_jailwait_mtx);
+		TAILQ_INSERT_TAIL(&dqres_jailwaits, &jw, jw_link);
+		mtx_unlock(&dqres_jailwait_mtx);
 		atomic_add_int(&dqres_jailwaiters, 1);
 		atomic_thread_fence_seq_cst();
 	}
 	for (;;) {
 		if (waiting) {
 			mtx_lock(&dqres_jailwait_mtx);
-			gen = dqres_jailwait_gen;
+			gen = jw.jw_gen;
 			mtx_unlock(&dqres_jailwait_mtx);
 		}
 		sx_xlock(&allprison_lock);
@@ -4722,18 +4759,25 @@ dqres_jail_bind(struct thread *td, struct dqres_binding *b,
 		sx_xunlock(&allprison_lock);
 		if (!busy || !waiting)
 			break;
-		/* Sleep for the next user-reference release, then re-test. */
+		/*
+		 * Sleep for the next user-reference release in this subtree,
+		 * then re-test.
+		 */
 		mtx_lock(&dqres_jailwait_mtx);
 		error = 0;
-		while (gen == dqres_jailwait_gen && error == 0)
-			error = cv_wait_sig(&dqres_jailwait_cv,
-			    &dqres_jailwait_mtx);
+		while (gen == jw.jw_gen && error == 0)
+			error = cv_wait_sig(&jw.jw_cv, &dqres_jailwait_mtx);
 		mtx_unlock(&dqres_jailwait_mtx);
 		if (error != 0)
 			break;
 	}
-	if (waiting)
+	if (waiting) {
+		mtx_lock(&dqres_jailwait_mtx);
+		TAILQ_REMOVE(&dqres_jailwaits, &jw, jw_link);
+		mtx_unlock(&dqres_jailwait_mtx);
 		atomic_subtract_rel_int(&dqres_jailwaiters, 1);
+		cv_destroy(&jw.jw_cv);
+	}
 	prison_free(pr);
 	/* Unused spares (records that existed) and replaced references. */
 	while ((dj = STAILQ_FIRST(&spare)) != NULL) {

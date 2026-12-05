@@ -5725,8 +5725,9 @@ waits instead of failing for a busy subtree: the call sleeps until the
 last process leaves (exits, moves out, or is killed by
 .Xr jail_remove 2 )
 and binds in the section that saw the subtree empty.
-The wait is woken by every release of a jail user reference, never by a
-timer; it has no deadline, a signal ends it with
+The wait is woken by each release of a jail user reference in the
+bound jail's subtree, never by a timer, and releases elsewhere do not
+wake it; it has no deadline, a signal ends it with
 .Er EINTR
 .Po or restarts it under
 .Dv SA_RESTART
@@ -6718,6 +6719,11 @@ entrants attached;
 entries refused for E1 to E6;
 .Va child_refused ,
 jails refused beneath a dead or served-root binding;
+.Va wait_releases ,
+jail user-reference releases seen while a bind waited, and
+.Va wait_wakeups ,
+the waiting binds those releases woke (only those whose jail contains
+the released one);
 and the gauge
 .Va waiters ,
 binds waiting for an empty jail.

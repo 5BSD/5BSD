@@ -98,7 +98,6 @@ static MALLOC_DEFINE(M_PRISON_RACCT, "prison_racct", "Prison racct structures");
 
 SDT_PROVIDER_DEFINE(jail);
 EVENTHANDLER_LIST_DEFINE(prison_uref_release);
-EVENTHANDLER_LIST_DEFINE(prison_uref_drop);
 SDT_PROBE_DEFINE1(jail, kernel, prison, uref_release, "struct prison *");
 /* A new prison was instantiated (JAIL_CREATE): jid, name, path, flags. */
 SDT_PROBE_DEFINE4(jail, kernel, kern_jail_set, create, "int", "const char *",
@@ -3634,7 +3633,7 @@ prison_proc_free(struct prison *pr)
 }
 
 /*
- * A user reference was dropped: tell prison_uref_drop handlers, and the
+ * A user reference was dropped: tell dq(4)'s waiting jail binds, and the
  * prison_uref_release handlers for a prison that is no longer alive only
  * (see sys/eventhandler.h).
  */
@@ -3649,11 +3648,11 @@ prison_uref_released(struct prison *pr)
 	 */
 	atomic_thread_fence_seq_cst();
 	/*
-	 * Every release, of a live or a dying prison (dq(4) served jails wait
-	 * for an empty subtree on it, 12.3); after the fence, so a handler's
-	 * load of its waiter count is ordered after the release.
+	 * Every release, of a live or a dying prison: dq(4) served jails wait
+	 * for an empty subtree on it.  After the fence, so the waiter count's
+	 * load is ordered after the release; one load when nothing waits.
 	 */
-	EVENTHANDLER_DIRECT_INVOKE(prison_uref_drop, pr);
+	dqres_jail_uref_dropped(pr);
 	if (prison_isalive(pr))
 		return;
 	SDT_PROBE1(jail, kernel, prison, uref_release, pr);

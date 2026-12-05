@@ -725,6 +725,20 @@ void	dqres_jail_install(struct thread *td, struct pwddesc *pdp,
 	    struct dqres_entry *de);
 void	dqres_jail_entered(struct thread *td, struct dqres_entry *de);
 void	dqres_jail_entry_release(struct dqres_entry *de);
+/*
+ * prison_uref_released (kern_jail.c) reports every jail user-reference
+ * release here, after its seq_cst fence.  With no bind waiting for an
+ * empty jail (DQ_JAIL_F_WAIT) it costs this one load.
+ */
+extern u_int dqres_jailwaiters;
+void	dqres_jail_uref_drop(struct prison *pr);
+static __inline void
+dqres_jail_uref_dropped(struct prison *pr)
+{
+
+	if (__predict_false(atomic_load_acq_int(&dqres_jailwaiters) != 0))
+		dqres_jail_uref_drop(pr);
+}
 /* DQ_IOC_JAIL_BIND's core (dev/dq checks the arguments and the root). */
 int	dqres_jail_bind(struct thread *td, struct dqres_binding *b,
 	    struct file **rootfpp, uint32_t flags, int jailfd, int *jidp,
