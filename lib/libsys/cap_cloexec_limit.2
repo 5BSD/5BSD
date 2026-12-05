@@ -144,8 +144,15 @@ in
 .Dv CAP_CLOEXEC_UNLOCKED ,
 .Dv CAP_CLOEXEC_ONCE
 or
-.Dv CAP_CLOEXEC_LOCKED.
-The state is not otherwise visible: it is set by
+.Dv CAP_CLOEXEC_LOCKED .
+Besides this call, the state shows in
+.Xr procstat 1
+.Fl C
+and in the
+.Dv KF_FLAG_*
+flags of
+.Vt struct kinfo_file .
+It is set by
 .Fn cap_cloexec_limit ,
 kept by
 .Xr dup 2 ,

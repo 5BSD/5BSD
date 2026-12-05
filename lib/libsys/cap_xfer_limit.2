@@ -108,8 +108,15 @@ in
 .Dv CAP_XFER_UNLIMITED ,
 .Dv CAP_XFER_ONCE
 or
-.Dv CAP_XFER_NONE.
-The state is not otherwise visible: it is set by
+.Dv CAP_XFER_NONE .
+Besides this call, the state shows in
+.Xr procstat 1
+.Fl C
+and in the
+.Dv KF_FLAG_*
+flags of
+.Vt struct kinfo_file .
+It is set by
 .Fn cap_xfer_limit ,
 kept by
 .Xr dup 2 ,

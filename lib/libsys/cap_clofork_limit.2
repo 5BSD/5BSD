@@ -143,14 +143,33 @@ in
 .Dv CAP_CLOFORK_UNLOCKED ,
 .Dv CAP_CLOFORK_ONCE
 or
-.Dv CAP_CLOFORK_LOCKED.
-The state is not otherwise visible: it is set by
+.Dv CAP_CLOFORK_LOCKED .
+Besides this call, the state shows in
+.Xr procstat 1
+.Fl C
+and in the
+.Dv KF_FLAG_*
+flags of
+.Vt struct kinfo_file .
+It is set by
 .Fn cap_clofork_limit ,
 kept by
 .Xr dup 2 ,
 a transfer and a reopen, and may be set for a descriptor a
 .Xr dq 4
 supervisor hands over.
+.Pp
+A
+.Dv CAP_CLOFORK_LOCKED
+entry, like one with
+.Dv FD_CLOFORK ,
+is left out of every copy of the descriptor table: the one
+.Xr fork 2
+makes, and the one
+.Xr execve 2
+makes of a table it shares with another process
+.Pq Xr rfork 2 No without Dv RFFDG .
+Only an exec with no fork between keeps it.
 .Sh RETURN VALUES
 .Rv -std
 .Sh EXAMPLES

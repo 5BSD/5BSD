@@ -129,7 +129,8 @@ The transfer state and the close-on-exec and close-on-fork states of
 .Xr cap_cloexec_limit 2
 and
 .Xr cap_clofork_limit 2
-belong to the descriptor table entry.
+belong to the descriptor table entry, as does its transfer ceiling
+.Pq Xr cap_xfer_rights_limit 2 .
 .Xr dup 2 ,
 an open of
 .Pa /dev/fd/ Ns Ar N
