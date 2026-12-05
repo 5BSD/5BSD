@@ -129,12 +129,12 @@ struct uidinfo {
 	long	ui_envfdbytes;		/* (b) environment fd kernel bytes */
 	long	ui_oesdefer;		/* (b) oes(4) deferred-queue bytes */
 	long	ui_execholds;		/* (b) execs held for a decision */
-	long	ui_rdomcnt;		/* (b) number of resource domains */
 	uid_t	ui_uid;			/* (a) uid */
 	u_int	ui_ref;			/* (b) reference count */
 #ifdef	RACCT
 	struct racct *ui_racct;		/* (a) resource accounting */
 #endif
+	long	ui_rdomcnt;		/* (b) number of resource domains (appended) */
 };
 
 struct proc;

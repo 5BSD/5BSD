@@ -289,9 +289,6 @@ struct prison {
 	struct mtx	 pr_mtx;
 	struct task	 pr_task;			/* (c) destroy task */
 	struct osd	 pr_osd;			/* (p) additional data */
-	struct rdom	*pr_rdom;			/* (a) bound resource domain */
-	u_int		 pr_rdom_made;			/* (rdom_lock) domains created here */
-	u_char		 pr_rdom_bound;			/* (a) pr_rdom set explicitly */
 	struct cpuset	*pr_cpuset;			/* (p) cpuset */
 	struct vnet	*pr_vnet;			/* (c) network stack */
 	struct vnode	*pr_root;			/* (c) vnode to rdir */
@@ -318,6 +315,11 @@ struct prison {
 	char		 pr_domainname[MAXHOSTNAMELEN];	/* (p) jail domainname */
 	char		 pr_hostuuid[HOSTUUIDLEN];	/* (p) jail hostuuid */
 	char		 pr_osrelease[OSRELEASELEN];	/* (c) kern.osrelease value */
+	/* resource domains (rdom(4)), appended so existing offsets stay */
+	struct rdom	*pr_rdom;			/* (a) bound resource domain */
+	LIST_HEAD(, rdom) pr_rdoms;			/* (rdom_lock) created by a process here */
+	u_int		 pr_rdom_made;			/* (rdom_lock) length of pr_rdoms */
+	u_char		 pr_rdom_bound;			/* (a) pr_rdom set explicitly */
 };
 
 struct prison_racct {

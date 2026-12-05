@@ -61,12 +61,35 @@
  *   inherited one made at creation may be replaced by that one explicit
  *   bind.  It is dropped at the prison's last free.
  *
- * Creator accounting (pr_rdom_made)
+ * Creator accounting
  *
- *   A domain remembers the prison of its creator without a reference (a
- *   reference could close a cycle with the binding).  pr_rdom_made counts
- *   them under rdom_lock; the prison's last free clears the pointers before
+ *   A creator in a jail is charged to its jail only (pr_rdom_made, bounded by
+ *   kern.rdom.max_per_prison); a host creator to its real uid (ui_rdomcnt,
+ *   kern.rdom.max_per_uid).  A domain remembers a jailed creator's prison
+ *   without a reference (a reference could close a cycle with the binding) on
+ *   the prison's pr_rdoms list, under rdom_lock; the prison's last free walks
+ *   that list (only the domains it created) and clears the pointers before
  *   the prison is freed.
+ *
+ * Authority
+ *
+ *   Authority comes from descriptors.  RDOM_ROOT, the only way to a
+ *   descriptor over the global root, is refused to a jailed caller (EPERM) and
+ *   in capability mode (ECAPMODE); a jail is handed a descriptor for its own
+ *   domain by a host opener.  Every other operation works only on descriptors
+ *   the caller holds, and a descriptor reaches only its own subtree (there is
+ *   no way to open a parent), so a jail cannot name another tenant's domain.
+ *   Creation additionally needs PRIV_RDOM_CREATE, which a jail's root has.
+ *
+ * E0b note
+ *
+ *   Binding is refused while the jail is not empty, judged by pr_uref (above
+ *   persistence) and pr_childcount under allprison_lock exclusive.  An attach
+ *   takes its uref before it drops allprison_lock and commits the credential
+ *   later, so this holds for E0a, which has no membership.  E0b adds process
+ *   membership and MUST re-prove emptiness against that window (a process whose
+ *   attach is committed after the bind) and implement the retired-domain fence
+ *   at the PROC_LOCK commit of do_jail_attach, not before it.
  */
 
 #include <sys/param.h>
@@ -112,13 +135,13 @@ RB_HEAD(rdom_ids, rdom);
 struct rdom {
 	RB_ENTRY(rdom)	key_link;	/* parent's by_key while keyed */
 	RB_ENTRY(rdom)	id_link;	/* parent's by_id */
-	TAILQ_ENTRY(rdom) all_link;	/* rdom_all */
+	LIST_ENTRY(rdom) creator_link;	/* creator_pr->pr_rdoms */
 	struct rdom	*free_next;	/* reap list */
 	struct rdom_keys by_key;
 	struct rdom_ids	by_id;
 	struct rdom	*parent;	/* immutable */
-	struct uidinfo	*creator_ui;	/* held; charged one rdomcnt */
-	struct prison	*creator_pr;	/* NOT held; see the header comment */
+	struct uidinfo	*creator_ui;	/* host creator: held, charged rdomcnt */
+	struct prison	*creator_pr;	/* jailed creator: NOT held (see above) */
 	uint64_t	id;		/* immutable, never reused */
 	u_int		prisons;	/* references */
 	u_int		handles;
@@ -156,7 +179,6 @@ RB_GENERATE_STATIC(rdom_ids, rdom, id_link, rdom_id_cmp);
 static struct rdom root_domain = { .id = 1, .state = RDOM_ST_ALIVE };
 static struct mtx rdom_lock;
 MTX_SYSINIT(rdom_lock, &rdom_lock, "resource domains", MTX_DEF);
-static TAILQ_HEAD(, rdom) rdom_all = TAILQ_HEAD_INITIALIZER(rdom_all);
 static uint64_t boot_identity[2];
 static uint64_t next_id = 2;		/* (rdom_lock) */
 static u_int entries;			/* (rdom_lock) live non-root domains */
@@ -164,7 +186,7 @@ static u_int entries;			/* (rdom_lock) live non-root domains */
 /* Limits.  Zero refuses every creation. */
 static u_int rdom_max = 16384;
 static u_int rdom_max_uid = 1024;
-static u_int rdom_max_prison = 2048;
+static u_int rdom_max_prison = 256;
 
 static SYSCTL_NODE(_kern, OID_AUTO, rdom, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
     "Resource domains");
@@ -252,7 +274,6 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 		rd->keyed = false;
 	}
 	RB_REMOVE(rdom_ids, &parent->by_id, rd);
-	TAILQ_REMOVE(&rdom_all, rd, all_link);
 	KASSERT(parent->children > 0, ("rdom %ju: children underflow",
 	    (uintmax_t)parent->id));
 	parent->children--;
@@ -261,10 +282,12 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	if (rd->creator_pr != NULL) {
 		KASSERT(rd->creator_pr->pr_rdom_made > 0,
 		    ("rdom: pr_rdom_made underflow"));
+		LIST_REMOVE(rd, creator_link);
 		rd->creator_pr->pr_rdom_made--;
 		rd->creator_pr = NULL;
 	}
-	(void)chgrdomcnt(rd->creator_ui, -1, 0);
+	if (rd->creator_ui != NULL)
+		(void)chgrdomcnt(rd->creator_ui, -1, 0);
 	rd->free_next = *list;
 	*list = rd;
 }
@@ -290,7 +313,8 @@ rdom_free_list(struct rdom *list)
 
 	while ((rd = list) != NULL) {
 		list = rd->free_next;
-		uifree(rd->creator_ui);
+		if (rd->creator_ui != NULL)
+			uifree(rd->creator_ui);
 		free(rd, M_RDOM);
 	}
 }
@@ -419,6 +443,16 @@ rdom_op_root(struct thread *td, struct rdom_root *req)
 	    req->reserved0 != 0 ||
 	    !zero_bytes(req->reserved, sizeof(req->reserved)))
 		return (EINVAL);
+	/*
+	 * The root descriptor carries every right over every domain, so it
+	 * is never an ambient grant: not to a jail (a jail is handed a
+	 * descriptor for its own subtree by a host opener) and not in
+	 * capability mode.
+	 */
+	if (IN_CAPABILITY_MODE(td))
+		return (ECAPMODE);
+	if (jailed(td->td_ucred))
+		return (EPERM);
 	error = priv_check(td, PRIV_RDOM_CREATE);
 	if (error != 0)
 		return (error);
@@ -444,7 +478,7 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
 	struct prison *cpr;
 	struct ucred *cred;
 	struct rdom key;
-	bool create;
+	bool create, injail;
 	int error, fd;
 
 	if (req->version != RDOM_VERSION || req->size != sizeof(*req) ||
@@ -477,6 +511,7 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
 
 	cred = td->td_ucred;
 	cpr = cred->cr_prison;
+	injail = cpr != &prison0;
 	list = NULL;
 	key.key_len = req->key_len;
 	memcpy(key.key, req->key, req->key_len);
@@ -500,9 +535,15 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
 			    parent->depth >= RDOM_DEPTH_MAX ||
 			    next_id == UINT64_MAX)
 				error = ENOSPC;
-			else if (cpr->pr_rdom_made >= rdom_max_prison ||
-			    rdom_max_uid == 0 ||
-			    !chgrdomcnt(cred->cr_ruidinfo, 1, rdom_max_uid))
+			/*
+			 * A jailed creator is charged to its jail only, never to
+			 * its uid (a jail's root and the host's root are one uid
+			 * and must not share a counter); a host creator to its
+			 * real uid.
+			 */
+			else if (injail ? cpr->pr_rdom_made >= rdom_max_prison :
+			    (rdom_max_uid == 0 ||
+			    !chgrdomcnt(cred->cr_ruidinfo, 1, rdom_max_uid)))
 				error = EDQUOT;
 			else {
 				rd = candidate;
@@ -515,10 +556,15 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
 				memcpy(rd->key, req->key, req->key_len);
 				RB_INIT(&rd->by_key);
 				RB_INIT(&rd->by_id);
-				uihold(cred->cr_ruidinfo);
-				rd->creator_ui = cred->cr_ruidinfo;
-				rd->creator_pr = cpr;
-				cpr->pr_rdom_made++;
+				if (injail) {
+					rd->creator_pr = cpr;
+					LIST_INSERT_HEAD(&cpr->pr_rdoms, rd,
+					    creator_link);
+					cpr->pr_rdom_made++;
+				} else {
+					uihold(cred->cr_ruidinfo);
+					rd->creator_ui = cred->cr_ruidinfo;
+				}
 				if (RB_INSERT(rdom_keys, &parent->by_key, rd) !=
 				    NULL ||
 				    RB_INSERT(rdom_ids, &parent->by_id, rd) !=
@@ -527,7 +573,6 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
 				rd->keyed = true;
 				parent->children++;
 				entries++;
-				TAILQ_INSERT_TAIL(&rdom_all, rd, all_link);
 			}
 		}
 	}
@@ -744,27 +789,6 @@ rdom_prison_bind(struct prison *pr, struct file *fp)
 	return (error);
 }
 
-/*
- * A process is about to enter pr (do_jail_attach, allprison_lock held).  The
- * jail's binding pins the domain, so no further reference is needed in E0a;
- * the state is read under rdom_lock so that it is exact against a concurrent
- * retire.  E0b's member reference is taken at this point.
- */
-int
-rdom_prison_enter(struct prison *pr)
-{
-	struct rdom *rd = pr->pr_rdom;
-	int error;
-
-	sx_assert(&allprison_lock, SA_LOCKED);
-	if (rd == NULL)
-		return (0);
-	mtx_lock(&rdom_lock);
-	error = rd->state == RDOM_ST_ALIVE ? 0 : ENOENT;
-	mtx_unlock(&rdom_lock);
-	return (error);
-}
-
 uint64_t
 rdom_prison_id(struct prison *pr)
 {
@@ -784,13 +808,12 @@ rdom_prison_release(struct prison *pr)
 
 	list = NULL;
 	mtx_lock(&rdom_lock);
-	if (pr->pr_rdom_made != 0) {
-		TAILQ_FOREACH(rd, &rdom_all, all_link) {
-			if (rd->creator_pr == pr)
-				rd->creator_pr = NULL;
-		}
-		pr->pr_rdom_made = 0;
+	while ((rd = LIST_FIRST(&pr->pr_rdoms)) != NULL) {
+		LIST_REMOVE(rd, creator_link);
+		rd->creator_pr = NULL;
+		pr->pr_rdom_made--;
 	}
+	KASSERT(pr->pr_rdom_made == 0, ("rdom: pr_rdom_made leaked"));
 	rd = pr->pr_rdom;
 	if (rd != NULL) {
 		KASSERT(rd->prisons > 0, ("rdom %ju: prisons underflow",

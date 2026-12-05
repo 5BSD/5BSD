@@ -1156,13 +1156,25 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 	 */
 	error = vfs_copyopt(opts, JAIL_PARAM_RDOM_FD, &rdom_fd,
 	    sizeof(rdom_fd));
-	if (error == 0) {
+	if (error == 0 && rdom_fd >= 0) {
+		/*
+		 * An update that attaches would bind and then attach, and a
+		 * refused attach would leave the one-shot binding spent: bind
+		 * and attach are separate calls.  (A creation that fails is
+		 * freed whole.)
+		 */
+		if ((flags & JAIL_ATTACH) != 0 && (flags & JAIL_UPDATE) != 0) {
+			error = EINVAL;
+			vfs_opterror(opts, "rdom_fd cannot be set by an "
+			    "updating call that attaches");
+			goto done_errmsg;
+		}
 		error = rdom_fd_get(td, rdom_fd, &rdom_fp);
 		if (error != 0) {
 			vfs_opterror(opts, "bad resource-domain descriptor");
 			goto done_errmsg;
 		}
-	} else if (error != ENOENT)
+	} else if (error != 0 && error != ENOENT)
 		goto done_free;
 	error = vfs_copyopt(opts, JAIL_PARAM_DESC, &jfd_in, sizeof(jfd_in));
 	if (error == ENOENT) {
@@ -2348,11 +2360,16 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		if (error)
 			goto done_deref;
 	}
+	error = osd_jail_call(pr, PR_METHOD_SET, opts);
+	if (error)
+		goto done_deref;
 	/*
-	 * Bind the resource domain after every module that can refuse the
-	 * creation (dq's CREATE can fail with EAGAIN) has agreed.  A failure
-	 * from here on, like any later one, reaches the prison's last free,
-	 * which releases the binding (rdom_prison_release).  Holds
+	 * Bind the resource domain last: after every step that can refuse or
+	 * fail the call (dq's CREATE can fail with EAGAIN, a PR_METHOD_SET can
+	 * fail), so a failed update leaves the one-shot binding unspent.  What
+	 * follows cannot fail an update (the attach that can is refused with
+	 * rdom_fd above); a failing creation is freed whole and its binding
+	 * released by rdom_prison_release() at the prison's last free.  Holds
 	 * allprison_lock exclusive and no pr_mtx.
 	 */
 	if (created || rdom_fp != NULL) {
@@ -2362,9 +2379,6 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 			goto done_deref;
 		}
 	}
-	error = osd_jail_call(pr, PR_METHOD_SET, opts);
-	if (error)
-		goto done_deref;
 
 	/*
 	 * A new prison is now ready to be seen; either it has gained a user
@@ -3309,12 +3323,6 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	if (drflags & PD_LOCKED) {
 		mtx_unlock(&pr->pr_mtx);
 		drflags &= ~PD_LOCKED;
-	}
-	/* A jail bound to a retired resource domain takes no new processes. */
-	error = rdom_prison_enter(pr);
-	if (error != 0) {
-		prison_deref(pr, drflags);
-		return (error);
 	}
 	/*
 	 * I5 (D137), I5j and served jails (dq(4) "Served jails"): an attached

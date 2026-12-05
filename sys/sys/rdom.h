@@ -150,7 +150,6 @@ struct thread;
 
 int	rdom_fd_get(struct thread *td, int fd, struct file **fpp);
 int	rdom_prison_bind(struct prison *pr, struct file *fp);
-int	rdom_prison_enter(struct prison *pr);
 uint64_t rdom_prison_id(struct prison *pr);
 void	rdom_prison_release(struct prison *pr);
 #endif
