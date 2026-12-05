@@ -1,0 +1,11 @@
+/*
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+comment = "Tests for the mapped state storage"
+
+desc = <<EOD
+Tests for the base system's private LMDB build: opening an environment by
+descriptor, in capability mode and on anonymous shared memory, robust
+lock recovery, and the pread verifier, with LMDB's own test programs.
+EOD
