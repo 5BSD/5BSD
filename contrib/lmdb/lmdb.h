@@ -729,7 +729,7 @@ int  mdb_env_create(MDB_env **env);
 int  mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode);
 
 #ifndef _WIN32
-/* 5BSD local: open by directory descriptor (L0-1). */
+/* 5BSD local: open by descriptor (L0-1, L0-2). */
 	/** @brief Open an environment in a directory given by descriptor.
 	 *
 	 * As #mdb_env_open(), but the data file "data.mdb" and the lock file
@@ -754,6 +754,40 @@ int  mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t
 	 * \b dirfd.
 	 */
 int  mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode);
+
+	/** @brief Open an environment on two descriptors the caller hands over.
+	 *
+	 * The environment is built on \b datafd (the data file) and \b lockfd
+	 * (the lock region), for example two anonymous shared memory objects
+	 * from memfd_create(2).  Both must be open for reading and writing,
+	 * and \b datafd must grow when written past its end, as LMDB extends
+	 * the data file with pwrite(2): a shared memory object needs
+	 * SHM_GROW_ON_WRITE, which memfd_create(2) sets and shm_open(2)
+	 * does not.
+	 *
+	 * The call takes ownership of both descriptors, whatever it returns:
+	 * they are never duplicated, the caller must not use or close them,
+	 * and they are closed by #mdb_env_close() or, on failure, before this
+	 * call returns.  (Closing any descriptor of a file drops the process's
+	 * fcntl(2) record locks on that file.)
+	 *
+	 * The environment is private to the calling process.  LMDB takes no
+	 * record locks on \b lockfd, so the lock region is initialized at
+	 * every open and no other process may open the same objects; the
+	 * reader table holds only this process's readers, so
+	 * #mdb_reader_check() never needs to probe another process.  A shared
+	 * memory object has no stable storage and refuses fsync(2): open it
+	 * with #MDB_NOSYNC, and do not call #mdb_env_sync() with \b force set.
+	 * @param[in] env An environment handle returned by #mdb_env_create()
+	 * @param[in] datafd The data file descriptor, consumed by the call.
+	 * @param[in] lockfd The lock region descriptor, consumed by the call.
+	 * @param[in] flags As for #mdb_env_open(), except that #MDB_NOSUBDIR,
+	 * #MDB_NOLOCK and #MDB_RDONLY are refused.
+	 * @return As #mdb_env_open(); EINVAL for a refused flag or a negative
+	 * descriptor.
+	 */
+int  mdb_env_openfd(MDB_env *env, mdb_filehandle_t datafd, mdb_filehandle_t lockfd,
+	unsigned int flags);
 #endif /* !_WIN32 */
 
 	/** @brief Copy an LMDB environment to the specified path.

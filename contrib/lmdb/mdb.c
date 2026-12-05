@@ -1759,6 +1759,8 @@ struct MDB_env {
 #ifndef _WIN32
 	/* 5BSD local: open by descriptor */
 	int		me_dirfd;	/**< #mdb_env_openat() directory while opening, else AT_FDCWD */
+	int		me_fdopen;	/**< opened by #mdb_env_openfd(): no names, no record locks */
+	HANDLE	me_ofd[2];	/**< #mdb_env_openfd() data and lock descriptors not yet taken */
 #endif
 };
 
@@ -4964,6 +4966,13 @@ mdb_env_write_meta(MDB_txn *txn)
 	 * also syncs to disk.  Avoids a separate fdatasync() call.)
 	 */
 	mfd = (flags & (MDB_NOSYNC|MDB_NOMETASYNC)) ? env->me_fd : env->me_mfd;
+#ifndef _WIN32
+	/* 5BSD local: an #mdb_env_openfd() environment has no O_DSYNC
+	 * descriptor: write through me_fd, and sync it below.
+	 */
+	if (mfd == INVALID_HANDLE_VALUE)
+		mfd = env->me_fd;
+#endif
 #ifdef _WIN32
 	{
 		memset(&ov, 0, sizeof(ov));
@@ -5002,6 +5011,14 @@ fail:
 	}
 #if defined(__APPLE__)
 	if (mfd == env->me_mfd && MDB_FDATASYNC(env->me_mfd)) {
+		rc = ErrCode();
+		return rc;
+	}
+#endif
+#ifndef _WIN32
+	/* 5BSD local: no O_DSYNC descriptor, see above */
+	if (env->me_mfd == INVALID_HANDLE_VALUE &&
+		!(flags & (MDB_NOSYNC|MDB_NOMETASYNC)) && MDB_FDATASYNC(env->me_fd)) {
 		rc = ErrCode();
 		return rc;
 	}
@@ -5059,6 +5076,7 @@ mdb_env_create(MDB_env **env)
 #ifndef _WIN32
 	/* 5BSD local: open by descriptor */
 	e->me_dirfd = AT_FDCWD;
+	e->me_ofd[0] = e->me_ofd[1] = INVALID_HANDLE_VALUE;
 #endif
 	GET_PAGESIZE(e->me_os_psize);
 	VGMEMP_CREATE(e,0,0);
@@ -5379,7 +5397,7 @@ enum mdb_fopen_type {
  * @return 0 on success, non-zero on failure.
  */
 static int ESECT
-mdb_fopen(const MDB_env *env, MDB_name *fname,
+mdb_fopen(MDB_env *env, MDB_name *fname,
 	enum mdb_fopen_type which, mdb_mode_t mode,
 	HANDLE *res)
 {
@@ -5436,7 +5454,22 @@ mdb_fopen(const MDB_env *env, MDB_name *fname,
 	}
 	fd = CreateFileW(fname->mn_val, acc, share, NULL, disp, attrs, NULL);
 #else
-	/* 5BSD local: #mdb_env_openat() opens relative to its directory */
+	/* 5BSD local: #mdb_env_openfd() hands over its descriptors.  It
+	 * opens nothing by name, and has no separate descriptor for meta
+	 * writes: #mdb_env_write_meta() syncs me_fd instead.
+	 * #mdb_env_openat() opens relative to its directory.
+	 */
+	if (env->me_fdopen && which != MDB_O_COPY) {
+		int i = (which == MDB_O_LOCKS);
+		if (which == MDB_O_META) {
+			*res = INVALID_HANDLE_VALUE;
+			return MDB_SUCCESS;
+		}
+		fd = env->me_ofd[i];
+		env->me_ofd[i] = INVALID_HANDLE_VALUE;
+		*res = fd;
+		return fd == INVALID_HANDLE_VALUE ? EBADF : MDB_SUCCESS;
+	}
 	fd = openat(env->me_dirfd, fname->mn_val, (which & MDB_O_MASK)|MDB_CLOEXEC, mode);
 #endif
 
@@ -6004,6 +6037,14 @@ mdb_env_setup_locks(MDB_env *env, MDB_name *fname, int mode, int *excl)
 	/* Try to get exclusive lock. If we succeed, then
 	 * nobody is using the lock region and we should initialize it.
 	 */
+#ifndef _WIN32
+	/* 5BSD local: an #mdb_env_openfd() environment is private to this
+	 * process and takes no record locks: it is always the only user.
+	 */
+	if (env->me_fdopen)
+		*excl = 1;
+	else
+#endif
 	if ((rc = mdb_env_excl_lock(env, excl))) goto fail;
 
 #ifdef _WIN32
@@ -6324,7 +6365,7 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 		struct stat st;
 		flags &= ~MDB_RAWPART;
 		/* 5BSD local: a descriptor open never names a raw partition */
-		if (env->me_dirfd == AT_FDCWD &&
+		if (env->me_dirfd == AT_FDCWD && !env->me_fdopen &&
 			!stat(path, &st) && (S_ISBLK(st.st_mode) || S_ISCHR(st.st_mode)))
 			flags |= MDB_RAWPART | MDB_NOSUBDIR;
 	}
@@ -6414,6 +6455,15 @@ mdb_env_open(MDB_env *env, const char *path, unsigned int flags, mdb_mode_t mode
 				goto leave;
 		}
 		DPRINTF(("opened dbenv %p", (void *) env));
+#ifndef _WIN32
+		/* 5BSD local: private to this process, so the lock stays
+		 * exclusive and readers need no liveness lock.
+		 */
+		if (env->me_fdopen) {
+			env->me_txns->mti_txnid = mdb_env_pick_meta(env)->mm_txnid;
+			env->me_live_reader = 1;
+		} else
+#endif
 		if (excl > 0 && !(flags & MDB_PREVSNAPSHOT)) {
 			rc = mdb_env_share_locks(env, &excl);
 			if (rc)
@@ -6475,6 +6525,37 @@ mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode)
 	env->me_dirfd = dirfd;
 	rc = mdb_env_open(env, ".", flags, mode);
 	env->me_dirfd = AT_FDCWD;
+	return rc;
+}
+
+/* 5BSD local: open on descriptors the caller hands over (L0-2). */
+int ESECT
+mdb_env_openfd(MDB_env *env, HANDLE datafd, HANDLE lockfd, unsigned int flags)
+{
+	int rc;
+
+	if (datafd < 0 || lockfd < 0 || datafd == lockfd ||
+		(flags & (MDB_NOSUBDIR|MDB_NOLOCK|MDB_RDONLY)) ||
+		env->me_fd != INVALID_HANDLE_VALUE) {
+		rc = EINVAL;
+	} else {
+		/* mdb_fopen() takes the descriptors from me_ofd[] */
+		env->me_fdopen = 1;
+		env->me_ofd[0] = datafd;
+		env->me_ofd[1] = lockfd;
+		rc = mdb_env_open(env, "", flags, 0);
+		if (rc == MDB_SUCCESS)
+			return rc;
+		/* The failed open closed what it took; close the rest. */
+		datafd = env->me_ofd[0];
+		lockfd = env->me_ofd[1];
+		env->me_ofd[0] = env->me_ofd[1] = INVALID_HANDLE_VALUE;
+		env->me_fdopen = 0;
+	}
+	if (datafd >= 0)
+		(void) close(datafd);
+	if (lockfd >= 0 && lockfd != datafd)
+		(void) close(lockfd);
 	return rc;
 }
 #endif /* !_WIN32 */
