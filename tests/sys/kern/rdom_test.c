@@ -353,7 +353,7 @@ static const char *const jail_names[] = {
 	"rdom_obs", "rdom_c", "rdom_a", "rdom_plain", "rdom_p.deeper",
 	"rdom_p.inherit", "rdom_p.beside", "rdom_p", "rdom_late", "rdom_busy",
 	"rdom_par.kid", "rdom_par", "rdom_ret.child", "rdom_ret", "rdom_ret2",
-	"rdom_fail", "rdom_race", "rdom_race2", "rdom_jailed", "rdom_ubl", "rdom_rt", "rdom_cap", "rdom_d", NULL
+	"rdom_fail", "rdom_race", "rdom_race2", "rdom_jailed", "rdom_ubl", "rdom_ubl2", "rdom_rt", "rdom_jailed2", "rdom_jailed.sub", "rdom_cm", "rdom_cap", "rdom_d", NULL
 };
 
 static void
@@ -994,7 +994,13 @@ jailed_child(void *p)
 	(void)close(a->closed);
 	CK(jail_make(a->name, JAIL_CREATE | JAIL_ATTACH, -1, 0) > 0);
 	CK(root_fd() == -1 && errno == EPERM);
-	/* The other tenant's descriptor number is not ours. */
+	/*
+	 * NOT PINS (true by construction, kept as sanity): the other tenant's
+	 * descriptor number is not ours, and a key in our domain's subtree
+	 * cannot name a sibling of the domain.  The pin is that the other
+	 * tenant is untouched afterwards (checked by the parent) and that the
+	 * jail cannot obtain a descriptor over the root at all.
+	 */
 	CK(info(a->closed, &st) == -1 && errno == EBADF);
 	CK(retire(a->closed, 1) == -1 && errno == EBADF);
 	/* Nor can its key be reached from our domain. */
@@ -1043,6 +1049,8 @@ ATF_TC_BODY(exhaust_jailed, tc)
 	/* The other tenant is untouched. */
 	ATF_REQUIRE_EQ(0, info(other, &st));
 	ATF_CHECK_EQ(RDOM_STATE_ALIVE, st.state);
+	ATF_CHECK_EQ(1, st.handles);
+	ATF_CHECK_EQ(0, st.children);
 	/* The jail did not spend the host root's per-uid quota: with a limit
 	 * of exactly what the host holds plus one, one creation works. */
 	save_sysctl("kern.rdom.max_per_uid");
@@ -1291,10 +1299,15 @@ ATF_TC_BODY(jail_bind_late, tc)
 			pause();
 	}
 	ATF_REQUIRE_EQ(1, read(pfd[0], &b, 1));	/* it is in the jail */
+	/* DETERMINISTIC PIN: the process is in the jail (we read its byte). */
 	ATF_CHECK_EQ(-1, jail_setv(JAIL_UPDATE, "name", "rdom_busy", "rdom_fd",
 	    fdstr, NULL));
 	ATF_CHECK_EQ(EBUSY, errno);
 	ATF_CHECK_EQ(1, jail_rdom_id(jid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(0, st.prisons);
+	ATF_CHECK_EQ(1, st.handles);
+	ATF_CHECK_EQ(0, st.children);
 	(void)kill(pid, SIGKILL);
 	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
 	ATF_REQUIRE_EQ(0, jail_remove(jid));
@@ -1317,7 +1330,7 @@ ATF_TC_BODY(jail_bind_retired, tc)
 {
 	struct rdom_state st;
 	uint64_t aid;
-	int rfd, a, jid;
+	int rfd, a, jid, cjid;
 	u_int base;
 
 	ctl_open();
@@ -1329,14 +1342,24 @@ ATF_TC_BODY(jail_bind_retired, tc)
 	jid = jail_make("rdom_ret", JAIL_CREATE, a, 2);
 	ATF_REQUIRE(jid > 0);
 	ATF_REQUIRE_EQ(0, retire(a, aid));
-	/* Retiring fences new binding, even inheritance, and... */
+	/* Retiring fences an explicit bind to the retired domain... */
 	ATF_CHECK_EQ(-1, jail_make("rdom_ret2", JAIL_CREATE, a, 0));
 	ATF_CHECK_EQ(ENOENT, errno);
-	/* ...but the jail itself, and its binding, are left alone. */
+	ATF_CHECK_EQ(-1, jail_getid("rdom_ret2"));
+	/* ...but the jail itself, and its binding, are left alone... */
 	ATF_CHECK_EQ(aid, jail_rdom_id(jid));
 	ATF_REQUIRE_EQ(0, info(a, &st));
 	ATF_CHECK_EQ(1, st.prisons);
-	ATF_CHECK_EQ(-1, jail_make("rdom_ret.child", JAIL_CREATE, -1, 0));
+	/* ...and a child created under it inherits the retired binding. */
+	cjid = jail_make("rdom_ret.child", JAIL_CREATE, -1, 0);
+	ATF_REQUIRE_MSG(cjid > 0, "child of a retired binding: %s",
+	    strerror(errno));
+	ATF_CHECK_EQ(aid, jail_rdom_id(cjid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(2, st.prisons);
+	ATF_REQUIRE_EQ(0, jail_remove(cjid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(1, st.prisons);
 	/* The domain outlives its descriptor while the jail is bound, and
 	 * is reclaimed after the jail's last free, never before. */
 	ATF_REQUIRE_EQ(0, close(a));
@@ -1459,6 +1482,154 @@ ATF_TC_BODY(retire_races_bind, tc)
 	}
 }
 
+/* Nested jails of one tenant share the one per-tree cap. */
+static int
+tree_child(void *p)
+{
+	struct jailed_arg *a = p;
+	char nm[16];
+	int i, fd, sub;
+
+	CK(jail_make(a->name, JAIL_CREATE | JAIL_ATTACH, -1, 3) > 0);
+	/* Half the cap in the top jail... */
+	for (i = 0; i < a->expect / 2; i++) {
+		snprintf(nm, sizeof(nm), "t%d", i);
+		fd = create_key(a->own, nm, NULL);
+		CK(fd >= 0);
+	}
+	/* ...then from a nested jail (a process in it): the cap is shared. */
+	sub = fork();
+	CK(sub >= 0);
+	if (sub == 0) {
+		CK(jail_make("sub", JAIL_CREATE | JAIL_ATTACH, -1, 0) > 0);
+		for (i = 0; i < a->expect; i++) {
+			snprintf(nm, sizeof(nm), "s%d", i);
+			fd = create_key(a->own, nm, NULL);
+			if (fd < 0)
+				break;
+		}
+		/* Created here: expect - expect/2, then EDQUOT. */
+		CK(errno == EDQUOT);
+		CK(i == a->expect - a->expect / 2);
+		_exit(0);
+	}
+	{
+		int status;
+
+		CK(waitpid(sub, &status, 0) == sub);
+		CK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	}
+	/* The top jail is at the cap too. */
+	CK(create_key(a->own, "last", NULL) == -1 && errno == EDQUOT);
+	return (0);
+}
+
+static int
+second_tenant_child(void *p)
+{
+	struct jailed_arg *a = p;
+
+	CK(jail_make(a->name, JAIL_CREATE | JAIL_ATTACH, -1, 0) > 0);
+	CK(create_key(a->own, "mine", NULL) >= 0);
+	return (0);
+}
+
+RDOM_TC(exhaust_jail_tree);
+ATF_TC_BODY(exhaust_jail_tree, tc)
+{
+	struct jailed_arg a, b;
+	uint64_t tid;
+	int rfd, t1, t2;
+	u_int base;
+
+	save_sysctl("kern.rdom.max_per_prison");
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	base = live();
+	t1 = create_key(rfd, "tree1", &tid);
+	t2 = create_key(rfd, "tree2", NULL);
+	ATF_REQUIRE(t1 >= 0 && t2 >= 0);
+	sysctl_set_uint("kern.rdom.max_per_prison", 20);
+	a.own = t1;
+	a.expect = 20;
+	a.name = "rdom_jailed";
+	run_child(tree_child, &a);
+	ATF_CHECK_EQ(base + 2 + 20, live());
+	/* Another tenant is not starved by the first one's nested jails. */
+	b.own = t2;
+	b.name = "rdom_jailed2";
+	run_child(second_tenant_child, &b);
+	ATF_CHECK_EQ(base + 2 + 20 + 1, live());
+	/* Freed while the top jail lives: the charge is returned. */
+	ATF_REQUIRE_EQ(0, retire(t1, tid));
+	ATF_REQUIRE_EQ(0, close(t1));
+	ATF_CHECK_EQ(base + 1 + 1, live());
+	jail_gone("rdom_jailed.sub");
+	jail_gone("rdom_jailed");
+	jail_gone("rdom_jailed2");
+}
+
+/*
+ * jail -cm: JAIL_CREATE|JAIL_UPDATE|JAIL_ATTACH with rdom_fd binds when the
+ * call creates and attaches; when the jail exists the same call is EINVAL.
+ */
+static int
+cm_child(void *p)
+{
+	struct jailed_arg *a = p;
+	char fdstr[16];
+	int jid, jailedflag;
+	size_t len = sizeof(jailedflag);
+
+	snprintf(fdstr, sizeof(fdstr), "%d", a->own);
+	jid = jail_setv(JAIL_CREATE | JAIL_UPDATE | JAIL_ATTACH, "name",
+	    a->name, "path", "/", "persist", NULL, "rdom_fd", fdstr, NULL);
+	CK(jid > 0);
+	CK(sysctlbyname("security.jail.jailed", &jailedflag, &len, NULL, 0) ==
+	    0 && jailedflag == 1);
+	return (0);
+}
+
+static int
+cm_existing_child(void *p)
+{
+	struct jailed_arg *a = p;
+	char fdstr[16];
+
+	snprintf(fdstr, sizeof(fdstr), "%d", a->own);
+	CK(jail_setv(JAIL_CREATE | JAIL_UPDATE | JAIL_ATTACH, "name", a->name,
+	    "path", "/", "persist", NULL, "rdom_fd", fdstr, NULL) == -1);
+	CK(errno == EINVAL);
+	return (0);
+}
+
+RDOM_TC(jail_cm_create_attach);
+ATF_TC_BODY(jail_cm_create_attach, tc)
+{
+	struct jailed_arg a;
+	struct rdom_state st;
+	uint64_t aid;
+	int rfd, d, jid;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = create_key(rfd, "cm_a", &aid);
+	ATF_REQUIRE(d >= 0);
+	a.own = d;
+	a.name = "rdom_cm";
+	run_child(cm_child, &a);
+	jid = jail_getid("rdom_cm");
+	ATF_REQUIRE(jid > 0);
+	ATF_CHECK_EQ(aid, jail_rdom_id(jid));
+	ATF_REQUIRE_EQ(0, info(d, &st));
+	ATF_CHECK_EQ(1, st.prisons);
+	run_child(cm_existing_child, &a);
+	ATF_CHECK_EQ(aid, jail_rdom_id(jid));
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+}
+
 /*
  * A failed update leaves the one-shot binding unspent: the bind is the last
  * step of jail_set (after PR_METHOD_SET), so a call that fails earlier never
@@ -1485,10 +1656,35 @@ ATF_TC_BODY(jail_update_bind_last, tc)
 	snprintf(bstr, sizeof(bstr), "%d", b);
 	jid = jail_make("rdom_ubl", JAIL_CREATE, -1, 0);
 	ATF_REQUIRE(jid > 0);
-	/* An update that fails (invalid enforce_statfs) with rdom_fd. */
+	/* An update that fails early (invalid enforce_statfs) with rdom_fd. */
 	ATF_CHECK_EQ(-1, jail_setv(JAIL_UPDATE, "name", "rdom_ubl",
 	    "enforce_statfs", "7", "rdom_fd", fdstr, NULL));
 	ATF_CHECK_EQ(1, jail_rdom_id(jid));
+	/*
+	 * THE PIN: a failure inside PR_METHOD_SET, after the descriptor was
+	 * taken.  jailmeta's SET method refuses a value over its hard limit
+	 * with EFBIG, which is after the old bind position (before SET) and
+	 * before the new one (after SET): had the bind stayed before SET, the
+	 * one-shot would be spent here.
+	 */
+	{
+		char big[5000];
+
+		memset(big, 'x', sizeof(big) - 1);
+		big[sizeof(big) - 1] = '\0';
+		ATF_CHECK_EQ(-1, jail_setv(JAIL_UPDATE, "name", "rdom_ubl",
+		    "meta", big, "rdom_fd", fdstr, NULL));
+		ATF_CHECK_EQ(EFBIG, errno);
+		/* The same failure of a creation leaves no count. */
+		ATF_CHECK_EQ(-1, jail_setv(JAIL_CREATE, "name", "rdom_ubl2",
+		    "path", "/", "persist", NULL, "meta", big, "rdom_fd",
+		    fdstr, NULL));
+		ATF_CHECK_EQ(EFBIG, errno);
+		ATF_CHECK_EQ(-1, jail_getid("rdom_ubl2"));
+	}
+	ATF_CHECK_EQ(1, jail_rdom_id(jid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(0, st.prisons);
 	ATF_REQUIRE_EQ(0, info(a, &st));
 	ATF_CHECK_EQ(0, st.prisons);
 	/* An updating call that attaches may not carry rdom_fd. */
@@ -1516,7 +1712,14 @@ ATF_TC_BODY(jail_update_bind_last, tc)
 	ATF_CHECK_EQ(0, st.prisons);
 }
 
-/* A bind racing a process attaching: bound, or EBUSY because it got in. */
+/*
+ * STRESS, NOT A PIN: a bind racing a process attaching ends bound or EBUSY and
+ * either is correct, so this cannot fail an implementation that is wrong in
+ * the other direction.  It exists to exercise the window under WITNESS and
+ * INVARIANTS.  The deterministic pins are jail_bind_late (a process already
+ * inside: EBUSY and no count moves; an empty jail: binds) and
+ * jail_update_bind_last.
+ */
 RDOM_TC(jail_bind_attach_race);
 ATF_TC_BODY(jail_bind_attach_race, tc)
 {
@@ -1634,6 +1837,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, exhaust_depth);
 	ATF_TP_ADD_TC(tp, exhaust_unprivileged);
 	ATF_TP_ADD_TC(tp, exhaust_jailed);
+	ATF_TP_ADD_TC(tp, exhaust_jail_tree);
+	ATF_TP_ADD_TC(tp, jail_cm_create_attach);
 	ATF_TP_ADD_TC(tp, jail_root_refused);
 	ATF_TP_ADD_TC(tp, jail_creator_list_reclaim);
 	ATF_TP_ADD_TC(tp, rights_passed_delete);
