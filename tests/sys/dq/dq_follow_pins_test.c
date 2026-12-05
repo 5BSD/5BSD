@@ -70,6 +70,8 @@
 /* The copy of the helper a launch grant pins (in the work directory). */
 #define	PINNED		"pinned_follow_helper"
 #define	EG_HOLDS	"security.execguard.holds"
+#define	EG_RESERVED	"security.execguard.reserved"
+#define	EG_PHASES	"security.execguard.phases_active"
 #define	EG_DEADLINE	"security.execguard.deadline_ms"
 #define	EG_HOLD_MAX	"security.execguard.hold_max"
 #define	EG_HOLD_UID	"security.execguard.hold_max_uid"
@@ -1370,20 +1372,28 @@ ATF_TC_BODY(p15_ptrace_unattached, tc)
 	dqt_fini(&c);
 }
 
+/*
+ * P16, inverted by XK1 (dq-supervision-follows-responsibility.md 8.1 P16,
+ * 8.2 X-1): on dev the sysctl did not exist (ENOENT); XK1 adds it, and
+ * with no queue deciding execs its supervisor bit (1 << 2) is clear.
+ */
 ATF_TC(p16_no_phases_active);
 ATF_TC_HEAD(p16_no_phases_active, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "FS0 P16 (XK1 adds it): "
-	    "security.execguard.phases_active does not exist (ENOENT), while "
-	    "the node's security.execguard.holds does");
+	atf_tc_set_md_var(tc, "descr", "FS0 P16 (inverted by XK1): "
+	    "security.execguard.phases_active exists beside "
+	    "security.execguard.holds, and with no queue deciding execs it "
+	    "has no supervisor phase bit");
 }
 ATF_TC_BODY(p16_no_phases_active, tc)
 {
 	size_t len;
+	u_int v;
 
-	len = 0;
-	ATF_CHECK_ERRNO(ENOENT, sysctlbyname(
-	    "security.execguard.phases_active", NULL, &len, NULL, 0) == -1);
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname(EG_PHASES, &v, &len, NULL, 0) == 0,
+	    "%s: %s", EG_PHASES, strerror(errno));
+	ATF_CHECK_EQ_MSG(0u, v & (1u << 2), "phases_active %#x", v);
 	len = 0;
 	ATF_CHECK_MSG(sysctlbyname(EG_HOLDS, NULL, &len, NULL, 0) == 0,
 	    "%s: %s", EG_HOLDS, strerror(errno));
@@ -2553,16 +2563,36 @@ ATF_TC_CLEANUP(p11_attached_exec_not_admitted, tc)
 	fs_caps_restore();
 }
 
+static uint64_t
+fs_sysctl_u64(const char *name)
+{
+	uint64_t v;
+	size_t len;
+
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0,
+	    "%s: %s", name, strerror(errno));
+	ATF_REQUIRE_EQ(sizeof(v), len);
+	return (v);
+}
+
+/*
+ * P17, re-run by XK1 (8.1 P17): security.execguard.reserved, the counter
+ * XK1 adds at the reservation (with execguard:::admit-reserve, which
+ * dq_dtrace_test counts for this case), moves once for the held exec and
+ * not for the attached one, read in-process as holds is.
+ */
 ATF_TC_WITH_CLEANUP(p17_holds_reserved_for_held_only);
 ATF_TC_HEAD(p17_holds_reserved_for_held_only, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "FS0 P17 (XK1 re-runs it with "
+	atf_tc_set_md_var(tc, "descr", "FS0 P17 (re-run by XK1 with "
 	    "security.execguard.reserved): with an armed guard that leaves an "
 	    "unattached exec unanswered, security.execguard.holds reads 1 "
-	    "while that exec waits, and an attached exec held inside its exec "
-	    "(its Broker withholds its EXEC lookup) adds nothing; after the "
-	    "deadline the unanswered exec runs (fail-open) and holds is back "
-	    "to 0; both execs returned");
+	    "while that exec waits and reserved has moved once, and an "
+	    "attached exec held inside its exec (its Broker withholds its "
+	    "EXEC lookup) adds to neither; after the deadline the unanswered "
+	    "exec runs (fail-open) and holds is back to 0; both execs "
+	    "returned");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(p17_holds_reserved_for_held_only, tc)
@@ -2570,6 +2600,7 @@ ATF_TC_BODY(p17_holds_reserved_for_held_only, tc)
 	struct fs_target u;
 	struct fs_broker b;
 	struct fs_guard g;
+	uint64_t r0, r1, r2;
 	int h0, h1, h2;
 	char c;
 
@@ -2587,18 +2618,25 @@ ATF_TC_BODY(p17_holds_reserved_for_held_only, tc)
 	 */
 	h0 = fs_sysctl_int(EG_HOLDS);
 	ATF_CHECK_EQ_MSG(0, h0, "holds %d before any exec", h0);
+	r0 = fs_sysctl_u64(EG_RESERVED);
 	fg_hold(&g, u.pid);
 	ft_go(&u);
 	(void)fg_wait_held(&g);
 	h1 = fs_sysctl_int(EG_HOLDS);
 	ATF_CHECK_EQ_MSG(h0 + 1, h1, "holds %d while the unattached exec "
 	    "waits for its decision", h1);
+	r1 = fs_sysctl_u64(EG_RESERVED);
+	ATF_CHECK_EQ_MSG(r0 + 1, r1, "reserved moved by %ju for the held exec",
+	    (uintmax_t)(r1 - r0));
 	/* The attached exec, inside execve(2) at its EXEC lookup. */
 	fb_go(&b);
 	ATF_REQUIRE_EQ(1, read(b.note, &c, 1));
 	h2 = fs_sysctl_int(EG_HOLDS);
 	ATF_CHECK_EQ_MSG(h1, h2, "holds %d with the attached exec held too "
 	    "(was %d)", h2, h1);
+	r2 = fs_sysctl_u64(EG_RESERVED);
+	ATF_CHECK_EQ_MSG(r1, r2, "reserved moved by %ju for the attached exec",
+	    (uintmax_t)(r2 - r1));
 	ATF_REQUIRE_EQ(1, write(b.rel, "r", 1));
 	fb_finish(&b);
 	ATF_CHECK_MSG(!fg_saw(&g, b.a, NULL), "the attached exec was posted");
