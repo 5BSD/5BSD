@@ -780,7 +780,7 @@ ATF_TC_BODY(hostile_sizes, tc)
 	MDB_verify_report r;
 	struct node_hdr node;
 	unsigned int psize, i;
-	off_t db, rec;
+	off_t db, leaf, node_off;
 	struct {
 		size_t	pgno, txnid, pages;
 	} ovp;
@@ -796,20 +796,25 @@ ATF_TC_BODY(hostile_sizes, tc)
 		close(fd);
 	}
 
+	/* "blob"'s real overflow reference in "big", its run made 2^37
+	 * pages long: refused before any of its pages is marked. */
 	fd = copy_data();
-	rec = free_rec(fd, psize, &node);
-	node.flags = F_BIGDATA_;
-	wr(fd, rec, &node, sizeof(node));
-	ovp.pgno = 2;
-	ovp.txnid = 0;
+	node_off = find_node(fd, main_root_off(fd, psize), "big", sizeof("big"));
+	db = node_off + NODE_HDR + sizeof("big");
+	leaf = (off_t)rd_size(fd, db + DB_ROOT) * psize;
+	ATF_REQUIRE_EQ(db_depth(fd, db), 1);
+	node_off = find_node(fd, leaf, "blob", 4);
+	rd(fd, node_off, &node, sizeof(node));
+	ATF_REQUIRE_EQ(node.flags, F_BIGDATA_);
+	rd(fd, node_off + NODE_HDR + 4, &ovp, sizeof(ovp));
+	ATF_REQUIRE_EQ(ovp.pages, 4);
 	ovp.pages = (size_t)1 << 37;
-	wr(fd, rec + NODE_HDR + SZ, &ovp, sizeof(ovp));
+	wr(fd, node_off + NODE_HDR + 4, &ovp, sizeof(ovp));
 	rc = mdb_env_verify_fd(fd, 0, MDB_VERIFY_META_LATEST, &r);
 	printf("overflow run of 2^37 pages: %s reason %d\n",
 	    mdb_strerror(rc), r.mvr_reason);
 	ATF_REQUIRE_EQ(rc, MDB_CORRUPTED);
-	ATF_CHECK(r.mvr_reason == MDB_VERIFY_OVERFLOW ||
-	    r.mvr_reason == MDB_VERIFY_NODE);
+	ATF_CHECK_EQ(r.mvr_reason, MDB_VERIFY_OVERFLOW);
 	close(fd);
 }
 
