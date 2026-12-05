@@ -1706,6 +1706,9 @@ uifree(struct uidinfo *uip)
 	if (uip->ui_execholds != 0)
 		printf("freeing uidinfo: uid = %d, execholds = %ld\n",
 		    uip->ui_uid, uip->ui_execholds);
+	if (uip->ui_rdomcnt != 0)
+		printf("freeing uidinfo: uid = %d, rdomcnt = %ld\n",
+		    uip->ui_uid, uip->ui_rdomcnt);
 	free(uip, M_UIDINFO);
 }
 
@@ -1856,6 +1859,13 @@ chgexechold(struct uidinfo *uip, int diff, rlim_t max)
 {
 
 	return (chglimit(uip, &uip->ui_execholds, diff, max, "execholds"));
+}
+
+int
+chgrdomcnt(struct uidinfo *uip, int diff, rlim_t max)
+{
+
+	return (chglimit(uip, &uip->ui_rdomcnt, diff, max, "rdomcnt"));
 }
 
 static int

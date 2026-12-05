@@ -120,6 +120,8 @@ enum prison_state {
 #define	JAIL_PARAM_NAME			"name"
 #define	JAIL_PARAM_PARENT		"parent"
 #define	JAIL_PARAM_PATH			"path"
+#define	JAIL_PARAM_RDOM_ID		"rdom_id"
+#define	JAIL_PARAM_RDOM_FD		"rdom_fd"
 #define	JAIL_PARAM_DESC			"desc"
 #define	JAIL_PARAM_ERRMSG		"errmsg"
 #define	JAIL_PARAM_PERSIST		"persist"
@@ -272,6 +274,8 @@ typedef enum {
  *       decrement to zero
  *   (n) read access granted with the network epoch
  */
+struct rdom;
+
 struct prison {
 	TAILQ_ENTRY(prison) pr_list;			/* (a) all prisons */
 	int		 pr_id;				/* (c) prison id */
@@ -285,6 +289,9 @@ struct prison {
 	struct mtx	 pr_mtx;
 	struct task	 pr_task;			/* (c) destroy task */
 	struct osd	 pr_osd;			/* (p) additional data */
+	struct rdom	*pr_rdom;			/* (a) bound resource domain */
+	u_int		 pr_rdom_made;			/* (rdom_lock) domains created here */
+	bool		 pr_rdom_bound;			/* (a) pr_rdom set explicitly */
 	struct cpuset	*pr_cpuset;			/* (p) cpuset */
 	struct vnet	*pr_vnet;			/* (c) network stack */
 	struct vnode	*pr_root;			/* (c) vnode to rdir */
