@@ -69,7 +69,14 @@ L0-3	mdb_env_verify_fd(), mdb_env_read_fd() and mdb_env_node_overhead():
 	branch and leaf pages in its owner's record too (mdb_subdb_adjust()),
 	and so does the verifier.
 
-All three are to be offered upstream.  At an upgrade, re-apply them on
+L0-4	mdb_txn_renew0(): after a read transaction copies its meta page,
+	re-check mti_txnid and renew again if a commit moved it.  The
+	ITS#7970 loop protects the snapshot's pages but not its meta slot:
+	a reader stopped between that loop and the copy while two commits
+	ran took the newer snapshot under the older ID, or a torn mm_dbs
+	(lib/liblmdb/tests lmdb_open_test:renew_recheck_under_preemption).
+
+All four are to be offered upstream.  At an upgrade, re-apply them on
 the new release, review the verifier against any change to the page,
 node, meta or freelist formats (MDB_DATA_VERSION), and run
 lib/liblmdb/tests.

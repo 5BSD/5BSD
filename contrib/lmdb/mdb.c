@@ -3309,7 +3309,9 @@ mdb_txn_renew0(MDB_txn *txn)
 	unsigned int i, nr, flags = txn->mt_flags;
 	uint16_t x;
 	int rc, new_notls = 0;
+	int recheck = 0;	/* 5BSD local: see after the copy below */
 
+renew:
 	if ((flags &= MDB_TXN_RDONLY) != 0) {
 		if (!ti) {
 			meta = mdb_env_pick_meta(env);
@@ -3373,6 +3375,7 @@ mdb_txn_renew0(MDB_txn *txn)
 				r->mr_txnid = meta->mm_txnid;
 			} else {
 				meta = env->me_metas[r->mr_txnid & 1];
+				recheck = 1;	/* 5BSD local */
 			}
 			txn->mt_txnid = r->mr_txnid;
 			txn->mt_u.reader = r;
@@ -3427,6 +3430,27 @@ mdb_txn_renew0(MDB_txn *txn)
 	if (MDB_REMAPPING(env->me_flags))
 		txn->mt_last_pgno = txn->mt_next_pgno - 1;
 #endif
+
+	/* 5BSD local: the ITS#7970 loop protects the snapshot's pages, not
+	 * its meta page.  A reader stopped between that loop and the copy
+	 * above while two commits run copies meta slot (txnid & 1) after,
+	 * or while, the second one rewrites it: a newer snapshot under an
+	 * older ID, or a torn mm_dbs.  The writer that rewrites this slot
+	 * starts only after mti_txnid has moved past our ID, so if it has
+	 * not moved once the copy is done, the copy is whole and ours.
+	 */
+	if (recheck) {
+#ifdef __ATOMIC_ACQUIRE
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);	/* copy before re-read */
+#else
+		__sync_synchronize();
+#endif
+		if (ti->mti_txnid != txn->mt_txnid) {
+			txn->mt_u.reader->mr_txnid = (txnid_t)-1;
+			recheck = 0;
+			goto renew;
+		}
+	}
 
 	txn->mt_flags = flags;
 

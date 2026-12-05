@@ -434,7 +434,7 @@ ATF_TC_HEAD(renew_recheck_under_preemption, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "MDB_NOTLS readers parked inside renew while commits turn the "
 	    "meta pages over still read a consistent, correctly labelled "
-	    "snapshot");
+	    "snapshot (L0-4)");
 }
 ATF_TC_BODY(renew_recheck_under_preemption, tc)
 {
@@ -489,15 +489,11 @@ ATF_TC_BODY(renew_recheck_under_preemption, tc)
 	ATF_CHECK_EQ(atomic_load(&rn.errors), 0);
 	ATF_CHECK_EQ(atomic_load(&rn.torn), 0);
 	/*
-	 * LMDB 1.0.3 defect: the re-check covers the reader slot, not the
-	 * meta page.  A reader parked after it copies a meta that two commits
-	 * have since rewritten, so its snapshot is newer than its label (and
-	 * the copy could tear).  Seen in the first guest runs of this pin.
+	 * A snapshot newer than its ID: LMDB 1.0.3's re-check covered the
+	 * reader slot, not the meta page (local change L0-4,
+	 * 5bsd-issues/2026-12-05-lmdb-renew-meta-slot-overwritten-under-
+	 * parked-reader.md).
 	 */
-	if (atomic_load(&rn.mislabeled) != 0)
-		atf_tc_expect_fail("renew labels a newer snapshot: "
-		    "5bsd-issues/2026-12-05-lmdb-renew-meta-slot-overwritten-"
-		    "under-parked-reader.md");
 	ATF_CHECK_EQ(atomic_load(&rn.mislabeled), 0);
 	mdb_env_close(rn.env);
 }
