@@ -86,7 +86,11 @@ the child is created if it does not exist; that also needs
 .Dv PRIV_RDOM_CREATE ,
 which the root user of a jail has, so a jail can create below the
 descriptor it was given.
-The new descriptor carries every right.
+The new descriptor carries every right, whatever the parent descriptor
+carries: holding
+.Dv CAP_RDOM_CONFIGURE
+on a domain is authority over its whole subtree, and a holder who must not have
+the rest passes a narrowed descriptor of the child, not the parent.
 .Va boot
 must be the boot identity returned by
 .Dv RDOM_ROOT
@@ -99,7 +103,11 @@ makes the call open-only and fails with
 unless the key still names exactly that identity.
 Identifiers are 64 bits, are never reused within a boot and are not kept for
 dead domains, so an identity that is gone is always
-.Er ESTALE .
+.Er ESTALE ;
+an identity that was never issued
+.Pq above the highest one
+is
+.Er EINVAL .
 .It Dv RDOM_INFO
 Return the identity, parent, state, number of bound jails, open descriptors and
 child entries, depth and key
@@ -145,18 +153,33 @@ A negative value, which
 reports for it, means none.
 A jail without it is bound to its parent's domain.
 An updating call that also attaches may not carry it
-.Pq Er EINVAL .
+.Pq Er EINVAL ;
+a call that creates the jail (
+.Ql jail -cm
+when the jail is new) may.
 The binding is the last step of the call, so a call that fails does not use
 it up.
 The domain must be the parent's domain or below it
 .Pq Er EPERM ,
-and must not be retired
+and an explicit binding must not be to a retired domain
 .Pq Er ENOENT .
+A child jail with no
+.Va rdom_fd
+inherits its parent's binding even if that domain has been retired, since
+retiring does not touch bound jails and the parent still holds the domain.
 The binding is made once, may be made when the jail is created or later by
 an update, and only while no process is in the jail and it has no child
 jails
 .Pq Er EBUSY .
 It lasts until the jail is freed.
+An update that clears
+.Va persist
+and carries
+.Va rdom_fd
+on an empty jail can fail with
+.Er EBUSY
+because the jail's persistence reference is released after the check; the call
+can be repeated.
 .Va rdom_id
 in
 .Xr jail_get 2
@@ -173,8 +196,9 @@ past
 .Va kern.rdom.max_per_uid
 (per real user of a creator outside any jail) or
 .Va kern.rdom.max_per_prison
-(per jail, for a creator inside one: it is charged to its jail only and never to
-its user; the default is far below the others), and with
+(for a creator inside a jail: it is charged to the topmost jail of its tree,
+that is the ancestor that is a child of the host, so nested jails share one cap,
+and never to its user; the default is far below the others), and with
 .Er ENOSPC
 past
 .Va kern.rdom.max

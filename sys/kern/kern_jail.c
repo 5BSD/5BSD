@@ -1157,18 +1157,6 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 	error = vfs_copyopt(opts, JAIL_PARAM_RDOM_FD, &rdom_fd,
 	    sizeof(rdom_fd));
 	if (error == 0 && rdom_fd >= 0) {
-		/*
-		 * An update that attaches would bind and then attach, and a
-		 * refused attach would leave the one-shot binding spent: bind
-		 * and attach are separate calls.  (A creation that fails is
-		 * freed whole.)
-		 */
-		if ((flags & JAIL_ATTACH) != 0 && (flags & JAIL_UPDATE) != 0) {
-			error = EINVAL;
-			vfs_opterror(opts, "rdom_fd cannot be set by an "
-			    "updating call that attaches");
-			goto done_errmsg;
-		}
 		error = rdom_fd_get(td, rdom_fd, &rdom_fp);
 		if (error != 0) {
 			vfs_opterror(opts, "bad resource-domain descriptor");
@@ -1804,6 +1792,18 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 
 	/* If there's no prison to update, create a new one and link it in. */
 	created = pr == NULL;
+	/*
+	 * An update that attaches would bind and then attach, and a refused
+	 * attach would leave the one-shot binding spent: bind and attach are
+	 * separate calls.  A creation that fails is freed whole, so a call that
+	 * creates (jail -cm) may do both.
+	 */
+	if (!created && rdom_fp != NULL && (flags & JAIL_ATTACH) != 0) {
+		error = EINVAL;
+		vfs_opterror(opts, "rdom_fd cannot be set by an updating call "
+		    "that attaches");
+		goto done_deref;
+	}
 	if (created) {
 #ifdef MAC
 		error = mac_prison_check_create(td->td_ucred, opts, flags);

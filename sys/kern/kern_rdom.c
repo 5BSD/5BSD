@@ -63,8 +63,14 @@
  *
  * Creator accounting
  *
- *   A creator in a jail is charged to its jail only (pr_rdom_made, bounded by
- *   kern.rdom.max_per_prison); a host creator to its real uid (ui_rdomcnt,
+ *   A creator in a jail is charged to the topmost jail of its tree, the
+ *   ancestor that is a child of prison0 (pr_rdom_made, bounded by
+ *   kern.rdom.max_per_prison), so a tenant's nested jails share one cap and
+ *   cannot multiply it by children.max.  The top jail outlives its
+ *   descendants (each holds its parent), so the pointer a domain keeps is valid
+ *   until that jail's own last free, which clears it.  Charge and uncharge are
+ *   both under rdom_lock on that one jail, whichever of the domain or the jail
+ *   is freed first; a host creator to its real uid (ui_rdomcnt,
  *   kern.rdom.max_per_uid).  A domain remembers a jailed creator's prison
  *   without a reference (a reference could close a cycle with the binding) on
  *   the prison's pr_rdoms list, under rdom_lock; the prison's last free walks
@@ -512,6 +518,16 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
 	cred = td->td_ucred;
 	cpr = cred->cr_prison;
 	injail = cpr != &prison0;
+	/*
+	 * Charge the topmost jail of the creator's tree (the child of prison0
+	 * on its parent chain), so nested jails of one tenant share one cap.
+	 * The chain is stable: this thread's credential holds cpr, and each
+	 * jail holds its parent.
+	 */
+	while (injail && cpr->pr_parent != &prison0) {
+		KASSERT(cpr->pr_parent != NULL, ("rdom: orphan prison"));
+		cpr = cpr->pr_parent;
+	}
 	list = NULL;
 	key.key_len = req->key_len;
 	memcpy(key.key, req->key, req->key_len);
@@ -727,7 +743,10 @@ rdom_fd_get(struct thread *td, int fd, struct file **fpp)
  * Bind pr to a domain.  Called with allprison_lock held exclusive, no pr_mtx,
  * pr->pr_parent set, from jail_set.  fp (an ATTACH descriptor from
  * rdom_fd_get) is the explicit request; without it a new jail inherits its
- * parent's domain and an existing jail is left alone.
+ * parent's domain and an existing jail is left alone.  An inherited binding is
+ * taken even if the parent's domain has been retired: retiring does not touch
+ * bound jails, and the parent's binding keeps the domain referenced.  Only an
+ * explicit bind to a retired domain fails (ENOENT).
  */
 int
 rdom_prison_bind(struct prison *pr, struct file *fp)
@@ -766,8 +785,8 @@ rdom_prison_bind(struct prison *pr, struct file *fp)
 	mtx_lock(&rdom_lock);
 	if (!rdom_below(rd, anc))
 		error = EPERM;
-	else if (rd->state != RDOM_ST_ALIVE)
-		error = ENOENT;
+	else if (!inherit && rd->state != RDOM_ST_ALIVE)
+		error = ENOENT;	/* only an explicit bind is fenced */
 	else {
 		old = pr->pr_rdom;
 		if (rd != &root_domain) {
