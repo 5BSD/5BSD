@@ -19,6 +19,7 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -797,7 +798,9 @@ ATF_TC_BODY(hostile_sizes, tc)
 	}
 
 	/* "blob"'s real overflow reference in "big", its run made 2^37
-	 * pages long: refused before any of its pages is marked. */
+	 * pages long: refused by the run's range check.  Round 1's mark
+	 * refused it with the same reason, so this pins the reason, not the
+	 * order of the checks. */
 	fd = copy_data();
 	node_off = find_node(fd, main_root_off(fd, psize), "big", sizeof("big"));
 	db = node_off + NODE_HDR + sizeof("big");
@@ -819,9 +822,74 @@ ATF_TC_BODY(hostile_sizes, tc)
 }
 
 /*
+ * Header bytes of the latest snapshot's pages in use that the verifier
+ * compares exactly, so that every change of one must be caught:
+ *  - the main, "big" and free leaves: number and txnid (mdb_vpage()),
+ *    flags (the page type), and the high bytes of lower and upper, which
+ *    put either past the page;
+ *  - the head of "blob"'s overflow run: number, txnid, flags and run
+ *    length (mdb_vover()).
+ * mp_pad is not among them.  Most other bytes are payload, free space or
+ * free pages, which nothing checks.
+ */
+struct hdr_pages {
+	off_t	leaf[3];
+	off_t	ovfl;
+};
+
+#define	HDR_LEAF_BYTES	(2 * SZ + 2 + 2)	/* pgno, txnid, flags, 2 high */
+#define	HDR_OVFL_BYTES	(2 * SZ + 2 + 4)	/* pgno, txnid, flags, pages */
+
+static void
+hdr_pages(int fd, unsigned int psize, struct hdr_pages *h)
+{
+	struct node_hdr node;
+	off_t db, node_off;
+
+	ATF_REQUIRE_EQ(db_depth(fd, latest_db(fd, psize, MAIN_DBI_)), 1);
+	h->leaf[0] = main_root_off(fd, psize);
+	db = latest_db(fd, psize, FREE_DBI_);
+	ATF_REQUIRE_EQ(db_depth(fd, db), 1);
+	h->leaf[1] = (off_t)rd_size(fd, db + DB_ROOT) * psize;
+	node_off = find_node(fd, h->leaf[0], "big", sizeof("big"));
+	db = node_off + NODE_HDR + sizeof("big");
+	ATF_REQUIRE_EQ(db_depth(fd, db), 1);
+	h->leaf[2] = (off_t)rd_size(fd, db + DB_ROOT) * psize;
+	node_off = find_node(fd, h->leaf[2], "blob", 4);
+	rd(fd, node_off, &node, sizeof(node));
+	ATF_REQUIRE_EQ(node.flags, F_BIGDATA_);
+	h->ovfl = (off_t)rd_size(fd, node_off + NODE_HDR + 4) * psize;
+}
+
+/* Offset \b off within the page at \b page, or SIZE_MAX if before it. */
+static size_t
+hdr_off(off_t off, off_t page)
+{
+	return (off >= page ? (size_t)(off - page) : SIZE_MAX);
+}
+
+static bool
+hdr_byte(const struct hdr_pages *h, off_t off)
+{
+	unsigned int i;
+	size_t o;
+
+	for (i = 0; i < nitems(h->leaf); i++) {
+		o = hdr_off(off, h->leaf[i]);
+		if (o < 2 * SZ || o == PG_FLAGS || o == PG_FLAGS + 1 ||
+		    o == PG_LOWER + 1 || o == PG_LOWER + 3)
+			return (true);
+	}
+	o = hdr_off(off, h->ovfl);
+	return (o < 2 * SZ || (o >= PG_FLAGS && o < PG_PTRS));
+}
+
+/*
  * Every single-byte change of the small environment's file, one at a
  * time, on both snapshots and through the reader: the result is always a
- * defined one, and nothing faults.
+ * defined one, nothing faults, and every change of a checked header byte
+ * of a page in use (above) is caught.  "Nothing faults" is not "nothing is
+ * read out of bounds": the page buffers come from malloc(3).
  */
 ATF_TC(byte_flip_fuzz);
 ATF_TC_HEAD(byte_flip_fuzz, tc)
@@ -833,17 +901,20 @@ ATF_TC_HEAD(byte_flip_fuzz, tc)
 ATF_TC_BODY(byte_flip_fuzz, tc)
 {
 	MDB_verify_report r;
+	struct hdr_pages h;
 	struct stat st;
 	unsigned char c;
 	char buf[64];
 	size_t len;
 	off_t off;
-	unsigned long n[2] = { 0, 0 };
+	unsigned long n[2] = { 0, 0 }, hdr = 0;
+	unsigned int psize;
 	int fd, mfd, rc, m;
 
-	(void)small_env();
+	psize = small_env();
 	fd = copy_data();
 	ATF_REQUIRE(fstat(fd, &st) == 0);
+	hdr_pages(fd, psize, &h);
 	/* A memory copy: pread(2) is cheap. */
 	ATF_REQUIRE((mfd = memfd_create("byte_flip_fuzz", MFD_CLOEXEC)) >= 0);
 	for (off = 0; off < st.st_size; off++) {
@@ -864,6 +935,12 @@ ATF_TC_BODY(byte_flip_fuzz, tc)
 			    "offset %jd meta %d: %s reason %d", (intmax_t)off, m,
 			    mdb_strerror(rc), r.mvr_reason);
 			n[rc != 0]++;
+			if (m == MDB_VERIFY_META_LATEST && hdr_byte(&h, off)) {
+				ATF_CHECK_MSG(rc == MDB_CORRUPTED,
+				    "header offset %jd not caught: %s",
+				    (intmax_t)off, mdb_strerror(rc));
+				hdr++;
+			}
 			rc = mdb_env_read_fd(mfd, 0, m, NULL, "ver", 3, buf,
 			    sizeof(buf), &len);
 			ATF_REQUIRE_MSG(rc == 0 || rc == MDB_NOTFOUND ||
@@ -875,9 +952,9 @@ ATF_TC_BODY(byte_flip_fuzz, tc)
 		c ^= 0xff;
 		wr(mfd, off, &c, 1);
 	}
-	printf("%jd bytes, verifies passed %lu failed %lu\n",
-	    (intmax_t)st.st_size, n[0], n[1]);
-	ATF_CHECK(n[1] > 0);
+	printf("%jd bytes, verifies passed %lu failed %lu, header bytes "
+	    "checked %lu\n", (intmax_t)st.st_size, n[0], n[1], hdr);
+	ATF_CHECK_EQ(hdr, 3 * HDR_LEAF_BYTES + HDR_OVFL_BYTES);
 	close(mfd);
 }
 

@@ -39,17 +39,26 @@
  * Write shim.  liblmdb's calls of these functions bind to the definitions
  * in this program, which count the writes that reach the watched file (the
  * data file, by device and inode) and pass every call on.
+ *
+ * fdatasync(2) too: once armed, the first sync of the watched file after a
+ * pwrite(2) into its two meta pages (below meta_end) fails with EIO
+ * without syncing, and the shim disarms.
  */
 static ssize_t (*real_pwrite)(int, const void *, size_t, off_t);
 static ssize_t (*real_pwritev)(int, const struct iovec *, int, off_t);
 static ssize_t (*real_write)(int, const void *, size_t);
 static ssize_t (*real_writev)(int, const struct iovec *, int);
 static int (*real_ftruncate)(int, off_t);
+static int (*real_fdatasync)(int);
 
 static atomic_bool watch_on;
 static dev_t watch_dev;
 static ino_t watch_ino;
 static atomic_uint watch_writes;
+static atomic_uint watch_syncs;
+static atomic_bool sync_fail_armed;
+static atomic_bool meta_written;
+static off_t meta_end;
 
 static void __attribute__((constructor))
 shim_init(void)
@@ -59,23 +68,47 @@ shim_init(void)
 	real_write = dlsym(RTLD_NEXT, "write");
 	real_writev = dlsym(RTLD_NEXT, "writev");
 	real_ftruncate = dlsym(RTLD_NEXT, "ftruncate");
+	real_fdatasync = dlsym(RTLD_NEXT, "fdatasync");
 }
 
-static void
-shim_count(int fd)
+static bool
+shim_watched(int fd)
 {
 	struct stat st;
 
-	if (atomic_load(&watch_on) && fstat(fd, &st) == 0 &&
-	    st.st_dev == watch_dev && st.st_ino == watch_ino)
-		atomic_fetch_add(&watch_writes, 1);
+	return (atomic_load(&watch_on) && fstat(fd, &st) == 0 &&
+	    st.st_dev == watch_dev && st.st_ino == watch_ino);
+}
+
+static bool
+shim_count(int fd)
+{
+	if (!shim_watched(fd))
+		return (false);
+	atomic_fetch_add(&watch_writes, 1);
+	return (true);
 }
 
 ssize_t
 pwrite(int fd, const void *buf, size_t n, off_t off)
 {
-	shim_count(fd);
+	if (shim_count(fd) && off < meta_end && atomic_load(&sync_fail_armed))
+		atomic_store(&meta_written, true);
 	return (real_pwrite(fd, buf, n, off));
+}
+
+int
+fdatasync(int fd)
+{
+	if (shim_watched(fd)) {
+		atomic_fetch_add(&watch_syncs, 1);
+		if (atomic_load(&meta_written) &&
+		    atomic_exchange(&sync_fail_armed, false)) {
+			errno = EIO;
+			return (-1);
+		}
+	}
+	return (real_fdatasync(fd));
 }
 
 ssize_t
@@ -115,6 +148,7 @@ watch(const char *path)
 	watch_dev = st.st_dev;
 	watch_ino = st.st_ino;
 	atomic_store(&watch_writes, 0);
+	atomic_store(&watch_syncs, 0);
 	atomic_store(&watch_on, true);
 }
 
@@ -312,6 +346,13 @@ ATF_TC_BODY(notls_txns_across_threads, tc)
  * "mislabeled": both equal, but not the ID of the transaction that read
  * them (a newer snapshot under an older ID).  A torn copy may also end in
  * an error, which "errors" counts.
+ *
+ * The pin is probabilistic in its red direction: without L0-4 it saw 14
+ * and 2 mislabeled reads in its two red runs, and at about 2 per run a
+ * build without the fix still passes one run about 13% of the time
+ * (e^-2).  A single green run is not proof; L0-4 rests on three (E1-ON,
+ * E2-ON, G-ON, 0 mislabeled in 18-58 million reads; together about 0.2%).
+ * Keep the parks and reads counts printed below in every verdict.
  */
 #define	RENEW_READERS	4
 /* Each park spans two commits: every reader is parked about
@@ -891,6 +932,118 @@ ATF_TC_BODY(openfd_failure_after_takeover, tc)
 	mdb_env_close(env);
 }
 
+/*
+ * The meta page's last page and transaction ID in an LMDB 1.0 data file
+ * (lmdb_verify_test.c pins the whole layout; the case below cross-checks
+ * these two against mdb_env_info()).
+ */
+#define	MM_LAST		(2 * sizeof(size_t) + 8 + 8 + sizeof(void *) + \
+			    sizeof(size_t) + 2 * (8 + 5 * sizeof(size_t)))
+#define	MM_TXNID	(MM_LAST + sizeof(size_t))
+
+static void
+meta_slot(int fd, unsigned int psize, unsigned int slot, size_t *last,
+    size_t *txnid)
+{
+	off_t base = (off_t)slot * psize;
+
+	ATF_REQUIRE_EQ(pread(fd, last, sizeof(*last), base + MM_LAST),
+	    (ssize_t)sizeof(*last));
+	ATF_REQUIRE_EQ(pread(fd, txnid, sizeof(*txnid), base + MM_TXNID),
+	    (ssize_t)sizeof(*txnid));
+}
+
+/*
+ * An #mdb_env_openfd() environment has no O_DSYNC descriptor: the meta
+ * page goes out with pwrite(2) on the data descriptor, then fdatasync(2).
+ * When that sync fails, the commit fails as an O_DSYNC write would (local
+ * change L0-2, "meta_restore"): EIO, the old meta written back into its
+ * slot, and the environment unusable (MDB_PANIC).  The data file keeps the
+ * two older snapshots, which verify.  Regular files: a memory object
+ * refuses fdatasync(2) before the meta is written (openfd_shm_sync_refused).
+ */
+ATF_TC_WITHOUT_HEAD(openfd_meta_sync_failure_restores);
+ATF_TC_BODY(openfd_meta_sync_failure_restores, tc)
+{
+	MDB_verify_report rep;
+	MDB_envinfo info;
+	MDB_stat st;
+	MDB_env *env;
+	MDB_txn *txn;
+	MDB_dbi dbi;
+	MDB_val k = lt_val("k"), v = lt_val("v-failed");
+	char key[16], val[16];
+	size_t last, txnid, last0, txnid0, last1, txnid1;
+	unsigned int psize, slot;
+	int dfd, lfd, fd, i;
+
+	ATF_REQUIRE((dfd = open("data.mdb", O_RDWR | O_CREAT | O_CLOEXEC,
+	    0600)) >= 0);
+	ATF_REQUIRE((lfd = open("lock.mdb", O_RDWR | O_CREAT | O_CLOEXEC,
+	    0600)) >= 0);
+	LT_OK(mdb_env_create(&env));
+	LT_OK(mdb_env_openfd(env, dfd, lfd, 0));
+	for (i = 0; i < 4; i++) {
+		snprintf(key, sizeof(key), "k%d", i);
+		snprintf(val, sizeof(val), "v%d", i);
+		lt_put(env, key, val);
+	}
+	LT_OK(mdb_env_stat(env, &st));
+	psize = st.ms_psize;
+	LT_OK(mdb_env_info(env, &info));
+
+	ATF_REQUIRE((fd = open("data.mdb", O_RDONLY | O_CLOEXEC)) >= 0);
+	/* The last commit's slot: the offsets are right. */
+	meta_slot(fd, psize, info.me_last_txnid & 1, &last, &txnid);
+	ATF_REQUIRE_EQ(txnid, info.me_last_txnid);
+	ATF_REQUIRE_EQ(last, info.me_last_pgno);
+	/* The slot the next commit writes, and what it holds now. */
+	slot = (info.me_last_txnid + 1) & 1;
+	meta_slot(fd, psize, slot, &last0, &txnid0);
+	ATF_REQUIRE_EQ(txnid0, info.me_last_txnid - 1);
+
+	watch("data.mdb");
+	meta_end = 2 * (off_t)psize;
+	atomic_store(&meta_written, false);
+	atomic_store(&sync_fail_armed, true);
+	LT_OK(mdb_txn_begin(env, NULL, 0, &txn));
+	LT_OK(mdb_dbi_open(txn, NULL, 0, &dbi));
+	LT_OK(mdb_put(txn, dbi, &k, &v, 0));
+	LT_RC(EIO, mdb_txn_commit(txn));
+	atomic_store(&watch_on, false);
+	ATF_CHECK(atomic_load(&meta_written));
+	ATF_CHECK(!atomic_load(&sync_fail_armed));
+	/* The data sync, then the meta sync that failed. */
+	ATF_CHECK_EQ(atomic_load(&watch_syncs), 2);
+
+	/* The old meta is back in its slot. */
+	meta_slot(fd, psize, slot, &last1, &txnid1);
+	ATF_CHECK_EQ_MSG(txnid1, txnid0, "slot %u txnid %zu, was %zu", slot,
+	    txnid1, txnid0);
+	ATF_CHECK_EQ_MSG(last1, last0, "slot %u last page %zu, was %zu", slot,
+	    last1, last0);
+	/* The environment is unusable. */
+	LT_RC(MDB_PANIC, mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
+	mdb_env_close(env);
+
+	/* What the file holds: the last two good snapshots. */
+	LT_OK(mdb_env_verify_fd(fd, 0, MDB_VERIFY_META_LATEST, &rep));
+	ATF_CHECK_EQ(rep.mvr_txnid, info.me_last_txnid);
+	LT_OK(mdb_env_verify_fd(fd, 0, MDB_VERIFY_META_PREV, &rep));
+	ATF_CHECK_EQ(rep.mvr_txnid, info.me_last_txnid - 1);
+	close(fd);
+
+	/* A fresh open sees the last good commit. */
+	ATF_REQUIRE((dfd = open("data.mdb", O_RDWR | O_CLOEXEC)) >= 0);
+	ATF_REQUIRE((lfd = open("lock.mdb", O_RDWR | O_CLOEXEC)) >= 0);
+	LT_OK(mdb_env_create(&env));
+	LT_OK(mdb_env_openfd(env, dfd, lfd, 0));
+	ATF_CHECK_EQ(lt_get(env, "k", val, sizeof(val)), MDB_NOTFOUND);
+	ATF_REQUIRE_EQ(lt_get(env, "k3", val, sizeof(val)), MDB_SUCCESS);
+	ATF_CHECK_STREQ(val, "v3");
+	mdb_env_close(env);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, robust_mutex_killed_writer);
@@ -905,6 +1058,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, openfd_shm_sync_refused);
 	ATF_TP_ADD_TC(tp, openfd_refusal_consumes);
 	ATF_TP_ADD_TC(tp, openfd_failure_after_takeover);
+	ATF_TP_ADD_TC(tp, openfd_meta_sync_failure_restores);
 
 	return (atf_no_error());
 }

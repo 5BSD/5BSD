@@ -3436,8 +3436,10 @@ renew:	/* 5BSD local: L0-4 retries from here */
 	 * above while two commits run copies meta slot (txnid & 1) after,
 	 * or while, the second one rewrites it: a newer snapshot under an
 	 * older ID, or a torn mm_dbs.  The writer that rewrites this slot
-	 * starts only after mti_txnid has moved past our ID, so if it has
-	 * not moved once the copy is done, the copy is whole and ours.
+	 * starts only after mti_txnid has moved past our ID (the two-phase
+	 * mdb_env_rollback() excepted, which lmdb.h forbids concurrently
+	 * with any operation), so if it has not moved once the copy is
+	 * done, the copy is whole and ours.
 	 */
 	if (recheck) {
 #ifdef __ATOMIC_ACQUIRE
