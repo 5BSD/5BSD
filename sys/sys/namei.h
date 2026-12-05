@@ -176,6 +176,12 @@ int	cache_fplookup(struct nameidata *ndp, enum cache_fpl_status *status,
 #define	ISWHITEOUT	0x00001000 /* found whiteout */
 #define	DOWHITEOUT	0x00002000 /* do whiteouts */
 #define	WILLBEDIR	0x00004000 /* new files will be dirs; allow trailing / */
+/*
+ * ISOPEN: an empty-path reopen also hands up the entry's Boundary states
+ * (ni_fdprop), and its transfer ceiling (ni_xfercaps) only when
+ * WANTIOCTLCAPS is set too.  A caller that installs a descriptor must set
+ * both, as kern_openat does.
+ */
 #define	ISOPEN		0x00008000 /* caller is opening; return a real vnode. */
 #define	NOCROSSMOUNT	0x00010000 /* do not cross mount points */
 #define	NOMACCHECK	0x00020000 /* do not perform MAC checks */

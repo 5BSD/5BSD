@@ -840,14 +840,15 @@ ATF_TC_BODY(standing_rule_block_scope, tc)
 }
 
 /*
- * Review 1, H1 (issue 2026-12-05-filecaps-restrict-ioctl-intersection-heap-
- * overflow), the block's reach: a start whose ioctl list names FIONREAD 256
- * times makes the open STRICTREL, so the entry before the block carries
- * that list; a block of {FIONREAD} is intersected with it
- * (fdlimits_apply, filecaps_restrict).  With the fix all 256 copies are
- * kept in an allocation of 256; before it the intersection wrote 256 into
- * one.  The opens repeat and small M_FILECAPS allocations churn, so an
- * INVARIANTS kernel's trash check would meet an overwrite.
+ * A block's ioctl list intersected with a start list that names FIONREAD
+ * 256 times (fdlimits_apply, filecaps_restrict): the start is STRICTREL,
+ * so the entry before the block carries that list, and a block of
+ * {FIONREAD} keeps all 256 copies.  A functional case only: a kernel
+ * without blocks refuses the answer (EINVAL), and every kernel with them
+ * has the H1 fix (issue 2026-12-05-filecaps-restrict-ioctl-intersection-
+ * heap-overflow), so it cannot show that overflow.  H1's pin is
+ * cap_xfer_test:xfer_ioctls_duplicates_restrict (dev result: run DF-PIN).
+ * The opens repeat with small M_FILECAPS allocations churning between.
  */
 #define	DUP_CMDS	256
 static void

@@ -1498,8 +1498,12 @@ success:
 			flags &= ~O_RESOLVE_BENEATH;
 		/*
 		 * An O_EMPTY_PATH reopen keeps the entry's states (ni_fdprop)
-		 * and transfer ceiling (ni_xfercaps, when set).
+		 * and transfer ceiling (ni_xfercaps, when set).  The lookup
+		 * fills ni_xfercaps only for a WANTIOCTLCAPS open: without it
+		 * a reopen would keep the states and lose the ceiling.
 		 */
+		KASSERT((nd.ni_cnd.cn_flags & WANTIOCTLCAPS) != 0,
+		    ("%s: an installing open without WANTIOCTLCAPS", __func__));
 		xcp = cap_rights_is_valid(&nd.ni_xfercaps.fc_rights) ?
 		    &nd.ni_xfercaps : NULL;
 		/*
