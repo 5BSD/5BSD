@@ -94,6 +94,8 @@ bind_wait(const char *path, const char *jail)
 	struct cmsghdr *cmsg;
 	struct iovec iov;
 	char cbuf[CMSG_SPACE(sizeof(int))];
+	uid_t euid;
+	gid_t egid;
 	ssize_t n;
 	int desc, jid, s;
 
@@ -114,6 +116,12 @@ bind_wait(const char *path, const char *jail)
 		err(EX_OSERR, "socket");
 	if (connect(s, (struct sockaddr *)&sun, sun.sun_len) != 0)
 		err(EX_UNAVAILABLE, "no supervisor at %s", path);
+	/* The descriptor carries root's CAP_JAIL_SET: only to root. */
+	if (getpeereid(s, &euid, &egid) != 0)
+		err(EX_OSERR, "getpeereid %s", path);
+	if (euid != 0)
+		errx(EX_NOPERM, "%s: the supervisor is not root (uid %u)",
+		    path, (u_int)euid);
 
 	memset(&msg, 0, sizeof(msg));
 	memset(cbuf, 0, sizeof(cbuf));

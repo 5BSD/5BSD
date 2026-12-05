@@ -67,6 +67,10 @@ struct dqjail_reply {
 };
 .Ed
 .Pp
+.Nm
+sends the descriptor only to a supervisor running as root
+.Pq Xr getpeereid 3 ,
+as it carries the jail's authority.
 .Pa /usr/share/examples/dq/dqjail.c
 is such a supervisor.
 .Sh EXIT STATUS

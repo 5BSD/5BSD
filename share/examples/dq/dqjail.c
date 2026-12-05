@@ -256,12 +256,19 @@ serve_socket(const char *path)
 		}
 		if ((pfd[1].revents & POLLIN) != 0) {
 			/*
-			 * A real supervisor binds from another thread, so a
-			 * jail still emptying does not hold up the serving.
+			 * The bind waits (DQ_JAIL_F_WAIT) in this loop, so a
+			 * jail still emptying holds up the serving: a real
+			 * supervisor binds from another thread.
 			 */
 			c = accept(s, NULL, NULL);
 			if (c != -1) {
-				bind_request(q, c);
+				uid_t euid;
+				gid_t egid;
+
+				/* Only root's dqjailctl(8). */
+				if (getpeereid(c, &euid, &egid) == 0 &&
+				    euid == 0)
+					bind_request(q, c);
 				(void)close(c);
 			}
 		}
