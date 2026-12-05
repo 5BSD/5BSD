@@ -708,12 +708,17 @@ DEBUGNODE_ULONG(vnodes_cel_3_failures, cache_lock_vnodes_cel_3_failures,
     "Number of times 3-way vnode locking failed");
 
 static void cache_zap_locked(struct namecache *ncp);
+/*
+ * 5BSD: strict (vn_fullpath_under) makes a walk that reaches rootvnode
+ * without meeting rdir fail with ENOENT instead of returning the global
+ * path; every other caller passes false.
+ */
 static int vn_fullpath_any_smr(struct vnode *vp, struct vnode *rdir, char *buf,
-    char **retbuf, size_t *buflen, size_t addend);
+    char **retbuf, size_t *buflen, size_t addend, bool strict);
 static int vn_fullpath_any(struct vnode *vp, struct vnode *rdir, char *buf,
-    char **retbuf, size_t *buflen);
+    char **retbuf, size_t *buflen, bool strict);
 static int vn_fullpath_dir(struct vnode *vp, struct vnode *rdir, char *buf,
-    char **retbuf, size_t *len, size_t addend);
+    char **retbuf, size_t *len, size_t addend, bool strict);
 
 static MALLOC_DEFINE(M_VFSCACHE, "vfscache", "VFS name cache entries");
 
@@ -3264,12 +3269,12 @@ vn_getcwd(char *buf, char **retbuf, size_t *buflen)
 	vfs_smr_enter();
 	pwd = pwd_get_smr();
 	error = vn_fullpath_any_smr(pwd->pwd_cdir, pwd->pwd_rdir, buf, retbuf,
-	    buflen, 0);
+	    buflen, 0, false);
 	VFS_SMR_ASSERT_NOT_ENTERED();
 	if (error < 0) {
 		pwd = pwd_hold(curthread);
 		error = vn_fullpath_any(pwd->pwd_cdir, pwd->pwd_rdir, buf,
-		    retbuf, buflen);
+		    retbuf, buflen, false);
 		pwd_drop(pwd);
 	}
 
@@ -3446,12 +3451,12 @@ vn_fullpath_up_to_pwd_vnode(struct vnode *vp,
 	vfs_smr_enter();
 	pwd = pwd_get_smr();
 	error = vn_fullpath_any_smr(vp, get_pwd_vnode(pwd), buf, retbuf,
-	    &buflen, 0);
+	    &buflen, 0, false);
 	VFS_SMR_ASSERT_NOT_ENTERED();
 	if (error < 0) {
 		pwd = pwd_hold(curthread);
 		error = vn_fullpath_any(vp, get_pwd_vnode(pwd), buf, retbuf,
-		    &buflen);
+		    &buflen, false);
 		pwd_drop(pwd);
 	}
 	if (error == 0)
@@ -3515,11 +3520,47 @@ vn_fullpath_global(struct vnode *vp, char **retbuf, char **freebuf)
 	buflen = MAXPATHLEN;
 	buf = malloc(buflen, M_TEMP, M_WAITOK);
 	vfs_smr_enter();
-	error = vn_fullpath_any_smr(vp, rootvnode, buf, retbuf, &buflen, 0);
+	error = vn_fullpath_any_smr(vp, rootvnode, buf, retbuf, &buflen, 0,
+	    false);
 	VFS_SMR_ASSERT_NOT_ENTERED();
 	if (error < 0) {
-		error = vn_fullpath_any(vp, rootvnode, buf, retbuf, &buflen);
+		error = vn_fullpath_any(vp, rootvnode, buf, retbuf, &buflen,
+		    false);
 	}
+	if (error == 0)
+		*freebuf = buf;
+	else
+		free(buf, M_TEMP);
+	return (error);
+}
+
+/*
+ * 5BSD: vn_fullpath_global relative to rdir, failing closed.  The path of
+ * vp from rdir when the walk up from vp meets rdir; ENOENT when it reaches
+ * the global root instead.  The walk's own errors are returned as they
+ * are (a name neither the cache nor VOP_VPTOCNP gives, a doomed vnode, an
+ * unmounted file system), and a caller takes any error as "not under
+ * rdir".  A nullfs lower vnode walks its own file system, so it is not
+ * under a root that only the upper mount is in.  With rdir == rootvnode
+ * this is vn_fullpath_global.
+ */
+int
+vn_fullpath_under(struct vnode *vp, struct vnode *rdir, char **retbuf,
+    char **freebuf)
+{
+	char *buf;
+	size_t buflen;
+	int error;
+
+	if (__predict_false(vp == NULL || rdir == NULL))
+		return (EINVAL);
+	buflen = MAXPATHLEN;
+	buf = malloc(buflen, M_TEMP, M_WAITOK);
+	vfs_smr_enter();
+	error = vn_fullpath_any_smr(vp, rdir, buf, retbuf, &buflen, 0, true);
+	VFS_SMR_ASSERT_NOT_ENTERED();
+	if (error < 0)
+		error = vn_fullpath_any(vp, rdir, buf, retbuf, &buflen, true);
 	if (error == 0)
 		*freebuf = buf;
 	else
@@ -3644,7 +3685,7 @@ vn_vptocnp(struct vnode **vp, char *buf, size_t *buflen)
  */
 static int
 vn_fullpath_dir(struct vnode *vp, struct vnode *rdir, char *buf, char **retbuf,
-    size_t *len, size_t addend)
+    size_t *len, size_t addend, bool strict)
 {
 #ifdef KDTRACE_HOOKS
 	struct vnode *startvp = vp;
@@ -3720,6 +3761,13 @@ vn_fullpath_dir(struct vnode *vp, struct vnode *rdir, char *buf, char **retbuf,
 	}
 	if (error)
 		return (error);
+	if (strict && vp != rdir) {
+		/* 5BSD: the walk reached rootvnode, not rdir. */
+		vrele(vp);
+		SDT_PROBE3(vfs, namecache, fullpath, return, ENOENT, startvp,
+		    NULL);
+		return (ENOENT);
+	}
 	if (!slash_prefixed) {
 		if (buflen == 0) {
 			vrele(vp);
@@ -3759,7 +3807,7 @@ cache_rev_failed_impl(int *reason, int line)
 
 static int
 vn_fullpath_any_smr(struct vnode *vp, struct vnode *rdir, char *buf,
-    char **retbuf, size_t *buflen, size_t addend)
+    char **retbuf, size_t *buflen, size_t addend, bool strict)
 {
 #ifdef KDTRACE_HOOKS
 	struct vnode *startvp = vp;
@@ -3792,6 +3840,8 @@ vn_fullpath_any_smr(struct vnode *vp, struct vnode *rdir, char *buf,
 	}
 
 	if (vp == rdir || vp == rootvnode) {
+		if (strict && vp != rdir)
+			goto out_outside;
 		if (addend == 0) {
 			*buflen -= 1;
 			buf[*buflen] = '/';
@@ -3885,8 +3935,11 @@ vn_fullpath_any_smr(struct vnode *vp, struct vnode *rdir, char *buf,
 		}
 		vp = tvp;
 		vp_seqc = tvp_seqc;
-		if (vp == rdir || vp == rootvnode)
+		if (vp == rdir || vp == rootvnode) {
+			if (strict && vp != rdir)
+				goto out_outside;
 			break;
+		}
 	}
 out_ok:
 	vfs_smr_exit();
@@ -3900,11 +3953,17 @@ out_abort:
 	SDT_PROBE4(vfs, namecache, fullpath_smr, miss, startvp, ncp, reason, i);
 	vfs_smr_exit();
 	return (error);
+
+out_outside:
+	/* 5BSD: strict, and the walk reached rootvnode, not rdir. */
+	*buflen = orig_buflen;
+	vfs_smr_exit();
+	return (ENOENT);
 }
 
 static int
 vn_fullpath_any(struct vnode *vp, struct vnode *rdir, char *buf, char **retbuf,
-    size_t *buflen)
+    size_t *buflen, bool strict)
 {
 	size_t orig_buflen, addend;
 	int error;
@@ -3931,7 +3990,8 @@ vn_fullpath_any(struct vnode *vp, struct vnode *rdir, char *buf, char **retbuf,
 		addend = orig_buflen - *buflen;
 	}
 
-	return (vn_fullpath_dir(vp, rdir, buf, retbuf, buflen, addend));
+	return (vn_fullpath_dir(vp, rdir, buf, retbuf, buflen, addend,
+	    strict));
 }
 
 /*
@@ -4001,13 +4061,13 @@ vn_fullpath_hardlink(struct vnode *vp, struct vnode *dvp,
 	vfs_smr_enter();
 	pwd = pwd_get_smr();
 	error = vn_fullpath_any_smr(vp, pwd->pwd_rdir, buf, retbuf, buflen,
-	    addend);
+	    addend, false);
 	VFS_SMR_ASSERT_NOT_ENTERED();
 	if (error < 0) {
 		pwd = pwd_hold(curthread);
 		vref(vp);
 		error = vn_fullpath_dir(vp, pwd->pwd_rdir, buf, retbuf, buflen,
-		    addend);
+		    addend, false);
 		pwd_drop(pwd);
 	}
 	if (error != 0)
