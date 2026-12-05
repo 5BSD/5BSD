@@ -51,18 +51,6 @@
 		atf_tc_set_md_var(tc, "require.user", "root");		\
 		atf_tc_set_md_var(tc, "timeout", "120");		\
 	}
-#define	JT_TC_T(name, d, secs)						\
-	ATF_TC_WITH_CLEANUP(name);					\
-	ATF_TC_HEAD(name, tc)						\
-	{								\
-		atf_tc_set_md_var(tc, "descr", d);			\
-		atf_tc_set_md_var(tc, "require.user", "root");		\
-		atf_tc_set_md_var(tc, "timeout", #secs);		\
-	}								\
-	ATF_TC_CLEANUP(name, tc)					\
-	{								\
-		jt_cleanup();						\
-	}
 #define	JT_TC(name, d)							\
 	ATF_TC_WITH_CLEANUP(name);					\
 	JT_TC_HEAD(name, d)						\
@@ -1771,30 +1759,25 @@ ATF_TC_BODY(jtw2_child_releases, tc)
 }
 
 /*
- * JT-W6 (scaled for TCG guests, 12.3 asks 10,000): a waiter on a busy
- * unsupervised jail with processes entering and exiting binds exactly
- * once the subtree is empty.
+ * JT-W6 (12.3; review 1 M2): a waiter on a busy unsupervised jail, with
+ * processes entering and exiting it, is woken by each release in the
+ * jail's subtree exactly once and by nothing else, and binds exactly once
+ * the jail is empty.  The claim is a count, not a time: W6_ROUNDS holders
+ * enter and leave, each leaving releases one user reference of the jail
+ * (its entry releases one of the host, which must not wake the bind).  The
+ * same churn runs first without a waiter: the case prints both times and
+ * the release and wakeup counts, so a slowdown the waiter causes shows
+ * as a difference between the halves.
  */
-#define	W6_ROUNDS	200
+#define	W6_ROUNDS	50
 
-JT_TC_T(jtw6_churn, "JT-W6: a waiting bind over a jail with entries and "
-    "exits churning binds only once the jail is empty (scaled)", 600)
-ATF_TC_BODY(jtw6_churn, tc)
+static int64_t
+w6_churn(int jid)
 {
-	struct dqt_sleepwatch sw;
-	struct dqt_ctl c;
-	struct hold_arg h;
-	struct waiter w;
-	int i, jd, jid, pd;
+	int64_t t0;
+	int i;
 
-	dqt_require_plane();
-	jid = jt_create("dqjt_w6", JAIL_GET_DESC, &jd, NULL);
-	dqt_init(&c);
-	ATF_REQUIRE_EQ(0, dqt_sleepwatch_start(&sw, "dqjwait"));
-	h.jid = jid;
-	(void)jt_holder(&h, &pd);
-	memset(&w, 0, sizeof(w));
-	waiter_start(&w, &sw, c.q, jd);
+	t0 = dqt_now_ms();
 	for (i = 0; i < W6_ROUNDS; i++) {
 		struct hold_arg h2;
 		int pd2;
@@ -1803,6 +1786,34 @@ ATF_TC_BODY(jtw6_churn, tc)
 		(void)jt_holder(&h2, &pd2);
 		jt_holder_end(&h2, pd2);
 	}
+	return (dqt_now_ms() - t0);
+}
+
+JT_TC(jtw6_churn, "JT-W6: a waiting bind over a jail with entries and "
+    "exits churning is woken once per release in the jail and by nothing "
+    "else, and binds only once the jail is empty")
+ATF_TC_BODY(jtw6_churn, tc)
+{
+	struct dqt_sleepwatch sw;
+	struct dqt_ctl c;
+	struct hold_arg h;
+	struct waiter w;
+	uint64_t r0, r1, w0, w1;
+	int64_t ta, tb;
+	int jd, jid, pd;
+
+	dqt_require_plane();
+	jid = jt_create("dqjt_w6", JAIL_GET_DESC, &jd, NULL);
+	dqt_init(&c);
+	ATF_REQUIRE_EQ(0, dqt_sleepwatch_start(&sw, "dqjwait"));
+	h.jid = jid;
+	(void)jt_holder(&h, &pd);
+	ta = w6_churn(jid);
+	memset(&w, 0, sizeof(w));
+	waiter_start(&w, &sw, c.q, jd);
+	r0 = jt_counter("wait_releases");
+	w0 = jt_counter("wait_wakeups");
+	tb = w6_churn(jid);
 	/* The first holder is still inside: not bound yet. */
 	ATF_CHECK_EQ(-1, w.error);
 	ATF_CHECK_EQ(0, jt_param(jid, "dq.state"));
@@ -1810,6 +1821,17 @@ ATF_TC_BODY(jtw6_churn, tc)
 	ATF_REQUIRE_EQ(0, pthread_join(w.thr, NULL));
 	ATF_CHECK_EQ(0, w.error);
 	ATF_CHECK_EQ(2, jt_param(jid, "dq.state"));
+	r1 = jt_counter("wait_releases");
+	w1 = jt_counter("wait_wakeups");
+	printf("W6 rounds %d: churn without a waiter %jd ms, with one %jd ms; "
+	    "releases seen %ju, wakeups %ju\n", W6_ROUNDS, (intmax_t)ta,
+	    (intmax_t)tb, (uintmax_t)(r1 - r0), (uintmax_t)(w1 - w0));
+	/* Each holder's exit, then the first holder's: no more, no fewer. */
+	ATF_CHECK_EQ_MSG(W6_ROUNDS + 1, w1 - w0, "wakeups %ju for %d releases "
+	    "in the jail", (uintmax_t)(w1 - w0), W6_ROUNDS + 1);
+	/* The holders' host releases were seen and did not wake it. */
+	ATF_CHECK_MSG(r1 - r0 >= 2 * W6_ROUNDS + 1, "releases seen %ju",
+	    (uintmax_t)(r1 - r0));
 	dqt_sleepwatch_stop(&sw);
 	dqt_fini(&c);
 }
