@@ -18,6 +18,7 @@
 #include <sys/jail.h>
 #include <sys/procctl.h>
 #include <sys/procdesc.h>
+#include <sys/rdom.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -2211,6 +2212,79 @@ ATF_TC_BODY(jtr4_full_queue, tc)
 	dqt_fini(&b.c);
 }
 
+/*
+ * JT-R8 (rdom(4), E0a): a creation bound to a resource domain that dq refuses
+ * with EAGAIN leaves nothing bound, and the domain's counts return.  The bind
+ * is made after dq's CREATE, so the refused jail never took the domain; the
+ * jail that was created counts once, and goes with its last free.
+ */
+JT_TC(jtr8_rdom_full_queue, "JT-R8: a jail creation bound to a resource "
+    "domain and refused by a full queue (EAGAIN) leaves the domain's prison "
+    "count unchanged; removing the jail that was made returns it to zero")
+ATF_TC_BODY(jtr8_rdom_full_queue, tc)
+{
+	struct rdom_root rr;
+	struct rdom_open ro;
+	struct rdom_info ri;
+	struct rdom_retire rt;
+	struct jt_int extra[3];
+	struct jt_int max[] = { { "children.max", 3 }, { NULL, 0 } };
+	struct bound b;
+	int rc, ctl, jid;
+
+	dqt_require_plane();
+	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
+	ATF_REQUIRE_MSG(ctl >= 0, "open /dev/rdom: %s", strerror(errno));
+	memset(&rr, 0, sizeof(rr));
+	rr.version = RDOM_VERSION;
+	rr.size = sizeof(rr);
+	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_ROOT, &rr));
+	memset(&ro, 0, sizeof(ro));
+	ro.version = RDOM_VERSION;
+	ro.size = sizeof(ro);
+	ro.parent_fd = rr.fd;
+	ro.flags = RDOM_CREATE;
+	ro.key_len = 5;
+	memcpy(ro.key, "jtr8d", 5);
+	memcpy(ro.boot, rr.boot, sizeof(ro.boot));
+	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_OPEN, &ro));
+	extra[0] = max[0];
+	extra[1].name = "rdom_fd";
+	extra[1].value = ro.fd;
+	extra[2].name = NULL;
+	extra[2].value = 0;
+
+	bound_init(&b, "dqjt_r8", 0, max);
+	dqt_pause(&b.c);
+	ATF_REQUIRE_EQ(0, dq_set_queue_depth(b.c.q, 1));
+	jid = jt_create("dqjt_r8.a", 0, NULL, extra);
+	rc = jt_set("dqjt_r8.b", JAIL_CREATE, NULL, extra, NULL, 0);
+	ATF_CHECK_EQ(-1, rc);
+	ATF_CHECK_EQ(EAGAIN, errno);
+	ATF_CHECK_EQ(-1, jail_getid("dqjt_r8.b"));
+	memset(&ri, 0, sizeof(ri));
+	ri.version = RDOM_VERSION;
+	ri.size = sizeof(ri);
+	ri.fd = ro.fd;
+	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_INFO, &ri));
+	ATF_CHECK_EQ(1, ri.state.prisons);
+	dqt_resume(&b.c);
+	dqt_fence(&b.c);
+	ATF_CHECK_EQ(0, jail_remove(jid));
+	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_INFO, &ri));
+	ATF_CHECK_EQ(0, ri.state.prisons);
+	ATF_REQUIRE_EQ(0, close(b.jd));
+	ATF_CHECK_EQ(0, jail_remove(b.jid));
+	dqt_fini(&b.c);
+	memset(&rt, 0, sizeof(rt));
+	rt.version = RDOM_VERSION;
+	rt.size = sizeof(rt);
+	rt.fd = ro.fd;
+	memcpy(rt.boot, rr.boot, sizeof(rt.boot));
+	rt.id = ro.id;
+	ATF_CHECK_EQ(0, ioctl(ctl, RDOM_RETIRE, &rt));
+}
+
 /* JT-R5: names as a jailed controller sees them. */
 struct r5_arg {
 	int	pjid, cjd;
@@ -2578,6 +2652,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jtr_records);
 	ATF_TP_ADD_TC(tp, jtr6_failed_creation);
 	ATF_TP_ADD_TC(tp, jtr4_full_queue);
+	ATF_TP_ADD_TC(tp, jtr8_rdom_full_queue);
 	ATF_TP_ADD_TC(tp, jtr5_jailed_names);
 	ATF_TP_ADD_TC(tp, jtr7_bind_announces);
 	ATF_TP_ADD_TC(tp, jtj4_jail_conf_start);

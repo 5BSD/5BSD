@@ -1,0 +1,1370 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ */
+
+/*
+ * Resource domains, slice E0a (rdom(4)): identity, descriptor rights, creation
+ * authority, reclaim and jail binding.  Needs a kernel with kern_rdom.c; run
+ * in a VM, as root, with the capability plane as the guest tier has it.  No
+ * process-membership case is here: E0a has no membership.
+ */
+
+#include <sys/param.h>
+#include <sys/capsicum.h>
+#include <sys/ioctl.h>
+#include <sys/jail.h>
+#include <sys/rdom.h>
+#include <sys/socket.h>
+#include <sys/sysctl.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+
+#include <atf-c.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <jail.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define	NOBODY	65534
+
+static int ctl = -1;
+static uint64_t boot[2];
+
+/* ------------------------------------------------------------ helpers --- */
+
+static void
+ctl_open(void)
+{
+
+	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
+	ATF_REQUIRE_MSG(ctl >= 0, "open /dev/rdom: %s", strerror(errno));
+}
+
+static int
+root_fd(void)
+{
+	struct rdom_root r;
+
+	memset(&r, 0, sizeof(r));
+	r.version = RDOM_VERSION;
+	r.size = sizeof(r);
+	if (ioctl(ctl, RDOM_ROOT, &r) != 0)
+		return (-1);
+	memcpy(boot, r.boot, sizeof(boot));
+	return (r.fd);
+}
+
+/* The new descriptor or -1 with errno; *idp is the identity. */
+static int
+open_key(int pfd, const char *key, uint32_t flags, uint64_t expected,
+    uint64_t *idp)
+{
+	struct rdom_open o;
+
+	memset(&o, 0, sizeof(o));
+	o.version = RDOM_VERSION;
+	o.size = sizeof(o);
+	o.parent_fd = pfd;
+	o.flags = flags;
+	o.key_len = strlen(key);
+	memcpy(o.boot, boot, sizeof(boot));
+	o.expected_id = expected;
+	memcpy(o.key, key, o.key_len);
+	if (ioctl(ctl, RDOM_OPEN, &o) != 0)
+		return (-1);
+	if (idp != NULL)
+		*idp = o.id;
+	return (o.fd);
+}
+
+static int
+create_key(int pfd, const char *key, uint64_t *idp)
+{
+
+	return (open_key(pfd, key, RDOM_CREATE, 0, idp));
+}
+
+static int
+info(int fd, struct rdom_state *st)
+{
+	struct rdom_info i;
+
+	memset(&i, 0, sizeof(i));
+	i.version = RDOM_VERSION;
+	i.size = sizeof(i);
+	i.fd = fd;
+	if (ioctl(ctl, RDOM_INFO, &i) != 0)
+		return (-1);
+	*st = i.state;
+	return (0);
+}
+
+static int
+retire(int fd, uint64_t id)
+{
+	struct rdom_retire r;
+
+	memset(&r, 0, sizeof(r));
+	r.version = RDOM_VERSION;
+	r.size = sizeof(r);
+	r.fd = fd;
+	memcpy(r.boot, boot, sizeof(boot));
+	r.id = id;
+	return (ioctl(ctl, RDOM_RETIRE, &r));
+}
+
+static int
+policy(int fd, uint32_t knob)
+{
+	struct rdom_policy p;
+
+	memset(&p, 0, sizeof(p));
+	p.version = RDOM_VERSION;
+	p.size = sizeof(p);
+	p.fd = fd;
+	p.knob = knob;
+	p.value = 1;
+	return (ioctl(ctl, RDOM_POLICY, &p));
+}
+
+static void
+limit_rights(int fd, uint64_t r0, uint64_t r1, uint64_t r2)
+{
+	cap_rights_t rights;
+
+	cap_rights_init(&rights);
+	if (r0 != 0)
+		cap_rights_set(&rights, r0);
+	if (r1 != 0)
+		cap_rights_set(&rights, r1);
+	if (r2 != 0)
+		cap_rights_set(&rights, r2);
+	ATF_REQUIRE_EQ_MSG(0, cap_rights_limit(fd, &rights),
+	    "cap_rights_limit: %s", strerror(errno));
+}
+
+static u_int
+sysctl_uint(const char *name)
+{
+	u_int v;
+	size_t len = sizeof(v);
+
+	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0, "%s: %s",
+	    name, strerror(errno));
+	return (v);
+}
+
+static void
+sysctl_set_uint(const char *name, u_int v)
+{
+
+	ATF_REQUIRE_MSG(sysctlbyname(name, NULL, NULL, &v, sizeof(v)) == 0,
+	    "%s: %s", name, strerror(errno));
+}
+
+/* Remember a sysctl in ./saved.<n>; the cleanup puts it back. */
+static void
+save_sysctl(const char *name)
+{
+	char path[128];
+	FILE *f;
+
+	snprintf(path, sizeof(path), "saved.%s", name);
+	f = fopen(path, "w");
+	ATF_REQUIRE(f != NULL);
+	fprintf(f, "%u\n", sysctl_uint(name));
+	fclose(f);
+}
+
+static void
+restore_sysctl(const char *name)
+{
+	char path[128];
+	FILE *f;
+	u_int v;
+
+	snprintf(path, sizeof(path), "saved.%s", name);
+	f = fopen(path, "r");
+	if (f == NULL)
+		return;
+	if (fscanf(f, "%u", &v) == 1)
+		(void)sysctlbyname(name, NULL, NULL, &v, sizeof(v));
+	fclose(f);
+}
+
+static void
+restore_all(void)
+{
+
+	restore_sysctl("kern.rdom.max");
+	restore_sysctl("kern.rdom.max_per_uid");
+	restore_sysctl("kern.rdom.max_per_prison");
+}
+
+/* Fork; the child runs fn and exits with its result; the parent checks 0. */
+typedef int (*child_fn)(void *);
+
+static void
+run_child(child_fn fn, void *arg)
+{
+	pid_t pid;
+	int status;
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(fn(arg));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child failed, status %#x (its exit code is the failing line "
+	    "mod 256)", status);
+}
+
+#define	CK(cond) do {							\
+	if (!(cond)) {							\
+		dprintf(STDERR_FILENO, "FAIL line %d: %s (errno %d)\n",	\
+		    __LINE__, #cond, errno);				\
+		return (__LINE__ % 255 + 1);				\
+	}								\
+} while (0)
+
+/* A jail by name with extra int parameters; -1/errno on failure. */
+static int
+jail_make(const char *name, int flags, int rdom_fd, int childmax)
+{
+	char fdstr[16], cm[16];
+
+	snprintf(fdstr, sizeof(fdstr), "%d", rdom_fd);
+	snprintf(cm, sizeof(cm), "%d", childmax);
+	if (rdom_fd >= 0)
+		return (jail_setv(flags, "name", name, "path", "/",
+		    "children.max", cm, "persist", NULL, "rdom_fd", fdstr,
+		    NULL));
+	return (jail_setv(flags, "name", name, "path", "/",
+	    "children.max", cm, "persist", NULL, NULL));
+}
+
+static uint64_t
+jail_rdom_id(int jid)
+{
+	struct jailparam params[2];
+	uint64_t id;
+
+	if (jailparam_init(&params[0], "jid") != 0 ||
+	    jailparam_import_raw(&params[0], &jid, sizeof(jid)) != 0 ||
+	    jailparam_init(&params[1], "rdom_id") != 0)
+		return (0);
+	if (jailparam_get(params, 2, 0) < 0)
+		return (0);
+	id = *(uint64_t *)params[1].jp_value;
+	jailparam_free(params, 2);
+	return (id);
+}
+
+static void
+jail_gone(const char *name)
+{
+	int jid = jail_getid(name);
+
+	while (jid > 0) {
+		(void)jail_remove(jid);
+		jid = jail_getid(name);
+	}
+}
+
+/* Current rdom_count: live domains. */
+static u_int
+live(void)
+{
+
+	return (sysctl_uint("kern.rdom.count"));
+}
+
+
+/* Retire every child of the root, so each case starts from nothing. */
+static void
+scrub_root(void)
+{
+	struct rdom_next n;
+	struct rdom_state st[64];
+	int c, rfd, fd, i, cnt;
+
+	c = open("/dev/rdom", O_RDWR);
+	if (c < 0)
+		return;
+	ctl = c;
+	rfd = root_fd();
+	if (rfd < 0)
+		return;
+	for (;;) {
+		memset(&n, 0, sizeof(n));
+		n.version = RDOM_VERSION;
+		n.size = sizeof(n);
+		n.fd = rfd;
+		cnt = 0;
+		while (cnt < 64 && ioctl(ctl, RDOM_NEXT, &n) == 0) {
+			st[cnt++] = n.state;
+			memset(&n.state, 0, sizeof(n.state));
+		}
+		for (i = 0; i < cnt; i++) {
+			if (st[i].state != RDOM_STATE_ALIVE)
+				continue;
+			fd = -1;
+			{
+				struct rdom_open o;
+
+				memset(&o, 0, sizeof(o));
+				o.version = RDOM_VERSION;
+				o.size = sizeof(o);
+				o.parent_fd = rfd;
+				o.key_len = st[i].key_len;
+				memcpy(o.boot, boot, sizeof(boot));
+				memcpy(o.key, st[i].key, st[i].key_len);
+				if (ioctl(ctl, RDOM_OPEN, &o) == 0)
+					fd = o.fd;
+			}
+			if (fd >= 0) {
+				(void)retire(fd, st[i].id);
+				(void)close(fd);
+			}
+		}
+		if (cnt < 64)
+			break;
+	}
+}
+
+static const char *const jail_names[] = {
+	"rdom_obs", "rdom_c", "rdom_a", "rdom_plain", "rdom_p.deeper",
+	"rdom_p.inherit", "rdom_p.beside", "rdom_p", "rdom_late", "rdom_busy",
+	"rdom_par.kid", "rdom_par", "rdom_ret.child", "rdom_ret", "rdom_ret2",
+	"rdom_fail", "rdom_race", "rdom_race2", "rdom_jailed", NULL
+};
+
+static void
+cleanup_common(void)
+{
+	int i;
+
+	for (i = 0; jail_names[i] != NULL; i++)
+		jail_gone(jail_names[i]);
+	restore_all();
+	scrub_root();
+}
+
+#define	RDOM_TC(n)							\
+	ATF_TC_WITH_CLEANUP(n);						\
+	ATF_TC_HEAD(n, tc)						\
+	{								\
+		atf_tc_set_md_var(tc, "require.user", "root");		\
+	}								\
+	ATF_TC_CLEANUP(n, tc)						\
+	{								\
+		cleanup_common();					\
+	}
+
+/* ----------------------------------------------------------- identity --- */
+
+RDOM_TC(identity_never_reused);
+ATF_TC_BODY(identity_never_reused, tc)
+{
+	uint64_t id, last;
+	int rfd, fd, i;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE_MSG(rfd >= 0, "RDOM_ROOT: %s", strerror(errno));
+	last = 0;
+	for (i = 0; i < 50; i++) {
+		fd = create_key(rfd, "ident", &id);
+		ATF_REQUIRE_MSG(fd >= 0, "create: %s", strerror(errno));
+		ATF_CHECK_MSG(id > last, "id %ju not above %ju", (uintmax_t)id,
+		    (uintmax_t)last);
+		last = id;
+		ATF_REQUIRE_EQ(0, retire(fd, id));
+		ATF_REQUIRE_EQ(0, close(fd));
+	}
+}
+
+RDOM_TC(stale_open);
+ATF_TC_BODY(stale_open, tc)
+{
+	struct rdom_state st;
+	uint64_t id1, id2;
+	int rfd, fd1, fd2, fd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	fd1 = create_key(rfd, "stale", &id1);
+	ATF_REQUIRE(fd1 >= 0);
+	/* The current identity opens with its expected id. */
+	fd = open_key(rfd, "stale", 0, id1, NULL);
+	ATF_REQUIRE_MSG(fd >= 0, "open: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, info(fd, &st));
+	ATF_CHECK_EQ(id1, st.id);
+	ATF_CHECK_EQ(0, close(fd));
+	/* Retired: the key is free again and the old identity is stale. */
+	ATF_REQUIRE_EQ(0, retire(fd1, id1));
+	ATF_CHECK_EQ(-1, open_key(rfd, "stale", 0, id1, NULL));
+	ATF_CHECK_EQ(ESTALE, errno);
+	fd2 = create_key(rfd, "stale", &id2);
+	ATF_REQUIRE_MSG(fd2 >= 0, "recreate: %s", strerror(errno));
+	ATF_CHECK(id2 > id1);
+	ATF_CHECK_EQ(-1, open_key(rfd, "stale", 0, id1, NULL));
+	ATF_CHECK_EQ(ESTALE, errno);
+	/* Freed entirely: still ESTALE, not ENOENT, with no tombstone. */
+	ATF_REQUIRE_EQ(0, close(fd1));
+	ATF_REQUIRE_EQ(0, retire(fd2, id2));
+	ATF_REQUIRE_EQ(0, close(fd2));
+	ATF_CHECK_EQ(-1, open_key(rfd, "stale", 0, id2, NULL));
+	ATF_CHECK_EQ(ESTALE, errno);
+	/* Without an expected id a missing key is ENOENT. */
+	ATF_CHECK_EQ(-1, open_key(rfd, "stale", 0, 0, NULL));
+	ATF_CHECK_EQ(ENOENT, errno);
+	/* An id never issued is invalid, and expected_id never creates. */
+	ATF_CHECK_EQ(-1, open_key(rfd, "stale", 0, id2 + 1000000, NULL));
+	ATF_CHECK_EQ(EINVAL, errno);
+	ATF_CHECK_EQ(-1, open_key(rfd, "stale", RDOM_CREATE, id1, NULL));
+	ATF_CHECK_EQ(EINVAL, errno);
+	/* A wrong boot identity is stale. */
+	boot[0] ^= 1;
+	ATF_CHECK_EQ(-1, open_key(rfd, "stale", RDOM_CREATE, 0, NULL));
+	ATF_CHECK_EQ(ESTALE, errno);
+	boot[0] ^= 1;
+}
+
+RDOM_TC(structure_checks);
+ATF_TC_BODY(structure_checks, tc)
+{
+	struct rdom_info i;
+	struct rdom_open o;
+	struct rdom_next n;
+	struct rdom_state st;
+	uint64_t ids[3];
+	int rfd, fd, k;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	memset(&i, 0, sizeof(i));
+	i.version = RDOM_VERSION + 1;
+	i.size = sizeof(i);
+	i.fd = rfd;
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_INFO, &i));
+	ATF_CHECK_EQ(EINVAL, errno);
+	i.version = RDOM_VERSION;
+	i.size = sizeof(i) - 1;
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_INFO, &i));
+	ATF_CHECK_EQ(EINVAL, errno);
+	i.size = sizeof(i);
+	i.reserved0 = 1;
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_INFO, &i));
+	ATF_CHECK_EQ(EINVAL, errno);
+	/* A non-domain descriptor, and a bad one. */
+	i.reserved0 = 0;
+	i.fd = ctl;
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_INFO, &i));
+	ATF_CHECK_EQ(EINVAL, errno);
+	i.fd = 1000;
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_INFO, &i));
+	ATF_CHECK_EQ(EBADF, errno);
+	/* Keys: empty, too long, bytes after the key. */
+	memset(&o, 0, sizeof(o));
+	o.version = RDOM_VERSION;
+	o.size = sizeof(o);
+	o.parent_fd = rfd;
+	o.flags = RDOM_CREATE;
+	memcpy(o.boot, boot, sizeof(boot));
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_OPEN, &o));	/* key_len 0 */
+	ATF_CHECK_EQ(EINVAL, errno);
+	o.key_len = RDOM_KEY_MAX + 1;
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_OPEN, &o));
+	ATF_CHECK_EQ(EINVAL, errno);
+	o.key_len = 1;
+	o.key[1] = 'x';
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_OPEN, &o));
+	ATF_CHECK_EQ(EINVAL, errno);
+	/* A maximal key and keys with embedded NULs are distinct. */
+	memset(&o, 0, sizeof(o));
+	o.version = RDOM_VERSION;
+	o.size = sizeof(o);
+	o.parent_fd = rfd;
+	o.flags = RDOM_CREATE;
+	memcpy(o.boot, boot, sizeof(boot));
+	o.key_len = RDOM_KEY_MAX;
+	memset(o.key, 'm', RDOM_KEY_MAX);
+	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_OPEN, &o));
+	fd = o.fd;
+	ATF_REQUIRE_EQ(0, info(fd, &st));
+	ATF_CHECK_EQ(RDOM_KEY_MAX, st.key_len);
+	ATF_CHECK_EQ(0, retire(fd, st.id));
+	ATF_CHECK_EQ(0, close(fd));
+	/* RDOM_NEXT lists direct children in id order. */
+	for (k = 0; k < 3; k++) {
+		char nm[8];
+
+		snprintf(nm, sizeof(nm), "n%d", k);
+		fd = create_key(rfd, nm, &ids[k]);
+		ATF_REQUIRE(fd >= 0);
+	}
+	memset(&n, 0, sizeof(n));
+	n.version = RDOM_VERSION;
+	n.size = sizeof(n);
+	n.fd = rfd;
+	n.cursor = ids[0] - 1;
+	for (k = 0; k < 3; k++) {
+		ATF_REQUIRE_EQ_MSG(0, ioctl(ctl, RDOM_NEXT, &n), "next %d: %s",
+		    k, strerror(errno));
+		ATF_CHECK_EQ(ids[k], n.state.id);
+		ATF_CHECK_EQ(n.cursor, n.state.id);
+		memset(&n.state, 0, sizeof(n.state));
+	}
+}
+
+/* ------------------------------------------------------------- rights --- */
+
+RDOM_TC(rights_observe_only);
+ATF_TC_BODY(rights_observe_only, tc)
+{
+	struct rdom_state st;
+	uint64_t id;
+	int rfd, fd, dup;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	fd = create_key(rfd, "obs", &id);
+	ATF_REQUIRE(fd >= 0);
+	dup = open_key(rfd, "obs", 0, id, NULL);
+	ATF_REQUIRE(dup >= 0);
+	limit_rights(dup, CAP_RDOM_OBSERVE, 0, 0);
+	ATF_CHECK_EQ(0, info(dup, &st));
+	ATF_CHECK_EQ(id, st.id);
+	ATF_CHECK_EQ(-1, create_key(dup, "child", NULL));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	ATF_CHECK_EQ(-1, open_key(dup, "child", 0, 0, NULL));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	ATF_CHECK_EQ(-1, retire(dup, id));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	ATF_CHECK_EQ(-1, policy(dup, RDOM_KNOB_MEMORY));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	/* Narrowing never widens. */
+	{
+		cap_rights_t r;
+
+		cap_rights_init(&r, CAP_RDOM_OBSERVE, CAP_RDOM_DELETE);
+		ATF_CHECK_EQ(-1, cap_rights_limit(dup, &r));
+		ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	}
+	/* Binding needs ATTACH. */
+	ATF_CHECK_EQ(-1, jail_make("rdom_obs", JAIL_CREATE, dup, 0));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	jail_gone("rdom_obs");
+	/* The original is untouched. */
+	ATF_CHECK_EQ(0, retire(fd, id));
+}
+
+RDOM_TC(rights_each);
+ATF_TC_BODY(rights_each, tc)
+{
+	struct rdom_state st;
+	uint64_t id, cid;
+	int rfd, fd, a, c, d, o, cf;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	fd = create_key(rfd, "rights", &id);
+	ATF_REQUIRE(fd >= 0);
+	cf = create_key(fd, "kid", &cid);
+	ATF_REQUIRE(cf >= 0);
+	ATF_REQUIRE(cf >= 0);
+	/* CONFIGURE alone: open and create children, policy; nothing else. */
+	c = open_key(rfd, "rights", 0, id, NULL);
+	limit_rights(c, CAP_RDOM_CONFIGURE, 0, 0);
+	ATF_CHECK_EQ(0, close(open_key(c, "kid", 0, cid, NULL)));
+	ATF_CHECK_EQ(-1, info(c, &st));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	ATF_CHECK_EQ(-1, policy(c, RDOM_KNOB_CPU_WEIGHT));
+	ATF_CHECK_EQ(EOPNOTSUPP, errno);
+	ATF_CHECK_EQ(-1, retire(c, id));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	ATF_CHECK_EQ(-1, jail_make("rdom_c", JAIL_CREATE, c, 0));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	/* ATTACH alone binds a jail and nothing else. */
+	a = open_key(rfd, "rights", 0, id, NULL);
+	limit_rights(a, CAP_RDOM_ATTACH, 0, 0);
+	ATF_CHECK_EQ(-1, info(a, &st));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	ATF_CHECK_EQ(-1, open_key(a, "kid", 0, 0, NULL));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	ATF_REQUIRE_MSG(jail_make("rdom_a", JAIL_CREATE, a, 0) > 0,
+	    "jail with ATTACH: %s", strerror(errno));
+	jail_gone("rdom_a");
+	/* DELETE alone retires and nothing else. */
+	d = open_key(rfd, "rights", 0, id, NULL);
+	limit_rights(d, CAP_RDOM_DELETE, 0, 0);
+	ATF_CHECK_EQ(-1, info(d, &st));
+	ATF_CHECK_EQ(ENOTCAPABLE, errno);
+	/* OBSERVE alone is covered by rights_observe_only. */
+	o = open_key(rfd, "rights", 0, id, NULL);
+	limit_rights(o, CAP_RDOM_OBSERVE, 0, 0);
+	ATF_CHECK_EQ(0, info(o, &st));
+	ATF_CHECK_EQ(0, retire(d, id));
+	ATF_CHECK_EQ(0, info(o, &st));
+	ATF_CHECK_EQ(RDOM_STATE_RETIRED, st.state);
+}
+
+struct pass_arg {
+	int	sock;
+	int	rights;		/* 0 observe, 1 configure */
+};
+
+static int
+pass_child(void *p)
+{
+	struct pass_arg *a = p;
+	struct rdom_state st;
+	struct msghdr m;
+	struct iovec iov;
+	char buf[1], cb[CMSG_SPACE(sizeof(int))];
+	struct cmsghdr *cm;
+	int fd, err;
+	uint64_t id;
+
+	CK(setuid(NOBODY) == 0);
+	memset(&m, 0, sizeof(m));
+	iov.iov_base = buf;
+	iov.iov_len = 1;
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = cb;
+	m.msg_controllen = sizeof(cb);
+	CK(recvmsg(a->sock, &m, 0) == 1);
+	cm = CMSG_FIRSTHDR(&m);
+	CK(cm != NULL && cm->cmsg_type == SCM_RIGHTS);
+	memcpy(&fd, CMSG_DATA(cm), sizeof(fd));
+	/* The device is world-openable; the rights are on the descriptor. */
+	ctl = open("/dev/rdom", O_RDWR);
+	CK(ctl >= 0);
+	if (a->rights == 0) {
+		CK(info(fd, &st) == 0);
+		CK(create_key(fd, "x", NULL) == -1 && errno == ENOTCAPABLE);
+		CK(retire(fd, st.id) == -1 && errno == ENOTCAPABLE);
+	} else {
+		/* The passed rights are exactly CONFIGURE: no OBSERVE. */
+		CK(info(fd, &st) == -1 && errno == ENOTCAPABLE);
+		/* Existing children open; creation lacks PRIV_RDOM_CREATE. */
+		CK(open_key(fd, "kid", 0, 0, &id) >= 0);
+		err = create_key(fd, "new", NULL);
+		CK(err == -1 && errno == EPERM);
+		CK(root_fd() == -1 && errno == EPERM);
+	}
+	return (0);
+}
+
+static void
+pass_test(int rights)
+{
+	struct pass_arg a;
+	struct msghdr m;
+	struct iovec iov;
+	char buf[1] = { 'x' }, cb[CMSG_SPACE(sizeof(int))];
+	struct cmsghdr *cm;
+	int sv[2], rfd, fd, kid;
+	pid_t pid;
+	int status;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	fd = create_key(rfd, "passed", NULL);
+	ATF_REQUIRE(fd >= 0);
+	kid = create_key(fd, "kid", NULL);
+	ATF_REQUIRE(kid >= 0);
+	if (rights == 0)
+		limit_rights(fd, CAP_RDOM_OBSERVE, 0, 0);
+	else
+		limit_rights(fd, CAP_RDOM_CONFIGURE, 0, 0);
+	ATF_REQUIRE_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+	a.sock = sv[1];
+	a.rights = rights;
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(pass_child(&a));
+	memset(&m, 0, sizeof(m));
+	iov.iov_base = buf;
+	iov.iov_len = 1;
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = cb;
+	m.msg_controllen = sizeof(cb);
+	cm = CMSG_FIRSTHDR(&m);
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cm), &fd, sizeof(fd));
+	ATF_REQUIRE_EQ(1, sendmsg(sv[0], &m, 0));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "receiver failed, status %#x", status);
+}
+
+RDOM_TC(rights_passed_observe);
+ATF_TC_BODY(rights_passed_observe, tc)
+{
+
+	pass_test(0);
+}
+
+RDOM_TC(rights_passed_configure_unprivileged);
+ATF_TC_BODY(rights_passed_configure_unprivileged, tc)
+{
+
+	pass_test(1);
+}
+
+static int
+capmode_child(void *p)
+{
+	struct rdom_state st;
+	int fd = *(int *)p;
+	int fd2;
+
+	CK(cap_enter() == 0);
+	/* The device descriptor and the domain descriptor were opened before. */
+	CK(info(fd, &st) == 0);
+	CK(policy(fd, RDOM_KNOB_MEMORY) == -1 && errno == EOPNOTSUPP);
+	fd2 = open_key(fd, "kid", 0, 0, NULL);
+	CK(fd2 >= 0);
+	CK(info(fd2, &st) == 0);
+	/* No path to the device in capability mode. */
+	CK(open("/dev/rdom", O_RDWR) == -1 && errno == ECAPMODE);
+	return (0);
+}
+
+RDOM_TC(capability_mode);
+ATF_TC_BODY(capability_mode, tc)
+{
+	int rfd, fd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	fd = create_key(rfd, "capmode", NULL);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(create_key(fd, "kid", NULL) >= 0);
+	run_child(capmode_child, &fd);
+}
+
+/* --------------------------------------------------------- exhaustion --- */
+
+RDOM_TC(exhaust_uid);
+ATF_TC_BODY(exhaust_uid, tc)
+{
+	uint64_t id[4];
+	int rfd, fd[4], i;
+	u_int base;
+	char nm[8];
+
+	save_sysctl("kern.rdom.max_per_uid");
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	base = live();
+	/* The case starts from nothing (cleanup scrubs), so root holds 0. */
+	sysctl_set_uint("kern.rdom.max_per_uid", 4);
+	for (i = 0; i < 4; i++) {
+		snprintf(nm, sizeof(nm), "u%d", i);
+		fd[i] = create_key(rfd, nm, &id[i]);
+		ATF_REQUIRE_MSG(fd[i] >= 0, "create %d under a limit of 4: %s",
+		    i, strerror(errno));
+	}
+	ATF_CHECK_EQ(-1, create_key(rfd, "overflow", NULL));
+	ATF_CHECK_EQ(EDQUOT, errno);
+	ATF_CHECK_EQ(base + 4, live());
+	/* Opening an existing domain is not a creation. */
+	ATF_CHECK(open_key(rfd, "u1", 0, id[1], NULL) >= 0);
+	/* Retiring and closing one frees its charge. */
+	ATF_REQUIRE_EQ(0, retire(fd[0], id[0]));
+	ATF_REQUIRE_EQ(0, close(fd[0]));
+	ATF_CHECK_EQ(base + 3, live());
+	fd[0] = create_key(rfd, "again", &id[0]);
+	ATF_CHECK_MSG(fd[0] >= 0, "after a free: %s", strerror(errno));
+	/* A limit of 0 refuses all creation. */
+	sysctl_set_uint("kern.rdom.max_per_uid", 0);
+	ATF_CHECK_EQ(-1, create_key(rfd, "zero", NULL));
+	ATF_CHECK_EQ(EDQUOT, errno);
+}
+
+RDOM_TC(exhaust_global);
+ATF_TC_BODY(exhaust_global, tc)
+{
+	int rfd, i, fd;
+	char nm[8];
+
+	save_sysctl("kern.rdom.max");
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	sysctl_set_uint("kern.rdom.max", live() + 3);
+	for (i = 0; i < 3; i++) {
+		snprintf(nm, sizeof(nm), "g%d", i);
+		fd = create_key(rfd, nm, NULL);
+		ATF_REQUIRE_MSG(fd >= 0, "create %d: %s", i, strerror(errno));
+	}
+	ATF_CHECK_EQ(-1, create_key(rfd, "g3", NULL));
+	ATF_CHECK_EQ(ENOSPC, errno);
+	/* Opening an existing one is not limited. */
+	ATF_CHECK(open_key(rfd, "g0", 0, 0, NULL) >= 0);
+}
+
+RDOM_TC(exhaust_depth);
+ATF_TC_BODY(exhaust_depth, tc)
+{
+	int fd, next, i;
+	struct rdom_state st;
+
+	ctl_open();
+	fd = root_fd();
+	ATF_REQUIRE(fd >= 0);
+	for (i = 1; i <= RDOM_DEPTH_MAX; i++) {
+		next = create_key(fd, "d", NULL);
+		ATF_REQUIRE_MSG(next >= 0, "depth %d: %s", i, strerror(errno));
+		fd = next;
+	}
+	ATF_REQUIRE_EQ(0, info(fd, &st));
+	ATF_CHECK_EQ(RDOM_DEPTH_MAX, st.depth);
+	ATF_CHECK_EQ(-1, create_key(fd, "d", NULL));
+	ATF_CHECK_EQ(ENOSPC, errno);
+}
+
+static int
+unpriv_child(void *p)
+{
+	int rfd = *(int *)p;
+	int fd;
+
+	CK(setuid(NOBODY) == 0);
+	ctl = open("/dev/rdom", O_RDWR);
+	CK(ctl >= 0);
+	/* A full-rights descriptor in unprivileged hands creates nothing. */
+	CK(create_key(rfd, "nobody", NULL) == -1 && errno == EPERM);
+	CK(root_fd() == -1 && errno == EPERM);
+	/* ...and so cannot move the count either way. */
+	fd = open_key(rfd, "nobody", 0, 0, NULL);
+	CK(fd == -1 && errno == ENOENT);
+	return (0);
+}
+
+RDOM_TC(exhaust_unprivileged);
+ATF_TC_BODY(exhaust_unprivileged, tc)
+{
+	u_int base;
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	base = live();
+	run_child(unpriv_child, &rfd);
+	ATF_CHECK_EQ(base, live());
+}
+
+struct jailed_arg {
+	int	rfd;
+	int	phase;
+	const char *name;
+};
+
+static int
+jailed_child(void *p)
+{
+	struct jailed_arg *a = p;
+	char nm[16];
+	int i, n, fd;
+
+	CK(jail_make(a->name, JAIL_CREATE | JAIL_ATTACH, -1, 0) > 0);
+	/* Jail root may create (PRIV_RDOM_CREATE), within the jail's cap. */
+	n = 0;
+	for (i = 0; i < 100; i++) {
+		snprintf(nm, sizeof(nm), "j%d", i);
+		fd = create_key(a->rfd, nm, NULL);
+		if (fd < 0)
+			break;
+		n++;
+	}
+	CK(n == 3);
+	CK(errno == EDQUOT);
+	return (0);
+}
+
+RDOM_TC(exhaust_jailed);
+ATF_TC_BODY(exhaust_jailed, tc)
+{
+	struct jailed_arg a;
+	int rfd;
+	u_int base;
+
+	save_sysctl("kern.rdom.max_per_prison");
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	base = live();
+	sysctl_set_uint("kern.rdom.max_per_prison", 3);
+	a.rfd = rfd;
+	a.name = "rdom_jailed";
+	run_child(jailed_child, &a);
+	/* The jail's domains outlive it (never retired) and count. */
+	ATF_CHECK_EQ(base + 3, live());
+	/* Outside the jail the host's own count is separate. */
+	ATF_CHECK(create_key(rfd, "host", NULL) >= 0);
+	jail_gone("rdom_jailed");
+}
+
+/* ------------------------------------------------------------ reclaim --- */
+
+RDOM_TC(reclaim_counts);
+ATF_TC_BODY(reclaim_counts, tc)
+{
+	struct rdom_state st;
+	uint64_t pid_, cid;
+	int rfd, p, c, g, c2;
+	u_int base;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	base = live();
+	p = create_key(rfd, "rc_p", &pid_);
+	c = create_key(p, "rc_c", &cid);
+	g = create_key(c, "rc_g", NULL);
+	ATF_REQUIRE(p >= 0 && c >= 0 && g >= 0);
+	ATF_CHECK_EQ(base + 3, live());
+	ATF_REQUIRE_EQ(0, info(p, &st));
+	ATF_CHECK_EQ(1, st.handles);
+	ATF_CHECK_EQ(1, st.children);
+	c2 = open_key(p, "rc_c", 0, cid, NULL);
+	ATF_REQUIRE(c2 >= 0);
+	ATF_REQUIRE_EQ(0, info(c, &st));
+	ATF_CHECK_EQ(2, st.handles);
+	ATF_CHECK_EQ(1, st.children);
+	ATF_CHECK_EQ(0, st.prisons);
+	ATF_CHECK_EQ(pid_, st.parent_id);
+	ATF_CHECK_EQ(0, st.capabilities);
+	/* Retire the top: the whole subtree retires; nothing is freed yet. */
+	ATF_REQUIRE_EQ(0, retire(p, pid_));
+	ATF_CHECK_EQ(base + 3, live());
+	ATF_REQUIRE_EQ(0, info(g, &st));
+	ATF_CHECK_EQ(RDOM_STATE_RETIRED, st.state);
+	/* Retiring again is idempotent. */
+	ATF_CHECK_EQ(0, retire(p, pid_));
+	ATF_CHECK_EQ(-1, create_key(p, "late", NULL));
+	ATF_CHECK_EQ(ENOENT, errno);
+	/* Handles go; the entries go with the last of each subtree. */
+	ATF_REQUIRE_EQ(0, close(g));
+	ATF_CHECK_EQ(base + 2, live());
+	ATF_REQUIRE_EQ(0, close(c));
+	ATF_CHECK_EQ(base + 2, live());
+	ATF_REQUIRE_EQ(0, close(c2));
+	ATF_CHECK_EQ(base + 1, live());
+	ATF_REQUIRE_EQ(0, close(p));
+	ATF_CHECK_EQ(base, live());
+	/* A descriptor cannot be closed twice; the count cannot underflow. */
+	ATF_CHECK_EQ(-1, close(p));
+	ATF_CHECK_EQ(EBADF, errno);
+	ATF_CHECK_EQ(base, live());
+}
+
+RDOM_TC(reclaim_alive_persists);
+ATF_TC_BODY(reclaim_alive_persists, tc)
+{
+	uint64_t id;
+	int rfd, fd;
+	u_int base;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	base = live();
+	fd = create_key(rfd, "persist", &id);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, close(fd));
+	/* An ALIVE domain stays registered with no handle, until retired. */
+	ATF_CHECK_EQ(base + 1, live());
+	fd = open_key(rfd, "persist", 0, id, NULL);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, retire(fd, id));
+	ATF_REQUIRE_EQ(0, close(fd));
+	ATF_CHECK_EQ(base, live());
+}
+
+RDOM_TC(policy_rejected);
+ATF_TC_BODY(policy_rejected, tc)
+{
+	struct rdom_state st;
+	uint64_t feat;
+	size_t len = sizeof(feat);
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	ATF_CHECK_EQ(-1, policy(rfd, RDOM_KNOB_CPU_BANDWIDTH));
+	ATF_CHECK_EQ(EOPNOTSUPP, errno);
+	ATF_CHECK_EQ(-1, policy(rfd, RDOM_KNOB_CPU_WEIGHT));
+	ATF_CHECK_EQ(EOPNOTSUPP, errno);
+	ATF_CHECK_EQ(-1, policy(rfd, RDOM_KNOB_MEMORY));
+	ATF_CHECK_EQ(EOPNOTSUPP, errno);
+	ATF_CHECK_EQ(-1, policy(rfd, 99));
+	ATF_CHECK_EQ(EINVAL, errno);
+	ATF_REQUIRE_EQ(0, info(rfd, &st));
+	ATF_CHECK_EQ(0, st.capabilities);
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.rdom.features", &feat, &len, NULL,
+	    0));
+	ATF_CHECK_EQ(0, feat);
+	/* The root cannot be retired. */
+	ATF_CHECK_EQ(-1, retire(rfd, st.id));
+	ATF_CHECK_EQ(EPERM, errno);
+}
+
+/* ------------------------------------------------------- jail binding --- */
+
+RDOM_TC(jail_bind_inherit_subtree);
+ATF_TC_BODY(jail_bind_inherit_subtree, tc)
+{
+	struct rdom_state st;
+	uint64_t aid, bid, a1id;
+	int rfd, a, b, a1, pjid, cjid, jid;
+	struct jailparam *unused = NULL;
+
+	(void)unused;
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	a = create_key(rfd, "jb_a", &aid);
+	b = create_key(rfd, "jb_b", &bid);
+	a1 = create_key(a, "jb_a1", &a1id);
+	ATF_REQUIRE(a >= 0 && b >= 0 && a1 >= 0);
+	/* A jail with no parameter is in the root domain. */
+	jid = jail_make("rdom_plain", JAIL_CREATE, -1, 0);
+	ATF_REQUIRE_MSG(jid > 0, "%s", strerror(errno));
+	ATF_CHECK_EQ(1, jail_rdom_id(jid));
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	/* Bound to a; the domain counts it. */
+	pjid = jail_make("rdom_p", JAIL_CREATE, a, 5);
+	ATF_REQUIRE_MSG(pjid > 0, "bind a: %s", strerror(errno));
+	ATF_CHECK_EQ(aid, jail_rdom_id(pjid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(1, st.prisons);
+	/* A child jail inherits. */
+	cjid = jail_make("rdom_p.inherit", JAIL_CREATE, -1, 0);
+	ATF_REQUIRE_MSG(cjid > 0, "child: %s", strerror(errno));
+	ATF_CHECK_EQ(aid, jail_rdom_id(cjid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(2, st.prisons);
+	/* A child may be bound below its parent's domain, not beside it. */
+	jid = jail_make("rdom_p.deeper", JAIL_CREATE, a1, 0);
+	ATF_REQUIRE_MSG(jid > 0, "deeper: %s", strerror(errno));
+	ATF_CHECK_EQ(a1id, jail_rdom_id(jid));
+	ATF_CHECK_EQ(-1, jail_make("rdom_p.beside", JAIL_CREATE, b, 0));
+	ATF_CHECK_EQ(EPERM, errno);
+	ATF_CHECK_EQ(-1, jail_getid("rdom_p.beside"));
+	ATF_REQUIRE_EQ(0, info(b, &st));
+	ATF_CHECK_EQ(0, st.prisons);
+	/* Removing the jails returns every count. */
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	ATF_REQUIRE_EQ(0, jail_remove(cjid));
+	ATF_REQUIRE_EQ(0, jail_remove(pjid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(0, st.prisons);
+	ATF_REQUIRE_EQ(0, info(a1, &st));
+	ATF_CHECK_EQ(0, st.prisons);
+}
+
+static int
+attach_child(void *p)
+{
+	int jid = *(int *)p;
+
+	CK(jail_attach(jid) == -1);
+	return (errno == ENOENT ? 0 : 2);
+}
+
+RDOM_TC(jail_bind_late);
+ATF_TC_BODY(jail_bind_late, tc)
+{
+	struct rdom_state st;
+	uint64_t aid;
+	int rfd, a, jid, jid2, status, pfd[2];
+	char fdstr[16], b;
+	pid_t pid;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	a = create_key(rfd, "jl_a", &aid);
+	ATF_REQUIRE(a >= 0);
+	snprintf(fdstr, sizeof(fdstr), "%d", a);
+	/* An existing empty jail binds once through an update. */
+	jid = jail_make("rdom_late", JAIL_CREATE, -1, 0);
+	ATF_REQUIRE(jid > 0);
+	ATF_REQUIRE_EQ_MSG(jid, jail_setv(JAIL_UPDATE, "name", "rdom_late",
+	    "rdom_fd", fdstr, NULL), "update: %s", strerror(errno));
+	ATF_CHECK_EQ(aid, jail_rdom_id(jid));
+	/* ...and not twice (immutable once set). */
+	ATF_CHECK_EQ(-1, jail_setv(JAIL_UPDATE, "name", "rdom_late", "rdom_fd",
+	    fdstr, NULL));
+	ATF_CHECK_EQ(EBUSY, errno);
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(1, st.prisons);
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	/* A jail with a process refuses the bind. */
+	jid = jail_make("rdom_busy", JAIL_CREATE, -1, 0);
+	ATF_REQUIRE(jid > 0);
+	ATF_REQUIRE_EQ(0, pipe(pfd));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (jail_attach(jid) != 0)
+			_exit(1);
+		b = 1;
+		(void)write(pfd[1], &b, 1);
+		for (;;)
+			pause();
+	}
+	ATF_REQUIRE_EQ(1, read(pfd[0], &b, 1));	/* it is in the jail */
+	ATF_CHECK_EQ(-1, jail_setv(JAIL_UPDATE, "name", "rdom_busy", "rdom_fd",
+	    fdstr, NULL));
+	ATF_CHECK_EQ(EBUSY, errno);
+	ATF_CHECK_EQ(1, jail_rdom_id(jid));
+	(void)kill(pid, SIGKILL);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	/* A jail with a child jail refuses it too. */
+	jid = jail_make("rdom_par", JAIL_CREATE, -1, 3);
+	ATF_REQUIRE(jid > 0);
+	jid2 = jail_make("rdom_par.kid", JAIL_CREATE, -1, 0);
+	ATF_REQUIRE(jid2 > 0);
+	ATF_CHECK_EQ(-1, jail_setv(JAIL_UPDATE, "name", "rdom_par", "rdom_fd",
+	    fdstr, NULL));
+	ATF_CHECK_EQ(EBUSY, errno);
+	ATF_REQUIRE_EQ(0, jail_remove(jid2));
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(0, st.prisons);
+}
+
+RDOM_TC(jail_bind_retired);
+ATF_TC_BODY(jail_bind_retired, tc)
+{
+	struct rdom_state st;
+	uint64_t aid;
+	int rfd, a, jid, status;
+	u_int base;
+	pid_t pid;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	base = live();
+	a = create_key(rfd, "jr_a", &aid);
+	ATF_REQUIRE(a >= 0);
+	jid = jail_make("rdom_ret", JAIL_CREATE, a, 2);
+	ATF_REQUIRE(jid > 0);
+	ATF_REQUIRE_EQ(0, retire(a, aid));
+	/* Retiring fences new binding, even inheritance... */
+	ATF_CHECK_EQ(-1, jail_make("rdom_ret2", JAIL_CREATE, a, 0));
+	ATF_CHECK_EQ(ENOENT, errno);
+	/* ...and new processes entering a bound jail... */
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(attach_child(&jid));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "attach to a retired binding did not fail with ENOENT (%#x)",
+	    status);
+	/* ...but the jail itself, and its binding, are left alone. */
+	ATF_CHECK_EQ(aid, jail_rdom_id(jid));
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(1, st.prisons);
+	ATF_CHECK_EQ(-1, jail_make("rdom_ret.child", JAIL_CREATE, -1, 0));
+	/* The domain outlives its descriptor while the jail is bound, and
+	 * is reclaimed after the jail's last free, never before. */
+	ATF_REQUIRE_EQ(0, close(a));
+	ATF_CHECK_EQ(base + 1, live());
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	ATF_CHECK_EQ(base, live());
+}
+
+/* A creation that fails after the binding releases it. */
+RDOM_TC(jail_create_failures);
+ATF_TC_BODY(jail_create_failures, tc)
+{
+	struct rdom_state st;
+	uint64_t aid;
+	char fdstr[16];
+	int rfd, a, i, jid;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	a = create_key(rfd, "jf_a", &aid);
+	ATF_REQUIRE(a >= 0);
+	snprintf(fdstr, sizeof(fdstr), "%d", a);
+	/*
+	 * Creations that fail: before the bind (a path that does not exist),
+	 * and at the bind itself, where the prison already exists in the
+	 * INVALID state (the domain is outside the parent's subtree).  Neither
+	 * may leave a count behind.
+	 */
+	for (i = 0; i < 20; i++) {
+		ATF_CHECK_EQ(-1, jail_setv(JAIL_CREATE, "name", "rdom_fail",
+		    "path", "/does/not/exist", "persist", NULL, "rdom_fd",
+		    fdstr, NULL));
+		ATF_CHECK_EQ(-1, jail_getid("rdom_fail"));
+	}
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(0, st.prisons);
+	jid = jail_make("rdom_ret", JAIL_CREATE, a, 2);
+	ATF_REQUIRE(jid > 0);
+	for (i = 0; i < 20; i++) {
+		ATF_CHECK_EQ(-1, jail_make("rdom_ret.x", JAIL_CREATE, rfd, 0)
+		    < 0 ? -1 : 0);
+		(void)jail_remove(jail_getid("rdom_ret.x"));
+	}
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	/* Create and remove, repeatedly: back to zero each time. */
+	for (i = 0; i < 20; i++) {
+		jid = jail_make("rdom_fail", JAIL_CREATE, a, 0);
+		ATF_REQUIRE(jid > 0);
+		ATF_REQUIRE_EQ(0, jail_remove(jid));
+	}
+	ATF_REQUIRE_EQ(0, info(a, &st));
+	ATF_CHECK_EQ(0, st.prisons);
+}
+
+/* retire racing binding: each create either binds or sees ENOENT. */
+struct race_arg {
+	int	fd;
+	int	stop;
+	int	retired;	/* set after RDOM_RETIRE returned */
+	int	made, refused, violations, other;
+};
+
+static void *
+race_binder(void *p)
+{
+	struct race_arg *a = p;
+	int jid, after;
+
+	while (!__atomic_load_n(&a->stop, __ATOMIC_ACQUIRE)) {
+		after = __atomic_load_n(&a->retired, __ATOMIC_ACQUIRE);
+		jid = jail_make("rdom_race", JAIL_CREATE, a->fd, 0);
+		if (jid > 0) {
+			a->made++;
+			if (after)
+				a->violations++;
+			(void)jail_remove(jid);
+		} else if (errno == ENOENT)
+			a->refused++;
+		else
+			a->other++;
+	}
+	return (NULL);
+}
+
+RDOM_TC(retire_races_bind);
+ATF_TC_BODY(retire_races_bind, tc)
+{
+	struct rdom_state st;
+	struct race_arg a;
+	pthread_t th;
+	uint64_t id;
+	int rfd, fd, i;
+	u_int base;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	base = live();
+	for (i = 0; i < 20; i++) {
+		fd = create_key(rfd, "race", &id);
+		ATF_REQUIRE(fd >= 0);
+		memset(&a, 0, sizeof(a));
+		a.fd = fd;
+		ATF_REQUIRE_EQ(0, pthread_create(&th, NULL, race_binder, &a));
+		/* Let the binder run a while, then retire under it. */
+		usleep(5000);
+		ATF_REQUIRE_EQ(0, retire(fd, id));
+		__atomic_store_n(&a.retired, 1, __ATOMIC_RELEASE);
+		usleep(2000);
+		__atomic_store_n(&a.stop, 1, __ATOMIC_RELEASE);
+		ATF_REQUIRE_EQ(0, pthread_join(th, NULL));
+		ATF_CHECK_EQ_MSG(0, a.violations, "a jail bound after the "
+		    "retire had returned");
+		ATF_CHECK_EQ_MSG(0, a.other, "unexpected errno in the binder");
+		ATF_REQUIRE_EQ(0, info(fd, &st));
+		ATF_CHECK_EQ(0, st.prisons);
+		ATF_REQUIRE_EQ(0, close(fd));
+		ATF_CHECK_EQ(base, live());
+	}
+}
+
+/*
+ * There is no module: kern_rdom.c is in every kernel, so there is no unload
+ * and no stub to test.  This case pins that the root domain is as documented
+ * on a system that never used it.
+ */
+RDOM_TC(present_and_default);
+ATF_TC_BODY(present_and_default, tc)
+{
+	struct rdom_state st;
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	ATF_REQUIRE_EQ(0, info(rfd, &st));
+	ATF_CHECK_EQ(1, st.id);
+	ATF_CHECK_EQ(0, st.parent_id);
+	ATF_CHECK_EQ(0, st.depth);
+	ATF_CHECK_EQ(RDOM_STATE_ALIVE, st.state);
+}
+
+ATF_TP_ADD_TCS(tp)
+{
+
+	ATF_TP_ADD_TC(tp, present_and_default);
+	ATF_TP_ADD_TC(tp, identity_never_reused);
+	ATF_TP_ADD_TC(tp, stale_open);
+	ATF_TP_ADD_TC(tp, structure_checks);
+	ATF_TP_ADD_TC(tp, rights_observe_only);
+	ATF_TP_ADD_TC(tp, rights_each);
+	ATF_TP_ADD_TC(tp, rights_passed_observe);
+	ATF_TP_ADD_TC(tp, rights_passed_configure_unprivileged);
+	ATF_TP_ADD_TC(tp, capability_mode);
+	ATF_TP_ADD_TC(tp, exhaust_uid);
+	ATF_TP_ADD_TC(tp, exhaust_global);
+	ATF_TP_ADD_TC(tp, exhaust_depth);
+	ATF_TP_ADD_TC(tp, exhaust_unprivileged);
+	ATF_TP_ADD_TC(tp, exhaust_jailed);
+	ATF_TP_ADD_TC(tp, reclaim_counts);
+	ATF_TP_ADD_TC(tp, reclaim_alive_persists);
+	ATF_TP_ADD_TC(tp, policy_rejected);
+	ATF_TP_ADD_TC(tp, jail_bind_inherit_subtree);
+	ATF_TP_ADD_TC(tp, jail_bind_late);
+	ATF_TP_ADD_TC(tp, jail_bind_retired);
+	ATF_TP_ADD_TC(tp, jail_create_failures);
+	ATF_TP_ADD_TC(tp, retire_races_bind);
+	return (atf_no_error());
+}
