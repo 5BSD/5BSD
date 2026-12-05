@@ -1084,6 +1084,60 @@ ATF_TC_BODY(pddupfd_transfer_rules, tc)
 	close(sv[1]);
 }
 
+/*
+ * Issue 2026-12-05-filecaps-restrict-ioctl-intersection-heap-overflow: an
+ * entry whose ioctl list names one command 256 times, sent with a transfer
+ * ceiling of that one command.  filecaps_restrict sized the intersection
+ * by the shorter list (one slot) and wrote one slot per matching entry
+ * (256): a 2 KB overflow of an M_FILECAPS allocation on every send.  The
+ * receiver gets all 256 copies.  The sends are repeated and small
+ * M_FILECAPS allocations churned, so that an INVARIANTS kernel's trash
+ * check of the malloc zone meets the overwritten free items (the dev
+ * kernel panics, "memory modified after free"); the fixed kernel sizes
+ * the array by the entry's own list.
+ */
+#define	DUP_CMDS	256
+#define	DUP_ROUNDS	64
+ATF_TC_WITHOUT_HEAD(xfer_ioctls_duplicates_restrict);
+ATF_TC_BODY(xfer_ioctls_duplicates_restrict, tc)
+{
+	cap_ioctl_t cmds[DUP_CMDS], got[DUP_CMDS + 1], one;
+	cap_rights_t rights;
+	ssize_t n;
+	int fd, i, j, k, recvd, sv[2];
+
+	socketpair_stream(sv);
+	for (i = 0; i < DUP_CMDS; i++)
+		cmds[i] = FIONREAD;
+	one = FIONREAD;
+	cap_rights_init(&rights, CAP_READ, CAP_IOCTL);
+	for (k = 0; k < DUP_ROUNDS; k++) {
+		fd = open("/dev/null", O_RDONLY);
+		ATF_REQUIRE(fd >= 0);
+		ATF_REQUIRE(cap_rights_limit(fd, &rights) == 0);
+		ATF_REQUIRE(cap_ioctls_limit(fd, cmds, DUP_CMDS) == 0);
+		ATF_REQUIRE(cap_xfer_ioctls_limit(fd, &one, 1) == 0);
+		ATF_REQUIRE(sendfd(sv[0], fd) == 0);
+		ATF_REQUIRE(recvfd(sv[1], &recvd) == 0);
+		n = cap_ioctls_get(recvd, got, nitems(got));
+		ATF_REQUIRE_EQ_MSG(DUP_CMDS, n, "round %d: %zd commands", k,
+		    n);
+		for (j = 0; j < DUP_CMDS; j++)
+			ATF_REQUIRE(got[j] == FIONREAD);
+		close(recvd);
+		close(fd);
+		/* Small M_FILECAPS allocations from the same zone. */
+		for (j = 0; j < 64; j++) {
+			fd = open("/dev/null", O_RDONLY);
+			ATF_REQUIRE(fd >= 0);
+			ATF_REQUIRE(cap_ioctls_limit(fd, &one, 1) == 0);
+			close(fd);
+		}
+	}
+	close(sv[0]);
+	close(sv[1]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1110,6 +1164,7 @@ ATF_TP_ADD_TCS(tp)
 	/* capability mode */
 	ATF_TP_ADD_TC(tp, xfer_capmode);
 	ATF_TP_ADD_TC(tp, xfer_caps_attenuate_scm_rights);
+	ATF_TP_ADD_TC(tp, xfer_ioctls_duplicates_restrict);
 	ATF_TP_ADD_TC(tp, install_states_unchanged);
 	ATF_TP_ADD_TC(tp, pddupfd_transfer_rules);
 

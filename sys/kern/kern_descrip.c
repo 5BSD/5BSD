@@ -2147,11 +2147,20 @@ filecaps_restrict(struct filecaps *dst, const struct filecaps *limit)
 	ncmds = 0;
 	cmds = NULL;
 	if (dst->fc_nioctls != 0 && lnioctls != 0) {
-		cmds = mallocarray(MIN(dst->fc_nioctls, lnioctls),
-		    sizeof(cmds[0]), M_FILECAPS, M_WAITOK);
+		/*
+		 * One slot per entry of dst: a list may name a command more
+		 * than once (cap_ioctls_limit(2) accepts that), and every
+		 * copy that the limit allows is kept, so the intersection can
+		 * be longer than the limit's list.
+		 */
+		cmds = mallocarray(dst->fc_nioctls, sizeof(cmds[0]), M_FILECAPS,
+		    M_WAITOK);
 		for (i = 0; i < dst->fc_nioctls; i++) {
 			for (j = 0; j < lnioctls; j++) {
 				if (dst->fc_ioctls[i] == limit->fc_ioctls[j]) {
+					KASSERT(ncmds < dst->fc_nioctls,
+					    ("%s: %d commands kept of %d", __func__,
+					    ncmds, dst->fc_nioctls));
 					cmds[ncmds++] = dst->fc_ioctls[i];
 					break;
 				}
