@@ -13008,6 +13008,945 @@ mdb_mutex_failed(MDB_env *env, mdb_mutexref_t mutex, int rc)
 }
 #endif	/* MDB_ROBUST_SUPPORTED */
 
+#ifndef _WIN32
+/* 5BSD local: the pread verifier and reader (L0-3).
+ *
+ * #mdb_env_verify_fd() and #mdb_env_read_fd() read a data file with
+ * pread(2) into private buffers and check each structure before they use
+ * it.  They are written with the page, node, meta and IDL definitions
+ * above, so a change of the on-disk format breaks their build or their
+ * tests instead of silently their correctness.  They never map the file,
+ * never touch the lock file, and write nothing.
+ */
+
+	/** Smallest page size, as #mdb_env_set_pagesize() accepts */
+#define MDB_VFY_MIN_PAGESIZE	256
+	/** Deepest nesting of trees: main, named, sorted-duplicate */
+#define MDB_VFY_NEST	3
+	/** Page buffers: one per tree level, over every nesting */
+#define MDB_VFY_LEVELS	(MDB_VFY_NEST * CURSOR_STACK)
+
+	/** Kinds of tree #mdb_vwalk() checks */
+enum { MDB_VT_FREE, MDB_VT_MAIN, MDB_VT_NAMED, MDB_VT_DUP };
+
+	/** One database tree being checked */
+typedef struct MDB_vtree {
+	int		vt_kind;	/**< MDB_VT_* */
+	unsigned int	vt_flags;	/**< md_flags of its #MDB_db */
+	MDB_cmp_func	*vt_cmp;	/**< key order */
+	MDB_cmp_func	*vt_dcmp;	/**< #MDB_DUPSORT: duplicate order */
+	size_t		vt_isize;	/**< integer key size, once seen */
+	size_t		vt_disize;	/**< integer duplicate size, once seen */
+	unsigned int	vt_depth;	/**< md_depth */
+	unsigned int	vt_level;	/**< page buffer of its root */
+	unsigned int	vt_pad;		/**< #MDB_VT_DUP with #MDB_DUPFIXED: item size */
+	pgno_t		vt_branch, vt_leaf, vt_overflow;	/**< pages found */
+	mdb_size_t	vt_entries;	/**< items found */
+} MDB_vtree;
+
+	/** State of one #mdb_env_verify_fd() or #mdb_env_read_fd() call */
+typedef struct MDB_vfy {
+	HANDLE		v_fd;
+	MDB_env		v_env;		/**< me_psize only, for #OVPAGES() */
+	unsigned int	v_psize;
+	unsigned int	v_maxkey;	/**< the largest key a node holds */
+	pgno_t		v_last;		/**< the snapshot's last page */
+	pgno_t		v_filepgs;	/**< whole pages in the file */
+	MDB_meta	v_meta;		/**< the chosen meta */
+	unsigned char	*v_seen;	/**< pages reached, or NULL: do not mark */
+	MDB_page	*v_buf[MDB_VFY_LEVELS];
+	char		*v_ov;		/**< an overflow run */
+	size_t		v_ovsize;
+	pgno_t		v_tree;		/**< pages reached from the roots */
+	pgno_t		v_free;		/**< pages in the freelist */
+	MDB_verify_report *v_rep;
+} MDB_vfy;
+
+/** Record the first failure, return #MDB_CORRUPTED */
+static int ESECT
+mdb_vfail(MDB_vfy *v, int reason, pgno_t pgno, int err)
+{
+	if (v->v_rep->mvr_reason == MDB_VERIFY_OK) {
+		v->v_rep->mvr_reason = reason;
+		v->v_rep->mvr_pgno = pgno;
+		v->v_rep->mvr_errno = err;
+	}
+	return MDB_CORRUPTED;
+}
+
+/** pread(2) all of \b len bytes at \b off, on behalf of page \b pgno */
+static int ESECT
+mdb_vpread(MDB_vfy *v, void *buf, size_t len, MDB_OFF_T off, pgno_t pgno)
+{
+	char *p = buf;
+	ssize_t n;
+
+	while (len > 0) {
+		n = pread(v->v_fd, p, len, off);
+		if (n < 0) {
+			if (ErrCode() == EINTR)
+				continue;
+			return mdb_vfail(v, MDB_VERIFY_IO, pgno, ErrCode());
+		}
+		if (n == 0)
+			return mdb_vfail(v, MDB_VERIFY_SHORT, pgno, 0);
+		p += n;
+		len -= n;
+		off += n;
+	}
+	return MDB_SUCCESS;
+}
+
+/** Read and check both meta pages, and choose one (\b which) */
+static int ESECT
+mdb_vmeta(MDB_vfy *v, unsigned int psize, unsigned int which)
+{
+	MDB_metabuf mb[NUM_METAS];
+	MDB_meta *m;
+	struct stat st;
+	unsigned short tail;
+	unsigned int i, slot, ps = 0;
+	int rc;
+
+	if (fstat(v->v_fd, &st) != 0)
+		return mdb_vfail(v, MDB_VERIFY_IO, P_INVALID, ErrCode());
+	for (i = 0; i < NUM_METAS; i++) {
+		rc = mdb_vpread(v, &mb[i], sizeof(mb[i]), (MDB_OFF_T)i * ps, i);
+		if (rc)
+			return rc;
+		m = METADATA(&mb[i].mb_page);
+		if (!F_ISSET(mb[i].mb_page.mp_flags, P_META) ||
+			mb[i].mb_page.mp_pgno != i || m->mm_magic != MDB_MAGIC)
+			return mdb_vfail(v, MDB_VERIFY_META, i, 0);
+		if (m->mm_version != MDB_DATA_VERSION)
+			return MDB_VERSION_MISMATCH;
+		if (i == 0) {
+			ps = m->mm_psize;
+			if (ps < MDB_VFY_MIN_PAGESIZE || ps > MAX_PAGESIZE || (ps & (ps-1)) ||
+				(psize && psize != ps))
+				return mdb_vfail(v, MDB_VERIFY_META, i, 0);
+		} else if (m->mm_psize != ps) {
+			return mdb_vfail(v, MDB_VERIFY_META, i, 0);
+		}
+		if (m->mm_last_pg < NUM_METAS-1 ||
+			m->mm_last_pg >= MDB_SIZE_MAX / ps)
+			return mdb_vfail(v, MDB_VERIFY_META, i, 0);
+		/* Pages of an encrypted or checksummed environment cannot be
+		 * read as plain pages: #mdb_env_init_meta() records the checksum
+		 * size in the tail of page 0.
+		 */
+		if (m->mm_flags & MDB_ENCRYPT)
+			return MDB_INCOMPATIBLE;
+	}
+	rc = mdb_vpread(v, &tail, sizeof(tail), ps - sizeof(tail), 0);
+	if (rc)
+		return rc;
+	if (tail)
+		return MDB_INCOMPATIBLE;
+
+	/* As #mdb_env_pick_meta() */
+	slot = (((MDB_meta *)METADATA(&mb[0].mb_page))->mm_txnid <
+		((MDB_meta *)METADATA(&mb[1].mb_page))->mm_txnid) ^
+		(which == MDB_VERIFY_META_PREV);
+	v->v_meta = *(MDB_meta *)METADATA(&mb[slot].mb_page);
+	v->v_psize = ps;
+	v->v_env.me_psize = ps;
+	v->v_last = v->v_meta.mm_last_pg;
+	v->v_filepgs = st.st_size / ps;
+	/* As #mdb_env_open2() */
+	v->v_maxkey = (((ps - PAGEHDRSZ) / MDB_MINKEYS) & -2) - sizeof(indx_t)
+		- (NODESIZE + sizeof(MDB_db));
+	/* A snapshot never ends beyond its map */
+	if (v->v_last >= v->v_meta.mm_mapsize / ps)
+		return mdb_vfail(v, MDB_VERIFY_META, slot, 0);
+	v->v_rep->mvr_meta = slot;
+	v->v_rep->mvr_txnid = v->v_meta.mm_txnid;
+	v->v_rep->mvr_last_pgno = v->v_last;
+	return MDB_SUCCESS;
+}
+
+/** Check a database record: its flags are within \b allowed, and its
+ *	root, depth and counts agree.  FREE_DBI's flags are the environment's.
+ */
+static int ESECT
+mdb_vdb(MDB_vfy *v, const MDB_db *db, unsigned int allowed, int reason,
+	pgno_t where)
+{
+	if (db->md_flags & ~allowed)
+		return mdb_vfail(v, reason, where, 0);
+	if (db->md_root == P_INVALID) {
+		if (db->md_depth || db->md_branch_pages || db->md_leaf_pages ||
+			db->md_overflow_pages || db->md_entries)
+			return mdb_vfail(v, reason, where, 0);
+	} else if (db->md_root < NUM_METAS || db->md_root > v->v_last ||
+		!db->md_depth || db->md_depth > CURSOR_STACK) {
+		return mdb_vfail(v, reason, where, 0);
+	}
+	return MDB_SUCCESS;
+}
+
+/** Mark pages [pgno, pgno+n) reached; each must lie in the snapshot */
+static int ESECT
+mdb_vmark(MDB_vfy *v, pgno_t pgno, pgno_t n, int reason)
+{
+	pgno_t p;
+
+	if (pgno < NUM_METAS || pgno > v->v_last || n > v->v_last - pgno + 1)
+		return mdb_vfail(v, reason, pgno, 0);
+	if (!v->v_seen)
+		return MDB_SUCCESS;
+	for (p = pgno; p < pgno + n; p++) {
+		unsigned char bit = 1U << (p % CHAR_BIT);
+		if (v->v_seen[p / CHAR_BIT] & bit)
+			return mdb_vfail(v, MDB_VERIFY_TWICE, p, 0);
+		v->v_seen[p / CHAR_BIT] |= bit;
+	}
+	return MDB_SUCCESS;
+}
+
+/** Check the free-space bounds of page or sub-page \b p of \b size bytes */
+static int ESECT
+mdb_vbounds(const MDB_page *p, size_t size)
+{
+	return MP_LOWER(p) <= MP_UPPER(p) && PAGEBASE + MP_UPPER(p) <= size &&
+		NUMKEYS(p) > 0;
+}
+
+/** Node \b i of \b p (a page or sub-page of \b size bytes), with its
+ *	header and key inside \b p, or NULL
+ */
+static MDB_node * ESECT
+mdb_vnode(MDB_page *p, size_t size, unsigned int i)
+{
+	unsigned int off = MP_PTRS(p)[i];
+	MDB_node *node;
+
+	if ((off & 1) || off < MP_UPPER(p) || PAGEBASE + off + NODESIZE > size)
+		return NULL;
+	node = NODEPTR(p, i);
+	if (PAGEBASE + off + NODESIZE + NODEKSZ(node) > size)
+		return NULL;
+	return node;
+}
+
+/** Mark page \b pgno reached, read it into buffer \b level, and check
+ *	its header
+ */
+static int ESECT
+mdb_vpage(MDB_vfy *v, pgno_t pgno, unsigned int level, MDB_page **mpp)
+{
+	MDB_page *mp;
+	int rc;
+
+	if ((rc = mdb_vmark(v, pgno, 1, MDB_VERIFY_PGNO)) != 0)
+		return rc;
+	if (pgno >= v->v_filepgs)
+		return mdb_vfail(v, MDB_VERIFY_SHORT, pgno, 0);
+	if ((mp = v->v_buf[level]) == NULL) {
+		if ((mp = malloc(v->v_psize)) == NULL)
+			return ENOMEM;
+		v->v_buf[level] = mp;
+	}
+	rc = mdb_vpread(v, mp, v->v_psize, (MDB_OFF_T)pgno * v->v_psize, pgno);
+	if (rc)
+		return rc;
+	if (mp->mp_pgno != pgno || !mdb_vbounds(mp, v->v_psize))
+		return mdb_vfail(v, MDB_VERIFY_PAGE, pgno, 0);
+	if (mp->mp_txnid > v->v_meta.mm_txnid)
+		return mdb_vfail(v, MDB_VERIFY_TXNID, pgno, 0);
+	v->v_tree++;
+	*mpp = mp;
+	return MDB_SUCCESS;
+}
+
+/** Check an overflow run, and read it whole into v_ov.
+ *	@param[in] node the #F_BIGDATA node, on leaf page \b leaf
+ *	@param[out] data the data, or NULL if not wanted
+ */
+static int ESECT
+mdb_vover(MDB_vfy *v, MDB_vtree *t, MDB_node *node, pgno_t leaf, char **data)
+{
+	MDB_env *env = &v->v_env;
+	MDB_ovpage ovp;
+	MDB_page *omp;
+	size_t len;
+	int rc;
+
+	memcpy(&ovp, NODEDATA(node), sizeof(ovp));
+	if (ovp.op_pages < OVPAGES(env, NODEDSZ(node)) || ovp.op_txnid > v->v_meta.mm_txnid)
+		return mdb_vfail(v, MDB_VERIFY_OVERFLOW, leaf, 0);
+	if ((rc = mdb_vmark(v, ovp.op_pgno, ovp.op_pages, MDB_VERIFY_OVERFLOW)) != 0)
+		return rc;
+	if (ovp.op_pgno + ovp.op_pages > v->v_filepgs)
+		return mdb_vfail(v, MDB_VERIFY_SHORT, ovp.op_pgno, 0);
+	if (ovp.op_pages > SIZE_MAX / v->v_psize)
+		return ENOMEM;
+	len = ovp.op_pages * v->v_psize;
+	if (len > v->v_ovsize) {
+		char *p = realloc(v->v_ov, len);
+		if (!p)
+			return ENOMEM;
+		v->v_ov = p;
+		v->v_ovsize = len;
+	}
+	rc = mdb_vpread(v, v->v_ov, len, (MDB_OFF_T)ovp.op_pgno * v->v_psize, ovp.op_pgno);
+	if (rc)
+		return rc;
+	omp = (MDB_page *)v->v_ov;
+	if (omp->mp_pgno != ovp.op_pgno || omp->mp_flags != P_OVERFLOW ||
+		omp->mp_pages != ovp.op_pages || omp->mp_txnid > v->v_meta.mm_txnid)
+		return mdb_vfail(v, MDB_VERIFY_OVERFLOW, ovp.op_pgno, 0);
+	t->vt_overflow += ovp.op_pages;
+	v->v_tree += ovp.op_pages;
+	if (data)
+		*data = METADATA(omp);
+	return MDB_SUCCESS;
+}
+
+/** Check a freelist record: an IDL in descending order */
+static int ESECT
+mdb_vidl(MDB_vfy *v, const char *data, size_t size, pgno_t leaf)
+{
+	MDB_ID n, i, id, prev = 0;
+	int rc;
+
+	if (size < sizeof(MDB_ID) || size % sizeof(MDB_ID))
+		return mdb_vfail(v, MDB_VERIFY_FREELIST, leaf, 0);
+	memcpy(&n, data, sizeof(n));
+	if (n > size / sizeof(MDB_ID) - 1)
+		return mdb_vfail(v, MDB_VERIFY_FREELIST, leaf, 0);
+	for (i = 1; i <= n; i++) {
+		memcpy(&id, data + i * sizeof(MDB_ID), sizeof(id));
+		if (i > 1 && id >= prev)
+			return mdb_vfail(v, MDB_VERIFY_FREELIST, leaf, 0);
+		if ((rc = mdb_vmark(v, id, 1, MDB_VERIFY_FREELIST)) != 0)
+			return rc;
+		prev = id;
+	}
+	v->v_free += n;
+	return MDB_SUCCESS;
+}
+
+/** Check \b key for size, and order against \b prev and [\b lo, \b hi).
+ *	@param[in] isize the tree's integer key size, or NULL for other keys
+ */
+static int ESECT
+mdb_vkey(MDB_vfy *v, MDB_cmp_func *cmp, size_t *isize, const MDB_val *key,
+	const MDB_val *prev, const MDB_val *lo, const MDB_val *hi, pgno_t pgno)
+{
+	if (isize) {
+		/* #mdb_cmp_cint() compares items of one size */
+		if (key->mv_size != sizeof(unsigned int) &&
+			key->mv_size != sizeof(mdb_size_t))
+			return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+		if (!*isize)
+			*isize = key->mv_size;
+		else if (*isize != key->mv_size)
+			return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+	}
+	if ((prev && cmp(prev, key) >= 0) || (lo && cmp(lo, key) > 0) ||
+		(hi && cmp(key, hi) >= 0))
+		return mdb_vfail(v, MDB_VERIFY_KEYORDER, pgno, 0);
+	return MDB_SUCCESS;
+}
+
+/** Comparison for keys (\b dup = 0) or duplicates (\b dup = 1) of a
+ *	database with flags \b f, as #mdb_default_cmp() selects it.
+ *	Integers are compared as #mdb_cmp_cint() does, which needs only the
+ *	2-byte alignment nodes guarantee.
+ */
+static MDB_cmp_func * ESECT
+mdb_vcmp(unsigned int f, int dup)
+{
+	if (dup)
+		return (f & MDB_INTEGERDUP) ? mdb_cmp_cint :
+			(f & MDB_REVERSEDUP) ? mdb_cmp_memnr : mdb_cmp_memn;
+	return (f & MDB_REVERSEKEY) ? mdb_cmp_memnr :
+		(f & MDB_INTEGERKEY) ? mdb_cmp_cint : mdb_cmp_memn;
+}
+
+/** Check a sorted-duplicate sub-page \b fp of \b size bytes in the node of
+ *	a #MDB_DUPSORT tree \b t, on leaf page \b leaf.  It is only 2-byte
+ *	aligned, so it is read with the MP_*() macros.
+ */
+static int ESECT
+mdb_vsubp(MDB_vfy *v, MDB_vtree *t, MDB_page *fp, size_t size, pgno_t leaf,
+	mdb_size_t *count)
+{
+	size_t *isize = (t->vt_flags & MDB_INTEGERDUP) ? &t->vt_disize : NULL;
+	MDB_val key, prev, *pk = NULL;
+	unsigned int i, n;
+	int rc;
+
+	if (size < PAGEHDRSZ || !mdb_vbounds(fp, size))
+		return mdb_vfail(v, MDB_VERIFY_NODE, leaf, 0);
+	n = NUMKEYS(fp);
+	if (MP_FLAGS(fp) == (P_LEAF|P_LEAF2|P_SUBP) && (t->vt_flags & MDB_DUPFIXED)) {
+		key.mv_size = MP_PAD(fp);
+		if (!key.mv_size || PAGEHDRSZ + (size_t)n * key.mv_size > size)
+			return mdb_vfail(v, MDB_VERIFY_NODE, leaf, 0);
+		for (i = 0; i < n; i++) {
+			key.mv_data = LEAF2KEY(fp, i, key.mv_size);
+			rc = mdb_vkey(v, t->vt_dcmp, isize, &key, pk, NULL, NULL, leaf);
+			if (rc)
+				return rc;
+			prev = key;
+			pk = &prev;
+		}
+	} else if (MP_FLAGS(fp) == (P_LEAF|P_SUBP)) {
+		for (i = 0; i < n; i++) {
+			MDB_node *node = mdb_vnode(fp, size, i);
+			if (!node || node->mn_flags || NODEDSZ(node) ||
+				NODEKSZ(node) > v->v_maxkey)
+				return mdb_vfail(v, MDB_VERIFY_NODE, leaf, 0);
+			MDB_GET_KEY2(node, key);
+			rc = mdb_vkey(v, t->vt_dcmp, isize, &key, pk, NULL, NULL, leaf);
+			if (rc)
+				return rc;
+			prev = key;
+			pk = &prev;
+		}
+	} else {
+		return mdb_vfail(v, MDB_VERIFY_NODE, leaf, 0);
+	}
+	*count = n;
+	return MDB_SUCCESS;
+}
+
+static int mdb_vtree(MDB_vfy *v, MDB_vtree *t, const MDB_db *db);
+
+/** Check the data of leaf node \b node of tree \b t, on page \b mp */
+static int ESECT
+mdb_vleaf(MDB_vfy *v, MDB_vtree *t, MDB_page *mp, MDB_node *node,
+	unsigned int level)
+{
+	unsigned int f = node->mn_flags;
+	size_t dsize = NODEDSZ(node);
+	size_t doff = (char *)NODEDATA(node) - (char *)mp;
+	size_t room;
+	int dupsort = (t->vt_flags & MDB_DUPSORT) != 0;
+	MDB_vtree sub;
+	MDB_db db;
+	char *data;
+	int rc;
+
+	/* #mdb_vnode() checked the key; its even padding may not fit */
+	if (doff > v->v_psize)
+		return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+	room = v->v_psize - doff;
+	switch (t->vt_kind) {
+	case MDB_VT_FREE: {
+		txnid_t id;
+		memcpy(&id, NODEKEY(node), sizeof(id));
+		if (id > v->v_meta.mm_txnid)
+			return mdb_vfail(v, MDB_VERIFY_TXNID, mp->mp_pgno, 0);
+		if (f == F_BIGDATA) {
+			if (room < sizeof(MDB_ovpage))
+				return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+			if ((rc = mdb_vover(v, t, node, mp->mp_pgno, &data)) != 0)
+				return rc;
+		} else if (f == 0 && dsize <= room) {
+			data = NODEDATA(node);
+		} else {
+			return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+		}
+		t->vt_entries++;
+		return mdb_vidl(v, data, dsize, mp->mp_pgno);
+	}
+	case MDB_VT_DUP:
+		if (f || dsize)
+			return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+		t->vt_entries++;
+		return MDB_SUCCESS;
+	}
+
+	switch (f) {
+	case 0:
+		if (dsize > room)
+			return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+		if (dupsort) {
+			/* A single duplicate is stored as plain data */
+			MDB_val d;
+			d.mv_size = dsize;
+			d.mv_data = NODEDATA(node);
+			if (dsize > v->v_maxkey)
+				return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+			rc = mdb_vkey(v, t->vt_dcmp,
+				(t->vt_flags & MDB_INTEGERDUP) ? &t->vt_disize : NULL,
+				&d, NULL, NULL, NULL, mp->mp_pgno);
+			if (rc)
+				return rc;
+		}
+		t->vt_entries++;
+		return MDB_SUCCESS;
+	case F_BIGDATA:
+		if (dupsort || room < sizeof(MDB_ovpage))
+			return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+		if ((rc = mdb_vover(v, t, node, mp->mp_pgno, NULL)) != 0)
+			return rc;
+		t->vt_entries++;
+		return MDB_SUCCESS;
+	case F_DUPDATA: {
+		mdb_size_t n;
+		if (!dupsort || dsize > room)
+			return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+		rc = mdb_vsubp(v, t, NODEDATA(node), dsize, mp->mp_pgno, &n);
+		if (rc)
+			return rc;
+		t->vt_entries += n;
+		return MDB_SUCCESS;
+	}
+	case F_SUBDATA:
+	case F_SUBDATA|F_DUPDATA:
+		break;
+	default:
+		return mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+	}
+
+	/* A named database in the main one, or a sorted-duplicate tree */
+	if (dsize != sizeof(MDB_db) || dsize > room ||
+		(f == F_SUBDATA) != (t->vt_kind == MDB_VT_MAIN && !dupsort) ||
+		(f == (F_SUBDATA|F_DUPDATA)) != dupsort)
+		return mdb_vfail(v, MDB_VERIFY_SUBDB, mp->mp_pgno, 0);
+	memcpy(&db, NODEDATA(node), sizeof(db));
+	memset(&sub, 0, sizeof(sub));
+	sub.vt_level = level + 1;
+	sub.vt_flags = db.md_flags;
+	if (f == F_SUBDATA) {
+		rc = mdb_vdb(v, &db, PERSISTENT_FLAGS & VALID_FLAGS,
+			MDB_VERIFY_SUBDB, mp->mp_pgno);
+		sub.vt_kind = MDB_VT_NAMED;
+		sub.vt_cmp = mdb_vcmp(db.md_flags, 0);
+		sub.vt_dcmp = mdb_vcmp(db.md_flags, 1);
+		v->v_rep->mvr_named_dbs++;
+		v->v_rep->mvr_entries += db.md_entries;
+		t->vt_entries++;
+	} else {
+		/* As #_mdb_cursor_put() makes it from a sub-page */
+		rc = mdb_vdb(v, &db, MDB_DUPFIXED|MDB_INTEGERKEY,
+			MDB_VERIFY_SUBDB, mp->mp_pgno);
+		if (!rc && db.md_root == P_INVALID)
+			rc = mdb_vfail(v, MDB_VERIFY_SUBDB, mp->mp_pgno, 0);
+		sub.vt_kind = MDB_VT_DUP;
+		sub.vt_cmp = t->vt_dcmp;
+		sub.vt_pad = db.md_pad;
+		/* integer duplicates are this tree's integer keys */
+		if (t->vt_flags & MDB_INTEGERDUP)
+			sub.vt_flags |= MDB_INTEGERKEY;
+		t->vt_entries += db.md_entries;
+	}
+	if (rc)
+		return rc;
+	if ((rc = mdb_vtree(v, &sub, &db)) != 0)
+		return rc;
+	/* A sorted-duplicate tree's branch and leaf pages also count in
+	 * its owner's record (#mdb_subdb_adjust(), #_mdb_cursor_del()).
+	 */
+	if (sub.vt_kind == MDB_VT_DUP) {
+		t->vt_branch += sub.vt_branch;
+		t->vt_leaf += sub.vt_leaf;
+	}
+	return MDB_SUCCESS;
+}
+
+/** Check the subtree at \b pgno, at \b depth in tree \b t, whose keys must
+ *	lie in [\b lo, \b hi) (either bound may be NULL)
+ */
+static int ESECT
+mdb_vwalk(MDB_vfy *v, MDB_vtree *t, pgno_t pgno, unsigned int depth,
+	const MDB_val *lo, const MDB_val *hi)
+{
+	unsigned int level = t->vt_level + depth - 1;
+	size_t *isize = (t->vt_flags & MDB_INTEGERKEY) ? &t->vt_isize : NULL;
+	MDB_val key, prev, *pk = NULL;
+	unsigned int i, n;
+	MDB_page *mp;
+	MDB_node *node;
+	int rc;
+
+	if (depth > t->vt_depth || level >= MDB_VFY_LEVELS)
+		return mdb_vfail(v, MDB_VERIFY_DEPTH, pgno, 0);
+	if ((rc = mdb_vpage(v, pgno, level, &mp)) != 0)
+		return rc;
+	n = NUMKEYS(mp);
+
+	switch (mp->mp_flags) {
+	case P_BRANCH:
+		if (depth == t->vt_depth)
+			return mdb_vfail(v, MDB_VERIFY_DEPTH, pgno, 0);
+		t->vt_branch++;
+		/* The key of node 0 is not used: it stands for lo */
+		for (i = 0; i < n; i++) {
+			if (!(node = mdb_vnode(mp, v->v_psize, i)) ||
+				NODEKSZ(node) > v->v_maxkey)
+				return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+			if (i == 0)
+				continue;
+			MDB_GET_KEY2(node, key);
+			rc = mdb_vkey(v, t->vt_cmp, isize, &key, pk, lo, hi, pgno);
+			if (rc)
+				return rc;
+			prev = key;
+			pk = &prev;
+		}
+		for (i = 0; i < n; i++) {
+			MDB_val klo, khi;
+			node = NODEPTR(mp, i);
+			if (i > 0)
+				MDB_GET_KEY2(node, klo);
+			if (i + 1 < n)
+				MDB_GET_KEY2(NODEPTR(mp, i + 1), khi);
+			rc = mdb_vwalk(v, t, NODEPGNO(node), depth + 1,
+				i > 0 ? &klo : lo, i + 1 < n ? &khi : hi);
+			if (rc)
+				return rc;
+		}
+		return MDB_SUCCESS;
+
+	case P_LEAF:
+		if (depth != t->vt_depth)
+			return mdb_vfail(v, MDB_VERIFY_DEPTH, pgno, 0);
+		t->vt_leaf++;
+		for (i = 0; i < n; i++) {
+			if (!(node = mdb_vnode(mp, v->v_psize, i)))
+				return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+			if (t->vt_kind == MDB_VT_FREE ?
+				NODEKSZ(node) != sizeof(txnid_t) :
+				NODEKSZ(node) > v->v_maxkey)
+				return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+			MDB_GET_KEY2(node, key);
+			rc = mdb_vkey(v, t->vt_cmp, isize, &key, pk, lo, hi, pgno);
+			if (rc)
+				return rc;
+			if ((rc = mdb_vleaf(v, t, mp, node, level)) != 0)
+				return rc;
+			prev = key;
+			pk = &prev;
+		}
+		return MDB_SUCCESS;
+
+	case P_LEAF|P_LEAF2:
+		/* Only a #MDB_DUPFIXED sorted-duplicate tree has them */
+		if (t->vt_kind != MDB_VT_DUP || !(t->vt_flags & MDB_DUPFIXED) ||
+			mp->mp_pad != t->vt_pad || !t->vt_pad ||
+			PAGEHDRSZ + (size_t)n * t->vt_pad > v->v_psize)
+			return mdb_vfail(v, MDB_VERIFY_PAGE, pgno, 0);
+		if (depth != t->vt_depth)
+			return mdb_vfail(v, MDB_VERIFY_DEPTH, pgno, 0);
+		t->vt_leaf++;
+		key.mv_size = t->vt_pad;
+		for (i = 0; i < n; i++) {
+			key.mv_data = LEAF2KEY(mp, i, key.mv_size);
+			rc = mdb_vkey(v, t->vt_cmp, isize, &key, pk, lo, hi, pgno);
+			if (rc)
+				return rc;
+			prev = key;
+			pk = &prev;
+		}
+		t->vt_entries += n;
+		return MDB_SUCCESS;
+
+	default:
+		return mdb_vfail(v, MDB_VERIFY_PAGE, pgno, 0);
+	}
+}
+
+/** Check a whole tree against its database record \b db */
+static int ESECT
+mdb_vtree(MDB_vfy *v, MDB_vtree *t, const MDB_db *db)
+{
+	int rc;
+
+	if (db->md_root == P_INVALID)
+		return MDB_SUCCESS;
+	t->vt_depth = db->md_depth;
+	if ((rc = mdb_vwalk(v, t, db->md_root, 1, NULL, NULL)) != 0)
+		return rc;
+	if (t->vt_branch != db->md_branch_pages || t->vt_leaf != db->md_leaf_pages ||
+		t->vt_overflow != db->md_overflow_pages || t->vt_entries != db->md_entries)
+		return mdb_vfail(v, MDB_VERIFY_COUNT, db->md_root, 0);
+	return MDB_SUCCESS;
+}
+
+/** Set up the state of a call, and read the metas */
+static int ESECT
+mdb_vinit(MDB_vfy **vp, HANDLE fd, unsigned int psize, unsigned int which,
+	MDB_verify_report *rep)
+{
+	MDB_vfy *v;
+	int rc;
+
+	memset(rep, 0, sizeof(*rep));
+	rep->mvr_pgno = P_INVALID;
+	if ((v = calloc(1, sizeof(*v))) == NULL)
+		return ENOMEM;
+	v->v_fd = fd;
+	v->v_rep = rep;
+	*vp = v;
+	rc = mdb_vmeta(v, psize, which);
+	return rc;
+}
+
+static void ESECT
+mdb_vfree(MDB_vfy *v)
+{
+	unsigned int i;
+
+	if (!v)
+		return;
+	for (i = 0; i < MDB_VFY_LEVELS; i++)
+		free(v->v_buf[i]);
+	free(v->v_ov);
+	free(v->v_seen);
+	free(v);
+}
+
+int ESECT
+mdb_env_verify_fd(HANDLE datafd, unsigned int psize, unsigned int flags,
+	MDB_verify_report *report)
+{
+	MDB_verify_report rep;
+	MDB_vfy *v = NULL;
+	MDB_vtree t;
+	MDB_db *db;
+	int rc;
+
+	if (datafd < 0 ||
+		(flags != MDB_VERIFY_META_LATEST && flags != MDB_VERIFY_META_PREV))
+		return EINVAL;
+	if (!report)
+		report = &rep;
+	if ((rc = mdb_vinit(&v, datafd, psize, flags, report)) != 0)
+		goto done;
+	if ((v->v_seen = calloc(v->v_last / CHAR_BIT + 1, 1)) == NULL) {
+		rc = ENOMEM;
+		goto done;
+	}
+
+	/* The free database: its flags are the environment's */
+	db = &v->v_meta.mm_dbs[FREE_DBI];
+	if ((rc = mdb_vdb(v, db, db->md_flags, MDB_VERIFY_META, report->mvr_meta)) != 0)
+		goto done;
+	memset(&t, 0, sizeof(t));
+	t.vt_kind = MDB_VT_FREE;
+	t.vt_flags = MDB_INTEGERKEY;
+	t.vt_cmp = mdb_cmp_cint;
+	if ((rc = mdb_vtree(v, &t, db)) != 0)
+		goto done;
+
+	db = &v->v_meta.mm_dbs[MAIN_DBI];
+	if ((rc = mdb_vdb(v, db, PERSISTENT_FLAGS & VALID_FLAGS, MDB_VERIFY_META,
+		report->mvr_meta)) != 0)
+		goto done;
+	memset(&t, 0, sizeof(t));
+	t.vt_kind = MDB_VT_MAIN;
+	t.vt_flags = db->md_flags;
+	t.vt_cmp = mdb_vcmp(db->md_flags, 0);
+	t.vt_dcmp = mdb_vcmp(db->md_flags, 1);
+	report->mvr_entries += db->md_entries;
+	if ((rc = mdb_vtree(v, &t, db)) != 0)
+		goto done;
+
+	report->mvr_tree_pages = v->v_tree;
+	report->mvr_free_pages = v->v_free;
+	report->mvr_lost_pages = v->v_last + 1 - NUM_METAS - v->v_tree - v->v_free;
+
+done:
+	mdb_vfree(v);
+	return rc;
+}
+
+/** Find \b key in the tree of \b db, comparing with \b cmp.  On success
+ *	the leaf is in v_buf[0], and its node is checked as far as its key.
+ */
+static int ESECT
+mdb_vfind(MDB_vfy *v, const MDB_db *db, const MDB_val *key, MDB_node **nodep)
+{
+	MDB_cmp_func *cmp = mdb_vcmp(db->md_flags, 0);
+	int intkey = (db->md_flags & MDB_INTEGERKEY) != 0;
+	pgno_t pgno = db->md_root;
+	unsigned int depth, i, n;
+	MDB_node *node;
+	MDB_page *mp;
+	MDB_val k;
+	int rc;
+
+	if (pgno == P_INVALID)
+		return MDB_NOTFOUND;
+	if (intkey && key->mv_size != sizeof(unsigned int) &&
+		key->mv_size != sizeof(mdb_size_t))
+		return MDB_BAD_VALSIZE;
+	for (depth = 1;; depth++) {
+		if (depth > db->md_depth)
+			return mdb_vfail(v, MDB_VERIFY_DEPTH, pgno, 0);
+		if ((rc = mdb_vpage(v, pgno, 0, &mp)) != 0)
+			return rc;
+		n = NUMKEYS(mp);
+		if (mp->mp_flags == P_BRANCH && depth < db->md_depth) {
+			pgno_t child = P_INVALID;
+			/* The last node whose key is not above \b key */
+			for (i = 0; i < n; i++) {
+				if (!(node = mdb_vnode(mp, v->v_psize, i)))
+					return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+				if (i > 0) {
+					MDB_GET_KEY2(node, k);
+					if (intkey && k.mv_size != key->mv_size)
+						return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+					if (cmp(&k, key) > 0)
+						break;
+				}
+				child = NODEPGNO(node);
+			}
+			pgno = child;
+			continue;
+		}
+		if (mp->mp_flags != P_LEAF || depth != db->md_depth)
+			return mdb_vfail(v, MDB_VERIFY_PAGE, pgno, 0);
+		for (i = 0; i < n; i++) {
+			if (!(node = mdb_vnode(mp, v->v_psize, i)))
+				return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+			MDB_GET_KEY2(node, k);
+			if (intkey && k.mv_size != key->mv_size)
+				return mdb_vfail(v, MDB_VERIFY_NODE, pgno, 0);
+			if (cmp(&k, key) == 0) {
+				*nodep = node;
+				return MDB_SUCCESS;
+			}
+		}
+		return MDB_NOTFOUND;
+	}
+}
+
+int ESECT
+mdb_env_read_fd(HANDLE datafd, unsigned int psize, unsigned int meta,
+	const char *dbi_name, const void *key, size_t klen, void *buf,
+	size_t buflen, size_t *vlen)
+{
+	MDB_verify_report rep;
+	MDB_vfy *v = NULL;
+	MDB_node *node;
+	MDB_page *mp;
+	MDB_val k;
+	MDB_db db;
+	size_t dsize;
+	int rc;
+
+	if (datafd < 0 || (meta != MDB_VERIFY_META_LATEST &&
+		meta != MDB_VERIFY_META_PREV) || !key || !klen || !vlen ||
+		(!buf && buflen))
+		return EINVAL;
+	if ((rc = mdb_vinit(&v, datafd, psize, meta, &rep)) != 0)
+		goto done;
+	if (klen > v->v_maxkey) {
+		rc = MDB_BAD_VALSIZE;
+		goto done;
+	}
+	db = v->v_meta.mm_dbs[MAIN_DBI];
+	if ((rc = mdb_vdb(v, &db, PERSISTENT_FLAGS & VALID_FLAGS, MDB_VERIFY_META,
+		rep.mvr_meta)) != 0)
+		goto done;
+	if (dbi_name) {
+		/* As #mdb_dbi_open() */
+		if (db.md_flags & (MDB_DUPSORT|MDB_INTEGERKEY)) {
+			rc = MDB_NOTFOUND;
+			goto done;
+		}
+		k.mv_size = strlen(dbi_name) + 1;
+		k.mv_data = (void *)dbi_name;
+		if (k.mv_size > v->v_maxkey) {
+			rc = MDB_BAD_VALSIZE;
+			goto done;
+		}
+		if ((rc = mdb_vfind(v, &db, &k, &node)) != 0)
+			goto done;
+		mp = v->v_buf[0];
+		if ((node->mn_flags & (F_DUPDATA|F_SUBDATA)) != F_SUBDATA) {
+			rc = MDB_INCOMPATIBLE;
+			goto done;
+		}
+		if (NODEDSZ(node) != sizeof(MDB_db) || (char *)NODEDATA(node) +
+			sizeof(MDB_db) > (char *)mp + v->v_psize) {
+			rc = mdb_vfail(v, MDB_VERIFY_SUBDB, mp->mp_pgno, 0);
+			goto done;
+		}
+		memcpy(&db, NODEDATA(node), sizeof(db));
+		if ((rc = mdb_vdb(v, &db, PERSISTENT_FLAGS & VALID_FLAGS,
+			MDB_VERIFY_SUBDB, mp->mp_pgno)) != 0)
+			goto done;
+	}
+	if (db.md_flags & MDB_DUPSORT) {
+		rc = MDB_INCOMPATIBLE;
+		goto done;
+	}
+	k.mv_size = klen;
+	k.mv_data = (void *)key;
+	if ((rc = mdb_vfind(v, &db, &k, &node)) != 0)
+		goto done;
+	mp = v->v_buf[0];
+	if (node->mn_flags & (F_SUBDATA|F_DUPDATA)) {
+		rc = MDB_INCOMPATIBLE;
+		goto done;
+	}
+	dsize = NODEDSZ(node);
+	*vlen = dsize;
+	if (dsize > buflen) {
+		rc = ERANGE;
+		goto done;
+	}
+	if (node->mn_flags == 0) {
+		if ((char *)NODEDATA(node) + dsize > (char *)mp + v->v_psize) {
+			rc = mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+			goto done;
+		}
+		memcpy(buf, NODEDATA(node), dsize);
+	} else if (node->mn_flags == F_BIGDATA &&
+		(char *)NODEDATA(node) + sizeof(MDB_ovpage) <= (char *)mp + v->v_psize) {
+		MDB_env *env = &v->v_env;
+		MDB_page_header oh;
+		MDB_ovpage ovp;
+
+		memcpy(&ovp, NODEDATA(node), sizeof(ovp));
+		if (ovp.op_pages < OVPAGES(env, dsize) || ovp.op_txnid > v->v_meta.mm_txnid ||
+			ovp.op_pgno < NUM_METAS || ovp.op_pgno > v->v_last ||
+			ovp.op_pages > v->v_last - ovp.op_pgno + 1) {
+			rc = mdb_vfail(v, MDB_VERIFY_OVERFLOW, mp->mp_pgno, 0);
+			goto done;
+		}
+		if (ovp.op_pgno + ovp.op_pages > v->v_filepgs) {
+			rc = mdb_vfail(v, MDB_VERIFY_SHORT, ovp.op_pgno, 0);
+			goto done;
+		}
+		rc = mdb_vpread(v, &oh, sizeof(oh),
+			(MDB_OFF_T)ovp.op_pgno * v->v_psize, ovp.op_pgno);
+		if (rc)
+			goto done;
+		if (oh.mh_p.p_pgno != ovp.op_pgno || oh.mh_flags != P_OVERFLOW ||
+			oh.mh_pb.pb_pages != ovp.op_pages || oh.mh_txnid > v->v_meta.mm_txnid) {
+			rc = mdb_vfail(v, MDB_VERIFY_OVERFLOW, ovp.op_pgno, 0);
+			goto done;
+		}
+		rc = mdb_vpread(v, buf, dsize,
+			(MDB_OFF_T)ovp.op_pgno * v->v_psize + PAGEHDRSZ, ovp.op_pgno);
+	} else {
+		rc = mdb_vfail(v, MDB_VERIFY_NODE, mp->mp_pgno, 0);
+	}
+
+done:
+	/* A read error is the caller's errno, not a damaged page */
+	if (rc == MDB_CORRUPTED && rep.mvr_reason == MDB_VERIFY_IO)
+		rc = rep.mvr_errno;
+	mdb_vfree(v);
+	return rc;
+}
+
+size_t ESECT
+mdb_env_node_overhead(void)
+{
+	/* The node header and its slot in the page's mp_ptrs[] */
+	return NODESIZE + sizeof(indx_t);
+}
+#endif /* !_WIN32 */
+
 #if defined(_WIN32)
 /** Convert \b src to new wchar_t[] string with room for \b xtra extra chars */
 static int ESECT

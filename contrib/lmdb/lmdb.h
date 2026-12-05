@@ -788,6 +788,144 @@ int  mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode
 	 */
 int  mdb_env_openfd(MDB_env *env, mdb_filehandle_t datafd, mdb_filehandle_t lockfd,
 	unsigned int flags);
+
+/* 5BSD local: the pread verifier and reader (L0-3). */
+/**	@defgroup mdb_verify	Verify and read without mapping
+ *
+ *	#mdb_env_verify_fd() and #mdb_env_read_fd() inspect a data file
+ *	("data.mdb") with pread(2) on a descriptor the caller passes.  They
+ *	never map the file, never open or touch the lock file, take no reader
+ *	slot and no mutex, and write nothing.  A damaged page, or a read error
+ *	such as a checksum error reported by the file system, is returned as
+ *	an error, never delivered as a signal.  Run them while no writer is
+ *	active: they see the snapshot the chosen meta page names, and a
+ *	commit racing the call can reuse its pages.
+ *	@{
+ */
+	/** Use the newer meta page's snapshot, which a normal open uses. */
+#define MDB_VERIFY_META_LATEST	0x01
+	/** Use the older meta page's snapshot, which an open with
+	 *	#MDB_PREVSNAPSHOT uses. */
+#define MDB_VERIFY_META_PREV	0x02
+
+/**	@defgroup mdb_verify_reason	Verify failure reasons
+ *	Values of #MDB_verify_report.%mvr_reason.
+ *	@{
+ */
+#define MDB_VERIFY_OK		0	/**< no failure */
+#define MDB_VERIFY_IO		1	/**< pread(2) failed; mvr_errno holds the error */
+#define MDB_VERIFY_SHORT	2	/**< the file ends before a page in use */
+#define MDB_VERIFY_META		3	/**< a meta page is not valid */
+#define MDB_VERIFY_PGNO		4	/**< a page number lies outside the snapshot */
+#define MDB_VERIFY_PAGE		5	/**< a page header is wrong: number, type or bounds */
+#define MDB_VERIFY_NODE		6	/**< a node lies outside its page, or has bad flags or sizes */
+#define MDB_VERIFY_KEYORDER	7	/**< keys out of order, or outside their parent's range */
+#define MDB_VERIFY_OVERFLOW	8	/**< an overflow run is wrong */
+#define MDB_VERIFY_TWICE	9	/**< a page is reached twice, or is both free and in use */
+#define MDB_VERIFY_FREELIST	10	/**< a freelist record is malformed */
+#define MDB_VERIFY_DEPTH	11	/**< a leaf is not at the recorded depth */
+#define MDB_VERIFY_COUNT	12	/**< page or entry counts differ from the database record */
+#define MDB_VERIFY_TXNID	13	/**< a page or freelist record is newer than the snapshot */
+#define MDB_VERIFY_SUBDB	14	/**< a named or sorted-duplicate database record is malformed */
+/** @} */
+
+	/** @brief What #mdb_env_verify_fd() found. */
+typedef struct MDB_verify_report {
+	int		mvr_reason;	/**< @ref mdb_verify_reason */
+	int		mvr_errno;	/**< the errno of #MDB_VERIFY_IO, else 0 */
+	mdb_size_t	mvr_pgno;	/**< page where the failure was found, or (mdb_size_t)-1 */
+	unsigned int	mvr_meta;	/**< the meta page checked: 0 or 1 */
+	mdb_size_t	mvr_txnid;	/**< the snapshot's transaction ID */
+	mdb_size_t	mvr_last_pgno;	/**< the snapshot's last page */
+	mdb_size_t	mvr_tree_pages;	/**< pages reached from the database roots */
+	mdb_size_t	mvr_free_pages;	/**< pages listed in the freelist */
+	mdb_size_t	mvr_lost_pages;	/**< pages neither in use nor free (a leak, not a failure) */
+	mdb_size_t	mvr_entries;	/**< data items in the main and named databases */
+	unsigned int	mvr_named_dbs;	/**< named databases checked */
+} MDB_verify_report;
+
+	/** @brief Verify one snapshot of a data file, reading it with pread(2).
+	 *
+	 * Both meta pages must be valid.  The databases of the chosen one are
+	 * walked from their roots: the free database, the main database,
+	 * every named database and every sorted-duplicate database.  Checked:
+	 * <ul>
+	 *	<li>both meta pages: stamp, version, page size and roots;
+	 *	<li>every page number lies inside the snapshot and, for pages in
+	 *		use, inside the file;
+	 *	<li>page headers: number, type, and free-space bounds;
+	 *	<li>nodes: inside their page, flags, key and data sizes;
+	 *	<li>key order within each page and against the parent's
+	 *		separators, by the comparison the database flags select (a
+	 *		comparison set with #mdb_set_compare() or #mdb_set_dupsort()
+	 *		is not recorded in the file, so such a database fails);
+	 *	<li>overflow runs: header, length and bounds;
+	 *	<li>no page is reached twice, and no freelist page is in use;
+	 *	<li>freelist records: length, order and page numbers;
+	 *	<li>every leaf at the recorded depth, and the recorded page and
+	 *		entry counts;
+	 *	<li>no page or freelist record is newer than the snapshot.
+	 * </ul>
+	 * Every page in use, overflow pages included, is read in full, so a
+	 * read error anywhere in the snapshot is found.
+	 * @param[in] datafd A descriptor of the data file, open for reading.
+	 * It is used with pread(2) only, and is not closed.
+	 * @param[in] psize The page size, or 0 to take it from the first meta
+	 * page.  A nonzero size must match both meta pages.
+	 * @param[in] flags Exactly one of #MDB_VERIFY_META_LATEST and
+	 * #MDB_VERIFY_META_PREV.
+	 * @param[out] report Filled in on every return but EINVAL; may be NULL.
+	 * @return 0 if the snapshot passed; #MDB_CORRUPTED if it failed, with
+	 * the reason in the report (a read error is a failure, reason
+	 * #MDB_VERIFY_IO); #MDB_VERSION_MISMATCH if the file has another LMDB
+	 * data format; #MDB_INCOMPATIBLE for an environment with encryption or
+	 * page checksums; EINVAL for bad arguments; ENOMEM.
+	 */
+int  mdb_env_verify_fd(mdb_filehandle_t datafd, unsigned int psize, unsigned int flags,
+	MDB_verify_report *report);
+
+	/** @brief Look up one key with pread(2), without opening the environment.
+	 *
+	 * Searches the main database, or the named database \b dbi_name, of
+	 * the snapshot the chosen meta page names, and copies the value out.
+	 * Each page on the path is checked as it is read; the snapshot as a
+	 * whole is not verified.
+	 * @param[in] datafd A descriptor of the data file, open for reading.
+	 * @param[in] psize As for #mdb_env_verify_fd().
+	 * @param[in] meta Exactly one of #MDB_VERIFY_META_LATEST and
+	 * #MDB_VERIFY_META_PREV.
+	 * @param[in] dbi_name The named database, or NULL for the main one.
+	 * @param[in] key The key to look up.
+	 * @param[in] klen Its length.
+	 * @param[out] buf Where the value is copied; may be NULL when
+	 * \b buflen is 0.
+	 * @param[in] buflen The size of \b buf.
+	 * @param[out] vlen The value's length, set on success and on ERANGE.
+	 * @return 0 on success; #MDB_NOTFOUND if the key or the named database
+	 * is absent; ERANGE if \b buflen is smaller than the value;
+	 * #MDB_INCOMPATIBLE for a #MDB_DUPSORT database, a \b dbi_name that
+	 * names a plain key, a \b key that names a database, or as for
+	 * #mdb_env_verify_fd(); #MDB_BAD_VALSIZE for a key longer than a node
+	 * holds, or an integer key of the wrong size; #MDB_CORRUPTED for a
+	 * damaged page on the path; #MDB_VERSION_MISMATCH; an errno value from
+	 * pread(2); EINVAL.
+	 */
+int  mdb_env_read_fd(mdb_filehandle_t datafd, unsigned int psize, unsigned int meta,
+	const char *dbi_name, const void *key, size_t klen, void *buf, size_t buflen,
+	size_t *vlen);
+
+	/** @brief The fixed space each leaf entry takes in its page.
+	 *
+	 * The node header plus the entry's slot in the page index.  A leaf
+	 * entry takes this plus its key and its data, each rounded up to an
+	 * even size.  Data that does not fit in a node goes to overflow pages:
+	 * the node then holds a fixed-size overflow reference in place of the
+	 * data, and the data takes whole pages, the first of which begins
+	 * with a page header.
+	 * @return the overhead in bytes.
+	 */
+size_t mdb_env_node_overhead(void);
+/** @} */
 #endif /* !_WIN32 */
 
 	/** @brief Copy an LMDB environment to the specified path.
