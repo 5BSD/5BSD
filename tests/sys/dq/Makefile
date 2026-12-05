@@ -63,6 +63,7 @@ ATF_TESTS_C+=	dq_realp_test
 ATF_TESTS_C+=	dq_jailscope_pins_test
 ATF_TESTS_C+=	dq_jail_test
 ATF_TESTS_C+=	dq_fullpath_under_test
+ATF_TESTS_C+=	dq_follow_pins_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -116,6 +117,10 @@ LIBADD.dq_confine_pins_test+=	oes
 LIBADD.dq_jailscope_pins_test+=	jail
 # jail_set(2) and jail_getid(3) for the served-jail cases (JS1-JS3).
 LIBADD.dq_jail_test+=	jail
+# FS0: jail_setv(3) for P18; responsibility_pins.h (tests/sys/kern) for the
+# identity calls.
+LIBADD.dq_follow_pins_test+=	jail
+CFLAGS.dq_follow_pins_test+=	-I${SRCTOP}/tests/sys/kern
 
 # jail_setv(3) for the jailed rows; capability_service_connect(3) on a
 # device descriptor the caller did not open.
@@ -202,6 +207,9 @@ TEST_METADATA.dq_jail_test+=	is_exclusive="true"
 # GX0 (G-3): mounts tmpfs and nullfs, sets vfs.cache.param.fast_lookup and
 # debug.dq.fullpath_fail: run alone.
 TEST_METADATA.dq_fullpath_under_test+=	is_exclusive="true"
+# FS0: binds the exec guard (one per host), changes its caps and deadline,
+# creates a jail and mounts linprocfs: run alone.
+TEST_METADATA.dq_follow_pins_test+=	is_exclusive="true"
 # Runs whole suites in a served root and in chroot(8): alone, with time.
 TEST_METADATA.dq_tree_suites_test+=	is_exclusive="true" timeout="7200"
 # Runs one served-root case 200 times beside CPU burners; only with
@@ -276,6 +284,15 @@ SRCS.dq_jailscope_helper=	dq_jailscope_helper.c
 MAN.dq_jailscope_helper=
 BINDIR.dq_jailscope_helper=	${TESTSDIR}
 
+# dq_follow_pins_test's image (FS0).  Static: a launch grant pins a copy,
+# and an exec that selects one would take the grant's library directories.
+PROGS+=		dq_follow_helper
+SRCS.dq_follow_helper=	dq_follow_helper.c
+NO_SHARED.dq_follow_helper=	yes
+CFLAGS.dq_follow_helper+=	-I${SRCTOP}/tests/sys/kern
+MAN.dq_follow_helper=
+BINDIR.dq_follow_helper=	${TESTSDIR}
+
 # dq_owner_test's exec'd image.
 PROGS+=		dq_owner_helper
 SRCS.dq_owner_helper=	dq_owner_helper.c
@@ -292,7 +309,8 @@ BINDIR.dq_legitimacy_helper=	${TESTSDIR}
 # The foreign-ABI programs: freestanding amd64 Linux programs for the
 # Linux rows of dq_owner_test, dq_served_test, dq_swap_test, dq_mmap_test,
 # dq_legitimacy_test, dq_standing_test, dq_execguard_test,
-# dq_confine_pins_test and dq_realp_test (openat2 RINROOT and NOXDEV), and the
+# dq_confine_pins_test, dq_realp_test (openat2 RINROOT and NOXDEV) and
+# dq_follow_pins_test, and the
 # i386 FreeBSD and Linux images of dq_legitimacy_test's ilp32_no_abi.  No libc and no
 # headers but dq_linux.h: they are built here with the cross compiler
 # for their own target and installed beside the tests, which run them.
@@ -312,7 +330,7 @@ DQ_FOREIGN_CFLAGS+= -Werror
 .endif
 DQ_LINUX=	dq_owner_linux dq_opath_linux dq_swap_linux dq_legitimacy_linux \
 		dq_standing_linux dq_execguard_linux dq_mmap_linux \
-		dq_confine_linux dq_realp_linux
+		dq_confine_linux dq_realp_linux dq_follow_linux
 DQ_ILP32=	dq_legitimacy_ilp32_freebsd dq_legitimacy_ilp32_linux
 .for _p in ${DQ_LINUX}
 DQ_TARGET.${_p}=	x86_64-unknown-linux-gnu
