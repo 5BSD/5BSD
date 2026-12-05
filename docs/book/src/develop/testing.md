@@ -292,7 +292,12 @@ issuer, which only PID 1 creates on GENERIC; they call
 `capd_require_unit_issuer` and skip elsewhere with `DEFERRED_STACK_TIER`
 (`DEFERRED_TO_STACK_TIER=N`, not a pass).  They run on the stack tier:
 `GENERIC-TEST` booted plane-off with `kern.mac_capability.test_issuer=1`
-(`STACK_TIER=1 KERNEL_TIER=test PLANE_OFF=1 LOADER_EXTRA='kern.mac_capability.test_issuer="1"'`).
+(`STACK_TIER=1 KERNEL_TIER=test PLANE_OFF=1`, with `LOADER_EXTRA` holding
+the two lines `kern.mac_capability.test_issuer="1"` and
+`debug.dq.unverified_open="1"`).  The second gives the suites test access to
+dq(4) on `GENERIC-TEST` (`options DQ_TEST_OPEN`): the stack cases that run
+a requester attached under `dqpass` (`switchboard_svc_test:fs0_*`) and
+`tests/sys/dq` cases fail without it rather than skip.
 There a test-local Capsule gets a test issuer until PID 1 anchors the boot
 (`options MAC_CAPABILITY_TEST_PERMISSIVE`, mac_capability(4)).  The runner
 labels such a run `stack-tier=yes`; `STACK_TIER=1` requires it, so a run that

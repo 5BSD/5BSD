@@ -1546,6 +1546,253 @@ ambient_lookup_requester_exit_answers_cleanup()
 }
 
 # ===================================================================
+# FS0: supervision and SwitchBoard on dev (dq-supervision-follows-
+# responsibility.md 8.1, P12 and P13)
+# ===================================================================
+#
+# An attached requester is run under dqpass (tests/sys/dq, from
+# share/examples/dq): it opens a dq(4) queue, pdforks, attaches the child
+# (DQ_IOC_ATTACH) before the child executes the command, answers every
+# RESOLVE with PASS and, with -v, prints one line per event, "dqpass: pid
+# <pid> <op> ...", on its standard error; its exit status is the command's
+# (125 when a consultation was dropped or unmarked).  capd_lookup_exec
+# installs the private Capsule's discovery route in its process slot and
+# executes dqpass; the slot is inherited by fork and kept across exec, so
+# the attached command looks up over that route as an unattached one does.
+#
+# These cases need the stack tier (a unit issuer: GENERIC-TEST,
+# kern.mac_capability.test_issuer=1, plane off) and test access to dq(4) on
+# that kernel: debug.dq.unverified_open="1" in the loader (vm-provider.sh
+# STACK_TIER=1 KERNEL_TIER=test PLANE_OFF=1
+# LOADER_EXTRA='debug.dq.unverified_open="1"').
+
+# Set fs0_dqpass to dqpass, or fail: a missing dq(4) device, test access or
+# program is a rig that was not set up, never a pass.
+fs0_require_dqpass()
+{
+	local v
+
+	fs0_dqpass="$(atf_get_srcdir)/../../sys/dq/dqpass"
+	[ -x "$fs0_dqpass" ] || atf_fail "dqpass is not installed: $fs0_dqpass"
+	[ -c /dev/dq ] || atf_fail "/dev/dq is missing"
+	# Only a test kernel (options DQ_TEST_OPEN) has the knob, and there it
+	# must be on (libdqtest's dqt_require_test_access()).
+	if v=$(sysctl -n debug.dq.unverified_open 2>/dev/null) &&
+	    [ "$v" != 1 ]; then
+		atf_fail "test kernel without test access to dq(4): set" \
+		    "debug.dq.unverified_open=\"1\" in LOADER_EXTRA (it reads $v)"
+	fi
+}
+
+# The pid of the attached process whose exec of a path containing <name>
+# dqpass reported in <events>, or nothing.
+fs0_attached_exec_pid()
+{
+	sed -n "s/^dqpass: pid \([0-9][0-9]*\) exec .*$1.*/\1/p" "$2" |
+	    head -n 1
+}
+
+atf_test_case fs0_p12_attached_lookup_launches_unattached_provider cleanup
+fs0_p12_attached_lookup_launches_unattached_provider_head()
+{
+	atf_set "descr" "FS0 P12 (dq-supervision-follows-responsibility.md" \
+	    "8.1, G5): on dev an attached ambient requester's lookup of an" \
+	    "on-demand unit launches the provider unattached (none of its" \
+	    "lookups is posted to the requester's queue), and an unattached" \
+	    "requester's lookup is then served by the same provider pid (one" \
+	    "launch per name and uid); both requesters connect." \
+	    "Stack tier with debug.dq.unverified_open=1"
+	atf_set "require.user" "root"
+	require_capsule_stack_kmods
+}
+fs0_p12_attached_lookup_launches_unattached_provider_body()
+{
+	local apid ppid rc
+
+	capd_require_unit_issuer
+	fs0_require_dqpass
+	find_capd_service_fixture
+	prepare_paths
+	capd_find_lookup_exec
+	# On demand only (no boot activation).  The idle period is the
+	# fixture's ceiling (3600 s): the provider must stay up for the case.
+	make_svc_bin system org.test.fs0p12.svc \
+	    "activation { ipc = [\"org.test.fs0p12.svc\"]; }
+visible = [\"user\"];
+arguments = [\"idle-provider\", \"org.test.fs0p12.svc\", \"3600\",
+    \"$(pwd)/p12\"];" \
+	    "$capd_service_fixture" >/dev/null
+	write_config
+	start_stack
+
+	# The attached requester: its lookup launches the provider.
+	rc=0
+	"$capd_lookup_exec_bin" -s "$CAPD_CAPSULE_SOCKET" \
+	    "$fs0_dqpass" -v -o p12a.report \
+	    "$(atf_get_srcdir)/service_probe" org.test.fs0p12.svc \
+	    >p12a.out 2>p12a.events || rc=$?
+	# (m) the attached requester connected, and dqpass saw no dropped or
+	# unmarked consultation (125).
+	if [ "$rc" -ne 0 ] ||
+	    ! grep -Eq '^OK org\.test\.fs0p12\.svc fd=' p12a.out; then
+		cat p12a.out p12a.events p12a.report >&2 2>/dev/null
+		fail_case "attached lookup: exit $rc, $(cat p12a.out)"
+	fi
+	# (+) the requester was attached: its own exec was posted.
+	apid=$(fs0_attached_exec_pid service_probe p12a.events)
+	[ -n "$apid" ] || {
+		cat p12a.events >&2
+		fail_case "the requester's exec was not posted: not attached"
+	}
+
+	# The provider launched once; it opened p12.count (an openat(2)
+	# lookup) before it reported ready, so while the requester waited and
+	# dqpass still served the queue.
+	svc_wait p12.launch1 || fail_case "the provider did not start"
+	ppid=$(sed -n 's/^pid=//p' p12.launch1)
+	case "$ppid" in
+	''|*[!0-9]*) fail_case "invalid provider pid '$ppid'" ;;
+	esac
+	atf_check -s exit:0 -o inline:"1\n" cat p12.count
+	[ "$ppid" != "$apid" ] || fail_case "provider pid is the requester's"
+	# Dev: the provider is not attached: no event of its pid, none naming
+	# its files.
+	if grep -Eq "^dqpass: pid $ppid " p12a.events ||
+	    grep -Eq 'p12\.(count|launch)' p12a.events; then
+		cat p12a.events >&2
+		fail_case "the provider's lookups were posted: it is attached"
+	fi
+
+	# The unattached requester reaches the same provider.
+	ambient_probe_start org.test.fs0p12.svc p12b.out
+	ambient_probe_expect '^OK org\.test\.fs0p12\.svc fd=' p12b.out
+	atf_check -s exit:0 -o inline:"1\n" cat p12.count
+	[ ! -e p12.launch2 ] || fail_case "a second provider was launched"
+	kill -0 "$ppid" 2>/dev/null ||
+	    fail_case "the provider $ppid is gone"
+	[ "$(grep -c 'service org\.test\.fs0p12\.svc/svc: started pid' \
+	    "$logfile")" -eq 1 ] || fail_case "more than one launch logged"
+	grep -q "service org\.test\.fs0p12\.svc/svc: started pid $ppid " \
+	    "$logfile" || fail_case "the launch logged is not pid $ppid"
+	assert_stack_alive
+}
+fs0_p12_attached_lookup_launches_unattached_provider_cleanup()
+{
+	cleanup_common
+	rm -f p12a.out p12a.events p12a.report p12b.out p12.count \
+	    p12.launch1 p12.launch2
+}
+
+atf_test_case fs0_p13_attached_switchboardctl_start cleanup
+fs0_p13_attached_switchboardctl_start_head()
+{
+	atf_set "descr" "FS0 P13 (dq-supervision-follows-responsibility.md" \
+	    "8.1, R-D13) as dev behaves: an attached switchboardctl selects no" \
+	    "software authority at its exec (the attach sets P2_NO_NEW_PRIVS," \
+	    "D150, and cap_authority_exec_prepare() then selects none), so" \
+	    "its lookup of the control plane is refused and its start of a" \
+	    "stopped unit fails (EX_UNAVAILABLE) and launches nothing, while" \
+	    "an attached lookup of a plain service over the same route" \
+	    "succeeds; the same start by the unattached switchboardctl" \
+	    "starts the unit." \
+	    "Stack tier with debug.dq.unverified_open=1"
+	atf_set "require.user" "root"
+	require_capsule_stack_kmods
+}
+fs0_p13_attached_switchboardctl_start_body()
+{
+	local apid ctl prc rc starts
+
+	use_private_control
+	fs0_require_dqpass
+	# The control image use_private_control installed (its wrapper runs it
+	# through capd_lookup_exec).
+	ctl="${APPS_DIR}/$(basename "$(atf_config_get switchboardctl_bundle \
+	    /Capabilities/System/SwitchBoardControl.cap)")"
+	ctl="$ctl/Units/switchboardctl.unit/bin/switchboardctl"
+	[ -x "$ctl" ] || atf_fail "control image is missing: $ctl"
+	# A unit that exits at once and stays stopped.
+	make_fixture_svc system org.test.fs0p13.unit \
+	    'restart = "never";
+activation { boot = true; }' \
+	    lifecycle-exit "${WORK}/p13.pid" 0 >/dev/null
+	# A plain on-demand service: the attached route's positive control.
+	find_capd_service_fixture
+	make_svc_bin system org.test.fs0p13.svc \
+	    "activation { ipc = [\"org.test.fs0p13.svc\"]; }
+visible = [\"user\"];
+arguments = [\"idle-provider\", \"org.test.fs0p13.svc\", \"3600\",
+    \"$(pwd)/p13svc\"];" \
+	    "$capd_service_fixture" >/dev/null
+	start_stack
+	svc_wait p13.pid || fail_case "the unit did not start"
+	svc_wait "$logfile" "service org.test.fs0p13.unit/unit: stopped" ||
+	    fail_case "the unit did not stop"
+	starts=$(grep -c 'service org\.test\.fs0p13\.unit/unit: started pid' \
+	    "$logfile")
+	rm -f p13.pid
+
+	# The attached start.
+	rc=0
+	"$capd_lookup_exec_bin" -s "$CAPD_CAPSULE_SOCKET" \
+	    "$fs0_dqpass" -v -o p13a.report "$ctl" \
+	    start org.test.fs0p13.unit/unit >p13a.out 2>p13a.events || rc=$?
+	# (+) it ran attached: its exec was posted.
+	apid=$(fs0_attached_exec_pid switchboardctl p13a.events)
+	[ -n "$apid" ] || {
+		cat p13a.events >&2
+		fail_case "switchboardctl's exec was not posted: not attached"
+	}
+	# (+) the route itself works for an attached process: an attached
+	# lookup of a plain service through the same capd_lookup_exec and
+	# dqpass path connects.  So the refusal below is the control plane's
+	# (no software authority), not a broken discovery route.
+	prc=0
+	"$capd_lookup_exec_bin" -s "$CAPD_CAPSULE_SOCKET" \
+	    "$fs0_dqpass" -v -o p13p.report \
+	    "$(atf_get_srcdir)/service_probe" org.test.fs0p13.svc \
+	    >p13p.out 2>p13p.events || prc=$?
+	if [ "$prc" -ne 0 ] ||
+	    ! grep -Eq '^OK org\.test\.fs0p13\.svc fd=' p13p.out; then
+		cat p13p.out p13p.events >&2
+		fail_case "attached lookup of a plain service: exit $prc"
+	fi
+	[ -n "$(fs0_attached_exec_pid service_probe p13p.events)" ] ||
+	    fail_case "the control probe's exec was not posted: not attached"
+	# (m) it returned, refused: no control session without authority.
+	if [ "$rc" -ne 69 ] || ! grep -q \
+	    'cannot reach switchboard control plane (system.switchboard)' \
+	    p13a.events; then
+		cat p13a.out p13a.events >&2
+		fail_case "attached start: exit $rc, want 69 (refused)"
+	fi
+	# The refusal is not a transport failure of the route.
+	if grep -q 'Input/output error' p13a.events; then
+		cat p13a.events >&2
+		fail_case "attached start: the route failed (EIO)"
+	fi
+	grep 'cannot reach switchboard control plane' p13a.events
+	[ ! -e p13.pid ] || fail_case "the attached start launched the unit"
+	[ "$(grep -c 'service org\.test\.fs0p13\.unit/unit: started pid' \
+	    "$logfile")" -eq "$starts" ] ||
+	    fail_case "the attached start launched the unit"
+	atf_check -s exit:0 -o match:"org\.test\.fs0p13\.unit/unit +stopped" \
+	    "$SWITCHBOARDCTL" status
+
+	# (+) the unattached start of the same unit succeeds.
+	atf_check -s exit:0 -o match:"starting" \
+	    "$SWITCHBOARDCTL" start org.test.fs0p13.unit/unit
+	svc_wait p13.pid || fail_case "the unattached start did not launch it"
+	assert_stack_alive
+}
+fs0_p13_attached_switchboardctl_start_cleanup()
+{
+	cleanup_common
+	rm -f p13a.out p13a.events p13a.report p13.pid p13p.out p13p.events \
+	    p13p.report p13svc.count p13svc.launch1
+}
+
+# ===================================================================
 # Liveness watchdog: a heartbeating unit is left running
 # ===================================================================
 
@@ -1815,6 +2062,10 @@ atf_init_test_cases()
 	atf_add_test_case ambient_lookup_switchboard_death_resets
 	atf_add_test_case ambient_lookup_requester_exit_answers
 	atf_add_test_case capmode_is_authoritative_readiness
+
+	# FS0 pins: supervision and SwitchBoard on dev
+	atf_add_test_case fs0_p12_attached_lookup_launches_unattached_provider
+	atf_add_test_case fs0_p13_attached_switchboardctl_start
 
 	# Provider-driven idle shutdown
 	atf_add_test_case idle_stop_and_relaunch
