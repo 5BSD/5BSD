@@ -1562,7 +1562,13 @@ ATF_TC_BODY(x5b_jailed_owner_reach, tc)
 	ATF_CHECK_STREQ("/", r.seen[1].root);
 	ATF_CHECK_EQ_MSG(0, r.seen[1].fd_error, "(b) EXEC_FD: %s",
 	    strerror(r.seen[1].fd_error));
-	ATF_CHECK_STREQ("0", r.seen[1].jail);
+	/*
+	 * The jail is named relative to the queue's credential (q_cred,
+	 * the opener's at the open, on the host here), not the owner's
+	 * current jail: the kernel holds the owner's pwddesc, not its
+	 * credential.
+	 */
+	ATF_CHECK_STREQ("xk1x5b", r.seen[1].jail);
 	/* (c) */
 	ATF_CHECK_STREQ("/c_image", r.seen[2].image);
 	ATF_CHECK_EQ_MSG(EPERM, r.seen[2].fd_error, "(c) EXEC_FD after the "
@@ -2751,8 +2757,16 @@ ATF_TC_BODY(x20_owner_exit_parked, tc)
 	ATF_REQUIRE_EQ(sizeof(kp), dqt_read_full(rep[0], &kp, sizeof(kp)));
 	dqt_hook_arm(K_OWNER_PWD, 1);
 	ATF_REQUIRE_EQ(1, write(go[1], "g", 1));
-	ATF_REQUIRE_MSG(dqt_hook_wait(K_OWNER_PWD, 1, DQT_WAIT_MS),
-	    "the decision did not park");
+	if (!dqt_hook_wait(K_OWNER_PWD, 1, DQT_WAIT_MS)) {
+		/* Diagnose: what did K's exec do instead? */
+		dqt_hooks_cleanup();
+		ATF_REQUIRE_EQ(1, write(die[1], "d", 1));
+		ATF_REQUIRE_EQ(o, waitpid(o, &status, 0));
+		(void)close(go[1]);
+		read_text(out[0], text, sizeof(text));
+		atf_tc_fail("the decision did not park; K wrote \"%s\", the "
+		    "owner %#x", text, status);
+	}
 	ATF_REQUIRE_EQ(1, write(die[1], "d", 1));
 	ATF_REQUIRE_EQ(o, waitpid(o, &status, 0));
 	check_exit(status, 0, "the owner");
