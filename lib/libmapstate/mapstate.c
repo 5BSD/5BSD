@@ -1234,8 +1234,12 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	/* Step 8: frozen digests, always. */
 	nbad = 0;
 	if ((error = ms_check_digests(ms, datafd, meta, true, &nbad)) != 0) {
-		/* PRIMARY: a frozen image does not match its digest. */
-		refused = nbad != 0;
+		/*
+		 * PRIMARY: a frozen image does not match its digest.  Any
+		 * other error, even after a DERIVED table was marked absent,
+		 * counts as a start (L1a review 3 L-1).
+		 */
+		refused = primary && error == EINTEGRITY && nbad != 0;
 		goto fail;
 	}
 	if (ms->epoch.verify_in_progress != 0 && !ms->rdonly) {
