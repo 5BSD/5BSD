@@ -568,7 +568,13 @@ vfs_ref(struct mount *mp)
  * If successful, this function will return the mount associated
  * with vp, and will ensure that it cannot be unmounted until
  * ump has been unregistered as one of its upper mounts.
- * 
+ *
+ * Nothing stacks on an anonymous mount (MNTK_ANON, immutable): an upper
+ * would make it reachable by path, and the release of its last anchor
+ * (MNT_BYCAP, which never recurses) would fail with EBUSY and leave it
+ * listed with no anchor.  Callers turn the refusal into ENOENT, the errno
+ * a path mount on a directory inside an anonymous mount gets.
+ *
  * Upon failure this function will return NULL.
  */
 struct mount *
@@ -581,8 +587,8 @@ vfs_register_upper_from_vp(struct vnode *vp, struct mount *ump,
 	if (mp == NULL)
 		return (NULL);
 	MNT_ILOCK(mp);
-	if (mp != vp->v_mount ||
-	    ((mp->mnt_kern_flag & (MNTK_UNMOUNT | MNTK_RECURSE)) != 0)) {
+	if (mp != vp->v_mount || ((mp->mnt_kern_flag &
+	    (MNTK_UNMOUNT | MNTK_RECURSE | MNTK_ANON)) != 0)) {
 		MNT_IUNLOCK(mp);
 		return (NULL);
 	}
@@ -1578,6 +1584,17 @@ vfs_domount_update(
 		vput(vp);
 		return (error);
 	}
+	/*
+	 * An anonymous mount is reached only through its anchors, and its
+	 * flags are the creator's (mount_anon(2)): no update, whatever the
+	 * caller's privilege, as for a vnode that is not a mount root.  The
+	 * root of one is found by a lookup relative to a working directory
+	 * inside it.
+	 */
+	if ((mp->mnt_kern_flag & MNTK_ANON) != 0) {
+		vput(vp);
+		return (EINVAL);
+	}
 
 	/*
 	 * We only allow the filesystem to be reloaded if it
@@ -2094,6 +2111,12 @@ kern_unmount(struct thread *td, const char *path, enum uio_seg pathseg,
 		}
 		mtx_lock(&mountlist_mtx);
 		TAILQ_FOREACH_REVERSE(mp, &mountlist, mntlist, mnt_list) {
+			/*
+			 * An anonymous mount has no name: its "[anon]" is a
+			 * label, not a mount point (vfs_mount_anon_common()).
+			 */
+			if ((mp->mnt_kern_flag & MNTK_ANON) != 0)
+				continue;
 			if (strcmp(mp->mnt_stat.f_mntonname, pathbuf) == 0) {
 				vfs_ref(mp);
 				break;

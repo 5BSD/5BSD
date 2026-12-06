@@ -6214,7 +6214,8 @@ unionread:
 	}
 	if (count == uio->uio_resid &&
 	    (vp->v_vflag & VV_ROOT) &&
-	    (vp->v_mount->mnt_flag & MNT_UNION)) {
+	    (vp->v_mount->mnt_flag & MNT_UNION) &&
+	    (vp->v_mount->mnt_vnodecovered != NULL)) {
 		struct vnode *tvp = vp;
 
 		vp = vp->v_mount->mnt_vnodecovered;

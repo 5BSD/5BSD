@@ -58,21 +58,6 @@ anon_write_file(int dirfd, const char *name, const char *data)
 	ATF_REQUIRE(close(fd) == 0);
 }
 
-static bool
-anon_file_is(const char *path, const char *data)
-{
-	char buf[128];
-	ssize_t n;
-	int fd;
-
-	fd = open(path, O_RDONLY);
-	if (fd < 0)
-		return (false);
-	n = read(fd, buf, sizeof(buf));
-	close(fd);
-	return (n == (ssize_t)strlen(data) && memcmp(buf, data, n) == 0);
-}
-
 #define	ANON_ZFS_CASE(name, descr)					\
 	ATF_TC_WITH_CLEANUP(name);					\
 	ATF_TC_HEAD(name, tc)						\
@@ -529,19 +514,22 @@ ATF_TC_CLEANUP(apn1_path_mounts, tc)
 }
 
 /*
- * AP-H1a (flips in AM1 to ENOENT).  A path nullfs whose lower directory is
- * inside a TrustedZFS anonymous mount ("from" relative to a working
- * directory in it) mounts: the dataset is reachable by path, and the
- * anchors' close cannot unmount it (EBUSY with an upper), so [anon] stays
- * listed, anchorless, and the path keeps serving it.  Issue
- * 2026-12-06-anonymous-mount-stackable-by-path-nullfs.md.
+ * AP-H1a (flipped in AM1).  A path nullfs whose lower directory is inside
+ * a TrustedZFS anonymous mount ("from" relative to a working directory in
+ * it) is refused ENOENT: nothing registers as an upper of an anonymous
+ * mount.  On dev it mounted, served the dataset by path and left it an
+ * anchorless orphan at the anchors' close (issue
+ * 2026-12-06-anonymous-mount-stackable-by-path-nullfs.md).  The anchors'
+ * close now unmounts.
  */
 ANON_ZFS_CASE(aph1a_nullfs_over_anon,
-    "AP-H1a: a path nullfs over a directory in an anonymous ZFS mount");
+    "AP-H1a: a path nullfs over a directory in an anonymous ZFS mount "
+    "is ENOENT");
 ATF_TC_BODY(aph1a_nullfs_over_anon, tc)
 {
-	char ds[256], mnt[PATH_MAX], path[PATH_MAX + 8];
+	char ds[256], mnt[PATH_MAX];
 	fsid_t fsid;
+	struct statfs sfs;
 	int cwd, dirfd, error, zfd;
 
 	anon_workpath("mnt", mnt, sizeof(mnt));
@@ -557,23 +545,61 @@ ATF_TC_BODY(aph1a_nullfs_over_anon, tc)
 	error = anon_nmount("nullfs", mnt, ".", 0, NULL) == 0 ? 0 : errno;
 	ATF_REQUIRE(fchdir(cwd) == 0);
 	close(cwd);
-	ATF_REQUIRE_MSG(error == 0, "nullfs over the anonymous mount: %s",
+	if (error == 0)
+		(void)unmount(mnt, MNT_FORCE);
+	ATF_CHECK_EQ_MSG(ENOENT, error, "nullfs over the anonymous mount: %s",
 	    strerror(error));
-	snprintf(path, sizeof(path), "%s/f", mnt);
-	ATF_CHECK_MSG(anon_file_is(path, "anon data"),
-	    "the anonymous dataset is not readable at %s", mnt);
+	ATF_REQUIRE(statfs(mnt, &sfs) == 0);
+	ATF_CHECK(memcmp(&sfs.f_fsid, &fsid, sizeof(fsid)) != 0);
 
-	/* The anchors' close: the release fails with an upper registered. */
 	close(dirfd);
 	close(zfd);
-	ATF_CHECK_MSG(anon_listed(&fsid, NULL),
-	    "the anonymous mount went away with an upper registered");
-	ATF_CHECK_MSG(anon_file_is(path, "anon data"),
-	    "%s stopped serving the orphan", mnt);
+	ATF_CHECK_MSG(!anon_listed(&fsid, NULL),
+	    "the anchors' close left the anonymous mount listed");
+}
 
-	/* Cleanup: unmount the upper, adopt the orphan, release it. */
-	ATF_REQUIRE(unmount(mnt, 0) == 0);
+/*
+ * AM-13, path form, over a TrustedZFS anonymous mount (AM1): a unionfs
+ * whose upper layer is a directory inside an anonymous mount is refused
+ * ENOENT by the same registration.
+ */
+ATF_TC_WITH_CLEANUP(am13_unionfs_over_zfs_anon);
+ATF_TC_HEAD(am13_unionfs_over_zfs_anon, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "AM-13: a path unionfs over a directory in an anonymous ZFS mount "
+	    "is ENOENT");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "zpool zfs");
+	atf_tc_set_md_var(tc, "require.kmods", "unionfs");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_CLEANUP(am13_unionfs_over_zfs_anon, tc)
+{
+	zht_pool_cleanup(tc);
+}
+ATF_TC_BODY(am13_unionfs_over_zfs_anon, tc)
+{
+	char ds[256], mnt[PATH_MAX];
+	fsid_t fsid;
+	int cwd, dirfd, error, zfd;
+
+	anon_workpath("umnt", mnt, sizeof(mnt));
+	anon_mkdir(mnt);
+	anon_zfs_setup(tc, ds, sizeof(ds));
 	dirfd = anon_zfs_claim(ds, &zfd);
+	anon_fsid_of(dirfd, &fsid);
+
+	cwd = open(".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(cwd >= 0);
+	ATF_REQUIRE(fchdir(dirfd) == 0);
+	error = anon_nmount("unionfs", mnt, ".", 0, NULL) == 0 ? 0 : errno;
+	ATF_REQUIRE(fchdir(cwd) == 0);
+	close(cwd);
+	if (error == 0)
+		(void)unmount(mnt, MNT_FORCE);
+	ATF_CHECK_EQ_MSG(ENOENT, error, "unionfs over the anonymous mount: %s",
+	    strerror(error));
 	close(dirfd);
 	close(zfd);
 	ATF_CHECK(!anon_listed(&fsid, NULL));
@@ -613,20 +639,19 @@ ATF_TC_BODY(aph1b_nmount_inside_anon, tc)
 }
 
 /*
- * AP-H1c (flips in AM1 to EINVAL).  An update reaches an anonymous mount:
- * nmount(MNT_UPDATE) with fspath "." from a working directory at its root
- * passes vfs_domount_update()'s VV_ROOT test, so the caller can change its
- * flags.  Here it sets MNT_UNION, after which a getdirentries(2) of the root
- * that reaches the end would follow the NULL covered vnode (not called:
- * it panics).  Host root on dev, with a TrustedZFS anchor.
+ * AP-H1c (flipped in AM1).  No update reaches an anonymous mount: nmount
+ * (MNT_UPDATE) with fspath "." from a working directory at its root is
+ * EINVAL, as for a vnode that is not a mount root, and the flags stay.  On
+ * dev it succeeded and could set MNT_UNION, after which a getdirentries(2)
+ * of the root reaching the end followed the NULL covered vnode.
  */
 ANON_ZFS_CASE(aph1c_update_reaches_anon,
-    "AP-H1c: nmount(MNT_UPDATE) of an anonymous mount's root by a relative "
-    "fspath");
+    "AP-H1c: nmount(MNT_UPDATE) of an anonymous mount's root is EINVAL");
 ATF_TC_BODY(aph1c_update_reaches_anon, tc)
 {
-	char ds[256];
+	char ds[256], buf[4096];
 	struct statfs sfs;
+	off_t base;
 	int cwd, dirfd, error, zfd;
 
 	anon_zfs_setup(tc, ds, sizeof(ds));
@@ -639,10 +664,19 @@ ATF_TC_BODY(aph1c_update_reaches_anon, tc)
 	ATF_REQUIRE(fchdir(cwd) == 0);
 	close(cwd);
 	ATF_REQUIRE(fstatfs(dirfd, &sfs) == 0);
-	ATF_CHECK_EQ_MSG(0, error, "update of the anonymous mount: %s",
+	ATF_CHECK_EQ_MSG(EINVAL, error, "update of the anonymous mount: %s",
 	    strerror(error));
-	ATF_CHECK_MSG((sfs.f_flags & MNT_UNION) != 0,
-	    "the update did not set MNT_UNION");
+	ATF_CHECK_MSG((sfs.f_flags & MNT_UNION) == 0, "MNT_UNION was set");
+	/*
+	 * The root reads to its end (no covered vnode is followed).  Not with
+	 * MNT_UNION set: on a kernel without the fix that read panics, and
+	 * the check above has already failed.
+	 */
+	if ((sfs.f_flags & MNT_UNION) == 0) {
+		base = 0;
+		while (getdirentries(dirfd, buf, sizeof(buf), &base) > 0)
+			;
+	}
 	close(zfd);
 	close(dirfd);
 }
@@ -711,15 +745,13 @@ apm1_by_name(int *dirfdp, int *zfdp, const fsid_t *fsid, bool *gone)
 }
 
 /*
- * AP-M1 (flips in AM1 to EINVAL).  unmount(2) by name finds an anonymous
- * mount: "[anon]" names nothing, so the lookup fails and kern_unmount()
- * matches the literal string against f_mntonname, the last "[anon]" mount
- * listed.  A forced unmount then takes the anonymous mount off the list
- * and waits for its anchors (the anchors' mount references).  Host root on
- * dev, with a TrustedZFS anchor, the only anonymous mount of the guest.
+ * AP-M1 (flipped in AM1).  unmount(2) by name never finds an anonymous
+ * mount: "[anon]" is a label, not a name, so the call is EINVAL as for any
+ * non-mount point and the mount stays.  On dev it found the last "[anon]"
+ * mount listed and a forced unmount took it.
  */
 ANON_ZFS_CASE(apm1_unmount_by_name,
-    "AP-M1: unmount(\"[anon]\") finds an anonymous mount");
+    "AP-M1: unmount(\"[anon]\") is EINVAL and leaves the anonymous mount");
 ATF_TC_BODY(apm1_unmount_by_name, tc)
 {
 	char ds[256];
@@ -733,12 +765,16 @@ ATF_TC_BODY(apm1_unmount_by_name, tc)
 	ATF_REQUIRE_EQ_MSG(1, anon_count(),
 	    "the pin needs the guest's only anonymous mount");
 	error = apm1_by_name(&dirfd, &zfd, &fsid, &gone);
-	ATF_CHECK_MSG(gone, "unmount by name left the anonymous mount");
-	ATF_CHECK_EQ_MSG(0, error, "unmount(\"[anon]\"): %s", strerror(error));
+	ATF_CHECK_MSG(!gone, "unmount by name took the anonymous mount");
+	ATF_CHECK_EQ_MSG(EINVAL, error, "unmount(\"[anon]\"): %s",
+	    strerror(error));
+	if (!gone)
+		ATF_CHECK(anon_listed(&fsid, NULL));
 	if (zfd != -1)
 		close(zfd);
 	if (dirfd != -1)
 		close(dirfd);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
 }
 
 /*
@@ -906,6 +942,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, apz4_nullfs_lower_unmount);
 	ATF_TP_ADD_TC(tp, apn1_path_mounts);
 	ATF_TP_ADD_TC(tp, aph1a_nullfs_over_anon);
+	ATF_TP_ADD_TC(tp, am13_unionfs_over_zfs_anon);
 	ATF_TP_ADD_TC(tp, aph1b_nmount_inside_anon);
 	ATF_TP_ADD_TC(tp, aph1c_update_reaches_anon);
 	ATF_TP_ADD_TC(tp, apm1_unmount_by_name);
