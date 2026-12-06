@@ -1216,6 +1216,8 @@
         sys
         ..
         vfs
+            anon
+            ..
         ..
         vm
             stack
