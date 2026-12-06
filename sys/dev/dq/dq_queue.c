@@ -237,7 +237,13 @@ dq_queue_die(struct dq_queue *q)
 	 * it, and the active reference it held is dropped below, unlocked.
 	 */
 	execdecide = (q->q_qflags & DQ_QF_EXECDECIDE) != 0;
-	q->q_qflags &= ~DQ_QF_EXECDECIDE;
+	/*
+	 * A release store, after CLOSING: an exec that reads the bit clear
+	 * (dq_xd_queue, acquire) then sees CLOSING at its hold point's
+	 * dead-binding check (exec_hold_dead) and fails closed.
+	 */
+	atomic_store_rel_int(&q->q_qflags,
+	    q->q_qflags & ~DQ_QF_EXECDECIDE);
 	q->q_dier = curthread;
 	nobjs = q->q_nobjects;
 	DQ_UNLOCK(q);

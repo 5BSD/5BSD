@@ -599,7 +599,12 @@ exec_hold_ref_active(int phase, int delta)
 		    "has no active reference", phase));
 		if (--s->activerefs == 0) {
 			s->active = false;
-			atomic_subtract_int(&exec_hold_nactive, 1);
+			/*
+			 * Release: whatever the caller did before (the
+			 * queue's die set DQ_Q_CLOSING) is seen by an exec
+			 * that sees the phase off (exec_hold_dead()).
+			 */
+			atomic_subtract_rel_int(&exec_hold_nactive, 1);
 		}
 	}
 	mtx_unlock(&exec_hold_mtx);
@@ -953,6 +958,29 @@ exec_hold_take(struct image_params *imgp)
 }
 
 /*
+ * A supervised exec that no supervisor kept (X-D5, 6.4): if its binding is
+ * dead now, it fails closed, EIO for an attached process and EACCES for a
+ * launched one, whatever the flag.  Called after the exec saw the phases
+ * (exec_hold_nactive, and the supervisor phase its queue's
+ * DQ_QF_EXECDECIDE): the queue's die sets DQ_Q_CLOSING and clears the bit
+ * (a release store) in one q_mtx section, and only then drops its active
+ * reference (a release decrement of exec_hold_nactive).  So a reader that
+ * saw the phase off, or the bit clear, because of the die sees CLOSING
+ * after the acquire fence: no exec runs undecided because its supervisor
+ * died while it was on its way here.  An exec that a supervisor kept was
+ * decided, or failed EIO at the post.
+ */
+static int
+exec_hold_dead(struct image_params *imgp)
+{
+
+	if (__predict_true(!imgp->dq_attached))
+		return (0);
+	atomic_thread_fence_acq();
+	return (dqres_exec_dead(curthread));
+}
+
+/*
  * The decision, from the ELF activator right after it unlocked the image
  * (imgact_elf.c).  IMGP_EXEC_HELD_DECIDED is stored first in every case:
  * exec_new_vmspace() refuses an activation that did not come through here
@@ -973,26 +1001,20 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 		dq_faultinj_exec_hold_pause(1);
 #endif
 	imgp->imgp_flags |= IMGP_EXEC_HELD_DECIDED;
-	/*
-	 * A supervised process whose supervisor died after its binding was
-	 * last checked (its EXEC lookup's answer, fexecve's descriptor
-	 * branch) fails closed here, before the phases are looked at: the
-	 * dying queue cleared DQ_QF_EXECDECIDE and may have been the last
-	 * to keep the supervisor's phase active (X-D5, 6.4).  An exec past
-	 * this point is decided (or fails at the post) or, with the flag
-	 * off, runs as one in flight at the death.  One predicted branch for
-	 * an unattached exec.
-	 */
-	if (__predict_false(imgp->dq_attached) &&
-	    (error = dqres_exec_dead(curthread)) != 0)
-		return (error);
 #if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
 	/* debug.dq.exec_hold_pause 2: before the phases are read. */
 	if (imgp->dq_attached)
 		dq_faultinj_exec_hold_pause(2);
 #endif
+	/*
+	 * A supervised exec whose supervisor died after its binding was last
+	 * checked (its EXEC lookup's answer, fexecve's descriptor branch)
+	 * fails closed after the phases are read, when no supervisor kept
+	 * it (exec_hold_dead()): here with every phase off, below after the
+	 * phase loop.  One predicted branch for an unattached exec.
+	 */
 	if (__predict_true(!exec_hold_active()))
-		return (0);
+		return (exec_hold_dead(imgp));
 	error = 0;
 	for (phase = 0; phase < EXEC_HOLD_NPHASES && error == 0; phase++) {
 		s = &exec_hold_slots[phase];
@@ -1038,6 +1060,9 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 	 */
 	if (error == ERESTART)
 		imgp->exec_hold_restart = true;
+	else if (error == 0 && (imgp->exec_hold_phases &
+	    (1u << EXEC_HOLD_PHASE_BROKER)) == 0)
+		error = exec_hold_dead(imgp);
 	return (error);
 }
 
