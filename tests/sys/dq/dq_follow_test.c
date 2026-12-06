@@ -888,11 +888,14 @@ ATF_TC_BODY(f05_queue_closed_sticky, tc)
 }
 
 /*
- * F-6: a jailed controller (its queue opened on the host, its owner then
- * entered a jail) is refused at the commit, before anything is posted.
+ * F-6, F-6b, F-6c (Q9): a controller whose queue was opened on the host and
+ * whose owner then entered a jail (F-6: a jail with its own root; F-6c: a
+ * jail whose path is "/", so its root is the host's) is refused at the
+ * commit, before anything is posted.  A controller that only chrooted
+ * (F-6b) is not jailed: T follows it.
  */
 struct f6_res {
-	int	open, attach, jail;
+	int	open, attach, confine;
 	int	follows, t_events, r_events;
 	int	serve;
 };
@@ -917,9 +920,13 @@ f6_handle(const struct dq_event *ev, void *arg)
 		(void)dq_reply_resolve_pass(k->q, ev->de_id);
 }
 
-/* C: the controller.  Serves until T exits, then reports. */
+/*
+ * C: the controller.  Opens its queue, attaches R (its child, on the
+ * host), confines itself (jid > 0: jail_attach; else chroot(dir)), lets R
+ * attribute T to itself, then serves until T exits and reports.
+ */
 static void __dead2
-f6_controller(int jid, int tpd, pid_t t, int rep, int rs)
+f6_controller(int jid, const char *dir, int tpd, pid_t t, int rep, int rs)
 {
 	struct f6_counts k;
 	struct f6_res r;
@@ -952,8 +959,11 @@ f6_controller(int jid, int tpd, pid_t t, int rep, int rs)
 	(void)close(go[0]);
 	(void)close(rs);
 	r.attach = dq_attach(k.q, rpd) == 0 ? 0 : errno;
-	r.jail = jail_attach(jid) == 0 ? 0 : errno;
-	if (r.attach != 0 || r.jail != 0)
+	if (jid > 0)
+		r.confine = jail_attach(jid) == 0 ? 0 : errno;
+	else
+		r.confine = chroot(dir) == 0 ? 0 : errno;
+	if (r.attach != 0 || r.confine != 0)
 		goto out;
 	(void)write(go[1], "g", 1);
 	r.serve = dqt_serve_until(k.q, tpd, NULL, f6_handle, &k, INFTIM);
@@ -965,31 +975,18 @@ out:
 	_exit(write(rep, &r, sizeof(r)) == sizeof(r) ? 0 : 121);
 }
 
-ATF_TC_WITH_CLEANUP(f06_jailed_controller);
-ATF_TC_HEAD(f06_jailed_controller, tc)
+/*
+ * Run C confined by jail jid (> 0) or chroot(dir), and T's exec of the
+ * image's open; *line gets T's first report.
+ */
+static void
+f6_run(int jid, const char *dir, struct f6_res *r, char *line, size_t len)
 {
-	atf_tc_set_md_var(tc, "descr", "F-6 (Q9): a controller that opened "
-	    "its queue on the host and then entered a jail: T, attributed to "
-	    "its attached R, fails its exec EPERM before anything is posted "
-	    "(no FOLLOW, no event of T); (m) T reported; (+) R's own lookup "
-	    "reached the controller");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(f06_jailed_controller, tc)
-{
-	struct f6_res r;
 	struct fkt t;
-	uint64_t refused;
 	pid_t cpid;
-	int jid, rep[2], rs[2], rset, status;
+	int rep[2], rs[2], rset, status;
 
-	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
-	fk_image(tc);
-	jid = jail_setv(JAIL_CREATE, "path", "/", "name", "dqfk_f6",
-	    "persist", NULL, NULL);
-	ATF_REQUIRE_MSG(jid > 0, "jail_set: %s", jail_errmsg);
 	fkt_start(&t);
-	refused = fk_counter("refused_attach");
 	ATF_REQUIRE_EQ(0, pipe(rep));
 	ATF_REQUIRE_EQ(0, pipe(rs));
 	cpid = fork();
@@ -997,7 +994,7 @@ ATF_TC_BODY(f06_jailed_controller, tc)
 	if (cpid == 0) {
 		(void)close(rep[0]);
 		(void)close(rs[0]);
-		f6_controller(jid, t.pd, t.pid, rep[1], rs[1]);
+		f6_controller(jid, dir, t.pd, t.pid, rep[1], rs[1]);
 	}
 	(void)close(rep[1]);
 	(void)close(rs[1]);
@@ -1007,37 +1004,151 @@ ATF_TC_BODY(f06_jailed_controller, tc)
 	ATF_REQUIRE_EQ_MSG(0, rset, "R's responsibility_set: %s",
 	    strerror(rset));
 	fkt_exec_try(&t, IMAGE, "open", "dqt-probe-f6-t");
-	{
-		char line[64];
-
-		fkt_line(&t, "", line, sizeof(line));
-		ATF_CHECK_MSG(strcmp(line, "exec=1") == 0, "T reported \"%s\", "
-		    "want exec=1 (EPERM)", line);
-	}
+	fkt_line(&t, "", line, len);
 	fkt_send(&t, 'q', 0, NULL);
 	fk_check_exit(fkt_end(&t), 0, "T");
-	memset(&r, 0, sizeof(r));
-	ATF_REQUIRE_EQ(sizeof(r), dqt_read_full(rep[0], &r, sizeof(r)));
+	memset(r, 0, sizeof(*r));
+	ATF_REQUIRE_EQ(sizeof(*r), dqt_read_full(rep[0], r, sizeof(*r)));
 	ATF_REQUIRE_EQ(cpid, waitpid(cpid, &status, 0));
 	fk_check_exit(status, 0, "the controller");
-	ATF_REQUIRE_EQ(0, r.open);
-	ATF_REQUIRE_EQ(0, r.attach);
-	ATF_REQUIRE_EQ(0, r.jail);
-	ATF_CHECK_EQ(0, r.serve);
-	ATF_CHECK_EQ_MSG(0, r.follows, "%d FOLLOW records", r.follows);
-	ATF_CHECK_EQ_MSG(0, r.t_events, "%d events of T", r.t_events);
-	ATF_CHECK_MSG(r.r_events > 0, "(+) R's lookup did not reach the "
-	    "jailed controller");
-	ATF_CHECK_EQ(refused + 1, fk_counter("refused_attach"));
 	(void)close(rep[0]);
+	ATF_REQUIRE_EQ(0, r->open);
+	ATF_REQUIRE_EQ(0, r->attach);
+	ATF_REQUIRE_EQ_MSG(0, r->confine, "the controller's jail_attach or "
+	    "chroot: %s", strerror(r->confine));
+	ATF_CHECK_EQ(0, r->serve);
+	ATF_CHECK_MSG(r->r_events > 0, "(+) R's lookup did not reach the "
+	    "controller");
 }
-ATF_TC_CLEANUP(f06_jailed_controller, tc)
+
+/* T is refused before anything reaches the jailed controller. */
+static void
+f6_check_refused(const struct f6_res *r, const char *line, uint64_t refused)
+{
+
+	ATF_CHECK_MSG(strcmp(line, "exec=1") == 0, "T reported \"%s\", want "
+	    "exec=1 (EPERM)", line);
+	ATF_CHECK_EQ_MSG(0, r->follows, "%d FOLLOW records", r->follows);
+	ATF_CHECK_EQ_MSG(0, r->t_events, "%d events of T", r->t_events);
+	ATF_CHECK_EQ(refused + 1, fk_counter("refused_attach"));
+}
+
+static int
+f6_jail(const char *name, const char *path)
 {
 	int jid;
 
-	jid = jail_getid("dqfk_f6");
+	jid = jail_setv(JAIL_CREATE, "path", path, "name", name, "persist",
+	    NULL, NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_set %s: %s", name, jail_errmsg);
+	return (jid);
+}
+
+static void
+f6_jail_remove(const char *name)
+{
+	int jid;
+
+	jid = jail_getid(name);
 	if (jid > 0)
 		(void)jail_remove(jid);
+}
+
+static void
+f6_subdir(char *path, size_t len, const char *name)
+{
+
+	ATF_REQUIRE(mkdir(name, 0755) == 0 || errno == EEXIST);
+	ATF_REQUIRE(getcwd(path, len) != NULL);
+	ATF_REQUIRE(strlcat(path, "/", len) < len);
+	ATF_REQUIRE(strlcat(path, name, len) < len);
+}
+
+ATF_TC_WITH_CLEANUP(f06_jailed_controller);
+ATF_TC_HEAD(f06_jailed_controller, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "F-6 (Q9): a controller that opened "
+	    "its queue on the host and then entered a jail with a root of its "
+	    "own: T, attributed to its attached R, fails its exec EPERM "
+	    "before anything is posted (no FOLLOW, no event of T, "
+	    "refused_attach +1); (m) T reported; (+) R's own lookup reached "
+	    "the controller");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(f06_jailed_controller, tc)
+{
+	char line[64], path[MAXPATHLEN];
+	struct f6_res r;
+	uint64_t refused;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	fk_image(tc);
+	f6_subdir(path, sizeof(path), "f6-jail");
+	refused = fk_counter("refused_attach");
+	f6_run(f6_jail("dqfk_f6", path), NULL, &r, line, sizeof(line));
+	f6_check_refused(&r, line, refused);
+}
+ATF_TC_CLEANUP(f06_jailed_controller, tc)
+{
+
+	f6_jail_remove("dqfk_f6");
+}
+
+ATF_TC(f06b_chrooted_controller);
+ATF_TC_HEAD(f06b_chrooted_controller, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "F-6b (Q9, review 1 M1): a controller "
+	    "that opened its queue on the host and then chrooted is not "
+	    "jailed: T, attributed to its attached R, follows it (one "
+	    "FOLLOW; T's open reaches the controller, m), refused_attach "
+	    "unchanged");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(f06b_chrooted_controller, tc)
+{
+	char line[64], path[MAXPATHLEN];
+	struct f6_res r;
+	uint64_t refused;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	fk_image(tc);
+	f6_subdir(path, sizeof(path), "f6-chroot");
+	refused = fk_counter("refused_attach");
+	f6_run(0, path, &r, line, sizeof(line));
+	ATF_CHECK_MSG(strcmp(line, "open=2") == 0, "T reported \"%s\", want "
+	    "open=2 (its image ran: ENOENT)", line);
+	ATF_CHECK_EQ_MSG(1, r.follows, "%d FOLLOW records", r.follows);
+	ATF_CHECK_MSG(r.t_events > 0, "no event of T reached the chrooted "
+	    "controller");
+	ATF_CHECK_EQ(refused, fk_counter("refused_attach"));
+}
+
+ATF_TC_WITH_CLEANUP(f06c_jail_path_root);
+ATF_TC_HEAD(f06c_jail_path_root, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "F-6c (Q9, review 1 M1): a controller "
+	    "that entered a jail whose path is \"/\" (its root is the host's) "
+	    "is jailed: T's exec fails EPERM before anything is posted "
+	    "(refused_attach +1); (m) T reported; (+) R's lookup reached the "
+	    "controller");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(f06c_jail_path_root, tc)
+{
+	char line[64];
+	struct f6_res r;
+	uint64_t refused;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	fk_image(tc);
+	refused = fk_counter("refused_attach");
+	f6_run(f6_jail("dqfk_f6c", "/"), NULL, &r, line, sizeof(line));
+	f6_check_refused(&r, line, refused);
+}
+ATF_TC_CLEANUP(f06c_jail_path_root, tc)
+{
+
+	f6_jail_remove("dqfk_f6c");
 }
 
 /*
@@ -1049,9 +1160,11 @@ ATF_TC_HEAD(f07_sticky_reattribution, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "F-7 (Q4): a follow-pending T: a "
 	    "disclaim, an attribution to an unsupervised process and to a "
-	    "process of another queue are EBUSY; to the same binding again 0; "
-	    "T's exec attaches it to the first queue (m: its open is posted "
-	    "there, not on the other)");
+	    "process of another queue are EBUSY; to the same binding again, by "
+	    "a second process P' of that queue, 0; T's exec attaches it to the "
+	    "first queue (m: its open is posted there, not on the other), and "
+	    "its FOLLOW names the setter that created the follow, P, not P' "
+	    "(review 1 L2)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(f07_sticky_reattribution, tc)
@@ -1059,7 +1172,7 @@ ATF_TC_BODY(f07_sticky_reattribution, tc)
 	struct dqt_ctl c, c2;
 	audit_token_t own;
 	struct fkt t;
-	pid_t p, p2;
+	pid_t p, p1, p2;
 
 	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
 	fk_image(tc);
@@ -1077,8 +1190,12 @@ ATF_TC_BODY(f07_sticky_reattribution, tc)
 	/* Another binding; (+) its P's lookup is posted there. */
 	ATF_CHECK_EQ(EBUSY, fk_self_follow(&c2, t.pd, "f7-p2", &p2));
 	fk_check_posted(&c2, "dqt-probe-f7-p2", DQ_ROP_STAT, p2, "P2's stat");
-	/* The same binding. */
-	ATF_CHECK_EQ(0, fk_self_follow(&c, t.pd, NULL, &p));
+	/*
+	 * The same binding, by another process P' of the queue: 0, and the
+	 * setter stays P (P' was not checked against T: no follow created).
+	 */
+	ATF_CHECK_EQ(0, fk_self_follow(&c, t.pd, NULL, &p1));
+	ATF_CHECK(p1 != p);
 	fkt_exec(&t, IMAGE, "open", "dqt-probe-f7-t");
 	ATF_CHECK_EQ(ENOENT, fkt_report(&t, "open"));
 	fk_check_exit(fkt_end(&t), 0, "T");
@@ -2012,15 +2129,22 @@ ATF_TC_CLEANUP(f21_park_set_vs_requester_exit, tc)
 	dqt_hooks_cleanup();
 }
 
-/* F-22 (RR6): the set parked at point 1; T forks C, which executes. */
+/*
+ * F-22 (RR6, reworded after review 1 L5): the set parked at point 1; T
+ * forks C, which executes.  Park 1 lets the whole fork finish before the
+ * set takes T's lock, so this pins that a set is not retroactive to a child
+ * forked before it.  It does not interleave the set with do_fork's copy
+ * section: both run under T's PROC_LOCK, which orders them.
+ */
 ATF_TC_WITH_CLEANUP(f22_park_set_vs_fork);
 ATF_TC_HEAD(f22_park_set_vs_fork, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "F-22 (RR6): a role launcher's set "
 	    "parked at point 1; T forks C, which executes unattached (m: its "
 	    "open ran, not posted, no FOLLOW, its responsible process is not "
-	    "R); released, the set is 0 and T's own exec attaches it "
-	    "(FOLLOW, its open posted)");
+	    "R): a set is not retroactive to a child forked before it; "
+	    "released, the set is 0 and T's own exec attaches it (FOLLOW, its "
+	    "open posted)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(f22_park_set_vs_fork, tc)
@@ -2124,6 +2248,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, f03_setid_suppressed);
 	ATF_TP_ADD_TC(tp, f05_queue_closed_sticky);
 	ATF_TP_ADD_TC(tp, f06_jailed_controller);
+	ATF_TP_ADD_TC(tp, f06b_chrooted_controller);
+	ATF_TP_ADD_TC(tp, f06c_jail_path_root);
 	ATF_TP_ADD_TC(tp, f07_sticky_reattribution);
 	ATF_TP_ADD_TC(tp, f08_attached_target_stays);
 	ATF_TP_ADD_TC(tp, f09_fork_child_inherits);
