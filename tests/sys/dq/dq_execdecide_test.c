@@ -2221,7 +2221,13 @@ ATF_TC_BODY(x10_x14_two_phases, tc)
 	ATF_CHECK_MSG(gd_saw(&g, u1.pid), "the guard did not decide the "
 	    "unattached exec");
 	ATF_CHECK_EQ(0, sv_count(&s, DQ_OP_EXEC_DECIDE, u1.pid));
-	ATF_CHECK_EQ(r0 + 1, sysctl_u64(EG_RESERVED));
+	/*
+	 * With an armed guard every unattached exec on the guest reserves
+	 * (a daemon's on the stack tier, say), so the host-wide counter
+	 * moved by at least this exec's one; who decided each exec is the
+	 * exact check.
+	 */
+	ATF_CHECK(sysctl_u64(EG_RESERVED) >= r0 + 1);
 	/* An attached exec of the flagged queue: its supervisor's only. */
 	r0 = sysctl_u64(EG_RESERVED);
 	kid_arg_init(&a);
@@ -2232,7 +2238,7 @@ ATF_TC_BODY(x10_x14_two_phases, tc)
 	ATF_CHECK_EQ(1, sv_count(&s, DQ_OP_EXEC_DECIDE, k.pid));
 	ATF_CHECK_MSG(!gd_saw(&g, k.pid), "the guard decided the attached "
 	    "exec");
-	ATF_CHECK_EQ(r0 + 1, sysctl_u64(EG_RESERVED));
+	ATF_CHECK(sysctl_u64(EG_RESERVED) >= r0 + 1);
 	/* The caps full: u2 holds the only room. */
 	sysctl_set_int(EG_HOLD_MAX, 1);
 	sysctl_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
