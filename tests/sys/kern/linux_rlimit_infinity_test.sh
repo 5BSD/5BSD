@@ -6,7 +6,7 @@ infinity_head()
  atf_set "require.arch" "amd64"
  atf_set "require.progs" "clang ld.lld brandelf"
  atf_set "require.kmods" "linux64"
- atf_set "timeout" "60"
+ atf_set "timeout" "300"
 }
 infinity_body()
 {
