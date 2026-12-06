@@ -731,9 +731,14 @@ exec_hold_admit(struct thread *td, struct image_args *args)
 	if (__predict_true(!exec_hold_active()))
 		return (0);
 	p = td->td_proc;
+	/*
+	 * An attached or follow-pending process (its exec is row 4's, never
+	 * held), read lockless (dq-supervision-follows-responsibility.md 3.2,
+	 * L5).
+	 */
 	if (p == initproc ||
 	    (atomic_load_int(&p->p_flag2) & P2_CAP_EXCLUDED) != 0 ||
-	    dqres_proc_attached(p))
+	    DQRES_EXEC_AS_ATTACHED_UNLOCKED(p))
 		return (0);
 	deadline = sbinuptime() +
 	    (sbintime_t)atomic_load_int(&execguard_deadline_ms) * SBT_1MS;

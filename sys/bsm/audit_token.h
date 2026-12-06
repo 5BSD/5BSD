@@ -102,6 +102,11 @@ struct proc *audit_token_find(const audit_token_t *tok, int flags);
 int	audit_token_check(const audit_token_t *tok, int flags);
 /* p's responsible process (RESP_SELF: p's own token); p is locked. */
 void	audit_token_responsible(struct proc *p, audit_token_t *tok);
+/*
+ * Whether td holds CAP_AUTH_ROLE_RESPONSIBILITY (responsibility_set(2)'s
+ * third-party role); takes td's process lock.
+ */
+bool	responsibility_role(struct thread *td);
 
 /* The boot's offset of the sequences (proc0_init() only). */
 uint64_t audit_token_boot_offset(void);

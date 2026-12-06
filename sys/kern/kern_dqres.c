@@ -47,6 +47,7 @@
 #include <sys/fdswap.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
+#include <sys/imgact.h>
 #include <sys/jail.h>
 #include <sys/jaildesc.h>
 #include <sys/kernel.h>
@@ -59,6 +60,7 @@
 #include <sys/osd.h>
 #include <sys/namei.h>
 #include <sys/priv.h>
+#include <sys/procctl.h>
 #include <sys/proc.h>
 #include <sys/refcount.h>
 #include <sys/dqres.h>
@@ -124,6 +126,28 @@ dqres_proc_attached(struct proc *p)
 
 	pdp = atomic_load_ptr(&p->p_pd);
 	return (pdp != NULL && atomic_load_ptr(&pdp->pd_dqres) != NULL);
+}
+
+/*
+ * Take p's pending follow out (PROC_LOCK held), or NULL: the caller has just
+ * attached p, or p is exiting, and releases it with dqres_follow_release()
+ * with no lock held.  A lockless reader of p_dqfollow (exec admission) finds
+ * the binding held throughout: by this reference until the release, and by
+ * the record's own from before the take.
+ */
+static struct dqres_binding *
+dqres_follow_take_locked(struct proc *p)
+{
+	struct dqres_binding *b;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	b = p->p_dqfollow;
+	if (__predict_true(b == NULL))
+		return (NULL);
+	atomic_store_rel_ptr((volatile uintptr_t *)&p->p_dqfollow, 0);
+	memset(&p->p_dqfollow_setter, 0, sizeof(p->p_dqfollow_setter));
+	p->p_dqfollow_flags = 0;
+	return (b);
 }
 
 /*
@@ -281,6 +305,7 @@ dqres_attach(struct thread *td, struct proc *p, struct dqres_binding *b,
 	struct filedesc *fdp;
 	struct fdescenttbl *fdt;
 	struct pwddesc *pdp;
+	struct dqres_binding *follow;
 	struct dqres *dr;
 	int error, i, save;
 
@@ -288,6 +313,7 @@ dqres_attach(struct thread *td, struct proc *p, struct dqres_binding *b,
 		return (ENXIO);
 	if (p == td->td_proc)
 		return (EBUSY);
+	follow = NULL;
 	PROC_LOCK(p);
 	if ((p->p_flag & P_WEXIT) != 0) {
 		PROC_UNLOCK(p);
@@ -337,6 +363,15 @@ dqres_attach(struct thread *td, struct proc *p, struct dqres_binding *b,
 		error = EBUSY;
 		goto unlock;
 	}
+	/*
+	 * A pending follow (dq-supervision-follows-responsibility.md R-D9)
+	 * is sticky: another queue's attach is EBUSY; its own binding's
+	 * attach takes it over below.
+	 */
+	if (p->p_dqfollow != NULL && p->p_dqfollow != b) {
+		error = EBUSY;
+		goto unlock;
+	}
 	fdt = fdp->fd_files;
 	for (i = 0; i < fdt->fdt_nfiles; i++) {
 		if (fdt->fdt_ofiles[i].fde_file == qfp) {
@@ -358,6 +393,11 @@ dqres_attach(struct thread *td, struct proc *p, struct dqres_binding *b,
 	*rootfpp = NULL;
 	pdp->pd_dqres = dr;
 	dr = NULL;
+	/*
+	 * The record holds its own reference now; the follow's is cleared
+	 * after it and released after unlocking (L7).
+	 */
+	follow = dqres_follow_take_locked(p);
 	p->p_flag2 |= P2_NO_NEW_PRIVS;
 	/* An attached process is never excluded (base exclusion rule 3). */
 	cap_exclusion_clear_locked(p, CAPX_CLEAR_DQ_ATTACH);
@@ -371,6 +411,7 @@ out:
 	fddrop(fdp);
 	if (dr != NULL)
 		dqres_free_unused(dr);
+	dqres_follow_release(follow);
 	return (error);
 }
 
@@ -4304,6 +4345,9 @@ SDT_PROBE_DEFINE1(dqres, , , jail__gone, "int");
 #define	DQRES_JE_MOVE		4	/* E4: I5j */
 #define	DQRES_JE_OWNER		5	/* E5: a queue owner */
 #define	DQRES_JE_SHARED		6	/* E6: shared pwddesc or table */
+#define	DQRES_JE_FOLLOW		7	/* a pending follow on another binding
+					   (dq-supervision-follows-
+					   responsibility.md R-D9) */
 
 #ifdef DEV_DQ
 SYSCTL_DECL(_kern_dq);
@@ -4331,6 +4375,8 @@ DQRES_JAIL_COUNTER(refused_owner,
     "Jail entries refused: the entrant owns a queue (E5)");
 DQRES_JAIL_COUNTER(refused_shared,
     "Jail entries refused: shared pwddesc or descriptor table (E6)");
+DQRES_JAIL_COUNTER(refused_follow,
+    "Jail entries refused: a pending follow on another binding");
 DQRES_JAIL_COUNTER(child_refused,
     "Child jails refused beneath a served jail");
 DQRES_JAIL_COUNTER(wait_releases,
@@ -4375,6 +4421,9 @@ dqres_jail_refuse(struct thread *td, struct prison *pr, int reason)
 		break;
 	case DQRES_JE_SHARED:
 		counter_u64_add(dqres_jailc_refused_shared, 1);
+		break;
+	case DQRES_JE_FOLLOW:
+		counter_u64_add(dqres_jailc_refused_follow, 1);
 		break;
 	}
 	SDT_PROBE3(dqres, , , jail__enter, td->td_proc->p_pid, pr->pr_id,
@@ -5164,6 +5213,14 @@ dqres_jail_entry_locked(struct thread *td, struct filedesc *fdp,
 	if (pdp->pd_procs != 1 || refcount_load(&fdp->fd_refcnt) != 1)
 		return (dqres_jail_refuse(td, de->de_prison,
 		    DQRES_JE_SHARED));
+	/*
+	 * A pending follow is sticky (dq-supervision-follows-responsibility.md
+	 * R-D9): into another binding EPERM; into a jail of its own binding
+	 * the entrant attaches, and the install takes the follow over.
+	 */
+	if (p->p_dqfollow != NULL && p->p_dqfollow != de->de_binding)
+		return (dqres_jail_refuse(td, de->de_prison,
+		    DQRES_JE_FOLLOW));
 	de->de_install = true;
 	return (0);
 }
@@ -5199,6 +5256,10 @@ dqres_jail_install(struct thread *td, struct pwddesc *pdp,
 			dr->dr_flags |= DR_CWD_DEAD;
 	}
 	pdp->pd_dqres = dr;
+	/* The follow's reference goes with the entry, after unlocking (L7). */
+	KASSERT(p->p_dqfollow == NULL || p->p_dqfollow == dr->dr_binding,
+	    ("dqres: jail install of %d following another binding", p->p_pid));
+	de->de_follow = dqres_follow_take_locked(p);
 	if ((dr->dr_flags & DR_SETID) == 0)
 		p->p_flag2 |= P2_NO_NEW_PRIVS;
 	/* An attached process is never excluded (base exclusion rule 3). */
@@ -5222,6 +5283,7 @@ dqres_jail_entry_release(struct dqres_entry *de)
 		fdrop(de->de_root, NULL);
 	if (de->de_binding != NULL)
 		dqres_ops->dro_rele(de->de_binding);
+	dqres_follow_release(de->de_follow);
 	bzero(de, sizeof(*de));
 }
 
@@ -5272,4 +5334,419 @@ dqres_privchange_refused(struct proc *p)
 		return (false);
 	dr = p->p_pd->pd_dqres;
 	return (dr != NULL && (dr->dr_flags & DR_SETID) == 0);
+}
+
+/*
+ * Supervision follows responsibility (dq-supervision-follows-
+ * responsibility.md Part R).
+ *
+ * A responsibility_set(2) that names, for a process T that has not executed
+ * since its fork, a responsible process R attached to binding B makes T
+ * follow-pending on B: p_dqfollow holds B (dqres_follow_set, under
+ * PROC_LOCK(T)).  T is not attached yet, so its launcher's own setcred(2)
+ * and auth_install(2) still work; its next exec runs as attached (no
+ * authority, never Core, no set-id, no MAC transition, never the exec
+ * guard's) and attaches it to B at the commit, immediately before
+ * exec_new_vmspace() (dqres_follow_commit), or fails before the point of
+ * no return: EACCES when B's queue is closing, EPERM on the attach rules.
+ * T gets the binding only: no served cwd or root, flags 0, so its real
+ * directories stay and an open one does not refuse.  The controller is
+ * told by DQ_OP_FOLLOW.
+ *
+ * Invariants.  F1: p_dqfollow is set only on a process that is not
+ * attached and has not executed (responsibility_set refuses P_EXEC and
+ * P_INEXEC, an attach takes it over, fork settles it).  A follow is
+ * sticky: only the same binding may be named again (EBUSY), and only an
+ * attach to B or the exit ends it.  Nothing on a lookup path reads it.
+ *
+ * References.  Every p_dqfollow holds one binding reference and counts in
+ * kern.dq.follow.pending; dqres_follow_release() drops both, always with no
+ * lock held (dro_rele takes the queue's mutex).  An attach installs the
+ * record's own reference before it clears p_dqfollow, so a lockless reader
+ * never sees a binding without a reference.
+ *
+ * Locks: responsibility_set takes R's PROC_LOCK -> PWDDESC_XLOCK for R's
+ * binding (dqres_proc_binding_hold), then, alone, T's PROC_LOCK; the
+ * commit takes FILEDESC_SLOCK and PROC_LOCK of its own process, as ATTACH
+ * does.  No new order.
+ */
+SDT_PROBE_DEFINE3(dqres, , , follow__set, "pid_t", "pid_t", "uint64_t");
+SDT_PROBE_DEFINE3(dqres, , , follow__commit, "pid_t", "uint64_t", "int");
+
+/* Pending follows now: a gauge (atomic), not a counter. */
+static u_int dqres_follow_pending;
+
+#ifdef DEV_DQ
+static SYSCTL_NODE(_kern_dq, OID_AUTO, follow, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "DescriptorQueue supervision follows responsibility");
+#define	DQRES_FOLLOW_COUNTER(name, descr)				\
+	static COUNTER_U64_DEFINE_EARLY(dqres_followc_##name);		\
+	SYSCTL_COUNTER_U64(_kern_dq_follow, OID_AUTO, name, CTLFLAG_RD,	\
+	    &dqres_followc_##name, descr)
+SYSCTL_UINT(_kern_dq_follow, OID_AUTO, pending, CTLFLAG_RD,
+    &dqres_follow_pending, 0,
+    "Processes with a pending follow now");
+#else
+#define	DQRES_FOLLOW_COUNTER(name, descr)				\
+	static COUNTER_U64_DEFINE_EARLY(dqres_followc_##name)
+#endif
+DQRES_FOLLOW_COUNTER(committed,
+    "Pending follows attached at their exec's commit");
+DQRES_FOLLOW_COUNTER(refused_dead,
+    "Follow commits refused: the binding's queue is closing (EACCES)");
+DQRES_FOLLOW_COUNTER(refused_attach,
+    "Follow commits refused by the attach rules (EPERM, EACCES)");
+DQRES_FOLLOW_COUNTER(refused_owner,
+    "Follow commits refused: the process owns a queue (EPERM)");
+DQRES_FOLLOW_COUNTER(refused_debug,
+    "Self follows refused: the caller may not debug the process");
+DQRES_FOLLOW_COUNTER(dropped,
+    "DQ_OP_FOLLOW records dropped on a full queue");
+
+/*
+ * Does an exec of p run as attached (design 3.2 R-D4 step 2)?  Read once
+ * under the lock that sets P_INEXEC, and at the exec guard's row 4.
+ */
+bool
+dqres_exec_as_attached(struct proc *p)
+{
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	return (dqres_cred_change_refused(p) || p->p_dqfollow != NULL);
+}
+
+struct dqres_binding *
+dqres_proc_binding_hold(struct proc *p, uint32_t *flagsp)
+{
+	struct dqres_binding *b;
+	struct pwddesc *pdp;
+	struct dqres *dr;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	*flagsp = 0;
+	pdp = p->p_pd;
+	if (dqres_ops == NULL || pdp == NULL)
+		return (NULL);
+	b = NULL;
+	PWDDESC_XLOCK(pdp);
+	dr = pdp->pd_dqres;
+	if (dr != NULL) {
+		b = dr->dr_binding;
+		dqres_ops->dro_hold(b);
+		if (dr->dr_cwd != NULL || dr->dr_root != NULL ||
+		    (dr->dr_flags & (DR_CWD_DEAD | DR_ROOT_DEAD)) != 0)
+			*flagsp |= DQ_FOLLOW_F_REQ_SERVED;
+	}
+	PWDDESC_XUNLOCK(pdp);
+	return (b);
+}
+
+void
+dqres_binding_rele(struct dqres_binding *b)
+{
+
+	if (b != NULL)
+		dqres_ops->dro_rele(b);
+}
+
+void
+dqres_follow_release(struct dqres_binding *b)
+{
+
+	if (__predict_true(b == NULL))
+		return;
+	atomic_subtract_int(&dqres_follow_pending, 1);
+	dqres_ops->dro_rele(b);
+}
+
+/*
+ * responsibility_set(2)'s part (design 3.3, R-D6 steps 4 and 5, R-D9).  An
+ * attached target keeps its binding, whatever it is attributed to.  A
+ * self attribution that would create a follow also needs what ATTACH
+ * needs of its caller: p_candebug() under TDP2_DQ_ATTACH, then the attach
+ * exclusion rule (M1, L2), so a supervised program cannot put a process it
+ * could only signal under its supervisor.  A third party's role is checked
+ * by the caller; the commit bounds it by the queue's credential.
+ */
+int
+dqres_follow_set(struct thread *td, struct proc *p, struct dqres_binding *b,
+    uint32_t bflags, bool self, const struct audit_token *setter)
+{
+	struct dqres_binding *cur;
+	int error, save;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	if (dqres_cred_change_refused(p))
+		return (0);
+	cur = p->p_dqfollow;
+	if (b != NULL && cur == NULL && self) {
+		save = curthread_pflags2_set(TDP2_DQ_ATTACH);
+		error = p_candebug(td, p);
+		curthread_pflags2_restore(save);
+		if (error == 0)
+			error = cap_exclusion_attach_check(td, p);
+		if (error != 0) {
+			counter_u64_add(dqres_followc_refused_debug, 1);
+			return (error);
+		}
+	}
+	/* Sticky (Q4): a follow is never dropped or moved. */
+	if (cur != NULL && cur != b)
+		return (EBUSY);
+	if (b == NULL)
+		return (0);
+	if (cur == NULL) {
+		dqres_ops->dro_hold(b);
+		atomic_add_int(&dqres_follow_pending, 1);
+		atomic_store_rel_ptr((volatile uintptr_t *)&p->p_dqfollow,
+		    (uintptr_t)b);
+	}
+	p->p_dqfollow_setter = *setter;
+	p->p_dqfollow_flags = bflags & DQ_FOLLOW_F_REQ_SERVED;
+	SDT_PROBE3(dqres, , , follow__set, p->p_pid, td->td_proc->p_pid,
+	    dqres_ops->dro_binding_gid(b));
+	return (0);
+}
+
+/*
+ * Checks 1-4 of the commit (design 3.2 R-D4 step 3, 6.3).  td's process is
+ * in exec and single-threaded, so nothing a check reads of it changes
+ * before the commit but the queue's state, which the commit tests again
+ * (RR7).  The open-directory rule is not one of them: with flags 0 and no
+ * root it always passes.
+ */
+int
+dqres_follow_precheck(struct thread *td, struct dqres_binding *b)
+{
+	struct fdescenttbl *fdt;
+	struct filedesc *fdp;
+	struct file *qfp;
+	struct proc *p;
+	int error, i;
+
+	p = td->td_proc;
+	/* 1: the queue closing, read lock-free, as the guard's commit does. */
+	if (dqres_ops->dro_binding_dead(b)) {
+		counter_u64_add(dqres_followc_refused_dead, 1);
+		return (EACCES);
+	}
+	/* 2: a queue owner is never attached (I17); its own, sticky flag. */
+	if ((p->p_flag2 & P2_DQOWNER) != 0) {
+		counter_u64_add(dqres_followc_refused_owner, 1);
+		return (EPERM);
+	}
+	/*
+	 * 3: a confined controller, one whose owner entered a jail or
+	 * chrooted after it opened the queue on the host, is refused (Q9,
+	 * v1; dro_binding_confined): the queue's credential is the
+	 * opener's, never a jailed one, so p_canlaunchattach() alone cannot
+	 * tell.  Then who may debug the process may supervise it, against
+	 * the queue's credential (the guard's ATTACH test).  Unlike
+	 * p_candebug(), that test does not apply P2_NOTRACE: it protects
+	 * against a debugger, and the launcher that set it chose the follow
+	 * (L1).  Then a record already present, which the attach would
+	 * refuse.
+	 */
+	error = dqres_ops->dro_binding_confined(b) ? EPERM : 0;
+	PROC_LOCK(p);
+	if (error == 0 &&
+	    p_canlaunchattach(dqres_ops->dro_binding_cred(b), p) != 0)
+		error = EPERM;
+	if (error == 0 && dqres_cred_change_refused(p))
+		error = EACCES;
+	PROC_UNLOCK(p);
+	/* 4: the queue's own file in the table (the attach's EBUSY). */
+	if (error == 0) {
+		qfp = dqres_ops->dro_binding_file(b);
+		fdp = p->p_fd;
+		FILEDESC_SLOCK(fdp);
+		fdt = fdp->fd_files;
+		for (i = 0; i < fdt->fdt_nfiles; i++) {
+			if (fdt->fdt_ofiles[i].fde_file == qfp) {
+				error = EACCES;
+				break;
+			}
+		}
+		FILEDESC_SUNLOCK(fdp);
+	}
+	if (error != 0)
+		counter_u64_add(dqres_followc_refused_attach, 1);
+	return (error);
+}
+
+/*
+ * The commit (design 3.2 R-D4 step 3), from the ELF activator right after
+ * exec_hold_commit(), immediately before exec_new_vmspace().  The checks,
+ * then the attach to B with no served directories and flags 0
+ * (dqres_exec_attach through the binding's queue), whose errors map as the
+ * guard's commit maps them: EPERM kept, anything else EACCES.  On a
+ * refusal the process is unchanged and the follow stays pending (T3).  On
+ * success the follow is taken over by the record and DQ_OP_FOLLOW posted.
+ * A queue that closes after the closing test leaves the process attached
+ * to a dead queue (its lookups EIO) or refuses: never unattached (RR7).
+ */
+int
+dqres_follow_commit(struct image_params *imgp)
+{
+	struct dq_follow_record *rec;
+	struct dqres_binding *b, *taken;
+	struct thread *td;
+	struct ucred *cred;
+	struct proc *p;
+	uint64_t gid;
+	int error;
+
+	p = imgp->proc;
+	b = atomic_load_ptr(&p->p_dqfollow);
+	if (__predict_true(b == NULL))
+		return (0);
+	td = curthread;
+	KASSERT(td->td_proc == p && (p->p_flag & P_INEXEC) != 0,
+	    ("dqres_follow_commit: process %d is not in its own exec",
+	    p->p_pid));
+	gid = dqres_ops->dro_binding_gid(b);
+	error = dqres_follow_precheck(td, b);
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	/* debug.dq.follow_park point 3: after the closing test (RR7, F-23). */
+	if (error == 0)
+		dq_faultinj_follow_park(3);
+#endif
+	if (error == 0) {
+		error = dqres_ops->dro_follow_attach(b, td);
+		if (error != 0) {
+			if (error != EPERM)
+				error = EACCES;
+			counter_u64_add(dqres_followc_refused_attach, 1);
+		}
+	}
+	if (error != 0) {
+		SDT_PROBE3(dqres, , , follow__commit, p->p_pid, gid, error);
+		return (error);
+	}
+
+	rec = malloc(sizeof(*rec), M_TEMP, M_WAITOK | M_ZERO);
+	PROC_LOCK(p);
+	rec->dfr_version = DQ_FOLLOW_VERSION;
+	rec->dfr_flags = p->p_dqfollow_flags;
+	rec->dfr_pid = p->p_pid;
+	rec->dfr_ppid = p->p_pptr != NULL ? p->p_pptr->p_pid : 0;
+	/* The old execgen: this exec has not changed it yet. */
+	audit_token_fill_proc(p, (audit_token_t *)(void *)rec->dfr_token);
+	audit_token_responsible(p,
+	    (audit_token_t *)(void *)rec->dfr_responsible);
+	memcpy(rec->dfr_setter, &p->p_dqfollow_setter,
+	    sizeof(rec->dfr_setter));
+	rec->dfr_setter_pid = audit_token_to_pid(&p->p_dqfollow_setter);
+	cred = p->p_ucred;
+	rec->dfr_ruid = cred->cr_ruid;
+	rec->dfr_euid = cred->cr_uid;
+	rec->dfr_svuid = cred->cr_svuid;
+	rec->dfr_rgid = cred->cr_rgid;
+	rec->dfr_egid = cred->cr_gid;
+	rec->dfr_svgid = cred->cr_svgid;
+	rec->dfr_jid = cred->cr_prison->pr_id;
+	/* The record installed holds its own reference (L7). */
+	taken = dqres_follow_take_locked(p);
+	PROC_UNLOCK(p);
+	KASSERT(taken == b, ("dqres_follow_commit: process %d's follow changed "
+	    "in exec", p->p_pid));
+	counter_u64_add(dqres_followc_committed, 1);
+	if (dqres_ops->dro_follow_post(b, td, rec, imgp->vp, imgp->attr) != 0)
+		counter_u64_add(dqres_followc_dropped, 1);
+	free(rec, M_TEMP);
+	SDT_PROBE3(dqres, , , follow__commit, p->p_pid, gid, 0);
+	dqres_follow_release(taken);
+	return (0);
+}
+
+/*
+ * Fork (L3): struct proc is type-stable, so every member is written.  The
+ * child of a follow-pending process follows the same binding
+ * (DQ_FOLLOW_F_INHERITED), in the section that copies its attribution, so
+ * a child forked before a responsibility_set(2) has neither (RR6).
+ */
+void
+dqres_fork_follow(struct proc *p1, struct proc *p2)
+{
+	struct dqres_binding *b;
+
+	PROC_LOCK_ASSERT(p1, MA_OWNED);
+	p2->p_dqexit_attached = false;
+	b = p1->p_dqfollow;
+	if (__predict_true(b == NULL)) {
+		p2->p_dqfollow = NULL;
+		memset(&p2->p_dqfollow_setter, 0,
+		    sizeof(p2->p_dqfollow_setter));
+		p2->p_dqfollow_flags = 0;
+		return;
+	}
+	dqres_ops->dro_hold(b);
+	atomic_add_int(&dqres_follow_pending, 1);
+	p2->p_dqfollow = b;
+	p2->p_dqfollow_setter = p1->p_dqfollow_setter;
+	p2->p_dqfollow_flags = p1->p_dqfollow_flags | DQ_FOLLOW_F_INHERITED;
+}
+
+/*
+ * After the child's pwddesc is final (dqres_fork_late): an ATTACH of the
+ * parent between the copy of its follow and the copy of its record, or a
+ * shared pwddesc that was attached meanwhile, left the child attached to
+ * the same binding (another queue's ATTACH is refused while the follow is
+ * pending).  The follow is then moot (F1).  The child cannot run yet.
+ */
+void
+dqres_fork_follow_settle(struct proc *p2, struct pwddesc *pd)
+{
+	struct dqres_binding *b;
+
+	if (__predict_true(atomic_load_ptr(&p2->p_dqfollow) == NULL) ||
+	    atomic_load_ptr(&pd->pd_dqres) == NULL)
+		return;
+	PROC_LOCK(p2);
+	b = dqres_follow_take_locked(p2);
+	PROC_UNLOCK(p2);
+	dqres_follow_release(b);
+}
+
+/*
+ * exit1's P_WEXIT section (L9, R-D10).  pdescfree() clears p_pd later and
+ * waits for the pwddesc's lock holders, so the attached state read here is
+ * the one the process exits with.
+ */
+struct dqres_binding *
+dqres_exit_follow(struct proc *p)
+{
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	p->p_dqexit_attached = dqres_proc_attached(p);
+	return (dqres_follow_take_locked(p));
+}
+
+/* procctl(2) PROC_DQ_STATUS (design 7, Q10); PROC_LOCK(p) held. */
+void
+dqres_proc_dq_status(struct proc *p, uint32_t *flagsp, uint64_t *gidp)
+{
+	struct pwddesc *pdp;
+	struct dqres *dr;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	*flagsp = 0;
+	*gidp = 0;
+	if (dqres_ops == NULL)
+		return;
+	pdp = p->p_pd;
+	if (pdp != NULL) {
+		PWDDESC_XLOCK(pdp);
+		dr = pdp->pd_dqres;
+		if (dr != NULL) {
+			*flagsp = PROC_DQ_ATTACHED;
+			*gidp = dqres_ops->dro_binding_gid(dr->dr_binding);
+		}
+		PWDDESC_XUNLOCK(pdp);
+	}
+	/* A commit installs the record before it clears the follow. */
+	if (*flagsp == 0 && p->p_dqfollow != NULL) {
+		*flagsp = PROC_DQ_FOLLOW;
+		*gidp = dqres_ops->dro_binding_gid(p->p_dqfollow);
+	}
 }

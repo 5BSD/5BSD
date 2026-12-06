@@ -504,6 +504,11 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	else
 		p2->p_responsible = p1->p_responsible;
 	p2->p_resp_kind = RESP_TOKEN;
+	/*
+	 * A pending dq(4) follow goes with the attribution, in this section
+	 * (dq-supervision-follows-responsibility.md R-D9, RR6).
+	 */
+	dqres_fork_follow(p1, p2);
 	pargs_hold(p2->p_args);
 	PROC_UNLOCK(p1);
 
@@ -587,6 +592,8 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	 * before the child can run; the child is then attached too.
 	 */
 	dqres_fork_late(p1, pd);
+	/* An attached child does not also follow (F1). */
+	dqres_fork_follow_settle(p2, pd);
 
 	/*
 	 * Make a proc table entry for the new process.

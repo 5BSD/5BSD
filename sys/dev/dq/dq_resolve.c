@@ -39,6 +39,7 @@
 #include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
+#include <sys/vnode.h>
 
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_kern.h>
@@ -669,6 +670,82 @@ dq_binding_dead(struct dqres_binding *b)
 	return ((atomic_load_int(&b->db_queue->q_flags) & DQ_Q_CLOSING) != 0);
 }
 
+/*
+ * Supervision follows responsibility (dq-supervision-follows-
+ * responsibility.md 3.2, 5.1).  q_gid, q_cred and q_file are set when the
+ * queue is made and never change; the binding holds the queue.
+ */
+static uint64_t
+dq_binding_gid(struct dqres_binding *b)
+{
+
+	return (b->db_queue->q_gid);
+}
+
+static struct ucred *
+dq_binding_cred(struct dqres_binding *b)
+{
+
+	return (b->db_queue->q_cred);
+}
+
+static struct file *
+dq_binding_file(struct dqres_binding *b)
+{
+
+	return (b->db_queue->q_file);
+}
+
+/*
+ * Is the queue's controller confined now, or the queue closing?  Confined:
+ * its owner entered a jail or chrooted after it opened the queue on the
+ * host.  pwd_jdir is set at a process's first jail entry or chroot, and
+ * kept (a jail whose path is "/" has the host's root as its root, so the
+ * root alone cannot tell); pwd_rdir catches the rest.  q_cred is the
+ * opener's credential and never a jailed one (a jailed process cannot open
+ * the device), so this is how a follow refuses a jailed controller (Q9).
+ * The owner's pwd is read as the exec guard's EXEC_FD gate reads it
+ * (dq_queue_owner_pwd()).  No lock held.
+ */
+static bool
+dq_binding_confined(struct dqres_binding *b)
+{
+	struct pwd *pwd;
+	bool confined;
+
+	if (dq_queue_owner_pwd(b->db_queue, &pwd) != 0)
+		return (true);
+	confined = pwd->pwd_jdir != NULL || pwd->pwd_rdir != rootvnode;
+	pwd_drop(pwd);
+	return (confined);
+}
+
+/*
+ * The follow's attach at the exec's commit: the guard's attach with
+ * pointers to NULL served directories (no served cwd or root, H2), the
+ * queue's own file (matched only by that file in the table) and flags 0
+ * (no NODIRS: an open real directory does not refuse).
+ */
+static int
+dq_binding_follow_attach(struct dqres_binding *b, struct thread *td)
+{
+	struct file *cwd, *root;
+
+	cwd = root = NULL;
+	return (dq_queue_exec_attach(b->db_queue, td, &cwd, &root, 0));
+}
+
+/* DQ_OP_FOLLOW, with the image as the exec found it; lossy (EIO: full). */
+static int
+dq_binding_follow_post(struct dqres_binding *b, struct thread *td,
+    struct dq_follow_record *rec, struct vnode *vp, const struct vattr *va)
+{
+
+	dq_exec_file_fill(&rec->dfr_image, va, vp);
+	return (dq_event_post_record(b->db_queue, DQ_OP_FOLLOW, rec,
+	    sizeof(*rec), td, false));
+}
+
 static const struct dqres_ops dq_resolve_ops = {
 	.dro_hold = dq_binding_hold,
 	.dro_rele = dq_binding_rele,
@@ -691,6 +768,12 @@ static const struct dqres_ops dq_resolve_ops = {
 	.dro_jail_post = dq_binding_jail_post,
 	.dro_note = dq_binding_note,
 	.dro_limits_count = dq_limits_count,
+	.dro_binding_gid = dq_binding_gid,
+	.dro_binding_cred = dq_binding_cred,
+	.dro_binding_file = dq_binding_file,
+	.dro_binding_confined = dq_binding_confined,
+	.dro_follow_attach = dq_binding_follow_attach,
+	.dro_follow_post = dq_binding_follow_post,
 };
 
 void

@@ -903,6 +903,11 @@ int	dq_attach_start_get(struct thread *td, struct dq_queue *q, int fd,
 	    const cap_rights_t *rights, struct file **fpp);
 int	dq_queue_exec_attach(struct dq_queue *q, struct thread *td,
 	    struct file **cwdfpp, struct file **rootfpp, uint32_t flags);
+/* An exec's image as the exec guard and DQ_OP_FOLLOW report it (dq_exec.c). */
+struct dq_exec_file;
+struct vattr;
+void	dq_exec_file_fill(struct dq_exec_file *df, const struct vattr *va,
+	    struct vnode *vp);
 int	dq_queue_jail_bind(struct dq_queue *q, struct dq_jail_bind *args,
 	    struct thread *td);
 
@@ -1092,7 +1097,13 @@ bool	dq_faultinj_fullpath_fail(void);
  *   DQ_FI_SETIDENT_APPLY   DQ_IOC_SETIDENT between its number and its
  *                          apply (point 1);
  *   DQ_FI_WRITE_APPLY      a WRITE between its reply and the copy of its
- *                          bytes into the pages (point 1).
+ *                          bytes into the pages (point 1);
+ *   DQ_FI_FOLLOW           supervision follows responsibility
+ *                          (debug.dq.follow_park; dqres.h): points 1 and
+ *                          2 in responsibility_set(2)'s third-party
+ *                          window, the target held and unlocked and
+ *                          proctree_lock dropped; point 3 at an exec's
+ *                          follow commit after its closing test.
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
@@ -1103,7 +1114,8 @@ bool	dq_faultinj_fullpath_fail(void);
 #define	DQ_FI_GETATTR_APPLY	5
 #define	DQ_FI_SETIDENT_APPLY	6
 #define	DQ_FI_WRITE_APPLY	7
-#define	DQ_FI_NHOLDS		8
+#define	DQ_FI_FOLLOW		8
+#define	DQ_FI_NHOLDS		9
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

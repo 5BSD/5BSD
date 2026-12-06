@@ -278,7 +278,9 @@ coredump(struct thread *td, const char **errmsg)
 	limit = (off_t)lim_cur(td, RLIMIT_CORE);
 	/*
 	 * D153: an attached process dumps no core, so none lands in a real
-	 * directory its controller never saw; as RLIMIT_CORE == 0.
+	 * directory its controller never saw; as RLIMIT_CORE == 0.  Really
+	 * attached (dq-supervision-follows-responsibility.md 3.2, L12): a
+	 * follow-pending process still runs its launcher's image.
 	 */
 	if (dqres_cred_change_refused(p))
 		limit = 0;

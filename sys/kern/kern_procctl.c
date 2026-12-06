@@ -33,6 +33,7 @@
 #include <sys/_unrhdr.h>
 #include <sys/systm.h>
 #include <sys/capsicum.h>
+#include <sys/dqres.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mman.h>
@@ -52,6 +53,9 @@
 #include <vm/vm_map.h>
 #include <vm/vm_extern.h>
 #include <vm/uma.h>
+
+#include <bsm/audit.h>
+#include <bsm/audit_token.h>
 
 /*
  * Defensive observability: static SDT tracepoints for the process-control
@@ -1214,6 +1218,26 @@ grantcore_status(struct thread *td, struct proc *p, void *data)
 	return (0);
 }
 
+/*
+ * PROC_DQ_STATUS (dq-supervision-follows-responsibility.md 7, Q10): whether
+ * the process is attached to a dq(4) queue or follows one from its next
+ * exec, and the queue's id, so a launcher can tell what its child will be
+ * and key what it starts for it.  P_PID only.  Who may debug the process
+ * may ask, and a holder of the responsibility role (a launcher that
+ * attributes processes to others) who may see it.
+ */
+static int
+dq_status(struct thread *td, struct proc *p, void *data)
+{
+	struct procctl_dq_status *ds;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	ds = data;
+	memset(ds, 0, sizeof(*ds));
+	dqres_proc_dq_status(p, &ds->flags, &ds->qgid);
+	return (0);
+}
+
 enum {
 	PCTL_SLOCKED,
 	PCTL_XLOCKED,
@@ -1227,6 +1251,7 @@ struct procctl_cmd_info {
 	bool copyout_on_error : 1;
 	bool no_nonnull_data : 1;
 	bool need_candebug : 1;
+	bool role_sees : 1;	/* responsibility role holders: p_cansee() */
 	int copyin_sz;
 	int copyout_sz;
 	int (*exec)(struct thread *, struct proc *, void *);
@@ -1400,10 +1425,17 @@ static const struct procctl_cmd_info procctl_5bsd_cmds_info[] = {
 	      .need_candebug = false,
 	      .copyin_sz = 0, .copyout_sz = sizeof(int),
 	      .exec = grantcore_status, .copyout_on_error = false, },
+	[PROC_DQ_STATUS - PROC_PROCCTL_5BSD_MIN] =
+	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
+	      .esrch_is_einval = false, .no_nonnull_data = false,
+	      .need_candebug = true, .role_sees = true,
+	      .copyin_sz = 0, .copyout_sz = sizeof(struct procctl_dq_status),
+	      .exec = dq_status, .copyout_on_error = false, },
 };
 
 CTASSERT(PROC_GRANTCORE_CTL == PROC_PROCCTL_5BSD_MIN + 1);
 CTASSERT(PROC_GRANTCORE_STATUS == PROC_PROCCTL_5BSD_MIN + 2);
+CTASSERT(PROC_DQ_STATUS == PROC_PROCCTL_5BSD_MIN + 3);
 CTASSERT(PROC_PROCCTL_5BSD_MIN + nitems(procctl_5bsd_cmds_info) <=
     PROC_PROCCTL_MD_MIN);
 
@@ -1431,6 +1463,7 @@ sys_procctl(struct thread *td, struct procctl_args *uap)
 		struct procctl_reaper_status rs;
 		struct procctl_reaper_pids rp;
 		struct procctl_reaper_kill rk;
+		struct procctl_dq_status ds;
 		int flags;
 	} x;
 	const struct procctl_cmd_info *cmd_info;
@@ -1485,12 +1518,20 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 	struct proc *p;
 	const struct procctl_cmd_info *cmd_info;
 	int error, first_error, ok;
-	bool sapblk;
+	bool need_candebug, sapblk;
 
 	cmd_info = procctl_cmd_info(com);
 	MPASS(cmd_info != NULL);
 	if (idtype != P_PID && cmd_info->one_proc)
 		return (EINVAL);
+
+	/*
+	 * A verb whose role holders need only see the process
+	 * (PROC_DQ_STATUS): the caller's own lock is taken here, before any
+	 * target's.
+	 */
+	need_candebug = cmd_info->need_candebug &&
+	    !(cmd_info->role_sees && responsibility_role(td));
 
 	sapblk = false;
 	if (cmd_info->sapblk != NULL) {
@@ -1523,7 +1564,7 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 				    EINVAL : ESRCH;
 				break;
 			}
-			error = cmd_info->need_candebug ? p_candebug(td, p) :
+			error = need_candebug ? p_candebug(td, p) :
 			    p_cansee(td, p);
 			if (error != 0)
 				SDT_PROBE3(procctl, , , deny, com,
@@ -1552,7 +1593,7 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 			PROC_LOCK(p);
 			if (p->p_state == PRS_NEW ||
 			    p->p_state == PRS_ZOMBIE ||
-			    (cmd_info->need_candebug ? p_candebug(td, p) :
+			    (need_candebug ? p_candebug(td, p) :
 			    p_cansee(td, p)) != 0) {
 				PROC_UNLOCK(p);
 				continue;

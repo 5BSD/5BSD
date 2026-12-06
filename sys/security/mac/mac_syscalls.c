@@ -435,7 +435,12 @@ sys___mac_set_proc(struct thread *td, struct __mac_set_proc_args *uap)
 	newcred = crget();
 
 	PROC_LOCK(p);
-	/* I5 (D137): an attached process keeps its label. */
+	/*
+	 * I5 (D137): an attached process keeps its label.  Really attached:
+	 * a follow-pending one is still its launcher's (dq-supervision-
+	 * follows-responsibility.md 3.2, L12), and its exec refuses a MAC
+	 * transition.
+	 */
 	if (dqres_cred_change_refused(p)) {
 		PROC_UNLOCK(p);
 		crfree(newcred);

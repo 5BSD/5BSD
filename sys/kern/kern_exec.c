@@ -561,14 +561,18 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	/*
 	 * I5 (D137): the attached state is read once, under the lock that
 	 * sets P_INEXEC; ATTACH refuses a process in exec, so it holds for
-	 * the whole exec.
+	 * the whole exec.  A follow-pending process (dq-supervision-follows-
+	 * responsibility.md 3.2) execs as attached: it attaches at this
+	 * exec's commit, and responsibility_set(2) refuses a process in exec,
+	 * so that holds for the whole exec too.
 	 */
-	dq_attached = dqres_cred_change_refused(p);
+	dq_attached = dqres_exec_as_attached(p);
 	/*
 	 * 12.4: a process that entered a DQ_JAIL_F_SETID jail (DR_SETID) may
-	 * run set-id images; everything else dq_attached governs stays.
+	 * run set-id images; everything else dq_attached governs stays.  A
+	 * follow never carries DR_SETID (Q3).
 	 */
-	dq_noprivchange = dqres_privchange_refused(p);
+	dq_noprivchange = dqres_privchange_refused(p) || p->p_dqfollow != NULL;
 	PROC_UNLOCK(p);
 
 	/*
@@ -653,7 +657,11 @@ interpret:
 			 * Under a served cwd or root (D167, 1c-iii-c): the
 			 * name in the served namespace, a lexical join with
 			 * the served cwd's presented path (not IS_PATH's real
-			 * path of a REAL answer), or the name as given.
+			 * path of a REAL answer), or the name as given.  Really
+			 * attached, not follow-pending (dq-supervision-follows-
+			 * responsibility.md 3.2, L12): a follow-pending process
+			 * has no served directories and made this lookup
+			 * unattached.
 			 */
 			imgp->execpath = dqerror == 0 ? imgp->freepath :
 			    args->fname;
@@ -1462,6 +1470,16 @@ exec_new_vmspace(struct image_params *imgp, struct sysentvec *sv)
 	    ("exec_new_vmspace without the exec hold"));
 	if (__predict_false((imgp->imgp_flags & IMGP_EXEC_HELD_DECIDED) == 0 &&
 	    exec_hold_active()))
+		return (EACCES);
+	/*
+	 * A follow-pending exec attaches at its commit (dqres_follow_commit(),
+	 * in the ELF activator, before this): an activator that did not come
+	 * through it may not run the image unattached (dq-supervision-
+	 * follows-responsibility.md 3.2, F1).
+	 */
+	KASSERT(atomic_load_ptr(&p->p_dqfollow) == NULL,
+	    ("exec_new_vmspace with a pending follow"));
+	if (__predict_false(atomic_load_ptr(&p->p_dqfollow) != NULL))
 		return (EACCES);
 
 	imgp->vmspace_destroyed = true;

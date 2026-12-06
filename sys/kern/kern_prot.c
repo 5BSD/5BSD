@@ -811,7 +811,10 @@ kern_setcred(struct thread *const td, const u_int flags,
 	 * setcred(2), whatever the flags, unless it entered a
 	 * DQ_JAIL_F_SETID jail (dq(4) "Served jails"; then jailed root's
 	 * privileges bound it).  A MAC label stays refused, as
-	 * __mac_set_proc() is: labels are policy above the jail.
+	 * __mac_set_proc() is: labels are policy above the jail.  Really
+	 * attached, not follow-pending (dq-supervision-follows-
+	 * responsibility.md 3.2, L12): a launcher sets its pending
+	 * child's credential before the exec that attaches it.
 	 */
 	if (dqres_privchange_refused(p) ||
 	    ((flags & SETCREDF_MAC_LABEL) != 0 &&
@@ -968,7 +971,10 @@ kern_setcred_proc(struct thread *td, struct proc *p, u_int flags,
 	if (error != 0)
 		goto unlock_finish;
 #endif
-	/* I5 (D137): nor through NODE_OP_SET_CRED. */
+	/*
+	 * I5 (D137): nor through NODE_OP_SET_CRED.  Really attached, as
+	 * setcred(2) above (L12).
+	 */
 	if (dqres_cred_change_refused(p)) {
 		error = EPERM;
 		goto unlock_finish;

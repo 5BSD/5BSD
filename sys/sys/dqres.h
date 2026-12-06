@@ -20,9 +20,13 @@
 #include <sys/filedesc.h>
 #include <sys/sdt.h>
 
+struct audit_token;
 struct dqres_binding;
+struct dq_follow_record;
 struct fdinstall_gate;
 struct filedesc;
+struct image_params;
+struct vattr;
 struct dq_ident_file;
 struct dq_object;
 struct dq_setattr_body;
@@ -32,6 +36,7 @@ struct proc;
 struct pwd;
 struct pwddesc;
 struct thread;
+struct ucred;
 struct vnode;
 
 /*
@@ -396,6 +401,32 @@ struct dqres_ops {
 	 * block asked for more than the entry would hold.
 	 */
 	void	(*dro_limits_count)(bool clipped);
+	/*
+	 * Supervision follows responsibility (dq-supervision-follows-
+	 * responsibility.md 3.2, 5.1).  gid: the binding's queue's id (never
+	 * reused).  cred and file: the queue's controller credential and its
+	 * file, both fixed for the queue's life and kept by the binding's
+	 * reference; the file is compared as a pointer and never
+	 * dereferenced.  follow_attach: the calling thread's process, in exec,
+	 * attached to the binding at its commit, with no served cwd or root
+	 * and flags 0 (dqres_exec_attach).  follow_post: post DQ_OP_FOLLOW
+	 * (rec, whose image the op fills from vp and va) and report whether
+	 * it was queued (0, a closing queue included) or dropped on a full
+	 * queue (EIO).  No lock held; may sleep.
+	 */
+	uint64_t (*dro_binding_gid)(struct dqres_binding *);
+	struct ucred *(*dro_binding_cred)(struct dqres_binding *);
+	struct file *(*dro_binding_file)(struct dqres_binding *);
+	/*
+	 * Is the controller confined now (its owner entered a jail or
+	 * chrooted after it opened the queue), or the queue closing?  Takes
+	 * the queue's mutex, then the owner's PWDDESC_XLOCK, never nested.
+	 */
+	bool	(*dro_binding_confined)(struct dqres_binding *);
+	int	(*dro_follow_attach)(struct dqres_binding *, struct thread *);
+	int	(*dro_follow_post)(struct dqres_binding *, struct thread *,
+		    struct dq_follow_record *, struct vnode *,
+		    const struct vattr *);
 };
 
 void	dqres_register(const struct dqres_ops *ops);
@@ -748,6 +779,86 @@ bool	dqres_cred_change_refused(struct proc *p);
 bool	dqres_privchange_refused(struct proc *p);
 
 /*
+ * Supervision follows responsibility (dq-supervision-follows-
+ * responsibility.md, Part R; kern_dqres.c).
+ *
+ * A responsibility_set(2) that names, for a process T that has not executed
+ * since its fork, a responsible process R attached to binding B makes T
+ * follow-pending on B (p_dqfollow, held); T's next exec runs as attached
+ * and attaches it to B at its commit, immediately before
+ * exec_new_vmspace(), or fails before the point of no return.  A follow is
+ * sticky: only the same binding may be named again.
+ *
+ * dqres_exec_as_attached: does an exec of p run as attached (attached, or
+ * follow-pending)?  PROC_LOCK held; read once in exec's P_INEXEC section
+ * and at the exec guard's row 4.  DQRES_EXEC_AS_ATTACHED_UNLOCKED is the
+ * lockless form for exec admission.  Every other reader of the attached
+ * state keeps meaning "really attached" (design 3.2, L12).
+ */
+bool	dqres_exec_as_attached(struct proc *p);
+#define	DQRES_EXEC_AS_ATTACHED_UNLOCKED(p)				\
+	(dqres_proc_attached(p) ||					\
+	    atomic_load_ptr(&(p)->p_dqfollow) != NULL)
+/*
+ * The binding of p's record, held, or NULL (unattached); *flagsp gets
+ * DQ_FOLLOW_F_REQ_SERVED when the record has a served cwd or root.
+ * PROC_LOCK(p) held; takes p's PWDDESC_XLOCK.  Released with
+ * dqres_binding_rele with no lock held.
+ */
+struct dqres_binding *dqres_proc_binding_hold(struct proc *p,
+	    uint32_t *flagsp);
+void	dqres_binding_rele(struct dqres_binding *b);
+/*
+ * responsibility_set(2)'s follow decision for the target p (PROC_LOCK
+ * held), attributed to a responsible process attached to b (held by the
+ * caller, or NULL: unattached, or the target made self-responsible) with
+ * bflags from dqres_proc_binding_hold.  self: the caller named itself, so
+ * creating a follow needs p_candebug() and the attach exclusion rule.
+ * Returns 0 (an attached target: nothing changes), the debug errno, or
+ * EBUSY (a pending follow on another binding, or dropped).
+ */
+int	dqres_follow_set(struct thread *td, struct proc *p,
+	    struct dqres_binding *b, uint32_t bflags, bool self,
+	    const struct audit_token *setter);
+/*
+ * Checks 1-4 of the commit (design 3.2, 6.3), for td's own process in exec
+ * with a pending follow on b: the queue closing (EACCES), the process owns
+ * a queue (EPERM), a confined (jailed or chrooted) controller or
+ * p_canlaunchattach() against the queue's credential (EPERM), a record
+ * already present or the queue's file in the table (EACCES).  No lock held.
+ * The exec decision phase runs it before it posts, and the commit again.
+ */
+int	dqres_follow_precheck(struct thread *td, struct dqres_binding *b);
+/*
+ * The commit (imgact_elf.c, after exec_hold_commit()): one load for a
+ * process without a follow; otherwise the checks, the attach and
+ * DQ_OP_FOLLOW.  On an error the process is unchanged and the follow
+ * stays pending.
+ */
+int	dqres_follow_commit(struct image_params *imgp);
+/* Fork (do_fork): the child's copy, under PROC_LOCK(p1), and its settling. */
+void	dqres_fork_follow(struct proc *p1, struct proc *p2);
+void	dqres_fork_follow_settle(struct proc *p2, struct pwddesc *pd);
+/*
+ * exit1's P_WEXIT section (PROC_LOCK held): record p_dqexit_attached and
+ * take the pending follow out, which the caller releases with
+ * dqres_follow_release once pdescfree() ran.
+ */
+struct dqres_binding *dqres_exit_follow(struct proc *p);
+void	dqres_follow_release(struct dqres_binding *b);
+/* procctl(2) PROC_DQ_STATUS: PROC_DQ_ATTACHED or PROC_DQ_FOLLOW, the queue. */
+void	dqres_proc_dq_status(struct proc *p, uint32_t *flagsp, uint64_t *gidp);
+#ifdef DQ_FAULT_INJECTION
+/*
+ * dev/dq/dq_faultinj.c, debug.dq.follow_park (design 8.2 F-20..F-23):
+ * points 1 and 2 in responsibility_set(2)'s third-party window, 3 at the
+ * commit after the closing test.  Callers include opt_dq.h first.
+ */
+bool	dq_faultinj_follow_armed(u_int point);
+void	dq_faultinj_follow_park(u_int point);
+#endif
+
+/*
  * Served jails (dq-jail-scope-and-capmode.md Part A): the jail record is
  * jail OSD of kern_dqres.c.
  *
@@ -777,6 +888,9 @@ struct dqres_entry {
 	void			*de_rec;
 	size_t			 de_reclen;
 	struct dqres_binding	*de_recb;
+	/* the entrant's pending follow, cleared by the install (a held
+	   binding the entry releases with no lock held) */
+	struct dqres_binding	*de_follow;
 };
 int	dqres_jail_entry_check(struct prison *pr, struct thread *td,
 	    struct dqres_entry *de);

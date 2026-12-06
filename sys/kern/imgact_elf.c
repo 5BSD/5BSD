@@ -1519,6 +1519,13 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 	 * the activation comes before this.
 	 */
 	error = exec_hold_commit(imgp);
+	/*
+	 * A pending dq(4) follow attaches here, after every refusal of the
+	 * activation and the exec hold's own commit (dq-supervision-follows-
+	 * responsibility.md 3.2): one load for every other process.
+	 */
+	if (error == 0)
+		error = dqres_follow_commit(imgp);
 	if (error != 0) {
 		IS_LOCK(imgp);
 		goto ret;

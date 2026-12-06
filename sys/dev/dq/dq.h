@@ -343,6 +343,9 @@ enum dq_op {
 	DQ_OP_EXEC_RESULT = 24,	/* how a decided exec ended; no reply */
 	DQ_OP_JAIL = 48,	/* a served-jail record, no reply (struct
 				   dq_jail_record) */
+	DQ_OP_FOLLOW = 49,	/* a process attached by following its
+				   responsible process, no reply (struct
+				   dq_follow_record) */
 	DQ_OP_REPLY = 64,	/* observer record of a controller reply */
 };
 
@@ -1586,6 +1589,43 @@ struct dq_exec_file {
 #define	DQ_EXEC_MNT_NOSUID	0x0008
 #define	DQ_EXEC_MNT_RDONLY	0x0010
 
+/*
+ * DQ_OP_FOLLOW (dq-supervision-follows-responsibility.md 5.1): a process
+ * that responsibility_set(2) attributed, before its first exec, to a
+ * process attached to this queue became attached to it at that exec's
+ * commit, immediately before the old image is torn down.  Queue-level (de_id
+ * 0, de_object 0), no reply; posted by the attached process's own thread,
+ * so before its new image's first RESOLVE and before the run-time linker's
+ * EXEC_INTERP.  Lossy, as a served jail's ENTER: dropped on a full queue (a
+ * gap in de_seq; kern.dq.follow.dropped).  The process got the binding only:
+ * no served cwd or root, its real directories kept.  Its credential is the
+ * one its launcher gave it (a set-id image runs without the id change).
+ * Audit-token uniqueids are never reused, so dfr_token names the process
+ * alone.
+ */
+#define	DQ_FOLLOW_F_INHERITED	0x00000001	/* by fork from a follow-pending
+						   launcher */
+#define	DQ_FOLLOW_F_REQ_SERVED	0x00000002	/* the requester's record had a
+						   served cwd or root (this
+						   process got none) */
+struct dq_follow_record {
+	uint32_t	dfr_version;		/* 1 */
+	uint32_t	dfr_flags;		/* DQ_FOLLOW_F_* */
+	int32_t		dfr_pid;
+	int32_t		dfr_ppid;
+	uint64_t	dfr_token[8];		/* at the commit (old execgen) */
+	uint64_t	dfr_responsible[8];	/* the responsible process, as
+						   filled at the attribution */
+	uint64_t	dfr_setter[8];		/* the caller of
+						   responsibility_set(2) */
+	uint32_t	dfr_ruid, dfr_euid, dfr_svuid;
+	uint32_t	dfr_rgid, dfr_egid, dfr_svgid;
+	int32_t		dfr_jid;		/* the process's jail */
+	int32_t		dfr_setter_pid;
+	struct dq_exec_file dfr_image;		/* the image being activated */
+};
+#define	DQ_FOLLOW_VERSION	1
+
 #define	DQ_EXEC_F_SCRIPT	0x00000001	/* the named file is a #! script */
 #define	DQ_EXEC_F_BINMISC	0x00000002	/* ... a binmisc image */
 #define	DQ_EXEC_F_FEXECVE	0x00000004
@@ -1807,6 +1847,7 @@ _Static_assert(sizeof(struct dq_resolve_mint) == 3968, "dq_resolve_mint");
 _Static_assert(sizeof(struct dq_attach_args) == 24, "dq_attach_args");
 _Static_assert(sizeof(struct dq_jail_bind) == 32, "dq_jail_bind");
 _Static_assert(sizeof(struct dq_jail_record) == 96, "dq_jail_record");
+_Static_assert(sizeof(struct dq_follow_record) == 400, "dq_follow_record");
 _Static_assert(sizeof(struct dq_standing_rule_v1) == 1064,
     "dq_standing_rule_v1");
 _Static_assert(sizeof(struct dq_standing_rule) == 1064 +
