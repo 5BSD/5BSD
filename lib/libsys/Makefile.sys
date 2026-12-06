@@ -301,6 +301,7 @@ MAN+=	abort2.2 \
 	modnext.2 \
 	modstat.2 \
 	mount.2 \
+	mount_anon.2 \
 	mprotect.2 \
 	mq_close.2 \
 	mq_getattr.2 \

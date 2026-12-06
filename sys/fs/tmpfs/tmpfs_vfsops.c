@@ -408,11 +408,22 @@ tmpfs_mount(struct mount *mp)
 		return (0);
 	}
 
-	vn_lock(mp->mnt_vnodecovered, LK_SHARED | LK_RETRY);
-	error = VOP_GETATTR(mp->mnt_vnodecovered, &va, mp->mnt_cred);
-	VOP_UNLOCK(mp->mnt_vnodecovered);
-	if (error)
-		return (error);
+	if ((mp->mnt_kern_flag & MNTK_ANON) != 0) {
+		/*
+		 * An anonymous mount (mount_anon(2)) covers nothing: the root
+		 * defaults to the mounter's, mode 0700.
+		 */
+		VATTR_NULL(&va);
+		va.va_uid = mp->mnt_cred->cr_uid;
+		va.va_gid = mp->mnt_cred->cr_gid;
+		va.va_mode = S_IRWXU;
+	} else {
+		vn_lock(mp->mnt_vnodecovered, LK_SHARED | LK_RETRY);
+		error = VOP_GETATTR(mp->mnt_vnodecovered, &va, mp->mnt_cred);
+		VOP_UNLOCK(mp->mnt_vnodecovered);
+		if (error)
+			return (error);
+	}
 
 	if (mp->mnt_cred->cr_ruid != 0 ||
 	    vfs_scanopt(opts, "gid", "%d", &root_gid) != 1)
@@ -509,7 +520,8 @@ tmpfs_mount(struct mount *mp)
 	mp->mnt_data = tmp;
 	mp->mnt_stat.f_namemax = MAXNAMLEN;
 	vfs_getnewfsid(mp);
-	vfs_mountedfrom(mp, "tmpfs");
+	vfs_mountedfrom(mp, (mp->mnt_kern_flag & MNTK_ANON) != 0 ?
+	    VFS_ANON_FSPATH : "tmpfs");
 
 	return (0);
 }
@@ -723,7 +735,7 @@ struct vfsops tmpfs_vfsops = {
 	.vfs_init =			tmpfs_init,
 	.vfs_uninit =			tmpfs_uninit,
 };
-VFS_SET(tmpfs_vfsops, tmpfs, VFCF_JAIL | VFCF_OFDLOCKS);
+VFS_SET(tmpfs_vfsops, tmpfs, VFCF_JAIL | VFCF_OFDLOCKS | VFCF_ANON);
 
 #ifdef DDB
 #include <ddb/ddb.h>

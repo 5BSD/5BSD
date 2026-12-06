@@ -42,6 +42,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jail.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -1577,6 +1578,85 @@ ATF_TC_CLEANUP(kernel_consumer_rows, tc)
 }
 
 /*
+ * AM-14 (anonymous-mounts-tmpfs-nullfs.md 2.2): mount_anon(2) names no path,
+ * so an attached caller has nothing to consult: refused EPERM, before any
+ * option is read, and no mount is made.  The same body run unattached in
+ * the same case must mount, so the EPERM is the attachment's, not a lost
+ * privilege's.
+ */
+struct ma_res {
+	struct dqt_rr	ma;
+	u_int		before, after;
+	int		gauge_err;
+};
+
+static u_int
+anon_mounts_gauge(int *errp)
+{
+	size_t len;
+	u_int v;
+
+	len = sizeof(v);
+	if (sysctlbyname("vfs.anon_mounts", &v, &len, NULL, 0) != 0) {
+		*errp = errno;
+		return (0);
+	}
+	return (v);
+}
+
+static void
+child_mount_anon(void *arg __unused, void *result)
+{
+	struct ma_res *r = result;
+	struct iovec iov[2];
+
+	iov[0].iov_base = __DECONST(char *, "size");
+	iov[0].iov_len = sizeof("size");
+	iov[1].iov_base = __DECONST(char *, "1m");
+	iov[1].iov_len = sizeof("1m");
+	r->gauge_err = 0;
+	r->before = anon_mounts_gauge(&r->gauge_err);
+	DQT_RR(r->ma, mount_anon("tmpfs", iov, nitems(iov), -1, 0));
+	if (r->ma.rv >= 0)
+		(void)close((int)r->ma.rv);
+	r->after = anon_mounts_gauge(&r->gauge_err);
+}
+
+ATF_TC(mount_anon_attached_refused);
+ATF_TC_HEAD(mount_anon_attached_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "AM-14: mount_anon(2) from an "
+	    "attached thread is EPERM and mounts nothing");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(mount_anon_attached_refused, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_achild ch;
+	struct ma_res r;
+
+	/* Unattached control: the same body mounts. */
+	memset(&r, 0, sizeof(r));
+	child_mount_anon(NULL, &r);
+	ATF_REQUIRE_EQ_MSG(0, r.gauge_err, "vfs.anon_mounts: %s",
+	    strerror(r.gauge_err));
+	ATF_REQUIRE_MSG(r.ma.rv >= 0, "unattached mount_anon: %s",
+	    strerror(r.ma.err));
+
+	dqt_init(&c);
+	dqt_attach_spawn(&c, &ch, child_mount_anon, NULL);
+	memset(&r, 0, sizeof(r));
+	dqt_attach_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(0, r.gauge_err, "vfs.anon_mounts: %s",
+	    strerror(r.gauge_err));
+	ATF_CHECK_EQ_MSG(EPERM, r.ma.err, "mount_anon from an attached "
+	    "thread: rv %ld, %s", r.ma.rv, strerror(r.ma.err));
+	ATF_CHECK_EQ_MSG(r.before, r.after, "vfs.anon_mounts %u -> %u",
+	    r.before, r.after);
+	dqt_fini(&c);
+}
+
+/*
  * kernel_consumer_quotaon: the quota file named to quotactl(Q_QUOTAON) is
  * opened by the file system (ufs_quota.c quotaon), a class-2 consumer.
  * It needs a kernel with options QUOTA, as GENERIC has; a kernel without it
@@ -2926,6 +3006,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, two_path_calls);
 	ATF_TP_ADD_TC(tp, slot_revalidation);
 	ATF_TP_ADD_TC(tp, kernel_consumer_rows);
+	ATF_TP_ADD_TC(tp, mount_anon_attached_refused);
 	ATF_TP_ADD_TC(tp, kernel_consumer_quotaon);
 	ATF_TP_ADD_TC(tp, attached_kernel_paths);
 	ATF_TP_ADD_TC(tp, swapon_consult_ahead);

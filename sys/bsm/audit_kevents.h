@@ -721,6 +721,7 @@
 #define	AUE_CAP_XFER_GET	43984	/* 5BSD: cap_xfer_get(2) */
 #define	AUE_CAP_CLOEXEC_GET	43985	/* 5BSD: cap_cloexec_get(2) */
 #define	AUE_CAP_CLOFORK_GET	43986	/* 5BSD: cap_clofork_get(2) */
+#define	AUE_MOUNT_ANON		43987	/* 5BSD: mount_anon(2) */
 #define	AUE_RDOM_JOIN		43992	/* 5BSD: rdom_join(2) */
 
 /*

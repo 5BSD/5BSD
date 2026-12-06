@@ -1,0 +1,337 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd December 11, 2026
+.Dt MOUNT_ANON 2
+.Os
+.Sh NAME
+.Nm mount_anon
+.Nd mount a file system that has no path
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/param.h
+.In sys/mount.h
+.In sys/uio.h
+.Ft int
+.Fo mount_anon
+.Fa "const char *fstype"
+.Fa "struct iovec *iov"
+.Fa "u_int iovcnt"
+.Fa "int lowerfd"
+.Fa "int flags"
+.Fc
+.Sh DESCRIPTION
+The
+.Fn mount_anon
+system call mounts a new file system of type
+.Fa fstype
+that is attached nowhere in the file system name space, and returns a
+directory descriptor on its root, the
+.Em anchor .
+The anchor is the only way into the mount: no path names it, nothing can be
+mounted on a directory inside it, and nothing can be stacked over it
+.Po
+a
+.Xr nullfs 4
+or
+.Xr unionfs 4
+mount whose lower or upper directory is inside it fails with
+.Er ENOENT
+.Pc .
+It cannot be updated: an
+.Xr nmount 2
+with
+.Dv MNT_UPDATE
+whose
+.Dq fspath
+names its root, by a path relative to a working directory inside it, fails
+with
+.Er EINVAL ,
+so its flags stay those it was created with.
+.Xr unmount 2
+by name never finds it
+.Po
+.Dq [anon]
+is a label, not a mount point; the call fails with
+.Er EINVAL
+.Pc .
+.Pp
+The mount lives exactly as long as its anchor.
+Copies made by
+.Xr dup 2 ,
+.Xr fork 2
+or a
+.Dv SCM_RIGHTS
+message share it; when the last reference is closed, the file system is
+forcibly unmounted, and descriptors still open on files inside it then behave
+as after any forced unmount
+.Pq Xr unmount 2 .
+The unmount runs with the kernel's credential, so any holder of the anchor may
+end the mount, and it is attributed to whichever thread closed the last
+reference: the closing process, or a kernel thread when the anchor is closed by
+the descriptor garbage collector or another kernel context.
+Descriptors opened inside the mount do not keep it.
+If the mount is unmounted by another route first (a forced recursive unmount,
+or system shutdown), the anchor's operations give the answers of a forcibly
+unmounted file system and its close only releases it.
+.Pp
+The mount is listed by
+.Xr getfsstat 2
+and
+.Xr mount 8
+with
+.Dq [anon]
+as its mount-on and mount-from names, and emits the same mount and unmount
+events as a path mount
+.Po
+.Dv VQ_MOUNT
+and
+.Dv VQ_UNMOUNT ,
+.Xr devctl 4
+.Dq VFS
+events,
+.Xr oes 4
+notifications
+.Pc .
+A jailed caller whose jail has
+.Va enforce_statfs
+set to 1 sees
+.Dq [restricted]
+names and a zero file system ID, as for other mounts outside its root.
+.Pp
+Only file system types built for anonymous mounts are accepted, those that
+.Xr lsvfs 1
+lists as
+.Dq anonymous ;
+.Fa fstype
+is looked up among the loaded types and never loads a module.
+Today this is
+.Xr tmpfs 4 .
+.Pp
+.Fa iov
+and
+.Fa iovcnt
+carry name and value pairs as for
+.Xr nmount 2 ,
+but only the type's own options: the generic option names
+.Xr nmount 2
+translates into mount flags
+.Po
+.Dq ro ,
+.Dq rw ,
+.Dq nosuid ,
+.Dq noexec ,
+.Dq union ,
+.Dq update
+and the others
+.Pc ,
+and
+.Dq fstype ,
+.Dq fspath ,
+.Dq from
+and
+.Dq target ,
+are refused.
+.Dq errmsg
+may name an error buffer as for
+.Xr nmount 2 .
+For
+.Xr tmpfs 4
+the options are
+.Dq size ,
+which is required, must not be zero and must be at most
+.Dv OFF_MAX
+less the page size
+.Pq the values Xr tmpfs 4 reads as no limit ,
+.Dq inodes ,
+.Dq maxfilesize ,
+.Dq easize ,
+.Dq nonc ,
+.Dq nomtime ,
+.Dq pgread ,
+and
+.Dq uid ,
+.Dq gid
+and
+.Dq mode ,
+which take effect only for a caller whose real user ID is 0.
+Otherwise the root directory belongs to the caller's user and group, with mode
+0700.
+.Pp
+.Fa lowerfd
+must be \-1 for
+.Xr tmpfs 4 .
+.Pp
+.Fa flags
+is zero or more of:
+.Bl -tag -width MOUNT_ANON_CLOEXEC
+.It Dv MOUNT_ANON_RDONLY
+mount read-only
+.Pq Dv MNT_RDONLY .
+.It Dv MOUNT_ANON_NOEXEC
+.Dv MNT_NOEXEC .
+.It Dv MOUNT_ANON_NOATIME
+.Dv MNT_NOATIME ;
+the flag is recorded and the file system decides what it means.
+.Xr tmpfs 4 ,
+as for a path mount with
+.Dq noatime ,
+still updates access times.
+.It Dv MOUNT_ANON_CLOEXEC
+set close-on-exec on the anchor.
+.El
+.Pp
+.Dv MNT_NOSUID
+is always set.
+.Pp
+The caller needs the privilege to mount file systems
+.Pq Dv PRIV_VFS_MOUNT ;
+the
+.Va vfs.usermount
+sysctl is not consulted.
+A jailed caller also needs its jail to allow the type
+.Po
+for example
+.Va allow.mount.tmpfs
+.Pc ,
+with
+.Va allow.mount
+and
+.Va enforce_statfs
+below 2.
+The call is allowed in capability mode
+.Pq Xr capsicum 4 :
+it names nothing global.
+A thread of a process attached to a
+.Xr dq 4
+controller is refused, since the controller has no path to consult.
+.Pp
+The anchor is a directory descriptor opened for reading, with the default
+descriptor rights and states;
+.Xr procstat 1
+lists it with the
+.Dq anon_anchor
+flag in its structured output.
+The sysctl
+.Va vfs.anon_mounts
+counts the anonymous mounts on the mount list, of every type, and
+.Va vfs.anon_orphans
+those left listed after their last anchor closed because the forced unmount
+failed: the file system refused it, or an unmount by file system ID was in
+progress and then failed.
+Such a mount stays until the next forced unmount by any route, at the latest
+at shutdown.
+The count may also include, for a moment, a mount whose competing unmount is
+completing.
+.Pp
+Two routes reach an anonymous mount today besides its anchor.
+A process that holds a descriptor inside it can make a file handle
+.Pq Xr getfhat 2
+and root can open it with
+.Xr fhopen 2 ;
+and root can unmount it by file system ID
+.Po
+.Xr unmount 2
+with
+.Dv MNT_BYFSID ,
+.Ql umount -f FSID:
+.Pc ,
+after which the anchor gives the answers of a forcibly unmounted file system.
+The mapped-state library's K1 change is to refuse both on every anonymous
+mount, with
+.Er ESTALE
+and
+.Er EPERM .
+.Sh RETURN VALUES
+On success
+.Fn mount_anon
+returns the anchor, a non-negative descriptor.
+Otherwise \-1 is returned and
+.Va errno
+is set to indicate the error.
+.Sh ERRORS
+The errors are checked in this order.
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa flags
+has a bit other than those above.
+.It Bq Er EFAULT
+.Fa fstype
+points outside the process's allocated address space.
+.It Bq Er EOPNOTSUPP
+.Fa fstype
+is not a loaded file system type, or not one built for anonymous mounts.
+.It Bq Er EPERM
+The caller lacks the privilege to mount, its jail does not allow the type,
+or the calling process is attached to a
+.Xr dq 4
+controller.
+.It Bq Er EINVAL
+.Fa lowerfd
+is not \-1 for a type that takes no lower directory.
+.It Bq Er EFAULT
+.Fa iov
+or an option it names points outside the process's allocated address space.
+.It Bq Er EINVAL
+.Fa iovcnt
+is odd or above
+.Dv UIO_MAXIOV ,
+an option name is not one the type takes or is not NUL-terminated, or a
+required option is missing or out of range.
+.It Bq Er ENOSPC
+The file system refused the mount
+.Pq for Xr tmpfs 4 , too little memory .
+.It Bq Er ENOENT
+The mount was unmounted by another route
+.Pq a forced unmount by file system ID, or shutdown
+before its anchor was made.
+.It Bq Er ENFILE
+The system file table is full.
+Nothing is left mounted.
+.It Bq Er EMFILE
+The process has no free descriptor number for the anchor.
+Nothing is left mounted.
+.El
+.Pp
+A
+.Xr mac 4
+policy may refuse the mount with its own error, after the options are checked.
+.Sh SEE ALSO
+.Xr lsvfs 1 ,
+.Xr procstat 1 ,
+.Xr close 2 ,
+.Xr nmount 2 ,
+.Xr unmount 2 ,
+.Xr capsicum 4 ,
+.Xr dq 4 ,
+.Xr tmpfs 4 ,
+.Xr jail 8 ,
+.Xr mount 8
+.Sh HISTORY
+The
+.Fn mount_anon
+system call first appeared in 5BSD.

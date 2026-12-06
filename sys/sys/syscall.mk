@@ -480,4 +480,5 @@ MIASM =  \
 	cap_xfer_get.o \
 	cap_cloexec_get.o \
 	cap_clofork_get.o \
+	mount_anon.o \
 	rdom_join.o

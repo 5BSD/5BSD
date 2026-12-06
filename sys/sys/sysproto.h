@@ -2099,6 +2099,13 @@ struct cap_clofork_get_args {
 	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
 	char statep_l_[PADL_(int *)]; int * statep; char statep_r_[PADR_(int *)];
 };
+struct mount_anon_args {
+	char fstype_l_[PADL_(const char *)]; const char * fstype; char fstype_r_[PADR_(const char *)];
+	char iovp_l_[PADL_(struct iovec *)]; struct iovec * iovp; char iovp_r_[PADR_(struct iovec *)];
+	char iovcnt_l_[PADL_(u_int)]; u_int iovcnt; char iovcnt_r_[PADR_(u_int)];
+	char lowerfd_l_[PADL_(int)]; int lowerfd; char lowerfd_r_[PADR_(int)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
 struct rdom_join_args {
 	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
 };
@@ -2550,6 +2557,7 @@ int	sys_chan_ctl(struct thread *, struct chan_ctl_args *);
 int	sys_cap_xfer_get(struct thread *, struct cap_xfer_get_args *);
 int	sys_cap_cloexec_get(struct thread *, struct cap_cloexec_get_args *);
 int	sys_cap_clofork_get(struct thread *, struct cap_clofork_get_args *);
+int	sys_mount_anon(struct thread *, struct mount_anon_args *);
 int	sys_rdom_join(struct thread *, struct rdom_join_args *);
 
 #ifdef COMPAT_43
@@ -3417,6 +3425,7 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_cap_xfer_get	AUE_CAP_XFER_GET
 #define	SYS_AUE_cap_cloexec_get	AUE_CAP_CLOEXEC_GET
 #define	SYS_AUE_cap_clofork_get	AUE_CAP_CLOFORK_GET
+#define	SYS_AUE_mount_anon	AUE_MOUNT_ANON
 #define	SYS_AUE_rdom_join	AUE_RDOM_JOIN
 
 #undef PAD_

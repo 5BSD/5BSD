@@ -701,6 +701,15 @@ struct ovfsconf {
 #define	VFCF_FILEREVINC	0x04000000	/* va_filerev is incr. by one */
 #define	VFCF_FILEREVCT	0x08000000	/* va_filerev is set to ctime */
 #define	VFCF_OFDLOCKS	0x10000000	/* VOP_ADVLOCK supports F_OFD */
+#define	VFCF_ANON	0x40000000	/* 5BSD: mountable by mount_anon(2) */
+
+/* mount_anon(2) flags. */
+#define	MOUNT_ANON_RDONLY	0x00000001	/* read-only (MNT_RDONLY) */
+#define	MOUNT_ANON_NOEXEC	0x00000002	/* MNT_NOEXEC */
+#define	MOUNT_ANON_NOATIME	0x00000004	/* MNT_NOATIME */
+#define	MOUNT_ANON_CLOEXEC	0x00000008	/* the anchor is close-on-exec */
+#define	MOUNT_ANON_FLAGS	(MOUNT_ANON_RDONLY | MOUNT_ANON_NOEXEC | \
+				 MOUNT_ANON_NOATIME | MOUNT_ANON_CLOEXEC)
 
 typedef uint32_t fsctlop_t;
 
@@ -1325,6 +1334,7 @@ int	getfsstat(struct statfs *, long, int);
 int	getmntinfo(struct statfs **, int);
 int	lgetfh(const char *, fhandle_t *);
 int	mount(const char *, const char *, int, void *);
+int	mount_anon(const char *, struct iovec *, u_int, int, int);
 int	nmount(struct iovec *, unsigned int, int);
 int	statfs(const char *, struct statfs *);
 int	unmount(const char *, int);

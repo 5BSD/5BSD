@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 8, 2026
+.Dd December 10, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -3484,6 +3484,12 @@ script and an ELF image's
 op
 .Dv DQ_ROP_EXEC_INTERP
 .El
+.Pp
+.Xr mount_anon 2
+names no path, so there is nothing to post: an attached process's call is
+refused with
+.Er EPERM
+rather than creating a mount the controller never saw.
 .Pp
 The body names the operation
 .Pq Va drs_op , Dv DQ_ROP_* ,

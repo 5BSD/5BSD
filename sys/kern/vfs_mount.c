@@ -1925,6 +1925,236 @@ vfs_unmount_anon(struct mount *mp, struct thread *td)
 }
 
 /*
+ * mount_anon(2): an anonymous mount of a VFCF_ANON file system, returned as
+ * the descriptor that anchors it (mount_anon(2), and
+ * anonymous-mounts-tmpfs-nullfs.md).
+ */
+
+/* The options each type takes; anything else is EINVAL. */
+struct mount_anon_type {
+	const char		*mat_name;
+	const char * const	*mat_opts;
+	const char		*mat_required;	/* the size option */
+	off_t			 mat_required_max; /* largest that is a limit */
+};
+
+static const char * const mount_anon_tmpfs_opts[] = {
+	"size", "inodes", "maxfilesize", "easize", "nonc", "nomtime", "pgread",
+	/* Honoured only for a ruid 0 mounter, as for any tmpfs mount. */
+	"uid", "gid", "mode",
+	NULL
+};
+
+static const struct mount_anon_type mount_anon_types[] = {
+	/* tmpfs reads 0, and anything above OFF_MAX - PAGE_SIZE, as no limit. */
+	{ "tmpfs", mount_anon_tmpfs_opts, "size", OFF_MAX - PAGE_SIZE },
+};
+
+/*
+ * Only the type's own options: the generic flag names vfs_donmount()
+ * translates (ro, rw, nosuid, noexec, union, export, update, ...) and the
+ * namespace ones (fstype, fspath, from, target) are all refused, so the
+ * flags come from mount_anon's flags argument alone.  "errmsg" is the
+ * usual error buffer.
+ */
+static int
+mount_anon_checkopts(const struct mount_anon_type *mat,
+    struct vfsoptlist *opts, char *errmsg, int errmsg_len)
+{
+	struct vfsopt *opt;
+	const char * const *t;
+	off_t size;
+
+	TAILQ_FOREACH(opt, opts, link) {
+		if (strcmp(opt->name, "errmsg") == 0)
+			continue;
+		for (t = mat->mat_opts; *t != NULL; t++)
+			if (strcmp(opt->name, *t) == 0)
+				break;
+		if (*t == NULL) {
+			if (errmsg != NULL)
+				snprintf(errmsg, errmsg_len, "mount option <%s> "
+				    "is not one %s takes anonymously",
+				    opt->name, mat->mat_name);
+			return (EINVAL);
+		}
+	}
+	/* A size the file system would read as no limit is refused. */
+	if (mat->mat_required != NULL &&
+	    (vfs_getopt_size(opts, mat->mat_required, &size) != 0 ||
+	    size <= 0 || size > mat->mat_required_max)) {
+		if (errmsg != NULL)
+			snprintf(errmsg, errmsg_len, "%s needs a <%s> above 0 "
+			    "and at most %jd", mat->mat_name,
+			    mat->mat_required, (intmax_t)mat->mat_required_max);
+		return (EINVAL);
+	}
+	return (0);
+}
+
+static void
+mount_anon_addopt(struct vfsoptlist *opts, const char *name)
+{
+	struct vfsopt *opt;
+
+	opt = malloc(sizeof(*opt), M_MOUNT, M_WAITOK | M_ZERO);
+	opt->name = strdup(name, M_MOUNT);
+	opt->pos = -1;
+	TAILQ_INSERT_TAIL(opts, opt, link);
+}
+
+/*
+ * The mount flags and the matching options, built together so that a file
+ * system reading either (tmpfs's "ro" option, MNT_RDONLY) sees the same.
+ * MNT_NOSUID is always set.  MNT_NOATIME has no option: it is not a global
+ * option name (vfs_filteropt()), and no VFCF_ANON type reads one.
+ */
+static uint64_t
+mount_anon_flags(int flags, struct vfsoptlist *opts)
+{
+	uint64_t mntflags;
+
+	mntflags = MNT_NOSUID;
+	mount_anon_addopt(opts, "nosuid");
+	if ((flags & MOUNT_ANON_RDONLY) != 0) {
+		mntflags |= MNT_RDONLY;
+		mount_anon_addopt(opts, "ro");
+	}
+	if ((flags & MOUNT_ANON_NOEXEC) != 0) {
+		mntflags |= MNT_NOEXEC;
+		mount_anon_addopt(opts, "noexec");
+	}
+	if ((flags & MOUNT_ANON_NOATIME) != 0)
+		mntflags |= MNT_NOATIME;
+	return (mntflags);
+}
+
+int
+kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
+    u_int iovcnt, int lowerfd, int flags)
+{
+	const struct mount_anon_type *mat;
+	struct mount_anchor *ma;
+	struct vfsoptlist *opts;
+	struct vfsconf *vfsp;
+	struct uio *auio;
+	char fstype[MFSNAMELEN], *errmsg;
+	uint64_t mntflags;
+	u_int i;
+	int error, errmsg_len, errmsg_pos, fd, prison_flag;
+	bool anon;
+
+	AUDIT_ARG_FFLAGS(flags);
+	if ((flags & ~MOUNT_ANON_FLAGS) != 0)
+		return (EINVAL);
+
+	/* The type: no module load, and only one built for it. */
+	error = copyinstr(ufstype, fstype, sizeof(fstype), NULL);
+	if (error == ENAMETOOLONG)
+		return (EOPNOTSUPP);
+	if (error != 0)
+		return (error);
+	AUDIT_ARG_TEXT(fstype);
+	vfsp = vfs_byname(fstype);
+	if (vfsp == NULL)
+		return (EOPNOTSUPP);
+	anon = (vfsp->vfc_flags & VFCF_ANON) != 0;
+	prison_flag = vfsp->vfc_prison_flag;
+	vfs_unref_vfsconf(vfsp);
+	mat = NULL;
+	for (i = 0; anon && i < nitems(mount_anon_types); i++)
+		if (strcmp(fstype, mount_anon_types[i].mat_name) == 0)
+			mat = &mount_anon_types[i];
+	if (mat == NULL)
+		return (EOPNOTSUPP);
+
+	/*
+	 * Always the mount privilege: vfs.usermount is not consulted.  A
+	 * jailed caller also needs the jail's permission for the type, as
+	 * for a path mount.
+	 */
+	error = priv_check(td, PRIV_VFS_MOUNT);
+	if (error != 0)
+		return (error);
+	if (jailed(td->td_ucred) && !prison_allow(td->td_ucred, prison_flag))
+		return (EPERM);
+	/*
+	 * A dq-attached caller's path mounts are consulted on their paths
+	 * (vfs_donmount_dqres()); this one has none and would create a
+	 * namespace root its controller never saw.  Fail closed.
+	 */
+	if (DQRES_ATTACHED_TD(td))
+		return (EPERM);
+	/* tmpfs has no lower directory. */
+	if (lowerfd != -1)
+		return (EINVAL);
+
+	/*
+	 * The options, and "errmsg", the user buffer an error message is
+	 * copied out to as for nmount(2).
+	 */
+	auio = NULL;
+	if (iovcnt == 0) {
+		opts = malloc(sizeof(*opts), M_MOUNT, M_WAITOK);
+		TAILQ_INIT(opts);
+	} else {
+		if ((iovcnt & 1) != 0)
+			return (EINVAL);
+		error = copyinuio(iovp, iovcnt, &auio);
+		if (error != 0)
+			return (error);
+		error = vfs_buildopts(auio, &opts);
+		if (error != 0) {
+			freeuio(auio);
+			return (error);
+		}
+	}
+	errmsg = NULL;
+	errmsg_len = 0;
+	errmsg_pos = -1;
+	if (vfs_getopt(opts, "errmsg", (void **)&errmsg, &errmsg_len) == 0)
+		errmsg_pos = vfs_getopt_pos(opts, "errmsg");
+	error = mount_anon_checkopts(mat, opts, errmsg, errmsg_len);
+	if (error == 0) {
+		mntflags = mount_anon_flags(flags, opts);
+		/* MAC admission and VFS_MOUNT; on success opts are the mount's. */
+		error = vfs_mount_anon_anchored(td, fstype, opts, mntflags,
+		    td->td_ucred, &ma);
+		/* The type was unloaded since it was looked up above. */
+		if (error == ENODEV)
+			error = EOPNOTSUPP;
+	}
+	if (error != 0) {
+		if (errmsg_pos != -1 && errmsg_len > 0 && errmsg != NULL &&
+		    auio != NULL && 2 * errmsg_pos + 1 < (int)auio->uio_iovcnt)
+			(void)copyout(errmsg,
+			    auio->uio_iov[2 * errmsg_pos + 1].iov_base,
+			    MIN((size_t)errmsg_len,
+			    auio->uio_iov[2 * errmsg_pos + 1].iov_len));
+		vfs_freeopts(opts);
+		if (auio != NULL)
+			freeuio(auio);
+		return (error);
+	}
+	if (auio != NULL)
+		freeuio(auio);
+	error = vfs_anon_anchor(td, ma, NULL, NULL, NULL,
+	    (flags & MOUNT_ANON_CLOEXEC) != 0 ? O_CLOEXEC : 0, &fd);
+	if (error != 0)
+		return (error);
+	td->td_retval[0] = fd;
+	return (0);
+}
+
+int
+sys_mount_anon(struct thread *td, struct mount_anon_args *uap)
+{
+
+	return (kern_mount_anon(td, uap->fstype, uap->iovp, uap->iovcnt,
+	    uap->lowerfd, uap->flags));
+}
+
+/*
  * vfs_domount_update(): update of mounted file system
  */
 static int

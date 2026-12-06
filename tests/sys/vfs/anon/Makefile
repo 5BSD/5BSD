@@ -9,6 +9,9 @@ TESTSDIR=	${TESTSBASE}/sys/vfs/anon
 #   unionfs_load="YES"'
 # (the cases declare require.kmods, so a guest without them is not clean).
 ATF_TESTS_C+=	anon_pins_test
+# mount_anon(2) with tmpfs (AM1).
+ATF_TESTS_C+=	mount_anon_test
+LIBADD.mount_anon_test+=	jail
 # They mount, unmount, change vfs sysctls and read system-wide events.
 TEST_METADATA+=	is_exclusive="true"
 

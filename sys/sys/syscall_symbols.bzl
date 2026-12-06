@@ -480,5 +480,6 @@ SYSCALL_SYMBOLS = [
     "cap_xfer_get",
     "cap_cloexec_get",
     "cap_clofork_get",
+    "mount_anon",
     "rdom_join",
 ]
