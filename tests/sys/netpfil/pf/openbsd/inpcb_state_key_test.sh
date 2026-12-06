@@ -42,10 +42,13 @@ wait_ready()
 	done
 }
 
+# Control, not a pin: the server answers the peer it just heard from, so the
+# state key cached on the socket is always the right one and the case also
+# passes on a kernel without the pf_find_state change.
 atf_test_case udp_unconnected_two_peers cleanup
 udp_unconnected_two_peers_head()
 {
-	atf_set descr 'One unconnected UDP socket answers two peers through pf states'
+	atf_set descr 'Control: one unconnected UDP socket answers two peers in turn'
 	atf_set require.user root
 	atf_set require.progs python3.12
 }
@@ -69,6 +72,36 @@ udp_unconnected_two_peers_body()
 }
 udp_unconnected_two_peers_cleanup() { vnet_cleanup; }
 
+# The pin.  The server hears both peers before it answers either, so the
+# state key cached on its socket belongs to the last peer heard and the first
+# answer goes to the other flow.  Without the pf_find_state change that answer
+# is matched against the wrong state and blocked.
+atf_test_case udp_reply_to_earlier_peer cleanup
+udp_reply_to_earlier_peer_head()
+{
+	atf_set descr 'An unconnected UDP socket answers a peer other than the last it heard'
+	atf_set require.user root
+	atf_set require.progs python3.12
+}
+udp_reply_to_earlier_peer_body()
+{
+	inpcb_topology
+	jexec pfsrv python3.12 $helper serve-udp-batch 2 > server.out 2>&1 &
+	wait_ready server.out
+	jexec pfpeera python3.12 $helper udp 192.0.2.2 a1 > clienta.out 2>&1 &
+	pa=$!
+	jexec pfpeerb python3.12 $helper udp 198.51.100.2 b1 > clientb.out 2>&1 &
+	pb=$!
+	wait $pa
+	ra=$?
+	wait $pb
+	rb=$?
+	wait
+	[ $ra -eq 0 ] || atf_fail "peer a got no reply: $(cat clienta.out)"
+	[ $rb -eq 0 ] || atf_fail "peer b got no reply: $(cat clientb.out)"
+}
+udp_reply_to_earlier_peer_cleanup() { vnet_cleanup; }
+
 atf_test_case tcp_control cleanup
 tcp_control_head()
 {
@@ -90,5 +123,6 @@ tcp_control_cleanup() { vnet_cleanup; }
 atf_init_test_cases()
 {
 	atf_add_test_case udp_unconnected_two_peers
+	atf_add_test_case udp_reply_to_earlier_peer
 	atf_add_test_case tcp_control
 }

@@ -19,6 +19,19 @@ def serve_udp(count):
             s.sendto(data, peer)
 
 
+def serve_udp_batch(count):
+    """Receive from every peer first, then answer them in arrival order: the
+    socket's cached state key is that of the last peer heard, so the first
+    answer goes to a different flow."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("0.0.0.0", PORT))
+        print("ready", flush=True)
+        s.settimeout(20)
+        got = [s.recvfrom(1500) for _ in range(count)]
+        for data, peer in got:
+            s.sendto(data, peer)
+
+
 def serve_tcp(count):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -37,7 +50,7 @@ def client(kind, server, token):
     payload = token.encode()
     kindtype = socket.SOCK_DGRAM if kind == "udp" else socket.SOCK_STREAM
     with socket.socket(socket.AF_INET, kindtype) as s:
-        s.settimeout(3)
+        s.settimeout(10)
         if kind == "udp":
             s.sendto(payload, (server, PORT))
             data, _peer = s.recvfrom(1500)
@@ -53,6 +66,8 @@ if __name__ == "__main__":
     mode = sys.argv[1]
     if mode == "serve-udp":
         serve_udp(int(sys.argv[2]))
+    elif mode == "serve-udp-batch":
+        serve_udp_batch(int(sys.argv[2]))
     elif mode == "serve-tcp":
         serve_tcp(int(sys.argv[2]))
     else:
