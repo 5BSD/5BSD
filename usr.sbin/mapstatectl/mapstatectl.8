@@ -1,0 +1,173 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 6, 2026
+.Dt MAPSTATECTL 8
+.Os
+.Sh NAME
+.Nm mapstatectl
+.Nd verify, report, dump and load a mapped-state store
+.Sh SYNOPSIS
+.Nm
+.Op Fl w
+.Cm verify
+.Ar path
+.Nm
+.Op Fl w
+.Cm stat
+.Ar path
+.Nm
+.Op Fl w
+.Cm dump
+.Ar path
+.Nm
+.Cm load
+.Ar path
+.Sh DESCRIPTION
+.Nm
+works on a store of
+.Xr mapstate 3 ,
+named by the
+.Ar path
+of its directory; the store's epoch file
+.Pa path.epoch
+is beside it.
+It needs no consumer's schema: it takes the tables from the descriptors
+the store records
+.Pq Fn mapstate_open_stored .
+It is meant for an offline store, or a copy of one.
+.Nm
+opens the directory that holds the store, then enters capability mode
+.Pq Xr capsicum 4 .
+.Pp
+Every command but
+.Cm load
+opens the store read-only and writes nothing to it, not even its epoch
+file.
+A read-only open takes a shared lock on the epoch file; while a service
+holds the store, the command fails at once, unless
+.Fl w
+is given, in which case it waits until the service closes the store.
+A read-only open runs the open ladder of
+.Xr mapstate 3 :
+a store that was not closed in order is verified first, and a store that
+would need a rebuild is reported, not rebuilt.
+.Pp
+The commands are:
+.Bl -tag -width verify
+.It Cm verify
+Verify the store's pages, as the open ladder does, and every frozen
+image against its digest, and print the verifier's report.
+.It Cm stat
+Print the store's feature bits, statistics, and for each table its kind,
+flags, entries, tree depth, bytes and state
+.Pq Dq ok , or Dq absent .
+.It Cm dump
+Write the store's logical contents to the standard output: its feature
+bits, its tables' definitions, its source manifest, and every record of
+every table.
+A dump refuses, and exits 1, if a table is absent (a stale compat table,
+or a frozen image that failed its digest) or a record fails its CRC:
+the dump would lose data.
+.It Cm load
+Make a new store at
+.Ar path
+from a dump read from the standard input.
+Neither the store nor its epoch file may exist.
+The store is made under the name
+.Pa path.load ,
+synced at its orderly close, opened again read-only and verified, and only
+then renamed into place: the directory first, then the epoch file.
+A load that fails removes what it made; one that is killed leaves
+.Pa path.load
+and
+.Pa path.load.epoch ,
+which must be removed before the next load.
+.El
+.Ss Dump format
+A dump is text: the line
+.Dq Li mapstate-dump 1 ;
+.Dq Li features Ar compat ro_compat incompat ;
+one line per table,
+.Dq Li table Ar name kind flags key_min key_max val_min val_max max_entries frozen_max_bytes feature ;
+an optional
+.Dq Li source Ar hex ;
+then for each table
+.Dq Li data Ar name
+followed by one line
+.Dq Ar key value
+per record, both in lower-case hexadecimal
+.Pq Dq Li \&-
+for an empty value ;
+and the line
+.Dq Li end .
+Tables come in the order of their names, the records of a live table in
+key order, those of a frozen table in its image's order.
+The records of a
+.Dv MAPSTATE_T_TEXTKEY
+table carry their text; those of a
+.Dv MAPSTATE_T_ORDER_U64
+table carry the host's byte order; those of a
+.Dv MAPSTATE_T_MULTI
+table carry one value per line.
+.Ss Durability
+The store does not record its consumer's durability and state classes.
+.Cm load
+makes a lazy, derived store, synced once at its orderly close; the
+consumer opens it with its own schema and classes.
+.Nm
+never states that a ZFS dataset's
+.Va sync
+property was checked
+.Pq Dv MAPSTATE_O_SYNC_CHECKED :
+its reads need no such statement, and its one write is lazy.
+On a dataset with
+.Va sync Ns = Ns Cm disabled ,
+the sync at the end of a load does not reach the disk; check the dataset
+before the source of a load is removed.
+.Sh EXIT STATUS
+.Ex -std
+In particular:
+.Bl -tag -width Er
+.It 1
+the store failed its verify, the open refused it
+.Pq Er EINTEGRITY , EFTYPE ,
+or a dump would lose data.
+.It Dv EX_TEMPFAIL Pq 75
+the store is held by another process and
+.Fl w
+was not given.
+.It Dv EX_DATAERR Pq 65
+the dump given to
+.Cm load
+is not valid.
+.It Dv EX_CANTCREAT Pq 73
+.Cm load
+found the store, its epoch file, or a staging store already there.
+.El
+.Pp
+Other failures exit with a value from
+.Xr sysexits 3 .
+.Sh EXAMPLES
+Copy a store before an LMDB format change, then put the copy in place:
+.Bd -literal -offset indent
+mapstatectl dump /var/db/svc/state > /tmp/state.dump
+mapstatectl load /var/db/svc/state.next < /tmp/state.dump
+.Ed
+.Sh SEE ALSO
+.Xr mapstate 3 ,
+.Xr sysexits 3 ,
+.Xr capsicum 4
+.Sh HISTORY
+.Nm
+first appeared in 5BSD.
+.Sh AUTHORS
+.An Kory Heard .
+.Sh BUGS
+A dump keeps the records but not the insertion order of a
+.Dv MAPSTATE_T_EVICT
+table: after a load, the oldest record is the one with the lowest key.
+A table that needs a feature the store has not activated cannot be
+loaded.

@@ -12,7 +12,8 @@ call or a lock, with an open ladder that verifies a store before writing
 to it.  It is built on a private build of LMDB, the Lightning
 Memory-Mapped Database (libprivatelmdb), with local changes to open an
 environment by descriptor and to verify a data file without mapping it;
-the cdb reader and writer are compiled into libmapstate.  libprivatelmdb
+the cdb reader and writer are compiled into libmapstate.  mapstatectl
+verifies, reports, dumps and loads a store.  libprivatelmdb
 is for programs in the base system; code built outside it should use the
 lmdb port.
 EOD

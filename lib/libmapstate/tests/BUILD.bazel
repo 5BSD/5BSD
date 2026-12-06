@@ -2,5 +2,9 @@
 # libmapstate tests (lib/libmapstate/tests/Makefile), installed in
 # /usr/tests/lib/libmapstate as the mapstate-tests package.  No case runs on
 # the build host: they run in a guest (tools/build/fuchsia/vm-provider.sh).
+load("@rules_cc//cc:defs.bzl", "cc_library")
 load(":tests.bzl", "mapstate_tests")
 mapstate_tests()
+# The helpers header, for usr.sbin/mapstatectl/tests (-I of this directory).
+cc_library(name = "test_header", hdrs = ["mapstate_test.h"], strip_include_prefix = ".",
+    visibility = ["//usr.sbin/mapstatectl/tests:__pkg__"])

@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# mapstatectl (usr.sbin/mapstatectl/Makefile): PROG at WARNS 6, PIE, LIBADD
+# mapstate, installed in /usr/sbin with mapstatectl.8 as part of the
+# mapstate package.  Linked as Make links it, against the shared
+# libmapstate and the libc ABI interface (the libc graph gates linking, as
+# for libmapstate: tools/build/bazel/MAPSTATE-QUALIFICATION.md).
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import")
+load("//tools/build/bazel:bsd_link_sequence.bzl", "bsd_link_sequence")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
+load("//lib/libc:test_policy.bzl", "libc_test_copts")
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+cc_import(name = "mapstate_interface", shared_library = "//lib/libmapstate:mapstate_shared",
+    deps = ["//lib/libmapstate:headers"], target_compatible_with = _PLATFORM)
+bsd_link_sequence(name = "mapstatectl_link", deps = [":mapstate_interface", "//lib/libcapsicum:headers",
+    "//lib/libc:shared_abi_interface"])
+# Compiled as Make compiles it: bsd.sys.mk WARNS 6 with -fPIE.
+cc_binary(name = "mapstatectl", srcs = ["mapstatectl.c"], deps = [":mapstatectl_link"],
+    copts = libc_test_copts(6), linkopts = ["-pie", "-nodefaultlibs"],
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+utility_installation(name = "install_manifest", program = "mapstatectl", manual = "mapstatectl.8",
+    package = "mapstate", bindir = "/usr/sbin", man_section = "8")
+bsd_install_archive(name = "install_archive", visibility = ["//usr.sbin:__pkg__"], manifests = [":install_manifest"],
+    directories = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate","dbg"]}'
+        for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/sbin"]},
+    mtree_specs = {"//etc/mtree:BSD.root.dist": "/", "//etc/mtree:BSD.usr.dist": "/usr", "//etc/mtree:BSD.debug.dist": "/usr/lib"},
+    passwd = "//etc:master.passwd", group = "//etc:group", mtree = "@bsd_sdk//toolchain:extra_mtree", epoch = 0,
+    python = "@bsd_sdk//toolchain:extra_python", python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"])

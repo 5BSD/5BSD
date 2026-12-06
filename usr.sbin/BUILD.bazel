@@ -57,6 +57,7 @@ _ARCHIVES = [
     "//usr.sbin/mac_abacd:install_archive",
     "//usr.sbin/mailwrapper:install_archive",
     "//usr.sbin/makefs:install_archive",
+    "//usr.sbin/mapstatectl:install_archive",
     "//usr.sbin/memcontrol:install_archive",
     "//usr.sbin/mfiutil:install_archive",
     "//usr.sbin/mlxcontrol:install_archive",
