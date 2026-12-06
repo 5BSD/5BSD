@@ -1313,10 +1313,11 @@ ATF_TC_HEAD(f13_full_queue_drops_record, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "F-13 (Q16): with the queue full (depth "
 	    "1, a held RESOLVE in it), T's commit attaches it and drops the "
-	    "FOLLOW (dropped +1, a de_seq gap); T's next exec is posted, "
-	    "attached (m)");
+	    "FOLLOW (dropped +1, a de_seq gap); its image's lookups, posted "
+	    "once room is made, are T's, attached (m: its open)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
+
 static void
 f13_k(void *arg __unused, void *result)
 {
@@ -1325,29 +1326,15 @@ f13_k(void *arg __unused, void *result)
 	*r = fk_probe("f13-k");
 }
 
-/* F-13's progress, to standard error: when each step ended, the queue then. */
-static void
-f13_note(struct dqt_ctl *c, int64_t t0, const char *what)
-{
-	struct dq_stats2 st;
-
-	memset(&st, 0, sizeof(st));
-	dqt_stats2(c, &st);
-	fprintf(stderr, "f13 +%jdms %s: current %ju depth %ju dropped %ju\n",
-	    (intmax_t)(dqt_now_ms() - t0), what,
-	    (uintmax_t)st.ds2_queue_current, (uintmax_t)st.ds2_queue_depth,
-	    (uintmax_t)st.ds2_events_dropped);
-}
-
 ATF_TC_BODY(f13_full_queue_drops_record, tc)
 {
+	struct dqt_sleepwatch w;
 	struct dqt_achild k;
 	struct pollfd pfd;
 	struct dqt_ctl c;
 	struct fkt t;
 	uint64_t dropped;
 	unsigned gaps;
-	int64_t t0;
 	int kr;
 
 	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
@@ -1360,7 +1347,13 @@ ATF_TC_BODY(f13_full_queue_drops_record, tc)
 	dqt_lock(&c);
 	gaps = c.gaps;
 	dqt_unlock(&c);
-	t0 = dqt_now_ms();
+	/*
+	 * The event that T's commit is done: its new image's first lookup
+	 * (libc's start-up reads its malloc options before main) waits for
+	 * room in the full queue, "dqfull".  Up before anything waits.
+	 */
+	ATF_REQUIRE_EQ_MSG(0, dqt_sleepwatch_start(&w, "dqfull"),
+	    "dtrace on sched:::sleep (dtraceall preloaded?)");
 	dqt_pause(&c);
 	ATF_REQUIRE_EQ(0, dq_set_queue_depth(c.q, 1));
 	/* K's lookup fills the queue, which becomes readable. */
@@ -1370,33 +1363,25 @@ ATF_TC_BODY(f13_full_queue_drops_record, tc)
 	pfd.revents = 0;
 	ATF_REQUIRE_EQ_MSG(1, poll(&pfd, 1, INFTIM), "poll: %s",
 	    strerror(errno));
-	f13_note(&c, t0, "queue readable");
-	/*
-	 * T's commit (FOLLOW dropped), then its image writes "c" (no lookup:
-	 * static) and execs ./image mark, whose lookup waits for room.
-	 */
-	{
-		const char *argv[] = { IMAGE, "chain", "1", IMAGE, NULL };
-
-		fkt_send(&t, 'e', 0, argv);
-		fkt_send(&t, 'q', 0, NULL);
-	}
-	(void)fkt_wait(&t, "c", false);
-	f13_note(&c, t0, "T's image ran");
+	/* T's commit drops the FOLLOW; its image then waits for room. */
+	fkt_exec(&t, IMAGE, "open", "dqt-probe-f13-t");
+	ATF_REQUIRE_MSG(dqt_sleepwatch_next(&w, t.pid), "T's image never "
+	    "waited for room in the full queue");
 	ATF_CHECK_EQ(dropped + 1, fk_counter("dropped"));
 	dqt_resume(&c);
+	dqt_sleepwatch_stop(&w);
 	kr = -1;
 	dqt_attach_collect(&k, &kr, sizeof(kr));
-	f13_note(&c, t0, "K done");
 	ATF_CHECK_EQ_MSG(ENOENT, kr, "K's stat: %d", kr);
-	(void)fkt_wait(&t, "m", false);
+	/* (m): T's image ran, attached. */
+	ATF_CHECK_EQ(ENOENT, fkt_report(&t, "open"));
 	fk_check_exit(fkt_end(&t), 0, "T");
 	dqt_fence(&c);
 	ATF_CHECK_EQ(0, fk_follows(&c, t.pid, NULL));
 	dqt_lock(&c);
 	ATF_CHECK_MSG(c.gaps > gaps, "no de_seq gap (%u)", c.gaps);
 	dqt_unlock(&c);
-	fk_check_posted(&c, IMAGE, DQ_ROP_EXEC, t.pid, "T's chained exec");
+	fk_check_posted(&c, "dqt-probe-f13-t", 0, t.pid, "T's open");
 	dqt_fini(&c);
 }
 
