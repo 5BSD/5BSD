@@ -9,11 +9,14 @@
 .Sh NAME
 .Nm mapstate_open ,
 .Nm mapstate_open_anon ,
+.Nm mapstate_open_stored ,
 .Nm mapstate_close ,
 .Nm mapstate_sync ,
 .Nm mapstate_errdetail ,
 .Nm mapstate_table ,
 .Nm mapstate_table_state ,
+.Nm mapstate_table_count ,
+.Nm mapstate_table_info ,
 .Nm mapstate_features ,
 .Nm mapstate_source_get ,
 .Nm mapstate_source_set ,
@@ -58,6 +61,10 @@ Mapped State Library
 .Ft int
 .Fn mapstate_open_anon "const struct mapstate_schema *schema" "struct mapstate **msp"
 .Ft int
+.Fo mapstate_open_stored
+.Fa "int dirfd" "const char *name" "uint32_t oflags" "struct mapstate **msp"
+.Fc
+.Ft int
 .Fn mapstate_close "struct mapstate *ms"
 .Ft int
 .Fn mapstate_sync "struct mapstate *ms"
@@ -67,6 +74,12 @@ Mapped State Library
 .Fn mapstate_table "struct mapstate *ms" "const char *name" "uint32_t *tidp"
 .Ft int
 .Fn mapstate_table_state "struct mapstate *ms" "uint32_t tid"
+.Ft uint32_t
+.Fn mapstate_table_count "struct mapstate *ms"
+.Ft int
+.Fo mapstate_table_info
+.Fa "struct mapstate *ms" "uint32_t tid" "struct mapstate_table *tp"
+.Fc
 .Ft int
 .Fn mapstate_features "struct mapstate *ms" "int which" "uint64_t *maskp"
 .Ft int
@@ -355,6 +368,10 @@ the library cannot read the property through a directory descriptor, and
 without this flag refuses a durable store on ZFS
 .Pq see Sx DURABILITY ;
 a read-only open needs no statement.
+.It Dv MAPSTATE_O_NOWAIT
+do not wait for the epoch file's lock: if another process holds the
+store, fail with
+.Er EWOULDBLOCK .
 .El
 .Pp
 It returns 0, or
@@ -390,6 +407,39 @@ Every call works after
 makes an empty store in two anonymous memory objects
 .Pq Xr memfd_create 2 :
 it has no name, survives nothing, and works in capability mode.
+.Pp
+.Fn mapstate_open_stored
+opens the store
+.Fa name
+in
+.Fa dirfd
+read-only without a consumer's schema, for tools such as
+.Xr mapstatectl 8 .
+.Fa oflags
+must contain
+.Dv MAPSTATE_O_RDONLY
+and may contain
+.Dv MAPSTATE_O_NOWAIT .
+The open ladder judges the store as a whole; the tables are then taken
+from the descriptors the store records, in the order of their names, and
+judged as
+.Fn mapstate_open
+judges a consumer's tables.
+Every feature bit the store has set counts as known; a table that needs a
+feature the store has not activated reads normally.
+The store's durability and state classes are not recorded in it, so the
+handle has neither: it serves reads, statistics and
+.Fn mapstate_verify .
+.Fn mapstate_table_count
+returns the number of tables of an open store, 0 for a dead one;
+.Fn mapstate_table_info
+copies the definition of table
+.Fa tid
+to
+.Fa *tp ;
+its
+.Va mt_name
+stays valid until the store is closed.
 .Ss The open ladder
 One instance holds a store at a time.
 The open first takes an exclusive
@@ -762,7 +812,10 @@ returns 0 for an inactive view.
 .It Bq Er EAGAIN
 A writer's queue was at its bound, or more than
 .Va ms_readers
-views were asked for.
+views were asked for; or
+.Dv MAPSTATE_O_NOWAIT
+was given and another process holds the store
+.Pq Er EWOULDBLOCK .
 .It Bq Er EBADF
 The store belongs to the parent of a
 .Xr fork 2 .
@@ -826,6 +879,7 @@ The table is absent until redone.
 .Xr madvise 2 ,
 .Xr memfd_create 2 ,
 .Xr rights 4 ,
+.Xr mapstatectl 8 ,
 .Xr byteorder 9
 .Pp
 The

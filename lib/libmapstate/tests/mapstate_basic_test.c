@@ -1271,6 +1271,87 @@ ATF_TC_BODY(rdonly_open, tc)
 	ATF_REQUIRE(memcmp(before, after, EPT_SIZE) == 0);
 }
 
+/*
+ * mapstate_open_stored(): the tables come from the store, in the order of
+ * their names, with their definitions; reads work; nothing is written; a
+ * write open is refused; a store held by an instance gives EWOULDBLOCK
+ * with MAPSTATE_O_NOWAIT.
+ */
+ATF_TC_WITHOUT_HEAD(open_stored_tables);
+ATF_TC_BODY(open_stored_tables, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate_table t;
+	struct mapstate_txn *tx;
+	struct mapstate *ms, *held;
+	uint8_t before[EPT_SIZE], after[EPT_SIZE];
+	const char *prev;
+	uint32_t i, tid;
+	pid_t pid;
+	int dfd, ready[2], release[2], status;
+	char c;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "v");
+	frozen_fill(ms, T_FROZEN, 10, "z");
+	MT_OK(mapstate_close(ms));
+	mt_epoch_read(before);
+	dfd = mt_dirfd();
+	ATF_REQUIRE_EQ(EINVAL, mapstate_open_stored(dfd, MT_NAME, 0, &ms));
+	ATF_REQUIRE_EQ(EINVAL, mapstate_open_stored(dfd, MT_NAME,
+	    MAPSTATE_O_RDONLY | MAPSTATE_O_CREATE, &ms));
+	MT_OK(mapstate_open_stored(dfd, MT_NAME, MAPSTATE_O_RDONLY, &ms));
+	ATF_REQUIRE_EQ(T_NTABLES, mapstate_table_count(ms));
+	prev = "";
+	for (i = 0; i < T_NTABLES; i++) {
+		MT_OK(mapstate_table_info(ms, i, &t));
+		ATF_REQUIRE_MSG(strcmp(prev, t.mt_name) < 0,
+		    "tables not in name order: %s after %s", t.mt_name, prev);
+		prev = t.mt_name;
+		MT_OK(mapstate_table(ms, t.mt_name, &tid));
+		ATF_REQUIRE_EQ(i, tid);
+		ATF_REQUIRE_EQ(MAPSTATE_TS_OK, mapstate_table_state(ms, i));
+	}
+	ATF_REQUIRE_EQ(EINVAL, mapstate_table_info(ms, T_NTABLES, &t));
+	MT_OK(mapstate_table(ms, "kv", &tid));
+	MT_OK(mapstate_table_info(ms, tid, &t));
+	ATF_REQUIRE(t.mt_kind == mt_tables[T_KV].mt_kind &&
+	    t.mt_key_max == mt_tables[T_KV].mt_key_max &&
+	    t.mt_val_max == mt_tables[T_KV].mt_val_max &&
+	    t.mt_max_entries == mt_tables[T_KV].mt_max_entries);
+	mt_expect(ms, tid, "k", "v");
+	MT_OK(mapstate_table(ms, "frozen", &tid));
+	mt_expect(ms, tid, "key00003", "z-3");
+	ATF_REQUIRE_EQ(EROFS, mapstate_txn_begin(ms, &tx));
+	MT_OK(mapstate_close(ms));
+	mt_epoch_read(after);
+	ATF_REQUIRE(memcmp(before, after, EPT_SIZE) == 0);
+
+	/*
+	 * An instance in another process holds the store (in this process
+	 * the open would be EBUSY: the store is already open here).
+	 */
+	ATF_REQUIRE(pipe(ready) == 0 && pipe(release) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		MT_CHILD_OK(mapstate_open(dfd, &s, 0, &held));
+		if (write(ready[1], "r", 1) != 1 ||
+		    read(release[0], &c, 1) != 1)
+			_exit(2);
+		MT_CHILD_OK(mapstate_close(held));
+		_exit(0);
+	}
+	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
+	ATF_REQUIRE_EQ(EWOULDBLOCK, mapstate_open_stored(dfd, MT_NAME,
+	    MAPSTATE_O_RDONLY | MAPSTATE_O_NOWAIT, &ms));
+	ATF_REQUIRE(write(release[1], "g", 1) == 1);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "holder status %#x", status);
+	(void)close(dfd);
+}
+
 ATF_TC_WITHOUT_HEAD(anon_store);
 ATF_TC_BODY(anon_store, tc)
 {
@@ -1583,6 +1664,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, prefixes);
 	ATF_TP_ADD_TC(tp, fork_child_is_dead);
 	ATF_TP_ADD_TC(tp, rdonly_open);
+	ATF_TP_ADD_TC(tp, open_stored_tables);
 	ATF_TP_ADD_TC(tp, anon_store);
 	ATF_TP_ADD_TC(tp, core_excludes_the_store);
 	ATF_TP_ADD_TC(tp, kernel_core_excludes_the_store);

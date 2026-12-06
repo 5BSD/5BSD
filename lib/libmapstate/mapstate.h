@@ -63,6 +63,7 @@ struct mapstate_schema {
 #define	MAPSTATE_O_WEAK_DURABILITY	0x0004	/* PRIMARY on non-ZFS */
 #define	MAPSTATE_O_ACTIVATE		0x0008	/* may set ro_compat/incompat */
 #define	MAPSTATE_O_SYNC_CHECKED		0x0010	/* DURABLE on ZFS: sync checked */
+#define	MAPSTATE_O_NOWAIT		0x0020	/* EWOULDBLOCK if the lock is held */
 
 /* Positive result of mapstate_open(): a DERIVED store was recreated. */
 #define	MAPSTATE_REBUILD	1
@@ -133,12 +134,17 @@ __BEGIN_DECLS
 int	mapstate_open(int, const struct mapstate_schema *, uint32_t,
 	    struct mapstate **);
 int	mapstate_open_anon(const struct mapstate_schema *, struct mapstate **);
+int	mapstate_open_stored(int, const char *, uint32_t,
+	    struct mapstate **);
 int	mapstate_close(struct mapstate *);
 int	mapstate_sync(struct mapstate *);
 const char *mapstate_errdetail(void);
 
 int	mapstate_table(struct mapstate *, const char *, uint32_t *);
 int	mapstate_table_state(struct mapstate *, uint32_t);
+uint32_t mapstate_table_count(struct mapstate *);
+int	mapstate_table_info(struct mapstate *, uint32_t,
+	    struct mapstate_table *);
 int	mapstate_features(struct mapstate *, int, uint64_t *);
 int	mapstate_source_get(struct mapstate *, void *, size_t *);
 
