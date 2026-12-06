@@ -741,7 +741,7 @@ ATF_TC_BODY(frozen_old_image_until_view_end, tc)
 	mapstate_view_end(v);
 	MT_OK(mapstate_view_begin(v));
 	MT_OK(mapstate_get(v, T_FROZEN, "key00008", 8, &val, &vlen));
-	ATF_REQUIRE(vlen == 9 && memcmp(val, "newer-8", 7) == 0);
+	ATF_REQUIRE(vlen == 7 && memcmp(val, "newer-8", 7) == 0);
 	mapstate_view_end(v);
 	mapstate_view_free(v);
 	MT_OK(mapstate_close(ms));

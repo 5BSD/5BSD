@@ -101,7 +101,8 @@ ATF_TC_BODY(empty_image, tc)
 	size_t len, dlen;
 
 	img = build(0, cdbw_stable_seeder, &len);
-	ATF_REQUIRE_EQ(40, len);
+	/* cdb(5): the 40-byte header and the one-byte end offset. */
+	ATF_REQUIRE_EQ(41, len);
 	r = cdbr_open_mem(img, len, CDBR_DEFAULT, NULL, NULL);
 	ATF_REQUIRE(r != NULL);
 	ATF_REQUIRE_EQ(0, cdbr_entries(r));
