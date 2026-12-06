@@ -15,6 +15,11 @@
 #include <sys/mount.h>
 #include <sys/mman.h>
 
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
+#include <sys/uio.h>
+
 #include <limits.h>
 #include <signal.h>
 
@@ -409,6 +414,10 @@ ATF_TC_BODY(u64_order_and_iter, tc)
 	ATF_REQUIRE_EQ(256, k);
 	stop = 0;
 	ATF_REQUIRE_EQ(42, mapstate_iter(v, T_U64, NULL, 0, stop_cb, &stop));
+	/* from is a key: 8 bytes here, no shorter (review 1 L5). */
+	ATF_REQUIRE_EQ(EINVAL, mapstate_iter(v, T_U64, &from, 4, collect_cb,
+	    &c));
+	ATF_REQUIRE_EQ(EINVAL, mapstate_iter(v, T_KV, "", 0, collect_cb, &c));
 	mapstate_view_end(v);
 	mapstate_view_free(v);
 	MT_OK(mapstate_close(ms));
@@ -990,27 +999,98 @@ ATF_TC_BODY(layout_change_is_incompat, tc)
 	MT_OK(mapstate_close(ms));
 }
 
-ATF_TC_WITHOUT_HEAD(primary_needs_zfs_or_weak);
-ATF_TC_BODY(primary_needs_zfs_or_weak, tc)
+/* 6.2: PRIMARY on ZFS opens without MAPSTATE_O_WEAK_DURABILITY. */
+ATF_TC_WITHOUT_HEAD(primary_on_zfs_opens);
+ATF_TC_BODY(primary_on_zfs_opens, tc)
 {
 	struct mapstate_schema s = mt_schema(MAPSTATE_S_PRIMARY |
 	    MAPSTATE_S_DURABLE);
-	struct statfs sfs;
 	struct mapstate *ms;
 
-	ATF_REQUIRE(statfs(".", &sfs) == 0);
-	if (strcmp(sfs.f_fstypename, "zfs") == 0) {
-		ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
-		MT_OK(mapstate_close(ms));
-		return;
-	}
-	/* 6.2: PRIMARY on a file system that does not flush is refused. */
-	ms = mt_open(&s, MAPSTATE_O_CREATE, EOPNOTSUPP);
-	ATF_REQUIRE(access(MT_EPOCH, F_OK) != 0);
-	ATF_REQUIRE(strstr(mapstate_errdetail(), "WEAK_DURABILITY") != NULL);
-	ms = mt_open(&s, MAPSTATE_O_CREATE | MAPSTATE_O_WEAK_DURABILITY, 0);
+	MT_REQUIRE_ZFS();
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
 	mt_put(ms, T_KV, "k", "v");
 	MT_OK(mapstate_close(ms));
+	ms = mt_open(&s, 0, 0);
+	mt_expect(ms, T_KV, "k", "v");
+	MT_OK(mapstate_close(ms));
+}
+
+/*
+ * 6.2: DURABLE on ZFS is refused unless the caller states that it checked
+ * the dataset's sync property, which the library cannot read (review 1
+ * M2).
+ */
+ATF_TC_WITHOUT_HEAD(durable_on_zfs_needs_sync_checked);
+ATF_TC_BODY(durable_on_zfs_needs_sync_checked, tc)
+{
+	struct mapstate_schema s = mt_schema(MAPSTATE_S_DURABLE);
+	struct mapstate *ms;
+	int dfd;
+
+	MT_REQUIRE_ZFS();
+	dfd = mt_dirfd();
+	ATF_REQUIRE_EQ(EOPNOTSUPP, mapstate_open(dfd, &s, MAPSTATE_O_CREATE,
+	    &ms));
+	ATF_REQUIRE(strstr(mapstate_errdetail(), "SYNC_CHECKED") != NULL);
+	ATF_REQUIRE(access(MT_EPOCH, F_OK) != 0);
+	MT_OK(mapstate_open(dfd, &s, MAPSTATE_O_CREATE |
+	    MAPSTATE_O_SYNC_CHECKED, &ms));
+	MT_OK(mapstate_close(ms));
+	/* A lazy store needs no statement. */
+	s = mt_schema(0);
+	MT_OK(mapstate_open(dfd, &s, 0, &ms));
+	MT_OK(mapstate_close(ms));
+	(void)close(dfd);
+}
+
+/*
+ * 6.2: PRIMARY off ZFS is refused unless the consumer accepts the UFS
+ * promise with MAPSTATE_O_WEAK_DURABILITY.  The store is made on a tmpfs
+ * mounted for the case, so the case runs on every tier.
+ */
+ATF_TC_WITH_CLEANUP(primary_off_zfs_needs_weak);
+ATF_TC_HEAD(primary_off_zfs_needs_weak, tc)
+{
+
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+
+ATF_TC_BODY(primary_off_zfs_needs_weak, tc)
+{
+	struct mapstate_schema s = mt_schema(MAPSTATE_S_PRIMARY |
+	    MAPSTATE_S_DURABLE);
+	struct iovec iov[4];
+	struct mapstate *ms;
+	int dfd;
+
+	ATF_REQUIRE(mkdir("tmpfs", 0700) == 0);
+	iov[0].iov_base = __DECONST(char *, "fstype");
+	iov[0].iov_len = sizeof("fstype");
+	iov[1].iov_base = __DECONST(char *, "tmpfs");
+	iov[1].iov_len = sizeof("tmpfs");
+	iov[2].iov_base = __DECONST(char *, "fspath");
+	iov[2].iov_len = sizeof("fspath");
+	iov[3].iov_base = __DECONST(char *, "tmpfs");
+	iov[3].iov_len = sizeof("tmpfs");
+	ATF_REQUIRE_MSG(nmount(iov, 4, 0) == 0, "mount tmpfs: %s",
+	    strerror(errno));
+	dfd = open("tmpfs", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(dfd >= 0);
+	ATF_REQUIRE_EQ(EOPNOTSUPP, mapstate_open(dfd, &s, MAPSTATE_O_CREATE,
+	    &ms));
+	ATF_REQUIRE(strstr(mapstate_errdetail(), "WEAK_DURABILITY") != NULL);
+	ATF_REQUIRE(faccessat(dfd, MT_EPOCH, F_OK, 0) != 0);
+	MT_OK(mapstate_open(dfd, &s, MAPSTATE_O_CREATE |
+	    MAPSTATE_O_WEAK_DURABILITY, &ms));
+	MT_OK(mapstate_close(ms));
+	(void)close(dfd);
+}
+
+ATF_TC_CLEANUP(primary_off_zfs_needs_weak, tc)
+{
+
+	(void)unmount("tmpfs", MNT_FORCE);
 }
 
 ATF_TC_WITHOUT_HEAD(stats_and_verify);
@@ -1265,13 +1345,29 @@ ATF_TC_BODY(core_excludes_the_store, tc)
 	child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (child == 0) {
+		int efd;
+
+		efd = open("gcore.err", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if (efd >= 0)
+			(void)dup2(efd, STDERR_FILENO);
 		execl("/usr/bin/gcore", "gcore", "-c", "self.core", pid,
 		    (char *)NULL);
 		_exit(127);
 	}
 	ATF_REQUIRE(waitpid(child, &status, 0) == child);
-	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-	    "gcore status %#x", status);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		char err[256];
+		ssize_t n;
+		int efd;
+
+		n = -1;
+		if ((efd = open("gcore.err", O_RDONLY)) >= 0) {
+			n = read(efd, err, sizeof(err) - 1);
+			(void)close(efd);
+		}
+		err[n > 0 ? n : 0] = '\0';
+		atf_tc_fail("gcore status %#x: %s", status, err);
+	}
 	snprintf(m1, sizeof(m1), "%s-%s-%d", "STORE", "ONLY", 4711);
 	snprintf(m2, sizeof(m2), "%s-%s-%d", "COPIED", "OUT", 4712);
 	ATF_REQUIRE_MSG(find_in_file("self.core", m2, strlen(m2)) >= 0,
@@ -1281,6 +1377,145 @@ ATF_TC_BODY(core_excludes_the_store, tc)
 	mapstate_view_end(v);
 	mapstate_view_free(v);
 	MT_OK(mapstate_close(ms));
+}
+
+/*
+ * 8.3, L1 again, for the kernel's own core (review 1 L8): a serving child
+ * aborts; its core must hold the control marker it copied out and not
+ * the store's bytes.
+ */
+ATF_TC_WITHOUT_HEAD(kernel_core_excludes_the_store);
+ATF_TC_BODY(kernel_core_excludes_the_store, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	char pattern[MAXPATHLEN], path[MAXPATHLEN], m1[48], m2[48];
+	const char *c;
+	size_t len, o;
+	pid_t child;
+	int status, on, compress;
+
+	len = sizeof(on);
+	ATF_REQUIRE(sysctlbyname("kern.coredump", &on, &len, NULL, 0) == 0);
+	ATF_REQUIRE_MSG(on != 0, "kern.coredump is 0: no core to examine");
+	len = sizeof(compress);
+	if (sysctlbyname("kern.compress_user_cores", &compress, &len, NULL,
+	    0) == 0)
+		ATF_REQUIRE_MSG(compress == 0,
+		    "kern.compress_user_cores is set: the core is compressed");
+	len = sizeof(pattern);
+	ATF_REQUIRE(sysctlbyname("kern.corefile", pattern, &len, NULL,
+	    0) == 0);
+	mt_in_child(core_child, &s);
+	child = fork();
+	ATF_REQUIRE(child >= 0);
+	if (child == 0) {
+		struct rlimit rl = { RLIM_INFINITY, RLIM_INFINITY };
+		struct mapstate_view *v;
+		struct mapstate *ms;
+		char copy[64];
+		const void *p;
+		size_t vlen;
+		int dfd;
+
+		dfd = open(".", O_RDONLY | O_DIRECTORY);
+		if (setrlimit(RLIMIT_CORE, &rl) != 0)
+			_exit(2);
+		MT_CHILD_OK(mapstate_open(dfd, &s, 0, &ms));
+		MT_CHILD_OK(mapstate_view_alloc(ms, &v));
+		MT_CHILD_OK(mapstate_view_begin(v));
+		/* In the map only; and a copy on the stack. */
+		MT_CHILD_OK(mapstate_get(v, T_KV, "only", 4, &p, &vlen));
+		MT_CHILD_OK(mapstate_get_copy(v, T_KV, "copy", 4, copy,
+		    sizeof(copy), &vlen));
+		abort();
+	}
+	ATF_REQUIRE(waitpid(child, &status, 0) == child);
+	ATF_REQUIRE_MSG(WIFSIGNALED(status) && WCOREDUMP(status),
+	    "child status %#x: no core", status);
+	/* kern.corefile, for %N (the command name), %P, %U and %%. */
+	for (c = pattern, o = 0; *c != '\0' && o < sizeof(path) - 32; c++) {
+		if (*c != '%') {
+			path[o++] = *c;
+			continue;
+		}
+		switch (*++c) {
+		case 'N':
+			o += strlcpy(path + o, getprogname(), sizeof(path) - o);
+			break;
+		case 'P':
+			o += snprintf(path + o, sizeof(path) - o, "%d",
+			    (int)child);
+			break;
+		case 'U':
+			o += snprintf(path + o, sizeof(path) - o, "%u",
+			    (unsigned)getuid());
+			break;
+		case '%':
+			path[o++] = '%';
+			break;
+		default:
+			atf_tc_fail("kern.corefile \"%s\": %%%c not handled",
+			    pattern, *c);
+		}
+	}
+	path[o] = '\0';
+	snprintf(m1, sizeof(m1), "%s-%s-%d", "STORE", "ONLY", 4711);
+	snprintf(m2, sizeof(m2), "%s-%s-%d", "COPIED", "OUT", 4712);
+	ATF_REQUIRE_MSG(find_in_file(path, m2, strlen(m2)) >= 0,
+	    "the control marker is not in the core %s", path);
+	ATF_REQUIRE_MSG(find_in_file(path, m1, strlen(m1)) < 0,
+	    "the core %s holds the store's bytes", path);
+	(void)unlink(path);
+}
+
+/*
+ * 8.3 (review 1 M1): a child forked without exec does not keep the
+ * store's single-instance lock.  The serving process crashes while its
+ * child lives on; the next instance must not wait for the child.
+ */
+ATF_TC_WITHOUT_HEAD(fork_child_releases_instance_lock);
+ATF_TC_BODY(fork_child_releases_instance_lock, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	pid_t a;
+	int hold[2], status, fd;
+
+	ATF_REQUIRE(pipe(hold) == 0);
+	a = fork();
+	ATF_REQUIRE(a >= 0);
+	if (a == 0) {
+		struct mapstate_txn *tx;
+		struct mapstate *cms;
+		char c;
+		int dfd;
+
+		dfd = open(".", O_RDONLY | O_DIRECTORY);
+		MT_CHILD_OK(mapstate_open(dfd, &s, MAPSTATE_O_CREATE, &cms));
+		MT_CHILD_OK(mapstate_txn_begin(cms, &tx));
+		MT_CHILD_OK(mapstate_put(tx, T_KV, "k", 1, "v", 1));
+		MT_CHILD_OK(mapstate_txn_commit(tx));
+		if (fork() == 0) {
+			/* A helper that lives on: until the test is done. */
+			(void)close(hold[1]);
+			(void)read(hold[0], &c, 1);
+			_exit(0);
+		}
+		_exit(0);		/* the service crashes */
+	}
+	(void)close(hold[0]);
+	ATF_REQUIRE(waitpid(a, &status, 0) == a);
+	ATF_REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	/* The helper still runs; the lock must be free (one check). */
+	fd = open(MT_EPOCH, O_RDWR);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_MSG(flock(fd, LOCK_EX | LOCK_NB) == 0,
+	    "the forked helper holds the store's lock: %s", strerror(errno));
+	(void)close(fd);
+	ms = mt_open(&s, 0, 0);
+	mt_expect(ms, T_KV, "k", "v");
+	MT_OK(mapstate_close(ms));
+	(void)close(hold[1]);		/* the helper ends */
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -1307,7 +1542,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, features_primary_eftype);
 	ATF_TP_ADD_TC(tp, maintenance_stamps);
 	ATF_TP_ADD_TC(tp, layout_change_is_incompat);
-	ATF_TP_ADD_TC(tp, primary_needs_zfs_or_weak);
+	ATF_TP_ADD_TC(tp, primary_on_zfs_opens);
+	ATF_TP_ADD_TC(tp, durable_on_zfs_needs_sync_checked);
+	ATF_TP_ADD_TC(tp, primary_off_zfs_needs_weak);
 	ATF_TP_ADD_TC(tp, stats_and_verify);
 	ATF_TP_ADD_TC(tp, views_bounded_by_schema);
 	ATF_TP_ADD_TC(tp, prefixes);
@@ -1315,5 +1552,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, rdonly_open);
 	ATF_TP_ADD_TC(tp, anon_store);
 	ATF_TP_ADD_TC(tp, core_excludes_the_store);
+	ATF_TP_ADD_TC(tp, kernel_core_excludes_the_store);
+	ATF_TP_ADD_TC(tp, fork_child_releases_instance_lock);
 	return (atf_no_error());
 }

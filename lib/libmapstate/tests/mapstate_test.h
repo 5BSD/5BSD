@@ -15,6 +15,7 @@
 
 #include <sys/types.h>
 #include <sys/endian.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -90,12 +91,39 @@ mt_dirfd(void)
 	return (fd);
 }
 
+/* The working directory is on ZFS. */
+static inline bool
+mt_on_zfs(void)
+{
+	struct statfs sfs;
+
+	ATF_REQUIRE(statfs(".", &sfs) == 0);
+	return (strcmp(sfs.f_fstypename, "zfs") == 0);
+}
+
+/*
+ * A case that checks a ZFS behaviour skips elsewhere with the tier token
+ * vm-provider counts (not a pass): it runs with ROOT_FS=zfs.
+ */
+#define	MT_REQUIRE_ZFS() do {						\
+	if (!mt_on_zfs())						\
+		atf_tc_skip("DEFERRED_ZFS_ROOT_TIER: the working "	\
+		    "directory is not on ZFS");				\
+} while (0)
+
 static inline struct mapstate *
 mt_open(const struct mapstate_schema *s, uint32_t oflags, int want)
 {
 	struct mapstate *ms;
 	int dfd;
 
+	/*
+	 * The guests' ZFS datasets keep the default sync=standard, which a
+	 * consumer states with MAPSTATE_O_SYNC_CHECKED (6.2); the refusal
+	 * without it is pinned by durable_on_zfs_needs_sync_checked.
+	 */
+	if ((s->ms_flags & MAPSTATE_S_DURABLE) != 0)
+		oflags |= MAPSTATE_O_SYNC_CHECKED;
 	dfd = mt_dirfd();
 	MT_RC(want, mapstate_open(dfd, s, oflags, &ms));
 	(void)close(dfd);

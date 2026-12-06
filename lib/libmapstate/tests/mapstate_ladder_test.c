@@ -450,15 +450,6 @@ other_boot(const char *fstype)
 	mt_epoch_write(ep, true);
 }
 
-static bool
-on_zfs(void)
-{
-	struct statfs sfs;
-
-	ATF_REQUIRE(statfs(".", &sfs) == 0);
-	return (strcmp(sfs.f_fstypename, "zfs") == 0);
-}
-
 /*
  * 6.4 step 6: an unclean store after another boot, on a file system
  * without write-order guarantees, is rebuilt whole when DERIVED.
@@ -523,23 +514,28 @@ ATF_TC_BODY(other_boot_unordered_primary_verifies, tc)
 	MT_OK(mapstate_close(ms));
 }
 
-/* Another boot on ZFS verifies; elsewhere it rebuilds. */
+/*
+ * 6.4 step 6: an unclean store after another boot on ZFS (write order and
+ * block checksums) is verified, not rebuilt: the guard's path after a
+ * system crash.  The unordered half is other_boot_unordered_rebuilds.
+ */
 ATF_TC_WITHOUT_HEAD(other_boot_ordered_verifies);
 ATF_TC_BODY(other_boot_ordered_verifies, tc)
 {
+	struct mapstate_stats st;
 	struct mapstate *ms;
 
+	MT_REQUIRE_ZFS();
 	ladder_schema = mt_schema(0);
 	crash("one");
 	other_boot(NULL);
-	if (on_zfs()) {
-		ms = ladder_open(&ladder_schema, 0, 0);
-		ATF_REQUIRE_EQ(1, shim.verify_ok);
-		mt_expect(ms, T_KV, "a", "one");
-	} else {
-		ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
-		ATF_REQUIRE_EQ(0, shim.verify_calls);
-	}
+	ms = ladder_open(&ladder_schema, 0, 0);
+	ATF_REQUIRE_EQ(1, shim.verify_ok);
+	mt_expect(ms, T_KV, "a", "one");
+	mt_expect(ms, T_KV, "b", "one");
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(0, st.st_rebuilds);
+	ATF_REQUIRE_EQ(0, st.st_rebuilt_system_crash);
 	MT_OK(mapstate_close(ms));
 }
 
