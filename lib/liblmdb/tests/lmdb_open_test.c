@@ -933,34 +933,47 @@ ATF_TC_BODY(openfd_failure_after_takeover, tc)
 }
 
 /*
- * The meta page's last page and transaction ID in an LMDB 1.0 data file
- * (lmdb_verify_test.c pins the whole layout; the case below cross-checks
- * these two against mdb_env_info()).
+ * The meta page's two database records, last page and transaction ID in
+ * an LMDB 1.0 data file (lmdb_verify_test.c pins the whole layout; the case
+ * below cross-checks the last two against mdb_env_info()).
  */
-#define	MM_LAST		(2 * sizeof(size_t) + 8 + 8 + sizeof(void *) + \
-			    sizeof(size_t) + 2 * (8 + 5 * sizeof(size_t)))
+#define	MM_DBS		(2 * sizeof(size_t) + 8 + 8 + sizeof(void *) + \
+			    sizeof(size_t))
+#define	MM_DBS_SIZE	(2 * (8 + 5 * sizeof(size_t)))
+#define	MM_LAST		(MM_DBS + MM_DBS_SIZE)
 #define	MM_TXNID	(MM_LAST + sizeof(size_t))
 
+struct meta_slot {
+	unsigned char	dbs[MM_DBS_SIZE];
+	size_t		last;
+	size_t		txnid;
+};
+
 static void
-meta_slot(int fd, unsigned int psize, unsigned int slot, size_t *last,
-    size_t *txnid)
+meta_slot(int fd, unsigned int psize, unsigned int slot, struct meta_slot *m)
 {
 	off_t base = (off_t)slot * psize;
 
-	ATF_REQUIRE_EQ(pread(fd, last, sizeof(*last), base + MM_LAST),
-	    (ssize_t)sizeof(*last));
-	ATF_REQUIRE_EQ(pread(fd, txnid, sizeof(*txnid), base + MM_TXNID),
-	    (ssize_t)sizeof(*txnid));
+	ATF_REQUIRE_EQ(pread(fd, m->dbs, sizeof(m->dbs), base + MM_DBS),
+	    (ssize_t)sizeof(m->dbs));
+	ATF_REQUIRE_EQ(pread(fd, &m->last, sizeof(m->last), base + MM_LAST),
+	    (ssize_t)sizeof(m->last));
+	ATF_REQUIRE_EQ(pread(fd, &m->txnid, sizeof(m->txnid), base + MM_TXNID),
+	    (ssize_t)sizeof(m->txnid));
 }
 
 /*
  * An #mdb_env_openfd() environment has no O_DSYNC descriptor: the meta
  * page goes out with pwrite(2) on the data descriptor, then fdatasync(2).
  * When that sync fails, the commit fails as an O_DSYNC write would (local
- * change L0-2, "meta_restore"): EIO, the old meta written back into its
- * slot, and the environment unusable (MDB_PANIC).  The data file keeps the
- * two older snapshots, which verify.  Regular files: a memory object
- * refuses fdatasync(2) before the meta is written (openfd_shm_sync_refused).
+ * change L0-2, "meta_restore"): EIO, and the environment unusable
+ * (MDB_PANIC).  The slot gets upstream's partial restore: its old
+ * transaction ID and last page, so it can never be the newest meta, with
+ * the failed commit's database records, so it no longer describes the
+ * snapshot it held.  The newest meta, the last good commit, verifies; the
+ * older slot does not, as after a failed O_DSYNC meta write.  Regular
+ * files: a memory object refuses fdatasync(2) before the meta is written
+ * (openfd_shm_sync_refused).
  */
 ATF_TC_WITHOUT_HEAD(openfd_meta_sync_failure_restores);
 ATF_TC_BODY(openfd_meta_sync_failure_restores, tc)
@@ -973,8 +986,9 @@ ATF_TC_BODY(openfd_meta_sync_failure_restores, tc)
 	MDB_dbi dbi;
 	MDB_val k = lt_val("k"), v = lt_val("v-failed");
 	char key[16], val[16];
-	size_t last, txnid, last0, txnid0, last1, txnid1;
+	struct meta_slot cur, old, now;
 	unsigned int psize, slot;
+	int rc;
 	int dfd, lfd, fd, i;
 
 	ATF_REQUIRE((dfd = open("data.mdb", O_RDWR | O_CREAT | O_CLOEXEC,
@@ -994,13 +1008,15 @@ ATF_TC_BODY(openfd_meta_sync_failure_restores, tc)
 
 	ATF_REQUIRE((fd = open("data.mdb", O_RDONLY | O_CLOEXEC)) >= 0);
 	/* The last commit's slot: the offsets are right. */
-	meta_slot(fd, psize, info.me_last_txnid & 1, &last, &txnid);
-	ATF_REQUIRE_EQ(txnid, info.me_last_txnid);
-	ATF_REQUIRE_EQ(last, info.me_last_pgno);
+	meta_slot(fd, psize, info.me_last_txnid & 1, &cur);
+	ATF_REQUIRE_EQ(cur.txnid, info.me_last_txnid);
+	ATF_REQUIRE_EQ(cur.last, info.me_last_pgno);
 	/* The slot the next commit writes, and what it holds now. */
 	slot = (info.me_last_txnid + 1) & 1;
-	meta_slot(fd, psize, slot, &last0, &txnid0);
-	ATF_REQUIRE_EQ(txnid0, info.me_last_txnid - 1);
+	meta_slot(fd, psize, slot, &old);
+	ATF_REQUIRE_EQ(old.txnid, info.me_last_txnid - 1);
+	LT_OK(mdb_env_verify_fd(fd, 0, MDB_VERIFY_META_PREV, &rep));
+	ATF_REQUIRE_EQ(rep.mvr_txnid, old.txnid);
 
 	watch("data.mdb");
 	meta_end = 2 * (off_t)psize;
@@ -1016,21 +1032,28 @@ ATF_TC_BODY(openfd_meta_sync_failure_restores, tc)
 	/* The data sync, then the meta sync that failed. */
 	ATF_CHECK_EQ(atomic_load(&watch_syncs), 2);
 
-	/* The old meta is back in its slot. */
-	meta_slot(fd, psize, slot, &last1, &txnid1);
-	ATF_CHECK_EQ_MSG(txnid1, txnid0, "slot %u txnid %zu, was %zu", slot,
-	    txnid1, txnid0);
-	ATF_CHECK_EQ_MSG(last1, last0, "slot %u last page %zu, was %zu", slot,
-	    last1, last0);
+	/* The old transaction ID and last page are back in the slot, under
+	 * the failed commit's database records (upstream's restore writes
+	 * back only those two fields). */
+	meta_slot(fd, psize, slot, &now);
+	ATF_CHECK_EQ_MSG(now.txnid, old.txnid, "slot %u txnid %zu, was %zu",
+	    slot, now.txnid, old.txnid);
+	ATF_CHECK_EQ_MSG(now.last, old.last, "slot %u last page %zu, was %zu",
+	    slot, now.last, old.last);
+	ATF_CHECK(memcmp(now.dbs, old.dbs, sizeof(now.dbs)) != 0);
 	/* The environment is unusable. */
 	LT_RC(MDB_PANIC, mdb_txn_begin(env, NULL, MDB_RDONLY, &txn));
 	mdb_env_close(env);
 
-	/* What the file holds: the last two good snapshots. */
+	/* The newest meta is the last good commit, and verifies. */
 	LT_OK(mdb_env_verify_fd(fd, 0, MDB_VERIFY_META_LATEST, &rep));
 	ATF_CHECK_EQ(rep.mvr_txnid, info.me_last_txnid);
-	LT_OK(mdb_env_verify_fd(fd, 0, MDB_VERIFY_META_PREV, &rep));
-	ATF_CHECK_EQ(rep.mvr_txnid, info.me_last_txnid - 1);
+	/* The restored slot no longer describes a snapshot. */
+	rc = mdb_env_verify_fd(fd, 0, MDB_VERIFY_META_PREV, &rep);
+	printf("restored slot %u: %s reason %d pgno %jd\n", slot,
+	    rc ? mdb_strerror(rc) : "ok", rep.mvr_reason,
+	    (intmax_t)rep.mvr_pgno);
+	ATF_CHECK_EQ(rc, MDB_CORRUPTED);
 	close(fd);
 
 	/* A fresh open sees the last good commit. */
