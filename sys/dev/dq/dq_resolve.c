@@ -28,10 +28,12 @@
 #include <sys/fdswap.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
+#include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mutex.h>
+#include <sys/osd.h>
 #include <sys/proc.h>
 #include <sys/procdesc.h>
 #include <sys/refcount.h>
@@ -39,7 +41,6 @@
 #include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
-#include <sys/vnode.h>
 
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_kern.h>
@@ -697,28 +698,49 @@ dq_binding_file(struct dqres_binding *b)
 }
 
 /*
- * Is the queue's controller confined now, or the queue closing?  Confined:
- * its owner entered a jail or chrooted after it opened the queue on the
- * host.  pwd_jdir is set at a process's first jail entry or chroot, and
- * kept (a jail whose path is "/" has the host's root as its root, so the
- * root alone cannot tell); pwd_rdir catches the rest.  q_cred is the
- * opener's credential and never a jailed one (a jailed process cannot open
- * the device), so this is how a follow refuses a jailed controller (Q9).
- * The owner's pwd is read as the exec guard's EXEC_FD gate reads it
- * (dq_queue_owner_pwd()).  No lock held.
+ * Is the queue's controller jailed now (Q9)?  q_cred is the opener's
+ * credential and never a jailed one (a jailed process cannot open the
+ * device), so the owner's jail is recorded where it changes: jail_attach(2)
+ * calls PR_METHOD_ATTACH with the attaching thread before the process
+ * moves, and again with its old prison when the attach is undone, so the
+ * last call names the prison the owner is in.  A chrooted owner is not
+ * jailed (Part X supports it; FOLLOW carries no path).  Lock-free: the
+ * binding holds the queue.
  */
 static bool
-dq_binding_confined(struct dqres_binding *b)
+dq_binding_jailed(struct dqres_binding *b)
 {
-	struct pwd *pwd;
-	bool confined;
 
-	if (dq_queue_owner_pwd(b->db_queue, &pwd) != 0)
-		return (true);
-	confined = pwd->pwd_jdir != NULL || pwd->pwd_rdir != rootvnode;
-	pwd_drop(pwd);
-	return (confined);
+	return (atomic_load_bool(&b->db_queue->q_owner_jailed));
 }
+
+/*
+ * The method: every queue the attaching process owns records whether that
+ * prison is a jail.  dq_mtx, as dq_queue_owner_gone() finds a process's
+ * queues; called with allprison_lock held, which no dq lock is taken
+ * before.  Only a queue owner pays for the walk.
+ */
+static int
+dq_queue_owner_jail_attach(void *obj, void *data)
+{
+	struct thread *td;
+	struct dq_queue *q;
+	bool jailed;
+
+	td = data;
+	if ((td->td_proc->p_flag2 & P2_DQOWNER) == 0)
+		return (0);
+	jailed = (struct prison *)obj != &prison0;
+	mtx_lock(&dq_mtx);
+	LIST_FOREACH(q, &dq_queues, q_all) {
+		if (q->q_owner == td->td_proc)
+			atomic_store_bool(&q->q_owner_jailed, jailed);
+	}
+	mtx_unlock(&dq_mtx);
+	return (0);
+}
+
+static osd_method_t dq_queue_owner_osd_methods[PR_MAXMETHOD];
 
 /*
  * The follow's attach at the exec's commit: the guard's attach with
@@ -771,7 +793,7 @@ static const struct dqres_ops dq_resolve_ops = {
 	.dro_binding_gid = dq_binding_gid,
 	.dro_binding_cred = dq_binding_cred,
 	.dro_binding_file = dq_binding_file,
-	.dro_binding_confined = dq_binding_confined,
+	.dro_binding_jailed = dq_binding_jailed,
 	.dro_follow_attach = dq_binding_follow_attach,
 	.dro_follow_post = dq_binding_follow_post,
 };
@@ -780,6 +802,10 @@ void
 dq_resolve_init(void)
 {
 
+	/* The queue owner's jail, for the follow's check 3 (Q9). */
+	dq_queue_owner_osd_methods[PR_METHOD_ATTACH] =
+	    dq_queue_owner_jail_attach;
+	(void)osd_jail_register(NULL, dq_queue_owner_osd_methods);
 	dqres_register(&dq_resolve_ops);
 }
 

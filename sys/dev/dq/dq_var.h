@@ -630,6 +630,11 @@ struct dq_queue {
 	struct ucred		*q_cred;	/* controller credential */
 	struct pwddesc		*q_owner_pd;	/* the owner's pwddesc, held from
 						   the open to the die; q_mtx */
+	bool			 q_owner_jailed; /* atomic: the owner is in a
+						   jail other than prison0 (its
+						   jail_attach, dq_resolve.c);
+						   false at the open, which a
+						   jailed process cannot make */
 	pid_t			 q_pid;		/* controller pid at open */
 	TAILQ_HEAD(, dq_event_k) q_pending;
 	struct dq_inflight_tree	 q_inflight;

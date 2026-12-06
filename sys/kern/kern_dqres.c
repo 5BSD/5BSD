@@ -5495,14 +5495,21 @@ dqres_follow_set(struct thread *td, struct proc *p, struct dqres_binding *b,
 		return (EBUSY);
 	if (b == NULL)
 		return (0);
+	/*
+	 * Only the set that creates the follow records its setter and
+	 * flags: a later set on the same binding changes nothing for
+	 * supervision and was not checked against the target (the self
+	 * debug check is a creation's), so it does not rename the setter
+	 * that FOLLOW reports.
+	 */
 	if (cur == NULL) {
 		dqres_ops->dro_hold(b);
 		atomic_add_int(&dqres_follow_pending, 1);
+		p->p_dqfollow_setter = *setter;
+		p->p_dqfollow_flags = bflags & DQ_FOLLOW_F_REQ_SERVED;
 		atomic_store_rel_ptr((volatile uintptr_t *)&p->p_dqfollow,
 		    (uintptr_t)b);
 	}
-	p->p_dqfollow_setter = *setter;
-	p->p_dqfollow_flags = bflags & DQ_FOLLOW_F_REQ_SERVED;
 	SDT_PROBE3(dqres, , , follow__set, p->p_pid, td->td_proc->p_pid,
 	    dqres_ops->dro_binding_gid(b));
 	return (0);
@@ -5536,18 +5543,18 @@ dqres_follow_precheck(struct thread *td, struct dqres_binding *b)
 		return (EPERM);
 	}
 	/*
-	 * 3: a confined controller, one whose owner entered a jail or
-	 * chrooted after it opened the queue on the host, is refused (Q9,
-	 * v1; dro_binding_confined): the queue's credential is the
-	 * opener's, never a jailed one, so p_canlaunchattach() alone cannot
-	 * tell.  Then who may debug the process may supervise it, against
-	 * the queue's credential (the guard's ATTACH test).  Unlike
-	 * p_candebug(), that test does not apply P2_NOTRACE: it protects
-	 * against a debugger, and the launcher that set it chose the follow
-	 * (L1).  Then a record already present, which the attach would
-	 * refuse.
+	 * 3: a jailed controller, one whose owner entered a jail after it
+	 * opened the queue on the host, is refused (Q9, v1;
+	 * dro_binding_jailed): the queue's credential is the opener's, never
+	 * a jailed one, so p_canlaunchattach() alone cannot tell.  A chrooted
+	 * owner is not refused.  Then who may debug the process may
+	 * supervise it, against the queue's credential (the guard's ATTACH
+	 * test).  Unlike p_candebug(), that test does not apply P2_NOTRACE:
+	 * it protects against a debugger, and the launcher that set it chose
+	 * the follow (L1).  Then a record already present, which the attach
+	 * would refuse.
 	 */
-	error = dqres_ops->dro_binding_confined(b) ? EPERM : 0;
+	error = dqres_ops->dro_binding_jailed(b) ? EPERM : 0;
 	PROC_LOCK(p);
 	if (error == 0 &&
 	    p_canlaunchattach(dqres_ops->dro_binding_cred(b), p) != 0)
@@ -5569,8 +5576,17 @@ dqres_follow_precheck(struct thread *td, struct dqres_binding *b)
 		}
 		FILEDESC_SUNLOCK(fdp);
 	}
-	if (error != 0)
-		counter_u64_add(dqres_followc_refused_attach, 1);
+	if (error == 0)
+		return (0);
+	/*
+	 * One state, one errno: a queue that began to close since check 1 is
+	 * refused as check 1 refuses it (EACCES, refused_dead).
+	 */
+	if (dqres_ops->dro_binding_dead(b)) {
+		counter_u64_add(dqres_followc_refused_dead, 1);
+		return (EACCES);
+	}
+	counter_u64_add(dqres_followc_refused_attach, 1);
 	return (error);
 }
 
@@ -5705,6 +5721,18 @@ dqres_fork_follow_settle(struct proc *p2, struct pwddesc *pd)
 	PROC_LOCK(p2);
 	b = dqres_follow_take_locked(p2);
 	PROC_UNLOCK(p2);
+#ifdef INVARIANTS
+	/*
+	 * The record is the follow's binding: another queue's ATTACH is
+	 * refused while the follow is pending, and a shared pwddesc can be
+	 * neither attached nor entered into a served jail.
+	 */
+	PWDDESC_XLOCK(pd);
+	KASSERT(pd->pd_dqres != NULL && pd->pd_dqres->dr_binding == b,
+	    ("dqres_fork_follow_settle: process %d is attached to another "
+	    "binding than its follow's", p2->p_pid));
+	PWDDESC_XUNLOCK(pd);
+#endif
 	dqres_follow_release(b);
 }
 

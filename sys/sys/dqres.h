@@ -418,11 +418,11 @@ struct dqres_ops {
 	struct ucred *(*dro_binding_cred)(struct dqres_binding *);
 	struct file *(*dro_binding_file)(struct dqres_binding *);
 	/*
-	 * Is the controller confined now (its owner entered a jail or
-	 * chrooted after it opened the queue), or the queue closing?  Takes
-	 * the queue's mutex, then the owner's PWDDESC_XLOCK, never nested.
+	 * Is the controller jailed now: its owner entered a jail other than
+	 * prison0 after it opened the queue on the host (a chroot is not a
+	 * jail)?  Lock-free.
 	 */
-	bool	(*dro_binding_confined)(struct dqres_binding *);
+	bool	(*dro_binding_jailed)(struct dqres_binding *);
 	int	(*dro_follow_attach)(struct dqres_binding *, struct thread *);
 	int	(*dro_follow_post)(struct dqres_binding *, struct thread *,
 		    struct dq_follow_record *, struct vnode *,
@@ -823,10 +823,11 @@ int	dqres_follow_set(struct thread *td, struct proc *p,
 /*
  * Checks 1-4 of the commit (design 3.2, 6.3), for td's own process in exec
  * with a pending follow on b: the queue closing (EACCES), the process owns
- * a queue (EPERM), a confined (jailed or chrooted) controller or
- * p_canlaunchattach() against the queue's credential (EPERM), a record
- * already present or the queue's file in the table (EACCES).  No lock held.
- * The exec decision phase runs it before it posts, and the commit again.
+ * a queue (EPERM), a jailed controller or p_canlaunchattach() against the
+ * queue's credential (EPERM), a record already present or the queue's file
+ * in the table (EACCES); a queue found closing when a later check refuses
+ * is EACCES too.  No lock held.  The exec decision phase runs it before it
+ * posts, and the commit again.
  */
 int	dqres_follow_precheck(struct thread *td, struct dqres_binding *b);
 /*
