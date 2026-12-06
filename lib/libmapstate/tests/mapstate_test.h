@@ -77,7 +77,8 @@ mt_schema(uint32_t flags)
 #define	MT_RC(want, expr) do {						\
 	int mt_rc_ = (expr);						\
 	ATF_REQUIRE_MSG(mt_rc_ == (want), "%s: %d (%s), want %d %s",	\
-	    #expr, mt_rc_, mt_rc_ > 0 ? strerror(mt_rc_) : "",		\
+	    #expr, mt_rc_, mt_rc_ == MAPSTATE_REBUILD ? "MAPSTATE_REBUILD" :	\
+	    mt_rc_ > 0 ? strerror(mt_rc_) : "",				\
 	    (int)(want), mapstate_errdetail());				\
 } while (0)
 

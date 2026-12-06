@@ -353,7 +353,8 @@ or
 .Cm always ;
 the library cannot read the property through a directory descriptor, and
 without this flag refuses a durable store on ZFS
-.Pq see Sx DURABILITY .
+.Pq see Sx DURABILITY ;
+a read-only open needs no statement.
 .El
 .Pp
 It returns 0, or
@@ -441,11 +442,22 @@ then maps the store.
 A rebuild keeps the damaged store as
 .Pa name.corrupt
 (the newest one only).
-An open that is refused
-.Pq Er EFTYPE , EINTEGRITY , EBUSY
-puts the epoch file back as the previous run left it, so refusals never
-add up to a rebuild; any other failure counts as a start, as a crash
-does.
+An open that is refused puts the epoch file back as the previous run left
+it, so refusals never add up to a rebuild.
+The refusals are: a
+.Dv MAPSTATE_S_PRIMARY
+or read-only store that is incompatible
+.Pq Er EFTYPE
+or would need a rebuild
+.Pq Er EINTEGRITY ,
+a
+.Dv MAPSTATE_S_PRIMARY
+store with a frozen image that does not match its digest
+.Pq Er EINTEGRITY ,
+and a previous instance that is still exiting
+.Pq Er EBUSY .
+Any other failure counts as a start, as a crash does, whatever its error
+number.
 A clean open writes nothing to the store until the consumer's first
 commit.
 .Pp
@@ -631,6 +643,7 @@ It refuses a durable store on ZFS with
 unless the caller passes
 .Dv MAPSTATE_O_SYNC_CHECKED ,
 stating that it checked it.
+A read-only open commits nothing, so it is not refused.
 .It Durable on UFS
 every commit that returned survives a crash of the service and a panic.
 It survives a power loss only with the drive's write cache off, or with a
@@ -779,7 +792,7 @@ names it.
 .It Bq Er EOPNOTSUPP
 A primary store on a file system other than ZFS, without
 .Dv MAPSTATE_O_WEAK_DURABILITY ;
-or a durable store on ZFS without
+or a durable store on ZFS opened for writing without
 .Dv MAPSTATE_O_SYNC_CHECKED .
 .It Bq Er ERANGE
 The caller's buffer or pointer array is too small; the length or count

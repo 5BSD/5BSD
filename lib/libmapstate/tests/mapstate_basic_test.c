@@ -1038,6 +1038,9 @@ ATF_TC_BODY(durable_on_zfs_needs_sync_checked, tc)
 	MT_OK(mapstate_open(dfd, &s, MAPSTATE_O_CREATE |
 	    MAPSTATE_O_SYNC_CHECKED, &ms));
 	MT_OK(mapstate_close(ms));
+	/* A read-only open commits nothing: no statement (review 2 N2). */
+	MT_OK(mapstate_open(dfd, &s, MAPSTATE_O_RDONLY, &ms));
+	MT_OK(mapstate_close(ms));
 	/* A lazy store needs no statement. */
 	s = mt_schema(0);
 	MT_OK(mapstate_open(dfd, &s, 0, &ms));
@@ -1435,8 +1438,15 @@ ATF_TC_BODY(kernel_core_excludes_the_store, tc)
 	ATF_REQUIRE(waitpid(child, &status, 0) == child);
 	ATF_REQUIRE_MSG(WIFSIGNALED(status) && WCOREDUMP(status),
 	    "child status %#x: no core", status);
-	/* kern.corefile, for %N (the command name), %P, %U and %%. */
-	for (c = pattern, o = 0; *c != '\0' && o < sizeof(path) - 32; c++) {
+	/*
+	 * kern.corefile, for %N (the command name), %P, %U and %%.  A
+	 * strlcpy() or snprintf() result is the length it wanted, so o is
+	 * checked after every step: an expansion that does not fit fails.
+	 */
+	for (c = pattern, o = 0; *c != '\0'; c++) {
+		if (o >= sizeof(path) - 1)
+			atf_tc_fail("kern.corefile \"%s\" expands past %zu "
+			    "bytes", pattern, sizeof(path) - 1);
 		if (*c != '%') {
 			path[o++] = *c;
 			continue;
@@ -1461,6 +1471,9 @@ ATF_TC_BODY(kernel_core_excludes_the_store, tc)
 			    pattern, *c);
 		}
 	}
+	if (o >= sizeof(path))
+		atf_tc_fail("kern.corefile \"%s\" expands past %zu bytes",
+		    pattern, sizeof(path) - 1);
 	path[o] = '\0';
 	snprintf(m1, sizeof(m1), "%s-%s-%d", "STORE", "ONLY", 4711);
 	snprintf(m2, sizeof(m2), "%s-%s-%d", "COPIED", "OUT", 4712);
