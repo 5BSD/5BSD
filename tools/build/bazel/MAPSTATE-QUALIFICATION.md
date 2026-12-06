@@ -50,14 +50,14 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   and `libmd-stage-tools.py` from `/usr/obj/usr/src/amd64.amd64` (L0's SDK
   no longer matched `/usr/src`).  The static execution tools are L0's
   (`sdk-tools.json`).
-- `native-r4/receipt.json` (passed, at 8517274d694; `native-r3` at
-  162cec6e04d before it): the format-5 build of
+- `native-r5/receipt.json` (passed, at 85286392c1f; `native-r3` and
+  `native-r4` at earlier commits): the format-5 build of
   `//lib/liblmdb:lmdb`, `:static_archive`, `//lib/libmapstate:cdb_objects`,
   `:mapstate`, `:static_archive` and
   `//lib/libmapstate/tests:cdb_test_objects`, regular and PIC.
 - `parity-r1/`: compile flags and archive symbols against the Make build
-  of the same commit (8517274d694, objdir `/usr/obj/5BSD-l1a-obj`; the
-  library is unchanged at the branch tip); `parity.py` and `aquery.sh` beside
+  of the same commit (85286392c1f, objdir `/usr/obj/5BSD-l1a-obj`);
+  `parity.py` and `aquery.sh` beside
   it reproduce them.
 - `native-r2/FAILED.json`: the selection of the shared object, the
   installation archives and both packages stops in configured-target
@@ -89,8 +89,9 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
     puts copts after its defaults).
 - **Archive symbols** (`parity-r1/*-globals.txt`): Make's `libmapstate.a`,
   Bazel's `:static_archive`, and Bazel's PIC objects define the same 79
-  global symbols, and the archives hold the same nine members in the same
-  order (`*-archive-members.txt`).
+  global symbols (the 37 public `mapstate_*` functions and the internal
+  ones, all prefixed `_mapstate_` since review 1 L10), and the archives
+  hold the same nine members in the same order (`*-archive-members.txt`).
 - **Make's shared object** (`parity-r1/make-so-exports.txt`,
   `make-so-dynamic.txt`): SONAME `libmapstate.so.1`; NEEDED
   libprivatelmdb.so.1, libmd.so.7, libthr.so.3, libc.so.7; exactly the 37
