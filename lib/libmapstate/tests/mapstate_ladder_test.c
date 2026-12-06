@@ -54,25 +54,22 @@ static ssize_t (*real_write)(int, const void *, size_t);
 static ssize_t (*real_writev)(int, const struct iovec *, int);
 static int (*real_ftruncate)(int, off_t);
 static void *(*real_mmap)(void *, size_t, int, int, int, off_t);
-static int (*real_txn_begin)(MDB_env *, MDB_txn *, unsigned int, MDB_txn **);
-static int (*real_verify_fd)(mdb_filehandle_t, unsigned int, unsigned int,
-    MDB_verify_report *);
-static int (*real_env_openat)(MDB_env *, int, unsigned int, mdb_mode_t);
+static int (*real_mdb_txn_begin)(MDB_env *, MDB_txn *, unsigned int,
+    MDB_txn **);
+static int (*real_mdb_env_verify_fd)(mdb_filehandle_t, unsigned int,
+    unsigned int, MDB_verify_report *);
+static int (*real_mdb_env_openat)(MDB_env *, int, unsigned int,
+    mdb_mode_t);
 
-static void __attribute__((constructor))
-shim_init(void)
-{
-
-	real_pwrite = dlsym(RTLD_NEXT, "pwrite");
-	real_pwritev = dlsym(RTLD_NEXT, "pwritev");
-	real_write = dlsym(RTLD_NEXT, "write");
-	real_writev = dlsym(RTLD_NEXT, "writev");
-	real_ftruncate = dlsym(RTLD_NEXT, "ftruncate");
-	real_mmap = dlsym(RTLD_NEXT, "mmap");
-	real_txn_begin = dlsym(RTLD_NEXT, "mdb_txn_begin");
-	real_verify_fd = dlsym(RTLD_NEXT, "mdb_env_verify_fd");
-	real_env_openat = dlsym(RTLD_NEXT, "mdb_env_openat");
-}
+/*
+ * The real functions, found on first use: a library may call one before
+ * this program's constructors run.  dlsym(3) allocates with rtld's own
+ * allocator, so resolving inside mmap() does not recurse.
+ */
+#define	REAL(fn) do {							\
+	if (real_##fn == NULL)						\
+		real_##fn = dlsym(RTLD_NEXT, #fn);			\
+} while (0)
 
 static bool
 guarded(int fd)
@@ -99,6 +96,7 @@ pwrite(int fd, const void *buf, size_t n, off_t off)
 
 	if (guarded(fd))
 		violation("pwrite of data.mdb");
+	REAL(pwrite);
 	return (real_pwrite(fd, buf, n, off));
 }
 
@@ -108,6 +106,7 @@ pwritev(int fd, const struct iovec *iov, int cnt, off_t off)
 
 	if (guarded(fd))
 		violation("pwritev of data.mdb");
+	REAL(pwritev);
 	return (real_pwritev(fd, iov, cnt, off));
 }
 
@@ -117,6 +116,7 @@ write(int fd, const void *buf, size_t n)
 
 	if (guarded(fd))
 		violation("write of data.mdb");
+	REAL(write);
 	return (real_write(fd, buf, n));
 }
 
@@ -126,6 +126,7 @@ writev(int fd, const struct iovec *iov, int cnt)
 
 	if (guarded(fd))
 		violation("writev of data.mdb");
+	REAL(writev);
 	return (real_writev(fd, iov, cnt));
 }
 
@@ -135,6 +136,7 @@ ftruncate(int fd, off_t len)
 
 	if (guarded(fd))
 		violation("ftruncate of data.mdb");
+	REAL(ftruncate);
 	return (real_ftruncate(fd, len));
 }
 
@@ -144,6 +146,7 @@ mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off)
 
 	if (fd >= 0 && !shim.openat_done && guarded(fd))
 		violation("mmap of data.mdb before mdb_env_openat");
+	REAL(mmap);
 	return (real_mmap(addr, len, prot, flags, fd, off));
 }
 
@@ -156,7 +159,8 @@ mdb_txn_begin(MDB_env *env, MDB_txn *parent, unsigned int flags,
 	if ((flags & MDB_RDONLY) == 0 && shim.armed &&
 	    mdb_env_get_fd(env, &fd) == 0 && guarded(fd))
 		violation("LMDB write transaction before the verify");
-	return (real_txn_begin(env, parent, flags, txn));
+	REAL(mdb_txn_begin);
+	return (real_mdb_txn_begin(env, parent, flags, txn));
 }
 
 int
@@ -166,7 +170,8 @@ mdb_env_verify_fd(mdb_filehandle_t fd, unsigned int psize,
 	int rc;
 
 	shim.verify_calls++;
-	rc = real_verify_fd(fd, psize, flags, rep);
+	REAL(mdb_env_verify_fd);
+	rc = real_mdb_env_verify_fd(fd, psize, flags, rep);
 	if (rc == 0) {
 		shim.verify_ok++;
 		shim.armed = false;
@@ -179,7 +184,8 @@ mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode)
 {
 
 	shim.openat_done = true;
-	return (real_env_openat(env, dirfd, flags, mode));
+	REAL(mdb_env_openat);
+	return (real_mdb_env_openat(env, dirfd, flags, mode));
 }
 
 /* Open under the shim; require no violation. */
