@@ -656,43 +656,62 @@ ATF_TC_BODY(frozen_digest_mismatch_primary_fails, tc)
 /*
  * 6.4 step 1: one instance at a time.  A second process's open sleeps on
  * the epoch file's flock(2) until the first instance's last close.
+ *
+ * The order is shown by what the second open finds: had it run while the
+ * first instance was open, the epoch file would have shown that run as
+ * not closed (an unclean start, and a verify); after the close it finds a
+ * clean store.  The first instance announces its close on a pipe before
+ * closing, and keeps committing after the second process says it is
+ * about to open, so that an open which did not wait would overlap it.
  */
 ATF_TC_WITHOUT_HEAD(second_instance_waits);
 ATF_TC_BODY(second_instance_waits, tc)
 {
+	struct mapstate_txn *tx;
 	struct mapstate *ms;
 	struct kevent ev;
-	int go[2], closing[2], pd, kq, dfd, status;
+	int go[2], ready[2], closing[2], pd, kq, dfd, status, i;
 	char c;
 	pid_t pid;
 
 	ladder_schema = mt_schema(0);
-	ATF_REQUIRE(pipe(go) == 0 && pipe(closing) == 0);
+	ATF_REQUIRE(pipe(go) == 0 && pipe(ready) == 0 && pipe(closing) == 0);
 	/* Forked before this process opens the store: it inherits nothing. */
 	pid = pdfork(&pd, 0);
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
+		struct mapstate_stats st;
 		struct mapstate *cms;
 
 		if (read(go[0], &c, 1) != 1)
 			_exit(2);
 		dfd = open(".", O_RDONLY | O_DIRECTORY);
+		if (write(ready[1], "r", 1) != 1)
+			_exit(2);
 		MT_CHILD_OK(mapstate_open(dfd, &ladder_schema, 0, &cms));
 		/* The first instance had announced its close already. */
 		if (fcntl(closing[0], F_SETFL, O_NONBLOCK) != 0 ||
 		    read(closing[0], &c, 1) != 1)
 			_exit(3);
-		mt_expect(cms, T_KV, "k", "first");
+		/* And it had closed: a clean store, no verify. */
+		MT_CHILD_OK(mapstate_stats(cms, &st));
+		if (st.st_unclean_starts != 0)
+			_exit(4);
+		mt_expect(cms, T_KV, "k", "last");
 		MT_CHILD_OK(mapstate_close(cms));
 		_exit(0);
 	}
 	ms = mt_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
 	mt_put(ms, T_KV, "k", "first");
 	ATF_REQUIRE(write(go[1], "g", 1) == 1);
-	/*
-	 * The child is now on its way into the flock(2) wait.  Whether it got
-	 * there before the close below or not, its open must return after it.
-	 */
+	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
+	/* The child is on its way into mapstate_open(): keep working. */
+	for (i = 0; i < 200; i++) {
+		MT_OK(mapstate_txn_begin(ms, &tx));
+		MT_OK(mapstate_put(tx, T_KV, "k", 1, i < 199 ? "more" : "last",
+		    4));
+		MT_OK(mapstate_txn_commit(tx));
+	}
 	ATF_REQUIRE(write(closing[1], "c", 1) == 1);
 	MT_OK(mapstate_close(ms));
 	kq = kqueue();
