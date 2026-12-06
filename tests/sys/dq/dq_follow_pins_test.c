@@ -2600,7 +2600,7 @@ ATF_TC_BODY(p17_holds_reserved_for_held_only, tc)
 	struct fs_target u;
 	struct fs_broker b;
 	struct fs_guard g;
-	uint64_t r0, r1, r2;
+	uint64_t r0, r1;
 	int h0, h1, h2;
 	char c;
 
@@ -2639,8 +2639,6 @@ ATF_TC_BODY(p17_holds_reserved_for_held_only, tc)
 	h2 = fs_sysctl_int(EG_HOLDS);
 	ATF_CHECK_EQ_MSG(h1, h2, "holds %d with the attached exec held too "
 	    "(was %d)", h2, h1);
-	r2 = fs_sysctl_u64(EG_RESERVED);
-	(void)r2;	/* exact in admit_reserve_guard (progenyof) */
 	ATF_REQUIRE_EQ(1, write(b.rel, "r", 1));
 	fb_finish(&b);
 	ATF_CHECK_MSG(!fg_saw(&g, b.a, NULL), "the attached exec was posted");

@@ -1115,8 +1115,9 @@ bool	dq_faultinj_fullpath_fail(void);
  *                          section (point 1);
  *   DQ_FI_OWNER_PWD        dq_queue_owner_pwd between its reference to the
  *                          owner's pwddesc and PWDDESC_XLOCK (point 1);
- *   DQ_FI_EXEC_HOLD        an attached process's exec at exec_hold(),
- *                          before anything there (point 1).
+ *   DQ_FI_EXEC_HOLD        an attached process's exec at exec_hold():
+ *                          point 1 before anything there, point 2 just
+ *                          before the phases are read.
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0

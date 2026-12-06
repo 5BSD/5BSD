@@ -2019,6 +2019,72 @@ x9b_one(const atf_tc_t *tc, int kind)
 	(void)tc;
 }
 
+/*
+ * X-9c (review 2 R2-M1): the queue dies after the exec's binding check at
+ * the hold point and before the phases are read (debug.dq.exec_hold_pause
+ * point 2).  Alone, it turns the phase off; beside another flagged queue,
+ * the phase stays on and only its bit is gone.  Either way the exec must
+ * fail EIO, not run undecided.
+ */
+static void
+x9c_one(int kind, bool other)
+{
+	struct kid_arg a;
+	struct kid k;
+	struct sv s, o;
+	char text[32];
+
+	ATF_REQUIRE_EQ_MSG(0u, sysctl_uint(EG_PHASES) & PH_BROKER,
+	    "another queue decides execs");
+	if (other)
+		sv_init(&o, true);
+	sv_init(&s, true);
+	kid_arg_init(&a);
+	kid_arg_step(&a, kind, "./image");
+	kid_start(&k, kid_pre, kid_body, &a);
+	kid_attach(s.q, &k);
+	dqt_hook_arm(K_EXEC_HOLD, 2);
+	kid_go(&k);
+	ATF_REQUIRE_MSG(dqt_hook_wait(K_EXEC_HOLD, 1, DQT_WAIT_MS),
+	    "the exec did not reach the phase reads");
+	sv_fini(&s);
+	ATF_CHECK_EQ(other ? PH_BROKER : 0u, sysctl_uint(EG_PHASES) &
+	    PH_BROKER);
+	dqt_hook_release(K_EXEC_HOLD);
+	check_exit(kid_finish(&k, text, sizeof(text)), 0, "the kid");
+	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "%s, queue dead after the "
+	    "binding check (%s): \"%s\" (\"m\": it ran undecided)",
+	    kind == KS_FEXEC ? "fexecve" : "path exec", other ?
+	    "another queue keeps the phase on" : "the phase goes off", text);
+	if (other)
+		sv_fini(&o);
+}
+
+ATF_TC_WITH_CLEANUP(x9c_death_after_binding_check);
+ATF_TC_HEAD(x9c_death_after_binding_check, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-9c (review 2 R2-M1): an attached "
+	    "exec whose deciding queue dies between the hold point's "
+	    "binding check and the phase reads (debug.dq.exec_hold_pause "
+	    "point 2) fails EIO, whether the phase goes off (fexecve, path "
+	    "exec) or stays on for another queue (fexecve)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x9c_death_after_binding_check, tc)
+{
+
+	dqt_require_fault_knob(K_EXEC_HOLD);
+	image(tc, "image");
+	x9c_one(KS_FEXEC, false);
+	x9c_one(KS_EXEC, false);
+	x9c_one(KS_FEXEC, true);
+}
+ATF_TC_CLEANUP(x9c_death_after_binding_check, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
 ATF_TC_WITH_CLEANUP(x9b_death_before_hold_point);
 ATF_TC_HEAD(x9b_death_before_hold_point, tc)
 {
@@ -2904,6 +2970,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x8_full_queue_and_uid_cap);
 	ATF_TP_ADD_TC(tp, x9_dead_queue);
 	ATF_TP_ADD_TC(tp, x9b_death_before_hold_point);
+	ATF_TP_ADD_TC(tp, x9c_death_after_binding_check);
 	ATF_TP_ADD_TC(tp, x9f_fexecve_dead_binding_flag_off);
 	ATF_TP_ADD_TC(tp, x10_x14_two_phases);
 	ATF_TP_ADD_TC(tp, x12_jail_entrant);

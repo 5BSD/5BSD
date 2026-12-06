@@ -788,10 +788,10 @@ DQ_FAULTINJ_HOLD_SYSCTLS(exec_hold_pause, DQ_FI_EXEC_HOLD,
 
 /* kern_execpolicy.c's exec_hold(), for an attached exec only. */
 void
-dq_faultinj_exec_hold_pause(void)
+dq_faultinj_exec_hold_pause(u_int point)
 {
 
-	dq_faultinj_pause_at(DQ_FI_EXEC_HOLD, 1);
+	dq_faultinj_pause_at(DQ_FI_EXEC_HOLD, point);
 }
 
 /*

@@ -968,9 +968,9 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 	bool keep;
 
 #if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
-	/* debug.dq.exec_hold_pause: an attached exec reaches its hold point. */
+	/* debug.dq.exec_hold_pause 1: an attached exec at its hold point. */
 	if (imgp->dq_attached)
-		dq_faultinj_exec_hold_pause();
+		dq_faultinj_exec_hold_pause(1);
 #endif
 	imgp->imgp_flags |= IMGP_EXEC_HELD_DECIDED;
 	/*
@@ -986,6 +986,11 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 	if (__predict_false(imgp->dq_attached) &&
 	    (error = dqres_exec_dead(curthread)) != 0)
 		return (error);
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	/* debug.dq.exec_hold_pause 2: before the phases are read. */
+	if (imgp->dq_attached)
+		dq_faultinj_exec_hold_pause(2);
+#endif
 	if (__predict_true(!exec_hold_active()))
 		return (0);
 	error = 0;
