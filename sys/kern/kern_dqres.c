@@ -524,14 +524,14 @@ dqres_follow_precheck(struct thread *td __unused,
 }
 
 /*
- * 6.4 (Q11b): fexecve(2) on a dead binding.  An attached process whose
+ * 6.4 (Q11b), X-D5: an exec on a dead binding.  An attached process whose
  * supervisor is gone gets EIO, as its path exec's lookup does; a launched
  * process (pending its follow commit) EACCES, as its commit would; both
  * whatever DQ_QF_EXECDECIDE says.  The caller is in its exec, so its
  * record and its follow do not change.
  */
 int
-dqres_fexec_dead(struct thread *td)
+dqres_exec_dead(struct thread *td)
 {
 	struct dqres_binding *b;
 	struct dqres *dr;

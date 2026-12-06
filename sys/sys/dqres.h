@@ -761,13 +761,15 @@ bool	dqres_privchange_refused(struct proc *p);
  * follow binding b, before its exec is posted: 0, or the commit's errno
  * (EACCES: the queue is closing; EPERM: td owns a queue, the queue's
  * credential may not take it, or the attach preconditions fail).
- * dqres_fexec_dead (6.4): an fexecve(2) of a process that is attached
+ * dqres_exec_dead (6.4, X-D5): the exec of a process that is attached
  * (EIO) or launched (EACCES) to a binding whose queue is closing, else 0;
- * called by do_execve's descriptor branch for a process in exec.
+ * called for a process in exec by do_execve's descriptor branch (so that
+ * fexecve's errno comes before the image checks') and at the hold point
+ * (exec_hold()), whatever the exec hold's phases.
  */
 struct dqres_binding *dqres_follow_binding(struct proc *p);
 int	dqres_follow_precheck(struct thread *td, struct dqres_binding *b);
-int	dqres_fexec_dead(struct thread *td);
+int	dqres_exec_dead(struct thread *td);
 
 /*
  * Served jails (dq-jail-scope-and-capmode.md Part A): the jail record is

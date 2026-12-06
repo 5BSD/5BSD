@@ -691,7 +691,7 @@ interpret:
 		 * fexecve's own errors (dq-supervision-follows-
 		 * responsibility.md 6.4).
 		 */
-		if (dq_attached && (error = dqres_fexec_dead(td)) != 0) {
+		if (dq_attached && (error = dqres_exec_dead(td)) != 0) {
 			vrele(newtextvp);
 			goto exec_fail;
 		}

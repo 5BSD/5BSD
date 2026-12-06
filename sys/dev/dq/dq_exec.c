@@ -1833,7 +1833,10 @@ static const struct exec_hold_ops dq_exec_hold_ops = {
 	X(DEAD, 5, dead,						\
 	    "Exec decisions ended by their queue's death (EIO)")	\
 	X(REFUSED_PREPOST, 6, refused_prepost,				\
-	    "Launched execs refused before the post (EACCES, EPERM)")
+	    "Launched execs refused before the post (EACCES, EPERM)")	\
+	X(CAPPED, 7, capped, "Execs refused at the hold caps (EACCES)")	\
+	X(REPLY_REFUSED, 8, reply_refused,				\
+	    "Supervisor answers refused at the reply (EINVAL)")
 
 #define	DQ_XD_X_ENUM(n, v, s, d)	DQXD_##n,
 enum dq_xd_reason_idx { DQ_XD_REASONS(DQ_XD_X_ENUM) DQXD_N };
@@ -1991,8 +1994,12 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 		}
 	}
 	error = exec_hold_take(imgp);
-	if (error != 0)
-		return (error);		/* EACCES at the caps; a signal */
+	if (error != 0) {
+		/* EACCES at the caps; EINTR, ERESTART for a signal. */
+		dq_xd_decision(p->p_pid, 0, error == EACCES ? DQXD_CAPPED :
+		    DQXD_N, error);
+		return (error);
+	}
 	if (dq_queue_owner_pwd(q, &opwd) != 0) {
 		error = follow ? EACCES : EIO;
 		dq_xd_decision(p->p_pid, 0, DQXD_DEAD, error);
@@ -2314,6 +2321,8 @@ dq_exec_reply_pre(struct dq_queue *q, const struct dq_reply *r,
 	if (error != 0) {
 		if (!supervised)
 			dq_exec_count(DQX_REPLY_REFUSED);
+		else
+			counter_u64_add(dq_xd_counters[DQXD_REPLY_REFUSED], 1);
 		SDT_PROBE2(execguard, , , reply__refuse, r->dr_id, error);
 		dq_exec_reply_done(xc, td);
 	}

@@ -973,6 +973,19 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 		dq_faultinj_exec_hold_pause();
 #endif
 	imgp->imgp_flags |= IMGP_EXEC_HELD_DECIDED;
+	/*
+	 * A supervised process whose supervisor died after its binding was
+	 * last checked (its EXEC lookup's answer, fexecve's descriptor
+	 * branch) fails closed here, before the phases are looked at: the
+	 * dying queue cleared DQ_QF_EXECDECIDE and may have been the last
+	 * to keep the supervisor's phase active (X-D5, 6.4).  An exec past
+	 * this point is decided (or fails at the post) or, with the flag
+	 * off, runs as one in flight at the death.  One predicted branch for
+	 * an unattached exec.
+	 */
+	if (__predict_false(imgp->dq_attached) &&
+	    (error = dqres_exec_dead(curthread)) != 0)
+		return (error);
 	if (__predict_true(!exec_hold_active()))
 		return (0);
 	error = 0;
