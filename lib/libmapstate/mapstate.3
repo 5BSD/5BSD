@@ -420,6 +420,8 @@ then maps the store.
 A rebuild keeps the damaged store as
 .Pa name.corrupt
 (the newest one only).
+An open that is refused or fails puts the epoch file back as the
+previous run left it, so refusals never add up to a rebuild.
 A clean open writes nothing to the store until the consumer's first
 commit.
 .Pp
