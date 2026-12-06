@@ -626,6 +626,43 @@ ATF_TC_BODY(openat_writes_nothing, tc)
 	atomic_store(&watch_on, false);
 }
 
+/*
+ * L0-5: the first commit after an MDB_PREVSNAPSHOT open is the newest
+ * snapshot, for readers and for the next writer.  Upstream left
+ * mti_txnid at the older meta (mdb_env_share_locks() picked it while
+ * PREVSNAPSHOT was still set): a reader saw the abandoned older snapshot,
+ * and the next commit began from it under the same txnid, overwriting the
+ * first commit's meta, so that commit was lost.
+ */
+ATF_TC_WITHOUT_HEAD(prevsnapshot_first_commit_kept);
+ATF_TC_BODY(prevsnapshot_first_commit_kept, tc)
+{
+	MDB_env *env;
+	char buf[16];
+
+	lt_mkdir(LT_ENVDIR);
+	env = lt_open(LT_ENVDIR, 0, 0, 0, 0);
+	lt_put(env, "a", "1");
+	lt_put(env, "b", "2");		/* the snapshot given up */
+	mdb_env_close(env);
+	env = lt_open(LT_ENVDIR, MDB_PREVSNAPSHOT, 0, 0, 0);
+	LT_RC(MDB_NOTFOUND, lt_get(env, "b", buf, sizeof(buf)));
+	lt_put(env, "c", "3");		/* the first commit */
+	/* A reader now sees it. */
+	LT_OK(lt_get(env, "c", buf, sizeof(buf)));
+	ATF_CHECK_STREQ(buf, "3");
+	lt_put(env, "d", "4");		/* the next commit keeps it */
+	LT_OK(lt_get(env, "c", buf, sizeof(buf)));
+	mdb_env_close(env);
+	env = lt_open(LT_ENVDIR, 0, 0, 0, 0);
+	LT_OK(lt_get(env, "c", buf, sizeof(buf)));
+	ATF_CHECK_STREQ(buf, "3");
+	LT_OK(lt_get(env, "d", buf, sizeof(buf)));
+	ATF_CHECK_STREQ(buf, "4");
+	LT_RC(MDB_NOTFOUND, lt_get(env, "b", buf, sizeof(buf)));
+	mdb_env_close(env);
+}
+
 /* mdb_env_openat() refuses MDB_NOSUBDIR and bad descriptors, and does not
  * keep the directory descriptor. */
 ATF_TC_WITHOUT_HEAD(openat_args);
@@ -1082,6 +1119,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, openfd_refusal_consumes);
 	ATF_TP_ADD_TC(tp, openfd_failure_after_takeover);
 	ATF_TP_ADD_TC(tp, openfd_meta_sync_failure_restores);
+	ATF_TP_ADD_TC(tp, prevsnapshot_first_commit_kept);
 
 	return (atf_no_error());
 }

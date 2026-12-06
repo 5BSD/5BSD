@@ -90,7 +90,17 @@ L0-4	mdb_txn_renew0(): after a read transaction copies its meta page,
 	ran took the newer snapshot under the older ID, or a torn mm_dbs
 	(lib/liblmdb/tests lmdb_open_test:renew_recheck_under_preemption).
 
-All four are to be offered upstream.  At an upgrade, re-apply them on
+L0-5	_mdb_txn_commit(): the first commit after an MDB_PREVSNAPSHOT open
+	leaves PREVSNAPSHOT before mdb_env_share_locks().  That function
+	sets mti_txnid from mdb_env_pick_meta(), which under PREVSNAPSHOT
+	picks the older meta, the snapshot this commit replaced: readers
+	then saw that snapshot, and the next writer began from it under the
+	commit's own txnid and overwrote its meta, so the commit was lost.
+	Found by libmapstate's open ladder (lib/libmapstate/tests
+	mapstate_ladder_test:prev_snapshot_after_damaged_latest); pinned by
+	lib/liblmdb/tests lmdb_open_test:prevsnapshot_first_commit_kept.
+
+All five are to be offered upstream.  At an upgrade, re-apply them on
 the new release, review the verifier against any change to the page,
 node, meta or freelist formats (MDB_DATA_VERSION), and run
 lib/liblmdb/tests.

@@ -1,0 +1,260 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Kory Heard
+ */
+
+/*
+ * Helpers shared by the libmapstate tests.  Every case runs in its own ATF
+ * work directory; stores are made in it, through a directory descriptor.
+ * The tests run in guests only (tools/build/fuchsia/vm-provider.sh).
+ */
+
+#ifndef _MAPSTATE_TEST_H_
+#define	_MAPSTATE_TEST_H_
+
+#include <sys/types.h>
+#include <sys/endian.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+
+#include <atf-c.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "lmdb.h"
+#include "mapstate.h"
+
+#define	MT_NAME		"st"
+#define	MT_DATA		MT_NAME "/data.mdb"
+#define	MT_EPOCH	MT_NAME ".epoch"
+
+/* Table ids of mt_tables[], in order. */
+enum { T_KV, T_CRC, T_EVICT, T_MULTI, T_TEXT, T_U64, T_FROZEN, T_NTABLES };
+
+static const struct mapstate_table mt_tables[] = {
+	{ "kv", MAPSTATE_LIVE, 0, 1, 64, 0, 512, 1000, 0, 0 },
+	{ "crc", MAPSTATE_LIVE, MAPSTATE_T_CRC, 1, 64, 0, 256, 1000, 0, 0 },
+	{ "evict", MAPSTATE_LIVE, MAPSTATE_T_EVICT | MAPSTATE_T_CRC, 1, 32,
+	    0, 64, 4, 0, 0 },
+	{ "multi", MAPSTATE_LIVE, MAPSTATE_T_MULTI, 1, 32, 8, 8, 16, 0, 0 },
+	{ "text", MAPSTATE_LIVE, MAPSTATE_T_TEXTKEY | MAPSTATE_T_CRC, 1, 4096,
+	    0, 64, 100, 0, 0 },
+	{ "u64", MAPSTATE_LIVE, MAPSTATE_T_ORDER_U64, 8, 8, 0, 16, 100, 0, 0 },
+	{ "frozen", MAPSTATE_FROZEN, 0, 1, 256, 0, 256, 1000, 1 << 20, 0 },
+};
+
+static inline struct mapstate_schema
+mt_schema(uint32_t flags)
+{
+	struct mapstate_schema s;
+
+	memset(&s, 0, sizeof(s));
+	s.ms_name = MT_NAME;
+	s.ms_flags = flags;
+	s.ms_ntables = T_NTABLES;
+	s.ms_tables = mt_tables;
+	s.ms_readers = 4;
+	s.ms_unclean_max = 2;
+	s.ms_queue_max = 64;
+	s.ms_source_max = 4096;
+	return (s);
+}
+
+#define	MT_OK(expr) do {						\
+	int mt_rc_ = (expr);						\
+	ATF_REQUIRE_MSG(mt_rc_ == 0, "%s: %d (%s) %s", #expr, mt_rc_,	\
+	    strerror(mt_rc_), mapstate_errdetail());			\
+} while (0)
+
+#define	MT_RC(want, expr) do {						\
+	int mt_rc_ = (expr);						\
+	ATF_REQUIRE_MSG(mt_rc_ == (want), "%s: %d (%s), want %d %s",	\
+	    #expr, mt_rc_, mt_rc_ == MAPSTATE_REBUILD ? "MAPSTATE_REBUILD" :	\
+	    mt_rc_ > 0 ? strerror(mt_rc_) : "",				\
+	    (int)(want), mapstate_errdetail());				\
+} while (0)
+
+static inline int
+mt_dirfd(void)
+{
+	int fd;
+
+	fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	ATF_REQUIRE_MSG(fd >= 0, "open .: %s", strerror(errno));
+	return (fd);
+}
+
+/* The working directory is on ZFS. */
+static inline bool
+mt_on_zfs(void)
+{
+	struct statfs sfs;
+
+	ATF_REQUIRE(statfs(".", &sfs) == 0);
+	return (strcmp(sfs.f_fstypename, "zfs") == 0);
+}
+
+/*
+ * A case that checks a ZFS behaviour skips elsewhere with the tier token
+ * vm-provider counts (not a pass): it runs with ROOT_FS=zfs.
+ */
+#define	MT_REQUIRE_ZFS() do {						\
+	if (!mt_on_zfs())						\
+		atf_tc_skip("DEFERRED_ZFS_ROOT_TIER: the working "	\
+		    "directory is not on ZFS");				\
+} while (0)
+
+static inline struct mapstate *
+mt_open(const struct mapstate_schema *s, uint32_t oflags, int want)
+{
+	struct mapstate *ms;
+	int dfd;
+
+	/*
+	 * The guests' ZFS datasets keep the default sync=standard, which a
+	 * consumer states with MAPSTATE_O_SYNC_CHECKED (6.2); the refusal
+	 * without it is pinned by durable_on_zfs_needs_sync_checked.
+	 */
+	if ((s->ms_flags & MAPSTATE_S_DURABLE) != 0)
+		oflags |= MAPSTATE_O_SYNC_CHECKED;
+	dfd = mt_dirfd();
+	MT_RC(want, mapstate_open(dfd, s, oflags, &ms));
+	(void)close(dfd);
+	return (ms);
+}
+
+static inline void
+mt_put(struct mapstate *ms, uint32_t tid, const char *k, const char *v)
+{
+	struct mapstate_txn *tx;
+
+	MT_OK(mapstate_txn_begin(ms, &tx));
+	MT_OK(mapstate_put(tx, tid, k, strlen(k), v, strlen(v)));
+	MT_OK(mapstate_txn_commit(tx));
+}
+
+/* Look a string up in a fresh view: 0 and a copy, or the error. */
+static inline int
+mt_get(struct mapstate *ms, uint32_t tid, const char *k, char *buf,
+    size_t len)
+{
+	struct mapstate_view *v;
+	size_t vlen;
+	int rc;
+
+	MT_OK(mapstate_view_alloc(ms, &v));
+	MT_OK(mapstate_view_begin(v));
+	rc = mapstate_get_copy(v, tid, k, strlen(k), buf, len - 1, &vlen);
+	if (rc == 0)
+		buf[vlen] = '\0';
+	mapstate_view_end(v);
+	mapstate_view_free(v);
+	return (rc);
+}
+
+static inline void
+mt_expect(struct mapstate *ms, uint32_t tid, const char *k, const char *want)
+{
+	char buf[1024];
+	int rc;
+
+	rc = mt_get(ms, tid, k, buf, sizeof(buf));
+	if (want == NULL) {
+		ATF_REQUIRE_MSG(rc == ENOENT, "%s: %d, want ENOENT", k, rc);
+		return;
+	}
+	ATF_REQUIRE_MSG(rc == 0, "%s: %d (%s)", k, rc, strerror(rc));
+	ATF_REQUIRE_MSG(strcmp(buf, want) == 0, "%s: \"%s\", want \"%s\"", k,
+	    buf, want);
+}
+
+/*
+ * The epoch file's layout (mapped-state design 6.5): 64 bytes, the CRC32C
+ * of bytes 0-55 at 56.  The tests rewrite fields to stand for what a
+ * crash or another boot leaves.
+ */
+#define	EPT_OPEN	8
+#define	EPT_CLEAN	16
+#define	EPT_BOOTID	24
+#define	EPT_FSTYPE	40
+#define	EPT_UNCLEAN	48
+#define	EPT_VERIFY	52
+#define	EPT_CRC		56
+#define	EPT_SIZE	64
+
+static inline uint32_t
+mt_crc32c(const uint8_t *p, size_t len)
+{
+	uint32_t c = ~0U;
+	int k;
+
+	while (len-- > 0) {
+		c ^= *p++;
+		for (k = 0; k < 8; k++)
+			c = (c & 1) != 0 ? (c >> 1) ^ 0x82f63b78U : c >> 1;
+	}
+	return (~c);
+}
+
+static inline void
+mt_epoch_read(uint8_t b[EPT_SIZE])
+{
+	int fd;
+
+	fd = open(MT_EPOCH, O_RDONLY);
+	ATF_REQUIRE_MSG(fd >= 0, "open %s: %s", MT_EPOCH, strerror(errno));
+	ATF_REQUIRE(pread(fd, b, EPT_SIZE, 0) == EPT_SIZE);
+	(void)close(fd);
+}
+
+static inline void
+mt_epoch_write(uint8_t b[EPT_SIZE], bool fixcrc)
+{
+	int fd;
+
+	if (fixcrc)
+		le32enc(b + EPT_CRC, mt_crc32c(b, EPT_CRC));
+	fd = open(MT_EPOCH, O_WRONLY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(pwrite(fd, b, EPT_SIZE, 0) == EPT_SIZE);
+	(void)close(fd);
+}
+
+/* Run fn in a child that ends with _exit(2): a crash, as far as the store
+ * can tell (no mapstate_close()). */
+static inline void
+mt_in_child(void (*fn)(void *), void *arg)
+{
+	pid_t pid;
+	int status;
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		fn(arg);
+		_exit(0);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+}
+
+/* In a child: a check that fails exits non-zero. */
+#define	MT_CHILD_OK(expr) do {						\
+	int mt_rc_ = (expr);						\
+	if (mt_rc_ != 0) {						\
+		fprintf(stderr, "%s: %d %s\n", #expr, mt_rc_,		\
+		    mapstate_errdetail());				\
+		_exit(1);						\
+	}								\
+} while (0)
+
+#endif /* !_MAPSTATE_TEST_H_ */

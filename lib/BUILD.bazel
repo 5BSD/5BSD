@@ -79,6 +79,7 @@ _ARCHIVES = [
     "//lib/lib80211:install_archive",
     "//lib/libnghttp2:install_archive",
     "//lib/liblmdb:installation_archives",
+    "//lib/libmapstate:installation_archives",
     "//lib/libnetmap:installation_archives",
     "//lib/libnetworkcmp:installation_archives",
     "//lib/libsysctlcmp:installation_archives",

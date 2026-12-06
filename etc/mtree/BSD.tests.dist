@@ -615,6 +615,8 @@
         ..
         libtracecmp
         ..
+        libmapstate
+        ..
         libmd
         ..
         libmp

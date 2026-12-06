@@ -1,0 +1,746 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Kory Heard
+ */
+
+/*
+ * The open ladder (mapped-state design rev 2.2.1, sections 6.4 and 6.5),
+ * under a shim that enforces its rule (H-A): nothing is written into the
+ * existing data file before a verify of it passes.
+ *
+ * The shim interposes the libc write paths, mmap(2), and the LMDB entry
+ * points libmapstate calls.  While armed (from before mapstate_open()
+ * until a verify returns success, or until the open returns on the clean
+ * path), it records as a violation any write, pwrite, writev, pwritev or
+ * ftruncate of the store's existing data.mdb, any LMDB write transaction
+ * on it, and any mapping of it before mdb_env_openat() (so the ladder
+ * reads only with pread).  A rebuild makes its store in a new file, which
+ * the shim does not guard.
+ *
+ * Crashes are a child process that ends without mapstate_close(); other
+ * boots and file systems are the epoch file's fields rewritten (its CRC
+ * recomputed), as a crash or a reboot would leave them.
+ */
+
+#include <sys/param.h>
+#include <sys/event.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/procdesc.h>
+#include <sys/uio.h>
+
+#include <dlfcn.h>
+#include <limits.h>
+#include <poll.h>
+
+#include "mapstate_test.h"
+
+static struct {
+	bool	armed;
+	bool	guard;
+	bool	openat_done;
+	dev_t	dev;
+	ino_t	ino;
+	int	violations;
+	char	what[256];
+	int	verify_calls;
+	int	verify_ok;
+} shim;
+
+static ssize_t (*real_pwrite)(int, const void *, size_t, off_t);
+static ssize_t (*real_pwritev)(int, const struct iovec *, int, off_t);
+static ssize_t (*real_write)(int, const void *, size_t);
+static ssize_t (*real_writev)(int, const struct iovec *, int);
+static int (*real_ftruncate)(int, off_t);
+static void *(*real_mmap)(void *, size_t, int, int, int, off_t);
+static int (*real_mdb_txn_begin)(MDB_env *, MDB_txn *, unsigned int,
+    MDB_txn **);
+static int (*real_mdb_env_verify_fd)(mdb_filehandle_t, unsigned int,
+    unsigned int, MDB_verify_report *);
+static int (*real_mdb_env_openat)(MDB_env *, int, unsigned int,
+    mdb_mode_t);
+
+/*
+ * The real functions, found on first use: a library may call one before
+ * this program's constructors run.  dlsym(3) allocates with rtld's own
+ * allocator, so resolving inside mmap() does not recurse.
+ */
+#define	REAL(fn) do {							\
+	if (real_##fn == NULL)						\
+		real_##fn = dlsym(RTLD_NEXT, #fn);			\
+} while (0)
+
+static bool
+guarded(int fd)
+{
+	struct stat st;
+
+	if (!shim.armed || !shim.guard || fd < 0)
+		return (false);
+	return (fstat(fd, &st) == 0 && st.st_dev == shim.dev &&
+	    st.st_ino == shim.ino);
+}
+
+static void
+violation(const char *what)
+{
+
+	if (shim.violations++ == 0)
+		strlcpy(shim.what, what, sizeof(shim.what));
+}
+
+ssize_t
+pwrite(int fd, const void *buf, size_t n, off_t off)
+{
+
+	if (guarded(fd))
+		violation("pwrite of data.mdb");
+	REAL(pwrite);
+	return (real_pwrite(fd, buf, n, off));
+}
+
+ssize_t
+pwritev(int fd, const struct iovec *iov, int cnt, off_t off)
+{
+
+	if (guarded(fd))
+		violation("pwritev of data.mdb");
+	REAL(pwritev);
+	return (real_pwritev(fd, iov, cnt, off));
+}
+
+ssize_t
+write(int fd, const void *buf, size_t n)
+{
+
+	if (guarded(fd))
+		violation("write of data.mdb");
+	REAL(write);
+	return (real_write(fd, buf, n));
+}
+
+ssize_t
+writev(int fd, const struct iovec *iov, int cnt)
+{
+
+	if (guarded(fd))
+		violation("writev of data.mdb");
+	REAL(writev);
+	return (real_writev(fd, iov, cnt));
+}
+
+int
+ftruncate(int fd, off_t len)
+{
+
+	if (guarded(fd))
+		violation("ftruncate of data.mdb");
+	REAL(ftruncate);
+	return (real_ftruncate(fd, len));
+}
+
+void *
+mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off)
+{
+
+	if (fd >= 0 && !shim.openat_done && guarded(fd))
+		violation("mmap of data.mdb before mdb_env_openat");
+	REAL(mmap);
+	return (real_mmap(addr, len, prot, flags, fd, off));
+}
+
+int
+mdb_txn_begin(MDB_env *env, MDB_txn *parent, unsigned int flags,
+    MDB_txn **txn)
+{
+	mdb_filehandle_t fd;
+
+	if ((flags & MDB_RDONLY) == 0 && shim.armed &&
+	    mdb_env_get_fd(env, &fd) == 0 && guarded(fd))
+		violation("LMDB write transaction before the verify");
+	REAL(mdb_txn_begin);
+	return (real_mdb_txn_begin(env, parent, flags, txn));
+}
+
+int
+mdb_env_verify_fd(mdb_filehandle_t fd, unsigned int psize,
+    unsigned int flags, MDB_verify_report *rep)
+{
+	int rc;
+
+	shim.verify_calls++;
+	REAL(mdb_env_verify_fd);
+	rc = real_mdb_env_verify_fd(fd, psize, flags, rep);
+	if (rc == 0) {
+		shim.verify_ok++;
+		shim.armed = false;
+	}
+	return (rc);
+}
+
+int
+mdb_env_openat(MDB_env *env, int dirfd, unsigned int flags, mdb_mode_t mode)
+{
+
+	shim.openat_done = true;
+	REAL(mdb_env_openat);
+	return (real_mdb_env_openat(env, dirfd, flags, mode));
+}
+
+/* Open under the shim; require no violation. */
+static struct mapstate *
+ladder_open(const struct mapstate_schema *s, uint32_t oflags, int want)
+{
+	struct mapstate *ms;
+	struct stat st;
+
+	memset(&shim, 0, sizeof(shim));
+	if (stat(MT_DATA, &st) == 0) {
+		shim.guard = true;
+		shim.dev = st.st_dev;
+		shim.ino = st.st_ino;
+	}
+	shim.armed = true;
+	ms = mt_open(s, oflags, want);
+	shim.armed = false;
+	ATF_REQUIRE_MSG(shim.violations == 0, "%d violations, first: %s",
+	    shim.violations, shim.what);
+	return (ms);
+}
+
+static struct mapstate_schema ladder_schema;
+
+/* A crash: open, commit "a" then "b", end without a close. */
+static void
+crash_child(void *arg)
+{
+	const char *tag = arg;
+	struct mapstate *ms;
+	struct mapstate_txn *tx;
+	int dfd, rc;
+
+	dfd = open(".", O_RDONLY | O_DIRECTORY);
+	rc = mapstate_open(dfd, &ladder_schema, MAPSTATE_O_CREATE, &ms);
+	if (rc != 0 && rc != MAPSTATE_REBUILD)
+		_exit(1);
+	MT_CHILD_OK(mapstate_txn_begin(ms, &tx));
+	MT_CHILD_OK(mapstate_put(tx, T_KV, "a", 1, tag, strlen(tag)));
+	MT_CHILD_OK(mapstate_txn_commit(tx));
+	MT_CHILD_OK(mapstate_txn_begin(ms, &tx));
+	MT_CHILD_OK(mapstate_put(tx, T_KV, "b", 1, tag, strlen(tag)));
+	MT_CHILD_OK(mapstate_put(tx, T_KV, tag, strlen(tag), "x", 1));
+	MT_CHILD_OK(mapstate_txn_commit(tx));
+	/* No close: the epoch file says this run was not orderly. */
+}
+
+static void
+crash(const char *tag)
+{
+
+	mt_in_child(crash_child, __DECONST(char *, tag));
+}
+
+static void	file_bytes(const char *, uint8_t **, size_t *);
+
+/* A frozen table whose values carry findable markers. */
+static void
+frozen_free_fill(struct mapstate *ms)
+{
+	struct mapstate_frozen *fz;
+	struct mapstate_txn *tx;
+	char k[16], v[32];
+	int i;
+
+	MT_OK(mapstate_txn_begin(ms, &tx));
+	MT_OK(mapstate_frozen_begin(tx, T_FROZEN, &fz));
+	for (i = 0; i < 100; i++) {
+		snprintf(k, sizeof(k), "f%d", i);
+		snprintf(v, sizeof(v), "FROZEN-RECORD-%04d", i);
+		MT_OK(mapstate_frozen_add(fz, k, strlen(k), v, strlen(v), 0));
+	}
+	MT_OK(mapstate_frozen_commit(fz));
+	MT_OK(mapstate_txn_commit(tx));
+}
+
+/* Flip one byte of a marker in data.mdb, as damage would. */
+static void
+flip_marker(const char *marker)
+{
+	uint8_t *b;
+	size_t len, mlen, off;
+	int fd;
+
+	file_bytes(MT_DATA, &b, &len);
+	mlen = strlen(marker);
+	for (off = 0; off + mlen <= len; off++)
+		if (memcmp(b + off, marker, mlen) == 0)
+			break;
+	ATF_REQUIRE_MSG(off + mlen <= len, "%s not found", marker);
+	b[off + 2] ^= 0x20;
+	fd = open(MT_DATA, O_WRONLY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(pwrite(fd, b + off + 2, 1, (off_t)(off + 2)) == 1);
+	(void)close(fd);
+	free(b);
+}
+
+static void
+file_bytes(const char *path, uint8_t **bufp, size_t *lenp)
+{
+	struct stat st;
+	int fd;
+
+	fd = open(path, O_RDONLY);
+	ATF_REQUIRE(fd >= 0 && fstat(fd, &st) == 0);
+	*lenp = (size_t)st.st_size;
+	*bufp = malloc(*lenp);
+	ATF_REQUIRE(*bufp != NULL);
+	ATF_REQUIRE(pread(fd, *bufp, *lenp, 0) == st.st_size);
+	(void)close(fd);
+}
+
+ATF_TC_WITHOUT_HEAD(clean_reopen_writes_nothing);
+ATF_TC_BODY(clean_reopen_writes_nothing, tc)
+{
+	struct mapstate *ms;
+	uint8_t *before, *after;
+	size_t blen, alen;
+
+	ladder_schema = mt_schema(MAPSTATE_S_DURABLE);
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "a", "1");
+	frozen_free_fill(ms);
+	MT_OK(mapstate_close(ms));
+	file_bytes(MT_DATA, &before, &blen);
+	ms = ladder_open(&ladder_schema, 0, 0);
+	ATF_REQUIRE_EQ(0, shim.verify_calls);
+	mt_expect(ms, T_KV, "a", "1");
+	/* Open and reads made no LMDB write at all. */
+	file_bytes(MT_DATA, &after, &alen);
+	ATF_REQUIRE(blen == alen && memcmp(before, after, blen) == 0);
+	MT_OK(mapstate_close(ms));
+	free(before);
+	free(after);
+}
+
+ATF_TC_WITHOUT_HEAD(unclean_same_boot_verifies);
+ATF_TC_BODY(unclean_same_boot_verifies, tc)
+{
+	struct mapstate_stats st;
+	struct mapstate *ms;
+	uint8_t ep[EPT_SIZE];
+
+	ladder_schema = mt_schema(0);
+	crash("one");
+	ms = ladder_open(&ladder_schema, 0, 0);
+	ATF_REQUIRE_EQ(1, shim.verify_calls);
+	ATF_REQUIRE_EQ(1, shim.verify_ok);
+	/* Every committed transaction survives a service crash. */
+	mt_expect(ms, T_KV, "a", "one");
+	mt_expect(ms, T_KV, "b", "one");
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(1, st.st_unclean_starts);
+	ATF_REQUIRE_EQ(0, st.st_rebuilds);
+	/* The marker is cleared once the store passed. */
+	mt_epoch_read(ep);
+	ATF_REQUIRE_EQ(0, le32dec(ep + EPT_VERIFY));
+	ATF_REQUIRE_EQ(1, le32dec(ep + EPT_UNCLEAN));
+	MT_OK(mapstate_close(ms));
+	/* The orderly close resets the count. */
+	mt_epoch_read(ep);
+	ATF_REQUIRE_EQ(0, le32dec(ep + EPT_UNCLEAN));
+	ATF_REQUIRE_EQ(le64dec(ep + EPT_OPEN), le64dec(ep + EPT_CLEAN));
+}
+
+/*
+ * 6.5: ms_unclean_max consecutive unclean starts rebuild the store
+ * without trying it.  The schema here declares 2.
+ */
+ATF_TC_WITHOUT_HEAD(unclean_limit_rebuilds);
+ATF_TC_BODY(unclean_limit_rebuilds, tc)
+{
+	struct mapstate_stats st;
+	struct mapstate *ms;
+	struct stat sb;
+
+	ladder_schema = mt_schema(0);
+	crash("one");
+	crash("two");		/* its open was the first unclean start */
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
+	ATF_REQUIRE_EQ(0, shim.verify_calls);
+	mt_expect(ms, T_KV, "a", NULL);
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(1, st.st_rebuilds);
+	ATF_REQUIRE(stat(MT_NAME ".corrupt/data.mdb", &sb) == 0);
+	MT_OK(mapstate_close(ms));
+	ms = ladder_open(&ladder_schema, 0, 0);
+	MT_OK(mapstate_close(ms));
+}
+
+ATF_TC_WITHOUT_HEAD(unclean_max_one_rebuilds_first);
+ATF_TC_BODY(unclean_max_one_rebuilds_first, tc)
+{
+	struct mapstate *ms;
+
+	ladder_schema = mt_schema(0);
+	ladder_schema.ms_unclean_max = 1;
+	crash("one");
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
+	ATF_REQUIRE_EQ(0, shim.verify_calls);
+	MT_OK(mapstate_close(ms));
+}
+
+ATF_TC_WITHOUT_HEAD(verify_marker_rebuilds);
+ATF_TC_BODY(verify_marker_rebuilds, tc)
+{
+	struct mapstate *ms;
+	uint8_t ep[EPT_SIZE];
+
+	ladder_schema = mt_schema(0);
+	crash("one");
+	/* The previous start crashed inside its verify. */
+	mt_epoch_read(ep);
+	le32enc(ep + EPT_VERIFY, 1);
+	mt_epoch_write(ep, true);
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
+	ATF_REQUIRE_EQ(0, shim.verify_calls);
+	MT_OK(mapstate_close(ms));
+	mt_epoch_read(ep);
+	ATF_REQUIRE_EQ(0, le32dec(ep + EPT_VERIFY));
+}
+
+ATF_TC_WITHOUT_HEAD(bad_epoch_rebuilds);
+ATF_TC_BODY(bad_epoch_rebuilds, tc)
+{
+	struct mapstate *ms;
+	uint8_t ep[EPT_SIZE];
+
+	ladder_schema = mt_schema(MAPSTATE_S_DURABLE);
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "a", "1");
+	MT_OK(mapstate_close(ms));
+	/* A torn write: the CRC no longer matches. */
+	mt_epoch_read(ep);
+	ep[EPT_OPEN] ^= 1;
+	mt_epoch_write(ep, false);
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
+	mt_expect(ms, T_KV, "a", NULL);
+	mt_put(ms, T_KV, "a", "2");
+	MT_OK(mapstate_close(ms));
+	/* A missing epoch file beside an existing store (6.4 step 2). */
+	ATF_REQUIRE(unlink(MT_EPOCH) == 0);
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
+	mt_expect(ms, T_KV, "a", NULL);
+	MT_OK(mapstate_close(ms));
+}
+
+/* Make the epoch say: the last run was on another boot, on fstype. */
+static void
+other_boot(const char *fstype)
+{
+	uint8_t ep[EPT_SIZE];
+
+	mt_epoch_read(ep);
+	arc4random_buf(ep + EPT_BOOTID, 16);
+	if (fstype != NULL) {
+		memset(ep + EPT_FSTYPE, 0, 8);
+		memcpy(ep + EPT_FSTYPE, fstype, strlen(fstype));
+	}
+	mt_epoch_write(ep, true);
+}
+
+/*
+ * 6.4 step 6: an unclean store after another boot, on a file system
+ * without write-order guarantees, is rebuilt whole when DERIVED.
+ */
+ATF_TC_WITHOUT_HEAD(other_boot_unordered_rebuilds);
+ATF_TC_BODY(other_boot_unordered_rebuilds, tc)
+{
+	struct mapstate_stats st;
+	struct mapstate *ms;
+
+	ladder_schema = mt_schema(0);
+	crash("one");
+	other_boot("ufs");
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
+	ATF_REQUIRE_EQ(0, shim.verify_calls);
+	mt_expect(ms, T_KV, "a", NULL);
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(1, st.st_rebuilt_system_crash);
+	MT_OK(mapstate_close(ms));
+}
+
+/* PRIMARY there (only under WEAK_DURABILITY) is verified, then served. */
+ATF_TC_WITHOUT_HEAD(other_boot_unordered_primary_verifies);
+ATF_TC_BODY(other_boot_unordered_primary_verifies, tc)
+{
+	struct mapstate_stats st;
+	struct mapstate *ms;
+	struct mapstate_txn *tx;
+	int dfd;
+
+	ladder_schema = mt_schema(MAPSTATE_S_PRIMARY);
+	dfd = mt_dirfd();
+	MT_OK(mapstate_open(dfd, &ladder_schema, MAPSTATE_O_CREATE |
+	    MAPSTATE_O_WEAK_DURABILITY, &ms));
+	(void)close(dfd);
+	MT_OK(mapstate_txn_begin(ms, &tx));
+	MT_OK(mapstate_put(tx, T_KV, "a", 1, "primary", 7));
+	MT_OK(mapstate_txn_commit(tx));
+	/* Then a run that ends without a close. */
+	{
+		pid_t pid;
+		int status;
+
+		MT_OK(mapstate_close(ms));
+		pid = fork();
+		ATF_REQUIRE(pid >= 0);
+		if (pid == 0) {
+			dfd = open(".", O_RDONLY | O_DIRECTORY);
+			MT_CHILD_OK(mapstate_open(dfd, &ladder_schema,
+			    MAPSTATE_O_WEAK_DURABILITY, &ms));
+			_exit(0);
+		}
+		ATF_REQUIRE(waitpid(pid, &status, 0) == pid &&
+		    WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	}
+	other_boot("ufs");
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_WEAK_DURABILITY, 0);
+	ATF_REQUIRE_EQ(1, shim.verify_ok);
+	mt_expect(ms, T_KV, "a", "primary");
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(1, st.st_weak_unordered);
+	MT_OK(mapstate_close(ms));
+}
+
+/*
+ * 6.4 step 6: an unclean store after another boot on ZFS (write order and
+ * block checksums) is verified, not rebuilt: the guard's path after a
+ * system crash.  The unordered half is other_boot_unordered_rebuilds.
+ */
+ATF_TC_WITHOUT_HEAD(other_boot_ordered_verifies);
+ATF_TC_BODY(other_boot_ordered_verifies, tc)
+{
+	struct mapstate_stats st;
+	struct mapstate *ms;
+
+	MT_REQUIRE_ZFS();
+	ladder_schema = mt_schema(0);
+	crash("one");
+	other_boot(NULL);
+	ms = ladder_open(&ladder_schema, 0, 0);
+	ATF_REQUIRE_EQ(1, shim.verify_ok);
+	mt_expect(ms, T_KV, "a", "one");
+	mt_expect(ms, T_KV, "b", "one");
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(0, st.st_rebuilds);
+	ATF_REQUIRE_EQ(0, st.st_rebuilt_system_crash);
+	MT_OK(mapstate_close(ms));
+}
+
+/*
+ * The data file layout, as lib/liblmdb/tests pins it: a page header, then
+ * the meta (MDB_meta) on pages 0 and 1.
+ */
+#define	SZ		sizeof(size_t)
+#define	PG_FLAGS	(2 * SZ + 2)
+#define	PG_PTRS		(2 * SZ + 8)
+#define	MM_DBS		(PG_PTRS + 8 + sizeof(void *) + SZ)
+#define	DB_SIZE		(8 + 5 * SZ)
+#define	DB_ROOT		(8 + 4 * SZ)
+#define	MM_TXNID	(MM_DBS + 2 * DB_SIZE + SZ)
+#define	MAIN_DBI_	1
+
+/* Damage the root page of the main tree that the newest meta names. */
+static void
+damage_latest_root(void)
+{
+	uint8_t m0[256], m1[256], *m;
+	uint64_t t0, t1, root;
+	size_t psize = (size_t)getpagesize();
+	uint16_t flags;
+	int fd;
+
+	fd = open(MT_DATA, O_RDWR);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(pread(fd, m0, sizeof(m0), 0) == sizeof(m0));
+	ATF_REQUIRE(pread(fd, m1, sizeof(m1), (off_t)psize) == sizeof(m1));
+	memcpy(&t0, m0 + MM_TXNID, 8);
+	memcpy(&t1, m1 + MM_TXNID, 8);
+	m = t0 > t1 ? m0 : m1;
+	memcpy(&root, m + MM_DBS + MAIN_DBI_ * DB_SIZE + DB_ROOT, 8);
+	ATF_REQUIRE(root > 1);
+	flags = 0;
+	ATF_REQUIRE(pwrite(fd, &flags, 2, (off_t)(root * psize + PG_FLAGS)) ==
+	    2);
+	(void)close(fd);
+}
+
+/*
+ * 6.4 step 7.4: the latest snapshot fails its verify, the previous one
+ * passes, and the store opens on it with MDB_PREVSNAPSHOT.
+ */
+ATF_TC_WITHOUT_HEAD(prev_snapshot_after_damaged_latest);
+ATF_TC_BODY(prev_snapshot_after_damaged_latest, tc)
+{
+	struct mapstate_stats st;
+	struct mapstate *ms;
+
+	ladder_schema = mt_schema(0);
+	crash("one");		/* commits a=one, then b=one */
+	damage_latest_root();
+	ms = ladder_open(&ladder_schema, 0, 0);
+	ATF_REQUIRE_EQ(2, shim.verify_calls);
+	ATF_REQUIRE_EQ(1, shim.verify_ok);
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(1, st.st_recovered_prev);
+	/* The commit before the damaged one: a, without b. */
+	mt_expect(ms, T_KV, "a", "one");
+	mt_expect(ms, T_KV, "b", NULL);
+	/* The first commit replaces the damaged meta, as LMDB intends. */
+	mt_put(ms, T_KV, "c", "after");
+	MT_OK(mapstate_close(ms));
+	ms = ladder_open(&ladder_schema, 0, 0);
+	ATF_REQUIRE_EQ(0, shim.verify_calls);
+	mt_expect(ms, T_KV, "c", "after");
+	MT_OK(mapstate_close(ms));
+}
+
+ATF_TC_WITHOUT_HEAD(frozen_digest_mismatch_absent);
+ATF_TC_BODY(frozen_digest_mismatch_absent, tc)
+{
+	struct mapstate_view *v;
+	struct mapstate *ms;
+	const void *p;
+	size_t vlen;
+
+	ladder_schema = mt_schema(0);
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
+	frozen_free_fill(ms);
+	MT_OK(mapstate_close(ms));
+	flip_marker("FROZEN-RECORD-0042");
+	/* Clean: no verify, but the digest is checked by pread (step 8). */
+	ms = ladder_open(&ladder_schema, 0, 0);
+	ATF_REQUIRE_EQ(0, shim.verify_calls);
+	ATF_REQUIRE_EQ(MAPSTATE_TS_ABSENT, mapstate_table_state(ms, T_FROZEN));
+	MT_OK(mapstate_view_alloc(ms, &v));
+	MT_OK(mapstate_view_begin(v));
+	ATF_REQUIRE_EQ(ESTALE, mapstate_get(v, T_FROZEN, "f42", 3, &p, &vlen));
+	mapstate_view_end(v);
+	/* The consumer recompiles it with its first commit. */
+	frozen_free_fill(ms);
+	ATF_REQUIRE_EQ(MAPSTATE_TS_OK, mapstate_table_state(ms, T_FROZEN));
+	MT_OK(mapstate_view_begin(v));
+	MT_OK(mapstate_get(v, T_FROZEN, "f42", 3, &p, &vlen));
+	mapstate_view_end(v);
+	mapstate_view_free(v);
+	MT_OK(mapstate_close(ms));
+}
+
+ATF_TC_WITHOUT_HEAD(frozen_digest_mismatch_primary_fails);
+ATF_TC_BODY(frozen_digest_mismatch_primary_fails, tc)
+{
+	struct mapstate *ms;
+
+	ladder_schema = mt_schema(MAPSTATE_S_PRIMARY);
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE |
+	    MAPSTATE_O_WEAK_DURABILITY, 0);
+	frozen_free_fill(ms);
+	MT_OK(mapstate_close(ms));
+	flip_marker("FROZEN-RECORD-0042");
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_WEAK_DURABILITY,
+	    EINTEGRITY);
+	ATF_REQUIRE(ms == NULL);
+}
+
+/*
+ * 6.4 step 1: one instance at a time.  A second process's open sleeps on
+ * the epoch file's flock(2) until the first instance's last close.
+ *
+ * The order is shown by what the second open finds: had it run while the
+ * first instance was open, the epoch file would have shown that run as
+ * not closed (an unclean start, and a verify); after the close it finds a
+ * clean store.  The first instance announces its close on a pipe before
+ * closing, and keeps committing after the second process says it is
+ * about to open, so that an open which did not wait would overlap it.
+ */
+ATF_TC_WITHOUT_HEAD(second_instance_waits);
+ATF_TC_BODY(second_instance_waits, tc)
+{
+	struct mapstate_txn *tx;
+	struct mapstate *ms;
+	struct kevent ev;
+	int go[2], ready[2], closing[2], pd, kq, dfd, status, i;
+	char c;
+	pid_t pid;
+
+	ladder_schema = mt_schema(0);
+	ATF_REQUIRE(pipe(go) == 0 && pipe(ready) == 0 && pipe(closing) == 0);
+	/* Forked before this process opens the store: it inherits nothing. */
+	pid = pdfork(&pd, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		struct mapstate_stats st;
+		struct mapstate *cms;
+
+		if (read(go[0], &c, 1) != 1)
+			_exit(2);
+		dfd = open(".", O_RDONLY | O_DIRECTORY);
+		if (write(ready[1], "r", 1) != 1)
+			_exit(2);
+		MT_CHILD_OK(mapstate_open(dfd, &ladder_schema, 0, &cms));
+		/* The first instance had announced its close already. */
+		if (fcntl(closing[0], F_SETFL, O_NONBLOCK) != 0 ||
+		    read(closing[0], &c, 1) != 1)
+			_exit(3);
+		/* And it had closed: a clean store, no verify. */
+		MT_CHILD_OK(mapstate_stats(cms, &st));
+		if (st.st_unclean_starts != 0)
+			_exit(4);
+		mt_expect(cms, T_KV, "k", "last");
+		MT_CHILD_OK(mapstate_close(cms));
+		_exit(0);
+	}
+	ms = mt_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "first");
+	ATF_REQUIRE(write(go[1], "g", 1) == 1);
+	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
+	/* The child is on its way into mapstate_open(): keep working. */
+	for (i = 0; i < 200; i++) {
+		MT_OK(mapstate_txn_begin(ms, &tx));
+		MT_OK(mapstate_put(tx, T_KV, "k", 1, i < 199 ? "more" : "last",
+		    4));
+		MT_OK(mapstate_txn_commit(tx));
+	}
+	ATF_REQUIRE(write(closing[1], "c", 1) == 1);
+	MT_OK(mapstate_close(ms));
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&ev, pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0, NULL);
+	ATF_REQUIRE(kevent(kq, &ev, 1, &ev, 1, NULL) == 1);
+	status = (int)ev.data;
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	(void)close(kq);
+	(void)close(pd);
+}
+
+ATF_TP_ADD_TCS(tp)
+{
+
+	ATF_TP_ADD_TC(tp, clean_reopen_writes_nothing);
+	ATF_TP_ADD_TC(tp, unclean_same_boot_verifies);
+	ATF_TP_ADD_TC(tp, unclean_limit_rebuilds);
+	ATF_TP_ADD_TC(tp, unclean_max_one_rebuilds_first);
+	ATF_TP_ADD_TC(tp, verify_marker_rebuilds);
+	ATF_TP_ADD_TC(tp, bad_epoch_rebuilds);
+	ATF_TP_ADD_TC(tp, other_boot_unordered_rebuilds);
+	ATF_TP_ADD_TC(tp, other_boot_unordered_primary_verifies);
+	ATF_TP_ADD_TC(tp, other_boot_ordered_verifies);
+	ATF_TP_ADD_TC(tp, prev_snapshot_after_damaged_latest);
+	ATF_TP_ADD_TC(tp, frozen_digest_mismatch_absent);
+	ATF_TP_ADD_TC(tp, frozen_digest_mismatch_primary_fails);
+	ATF_TP_ADD_TC(tp, second_instance_waits);
+	return (atf_no_error());
+}
