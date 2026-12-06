@@ -1585,6 +1585,8 @@ cm_child(void *p)
 	snprintf(fdstr, sizeof(fdstr), "%d", a->own);
 	jid = jail_setv(JAIL_CREATE | JAIL_UPDATE | JAIL_ATTACH, "name",
 	    a->name, "path", "/", "persist", NULL, "rdom_fd", fdstr, NULL);
+	if (jid <= 0)
+		fprintf(stderr, "jail -cm: %s\n", jail_errmsg);
 	CK(jid > 0);
 	CK(sysctlbyname("security.jail.jailed", &jailedflag, &len, NULL, 0) ==
 	    0 && jailedflag == 1);
