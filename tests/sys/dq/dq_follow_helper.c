@@ -30,6 +30,9 @@
  *	hex digits per word), print "set=<errno> tpid=<pid> rpid=<pid>"
  *	(T's responsible pid, kinfo_proc, after the call), then let T
  *	execute "IMAGE open PATH" and print "tstatus=<wait status>".
+ *   dq_follow_helper await FD PATH
+ *	open(2) PATH read-only, print "open=<errno>", then wait for a byte
+ *	on descriptor FD and exit 0: an image that stays alive until told.
  *   dq_follow_helper ids
  *	print "euid=<euid> ruid=<ruid>".
  *   dq_follow_helper setcred
@@ -304,6 +307,13 @@ main(int argc, char **argv)
 		return (report());
 	if (argc == 5 && strcmp(argv[1], "launch") == 0)
 		return (launch(argv[2], argv[3], argv[4]));
+	if (argc == 4 && strcmp(argv[1], "await") == 0) {
+		char b;
+
+		fd = open(argv[3], O_RDONLY);
+		say("open=%d\n", fd == -1 ? errno : 0);
+		return (read(fdarg(argv[2]), &b, 1) == 1 ? 0 : BROKEN);
+	}
 	if (argc == 2 && strcmp(argv[1], "ids") == 0) {
 		say("euid=%d ruid=%d\n", (int)geteuid(), (int)getuid());
 		return (0);
@@ -319,7 +329,7 @@ main(int argc, char **argv)
 		return (tspawn(fdarg(argv[2]), fdarg(argv[3]), fdarg(argv[4])));
 	fprintf(stderr, "usage: dq_follow_helper stat PATH | mark FD | "
 	    "chain FD PATH | open PATH | report | launch TOKEN PATH IMAGE | "
-	    "ids | setcred | rlaunch CMDFD OUTFD TOKEN... | "
+	    "await FD PATH | ids | setcred | rlaunch CMDFD OUTFD TOKEN... | "
 	    "tspawn CMDFD OUTFD SOCKFD\n");
 	return (BROKEN);
 }

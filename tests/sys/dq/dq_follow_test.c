@@ -586,6 +586,7 @@ fk_tok_get(int pd, audit_token_t *tok)
  */
 struct fk_launcher {
 	pid_t		lpid;
+	char		cmdfd[16];	/* T's command descriptor, by number */
 	int		issuer, grant, image;	/* open while it runs: the
 						   launcher's authority is
 						   valid only while its issuer
@@ -646,6 +647,7 @@ fk_rlaunch(const atf_tc_t *tc, struct fk_launcher *l,
 	l->issuer = issuer;
 	l->grant = grant;
 	l->image = image;
+	(void)strlcpy(l->cmdfd, cmdfd, sizeof(l->cmdfd));
 	fkt_init(&l->t, cmd[1], out[0]);
 	l->t.pid = fkt_report(&l->t, "tpid");
 }
@@ -1932,10 +1934,21 @@ ATF_TC_BODY(f20_park_set_vs_exec, tc)
 	fk_rlaunch(tc, &l, toks, 1);
 	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_FOLLOW, 1, FK_PARK_WAIT_MS),
 	    "the set did not park");
-	fkt_exec(&l.t, IMAGE, "open", "dqt-probe-f20-t");
+	/*
+	 * T executes an image that stays alive until told (a T that ended
+	 * would make the set ESRCH, which comes before EBUSY).
+	 */
+	{
+		const char *argv[] = { IMAGE, "await", l.cmdfd,
+		    "dqt-probe-f20-t", NULL };
+
+		fkt_send(&l.t, 'e', 0, argv);
+	}
 	ATF_CHECK_EQ(ENOENT, fkt_report(&l.t, "open"));
 	dqt_hook_release(DQT_HOOK_FOLLOW);
 	FK_CHECK_ERRNO(EBUSY, fk_launch_set(&l, NULL), "the launcher's set");
+	/* The image's byte: T's image ends. */
+	fkt_send(&l.t, 'q', 0, NULL);
 	fk_check_exit(fk_launch_end(&l), 0, "T");
 	fk_check_not_posted(&c, "dqt-probe-f20-t", "T's open");
 	dqt_fence(&c);
