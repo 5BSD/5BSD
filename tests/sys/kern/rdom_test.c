@@ -1573,6 +1573,7 @@ ATF_TC_BODY(exhaust_jail_tree, tc)
 /*
  * jail -cm: JAIL_CREATE|JAIL_UPDATE|JAIL_ATTACH with rdom_fd binds when the
  * call creates and attaches; when the jail exists the same call is EINVAL.
+ * No path: jail_set refuses a path on any call that carries JAIL_UPDATE.
  */
 static int
 cm_child(void *p)
@@ -1584,7 +1585,7 @@ cm_child(void *p)
 
 	snprintf(fdstr, sizeof(fdstr), "%d", a->own);
 	jid = jail_setv(JAIL_CREATE | JAIL_UPDATE | JAIL_ATTACH, "name",
-	    a->name, "path", "/", "persist", NULL, "rdom_fd", fdstr, NULL);
+	    a->name, "persist", NULL, "rdom_fd", fdstr, NULL);
 	if (jid <= 0)
 		fprintf(stderr, "jail -cm: %s\n", jail_errmsg);
 	CK(jid > 0);
@@ -1601,7 +1602,7 @@ cm_existing_child(void *p)
 
 	snprintf(fdstr, sizeof(fdstr), "%d", a->own);
 	CK(jail_setv(JAIL_CREATE | JAIL_UPDATE | JAIL_ATTACH, "name", a->name,
-	    "path", "/", "persist", NULL, "rdom_fd", fdstr, NULL) == -1);
+	    "persist", NULL, "rdom_fd", fdstr, NULL) == -1);
 	CK(errno == EINVAL);
 	return (0);
 }
