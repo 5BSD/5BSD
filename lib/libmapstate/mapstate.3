@@ -694,19 +694,37 @@ views and transactions, fails with
 The epoch descriptor, whose open file description holds the store's
 single-instance lock, is opened close-on-fork
 .Pq Dv O_CLOFORK ,
-so no child receives it and no child keeps the lock after the parent is
-gone.
-That is done by the fork itself, so it also holds for a fork racing
+so no child that gets its own descriptor table receives it, and no such
+child keeps the lock after the parent is gone.
+The kernel drops the descriptor when it copies the table, so this holds
+for
+.Xr fork 2 ,
+.Fn _Fork ,
+.Xr vfork 2 ,
+.Xr pdfork 2
+and
+.Xr rfork 2
+with
+.Dv RFFDG ,
+also for a fork racing
 .Fn mapstate_open
 or
 .Fn mapstate_close
-in another thread, and for
+in another thread;
 .Fn _Fork
 and
-.Xr rfork 2 ,
-which run no
+.Fn rfork
+run no
 .Xr pthread_atfork 3
 handlers.
+With
+.Dv RFCFDG
+the child starts with a fresh table.
+A child made by
+.Fn rfork
+with neither flag shares the parent's descriptor table, and with it the
+epoch descriptor and the lock, until the last process sharing the table
+exits; the library cannot prevent that.
 The library's atfork child handler only marks the stores dead: it closes
 no descriptor and does not touch LMDB.
 A child of
