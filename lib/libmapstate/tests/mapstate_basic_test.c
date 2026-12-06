@@ -91,7 +91,8 @@ ATF_TC_BODY(create_reopen_close, tc)
 	int dfd;
 
 	dfd = mt_dirfd();
-	ATF_REQUIRE_EQ(ENOENT, mapstate_open(dfd, &s, 0, &ms));
+	ATF_REQUIRE_EQ(ENOENT, mapstate_open(dfd, &s, MAPSTATE_O_SYNC_CHECKED,
+	    &ms));
 	(void)close(dfd);
 	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
 	/* LMDB's default naming: a directory, and the epoch file beside. */
