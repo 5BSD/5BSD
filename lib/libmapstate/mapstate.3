@@ -678,10 +678,29 @@ After
 the child's copy of every store is dead: every call on it, or on its
 views and transactions, fails with
 .Er EBADF .
-The child closes its copy of each store's epoch descriptor, so it never
-holds the store's single-instance lock (which belongs to the open file
-description) after the parent is gone; nothing else is closed in the
-child, and LMDB is not touched.
+The epoch descriptor, whose open file description holds the store's
+single-instance lock, is opened close-on-fork
+.Pq Dv O_CLOFORK ,
+so no child receives it and no child keeps the lock after the parent is
+gone.
+That is done by the fork itself, so it also holds for a fork racing
+.Fn mapstate_open
+or
+.Fn mapstate_close
+in another thread, and for
+.Fn _Fork
+and
+.Xr rfork 2 ,
+which run no
+.Xr pthread_atfork 3
+handlers.
+The library's atfork child handler only marks the stores dead: it closes
+no descriptor and does not touch LMDB.
+A child of
+.Fn _Fork
+or
+.Fn rfork
+must not use a store at all: its copies are not marked dead.
 A child that has not called
 .Xr exec 3
 must not open a store its parent holds: the parent's lock makes the open

@@ -64,15 +64,17 @@ ms_atfork_parent(void) __no_lock_analysis
 }
 
 /*
- * The child marks every open store dead, and closes its copy of each
- * epoch descriptor (8.3, L10, amended by review 1 M1).  A flock(2) lock
- * belongs to the open file description, so a child that kept the copy
- * would hold the store's single-instance lock after the parent died, and
- * the next instance would sleep until the child exits.  Closing the copy
- * drops only the child's reference: the parent's lock stays.  Nothing else
- * is touched: no LMDB call, no other descriptor (LMDB's record locks are
- * per process, and its reader slots are the parent's).  close(2) is
- * async-signal-safe.
+ * The child marks every open store dead and forgets its epoch descriptor
+ * number (8.3, L10, amended by review 2 N1).  The epoch file is opened
+ * O_CLOFORK, so fork(2) itself has not given the child a copy: a flock(2)
+ * lock belongs to the open file description, and a child holding a
+ * reference would keep the store's single-instance lock after the parent
+ * died.  Being part of the fork, that also covers a fork racing
+ * mapstate_open() or mapstate_close() in another thread, and _Fork(2) or
+ * rfork(2), which run no atfork handler.  The number is never closed here:
+ * an earlier atfork child handler may already have reused it.  Nothing else
+ * is touched: no LMDB call, no descriptor (LMDB's record locks are per
+ * process, and its reader slots are the parent's).
  */
 static void
 ms_atfork_child(void) __no_lock_analysis
@@ -81,10 +83,7 @@ ms_atfork_child(void) __no_lock_analysis
 
 	LIST_FOREACH(ms, &ms_open_list, link) {
 		atomic_store_explicit(&ms->dead, true, memory_order_relaxed);
-		if (ms->epochfd >= 0) {
-			(void)close(ms->epochfd);
-			ms->epochfd = -1;
-		}
+		ms->epochfd = -1;
 	}
 	(void)pthread_mutex_unlock(&ms_list_lock);
 }
@@ -1002,7 +1001,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	 * existing store is a rebuild (step 2), not ENOENT.
 	 */
 	ms->epochfd = openat(dirfd, ename, (ms->rdonly ? O_RDONLY :
-	    O_RDWR | O_CREAT) | O_CLOEXEC, 0600);
+	    O_RDWR | O_CREAT) | O_CLOEXEC | O_CLOFORK, 0600);
 	if (ms->epochfd < 0) {
 		error = errno;
 		goto fail;

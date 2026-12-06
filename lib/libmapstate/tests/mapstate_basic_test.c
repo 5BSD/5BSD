@@ -1472,12 +1472,14 @@ ATF_TC_BODY(kernel_core_excludes_the_store, tc)
 }
 
 /*
- * 8.3 (review 1 M1): a child forked without exec does not keep the
- * store's single-instance lock.  The serving process crashes while its
- * child lives on; the next instance must not wait for the child.
+ * 8.3 (review 1 M1, review 2 N1): a child forked without exec does not keep
+ * the store's single-instance lock.  The serving process crashes while its
+ * child lives on; the next instance must not wait for the child.  The epoch
+ * descriptor is close-on-fork, so this holds for fork(2) and for _Fork(2),
+ * which runs no atfork handler.
  */
-ATF_TC_WITHOUT_HEAD(fork_child_releases_instance_lock);
-ATF_TC_BODY(fork_child_releases_instance_lock, tc)
+static void
+fork_child_lock_case(pid_t (*forker)(void))
 {
 	struct mapstate_schema s = mt_schema(0);
 	struct mapstate *ms;
@@ -1498,7 +1500,7 @@ ATF_TC_BODY(fork_child_releases_instance_lock, tc)
 		MT_CHILD_OK(mapstate_txn_begin(cms, &tx));
 		MT_CHILD_OK(mapstate_put(tx, T_KV, "k", 1, "v", 1));
 		MT_CHILD_OK(mapstate_txn_commit(tx));
-		if (fork() == 0) {
+		if (forker() == 0) {
 			/* A helper that lives on: until the test is done. */
 			(void)close(hold[1]);
 			(void)read(hold[0], &c, 1);
@@ -1519,6 +1521,21 @@ ATF_TC_BODY(fork_child_releases_instance_lock, tc)
 	mt_expect(ms, T_KV, "k", "v");
 	MT_OK(mapstate_close(ms));
 	(void)close(hold[1]);		/* the helper ends */
+}
+
+ATF_TC_WITHOUT_HEAD(fork_child_releases_instance_lock);
+ATF_TC_BODY(fork_child_releases_instance_lock, tc)
+{
+
+	fork_child_lock_case(fork);
+}
+
+/* _Fork(2) runs no atfork handler: only O_CLOFORK keeps the lock out. */
+ATF_TC_WITHOUT_HEAD(raw_fork_child_releases_instance_lock);
+ATF_TC_BODY(raw_fork_child_releases_instance_lock, tc)
+{
+
+	fork_child_lock_case(_Fork);
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -1557,5 +1574,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, core_excludes_the_store);
 	ATF_TP_ADD_TC(tp, kernel_core_excludes_the_store);
 	ATF_TP_ADD_TC(tp, fork_child_releases_instance_lock);
+	ATF_TP_ADD_TC(tp, raw_fork_child_releases_instance_lock);
 	return (atf_no_error());
 }
