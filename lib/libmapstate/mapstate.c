@@ -577,6 +577,24 @@ ms_boot_id_known(const uint8_t id[MS_BOOTID_LEN])
 }
 
 /*
+ * The pread reader reports a value's length from its leaf node before it
+ * has followed the value's overflow pages, so a damaged node can claim up
+ * to 4 GiB.  No value is longer than the data file: a longer claim is
+ * damage (MDB_CORRUPTED), and nothing is allocated for it.
+ */
+static int
+ms_value_fits(int datafd, size_t vlen)
+{
+	struct stat st;
+
+	if (fstat(datafd, &st) != 0)
+		return (errno);
+	if (st.st_size < 0 || (uintmax_t)vlen > (uintmax_t)st.st_size)
+		return (MDB_CORRUPTED);
+	return (0);
+}
+
+/*
  * Read the header, or a table descriptor, of one snapshot with pread.  A
  * later layout may be longer: its prefix is what this one decodes, so a
  * longer record is read whole and its prefix copied to buf (a meaningful
@@ -595,10 +613,14 @@ ms_read_meta(int datafd, unsigned int meta, const char *key, uint8_t *buf,
 	if (rc != ERANGE)
 		return (rc);
 	blen = *vlen;
+	if ((rc = ms_value_fits(datafd, blen)) != 0)
+		return (rc);
 	if ((big = malloc(blen)) == NULL)
 		return (ENOMEM);
 	rc = mdb_env_read_fd(datafd, 0, meta, MS_DBI_META, key, strlen(key),
 	    big, blen, vlen);
+	if (rc == ERANGE)
+		rc = MDB_CORRUPTED;	/* the same read gave another length */
 	if (rc == 0) {
 		memcpy(buf, big, len);
 		*vlen = len;
@@ -665,8 +687,7 @@ ms_check_store(struct mapstate *ms, int datafd, unsigned int meta,
 			ms_tdesc_from_def(&t->def, &t->d);
 			continue;
 		}
-		if (rc == ERANGE || (rc == 0 &&
-		    ms_tdesc_decode(tb, vlen, &have) != 0)) {
+		if (rc == 0 && ms_tdesc_decode(tb, vlen, &have) != 0) {
 			ms_detail("table %s: garbled descriptor", t->name);
 			*verdict = MSV_REBUILD;
 			return (0);
@@ -732,11 +753,13 @@ ms_check_digests(struct mapstate *ms, int datafd, unsigned int meta,
 		buf = NULL;
 		rc = mdb_env_read_fd(datafd, 0, meta, MS_DBI_FROZEN, t->name,
 		    strlen(t->name), NULL, 0, &vlen);
-		if (rc == ERANGE) {
+		if (rc == ERANGE && (rc = ms_value_fits(datafd, vlen)) == 0) {
 			if ((buf = malloc(vlen)) == NULL)
 				return (ENOMEM);
 			rc = mdb_env_read_fd(datafd, 0, meta, MS_DBI_FROZEN,
 			    t->name, strlen(t->name), buf, vlen, &vlen);
+			if (rc == ERANGE)
+				rc = MDB_CORRUPTED;
 		}
 		if (rc == 0) {
 			if (ms_frozen_image(buf, vlen, &img, &ilen, &gen) != 0 ||
@@ -929,12 +952,13 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	MDB_verify_report rep;
 	enum ms_verdict verdict;
 	unsigned int meta;
+	uint32_t nbad;
 	size_t vlen;
 	ssize_t n;
 	int datafd, sfd, error, rc;
 	bool registered, primary, zfs, ordered, prior_ok, prior_clean;
 	bool prior_verifying, same_boot, clean, prev, rebuilt, create, need;
-	bool written;
+	bool written, refused;
 
 	*msp = NULL;
 	ms_detail("%s", "");
@@ -962,10 +986,12 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	/*
 	 * 6.2: DURABLE on ZFS needs the dataset's effective sync property to
 	 * be standard or always.  The library cannot read it through a
-	 * directory descriptor, so the caller states that it checked it.
+	 * directory descriptor, so the caller states that it checked it.  A
+	 * read-only open commits nothing, so it needs no statement (review 2
+	 * N2).
 	 */
 	if (zfs && (s->ms_flags & MAPSTATE_S_DURABLE) != 0 &&
-	    (oflags & MAPSTATE_O_SYNC_CHECKED) == 0) {
+	    (oflags & (MAPSTATE_O_SYNC_CHECKED | MAPSTATE_O_RDONLY)) == 0) {
 		ms_detail("store %s: DURABLE on zfs needs "
 		    "MAPSTATE_O_SYNC_CHECKED (the dataset's sync property is "
 		    "not readable here)", s->ms_name);
@@ -987,7 +1013,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	}
 	ms->psize = ms_psize;
 	create = (oflags & MAPSTATE_O_CREATE) != 0;
-	registered = written = false;
+	registered = written = refused = false;
 	datafd = sfd = -1;
 	prev = rebuilt = false;
 	meta = MDB_VERIFY_META_LATEST;
@@ -1119,7 +1145,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	rc = ms_read_meta(datafd, meta, MS_KEY_HDR, hb, sizeof(hb), &vlen);
 	if (rc == 0 && ms_hdr_decode(hb, vlen, &ms->hdr) != 0)
 		rc = MDB_NOTFOUND;
-	if (rc == MDB_NOTFOUND || rc == ERANGE) {
+	if (rc == MDB_NOTFOUND) {
 		ms_detail("store %s: missing or garbled ms.meta", ms->name);
 		goto rebuild;
 	}
@@ -1206,8 +1232,12 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		goto incompat;
 
 	/* Step 8: frozen digests, always. */
-	if ((error = ms_check_digests(ms, datafd, meta, true, NULL)) != 0)
+	nbad = 0;
+	if ((error = ms_check_digests(ms, datafd, meta, true, &nbad)) != 0) {
+		/* PRIMARY: a frozen image does not match its digest. */
+		refused = nbad != 0;
 		goto fail;
+	}
 	if (ms->epoch.verify_in_progress != 0 && !ms->rdonly) {
 		ms->epoch.verify_in_progress = 0;
 		if ((error = ms_epoch_write(ms)) != 0)
@@ -1219,6 +1249,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 
 incompat:
 	if (primary || ms->rdonly) {
+		refused = true;
 		error = EFTYPE;
 		goto fail;
 	}
@@ -1227,6 +1258,7 @@ incompat:
 rebuild:
 	/* Step 9. */
 	if (primary || ms->rdonly) {
+		refused = true;
 		error = EINTEGRITY;
 		goto fail;
 	}
@@ -1264,10 +1296,12 @@ serve:
 	rc = ms_serve(ms, sfd, prev);
 	(void)close(sfd);
 	sfd = -1;
-	if (rc == MDB_ENV_BUSY)
+	if (rc == MDB_ENV_BUSY) {
+		refused = true;
 		ms_detail("store %s: a previous instance is still exiting "
 		    "(lock.mdb is held); open again once it is reaped",
 		    ms->name);
+	}
 	if (rc != 0) {
 		error = ms_errno(rc);
 		goto fail;
@@ -1284,13 +1318,16 @@ fail:
 	/*
 	 * A refused open was no start of the store: put back what the
 	 * previous run left, so that refusals (an older consumer's, say)
-	 * never add up to a rebuild.  The refusals are EFTYPE, EINTEGRITY and
-	 * EBUSY (a previous instance still exiting holds lock.mdb, L-B).  Any
-	 * other failure counts as a start, as a crash does, so a store whose
-	 * open fails the same way every time still reaches ms_unclean_max.
+	 * never add up to a rebuild.  The refusals are marked where they are
+	 * made (review 2 N4): a PRIMARY or read-only store that is
+	 * incompatible (EFTYPE) or would need a rebuild (EINTEGRITY), a
+	 * PRIMARY store whose frozen image does not match its digest
+	 * (EINTEGRITY), and a previous instance still exiting that holds
+	 * lock.mdb (EBUSY, L-B).  Any other failure counts as a start, as a
+	 * crash does, whatever its errno, so a store whose open fails the same
+	 * way every time still reaches ms_unclean_max.
 	 */
-	if (written && (error == EFTYPE || error == EINTEGRITY ||
-	    error == EBUSY) && (pwrite(ms->epochfd, eb, sizeof(eb), 0) !=
+	if (written && refused && (pwrite(ms->epochfd, eb, sizeof(eb), 0) !=
 	    (ssize_t)sizeof(eb) || fsync(ms->epochfd) != 0))
 		ms_detail("store %s: the epoch file could not be restored",
 		    ms->name);
