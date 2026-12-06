@@ -56,6 +56,14 @@ ATF_TC_BODY(schema_refusals, tc)
 	RESET(); s.ms_feat_compat = 1; s.ms_feat_incompat = 1;
 	REFUSE("one bit in two classes");
 	RESET(); t[1].mt_name = "kv"; REFUSE("a table twice");
+	/* Table names are identifiers (L1b review 1 M-2). */
+	RESET(); t[1].mt_name = "a b"; REFUSE("a space in a table name");
+	RESET(); t[1].mt_name = "a\nb"; REFUSE("a newline in a table name");
+	RESET(); t[1].mt_name = "a/b"; REFUSE("a slash in a table name");
+	RESET(); t[1].mt_name = "caf\xc3\xa9"; REFUSE("non-ASCII table name");
+	RESET(); s.ms_name = "ok"; t[1].mt_name = "a_b.c-1";
+	MT_OK(mapstate_open(dfd, &s, MAPSTATE_O_CREATE, &ms));
+	MT_OK(mapstate_close(ms));
 	RESET(); t[0].mt_key_min = 0; REFUSE("empty keys");
 	RESET(); t[0].mt_key_min = 9; t[0].mt_key_max = 8; REFUSE("min > max");
 	RESET(); t[0].mt_max_entries = 0; REFUSE("no entries");

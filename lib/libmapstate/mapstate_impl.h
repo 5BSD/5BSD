@@ -97,6 +97,9 @@ struct ms_epoch {
 #define	MS_KEY_HDR	"hdr"
 #define	MS_KEY_SRC	"src"
 #define	MS_KEY_TABLE	"t/"		/* prefix of a descriptor key */
+/* The characters of a table name (ms_schema_check()). */
+#define	MS_NAME_CHARS	"ABCDEFGHIJKLMNOPQRSTUVWXYZ" \
+			"abcdefghijklmnopqrstuvwxyz" "0123456789" "_.-"
 /* DBIs besides the tables and their order indexes. */
 #define	MS_RESERVED_DBIS	2	/* ms.meta and ms.frozen */
 

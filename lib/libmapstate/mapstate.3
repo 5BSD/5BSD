@@ -257,7 +257,19 @@ free, so views must be short.
 .Ss Tables
 Each
 .Vt struct mapstate_table
-names a table, its kind, its key and value bounds
+names a table
+.Po
+.Va mt_name :
+an identifier of letters, digits,
+.Ql _ ,
+.Ql \&.
+and
+.Ql - ,
+at most
+.Dv NAME_MAX
+bytes
+.Pc ,
+its kind, its key and value bounds
 .Pq Va mt_key_min No to Va mt_key_max , Va mt_val_min No to Va mt_val_max ,
 .Va mt_max_entries ,
 and for a frozen table its image bound

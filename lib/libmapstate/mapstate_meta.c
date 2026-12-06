@@ -270,6 +270,14 @@ ms_schema_check(const struct mapstate_schema *s, size_t maxkey)
 		CHECK(len <= NAME_MAX && len + 2 <= maxkey,
 		    "table %s: name longer than %zu", t->mt_name,
 		    MIN((size_t)NAME_MAX, maxkey - 2));
+		/*
+		 * An identifier's characters only (L1b review 1 M-2): names
+		 * are printed by mapstatectl(8) and carried in its text dumps,
+		 * so no space, control byte, '/' or byte outside ASCII.
+		 */
+		CHECK(strspn(t->mt_name, MS_NAME_CHARS) == len,
+		    "schema %s: table %u: a table name has only letters, "
+		    "digits, '_', '.' and '-'", s->ms_name, i);
 		for (j = 0; j < i; j++) {
 			u = &s->ms_tables[j];
 			CHECK(strcmp(t->mt_name, u->mt_name) != 0,
