@@ -8,7 +8,9 @@
  * invert.  Each case names its row (P1-P18) and what the row's later slice
  * does to it.  P10 is tests/sys/kern/responsibility_test as it stands,
  * P12 and P13 are switchboard_svc_test's fs0_* cases (stack tier), and
- * P19-P21 landed with GX0 (dq_owner_test, dq_execguard_test).
+ * P19-P21 landed with GX0 (dq_owner_test, dq_execguard_test).  FK1
+ * inverted P6, P7 and P9 (each case cites what dev showed); its own rows
+ * are dq_follow_test.
  *
  * P14 is not pinned: it needs an exec that makes a MAC transition, and no
  * policy in this tree gives one.  mac_grantbylabel's
@@ -973,17 +975,18 @@ waiter_body(void *arg)
 	_exit(fs_probe(a->tag));
 }
 
-ATF_TC(p6_role_launcher_not_followed);
-ATF_TC_HEAD(p6_role_launcher_not_followed, tc)
+ATF_TC(p6_role_launcher_followed);
+ATF_TC_HEAD(p6_role_launcher_followed, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "FS0 P6 (FK1 inverts, F-1): a role "
-	    "launcher attributes its pre-exec child T to an attached R "
+	atf_tc_set_md_var(tc, "descr", "FS0 P6, inverted by FK1 (F-1; "
+	    "dq-supervision-follows-responsibility.md 8.1): a role launcher "
+	    "attributes its pre-exec child T to an attached R "
 	    "(responsibility_set(2): 0, T's responsible pid is R); T then "
-	    "executes and opens a file, and that open is not posted (T is "
-	    "not supervised); R's own lookup is");
+	    "executes and opens a file, and that open is posted, attached, by "
+	    "T (T follows R's supervisor); R's own lookup is too");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(p6_role_launcher_not_followed, tc)
+ATF_TC_BODY(p6_role_launcher_followed, tc)
 {
 	int issuer;
 	struct dqt_ctl c;
@@ -1012,7 +1015,8 @@ ATF_TC_BODY(p6_role_launcher_not_followed, tc)
 	ATF_CHECK_EQ_MSG(ENOENT, o.open, "T's open: %s", strerror(o.open));
 	ATF_CHECK_MSG(WIFEXITED(o.tstatus) && WEXITSTATUS(o.tstatus) == 0,
 	    "T: %s", dqt_status_str(o.tstatus, buf, sizeof(buf)));
-	fs_check_not_posted(&c, "dqt-probe-p6-t", "T's open");
+	/* FK1 (F-1): was "not posted" on dev (FS0). */
+	fs_check_posted(&c, "dqt-probe-p6-t", 0, o.tpid, "T's open");
 	/* (+): R's own lookup. */
 	ATF_REQUIRE_EQ(1, write(w.wait[1], "r", 1));
 	fs_check_exit(fs_kid_wait(&r), ENOENT, "R");
@@ -1077,17 +1081,18 @@ fs_waiting_exec(int *pdp, int go[2], int out, const char *path)
 	return (pid);
 }
 
-ATF_TC(p7_self_attribution_not_followed);
-ATF_TC_HEAD(p7_self_attribution_not_followed, tc)
+ATF_TC(p7_self_attribution_followed);
+ATF_TC_HEAD(p7_self_attribution_followed, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "FS0 P7 (FK1 inverts, F-1b): an "
-	    "attached P holding the process descriptor of a foreign pre-exec "
-	    "T of the same uid (SCM_RIGHTS) attributes T to itself: 0, T's "
-	    "responsible pid is P; T then executes and opens a file, and that "
-	    "open is not posted; P's own lookup is");
+	atf_tc_set_md_var(tc, "descr", "FS0 P7, inverted by FK1 (F-1b; "
+	    "dq-supervision-follows-responsibility.md 8.1): an attached P "
+	    "holding the process descriptor of a foreign pre-exec T of the "
+	    "same uid (SCM_RIGHTS) attributes T to itself: 0, T's responsible "
+	    "pid is P; T then executes and opens a file, and that open is "
+	    "posted, attached, by T; P's own lookup is too");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(p7_self_attribution_not_followed, tc)
+ATF_TC_BODY(p7_self_attribution_followed, tc)
 {
 	struct dqt_ctl c;
 	struct kinfo_proc kp;
@@ -1131,7 +1136,8 @@ ATF_TC_BODY(p7_self_attribution_not_followed, tc)
 		ATF_REQUIRE_EQ(0, pdwait(tpd, &status, WEXITED, NULL, NULL));
 		fs_check_exit(status, 0, "T");
 	}
-	fs_check_not_posted(&c, "dqt-probe-p7-t", "T's open");
+	/* FK1 (F-1b): was "not posted" on dev (FS0). */
+	fs_check_posted(&c, "dqt-probe-p7-t", 0, t, "T's open");
 	/* (+): P's own lookup. */
 	ATF_CHECK_EQ(ENOENT, r.probe);
 	fs_check_posted(&c, "dqt-probe-p7-p", DQ_ROP_STAT, p.pid, "P's stat");
@@ -1206,16 +1212,17 @@ exit_body(void *arg)
 	_exit(fs_probe(arg));
 }
 
-ATF_TC(p9_zombie_attached_requester);
-ATF_TC_HEAD(p9_zombie_attached_requester, tc)
+ATF_TC(p9_zombie_attached_requester_esrch);
+ATF_TC_HEAD(p9_zombie_attached_requester_esrch, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "FS0 P9 (FK1 inverts: ESRCH): a role "
-	    "launcher attributes its pre-exec child to an attached R that has "
-	    "exited and is not yet reaped: 0, and the child's responsible pid "
-	    "is R");
+	atf_tc_set_md_var(tc, "descr", "FS0 P9, inverted by FK1 (R-D10, F-10; "
+	    "dq-supervision-follows-responsibility.md 8.1): a role launcher "
+	    "attributes its pre-exec child to an attached R that has exited "
+	    "and is not yet reaped: ESRCH, the child's responsible process is "
+	    "not R, and its open (m) is not posted");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(p9_zombie_attached_requester, tc)
+ATF_TC_BODY(p9_zombie_attached_requester_esrch, tc)
 {
 	int issuer;
 	struct dqt_ctl c;
@@ -1243,11 +1250,13 @@ ATF_TC_BODY(p9_zombie_attached_requester, tc)
 	/* (+): R was attached when it exited. */
 	fs_check_posted(&c, "dqt-probe-p9-r", DQ_ROP_STAT, r.pid, "R's stat");
 	fs_launch(tc, &tok, "dqt-probe-p9-t", &o);
-	ATF_CHECK_EQ_MSG(0, o.set, "responsibility_set to a zombie attached "
-	    "R: %s", strerror(o.set));
-	ATF_CHECK_EQ_MSG(r.pid, o.rpid, "T's responsible pid %d, not R %d",
-	    o.rpid, (int)r.pid);
+	/* FK1 (R-D10): was 0 and rpid R on dev (FS0). */
+	ATF_CHECK_EQ_MSG(ESRCH, o.set, "responsibility_set to a zombie "
+	    "attached R: %s", strerror(o.set));
+	ATF_CHECK_MSG(r.pid != o.rpid, "T's responsible pid is R (%d)",
+	    (int)r.pid);
 	ATF_CHECK_EQ(ENOENT, o.open);
+	fs_check_not_posted(&c, "dqt-probe-p9-t", "T's open");
 	fs_check_exit(fs_kid_wait(&r), ENOENT, "R");
 	dqt_fini(&c);
 }
@@ -2623,10 +2632,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p4_fexecve_unposted);
 	ATF_TP_ADD_TC(tp, p4l_linux_execveat_unposted);
 	ATF_TP_ADD_TC(tp, p5_script_event_order);
-	ATF_TP_ADD_TC(tp, p6_role_launcher_not_followed);
-	ATF_TP_ADD_TC(tp, p7_self_attribution_not_followed);
+	ATF_TP_ADD_TC(tp, p6_role_launcher_followed);
+	ATF_TP_ADD_TC(tp, p7_self_attribution_followed);
 	ATF_TP_ADD_TC(tp, p8_disclaim_stays_attached);
-	ATF_TP_ADD_TC(tp, p9_zombie_attached_requester);
+	ATF_TP_ADD_TC(tp, p9_zombie_attached_requester_esrch);
 	ATF_TP_ADD_TC(tp, p11_attached_exec_not_admitted);
 	ATF_TP_ADD_TC(tp, p15_ptrace_unattached);
 	ATF_TP_ADD_TC(tp, p16_no_phases_active);

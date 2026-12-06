@@ -58,17 +58,6 @@
 #include "responsibility_pins.h"
 #include "dq_follow_t.h"
 
-/* Pins on a tree without FK1: the values the design fixes (7). */
-#ifndef PROC_DQ_STATUS
-#define	PROC_DQ_STATUS		0x01000003
-#define	PROC_DQ_ATTACHED	0x00000001
-#define	PROC_DQ_FOLLOW		0x00000002
-struct procctl_dq_status {
-	uint32_t	flags;
-	uint32_t	pad;
-	uint64_t	qgid;
-};
-#endif
 
 #define	HELPER		"dq_follow_helper"
 #define	IMAGE		"./image"

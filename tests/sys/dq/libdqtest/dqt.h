@@ -42,32 +42,6 @@
 #include <atf-c.h>
 #include <libdq.h>
 
-/*
- * FK1 pins (dq-supervision-follows-responsibility.md 8.2) on a tree that
- * has no DQ_OP_FOLLOW yet: the record's layout from the design (5.1), so
- * the pins build there and fail on what the kernel does.
- */
-#ifndef DQ_FOLLOW_VERSION
-#define	DQ_OP_FOLLOW		49
-#define	DQ_FOLLOW_VERSION	1
-#define	DQ_FOLLOW_F_INHERITED	0x00000001
-#define	DQ_FOLLOW_F_REQ_SERVED	0x00000002
-struct dq_follow_record {
-	uint32_t	dfr_version;
-	uint32_t	dfr_flags;
-	int32_t		dfr_pid;
-	int32_t		dfr_ppid;
-	uint64_t	dfr_token[8];
-	uint64_t	dfr_responsible[8];
-	uint64_t	dfr_setter[8];
-	uint32_t	dfr_ruid, dfr_euid, dfr_svuid;
-	uint32_t	dfr_rgid, dfr_egid, dfr_svgid;
-	int32_t		dfr_jid;
-	int32_t		dfr_setter_pid;
-	struct dq_exec_file dfr_image;
-};
-#endif
-
 #define	DQT_MAX_OBJECTS		8
 #define	DQT_MAX_SEQS		4096
 #define	DQT_MAX_HELD		64
