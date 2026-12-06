@@ -19,6 +19,9 @@
  * compares the key.
  */
 
+/* The cdb names, as libmapstate builds the cdb code (cdb/nbtool_config.h). */
+#include "nbtool_config.h"
+
 #include <sys/param.h>
 #include <sys/endian.h>
 #include <sys/mman.h>
