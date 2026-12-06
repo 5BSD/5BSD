@@ -894,7 +894,9 @@ ATF_TC_WITHOUT_HEAD(features_primary_eftype);
 ATF_TC_BODY(features_primary_eftype, tc)
 {
 	struct mapstate_schema s, old;
+	struct mapstate_stats st;
 	struct mapstate *ms;
+	int i;
 
 	s = feat_schema(true, MAPSTATE_S_PRIMARY);
 	old = feat_schema(false, MAPSTATE_S_PRIMARY);
@@ -902,9 +904,16 @@ ATF_TC_BODY(features_primary_eftype, tc)
 	    MAPSTATE_O_WEAK_DURABILITY, 0);
 	mt_put(ms, 0, "k", "v");
 	MT_OK(mapstate_close(ms));
-	ms = mt_open(&old, MAPSTATE_O_WEAK_DURABILITY, EFTYPE);
-	/* The refusal kept the store: the newer one still opens it. */
+	/*
+	 * Refusals are no starts of the store: more of them than
+	 * ms_unclean_max (2) leave it clean, and the newer consumer opens it
+	 * without a verify.
+	 */
+	for (i = 0; i < 3; i++)
+		ms = mt_open(&old, MAPSTATE_O_WEAK_DURABILITY, EFTYPE);
 	ms = mt_open(&s, MAPSTATE_O_WEAK_DURABILITY, 0);
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(0, st.st_unclean_starts);
 	mt_expect(ms, 0, "k", "v");
 	MT_OK(mapstate_close(ms));
 }

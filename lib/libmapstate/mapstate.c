@@ -876,6 +876,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	int datafd, sfd, error, rc;
 	bool registered, primary, zfs, ordered, prior_ok, prior_clean;
 	bool prior_verifying, same_boot, clean, prev, rebuilt, create, need;
+	bool written;
 
 	*msp = NULL;
 	ms_detail("%s", "");
@@ -915,7 +916,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	}
 	ms->psize = ms_psize;
 	create = (oflags & MAPSTATE_O_CREATE) != 0;
-	registered = false;
+	registered = written = false;
 	datafd = sfd = -1;
 	prev = rebuilt = false;
 	meta = MDB_VERIFY_META_LATEST;
@@ -1011,8 +1012,11 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	    ms->epoch.unclean_starts, memory_order_relaxed);
 
 	/* Step 3: the new epoch, before anything else. */
-	if (!ms->rdonly && (error = ms_epoch_write(ms)) != 0)
-		goto fail;
+	if (!ms->rdonly) {
+		if ((error = ms_epoch_write(ms)) != 0)
+			goto fail;
+		written = prior_ok;
+	}
 
 	/* Step 4: short cuts to a rebuild. */
 	if (!prior_clean &&
@@ -1198,6 +1202,16 @@ fail:
 		(void)close(datafd);
 	if (sfd >= 0)
 		(void)close(sfd);
+	/*
+	 * An open that is refused (EFTYPE, EINTEGRITY) or fails was no start
+	 * of the store: put back what the previous run left, so that refused
+	 * opens (an older consumer's, say) never add up to a rebuild.  A
+	 * crash in the ladder leaves the new epoch, as it must.
+	 */
+	if (written && (pwrite(ms->epochfd, eb, sizeof(eb), 0) !=
+	    (ssize_t)sizeof(eb) || fsync(ms->epochfd) != 0))
+		ms_detail("store %s: the epoch file could not be restored",
+		    ms->name);
 	(void)ms_fail(error, "open", ms);
 	ms_abandon(ms, registered);
 	return (error);

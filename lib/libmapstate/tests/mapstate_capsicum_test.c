@@ -41,9 +41,13 @@ static const struct {
 	{ CAP_UNLINKAT, "CAP_UNLINKAT", false },
 };
 
-/* A directory descriptor with the design's rights, less skip (or none). */
+/*
+ * A directory descriptor with the design's rights, less those of entry
+ * skip (or none).  Several rights share bits (CAP_PREAD is CAP_SEEK and
+ * CAP_READ), so clearing one may take others with it.
+ */
 static int
-limited_dirfd(int skip, bool rdonly)
+limited_dirfd(int skip, bool rdonly, cap_rights_t *rp)
 {
 	cap_rights_t r;
 	size_t i;
@@ -51,12 +55,14 @@ limited_dirfd(int skip, bool rdonly)
 
 	fd = mt_dirfd();
 	cap_rights_init(&r);
-	for (i = 0; i < nitems(rights); i++) {
-		if ((int)i == skip || (rdonly && !rights[i].rdonly))
-			continue;
-		cap_rights_set(&r, rights[i].right);
-	}
+	for (i = 0; i < nitems(rights); i++)
+		if (!rdonly || rights[i].rdonly)
+			cap_rights_set(&r, rights[i].right);
+	if (skip >= 0)
+		cap_rights_clear(&r, rights[skip].right);
 	ATF_REQUIRE(cap_rights_limit(fd, &r) == 0);
+	if (rp != NULL)
+		*rp = r;
 	return (fd);
 }
 
@@ -88,7 +94,7 @@ ATF_TC_BODY(capability_mode_lifecycle, tc)
 		uint8_t ep[EPT_SIZE];
 		int fd, rc, efd;
 
-		fd = limited_dirfd(-1, false);
+		fd = limited_dirfd(-1, false, NULL);
 		if (cap_enter() != 0)
 			_exit(2);
 		MT_CHILD_OK(mapstate_open(fd, &s, MAPSTATE_O_CREATE, &ms));
@@ -119,7 +125,7 @@ ATF_TC_BODY(capability_mode_lifecycle, tc)
 		if (rc != MAPSTATE_REBUILD)
 			_exit(5);
 		MT_CHILD_OK(mapstate_close(ms));
-		rc = mapstate_open(fd, &s, 0, &ms);	/* a second .corrupt */
+		rc = mapstate_open(fd, &s, 0, &ms);	/* clean again */
 		MT_CHILD_OK(rc);
 		MT_CHILD_OK(mapstate_close(ms));
 		MT_CHILD_OK(mapstate_open_anon(&s, &anon));
@@ -133,23 +139,32 @@ ATF_TC_WITHOUT_HEAD(each_missing_right_named);
 ATF_TC_BODY(each_missing_right_named, tc)
 {
 	struct mapstate_schema s = mt_schema(0);
+	cap_rights_t have, one;
 	struct mapstate *ms;
-	size_t i;
+	size_t i, j;
 	int fd;
 
 	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
 	MT_OK(mapstate_close(ms));
 	for (i = 0; i < nitems(rights); i++) {
-		fd = limited_dirfd((int)i, false);
+		fd = limited_dirfd((int)i, false, &have);
 		ATF_REQUIRE_EQ_MSG(ENOTCAPABLE, mapstate_open(fd, &s, 0, &ms),
 		    "without %s", rights[i].name);
-		ATF_REQUIRE_MSG(strstr(mapstate_errdetail(),
-		    rights[i].name) != NULL, "detail \"%s\" for %s",
+		/* The right named is one the descriptor lacks. */
+		for (j = 0; j < nitems(rights); j++)
+			if (strcmp(mapstate_errdetail() + strlen("dirfd lacks "),
+			    rights[j].name) == 0)
+				break;
+		ATF_REQUIRE_MSG(j < nitems(rights), "detail \"%s\" without %s",
 		    mapstate_errdetail(), rights[i].name);
+		cap_rights_init(&one, rights[j].right);
+		ATF_REQUIRE_MSG(!cap_rights_contains(&have, &one),
+		    "%s named, but held, without %s", rights[j].name,
+		    rights[i].name);
 		(void)close(fd);
 	}
 	/* The positive control: all of them. */
-	fd = limited_dirfd(-1, false);
+	fd = limited_dirfd(-1, false, NULL);
 	MT_OK(mapstate_open(fd, &s, 0, &ms));
 	MT_OK(mapstate_close(ms));
 	(void)close(fd);
@@ -165,7 +180,7 @@ ATF_TC_BODY(rdonly_needs_fewer_rights, tc)
 	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
 	mt_put(ms, T_KV, "k", "v");
 	MT_OK(mapstate_close(ms));
-	fd = limited_dirfd(-1, true);
+	fd = limited_dirfd(-1, true, NULL);
 	MT_OK(mapstate_open(fd, &s, MAPSTATE_O_RDONLY, &ms));
 	mt_expect(ms, T_KV, "k", "v");
 	MT_OK(mapstate_close(ms));
