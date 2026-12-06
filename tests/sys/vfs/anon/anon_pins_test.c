@@ -778,13 +778,13 @@ ATF_TC_BODY(apm1_unmount_by_name, tc)
 }
 
 /*
- * AP-M3 (flips in AM1 to matched mount events).  A TrustedZFS anchor's
- * claim emits no mount event: no devctl MOUNT, no VQ_MOUNT, no oes(4)
- * NOTIFY_MOUNT; its last close emits devctl UNMOUNT, VQ_UNMOUNT and
- * NOTIFY_UNMOUNT.  All three channels deliver in order, so the UNMOUNT of
- * the case's mount is the marker that a MOUNT, had there been one, was
- * already delivered.  The claim and the close are made by an actor child:
- * an oes(4) client never sees the events of its own reader, the test.
+ * AP-M3 (flipped in AM1).  A TrustedZFS anchor's claim emits the mount
+ * events a path mount emits (devctl MOUNT, VQ_MOUNT, oes(4) NOTIFY_MOUNT)
+ * and its last close the unmount events, so observers see pairs; on dev the
+ * claim emitted none.  All three channels deliver in order, so the UNMOUNT
+ * of the case's mount is the marker that its MOUNT was delivered first.
+ * The claim and the close are made by an actor child: an oes(4) client
+ * never sees the events of its own reader, the test.
  */
 struct apm3_seen {
 	bool	devd_mount, devd_unmount;
@@ -887,7 +887,7 @@ apm3_oes_open(void)
 }
 
 ANON_ZFS_CASE(apm3_zfs_anchor_events,
-    "AP-M3: a TrustedZFS anchor emits unmount events but no mount events");
+    "AP-M3: a TrustedZFS anchor emits mount and unmount events in pairs");
 ATF_TC_BODY(apm3_zfs_anchor_events, tc)
 {
 	struct apm3_seen seen;
@@ -922,10 +922,9 @@ ATF_TC_BODY(apm3_zfs_anchor_events, tc)
 	ATF_CHECK(seen.devd_unmount);
 	ATF_CHECK(seen.vq_unmount);
 	ATF_CHECK(seen.oes_unmount);
-	/* Today: one-sided.  AM1 makes them pairs. */
-	ATF_CHECK_MSG(!seen.devd_mount, "devctl MOUNT for a ZFS anchor");
-	ATF_CHECK_MSG(!seen.vq_mount, "VQ_MOUNT for a ZFS anchor");
-	ATF_CHECK_MSG(!seen.oes_mount, "NOTIFY_MOUNT for a ZFS anchor");
+	ATF_CHECK_MSG(seen.devd_mount, "no devctl MOUNT for a ZFS anchor");
+	ATF_CHECK_MSG(seen.vq_mount, "no VQ_MOUNT for a ZFS anchor");
+	ATF_CHECK_MSG(seen.oes_mount, "no NOTIFY_MOUNT for a ZFS anchor");
 	close(oesfd);
 	close(kq);
 	close(devd);
