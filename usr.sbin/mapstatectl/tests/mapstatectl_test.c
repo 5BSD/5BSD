@@ -249,15 +249,75 @@ ATF_TC_WITHOUT_HEAD(verify_and_stat);
 ATF_TC_BODY(verify_and_stat, tc)
 {
 
+	uint8_t eb[EPT_SIZE], ea[EPT_SIZE], *db, *da;
+	size_t dbl, dal;
+
 	make_store(MT_NAME, 0, 0);
+	mt_epoch_read(eb);
+	mt_file(MT_DATA, &db, &dbl);
 	CTL_EXPECT(0, NULL, "v", "verify", MT_NAME, NULL);
 	ATF_REQUIRE(file_has("v", "passes"));
+	ATF_REQUIRE(file_has("v", "closed in order"));
 	CTL_EXPECT(0, NULL, "s", "stat", MT_NAME, NULL);
 	ATF_REQUIRE(file_has("s", "table frozen frozen"));
 	ATF_REQUIRE(file_has("s", "table kv live flags 0 entries 50"));
 	ATF_REQUIRE(file_has("s", "features compat 0x4"));
-	/* Read-only: a later consumer open is still clean. */
-	CTL_EXPECT(0, NULL, NULL, "verify", MT_NAME, NULL);
+	CTL_EXPECT(0, NULL, "d", "dump", MT_NAME, NULL);
+	/* Read-only: the epoch and the data file are as they were. */
+	mt_epoch_read(ea);
+	ATF_REQUIRE_MSG(memcmp(eb, ea, EPT_SIZE) == 0,
+	    "mapstatectl wrote the epoch file");
+	mt_file(MT_DATA, &da, &dal);
+	ATF_REQUIRE_MSG(dbl == dal && memcmp(db, da, dbl) == 0,
+	    "mapstatectl wrote the data file");
+	free(db);
+	free(da);
+}
+
+static void
+crash_child(void *arg __unused)
+{
+	struct mapstate_schema s;
+	struct mapstate *ms;
+	int dfd;
+
+	s = full_schema(MT_NAME, 0);
+	dfd = open(".", O_RDONLY | O_DIRECTORY);
+	MT_CHILD_OK(mapstate_open(dfd, &s, 0, &ms));
+	MT_CHILD_OK(mt_child_put(ms, "key07", "after-the-crash"));
+	/* No close: the service crashes. */
+}
+
+/*
+ * L1b review 1 H-1: a store its service left unclean is verified and
+ * served, not refused; what a consumer would decide is printed.
+ */
+ATF_TC_WITHOUT_HEAD(unclean_store_is_verified);
+ATF_TC_BODY(unclean_store_is_verified, tc)
+{
+
+	make_store(MT_NAME, 0, 0);
+	mt_in_child(crash_child, NULL);
+	CTL_EXPECT(0, NULL, "v", "verify", MT_NAME, NULL);
+	ATF_REQUIRE(file_has("v", "not closed in order"));
+	ATF_REQUIRE(file_has("v", "passes"));
+	CTL_EXPECT(0, NULL, "d", "dump", MT_NAME, NULL);
+	/* "after-the-crash" in hex. */
+	ATF_REQUIRE(file_has("d", "61667465722d7468652d6372617368"));
+}
+
+/*
+ * L1b review 1 H-1(b): a store marked clean with a damaged live page is
+ * verified before it is mapped: verify exits 1, it does not crash.
+ */
+ATF_TC_WITHOUT_HEAD(clean_store_damaged_page);
+ATF_TC_BODY(clean_store_damaged_page, tc)
+{
+
+	make_store(MT_NAME, 0, 0);
+	mt_damage_pages("VALUE-0007", strlen("VALUE-0007"));
+	CTL_EXPECT(1, NULL, NULL, "verify", MT_NAME, NULL);
+	CTL_EXPECT(1, NULL, NULL, "dump", MT_NAME, NULL);
 }
 
 /* A damaged frozen image: verify reports it, dump refuses to lose it. */
@@ -378,6 +438,8 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, dump_load_roundtrip);
 	ATF_TP_ADD_TC(tp, verify_and_stat);
+	ATF_TP_ADD_TC(tp, unclean_store_is_verified);
+	ATF_TP_ADD_TC(tp, clean_store_damaged_page);
 	ATF_TP_ADD_TC(tp, damaged_frozen_fails_closed);
 	ATF_TP_ADD_TC(tp, crc_failure_fails_dump);
 	ATF_TP_ADD_TC(tp, held_store_is_busy);

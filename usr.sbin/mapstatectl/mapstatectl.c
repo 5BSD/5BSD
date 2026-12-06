@@ -93,10 +93,15 @@ fail(int error, const char *what)
 	errx(status_of(error), "%s: %s: %s", store, what, strerror(error));
 }
 
-/* Open the parent of path, keep the store's name, enter capability mode. */
+/*
+ * Open the parent of path, keep the store's name, limit the parent's
+ * rights to what mapstate(3) needs for the command (L1b review 1 L-5),
+ * and enter capability mode.
+ */
 static void
-setup(const char *path)
+setup(const char *path, bool writer)
 {
+	cap_rights_t rights;
 	char *p1, *p2, *dir, *base;
 
 	if ((p1 = strdup(path)) == NULL || (p2 = strdup(path)) == NULL)
@@ -113,6 +118,16 @@ setup(const char *path)
 		err(EX_NOINPUT, "%s", dir);
 	free(p1);
 	free(p2);
+	/* mapstate(3), "Opening": a read-only open's rights. */
+	cap_rights_init(&rights, CAP_LOOKUP, CAP_CREATE, CAP_READ, CAP_WRITE,
+	    CAP_PREAD, CAP_PWRITE, CAP_FTRUNCATE, CAP_FSTAT, CAP_FSTATFS,
+	    CAP_FSYNC, CAP_MMAP_RW, CAP_FLOCK, CAP_FCNTL);
+	/* load also makes, renames and removes; and looks names up. */
+	if (writer)
+		cap_rights_set(&rights, CAP_MKDIRAT, CAP_RENAMEAT_SOURCE,
+		    CAP_RENAMEAT_TARGET, CAP_UNLINKAT, CAP_FSTATAT);
+	if (caph_rights_limit(pfd, &rights) != 0)
+		err(EX_OSERR, "cap_rights_limit");
 	caph_cache_catpages();
 	if (caph_limit_stdio() != 0 || caph_enter() != 0)
 		err(EX_OSERR, "capability mode");
@@ -171,6 +186,7 @@ cmd_verify(void)
 	bool ok;
 
 	ms = open_stored(store);
+	printf("%s: %s\n", store, mapstate_stored_verdict(ms));
 	ok = verify_store(ms, store, false);
 	(void)mapstate_close(ms);
 	return (ok ? 0 : EXIT_STORE);
@@ -193,6 +209,7 @@ cmd_stat(void)
 		if ((rc = mapstate_features(ms, (int)i, &feat[i])) != 0)
 			fail(rc, "features");
 	printf("store %s\n", store);
+	printf("verdict %s\n", mapstate_stored_verdict(ms));
 	printf("features compat %#jx ro_compat %#jx incompat %#jx\n",
 	    (uintmax_t)feat[MAPSTATE_F_COMPAT],
 	    (uintmax_t)feat[MAPSTATE_F_RO_COMPAT],
@@ -269,9 +286,9 @@ cmd_dump(void)
 	for (i = 0; i < n; i++)
 		if (mapstate_table_state(ms, i) != MAPSTATE_TS_OK) {
 			(void)mapstate_table_info(ms, i, &t);
-			errx(EXIT_STORE, "%s: table %s is absent (stale, or its "
-			    "frozen image failed its digest): a dump would "
-			    "lose it", store, t.mt_name);
+			errx(EXIT_STORE, "%s: table %s is absent (stale, or "
+			    "its frozen image failed its digest): a dump "
+			    "would lose it", store, t.mt_name);
 		}
 	printf("%s\n", DUMP_MAGIC);
 	printf("features %#jx %#jx %#jx\n", (uintmax_t)feat[MAPSTATE_F_COMPAT],
@@ -324,7 +341,8 @@ cmd_dump(void)
 	if (after.st_crc_mismatch != before.st_crc_mismatch)
 		errx(EXIT_STORE, "%s: %ju records failed their CRC: the dump "
 		    "is incomplete", store,
-		    (uintmax_t)(after.st_crc_mismatch - before.st_crc_mismatch));
+		    (uintmax_t)(after.st_crc_mismatch -
+		    before.st_crc_mismatch));
 	printf("end\n");
 	if (fflush(stdout) != 0 || ferror(stdout))
 		err(EX_IOERR, "stdout");
@@ -364,6 +382,8 @@ ld_line(char **bufp, size_t *capp)
 		(*bufp)[n - 1] = '\0';
 	else
 		bad_dump("no newline at the end");
+	if (strlen(*bufp) != (size_t)n - 1)
+		bad_dump("a NUL byte in a line");
 	return (*bufp);
 }
 
@@ -401,15 +421,33 @@ unhex(char *s)
 	return (len / 2);
 }
 
+/*
+ * A number as dump writes it, and only so (L1b review 1 L-1): a count in
+ * decimal, a mask as "0" or "0x" and lower-case hex, without signs,
+ * spaces or leading zeros.
+ */
 static uint64_t
-number(const char *s, uint64_t max)
+number(const char *s, uint64_t max, bool mask)
 {
+	const char *d, *digits;
 	char *end;
 	uintmax_t v;
+	int base;
 
+	d = s;
+	base = 10;
+	digits = "0123456789";
+	if (mask && strncmp(s, "0x", 2) == 0) {
+		d = s + 2;
+		base = 16;
+		digits = "0123456789abcdef";
+	}
+	if (*d == '\0' || strspn(d, digits) != strlen(d) ||
+	    (d[0] == '0' && (base == 16 || d[1] != '\0')))
+		bad_dump("a number is not written as dump writes it");
 	errno = 0;
-	v = strtoumax(s, &end, 0);
-	if (errno != 0 || end == s || *end != '\0' || v > max)
+	v = strtoumax(d, &end, base);
+	if (errno != 0 || *end != '\0' || v > max)
 		bad_dump("a number is out of range");
 	return ((uint64_t)v);
 }
@@ -502,7 +540,7 @@ cmd_load(void)
 	struct mapstate *ms;
 	uint8_t *src;
 	uint64_t feat[3], all;
-	uint32_t ntabs, tid, oflags;
+	uint32_t ntabs, next, tid, oflags;
 	size_t cap, nf, kl, vl, slen;
 	bool have_src, verified;
 	int rc;
@@ -524,13 +562,14 @@ cmd_load(void)
 	/* The header: magic, features, tables, the source manifest. */
 	buf = NULL;
 	cap = 0;
-	if ((line = ld_line(&buf, &cap)) == NULL || strcmp(line, DUMP_MAGIC) != 0)
+	if ((line = ld_line(&buf, &cap)) == NULL ||
+	    strcmp(line, DUMP_MAGIC) != 0)
 		bad_dump("not a mapstate dump (\"" DUMP_MAGIC "\")");
 	if ((line = ld_line(&buf, &cap)) == NULL ||
 	    fields(line, f, nitems(f)) != 4 || strcmp(f[0], "features") != 0)
 		bad_dump("no features line");
 	for (int i = 0; i < 3; i++)
-		feat[i] = number(f[i + 1], UINT64_MAX);
+		feat[i] = number(f[i + 1], UINT64_MAX, true);
 	tabs = NULL;
 	ntabs = 0;
 	src = NULL;
@@ -560,14 +599,20 @@ cmd_load(void)
 				t->def.mt_kind = MAPSTATE_FROZEN;
 			else
 				bad_dump("a table kind is not live or frozen");
-			t->def.mt_flags = (uint32_t)number(f[3], UINT32_MAX);
-			t->def.mt_key_min = (uint32_t)number(f[4], UINT32_MAX);
-			t->def.mt_key_max = (uint32_t)number(f[5], UINT32_MAX);
-			t->def.mt_val_min = (uint32_t)number(f[6], UINT32_MAX);
-			t->def.mt_val_max = (uint32_t)number(f[7], UINT32_MAX);
-			t->def.mt_max_entries = number(f[8], UINT64_MAX);
-			t->def.mt_frozen_max_bytes = number(f[9], UINT64_MAX);
-			t->def.mt_feature = number(f[10], UINT64_MAX);
+			t->def.mt_flags = (uint32_t)number(f[3], UINT32_MAX,
+			    true);
+			t->def.mt_key_min = (uint32_t)number(f[4], UINT32_MAX,
+			    false);
+			t->def.mt_key_max = (uint32_t)number(f[5], UINT32_MAX,
+			    false);
+			t->def.mt_val_min = (uint32_t)number(f[6], UINT32_MAX,
+			    false);
+			t->def.mt_val_max = (uint32_t)number(f[7], UINT32_MAX,
+			    false);
+			t->def.mt_max_entries = number(f[8], UINT64_MAX, false);
+			t->def.mt_frozen_max_bytes = number(f[9], UINT64_MAX,
+			    false);
+			t->def.mt_feature = number(f[10], UINT64_MAX, true);
 			continue;
 		}
 		if (strcmp(f[0], "source") == 0) {
@@ -594,8 +639,8 @@ cmd_load(void)
 	for (tid = 0; tid < ntabs; tid++)
 		if ((tabs[tid].def.mt_feature & ~all) != 0)
 			errx(EX_DATAERR, "table %s needs feature %#jx, which "
-			    "the store had not activated: load cannot make that "
-			    "table", tabs[tid].name,
+			    "the store had not activated: load cannot make "
+			    "that table", tabs[tid].name,
 			    (uintmax_t)tabs[tid].def.mt_feature);
 	memset(&s, 0, sizeof(s));
 	s.ms_name = sname;
@@ -629,16 +674,29 @@ cmd_load(void)
 	if (atexit(remove_staging) != 0)
 		err(EX_OSERR, "atexit");
 	rc = mapstate_open(pfd, &s, oflags, &ms);
+	if (rc == EINVAL && strstr(mapstate_errdetail(), "bad store name") !=
+	    NULL)
+		errx(EX_USAGE, "%s: too long for load's staging name %s and "
+		    "the library's suffixes", store, sname);
 	if (rc == EINVAL)
 		errx(EX_DATAERR, "the dump's tables are not a valid schema: %s",
 		    mapstate_errdetail());
 	if (rc != 0)
 		fail(rc, "create");
 
-	/* The data: one transaction per table, the manifest in the last. */
+	/*
+	 * The data: one transaction per table.  Every declared table has
+	 * exactly one data section, in the order of the declarations, as
+	 * dump writes them (L1b review 1 L-1).
+	 */
+	next = 0;
 	while (strcmp(f[0], "data") == 0) {
-		if (nf != 2 || mapstate_table(ms, f[1], &tid) != 0)
-			bad_dump("data for a table the dump did not declare");
+		if (nf != 2 || next == ntabs ||
+		    strcmp(f[1], tabs[next].name) != 0 ||
+		    mapstate_table(ms, f[1], &tid) != 0 || tid != next)
+			bad_dump("data for a table out of the declared order, "
+			    "repeated, or not declared");
+		next++;
 		ld_check("begin", mapstate_txn_begin(ms, &tx));
 		fz = NULL;
 		if (tabs[tid].def.mt_kind == MAPSTATE_FROZEN)
@@ -667,6 +725,8 @@ cmd_load(void)
 	}
 	if (strcmp(f[0], "end") != 0 || nf != 1)
 		bad_dump("no end line");
+	if (next != ntabs)
+		bad_dump("a declared table has no data section");
 	if (ld_line(&buf, &cap) != NULL)
 		bad_dump("lines after the end");
 	if (have_src) {
@@ -693,6 +753,15 @@ cmd_load(void)
 	if (renameat(pfd, sname, pfd, store) != 0)
 		err(EX_CANTCREAT, "rename %s to %s (the verified store stays "
 		    "as %s, with %s)", sname, store, sname, sepoch);
+	/*
+	 * Two renames are ordered on disk only by a sync between them (L1b
+	 * review 1 M-1): without it the epoch's could reach the disk first,
+	 * and a crash would leave an epoch file with no store beside it,
+	 * which a consumer's create takes for an empty store.
+	 */
+	if (fsync(pfd) != 0)
+		err(EX_IOERR, "fsync of the directory (%s is in place; %s "
+		    "still to be renamed to %s)", store, sepoch, tepoch);
 	if (renameat(pfd, sepoch, pfd, tepoch) != 0)
 		err(EX_CANTCREAT, "rename %s to %s (rename it by hand to "
 		    "finish the load)", sepoch, tepoch);
@@ -728,7 +797,7 @@ main(int argc, char *argv[])
 		usage();
 	if (strcmp(cmd, "load") == 0 && wait_lock)
 		usage();
-	setup(argv[1]);
+	setup(argv[1], strcmp(cmd, "load") == 0);
 	if (strcmp(cmd, "verify") == 0)
 		return (cmd_verify());
 	if (strcmp(cmd, "stat") == 0)

@@ -37,31 +37,44 @@ is beside it.
 It needs no consumer's schema: it takes the tables from the descriptors
 the store records
 .Pq Fn mapstate_open_stored .
-It is meant for an offline store, or a copy of one.
+It is meant for an offline store, or a copy of one; the store's
+consumer must not be started while
+.Cm load
+runs.
 .Nm
 opens the directory that holds the store, then enters capability mode
 .Pq Xr capsicum 4 .
 .Pp
 Every command but
 .Cm load
-opens the store read-only and writes nothing to it, not even its epoch
-file.
+opens the store read-only and writes nothing to its data file or its
+epoch file; LMDB's lock file
+.Pq Pa path/lock.mdb
+records the reader while the store is open.
 A read-only open takes a shared lock on the epoch file; while a service
 holds the store, the command fails at once, unless
 .Fl w
 is given, in which case it waits until the service closes the store.
-A read-only open runs the open ladder of
+The open takes none of the short cuts of the open ladder of
 .Xr mapstate 3 :
-a store that was not closed in order is verified first, and a store that
-would need a rebuild is reported, not rebuilt.
+every store, closed in order or not, is verified by
+.Xr pread 2
+before it is mapped (the previous snapshot if the latest fails), and is
+refused only if no snapshot passes; nothing is rebuilt.
+What the store's consumer would decide at its next open (open it as it
+is, verify it, rebuild it, or open the previous snapshot) is printed as
+information
+.Pq Fn mapstate_stored_verdict .
 .Pp
 The commands are:
 .Bl -tag -width verify
 .It Cm verify
-Verify the store's pages, as the open ladder does, and every frozen
-image against its digest, and print the verifier's report.
+Print what a consumer's open would decide, verify the store's pages as
+the open ladder does, and every frozen image against its digest, and
+print the verifier's report.
 .It Cm stat
-Print the store's feature bits, statistics, and for each table its kind,
+Print what a consumer's open would decide, the store's feature bits,
+statistics, and for each table its kind,
 flags, entries, tree depth, bytes and state
 .Pq Dq ok , or Dq absent .
 .It Cm dump
@@ -79,7 +92,21 @@ Neither the store nor its epoch file may exist.
 The store is made under the name
 .Pa path.load ,
 synced at its orderly close, opened again read-only and verified, and only
-then renamed into place: the directory first, then the epoch file.
+then renamed into place: the directory first, then, after an
+.Xr fsync 2
+of the parent directory that orders the two renames on the disk, the
+epoch file.
+A crash between them leaves a store without an epoch file, which a
+consumer refuses
+.Pq Dv MAPSTATE_S_PRIMARY
+or rebuilds, never an epoch file alone, which a consumer would take for
+an empty store.
+A dump must declare each table once and give each declared table exactly
+one data section, in the same order;
+.Cm load
+accepts numbers only as
+.Cm dump
+writes them.
 A load that fails removes what it made; one that is killed leaves
 .Pa path.load
 and
@@ -103,6 +130,9 @@ per record, both in lower-case hexadecimal
 for an empty value ;
 and the line
 .Dq Li end .
+Table names are identifiers
+.Pq Xr mapstate 3 ,
+so a dump carries them as they are.
 Tables come in the order of their names, the records of a live table in
 key order, those of a frozen table in its image's order.
 The records of a
