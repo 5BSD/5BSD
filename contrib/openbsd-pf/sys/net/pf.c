@@ -1447,6 +1447,11 @@ pf_state_key_matches_packet(const struct pf_state_key_cmp *key,
 	    key->port[0] == sk->port[1] && key->port[1] == sk->port[0]));
 }
 
+/*
+ * Cost: a cache miss falls back to the normal state tree lookup, so the check
+ * only adds a walk of the cached key's sk_states (one entry in the common
+ * case), done under pf_inp_mtx.  Nothing here sleeps or takes another lock.
+ */
 static __inline int
 pf_inpcb_state_key_matches_packet(const struct pf_state_key_cmp *key,
     const struct pf_state_key *sk, struct pfi_kif *kif)

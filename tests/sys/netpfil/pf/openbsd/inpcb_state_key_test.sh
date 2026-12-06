@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Kory Heard
 #
-# pf_find_state() cached an inpcb's state key and reused it for every later
-# packet from that socket.  An unconnected UDP socket that answers several
-# peers then matched the wrong flow's state.  With "block all" and a
-# keep-state pass-in, a reply passes only if it finds its own flow's state,
-# so a single unconnected socket answering two peers pins the fix.
-#
-# This must be shown to FAIL on a kernel without the pf_find_state change
-# (pre-change run recorded with the test results) before it counts as a pin.
+# Controls for pf_find_state()'s use of an inpcb's cached state key (commit
+# 3f225b1a9f1).  These cases do NOT discriminate that change: all of them
+# also pass with the change reverted (run8 stage J, 2026-12-06, 3/3 passed,
+# vmrun8-J.log).  With a floating keep-state ruleset a reply matched against
+# another peer's state is still a valid keep-state match and is not blocked.
+# The pin for 3f225b1a9f1 is udp_state_cond_test (9/9 pass with the change,
+# 9/9 fail with it reverted, run8 stages I and J).  These cases keep the
+# observable behaviour (one state per client socket, answers reach the right
+# peer) from regressing.
 . $(atf_get_srcdir)/../../../common/vnet.subr
 
 inpcb_topology()
@@ -72,10 +73,11 @@ udp_unconnected_two_peers_body()
 }
 udp_unconnected_two_peers_cleanup() { vnet_cleanup; }
 
-# The pin.  The server hears both peers before it answers either, so the
-# state key cached on its socket belongs to the last peer heard and the first
-# answer goes to the other flow.  Without the pf_find_state change that answer
-# is matched against the wrong state and blocked.
+# Control, not a pin.  The server hears both peers before it answers either,
+# so the state key cached on its socket belongs to the last peer heard and the
+# first answer goes to the other flow.  Without the pf_find_state change that
+# answer still finds a valid keep-state state, so this case also passes on the
+# reverted kernel (run8 stage J).
 atf_test_case udp_reply_to_earlier_peer cleanup
 udp_reply_to_earlier_peer_head()
 {

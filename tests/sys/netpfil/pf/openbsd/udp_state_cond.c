@@ -80,10 +80,12 @@ static void
 expect(int fd, struct pfioc_udp_cond q, int result, int error)
 {
 	int rc, saved;
+	unsigned in_result = q.result;
 	errno = 0;
 	rc = ioctl(fd, DIOCUDPSTATECOND, &q);
 	saved = errno;
-	if ((error && (rc != -1 || saved != error)) ||
+	/* A refused request must leave the result field as the caller set it. */
+	if ((error && (rc != -1 || saved != error || q.result != in_result)) ||
 	    (!error && (rc || q.result != (unsigned)result)))
 		errx(1, "conditional ioctl: rc=%d errno=%d result=%u; expected errno=%d result=%d",
 		    rc, saved, q.result, error, result);
@@ -397,6 +399,8 @@ stress_delete(int fd, struct pfioc_udp_cond q)
 			errx(1, "same captured state deleted more than once");
 		usleep(50000);
 	}
+	if (counts[PF_UDP_COND_DELETED] != 1)
+		errx(1, "stress never deleted the captured state");
 	printf("{\"calls\":32,\"deleted\":%u,\"absent\":%u,\"mismatch\":%u,\"stale\":%u}\n",
 	    counts[PF_UDP_COND_DELETED], counts[PF_UDP_COND_ABSENT],
 	    counts[PF_UDP_COND_MISMATCH], counts[PF_UDP_COND_STALE]);

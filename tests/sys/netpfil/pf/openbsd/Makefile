@@ -66,6 +66,7 @@ TEST_METADATA.udp_state_cond_test+= execenv="" execenv_jail_params="" \
     required_user="root" is_exclusive="true" \
     required_programs="python3.12"
 PROGS+= udp_state_cond
+# The only PROGS here: install the helper beside the ATF script, not in /usr/bin.
 BINDIR= ${TESTSDIR}
 MAN.udp_state_cond=
 CFLAGS.udp_state_cond+= -I${SRCTOP}/sys/netpfil/openbsd-pf/user
@@ -73,6 +74,10 @@ CFLAGS.udp_state_cond+= -I${SRCTOP}/contrib/openbsd-pf/sys
 CFLAGS.udp_state_cond+= -include ${SRCTOP}/sys/netpfil/openbsd-pf/user/openbsd_compat.h
 ${PACKAGE}FILES+= udp_state_cond_fixture.py
 ${PACKAGE}FILESMODE_udp_state_cond_fixture.py= 0555
+# Offline source and fixture checks, run by hand (no kernel or /dev/pf).
+${PACKAGE}FILES+= check_udp_state_cond_source.py test_udp_state_cond_fixture.py
+${PACKAGE}FILESMODE_check_udp_state_cond_source.py= 0555
+${PACKAGE}FILESMODE_test_udp_state_cond_fixture.py= 0555
 
 SRCTREE_FILES!=	cd ${SRCTOP} && find contrib/openbsd-pf -type f \
 		    ! -name README.5BSD | sort

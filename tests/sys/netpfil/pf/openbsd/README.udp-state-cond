@@ -1,9 +1,10 @@
 Conditional UDP state deletion — K1 source candidate
 ==================================================
 
-This candidate is NOT kernel-built or live-qualified. Parent syntax-only checks
-of the earlier draft are separate evidence and must be repeated after edits. No proxy calls this ABI
-in this batch. Existing running kernels do not gain support from a header or
+Built and run: udp_state_cond_test passes 9/9 on the integration kernel
+(GENERIC-TEST, INVARIANTS+WITNESS, plane on; run8 stage I) and fails 9/9 with
+pf_find_state commit 3f225b1a9f1 reverted (stage J). Nothing is installed on
+a host. No proxy calls this ABI in this batch. Existing running kernels do not gain support from a header or
 helper update. The reproduced retained UDP state defect remains open until a
 new kernel plus a separately reviewed proxy integration passes live tests.
 
@@ -109,8 +110,8 @@ The bounded stress case runs 32 conditional calls, eight anchor commits and
 64 fresh UDP tuple exchanges while the persistent controls continue. It
 records DELETED/ABSENT/MISMATCH/STALE counts and rejects multiple deletions
 of the same captured ID. This exercises concurrent activity, not a
-proof that every race interleaving was scheduled. No stress result is claimed
-until the prepared test actually runs. Deterministic lock handoff around local
+proof that every race interleaving was scheduled. The stress result is
+in the run8 logs. Deterministic lock handoff around local
 state insertion/match assignment, true state-ID wrap/reuse by local creation,
 anchor version wrap, and large-table performance remain untested. Imported
 identity replacement is covered separately; it is not local-ID reuse proof.
@@ -154,7 +155,7 @@ Offline source checks: check_udp_state_cond_source.py (7 checks), sh -n on
 the ATF script, and Python AST parse on the fixture. These are not kernel
 behavior tests. Parent separately syntax-checked the corrected kernel
 translation unit and helper with -Werror; this is not a linked kernel build
-or execution. Receipt: /tmp/pf-k1-corrected-syntax-udlcdi8b. Fixture lifetime is
+or execution. Fixture lifetime is
 bounded to 1200 seconds by default (PF_UDP_FIXTURE_LIFETIME accepts 60..3600);
 expiration exits distinctly, and processes are never silently restarted.
 
@@ -171,9 +172,14 @@ two 120-second startup waits plus held-fence/stop/control waits and bounded
 work, with a matching 1200-second fixture lifetime starting after setup.
 Timeout is a failure; there are no post-readiness restarts.
 
-Additional empty-anchor regression (prepared, not run): no_rules proves
+Empty-anchor regression: no_rules proves
 NO_RULES rejects a nonempty owned anchor in dry-run and destructive modes,
 then stops only the selected sender with an acknowledgement, empties that
 anchor, requires MATCH -> DELETED -> ABSENT, and verifies exact unrelated
-UDP/TCP control identities plus continued traffic. This is a seventh ATF
-case; no live result is implied by its source or compilation.
+UDP/TCP control identities plus continued traffic. This is one of the ten ATF
+cases.
+
+Not covered: IPv6. The ioctl rejects AF_INET6 keys with EINVAL (tested); the
+pf_find_state inpcb cache path (commit 3f225b1a9f1) is exercised with IPv4
+only. inpcb_state_key_test holds controls, not pins: it also passes with that
+commit reverted. The pin is udp_state_cond_test.
