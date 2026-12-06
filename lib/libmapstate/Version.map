@@ -1,0 +1,12 @@
+/*
+ * libmapstate's exported interface: mapstate_* only.  The compiled-in
+ * NetBSD cdb code and every internal helper stay local.  Before 1.0 the
+ * interface may still change in place (no version bumps before 1.0); the
+ * node is named for the library.
+ */
+MAPSTATE_1.0 {
+	global:
+		mapstate_*;
+	local:
+		*;
+};

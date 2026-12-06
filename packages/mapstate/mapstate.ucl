@@ -5,9 +5,14 @@
 comment = "Crash-safe mapped state storage for base system services"
 
 desc = <<EOD
-The storage the exec guard and the supervisors keep their state in: a
-private build of LMDB, the Lightning Memory-Mapped Database
-(libprivatelmdb), with local changes to open an environment by descriptor
-and to verify a data file without mapping it.  The library is for programs
-in the base system; code built outside it should use the lmdb port.
+libmapstate, the typed, crash-safe state store the exec guard and the
+supervisors keep their state in: live tables in LMDB B+trees and frozen
+tables as NetBSD cdb perfect-hash images, read in place without a system
+call or a lock, with an open ladder that verifies a store before writing
+to it.  It is built on a private build of LMDB, the Lightning
+Memory-Mapped Database (libprivatelmdb), with local changes to open an
+environment by descriptor and to verify a data file without mapping it;
+the cdb reader and writer are compiled into libmapstate.  libprivatelmdb
+is for programs in the base system; code built outside it should use the
+lmdb port.
 EOD

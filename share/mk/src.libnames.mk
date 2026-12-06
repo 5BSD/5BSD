@@ -215,6 +215,7 @@ _LIBRARIES=	\
 		lzma \
 		m \
 		magic \
+		mapstate \
 		md \
 		memstat \
 		mp \
@@ -475,6 +476,7 @@ _DP_lua=	m
 _DP_lutok=	lua
 _DP_lzma=	md pthread
 _DP_magic=	z
+_DP_mapstate=	lmdb md pthread
 _DP_memstat=	kvm
 _DP_mp=		crypto
 _DP_mt=		sbuf bsdxml
