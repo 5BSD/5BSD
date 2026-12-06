@@ -56,8 +56,8 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   `:mapstate`, `:static_archive` and
   `//lib/libmapstate/tests:cdb_test_objects`, regular and PIC.
 - `parity-r1/`: compile flags and archive symbols against the Make build
-  of the same commit (`/usr/obj/5BSD-l1a-obj`, build log
-  `/usr/obj/5BSD-l1a-vm/world-A.log`); `parity.py` and `aquery.sh` beside
+  of the same commit (8517274d694, objdir `/usr/obj/5BSD-l1a-obj`; the
+  library is unchanged at the branch tip); `parity.py` and `aquery.sh` beside
   it reproduce them.
 - `native-r2/FAILED.json`: the selection of the shared object, the
   installation archives and both packages stops in configured-target
