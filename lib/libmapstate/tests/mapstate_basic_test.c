@@ -1367,6 +1367,8 @@ ATF_TC_BODY(core_excludes_the_store, tc)
 			(void)close(efd);
 		}
 		err[n > 0 ? n : 0] = '\0';
+		/* An ATF reason is one line. */
+		err[strcspn(err, "\n")] = '\0';
 		atf_tc_fail("gcore status %#x: %s", status, err);
 	}
 	snprintf(m1, sizeof(m1), "%s-%s-%d", "STORE", "ONLY", 4711);
