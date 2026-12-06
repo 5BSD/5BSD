@@ -167,7 +167,11 @@ library keeps a service's state in a store that is mapped into the
 service at start, read without a system call or a lock, and changed by
 atomic commits.
 It is built on a private build of LMDB, the Lightning Memory-Mapped
-Database, and on NetBSD's constant database (cdb) code, which it compiles in.
+Database, and on the
+.Nx
+constant database (cdb) code
+.Pq Pa contrib/netbsd-cdb ,
+which it compiles in.
 It is meant for programs in the base system: the exec guard, its
 Capability Brokers, and the
 .Xr dq 4
@@ -288,7 +292,9 @@ unless the table evicts.
 .Pp
 A
 .Dv MAPSTATE_FROZEN
-table is a NetBSD cdbw minimal perfect-hash image stored as one LMDB
+table is a
+.Nx
+cdbw minimal perfect-hash image stored as one LMDB
 value, replaced whole in a commit, and read in place with cdbr:
 one hash, the index reads, and one key compare.
 Its SHA-256 is kept with it and checked at every open.
@@ -304,7 +310,8 @@ and carry no alignment promise.
 Read typed records with
 .Fn mapstate_get_copy ,
 which copies into the caller's buffer, or with
-.Xr le32dec 3
+.Xr le32dec 9
+.Pq Xr byteorder 9
 and its relatives on a documented little-endian layout.
 .Ss Opening
 .Fn mapstate_open
@@ -321,9 +328,11 @@ is a combination of
 make the store if it does not exist.
 .It Dv MAPSTATE_O_RDONLY
 open for reading only.
-The epoch file is not written, nothing is rebuilt, and the open waits,
-as a writer's does, until no instance holds the store; several read-only
-opens may hold it at once.
+The epoch file is not written and nothing is rebuilt.
+The open takes a shared lock on the epoch file, so it waits as long as a
+writer instance holds the store
+.Pq a running service blocks it until the service exits ;
+several read-only opens may hold the store at once.
 .It Dv MAPSTATE_O_WEAK_DURABILITY
 allow a
 .Dv MAPSTATE_S_PRIMARY
@@ -333,6 +342,18 @@ store on a file system other than ZFS
 allow this consumer's ro_compat and incompat feature bits to be set in
 the store
 .Pq see Sx FORMAT AND FEATURES .
+.It Dv MAPSTATE_O_SYNC_CHECKED
+the caller states that it checked that the ZFS dataset holding a
+.Dv MAPSTATE_S_DURABLE
+store has the effective
+.Va sync
+property
+.Cm standard
+or
+.Cm always ;
+the library cannot read the property through a directory descriptor, and
+without this flag refuses a durable store on ZFS
+.Pq see Sx DURABILITY .
 .El
 .Pp
 It returns 0, or
@@ -420,8 +441,11 @@ then maps the store.
 A rebuild keeps the damaged store as
 .Pa name.corrupt
 (the newest one only).
-An open that is refused or fails puts the epoch file back as the
-previous run left it, so refusals never add up to a rebuild.
+An open that is refused
+.Pq Er EFTYPE , EINTEGRITY , EBUSY
+puts the epoch file back as the previous run left it, so refusals never
+add up to a rebuild; any other failure counts as a start, as a crash
+does.
 A clean open writes nothing to the store until the consumer's first
 commit.
 .Pp
@@ -545,6 +569,10 @@ queues a record without a lock; the record begins with a
 was allocated with
 .Xr malloc 3 ,
 and belongs to the library on every return.
+A record must not be posted once
+.Fn mapstate_writer_stop
+has been called: the writer may be freed, and a record posted while stop
+runs may be neither applied nor freed.
 Over
 .Va ms_queue_max
 queued records the record is dropped and counted, and the call returns
@@ -552,7 +580,12 @@ queued records the record is dropped and counted, and the call returns
 the queue holds a cache, not a log.
 A record that
 .Fa apply
-refuses is dropped and counted; a failed commit drops its batch.
+refuses (a nonzero return) is dropped and counted; a failed commit drops
+its batch.
+The batch is one transaction, so
+.Fa apply
+must not refuse a record after changing the transaction for it: what it
+changed is committed with the batch.
 .Fn mapstate_writer_drain
 waits until the queue is empty and no batch is being applied.
 .Fn mapstate_writer_stop
@@ -585,11 +618,19 @@ right a descriptor lacks.
 .Bl -tag -width "DURABLE on UFS"
 .It Durable on ZFS
 every commit that returned survives a crash of the service, a panic and
-a power loss, provided the dataset's
+a power loss, provided the dataset's effective
 .Va sync
 property is
 .Cm standard
-(the base system sets it locally on a service's storage claim).
+or
+.Cm always .
+The library does not check the property: it cannot read it through a
+directory descriptor.
+It refuses a durable store on ZFS with
+.Er EOPNOTSUPP
+unless the caller passes
+.Dv MAPSTATE_O_SYNC_CHECKED ,
+stating that it checked it.
 .It Durable on UFS
 every commit that returned survives a crash of the service and a panic.
 It survives a power loss only with the drive's write cache off, or with a
@@ -636,12 +677,15 @@ After
 .Xr fork 2
 the child's copy of every store is dead: every call on it, or on its
 views and transactions, fails with
-.Er EBADF ,
-and nothing is closed in the child.
-A child that does not
+.Er EBADF .
+The child closes its copy of each store's epoch descriptor, so it never
+holds the store's single-instance lock (which belongs to the open file
+description) after the parent is gone; nothing else is closed in the
+child, and LMDB is not touched.
+A child that has not called
 .Xr exec 3
-must not open a store its parent holds, since it shares the parent's
-lock.
+must not open a store its parent holds: the parent's lock makes the open
+wait.
 All descriptors are opened close-on-exec.
 .Sh CORES
 The store's data map is marked
@@ -676,7 +720,11 @@ The store belongs to the parent of a
 The store is already open in this process; or a writer or views remain
 at
 .Fn mapstate_close ;
-or a writer already runs; or a frozen build is open.
+or a writer already runs; or a frozen build is open; or the open needed
+the previous snapshot while a previous instance, still exiting, held the
+lock file
+.Pf ( Fn mapstate_errdetail
+says so; open again once that process is reaped).
 .It Bq Er EEXIST
 A frozen key was added twice without
 .Dv MAPSTATE_FA_REPLACE .
@@ -688,8 +736,11 @@ A primary store failed its verify, or a frozen image of it failed its
 digest.
 .It Bq Er EINVAL
 A schema is invalid
-.Pq Fn mapstate_errdetail
-says why; a key or value is outside its bounds; or the call does not
+.Po
+.Fn mapstate_errdetail
+says why
+.Pc ;
+a key or value is outside its bounds; or the call does not
 apply to the table's kind.
 .It Bq Er ENOENT
 The store does not exist and
@@ -708,7 +759,9 @@ lacks a right;
 names it.
 .It Bq Er EOPNOTSUPP
 A primary store on a file system other than ZFS, without
-.Dv MAPSTATE_O_WEAK_DURABILITY .
+.Dv MAPSTATE_O_WEAK_DURABILITY ;
+or a durable store on ZFS without
+.Dv MAPSTATE_O_SYNC_CHECKED .
 .It Bq Er ERANGE
 The caller's buffer or pointer array is too small; the length or count
 is stored all the same.
@@ -722,21 +775,33 @@ The table is absent until redone.
 .Xr flock 2 ,
 .Xr madvise 2 ,
 .Xr memfd_create 2 ,
-.Xr rights 4
+.Xr rights 4 ,
+.Xr byteorder 9
+.Pp
+The
+.Nx
+cdb sources in
+.Pa contrib/netbsd-cdb
+and their manuals there.
 .Sh HISTORY
 The
 .Nm libmapstate
 library first appeared in 5BSD.
 .Sh AUTHORS
+.An -nosplit
 .An Kory Heard .
-LMDB is by Howard Chu and the OpenLDAP Project; the cdb code is by
+LMDB is by
+.An Howard Chu
+and the OpenLDAP Project; the cdb code is by
 .An Joerg Sonnenberger
-for NetBSD.
+for
+.Nx .
 .Sh BUGS
-The durable class on ZFS relies on the dataset's
+The durable class on ZFS relies on the caller's statement
+.Pq Dv MAPSTATE_O_SYNC_CHECKED
+about the dataset's
 .Va sync
-property; the library cannot read it through a directory descriptor and
-does not check it.
+property; the library cannot check it.
 The lock file's map is not marked
 .Dv MADV_NOCORE :
 LMDB does not expose its address.

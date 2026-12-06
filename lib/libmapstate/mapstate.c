@@ -64,16 +64,28 @@ ms_atfork_parent(void) __no_lock_analysis
 }
 
 /*
- * The child marks every open store dead and does nothing else: no
- * mdb_env_close() and no close of a descriptor (8.3, L10).
+ * The child marks every open store dead, and closes its copy of each
+ * epoch descriptor (8.3, L10, amended by review 1 M1).  A flock(2) lock
+ * belongs to the open file description, so a child that kept the copy
+ * would hold the store's single-instance lock after the parent died, and
+ * the next instance would sleep until the child exits.  Closing the copy
+ * drops only the child's reference: the parent's lock stays.  Nothing else
+ * is touched: no LMDB call, no other descriptor (LMDB's record locks are
+ * per process, and its reader slots are the parent's).  close(2) is
+ * async-signal-safe.
  */
 static void
 ms_atfork_child(void) __no_lock_analysis
 {
 	struct mapstate *ms;
 
-	LIST_FOREACH(ms, &ms_open_list, link)
+	LIST_FOREACH(ms, &ms_open_list, link) {
 		atomic_store_explicit(&ms->dead, true, memory_order_relaxed);
+		if (ms->epochfd >= 0) {
+			(void)close(ms->epochfd);
+			ms->epochfd = -1;
+		}
+	}
 	(void)pthread_mutex_unlock(&ms_list_lock);
 }
 
@@ -565,14 +577,35 @@ ms_boot_id_known(const uint8_t id[MS_BOOTID_LEN])
 	return (false);
 }
 
-/* Read the header, or a table descriptor, of one snapshot with pread. */
+/*
+ * Read the header, or a table descriptor, of one snapshot with pread.  A
+ * later layout may be longer: its prefix is what this one decodes, so a
+ * longer record is read whole and its prefix copied to buf (a meaningful
+ * change also sets an incompat bit, which refuses with EFTYPE).
+ */
 static int
 ms_read_meta(int datafd, unsigned int meta, const char *key, uint8_t *buf,
     size_t len, size_t *vlen)
 {
+	uint8_t *big;
+	size_t blen;
+	int rc;
 
-	return (mdb_env_read_fd(datafd, 0, meta, MS_DBI_META, key,
-	    strlen(key), buf, len, vlen));
+	rc = mdb_env_read_fd(datafd, 0, meta, MS_DBI_META, key, strlen(key),
+	    buf, len, vlen);
+	if (rc != ERANGE)
+		return (rc);
+	blen = *vlen;
+	if ((big = malloc(blen)) == NULL)
+		return (ENOMEM);
+	rc = mdb_env_read_fd(datafd, 0, meta, MS_DBI_META, key, strlen(key),
+	    big, blen, vlen);
+	if (rc == 0) {
+		memcpy(buf, big, len);
+		*vlen = len;
+	}
+	free(big);
+	return (rc);
 }
 
 /* An LMDB result of the pread reader that means the pages are damaged. */
@@ -909,7 +942,8 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	if ((error = ms_init_once()) != 0)
 		return (error);
 	if ((oflags & ~(MAPSTATE_O_CREATE | MAPSTATE_O_RDONLY |
-	    MAPSTATE_O_WEAK_DURABILITY | MAPSTATE_O_ACTIVATE)) != 0 ||
+	    MAPSTATE_O_WEAK_DURABILITY | MAPSTATE_O_ACTIVATE |
+	    MAPSTATE_O_SYNC_CHECKED)) != 0 ||
 	    ((oflags & MAPSTATE_O_RDONLY) != 0 &&
 	    (oflags & (MAPSTATE_O_CREATE | MAPSTATE_O_ACTIVATE)) != 0)) {
 		ms_detail("bad open flags %#x", oflags);
@@ -926,6 +960,18 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	}
 	zfs = strcmp(sfs.f_fstypename, "zfs") == 0;
 	primary = (s->ms_flags & MAPSTATE_S_PRIMARY) != 0;
+	/*
+	 * 6.2: DURABLE on ZFS needs the dataset's effective sync property to
+	 * be standard or always.  The library cannot read it through a
+	 * directory descriptor, so the caller states that it checked it.
+	 */
+	if (zfs && (s->ms_flags & MAPSTATE_S_DURABLE) != 0 &&
+	    (oflags & MAPSTATE_O_SYNC_CHECKED) == 0) {
+		ms_detail("store %s: DURABLE on zfs needs "
+		    "MAPSTATE_O_SYNC_CHECKED (the dataset's sync property is "
+		    "not readable here)", s->ms_name);
+		return (EOPNOTSUPP);
+	}
 	/* 6.2: PRIMARY needs a file system that orders and flushes. */
 	if (primary && !zfs && (oflags & MAPSTATE_O_WEAK_DURABILITY) == 0) {
 		ms_detail("store %s: PRIMARY on %s needs "
@@ -1219,6 +1265,10 @@ serve:
 	rc = ms_serve(ms, sfd, prev);
 	(void)close(sfd);
 	sfd = -1;
+	if (rc == MDB_ENV_BUSY)
+		ms_detail("store %s: a previous instance is still exiting "
+		    "(lock.mdb is held); open again once it is reaped",
+		    ms->name);
 	if (rc != 0) {
 		error = ms_errno(rc);
 		goto fail;
@@ -1233,12 +1283,15 @@ fail:
 	if (sfd >= 0)
 		(void)close(sfd);
 	/*
-	 * An open that is refused (EFTYPE, EINTEGRITY) or fails was no start
-	 * of the store: put back what the previous run left, so that refused
-	 * opens (an older consumer's, say) never add up to a rebuild.  A
-	 * crash in the ladder leaves the new epoch, as it must.
+	 * A refused open was no start of the store: put back what the
+	 * previous run left, so that refusals (an older consumer's, say)
+	 * never add up to a rebuild.  The refusals are EFTYPE, EINTEGRITY and
+	 * EBUSY (a previous instance still exiting holds lock.mdb, L-B).  Any
+	 * other failure counts as a start, as a crash does, so a store whose
+	 * open fails the same way every time still reaches ms_unclean_max.
 	 */
-	if (written && (pwrite(ms->epochfd, eb, sizeof(eb), 0) !=
+	if (written && (error == EFTYPE || error == EINTEGRITY ||
+	    error == EBUSY) && (pwrite(ms->epochfd, eb, sizeof(eb), 0) !=
 	    (ssize_t)sizeof(eb) || fsync(ms->epochfd) != 0))
 		ms_detail("store %s: the epoch file could not be restored",
 		    ms->name);
