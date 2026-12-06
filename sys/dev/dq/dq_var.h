@@ -1114,7 +1114,9 @@ bool	dq_faultinj_fullpath_fail(void);
  *                          between its active reference and its q_mtx
  *                          section (point 1);
  *   DQ_FI_OWNER_PWD        dq_queue_owner_pwd between its reference to the
- *                          owner's pwddesc and PWDDESC_XLOCK (point 1).
+ *                          owner's pwddesc and PWDDESC_XLOCK (point 1);
+ *   DQ_FI_EXEC_HOLD        an attached process's exec at exec_hold(),
+ *                          before anything there (point 1).
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
@@ -1127,7 +1129,8 @@ bool	dq_faultinj_fullpath_fail(void);
 #define	DQ_FI_WRITE_APPLY	7
 #define	DQ_FI_EXECDECIDE_SET	8
 #define	DQ_FI_OWNER_PWD		9
-#define	DQ_FI_NHOLDS		10
+#define	DQ_FI_EXEC_HOLD		10
+#define	DQ_FI_NHOLDS		11
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

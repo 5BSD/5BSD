@@ -65,6 +65,7 @@
  * the guard's account never exceed hold_max, half the pool.
  */
 
+#include "opt_dq.h"
 #include "opt_execpolicy.h"
 
 #include <sys/param.h>
@@ -86,6 +87,7 @@
 #include <sys/sysctl.h>
 #include <sys/ucred.h>
 #include <sys/vnode.h>
+#include <sys/dqres.h>
 
 #include <vm/vm.h>
 #include <vm/vm_kern.h>
@@ -965,6 +967,11 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 	int error, phase;
 	bool keep;
 
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	/* debug.dq.exec_hold_pause: an attached exec reaches its hold point. */
+	if (imgp->dq_attached)
+		dq_faultinj_exec_hold_pause();
+#endif
 	imgp->imgp_flags |= IMGP_EXEC_HELD_DECIDED;
 	if (__predict_true(!exec_hold_active()))
 		return (0);

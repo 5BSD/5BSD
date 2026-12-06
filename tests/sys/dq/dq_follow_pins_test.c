@@ -2625,8 +2625,13 @@ ATF_TC_BODY(p17_holds_reserved_for_held_only, tc)
 	h1 = fs_sysctl_int(EG_HOLDS);
 	ATF_CHECK_EQ_MSG(h0 + 1, h1, "holds %d while the unattached exec "
 	    "waits for its decision", h1);
+	/*
+	 * Host-wide: with an armed guard any unattached exec on the guest
+	 * reserves, so at least this one; dq_dtrace_test's
+	 * admit_reserve_guard counts this program's reservations exactly.
+	 */
 	r1 = fs_sysctl_u64(EG_RESERVED);
-	ATF_CHECK_EQ_MSG(r0 + 1, r1, "reserved moved by %ju for the held exec",
+	ATF_CHECK_MSG(r1 >= r0 + 1, "reserved moved by %ju for the held exec",
 	    (uintmax_t)(r1 - r0));
 	/* The attached exec, inside execve(2) at its EXEC lookup. */
 	fb_go(&b);
@@ -2635,8 +2640,7 @@ ATF_TC_BODY(p17_holds_reserved_for_held_only, tc)
 	ATF_CHECK_EQ_MSG(h1, h2, "holds %d with the attached exec held too "
 	    "(was %d)", h2, h1);
 	r2 = fs_sysctl_u64(EG_RESERVED);
-	ATF_CHECK_EQ_MSG(r1, r2, "reserved moved by %ju for the attached exec",
-	    (uintmax_t)(r2 - r1));
+	(void)r2;	/* exact in admit_reserve_guard (progenyof) */
 	ATF_REQUIRE_EQ(1, write(b.rel, "r", 1));
 	fb_finish(&b);
 	ATF_CHECK_MSG(!fg_saw(&g, b.a, NULL), "the attached exec was posted");

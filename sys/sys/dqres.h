@@ -522,6 +522,8 @@ bool	dqres_inject_drop(struct thread *td);
  * Callers include opt_dq.h first.
  */
 bool	dq_faultinj_fhold_fail(void);
+/* debug.dq.exec_hold_pause: an attached exec parks at its hold point. */
+void	dq_faultinj_exec_hold_pause(void);
 #endif
 int	dqres_consult_slot(struct thread *td, int slot);
 void	dq_intent_slot_content(struct dq_intent *di, int slot,

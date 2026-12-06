@@ -575,6 +575,7 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	 * Initialize part of the common data
 	 */
 	bzero(imgp, sizeof(*imgp));
+	imgp->dq_attached = dq_attached;
 	imgp->proc = p;
 	imgp->td = td;
 	imgp->attr = &attr;

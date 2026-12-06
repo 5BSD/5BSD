@@ -68,6 +68,7 @@
 #define	K_OWNER_PWD		"debug.dq.owner_pwd_pause"
 #define	K_QUEUE_DIE		"debug.dq.queue_die"
 #define	K_FULLPATH_FAIL		"debug.dq.fullpath_fail"
+#define	K_EXEC_HOLD		"debug.dq.exec_hold_pause"
 
 #define	SV_STR		256
 
@@ -1913,9 +1914,7 @@ ATF_TC(x9_dead_queue);
 ATF_TC_HEAD(x9_dead_queue, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "X-9: a queue closed with a decision "
-	    "pending fails the exec EIO; with the flag off, an attached "
-	    "process's fexecve after its queue died is EIO, as (+) its path "
-	    "exec is");
+	    "pending fails the exec EIO (dead +1) and leaves the phase off");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(x9_dead_queue, tc)
@@ -1937,19 +1936,111 @@ ATF_TC_BODY(x9_dead_queue, tc)
 	    text);
 	ATF_CHECK_EQ(dead + 1, xd_counter("dead"));
 	ATF_CHECK_EQ(0u, sysctl_uint(EG_PHASES) & PH_BROKER);
+}
 
-	/* Flag off: fexecve, then a path exec, on the dead binding. */
+/* An attached kid of a queue that dies before the kid's go; its text. */
+static void
+dead_binding_kid(const atf_tc_t *tc, int kind, char *text, size_t len)
+{
+	struct kid_arg a;
+	struct kid k;
+	struct sv s;
+
+	(void)tc;
 	sv_init(&s, false);
 	kid_arg_init(&a);
-	kid_arg_step(&a, KS_FEXEC, "./image");
-	kid_arg_step(&a, KS_EXEC, "./image");
+	kid_arg_step(&a, kind, "./image");
 	kid_start(&k, kid_pre, kid_body, &a);
 	kid_attach(s.q, &k);
 	sv_fini(&s);
 	kid_go(&k);
+	check_exit(kid_finish(&k, text, len), 0, "the kid");
+}
+
+/*
+ * X-9f (6.4, review 1 M2): the flag-independent change to an existing
+ * path, run on dev's kernel too.  dev: the fexecve runs ("m").
+ */
+ATF_TC(x9f_fexecve_dead_binding_flag_off);
+ATF_TC_HEAD(x9f_fexecve_dead_binding_flag_off, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-9f (6.4): without DQ_QF_EXECDECIDE, "
+	    "an attached process's fexecve after its queue died fails EIO "
+	    "(dev: it runs); (+) its path exec fails EIO at the EXEC lookup, "
+	    "on dev too");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x9f_fexecve_dead_binding_flag_off, tc)
+{
+	char text[32];
+
+	image(tc, "image");
+	dead_binding_kid(tc, KS_FEXEC, text, sizeof(text));
+	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "fexecve on a dead binding: "
+	    "\"%s\"", text);
+	dead_binding_kid(tc, KS_EXEC, text, sizeof(text));
+	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "(+) path exec on a dead "
+	    "binding: \"%s\"", text);
+}
+
+/*
+ * X-9b (review 1 M1): the queue dies after the exec passed its binding
+ * checks (the descriptor branch's, or its EXEC lookup's PASS) and before
+ * the hold point, and it was the only queue with DQ_QF_EXECDECIDE, so
+ * the phase is off.  The exec must still fail EIO, not run undecided.
+ */
+static void
+x9b_one(const atf_tc_t *tc, int kind)
+{
+	struct kid_arg a;
+	struct kid k;
+	struct sv s;
+	char text[32];
+
+	ATF_REQUIRE_EQ_MSG(0u, sysctl_uint(EG_PHASES) & PH_BROKER,
+	    "another queue decides execs");
+	sv_init(&s, true);
+	kid_arg_init(&a);
+	kid_arg_step(&a, kind, "./image");
+	kid_start(&k, kid_pre, kid_body, &a);
+	kid_attach(s.q, &k);
+	dqt_hook_arm(K_EXEC_HOLD, 1);
+	kid_go(&k);
+	ATF_REQUIRE_MSG(dqt_hook_wait(K_EXEC_HOLD, 1, DQT_WAIT_MS),
+	    "the exec did not reach its hold point");
+	/* The queue dies: the bit and the phase go. */
+	sv_fini(&s);
+	ATF_CHECK_EQ(0u, sysctl_uint(EG_PHASES) & PH_BROKER);
+	dqt_hook_release(K_EXEC_HOLD);
 	check_exit(kid_finish(&k, text, sizeof(text)), 0, "the kid");
-	ATF_CHECK_MSG(strcmp(text, "E5E5") == 0, "dead binding: \"%s\"",
-	    text);
+	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "%s past its binding check, "
+	    "queue dead before the hold point: \"%s\" (\"m\": it ran "
+	    "undecided)", kind == KS_FEXEC ? "fexecve" : "path exec", text);
+	(void)tc;
+}
+
+ATF_TC_WITH_CLEANUP(x9b_death_before_hold_point);
+ATF_TC_HEAD(x9b_death_before_hold_point, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-9b (review 1 M1): an attached "
+	    "exec (fexecve; a path exec after its EXEC lookup's PASS) whose "
+	    "only deciding queue dies before its hold point "
+	    "(debug.dq.exec_hold_pause) fails EIO instead of running "
+	    "undecided");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x9b_death_before_hold_point, tc)
+{
+
+	dqt_require_fault_knob(K_EXEC_HOLD);
+	image(tc, "image");
+	x9b_one(tc, KS_FEXEC);
+	x9b_one(tc, KS_EXEC);
+}
+ATF_TC_CLEANUP(x9b_death_before_hold_point, tc)
+{
+
+	dqt_hooks_cleanup();
 }
 
 /*
@@ -2812,6 +2903,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x7_deadline_and_signals);
 	ATF_TP_ADD_TC(tp, x8_full_queue_and_uid_cap);
 	ATF_TP_ADD_TC(tp, x9_dead_queue);
+	ATF_TP_ADD_TC(tp, x9b_death_before_hold_point);
+	ATF_TP_ADD_TC(tp, x9f_fexecve_dead_binding_flag_off);
 	ATF_TP_ADD_TC(tp, x10_x14_two_phases);
 	ATF_TP_ADD_TC(tp, x12_jail_entrant);
 	ATF_TP_ADD_TC(tp, x13_vfork);

@@ -626,6 +626,7 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_WRITE_APPLY] =		{ .fh_wmesg = "dqfiwa" },
 	[DQ_FI_EXECDECIDE_SET] =	{ .fh_wmesg = "dqfies" },
 	[DQ_FI_OWNER_PWD] =		{ .fh_wmesg = "dqfiop" },
+	[DQ_FI_EXEC_HOLD] =		{ .fh_wmesg = "dqfieh" },
 };
 
 void
@@ -782,6 +783,16 @@ DQ_FAULTINJ_HOLD_SYSCTLS(execdecide_set_pause, DQ_FI_EXECDECIDE_SET,
     "set of DQ_QF_EXECDECIDE between its reference and its section");
 DQ_FAULTINJ_HOLD_SYSCTLS(owner_pwd_pause, DQ_FI_OWNER_PWD,
     "read of a queue owner's root before PWDDESC_XLOCK");
+DQ_FAULTINJ_HOLD_SYSCTLS(exec_hold_pause, DQ_FI_EXEC_HOLD,
+    "attached process's exec at its hold point");
+
+/* kern_execpolicy.c's exec_hold(), for an attached exec only. */
+void
+dq_faultinj_exec_hold_pause(void)
+{
+
+	dq_faultinj_pause_at(DQ_FI_EXEC_HOLD, 1);
+}
 
 /*
  * debug.dq.queue_die: write a queue's id (ds2_queue_id) to make it die now,

@@ -387,6 +387,25 @@ admit_reserve_guard_body()
 	atf_check -o inline:"1\n" grep -c '^reserve ' fired
 }
 
+atf_test_case admit_reserve_two_phases
+admit_reserve_two_phases_head()
+{
+	atf_set "descr" "execguard:::admit-reserve (dq-supervision-follows-" \
+	    "responsibility.md X-10, X-14): with an armed guard and a queue " \
+	    "with DQ_QF_EXECDECIDE, exactly three of the case's execs " \
+	    "reserve (the guard's two unattached ones and the flagged " \
+	    "queue's attached one), and the unflagged queue's attached exec " \
+	    "with the caps full none (knob tier)"
+	atf_set "require.user" "root"
+}
+admit_reserve_two_phases_body()
+{
+	require_dtrace
+	fire execguard:::admit-reserve "reserve %d" "arg0" dq_execdecide_test \
+	    x10_x14_two_phases
+	atf_check -o inline:"3\n" grep -c '^reserve ' fired
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case dq_probes_present
@@ -403,4 +422,5 @@ atf_init_test_cases()
 	atf_add_test_case pager_error_reason
 	atf_add_test_case admit_reserve_supervised
 	atf_add_test_case admit_reserve_guard
+	atf_add_test_case admit_reserve_two_phases
 }

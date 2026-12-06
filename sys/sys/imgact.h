@@ -135,6 +135,8 @@ struct image_params {
 	uint32_t authority_roles;
 	uint8_t exec_hold_phases;
 	const struct exec_hold_ops *exec_hold_ops[3];	/* EXEC_HOLD_NPHASES */
+	bool dq_attached;		/* 5BSD: attached (I5), read once
+					   where P_INEXEC is set */
 	bool exec_hold_restart;		/* a phase's ERESTART (also -1, the
 					   activators' "no match") */
 	void *broker_pending;
