@@ -925,8 +925,12 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	if ((error = ms_suffixed(ms, ".epoch", ename, sizeof(ename))) != 0 ||
 	    (error = ms_suffixed(ms, ".new", nname, sizeof(nname))) != 0)
 		goto fail;
-	ms->epochfd = openat(dirfd, ename, (ms->rdonly ? O_RDONLY : O_RDWR) |
-	    (create ? O_CREAT : 0) | O_CLOEXEC, 0600);
+	/*
+	 * Made even without MAPSTATE_O_CREATE: a missing epoch file beside an
+	 * existing store is a rebuild (step 2), not ENOENT.
+	 */
+	ms->epochfd = openat(dirfd, ename, (ms->rdonly ? O_RDONLY :
+	    O_RDWR | O_CREAT) | O_CLOEXEC, 0600);
 	if (ms->epochfd < 0) {
 		error = errno;
 		goto fail;

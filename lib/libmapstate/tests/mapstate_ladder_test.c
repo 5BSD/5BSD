@@ -422,10 +422,9 @@ ATF_TC_BODY(bad_epoch_rebuilds, tc)
 	mt_expect(ms, T_KV, "a", NULL);
 	mt_put(ms, T_KV, "a", "2");
 	MT_OK(mapstate_close(ms));
-	/* A missing epoch file beside an existing store. */
+	/* A missing epoch file beside an existing store (6.4 step 2). */
 	ATF_REQUIRE(unlink(MT_EPOCH) == 0);
-	ms = ladder_open(&ladder_schema, 0, ENOENT);
-	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE, MAPSTATE_REBUILD);
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
 	mt_expect(ms, T_KV, "a", NULL);
 	MT_OK(mapstate_close(ms));
 }
