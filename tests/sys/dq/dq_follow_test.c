@@ -74,8 +74,8 @@
 #define	FK_CHECK_ERRNO(want, got, what) do {				\
 	int _fk_got = (got);						\
 									\
-	ATF_CHECK_EQ_MSG((want), _fk_got, "%s: %d (%s), want %d (%s)",	\
-	    (what), _fk_got, strerror(_fk_got), (want), strerror(want));	\
+	ATF_CHECK_EQ_MSG((want), _fk_got, "%s: errno %d, want %d",	\
+	    (what), _fk_got, (want));					\
 } while (0)
 
 extern char **environ;
@@ -1792,22 +1792,25 @@ ATF_TC_BODY(f04_core_image_not_core, tc)
 	struct dqt_ctl c;
 	struct fkt t, u;
 	unsigned flag2, valid;
-	int gt, gu, image, issuer, issuer2, nnp;
+	int gt, gu, image, issuer, nnp;
 
 	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
 	issuer = fk_require_issuer(tc);
 	fk_pinned_image(tc, pinned, sizeof(pinned));
 	image = open(pinned, O_RDONLY);
 	ATF_REQUIRE_MSG(image >= 0, "%s: %s", pinned, strerror(errno));
+	/*
+	 * A grant passes one fork only (CAP_CLOFORK_ONCE): each process gets
+	 * its own, minted just before its fork.
+	 */
 	gt = fk_grant(issuer, image, CAP_AUTH_ROLE_CORE);
-	issuer2 = fk_require_issuer(tc);
-	gu = fk_grant(issuer2, image, 0);
-	ATF_REQUIRE_MSG(gt >= 0 && gu >= 0, "auth_grant(CORE): %s",
-	    strerror(errno));
+	ATF_REQUIRE_MSG(gt >= 0, "auth_grant(CORE): %s", strerror(errno));
 	dqt_init(&c);
 	fkt_start(&t);
-	fkt_start(&u);
 	ATF_REQUIRE_EQ(0, fk_self_follow(&c, t.pd, NULL, NULL));
+	gu = fk_grant(issuer, image, 0);
+	ATF_REQUIRE_MSG(gu >= 0, "auth_grant: %s", strerror(errno));
+	fkt_start(&u);
 	fkt_send(&t, 'g', gt, NULL);
 	FK_CHECK_ERRNO(0, fkt_report(&t, "install"), "auth_install");
 	fkt_exec(&t, pinned, "report", NULL);
@@ -1833,7 +1836,6 @@ ATF_TC_BODY(f04_core_image_not_core, tc)
 	(void)close(gu);
 	(void)close(image);
 	(void)close(issuer);
-	(void)close(issuer2);
 	dqt_fini(&c);
 }
 
