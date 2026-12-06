@@ -22,6 +22,41 @@
 #include "lmdb.h"
 #include "mapstate.h"
 
+/*
+ * The library's internal functions carry a _mapstate_ prefix in its
+ * objects, so the static archive defines no short global names a static
+ * consumer could collide with (the shared object exports mapstate_* only,
+ * by Version.map).
+ */
+#define	ms_crc32c	_mapstate_crc32c
+#define	ms_crc32c_init	_mapstate_crc32c_init
+#define	ms_dead	_mapstate_dead
+#define	ms_detail	_mapstate_detail
+#define	ms_epoch_decode	_mapstate_epoch_decode
+#define	ms_epoch_encode	_mapstate_epoch_encode
+#define	ms_errno	_mapstate_errno
+#define	ms_frozen_image	_mapstate_frozen_image
+#define	ms_frozen_iter	_mapstate_frozen_iter
+#define	ms_frozen_lookup	_mapstate_frozen_lookup
+#define	ms_hdr_decode	_mapstate_hdr_decode
+#define	ms_hdr_encode	_mapstate_hdr_encode
+#define	ms_map_size	_mapstate_map_size
+#define	ms_publish_meta	_mapstate_publish_meta
+#define	ms_schema_check	_mapstate_schema_check
+#define	ms_schema_digest	_mapstate_schema_digest
+#define	ms_sha256	_mapstate_sha256
+#define	ms_siphash24	_mapstate_siphash24
+#define	ms_table_dbis	_mapstate_table_dbis
+#define	ms_table_framing	_mapstate_table_framing
+#define	ms_table_key	_mapstate_table_key
+#define	ms_tdesc_decode	_mapstate_tdesc_decode
+#define	ms_tdesc_encode	_mapstate_tdesc_encode
+#define	ms_tdesc_from_def	_mapstate_tdesc_from_def
+#define	ms_tdesc_matches	_mapstate_tdesc_matches
+#define	ms_txn_begin	_mapstate_txn_begin
+#define	ms_txn_put_frozen	_mapstate_txn_put_frozen
+#define	ms_view_frames_drop	_mapstate_view_frames_drop
+
 #define	MS_SHA256_LEN	32
 #define	MS_BOOTID_LEN	16	/* kern.boot_id (kern_mib.c) */
 #define	MS_FSTYPE_LEN	8	/* f_fstypename, truncated (6.5) */
