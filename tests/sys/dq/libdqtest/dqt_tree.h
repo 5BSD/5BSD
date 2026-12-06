@@ -88,6 +88,12 @@ struct dqt_tree {
 		uint32_t	 flags;
 		int		 objs;
 	}		 term[DQT_TREE_NEV];
+	/* Every follow record (DQ_OP_FOLLOW) the tree saw, under mtx. */
+	int		 nfollow;
+	struct dqt_tree_follow {
+		int32_t		 pid;
+		uint32_t	 flags;
+	}		 follow[DQT_TREE_NEV];
 };
 
 /* A file with contents, a directory and a symlink under dir. */
@@ -106,6 +112,8 @@ void	dqt_tree_stop(struct dqt_tree *s);
 int	dqt_tree_nev(struct dqt_tree *s);
 /* How many recorded events, from index from, have this op. */
 int	dqt_tree_count_op(struct dqt_tree *s, int from, uint32_t op);
+/* How many follow records name pid with exactly these DQ_FOLLOW_F_* flags. */
+int	dqt_tree_follows(struct dqt_tree *s, pid_t pid, uint32_t flags);
 /*
  * Wait until a record of op (DQ_OP_CLOSE, DQ_OP_RELEASE) with flags set
  * in its de_flags was served for an object other than the root, at most

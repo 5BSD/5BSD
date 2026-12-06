@@ -37,6 +37,18 @@ dqt_tree_handler(int q, const struct dq_event *ev, const void *body,
 	struct dqt_tree_ev *e;
 
 	(void)q;
+	if (ev->de_op == DQ_OP_FOLLOW) {
+		const struct dq_follow_record *fr = body;
+
+		pthread_mutex_lock(&s->mtx);
+		if (bodylen >= sizeof(*fr) && s->nfollow < DQT_TREE_NEV) {
+			s->follow[s->nfollow].pid = fr->dfr_pid;
+			s->follow[s->nfollow].flags = fr->dfr_flags;
+			s->nfollow++;
+		}
+		pthread_mutex_unlock(&s->mtx);
+		return (0);
+	}
 	if (ev->de_op == DQ_OP_RESOLVE &&
 	    dq_event_resolve_ext(ev, &rb, &path, &path2, &sp, &sp2,
 	    &sb) == 0) {
@@ -187,6 +199,20 @@ dqt_tree_count_op(struct dqt_tree *s, int from, uint32_t op)
 	pthread_mutex_lock(&s->mtx);
 	for (i = from; i < s->nev; i++)
 		if (s->ev[i].op == op)
+			n++;
+	pthread_mutex_unlock(&s->mtx);
+	return (n);
+}
+
+int
+dqt_tree_follows(struct dqt_tree *s, pid_t pid, uint32_t flags)
+{
+	int i, n;
+
+	n = 0;
+	pthread_mutex_lock(&s->mtx);
+	for (i = 0; i < s->nfollow; i++)
+		if (s->follow[i].pid == pid && s->follow[i].flags == flags)
 			n++;
 	pthread_mutex_unlock(&s->mtx);
 	return (n);

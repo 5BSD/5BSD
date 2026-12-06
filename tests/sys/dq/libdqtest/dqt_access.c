@@ -259,6 +259,7 @@ static const char *const dqt_hook_knobs[] = {
 	DQT_HOOK_GETATTR_APPLY,
 	DQT_HOOK_SETIDENT_APPLY,
 	DQT_HOOK_WRITE_APPLY,
+	DQT_HOOK_FOLLOW,
 };
 
 void

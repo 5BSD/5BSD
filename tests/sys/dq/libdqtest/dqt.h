@@ -42,6 +42,32 @@
 #include <atf-c.h>
 #include <libdq.h>
 
+/*
+ * FK1 pins (dq-supervision-follows-responsibility.md 8.2) on a tree that
+ * has no DQ_OP_FOLLOW yet: the record's layout from the design (5.1), so
+ * the pins build there and fail on what the kernel does.
+ */
+#ifndef DQ_FOLLOW_VERSION
+#define	DQ_OP_FOLLOW		49
+#define	DQ_FOLLOW_VERSION	1
+#define	DQ_FOLLOW_F_INHERITED	0x00000001
+#define	DQ_FOLLOW_F_REQ_SERVED	0x00000002
+struct dq_follow_record {
+	uint32_t	dfr_version;
+	uint32_t	dfr_flags;
+	int32_t		dfr_pid;
+	int32_t		dfr_ppid;
+	uint64_t	dfr_token[8];
+	uint64_t	dfr_responsible[8];
+	uint64_t	dfr_setter[8];
+	uint32_t	dfr_ruid, dfr_euid, dfr_svuid;
+	uint32_t	dfr_rgid, dfr_egid, dfr_svgid;
+	int32_t		dfr_jid;
+	int32_t		dfr_setter_pid;
+	struct dq_exec_file dfr_image;
+};
+#endif
+
 #define	DQT_MAX_OBJECTS		8
 #define	DQT_MAX_SEQS		4096
 #define	DQT_MAX_HELD		64
@@ -50,6 +76,7 @@
 #define	DQT_MAX_IOCTL_IN	64
 #define	DQT_MAX_RESOLVES	1024
 #define	DQT_MAX_JAILREC		256
+#define	DQT_MAX_FOLLOW		64
 #define	DQT_RPATH		128
 #define	DQT_READERS_MAX		2
 #define	DQT_PATH_MAX		1024
@@ -246,6 +273,20 @@ struct dqt_ctl {
 		char		 name[64];
 	}		 js[DQT_MAX_JAILREC] DQT_GUARDED;
 	int		 njs DQT_GUARDED;
+	/*
+	 * Every follow record (DQ_OP_FOLLOW), in delivery order, with the
+	 * number of RESOLVE events recorded before it (an index into rs[]).
+	 */
+	struct dqt_follow_seen {
+		uint32_t	 version, flags;
+		int32_t		 pid, ppid, setter_pid, jid, caller_pid;
+		uint32_t	 euid, ruid;
+		uint64_t	 token0, resp0, setter0;	/* first words */
+		uint64_t	 image_fileid;
+		uint64_t	 seq, id, object;
+		int		 nrs;
+	}		 fl[DQT_MAX_FOLLOW] DQT_GUARDED;
+	int		 nfl DQT_GUARDED;
 };
 
 /*
@@ -311,6 +352,8 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
 #define	DQT_HOOK_GETATTR_APPLY	"debug.dq.getattr_apply_pause"
 #define	DQT_HOOK_SETIDENT_APPLY	"debug.dq.setident_apply_pause"
 #define	DQT_HOOK_WRITE_APPLY	"debug.dq.write_apply_pause"
+/* FK1: 1, 2 responsibility_set(2)'s third-party window; 3 the commit. */
+#define	DQT_HOOK_FOLLOW		"debug.dq.follow_park"
 void	dqt_hook_arm(const char *knob, u_int point);
 bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
 void	dqt_hook_release(const char *knob);
