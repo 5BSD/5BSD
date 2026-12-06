@@ -167,6 +167,9 @@ cdbr_open_mem(void *base, size_t size, int flags __unused,
 	}
 
 	cdbr = malloc(sizeof(*cdbr));
+	/* 5BSD local: a failed allocation returns NULL (errno ENOMEM). */
+	if (cdbr == NULL)
+		return NULL;
 	cdbr->unmap = unmap;
 	cdbr->cookie = cookie;
 
