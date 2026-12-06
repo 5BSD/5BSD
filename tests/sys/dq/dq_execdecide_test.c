@@ -2709,7 +2709,7 @@ ATF_TC_HEAD(x20_owner_exit_parked, tc)
 ATF_TC_BODY(x20_owner_exit_parked, tc)
 {
 	struct kid_arg a;
-	int go[2], die[2], out[2], rep[2], q, kpd, status;
+	int go[2], die[2], out[2], rep[2], ready[2], q, kpd, status;
 	char text[32], b;
 	pid_t o, kp;
 
@@ -2719,6 +2719,7 @@ ATF_TC_BODY(x20_owner_exit_parked, tc)
 	ATF_REQUIRE_EQ(0, pipe(die));
 	ATF_REQUIRE_EQ(0, pipe(out));
 	ATF_REQUIRE_EQ(0, pipe(rep));
+	ATF_REQUIRE_EQ(0, pipe(ready));
 	kid_arg_init(&a);
 	kid_arg_step(&a, KS_FEXEC, "./image");
 	o = fork();
@@ -2736,13 +2737,19 @@ ATF_TC_BODY(x20_owner_exit_parked, tc)
 			_exit(101);
 		if (kp == 0) {
 			(void)close(go[1]);
+			/*
+			 * The image is opened before the attach: once
+			 * attached, the open would be posted to a queue
+			 * nobody reads.
+			 */
 			kid_pre(&a, out[1]);
-			if (read(go[0], &b, 1) != 1)
+			if (write(ready[1], "r", 1) != 1 ||
+			    read(go[0], &b, 1) != 1)
 				_exit(DQT_EXIT_NOGO);
 			kid_body(&a, out[1]);
 			_exit(0);
 		}
-		if (dq_attach(q, kpd) != 0)
+		if (read(ready[0], &b, 1) != 1 || dq_attach(q, kpd) != 0)
 			_exit(102);
 		if (write(rep[1], &kp, sizeof(kp)) != sizeof(kp))
 			_exit(103);
