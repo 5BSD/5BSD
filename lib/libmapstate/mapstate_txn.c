@@ -356,7 +356,8 @@ mapstate_iter(struct mapstate_view *v, uint32_t tid, const void *from,
 			return (EINVAL);
 		return (ms_frozen_iter(v, tid, cb, arg));
 	}
-	if (from != NULL && (t->def.mt_flags & MAPSTATE_T_TEXTKEY) != 0)
+	if (from != NULL && ((t->def.mt_flags & MAPSTATE_T_TEXTKEY) != 0 ||
+	    fromlen < t->def.mt_key_min || fromlen > t->def.mt_key_max))
 		return (EINVAL);
 	if ((rc = mdb_cursor_open(v->txn, t->dbi, &c)) != 0)
 		return (ms_errno(rc));
