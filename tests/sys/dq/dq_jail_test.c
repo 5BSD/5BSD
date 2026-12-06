@@ -2230,7 +2230,7 @@ ATF_TC_BODY(jtr8_rdom_full_queue, tc)
 	struct rdom_open ro;
 	struct rdom_info ri;
 	struct rdom_retire rt;
-	struct jt_int extra[3];
+	struct jt_int extra[2];
 	struct jt_int max[] = { { "children.max", 3 }, { NULL, 0 } };
 	struct bound b;
 	int rc, ctl, jid;
@@ -2251,11 +2251,14 @@ ATF_TC_BODY(jtr8_rdom_full_queue, tc)
 	memcpy(ro.key, "jtr8d", 5);
 	memcpy(ro.boot, rr.boot, sizeof(ro.boot));
 	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_OPEN, &ro));
-	extra[0] = max[0];
-	extra[1].name = "rdom_fd";
-	extra[1].value = ro.fd;
-	extra[2].name = NULL;
-	extra[2].value = 0;
+	/*
+	 * The children carry only the descriptor: a child's children.max must
+	 * stay below its parent's (EPERM otherwise), and the parent has max.
+	 */
+	extra[0].name = "rdom_fd";
+	extra[0].value = ro.fd;
+	extra[1].name = NULL;
+	extra[1].value = 0;
 
 	bound_init(&b, "dqjt_r8", 0, max);
 	dqt_pause(&b.c);
