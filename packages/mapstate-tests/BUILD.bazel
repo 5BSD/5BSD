@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_pkg_family.bzl", "bsd_pkg_family")
+load("//tools/build/bazel:bsd_pkg_layout.bzl", "bsd_pkg_layout")
+load("//tools/build/bazel:bsd_pkg_manifest.bzl", "bsd_pkg_manifests")
+load("//tools/build/bazel:bsd_pkg_create.bzl", "bsd_pkg_create")
+
+exports_files(["mapstate-tests.ucl"])
+
+_MANIFESTS = ["//lib/liblmdb/tests:install_" + program for program in [
+    "lmdb_open_test", "lmdb_verify_test", "lmdb_verify", "mtest", "mtest2", "mtest3", "mtest4", "mtest5"]] + [
+    "//lib/liblmdb/tests:install_extra"]
+
+bsd_pkg_layout(
+    name = "package_layout", manifests = _MANIFESTS,
+    packages = ["mapstate-tests", "mapstate-tests-dbg"], suffix_tags = ["dbg"],
+    dependencies = {"mapstate-tests": ["atf", "kyua", "set-base", "mapstate"], "mapstate-tests-dbg": ["mapstate-tests"]},
+    external_dependencies = ["//packages/atf:atf_dependency", "//packages/kyua:kyua_dependency",
+        "//release/packages:set-base_dependency", "//packages/mapstate:mapstate_dependency"],
+)
+
+bsd_pkg_manifests(
+    name = "package_manifests",
+    layout = ":package_layout",
+    version = "//tools/build/bazel/config:package_version",
+    template = ":mapstate-tests.ucl",
+    prefix = "5BSD",
+    maintainer = "re@5bsd.org",
+    www = "https://github.com/5BSD/5BSD",
+    license_logic = "multi",
+    licenses = ["BSD2CLAUSE", "OPENLDAP"],
+    annotations = {"set": "tests"},
+    generator = "//release/packages:generate-ucl.lua",
+    flua = "@bsd_sdk//toolchain:extra_flua",
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_flua_runtime"],
+)
+
+bsd_pkg_create(
+    name = "packages",
+    manifests = ":package_manifests",
+    archive = "//lib/liblmdb:tests_install_archive",
+    abi_file = "//lib/liblmdb/tests:lmdb_verify",
+    osversion_header = "//sys/sys:param.h",
+    format = "tzst",
+    threads = "//tools/build/bazel/config:package_threads",
+    epoch = 0,
+    pkg = "@bsd_sdk//toolchain:extra_pkg",
+    tar = "@bsd_sdk//toolchain:extra_tar",
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_pkg_runtime", "@bsd_sdk//toolchain:extra_tar_runtime"],
+)
+
+bsd_pkg_family(
+    name = "family",
+    family = "mapstate-tests",
+    template = "mapstate-tests.ucl",
+    subpackages = ["dbg"],
+    sets = ["tests"],
+    licenses = ["BSD2CLAUSE", "OPENLDAP"],
+    dependencies = {"mapstate-tests": ["atf", "kyua", "set-base", "mapstate"]},
+    visibility = ["//packages:__pkg__"],
+)

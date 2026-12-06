@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# libprivatelmdb (lib/liblmdb/Makefile): PRIVATELIB, SHLIB_MAJOR 1, WARNS 2,
+# -I contrib/lmdb -DMDB_USE_POSIX_MUTEX=1 -DMDB_USE_ROBUST=1; MDB_RPAGE_CACHE
+# keeps lmdb.h's default (contrib/lmdb/FREEBSD-upgrade).
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_library_installation_archives")
+load("//lib/libc:test_policy.bzl", "libc_test_copts")
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+# bsd.sys.mk WARNS=2 for C; -fPIE is the program flag, not the library's.
+WARNS2 = [flag for flag in libc_test_copts(2) if flag != "-fPIE"]
+# Make installs ordinary objects in libprivatelmdb.a and -fpic objects in the
+# shared object; rules_cc selects each variant.
+cc_library(name = "lmdb", srcs = ["//contrib/lmdb:mdb.c", "//contrib/lmdb:midl.c"],
+    deps = ["//contrib/lmdb:headers", "//lib/libthr:thr"], copts = WARNS2,
+    local_defines = ["MDB_USE_POSIX_MUTEX=1", "MDB_USE_ROBUST=1"], features = ["bsd_small_pic"],
+    linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//lib/liblmdb:__subpackages__"])
+bsd_component_archive(name = "static_archive", groups = [":lmdb"], target_compatible_with = _PLATFORM,
+    visibility = ["//visibility:public"])
+cc_shared_library(name = "lmdb_shared", deps = [":lmdb"], dynamic_deps = ["//lib/libthr:thr_shared"],
+    shared_lib_name = "libprivatelmdb.so.1",
+    user_link_flags = ["-Wl,-soname,libprivatelmdb.so.1", "-Wl,--fatal-warnings,--warn-shared-textrel"],
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+
+load(":installation.bzl", "library_installation")
+library_installation(name = "install_manifest")
+
+_TESTS = ["//lib/liblmdb/tests:install_" + program for program in [
+    "lmdb_open_test", "lmdb_verify_test", "lmdb_verify", "mtest", "mtest2", "mtest3", "mtest4", "mtest5"]] + [
+    "//lib/liblmdb/tests:install_extra"]
+_LIBRARY_DIRECTORIES = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/lib"]} | {
+    "/usr/share/licenses/lmdb": '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate"]}',
+}
+_TEST_DIRECTORIES = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests","dbg"]}' for d in [
+    "/usr/lib/debug/usr", "/usr/lib/debug/usr/tests", "/usr/lib/debug/usr/tests/lib", "/usr/lib/debug/usr/tests/lib/liblmdb"]} | {
+    "/usr/tests/lib/liblmdb": '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests"]}',
+}
+# Library and test payloads keep their own package claims (mapstate,
+# mapstate-tests) in separate archives; tests follow the tests option.
+bsd_library_installation_archives(
+    name = "installation_archives", production_name = "install_archive", test_name = "tests_install_archive",
+    production_manifests = [":install_manifest"],
+    test_manifests = select({"//tools/build/bazel/config:tests_enabled": _TESTS, "//conditions:default": []}),
+    production_directories = _LIBRARY_DIRECTORIES,
+    test_directories = select({"//tools/build/bazel/config:tests_enabled": _TEST_DIRECTORIES, "//conditions:default": {}}),
+    visibility = ["//lib:__pkg__", "//packages/mapstate:__pkg__", "//packages/mapstate-tests:__pkg__"],
+    mtree_specs = {
+        "//etc/mtree:BSD.tests.dist": "/usr/tests",
+        "//etc/mtree:BSD.root.dist": "/",
+        "//etc/mtree:BSD.usr.dist": "/usr",
+        "//etc/mtree:BSD.include.dist": "/usr/include",
+        "//etc/mtree:BSD.debug.dist": "/usr/lib",
+    },
+    passwd = "//etc:master.passwd",
+    group = "//etc:group",
+    mtree = "@bsd_sdk//toolchain:extra_mtree",
+    epoch = 0,
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"],
+)
+
+filegroup(name = "package_abi", srcs = [":install_manifest_stripped"], visibility = ["//packages/mapstate:__pkg__"])

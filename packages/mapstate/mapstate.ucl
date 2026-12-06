@@ -1,0 +1,13 @@
+/*
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+comment = "Crash-safe mapped state storage for base system services"
+
+desc = <<EOD
+The storage the exec guard and the supervisors keep their state in: a
+private build of LMDB, the Lightning Memory-Mapped Database
+(libprivatelmdb), with local changes to open an environment by descriptor
+and to verify a data file without mapping it.  The library is for programs
+in the base system; code built outside it should use the lmdb port.
+EOD

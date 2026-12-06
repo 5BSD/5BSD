@@ -605,6 +605,8 @@
         ..
         libkvm
         ..
+        liblmdb
+        ..
         liblogcmp
         ..
         libnotify

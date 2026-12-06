@@ -1,0 +1,31 @@
+NetBSD constant database (cdb) reader and writer
+
+Upstream:  NetBSD src (https://github.com/NetBSD/src, the official git
+           mirror of NetBSD CVS), branch netbsd-11 at
+           bd093258827718678b6429ea385e8918c673db29 (2026-11-27)
+License:   BSD-2-Clause, The NetBSD Foundation (in each file)
+
+Vendor branch vendor/netbsd-cdb, tags vendor/netbsd-cdb/<date>.  The files
+keep their NetBSD paths, with these CVS revisions:
+
+	common/lib/libc/cdb/cdbr.c		1.2
+	common/lib/libc/stdlib/mi_vector_hash.c	1.1
+	include/cdbw.h				1.3
+	lib/libc/cdb/cdbw.c			1.9
+	lib/libc/cdb/cdb.5			1.6
+	lib/libc/cdb/cdbr.3			1.7
+	lib/libc/cdb/cdbw.3			1.9
+	lib/libc/stdlib/mi_vector_hash.3	1.2
+	sys/sys/cdbr.h				1.1
+
+They are for libmapstate (lib/libmapstate, a later slice), which compiles
+them in without exporting them; cdbr_open_mem() reads a frozen table
+in place.  Nothing builds them yet.
+
+To import a new version, fetch the files above from a NetBSD release
+branch, commit them as the new tip of vendor/netbsd-cdb, tag it, and merge
+it with
+
+	git subtree merge -P contrib/netbsd-cdb vendor/netbsd-cdb/<date>
+
+Never make local changes on the vendor branch.  Local changes: none.

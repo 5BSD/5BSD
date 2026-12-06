@@ -84,6 +84,7 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 	libkiconv \
 	libkldelf \
 	libkvm \
+	liblmdb \
 	liblogcmp \
 	libnotify \
 	liblua \

@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_pkg_family.bzl", "bsd_pkg_family")
+load("//tools/build/bazel:bsd_pkg_layout.bzl", "bsd_pkg_layout")
+load("//tools/build/bazel:bsd_pkg_manifest.bzl", "bsd_pkg_manifests")
+load("//tools/build/bazel:bsd_pkg_create.bzl", "bsd_pkg_create")
+load("//tools/build/bazel:bsd_pkg_dependency.bzl", "bsd_pkg_dependency")
+
+exports_files(["mapstate.ucl"])
+
+# The mapped-state storage: libprivatelmdb and its licence (packages/mapstate/Makefile).
+bsd_pkg_layout(
+    name = "package_layout",
+    manifests = ["//lib/liblmdb:install_manifest"],
+    packages = ["mapstate", "mapstate-dbg", "mapstate-dev"],
+    suffix_tags = ["dbg", "dev"],
+    dependencies = {"mapstate-dbg": ["mapstate"], "mapstate-dev": ["mapstate"]},
+)
+
+bsd_pkg_manifests(
+    name = "package_manifests",
+    layout = ":package_layout",
+    version = "//tools/build/bazel/config:package_version",
+    template = ":mapstate.ucl",
+    prefix = "5BSD",
+    maintainer = "re@5bsd.org",
+    www = "https://github.com/5BSD/5BSD",
+    license_logic = "multi",
+    licenses = ["OPENLDAP", "BSD2CLAUSE"],
+    annotations = {"set": "minimal"},
+    generator = "//release/packages:generate-ucl.lua",
+    flua = "@bsd_sdk//toolchain:extra_flua",
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_flua_runtime"],
+)
+
+bsd_pkg_create(
+    name = "packages",
+    manifests = ":package_manifests",
+    archive = "//lib/liblmdb:install_archive",
+    abi_file = "//lib/liblmdb:package_abi",
+    osversion_header = "//sys/sys:param.h",
+    format = "tzst",
+    threads = "//tools/build/bazel/config:package_threads",
+    epoch = 0,
+    pkg = "@bsd_sdk//toolchain:extra_pkg",
+    tar = "@bsd_sdk//toolchain:extra_tar",
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_pkg_runtime", "@bsd_sdk//toolchain:extra_tar_runtime"],
+)
+
+bsd_pkg_dependency(name = "mapstate_dependency", package = "mapstate", origin = "base/5BSD-mapstate",
+    version = "//tools/build/bazel/config:package_version", visibility = ["//visibility:public"])
+
+bsd_pkg_family(
+    name = "family",
+    family = "mapstate",
+    template = "mapstate.ucl",
+    subpackages = ["dbg", "dev"],
+    sets = ["minimal"],
+    licenses = ["OPENLDAP", "BSD2CLAUSE"],
+    visibility = ["//packages:__pkg__"],
+)

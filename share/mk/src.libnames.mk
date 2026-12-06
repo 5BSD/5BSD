@@ -31,6 +31,7 @@ _PRIVATELIBS=	\
 		heimipcs \
 		kldelf \
 		ldns \
+		lmdb \
 		nghttp2 \
 		opencsd \
 		pkgconf \
@@ -469,6 +470,7 @@ _DP_kldelf=	elf
 _DP_krb5ss=	edit
 _DP_kvm=	elf
 _DP_ldns=	ssl crypto
+_DP_lmdb=	pthread
 _DP_lua=	m
 _DP_lutok=	lua
 _DP_lzma=	md pthread

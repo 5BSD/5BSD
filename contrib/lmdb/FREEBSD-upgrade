@@ -1,0 +1,96 @@
+LMDB (Lightning Memory-Mapped Database), from OpenLDAP
+
+Upstream:  https://git.openldap.org/openldap/openldap.git, tag LMDB_1.0.3
+           (commit d4dc8e21ddbcb0c3d6a53b3c19c87559fad2b402), directory
+           libraries/liblmdb
+Distfile:  databases/lmdb's openldap-openldap-LMDB_1.0.3_GH0.tar.gz,
+           SHA256 e2d6d9985a16d7ce6bbf5e97c7099c50e38950ee98a7dd8e30c82b74eb9ee382
+           (the same tree; compared file by file at the import)
+License:   OpenLDAP Public License 2.8 (LICENSE, COPYRIGHT).  Binary
+           packages must carry both: lib/liblmdb installs them in
+           /usr/share/licenses/lmdb.
+
+Vendor branch vendor/lmdb, tags vendor/lmdb/<version>.  The branch holds
+libraries/liblmdb at its root, less the files FREEBSD-Xlist names (the
+command-line tools and their manuals, the upstream build files, mplay.c,
+and the MDB_RPAGE_CACHE encryption and checksum examples and their tests).
+
+To import a new release:
+
+	git clone https://git.openldap.org/openldap/openldap.git
+	cd openldap && git checkout LMDB_<version>
+	mkdir /tmp/lmdb && (git archive LMDB_<version> libraries/liblmdb |
+	    tar -xf - -C /tmp/lmdb --strip-components=2 -X FREEBSD-Xlist)
+
+then, in the src tree, commit /tmp/lmdb as the new tip of vendor/lmdb,
+tag it vendor/lmdb/<version>, and merge it with
+
+	git subtree merge -P contrib/lmdb vendor/lmdb/<version>
+
+Check that no new upstream file should be listed in FREEBSD-Xlist or
+built, and run the tests in /usr/tests/lib/liblmdb (in a guest).  Never
+make local changes on the vendor branch.
+
+Build configuration (lib/liblmdb):
+- MDB_USE_POSIX_MUTEX and MDB_USE_ROBUST: robust process-shared mutexes
+  in the lock file, as mdb.c selects for FreeBSD 11.1 and later.
+- MDB_RPAGE_CACHE is left at upstream's default (1): 1.0.3 does not
+  compile with it set to 0.  Nothing enables its paths at run time:
+  MDB_REMAP_CHUNKS, mdb_env_set_encrypt() and mdb_env_set_checksum() are
+  not used, so the data file is mapped once and read in place.
+- MDB_FDATASYNC is fdatasync(2) on FreeBSD 11.1 and later.
+
+Local changes, each marked "5BSD local" in lmdb.h and mdb.c:
+
+L0-1	mdb_env_openat(env, dirfd, flags, mode): open an environment in a
+	directory given by descriptor (openat(2) for data.mdb and
+	lock.mdb, so it works in capability mode).  MDB_env.me_dirfd is
+	used by mdb_fopen() during the open only.
+
+L0-2	mdb_env_openfd(env, datafd, lockfd, flags): open an environment on
+	two descriptors the caller hands over (anonymous memory objects
+	from memfd_create(2), which grow when written past their end, as
+	LMDB's pwrite(2) extension of the data file needs).  LMDB takes
+	ownership: no dup(2), closed by
+	mdb_env_close() or by a failed open.  The environment is private
+	to the process: no fcntl(2) record locks (shared memory objects
+	refuse them), the lock region is initialized at every open, and
+	meta writes go through the data descriptor (there is no O_DSYNC
+	descriptor; mdb_env_write_meta() syncs it unless MDB_NOSYNC, and a
+	failed sync takes upstream's failed-write path, "meta_restore",
+	and makes the environment unusable, as a failed O_DSYNC write
+	does).  MDB_PREVSNAPSHOT is refused (its first commit takes a
+	record lock), as are two descriptors of one object.
+
+	Residual, as upstream: the failed-write path writes back only the
+	old mm_txnid and mm_last_pg, so the restored slot keeps the failed
+	commit's mm_dbs under the old txnid.  It is never the newest meta
+	again, but it no longer describes the snapshot it held: an
+	MDB_PREVSNAPSHOT open of it would be inconsistent.  The verifier
+	catches it (the failed commit's pages carry a newer mp_txnid, or
+	lie past the restored mm_last_pg), and
+	lmdb_open_test:openfd_meta_sync_failure_restores pins that its
+	META_PREV verify is MDB_CORRUPTED.  No change needed.
+
+L0-3	mdb_env_verify_fd(), mdb_env_read_fd() and mdb_env_node_overhead():
+	a verifier and a one-key reader that read the data file with
+	pread(2) only (never mapped, lock file untouched, nothing written),
+	for a chosen meta page (MDB_VERIFY_META_LATEST or
+	MDB_VERIFY_META_PREV).  Built from mdb.c's own page, node, meta and
+	IDL definitions, so a format change breaks their build or tests.
+	A read error is a failure with a reason (MDB_VERIFY_IO), never a
+	signal.  LMDB 1.0 counts a sorted-duplicate sub-database's
+	branch and leaf pages in its owner's record too (mdb_subdb_adjust()),
+	and so does the verifier.
+
+L0-4	mdb_txn_renew0(): after a read transaction copies its meta page,
+	re-check mti_txnid and renew again if a commit moved it.  The
+	ITS#7970 loop protects the snapshot's pages but not its meta slot:
+	a reader stopped between that loop and the copy while two commits
+	ran took the newer snapshot under the older ID, or a torn mm_dbs
+	(lib/liblmdb/tests lmdb_open_test:renew_recheck_under_preemption).
+
+All four are to be offered upstream.  At an upgrade, re-apply them on
+the new release, review the verifier against any change to the page,
+node, meta or freelist formats (MDB_DATA_VERSION), and run
+lib/liblmdb/tests.
