@@ -61,9 +61,11 @@ udp_unconnected_two_peers_body()
 	atf_check -s exit:0 jexec pfpeera python3.12 $helper udp 192.0.2.2 a2
 	atf_check -s exit:0 jexec pfpeerb python3.12 $helper udp 198.51.100.2 b2
 	wait
-	# Two distinct flows, each with its own state.
+	# Each client run is a new socket with its own ephemeral port, so the
+	# four exchanges are four flows, each with its own state.  Every reply
+	# above only passed because it found its own flow's state.
 	jexec pfsrv pfctl -ss > states.out
-	atf_check -s exit:0 -o inline:'2\n' sh -c "grep -c 'udp.*:5000' states.out"
+	atf_check -s exit:0 -o inline:'4\n' sh -c "grep -c 'udp.*:5000' states.out"
 }
 udp_unconnected_two_peers_cleanup() { vnet_cleanup; }
 
