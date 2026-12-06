@@ -3523,4 +3523,23 @@
 		    _Inout_opt_ void *arg
 		);
 	}
+1032	AUE_CAP_XFER_GET	STD|CAPENABLED {
+		int cap_xfer_get(
+		    int fd,
+		    _Out_ int *statep
+		);
+	}
+1033	AUE_CAP_CLOEXEC_GET	STD|CAPENABLED {
+		int cap_cloexec_get(
+		    int fd,
+		    _Out_ int *statep
+		);
+	}
+1034	AUE_CAP_CLOFORK_GET	STD|CAPENABLED {
+		int cap_clofork_get(
+		    int fd,
+		    _Out_ int *statep
+		);
+	}
+
 ; vim: syntax=off

@@ -3848,6 +3848,30 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 3;
 		break;
 	}
+	/* cap_xfer_get */
+	case 1032: {
+		struct cap_xfer_get_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->statep; /* int * */
+		*n_args = 2;
+		break;
+	}
+	/* cap_cloexec_get */
+	case 1033: {
+		struct cap_cloexec_get_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->statep; /* int * */
+		*n_args = 2;
+		break;
+	}
+	/* cap_clofork_get */
+	case 1034: {
+		struct cap_clofork_get_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->statep; /* int * */
+		*n_args = 2;
+		break;
+	}
 	default:
 		*n_args = 0;
 		break;
@@ -10307,6 +10331,45 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* cap_xfer_get */
+	case 1032:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland int *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* cap_cloexec_get */
+	case 1033:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland int *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* cap_clofork_get */
+	case 1034:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland int *";
+			break;
+		default:
+			break;
+		};
+		break;
 	default:
 		break;
 	};
@@ -12504,6 +12567,21 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* chan_ctl */
 	case 1031:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* cap_xfer_get */
+	case 1032:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* cap_cloexec_get */
+	case 1033:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* cap_clofork_get */
+	case 1034:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;

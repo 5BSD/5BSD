@@ -58,10 +58,26 @@
 .Nm dq_reply_resolve_real ,
 .Nm dq_reply_resolve_realp ,
 .Nm dq_reply_resolve_swap ,
+.Nm dq_limits_init ,
+.Nm dq_limits_rights ,
+.Nm dq_limits_fcntls ,
+.Nm dq_limits_ioctls ,
+.Nm dq_limits_xfer_rights ,
+.Nm dq_limits_xfer_fcntls ,
+.Nm dq_limits_xfer_ioctls ,
+.Nm dq_limits_xfer ,
+.Nm dq_limits_cloexec ,
+.Nm dq_limits_clofork ,
+.Nm dq_reply_resolve_pass_limits ,
+.Nm dq_reply_resolve_fd_limits ,
+.Nm dq_reply_resolve_swap_limits ,
+.Nm dq_reply_resolve_real_limits ,
+.Nm dq_reply_resolve_realp_limits ,
 .Nm dq_event_readdir ,
 .Nm dq_dirent_add ,
 .Nm dq_reply_readdir ,
 .Nm dq_standing_add ,
+.Nm dq_standing_add_limits ,
 .Nm dq_standing_del ,
 .Nm dq_standing_flush ,
 .Nm dq_execguard_bind ,
@@ -279,6 +295,48 @@ DescriptorQueue controller library
 .Fc
 .Ft int
 .Fn dq_reply_resolve_swap "int q" "uint64_t id" "int fd" "uint32_t flags"
+.Ft void
+.Fn dq_limits_init "struct dq_limits *lim"
+.Ft int
+.Fn dq_limits_rights "struct dq_limits *lim" "const cap_rights_t *rights"
+.Ft int
+.Fn dq_limits_fcntls "struct dq_limits *lim" "uint32_t fcntls"
+.Ft int
+.Fn dq_limits_ioctls "struct dq_limits *lim" "const cap_ioctl_t *cmds" "size_t ncmds"
+.Ft int
+.Fn dq_limits_xfer_rights "struct dq_limits *lim" "const cap_rights_t *rights"
+.Ft int
+.Fn dq_limits_xfer_fcntls "struct dq_limits *lim" "uint32_t fcntls"
+.Ft int
+.Fn dq_limits_xfer_ioctls "struct dq_limits *lim" "const cap_ioctl_t *cmds" "size_t ncmds"
+.Ft int
+.Fn dq_limits_xfer "struct dq_limits *lim" "int state"
+.Ft int
+.Fn dq_limits_cloexec "struct dq_limits *lim" "int state"
+.Ft int
+.Fn dq_limits_clofork "struct dq_limits *lim" "int state"
+.Ft int
+.Fn dq_reply_resolve_pass_limits "int q" "uint64_t id" "const struct dq_limits *lim"
+.Ft int
+.Fo dq_reply_resolve_fd_limits
+.Fa "int q" "uint64_t id" "uint32_t kind" "uint32_t flags"
+.Fa "const struct dq_ident_file *ident" "const struct dq_policy *pol"
+.Fa "uint64_t *objectp" "int32_t *reasonp" "const struct dq_limits *lim"
+.Fc
+.Ft int
+.Fo dq_reply_resolve_swap_limits
+.Fa "int q" "uint64_t id" "int fd" "uint32_t flags"
+.Fa "const struct dq_limits *lim"
+.Fc
+.Ft int
+.Fo dq_reply_resolve_real_limits
+.Fa "int q" "uint64_t id" "const char *path" "const struct dq_limits *lim"
+.Fc
+.Ft int
+.Fo dq_reply_resolve_realp_limits
+.Fa "int q" "uint64_t id" "const struct dq_ident_file *ident"
+.Fa "const char *realpath" "const struct dq_limits *lim"
+.Fc
 .Ft int
 .Fn dq_event_readdir "const struct dq_event *ev" "const struct dq_readdir_body **body"
 .Ft int
@@ -295,6 +353,12 @@ DescriptorQueue controller library
 .Fo dq_standing_add
 .Fa "int q" "int rootfd" "const char *path" "uint32_t flags" "uint32_t ops"
 .Fa "uint32_t action" "int error" "uint64_t *idp"
+.Fc
+.Ft int
+.Fo dq_standing_add_limits
+.Fa "int q" "int rootfd" "const char *path" "uint32_t flags" "uint32_t ops"
+.Fa "uint32_t action" "int error" "const struct dq_limits *lim"
+.Fa "uint64_t *idp"
 .Fc
 .Ft int
 .Fn dq_standing_del "int q" "uint64_t id"
@@ -1917,6 +1981,68 @@ is 0 (or, from a non-local file system, while
 is 0), are
 .Er ENOTCAPABLE
 .Pq Dv RINROOT No clamps at the start instead .
+.Ss Answer blocks
+An answer to an open may narrow the descriptor the open installs
+.Pq Xr dq 4 , Sx Answer blocks :
+its Capsicum rights, fcntl limit and ioctl list, its transfer ceiling,
+and its transfer, close-on-exec and close-on-fork states.
+The kernel installs, part by part, the tighter of what it would install
+without the block and the block; nothing in a block widens a descriptor.
+.Pp
+.Fn dq_limits_init
+starts a block with no part set.
+.Fn dq_limits_rights ,
+.Fn dq_limits_fcntls
+and
+.Fn dq_limits_ioctls
+set the descriptor's rights, fcntl limit
+.Pq Dv CAP_FCNTL_*
+and ioctl list (at most 256 commands);
+.Fn dq_limits_xfer_rights ,
+.Fn dq_limits_xfer_fcntls
+and
+.Fn dq_limits_xfer_ioctls
+the same for its transfer ceiling, what a send of it conveys;
+.Fn dq_limits_xfer ,
+.Fn dq_limits_cloexec
+and
+.Fn dq_limits_clofork
+its states
+.Pq Dv CAP_XFER_* , CAP_CLOEXEC_* , CAP_CLOFORK_* .
+Each returns \-1 with
+.Er EINVAL
+for a value outside its part.
+The ioctl arrays are referenced, not copied, and must live until the
+answer is sent.
+.Pp
+.Fn dq_reply_resolve_pass_limits ,
+.Fn dq_reply_resolve_fd_limits ,
+.Fn dq_reply_resolve_swap_limits ,
+.Fn dq_reply_resolve_real_limits
+and
+.Fn dq_reply_resolve_realp_limits
+are their namesakes without
+.Sy _limits
+with the block
+.Fa lim
+(which may be
+.Dv NULL ) .
+A block with rights must give every right the open's flags need
+.Pq Va drs_mode ,
+or the answer is
+.Er EINVAL
+and the event stays in flight: an open creates and truncates before its
+descriptor is installed.
+A block on any other answer, or on an open that installs nothing
+.Pq Dv DQ_RF_NOINSTALL ,
+is
+.Er EINVAL
+as well.
+A SWAP answer's own descriptor still carries no state; to hand over a
+.Dv CAP_XFER_ONCE
+descriptor, keep the controller's entry unlimited and ask for
+.Dv CAP_XFER_ONCE
+in the block.
 .Ss Standing rules
 A standing rule is an answer the queue gives without posting
 .Dv DQ_OP_RESOLVE ,
@@ -2018,6 +2144,28 @@ or
 of
 .Fn dq_get_stats2 .
 Rules are meant to change rarely.
+.Pp
+.Fn dq_standing_add_limits
+is
+.Fn dq_standing_add
+with an answer block
+.Pq Sx Answer blocks
+for a
+.Dv DQ_STANDING_PASS
+rule whose
+.Fa ops
+is
+.Fn DQ_STANDING_OP DQ_ROP_OPEN
+alone: an open the rule decides installs what
+.Fn dq_reply_resolve_pass_limits
+with
+.Fa lim
+installs, and an open whose flags need rights
+.Fa lim
+does not give is posted instead.
+The two ioctl lists of
+.Fa lim
+together hold at most 256 commands.
 .Ss The exec guard
 These calls are the transport of the exec guard and of the Capability
 Brokers it hands processes to; the requests, their rules and their errors

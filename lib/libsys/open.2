@@ -504,6 +504,17 @@ flag.
 Such an open behaves as if the current path of the file referenced by
 .Fa fd
 is passed, except that path walk permissions are not checked.
+The new descriptor keeps the transfer, close-on-exec and close-on-fork
+states and the transfer ceiling of
+.Fa fd
+.Po see
+.Xr cap_xfer_limit 2 ,
+.Xr cap_cloexec_limit 2 ,
+.Xr cap_clofork_limit 2
+and
+.Xr cap_xfer_rights_limit 2
+.Pc ,
+as it keeps its capability rights.
 See also the description of
 .Dv AT_EMPTY_PATH
 flag for

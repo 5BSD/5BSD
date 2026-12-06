@@ -477,4 +477,7 @@ SYSCALL_SYMBOLS = [
     "chan_recv",
     "chan_call",
     "chan_ctl",
+    "cap_xfer_get",
+    "cap_cloexec_get",
+    "cap_clofork_get",
 ]

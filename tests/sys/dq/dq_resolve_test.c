@@ -427,7 +427,7 @@ ATF_TC_BODY(reply_validation, tc)
 	ATF_CHECK_EQ(-1, dq_reply(c.q, id, 0, &rr, sizeof(rr)));
 	ATF_CHECK_EQ(EINVAL, errno);
 	rr.drr_kind = DQ_RESOLVE_PASS;
-	rr.drr_pad0 = 1;
+	rr.drr_flags = 0x2;	/* not a DQ_RR_F_* (was drr_pad0) */
 	errno = 0;
 	ATF_CHECK_EQ(-1, dq_reply(c.q, id, 0, &rr, sizeof(rr)));
 	ATF_CHECK_EQ(EINVAL, errno);

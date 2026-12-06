@@ -444,6 +444,50 @@ int	dq_reply_resolve_fd_symlink(int q, uint64_t id,
 int	dq_reply_resolve_real(int q, uint64_t id, const char *path);
 int	dq_reply_resolve_realp(int q, uint64_t id,
 	    const struct dq_ident_file *ident, const char *realpath);
+
+/*
+ * Answer blocks (dq(4), DQ_RR_F_LIMITS): the descriptor an answer to an
+ * open installs, narrowed, never widened.  dq_limits_init() starts a block
+ * with nothing set; each setter sets one part: the Capsicum rights, fcntl
+ * limit and ioctl list; the transfer ceiling's rights, fcntls and ioctls;
+ * the transfer, close-on-exec and close-on-fork states (CAP_XFER_*,
+ * CAP_CLOEXEC_*, CAP_CLOFORK_*).  The ioctl arrays are referenced, not
+ * copied: they must live until the reply is sent.  The _limits answers are
+ * their plain namesakes with the block (lim may be NULL).  With rights set
+ * they must cover what the open's flags need (drs_mode; cap_rights of
+ * open(2)), or the reply is EINVAL and the event stays in flight.
+ */
+struct dq_limits {
+	struct dq_fd_limits	 dl_block;
+	const cap_ioctl_t	*dl_ioctls;
+	const cap_ioctl_t	*dl_xfer_ioctls;
+};
+void	dq_limits_init(struct dq_limits *lim);
+int	dq_limits_rights(struct dq_limits *lim, const cap_rights_t *rights);
+int	dq_limits_fcntls(struct dq_limits *lim, uint32_t fcntls);
+int	dq_limits_ioctls(struct dq_limits *lim, const cap_ioctl_t *cmds,
+	    size_t ncmds);
+int	dq_limits_xfer_rights(struct dq_limits *lim,
+	    const cap_rights_t *rights);
+int	dq_limits_xfer_fcntls(struct dq_limits *lim, uint32_t fcntls);
+int	dq_limits_xfer_ioctls(struct dq_limits *lim, const cap_ioctl_t *cmds,
+	    size_t ncmds);
+int	dq_limits_xfer(struct dq_limits *lim, int state);
+int	dq_limits_cloexec(struct dq_limits *lim, int state);
+int	dq_limits_clofork(struct dq_limits *lim, int state);
+int	dq_reply_resolve_pass_limits(int q, uint64_t id,
+	    const struct dq_limits *lim);
+int	dq_reply_resolve_fd_limits(int q, uint64_t id, uint32_t kind,
+	    uint32_t flags, const struct dq_ident_file *ident,
+	    const struct dq_policy *pol, uint64_t *objectp, int32_t *reasonp,
+	    const struct dq_limits *lim);
+int	dq_reply_resolve_swap_limits(int q, uint64_t id, int fd,
+	    uint32_t flags, const struct dq_limits *lim);
+int	dq_reply_resolve_real_limits(int q, uint64_t id, const char *path,
+	    const struct dq_limits *lim);
+int	dq_reply_resolve_realp_limits(int q, uint64_t id,
+	    const struct dq_ident_file *ident, const char *realpath,
+	    const struct dq_limits *lim);
 int	dq_event_readdir(const struct dq_event *ev,
 	    const struct dq_readdir_body **body);
 int	dq_dirent_add(void *buf, size_t cap, size_t *lenp, uint64_t fileno,
@@ -494,6 +538,16 @@ int	dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 	DQ_STANDING_OP(DQ_ROP_CHDIR))
 int	dq_standing_add(int q, int rootfd, const char *path, uint32_t flags,
 	    uint32_t ops, uint32_t action, int error, uint64_t *idp);
+/*
+ * dq_standing_add_limits(): dq_standing_add() with an answer block (a PASS
+ * rule for DQ_ROP_OPEN only, DQ_STANDING_F_LIMITS): an open the rule
+ * decides installs what a PASS reply with lim installs.  An open whose
+ * flags need rights lim does not give is not decided by the rule; it is
+ * posted.  The two ioctl lists of lim together hold at most 256 commands.
+ */
+int	dq_standing_add_limits(int q, int rootfd, const char *path,
+	    uint32_t flags, uint32_t ops, uint32_t action, int error,
+	    const struct dq_limits *lim, uint64_t *idp);
 int	dq_standing_del(int q, uint64_t id);
 int	dq_standing_flush(int q);
 

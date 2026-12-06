@@ -125,6 +125,48 @@ or fully locked
 .Pq Dv CAP_XFER_NONE .
 Transfer state is orthogonal to capability rights.
 .Pp
+The transfer state and the close-on-exec and close-on-fork states of
+.Xr cap_cloexec_limit 2
+and
+.Xr cap_clofork_limit 2
+belong to the descriptor table entry, as does its transfer ceiling
+.Pq Xr cap_xfer_rights_limit 2 .
+.Xr dup 2 ,
+an open of
+.Pa /dev/fd/ Ns Ar N
+and a transfer carry them to the new entry, and so does a reopen of the
+same open file: an
+.Xr openat 2
+of an empty path with
+.Dv O_EMPTY_PATH ,
+and an open through an
+.Xr fdescfs 4
+mount with the
+.Cm nodup
+option.
+Every other lookup, including
+.Fn openat fd \[dq].\[dq] ,
+creates a new entry with the default states, as it creates new
+capability rights.
+.Pp
+Descriptors handed over by a Descriptor Broker: a program supervised by a
+.Xr dq 4
+queue may receive, as the result of its own
+.Xr open 2 ,
+a descriptor whose rights, transfer ceiling and states the supervisor
+set with an answer block.
+The supervisor can only narrow what the open would install.
+Such a descriptor behaves as one limited with the calls above: a call
+without the right fails
+.Er ENOTCAPABLE ,
+a transfer of a
+.Dv CAP_XFER_NONE
+entry fails
+.Er ENOTCAPABLE ,
+and a
+.Dv LOCKED
+entry is closed at exec or left out of a fork child.
+.Pp
 .Xr cap_mmap_capmode 2
 sets a monotonic per-descriptor flag that requires the calling process
 to be in capability mode before the descriptor may be mapped with
@@ -243,6 +285,7 @@ on files specified on a command line or establishing network connections.
 .Xr cap_rights_get 3 ,
 .Xr capsicum_helpers 3 ,
 .Xr libcasper 3 ,
+.Xr dq 4 ,
 .Xr procdesc 4 ,
 .Xr unix 4
 .Sh HISTORY

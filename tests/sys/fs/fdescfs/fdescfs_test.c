@@ -2,6 +2,8 @@
 #include <sys/capsicum.h>
 #include <sys/filio.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/stat.h>
 
 #include <atf-c.h>
@@ -265,6 +267,101 @@ check_ioctl_caps(const char *const *opts)
 	ATF_REQUIRE_EQ(0, unmount("mnt", 0));
 }
 
+/*
+ * The Boundary states of the descriptor a /dev/fd open reopens (design
+ * dq-jail-scope-and-capmode.md 12.6, issue
+ * 2026-12-03-empty-path-reopen-drops-boundary-states).  A dup mount copies
+ * the entry; a nodup mount reopens the vnode.  The states are probed by
+ * loosening each to its default, which succeeds only from the default.
+ */
+static void
+check_states(const char *const *opts, int want)
+{
+	char path[64];
+	int copy, fd;
+
+	mount_fdescfs(opts);
+	fd = open("file", O_RDONLY | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, cap_xfer_limit(fd, CAP_XFER_NONE));
+	ATF_REQUIRE_EQ(0, cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED));
+	ATF_REQUIRE_EQ(0, cap_clofork_limit(fd, CAP_CLOFORK_LOCKED));
+	fdpath(path, sizeof(path), fd, "");
+	copy = open(path, O_RDONLY);
+	ATF_REQUIRE_MSG(copy >= 0, "open(%s): %s", path, strerror(errno));
+	if (want == 0) {
+		ATF_CHECK_EQ(0, cap_xfer_limit(copy, CAP_XFER_UNLIMITED));
+		ATF_CHECK_EQ(0, cap_cloexec_limit(copy, CAP_CLOEXEC_UNLOCKED));
+		ATF_CHECK_EQ(0, cap_clofork_limit(copy, CAP_CLOFORK_UNLOCKED));
+	} else {
+		ATF_CHECK_ERRNO(want,
+		    cap_xfer_limit(copy, CAP_XFER_UNLIMITED) == -1);
+		ATF_CHECK_ERRNO(want,
+		    cap_cloexec_limit(copy, CAP_CLOEXEC_UNLOCKED) == -1);
+		ATF_CHECK_ERRNO(want,
+		    cap_clofork_limit(copy, CAP_CLOFORK_UNLOCKED) == -1);
+	}
+	ATF_REQUIRE_EQ(0, close(copy));
+	ATF_REQUIRE_EQ(0, close(fd));
+	ATF_REQUIRE_EQ(0, unmount("mnt", 0));
+}
+
+/*
+ * The transfer ceiling of the descriptor a /dev/fd open reopens (review 1
+ * of dq/fd-rights, H2): a send of the new descriptor conveys no more than
+ * the source's ceiling, on a dup mount (copied by dupfdopen) and on a nodup
+ * mount (carried by the handoff).
+ */
+static void
+check_ceiling(const char *const *opts)
+{
+	cap_rights_t ceiling, got;
+	char path[64], ch = 0, buf[CMSG_SPACE(sizeof(int))];
+	struct msghdr msg;
+	struct cmsghdr *cm;
+	struct iovec iov;
+	int copy, fd, rfd, sv[2];
+
+	mount_fdescfs(opts);
+	fd = open("file", O_RDONLY | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	cap_rights_init(&ceiling, CAP_READ, CAP_FSTAT);
+	ATF_REQUIRE_EQ(0, cap_xfer_rights_limit(fd, &ceiling));
+	fdpath(path, sizeof(path), fd, "");
+	copy = open(path, O_RDONLY);
+	ATF_REQUIRE_MSG(copy >= 0, "open(%s): %s", path, strerror(errno));
+	ATF_REQUIRE_EQ(0, socketpair(PF_UNIX, SOCK_STREAM, 0, sv));
+	memset(&msg, 0, sizeof(msg));
+	memset(buf, 0, sizeof(buf));
+	iov.iov_base = &ch;
+	iov.iov_len = 1;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = buf;
+	msg.msg_controllen = sizeof(buf);
+	cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	memcpy(CMSG_DATA(cm), &copy, sizeof(copy));
+	ATF_REQUIRE_EQ(1, sendmsg(sv[0], &msg, 0));
+	memset(buf, 0, sizeof(buf));
+	msg.msg_controllen = sizeof(buf);
+	ATF_REQUIRE_EQ(1, recvmsg(sv[1], &msg, 0));
+	cm = CMSG_FIRSTHDR(&msg);
+	ATF_REQUIRE(cm != NULL && cm->cmsg_type == SCM_RIGHTS);
+	memcpy(&rfd, CMSG_DATA(cm), sizeof(rfd));
+	ATF_REQUIRE_EQ(0, cap_rights_get(rfd, &got));
+	ATF_CHECK_MSG(cap_rights_contains(&ceiling, &got),
+	    "the reopened descriptor conveys more than the ceiling");
+	ATF_REQUIRE_EQ(0, close(rfd));
+	ATF_REQUIRE_EQ(0, close(sv[0]));
+	ATF_REQUIRE_EQ(0, close(sv[1]));
+	ATF_REQUIRE_EQ(0, close(copy));
+	ATF_REQUIRE_EQ(0, close(fd));
+	ATF_REQUIRE_EQ(0, unmount("mnt", 0));
+}
+
 #define FDESCFS_TC(name, description)                          \
 	ATF_TC_WITH_CLEANUP(name);                             \
 	ATF_TC_HEAD(name, tc)                                  \
@@ -516,6 +613,31 @@ ATF_TC_BODY(nodup_ioctl_cap_intersection, tc)
 	ATF_REQUIRE_EQ(0, unmount("mnt", 0));
 }
 
+FDESCFS_TC(states, "fdescfs copies the Boundary states");
+ATF_TC_BODY(states, tc)
+{
+	check_states(NULL, ENOTCAPABLE);
+}
+
+FDESCFS_TC(nodup_states, "nodup mounts keep the Boundary states");
+ATF_TC_BODY(nodup_states, tc)
+{
+	/* Slice BRE: kept, as O_EMPTY_PATH keeps them (BR0 pinned 0). */
+	check_states(nodup, ENOTCAPABLE);
+}
+
+FDESCFS_TC(ceiling, "fdescfs copies the transfer ceiling");
+ATF_TC_BODY(ceiling, tc)
+{
+	check_ceiling(NULL);
+}
+
+FDESCFS_TC(nodup_ceiling, "nodup mounts keep the transfer ceiling");
+ATF_TC_BODY(nodup_ceiling, tc)
+{
+	check_ceiling(nodup);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, traverse_dir);
@@ -535,5 +657,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, ioctl_caps);
 	ATF_TP_ADD_TC(tp, nodup_ioctl_caps);
 	ATF_TP_ADD_TC(tp, nodup_ioctl_cap_intersection);
+	ATF_TP_ADD_TC(tp, states);
+	ATF_TP_ADD_TC(tp, nodup_states);
+	ATF_TP_ADD_TC(tp, ceiling);
+	ATF_TP_ADD_TC(tp, nodup_ceiling);
 	return (atf_no_error());
 }

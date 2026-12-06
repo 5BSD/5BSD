@@ -123,6 +123,7 @@ void	 audit_arg_upath1_vp(struct thread *td, struct vnode *rdir,
 	    struct vnode *cdir, char *upath);
 void	 audit_arg_dqstart(uint64_t object);
 void	 audit_arg_dqobj(uint64_t object);
+void	 audit_arg_dqlimits(const cap_rights_t *rightsp, uint32_t states);
 void	 audit_arg_resptoken(pid_t pid, uint64_t uniqueid);
 void	 audit_arg_imageid(uint64_t imageid);
 void	 audit_arg_upath2_vp(struct thread *td, struct vnode *rdir,
@@ -191,6 +192,12 @@ void	 audit_ret_svipc_id(int id);
 #define	AUDIT_ARG_DQOBJ(object) do {					\
 	if (AUDITING_TD(curthread))					\
 		audit_arg_dqobj((object));				\
+} while (0)
+
+/* An answer block applied to the descriptor the call installed (Part C). */
+#define	AUDIT_ARG_DQLIMITS(rights, states) do {				\
+	if (AUDITING_TD(curthread))					\
+		audit_arg_dqlimits((rights), (states));			\
 } while (0)
 
 #define	AUDIT_ARG_RESPTOKEN(pid, uniqueid) do {				\
@@ -490,6 +497,7 @@ void	 audit_ret_svipc_id(int id);
 #define	AUDIT_ARG_ATFD2(atfd)
 #define	AUDIT_ARG_DQSTART(object)
 #define	AUDIT_ARG_DQOBJ(object)
+#define	AUDIT_ARG_DQLIMITS(rights, states)
 #define	AUDIT_ARG_RESPTOKEN(pid, uniqueid)
 #define	AUDIT_ARG_IMAGEID(imageid)
 #define	AUDIT_ARG_AUDITON(udata)

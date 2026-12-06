@@ -576,4 +576,7 @@
 #define	SYS_chan_recv	1029
 #define	SYS_chan_call	1030
 #define	SYS_chan_ctl	1031
-#define	SYS_MAXSYSCALL	1032
+#define	SYS_cap_xfer_get	1032
+#define	SYS_cap_cloexec_get	1033
+#define	SYS_cap_clofork_get	1034
+#define	SYS_MAXSYSCALL	1035

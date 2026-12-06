@@ -80,6 +80,21 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_reply_resolve_link.3 \
 		libdq.3 dq_reply_resolve_ok.3 \
 		libdq.3 dq_reply_resolve_swap.3 \
+		libdq.3 dq_limits_init.3 \
+		libdq.3 dq_limits_rights.3 \
+		libdq.3 dq_limits_fcntls.3 \
+		libdq.3 dq_limits_ioctls.3 \
+		libdq.3 dq_limits_xfer_rights.3 \
+		libdq.3 dq_limits_xfer_fcntls.3 \
+		libdq.3 dq_limits_xfer_ioctls.3 \
+		libdq.3 dq_limits_xfer.3 \
+		libdq.3 dq_limits_cloexec.3 \
+		libdq.3 dq_limits_clofork.3 \
+		libdq.3 dq_reply_resolve_pass_limits.3 \
+		libdq.3 dq_reply_resolve_fd_limits.3 \
+		libdq.3 dq_reply_resolve_swap_limits.3 \
+		libdq.3 dq_reply_resolve_real_limits.3 \
+		libdq.3 dq_reply_resolve_realp_limits.3 \
 		libdq.3 dq_tree_create.3 \
 		libdq.3 dq_tree_destroy.3 \
 		libdq.3 dq_tree_objects.3 \
@@ -95,6 +110,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_dirent_add.3 \
 		libdq.3 dq_reply_readdir.3 \
 		libdq.3 dq_standing_add.3 \
+		libdq.3 dq_standing_add_limits.3 \
 		libdq.3 dq_standing_del.3 \
 		libdq.3 dq_standing_flush.3 \
 		libdq.3 dq_execguard_bind.3 \

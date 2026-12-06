@@ -590,6 +590,57 @@ int	cap_fcntl_check(struct filedesc *fdp, int fd, int cmd);
 
 extern bool trap_enotcap;
 
+/*
+ * The Boundary states (fde_xfer_state, fde_cloexec_state,
+ * fde_clofork_state) compared in restriction order, never by value:
+ * cap_state_rank() is -1 for a value that is not a state of the kind.
+ */
+#define	CAP_STATE_XFER		0
+#define	CAP_STATE_CLOEXEC	1
+#define	CAP_STATE_CLOFORK	2
+int	cap_state_rank(int kind, int state);
+int	cap_state_tighter(int kind, int a, int b);
+
+/*
+ * The rights an open(2) with these flags needs of its start directory, and
+ * that an entry must hold to stand for such an open (dq(4)'s answer block).
+ */
+static __inline void
+flags_to_rights(int flags, cap_rights_t *rightsp)
+{
+	if (flags & O_EXEC) {
+		cap_rights_set_one(rightsp, CAP_FEXECVE);
+		if (flags & O_PATH)
+			return;
+	} else {
+		switch ((flags & O_ACCMODE)) {
+		case O_RDONLY:
+			cap_rights_set_one(rightsp, CAP_READ);
+			break;
+		case O_RDWR:
+			cap_rights_set_one(rightsp, CAP_READ);
+			/* FALLTHROUGH */
+		case O_WRONLY:
+			cap_rights_set_one(rightsp, CAP_WRITE);
+			if (!(flags & (O_APPEND | O_TRUNC)))
+				cap_rights_set_one(rightsp, CAP_SEEK);
+			break;
+		}
+	}
+
+	if (flags & O_CREAT)
+		cap_rights_set_one(rightsp, CAP_CREATE);
+
+	if (flags & O_TRUNC)
+		cap_rights_set_one(rightsp, CAP_FTRUNCATE);
+
+	if (flags & (O_SYNC | O_FSYNC | O_DSYNC))
+		cap_rights_set_one(rightsp, CAP_FSYNC);
+
+	if (flags & (O_EXLOCK | O_SHLOCK))
+		cap_rights_set_one(rightsp, CAP_FLOCK);
+}
+
 #else /* !_KERNEL */
 
 __BEGIN_DECLS
@@ -650,6 +701,9 @@ int cap_xfer_ioctls_limit(int fd, const cap_ioctl_t *cmds, size_t ncmds);
 int cap_xfer_fcntls_limit(int fd, uint32_t fcntlrights);
 int cap_cloexec_limit(int fd, int state);
 int cap_clofork_limit(int fd, int state);
+int cap_xfer_get(int fd, int *statep);
+int cap_cloexec_get(int fd, int *statep);
+int cap_clofork_get(int fd, int *statep);
 /*
  * Requires capability mode before the descriptor may be mmap(2)'d.
  * Monotonic: once set, cannot be cleared.

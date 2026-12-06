@@ -1126,6 +1126,46 @@ ATF_TC_BODY(serve_unknown_record, tc)
 	(void)close(rootfd);
 }
 
+/*
+ * The answer-block builder (dq(4) "Answer blocks"): each setter sets its
+ * part and its flag, and refuses a value outside the part.
+ */
+ATF_TC_WITHOUT_HEAD(limits_builder);
+ATF_TC_BODY(limits_builder, tc)
+{
+	static const cap_ioctl_t cmds[] = { FIONREAD };
+	struct dq_limits l;
+	cap_rights_t r;
+
+	dq_limits_init(&l);
+	ATF_CHECK_EQ(0u, l.dl_block.dfl_flags);
+	ATF_CHECK_EQ((uint32_t)CAP_RIGHTS_VERSION,
+	    l.dl_block.dfl_rights_version);
+	cap_rights_init(&r, CAP_READ);
+	ATF_CHECK_EQ(0, dq_limits_rights(&l, &r));
+	ATF_CHECK_EQ(0, dq_limits_fcntls(&l, CAP_FCNTL_GETFL));
+	ATF_CHECK_EQ(0, dq_limits_ioctls(&l, cmds, nitems(cmds)));
+	ATF_CHECK_EQ(0, dq_limits_xfer_rights(&l, &r));
+	ATF_CHECK_EQ(0, dq_limits_xfer_fcntls(&l, 0));
+	ATF_CHECK_EQ(0, dq_limits_xfer_ioctls(&l, NULL, 0));
+	ATF_CHECK_EQ(0, dq_limits_xfer(&l, CAP_XFER_ONCE));
+	ATF_CHECK_EQ(0, dq_limits_cloexec(&l, CAP_CLOEXEC_LOCKED));
+	ATF_CHECK_EQ(0, dq_limits_clofork(&l, CAP_CLOFORK_ONCE));
+	ATF_CHECK_EQ((uint32_t)DQ_FDL_VALID, l.dl_block.dfl_flags);
+	ATF_CHECK_EQ(1u, l.dl_block.dfl_nioctls);
+	ATF_CHECK_EQ(CAP_XFER_ONCE, l.dl_block.dfl_xfer_state);
+	ATF_CHECK_EQ(CAP_CLOEXEC_LOCKED, l.dl_block.dfl_cloexec_state);
+	ATF_CHECK_EQ(CAP_CLOFORK_ONCE, l.dl_block.dfl_clofork_state);
+	ATF_CHECK_ERRNO(EINVAL, dq_limits_fcntls(&l, 0x80000000) == -1);
+	ATF_CHECK_ERRNO(EINVAL, dq_limits_ioctls(&l, cmds,
+	    DQ_FDL_IOCTLS_MAX + 1) == -1);
+	ATF_CHECK_ERRNO(EINVAL, dq_limits_ioctls(&l, NULL, 1) == -1);
+	ATF_CHECK_ERRNO(EINVAL, dq_limits_xfer(&l, 3) == -1);
+	ATF_CHECK_ERRNO(EINVAL, dq_limits_cloexec(&l, 3) == -1);
+	ATF_CHECK_ERRNO(EINVAL, dq_limits_clofork(&l, -1) == -1);
+	ATF_CHECK_ERRNO(EINVAL, dq_limits_rights(&l, NULL) == -1);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1141,5 +1181,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, dispatch_stop_drops);
 	ATF_TP_ADD_TC(tp, stats2_size_checked);
 	ATF_TP_ADD_TC(tp, exec_accessors);
+	ATF_TP_ADD_TC(tp, limits_builder);
 	return (atf_no_error());
 }

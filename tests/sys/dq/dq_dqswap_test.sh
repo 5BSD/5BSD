@@ -90,6 +90,34 @@ setid_cleared_body()
 	atf_check -s exit:0 -o inline:"ORIGINAL\n" cat orig
 }
 
+atf_test_case readonly_block
+readonly_block_head()
+{
+	atf_set "descr" "dqswap -r hands the substitute over with an answer " \
+	    "block: read-only, and kept across one exec only (dq(4))"
+	atf_set "require.user" "root"
+}
+readonly_block_body()
+{
+	require_dq
+	echo ORIGINAL > orig
+	echo SUBSTITUTE > subst
+	chmod 644 orig subst
+	# The write open of orig is refused (-r).  Then the descriptor, opened
+	# by this sh, reaches the image it execs (no fork between: a fork
+	# child would not have it, CAP_CLOFORK_LOCKED), which reads it; that
+	# image's own exec is the second, and the descriptor is gone there.
+	atf_check -s exit:0 -o inline:"refused\nSUBSTITUTE\ngone\n" \
+	    -e ignore "$(atf_get_srcdir)/dqswap" -r -l log -s orig=subst \
+	    /bin/sh -c '(echo y >> orig) 2>/dev/null || echo refused;
+		exec 3<orig; exec /bin/sh -c "read l <&3; echo \$l;
+		exec /bin/sh -c \"true <&3 2>/dev/null && echo kept ||
+		echo gone\""'
+	atf_check -s exit:0 -o ignore grep -q 'RESOLVE open "orig" .* -> SWAP' log
+	atf_check -s exit:0 -o ignore grep -q -- '-> errno 13 (-r)' log
+	atf_check -s exit:0 -o inline:"ORIGINAL\n" cat orig
+}
+
 atf_test_case refuses_root
 refuses_root_head()
 {
@@ -158,6 +186,7 @@ atf_init_test_cases()
 	atf_add_test_case drops
 	atf_add_test_case cannot_reach
 	atf_add_test_case setid_cleared
+	atf_add_test_case readonly_block
 	atf_add_test_case refuses_root
 	atf_add_test_case jailed_command
 }

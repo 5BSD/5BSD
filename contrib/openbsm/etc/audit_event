@@ -643,6 +643,9 @@
 43981:AUE_CHAN_RECV:chan_recv(2):ip
 43982:AUE_CHAN_CALL:chan_call(2):ip
 43983:AUE_CHAN_CTL:chan_ctl(2):ip
+43984:AUE_CAP_XFER_GET:cap_xfer_get(2):fm
+43985:AUE_CAP_CLOEXEC_GET:cap_cloexec_get(2):fm
+43986:AUE_CAP_CLOFORK_GET:cap_clofork_get(2):fm
 #
 # Solaris userspace events.
 #

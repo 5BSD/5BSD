@@ -83,6 +83,9 @@ struct nameidata {
 	 * Results: returned from namei
 	 */
 	struct filecaps ni_filecaps;	/* rights the *at base has */
+	struct fdinstall_prop ni_fdprop; /* a reopen's states (fdprop_reopen) */
+	struct filecaps ni_xfercaps;	/* a reopen's transfer ceiling (unset:
+					   invalid rights; fdprop_reopen) */
 	/*
 	 * Results: returned from/manipulated by lookup
 	 */
@@ -173,6 +176,12 @@ int	cache_fplookup(struct nameidata *ndp, enum cache_fpl_status *status,
 #define	ISWHITEOUT	0x00001000 /* found whiteout */
 #define	DOWHITEOUT	0x00002000 /* do whiteouts */
 #define	WILLBEDIR	0x00004000 /* new files will be dirs; allow trailing / */
+/*
+ * ISOPEN: an empty-path reopen also hands up the entry's Boundary states
+ * (ni_fdprop), and its transfer ceiling (ni_xfercaps) only when
+ * WANTIOCTLCAPS is set too.  A caller that installs a descriptor must set
+ * both, as kern_openat does.
+ */
 #define	ISOPEN		0x00008000 /* caller is opening; return a real vnode. */
 #define	NOCROSSMOUNT	0x00010000 /* do not cross mount points */
 #define	NOMACCHECK	0x00020000 /* do not perform MAC checks */
@@ -274,6 +283,8 @@ do {										\
 	_ndp->ni_startdir = startdir;						\
 	_ndp->ni_resflags = 0;							\
 	filecaps_init(&_ndp->ni_filecaps);					\
+	memset(&_ndp->ni_fdprop, 0, sizeof(_ndp->ni_fdprop));			\
+	filecaps_init(&_ndp->ni_xfercaps);					\
 	_ndp->ni_rightsneeded = _rightsp;					\
 	_ndp->ni_rbeneath_dpp = NULL;						\
 	_ndp->ni_nctrack_mnt = NULL;						\
@@ -285,6 +296,8 @@ do {										\
 	NDREINIT_DBG(_ndp);							\
 	filecaps_free(&_ndp->ni_filecaps);					\
 	_ndp->ni_resflags = 0;							\
+	memset(&_ndp->ni_fdprop, 0, sizeof(_ndp->ni_fdprop));			\
+	filecaps_free(&_ndp->ni_xfercaps);					\
 	_ndp->ni_startdir = NULL;						\
 	_ndp->ni_cnd.cn_flags &= ~NAMEI_INTERNAL_FLAGS;				\
 } while (0)
@@ -297,6 +310,7 @@ do {										\
 #define NDFREE_IOCTLCAPS(ndp) do {						\
 	struct nameidata *_ndp = (ndp);						\
 	filecaps_free(&_ndp->ni_filecaps);					\
+	filecaps_free(&_ndp->ni_xfercaps);					\
 } while (0)
 
 #define	NDFREE_PNBUF(ndp) do {							\

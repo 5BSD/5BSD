@@ -718,6 +718,9 @@
 #define	AUE_CHAN_RECV		43981	/* 5BSD: chan_recv(2) */
 #define	AUE_CHAN_CALL		43982	/* 5BSD: chan_call(2) */
 #define	AUE_CHAN_CTL		43983	/* 5BSD: chan_ctl(2) */
+#define	AUE_CAP_XFER_GET	43984	/* 5BSD: cap_xfer_get(2) */
+#define	AUE_CAP_CLOEXEC_GET	43985	/* 5BSD: cap_cloexec_get(2) */
+#define	AUE_CAP_CLOFORK_GET	43986	/* 5BSD: cap_clofork_get(2) */
 
 /*
  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the

@@ -1956,6 +1956,12 @@ Install a standing rule
 .Pq Sx Standing rules
 and return its id in
 .Va dqs_id .
+The rule's answer block
+.Pq Dv DQ_STANDING_F_LIMITS
+is checked with the rest of the rule, before its root.
+.Dv DQ_IOC_STANDING_ADD_V1
+.Pq Vt struct dq_standing_rule_v1
+takes the layout without the block.
 In this order:
 .Er EINVAL
 for a wrong version, an unknown flag or action, nonzero padding, an empty
@@ -4385,6 +4391,11 @@ This narrows what the descriptor allows; it does not confine the object,
 which the requester can still reopen by name where a lookup is passed.
 Without the flag the descriptor carries the transfer state of the
 controller's entry.
+The flag is the same as an answer block with
+.Dv DQ_FDL_XFER
+and
+.Dv CAP_XFER_NONE
+.Pq Sx Answer blocks .
 .It Dv DQ_SWAP_F_CREATED
 The file did not exist and the controller created it for this
 .Dv O_CREAT
@@ -4707,6 +4718,252 @@ The credential the queue reports for its controller
 .Pq to observers and to MAC policies
 is the one that opened the queue and does not change when the controller
 gives up privilege.
+.Ss Answer blocks
+A controller sets the rights of every descriptor its answers to an open
+install: the Capsicum rights, fcntl limit and ioctl list
+.Pq Xr cap_rights_limit 2 ,
+the transfer ceiling
+.Pq Xr cap_xfer_rights_limit 2 ,
+and the transfer, close-on-exec and close-on-fork states
+.Pq Xr cap_xfer_limit 2 , Xr cap_cloexec_limit 2 , Xr cap_clofork_limit 2 .
+It can only narrow them.
+With
+.Dv DQ_RR_F_LIMITS
+in
+.Va drr_flags
+(which was
+.Va drr_pad0 ,
+zero), a RESOLVE reply ends with a trailer after its kind's payload:
+.Va dfl_nioctls
+.Vt uint64_t
+ioctl commands, then
+.Va dfl_xfer_nioctls
+more for the transfer ceiling, then a
+.Vt struct dq_fd_limits
+(64 bytes):
+.Bd -literal -offset indent
+struct dq_fd_limits {
+	uint32_t	dfl_flags;		/* DQ_FDL_* */
+	uint32_t	dfl_rights_version;	/* CAP_RIGHTS_VERSION */
+	cap_rights_t	dfl_rights;
+	cap_rights_t	dfl_xfer_rights;
+	uint32_t	dfl_fcntls;
+	uint32_t	dfl_xfer_fcntls;
+	uint32_t	dfl_nioctls;		/* <= 256 */
+	uint8_t		dfl_xfer_state;		/* CAP_XFER_* */
+	uint8_t		dfl_cloexec_state;	/* CAP_CLOEXEC_* */
+	uint8_t		dfl_clofork_state;	/* CAP_CLOFORK_* */
+	uint8_t		dfl_pad0;
+	uint32_t	dfl_xfer_nioctls;	/* <= 256 */
+	uint32_t	dfl_spare;
+};
+.Ed
+.Pp
+.Va dfl_flags
+names the parts that apply:
+.Dv DQ_FDL_RIGHTS ,
+.Dv DQ_FDL_FCNTLS ,
+.Dv DQ_FDL_IOCTLS ,
+.Dv DQ_FDL_XFER_RIGHTS ,
+.Dv DQ_FDL_XFER_FCNTLS ,
+.Dv DQ_FDL_XFER_IOCTLS ,
+.Dv DQ_FDL_XFER ,
+.Dv DQ_FDL_CLOEXEC
+and
+.Dv DQ_FDL_CLOFORK .
+A part left out is what the kernel installs without a block; a part whose
+flag is clear must be zero.
+The block is accepted only on an answer to
+.Dv DQ_ROP_OPEN
+that installs a descriptor:
+.Dv DQ_RESOLVE_PASS ,
+.Dv DQ_RESOLVE_FD ,
+.Dv DQ_RESOLVE_REAL ,
+.Dv DQ_RESOLVE_REALP
+or
+.Dv DQ_RESOLVE_SWAP ,
+never with
+.Dv DQ_RF_NOINSTALL
+(the file goes to the kernel).
+On any other answer, with an unknown flag, a value outside its part, a
+rights version other than
+.Dv CAP_RIGHTS_VERSION ,
+more than 256 commands or a length that does not match, the reply is
+.Er EINVAL
+and the event stays in flight; a SWAP answer's file is not taken.
+.Pp
+The installed entry is, part by part, the tighter of what the kernel
+would install without the block and the block: rights, fcntl limit and
+ioctl list as
+.Xr cap_rights_limit 2 ,
+.Xr cap_fcntls_limit 2
+and
+.Xr cap_ioctls_limit 2
+leave them (two ioctl lists meet in their intersection; none without
+.Dv CAP_IOCTL ) ;
+the transfer ceiling as
+.Xr cap_xfer_rights_limit 2
+and its relatives leave it; each state in its restriction order,
+.Dv CAP_XFER_UNLIMITED
+<
+.Dv CAP_XFER_ONCE
+<
+.Dv CAP_XFER_NONE
+and
+.Dv UNLOCKED
+<
+.Dv ONCE
+<
+.Dv LOCKED
+for the exec and fork states.
+The entry is written once, with its states, and never exists looser.
+What the kernel would install is: for PASS, REAL and REALP the open's own
+descriptor (every right, or the start's under capability-mode or
+limited-rights lookups); for FD the policy's rights (and a limited served
+start's), always
+.Dv CAP_XFER_NONE ;
+for SWAP the controller's entry as described above.
+A part that asks for more than that is not an error: what the kernel
+would install is installed, and
+.Va kern.dq.limits_clipped
+counts it
+.Pq Va kern.dq.limits_applied No counts every block applied .
+.Dv DQ_SWAP_F_NOXFER
+is the same as a block with
+.Dv DQ_FDL_XFER
+and
+.Dv CAP_XFER_NONE .
+The controller's own entry of a SWAP answer must still carry no state of
+its own: a state comes only from a block, so that a restriction the
+controller placed on itself is never handed on by accident.
+To hand over
+.Dv CAP_XFER_ONCE ,
+keep the controller's entry
+.Dv CAP_XFER_UNLIMITED
+and ask for
+.Dv CAP_XFER_ONCE
+in the block.
+.Pp
+An open runs its own effects before its descriptor is installed:
+.Dv O_CREAT
+creates and
+.Dv O_TRUNC
+truncates.
+So with
+.Dv DQ_FDL_RIGHTS
+the rights must hold every right the open's flags need, as
+.Xr open 2
+requires of its start under capability mode
+.Po
+.Dv CAP_READ ,
+.Dv CAP_WRITE ,
+.Dv CAP_SEEK ,
+.Dv CAP_CREATE ,
+.Dv CAP_FTRUNCATE ,
+.Dv CAP_FSYNC ,
+.Dv CAP_FLOCK
+or
+.Dv CAP_FEXECVE
+as
+.Va drs_mode
+asks
+.Pc ,
+or the reply is
+.Er EINVAL
+before the open acts.
+.Pp
+One open may be answered more than once: a REAL answer restarts the
+lookup, a REALP answer's walk is consulted again at links, a served root
+is entered again.
+Every block tightens what the earlier ones left; an answer without a
+block leaves it as it is.
+A standing rule's block
+.Pq Sx Standing rules
+is applied the same way.
+.Pp
+The descriptor then behaves as a Capsicum-limited one does, which differs
+from plain
+.Ux ;
+these are declared differences that a controller chooses per answer:
+.Bl -bullet -offset indent
+.It
+a call without the right fails
+.Er ENOTCAPABLE ,
+before the
+.Er EBADF
+of a missing access mode;
+.It
+.Xr sendmsg 2
+with
+.Dv SCM_RIGHTS ,
+.Xr pddupfd 2
+and Linux
+.Fn pidfd_getfd
+of a
+.Dv CAP_XFER_NONE
+entry fail
+.Er ENOTCAPABLE
+(after
+.Er EOPNOTSUPP
+for a file that cannot be passed); a
+.Dv CAP_XFER_ONCE
+entry may be sent once;
+.It
+a
+.Dv LOCKED
+close-on-exec entry is closed at exec whatever
+.Dv FD_CLOEXEC
+says, and a
+.Dv ONCE
+one survives one exec; a
+.Dv LOCKED
+close-on-fork entry is not inherited, and a
+.Dv ONCE
+one reaches one child;
+.It
+.Xr fcntl 2
+.Dv F_GETFD
+shows only
+.Dv FD_CLOEXEC ;
+the states are seen with
+.Xr cap_xfer_get 2 ,
+.Xr cap_cloexec_get 2 ,
+.Xr cap_clofork_get 2
+and
+.Xr procstat 1
+.Fl C .
+.El
+.Pp
+.Xr dup 2
+copies an entry with its states, so a
+.Dv ONCE
+entry duplicated before its event is two entries with one chance each.
+Only the next program gets a descriptor when it is handed over with
+.Dv CAP_CLOEXEC_ONCE ,
+.Dv CAP_CLOFORK_LOCKED
+(or
+.Dv CAP_CLOFORK_ONCE
+for exactly one child) and
+.Dv CAP_XFER_NONE .
+The program may narrow the entry further, never widen it.
+.Pp
+An open of
+.Pa /dev/fd/ Ns Ar N
+answered with a block installs the tighter of descriptor
+.Ar N Ns 's
+entry and the block.
+A block applied to an open is recorded in the audit record of the call
+that received the descriptor (a rights token and an argument
+.Qq dq states ,
+the transfer, close-on-exec and close-on-fork states in bytes 0, 1 and 2)
+and fires
+.Nm dqres Ns :::limits-apply .
+.Xr libdq 3
+builds blocks
+.Pq Fn dq_limits_init
+and sends them
+.Pq Fn dq_reply_resolve_pass_limits
+and its relatives.
 .Ss Served directories and starts
 Stage 1c-iii-b serves directories and symbolic links and lets a served
 directory start lookups.
@@ -5714,6 +5971,38 @@ and counts in
 or
 .Dv DQ_STANDING_ASK ,
 which posts the event: an exception to a shorter rule.
+.It Va dqs_limits , dqs_ioctls
+with
+.Dv DQ_STANDING_F_LIMITS ,
+an answer block
+.Pq Sx Answer blocks
+for a
+.Dv DQ_STANDING_PASS
+rule whose
+.Va dqs_ops
+is
+.Dv DQ_ROP_OPEN
+alone
+.Pq Er EINVAL No otherwise ;
+.Va dqs_ioctls
+holds the block's
+.Va dfl_nioctls
+commands and then its
+.Va dfl_xfer_nioctls ,
+at most 256 together.
+An open the rule decides installs what a
+.Dv DQ_RESOLVE_PASS
+reply with that block installs.
+An open whose flags need rights the block does not give is not decided
+by the rule: its event is posted
+.Pq Li dq:::standing-miss No reason 3 .
+Without the flag both are zero.
+The layout before them,
+.Vt struct dq_standing_rule_v1
+(1064 bytes), is still accepted as
+.Dv DQ_IOC_STANDING_ADD_V1 ,
+never with
+.Dv DQ_STANDING_F_LIMITS .
 .El
 .Pp
 Among the rules whose root, operation and open class fit an event, the
@@ -6933,6 +7222,13 @@ and the depth of observers.
 Unanswered events per object before requesters wait for a slot (64).
 .It Va max_inflight_per_requester
 Unanswered events per requester, keyed by nonce or pid (256).
+.It Va limits_applied , limits_clipped
+Read-only: descriptors installed under an answer block, and the blocks
+that asked for more than the kernel installs
+.Pq Sx Answer blocks ;
+the
+.Li dq:::limits-clipped
+probe fires for each of the second.
 .It Va postop_ignored
 Read-only: post-operation attribute blocks ignored since boot, by every
 queue; the
@@ -7376,7 +7672,8 @@ which posts it; aggregate on the id for per-rule counts)
 (a queue with rules posts a lookup: 0 no rule fits, 1 the lookup is not
 one a rule decides, 2 its name has a
 .Ql ..
-component)
+component, 3 the fitting rule's answer block does not cover the open's
+flags or the open installs no descriptor)
 .It dq:::standing-change
 .Fa "struct dq_queue *" ,
 .Fa "uint32_t what" ,
@@ -7416,6 +7713,14 @@ held or cannot be taken, 27 a descriptor entry with states of its own,
 .Fa "uint32_t op" ,
 .Fa "int fd"
 (the requester's new descriptor)
+.It dqres:::limits-apply
+.Fa "uint32_t op" ,
+.Fa "int fd" ,
+.Fa "cap_rights_t *rights" ,
+.Fa "uint32_t states" ,
+.Fa "bool clipped"
+(a descriptor installed under an answer block, its rights and its
+transfer, close-on-exec and close-on-fork states in bytes 0, 1 and 2)
 .It dqres:::subst-consume
 .Fa "struct dq_queue *" ,
 .Fa "int fd"

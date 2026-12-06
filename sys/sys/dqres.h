@@ -17,6 +17,7 @@
 #include <sys/types.h>
 #include <sys/_uio.h>
 #include <sys/caprights.h>
+#include <sys/filedesc.h>
 #include <sys/sdt.h>
 
 struct dqres_binding;
@@ -241,12 +242,26 @@ struct dq_intent {
 	 * them at an OK answer.  0: none.
 	 */
 	uint64_t	 di_noteobj[2];
+	struct fdinstall_prop di_startprop; /* an O_EMPTY_PATH reopen's start:
+					   its states, kept by the install */
+	struct filecaps	 di_startxcaps;	/* and its transfer ceiling (unset:
+					   invalid rights), M_FILECAPS */
+	/*
+	 * The answer blocks of an open's answers (design
+	 * dq-jail-scope-and-capmode Part C, dqres_limits_add): each answer
+	 * with one tightens di_limits; the install applies it.
+	 */
+	struct fdlimits	 di_limits;
+	bool		 di_haslimits;
 };
 #define	DQI_SERVED		0x0020	/* di_accept declared */
 #define	DQI_COMPLETING		0x0040	/* the completion runs: no lookup */
 #define	DQI_REALFD		0x0080	/* funlinkat/frmdirat named a real
 					   descriptor: a served path is
 					   EDEADLK (D170) */
+#define	DQI_NOINSTALL		0x0100	/* an open whose file is returned to
+					   the kernel, not installed: no
+					   answer block (DQ_RF_NOINSTALL) */
 
 /* What a consultation asks (filled by kern_dqres.c, posted by dev/dq). */
 struct dqres_req {
@@ -375,6 +390,12 @@ struct dqres_ops {
 	 * queue and the other objects of its identity.
 	 */
 	void	(*dro_note)(struct dqres_binding *, uint64_t, uint32_t);
+	/*
+	 * An open's entry was installed under an answer block: count it in
+	 * kern.dq.limits_applied, and in kern.dq.limits_clipped when the
+	 * block asked for more than the entry would hold.
+	 */
+	void	(*dro_limits_count)(bool clipped);
 };
 
 void	dqres_register(const struct dqres_ops *ops);
@@ -407,6 +428,21 @@ SDT_PROBE_DECLARE(dqres, , , subst__consume);
 #define	DQRES_PRESENT_SERVED	1	/* a served object's di_path */
 #define	DQRES_PRESENT_REAL	2	/* a real object's vn_fullpath */
 #define	DQRES_PRESENT_MOUNT	3	/* a served object's f_mntonname */
+
+/*
+ * Answer blocks (design dq-jail-scope-and-capmode Part C).
+ * dqres_limits_add: an answer's block, consumed, tightens what the calling
+ * thread's open intent holds (EIO, consumed too, outside an open intent or
+ * for one that installs nothing).  dqres_open_limits: what an open's
+ * install must apply, or NULL.  dqres_limits_note: after an install under
+ * a block, the counters, dqres:::limits-apply (op, fd, rights, states,
+ * clipped) and the audit record's rights and states.
+ */
+int	dqres_limits_add(struct thread *td, struct fdlimits *fl);
+const struct fdlimits *dqres_open_limits(struct thread *td);
+void	dqres_limits_note(struct thread *td, int fd, const cap_rights_t *rights,
+	    const struct fdinstall_prop *prop, bool clipped);
+SDT_PROBE_DECLARE(dqres, , , limits__apply);
 
 /* The requester's completion refused the answer (dro_bad_answer). */
 void	dqres_bad_answer(struct thread *td);

@@ -1846,6 +1846,9 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		break;
 
 	case AUE_CAP_FCNTLS_GET:
+	case AUE_CAP_XFER_GET:
+	case AUE_CAP_CLOEXEC_GET:
+	case AUE_CAP_CLOFORK_GET:
 	case AUE_CAP_IOCTLS_GET:
 	case AUE_CAP_IOCTLS_LIMIT:
 	case AUE_CAP_RIGHTS_GET:
@@ -2090,6 +2093,12 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 	}
 	if (ARG_IS_VALID(kar, ARG_DQOBJ)) {
 		tok = au_to_arg64(0, "dq_object", ar->ar_arg_dqobj);
+		kau_write(rec, tok);
+	}
+	if (ARG_IS_VALID(kar, ARG_DQLIMITS)) {
+		tok = au_to_rights(&ar->ar_arg_dqrights);
+		kau_write(rec, tok);
+		tok = au_to_arg32(0, "dq states", ar->ar_arg_dqstates);
 		kau_write(rec, tok);
 	}
 

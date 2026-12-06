@@ -68,13 +68,19 @@ struct filedescent {
 #define	fde_ioctls	fde_caps.fc_ioctls
 #define	fde_nioctls	fde_caps.fc_nioctls
 
-#ifdef _KERNEL
+/*
+ * The Boundary states and capability-mode flags an entry is installed
+ * with (_finstall_prop); all zero is the default entry.  Visible outside
+ * the kernel only as part of struct nameidata.
+ */
 struct fdinstall_prop {
 	uint8_t	fip_xfer_state;
 	uint8_t	fip_cloexec_state;
 	uint8_t	fip_clofork_state;
 	uint8_t	fip_fde_flags;	/* only UF_MMAP_CAPMODE, UF_LOOKUP_CAPMODE */
 };
+
+#ifdef _KERNEL
 
 /*
  * A gate on an install (finstall_refed_gate): the caller's last word,
@@ -292,6 +298,10 @@ void	closef_nothread(struct file *fp);
 int	descrip_check_write_mp(struct filedesc *fdp, struct mount *mp);
 int	dupfdopen(struct thread *td, struct filedesc *fdp, int dfd, int mode,
 	    int openerror, int *indxp);
+struct fdlimits;
+int	dupfdopen_limits(struct thread *td, struct filedesc *fdp, int dfd,
+	    int mode, int openerror, int *indxp, const struct fdlimits *lim,
+	    cap_rights_t *rightsp, struct fdinstall_prop *propp, bool *clippedp);
 int	falloc_caps(struct thread *td, struct file **resultfp, int *resultfd,
 	    int flags, struct filecaps *fcaps);
 void	falloc_abort(struct thread *td, struct file *fp);
@@ -302,6 +312,16 @@ void	_finstall(struct filedesc *fdp, struct file *fp, int fd, int flags,
 void	_finstall_prop(struct filedesc *fdp, struct file *fp, int fd,
 	    int flags, struct filecaps *fcaps,
 	    const struct fdinstall_prop *prop);
+/*
+ * As _finstall_prop, with the entry's transfer ceiling: xcaps (moved into
+ * fde_xfer_caps) or, NULL, everything.  Trap: four callers fill a struct
+ * fdinstall_prop on the stack field by field (fdup_remote, unp_externalize,
+ * mac_capability_dev's two installs); a field added to it must be
+ * initialised there.
+ */
+void	_finstall_prop_xcaps(struct filedesc *fdp, struct file *fp, int fd,
+	    int flags, struct filecaps *fcaps,
+	    const struct fdinstall_prop *prop, struct filecaps *xcaps);
 int	finstall(struct thread *td, struct file *fp, int *resultfd, int flags,
 	    struct filecaps *fcaps);
 int	finstall_prop(struct thread *td, struct file *fp, int *resultfd,
@@ -316,6 +336,43 @@ int	finstall_refed_gate(struct thread *td, struct file *fp, int *resultfd,
 	    int flags, struct filecaps *fcaps,
 	    const struct fdinstall_prop *prop,
 	    const struct fdinstall_gate *gate);
+int	finstall_refed_gate_xcaps(struct thread *td, struct file *fp,
+	    int *resultfd, int flags, struct filecaps *fcaps,
+	    const struct fdinstall_prop *prop, struct filecaps *xcaps,
+	    const struct fdinstall_gate *gate);
+
+/*
+ * A ceiling on an entry about to be installed (dq(4)'s answer block):
+ * the most it may hold.  fl_caps bounds its rights, fcntl limit and ioctl
+ * list, fl_xcaps its transfer ceiling, fl_prop its Boundary states (the
+ * entry gets the tighter of its own and these).  fl_set names the parts a
+ * caller set (FDL_*), so that asking for more than the entry would hold
+ * can be told apart from not asking.  fdlimits_init: no limit at all;
+ * fdlimits_tighten: dst becomes the tighter of the two; fdlimits_apply:
+ * fcaps, prop and xcaps (an entry's, to be installed) become the tighter
+ * of themselves and lim, true when a part lim set asked for more than
+ * they held.  Allocating with M_WAITOK: no seqc section, no mutex.
+ */
+struct fdlimits {
+	struct filecaps		fl_caps;
+	struct filecaps		fl_xcaps;
+	struct fdinstall_prop	fl_prop;
+	u_int			fl_set;
+#define	FDL_RIGHTS	0x0001		/* the entry's rights, fcntls, ioctls */
+#define	FDL_FCNTLS	0x0002
+#define	FDL_IOCTLS	0x0004
+#define	FDL_XRIGHTS	0x0008		/* the transfer ceiling's */
+#define	FDL_XFCNTLS	0x0010
+#define	FDL_XIOCTLS	0x0020
+#define	FDL_XFER	0x0040
+#define	FDL_CLOEXEC	0x0080
+#define	FDL_CLOFORK	0x0100
+};
+void	fdlimits_init(struct fdlimits *fl);
+void	fdlimits_free(struct fdlimits *fl);
+void	fdlimits_tighten(struct fdlimits *dst, const struct fdlimits *src);
+bool	fdlimits_apply(const struct fdlimits *lim, struct filecaps *fcaps,
+	    struct fdinstall_prop *prop, struct filecaps *xcaps);
 /* fdxfer_source_locked xflags. */
 #define	FDXFER_PLAIN	0x0001	/* refuse an entry carrying states of its own */
 int	fdxfer_source_locked(struct thread *td, struct filedesc *fdp, int fd,
@@ -325,6 +382,18 @@ int	fdxfer_source_locked(struct thread *td, struct filedesc *fdp, int fd,
 	    void *arg);
 void	fdclose_taken(struct thread *td, struct filedesc *fdp, int fd,
 	    struct file *fp);
+/*
+ * Boundary states only tighten: dst becomes the tighter of dst and src,
+ * state by state, with src's capability-mode flags added.  fdprop_reopen
+ * does that with the states of entry fd (and, with xcaps, its transfer
+ * ceiling), which must still hold fp: the entry a reopen of fp
+ * (O_EMPTY_PATH, an fdescfs nodup handoff) starts from.  EBADF when it
+ * no longer does.
+ */
+void	fdinstall_prop_tighten(struct fdinstall_prop *dst,
+	    const struct fdinstall_prop *src);
+int	fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
+	    struct fdinstall_prop *prop, struct filecaps *xcaps);
 int	fdalloc(struct thread *td, int minfd, int *result);
 int	fdallocn(struct thread *td, int minfd, int *fds, int n);
 void	fdunallocn(struct thread *td, const int *fds, int n);

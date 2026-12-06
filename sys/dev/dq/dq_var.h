@@ -866,6 +866,20 @@ int	dq_resolve_reply_validate(struct dq_queue *q,
 bool	dq_resolve_reply_errno_allowed(struct dq_queue *q,
 	    const struct dq_event_k *ev, int error);
 /*
+ * Answer blocks (DQ_RR_F_LIMITS, design dq-jail-scope-and-capmode Part C):
+ * a reply's trailer checked and located; a checked block as the kernel's
+ * ceiling (sys/filedesc.h struct fdlimits).
+ */
+struct dq_fd_limits;
+struct fdlimits;
+int	dq_fd_limits_check(const struct dq_fd_limits *dfl);
+int	dq_fd_limits_cmds_check(const void *cmds, size_t n);
+bool	dq_fd_limits_cover(const struct dq_fd_limits *dfl, uint32_t mode);
+int	dq_resolve_trailer(const void *buf, size_t len, size_t *bodyp,
+	    struct dq_fd_limits *dfl, bool *hasp);
+void	dq_fd_limits_build(const struct dq_fd_limits *dfl, const void *cmds,
+	    struct fdlimits *fl);
+/*
  * A RESOLVE reply's own work (M11): an FD answer's object, minted before
  * the lock and linked under it, and where its id was written; a SWAP
  * answer's file, taken before the lock and moved to the event under it.
@@ -897,9 +911,22 @@ int	dq_queue_jail_bind(struct dq_queue *q, struct dq_jail_bind *args,
  * the root is held with vhold, compared by pointer and never dereferenced
  * by a reader.
  */
+/*
+ * A standing PASS rule's answer block (DQ_STANDING_F_LIMITS), immutable
+ * once made and shared by reference with the decisions that apply it, so
+ * none holds q_st_lock while it builds the kernel's ceiling.  Only the
+ * commands the block names are kept (12.5 Low 12).
+ */
+struct dq_st_limits {
+	u_int			 sl_refs;
+	struct dq_fd_limits	 sl_block;
+	uint64_t		 sl_cmds[];	/* nioctls + xfer_nioctls */
+};
+void	dq_st_limits_rele(struct dq_st_limits *sl);
 struct dq_standing_k {
 	uint64_t	 sk_id;
 	struct vnode	*sk_root;	/* vhold only */
+	struct dq_st_limits *sk_lim;	/* DQ_STANDING_F_LIMITS, or NULL */
 	uint32_t	 sk_ops, sk_flags, sk_action;
 	int		 sk_errno;
 	uint16_t	 sk_len;
@@ -917,6 +944,9 @@ struct dq_standing_k {
 #define	DQ_STANDING_MISS_NOFIT	0	/* no rule fits */
 #define	DQ_STANDING_MISS_INELIGIBLE 1
 #define	DQ_STANDING_MISS_DOTDOT	2	/* a ".." component */
+#define	DQ_STANDING_MISS_LIMITS	3	/* the rule's block does not cover
+					   the open's flags, or the open
+					   installs nothing */
 struct dqres_req;
 struct dqres_answer;
 void	dq_standing_init(struct dq_queue *q);
@@ -926,8 +956,13 @@ int	dq_standing_add(struct dq_queue *q, struct dq_standing_rule *r,
 	    struct thread *td);
 int	dq_standing_del(struct dq_queue *q, uint64_t id);
 void	dq_standing_flush(struct dq_queue *q, uint32_t what);
+/*
+ * *limp: with DQ_SD_PASS, the rule's block (referenced) or NULL; noinstall:
+ * the open installs no descriptor, so a rule with a block posts.
+ */
 int	dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
-	    struct dqres_answer *ans, int *errorp);
+	    bool noinstall, struct dqres_answer *ans, int *errorp,
+	    struct dq_st_limits **limp);
 
 /* dq_exec.c: the exec guard. */
 struct dq_exec_token;

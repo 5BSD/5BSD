@@ -1037,4 +1037,7 @@ const char *syscallnames[] = {
 	"chan_recv",			/* 1029 = chan_recv */
 	"chan_call",			/* 1030 = chan_call */
 	"chan_ctl",			/* 1031 = chan_ctl */
+	"cap_xfer_get",			/* 1032 = cap_xfer_get */
+	"cap_cloexec_get",			/* 1033 = cap_cloexec_get */
+	"cap_clofork_get",			/* 1034 = cap_clofork_get */
 };

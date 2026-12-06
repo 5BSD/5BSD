@@ -6,7 +6,7 @@
  * dqswap: run an unmodified command attached to a supervisor queue and
  * answer its opens three ways, side by side:
  *
- *   dqswap [-D] [-j jail] [-l log] [-u user] -s path=substitute -p path
+ *   dqswap [-Dr] [-j jail] [-l log] [-u user] -s path=substitute -p path
  *	 command ...
  *
  *   -s path=substitute	an open of path is answered SWAP: this program
@@ -19,6 +19,10 @@
  *			user to make the identity.
  *   anything else	PASS: the command's own lookup proceeds.
  *
+ *   -r			with -s, the swapped descriptor is read-only, never sent
+ *			and kept across one exec only (an answer block, dq(4)
+ *			"Answer blocks": CAP_XFER_NONE, CAP_CLOEXEC_ONCE,
+ *			CAP_CLOFORK_LOCKED); a write open of path is EACCES.
  *   -D			pdfork with PD_DAEMON, so the command outlives this
  *			program (for showing what each descriptor does once
  *			the supervisor is gone).
@@ -47,6 +51,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/capsicum.h>
 #include <sys/jail.h>
 #include <sys/mount.h>
 #include <sys/procdesc.h>
@@ -71,6 +76,8 @@
 #define	BUFSIZE		(256 * 1024)
 
 static const char *swap_path, *swap_subst, *proxy_path;
+static int swap_readonly;
+static struct dq_limits swap_lim;
 static char proxy_data[256];
 static size_t proxy_len;
 static FILE *out;
@@ -114,6 +121,17 @@ answer_swap(int q, const struct dq_event *ev, const struct dq_resolve_body *rb,
 		(void)dq_reply_resolve_errno(q, ev->de_id, EEXIST);
 		return;
 	}
+	/*
+	 * -r: the block gives read rights only, and a block must cover what
+	 * the open's flags need, so a write open is refused here.
+	 */
+	if (swap_readonly && (((int)rb->drs_mode & O_ACCMODE) != O_RDONLY ||
+	    ((int)rb->drs_mode & (O_TRUNC | O_CREAT | O_EXEC)) != 0)) {
+		fprintf(out, "dqswap: #%lu RESOLVE open \"%s\" %s -> errno "
+		    "%d (-r)\n", nrec, path, who(ev), EACCES);
+		(void)dq_reply_resolve_errno(q, ev->de_id, EACCES);
+		return;
+	}
 	fd = open(swap_subst, ((int)rb->drs_mode & (O_ACCMODE | O_EXEC |
 	    O_PATH | O_DIRECTORY | O_APPEND | O_NONBLOCK | O_SYNC | O_DSYNC |
 	    O_DIRECT | O_ASYNC)) | O_CLOEXEC | O_CLOFORK);
@@ -125,7 +143,8 @@ answer_swap(int q, const struct dq_event *ev, const struct dq_resolve_body *rb,
 		(void)dq_reply_resolve_errno(q, ev->de_id, error);
 		return;
 	}
-	if (dq_reply_resolve_swap(q, ev->de_id, fd, 0) == -1) {
+	if (dq_reply_resolve_swap_limits(q, ev->de_id, fd, 0,
+	    swap_readonly ? &swap_lim : NULL) == -1) {
 		error = errno;
 		fprintf(out, "dqswap: #%lu RESOLVE open \"%s\" %s -> SWAP "
 		    "%s: %s\n", nrec, path, who(ev),
@@ -313,7 +332,7 @@ static void
 usage(void)
 {
 
-	fprintf(stderr, "usage: dqswap [-D] [-j jail] [-l log] [-u user] "
+	fprintf(stderr, "usage: dqswap [-Dr] [-j jail] [-l log] [-u user] "
 	    "[-s path=substitute] [-p path] command [argument ...]\n");
 	exit(2);
 }
@@ -332,8 +351,11 @@ main(int argc, char **argv)
 	out = stderr;
 	user = "nobody";
 	pdflags = PD_CLOEXEC;
-	while ((ch = getopt(argc, argv, "Dj:l:p:s:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "Dj:l:p:rs:u:")) != -1) {
 		switch (ch) {
+		case 'r':
+			swap_readonly = 1;
+			break;
 		case 'D':
 			pdflags |= PD_DAEMON;
 			break;
@@ -362,6 +384,19 @@ main(int argc, char **argv)
 		default:
 			usage();
 		}
+	}
+	if (swap_readonly) {
+		cap_rights_t r;
+
+		dq_limits_init(&swap_lim);
+		cap_rights_init(&r, CAP_READ, CAP_SEEK, CAP_FSTAT, CAP_MMAP_R,
+		    CAP_FLOCK, CAP_FSYNC,
+		    CAP_FCNTL, CAP_EVENT);
+		if (dq_limits_rights(&swap_lim, &r) == -1 ||
+		    dq_limits_xfer(&swap_lim, CAP_XFER_NONE) == -1 ||
+		    dq_limits_cloexec(&swap_lim, CAP_CLOEXEC_ONCE) == -1 ||
+		    dq_limits_clofork(&swap_lim, CAP_CLOFORK_LOCKED) == -1)
+			err(2, "answer block");
 	}
 	argc -= optind;
 	argv += optind;

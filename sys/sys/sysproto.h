@@ -2087,6 +2087,18 @@ struct chan_ctl_args {
 	char op_l_[PADL_(int)]; int op; char op_r_[PADR_(int)];
 	char arg_l_[PADL_(void *)]; void * arg; char arg_r_[PADR_(void *)];
 };
+struct cap_xfer_get_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char statep_l_[PADL_(int *)]; int * statep; char statep_r_[PADR_(int *)];
+};
+struct cap_cloexec_get_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char statep_l_[PADL_(int *)]; int * statep; char statep_r_[PADR_(int *)];
+};
+struct cap_clofork_get_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char statep_l_[PADL_(int *)]; int * statep; char statep_r_[PADR_(int *)];
+};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2532,6 +2544,9 @@ int	sys_chan_send(struct thread *, struct chan_send_args *);
 int	sys_chan_recv(struct thread *, struct chan_recv_args *);
 int	sys_chan_call(struct thread *, struct chan_call_args *);
 int	sys_chan_ctl(struct thread *, struct chan_ctl_args *);
+int	sys_cap_xfer_get(struct thread *, struct cap_xfer_get_args *);
+int	sys_cap_cloexec_get(struct thread *, struct cap_cloexec_get_args *);
+int	sys_cap_clofork_get(struct thread *, struct cap_clofork_get_args *);
 
 #ifdef COMPAT_43
 
@@ -3395,6 +3410,9 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_chan_recv	AUE_CHAN_RECV
 #define	SYS_AUE_chan_call	AUE_CHAN_CALL
 #define	SYS_AUE_chan_ctl	AUE_CHAN_CTL
+#define	SYS_AUE_cap_xfer_get	AUE_CAP_XFER_GET
+#define	SYS_AUE_cap_cloexec_get	AUE_CAP_CLOEXEC_GET
+#define	SYS_AUE_cap_clofork_get	AUE_CAP_CLOFORK_GET
 
 #undef PAD_
 #undef PADL_

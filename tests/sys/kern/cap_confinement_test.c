@@ -13,13 +13,16 @@
 #include <sys/capsicum.h>
 #include <sys/procdesc.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -911,6 +914,204 @@ ATF_TC_BODY(confinement_capmode, tc)
 	close(fd);
 }
 
+/*
+ * An O_EMPTY_PATH reopen and the Boundary states (design
+ * dq-jail-scope-and-capmode.md 12.6, issue
+ * 2026-12-03-empty-path-reopen-drops-boundary-states).  The new entry's
+ * states are probed by loosening each to its default, which succeeds only
+ * from the default; want is 0 when the reopen drops them, ENOTCAPABLE when
+ * it keeps them.  dir reopens a directory, otherwise a regular file.
+ */
+static void
+emptypath_states(bool dir, int want)
+{
+	int fd, nfd;
+
+	if (dir) {
+		ATF_REQUIRE(mkdir("d", 0755) == 0);
+		fd = open("d", O_RDONLY | O_DIRECTORY);
+	} else
+		fd = open("f", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(cap_xfer_limit(fd, CAP_XFER_NONE) == 0);
+	ATF_REQUIRE(cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED) == 0);
+	ATF_REQUIRE(cap_clofork_limit(fd, CAP_CLOFORK_LOCKED) == 0);
+	nfd = openat(fd, "", O_EMPTY_PATH | O_RDONLY |
+	    (dir ? O_DIRECTORY : 0));
+	ATF_REQUIRE_MSG(nfd >= 0, "reopen: %s", strerror(errno));
+	if (want == 0) {
+		ATF_CHECK(cap_xfer_limit(nfd, CAP_XFER_UNLIMITED) == 0);
+		ATF_CHECK(cap_cloexec_limit(nfd, CAP_CLOEXEC_UNLOCKED) == 0);
+		ATF_CHECK(cap_clofork_limit(nfd, CAP_CLOFORK_UNLOCKED) == 0);
+	} else {
+		ATF_CHECK_ERRNO(want,
+		    cap_xfer_limit(nfd, CAP_XFER_UNLIMITED) == -1);
+		ATF_CHECK_ERRNO(want,
+		    cap_cloexec_limit(nfd, CAP_CLOEXEC_UNLOCKED) == -1);
+		ATF_CHECK_ERRNO(want,
+		    cap_clofork_limit(nfd, CAP_CLOFORK_UNLOCKED) == -1);
+	}
+	close(nfd);
+	close(fd);
+}
+
+/* Slice BRE: the reopen keeps the entry's states (BR0 pinned 0). */
+ATF_TC_WITHOUT_HEAD(emptypath_reopen_states);
+ATF_TC_BODY(emptypath_reopen_states, tc)
+{
+	emptypath_states(false, ENOTCAPABLE);
+	emptypath_states(true, ENOTCAPABLE);
+}
+
+/* A reopen of a default entry is a default entry. */
+ATF_TC_WITHOUT_HEAD(emptypath_reopen_default);
+ATF_TC_BODY(emptypath_reopen_default, tc)
+{
+	int fd, nfd;
+
+	fd = open("f", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	nfd = openat(fd, "", O_EMPTY_PATH | O_RDONLY);
+	ATF_REQUIRE(nfd >= 0);
+	ATF_CHECK(cap_xfer_limit(nfd, CAP_XFER_UNLIMITED) == 0);
+	ATF_CHECK(cap_cloexec_limit(nfd, CAP_CLOEXEC_UNLOCKED) == 0);
+	ATF_CHECK(cap_clofork_limit(nfd, CAP_CLOFORK_UNLOCKED) == 0);
+	close(nfd);
+	close(fd);
+}
+
+/*
+ * openat(dirfd, ".") is a new lookup and a new entry, with default states,
+ * as Capsicum creates new rights for it.
+ */
+ATF_TC_WITHOUT_HEAD(dot_lookup_new_entry);
+ATF_TC_BODY(dot_lookup_new_entry, tc)
+{
+	int fd, nfd;
+
+	ATF_REQUIRE(mkdir("d", 0755) == 0);
+	fd = open("d", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(cap_xfer_limit(fd, CAP_XFER_NONE) == 0);
+	ATF_REQUIRE(cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED) == 0);
+	nfd = openat(fd, ".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(nfd >= 0);
+	ATF_CHECK(cap_xfer_limit(nfd, CAP_XFER_UNLIMITED) == 0);
+	ATF_CHECK(cap_cloexec_limit(nfd, CAP_CLOEXEC_UNLOCKED) == 0);
+	close(nfd);
+	close(fd);
+}
+
+/*
+ * cap_xfer_get(2), cap_cloexec_get(2), cap_clofork_get(2) (design
+ * dq-jail-scope-and-capmode BR4): each reads its state, follows a limit
+ * and is EBADF for a closed descriptor; F_KINFO reports the same states.
+ */
+ATF_TC_WITHOUT_HEAD(state_getters);
+ATF_TC_BODY(state_getters, tc)
+{
+	struct kinfo_file kif;
+	int fd, s;
+
+	fd = open("f", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(cap_xfer_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_XFER_UNLIMITED, s);
+	ATF_REQUIRE(cap_cloexec_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_CLOEXEC_UNLOCKED, s);
+	ATF_REQUIRE(cap_clofork_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_CLOFORK_UNLOCKED, s);
+	ATF_REQUIRE(cap_xfer_limit(fd, CAP_XFER_ONCE) == 0);
+	ATF_REQUIRE(cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED) == 0);
+	ATF_REQUIRE(cap_clofork_limit(fd, CAP_CLOFORK_ONCE) == 0);
+	ATF_REQUIRE(cap_xfer_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_XFER_ONCE, s);
+	ATF_REQUIRE(cap_cloexec_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_CLOEXEC_LOCKED, s);
+	ATF_REQUIRE(cap_clofork_get(fd, &s) == 0);
+	ATF_CHECK_EQ(CAP_CLOFORK_ONCE, s);
+	memset(&kif, 0, sizeof(kif));
+	kif.kf_structsize = sizeof(kif);
+	ATF_REQUIRE(fcntl(fd, F_KINFO, &kif) == 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_XFER_ONCE) != 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_XFER_NONE) == 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_CLOEXEC_LOCKED) != 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_CLOFORK_ONCE) != 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_CLOFORK_LOCKED) == 0);
+	close(fd);
+	ATF_CHECK_ERRNO(EBADF, cap_xfer_get(fd, &s) == -1);
+	ATF_CHECK_ERRNO(EBADF, cap_cloexec_get(fd, &s) == -1);
+	ATF_CHECK_ERRNO(EBADF, cap_clofork_get(-1, &s) == -1);
+	fd = open("f", O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_CHECK_ERRNO(EFAULT, cap_xfer_get(fd, NULL) == -1);
+	close(fd);
+}
+
+/*
+ * Review 1 of dq/fd-rights, H2: an O_EMPTY_PATH reopen keeps the entry's
+ * transfer ceiling (cap_xfer_rights_limit(2)): a send of the reopened
+ * descriptor conveys no more than a send of the original.  Dev: the
+ * reopen had a full ceiling.
+ */
+static void
+ceiling_send(int fd, cap_rights_t *got)
+{
+	char ch = 0, buf[CMSG_SPACE(sizeof(int))];
+	struct msghdr msg;
+	struct cmsghdr *cm;
+	struct iovec iov;
+	int sv[2], rfd;
+
+	ATF_REQUIRE(socketpair(PF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	memset(&msg, 0, sizeof(msg));
+	memset(buf, 0, sizeof(buf));
+	iov.iov_base = &ch;
+	iov.iov_len = 1;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = buf;
+	msg.msg_controllen = sizeof(buf);
+	cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	memcpy(CMSG_DATA(cm), &fd, sizeof(fd));
+	ATF_REQUIRE(sendmsg(sv[0], &msg, 0) == 1);
+	memset(buf, 0, sizeof(buf));
+	msg.msg_controllen = sizeof(buf);
+	ATF_REQUIRE(recvmsg(sv[1], &msg, 0) == 1);
+	cm = CMSG_FIRSTHDR(&msg);
+	ATF_REQUIRE(cm != NULL && cm->cmsg_type == SCM_RIGHTS);
+	memcpy(&rfd, CMSG_DATA(cm), sizeof(rfd));
+	ATF_REQUIRE(cap_rights_get(rfd, got) == 0);
+	close(rfd);
+	close(sv[0]);
+	close(sv[1]);
+}
+
+ATF_TC_WITHOUT_HEAD(emptypath_reopen_ceiling);
+ATF_TC_BODY(emptypath_reopen_ceiling, tc)
+{
+	cap_rights_t ceiling, got;
+	int fd, nfd;
+
+	fd = open("f", O_RDWR | O_CREAT, 0644);
+	ATF_REQUIRE(fd >= 0);
+	cap_rights_init(&ceiling, CAP_READ, CAP_FSTAT);
+	ATF_REQUIRE(cap_xfer_rights_limit(fd, &ceiling) == 0);
+	ceiling_send(fd, &got);
+	ATF_REQUIRE(cap_rights_contains(&ceiling, &got));
+	nfd = openat(fd, "", O_EMPTY_PATH | O_RDONLY);
+	ATF_REQUIRE(nfd >= 0);
+	ceiling_send(nfd, &got);
+	ATF_CHECK_MSG(cap_rights_contains(&ceiling, &got),
+	    "a send of the reopened descriptor conveys more than the ceiling");
+	ATF_CHECK(cap_rights_is_set(&got, CAP_READ));
+	close(nfd);
+	close(fd);
+}
+
 /* ---- test registration ---- */
 
 ATF_TP_ADD_TCS(tp)
@@ -947,6 +1148,15 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, propagation_once_dup);
 	ATF_TP_ADD_TC(tp, full_confinement);
 	ATF_TP_ADD_TC(tp, confinement_capmode);
+
+	/* O_EMPTY_PATH reopen */
+	ATF_TP_ADD_TC(tp, emptypath_reopen_states);
+	ATF_TP_ADD_TC(tp, emptypath_reopen_default);
+	ATF_TP_ADD_TC(tp, dot_lookup_new_entry);
+	ATF_TP_ADD_TC(tp, emptypath_reopen_ceiling);
+
+	/* state getters */
+	ATF_TP_ADD_TC(tp, state_getters);
 
 	return (atf_no_error());
 }

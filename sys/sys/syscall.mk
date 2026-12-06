@@ -476,4 +476,7 @@ MIASM =  \
 	chan_send.o \
 	chan_recv.o \
 	chan_call.o \
-	chan_ctl.o
+	chan_ctl.o \
+	cap_xfer_get.o \
+	cap_cloexec_get.o \
+	cap_clofork_get.o

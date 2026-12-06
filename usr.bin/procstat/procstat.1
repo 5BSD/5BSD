@@ -492,6 +492,24 @@ omitted, and a new capabilities field will be included listing capabilities,
 as described in
 .Xr cap_rights_limit 2 ,
 present for each capability descriptor.
+A states field (STA) follows it, three characters for the descriptor's
+transfer, close-on-exec and close-on-fork states
+.Po
+.Xr cap_xfer_get 2 ,
+.Xr cap_cloexec_get 2 ,
+.Xr cap_clofork_get 2
+.Pc :
+.Pp
+.Bl -tag -width X -compact
+.It -
+the default state
+.It o
+once
+.It n
+transfer: none
+.It l
+close-on-exec or close-on-fork: locked
+.El
 .Pp
 The following network protocols may be displayed (grouped by address family):
 .Pp

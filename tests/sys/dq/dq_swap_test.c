@@ -431,7 +431,7 @@ a_refusals(struct sw *x, const struct dq_event *ev,
 
 		memset(&r, 0, sizeof(r));
 		r.rr.drr_kind = DQ_RESOLVE_SWAP;
-		r.rr.drr_pad0 = 1;
+		r.rr.drr_flags = 0x2;	/* not a DQ_RR_F_* */
 		r.rw.drw_fd = fd;
 		ATF_CHECK_ERRNO(EINVAL, dq_reply(x->c.q, ev->de_id, 0, &r,
 		    sizeof(r)) == -1);

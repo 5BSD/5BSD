@@ -465,6 +465,7 @@ struct sr {
 	const char	*ktrfile;	/* trace the child's capability
 					   failures there */
 	bool		 via_libdq;	/* REALP replies through libdq */
+	const struct dq_limits *realp_lim; /* REALP replies with this block */
 	/* What the controller saw go wrong. */
 	int		 reply_failures;
 	int		 last_reply_errno;
@@ -523,6 +524,10 @@ sr_reply_realp(struct sr *s, uint64_t id, const struct dq_resolve_body *rb,
 		sr_reply_errno(s, id, rb, fallback);
 		return;
 	}
+	if (s->realp_lim != NULL)
+		rv = dq_reply_resolve_realp_limits(s->q, id, ident, real,
+		    s->realp_lim);
+	else
 #ifdef HAVE_LIBDQ_REALP
 	if (s->via_libdq)
 		rv = dq_reply_resolve_realp(s->q, id, ident, real);
@@ -1293,6 +1298,8 @@ capfail_records(const char *file, const char *want, int *matching)
 #define	H_FEXEC		0x0020	/* fexecve the result as "echo" */
 #define	H_WRITE		0x0040	/* write(2) on the result */
 #define	H_STAT		0x0080	/* fstatat and faccessat first, then fstat */
+#define	H_STATES	0x0100	/* res[14]: rights READ|FSTAT only; res[15]:
+				   the states, xfer | cloexec << 8 | clofork << 16 */
 
 struct op_arg {
 	int		 d;
@@ -1343,6 +1350,20 @@ c_open(void *arg, int *res)
 		res[3] = cap_rights_contains(&rd, &rf) &&
 		    cap_rights_contains(&rf, &rd);
 	res[5] = (fcntl(fd, F_GETFD) & FD_RESOLVE_BENEATH) != 0;
+	if ((a->how & H_STATES) != 0) {
+		cap_rights_t want;
+		int x, e, f;
+
+		cap_rights_init(&want, CAP_READ, CAP_FSTAT);
+		res[14] = cap_rights_get(fd, &rf) == 0 &&
+		    cap_rights_contains(&rf, &want) &&
+		    cap_rights_contains(&want, &rf);
+		if (cap_xfer_get(fd, &x) == 0 && cap_cloexec_get(fd, &e) == 0 &&
+		    cap_clofork_get(fd, &f) == 0)
+			res[15] = x | e << 8 | f << 16;
+		else
+			res[15] = -1;
+	}
 	if ((a->how & H_STAT) != 0) {
 		res[11] = DQT_ERRNO_OF(fstat(fd, &st2));
 		res[12] = res[9] == 0 && res[11] == 0 &&
@@ -1645,6 +1666,49 @@ ATF_TC_BODY(realp_rights_limited, tc)
 	fix_stop(&x);
 }
 ATF_TC_CLEANUP(realp_rights_limited, tc)
+{
+
+	made_undo();
+}
+
+/*
+ * Part C BR1 (design dq-jail-scope-and-capmode, T6): a REALP answer with
+ * an answer block.  The result is the tighter of d's rights (what a real
+ * openat under STRICTREL installs) and the block, with the block's states.
+ * Dev: REALP is offered, the block is EINVAL (no DQ_RR_F_LIMITS), and the
+ * errno fallback fails the open.
+ */
+RP_TC_CLEANUP(realp_block);
+ATF_TC_BODY(realp_block, tc)
+{
+	struct dq_limits lim;
+	struct op_arg a;
+	struct fix x;
+	cap_rights_t r;
+	int res[RP_RES];
+
+	fix_start(&x);
+	dq_limits_init(&lim);
+	cap_rights_init(&r, CAP_READ, CAP_FSTAT, CAP_WRITE);
+	ATF_REQUIRE_EQ(0, dq_limits_rights(&lim, &r));
+	ATF_REQUIRE_EQ(0, dq_limits_xfer(&lim, CAP_XFER_NONE));
+	ATF_REQUIRE_EQ(0, dq_limits_clofork(&lim, CAP_CLOFORK_LOCKED));
+	x.s.realp_lim = &lim;
+	rule_realp(&x.s, x.did, "a/f", "/d/a/f", x.f, NULL);
+	a = (struct op_arg){ .d = x.d, .name = "a/f",
+	    .how = H_LIMIT | H_READ | H_STATES, .expect = "lower\n" };
+	sr_run_ok(&x.s, x.uid, x.gid, c_open, &a, res);
+	DQT_CHECK_ERRNO(0, res[8], "cap_rights_limit");
+	realp_check(&x.s);
+	DQT_CHECK_ERRNO(0, res[0], "openat(limited d, a/f)");
+	ATF_CHECK_MSG(res[1], "the content is not the real file's");
+	/* CAP_WRITE asked, d lacks it: clipped; CAP_LOOKUP d has, not asked. */
+	ATF_CHECK_MSG(res[14], "the rights are not READ|FSTAT");
+	ATF_CHECK_EQ(CAP_XFER_NONE | CAP_CLOEXEC_UNLOCKED << 8 |
+	    CAP_CLOFORK_LOCKED << 16, res[15]);
+	fix_stop(&x);
+}
+ATF_TC_CLEANUP(realp_block, tc)
 {
 
 	made_undo();
@@ -2549,6 +2613,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, realp_beneath);
 	ATF_TP_ADD_TC(tp, realp_capmode);
 	ATF_TP_ADD_TC(tp, realp_rights_limited);
+	ATF_TP_ADD_TC(tp, realp_block);
 	ATF_TP_ADD_TC(tp, realp_rinroot_linux);
 	ATF_TP_ADD_TC(tp, realp_noxdev_linux);
 	ATF_TP_ADD_TC(tp, realp_noxdev_other_dev_exdev);

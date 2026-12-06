@@ -327,6 +327,13 @@ struct user {
 #define	KF_FLAG_EXEC		0x00004000
 #define	KF_FLAG_MMAP_CAPMODE	0x00010000
 #define	KF_FLAG_LOOKUP_CAPMODE	0x00020000
+/* The Boundary states (cap_xfer_get(2) and its relatives); none: default. */
+#define	KF_FLAG_XFER_ONCE	0x00040000
+#define	KF_FLAG_XFER_NONE	0x00080000
+#define	KF_FLAG_CLOEXEC_ONCE	0x00100000
+#define	KF_FLAG_CLOEXEC_LOCKED	0x00200000
+#define	KF_FLAG_CLOFORK_ONCE	0x00400000
+#define	KF_FLAG_CLOFORK_LOCKED	0x00800000
 
 /*
  * Old format.  Has variable hidden padding due to alignment.
