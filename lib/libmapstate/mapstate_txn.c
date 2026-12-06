@@ -991,6 +991,7 @@ mapstate_txn_commit(struct mapstate_txn *tx)
 	if (publish)
 		atomic_store_explicit(&ms->dbi_epoch, epoch,
 		    memory_order_release);
+	ms_publish_meta(ms);
 	atomic_fetch_add_explicit(&ms->st.commits, 1, memory_order_relaxed);
 	if ((ms->schema.ms_flags & MAPSTATE_S_DURABLE) != 0)
 		atomic_fetch_add_explicit(&ms->st.syncs, 1,

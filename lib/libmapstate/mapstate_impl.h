@@ -144,6 +144,8 @@ struct ms_table {
 	/* Writer side, under ms_wlock. */
 	struct ms_tdesc	 d;			/* committed descriptor */
 	bool		 in_store;		/* the store has a descriptor */
+	/* Committed counts, for statistics without the writer's lock. */
+	_Atomic(uint64_t) pub_count, pub_flen;
 	bool		 have_dbi;		/* the DBIs exist */
 };
 
@@ -179,6 +181,9 @@ struct mapstate {
 	pthread_mutex_t		 wlock;		/* one write txn at a time */
 	struct ms_hdr		 hdr;		/* committed header */
 	bool			 have_hdr;
+	/* The committed header's sequence and features, lock-free. */
+	_Atomic(uint64_t)	 pub_commit_seq;
+	_Atomic(uint64_t)	 pub_feat[3];
 	_Atomic(uint32_t)	 nviews;
 	_Atomic(bool)		 writer_active;
 	struct ms_stats		 st;
@@ -242,8 +247,8 @@ void	ms_table_framing(struct ms_table *);
 
 /* mapstate.c */
 int	ms_dead(struct mapstate *);
+void	ms_publish_meta(struct mapstate *);
 int	ms_table_dbis(MDB_txn *, struct ms_table *, unsigned int);
-void	ms_publish_dbis(struct mapstate *);
 
 /* mapstate_txn.c */
 int	ms_txn_begin(struct mapstate *, struct mapstate_txn **);

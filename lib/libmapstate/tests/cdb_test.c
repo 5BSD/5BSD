@@ -48,7 +48,8 @@ build(int n, uint32_t (*seeder)(void), size_t *lenp)
 		snprintf(v, sizeof(v), "val%d", i);
 		ATF_REQUIRE(cdbw_put(w, k, strlen(k), v, strlen(v)) == 0);
 	}
-	fd = shm_open(SHM_ANON, O_RDWR, 0600);
+	/* cdbw_output() write(2)s: an object that grows on write. */
+	fd = memfd_create("cdb_test", 0);
 	ATF_REQUIRE(fd >= 0);
 	ATF_REQUIRE(cdbw_output(w, fd, "cdb_test", seeder) == 0);
 	cdbw_close(w);

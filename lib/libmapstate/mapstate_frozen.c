@@ -11,8 +11,9 @@
  *
  * Build: the records are kept in a tree(3) of keys, so that duplicates are
  * resolved before cdbw_put() (which cannot take one); the image is written
- * to an SHM_ANON object with a deterministic seed, mapped, hashed with
- * SHA-256, and copied once into an MDB_RESERVE value.
+ * to an anonymous memory object (memfd_create(2), an SHM_ANON object that
+ * grows on write) with a deterministic seed, mapped, hashed with SHA-256,
+ * and copied once into an MDB_RESERVE value.
  *
  * A cdb record holds only data, and cdbr_find() returns some record for
  * any key, so each record is [key length, LE32][key][value] and a lookup
@@ -39,6 +40,7 @@
 #include "mapstate_impl.h"
 
 #define	FR_KLEN		4		/* the record's key length field */
+#define	CDB_HEADER_SIZE	40		/* cdb(5): the fixed header */
 
 struct fz_node {
 	RB_ENTRY(fz_node) link;
@@ -262,7 +264,11 @@ mapstate_frozen_commit(struct mapstate_frozen *fz)
 	seed.gen = gen;
 	seed.attempt = 0;
 	img = MAP_FAILED;
-	fd = shm_open(SHM_ANON, O_RDWR | O_CLOEXEC, 0600);
+	/*
+	 * cdbw_output() write(2)s the image, so the anonymous object must grow
+	 * on write: memfd_create(2) (SHM_ANON with SHM_GROW_ON_WRITE).
+	 */
+	fd = memfd_create("mapstate-frozen", MFD_CLOEXEC);
 	if (fd < 0) {
 		error = errno;
 		goto out;
@@ -272,6 +278,11 @@ mapstate_frozen_commit(struct mapstate_frozen *fz)
 		goto out;
 	if (fstat(fd, &st) != 0) {
 		error = errno;
+		goto out;
+	}
+	/* cdbw_output() does not check its writes for an empty table. */
+	if (st.st_size < CDB_HEADER_SIZE) {
+		error = EIO;
 		goto out;
 	}
 	if ((uint64_t)st.st_size > t->def.mt_frozen_max_bytes) {

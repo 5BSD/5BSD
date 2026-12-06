@@ -129,6 +129,31 @@ ms_init_once(void)
 	return (ms_init_error);
 }
 
+/*
+ * Publish the committed header's sequence and features and the tables'
+ * counts, for mapstate_stats(), mapstate_features() and
+ * mapstate_table_stats(), which must not wait for a write transaction
+ * (an apply function of the writer may call them).
+ */
+void
+ms_publish_meta(struct mapstate *ms)
+{
+	uint32_t i;
+	int f;
+
+	atomic_store_explicit(&ms->pub_commit_seq, ms->hdr.commit_seq,
+	    memory_order_relaxed);
+	for (f = MAPSTATE_F_COMPAT; f <= MAPSTATE_F_INCOMPAT; f++)
+		atomic_store_explicit(&ms->pub_feat[f], ms->hdr.feat[f],
+		    memory_order_relaxed);
+	for (i = 0; i < ms->ntables; i++) {
+		atomic_store_explicit(&ms->tables[i].pub_count,
+		    ms->tables[i].d.count, memory_order_relaxed);
+		atomic_store_explicit(&ms->tables[i].pub_flen,
+		    ms->tables[i].d.flen, memory_order_relaxed);
+	}
+}
+
 int
 ms_dead(struct mapstate *ms)
 {
@@ -749,6 +774,7 @@ ms_load_meta(struct mapstate *ms, MDB_txn *txn)
 			return (MDB_CORRUPTED);
 		t->in_store = true;
 	}
+	ms_publish_meta(ms);
 	return (0);
 }
 
@@ -1375,9 +1401,8 @@ mapstate_features(struct mapstate *ms, int which, uint64_t *maskp)
 		return (error);
 	if (which < MAPSTATE_F_COMPAT || which > MAPSTATE_F_INCOMPAT)
 		return (EINVAL);
-	(void)pthread_mutex_lock(&ms->wlock);
-	*maskp = ms->hdr.feat[which];
-	(void)pthread_mutex_unlock(&ms->wlock);
+	*maskp = atomic_load_explicit(&ms->pub_feat[which],
+	    memory_order_relaxed);
 	return (0);
 }
 
@@ -1468,9 +1493,8 @@ mapstate_stats(struct mapstate *ms, struct mapstate_stats *sp)
 	if ((error = ms_dead(ms)) != 0)
 		return (error);
 	memset(sp, 0, sizeof(*sp));
-	(void)pthread_mutex_lock(&ms->wlock);
-	sp->st_generation = ms->hdr.commit_seq;
-	(void)pthread_mutex_unlock(&ms->wlock);
+	sp->st_generation = atomic_load_explicit(&ms->pub_commit_seq,
+	    memory_order_relaxed);
 	sp->st_commits = atomic_load(&ms->st.commits);
 	sp->st_syncs = atomic_load(&ms->st.syncs);
 	sp->st_evictions = atomic_load(&ms->st.evictions);
@@ -1542,10 +1566,10 @@ mapstate_table_stats(struct mapstate *ms, uint32_t tid, uint64_t *entriesp,
 		return (EINVAL);
 	t = &ms->tables[tid];
 	if (t->def.mt_kind == MAPSTATE_FROZEN) {
-		(void)pthread_mutex_lock(&ms->wlock);
-		*entriesp = t->d.count;
-		*bytesp = t->d.flen;
-		(void)pthread_mutex_unlock(&ms->wlock);
+		*entriesp = atomic_load_explicit(&t->pub_count,
+		    memory_order_relaxed);
+		*bytesp = atomic_load_explicit(&t->pub_flen,
+		    memory_order_relaxed);
 		*depthp = 0;
 		return (0);
 	}

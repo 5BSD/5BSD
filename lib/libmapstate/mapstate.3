@@ -563,7 +563,15 @@ close.
 .Fn mapstate_verify
 verifies the open store as the open ladder would, by
 .Xr pread 2 ,
-and checks every frozen digest.
+and checks every frozen digest; it waits for a write transaction of the
+process to end, so an
+.Fa apply
+function must not call it.
+.Fn mapstate_stats ,
+.Fn mapstate_table_stats
+and
+.Fn mapstate_features
+take no lock.
 .Fn mapstate_stats
 and
 .Fn mapstate_table_stats
