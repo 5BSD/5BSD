@@ -10,6 +10,7 @@
 .Nm mapstate_open ,
 .Nm mapstate_open_anon ,
 .Nm mapstate_open_stored ,
+.Nm mapstate_stored_verdict ,
 .Nm mapstate_close ,
 .Nm mapstate_sync ,
 .Nm mapstate_errdetail ,
@@ -64,6 +65,8 @@ Mapped State Library
 .Fo mapstate_open_stored
 .Fa "int dirfd" "const char *name" "uint32_t oflags" "struct mapstate **msp"
 .Fc
+.Ft const char *
+.Fn mapstate_stored_verdict "struct mapstate *ms"
 .Ft int
 .Fn mapstate_close "struct mapstate *ms"
 .Ft int
@@ -432,16 +435,31 @@ must contain
 .Dv MAPSTATE_O_RDONLY
 and may contain
 .Dv MAPSTATE_O_NOWAIT .
-The open ladder judges the store as a whole; the tables are then taken
-from the descriptors the store records, in the order of their names, and
-judged as
+It takes none of the open ladder's short cuts: it verifies every store
+by
+.Xr pread 2 ,
+clean or not, before mapping it (the previous snapshot if the latest
+fails), refuses it only when no snapshot passes, and never rebuilds.
+What a consumer's open would decide instead (verify, rebuild, open the
+previous snapshot) is reported by
+.Fn mapstate_stored_verdict ,
+as information.
+The store's tables are then taken from the descriptors it records, in
+the order of their names, and judged as
 .Fn mapstate_open
 judges a consumer's tables.
+Nothing is written to the data file or the epoch file; LMDB's lock file
+records the reader while the store is open.
 Every feature bit the store has set counts as known; a table that needs a
 feature the store has not activated reads normally.
 The store's durability and state classes are not recorded in it, so the
 handle has neither: it serves reads, statistics and
 .Fn mapstate_verify .
+.Fn mapstate_stored_verdict
+returns that account for a store opened with
+.Fn mapstate_open_stored ,
+valid until the store is closed, and an empty string for any other
+store.
 .Fn mapstate_table_count
 returns the number of tables of an open store, 0 for a dead one;
 .Fn mapstate_table_info

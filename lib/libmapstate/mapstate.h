@@ -136,6 +136,7 @@ int	mapstate_open(int, const struct mapstate_schema *, uint32_t,
 int	mapstate_open_anon(const struct mapstate_schema *, struct mapstate **);
 int	mapstate_open_stored(int, const char *, uint32_t,
 	    struct mapstate **);
+const char *mapstate_stored_verdict(struct mapstate *);
 int	mapstate_close(struct mapstate *);
 int	mapstate_sync(struct mapstate *);
 const char *mapstate_errdetail(void);

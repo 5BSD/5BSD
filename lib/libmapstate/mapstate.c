@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -941,6 +942,23 @@ ms_fail(int error, const char *what, const struct mapstate *ms)
 
 static int	ms_adopt_stored(struct mapstate *, int);
 
+/* Append to a stored open's account of what a consumer would decide. */
+static void __printflike(2, 3)
+ms_verdict(struct mapstate *ms, const char *fmt, ...)
+{
+	va_list ap;
+	size_t len;
+
+	len = strlen(ms->verdict);
+	if (len > 0 && len + 2 < sizeof(ms->verdict)) {
+		(void)strlcat(ms->verdict, "; ", sizeof(ms->verdict));
+		len += 2;
+	}
+	va_start(ap, fmt);
+	(void)vsnprintf(ms->verdict + len, sizeof(ms->verdict) - len, fmt, ap);
+	va_end(ap);
+}
+
 /*
  * The open of 6.4.  With stored, s names no tables: the ladder checks the
  * store as a whole, then ms_adopt_stored() takes the tables from the
@@ -1019,6 +1037,7 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		return (EINVAL);
 	}
 	ms->psize = ms_psize;
+	ms->stored = stored;
 	create = (oflags & MAPSTATE_O_CREATE) != 0;
 	registered = written = refused = false;
 	datafd = sfd = -1;
@@ -1130,8 +1149,26 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		written = prior_ok;
 	}
 
-	/* Step 4: short cuts to a rebuild. */
-	if (!prior_clean &&
+	/*
+	 * Step 4: short cuts to a rebuild.  A stored open takes none: it
+	 * verifies every store by pread and only reports what a consumer's
+	 * open would decide (L1b review 1 H-1).
+	 */
+	if (ms->stored) {
+		if (!prior_ok)
+			ms_verdict(ms, "the epoch file is garbled: a "
+			    "consumer would rebuild a DERIVED store and refuse "
+			    "a PRIMARY one");
+		else if (prior_verifying)
+			ms_verdict(ms, "a verify did not finish: a consumer "
+			    "would rebuild a DERIVED store and refuse a "
+			    "PRIMARY one");
+		else if (!prior_clean)
+			ms_verdict(ms, "not closed in order (%u unclean "
+			    "starts before): a consumer would verify it, and "
+			    "rebuild a DERIVED one at its ms_unclean_max",
+			    prior.unclean_starts);
+	} else if (!prior_clean &&
 	    (ms->epoch.unclean_starts >= ms->schema.ms_unclean_max ||
 	    prior_verifying)) {
 		ms_detail("store %s: %s", ms->name, !prior_ok ?
@@ -1156,7 +1193,7 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	rc = ms_read_meta(datafd, meta, MS_KEY_HDR, hb, sizeof(hb), &vlen);
 	if (rc == 0 && ms_hdr_decode(hb, vlen, &ms->hdr) != 0)
 		rc = MDB_NOTFOUND;
-	if (rc == MDB_NOTFOUND) {
+	if (rc == MDB_NOTFOUND && !ms->stored) {
 		ms_detail("store %s: missing or garbled ms.meta", ms->name);
 		goto rebuild;
 	}
@@ -1164,7 +1201,7 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		ms_detail("store %s: another LMDB data format", ms->name);
 		goto incompat;
 	}
-	if (ms_damaged(rc))
+	if (ms_damaged(rc) || rc == MDB_NOTFOUND)
 		need = true;	/* damaged on the path: verify, maybe PREV */
 	else if (rc != 0) {
 		error = ms_errno(rc);
@@ -1173,7 +1210,19 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	clean = !need && prior_clean && ms->hdr.clean_seq == prior.clean_seq;
 
 	/* Step 6: choose the check. */
-	if (!clean && !same_boot && !ordered) {
+	if (ms->stored) {
+		if (clean)
+			ms_verdict(ms, "closed in order: a consumer would open "
+			    "it without a verify");
+		else if (!same_boot && !ordered)
+			ms_verdict(ms, "unclean after another boot, on a "
+			    "file system that does not order writes (%.*s "
+			    "then, %s now): a DERIVED consumer would rebuild "
+			    "it, a PRIMARY one verify it",
+			    (int)strnlen(prior.fstype, sizeof(prior.fstype)),
+			    prior.fstype, sfs.f_fstypename);
+		clean = false;		/* verify it all the same */
+	} else if (!clean && !same_boot && !ordered) {
 		/*
 		 * A system crash on a file system without write-order
 		 * guarantees: a stale page, or a stale freelist, cannot be
@@ -1205,6 +1254,11 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 			if (rc == 0) {
 				meta = MDB_VERIFY_META_PREV;
 				prev = true;
+				if (ms->stored)
+					ms_verdict(ms, "the latest "
+					    "snapshot failed its verify and "
+					    "the previous one passed: a "
+					    "consumer would open that one");
 				atomic_fetch_add_explicit(
 				    &ms->st.recovered_prev, 1,
 				    memory_order_relaxed);
@@ -1438,9 +1492,20 @@ ms_adopt_stored(struct mapstate *ms, int dirfd)
 		k.mv_size = plen;
 		op = MDB_SET_RANGE;
 		while ((rc = mdb_cursor_get(c, &k, &v, op)) == 0 &&
-		    k.mv_size > plen && memcmp(k.mv_data, MS_KEY_TABLE,
+		    k.mv_size >= plen && memcmp(k.mv_data, MS_KEY_TABLE,
 		    plen) == 0) {
 			op = MDB_NEXT;
+			/*
+			 * A descriptor key names its table: "t/" alone, or a
+			 * name with a NUL in it, is damage (L1b review 1 L-2,
+			 * L-3), not the end of the list or a shorter name.
+			 */
+			if (k.mv_size == plen ||
+			    memchr((const char *)k.mv_data + plen, '\0',
+			    k.mv_size - plen) != NULL) {
+				error = EINTEGRITY;
+				break;
+			}
 			if (pass == 0) {
 				if (n == UINT32_MAX) {
 					error = EINTEGRITY;
@@ -1701,6 +1766,14 @@ mapstate_table(struct mapstate *ms, const char *name, uint32_t *tidp)
 			return (0);
 		}
 	return (ENOENT);
+}
+
+/* For mapstate_open_stored(): what a consumer's open would decide. */
+const char *
+mapstate_stored_verdict(struct mapstate *ms)
+{
+
+	return (ms_dead(ms) != 0 ? "" : ms->verdict);
 }
 
 uint32_t

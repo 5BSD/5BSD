@@ -1360,6 +1360,133 @@ ATF_TC_BODY(open_stored_tables, tc)
 	(void)close(dfd);
 }
 
+/*
+ * L1b review 1 H-1: mapstate_open_stored() takes none of the ladder's
+ * short cuts.  It verifies every store by pread, refuses one only when
+ * no snapshot passes, never writes the epoch or the data file, and
+ * reports what a consumer would decide.
+ */
+static void
+stored_crash_child(void *arg __unused)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	int dfd;
+
+	dfd = open(".", O_RDONLY | O_DIRECTORY);
+	MT_CHILD_OK(mapstate_open(dfd, &s, 0, &ms));
+	MT_CHILD_OK(mt_child_put(ms, "k", "after"));
+	/* No close: the service crashes. */
+}
+
+/* Open stored, read k, and require the store's files unchanged. */
+static void
+stored_open_unchanged(const char *want_verdict, const char *want_k)
+{
+	uint8_t eb[EPT_SIZE], ea[EPT_SIZE];
+	struct mapstate *ms;
+	uint8_t *db, *da;
+	size_t dbl, dal;
+	uint32_t tid;
+	int dfd;
+
+	mt_epoch_read(eb);
+	mt_file(MT_DATA, &db, &dbl);
+	dfd = mt_dirfd();
+	MT_OK(mapstate_open_stored(dfd, MT_NAME, MAPSTATE_O_RDONLY, &ms));
+	ATF_REQUIRE_MSG(strstr(mapstate_stored_verdict(ms), want_verdict) !=
+	    NULL, "verdict \"%s\", want \"%s\"", mapstate_stored_verdict(ms),
+	    want_verdict);
+	MT_OK(mapstate_table(ms, "kv", &tid));
+	mt_expect(ms, tid, "k", want_k);
+	MT_OK(mapstate_close(ms));
+	(void)close(dfd);
+	mt_epoch_read(ea);
+	ATF_REQUIRE_MSG(memcmp(eb, ea, EPT_SIZE) == 0,
+	    "the stored open wrote the epoch file");
+	mt_file(MT_DATA, &da, &dal);
+	ATF_REQUIRE_MSG(dbl == dal && memcmp(db, da, dbl) == 0,
+	    "the stored open wrote the data file");
+	free(db);
+	free(da);
+}
+
+ATF_TC_WITHOUT_HEAD(open_stored_unclean_verifies);
+ATF_TC_BODY(open_stored_unclean_verifies, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "before");
+	MT_OK(mapstate_close(ms));
+	mt_in_child(stored_crash_child, NULL);
+	stored_open_unchanged("not closed in order", "after");
+	/* Twice: the unclean count is the store's, not the tool's. */
+	stored_open_unchanged("not closed in order", "after");
+}
+
+ATF_TC_WITHOUT_HEAD(open_stored_unclean_other_boot_unordered);
+ATF_TC_BODY(open_stored_unclean_other_boot_unordered, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	uint8_t b[EPT_SIZE];
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "before");
+	MT_OK(mapstate_close(ms));
+	mt_in_child(stored_crash_child, NULL);
+	/* Another boot, recorded on UFS: no write order to rely on. */
+	mt_epoch_read(b);
+	b[EPT_BOOTID] ^= 0xff;
+	memset(b + EPT_FSTYPE, 0, EPT_UNCLEAN - EPT_FSTYPE);
+	memcpy(b + EPT_FSTYPE, "ufs", 3);
+	mt_epoch_write(b, true);
+	stored_open_unchanged("a DERIVED consumer would rebuild it", "after");
+}
+
+/*
+ * A store whose epoch says it was closed in order, with damage the open
+ * ladder of a consumer does not look for before it maps the store: the
+ * stored open verifies it anyway and refuses it, instead of serving it
+ * to reads through the mapping (a live table's leaf page).  The same for
+ * damage on ms.meta's own page, which the pread of its header finds.
+ */
+#define	LIVE_MARKER	"LIVE-VALUE-MARKER"
+
+static void
+stored_refuses_damage(const void *marker, size_t mlen)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	int dfd;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", LIVE_MARKER);
+	MT_OK(mapstate_close(ms));
+	mt_damage_pages(marker, mlen);
+	dfd = mt_dirfd();
+	ATF_REQUIRE_EQ_MSG(EINTEGRITY, mapstate_open_stored(dfd, MT_NAME,
+	    MAPSTATE_O_RDONLY, &ms), "%s", mapstate_errdetail());
+	ATF_REQUIRE(strstr(mapstate_errdetail(), "verify failed") != NULL);
+	(void)close(dfd);
+}
+
+ATF_TC_WITHOUT_HEAD(open_stored_clean_damaged_table);
+ATF_TC_BODY(open_stored_clean_damaged_table, tc)
+{
+
+	stored_refuses_damage(LIVE_MARKER, strlen(LIVE_MARKER));
+}
+
+ATF_TC_WITHOUT_HEAD(open_stored_clean_damaged_meta);
+ATF_TC_BODY(open_stored_clean_damaged_meta, tc)
+{
+
+	stored_refuses_damage("MAPSTAT", sizeof("MAPSTAT"));
+}
+
 ATF_TC_WITHOUT_HEAD(anon_store);
 ATF_TC_BODY(anon_store, tc)
 {
@@ -1673,6 +1800,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fork_child_is_dead);
 	ATF_TP_ADD_TC(tp, rdonly_open);
 	ATF_TP_ADD_TC(tp, open_stored_tables);
+	ATF_TP_ADD_TC(tp, open_stored_unclean_verifies);
+	ATF_TP_ADD_TC(tp, open_stored_unclean_other_boot_unordered);
+	ATF_TP_ADD_TC(tp, open_stored_clean_damaged_table);
+	ATF_TP_ADD_TC(tp, open_stored_clean_damaged_meta);
 	ATF_TP_ADD_TC(tp, anon_store);
 	ATF_TP_ADD_TC(tp, core_excludes_the_store);
 	ATF_TP_ADD_TC(tp, kernel_core_excludes_the_store);

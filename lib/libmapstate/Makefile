@@ -46,6 +46,7 @@ MLINKS=		mapstate.3 libmapstate.3 \
 		mapstate.3 mapstate_open.3 \
 		mapstate.3 mapstate_open_anon.3 \
 		mapstate.3 mapstate_open_stored.3 \
+		mapstate.3 mapstate_stored_verdict.3 \
 		mapstate.3 mapstate_close.3 \
 		mapstate.3 mapstate_sync.3 \
 		mapstate.3 mapstate_errdetail.3 \

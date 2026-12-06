@@ -201,6 +201,8 @@ struct mapstate {
 	uint32_t		 oflags;
 	bool			 anon, rdonly;
 	bool			 prevsnap;	/* opened MDB_PREVSNAPSHOT, no commit yet */
+	bool			 stored;	/* mapstate_open_stored() */
+	char			 verdict[256];	/* stored: what a consumer would do */
 	uint8_t			 digest[MS_SHA256_LEN];	/* schema digest */
 	_Atomic(bool)		 dead;		/* forked child, or closed */
 	MDB_env			*env;
