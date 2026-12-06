@@ -2277,6 +2277,8 @@ ATF_TC_BODY(jtr8_rdom_full_queue, tc)
 	dqt_resume(&b.c);
 	dqt_fence(&b.c);
 	ATF_CHECK_EQ(0, jail_remove(jid));
+	/* The state is an output and must be zero on entry. */
+	memset(&ri.state, 0, sizeof(ri.state));
 	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_INFO, &ri));
 	ATF_CHECK_EQ(0, ri.state.prisons);
 	ATF_REQUIRE_EQ(0, close(b.jd));
