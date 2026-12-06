@@ -59,6 +59,10 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   of the same commit (85286392c1f, objdir `/usr/obj/5BSD-l1a-obj`);
   `parity.py` and `aquery.sh` beside
   it reproduce them.
+- Review 2 (7b7dede3ca1) changes only `mapstate.c` (one new static
+  function), mapstate.3 and the tests: no source file, flag or build rule.
+  The Make archive at 7b7dede3ca1 defines the same 79 globals as
+  `parity-r1/make-archive-globals.txt`, so parity-r1 still stands.
 - `native-r2/FAILED.json`: the selection of the shared object, the
   installation archives and both packages stops in configured-target
   analysis at `//lib/libc:shared_objects_archive` ("member_order must name
