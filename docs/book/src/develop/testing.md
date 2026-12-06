@@ -417,7 +417,10 @@ and skip, naming each subtest, when any subtest skipped: a bare
 its cases skip with `DEFERRED_RACCT_ZERO_TIER`.  Cases that need the test
 kernel's handler park (`debug.mac_capability.test_park_*`, GENERIC-TEST)
 skip elsewhere with `DEFERRED_TEST_KERNEL_TIER`; run them with
-`KERNEL_TIER=test`.  Both are counted on their own lines, not as passes.
+`KERNEL_TIER=test`.  Cases that check a ZFS behaviour of their working
+directory (`lib/libmapstate`'s ordered-boot ladder and its ZFS durability
+rules) skip on a UFS root with `DEFERRED_ZFS_ROOT_TIER`; run them with
+`ROOT_FS=zfs`.  All are counted on their own lines, not as passes.
 `sys/vfs/ufs_quota_lock_order` and
 `sys/dq/dq_resolve_test:kernel_consumer_quotaon` need a kernel with
 `options QUOTA`, which GENERIC and MINIMAL have, and skip on a kernel
