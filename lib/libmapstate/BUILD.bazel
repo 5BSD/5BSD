@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# libmapstate (lib/libmapstate/Makefile): SHLIB_MAJOR 1, WARNS 6, the
+# Version.map exporting mapstate_* only, LIBADD lmdb md pthread, and the
+# NetBSD cdb sources compiled in through the cdb/ tool-build shims
+# (-DHAVE_NBTOOL_CONFIG_H=1, -I cdb, -I contrib/netbsd-cdb/{include,sys/sys},
+# -I contrib/lmdb on every source, as Make's CFLAGS give them; the cdb
+# sources add -Wno-cast-align -Wno-unused-parameter).
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_library_installation_archives")
+load("//lib/libc:test_policy.bzl", "libc_test_copts")
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+# bsd.sys.mk WARNS=6 for C; -fPIE is the program flag, not the library's.
+WARNS6 = [flag for flag in libc_test_copts(6) if flag != "-fPIE"]
+_DEFINES = ["HAVE_NBTOOL_CONFIG_H=1"]
+exports_files(["Version.map", "mapstate.3"])
+cc_library(name = "headers", hdrs = ["mapstate.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
+cc_library(name = "cdb_shims", hdrs = ["cdb/nbtool_config.h", "cdb/namespace.h"], strip_include_prefix = "cdb",
+    visibility = ["//lib/libmapstate:__subpackages__"])
+_INCLUDES = [":headers", ":cdb_shims", "//contrib/netbsd-cdb:cdbw_header", "//contrib/netbsd-cdb:cdbr_header",
+    "//contrib/lmdb:headers"]
+# Make installs ordinary objects in libmapstate.a and -fpic objects in the
+# shared object; rules_cc selects each variant.
+cc_library(name = "cdb_objects", srcs = ["//contrib/netbsd-cdb:common/lib/libc/cdb/cdbr.c",
+    "//contrib/netbsd-cdb:lib/libc/cdb/cdbw.c", "//contrib/netbsd-cdb:common/lib/libc/stdlib/mi_vector_hash.c"],
+    deps = _INCLUDES, copts = WARNS6 + ["-Wno-cast-align", "-Wno-unused-parameter"], local_defines = _DEFINES,
+    features = ["bsd_small_pic"], linkstatic = True, target_compatible_with = _PLATFORM)
+cc_library(name = "mapstate", srcs = ["mapstate.c", "mapstate_frozen.c", "mapstate_meta.c", "mapstate_txn.c",
+    "mapstate_util.c", "mapstate_writer.c", "mapstate_impl.h"],
+    deps = _INCLUDES + [":cdb_objects", "//lib/liblmdb:lmdb", "//lib/libmd:md_link", "//lib/libthr:thr"],
+    copts = WARNS6, local_defines = _DEFINES, features = ["bsd_small_pic"], linkstatic = True,
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":mapstate", ":cdb_objects"],
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+cc_shared_library(name = "mapstate_shared", deps = [":mapstate"],
+    dynamic_deps = ["//lib/liblmdb:lmdb_shared", "//lib/libmd:md_shared", "//lib/libthr:thr_shared"],
+    shared_lib_name = "libmapstate.so.1", additional_linker_inputs = ["Version.map"],
+    user_link_flags = ["-Wl,-soname,libmapstate.so.1",
+        "-Wl,--version-script=$(location Version.map),--no-undefined-version",
+        "-Wl,--fatal-warnings,--warn-shared-textrel"],
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+
+load(":installation.bzl", "library_installation")
+library_installation(name = "install_manifest")
+
+_TESTS = ["//lib/libmapstate/tests:install_" + program for program in [
+    "mapstate_basic_test", "mapstate_capsicum_test", "mapstate_concurrency_test", "mapstate_ladder_test",
+    "cdb_test"]] + ["//lib/libmapstate/tests:install_extra"]
+_LIBRARY_DIRECTORIES = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/lib"]}
+_TEST_DIRECTORIES = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests","dbg"]}' for d in [
+    "/usr/lib/debug/usr", "/usr/lib/debug/usr/tests", "/usr/lib/debug/usr/tests/lib", "/usr/lib/debug/usr/tests/lib/libmapstate"]} | {
+    "/usr/tests/lib/libmapstate": '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests"]}',
+}
+# Library and test payloads keep their own package claims (mapstate,
+# mapstate-tests) in separate archives; tests follow the tests option.
+bsd_library_installation_archives(
+    name = "installation_archives", production_name = "install_archive", test_name = "tests_install_archive",
+    production_manifests = [":install_manifest"],
+    test_manifests = select({"//tools/build/bazel/config:tests_enabled": _TESTS, "//conditions:default": []}),
+    production_directories = _LIBRARY_DIRECTORIES,
+    test_directories = select({"//tools/build/bazel/config:tests_enabled": _TEST_DIRECTORIES, "//conditions:default": {}}),
+    visibility = ["//lib:__pkg__", "//packages/mapstate:__pkg__", "//packages/mapstate-tests:__pkg__"],
+    mtree_specs = {
+        "//etc/mtree:BSD.tests.dist": "/usr/tests",
+        "//etc/mtree:BSD.root.dist": "/",
+        "//etc/mtree:BSD.usr.dist": "/usr",
+        "//etc/mtree:BSD.include.dist": "/usr/include",
+        "//etc/mtree:BSD.debug.dist": "/usr/lib",
+    },
+    passwd = "//etc:master.passwd",
+    group = "//etc:group",
+    mtree = "@bsd_sdk//toolchain:extra_mtree",
+    epoch = 0,
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"],
+)
+
+filegroup(name = "package_abi", srcs = [":install_manifest_stripped"], visibility = ["//packages/mapstate:__pkg__"])
