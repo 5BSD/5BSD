@@ -120,12 +120,39 @@ ATF_TC_BODY(golden_contents, tc)
 	}
 }
 
+/*
+ * The golden contents are reproducible from source (L1c review 1 L-10): a
+ * fresh store made by mapstate_golden's steps dumps as the golden dump.
+ * The golden data and epoch files themselves are not reproducible byte for
+ * byte (the epoch file carries the boot id of the guest that made it);
+ * they are frozen artifacts, and only their dumps are compared.
+ */
+ATF_TC_WITHOUT_HEAD(golden_reproducible);
+ATF_TC_BODY(golden_reproducible, tc)
+{
+	static const char *names[] = { "l1-full", "l1-feat" };
+	struct mapstate_schema s;
+	struct mapstate *ms;
+	size_t i;
+
+	for (i = 0; i < nitems(names); i++) {
+		s = golden_schema(names[i]);
+		ms = open_as(&s, MAPSTATE_O_CREATE | MAPSTATE_O_ACTIVATE, 0);
+		golden_fill(ms, names[i]);
+		MT_OK(mapstate_close(ms));
+		same_dump(tc, names[i]);
+	}
+}
+
 static const struct mapstate_table newer_tables[] = {
 	{ "kv", MAPSTATE_LIVE, 0, 1, 64, 0, 512, 1000, 0, 0 },
 	{ "added", MAPSTATE_LIVE, 0, 1, 64, 0, 64, 100, 0, 0x40 },
 };
 
-/* 13.8 rule 1: a newer consumer without ACTIVATE leaves it readable. */
+/*
+ * 13.8 rule 1: a newer consumer without ACTIVATE leaves the store to the
+ * older one: neither its ro_compat nor its incompat bit is set.
+ */
 ATF_TC_WITHOUT_HEAD(newer_without_activate);
 ATF_TC_BODY(newer_without_activate, tc)
 {
@@ -139,9 +166,12 @@ ATF_TC_BODY(newer_without_activate, tc)
 	s.ms_tables = newer_tables;
 	s.ms_ntables = nitems(newer_tables);
 	s.ms_feat_ro_compat = 0x40;
+	s.ms_feat_incompat = 0x80;
 	ms = open_as(&s, 0, 0);
 	mt_put(ms, T_KV, "after", "newer");
 	MT_OK(mapstate_features(ms, MAPSTATE_F_RO_COMPAT, &m));
+	ATF_REQUIRE_EQ(0, m);
+	MT_OK(mapstate_features(ms, MAPSTATE_F_INCOMPAT, &m));
 	ATF_REQUIRE_EQ(0, m);
 	MT_OK(mapstate_close(ms));
 	ms = open_as(&old, 0, 0);
@@ -203,6 +233,7 @@ ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, golden_contents);
+	ATF_TP_ADD_TC(tp, golden_reproducible);
 	ATF_TP_ADD_TC(tp, newer_without_activate);
 	ATF_TP_ADD_TC(tp, unknown_incompat_refused);
 	ATF_TP_ADD_TC(tp, stale_compat_table);

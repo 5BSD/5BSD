@@ -1570,6 +1570,26 @@ ATF_TC_BODY(verdict_clean_mark_disagrees, tc)
 	verdict_has("the epoch and the store disagree on the clean mark");
 }
 
+/*
+ * L1c review 1 L-7: a clean epoch, but the read of the header in ms.meta
+ * finds damage (the latest commit's copy; the previous snapshot's is
+ * whole, so the stored open is served from it).
+ */
+ATF_TC_WITHOUT_HEAD(verdict_header_damage_needs_verify);
+ATF_TC_BODY(verdict_header_damage_needs_verify, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	frozen_fill(ms, T_FROZEN, 10, "y");
+	frozen_fill(ms, T_FROZEN, 10, "z");
+	MT_OK(mapstate_close(ms));
+	mt_damage_latest_node("hdr");
+	verdict_has("the header read found damage: a consumer would verify "
+	    "it");
+}
+
 ATF_TC_WITHOUT_HEAD(anon_store);
 ATF_TC_BODY(anon_store, tc)
 {
@@ -1889,6 +1909,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, open_stored_clean_damaged_meta);
 	ATF_TP_ADD_TC(tp, verdict_clean_latest_damaged);
 	ATF_TP_ADD_TC(tp, verdict_clean_mark_disagrees);
+	ATF_TP_ADD_TC(tp, verdict_header_damage_needs_verify);
 	ATF_TP_ADD_TC(tp, anon_store);
 	ATF_TP_ADD_TC(tp, core_excludes_the_store);
 	ATF_TP_ADD_TC(tp, kernel_core_excludes_the_store);

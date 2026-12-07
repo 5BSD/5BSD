@@ -13,7 +13,8 @@
  * images a crash could leave: everything up to s, plus
  *   - each prefix of the writes before the next sync (an ordered disk),
  *   - each subset of them (an unordered one, the UFS model),
- *   - the first of them torn at each sector boundary.
+ *   - each of them torn at each sector boundary, after the writes before
+ *     it (a prefix).
  * Each image is opened through the ladder of 6.4 in its own directory:
  *   - as a service crash (the same boot): it opens, holds the state after
  *     the last commit that returned before s or the next one, verifies;
@@ -23,7 +24,11 @@
  *   - as a system crash on ZFS (another boot, recorded on ZFS, on the
  *     ZFS-root tier): it is verified and served as a service crash is.
  * Every subset is tried: the number comes from the run (the writes LMDB
- * makes between two syncs of one commit), not a constant.
+ * makes between two syncs of one commit), not a constant.  Its bound comes
+ * from the run too: a commit writes each page it changed once, so the
+ * writes between two syncs are at most the pages of data.mdb after the
+ * run, plus the epoch file's one; the test fails above it, and prints how
+ * many images it built.
  */
 
 #include <sys/param.h>
@@ -43,6 +48,7 @@ struct runlog {
 	struct rec	*recs;
 	size_t		 n;
 	uint64_t	 data_ino, epoch_ino;
+	size_t		 data_pages;	/* of data.mdb after the run */
 	struct wl_image	 base;		/* the store before the workload */
 };
 
@@ -88,6 +94,7 @@ record(struct runlog *rl)
 	(void)close(logfd);
 	ATF_REQUIRE(stat(MT_DATA, &st) == 0);
 	rl->data_ino = st.st_ino;
+	rl->data_pages = (size_t)st.st_size / (size_t)getpagesize();
 	ATF_REQUIRE(stat(MT_EPOCH, &st) == 0);
 	rl->epoch_ino = st.st_ino;
 
@@ -268,13 +275,14 @@ images(enum model m)
 {
 	struct runlog rl;
 	char what[128];
-	size_t s, cut, *w, nw, i, maxw;
-	uint64_t mask, t;
+	size_t s, cut, *w, nw, i, j, maxw;
+	uint64_t mask, t, nimg;
 
 	record(&rl);
 	w = calloc(rl.n + 1, sizeof(*w));
 	ATF_REQUIRE(w != NULL);
 	maxw = 0;
+	nimg = 0;
 	/* Each cut just after a sync, and the one before any. */
 	for (s = 0; s <= rl.n; s++) {
 		if (s > 0 && !is_sync(&rl.recs[s - 1]))
@@ -287,9 +295,10 @@ images(enum model m)
 		/* A sync write ends the interval: it may land or not. */
 		if (i < rl.n && rl.recs[i].r.fr_op == FI_OP_WRITE)
 			w[nw++] = i;
-		/* The subsets are the bits of a uint64_t. */
-		ATF_REQUIRE_MSG(nw < sizeof(mask) * CHAR_BIT,
-		    "%zu writes between two syncs", nw);
+		/* The bound above; the subsets are the bits of a uint64_t. */
+		ATF_REQUIRE_MSG(nw <= rl.data_pages + 1 &&
+		    nw < sizeof(mask) * CHAR_BIT, "%zu writes between two "
+		    "syncs, data.mdb has %zu pages", nw, rl.data_pages);
 		maxw = MAX(maxw, nw);
 		if (m == M_UNORDERED) {
 			for (mask = 0; mask < ((uint64_t)1 << nw); mask++) {
@@ -297,6 +306,7 @@ images(enum model m)
 				    "%#jx of %zu", cut, (uintmax_t)mask, nw);
 				image(&rl, cut, w, nw, mask, SIZE_MAX, 0, m,
 				    what);
+				nimg++;
 			}
 		} else {
 			for (i = 0; i <= nw; i++) {
@@ -304,18 +314,23 @@ images(enum model m)
 				    "%zu of %zu", cut, i, nw);
 				image(&rl, cut, w, nw, ((uint64_t)1 << i) - 1,
 				    SIZE_MAX, 0, m, what);
+				nimg++;
 			}
 		}
-		/* The first write torn at each sector boundary. */
-		for (t = DEV_BSIZE; nw > 0 && t < rl.recs[w[0]].r.fr_len;
-		    t += DEV_BSIZE) {
-			snprintf(what, sizeof(what), "cut %zu, write %zu torn "
-			    "at %ju", cut, w[0], (uintmax_t)t);
-			image(&rl, cut, w, 0, 0, w[0], t, m, what);
-		}
+		/* Each write torn at each sector boundary, after those before. */
+		for (j = 0; j < nw; j++)
+			for (t = DEV_BSIZE; t < rl.recs[w[j]].r.fr_len;
+			    t += DEV_BSIZE) {
+				snprintf(what, sizeof(what), "cut %zu, write "
+				    "%zu torn at %ju", cut, w[j],
+				    (uintmax_t)t);
+				image(&rl, cut, w, j, ((uint64_t)1 << j) - 1,
+				    w[j], t, m, what);
+				nimg++;
+			}
 	}
-	printf("%zu log records, at most %zu writes between syncs\n", rl.n,
-	    maxw);
+	printf("%zu log records, at most %zu writes between syncs, %ju "
+	    "images\n", rl.n, maxw, (uintmax_t)nimg);
 	free(w);
 	free(rl.recs);
 }

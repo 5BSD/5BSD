@@ -10,10 +10,11 @@
  * batch on a pipe after mapstate_txn_commit() returns; the parent kills
  * it with pdkill(2) once it has read batch n, waits for its exit event,
  * reopens and asserts that the store holds the state after a batch k >=
- * n, and that it verifies.  n takes every value 1..B once, in an order
- * drawn from a printed seed (the test's "seed" variable, 1 by default).
- * B is twice the EVICT table's bound, so half the kills land after the
- * EVICT table is full.  No timer: the kill follows an event.
+ * n: the live table holds batches 1..k, the EVICT table the newest
+ * max_entries of them, and the store verifies.  n takes every value 1..B,
+ * each kill from a fresh store (so their order does not matter).  B is
+ * twice the EVICT table's bound, so half the kills land after the EVICT
+ * table is full.  No timer: the kill follows an event.
  */
 
 #include <sys/param.h>
@@ -68,7 +69,7 @@ kill_after(uint64_t n)
 	struct mapstate_verify_report rep;
 	struct mapstate *ms;
 	struct kevent ev;
-	uint64_t b, k, i;
+	uint64_t b, k, i, max;
 	pid_t pid;
 	char key[24], buf[24];
 	int rep_p[2], hold[2], pd, kq, dfd, rc;
@@ -110,6 +111,11 @@ kill_after(uint64_t n)
 		snprintf(key, sizeof(key), "b%ju", (uintmax_t)i);
 		ATF_REQUIRE_MSG((mt_get(ms, T_KV, key, buf, sizeof(buf)) == 0) ==
 		    (i <= k), "batch %ju of %ju", (uintmax_t)i, (uintmax_t)k);
+		/* EVICT keeps the newest max of them (first insertion). */
+		max = mt_tables[T_EVICT].mt_max_entries;
+		ATF_REQUIRE_MSG((mt_get(ms, T_EVICT, key, buf, sizeof(buf)) ==
+		    0) == (i <= k && i + max > k), "EVICT: batch %ju of %ju "
+		    "(bound %ju)", (uintmax_t)i, (uintmax_t)k, (uintmax_t)max);
 	}
 	ATF_REQUIRE(mapstate_verify(ms, &rep) == 0);
 	MT_OK(mapstate_close(ms));
@@ -124,32 +130,16 @@ ATF_TC(kill_at_every_commit);
 ATF_TC_HEAD(kill_at_every_commit, tc)
 {
 
-	atf_tc_set_md_var(tc, "descr", "pdkill after each commit boundary, "
-	    "in a seeded order; the store holds every returned commit");
+	atf_tc_set_md_var(tc, "descr", "pdkill after each commit boundary; "
+	    "the store holds every returned commit");
 }
 
 ATF_TC_BODY(kill_at_every_commit, tc)
 {
-	uint64_t *order, i, j, t, n;
-	unsigned long seed;
+	uint64_t n;
 
-	seed = strtoul(atf_tc_get_config_var_wd(tc, "seed", "1"), NULL, 10);
-	printf("seed %lu (set the test variable seed to repeat)\n", seed);
-	srandom((unsigned int)seed);
-	n = batches();
-	order = calloc(n, sizeof(*order));
-	ATF_REQUIRE(order != NULL);
-	for (i = 0; i < n; i++)
-		order[i] = i + 1;
-	for (i = n - 1; i > 0; i--) {
-		j = (uint64_t)random() % (i + 1);
-		t = order[i];
-		order[i] = order[j];
-		order[j] = t;
-	}
-	for (i = 0; i < n; i++)
-		kill_after(order[i]);
-	free(order);
+	for (n = 1; n <= batches(); n++)
+		kill_after(n);
 }
 
 ATF_TP_ADD_TCS(tp)

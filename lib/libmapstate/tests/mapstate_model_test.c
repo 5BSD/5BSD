@@ -9,23 +9,29 @@
  * mapstate_model_test).  A seeded generator draws operations: put, del,
  * clear, frozen replace, commit, abort, a view check, a reopen.  They run
  * against the library and against an in-test reference.  After every
- * commit, abort and reopen the test compares, for every table: every
- * get, the iteration order and contents, MULTI sets, the EVICT table's
- * newest max_entries by first insertion, the generation (one more per
- * commit), and the entry counts.
+ * commit, abort and reopen the test compares, for every table: every get,
+ * the iteration (its order, every value, every entry visited once), MULTI
+ * value sets, the EVICT table's newest max_entries by first insertion,
+ * the generation (one more per commit), and the entry counts.
  *
- * The sequence ends once it has covered the model: every kind of
- * operation has run, the EVICT table has evicted, a reopen has found a
- * store with records, and there have been as many commits as the key
- * space has keys.  A failing sequence is shrunk (drop one operation while
- * the failure persists) and the minimal one is printed with the seed.
+ * The sequence ends once it has covered the model, judged from the
+ * reference's state as the sequence steps it: every kind of operation has
+ * been drawn, a committed transaction has evicted from the EVICT table, a
+ * reopen has found a store with records, and as many non-empty
+ * transactions have committed as the key space has keys.  A failing
+ * sequence is shrunk (drop one operation while the failure persists) and
+ * the minimal one is printed with the seed.
  */
 
 #include <sys/param.h>
 
 #include "mapstate_test.h"
 
-/* The key space: twice the EVICT bound, so it evicts and dels miss. */
+/*
+ * The key space: twice the EVICT bound, so it evicts and dels miss.  The
+ * reference holds MODEL_KEYS keys, and a frozen image is a mask of them.
+ */
+#define	MODEL_KEYS	64
 static int
 nkeys(void)
 {
@@ -49,10 +55,10 @@ struct op {
 
 /* The reference: per table and key, present, value and insertion. */
 struct ref {
-	bool		 has[T_NTABLES][64];
-	int		 val[T_NTABLES][64];
-	uint64_t	 ins[T_NTABLES][64];	/* EVICT: first insertion */
-	bool		 mset[64][2];		/* MULTI: values per key */
+	bool		 has[T_NTABLES][MODEL_KEYS];
+	int		 val[T_NTABLES][MODEL_KEYS];
+	uint64_t	 ins[T_NTABLES][MODEL_KEYS]; /* EVICT: first insertion */
+	bool		 mset[MODEL_KEYS][2];	/* MULTI: values per key */
 	uint64_t	 fmask;
 	bool		 fhas;
 	uint64_t	 next_ins;
@@ -100,10 +106,11 @@ count(const struct ref *r, uint32_t tid)
 	return (c);
 }
 
-/* Apply one write to the reference, as the library does. */
-static void
+/* Apply one write to the reference, as the library does; true: evicted. */
+static bool
 ref_apply(struct ref *r, const struct op *o)
 {
+	bool evicted = false;
 	int k, oldest;
 	uint64_t min;
 
@@ -125,6 +132,7 @@ ref_apply(struct ref *r, const struct op *o)
 					oldest = k;
 				}
 			r->has[T_EVICT][oldest] = false;
+			evicted = true;
 		}
 		if (!r->has[o->tid][o->key])
 			r->ins[o->tid][o->key] = r->next_ins++;
@@ -151,6 +159,7 @@ ref_apply(struct ref *r, const struct op *o)
 	default:
 		break;
 	}
+	return (evicted);
 }
 
 static int
@@ -196,18 +205,37 @@ struct iterst {
 	const struct ref *r;
 	uint32_t	 tid;
 	int		 last;		/* the last key seen, -1 before any */
-	bool		 bad;
+	int		 lastval;	/* MULTI: its last value, -1 before */
+	int		 visits;
+	char		 why[96];
 };
+
+/* A MULTI value's number (valstr), or -1 for any other bytes. */
+static int
+multival(const void *v, size_t vl)
+{
+	char a[8], b[8];
+	size_t l;
+
+	valstr(T_MULTI, 0, a, &l);
+	valstr(T_MULTI, 1, b, &l);
+	if (vl == l && memcmp(v, a, l) == 0)
+		return (0);
+	if (vl == l && memcmp(v, b, l) == 0)
+		return (1);
+	return (-1);
+}
 
 static int
 iter_cb(const void *k, size_t kl, const void *v, size_t vl, void *arg)
 {
 	struct iterst *is = arg;
+	char vb[16];
 	uint64_t u;
-	int key;
+	size_t wl;
+	int key, mv;
 
-	(void)v;
-	(void)vl;
+	is->visits++;
 	if (is->tid == T_U64) {
 		memcpy(&u, k, sizeof(u));
 		key = (int)u;
@@ -216,13 +244,53 @@ iter_cb(const void *k, size_t kl, const void *v, size_t vl, void *arg)
 		    (((const char *)k)[2] - '0');
 	else
 		key = -2;
-	/* Sorted, and only what the reference has. */
-	if (key < 0 || key >= nkeys() || key < is->last ||
-	    (is->tid != T_MULTI && (key == is->last ||
-	    !is->r->has[is->tid][key])))
-		is->bad = true;
+	/* Sorted, only what the reference has, with its values. */
+	if (key < 0 || key >= nkeys() || key < is->last) {
+		snprintf(is->why, sizeof(is->why), "key %d after %d", key,
+		    is->last);
+		return (1);
+	}
+	if (is->tid == T_MULTI) {
+		mv = multival(v, vl);
+		if (mv < 0 || !is->r->mset[key][mv] ||
+		    (key == is->last && mv <= is->lastval)) {
+			snprintf(is->why, sizeof(is->why), "key %d value %d "
+			    "after %d", key, mv, is->lastval);
+			return (1);
+		}
+		is->last = key;
+		is->lastval = mv;
+		return (0);
+	}
+	valstr(is->tid, is->r->val[is->tid][key], vb, &wl);
+	if (key == is->last || !is->r->has[is->tid][key] || vl != wl ||
+	    memcmp(v, vb, wl) != 0) {
+		snprintf(is->why, sizeof(is->why), "key %d: %s, value "
+		    "\"%.*s\"", key, key == is->last ? "repeated" :
+		    !is->r->has[is->tid][key] ? "not in the reference" :
+		    "not the reference's", (int)MIN(vl, 16), (const char *)v);
+		return (1);
+	}
 	is->last = key;
 	return (0);
+}
+
+/* MULTI: the values are exactly the set want (by value number). */
+static bool
+multi_set(const void *const *vals, size_t n, const bool want[2])
+{
+	bool got[2] = { false, false };
+	char a[8];
+	size_t i, l;
+	int mv;
+
+	valstr(T_MULTI, 0, a, &l);
+	for (i = 0; i < n; i++) {
+		if ((mv = multival(vals[i], l)) < 0 || got[mv])
+			return (false);
+		got[mv] = true;
+	}
+	return (got[0] == want[0] && got[1] == want[1]);
 }
 
 /* Compare the whole store with the reference; false with a message. */
@@ -256,10 +324,18 @@ compare(struct mapstate *ms, const struct ref *r)
 				n = nitems(vals);
 				rc = mapstate_get_multi(v, tid, kb, kl, vals,
 				    &n);
-				if ((rc == ENOENT ? 0 : (int)n) != (int)
-				    r->mset[k][0] + (int)r->mset[k][1]) {
+				if (rc == ENOENT)
+					n = 0;
+				else if (rc != 0) {
 					snprintf(failure, sizeof(failure),
-					    "multi %d: %zu values", k, n);
+					    "multi %d: get %d", k, rc);
+					goto bad;
+				}
+				if (!multi_set(vals, n, r->mset[k])) {
+					snprintf(failure, sizeof(failure),
+					    "multi %d: %zu values, want {%s%s}",
+					    k, n, r->mset[k][0] ? " 0" : "",
+					    r->mset[k][1] ? " 1" : "");
 					goto bad;
 				}
 				continue;
@@ -277,11 +353,16 @@ compare(struct mapstate *ms, const struct ref *r)
 		memset(&is, 0, sizeof(is));
 		is.r = r;
 		is.tid = tid;
-		is.last = -1;
-		if (mapstate_iter(v, tid, NULL, 0, iter_cb, &is) != 0 ||
-		    is.bad) {
+		is.last = is.lastval = -1;
+		if ((rc = mapstate_iter(v, tid, NULL, 0, iter_cb, &is)) != 0) {
+			snprintf(failure, sizeof(failure), "table %u: iter %d: "
+			    "%s", tid, rc, is.why);
+			goto bad;
+		}
+		if (is.visits != count(r, tid)) {
 			snprintf(failure, sizeof(failure), "table %u: iter "
-			    "out of order or not the reference", tid);
+			    "visited %d entries, want %d", tid, is.visits,
+			    count(r, tid));
 			goto bad;
 		}
 		if (mapstate_table_stats(ms, tid, &e, &d, &b) != 0 ||
@@ -373,7 +454,7 @@ run(const struct op *ops, size_t n)
 				    i, mapstate_errdetail());
 				goto fail;
 			}
-			ref_apply(&pend, o);
+			(void)ref_apply(&pend, o);
 			dirty = true;
 			break;
 		case O_COMMIT:
@@ -434,6 +515,68 @@ fail:
 	return (i);
 }
 
+/*
+ * The model's coverage, from the reference's own state as run() steps it
+ * (L1c review 1 L-1): a committed eviction, a reopen of a store with
+ * records, and committed (non-empty) transactions.
+ */
+struct sim {
+	struct ref	 r, pend;
+	bool		 tx, dirty, pend_evicted;
+	bool		 evicted, reopened_full;
+	uint64_t	 commits;
+};
+
+static bool
+ref_empty(const struct ref *r)
+{
+	uint32_t ti;
+
+	for (ti = 0; ti < nitems(mtabs); ti++)
+		if (count(r, mtabs[ti]) != 0)
+			return (false);
+	return (!r->fhas || r->fmask == 0);
+}
+
+static void
+sim_step(struct sim *sm, const struct op *o)
+{
+
+	switch (o->k) {
+	case O_PUT:
+	case O_DEL:
+	case O_CLEAR:
+	case O_FROZEN:
+		if (!sm->tx) {
+			sm->tx = true;
+			sm->pend = sm->r;
+			sm->pend_evicted = false;
+		}
+		if (ref_apply(&sm->pend, o))
+			sm->pend_evicted = true;
+		sm->dirty = true;
+		break;
+	case O_COMMIT:
+		if (!sm->tx || !sm->dirty)
+			break;
+		sm->r = sm->pend;
+		sm->commits++;
+		sm->evicted = sm->evicted || sm->pend_evicted;
+		sm->tx = sm->dirty = false;
+		break;
+	case O_ABORT:
+		sm->tx = sm->dirty = false;
+		break;
+	case O_REOPEN:
+		sm->tx = sm->dirty = false;
+		if (!ref_empty(&sm->r))
+			sm->reopened_full = true;
+		break;
+	default:
+		break;
+	}
+}
+
 static struct op
 draw(void)
 {
@@ -462,18 +605,20 @@ ATF_TC_HEAD(random_sequences, tc)
 ATF_TC_BODY(random_sequences, tc)
 {
 	struct op *ops, *try;
+	struct sim sm;
 	size_t n, cap, i, j, at;
-	bool seen[O_NKINDS], evicted, reopened_full;
-	uint64_t commits, inserts;
+	bool seen[O_NKINDS];
 	unsigned long seed;
 	int k;
 
 	seed = strtoul(atf_tc_get_config_var_wd(tc, "seed", "1"), NULL, 10);
 	printf("seed %lu (set the test variable seed to repeat)\n", seed);
 	srandom((unsigned int)seed);
+	/* A frozen image is a mask of the keys: below 64 bits. */
+	ATF_REQUIRE_MSG(nkeys() < MODEL_KEYS, "%d keys, the model holds %d",
+	    nkeys(), MODEL_KEYS - 1);
 	memset(seen, 0, sizeof(seen));
-	evicted = reopened_full = false;
-	commits = inserts = 0;
+	memset(&sm, 0, sizeof(sm));
 	cap = (size_t)nkeys();
 	ops = calloc(cap, sizeof(*ops));
 	ATF_REQUIRE(ops != NULL);
@@ -488,17 +633,11 @@ ATF_TC_BODY(random_sequences, tc)
 		}
 		ops[n] = draw();
 		seen[ops[n].k] = true;
-		if (ops[n].k == O_COMMIT)
-			commits++;
-		if (ops[n].k == O_PUT && ops[n].tid == T_EVICT &&
-		    ++inserts > mt_tables[T_EVICT].mt_max_entries)
-			evicted = true;
-		if (ops[n].k == O_REOPEN && inserts > 0)
-			reopened_full = true;
+		sim_step(&sm, &ops[n]);
 		for (k = 0; k < O_NKINDS; k++)
 			all = all && seen[k];
-		if (all && evicted && reopened_full &&
-		    commits >= (uint64_t)nkeys()) {
+		if (all && sm.evicted && sm.reopened_full &&
+		    sm.commits >= (uint64_t)nkeys()) {
 			n++;
 			break;
 		}
@@ -506,7 +645,8 @@ ATF_TC_BODY(random_sequences, tc)
 	failure[0] = '\0';
 	at = run(ops, n);
 	if (at == n) {
-		printf("%zu operations\n", n);
+		printf("%zu operations, %ju commits\n", n,
+		    (uintmax_t)sm.commits);
 		free(ops);
 		return;
 	}

@@ -10,31 +10,84 @@
  * with DEFERRED_SOAK_TIER (vm-provider counts it, not as a pass).
  *
  * Each cycle churns the EVICT table through its whole bound, rewrites the
- * live table, replaces the frozen image, posts the writer's queue to its
+ * live table, replaces the frozen image, holds the writer at its queue's
  * bound, and stalls a reader across the cycle's commits (released by the
- * cycle's end, an event).  Assertions after every cycle:
+ * cycle's end, an event).  The writer's apply waits on a gate the cycle
+ * opens only after its posts, so the writer holds at most one batch (at
+ * most ms_queue_max records) and the queue at most ms_queue_max more:
+ * 2 * ms_queue_max + 1 posts are refused at least once.  Assertions after
+ * every cycle:
  *   - the data file stays within the schema's map size;
  *   - no reader slot leaks: once the stalled reader is gone, every one of
  *     ms_readers views can be begun;
- *   - every post the writer refused is counted as dropped;
+ *   - the writer refused a post this cycle, and every refused post is
+ *     counted as dropped;
  * and at the end the store verifies.
  *
  * The run ends at steady state, not after a guessed time: when, for
  * ms_readers + 2 cycles in a row (the image generations a store can pin,
- * 4.3), neither the data file nor the process's resident high-water mark
- * has grown.  A store that keeps growing reaches its map size and fails
- * there, so the run ends either way.  soak_cycles=N adds N cycles after
- * steady state, for a longer campaign; one longer than kyua's case
+ * 4.3), the data file has not grown.  A store that keeps growing reaches
+ * its map size and fails there, so the run ends either way.  Over those
+ * steady cycles the bytes the process has allocated (jemalloc's
+ * stats.allocated, with the thread caches off, so a freed object is not
+ * counted) must not grow: every cycle ends in the same quiescent state
+ * (writer drained, reader gone), so any growth is a leak, down to one
+ * allocation per cycle.  soak_cycles=N adds N cycles after steady state,
+ * for a longer campaign, under the same rule; one longer than kyua's case
  * timeout runs the program directly:
  *	mapstate_soak_test -v soak=yes -v soak_cycles=N soak
  */
 
 #include <sys/param.h>
-#include <sys/resource.h>
 
+#include <malloc_np.h>
 #include <pthread.h>
 
 #include "mapstate_test.h"
+
+/*
+ * Thread caches off (malloc(3)): an object freed into a cache would count
+ * as allocated, and the writer's cache cannot be flushed from here.
+ */
+extern const char *malloc_conf;
+const char *malloc_conf = "tcache:false";
+
+/* The writer's gate: apply waits until the cycle has made its posts. */
+struct gate {
+	pthread_mutex_t		 mtx;
+	pthread_cond_t		 cv;
+	bool			 open;
+};
+
+static struct gate gate = {
+	.mtx = PTHREAD_MUTEX_INITIALIZER,
+	.cv = PTHREAD_COND_INITIALIZER,
+	.open = true,
+};
+
+static void
+gate_set(bool open)
+{
+
+	(void)pthread_mutex_lock(&gate.mtx);
+	gate.open = open;
+	(void)pthread_cond_broadcast(&gate.cv);
+	(void)pthread_mutex_unlock(&gate.mtx);
+}
+
+/* The bytes allocated now (stats.allocated, after an epoch refresh). */
+static size_t
+allocated(void)
+{
+	uint64_t epoch = 1;
+	size_t a, len;
+
+	len = sizeof(epoch);
+	ATF_REQUIRE(mallctl("epoch", &epoch, &len, &epoch, len) == 0);
+	len = sizeof(a);
+	ATF_REQUIRE(mallctl("stats.allocated", &a, &len, NULL, 0) == 0);
+	return (a);
+}
 
 struct rec {
 	struct mapstate_record	 r;
@@ -48,6 +101,10 @@ apply(struct mapstate_txn *tx, void *recp, void *arg)
 	char k[24];
 
 	(void)arg;
+	(void)pthread_mutex_lock(&gate.mtx);
+	while (!gate.open)
+		(void)pthread_cond_wait(&gate.cv, &gate.mtx);
+	(void)pthread_mutex_unlock(&gate.mtx);
 	snprintf(k, sizeof(k), "w%ju", (uintmax_t)(r->n %
 	    mt_tables[T_KV].mt_max_entries));
 	return (mapstate_put(tx, T_KV, k, strlen(k), "w", 1));
@@ -89,7 +146,7 @@ cycle(struct mapstate *ms, struct mapstate_writer *w, uint64_t c,
 	struct stall st;
 	struct rec *r;
 	pthread_t th;
-	uint64_t i;
+	uint64_t i, posts, before;
 	char k[24];
 
 	memset(&st, 0, sizeof(st));
@@ -118,14 +175,20 @@ cycle(struct mapstate *ms, struct mapstate_writer *w, uint64_t c,
 	}
 	MT_OK(mapstate_frozen_commit(fz));
 	MT_OK(mapstate_txn_commit(tx));
-	/* The writer's queue to its bound: what it refuses is dropped. */
-	for (i = 0; i <= mt_schema(0).ms_queue_max; i++) {
+	/* The writer at its bound (see above): what it refuses is dropped. */
+	posts = 2 * (uint64_t)mt_schema(0).ms_queue_max + 1;
+	before = *refused;
+	gate_set(false);
+	for (i = 0; i < posts; i++) {
 		r = calloc(1, sizeof(*r));
 		ATF_REQUIRE(r != NULL);
-		r->n = c * (mt_schema(0).ms_queue_max + 1) + i;
+		r->n = c * posts + i;
 		if (mapstate_writer_post(w, r) == EAGAIN)
 			(*refused)++;
 	}
+	gate_set(true);
+	ATF_REQUIRE_MSG(*refused > before, "cycle %ju: %ju posts against a "
+	    "held writer, none refused", (uintmax_t)c, (uintmax_t)posts);
 	MT_OK(mapstate_writer_drain(w));
 
 	(void)pthread_mutex_lock(&st.mtx);
@@ -173,21 +236,25 @@ ATF_TC_BODY(soak, tc)
 	struct mapstate_writer *w;
 	struct mapstate_stats st;
 	struct mapstate *ms;
-	struct rusage ru;
 	uint64_t c, steady, extra, refused, last_file;
-	long last_rss;
+	size_t len, base, now;
+	bool tcache;
 
 	if (strcmp(atf_tc_get_config_var_wd(tc, "soak", "no"), "yes") != 0)
 		atf_tc_skip("DEFERRED_SOAK_TIER: a soak runs with the test "
 		    "variable soak=yes");
 	extra = strtoull(atf_tc_get_config_var_wd(tc, "soak_cycles", "0"),
 	    NULL, 10);
+	len = sizeof(tcache);
+	ATF_REQUIRE(mallctl("opt.tcache", &tcache, &len, NULL, 0) == 0);
+	ATF_REQUIRE_MSG(!tcache, "malloc_conf did not turn the thread caches "
+	    "off");
 	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
 	MT_OK(mapstate_writer_start(ms, apply, NULL, &w));
 	refused = 0;
 	last_file = 0;
-	last_rss = 0;
 	steady = 0;
+	base = 0;
 	for (c = 0;; c++) {
 		cycle(ms, w, c, &refused);
 		MT_OK(mapstate_stats(ms, &st));
@@ -199,22 +266,27 @@ ATF_TC_BODY(soak, tc)
 		ATF_REQUIRE_MSG(st.st_dropped == refused, "cycle %ju: %ju "
 		    "posts refused, %ju counted dropped", (uintmax_t)c,
 		    (uintmax_t)refused, (uintmax_t)st.st_dropped);
-		ATF_REQUIRE(getrusage(RUSAGE_SELF, &ru) == 0);
-		if (st.st_file_bytes > last_file || ru.ru_maxrss > last_rss)
+		now = allocated();
+		if (st.st_file_bytes > last_file) {
 			steady = 0;
-		else
+			base = now;	/* the window's first cycle */
+		} else {
 			steady++;
+			ATF_REQUIRE_MSG(now <= base, "cycle %ju: %zu bytes "
+			    "allocated, %zu when the file stopped growing: a "
+			    "leak of %zu bytes", (uintmax_t)c, now, base,
+			    now - base);
+		}
 		last_file = st.st_file_bytes;
-		last_rss = ru.ru_maxrss;
 		if (steady >= (uint64_t)s.ms_readers + 2) {
 			if (extra == 0)
 				break;
 			extra--;
 		}
 	}
-	printf("steady after %ju cycles: file %ju bytes, maxrss %ld KB, "
+	printf("steady after %ju cycles: file %ju bytes, %zu bytes allocated, "
 	    "%ju posts dropped\n", (uintmax_t)c + 1, (uintmax_t)last_file,
-	    last_rss, (uintmax_t)refused);
+	    now, (uintmax_t)refused);
 	mapstate_writer_stop(w);
 	ATF_REQUIRE(mapstate_verify(ms, &rep) == 0);
 	MT_OK(mapstate_close(ms));

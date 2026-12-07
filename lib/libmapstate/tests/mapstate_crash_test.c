@@ -12,13 +12,22 @@
  * EIO, ENOSPC, a write torn at a sector), a child runs from the same
  * saved store to the fault, reporting each commit that returns on a pipe.
  * The parent waits for the child's exit, reopens the store and asserts:
- *   (a) the open succeeds, or rebuilds the DERIVED store (then empty);
+ *   (a) the open succeeds; from a store its service had left unclean it
+ *       may instead rebuild the DERIVED store (then empty), because the
+ *       child's own unclean start can reach ms_unclean_max.  From a store
+ *       closed in order no fault rebuilds: the fault is the child's
+ *       first unclean start, which is verified and served (6.4).
  *   (b) the store holds the state after batch k, for k the last commit
  *       that returned or the one after it;
  *   (c) mapstate_verify() passes.
  * C comes from the counting run, not a constant.  The open itself runs in
  * the child, so the faults also land inside the open ladder: its epoch
  * writes, and, from an unclean store, the verify marker's.
+ *
+ * A torn write keeps its first DEV_BSIZE bytes (the unit a disk writes
+ * whole): a write of DEV_BSIZE bytes or less, as the epoch file's and
+ * LMDB's meta writes are, is whole and then the process crashes.  A torn
+ * epoch file is mapstate_ladder_test's bad_epoch_rebuilds.
  */
 
 #include <sys/param.h>
@@ -123,7 +132,7 @@ run(enum fi_mode mode, uint64_t at, int arg, uint64_t *countp)
 
 /* Reopen after a fault and assert (a), (b) and (c). */
 static void
-check(const char *fault, uint64_t at, int last)
+check(const char *fault, uint64_t at, int last, bool clean)
 {
 	struct mapstate_schema s = mt_schema(MAPSTATE_S_DURABLE);
 	struct mapstate_verify_report rep;
@@ -136,6 +145,9 @@ check(const char *fault, uint64_t at, int last)
 	(void)close(dfd);
 	ATF_REQUIRE_MSG(rc == 0 || rc == MAPSTATE_REBUILD,
 	    "%s at call %ju: open %d (%s)", fault, (uintmax_t)at, rc,
+	    mapstate_errdetail());
+	ATF_REQUIRE_MSG(rc == 0 || !clean, "%s at call %ju: a store closed in "
+	    "order was rebuilt after one fault (%s)", fault, (uintmax_t)at,
 	    mapstate_errdetail());
 	k = wl_state(ms);
 	if (rc == MAPSTATE_REBUILD)
@@ -152,7 +164,7 @@ check(const char *fault, uint64_t at, int last)
 }
 
 static void
-every_step(const struct wl_image *im)
+every_step(const struct wl_image *im, bool clean)
 {
 	uint64_t c, i;
 	size_t f;
@@ -166,7 +178,7 @@ every_step(const struct wl_image *im)
 		for (i = 1; i <= c; i++) {
 			wl_restore(im);
 			last = run(faults[f].mode, i, faults[f].arg, NULL);
-			check(faults[f].name, i, last);
+			check(faults[f].name, i, last, clean);
 		}
 }
 
@@ -181,7 +193,7 @@ ATF_TC_BODY(every_step_from_clean, tc)
 	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
 	MT_OK(mapstate_close(ms));
 	wl_save(&im);
-	every_step(&im);
+	every_step(&im, true);
 }
 
 static void
@@ -212,7 +224,7 @@ ATF_TC_BODY(every_step_from_unclean, tc)
 	MT_OK(mapstate_close(ms));
 	mt_in_child(crash_open, NULL);
 	wl_save(&im);
-	every_step(&im);
+	every_step(&im, false);
 }
 
 ATF_TP_ADD_TCS(tp)

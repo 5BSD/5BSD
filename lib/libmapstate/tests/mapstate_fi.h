@@ -20,9 +20,12 @@
  *	torn:N:BYTES	call N, a write, writes its first BYTES, then _exit
  *
  * Calls are numbered from 1 in the order they are made; the numbering
- * comes from a counting run, never a constant.  A test program uses only
- * the calls on descriptors of regular files and directories under its
- * work directory, which is what the store and its epoch file are.
+ * comes from a counting run, never a constant.  The calls on a descriptor
+ * are counted when it is a regular file or a directory other than the
+ * shim's own; msync, mkdirat, renameat and unlinkat are counted whatever
+ * they name.  The programs that load the shim make those calls only on
+ * the store and its epoch file, and the counting run counts whatever
+ * they make, so the numbering holds either way.
  */
 
 #ifndef _MAPSTATE_FI_H_

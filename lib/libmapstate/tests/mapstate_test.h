@@ -352,6 +352,70 @@ mt_damage_latest_root(void)
 	(void)close(fd);
 }
 
+#define	MT_P_LEAF	0x02		/* mdb.c P_LEAF */
+#define	MT_NODE_FLAGS	4		/* mdb.c MDB_node: after mn_lo, mn_hi */
+#define	MT_NODE_KSIZE	6
+#define	MT_NODE_KEY	8
+
+static inline uint64_t
+mt_latest_txnid(const uint8_t *b, size_t psize)
+{
+	uint64_t t0, t1;
+
+	memcpy(&t0, b + MM_TXNID, 8);
+	memcpy(&t1, b + psize + MM_TXNID, 8);
+	return (t0 > t1 ? t0 : t1);
+}
+
+/*
+ * Damage the node of key in the leaf pages the latest commit wrote: its
+ * flags become a value no node has (the pread reader and the verify both
+ * refuse it), so the read of that key alone fails.  Older copies of the
+ * page, which the previous snapshot names, are left whole.
+ */
+static inline void
+mt_damage_latest_node(const char *key)
+{
+	uint8_t *b, bad[2];
+	size_t len, psize, p, off, klen;
+	uint64_t pgno, txnid, latest;
+	uint16_t flags, ksize;
+	int fd, n;
+
+	psize = (size_t)getpagesize();
+	klen = strlen(key);
+	mt_file(MT_DATA, &b, &len);
+	latest = mt_latest_txnid(b, psize);
+	fd = open(MT_DATA, O_WRONLY);
+	ATF_REQUIRE(fd >= 0);
+	le16enc(bad, 0x08);
+	n = 0;
+	for (p = 2; (p + 1) * psize <= len; p++) {
+		memcpy(&pgno, b + p * psize, 8);
+		memcpy(&txnid, b + p * psize + 8, 8);
+		memcpy(&flags, b + p * psize + PG_FLAGS, 2);
+		if (pgno != p || txnid != latest || flags != MT_P_LEAF)
+			continue;
+		for (off = p * psize + PG_PTRS + MT_NODE_KEY;
+		    off + klen <= (p + 1) * psize; off++) {
+			if (memcmp(b + off, key, klen) != 0)
+				continue;
+			memcpy(&ksize, b + off - MT_NODE_KEY + MT_NODE_KSIZE,
+			    2);
+			if (ksize != klen)
+				continue;
+			ATF_REQUIRE(pwrite(fd, bad, sizeof(bad),
+			    (off_t)(off - MT_NODE_KEY + MT_NODE_FLAGS)) ==
+			    sizeof(bad));
+			n++;
+		}
+	}
+	ATF_REQUIRE_MSG(n == 1, "%d nodes of %s in the latest commit's leaves",
+	    n, key);
+	(void)close(fd);
+	free(b);
+}
+
 /* In a child: a check that fails exits non-zero. */
 #define	MT_CHILD_OK(expr) do {						\
 	int mt_rc_ = (expr);						\

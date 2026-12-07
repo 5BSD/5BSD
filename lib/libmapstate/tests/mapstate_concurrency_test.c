@@ -397,9 +397,13 @@ ATF_TC_BODY(writer_lazy_idle_sync, tc)
 
 /*
  * 13.4: a reader slot left by an instance killed inside a view is not
- * leaked.  The next instance reclaims it (mdb_reader_check at open, or
- * LMDB's first-opener reset of the lock file): every one of ms_readers
- * views can be taken.
+ * leaked: every one of ms_readers views can be taken by the next one.
+ * What clears it is LMDB's first-opener reset of lock.mdb: the
+ * single-instance flock means the next instance is always the first
+ * opener, so mdb_reader_check at open finds nothing to reclaim
+ * (st_readers_reclaimed stays 0, asserted).  The case pins that reset; a
+ * reclaim by mdb_reader_check cannot happen to a store of one instance
+ * (L1c review 1 L-2).
  */
 ATF_TC_WITHOUT_HEAD(stale_reader_slot);
 ATF_TC_BODY(stale_reader_slot, tc)
@@ -445,7 +449,9 @@ ATF_TC_BODY(stale_reader_slot, tc)
 
 	ms = mt_open(&s, 0, 0);
 	MT_OK(mapstate_stats(ms, &st));
-	printf("readers_reclaimed %ju\n", (uintmax_t)st.st_readers_reclaimed);
+	ATF_REQUIRE_EQ_MSG(0, st.st_readers_reclaimed, "%ju stale slots "
+	    "reclaimed: the lock file was not reset by its first opener",
+	    (uintmax_t)st.st_readers_reclaimed);
 	v = calloc(s.ms_readers, sizeof(*v));
 	ATF_REQUIRE(v != NULL);
 	for (i = 0; i < s.ms_readers; i++) {
