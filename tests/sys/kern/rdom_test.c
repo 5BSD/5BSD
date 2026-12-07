@@ -26,12 +26,14 @@
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jail.h>
+#include <libutil.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -1134,7 +1136,7 @@ ATF_TC_BODY(reclaim_counts, tc)
 	/* Retiring again is idempotent. */
 	ATF_CHECK_EQ(0, retire(p, pid_));
 	ATF_CHECK_EQ(-1, create_key(p, "late", NULL));
-	ATF_CHECK_EQ(ENOENT, errno);
+	ATF_CHECK_EQ(ESTALE, errno);
 	/* Handles go; the entries go with the last of each subtree. */
 	ATF_REQUIRE_EQ(0, close(g));
 	ATF_CHECK_EQ(base + 2, live());
@@ -1171,6 +1173,30 @@ ATF_TC_BODY(reclaim_alive_persists, tc)
 	ATF_REQUIRE_EQ(0, retire(fd, id));
 	ATF_REQUIRE_EQ(0, close(fd));
 	ATF_CHECK_EQ(base, live());
+}
+
+/* An rdom descriptor is a real kinfo type, not KF_TYPE_UNKNOWN. */
+RDOM_TC(kinfo_type);
+ATF_TC_BODY(kinfo_type, tc)
+{
+	struct kinfo_file *kif;
+	int cnt, i, rfd, seen;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	kif = kinfo_getfile(getpid(), &cnt);
+	ATF_REQUIRE(kif != NULL);
+	seen = 0;
+	for (i = 0; i < cnt; i++) {
+		if (kif[i].kf_fd != rfd)
+			continue;
+		ATF_CHECK_EQ(KF_TYPE_RDOM, kif[i].kf_type);
+		ATF_CHECK(strncmp(kif[i].kf_path, "rdom:", 5) == 0);
+		seen = 1;
+	}
+	free(kif);
+	ATF_CHECK(seen);
 }
 
 RDOM_TC(policy_rejected);
@@ -1604,6 +1630,9 @@ cm_existing_child(void *p)
 	CK(jail_setv(JAIL_CREATE | JAIL_UPDATE | JAIL_ATTACH, "name", a->name,
 	    "persist", NULL, "rdom_fd", fdstr, NULL) == -1);
 	CK(errno == EINVAL);
+	/* Not just any EINVAL: the kernel names the refused combination. */
+	CK(strstr(jail_errmsg, "rdom_fd cannot be set by an updating call") !=
+	    NULL);
 	return (0);
 }
 
@@ -1851,6 +1880,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jail_rdom_fd_roundtrip);
 	ATF_TP_ADD_TC(tp, reclaim_counts);
 	ATF_TP_ADD_TC(tp, reclaim_alive_persists);
+	ATF_TP_ADD_TC(tp, kinfo_type);
 	ATF_TP_ADD_TC(tp, policy_rejected);
 	ATF_TP_ADD_TC(tp, jail_bind_inherit_subtree);
 	ATF_TP_ADD_TC(tp, jail_bind_late);

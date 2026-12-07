@@ -406,7 +406,7 @@ rdom_fill_kinfo(struct file *fp, struct kinfo_file *kif,
 {
 	struct rdom *rd = fp->f_data;
 
-	kif->kf_type = KF_TYPE_UNKNOWN;
+	kif->kf_type = KF_TYPE_RDOM;
 	snprintf(kif->kf_path, sizeof(kif->kf_path), "rdom:%ju",
 	    (uintmax_t)rd->id);
 	return (0);
@@ -535,7 +535,7 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
 	mtx_lock(&rdom_lock);
 	rd = NULL;
 	if (parent->state != RDOM_ST_ALIVE) {
-		error = ENOENT;
+		error = ESTALE;
 	} else {
 		rd = RB_FIND(rdom_keys, &parent->by_key, &key);
 		if (req->expected_id != 0 && req->expected_id >= next_id) {
@@ -825,6 +825,14 @@ rdom_prison_release(struct prison *pr)
 {
 	struct rdom *rd, *list;
 
+	/*
+	 * The prison is unreachable: pr_rdom is stable, and only a creator
+	 * removing itself from pr_rdoms (under rdom_lock) can lower
+	 * pr_rdom_made.  A prison that never bound or made a domain costs one
+	 * load, not the global lock.
+	 */
+	if (pr->pr_rdom == NULL && atomic_load_int(&pr->pr_rdom_made) == 0)
+		return;
 	list = NULL;
 	mtx_lock(&rdom_lock);
 	while ((rd = LIST_FIRST(&pr->pr_rdoms)) != NULL) {

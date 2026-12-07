@@ -78,6 +78,7 @@
 #define	PS_FST_TYPE_AUTHISSUER			20
 #define	PS_FST_TYPE_LAUNCHGRANT			21
 #define	PS_FST_TYPE_CHANNEL			22
+#define	PS_FST_TYPE_RDOM			23
 
 /*
  * Special descriptor numbers.

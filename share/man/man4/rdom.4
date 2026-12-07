@@ -112,10 +112,19 @@ is
 Return the identity, parent, state, number of bound jails, open descriptors and
 child entries, depth and key
 .Pq Dv CAP_RDOM_OBSERVE .
+The output
+.Va state
+must be zero on input
+.Pq a non-zero one is Er EINVAL ,
+so a structure from an earlier call must be cleared before it is reused.
 .It Dv RDOM_NEXT
 Return the next direct child with an identifier above
 .Va cursor
 .Pq Dv CAP_RDOM_OBSERVE .
+The output
+.Va state
+must be zero on input, as for
+.Dv RDOM_INFO .
 .Er ENOENT
 ends the list.
 .It Dv RDOM_RETIRE
@@ -126,7 +135,8 @@ The identifier must match
 The root cannot be retired
 .Pq Er EPERM .
 A retired domain can no longer be opened by key and gets no new children or
-jail bindings, and its key can be created again.
+jail bindings
+.Pq opening under it by key is Er ESTALE, and its key can be created again.
 Jails already bound and open descriptors are not affected.
 The domain is freed when its last jail binding, descriptor and child are gone.
 .It Dv RDOM_POLICY

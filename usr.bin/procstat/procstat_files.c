@@ -465,6 +465,11 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
 			xo_emit("{eq:fd_type/channel}");
 			break;
 
+		case PS_FST_TYPE_RDOM:
+			str = "R";
+			xo_emit("{eq:fd_type/rdom}");
+			break;
+
 
 		case PS_FST_TYPE_NONE:
 			str = "?";
