@@ -295,6 +295,10 @@ struct dq_caller {
 						   posted it (pid 0) */
 #define	DQ_CALLER_F_ATTACHED	0x00000002	/* the caller's process is
 						   attached (RESOLVE, 1c) */
+#define	DQ_CALLER_F_FOLLOW	0x00000004	/* the caller's process is
+						   launched for this queue,
+						   pending its exec's commit
+						   (EXEC_DECIDE) */
 
 struct dq_event {
 	uint32_t	de_version;		/* DQ_API_VERSION */
@@ -895,7 +899,13 @@ struct dq_push_args {
  * kern.dq.default_deadline_ms (an NFS hard mount); the wait still ends on
  * SIGKILL, the requester's exit and the queue's death, and on a caught
  * signal with DQ_QF_INTR.  Kernel consumers' and kernel lookups (classes
- * 2 and 3) keep their bound.
+ * 2 and 3) keep their bound.  DQ_QF_EXECDECIDE: every exec of a process
+ * attached to the queue is held after its lookups and posted as
+ * DQ_OP_EXEC_DECIDE with DQ_EXEC_F_SUPERVISED, PASS or DENY (EACCES,
+ * EPERM) answering it (dq(4) "Exec decisions of attached processes"); it
+ * applies to execs that start after the call returns.  The exec guard's
+ * queue may not set it (EINVAL), and a queue with it may not be bound as
+ * the guard's (EBUSY).
  */
 struct dq_queue_flags {
 	uint32_t	dqf_set;
@@ -905,7 +915,9 @@ struct dq_queue_flags {
 };
 #define	DQ_QF_INTR		0x00000001
 #define	DQ_QF_NODEADLINE	0x00000002
-#define	DQ_QF_VALID		(DQ_QF_INTR | DQ_QF_NODEADLINE)
+#define	DQ_QF_EXECDECIDE	0x00000004
+#define	DQ_QF_VALID		(DQ_QF_INTR | DQ_QF_NODEADLINE | \
+	    DQ_QF_EXECDECIDE)
 #define	DQ_IOC_QUEUE_FLAGS	_IOWR('j', 13, struct dq_queue_flags)
 
 /*
@@ -1654,6 +1666,14 @@ struct dq_follow_record {
 #define	DQ_EXEC_F_SUPERVISOR_IMAGE 0x00400000	/* the image's authority has
 						   CAP_AUTH_ROLE_DQ_SUPERVISOR:
 						   ATTACH refused */
+/*	0x00800000	reserved (confine CHROOTED) */
+#define	DQ_EXEC_F_SUPERVISED	0x01000000	/* an attached (or launched)
+						   process's exec, posted to
+						   its own queue
+						   (DQ_QF_EXECDECIDE): PASS
+						   or DENY only; names are
+						   relative to the queue
+						   owner's root */
 #define	DQ_EXEC_ABI_NATIVE	1
 #define	DQ_EXEC_ABI_LINUX	2
 #define	DQ_EXEC_ELF_DYN		0x0001
@@ -1757,6 +1777,8 @@ struct dq_exec_result {
 	uint64_t	dxr_token_id;		/* ATTACHED: the token's id */
 };
 #define	DQ_EXEC_R_ATTACHED	0x00000001	/* attached at the commit */
+#define	DQ_EXEC_R_FOLLOWED	0x00000002	/* a launched process, attached
+						   at the commit (FOLLOW) */
 
 #define	DQ_IOC_EXEC_ATTACH_TOKEN _IOWR('j', 46, struct dq_attach_token)
 #define	DQ_IOC_EXEC_TOKEN_INFO	_IOWR('j', 47, struct dq_attach_token_info)
@@ -1811,6 +1833,20 @@ _Static_assert(sizeof(struct dq_stats2) == DQ_STATS2_WORDS * 8 &&
     "dq_stats2: DQ_STATS2_USED counts the words before ds2_reserved");
 _Static_assert(sizeof(struct dq_stats2) == 400, "dq_stats2");
 _Static_assert(sizeof(struct dq_queue_flags) == 16, "dq_queue_flags");
+/* The DQ_EXEC_F_* bits are pairwise disjoint: the OR's popcount is theirs. */
+#define	DQ_EXEC_F_ALL_DEFINED	(DQ_EXEC_F_SCRIPT | DQ_EXEC_F_BINMISC |	\
+	    DQ_EXEC_F_FEXECVE | DQ_EXEC_F_TRACED | DQ_EXEC_F_SETID |		\
+	    DQ_EXEC_F_REQUIRED | DQ_EXEC_F_ARGS_TRUNC | DQ_EXEC_F_ENV_TRUNC |	\
+	    DQ_EXEC_F_GROUPS_TRUNC | DQ_EXEC_F_NAME_UNKNOWN |			\
+	    DQ_EXEC_F_NAMED_FD | DQ_EXEC_F_BASE_MUTED |			\
+	    DQ_EXEC_F_CORE_LAUNCHER | DQ_EXEC_F_UNSTABLE |			\
+	    DQ_EXEC_F_NAMED_UNSTABLE | DQ_EXEC_F_UNREADABLE |			\
+	    DQ_EXEC_F_NAMED_MUTABLE | DQ_EXEC_F_TRANSITION |			\
+	    DQ_EXEC_F_BASE_RUNNER | DQ_EXEC_F_QUEUE_OWNER |			\
+	    DQ_EXEC_F_ATTACH_ONLY | DQ_EXEC_F_SUPERVISOR_IMAGE |		\
+	    DQ_EXEC_F_SUPERVISED)
+_Static_assert(__builtin_popcount(DQ_EXEC_F_ALL_DEFINED) == 23,
+    "DQ_EXEC_F_* bits overlap");
 _Static_assert(sizeof(struct dq_push_args) == 40, "dq_push_args");
 _Static_assert(sizeof(struct dq_resolve_body) == 128, "dq_resolve_body");
 _Static_assert(__offsetof(struct dq_resolve_body, drs_errset) == 112 &&

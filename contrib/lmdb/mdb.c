@@ -4662,13 +4662,21 @@ prepared:
 		goto fail;
 	end_mode = MDB_END_COMMITTED|MDB_END_UPDATE;
 	if (env->me_flags & MDB_PREVSNAPSHOT) {
+		/* 5BSD local (L0-5): leave PREVSNAPSHOT before sharing the
+		 * locks.  mdb_env_share_locks() sets mti_txnid from
+		 * mdb_env_pick_meta(), which under PREVSNAPSHOT picks the
+		 * older meta: the snapshot this commit replaced.  The next
+		 * writer then began from that older snapshot under this
+		 * commit's txnid and overwrote this commit's meta, and readers
+		 * in between saw the older snapshot.
+		 */
+		env->me_flags ^= MDB_PREVSNAPSHOT;
 		if (!(env->me_flags & MDB_NOLOCK)) {
 			int excl;
 			rc = mdb_env_share_locks(env, &excl);
 			if (rc)
 				goto fail;
 		}
-		env->me_flags ^= MDB_PREVSNAPSHOT;
 	}
 
 done:

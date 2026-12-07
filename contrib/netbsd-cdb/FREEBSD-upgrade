@@ -18,9 +18,15 @@ keep their NetBSD paths, with these CVS revisions:
 	lib/libc/stdlib/mi_vector_hash.3	1.2
 	sys/sys/cdbr.h				1.1
 
-They are for libmapstate (lib/libmapstate, a later slice), which compiles
-them in without exporting them; cdbr_open_mem() reads a frozen table
-in place.  Nothing builds them yet.
+lib/libmapstate compiles cdbr.c, cdbw.c and mi_vector_hash.c in, unexported,
+for its frozen tables (cdbr_open_mem() reads an image in place inside the
+LMDB mapping).  They take their NetBSD tool-build path:
+lib/libmapstate/cdb/nbtool_config.h defines HAVE_NBTOOL_CONFIG_H, which
+uses plain division instead of NetBSD's <sys/bitops.h>, declares
+mi_vector_hash(), and gives every name a _mapstate_ prefix;
+lib/libmapstate/cdb/namespace.h stands for libc's.  The manuals are not
+installed.  lib/libmapstate/tests/cdb_test builds the same sources the
+same way and tests them (in a guest).
 
 To import a new version, fetch the files above from a NetBSD release
 branch, commit them as the new tip of vendor/netbsd-cdb, tag it, and merge
@@ -28,4 +34,14 @@ it with
 
 	git subtree merge -P contrib/netbsd-cdb vendor/netbsd-cdb/<date>
 
-Never make local changes on the vendor branch.  Local changes: none.
+Never make local changes on the vendor branch.  Local changes, each
+marked "5BSD local":
+
+	cdbr.c, cdbr_open_mem(): return NULL (errno ENOMEM from malloc(3))
+	when the allocation of the reader fails; upstream dereferences it.
+	The kernel build (kmem_alloc KM_SLEEP) cannot fail, so the check is
+	harmless there.  To be offered upstream.
+
+Note for libmapstate: get_uintX() in cdbr.c loads 16- and 32-bit index
+entries in place, so an image must start 4-byte aligned; libmapstate
+keeps images in LMDB overflow pages and checks the alignment.

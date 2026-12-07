@@ -3,12 +3,40 @@ load("//tools/build/bazel:bsd_pkg_family.bzl", "bsd_pkg_family")
 load("//tools/build/bazel:bsd_pkg_layout.bzl", "bsd_pkg_layout")
 load("//tools/build/bazel:bsd_pkg_manifest.bzl", "bsd_pkg_manifests")
 load("//tools/build/bazel:bsd_pkg_create.bzl", "bsd_pkg_create")
+load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
 
 exports_files(["mapstate-tests.ucl"])
 
 _MANIFESTS = ["//lib/liblmdb/tests:install_" + program for program in [
     "lmdb_open_test", "lmdb_verify_test", "lmdb_verify", "mtest", "mtest2", "mtest3", "mtest4", "mtest5"]] + [
-    "//lib/liblmdb/tests:install_extra"]
+    "//lib/liblmdb/tests:install_extra"] + ["//lib/libmapstate/tests:install_" + program for program in [
+    "mapstate_basic_test", "mapstate_capsicum_test", "mapstate_concurrency_test", "mapstate_ladder_test",
+    "cdb_test"]] + ["//lib/libmapstate/tests:install_extra"] + [
+    "//usr.sbin/mapstatectl/tests:install_mapstatectl_test", "//usr.sbin/mapstatectl/tests:install_extra"]
+
+bsd_install_archive(
+    name = "install_archive",
+    manifests = _MANIFESTS,
+    directories = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests","dbg"]}' for d in [
+        "/usr/lib/debug/usr", "/usr/lib/debug/usr/tests", "/usr/lib/debug/usr/tests/lib",
+        "/usr/lib/debug/usr/tests/lib/liblmdb", "/usr/lib/debug/usr/tests/lib/libmapstate",
+        "/usr/lib/debug/usr/tests/usr.sbin", "/usr/lib/debug/usr/tests/usr.sbin/mapstatectl"]} | {
+        d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests"]}' for d in [
+        "/usr/tests/lib/liblmdb", "/usr/tests/lib/libmapstate", "/usr/tests/usr.sbin/mapstatectl"]},
+    mtree_specs = {
+        "//etc/mtree:BSD.tests.dist": "/usr/tests",
+        "//etc/mtree:BSD.root.dist": "/",
+        "//etc/mtree:BSD.usr.dist": "/usr",
+        "//etc/mtree:BSD.debug.dist": "/usr/lib",
+    },
+    passwd = "//etc:master.passwd",
+    group = "//etc:group",
+    mtree = "@bsd_sdk//toolchain:extra_mtree",
+    epoch = 0,
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"],
+)
 
 bsd_pkg_layout(
     name = "package_layout", manifests = _MANIFESTS,
@@ -39,7 +67,7 @@ bsd_pkg_manifests(
 bsd_pkg_create(
     name = "packages",
     manifests = ":package_manifests",
-    archive = "//lib/liblmdb:tests_install_archive",
+    archive = ":install_archive",
     abi_file = "//lib/liblmdb/tests:lmdb_verify",
     osversion_header = "//sys/sys:param.h",
     format = "tzst",

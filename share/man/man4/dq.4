@@ -7469,6 +7469,25 @@ runs one such walk for a test: a write of a file descriptor and a root
 directory descriptor reads back the walk's error and, without one, the
 file's path from that root.
 .Pp
+Pause points park the next thread that reaches them until a test lets it
+go:
+.Va debug.dq.execdecide_set_pause
+(a set of
+.Dv DQ_QF_EXECDECIDE
+between its activation reference and its queue lock),
+.Va debug.dq.owner_pwd_pause
+(a read of a queue owner's root from another thread) and
+.Va debug.dq.exec_hold_pause
+(an attached process's exec at its hold point).
+.Va debug.dq.queue_die
+takes a queue's ID and makes that queue die at once, from the writing
+thread.
+No other path can do this: everywhere else a queue dies at its owner's
+exit, exec or table change, or at its last close, when no owner thread is
+inside a queue call.
+It exists only so that a test can make a queue die during its owner's
+call.
+.Pp
 .Va debug.dqres.fail_fhold
 holds a process ID instead: that process's next inheritance of its
 served working directory and root (a

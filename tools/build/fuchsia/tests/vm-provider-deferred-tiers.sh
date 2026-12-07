@@ -30,10 +30,11 @@ sys/v:fourteen  ->  skipped: DEFERRED_DEBUG_KERNEL_TIER: WITNESS is not running 
 sys/v:fifteen  ->  skipped: DEFERRED_DEBUG_KERNEL_TIER: no INVARIANTS  [0.1s]
 usr.sbin/c:sixteen  ->  skipped: DEFERRED_GUEST_SETUP: requires the explicit disposable scratch-device input  [0.1s]
 sys/dq/d:seventeen  ->  skipped: DEFERRED_PLANEON_TIER: needs Capsule as PID 1; this boot has capability_plane=NO (PID 1 is init)  [0.1s]
+lib/libmapstate/m:eighteen  ->  skipped: DEFERRED_ZFS_ROOT_TIER: the working directory is not on ZFS  [0.1s]
 KYUA_SKIPPED_LIST_END
 EOS
 out=$(log=$log sh -c "verdict=VM_CLEAN; . '$work/summary.sh'; echo verdict=\$verdict")
-echo "$out" | grep -q '^skipped=17 '
+echo "$out" | grep -q '^skipped=18 '
 echo "$out" | grep -q '^DEFERRED_TO_ENFORCED_TIER=2 '
 echo "$out" | grep -q '^DEFERRED_TO_DEVICE_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PLANEOFF_TIER=1 '
@@ -44,6 +45,7 @@ echo "$out" | grep -q '^DEFERRED_TO_SOURCE_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_ANCHOR_RUN=1 '
 echo "$out" | grep -q '^DEFERRED_TO_TEST_KERNEL_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_RACCT_ZERO_TIER=1 '
+echo "$out" | grep -q '^DEFERRED_TO_ZFS_ROOT_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_QUOTA_KERNEL_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_DEBUG_KERNEL_TIER=2 '
 echo "$out" | grep -q '^DEFERRED_GUEST_SETUP=1 '

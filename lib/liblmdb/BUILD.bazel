@@ -17,7 +17,8 @@ WARNS2 = [flag for flag in libc_test_copts(2) if flag != "-fPIE"]
 cc_library(name = "lmdb", srcs = ["//contrib/lmdb:mdb.c", "//contrib/lmdb:midl.c"],
     deps = ["//contrib/lmdb:headers", "//lib/libthr:thr"], copts = WARNS2,
     local_defines = ["MDB_USE_POSIX_MUTEX=1", "MDB_USE_ROBUST=1"], features = ["bsd_small_pic"],
-    linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//lib/liblmdb:__subpackages__"])
+    linkstatic = True, target_compatible_with = _PLATFORM,
+    visibility = ["//lib/liblmdb:__subpackages__", "//lib/libmapstate:__subpackages__"])
 bsd_component_archive(name = "static_archive", groups = [":lmdb"], target_compatible_with = _PLATFORM,
     visibility = ["//visibility:public"])
 cc_shared_library(name = "lmdb_shared", deps = [":lmdb"], dynamic_deps = ["//lib/libthr:thr_shared"],

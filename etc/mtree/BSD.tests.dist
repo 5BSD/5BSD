@@ -615,6 +615,8 @@
         ..
         libtracecmp
         ..
+        libmapstate
+        ..
         libmd
         ..
         libmp
@@ -1568,6 +1570,8 @@
         logctl
         ..
         makefs
+        ..
+        mapstatectl
         ..
         mixer
         ..

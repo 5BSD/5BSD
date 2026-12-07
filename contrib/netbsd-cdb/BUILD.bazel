@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# NetBSD cdb sources, compiled into lib/libmapstate (unexported) and into
+# its cdb_test, with lib/libmapstate/cdb's tool-build shims.  No header or
+# manual is installed.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+exports_files(["common/lib/libc/cdb/cdbr.c", "lib/libc/cdb/cdbw.c", "common/lib/libc/stdlib/mi_vector_hash.c"],
+    visibility = ["//lib/libmapstate:__subpackages__"])
+cc_library(name = "cdbw_header", hdrs = ["include/cdbw.h"], strip_include_prefix = "include",
+    visibility = ["//lib/libmapstate:__subpackages__"])
+cc_library(name = "cdbr_header", hdrs = ["sys/sys/cdbr.h"], strip_include_prefix = "sys/sys",
+    visibility = ["//lib/libmapstate:__subpackages__"])

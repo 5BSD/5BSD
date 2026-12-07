@@ -1,0 +1,172 @@
+# libmapstate, mapstatectl, their tests and the cdb build (mapped-state library L1a and L1b, 2026-12-06)
+
+## Graph
+
+- `contrib/netbsd-cdb/BUILD.bazel` exports `cdbr.c`, `cdbw.c` and
+  `mi_vector_hash.c` and declares `cdbw.h` and `cdbr.h` for
+  `lib/libmapstate` only.  No cdb header or manual is installed, by Make or
+  by Bazel.
+- `lib/libmapstate/BUILD.bazel` declares:
+  - `:cdb_shims`, the tool-build shims (`cdb/nbtool_config.h`,
+    `cdb/namespace.h`);
+  - `:cdb_objects`, the three cdb sources at WARNS 6 with
+    `-Wno-cast-align -Wno-unused-parameter` (Make's
+    `CWARNFLAGS.<source>`), `-DHAVE_NBTOOL_CONFIG_H=1`;
+  - `:mapstate`, the six library sources at WARNS 6
+    (`libc_test_copts(6)` without the program-only `-fPIE`),
+    `-DHAVE_NBTOOL_CONFIG_H=1`, the same include set as Make's `CFLAGS`
+    (`cdb/`, `contrib/netbsd-cdb/{include,sys/sys}`, `contrib/lmdb`),
+    `bsd_small_pic` for the shared objects;
+  - `:static_archive` (`libmapstate.a`: both groups);
+  - `:mapstate_shared` (`libmapstate.so.1`, `Version.map` with
+    `--no-undefined-version`, NEEDED libprivatelmdb, libmd and libthr);
+  - `installation.bzl`: `/usr/include/mapstate.h`,
+    `/usr/lib/libmapstate.{a,so.1}`, the `.so` link, the split debug file,
+    `mapstate.3.gz` and its 42 hard links (38 in L1a; L1b adds
+    `mapstate_open_stored`, `mapstate_stored_verdict`,
+    `mapstate_table_count`, `mapstate_table_info`), tagged as Make tags them
+    (`mapstate`, plus `dev` or `dbg`; the manual in `mapstate-dev`, or
+    `mapstate-man` with split manuals);
+  - `installation_archives`, keeping the mapstate and mapstate-tests claims
+    in separate archives.
+- `lib/libmapstate/tests/tests.bzl` declares the five ATF programs (PIE,
+  WARNS 6, linked in Make's LIBADD order: atf-c, mapstate, lmdb, and thr
+  for the concurrency test), `:cdb_test_objects` for the cdb sources
+  `cdb_test` compiles itself, the Kyuafile and installation in
+  `/usr/tests/lib/libmapstate`.  No case runs as a host action.
+- `packages/mapstate` and `packages/mapstate-tests` build their archives
+  from both libraries' manifests (liblmdb's and libmapstate's), with the
+  families, layouts and manifests of L0; `mapstate` gains `man` among its
+  subpackages, as Make's `SUBPACKAGES` does.
+- Registration: `lib/BUILD.bazel` (`//lib/libmapstate:installation_archives`).
+  The package families were registered by L0.
+- `contrib/lmdb:headers` and `//lib/liblmdb:lmdb` are visible to
+  `lib/libmapstate`.
+- `Makefile.depend` files are added for lib/libmapstate and its tests.
+
+## Evidence
+
+All under `/usr/obj/5BSD-l1a-vm/bazel`.
+
+- `sdk-r1`: a fresh SDK, prepared by maintained `libmd-plan.py --sdk-only`
+  and `libmd-stage-tools.py` from `/usr/obj/usr/src/amd64.amd64` (L0's SDK
+  no longer matched `/usr/src`).  The static execution tools are L0's
+  (`sdk-tools.json`).
+- `native-r5/receipt.json` (passed, at 85286392c1f; `native-r3` and
+  `native-r4` at earlier commits): the format-5 build of
+  `//lib/liblmdb:lmdb`, `:static_archive`, `//lib/libmapstate:cdb_objects`,
+  `:mapstate`, `:static_archive` and
+  `//lib/libmapstate/tests:cdb_test_objects`, regular and PIC.
+- `parity-r1/`: compile flags and archive symbols against the Make build
+  of the same commit (85286392c1f, objdir `/usr/obj/5BSD-l1a-obj`);
+  `parity.py` and `aquery.sh` beside
+  it reproduce them.
+- Review 2 (7b7dede3ca1) changes only `mapstate.c` (one new static
+  function), mapstate.3 and the tests: no source file, flag or build rule.
+  The Make archive at 7b7dede3ca1 defines the same 79 globals as
+  `parity-r1/make-archive-globals.txt`, so parity-r1 still stands.
+- `native-r2/FAILED.json`: the selection of the shared object, the
+  installation archives and both packages stops in configured-target
+  analysis at `//lib/libc:shared_objects_archive` ("member_order must name
+  every selected object identity exactly once"), as L0's did; with
+  `--keep_going` it is the only error, so the libmapstate, test and
+  package rules analyse up to their libc dependency.  This is not specific
+  to libmapstate:
+  `/home/koryheard/5bsd-issues/2026-12-05-bazel-libc-shared-objects-archive-member-order-stale.md`.
+
+## Parity proven
+
+- **Compile flags** (`parity-r1/compile-flags.json`): the 18 compile
+  actions of the library (six libmapstate sources and three cdb sources,
+  regular and PIC), Make's from `make -n` in `buildenv` with an empty
+  objdir (`parity-r1/make-n.txt`, since parallel build logs interleave),
+  Bazel's from `aquery` (`aquery.txt`).
+  - Nothing is only in Make but Make's `-target` spelling; Bazel adds
+    `--target=` (the same triple), `-fdebug-compilation-dir=.`,
+    `-frandom-seed=` and `-resource-dir=`.
+  - Equal: WARNS 6 and `-Werror`, the cdb sources' `-Wno-cast-align
+    -Wno-unused-parameter`, `-DHAVE_NBTOOL_CONFIG_H=1`, `-fpic -DPIC` on
+    PIC objects only, `-std=gnu17`, `-O2 -pipe`, `-g -gz=zlib`,
+    `-fstack-protector-strong`, `-fno-common`.
+  - Include paths are compared by the headers they resolve, not as flags:
+    Make's `-I` of `lib/libmapstate/cdb`, `contrib/netbsd-cdb/include`,
+    `contrib/netbsd-cdb/sys/sys` and `contrib/lmdb` against Bazel's
+    `_virtual_includes` of the same headers; flag order differs (rules_cc
+    puts copts after its defaults).
+- **Archive symbols** (`parity-r1/*-globals.txt`): Make's `libmapstate.a`,
+  Bazel's `:static_archive`, and Bazel's PIC objects define the same 79
+  global symbols (the 37 public `mapstate_*` functions and the internal
+  ones, all prefixed `_mapstate_` since review 1 L10), and the archives
+  hold the same nine members in the same order (`*-archive-members.txt`).
+- **Make's shared object** (`parity-r1/make-so-exports.txt`,
+  `make-so-dynamic.txt`): SONAME `libmapstate.so.1`; NEEDED
+  libprivatelmdb.so.1, libmd.so.7, libthr.so.3, libc.so.7; exactly the 37
+  `mapstate_*` functions exported under the version node `MAPSTATE_1.0`,
+  the cdb code and every internal symbol local.  Bazel's
+  `:mapstate_shared` declares the same SONAME, dynamic dependencies and
+  version script, but cannot be built (below).
+
+## L1b: mapstatectl (lib/mapstate-l1b, 226f06da3f3; review 1 at d990aa67265)
+
+- **Graph.** `usr.sbin/mapstatectl/BUILD.bazel`: `:objects` compiles
+  `mapstatectl.c` as Make compiles a PIE program (WARNS 6 with `-fPIE`,
+  `-DPIC`); `:mapstatectl` links it against the shared libmapstate and the
+  libc ABI interface; `install_manifest` installs `/usr/sbin/mapstatectl`
+  and `mapstatectl.8` in package `mapstate`, registered in
+  `usr.sbin/BUILD.bazel` and `packages/mapstate`.
+  `usr.sbin/mapstatectl/tests/BUILD.bazel`: `:objects` and
+  `mapstatectl_test` (atf-c, mapstate, lmdb, as Make's LIBADD) with
+  `//lib/libmapstate/tests:test_header`, its Kyuafile, installed in
+  `/usr/tests/usr.sbin/mapstatectl` as part of `mapstate-tests`
+  (`packages/mapstate-tests`).  `contrib/lmdb:headers` is visible to the
+  test package.  `Makefile.depend` files are added for both directories.
+- **Evidence** (under `/usr/obj/5BSD-l1b-vm/bazel`): a fresh SDK
+  (`sdk-r1`, as L1a's, from `/usr/obj/usr/src/amd64.amd64`);
+  `native-l1b-r2/receipt.json` passed at 226f06da3f3 for
+  `//lib/liblmdb:lmdb`, `//lib/libmapstate:{cdb_objects,mapstate,static_archive}`,
+  `//usr.sbin/mapstatectl:objects` and `//usr.sbin/mapstatectl/tests:objects`
+  (`native-l1b-r1` at 1d019eb0233, before `-DPIC`); `parity-r1/` against
+  Make at the same source (604bf905088 differs from 226f06da3f3 only in
+  the BUILD files), `parity.py` and `aquery.sh` beside it.
+- **Compile flags** (`parity-r1/compile-flags.json`, 22 actions): the 18
+  library actions as in L1a (nothing but Make's `-target` spelling only in
+  Make).  The program and its test: Make's one `.pieo` compile against
+  Bazel's object; equal but for Make's `-fpie`, which its own later
+  `-fPIE` overrides (Bazel has `-fPIE`), and the `-target` spelling.
+- **Archive symbols**: Make's `libmapstate.a`, Bazel's `:static_archive`
+  and PIC objects define the same 82 globals (79 in L1a, plus
+  `mapstate_open_stored`, `mapstate_table_count`, `mapstate_table_info`),
+  all `mapstate_*` or `_mapstate_*`; the same nine members in the same
+  order.  Make's `libmapstate.so.1` exports the 40 `mapstate_*` functions
+  under `MAPSTATE_1.0`; its NEEDED vector is unchanged.  Make's
+  `mapstatectl` NEEDs libmapstate.so.1 and libc.so.7.
+- **After review 1** (d990aa67265: `mapstate_stored_verdict`, identifier
+  table names; no source file, flag or rule changed):
+  `native-l1b-r3/receipt.json` passed at d990aa67265; `parity-r2/` has
+  Make's symbols from the pkgbase build of that commit and Bazel's from
+  `native-l1b-r3`.  Make's `libmapstate.a`, Bazel's `:static_archive` and
+  PIC objects define the same 83 globals (plus
+  `mapstate_stored_verdict`), the same nine members in the same order;
+  Make's `libmapstate.so.1` exports 41 `mapstate_*` functions under
+  `MAPSTATE_1.0` with the same NEEDED vector.  The compile flags of
+  `parity-r1` stand (the BUILD files and their copts are unchanged).
+- **Blocked as in L1a** (the libc graph): the links of `:mapstatectl` and
+  `mapstatectl_test`, their ELF contracts, install-record parity and
+  Bazel-built packages.  The Make packages are qualified by the guest
+  pkgbase proof (`/usr/obj/5BSD-l1b-vm/PKG2-ON`, `pkg-evidence-guest-2.txt`
+  and `pkg-evidence-make-packages-B.txt` at 604bf905088; `PKG3-ON` and
+  `pkg-evidence-make-packages.txt` at d990aa67265).
+
+## Open
+
+- **Blocked by the libc graph:**
+  - the SONAME, NEEDED vector and exported symbols of `:mapstate_shared`
+    and the installed `libmapstate.so.1`;
+  - the test programs' ELF contracts;
+  - install-record parity (files, modes, owners, tags) and the 38 manual
+    links;
+  - Bazel-built package contents;
+  - a guest run from Bazel-built packages.
+- **Unaffected:** the Make pkgbase packages are qualified separately, by an
+  install, kyua run and delete in a guest (the L1a handback).
+- Make remains production/default.

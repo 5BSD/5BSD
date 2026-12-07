@@ -5,7 +5,10 @@
 comment = "Tests for the mapped state storage"
 
 desc = <<EOD
-Tests for the base system's private LMDB build: opening an environment by
-descriptor, in capability mode and on anonymous shared memory, robust
-lock recovery, and the pread verifier, with LMDB's own test programs.
+Tests for libmapstate and the base system's private LMDB build: the
+store's tables, open ladder and crash handling, the group-commit writer,
+capability mode, the NetBSD cdb code as libmapstate builds it, opening
+an LMDB environment by descriptor and on anonymous shared memory, robust
+lock recovery, and the pread verifier, with LMDB's own test programs;
+and mapstatectl.
 EOD

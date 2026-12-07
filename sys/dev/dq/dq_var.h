@@ -619,7 +619,9 @@ struct dq_queue {
 #define	DQ_Q_DEAD		0x2	/* the die began: no owner, no entry */
 #define	DQ_Q_DIED		0x4	/* the die's teardown is finished */
 #define	DQ_Q_PINNED		0x8	/* opened on a pinned file */
-	u_int			 q_qflags;	/* DQ_QF_* of the controller (q_mtx) */
+	u_int			 q_qflags;	/* DQ_QF_* of the controller
+						   (q_mtx; lock-free readers
+						   load it with acquire) */
 	char			 q_space;	/* wait channel: a slot (D205) */
 	struct proc		*q_owner;	/* the opening process, compared
 						   and never dereferenced; NULL
@@ -830,11 +832,14 @@ int	dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
  * The exec guard's EXEC_DECIDE (dq_exec.c): a queue-level event of an
  * unattached caller, waited for catching signals until the exec's
  * deadline, with the held exec riding on it.  *idp is the event's id once
- * it was posted, else 0.
+ * it was posted, else 0.  cflags (DQ_CALLER_F_*) are added to the
+ * caller's: an attached process's own exec (DQ_QF_EXECDECIDE) is
+ * ATTACHED, a launched one's FOLLOW.
  */
 int	dq_event_post_wait_exec(struct dq_queue *q, const void *body,
 	    size_t bodylen, struct thread *td, sbintime_t deadline,
-	    struct dq_exec_hold *xh, struct dq_data **replyp, uint64_t *idp);
+	    struct dq_exec_hold *xh, uint32_t cflags, struct dq_data **replyp,
+	    uint64_t *idp);
 /* Does p own a queue that has not died? */
 bool	dq_proc_owns_queue(struct proc *p);
 /* n slots of the queue were freed: wake that many waiters for one. */
@@ -864,6 +869,8 @@ void	dq_object_retire_unbound(struct dq_object *o, struct thread *td);
 /* dq_resolve.c */
 struct dqres_binding;
 void	dq_resolve_init(void);
+/* The binding's queue, kept by the binding: valid while b is. */
+struct dq_queue *dq_binding_queue(struct dqres_binding *b);
 bool	dq_resolve_errno_allowed(uint32_t rop, int error);
 bool	dq_resolve_errno_allowed_ev(const struct dq_resolve_body *rb, int error);
 int	dq_resolve_reply_validate(struct dq_queue *q,
@@ -974,12 +981,22 @@ int	dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
 	    bool noinstall, struct dqres_answer *ans, int *errorp,
 	    struct dq_st_limits **limp);
 
-/* dq_exec.c: the exec guard. */
+/*
+ * dq_exec.c: the exec guard, and the exec decisions of attached processes
+ * (DQ_QF_EXECDECIDE).
+ */
 struct dq_exec_token;
 struct dq_token_anchor;
 void	dq_exec_init(void);
 void	dq_exec_queue_dying(struct dq_queue *q);
 int	dq_execguard_check(struct dq_queue *q, struct thread *td);
+/*
+ * dq_execguard_mtx around a change of a queue's DQ_QF_EXECDECIDE
+ * (dq_queue_flags): true when q is the bound or prepared guard queue,
+ * which may not set it; the binding cannot change until the unlock.
+ */
+bool	dq_execguard_lock_queue(struct dq_queue *q);
+void	dq_execguard_unlock(void);
 int	dq_execguard_bind(struct dq_queue *q, const struct dq_execguard_bind *b,
 	    struct thread *td);
 int	dq_execguard_arm(struct dq_queue *q, struct thread *td);
@@ -1103,6 +1120,14 @@ bool	dq_faultinj_fullpath_fail(void);
  *                          apply (point 1);
  *   DQ_FI_WRITE_APPLY      a WRITE between its reply and the copy of its
  *                          bytes into the pages (point 1);
+ *   DQ_FI_EXECDECIDE_SET   a DQ_IOC_QUEUE_FLAGS that sets DQ_QF_EXECDECIDE,
+ *                          between its active reference and its q_mtx
+ *                          section (point 1);
+ *   DQ_FI_OWNER_PWD        dq_queue_owner_pwd between its reference to the
+ *                          owner's pwddesc and PWDDESC_XLOCK (point 1);
+ *   DQ_FI_EXEC_HOLD        an attached process's exec at exec_hold():
+ *                          point 1 before anything there, point 2 just
+ *                          before the phases are read;
  *   DQ_FI_FOLLOW           supervision follows responsibility
  *                          (debug.dq.follow_park; dqres.h): points 1 and
  *                          2 in responsibility_set(2)'s third-party
@@ -1119,8 +1144,11 @@ bool	dq_faultinj_fullpath_fail(void);
 #define	DQ_FI_GETATTR_APPLY	5
 #define	DQ_FI_SETIDENT_APPLY	6
 #define	DQ_FI_WRITE_APPLY	7
-#define	DQ_FI_FOLLOW		8
-#define	DQ_FI_NHOLDS		9
+#define	DQ_FI_EXECDECIDE_SET	8
+#define	DQ_FI_OWNER_PWD		9
+#define	DQ_FI_EXEC_HOLD		10
+#define	DQ_FI_FOLLOW		11
+#define	DQ_FI_NHOLDS		12
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

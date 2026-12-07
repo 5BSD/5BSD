@@ -1,0 +1,941 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 6, 2026
+.Dt MAPSTATE 3
+.Os
+.Sh NAME
+.Nm mapstate_open ,
+.Nm mapstate_open_anon ,
+.Nm mapstate_open_stored ,
+.Nm mapstate_stored_verdict ,
+.Nm mapstate_close ,
+.Nm mapstate_sync ,
+.Nm mapstate_errdetail ,
+.Nm mapstate_table ,
+.Nm mapstate_table_state ,
+.Nm mapstate_table_count ,
+.Nm mapstate_table_info ,
+.Nm mapstate_features ,
+.Nm mapstate_source_get ,
+.Nm mapstate_source_set ,
+.Nm mapstate_view_alloc ,
+.Nm mapstate_view_begin ,
+.Nm mapstate_view_end ,
+.Nm mapstate_view_free ,
+.Nm mapstate_view_generation ,
+.Nm mapstate_get ,
+.Nm mapstate_get_copy ,
+.Nm mapstate_get_multi ,
+.Nm mapstate_iter ,
+.Nm mapstate_prefixes ,
+.Nm mapstate_txn_begin ,
+.Nm mapstate_put ,
+.Nm mapstate_del ,
+.Nm mapstate_clear ,
+.Nm mapstate_txn_commit ,
+.Nm mapstate_txn_abort ,
+.Nm mapstate_frozen_begin ,
+.Nm mapstate_frozen_add ,
+.Nm mapstate_frozen_commit ,
+.Nm mapstate_frozen_abort ,
+.Nm mapstate_writer_start ,
+.Nm mapstate_writer_post ,
+.Nm mapstate_writer_drain ,
+.Nm mapstate_writer_stop ,
+.Nm mapstate_verify ,
+.Nm mapstate_stats ,
+.Nm mapstate_table_stats
+.Nd crash-safe mapped state for base system services
+.Sh LIBRARY
+Mapped State Library
+.Pq libmapstate, Fl lmapstate
+.Sh SYNOPSIS
+.In mapstate.h
+.Ft int
+.Fo mapstate_open
+.Fa "int dirfd" "const struct mapstate_schema *schema" "uint32_t oflags"
+.Fa "struct mapstate **msp"
+.Fc
+.Ft int
+.Fn mapstate_open_anon "const struct mapstate_schema *schema" "struct mapstate **msp"
+.Ft int
+.Fo mapstate_open_stored
+.Fa "int dirfd" "const char *name" "uint32_t oflags" "struct mapstate **msp"
+.Fc
+.Ft const char *
+.Fn mapstate_stored_verdict "struct mapstate *ms"
+.Ft int
+.Fn mapstate_close "struct mapstate *ms"
+.Ft int
+.Fn mapstate_sync "struct mapstate *ms"
+.Ft const char *
+.Fn mapstate_errdetail void
+.Ft int
+.Fn mapstate_table "struct mapstate *ms" "const char *name" "uint32_t *tidp"
+.Ft int
+.Fn mapstate_table_state "struct mapstate *ms" "uint32_t tid"
+.Ft uint32_t
+.Fn mapstate_table_count "struct mapstate *ms"
+.Ft int
+.Fo mapstate_table_info
+.Fa "struct mapstate *ms" "uint32_t tid" "struct mapstate_table *tp"
+.Fc
+.Ft int
+.Fn mapstate_features "struct mapstate *ms" "int which" "uint64_t *maskp"
+.Ft int
+.Fn mapstate_source_get "struct mapstate *ms" "void *buf" "size_t *lenp"
+.Ft int
+.Fn mapstate_source_set "struct mapstate_txn *tx" "const void *buf" "size_t len"
+.Ft int
+.Fn mapstate_view_alloc "struct mapstate *ms" "struct mapstate_view **vp"
+.Ft int
+.Fn mapstate_view_begin "struct mapstate_view *v"
+.Ft void
+.Fn mapstate_view_end "struct mapstate_view *v"
+.Ft void
+.Fn mapstate_view_free "struct mapstate_view *v"
+.Ft uint64_t
+.Fn mapstate_view_generation "struct mapstate_view *v"
+.Ft int
+.Fo mapstate_get
+.Fa "struct mapstate_view *v" "uint32_t tid" "const void *key" "size_t klen"
+.Fa "const void **valp" "size_t *vlenp"
+.Fc
+.Ft int
+.Fo mapstate_get_copy
+.Fa "struct mapstate_view *v" "uint32_t tid" "const void *key" "size_t klen"
+.Fa "void *buf" "size_t buflen" "size_t *vlenp"
+.Fc
+.Ft int
+.Fo mapstate_get_multi
+.Fa "struct mapstate_view *v" "uint32_t tid" "const void *key" "size_t klen"
+.Fa "const void **valsp" "size_t *nvalsp"
+.Fc
+.Ft int
+.Fo mapstate_iter
+.Fa "struct mapstate_view *v" "uint32_t tid" "const void *from" "size_t fromlen"
+.Fa "int (*cb)(const void *, size_t, const void *, size_t, void *)"
+.Fa "void *arg"
+.Fc
+.Ft int
+.Fo mapstate_prefixes
+.Fa "const char *s" "size_t len" "char sep"
+.Fa "int (*cb)(const char *, size_t, void *)" "void *arg"
+.Fc
+.Ft int
+.Fn mapstate_txn_begin "struct mapstate *ms" "struct mapstate_txn **txp"
+.Ft int
+.Fo mapstate_put
+.Fa "struct mapstate_txn *tx" "uint32_t tid" "const void *key" "size_t klen"
+.Fa "const void *val" "size_t vlen"
+.Fc
+.Ft int
+.Fo mapstate_del
+.Fa "struct mapstate_txn *tx" "uint32_t tid" "const void *key" "size_t klen"
+.Fa "const void *val" "size_t vlen"
+.Fc
+.Ft int
+.Fn mapstate_clear "struct mapstate_txn *tx" "uint32_t tid"
+.Ft int
+.Fn mapstate_txn_commit "struct mapstate_txn *tx"
+.Ft void
+.Fn mapstate_txn_abort "struct mapstate_txn *tx"
+.Ft int
+.Fo mapstate_frozen_begin
+.Fa "struct mapstate_txn *tx" "uint32_t tid" "struct mapstate_frozen **fzp"
+.Fc
+.Ft int
+.Fo mapstate_frozen_add
+.Fa "struct mapstate_frozen *fz" "const void *key" "size_t klen"
+.Fa "const void *val" "size_t vlen" "uint32_t flags"
+.Fc
+.Ft int
+.Fn mapstate_frozen_commit "struct mapstate_frozen *fz"
+.Ft void
+.Fn mapstate_frozen_abort "struct mapstate_frozen *fz"
+.Ft int
+.Fo mapstate_writer_start
+.Fa "struct mapstate *ms" "mapstate_apply_fn *apply" "void *arg"
+.Fa "struct mapstate_writer **wp"
+.Fc
+.Ft int
+.Fn mapstate_writer_post "struct mapstate_writer *w" "void *rec"
+.Ft int
+.Fn mapstate_writer_drain "struct mapstate_writer *w"
+.Ft void
+.Fn mapstate_writer_stop "struct mapstate_writer *w"
+.Ft int
+.Fn mapstate_verify "struct mapstate *ms" "struct mapstate_verify_report *r"
+.Ft int
+.Fn mapstate_stats "struct mapstate *ms" "struct mapstate_stats *sp"
+.Ft int
+.Fo mapstate_table_stats
+.Fa "struct mapstate *ms" "uint32_t tid" "uint64_t *entriesp"
+.Fa "uint32_t *depthp" "uint64_t *bytesp"
+.Fc
+.Sh DESCRIPTION
+The
+.Nm libmapstate
+library keeps a service's state in a store that is mapped into the
+service at start, read without a system call or a lock, and changed by
+atomic commits.
+It is built on a private build of LMDB, the Lightning Memory-Mapped
+Database, and on the
+.Nx
+constant database (cdb) code
+.Pq Pa contrib/netbsd-cdb ,
+which it compiles in.
+It is meant for programs in the base system: the exec guard, its
+Capability Brokers, and the
+.Xr dq 4
+supervisors.
+.Ss Stores and schemas
+A store is one LMDB environment: a directory
+.Pa name/
+holding
+.Pa data.mdb
+and
+.Pa lock.mdb ,
+and beside it the epoch file
+.Pa name.epoch ,
+all inside the directory the caller passes as
+.Fa dirfd .
+The library never takes a path.
+.Pp
+A service declares its store with a
+.Vt struct mapstate_schema :
+.Bl -tag -width ms_lazy_max_records
+.It Va ms_name
+the store's name, used for its files; at most
+.Dv NAME_MAX
+less the longest suffix
+.Pq Pa .corrupt
+bytes, with no slash.
+.It Va ms_flags
+.Dv MAPSTATE_S_DURABLE
+for the durable class (LMDB's synchronous commits); otherwise lazy
+.Pq Dv MDB_NOSYNC .
+.Dv MAPSTATE_S_PRIMARY
+for state that cannot be rebuilt; otherwise the state is derived.
+.It Va ms_tables , ms_ntables
+the tables, below.
+.It Va ms_feat_compat , ms_feat_ro_compat , ms_feat_incompat
+the feature bits this consumer knows, as in ext4: an older reader ignores
+a compat bit, may only read a store with an unknown ro_compat bit, and
+refuses an unknown incompat bit.
+A bit belongs to one class.
+.It Va ms_readers
+the most views open at once in all processes, which the consumer states
+(the guard: its workers plus one).
+.It Va ms_unclean_max
+how many consecutive unclean starts are verified before the store is
+rebuilt without being tried, at least 1.
+The consumer declares it with its reason; the guard declares 2.
+.It Va ms_queue_max
+the bound, in records, of a
+.Nm mapstate_writer
+queue.
+.It Va ms_lazy_max_records
+for a lazy store with a writer, sync after that many records; 0 syncs at
+idle and at close only.
+.It Va ms_source_max
+the bound, in bytes, of the source manifest.
+.El
+.Pp
+Every size the library uses comes from these fields: the map size, the
+reader table
+.Pq Va ms_readers No + 1 ,
+and the writer's bound.
+The map is address space, not memory.
+It is twice the live tables' worst case (old and new pages of a
+commit), plus each frozen table's image bound times
+.Va ms_readers No + 2 ,
+plus the free list; the per-entry and per-page terms come from LMDB's
+page size and node header.
+It is a soft bound: a view held across many commits pins the pages they
+free, so views must be short.
+.Ss Tables
+Each
+.Vt struct mapstate_table
+names a table
+.Po
+.Va mt_name :
+an identifier of letters, digits,
+.Ql _ ,
+.Ql \&.
+and
+.Ql - ,
+at most
+.Dv NAME_MAX
+bytes
+.Pc ,
+its kind, its key and value bounds
+.Pq Va mt_key_min No to Va mt_key_max , Va mt_val_min No to Va mt_val_max ,
+.Va mt_max_entries ,
+and for a frozen table its image bound
+.Va mt_frozen_max_bytes .
+.Va mt_feature
+is 0, or the one feature bit the table belongs to.
+A table's id is its index in
+.Va ms_tables ;
+.Fn mapstate_table
+looks one up by name.
+.Pp
+A
+.Dv MAPSTATE_LIVE
+table is an LMDB B+tree, changed per key.
+Its flags:
+.Bl -tag -width MAPSTATE_T_ORDER_U64
+.It Dv MAPSTATE_T_MULTI
+several values of one fixed size per key, kept in order
+.Pq Dv MDB_DUPSORT | MDB_DUPFIXED .
+.It Dv MAPSTATE_T_ORDER_U64
+keys are native
+.Vt uint64_t
+values, ordered as integers.
+.It Dv MAPSTATE_T_EVICT
+at
+.Va mt_max_entries ,
+an insert first deletes the oldest insert.
+.It Dv MAPSTATE_T_TEXTKEY
+the key is stored as the SHA-256 of the text, and the text in the record;
+a lookup compares it.
+.It Dv MAPSTATE_T_CRC
+each record carries a CRC32C of its key and value; a record that fails it
+reads as absent and is counted
+.Pq Va st_crc_mismatch .
+.El
+.Pp
+.Va mt_max_entries
+counts inserts only: a put that replaces a value does not count, and for
+a
+.Dv MAPSTATE_T_MULTI
+table it counts values.
+At the bound a put fails with
+.Er ENOSPC ,
+unless the table evicts.
+.Pp
+A
+.Dv MAPSTATE_FROZEN
+table is a
+.Nx
+cdbw minimal perfect-hash image stored as one LMDB
+value, replaced whole in a commit, and read in place with cdbr:
+one hash, the index reads, and one key compare.
+Its SHA-256 is kept with it and checked at every open.
+.Ss Values and alignment
+Every value is a byte string.
+Pointers returned by
+.Fn mapstate_get
+and
+.Fn mapstate_get_multi
+point into the read-only mapping, are valid until
+.Fn mapstate_view_end ,
+and carry no alignment promise.
+Read typed records with
+.Fn mapstate_get_copy ,
+which copies into the caller's buffer, or with
+.Xr le32dec 9
+.Pq Xr byteorder 9
+and its relatives on a documented little-endian layout.
+.Ss Opening
+.Fn mapstate_open
+opens the store of
+.Fa schema
+in
+.Fa dirfd
+and stores a handle in
+.Fa *msp .
+.Fa oflags
+is a combination of
+.Bl -tag -width MAPSTATE_O_WEAK_DURABILITY
+.It Dv MAPSTATE_O_CREATE
+make the store if it does not exist.
+.It Dv MAPSTATE_O_RDONLY
+open for reading only.
+The epoch file is not written and nothing is rebuilt.
+The open takes a shared lock on the epoch file, so it waits as long as a
+writer instance holds the store
+.Pq a running service blocks it until the service exits ;
+several read-only opens may hold the store at once.
+.It Dv MAPSTATE_O_WEAK_DURABILITY
+allow a
+.Dv MAPSTATE_S_PRIMARY
+store on a file system other than ZFS
+.Pq see Sx DURABILITY .
+.It Dv MAPSTATE_O_ACTIVATE
+allow this consumer's ro_compat and incompat feature bits to be set in
+the store
+.Pq see Sx FORMAT AND FEATURES .
+.It Dv MAPSTATE_O_SYNC_CHECKED
+the caller states that it checked that the ZFS dataset holding a
+.Dv MAPSTATE_S_DURABLE
+store has the effective
+.Va sync
+property
+.Cm standard
+or
+.Cm always ;
+the library cannot read the property through a directory descriptor, and
+without this flag refuses a durable store on ZFS
+.Pq see Sx DURABILITY ;
+a read-only open needs no statement.
+.It Dv MAPSTATE_O_NOWAIT
+do not wait for the epoch file's lock: if another process holds the
+store, fail with
+.Er EWOULDBLOCK .
+.El
+.Pp
+It returns 0, or
+.Dv MAPSTATE_REBUILD ,
+a positive value, when a derived store was found damaged and made again
+empty; the consumer then rebuilds its contents.
+After either, a table whose frozen digest failed, or a compat table left
+stale by an older consumer, reads as
+.Dv MAPSTATE_TS_ABSENT
+from
+.Fn mapstate_table_state :
+reads and writes of it fail with
+.Er ESTALE
+until a commit redoes it with
+.Fn mapstate_clear
+or a frozen replace.
+.Pp
+The directory descriptor needs these rights
+.Pq Xr rights 4 :
+.Dv CAP_LOOKUP , CAP_CREATE , CAP_READ , CAP_WRITE , CAP_PREAD ,
+.Dv CAP_PWRITE , CAP_FTRUNCATE , CAP_FSTAT , CAP_FSTATFS , CAP_FSYNC ,
+.Dv CAP_MMAP_RW , CAP_FLOCK
+and
+.Dv CAP_FCNTL ,
+and except for a read-only open
+.Dv CAP_MKDIRAT , CAP_RENAMEAT_SOURCE , CAP_RENAMEAT_TARGET
+and
+.Dv CAP_UNLINKAT .
+Every call works after
+.Xr cap_enter 2 .
+.Pp
+.Fn mapstate_open_anon
+makes an empty store in two anonymous memory objects
+.Pq Xr memfd_create 2 :
+it has no name, survives nothing, and works in capability mode.
+.Pp
+.Fn mapstate_open_stored
+opens the store
+.Fa name
+in
+.Fa dirfd
+read-only without a consumer's schema, for tools such as
+.Xr mapstatectl 8 .
+.Fa oflags
+must contain
+.Dv MAPSTATE_O_RDONLY
+and may contain
+.Dv MAPSTATE_O_NOWAIT .
+It takes none of the open ladder's short cuts: it verifies every store
+by
+.Xr pread 2 ,
+clean or not, before mapping it (the previous snapshot if the latest
+fails), refuses it only when no snapshot passes, and never rebuilds.
+What a consumer's open would decide instead (verify, rebuild, open the
+previous snapshot) is reported by
+.Fn mapstate_stored_verdict ,
+as information.
+The store's tables are then taken from the descriptors it records, in
+the order of their names, and judged as
+.Fn mapstate_open
+judges a consumer's tables.
+Nothing is written to the data file or the epoch file; LMDB's lock file
+records the reader while the store is open.
+Every feature bit the store has set counts as known; a table that needs a
+feature the store has not activated reads normally.
+The store's durability and state classes are not recorded in it, so the
+handle has neither: it serves reads, statistics and
+.Fn mapstate_verify .
+.Fn mapstate_stored_verdict
+returns that account for a store opened with
+.Fn mapstate_open_stored ,
+valid until the store is closed, and an empty string for any other
+store.
+.Fn mapstate_table_count
+returns the number of tables of an open store, 0 for a dead one;
+.Fn mapstate_table_info
+copies the definition of table
+.Fa tid
+to
+.Fa *tp ;
+its
+.Va mt_name
+stays valid until the store is closed.
+.Ss The open ladder
+One instance holds a store at a time.
+The open first takes an exclusive
+.Xr flock 2
+on the epoch file, held until the close; an instance that is still
+exiting holds it, and the open sleeps until that process's last close.
+.Pp
+Nothing is then written into the store's data file before a check of
+it passes.
+The library reads the data file with
+.Xr pread 2
+only, never through a mapping, until it has chosen to serve it, and
+keeps its own state in the epoch file, written with
+.Xr pwrite 2
+and
+.Xr fsync 2 :
+the open sequence, the clean sequence, the boot ID
+.Pq Va kern.boot_id ,
+the file system type, the count of consecutive unclean starts, and a
+marker set while a verify runs.
+The open then:
+.Bl -enum
+.It
+counts this start, and rebuilds at once if the previous starts were
+unclean
+.Va ms_unclean_max
+times in a row, if the previous verify did not finish, or if the epoch
+file is missing or damaged;
+.It
+reads the header of the newest snapshot; the store is clean only if the
+previous run closed it and the header agrees;
+.It
+for an unclean store after another boot, on a file system other than
+ZFS, rebuilds a derived store whole: a stale page or free list cannot be
+detected there;
+.It
+otherwise verifies an unclean store with LMDB's
+.Xr pread 2
+verifier, and if the newest snapshot fails, verifies and opens the one
+before it
+.Pq Dv MDB_PREVSNAPSHOT ;
+if both fail, a derived store is rebuilt and a primary one is refused;
+.It
+checks every frozen image against its digest, by
+.Xr pread 2 ;
+.It
+then maps the store.
+.El
+.Pp
+A rebuild keeps the damaged store as
+.Pa name.corrupt
+(the newest one only).
+An open that is refused puts the epoch file back as the previous run left
+it, so refusals never add up to a rebuild.
+The refusals are: a
+.Dv MAPSTATE_S_PRIMARY
+or read-only store that is incompatible
+.Pq Er EFTYPE
+or would need a rebuild
+.Pq Er EINTEGRITY ,
+a
+.Dv MAPSTATE_S_PRIMARY
+store with a frozen image that does not match its digest
+.Pq Er EINTEGRITY ,
+and a previous instance that is still exiting
+.Pq Er EBUSY .
+Any other failure counts as a start, as a crash does, whatever its error
+number.
+A clean open writes nothing to the store until the consumer's first
+commit.
+.Pp
+.Fn mapstate_close
+is the orderly close: it commits the clean mark durably, then records it
+in the epoch file.
+The writer must have been stopped and every view freed first.
+.Ss Views
+A view is a read transaction: it sees one snapshot from
+.Fn mapstate_view_begin
+to
+.Fn mapstate_view_end ,
+and renewing it takes no system call.
+Allocate one per thread with
+.Fn mapstate_view_alloc ;
+no more than
+.Va ms_readers
+may exist at once.
+A view belongs to one thread between begin and end, and may move
+between threads while ended.
+.Em A view must end before any blocking call ,
+so that no view pins pages across another party's latency: a decision
+is one view.
+.Pp
+.Fn mapstate_get
+finds a key and returns a pointer to its value;
+.Fn mapstate_get_copy
+copies it out.
+.Fn mapstate_get_multi
+returns pointers to every value of a
+.Dv MAPSTATE_T_MULTI
+key: the caller passes room for
+.Fa *nvalsp
+pointers and gets the number of values back.
+.Fn mapstate_iter
+calls
+.Fa cb
+for each entry of a live table in key order from the first key not
+below
+.Fa from ,
+or for each record of a frozen table in key order
+.Po Fa from
+must be
+.Dv NULL
+for frozen and
+.Dv MAPSTATE_T_TEXTKEY
+tables
+.Pc ;
+a nonzero return of
+.Fa cb
+stops the walk and is returned.
+.Fn mapstate_view_generation
+returns the commit sequence of the view's snapshot.
+.Pp
+.Fn mapstate_prefixes
+calls
+.Fa cb
+with the component-boundary prefixes of
+.Fa s ,
+longest first: the whole string, the string cut before each separator
+that follows a non-separator, and the separator alone if
+.Fa s
+starts with one.
+Path semantics stay with the caller.
+.Ss Writes
+.Fn mapstate_txn_begin
+starts the write transaction; one runs at a time in a process, and a
+second waits for the first.
+A transaction belongs to the thread that began it.
+.Fn mapstate_put ,
+.Fn mapstate_del
+.Po for a
+.Dv MAPSTATE_T_MULTI
+table, one value, or all of a key's values when
+.Fa val
+is
+.Dv NULL
+.Pc ,
+.Fn mapstate_clear
+and
+.Fn mapstate_source_set
+change it;
+.Fn mapstate_txn_commit
+commits it atomically, and
+.Fn mapstate_txn_abort
+discards it.
+.Pp
+A frozen table is built off to the side:
+.Fn mapstate_frozen_begin ,
+then
+.Fn mapstate_frozen_add
+for each record, then
+.Fn mapstate_frozen_commit ,
+which puts the image into the transaction.
+A key added twice is
+.Er EEXIST ,
+unless the flag
+.Dv MAPSTATE_FA_REPLACE
+makes the last value win.
+The image is built with a seed derived from the schema digest, the table
+name and the new generation, so equal input gives equal bytes.
+A build must be committed or aborted before the transaction is
+committed.
+.Pp
+When the map is full
+.Pq Dv MDB_MAP_FULL ,
+the transaction fails with
+.Er ENOSPC ,
+is aborted by the caller, and is counted; it never evicts.
+A frozen compile that does not fit therefore leaves the previous tables
+in force.
+.Ss The group-commit writer
+.Fn mapstate_writer_start
+starts a writer thread that applies posted records in batches, one
+transaction per batch, calling
+.Fa apply
+for each.
+.Fn mapstate_writer_post
+queues a record without a lock; the record begins with a
+.Vt struct mapstate_record ,
+was allocated with
+.Xr malloc 3 ,
+and belongs to the library on every return.
+A record must not be posted once
+.Fn mapstate_writer_stop
+has been called: the writer may be freed, and a record posted while stop
+runs may be neither applied nor freed.
+Over
+.Va ms_queue_max
+queued records the record is dropped and counted, and the call returns
+.Er EAGAIN :
+the queue holds a cache, not a log.
+A record that
+.Fa apply
+refuses (a nonzero return) is dropped and counted; a failed commit drops
+its batch.
+The batch is one transaction, so
+.Fa apply
+must not refuse a record after changing the transaction for it: what it
+changed is committed with the batch.
+.Fn mapstate_writer_drain
+waits until the queue is empty and no batch is being applied.
+.Fn mapstate_writer_stop
+applies what is queued and ends the writer.
+A lazy store is synced when the writer finds its queue empty, and at the
+close.
+.Ss Verification and statistics
+.Fn mapstate_verify
+verifies the open store as the open ladder would, by
+.Xr pread 2 ,
+and checks every frozen digest; it waits for a write transaction of the
+process to end, so an
+.Fa apply
+function must not call it.
+.Fn mapstate_stats ,
+.Fn mapstate_table_stats
+and
+.Fn mapstate_features
+take no lock.
+.Fn mapstate_stats
+and
+.Fn mapstate_table_stats
+report the counters of
+.Vt struct mapstate_stats
+and a table's entries, depth and bytes.
+.Fn mapstate_errdetail
+returns a description of the calling thread's last failure, such as the
+right a descriptor lacks.
+.Sh DURABILITY
+.Bl -tag -width "DURABLE on UFS"
+.It Durable on ZFS
+every commit that returned survives a crash of the service, a panic and
+a power loss, provided the dataset's effective
+.Va sync
+property is
+.Cm standard
+or
+.Cm always .
+The library does not check the property: it cannot read it through a
+directory descriptor.
+It refuses a durable store on ZFS with
+.Er EOPNOTSUPP
+unless the caller passes
+.Dv MAPSTATE_O_SYNC_CHECKED ,
+stating that it checked it.
+A read-only open commits nothing, so it is not refused.
+.It Durable on UFS
+every commit that returned survives a crash of the service and a panic.
+It survives a power loss only with the drive's write cache off, or with a
+drive that protects its cache: UFS
+.Xr fsync 2
+does not flush the drive's cache.
+.It Lazy
+the commits up to the last sync survive; a lazy store syncs at idle and
+at close.
+.El
+.Pp
+A primary store on a file system other than ZFS is refused with
+.Er EOPNOTSUPP
+unless
+.Dv MAPSTATE_O_WEAK_DURABILITY
+accepts the UFS promise above.
+After a system crash on such a file system, a derived store is rebuilt
+whole, and a primary one is verified, then served.
+.Sh FORMAT AND FEATURES
+There are no version numbers.
+The store's header records its active feature bits, and each table's
+layout; a table whose layout changed is incompatible (use a new name).
+An unknown incompat bit, an unknown ro_compat bit outside a read-only
+open, or a changed table layout rebuilds a derived store and refuses a
+primary one with
+.Er EFTYPE .
+.Pp
+Compat bits are set at the first commit.
+Ro_compat and incompat bits are set only by a consumer that opened with
+.Dv MAPSTATE_O_ACTIVATE ,
+which it passes only when the boot environment is committed, so that an
+older boot environment can still open a shared primary store; until then
+the consumer must work without those features
+.Pq Fn mapstate_features .
+.Pp
+A table with a compat feature carries a maintenance stamp: every commit
+by a consumer that knows the table stamps it.
+A table found with a stamp older than the store's last commit was left
+unmaintained by a consumer that did not know it, and reads as
+.Dv MAPSTATE_TS_ABSENT
+until redone.
+.Sh FORK
+After
+.Xr fork 2
+the child's copy of every store is dead: every call on it, or on its
+views and transactions, fails with
+.Er EBADF .
+The epoch descriptor, whose open file description holds the store's
+single-instance lock, is opened close-on-fork
+.Pq Dv O_CLOFORK ,
+so no child that gets its own descriptor table receives it, and no such
+child keeps the lock after the parent is gone.
+The kernel drops the descriptor when it copies the table, so this holds
+for
+.Xr fork 2 ,
+.Fn _Fork ,
+.Xr vfork 2 ,
+.Xr pdfork 2
+and
+.Xr rfork 2
+with
+.Dv RFFDG ,
+also for a fork racing
+.Fn mapstate_open
+or
+.Fn mapstate_close
+in another thread;
+.Fn _Fork
+and
+.Fn rfork
+run no
+.Xr pthread_atfork 3
+handlers.
+With
+.Dv RFCFDG
+the child starts with a fresh table.
+A child made by
+.Fn rfork
+with neither flag shares the parent's descriptor table, and with it the
+epoch descriptor and the lock, until the last process sharing the table
+exits; the library cannot prevent that.
+The library's atfork child handler only marks the stores dead: it closes
+no descriptor and does not touch LMDB.
+A child of
+.Fn _Fork
+or
+.Fn rfork
+must not use a store at all: its copies are not marked dead.
+A child that has not called
+.Xr exec 3
+must not open a store its parent holds: the parent's lock makes the open
+wait.
+All descriptors are opened close-on-exec.
+.Sh CORES
+The store's data map is marked
+.Dv MADV_NOCORE
+.Pq Xr madvise 2 ,
+so a core file holds neither the store nor a hole of the map's size.
+.Sh RETURN VALUES
+The functions that return
+.Vt int
+return 0 on success and an error number otherwise;
+.Fn mapstate_open
+may also return
+.Dv MAPSTATE_REBUILD .
+.Fn mapstate_table_state
+returns the state, or \-1 with
+.Va errno
+set to
+.Er EINVAL
+for a table id out of range.
+.Fn mapstate_view_generation
+returns 0 for an inactive view.
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EAGAIN
+A writer's queue was at its bound, or more than
+.Va ms_readers
+views were asked for; or
+.Dv MAPSTATE_O_NOWAIT
+was given and another process holds the store
+.Pq Er EWOULDBLOCK .
+.It Bq Er EBADF
+The store belongs to the parent of a
+.Xr fork 2 .
+.It Bq Er EBUSY
+The store is already open in this process; or a writer or views remain
+at
+.Fn mapstate_close ;
+or a writer already runs; or a frozen build is open; or the open needed
+the previous snapshot while a previous instance, still exiting, held the
+lock file
+.Pf ( Fn mapstate_errdetail
+says so; open again once that process is reaped).
+.It Bq Er EEXIST
+A frozen key was added twice without
+.Dv MAPSTATE_FA_REPLACE .
+.It Bq Er EFTYPE
+A primary store has an unknown incompat feature, an unknown ro_compat
+feature, a changed table layout, or another LMDB data format.
+.It Bq Er EINTEGRITY
+A primary store failed its verify, or a frozen image of it failed its
+digest.
+.It Bq Er EINVAL
+A schema is invalid
+.Po
+.Fn mapstate_errdetail
+says why
+.Pc ;
+a key or value is outside its bounds; or the call does not
+apply to the table's kind.
+.It Bq Er ENOENT
+The store does not exist and
+.Dv MAPSTATE_O_CREATE
+was not given; or the key is not there.
+.It Bq Er ENOSPC
+The map is full, or a table without
+.Dv MAPSTATE_T_EVICT
+is at
+.Va mt_max_entries ,
+or a frozen image exceeds its bound.
+.It Bq Er ENOTCAPABLE
+.Fa dirfd
+lacks a right;
+.Fn mapstate_errdetail
+names it.
+.It Bq Er EOPNOTSUPP
+A primary store on a file system other than ZFS, without
+.Dv MAPSTATE_O_WEAK_DURABILITY ;
+or a durable store on ZFS opened for writing without
+.Dv MAPSTATE_O_SYNC_CHECKED .
+.It Bq Er ERANGE
+The caller's buffer or pointer array is too small; the length or count
+is stored all the same.
+.It Bq Er EROFS
+A write to a store opened read-only.
+.It Bq Er ESTALE
+The table is absent until redone.
+.El
+.Sh SEE ALSO
+.Xr cap_enter 2 ,
+.Xr flock 2 ,
+.Xr madvise 2 ,
+.Xr memfd_create 2 ,
+.Xr rights 4 ,
+.Xr mapstatectl 8 ,
+.Xr byteorder 9
+.Pp
+The
+.Nx
+cdb sources in
+.Pa contrib/netbsd-cdb
+and their manuals there.
+.Sh HISTORY
+The
+.Nm libmapstate
+library first appeared in 5BSD.
+.Sh AUTHORS
+.An -nosplit
+.An Kory Heard .
+LMDB is by
+.An Howard Chu
+and the OpenLDAP Project; the cdb code is by
+.An Joerg Sonnenberger
+for
+.Nx .
+.Sh BUGS
+The durable class on ZFS relies on the caller's statement
+.Pq Dv MAPSTATE_O_SYNC_CHECKED
+about the dataset's
+.Va sync
+property; the library cannot check it.
+The lock file's map is not marked
+.Dv MADV_NOCORE :
+LMDB does not expose its address.

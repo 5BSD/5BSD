@@ -77,6 +77,13 @@ dq_binding_rele(struct dqres_binding *b)
 	dq_queue_rele(q);
 }
 
+struct dq_queue *
+dq_binding_queue(struct dqres_binding *b)
+{
+
+	return (b->db_queue);
+}
+
 /* The queue's binding, created at its first ATTACH; returned held. */
 static struct dqres_binding *
 dq_binding_get(struct dq_queue *q)

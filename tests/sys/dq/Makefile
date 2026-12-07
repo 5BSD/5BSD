@@ -66,6 +66,7 @@ ATF_TESTS_C+=	dq_fullpath_under_test
 ATF_TESTS_C+=	dq_follow_pins_test
 ATF_TESTS_C+=	dq_fdlimits_pins_test
 ATF_TESTS_C+=	dq_fdlimits_test
+ATF_TESTS_C+=	dq_execdecide_test
 ATF_TESTS_C+=	dq_follow_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
@@ -216,6 +217,10 @@ TEST_METADATA.dq_fullpath_under_test+=	is_exclusive="true"
 # FS0: binds the exec guard (one per host), changes its caps and deadline,
 # creates a jail and mounts linprocfs: run alone.
 TEST_METADATA.dq_follow_pins_test+=	is_exclusive="true"
+# XK1: sets DQ_QF_EXECDECIDE (the exec hold's supervisor phase, host-wide),
+# binds the exec guard, changes its caps and deadline, parks at fault
+# points and creates jails: run alone.
+TEST_METADATA.dq_execdecide_test+=	is_exclusive="true"
 # FK1: the follow gauge and the follow parks are host-wide; creates jails:
 # run alone.
 TEST_METADATA.dq_follow_test+=	is_exclusive="true"

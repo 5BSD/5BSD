@@ -5,7 +5,10 @@
  * The exec hold (capability-broker-rules.md 4.2, 4.8.4): phase slots that
  * are read without a lock across the phase's call, the admission wait in
  * exec_alloc_args(), and the caps on execs held at once (global and per
- * real uid).  dq(4)'s exec guard is the one phase today.
+ * real uid).  dq(4) has two phases: the exec guard (an unattached
+ * process's exec) and the supervisor of an attached process whose queue
+ * asked to decide its execs (DQ_QF_EXECDECIDE).  They decide disjoint
+ * sets of execs (dq-supervision-follows-responsibility.md 5.3 F6).
  *
  * Slots.  Each slot is { ops, refs, active }.  A caller loads ops with
  * acquire, takes a reference, and loads ops again: NULL means the phase is
@@ -16,9 +19,19 @@
  * reaches zero while it waits wakes it under exec_hold_mtx, so the wakeup
  * cannot be lost.
  *
+ * Activation.  The guard's slot has one switch (exec_hold_set_active).
+ * The supervisor's slot is turned on by many queues, each holding one
+ * active reference while its DQ_QF_EXECDECIDE is set
+ * (exec_hold_ref_active): every change of the count, and the 0<->1
+ * change of the slot's active flag and of exec_hold_nactive, is one
+ * section under exec_hold_mtx, so the flag is derived from the count
+ * where the count changes and an exec that starts while some queue's bit
+ * is set always finds the slot active (the proof is at dq_queue_flags).
+ *
  * Cost.  exec_hold_nactive counts the active slots; with none, admission
  * is one load and the decision one load and the store of
- * IMGP_EXEC_HELD_DECIDED.
+ * IMGP_EXEC_HELD_DECIDED.  With some, admission asks each active phase
+ * whether it wants the exec (lock-free) and reserves only when one does.
  *
  * Caps (4.8.4).  security.execguard.hold_max bounds the execs held at once
  * (at most half the exec-args pool, so that execs that are not held,
@@ -34,7 +47,8 @@
  * share.  A jailed process does not count against a uid: its root is not
  * the host's.
  *
- * Admission reserves.  exec_hold_admit() waits, catching signals, until
+ * Admission reserves.  For an exec some active phase wants (and only
+ * then), exec_hold_admit() waits, catching signals, until
  * the global count and every bucket of the exec have room, and takes the
  * room at once, under execguard_admit_mtx, into the exec's image_args.  At
  * the exec's one deadline it goes on without room instead of failing, so
@@ -51,10 +65,12 @@
  * the guard's account never exceed hold_max, half the pool.
  */
 
+#include "opt_dq.h"
 #include "opt_execpolicy.h"
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/counter.h>
 #include <sys/execpolicy.h>
 #include <sys/imgact.h>
 #include <sys/jail.h>
@@ -85,6 +101,12 @@ SDT_PROBE_DEFINE4(execguard, , , hold__start, "pid_t", "uint64_t",
     "uint64_t", "uint64_t");
 /* The exec's hold ended (pid, the exec's errno). */
 SDT_PROBE_DEFINE2(execguard, , , hold__done, "pid_t", "int");
+/*
+ * Room was reserved for an exec (pid, real uid, jid): every reservation,
+ * at admission (waited for or not) and at the take, as
+ * security.execguard.reserved counts them.
+ */
+SDT_PROBE_DEFINE3(execguard, , , admit__reserve, "pid_t", "uid_t", "int");
 
 SYSCTL_NODE(_security, OID_AUTO, execguard,
     CTLFLAG_RW | CTLFLAG_MPSAFE, 0, "Exec guard (capability-broker-rules)");
@@ -92,6 +114,7 @@ SYSCTL_NODE(_security, OID_AUTO, execguard,
 struct exec_hold_slot {
 	const struct exec_hold_ops *ops;
 	volatile u_int	refs;
+	u_int		activerefs;	/* exec_hold_mtx: exec_hold_ref_active */
 	bool		active;		/* exec_hold_mtx */
 	bool		draining;	/* unregister waits for refs */
 };
@@ -116,6 +139,8 @@ static u_int execguard_hold_max_uid;
 static u_int execguard_hold_max_prison;	/* each jail tree */
 static u_int execguard_hold_max_host;	/* prison0: the host's processes */
 static int execguard_deadline_ms = 3000;
+/* Every reservation made (execguard_reserved), for tests and monitoring. */
+static COUNTER_U64_DEFINE_EARLY(execguard_reserved_count);
 
 #define	EXECGUARD_DEADLINE_MIN_MS	100
 #define	EXECGUARD_DEADLINE_MAX_MS	30000
@@ -307,12 +332,21 @@ execguard_charge_locked(struct uidinfo *uip, struct prison *pr, int diff)
 	execguard_charge_buckets_locked(uip, pr, diff);
 }
 
-/* Store a reservation taken under the lock into args, referenced. */
+/*
+ * Store a reservation taken under the lock into args, referenced.  The
+ * calling thread's: every reservation is counted and fires
+ * execguard:::admit-reserve here.
+ */
 static void
 execguard_reserved(struct image_args *args, struct uidinfo *uip,
     struct prison *pr)
 {
+	struct thread *td;
 
+	td = curthread;
+	counter_u64_add(execguard_reserved_count, 1);
+	SDT_PROBE3(execguard, , , admit__reserve, td->td_proc->p_pid,
+	    td->td_ucred->cr_ruid, td->td_ucred->cr_prison->pr_id);
 	if (uip != NULL)
 		uihold(uip);
 	prison_hold(pr);
@@ -412,6 +446,10 @@ SYSCTL_PROC(_security_execguard, OID_AUTO, hold_max_host,
 
 SYSCTL_UINT(_security_execguard, OID_AUTO, holds, CTLFLAG_RD,
     &execguard_holds, 0, "Execs holding room for a decision now");
+SYSCTL_COUNTER_U64(_security_execguard, OID_AUTO, reserved, CTLFLAG_RD,
+    &execguard_reserved_count,
+    "Reservations of room for a decision made since boot (admission and "
+    "the take)");
 
 static int
 execguard_sysctl_deadline(SYSCTL_HANDLER_ARGS)
@@ -491,7 +529,8 @@ exec_hold_register(int phase, const struct exec_hold_ops *ops)
 	    ("exec_hold_register: phase %d", phase));
 	KASSERT(ops != NULL && ops->eho_decide != NULL &&
 	    ops->eho_commit != NULL && ops->eho_result != NULL &&
-	    ops->eho_drop != NULL, ("exec_hold_register: incomplete ops"));
+	    ops->eho_drop != NULL && ops->eho_admit_wants != NULL,
+	    ("exec_hold_register: incomplete ops"));
 	s = &exec_hold_slots[phase];
 	mtx_lock(&exec_hold_mtx);
 	if (s->ops != NULL || s->draining)
@@ -515,6 +554,8 @@ exec_hold_set_active(int phase, bool active)
 	mtx_lock(&exec_hold_mtx);
 	KASSERT(s->ops != NULL, ("exec_hold_set_active: phase %d not "
 	    "registered", phase));
+	KASSERT(s->activerefs == 0, ("exec_hold_set_active: phase %d is "
+	    "activated by references", phase));
 	if (s->active != active) {
 		s->active = active;
 		if (active)
@@ -524,6 +565,72 @@ exec_hold_set_active(int phase, bool active)
 	}
 	mtx_unlock(&exec_hold_mtx);
 }
+
+/*
+ * A phase's active references (one per owner that wants it on).  The 0->1
+ * and 1->0 changes set the slot's flag and exec_hold_nactive in the same
+ * section as the count, so they cannot disagree with it.
+ */
+void
+exec_hold_ref_active(int phase, int delta)
+{
+	struct exec_hold_slot *s;
+
+	KASSERT(phase >= 0 && phase < EXEC_HOLD_NPHASES,
+	    ("exec_hold_ref_active: phase %d", phase));
+	KASSERT(delta == 1 || delta == -1,
+	    ("exec_hold_ref_active: delta %d", delta));
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
+	    "exec_hold_ref_active: called with a lock held");
+	s = &exec_hold_slots[phase];
+	mtx_lock(&exec_hold_mtx);
+	KASSERT(s->ops != NULL, ("exec_hold_ref_active: phase %d not "
+	    "registered", phase));
+	if (delta > 0) {
+		KASSERT(s->activerefs != 0 || !s->active,
+		    ("exec_hold_ref_active: phase %d switched on by "
+		    "exec_hold_set_active", phase));
+		if (s->activerefs++ == 0) {
+			s->active = true;
+			atomic_add_int(&exec_hold_nactive, 1);
+		}
+	} else {
+		KASSERT(s->activerefs > 0, ("exec_hold_ref_active: phase %d "
+		    "has no active reference", phase));
+		if (--s->activerefs == 0) {
+			s->active = false;
+			/*
+			 * Release: whatever the caller did before (the
+			 * queue's die set DQ_Q_CLOSING) is seen by an exec
+			 * that sees the phase off (exec_hold_dead()).
+			 */
+			atomic_subtract_rel_int(&exec_hold_nactive, 1);
+		}
+	}
+	mtx_unlock(&exec_hold_mtx);
+}
+
+/* security.execguard.phases_active: bit 1 << phase for each active one. */
+static int
+exec_hold_sysctl_phases_active(SYSCTL_HANDLER_ARGS)
+{
+	u_int mask;
+	int phase;
+
+	mask = 0;
+	mtx_lock(&exec_hold_mtx);
+	for (phase = 0; phase < EXEC_HOLD_NPHASES; phase++) {
+		if (exec_hold_slots[phase].active)
+			mask |= 1u << phase;
+	}
+	mtx_unlock(&exec_hold_mtx);
+	return (sysctl_handle_int(oidp, &mask, 0, req));
+}
+SYSCTL_PROC(_security_execguard, OID_AUTO, phases_active,
+    CTLTYPE_UINT | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    exec_hold_sysctl_phases_active, "IU",
+    "Exec hold phases consulted now (bit 1 << phase: 1 OES, 2 the exec "
+    "guard, 4 attached processes' supervisors)");
 
 bool
 exec_hold_active(void)
@@ -591,6 +698,8 @@ exec_hold_unregister(int phase)
 	s = &exec_hold_slots[phase];
 	mtx_lock(&exec_hold_mtx);
 	KASSERT(s->ops != NULL, ("exec_hold_unregister: phase %d", phase));
+	KASSERT(s->activerefs == 0, ("exec_hold_unregister: phase %d has %u "
+	    "active references", phase, s->activerefs));
 	if (s->active) {
 		s->active = false;
 		atomic_subtract_int(&exec_hold_nactive, 1);
@@ -605,9 +714,36 @@ exec_hold_unregister(int phase)
 }
 
 /*
- * Whether an active phase will not hold this exec whatever it is (the
- * guard's own helpers, decision row 5): such an exec never waits for room
- * it does not take.  Asked only when the caps are full.
+ * Does some active phase want this exec (eho_admit_wants)?  Admission
+ * reserves only then.  Lock-free.
+ */
+static bool
+exec_hold_admit_wanted(struct thread *td)
+{
+	const struct exec_hold_ops *ops;
+	struct exec_hold_slot *s;
+	int phase;
+	bool wanted;
+
+	wanted = false;
+	for (phase = 0; phase < EXEC_HOLD_NPHASES && !wanted; phase++) {
+		s = &exec_hold_slots[phase];
+		ops = exec_hold_slot_enter(s);
+		if (ops == NULL)
+			continue;
+		wanted = ops->eho_admit_wants(td);
+		exec_hold_slot_leave(s);
+	}
+	return (wanted);
+}
+
+/*
+ * Whether no active phase will hold this exec whatever it is: each either
+ * does not want it, or refines its want away (eho_admit_exempt: the
+ * guard's own helpers, decision row 5).  Such an exec never waits for
+ * room it does not take.  Asked only when the caps are full; an AND over
+ * the phases (dq-supervision-follows-responsibility.md X-D5), so one
+ * phase's exemption cannot let through an exec another phase will hold.
  */
 static bool
 exec_hold_admit_exempt(struct thread *td)
@@ -617,14 +753,15 @@ exec_hold_admit_exempt(struct thread *td)
 	int phase;
 	bool exempt;
 
-	exempt = false;
-	for (phase = 0; phase < EXEC_HOLD_NPHASES && !exempt; phase++) {
+	exempt = true;
+	for (phase = 0; phase < EXEC_HOLD_NPHASES && exempt; phase++) {
 		s = &exec_hold_slots[phase];
 		ops = exec_hold_slot_enter(s);
 		if (ops == NULL)
 			continue;
-		exempt = ops->eho_admit_exempt != NULL &&
-		    ops->eho_admit_exempt(td);
+		exempt = !ops->eho_admit_wants(td) ||
+		    (ops->eho_admit_exempt != NULL &&
+		    ops->eho_admit_exempt(td));
 		exec_hold_slot_leave(s);
 	}
 	return (exempt);
@@ -705,9 +842,12 @@ execguard_admit_wait(struct thread *td, struct image_args *args,
 
 /*
  * Admission (4.8.4): before the exec-args buffer, so a held exec never
- * waits holding one.  Returns at once when no phase is active, for PID 1,
- * a process excluded now and an attached one (4.8.4), and, when the caps
- * are full, for an exec no phase will hold (exec_hold_admit_exempt()).
+ * waits holding one.  Returns at once when no phase is active, and for an
+ * exec no active phase wants (eho_admit_wants: for the guard, PID 1, a
+ * process excluded now and an attached one, 4.8.4; for an attached
+ * process's supervisor, any process whose queue does not decide its
+ * execs), with nothing reserved and no lock taken; and, when the caps are
+ * full, for an exec no phase will hold (exec_hold_admit_exempt()).
  * Otherwise it reserves room (execguard_admit_wait()), waiting until the
  * exec's one deadline, set here, which the decision posts with; an
  * admission that reaches it goes on without room (see there).
@@ -720,7 +860,6 @@ execguard_admit_wait(struct thread *td, struct image_args *args,
 int
 exec_hold_admit(struct thread *td, struct image_args *args)
 {
-	struct proc *p;
 	sbintime_t deadline;
 	bool exempt;
 
@@ -730,15 +869,7 @@ exec_hold_admit(struct thread *td, struct image_args *args)
 	args->hold_pr = NULL;
 	if (__predict_true(!exec_hold_active()))
 		return (0);
-	p = td->td_proc;
-	/*
-	 * An attached or follow-pending process (its exec is row 4's, never
-	 * held), read lockless (dq-supervision-follows-responsibility.md 3.2,
-	 * L5).
-	 */
-	if (p == initproc ||
-	    (atomic_load_int(&p->p_flag2) & P2_CAP_EXCLUDED) != 0 ||
-	    DQRES_EXEC_AS_ATTACHED_UNLOCKED(p))
+	if (!exec_hold_admit_wanted(td))
 		return (0);
 	deadline = sbinuptime() +
 	    (sbintime_t)atomic_load_int(&execguard_deadline_ms) * SBT_1MS;
@@ -827,6 +958,29 @@ exec_hold_take(struct image_params *imgp)
 }
 
 /*
+ * A supervised exec that no supervisor kept (X-D5, 6.4): if its binding is
+ * dead now, it fails closed, EIO for an attached process and EACCES for a
+ * launched one, whatever the flag.  Called after the exec saw the phases
+ * (exec_hold_nactive, and the supervisor phase its queue's
+ * DQ_QF_EXECDECIDE): the queue's die sets DQ_Q_CLOSING and clears the bit
+ * (a release store) in one q_mtx section, and only then drops its active
+ * reference (a release decrement of exec_hold_nactive).  So a reader that
+ * saw the phase off, or the bit clear, because of the die sees CLOSING
+ * after the acquire fence: no exec runs undecided because its supervisor
+ * died while it was on its way here.  An exec that a supervisor kept was
+ * decided, or failed EIO at the post.
+ */
+static int
+exec_hold_dead(struct image_params *imgp)
+{
+
+	if (__predict_true(!imgp->dq_attached))
+		return (0);
+	atomic_thread_fence_acq();
+	return (dqres_exec_dead(curthread));
+}
+
+/*
  * The decision, from the ELF activator right after it unlocked the image
  * (imgact_elf.c).  IMGP_EXEC_HELD_DECIDED is stored first in every case:
  * exec_new_vmspace() refuses an activation that did not come through here
@@ -841,9 +995,26 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 	int error, phase;
 	bool keep;
 
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	/* debug.dq.exec_hold_pause 1: an attached exec at its hold point. */
+	if (imgp->dq_attached)
+		dq_faultinj_exec_hold_pause(1);
+#endif
 	imgp->imgp_flags |= IMGP_EXEC_HELD_DECIDED;
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	/* debug.dq.exec_hold_pause 2: before the phases are read. */
+	if (imgp->dq_attached)
+		dq_faultinj_exec_hold_pause(2);
+#endif
+	/*
+	 * A supervised exec whose supervisor died after its binding was last
+	 * checked (its EXEC lookup's answer, fexecve's descriptor branch)
+	 * fails closed after the phases are read, when no supervisor kept
+	 * it (exec_hold_dead()): here with every phase off, below after the
+	 * phase loop.  One predicted branch for an unattached exec.
+	 */
 	if (__predict_true(!exec_hold_active()))
-		return (0);
+		return (exec_hold_dead(imgp));
 	error = 0;
 	for (phase = 0; phase < EXEC_HOLD_NPHASES && error == 0; phase++) {
 		s = &exec_hold_slots[phase];
@@ -871,6 +1042,15 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 			exec_hold_slot_leave(s);
 	}
 	/*
+	 * T5 (5.3 F6): the guard decides unattached execs and the supervisor
+	 * attached ones; no exec is kept by both.
+	 */
+	KASSERT((imgp->exec_hold_phases & ((1u << EXEC_HOLD_PHASE_GUARD) |
+	    (1u << EXEC_HOLD_PHASE_BROKER))) != ((1u << EXEC_HOLD_PHASE_GUARD) |
+	    (1u << EXEC_HOLD_PHASE_BROKER)),
+	    ("exec_hold: process %d's exec kept by the guard and by its "
+	    "supervisor", imgp->proc->p_pid));
+	/*
 	 * The room stays taken until exec_free_args(): the exec keeps its
 	 * buffer through the commit and the activation.
 	 */
@@ -880,6 +1060,9 @@ exec_hold(struct image_params *imgp, struct sysentvec *sv,
 	 */
 	if (error == ERESTART)
 		imgp->exec_hold_restart = true;
+	else if (error == 0 && (imgp->exec_hold_phases &
+	    (1u << EXEC_HOLD_PHASE_BROKER)) == 0)
+		error = exec_hold_dead(imgp);
 	return (error);
 }
 

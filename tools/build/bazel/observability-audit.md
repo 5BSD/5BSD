@@ -12482,3 +12482,17 @@ the mapped-state library that consumes it (L1a) owns any probes. Absence is
 not a defect here. See LMDB-QUALIFICATION.md: only the compile-only targets
 are built so far; the shared object, tests and packages wait on the stale
 libc graph.
+
+
+## 2026-12-06 libmapstate (mapped-state library L1a)
+
+libmapstate has no DTrace provider and no audit events in Make, and its
+Bazel graph adds none: the design (mapped-state-library.md rev 2.2.1)
+declares none for L1a.  What it observes, it counts in
+`mapstate_stats(3)` (commits, syncs, evictions, rebuilds, unclean starts,
+system-crash rebuilds, PREVSNAPSHOT recoveries, dropped writer records,
+map-full aborts, CRC mismatches, frozen digest failures, reclaimed reader
+slots); its I/O is visible at the existing syscall and pid providers.
+Absence is not a defect here.  See MAPSTATE-QUALIFICATION.md: only the
+compile-only targets are built; the shared object, tests and packages wait
+on the stale libc graph.

@@ -326,6 +326,9 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
 #define	DQT_HOOK_GETATTR_APPLY	"debug.dq.getattr_apply_pause"
 #define	DQT_HOOK_SETIDENT_APPLY	"debug.dq.setident_apply_pause"
 #define	DQT_HOOK_WRITE_APPLY	"debug.dq.write_apply_pause"
+#define	DQT_HOOK_EXECDECIDE_SET	"debug.dq.execdecide_set_pause"
+#define	DQT_HOOK_OWNER_PWD	"debug.dq.owner_pwd_pause"
+#define	DQT_HOOK_EXEC_HOLD	"debug.dq.exec_hold_pause"
 /* FK1: 1, 2 responsibility_set(2)'s third-party window; 3 the commit. */
 #define	DQT_HOOK_FOLLOW		"debug.dq.follow_park"
 void	dqt_hook_arm(const char *knob, u_int point);

@@ -553,6 +553,8 @@ bool	dqres_inject_drop(struct thread *td);
  * Callers include opt_dq.h first.
  */
 bool	dq_faultinj_fhold_fail(void);
+/* debug.dq.exec_hold_pause: an attached exec parks in exec_hold(). */
+void	dq_faultinj_exec_hold_pause(u_int point);
 #endif
 int	dqres_consult_slot(struct thread *td, int slot);
 void	dq_intent_slot_content(struct dq_intent *di, int slot,
@@ -858,6 +860,23 @@ void	dqres_proc_dq_status(struct proc *p, uint32_t *flagsp, uint64_t *gidp);
 bool	dq_faultinj_follow_armed(u_int point);
 void	dq_faultinj_follow_park(u_int point);
 #endif
+/*
+ * Part X of dq-supervision-follows-responsibility.md (exec decisions of
+ * supervised processes) and its seam with FK1 (supervision follows
+ * responsibility).
+ *
+ * dqres_follow_binding: the binding a process launched for it follows,
+ * pending its exec's commit (p_dqfollow), not held; NULL when p is not
+ * follow-pending.  Read without a lock by p's own thread.
+ * dqres_follow_precheck (above) runs before the exec is posted.
+ * dqres_exec_dead (6.4, X-D5): the exec of a process that is attached
+ * (EIO) or launched (EACCES) to a binding whose queue is closing, else 0;
+ * called for a process in exec by do_execve's descriptor branch (so that
+ * fexecve's errno comes before the image checks') and at the hold point
+ * (exec_hold()), whatever the exec hold's phases.
+ */
+struct dqres_binding *dqres_follow_binding(struct proc *p);
+int	dqres_exec_dead(struct thread *td);
 
 /*
  * Served jails (dq-jail-scope-and-capmode.md Part A): the jail record is

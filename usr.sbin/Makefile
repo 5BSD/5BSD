@@ -51,6 +51,7 @@ SUBDIR=	adduser \
 	mac_abacd \
 	mailwrapper \
 	makefs \
+	mapstatectl \
 	memcontrol \
 	mfiutil \
 	mlxcontrol \

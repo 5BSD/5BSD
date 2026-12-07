@@ -5393,7 +5393,8 @@ SYSCTL_UINT(_kern_dq_follow, OID_AUTO, pending, CTLFLAG_RD,
 DQRES_FOLLOW_COUNTER(committed,
     "Pending follows attached at their exec's commit");
 DQRES_FOLLOW_COUNTER(refused_dead,
-    "Follow commits refused: the binding's queue is closing (EACCES)");
+    "Follow-pending execs refused: the binding's queue is closing (EACCES; "
+    "at the hold point or the commit)");
 DQRES_FOLLOW_COUNTER(refused_attach,
     "Follow commits refused by the attach rules (EPERM, EACCES)");
 DQRES_FOLLOW_COUNTER(refused_owner,
@@ -5588,6 +5589,54 @@ dqres_follow_precheck(struct thread *td, struct dqres_binding *b)
 	}
 	counter_u64_add(dqres_followc_refused_attach, 1);
 	return (error);
+}
+
+/*
+ * The binding p follows, pending its exec's commit, unheld (Part X's seam
+ * with FK1), for p's own thread.  In exec (P_INEXEC) it is stable:
+ * responsibility_set(2) and ATTACH refuse a process in exec, so p_dqfollow
+ * neither appears nor moves; a jail entry refuses a follow-pending process
+ * (DQRES_JE_FOLLOW); and p_dqfollow's own reference keeps the binding until
+ * the commit or exit releases it.  Admission (dq_xd_admit_wants) reads it
+ * before P_INEXEC, as a hint (a set may still land before the exec
+ * starts): the binding is valid there too, since only p's commit, its
+ * fork settle and its exit clear a follow, and exit single-threads p
+ * first.
+ */
+struct dqres_binding *
+dqres_follow_binding(struct proc *p)
+{
+
+	KASSERT(p == curproc, ("dqres_follow_binding: process %d is not "
+	    "curproc", p->p_pid));
+	return (atomic_load_ptr(&p->p_dqfollow));
+}
+
+/*
+ * 6.4 (Q11b), X-D5: an exec on a dead binding.  An attached process whose
+ * supervisor is gone gets EIO, as its path exec's lookup does; a launched
+ * process (pending its follow commit) EACCES, as its commit would, counted
+ * as the commit counts it (refused_dead: one state, one counter); both
+ * whatever DQ_QF_EXECDECIDE says.  The caller is in its exec, so its
+ * record and its follow do not change.
+ */
+int
+dqres_exec_dead(struct thread *td)
+{
+	struct dqres_binding *b;
+	struct dqres *dr;
+
+	if (dqres_ops == NULL)
+		return (0);
+	dr = atomic_load_ptr(&td->td_proc->p_pd->pd_dqres);
+	if (dr != NULL)
+		return (dr->dr_binding != NULL &&
+		    dqres_ops->dro_binding_dead(dr->dr_binding) ? EIO : 0);
+	b = dqres_follow_binding(td->td_proc);
+	if (b == NULL || !dqres_ops->dro_binding_dead(b))
+		return (0);
+	counter_u64_add(dqres_followc_refused_dead, 1);
+	return (EACCES);
 }
 
 /*
