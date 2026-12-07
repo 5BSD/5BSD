@@ -556,10 +556,28 @@ bazel_package_import_body()
     atf_check -s exit:0 -o empty -e match:'Ran 12 tests' \
         /usr/local/bin/python3.12 "$(atf_get_srcdir)/bazel_package_import_test.py"
 }
+# source_root_fixture: a minimal checkout in ./root holding the ledgers and
+# kernel configurations a plan reads, taken from the checkout this test
+# belongs to (three directories above it) and, installed, from /usr/src.
+source_root_fixture()
+{
+    tree=$(cd "$(atf_get_srcdir)/../../.." 2>/dev/null && pwd)
+    [ -f "$tree/sys/conf/mandatory-options" ] || tree=/usr/src
+    root=$(pwd)/root
+    mkdir -p "$root/sys/conf" "$root/sys/amd64/conf" "$root/release/scripts"
+    cp "$tree/sys/conf/test-options" "$tree/sys/conf/mandatory-options" "$root/sys/conf"
+    cp "$tree/sys/amd64/conf/GENERIC" "$root/sys/amd64/conf"
+    cp "$tree/release/scripts/check-test-kernel.sh" "$tree/release/scripts/check-mandatory-kernel.sh" "$root/release/scripts"
+    mkdir -p "$root/release/tools"
+    cp "$tree/release/tools/hardware-ports.amd64" "$root/release/tools"
+    mkdir "$root/.git"
+    touch "$root/Makefile.inc1"
+    chmod -R go-w "$root"
+}
 atf_test_case source_root
 source_root_head()
 {
-    atf_set descr '--source-root selects the checkout every step reads; the default and the refusals are pinned'
+    atf_set descr '--source-root selects the checkout every step reads; the default and the plans are pinned'
 }
 source_root_body()
 {
@@ -568,29 +586,124 @@ source_root_body()
     atf_check -s exit:0 -o save:default.plan -e empty "$tool" plan kernel
     atf_check -s exit:0 -o ignore grep -e '-C /usr/src ' default.plan
     atf_check -s exit:0 -o ignore grep 'source-provenance.py capture --source /usr/src ' default.plan
-    # A minimal checkout: the ledgers and kernel configurations the plan reads.
-    root=$(pwd)/root
-    mkdir -p "$root/sys/conf" "$root/sys/amd64/conf" "$root/release/scripts"
-    cp /usr/src/sys/conf/test-options /usr/src/sys/conf/mandatory-options "$root/sys/conf"
-    cp /usr/src/sys/amd64/conf/GENERIC "$root/sys/amd64/conf"
-    cp /usr/src/release/scripts/check-test-kernel.sh /usr/src/release/scripts/check-mandatory-kernel.sh "$root/release/scripts"
-    touch "$root/.git" "$root/Makefile.inc1"
-    chmod -R go-w "$root"
-    atf_check -s exit:0 -o save:alt.plan -e empty "$tool" plan kernel --source-root "$root"
+    source_root_fixture
+    for action in kernel world stage packages; do
+        atf_check -s exit:0 -o save:alt.plan -e empty "$tool" plan $action --source-root "$root"
+        atf_check -s exit:0 -o ignore grep "$root" alt.plan
+        # No step reads the default tree; /usr/obj/usr/src holds shared state only.
+        atf_check -s exit:1 -o empty -e empty grep -E '(^|[ =])/usr/src([ /]|$)' alt.plan
+    done
     atf_check -s exit:0 -o ignore grep -e "-C $root " alt.plan
     atf_check -s exit:0 -o ignore grep "source-provenance.py capture --source $root " alt.plan
     atf_check -s exit:0 -o ignore grep "$root/usr.sbin/bsd-build/source-provenance.py" alt.plan
-    # No step reads the default tree; /usr/obj/usr/src holds shared state only.
-    atf_check -s exit:1 -o empty -e empty grep -E '(^|[ =])/usr/src([ /]|$)' alt.plan
-    # Refusals.
-    atf_check -s not-exit:0 -o empty -e match:'must be an absolute path' "$tool" plan kernel --source-root relative/root
-    atf_check -s not-exit:0 -o empty -e match:'No such file' "$tool" plan kernel --source-root "$root/missing"
-    atf_check -s not-exit:0 -o empty -e match:'must not contain traversal' "$tool" plan kernel --source-root "$root/sys/../"
-    atf_check -s not-exit:0 -o empty -e match:'must not be under a home directory' env HOME="$(pwd)" "$tool" plan kernel --source-root "$root"
-    atf_check -s not-exit:0 -o empty -e match:'must be a git checkout' "$tool" plan kernel --source-root "$root/sys"
+}
+atf_test_case source_root_media
+source_root_media_head()
+{
+    atf_set descr '--source-root: a media plan reads only the chosen checkout'
+}
+source_root_media_body()
+{
+    setup
+    [ -w /usr/obj/usr/src/repo ] || atf_skip 'requires standard object repository fixture access'
+    source_root_fixture
+    repository=/usr/obj/usr/src/repo/bsd-build-test-media-$$
+    [ ! -e "$repository" ] || atf_fail 'fixture path exists'
+    printf '%s\n' "$repository" > created-repository
+    mkdir "$repository"
+    echo '{}' > "$repository/publication.json"
+    echo 'mock public key' > public
+    atf_check -s exit:0 -o save:media.plan -e empty "$tool" plan media --arch amd64 \
+        --repository "$repository" --pkg-public-key "$(pwd)/public" --public-key "$(pwd)/public" \
+        --media-format iso --source-root "$root"
+    atf_check -s exit:0 -o ignore grep "make -C $root/release " media.plan
+    atf_check -s exit:1 -o empty -e empty grep -E '(^|[ =])/usr/src([ /]|$)' media.plan
+}
+source_root_media_cleanup()
+{
+    if [ -f created-repository ]; then
+        path=$(cat created-repository)
+        case "$path" in /usr/obj/usr/src/repo/bsd-build-test-media-*) rm -rf "$path";; esac
+    fi
+}
+atf_test_case source_root_refusals
+source_root_refusals_head()
+{
+    atf_set descr '--source-root refusals: shape, characters, home directories, ownership and permissions, .git, Makefile.inc1, unsupported actions'
+}
+source_root_refusals_body()
+{
+    setup
+    source_root_fixture
+    refuse()
+    {
+        pattern=$1; shift
+        atf_check -s not-exit:0 -o empty -e match:"$pattern" "$@"
+    }
+    refuse 'must be an absolute path' "$tool" plan kernel --source-root relative/root
+    refuse 'No such file' "$tool" plan kernel --source-root "$root/missing"
+    refuse 'must not contain traversal' "$tool" plan kernel --source-root "$root/sys/../"
+    refuse 'must be a directory' "$tool" plan kernel --source-root "$root/Makefile.inc1"
+    refuse 'must be a git checkout' "$tool" plan kernel --source-root "$root/sys"
+    # Characters that reach make and BUILDENV_SHELL strings are refused.
+    for bad in 'a b' 'a$(id)' 'a;id' 'a`id`' "a'b" 'a"b' 'a*b'; do
+        mkdir "$root/sys/$bad"
+        refuse 'may contain only letters' "$tool" plan kernel --source-root "$root/sys/$bad"
+    done
+    # Home directories: HOME as given, with a trailing slash, through a
+    # symlink, and a root reached through a symlink into HOME.
+    refuse 'must not be under a home directory' env HOME="$(pwd)" "$tool" plan kernel --source-root "$root"
+    refuse 'must not be under a home directory' env HOME="$(pwd)/" "$tool" plan kernel --source-root "$root"
+    ln -s "$(pwd)" homelink
+    refuse 'must not be under a home directory' env HOME="$(pwd)/homelink" "$tool" plan kernel --source-root "$root"
+    ln -s "$root" rootlink
+    refuse 'must not be under a home directory' env HOME="$root" "$tool" plan kernel --source-root "$(pwd)/rootlink"
+    # Permissions, .git and Makefile.inc1.
     chmod g+w "$root"
-    atf_check -s not-exit:0 -o empty -e match:'not be writable by group or others' "$tool" plan kernel --source-root "$root"
+    refuse 'must not be writable by group or others' "$tool" plan kernel --source-root "$root"
     chmod g-w "$root"
+    chmod o+w "$root/Makefile.inc1"
+    refuse 'Makefile.inc1 must not be writable' "$tool" plan kernel --source-root "$root"
+    chmod o-w "$root/Makefile.inc1"
+    chmod g+w "$root/.git"
+    refuse '\.git must not be writable' "$tool" plan kernel --source-root "$root"
+    chmod g-w "$root/.git"
+    mv "$root/.git" "$root/.git.real"
+    ln -s .git.real "$root/.git"
+    refuse 'must be a git checkout' "$tool" plan kernel --source-root "$root"
+    rm "$root/.git"
+    touch "$root/.git"
+    atf_check -s exit:0 -o ignore -e empty "$tool" plan kernel --source-root "$root"
+    rm "$root/.git"
+    mv "$root/.git.real" "$root/.git"
+    mv "$root/Makefile.inc1" "$root/Makefile.real"
+    ln -s Makefile.real "$root/Makefile.inc1"
+    refuse 'regular Makefile.inc1' "$tool" plan kernel --source-root "$root"
+    rm "$root/Makefile.inc1"
+    mv "$root/Makefile.real" "$root/Makefile.inc1"
+    # The helpers behind these actions read /usr/src themselves.
+    for action in loader-build bsdinstall secureboot-test bazel-test; do
+        refuse 'not supported by loader-build, bsdinstall, secureboot-test or bazel-test' \
+            "$tool" plan $action --source-root "$root"
+    done
+}
+atf_test_case source_root_foreign_owner
+source_root_foreign_owner_head()
+{
+    atf_set descr '--source-root refuses a root, an ancestor, .git or Makefile.inc1 owned by another user'
+    atf_set require.user root
+}
+source_root_foreign_owner_body()
+{
+    setup
+    source_root_fixture
+    chown -R nobody "$root"
+    atf_check -s not-exit:0 -o empty -e match:'must be owned by root or the invoking user' \
+        "$tool" plan kernel --source-root "$root"
+    chown -R root "$root"
+    chown nobody "$root/Makefile.inc1"
+    atf_check -s not-exit:0 -o empty -e match:'must be owned by root or the invoking user' \
+        "$tool" plan kernel --source-root "$root"
 }
 atf_test_case dtrace_bootstrap_plan
 dtrace_bootstrap_plan_body()
@@ -2238,5 +2351,8 @@ atf_init_test_cases()
     atf_add_test_case bazel_package_import
     atf_add_test_case bazel_package_workflow
     atf_add_test_case source_root
+    atf_add_test_case source_root_media
+    atf_add_test_case source_root_refusals
+    atf_add_test_case source_root_foreign_owner
     atf_add_test_case dtrace_bootstrap_plan
 }

@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <signal.h>
 #include <sha256.h>
 #include <sha512.h>
@@ -172,32 +173,97 @@ future(const char *p)
 static void
 canonical(const char *n) { char *p=future(get(n));set(n,p,false);free(p); }
 /*
- * --source-root names the checkout every step reads.  The default is left as
- * it was.  An explicit root must be an absolute path to an existing git
- * checkout, outside home directories (the installation and publication
- * policy keeps builds under /usr/obj), owned by root or the caller and not
- * writable by group or others.  It is canonicalised so the receipt, make -C
- * and the object directory (MAKEOBJDIRPREFIX/<realpath>) all name one tree.
+ * --source-root names the checkout the build reads.  The default is the
+ * historic /usr/src and is not checked (plans run where it has no .git); an
+ * explicit root, /usr/src included, gets every check below.  It must be an
+ * absolute path of [A-Za-z0-9_./+-] only (the path reaches make and
+ * BUILDENV_SHELL strings), canonical, and outside every home directory:
+ * /home, /usr/home, HOME and the passwd home of the effective and real
+ * user and of SUDO_USER, each also by realpath.  The root and every ancestor
+ * must be a directory owned by root or the caller and not writable by group
+ * or others (a root-owned sticky ancestor such as /tmp is the one exception);
+ * .git must be a directory or a gitfile, never a symlink, and Makefile.inc1
+ * a regular file nobody else can write.  The checks run again, on the same
+ * device and inode, before the first step of a real run.
+ * The helpers behind loader-build, bsdinstall, secureboot-test and bazel-test
+ * name /usr/src themselves, so those actions refuse an explicit root.
  */
+static dev_t source_root_dev;
+static ino_t source_root_ino;
+static bool
+home_refused(const char *physical)
+{
+ const char *fixed[]={"/home","/usr/home"};
+ const char *candidates[4]={getenv("HOME"),NULL,NULL,NULL};
+ struct passwd *pw;char resolved[PATH_MAX];
+ if((pw=getpwuid(geteuid())))candidates[1]=strdup(pw->pw_dir);
+ if((pw=getpwuid(getuid())))candidates[2]=strdup(pw->pw_dir);
+ if(getenv("SUDO_USER") && (pw=getpwnam(getenv("SUDO_USER"))))candidates[3]=strdup(pw->pw_dir);
+ for(size_t i=0;i<nitems(fixed);i++){
+  if(under(physical,fixed[i]))return true;
+  if(realpath(fixed[i],resolved) && strcmp(resolved,"/") && under(physical,resolved))return true;
+ }
+ for(size_t i=0;i<nitems(candidates);i++){
+  const char *c=candidates[i];
+  if(!c || *c!='/' || !strcmp(c,"/"))continue;
+  if(under(physical,c))return true;
+  if(realpath(c,resolved) && strcmp(resolved,"/") && under(physical,resolved))return true;
+ }
+ return false;
+}
+static void
+trusted_owner(const struct stat *st,const char *path)
+{
+ if(st->st_uid!=0 && st->st_uid!=geteuid())errx(1,"--source-root: %s must be owned by root or the invoking user",path);
+}
+static void
+source_root_check(const char *physical,bool recheck)
+{
+ char path[PATH_MAX];struct stat st;size_t n=strlen(physical);
+ for(size_t i=0;i<=n;i++){
+  if(physical[i]!='/' && physical[i]!='\0')continue;
+  size_t len=i?i:1;
+  if(i==0 && n==0)break;
+  memcpy(path,physical,len);path[len]='\0';
+  if(lstat(path,&st)<0)errx(1,"--source-root: %s: %s",path,strerror(errno));
+  if(!S_ISDIR(st.st_mode))errx(1,"--source-root: %s must be a directory",path);
+  trusted_owner(&st,path);
+  if(st.st_mode&022){
+   bool top=(i==n);
+   if(top || !((st.st_mode&S_ISVTX) && st.st_uid==0))errx(1,"--source-root: %s must not be writable by group or others",path);
+  }
+  if(i==n){
+   if(recheck && (st.st_dev!=source_root_dev || st.st_ino!=source_root_ino))fail("--source-root changed after validation");
+   source_root_dev=st.st_dev;source_root_ino=st.st_ino;
+  }
+ }
+ char *git=format("%s/.git",physical),*marker=format("%s/Makefile.inc1",physical);
+ if(lstat(git,&st)<0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)))fail("--source-root must be a git checkout (.git must be a directory or a gitfile, not a symlink)");
+ trusted_owner(&st,git);
+ if(S_ISDIR(st.st_mode) && (st.st_mode&022))fail("--source-root: .git must not be writable by group or others");
+ int fd=open(marker,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+ if(fd<0 || fstat(fd,&st)<0 || !S_ISREG(st.st_mode))fail("--source-root must contain a regular Makefile.inc1 (a symlink is refused)");
+ close(fd);trusted_owner(&st,marker);
+ if(st.st_mode&022)fail("--source-root: Makefile.inc1 must not be writable by group or others");
+ free(git);free(marker);
+}
 static void
 source_root_init(void)
 {
- const char *requested=get("source-root");char physical[PATH_MAX];struct stat st;
+ const char *requested=get("source-root");char physical[PATH_MAX];
  if(!selected("source-root")){source_root=requested;return;}
  if(*requested!='/')fail("--source-root must be an absolute path");
+ if(strspn(requested,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./+-")!=strlen(requested))
+  fail("--source-root may contain only letters, digits and _ . / + -");
  if(strstr(requested,"/../") || strstr(requested,"/./") || (strlen(requested)>=3 && !strcmp(requested+strlen(requested)-3,"/..")))
   fail("--source-root must not contain traversal");
+ if(oneof(request.action,"loader-build|bsdinstall|secureboot-test|bazel-test"))
+  fail("--source-root is not supported by loader-build, bsdinstall, secureboot-test or bazel-test (their helpers read /usr/src)");
  if(!realpath(requested,physical))errx(1,"--source-root %s: %s",requested,strerror(errno));
- const char *home=getenv("HOME");
- if(under(physical,"/home") || (home && *home=='/' && strcmp(home,"/") && under(physical,home)))
-  fail("--source-root must not be under a home directory");
- if(stat(physical,&st)<0 || !S_ISDIR(st.st_mode))fail("--source-root must be a directory");
- if(st.st_uid!=0 && st.st_uid!=geteuid())fail("--source-root must be owned by root or the invoking user");
- if(st.st_mode&022)fail("--source-root must not be writable by group or others");
- char *git=format("%s/.git",physical),*marker=format("%s/Makefile.inc1",physical);struct stat gs;
- if(lstat(git,&gs)<0)fail("--source-root must be a git checkout (no .git)");
- regular(marker,false);
- free(git);free(marker);
+ if(strspn(physical,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./+-")!=strlen(physical))
+  fail("--source-root may contain only letters, digits and _ . / + -");
+ if(home_refused(physical))fail("--source-root must not be under a home directory");
+ source_root_check(physical,false);
  set("source-root",physical,false);source_root=get("source-root");
 }
 static void
@@ -1448,6 +1514,7 @@ main(int argc,char **argv)
   if(lock<0 || flock(lock,LOCK_EX|LOCK_NB)<0)err(1,"build lock");
   mkdirs(RUNS);if(mkdir(request.run,0700)<0)err(1,"run directory");
   signal(SIGINT,signal_handler);signal(SIGTERM,signal_handler);signal(SIGHUP,signal_handler);signal(SIGPIPE,SIG_IGN);
+  if(selected("source-root"))source_root_check(source_root,true);
  }
  show_request();
  for(size_t i=0;i<request.count;i++){

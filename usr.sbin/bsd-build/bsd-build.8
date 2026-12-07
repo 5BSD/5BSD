@@ -1702,22 +1702,44 @@ Base and hardware build staging remain under /usr/obj.
 Custom ports checkout for packages.
 Defaults to PORTSDIR or /usr/obj/5BSD-ports.
 .It Fl -source-root Ar directory
-Source checkout every step reads: world, kernel and package builds,
-the kernel option ledgers and configurations, the capimage helpers, the
-hardware profile default, and the source provenance receipt.
-Defaults to /usr/src, which is used without further checks.
-An explicit directory must be an absolute path to an existing git checkout
-(with a Pa .git entry and Pa Makefile.inc1) outside /home and the invoking
-user's home directory, owned by root or the invoking user and not writable by
-group or others.
-It is resolved to its physical path before use, and the receipt records that
-path with the checkout's HEAD and whether the worktree is dirty.
+Source checkout the build reads: world, kernel, stage, package and media
+builds, the kernel option ledgers and configurations, the capimage helpers
+those actions run, the hardware profile default, and the source provenance
+receipt.
+Defaults to /usr/src, which is used as it is without these checks.
+An explicit directory, /usr/src included, must be an absolute path made only of
+letters, digits and the characters
+.Ql _ . / + - ,
+because the path reaches make and
+.Ev BUILDENV_SHELL
+strings.
+It must name an existing git checkout: Pa .git is a directory or a gitfile,
+never a symbolic link, and Pa Makefile.inc1 is a regular file.
+It must lie outside /home, /usr/home, the home directories of the effective
+and real user and of
+.Ev SUDO_USER ,
+and
+.Ev HOME ,
+each also by its resolved path.
+The directory, every ancestor, Pa .git and Pa Makefile.inc1 must be owned by
+root or the invoking user and not writable by group or others; a root-owned
+sticky directory such as /tmp may be an ancestor.
+The path is resolved to its physical form, the checks run again on the same
+device and inode before the first step of a real build, and the receipt
+records the physical path with the checkout's HEAD and whether the worktree is
+dirty.
+The loader-build, bsdinstall, secureboot-test and bazel-test actions refuse
+this option: their helper scripts name /usr/src themselves.
 Objects are built under the usual object root with the physical source path
 appended, so a worktree under /usr/obj does not share an object directory with
 /usr/src.
 Build runs, stages, the build lock and the publication repository stay under
-/usr/obj/usr/src whatever the source root, so one build runs at a time and
-packages publish to the same repository.
+/usr/obj/usr/src whatever the source root.
+A real build holds the lock for its whole run, so builds from different
+source roots run one at a time; a plan takes no lock.
+Any branch or dirty worktree may publish to the shared repository; the receipt
+records which source built the packages, and no policy limits what may
+publish.
 .El
 .Sh DEPLOYMENT
 Deploy verifies the signed repository and fetches authenticated packages
