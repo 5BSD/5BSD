@@ -22,9 +22,9 @@
     `--no-undefined-version`, NEEDED libprivatelmdb, libmd and libthr);
   - `installation.bzl`: `/usr/include/mapstate.h`,
     `/usr/lib/libmapstate.{a,so.1}`, the `.so` link, the split debug file,
-    `mapstate.3.gz` and its 41 hard links (38 in L1a; L1b adds
-    `mapstate_open_stored`, `mapstate_table_count`,
-    `mapstate_table_info`), tagged as Make tags them
+    `mapstate.3.gz` and its 42 hard links (38 in L1a; L1b adds
+    `mapstate_open_stored`, `mapstate_stored_verdict`,
+    `mapstate_table_count`, `mapstate_table_info`), tagged as Make tags them
     (`mapstate`, plus `dev` or `dbg`; the manual in `mapstate-dev`, or
     `mapstate-man` with split manuals);
   - `installation_archives`, keeping the mapstate and mapstate-tests claims
@@ -106,7 +106,7 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   `:mapstate_shared` declares the same SONAME, dynamic dependencies and
   version script, but cannot be built (below).
 
-## L1b: mapstatectl (lib/mapstate-l1b, 226f06da3f3)
+## L1b: mapstatectl (lib/mapstate-l1b, 226f06da3f3; review 1 at d990aa67265)
 
 - **Graph.** `usr.sbin/mapstatectl/BUILD.bazel`: `:objects` compiles
   `mapstatectl.c` as Make compiles a PIE program (WARNS 6 with `-fPIE`,
@@ -140,11 +140,22 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   order.  Make's `libmapstate.so.1` exports the 40 `mapstate_*` functions
   under `MAPSTATE_1.0`; its NEEDED vector is unchanged.  Make's
   `mapstatectl` NEEDs libmapstate.so.1 and libc.so.7.
+- **After review 1** (d990aa67265: `mapstate_stored_verdict`, identifier
+  table names; no source file, flag or rule changed):
+  `native-l1b-r3/receipt.json` passed at d990aa67265; `parity-r2/` has
+  Make's symbols from the pkgbase build of that commit and Bazel's from
+  `native-l1b-r3`.  Make's `libmapstate.a`, Bazel's `:static_archive` and
+  PIC objects define the same 83 globals (plus
+  `mapstate_stored_verdict`), the same nine members in the same order;
+  Make's `libmapstate.so.1` exports 41 `mapstate_*` functions under
+  `MAPSTATE_1.0` with the same NEEDED vector.  The compile flags of
+  `parity-r1` stand (the BUILD files and their copts are unchanged).
 - **Blocked as in L1a** (the libc graph): the links of `:mapstatectl` and
   `mapstatectl_test`, their ELF contracts, install-record parity and
   Bazel-built packages.  The Make packages are qualified by the guest
-  pkgbase proof (`/usr/obj/5BSD-l1b-vm/PKG2-ON`,
-  `pkg-evidence-guest-2.txt`, `pkg-evidence-make-packages.txt`).
+  pkgbase proof (`/usr/obj/5BSD-l1b-vm/PKG2-ON`, `pkg-evidence-guest-2.txt`
+  and `pkg-evidence-make-packages-B.txt` at 604bf905088; `PKG3-ON` and
+  `pkg-evidence-make-packages.txt` at d990aa67265).
 
 ## Open
 
