@@ -84,8 +84,8 @@ global transaction list under the ioctl lock, before NET/PF locking. Active
 anchor ownership checks scan that anchor's rules under NET/PF locking. Neither
 scan is constant-time; this batch makes no throughput claim.
 
-Prepared tests (not yet run against a kernel)
---------------------------------------------
+Tests (run against a kernel, run8 and run9)
+-----------------------------------------------
 The ATF test creates only its own VNET jails. It maintains selected UDP,
 direct-backend UDP, foreign-Service UDP, and a persistent same-port TCP
 connection. Exact control state IDs survive the selected-state deletion.
@@ -99,7 +99,7 @@ identical exported identity/tuple: the conditional dry-run must reject the
 replacement. The legacy ID-kill invocation in that test is explicitly a
 legacy ABI regression check, never production fallback.
 
-Prepared additional cases create real PF_OUT states and verify their captured
+Further cases create real PF_OUT states and verify their captured
 direction, then run the positive comparison/deletion matrix. Ambiguity cases
 install two retained RDR matches, or one retained match plus a quick pass-rule
 RDR. Source-port-scoped active rule states_cur counters must each equal one
