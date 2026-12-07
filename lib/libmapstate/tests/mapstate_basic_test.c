@@ -56,6 +56,14 @@ ATF_TC_BODY(schema_refusals, tc)
 	RESET(); s.ms_feat_compat = 1; s.ms_feat_incompat = 1;
 	REFUSE("one bit in two classes");
 	RESET(); t[1].mt_name = "kv"; REFUSE("a table twice");
+	/* Table names are identifiers (L1b review 1 M-2). */
+	RESET(); t[1].mt_name = "a b"; REFUSE("a space in a table name");
+	RESET(); t[1].mt_name = "a\nb"; REFUSE("a newline in a table name");
+	RESET(); t[1].mt_name = "a/b"; REFUSE("a slash in a table name");
+	RESET(); t[1].mt_name = "caf\xc3\xa9"; REFUSE("non-ASCII table name");
+	RESET(); s.ms_name = "ok"; t[1].mt_name = "a_b.c-1";
+	MT_OK(mapstate_open(dfd, &s, MAPSTATE_O_CREATE, &ms));
+	MT_OK(mapstate_close(ms));
 	RESET(); t[0].mt_key_min = 0; REFUSE("empty keys");
 	RESET(); t[0].mt_key_min = 9; t[0].mt_key_max = 8; REFUSE("min > max");
 	RESET(); t[0].mt_max_entries = 0; REFUSE("no entries");
@@ -1271,6 +1279,214 @@ ATF_TC_BODY(rdonly_open, tc)
 	ATF_REQUIRE(memcmp(before, after, EPT_SIZE) == 0);
 }
 
+/*
+ * mapstate_open_stored(): the tables come from the store, in the order of
+ * their names, with their definitions; reads work; nothing is written; a
+ * write open is refused; a store held by an instance gives EWOULDBLOCK
+ * with MAPSTATE_O_NOWAIT.
+ */
+ATF_TC_WITHOUT_HEAD(open_stored_tables);
+ATF_TC_BODY(open_stored_tables, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate_table t;
+	struct mapstate_txn *tx;
+	struct mapstate *ms, *held;
+	uint8_t before[EPT_SIZE], after[EPT_SIZE];
+	const char *prev;
+	uint32_t i, tid;
+	pid_t pid;
+	int dfd, ready[2], release[2], status;
+	char c;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "v");
+	frozen_fill(ms, T_FROZEN, 10, "z");
+	MT_OK(mapstate_close(ms));
+	mt_epoch_read(before);
+	dfd = mt_dirfd();
+	ATF_REQUIRE_EQ(EINVAL, mapstate_open_stored(dfd, MT_NAME, 0, &ms));
+	ATF_REQUIRE_EQ(EINVAL, mapstate_open_stored(dfd, MT_NAME,
+	    MAPSTATE_O_RDONLY | MAPSTATE_O_CREATE, &ms));
+	MT_OK(mapstate_open_stored(dfd, MT_NAME, MAPSTATE_O_RDONLY, &ms));
+	ATF_REQUIRE_EQ(T_NTABLES, mapstate_table_count(ms));
+	prev = "";
+	for (i = 0; i < T_NTABLES; i++) {
+		MT_OK(mapstate_table_info(ms, i, &t));
+		ATF_REQUIRE_MSG(strcmp(prev, t.mt_name) < 0,
+		    "tables not in name order: %s after %s", t.mt_name, prev);
+		prev = t.mt_name;
+		MT_OK(mapstate_table(ms, t.mt_name, &tid));
+		ATF_REQUIRE_EQ(i, tid);
+		ATF_REQUIRE_EQ(MAPSTATE_TS_OK, mapstate_table_state(ms, i));
+	}
+	ATF_REQUIRE_EQ(EINVAL, mapstate_table_info(ms, T_NTABLES, &t));
+	MT_OK(mapstate_table(ms, "kv", &tid));
+	MT_OK(mapstate_table_info(ms, tid, &t));
+	ATF_REQUIRE(t.mt_kind == mt_tables[T_KV].mt_kind &&
+	    t.mt_key_max == mt_tables[T_KV].mt_key_max &&
+	    t.mt_val_max == mt_tables[T_KV].mt_val_max &&
+	    t.mt_max_entries == mt_tables[T_KV].mt_max_entries);
+	mt_expect(ms, tid, "k", "v");
+	MT_OK(mapstate_table(ms, "frozen", &tid));
+	mt_expect(ms, tid, "key00003", "z-3");
+	ATF_REQUIRE_EQ(EROFS, mapstate_txn_begin(ms, &tx));
+	MT_OK(mapstate_close(ms));
+	mt_epoch_read(after);
+	ATF_REQUIRE(memcmp(before, after, EPT_SIZE) == 0);
+
+	/*
+	 * An instance in another process holds the store (in this process
+	 * the open would be EBUSY: the store is already open here).
+	 */
+	ATF_REQUIRE(pipe(ready) == 0 && pipe(release) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		MT_CHILD_OK(mapstate_open(dfd, &s, 0, &held));
+		if (write(ready[1], "r", 1) != 1 ||
+		    read(release[0], &c, 1) != 1)
+			_exit(2);
+		MT_CHILD_OK(mapstate_close(held));
+		_exit(0);
+	}
+	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
+	ATF_REQUIRE_EQ(EWOULDBLOCK, mapstate_open_stored(dfd, MT_NAME,
+	    MAPSTATE_O_RDONLY | MAPSTATE_O_NOWAIT, &ms));
+	ATF_REQUIRE(write(release[1], "g", 1) == 1);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "holder status %#x", status);
+	(void)close(dfd);
+}
+
+/*
+ * L1b review 1 H-1: mapstate_open_stored() takes none of the ladder's
+ * short cuts.  It verifies every store by pread, refuses one only when
+ * no snapshot passes, never writes the epoch or the data file, and
+ * reports what a consumer would decide.
+ */
+static void
+stored_crash_child(void *arg __unused)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	int dfd;
+
+	dfd = open(".", O_RDONLY | O_DIRECTORY);
+	MT_CHILD_OK(mapstate_open(dfd, &s, 0, &ms));
+	MT_CHILD_OK(mt_child_put(ms, "k", "after"));
+	/* No close: the service crashes. */
+}
+
+/* Open stored, read k, and require the store's files unchanged. */
+static void
+stored_open_unchanged(const char *want_verdict, const char *want_k)
+{
+	uint8_t eb[EPT_SIZE], ea[EPT_SIZE];
+	struct mapstate *ms;
+	uint8_t *db, *da;
+	size_t dbl, dal;
+	uint32_t tid;
+	int dfd;
+
+	mt_epoch_read(eb);
+	mt_file(MT_DATA, &db, &dbl);
+	dfd = mt_dirfd();
+	MT_OK(mapstate_open_stored(dfd, MT_NAME, MAPSTATE_O_RDONLY, &ms));
+	ATF_REQUIRE_MSG(strstr(mapstate_stored_verdict(ms), want_verdict) !=
+	    NULL, "verdict \"%s\", want \"%s\"", mapstate_stored_verdict(ms),
+	    want_verdict);
+	MT_OK(mapstate_table(ms, "kv", &tid));
+	mt_expect(ms, tid, "k", want_k);
+	MT_OK(mapstate_close(ms));
+	(void)close(dfd);
+	mt_epoch_read(ea);
+	ATF_REQUIRE_MSG(memcmp(eb, ea, EPT_SIZE) == 0,
+	    "the stored open wrote the epoch file");
+	mt_file(MT_DATA, &da, &dal);
+	ATF_REQUIRE_MSG(dbl == dal && memcmp(db, da, dbl) == 0,
+	    "the stored open wrote the data file");
+	free(db);
+	free(da);
+}
+
+ATF_TC_WITHOUT_HEAD(open_stored_unclean_verifies);
+ATF_TC_BODY(open_stored_unclean_verifies, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "before");
+	MT_OK(mapstate_close(ms));
+	mt_in_child(stored_crash_child, NULL);
+	stored_open_unchanged("not closed in order", "after");
+	/* Twice: the unclean count is the store's, not the tool's. */
+	stored_open_unchanged("not closed in order", "after");
+}
+
+ATF_TC_WITHOUT_HEAD(open_stored_unclean_other_boot_unordered);
+ATF_TC_BODY(open_stored_unclean_other_boot_unordered, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	uint8_t b[EPT_SIZE];
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "before");
+	MT_OK(mapstate_close(ms));
+	mt_in_child(stored_crash_child, NULL);
+	/* Another boot, recorded on UFS: no write order to rely on. */
+	mt_epoch_read(b);
+	b[EPT_BOOTID] ^= 0xff;
+	memset(b + EPT_FSTYPE, 0, EPT_UNCLEAN - EPT_FSTYPE);
+	memcpy(b + EPT_FSTYPE, "ufs", 3);
+	mt_epoch_write(b, true);
+	stored_open_unchanged("a DERIVED consumer would rebuild it", "after");
+}
+
+/*
+ * A store whose epoch says it was closed in order, with damage the open
+ * ladder of a consumer does not look for before it maps the store: the
+ * stored open verifies it anyway and refuses it, instead of serving it
+ * to reads through the mapping (a live table's leaf page).  The same for
+ * damage on ms.meta's own page, which the pread of its header finds.
+ */
+#define	LIVE_MARKER	"LIVE-VALUE-MARKER"
+
+static void
+stored_refuses_damage(const void *marker, size_t mlen)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	int dfd;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", LIVE_MARKER);
+	MT_OK(mapstate_close(ms));
+	mt_damage_pages(marker, mlen);
+	dfd = mt_dirfd();
+	ATF_REQUIRE_EQ_MSG(EINTEGRITY, mapstate_open_stored(dfd, MT_NAME,
+	    MAPSTATE_O_RDONLY, &ms), "%s", mapstate_errdetail());
+	ATF_REQUIRE(strstr(mapstate_errdetail(), "verify failed") != NULL);
+	(void)close(dfd);
+}
+
+ATF_TC_WITHOUT_HEAD(open_stored_clean_damaged_table);
+ATF_TC_BODY(open_stored_clean_damaged_table, tc)
+{
+
+	stored_refuses_damage(LIVE_MARKER, strlen(LIVE_MARKER));
+}
+
+ATF_TC_WITHOUT_HEAD(open_stored_clean_damaged_meta);
+ATF_TC_BODY(open_stored_clean_damaged_meta, tc)
+{
+
+	stored_refuses_damage("MAPSTAT", sizeof("MAPSTAT"));
+}
+
 ATF_TC_WITHOUT_HEAD(anon_store);
 ATF_TC_BODY(anon_store, tc)
 {
@@ -1583,6 +1799,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, prefixes);
 	ATF_TP_ADD_TC(tp, fork_child_is_dead);
 	ATF_TP_ADD_TC(tp, rdonly_open);
+	ATF_TP_ADD_TC(tp, open_stored_tables);
+	ATF_TP_ADD_TC(tp, open_stored_unclean_verifies);
+	ATF_TP_ADD_TC(tp, open_stored_unclean_other_boot_unordered);
+	ATF_TP_ADD_TC(tp, open_stored_clean_damaged_table);
+	ATF_TP_ADD_TC(tp, open_stored_clean_damaged_meta);
 	ATF_TP_ADD_TC(tp, anon_store);
 	ATF_TP_ADD_TC(tp, core_excludes_the_store);
 	ATF_TP_ADD_TC(tp, kernel_core_excludes_the_store);

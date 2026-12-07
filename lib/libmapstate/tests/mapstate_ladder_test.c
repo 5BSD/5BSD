@@ -46,6 +46,8 @@ static struct {
 	char	what[256];
 	int	verify_calls;
 	int	verify_ok;
+	int	fstat_fail_at;	/* fail this fstat of data.mdb by libmapstate */
+	int	fstat_calls;
 } shim;
 
 static ssize_t (*real_pwrite)(int, const void *, size_t, off_t);
@@ -58,6 +60,7 @@ static int (*real_mdb_txn_begin)(MDB_env *, MDB_txn *, unsigned int,
     MDB_txn **);
 static int (*real_mdb_env_verify_fd)(mdb_filehandle_t, unsigned int,
     unsigned int, MDB_verify_report *);
+static int (*real_fstat)(int, struct stat *);
 static int (*real_mdb_env_openat)(MDB_env *, int, unsigned int,
     mdb_mode_t);
 
@@ -148,6 +151,31 @@ mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off)
 		violation("mmap of data.mdb before mdb_env_openat");
 	REAL(mmap);
 	return (real_mmap(addr, len, prot, flags, fd, off));
+}
+
+/*
+ * fstat(2) of the guarded data.mdb by libmapstate itself (not by LMDB):
+ * the call numbered fstat_fail_at fails with EOVERFLOW, an error that is not
+ * damage (ms_damaged() takes EIO for damage).
+ */
+int
+fstat(int fd, struct stat *sb)
+{
+	Dl_info caller, lib;
+
+	REAL(fstat);
+	if (real_fstat(fd, sb) != 0)
+		return (-1);
+	if (!shim.armed || !shim.guard || shim.fstat_fail_at == 0 ||
+	    sb->st_dev != shim.dev || sb->st_ino != shim.ino ||
+	    dladdr(__builtin_return_address(0), &caller) == 0 ||
+	    dladdr((void *)(uintptr_t)mapstate_open, &lib) == 0 ||
+	    caller.dli_fbase != lib.dli_fbase)
+		return (0);
+	if (++shim.fstat_calls != shim.fstat_fail_at)
+		return (0);
+	errno = EOVERFLOW;
+	return (-1);
 }
 
 int
@@ -638,6 +666,81 @@ ATF_TC_BODY(frozen_digest_mismatch_absent, tc)
 	MT_OK(mapstate_close(ms));
 }
 
+/*
+ * L1a review 3 L-1: in step 8, a DERIVED table marked absent for a bad
+ * digest does not make a later, unrelated error a refusal.  Table fa's
+ * image is damaged; reading fb's image then fails with EOVERFLOW (the length
+ * check's fstat(2), the second libmapstate makes of data.mdb).  The
+ * failure counts as a start: the epoch file is not put back.
+ */
+static const struct mapstate_table two_frozen[] = {
+	{ "fa", MAPSTATE_FROZEN, 0, 1, 64, 0, 64, 1000, 1 << 16, 0 },
+	{ "fb", MAPSTATE_FROZEN, 0, 1, 64, 0, 64, 1000, 1 << 16, 0 },
+};
+
+static void
+two_frozen_fill(struct mapstate *ms)
+{
+	struct mapstate_frozen *fz;
+	struct mapstate_txn *tx;
+	char k[16], v[32];
+	uint32_t tid;
+	int i;
+
+	MT_OK(mapstate_txn_begin(ms, &tx));
+	for (tid = 0; tid < nitems(two_frozen); tid++) {
+		MT_OK(mapstate_frozen_begin(tx, tid, &fz));
+		for (i = 0; i < 100; i++) {
+			snprintf(k, sizeof(k), "k%d", i);
+			snprintf(v, sizeof(v), "%s-RECORD-%04d",
+			    tid == 0 ? "FA" : "FB", i);
+			MT_OK(mapstate_frozen_add(fz, k, strlen(k), v,
+			    strlen(v), 0));
+		}
+		MT_OK(mapstate_frozen_commit(fz));
+	}
+	MT_OK(mapstate_txn_commit(tx));
+}
+
+ATF_TC_WITHOUT_HEAD(frozen_absent_then_error_counts);
+ATF_TC_BODY(frozen_absent_then_error_counts, tc)
+{
+	uint8_t before[EPT_SIZE], after[EPT_SIZE];
+	struct mapstate *ms;
+	struct stat st;
+
+	ladder_schema = mt_schema(0);
+	ladder_schema.ms_ntables = nitems(two_frozen);
+	ladder_schema.ms_tables = two_frozen;
+	ms = mt_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
+	two_frozen_fill(ms);
+	MT_OK(mapstate_close(ms));
+	flip_marker("FA-RECORD-0042");
+	mt_epoch_read(before);
+
+	memset(&shim, 0, sizeof(shim));
+	ATF_REQUIRE(stat(MT_DATA, &st) == 0);
+	shim.guard = true;
+	shim.dev = st.st_dev;
+	shim.ino = st.st_ino;
+	shim.fstat_fail_at = 2;
+	shim.armed = true;
+	ms = mt_open(&ladder_schema, 0, EOVERFLOW);
+	shim.armed = false;
+	ATF_REQUIRE(ms == NULL);
+	ATF_REQUIRE_EQ_MSG(2, shim.fstat_calls,
+	    "libmapstate made %d fstat calls of data.mdb, want 2 (fa, fb)",
+	    shim.fstat_calls);
+
+	mt_epoch_read(after);
+	ATF_REQUIRE_MSG(le64dec(after + EPT_OPEN) ==
+	    le64dec(before + EPT_OPEN) + 1,
+	    "open_seq %ju after the failed open, %ju before: the failure was "
+	    "taken for a refusal and the epoch file put back",
+	    (uintmax_t)le64dec(after + EPT_OPEN),
+	    (uintmax_t)le64dec(before + EPT_OPEN));
+}
+
 ATF_TC_WITHOUT_HEAD(frozen_digest_mismatch_primary_fails);
 ATF_TC_BODY(frozen_digest_mismatch_primary_fails, tc)
 {
@@ -741,6 +844,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, prev_snapshot_after_damaged_latest);
 	ATF_TP_ADD_TC(tp, frozen_digest_mismatch_absent);
 	ATF_TP_ADD_TC(tp, frozen_digest_mismatch_primary_fails);
+	ATF_TP_ADD_TC(tp, frozen_absent_then_error_counts);
 	ATF_TP_ADD_TC(tp, second_instance_waits);
 	return (atf_no_error());
 }

@@ -247,6 +247,73 @@ mt_in_child(void (*fn)(void *), void *arg)
 	    "child status %#x", status);
 }
 
+/* One commit of k = v in the live table T_KV; the error, for a child. */
+static inline int
+mt_child_put(struct mapstate *ms, const char *k, const char *v)
+{
+	struct mapstate_txn *tx;
+	int rc;
+
+	if ((rc = mapstate_txn_begin(ms, &tx)) != 0)
+		return (rc);
+	if ((rc = mapstate_put(tx, T_KV, k, strlen(k), v, strlen(v))) != 0) {
+		mapstate_txn_abort(tx);
+		return (rc);
+	}
+	return (mapstate_txn_commit(tx));
+}
+
+/* A file's bytes. */
+static inline void
+mt_file(const char *path, uint8_t **bufp, size_t *lenp)
+{
+	struct stat st;
+	int fd;
+
+	fd = open(path, O_RDONLY);
+	ATF_REQUIRE_MSG(fd >= 0 && fstat(fd, &st) == 0, "%s: %s", path,
+	    strerror(errno));
+	*lenp = (size_t)st.st_size;
+	*bufp = malloc(*lenp + 1);
+	ATF_REQUIRE(*bufp != NULL);
+	ATF_REQUIRE(pread(fd, *bufp, *lenp, 0) == st.st_size);
+	(void)close(fd);
+}
+
+/*
+ * Damage, in data.mdb, the page header of every page that holds marker
+ * (mlen bytes): the page's lower bound (mdb.c MDB_page2: page number and
+ * txnid, 8 bytes each, then pad, flags, lower, upper, 2 bytes each) is
+ * set far past the page, as damage would.  LMDB pages are the system's
+ * page size.  An ms.meta header starts with "MAPSTAT" and its NUL.
+ */
+#define	MT_PAGE_LOWER	20
+static inline void
+mt_damage_pages(const void *marker, size_t mlen)
+{
+	uint8_t *b, bad[2];
+	size_t len, off, psize, page;
+	int fd, n;
+
+	psize = (size_t)getpagesize();
+	mt_file(MT_DATA, &b, &len);
+	fd = open(MT_DATA, O_WRONLY);
+	ATF_REQUIRE(fd >= 0);
+	le16enc(bad, UINT16_MAX);
+	n = 0;
+	for (off = 0; off + mlen <= len; off++) {
+		if (memcmp(b + off, marker, mlen) != 0)
+			continue;
+		page = off / psize * psize;
+		ATF_REQUIRE(pwrite(fd, bad, sizeof(bad),
+		    (off_t)(page + MT_PAGE_LOWER)) == sizeof(bad));
+		n++;
+	}
+	ATF_REQUIRE_MSG(n > 0, "the marker is not in %s", MT_DATA);
+	(void)close(fd);
+	free(b);
+}
+
 /* In a child: a check that fails exits non-zero. */
 #define	MT_CHILD_OK(expr) do {						\
 	int mt_rc_ = (expr);						\

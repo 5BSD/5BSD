@@ -8,14 +8,15 @@ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
 
 exports_files(["mapstate.ucl"])
 
-# The mapped-state storage (packages/mapstate/Makefile): libmapstate, and
-# libprivatelmdb with its licence.
-_MANIFESTS = ["//lib/liblmdb:install_manifest", "//lib/libmapstate:install_manifest"]
+# The mapped-state storage (packages/mapstate/Makefile): libmapstate,
+# libprivatelmdb with its licence, and mapstatectl.
+_MANIFESTS = ["//lib/liblmdb:install_manifest", "//lib/libmapstate:install_manifest",
+    "//usr.sbin/mapstatectl:install_manifest"]
 
 bsd_install_archive(
     name = "install_archive",
     manifests = _MANIFESTS,
-    directories = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/lib"]} | {
+    directories = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/lib", "/usr/lib/debug/usr/sbin"]} | {
         "/usr/share/licenses/lmdb": '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate"]}',
     },
     mtree_specs = {

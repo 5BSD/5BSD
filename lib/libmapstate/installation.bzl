@@ -6,7 +6,8 @@ load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_lin
 load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_debug_split", "bsd_strip_binary")
 
 MANUAL_LINKS = ["libmapstate"] + ["mapstate_" + f for f in [
-    "open", "open_anon", "close", "sync", "errdetail", "table", "table_state", "features",
+    "open", "open_anon", "open_stored", "stored_verdict", "close", "sync", "errdetail", "table",
+    "table_state", "table_count", "table_info", "features",
     "source_get", "source_set", "view_alloc", "view_begin", "view_end", "view_free",
     "view_generation", "get", "get_copy", "get_multi", "iter", "prefixes", "txn_begin", "put",
     "del", "clear", "txn_commit", "txn_abort", "frozen_begin", "frozen_add", "frozen_commit",

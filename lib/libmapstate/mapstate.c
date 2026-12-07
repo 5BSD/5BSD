@@ -31,6 +31,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -939,9 +940,33 @@ ms_fail(int error, const char *what, const struct mapstate *ms)
 	return (error);
 }
 
-int
-mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
-    struct mapstate **msp)
+static int	ms_adopt_stored(struct mapstate *, int);
+
+/* Append to a stored open's account of what a consumer would decide. */
+static void __printflike(2, 3)
+ms_verdict(struct mapstate *ms, const char *fmt, ...)
+{
+	va_list ap;
+	size_t len;
+
+	len = strlen(ms->verdict);
+	if (len > 0 && len + 2 < sizeof(ms->verdict)) {
+		(void)strlcat(ms->verdict, "; ", sizeof(ms->verdict));
+		len += 2;
+	}
+	va_start(ap, fmt);
+	(void)vsnprintf(ms->verdict + len, sizeof(ms->verdict) - len, fmt, ap);
+	va_end(ap);
+}
+
+/*
+ * The open of 6.4.  With stored, s names no tables: the ladder checks the
+ * store as a whole, then ms_adopt_stored() takes the tables from the
+ * store's own descriptors (mapstate_open_stored()).
+ */
+static int
+ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
+    bool stored, struct mapstate **msp)
 {
 	uint8_t eb[EP_SIZE], hb[HDR_SIZE], bootid[MS_BOOTID_LEN];
 	char ename[NAME_MAX + 1], nname[NAME_MAX + 1];
@@ -966,7 +991,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		return (error);
 	if ((oflags & ~(MAPSTATE_O_CREATE | MAPSTATE_O_RDONLY |
 	    MAPSTATE_O_WEAK_DURABILITY | MAPSTATE_O_ACTIVATE |
-	    MAPSTATE_O_SYNC_CHECKED)) != 0 ||
+	    MAPSTATE_O_SYNC_CHECKED | MAPSTATE_O_NOWAIT)) != 0 ||
 	    ((oflags & MAPSTATE_O_RDONLY) != 0 &&
 	    (oflags & (MAPSTATE_O_CREATE | MAPSTATE_O_ACTIVATE)) != 0)) {
 		ms_detail("bad open flags %#x", oflags);
@@ -1012,6 +1037,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		return (EINVAL);
 	}
 	ms->psize = ms_psize;
+	ms->stored = stored;
 	create = (oflags & MAPSTATE_O_CREATE) != 0;
 	registered = written = refused = false;
 	datafd = sfd = -1;
@@ -1048,8 +1074,12 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	 * releases it at that process's last close, and this sleeps until
 	 * then (an event, not a poll).
 	 */
-	if (flock(ms->epochfd, ms->rdonly ? LOCK_SH : LOCK_EX) != 0) {
+	if (flock(ms->epochfd, (ms->rdonly ? LOCK_SH : LOCK_EX) |
+	    ((oflags & MAPSTATE_O_NOWAIT) != 0 ? LOCK_NB : 0)) != 0) {
 		error = errno;
+		if (error == EWOULDBLOCK)
+			ms_detail("store %s is open in another process",
+			    ms->name);
 		goto fail;
 	}
 
@@ -1119,8 +1149,26 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		written = prior_ok;
 	}
 
-	/* Step 4: short cuts to a rebuild. */
-	if (!prior_clean &&
+	/*
+	 * Step 4: short cuts to a rebuild.  A stored open takes none: it
+	 * verifies every store by pread and only reports what a consumer's
+	 * open would decide (L1b review 1 H-1).
+	 */
+	if (ms->stored) {
+		if (!prior_ok)
+			ms_verdict(ms, "the epoch file is garbled: a "
+			    "consumer would rebuild a DERIVED store and refuse "
+			    "a PRIMARY one");
+		else if (prior_verifying)
+			ms_verdict(ms, "a verify did not finish: a consumer "
+			    "would rebuild a DERIVED store and refuse a "
+			    "PRIMARY one");
+		else if (!prior_clean)
+			ms_verdict(ms, "not closed in order (%u unclean "
+			    "starts before): a consumer would verify it, and "
+			    "rebuild a DERIVED one at its ms_unclean_max",
+			    prior.unclean_starts);
+	} else if (!prior_clean &&
 	    (ms->epoch.unclean_starts >= ms->schema.ms_unclean_max ||
 	    prior_verifying)) {
 		ms_detail("store %s: %s", ms->name, !prior_ok ?
@@ -1145,7 +1193,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	rc = ms_read_meta(datafd, meta, MS_KEY_HDR, hb, sizeof(hb), &vlen);
 	if (rc == 0 && ms_hdr_decode(hb, vlen, &ms->hdr) != 0)
 		rc = MDB_NOTFOUND;
-	if (rc == MDB_NOTFOUND) {
+	if (rc == MDB_NOTFOUND && !ms->stored) {
 		ms_detail("store %s: missing or garbled ms.meta", ms->name);
 		goto rebuild;
 	}
@@ -1153,7 +1201,7 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		ms_detail("store %s: another LMDB data format", ms->name);
 		goto incompat;
 	}
-	if (ms_damaged(rc))
+	if (ms_damaged(rc) || rc == MDB_NOTFOUND)
 		need = true;	/* damaged on the path: verify, maybe PREV */
 	else if (rc != 0) {
 		error = ms_errno(rc);
@@ -1162,7 +1210,19 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	clean = !need && prior_clean && ms->hdr.clean_seq == prior.clean_seq;
 
 	/* Step 6: choose the check. */
-	if (!clean && !same_boot && !ordered) {
+	if (ms->stored) {
+		if (clean)
+			ms_verdict(ms, "closed in order: a consumer would open "
+			    "it without a verify");
+		else if (!same_boot && !ordered)
+			ms_verdict(ms, "unclean after another boot, on a "
+			    "file system that does not order writes (%.*s "
+			    "then, %s now): a DERIVED consumer would rebuild "
+			    "it, a PRIMARY one verify it",
+			    (int)strnlen(prior.fstype, sizeof(prior.fstype)),
+			    prior.fstype, sfs.f_fstypename);
+		clean = false;		/* verify it all the same */
+	} else if (!clean && !same_boot && !ordered) {
 		/*
 		 * A system crash on a file system without write-order
 		 * guarantees: a stale page, or a stale freelist, cannot be
@@ -1194,6 +1254,11 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 			if (rc == 0) {
 				meta = MDB_VERIFY_META_PREV;
 				prev = true;
+				if (ms->stored)
+					ms_verdict(ms, "the latest "
+					    "snapshot failed its verify and "
+					    "the previous one passed: a "
+					    "consumer would open that one");
 				atomic_fetch_add_explicit(
 				    &ms->st.recovered_prev, 1,
 				    memory_order_relaxed);
@@ -1234,8 +1299,12 @@ mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	/* Step 8: frozen digests, always. */
 	nbad = 0;
 	if ((error = ms_check_digests(ms, datafd, meta, true, &nbad)) != 0) {
-		/* PRIMARY: a frozen image does not match its digest. */
-		refused = nbad != 0;
+		/*
+		 * PRIMARY: a frozen image does not match its digest.  Any
+		 * other error, even after a DERIVED table was marked absent,
+		 * counts as a start (L1a review 3 L-1).
+		 */
+		refused = primary && error == EINTEGRITY && nbad != 0;
 		goto fail;
 	}
 	if (ms->epoch.verify_in_progress != 0 && !ms->rdonly) {
@@ -1307,6 +1376,8 @@ serve:
 		goto fail;
 	}
 	ms->prevsnap = prev;
+	if (stored && (error = ms_adopt_stored(ms, dirfd)) != 0)
+		goto fail;
 	*msp = ms;
 	return (rebuilt ? MAPSTATE_REBUILD : 0);
 
@@ -1333,6 +1404,234 @@ fail:
 		    ms->name);
 	(void)ms_fail(error, "open", ms);
 	ms_abandon(ms, registered);
+	return (error);
+}
+
+int
+mapstate_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
+    struct mapstate **msp)
+{
+
+	return (ms_open(dirfd, s, oflags, false, msp));
+}
+
+/*
+ * Open a store read-only with the tables its own descriptors record, for
+ * a tool that has no consumer's schema (mapstatectl(8)).  The schema of
+ * the ladder names the store and no table; it declares every incompat
+ * feature bit known, so the ladder judges the store as a whole, and
+ * ms_adopt_stored() judges the tables afterwards.
+ */
+int
+mapstate_open_stored(int dirfd, const char *name, uint32_t oflags,
+    struct mapstate **msp)
+{
+	struct mapstate_schema s;
+
+	*msp = NULL;
+	if ((oflags & MAPSTATE_O_RDONLY) == 0 ||
+	    (oflags & ~(MAPSTATE_O_RDONLY | MAPSTATE_O_NOWAIT)) != 0) {
+		ms_detail("mapstate_open_stored: bad open flags %#x "
+		    "(MAPSTATE_O_RDONLY is required)", oflags);
+		return (EINVAL);
+	}
+	memset(&s, 0, sizeof(s));
+	s.ms_name = name;
+	s.ms_readers = 1;		/* the tool's one view */
+	s.ms_unclean_max = 1;		/* not counted: read-only */
+	s.ms_feat_incompat = UINT64_MAX;	/* every bit: judged later */
+	return (ms_open(dirfd, &s, oflags, true, msp));
+}
+
+/*
+ * mapstate_open_stored(), after the ladder: list the table descriptors of
+ * ms.meta ("t/<name>"), check them as a schema, check them against the
+ * store as an open does (13.8, 7.7, step 8), and serve again with DBIs for
+ * them.  The store cannot change meanwhile: the shared flock is held.
+ */
+static int
+ms_adopt_stored(struct mapstate *ms, int dirfd)
+{
+	struct mapstate_schema s;
+	struct mapstate_table *defs;
+	struct ms_tdesc *ds;
+	struct ms_table *t;
+	enum ms_verdict verdict;
+	MDB_cursor *c;
+	MDB_txn *txn;
+	MDB_val k, v;
+	MDB_cursor_op op;
+	uint64_t dormant;
+	unsigned int meta;
+	uint32_t i, n;
+	size_t plen;
+	int datafd, sfd, error, rc;
+
+	defs = NULL;
+	ds = NULL;
+	datafd = sfd = -1;
+	plen = sizeof(MS_KEY_TABLE) - 1;
+	if ((rc = mdb_txn_begin(ms->env, NULL, MDB_RDONLY, &txn)) != 0)
+		return (ms_errno(rc));
+	if ((rc = mdb_cursor_open(txn, ms->metadbi, &c)) != 0) {
+		mdb_txn_abort(txn);
+		return (ms_errno(rc));
+	}
+	/* Count, then fill: one transaction, so both passes agree. */
+	error = 0;
+	n = 0;
+	for (int pass = 0; pass < 2 && error == 0; pass++) {
+		if (pass == 1 && n > 0 &&
+		    ((defs = calloc(n, sizeof(*defs))) == NULL ||
+		    (ds = calloc(n, sizeof(*ds))) == NULL)) {
+			error = ENOMEM;
+			break;
+		}
+		i = 0;
+		k.mv_data = __DECONST(char *, MS_KEY_TABLE);
+		k.mv_size = plen;
+		op = MDB_SET_RANGE;
+		while ((rc = mdb_cursor_get(c, &k, &v, op)) == 0 &&
+		    k.mv_size >= plen && memcmp(k.mv_data, MS_KEY_TABLE,
+		    plen) == 0) {
+			op = MDB_NEXT;
+			/*
+			 * A descriptor key names its table: "t/" alone, or a
+			 * name with a NUL in it, is damage (L1b review 1 L-2,
+			 * L-3), not the end of the list or a shorter name.
+			 */
+			if (k.mv_size == plen ||
+			    memchr((const char *)k.mv_data + plen, '\0',
+			    k.mv_size - plen) != NULL) {
+				error = EINTEGRITY;
+				break;
+			}
+			if (pass == 0) {
+				if (n == UINT32_MAX) {
+					error = EINTEGRITY;
+					break;
+				}
+				n++;
+				continue;
+			}
+			if (i == n || k.mv_size - plen > NAME_MAX ||
+			    ms_tdesc_decode(v.mv_data, v.mv_size,
+			    &ds[i]) != 0) {
+				error = EINTEGRITY;
+				break;
+			}
+			defs[i].mt_name = strndup((const char *)k.mv_data +
+			    plen, k.mv_size - plen);
+			if (defs[i].mt_name == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			i++;
+		}
+		if (error == 0 && rc != 0 && rc != MDB_NOTFOUND)
+			error = ms_errno(rc);
+	}
+	mdb_cursor_close(c);
+	mdb_txn_abort(txn);
+	if (error != 0) {
+		if (error == EINTEGRITY)
+			ms_detail("store %s: a garbled table descriptor",
+			    ms->name);
+		goto out;
+	}
+
+	/*
+	 * The schema the descriptors state.  A table may need a feature the
+	 * store has not activated (a dormant table): that bit is declared
+	 * ro_compat, which a read-only open does not judge.
+	 */
+	dormant = 0;
+	for (i = 0; i < n; i++) {
+		defs[i].mt_kind = ds[i].kind;
+		defs[i].mt_flags = ds[i].flags;
+		defs[i].mt_key_min = ds[i].key_min;
+		defs[i].mt_key_max = ds[i].key_max;
+		defs[i].mt_val_min = ds[i].val_min;
+		defs[i].mt_val_max = ds[i].val_max;
+		defs[i].mt_max_entries = ds[i].max_entries;
+		defs[i].mt_frozen_max_bytes = ds[i].frozen_max;
+		defs[i].mt_feature = ds[i].feature;
+		dormant |= ds[i].feature;
+	}
+	s = ms->schema;
+	s.ms_ntables = n;
+	s.ms_tables = defs;
+	s.ms_feat_compat = ms->hdr.feat[MAPSTATE_F_COMPAT];
+	s.ms_feat_ro_compat = ms->hdr.feat[MAPSTATE_F_RO_COMPAT];
+	s.ms_feat_incompat = ms->hdr.feat[MAPSTATE_F_INCOMPAT];
+	dormant &= ~(s.ms_feat_compat | s.ms_feat_ro_compat |
+	    s.ms_feat_incompat);
+	s.ms_feat_ro_compat |= dormant;
+	if ((error = ms_schema_check(&s, ms_maxkey)) != 0) {
+		error = EINTEGRITY;
+		goto out;
+	}
+
+	/* Take the tables, then judge them as an open would. */
+	if (n > 0 && (ms->tables = calloc(n, sizeof(*ms->tables))) == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
+	for (i = 0; i < n; i++) {
+		t = &ms->tables[i];
+		t->def = defs[i];
+		t->name = __DECONST(char *, defs[i].mt_name);
+		defs[i].mt_name = NULL;		/* now owned by the table */
+		ms->ntables = i + 1;
+		atomic_init(&t->present_epoch, UINT64_MAX);
+		atomic_init(&t->state, MAPSTATE_TS_OK);
+		ms_table_framing(t);
+		ms_tdesc_from_def(&t->def, &t->d);
+	}
+	ms->schema.ms_ntables = n;
+	ms->schema.ms_feat_compat = s.ms_feat_compat;
+	ms->schema.ms_feat_ro_compat = s.ms_feat_ro_compat;
+	ms->schema.ms_feat_incompat = s.ms_feat_incompat;
+	ms->known[MAPSTATE_F_COMPAT] = s.ms_feat_compat;
+	ms->known[MAPSTATE_F_RO_COMPAT] = s.ms_feat_ro_compat;
+	ms->known[MAPSTATE_F_INCOMPAT] = s.ms_feat_incompat;
+	if ((sfd = openat(dirfd, ms->name, O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC)) < 0 ||
+	    (datafd = openat(sfd, MS_DATA, O_RDONLY | O_CLOEXEC)) < 0) {
+		error = errno;
+		goto out;
+	}
+	meta = ms->prevsnap ? MDB_VERIFY_META_PREV : MDB_VERIFY_META_LATEST;
+	if ((error = ms_check_store(ms, datafd, meta, &verdict)) != 0)
+		goto out;
+	if (verdict != MSV_SERVE) {
+		error = verdict == MSV_INCOMPAT ? EFTYPE : EINTEGRITY;
+		goto out;
+	}
+	/* A frozen image that does not match its digest reads as absent. */
+	if ((error = ms_check_digests(ms, datafd, meta, true, NULL)) != 0)
+		goto out;
+
+	/* Serve again: the environment needs a DBI for every table. */
+	mdb_env_close(ms->env);
+	ms->env = NULL;
+	if ((ms->mapsize = ms_map_size(ms, ms->psize)) == 0) {
+		ms_detail("store %s: the stored tables' map size overflows",
+		    ms->name);
+		error = EINTEGRITY;
+		goto out;
+	}
+	if ((rc = ms_serve(ms, sfd, ms->prevsnap)) != 0)
+		error = ms_errno(rc);
+out:
+	if (datafd >= 0)
+		(void)close(datafd);
+	if (sfd >= 0)
+		(void)close(sfd);
+	for (i = 0; defs != NULL && i < n; i++)
+		free(__DECONST(char *, defs[i].mt_name));
+	free(defs);
+	free(ds);
 	return (error);
 }
 
@@ -1467,6 +1766,36 @@ mapstate_table(struct mapstate *ms, const char *name, uint32_t *tidp)
 			return (0);
 		}
 	return (ENOENT);
+}
+
+/* For mapstate_open_stored(): what a consumer's open would decide. */
+const char *
+mapstate_stored_verdict(struct mapstate *ms)
+{
+
+	return (ms_dead(ms) != 0 ? "" : ms->verdict);
+}
+
+uint32_t
+mapstate_table_count(struct mapstate *ms)
+{
+
+	return (ms_dead(ms) != 0 ? 0 : ms->ntables);
+}
+
+/* A table's definition; mt_name points into the store until close. */
+int
+mapstate_table_info(struct mapstate *ms, uint32_t tid,
+    struct mapstate_table *tp)
+{
+	int error;
+
+	if ((error = ms_dead(ms)) != 0)
+		return (error);
+	if (tid >= ms->ntables)
+		return (EINVAL);
+	*tp = ms->tables[tid].def;
+	return (0);
 }
 
 int
