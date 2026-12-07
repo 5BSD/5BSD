@@ -157,6 +157,60 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   and `pkg-evidence-make-packages-B.txt` at 604bf905088; `PKG3-ON` and
   `pkg-evidence-make-packages.txt` at d990aa67265).
 
+## L1c: crash injection, fuzzing, model, soak, golden stores (lib/mapstate-l1c, 314641b2363)
+
+- **Graph.** `lib/libmapstate/tests/tests.bzl` compiles each ATF program
+  as `<program>_compile` (its object, PIE as Make) and links it as
+  before; the crash and crash-state programs also compile
+  `mapstate_fi.c` (the in-process fault injector).  `:fi_objects` and
+  `:fi_shared` build `libmapstate_fi.so` (`libmapstate_fi/Makefile`:
+  `-DFI_PRELOAD`, WARNS 6 without the program-only `-fPIE`, PIC), installed
+  with the golden stores (`files/l1-{full,feat}.*`) and `mapstate_golden`
+  in `/usr/tests/lib/libmapstate` as part of `mapstate-tests`.
+  `test_header` carries `mapstate_fi.h`.  `tools/test/mapstate-fuzz` (the
+  libFuzzer harness) is Make-only and on demand: it is not part of world,
+  any package or the Bazel graph.
+- **Evidence** (under `/usr/obj/5BSD-l1c-vm/bazel`): a fresh SDK
+  (`sdk-r1`); `native-l1c-r1/receipt.json` passed at dd11c799495 and
+  `native-l1c-r2/receipt.json` at 314641b2363, 19 targets: the library,
+  `:cdb_objects`, `:static_archive`, the mapstatectl objects and those of
+  its tests, `:fi_objects` and the twelve `_compile` targets.
+  `aquery-l1c.sh`, `aquery-l1c.txt`, `parity-l1c.py` and `parity-l1c/`
+  reproduce the comparison.
+- **Compile flags** (`parity-l1c/compile-flags.json`, 52 Bazel compile
+  actions against `make -n` of lib/libmapstate, its tests,
+  tests/libmapstate_fi, usr.sbin/mapstatectl and its tests in `buildenv`
+  with an empty objdir, `parity-l1c/make-n.txt`):
+  - the library and cdb objects: as L1a (only Make's `-target` spelling;
+    Bazel adds `--target=`, `-fdebug-compilation-dir=.`, `-frandom-seed=`,
+    `-resource-dir=`);
+  - each program source (the eleven ATF programs of the query,
+    `mapstate_golden`, mapstatectl and its test, and `mapstate_fi.c` in
+    the crash programs): Make's one `.pieo` against Bazel's regular and
+    PIC objects, equal but for Make's `-fpie` (overridden by its later
+    `-fPIE`), Bazel's `-fPIC` on the unused PIC variant, and the spellings
+    above;
+  - the shim: Make's `.pico` and Bazel's `:fi_objects` PIC object are
+    equal but for the spellings above.  The parity run found Bazel adding
+    `-fPIE` to the shim; 314641b2363 removes it.  Bazel's regular
+    `:fi_objects` object has no Make counterpart (Make builds the shim
+    PIC only) and no consumer.
+  - Make-only rows: `cdb_test` and `mapstate_capsicum_test` (and the cdb
+    sources `cdb_test` compiles itself), qualified in L1a and not in this
+    query.
+- **Archive symbols**: the library source is unchanged since c53cb5352b1
+  (the stage of the H run and its pkgbase build).  Make's `libmapstate.a`
+  (`parity/make-archive-globals.txt`), Bazel's `:static_archive` and the
+  PIC objects (`parity-l1c/bazel-*-globals.txt`) define the same 83
+  globals, the same nine members in the same order.  Make's
+  `libmapstate.so.1` exports the 41 `mapstate_*` functions under
+  `MAPSTATE_1.0` (`parity/make-so-exports.txt`).
+- **Blocked as in L1a and L1b** (the libc graph): the links of the test
+  programs, `mapstate_golden` and `:fi_shared`, their ELF contracts,
+  install-record parity and Bazel-built packages.  The Make packages are
+  qualified by the guest pkgbase proof (`/usr/obj/5BSD-l1c-vm/PKGH-ON`,
+  `pkg-evidence-guest-H.txt`, `pkg-evidence-make-packages.txt`).
+
 ## Open
 
 - **Blocked by the libc graph:**
