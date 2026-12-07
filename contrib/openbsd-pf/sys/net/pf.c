@@ -1450,7 +1450,8 @@ pf_state_key_matches_packet(const struct pf_state_key_cmp *key,
 /*
  * Cost: a cache miss falls back to the normal state tree lookup, so the check
  * only adds a walk of the cached key's sk_states (one entry in the common
- * case), done under pf_inp_mtx.  The helper does not sleep or take a lock; pf_inp_mtx is the caller's.
+ * case), done under pf_inp_mtx.  The helper does not sleep or take a lock;
+ * pf_inp_mtx is the caller's.
  */
 static __inline int
 pf_inpcb_state_key_matches_packet(const struct pf_state_key_cmp *key,
