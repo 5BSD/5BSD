@@ -19,7 +19,7 @@
 .Cm stat
 .Ar path
 .Nm
-.Op Fl w
+.Op Fl pw
 .Cm dump
 .Ar path
 .Nm
@@ -84,6 +84,11 @@ every table.
 A dump refuses, and exits 1, if a table is absent (a stale compat table,
 or a frozen image that failed its digest) or a record fails its CRC:
 the dump would lose data.
+It also refuses a store whose latest snapshot fails its verify and that
+opens on the previous one, which lacks the last commit, unless
+.Fl p
+is given; then it dumps the previous snapshot and says so on the
+standard error.
 .It Cm load
 Make a new store at
 .Ar path
