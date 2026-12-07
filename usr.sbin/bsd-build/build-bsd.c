@@ -23,12 +23,11 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SOURCE "/usr/src"
+#define SOURCE_DEFAULT "/usr/src"
 #define OBJECT "/usr/obj"
 #define DTRACE_BOOTSTRAP "/usr/sbin/dtrace"
 #define REPOSITORY "/usr/obj/usr/src/repo"
 #define RUNS "/usr/obj/usr/src/build-runs"
-#define HELPERS SOURCE "/tools/build/capimage/"
 #define PYTHON "/usr/local/bin/python3.12"
 #define MAX_STEPS 40
 #define MAX_ARGS 80
@@ -72,6 +71,7 @@ static struct option options[] = {
  S("qemu","/usr/local/bin/qemu-system-x86_64"),
  S("qemu-data","/usr/local/share/qemu"), S("uefi-vars-tool","/usr/local/bin/virt-fw-vars"),
  S("bazel","/usr/local/bin/bazel"), S("bazel-inputs",""), S("bazel-modules",""),
+ S("source-root",SOURCE_DEFAULT),
  S("format","text"), S("build-backend","bsd-make"),
  B("incremental"), B("candidate-publication"), B("image-boot-archive"),
  B("relaxed-signatures"), B("allow-debug-publication"), B("production"), B("all-modules")
@@ -99,6 +99,10 @@ format(const char *fmt, ...)
 }
 static void
 fail(const char *message) { errx(1,"%s",message); }
+/* The source tree every step reads: --source-root, validated by source_root_init() before any plan is made. */
+static const char *source_root=SOURCE_DEFAULT;
+static char *srcpath(const char *relative) { return format("%s%s",source_root,relative); }
+static char *helper(const char *name) { return format("%s/tools/build/capimage/%s",source_root,name); }
 static struct option *
 lookup(const char *name)
 {
@@ -167,6 +171,35 @@ future(const char *p)
 }
 static void
 canonical(const char *n) { char *p=future(get(n));set(n,p,false);free(p); }
+/*
+ * --source-root names the checkout every step reads.  The default is left as
+ * it was.  An explicit root must be an absolute path to an existing git
+ * checkout, outside home directories (the installation and publication
+ * policy keeps builds under /usr/obj), owned by root or the caller and not
+ * writable by group or others.  It is canonicalised so the receipt, make -C
+ * and the object directory (MAKEOBJDIRPREFIX/<realpath>) all name one tree.
+ */
+static void
+source_root_init(void)
+{
+ const char *requested=get("source-root");char physical[PATH_MAX];struct stat st;
+ if(!selected("source-root")){source_root=requested;return;}
+ if(*requested!='/')fail("--source-root must be an absolute path");
+ if(strstr(requested,"/../") || strstr(requested,"/./") || (strlen(requested)>=3 && !strcmp(requested+strlen(requested)-3,"/..")))
+  fail("--source-root must not contain traversal");
+ if(!realpath(requested,physical))errx(1,"--source-root %s: %s",requested,strerror(errno));
+ const char *home=getenv("HOME");
+ if(under(physical,"/home") || (home && *home=='/' && strcmp(home,"/") && under(physical,home)))
+  fail("--source-root must not be under a home directory");
+ if(stat(physical,&st)<0 || !S_ISDIR(st.st_mode))fail("--source-root must be a directory");
+ if(st.st_uid!=0 && st.st_uid!=geteuid())fail("--source-root must be owned by root or the invoking user");
+ if(st.st_mode&022)fail("--source-root must not be writable by group or others");
+ char *git=format("%s/.git",physical),*marker=format("%s/Makefile.inc1",physical);struct stat gs;
+ if(lstat(git,&gs)<0)fail("--source-root must be a git checkout (no .git)");
+ regular(marker,false);
+ free(git);free(marker);
+ set("source-root",physical,false);source_root=get("source-root");
+}
 static void
 key_parent(const char *key)
 {
@@ -200,7 +233,7 @@ config(const char *path)
  * A test-kernel option (a row of the source tree's ledger,
  * sys/conf/test-options, for example options DQ_TEST_OPEN) makes a test
  * kernel, which is never packaged or placed on media.  The ledger is read
- * from SOURCE when the plan is made, never compiled in: an installed
+ * from the source root when the plan is made, never compiled in: an installed
  * build-bsd older than the tree it builds still sees every option the tree
  * defines.  It is read through the check script itself
  * (release/scripts/check-test-kernel.sh -L), so the two never disagree about
@@ -216,8 +249,8 @@ config(const char *path)
  * binaries: release/scripts/check-test-kernel.sh.  Neither says anything
  * about the boot chain of an installed system.
  */
-#define TEST_OPTION_LEDGER SOURCE "/sys/conf/test-options"
-#define KERNEL_TEST_CHECK SOURCE "/release/scripts/check-test-kernel.sh"
+#define TEST_OPTION_LEDGER srcpath("/sys/conf/test-options")
+#define KERNEL_TEST_CHECK srcpath("/release/scripts/check-test-kernel.sh")
 enum kernel_option { KO_UNSCANNED, KO_ABSENT, KO_NOTREAD, KO_PRESENT };
 static enum kernel_option kernel_option;
 static const char *kernel_option_name;	/* the first ledger option found */
@@ -237,8 +270,8 @@ static enum kernel_option kernel_option_file(const char *path,unsigned depth);
  * refuses every plan that builds or carries a kernel: there is no kernel
  * without these options.
  */
-#define MANDATORY_OPTION_LEDGER SOURCE "/sys/conf/mandatory-options"
-#define KERNEL_MANDATORY_CHECK SOURCE "/release/scripts/check-mandatory-kernel.sh"
+#define MANDATORY_OPTION_LEDGER srcpath("/sys/conf/mandatory-options")
+#define KERNEL_MANDATORY_CHECK srcpath("/release/scripts/check-mandatory-kernel.sh")
 static char **mandatory_option;
 static size_t mandatory_options;
 static const char *mandatory_removed;	/* the first one a nooptions names */
@@ -331,7 +364,7 @@ mandatory_option_ledger(void)
 static enum kernel_option
 kernel_option_include(const char *name,unsigned depth)
 {
- const char *dirs[]={get("kernel-dir"),format(SOURCE "/sys/%s/conf",request.target),SOURCE "/sys/conf"};
+ const char *dirs[]={get("kernel-dir"),format("%s/sys/%s/conf",source_root,request.target),srcpath("/sys/conf")};
  enum kernel_option result=KO_ABSENT,r;bool found=false;struct stat st;
  if(!*name)return KO_NOTREAD;
  if(*name=='/')return kernel_option_file(name,depth);
@@ -511,6 +544,7 @@ parse(int argc,char **argv)
  request.packages=action("packages");request.json=!strcmp(get("format"),"json");
  if(!oneof(get("format"),"text|json"))fail("--format must be text or json");
  if(request.json && !request.plan)fail("--format json requires plan");
+source_root_init();
 }
 /* category/port[@flavor], as release/scripts/native-hardware.py accepts it. */
 static bool
@@ -700,13 +734,13 @@ validate(void)
  if(*get("pkg-key")){regular(get("pkg-key"),true);canonical("pkg-key");key_parent(get("pkg-key"));}
  if(*get("publish-repository")!='/')fail("publication destination must be absolute");
  canonical("publish-repository");
- if(!strcmp(get("publish-repository"),"/") || under(get("publish-repository"),SOURCE) || under(get("publish-repository"),"/home") || !strcmp(get("publish-repository"),"/usr"))fail("publication destination must be separate from source and home directories");
+ if(!strcmp(get("publish-repository"),"/") || under(get("publish-repository"),source_root) || under(get("publish-repository"),"/home") || !strcmp(get("publish-repository"),"/usr"))fail("publication destination must be separate from source and home directories");
  const char *keys[]={"key","development-key","pkg-key"};
  for(size_t i=0;i<nitems(keys);i++)if(*get(keys[i]) && under(get(keys[i]),get("publish-repository")))fail("private keys must be outside the publication destination");
  if(!strcmp(get("signing"),"unsigned") && yes("relaxed-signatures"))fail("relaxed signatures require signing");
  if(request.packages){
   if(*get("output"))fail("packages uses maintained package staging directories");
-  if(!*get("hardware-profile"))set("hardware-profile",format(SOURCE "/release/tools/hardware-ports.%s",request.arch),false);
+  if(!*get("hardware-profile"))set("hardware-profile",format("%s/release/tools/hardware-ports.%s",source_root,request.arch),false);
   if(access(get("hardware-profile"),R_OK)<0)errx(1,"native hardware backend requires a readable hardware profile: %s",get("hardware-profile"));
   regular(get("hardware-profile"),false);canonical("hardware-profile");
   /* Without ports nothing is compiled for the target, so no ports checkout or native builder is needed. */
@@ -982,7 +1016,7 @@ assignment(struct step *s,const char *n,const char *v) { arg(s,format("%s=%s",n,
 static void
 kernel_configuration_directory(struct step *s)
 {
- assignment(s,"KERNCONFDIR",*get("kernel-dir")?get("kernel-dir"):format(SOURCE "/sys/%s/conf",request.target));
+ assignment(s,"KERNCONFDIR",*get("kernel-dir")?get("kernel-dir"):format("%s/sys/%s/conf",source_root,request.target));
 }
 static void
 make_configuration(struct step *s)
@@ -1007,7 +1041,7 @@ static struct step *
 bsd_make(const char *name,bool signing)
 {
  struct step *s=step(name);
- args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",SOURCE,"-j",format("%u",request.jobs),NULL);
+ args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",source_root,"-j",format("%u",request.jobs),NULL);
  assignment(s,"TARGET",request.target);assignment(s,"TARGET_ARCH",request.arch);
  /* Native buildworld needs a bootstrap DTrace before OBJTOP is rebuilt.
   * Cross builds retain Makefile.inc1's target-aware DTRACE_CROSS setting. */
@@ -1045,8 +1079,8 @@ plan(void)
  struct step *s;
  if(action("build") || action("world") || action("kernel") || action("stage") || action("packages")) {
   s=step("source-provenance");
-  args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/source-provenance.py","capture",
-      "--source",SOURCE,"--output",format("%s/source-provenance.json",request.run),NULL);
+  args(s,PYTHON,srcpath("/usr.sbin/bsd-build/source-provenance.py"),"capture",
+      "--source",source_root,"--output",format("%s/source-provenance.json",request.run),NULL);
   if(!request.cross)args(s,"--dtrace",DTRACE_BOOTSTRAP,NULL);
  }
  if(action("bazel-test")) {
@@ -1118,29 +1152,29 @@ plan(void)
   return;
  }
  if(action("loader-build")) {
-  s=step("loader-build");args(s,PYTHON,HELPERS "loader_build.py","--anchors",get("loader-anchors"),"--output",get("output"),"--jobs",format("%u",request.jobs),NULL);return;
+  s=step("loader-build");args(s,PYTHON,helper("loader_build.py"),"--anchors",get("loader-anchors"),"--output",get("output"),"--jobs",format("%u",request.jobs),NULL);return;
  }
  if(action("inventory")) {
   char *directory=strdup(get("output"));*strrchr(directory,'/')=0;
   s=step("inventory-parent");args(s,"mkdir","-p",directory,NULL);free(directory);
   s=step("inventory-directory");args(s,"mkdir","-m","0700","--",get("output"),NULL);
-  s=step("inventory");args(s,PYTHON,HELPERS "package_inventory.py","--selection",get("package-selection"),"--output",format("%s/inventory.json",get("output")),NULL);return;
+  s=step("inventory");args(s,PYTHON,helper("package_inventory.py"),"--selection",get("package-selection"),"--output",format("%s/inventory.json",get("output")),NULL);return;
  }
- if(action("state-storage")){s=step("state-storage");args(s,PYTHON,HELPERS "state_storage.py","--plan",get("state-plan"),"--output",get("output"),NULL);return;}
- if(action("snapshot")){s=step("kernel-test-option-check");args(s,"sh",KERNEL_TEST_CHECK,"-r",get("repository"),NULL);s=step("kernel-mandatory-option-check");args(s,"sh",KERNEL_MANDATORY_CHECK,"-r",get("repository"),NULL);s=step("snapshot");args(s,PYTHON,SOURCE "/release/scripts/hardware-packages.py","copy-signed-repository","--repository",get("repository"),"--output",get("output"),"--public-key",get("pkg-public-key"),"--pkg",get("package-tool"),"--abi",get("snapshot-abi"),"--osversion",get("snapshot-osversion"),NULL);return;}
- if(action("compose-config")){s=step("compose-config");args(s,PYTHON,HELPERS "configuration_compose.py","--base",get("configuration-base"),"--changes",get("configuration-changes"),"--ucl-parser",get("configuration-parser"),"--ucl-parser-sha256",get("configuration-parser-sha256"),"--output",get("output"),NULL);if(*get("capsule-validator"))args(s,"--capsule-validator",get("capsule-validator"),"--capsule-validator-sha256",get("capsule-validator-sha256"),NULL);return;}
- if(action("boot-observe")){s=step("boot-observe");args(s,PYTHON,SOURCE "/tools/test/boot-observe/run.py","--policy",get("boot-observation-policy"),"--work",get("output"),NULL);return;}
+ if(action("state-storage")){s=step("state-storage");args(s,PYTHON,helper("state_storage.py"),"--plan",get("state-plan"),"--output",get("output"),NULL);return;}
+ if(action("snapshot")){s=step("kernel-test-option-check");args(s,"sh",KERNEL_TEST_CHECK,"-r",get("repository"),NULL);s=step("kernel-mandatory-option-check");args(s,"sh",KERNEL_MANDATORY_CHECK,"-r",get("repository"),NULL);s=step("snapshot");args(s,PYTHON,srcpath("/release/scripts/hardware-packages.py"),"copy-signed-repository","--repository",get("repository"),"--output",get("output"),"--public-key",get("pkg-public-key"),"--pkg",get("package-tool"),"--abi",get("snapshot-abi"),"--osversion",get("snapshot-osversion"),NULL);return;}
+ if(action("compose-config")){s=step("compose-config");args(s,PYTHON,helper("configuration_compose.py"),"--base",get("configuration-base"),"--changes",get("configuration-changes"),"--ucl-parser",get("configuration-parser"),"--ucl-parser-sha256",get("configuration-parser-sha256"),"--output",get("output"),NULL);if(*get("capsule-validator"))args(s,"--capsule-validator",get("capsule-validator"),"--capsule-validator-sha256",get("capsule-validator-sha256"),NULL);return;}
+ if(action("boot-observe")){s=step("boot-observe");args(s,PYTHON,srcpath("/tools/test/boot-observe/run.py"),"--policy",get("boot-observation-policy"),"--work",get("output"),NULL);return;}
  if(action("boot-check") || action("boot-stage")) {
   if(action("boot-stage")){s=step("kernel-test-option-check");args(s,"sh",KERNEL_TEST_CHECK,"-a",get("boot-archive"),NULL);s=step("kernel-mandatory-option-check");args(s,"sh",KERNEL_MANDATORY_CHECK,"-a",get("boot-archive"),NULL);}
-  s=step(request.action);args(s,PYTHON,HELPERS "generation_boot.py","--image",get("boot-image"),"--boot-archive",get("boot-archive"),"--image-receipt",get("image-receipt"),NULL);if(action("boot-stage"))args(s,"--output",get("output"),NULL);if(*get("boot-generated"))args(s,"--generated",get("boot-generated"),NULL);if(*get("boot-policy"))args(s,"--boot-policy",get("boot-policy"),NULL);if(*get("boot-verity-image"))args(s,"--verity-image",get("boot-verity-image"),"--verity-descriptor",get("boot-verity-descriptor"),NULL);if(*get("boot-root-path"))args(s,"--root-path",get("boot-root-path"),NULL);if(*get("boot-signing-key"))args(s,"--signing-key",get("boot-signing-key"),"--signing-certificate",get("boot-signing-certificate"),"--openssl",get("boot-openssl"),NULL);if(*get("boot-efi-path"))args(s,"--efi-path",get("boot-efi-path"),"--efi-signer",get("boot-efi-signer"),"--efi-signature-verifier",get("boot-efi-signature-verifier"),"--loader-build-receipt",get("boot-loader-build"),"--loader-build-sha256",get("boot-loader-build-sha256"),"--manifest-verifier",get("boot-manifest-verifier"),NULL);if(*get("boot-efi-signing-key"))args(s,"--efi-signing-key",get("boot-efi-signing-key"),"--efi-signing-certificate",get("boot-efi-signing-certificate"),NULL);if(*get("boot-media-makefs"))args(s,"--media-makefs",get("boot-media-makefs"),"--media-mkimg",get("boot-media-mkimg"),"--efi-fallback-name",get("boot-efi-fallback"),"--esp-mib",get("boot-esp-mib"),"--boot-free-percent",get("boot-free-percent"),NULL);return;
+  s=step(request.action);args(s,PYTHON,helper("generation_boot.py"),"--image",get("boot-image"),"--boot-archive",get("boot-archive"),"--image-receipt",get("image-receipt"),NULL);if(action("boot-stage"))args(s,"--output",get("output"),NULL);if(*get("boot-generated"))args(s,"--generated",get("boot-generated"),NULL);if(*get("boot-policy"))args(s,"--boot-policy",get("boot-policy"),NULL);if(*get("boot-verity-image"))args(s,"--verity-image",get("boot-verity-image"),"--verity-descriptor",get("boot-verity-descriptor"),NULL);if(*get("boot-root-path"))args(s,"--root-path",get("boot-root-path"),NULL);if(*get("boot-signing-key"))args(s,"--signing-key",get("boot-signing-key"),"--signing-certificate",get("boot-signing-certificate"),"--openssl",get("boot-openssl"),NULL);if(*get("boot-efi-path"))args(s,"--efi-path",get("boot-efi-path"),"--efi-signer",get("boot-efi-signer"),"--efi-signature-verifier",get("boot-efi-signature-verifier"),"--loader-build-receipt",get("boot-loader-build"),"--loader-build-sha256",get("boot-loader-build-sha256"),"--manifest-verifier",get("boot-manifest-verifier"),NULL);if(*get("boot-efi-signing-key"))args(s,"--efi-signing-key",get("boot-efi-signing-key"),"--efi-signing-certificate",get("boot-efi-signing-certificate"),NULL);if(*get("boot-media-makefs"))args(s,"--media-makefs",get("boot-media-makefs"),"--media-mkimg",get("boot-media-mkimg"),"--efi-fallback-name",get("boot-efi-fallback"),"--esp-mib",get("boot-esp-mib"),"--boot-free-percent",get("boot-free-percent"),NULL);return;
  }
  if(action("image")) {
   s=step("kernel-test-option-check");args(s,"sh",KERNEL_TEST_CHECK,"-i",get("root"),NULL);
   s=step("kernel-mandatory-option-check");args(s,"sh",KERNEL_MANDATORY_CHECK,"-i",get("root"),NULL);
-  s=step("image");args(s,PYTHON,HELPERS "generation_image.py","--root",get("root"),"--inventory",get("inventory"),"--generated",get("generated"),"--construction-receipt",get("construction-receipt"),"--output",get("output"),"--makefs",get("image-makefs"),"--mdconfig",get("image-mdconfig"),"--mount",get("image-mount"),"--umount",get("image-umount"),NULL);if(*get("image-verity-policy"))args(s,"--verity-policy",get("image-verity-policy"),NULL);if(!strcmp(get("image-boot-archive"),"yes"))args(s,"--boot-archive",NULL);if(*get("storage-layout-policy"))args(s,"--storage-layout-policy",get("storage-layout-policy"),NULL);return;
+  s=step("image");args(s,PYTHON,helper("generation_image.py"),"--root",get("root"),"--inventory",get("inventory"),"--generated",get("generated"),"--construction-receipt",get("construction-receipt"),"--output",get("output"),"--makefs",get("image-makefs"),"--mdconfig",get("image-mdconfig"),"--mount",get("image-mount"),"--umount",get("image-umount"),NULL);if(*get("image-verity-policy"))args(s,"--verity-policy",get("image-verity-policy"),NULL);if(!strcmp(get("image-boot-archive"),"yes"))args(s,"--boot-archive",NULL);if(*get("storage-layout-policy"))args(s,"--storage-layout-policy",get("storage-layout-policy"),NULL);return;
  }
  if(action("construct")) {
-  s=step("construct");args(s,PYTHON,HELPERS "construction.py","--root",get("root"),"--inventory",get("inventory"),"--generated",get("generated"),"--output",get("output"),"--timeout",get("construction-timeout"),NULL);
+  s=step("construct");args(s,PYTHON,helper("construction.py"),"--root",get("root"),"--inventory",get("inventory"),"--generated",get("generated"),"--output",get("output"),"--timeout",get("construction-timeout"),NULL);
   if(*get("extract-tar"))args(s,"--extract-tar",get("extract-tar"),NULL);
   if(*get("database-pkg"))args(s,"--database-pkg",get("database-pkg"),"--database-sqlite",get("database-sqlite"),"--database-contract",get("database-contract"),"--database-policy",get("database-policy"),"--database-osversion",get("database-osversion"),NULL);
   if(*get("module-policy"))args(s,"--module-policy",get("module-policy"),NULL);
@@ -1153,10 +1187,10 @@ plan(void)
   char *parent=strdup(get("output"));*strrchr(parent,'/')='\0';
   s=step("audit-parent");args(s,"mkdir","-p",parent,NULL);free(parent);
   s=step("audit-directory");args(s,"mkdir",get("output"),NULL);
-  s=step("inventory-audit");args(s,PYTHON,HELPERS "inventory_audit.py","--inventory",get("inventory"),"--output",format("%s/inventory-review.json",get("output")),NULL);return;
+  s=step("inventory-audit");args(s,PYTHON,helper("inventory_audit.py"),"--inventory",get("inventory"),"--output",format("%s/inventory-review.json",get("output")),NULL);return;
  }
  if(action("reconcile")) {
-  s=step("reconcile");args(s,PYTHON,HELPERS "generation_check.py","--root",get("root"),"--inventory",get("inventory"),"--generated",get("generated"),"--output",get("output"),NULL);
+  s=step("reconcile");args(s,PYTHON,helper("generation_check.py"),"--root",get("root"),"--inventory",get("inventory"),"--generated",get("generated"),"--output",get("output"),NULL);
   if(*get("storage-layout-policy"))args(s,"--storage-layout-policy",get("storage-layout-policy"),NULL);
   return;
  }
@@ -1164,11 +1198,11 @@ plan(void)
   /* Firmware-verification options change shared stand libraries. Keep them
    * out of the world tree, including when the next build is incremental. */
   char *loader_prefix=format("%s/secureboot-obj",request.run);
-  char *loader_objtop=format("%s/usr/src/%s.%s",loader_prefix,request.target,request.arch);
+  char *loader_objtop=format("%s%s/%s.%s",loader_prefix,source_root,request.target,request.arch);
   const char *targets[]={"clean","efi-loader"};
   for(size_t i=0;i<nitems(targets);i++) {
    s=step(i?"secureboot-loader":"secureboot-loader-clean");
-   args(s,"env",format("MAKEOBJDIRPREFIX=%s",loader_prefix),"make","-C",SOURCE "/stand","-j",format("%u",request.jobs),
+   args(s,"env",format("MAKEOBJDIRPREFIX=%s",loader_prefix),"make","-C",srcpath("/stand"),"-j",format("%u",request.jobs),
        "WITH_BEARSSL=yes","WITH_LOADER_VERIEXEC=yes","WITH_LOADER_EFI_SECUREBOOT=yes",
        "WITHOUT_LOADER_VERIEXEC_VECTX=yes","WITHOUT_FORTH=yes","WITHOUT_LOADER_IA32=yes",NULL);
    if(*get("test-generation-certificate")) {
@@ -1178,52 +1212,52 @@ plan(void)
    make_configuration(s);arg(s,targets[i]);
   }
   if(firmware_test()) {
-   s=step("secureboot-firmware-probe");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",SOURCE,"buildenv",
-       format("BUILDENV_SHELL=make -C %s/tools/test/secureboot/firmware -j%u BOOTOBJ=%s/stand all",SOURCE,request.jobs,loader_objtop),NULL);
+   s=step("secureboot-firmware-probe");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",source_root,"buildenv",
+       format("BUILDENV_SHELL=make -C %s/tools/test/secureboot/firmware -j%u BOOTOBJ=%s/stand all",source_root,request.jobs,loader_objtop),NULL);
    make_configuration(s);
-   s=step("secureboot-firmware-update-probe");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",SOURCE,"buildenv",
-       format("BUILDENV_SHELL=make -C %s/tools/test/secureboot/firmware/update -j%u BOOTOBJ=%s/stand all",SOURCE,request.jobs,loader_objtop),NULL);
+   s=step("secureboot-firmware-update-probe");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",source_root,"buildenv",
+       format("BUILDENV_SHELL=make -C %s/tools/test/secureboot/firmware/update -j%u BOOTOBJ=%s/stand all",source_root,request.jobs,loader_objtop),NULL);
    make_configuration(s);
-   s=step("secureboot-firmware-evidence-tests");args(s,"env",format("FIRMWARE_TEST_OPENSSL=%s",get("test-openssl")),PYTHON,"-B","-m","unittest","discover","-s",SOURCE "/tools/test/secureboot/firmware","-p","*_test.py",NULL);
-   s=step("secureboot-firmware-vm");args(s,PYTHON,"-B",SOURCE "/tools/test/secureboot/firmware/suite.py",
-       "--probe",OBJECT "/usr/src/amd64.amd64/tools/test/secureboot/firmware/firmware_probe.efi",
-       "--update-probe",OBJECT "/usr/src/amd64.amd64/tools/test/secureboot/firmware/update/firmware_update.efi",
+   s=step("secureboot-firmware-evidence-tests");args(s,"env",format("FIRMWARE_TEST_OPENSSL=%s",get("test-openssl")),PYTHON,"-B","-m","unittest","discover","-s",srcpath("/tools/test/secureboot/firmware"),"-p","*_test.py",NULL);
+   s=step("secureboot-firmware-vm");args(s,PYTHON,"-B",srcpath("/tools/test/secureboot/firmware/suite.py"),
+       "--probe",format("%s%s/amd64.amd64/tools/test/secureboot/firmware/firmware_probe.efi",OBJECT,source_root),
+       "--update-probe",format("%s%s/amd64.amd64/tools/test/secureboot/firmware/update/firmware_update.efi",OBJECT,source_root),
        "--firmware",get("test-firmware-code"),"--variables",get("test-firmware-vars"),
        "--vars-tool",get("uefi-vars-tool"),"--openssl",get("test-openssl"),"--uefisign",get("test-uefisign"),
        "--makefs",get("test-makefs"),"--mkimg",get("test-mkimg"),
        "--qemu",get("qemu"),"--qemu-data",get("qemu-data"),"--work",get("output"),NULL);
    return;
   }
-  s=step("secureboot-bootstrap");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",SOURCE,"buildenv",
-      format("BUILDENV_SHELL=sh %s/tools/test/secureboot/build-bootstrap.sh %s %u",SOURCE,SOURCE,request.jobs),NULL);
+  s=step("secureboot-bootstrap");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",source_root,"buildenv",
+      format("BUILDENV_SHELL=sh %s/tools/test/secureboot/build-bootstrap.sh %s %u",source_root,source_root,request.jobs),NULL);
   make_configuration(s);
-  s=step("secureboot-fixture");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",SOURCE,"buildenv",
-      format("BUILDENV_SHELL=make -C %s/tools/test/secureboot -j%u SECUREBOOT_OBJTOP=%s all",SOURCE,request.jobs,loader_objtop),NULL);
+  s=step("secureboot-fixture");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",source_root,"buildenv",
+      format("BUILDENV_SHELL=make -C %s/tools/test/secureboot -j%u SECUREBOOT_OBJTOP=%s all",source_root,request.jobs,loader_objtop),NULL);
   make_configuration(s);
-  s=step("secureboot-parser");args(s,OBJECT "/usr/src/amd64.amd64/tools/test/secureboot/efi_database_test",NULL);
+  s=step("secureboot-parser");args(s,format("%s%s/amd64.amd64/tools/test/secureboot/efi_database_test",OBJECT,source_root),NULL);
   s=step("secureboot-host-tools-directory");args(s,"mkdir","-p",request.native,NULL);
-  s=step("secureboot-host-tools");args(s,"make","-C",request.native,"-f",HELPERS "host-tools.mk","-j",format("%u",request.jobs),"SRCTOP=" SOURCE,"all",NULL);
-  s=step("secureboot-staging-growth");args(s,PYTHON,SOURCE "/tools/test/secureboot/efi_staging_test.py",NULL);
-  s=step("secureboot-vm");args(s,PYTHON,SOURCE "/tools/test/secureboot/run.py","--root",get("root"),"--work",get("output"),"--kernel",get("kernel"),"--qemu",get("qemu"),"--qemu-data",get("qemu-data"),"--vars-tool",get("uefi-vars-tool"),"--capsign",format("%s/capsign",request.native),"--loader",format("%s/stand/efi/loader_lua/loader_lua.efi",loader_objtop),"--startup-policy",SOURCE "/stand/lua/secureboot.lua",NULL);
+  s=step("secureboot-host-tools");args(s,"make","-C",request.native,"-f",helper("host-tools.mk"),"-j",format("%u",request.jobs),format("SRCTOP=%s",source_root),"all",NULL);
+  s=step("secureboot-staging-growth");args(s,PYTHON,srcpath("/tools/test/secureboot/efi_staging_test.py"),NULL);
+  s=step("secureboot-vm");args(s,PYTHON,srcpath("/tools/test/secureboot/run.py"),"--root",get("root"),"--work",get("output"),"--kernel",get("kernel"),"--qemu",get("qemu"),"--qemu-data",get("qemu-data"),"--vars-tool",get("uefi-vars-tool"),"--capsign",format("%s/capsign",request.native),"--loader",format("%s/stand/efi/loader_lua/loader_lua.efi",loader_objtop),"--startup-policy",srcpath("/stand/lua/secureboot.lua"),NULL);
   if(*get("test-generation-key"))args(s,"--generation-key",get("test-generation-key"),"--generation-certificate",get("test-generation-certificate"),NULL);
   if(*get("test-case"))args(s,"--case",get("test-case"),NULL);
-  s=step("secureboot-evidence");args(s,PYTHON,SOURCE "/tools/test/secureboot/verify_evidence.py","--work",get("output"),NULL);
+  s=step("secureboot-evidence");args(s,PYTHON,srcpath("/tools/test/secureboot/verify_evidence.py"),"--work",get("output"),NULL);
   if(!*get("test-case"))arg(s,"--require-complete");
   return;
  }
  bool tools=action("verify") || action("sign") || action("deploy") || action("bsdinstall") || action("media") || strcmp(get("signing"),"unsigned");
  if(tools){
   s=step("host-tools-directory");args(s,"mkdir","-p",request.native,NULL);
-  s=step("host-tools");args(s,"make","-C",request.native,"-f",HELPERS "host-tools.mk","-j",format("%u",request.jobs),"SRCTOP=" SOURCE,NULL);
+  s=step("host-tools");args(s,"make","-C",request.native,"-f",helper("host-tools.mk"),"-j",format("%u",request.jobs),format("SRCTOP=%s",source_root),NULL);
   if(action("media"))args(s,"all","kldxref",NULL);
  }
  if(action("verify") || action("sign")){
-  s=step(request.action);args(s,"env",format("CAPSIGN=%s/capsign",request.native),"sh",action("sign")?HELPERS "sign-stage.sh":HELPERS "verify-stage.sh","-r",get("root"),action("sign")?"-k":"-p",action("sign")?get("key"):get("public-key"),NULL);
+  s=step(request.action);args(s,"env",format("CAPSIGN=%s/capsign",request.native),"sh",action("sign")?helper("sign-stage.sh"):helper("verify-stage.sh"),"-r",get("root"),action("sign")?"-k":"-p",action("sign")?get("key"):get("public-key"),NULL);
   if(action("sign") && !yes("relaxed-signatures"))arg(s,"-e");
   return;
  }
  if(action("deploy") || action("bsdinstall")){
-  s=step(request.action);args(s,PYTHON,action("deploy")?HELPERS "deploy.py":HELPERS "installer.py","--repository",get("repository"),"--pkg-public-key",get("pkg-public-key"),"--public-key",get("public-key"),"--kernel",get("kernel"),"--capsign",format("%s/capsign",request.native),NULL);
+  s=step(request.action);args(s,PYTHON,action("deploy")?helper("deploy.py"):helper("installer.py"),"--repository",get("repository"),"--pkg-public-key",get("pkg-public-key"),"--public-key",get("public-key"),"--kernel",get("kernel"),"--capsign",format("%s/capsign",request.native),NULL);
   if(action("deploy")){
    args(s,"--generated",get("generated"),NULL);
    args(s,*get("bootenv")?"--bootenv":"--root",*get("bootenv")?get("bootenv"):get("root"),NULL);
@@ -1235,7 +1269,7 @@ plan(void)
  if(action("media")){
   s=step("media-code-key");args(s,format("%s/capsign",request.native),"key-id","-p",get("public-key"),NULL);
   s=step("media-directory");args(s,"mkdir","-p",get("output"),NULL);
-  s=step("media");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",SOURCE "/release","-j",format("%u",request.jobs),NULL);
+  s=step("media");args(s,"env","MAKEOBJDIRPREFIX=" OBJECT,"make","-C",srcpath("/release"),"-j",format("%u",request.jobs),NULL);
   assignment(s,"HARDWARE_KLDXREF",format("%s/kldxref",request.native));assignment(s,"RELEASE_OBJDIR",get("output"));assignment(s,"TARGET",request.target);assignment(s,"TARGET_ARCH",request.arch);assignment(s,"KERNCONF",get("kernel"));make_configuration(s);assignment(s,"PORTSDIR",get("ports"));assignment(s,"PKGBASE_SIGNED_REPOSITORY",get("repository"));assignment(s,"PKGBASE_REPO_PUBLIC_KEY",get("pkg-public-key"));assignment(s,"PKGBASE_CODE_PUBLIC_KEY",get("public-key"));args(s,"HARDWARE_PYTHON=" PYTHON,"NOPKGBASE=","NODISTSETS=yes","NOPKG=yes",NULL);
   kernel_configuration_directory(s);
   if(strcmp(get("media-format"),"memstick"))arg(s,"disc1.iso");if(strcmp(get("media-format"),"iso"))arg(s,"memstick.img");return;
@@ -1250,9 +1284,9 @@ plan(void)
   for(size_t i=0;i<nitems(targets);i++){
    s=backend.make(targets[i],i==3);arg(s,"NO_ROOT=yes");assignment(s,"DESTDIR",get("output"));arg(s,targets[i]);
   }
-  s=step("stage-digest");args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/source-provenance.py","finalize",
+  s=step("stage-digest");args(s,PYTHON,srcpath("/usr.sbin/bsd-build/source-provenance.py"),"finalize",
       "--receipt",format("%s/source-provenance.json",request.run),"--stage",get("output"),
-      "--source",SOURCE,NULL);
+      "--source",source_root,NULL);
  } else if(request.packages){
   const char *worker_stage=format("%s/package-stage/worker",request.run);
   s=step("worker-stage-directory");args(s,"mkdir","-p",worker_stage,NULL);
@@ -1260,9 +1294,9 @@ plan(void)
   for(size_t i=0;i<nitems(worker_targets);i++){
    s=backend.make(worker_targets[i],i==3);arg(s,"NO_ROOT=yes");assignment(s,"DESTDIR",worker_stage);arg(s,worker_targets[i]);
   }
-  s=step("stage-digest");args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/source-provenance.py","finalize",
+  s=step("stage-digest");args(s,PYTHON,srcpath("/usr.sbin/bsd-build/source-provenance.py"),"finalize",
       "--receipt",format("%s/source-provenance.json",request.run),"--stage",worker_stage,
-      "--source",SOURCE,NULL);
+      "--source",source_root,NULL);
   s=backend.make("system-packages",true);
   /* The hardware stage refuses a profile that no longer selects the planned backend. */
   assignment(s,"HARDWARE_BACKEND",request.hardware?"native-ports":"kernel-identity-only");
@@ -1284,8 +1318,8 @@ plan(void)
  }
  if(!action("stage") && (request.packages || action("world") || action("kernel"))) {
   s=step("source-provenance-check");
-  args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/source-provenance.py","check",
-      "--receipt",format("%s/source-provenance.json",request.run),"--source",SOURCE,NULL);
+  args(s,PYTHON,srcpath("/usr.sbin/bsd-build/source-provenance.py"),"check",
+      "--receipt",format("%s/source-provenance.json",request.run),"--source",source_root,NULL);
  }
 }
 static void

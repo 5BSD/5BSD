@@ -1701,6 +1701,23 @@ Base and hardware build staging remain under /usr/obj.
 .It Fl -ports Ar directory
 Custom ports checkout for packages.
 Defaults to PORTSDIR or /usr/obj/5BSD-ports.
+.It Fl -source-root Ar directory
+Source checkout every step reads: world, kernel and package builds,
+the kernel option ledgers and configurations, the capimage helpers, the
+hardware profile default, and the source provenance receipt.
+Defaults to /usr/src, which is used without further checks.
+An explicit directory must be an absolute path to an existing git checkout
+(with a Pa .git entry and Pa Makefile.inc1) outside /home and the invoking
+user's home directory, owned by root or the invoking user and not writable by
+group or others.
+It is resolved to its physical path before use, and the receipt records that
+path with the checkout's HEAD and whether the worktree is dirty.
+Objects are built under the usual object root with the physical source path
+appended, so a worktree under /usr/obj does not share an object directory with
+/usr/src.
+Build runs, stages, the build lock and the publication repository stay under
+/usr/obj/usr/src whatever the source root, so one build runs at a time and
+packages publish to the same repository.
 .El
 .Sh DEPLOYMENT
 Deploy verifies the signed repository and fetches authenticated packages

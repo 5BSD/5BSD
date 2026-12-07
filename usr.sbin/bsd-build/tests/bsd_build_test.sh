@@ -556,6 +556,42 @@ bazel_package_import_body()
     atf_check -s exit:0 -o empty -e match:'Ran 12 tests' \
         /usr/local/bin/python3.12 "$(atf_get_srcdir)/bazel_package_import_test.py"
 }
+atf_test_case source_root
+source_root_head()
+{
+    atf_set descr '--source-root selects the checkout every step reads; the default and the refusals are pinned'
+}
+source_root_body()
+{
+    setup
+    # The default plan names /usr/src and no other tree.
+    atf_check -s exit:0 -o save:default.plan -e empty "$tool" plan kernel
+    atf_check -s exit:0 -o ignore grep -e '-C /usr/src ' default.plan
+    atf_check -s exit:0 -o ignore grep 'source-provenance.py capture --source /usr/src ' default.plan
+    # A minimal checkout: the ledgers and kernel configurations the plan reads.
+    root=$(pwd)/root
+    mkdir -p "$root/sys/conf" "$root/sys/amd64/conf" "$root/release/scripts"
+    cp /usr/src/sys/conf/test-options /usr/src/sys/conf/mandatory-options "$root/sys/conf"
+    cp /usr/src/sys/amd64/conf/GENERIC "$root/sys/amd64/conf"
+    cp /usr/src/release/scripts/check-test-kernel.sh /usr/src/release/scripts/check-mandatory-kernel.sh "$root/release/scripts"
+    touch "$root/.git" "$root/Makefile.inc1"
+    chmod -R go-w "$root"
+    atf_check -s exit:0 -o save:alt.plan -e empty "$tool" plan kernel --source-root "$root"
+    atf_check -s exit:0 -o ignore grep -e "-C $root " alt.plan
+    atf_check -s exit:0 -o ignore grep "source-provenance.py capture --source $root " alt.plan
+    atf_check -s exit:0 -o ignore grep "$root/usr.sbin/bsd-build/source-provenance.py" alt.plan
+    # No step reads the default tree; /usr/obj/usr/src holds shared state only.
+    atf_check -s exit:1 -o empty -e empty grep -E '(^|[ =])/usr/src([ /]|$)' alt.plan
+    # Refusals.
+    atf_check -s not-exit:0 -o empty -e match:'must be an absolute path' "$tool" plan kernel --source-root relative/root
+    atf_check -s not-exit:0 -o empty -e match:'No such file' "$tool" plan kernel --source-root "$root/missing"
+    atf_check -s not-exit:0 -o empty -e match:'must not contain traversal' "$tool" plan kernel --source-root "$root/sys/../"
+    atf_check -s not-exit:0 -o empty -e match:'must not be under a home directory' env HOME="$(pwd)" "$tool" plan kernel --source-root "$root"
+    atf_check -s not-exit:0 -o empty -e match:'must be a git checkout' "$tool" plan kernel --source-root "$root/sys"
+    chmod g+w "$root"
+    atf_check -s not-exit:0 -o empty -e match:'not be writable by group or others' "$tool" plan kernel --source-root "$root"
+    chmod g-w "$root"
+}
 atf_test_case dtrace_bootstrap_plan
 dtrace_bootstrap_plan_body()
 {
@@ -2201,5 +2237,6 @@ atf_init_test_cases()
     atf_add_test_case package_repository_provenance
     atf_add_test_case bazel_package_import
     atf_add_test_case bazel_package_workflow
+    atf_add_test_case source_root
     atf_add_test_case dtrace_bootstrap_plan
 }
