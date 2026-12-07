@@ -127,6 +127,7 @@ LIBADD.dq_follow_pins_test+=	jail
 CFLAGS.dq_follow_pins_test+=	-I${SRCTOP}/tests/sys/kern
 # FK1: jail_setv(3), jail_get(2) for the jail rows; responsibility_pins.h.
 LIBADD.dq_follow_test+=	jail
+CFLAGS.dq_execdecide_test+=	-I${SRCTOP}/tests/sys/kern
 CFLAGS.dq_follow_test+=	-I${SRCTOP}/tests/sys/kern
 
 # jail_setv(3) for the jailed rows; capability_service_connect(3) on a

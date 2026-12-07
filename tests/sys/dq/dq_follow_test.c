@@ -888,6 +888,52 @@ ATF_TC_BODY(f05_queue_closed_sticky, tc)
 }
 
 /*
+ * F-5b (6.4, the XK1-merge checklist item 10): fexecve(2) of a
+ * follow-pending process whose queue closed is EACCES at do_execve's
+ * descriptor branch, after fexecve's own errors (EBADF for descriptor -1),
+ * counted once in refused_dead; the follow stays.
+ */
+ATF_TC(f05b_fexecve_queue_closed);
+ATF_TC_HEAD(f05b_fexecve_queue_closed, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "F-5b (6.4): with the follow's queue "
+	    "closed, T's fexecve(-1) is EBADF (its own error first) and "
+	    "fexecve of the image EACCES (refused_dead +1); T goes on (m) and "
+	    "stays follow-pending");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(f05b_fexecve_queue_closed, tc)
+{
+	static const char *const badfd[] = { "-", "open", "dqt-probe-f5b-t",
+	    NULL };
+	static const char *const img[] = { IMAGE, "open", "dqt-probe-f5b-t",
+	    NULL };
+	struct procctl_dq_status ds;
+	struct dqt_ctl c;
+	struct fkt t;
+	uint64_t dead;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	fk_image(tc);
+	dqt_init(&c);
+	fkt_start(&t);
+	ATF_REQUIRE_EQ(0, fk_self_follow(&c, t.pd, "f5b-p", NULL));
+	dqt_fini(&c);
+	dead = fk_counter("refused_dead");
+	fkt_send(&t, 'x', 0, badfd);
+	ATF_CHECK_EQ(EBADF, fkt_report(&t, "fexec"));
+	ATF_CHECK_EQ(dead, fk_counter("refused_dead"));
+	fkt_send(&t, 'x', 0, img);
+	ATF_CHECK_EQ(EACCES, fkt_report(&t, "fexec"));
+	ATF_CHECK_EQ(dead + 1, fk_counter("refused_dead"));
+	ATF_CHECK_EQ(0, fk_status(t.pid, &ds));
+	ATF_CHECK_EQ_MSG((uint32_t)PROC_DQ_FOLLOW, ds.flags, "status %#x",
+	    ds.flags);
+	fkt_send(&t, 'q', 0, NULL);
+	fk_check_exit(fkt_end(&t), 0, "T");
+}
+
+/*
  * F-6, F-6b, F-6c (Q9): a controller whose queue was opened on the host and
  * whose owner then entered a jail (F-6: a jail with its own root; F-6c: a
  * jail whose path is "/", so its root is the host's) is refused at the
@@ -2247,6 +2293,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, f02_setcred_after_exec);
 	ATF_TP_ADD_TC(tp, f03_setid_suppressed);
 	ATF_TP_ADD_TC(tp, f05_queue_closed_sticky);
+	ATF_TP_ADD_TC(tp, f05b_fexecve_queue_closed);
 	ATF_TP_ADD_TC(tp, f06_jailed_controller);
 	ATF_TP_ADD_TC(tp, f06b_chrooted_controller);
 	ATF_TP_ADD_TC(tp, f06c_jail_path_root);

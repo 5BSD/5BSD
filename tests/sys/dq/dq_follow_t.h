@@ -15,6 +15,8 @@
  * executes report there too.
  *
  *   'e'  execv(argv[0], argv); on failure "exec=<errno>" and wait again
+ *   'x'  fexecve(2) of argv[0] opened read-only ("-": descriptor -1) with
+ *        argv; on failure "fexec=<errno>" and wait again
  *   'f'  fork a child that executes argv; "child=<pid>"
  *   's'  setcred(2) to uid and gid n (all three ids); "setcred=<errno>"
  *   'd'  open "." as a directory, not close-on-exec; "dir=<fd or -errno>"
@@ -41,6 +43,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+extern char **environ;
 
 #define	FKT_ARGS	4
 #define	FKT_ARGLEN	100
@@ -94,6 +98,14 @@ fkt_loop(int cmd, int out)
 		case 'e':
 			execv(argv[0], argv);
 			dprintf(out, "exec=%d\n", errno);
+			break;
+		case 'x':
+			fd = strcmp(argv[0], "-") == 0 ? -1 :
+			    open(argv[0], O_RDONLY | O_CLOEXEC);
+			fexecve(fd, argv, environ);
+			dprintf(out, "fexec=%d\n", errno);
+			if (fd != -1)
+				(void)close(fd);
 			break;
 		case 'f':
 			pid = fork();
