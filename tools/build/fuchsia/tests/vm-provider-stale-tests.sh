@@ -29,10 +29,13 @@ prog sys/file/flock_test $A/tests/sys/file/flock_test.c
 prog sys/kern/k_test $A/tests/sys/kern/k_test.c $A/contrib/netbsd-tests/lib/x.c
 # A generated source in the object directory is the same checkout.
 prog sys/kern/gen_test /usr/obj$A/amd64.amd64/tests/sys/kern/gen.c
+# A sanitized program also names the toolchain's runtime, built elsewhere.
+prog lib/san/fuzz_test $A/tests/lib/san/fuzz_test.c \
+    /usr/obj/5BSD-host/contrib/llvm-project/compiler-rt/lib/asan/asan_rtl.cpp
 printf '#!/bin/sh\necho %s/tests/x.c\n' "$B" > "$work/stage/usr/tests/script_test"
 echo "$B/tests/sys/file/data.c" > "$work/stage/usr/tests/sys/file/data"
 chk "$work/stage" || fail "one checkout refused: $(cat "$work/out")"
-grep -qx "TESTS_SRC_ROOT=$A programs=3" "$work/out" || fail "count: $(cat "$work/out")"
+grep -qx "TESTS_SRC_ROOT=$A programs=4" "$work/out" || fail "count: $(cat "$work/out")"
 # The issue's case: one directory reinstalled from another checkout.
 prog sys/file/flock_test $B/tests/sys/file/flock_test.c
 rc=0; chk "$work/stage" || rc=$?

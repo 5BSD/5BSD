@@ -20,7 +20,11 @@
 # "/.../name.c" strings).  The checkout a name belongs to is the path before
 # its first top-level source directory (tests, lib, sys, usr.bin, ...); a
 # name in an object directory (MAKEOBJDIRPREFIX + checkout + /MACHINE.ARCH,
-# for generated sources) is mapped back to its checkout.  One checkout for
+# for generated sources) is mapped back to its checkout.  A name in the
+# compiler's sanitizer runtime (contrib/llvm-project/compiler-rt, linked into
+# a program built with -fsanitize from the toolchain that built the world,
+# which may be the host's) is the toolchain's, not a test source, and is not
+# counted.  One checkout for
 # every program is clean.  More than one is STALE_TESTS (exit 3) unless each
 # is named with --allow: a deliberate overlay of tests built from another
 # checkout must say so.  This proves which checkout built each program, not
@@ -45,6 +49,8 @@ SRC_NAME = re.compile(rb"\x00(/[A-Za-z0-9_.+/-]+\.(?:c|cc|cpp|cxx))\x00")
 # per CPU keeps the device queue full without oversubscribing the host.
 READERS = os.cpu_count() or 1
 OBJ_MACHINE = re.compile(r"^(.*)/(?:amd64|arm64|i386|riscv|powerpc|arm)\.\w+$")
+# The sanitizer runtimes' sources (a toolchain's, not a test's).
+RUNTIME = "/contrib/llvm-project/compiler-rt/"
 
 
 def checkout_of(path):
@@ -87,7 +93,10 @@ def main(argv):
             return fp, None
         roots = set()
         for m in SRC_NAME.findall(data):
-            r = checkout_of(m.decode("ascii", "replace"))
+            name = m.decode("ascii", "replace")
+            if RUNTIME in name:
+                continue
+            r = checkout_of(name)
             if r:
                 roots.add(r)
         return fp, roots
