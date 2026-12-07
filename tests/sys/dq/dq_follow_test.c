@@ -1005,11 +1005,24 @@ f6_controller(int jid, const char *dir, int tpd, pid_t t, int rep, int rs)
 	(void)close(go[0]);
 	(void)close(rs);
 	r.attach = dq_attach(k.q, rpd) == 0 ? 0 : errno;
-	if (jid > 0)
+	if (jid > 0 && dir != NULL) {
+		/*
+		 * F-6d: a directory held open, so jail_attach fails in
+		 * pwd_chroot_chdir (chroot_refuse_vdir_fds: any open
+		 * directory, whatever kern.chroot_allow_open_directories
+		 * says), after the OSD call, and is undone (e_revert_osd);
+		 * C stays in prison0.
+		 */
+		if (open(dir, O_RDONLY | O_DIRECTORY) == -1)
+			r.confine = -1;
+		else
+			r.confine = jail_attach(jid) == 0 ? 0 : errno;
+	} else if (jid > 0)
 		r.confine = jail_attach(jid) == 0 ? 0 : errno;
 	else
 		r.confine = chroot(dir) == 0 ? 0 : errno;
-	if (r.attach != 0 || r.confine != 0)
+	if (r.attach != 0 ||
+	    (r.confine != 0 && !(jid > 0 && dir != NULL && r.confine > 0)))
 		goto out;
 	(void)write(go[1], "g", 1);
 	r.serve = dqt_serve_until(k.q, tpd, NULL, f6_handle, &k, INFTIM);
@@ -1022,7 +1035,8 @@ out:
 }
 
 /*
- * Run C confined by jail jid (> 0) or chroot(dir), and T's exec of the
+ * Run C confined by jail jid (> 0) or chroot(dir), or (both) by a
+ * jail_attach that the open directory dir makes fail, and T's exec of the
  * image's open; *line gets T's first report.
  */
 static void
@@ -1060,8 +1074,9 @@ f6_run(int jid, const char *dir, struct f6_res *r, char *line, size_t len)
 	(void)close(rep[0]);
 	ATF_REQUIRE_EQ(0, r->open);
 	ATF_REQUIRE_EQ(0, r->attach);
-	ATF_REQUIRE_EQ_MSG(0, r->confine, "the controller's jail_attach or "
-	    "chroot: %s", strerror(r->confine));
+	ATF_REQUIRE_EQ_MSG(jid > 0 && dir != NULL ? EPERM : 0, r->confine,
+	    "the controller's jail_attach or chroot: %s",
+	    r->confine == -1 ? "no directory" : strerror(r->confine));
 	ATF_CHECK_EQ(0, r->serve);
 	ATF_CHECK_MSG(r->r_events > 0, "(+) R's lookup did not reach the "
 	    "controller");
@@ -1195,6 +1210,49 @@ ATF_TC_CLEANUP(f06c_jail_path_root, tc)
 {
 
 	f6_jail_remove("dqfk_f6c");
+}
+
+/*
+ * F-6d (review 2 L-2): the revert path of jail_attach(2).  C holds a
+ * directory open, so its jail_attach fails (EPERM) in pwd_chroot_chdir,
+ * which refuses any open directory, after the PR_METHOD_ATTACH call, and
+ * kern_jail.c calls the method again with the old prison.  C is still in
+ * prison0, so T follows it.  A method that missed the revert would leave
+ * C's queue marked jailed and refuse T (exec=1).
+ */
+
+ATF_TC_WITH_CLEANUP(f06d_jail_attach_reverted);
+ATF_TC_HEAD(f06d_jail_attach_reverted, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "F-6d (review 2 L-2): a controller "
+	    "whose jail_attach is undone after the OSD call (an open "
+	    "directory: EPERM from pwd_chroot_chdir) stays "
+	    "unjailed: T, attributed to its attached R, follows it (one "
+	    "FOLLOW, its open reaches the controller), refused_attach "
+	    "unchanged");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(f06d_jail_attach_reverted, tc)
+{
+	char line[64], path[MAXPATHLEN];
+	struct f6_res r;
+	uint64_t refused;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	fk_image(tc);
+	f6_subdir(path, sizeof(path), "f6d-dir");
+	refused = fk_counter("refused_attach");
+	f6_run(f6_jail("dqfk_f6d", "/"), path, &r, line, sizeof(line));
+	ATF_CHECK_MSG(strcmp(line, "open=2") == 0, "T reported \"%s\", want "
+	    "open=2 (followed; its image ran: ENOENT)", line);
+	ATF_CHECK_EQ_MSG(1, r.follows, "%d FOLLOW records", r.follows);
+	ATF_CHECK_MSG(r.t_events > 0, "no event of T reached the controller");
+	ATF_CHECK_EQ(refused, fk_counter("refused_attach"));
+}
+ATF_TC_CLEANUP(f06d_jail_attach_reverted, tc)
+{
+
+	f6_jail_remove("dqfk_f6d");
 }
 
 /*
@@ -2261,6 +2319,7 @@ ATF_TC_BODY(f23_park_commit_vs_close, tc)
 	char line[64];
 	struct dqt_ctl c;
 	struct fkt t;
+	uint64_t attach, dead;
 
 	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
 	fk_image(tc);
@@ -2272,12 +2331,24 @@ ATF_TC_BODY(f23_park_commit_vs_close, tc)
 	fkt_exec(&t, IMAGE, "open", "dqt-probe-f23-t");
 	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_FOLLOW, 1, FK_PARK_WAIT_MS),
 	    "the commit did not park");
+	dead = fk_counter("refused_dead");
+	attach = fk_counter("refused_attach");
 	dqt_fini(&c);
 	dqt_hook_release(DQT_HOOK_FOLLOW);
 	fkt_line(&t, "", line, sizeof(line));
 	ATF_CHECK_MSG(strcmp(line, "exec=13") == 0 ||
 	    strcmp(line, "open=5") == 0, "T reported \"%s\": want exec=13 "
 	    "(EACCES) or open=5 (EIO)", line);
+	/*
+	 * L-3 of review 2: one state, one counter.  The attach does not test
+	 * the queue's state, so the usual outcome is open=5 (attached to the
+	 * dead queue); the line says which one this run saw.
+	 */
+	printf("F-23 outcome: %s\n", line);
+	if (strcmp(line, "exec=13") == 0) {
+		ATF_CHECK_EQ(dead + 1, fk_counter("refused_dead"));
+		ATF_CHECK_EQ(attach, fk_counter("refused_attach"));
+	}
 	fk_check_exit(fkt_end(&t), 0, "T");
 }
 ATF_TC_CLEANUP(f23_park_commit_vs_close, tc)
@@ -2297,6 +2368,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, f06_jailed_controller);
 	ATF_TP_ADD_TC(tp, f06b_chrooted_controller);
 	ATF_TP_ADD_TC(tp, f06c_jail_path_root);
+	ATF_TP_ADD_TC(tp, f06d_jail_attach_reverted);
 	ATF_TP_ADD_TC(tp, f07_sticky_reattribution);
 	ATF_TP_ADD_TC(tp, f08_attached_target_stays);
 	ATF_TP_ADD_TC(tp, f09_fork_child_inherits);
