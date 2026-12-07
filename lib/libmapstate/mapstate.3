@@ -519,9 +519,21 @@ checks every frozen image against its digest, by
 then maps the store.
 .El
 .Pp
+A clean store is not verified, but a
+.Xr pread 2
+of its table descriptors or frozen images that finds damaged pages (not
+an image that reads whole and fails its digest) sends the open to the
+verify, as for an unclean store.
+.Pp
 A rebuild keeps the damaged store as
 .Pa name.corrupt
 (the newest one only).
+An epoch file that a previous run wrote, with no store beside it, is a
+rebuild that was interrupted after moving the damaged store aside: a
+derived store is made again, even without
+.Dv MAPSTATE_O_CREATE ,
+and a primary or read-only open refuses it
+.Pq Er EINTEGRITY .
 An open that is refused puts the epoch file back as the previous run left
 it, so refusals never add up to a rebuild.
 The refusals are: a

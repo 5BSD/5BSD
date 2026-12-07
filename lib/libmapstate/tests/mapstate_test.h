@@ -314,6 +314,44 @@ mt_damage_pages(const void *marker, size_t mlen)
 	free(b);
 }
 
+/*
+ * The data file layout, as lib/liblmdb/tests pins it: a page header, then
+ * the meta (MDB_meta) on pages 0 and 1.
+ */
+#define	SZ		sizeof(size_t)
+#define	PG_FLAGS	(2 * SZ + 2)
+#define	PG_PTRS		(2 * SZ + 8)
+#define	MM_DBS		(PG_PTRS + 8 + sizeof(void *) + SZ)
+#define	DB_SIZE		(8 + 5 * SZ)
+#define	DB_ROOT		(8 + 4 * SZ)
+#define	MM_TXNID	(MM_DBS + 2 * DB_SIZE + SZ)
+#define	MAIN_DBI_	1
+
+/* Damage the root page of the main tree that the newest meta names. */
+static inline void
+mt_damage_latest_root(void)
+{
+	uint8_t m0[256], m1[256], *m;
+	uint64_t t0, t1, root;
+	size_t psize = (size_t)getpagesize();
+	uint16_t flags;
+	int fd;
+
+	fd = open(MT_DATA, O_RDWR);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(pread(fd, m0, sizeof(m0), 0) == sizeof(m0));
+	ATF_REQUIRE(pread(fd, m1, sizeof(m1), (off_t)psize) == sizeof(m1));
+	memcpy(&t0, m0 + MM_TXNID, 8);
+	memcpy(&t1, m1 + MM_TXNID, 8);
+	m = t0 > t1 ? m0 : m1;
+	memcpy(&root, m + MM_DBS + MAIN_DBI_ * DB_SIZE + DB_ROOT, 8);
+	ATF_REQUIRE(root > 1);
+	flags = 0;
+	ATF_REQUIRE(pwrite(fd, &flags, 2, (off_t)(root * psize + PG_FLAGS)) ==
+	    2);
+	(void)close(fd);
+}
+
 /* In a child: a check that fails exits non-zero. */
 #define	MT_CHILD_OK(expr) do {						\
 	int mt_rc_ = (expr);						\

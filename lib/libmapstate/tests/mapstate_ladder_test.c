@@ -568,44 +568,6 @@ ATF_TC_BODY(other_boot_ordered_verifies, tc)
 }
 
 /*
- * The data file layout, as lib/liblmdb/tests pins it: a page header, then
- * the meta (MDB_meta) on pages 0 and 1.
- */
-#define	SZ		sizeof(size_t)
-#define	PG_FLAGS	(2 * SZ + 2)
-#define	PG_PTRS		(2 * SZ + 8)
-#define	MM_DBS		(PG_PTRS + 8 + sizeof(void *) + SZ)
-#define	DB_SIZE		(8 + 5 * SZ)
-#define	DB_ROOT		(8 + 4 * SZ)
-#define	MM_TXNID	(MM_DBS + 2 * DB_SIZE + SZ)
-#define	MAIN_DBI_	1
-
-/* Damage the root page of the main tree that the newest meta names. */
-static void
-damage_latest_root(void)
-{
-	uint8_t m0[256], m1[256], *m;
-	uint64_t t0, t1, root;
-	size_t psize = (size_t)getpagesize();
-	uint16_t flags;
-	int fd;
-
-	fd = open(MT_DATA, O_RDWR);
-	ATF_REQUIRE(fd >= 0);
-	ATF_REQUIRE(pread(fd, m0, sizeof(m0), 0) == sizeof(m0));
-	ATF_REQUIRE(pread(fd, m1, sizeof(m1), (off_t)psize) == sizeof(m1));
-	memcpy(&t0, m0 + MM_TXNID, 8);
-	memcpy(&t1, m1 + MM_TXNID, 8);
-	m = t0 > t1 ? m0 : m1;
-	memcpy(&root, m + MM_DBS + MAIN_DBI_ * DB_SIZE + DB_ROOT, 8);
-	ATF_REQUIRE(root > 1);
-	flags = 0;
-	ATF_REQUIRE(pwrite(fd, &flags, 2, (off_t)(root * psize + PG_FLAGS)) ==
-	    2);
-	(void)close(fd);
-}
-
-/*
  * 6.4 step 7.4: the latest snapshot fails its verify, the previous one
  * passes, and the store opens on it with MDB_PREVSNAPSHOT.
  */
@@ -617,7 +579,7 @@ ATF_TC_BODY(prev_snapshot_after_damaged_latest, tc)
 
 	ladder_schema = mt_schema(0);
 	crash("one");		/* commits a=one, then b=one */
-	damage_latest_root();
+	mt_damage_latest_root();
 	ms = ladder_open(&ladder_schema, 0, 0);
 	ATF_REQUIRE_EQ(2, shim.verify_calls);
 	ATF_REQUIRE_EQ(1, shim.verify_ok);
@@ -829,6 +791,98 @@ ATF_TC_BODY(second_instance_waits, tc)
 	(void)close(pd);
 }
 
+/*
+ * L1a follow-up L3: a clean store, but the read of a frozen image finds
+ * its pages damaged (the overflow run's page count, not the image's
+ * bytes): the open verifies before deciding, as for an unclean store,
+ * instead of marking the table absent without a verify.  Both snapshots
+ * share the image, so the verify fails and the DERIVED store is rebuilt.
+ */
+#define	P_OVERFLOW_	0x04		/* mdb.c P_OVERFLOW */
+#define	PG_PAGES	(PG_FLAGS + 2)	/* mdb.c mp_pb.pb_pages */
+
+static void
+damage_overflow_run(const char *marker)
+{
+	uint8_t *b, bad[4];
+	size_t len, psize, p, off, mlen;
+	uint64_t pgno;
+	uint32_t pages;
+	uint16_t flags;
+	int fd, n;
+
+	psize = (size_t)getpagesize();
+	mlen = strlen(marker);
+	mt_file(MT_DATA, &b, &len);
+	for (off = 0; off + mlen <= len; off++)
+		if (memcmp(b + off, marker, mlen) == 0)
+			break;
+	ATF_REQUIRE_MSG(off + mlen <= len, "%s not found", marker);
+	fd = open(MT_DATA, O_WRONLY);
+	ATF_REQUIRE(fd >= 0);
+	le32enc(bad, UINT32_MAX);
+	n = 0;
+	/* The run's head: an overflow page whose run holds the marker. */
+	for (p = 0; p * psize < len; p++) {
+		memcpy(&pgno, b + p * psize, sizeof(pgno));
+		memcpy(&flags, b + p * psize + PG_FLAGS, sizeof(flags));
+		memcpy(&pages, b + p * psize + PG_PAGES, sizeof(pages));
+		if (pgno != p || (flags & P_OVERFLOW_) == 0 ||
+		    off < p * psize || off >= (p + pages) * psize)
+			continue;
+		ATF_REQUIRE(pwrite(fd, bad, sizeof(bad),
+		    (off_t)(p * psize + PG_PAGES)) == sizeof(bad));
+		n++;
+	}
+	ATF_REQUIRE_MSG(n > 0, "no overflow run holds %s", marker);
+	(void)close(fd);
+	free(b);
+}
+
+ATF_TC_WITHOUT_HEAD(clean_damaged_frozen_read_verifies);
+ATF_TC_BODY(clean_damaged_frozen_read_verifies, tc)
+{
+	struct mapstate *ms;
+
+	ladder_schema = mt_schema(0);
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
+	frozen_free_fill(ms);
+	MT_OK(mapstate_close(ms));
+	damage_overflow_run("FROZEN-RECORD-0042");
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
+	ATF_REQUIRE_MSG(shim.verify_calls > 0, "a damaged read on the clean "
+	    "path was not verified");
+	MT_OK(mapstate_close(ms));
+}
+
+/*
+ * L1a follow-up L4: a rebuild interrupted after it moved the damaged store
+ * aside leaves the epoch file with no store beside it.  An open without
+ * MAPSTATE_O_CREATE finishes it: a DERIVED store is made again; a
+ * PRIMARY or read-only open refuses.
+ */
+ATF_TC_WITHOUT_HEAD(interrupted_rebuild_finishes);
+ATF_TC_BODY(interrupted_rebuild_finishes, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate_schema p = mt_schema(MAPSTATE_S_PRIMARY);
+	struct mapstate *ms;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "v");
+	MT_OK(mapstate_close(ms));
+	ATF_REQUIRE(rename(MT_NAME, MT_NAME ".corrupt") == 0);
+	ms = mt_open(&p, MAPSTATE_O_WEAK_DURABILITY, EINTEGRITY);
+	ms = mt_open(&s, MAPSTATE_O_RDONLY, EINTEGRITY);
+	ms = mt_open(&s, 0, MAPSTATE_REBUILD);
+	mt_expect(ms, T_KV, "k", NULL);
+	mt_put(ms, T_KV, "k", "again");
+	MT_OK(mapstate_close(ms));
+	ms = mt_open(&s, 0, 0);
+	mt_expect(ms, T_KV, "k", "again");
+	MT_OK(mapstate_close(ms));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -846,5 +900,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, frozen_digest_mismatch_primary_fails);
 	ATF_TP_ADD_TC(tp, frozen_absent_then_error_counts);
 	ATF_TP_ADD_TC(tp, second_instance_waits);
+	ATF_TP_ADD_TC(tp, clean_damaged_frozen_read_verifies);
+	ATF_TP_ADD_TC(tp, interrupted_rebuild_finishes);
 	return (atf_no_error());
 }
