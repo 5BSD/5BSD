@@ -104,8 +104,12 @@ epoch file.
 A crash between them leaves a store without an epoch file, which a
 consumer refuses
 .Pq Dv MAPSTATE_S_PRIMARY
-or rebuilds, never an epoch file alone, which a consumer would take for
-an empty store.
+or rebuilds, never an epoch file alone.
+That would read as a rebuild interrupted after it moved the damaged store
+aside
+.Pq Xr mapstate 3 :
+a derived consumer would make an empty store, and a primary or read-only
+one would refuse it, losing the loaded store either way.
 A dump must declare each table once and give each declared table exactly
 one data section, in the same order;
 .Cm load
@@ -170,6 +174,14 @@ In particular:
 the store failed its verify, the open refused it
 .Pq Er EINTEGRITY , EFTYPE ,
 or a dump would lose data.
+An epoch file with no store beside it is refused with
+.Er EINTEGRITY ,
+not reported as a missing store
+.Pq Er ENOENT :
+it is what a rebuild interrupted after moving the damaged store aside
+leaves
+.Pq Xr mapstate 3 ;
+the message names it.
 .It Dv EX_TEMPFAIL Pq 75
 the store is held by another process and
 .Fl w
