@@ -230,6 +230,17 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   sanitized links need the sanitizer runtimes and the libc graph:
   blocked as the other links are.
 
+- **After the first review-1 runs** (tip 44ceb16841e: UBSAN without
+  alignment, mi_vector_hash's local fix, mapstatectl's sanitizer sandbox
+  call): a fresh SDK (`sdk-r2`; sdk-r1's inputs had moved with
+  /usr/src); `native-l1c-r4/receipt.json` passed, 22 targets;
+  `parity-l1c-r4/` against `make -n` at the same commit: 106 compile
+  actions, the same differences as `parity-l1c-r3`, the san objects with
+  `-fno-sanitize=alignment` on both sides.  Make's `libmapstate.a` (the
+  pkgbase build of 44ceb16841e) and Bazel's `:static_archive` define the
+  same 83 globals in the same nine members; `libmapstate.so.1` exports
+  41 `mapstate_*` functions.
+
 ## Open
 
 - **Blocked by the libc graph:**
