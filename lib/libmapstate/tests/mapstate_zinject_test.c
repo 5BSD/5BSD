@@ -23,6 +23,7 @@
 #include <sys/param.h>
 #include <sys/event.h>
 #include <sys/procdesc.h>
+#include <sys/resource.h>
 
 #include <signal.h>
 #include <stdarg.h>
@@ -116,8 +117,16 @@ ATF_TC_BODY(checksum_errors, tc)
 	pid = pdfork(&pd, 0);
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
+		struct rlimit nocore = { 0, 0 };
 		char buf[64];
 
+		/*
+		 * No core: writing it panics a kernel on a pool with direct
+		 * I/O (5bsd-issues 2026-12-07-zfs-direct-io-coredump-unmanaged-
+		 * page-panic.md), which this case does not test.
+		 */
+		if (setrlimit(RLIMIT_CORE, &nocore) != 0)
+			_exit(5);
 		dfd = open(".", O_RDONLY | O_DIRECTORY);
 		MT_CHILD_OK(mapstate_open(dfd, &s, 0, &ms));
 		if (write(ready[1], "r", 1) != 1 || read(go[0], &c, 1) != 1)
@@ -133,9 +142,9 @@ ATF_TC_BODY(checksum_errors, tc)
 	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
 	ATF_REQUIRE(sh("zinject -t data -e checksum -f 100 %s/%s", mnt,
 	    MT_DATA) == 0);
-	/* What the pool reports, for a failure's report. */
-	(void)sh("dd if=%s/%s of=/dev/null bs=%d", mnt, MT_DATA, getpagesize());
-	(void)sh("zpool status -v %s", pool);
+	/* The injection is in force: a read of the whole file fails. */
+	ATF_REQUIRE_MSG(sh("dd if=%s/%s of=/dev/null bs=%d", mnt, MT_DATA,
+	    getpagesize()) != 0, "the data file still reads whole");
 	ATF_REQUIRE(write(go[1], "g", 1) == 1);
 	kq = kqueue();
 	ATF_REQUIRE(kq >= 0);
