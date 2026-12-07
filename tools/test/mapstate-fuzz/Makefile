@@ -11,9 +11,16 @@
 #	make -C tools/test/mapstate-fuzz
 #	mapstate-fuzz -runs=N CORPUS
 #
-# Each input is a data file of a store left unclean.  The property is
-# 13.5's: the open (verify plus ladder) rejects or rebuilds the store, or
-# every operation completes without a fault.
+# Each input is the data file of a store whose last run, on this boot,
+# was not orderly, so the open verifies it.  The property is 13.5's: the
+# open (verify plus ladder) rejects or rebuilds the store, or every
+# operation completes without a fault.  MAPSTATE_FUZZ_SEED=DIR writes a
+# good store's data file to DIR/seed, a seed corpus:
+#
+#	mkdir corpus; MAPSTATE_FUZZ_SEED=corpus mapstate-fuzz -runs=0 corpus
+#	mapstate-fuzz -runs=N corpus
+#
+# At exit the harness prints how many inputs reached the verify.
 
 PROG=		mapstate-fuzz
 MAN=
@@ -31,7 +38,8 @@ CFLAGS+=	-I${LMS} -I${LMS}/cdb -I${LMDB} \
 		-I${CDB}/include -I${CDB}/sys/sys -DHAVE_NBTOOL_CONFIG_H=1 \
 		-DMDB_USE_POSIX_MUTEX=1 -DMDB_USE_ROBUST=1 \
 		-fsanitize=fuzzer,address,undefined -g
-LDFLAGS+=	-fsanitize=fuzzer,address,undefined
+LDFLAGS+=	-fsanitize=fuzzer,address,undefined \
+		-Wl,--wrap=mdb_env_verify_fd
 LIBADD=		md pthread
 WARNS?=		2
 
