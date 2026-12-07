@@ -196,10 +196,13 @@ fill(struct mapstate *ms)
 	for (i = 0; i < 32; i++) {
 		snprintf(k, sizeof(k), "k%02d", i);
 		if (mapstate_put(tx, T_KV, k, strlen(k), k, strlen(k)) != 0 ||
-		    mapstate_put(tx, T_MULTI, k, strlen(k), "AAAAAAAA", 8) !=
+		    mapstate_put(tx, T_EVICT, k, strlen(k), k, strlen(k)) != 0)
+			errx(1, "seed: %s", mapstate_errdetail());
+		/* The MULTI table holds 16 values: two for each of 8 keys. */
+		if (i * 2 < (int)tables[T_MULTI].mt_max_entries &&
+		    (mapstate_put(tx, T_MULTI, k, strlen(k), "AAAAAAAA", 8) !=
 		    0 || mapstate_put(tx, T_MULTI, k, strlen(k), "BBBBBBBB",
-		    8) != 0 || mapstate_put(tx, T_EVICT, k, strlen(k), k,
-		    strlen(k)) != 0)
+		    8) != 0))
 			errx(1, "seed: %s", mapstate_errdetail());
 	}
 	if (mapstate_frozen_begin(tx, T_FROZEN, &fz) != 0)

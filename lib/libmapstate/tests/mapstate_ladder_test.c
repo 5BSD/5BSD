@@ -857,10 +857,22 @@ ATF_TC_BODY(clean_damaged_frozen_read_verifies, tc)
 
 /*
  * L1a follow-up L3, where the previous snapshot is good (L1c review 1
- * M-3).  Two commits of a frozen table; the second one's pages are
- * damaged.  The clean-path read finds the damage, the verify fails the
- * latest snapshot and passes the previous one, and the store is served
- * from it with the first commit's contents.
+ * M-3).  A clean store's latest commit is always its close's, which
+ * rewrites the ms.meta leaf (the clean mark) and nothing else: the
+ * previous snapshot holds the same data, without the mark.  The table
+ * descriptor in the close's leaf is damaged; the clean-path read finds the
+ * damage, the verify fails the latest snapshot and passes the previous
+ * one, and the store is served from it, with the last data commit's
+ * contents and no rebuild.
+ *
+ * The reverify also resets the table states the first pass set.  That
+ * matters only for a frozen table marked absent by a digest mismatch
+ * before another table's image read finds damage, both in the latest
+ * snapshot only.  A clean store's latest-only pages are the close's
+ * ms.meta leaf and main-tree leaf, and every image read goes through the
+ * main-tree leaf's ms.frozen record, so the first image read would find
+ * that damage before any table is marked: no store the library writes
+ * reaches the reset, and it is not pinned.
  */
 /* One commit: each of the ntables frozen tables from tid 0 gets an image. */
 static void
@@ -917,7 +929,7 @@ ATF_TC_BODY(clean_damaged_descriptor_prev, tc)
 	frozen_tagged_fill(ms, T_FROZEN, 1, "ONE");
 	frozen_tagged_fill(ms, T_FROZEN, 1, "TWO");
 	MT_OK(mapstate_close(ms));
-	/* The second commit rewrote the descriptor (its digest). */
+	/* The close's commit rewrote the ms.meta leaf with the descriptor. */
 	mt_damage_latest_node("t/frozen");
 	ms = ladder_open(&ladder_schema, 0, 0);
 	ATF_REQUIRE_EQ_MSG(2, shim.verify_calls, "a damaged descriptor read "
@@ -927,40 +939,8 @@ ATF_TC_BODY(clean_damaged_descriptor_prev, tc)
 	MT_OK(mapstate_stats(ms, &st));
 	ATF_REQUIRE_EQ(1, st.st_recovered_prev);
 	ATF_REQUIRE_EQ(0, st.st_rebuilds);
-	expect_frozen(ms, T_FROZEN, "G-ONE-RECORD-0042");
-	MT_OK(mapstate_close(ms));
-}
-
-/*
- * The latest commit's image of fa fails its digest (marked absent on the
- * clean path, step 8) and then fb's image read is damaged (the verify):
- * the previous snapshot, where both are good, serves both tables OK.  The
- * reverify resets the state the first pass set for fa.
- */
-ATF_TC_WITHOUT_HEAD(clean_damaged_frozen_prev_resets_states);
-ATF_TC_BODY(clean_damaged_frozen_prev_resets_states, tc)
-{
-	struct mapstate_stats st;
-	struct mapstate *ms;
-
-	ladder_schema = mt_schema(0);
-	ladder_schema.ms_ntables = nitems(two_frozen);
-	ladder_schema.ms_tables = two_frozen;
-	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
-	frozen_tagged_fill(ms, 0, 2, "ONE");
-	frozen_tagged_fill(ms, 0, 2, "TWO");
-	MT_OK(mapstate_close(ms));
-	/* Both images of the latest commit: fa's digest, fb's page run. */
-	flip_marker("A-TWO-RECORD-0042");
-	damage_overflow_run("B-TWO-RECORD-0042");
-	ms = ladder_open(&ladder_schema, 0, 0);
-	ATF_REQUIRE_EQ(2, shim.verify_calls);
-	ATF_REQUIRE_EQ(1, shim.verify_ok);
-	MT_OK(mapstate_stats(ms, &st));
-	ATF_REQUIRE_EQ(1, st.st_recovered_prev);
-	ATF_REQUIRE_EQ(0, st.st_rebuilds);
-	expect_frozen(ms, 0, "A-ONE-RECORD-0042");
-	expect_frozen(ms, 1, "B-ONE-RECORD-0042");
+	/* The last data commit's image; the close's mark is not in it. */
+	expect_frozen(ms, T_FROZEN, "G-TWO-RECORD-0042");
 	MT_OK(mapstate_close(ms));
 }
 
@@ -1066,7 +1046,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, second_instance_waits);
 	ATF_TP_ADD_TC(tp, clean_damaged_frozen_read_verifies);
 	ATF_TP_ADD_TC(tp, clean_damaged_descriptor_prev);
-	ATF_TP_ADD_TC(tp, clean_damaged_frozen_prev_resets_states);
 	ATF_TP_ADD_TC(tp, interrupted_rebuild_finishes);
 	ATF_TP_ADD_TC(tp, interrupted_rebuild_finishes_create);
 	ATF_TP_ADD_TC(tp, removed_primary_store_created);

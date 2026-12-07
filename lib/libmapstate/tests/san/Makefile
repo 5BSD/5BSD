@@ -28,8 +28,10 @@ SRCS.mapstate_fuzz_test= mapstate_fuzz_test.c san_options.c \
 CFLAGS+=	-I${.CURDIR:H} -I${LMS} -I${LMS}/cdb -I${LMDB} \
 		-I${CDB}/include -I${CDB}/sys/sys -DHAVE_NBTOOL_CONFIG_H=1 \
 		-DMDB_USE_POSIX_MUTEX=1 -DMDB_USE_ROBUST=1
-SANITIZE=	-fsanitize=address,undefined -fno-sanitize-recover=all \
-		-fno-omit-frame-pointer
+# Not alignment: LMDB reads its sub-pages and node headers unaligned
+# where the CPU allows it (MISALIGNED_OK, contrib/lmdb/mdb.c).
+SANITIZE=	-fsanitize=address,undefined -fno-sanitize=alignment \
+		-fno-sanitize-recover=all -fno-omit-frame-pointer
 CFLAGS+=	${SANITIZE}
 LDFLAGS+=	${SANITIZE}
 LIBADD+=	md pthread

@@ -37,6 +37,18 @@
 
 #include <mapstate.h>
 
+/*
+ * A build under AddressSanitizer (the tests' sanitized tier) tells the
+ * runtime before entering capability mode, so that a report needs no
+ * file system or sysctl access it would no longer have.
+ */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#include <sanitizer/common_interface_defs.h>
+#define	MAPSTATECTL_SANITIZED
+#endif
+#endif
+
 #define	DUMP_MAGIC	"mapstate-dump 1"
 #define	STAGING		".load"		/* load's staging suffix */
 #define	EPOCH		".epoch"	/* the library's epoch file suffix */
@@ -130,6 +142,15 @@ setup(const char *path, bool writer)
 	if (caph_rights_limit(pfd, &rights) != 0)
 		err(EX_OSERR, "cap_rights_limit");
 	caph_cache_catpages();
+#ifdef MAPSTATECTL_SANITIZED
+	{
+		__sanitizer_sandbox_arguments sargs;
+
+		memset(&sargs, 0, sizeof(sargs));
+		sargs.coverage_fd = -1;
+		__sanitizer_sandbox_on_notify(&sargs);
+	}
+#endif
 	if (caph_limit_stdio() != 0 || caph_enter() != 0)
 		err(EX_OSERR, "capability mode");
 }

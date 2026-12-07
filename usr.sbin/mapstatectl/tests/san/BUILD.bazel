@@ -17,7 +17,9 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
 })
 _DIRECTORY = "/usr/tests/usr.sbin/mapstatectl/san"
 _PACKAGE = "mapstate-tests"
-_SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+# Not alignment: LMDB reads unaligned where the CPU allows (MISALIGNED_OK).
+_SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize=alignment", "-fno-sanitize-recover=all",
+    "-fno-omit-frame-pointer"]
 [cc_import(name = name + "_interface", shared_library = library, deps = headers, target_compatible_with = _PLATFORM)
     for name, library, headers in [
         ("atf", "//lib/atf/libatf-c:atf_c_shared", ["//contrib/atf:c_headers"]),

@@ -37,8 +37,10 @@ SRCS+=		mapstate.c mapstate_frozen.c mapstate_meta.c mapstate_txn.c \
 CFLAGS+=	-I${LMS} -I${LMS}/cdb -I${LMDB} \
 		-I${CDB}/include -I${CDB}/sys/sys -DHAVE_NBTOOL_CONFIG_H=1 \
 		-DMDB_USE_POSIX_MUTEX=1 -DMDB_USE_ROBUST=1 \
-		-fsanitize=fuzzer,address,undefined -g
-LDFLAGS+=	-fsanitize=fuzzer,address,undefined \
+		-fsanitize=fuzzer,address,undefined -fno-sanitize=alignment \
+		-fno-sanitize-recover=all -g
+# Not alignment: LMDB reads unaligned where the CPU allows (MISALIGNED_OK).
+LDFLAGS+=	-fsanitize=fuzzer,address,undefined -fno-sanitize=alignment \
 		-Wl,--wrap=mdb_env_verify_fd
 LIBADD=		md pthread
 WARNS?=		2

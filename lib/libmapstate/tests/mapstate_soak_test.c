@@ -11,8 +11,8 @@
  *
  * Each cycle churns the EVICT table through its whole bound, rewrites the
  * live table, replaces the frozen image, holds the writer at its queue's
- * bound, and stalls a reader across the cycle's commits (released by the
- * cycle's end, an event).  The writer's apply waits on a gate the cycle
+ * bound, and stalls a reader across the cycle's commits (one reader thread
+ * for the run, released by the cycle's end, an event).  The writer's apply waits on a gate the cycle
  * opens only after its posts, so the writer holds at most one batch (at
  * most ms_queue_max records) and the queue at most ms_queue_max more:
  * 2 * ms_queue_max + 1 posts are refused at least once.  Assertions after
@@ -110,12 +110,23 @@ apply(struct mapstate_txn *tx, void *recp, void *arg)
 	return (mapstate_put(tx, T_KV, k, strlen(k), "w", 1));
 }
 
-/* A reader that holds a view until the cycle ends. */
+/*
+ * A reader that holds a view across each cycle's commits.  One thread for
+ * the whole run, driven by cycle numbers (events), so that no thread is
+ * created per cycle: a new thread's allocations in libthr would read as
+ * growth of the allocated bytes.
+ */
 struct stall {
 	struct mapstate		*ms;
 	pthread_mutex_t		 mtx;
 	pthread_cond_t		 cv;
-	bool			 begun, release;
+	uint64_t		 want, begun, release, done;
+	bool			 quit;
+};
+
+static struct stall stall = {
+	.mtx = PTHREAD_MUTEX_INITIALIZER,
+	.cv = PTHREAD_COND_INITIALIZER,
 };
 
 static void *
@@ -123,18 +134,45 @@ stall_reader(void *arg)
 {
 	struct stall *st = arg;
 	struct mapstate_view *v;
+	uint64_t c;
 
 	MT_OK(mapstate_view_alloc(st->ms, &v));
-	MT_OK(mapstate_view_begin(v));
 	(void)pthread_mutex_lock(&st->mtx);
-	st->begun = true;
-	(void)pthread_cond_broadcast(&st->cv);
-	while (!st->release)
-		(void)pthread_cond_wait(&st->cv, &st->mtx);
+	for (;;) {
+		while (!st->quit && st->want == st->done)
+			(void)pthread_cond_wait(&st->cv, &st->mtx);
+		if (st->quit)
+			break;
+		c = st->want;
+		(void)pthread_mutex_unlock(&st->mtx);
+		MT_OK(mapstate_view_begin(v));
+		(void)pthread_mutex_lock(&st->mtx);
+		st->begun = c;
+		(void)pthread_cond_broadcast(&st->cv);
+		while (st->release != c)
+			(void)pthread_cond_wait(&st->cv, &st->mtx);
+		(void)pthread_mutex_unlock(&st->mtx);
+		mapstate_view_end(v);
+		(void)pthread_mutex_lock(&st->mtx);
+		st->done = c;
+		(void)pthread_cond_broadcast(&st->cv);
+	}
 	(void)pthread_mutex_unlock(&st->mtx);
-	mapstate_view_end(v);
 	mapstate_view_free(v);
 	return (NULL);
+}
+
+/* Set field to value and wait until the reader has acted on it. */
+static void
+stall_step(uint64_t *field, uint64_t value, const uint64_t *ack)
+{
+
+	(void)pthread_mutex_lock(&stall.mtx);
+	*field = value;
+	(void)pthread_cond_broadcast(&stall.cv);
+	while (*ack != value)
+		(void)pthread_cond_wait(&stall.cv, &stall.mtx);
+	(void)pthread_mutex_unlock(&stall.mtx);
 }
 
 static void
@@ -143,21 +181,12 @@ cycle(struct mapstate *ms, struct mapstate_writer *w, uint64_t c,
 {
 	struct mapstate_frozen *fz;
 	struct mapstate_txn *tx;
-	struct stall st;
 	struct rec *r;
-	pthread_t th;
 	uint64_t i, posts, before;
 	char k[24];
 
-	memset(&st, 0, sizeof(st));
-	st.ms = ms;
-	(void)pthread_mutex_init(&st.mtx, NULL);
-	(void)pthread_cond_init(&st.cv, NULL);
-	ATF_REQUIRE(pthread_create(&th, NULL, stall_reader, &st) == 0);
-	(void)pthread_mutex_lock(&st.mtx);
-	while (!st.begun)
-		(void)pthread_cond_wait(&st.cv, &st.mtx);
-	(void)pthread_mutex_unlock(&st.mtx);
+	/* The reader begins its view (cycle c + 1, numbered from 1). */
+	stall_step(&stall.want, c + 1, &stall.begun);
 
 	/* The EVICT table through its whole bound, a key per commit. */
 	for (i = 0; i < mt_tables[T_EVICT].mt_max_entries; i++) {
@@ -191,11 +220,8 @@ cycle(struct mapstate *ms, struct mapstate_writer *w, uint64_t c,
 	    "held writer, none refused", (uintmax_t)c, (uintmax_t)posts);
 	MT_OK(mapstate_writer_drain(w));
 
-	(void)pthread_mutex_lock(&st.mtx);
-	st.release = true;
-	(void)pthread_cond_broadcast(&st.cv);
-	(void)pthread_mutex_unlock(&st.mtx);
-	ATF_REQUIRE(pthread_join(th, NULL) == 0);
+	/* The reader ends its view. */
+	stall_step(&stall.release, c + 1, &stall.done);
 }
 
 /* No reader slot leaks: every one of the schema's views can be begun. */
@@ -236,6 +262,7 @@ ATF_TC_BODY(soak, tc)
 	struct mapstate_writer *w;
 	struct mapstate_stats st;
 	struct mapstate *ms;
+	pthread_t th;
 	uint64_t c, steady, extra, refused, last_file;
 	size_t len, base, now;
 	bool tcache;
@@ -250,6 +277,8 @@ ATF_TC_BODY(soak, tc)
 	ATF_REQUIRE_MSG(!tcache, "malloc_conf did not turn the thread caches "
 	    "off");
 	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	stall.ms = ms;
+	ATF_REQUIRE(pthread_create(&th, NULL, stall_reader, &stall) == 0);
 	MT_OK(mapstate_writer_start(ms, apply, NULL, &w));
 	refused = 0;
 	last_file = 0;
@@ -287,6 +316,11 @@ ATF_TC_BODY(soak, tc)
 	printf("steady after %ju cycles: file %ju bytes, %zu bytes allocated, "
 	    "%ju posts dropped\n", (uintmax_t)c + 1, (uintmax_t)last_file,
 	    now, (uintmax_t)refused);
+	(void)pthread_mutex_lock(&stall.mtx);
+	stall.quit = true;
+	(void)pthread_cond_broadcast(&stall.cv);
+	(void)pthread_mutex_unlock(&stall.mtx);
+	ATF_REQUIRE(pthread_join(th, NULL) == 0);
 	mapstate_writer_stop(w);
 	ATF_REQUIRE(mapstate_verify(ms, &rep) == 0);
 	MT_OK(mapstate_close(ms));
