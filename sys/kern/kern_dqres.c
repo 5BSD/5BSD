@@ -5683,7 +5683,17 @@ dqres_follow_commit(struct image_params *imgp)
 		if (error != 0) {
 			if (error != EPERM)
 				error = EACCES;
-			counter_u64_add(dqres_followc_refused_attach, 1);
+			/*
+			 * RR7: a queue that began to close after the checks
+			 * (park 3) is refused as check 1 refuses it (EACCES,
+			 * refused_dead), the precheck's one-state rule.
+			 */
+			if (dqres_ops->dro_binding_dead(b)) {
+				error = EACCES;
+				counter_u64_add(dqres_followc_refused_dead, 1);
+			} else
+				counter_u64_add(dqres_followc_refused_attach,
+				    1);
 		}
 	}
 	if (error != 0) {

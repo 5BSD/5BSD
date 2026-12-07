@@ -110,6 +110,13 @@ dq_queue_create(struct thread *td, struct file *fp, struct pwddesc *pdp)
 	q->q_owner_token = td->td_proc->p_dqowner_token;
 	/* Unreachable until listed below: the one store of q_owner. */
 	q->q_owner = td->td_proc;
+	/*
+	 * The owner's jail (dq_resolve.c, dq_queue_owner_jail_attach):
+	 * false for any opener today, since PRIV_DRIVER refuses a jailed
+	 * one; read from the credential so that the flag never depends on
+	 * that alone.  Unreachable until listed below: a plain store.
+	 */
+	q->q_owner_jailed = jailed(td->td_ucred);
 	atomic_add_int(&td->td_proc->p_dqqueues, 1);
 	q->q_flags = DQ_Q_PINNED;
 	TAILQ_INIT(&q->q_pending);
