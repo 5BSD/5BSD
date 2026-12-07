@@ -133,6 +133,9 @@ ATF_TC_BODY(checksum_errors, tc)
 	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
 	ATF_REQUIRE(sh("zinject -t data -e checksum -f 100 %s/%s", mnt,
 	    MT_DATA) == 0);
+	/* What the pool reports, for a failure's report. */
+	(void)sh("dd if=%s/%s of=/dev/null bs=%d", mnt, MT_DATA, getpagesize());
+	(void)sh("zpool status -v %s", pool);
 	ATF_REQUIRE(write(go[1], "g", 1) == 1);
 	kq = kqueue();
 	ATF_REQUIRE(kq >= 0);
