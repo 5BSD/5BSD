@@ -221,6 +221,9 @@ ATF_TESTS_C+=	inotify_test
 ATF_TESTS_SH+=	inotify_lifetime_test
 ${PACKAGE}FILES+=	linux_inotify_lifetime.c
 ATF_TESTS_C+=	jaildesc_cap_test
+# Resource domains (rdom(4)): creates jails and changes kern.rdom.*: alone.
+ATF_TESTS_C+=	rdom_test
+TEST_METADATA.rdom_test+=	is_exclusive="true"
 ATF_TESTS_C+=	kill_zombie
 .if ${MK_OPENSSL} != "no"
 ATF_TESTS_C+=	ktls_test
@@ -369,6 +372,7 @@ LIBADD.unix_connectat+=			util
 LIBADD.unix_seqpacket_test+=		pthread
 LIBADD.inotify_test+=			util
 LIBADD.jaildesc_cap_test+=		jail
+LIBADD.rdom_test+=			jail pthread
 LIBADD.audit_token_test+=		bsm
 LIBADD.audit_token_helper+=		bsm
 LIBADD.responsibility_test+=		bsm

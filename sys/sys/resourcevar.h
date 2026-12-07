@@ -134,6 +134,7 @@ struct uidinfo {
 #ifdef	RACCT
 	struct racct *ui_racct;		/* (a) resource accounting */
 #endif
+	long	ui_rdomcnt;		/* (b) number of resource domains (appended) */
 };
 
 struct proc;
@@ -157,6 +158,7 @@ int	 chgvmmcnt(struct uidinfo *uip, int diff, rlim_t max);
 int	 chgenvfdcnt(struct uidinfo *uip, int diff, rlim_t max);
 int	 chgenvfdbytes(struct uidinfo *uip, int diff, rlim_t max);
 int	 chgexechold(struct uidinfo *uip, int diff, rlim_t max);
+int	 chgrdomcnt(struct uidinfo *uip, int diff, rlim_t max);
 int	 kern_proc_setrlimit(struct thread *td, struct proc *p, u_int which,
 	    struct rlimit *limp);
 struct plimit

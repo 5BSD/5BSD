@@ -7003,6 +7003,8 @@ file_type_to_name(short type)
 		return ("channel");
 	case DTYPE_DQ:
 		return ("dq");
+	case DTYPE_RDOM:
+		return ("rdom");
 	default:
 		return ("unkn");
 	}

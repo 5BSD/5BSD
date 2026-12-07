@@ -82,7 +82,7 @@ struct nameidata;
 #define	DTYPE_LINUXSIGNALFD 132	/* Linux signalfd (compat/linux) */
 #define	DTYPE_LINUXPERF 133	/* Linux perf event (compat/linux) */
 #define	DTYPE_DQ	134	/* DescriptorQueue served object (dev/dq) */
-/* 135 is reserved for DTYPE_RDOM (resource-domain identity; draft). */
+#define	DTYPE_RDOM	135	/* resource domain (rdom(4)) */
 #define	DTYPE_AUTHISSUER 136	/* launch authority issuer (auth_issuer(2)) */
 #define	DTYPE_LAUNCHGRANT 137	/* launch grant (auth_grant(2)) */
 #define	DTYPE_CHANNEL	138	/* channel end, listener, connector (channel(4)) */

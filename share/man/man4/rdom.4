@@ -1,0 +1,226 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 5, 2026
+.Dt RDOM 4
+.Os
+.Sh NAME
+.Nm rdom
+.Nd resource domains
+.Sh SYNOPSIS
+.In sys/rdom.h
+.Sh DESCRIPTION
+A resource domain is a named, kernel-held identity that jails can be bound to.
+Domains form a tree below the root domain.
+This version only tracks identity and lifetime: no process is a member of a
+domain, nothing is accounted and nothing is enforced.
+Every policy request is refused with
+.Er EOPNOTSUPP
+and the feature bits stay zero.
+.Pp
+A domain is used through descriptors.
+Each descriptor carries Capsicum rights, and the right needed is checked on the
+descriptor an operation names, never on the caller:
+.Bl -tag -width ".Dv CAP_RDOM_CONFIGURE"
+.It Dv CAP_RDOM_CONFIGURE
+open, create and configure children (a policy request).
+.It Dv CAP_RDOM_OBSERVE
+read the state of the domain and list its children.
+.It Dv CAP_RDOM_ATTACH
+bind the domain to a jail.
+.It Dv CAP_RDOM_DELETE
+retire the domain.
+.El
+.Pp
+A descriptor can be passed with
+.Xr sendmsg 2
+and narrowed with
+.Xr cap_rights_limit 2 ;
+the receiver holds exactly the rights that are left, also in capability mode.
+Nothing needs the descriptor to be opened by an unjailed or privileged
+process.
+.Pp
+The operations are
+.Xr ioctl 2
+requests on
+.Pa /dev/rdom
+that name descriptors by number.
+The device itself holds no authority and is world-accessible; the calling
+process needs
+.Dv CAP_IOCTL
+on the device descriptor.
+Every request structure has a
+.Va version
+(1) and a
+.Va size
+that must equal the structure size; reserved fields must be zero.
+No structure holds a user address, and 32-bit callers are not supported.
+A descriptor returned by a request is written to the
+.Va fd
+field of the structure; if that write fails the descriptor stays open.
+.Bl -tag -width ".Dv RDOM_RETIRE"
+.It Dv RDOM_ROOT
+Return a descriptor with every right for the root domain.
+Needs
+.Dv PRIV_RDOM_CREATE
+and is refused with
+.Er EPERM
+to a jailed caller and with
+.Er ECAPMODE
+in capability mode: a jail is given a descriptor for its own domain by a
+process outside it, and a descriptor reaches only its own subtree.
+.It Dv RDOM_OPEN
+Open the child
+.Va key
+(1 to
+.Dv RDOM_KEY_MAX
+bytes, any value) of the domain
+.Va parent_fd
+names, which needs
+.Dv CAP_RDOM_CONFIGURE .
+With
+.Dv RDOM_CREATE
+the child is created if it does not exist; that also needs
+.Dv PRIV_RDOM_CREATE ,
+which the root user of a jail has, so a jail can create below the
+descriptor it was given.
+The new descriptor carries every right, whatever the parent descriptor
+carries: holding
+.Dv CAP_RDOM_CONFIGURE
+on a domain is authority over its whole subtree, and a holder who must not have
+the rest passes a narrowed descriptor of the child, not the parent.
+.Va boot
+must be the boot identity returned by
+.Dv RDOM_ROOT
+.Pq Er ESTALE
+otherwise.
+A non-zero
+.Va expected_id
+makes the call open-only and fails with
+.Er ESTALE
+unless the key still names exactly that identity.
+Identifiers are 64 bits, are never reused within a boot and are not kept for
+dead domains, so an identity that is gone is always
+.Er ESTALE ;
+an identity that was never issued
+.Pq above the highest one
+is
+.Er EINVAL .
+.It Dv RDOM_INFO
+Return the identity, parent, state, number of bound jails, open descriptors and
+child entries, depth and key
+.Pq Dv CAP_RDOM_OBSERVE .
+.It Dv RDOM_NEXT
+Return the next direct child with an identifier above
+.Va cursor
+.Pq Dv CAP_RDOM_OBSERVE .
+.Er ENOENT
+ends the list.
+.It Dv RDOM_RETIRE
+Retire the domain and all its descendants
+.Pq Dv CAP_RDOM_DELETE .
+The identifier must match
+.Pq Er ESTALE .
+The root cannot be retired
+.Pq Er EPERM .
+A retired domain can no longer be opened by key and gets no new children or
+jail bindings, and its key can be created again.
+Jails already bound and open descriptors are not affected.
+The domain is freed when its last jail binding, descriptor and child are gone.
+.It Dv RDOM_POLICY
+Set a policy knob
+.Pq Dv CAP_RDOM_CONFIGURE .
+All knobs
+.Pq Dv RDOM_KNOB_CPU_BANDWIDTH , RDOM_KNOB_CPU_WEIGHT , RDOM_KNOB_MEMORY
+fail with
+.Er EOPNOTSUPP ,
+an unknown knob with
+.Er EINVAL .
+.El
+.Pp
+A domain that is ALIVE stays registered, even with no descriptor and no jail,
+until it is retired.
+.Ss Jails
+.Xr jail_set 2
+takes the parameter
+.Va rdom_fd ,
+the number of a descriptor with
+.Dv CAP_RDOM_ATTACH .
+A negative value, which
+.Xr jail_get 2
+reports for it, means none.
+A jail without it is bound to its parent's domain.
+An updating call that also attaches may not carry it
+.Pq Er EINVAL ;
+a call that creates the jail (
+.Ql jail -cm
+when the jail is new) may.
+The binding is the last step of the call, so a call that fails does not use
+it up.
+The domain must be the parent's domain or below it
+.Pq Er EPERM ,
+and an explicit binding must not be to a retired domain
+.Pq Er ENOENT .
+A child jail with no
+.Va rdom_fd
+inherits its parent's binding even if that domain has been retired, since
+retiring does not touch bound jails and the parent still holds the domain.
+The binding is made once, may be made when the jail is created or later by
+an update, and only while no process is in the jail and it has no child
+jails
+.Pq Er EBUSY .
+It lasts until the jail is freed.
+An update that clears
+.Va persist
+and carries
+.Va rdom_fd
+on an empty jail can fail with
+.Er EBUSY
+because the jail's persistence reference is released after the check; the call
+can be repeated.
+.Va rdom_id
+in
+.Xr jail_get 2
+is the identifier of the bound domain
+.Pq 1 for the root .
+.Ss Limits
+Creating a domain fails with
+.Er EPERM
+without
+.Dv PRIV_RDOM_CREATE ,
+with
+.Er EDQUOT
+past
+.Va kern.rdom.max_per_uid
+(per real user of a creator outside any jail) or
+.Va kern.rdom.max_per_prison
+(for a creator inside a jail: it is charged to the topmost jail of its tree,
+that is the ancestor that is a child of the host, so nested jails share one cap,
+and never to its user; the default is far below the others), and with
+.Er ENOSPC
+past
+.Va kern.rdom.max
+or at depth
+.Dv RDOM_DEPTH_MAX .
+.Va kern.rdom.count
+is the number of live domains and
+.Va kern.rdom.features
+the enforcement features, always 0.
+.Sh FILES
+.Bl -tag -width ".Pa /dev/rdom"
+.It Pa /dev/rdom
+.El
+.Sh SEE ALSO
+.Xr cap_rights_limit 2 ,
+.Xr ioctl 2 ,
+.Xr jail_set 2 ,
+.Xr rights 4 ,
+.Xr jail 8
+.Sh HISTORY
+Resource domains first appeared in 5BSD.
+.Sh BUGS
+The new Capsicum rights widen
+.Dv CAP_ALL ;
+a program built before they existed cannot carry them.

@@ -368,8 +368,21 @@
 /* Allows for posix_fadvise(2). */
 #define	CAP_POSIX_FADVISE	CAPRIGHT(1, 0x0004000000000000ULL)
 
+/*
+ * Resource-domain descriptor rights (rdom(4)), taken from the pool of
+ * unused bits (CAP_UNUSED1_50 down to CAP_UNUSED1_47).
+ */
+/* Allows creating, opening and configuring child domains. */
+#define	CAP_RDOM_CONFIGURE	CAPRIGHT(1, 0x0002000000000000ULL)
+/* Allows reading a domain's state. */
+#define	CAP_RDOM_OBSERVE	CAPRIGHT(1, 0x0001000000000000ULL)
+/* Allows binding a domain to a jail (jail_set rdom_fd). */
+#define	CAP_RDOM_ATTACH		CAPRIGHT(1, 0x0000800000000000ULL)
+/* Allows retiring a domain. */
+#define	CAP_RDOM_DELETE		CAPRIGHT(1, 0x0000400000000000ULL)
+
 /* All used bits for index 1. */
-#define	CAP_ALL1		CAPRIGHT(1, 0x01FC000001FFFFFFULL)
+#define	CAP_ALL1		CAPRIGHT(1, 0x01FFC00001FFFFFFULL)
 
 /* Available bits for index 1. */
 #define	CAP_UNUSED1_26		CAPRIGHT(1, 0x0000000002000000ULL)
@@ -393,10 +406,6 @@
 #define	CAP_UNUSED1_44		CAPRIGHT(1, 0x0000080000000000ULL)
 #define	CAP_UNUSED1_45		CAPRIGHT(1, 0x0000100000000000ULL)
 #define	CAP_UNUSED1_46		CAPRIGHT(1, 0x0000200000000000ULL)
-#define	CAP_UNUSED1_47		CAPRIGHT(1, 0x0000400000000000ULL)
-#define	CAP_UNUSED1_48		CAPRIGHT(1, 0x0000800000000000ULL)
-#define	CAP_UNUSED1_49		CAPRIGHT(1, 0x0001000000000000ULL)
-#define	CAP_UNUSED1_50		CAPRIGHT(1, 0x0002000000000000ULL)
 
 /* Backward compatibility. */
 #define	CAP_POLL_EVENT		CAP_EVENT
