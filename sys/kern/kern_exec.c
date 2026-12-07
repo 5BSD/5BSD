@@ -575,6 +575,7 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 	 * Initialize part of the common data
 	 */
 	bzero(imgp, sizeof(*imgp));
+	imgp->dq_attached = dq_attached;
 	imgp->proc = p;
 	imgp->td = td;
 	imgp->attr = &attr;
@@ -684,6 +685,16 @@ interpret:
 		    &newtextvp);
 		if (error != 0)
 			goto exec_fail;
+		/*
+		 * A supervised process whose supervisor is gone cannot
+		 * fexecve: EIO (attached), EACCES (launched), after
+		 * fexecve's own errors (dq-supervision-follows-
+		 * responsibility.md 6.4).
+		 */
+		if (dq_attached && (error = dqres_exec_dead(td)) != 0) {
+			vrele(newtextvp);
+			goto exec_fail;
+		}
 
 		exec_image_vnode_from_vnode(imgp, newtextvp, IS_FORM_FD);
 	}

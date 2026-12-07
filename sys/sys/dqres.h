@@ -522,6 +522,8 @@ bool	dqres_inject_drop(struct thread *td);
  * Callers include opt_dq.h first.
  */
 bool	dq_faultinj_fhold_fail(void);
+/* debug.dq.exec_hold_pause: an attached exec parks in exec_hold(). */
+void	dq_faultinj_exec_hold_pause(u_int point);
 #endif
 int	dqres_consult_slot(struct thread *td, int slot);
 void	dq_intent_slot_content(struct dq_intent *di, int slot,
@@ -746,6 +748,28 @@ EVENTHANDLER_DECLARE(dq_queue_closed, dq_queue_closed_fn);
  */
 bool	dqres_cred_change_refused(struct proc *p);
 bool	dqres_privchange_refused(struct proc *p);
+
+/*
+ * Part X of dq-supervision-follows-responsibility.md (exec decisions of
+ * supervised processes) and its seam with FK1 (supervision follows
+ * responsibility).
+ *
+ * dqres_follow_binding: the binding a process launched for it follows,
+ * pending its exec's commit (p_dqfollow), not held; NULL when p is not
+ * follow-pending.  Read without a lock by p's own thread.
+ * dqres_follow_precheck: the follow commit's checks 1-4 (6.3) for td's
+ * follow binding b, before its exec is posted: 0, or the commit's errno
+ * (EACCES: the queue is closing; EPERM: td owns a queue, the queue's
+ * credential may not take it, or the attach preconditions fail).
+ * dqres_exec_dead (6.4, X-D5): the exec of a process that is attached
+ * (EIO) or launched (EACCES) to a binding whose queue is closing, else 0;
+ * called for a process in exec by do_execve's descriptor branch (so that
+ * fexecve's errno comes before the image checks') and at the hold point
+ * (exec_hold()), whatever the exec hold's phases.
+ */
+struct dqres_binding *dqres_follow_binding(struct proc *p);
+int	dqres_follow_precheck(struct thread *td, struct dqres_binding *b);
+int	dqres_exec_dead(struct thread *td);
 
 /*
  * Served jails (dq-jail-scope-and-capmode.md Part A): the jail record is

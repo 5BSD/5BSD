@@ -4,9 +4,9 @@
  *
  * The exec hold (capability-broker-rules.md 4.2): the point where an exec
  * is paused after every MAC check and before the point of no return, so
- * that a decision phase (today only dq(4)'s exec guard) can decide it, and
- * commit what it decided immediately before the old address space is
- * destroyed.  The kernel core owns the phase slots, the admission wait and
+ * that a decision phase (dq(4)'s exec guard, and an attached process's own
+ * supervisor) can decide it, and commit what it decided immediately before
+ * the old address space is destroyed.  The kernel core owns the phase slots, the admission wait and
  * the caps on held execs; a phase owns its decision.
  *
  * With no phase active an exec pays one load in exec_alloc_args(), and one
@@ -22,7 +22,10 @@
 
 #define	EXEC_HOLD_PHASE_AUTHORIZE	0	/* reserved: OES (OM-4) */
 #define	EXEC_HOLD_PHASE_GUARD		1	/* dq(4): the exec guard */
-#define	EXEC_HOLD_NPHASES		2
+#define	EXEC_HOLD_PHASE_BROKER		2	/* dq(4): an attached process's
+						   own supervisor
+						   (DQ_QF_EXECDECIDE) */
+#define	EXEC_HOLD_NPHASES		3
 
 /* What the ELF activator knows about the image at the decision. */
 #define	EXEC_ELF_DYN			0x0001	/* ET_DYN */
@@ -51,9 +54,12 @@ struct thread;
  * kept phase sees eho_commit (immediately before exec_new_vmspace; on an
  * error the process is unchanged and the exec fails with it), eho_result
  * (once, with the exec's outcome) and eho_drop (always, last).
- * eho_admit_exempt (optional) says that the phase will never hold the
- * calling thread's next exec, so admission does not make it wait for room
- * when the caps are full; it must not sleep.
+ * eho_admit_wants says, without a lock and without sleeping, whether the
+ * phase may hold the calling thread's next exec at all: admission reserves
+ * room only for an exec some active phase wants.  eho_admit_exempt
+ * (optional) refines a want when the caps are full: the phase will not
+ * hold this exec after all (whatever its image), so admission does not
+ * make it wait for room; it must not sleep either.
  */
 struct exec_hold_ops {
 	int	(*eho_decide)(struct thread *, struct image_params *,
@@ -62,14 +68,25 @@ struct exec_hold_ops {
 	int	(*eho_commit)(struct thread *, struct image_params *);
 	void	(*eho_result)(struct image_params *, int error);
 	void	(*eho_drop)(struct image_params *);
+	bool	(*eho_admit_wants)(struct thread *);
 	bool	(*eho_admit_exempt)(struct thread *);
 };
 
 /* Phase slots: one registration each; EBUSY when taken. */
 int	exec_hold_register(int phase, const struct exec_hold_ops *ops);
 void	exec_hold_unregister(int phase);	/* clears, then drains */
-/* A registered phase asks to be consulted (true) or not (false). */
+/*
+ * A registered phase asks to be consulted (true) or not (false): one
+ * switch, for a phase with one owner (the guard's binding).
+ */
 void	exec_hold_set_active(int phase, bool active);
+/*
+ * Or, for a phase that many owners turn on (the queues with
+ * DQ_QF_EXECDECIDE): a count of active references, delta +1 or -1; the
+ * phase is consulted while it is not 0.  Called with no lock held.  A phase
+ * uses one of the two, never both.
+ */
+void	exec_hold_ref_active(int phase, int delta);
 bool	exec_hold_active(void);
 
 /* The exec path (kern_exec.c, imgact_elf.c). */

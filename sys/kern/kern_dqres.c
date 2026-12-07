@@ -499,6 +499,53 @@ dqres_cred_change_refused(struct proc *p)
 	return (p->p_pd != NULL && p->p_pd->pd_dqres != NULL);
 }
 
+/*
+ * XK1-STUB: replaced by FK1.  A process becomes follow-pending only
+ * through FK1's responsibility_set(2) follow (p_dqfollow); until then no
+ * process is.
+ */
+struct dqres_binding *
+dqres_follow_binding(struct proc *p __unused)
+{
+
+	return (NULL);
+}
+
+/*
+ * XK1-STUB: replaced by FK1 (the follow commit's checks 1-4).  Never
+ * reached while dqres_follow_binding() returns NULL.
+ */
+int
+dqres_follow_precheck(struct thread *td __unused,
+    struct dqres_binding *b __unused)
+{
+
+	return (0);
+}
+
+/*
+ * 6.4 (Q11b), X-D5: an exec on a dead binding.  An attached process whose
+ * supervisor is gone gets EIO, as its path exec's lookup does; a launched
+ * process (pending its follow commit) EACCES, as its commit would; both
+ * whatever DQ_QF_EXECDECIDE says.  The caller is in its exec, so its
+ * record and its follow do not change.
+ */
+int
+dqres_exec_dead(struct thread *td)
+{
+	struct dqres_binding *b;
+	struct dqres *dr;
+
+	if (dqres_ops == NULL)
+		return (0);
+	dr = atomic_load_ptr(&td->td_proc->p_pd->pd_dqres);
+	if (dr != NULL)
+		return (dr->dr_binding != NULL &&
+		    dqres_ops->dro_binding_dead(dr->dr_binding) ? EIO : 0);
+	b = dqres_follow_binding(td->td_proc);
+	return (b != NULL && dqres_ops->dro_binding_dead(b) ? EACCES : 0);
+}
+
 int
 dqres_kpath_refused(struct thread *td)
 {

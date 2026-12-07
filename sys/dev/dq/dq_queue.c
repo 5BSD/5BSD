@@ -38,6 +38,7 @@
 #include <sys/queue.h>
 #include <sys/refcount.h>
 #include <sys/dqres.h>
+#include <sys/execpolicy.h>
 #include <sys/sdt.h>
 #include <sys/selinfo.h>
 #include <sys/signalvar.h>
@@ -196,6 +197,7 @@ dq_queue_die(struct dq_queue *q)
 	struct dq_async *da;
 	struct pwddesc *pdp;
 	u_int i, n, nobjs;
+	bool execdecide;
 
 	TAILQ_INIT(&freed);
 	mtx_lock(&dq_mtx);
@@ -229,10 +231,25 @@ dq_queue_die(struct dq_queue *q)
 	 */
 	pdp = q->q_owner_pd;
 	q->q_owner_pd = NULL;
+	/*
+	 * The queue decides no more execs (X-D2 step 4): the bit goes in the
+	 * section that sets DEAD, after which no DQ_IOC_QUEUE_FLAGS changes
+	 * it, and the active reference it held is dropped below, unlocked.
+	 */
+	execdecide = (q->q_qflags & DQ_QF_EXECDECIDE) != 0;
+	/*
+	 * A release store, after CLOSING: an exec that reads the bit clear
+	 * (dq_xd_queue, acquire) then sees CLOSING at its hold point's
+	 * dead-binding check (exec_hold_dead) and fails closed.
+	 */
+	atomic_store_rel_int(&q->q_qflags,
+	    q->q_qflags & ~DQ_QF_EXECDECIDE);
 	q->q_dier = curthread;
 	nobjs = q->q_nobjects;
 	DQ_UNLOCK(q);
 	mtx_unlock(&dq_mtx);
+	if (execdecide)
+		exec_hold_ref_active(EXEC_HOLD_PHASE_BROKER, -1);
 	/* It may be the last reference: it frees and vrele's (no lock). */
 	if (pdp != NULL)
 		pddrop(pdp);
@@ -390,6 +407,8 @@ dq_queue_owner_pwd(struct dq_queue *q, struct pwd **pwdp)
 	pdp = q->q_owner_pd;
 	pdref(pdp);
 	DQ_UNLOCK(q);
+	/* X-20: the owner may exit and the queue die here. */
+	DQ_FI_PAUSE(DQ_FI_OWNER_PWD, 1);
 	PWDDESC_XLOCK(pdp);
 	pwd = pwd_hold_pwddesc(pdp);
 	PWDDESC_XUNLOCK(pdp);
@@ -2523,7 +2542,7 @@ dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 int
 dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
     struct thread *td, sbintime_t deadline, struct dq_exec_hold *xh,
-    struct dq_data **replyp, uint64_t *idp)
+    uint32_t cflags, struct dq_data **replyp, uint64_t *idp)
 {
 	struct dq_event_k *ev;
 	struct dq_post_answer pa;
@@ -2535,6 +2554,7 @@ dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
 		return (EDEADLK);
 	ev = dq_event_alloc(NULL, DQ_OP_EXEC_DECIDE, body, bodylen, td);
 	ev->ev_mutates = false;
+	ev->ev_hdr.de_caller.dc_flags |= cflags;
 	dq_exec_hold_ref(xh);
 	ev->ev_xhold = xh;
 	error = dq_event_post_wait_ev(q, NULL, ev, td, DQ_WAIT_CATCH,
@@ -3627,18 +3647,87 @@ dq_queue_push(struct dq_queue *q, const struct dq_push_args *args)
 	return (0);
 }
 
+/*
+ * DQ_IOC_QUEUE_FLAGS.  DQ_QF_EXECDECIDE also activates the exec hold's
+ * supervisor phase (dq-supervision-follows-responsibility.md X-D2): a
+ * queue holds exactly one active reference (exec_hold_ref_active) while
+ * its bit is set, and the reference follows the bit's real transition,
+ * serialised by q_mtx, which owns the word:
+ *
+ *  - a set takes a tentative reference first, with no lock held, then
+ *    reads the old bit and stores the new word in one DQ_LOCK section,
+ *    and returns the tentative reference after unlocking if the bit was
+ *    already set (or the call failed);
+ *  - a clear reads and stores in one section and drops one reference
+ *    after unlocking if the bit was set;
+ *  - the die clears the bit in the section that sets DEAD and drops the
+ *    reference after unlocking (dq_queue_die); no set reaches a dead queue
+ *    (ENXIO).
+ *
+ * No fail-open window: (1) every transition of the bit reads the old value
+ * and writes the new in one q_mtx section, so the transitions are totally
+ * ordered; (2) the bit becomes set only in a set section that read it
+ * clear, whose reference was taken before that section and is kept; (3)
+ * that reference is dropped only by the clear or die whose section read
+ * it set, after that section cleared it.  So while a queue's bit is set,
+ * the reference that set it is held, the phase's count is at least 1, and
+ * (exec_hold_ref_active changing the count and the active flag in one
+ * section) the phase is active: no exec whose exec_hold() starts while
+ * some bit is set finds exec_hold_nactive 0 because of that queue.  Two
+ * sets: exactly one section reads the bit clear; the other returns its
+ * tentative reference.  Two clears: exactly one reads it set.  A set
+ * racing a clear ends with the bit set and one reference, or clear and
+ * none, by which section ran first.  An exec that passed exec_hold()
+ * before the set returned may not be decided (the guard's ARM rule).
+ *
+ * The guard queue may not set the bit (EINVAL), tested under
+ * dq_execguard_mtx so that the binding cannot change meanwhile; BIND
+ * refuses a queue with it under the same two locks (EBUSY).  Lock order:
+ * dq_execguard_mtx -> q_mtx, as everywhere; exec_hold_mtx is taken with
+ * neither held.
+ */
 int
 dq_queue_flags(struct dq_queue *q, struct dq_queue_flags *qf)
 {
+	uint32_t old;
+	bool execdecide, guard, setting;
+	int error;
 
 	if (((qf->dqf_set | qf->dqf_clear) & ~DQ_QF_VALID) != 0 ||
 	    (qf->dqf_set & qf->dqf_clear) != 0 || qf->dqf_pad0 != 0)
 		return (EINVAL);
+	execdecide = ((qf->dqf_set | qf->dqf_clear) & DQ_QF_EXECDECIDE) != 0;
+	setting = (qf->dqf_set & DQ_QF_EXECDECIDE) != 0;
+	if (setting) {
+		/* The tentative reference, before the bit can be seen set. */
+		exec_hold_ref_active(EXEC_HOLD_PHASE_BROKER, 1);
+		/* X-16b, X-22: between the reference and the section. */
+		DQ_FI_PAUSE(DQ_FI_EXECDECIDE_SET, 1);
+	}
+	guard = execdecide ? dq_execguard_lock_queue(q) : false;
+	old = 0;
 	DQ_LOCK(q);
-	qf->dqf_old = q->q_qflags;
-	q->q_qflags = (q->q_qflags & ~qf->dqf_clear) | qf->dqf_set;
+	if ((q->q_flags & DQ_Q_DEAD) != 0)
+		error = ENXIO;		/* L-1: the die cleared the bit */
+	else if (setting && guard)
+		error = EINVAL;		/* X-D8: never on the guard queue */
+	else {
+		error = 0;
+		old = q->q_qflags;
+		qf->dqf_old = old;
+		q->q_qflags = (old & ~qf->dqf_clear) | qf->dqf_set;
+	}
 	DQ_UNLOCK(q);
-	return (0);
+	if (execdecide)
+		dq_execguard_unlock();
+	/*
+	 * A set that found the bit set, or failed, returns its tentative
+	 * reference; a clear that found it set drops the bit's.
+	 */
+	if (setting ? (error != 0 || (old & DQ_QF_EXECDECIDE) != 0) :
+	    (execdecide && (old & DQ_QF_EXECDECIDE) != 0))
+		exec_hold_ref_active(EXEC_HOLD_PHASE_BROKER, -1);
+	return (error);
 }
 
 /* A controller may lower its depth below the system bound, never raise it. */
