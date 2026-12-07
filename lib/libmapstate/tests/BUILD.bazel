@@ -6,5 +6,5 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load(":tests.bzl", "mapstate_tests")
 mapstate_tests()
 # The helpers header, for usr.sbin/mapstatectl/tests (-I of this directory).
-cc_library(name = "test_header", hdrs = ["mapstate_test.h"], strip_include_prefix = ".",
+cc_library(name = "test_header", hdrs = ["mapstate_test.h", "mapstate_fi.h"], strip_include_prefix = ".",
     visibility = ["//usr.sbin/mapstatectl/tests:__pkg__"])
