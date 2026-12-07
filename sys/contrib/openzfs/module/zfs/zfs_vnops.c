@@ -291,10 +291,13 @@ zfs_setup_direct(struct znode *zp, zfs_uio_t *uio, zfs_uio_rw_t rw,
 	if (rw == UIO_WRITE && zfs_uio_resid(uio) < zp->z_blksz)
 		goto out;
 
+	/*
+	 * The platform may decline Direct I/O for user pages that it holds
+	 * but cannot use (on FreeBSD, unmanaged or fictitious pages).  It
+	 * then returns 0 with UIO_DIRECT clear, and the request is directed
+	 * through the ARC as uncached I/O.
+	 */
 	error = zfs_uio_get_dio_pages_alloc(uio, rw);
-	if (error)
-		goto out;
-	ASSERT(uio->uio_extflg & UIO_DIRECT);
 
 out:
 	*ioflagp = ioflag;
