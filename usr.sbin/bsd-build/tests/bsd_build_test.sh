@@ -1,9 +1,15 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Kory Heard
-setup()
+# setup_tool: the build-bsd under test (-v bsd_build=PATH names a freshly built
+# one) and nothing else; the --source-root cases do not need /usr/src.
+setup_tool()
 {
     tool=$(atf_config_get bsd_build /usr/sbin/build-bsd)
     [ -f "$tool" ] || atf_skip 'build-bsd not installed'
+}
+setup()
+{
+    setup_tool
     [ -f /usr/src/Makefile ] || atf_skip 'DEFERRED_SOURCE_TIER: source build frontend requires /usr/src (vm-provider.sh SRC_IMAGE)'
 }
 # py_unittest STDOUT-CHECK ARG...: run a Python unittest program (ARG...)
@@ -571,6 +577,7 @@ source_root_fixture()
     mkdir -p "$root/release/tools"
     cp "$tree/release/tools/hardware-ports.amd64" "$root/release/tools"
     mkdir "$root/.git"
+    echo 'ref: refs/heads/main' > "$root/.git/HEAD"
     touch "$root/Makefile.inc1"
     chmod -R go-w "$root"
 }
@@ -581,15 +588,19 @@ source_root_head()
 }
 source_root_body()
 {
-    setup
+    setup_tool
     # The default plan names /usr/src and no other tree.
-    atf_check -s exit:0 -o save:default.plan -e empty "$tool" plan kernel
-    atf_check -s exit:0 -o ignore grep -e '-C /usr/src ' default.plan
-    atf_check -s exit:0 -o ignore grep 'source-provenance.py capture --source /usr/src ' default.plan
+    if [ -f /usr/src/Makefile ]; then
+        atf_check -s exit:0 -o save:default.plan -e empty "$tool" plan kernel
+        atf_check -s exit:0 -o ignore grep -e '-C /usr/src ' default.plan
+        atf_check -s exit:0 -o ignore grep 'source-provenance.py capture --source /usr/src ' default.plan
+        atf_check -s exit:1 -o empty -e empty grep '^source:' default.plan
+    fi
     source_root_fixture
     for action in kernel world stage packages; do
         atf_check -s exit:0 -o save:alt.plan -e empty "$tool" plan $action --source-root "$root"
         atf_check -s exit:0 -o ignore grep "$root" alt.plan
+        atf_check -s exit:0 -o ignore grep "^source: root=.* git-dir=.*/.git common-dir=none\$" alt.plan
         # No step reads the default tree; /usr/obj/usr/src holds shared state only.
         atf_check -s exit:1 -o empty -e empty grep -E '(^|[ =])/usr/src([ /]|$)' alt.plan
     done
@@ -604,7 +615,7 @@ source_root_media_head()
 }
 source_root_media_body()
 {
-    setup
+    setup_tool
     [ -w /usr/obj/usr/src/repo ] || atf_skip 'requires standard object repository fixture access'
     source_root_fixture
     repository=/usr/obj/usr/src/repo/bsd-build-test-media-$$
@@ -633,7 +644,7 @@ source_root_refusals_head()
 }
 source_root_refusals_body()
 {
-    setup
+    setup_tool
     source_root_fixture
     refuse()
     {
@@ -673,7 +684,7 @@ source_root_refusals_body()
     refuse 'must be a git checkout' "$tool" plan kernel --source-root "$root"
     rm "$root/.git"
     touch "$root/.git"
-    atf_check -s exit:0 -o ignore -e empty "$tool" plan kernel --source-root "$root"
+    refuse 'regular file of 1 to 4096 bytes' "$tool" plan kernel --source-root "$root"
     rm "$root/.git"
     mv "$root/.git.real" "$root/.git"
     mv "$root/Makefile.inc1" "$root/Makefile.real"
@@ -695,7 +706,7 @@ source_root_foreign_owner_head()
 }
 source_root_foreign_owner_body()
 {
-    setup
+    setup_tool
     source_root_fixture
     chown -R nobody "$root"
     atf_check -s not-exit:0 -o empty -e match:'must be owned by root or the invoking user' \
@@ -704,6 +715,148 @@ source_root_foreign_owner_body()
     chown nobody "$root/Makefile.inc1"
     atf_check -s not-exit:0 -o empty -e match:'must be owned by root or the invoking user' \
         "$tool" plan kernel --source-root "$root"
+}
+atf_test_case source_root_gitfile
+source_root_gitfile_head()
+{
+    atf_set descr '--source-root: a gitfile is read, and the git directory and commondir it leads to are checked like the root'
+}
+source_root_gitfile_body()
+{
+    setup_tool
+    source_root_fixture
+    refuse()
+    {
+        pattern=$1; shift
+        atf_check -s not-exit:0 -o empty -e match:"$pattern" "$@"
+    }
+    rm -rf "$root/.git"
+    mkdir gitdir common
+    echo 'ref: refs/heads/main' > gitdir/HEAD
+    echo 'ref: refs/heads/main' > common/HEAD
+    chmod -R go-w gitdir common
+    gd=$(cd gitdir && pwd -P)
+    cdir=$(cd common && pwd -P)
+    # A valid gitfile, absolute and relative to the checkout; the plan names the git directory.
+    printf 'gitdir: %s\n' "$gd" > "$root/.git"
+    atf_check -s exit:0 -o save:plan -e empty "$tool" plan kernel --source-root "$root"
+    atf_check -s exit:0 -o ignore grep "^source: root=.* git-dir=$gd common-dir=none\$" plan
+    printf 'gitdir: ../gitdir\n' > "$root/.git"
+    atf_check -s exit:0 -o save:plan -e empty "$tool" plan kernel --source-root "$root"
+    atf_check -s exit:0 -o ignore grep "^source: root=.* git-dir=$gd common-dir=none\$" plan
+    # A linked worktree names a shared repository in commondir; it is checked too.
+    printf '../common\n' > gitdir/commondir
+    printf 'gitdir: %s\n' "$gd" > "$root/.git"
+    atf_check -s exit:0 -o save:plan -e empty "$tool" plan kernel --source-root "$root"
+    atf_check -s exit:0 -o ignore grep "^source: root=.* git-dir=$gd common-dir=$cdir\$" plan
+    rm "$cdir/HEAD"
+    refuse 'no regular HEAD' "$tool" plan kernel --source-root "$root"
+    echo 'ref: refs/heads/main' > "$cdir/HEAD"
+    chmod g+w "$cdir"
+    refuse 'must not be writable by group or others' "$tool" plan kernel --source-root "$root"
+    chmod g-w "$cdir"
+    printf '/nonexistent/common\n' > gitdir/commondir
+    refuse 'No such file' "$tool" plan kernel --source-root "$root"
+    rm gitdir/commondir
+    # Malformed, unreachable or unsafe gitfiles are refused.
+    : > "$root/.git"
+    refuse 'regular file of 1 to 4096 bytes' "$tool" plan kernel --source-root "$root"
+    head -c 5000 /dev/zero | tr '\0' a > "$root/.git"
+    refuse 'regular file of 1 to 4096 bytes' "$tool" plan kernel --source-root "$root"
+    printf 'garbage\n' > "$root/.git"
+    refuse "single line 'gitdir: PATH'" "$tool" plan kernel --source-root "$root"
+    printf 'gitdir: \n' > "$root/.git"
+    refuse "single line 'gitdir: PATH'" "$tool" plan kernel --source-root "$root"
+    printf 'gitdir: %s\nextra\n' "$gd" > "$root/.git"
+    refuse "single line 'gitdir: PATH'" "$tool" plan kernel --source-root "$root"
+    printf 'gitdir: %s/missing\n' "$gd" > "$root/.git"
+    refuse 'No such file' "$tool" plan kernel --source-root "$root"
+    mkdir nohead
+    printf 'gitdir: %s/nohead\n' "$(pwd -P)" > "$root/.git"
+    refuse 'no regular HEAD' "$tool" plan kernel --source-root "$root"
+    mkdir headlink
+    ln -s "$gd/HEAD" headlink/HEAD
+    printf 'gitdir: %s/headlink\n' "$(pwd -P)" > "$root/.git"
+    refuse 'no regular HEAD' "$tool" plan kernel --source-root "$root"
+    mkdir "gitdir space"
+    echo 'ref: refs/heads/main' > "gitdir space/HEAD"
+    printf 'gitdir: %s/gitdir space\n' "$(pwd -P)" > "$root/.git"
+    refuse 'may contain only letters' "$tool" plan kernel --source-root "$root"
+    chmod g+w gitdir
+    printf 'gitdir: %s\n' "$gd" > "$root/.git"
+    refuse 'must not be writable by group or others' "$tool" plan kernel --source-root "$root"
+    chmod g-w gitdir
+    chmod g+w "$root/.git"
+    refuse 'must not be writable by group or others' "$tool" plan kernel --source-root "$root"
+    chmod g-w "$root/.git"
+    atf_check -s exit:0 -o ignore -e empty "$tool" plan kernel --source-root "$root"
+}
+atf_test_case source_root_ancestors cleanup
+source_root_ancestors_head()
+{
+    atf_set descr '--source-root: an ancestor writable by others is refused; only a root-owned sticky directory is exempt'
+}
+source_root_ancestors_body()
+{
+    setup_tool
+    source_root_fixture
+    refuse()
+    {
+        pattern=$1; shift
+        atf_check -s not-exit:0 -o empty -e match:"$pattern" "$@"
+    }
+    # The test directory is the root's parent.
+    chmod g+w "$(pwd)"
+    refuse 'must not be writable by group or others' "$tool" plan kernel --source-root "$root"
+    chmod g-w,o+w "$(pwd)"
+    refuse 'must not be writable by group or others' "$tool" plan kernel --source-root "$root"
+    chmod o-w "$(pwd)"
+    atf_check -s exit:0 -o ignore -e empty "$tool" plan kernel --source-root "$root"
+    # A sticky directory owned by the invoking user is not the exemption.
+    mkdir stk
+    cp -R "$root" stk/root
+    chmod 1777 stk
+    refuse 'must not be writable by group or others' "$tool" plan kernel --source-root "$(pwd)/stk/root"
+    chmod 755 stk
+    # /tmp, root-owned and sticky, is.
+    if [ -k /tmp ] && [ "$(stat -f %u /tmp)" = 0 ]; then
+        tmp=$(mktemp -d /tmp/bsd-build-sr.XXXXXX)
+        echo "$tmp" > created-dir
+        cp -R "$root" "$tmp/root"
+        atf_check -s exit:0 -o ignore -e empty "$tool" plan kernel --source-root "$tmp/root"
+    fi
+}
+source_root_ancestors_cleanup()
+{
+    if [ -f created-dir ]; then
+        path=$(cat created-dir)
+        case "$path" in /tmp/bsd-build-sr.*) rm -rf "$path";; esac
+    fi
+}
+atf_test_case source_root_passwd_home
+source_root_passwd_home_head()
+{
+    atf_set descr '--source-root: the passwd home of SUDO_USER is refused, and only when SUDO_USER names that user'
+}
+source_root_passwd_home_body()
+{
+    setup_tool
+    which getent >/dev/null 2>&1 || atf_skip 'getent not available'
+    sudo_user= ; sudo_home=
+    getent passwd > passwd.list
+    while IFS=: read -r name _ uid _ _ home _; do
+        case "$home" in ''|/|/home/*|/usr/home/*|/nonexistent) continue;; esac
+        [ -d "$home" ] || continue
+        [ "$uid" != "$(id -u)" ] || continue
+        sudo_user=$name; sudo_home=$home
+        break
+    done < passwd.list
+    [ -n "$sudo_user" ] || atf_skip 'no other user with an existing home outside /home'
+    atf_check -s not-exit:0 -o empty -e match:'must not be under a home directory' \
+        env -u HOME SUDO_USER="$sudo_user" "$tool" plan kernel --source-root "$sudo_home"
+    # Without SUDO_USER the same directory is refused for another reason.
+    atf_check -s not-exit:0 -o empty -e not-match:'under a home directory' \
+        env -u HOME -u SUDO_USER "$tool" plan kernel --source-root "$sudo_home"
 }
 atf_test_case dtrace_bootstrap_plan
 dtrace_bootstrap_plan_body()
@@ -2354,5 +2507,8 @@ atf_init_test_cases()
     atf_add_test_case source_root_media
     atf_add_test_case source_root_refusals
     atf_add_test_case source_root_foreign_owner
+    atf_add_test_case source_root_gitfile
+    atf_add_test_case source_root_ancestors
+    atf_add_test_case source_root_passwd_home
     atf_add_test_case dtrace_bootstrap_plan
 }

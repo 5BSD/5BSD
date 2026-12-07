@@ -58,6 +58,33 @@ class SourceProvenanceTest(unittest.TestCase):
         self.assertEqual(len(second['untracked_files']), 1)
         self.assertRegex(second['untracked_files'][0]['sha256'], r'^[0-9a-f]{64}$')
 
+    def test_git_environment_cannot_name_another_checkout(self):
+        other = self.root / 'other'
+        other.mkdir()
+        for args in (('init', '-q'), ('config', 'user.email', 't@example.invalid'),
+                     ('config', 'user.name', 'Other')):
+            subprocess.run(['git', '-C', str(other), *args], check=True)
+        (other / 'other.c').write_text('int other;\n')
+        subprocess.run(['git', '-C', str(other), 'add', 'other.c'], check=True)
+        subprocess.run(['git', '-C', str(other), 'commit', '-qm', 'other'], check=True)
+        own = self.git('rev-parse', 'HEAD').decode().strip()
+        foreign = subprocess.run(['git', '-C', str(other), 'rev-parse', 'HEAD'], check=True,
+                                 stdout=subprocess.PIPE).stdout.decode().strip()
+        self.assertNotEqual(own, foreign)
+        saved = {key: os.environ.get(key) for key in ('GIT_DIR', 'GIT_WORK_TREE')}
+        os.environ['GIT_DIR'] = str(other / '.git')
+        os.environ['GIT_WORK_TREE'] = str(other)
+        try:
+            receipt = self.root / 'env.json'
+            provenance.capture(self.source, receipt)
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        self.assertEqual(json.loads(receipt.read_text())['git_commit'], own)
+
     def test_stage_digest_binds_payload_mode_and_symlink_target(self):
         source_receipt = self.root / 'receipt.json'
         provenance.capture(self.source, source_receipt)

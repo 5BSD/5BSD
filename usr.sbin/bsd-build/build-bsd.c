@@ -182,12 +182,19 @@ canonical(const char *n) { char *p=future(get(n));set(n,p,false);free(p); }
  * user and of SUDO_USER, each also by realpath.  The root and every ancestor
  * must be a directory owned by root or the caller and not writable by group
  * or others (a root-owned sticky ancestor such as /tmp is the one exception);
- * .git must be a directory or a gitfile, never a symlink, and Makefile.inc1
- * a regular file nobody else can write.  The checks run again, on the same
- * device and inode, before the first step of a real run.
+ * .git must be a directory or a gitfile ("gitdir: PATH", one line, never a
+ * symlink), and Makefile.inc1 a regular file nobody else can write.  The git
+ * directory it names, and the commondir of a linked worktree, get the same
+ * character and directory checks and must hold a regular HEAD, because git
+ * reads its config, hooks and objects from there.  Only the root, its
+ * ancestors, those git directories and Makefile.inc1 are checked; the tree
+ * itself is trusted as the owner's code.  Ownership is judged against the
+ * effective user.  The checks run again, on the same device and inode,
+ * before a real run creates its run directory.
  * The helpers behind loader-build, bsdinstall, secureboot-test and bazel-test
  * name /usr/src themselves, so those actions refuse an explicit root.
  */
+#define SOURCE_ROOT_CHARS "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./+-"
 static dev_t source_root_dev;
 static ino_t source_root_ino;
 static bool
@@ -216,8 +223,13 @@ trusted_owner(const struct stat *st,const char *path)
 {
  if(st->st_uid!=0 && st->st_uid!=geteuid())errx(1,"--source-root: %s must be owned by root or the invoking user",path);
 }
+/*
+ * The root and every ancestor must be a directory owned by root or the
+ * caller and not writable by group or others; a root-owned sticky ancestor
+ * such as /tmp is the one exception.  *top receives the final component.
+ */
 static void
-source_root_check(const char *physical,bool recheck)
+dir_chain(const char *physical,struct stat *top)
 {
  char path[PATH_MAX];struct stat st;size_t n=strlen(physical);
  for(size_t i=0;i<=n;i++){
@@ -229,18 +241,76 @@ source_root_check(const char *physical,bool recheck)
   if(!S_ISDIR(st.st_mode))errx(1,"--source-root: %s must be a directory",path);
   trusted_owner(&st,path);
   if(st.st_mode&022){
-   bool top=(i==n);
-   if(top || !((st.st_mode&S_ISVTX) && st.st_uid==0))errx(1,"--source-root: %s must not be writable by group or others",path);
+   bool last=(i==n);
+   if(last || !((st.st_mode&S_ISVTX) && st.st_uid==0))errx(1,"--source-root: %s must not be writable by group or others",path);
   }
-  if(i==n){
-   if(recheck && (st.st_dev!=source_root_dev || st.st_ino!=source_root_ino))fail("--source-root changed after validation");
-   source_root_dev=st.st_dev;source_root_ino=st.st_ino;
-  }
+  if(i==n)*top=st;
  }
- char *git=format("%s/.git",physical),*marker=format("%s/Makefile.inc1",physical);
+}
+/* The contents of a small regular file that only the owner can write. */
+static char *
+small_file(const char *path)
+{
+ struct stat st;char *text;
+ int fd=open(path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+ if(fd<0 || fstat(fd,&st)<0 || !S_ISREG(st.st_mode) || st.st_size<1 || st.st_size>4096)
+  errx(1,"--source-root: %s must be a regular file of 1 to 4096 bytes",path);
+ trusted_owner(&st,path);
+ if(st.st_mode&022)errx(1,"--source-root: %s must not be writable by group or others",path);
+ if(!(text=malloc((size_t)st.st_size+1)) || read(fd,text,(size_t)st.st_size)!=st.st_size)err(1,"--source-root: %s",path);
+ close(fd);text[st.st_size]='\0';
+ if(strlen(text)!=(size_t)st.st_size)errx(1,"--source-root: %s contains a NUL",path);
+ return text;
+}
+/*
+ * A git directory, given absolute or relative to base: the same characters
+ * and directory checks as the root, and a regular HEAD.
+ */
+static char *
+git_dir_check(const char *given,const char *base)
+{
+ char physical[PATH_MAX],*joined,*head;struct stat st;
+ if(!*given || strspn(given,SOURCE_ROOT_CHARS)!=strlen(given))errx(1,"--source-root: git directory %s may contain only letters, digits and _ . / + -",given);
+ joined=*given=='/'?strdup(given):format("%s/%s",base,given);
+ if(!joined)err(1,"strdup");
+ if(!realpath(joined,physical))errx(1,"--source-root: git directory %s: %s",joined,strerror(errno));
+ free(joined);
+ if(strspn(physical,SOURCE_ROOT_CHARS)!=strlen(physical))errx(1,"--source-root: git directory %s may contain only letters, digits and _ . / + -",physical);
+ dir_chain(physical,&st);
+ head=format("%s/HEAD",physical);
+ if(lstat(head,&st)<0 || !S_ISREG(st.st_mode))errx(1,"--source-root: %s is not a git directory (no regular HEAD)",physical);
+ trusted_owner(&st,head);
+ if(st.st_mode&022)errx(1,"--source-root: %s must not be writable by group or others",head);
+ free(head);
+ return strdup(physical);
+}
+/* Where git reads this checkout's repository: shown by the plan. */
+static char *source_git_dir,*source_common_dir;
+static void
+source_root_check(const char *physical,bool recheck)
+{
+ struct stat st,top;char *git,*marker,*text,*nl,*commondir;
+ dir_chain(physical,&top);
+ if(recheck && (top.st_dev!=source_root_dev || top.st_ino!=source_root_ino))fail("--source-root changed after validation");
+ source_root_dev=top.st_dev;source_root_ino=top.st_ino;
+ git=format("%s/.git",physical);marker=format("%s/Makefile.inc1",physical);
  if(lstat(git,&st)<0 || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)))fail("--source-root must be a git checkout (.git must be a directory or a gitfile, not a symlink)");
  trusted_owner(&st,git);
- if(S_ISDIR(st.st_mode) && (st.st_mode&022))fail("--source-root: .git must not be writable by group or others");
+ free(source_git_dir);free(source_common_dir);source_common_dir=NULL;
+ if(S_ISDIR(st.st_mode))source_git_dir=git_dir_check(git,physical);
+ else{
+  text=small_file(git);nl=strchr(text,'\n');
+  if(nl){if(nl[1])errx(1,"--source-root: %s must hold the single line 'gitdir: PATH'",git);*nl='\0';}
+  if(strncmp(text,"gitdir: ",8) || !text[8])errx(1,"--source-root: %s must hold the single line 'gitdir: PATH'",git);
+  source_git_dir=git_dir_check(text+8,physical);free(text);
+ }
+ /* A linked worktree reads the shared repository named by commondir. */
+ commondir=format("%s/commondir",source_git_dir);
+ if(lstat(commondir,&st)==0){
+  text=small_file(commondir);if((nl=strchr(text,'\n'))){if(nl[1])errx(1,"--source-root: %s must hold one line",commondir);*nl='\0';}
+  source_common_dir=git_dir_check(text,source_git_dir);free(text);
+ }else if(errno!=ENOENT)err(1,"--source-root: %s",commondir);
+ free(commondir);
  int fd=open(marker,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
  if(fd<0 || fstat(fd,&st)<0 || !S_ISREG(st.st_mode))fail("--source-root must contain a regular Makefile.inc1 (a symlink is refused)");
  close(fd);trusted_owner(&st,marker);
@@ -253,14 +323,14 @@ source_root_init(void)
  const char *requested=get("source-root");char physical[PATH_MAX];
  if(!selected("source-root")){source_root=requested;return;}
  if(*requested!='/')fail("--source-root must be an absolute path");
- if(strspn(requested,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./+-")!=strlen(requested))
+ if(strspn(requested,SOURCE_ROOT_CHARS)!=strlen(requested))
   fail("--source-root may contain only letters, digits and _ . / + -");
  if(strstr(requested,"/../") || strstr(requested,"/./") || (strlen(requested)>=3 && !strcmp(requested+strlen(requested)-3,"/..")))
   fail("--source-root must not contain traversal");
  if(oneof(request.action,"loader-build|bsdinstall|secureboot-test|bazel-test"))
   fail("--source-root is not supported by loader-build, bsdinstall, secureboot-test or bazel-test (their helpers read /usr/src)");
  if(!realpath(requested,physical))errx(1,"--source-root %s: %s",requested,strerror(errno));
- if(strspn(physical,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./+-")!=strlen(physical))
+ if(strspn(physical,SOURCE_ROOT_CHARS)!=strlen(physical))
   fail("--source-root may contain only letters, digits and _ . / + -");
  if(home_refused(physical))fail("--source-root must not be under a home directory");
  source_root_check(physical,false);
@@ -1400,6 +1470,7 @@ show_request(void)
 {
  if(!request.json){printf("build-bsd: action=%s cpus=%u kernel=%s production=%s bundle-signing-mode=%s target=%s/%s board=%s backend=%s\n",request.action,request.jobs,get("kernel"),request.production?"yes":"no",get("signing"),request.target,request.arch,get("board"),request.bazel_backend?"bazel":"bsd-make");puts(request.bazel_backend && action("packages")?"qualification: scope=receipt-bound-Bazel-package-import-and-combined-publication latest-advances-after-verification source-packages=receipt-bound kernel-build-context=receipt-bound":request.bazel_backend?"qualification: scope=configured-Bazel-world-kernel-compilation system-backend=not-qualified tests=not-selected stage=not-built packages=not-built publication=not-performed":action("bazel-test")?(*get("bazel-inputs")?"qualification: scope=source-configured-qualification workspace-mode=explicit-inputs bazel=9-or-later runtime=selected-by-inputs system-backend=not-qualified":"qualification: scope=bazel-compile-comparison bazel=9-or-later module-resolution=offline-pinned-lockfile make-install-reference=requested runtime=not-performed system-backend=not-qualified"):firmware_test()?"security: verification-scope=firmware-only boot-verification=qemu-qualification-requested system-image-verification=not-performed root-protection-verification=not-performed":action("loader-build")?"security: verification-scope=trusted-builder-loader-compilation boot-verification=not-performed root-protection-verification=not-performed activation-authorized=no":action("inventory")?"security: verification-scope=package-payload-inventory input-authentication=not-performed activation-authorized=no":action("inventory-audit")?"security: verification-scope=selected-package-review-inventory input-authentication=not-performed program-compatibility-verification=not-performed authority-assigned=no":action("state-storage")?"security: verification-scope=offline-state-provisioning generation-authentication=not-performed activation-authorized=no":action("snapshot")?"security: verification-scope=signed-repository-snapshot consumer-verification=requested generation-authentication=not-performed activation-authorized=no":action("compose-config")?"security: verification-scope=explicit-configuration-composition input-authentication=not-performed service-policy-validation=not-performed activation-authorized=no":action("boot-observe")?"security: verification-scope=installed-boot-observation boot-verification=not-performed program-compatibility-verification=not-performed activation-authorized=no":action("boot-stage")?"security: verification-scope=boot-transport-makefs-input generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("boot-check")?"security: verification-scope=collected-boot-transport-consistency generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("image")?"security: verification-scope=trusted-builder-filesystem-image input-authentication=not-performed generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("construct")?"security: verification-scope=trusted-builder-construction input-authentication=not-performed generation-authentication=not-performed activation-authorized=no":action("deploy")?"security: verification-scope=packages-bundles-and-filesystem generation-authentication=not-performed boot-verification=not-performed root-protection-verification=not-performed":action("reconcile")?"security: verification-scope=offline-filesystem-reconciliation input-authentication=not-performed boot-verification=not-performed root-protection-verification=not-performed":action("secureboot-test")?"security: verification-scope=uefi-and-loader boot-verification=qemu-qualification-requested system-image-verification=qemu-qualification-requested root-protection-verification=not-performed bootstrap-integrity-verification=kernel-dependent program-compatibility-verification=bounded-vm-fixture-requested":"security: verification-scope=system-bundles boot-verification=not-performed root-protection-verification=not-performed");printf("publication: kernel-test-option-configuration=%s kernel-test-option-binary-check=%s kernel-mandatory-option-configuration=%s kernel-mandatory-option-binary-check=%s\n",kernel_option_configuration(),kernel_option_binary_check(),kernel_mandatory_configuration(),kernel_option_binary_check());
   if(request.bazel_backend || (action("bazel-test") && *get("bazel-inputs")))printf("bootstrap-sdk: receipt=optional-format-5-field verification=pending-before-Bazel host-arch=%s target-arch=%s trust-mode=signed-requires-trusted-verifier;unsigned-requires-explicit-allow\n",request.host_arch,request.arch);
+  if(selected("source-root") && source_git_dir)printf("source: root=%s git-dir=%s common-dir=%s\n",source_root,source_git_dir,source_common_dir?source_common_dir:"none");
   /* A profile without ports publishes the kernel identity and no hardware packages. */
   if(request.packages && !request.hardware)puts("hardware: backend=kernel-identity-only hardware-packages=none hardware-compilation=not-performed");
   return;}
@@ -1491,11 +1562,19 @@ media_checksums(void)
  }
  return 0;
 }
+extern char **environ;
 static void
 sanitize(void)
 {
  const char *names[]={"MAKEFLAGS","MFLAGS","MAKEOVERRIDES","MAKELEVEL","MAKEOBJDIRPREFIX","DESTDIR","DISTDIR","SRCCONF","SRC_ENV_CONF","__MAKE_CONF","ALLOW_DEBUG_MALLOC","TARGET","TARGET_ARCH","PKG_REPO_SIGNING_KEY","HARDWARE_SIGNING_KEY","KERNCONFDIR","KERNFAST","NO_KERNELCONFIG","REPODIR","PUBLISH_REPODIR","BASE_REPOSITORY","HARDWARE_REPO","COMPLETE_REPOSITORY","HARDWARE_ABI","HARDWARE_ABI_FILE","HARDWARE_BACKEND","WSTAGEDIR","KSTAGEDIR","SSTAGEDIR"};
  for(size_t i=0;i<nitems(names);i++)unsetenv(names[i]);
+ /* Git reads its repository, index, config and diff driver from GIT_*; a stale one would name another checkout. */
+ for(char **e=environ;e && *e;){
+  if(strncmp(*e,"GIT_",4)){e++;continue;}
+  char *name=strndup(*e,strcspn(*e,"="));
+  if(!name)err(1,"strndup");
+  unsetenv(name);free(name);e=environ;
+ }
 }
 int
 main(int argc,char **argv)
@@ -1512,9 +1591,9 @@ main(int argc,char **argv)
  if(!request.plan){
   mkdirs(OBJECT "/usr/src");int lock=open(OBJECT "/usr/src/.bsd-build.lock",O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
   if(lock<0 || flock(lock,LOCK_EX|LOCK_NB)<0)err(1,"build lock");
+  if(selected("source-root"))source_root_check(source_root,true);
   mkdirs(RUNS);if(mkdir(request.run,0700)<0)err(1,"run directory");
   signal(SIGINT,signal_handler);signal(SIGTERM,signal_handler);signal(SIGHUP,signal_handler);signal(SIGPIPE,SIG_IGN);
-  if(selected("source-root"))source_root_check(source_root,true);
  }
  show_request();
  for(size_t i=0;i<request.count;i++){
