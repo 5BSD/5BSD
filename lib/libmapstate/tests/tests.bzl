@@ -85,7 +85,9 @@ def mapstate_tests():
             bindir = _DIRECTORY)
         manifests.append(":install_" + program)
     # libmapstate_fi.so (libmapstate_fi/Makefile): the shim, to be preloaded.
-    cc_library(name = "fi_objects", srcs = ["mapstate_fi.c", "mapstate_fi.h"], copts = libc_test_copts(6),
+    # A shared object: WARNS 6 without the program-only -fPIE.
+    cc_library(name = "fi_objects", srcs = ["mapstate_fi.c", "mapstate_fi.h"],
+        copts = [flag for flag in libc_test_copts(6) if flag != "-fPIE"],
         local_defines = ["FI_PRELOAD"], features = ["bsd_small_pic"], linkstatic = True,
         target_compatible_with = _PLATFORM)
     cc_shared_library(name = "fi_shared", deps = [":fi_objects"], shared_lib_name = "libmapstate_fi.so",
