@@ -1519,6 +1519,50 @@ struct pfioc_state_kill {
 	u_int16_t		psk_rdomain;
 };
 
+/*
+ * 5BSD: conditional removal of one locally-created, owned UDP/RDR state.
+ * Fixed V1 ABI, no pointers or native-size fields.  ID and creator are the
+ * values stored in the state (hostid is stored raw; pfctl swaps it only for
+ * display).  IPv4 addresses and ports are in network byte order; all other
+ * integers are host order.
+ * Strings are nonempty canonical NUL-terminated arrays with zero tails.
+ * Reserved fields and result must be zero on input.  No wildcard predicates.
+ */
+#define PF_UDP_COND_VERSION	1
+#define PF_UDP_COND_DRYRUN	0x01
+#define PF_UDP_COND_NO_RULES	0x02
+#define PF_UDP_COND_DELETED	1
+#define PF_UDP_COND_ABSENT	2
+#define PF_UDP_COND_MISMATCH	3
+#define PF_UDP_COND_STALE	4
+#define PF_UDP_COND_MATCH	5	/* dry-run only */
+struct pf_udp_cond_key {
+	u_int32_t	addr[2];
+	u_int16_t	port[2];
+	u_int16_t	rdomain;
+	u_int8_t	af;
+	u_int8_t	reserved;
+};
+struct pfioc_udp_cond {
+	u_int64_t	id;
+	u_int32_t	creatorid;
+	u_int32_t	version;
+	u_int32_t	flags;
+	u_int32_t	result;
+	u_int32_t	ticket;	/* live GETRULES transaction on this fd */
+	u_int8_t	proto;
+	u_int8_t	direction;
+	u_int16_t	reserved0;
+	struct pf_udp_cond_key key[2];	/* PF_SK_WIRE, PF_SK_STACK */
+	char		ifname[16];
+	char		anchor[1024];
+	char		owner[64];	/* retired RDR match-rule label */
+	char		generation[64];	/* current active label, distinct */
+	u_int32_t	reserved[4];
+};
+/* Reserved 5BSD state-management extension; old kill ioctls are unchanged. */
+#define DIOCUDPSTATECOND	_IOWR('D', 240, struct pfioc_udp_cond)
+
 struct pfioc_states {
 	size_t	ps_len;
 	union {
