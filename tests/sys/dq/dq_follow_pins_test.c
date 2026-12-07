@@ -1458,12 +1458,16 @@ p18_sysctl(int what, pid_t pid)
 	    errno);
 }
 
-/* Run cmd with arguments; its status, and whether its output has want. */
+/*
+ * Run cmd with arguments; its status, and whether a line of its output
+ * names pid in its own column: " <pid> " inside a line (fstat), or
+ * "<pid> " at a line's start (procstat right-aligns the PID in five
+ * columns, so a five-digit pid has no space before it).
+ */
 static int
-p18_cmd(const char *cmd, const char *flag, pid_t pid, const char *want,
-    bool *found)
+p18_cmd(const char *cmd, const char *flag, pid_t pid, bool *found)
 {
-	char buf[16384], spid[16];
+	char buf[16384], spid[16], want[32];
 	int out[2], status;
 	size_t got;
 	pid_t c;
@@ -1487,7 +1491,11 @@ p18_cmd(const char *cmd, const char *flag, pid_t pid, const char *want,
 	(void)close(out[0]);
 	if (waitpid(c, &status, 0) != c)
 		_exit(132);
+	(void)snprintf(want, sizeof(want), " %d ", (int)pid);
 	*found = strstr(buf, want) != NULL;
+	(void)snprintf(want, sizeof(want), "\n%d ", (int)pid);
+	*found = *found || strstr(buf, want) != NULL ||
+	    strncmp(buf, want + 1, strlen(want + 1)) == 0;
 	/* For the case's report. */
 	printf("%s %s %d:\n%s\n", cmd, flag, (int)pid, buf);
 	fflush(stdout);
@@ -1509,7 +1517,6 @@ p18_body(void *arg)
 	struct p18_arg *a = arg;
 	struct p18_one *o;
 	struct p18_res r;
-	char want[32];
 	int ip[2], op[2], i, fd;
 	pid_t pid, l;
 	long words[3];
@@ -1529,10 +1536,9 @@ p18_body(void *arg)
 			(void)close(fd);
 		o->kqueue = p18_sysctl(KERN_PROC_KQUEUE, pid);
 		/* A row of the process's descriptors names its pid. */
-		(void)snprintf(want, sizeof(want), " %d ", (int)pid);
 		o->procstat_status = p18_cmd("/usr/bin/procstat", "-f", pid,
-		    want, &o->procstat_pid);
-		o->fstat_status = p18_cmd("/usr/bin/fstat", "-p", pid, want,
+		    &o->procstat_pid);
+		o->fstat_status = p18_cmd("/usr/bin/fstat", "-p", pid,
 		    &o->fstat_pid);
 	}
 	/* The Linux reader, in a child (attached and in J as well). */
