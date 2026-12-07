@@ -420,7 +420,9 @@ skip elsewhere with `DEFERRED_TEST_KERNEL_TIER`; run them with
 `KERNEL_TIER=test`.  Cases that check a ZFS behaviour of their working
 directory (`lib/libmapstate`'s ordered-boot ladder and its ZFS durability
 rules) skip on a UFS root with `DEFERRED_ZFS_ROOT_TIER`; run them with
-`ROOT_FS=zfs`.  All are counted on their own lines, not as passes.
+`ROOT_FS=zfs`.  Long runs (`lib/libmapstate`'s soak) skip with
+`DEFERRED_SOAK_TIER` unless `KYUA_VARS=test_suites.FreeBSD.soak=yes`.
+All are counted on their own lines, not as passes.
 `sys/vfs/ufs_quota_lock_order` and
 `sys/dq/dq_resolve_test:kernel_consumer_quotaon` need a kernel with
 `options QUOTA`, which GENERIC and MINIMAL have, and skip on a kernel
