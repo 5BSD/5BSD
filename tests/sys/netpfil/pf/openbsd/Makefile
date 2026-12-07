@@ -60,6 +60,25 @@ TEST_METADATA.jail_test+=	required_user="root" \
 				is_exclusive="true"
 ${PACKAGE}FILESMODE_tproxy.py=	0555
 
+# Exact ownership-scoped conditional UDP state deletion (5BSD ABI V1).
+ATF_TESTS_SH+= udp_state_cond_test
+TEST_METADATA.udp_state_cond_test+= execenv="" execenv_jail_params="" \
+    required_user="root" is_exclusive="true" \
+    required_programs="python3.12"
+PROGS+= udp_state_cond
+# The only PROGS here: install the helper beside the ATF script, not in /usr/bin.
+BINDIR= ${TESTSDIR}
+MAN.udp_state_cond=
+CFLAGS.udp_state_cond+= -I${SRCTOP}/sys/netpfil/openbsd-pf/user
+CFLAGS.udp_state_cond+= -I${SRCTOP}/contrib/openbsd-pf/sys
+CFLAGS.udp_state_cond+= -include ${SRCTOP}/sys/netpfil/openbsd-pf/user/openbsd_compat.h
+${PACKAGE}FILES+= udp_state_cond_fixture.py
+${PACKAGE}FILESMODE_udp_state_cond_fixture.py= 0555
+# Offline source and fixture checks, run by hand (no kernel or /dev/pf).
+${PACKAGE}FILES+= check_udp_state_cond_source.py test_udp_state_cond_fixture.py
+${PACKAGE}FILESMODE_check_udp_state_cond_source.py= 0555
+${PACKAGE}FILESMODE_test_udp_state_cond_fixture.py= 0555
+
 SRCTREE_FILES!=	cd ${SRCTOP} && find contrib/openbsd-pf -type f \
 		    ! -name README.5BSD | sort
 
@@ -73,6 +92,15 @@ bsd.regress.mk: ${SRCTOP}/contrib/openbsd-pf/share/mk/bsd.regress.mk \
     ${.CURDIR}/bsd.regress.mk.sed
 	sed -f ${.CURDIR}/bsd.regress.mk.sed \
 	    ${SRCTOP}/contrib/openbsd-pf/share/mk/bsd.regress.mk > ${.TARGET}
+
+# pf_find_state() must not reuse an inpcb's cached state key for another flow
+# (one unconnected UDP socket answering two peers; TCP control).
+ATF_TESTS_SH+= inpcb_state_key_test
+TEST_METADATA.inpcb_state_key_test+= execenv="" execenv_jail_params="" \
+    required_user="root" is_exclusive="true" \
+    required_programs="python3.12"
+${PACKAGE}FILES+= inpcb_state_key.py
+${PACKAGE}FILESMODE_inpcb_state_key.py= 0555
 
 .include "${SRCTOP}/tests/srctree.mk"
 .include <bsd.test.mk>

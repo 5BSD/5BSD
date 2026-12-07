@@ -285,6 +285,7 @@ struct user {
 #define	KF_TYPE_AUTHISSUER	131
 #define	KF_TYPE_LAUNCHGRANT	132
 #define	KF_TYPE_CHANNEL		133
+#define	KF_TYPE_RDOM		134
 #define	KF_TYPE_UNKNOWN	255
 
 #define	KF_VTYPE_VNON	0

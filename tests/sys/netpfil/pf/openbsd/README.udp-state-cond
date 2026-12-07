@@ -1,0 +1,185 @@
+Conditional UDP state deletion — K1 source candidate
+==================================================
+
+Built and run: udp_state_cond_test passes 9/9 on the integration kernel
+(GENERIC-TEST, INVARIANTS+WITNESS, plane on; run8 stage I) and fails 9/9 with
+pf_find_state commit 3f225b1a9f1 reverted (stage J). Nothing is installed on
+a host. No proxy calls this ABI in this batch. Existing running kernels do not gain support from a header or
+helper update. The reproduced retained UDP state defect remains open until a
+new kernel plus a separately reviewed proxy integration passes live tests.
+
+Interface and scope
+-------------------
+pfvar.h adds DIOCUDPSTATECOND, D-group command 240, version 1. The request is
+1248 bytes, including two 16-byte keys, with no native pointers or implicit
+interior padding. Static assertions enforce size in kernel and helper and
+key/anchor/tail offsets in the helper. All scalars are host endian except
+state ID, creator ID, IPv4 addresses and ports (network endian). Routing
+domain is host endian, unlike the exported pfsync_state routing domain.
+Existing ioctl definitions and implementations are unchanged.
+
+DELETED means this call removed the matching state. ABSENT means the ID was
+not present after a valid fence; it does not establish prior deletion.
+MISMATCH means identity/keys/interface/direction/local creator or retained
+RDR ownership was unsuitable. STALE means the anchor fence failed, checked
+before existence. MATCH is a successful dry-run only. All reject outcomes
+leave the candidate state untouched; invalid requests return EINVAL.
+
+The privileged caller must provide a dedicated anchor, retired owner token,
+and a distinct active generation token with a live DIOCGETRULES transaction
+on the same open PF descriptor. GETRULES returns a transaction ticket, NOT an
+active rules version. K1 resolves that descriptor-owned transaction and checks
+its retained anchor identity and captured version against the current anchor.
+The helper stores ticket zero in inventory files and acquires/releases a fresh
+transaction around each command. A stored ticket is never authorization for
+a newly opened descriptor. Each production caller must release transactions
+with DIOCXEND (or close the descriptor) on success and failure paths. Tokens
+must never be reused across anchor incarnations or service lifetimes. Old
+owner labels must be removed from active rules before deletion. Missing or
+empty anchors instead use NO_RULES with zero ticket and empty generation.
+An anchor's active queue is scanned; child anchors are not recursively
+validated. Therefore callers must place the owned translation directly in
+the named anchor and must not reuse the owner token elsewhere. Retained PF
+match rules do not carry their containing anchor path: ownership is the exact
+unique rule label, not a falsely inferred anchor pointer. The pf_rule.anchor
+pointer identifies a rule's called anchor, not its containing anchor.
+
+The kernel also requires exact ID/creator, both complete state keys,
+interface and direction; one retained PF_MATCH RDR owner; no pass-rule RDR;
+and local creator. Imported/pfsync states without match_rules fail closed.
+Multiple retained RDR rules are rejected. Same-family source translation is
+covered only by both exact keys; no generic cross-family/domain translation
+or policy inference is supported. The caller determines whether that endpoint
+is retired. Another privileged administrator can forge/reuse labels or import
+state: this API is not protection against compromised root.
+
+Atomicity and remaining races
+-----------------------------
+NET_LOCK -> PF_LOCK -> state write lock matches the existing state-kill order.
+The active rules fence and comparisons/removal retain NET and PF locks.
+State-write locking starts only after the fence/rule scan succeeds, avoiding
+needless state lookup blocking for stale requests. The ioctl lock protects
+transaction lifetime throughout resolution. Descriptor transaction lookup and
+truncation-alias scans run under that ioctl lock before taking NET/PF locks.
+Per candidate, these still cost O(T) in globally open transactions; active-rule
+validation costs O(R) in that anchor's rules under NET/PF. A fixed request size
+is not a constant-time operation. Batch callers should reuse a bounded number
+of same-descriptor fences and bound candidate work per pass; state enumeration
+once per changed-Service set does not remove these per-candidate costs. PF_LOCK
+serializes rules commit and local state creation, including the match_rules
+assignment after insertion. Thus an old-rule local creation that entered
+before commit finishes before the conditional operation; a later local
+creation cannot use the retired rule in the fenced anchor. The state write
+lock prevents lookup/delete replacement races. Imported replacements lack
+retained ownership and are rejected, even with the same ID and keys.
+
+An in-flight packet that already matched a state may finish after removal.
+A multi-anchor DIOCXCOMMIT is not atomic across all anchor entries; callers
+must order the owned anchor update and observe the matching fence. Restart
+recovery needs durable unique token/config evidence; old unlabeled states
+cannot be safely adopted. There is no global/address-wide flush or fallback.
+One ioctl deletes at most one state; userspace bounded scans/retries and
+metrics remain future proxy work. Transaction lookup/alias checks scan the
+global transaction list under the ioctl lock, before NET/PF locking. Active
+anchor ownership checks scan that anchor's rules under NET/PF locking. Neither
+scan is constant-time; this batch makes no throughput claim.
+
+Tests (run against a kernel, run8 and run9)
+-----------------------------------------------
+The ATF test creates only its own VNET jails. It maintains selected UDP,
+direct-backend UDP, foreign-Service UDP, and a persistent same-port TCP
+connection. Exact control state IDs survive the selected-state deletion.
+Pass rules deliberately use the retired owner label: a matching pass label
+alone must not authorize deletion. Matrix checks mutate each key address,
+port, AF, domain, direction, interface, ABI/reserved fields and fence tokens;
+read-only fd, Capsicum ioctl restriction and prison securelevel are checked.
+Malformed fixed-string tails and empty/parent anchor components are rejected with EINVAL while the captured state remains present.
+A deterministic replacement test deletes the selected state then imports its
+identical exported identity/tuple: the conditional dry-run must reject the
+replacement. The legacy ID-kill invocation in that test is explicitly a
+legacy ABI regression check, never production fallback.
+
+Further cases create real PF_OUT states and verify their captured
+direction, then run the positive comparison/deletion matrix. Ambiguity cases
+install two retained RDR matches, or one retained match plus a quick pass-rule
+RDR. Source-port-scoped active rule states_cur counters must each equal one
+before retirement, and both dry-run and destructive requests must reject.
+All cases preserve exact unrelated UDP/TCP state identities.
+
+The bounded stress case runs 32 conditional calls, eight anchor commits and
+64 fresh UDP tuple exchanges while the persistent controls continue. It
+records DELETED/ABSENT/MISMATCH/STALE counts and rejects multiple deletions
+of the same captured ID. This exercises concurrent activity, not a
+proof that every race interleaving was scheduled. The stress result is
+in the run8 logs. Deterministic lock handoff around local
+state insertion/match assignment, true state-ID wrap/reuse by local creation,
+anchor version wrap, and large-table performance remain untested. Imported
+identity replacement is covered separately; it is not local-ID reuse proof.
+
+Held-descriptor reload must return STALE in both modes. Cross-descriptor use
+and explicitly released tickets must also return STALE. A long-lived test
+repeatedly acquires/releases more than the per-descriptor transaction limit,
+checking that released transactions are unusable and successful dry-runs
+continue without accumulating live transactions.
+
+GETRULES exposes a 32-bit ticket despite the existing 64-bit internal counter.
+K1 never widens that ABI: it resolves only exact full-ticket matches and rejects
+any same-descriptor transaction whose truncated lower bits alias the request.
+After internal counter exhaustion of 32-bit representability, newly issued
+unrepresentable tickets cannot authorize K1; no fallback or truncation-based
+lookup is used. Exhaustion/alias cases are source-reviewed only, not forced
+through billions of kernel allocations in these bounded tests.
+
+Helper usage after matched kernel/header/test build:
+  udp_state_cond capture file anchor old-label new-label source sport frontend fport backend bport
+  udp_state_cond check file       # dry-run JSON result, writable PF required
+  udp_state_cond delete file      # one conditional mutation; no fallback
+  udp_state_cond inspect file     # ID exists only; not ownership verification
+Files are private, exclusive fixed-size binary requests tied to ABI version 1.
+They are not portable text configuration. `capture-tcp` exists solely to
+inventory exact TCP controls; TCP deletion requests return EINVAL.
+
+Build integration and qualification
+-----------------------------------
+Reviewed /usr/src/usr.sbin/bsd-build/build-bsd.c and its normal kernel/source
+layout. This additive PF ABI uses maintained kernel/header/man/test inputs;
+no new build frontend option, signing policy, repository, or staging override
+is required. Tests are registered in the maintained openbsd PF Makefile and
+the manual documents the new command. Future builds use the normal /usr/obj
+root, all available CPUs and the coordinated heavy-build lock. Record new
+kernel, installed header and helper hashes together before running in a
+separate disposable VM. No host install, reboot, boot verification or root
+protection has been performed or is implied.
+
+Offline source checks: check_udp_state_cond_source.py (7 checks), sh -n on
+the ATF script, and Python AST parse on the fixture. These are not kernel
+behavior tests. Parent separately syntax-checked the corrected kernel
+translation unit and helper with -Werror; this is not a linked kernel build
+or execution. Fixture lifetime is
+bounded to 1200 seconds by default (PF_UDP_FIXTURE_LIFETIME accepts 60..3600);
+expiration exits distinctly, and processes are never silently restarted.
+
+Offline fake-socket fixture tests: test_udp_state_cond_fixture.py (4 cases)
+checks all 64 unique source tuples, wrong-peer and timeout failures, and
+bounded lifetime expiration without a misleading completion artifact. No
+network sockets or /dev/pf are opened by these tests. ATF cases have 1200-second
+deadlines; echo exchanges have 30-second bounds and liveness waits 120 seconds.
+
+The test program explicitly clears execenv/execenv_jail_params and requires
+root/exclusive execution, because it creates its own two VNET jails (matching
+the neighboring VNET lifecycle test pattern). A 1200-second ATF limit covers
+two 120-second startup waits plus held-fence/stop/control waits and bounded
+work, with a matching 1200-second fixture lifetime starting after setup.
+Timeout is a failure; there are no post-readiness restarts.
+
+Empty-anchor regression: no_rules proves
+NO_RULES rejects a nonempty owned anchor in dry-run and destructive modes,
+then stops only the selected sender with an acknowledgement, empties that
+anchor, requires MATCH -> DELETED -> ABSENT, and verifies exact unrelated
+UDP/TCP control identities plus continued traffic. This is one of the ten ATF
+cases.
+
+Not covered: IPv6. The ioctl rejects AF_INET6 keys with EINVAL (tested); the
+pf_find_state inpcb cache path (commit 3f225b1a9f1) is exercised with IPv4
+only. inpcb_state_key_test holds controls, not pins: it also passes with that
+commit reverted. The pin is udp_state_cond_test.

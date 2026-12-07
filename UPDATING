@@ -27,6 +27,12 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261205:
+	Four new Capsicum rights (CAP_RDOM_CONFIGURE, CAP_RDOM_OBSERVE,
+	CAP_RDOM_ATTACH, CAP_RDOM_DELETE) take CAP_UNUSED1_50 down to
+	CAP_UNUSED1_47 and widen CAP_ALL1 (rdom(4)).  A binary built against the
+	old CAP_ALL cannot carry them; rebuild world with the kernel.
+
 20261124:
 	Every kernel is built with options AUDIT, CAPABILITY_MODE,
 	CAPABILITIES, RACCT and RCTL (sys/conf/mandatory-options).  They

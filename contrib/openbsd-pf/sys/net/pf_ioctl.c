@@ -2006,6 +2006,189 @@ fail:
 	return (error);
 }
 
+/* Canonical fixed-width strings avoid aliases and uninitialised tail bytes. */
+static int
+pf_udp_cond_string(const char *s, size_t size, int empty)
+{
+	size_t i, n = strnlen(s, size);
+
+	if (n == size || (!empty && n == 0))
+		return (0);
+	for (i = n + 1; i < size; i++)
+		if (s[i] != 0)
+			return (0);
+	return (1);
+}
+
+static int
+pf_udp_cond_validate(const struct pfioc_udp_cond *q)
+{
+	const char *p, *component;
+	size_t i, n;
+
+	if (q->version != PF_UDP_COND_VERSION || q->id == 0 ||
+	    q->creatorid == 0 || q->result != 0 || q->reserved0 != 0 ||
+	    (q->flags & ~(PF_UDP_COND_DRYRUN | PF_UDP_COND_NO_RULES)) ||
+	    q->proto != IPPROTO_UDP ||
+	    (q->direction != PF_IN && q->direction != PF_OUT))
+		return (EINVAL);
+	for (i = 0; i < nitems(q->reserved); i++)
+		if (q->reserved[i] != 0)
+			return (EINVAL);
+	for (i = 0; i < nitems(q->key); i++)
+		if (q->key[i].af != AF_INET || q->key[i].reserved != 0 ||
+		    q->key[i].port[0] == 0 || q->key[i].port[1] == 0)
+			return (EINVAL);
+	/* V1 does not implement cross-domain or address-family translation. */
+	if (q->key[0].rdomain != q->key[1].rdomain ||
+	    !pf_udp_cond_string(q->ifname, sizeof(q->ifname), 0) ||
+	    !pf_udp_cond_string(q->anchor, sizeof(q->anchor), 0) ||
+	    !pf_udp_cond_string(q->owner, sizeof(q->owner), 0) ||
+	    !pf_udp_cond_string(q->generation, sizeof(q->generation),
+	    (q->flags & PF_UDP_COND_NO_RULES) != 0))
+		return (EINVAL);
+	/* No root, aliases, parent traversal or wildcard anchor paths. */
+	component = q->anchor;
+	for (p = q->anchor; ; p++) {
+		if (*p == '/' || *p == '\0') {
+			n = p - component;
+			if (n == 0 || (n == 1 && component[0] == '.') ||
+			    (n == 2 && component[0] == '.' && component[1] == '.'))
+				return (EINVAL);
+			component = p + 1;
+			if (*p == '\0')
+				break;
+		} else if (!((*p >= 'a' && *p <= 'z') ||
+		    (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+		    *p == '_' || *p == '-' || *p == '.'))
+			return (EINVAL);
+	}
+	if (q->flags & PF_UDP_COND_NO_RULES) {
+		if (q->ticket != 0 || q->generation[0] != '\0')
+			return (EINVAL);
+	} else if (!strcmp(q->owner, q->generation))
+		return (EINVAL);
+	return (0);
+}
+
+static int
+pf_udp_cond_key_equal(const struct pf_udp_cond_key *a,
+    const struct pf_state_key *b)
+{
+	return (b != NULL && b->af == a->af && b->proto == IPPROTO_UDP &&
+	    b->rdomain == a->rdomain &&
+	    b->addr[0].addr32[0] == a->addr[0] &&
+	    b->addr[1].addr32[0] == a->addr[1] &&
+	    b->port[0] == a->port[0] && b->port[1] == a->port[1]);
+}
+
+static int
+pf_udp_state_cond(uint32_t unit, struct pfioc_udp_cond *q)
+{
+	struct pf_state_cmp cmp;
+	struct pf_state *st;
+	struct pf_rule_item *ri;
+	struct pf_ruleset *rs;
+	struct pf_rule *r;
+	struct pf_trans *trans, *alias;
+	int error, generation = 0, rdr = 0, owned = 0, state_locked = 0;
+
+	CTASSERT(sizeof(struct pf_udp_cond_key) == 16);
+	CTASSERT(sizeof(struct pfioc_udp_cond) == 1248);
+	CTASSERT(IFNAMSIZ == 16);
+	CTASSERT(PF_RULE_LABEL_SIZE == 64);
+	CTASSERT(PATH_MAX == 1024);
+	error = pf_udp_cond_validate(q);
+	q->result = 0;
+	if (error != 0)
+		return (error);
+	memset(&cmp, 0, sizeof(cmp));
+	cmp.id = q->id;
+	cmp.creatorid = q->creatorid;
+	/* pfioctl_rw keeps descriptor transactions alive throughout this call.
+	 * Resolve the global list before taking packet-path locks. */
+	rw_assert_wrlock(&pfioctl_rw);
+	q->result = PF_UDP_COND_STALE;
+	trans = NULL;
+	if (!(q->flags & PF_UDP_COND_NO_RULES)) {
+		trans = pf_find_trans(unit, q->ticket);
+		if (trans == NULL || trans->pft_type != PF_TRANS_GETRULE)
+			return (0);
+		/* The public ticket is 32 bits, the internal counter is 64.
+		 * Never accept an older transaction through a truncated alias. */
+		LIST_FOREACH(alias, &pf_ioctl_trans, pft_entry)
+			if (alias->pft_unit == unit &&
+			    (uint32_t)alias->pft_ticket == q->ticket &&
+			    alias->pft_ticket != q->ticket)
+				return (0);
+	}
+	NET_LOCK();
+	PF_LOCK();
+	/* A version alone is not an incarnation token after anchor recreation. */
+	rs = pf_find_ruleset(q->anchor);
+	q->result = PF_UDP_COND_STALE;
+	if (q->flags & PF_UDP_COND_NO_RULES) {
+		if (rs != NULL && rs->rules.active.rcount != 0)
+			goto done;
+	} else {
+		/* GETRULES returns a descriptor-owned transaction, not a rules
+		 * version. Its anchor reference also fences anchor recreation. */
+		if (rs == NULL || trans->pftgr_anchor != rs->anchor ||
+		    trans->pftgr_version != rs->rules.active.version)
+			goto done;
+		TAILQ_FOREACH(r, rs->rules.active.ptr, entries) {
+			if (!strcmp(r->label, q->owner))
+				goto done;
+			if (!strcmp(r->label, q->generation))
+				generation = 1;
+		}
+		if (!generation)
+			goto done;
+	}
+	PF_STATE_ENTER_WRITE();
+	state_locked = 1;
+	st = pf_find_state_byid(&cmp);
+	if (st == NULL) {
+		q->result = PF_UDP_COND_ABSENT;
+		goto done;
+	}
+	q->result = PF_UDP_COND_MISMATCH;
+	if (st->creatorid != pf_status.hostid || st->direction != q->direction ||
+	    st->timeout == PFTM_UNLINKED || st->kif == NULL ||
+	    strcmp(st->kif->pfik_name, q->ifname) ||
+	    !pf_udp_cond_key_equal(&q->key[PF_SK_WIRE], st->key[PF_SK_WIRE]) ||
+	    !pf_udp_cond_key_equal(&q->key[PF_SK_STACK], st->key[PF_SK_STACK]) ||
+	    st->rule.ptr == NULL || st->rule.ptr->rdr.addr.type != PF_ADDR_NONE)
+		goto done;
+	/* Imports lack retained match ownership. Multiple RDR matches are
+	 * deliberately unsupported: their final translation owner is ambiguous.
+	 * PF_LOCK also fences insertion's subsequent match_rules assignment. */
+	SLIST_FOREACH(ri, &st->match_rules, entry) {
+		r = ri->r;
+		if (r->rdr.addr.type == PF_ADDR_NONE)
+			continue;
+		/* A second RDR owner is ambiguous regardless of later matches. */
+		if (++rdr > 1)
+			goto done;
+		if (r->action == PF_MATCH && !strcmp(r->label, q->owner))
+			owned++;
+	}
+	if (rdr != 1 || owned != 1)
+		goto done;
+	if (q->flags & PF_UDP_COND_DRYRUN)
+		q->result = PF_UDP_COND_MATCH;
+	else {
+		pf_remove_state(st);
+		q->result = PF_UDP_COND_DELETED;
+	}
+ done:
+	if (state_locked)
+		PF_STATE_EXIT_WRITE();
+	PF_UNLOCK();
+	NET_UNLOCK();
+	return (0);
+}
+
 int
 pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p)
 {
@@ -2821,6 +3004,11 @@ pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p)
 
 	case DIOCCLRSTATES:
 		error = pf_states_clr((struct pfioc_state_kill *)addr);
+		break;
+
+	case DIOCUDPSTATECOND:
+		error = pf_udp_state_cond(minor(dev),
+		    (struct pfioc_udp_cond *)addr);
 		break;
 
 	case DIOCKILLSTATES: {

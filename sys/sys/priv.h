@@ -545,9 +545,14 @@
 #define	PRIV_VMM_DESTROY	712	/* Can destroy other users' VMs. */
 
 /*
+ * Resource domains (rdom(4)).
+ */
+#define	PRIV_RDOM_CREATE	713	/* Can create resource domains. */
+
+/*
  * Track end of privilege list.
  */
-#define	_PRIV_HIGHEST		713
+#define	_PRIV_HIGHEST		714
 
 /*
  * Validate that a named privilege is known by the privilege system.  Invalid

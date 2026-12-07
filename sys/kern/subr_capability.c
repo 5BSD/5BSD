@@ -87,6 +87,14 @@ const cap_rights_t cap_jail_remove_rights =
     CAP_RIGHTS_INITIALIZER(CAP_JAIL_REMOVE);
 const cap_rights_t cap_jail_set_rights =
     CAP_RIGHTS_INITIALIZER(CAP_JAIL_SET);
+const cap_rights_t cap_rdom_configure_rights =
+    CAP_RIGHTS_INITIALIZER(CAP_RDOM_CONFIGURE);
+const cap_rights_t cap_rdom_observe_rights =
+    CAP_RIGHTS_INITIALIZER(CAP_RDOM_OBSERVE);
+const cap_rights_t cap_rdom_attach_rights =
+    CAP_RIGHTS_INITIALIZER(CAP_RDOM_ATTACH);
+const cap_rights_t cap_rdom_delete_rights =
+    CAP_RIGHTS_INITIALIZER(CAP_RDOM_DELETE);
 const cap_rights_t cap_listen_rights = CAP_RIGHTS_INITIALIZER(CAP_LISTEN);
 const cap_rights_t cap_timerfd_gettime_rights =
     CAP_RIGHTS_INITIALIZER(CAP_TIMERFD_GETTIME);
