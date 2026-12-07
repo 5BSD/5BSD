@@ -211,6 +211,25 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   qualified by the guest pkgbase proof (`/usr/obj/5BSD-l1c-vm/PKGH-ON`,
   `pkg-evidence-guest-H.txt`, `pkg-evidence-make-packages.txt`).
 
+- **After review 1** (rebased on dev 2532a4cca24; tip b6fb4211dd9): the
+  sanitized tiers lib/libmapstate/tests/san (`:mapstate_fuzz_test_compile`)
+  and usr.sbin/mapstatectl/tests/san (`:mapstatectl_compile`,
+  `:mapstatectl_test_compile`, a cc_binary each, installed with their
+  Kyuafiles in mapstate-tests; the parent Kyuafiles include `san`).  They
+  compile the library, LMDB and cdb sources (exported to them) at WARNS 2
+  with `-fsanitize=address,undefined -fno-sanitize-recover=all
+  -fno-omit-frame-pointer`, as the san Makefiles do; the sanitized test
+  passes `-DCTL="..."` and `-DCTL_SANITIZED` through copts.
+  `native-l1c-r3/receipt.json` passed at b6fb4211dd9 with 22 targets.
+  `parity-l1c-r3/` (`aquery-l1c-r3.sh`, `parity-l1c.py` with a "san"
+  owner): 106 Bazel compile actions against `make -n` of the seven
+  directories; every pair differs only in the spellings above (Make's
+  `-fpie` and `-target`; Bazel's `--target=`, `-fdebug-compilation-dir`,
+  `-frandom-seed`, `-resource-dir`, and `-fPIC` on the unused PIC
+  variant).  The make-only rows are L1a's programs, as before.  The
+  sanitized links need the sanitizer runtimes and the libc graph:
+  blocked as the other links are.
+
 ## Open
 
 - **Blocked by the libc graph:**
