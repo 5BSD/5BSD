@@ -591,19 +591,24 @@ exec_hold_ref_active(int phase, int delta)
 		    ("exec_hold_ref_active: phase %d switched on by "
 		    "exec_hold_set_active", phase));
 		if (s->activerefs++ == 0) {
-			s->active = true;
+			/* As the clear below, for symmetry. */
+			atomic_thread_fence_rel();
+			atomic_store_bool(&s->active, true);
 			atomic_add_int(&exec_hold_nactive, 1);
 		}
 	} else {
 		KASSERT(s->activerefs > 0, ("exec_hold_ref_active: phase %d "
 		    "has no active reference", phase));
 		if (--s->activerefs == 0) {
-			s->active = false;
 			/*
-			 * Release: whatever the caller did before (the
-			 * queue's die set DQ_Q_CLOSING) is seen by an exec
-			 * that sees the phase off (exec_hold_dead()).
+			 * Both stores release whatever the caller did before
+			 * (the queue's die set DQ_Q_CLOSING) to an exec that
+			 * sees this slot off or the hold off
+			 * (exec_hold_dead()).  atomic(9) has no release store
+			 * of a bool: a release fence, then the store.
 			 */
+			atomic_thread_fence_rel();
+			atomic_store_bool(&s->active, false);
 			atomic_subtract_rel_int(&exec_hold_nactive, 1);
 		}
 	}
@@ -964,10 +969,18 @@ exec_hold_take(struct image_params *imgp)
  * (exec_hold_nactive, and the supervisor phase its queue's
  * DQ_QF_EXECDECIDE): the queue's die sets DQ_Q_CLOSING and clears the bit
  * (a release store) in one q_mtx section, and only then drops its active
- * reference (a release decrement of exec_hold_nactive).  So a reader that
- * saw the phase off, or the bit clear, because of the die sees CLOSING
- * after the acquire fence: no exec runs undecided because its supervisor
- * died while it was on its way here.  An exec that a supervisor kept was
+ * reference (exec_hold_ref_active: a release fence and a store of the
+ * supervisor slot's active flag, then a release decrement of exec_hold_nactive).  An
+ * exec observes the death in one of three ways, each before the acquire
+ * fence here:
+ *   1. exec_hold_nactive is 0 (exec_hold_active());
+ *   2. its queue's bit is clear while the phase stays on for another
+ *      queue (dq_xd_queue's acquire load);
+ *   3. the supervisor slot is off while another phase (the guard) keeps
+ *      exec_hold_nactive above 0 (exec_hold_slot_enter's load of active).
+ * Each read is paired with one of the die's release stores, so after the
+ * fence the exec sees CLOSING: no exec runs undecided because its
+ * supervisor died while it was on its way here.  An exec that a supervisor kept was
  * decided, or failed EIO at the post.
  */
 static int

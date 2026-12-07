@@ -2340,6 +2340,65 @@ ut_finish(struct ut *t, char *text, size_t len)
 	ATF_REQUIRE_EQ(t->pid, waitpid(t->pid, &status, 0));
 }
 
+/*
+ * X-9c (d) (review 3 R3-L1): the third way an exec observes its
+ * supervisor's death.  With an armed guard exec_hold_nactive stays above 0
+ * when the only flagged queue dies, so the exec enters the phase loop and
+ * finds the broker slot's active flag false; it must still see CLOSING at
+ * the dead-binding check and fail EIO.  Knob tier (a guard and point 2).
+ */
+ATF_TC_WITH_CLEANUP(x9c_d_death_guard_armed);
+ATF_TC_HEAD(x9c_d_death_guard_armed, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-9c (d) (review 3 R3-L1): with an "
+	    "armed guard keeping exec_hold_nactive above 0, an attached "
+	    "fexecve whose only deciding queue dies between the hold point's "
+	    "entry and the phase reads (debug.dq.exec_hold_pause point 2) "
+	    "finds the supervisor slot inactive and fails EIO");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x9c_d_death_guard_armed, tc)
+{
+	struct kid_arg a;
+	struct kid k;
+	struct gd g;
+	struct sv s;
+	char text[32];
+
+	require_knob_tier();
+	dqt_require_fault_knob(K_EXEC_HOLD);
+	image(tc, "image");
+	ATF_REQUIRE_EQ_MSG(0u, sysctl_uint(EG_PHASES) & PH_BROKER,
+	    "another queue decides execs");
+	gd_start(&g);
+	sv_init(&s, true);
+	kid_arg_init(&a);
+	kid_arg_step(&a, KS_FEXEC, "./image");
+	kid_start(&k, kid_pre, kid_body, &a);
+	kid_attach(s.q, &k);
+	dqt_hook_arm(K_EXEC_HOLD, 2);
+	kid_go(&k);
+	ATF_REQUIRE_MSG(dqt_hook_wait(K_EXEC_HOLD, 1, DQT_WAIT_MS),
+	    "the exec did not reach the phase reads");
+	sv_fini(&s);
+	/* The guard keeps the hold on; the supervisor's slot is off. */
+	ATF_CHECK_EQ(PH_GUARD, sysctl_uint(EG_PHASES) & (PH_GUARD |
+	    PH_BROKER));
+	dqt_hook_release(K_EXEC_HOLD);
+	check_exit(kid_finish(&k, text, sizeof(text)), 0, "the kid");
+	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "fexecve, queue dead after the "
+	    "binding check, guard armed: \"%s\" (\"m\": it ran undecided)",
+	    text);
+	ATF_CHECK_MSG(!gd_saw(&g, k.pid), "the guard decided an attached "
+	    "exec");
+	gd_stop(&g);
+}
+ATF_TC_CLEANUP(x9c_d_death_guard_armed, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
 ATF_TC_WITH_CLEANUP(x10_x14_two_phases);
 ATF_TC_HEAD(x10_x14_two_phases, tc)
 {
@@ -2971,6 +3030,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x9_dead_queue);
 	ATF_TP_ADD_TC(tp, x9b_death_before_hold_point);
 	ATF_TP_ADD_TC(tp, x9c_death_after_binding_check);
+	ATF_TP_ADD_TC(tp, x9c_d_death_guard_armed);
 	ATF_TP_ADD_TC(tp, x9f_fexecve_dead_binding_flag_off);
 	ATF_TP_ADD_TC(tp, x10_x14_two_phases);
 	ATF_TP_ADD_TC(tp, x12_jail_entrant);
