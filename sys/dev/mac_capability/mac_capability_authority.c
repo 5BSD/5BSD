@@ -1055,6 +1055,11 @@ cap_exclusion_exec(struct proc *p, struct image_params *imgp)
 {
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
+	/*
+	 * Really attached (dq-supervision-follows-responsibility.md 3.2,
+	 * L12): a follow-pending exec is attached by now, and was never Core
+	 * (do_execve's dq_attached).
+	 */
 	if (imgp->cap_will_exclude) {
 		KASSERT(p == initproc || ((p->p_flag & P_TRACED) == 0 &&
 		    (p->p_traceflag & KTRFAC_MASK) == 0 &&
@@ -1096,9 +1101,11 @@ SYSCTL_BOOL(_security_cap_exclusion, OID_AUTO, debug_allowed, CTLFLAG_RDTUN,
 /*
  * May td debug, trace or pull from p (p_candebug(9), after the MAC hook)?
  * An excluded process is refused to every actor that is not excluded
- * itself, root included (EPERM).  Inside DQ_IOC_ATTACH the attach decides
- * for itself, more narrowly (cap_exclusion_attach_check()); ptrace, ktrace
- * and procfs never reach here with TDP2_DQ_ATTACH set.  Inspection
+ * itself, root included (EPERM).  Inside DQ_IOC_ATTACH, and a self follow
+ * of responsibility_set(2) (dq-supervision-follows-responsibility.md 3.3),
+ * the attach decides for itself, more narrowly
+ * (cap_exclusion_attach_check()); ptrace, ktrace and procfs never reach
+ * here with TDP2_DQ_ATTACH set.  Inspection
  * (p_caninspect(9): memory map, auxv, kernel stack, USDT) is not refused.
  * PROC_LOCK(p) held; the actor's own p_flag2 is read unlocked: it is the
  * caller's process.
@@ -1800,7 +1807,12 @@ sys_auth_install(struct thread *td, struct auth_install_args *uap)
 	oldcred = crcopysafe(p, newcred);
 	if ((p->p_flag & P_TRACED) != 0 ||
 	    (p->p_traceflag & KTRFAC_MASK) != 0 ||
-	    /* I5 (D137): no authority for an attached process. */
+	    /*
+	     * I5 (D137): no authority for an attached process.  Really
+	     * attached (dq-supervision-follows-responsibility.md 3.2, L12):
+	     * a follow-pending launcher child may install a grant; its exec
+	     * runs as attached and selects none.
+	     */
 	    dqres_cred_change_refused(p) ||
 	    atomic_load_acq_int(&a->revoked) ||
 	    atomic_load_acq_int(&a->issuer->revoked) ||

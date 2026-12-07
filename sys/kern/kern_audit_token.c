@@ -27,10 +27,13 @@
  * only with AUDIT_TOKEN_MAY_EXIT.
  */
 
+#include "opt_dq.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
+#include <sys/dqres.h>
 #include <sys/file.h>
 #include <sys/jail.h>
 #include <sys/lock.h>
@@ -317,9 +320,11 @@ audit_token_responsible(struct proc *p, audit_token_t *tok)
 
 /*
  * Whether the caller may name responsible processes other than itself:
- * CAP_AUTH_ROLE_RESPONSIBILITY in its valid launch grant.
+ * CAP_AUTH_ROLE_RESPONSIBILITY in its valid launch grant.  procctl(2)
+ * PROC_DQ_STATUS asks it too: a role holder needs only to see its target.
+ * Takes the caller's own process lock.
  */
-static bool
+bool
 responsibility_role(struct thread *td)
 {
 	struct proc *p;
@@ -352,11 +357,18 @@ responsibility_target_check(struct proc *p)
  * audit_token_check(2): p_cansee(), and in capability mode only the
  * caller's descendants.  Otherwise ESRCH: the kernel never stores an
  * attribution it cannot verify, and a sandbox cannot probe the process
- * table.  proctree_lock is held (inferior()).
+ * table.  A process that was attached to a dq(4) queue when it began to
+ * exit is ESRCH too (dq-supervision-follows-responsibility.md R-D10): its
+ * record went with its pwddesc, and a process launched on its behalf would
+ * run unsupervised; an unattached zombie stays a valid attribution.  *bp
+ * gets the binding of the process's record, held, and *bflagsp what
+ * dqres_proc_binding_hold() says of it.  The process's lock spans the
+ * P_WEXIT test and the record's read, so its exit cannot fall between them
+ * (RR2).  proctree_lock is held (inferior()).
  */
 static int
 responsibility_lookup(struct thread *td, const audit_token_t *req,
-    audit_token_t *tok)
+    audit_token_t *tok, struct dqres_binding **bp, uint32_t *bflagsp)
 {
 	struct proc *q;
 	int error;
@@ -365,10 +377,12 @@ responsibility_lookup(struct thread *td, const audit_token_t *req,
 	q = audit_token_find(req, AUDIT_TOKEN_MAY_EXEC | AUDIT_TOKEN_MAY_EXIT);
 	if (q == NULL)
 		return (ESRCH);
-	if ((IN_CAPABILITY_MODE(td) && !inferior(q)) || p_cansee(td, q) != 0)
+	if ((IN_CAPABILITY_MODE(td) && !inferior(q)) || p_cansee(td, q) != 0 ||
+	    ((q->p_flag & P_WEXIT) != 0 && q->p_dqexit_attached))
 		error = ESRCH;
 	else {
 		audit_token_fill_proc(q, tok);
+		*bp = dqres_proc_binding_hold(q, bflagsp);
 		error = 0;
 	}
 	PROC_UNLOCK(q);
@@ -387,16 +401,31 @@ responsibility_lookup(struct thread *td, const audit_token_t *req,
  * is exiting is ESRCH.  Errors come in this order: EINVAL, EBADF, EFAULT,
  * EPERM (before any lookup), the target's (EBADF, ENOTCAPABLE, ESRCH,
  * EBUSY), then the third process's ESRCH.
+ *
+ * dq(4) supervision follows responsibility (dq-supervision-follows-
+ * responsibility.md Part R): attributing a target that has not executed to
+ * a responsible process attached to a queue makes the target follow-pending
+ * on that binding (dqres_follow_set()); its next exec attaches it.  The
+ * errors that adds come after the ones above (R-D6): a self attribution
+ * that would create a follow needs p_candebug() of the target (EPERM, or
+ * ESRCH for a target the caller may not see); a third process that was
+ * attached when it exited is ESRCH; a target whose pending follow the
+ * attribution would drop or move is EBUSY.
  */
 int
 sys_responsibility_set(struct thread *td,
     struct responsibility_set_args *uap)
 {
-	audit_token_t req, tok;
+	audit_token_t req, setter, tok;
+	struct dqres_binding *b;
 	struct file *fp;
 	struct proc *p;
+	uint32_t bflags;
 	bool third;
 	int error;
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	bool parked;
+#endif
 
 	if (uap->pd >= 0)
 		AUDIT_ARG_FD(uap->pd);
@@ -406,6 +435,8 @@ sys_responsibility_set(struct thread *td,
 	if (uap->pd < -1)
 		return (EBADF);
 	third = false;
+	b = NULL;
+	bflags = 0;
 	if (uap->resp != NULL) {
 		error = copyin(uap->resp, &req, sizeof(req));
 		if (error != 0)
@@ -414,14 +445,17 @@ sys_responsibility_set(struct thread *td,
 		    audit_token_to_uniqueid(&req));
 		p = td->td_proc;
 		PROC_LOCK(p);
-		if (audit_token_match_proc(p, &req, AUDIT_TOKEN_MAY_EXEC))
+		if (audit_token_match_proc(p, &req, AUDIT_TOKEN_MAY_EXEC)) {
 			audit_token_fill_proc(p, &tok);
-		else
+			/* The caller names itself: its own binding. */
+			b = dqres_proc_binding_hold(p, &bflags);
+		} else
 			third = true;
 		PROC_UNLOCK(p);
 		if (third && !responsibility_role(td))
 			return (EPERM);
 	}
+	audit_token_fill(td, &setter);
 
 	/* proctree_lock keeps pd_proc and serves inferior(). */
 	fp = NULL;
@@ -438,13 +472,40 @@ sys_responsibility_set(struct thread *td,
 	AUDIT_ARG_PROCESS(p);
 	error = responsibility_target_check(p);
 	if (error == 0 && third) {
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+		/*
+		 * debug.dq.follow_park points 1 and 2 (F-20 to F-22): the
+		 * target is held, unlocked, and proctree_lock is dropped, so
+		 * its exec or fork, or the third process's exit, can complete
+		 * while this thread is parked.  Never under PROC_LOCK.
+		 */
+		parked = dq_faultinj_follow_armed(1) ||
+		    dq_faultinj_follow_armed(2);
+		if (parked)
+			_PHOLD(p);
+#endif
 		/* The third process's lock is taken alone. */
 		PROC_UNLOCK(p);
-		error = responsibility_lookup(td, &req, &tok);
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+		if (parked) {
+			sx_sunlock(&proctree_lock);
+			dq_faultinj_follow_park(1);
+			dq_faultinj_follow_park(2);
+			sx_slock(&proctree_lock);
+		}
+#endif
+		error = responsibility_lookup(td, &req, &tok, &b, &bflags);
 		PROC_LOCK(p);
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+		if (parked)
+			_PRELE(p);
+#endif
 		if (error == 0)
 			error = responsibility_target_check(p);
 	}
+	if (error == 0)
+		error = dqres_follow_set(td, p, uap->resp == NULL ? NULL : b,
+		    bflags, !third, &setter);
 	if (error == 0) {
 		if (uap->resp == NULL) {
 			memset(&p->p_responsible, 0, sizeof(p->p_responsible));
@@ -459,5 +520,7 @@ out:
 	sx_sunlock(&proctree_lock);
 	if (fp != NULL)
 		fdrop(fp, td);
+	/* No lock held: the binding's release takes the queue's mutex. */
+	dqres_binding_rele(b);
 	return (error);
 }

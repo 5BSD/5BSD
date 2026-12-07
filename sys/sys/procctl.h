@@ -77,6 +77,7 @@
 #define	PROC_PROCCTL_5BSD_MIN	0x01000000
 #define	PROC_GRANTCORE_CTL	0x01000001	/* en/dis own core */
 #define	PROC_GRANTCORE_STATUS	0x01000002	/* query it */
+#define	PROC_DQ_STATUS		0x01000003	/* dq(4) supervision state */
 
 /* Operations for PROC_SPROTECT (passed in integer arg). */
 #define	PPROT_OP(x)	((x) & 0xf)
@@ -171,6 +172,20 @@ struct procctl_reaper_kill {
 
 #define	PROC_GRANTCORE_CTL_ENABLE	1
 #define	PROC_GRANTCORE_CTL_DISABLE	2
+
+/*
+ * Result of PROC_DQ_STATUS: whether the process is attached to a dq(4)
+ * queue (PROC_DQ_ATTACHED) or follows one from its next exec
+ * (PROC_DQ_FOLLOW, responsibility_set(2)), and that queue's id (never
+ * reused; 0 for neither).
+ */
+#define	PROC_DQ_ATTACHED	0x00000001
+#define	PROC_DQ_FOLLOW		0x00000002
+struct procctl_dq_status {
+	uint32_t	flags;
+	uint32_t	pad;
+	uint64_t	qgid;
+};
 
 #ifndef _KERNEL
 __BEGIN_DECLS

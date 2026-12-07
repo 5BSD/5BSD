@@ -608,6 +608,7 @@ struct dq_faultinj_hookwait {
 struct dq_faultinj_hold {
 	const char	*fh_wmesg;
 	u_int		 fh_point;	/* armed point; 0: off */
+	u_int		 fh_maxpoint;	/* the highest point; 0: 2 */
 	u_int		 fh_parked;
 	uint64_t	 fh_gen;	/* released generations */
 };
@@ -627,6 +628,8 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_EXECDECIDE_SET] =	{ .fh_wmesg = "dqfies" },
 	[DQ_FI_OWNER_PWD] =		{ .fh_wmesg = "dqfiop" },
 	[DQ_FI_EXEC_HOLD] =		{ .fh_wmesg = "dqfieh" },
+	[DQ_FI_FOLLOW] =		{ .fh_wmesg = "dqfifo",
+					  .fh_maxpoint = 3 },
 };
 
 void
@@ -672,7 +675,7 @@ dq_faultinj_hold_arm_sysctl(SYSCTL_HANDLER_ARGS)
 	error = sysctl_handle_int(oidp, &n, 0, req);
 	if (error != 0 || req->newptr == NULL)
 		return (error);
-	if (n > 2)
+	if (n > (fh->fh_maxpoint != 0 ? fh->fh_maxpoint : 2))
 		return (EINVAL);
 	mtx_lock(&dq_faultinj_hold_mtx);
 	atomic_store_int(&fh->fh_point, n);
@@ -830,6 +833,45 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, queue_die,
     CTLTYPE_U64 | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     dq_faultinj_queue_die_sysctl, "QU",
     "Test kernel only: make the queue with this id die now");
+
+/*
+ * Supervision follows responsibility (dq-supervision-follows-
+ * responsibility.md 8.2, F-20 to F-23): debug.dq.follow_park, with
+ * follow_park_wait and follow_park_release as the knobs above.  Points 1
+ * and 2 are in responsibility_set(2)'s third-party window (RR1, RR6: the
+ * target's exec or fork; RR2: the responsible process's exit), point 3 in
+ * an exec's follow commit after its closing test (RR7).  The caller of
+ * points 1 and 2 asks dq_faultinj_follow_armed() first: it then holds the
+ * target and drops proctree_lock, so the other side of the race (a fork, an
+ * exit) can complete while it is parked.
+ */
+SYSCTL_PROC(_debug_dq, OID_AUTO, follow_park,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_FOLLOW,
+    dq_faultinj_hold_arm_sysctl, "IU",
+    "Test kernel only: park the next follow set (1, 2) or commit (3)");
+SYSCTL_PROC(_debug_dq, OID_AUTO, follow_park_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, DQ_FI_FOLLOW,
+    dq_faultinj_hold_wait_sysctl, "S",
+    "Test kernel only: sleep until N are parked at follow_park");
+SYSCTL_PROC(_debug_dq, OID_AUTO, follow_park_release,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_FOLLOW,
+    dq_faultinj_hold_release_sysctl, "IU",
+    "Test kernel only: let every thread parked at follow_park go");
+
+bool
+dq_faultinj_follow_armed(u_int point)
+{
+
+	return (atomic_load_int(&dq_faultinj_holds[DQ_FI_FOLLOW].fh_point) ==
+	    point);
+}
+
+void
+dq_faultinj_follow_park(u_int point)
+{
+
+	dq_faultinj_pause_at(DQ_FI_FOLLOW, point);
+}
 
 /*
  * Counters of the deferred close (C9): destroy-task passes run, kicks the

@@ -7,9 +7,10 @@
  * 8.2): a queue with DQ_QF_EXECDECIDE decides the execs of the processes
  * attached to it.  Each case names its row (X-1 .. X-22).
  *
- * Not here: X-11 (a launched process's exec, EXEC_DECIDE < FOLLOW <
- * EXEC_RESULT(FOLLOWED)) needs FK1's follow and lands with the second of
- * FK1 and XK1; X-18 is dq_owner_test's (GX0, G-4); X-6's binmisc form is
+ * X-11 (a launched, follow-pending process's exec: EXEC_DECIDE < FOLLOW <
+ * EXEC_RESULT(FOLLOWED)) came with FK1's merge, the second of FK1 and XK1,
+ * with the follow forms of X-10/X-14 and RR7.  Not here: X-18 is
+ * dq_owner_test's (GX0, G-4); X-6's binmisc form is
  * not built (the #! form is).
  *
  * Every negative pin carries a positive control and a reached marker in
@@ -32,6 +33,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -46,6 +48,7 @@
 #include <unistd.h>
 
 #include "dqt.h"
+#include "responsibility_pins.h"
 
 #define	HELPER		"dq_follow_helper"
 #define	LINUX_HELPER	"dq_follow_linux"
@@ -207,6 +210,9 @@ struct sv_rec {
 	char		 jail[SV_STR], interp[SV_STR];
 	char		 arg1[SV_STR];	/* argv[1] */
 	bool		 env_ok;	/* the environment came */
+	/* FOLLOW */
+	pid_t		 setter;
+	uint32_t	 fflags;
 	/* EXEC_RESULT */
 	uint64_t	 revent;
 	int32_t		 rerrno;
@@ -332,6 +338,7 @@ sv_main(void *arg)
 	struct sv *s = arg;
 	const struct dq_resolve_body *rb;
 	const struct dq_exec_result *xr;
+	const struct dq_follow_record *fr;
 	const struct dq_event *e;
 	const char *path, *path2;
 	struct pollfd pfd[2];
@@ -372,7 +379,8 @@ sv_main(void *arg)
 		    e = dq_event_next(buf, (size_t)n, e)) {
 			if (e->de_op != DQ_OP_RESOLVE &&
 			    e->de_op != DQ_OP_EXEC_DECIDE &&
-			    e->de_op != DQ_OP_EXEC_RESULT)
+			    e->de_op != DQ_OP_EXEC_RESULT &&
+			    e->de_op != DQ_OP_FOLLOW)
 				continue;
 			pthread_mutex_lock(&s->mtx);
 			if (s->n == s->max) {
@@ -408,6 +416,13 @@ sv_main(void *arg)
 				sv_parse_exec(r, body, bodylen);
 				answer = !s->hold;
 				deny = s->deny;
+				break;
+			case DQ_OP_FOLLOW:
+				if (bodylen >= sizeof(*fr)) {
+					fr = body;
+					r->setter = fr->dfr_setter_pid;
+					r->fflags = fr->dfr_flags;
+				}
 				break;
 			case DQ_OP_EXEC_RESULT:
 				if (bodylen >= sizeof(*xr)) {
@@ -698,6 +713,8 @@ say_errno(int out, int error)
 #define	KS_FEXEC_RECV	3	/* the same, of one received on sock */
 #define	KS_VFORK	4	/* vfork; the child KS_EXECs; the parent "P" */
 #define	KS_FORKS	5	/* n children each KS_EXEC path, in turn */
+#define	KS_EXEC_OPEN	6	/* execve(path, {path, "open", probe}), the
+				   image's stdout the out pipe: "open=<errno>" */
 struct kid_arg {
 	int		 n;
 	int		 kind[KS_MAX];
@@ -763,6 +780,12 @@ kid_body(void *arg, int out)
 		switch (a->kind[i]) {
 		case KS_EXEC:
 			kid_exec_path(a->path[i], out);
+			break;
+		case KS_EXEC_OPEN:
+			if (dup2(out, STDOUT_FILENO) == -1)
+				_exit(129);
+			execl(a->path[i], a->path[i], "open", "dqx-probe-open",
+			    (char *)NULL);
 			break;
 		case KS_FEXEC:
 			fexecve(a->fd[i], argv, environ);
@@ -3015,6 +3038,285 @@ ATF_TC_CLEANUP(x20_owner_exit_parked, tc)
 	dqt_hooks_cleanup();
 }
 
+/*
+ * X-11 and the follow forms of X-10/X-14 and RR7 (the XK1-merge checklist
+ * of reviews/fk1-follow-review-1.md, items 9 and 11): a launched process T,
+ * follow-pending on a supervisor's binding (FK1).
+ */
+
+/* The kernel's park bound for the follow knob, as dq_follow_test's. */
+#define	XF_PARK_WAIT_MS	(300 * 1000)
+
+/* R: attributes the process of descriptor *arg to itself; "E<errno>". */
+static void
+xf_attr_body(void *arg, int out)
+{
+	audit_token_t own;
+	int error;
+
+	if (pin_audit_token_get(-1, 0, 0, &own) != 0)
+		error = errno;
+	else
+		error = pin_responsibility_set(*(int *)arg, &own, 0) == 0 ? 0 :
+		    errno;
+	say_errno(out, error);
+}
+
+/*
+ * T, a kid of the case that has not executed (body(arg) at its go byte),
+ * made follow-pending on q's binding by R, a kid attached to q that
+ * inherits T's process descriptor.  Returns R's pid (FOLLOW's setter).
+ */
+static pid_t
+xf_launch(int q, struct kid *t, kid_fn body, void *arg)
+{
+	struct kid r;
+	char text[32];
+
+	kid_start(t, kid_pre, body, arg);
+	kid_run(q, &r, NULL, xf_attr_body, &t->pd);
+	check_exit(kid_finish(&r, text, sizeof(text)), 0, "R");
+	ATF_REQUIRE_MSG(strcmp(text, "E0") == 0, "R's responsibility_set: "
+	    "\"%s\"", text);
+	return (r.pid);
+}
+
+static uint32_t
+xf_status(pid_t pid)
+{
+	struct procctl_dq_status ds;
+
+	memset(&ds, 0, sizeof(ds));
+	ATF_REQUIRE_MSG(procctl(P_PID, pid, PROC_DQ_STATUS, &ds) == 0,
+	    "PROC_DQ_STATUS: %s", strerror(errno));
+	return (ds.flags);
+}
+
+/* The index of the record of op naming event id (EXEC_RESULT: dxr_event). */
+static int
+sv_index(struct sv *s, uint32_t op, uint64_t id)
+{
+	int i, found;
+
+	found = -1;
+	pthread_mutex_lock(&s->mtx);
+	for (i = 0; i < s->n && found == -1; i++) {
+		if (s->r[i].op == op && (op == DQ_OP_EXEC_RESULT ?
+		    s->r[i].revent : s->r[i].id) == id)
+			found = i;
+	}
+	pthread_mutex_unlock(&s->mtx);
+	return (found);
+}
+
+ATF_TC(x11_launch_decided);
+ATF_TC_HEAD(x11_launch_decided, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-11: a launched (follow-pending) "
+	    "T's exec on a queue with DQ_QF_EXECDECIDE is decided there "
+	    "(SUPERVISED); a DENY fails it with its errno, EXEC_RESULT has no "
+	    "FOLLOWED and T stays follow-pending (no FOLLOW); then a PASS: "
+	    "EXEC_DECIDE < FOLLOW (setter R) < EXEC_RESULT(0, FOLLOWED), and "
+	    "the image ran (m)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x11_launch_decided, tc)
+{
+	struct sv_rec d1, d2, res;
+	struct kid_arg a;
+	struct kid t;
+	struct sv s;
+	char text[32];
+	int i_d, i_f, i_r;
+	pid_t r;
+
+	image(tc, "image");
+	sv_init(&s, true);
+	sv_hold(&s, true, 0);
+	kid_arg_init(&a);
+	kid_arg_step(&a, KS_EXEC, "./image");
+	kid_arg_step(&a, KS_EXEC, "./image");
+	r = xf_launch(s.q, &t, kid_body, &a);
+	ATF_REQUIRE_EQ((uint32_t)PROC_DQ_FOLLOW, xf_status(t.pid));
+	kid_go(&t);
+	/* DENY: the exec fails EPERM; the follow stays. */
+	sv_wait_decide(&s, t.pid, 1, &d1);
+	ATF_CHECK_MSG((d1.xflags & DQ_EXEC_F_SUPERVISED) != 0, "flags %#x",
+	    d1.xflags);
+	ATF_REQUIRE_EQ(0, sv_answer(s.q, d1.id, EPERM));
+	sv_wait_result(&s, d1.id, &res);
+	ATF_CHECK_EQ(EPERM, res.rerrno);
+	ATF_CHECK_EQ(0u, res.rflags & DQ_EXEC_R_FOLLOWED);
+	/*
+	 * T's second exec is posted here, SUPERVISED: it is still
+	 * follow-pending (an unattached T's exec is not this queue's).  Its
+	 * status cannot be read now: procctl(2) refuses a process in exec
+	 * (EBUSY, p_candebug).
+	 */
+	sv_wait_decide(&s, t.pid, 2, &d2);
+	ATF_CHECK_MSG((d2.xflags & DQ_EXEC_F_SUPERVISED) != 0, "flags %#x",
+	    d2.xflags);
+	ATF_CHECK_EQ(0, sv_count(&s, DQ_OP_FOLLOW, t.pid));
+	/* PASS: attached at the commit. */
+	ATF_REQUIRE_EQ(0, sv_answer(s.q, d2.id, 0));
+	sv_wait_result(&s, d2.id, &res);
+	check_exit(kid_finish(&t, text, sizeof(text)), 0, "T");
+	ATF_CHECK_MSG(strcmp(text, "E1m") == 0, "(m) T: \"%s\", want E1m",
+	    text);
+	ATF_CHECK_EQ(0, res.rerrno);
+	ATF_CHECK_MSG((res.rflags & DQ_EXEC_R_FOLLOWED) != 0, "EXEC_RESULT "
+	    "flags %#x", res.rflags);
+	i_d = sv_index(&s, DQ_OP_EXEC_DECIDE, d2.id);
+	i_f = sv_find(&s, DQ_OP_FOLLOW, 0, t.pid, NULL, 0);
+	i_r = sv_index(&s, DQ_OP_EXEC_RESULT, d2.id);
+	ATF_CHECK_EQ(1, sv_count(&s, DQ_OP_FOLLOW, t.pid));
+	ATF_CHECK_MSG(i_d != -1 && i_f != -1 && i_r != -1 && i_d < i_f &&
+	    i_f < i_r, "order: EXEC_DECIDE %d, FOLLOW %d, EXEC_RESULT %d",
+	    i_d, i_f, i_r);
+	if (i_f != -1) {
+		sv_rec(&s, i_f, &res);
+		ATF_CHECK_EQ_MSG(r, res.setter, "FOLLOW's setter %d, want R %d",
+		    (int)res.setter, (int)r);
+	}
+	sv_fini(&s);
+}
+
+ATF_TC_WITH_CLEANUP(x11b_commit_parked_queue_dies);
+ATF_TC_HEAD(x11b_commit_parked_queue_dies, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-11b (RR7, flag on): a launched T's "
+	    "exec decided PASS, its follow commit parked at point 3 (after "
+	    "the closing test), the queue dies (debug.dq.queue_die): T's exec "
+	    "fails EACCES or its image runs attached to the dead queue (its "
+	    "open EIO), never unattached; no FOLLOW or EXEC_RESULT was "
+	    "delivered before the die");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x11b_commit_parked_queue_dies, tc)
+{
+	struct dq_stats2 st2;
+	struct sv_rec d;
+	struct kid_arg a;
+	struct kid t;
+	struct sv s;
+	char text[32];
+	uint64_t id;
+
+	dqt_require_fault_knob(DQT_HOOK_FOLLOW);
+	dqt_require_fault_knob(K_QUEUE_DIE);
+	image(tc, "image");
+	sv_init(&s, true);
+	memset(&st2, 0, sizeof(st2));
+	st2.ds2_size = sizeof(st2);
+	ATF_REQUIRE_EQ(0, ioctl(s.q, DQ_IOC_GET_STATS2, &st2));
+	id = st2.ds2_queue_id;
+	kid_arg_init(&a);
+	kid_arg_step(&a, KS_EXEC_OPEN, "./image");
+	(void)xf_launch(s.q, &t, kid_body, &a);
+	dqt_hook_arm(DQT_HOOK_FOLLOW, 3);
+	kid_go(&t);
+	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_FOLLOW, 1, XF_PARK_WAIT_MS),
+	    "the commit did not park");
+	/* Decided before the commit; nothing after it yet. */
+	sv_wait_decide(&s, t.pid, 1, &d);
+	ATF_CHECK_EQ(0, sv_count(&s, DQ_OP_FOLLOW, t.pid));
+	ATF_CHECK_EQ(0, sv_count(&s, DQ_OP_EXEC_RESULT, t.pid));
+	/* The reader stops before the die: a dead queue reads nothing. */
+	sv_stop(&s);
+	ATF_REQUIRE_MSG(sysctlbyname(K_QUEUE_DIE, NULL, NULL, &id,
+	    sizeof(id)) == 0, "%s: %s", K_QUEUE_DIE, strerror(errno));
+	dqt_hook_release(DQT_HOOK_FOLLOW);
+	check_exit(kid_finish(&t, text, sizeof(text)), 0, "T");
+	ATF_CHECK_MSG(strcmp(text, "E13") == 0 ||
+	    strcmp(text, "open=5\n") == 0, "T: \"%s\", want E13 (EACCES) or "
+	    "open=5 (EIO)", text);
+	sv_fini(&s);
+}
+ATF_TC_CLEANUP(x11b_commit_parked_queue_dies, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+ATF_TC_WITH_CLEANUP(x10f_x14f_launch_two_phases);
+ATF_TC_HEAD(x10f_x14f_launch_two_phases, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-10, X-14 for launched processes "
+	    "(T5): with an armed guard and a flagged queue both active, a "
+	    "follow-pending exec on the flagged queue is decided by its "
+	    "supervisor only and follows it; with the caps full, a "
+	    "follow-pending exec on an unflagged queue reserves nothing, is "
+	    "not decided by the guard, runs and follows (FOLLOW on that "
+	    "queue)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x10f_x14f_launch_two_phases, tc)
+{
+	struct kid_arg a;
+	struct kid t;
+	struct gd g;
+	struct sv s, s0;
+	struct ut u;
+	char text[32];
+	uint64_t id, r0;
+
+	require_knob_tier();
+	image(tc, "image");
+	caps_save();
+	ut_start(&u);
+	sv_init(&s, true);
+	sv_init(&s0, false);
+	gd_start(&g);
+	ATF_CHECK_EQ(PH_GUARD | PH_BROKER, sysctl_uint(EG_PHASES) &
+	    (PH_GUARD | PH_BROKER));
+	/* A launch on the flagged queue: its supervisor's only. */
+	kid_arg_init(&a);
+	kid_arg_step(&a, KS_EXEC, "./image");
+	(void)xf_launch(s.q, &t, kid_body, &a);
+	r0 = sysctl_u64(EG_RESERVED);
+	kid_go(&t);
+	check_exit(kid_finish(&t, text, sizeof(text)), 0, "T");
+	ATF_CHECK_MSG(strcmp(text, "m") == 0, "(m) launched: \"%s\"", text);
+	ATF_CHECK_EQ(1, sv_count(&s, DQ_OP_EXEC_DECIDE, t.pid));
+	ATF_CHECK_EQ(1, sv_count(&s, DQ_OP_FOLLOW, t.pid));
+	ATF_CHECK_MSG(!gd_saw(&g, t.pid), "the guard decided the launched "
+	    "exec");
+	ATF_CHECK(sysctl_u64(EG_RESERVED) >= r0 + 1);
+	/* The caps full: u holds the only room. */
+	sysctl_set_int(EG_HOLD_MAX, 1);
+	sysctl_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
+	gd_hold(&g, u.pid);
+	ut_go(&u);
+	id = gd_held(&g);
+	sysctl_set_int(EG_DEADLINE, EG_DEADLINE_MIN_MS);
+	kid_arg_init(&a);
+	kid_arg_step(&a, KS_EXEC, "./image");
+	(void)xf_launch(s0.q, &t, kid_body, &a);
+	r0 = sysctl_u64(EG_RESERVED);
+	kid_go(&t);
+	check_exit(kid_finish(&t, text, sizeof(text)), 0, "T");
+	ATF_CHECK_MSG(strcmp(text, "m") == 0, "unflagged, caps full: \"%s\"",
+	    text);
+	ATF_CHECK_EQ(r0, sysctl_u64(EG_RESERVED));
+	ATF_CHECK_MSG(!gd_saw(&g, t.pid), "the guard decided a launched "
+	    "exec");
+	ATF_CHECK_EQ(0, sv_count(&s0, DQ_OP_EXEC_DECIDE, t.pid));
+	ATF_CHECK_EQ(1, sv_count(&s0, DQ_OP_FOLLOW, t.pid));
+	ATF_CHECK_EQ(0, sv_answer(g.q, id, 0));
+	ut_finish(&u, text, sizeof(text));
+	ATF_CHECK_MSG(strcmp(text, "m") == 0, "(+) the held exec: \"%s\"",
+	    text);
+	caps_restore();
+	gd_stop(&g);
+	sv_fini(&s0);
+	sv_fini(&s);
+}
+ATF_TC_CLEANUP(x10f_x14f_launch_two_phases, tc)
+{
+
+	caps_restore();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, x1_flag_off);
@@ -3033,6 +3335,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x9c_d_death_guard_armed);
 	ATF_TP_ADD_TC(tp, x9f_fexecve_dead_binding_flag_off);
 	ATF_TP_ADD_TC(tp, x10_x14_two_phases);
+	ATF_TP_ADD_TC(tp, x10f_x14f_launch_two_phases);
+	ATF_TP_ADD_TC(tp, x11_launch_decided);
+	ATF_TP_ADD_TC(tp, x11b_commit_parked_queue_dies);
 	ATF_TP_ADD_TC(tp, x12_jail_entrant);
 	ATF_TP_ADD_TC(tp, x13_vfork);
 	ATF_TP_ADD_TC(tp, x15_guard_queue_refuses);

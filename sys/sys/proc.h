@@ -178,6 +178,7 @@ struct pargs {
 struct chan_call;
 struct chan_msgq;
 struct cpuset;
+struct dqres_binding;
 struct filecaps;
 struct filemon;
 struct kaioinfo;
@@ -598,9 +599,10 @@ enum {
 /* 5BSD private bits are allocated downward from 0x80000000. */
 #define	TDP2_CAPCHAN_RECV 0x80000000 /* Admitting a descriptor received
 					      over a capability channel */
-#define	TDP2_DQ_ATTACH	0x40000000 /* Inside DQ_IOC_ATTACH's p_candebug():
-					      base exclusion defers to the
-					      attach rule */
+#define	TDP2_DQ_ATTACH	0x40000000 /* Inside DQ_IOC_ATTACH's or a self
+					      follow's (responsibility_set)
+					      p_candebug(): base exclusion
+					      defers to the attach rule */
 
 /*
  * Reasons that the current thread can not be run yet.
@@ -878,6 +880,26 @@ struct proc {
 	 */
 	audit_token_t	p_responsible;	/* (c) */
 	uint8_t		p_resp_kind;	/* (c) RESP_* */
+	/*
+	 * dq(4) supervision follows responsibility (dq-supervision-follows-
+	 * responsibility.md 3.2, 5.4).  p_dqfollow: a pending follow, a held
+	 * binding, set by responsibility_set(2) on an unattached process
+	 * before its first exec and cleared when the process attaches (its
+	 * exec's commit, DQ_IOC_ATTACH, a served-jail entry) or exits.
+	 * Written under (c); exec admission reads it with atomic_load_ptr,
+	 * and always finds the binding held: an attach installs the record's
+	 * own reference before it clears this one (kern_dqres.c).
+	 * p_dqfollow_setter: the token of the caller that set it;
+	 * p_dqfollow_flags: what its DQ_OP_FOLLOW record will say
+	 * (DQ_FOLLOW_F_*).  p_dqexit_attached: attached when the process
+	 * began to exit, set in the section that sets P_WEXIT.  Outside the
+	 * zeroed and copied ranges: do_fork() writes all four for every new
+	 * process.
+	 */
+	struct dqres_binding *p_dqfollow;	/* (c) */
+	audit_token_t	p_dqfollow_setter;	/* (c) */
+	uint32_t	p_dqfollow_flags;	/* (c) */
+	bool		p_dqexit_attached;	/* (c) */
 };
 
 /* p_resp_kind */

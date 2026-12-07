@@ -271,6 +271,38 @@ dqt_record_jail(struct dqt_ctl *c, const struct dq_event *ev,
 	js->name[n] = '\0';
 }
 
+/* A follow record (DQ_OP_FOLLOW), under the mutex. */
+static void
+dqt_record_follow(struct dqt_ctl *c, const struct dq_event *ev,
+    const void *body, size_t bodylen)
+    __requires_exclusive(c->mtx)
+{
+	const struct dq_follow_record *fr;
+	struct dqt_follow_seen *fs;
+
+	if (bodylen < sizeof(*fr) || c->nfl >= DQT_MAX_FOLLOW)
+		return;
+	fr = body;
+	fs = &c->fl[c->nfl++];
+	fs->version = fr->dfr_version;
+	fs->flags = fr->dfr_flags;
+	fs->pid = fr->dfr_pid;
+	fs->ppid = fr->dfr_ppid;
+	fs->setter_pid = fr->dfr_setter_pid;
+	fs->jid = fr->dfr_jid;
+	fs->euid = fr->dfr_euid;
+	fs->ruid = fr->dfr_ruid;
+	fs->token0 = fr->dfr_token[0];
+	fs->resp0 = fr->dfr_responsible[0];
+	fs->setter0 = fr->dfr_setter[0];
+	fs->image_fileid = fr->dfr_image.def_fileid;
+	fs->seq = ev->de_seq;
+	fs->id = ev->de_id;
+	fs->object = ev->de_object;
+	fs->caller_pid = (int32_t)ev->de_caller.dc_pid;
+	fs->nrs = c->nrs;
+}
+
 /* Decide one record under the mutex; the reply itself is made later. */
 static bool
 dqt_handle_record(struct dqt_ctl *c, const struct dq_event *ev,
@@ -343,6 +375,10 @@ dqt_handle_record(struct dqt_ctl *c, const struct dq_event *ev,
 		return (true);
 	}
 
+	if (ev->de_op == DQ_OP_FOLLOW) {
+		dqt_record_follow(c, ev, body, bodylen);
+		return (false);
+	}
 	if (ev->de_op == DQ_OP_JAIL) {
 		dqt_record_jail(c, ev, body, bodylen);
 		return (false);

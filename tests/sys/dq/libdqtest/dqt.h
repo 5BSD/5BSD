@@ -50,6 +50,7 @@
 #define	DQT_MAX_IOCTL_IN	64
 #define	DQT_MAX_RESOLVES	1024
 #define	DQT_MAX_JAILREC		256
+#define	DQT_MAX_FOLLOW		64
 #define	DQT_RPATH		128
 #define	DQT_READERS_MAX		2
 #define	DQT_PATH_MAX		1024
@@ -246,6 +247,20 @@ struct dqt_ctl {
 		char		 name[64];
 	}		 js[DQT_MAX_JAILREC] DQT_GUARDED;
 	int		 njs DQT_GUARDED;
+	/*
+	 * Every follow record (DQ_OP_FOLLOW), in delivery order, with the
+	 * number of RESOLVE events recorded before it (an index into rs[]).
+	 */
+	struct dqt_follow_seen {
+		uint32_t	 version, flags;
+		int32_t		 pid, ppid, setter_pid, jid, caller_pid;
+		uint32_t	 euid, ruid;
+		uint64_t	 token0, resp0, setter0;	/* first words */
+		uint64_t	 image_fileid;
+		uint64_t	 seq, id, object;
+		int		 nrs;
+	}		 fl[DQT_MAX_FOLLOW] DQT_GUARDED;
+	int		 nfl DQT_GUARDED;
 };
 
 /*
@@ -314,6 +329,8 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
 #define	DQT_HOOK_EXECDECIDE_SET	"debug.dq.execdecide_set_pause"
 #define	DQT_HOOK_OWNER_PWD	"debug.dq.owner_pwd_pause"
 #define	DQT_HOOK_EXEC_HOLD	"debug.dq.exec_hold_pause"
+/* FK1: 1, 2 responsibility_set(2)'s third-party window; 3 the commit. */
+#define	DQT_HOOK_FOLLOW		"debug.dq.follow_park"
 void	dqt_hook_arm(const char *knob, u_int point);
 bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
 void	dqt_hook_release(const char *knob);

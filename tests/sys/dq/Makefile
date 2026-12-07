@@ -67,6 +67,7 @@ ATF_TESTS_C+=	dq_follow_pins_test
 ATF_TESTS_C+=	dq_fdlimits_pins_test
 ATF_TESTS_C+=	dq_fdlimits_test
 ATF_TESTS_C+=	dq_execdecide_test
+ATF_TESTS_C+=	dq_follow_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -124,6 +125,10 @@ LIBADD.dq_jail_test+=	jail
 # identity calls.
 LIBADD.dq_follow_pins_test+=	jail
 CFLAGS.dq_follow_pins_test+=	-I${SRCTOP}/tests/sys/kern
+# FK1: jail_setv(3), jail_get(2) for the jail rows; responsibility_pins.h.
+LIBADD.dq_follow_test+=	jail
+CFLAGS.dq_execdecide_test+=	-I${SRCTOP}/tests/sys/kern
+CFLAGS.dq_follow_test+=	-I${SRCTOP}/tests/sys/kern
 
 # jail_setv(3) for the jailed rows; capability_service_connect(3) on a
 # device descriptor the caller did not open.
@@ -217,6 +222,9 @@ TEST_METADATA.dq_follow_pins_test+=	is_exclusive="true"
 # binds the exec guard, changes its caps and deadline, parks at fault
 # points and creates jails: run alone.
 TEST_METADATA.dq_execdecide_test+=	is_exclusive="true"
+# FK1: the follow gauge and the follow parks are host-wide; creates jails:
+# run alone.
+TEST_METADATA.dq_follow_test+=	is_exclusive="true"
 # Runs whole suites in a served root and in chroot(8): alone, with time.
 TEST_METADATA.dq_tree_suites_test+=	is_exclusive="true" timeout="7200"
 # Runs one served-root case 200 times beside CPU burners; only with
@@ -291,8 +299,9 @@ SRCS.dq_jailscope_helper=	dq_jailscope_helper.c
 MAN.dq_jailscope_helper=
 BINDIR.dq_jailscope_helper=	${TESTSDIR}
 
-# dq_follow_pins_test's image (FS0).  Static: a launch grant pins a copy,
-# and an exec that selects one would take the grant's library directories.
+# dq_follow_pins_test's and dq_follow_test's image (FS0, FK1).  Static: a
+# launch grant pins a copy, and an exec that selects one would take the
+# grant's library directories.
 PROGS+=		dq_follow_helper
 SRCS.dq_follow_helper=	dq_follow_helper.c
 NO_SHARED.dq_follow_helper=	yes

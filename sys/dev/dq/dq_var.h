@@ -632,6 +632,11 @@ struct dq_queue {
 	struct ucred		*q_cred;	/* controller credential */
 	struct pwddesc		*q_owner_pd;	/* the owner's pwddesc, held from
 						   the open to the die; q_mtx */
+	bool			 q_owner_jailed; /* atomic: the owner is in a
+						   jail other than prison0 (its
+						   jail_attach, dq_resolve.c);
+						   false at the open, which a
+						   jailed process cannot make */
 	pid_t			 q_pid;		/* controller pid at open */
 	TAILQ_HEAD(, dq_event_k) q_pending;
 	struct dq_inflight_tree	 q_inflight;
@@ -910,6 +915,11 @@ int	dq_attach_start_get(struct thread *td, struct dq_queue *q, int fd,
 	    const cap_rights_t *rights, struct file **fpp);
 int	dq_queue_exec_attach(struct dq_queue *q, struct thread *td,
 	    struct file **cwdfpp, struct file **rootfpp, uint32_t flags);
+/* An exec's image as the exec guard and DQ_OP_FOLLOW report it (dq_exec.c). */
+struct dq_exec_file;
+struct vattr;
+void	dq_exec_file_fill(struct dq_exec_file *df, const struct vattr *va,
+	    struct vnode *vp);
 int	dq_queue_jail_bind(struct dq_queue *q, struct dq_jail_bind *args,
 	    struct thread *td);
 
@@ -1117,7 +1127,13 @@ bool	dq_faultinj_fullpath_fail(void);
  *                          owner's pwddesc and PWDDESC_XLOCK (point 1);
  *   DQ_FI_EXEC_HOLD        an attached process's exec at exec_hold():
  *                          point 1 before anything there, point 2 just
- *                          before the phases are read.
+ *                          before the phases are read;
+ *   DQ_FI_FOLLOW           supervision follows responsibility
+ *                          (debug.dq.follow_park; dqres.h): points 1 and
+ *                          2 in responsibility_set(2)'s third-party
+ *                          window, the target held and unlocked and
+ *                          proctree_lock dropped; point 3 at an exec's
+ *                          follow commit after its closing test.
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
@@ -1131,7 +1147,8 @@ bool	dq_faultinj_fullpath_fail(void);
 #define	DQ_FI_EXECDECIDE_SET	8
 #define	DQ_FI_OWNER_PWD		9
 #define	DQ_FI_EXEC_HOLD		10
-#define	DQ_FI_NHOLDS		11
+#define	DQ_FI_FOLLOW		11
+#define	DQ_FI_NHOLDS		12
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

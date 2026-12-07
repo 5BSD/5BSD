@@ -322,6 +322,11 @@ dq_exec_broker_eligible_locked(struct proc *p)
 	bool managed;
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
+	/*
+	 * Really attached, never a pending follow (dq-supervision-follows-
+	 * responsibility.md 3.2, L12): a Broker is a running image, and a
+	 * follow exists only before a process's first exec.
+	 */
 	if (dqres_cred_change_refused(p))
 		return (false);
 	roles = cap_authority_roles_locked(p, &managed);
@@ -436,6 +441,7 @@ dq_exec_token_mint(struct dq_queue *q, struct dq_attach_token *args,
 		error = execpolicy_veriexec_verified(vp, td);
 	} else if (dq_exec_test_root(td)) {
 		PROC_LOCK(p);
+		/* Really attached (L12): the caller is the queue owner. */
 		error = dqres_cred_change_refused(p) ? EPERM : 0;
 		PROC_UNLOCK(p);
 		test = true;
@@ -618,6 +624,7 @@ dq_execguard_bind(struct dq_queue *q, const struct dq_execguard_bind *b,
 	if (error != 0)
 		goto out;
 	PROC_LOCK(p);
+	/* Really attached (L12): the caller is the guard queue's owner. */
 	attached = dqres_cred_change_refused(p);
 	PROC_UNLOCK(p);
 	if (attached) {
@@ -1226,8 +1233,8 @@ dq_exec_global(struct dq_exec_strs *st, int i, int fi, struct vnode *vp,
 	return (true);
 }
 
-static void
-dq_exec_file(struct dq_exec_file *df, const struct vattr *va,
+void
+dq_exec_file_fill(struct dq_exec_file *df, const struct vattr *va,
     struct vnode *vp)
 {
 	struct mount *mp;
@@ -1393,11 +1400,11 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	de->dxe_version = DQ_EXEC_EVENT_VERSION;
 	de->dxe_abi = (sv->sv_flags & SV_ABI_MASK) == SV_ABI_LINUX ?
 	    DQ_EXEC_ABI_LINUX : DQ_EXEC_ABI_NATIVE;
-	dq_exec_file(&de->dxe_image, imgp->attr, imgp->vp);
+	dq_exec_file_fill(&de->dxe_image, imgp->attr, imgp->vp);
 	if (imgp->broker_named_vp != NULL) {
 		vn_lock(imgp->broker_named_vp, LK_SHARED | LK_RETRY);
 		if (VOP_GETATTR(imgp->broker_named_vp, &nva, cred) == 0)
-			dq_exec_file(&de->dxe_named, &nva,
+			dq_exec_file_fill(&de->dxe_named, &nva,
 			    imgp->broker_named_vp);
 		/* At least: the script is writable by the caller (L-a). */
 		if (VOP_ACCESS(imgp->broker_named_vp, VWRITE, cred, td) == 0)
@@ -1498,8 +1505,9 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
  * Admission's first question (4.8.4): may the guard hold this exec at all?
  * Not PID 1's, not that of a process excluded now (a Core exec is never
  * held; an excluded launcher's child whose exec is not Core reserves at
- * the take), not an attached process's (row 4: its own supervisor
- * decides).  Lock-free.
+ * the take), not that of an attached or follow-pending process (row 4:
+ * its own supervisor decides; a follow-pending exec runs as attached,
+ * dq-supervision-follows-responsibility.md 3.2 L5).  Lock-free.
  */
 static bool
 dq_exec_admit_wants(struct thread *td)
@@ -1509,7 +1517,7 @@ dq_exec_admit_wants(struct thread *td)
 	p = td->td_proc;
 	return (p != initproc &&
 	    (atomic_load_int(&p->p_flag2) & P2_CAP_EXCLUDED) == 0 &&
-	    !dqres_proc_attached(p));
+	    !DQRES_EXEC_AS_ATTACHED_UNLOCKED(p));
 }
 
 /*
@@ -1518,7 +1526,8 @@ dq_exec_admit_wants(struct thread *td)
  * row 5 (the guard's child; a set-id exec of it is held after all and
  * reserves at the take), row 6 (a prison the guard does not watch), rows 1
  * and 11 (no armed guard).  Rows 2 and 4 are admission's own (a process
- * excluded now, an attached one).  Lock-free but for the binding's epoch.
+ * excluded now, an attached or follow-pending one).  Lock-free but for the
+ * binding's epoch.
  */
 static bool
 dq_exec_admit_exempt(struct thread *td)
@@ -1572,9 +1581,14 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 		dq_exec_decision(p->p_pid, 0, DQX_ENFORCE_OFF, 0);
 		return (0);
 	}
-	/* Row 4: an attached process's exec is its Broker's (DQ_ROP_EXEC). */
+	/*
+	 * Row 4: an attached process's exec is its Broker's (DQ_ROP_EXEC), and
+	 * so is a follow-pending one's, which attaches at its commit
+	 * (dq-supervision-follows-responsibility.md 3.2, 6.6): never the
+	 * guard's.
+	 */
 	PROC_LOCK(p);
-	attached = dqres_cred_change_refused(p);
+	attached = dqres_exec_as_attached(p);
 	PROC_UNLOCK(p);
 	if (attached) {
 		dq_exec_decision(p->p_pid, 0, DQX_ATTACHED, 0);

@@ -311,6 +311,7 @@ kern_exit(struct thread *td, int rval, int signo)
 void
 exit1(struct thread *td, int rval, int signo)
 {
+	struct dqres_binding *dqfollow;
 	struct proc *p, *nq, *q, *t;
 	struct thread *tdt;
 	ksiginfo_t *ksi, *ksi1;
@@ -423,6 +424,13 @@ exit1(struct thread *td, int rval, int signo)
 
 	/* Note that we are exiting. */
 	p->p_flag |= P_WEXIT;
+	/*
+	 * dq(4): whether this process exits attached, read where P_WEXIT is
+	 * set, for responsibility_set(2)'s ESRCH; and its pending follow,
+	 * released once pdescfree() ran (dq-supervision-follows-
+	 * responsibility.md R-D10, L9).
+	 */
+	dqfollow = dqres_exit_follow(p);
 
 	/*
 	 * Wait for any processes that have a hold on our vmspace to
@@ -523,6 +531,7 @@ exit1(struct thread *td, int rval, int signo)
 	 * This may block!
 	 */
 	pdescfree(td);
+	dqres_follow_release(dqfollow);
 	fdescfree(td);
 	/* Its descriptors may have held a cycle's last links (5.8). */
 	chan_gc_exit();
