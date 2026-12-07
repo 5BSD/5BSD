@@ -13,6 +13,7 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
+exports_files(["mapstatectl.c"], visibility = ["//usr.sbin/mapstatectl/tests/san:__pkg__"])
 cc_import(name = "mapstate_interface", shared_library = "//lib/libmapstate:mapstate_shared",
     deps = ["//lib/libmapstate:headers"], target_compatible_with = _PLATFORM)
 bsd_link_sequence(name = "mapstatectl_link", deps = [":mapstate_interface", "//lib/libcapsicum:headers",

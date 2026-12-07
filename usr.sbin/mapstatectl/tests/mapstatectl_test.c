@@ -19,7 +19,10 @@
 #include "mapstate_fi.h"
 #include "mapstate_test.h"
 
+/* The tool under test; tests/san builds it sanitized and names its own. */
+#ifndef CTL
 #define	CTL		"/usr/sbin/mapstatectl"
+#endif
 #define	MT_COPY		"copy"
 /* The shim of lib/libmapstate/tests, preloaded (mapstate_fi.h). */
 #define	FI_SO		"/usr/tests/lib/libmapstate/libmapstate_fi.so"
@@ -632,6 +635,7 @@ ATF_TC_BODY(stored_key_damage, tc)
 	CTL_EXPECT(1, NULL, NULL, "verify", MT_NAME, NULL);
 }
 
+#ifndef CTL_SANITIZED	/* The shim cases (tests/san/Makefile). */
 /* The rights mapstatectl limited the parent directory to (the shim). */
 static void
 rights_of(const char *cmd, cap_rights_t *r)
@@ -692,6 +696,7 @@ ATF_TC_BODY(parent_rights, tc)
 	ATF_REQUIRE(cap_rights_is_set(&r, CAP_UNLINKAT, CAP_MKDIRAT,
 	    CAP_RENAMEAT_SOURCE, CAP_RENAMEAT_TARGET));
 }
+#endif /* !CTL_SANITIZED */
 
 static void
 two_commits(void *arg __unused)
@@ -737,6 +742,7 @@ ATF_TC_BODY(previous_snapshot_dump, tc)
 	ATF_REQUIRE(!file_has("d", "7365636f6e642d636f6d6d6974"));
 }
 
+#ifndef CTL_SANITIZED	/* The shim cases (tests/san/Makefile). */
 /*
  * The order of load's last steps (L1b review 1 M-1 and L-7), from the
  * shim's trace: the staging store verified, its directory renamed into
@@ -854,6 +860,7 @@ ATF_TC_BODY(load_crash_points, tc)
 		    (uintmax_t)i, st);
 	}
 }
+#endif /* !CTL_SANITIZED */
 
 /*
  * The dump parser's fuzz target (L1c): every line of a valid dump that
@@ -992,10 +999,13 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, durable_on_zfs_needs_no_statement);
 	ATF_TP_ADD_TC(tp, load_parser_refusals);
 	ATF_TP_ADD_TC(tp, stored_key_damage);
+#ifndef CTL_SANITIZED
+	/* These preload the shim (see tests/san/Makefile). */
 	ATF_TP_ADD_TC(tp, parent_rights);
-	ATF_TP_ADD_TC(tp, previous_snapshot_dump);
 	ATF_TP_ADD_TC(tp, load_order);
 	ATF_TP_ADD_TC(tp, load_crash_points);
+#endif
+	ATF_TP_ADD_TC(tp, previous_snapshot_dump);
 	ATF_TP_ADD_TC(tp, load_parser_mutations);
 	return (atf_no_error());
 }

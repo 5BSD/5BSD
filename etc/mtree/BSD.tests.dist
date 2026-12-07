@@ -618,6 +618,8 @@
         libmapstate
             files
             ..
+            san
+            ..
         ..
         libmd
         ..
@@ -1574,6 +1576,8 @@
         makefs
         ..
         mapstatectl
+            san
+            ..
         ..
         mixer
         ..

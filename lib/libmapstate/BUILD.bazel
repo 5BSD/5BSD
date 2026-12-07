@@ -17,9 +17,12 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
 WARNS6 = [flag for flag in libc_test_copts(6) if flag != "-fPIE"]
 _DEFINES = ["HAVE_NBTOOL_CONFIG_H=1"]
 exports_files(["Version.map", "mapstate.3"])
+# The sanitized test tiers compile the library's sources themselves.
+exports_files(["mapstate.c", "mapstate_frozen.c", "mapstate_meta.c", "mapstate_txn.c", "mapstate_util.c",
+    "mapstate_writer.c", "mapstate_impl.h"], visibility = ["//lib/libmapstate/tests/san:__pkg__", "//usr.sbin/mapstatectl/tests/san:__pkg__"])
 cc_library(name = "headers", hdrs = ["mapstate.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
 cc_library(name = "cdb_shims", hdrs = ["cdb/nbtool_config.h", "cdb/namespace.h"], strip_include_prefix = "cdb",
-    visibility = ["//lib/libmapstate:__subpackages__"])
+    visibility = ["//lib/libmapstate:__subpackages__", "//usr.sbin/mapstatectl/tests/san:__pkg__"])
 _INCLUDES = [":headers", ":cdb_shims", "//contrib/netbsd-cdb:cdbw_header", "//contrib/netbsd-cdb:cdbr_header",
     "//contrib/lmdb:headers"]
 # Make installs ordinary objects in libmapstate.a and -fpic objects in the
@@ -50,12 +53,15 @@ _TESTS = ["//lib/libmapstate/tests:install_" + program for program in [
     "mapstate_basic_test", "mapstate_capsicum_test", "mapstate_concurrency_test", "mapstate_ladder_test",
     "cdb_test", "mapstate_crash_test", "mapstate_crashstate_test", "mapstate_kill_test", "mapstate_fuzz_test",
     "mapstate_model_test", "mapstate_compat_test", "mapstate_zinject_test", "mapstate_soak_test",
-    "mapstate_golden"]] + ["//lib/libmapstate/tests:install_extra"]
+    "mapstate_golden"]] + ["//lib/libmapstate/tests:install_extra",
+    "//lib/libmapstate/tests/san:install_mapstate_fuzz_test", "//lib/libmapstate/tests/san:install_extra"]
 _LIBRARY_DIRECTORIES = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/lib"]}
 _TEST_DIRECTORIES = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests","dbg"]}' for d in [
-    "/usr/lib/debug/usr", "/usr/lib/debug/usr/tests", "/usr/lib/debug/usr/tests/lib", "/usr/lib/debug/usr/tests/lib/libmapstate"]} | {
+    "/usr/lib/debug/usr", "/usr/lib/debug/usr/tests", "/usr/lib/debug/usr/tests/lib", "/usr/lib/debug/usr/tests/lib/libmapstate",
+    "/usr/lib/debug/usr/tests/lib/libmapstate/san"]} | {
     "/usr/tests/lib/libmapstate": '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests"]}',
     "/usr/tests/lib/libmapstate/files": '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests"]}',
+    "/usr/tests/lib/libmapstate/san": '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests"]}',
 }
 # Library and test payloads keep their own package claims (mapstate,
 # mapstate-tests) in separate archives; tests follow the tests option.

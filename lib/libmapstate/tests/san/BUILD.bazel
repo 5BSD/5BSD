@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# The sanitized fuzzing tier (lib/libmapstate/tests/san/Makefile):
+# mapstate_fuzz_test compiled together with libmapstate, LMDB and the
+# NetBSD cdb code at WARNS 2, PIE, under -fsanitize=address,undefined
+# -fno-sanitize-recover=all -fno-omit-frame-pointer, linked with the
+# sanitizers, libmd and libthr; installed in /usr/tests/lib/libmapstate/san
+# as part of mapstate-tests.  Installation only: the cases run in a guest.
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import", "cc_library")
+load("//tools/build/bazel:bsd_link_sequence.bzl", "bsd_link_sequence")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+load("//lib/libc:test_policy.bzl", "libc_test_copts")
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+_DIRECTORY = "/usr/tests/lib/libmapstate/san"
+_PACKAGE = "mapstate-tests"
+_SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+exports_files(["san_options.c"], visibility = ["//usr.sbin/mapstatectl/tests/san:__pkg__"])
+[cc_import(name = name + "_interface", shared_library = library, deps = headers, target_compatible_with = _PLATFORM)
+    for name, library, headers in [
+        ("atf", "//lib/atf/libatf-c:atf_c_shared", ["//contrib/atf:c_headers"]),
+        ("md", "//lib/libmd:md_shared", []),
+        ("thr", "//lib/libthr:thr_shared", []),
+    ]]
+cc_library(name = "mapstate_fuzz_test_compile", srcs = ["//lib/libmapstate/tests:mapstate_fuzz_test.c",
+    "san_options.c"] + ["//lib/libmapstate:" + f for f in ["mapstate.c", "mapstate_frozen.c", "mapstate_meta.c",
+    "mapstate_txn.c", "mapstate_util.c", "mapstate_writer.c", "mapstate_impl.h"]] + [
+    "//contrib/netbsd-cdb:common/lib/libc/cdb/cdbr.c", "//contrib/netbsd-cdb:lib/libc/cdb/cdbw.c",
+    "//contrib/netbsd-cdb:common/lib/libc/stdlib/mi_vector_hash.c", "//contrib/lmdb:mdb.c", "//contrib/lmdb:midl.c"],
+    deps = ["//lib/libmapstate/tests:test_header", "//lib/libmapstate:headers", "//lib/libmapstate:cdb_shims",
+        "//contrib/netbsd-cdb:cdbw_header", "//contrib/netbsd-cdb:cdbr_header", "//contrib/lmdb:headers",
+        ":atf_interface"],
+    copts = libc_test_copts(2) + _SANITIZE, defines = ["PIC"],
+    local_defines = ["HAVE_NBTOOL_CONFIG_H=1", "MDB_USE_POSIX_MUTEX=1", "MDB_USE_ROBUST=1"], linkstatic = True,
+    target_compatible_with = _PLATFORM)
+bsd_link_sequence(name = "mapstate_fuzz_test_link", deps = [":atf_interface", ":md_interface", ":thr_interface",
+    "//lib/libc:shared_abi_interface"])
+cc_binary(name = "mapstate_fuzz_test", deps = [":mapstate_fuzz_test_compile", ":mapstate_fuzz_test_link"],
+    linkopts = ["-pie", "-nodefaultlibs"] + _SANITIZE, target_compatible_with = _PLATFORM)
+utility_installation(name = "install_mapstate_fuzz_test", program = "mapstate_fuzz_test", manual = "",
+    package = _PACKAGE, bindir = _DIRECTORY)
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["mapstate_fuzz_test"],
+    interfaces = {"mapstate_fuzz_test": "atf"})
+bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=" + _PACKAGE])
+bsd_install_manifest(name = "install_extra", entries = [":install_kyuafile"],
+    visibility = ["//lib/libmapstate:__pkg__", "//packages/mapstate-tests:__pkg__"])

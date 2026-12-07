@@ -99,7 +99,8 @@ def mapstate_tests():
             destination = _DIRECTORY + "/files/" + f, owner = "root", group = "wheel", mode = "0444",
             install_tags = ["package=" + _PACKAGE])
     names = sorted(_PROGRAMS.keys())
-    bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = names, interfaces = {p: "atf" for p in names})
+    bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = names, interfaces = {p: "atf" for p in names},
+        subdirectories = ["san"])
     bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
         owner = "root", group = "wheel", mode = "0444", install_tags = ["package=" + _PACKAGE])
     bsd_install_manifest(name = "install_extra", entries = [":install_kyuafile", ":install_fi_shared"] + [

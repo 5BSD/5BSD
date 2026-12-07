@@ -2,9 +2,9 @@
 # LMDB sources for lib/liblmdb (libprivatelmdb) and its tests.
 load("@rules_cc//cc:defs.bzl", "cc_library")
 exports_files(["mdb.c", "midl.c", "mtest.c", "mtest2.c", "mtest3.c", "mtest4.c", "mtest5.c",
-    "LICENSE", "COPYRIGHT"], visibility = ["//lib/liblmdb:__subpackages__"])
+    "LICENSE", "COPYRIGHT"], visibility = ["//lib/liblmdb:__subpackages__", "//lib/libmapstate/tests/san:__pkg__", "//usr.sbin/mapstatectl/tests/san:__pkg__"])
 # lib/liblmdb, lib/libmapstate and their tests compile with -I contrib/lmdb;
 # no header installs.
 cc_library(name = "headers", hdrs = ["lmdb.h", "midl.h"], strip_include_prefix = ".",
     visibility = ["//lib/liblmdb:__subpackages__", "//lib/libmapstate:__subpackages__",
-        "//usr.sbin/mapstatectl/tests:__pkg__"])
+        "//usr.sbin/mapstatectl/tests:__pkg__", "//usr.sbin/mapstatectl/tests/san:__pkg__"])

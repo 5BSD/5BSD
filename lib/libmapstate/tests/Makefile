@@ -5,7 +5,8 @@
 # verify passes", concurrency and the group-commit writer, capability
 # mode, the NetBSD cdb code as libmapstate builds it; crash injection at
 # every write step, kills, crash-state images, the bounded fuzzer, the
-# model test, the golden stores, ZFS checksum errors and the soak.  They run in a guest
+# model test, the golden stores, ZFS checksum errors and the soak, and
+# (san/) the fuzzer under ASAN and UBSAN.  They run in a guest
 # (tools/build/fuchsia/vm-provider.sh), never on the build host.
 
 PACKAGE=	mapstate-tests
@@ -39,6 +40,9 @@ LIBADD.mapstate_soak_test+= pthread
 SRCS.mapstate_crash_test= mapstate_crash_test.c mapstate_fi.c
 SRCS.mapstate_crashstate_test= mapstate_crashstate_test.c mapstate_fi.c
 SUBDIR+=	libmapstate_fi
+
+# The fuzz cases again, sanitized (design 13.5; san/Makefile).
+TESTS_SUBDIRS+=	san
 
 # mapstate_golden: makes the golden stores of files/ (run once, by hand,
 # in a guest; not a test of the suite).
