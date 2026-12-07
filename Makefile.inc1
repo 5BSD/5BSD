@@ -3554,6 +3554,7 @@ _prebuild_libs=	${_kerberos5_lib_libasn1} \
 		${_lib_libgssapi} \
 		lib/libjail \
 		lib/libkiconv lib/libkldelf lib/libkvm \
+		lib/liblmdb \
 		lib/liblzma lib/libmd lib/libnotify lib/libnv \
 		lib/libucl lib/libcapsulert lib/libcapimage \
 		lib/libabsl \
@@ -3611,6 +3612,9 @@ _prebuild_libs+= lib/libregex
 lib/libgeom__L: lib/libexpat__L lib/libsbuf__L
 lib/libkldelf__L: lib/libelf__L
 lib/libkvm__L: lib/libelf__L
+# libprivatelmdb is linked by lib/libmapstate, which the libraries stage
+# links before lib/ is installed into the sysroot.
+lib/liblmdb__L: lib/libthr__L
 lib/libucl__L: lib/msun__L
 # libprivateprotobuf (lib/protobuf) links libprivateabsl.
 # libabsl is C++ (LIB_CXX): its link through c++ takes libm.
