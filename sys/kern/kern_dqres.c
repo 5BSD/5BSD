@@ -5396,9 +5396,11 @@ DQRES_FOLLOW_COUNTER(refused_dead,
     "Follow-pending execs refused: the binding's queue is closing (EACCES; "
     "at the hold point or the commit)");
 DQRES_FOLLOW_COUNTER(refused_attach,
-    "Follow commits refused by the attach rules (EPERM, EACCES)");
+    "Follow-pending execs refused by the attach rules (EPERM, EACCES; on a "
+    "queue with DQ_QF_EXECDECIDE the decision's precheck counts here too, "
+    "with kern.dq.execdecide.refused_prepost)");
 DQRES_FOLLOW_COUNTER(refused_owner,
-    "Follow commits refused: the process owns a queue (EPERM)");
+    "Follow-pending execs refused: the process owns a queue (EPERM)");
 DQRES_FOLLOW_COUNTER(refused_debug,
     "Self follows refused: the caller may not debug the process");
 DQRES_FOLLOW_COUNTER(dropped,
