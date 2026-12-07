@@ -1474,8 +1474,10 @@ linux_getrlimit(struct thread *td, struct linux_getrlimit_args *args)
 
 	lim_rlimit(td, which, &bsd_rlim);
 
-	rlim.rlim_cur = (l_ulong)bsd_rlim.rlim_cur;
-	rlim.rlim_max = (l_ulong)bsd_rlim.rlim_max;
+	rlim.rlim_cur = bsd_rlim.rlim_cur == RLIM_INFINITY ?
+	    (l_ulong)LINUX_RLIM_INFINITY : (l_ulong)bsd_rlim.rlim_cur;
+	rlim.rlim_max = bsd_rlim.rlim_max == RLIM_INFINITY ?
+	    (l_ulong)LINUX_RLIM_INFINITY : (l_ulong)bsd_rlim.rlim_max;
 	return (copyout(&rlim, args->rlim, sizeof(rlim)));
 }
 
