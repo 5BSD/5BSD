@@ -529,11 +529,20 @@ A rebuild keeps the damaged store as
 .Pa name.corrupt
 (the newest one only).
 An epoch file that a previous run wrote, with no store beside it, is a
-rebuild that was interrupted after moving the damaged store aside: a
-derived store is made again, even without
-.Dv MAPSTATE_O_CREATE ,
-and a primary or read-only open refuses it
+rebuild that was interrupted after moving the damaged store aside.
+A derived store is made again and the open returns
+.Dv MAPSTATE_REBUILD ,
+with or without
+.Dv MAPSTATE_O_CREATE ;
+the interrupted rebuild's
+.Pa name.corrupt
+is kept.
+A primary or read-only open refuses it
 .Pq Er EINTEGRITY .
+A primary store is never rebuilt, so for it the state can only be a
+removed store: with
+.Dv MAPSTATE_O_CREATE
+a new one is made.
 An open that is refused puts the epoch file back as the previous run left
 it, so refusals never add up to a rebuild.
 The refusals are: a

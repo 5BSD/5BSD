@@ -484,8 +484,10 @@ ms_suffixed(const struct mapstate *ms, const char *suffix, char *buf,
 }
 
 /*
- * Make a new, empty store under "<name>.new", then put it in place.  An
- * existing store is kept as "<name>.corrupt" (only the newest one).
+ * Make a new, empty store under "<name>.new", then put it in place.  With
+ * replace, the existing store is kept as "<name>.corrupt" (only the newest
+ * one).  Without it there is no store to move aside: a first create, or
+ * the finish of an interrupted rebuild, whose "<name>.corrupt" is kept.
  */
 static int
 ms_build_store(struct mapstate *ms, int dirfd, bool replace)
@@ -528,9 +530,7 @@ ms_build_store(struct mapstate *ms, int dirfd, bool replace)
 	if (replace) {
 		if ((rc = ms_remove_dir(dirfd, cname)) != 0)
 			return (rc);
-		/* No store to move aside: an interrupted rebuild's (L4). */
-		if (renameat(dirfd, ms->name, dirfd, cname) != 0 &&
-		    errno != ENOENT)
+		if (renameat(dirfd, ms->name, dirfd, cname) != 0)
 			return (errno);
 	}
 	if (renameat(dirfd, nname, dirfd, ms->name) != 0)
@@ -997,7 +997,7 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	int datafd, sfd, error, rc;
 	bool registered, primary, zfs, ordered, prior_ok, prior_clean;
 	bool prior_verifying, same_boot, clean, prev, rebuilt, create, need;
-	bool written, refused, verified, damaged, cclean;
+	bool written, refused, verified, damaged, cclean, replace;
 
 	*msp = NULL;
 	ms_detail("%s", "");
@@ -1121,13 +1121,17 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	memset(ms->epoch.fstype, 0, sizeof(ms->epoch.fstype));
 	strncpy(ms->epoch.fstype, sfs.f_fstypename, sizeof(ms->epoch.fstype));
 
-	if (sfd < 0 && prior_ok && !create) {
+	if (sfd < 0 && prior_ok && (!create || !primary)) {
 		/*
 		 * An epoch a previous run wrote, and no store beside it: a
 		 * rebuild was interrupted between moving the damaged store
 		 * aside and renaming the new one into place (L1a follow-up
-		 * L4).  A DERIVED store is made again, as the rebuild would
-		 * have; a PRIMARY or read-only open refuses.
+		 * L4).  A DERIVED store is made again and reported as the
+		 * rebuild it finishes, with or without MAPSTATE_O_CREATE,
+		 * keeping that rebuild's "<name>.corrupt"; a PRIMARY or
+		 * read-only open refuses.  A PRIMARY store is never rebuilt,
+		 * so for it the state can only be a removed store, which
+		 * MAPSTATE_O_CREATE makes again below.
 		 */
 		ms_detail("store %s: the epoch file has no store beside it",
 		    ms->name);
@@ -1396,6 +1400,8 @@ rebuild:
 		goto fail;
 	}
 do_rebuild:
+	/* No store beside the epoch: finish the interrupted rebuild. */
+	replace = sfd >= 0;
 	if (datafd >= 0) {
 		(void)close(datafd);
 		datafd = -1;
@@ -1404,7 +1410,7 @@ do_rebuild:
 		(void)close(sfd);
 		sfd = -1;
 	}
-	if ((error = ms_build_store(ms, dirfd, true)) != 0)
+	if ((error = ms_build_store(ms, dirfd, replace)) != 0)
 		goto fail;
 	ms->epoch.unclean_starts = 0;
 	ms->epoch.verify_in_progress = 0;
