@@ -653,6 +653,10 @@ procstat_getfiles_kvm(struct procstat *procstat, struct kinfo_proc *kp, int mmap
 			type = PS_FST_TYPE_CHANNEL;
 			data = file.f_data;
 			break;
+		case DTYPE_RDOM:
+			type = PS_FST_TYPE_RDOM;
+			data = file.f_data;
+			break;
 		case DTYPE_ZFSHANDLE:
 			type = PS_FST_TYPE_ZFSHANDLE;
 			data = file.f_data;
@@ -758,6 +762,7 @@ kinfo_type2fst(int kftype)
 		{ KF_TYPE_AUTHISSUER, PS_FST_TYPE_AUTHISSUER },
 		{ KF_TYPE_LAUNCHGRANT, PS_FST_TYPE_LAUNCHGRANT },
 		{ KF_TYPE_CHANNEL, PS_FST_TYPE_CHANNEL },
+		{ KF_TYPE_RDOM, PS_FST_TYPE_RDOM },
 		{ KF_TYPE_UNKNOWN, PS_FST_TYPE_UNKNOWN }
 	};
 #define NKFTYPES	(sizeof(kftypes2fst) / sizeof(*kftypes2fst))
