@@ -3088,9 +3088,15 @@ ATF_TC_BODY(x11_launch_decided, tc)
 	sv_wait_result(&s, d1.id, &res);
 	ATF_CHECK_EQ(EPERM, res.rerrno);
 	ATF_CHECK_EQ(0u, res.rflags & DQ_EXEC_R_FOLLOWED);
-	/* T's second exec is posted: it is still follow-pending. */
+	/*
+	 * T's second exec is posted here, SUPERVISED: it is still
+	 * follow-pending (an unattached T's exec is not this queue's).  Its
+	 * status cannot be read now: procctl(2) refuses a process in exec
+	 * (EBUSY, p_candebug).
+	 */
 	sv_wait_decide(&s, t.pid, 2, &d2);
-	ATF_CHECK_EQ((uint32_t)PROC_DQ_FOLLOW, xf_status(t.pid));
+	ATF_CHECK_MSG((d2.xflags & DQ_EXEC_F_SUPERVISED) != 0, "flags %#x",
+	    d2.xflags);
 	ATF_CHECK_EQ(0, sv_count(&s, DQ_OP_FOLLOW, t.pid));
 	/* PASS: attached at the commit. */
 	ATF_REQUIRE_EQ(0, sv_answer(s.q, d2.id, 0));
