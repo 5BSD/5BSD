@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 4, 2026
+.Dd December 8, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -363,7 +363,12 @@ nonce;
 with pid 0 when a kernel process such as an aio daemon posted it);
 .Dv DQ_CALLER_F_ATTACHED
 when the requester is attached, see
-.Sx Attachment and resolution, and
+.Sx Attachment and resolution ;
+.Dv DQ_CALLER_F_FOLLOW ,
+in place of it, on the exec decision of a process launched for the queue
+and not yet attached
+.Pq Sx Supervision follows responsibility ;
+and
 .Va de_time
 the monotonic time of the post.
 The operations:
@@ -430,6 +435,11 @@ depth (see
 and a name, no reply, queue-level: a record about a jail the queue is
 bound to
 .Pq Sx Served jails .
+.It Dv DQ_OP_FOLLOW
+.Vt struct dq_follow_record ,
+no reply, queue-level: a process launched for one of the queue's
+attached processes was attached at its exec
+.Pq Sx Supervision follows responsibility .
 .It Dv DQ_OP_INTERRUPT
 Body
 .Vt struct dq_interrupt_body :
@@ -3376,21 +3386,60 @@ freely while being attached may resolve a name or leave a descendant
 unconsulted.
 .Pp
 .Sy Inheritance .
-Every child of an attached process is attached to the same queue:
+Every child of an attached process is attached to the same queue,
+whichever call creates it:
 .Xr fork 2 ,
 .Xr vfork 2 ,
+.Xr posix_spawn 3 ,
 .Xr rfork 2
-(with or without
-.Dv RFFDG
-or
-.Dv RFCFDG ) ,
-.Xr pdfork 2
+with
+.Dv RFPROC
+(with
+.Dv RFFDG ,
+with
+.Dv RFCFDG ,
+or with neither, and with
+.Dv RFNOWAIT ,
+whose child is reparented),
+.Xr pdfork 2 ,
+.Xr pdrfork 2
 and the Linux
-.Fn clone .
+.Fn clone ,
+with or without
+.Dv CLONE_FS
+and
+.Dv CLONE_FILES .
+A child that shares its parent's working-directory state
+.Pq Fn rfork No without Dv RFFDG No or Dv RFCFDG , Dv CLONE_FS
+shares its attachment too: there is one record for both.
 A process that replaces its own descriptor table or working-directory
 state
 .Pq Fn rfork RFCFDG , Fn linux_unshare
 stays attached.
+A child of a process launched for a queue and not yet attached is
+launched for the same queue
+.Pq Dv DQ_FOLLOW_F_INHERITED ;
+see
+.Sx Supervision follows responsibility .
+.Pp
+.Sy fexecve .
+.Xr fexecve 2 ,
+and the Linux
+.Fn execveat
+with
+.Dv AT_EMPTY_PATH ,
+post no lookup: the descriptor was looked up when it was opened, maybe
+before the attach, or received from another process.
+Its exec is the controller's only with
+.Dv DQ_QF_EXECDECIDE
+.Pq Sx Exec decisions of attached processes ,
+flagged
+.Dv DQ_EXEC_F_FEXECVE .
+On a dead queue it fails
+.Er EIO ,
+after
+.Xr fexecve 2 Ns 's
+own errors.
 .Pp
 .Sy What is posted .
 One event per path-taking system call, and one per lookup the kernel makes
@@ -6271,7 +6320,11 @@ is never cleared);
 .It E6
 its working-directory state or descriptor table is shared;
 .It E7
-it has an open directory (or a served directory under a served root).
+it has an open directory (or a served directory under a served root);
+.It E8
+it was launched for another queue and is not yet attached
+.Pq Sx Supervision follows responsibility ;
+entering a jail bound to the queue it was launched for attaches it.
 .El
 .Pp
 .Sy Attached processes and jails
@@ -6425,6 +6478,163 @@ counter
 and fires
 .Li dqres:::jail-enter
 .Pq Sx DTRACE .
+.Ss Supervision follows responsibility
+A program attached to a queue may have another program launched for it
+by a service that is not attached, such as a helper
+.Xr switchboard 8
+starts on its request.
+When the launcher attributes the new process to the attached program with
+.Xr responsibility_set 2
+before the process's first exec, the process follows the queue: it is
+attached to it at the commit of that exec, immediately before its old
+image is torn down.
+Until then it is
+.Dq launched
+.Pq follow-pending :
+its own lookups are not posted, and it may still change its credentials
+and install a launch grant for the image it will run.
+.Pp
+The attribution counts only when the responsible process is attached:
+a third process that merely shares a queue with one, or that holds the
+queue, does not.
+A self attribution by an attached caller creates a follow only when the
+caller may debug the process
+.Pq Xr p_candebug 9
+and the capability plane's attach rule allows it
+.Pq Er EPERM , No or Er ESRCH No for a process it may not see ,
+so an attached program cannot place a process it could only signal under
+its controller; an attribution by a holder of
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY
+is the launcher's, checked by
+.Xr responsibility_set 2
+itself.
+A responsible process that was attached when it began to exit is
+.Er ESRCH :
+what is launched for it would run unsupervised.
+A follow is sticky: an attribution that would drop it or move it to
+another queue is
+.Er EBUSY ;
+naming a process of the same queue again changes nothing, and does not
+change the setter the record reports.
+An attribution of a process that is already attached changes nothing.
+.Pp
+A launched process's exec runs as an attached one does
+.Pq Sx Attachment and resolution :
+no launch grant is selected and it is never Core, a set-user-ID or
+set-group-ID image runs without the identity change, and an image that
+would change its MAC label is refused
+.Pq Er EACCES .
+At the commit, in this order, the exec is refused, and the process left
+as it was, still launched:
+.Bl -enum -compact
+.It
+the queue is closing
+.Pq Er EACCES , Va refused_dead ;
+.It
+the process has opened a queue
+.Pf ( Dv P2_DQOWNER ,
+never cleared)
+.Pq Er EPERM , Va refused_owner ;
+.It
+the queue's owner entered a jail after it opened the queue (a jail whose
+path is
+.Pa /
+counts; a
+.Xr chroot 2
+does not) or, against the queue's credential, may not supervise the
+process by the rule
+.Dv DQ_IOC_ATTACH
+applies to a child
+.Pq Er EPERM ,
+or the process is already attached
+.Pq Er EACCES ;
+.It
+the process's descriptor table holds the queue's own file
+.Pq Er EACCES ;
+.It
+the attach itself fails: its
+.Er EPERM
+is kept, any other error is
+.Er EACCES .
+.El
+A queue that begins to close during these checks is refused as the first
+check refuses it, and every refusal but the first two is counted in
+.Va refused_attach .
+The process is attached with the binding only: no served working
+directory or root, its real ones kept, flags 0, and
+.Dv PROC_NO_NEW_PRIVS .
+If the exec then fails after the commit (the new address space cannot be
+made), the process stays attached, the record below has been posted, and
+it runs on in its launcher's image, as an exec the guard attached does.
+An image activator that would replace the image without the commit is
+refused
+.Pq Er EACCES ,
+so a launched process never runs a new image unattached.
+.Pp
+At the commit the queue gets
+.Dv DQ_OP_FOLLOW ,
+.Vt struct dq_follow_record ,
+posted by the process's own thread before the new image's first lookup:
+.Va dfr_version
+.Dv DQ_FOLLOW_VERSION ,
+.Va dfr_flags
+.Dv DQ_FOLLOW_F_INHERITED
+(the process is a fork of a launched process) and
+.Dv DQ_FOLLOW_F_REQ_SERVED
+(the responsible process's record had a served working directory or
+root, which this one did not get),
+.Va dfr_pid ,
+.Va dfr_ppid ,
+the process's audit token as it was before the exec
+.Pq Va dfr_token ,
+its responsible process's
+.Pq Va dfr_responsible
+and the caller of the
+.Xr responsibility_set 2
+that created the follow
+.Pq Va dfr_setter , dfr_setter_pid ,
+the process's real, effective and saved ids, its jail
+.Pq Va dfr_jid
+and the image
+.Pq Va dfr_image .
+Audit-token unique ids are never reused, so
+.Va dfr_token
+names the process alone.
+The record is lossy, as a served jail's entry is: on a full queue it is
+dropped, leaving a gap in
+.Va de_seq
+.Pq Va dropped .
+.Pp
+A launched process forks launched children
+.Pq Sx Attachment and resolution , Sy Inheritance .
+.Dv DQ_IOC_ATTACH
+of a launched process by another queue is
+.Er EBUSY ;
+by the queue it was launched for it attaches the process as for any
+child, and the follow ends.
+A launched process cannot enter a jail bound to another queue (E8 of
+.Sx Served jails ) .
+.Xr procctl 2
+.Dv PROC_DQ_STATUS
+reports whether a process is attached
+.Pq Dv PROC_DQ_ATTACHED
+or launched
+.Pq Dv PROC_DQ_FOLLOW ,
+and the queue's
+.Va ds2_queue_id .
+.Pp
+Under
+.Va kern.dq.follow :
+.Va pending ,
+launched processes now;
+.Va committed ,
+follows attached at their exec;
+.Va refused_dead , refused_owner , refused_attach ,
+the refusals above;
+.Va refused_debug ,
+self attributions refused by the debug check;
+.Va dropped ,
+records lost on a full queue.
 .Ss The exec guard
 One queue on the host may be bound as the exec guard queue.
 Its owner, the exec guard, decides the execs of unattached processes and
@@ -6507,7 +6717,10 @@ The guard queue's own requests,
 .Dv DQ_IOC_EXEC_OFFER_CHECK
 and a reply to an exec decision, are refused with
 .Er EPERM
-on any other queue and to any process but the one that bound it.
+on any other queue and to any process but the one that bound it, except
+.Dv DQ_IOC_EXEC_FD
+and the reply on a queue that decides its own processes' execs
+.Pq Sx Exec decisions of attached processes .
 .Pp
 .Dv DQ_IOC_EXECGUARD_WATCH ,
 .Vt struct dq_execguard_watch ,
@@ -6578,8 +6791,12 @@ on a test kernel booted with
 it runs
 .Pq Va enforce_off ;
 .It
-an attached process's exec runs; its Broker decided it
-.Pq Dv DQ_ROP_EXEC , Va attached ;
+an attached process's exec, or a launched one's, runs; its Broker decided
+its path
+.Pq Dv DQ_ROP_EXEC ,
+and decides the exec itself when its queue has
+.Dv DQ_QF_EXECDECIDE
+.Pq Sx Exec decisions of attached processes , Va attached ;
 .It
 the first exec of a child of the guard process runs, unless the image is
 set-id
@@ -6630,7 +6847,10 @@ Lowering
 lowers the three bucket caps to it; raising it again restores none of
 them.
 .Va security.execguard.holds
-counts the reservations.
+counts the reservations held now, and
+.Va security.execguard.reserved
+every reservation made since boot, at admission or when a held exec is
+posted.
 .Pp
 An exec without room waits for it, catching signals: with
 .Dv SA_RESTART
@@ -6653,7 +6873,8 @@ of a command that is not in the first
 entries waits a deadline for each entry it tries.
 PID 1, a process excluded when it calls
 .Xr execve 2 ,
-and an attached process never wait for room at the start; nor, when the
+and an attached or launched process whose queue does not decide its execs
+never wait for room at the start; nor, when the
 caps are full, does an exec that a row above runs whatever its image: on
 a test kernel with enforcement off, the guard's child, in a jail the
 watch list does not cover, or while no guard is armed.
@@ -6886,6 +7107,164 @@ The descriptor outlives the event.
 .Pp
 Required scopes, which fail closed while the guard is down, the base mute
 list, the verdict cache and mapping decisions are not built yet.
+.Ss Exec decisions of attached processes
+A queue with
+.Dv DQ_QF_EXECDECIDE
+.Pq Dv DQ_IOC_QUEUE_FLAGS , Xr libdq 3 Fn dq_queue_execdecide
+decides the execs of its attached processes, and of the processes
+launched for it, in addition to their lookups: without it, an attached
+process's
+.Xr execve 2
+asks the controller only about the path
+.Pq Dv DQ_ROP_EXEC ,
+and
+.Xr fexecve 2
+asks nothing.
+Setting the flag on the bound exec guard's queue is
+.Er EINVAL ,
+on a dead queue
+.Er ENXIO ,
+and binding a queue that has it as the exec guard
+.Er EBUSY ,
+so no queue decides both sets of execs.
+A set or a clear applies to the execs that begin after it returns.
+While some queue has the flag,
+.Va security.execguard.phases_active
+has bit 4.
+.Pp
+The decision is made after the image is found and read, and after the
+exec's own errors: a missing image, a wrong format or an argument list
+too long fail as without the flag.
+An exec is decided once: for a
+.Ql #!
+script the image is its interpreter and the named file the script
+.Pq Dv DQ_EXEC_F_SCRIPT .
+A launched process's exec first passes the commit's checks 1 to 4
+.Pq Sx Supervision follows responsibility ,
+so a controller that may not take the process never sees its exec
+.Pq Va refused_prepost .
+The exec then takes room under the exec guard's caps
+.Pq Sx Exec decisions ,
+reserving it at the start of the exec as a held exec does, and is
+.Er EACCES
+when it finds none by its deadline
+.Pq Va capped .
+.Pp
+The event is
+.Dv DQ_OP_EXEC_DECIDE ,
+with the guard's body
+.Pq Sx Exec decisions
+flagged
+.Dv DQ_EXEC_F_SUPERVISED
+and its caller flagged
+.Dv DQ_CALLER_F_ATTACHED ,
+or
+.Dv DQ_CALLER_F_FOLLOW
+for a launched process.
+Its global names, of the image, the named file, the working directory and
+the root, are their names under the queue owner's root: a file outside
+that root, or whose name cannot be found, has an empty name and
+.Dv DQ_EXEC_F_NAME_UNKNOWN .
+The jail's name is relative to the jail of the queue's credential, the
+credential the owner opened the queue with: the process's jail as that
+jail sees it, or empty when the process is not in it or beneath it.
+An owner that entered a jail after it opened the queue on the host still
+gets names relative to the host
+.Pq Sx BUGS .
+.Va dxe_jid
+is the process's jail id.
+.Dv DQ_EXEC_F_UNREADABLE
+is judged against the queue's credential.
+.Pp
+The answer is the guard's 48 bytes of
+.Vt struct dq_exec_answer
+with
+.Va dr_errno
+0:
+.Dv DQ_EXEC_PASS
+with
+.Va dxa_errno
+0 runs the exec;
+.Dv DQ_EXEC_DENY
+fails it with
+.Va dxa_errno ,
+.Er EACCES
+or
+.Er EPERM .
+Any other verdict, a flag, a spare field, a TTL or a descriptor other than
+-1 is
+.Er EINVAL
+and leaves the event pending
+.Pq Va reply_refused .
+One deadline,
+.Va security.execguard.deadline_ms ,
+bounds the wait for room and for the answer, from the start of the exec;
+.Dv DQ_QF_NODEADLINE
+does not apply.
+Unlike the guard, the controller fails closed: no answer by the deadline
+.Pq Va timeout ,
+a queue full until the deadline, or the queue's death while the exec
+waits
+.Pq Va dead
+is
+.Er EIO .
+A caught signal ends the wait with nothing decided: with
+.Dv SA_RESTART
+the
+.Xr execve 2
+is restarted and posted again, otherwise it fails with
+.Er EINTR .
+After the exec, the queue gets
+.Dv DQ_OP_EXEC_RESULT ,
+best-effort as the guard's, with
+.Dv DQ_EXEC_R_FOLLOWED
+for a launched process whose exec ran (and so was attached).
+.Pp
+.Dv DQ_IOC_EXEC_FD
+on the queue gives its owner a read-only, close-on-exec descriptor of a
+pending decision's image or named file, opened with the checks of
+.Xr open 2
+against the caller's credential.
+It is refused, in this order: an event that is not a pending decision of
+this queue,
+.Er EPERM ;
+another file than
+.Dv DQ_EXEC_FD_IMAGE
+or
+.Dv DQ_EXEC_FD_NAMED
+.Pq Dv DQ_EXEC_FD_F_SEND_ONCE No included ,
+a non-zero pad or a
+.Va dxf_tokenfd
+other than -1,
+.Er EINVAL ;
+no named file,
+.Er ENOENT ;
+when the owner's root is not the host's, a file that was not named in the
+event under that root or is no longer reachable from it,
+.Er EPERM .
+The other guard requests stay the guard's.
+.Pp
+The decisions are counted under
+.Va kern.dq.execdecide :
+.Va posted , denied , timeout , dead , refused_prepost , capped ,
+.Va reply_refused ,
+and
+.Va skipped ,
+execs of processes of a queue that became the guard's during the exec,
+which are not decided.
+The probe
+.Li execguard:::broker-decision
+reports each one.
+.Pp
+Whatever the flag, an exec of a process whose queue's controller is
+gone fails closed after the exec's own errors:
+.Er EIO
+for an attached process, as its lookups do, and
+.Er EACCES
+for a launched one
+.Pq Va kern.dq.follow.refused_dead .
+.Xr fexecve 2 ,
+which looks nothing up, checks this after its descriptor is validated.
 .Sh READ-ONLY OBJECTS
 A descriptor minted without
 .Dv DQ_MINT_F_WRITE
@@ -7255,7 +7634,9 @@ binds;
 entrants attached;
 .Va refused_closed , refused_dead , refused_other , refused_move ,
 .Va refused_owner , refused_shared ,
-entries refused for E1 to E6;
+entries refused for E1 to E6, and
+.Va refused_follow
+for E8;
 .Va child_refused ,
 jail creations refused beneath a served jail (a dead or served-root
 binding, or a
@@ -7277,6 +7658,19 @@ They exist when the kernel is built with
 with the
 .Nm
 module the jail rules apply but these sysctls are not exported.
+.It Va follow.*
+Launched processes
+.Pq Sx Supervision follows responsibility :
+the gauge
+.Va pending
+and the counters
+.Va committed , refused_dead , refused_owner , refused_attach ,
+.Va refused_debug , dropped .
+.It Va execdecide.*
+Read-only counters of the exec decisions of attached processes
+.Pq Sx Exec decisions of attached processes :
+.Va posted , skipped , denied , timeout , dead , refused_prepost ,
+.Va capped , reply_refused .
 .It Va exec_args_max
 Bytes of argument and environment strings an exec decision carries
 (16384), at most what
@@ -7332,9 +7726,15 @@ Of them, those of one jail with its subjails (the
 default).
 .It Va security.execguard.holds
 Read-only: execs holding room now.
+.It Va security.execguard.reserved
+Read-only: reservations of room made since boot, at admission and when a
+held exec that started without room is posted.
 .It Va security.execguard.deadline_ms
-How long one exec waits for room and for the guard together (3000,
-100 to 30000).
+How long one exec waits for room and for the guard, or its own queue,
+together (3000, 100 to 30000).
+.It Va security.execguard.phases_active
+Read-only: the decision phases on, bit 2 the guard, bit 4 a queue with
+.Dv DQ_QF_EXECDECIDE .
 .El
 .Pp
 Fault injection for the tests, read-write:
@@ -7767,8 +8167,20 @@ returned; jid 0 when it failed)
 .Fa "int reason"
 (an entry into a served jail:
 .Va reason
-0 attached, 1 to 6 refused for E1 to E6 of
+0 attached, 1 to 6 refused for E1 to E6 and 7 for E8 of
 .Sx Served jails )
+.It dqres:::follow-set
+.Fa "pid_t pid" ,
+.Fa "pid_t caller" ,
+.Fa "uint64_t qgid"
+(a
+.Xr responsibility_set 2
+made the process follow the queue, or named the queue it follows again)
+.It dqres:::follow-commit
+.Fa "pid_t pid" ,
+.Fa "uint64_t qgid" ,
+.Fa "int errno"
+(a launched process's exec attached it, or was refused)
 .It dqres:::jail-child
 .Fa "int parent" ,
 .Fa "int jid" ,
@@ -7791,6 +8203,13 @@ fires:
 and for the second
 .Fa "int errno"
 (an exec waits for room among the held ones)
+.It execguard:::admit-reserve
+.Fa "pid_t" ,
+.Fa "uid_t ruid" ,
+.Fa "int jid"
+(room was reserved for an exec, as
+.Va security.execguard.reserved
+counts it)
 .It execguard:::hold-start
 .Fa "pid_t" ,
 .Fa "uint64_t fsid" ,
@@ -7829,6 +8248,17 @@ guard queue, 20 a signal)
 .Fa "uint64_t token"
 .It execguard:::token-dead
 .Fa "struct dq_queue *"
+.It execguard:::broker-decision
+.Fa "pid_t" ,
+.Fa "int verdict" ,
+.Fa "int reason" ,
+.Fa "int errno"
+(an exec decision of an attached or launched process, fired when it is
+posted and again when it ends: the verdict
+.Dv DQ_EXEC_PASS , DENY
+or 0; the reason 1 posted, 2 skipped, 3 denied, 4 the deadline, 5 the
+queue's death, 6 refused before the post, 7 the caps, or 0 for a pass and
+for a signal, with its errno)
 .El
 .Pp
 Every reply also runs the
@@ -7882,3 +8312,11 @@ The
 device first appeared in 5BSD 16.0.
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
+.Sh BUGS
+The jail name in an exec decision posted to a queue with
+.Dv DQ_QF_EXECDECIDE
+.Pq Sx Exec decisions of attached processes
+is relative to the jail of the queue's credential, which is the opener's
+at the open, not to the owner's current jail: an owner that opened its
+queue on the host and then entered a jail receives host-relative jail
+names, including those of its jail's siblings.

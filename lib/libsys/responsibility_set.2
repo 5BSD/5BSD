@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 2, 2026
+.Dd December 8, 2026
 .Dt RESPONSIBILITY_SET 2
 .Os
 .Sh NAME
@@ -117,7 +117,7 @@ argument must be 0.
 Attribution is advisory: it records what a launcher said about a process,
 for accounting and for observers such as
 .Xr oes 4
-clients, and is not a security boundary.
+clients, and is not a security boundary, with one exception, below.
 A process that has not executed can make itself responsible for itself
 without any privilege and then execute; consumers of the responsible
 process must not treat it as a confinement or an authorization.
@@ -126,6 +126,61 @@ responsible process has been reaped and its ID reused: compare the
 lifetime ID
 .Pq Va ki_r_uniqueid
 as well.
+.Ss Supervision follows responsibility
+When the responsible process is attached to a
+.Xr dq 4
+queue
+.Pq see Sx Attachment and resolution No in Xr dq 4
+and the process
+.Fa pd
+refers to is not, a successful call makes that process follow the
+queue: it becomes attached to the same queue at the commit of its next
+.Xr execve 2 ,
+immediately before its old image is torn down, or that exec fails before
+its point of no return
+.Pq see Xr execve 2 .
+Until then the process is
+.Dq follow-pending :
+it runs its launcher's code unsupervised, its own lookups are not posted,
+and it can still change its credentials
+.Pq Xr setcred 2
+and install a launch grant
+.Pq Xr auth_install 2 .
+The exec runs as an attached exec does: no launch grant is selected, it is
+never Core, a set-user-ID or set-group-ID image runs without the identity
+change, and an image whose MAC label would change the process's is
+refused.
+The process gets the queue's binding only, with no served working
+directory or root, so its real directories stay.
+A fork of a follow-pending process follows the same queue.
+.Xr procctl 2
+.Dv PROC_DQ_STATUS
+reports the state.
+.Pp
+A follow is sticky.
+Naming a process attached to the same queue again changes nothing for
+supervision.
+An attribution that would drop the follow (a disclaimer with
+.Fa resp
+.Dv NULL ,
+or a responsible process attached to no queue) or move it to another
+queue fails with
+.Er EBUSY .
+An attribution of a process that is already attached changes nothing for
+supervision: it stays on its own queue.
+A disclaimer never detaches anything.
+.Pp
+When the caller names itself, a follow is created only if the caller may
+debug the process
+.Pq Xr p_candebug 9
+and the capability plane's attach rule allows it, so an attached program
+cannot place a process it could only signal under its supervisor.
+A third process
+.Fa resp
+names that was attached to a queue when it began to exit is
+.Er ESRCH :
+a process launched on its behalf would run unsupervised.
+An unattached zombie stays a valid attribution.
 .Sh RETURN VALUES
 .Rv -std responsibility_set
 .Sh ERRORS
@@ -152,14 +207,30 @@ points outside the process's address space.
 names a process other than the caller and the caller's valid launch grant
 does not carry
 .Dv CAP_AUTH_ROLE_RESPONSIBILITY .
+.It Bq Er EPERM
+The caller names itself, is attached to a
+.Xr dq 4
+queue, the process is neither attached nor follow-pending, and the caller
+may not debug it or the capability plane refuses to attach it.
 .It Bq Er ESRCH
 .Fa resp
 names no process, one that has been reaped, or one the caller may not
 see (in capability mode, one that is not its descendant); or the process
 .Fa pd
 refers to has exited or is exiting.
+.It Bq Er ESRCH
+.Fa resp
+names a process that was attached to a
+.Xr dq 4
+queue when it began to exit.
+.It Bq Er ESRCH
+The caller names itself, is attached, and may not see the process (the
+debug check's own error).
 .It Bq Er EBUSY
 The process has executed, or is executing, since it was created.
+.It Bq Er EBUSY
+The process follows a queue, and the attribution would drop the follow or
+name a process attached to another queue.
 .El
 .Pp
 The errors are checked in this order:
@@ -175,15 +246,24 @@ refers to
 then
 .Er ESRCH
 for
-.Fa resp .
+.Fa resp
+(including an attached process that has exited), then the follow's own:
+.Er EPERM
+or
+.Er ESRCH
+of the debug check of a self attribution, then
+.Er EBUSY
+for a sticky follow.
 .Sh SEE ALSO
 .Xr ps 1 ,
 .Xr audit_token_check 2 ,
 .Xr audit_token_get 2 ,
 .Xr auth_grant 2 ,
 .Xr pdfork 2 ,
+.Xr procctl 2 ,
 .Xr audit_token 3 ,
 .Xr capsicum 4 ,
+.Xr dq 4 ,
 .Xr oes 4 ,
 .Xr audit.log 5
 .Sh HISTORY
