@@ -47,12 +47,16 @@ __ubsan_default_options(void)
  * with four billion, allocated their array and asked again, and the
  * interceptor then marked 32 GB written: the sanitized mapstatectl hung
  * (5bsd-issues 2026-12-08-compiler-rt-cap-ioctls-get-interceptor-int.md).
- * The interceptor is a weak alias; this definition replaces it with the
+ * The interceptor cannot be replaced (the runtime defines the symbol), so
+ * usr.sbin/mapstatectl/tests/san compiles the tool with
+ * -Dcap_ioctls_get=san_cap_ioctls_get, which this file then defines as the
  * system call, whose count is the full ssize_t.
  */
+#ifdef cap_ioctls_get
 ssize_t
 cap_ioctls_get(int fd, cap_ioctl_t *cmds, size_t maxcmds)
 {
 
 	return ((ssize_t)__syscall(SYS_cap_ioctls_get, fd, cmds, maxcmds));
 }
+#endif

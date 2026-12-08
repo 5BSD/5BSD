@@ -37,7 +37,8 @@ cc_library(name = "mapstatectl_compile", srcs = ["//usr.sbin/mapstatectl:mapstat
     deps = ["//lib/libmapstate:headers", "//lib/libcapsicum:headers", "//lib/libmapstate:cdb_shims",
         "//contrib/netbsd-cdb:cdbw_header",
         "//contrib/netbsd-cdb:cdbr_header", "//contrib/lmdb:headers"],
-    copts = libc_test_copts(2) + _SANITIZE, defines = ["PIC"],
+    # The runtime's cap_ioctls_get(2) interceptor returns int (san_options.c).
+    copts = libc_test_copts(2) + _SANITIZE + ["-Dcap_ioctls_get=san_cap_ioctls_get"], defines = ["PIC"],
     local_defines = ["HAVE_NBTOOL_CONFIG_H=1", "MDB_USE_POSIX_MUTEX=1", "MDB_USE_ROBUST=1"], linkstatic = True,
     target_compatible_with = _PLATFORM)
 bsd_link_sequence(name = "mapstatectl_link", deps = [":md_interface", ":thr_interface",

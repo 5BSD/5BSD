@@ -40,6 +40,8 @@ SRCS.mapstatectl= mapstatectl.c san_options.c \
 # where the CPU allows it (MISALIGNED_OK, contrib/lmdb/mdb.c).
 SANITIZE=	-fsanitize=address,undefined -fno-sanitize=alignment \
 		-fno-sanitize-recover=all -fno-omit-frame-pointer
+# The runtime's cap_ioctls_get(2) interceptor returns int (san_options.c).
+CFLAGS.mapstatectl+= -Dcap_ioctls_get=san_cap_ioctls_get
 CFLAGS.mapstatectl+= -I${LMS} -I${LMS}/cdb -I${LMDB} \
 		-I${CDB}/include -I${CDB}/sys/sys -DHAVE_NBTOOL_CONFIG_H=1 \
 		-DMDB_USE_POSIX_MUTEX=1 -DMDB_USE_ROBUST=1 ${SANITIZE}
