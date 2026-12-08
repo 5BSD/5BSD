@@ -15,21 +15,28 @@
  *     its page cache (MDB_RPAGE_CACHE);
  *   - the next open's pread verify gets EIO, and the DERIVED store is
  *     rebuilt (MAPSTATE_REBUILD).
- * The pool caches no data blocks (primarycache=metadata), and it is
- * exported and imported after the store is made, so no data block is in
- * the ARC or the dbuf cache.
+ * The pool caches no data blocks (primarycache=metadata) and reads none
+ * ahead (prefetch=none), and it is exported and imported after the store
+ * is made.
  *
- * That was not enough (L1c review 1 H-2): the reader's own open faults
- * the meta pages and the tree roots in through its map, and the fault
- * reads the pages around them with them (vm_fault read-ahead and
- * read-behind into the file's VM object), which for a store this small is
- * most of the file.  A key read then found its leaf resident and never
- * reached the disk.  So before the injection the reader drops the clean
- * resident pages of the file's VM object (msync(2) MS_INVALIDATE on its
- * map, which removes them from every map) and checks with mincore(2) that
- * no page of the file is resident; what the open had left resident is
- * printed.  The reader's next fault then reaches the disk.  With the
- * test variable zinject_repeat=N the case runs N times.
+ * The case failed in four ZFS runs of six ("read without an error", L1c
+ * review 1 H-2).  Cause, shown in guests ZV-ON and ZV2-ON with the case as
+ * it failed: ZFS's predictive prefetch.  The reader's open faults the meta
+ * pages and the tree roots in (4 of the store's 15 pages; the leaves stay
+ * out of the VM object), and ZFS prefetches the following data blocks into
+ * the ARC: primarycache=metadata does not keep a prefetched buffer out
+ * until its first use.  After the injection the reader's leaf faults were
+ * served from those buffers, never from the disk.  With
+ * vfs.zfs.prefetch.disable=1 the case as it failed passed ten runs of ten;
+ * with prefetch on it failed the first.  (A dd(1) of the file after the
+ * injection, or the reader's MS_INVALIDATE below, each alone also passed
+ * ten of ten.)
+ *
+ * So the pool reads nothing ahead, and the case checks what the reader
+ * will touch: it drops the file's clean resident pages (msync(2)
+ * MS_INVALIDATE) and checks with mincore(2) that none is left, printing
+ * what its open had left resident; and a dd(1) of the file must fail.
+ * With the test variable zinject_repeat=N the case runs N times.
  */
 
 #include <sys/param.h>
@@ -180,11 +187,13 @@ checksum_errors_once(void)
 	fprintf(f, "%s %s\n", md, pool);
 	(void)fclose(f);
 	/*
-	 * Data blocks are not cached, and a block is an LMDB page: a read of
-	 * a page the reader has not touched reaches the disk.
+	 * Data blocks are neither cached nor prefetched, and a block is an
+	 * LMDB page: a read of a page the reader has not touched reaches the
+	 * disk.
 	 */
-	ATF_REQUIRE(sh("zpool create -O primarycache=metadata -O recordsize=%d "
-	    "-m %s %s /dev/%s", getpagesize(), mnt, pool, md) == 0);
+	ATF_REQUIRE(sh("zpool create -O primarycache=metadata -O prefetch=none "
+	    "-O recordsize=%d -m %s %s /dev/%s", getpagesize(), mnt, pool,
+	    md) == 0);
 	ATF_REQUIRE(chdir(mnt) == 0);
 
 	/* Live leaves the open does not read: two pages of records. */
