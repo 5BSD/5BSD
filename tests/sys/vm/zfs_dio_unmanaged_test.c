@@ -85,7 +85,9 @@ sh(const char *fmt, ...)
 /*
  * A pool on a swap-backed md(4) disk with three file systems:
  * "std" (direct=standard), "always" (direct=always) and "small"
- * (direct=standard, recordsize of one page).
+ * (direct=standard, recordsize of one page, no compression: a compressed
+ * block is checksummed from the compression buffer, a stable copy, so only
+ * an uncompressed block shows an unstable source).
  */
 static void
 pool_setup(void)
@@ -118,7 +120,8 @@ pool_setup(void)
 	ATF_REQUIRE(sh("zpool create -m %s %s /dev/%s", mnt, pool, md) == 0);
 	ATF_REQUIRE(sh("zfs create -o direct=standard %s/std", pool) == 0);
 	ATF_REQUIRE(sh("zfs create -o direct=always %s/always", pool) == 0);
-	ATF_REQUIRE(sh("zfs create -o direct=standard -o recordsize=%d "
+	ATF_REQUIRE(sh("zfs create -o direct=standard -o compression=off "
+	    "-o recordsize=%d "
 	    "%s/small", getpagesize(), pool) == 0);
 }
 
