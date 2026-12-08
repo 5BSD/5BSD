@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 1, 2026
+.Dd December 8, 2026
 .Dt SWITCHBOARD 8
 .Os
 .Sh NAME
@@ -623,6 +623,28 @@ Standard I/O (fds 0, 1, 2) is redirected to
 .Pa /dev/null .
 All file descriptors above the bootstrap authority range are closed via
 .Xr closefrom 2 .
+.Pp
+A unit's environment is not private.
+A process attributed to a supervised requester before its first exec
+.Pq Xr responsibility_set 2
+follows the requester's
+.Xr dq 4
+queue, and when that queue decides its programs' execs
+.Pq Dv DQ_QF_EXECDECIDE
+the controller receives the exec's arguments and environment.
+A manifest, a helper's in particular, must not pass secrets in its
+environment.
+.Nm
+does not yet call
+.Xr responsibility_set 2
+for the processes it launches, so none of its units follows a queue.
+.Pp
+A process launched for a supervised requester runs every image as an
+attached process does: without a change of identity, without a launch
+grant
+.Pq a role-carrying unit gets none of its roles ,
+and with any image whose MAC label would change the process's refused
+.Pq Er EACCES .
 .Sh SERVICE LIFECYCLE
 .Ss Dependency Sorting
 Before launch, manifests are topologically sorted using Kahn's
@@ -794,6 +816,19 @@ A user bundle that conflicts with the registry
 is quarantined with the reason and never fails the scan or the boot.
 A system install root that disappears at runtime retains the previous
 registry instead of unloading every system unit.
+.Pp
+Because a bundle written into an install directory is loaded with no
+management request, a program supervised by a
+.Xr dq 4
+controller could start units by writing one there.
+The controller decides those writes as it decides every lookup;
+.Xr libdq 3 Ns 's
+.Fn dq_standing_add_defaults
+installs standing rules that refuse the name and attribute changes under
+.Pa /Capabilities/System
+and
+.Pa /Capabilities/Apps
+without asking it.
 .Ss Activation Sources
 A unit's timer, calendar, path, queue-directory, mount and socket sources
 .Pq Xr switchboard 5

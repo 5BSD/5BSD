@@ -27,7 +27,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 1, 2026
+.Dd December 8, 2026
 .Dt PROCCTL 2
 .Os
 .Sh NAME
@@ -194,6 +194,44 @@ parameter must point to an integer variable, where
 or
 .Dv PROC_GRANTCORE_CTL_DISABLE
 is written.
+.It Dv PROC_DQ_STATUS
+Reports the target process's
+.Xr dq 4
+supervision: whether it is attached to a queue, or follows one from its
+next
+.Xr execve 2
+.Pq see Xr responsibility_set 2 ,
+and that queue's identifier, so that a launcher can tell what its child
+will be and key what it starts for it.
+The
+.Fa data
+parameter must point to a
+.Vt struct procctl_dq_status :
+.Bd -literal
+struct procctl_dq_status {
+	uint32_t	flags;
+	uint32_t	pad;
+	uint64_t	qgid;
+};
+.Ed
+.Pp
+.Va flags
+is
+.Dv PROC_DQ_ATTACHED ,
+.Dv PROC_DQ_FOLLOW
+or 0;
+.Va qgid
+is the queue's identifier
+.Pq Va ds2_queue_id No of the queue's statistics ,
+never reused, or 0.
+Only
+.Dv P_PID
+is accepted.
+The caller must be able to debug the target, or, when its valid launch
+grant carries
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY
+.Pq see Xr auth_grant 2 ,
+see it.
 .It Dv PROC_LOGSIGEXIT_CTL
 Controls the logging of exits due to signals that would normally cause a core
 dump.
@@ -978,9 +1016,10 @@ The
 argument is not equal to
 .Dv P_PID
 for a
-.Dv PROC_GRANTCORE_CTL
-or
+.Dv PROC_GRANTCORE_CTL ,
 .Dv PROC_GRANTCORE_STATUS
+or
+.Dv PROC_DQ_STATUS
 request.
 .It Bq Er EINVAL
 Invalid or undefined flags were passed to a
@@ -1044,8 +1083,10 @@ or invalid signal number.
 .Xr mmap 2 ,
 .Xr mprotect 2 ,
 .Xr ptrace 2 ,
+.Xr responsibility_set 2 ,
 .Xr wait 2 ,
 .Xr capsicum 4 ,
+.Xr dq 4 ,
 .Xr hwpmc 4 ,
 .Xr init 8
 .Sh HISTORY
@@ -1070,7 +1111,8 @@ ASLR support was added for checklist compliance in
 .Fx 13.0 .
 .Pp
 The
-.Dv PROC_GRANTCORE_CTL
-and
+.Dv PROC_GRANTCORE_CTL ,
 .Dv PROC_GRANTCORE_STATUS
+and
+.Dv PROC_DQ_STATUS
 commands are 5BSD extensions.
