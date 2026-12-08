@@ -17,9 +17,9 @@
 
 #include <sys/types.h>
 #include <sys/capsicum.h>
-#include <sys/syscall.h>
 
-#include <unistd.h>
+#include <dlfcn.h>
+#include <errno.h>
 
 const char	*__asan_default_options(void);
 const char	*__ubsan_default_options(void);
@@ -49,14 +49,26 @@ __ubsan_default_options(void)
  * (5bsd-issues 2026-12-08-compiler-rt-cap-ioctls-get-interceptor-int.md).
  * The interceptor cannot be replaced (the runtime defines the symbol), so
  * usr.sbin/mapstatectl/tests/san compiles the tool with
- * -Dcap_ioctls_get=san_cap_ioctls_get, which this file then defines as the
- * system call, whose count is the full ssize_t.
+ * -Dcap_ioctls_get=san_cap_ioctls_get, which this file then defines as
+ * libc's cap_ioctls_get, the next definition after the runtime's, whose
+ * count is the full ssize_t.  (__syscall(2) is not a way around it: its
+ * result came back as 0xffffffff as well, guest SD2-ON.)
  */
 #ifdef cap_ioctls_get
-ssize_t
-cap_ioctls_get(int fd, cap_ioctl_t *cmds, size_t maxcmds)
-{
+#undef cap_ioctls_get
+ssize_t	san_cap_ioctls_get(int, cap_ioctl_t *, size_t);
 
-	return ((ssize_t)__syscall(SYS_cap_ioctls_get, fd, cmds, maxcmds));
+ssize_t
+san_cap_ioctls_get(int fd, cap_ioctl_t *cmds, size_t maxcmds)
+{
+	static ssize_t (*real)(int, cap_ioctl_t *, size_t);
+
+	if (real == NULL &&
+	    (real = (ssize_t (*)(int, cap_ioctl_t *, size_t))dlsym(RTLD_NEXT,
+	    "cap_ioctls_get")) == NULL) {
+		errno = ENOSYS;
+		return (-1);
+	}
+	return (real(fd, cmds, maxcmds));
 }
 #endif
