@@ -542,6 +542,11 @@ pget(pid_t pid, int flags, struct proc **pp)
 		if (error != 0)
 			goto errout;
 	}
+	if ((flags & PGET_CANCONTROL) != 0) {
+		error = p_cancontrol(curthread, p);
+		if (error != 0)
+			goto errout;
+	}
 	if ((flags & PGET_CANINSPECT) != 0) {
 		error = p_caninspect(curthread, p);
 		if (error != 0)
@@ -2679,7 +2684,8 @@ sysctl_kern_proc_rlimit(SYSCTL_HANDLER_ARGS)
 		return (error);
 	_PHOLD(p);
 	execve_block_wait(td, p);
-	error = req->newptr != NULL ? p_candebug(td, p) : p_cansee(td, p);
+	/* A write controls p (p_cancontrol, FK3); a read only sees it. */
+	error = req->newptr != NULL ? p_cancontrol(td, p) : p_cansee(td, p);
 	if (error != 0)
 		goto errout1;
 
@@ -2796,7 +2802,7 @@ sysctl_kern_proc_osrel(SYSCTL_HANDLER_ARGS)
 			return (error);
 		if (osrel < 0)
 			return (EINVAL);
-		flags |= PGET_CANDEBUG;
+		flags |= PGET_CANCONTROL;
 	} else {
 		flags |= PGET_CANSEE;
 	}

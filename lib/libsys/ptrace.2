@@ -1600,6 +1600,14 @@ An attempt was made to use
 on a process in violation of the requirements listed under
 .Dv PT_ATTACH
 above.
+.It
+The calling process is attached to a
+.Xr dq 4
+supervisor and the target process is neither attached to the same
+supervisor's binding nor about to follow it (any request, after the checks
+above).
+.Xr dq 4
+describes this control rule.
 .El
 .It Bq Er ENOENT
 .Bl -bullet -compact
@@ -1654,6 +1662,7 @@ call is in capability mode.
 .Xr execv 3 ,
 .Xr i386_clr_watch 3 ,
 .Xr i386_set_watch 3 ,
+.Xr dq 4 ,
 .Xr mac_capability_capprotect 4
 .Sh HISTORY
 The

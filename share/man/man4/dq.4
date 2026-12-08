@@ -3855,6 +3855,101 @@ its own queue (I5j), and an entrant of a jail bound with
 .Dv DQ_JAIL_F_SETID
 may run set-id images and call
 .Xr setcred 2 .
+.Pp
+.Sy Control of other processes .
+An attached process may
+.Em control
+only processes attached to its own binding, or about to follow it after
+their next exec.
+Control is every route that changes another process's execution or
+memory, or takes its objects:
+.Xr ptrace 2
+(every request, the Linux
+.Fn ptrace
+included), memory access that requires the right to debug
+(the Linux
+.Fn process_vm_readv
+and
+.Fn process_vm_writev ,
+the
+.Xr linprocfs 4
+.Pa mem
+node,
+.Dv PROC_WX_MAPPINGS_PERMIT ) ,
+.Xr linprocfs 4
+.Pa fd/ Ns Ar N
+resolution, the DTrace pid provider (fasttrap), a
+.Xr hwpmc 4
+attach,
+.Xr pddupfd 2
+and the Linux
+.Fn pidfd_getfd ,
+the
+.Xr procctl 2
+.Dv *_CTL
+requests,
+.Dv PROC_GRANTCORE_CTL
+included, writes of another process's resource limits
+.Pq Va kern.proc.rlimit , No the Linux Fn prlimit64 No with new limits
+and of its
+.Va kern.proc.osrel ,
+and the Linux
+.Fn get_robust_list .
+Any other target is refused with
+.Er EPERM ,
+the errno each route already returns for a target the caller may not
+control.
+The rule is checked after the caller's right to debug the target, so a
+target the caller cannot see still answers
+.Er ESRCH .
+The Linux
+.Fn process_vm_readv
+and
+.Fn process_vm_writev
+are refused at their target lookup; the
+.Pa mem
+node of another binding's process is not visible to an attached Linux
+program (it gets
+.Er ENOENT
+at lookup, as for any node it may not see), and opening an
+.Pa fd/ Ns Ar N
+link of such a process fails with
+.Er EPERM .
+.Va kern.dq.control.refused
+counts the refusals and
+.Li dqres:::control-refuse
+fires for each.
+.Pp
+Inspection stays open to the processes the caller may debug, attached or
+not:
+.Va kern.proc.filedesc
+.Po Xr fstat 1 ,
+.Xr procstat 1
+.Fl f ,
+.Xr lsof 8 Pc ,
+.Va kern.proc.kqueue ,
+.Xr kcmp 2 ,
+.Xr pdopenpid 2 ,
+.Va kern.proc.rlimit
+and
+.Va kern.proc.osrel
+reads,
+.Xr ktrace 2 ,
+.Xr filemon 4 ,
+the Linux
+.Fn move_pages
+status and
+.Fn sched_setaffinity ,
+and the
+.Xr linprocfs 4
+nodes
+.Pa environ ,
+.Pa fd/ ,
+.Pa fdinfo/ ,
+.Pa cwd ,
+.Pa root
+and
+.Pa exe .
 .Ss Served answers
 From stage 1c-iii-a a consultation may be answered with a served result
 instead of
@@ -7699,6 +7794,10 @@ gone with the queue).
 Read-only: kernel-space lookups by attached threads outside any intent
 or exempt region, over all queues since boot
 .Pq Va ds2_resolve_unmarked .
+.It Va control.refused
+Read-only: control routes refused to an attached process because the
+target was not on its binding, over all queues since boot
+.Pq Sx Attachment and resolution .
 .El
 .Pp
 Under
@@ -8192,6 +8291,11 @@ refused)
 (a bound jail began dying, or a creation announced by
 .Dv DQ_JAIL_CHILD
 failed)
+.It dqres:::control-refuse
+.Fa "pid_t caller" ,
+.Fa "pid_t target"
+(a control route refused to an attached process: the target is neither
+attached to the caller's binding nor about to follow it)
 .El
 .Pp
 The exec guard's provider

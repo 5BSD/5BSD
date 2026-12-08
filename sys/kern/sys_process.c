@@ -328,7 +328,7 @@ proc_vmspace_check_access(struct thread *td, struct proc *p, int flags)
 {
 	PROC_ASSERT_HELD(p);
 	if ((flags & PRVM_CHECK_DEBUG) != 0)
-		return (p_candebug(td, p));
+		return (p_cancontrol(td, p));	/* debug memory access: FK3 */
 	if ((flags & PRVM_CHECK_INSPECT) != 0)
 		return (p_caninspect(td, p));
 	if ((flags & PRVM_CHECK_VISIBILITY) != 0)
@@ -920,7 +920,8 @@ proc_can_ptrace1(struct thread *td, struct proc *p)
 		SDT_PROBE3(ptrace, , , deny, td->td_proc, p, error);
 		return (error);
 	}
-	if ((error = p_candebug(td, p)) != 0) {
+	/* Every ptrace request controls p (FK3, R-D14). */
+	if ((error = p_cancontrol(td, p)) != 0) {
 		SDT_PROBE3(ptrace, , , deny, td->td_proc, p, error);
 		return (error);
 	}

@@ -851,6 +851,13 @@ struct dqres_binding *dqres_exit_follow(struct proc *p);
 void	dqres_follow_release(struct dqres_binding *b);
 /* procctl(2) PROC_DQ_STATUS: PROC_DQ_ATTACHED or PROC_DQ_FOLLOW, the queue. */
 void	dqres_proc_dq_status(struct proc *p, uint32_t *flagsp, uint64_t *gidp);
+/*
+ * p_cancontrol()'s dq clause (design 4.4, R-D14, FK3): after p_candebug()
+ * returned 0, an attached td may control only a process attached to, or
+ * follow-pending on, its own binding (EPERM).  Skipped under
+ * TDP2_DQ_ATTACH.  PROC_LOCK(p) held; counts kern.dq.control.refused.
+ */
+int	dqres_control_check(struct thread *td, struct proc *p);
 #ifdef DQ_FAULT_INJECTION
 /*
  * dev/dq/dq_faultinj.c, debug.dq.follow_park (design 8.2 F-20..F-23):

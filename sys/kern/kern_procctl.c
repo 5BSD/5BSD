@@ -1251,6 +1251,7 @@ struct procctl_cmd_info {
 	bool copyout_on_error : 1;
 	bool no_nonnull_data : 1;
 	bool need_candebug : 1;
+	bool need_cancontrol : 1;	/* *_CTL: p_cancontrol() (FK3) */
 	bool role_sees : 1;	/* responsibility role holders: p_cansee() */
 	int copyin_sz;
 	int copyout_sz;
@@ -1301,7 +1302,7 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	[PROC_TRACE_CTL] =
 	    { .lock_tree = PCTL_SLOCKED, .one_proc = false,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = trace_ctl, .copyout_on_error = false, },
 	[PROC_TRACE_STATUS] =
@@ -1313,7 +1314,7 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	[PROC_TRAPCAP_CTL] =
 	    { .lock_tree = PCTL_SLOCKED, .one_proc = false,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = trapcap_ctl, .copyout_on_error = false, },
 	[PROC_TRAPCAP_STATUS] =
@@ -1337,7 +1338,7 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	[PROC_ASLR_CTL] =
 	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = aslr_ctl, .copyout_on_error = false, },
 	[PROC_ASLR_STATUS] =
@@ -1349,7 +1350,7 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	[PROC_PROTMAX_CTL] =
 	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = protmax_ctl, .copyout_on_error = false, },
 	[PROC_PROTMAX_STATUS] =
@@ -1361,7 +1362,7 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	[PROC_STACKGAP_CTL] =
 	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = stackgap_ctl, .copyout_on_error = false, },
 	[PROC_STACKGAP_STATUS] =
@@ -1373,7 +1374,7 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	[PROC_NO_NEW_PRIVS_CTL] =
 	    { .lock_tree = PCTL_SLOCKED, .one_proc = true,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = no_new_privs_ctl, .copyout_on_error = false, },
 	[PROC_NO_NEW_PRIVS_STATUS] =
@@ -1385,7 +1386,7 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	[PROC_WXMAP_CTL] =
 	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = wxmap_ctl, .copyout_on_error = false, },
 	[PROC_WXMAP_STATUS] =
@@ -1397,7 +1398,7 @@ static const struct procctl_cmd_info procctl_cmds_info[] = {
 	[PROC_LOGSIGEXIT_CTL] =
 	    { .lock_tree = PCTL_SLOCKED, .one_proc = true,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = logsigexit_ctl, .copyout_on_error = false, },
 	[PROC_LOGSIGEXIT_STATUS] =
@@ -1416,7 +1417,7 @@ static const struct procctl_cmd_info procctl_5bsd_cmds_info[] = {
 	[PROC_GRANTCORE_CTL - PROC_PROCCTL_5BSD_MIN] =
 	    { .lock_tree = PCTL_UNLOCKED, .one_proc = true,
 	      .esrch_is_einval = false, .no_nonnull_data = false,
-	      .need_candebug = true,
+	      .need_candebug = true, .need_cancontrol = true,
 	      .copyin_sz = sizeof(int), .copyout_sz = 0,
 	      .exec = grantcore_ctl, .copyout_on_error = false, },
 	[PROC_GRANTCORE_STATUS - PROC_PROCCTL_5BSD_MIN] =
@@ -1518,7 +1519,7 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 	struct proc *p;
 	const struct procctl_cmd_info *cmd_info;
 	int error, first_error, ok;
-	bool need_candebug, sapblk;
+	bool need_candebug, need_cancontrol, sapblk;
 
 	cmd_info = procctl_cmd_info(com);
 	MPASS(cmd_info != NULL);
@@ -1530,6 +1531,12 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 	 * (PROC_DQ_STATUS): the caller's own lock is taken here, before any
 	 * target's.
 	 */
+	/*
+	 * A *_CTL verb changes the target: p_cancontrol() (dq-supervision-
+	 * follows-responsibility.md 4.4, R-D14).  Status verbs keep
+	 * p_candebug() or p_cansee().
+	 */
+	need_cancontrol = cmd_info->need_cancontrol;
 	need_candebug = cmd_info->need_candebug &&
 	    !(cmd_info->role_sees && responsibility_role(td));
 
@@ -1564,7 +1571,8 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 				    EINVAL : ESRCH;
 				break;
 			}
-			error = need_candebug ? p_candebug(td, p) :
+			error = need_cancontrol ? p_cancontrol(td, p) :
+			    need_candebug ? p_candebug(td, p) :
 			    p_cansee(td, p);
 			if (error != 0)
 				SDT_PROBE3(procctl, , , deny, com,
@@ -1593,7 +1601,8 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 			PROC_LOCK(p);
 			if (p->p_state == PRS_NEW ||
 			    p->p_state == PRS_ZOMBIE ||
-			    (need_candebug ? p_candebug(td, p) :
+			    (need_cancontrol ? p_cancontrol(td, p) :
+			    need_candebug ? p_candebug(td, p) :
 			    p_cansee(td, p)) != 0) {
 				PROC_UNLOCK(p);
 				continue;

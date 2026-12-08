@@ -112,9 +112,12 @@ dq_queue_create(struct thread *td, struct file *fp, struct pwddesc *pdp)
 	q->q_owner = td->td_proc;
 	/*
 	 * The owner's jail (dq_resolve.c, dq_queue_owner_jail_attach):
-	 * false for any opener today, since PRIV_DRIVER refuses a jailed
-	 * one; read from the credential so that the flag never depends on
-	 * that alone.  Unreachable until listed below: a plain store.
+	 * the opener's credential: false for any opener today, since
+	 * PRIV_DRIVER refuses a jailed one.  This guards an opener that is
+	 * already jailed should that refusal ever go; it does not cover a
+	 * jail_attach that runs while another thread of the owner is inside
+	 * dq_open (dq_resolve.c says why that cannot happen).  Unreachable
+	 * until listed below: a plain store.
 	 */
 	q->q_owner_jailed = jailed(td->td_ucred);
 	atomic_add_int(&td->td_proc->p_dqqueues, 1);

@@ -653,6 +653,12 @@ exited.
 The file descriptor
 .Fa remotefd
 is not a valid file descriptor in the specified process.
+.It Bq Er EPERM
+The caller may not debug the specified process, or the caller is attached
+to a
+.Xr dq 4
+supervisor and the specified process is neither attached to the same
+supervisor's binding nor about to follow it.
 .It Bq Er ENOENT
 The specified process does not have a file descriptor table.
 .It Bq Er EOPNOTSUPP
@@ -701,6 +707,7 @@ capability enabled.
 .Xr wait4 2 ,
 .Xr audit_token 3 ,
 .Xr capsicum 4 ,
+.Xr dq 4 ,
 .Xr procdesc 4
 .Sh HISTORY
 The

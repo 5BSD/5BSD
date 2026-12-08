@@ -74,6 +74,23 @@ argument.
 All status changing requests
 .Pq Dv *_CTL
 require the caller to have the right to debug the target.
+A caller attached to a
+.Xr dq 4
+supervisor may also make these changes only to processes attached to the
+same supervisor's binding, or about to follow it; any other target is
+refused with
+.Er EPERM .
+This applies to
+.Dv PROC_TRACE_CTL ,
+.Dv PROC_TRAPCAP_CTL ,
+.Dv PROC_ASLR_CTL ,
+.Dv PROC_PROTMAX_CTL ,
+.Dv PROC_STACKGAP_CTL ,
+.Dv PROC_NO_NEW_PRIVS_CTL ,
+.Dv PROC_WXMAP_CTL ,
+.Dv PROC_LOGSIGEXIT_CTL
+and
+.Dv PROC_GRANTCORE_CTL .
 All status query requests
 .Pq Dv *_STATUS
 require the caller to have the right to observe the target.
@@ -978,6 +995,11 @@ argument specifies an unsupported identifier type.
 .It Bq Er EPERM
 The calling process does not have permission to perform the requested
 operation on any of the selected processes.
+For a
+.Dv *_CTL
+request this includes a caller attached to a
+.Xr dq 4
+supervisor whose targets are not on its binding.
 .It Bq Er ESRCH
 No processes matched the requested
 .Fa idtype

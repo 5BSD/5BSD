@@ -577,7 +577,8 @@ linux_pidfd_getfd(struct thread *td, struct linux_pidfd_getfd_args *args)
 	 */
 	_PHOLD(p);
 	execve_block_wait(td, p);
-	error = p_candebug(td, p);
+	/* Taking p's descriptor controls p (5BSD FK3, R-D14). */
+	error = p_cancontrol(td, p);
 	if (error != 0) {
 		error = EPERM;
 	} else {

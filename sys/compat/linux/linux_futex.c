@@ -1221,7 +1221,7 @@ linux_get_robust_list(struct thread *td, struct linux_get_robust_list_args *args
 		/* XXX: ptrace? */
 		if (priv_check(td, PRIV_CRED_SETUID) ||
 		    priv_check(td, PRIV_CRED_SETEUID) ||
-		    p_candebug(td, td2->td_proc)) {
+		    p_cancontrol(td, td2->td_proc)) {
 			PROC_UNLOCK(td2->td_proc);
 			return (EPERM);
 		}

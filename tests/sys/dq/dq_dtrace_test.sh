@@ -264,6 +264,25 @@ subst_fires_body()
 	atf_check -o ignore grep -Eqx 'install 1 [0-9]+' fired
 }
 
+atf_test_case control_refuse_fires
+control_refuse_fires_head()
+{
+	atf_set "descr" "dqres:::control-refuse fires for each control route " \
+	    "dq_control_test:d1_unattached_target_refused refuses to an " \
+	    "attached process, with the caller's and the target's pids (FK3)"
+	atf_set "require.user" "root"
+}
+control_refuse_fires_body()
+{
+	require_dtrace
+	fire dqres:::control-refuse "refuse %d %d" "arg0, arg1" \
+	    dq_control_test d1_unattached_target_refused
+	# The nine native routes and at least six Linux ones.
+	n=$(grep -Ec '^refuse [0-9]+ [0-9]+$' fired)
+	[ "${n}" -ge 15 ] ||
+	    atf_fail "control-refuse fired ${n} times: $(cat fired)"
+}
+
 atf_test_case present_fires
 present_fires_head()
 {
@@ -416,6 +435,7 @@ atf_init_test_cases()
 	atf_add_test_case namei_served_fires
 	atf_add_test_case quota_wait_fires
 	atf_add_test_case subst_fires
+	atf_add_test_case control_refuse_fires
 	atf_add_test_case present_fires
 	atf_add_test_case postop_attr_fires
 	atf_add_test_case wait_fires
