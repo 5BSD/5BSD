@@ -25,6 +25,7 @@ log=$work/serial.log
 	echo "sys/a:one  ->  skipped: DEFERRED_ENFORCED_TIER: enforce=0  [0.1s]"
 	echo "sys/m:dv  ->  skipped: DEFERRED_DISPOSABLE_GUEST: requires disposable_vm=yes  [0.1s]"
 	echo "sys/m:ten  ->  skipped: Required configuration property 'authority_anchor' not defined  [0.1s]"
+	echo "sys/kern/rdom_scremote_test:jail_attach_siblings_asleep  ->  skipped: Required configuration property 'rdom_scremote_hang' not defined  [0.1s]"
 	echo "sys/k:km  ->  skipped: Required kmods are not loaded: zfs  [0.1s]"
 	echo "sys/opencrypto/runtests:main  ->  skipped: Required program 'python3' not found in PATH  [0.1s]"
 	echo "sys/k/v:t  ->  skipped: The required program rg could not be found in the PATH  [0.1s]"
@@ -46,7 +47,7 @@ grep -qx 'PLAIN_SKIPS=61 (skips without a DEFERRED_\* token; these cases did not
 [ "$(grep -c '^PLAIN_SKIP: ' "$work/out")" = 61 ] || fail 'not every plain skip listed'
 grep -qx 'PLAIN_SKIP: sys/p:case59  ->  skipped: failed to allocate 1073741824-byte superpage' "$work/out" ||
     fail 'the last plain skip is missing'
-grep -E '^PLAIN_SKIP: .*(DEFERRED_|authority_anchor|kmods|Required|required program)' "$work/out" &&
+grep -E '^PLAIN_SKIP: .*(DEFERRED_|authority_anchor|rdom_scremote_hang|kmods|Required|required program)' "$work/out" &&
     fail 'a tokened, kmod or prerequisite skip listed as plain'
 grep -qx 'STAGE_PREREQ_SKIPPED=3 (the stage lacks a program or file these cases require; not a pass):' "$work/out" ||
     fail "prerequisite count: $(grep STAGE_PREREQ "$work/out")"

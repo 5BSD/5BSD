@@ -96,6 +96,8 @@ ATF_TESTS_SH+=	linux_prctl2_test
 ${PACKAGE}FILES+=	linux_prctl2.c
 ATF_TESTS_SH+=	linux_statx2_test
 ${PACKAGE}FILES+=	linux_statx2.c
+ATF_TESTS_SH+=	rdom_linux_pins_test
+${PACKAGE}FILES+=	rdom_linux_forms.c
 ATF_TESTS_SH+=	linux_rlimit_infinity_test
 ${PACKAGE}FILES+=	linux_rlimit_infinity.c
 ATF_TESTS_SH+=	linux_rlimit_setinfinity_test
@@ -224,6 +226,11 @@ ATF_TESTS_C+=	jaildesc_cap_test
 # Resource domains (rdom(4)): creates jails and changes kern.rdom.*: alone.
 ATF_TESTS_C+=	rdom_test
 TEST_METADATA.rdom_test+=	is_exclusive="true"
+# E0b pre-change pins and the explicit-run hang contract (design 9.1).
+ATF_TESTS_C+=	rdom_paths_test
+TEST_METADATA.rdom_paths_test+=	is_exclusive="true"
+ATF_TESTS_C+=	rdom_scremote_test
+TEST_METADATA.rdom_scremote_test+=	is_exclusive="true"
 ATF_TESTS_C+=	kill_zombie
 .if ${MK_OPENSSL} != "no"
 ATF_TESTS_C+=	ktls_test
@@ -373,6 +380,9 @@ LIBADD.unix_seqpacket_test+=		pthread
 LIBADD.inotify_test+=			util
 LIBADD.jaildesc_cap_test+=		jail
 LIBADD.rdom_test+=			jail pthread util
+LIBADD.rdom_paths_test+=		jail pthread
+LIBADD.rdom_scremote_test+=		jail pthread
+CFLAGS.rdom_paths_test+=		-I${SRCTOP}/sys
 LIBADD.audit_token_test+=		bsm
 LIBADD.audit_token_helper+=		bsm
 LIBADD.responsibility_test+=		bsm

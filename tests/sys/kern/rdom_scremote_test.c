@@ -1,0 +1,173 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ */
+
+/*
+ * The hang contract of rdom(4) slice E0b (design rdom-e0b-membership.md,
+ * section 9.1 and section 14 step 1b; review 2 N3): PT_SC_REMOTE
+ * jail_attach(2) into a tracee whose sibling threads are SUSPENDED DIRECTLY
+ * FROM AN INTERRUPTIBLE SLEEP (blocked in read(2) of an empty pipe), so that
+ * sig_suspend_threads() suspends them and they are NOT counted in
+ * p_boundary_count.
+ *
+ * EXPECTED ON DEV AND ON THE BRANCH ALIKE: THIS CASE HANGS.  The debugger
+ * sleeps in the non-PCATCH "pscrx" wait of PT_SC_REMOTE and the tracee stays
+ * suspended, both unkillable, so kyua never finishes and never writes a
+ * verdict for any case of the run: the guest bounds the kyua step by the run
+ * deadline, saves the archive, prints PHASE_STEP_EXPIRED step=kyua and the
+ * procstat -kk stacks to the console, and the run is VM_NOT_CLEAN with no
+ * result for this program.  The evidence is
+ * grep -a 'PHASE_STEP_EXPIRED\|PHASE_DUMP_BEGIN' $WORK/serial.log.
+ * A PASS means the reading of the kernel is wrong (the design's section 1.4)
+ * and is written up as such.
+ *
+ * It is never in a default run: the case needs the configuration property
+ * rdom_scremote_hang, passed as KYUA_VARS=test_suites.FreeBSD.
+ * rdom_scremote_hang=1 with a short TIMEOUT_S and this program as the only
+ * suite (the way authority_test_issuer_anchor_test.c needs its anchor).  In
+ * every other run kyua skips it, and vm-provider.sh counts the skip as
+ * DEFERRED_TO_SCREMOTE_RUN, not as a pass.
+ *
+ * WARNING: RUN THIS ONLY IN A DISPOSABLE VM GUEST, NEVER ON A HOST.  The case
+ * is meant to wedge a debugger and its tracee until the guest is stopped.
+ */
+
+#include <sys/param.h>
+#include <sys/jail.h>
+#include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#include <sys/wait.h>
+
+#include <atf-c.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <jail.h>
+#include <pthread.h>
+#include <pthread_np.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define	JB	"rdom_p4b_b"
+
+static void *
+block_in_read(void *arg)
+{
+	char c;
+	int fd;
+
+	fd = *(int *)arg;
+	for (;;)
+		(void)read(fd, &c, 1);
+	return (NULL);
+}
+
+static int
+jailed_now(void)
+{
+	size_t len;
+	int v;
+
+	len = sizeof(v);
+	if (sysctlbyname("security.jail.jailed", &v, &len, NULL, 0) != 0)
+		return (-1);
+	return (v);
+}
+
+ATF_TC_WITH_CLEANUP(jail_attach_siblings_asleep);
+ATF_TC_HEAD(jail_attach_siblings_asleep, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "P4b-B / X21 multi-threaded: PT_SC_REMOTE "
+	    "jail_attach into a tracee whose siblings are suspended from an "
+	    "interruptible sleep; EXPECTED TO HANG (see the file comment)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.config", "rdom_scremote_hang");
+	atf_tc_set_md_var(tc, "timeout", "120");
+}
+ATF_TC_BODY(jail_attach_siblings_asleep, tc)
+{
+	struct ptrace_sc_remote pscr;
+	struct ptrace_lwpinfo pl;
+	syscallarg_t arg;
+	lwpid_t tid;
+	pid_t pid;
+	int jid, p[2], pp[2], st;
+
+	jid = jail_setv(JAIL_CREATE, "name", JB, "path", "/", "persist", NULL,
+	    NULL);
+	ATF_REQUIRE_MSG(jid > 0, "jail_setv: %s", jail_errmsg);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		pthread_t th;
+		int i;
+
+		/* the sleepers' pipe; no directory descriptor is held */
+		if (pipe(pp) != 0)
+			_exit(2);
+		for (i = 0; i < 2; i++)
+			if (pthread_create(&th, NULL, block_in_read, &pp[0]) !=
+			    0)
+				_exit(3);
+		/* let the siblings reach their sleep */
+		usleep(500000);
+		tid = pthread_getthreadid_np();
+		(void)write(p[1], &tid, sizeof(tid));
+		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
+			_exit(4);
+		raise(SIGSTOP);
+		_exit(jailed_now() == 1 ? 0 : 5);
+	}
+	(void)close(p[1]);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(tid), read(p[0], &tid, sizeof(tid)));
+	(void)close(p[0]);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+	ATF_REQUIRE(WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+	memset(&pl, 0, sizeof(pl));
+	ATF_REQUIRE_EQ(0, ptrace(PT_LWPINFO, pid, (caddr_t)&pl, sizeof(pl)));
+	ATF_CHECK_EQ((lwpid_t)tid, pl.pl_lwpid);
+	/* Frames of the sleepers, for the evidence. */
+	{
+		char cmd[64];
+
+		snprintf(cmd, sizeof(cmd), "procstat -kk %d 1>&2", pid);
+		(void)system(cmd);
+	}
+	arg = jid;
+	memset(&pscr, 0, sizeof(pscr));
+	pscr.pscr_syscall = SYS_jail_attach;
+	pscr.pscr_nargs = 1;
+	pscr.pscr_args = &arg;
+	/* EXPECTED TO HANG HERE on dev and on the branch. */
+	ATF_REQUIRE_MSG(ptrace(PT_SC_REMOTE, pid, (caddr_t)&pscr,
+	    sizeof(pscr)) == 0, "PT_SC_REMOTE: %s", strerror(errno));
+	ATF_CHECK_EQ_MSG(0, pscr.pscr_ret.sr_error, "jail_attach: %s",
+	    strerror(pscr.pscr_ret.sr_error));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+	ATF_REQUIRE(WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+	ATF_REQUIRE_EQ(0, ptrace(PT_DETACH, pid, (caddr_t)1, 0));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+	ATF_CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+}
+ATF_TC_CLEANUP(jail_attach_siblings_asleep, tc)
+{
+	int jid;
+
+	jid = jail_getid(JB);
+	if (jid > 0)
+		(void)jail_remove(jid);
+}
+
+ATF_TP_ADD_TCS(tp)
+{
+
+	ATF_TP_ADD_TC(tp, jail_attach_siblings_asleep);
+	return (atf_no_error());
+}

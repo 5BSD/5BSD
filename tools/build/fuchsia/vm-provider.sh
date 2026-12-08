@@ -1695,7 +1695,8 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
     DEFERRED_GUEST_SETUP DEFERRED_DISPOSABLE_GUEST DEFERRED_TEST_KERNEL_TIER \
     DEFERRED_RACCT_ZERO_TIER DEFERRED_QUOTA_KERNEL_TIER \
     DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER \
-    "configuration property 'authority_anchor'"; do
+    "configuration property 'authority_anchor'" \
+    "configuration property 'rdom_scremote_hang'"; do
 	case $token in DEFERRED_*) deferred_known="$deferred_known $token";; esac
 	ndefer=$(LC_ALL=C tr -d '\r' < "$log" | sed -n '/^KYUA_SKIPPED_LIST_BEGIN$/,/^KYUA_SKIPPED_LIST_END$/p' | grep -c "$token" || true)
 	[ "$ndefer" -eq 0 ] || case $token in
@@ -1729,6 +1730,8 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 		echo "DEFERRED_DISPOSABLE_GUEST=$ndefer (destructive cases: run them in a guest of their own with their opt-in, disposable_vm=yes or live_securelevel=yes in KYUA_VARS; not a pass)";;
 	"configuration property 'authority_anchor'")
 		echo "DEFERRED_TO_ANCHOR_RUN=$ndefer (they anchor the boot: run alone with KYUA_VARS=test_suites.FreeBSD.authority_anchor=1; not a pass)";;
+	"configuration property 'rdom_scremote_hang'")
+		echo "DEFERRED_TO_SCREMOTE_RUN=$ndefer (the pre-existing PT_SC_REMOTE hang: run alone with KYUA_VARS=test_suites.FreeBSD.rdom_scremote_hang=1 and a short TIMEOUT_S; not a pass)";;
 	*)
 		echo "DEFERRED_TO_DEVICE_TIER=$ndefer (run without ISOLATION_ENFORCE=1 with the same stage and suites; not a pass)";;
 	esac
@@ -1770,7 +1773,7 @@ fi
 # prerequisite is still a case that did not run, and kyua and the verdict
 # count it as a success.  Each is listed so that a VM_CLEAN run is never read
 # as a pass of those cases.
-plain=$(skiplist SKIPPED | grep -vE "DEFERRED_[A-Z0-9_]+|configuration property 'authority_anchor'|Required kmods are not loaded|$prereq_re" || true)
+plain=$(skiplist SKIPPED | grep -vE "DEFERRED_[A-Z0-9_]+|configuration property 'authority_anchor'|configuration property 'rdom_scremote_hang'|Required kmods are not loaded|$prereq_re" || true)
 nplain=$(printf '%s' "$plain" | grep -c ' -> ' || true)
 if [ "$nplain" -ne 0 ]; then
 	echo "PLAIN_SKIPS=$nplain (skips without a DEFERRED_* token; these cases did not run; not a pass):"
