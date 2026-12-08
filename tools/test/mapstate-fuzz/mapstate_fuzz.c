@@ -355,8 +355,10 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	(void)mapstate_verify(ms, &rep);
 	(void)mapstate_close(ms);
 	if (smoke && n.mutated_served > 0 && n.mutated_rebuilt > 0) {
+		/* libFuzzer takes an exit(3) of the target for a crash. */
+		report();
 		fprintf(stderr, "mapstate-fuzz: smoke campaign done\n");
-		exit(0);
+		_Exit(0);
 	}
 	return (0);
 }

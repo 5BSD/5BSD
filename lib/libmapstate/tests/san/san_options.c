@@ -15,6 +15,12 @@
  * and offset.
  */
 
+#include <sys/types.h>
+#include <sys/capsicum.h>
+#include <sys/syscall.h>
+
+#include <unistd.h>
+
 const char	*__asan_default_options(void);
 const char	*__ubsan_default_options(void);
 
@@ -31,4 +37,22 @@ __ubsan_default_options(void)
 
 	return ("abort_on_error=1:halt_on_error=1:print_stacktrace=1:"
 	    "symbolize=0");
+}
+
+/*
+ * The sanitizer runtime's interceptor of cap_ioctls_get(2) returns int, not
+ * ssize_t, and marks maxcmds entries written whenever the call returns 0.
+ * CAP_IOCTLS_ALL (INT64_MAX) comes back as 0xffffffff, so
+ * caph_limit_stdio(3) took a descriptor with every ioctl allowed for one
+ * with four billion, allocated their array and asked again, and the
+ * interceptor then marked 32 GB written: the sanitized mapstatectl hung
+ * (5bsd-issues 2026-12-08-compiler-rt-cap-ioctls-get-interceptor-int.md).
+ * The interceptor is a weak alias; this definition replaces it with the
+ * system call, whose count is the full ssize_t.
+ */
+ssize_t
+cap_ioctls_get(int fd, cap_ioctl_t *cmds, size_t maxcmds)
+{
+
+	return ((ssize_t)__syscall(SYS_cap_ioctls_get, fd, cmds, maxcmds));
 }

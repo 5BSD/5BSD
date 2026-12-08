@@ -136,7 +136,6 @@ stall_reader(void *arg)
 	struct mapstate_view *v;
 	uint64_t c;
 
-	MT_OK(mapstate_view_alloc(st->ms, &v));
 	(void)pthread_mutex_lock(&st->mtx);
 	for (;;) {
 		while (!st->quit && st->want == st->done)
@@ -145,6 +144,8 @@ stall_reader(void *arg)
 			break;
 		c = st->want;
 		(void)pthread_mutex_unlock(&st->mtx);
+		/* Its view counts against ms_readers only within the cycle. */
+		MT_OK(mapstate_view_alloc(st->ms, &v));
 		MT_OK(mapstate_view_begin(v));
 		(void)pthread_mutex_lock(&st->mtx);
 		st->begun = c;
@@ -153,12 +154,12 @@ stall_reader(void *arg)
 			(void)pthread_cond_wait(&st->cv, &st->mtx);
 		(void)pthread_mutex_unlock(&st->mtx);
 		mapstate_view_end(v);
+		mapstate_view_free(v);
 		(void)pthread_mutex_lock(&st->mtx);
 		st->done = c;
 		(void)pthread_cond_broadcast(&st->cv);
 	}
 	(void)pthread_mutex_unlock(&st->mtx);
-	mapstate_view_free(v);
 	return (NULL);
 }
 
