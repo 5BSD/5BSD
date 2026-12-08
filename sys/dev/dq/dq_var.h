@@ -635,8 +635,9 @@ struct dq_queue {
 	bool			 q_owner_jailed; /* atomic: the owner is in a
 						   jail other than prison0 (its
 						   jail_attach, dq_resolve.c);
-						   false at the open, which a
-						   jailed process cannot make */
+						   the opener's at the open,
+						   which PRIV_DRIVER keeps
+						   prison0 */
 	pid_t			 q_pid;		/* controller pid at open */
 	TAILQ_HEAD(, dq_event_k) q_pending;
 	struct dq_inflight_tree	 q_inflight;
