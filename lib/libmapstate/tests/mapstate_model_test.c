@@ -609,6 +609,17 @@ draw(void)
 	return (o);
 }
 
+static void
+print_ops(const struct op *ops, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		printf("op %zu: kind %d table %u key %d val %d fmask %#jx\n",
+		    i, ops[i].k, ops[i].tid, ops[i].key, ops[i].val,
+		    (uintmax_t)ops[i].fmask);
+}
+
 ATF_TC(random_sequences);
 ATF_TC_HEAD(random_sequences, tc)
 {
@@ -665,6 +676,14 @@ ATF_TC_BODY(random_sequences, tc)
 		free(ops);
 		return;
 	}
+	/*
+	 * The failure as found, before shrinking: a shrink that runs out the
+	 * case's timeout still leaves it (L1c review 2 L2-3).
+	 */
+	printf("seed %lu: operation %zu of %zu fails: %s\n", seed, at, n,
+	    failure);
+	print_ops(ops, at + 1);
+	fflush(stdout);
 	/* Shrink: drop one operation while the failure persists. */
 	try = calloc(n, sizeof(*try));
 	ATF_REQUIRE(try != NULL);
@@ -681,10 +700,8 @@ ATF_TC_BODY(random_sequences, tc)
 	}
 	failure[0] = '\0';
 	(void)run(ops, n);
-	for (i = 0; i < n; i++)
-		printf("op %zu: kind %d table %u key %d val %d fmask %#jx\n",
-		    i, ops[i].k, ops[i].tid, ops[i].key, ops[i].val,
-		    (uintmax_t)ops[i].fmask);
+	printf("shrunk to %zu operations:\n", n);
+	print_ops(ops, n);
 	atf_tc_fail("seed %lu: %zu operations fail: %s", seed, n, failure);
 }
 
