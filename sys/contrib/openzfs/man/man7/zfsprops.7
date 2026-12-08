@@ -1124,6 +1124,12 @@ For read requests there is no
 alignment restriction on either the starting offset or size.
 All direct requests must use a page-aligned memory buffer and the request
 size must be a multiple of the page size or an error is returned.
+On
+.Fx ,
+a direct write from memory that cannot be held stable during the write
+.Pq unmanaged memory, such as the process shared page ,
+and a direct request using device memory, are silently redirected through
+the ARC.
 .Pp
 Concurrently mixing buffered and direct requests to overlapping regions of
 a file can decrease performance.

@@ -298,6 +298,8 @@ zfs_setup_direct(struct znode *zp, zfs_uio_t *uio, zfs_uio_rw_t rw,
 	 * through the ARC as uncached I/O.
 	 */
 	error = zfs_uio_get_dio_pages_alloc(uio, rw);
+	ASSERT(error != 0 || (uio->uio_extflg & UIO_DIRECT) ||
+	    uio->uio_dio.pages == NULL);
 
 out:
 	*ioflagp = ioflag;
