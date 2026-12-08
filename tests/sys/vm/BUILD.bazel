@@ -10,14 +10,14 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
-_ATF = ['mlock_test', 'mmap_test', 'msync_pager_test', 'page_fault_signal', 'shared_shadow_inval_test', 'vm_objects_test']
+_ATF = ['mlock_test', 'mmap_test', 'msync_pager_test', 'page_fault_signal', 'shared_shadow_inval_test', 'vm_objects_test', 'zfs_dio_unmanaged_test']
 _PLAIN = []
 _TAP = []
 _HELPERS = ['mmap_map_32bit_helper']
 _ATF_SHELL = ['mmap_map_32bit_test']
 _TAP_SHELL = []
-_DEPS = {}
-_SHARED = {}
+_DEPS = {'zfs_dio_unmanaged_test': ['//lib/libutil:util']}
+_SHARED = {'zfs_dio_unmanaged_test': ['//lib/libutil:util_shared']}
 _GLOBAL_DEPS = []
 _GLOBAL_SHARED = []
 _METADATA = {}
