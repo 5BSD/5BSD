@@ -152,6 +152,33 @@ dq_queue_set_flags(int q, uint32_t set, uint32_t clear, uint32_t *oldp)
 	return (0);
 }
 
+/* FK2/XK2 red pins: not implemented yet. */
+int
+dq_queue_execdecide(int q __unused, int on __unused, int *wasp __unused)
+{
+
+	errno = ENOSYS;
+	return (-1);
+}
+
+int
+dq_event_follow(const struct dq_event *ev __unused,
+    struct dq_follow_record *rec __unused)
+{
+
+	errno = ENOSYS;
+	return (-1);
+}
+
+int
+dq_standing_add_defaults(int q __unused, int rootfd __unused,
+    uint64_t ids[DQ_STANDING_DEFAULTS] __unused)
+{
+
+	errno = ENOSYS;
+	return (-1);
+}
+
 /*
  * Identity and policy
  */

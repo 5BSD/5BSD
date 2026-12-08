@@ -1166,6 +1166,109 @@ ATF_TC_BODY(limits_builder, tc)
 	ATF_CHECK_ERRNO(EINVAL, dq_limits_rights(&l, NULL) == -1);
 }
 
+/*
+ * FK2: a DQ_OP_FOLLOW record parses into struct dq_follow_record; another
+ * operation, a record shorter than the structure, or another version is
+ * EINVAL.
+ */
+ATF_TC_WITHOUT_HEAD(follow_accessor);
+ATF_TC_BODY(follow_accessor, tc)
+{
+	char buf[2048];
+	struct dq_follow_record fr, got;
+	const struct dq_event *ev;
+	size_t off;
+
+	memset(&fr, 0, sizeof(fr));
+	fr.dfr_version = DQ_FOLLOW_VERSION;
+	fr.dfr_flags = DQ_FOLLOW_F_INHERITED;
+	fr.dfr_pid = 42;
+	fr.dfr_setter_pid = 7;
+	off = 0;
+	(void)put_record(buf, &off, DQ_OP_FOLLOW, 0, &fr, sizeof(fr));
+	ev = dq_event_first(buf, off);
+	ATF_REQUIRE(ev != NULL);
+	memset(&got, 0xa5, sizeof(got));
+	ATF_REQUIRE_EQ_MSG(0, dq_event_follow(ev, &got), "%s",
+	    strerror(errno));
+	ATF_CHECK(memcmp(&fr, &got, sizeof(fr)) == 0);
+	/* Another operation. */
+	off = 0;
+	(void)put_record(buf, &off, DQ_OP_JAIL, 0, &fr, sizeof(fr));
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_event_follow(dq_event_first(buf, off), &got));
+	ATF_CHECK_EQ(EINVAL, errno);
+	/* Too short. */
+	off = 0;
+	(void)put_record(buf, &off, DQ_OP_FOLLOW, 0, &fr, sizeof(fr) - 8);
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_event_follow(dq_event_first(buf, off), &got));
+	ATF_CHECK_EQ(EINVAL, errno);
+	/* Another version. */
+	fr.dfr_version = DQ_FOLLOW_VERSION + 1;
+	off = 0;
+	(void)put_record(buf, &off, DQ_OP_FOLLOW, 0, &fr, sizeof(fr));
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_event_follow(dq_event_first(buf, off), &got));
+	ATF_CHECK_EQ(EINVAL, errno);
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_event_follow(NULL, &got));
+	ATF_CHECK_EQ(EINVAL, errno);
+}
+
+/*
+ * XK2: dq_queue_execdecide() sets and clears DQ_QF_EXECDECIDE, reporting
+ * the state from before, and the exec hold's supervisor phase is on while
+ * it is set (security.execguard.phases_active, 1 << EXEC_HOLD_PHASE_BROKER).
+ * Other test programs may run at once and set the flag on their own
+ * queues, so the phase's clearing is XK1's pins' (dq(4) tests), not this
+ * case's.
+ */
+static u_int
+phases_active(void)
+{
+	size_t len;
+	u_int v;
+
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname("security.execguard.phases_active", &v,
+	    &len, NULL, 0) == 0, "phases_active: %s", strerror(errno));
+	return (v);
+}
+
+ATF_TC(execdecide_toggle);
+ATF_TC_HEAD(execdecide_toggle, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "dq_queue_execdecide sets and clears "
+	    "DQ_QF_EXECDECIDE, reports the previous state, and the exec "
+	    "hold's supervisor phase is on while it is set");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(execdecide_toggle, tc)
+{
+	uint32_t flags;
+	int q, was;
+
+	q = dq_open();
+	ATF_REQUIRE_MSG(q >= 0, "dq_open: %s", strerror(errno));
+	was = -1;
+	ATF_REQUIRE_EQ_MSG(0, dq_queue_execdecide(q, 1, &was), "%s",
+	    strerror(errno));
+	ATF_CHECK_EQ(0, was);
+	ATF_CHECK_EQ(1u << 2, phases_active() & (1u << 2));
+	ATF_CHECK_EQ(0, dq_queue_set_flags(q, 0, 0, &flags));
+	ATF_CHECK_EQ((uint32_t)DQ_QF_EXECDECIDE, flags & DQ_QF_EXECDECIDE);
+	ATF_CHECK_EQ(0, dq_queue_execdecide(q, 1, &was));
+	ATF_CHECK_EQ(1, was);
+	ATF_CHECK_EQ(0, dq_queue_execdecide(q, 0, &was));
+	ATF_CHECK_EQ(1, was);
+	ATF_CHECK_EQ(0, dq_queue_set_flags(q, 0, 0, &flags));
+	ATF_CHECK_EQ(0u, flags & DQ_QF_EXECDECIDE);
+	ATF_CHECK_EQ(0, dq_queue_execdecide(q, 0, &was));
+	ATF_CHECK_EQ(0, was);
+	(void)close(q);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1182,5 +1285,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, stats2_size_checked);
 	ATF_TP_ADD_TC(tp, exec_accessors);
 	ATF_TP_ADD_TC(tp, limits_builder);
+	ATF_TP_ADD_TC(tp, follow_accessor);
+	ATF_TP_ADD_TC(tp, execdecide_toggle);
 	return (atf_no_error());
 }

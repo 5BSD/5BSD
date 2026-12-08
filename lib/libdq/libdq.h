@@ -75,6 +75,13 @@ int	dq_set_queue_depth(int q, uint32_t depth);
  * "Waiting, deadlines and interruption").
  */
 int	dq_queue_set_flags(int q, uint32_t set, uint32_t clear, uint32_t *oldp);
+/*
+ * Decide the execs of the processes attached to q (on != 0) or stop
+ * (DQ_QF_EXECDECIDE; dq(4) "Exec decisions of attached processes"); *wasp,
+ * unless NULL, receives whether the queue decided them before.  -1 with
+ * errno: EINVAL for the bound exec guard's queue, ENXIO for a dead queue.
+ */
+int	dq_queue_execdecide(int q, int on, int *wasp);
 
 /*
  * Identity and policy
@@ -306,6 +313,12 @@ int	dq_jail_bind(int q, int jailfd, int rootfd, uint32_t flags, int *jidp,
  */
 int	dq_event_jail(const struct dq_event *ev, struct dq_jail_record *rec,
 	    const char **name);
+/*
+ * A DQ_OP_FOLLOW record (dq(4) "Supervision follows responsibility"): *rec
+ * gets a copy of struct dq_follow_record.  -1 with EINVAL for another
+ * operation, a record shorter than the structure or another version.
+ */
+int	dq_event_follow(const struct dq_event *ev, struct dq_follow_record *rec);
 
 /*
  * A RESOLVE event's fixed body and its strings (the path, the second path
@@ -550,6 +563,31 @@ int	dq_standing_add_limits(int q, int rootfd, const char *path,
 	    const struct dq_limits *lim, uint64_t *idp);
 int	dq_standing_del(int q, uint64_t id);
 int	dq_standing_flush(int q);
+/*
+ * The default rules libdq ships (dq-supervision-follows-responsibility.md
+ * G9, R-8): SwitchBoard's install folders, DQ_STANDING_SB_SYSTEM and
+ * DQ_STANDING_SB_APPS under rootfd (as dq_standing_add()), refuse with
+ * EACCES the lookups that change their names or attributes
+ * (DQ_STANDING_OPS_INSTALL_WRITE), whose bundles SwitchBoard's watch would
+ * load with no management request.  Opens, renames and links into the
+ * folders, and the extended attribute and ACL calls, are not covered:
+ * a standing rule cannot tell a write open or an attribute write from a
+ * read without also deciding the reads, and takes no two-path operation,
+ * so those are posted for the controller to decide.  ids (may be NULL) receives the
+ * DQ_STANDING_DEFAULTS rule ids, in that order.  All or nothing: -1 with
+ * the first refusal's errno leaves no rule of this call installed.
+ */
+/* switchboard(8)'s SWITCHBOARD_BUNDLE_DIR_{SYSTEM,USER}_DEFAULT. */
+#define	DQ_STANDING_SB_SYSTEM	"/Capabilities/System"
+#define	DQ_STANDING_SB_APPS	"/Capabilities/Apps"
+#define	DQ_STANDING_DEFAULTS	2
+#define	DQ_STANDING_OPS_INSTALL_WRITE					\
+	(DQ_STANDING_OP(DQ_ROP_UNLINK) | DQ_STANDING_OP(DQ_ROP_RMDIR) |	\
+	DQ_STANDING_OP(DQ_ROP_SYMLINK) | DQ_STANDING_OP(DQ_ROP_MKDIR) |	\
+	DQ_STANDING_OP(DQ_ROP_MKNOD) | DQ_STANDING_OP(DQ_ROP_MKFIFO) |	\
+	DQ_STANDING_OP(DQ_ROP_SETATTR) | DQ_STANDING_OP(DQ_ROP_TRUNCATE))
+int	dq_standing_add_defaults(int q, int rootfd,
+	    uint64_t ids[DQ_STANDING_DEFAULTS]);
 
 /*
  * One read(2) and one handler call per record.  The handler returns 0 to
