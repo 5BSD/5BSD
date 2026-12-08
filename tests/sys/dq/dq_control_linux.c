@@ -20,14 +20,19 @@
  *         read first (prlimit64 with only an old pointer: r[9]);
  *   r[6]  open of lp/<pid>/mem (ENOENT when the node is hidden);
  *   r[7]  open of lp/<pid>/fd/0.
+ *   r[10] get_robust_list(pid) (a Linux target only; FK3 review 1 L-1).
  *
  * Paths are relative (lp is the case's linprocfs mount): the Linux ABI's
- * path translation does not apply.  Mode is 0 (reserved).
+ * path translation does not apply.
+ *
+ * Mode 0 runs the rows above.  Mode 1 makes this program a Linux target:
+ * it writes its pid (one long) and then reads its standard input until end
+ * of file.
  */
 
 #include "dq_linux.h"
 
-#define	NRES			10
+#define	NRES			11
 
 #define	LINUX_SYS_ptrace	101
 #define	LINUX_SYS_prlimit64	302
@@ -38,6 +43,8 @@
 #define	LINUX_PTRACE_DETACH	17
 #define	LINUX_RLIMIT_NOFILE	7
 #define	LINUX_WALL		0x40000000
+#define	LINUX_SYS_getpid	39
+#define	LINUX_SYS_get_robust_list	274
 
 void	_start(void);
 
@@ -97,6 +104,7 @@ static void
 control_rows(long *r, long pid, long addr)
 {
 	static char word[8];
+	static long robust_head, robust_len;
 	struct l_iovec local, remote;
 	struct l_rlimit64 lim;
 	long pidfd, fd;
@@ -135,6 +143,8 @@ control_rows(long *r, long pid, long addr)
 		    LINUX_RLIMIT_NOFILE, (long)&lim, 0, 0, 0);
 	r[6] = open_node(pid, "mem");
 	r[7] = open_node(pid, "fd/0");
+	r[10] = linux_syscall(LINUX_SYS_get_robust_list, pid,
+	    (long)&robust_head, (long)&robust_len, 0, 0, 0);
 }
 
 __attribute__((force_align_arg_pointer)) void
@@ -147,6 +157,14 @@ _start(void)
 		r[i] = 0x5555;
 	if (SC3(LINUX_SYS_read, 0, in, sizeof(in)) != (long)sizeof(in))
 		(void)SC1(LINUX_SYS_exit_group, 3);
+	if (in[0] == 1) {
+		/* A Linux target: its pid, then wait for end of file. */
+		r[0] = SC1(LINUX_SYS_getpid, 0);
+		(void)SC3(LINUX_SYS_write, 1, r, sizeof(r[0]));
+		while (SC3(LINUX_SYS_read, 0, in, sizeof(in)) > 0)
+			;
+		(void)SC1(LINUX_SYS_exit_group, 0);
+	}
 	control_rows(r, in[1], in[2]);
 	(void)SC3(LINUX_SYS_write, 1, r, sizeof(r));
 	(void)SC1(LINUX_SYS_exit_group, 0);
