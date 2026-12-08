@@ -577,13 +577,28 @@ sim_step(struct sim *sm, const struct op *o)
 	}
 }
 
+/*
+ * The kinds of operation, weighted.  Drawn evenly, the deletes and clears
+ * keep the store near empty, so a committed eviction (the coverage rule)
+ * took a median of eleven thousand operations and fourteen hundred reopens
+ * (a simulation of this generator, 200 seeds); a test that slow ran out
+ * kyua's case timeout on a loaded ZFS guest.  A put is drawn as often as
+ * the four kinds that discard or shrink state together (del, clear, abort,
+ * reopen), and a commit twice as often as the rest, so that puts reach the
+ * store: a median of four hundred operations and thirty reopens.
+ */
+static const enum opk kinds[] = {
+	O_PUT, O_PUT, O_PUT, O_PUT, O_DEL, O_CLEAR, O_FROZEN,
+	O_COMMIT, O_COMMIT, O_ABORT, O_VIEW, O_REOPEN,
+};
+
 static struct op
 draw(void)
 {
 	struct op o;
 
 	memset(&o, 0, sizeof(o));
-	o.k = (enum opk)(random() % O_NKINDS);
+	o.k = kinds[random() % nitems(kinds)];
 	o.tid = mtabs[random() % nitems(mtabs)];
 	o.key = (int)(random() % nkeys());
 	o.val = (int)(random() % 2);
