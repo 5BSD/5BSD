@@ -2630,6 +2630,28 @@ p_candebug(struct thread *td, struct proc *p)
 }
 
 /*-
+ * Determine whether td may control p: the routes that change another
+ * process's execution or memory, or take its objects (ptrace, debug memory
+ * access, linprocfs mem and fd/N, the fasttrap pid provider, hwpmc
+ * attach, pddupfd(2), procctl(2) *_CTL verbs, rlimit and osrel writes;
+ * dq-supervision-follows-responsibility.md 4.4, R-D14).  p_candebug()
+ * first, so an invisible p still answers ESRCH and base exclusion keeps
+ * its errno; then a process attached to a dq(4) supervisor may control
+ * only processes on its own binding (dqres_control_check(): EPERM).
+ * Inspection routes stay on p_candebug().
+ * Locks and references: as p_candebug().
+ */
+int
+p_cancontrol(struct thread *td, struct proc *p)
+{
+	int error;
+
+	if ((error = p_candebug(td, p)) != 0)
+		return (error);
+	return (dqres_control_check(td, p));
+}
+
+/*-
  * 5BSD: determine whether a Capability Broker whose queue credential is
  * cred may have p attached to its queue at p's exec (the exec guard's
  * ATTACH answer, capability-broker-rules.md 6.4): who may debug p may

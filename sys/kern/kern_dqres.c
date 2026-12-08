@@ -5839,3 +5839,72 @@ dqres_proc_dq_status(struct proc *p, uint32_t *flagsp, uint64_t *gidp)
 		*gidp = dqres_ops->dro_binding_gid(p->p_dqfollow);
 	}
 }
+
+/*
+ * Control routes (dq-supervision-follows-responsibility.md 4.4, R-D14,
+ * slice FK3): p_cancontrol()'s dq clause.
+ */
+SDT_PROBE_DEFINE2(dqres, , , control__refuse, "pid_t", "pid_t");
+
+#ifdef DEV_DQ
+static SYSCTL_NODE(_kern_dq, OID_AUTO, control, CTLFLAG_RD | CTLFLAG_MPSAFE,
+    0, "DescriptorQueue control routes");
+static COUNTER_U64_DEFINE_EARLY(dqres_control_refused);
+SYSCTL_COUNTER_U64(_kern_dq_control, OID_AUTO, refused, CTLFLAG_RD,
+    &dqres_control_refused,
+    "Control routes refused to an attached process (EPERM): the target is "
+    "neither attached to its binding nor follow-pending on it");
+#else
+static COUNTER_U64_DEFINE_EARLY(dqres_control_refused);
+#endif
+
+/*
+ * After p_candebug(td, p) returned 0 (so p is visible to td and base
+ * exclusion passed): a process attached to a binding may control only a
+ * process attached to the same binding, or one follow-pending on it.
+ * EPERM otherwise.  An unattached caller and a caller acting on itself
+ * pass.  So does a thread under TDP2_DQ_ATTACH: ATTACH and the self follow
+ * decide by their own rule (they call p_candebug(), not p_cancontrol(),
+ * and set the flag only around that call), and the skip keeps any control
+ * route reached inside them on that rule.
+ *
+ * PROC_LOCK(p) held, as for p_candebug().  The caller's record is its own
+ * process's: installed before this thread could run with it, and kept for
+ * the pwddesc's life, so one load.  The target's p_pd is replaced and its
+ * record installed under PROC_LOCK(p) (pd_replace, ATTACH, jail entry), and
+ * p_dqfollow is written under it; the record is read under the pwddesc
+ * mutex, PROC_LOCK -> PWDDESC_XLOCK being the order ATTACH uses.
+ */
+int
+dqres_control_check(struct thread *td, struct proc *p)
+{
+	struct dqres_binding *mine;
+	struct pwddesc *pdp;
+	struct dqres *dr;
+	bool same;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	if (__predict_true(dqres_ops == NULL) || td->td_proc == p ||
+	    (td->td_pflags2 & TDP2_DQ_ATTACH) != 0)
+		return (0);
+	dr = atomic_load_ptr(&td->td_proc->p_pd->pd_dqres);
+	if (__predict_true(dr == NULL))
+		return (0);
+	mine = dr->dr_binding;
+	same = false;
+	pdp = p->p_pd;
+	if (pdp != NULL) {
+		PWDDESC_XLOCK(pdp);
+		dr = pdp->pd_dqres;
+		same = dr != NULL && dr->dr_binding == mine;
+		PWDDESC_XUNLOCK(pdp);
+	}
+	/* A commit installs the record before it clears the follow. */
+	if (!same && p->p_dqfollow == mine)
+		same = true;
+	if (same)
+		return (0);
+	counter_u64_add(dqres_control_refused, 1);
+	SDT_PROBE2(dqres, , , control__refuse, td->td_proc->p_pid, p->p_pid);
+	return (EPERM);
+}

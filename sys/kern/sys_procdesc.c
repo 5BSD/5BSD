@@ -1029,13 +1029,14 @@ kern_pddupfd(struct thread *td, int pdfd, int fd, int flags)
 
 	/*
 	 * Block the target process from entering execve().
-	 * We need to ensure that the p_candebug() predicate
+	 * We need to ensure that the p_cancontrol() predicate
 	 * is stable until the fdup_remote() call ends even
 	 * after the process lock is dropped.  For that, the
 	 * process must not change uid/suid.
 	 */
 	execve_block_wait(td, p);
-	error = p_candebug(td, p);
+	/* Taking p's descriptor controls p (FK3, R-D14). */
+	error = p_cancontrol(td, p);
 
 	if (error == 0) {
 		PROC_UNLOCK(p);

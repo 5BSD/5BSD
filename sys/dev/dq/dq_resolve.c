@@ -734,10 +734,12 @@ dq_binding_jailed(struct dqres_binding *b)
  * SINGLE_BOUNDARY), and dq_open has no interruptible sleep between its
  * PRIV_DRIVER check and the listing in dq_queue_create().  A TDF_SBDRY
  * sleep there would be the exception: that thread would stay suspended
- * mid-open with its host credential and list its queue after the walk.
- * dq_queue_create() therefore also starts the flag from the opener's
- * credential.  This holds as long as kern_jail.c keeps that
- * single-threading.
+ * mid-open, with its host credential, and list its queue after the walk,
+ * unmarked; nothing here would catch it.  This holds as long as
+ * kern_jail.c keeps that single-threading and dq_open keeps no such sleep.
+ * (dq_queue_create() starts the flag from the opener's credential; that
+ * guards an opener that is already jailed, which PRIV_DRIVER refuses
+ * today, not this case.)
  *
  * kern_jail.c undoes a failed attach (e_revert_osd) by calling the method
  * again with the old prison, which puts the flag back.  If an earlier OSD

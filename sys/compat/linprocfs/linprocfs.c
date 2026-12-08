@@ -2279,7 +2279,11 @@ linprocfs_fdlist(struct thread *td, struct proc *p, int **fds, size_t *count)
 	return (error);
 }
 
-/* Take both the file and descriptor flags from one locked table snapshot. */
+/*
+ * Take both the file and descriptor flags from one locked table snapshot.
+ * Taking out p's descriptor controls p (p_cancontrol(), 5BSD FK3, R-D14);
+ * the descriptor listing (linprocfs_fdlist) stays on p_candebug().
+ */
 static int
 linprocfs_fdget(struct thread *td, struct proc *p, int fd, bool follow,
     struct file **result, int *flags)
@@ -2291,14 +2295,14 @@ linprocfs_fdget(struct thread *td, struct proc *p, int fd, bool follow,
 	int error;
 
 	PROC_LOCK(p);
-	error = p_candebug(td, p);
+	error = p_cancontrol(td, p);
 	fdp = error == 0 ? fdhold(p) : NULL;
 	PROC_UNLOCK(p);
 	if (error != 0 || fdp == NULL)
 		return (error != 0 ? error : ENOENT);
 	FILEDESC_SLOCK(fdp);
 	PROC_LOCK(p);
-	error = p_candebug(td, p);
+	error = p_cancontrol(td, p);
 	if (error == 0 && atomic_load_ptr(&p->p_fd) != fdp)
 		error = ENOENT;
 	fp = error == 0 && refcount_load(&fdp->fd_refcnt) != 0 ?
@@ -3718,7 +3722,7 @@ linprocfs_init(PFS_INIT_ARGS)
 	pfs_create_file(dir, NULL, "maps", &linprocfs_doprocmaps, NULL, NULL,
 	    NULL, PFS_RD | PFS_AUTODRAIN);
 	pfs_create_file(dir, NULL, "mem", &linprocfs_doprocmem, linprocfs_common_attr_rw,
-	    &linprocfs_common_candebug, NULL, PFS_RDWR | PFS_RAW);
+	    &linprocfs_common_cancontrol, NULL, PFS_RDWR | PFS_RAW);
 	pfs_create_file(dir, NULL, "mountinfo", &linprocfs_doprocmountinfo,
 	    NULL, NULL, NULL, PFS_RD);
 	pfs_create_file(dir, NULL, "mounts", &linprocfs_domtab, NULL, NULL,
@@ -3784,7 +3788,7 @@ linprocfs_init(PFS_INIT_ARGS)
 	pfs_create_link(dir, NULL, "exe", linprocfs_common_doprocfile, NULL,
 	    linprocfs_common_candebug, NULL, PFS_MAGICLINK);
 	pfs_create_file(dir, NULL, "mem", &linprocfs_doprocmem, linprocfs_common_attr_rw,
-	    &linprocfs_common_candebug, NULL, PFS_RDWR | PFS_RAW);
+	    &linprocfs_common_cancontrol, NULL, PFS_RDWR | PFS_RAW);
 	pfs_create_file(dir, NULL, "maps", &linprocfs_doprocmaps, NULL, NULL,
 	    NULL, PFS_RD | PFS_AUTODRAIN);
 	pfs_create_file(dir, &threadfile, "status", &linprocfs_doprocstatus,

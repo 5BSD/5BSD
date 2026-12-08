@@ -599,10 +599,12 @@ enum {
 /* 5BSD private bits are allocated downward from 0x80000000. */
 #define	TDP2_CAPCHAN_RECV 0x80000000 /* Admitting a descriptor received
 					      over a capability channel */
-#define	TDP2_DQ_ATTACH	0x40000000 /* Inside DQ_IOC_ATTACH's or a self
-					      follow's (responsibility_set)
-					      p_candebug(): base exclusion
-					      defers to the attach rule */
+#define	TDP2_DQ_ATTACH	0x40000000 /* Inside DQ_IOC_ATTACH's, or a self
+					      follow's (responsibility_set,
+					      R-D7 L2), p_candebug(): base
+					      exclusion defers to the attach
+					      rule, and dqres_control_check()
+					      (p_cancontrol) is skipped */
 
 /*
  * Reasons that the current thread can not be run yet.
@@ -1299,6 +1301,7 @@ struct	fork_req {
 #define	PGET_NOTID	0x00040	/* Do not assume tid if pid > PID_MAX. */
 /* 5BSD block. */
 #define	PGET_CANINSPECT	0x10000	/* Check against p_caninspect(). */
+#define	PGET_CANCONTROL	0x20000	/* Check against p_cancontrol(). */
 
 #define	PGET_WANTREAD	(PGET_HOLD | PGET_CANDEBUG | PGET_NOTWEXIT)
 #define	PGET_WANTINSPECT (PGET_HOLD | PGET_CANINSPECT | PGET_NOTWEXIT)
@@ -1354,6 +1357,7 @@ int	leavepgrp(struct proc *p);
 void	maybe_yield(void);
 void	mi_switch(int flags);
 int	p_candebug(struct thread *td, struct proc *p);
+int	p_cancontrol(struct thread *td, struct proc *p);
 int	p_caninspect(struct thread *td, struct proc *p);
 int	p_canlaunchattach(struct ucred *cred, struct proc *p);
 int	p_canopen(struct thread *td, struct proc *p);
