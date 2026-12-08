@@ -1459,7 +1459,7 @@ dq_exec_offer_check(int q, uint64_t event, int tokenfd, uint32_t *resultp)
  */
 int
 dq_standing_add_defaults(int q, int rootfd,
-    uint64_t ids[DQ_STANDING_DEFAULTS])
+    uint64_t ids[DQ_STANDING_DEFAULTS], uint32_t *setp)
 {
 	static const char *const folders[DQ_STANDING_DEFAULTS] = {
 		DQ_STANDING_SB_SYSTEM, DQ_STANDING_SB_APPS,
@@ -1480,6 +1480,8 @@ dq_standing_add_defaults(int q, int rootfd,
 	}
 	if (ids != NULL)
 		memcpy(ids, got, sizeof(got));
+	if (setp != NULL)
+		*setp = DQ_STANDING_DEFAULTS_FK2;
 	return (0);
 }
 

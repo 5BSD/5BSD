@@ -425,6 +425,26 @@ admit_reserve_two_phases_body()
 	atf_check -o inline:"3\n" grep -c '^reserve ' fired
 }
 
+atf_test_case standing_twopath_match
+standing_twopath_match_head()
+{
+	atf_set "descr" "dq:::standing-match (standing-rules-write-only-and-" \
+	    "destinations.md SR-P10): a RENAME|LINK rule's four refusals in " \
+	    "dq_standing_test srw_p4_twopath_sides fire it once each, with " \
+	    "RENAME (9) or LINK (10) and EACCES (13), two at the consultation " \
+	    "and two after the destination's lookup"
+	atf_set "require.user" "root"
+}
+standing_twopath_match_body()
+{
+	require_dtrace
+	fire dq:::standing-match "match %d %d" "arg1, arg3" dq_standing_test \
+	    srw_p4_twopath_sides
+	atf_check -o inline:"2\n" grep -c '^match 9 13$' fired
+	atf_check -o inline:"2\n" grep -c '^match 10 13$' fired
+	atf_check -o inline:"4\n" grep -c '^match ' fired
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case dq_probes_present
@@ -443,4 +463,5 @@ atf_init_test_cases()
 	atf_add_test_case admit_reserve_supervised
 	atf_add_test_case admit_reserve_guard
 	atf_add_test_case admit_reserve_two_phases
+	atf_add_test_case standing_twopath_match
 }

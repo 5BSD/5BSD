@@ -1469,6 +1469,9 @@ struct dq_standing_rule_v1 {
 #define	DQ_STANDING_F_SUBTREE		0x00000001
 #define	DQ_STANDING_F_OPEN_WRITE	0x00000002	/* write-class opens */
 #define	DQ_STANDING_F_LIMITS		0x00000004	/* dqs_limits applies */
+#define	DQ_STANDING_F_WRITES		0x00000008	/* write-class events
+							   only (SR-W; not yet
+							   in F_VALID) */
 #define	DQ_STANDING_F_VALID		0x00000007
 #define	DQ_STANDING_OP(rop)		(1u << (rop))
 #define	DQ_STANDING_PASS		1

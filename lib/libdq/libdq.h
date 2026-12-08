@@ -586,8 +586,12 @@ int	dq_standing_flush(int q);
 	DQ_STANDING_OP(DQ_ROP_SYMLINK) | DQ_STANDING_OP(DQ_ROP_MKDIR) |	\
 	DQ_STANDING_OP(DQ_ROP_MKNOD) | DQ_STANDING_OP(DQ_ROP_MKFIFO) |	\
 	DQ_STANDING_OP(DQ_ROP_SETATTR) | DQ_STANDING_OP(DQ_ROP_TRUNCATE))
+/* *setp of dq_standing_add_defaults: which rule set it installed. */
+#define	DQ_STANDING_DEFAULTS_FULL	1	/* SR-W's write-only rules */
+#define	DQ_STANDING_DEFAULTS_FK2	2	/* FK2's set: a kernel without
+						   DQ_STANDING_F_WRITES */
 int	dq_standing_add_defaults(int q, int rootfd,
-	    uint64_t ids[DQ_STANDING_DEFAULTS]);
+	    uint64_t ids[DQ_STANDING_DEFAULTS], uint32_t *setp);
 
 /*
  * One read(2) and one handler call per record.  The handler returns 0 to
