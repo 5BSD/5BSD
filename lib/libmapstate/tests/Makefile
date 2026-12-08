@@ -9,6 +9,8 @@
 # (san/) the fuzzer under ASAN and UBSAN.  They run in a guest
 # (tools/build/fuchsia/vm-provider.sh), never on the build host.
 
+.include <bsd.compiler.mk>
+
 PACKAGE=	mapstate-tests
 TESTSDIR=	${TESTSBASE}/lib/libmapstate
 
@@ -42,7 +44,16 @@ SRCS.mapstate_crashstate_test= mapstate_crashstate_test.c mapstate_fi.c
 SUBDIR+=	libmapstate_fi
 
 # The fuzz cases again, sanitized (design 13.5; san/Makefile).
+# The sanitized tier needs the compiler's ASAN and UBSAN runtimes, which
+# lib/libclang_rt builds for these targets only (L1c review 2 L2-1).  The
+# upstream guard, ${COMPILER_FEATURES:Masan} (lib/libc/tests/gen), never
+# holds: bsd.compiler.mk sets no "asan" feature, so it is not used here.
+.if ${COMPILER_TYPE} == "clang" && \
+    (${MACHINE_CPUARCH} == "aarch64" || ${MACHINE_CPUARCH} == "amd64" || \
+    ${MACHINE_CPUARCH} == "i386" || ${MACHINE_CPUARCH} == "riscv" || \
+    ${MACHINE_ARCH} == "powerpc64" || ${MACHINE_ARCH} == "powerpc64le")
 TESTS_SUBDIRS+=	san
+.endif
 
 # mapstate_golden: makes the golden stores of files/ (run once, by hand,
 # in a guest; not a test of the suite).
