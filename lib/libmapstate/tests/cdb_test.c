@@ -191,6 +191,43 @@ ATF_TC_BODY(aligned_in_place_reads, tc)
 	(void)munmap(img, len);
 }
 
+/*
+ * mi_vector_hash() takes a word path for a 4-byte-aligned key and a byte
+ * path otherwise; both must give the same hash, or a lookup would depend
+ * on where the caller's key sits.  Every length from 0 to 32 (three
+ * words, the loop's stride, and its tails), at each of the four
+ * alignments, under two seeds.  (L1c review 2 L2-5; it also pins the 5BSD
+ * local change that sends a length not a multiple of 4 down the byte
+ * path, contrib/netbsd-cdb/FREEBSD-upgrade.)
+ */
+ATF_TC_WITHOUT_HEAD(hash_same_at_every_alignment);
+ATF_TC_BODY(hash_same_at_every_alignment, tc)
+{
+	static const uint32_t seeds[] = { 0, 0x9e3779b9 };
+	uint32_t store[(32 + 4) / sizeof(uint32_t) + 1];
+	uint32_t want[3], got[3];
+	uint8_t pattern[32], *b;
+	size_t len, a, s, i;
+
+	for (i = 0; i < sizeof(pattern); i++)
+		pattern[i] = (uint8_t)(i * 37 + 11);
+	b = (uint8_t *)store;
+	for (s = 0; s < nitems(seeds); s++)
+		for (len = 0; len <= sizeof(pattern); len++) {
+			memcpy(b, pattern, len);
+			mi_vector_hash(b, len, seeds[s], want);
+			for (a = 1; a < sizeof(uint32_t); a++) {
+				memset(store, 0xa5, sizeof(store));
+				memcpy(b + a, pattern, len);
+				mi_vector_hash(b + a, len, seeds[s], got);
+				ATF_REQUIRE_MSG(memcmp(want, got,
+				    sizeof(want)) == 0, "length %zu, "
+				    "alignment %zu, seed %#x: the paths "
+				    "differ", len, a, seeds[s]);
+			}
+		}
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -199,5 +236,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, damaged_header);
 	ATF_TP_ADD_TC(tp, stable_output);
 	ATF_TP_ADD_TC(tp, aligned_in_place_reads);
+	ATF_TP_ADD_TC(tp, hash_same_at_every_alignment);
 	return (atf_no_error());
 }
