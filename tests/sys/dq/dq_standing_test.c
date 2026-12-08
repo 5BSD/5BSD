@@ -140,9 +140,9 @@ nresolves(struct dqt_ctl *c)
 enum kind {
 	K_STAT, K_LSTAT, K_ACCESS, K_OPEN, K_READLINK, K_CHROOT, K_CHDIR,
 	K_STATAT, K_OPENAT, K_DIRFD, K_CAPENTER, K_EMPTYSTAT, K_MKDIR,
-	K_UNLINK, K_RMDIR
+	K_UNLINK, K_RMDIR, K_SYMLINK, K_CHMOD, K_TRUNCATE, K_MKFIFO, K_MKNOD
 };
-#define	NSTEPS		12
+#define	NSTEPS		16
 
 struct step {
 	enum kind	 kind;
@@ -238,6 +238,21 @@ c_steps(void *arg, void *result)
 			break;
 		case K_RMDIR:
 			DQT_RR(r->r[i], rmdir(s->s[i].path));
+			break;
+		case K_SYMLINK:
+			DQT_RR(r->r[i], symlink("target", s->s[i].path));
+			break;
+		case K_CHMOD:
+			DQT_RR(r->r[i], chmod(s->s[i].path, 0600));
+			break;
+		case K_TRUNCATE:
+			DQT_RR(r->r[i], truncate(s->s[i].path, 0));
+			break;
+		case K_MKFIFO:
+			DQT_RR(r->r[i], mkfifo(s->s[i].path, 0600));
+			break;
+		case K_MKNOD:
+			DQT_RR(r->r[i], mknod(s->s[i].path, S_IFCHR | 0600, 0));
 			break;
 		case K_EMPTYSTAT:
 			/* The file itself (AT_EMPTY_PATH). */
@@ -1058,10 +1073,25 @@ ATF_TC_BODY(chroot_root_qualifier, tc)
 DQ_TC(defaults_install_folders);
 ATF_TC_BODY(defaults_install_folders, tc)
 {
+	static const struct {
+		uint32_t	 op;
+		const char	*path;
+	} refused[] = {
+		{ DQ_ROP_MKDIR, DQ_STANDING_SB_APPS "/new.cap" },
+		{ DQ_ROP_UNLINK, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
+		{ DQ_ROP_RMDIR, DQ_STANDING_SB_SYSTEM "/b.cap" },
+		{ DQ_ROP_SYMLINK, DQ_STANDING_SB_APPS "/l" },
+		{ DQ_ROP_SETATTR, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
+		{ DQ_ROP_TRUNCATE, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
+		{ DQ_ROP_MKFIFO, DQ_STANDING_SB_APPS "/fifo" },
+		{ DQ_ROP_MKNOD, DQ_STANDING_SB_APPS "/node" },
+	};
 	uint64_t ids[DQ_STANDING_DEFAULTS], other, pass, deny;
 	struct dqt_ctl c;
 	struct steps s;
 	struct sres r;
+	struct stat st;
+	size_t i;
 	int dfd;
 
 	wd_init();
@@ -1069,16 +1099,27 @@ ATF_TC_BODY(defaults_install_folders, tc)
 	mkdirs(at("Capabilities/System"));
 	mkdirs(at("Capabilities/System/b.cap"));
 	mkfile(at("Capabilities/System/b.cap/f"));
+	ATF_REQUIRE(truncate(at("Capabilities/System/b.cap/f"), 5) == 0);
 	mkdirs(at("Capabilities/Apps"));
 	mkdirs(at("elsewhere"));
 	memset(&s, 0, sizeof(s));
-	step(&s, K_CHROOT, wd, 0);
-	step(&s, K_STAT, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
+	step(&s, K_CHROOT, wd, 0);					/* 0 */
+	step(&s, K_STAT, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);		/* 1 */
+	/* 2-9: the eight operations of the rules, each refused. */
 	step(&s, K_MKDIR, DQ_STANDING_SB_APPS "/new.cap", 0);
 	step(&s, K_UNLINK, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
 	step(&s, K_RMDIR, DQ_STANDING_SB_SYSTEM "/b.cap", 0);
+	step(&s, K_SYMLINK, DQ_STANDING_SB_APPS "/l", 0);
+	step(&s, K_CHMOD, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
+	step(&s, K_TRUNCATE, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
+	step(&s, K_MKFIFO, DQ_STANDING_SB_APPS "/fifo", 0);
+	step(&s, K_MKNOD, DQ_STANDING_SB_APPS "/node", 0);
+	/* 10-11: posted, the documented limits (an open, elsewhere). */
 	step(&s, K_OPEN, DQ_STANDING_SB_APPS "/x", O_WRONLY | O_CREAT);
 	step(&s, K_MKDIR, "/elsewhere/d", 0);
+	/* 12-13: a relative name in a folder is posted (absolute only). */
+	step(&s, K_CHDIR, DQ_STANDING_SB_APPS, 0);
+	step(&s, K_MKDIR, "rel.cap", 0);
 	dqt_init(&c);
 	dfd = open(wd, O_RDONLY | O_DIRECTORY);
 	ATF_REQUIRE(dfd >= 0);
@@ -1097,27 +1138,30 @@ ATF_TC_BODY(defaults_install_folders, tc)
 	run_steps(&c, &s, &r);
 	CHECK_RR(&r, 0, 0);
 	CHECK_RR(&r, 1, 0);
-	CHECK_RR(&r, 2, EACCES);
-	CHECK_RR(&r, 3, EACCES);
-	CHECK_RR(&r, 4, EACCES);
-	CHECK_RR(&r, 5, 0);
-	CHECK_RR(&r, 6, 0);
-	/* (+) the read, the write open and the write elsewhere posted. */
+	for (i = 2; i <= 9; i++)
+		CHECK_RR(&r, i, EACCES);
+	for (i = 10; i <= 13; i++)
+		CHECK_RR(&r, i, 0);
+	/* (+) the read, the write open, elsewhere and the relative name. */
 	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_STAT,
 	    DQ_STANDING_SB_SYSTEM "/b.cap/f"));
 	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN, DQ_STANDING_SB_APPS "/x"));
 	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_MKDIR, "/elsewhere/d"));
-	/* The refused ones did not. */
-	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_MKDIR,
-	    DQ_STANDING_SB_APPS "/new.cap"));
-	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_UNLINK,
-	    DQ_STANDING_SB_SYSTEM "/b.cap/f"));
-	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_RMDIR,
-	    DQ_STANDING_SB_SYSTEM "/b.cap"));
-	ATF_CHECK_EQ(0, access(at("Capabilities/System/b.cap/f"), F_OK));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_MKDIR, "rel.cap"));
+	/* The refused ones did not post, and changed nothing. */
+	for (i = 0; i < nitems(refused); i++)
+		ATF_CHECK_EQ_MSG(0, nposted(&c, refused[i].op,
+		    refused[i].path), "op %u %s posted", refused[i].op,
+		    refused[i].path);
+	ATF_CHECK_EQ(0, stat(at("Capabilities/System/b.cap/f"), &st));
+	ATF_CHECK_EQ(5, st.st_size);
 	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/new.cap"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/l"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/fifo"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/node"), F_OK));
+	ATF_CHECK_EQ(0, access(at("Capabilities/Apps/rel.cap"), F_OK));
 	stats2(&c, &pass, &deny);
-	ATF_CHECK_EQ_MSG(3, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	ATF_CHECK_EQ_MSG(8, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
 	dqt_fini(&c);
 }
 

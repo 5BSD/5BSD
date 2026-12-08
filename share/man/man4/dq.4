@@ -6847,7 +6847,10 @@ Lowering
 lowers the three bucket caps to it; raising it again restores none of
 them.
 .Va security.execguard.holds
-counts the reservations.
+counts the reservations held now, and
+.Va security.execguard.reserved
+every reservation made since boot, at admission or when a held exec is
+posted.
 .Pp
 An exec without room waits for it, catching signals: with
 .Dv SA_RESTART
@@ -7162,8 +7165,12 @@ Its global names, of the image, the named file, the working directory and
 the root, are their names under the queue owner's root: a file outside
 that root, or whose name cannot be found, has an empty name and
 .Dv DQ_EXEC_F_NAME_UNKNOWN .
-The jail's name is as the owner's jail sees it, empty when the process
-is not in that jail or beneath it;
+The jail's name is relative to the jail of the queue's credential, the
+credential the owner opened the queue with: the process's jail as that
+jail sees it, or empty when the process is not in it or beneath it.
+An owner that entered a jail after it opened the queue on the host still
+gets names relative to the host
+.Pq Sx BUGS .
 .Va dxe_jid
 is the process's jail id.
 .Dv DQ_EXEC_F_UNREADABLE
@@ -7719,6 +7726,9 @@ Of them, those of one jail with its subjails (the
 default).
 .It Va security.execguard.holds
 Read-only: execs holding room now.
+.It Va security.execguard.reserved
+Read-only: reservations of room made since boot, at admission and when a
+held exec that started without room is posted.
 .It Va security.execguard.deadline_ms
 How long one exec waits for room and for the guard, or its own queue,
 together (3000, 100 to 30000).
@@ -8193,6 +8203,13 @@ fires:
 and for the second
 .Fa "int errno"
 (an exec waits for room among the held ones)
+.It execguard:::admit-reserve
+.Fa "pid_t" ,
+.Fa "uid_t ruid" ,
+.Fa "int jid"
+(room was reserved for an exec, as
+.Va security.execguard.reserved
+counts it)
 .It execguard:::hold-start
 .Fa "pid_t" ,
 .Fa "uint64_t fsid" ,
@@ -8295,3 +8312,11 @@ The
 device first appeared in 5BSD 16.0.
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
+.Sh BUGS
+The jail name in an exec decision posted to a queue with
+.Dv DQ_QF_EXECDECIDE
+.Pq Sx Exec decisions of attached processes
+is relative to the jail of the queue's credential, which is the opener's
+at the open, not to the owner's current jail: an owner that opened its
+queue on the host and then entered a jail receives host-relative jail
+names, including those of its jail's siblings.

@@ -824,11 +824,13 @@ controller could start units by writing one there.
 The controller decides those writes as it decides every lookup;
 .Xr libdq 3 Ns 's
 .Fn dq_standing_add_defaults
-installs standing rules that refuse the name and attribute changes under
+installs standing rules that refuse, without asking it, the creation and
+removal of names, and attribute changes, by absolute path under
 .Pa /Capabilities/System
 and
-.Pa /Capabilities/Apps
-without asking it.
+.Pa /Capabilities/Apps ;
+renames, links and opens into the folders, and relative names, are still
+decided by the controller.
 .Ss Activation Sources
 A unit's timer, calendar, path, queue-directory, mount and socket sources
 .Pq Xr switchboard 5

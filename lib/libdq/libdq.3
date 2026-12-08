@@ -1413,7 +1413,10 @@ for another operation, a record shorter than
 or a
 .Va dfr_version
 other than
-.Dv DQ_FOLLOW_VERSION .
+.Dv DQ_FOLLOW_VERSION ,
+leaving
+.Fa rec
+unchanged.
 A supervisor started by
 .Xr jail 8
 receives the jail descriptor from
@@ -2256,11 +2259,31 @@ the operations of
 .Dv DQ_STANDING_OPS_INSTALL_WRITE :
 unlink, rmdir, symlink, mkdir, mknod, mkfifo, the attribute calls and
 truncate.
-Opens, renames and links into the folders, and the extended attribute and
-ACL calls, are still posted: a rule for opens would decide read opens
-too, the extended attribute and ACL operations cover their reads, and a
-rule takes no two-path operation.
-A controller decides those itself.
+The rules are a partial default, not a closure: a supervised program can
+still place a bundle in a folder in three ways, each posted to the
+controller, which must decide it itself:
+.Bl -enum -compact
+.It
+a rename or a link of a bundle prepared elsewhere: standing rules take no
+two-path operation;
+.It
+.Xr open 2
+with
+.Dv O_CREAT
+inside an existing bundle directory: a rule for opens decides read opens
+too
+.Po
+.Dv DQ_STANDING_F_OPEN_WRITE
+adds write opens to the read opens it covers, and no rule covers write
+opens alone
+.Pc ;
+.It
+a relative name, such as
+.Ql cd /Capabilities/Apps && mkdir x.cap :
+standing rules decide absolute names only.
+.El
+The extended attribute and ACL calls are not covered either, because
+their operations cover reads too.
 The rule ids are stored in
 .Fa ids ,
 .Dv DQ_STANDING_DEFAULTS

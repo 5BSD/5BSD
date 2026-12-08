@@ -2184,6 +2184,7 @@ dq_jail_bind(int q, int jailfd, int rootfd, uint32_t flags, int *jidp,
 int
 dq_event_follow(const struct dq_event *ev, struct dq_follow_record *rec)
 {
+	struct dq_follow_record r;
 	const void *body;
 	size_t bodylen;
 
@@ -2197,11 +2198,13 @@ dq_event_follow(const struct dq_event *ev, struct dq_follow_record *rec)
 		errno = EINVAL;
 		return (-1);
 	}
-	memcpy(rec, body, sizeof(*rec));
-	if (rec->dfr_version != DQ_FOLLOW_VERSION) {
+	/* *rec is written only for a record that is accepted. */
+	memcpy(&r, body, sizeof(r));
+	if (r.dfr_version != DQ_FOLLOW_VERSION) {
 		errno = EINVAL;
 		return (-1);
 	}
+	*rec = r;
 	return (0);
 }
 

@@ -378,8 +378,8 @@ launch grant applies
 .Pq see Sx Attachment and resolution No in Xr dq 4 .
 A launched process is attached immediately before its old image is torn
 down; every error above leaves it as it was, still launched.
-If the exec fails after the attach, the process stays attached and runs on
-in its old image.
+If the exec then fails after the attach because the new address space
+cannot be made, the process stays attached and runs on in its old image.
 .Pp
 While the exec guard decides an exec, the process is in exec: tools that
 inspect it, such as

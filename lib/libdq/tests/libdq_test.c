@@ -1204,13 +1204,15 @@ ATF_TC_BODY(follow_accessor, tc)
 	errno = 0;
 	ATF_CHECK_EQ(-1, dq_event_follow(dq_event_first(buf, off), &got));
 	ATF_CHECK_EQ(EINVAL, errno);
-	/* Another version. */
+	/* Another version, leaving *rec as it was. */
 	fr.dfr_version = DQ_FOLLOW_VERSION + 1;
 	off = 0;
 	(void)put_record(buf, &off, DQ_OP_FOLLOW, 0, &fr, sizeof(fr));
+	memset(&got, 0xa5, sizeof(got));
 	errno = 0;
 	ATF_CHECK_EQ(-1, dq_event_follow(dq_event_first(buf, off), &got));
 	ATF_CHECK_EQ(EINVAL, errno);
+	ATF_CHECK_EQ(0xa5a5a5a5u, got.dfr_version);
 	errno = 0;
 	ATF_CHECK_EQ(-1, dq_event_follow(NULL, &got));
 	ATF_CHECK_EQ(EINVAL, errno);
