@@ -813,6 +813,27 @@ dq_binding_follow_post(struct dqres_binding *b, struct thread *td,
 	    sizeof(*rec), td, false));
 }
 
+/* SR-W 2.3: a rename's or link's destination after its lookup. */
+static bool
+dq_binding_dest_active(struct dqres_binding *b)
+{
+
+	return (dq_standing_dest_active(b->db_queue));
+}
+
+static int
+dq_binding_dest_decide(struct dqres_binding *b, struct vnode *root,
+    uint32_t op, const char *dir, size_t dirlen, const char *name,
+    size_t namelen)
+{
+	int error;
+
+	if (dq_standing_dest_decide(b->db_queue, root, op, dir, dirlen, name,
+	    namelen, &error) == DQ_SD_ERRNO)
+		return (error);
+	return (0);
+}
+
 static const struct dqres_ops dq_resolve_ops = {
 	.dro_hold = dq_binding_hold,
 	.dro_rele = dq_binding_rele,
@@ -841,6 +862,8 @@ static const struct dqres_ops dq_resolve_ops = {
 	.dro_binding_jailed = dq_binding_jailed,
 	.dro_follow_attach = dq_binding_follow_attach,
 	.dro_follow_post = dq_binding_follow_post,
+	.dro_dest_active = dq_binding_dest_active,
+	.dro_dest_decide = dq_binding_dest_decide,
 };
 
 void

@@ -695,6 +695,9 @@ struct dq_queue {
 						   first */
 	u_int			 q_st_n;	/* written under q_st_lock, read
 						   unlocked by the fast test */
+	u_int			 q_st_twopath;	/* rules naming RENAME or LINK:
+						   written under q_st_lock,
+						   read unlocked (SR-W) */
 	uint64_t		 q_st_next_id;	/* under q_st_lock (write) */
 	counter_u64_t		 q_st_pass;	/* ds2_standing_pass */
 	counter_u64_t		 q_st_deny;	/* ds2_standing_deny */
@@ -974,6 +977,11 @@ struct dq_standing_k {
 #define	DQ_STANDING_MISS_LIMITS	3	/* the rule's block does not cover
 					   the open's flags, or the open
 					   installs nothing */
+#define	DQ_STANDING_MISS_NOHINT	4	/* a relative start without a valid
+					   start hint (SR-W) */
+#define	DQ_STANDING_MISS_UNNAMED 5	/* a rename or link destination
+					   directory with no name under the
+					   process root: refused (SR-W Q-W4) */
 struct dqres_req;
 struct dqres_answer;
 void	dq_standing_init(struct dq_queue *q);
@@ -990,6 +998,17 @@ void	dq_standing_flush(struct dq_queue *q, uint32_t what);
 int	dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
 	    bool noinstall, struct dqres_answer *ans, int *errorp,
 	    struct dq_st_limits **limp);
+/*
+ * SR-W: a RENAME or LINK destination after its lookup.  active: the queue
+ * has a rule naming a two-path operation (lock-free).  dest_decide: the
+ * resolved directory's name under root (dir, NULL when it has none) and
+ * the last component; DQ_SD_ERRNO with *errorp (counted and traced) or
+ * DQ_SD_NONE.
+ */
+bool	dq_standing_dest_active(struct dq_queue *q);
+int	dq_standing_dest_decide(struct dq_queue *q, struct vnode *root,
+	    uint32_t op, const char *dir, size_t dirlen, const char *name,
+	    size_t namelen, int *errorp);
 
 /*
  * dq_exec.c: the exec guard, and the exec decisions of attached processes
@@ -1080,6 +1099,7 @@ void	dq_faultinj_quota_sleep(u_int quota);
 void	dq_faultinj_exec_commit_park(void);
 bool	dq_faultinj_defer(u_int site, struct taskqueue *tq, struct task *task);
 bool	dq_faultinj_fullpath_fail(void);
+bool	dq_faultinj_standing_refuse_writes(void);
 #endif
 /*
  * The wakeups a waiter depends on (dq-served-wait-model.md, section 3).

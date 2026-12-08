@@ -707,6 +707,8 @@ dq_islot_forget(struct dq_islot *s)
 	s->ds_flags &= ~DQS_F_AHEAD;
 }
 
+static void dqres_dest_forget(struct dq_intent *di);
+
 void
 dq_intent_leave(struct thread *td, struct dq_intent *di)
 {
@@ -716,6 +718,7 @@ dq_intent_leave(struct thread *td, struct dq_intent *di)
 	    di));
 	for (i = 0; i < DQ_INTENT_SLOTS; i++)
 		dq_islot_forget(&di->di_slot[i]);
+	dqres_dest_forget(di);
 	if (di->di_res.da_kind != 0)
 		dqres_answer_free(td, &di->di_res);
 	free(di->di_startioctls, M_TEMP);
@@ -926,10 +929,10 @@ dq_fullpath(struct vnode *vp, char **retbuf, char **freebuf)
 
 /*
  * The process root a standing rule may match this event under
- * (dq-standing-decisions §4.5), or NULL: a native process's own lookup of
- * an absolute name or absolute symbolic link target (start REAL_ROOT;
- * relative starts always post, Q16), with neither a served root nor a
- * served descriptor, not RINROOT or ABSTRACT.  Set after dq_req_root, so rq_root is known.  Every other request
+ * (dq-standing-decisions §4.5), or NULL: a native process's own lookup
+ * (an absolute start, or a relative one whose hint dev/dq checks, SR-W
+ * 3.2), with neither a served root nor a served descriptor, not RINROOT
+ * or ABSTRACT.  Set after dq_req_root, so rq_root is known.  Every other request
  * builder leaves it NULL; dq_standing_decide tests the conditions again.
  */
 static struct vnode *
@@ -940,8 +943,11 @@ dq_standing_root(const struct dqres_req *rq, const struct dqres_snap *snap)
 	    rq->rq_object != 0 ||
 	    (rq->rq_rflags & (DQ_RF_RINROOT | DQ_RF_ABSTRACT)) != 0)
 		return (NULL);
-	return (rq->rq_start_kind == DQ_START_REAL_ROOT ? snap->dsn_rdir :
-	    NULL);
+	/*
+	 * SR-W 3.2: relative starts too; dev/dq decides a relative name only
+	 * through its valid start hint, and only by an ERRNO or ASK rule.
+	 */
+	return (snap->dsn_rdir);
 }
 
 /*
@@ -1668,6 +1674,7 @@ dqres_namei(struct nameidata *ndp, struct vnode *dp, bool abs,
 		rq.rq_class = dq_islot_class(di, s);
 		rq.rq_op = di->di_op;
 		rq.rq_mode = di->di_mode;
+		rq.rq_write = (di->di_flags & DQI_WRITE) != 0;
 		/* A served fd argument goes with the path it names (B4). */
 		rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 		rq.rq_syscall = di->di_syscall;
@@ -2138,6 +2145,7 @@ dqres_namei_served(struct nameidata *ndp, struct file *fp, int how,
 	rq.rq_class = class;
 	rq.rq_op = di->di_op;
 	rq.rq_mode = di->di_mode;
+	rq.rq_write = (di->di_flags & DQI_WRITE) != 0;
 	rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 	rq.rq_syscall = di->di_syscall;
 	rq.rq_errset = di->di_errset;
@@ -2395,6 +2403,7 @@ dq_symlink_served_root(struct nameidata *ndp, struct dqres *dr,
 	rq.rq_class = class;
 	rq.rq_op = di->di_op;
 	rq.rq_mode = di->di_mode;
+	rq.rq_write = (di->di_flags & DQI_WRITE) != 0;
 	rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 	rq.rq_syscall = di->di_syscall;
 	rq.rq_errset = di->di_errset;
@@ -2523,6 +2532,7 @@ dq_symlink_restricted(struct nameidata *ndp, struct dqres *dr,
 	rq.rq_class = 1;
 	rq.rq_op = di->di_op;
 	rq.rq_mode = di->di_mode;
+	rq.rq_write = (di->di_flags & DQI_WRITE) != 0;
 	rq.rq_object = di->di_drs_object;
 	rq.rq_syscall = di->di_syscall;
 	rq.rq_errset = di->di_errset;
@@ -2676,6 +2686,7 @@ dqres_namei_symlink(struct nameidata *ndp, struct vnode *dp,
 	rq.rq_class = 1;
 	rq.rq_op = di->di_op;
 	rq.rq_mode = di->di_mode;
+	rq.rq_write = (di->di_flags & DQI_WRITE) != 0;
 	rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 	rq.rq_syscall = di->di_syscall;
 	rq.rq_errset = di->di_errset;
@@ -3366,6 +3377,7 @@ dqres_consult_slot(struct thread *td, int slot)
 	rq.rq_rflags = dq_class_rflags(rq.rq_class);
 	rq.rq_op = di->di_op;
 	rq.rq_mode = di->di_mode;
+	rq.rq_write = (di->di_flags & DQI_WRITE) != 0;
 	rq.rq_object = slot == 0 ? di->di_drs_object : 0;
 	rq.rq_syscall = di->di_syscall;
 	rq.rq_errset = di->di_errset;
@@ -5918,4 +5930,172 @@ dqres_control_check(struct thread *td, struct proc *p)
 	counter_u64_add(dqres_control_refused, 1);
 	SDT_PROBE2(dqres, , , control__refuse, td->td_proc->p_pid, p->p_pid);
 	return (EPERM);
+}
+
+/*
+ * Standing rules on a rename's or link's destination (slice SR-W,
+ * standing-rules-write-only-and-destinations.md rev 3.1, 2.3).
+ *
+ * After the destination's namei the directory the walk reached (ni_dvp,
+ * locked, with a rename's target) is named under the process root and,
+ * with the last component, decided by the queue's rules: symbolic links,
+ * ".." and relative starts are already resolved.  Under those locks only
+ * the lock-free reverse walk is safe (vn_fullpath_under_smr).  When it gives
+ * up the directory is held in the intent and the caller redoes the call
+ * (ERELOOKUP); dqres_dest_settle names it at the top of the redo with no
+ * lock held, and the redo replays the lookups' answers from their slots
+ * (the controller is asked once).  On the redo the lock-free walk runs
+ * again first; the settled name decides only when it gives up again on
+ * the same directory.  A directory with no name under the root (the walk
+ * reached the global root: a dirfd from outside a chroot, an unlinked
+ * directory, a nullfs lower vnode) matches no rule; one that cannot be
+ * named at all is refused when a refusing rule names the operation (Q-W4).
+ */
+static bool
+dqres_dest_applies(struct thread *td, struct dq_intent *di, uint32_t op,
+    struct dqres **drp)
+{
+	struct dqres *dr;
+	int i;
+
+	if (dqres_ops == NULL || di == NULL || di->di_op != op ||
+	    (di->di_flags & DQI_USER) == 0 || di->di_drs_object != 0)
+		return (false);
+	dr = atomic_load_ptr(&td->td_proc->p_pd->pd_dqres);
+	if (dr == NULL || dr->dr_root != NULL ||
+	    !dqres_ops->dro_dest_active(dr->dr_binding))
+		return (false);
+	/* A served start is the controller's own (dq_standing_root). */
+	for (i = 0; i < DQ_INTENT_SLOTS; i++)
+		if (di->di_slot[i].ds_state != DQS_UNUSED &&
+		    di->di_slot[i].ds_start_kind == DQ_START_SERVED)
+			return (false);
+	*drp = dr;
+	return (true);
+}
+
+static void
+dqres_dest_forget(struct dq_intent *di)
+{
+
+	if (di->di_dest_vp != NULL) {
+		vrele(di->di_dest_vp);
+		di->di_dest_vp = NULL;
+	}
+	free(di->di_dest_name, M_TEMP);
+	di->di_dest_name = NULL;
+	di->di_dest_named = false;
+	di->di_dest_unnamed = false;
+}
+
+int
+dqres_dest_check(struct thread *td, struct nameidata *ndp, uint32_t op)
+{
+	struct componentname *cnp;
+	struct dq_intent *di;
+	struct dqres *dr;
+	struct pwd *pwd;
+	struct vnode *dvp;
+	char *buf, *dir;
+	size_t buflen;
+	int error;
+	bool abort;
+
+	di = td->td_dqintent;
+	if (!dqres_dest_applies(td, di, op, &dr))
+		return (0);
+	pwd = pwd_hold(td);
+	/* Native processes only, as every standing rule (dsn_native). */
+	if (pwd->pwd_rdir == NULL || pwd->pwd_adir != pwd->pwd_rdir) {
+		pwd_drop(pwd);
+		return (0);
+	}
+	dvp = ndp->ni_dvp;
+	cnp = &ndp->ni_cnd;
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	if (dq_faultinj_dest_name_fail()) {
+		dqres_dest_forget(di);
+		error = dqres_ops->dro_dest_decide(dr->dr_binding,
+		    pwd->pwd_rdir, op, NULL, 0, cnp->cn_nameptr,
+		    cnp->cn_namelen);
+		pwd_drop(pwd);
+		return (error);
+	}
+#endif
+	buf = uma_zalloc(namei_zone, M_WAITOK);
+	buflen = MAXPATHLEN;
+	abort = false;
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	if (dq_faultinj_dest_smr_abort())
+		abort = true;
+	else
+#endif
+	{
+		error = vn_fullpath_under_smr(dvp, pwd->pwd_rdir, buf, &dir,
+		    &buflen);
+		abort = error < 0;
+	}
+	if (!abort) {
+		/* A fresh name decides; a settled one is dropped. */
+		dqres_dest_forget(di);
+		if (error == 0)
+			error = dqres_ops->dro_dest_decide(dr->dr_binding,
+			    pwd->pwd_rdir, op, dir, strlen(dir),
+			    cnp->cn_nameptr, cnp->cn_namelen);
+		else if (error == ENOENT)
+			error = 0;	/* not under the root: no rule */
+		else
+			error = dqres_ops->dro_dest_decide(dr->dr_binding,
+			    pwd->pwd_rdir, op, NULL, 0, cnp->cn_nameptr,
+			    cnp->cn_namelen);
+	} else if (di->di_dest_vp == dvp && di->di_dest_named) {
+		/* Gave up again on the same directory: its settled name. */
+		if (di->di_dest_name != NULL)
+			error = dqres_ops->dro_dest_decide(dr->dr_binding,
+			    pwd->pwd_rdir, op, di->di_dest_name,
+			    strlen(di->di_dest_name), cnp->cn_nameptr,
+			    cnp->cn_namelen);
+		else if (di->di_dest_unnamed)
+			error = dqres_ops->dro_dest_decide(dr->dr_binding,
+			    pwd->pwd_rdir, op, NULL, 0, cnp->cn_nameptr,
+			    cnp->cn_namelen);
+		else
+			error = 0;	/* not under the root */
+		dqres_dest_forget(di);
+	} else {
+		/* Name it with no lock held: the caller redoes the call. */
+		dqres_dest_forget(di);
+		vref(dvp);
+		di->di_dest_vp = dvp;
+		error = ERELOOKUP;
+	}
+	uma_zfree(namei_zone, buf);
+	pwd_drop(pwd);
+	return (error);
+}
+
+void
+dqres_dest_settle(struct thread *td)
+{
+	struct dq_intent *di;
+	struct pwd *pwd;
+	char *freebuf, *path;
+	int error, save;
+
+	di = td->td_dqintent;
+	if (di == NULL || di->di_dest_vp == NULL || di->di_dest_named)
+		return;
+	pwd = pwd_hold(td);
+	/* The walk can look ".." up (vop_stdvptocnp): the kernel's own. */
+	DQRES_NORESOLVE_ENTER(save);
+	error = vn_fullpath_under(di->di_dest_vp, pwd->pwd_rdir, &path,
+	    &freebuf);
+	DQRES_NORESOLVE_LEAVE(save);
+	pwd_drop(pwd);
+	if (error == 0) {
+		di->di_dest_name = strdup(path, M_TEMP);
+		free(freebuf, M_TEMP);
+	} else if (error != ENOENT)
+		di->di_dest_unnamed = true;
+	di->di_dest_named = true;
 }

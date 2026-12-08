@@ -1438,6 +1438,17 @@ struct dq_jail_record {
  * open: the event is posted.  Without the flag the block and the commands
  * are zero.  The layout before the block is struct dq_standing_rule_v1,
  * still accepted as DQ_IOC_STANDING_ADD_V1.
+ *
+ * Slice SR-W (standing-rules-write-only-and-destinations.md):
+ * DQ_STANDING_F_WRITES limits a rule to write-class events (opens that
+ * write, create or truncate; extattr and ACL set and delete; every
+ * operation that changes a name or a file).  RENAME and LINK may be named
+ * by ERRNO and ASK rules: the source is matched at the consultation, the
+ * destination after its lookup, on the directory the walk reached.  A
+ * SUBTREE ERRNO rule also refuses a RENAME, RMDIR, UNLINK, SYMLINK or LINK
+ * destination whose name is a proper ancestor of its path.  ERRNO and ASK
+ * rules match a relative name through its start hint (DQ_RF_STARTPATH_VALID);
+ * PASS rules decide absolute names only.
  */
 struct dq_standing_rule {
 	uint32_t	dqs_version;		/* DQ_API_VERSION */
@@ -1470,9 +1481,8 @@ struct dq_standing_rule_v1 {
 #define	DQ_STANDING_F_OPEN_WRITE	0x00000002	/* write-class opens */
 #define	DQ_STANDING_F_LIMITS		0x00000004	/* dqs_limits applies */
 #define	DQ_STANDING_F_WRITES		0x00000008	/* write-class events
-							   only (SR-W; not yet
-							   in F_VALID) */
-#define	DQ_STANDING_F_VALID		0x00000007
+							   only (SR-W) */
+#define	DQ_STANDING_F_VALID		0x0000000f
 #define	DQ_STANDING_OP(rop)		(1u << (rop))
 #define	DQ_STANDING_PASS		1
 #define	DQ_STANDING_ERRNO		2
