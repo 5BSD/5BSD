@@ -241,6 +241,16 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   same 83 globals in the same nine members; `libmapstate.so.1` exports
   41 `mapstate_*` functions.
 
+- **At the review-1 hand-back tip** (d676963a92f: the sanitized
+  mapstatectl compiled with `-Dcap_ioctls_get=san_cap_ioctls_get`, the
+  san Makefile and BUILD files alike): a fresh SDK (`sdk-r3`; sdk-r2's
+  inputs had moved); `native-l1c-r5/receipt.json` passed, 22 targets;
+  `parity-l1c-r5/` against `make -n` at the same commit: 106 compile
+  actions, the same spelling-only differences, the two sanitized tiers
+  compared separately (`parity-l1c.py` owners "san-lib" and "san-ctl",
+  each with one Make variant).  The library sources are unchanged since
+  44ceb16841e, so `parity-l1c-r4`'s archive symbols stand.
+
 ## Open
 
 - **Blocked by the libc graph:**
