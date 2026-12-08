@@ -18,12 +18,39 @@
  * sleep) is NOT here: it is rdom_scremote_test.c, an explicit-run program.
  *
  * WARNING: RUN THESE ONLY IN A DISPOSABLE VM GUEST, NEVER ON A HOST.  They
- * create jails, restrict a jail's cpuset, fork 100000 processes, and bind a
- * dq(4) exec guard queue.  No jail or other state survives a case.
+ * create jails, restrict a jail's cpuset, fork thousands of processes, and
+ * bind a dq(4) exec guard queue.  No jail or other state survives a case.
  *
  * Every attach case closes all directory descriptors first: with a directory
  * descriptor open, jail_attach(2) fails with EPERM at pwd_chroot_chdir
  * (chroot_refuse_vdir_fds), which hides the stimulus.
+ *
+ * Run recipe (vm-provider.sh; the stage's kernel is GENERIC-TEST, plane on):
+ *
+ *	LOADER_EXTRA='mac_test_hooks_load="YES"
+ *	linux64_load="YES"
+ *	debug.dq.unverified_open="1"'
+ *
+ * with KERNEL_TIER=test.  The plane refuses a late kldload, so the modules
+ * are preloaded; linux64 is for rdom_linux_pins_test.sh (P6) and
+ * debug.dq.unverified_open=1 is the dq(4) test access that
+ * jail_attach_osd_eperm needs to bind an exec guard as root.  Without that
+ * line the case skips with DEFERRED_KNOB_TIER (counted, not a pass), and
+ * sys/dq/dq_jail_test fails.  Use the SAME LOADER_EXTRA on both sides of a
+ * pair.
+ *
+ * Not claimed, by the rule that a pin that cannot be made to hit its
+ * stimulus on an unmodified dev kernel is listed and not pinned:
+ *
+ *  - EPERM from the dq checks of do_jail_attach (dqres_jail_entry_check):
+ *    they need a dq supervision binding on the process, a setup of dq(4)'s
+ *    own; sys/dq/dq_jail_test (jte2_refusals and the jte cases) pins them and
+ *    runs in the same PRE and POST suite list.
+ *  - The queue-owner OSD method (dq_queue_owner_jail_attach): it records
+ *    the owner's jail and always returns 0, so it never refuses an attach;
+ *    its effect is pinned by dq_jail_test (jtd and jte cases).
+ *  - The change_dir and cpuset_setproc_update_set exits of do_jail_attach
+ *    (root changes cannot provoke them, section 9.1 of the E0b design).
  */
 
 #include <sys/param.h>
@@ -40,6 +67,7 @@
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 
@@ -88,8 +116,8 @@ waitexit(pid_t pid)
 /* A check on a child's exit status that says what the status was. */
 #define	CHECK_EXIT(want, pid) do {					\
 	int status_ = waitexit(pid);					\
-	ATF_CHECK_EQ_MSG((want), status_, "%s: exit status %d (wanted %d)",	\
-	    #pid, status_, (want));					\
+	ATF_CHECK_EQ_MSG((want), status_,				\
+	    "%s: exit status %d (wanted %d)", #pid, status_, (want));	\
 } while (0)
 
 static void
@@ -101,7 +129,8 @@ read_full(int fd, void *buf, size_t len)
 	p = buf;
 	while (len > 0) {
 		n = read(fd, p, len);
-		ATF_REQUIRE_MSG(n > 0, "read: %s", n < 0 ? strerror(errno) : "eof");
+		ATF_REQUIRE_MSG(n > 0, "read: %s",
+		    n < 0 ? strerror(errno) : "eof");
 		p += n;
 		len -= n;
 	}
@@ -189,7 +218,8 @@ drop_jail(const char *name)
 }
 
 /*
- * Close every directory descriptor and check that none is left
+ * Close every directory descriptor above stderr and check that none is
+ * left (a directory descriptor at 0-2 cannot be closed here: -1)
  * (chroot_refuse_vdir_fds counts every VDIR descriptor).  Other descriptors,
  * such as a pipe the case reports through, stay open.  Returns 0 if the
  * process now holds no directory descriptor.
@@ -231,6 +261,78 @@ cpuset_equal(const cpuset_t *a, const cpuset_t *b)
 {
 
 	return (memcmp(a, b, sizeof(*a)) == 0);
+}
+
+/*
+ * What a failed attach must leave alone: the root directory, the working
+ * directory and the credential (the cpuset is the one thing dev changes, and
+ * is checked by the cases that pin that).
+ */
+struct pstate {
+	char	cwd[PATH_MAX];
+	dev_t	rdev;
+	ino_t	rino;
+	uid_t	uid, euid;
+	gid_t	gid, egid;
+	int	ngroups;
+	gid_t	groups[NGROUPS_MAX + 1];
+};
+
+static int
+pstate_take(struct pstate *ps)
+{
+	struct stat sb;
+
+	memset(ps, 0, sizeof(*ps));
+	if (getcwd(ps->cwd, sizeof(ps->cwd)) == NULL)
+		return (-1);
+	if (stat("/", &sb) != 0)
+		return (-1);
+	ps->rdev = sb.st_dev;
+	ps->rino = sb.st_ino;
+	ps->uid = getuid();
+	ps->euid = geteuid();
+	ps->gid = getgid();
+	ps->egid = getegid();
+	ps->ngroups = getgroups(NGROUPS_MAX + 1, ps->groups);
+	return (ps->ngroups < 0 ? -1 : 0);
+}
+
+static bool
+pstate_same(const struct pstate *a, const struct pstate *b)
+{
+
+	return (strcmp(a->cwd, b->cwd) == 0 && a->rdev == b->rdev &&
+	    a->rino == b->rino && a->uid == b->uid && a->euid == b->euid &&
+	    a->gid == b->gid && a->egid == b->egid &&
+	    a->ngroups == b->ngroups && a->ngroups >= 0 &&
+	    memcmp(a->groups, b->groups,
+	    a->ngroups * sizeof(a->groups[0])) == 0);
+}
+
+/* A jail descriptor (not owning) for the named jail, for jail_attach_jd(2). */
+static int
+get_jaildesc(const char *name)
+{
+	struct iovec iov[4];
+	char namebuf[MAXHOSTNAMELEN];
+	int desc, jid, n;
+
+	strlcpy(namebuf, name, sizeof(namebuf));
+	desc = -1;
+	n = 0;
+	iov[n].iov_base = __DECONST(void *, "name");
+	iov[n++].iov_len = strlen("name") + 1;
+	iov[n].iov_base = namebuf;
+	iov[n++].iov_len = sizeof(namebuf);
+	iov[n].iov_base = __DECONST(void *, "desc");
+	iov[n++].iov_len = strlen("desc") + 1;
+	iov[n].iov_base = &desc;
+	iov[n++].iov_len = sizeof(desc);
+	jid = jail_get(iov, n, JAIL_GET_DESC);
+	ATF_REQUIRE_MSG(jid >= 0, "jail_get(JAIL_GET_DESC): %s",
+	    strerror(errno));
+	return (desc);
 }
 
 /* ------------------------------------------------------- P1 fork family --- */
@@ -411,7 +513,11 @@ ATF_TC_BODY(posix_spawn_basic, tc)
 	CHECK_EXIT(17, pid);
 }
 
-ATF_TC_WITHOUT_HEAD(fork_eagain_leaves_nothing);
+ATF_TC(fork_eagain_leaves_nothing);
+ATF_TC_HEAD(fork_eagain_leaves_nothing, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
 ATF_TC_BODY(fork_eagain_leaves_nothing, tc)
 {
 	struct rlimit rl;
@@ -558,7 +664,7 @@ ATF_TC_BODY(pdfork_close_kills_unless_daemon, tc)
 	(void)close(p[1]);
 }
 
-/* --------------------------------------------------------------- P2 reap --- */
+/* ------------------------------------------------------------ P2 reap --- */
 
 ATF_TC_WITHOUT_HEAD(reap_wait_forms);
 ATF_TC_BODY(reap_wait_forms, tc)
@@ -734,7 +840,7 @@ ATF_TC_BODY(reap_ptrace_handback, tc)
 	(void)close(tp[1]);
 }
 
-/* --------------------------------------------------------------- P3 exec --- */
+/* ------------------------------------------------------------ P3 exec --- */
 
 ATF_TC_WITHOUT_HEAD(exec_script_and_fexecve);
 ATF_TC_BODY(exec_script_and_fexecve, tc)
@@ -772,7 +878,11 @@ ATF_TC_BODY(exec_script_and_fexecve, tc)
 	(void)close(fd);
 }
 
-ATF_TC_WITHOUT_HEAD(exec_setid);
+ATF_TC(exec_setid);
+ATF_TC_HEAD(exec_setid, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
 ATF_TC_BODY(exec_setid, tc)
 {
 	struct statfs sf;
@@ -820,7 +930,12 @@ ATF_TC_BODY(exec_setid, tc)
 	ATF_CHECK_STREQ("65534\n", buf);
 }
 
-ATF_TC_WITHOUT_HEAD(exec_capmode);
+ATF_TC(exec_capmode);
+ATF_TC_HEAD(exec_capmode, tc)
+{
+	/* a static shell: rtld cannot open libraries in capability mode */
+	atf_tc_set_md_var(tc, "require.files", "/rescue/sh");
+}
 ATF_TC_BODY(exec_capmode, tc)
 {
 	char *argv[] = { __DECONST(char *, "sh"), __DECONST(char *, "-c"),
@@ -959,7 +1074,8 @@ ATF_TC_CLEANUP(jail_attach_errors, tc)
  * own id there) and releases the child.  Returns the child's exit status.
  */
 static int
-attach_form(int form, int jid, const char *sjid, int *seen, int *want)
+attach_form(int form, int jid, const char *sjid, int jd, int *seen,
+    int *want)
 {
 	pid_t pid;
 	int dn[2], r, up[2];
@@ -977,6 +1093,12 @@ attach_form(int form, int jid, const char *sjid, int *seen, int *want)
 		switch (form) {
 		case 0:
 			if (jail_attach(jid) != 0)
+				_exit(4);
+			r = jid;
+			break;
+		case 3:
+			/* jail_attach_jd(2): its own prelude, then the same */
+			if (jail_attach_jd(jd) != 0)
 				_exit(4);
 			r = jid;
 			break;
@@ -1018,15 +1140,16 @@ ATF_TC_BODY(jail_attach_forms, tc)
 {
 	static const char *names[] = { "jail_attach(2)",
 	    "jail_set(JAIL_UPDATE|JAIL_ATTACH)",
-	    "jail_set(JAIL_CREATE|JAIL_ATTACH)" };
+	    "jail_set(JAIL_CREATE|JAIL_ATTACH)", "jail_attach_jd(2)" };
 	char sjid[16];
-	int form, jid, seen, st, want;
+	int form, jd, jid, seen, st, want;
 
 	jid = make_jail(J4);
+	jd = get_jaildesc(J4);
 	snprintf(sjid, sizeof(sjid), "%d", jid);
-	for (form = 0; form < 3; form++) {
+	for (form = 0; form < 4; form++) {
 		seen = want = -2;
-		st = attach_form(form, jid, sjid, &seen, &want);
+		st = attach_form(form, jid, sjid, jd, &seen, &want);
 		ATF_CHECK_EQ_MSG(0, st, "%s: exit status %d", names[form], st);
 		ATF_CHECK_EQ_MSG(want, seen, "%s: the jail id seen from "
 		    "outside is %d, the process joined %d", names[form], seen,
@@ -1034,6 +1157,7 @@ ATF_TC_BODY(jail_attach_forms, tc)
 		if (form == 2)
 			ATF_CHECK_MSG(want != jid, "a new jail was created");
 	}
+	(void)close(jd);
 }
 ATF_TC_CLEANUP(jail_attach_forms, tc)
 {
@@ -1100,7 +1224,8 @@ ATF_TC_BODY(jail_attach_multithreaded, tc)
 	read_full(up[0], &seen, sizeof(seen));
 	ATF_CHECK_EQ(jid, seen);
 	seen = jid_of(pid);
-	ATF_CHECK_EQ_MSG(jid, seen, "the jail id seen from outside is %d", seen);
+	ATF_CHECK_EQ_MSG(jid, seen, "the jail id seen from outside is %d",
+	    seen);
 	(void)write(dn[1], "g", 1);
 	CHECK_EXIT(0, pid);
 	(void)close(up[0]);
@@ -1145,27 +1270,28 @@ ATF_TC_BODY(jail_attach_dirfd_eperm, tc)
 		pid = fork();
 		ATF_REQUIRE(pid != -1);
 		if (pid == 0) {
+			struct pstate ps0, ps1;
 			cpuset_t before, after;
-			uid_t u;
 			int fd;
 
 			if (no_dir_fds() != 0)
 				_exit(2);
+			if (pstate_take(&ps0) != 0)
+				_exit(10);
 			if (cpuset_getaffinity(CPU_LEVEL_CPUSET, CPU_WHICH_PID,
 			    -1, sizeof(before), &before) != 0)
 				_exit(3);
 			if (cpuset_equal(&before, &one))
 				_exit(4);
-			u = getuid();
 			fd = open(".", O_RDONLY | O_DIRECTORY |
 			    (cloexec ? O_CLOEXEC : 0));
 			if (fd == -1)
 				_exit(5);
 			if (jail_attach(jid) != -1 || errno != EPERM)
 				_exit(6);
-			/* out of the jail, same credential ... */
+			/* out of the jail, same root, cwd and credential ... */
 			if (my_jid() != 0 || jailed_sysctl() != 0 ||
-			    getuid() != u)
+			    pstate_take(&ps1) != 0 || !pstate_same(&ps0, &ps1))
 				_exit(7);
 			/* ... but with the jail's cpuset (not reverted) */
 			if (cpuset_getaffinity(CPU_LEVEL_CPUSET, CPU_WHICH_PID,
@@ -1178,7 +1304,8 @@ ATF_TC_BODY(jail_attach_dirfd_eperm, tc)
 		{
 			int status_ = waitexit(pid);
 
-			ATF_CHECK_EQ_MSG(0, status_, "O_CLOEXEC=%d: exit status %d", cloexec, status_);
+			ATF_CHECK_EQ_MSG(0, status_,
+			    "O_CLOEXEC=%d: exit status %d", cloexec, status_);
 		}
 	}
 }
@@ -1209,22 +1336,26 @@ ATF_TC_BODY(jail_attach_osd_eperm, tc)
 	len = sizeof(v);
 	if (sysctlbyname("debug.dq.unverified_open", &v, &len, NULL, 0) != 0) {
 		if (errno == ENOENT)
-			atf_tc_skip("DEFERRED_KNOB_TIER: binding a guard as "
-			    "root needs options DQ_TEST_OPEN (GENERIC-TEST, "
-			    "KERNEL_TIER=test)");
+			atf_tc_skip("DEFERRED_KNOB_TIER: the kernel has no dq "
+			    "test access (options DQ_TEST_OPEN, GENERIC-TEST): "
+			    "run with KERNEL_TIER=test");
 		atf_tc_fail("debug.dq.unverified_open: %s", strerror(errno));
 	}
 	if (v != 1)
-		atf_tc_skip("DEFERRED_KNOB_TIER: debug.dq.unverified_open "
-		    "is not 1");
+		atf_tc_skip("DEFERRED_KNOB_TIER: debug.dq.unverified_open is "
+		    "0: set debug.dq.unverified_open=\"1\" in loader.conf "
+		    "(LOADER_EXTRA)");
 	jid = make_jail(J4);
 	pid = fork();
 	ATF_REQUIRE(pid != -1);
 	if (pid == 0) {
 		struct dq_execguard_bind b;
+		struct pstate ps0, ps1;
 		cpuset_t before, after;
 		int q;
 
+		if (pstate_take(&ps0) != 0)
+			_exit(9);
 		q = open("/dev/dq", O_RDWR | O_CLOEXEC);
 		if (q == -1)
 			_exit(2);
@@ -1240,6 +1371,9 @@ ATF_TC_BODY(jail_attach_osd_eperm, tc)
 			_exit(6);
 		if (my_jid() != 0 || jailed_sysctl() != 0)
 			_exit(7);
+		/* root, cwd and credential are as they were */
+		if (pstate_take(&ps1) != 0 || !pstate_same(&ps0, &ps1))
+			_exit(10);
 		if (cpuset_getaffinity(CPU_LEVEL_CPUSET, CPU_WHICH_PID, -1,
 		    sizeof(after), &after) != 0 || !cpuset_equal(&before,
 		    &after))
@@ -1422,12 +1556,27 @@ proc_counts(long *nproc, long *nzomb)
 	free(kp);
 }
 
+/*
+ * P7: the paths E0b edits (do_fork, proc_reap) leak no process.
+ *
+ * 20000 iterations: a leak of one process per fork shows as 20000 against a
+ * tolerance of 32, and the count is large enough to cycle every per-CPU
+ * cache of the process zone many times, while the loop stays at about two
+ * minutes under emulation (100000 took 490-510 s of every default sys/kern
+ * run).  The check is one-sided for both the process and the zombie count:
+ * other activity in the guest (the run's own helpers ending, an orphan the
+ * earlier cases left being reaped) moves either count down or up by a few,
+ * and only growth is a leak.
+ */
+#define	P7_FORKS	20000
+#define	P7_SLACK	32
+
 ATF_TC(fork_exit_wait_loop_leaks_nothing);
 ATF_TC_HEAD(fork_exit_wait_loop_leaks_nothing, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "P7: 100000 fork/exit/wait iterations "
+	atf_tc_set_md_var(tc, "descr", "P7: 20000 fork/exit/wait iterations "
 	    "leave the process and zombie counts where they started");
-	atf_tc_set_md_var(tc, "timeout", "3000");
+	atf_tc_set_md_var(tc, "timeout", "1800");
 }
 ATF_TC_BODY(fork_exit_wait_loop_leaks_nothing, tc)
 {
@@ -1436,7 +1585,7 @@ ATF_TC_BODY(fork_exit_wait_loop_leaks_nothing, tc)
 	int i, st;
 
 	proc_counts(&nproc0, &nzomb0);
-	for (i = 0; i < 100000; i++) {
+	for (i = 0; i < P7_FORKS; i++) {
 		pid = rfork(RFPROC | RFFDG);
 		ATF_REQUIRE(pid != -1);
 		if (pid == 0)
@@ -1444,13 +1593,55 @@ ATF_TC_BODY(fork_exit_wait_loop_leaks_nothing, tc)
 		ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
 	}
 	proc_counts(&nproc1, &nzomb1);
-	ATF_CHECK_EQ_MSG(nzomb0, nzomb1, "zombies %ld before, %ld after",
-	    nzomb0, nzomb1);
-	/*
-	 * Other activity in the guest (the run's own helpers ending) changes the
-	 * count by a few; a leak of the 100000 forks would show as thousands.
-	 */
-	ATF_CHECK_MSG(nproc1 >= nproc0 - 32 && nproc1 <= nproc0 + 32,
+	ATF_CHECK_MSG(nzomb1 <= nzomb0 + P7_SLACK,
+	    "zombies %ld before, %ld after", nzomb0, nzomb1);
+	ATF_CHECK_MSG(nproc1 <= nproc0 + P7_SLACK,
+	    "processes %ld before, %ld after", nproc0, nproc1);
+}
+
+/*
+ * P7b: the reap paths the plain loop does not repeat (proc_reap's early
+ * returns): a pdfork child reaped by the last close (PD_NOWAITPID), and an
+ * exit status read with WNOWAIT before the reaping wait.
+ */
+#define	P7B_ROUNDS	1000
+
+ATF_TC(reap_forms_loop_leaks_nothing);
+ATF_TC_HEAD(reap_forms_loop_leaks_nothing, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "P7b: 1000 rounds of the pdfork "
+	    "reap-at-close and the WNOWAIT-then-wait forms leave the counts "
+	    "where they started");
+	atf_tc_set_md_var(tc, "timeout", "1800");
+}
+ATF_TC_BODY(reap_forms_loop_leaks_nothing, tc)
+{
+	long nproc0, nzomb0, nproc1, nzomb1;
+	siginfo_t si;
+	pid_t pid;
+	int fd, i, st;
+
+	proc_counts(&nproc0, &nzomb0);
+	for (i = 0; i < P7B_ROUNDS; i++) {
+		pid = pdfork(&fd, PD_NOWAITPID);
+		ATF_REQUIRE(pid != -1);
+		if (pid == 0)
+			_exit(0);
+		ATF_REQUIRE_EQ(0, pdwait(fd, &st, WEXITED, NULL, NULL));
+		ATF_REQUIRE_EQ(0, close(fd));
+
+		pid = fork();
+		ATF_REQUIRE(pid != -1);
+		if (pid == 0)
+			_exit(0);
+		memset(&si, 0, sizeof(si));
+		ATF_REQUIRE_EQ(0, waitid(P_PID, pid, &si, WEXITED | WNOWAIT));
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+	}
+	proc_counts(&nproc1, &nzomb1);
+	ATF_CHECK_MSG(nzomb1 <= nzomb0 + P7_SLACK,
+	    "zombies %ld before, %ld after", nzomb0, nzomb1);
+	ATF_CHECK_MSG(nproc1 <= nproc0 + P7_SLACK,
 	    "processes %ld before, %ld after", nproc0, nproc1);
 }
 
@@ -1485,5 +1676,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p4b_scremote_siblings_boundary);
 	ATF_TP_ADD_TC(tp, p4b_scremote_single_threaded);
 	ATF_TP_ADD_TC(tp, fork_exit_wait_loop_leaks_nothing);
+	ATF_TP_ADD_TC(tp, reap_forms_loop_leaks_nothing);
 	return (atf_no_error());
 }

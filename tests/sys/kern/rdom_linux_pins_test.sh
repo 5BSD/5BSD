@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
-# Copyright (c) 2026 Kory Heard
+# Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 #
 # P6 of the rdom(4) slice E0b pins (design rdom-e0b-membership.md, section
 # 9.1): Linux64 fork, clone, vfork-style clone, clone(CLONE_VM), threads,
@@ -25,7 +25,8 @@ forms_body()
 	    -fuse-ld=lld -nostdlib -static -fno-stack-protector -fno-builtin \
 	    -O2 -Wall -Wextra -Werror -o rdom_linux_forms \
 	    "$(atf_get_srcdir)/rdom_linux_forms.c"
-	for mode in fork clone vfork clone_vm clone_thread exit_group wait4 waitid; do
+	for mode in fork clone vfork clone_vm clone_thread exit_group wait4 \
+	    waitid; do
 		./rdom_linux_forms $mode 2>stderr.txt; rc=$?
 		cat stderr.txt >&2
 		[ $rc -eq 0 ] || atf_fail "mode $mode: exit status $rc"

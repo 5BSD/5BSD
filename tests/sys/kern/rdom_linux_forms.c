@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
-/* Copyright (c) 2026 Kory Heard */
+/* Copyright (c) 2026 Kory Heard <koryheard@icloud.com> */
 /*
  * P6 of the rdom(4) slice E0b pins (design rdom-e0b-membership.md, section
  * 9.1): the Linux64 process-creation, reaping and exit forms that E0b edits

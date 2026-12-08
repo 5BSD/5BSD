@@ -310,7 +310,23 @@ fails a case whose stack leaves a test issuer alive.
 `sys/mac_capability/authority_test_issuer_anchor_test` anchors the boot, so
 it runs only in a guest of its own, with
 `KYUA_VARS=test_suites.FreeBSD.authority_anchor=1`; elsewhere it is counted as
-`DEFERRED_TO_ANCHOR_RUN=N`.  It and
+`DEFERRED_TO_ANCHOR_RUN=N`.
+`sys/kern/rdom_scremote_test` is the same kind of explicit-run program: its one
+case injects `jail_attach(2)` with `PT_SC_REMOTE` into a tracee whose sibling
+threads sleep in a pipe read, which hangs the debugger and the tracee on dev
+and on the branch (`5bsd-issues/2026-12-08-ptrace-sc-remote-jail-attach-hangs-
+with-sleeping-siblings.md`).  Run it alone, with a short `TIMEOUT_S`, as
+`KYUA_VARS=test_suites.FreeBSD.rdom_scremote_hang=1`; the expected outcome is
+`PHASE_STEP_EXPIRED step=kyua`, `VM_NOT_CLEAN`, no kyua result for the program
+and the stacks in `serial.log`.  Elsewhere it is counted as
+`DEFERRED_TO_SCREMOTE_RUN=N`, never as a plain skip.
+The rdom(4) path pins (`sys/kern/rdom_paths_test`,
+`sys/kern/rdom_linux_pins_test`) run on a `GENERIC-TEST` stage with
+`KERNEL_TIER=test` and `LOADER_EXTRA` holding the three lines
+`mac_test_hooks_load="YES"`, `linux64_load="YES"` and
+`debug.dq.unverified_open="1"`, the same on both sides of a pair: `linux64` is for the Linux program, and `debug.dq.unverified_open` is the
+dq(4) test access the exec-guard case needs (without it that case skips with
+`DEFERRED_KNOB_TIER` and `sys/dq/dq_jail_test` fails).  It and
 `sys/mac_capability/authority_issuer_probe_test` read the
 `mac_capability:::issuer-decision` probe with dtrace(1); the runner preloads
 `dtraceall` for them, since the plane refuses a late kldload.  What happens

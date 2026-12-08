@@ -48,6 +48,7 @@
 #include <jail.h>
 #include <pthread.h>
 #include <pthread_np.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +69,41 @@ block_in_read(void *arg)
 	return (NULL);
 }
 
+/*
+ * How many threads of pid are asleep in read(2) of a pipe (ki_wmesg "piperd").
+ * This is the state the case needs its siblings in; it is read, not waited
+ * for by a guessed time.  -1 on error.
+ */
+static int
+count_pipe_sleepers(pid_t pid)
+{
+	struct kinfo_proc *kp;
+	size_t i, len;
+	int mib[4], n;
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID | KERN_PROC_INC_THREAD;
+	mib[3] = pid;
+	len = 0;
+	if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0)
+		return (-1);
+	len += 8 * sizeof(*kp);
+	kp = malloc(len);
+	if (kp == NULL)
+		return (-1);
+	if (sysctl(mib, 4, kp, &len, NULL, 0) != 0) {
+		free(kp);
+		return (-1);
+	}
+	n = 0;
+	for (i = 0; i < len / sizeof(*kp); i++)
+		if (strcmp(kp[i].ki_wmesg, "piperd") == 0)
+			n++;
+	free(kp);
+	return (n);
+}
+
 static int
 jailed_now(void)
 {
@@ -83,9 +119,10 @@ jailed_now(void)
 ATF_TC_WITH_CLEANUP(jail_attach_siblings_asleep);
 ATF_TC_HEAD(jail_attach_siblings_asleep, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "P4b-B / X21 multi-threaded: PT_SC_REMOTE "
-	    "jail_attach into a tracee whose siblings are suspended from an "
-	    "interruptible sleep; EXPECTED TO HANG (see the file comment)");
+	atf_tc_set_md_var(tc, "descr", "P4b-B / X21 multi-threaded: "
+	    "PT_SC_REMOTE jail_attach into a tracee whose siblings are "
+	    "suspended from an interruptible sleep; EXPECTED TO HANG (see the "
+	    "file comment)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.config", "rdom_scremote_hang");
 	atf_tc_set_md_var(tc, "timeout", "120");
@@ -116,8 +153,13 @@ ATF_TC_BODY(jail_attach_siblings_asleep, tc)
 			if (pthread_create(&th, NULL, block_in_read, &pp[0]) !=
 			    0)
 				_exit(3);
-		/* let the siblings reach their sleep */
-		usleep(500000);
+		/*
+		 * Wait until both siblings are asleep in the pipe read (a
+		 * state, read from the kernel: no guessed time; the case's
+		 * timeout bounds it).
+		 */
+		while (count_pipe_sleepers(getpid()) < 2)
+			sched_yield();
 		tid = pthread_getthreadid_np();
 		(void)write(p[1], &tid, sizeof(tid));
 		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
@@ -133,6 +175,9 @@ ATF_TC_BODY(jail_attach_siblings_asleep, tc)
 	memset(&pl, 0, sizeof(pl));
 	ATF_REQUIRE_EQ(0, ptrace(PT_LWPINFO, pid, (caddr_t)&pl, sizeof(pl)));
 	ATF_CHECK_EQ((lwpid_t)tid, pl.pl_lwpid);
+	/* The case means nothing unless both siblings sleep in the pipe. */
+	ATF_REQUIRE_MSG(count_pipe_sleepers(pid) >= 2, "the siblings are not "
+	    "asleep in the pipe read: this run does not exercise the hang");
 	/* Frames of the sleepers, for the evidence. */
 	{
 		char cmd[64];
