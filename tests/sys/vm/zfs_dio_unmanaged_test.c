@@ -33,7 +33,9 @@
  * Unmanaged pages (the shared page, largepage shared memory) cannot be
  * write-protected that way; before the fix an INVARIANTS kernel panicked
  * "pmap_remove_write: page ... is not managed" on such a write, from
- * write(2) or from a core dump (5bsd-issues
+ * write(2) or from a core dump, and a kernel without INVARIANTS wrote
+ * blocks whose checksum did not match the data when the page changed
+ * during the write (5bsd-issues
  * 2026-12-07-zfs-direct-io-coredump-unmanaged-page-panic.md).  Such writes
  * must succeed, with the data written, as they do through the ARC.
  */
@@ -94,11 +96,12 @@ pool_setup(void)
 	int on;
 
 	if (modfind("zfs") < 0)
-		atf_tc_skip("DEFERRED_ZFS_ROOT_TIER: zfs.ko is not loaded");
+		atf_tc_skip("this kernel has no ZFS");
 	len = sizeof(on);
 	ATF_REQUIRE(sysctlbyname("vfs.zfs.dio_enabled", &on, &len, NULL,
 	    0) == 0);
-	ATF_REQUIRE_MSG(on != 0, "vfs.zfs.dio_enabled is 0: nothing to test");
+	if (on == 0)
+		atf_tc_skip("vfs.zfs.dio_enabled is 0: ZFS Direct I/O is off");
 
 	snprintf(pool, sizeof(pool), "dioum%d", (int)getpid());
 	ATF_REQUIRE(getcwd(mnt, sizeof(mnt)) != NULL);
@@ -224,8 +227,11 @@ largepage(size_t *szp)
 	if (fd < 0 && errno == ENOTTY)
 		atf_tc_skip("no large page support");
 	ATF_REQUIRE_MSG(fd >= 0, "shm_create_largepage: %s", strerror(errno));
-	ATF_REQUIRE_MSG(ftruncate(fd, ps[1]) == 0, "ftruncate %zu: %s",
-	    ps[1], strerror(errno));
+	if (ftruncate(fd, ps[1]) != 0) {
+		if (errno == ENOMEM)
+			atf_tc_skip("no free %zu-byte large page", ps[1]);
+		atf_tc_fail("ftruncate %zu: %s", ps[1], strerror(errno));
+	}
 	p = mmap(NULL, ps[1], PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	ATF_REQUIRE(p != MAP_FAILED);
 	ATF_REQUIRE(close(fd) == 0);
@@ -368,6 +374,117 @@ ATF_TC_CLEANUP(largepage_read_odirect, tc)
 	pool_cleanup();
 }
 
+#define	VERIFY_SYSCTL	"vfs.zfs.vdev.direct_write_verify"
+#define	VERIFY_STATE	"verify"
+#define	VERIFY_WRITES	8000
+
+/* The pool's DIO (Direct I/O verify error) count for its md vdev. */
+static long
+dio_verify_errors(void)
+{
+	char line[256], name[64], cmd[128];
+	long dio, n;
+	FILE *f;
+
+	snprintf(cmd, sizeof(cmd), "zpool status -d -p %s", pool);
+	f = popen(cmd, "r");
+	ATF_REQUIRE(f != NULL);
+	dio = -1;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, " %63s %*s %*s %*s %*s %ld", name, &n) == 2 &&
+		    strcmp(name, md) == 0)
+			dio = n;
+	}
+	(void)pclose(f);
+	ATF_REQUIRE_MSG(dio >= 0, "no DIO count for %s in zpool status", md);
+	return (dio);
+}
+
+ATF_TC_WITH_CLEANUP(shared_page_write_verify);
+ATF_TC_HEAD(shared_page_write_verify, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Many O_DIRECT writes from the shared page store blocks whose "
+	    "checksum matches: no Direct I/O write verify error, and the file "
+	    "reads back from disk");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "zpool zfs mdconfig");
+	atf_tc_set_md_var(tc, "timeout", "600");
+}
+ATF_TC_BODY(shared_page_write_verify, tc)
+{
+	char path[MAXPATHLEN], *buf, *sp;
+	size_t len, ps;
+	ssize_t n;
+	long i, failed;
+	FILE *f;
+	int fd, old, on;
+
+	pool_setup();
+	sp = shared_page();
+	ps = getpagesize();
+
+	/*
+	 * With the verify on, a Direct I/O write whose source changed after
+	 * it was checksummed fails with EIO and counts in the DIO column
+	 * instead of storing a block whose checksum does not match.  Without
+	 * INVARIANTS that is the only sign of an unstable source, and the
+	 * shared page's time keeping data changes several times a second.
+	 */
+	len = sizeof(old);
+	ATF_REQUIRE(sysctlbyname(VERIFY_SYSCTL, &old, &len, NULL, 0) == 0);
+	f = fopen(VERIFY_STATE, "w");
+	ATF_REQUIRE(f != NULL);
+	fprintf(f, "%d\n", old);
+	ATF_REQUIRE(fclose(f) == 0);
+	on = 1;
+	ATF_REQUIRE(sysctlbyname(VERIFY_SYSCTL, NULL, NULL, &on,
+	    sizeof(on)) == 0);
+
+	snprintf(path, sizeof(path), "%s/small/f", mnt);
+	fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_DIRECT, 0644);
+	ATF_REQUIRE_MSG(fd >= 0, "open %s: %s", path, strerror(errno));
+	failed = 0;
+	for (i = 0; i < VERIFY_WRITES; i++) {
+		if (pwrite(fd, sp, ps, (off_t)i * ps) != (ssize_t)ps)
+			failed++;
+	}
+	ATF_REQUIRE(fsync(fd) == 0);
+	ATF_REQUIRE(close(fd) == 0);
+	ATF_CHECK_EQ_MSG(failed, 0, "%ld of %d O_DIRECT writes failed",
+	    failed, VERIFY_WRITES);
+	ATF_CHECK_EQ_MSG(dio_verify_errors(), 0,
+	    "Direct I/O write verify errors on %s", md);
+
+	/* Read the file back from disk, not from the ARC. */
+	ATF_REQUIRE(sh("zpool export %s", pool) == 0);
+	ATF_REQUIRE(sh("zpool import -d /dev/%s %s", md, pool) == 0);
+	buf = malloc(ps);
+	ATF_REQUIRE(buf != NULL);
+	fd = open(path, O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	for (i = 0; i < VERIFY_WRITES; i++) {
+		n = pread(fd, buf, ps, (off_t)i * ps);
+		ATF_REQUIRE_MSG(n == (ssize_t)ps, "pread page %ld: %zd, %s", i,
+		    n, strerror(errno));
+	}
+	ATF_REQUIRE(close(fd) == 0);
+	free(buf);
+}
+ATF_TC_CLEANUP(shared_page_write_verify, tc)
+{
+	FILE *f;
+	int old;
+
+	if ((f = fopen(VERIFY_STATE, "r")) != NULL) {
+		if (fscanf(f, "%d", &old) == 1)
+			(void)sysctlbyname(VERIFY_SYSCTL, NULL, NULL, &old,
+			    sizeof(old));
+		(void)fclose(f);
+	}
+	pool_cleanup();
+}
+
 ATF_TC_WITH_CLEANUP(coredump);
 ATF_TC_HEAD(coredump, tc)
 {
@@ -390,8 +507,9 @@ ATF_TC_BODY(coredump, tc)
 	len = sizeof(corefile);
 	ATF_REQUIRE(sysctlbyname("kern.corefile", corefile, &len, NULL,
 	    0) == 0);
-	ATF_REQUIRE_MSG(strcmp(corefile, "%N.core") == 0,
-	    "kern.corefile is \"%s\", not the default \"%%N.core\"", corefile);
+	if (strcmp(corefile, "%N.core") != 0)
+		atf_tc_skip("kern.corefile is \"%s\", not the default "
+		    "\"%%N.core\"", corefile);
 
 	pool_setup();
 	(void)shared_page();
@@ -437,6 +555,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, shared_page_write_direct_always);
 	ATF_TP_ADD_TC(tp, largepage_write_odirect);
 	ATF_TP_ADD_TC(tp, largepage_read_odirect);
+	ATF_TP_ADD_TC(tp, shared_page_write_verify);
 	ATF_TP_ADD_TC(tp, coredump);
 	return (atf_no_error());
 }
