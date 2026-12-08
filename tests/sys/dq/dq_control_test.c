@@ -157,14 +157,24 @@ ct_fasttrap(pid_t pid)
 	return (e);
 }
 
+/*
+ * Write a per-process sysctl (mib[3] the target) with this process's own
+ * value of it: a read of the target is p_cansee()'s and would answer
+ * first for a target the caller cannot see (D-6).  The targets are forks
+ * of the case, with the same limits and osrel.
+ */
 static int
 ct_sysctl_rewrite(int *mib, u_int n, void *buf, size_t len)
 {
 	size_t got;
+	pid_t target;
 
+	target = mib[3];
+	mib[3] = getpid();
 	got = len;
 	if (sysctl(mib, n, buf, &got, NULL, 0) != 0)
 		return (errno == 0 ? -1 : -errno);
+	mib[3] = target;
 	return (sysctl(mib, n, NULL, NULL, buf, got) == 0 ? 0 : errno);
 }
 
@@ -195,7 +205,8 @@ ct_native(pid_t pid, int pd, struct ct_res *r)
 	r->native[2] = fd == -1 ? errno : 0;
 	if (fd != -1)
 		(void)close(fd);
-	v = PROC_TRACE_CTL_ENABLE;
+	/* Only the calling process may re-enable its own tracing. */
+	v = PROC_TRACE_CTL_DISABLE;
 	r->native[3] = procctl(P_PID, pid, PROC_TRACE_CTL, &v) == 0 ? 0 :
 	    errno;
 	v = PROC_TRAPCAP_CTL_DISABLE;
