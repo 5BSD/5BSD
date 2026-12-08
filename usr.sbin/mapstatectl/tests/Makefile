@@ -11,6 +11,8 @@ CFLAGS+=	-I${SRCTOP}/lib/libmapstate -I${SRCTOP}/lib/libmapstate/tests \
 		-I${SRCTOP}/contrib/lmdb
 
 ATF_TESTS_C=	mapstatectl_test
+# The cases again against mapstatectl built under ASAN and UBSAN (san/).
+TESTS_SUBDIRS+=	san
 LIBADD+=	mapstate lmdb
 
 WARNS?=		6

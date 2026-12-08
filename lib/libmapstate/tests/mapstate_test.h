@@ -314,6 +314,108 @@ mt_damage_pages(const void *marker, size_t mlen)
 	free(b);
 }
 
+/*
+ * The data file layout, as lib/liblmdb/tests pins it: a page header, then
+ * the meta (MDB_meta) on pages 0 and 1.
+ */
+#define	SZ		sizeof(size_t)
+#define	PG_FLAGS	(2 * SZ + 2)
+#define	PG_PTRS		(2 * SZ + 8)
+#define	MM_DBS		(PG_PTRS + 8 + sizeof(void *) + SZ)
+#define	DB_SIZE		(8 + 5 * SZ)
+#define	DB_ROOT		(8 + 4 * SZ)
+#define	MM_TXNID	(MM_DBS + 2 * DB_SIZE + SZ)
+#define	MAIN_DBI_	1
+
+/* Damage the root page of the main tree that the newest meta names. */
+static inline void
+mt_damage_latest_root(void)
+{
+	uint8_t m0[256], m1[256], *m;
+	uint64_t t0, t1, root;
+	size_t psize = (size_t)getpagesize();
+	uint16_t flags;
+	int fd;
+
+	fd = open(MT_DATA, O_RDWR);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(pread(fd, m0, sizeof(m0), 0) == sizeof(m0));
+	ATF_REQUIRE(pread(fd, m1, sizeof(m1), (off_t)psize) == sizeof(m1));
+	memcpy(&t0, m0 + MM_TXNID, 8);
+	memcpy(&t1, m1 + MM_TXNID, 8);
+	m = t0 > t1 ? m0 : m1;
+	memcpy(&root, m + MM_DBS + MAIN_DBI_ * DB_SIZE + DB_ROOT, 8);
+	ATF_REQUIRE(root > 1);
+	flags = 0;
+	ATF_REQUIRE(pwrite(fd, &flags, 2, (off_t)(root * psize + PG_FLAGS)) ==
+	    2);
+	(void)close(fd);
+}
+
+#define	MT_P_LEAF	0x02		/* mdb.c P_LEAF */
+#define	MT_NODE_FLAGS	4		/* mdb.c MDB_node: after mn_lo, mn_hi */
+#define	MT_NODE_KSIZE	6
+#define	MT_NODE_KEY	8
+
+static inline uint64_t
+mt_latest_txnid(const uint8_t *b, size_t psize)
+{
+	uint64_t t0, t1;
+
+	memcpy(&t0, b + MM_TXNID, 8);
+	memcpy(&t1, b + psize + MM_TXNID, 8);
+	return (t0 > t1 ? t0 : t1);
+}
+
+/*
+ * Damage the node of key in the leaf pages the latest commit wrote: its
+ * flags become a value no node has (the pread reader and the verify both
+ * refuse it), so the read of that key alone fails.  Older copies of the
+ * page, which the previous snapshot names, are left whole.
+ */
+static inline void
+mt_damage_latest_node(const char *key)
+{
+	uint8_t *b, bad[2];
+	size_t len, psize, p, off, klen;
+	uint64_t pgno, txnid, latest;
+	uint16_t flags, ksize;
+	int fd, n;
+
+	psize = (size_t)getpagesize();
+	klen = strlen(key);
+	mt_file(MT_DATA, &b, &len);
+	latest = mt_latest_txnid(b, psize);
+	fd = open(MT_DATA, O_WRONLY);
+	ATF_REQUIRE(fd >= 0);
+	le16enc(bad, 0x08);
+	n = 0;
+	for (p = 2; (p + 1) * psize <= len; p++) {
+		memcpy(&pgno, b + p * psize, 8);
+		memcpy(&txnid, b + p * psize + 8, 8);
+		memcpy(&flags, b + p * psize + PG_FLAGS, 2);
+		if (pgno != p || txnid != latest || flags != MT_P_LEAF)
+			continue;
+		for (off = p * psize + PG_PTRS + MT_NODE_KEY;
+		    off + klen <= (p + 1) * psize; off++) {
+			if (memcmp(b + off, key, klen) != 0)
+				continue;
+			memcpy(&ksize, b + off - MT_NODE_KEY + MT_NODE_KSIZE,
+			    2);
+			if (ksize != klen)
+				continue;
+			ATF_REQUIRE(pwrite(fd, bad, sizeof(bad),
+			    (off_t)(off - MT_NODE_KEY + MT_NODE_FLAGS)) ==
+			    sizeof(bad));
+			n++;
+		}
+	}
+	ATF_REQUIRE_MSG(n == 1, "%d nodes of %s in the latest commit's leaves",
+	    n, key);
+	(void)close(fd);
+	free(b);
+}
+
 /* In a child: a check that fails exits non-zero. */
 #define	MT_CHILD_OK(expr) do {						\
 	int mt_rc_ = (expr);						\

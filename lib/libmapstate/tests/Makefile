@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: BSD-2-Clause
 #
-# libmapstate tests (mapped-state library slice L1a): the unit tests, the
-# open ladder under a shim that enforces "no write before the verify
-# passes", concurrency and the group-commit writer, capability mode, and
-# the NetBSD cdb code as libmapstate builds it.  They run in a guest
+# libmapstate tests (mapped-state library slices L1a and L1c): the unit
+# tests, the open ladder under a shim that enforces "no write before the
+# verify passes", concurrency and the group-commit writer, capability
+# mode, the NetBSD cdb code as libmapstate builds it; crash injection at
+# every write step, kills, crash-state images, the bounded fuzzer, the
+# model test, the golden stores, ZFS checksum errors and the soak, and
+# (san/) the fuzzer under ASAN and UBSAN.  They run in a guest
 # (tools/build/fuchsia/vm-provider.sh), never on the build host.
 
 PACKAGE=	mapstate-tests
@@ -18,9 +21,45 @@ ATF_TESTS_C=	mapstate_basic_test \
 		mapstate_capsicum_test \
 		mapstate_concurrency_test \
 		mapstate_ladder_test \
-		cdb_test
+		cdb_test \
+		mapstate_crash_test \
+		mapstate_crashstate_test \
+		mapstate_kill_test \
+		mapstate_fuzz_test \
+		mapstate_model_test \
+		mapstate_compat_test \
+		mapstate_zinject_test \
+		mapstate_soak_test
 LIBADD+=	mapstate lmdb
 LIBADD.mapstate_concurrency_test+= pthread
+LIBADD.mapstate_soak_test+= pthread
+
+# Slice L1c (design 13.3-13.8): the crash tests link the counted
+# fault-injection shim (mapstate_fi.c) into the program; libmapstate_fi/
+# builds it as a shared object for mapstatectl(8)'s tests to preload.
+SRCS.mapstate_crash_test= mapstate_crash_test.c mapstate_fi.c
+SRCS.mapstate_crashstate_test= mapstate_crashstate_test.c mapstate_fi.c
+SUBDIR+=	libmapstate_fi
+
+# The fuzz cases again, sanitized (design 13.5; san/Makefile).
+TESTS_SUBDIRS+=	san
+
+# mapstate_golden: makes the golden stores of files/ (run once, by hand,
+# in a guest; not a test of the suite).
+PROGS+=		mapstate_golden
+BINDIR_mapstate_golden=	${TESTSDIR}
+MAN.mapstate_golden=
+LIBADD.mapstate_golden+= atf_c
+
+# The golden stores (13.8), never replaced: their data files, epoch files
+# and mapstatectl(8) dumps.
+FILESGROUPS+=	GOLDEN
+GOLDENPACKAGE=	${PACKAGE}
+GOLDENDIR=	${TESTSDIR}/files
+GOLDEN=		files/l1-full.data.mdb files/l1-full.epoch \
+		files/l1-full.dump \
+		files/l1-feat.data.mdb files/l1-feat.epoch \
+		files/l1-feat.dump
 
 # cdb_test compiles the cdb sources itself, with libmapstate's shims.
 .PATH:		${CDB}/common/lib/libc/cdb \

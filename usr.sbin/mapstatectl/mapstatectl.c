@@ -37,6 +37,18 @@
 
 #include <mapstate.h>
 
+/*
+ * A build under AddressSanitizer (the tests' sanitized tier) tells the
+ * runtime before entering capability mode, so that a report needs no
+ * file system or sysctl access it would no longer have.
+ */
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#include <sanitizer/common_interface_defs.h>
+#define	MAPSTATECTL_SANITIZED
+#endif
+#endif
+
 #define	DUMP_MAGIC	"mapstate-dump 1"
 #define	STAGING		".load"		/* load's staging suffix */
 #define	EPOCH		".epoch"	/* the library's epoch file suffix */
@@ -45,6 +57,7 @@
 #define	EXIT_STORE	1
 
 static bool	 wait_lock;
+static bool	 allow_prev;		/* dump -p */
 static int	 pfd = -1;
 static char	*store;			/* the store's name in pfd */
 
@@ -55,7 +68,7 @@ usage(void)
 	fprintf(stderr,
 	    "usage: mapstatectl [-w] verify path\n"
 	    "       mapstatectl [-w] stat path\n"
-	    "       mapstatectl [-w] dump path\n"
+	    "       mapstatectl [-pw] dump path\n"
 	    "       mapstatectl load path\n");
 	exit(EX_USAGE);
 }
@@ -129,6 +142,15 @@ setup(const char *path, bool writer)
 	if (caph_rights_limit(pfd, &rights) != 0)
 		err(EX_OSERR, "cap_rights_limit");
 	caph_cache_catpages();
+#ifdef MAPSTATECTL_SANITIZED
+	{
+		__sanitizer_sandbox_arguments sargs;
+
+		memset(&sargs, 0, sizeof(sargs));
+		sargs.coverage_fd = -1;
+		__sanitizer_sandbox_on_notify(&sargs);
+	}
+#endif
 	if (caph_limit_stdio() != 0 || caph_enter() != 0)
 		err(EX_OSERR, "capability mode");
 }
@@ -278,6 +300,20 @@ cmd_dump(void)
 	int rc;
 
 	ms = open_stored(store);
+	/*
+	 * A store served from its previous snapshot (its latest one fails
+	 * the verify) lacks the latest commit: a dump of it says so, and
+	 * only with -p (L1b review 2 L-C).
+	 */
+	if ((rc = mapstate_stats(ms, &before)) != 0)
+		fail(rc, "stats");
+	if (before.st_recovered_prev != 0 && !allow_prev)
+		errx(EXIT_STORE, "%s: the latest snapshot fails its verify; "
+		    "the store opens on the previous one, which lacks the "
+		    "last commit (-p dumps it)", store);
+	if (before.st_recovered_prev != 0)
+		warnx("%s: dumping the previous snapshot: the last commit is "
+		    "not in this dump", store);
 	n = mapstate_table_count(ms);
 	for (i = 0; i < nitems(feat); i++)
 		if ((rc = mapstate_features(ms, (int)i, &feat[i])) != 0)
@@ -443,7 +479,8 @@ number(const char *s, uint64_t max, bool mask)
 		digits = "0123456789abcdef";
 	}
 	if (*d == '\0' || strspn(d, digits) != strlen(d) ||
-	    (d[0] == '0' && (base == 16 || d[1] != '\0')))
+	    (d[0] == '0' && (base == 16 || d[1] != '\0')) ||
+	    (mask && base == 10 && strcmp(d, "0") != 0))
 		bad_dump("a number is not written as dump writes it");
 	errno = 0;
 	v = strtoumax(d, &end, base);
@@ -778,8 +815,11 @@ main(int argc, char *argv[])
 	const char *cmd;
 	int ch;
 
-	while ((ch = getopt(argc, argv, "w")) != -1) {
+	while ((ch = getopt(argc, argv, "pw")) != -1) {
 		switch (ch) {
+		case 'p':
+			allow_prev = true;
+			break;
 		case 'w':
 			wait_lock = true;
 			break;
@@ -795,7 +835,8 @@ main(int argc, char *argv[])
 	if (strcmp(cmd, "verify") != 0 && strcmp(cmd, "stat") != 0 &&
 	    strcmp(cmd, "dump") != 0 && strcmp(cmd, "load") != 0)
 		usage();
-	if (strcmp(cmd, "load") == 0 && wait_lock)
+	if ((strcmp(cmd, "load") == 0 && wait_lock) ||
+	    (strcmp(cmd, "dump") != 0 && allow_prev))
 		usage();
 	setup(argv[1], strcmp(cmd, "load") == 0);
 	if (strcmp(cmd, "verify") == 0)

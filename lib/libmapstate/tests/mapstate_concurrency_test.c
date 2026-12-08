@@ -14,8 +14,11 @@
  */
 
 #include <sys/param.h>
+#include <sys/event.h>
+#include <sys/procdesc.h>
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 
 #include "mapstate_test.h"
@@ -392,6 +395,78 @@ ATF_TC_BODY(writer_lazy_idle_sync, tc)
 	MT_OK(mapstate_close(ms));
 }
 
+/*
+ * 13.4: a reader slot left by an instance killed inside a view is not
+ * leaked: every one of ms_readers views can be taken by the next one.
+ * What clears it is LMDB's first-opener reset of lock.mdb: the
+ * single-instance flock means the next instance is always the first
+ * opener, so mdb_reader_check at open finds nothing to reclaim
+ * (st_readers_reclaimed stays 0, asserted).  The case pins that reset; a
+ * reclaim by mdb_reader_check cannot happen to a store of one instance
+ * (L1c review 1 L-2).
+ */
+ATF_TC_WITHOUT_HEAD(stale_reader_slot);
+ATF_TC_BODY(stale_reader_slot, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate_view **v;
+	struct mapstate_stats st;
+	struct mapstate *ms;
+	struct kevent ev;
+	pid_t pid;
+	uint32_t i;
+	int ready[2], hold[2], pd, kq, dfd;
+	char c;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "v");
+	MT_OK(mapstate_close(ms));
+	ATF_REQUIRE(pipe(ready) == 0 && pipe(hold) == 0);
+	pid = pdfork(&pd, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		struct mapstate_view *cv;
+
+		dfd = open(".", O_RDONLY | O_DIRECTORY);
+		MT_CHILD_OK(mapstate_open(dfd, &s, 0, &ms));
+		MT_CHILD_OK(mapstate_view_alloc(ms, &cv));
+		MT_CHILD_OK(mapstate_view_begin(cv));
+		if (write(ready[1], "r", 1) != 1)
+			_exit(2);
+		/* Killed inside the view: the read never returns. */
+		(void)close(hold[1]);
+		(void)read(hold[0], &c, 1);
+		_exit(3);
+	}
+	ATF_REQUIRE(read(ready[0], &c, 1) == 1);
+	ATF_REQUIRE(pdkill(pd, SIGKILL) == 0);
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&ev, pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0, NULL);
+	ATF_REQUIRE(kevent(kq, &ev, 1, &ev, 1, NULL) == 1);
+	(void)close(kq);
+	(void)close(pd);
+
+	ms = mt_open(&s, 0, 0);
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ_MSG(0, st.st_readers_reclaimed, "%ju stale slots "
+	    "reclaimed: the lock file was not reset by its first opener",
+	    (uintmax_t)st.st_readers_reclaimed);
+	v = calloc(s.ms_readers, sizeof(*v));
+	ATF_REQUIRE(v != NULL);
+	for (i = 0; i < s.ms_readers; i++) {
+		MT_OK(mapstate_view_alloc(ms, &v[i]));
+		MT_OK(mapstate_view_begin(v[i]));
+	}
+	for (i = 0; i < s.ms_readers; i++) {
+		mapstate_view_end(v[i]);
+		mapstate_view_free(v[i]);
+	}
+	free(v);
+	mt_expect(ms, T_KV, "k", "v");
+	MT_OK(mapstate_close(ms));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -401,5 +476,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, writer_queue_bound_drops);
 	ATF_TP_ADD_TC(tp, writer_refused_record_dropped);
 	ATF_TP_ADD_TC(tp, writer_lazy_idle_sync);
+	ATF_TP_ADD_TC(tp, stale_reader_slot);
 	return (atf_no_error());
 }

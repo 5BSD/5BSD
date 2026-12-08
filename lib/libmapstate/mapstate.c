@@ -484,8 +484,10 @@ ms_suffixed(const struct mapstate *ms, const char *suffix, char *buf,
 }
 
 /*
- * Make a new, empty store under "<name>.new", then put it in place.  An
- * existing store is kept as "<name>.corrupt" (only the newest one).
+ * Make a new, empty store under "<name>.new", then put it in place.  With
+ * replace, the existing store is kept as "<name>.corrupt" (only the newest
+ * one).  Without it there is no store to move aside: a first create, or
+ * the finish of an interrupted rebuild, whose "<name>.corrupt" is kept.
  */
 static int
 ms_build_store(struct mapstate *ms, int dirfd, bool replace)
@@ -642,6 +644,7 @@ enum ms_verdict {
 	MSV_SERVE,		/* open it */
 	MSV_REBUILD,		/* DERIVED: rebuild; PRIMARY: EINTEGRITY */
 	MSV_INCOMPAT,		/* DERIVED: rebuild; PRIMARY: EFTYPE */
+	MSV_VERIFY,		/* a damaged read: verify first (L1a L3) */
 };
 
 /*
@@ -694,7 +697,9 @@ ms_check_store(struct mapstate *ms, int datafd, unsigned int meta,
 			return (0);
 		}
 		if (ms_damaged(rc)) {
-			*verdict = MSV_REBUILD;
+			ms_detail("table %s: a damaged descriptor read",
+			    t->name);
+			*verdict = MSV_VERIFY;
 			return (0);
 		}
 		if (rc != 0)
@@ -730,10 +735,13 @@ ms_check_store(struct mapstate *ms, int datafd, unsigned int meta,
  * Step 8: compare every frozen image with its digest, reading it with
  * pread.  At open (mark) a mismatch makes the table absent (DERIVED) or
  * the store fail (PRIMARY: EINTEGRITY); mapstate_verify() only counts.
+ * With damagedp, a read that finds the pages damaged (not an image that
+ * reads whole and does not match) stops the check and sets *damagedp, so
+ * that an open not yet verified verifies first (L1a follow-up L3).
  */
 static int
 ms_check_digests(struct mapstate *ms, int datafd, unsigned int meta,
-    bool mark, uint32_t *badp)
+    bool mark, uint32_t *badp, bool *damagedp)
 {
 	uint8_t sha[MS_SHA256_LEN];
 	struct ms_table *t;
@@ -770,6 +778,12 @@ ms_check_digests(struct mapstate *ms, int datafd, unsigned int meta,
 				ms_sha256(img, ilen, sha);
 				bad = memcmp(sha, t->d.fsha, sizeof(sha)) != 0;
 			}
+		} else if (damagedp != NULL && ms_damaged(rc)) {
+			free(buf);
+			ms_detail("table %s: a damaged frozen image read",
+			    t->name);
+			*damagedp = true;
+			return (0);
 		} else if (rc == MDB_NOTFOUND || ms_damaged(rc))
 			bad = true;
 		else {
@@ -983,7 +997,7 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	int datafd, sfd, error, rc;
 	bool registered, primary, zfs, ordered, prior_ok, prior_clean;
 	bool prior_verifying, same_boot, clean, prev, rebuilt, create, need;
-	bool written, refused;
+	bool written, refused, verified, damaged, cclean, replace;
 
 	*msp = NULL;
 	ms_detail("%s", "");
@@ -1039,7 +1053,7 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	ms->psize = ms_psize;
 	ms->stored = stored;
 	create = (oflags & MAPSTATE_O_CREATE) != 0;
-	registered = written = refused = false;
+	registered = written = refused = verified = cclean = false;
 	datafd = sfd = -1;
 	prev = rebuilt = false;
 	meta = MDB_VERIFY_META_LATEST;
@@ -1107,6 +1121,22 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	memset(ms->epoch.fstype, 0, sizeof(ms->epoch.fstype));
 	strncpy(ms->epoch.fstype, sfs.f_fstypename, sizeof(ms->epoch.fstype));
 
+	if (sfd < 0 && prior_ok && (!create || !primary)) {
+		/*
+		 * An epoch a previous run wrote, and no store beside it: a
+		 * rebuild was interrupted between moving the damaged store
+		 * aside and renaming the new one into place (L1a follow-up
+		 * L4).  A DERIVED store is made again and reported as the
+		 * rebuild it finishes, with or without MAPSTATE_O_CREATE,
+		 * keeping that rebuild's "<name>.corrupt"; a PRIMARY or
+		 * read-only open refuses.  A PRIMARY store is never rebuilt,
+		 * so for it the state can only be a removed store, which
+		 * MAPSTATE_O_CREATE makes again below.
+		 */
+		ms_detail("store %s: the epoch file has no store beside it",
+		    ms->name);
+		goto rebuild;
+	}
 	if (sfd < 0) {
 		/* No store: make one. */
 		if (!create) {
@@ -1211,10 +1241,18 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 
 	/* Step 6: choose the check. */
 	if (ms->stored) {
+		/* What a consumer would do (L1b review 2 L-A). */
+		cclean = clean;
 		if (clean)
 			ms_verdict(ms, "closed in order: a consumer would open "
 			    "it without a verify");
-		else if (!same_boot && !ordered)
+		else if (need)
+			ms_verdict(ms, "the header read found damage: a "
+			    "consumer would verify it");
+		else if (prior_clean)
+			ms_verdict(ms, "the epoch and the store disagree on "
+			    "the clean mark: a consumer would verify it");
+		if (!clean && !same_boot && !ordered)
 			ms_verdict(ms, "unclean after another boot, on a "
 			    "file system that does not order writes (%.*s "
 			    "then, %s now): a DERIVED consumer would rebuild "
@@ -1241,6 +1279,7 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	}
 
 	/* Step 7: verify. */
+verify:
 	if (!clean) {
 		if (!ms->rdonly) {
 			ms->epoch.verify_in_progress = 1;
@@ -1254,7 +1293,16 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 			if (rc == 0) {
 				meta = MDB_VERIFY_META_PREV;
 				prev = true;
-				if (ms->stored)
+				if (ms->stored && cclean)
+					ms_verdict(ms, "the latest "
+					    "snapshot fails its verify and "
+					    "the previous one passes: a "
+					    "consumer that trusts the clean "
+					    "mark maps the latest one unless "
+					    "its reads find the damage, one "
+					    "that verifies opens the previous "
+					    "one");
+				else if (ms->stored)
 					ms_verdict(ms, "the latest "
 					    "snapshot failed its verify and "
 					    "the previous one passed: a "
@@ -1276,6 +1324,7 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 			error = ms_errno(rc);
 			goto fail;
 		}
+		verified = true;
 		if (prev || need) {
 			rc = ms_read_meta(datafd, meta, MS_KEY_HDR, hb,
 			    sizeof(hb), &vlen);
@@ -1291,14 +1340,25 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 
 	if ((error = ms_check_store(ms, datafd, meta, &verdict)) != 0)
 		goto fail;
-	if (verdict == MSV_REBUILD)
+	/*
+	 * A damaged read on the clean path goes to the verify, which may
+	 * find the previous snapshot good, rather than straight to a
+	 * rebuild or a refusal (L1a follow-up L3).
+	 */
+	if (verdict == MSV_VERIFY && !verified)
+		goto reverify;
+	if (verdict == MSV_REBUILD || verdict == MSV_VERIFY)
 		goto rebuild;
 	if (verdict == MSV_INCOMPAT)
 		goto incompat;
 
 	/* Step 8: frozen digests, always. */
 	nbad = 0;
-	if ((error = ms_check_digests(ms, datafd, meta, true, &nbad)) != 0) {
+	damaged = false;
+	if ((error = ms_check_digests(ms, datafd, meta, true, &nbad,
+	    verified ? NULL : &damaged)) == 0 && damaged)
+		goto reverify;
+	if (error != 0) {
 		/*
 		 * PRIMARY: a frozen image does not match its digest.  Any
 		 * other error, even after a DERIVED table was marked absent,
@@ -1316,6 +1376,14 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 	datafd = -1;
 	goto serve;
 
+reverify:
+	/* The tables are judged again on the snapshot the verify picks. */
+	for (uint32_t i = 0; i < ms->ntables; i++)
+		atomic_store_explicit(&ms->tables[i].state, MAPSTATE_TS_OK,
+		    memory_order_relaxed);
+	clean = false;
+	goto verify;
+
 incompat:
 	if (primary || ms->rdonly) {
 		refused = true;
@@ -1332,6 +1400,8 @@ rebuild:
 		goto fail;
 	}
 do_rebuild:
+	/* No store beside the epoch: finish the interrupted rebuild. */
+	replace = sfd >= 0;
 	if (datafd >= 0) {
 		(void)close(datafd);
 		datafd = -1;
@@ -1340,7 +1410,7 @@ do_rebuild:
 		(void)close(sfd);
 		sfd = -1;
 	}
-	if ((error = ms_build_store(ms, dirfd, true)) != 0)
+	if ((error = ms_build_store(ms, dirfd, replace)) != 0)
 		goto fail;
 	ms->epoch.unclean_starts = 0;
 	ms->epoch.verify_in_progress = 0;
@@ -1609,7 +1679,8 @@ ms_adopt_stored(struct mapstate *ms, int dirfd)
 		goto out;
 	}
 	/* A frozen image that does not match its digest reads as absent. */
-	if ((error = ms_check_digests(ms, datafd, meta, true, NULL)) != 0)
+	if ((error = ms_check_digests(ms, datafd, meta, true, NULL,
+	    NULL)) != 0)
 		goto out;
 
 	/* Serve again: the environment needs a DBI for every table. */
@@ -1887,7 +1958,7 @@ mapstate_verify(struct mapstate *ms, struct mapstate_verify_report *r)
 	if (rc == 0) {
 		/* Digests, as at open; counted, the table states kept. */
 		bad = 0;
-		error = ms_check_digests(ms, datafd, meta, false, &bad);
+		error = ms_check_digests(ms, datafd, meta, false, &bad, NULL);
 		r->mvr_frozen_bad = bad;
 		if (error == 0 && bad != 0)
 			error = EINTEGRITY;
