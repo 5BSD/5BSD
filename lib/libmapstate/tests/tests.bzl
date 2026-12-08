@@ -99,6 +99,8 @@ def mapstate_tests():
             destination = _DIRECTORY + "/files/" + f, owner = "root", group = "wheel", mode = "0444",
             install_tags = ["package=" + _PACKAGE])
     names = sorted(_PROGRAMS.keys())
+    # san/ as the Makefile's runtime guard admits it: every _PLATFORM CPU
+    # (x86_64, aarch64) has the ASAN and UBSAN runtimes.
     bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = names, interfaces = {p: "atf" for p in names},
         subdirectories = ["san"])
     bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",

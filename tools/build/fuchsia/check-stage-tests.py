@@ -24,7 +24,10 @@
 # compiler's sanitizer runtime (contrib/llvm-project/compiler-rt, linked into
 # a program built with -fsanitize from the toolchain that built the world,
 # which may be the host's) is the toolchain's, not a test source, and is not
-# counted.  One checkout for
+# counted.  The exemption covers every name under that path: a test program
+# built from a stale compiler-rt source in the tree would no longer be
+# flagged.  That is accepted, since the runtime in a sanitized program is the
+# toolchain's, whichever checkout built the toolchain (L1c review 2 L2-4).  One checkout for
 # every program is clean.  More than one is STALE_TESTS (exit 3) unless each
 # is named with --allow: a deliberate overlay of tests built from another
 # checkout must say so.  This proves which checkout built each program, not

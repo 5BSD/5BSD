@@ -32,6 +32,8 @@ utility_installation(name = "install_mapstatectl_test", program = "mapstatectl_t
     package = _PACKAGE, bindir = _DIRECTORY)
 bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["mapstatectl_test"],
     interfaces = {"mapstatectl_test": "atf"}, subdirectories = ["san"])
+# san/ as the Makefile's runtime guard admits it: every _PLATFORM CPU
+# (x86_64, aarch64) has the ASAN and UBSAN runtimes.
 # The sanitized tier (san/) compiles the test's source itself.
 exports_files(["mapstatectl_test.c"], visibility = ["//usr.sbin/mapstatectl/tests/san:__pkg__"])
 bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
