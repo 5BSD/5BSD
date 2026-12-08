@@ -6072,10 +6072,6 @@ does not match
 .It Va dqs_ops
 operations,
 .Dv DQ_STANDING_OP Ns Pq Dv DQ_ROP_* .
-.Dv DQ_ROP_RENAME
-and
-.Dv DQ_ROP_LINK
-(two paths),
 .Dv DQ_ROP_SOCKET
 and
 .Dv DQ_ROP_SOCKETPAIR
@@ -6092,25 +6088,83 @@ and so is
 with
 .Dv DQ_STANDING_F_SUBTREE
 (see below).
+.Dv DQ_ROP_RENAME
+and
+.Dv DQ_ROP_LINK
+(two paths) are
+.Er EINVAL
+in a
+.Dv DQ_STANDING_PASS
+rule: a rule cannot vouch for both names
+.Pq Sy Renames and links .
 Without
 .Dv DQ_STANDING_F_OPEN_WRITE ,
 .Dv DQ_ROP_OPEN
-covers only read-class opens:
-.Dv O_RDONLY
-without
+covers only read-class opens, and with it every open (but see
+.Dv DQ_STANDING_F_WRITES ) .
+An open is write-class when it creates or may write: with
 .Dv O_CREAT
+and without
+.Dv O_DIRECTORY
+.Po Xr open 2
+creates nothing for
+.Dv O_CREAT | O_DIRECTORY
+.Pc ,
+or, without
+.Dv O_PATH ,
+with
+.Dv O_WRONLY ,
+.Dv O_RDWR
 or
-.Dv O_TRUNC
-.Po
-.Dv O_EXEC , O_SEARCH
-and
+.Dv O_TRUNC .
 .Dv O_PATH
-are read-class
-.Pc .
+ignores the access mode and never writes, so
+.Dv O_PATH | O_WRONLY
+and
+.Dv O_PATH | O_TRUNC
+are read-class;
+.Dv O_EXEC ,
+.Dv O_SEARCH
+and
+.Dv O_APPEND
+alone do not make an open write-class.
 .Dv DQ_ROP_XATTR
 and
 .Dv DQ_ROP_ACL
-each cover both get and set.
+cover get, list, check, set and delete; only
+.Fn extattr_set_* ,
+.Fn extattr_delete_* ,
+.Fn __acl_set_*
+and
+.Fn __acl_delete_*
+are write-class.
+.It Va dqs_flags
+.Dv DQ_STANDING_F_SUBTREE ,
+.Dv DQ_STANDING_F_OPEN_WRITE ,
+.Dv DQ_STANDING_F_LIMITS
+(below) and
+.Dv DQ_STANDING_F_WRITES :
+the rule fits only write-class events of the operations it names.
+Every operation that changes a name or a file is write-class
+(unlink, rmdir, rename, link, symlink, mkdir, mknod, mkfifo, the
+attribute and truncate calls, revoke); stat, access, readlink, realpath,
+getfh, exec and the interpreter lookup, chdir, chroot and inotify never
+are, and opens, the extended attribute and ACL calls as above.
+.Dv DQ_STANDING_F_WRITES
+with
+.Dv DQ_STANDING_F_OPEN_WRITE ,
+with
+.Dv DQ_STANDING_F_LIMITS ,
+or naming only operations that are never write-class is
+.Er EINVAL .
+So
+.Ql reads pass, writes refused
+fits one path: a
+.Dv DQ_STANDING_PASS
+rule for reads and a
+.Dv DQ_STANDING_F_WRITES
+.Dv DQ_STANDING_ERRNO
+rule.
 .It Va dqs_action
 .Dv DQ_STANDING_PASS ;
 .Dv DQ_STANDING_ERRNO
@@ -6171,22 +6225,44 @@ never with
 .Dv DQ_STANDING_F_LIMITS .
 .El
 .Pp
-Among the rules whose root, operation and open class fit an event, the
+Among the rules whose root, operation and class fit an event, the
 one with the longest path decides; if none fits, the event is posted.
-Two rules with the same root and path must name disjoint operations
+Two rules with the same root and path must not cover a common operation
+in a common class
 .Pq Er EEXIST ,
 so there are no ties.
+The add checks the rule itself first
+.Pq Er EINVAL ,
+then its root, then the queue's rules
+.Pq Er EEXIST , ENOSPC ,
+so a kernel without one of these flags or operations refuses a rule
+that uses it with
+.Er EINVAL
+whatever its root.
 A queue holds at most
 .Dv DQ_STANDING_MAX
 (128) rules.
 .Pp
 .Sy What a rule matches .
-The text a rule is matched against is the event's path, and only for an
-absolute name or an absolute symbolic link target
+The text a rule is matched against is the event's path for an absolute
+name or an absolute symbolic link target
 .Pq Dv DQ_START_REAL_ROOT .
 A relative name
 .Pq Dv DQ_START_REAL_CWD , DQ_START_REAL_DIRFD , DQ_START_REAL_SYMDIR
-always posts.
+is matched as its start hint followed by the name, and only when the hint
+is valid
+.Pq Dv DQ_RF_STARTPATH_VALID ,
+and only a
+.Dv DQ_STANDING_ERRNO
+or
+.Dv DQ_STANDING_ASK
+rule decides it: a relative name whose deciding rule is a
+.Dv DQ_STANDING_PASS
+rule, or whose start has no valid hint (a descriptor from outside the
+root), posts
+.Pq Li dq:::standing-miss No reason 4 .
+A pass is never made from a hint, which is the start directory's name
+from the name cache at the consultation.
 Empty components and
 .Ql \&.
 are skipped, and a trailing
@@ -6221,8 +6297,8 @@ and the wait guard
 immediately before the event would be posted.
 A rule's PASS is cached in the lookup's intent slot as a reply's is, and
 every symbolic link a covered lookup meets is matched again with its
-target and the remaining path, so a link out of the rule's tree, like
-any relative link, posts.
+target and the remaining path, so a link out of the rule's tree posts,
+and so does a relative link a rule cannot decide (above).
 The interpreter lookup is not consulted again at symbolic links, so a
 subtree rule would pass a link out of its tree: only an exact rule may
 name
@@ -6236,6 +6312,86 @@ scope; a rule never relaxes them, and the errno a rule answers comes
 before the walk, as a reply's does.
 The program sees no difference but timing: a covered lookup cannot be
 interrupted by a signal and meets no deadline.
+.Pp
+.Sy Renames and links .
+A
+.Dv DQ_STANDING_ERRNO
+or
+.Dv DQ_STANDING_ASK
+rule may name
+.Dv DQ_ROP_RENAME
+and
+.Dv DQ_ROP_LINK .
+The source is decided at the consultation, as any name: a rule that fits
+it refuses the call there, before the source's own lookup, and the event
+is not posted.
+The destination is not matched at the consultation: the event is posted
+(unless the source decided it), and after the destination's own lookup
+the kernel names the directory that lookup reached, under the process
+root, and matches that name and the last component against the rules.
+Symbolic links,
+.Ql ..
+and relative destinations are resolved by then.
+A destination a rule refuses fails with the rule's errno, after every
+error of both lookups and before
+.Xr rename 2 Ns 's
+and
+.Xr link 2 Ns 's
+own checks of the destination:
+.Er EBUSY ,
+.Er EEXIST
+.Pq Dv AT_RENAME_NOREPLACE , No an existing link name ,
+.Er ENOTDIR ,
+.Er EISDIR
+and
+.Er EXDEV .
+So
+.Fn link
+of a directory into a refused folder is still
+.Er EPERM ,
+and a rename of a file onto another link of itself (which
+.Fn rename
+answers 0) is the rule's errno.
+A directory the lookup reached outside the process root (through a
+descriptor opened before a
+.Xr chroot 2 ,
+or an unlinked directory) matches no rule; one that cannot be named at
+all is refused with
+.Er EACCES
+.Pq Li dq:::standing-miss No reason 5
+when a
+.Dv DQ_STANDING_ERRNO
+rule of the root names the operation.
+The name is taken under the destination's vnode locks from the name
+cache alone; when the cache cannot give it, the kernel releases the
+call's vnodes, names the directory without them and redoes the call,
+which replays the lookups' answers: the controller is asked once.
+Each side of a
+.Dv DQ_ROP_LINK
+is matched, so a link out of a refused subtree is refused as one into
+it.
+A controller that passes a posted rename or link has not promised that
+it succeeds: the destination's rules, like the call's own errors, come
+after.
+.Pp
+.Sy Ancestors .
+A
+.Dv DQ_STANDING_F_SUBTREE
+.Dv DQ_STANDING_ERRNO
+rule also refuses, for the operations it names, a rename of either side,
+an rmdir, an unlink, a symlink or a link destination whose name is a
+proper ancestor of its path, which would put other names under it:
+under a rule on
+.Pa /Capabilities/Apps ,
+.Fn rename
+of
+.Pa /Capabilities
+or onto a missing
+.Pa /Capabilities ,
+and a symbolic link created there.
+An ancestor fit ranks by the rule's own path, so a shorter rule (an
+.Dv DQ_STANDING_ASK
+on the ancestor itself) does not reopen it.
 .Pp
 .Sy What the controller sees .
 A covered lookup posts no event, leaves no observer record and does not
@@ -6252,6 +6408,9 @@ Text decides: what is renamed, linked or mounted into a covered subtree by
 another process becomes reachable, exactly as under a controller that
 passes the same names, so pass subtrees only whose writers and mounts are
 trusted.
+The rules decide lookups only: a descriptor the program already holds
+(opened before the attach, or received) writes without one, and a mount
+point, a kernel-consumer lookup, is never decided by a rule.
 .Pp
 .Sy Changes .
 .Dv DQ_IOC_STANDING_DEL
@@ -8242,7 +8401,9 @@ which posts it; aggregate on the id for per-rule counts)
 one a rule decides, 2 its name has a
 .Ql ..
 component, 3 the fitting rule's answer block does not cover the open's
-flags or the open installs no descriptor)
+flags or the open installs no descriptor, 4 a relative name without a
+valid start hint or whose deciding rule passes; and, counted as a
+refusal, 5 a rename's or link's destination directory with no name)
 .It dq:::standing-change
 .Fa "struct dq_queue *" ,
 .Fa "uint32_t what" ,

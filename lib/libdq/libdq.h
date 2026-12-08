@@ -563,29 +563,40 @@ int	dq_standing_add_limits(int q, int rootfd, const char *path,
 	    const struct dq_limits *lim, uint64_t *idp);
 int	dq_standing_del(int q, uint64_t id);
 int	dq_standing_flush(int q);
+/* The two-path operations, which only ERRNO and ASK rules may name. */
+#define	DQ_STANDING_OP_TWOPATH						\
+	(DQ_STANDING_OP(DQ_ROP_RENAME) | DQ_STANDING_OP(DQ_ROP_LINK))
 /*
  * The default rules libdq ships (dq-supervision-follows-responsibility.md
- * G9, R-8): SwitchBoard's install folders, DQ_STANDING_SB_SYSTEM and
- * DQ_STANDING_SB_APPS under rootfd (as dq_standing_add()), refuse with
- * EACCES the lookups that change their names or attributes
- * (DQ_STANDING_OPS_INSTALL_WRITE), whose bundles SwitchBoard's watch would
- * load with no management request.  Opens, renames and links into the
- * folders, and the extended attribute and ACL calls, are not covered:
- * a standing rule cannot tell a write open or an attribute write from a
- * read without also deciding the reads, and takes no two-path operation,
- * so those are posted for the controller to decide.  ids (may be NULL) receives the
- * DQ_STANDING_DEFAULTS rule ids, in that order.  All or nothing: -1 with
- * the first refusal's errno leaves no rule of this call installed.
+ * G9, R-8; standing-rules-write-only-and-destinations.md, SR-W):
+ * SwitchBoard's install folders, DQ_STANDING_SB_SYSTEM and
+ * DQ_STANDING_SB_APPS under rootfd (as dq_standing_add()), whose bundles
+ * SwitchBoard's watch loads with no management request, refuse with
+ * EACCES every write-class lookup (DQ_STANDING_F_WRITES with
+ * DQ_STANDING_OPS_INSTALL_WRITE): name and attribute changes, write and
+ * creating opens, extattr and ACL writes, renames and links into and out
+ * of them, and the same on their ancestors (rename, removal, a symbolic
+ * link at a missing one); reads are not decided.  On a kernel that refuses
+ * DQ_STANDING_F_WRITES or the two-path operations (EINVAL at the first
+ * add) FK2's narrower set (DQ_STANDING_OPS_INSTALL_WRITE_FK2, no WRITES)
+ * is installed instead; *setp (may be NULL) says which.  ids (may be
+ * NULL) receives the DQ_STANDING_DEFAULTS rule ids, in that order.  All
+ * or nothing: -1 with the first refusal's errno leaves no rule of this
+ * call installed.
  */
 /* switchboard(8)'s SWITCHBOARD_BUNDLE_DIR_{SYSTEM,USER}_DEFAULT. */
 #define	DQ_STANDING_SB_SYSTEM	"/Capabilities/System"
 #define	DQ_STANDING_SB_APPS	"/Capabilities/Apps"
 #define	DQ_STANDING_DEFAULTS	2
-#define	DQ_STANDING_OPS_INSTALL_WRITE					\
+#define	DQ_STANDING_OPS_INSTALL_WRITE_FK2				\
 	(DQ_STANDING_OP(DQ_ROP_UNLINK) | DQ_STANDING_OP(DQ_ROP_RMDIR) |	\
 	DQ_STANDING_OP(DQ_ROP_SYMLINK) | DQ_STANDING_OP(DQ_ROP_MKDIR) |	\
 	DQ_STANDING_OP(DQ_ROP_MKNOD) | DQ_STANDING_OP(DQ_ROP_MKFIFO) |	\
 	DQ_STANDING_OP(DQ_ROP_SETATTR) | DQ_STANDING_OP(DQ_ROP_TRUNCATE))
+#define	DQ_STANDING_OPS_INSTALL_WRITE					\
+	(DQ_STANDING_OPS_INSTALL_WRITE_FK2 | DQ_STANDING_OP(DQ_ROP_OPEN) | \
+	DQ_STANDING_OP(DQ_ROP_XATTR) | DQ_STANDING_OP(DQ_ROP_ACL) |	\
+	DQ_STANDING_OP_TWOPATH)
 /* *setp of dq_standing_add_defaults: which rule set it installed. */
 #define	DQ_STANDING_DEFAULTS_FULL	1	/* SR-W's write-only rules */
 #define	DQ_STANDING_DEFAULTS_FK2	2	/* FK2's set: a kernel without

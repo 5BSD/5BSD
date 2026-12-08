@@ -2109,9 +2109,10 @@ ATF_TC_BODY(stress_close_while_lookups, tc)
 }
 
 /*
- * Absolute names only (dq-standing-decisions Q16, §4.9): a relative start
- * (the working directory, a directory descriptor, a relative symbolic
- * link's directory) always posts, a "/" rule notwithstanding.
+ * A PASS is never made from a start hint (dq-standing-decisions Q16, §4.9;
+ * SR-W 3.2): a relative start (the working directory, a directory
+ * descriptor, a relative symbolic link's directory) posts under a "/" PASS
+ * rule; ERRNO and ASK rules decide relative names (srw_p8).
  */
 DQ_TC(relative_starts_post);
 ATF_TC_BODY(relative_starts_post, tc)
