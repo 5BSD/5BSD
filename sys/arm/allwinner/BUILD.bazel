@@ -4,7 +4,7 @@ load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
-bsd_source_headers(name = "arm64_usb_headers", hdrs = ["aw_machdep.h", "a10_sramc.h"], visibility = ["//sys/dev/usb/controller:__pkg__"])
+bsd_source_headers(name = "arm64_usb_headers", hdrs = ["aw_machdep.h", "a10_sramc.h"], visibility = ["//sys/dev/dwc:__pkg__", "//sys/dev/usb/controller:__pkg__"])
 
 # ARM64 GENERIC Allwinner SoC pin configuration tables.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
