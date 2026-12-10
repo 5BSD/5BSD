@@ -18,6 +18,22 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 libregex production targets
+
+The portable libregex shared library and tests-disabled installation aggregate
+now admit ARM64 as well as AMD64, with other CPUs still rejected. The Make
+source list is architecture-independent. Normal build-bsd bazel-test runs pass
+static archive, shared library and installation aggregate on both targets:
+bazel-revival-{arm64,amd64}-libregex-20261210-r1 under /usr/obj/usr/src. No
+tests were selected. The ARM64 output is an AArch64 ELF shared object, and its
+four static archive member names and four exported dynamic symbols match the
+existing November ARM64 Make artifacts. The captured installation tar contains
+the library, link, static archive and debug file. This is not a fresh matched
+Make build, runtime test, package parity or complete ARM64 qualification; the
+tests-enabled graph retains its existing incompatible test dependencies. The
+existing build-bsd frontend and backend need no option or policy change for
+this architecture selection.
+
 ## Execution reset: finish complete endpoints (2026-11-15)
 
 The six original gates and their acceptance scope are unchanged. Component

@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 # Ordinary archive plus an explicit PIC static consumer variant for test
 # executables. The PIC archive is not a Make-installed artifact.
 # The shared library uses the maintained version map below.
@@ -32,7 +36,7 @@ bsd_configured_version_map(
 cc_shared_library(name = "regex_shared", deps = [":regex"], shared_lib_name = "libregex.so.1",
     additional_linker_inputs = [":version_map"],
     user_link_flags = ["-Wl,-soname,libregex.so.1", "-Wl,--version-script=$(location :version_map),--no-undefined-version", "-Wl,--fatal-warnings,--warn-shared-textrel"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 load(":installation.bzl", "library_installation")
 library_installation(name = "install_manifest")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
@@ -66,4 +70,4 @@ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive_set")
 bsd_install_archive_set(name = "installation_archives", archives = [":install_archive"] + select({
     "//tools/build/bazel/config:tests_enabled": ["//lib/libregex/tests:install_archive"],
     "//conditions:default": [],
-}), target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+}), target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
