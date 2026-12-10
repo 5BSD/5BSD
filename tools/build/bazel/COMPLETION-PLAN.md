@@ -434,6 +434,15 @@ source/flag/order parity, kernel linking, hardware runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC Tegra SDHCI attachment
+
+Normal build-bsd bazel-test builds the Tegra SDHCI attachment selected by
+GENERIC (bazel-revival-arm64-tegrasdhci-20261210-r1). The retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, storage runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this object.
+
 ### ARM64 GENERIC Tegra USB attachments
 
 Normal build-bsd bazel-test builds three Tegra USB host and PHY objects selected
