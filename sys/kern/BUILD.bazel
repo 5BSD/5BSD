@@ -290,6 +290,9 @@ amd64_generic_kernel_objects(name = "generic_acl", srcs = ["subr_acl_nfs4.c", "v
     deps = ["//sys/dev/dq:headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/security/mac:framework_headers",
         "//sys/security/audit:kernel_headers"])
 
+amd64_generic_kernel_objects(name = "generic_acl_posix1e", srcs = ["subr_acl_posix1e.c"],
+    deps = ["//sys/vm:kernel_headers"])
+
 amd64_generic_kernel_objects(name = "generic_extattr", srcs = ["vfs_extattr.c"],
     deps = ["//sys/dev/dq:headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/security/mac:framework_headers",
         "//sys/security/audit:kernel_headers", "//sys/amd64/conf:generic_opt_capsicum_header"])
@@ -1067,7 +1070,6 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "sched_shim.c",
         "sched_ule.c",
         "subr_acl_nfs4.c",
-        "subr_acl_posix1e.c",
         "subr_autoconf.c",
         "subr_blist.c",
         "subr_boot.c",
@@ -1183,7 +1185,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "subr_intr.c",
         "subr_physmem.c",
         "subr_busdma_bufalloc.c",
-    ],
+    ] + select({"//tools/build/bazel/config:kernel_ufs_acl_enabled": ["subr_acl_posix1e.c"], "//conditions:default": []}),
     deps = [
         "//sys/dev/dq:headers",
         "//sys/contrib/ck:cross_core_builtin_headers",
@@ -1352,7 +1354,6 @@ cross_generic_kernel_objects(arch = "riscv", name = "generic_core",
         "sched_shim.c",
         "sched_ule.c",
         "subr_acl_nfs4.c",
-        "subr_acl_posix1e.c",
         "subr_autoconf.c",
         "subr_blist.c",
         "subr_boot.c",
@@ -1465,7 +1466,7 @@ cross_generic_kernel_objects(arch = "riscv", name = "generic_core",
         "subr_efi_map.c",
         "subr_intr.c",
         "subr_physmem.c",
-    ],
+    ] + select({"//tools/build/bazel/config:kernel_ufs_acl_enabled": ["subr_acl_posix1e.c"], "//conditions:default": []}),
     deps = [
         "//sys/dev/dq:headers",
         "//sys/contrib/ck:cross_core_builtin_headers",

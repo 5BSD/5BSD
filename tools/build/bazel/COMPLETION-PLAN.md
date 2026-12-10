@@ -18,6 +18,24 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### UFS ACL kernel source selection
+
+The shared kernel_ufs_acl setting now controls actual config parsing and the
+AMD64, ARM64 and RISC-V ACL source selections. Its auto default is enabled
+for all three current GENERIC configurations. AMD64 produces the missing
+subr_acl_posix1e.o and includes it in the input catalog and link-input group
+only when enabled. Normal build-bsd bazel-test builds the AMD64 object and
+passes the real-parser idempotence tests for all three architectures
+(bazel-revival-amd64-ufs-acl-20261210-r2); r1 retained the initial invalid test
+selection. Captured AMD64 config manifests compare exactly with 2,492 enabled
+and 2,491 disabled modeled catalog rows. Public configured dependency queries
+confirm both states select the AMD64 object and ARM64/RISC-V source as expected
+(bazel-revival-ufs-acl-{graph,arm-graph,riscv-graph}-20261210-r1). The disabled
+AMD64 config run is bazel-revival-amd64-no-ufs-acl-20261210-r1. No complete
+kernel link, boot, cross-architecture ACL object build in this round, runtime,
+package or publication qualification is implied. Existing build-bsd format-5
+settings carry the option; the manual and build-options document its contract.
+
 ### ARM64 core kernel source drift
 
 The ARM64 GENERIC core producer now includes kern_audit_token.c,
