@@ -19,6 +19,20 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Wider ARM64 kernel built-in object build
+
+Normal build-bsd bazel-test passes 57 selected targets spanning ARM64 platform,
+core, networking, storage, filesystem, debugging and security producers plus
+the current GENERIC manifest (bazel-revival-arm64-wide-kernel-20261210-r1).
+Its retained wide-filename-comparison.json records 876 unique output names,
+874 matching the 2,050 unique manifest object names; firmw.o and locore.o are
+extra to the manifest object rows, and 1,176 manifest names are not produced by
+this selection. There are no duplicate output names in this selection. Filename
+matches do not prove the correct producer, source, flags or order; remaining
+kernel producers, generated layout parity, complete link, ARM64 boot/runtime,
+modules, mandatory-option verification and publication remain open. The normal
+frontend needs no new input or policy interface for this qualification run.
+
 ### ARM64 GENERIC UFS and FFS built-in objects
 
 Normal build-bsd bazel-test builds 19 ARM64 UFS and FFS objects with the
