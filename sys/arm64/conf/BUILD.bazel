@@ -536,3 +536,9 @@ bsd_tree_file(name = "generic_link_opt_config", tree = ":generic_config", member
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
 cc_library(name = "generic_link_config_header", hdrs = [":generic_link_opt_config"],
     strip_include_prefix = "generic_link_options", visibility = ["//sys/kern:__pkg__"])
+
+# Explicit ordered link inventory, validated against config's parser manifest.
+load("//tools/build/bazel:arm64_generic_kernel_inputs.bzl", "arm64_generic_kernel_inputs")
+arm64_generic_kernel_inputs(name = "generic_link_inputs")
+filegroup(name = "generic_input_validation", srcs = [":generic_link_inputs"],
+    output_group = "validation", visibility = ["//visibility:public"])
