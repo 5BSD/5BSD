@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
-# amd64 source inventory in Makefile SRCS order (generated sources in place),
-# owned by this component.
+# Common source inventory in Makefile SRCS order (generated sources in place),
+# owned by this component. ISA sources are selected in BUILD.bazel.
 DTRACE_SOURCES = [
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_aggregate.c",
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_analysis.c",
@@ -23,7 +23,6 @@ DTRACE_SOURCES = [
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_hypertrace_linker.cc",
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_ident.c",
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_dfg.cc",
-    "//cddl/contrib/opensolaris:lib/libdtrace/i386/dt_isadep.c",
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_inttab.c",
     ":lexer",
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_link.c",
@@ -60,6 +59,15 @@ DTRACE_SOURCES = [
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_work.c",
     "//cddl/contrib/opensolaris:lib/libdtrace/common/dt_xlator.c",
     "//cddl/contrib/opensolaris:lib/libgen/common/gmatch.c",
+]
+
+DTRACE_AMD64_SOURCES = [
+    "//cddl/contrib/opensolaris:lib/libdtrace/i386/dt_isadep.c",
     "//sys/cddl/dev/dtrace/x86:dis_tables.c",
     "//sys/cddl/dev/dtrace/x86:instr_size.c",
+]
+
+DTRACE_AARCH64_SOURCES = [
+    "//cddl/contrib/opensolaris:lib/libdtrace/aarch64/dt_isadep.c",
+    "//sys/cddl/dev/dtrace:aarch64/instr_size.c",
 ]

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
+exports_files(["aarch64/instr_size.c"], visibility = ["//cddl/lib/libdtrace:__pkg__"])
 load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(name = "layout_headers", hdrs = ["dtrace_cddl.h"], strip_include_prefix = "/sys", visibility = ["//cddl/lib/libdtrace:__pkg__"])
 
