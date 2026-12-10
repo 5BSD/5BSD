@@ -98,7 +98,7 @@ amd64_generic_kernel_objects(name = "generic_kobj_builtins_mmcbus_if", srcs = ["
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 
 filegroup(name = "mmcbr_if_module_header", srcs = [":mmcbr_if"], output_group = "header")
-cc_library(name = "mmcbr_if_headers", hdrs = [":mmcbr_if_module_header"], strip_include_prefix = "mmcbr_if.generated", visibility = ["//sys/dev/mmc:__pkg__", "//sys/dev/rtsx:__pkg__", "//sys/dev/sdhci:__pkg__"])
+cc_library(name = "mmcbr_if_headers", hdrs = [":mmcbr_if_module_header"], strip_include_prefix = "mmcbr_if.generated", visibility = ["//sys/arm/allwinner:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/dev/rtsx:__pkg__", "//sys/dev/sdhci:__pkg__"])
 
 filegroup(name = "mmcbus_if_module_header", srcs = [":mmcbus_if"], output_group = "header")
 cc_library(name = "mmcbus_if_headers", hdrs = [":mmcbus_if_module_header"], strip_include_prefix = "mmcbus_if.generated", visibility = ["//sys/dev/mmc:__pkg__"])
@@ -176,7 +176,9 @@ filegroup(name = "arm64_generic_selected_object_files", srcs = [
 
 # ARM64 GENERIC MMC power-sequencing interface.
 filegroup(name = "builtin_mmc_pwrseq_if_header", srcs = [":mmc_pwrseq_if"], output_group = "header")
-cc_library(name = "builtin_mmc_pwrseq_if_headers", hdrs = [":builtin_mmc_pwrseq_if_header"], strip_include_prefix = "mmc_pwrseq_if.generated")
+cc_library(name = "builtin_mmc_pwrseq_if_headers", hdrs = [":builtin_mmc_pwrseq_if_header"], strip_include_prefix = "mmc_pwrseq_if.generated", visibility = ["//sys/arm/allwinner:__pkg__", "//sys/dev/mmc:__pkg__"])
 filegroup(name = "builtin_mmc_pwrseq_if_source", srcs = [":mmc_pwrseq_if"], output_group = "source")
 cross_generic_kernel_objects(arch = "arm64", name = "generic_mmc_pwrseq_if", srcs = [":builtin_mmc_pwrseq_if_source"],
     deps = [":builtin_mmc_pwrseq_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+
+bsd_source_headers(name = "arm64_allwinner_mmc_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/allwinner:__pkg__"])

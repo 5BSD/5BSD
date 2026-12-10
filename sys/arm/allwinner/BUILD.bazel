@@ -113,3 +113,18 @@ cross_generic_kernel_objects(
         "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# ARM64 GENERIC Allwinner MMC host controller.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_aw_mmc", srcs = ["aw_mmc.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/mmc:arm64_allwinner_mmc_headers",
+        "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers", "//sys/dev/mmc:builtin_mmc_pwrseq_if_headers", "//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/clk:rockchip_headers",
+        "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/regulator:rockchip_headers",
+        "//sys/dev/regulator:rockchip_regnode_if_headers", "//sys/dev/regulator:tegra_regdev_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
