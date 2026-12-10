@@ -17,7 +17,7 @@ cc_library(name = "device_id_headers", hdrs = [":device_ids"],
     strip_include_prefix = "device_ids.generated", visibility = ["//visibility:public"])
 filegroup(name = "miibus_if_header_file", srcs = [":miibus_if"], output_group = "header")
 cc_library(name = "miibus_if_headers", hdrs = [":miibus_if_header_file"],
-    strip_include_prefix = "miibus_if.generated", visibility = ["//visibility:public"])
+    strip_include_prefix = "miibus_if.generated", visibility = ["//sys/arm/allwinner:__pkg__", "//visibility:public"])
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
@@ -25,7 +25,7 @@ load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "pci_ethernet_headers", hdrs = ["brgphyreg.h", "mii.h", "miivar.h"], visibility = ["//sys/dev/alc:__pkg__", "//sys/dev/ale:__pkg__", "//sys/dev/aq:__pkg__", "//sys/dev/bce:__pkg__", "//sys/dev/bge:__pkg__", "//sys/dev/et:__pkg__", "//sys/dev/jme:__pkg__", "//sys/dev/msk:__pkg__", "//sys/dev/nfe:__pkg__", "//sys/dev/re:__pkg__", "//sys/dev/rge:__pkg__", "//sys/dev/sge:__pkg__", "//sys/dev/vte:__pkg__"])
 
 # Physical prerequisites consumed by independent MII-family module builds.
-bsd_source_headers(name = "mii_family_headers", hdrs = ["acphyreg.h", "amphyreg.h", "atphyreg.h", "bmtphyreg.h", "brgphyreg.h", "ciphyreg.h", "e1000phyreg.h", "icsphyreg.h", "ip1000phyreg.h", "jmphyreg.h", "lxtphyreg.h", "mii.h", "mii_bitbang.h", "mii_fdt.h", "miivar.h", "nsgphyreg.h", "nsphyreg.h", "nsphyterreg.h", "qsphyreg.h", "rdcphyreg.h", "rgephyreg.h", "tdkphyreg.h", "truephyreg.h", "xmphyreg.h"], visibility = ["//sys/dev/etherswitch:__pkg__", "//sys/dev/mii:__pkg__"])
+bsd_source_headers(name = "mii_family_headers", hdrs = ["acphyreg.h", "amphyreg.h", "atphyreg.h", "bmtphyreg.h", "brgphyreg.h", "ciphyreg.h", "e1000phyreg.h", "icsphyreg.h", "ip1000phyreg.h", "jmphyreg.h", "lxtphyreg.h", "mii.h", "mii_bitbang.h", "mii_fdt.h", "miivar.h", "nsgphyreg.h", "nsphyreg.h", "nsphyterreg.h", "qsphyreg.h", "rdcphyreg.h", "rgephyreg.h", "tdkphyreg.h", "truephyreg.h", "xmphyreg.h"], visibility = ["//sys/arm/allwinner:__pkg__", "//sys/dev/etherswitch:__pkg__", "//sys/dev/mii:__pkg__"])
 
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
 load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")

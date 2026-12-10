@@ -213,6 +213,15 @@ matches both manifest rows. This does not establish full kernel source/flag/orde
 parity, linking, runtime, mandatory-option checks or publication. The maintained
 frontend and backend require no new input or policy interface for these objects.
 
+### ARM64 GENERIC Allwinner Ethernet object
+
+Normal build-bsd bazel-test builds the Allwinner Ethernet controller selected by
+GENERIC (bazel-revival-arm64-awnet-20261210-r1), and the retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, network runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this object.
+
 ### ARM64 GENERIC Allwinner DMA objects
 
 Normal build-bsd bazel-test builds the Allwinner DMA controller and generated
