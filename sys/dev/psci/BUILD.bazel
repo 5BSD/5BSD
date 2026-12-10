@@ -7,3 +7,15 @@ bsd_source_headers(name = "tracing_core_headers", hdrs = ["psci.h", "smccc.h"], 
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
 bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/hyperv/vmbus:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/intel:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+
+# ARM64 GENERIC PSCI and SMCCC built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["psci.c", "smccc.c", "smccc_errata.c", "smccc_trng.c"],
+    deps = [":arm64_machine_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:ofw_bus_if_headers", "//sys/dev/fdt:arm64_clk_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/dev/random:provider_headers", "//sys/kern:bus_if_headers",
+        "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_assembly", srcs = ["smccc_arm64.S"], convert_ctf = False)

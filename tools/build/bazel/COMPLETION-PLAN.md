@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC PSCI and SMCCC objects
+
+Normal build-bsd bazel-test builds five ARM64 PSCI/SMCCC objects including the
+assembly source selected by GENERIC (bazel-revival-arm64-psci-20261210-r1).
+The retained psci-filename-comparison.json matches all five output names to their
+manifest rows. Assembly is built without CTF conversion. Filename coverage does
+not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
 ### ARM64 GENERIC FDT and pinctrl framework objects
 
 Normal build-bsd bazel-test builds the five ARM64 FDT framework objects,
