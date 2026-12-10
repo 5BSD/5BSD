@@ -633,6 +633,15 @@ Make flag equivalence, kernel linking, cryptographic runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC libkern and terminal objects
+
+Normal build-bsd bazel-test builds the remaining selected libkern random,
+string and ARMv8 CRC helpers plus the terminal emulator
+(bazel-revival-arm64-libkernextra-20261210-r1). The retained filename comparison
+matches all four manifest rows. This does not establish full source/flag/order
+parity, kernel linking, runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
 ### ARM64 GENERIC congestion-control objects
 
 Normal build-bsd bazel-test builds the TCP congestion-control core and Cubic
