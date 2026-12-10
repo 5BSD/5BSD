@@ -36,7 +36,9 @@ def _impl(ctx):
     ctx.actions.run(executable = ctx.attr.copy_runner[DefaultInfo].files_to_run,
         arguments = [args], inputs = [source] + runtime + ctx.files.libraries,
         tools = [ctx.attr.cwd_runner[DefaultInfo].files_to_run, ctx.attr.tool[DefaultInfo].files_to_run],
-        outputs = [original], env = {"LC_ALL": "C", "PATH": "", "LD_LIBRARY_PATH": ".",
+        # The staged libraries are target artifacts; do not expose them to
+        # this execution-host tool as runtime dependencies during cross builds.
+        outputs = [original], env = {"LC_ALL": "C", "PATH": "",
                                      "DTRACE_DOF_INIT_DISABLE": "1"},
         use_default_shell_env = False, mnemonic = "BSDCrunchide")
     ctx.actions.symlink(output = alias, target_file = original)

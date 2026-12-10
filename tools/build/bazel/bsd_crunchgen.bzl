@@ -115,7 +115,10 @@ def _impl(ctx):
     ctx.actions.run(executable = ctx.attr.runner[DefaultInfo].files_to_run,
         arguments = [args], inputs = [config] + aliases + ctx.files.libraries,
         tools = [ctx.attr.tool[DefaultInfo].files_to_run], outputs = [main, makefile, cache] + stubs,
-        env = {"LC_ALL": "C", "PATH": "", "LD_LIBRARY_PATH": ".",
+        # These libraries are declared for crunchgen's incidental Makefile
+        # output, not as its runtime closure. In a cross build their symlinked
+        # target-ABI libc would shadow the execution host's libc here.
+        env = {"LC_ALL": "C", "PATH": "",
                "MAKE": "/__crunchgen_make_discovery_disabled__", "DTRACE_DOF_INIT_DISABLE": "1"},
         use_default_shell_env = False, mnemonic = "BSDCrunchgen")
     groups = {"metadata": depset([config, makefile, cache]), "stubs": depset(stubs)}
