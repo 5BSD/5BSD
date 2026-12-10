@@ -134,3 +134,5 @@ amd64_generic_module_objects(name = "hwt_hwt_thread_module", srcs = ["hwt_thread
 amd64_generic_module_objects(name = "hwt_hwt_vm_module", srcs = ["hwt_vm.c"],
     deps = ["//sys/vm:monitoring_devices_kernel_hwt_vm_headers", "//sys/dev/hwt:monitoring_devices_kernel_hwt_owner_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = [], preinclude_headers = [], textual_hdrs = [])
+
+bsd_source_headers(name = "arm64_spe_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/spe:__pkg__"])
