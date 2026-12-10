@@ -434,6 +434,14 @@ source/flag/order parity, kernel linking, hardware runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC Tegra PCIe host
+
+Normal build-bsd bazel-test builds the Tegra PCIe host selected by GENERIC
+(bazel-revival-arm64-tegrapcie-20261210-r1). The retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, PCIe runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
 ### ARM64 GENERIC Tegra SDHCI attachment
 
 Normal build-bsd bazel-test builds the Tegra SDHCI attachment selected by
