@@ -29,6 +29,7 @@
 #include <sys/capsicum.h>
 #include <sys/ioctl.h>
 #include <sys/jail.h>
+#include <sys/procctl.h>
 #include <sys/procdesc.h>
 #include <sys/ptrace.h>
 #include <sys/rdom.h>
