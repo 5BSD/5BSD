@@ -51,9 +51,9 @@ exports_files(["man/man" + m.split(".")[-1] + "/" + m for m in ZFS_MANUALS], vis
 exports_files(["lib/libzfsbootenv/lzbe_device.c", "lib/libzfsbootenv/lzbe_util.c", "lib/libzfsbootenv/lzbe_pair.c", "include/libzfsbootenv.h"], visibility = ["//cddl/lib/libzfsbootenv:__pkg__"])
 cc_library(name = "zfsbootenv_headers", hdrs = glob(["lib/libzpool/include/**/*.h"]), includes = ["lib/libzpool/include", "include/os/freebsd/zfs"], deps = [":spl_headers"], visibility = ["//cddl/lib/libzfsbootenv:__pkg__"])
 
-load("//cddl/lib/libicp:sources.bzl", "ICP_C_SOURCES", "ICP_ASM_SOURCES")
-exports_files([s.split(":", 1)[1] for s in ICP_C_SOURCES + ICP_ASM_SOURCES], visibility = ["//cddl/lib/libicp:__pkg__", "//cddl/lib/libicp_rescue:__pkg__"])
-cc_library(name = "icp_headers", textual_hdrs = ["module/icp/include/generic_impl.c"], hdrs = glob(["lib/libzpool/include/**/*.h", "module/icp/algs/**/*.h", "module/icp/asm-x86_64/**/*.h"]),
+load("//cddl/lib/libicp:sources.bzl", "ICP_C_SOURCES", "ICP_AMD64_ASM_C_SOURCES", "ICP_AMD64_ASM_SOURCES", "ICP_AARCH64_ASM_SOURCES")
+exports_files([s.split(":", 1)[1] for s in ICP_C_SOURCES + ICP_AMD64_ASM_C_SOURCES + ICP_AMD64_ASM_SOURCES + ICP_AARCH64_ASM_SOURCES], visibility = ["//cddl/lib/libicp:__pkg__", "//cddl/lib/libicp_rescue:__pkg__"])
+cc_library(name = "icp_headers", textual_hdrs = ["module/icp/include/generic_impl.c"], hdrs = glob(["lib/libzpool/include/**/*.h", "module/icp/algs/**/*.h", "module/icp/asm-x86_64/**/*.h", "module/icp/asm-aarch64/**/*.h"], allow_empty = True),
     includes = ["lib/libzpool/include"], deps = [":spl_headers"], visibility = ["//cddl/lib/libicp:__pkg__", "//cddl/lib/libicp_rescue:__pkg__"])
 
 exports_files(["module/zfs/zfs_impl.c"], visibility = ["//cddl/lib/libicp_rescue:__pkg__"])
