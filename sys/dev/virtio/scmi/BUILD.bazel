@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+bsd_source_headers(name = "scmi_headers", hdrs = ["virtio_scmi.h"], visibility = ["//sys/dev/firmware/arm:__pkg__"])

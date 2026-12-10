@@ -2,3 +2,7 @@
 
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+filegroup(name = "scmi_sram_if_file", srcs = [":mmio_sram_if"], output_group = "header")
+cc_library(name = "scmi_sram_if_headers", hdrs = [":scmi_sram_if_file"], strip_include_prefix = "mmio_sram_if.generated", visibility = ["//sys/dev/firmware/arm:__pkg__"])

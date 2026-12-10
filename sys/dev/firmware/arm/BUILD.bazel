@@ -2,3 +2,20 @@
 
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
+
+# ARM64 GENERIC SCMI firmware and transport built-ins.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "arm64_scmi_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/firmware/arm:__pkg__"])
+filegroup(name = "builtin_scmi_if_source", srcs = [":scmi_if"], output_group = "source")
+filegroup(name = "builtin_scmi_if_header", srcs = [":scmi_if"], output_group = "header")
+cc_library(name = "builtin_scmi_if_headers", hdrs = [":builtin_scmi_if_header"], strip_include_prefix = "scmi_if.generated")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["scmi.c", "scmi_clk.c", "scmi_mailbox.c", "scmi_shmem.c", "scmi_smc.c", "scmi_virtio.c", ":builtin_scmi_if_source"],
+    deps = [":arm64_scmi_headers", ":builtin_scmi_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/fdt:arm64_clk_headers",
+        "//sys/contrib/libfdt:mii_family_headers", "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/psci:arm64_machine_headers", "//sys/net:usb_net_uether_headers", "//sys/dev/sram:scmi_sram_if_headers",
+        "//sys/dev/mailbox/arm:scmi_headers", "//sys/dev/virtio/scmi:scmi_headers", "//sys/dev/virtio:virtio_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])

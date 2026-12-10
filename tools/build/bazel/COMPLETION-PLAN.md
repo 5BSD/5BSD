@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC SCMI firmware objects
+
+Normal build-bsd bazel-test builds all seven ARM64 SCMI firmware and transport
+objects including the generated interface selected by GENERIC
+(bazel-revival-arm64-scmi-20261210-r1). The retained scmi-filename-comparison.json
+matches all seven output names to their manifest rows. Filename coverage does not
+establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
 ### ARM64 GENERIC Xilinx firmware objects
 
 Normal build-bsd bazel-test builds the ARM64 Xilinx firmware provider and
