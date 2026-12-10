@@ -501,3 +501,25 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_armv8_crypto_assemb
     features = ["-bsd_kernel_no_standard_includes"], convert_ctf = False,
     copts = ["-Wno-error=cast-qual", "-march=armv8-a+crypto"] +
         select({":simd_crypto_optimized": ["-O3"], "//conditions:default": []}))
+
+# ARM64 armv8crypto loadable module: the wrapper and assembly permit SIMD.
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+cross_generic_module_objects(arch = "arm64", name = "armv8_crypto_module_driver",
+    srcs = ["armv8/armv8_crypto.c"],
+    deps = [":armv8_crypto_wrap_headers", "//sys/opencrypto:simd_crypto_kernel_aesni_wrap_headers",
+        "//sys/opencrypto:cryptodev_if_headers", "//sys/crypto/rijndael:simd_crypto_kernel_aesni_wrap_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+cross_generic_module_objects(arch = "arm64", name = "armv8_crypto_module_wrap",
+    srcs = ["armv8/armv8_crypto_wrap.c"], general_regs_only = False,
+    features = ["-bsd_kernel_no_standard_includes"],
+    deps = [":armv8_crypto_wrap_headers", ":armv8_crypto_sdk_headers",
+        "//sys/opencrypto:simd_crypto_kernel_aesni_wrap_headers",
+        "//sys/crypto/rijndael:simd_crypto_kernel_aesni_wrap_headers"],
+    copts = ["-Wno-error=cast-qual", "-march=armv8-a+crypto"] +
+        select({":simd_crypto_optimized": ["-O3"], "//conditions:default": []}))
+cross_generic_module_objects(arch = "arm64", name = "armv8_crypto_module_assembly",
+    srcs = ["//sys/crypto/openssl/aarch64:aesv8-armx.S", "//sys/crypto/openssl/aarch64:ghashv8-armx.S"],
+    deps = [":armv8_crypto_wrap_headers", ":armv8_openssl_headers"], general_regs_only = False,
+    features = ["-bsd_kernel_no_standard_includes"],
+    copts = ["-Wno-error=cast-qual", "-march=armv8-a+crypto"] +
+        select({":simd_crypto_optimized": ["-O3"], "//conditions:default": []}))
