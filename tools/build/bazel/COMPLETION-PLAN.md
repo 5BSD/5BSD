@@ -347,6 +347,15 @@ source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
 or publication. The maintained frontend and backend need no new input or policy
 interface for these objects.
 
+### ARM64 GENERIC BCM2835 audio object
+
+Normal build-bsd bazel-test builds the BCM2835 VCHIQ audio object selected by
+GENERIC, with its original VCHIQ defines (bazel-revival-arm64-bcmaudio-20261210-r1).
+The retained filename comparison matches its manifest row. This does not
+establish full source/flag/order parity, kernel linking, audio runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for this object.
+
 ### ARM64 GENERIC BCM2835 framebuffer
 
 Normal build-bsd bazel-test builds the BCM2835 framebuffer selected by GENERIC

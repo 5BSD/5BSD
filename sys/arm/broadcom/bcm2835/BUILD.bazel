@@ -95,3 +95,16 @@ cross_generic_kernel_objects(
         "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# ARM64 GENERIC BCM2835 VCHIQ audio driver.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_audio", srcs = ["bcm2835_audio.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/contrib/vchiq:arm64_kernel_headers",
+        "//sys/dev/sound/pcm:rockchip_headers", "//sys/dev/sound/pcm:rockchip_mixer_if_headers",
+        "//sys/dev/sound/pcm:rockchip_channel_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+    copts = ["-DUSE_VCHIQ_ARM", "-D__VCCOREVER__=0x04000000"],
+)

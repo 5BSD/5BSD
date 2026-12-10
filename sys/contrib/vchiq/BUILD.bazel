@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+bsd_source_headers(name = "arm64_kernel_headers", hdrs = glob(["**/*.h"]), includes = ["."], visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/contrib/vchiq:__pkg__"])
