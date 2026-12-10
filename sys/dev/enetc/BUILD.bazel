@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
-bsd_source_headers(name = "arm64_headers", hdrs = glob(["*.h"]))
+bsd_source_headers(name = "arm64_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/etherswitch:__pkg__"])
 cross_generic_kernel_objects(arch = "arm64", name = "generic_devices", srcs = ["enetc_mdio.c", "if_enetc.c"],
     deps = [":arm64_headers", "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers", "//sys/net:ifdi_if_headers",
         "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
@@ -14,6 +14,14 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_devices", srcs = ["
 load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 cross_generic_module_objects(arch = "arm64", name = "enetc_module", srcs = ["if_enetc.c", "enetc_mdio.c"],
     deps = [":arm64_headers", "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers", "//sys/net:ifdi_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/mii:mii_family_headers", "//sys/dev/mii:miibus_if_headers",
+        "//sys/net:pci_ethernet_headers", "//sys/netinet:arm64_vnic_headers", "//sys/netinet6:arm64_vnic_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers"])
+
+# MDIO object selected independently by the Felix switch module.
+cross_generic_module_objects(arch = "arm64", name = "felix_mdio_module", srcs = ["enetc_mdio.c"], deps = [":arm64_headers", "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers", "//sys/net:ifdi_if_headers",
         "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
         "//sys/dev/mii:mii_family_headers", "//sys/dev/mii:miibus_if_headers",
         "//sys/net:pci_ethernet_headers", "//sys/netinet:arm64_vnic_headers", "//sys/netinet6:arm64_vnic_headers",

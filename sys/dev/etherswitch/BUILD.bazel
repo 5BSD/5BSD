@@ -84,3 +84,14 @@ cross_generic_kernel_objects(
         "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+bsd_source_headers(name = "arm64_felix_headers", hdrs = glob(["felix/*.h"]))
+cross_generic_module_objects(arch = "arm64", name = "felix_module", srcs = ["felix/felix.c"], deps = [":arm64_felix_headers", "//sys/dev/enetc:arm64_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/pci:pci_if_headers", 
+        ":network_support_headers", ":mii_family_headers", ":etherswitch_if_headers",
+        "//sys/bsm:mii_family_headers", "//sys/contrib/ck:mii_family_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/dev/mii:mii_family_headers",
+        "//sys/dev/mdio:mdio_if_headers", "//sys/dev/mii:miibus_if_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/net:mii_family_headers", "//sys/net:network_support_headers", "//sys/vm:mii_family_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
