@@ -3,12 +3,12 @@ load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 cc_library(name = "config_headers", hdrs = ["cbor/cbor_export.h", "cbor/configuration.h"], strip_include_prefix = ".", visibility = ["//contrib/libcbor:__pkg__"])
 cc_library(name = "cbor", srcs = ['//contrib/libcbor:src/allocators.c', '//contrib/libcbor:src/cbor.c', '//contrib/libcbor:src/cbor/arrays.c', '//contrib/libcbor:src/cbor/bytestrings.c', '//contrib/libcbor:src/cbor/callbacks.c', '//contrib/libcbor:src/cbor/common.c', '//contrib/libcbor:src/cbor/encoding.c', '//contrib/libcbor:src/cbor/floats_ctrls.c', '//contrib/libcbor:src/cbor/ints.c', '//contrib/libcbor:src/cbor/maps.c', '//contrib/libcbor:src/cbor/serialization.c', '//contrib/libcbor:src/cbor/streaming.c', '//contrib/libcbor:src/cbor/strings.c', '//contrib/libcbor:src/cbor/tags.c', '//contrib/libcbor:src/cbor/internal/builder_callbacks.c', '//contrib/libcbor:src/cbor/internal/encoders.c', '//contrib/libcbor:src/cbor/internal/loaders.c', '//contrib/libcbor:src/cbor/internal/memory_utils.c', '//contrib/libcbor:src/cbor/internal/stack.c', '//contrib/libcbor:src/cbor/internal/unicode.c'], deps = ["//contrib/libcbor:headers"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":cbor"], visibility = ["//visibility:public"])
 # ABI version inherited from lib/Makefile.inc.
 cc_shared_library(name = "cbor_shared", deps = [":cbor"], shared_lib_name = "libprivatecbor.so.5",
     user_link_flags = ["-Wl,-z,defs", "-Wl,-soname,libprivatecbor.so.5", "-Wl,--fatal-warnings,--warn-shared-textrel"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load(":installation.bzl", "library_installation")
 library_installation(name = "install_manifest")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

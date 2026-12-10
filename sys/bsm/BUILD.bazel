@@ -4,7 +4,7 @@ exports_files(['audit_kevents.h'], visibility = ["//usr.sbin/BSDAudit/tests:__pk
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 cc_library(name = "kvm_audit_token_header", hdrs = ["audit_token_internal.h"],
-    strip_include_prefix = ".", visibility = ["//lib/libkvm:__pkg__"])
+    strip_include_prefix = ".", visibility = ["//lib/libkvm:__pkg__", "//lib/libbsm:__pkg__"])
 
 cc_library(name = "kernel_headers", hdrs = glob(["*.h"]),
     strip_include_prefix = ".", include_prefix = "bsm", visibility = ["//visibility:public"])

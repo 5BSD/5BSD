@@ -15,7 +15,7 @@ cc_library(name = "bsm", srcs = ['//contrib/openbsm:libbsm/bsm_audit.c',
  '//contrib/openbsm:libbsm/bsm_socket_type.c',
  '//contrib/openbsm:libbsm/bsm_token.c',
  '//contrib/openbsm:libbsm/bsm_user.c',
- '//contrib/openbsm:libbsm/bsm_wrappers.c'], deps = ["//contrib/openbsm:headers"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+ '//contrib/openbsm:libbsm/bsm_wrappers.c'], deps = ["//contrib/openbsm:headers", "//sys/bsm:kernel_headers", "//sys/bsm:kvm_audit_token_header"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":bsm"], visibility = ["//visibility:public"])
 cc_shared_library(name = "bsm_shared", deps = [":bsm"], shared_lib_name = "libbsm.so.3", user_link_flags = ["-Wl,-z,defs", "-Wl,-soname,libbsm.so.3"], visibility = ["//visibility:public"])
 cc_import(name = "archive_link", static_library = ":static_archive")

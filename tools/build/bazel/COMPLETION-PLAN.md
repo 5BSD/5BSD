@@ -19,6 +19,24 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 device and audit library group
+
+The 9P, BSM audit, CBOR, blocklist, FIDO and USB production archive targets
+now admit ARM64. BSM declares its current audit record and private token
+headers and installs audit_token(3) and its 13 Make aliases. The selected
+Casper library, cap_pwd and cap_grp providers use the target-aware DTrace
+bootstrap for cross objects. Normal build-bsd bazel-test passes all six
+installation archive targets on ARM64 and AMD64, capturing 17 files each
+(bazel-revival-arm64-devlibs-20261210-r3 and
+bazel-revival-amd64-devlibs-20261210-r1). The ARM64 BSM archive contains the
+14 manual paths and its AArch64 shared library exports audit_token_to_pid and
+au_to_procident. No tests, device or authentication runtime, complete Make
+parity, world, package or publication qualification is implied. The initial
+ARM64 r1 records the missing audit headers and native Casper rewriter failures;
+r2 passed before the manual entries were added. Remaining Casper providers
+and broader architecture coverage require separate qualification. The existing
+frontend and publication policy require no change for these selections.
+
 ### ARM64 PAM production aggregate
 
 PAM's libraries, static registry and modules now select ARM64, as do their
