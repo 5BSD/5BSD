@@ -16,7 +16,10 @@ cc_binary(
     local_defines = ['HAVE_CONFIG_H', 'GDB=\\"/usr/local/bin/gdb\\"', 'KYUA_ARCHITECTURE=\\"amd64\\"', 'KYUA_PLATFORM=\\"amd64\\"', 'KYUA_CONFDIR=\\"/etc/kyua\\"', 'KYUA_DOCDIR=\\"/usr/share/doc/kyua\\"', 'KYUA_MISCDIR=\\"/usr/share/kyua/misc\\"', 'KYUA_STOREDIR=\\"/usr/share/kyua/store\\"'],
     copts = ["-fPIE", "-nostdinc++"],
     linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
     visibility = ["//visibility:public"],
 )
 

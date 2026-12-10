@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-cc_binary(name = 'bomtool', srcs = ['//contrib/pkgconf:cli/bomtool/main.c', '//contrib/pkgconf:cli/getopt_long.c'], deps = ["//contrib/pkgconf:cli_headers", "//lib/libpkgconf:pkgconf"], dynamic_deps = ["//lib/libpkgconf:pkgconf_shared"], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = 'bomtool', srcs = ['//contrib/pkgconf:cli/bomtool/main.c', '//contrib/pkgconf:cli/getopt_long.c'], deps = ["//contrib/pkgconf:cli_headers", "//lib/libpkgconf:pkgconf"], dynamic_deps = ["//lib/libpkgconf:pkgconf_shared"], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = 'bomtool', manual = '//contrib/pkgconf:man/bomtool.1', package = 'pkgconf', bindir = "/usr/bin", man_section = '1')
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

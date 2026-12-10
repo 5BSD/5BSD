@@ -495,8 +495,9 @@ _ARCHIVES = _ARCHIVES + select({
 
 # Separate production packaging from the installed test-suite contribution.
 # This target makes no assertion that Make's selected test hierarchy is complete.
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + select({
-    ":heimdal": ["@platforms//:incompatible"], "//conditions:default": [],
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
 })
 bsd_install_archive_set(name = "production_installation_archives", archives = _ARCHIVES,
     target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])

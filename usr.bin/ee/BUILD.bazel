@@ -3,7 +3,10 @@ load("@rules_cc//cc:defs.bzl", "cc_binary")
 cc_binary(name = 'ee', srcs = ['//contrib/ee:ee.c', '//contrib/ee:ee_version.h'],
     deps = ['//lib/ncurses/tinfo:tinfo', '//lib/ncurses/ncurses:ncurses'], dynamic_deps = ['//lib/ncurses/tinfo:tinfo_shared', '//lib/ncurses/ncurses:ncurses_shared'],
     local_defines = ["HAS_NCURSES", "HAS_UNISTD", "HAS_STDARG", "HAS_STDLIB", "HAS_SYS_WAIT"], copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_nls.bzl", "bsd_catalogue")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_link")
 _LOCALES = ['C', 'fr_FR.ISO8859-1', 'de_DE.ISO8859-1', 'pl_PL.ISO8859-2', 'uk_UA.KOI8-U', 'pt_BR.ISO8859-1', 'ru_RU.KOI8-R', 'hu_HU.ISO8859-2']

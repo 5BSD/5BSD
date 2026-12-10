@@ -9,7 +9,10 @@ cc_binary(
     local_defines = ["NEWDB", "NOT_SENDMAIL", "_FFR_LISTDB", "_FFR_DEBUG"],
     copts = ["-std=gnu17", "-Wno-deprecated-non-prototype", "-fPIE"],
     linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + select({
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}) + select({
         "//tools/build/bazel/config:sendmail_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),

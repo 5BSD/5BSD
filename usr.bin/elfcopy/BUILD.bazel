@@ -7,7 +7,10 @@ cc_binary(name = "elfcopy", srcs = ELFCOPY_SOURCES,
         "//lib/libelf:elf", "//lib/libpe:pe_pie"],
     dynamic_deps = ["//lib/libarchive:archive_shared", "//lib/libelf:elf_shared"],
     local_defines = ["WITH_PE=1"], copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", package = "toolchain", program = "elfcopy", manual = "//contrib/elftoolchain:elfcopy/elfcopy.1")
@@ -46,7 +49,10 @@ cc_test(name = "functional_test", srcs = ["functional_test.c"],
     args = ["$(rootpath :elfcopy)", "$(rootpath :fixture)"] + ["$(rootpath " + lib + ")" for lib in _SHARED_RUNTIME_BASE_LIBRARIES] + select({
         "//tools/build/bazel/config:openssl_enabled": ["$(rootpath //secure/lib/libcrypto:crypto_shared)"], "//conditions:default": [],
     }),
-    size = "small", target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+    size = "small", target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}))
 
 cc_binary(name = "fixture", srcs = ["fixture.c"], copts = ["-g"], linkstatic = True, testonly = True)
 

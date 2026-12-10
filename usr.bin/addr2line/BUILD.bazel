@@ -5,7 +5,10 @@ cc_binary(name = "addr2line", srcs = ["//contrib/elftoolchain:addr2line/addr2lin
     deps = ["//lib/libcapsicum:headers", "//lib/libdwarf:dwarf", "//lib/libelftc:elftc_pie", "//lib/libelf:elf", "//contrib/elftoolchain:utility_headers"],
     dynamic_deps = ["//lib/libdwarf:dwarf_shared", "//lib/libelf:elf_shared"],
     local_defines = [], copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", package = "toolchain", program = "addr2line", manual = "//contrib/elftoolchain:addr2line/addr2line.1")

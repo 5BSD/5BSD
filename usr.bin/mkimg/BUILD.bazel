@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-cc_binary(name = "mkimg", srcs = ['format.c', 'image.c', 'mkimg.c', 'scheme.c', 'uuid.c', 'qcow.c', 'raw.c', 'vhd.c', 'vhdx.c', 'vmdk.c', 'apm.c', 'bsd.c', 'ebr.c', 'gpt.c', 'mbr.c', 'endian.h', 'format.h', 'image.h', 'mkimg.h', 'scheme.h'], deps = ["//sys/sys:disk_format_headers", "//lib/libutil:util", "//lib/libz:z"], dynamic_deps = ["//lib/libutil:util_shared", "//lib/libz:z_shared"], local_defines = ["MKIMG_VERSION=20161016", "SPARSE_WRITE"], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "mkimg", srcs = ['format.c', 'image.c', 'mkimg.c', 'scheme.c', 'uuid.c', 'qcow.c', 'raw.c', 'vhd.c', 'vhdx.c', 'vmdk.c', 'apm.c', 'bsd.c', 'ebr.c', 'gpt.c', 'mbr.c', 'endian.h', 'format.h', 'image.h', 'mkimg.h', 'scheme.h'], deps = ["//sys/sys:disk_format_headers", "//lib/libutil:util", "//lib/libz:z"], dynamic_deps = ["//lib/libutil:util_shared", "//lib/libz:z_shared"], local_defines = ["MKIMG_VERSION=20161016", "SPARSE_WRITE"], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "mkimg", manual = "mkimg.1", package = "utilities")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

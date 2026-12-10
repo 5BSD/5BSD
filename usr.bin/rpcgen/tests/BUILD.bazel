@@ -12,4 +12,7 @@ cc_library(name = "headers", hdrs = [":header"], strip_include_prefix = ".")
 cc_library(name = "generated", srcs = [":xdr", ":client"], deps = [":headers"], linkstatic = True)
 cc_test(name = "roundtrip", srcs = ["//tools/build/bazel:tests/crypt_rpc_roundtrip.c"],
     deps = [":generated"], linkstatic = True, size = "small",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}))

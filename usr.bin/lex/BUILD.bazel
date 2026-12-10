@@ -17,7 +17,10 @@ cc_library(name = "local_headers", hdrs = ["config.h", ":parser_header"], strip_
 cc_binary(name = "lex", srcs = ['//contrib/flex/src:buf.c', '//contrib/flex/src:ccl.c', '//contrib/flex/src:dfa.c', '//contrib/flex/src:ecs.c', '//contrib/flex/src:filter.c', '//contrib/flex/src:gen.c', '//contrib/flex/src:main.c', '//contrib/flex/src:misc.c', '//contrib/flex/src:nfa.c', '//contrib/flex/src:options.c', '//contrib/flex/src:regex.c', '//contrib/flex/src:scanflags.c', '//contrib/flex/src:scanopt.c', '//contrib/flex/src:sym.c', '//contrib/flex/src:tables.c', '//contrib/flex/src:tables_shared.c', '//contrib/flex/src:tblcmp.c', '//contrib/flex/src:yylex.c'] + [":parser_source", ":scanner", ":skeleton"],
     deps = [":local_headers", "//contrib/flex/src:headers"], local_defines = ["HAVE_CONFIG_H"],
     copts = ["-fPIE", "-Wno-misleading-indentation"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "lex", manual = "lex.1", package = "toolchain", aliases = ["lex++", "flex", "flex++"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest")

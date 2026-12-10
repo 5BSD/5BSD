@@ -13,7 +13,10 @@ cc_binary(name = "ar", srcs = ["ar.c", "read.c", "util.c", "write.c", ":lexer", 
     deps = [":headers", "//lib/libarchive:archive", "//lib/libelf:elf"],
     dynamic_deps = ["//lib/libarchive:archive_shared", "//lib/libelf:elf_shared"],
     copts = ["-fPIE", "-Wno-missing-variable-declarations"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 
 load(":installation.bzl", "ar_installation")
 ar_installation(name = "install_manifest")
@@ -51,4 +54,7 @@ cc_test(name = "functional_test", srcs = ["functional_test.c"],
     args = ["$(rootpath :ar)"] + ["$(rootpath " + lib + ")" for lib in _TEST_BASE_LIBRARIES] + select({
         "//tools/build/bazel/config:openssl_enabled": ["$(rootpath //secure/lib/libcrypto:crypto_shared)"], "//conditions:default": [],
     }),
-    size = "small", target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+    size = "small", target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}))
