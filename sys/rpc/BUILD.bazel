@@ -277,3 +277,23 @@ filegroup(name = "arm64_generic_rpc_object_files", srcs = [
     ":arm64_generic_filesystems_rpc_rpctls_impl_object_files",
     ":arm64_generic_filesystems_rpc_auth_tls_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC generated RPC TLS XDR and client objects.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_rpc_builtins_rpctlscd_xdr", srcs = ["//sys/rpc:rpctlscd_xdr.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/net:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/netinet:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/netinet6:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/rpc:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/rpc:generated_rpc_headers"],
+    warning_flags = KERNEL_COMMON_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_rpc_builtins_rpctlscd_clnt", srcs = ["//sys/rpc:rpctlscd_clnt.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/net:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/netinet:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/netinet6:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/rpc:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/rpc:generated_rpc_headers"],
+    warning_flags = KERNEL_COMMON_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_rpc_builtins_rpctlssd_xdr", srcs = ["//sys/rpc:rpctlssd_xdr.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/net:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/netinet:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/netinet6:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/rpc:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/rpc:generated_rpc_headers"],
+    warning_flags = KERNEL_COMMON_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_rpc_builtins_rpctlssd_clnt", srcs = ["//sys/rpc:rpctlssd_clnt.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/net:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/netinet:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/netinet6:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/rpc:rpc_builtins_kernel_rpctlscd_xdr_headers", "//sys/rpc:generated_rpc_headers"],
+    warning_flags = KERNEL_COMMON_WARNING_FLAGS)
+filegroup(name = "arm64_generic_rpc_tls_generated_object_files", srcs = [
+    ":arm64_generic_rpc_builtins_rpctlscd_xdr_object_files",
+    ":arm64_generic_rpc_builtins_rpctlscd_clnt_object_files",
+    ":arm64_generic_rpc_builtins_rpctlssd_xdr_object_files",
+    ":arm64_generic_rpc_builtins_rpctlssd_clnt_object_files",
+], visibility = ["//visibility:public"])
