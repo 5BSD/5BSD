@@ -30,7 +30,7 @@ def cross_generic_module_objects(arch, srcs, textual_hdrs = [], deps = [], name 
     cc_library(name = name + "_objects", srcs = srcs, textual_hdrs = textual_hdrs,
         additional_compiler_inputs = textual_hdrs + additional_compiler_inputs,
         deps = header_overrides + [header for header in headers if header not in header_overrides] + deps,
-        copts = preinclude_flags + ["-fno-strict-aliasing", "-fno-common", "-include", "opt_global.h", "-fPIC",
+        copts = preinclude_flags + ["-ffreestanding", "-fno-strict-aliasing", "-fno-common", "-include", "opt_global.h", "-fPIC",
             "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fwrapv", "-fstack-protector-strong", "-std=gnu17",
             "-fmacro-prefix-map=sys/=/usr/src/sys/", "-fdebug-prefix-map=sys/=/usr/src/sys/"] +
             [flag for flag in policy.copts if general_regs_only or flag != "-mgeneral-regs-only"] +
