@@ -1,3 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "scmi_headers", hdrs = ["virtio_scmi.h"], visibility = ["//sys/dev/firmware/arm:__pkg__"])
+
+# ARM64 GENERIC VirtIO SCMI device.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin", srcs = ["virtio_scmi.c"],
+    deps = [":scmi_headers", "//sys/dev/virtio:virtio_headers", "//sys/dev/virtio:virtio_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
