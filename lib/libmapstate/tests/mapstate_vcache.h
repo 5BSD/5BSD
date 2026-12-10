@@ -148,8 +148,9 @@ vc_md(off_t bytes, char *md, size_t len)
 	char line[64];
 	FILE *f;
 
+	/* The "b" suffix is bytes (mdconfig(8)). */
 	snprintf(line, sizeof(line), "mdconfig -a -t swap -s %jdb",
-	    (intmax_t)(bytes / DEV_BSIZE));
+	    (intmax_t)bytes);
 	f = popen(line, "r");
 	ATF_REQUIRE(f != NULL && fgets(line, sizeof(line), f) != NULL);
 	ATF_REQUIRE(pclose(f) == 0);
