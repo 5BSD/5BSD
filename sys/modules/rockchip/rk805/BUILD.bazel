@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "rk805",
+    objects = ["//sys/dev/iicbus:arm64_rk805_module_object_files"],
+    object_order = ["rk8xx.o", "rk805.o", "rk8xx_clocks.o", "rk8xx_rtc.o", "rk8xx_regulators.o"])
