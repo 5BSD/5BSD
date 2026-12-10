@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 Casper production traversal
+
+The Casper production and tests-disabled installation aggregates now admit
+ARM64. All eight service providers and the library select the target-aware
+DTrace rewriter. Normal build-bsd bazel-test passes both aggregates on ARM64
+and AMD64 with 20 unique captured files each
+(bazel-revival-{arm64,amd64}-casper-20261210-r1). The ARM64 cap_dns shared
+library is AArch64 and contains a .SUNW_dof section. No tests, service runtime,
+full Make parity, world, packages or publication qualification is implied.
+The tests-enabled subtrees retain their existing guards. Existing frontend and
+publication policy need no changes for these source selections.
+
 ### ARM64 device and audit library group
 
 The 9P, BSM audit, CBOR, blocklist, FIDO and USB production archive targets
@@ -33,9 +45,9 @@ bazel-revival-amd64-devlibs-20261210-r1). The ARM64 BSM archive contains the
 au_to_procident. No tests, device or authentication runtime, complete Make
 parity, world, package or publication qualification is implied. The initial
 ARM64 r1 records the missing audit headers and native Casper rewriter failures;
-r2 passed before the manual entries were added. Remaining Casper providers
-and broader architecture coverage require separate qualification. The existing
-frontend and publication policy require no change for these selections.
+r2 passed before the manual entries were added. Broader architecture and runtime coverage require separate qualification.
+The existing frontend and publication policy require no change for these
+selections.
 
 ### ARM64 PAM production aggregate
 
