@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC architectural random-device object
+
+Normal build-bsd bazel-test builds the ARMv8 random-device object selected by
+GENERIC (bazel-revival-arm64-armrng-20261210-r1). The retained
+armrng-filename-comparison.json matches the manifest row. Together with the
+previous five random framework objects this covers the six dev/random object
+filenames selected by current GENERIC. Filename coverage does not establish
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing or publication. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
 ### ARM64 GENERIC selected random, GEOM label and evdev objects
 
 Normal build-bsd bazel-test builds 20 selected ARM64 random framework, GEOM

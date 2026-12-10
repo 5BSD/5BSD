@@ -131,3 +131,7 @@ filegroup(name = "arm64_generic_selected_object_files", srcs = [
     ":arm64_generic_codecs_crypto_fortuna_object_files",
     ":arm64_generic_codecs_crypto_hash_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC architectural random-number generator.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_armv8rng", srcs = ["armv8rng.c"],
+    deps = [":provider_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
