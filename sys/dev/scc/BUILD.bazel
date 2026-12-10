@@ -36,3 +36,13 @@ amd64_generic_module_objects(name = "scc_scc_if_module", srcs = [":scc_if_module
 amd64_generic_module_objects(name = "scc_scc_dev_z8530_module", srcs = ["scc_dev_z8530.c"],
     deps = ["//sys/dev/scc:system_io_module_context_0", "//sys/dev/ic:system_io_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/scc:scc_if_headers", "//sys/kern:serdev_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = [], preinclude_headers = [], textual_hdrs = [])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "scc_scc_core_module", srcs = ["scc_core.c"],
+    deps = ["//sys/dev/scc:system_io_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/scc:scc_if_headers", "//sys/kern:serdev_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "scc_scc_if_module", srcs = [":scc_if_module_source"],
+    deps = ["//sys/dev/scc:system_io_module_context_1", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/scc:scc_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :scc_if_module_source)=scc_if.c", "-fdebug-prefix-map=$(execpath :scc_if_module_source)=scc_if.c"])
+cross_generic_module_objects(arch = "arm64", name = "scc_scc_dev_z8530_module", srcs = ["scc_dev_z8530.c"],
+    deps = ["//sys/dev/scc:system_io_module_context_0", "//sys/dev/ic:system_io_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/scc:scc_if_headers", "//sys/kern:serdev_if_headers"])

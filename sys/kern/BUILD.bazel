@@ -1650,3 +1650,7 @@ bsd_kernel_version(name = "arm64_generic_version_source", identity = "//sys/arm6
 
 cross_generic_module_objects(arch = "arm64", name = "imgact_binmisc_imgact_binmisc_module", srcs = ["imgact_binmisc.c"],
     deps = ["//sys/vm:mii_family_headers"])
+
+cross_generic_module_objects(arch = "arm64", name = "scc_serdev_if_module", srcs = [":serdev_if_module_source"],
+    deps = ["//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:serdev_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :serdev_if_module_source)=serdev_if.c", "-fdebug-prefix-map=$(execpath :serdev_if_module_source)=serdev_if.c"])
