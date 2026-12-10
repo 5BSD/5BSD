@@ -35,3 +35,14 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     srcs = ['mx25l.c'],
     deps = ["//sys/contrib/libfdt:mii_family_headers", "//sys/dev/fdt:mii_family_headers", "//sys/dev/flash:spi_module_context_0", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/dev/spibus:spi_module_context_1", "//sys/dev/spibus:spibus_if_headers", "//sys/geom:storage_core_kernel_cam_iosched_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/net:core_kernel_kern_jail_headers", "//sys/net:ethernet_headers", "//sys/netinet6:tracing_core_headers", "//sys/netinet:tracing_core_headers", "//sys/vm:core_kernel_tty_headers", "//sys/vm:usb_net_usie_headers", "//sys/" + arch + "/conf:generic_opt_platform_header"],
 ) for arch in ['arm64', 'riscv']]
+
+# ARM64 FlexSPI flash controller loadable module.
+bsd_source_headers(name = "arm64_flexspi_headers", hdrs = glob(["flexspi/*.h"]))
+cross_generic_module_objects(arch = "arm64", name = "flexspi_module", srcs = ["flexspi/flex_spi.c"],
+    deps = [":arm64_flexspi_headers", "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/contrib/libfdt:mii_family_headers", "//sys/dev/fdt:mii_family_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/geom:storage_core_kernel_cam_iosched_headers", "//sys/net:core_kernel_kern_jail_headers", "//sys/net:ethernet_headers",
+        "//sys/netinet:tracing_core_headers", "//sys/netinet6:tracing_core_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/vm:kernel_headers", "//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:generic_opt_platform_header"])
