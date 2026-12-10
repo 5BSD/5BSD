@@ -37,6 +37,8 @@
 #ifndef _SYS_PROC_H_
 #define	_SYS_PROC_H_
 
+#include <bsm/audit.h>			/* For audit_token_t. */
+
 #ifndef _KERNEL
 #include <stdbool.h>
 #endif
