@@ -1646,3 +1646,7 @@ bsd_kernel_version(name = "arm64_generic_version_source", identity = "//sys/arm6
     ("vnode_if", ":vnode_source", []),
     ("vers", ":arm64_generic_version_source", []),
 ]]
+
+
+cross_generic_module_objects(arch = "arm64", name = "imgact_binmisc_imgact_binmisc_module", srcs = ["imgact_binmisc.c"],
+    deps = ["//sys/vm:mii_family_headers"])
