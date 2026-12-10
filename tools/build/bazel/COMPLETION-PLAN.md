@@ -434,6 +434,15 @@ source/flag/order parity, kernel linking, hardware runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC Tegra USB attachments
+
+Normal build-bsd bazel-test builds three Tegra USB host and PHY objects selected
+by GENERIC (bazel-revival-arm64-tegrausb-20261210-r2). The retained filename
+comparison matches all three manifest rows. This does not establish full
+source/flag/order parity, kernel linking, USB runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
 ### ARM64 GENERIC Tegra UART object
 
 Normal build-bsd bazel-test builds the Tegra UART attachment selected by GENERIC
