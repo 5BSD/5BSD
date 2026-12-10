@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Mellanox firmware objects
+
+Normal build-bsd bazel-test builds the three Mellanox firmware objects selected
+by GENERIC (bazel-revival-arm64-mlxfw-20261210-r3), preserving the existing
+MLXFW_C warning and define policy. The retained filename comparison matches the
+three manifest rows. This does not establish full source/flag/order parity,
+kernel linking, runtime, mandatory-option checks or publication. The maintained
+frontend and backend need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC Ethernet switch objects
 
 Normal build-bsd bazel-test builds the Ethernet switch framework, generated
