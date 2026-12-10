@@ -577,6 +577,15 @@ not establish full source/flag/order parity, kernel linking, hardware runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC backlight and framebuffer objects
+
+Normal build-bsd bazel-test builds the backlight and framebuffer devices and
+their generated interfaces (bazel-revival-arm64-backfb-20261210-r1). The
+retained filename comparison matches all four GENERIC manifest rows. This does
+not establish full source/flag/order parity, kernel linking, display runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC ISA and network generated interfaces
 
 Normal build-bsd bazel-test builds the ISA and network generated interface

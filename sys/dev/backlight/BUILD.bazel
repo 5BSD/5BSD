@@ -78,3 +78,13 @@ cc_library(name = "hardware_module_backlight_if_headers", hdrs = [":hardware_mod
 
 filegroup(name = "backlight_if_module_header", srcs = [":backlight_if"], output_group = "header")
 cc_library(name = "backlight_if_headers", hdrs = [":backlight_if_module_header"], strip_include_prefix = "backlight_if.generated", visibility = ["//sys/dev/atopcase:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
+
+# ARM64 GENERIC backlight framework and interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_backlight", srcs = ["backlight.c"],
+    deps = ["//sys/dev/backlight:peripheral_devices_kernel_backlight_headers", "//sys/dev/backlight:peripheral_devices_kernel_backlight_if_headers", "//sys/kern:peripheral_devices_kernel_bus_if_headers", "//sys/kern:peripheral_devices_kernel_device_if_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_backlight_if", srcs = [":builtin_backlight_if_source"],
+    deps = ["//sys/dev/backlight:kobj_builtins_physical_backlight_if_headers", "//sys/dev/backlight:kobj_builtins_kernel_backlight_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+filegroup(name = "arm64_generic_backlight_object_files", srcs = [":arm64_generic_peripheral_devices_backlight_object_files", ":arm64_generic_kobj_builtins_backlight_if_object_files"], visibility = ["//visibility:public"])
