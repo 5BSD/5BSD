@@ -107,3 +107,21 @@ filegroup(name = "builtin_virtio_if_source", srcs = [":virtio_if"], output_group
 amd64_generic_kernel_objects(name = "generic_kobj_builtins_virtio_if", srcs = [":builtin_virtio_if_source"],
     deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/dev/virtio:kobj_builtins_kernel_virtio_if_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# ARM64 GENERIC VirtIO core and generated interface built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_virtio', srcs = ['virtio.c'],
+    deps = ['//sys/dev/virtio:virtualization_kernel_virtio_headers', '//sys/dev/virtio/iommu:virtualization_kernel_virtio_iommu_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_bus_if_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_virtqueue', srcs = ['virtqueue.c'],
+    deps = ['//sys/dev/virtio:virtualization_kernel_virtqueue_headers', '//sys/vm:virtualization_kernel_virtqueue_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_bus_if_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_virtio_bus_if', srcs = [':builtin_virtio_bus_if_source'],
+    deps = ['//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/virtio:kobj_builtins_kernel_virtio_bus_if_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_virtio_if', srcs = [':builtin_virtio_if_source'],
+    deps = ['//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/virtio:kobj_builtins_kernel_virtio_if_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_virtio_object_files", srcs = [
+    ":arm64_generic_virtualization_virtio_object_files",
+    ":arm64_generic_virtualization_virtqueue_object_files",
+    ":arm64_generic_kobj_builtins_virtio_bus_if_object_files",
+    ":arm64_generic_kobj_builtins_virtio_if_object_files",
+], visibility = ["//visibility:public"])

@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC VirtIO core built-in objects
+
+Normal build-bsd bazel-test builds the four ARM64 VirtIO core built-in objects,
+including two generated interfaces, with current GENERIC configuration
+(bazel-revival-arm64-virtio-20261210-r1). The retained
+virtio-filename-comparison.json matches all four names to the corresponding core
+manifest object rows. VirtIO transports and devices remain outside this batch.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
 ### ARM64 GENERIC selected common PCI built-in objects
 
 Normal build-bsd bazel-test builds 14 selected ARM64 common PCI built-in
