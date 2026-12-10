@@ -24,3 +24,9 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     srcs = ['md.c'],
     deps = ["//sys/geom:storage_core_kernel_geom_dev_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/net:core_kernel_kern_jail_headers", "//sys/netinet6:tracing_core_headers", "//sys/netinet:tracing_core_headers", "//sys/vm:peripheral_devices_kernel_md_headers", "//sys/" + arch + "/conf:generic_opt_geom_header", "//sys/" + arch + "/conf:generic_opt_md_header", "//sys/" + arch + "/conf:generic_opt_rootdevname_header"],
 ) for arch in ['arm64', 'riscv']]
+
+# ARM64 GENERIC peripheral built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_md", srcs = ["md.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/arm64/conf:generic_opt_md_header", "//sys/geom:peripheral_devices_kernel_md_headers", "//sys/net:peripheral_devices_kernel_md_headers", "//sys/netinet:peripheral_devices_kernel_md_headers", "//sys/netinet6:peripheral_devices_kernel_if_iwn_headers", "//sys/vm:peripheral_devices_kernel_md_headers", "//sys/kern:peripheral_devices_kernel_bus_if_headers", "//sys/kern:peripheral_devices_kernel_device_if_headers", ], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])

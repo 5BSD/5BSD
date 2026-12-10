@@ -49,3 +49,9 @@ bsd_source_headers(name = "cross_network_builtin_headers", hdrs = [
         "led.h",
     ],
     includes = [], visibility = ["//sys/net:__pkg__", "//sys/netinet:__pkg__"])
+
+# ARM64 GENERIC peripheral built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_led", srcs = ["led.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/dev/led:peripheral_devices_kernel_led_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
