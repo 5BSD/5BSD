@@ -121,10 +121,12 @@ class TestInventory(unittest.TestCase):
 
 class TargetInventory(unittest.TestCase):
     def test_query_keeps_configuration_and_quotes_selectors(self):
-        command = ['bazel', '--output_user_root=/state', 'test', '--platforms=//:target',
+        command = ['bazel', '--output_user_root=/state', 'test', '--repo_env=JAVA_HOME=/jdk', '--platforms=//:target',
                    '--//cfg:enabled=false', '--profile=/profile', '--build_event_json_file=/events', '//:product']
         query = target_inventory_command(command, ['//:product'], ['//:alias+name'])
-        self.assertEqual(query[:5], ['bazel', '--output_user_root=/state', 'cquery', '--platforms=//:target', '--//cfg:enabled=false'])
+        self.assertEqual(query[:6], ['bazel', '--output_user_root=/state', 'cquery',
+                                     '--repo_env=JAVA_HOME=/jdk', '--platforms=//:target', '--//cfg:enabled=false'])
+        self.assertIn('--repo_env=JAVA_HOME=/jdk', query)
         self.assertEqual(query[-1], 'config(set("//:alias+name"), target)')
         self.assertNotIn('--profile=/profile', query)
         self.assertNotIn('--build_event_json_file=/events', query)

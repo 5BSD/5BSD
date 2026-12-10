@@ -450,8 +450,13 @@ def _qualify(config, args, state):
     action_cache, cache_flags = prepare_action_cache(cache_policy, state)
     commands=[]
     try:
-        argv=[str(args.bazel),'--ignore_all_rc_files','--max_idle_secs='+str(BAZEL_IDLE_SECONDS),'--server_javabase='+str(selected['java-home']),'--output_user_root='+str(user_root),
+        argv=[str(args.bazel),'--ignore_all_rc_files','--max_idle_secs='+str(BAZEL_IDLE_SECONDS),
+              '--server_javabase='+str(selected['java-home']),
+              '--output_user_root='+str(user_root),
               'test' if config['tests'] else 'build','--override_module=bsd_sdk='+str(repository),
+              # Repository rules use JAVA_HOME to register the Java toolchain;
+              # the server JDK flag alone does not bind that discovery.
+              '--repo_env=JAVA_HOME='+str(selected['java-home']),
               '--lockfile_mode=error','--repository_disable_download','--repository_cache='+str(staged_cache),
               *platforms, *cache_flags,
               # Complete independent actions to expose all reachable failures in
