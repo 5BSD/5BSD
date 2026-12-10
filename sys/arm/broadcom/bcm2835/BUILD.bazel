@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "arm64_platform_headers", hdrs = glob(["*.h"]))
+
+# ARM64 GENERIC BCM2835 platform services.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_core",
+    srcs = ["bcm2835_clkman.c", "bcm2835_cpufreq.c", "bcm2835_dma.c", "bcm2835_firmware.c",
+        "bcm2835_intr.c", "bcm2835_rng.c", "bcm2835_vcbus.c", "bcm2835_vcio.c", "bcm2835_wdog.c", "bcm2836.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/random:codecs_crypto_kernel_randomdev_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:cpufreq_if_headers", "//sys/kern:pic_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
