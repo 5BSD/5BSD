@@ -75,3 +75,8 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
 
 # FDT-enabled AMD64 uses the same declared source/recipe policy.
 amd64_generic_module_objects(name = 'iic_gpiomux_iic_gpiomux_module', srcs = ['iic_gpiomux.c'], deps = ['//sys/dev/gpio:gpio_if_headers', '//sys/dev/gpio:hardware_module_amdgpio_headers', '//sys/dev/iicbus/mux:i2c_module_context_0', '//sys/dev/iicbus/mux:iicmux_if_headers', '//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/amd64/conf:generic_opt_platform_header'])
+
+# ARM64 GENERIC I2C multiplexer interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_iicmux_if", srcs = [":iicmux_if_module_source"],
+    deps = [":iicmux_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])

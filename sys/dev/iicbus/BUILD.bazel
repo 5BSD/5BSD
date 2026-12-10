@@ -480,3 +480,9 @@ filegroup(name = "arm64_generic_selected_object_files", srcs = [
     ":arm64_generic_kobj_builtins_iicbb_if_object_files",
     ":arm64_generic_kobj_builtins_iicbus_if_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC Open Firmware I2C interface.
+filegroup(name = "builtin_ofw_iicbus_if_source", srcs = [":ofw_iicbus_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_ofw_iicbus_if", srcs = [":builtin_ofw_iicbus_if_source"],
+    deps = [":ofw_iicbus_if_cross_io_bus_headers", "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/vm:kernel_headers", "//sys/contrib/ck:kernel_headers"])
