@@ -19,6 +19,21 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC machine-dependent C objects
+
+The ARM64 machine-dependent producer builds 40 selected ordinary C inputs
+with source-owned header closures, generated ACPI/OFW interfaces and actual
+GENERIC option headers. Normal build-bsd bazel-test passes this group together
+with the existing 214-object ARM64 core group and the config manifest
+(bazel-revival-arm64-machine-builtins-20261210-r8); the earlier r7 comparison
+found all 40 names in the current manifest, and the inspected machdep.o is
+AArch64 with CTF. Twenty-seven other arm64/arm64 config object names were not
+covered by that group, including interrupt-controller, assembly and special
+compile-policy inputs; startup, arbitrary option variants, complete source and
+flag parity, kernel link, boot and publication remain open. Earlier failed
+runs retain undeclared-header diagnostics. The existing frontend and kernel
+publication checks need no change for this source-owned producer.
+
 ### ARM64 GENERIC verified-exec built-ins
 
 ARM64 GENERIC now has built-in producers for verified-exec, its SHA-256

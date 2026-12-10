@@ -350,7 +350,7 @@ amd64_generic_kernel_objects(name = "generic_file_locks", srcs = ["kern_lockf.c"
 amd64_generic_kernel_objects(name = "generic_memory_descriptors", srcs = ["subr_memdesc.c", "subr_sglist.c"],
     deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
 
-cc_library(name = "busdma_bounce_implementation", textual_hdrs = ["subr_busdma_bounce.c"], visibility = ["//sys/x86/x86:__pkg__"])
+cc_library(name = "busdma_bounce_implementation", textual_hdrs = ["subr_busdma_bounce.c"], visibility = ["//sys/x86/x86:__pkg__", "//sys/arm64/arm64:__pkg__"])
 
 amd64_generic_kernel_objects(name = "generic_device_resources", srcs = ["subr_devstat.c", "subr_rman.c"],
     deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/netinet:address_headers",
@@ -772,7 +772,7 @@ cc_library(name = "generic_assym_header", hdrs = [":generic_assym"],
 
 # Low-level amd64 built-in prerequisites.
 bsd_source_headers(name = "lowlevel_kernel_trap_headers", hdrs = ["subr_syscall.c"],
-    visibility = ["//sys/amd64/amd64:__pkg__"])
+    visibility = ["//sys/amd64/amd64:__pkg__", "//sys/arm64/arm64:__pkg__"])
 
 filegroup(name = "linuxkpi_bus_if_header_file", srcs = [":bus_if"], output_group = "header")
 cc_library(name = "linuxkpi_bus_if_headers", hdrs = [":linuxkpi_bus_if_header_file"],

@@ -1,3 +1,30 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 exports_files(["genassym.c"], visibility = ["//sys/cddl/dev/dtrace:__pkg__"])
+
+# GENERIC's ordinary machine-dependent C inputs. Assembly and the ptrauth and
+# unwind exceptions need their own producer policies.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cc_library(name = "local_headers", hdrs = glob(["*.h"]))
+cross_generic_kernel_objects(arch = "arm64", name = "generic_machine",
+    srcs = [
+        "autoconf.c", "bus_machdep.c", "busdma_bounce.c", "busdma_machdep.c", "clock.c",
+        "copyinout_ifunc.c", "cpu_errata.c", "cpu_feat.c", "db_disasm.c", "db_interface.c",
+        "db_trace.c", "debug_monitor.c", "disassem.c", "dump_machdep.c", "efirt_machdep.c",
+        "elf_machdep.c", "exec_machdep.c", "gdb_machdep.c", "identcpu.c", "kexec_support.c",
+        "machdep.c", "machdep_boot.c", "mem.c", "minidump_machdep.c", "mp_machdep.c",
+        "ofw_machdep.c", "mte.c", "pmap.c", "ptrace_machdep.c", "rsi.c", "sdt_machdep.c",
+        "spec_workaround.c", "stack_machdep.c", "support_ifunc.c", "sys_machdep.c", "trap.c",
+        "uio_machdep.c", "undefined.c", "vfp.c", "vm_machdep.c",
+    ],
+    deps = [":local_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/vm:kernel_headers",
+        "//sys/security/mac:framework_headers", "//sys/security/audit:kernel_headers",
+        "//sys/kern:linker_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/ddb:arm64_machine_headers", "//sys/gdb:arm64_machine_headers", "//sys/dev/psci:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_headers", "//sys/net:ethernet_headers",
+        "//sys/dev/smbios:lowlevel_kernel_machdep_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:busdma_bounce_implementation", "//sys/kern:lowlevel_kernel_trap_headers"])

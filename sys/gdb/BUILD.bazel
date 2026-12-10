@@ -31,3 +31,6 @@ amd64_generic_kernel_objects(name = "generic_platform_support_gdb_packet", srcs 
 amd64_generic_kernel_objects(name = "generic_platform_support_netgdb", srcs = ["netgdb.c"],
     deps = ["//sys/contrib/ck:platform_support_kernel_netgdb_headers", "//sys/ddb:platform_support_kernel_netgdb_headers", "//sys/gdb:platform_support_kernel_netgdb_headers", "//sys/net:platform_support_kernel_netgdb_headers", "//sys/netinet:platform_support_kernel_netgdb_headers", "//sys/netinet6:platform_support_kernel_netgdb_headers", "//sys/vm:platform_support_kernel_netgdb_headers", "//sys/amd64/conf:platform_support_kernel_opt_ddb_header"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# Physical headers for ARM64 GENERIC machine-dependent built-ins.
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/arm64:__pkg__"])

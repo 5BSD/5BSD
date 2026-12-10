@@ -390,3 +390,6 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
         "ddb.h",
     ],
     includes = [], visibility = ["//sys/kern:__pkg__"])
+
+# Physical headers for ARM64 GENERIC machine-dependent built-ins.
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/arm64:__pkg__"])
