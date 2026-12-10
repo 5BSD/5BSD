@@ -38,7 +38,7 @@ bsd_device_ids_header = rule(implementation = _impl, attrs = {
     "runner": attr.label(executable = True, cfg = "exec", default = "//tools/build/bazel:cwd_exec"),
     "libraries": attr.label_list(allow_files = True, cfg = "exec", default = [
         "//lib/msun:m_shared",
-        "@bsd_sdk//toolchain:sysroot/lib/libc.so.7",
-        "@bsd_sdk//toolchain:sysroot/lib/libsys.so.7",
+        "@bsd_sdk//toolchain:execution-runtime/lib/libc.so.7",
+        "@bsd_sdk//toolchain:execution-runtime/lib/libsys.so.7",
     ]),
 })

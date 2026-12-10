@@ -19,6 +19,20 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC MII built-ins and device-ID host runtime
+
+The shared device-ID AWK action now uses execution-host SDK libraries; its first
+ARM64 attempt failed when the host awk loaded ARM64 libc. Corrected normal
+build-bsd bazel-test builds 39 ARM64 MII built-in objects including the generated
+interface and two config-selected PHYs absent from the existing ARM64 module list
+(bazel-revival-arm64-mii-20261210-r2). The retained mii-filename-comparison.json
+matches all 39 names to current GENERIC manifest rows. The MII device-ID header
+also builds on AMD64 (bazel-revival-amd64-miidevs-20261210-r1) and is byte-identical
+to the ARM64-configured output. Filename coverage and generator execution do not
+establish source/flag/order parity, complete kernel link, runtime, mandatory-option
+verification, signing or publication. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this batch.
+
 ### Consolidated ARM64 expanded kernel object build
 
 Normal build-bsd bazel-test builds the ARM64 machine/platform and selected
