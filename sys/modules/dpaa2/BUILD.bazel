@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "dpaa2",
+    objects = ["//sys/dev/dpaa2:arm64_dpaa2_core_module_object_files"] + select({
+        "//tools/build/bazel/config:kernel_fdt_enabled": ["//sys/dev/dpaa2:arm64_dpaa2_fdt_module_object_files"],
+        "//conditions:default": [],
+    }) + select({
+        "//tools/build/bazel/config:kernel_dev_acpi_enabled": ["//sys/dev/dpaa2:arm64_dpaa2_acpi_module_object_files"],
+        "//conditions:default": [],
+    }), object_order = ["dpaa2_mc.o", "dpaa2_rc.o", "dpaa2_io.o", "dpaa2_bp.o", "dpaa2_ni.o",
+        "dpaa2_mcp.o", "dpaa2_swp.o", "dpaa2_mac.o", "dpaa2_con.o", "dpaa2_buf.o",
+        "dpaa2_channel.o", "dpaa2_types.o", "dpaa2_frame.o", "dpaa2_cmd_if.o", "dpaa2_swp_if.o",
+        "dpaa2_mc_if.o", "memac_mdio_common.o", "memac_mdio_if.o", "dpaa2_console.o"] + select({
+        "//tools/build/bazel/config:kernel_fdt_enabled": ["dpaa2_mc_fdt.o", "memac_mdio_fdt.o"],
+        "//conditions:default": [],
+    }) + select({
+        "//tools/build/bazel/config:kernel_dev_acpi_enabled": ["dpaa2_mc_acpi.o", "memac_mdio_acpi.o"],
+        "//conditions:default": [],
+    }))

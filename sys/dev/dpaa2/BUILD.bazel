@@ -30,3 +30,44 @@ cross_generic_kernel_objects(
         "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "dpaa2_core_module",
+    srcs = ["dpaa2_mc.c", "dpaa2_rc.c", "dpaa2_io.c", "dpaa2_bp.c", "dpaa2_ni.c", "dpaa2_mcp.c", "dpaa2_swp.c", "dpaa2_mac.c", "dpaa2_con.c", "dpaa2_buf.c", "dpaa2_channel.c", "dpaa2_types.c", "dpaa2_frame.c", ":dpaa2_cmd_if_source_file", ":dpaa2_swp_if_source_file", ":dpaa2_mc_if_source_file", "memac_mdio_common.c", ":memac_mdio_if_source_file", "dpaa2_console.c"], deps = [
+        ":arm64_dpaa2_headers", ":dpaa2_cmd_if_headers", ":dpaa2_mc_if_headers", ":dpaa2_swp_if_headers", ":memac_mdio_if_headers",
+        "//sys/dev/mdio:mii_family_headers", "//sys/dev/mii:mii_family_headers", "//sys/dev/mii:miibus_if_headers",
+        "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/pci:pcib_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/dev/acpica:arm64_machine_bus_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/net:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+cross_generic_module_objects(arch = "arm64", name = "dpaa2_fdt_module",
+    srcs = ["dpaa2_mc_fdt.c", "memac_mdio_fdt.c"], deps = [
+        ":arm64_dpaa2_headers", ":dpaa2_cmd_if_headers", ":dpaa2_mc_if_headers", ":dpaa2_swp_if_headers", ":memac_mdio_if_headers",
+        "//sys/dev/mdio:mii_family_headers", "//sys/dev/mii:mii_family_headers", "//sys/dev/mii:miibus_if_headers",
+        "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/pci:pcib_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/dev/acpica:arm64_machine_bus_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/net:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+cross_generic_module_objects(arch = "arm64", name = "dpaa2_acpi_module",
+    srcs = ["dpaa2_mc_acpi.c", "memac_mdio_acpi.c"], deps = [
+        ":arm64_dpaa2_headers", ":dpaa2_cmd_if_headers", ":dpaa2_mc_if_headers", ":dpaa2_swp_if_headers", ":memac_mdio_if_headers",
+        "//sys/dev/mdio:mii_family_headers", "//sys/dev/mii:mii_family_headers", "//sys/dev/mii:miibus_if_headers",
+        "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/pci:pcib_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/dev/acpica:arm64_machine_bus_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/net:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
