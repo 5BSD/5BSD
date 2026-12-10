@@ -2,3 +2,16 @@
 
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
+
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# Source headers for ARM64 GENERIC Rockchip built-ins.
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/rockchip:__pkg__"])
+filegroup(name = "rockchip_phydev_if_file", srcs = [":phydev_if"], output_group = "header")
+cc_library(name = "rockchip_phydev_if_headers", hdrs = [":rockchip_phydev_if_file"], strip_include_prefix = "phydev_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__"])
+filegroup(name = "rockchip_phynode_if_file", srcs = [":phynode_if"], output_group = "header")
+cc_library(name = "rockchip_phynode_if_headers", hdrs = [":rockchip_phynode_if_file"], strip_include_prefix = "phynode_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__"])
+filegroup(name = "rockchip_phynode_usb_if_file", srcs = [":phynode_usb_if"], output_group = "header")
+cc_library(name = "rockchip_phynode_usb_if_headers", hdrs = [":rockchip_phynode_usb_if_file"], strip_include_prefix = "phynode_usb_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__"])

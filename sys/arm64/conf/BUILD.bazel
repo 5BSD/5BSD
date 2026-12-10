@@ -42,6 +42,13 @@ bsd_tree_file(name = "opt_platform", tree = ":generic_config", member = "opt_pla
 cc_library(name = "generic_opt_platform_header", hdrs = [":opt_platform"],
     strip_include_prefix = "generic_options", visibility = (['//sys/dev/ahci:__pkg__', '//sys/dev/alc:__pkg__', '//sys/dev/ale:__pkg__', '//sys/dev/aq:__pkg__', '//sys/dev/backlight:__pkg__', '//sys/dev/bce:__pkg__', '//sys/dev/bge:__pkg__', '//sys/dev/et:__pkg__', '//sys/dev/etherswitch:__pkg__', '//sys/dev/jme:__pkg__', '//sys/dev/mii:__pkg__', '//sys/dev/msk:__pkg__', '//sys/dev/nfe:__pkg__', '//sys/dev/re:__pkg__', '//sys/dev/rge:__pkg__', '//sys/dev/sge:__pkg__', '//sys/dev/usb/net:__pkg__', '//sys/dev/usb:__pkg__', '//sys/dev/vte:__pkg__']) + ['//sys/dev/flash:__pkg__', '//sys/dev/gpio:__pkg__', '//sys/dev/iicbus/mux:__pkg__', '//sys/dev/iicbus:__pkg__', '//sys/dev/ow:__pkg__', '//sys/dev/pwm:__pkg__', '//sys/dev/spibus:__pkg__'])
 
+# Rockchip sound sources consume the selected target's generated option.
+bsd_tree_file(name = "rockchip_opt_snd", tree = ":generic_config", member = "opt_snd.h",
+    output = "rockchip_options/opt_snd.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "rockchip_opt_snd_header", hdrs = [":rockchip_opt_snd"],
+    strip_include_prefix = "rockchip_options", visibility = ["//sys/arm64/rockchip:__pkg__"])
+
 # Verified-exec options are taken from the selected target configuration.
 bsd_tree_file(name = "opt_veriexec", tree = ":generic_config", member = "opt_veriexec.h",
     output = "generic_options/opt_veriexec.h", python = "@bsd_sdk//toolchain:extra_python",
@@ -466,7 +473,7 @@ _CORE_BUILTIN_OPTION_HEADERS = [
     runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for name in _CORE_BUILTIN_OPTION_HEADERS]
 cc_library(name = "core_builtin_options_headers", hdrs = [":core_builtin_" + name for name in _CORE_BUILTIN_OPTION_HEADERS],
-    strip_include_prefix = "core_builtin_options", visibility = ["//sys/kern:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/coresight:__pkg__", "//sys/arm64/acpica:__pkg__"])
+    strip_include_prefix = "core_builtin_options", visibility = ["//sys/kern:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/coresight:__pkg__", "//sys/arm64/acpica:__pkg__"])
 
 exports_files(["GENERIC.hints"], visibility = ["//etc:__pkg__"])
 

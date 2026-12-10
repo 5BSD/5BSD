@@ -2,3 +2,28 @@
 
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]))
+[filegroup(name = name + "_header_file", srcs = [":" + name], output_group = "header") for name in ["rk_otp_if", "rk_tsadc_if"]]
+[filegroup(name = name + "_source_file", srcs = [":" + name], output_group = "source") for name in ["rk_otp_if", "rk_tsadc_if"]]
+[cc_library(name = name + "_headers", hdrs = [":" + name + "_header_file"], strip_include_prefix = name + ".generated") for name in ["rk_otp_if", "rk_tsadc_if"]]
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["rk3399_emmcphy.c", "rk3568_combphy.c", "rk3568_pcie.c", "rk3568_pciephy.c", "rk_i2s.c",
+        "rk_otp.c", ":rk_otp_if_source_file", "rk_grf.c", "rk_grf_gpio.c", "rk_pinctrl.c", "rk_gpio.c",
+        "rk_iodomain.c", "rk_usb2phy.c", "rk_typec_phy.c", ":rk_tsadc_if_source_file", "rk_tsadc.c", "rk_pcie.c", "rk_pcie_phy.c"],
+    deps = [":rockchip_headers", ":rk_otp_if_headers", ":rk_tsadc_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:pic_if_headers", "//sys/dev/pci:pcib_if_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/libfdt:arm64_machine_headers", "//sys/net:ethernet_headers",
+        "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/regulator:rockchip_regnode_if_headers", "//sys/dev/pci:pci_if_headers",
+        "//sys/dev/pci:rockchip_pci_dw_if_headers", "//sys/dev/sound/pcm:rockchip_channel_if_headers",
+        "//sys/contrib/device-tree/include/dt-bindings/phy:rockchip_headers"] +
+        ["//" + d + ":rockchip_headers" for d in ["sys/dev/clk", "sys/dev/fdt", "sys/dev/gpio", "sys/dev/hwreset",
+            "sys/dev/ofw", "sys/dev/pci", "sys/dev/phy", "sys/dev/regulator", "sys/dev/sound/fdt", "sys/dev/sound/pcm", "sys/dev/syscon"]] +
+        ["//" + d + ":rockchip_" + iface + "_headers" for d, iface in [
+            ("sys/dev/clk", "clkdev_if"), ("sys/dev/fdt", "fdt_pinctrl_if"), ("sys/dev/gpio", "gpio_if"),
+            ("sys/dev/phy", "phydev_if"), ("sys/dev/phy", "phynode_if"), ("sys/dev/phy", "phynode_usb_if"),
+            ("sys/dev/sound/fdt", "audio_dai_if"), ("sys/dev/sound/pcm", "mixer_if"), ("sys/dev/syscon", "syscon_if")]])

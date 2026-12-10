@@ -17,7 +17,7 @@ cc_library(name = "route_nhop_headers", hdrs = ["route/nhop.h"], includes = ["..
 cc_library(name = "ppp_defs_headers", hdrs = ["ppp_defs.h"], includes = [".."],
     visibility = ["//sys/netgraph:__pkg__"])
 cc_library(name = "ethernet_headers", hdrs = ["ethernet.h"], includes = [".."],
-    deps = [":network_headers"], visibility = (["//sys/netgraph:__pkg__", "//tests/sys/netgraph:__pkg__"]) + ['//sys/dev/flash:__pkg__', '//sys/arm64/arm64:__pkg__'])
+    deps = [":network_headers"], visibility = (["//sys/netgraph:__pkg__", "//tests/sys/netgraph:__pkg__"]) + ['//sys/dev/flash:__pkg__', '//sys/arm64/arm64:__pkg__', '//sys/arm64/rockchip:__pkg__'])
 cc_library(name = "vlan_headers", hdrs = ["if_vlan_var.h"], includes = [".."],
     deps = [":interface_headers"], visibility = ["//sys/netgraph:__pkg__"])
 

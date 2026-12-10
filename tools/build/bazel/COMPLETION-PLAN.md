@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Rockchip objects
+
+The current GENERIC Rockchip selection now has a source-owned ARM64 built-in
+producer with its two generated interfaces, declared device-tree and device
+headers, and generated bus, clock, GPIO, PHY, regulator, audio and syscon
+interfaces. Normal build-bsd bazel-test passes the group and config manifest
+(bazel-revival-arm64-rockchip-20261210-r4); its 18 output names match the 18
+arm64/rockchip config rows. Earlier runs retain missing-header diagnostics.
+Other configuration variants, source/flag parity, hardware operation, kernel
+link, boot and publication remain unqualified. Existing frontend and
+publication checks need no change for these declared inputs.
+
 ### ARM64 GENERIC machine ACPI objects
 
 A source-owned ARM64 producer builds the five machine-dependent ACPI objects
