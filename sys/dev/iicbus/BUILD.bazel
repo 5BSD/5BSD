@@ -442,3 +442,41 @@ filegroup(name = "tegra_ofw_iicbus_if_file", srcs = [":ofw_iicbus_if"], output_g
 cc_library(name = "tegra_ofw_iicbus_if_headers", hdrs = [":tegra_ofw_iicbus_if_file"], strip_include_prefix = "ofw_iicbus_if.generated", visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])
 
 bsd_source_headers(name = "tegra_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])
+
+# ARM64 GENERIC selected peripheral built-ins and interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_acpi_iicbus', srcs = ['acpi_iicbus.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iic', srcs = ['iic.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/vm:peripheral_devices_kernel_iic_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iic_recover_bus', srcs = ['iic_recover_bus.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_iic_recover_bus_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iicbb', srcs = ['iicbb.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/smbus:peripheral_devices_kernel_ichsmb_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbb_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/dev/ofw:arm64_machine_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/vm:kernel_headers', '//sys/dev/fdt:mii_family_headers', '//sys/contrib/libfdt:mii_family_headers', '//sys/net:usb_net_uether_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iicbus', srcs = ['iicbus.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iiconf', srcs = ['iiconf.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_iicbb_if', srcs = [':builtin_iicbb_if_source'],
+    deps = ['//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/iicbus:kobj_builtins_kernel_iicbb_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_iicbus_if', srcs = [':builtin_iicbus_if_source'],
+    deps = ['//sys/dev/iicbus:kobj_builtins_physical_iicbus_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/iicbus:kobj_builtins_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_peripheral_devices_acpi_iicbus_object_files",
+    ":arm64_generic_peripheral_devices_iic_object_files",
+    ":arm64_generic_peripheral_devices_iic_recover_bus_object_files",
+    ":arm64_generic_peripheral_devices_iicbb_object_files",
+    ":arm64_generic_peripheral_devices_iicbus_object_files",
+    ":arm64_generic_peripheral_devices_iiconf_object_files",
+    ":arm64_generic_kobj_builtins_iicbb_if_object_files",
+    ":arm64_generic_kobj_builtins_iicbus_if_object_files",
+], visibility = ["//visibility:public"])

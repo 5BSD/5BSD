@@ -19,6 +19,19 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC selected I2C, MMC, SDHCI and TPM objects
+
+Normal build-bsd bazel-test builds 22 selected ARM64 peripheral objects and
+interfaces with current GENERIC configuration
+(bazel-revival-arm64-peripheral-20261210-r4). Earlier attempts exposed ARM64
+FDT dependencies in the I2C path. The retained peripheral-filename-comparison.json
+matches every selected output name to its manifest row. Additional platform
+controllers and interfaces remain outside this batch. Filename coverage does not
+establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
 ### ARM64 GENERIC XGBE Ethernet objects
 
 Normal build-bsd bazel-test builds nine ARM64 XGBE objects selected by current

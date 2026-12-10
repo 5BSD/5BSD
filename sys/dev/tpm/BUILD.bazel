@@ -82,3 +82,29 @@ amd64_generic_module_objects(name = "tpm_tpm_acpi_module", srcs = ["tpm_acpi.c"]
 amd64_generic_module_objects(name = "tpm_tpm20_module", srcs = ["tpm20.c"],
     deps = ["//sys/dev/random:codecs_crypto_kernel_random_infra_headers", "//sys/dev/tpm:peripheral_devices_kernel_tpm20_headers", "//sys/contrib/dev/acpica/include:acpica_core_kernel_acpi_button_headers", "//sys/dev/acpica:lowlevel_kernel_mp_machdep_headers", "//sys/dev/acpica:acpi_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:net_kernel_opt_acpi_header", "//sys/amd64/conf:peripheral_devices_kernel_opt_tpm_header", "//sys/dev/tpm:tpm_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = ["DEV_ACPI"], header_overrides = [], preinclude_headers = [], textual_hdrs = [])
+
+# ARM64 GENERIC selected peripheral built-ins and interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_tpm20', srcs = ['tpm20.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/random:peripheral_devices_kernel_tpm20_headers', '//sys/dev/tpm:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/tpm:peripheral_devices_kernel_tpm_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_tpm_bus', srcs = ['tpm_bus.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/tpm:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/tpm:peripheral_devices_kernel_tpm_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_tpm_tis_acpi', srcs = ['tpm_tis_acpi.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/tpm:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/tpm:peripheral_devices_kernel_tpm_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_tpm_tis_core', srcs = ['tpm_tis_core.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/tpm:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/tpm:peripheral_devices_kernel_tpm_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_tpm_if', srcs = [':builtin_tpm_if_source'],
+    deps = ['//sys/contrib/dev/acpica/include:kobj_builtins_physical_tpm_if_headers', '//sys/dev/acpica:kobj_builtins_physical_tpm_if_headers', '//sys/dev/tpm:kobj_builtins_physical_tpm_if_headers', '//sys/dev/acpica:kobj_builtins_kernel_acpi_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/tpm:kobj_builtins_kernel_tpm_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_peripheral_devices_tpm20_object_files",
+    ":arm64_generic_peripheral_devices_tpm_bus_object_files",
+    ":arm64_generic_peripheral_devices_tpm_tis_acpi_object_files",
+    ":arm64_generic_peripheral_devices_tpm_tis_core_object_files",
+    ":arm64_generic_kobj_builtins_tpm_if_object_files",
+], visibility = ["//visibility:public"])

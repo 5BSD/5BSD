@@ -89,3 +89,25 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     srcs = ['sdhci_pci.c'],
     deps = ["//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/mmc:peripheral_devices_kernel_sdhci_pci_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers", "//sys/dev/sdhci:sdhci_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/" + arch + "/conf:generic_opt_mmccam_header"],
 ) for arch in ['arm64', 'riscv']]
+
+# ARM64 GENERIC selected peripheral built-ins and interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_sdhci', srcs = ['sdhci.c'],
+    deps = ['//sys/cam:peripheral_devices_kernel_sdhci_headers', '//sys/dev/mmc:peripheral_devices_kernel_sdhci_headers', '//sys/dev/nvme:peripheral_devices_kernel_sdhci_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers', '//sys/net:peripheral_devices_kernel_md_headers', '//sys/netinet:peripheral_devices_kernel_md_headers', '//sys/netinet6:peripheral_devices_kernel_if_iwn_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_sdhci_acpi', srcs = ['sdhci_acpi.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_efirt_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/mmc:peripheral_devices_kernel_sdhci_acpi_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_sdhci_pci', srcs = ['sdhci_pci.c'],
+    deps = ['//sys/dev/mmc:peripheral_devices_kernel_sdhci_pci_headers', '//sys/dev/pci:peripheral_devices_kernel_ichsmb_pci_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/pci:peripheral_devices_kernel_pci_if_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_sdhci_if', srcs = [':builtin_sdhci_if_source'],
+    deps = ['//sys/dev/mmc:kobj_builtins_physical_sdhci_if_headers', '//sys/dev/sdhci:kobj_builtins_physical_sdhci_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/sdhci:kobj_builtins_kernel_sdhci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_peripheral_devices_sdhci_object_files",
+    ":arm64_generic_peripheral_devices_sdhci_acpi_object_files",
+    ":arm64_generic_peripheral_devices_sdhci_pci_object_files",
+    ":arm64_generic_kobj_builtins_sdhci_if_object_files",
+], visibility = ["//visibility:public"])

@@ -147,3 +147,29 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_dev_mmc_install", directory = "dev/mmc",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC selected peripheral built-ins and interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_mmc_subr', srcs = ['mmc_subr.c'],
+    deps = ['//sys/dev/mmc:peripheral_devices_kernel_mmc_subr_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_mmc', srcs = ['mmc.c'],
+    deps = ['//sys/dev/mmc:peripheral_devices_kernel_mmc_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_mmcsd', srcs = ['mmcsd.c'],
+    deps = ['//sys/dev/mmc:peripheral_devices_kernel_mmcsd_headers', '//sys/geom:peripheral_devices_kernel_mmcsd_headers', '//sys/net:peripheral_devices_kernel_md_headers', '//sys/netinet:peripheral_devices_kernel_md_headers', '//sys/netinet6:peripheral_devices_kernel_if_iwn_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_mmcbr_if', srcs = [':builtin_mmcbr_if_source'],
+    deps = ['//sys/dev/mmc:kobj_builtins_physical_mmcbr_if_headers', '//sys/dev/mmc:kobj_builtins_kernel_mmcbr_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_mmcbus_if', srcs = [':builtin_mmcbus_if_source'],
+    deps = ['//sys/dev/mmc:kobj_builtins_physical_mmcbr_if_headers', '//sys/dev/mmc:kobj_builtins_kernel_mmcbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_peripheral_devices_mmc_subr_object_files",
+    ":arm64_generic_peripheral_devices_mmc_object_files",
+    ":arm64_generic_peripheral_devices_mmcsd_object_files",
+    ":arm64_generic_kobj_builtins_mmcbr_if_object_files",
+    ":arm64_generic_kobj_builtins_mmcbus_if_object_files",
+], visibility = ["//visibility:public"])
