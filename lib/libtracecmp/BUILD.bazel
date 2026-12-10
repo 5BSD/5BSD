@@ -24,18 +24,30 @@ cc_library(name = "generated_bindings", srcs = [":binding_sources"],
 
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load("//tools/build/bazel:bsd_dtrace.bzl", "bsd_dtrace_header", "bsd_dtrace_cc_objects")
+load("//tools/build/bazel:bsd_dtrace_bootstrap.bzl", "target_dtrace_bootstrap")
 _TRACE = "//tools/build/bazel/config:dtrace_enabled"
 _SECTION_TRACE = "//tools/build/bazel/config:experimental_dtrace_section_archives_enabled"
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+_DTRACE_BOOTSTRAP = target_dtrace_bootstrap()
+_HOST_CPP = select({"@platforms//cpu:aarch64": "@bsd_sdk//toolchain/host:bin/cpp", "//conditions:default": "@bsd_sdk//toolchain:bin/cpp"})
+_HOST_LD = select({"@platforms//cpu:aarch64": "@bsd_sdk//toolchain/host:bin/ld.lld", "//conditions:default": "@bsd_sdk//toolchain:bin/ld.lld"})
+_HOST_OBJCOPY = select({"@platforms//cpu:aarch64": "@bsd_sdk//toolchain/host:bin/llvm-objcopy", "//conditions:default": "@bsd_sdk//toolchain:bin/llvm-objcopy"})
+_HOST_DTRACE_INPUTS = select({
+    "@platforms//cpu:aarch64": ["@bsd_sdk//toolchain/host:extra_dtrace_runtime", "@bsd_sdk//toolchain/host:compile_inputs", "@bsd_sdk//toolchain/host:link_inputs", "@bsd_sdk//toolchain/host:objcopy_inputs"],
+    "//conditions:default": ["@bsd_sdk//toolchain:extra_dtrace_runtime", "@bsd_sdk//toolchain:compile_inputs", "@bsd_sdk//toolchain:link_inputs", "@bsd_sdk//toolchain:objcopy_inputs"],
+})
 cc_library(name = "headers", hdrs = ["tracecmp.h", "tracecmp_protocol.h", "tracecmp_server.h"], deps = ["//cddl/lib/libdtrace:public_headers"], strip_include_prefix = ".", visibility = ["//visibility:public"])
 bsd_dtrace_header(name = "provider", source = "tracecmp_provider.d", output = "tracecmp_provider.h",
     flags = ["-C", "-x", "nolibs"], static_anchor = False, object_path_mode = "relative",
-    dtrace = "//cddl/usr.sbin/dtrace:bootstrap", cpp = "@bsd_sdk//toolchain:bin/cpp",
-    linker = "@bsd_sdk//toolchain:bin/ld.lld", objcopy = "@bsd_sdk//toolchain:bin/llvm-objcopy",
+    dtrace = _DTRACE_BOOTSTRAP.tool, cpp = _HOST_CPP,
+    linker = _HOST_LD, objcopy = _HOST_OBJCOPY,
     drti = "//cddl/lib/drti:drti",
-    runtime_libraries = ["//cddl/usr.sbin/dtrace:bootstrap_runtime"],
-    tool_inputs = [ "@bsd_sdk//toolchain:compile_inputs",
-        "@bsd_sdk//toolchain:link_inputs", "@bsd_sdk//toolchain:objcopy_inputs"])
+    runtime_libraries = _DTRACE_BOOTSTRAP.runtime,
+    tool_inputs = _HOST_DTRACE_INPUTS)
 cc_library(name = "provider_headers", hdrs = [":provider"], strip_include_prefix = ".")
 cc_library(name = "objects", srcs = ["tracecmp.c", "tracecmp_legacy.c", "tracecmp_probes.h"], copts = ["-fPIC"], deps = [":headers", ":generated_headers", "//lib/libservice:headers", "//lib/libfidl:headers"] + select({_TRACE: [":provider_headers"], "//conditions:default": []}), local_defines = select({_TRACE: ["WITH_DTRACE"], "//conditions:default": []}), linkstatic = True, target_compatible_with = _PLATFORM)
 bsd_dtrace_cc_objects(name = "traced_objects", library = ":objects", provider = ":provider",
