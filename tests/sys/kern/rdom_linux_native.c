@@ -90,11 +90,17 @@ main(int argc, char *argv[])
 	int gate[2], ready[2], st;
 	long pid;
 	pid_t helper;
+	int i;
 
 	if (argc != 3)
 		errx(2, "usage: rdom_linux_native helper mode");
 	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
 	CHECK(ctl >= 0);
+	/* out of the way of the helper's fds 3 and 4 */
+	i = fcntl(ctl, F_DUPFD_CLOEXEC, 10);
+	CHECK(i >= 10);
+	(void)close(ctl);
+	ctl = i;
 	memset(&r, 0, sizeof(r));
 	r.version = RDOM_VERSION;
 	r.size = sizeof(r);

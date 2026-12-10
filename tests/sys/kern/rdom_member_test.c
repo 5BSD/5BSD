@@ -2222,7 +2222,7 @@ sh(const char *fmt, ...)
 	return (WEXITSTATUS(r));
 }
 
-#define	IS_DOMAIN_CMD "test \"$(ps -o rdom= -p $$ | tr -d ' ')\" = %ju"
+#define	IS_DOMAIN_CMD "test $(ps -o rdom= -p $$ | tr -d \" \") = %ju"
 
 MEMBER_TC(x18_rdomexec);
 ATF_TC_BODY(x18_rdomexec, tc)
@@ -2248,8 +2248,8 @@ ATF_TC_BODY(x18_rdomexec, tc)
 	ATF_REQUIRE(w >= 0);
 	ATF_REQUIRE(w < 100);
 	ATF_CHECK_EQ(0, sh(RDOMEXEC " -f %d /bin/sh -c '" IS_DOMAIN_CMD
-	    " && ! procstat -f $$ | grep -q rdom: ' %d>&-", w,
-	    (uintmax_t)b.id, w));
+	    " && ! procstat -f $$ | grep -q rdom: '", w,
+	    (uintmax_t)b.id));
 	/* the command's own status; not found 127; not executable 126 */
 	ATF_CHECK_EQ(7, sh(RDOMEXEC " -k x18a /bin/sh -c 'exit 7'"));
 	ATF_CHECK_EQ(127, sh(RDOMEXEC " -k x18a /nonexistent/command"));
@@ -2303,7 +2303,7 @@ ATF_TC_BODY(x18_rdomexec_jailed, tc)
 		    RDOMEXEC);
 		if (system(cmd) == 0)
 			_exit(203);
-		snprintf(cmd, sizeof(cmd), "%s -f 9 /bin/true", RDOMEXEC);
+		snprintf(cmd, sizeof(cmd), "%s -f 9 /bin/true 1>&2", RDOMEXEC);
 		if (system(cmd) != 0)
 			_exit(204);
 		_exit(0);
@@ -2424,6 +2424,7 @@ ATF_TC_BODY(x17_audit_record, tc)
 	pid_t pid;
 	ssize_t n;
 	bool found, fail_found;
+	struct timespec t0, t1;
 
 	ctl_open();
 	rfd = root_fd();
@@ -2451,10 +2452,15 @@ ATF_TC_BODY(x17_audit_record, tc)
 	/* the records are queued: read until both are seen, no more than the
 	 * pipe's queue length */
 	/* the records arrive from the audit worker: wait, bounded, per record */
+	clock_gettime(CLOCK_MONOTONIC, &t0);
 	for (;;) {
 		struct pollfd pfd = { .fd = ap, .events = POLLIN };
 
 		if (found && fail_found)
+			break;
+		/* every other process's records arrive too: a deadline */
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		if (t1.tv_sec - t0.tv_sec > 20)
 			break;
 		if (poll(&pfd, 1, 5000) <= 0)
 			break;
