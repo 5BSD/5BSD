@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC EFI device objects
+
+Normal build-bsd bazel-test builds the three EFI device objects selected by
+GENERIC (bazel-revival-arm64-efidev-20261210-r2). The retained filename
+comparison matches all three manifest rows. This does not establish full
+source/flag/order parity, kernel linking, firmware/runtime behavior,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC reference cryptography objects
 
 Normal build-bsd bazel-test builds the four BLAKE2 reference and Camellia
