@@ -664,3 +664,10 @@ filegroup(name = "arm64_generic_linuxkpi_object_files", srcs = [
     ":arm64_generic_linuxkpi_linux_seq_file_object_files",
     ":arm64_generic_linuxkpi_linux_simple_attr_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC LinuxKPI clock and generated I2C interface.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_linux_clk", srcs = ["linux_clk.c"],
+    deps = ['//sys/compat/linuxkpi/common/include/linux:linuxkpi_kernel_linux_of_headers', '//sys/contrib/ck:linuxkpi_kernel_linux_80211_fullmac_headers', '//sys/net:linuxkpi_kernel_linux_80211_fullmac_headers', '//sys/net80211:linuxkpi_kernel_linux_80211_macops_headers', '//sys/netinet:linuxkpi_kernel_linux_80211_fullmac_headers', '//sys/netinet6:linuxkpi_kernel_linux_80211_fullmac_headers', '//sys/vm:linuxkpi_kernel_linux_80211_fullmac_headers', '//sys/compat/linuxkpi/common/include:linuxkpi_kernel_linux_of_headers', '//sys/kern:linuxkpi_bus_if_headers', '//sys/kern:linuxkpi_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/dev/ofw:arm64_usb_fdt_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/vm:kernel_headers', '//sys/compat/linuxkpi/common/include/linux:arm64_linux_clk_headers', '//sys/dev/clk:rockchip_headers', '//sys/dev/clk:rockchip_clknode_if_headers'], copts = ['-include', 'sys/compat/linuxkpi/common/include/linux/kconfig.h', '-Isys/compat/linuxkpi/common/include'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_lkpi_iic_if", srcs = [":builtin_lkpi_iic_if_source"],
+    deps = [":kobj_builtins_kernel_lkpi_iic_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+filegroup(name = "arm64_generic_linuxkpi_extra_object_files", srcs = [":arm64_generic_linux_clk_object_files", ":arm64_generic_lkpi_iic_if_object_files"], visibility = ["//visibility:public"])

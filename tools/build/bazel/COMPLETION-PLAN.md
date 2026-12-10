@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC LinuxKPI clock and I2C interface objects
+
+Normal build-bsd bazel-test builds the ARM64 LinuxKPI clock object and generated
+I2C interface selected by GENERIC (bazel-revival-arm64-linuxkpiextra-20261210-r1).
+The retained linuxkpi-extra-filename-comparison.json matches both output names
+to their manifest rows. Together with the previous 41 objects this covers the
+43 LinuxKPI object filenames selected by current GENERIC. Filename coverage does
+not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
 ### ARM64 GENERIC selected LinuxKPI core objects
 
 Normal build-bsd bazel-test builds 41 selected ARM64 LinuxKPI core objects with
