@@ -209,9 +209,9 @@ cc_library(name = "userland_test_headers", hdrs = ["sound.h", "pcm.h", "g711.h"]
     strip_include_prefix = "/sys", visibility = ["//tests/sys/sound:__pkg__"])
 
 # Source headers for ARM64 GENERIC Rockchip built-ins.
-bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/sound/fdt:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
 filegroup(name = "rockchip_mixer_if_file", srcs = [":mixer_if"], output_group = "header")
-cc_library(name = "rockchip_mixer_if_headers", hdrs = [":rockchip_mixer_if_file"], strip_include_prefix = "mixer_if.generated", visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
+cc_library(name = "rockchip_mixer_if_headers", hdrs = [":rockchip_mixer_if_file"], strip_include_prefix = "mixer_if.generated", visibility = ["//sys/dev/sound/fdt:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
 
 filegroup(name = "rockchip_channel_if_file", srcs = [":channel_if"], output_group = "header")
-cc_library(name = "rockchip_channel_if_headers", hdrs = [":rockchip_channel_if_file"], strip_include_prefix = "channel_if.generated", visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
+cc_library(name = "rockchip_channel_if_headers", hdrs = [":rockchip_channel_if_file"], strip_include_prefix = "channel_if.generated", visibility = ["//sys/dev/sound/fdt:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])

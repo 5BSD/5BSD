@@ -11,3 +11,21 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
 filegroup(name = "rockchip_audio_dai_if_file", srcs = [":audio_dai_if"], output_group = "header")
 cc_library(name = "rockchip_audio_dai_if_headers", hdrs = [":rockchip_audio_dai_if_file"], strip_include_prefix = "audio_dai_if.generated", visibility = ["//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
+
+# ARM64 GENERIC FDT audio framework and generated DAI interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+filegroup(name = "arm64_audio_dai_if_source", srcs = [":audio_dai_if"], output_group = "source")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_audio_fdt",
+    srcs = ["audio_soc.c", "dummy_codec.c", "simple_amplifier.c", ":arm64_audio_dai_if_source"],
+    deps = [
+        ":rockchip_headers", ":rockchip_audio_dai_if_headers", "//sys/dev/sound/pcm:rockchip_headers",
+        "//sys/dev/sound/pcm:rockchip_mixer_if_headers", "//sys/dev/sound/pcm:rockchip_channel_if_headers",
+        "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/arm64/conf:rockchip_opt_snd_header",
+    ],
+)
