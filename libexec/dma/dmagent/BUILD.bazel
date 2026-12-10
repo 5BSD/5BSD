@@ -22,7 +22,7 @@ cc_binary(
     local_defines = ["HAVE_REALLOCF", "HAVE_STRLCPY", "HAVE_GETPROGNAME", "CONF_PATH=\\\"/etc/dma\\\"", "LIBEXEC_PATH=\\\"/usr/libexec\\\"", "DMA_VERSION=\\\"v0.13+\\\"", "DMA_ROOT_USER=\\\"mailnull\\\"", "DMA_GROUP=\\\"mail\\\"", "OPENSSL_API_COMPAT=0x10100000L"],
     copts = ["-fPIE"],
     linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"],
 )
 
