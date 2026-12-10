@@ -16,6 +16,11 @@ composition boundaries.
   and includes both private shared libraries and all package archives.
 - `file` identifies the produced protobuf shared libraries as ELF 64-bit
   FreeBSD AArch64 binaries.
+- `bazel-revival-arm64-absl-20261210-r1/receipt.json` and
+  `bazel-revival-amd64-absl-20261210-r1/receipt.json`: the independently
+  requested Abseil static/shared libraries and its installation archive pass
+  on both architectures. `file` identifies `libprivateabsl.so.2501` as ELF
+  64-bit FreeBSD AArch64.
 - `bazel-revival-amd64-protobuf-20261210-r1/receipt.json`: same maintained
   target set passes as the amd64 regression.
 - The maintained `build-bsd bazel-test --bazel-inputs` frontend and backend
