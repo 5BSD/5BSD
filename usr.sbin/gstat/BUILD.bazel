@@ -3,7 +3,10 @@ load("@rules_cc//cc:defs.bzl", "cc_binary")
 cc_binary(name = 'gstat', srcs = ['gstat.c'],
     deps = ['//lib/libdevstat:devstat', '//lib/libgeom:geom', '//lib/libedit:edit', '//lib/ncurses/tinfo:tinfo', '//lib/ncurses/ncurses:ncurses'], dynamic_deps = ['//lib/libdevstat:devstat_shared', '//lib/libgeom:geom_shared', '//lib/libedit:edit_shared', '//lib/ncurses/tinfo:tinfo_shared', '//lib/ncurses/ncurses:ncurses_shared'],
     copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = 'gstat', manual = 'gstat.8', package = 'utilities', man_section = '8', bindir = '/usr/sbin')
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

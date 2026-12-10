@@ -16,7 +16,10 @@ bsd_rpcgen(name = "bootparam_prot_xdr.c", source = "//include/rpcsvc:bootparam_p
 cc_library(name = "generated_headers", hdrs = [":bootparam_prot.h"], includes = ["."])
 cc_binary(name = "bootparamd", srcs = ["bootparamd.c", "main.c", ":bootparam_prot_svc.c", ":bootparam_prot_xdr.c"], deps = [":generated_headers"] + nis_runtime_deps(),
     local_defines = ['TFTP_DIR="/tftpboot"'] + select({"//tools/build/bazel/config:nis_enabled": ["YP"], "//conditions:default": []}), copts = ["-fPIE", "-Wno-incompatible-pointer-types-discards-qualifiers"], linkopts = ["-pie"] + nis_runtime_linkopts(),
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 utility_installation(name = "install_manifest", program = "bootparamd", manual = "bootparamd.8",
     package = "utilities", bindir = "/usr/sbin", man_section = "8")
 load("//tools/build/bazel:bsd_script_installation.bzl", "script_installation")

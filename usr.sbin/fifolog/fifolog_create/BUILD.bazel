@@ -2,7 +2,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
-cc_binary(name = "fifolog_create", srcs = ["fifolog_create.c"], deps = ["//lib/libutil:util", "//usr.sbin/fifolog/lib:fifolog_pie"], dynamic_deps = ["//lib/libutil:util_shared", "//lib/libz:z_shared"], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "fifolog_create", srcs = ["fifolog_create.c"], deps = ["//lib/libutil:util", "//usr.sbin/fifolog/lib:fifolog_pie"], dynamic_deps = ["//lib/libutil:util_shared", "//lib/libz:z_shared"], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_compress", "bsd_install_file", "bsd_install_link")
 _MAN_TAGS = select({"//tools/build/bazel/config:split_manpages_enabled": ["package=utilities-man"], "//conditions:default": ["package=utilities"]})
 bsd_compress(name = "manual", src = "fifolog.1", output = "fifolog.1.gz", arguments = ["-cn"], compressor = "@bsd_sdk//toolchain:extra_gzip", redirect = "@bsd_sdk//toolchain:stdout_redirect", runtime = ["@bsd_sdk//toolchain:extra_gzip_runtime"])

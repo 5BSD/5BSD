@@ -8,7 +8,10 @@ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
     dynamic_deps = ["//lib/libbsddialog:bsddialog_shared"] if dialog else [],
     local_defines = ["HAVE_BSDDIALOG"] if dialog else [],
     copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
     visibility = ["//visibility:public"])
  for name, dialog in [("tzsetup", True), ("bootstrap_tzsetup", False)]]
 utility_installation(name = "install_manifest", program = "tzsetup", manual = "tzsetup.8", package = "utilities", bindir = "/usr/sbin", man_section = "8", aliases = [], extra_entries = [])

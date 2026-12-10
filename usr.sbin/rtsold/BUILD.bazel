@@ -6,7 +6,10 @@ cc_binary(name = "rtsold", srcs = ["cap_llflags.c", "cap_script.c", "cap_sendmsg
     local_defines = select({"//tools/build/bazel/config:casper_enabled": ["WITH_CASPER"], "//conditions:default": []}),
     copts = ["-fPIE"], linkopts = ["-pie"],
     # Normal system builds require CASPER in share/mk/src.opts.mk.
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + select({"//tools/build/bazel/config:casper_enabled": [], "//conditions:default": ["@platforms//:incompatible"]}),
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}) + select({"//tools/build/bazel/config:casper_enabled": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "rtsold", manual = "rtsold.8",

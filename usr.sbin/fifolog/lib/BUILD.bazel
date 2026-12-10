@@ -8,7 +8,10 @@ bsd_yacc(name = "date_parser", src = "getdate.y", output = "getdate.c", yacc = "
     hdrs = ["fifolog.h", "fifolog_write.h", "libfifolog.h", "libfifolog_int.h", "miniobj.h"],
     strip_include_prefix = ".", deps = ["//lib/libz:z"],
     copts = ["-fPIE"] if suffix else [], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
     visibility = ["//usr.sbin/fifolog:__subpackages__"])
  for suffix in ["", "_pie"]]
 bsd_component_archive(name = "static_archive", groups = [":fifolog"], visibility = ["//visibility:public"])

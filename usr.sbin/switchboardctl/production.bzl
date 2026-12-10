@@ -6,7 +6,10 @@ load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_directory", "bsd_install_file", "bsd_install_link", "bsd_install_manifest")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
 
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 _BUNDLE = "/Capabilities/System/SwitchBoardControl.cap"
 _UNIT = _BUNDLE + "/Units/switchboardctl.unit"
 _LIBS = ["//lib/libcapbundle:capbundle", "//lib/libcapsulert:capsulert", "//lib/libservice:service", "//lib/libucl:ucl", "//lib/libelf:elf", "//lib/libmd:md_link"]

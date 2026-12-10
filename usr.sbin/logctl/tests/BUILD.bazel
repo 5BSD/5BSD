@@ -4,8 +4,14 @@ load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 cc_library(name = "fake_inputs", textual_hdrs = ["//usr.sbin/logctl:logctl.c", "//usr.sbin/BSDLog:config.c"], deps = ["//usr.sbin/BSDLog:config_headers", "//lib/liblogcmp:headers", "//lib/libucl:ucl"])
-cc_binary(name = "logctl_test_bin", srcs = ["//usr.sbin/logctl:logctl.c", "//usr.sbin/BSDLog:config.c"], deps = ["//usr.sbin/BSDLog:config_headers", "//lib/liblogcmp:logcmp", "//lib/libucl:ucl"], linkopts = ["-static"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
-cc_binary(name = "logctl_success_bin", srcs = ["logctl_success_impl.c", "logcmp_config_success_impl.c", "fake_logcmp.c"], deps = [":fake_inputs", "//lib/libucl:ucl"], linkopts = ["-static"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+cc_binary(name = "logctl_test_bin", srcs = ["//usr.sbin/logctl:logctl.c", "//usr.sbin/BSDLog:config.c"], deps = ["//usr.sbin/BSDLog:config_headers", "//lib/liblogcmp:logcmp", "//lib/libucl:ucl"], linkopts = ["-static"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}))
+cc_binary(name = "logctl_success_bin", srcs = ["logctl_success_impl.c", "logcmp_config_success_impl.c", "fake_logcmp.c"], deps = [":fake_inputs", "//lib/libucl:ucl"], linkopts = ["-static"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}))
 utility_installation(name = "install_real", program = "logctl_test_bin", manual = None, package = "bsdlog-tests", bindir = "/usr/tests/usr.sbin/logctl")
 utility_installation(name = "install_fake", program = "logctl_success_bin", manual = None, package = "bsdlog-tests", bindir = "/usr/tests/usr.sbin/logctl")
 bsd_script_wrapper(name = "logctl_test", body = "logctl_test.sh", interpreter = "/usr/libexec/atf-sh", cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"], redirect = "@bsd_sdk//toolchain:stdout_redirect")

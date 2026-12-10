@@ -15,7 +15,10 @@ bsd_rpcgen(name = "bootparam_prot_xdr.c", source = "//include/rpcsvc:bootparam_p
 cc_library(name = "generated_headers", hdrs = [":bootparam_prot.h"], includes = ["."])
 cc_binary(name = "callbootd", srcs = ["callbootd.c", ":bootparam_prot_clnt.c", ":bootparam_prot_xdr.c"], deps = [":generated_headers"],
     copts = ["-fPIE", "-Wno-incompatible-pointer-types-discards-qualifiers"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 utility_installation(name = "install_manifest", program = "callbootd", manual = "",
     package = "utilities", bindir = "/usr/sbin", man_section = "8")
 bsd_install_archive(name = "install_archive", manifests = [":install_manifest"],

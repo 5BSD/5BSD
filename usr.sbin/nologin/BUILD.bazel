@@ -2,7 +2,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
-cc_binary(name = "nologin", srcs = ["nologin.c"], deps = [], dynamic_deps = [], linkopts = ["-static"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "nologin", srcs = ["nologin.c"], deps = [], dynamic_deps = [], linkopts = ["-static"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_link", "bsd_compress")
 # Preserve Make's static linkage: login environments may contain loader variables.
 bsd_install_link(name = "compat_link", destination = "/sbin/nologin", target = "../usr/sbin/nologin", kind = "symlink", owner = "root", group = "wheel", mode = "0755", install_tags = ["package=utilities"])

@@ -9,7 +9,10 @@ bsd_rpcgen(name = "generate_h", source = "//sys/rpc:rpcsec_tls/rpctlssd.x", outp
 cc_library(name = "generated_headers", hdrs = [":rpctlssd.h"], includes = ["."])
 exports_files(["rpc.tlscommon.c"], visibility = ["//usr.sbin/rpc.tlsclntd:__pkg__"])
 cc_library(name = "common_headers", hdrs = ["rpc.tlscommon.h"], strip_include_prefix = ".", visibility = ["//usr.sbin/rpc.tlsclntd:__pkg__"])
-cc_binary(name = "rpc.tlsservd", srcs = ["rpc.tlsservd.c", "rpc.tlscommon.c", ":rpctlssd_svc.c", ":rpctlssd_xdr.c"], deps = ["//secure/lib/libssl:ssl", "//secure/lib/libcrypto:crypto", "//lib/libutil:util", "//lib/libthr:thr", ":generated_headers", "//usr.sbin/rpc.tlsservd:common_headers"], dynamic_deps = ["//secure/lib/libssl:ssl_shared", "//secure/lib/libcrypto:crypto_shared", "//lib/libutil:util_shared", "//lib/libthr:thr_shared"], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "rpc.tlsservd", srcs = ["rpc.tlsservd.c", "rpc.tlscommon.c", ":rpctlssd_svc.c", ":rpctlssd_xdr.c"], deps = ["//secure/lib/libssl:ssl", "//secure/lib/libcrypto:crypto", "//lib/libutil:util", "//lib/libthr:thr", ":generated_headers", "//usr.sbin/rpc.tlsservd:common_headers"], dynamic_deps = ["//secure/lib/libssl:ssl_shared", "//secure/lib/libcrypto:crypto_shared", "//lib/libutil:util_shared", "//lib/libthr:thr_shared"], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 utility_installation(name = "install_manifest", program = "rpc.tlsservd", manual = "rpc.tlsservd.8", package = "utilities", bindir = "/usr/sbin", man_section = "8")
 bsd_install_archive(name = "install_archive",
     manifests = [":install_manifest"],

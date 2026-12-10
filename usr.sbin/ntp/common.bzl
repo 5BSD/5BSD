@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Shared source-owned NTP compilation policy from the maintained port."""
-PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 OPENSSL = "//tools/build/bazel/config:openssl_enabled"
 
 def common_defines():

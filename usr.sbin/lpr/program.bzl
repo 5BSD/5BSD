@@ -14,7 +14,10 @@ def printing_program(name, srcs, manual = "", man_section = "8", bindir = "/usr/
         dynamic_deps = ["//lib/libedit:edit_shared"] if edit else [],
         local_defines = select({"//tools/build/bazel/config:inet6_support_enabled": ["INET6"], "//conditions:default": []}) if inet6 else [],
         copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True,
-        target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+        target_compatible_with = ["@platforms//os:freebsd"] + select({
+            "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }), visibility = ["//visibility:public"])
     utility_installation(name = "install_manifest", program = name, manual = manual, man_section = man_section,
         package = "lp", bindir = bindir, binary_group = group, binary_mode = mode, extra_entries = extra_entries)
     debug_directories = {}

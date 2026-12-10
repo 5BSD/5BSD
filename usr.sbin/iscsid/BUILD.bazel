@@ -8,7 +8,10 @@ cc_binary(name = "iscsid", srcs = _SOURCES,
     dynamic_deps = ['//lib/libutil:util_shared', '//lib/libmd:md_shared'],
     local_defines = ["ICL_KERNEL_PROXY"],
     copts = ["-fPIE", "-DPIC"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "iscsid", manual = "iscsid.8", man_section = "8", package = "iscsi", bindir = "/usr/sbin")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

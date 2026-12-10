@@ -6,7 +6,10 @@ cc_library(name = "headers", hdrs = _HEADERS, strip_include_prefix = ".", deps =
 cc_binary(name = "virtiofsd", srcs = _SOURCES + ["//usr.sbin/bhyve:" + source for source in ["virtio_fs_backend.c", "virtio_fs_backend_io.c", "virtio_fs_outbox.c"]],
     deps = [":headers", "//lib/libthr:thr"], dynamic_deps = ["//lib/libthr:thr_shared"],
     copts = ["-fPIE", "-DPIC"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 cc_library(name = "test_inputs", hdrs = _HEADERS, textual_hdrs = _SOURCES, strip_include_prefix = ".", visibility = ["//tests/sys/kern/vsock_device_harness:__pkg__"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "virtiofsd", manual = "virtiofsd.8", man_section = "8", package = "bhyve", bindir = "/usr/sbin")

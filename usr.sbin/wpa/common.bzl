@@ -4,7 +4,10 @@ load("@bazel_skylib//lib:selects.bzl", "selects")
 OPENSSL = "//tools/build/bazel/config:openssl_enabled"
 EAPOL = "//tools/build/bazel/config:wpa_supplicant_eapol_enabled"
 INET6 = "//tools/build/bazel/config:inet6_enabled"
-PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 
 _BASE = [
     "-DCONFIG_DRIVER_BSD", "-DCONFIG_DRIVER_WIRED", "-DCONFIG_DRIVER_RADIUS_ACL",
