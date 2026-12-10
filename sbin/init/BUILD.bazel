@@ -4,7 +4,8 @@ _SOURCES = (
 ['init.c', 'pathnames.h']
 )
 load("//tools/build/bazel:bsd_asm_payload.bzl", "bsd_asm_payload")
-bsd_asm_payload(name = "seed_object", src = "reroot_seed.embed.s", payloads = ["//sbin/reroot_seed:embed_payload"])
+exports_files(["reroot_seed.embed.s"], visibility = ["//usr.sbin/capsule:__pkg__"])
+bsd_asm_payload(name = "seed_object", src = "reroot_seed.embed.s", payloads = ["//sbin/reroot_seed:embed_payload"], visibility = ["//usr.sbin/capsule:__pkg__"])
 cc_binary(name = "init", srcs = _SOURCES + [":seed_object"],
     deps = ["//lib/libutil:util", "//lib/libcrypt:crypt"], dynamic_deps = ["//lib/libutil:util_shared", "//lib/libcrypt:crypt_shared"],
     local_defines = ["DEBUGSHELL", "SECURE", "LOGIN_CAP", "COMPAT_SYSV_INIT"], copts = ["-fPIE"], linkopts = ["-pie"],
