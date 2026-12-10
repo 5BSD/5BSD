@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "fdt_slicer",
+    objects = ["//sys/dev/fdt:arm64_fdt_slicer_module_object_files"])

@@ -7,7 +7,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
 filegroup(name = "backlight_if_header_file", srcs = [":backlight_if"], output_group = "header")
 filegroup(name = "backlight_if_source", srcs = [":backlight_if"], output_group = "source")
-cc_library(name = "kernel_headers", hdrs = ["backlight.h"], strip_include_prefix = "/sys")
+cc_library(name = "kernel_headers", hdrs = ["backlight.h"], strip_include_prefix = "/sys", visibility = ["//sys/dev/pwm:__pkg__"])
 cc_library(name = "interface_headers", hdrs = [":backlight_if_header_file"],
     strip_include_prefix = "backlight_if.generated", visibility = ["//sys/dev/acpi_support:__pkg__"])
 
@@ -77,7 +77,7 @@ filegroup(name = "hardware_module_backlight_if_file", srcs = [":backlight_if"], 
 cc_library(name = "hardware_module_backlight_if_headers", hdrs = [":hardware_module_backlight_if_file"], strip_include_prefix = "backlight_if.generated", visibility = ["//sys/dev/aac:__pkg__", "//sys/dev/aacraid:__pkg__", "//sys/dev/amdgpio:__pkg__", "//sys/dev/apple_bce:__pkg__", "//sys/dev/arcmsr:__pkg__", "//sys/dev/asmc:__pkg__", "//sys/dev/gpio:__pkg__"])
 
 filegroup(name = "backlight_if_module_header", srcs = [":backlight_if"], output_group = "header")
-cc_library(name = "backlight_if_headers", hdrs = [":backlight_if_module_header"], strip_include_prefix = "backlight_if.generated", visibility = ["//sys/dev/atopcase:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
+cc_library(name = "backlight_if_headers", hdrs = [":backlight_if_module_header"], strip_include_prefix = "backlight_if.generated", visibility = ["//sys/dev/pwm:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
 
 # ARM64 GENERIC backlight framework and interface.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
