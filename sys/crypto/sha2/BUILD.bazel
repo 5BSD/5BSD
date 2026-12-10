@@ -168,3 +168,7 @@ bsd_source_headers(name = "bios_simp_headers", hdrs = ['sha256.h', 'sha512.h'], 
 bsd_source_headers(name = 'kboot_loader_headers', hdrs = ['sha256.h', 'sha512.h'], visibility = ["//stand/kboot/kboot:__pkg__"])
 
 bsd_source_headers(name = 'userboot_entry_headers', hdrs = ['sha256.h', 'sha512.h'], visibility = ['//stand/userboot/userboot:__pkg__'])
+
+# ARM64 GENERIC SHA2 built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin", srcs = ["sha256c.c", "sha512c.c"], deps = [":module_headers"])

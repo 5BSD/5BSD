@@ -52,3 +52,13 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
         "chacha.h",
     ],
     includes = [], visibility = ["//sys/kern:__pkg__"])
+
+# ARM64 GENERIC crypto built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_chacha", srcs = ["chacha.c"],
+    deps = ["//sys/crypto/chacha20:codecs_crypto_kernel_chacha_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_chacha-sw", srcs = ["chacha-sw.c"],
+    deps = ["//sys/crypto/camellia:codecs_crypto_kernel_camellia_headers", "//sys/crypto/chacha20:codecs_crypto_kernel_chacha_headers", "//sys/crypto/rijndael:codecs_crypto_kernel_blake2-sw_headers", "//sys/opencrypto:codecs_crypto_kernel_chacha-sw_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+filegroup(name = "arm64_generic_crypto_object_files", srcs = [":arm64_generic_codecs_crypto_chacha_object_files", ":arm64_generic_codecs_crypto_chacha-sw_object_files"], visibility = ["//visibility:public"])

@@ -434,6 +434,15 @@ source/flag/order parity, kernel linking, hardware runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC ChaCha20, Skein and SHA2 objects
+
+Normal build-bsd bazel-test builds the six ChaCha20, Skein and SHA2 objects
+selected by GENERIC (bazel-revival-arm64-cryptorest-20261210-r1). The retained
+filename comparison matches all six manifest rows. This does not establish
+full source/flag/order parity, kernel linking, cryptographic runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC Tegra AHCI attachment
 
 Normal build-bsd bazel-test builds the Tegra AHCI attachment selected by GENERIC

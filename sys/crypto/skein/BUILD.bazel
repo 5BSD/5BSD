@@ -58,3 +58,13 @@ bsd_source_headers(name = 'efi_boot1_headers', hdrs = ['skein.h', 'skein_freebsd
 bsd_source_headers(name = 'efi_boot1_aarch64_headers', hdrs = ['skein.h', 'skein_freebsd.h', 'skein_port.h'], visibility = ["//stand/efi/boot1:__pkg__"])
 
 bsd_source_headers(name = 'efi_boot1_riscv64_headers', hdrs = ['skein.h', 'skein_freebsd.h', 'skein_port.h'], visibility = ["//stand/efi/boot1:__pkg__"])
+
+# ARM64 GENERIC crypto built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_skein", srcs = ["skein.c"],
+    deps = ["//sys/crypto/skein:codecs_crypto_kernel_skein_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_skein_block", srcs = ["skein_block.c"],
+    deps = ["//sys/crypto/skein:codecs_crypto_kernel_skein_block_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+filegroup(name = "arm64_generic_crypto_object_files", srcs = [":arm64_generic_codecs_crypto_skein_object_files", ":arm64_generic_codecs_crypto_skein_block_object_files"], visibility = ["//visibility:public"])
