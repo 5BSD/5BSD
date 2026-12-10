@@ -23,7 +23,7 @@ _kernel_rpc_filter = rule(implementation = _filter, attrs = {
     "grep": attr.label(executable = True, cfg = "exec", default = "//usr.bin/grep:grep"),
     "redirect": attr.label(executable = True, allow_single_file = True, cfg = "exec", default = "@bsd_sdk//toolchain:stdout_redirect"),
     "runtime": attr.label_list(allow_files = True, cfg = "exec", default = [
-        "//lib/libregex:regex_shared", "@bsd_sdk//toolchain:sysroot/lib/libc.so.7", "@bsd_sdk//toolchain:sysroot/lib/libsys.so.7",
+        "//lib/libregex:regex_shared", "@bsd_sdk//toolchain:execution-runtime/lib/libc.so.7", "@bsd_sdk//toolchain:execution-runtime/lib/libsys.so.7",
     ]),
 })
 

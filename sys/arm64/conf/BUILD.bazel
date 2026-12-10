@@ -404,7 +404,7 @@ _NETWORK_BUILTIN_OPTION_HEADERS = [
     runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for name in _NETWORK_BUILTIN_OPTION_HEADERS]
 cc_library(name = "network_builtin_options_headers", hdrs = [":network_builtin_" + name for name in _NETWORK_BUILTIN_OPTION_HEADERS],
-    strip_include_prefix = "network_builtin_options", visibility = ["//sys/net:__pkg__", "//sys/netinet:__pkg__", "//sys/netinet6:__pkg__", "//sys/netlink:__pkg__", "//sys/netipsec:__pkg__"])
+    strip_include_prefix = "network_builtin_options", visibility = ["//sys/net:__pkg__", "//sys/netinet:__pkg__", "//sys/netinet6:__pkg__", "//sys/netlink:__pkg__", "//sys/netipsec:__pkg__", "//sys/rpc:__pkg__"])
 
 # Core options come from the selected target config tree.
 _CORE_BUILTIN_OPTION_HEADERS = [

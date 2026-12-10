@@ -19,6 +19,21 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC RPC built-in objects and host filter runtime
+
+The kernel RPC filter now uses the execution-host SDK runtime instead of the
+cross target runtime. The first ARM64 attempt failed when its host grep loaded
+an ARM64 libc; the corrected normal build-bsd bazel-test passes all 23 ARM64
+RPC built-in producers and the current GENERIC manifest
+(bazel-revival-arm64-rpc-20261210-r2). The retained rpc-filename-comparison.json
+matches all 23 unique output names to the 23 rpc manifest object rows. The four
+filtered RPC header/client outputs also build through build-bsd on native AMD64
+(bazel-revival-amd64-rpc-filter-20261210-r1). These checks establish filename
+coverage and successful generator execution, not source/flag/order parity,
+complete linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch or host-runtime correction.
+
 ### ARM64 GENERIC XDR built-in objects
 
 Normal build-bsd bazel-test builds the six ARM64 XDR built-in producers with

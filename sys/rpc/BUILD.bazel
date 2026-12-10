@@ -202,3 +202,78 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_group_rpc_install", directory = "rpc",
     files = {"rpcsec_tls.h": "rpcsec_tls.h", "types.h": "types.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC RPC built-ins using target configuration options.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_auth_none', srcs = ['auth_none.c'],
+    deps = ['//sys/rpc:filesystems_rpc_kernel_auth_none_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_auth_unix', srcs = ['auth_unix.c'],
+    deps = ['//sys/rpc:filesystems_rpc_kernel_auth_unix_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_authunix_prot', srcs = ['authunix_prot.c'],
+    deps = ['//sys/rpc:filesystems_rpc_kernel_authunix_prot_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_clnt_bck', srcs = ['clnt_bck.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_clnt_bck_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_bck_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_clnt_dg', srcs = ['clnt_dg.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_dg_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_clnt_nl', srcs = ['clnt_nl.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netlink:filesystems_rpc_kernel_clnt_nl_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_nl_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_clnt_rc', srcs = ['clnt_rc.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_clnt_bck_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_bck_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_clnt_vc', srcs = ['clnt_vc.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_clnt_bck_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_bck_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_getnetconfig', srcs = ['getnetconfig.c'],
+    deps = ['//sys/rpc:filesystems_rpc_kernel_getnetconfig_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_replay', srcs = ['replay.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_replay_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_rpc_callmsg', srcs = ['rpc_callmsg.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_clnt_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_rpc_generic', srcs = ['rpc_generic.c'],
+    deps = ['//sys/kgssapi:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_rpc_generic_headers', '//sys/vm:filesystems_rpc_kernel_rpc_generic_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_rpc_prot', srcs = ['rpc_prot.c'],
+    deps = ['//sys/rpc:filesystems_rpc_kernel_rpc_prot_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_rpcb_clnt', srcs = ['rpcb_clnt.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_impl_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_rpcb_prot', srcs = ['rpcb_prot.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_impl_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_svc', srcs = ['svc.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_clnt_bck_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_svc_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_svc_auth', srcs = ['svc_auth.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_svc_auth_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_svc_auth_unix', srcs = ['svc_auth_unix.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_dg_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_svc_dg', srcs = ['svc_dg.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_dg_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_svc_generic', srcs = ['svc_generic.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_svc_generic_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_svc_vc', srcs = ['svc_vc.c'],
+    deps = ['//sys/ddb:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_clnt_bck_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_bck_headers', '//sys/security/mac:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_rpctls_impl', srcs = ['rpcsec_tls/rpctls_impl.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/rpc:filesystems_rpc_kernel_clnt_bck_headers', '//sys/vm:filesystems_rpc_kernel_rpctls_impl_headers', '//sys/rpc:generated_rpc_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_auth_tls', srcs = ['rpcsec_tls/auth_tls.c'],
+    deps = ['//sys/rpc:filesystems_rpc_kernel_auth_tls_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_rpc_object_files", srcs = [
+    ":arm64_generic_filesystems_rpc_auth_none_object_files",
+    ":arm64_generic_filesystems_rpc_auth_unix_object_files",
+    ":arm64_generic_filesystems_rpc_authunix_prot_object_files",
+    ":arm64_generic_filesystems_rpc_clnt_bck_object_files",
+    ":arm64_generic_filesystems_rpc_clnt_dg_object_files",
+    ":arm64_generic_filesystems_rpc_clnt_nl_object_files",
+    ":arm64_generic_filesystems_rpc_clnt_rc_object_files",
+    ":arm64_generic_filesystems_rpc_clnt_vc_object_files",
+    ":arm64_generic_filesystems_rpc_getnetconfig_object_files",
+    ":arm64_generic_filesystems_rpc_replay_object_files",
+    ":arm64_generic_filesystems_rpc_rpc_callmsg_object_files",
+    ":arm64_generic_filesystems_rpc_rpc_generic_object_files",
+    ":arm64_generic_filesystems_rpc_rpc_prot_object_files",
+    ":arm64_generic_filesystems_rpc_rpcb_clnt_object_files",
+    ":arm64_generic_filesystems_rpc_rpcb_prot_object_files",
+    ":arm64_generic_filesystems_rpc_svc_object_files",
+    ":arm64_generic_filesystems_rpc_svc_auth_object_files",
+    ":arm64_generic_filesystems_rpc_svc_auth_unix_object_files",
+    ":arm64_generic_filesystems_rpc_svc_dg_object_files",
+    ":arm64_generic_filesystems_rpc_svc_generic_object_files",
+    ":arm64_generic_filesystems_rpc_svc_vc_object_files",
+    ":arm64_generic_filesystems_rpc_rpctls_impl_object_files",
+    ":arm64_generic_filesystems_rpc_auth_tls_object_files",
+], visibility = ["//visibility:public"])
