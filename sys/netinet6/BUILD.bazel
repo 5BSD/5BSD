@@ -850,4 +850,4 @@ filegroup(name = "arm64_generic_ipv6_object_files", srcs = [
     ":arm64_generic_ipv6_udp6_usrreq_object_files",
 ], visibility = ["//visibility:public"])
 
-bsd_source_headers(name = "arm64_vnic_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/cadence:__pkg__", "//sys/dev/neta:__pkg__", "//sys/dev/al_eth:__pkg__", "//sys/dev/vnic:__pkg__"])
+bsd_source_headers(name = "arm64_vnic_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/enetc:__pkg__", "//sys/dev/ffec:__pkg__", "//sys/dev/cadence:__pkg__", "//sys/dev/neta:__pkg__", "//sys/dev/al_eth:__pkg__", "//sys/dev/vnic:__pkg__"])

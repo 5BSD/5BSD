@@ -1672,4 +1672,4 @@ public_header_installation(name = "public_flat_netinet_tcp_stacks_install", dire
 
 bsd_source_headers(name = "arm64_broadcom_headers", hdrs = ["in.h", "ip.h", "ip6.h"], visibility = ["//sys/arm64/broadcom:__pkg__"])
 
-bsd_source_headers(name = "arm64_vnic_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/cadence:__pkg__", "//sys/dev/neta:__pkg__", "//sys/dev/al_eth:__pkg__", "//sys/dev/vnic:__pkg__"])
+bsd_source_headers(name = "arm64_vnic_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/enetc:__pkg__", "//sys/dev/ffec:__pkg__", "//sys/dev/cadence:__pkg__", "//sys/dev/neta:__pkg__", "//sys/dev/al_eth:__pkg__", "//sys/dev/vnic:__pkg__"])
