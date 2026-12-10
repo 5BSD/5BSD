@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Apple, Cavium and Intel platform objects
+
+Source-owned ARM64 built-in producers now cover the current GENERIC Apple,
+Cavium and Intel platform selections. Normal build-bsd bazel-test passes the
+three groups and config manifest (bazel-revival-arm64-platforms-20261210-r3);
+the previous r2 comparison matched four, four and two output names against
+the corresponding ten config rows. Earlier r1 retains missing-header
+diagnostics. Other configuration variants, source/flag parity, hardware
+operation, kernel link, boot and publication remain unqualified. Existing
+frontend and publication checks need no change for these declared inputs.
+
 ### ARM64 GENERIC QorIQ objects
 
 The selected QorIQ PCI, GPIO, thermal and clock sources now have an ARM64
