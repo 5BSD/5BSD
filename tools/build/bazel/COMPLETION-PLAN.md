@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC selected random, GEOM label and evdev objects
+
+Normal build-bsd bazel-test builds 20 selected ARM64 random framework, GEOM
+label and input-event objects with current GENERIC configuration
+(bazel-revival-arm64-randomlabel-20261210-r1). The retained
+selected-filename-comparison.json matches all selected output names to their
+manifest rows. The ARMv8 random device is outside this batch. Filename coverage
+does not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
 ### ARM64 GENERIC PSCI and SMCCC objects
 
 Normal build-bsd bazel-test builds five ARM64 PSCI/SMCCC objects including the
