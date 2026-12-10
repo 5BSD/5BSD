@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC XGBE Ethernet objects
+
+Normal build-bsd bazel-test builds nine ARM64 XGBE objects selected by current
+GENERIC (bazel-revival-arm64-axgbe-20261210-r3). Earlier attempts exposed FDT
+and network header dependencies and a duplicate dependency declaration. The
+retained axgbe-filename-comparison.json matches all nine output names to their
+manifest rows. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC architectural random-device object
 
 Normal build-bsd bazel-test builds the ARMv8 random-device object selected by
