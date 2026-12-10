@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+exports_files(["vmm_instruction_emul.c"], visibility = ["//usr.sbin/bhyve:__pkg__"])
