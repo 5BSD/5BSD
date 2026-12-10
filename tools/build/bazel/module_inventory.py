@@ -61,7 +61,7 @@ def resolve_subdir(modules_root, parent, child):
 
 
 def module_description(src, relative, kmod):
-    """Inventory literal, top-level amd64 producers; do not execute BUILD code.
+    """Inventory recognized literal AMD64 and ARM64 producers without executing BUILD code.
 
     Header providers, comments and source exports do not produce a module.
     This deliberately does not resolve arbitrary Starlark expressions or prove
@@ -70,6 +70,7 @@ def module_description(src, relative, kmod):
     directory = Path(src) / "sys/modules" / relative
     build_file = directory / "BUILD.bazel"
     declarations = []
+    arm64_declarations = []
     error = ""
     if build_file.is_file():
         try:
@@ -97,6 +98,47 @@ def module_description(src, relative, kmod):
             for keyword in call.keywords:
                 if isinstance(keyword.value, ast.Constant) and keyword.value.value == symbol:
                     producers[keyword.arg] = symbol
+        # Recognize only literal ARM64 macro calls, including the common
+        # unconditional [cross_generic_module(arch = arch, ...) for arch in
+        # ["arm64", "riscv"]] form. Dynamic Starlark remains unrecognized.
+        arm64_names = set()
+        for call in calls:
+            if not isinstance(call.func, ast.Name) or call.func.id != "load" or not call.args:
+                continue
+            origin = call.args[0]
+            if not isinstance(origin, ast.Constant) or origin.value != "//tools/build/bazel:cross_generic_module.bzl":
+                continue
+            for arg in call.args[1:]:
+                if isinstance(arg, ast.Constant) and arg.value == "cross_generic_module":
+                    arm64_names.add(arg.value)
+            for keyword in call.keywords:
+                if isinstance(keyword.value, ast.Constant) and keyword.value.value == "cross_generic_module":
+                    arm64_names.add(keyword.arg)
+        candidates = [(call, {}) for call in calls]
+        for node in tree.body:
+            expression = node.value if isinstance(node, ast.Expr) else None
+            if not isinstance(expression, ast.ListComp) or not isinstance(expression.elt, ast.Call):
+                continue
+            generators = expression.generators
+            if len(generators) != 1 or generators[0].ifs or generators[0].is_async:
+                continue
+            generator = generators[0]
+            if not isinstance(generator.target, ast.Name) or not isinstance(generator.iter, (ast.List, ast.Tuple)):
+                continue
+            values = generator.iter.elts
+            if not all(isinstance(value, ast.Constant) and isinstance(value.value, str) for value in values):
+                continue
+            candidates.append((expression.elt, {generator.target.id: [value.value for value in values]}))
+        for call, bindings in candidates:
+            if not isinstance(call.func, ast.Name) or call.func.id not in arm64_names:
+                continue
+            module = next((kw.value for kw in call.keywords if kw.arg == "module"), None)
+            arch = next((kw.value for kw in call.keywords if kw.arg == "arch"), None)
+            arches = ([arch.value] if isinstance(arch, ast.Constant) else
+                      bindings.get(arch.id, []) if isinstance(arch, ast.Name) else [])
+            if isinstance(module, ast.Constant) and module.value == kmod and "arm64" in arches:
+                arm64_declarations.append({"macro": "cross_generic_module", "module": kmod,
+                                           "line": call.lineno})
         for call in calls:
             if not isinstance(call.func, ast.Name) or call.func.id not in producers:
                 continue
@@ -110,6 +152,7 @@ def module_description(src, relative, kmod):
         "build_file": build_file.is_file(),
         "direct_module_macro": any(row["macro"] == "amd64_generic_module" for row in declarations),
         "amd64_module_declarations": declarations,
+        "arm64_module_declarations": arm64_declarations,
         "build_inventory_error": error,
     }
 
@@ -224,7 +267,7 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
         "query_jobs": jobs,
         "exported_make_contexts": sorted(contexts, key=lambda row: row["dir"]),
         "status": "complete" if not errors else "incomplete",
-        "scope": "architecture-checked recursive Make SUBDIR selection with parent-exported variable propagation; amd64-specific Bazel module macro presence is a source inventory, not target build or runtime qualification",
+        "scope": "architecture-checked recursive Make SUBDIR selection with parent-exported variable propagation; literal AMD64 and ARM64 Bazel module macro presence is a conservative source inventory, not target build or runtime qualification",
         "target": target,
         "target_arch": target_arch,
         "kernel_build_dir": str(kernel_build_dir),
@@ -238,6 +281,8 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
         "selected_with_build_file": build_files,
         "selected_with_amd64_module_declaration": sum(bool(row["amd64_module_declarations"]) for row in records),
         "selected_without_amd64_module_declaration": sum(not row["amd64_module_declarations"] for row in records),
+        "selected_with_arm64_module_declaration": sum(bool(row["arm64_module_declarations"]) for row in records),
+        "selected_without_arm64_module_declaration": sum(not row["arm64_module_declarations"] for row in records),
         "selected_with_direct_module_macro": direct_targets,
         "selected_without_direct_module_macro": len(records) - direct_targets,
         "errors": errors,
@@ -272,7 +317,8 @@ def main():
         "status", "module_makefile_directories", "selected_leaf_kmods",
         "selected_with_build_file", "selected_with_direct_module_macro",
         "selected_without_direct_module_macro", "selected_with_amd64_module_declaration",
-        "selected_without_amd64_module_declaration")}, sort_keys=True))
+        "selected_without_amd64_module_declaration", "selected_with_arm64_module_declaration",
+        "selected_without_arm64_module_declaration")}, sort_keys=True))
     return 0 if report["status"] == "complete" else 1
 
 
