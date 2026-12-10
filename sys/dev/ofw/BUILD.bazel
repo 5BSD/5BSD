@@ -171,3 +171,19 @@ bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility =
 
 bsd_source_headers(name = "arm64_usb_fdt_headers", hdrs = ["ofw_bus.h", "ofw_bus_subr.h", "openfirm.h"],
     visibility = ["//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/virtio/mmio:__pkg__", "//sys/dev/usb:__pkg__"])
+
+# ARM64 GENERIC Open Firmware core and generated interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+filegroup(name = "builtin_ofw_if_source", srcs = [":ofw_if"], output_group = "source")
+filegroup(name = "builtin_ofw_bus_if_source", srcs = [":ofw_bus_if"], output_group = "source")
+filegroup(name = "arm64_ofw_if_file", srcs = [":ofw_if"], output_group = "header")
+cc_library(name = "arm64_ofw_if_headers", hdrs = [":arm64_ofw_if_file"], strip_include_prefix = "ofw_if.generated")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["ofw_bus_subr.c", "ofw_cpu.c", "ofw_fdt.c", "ofw_firmware.c", "ofw_graph.c", "ofw_subr.c", "ofwbus.c", "openfirm.c", "openfirmio.c", "ofw_pci.c", "ofw_pcib.c", ":builtin_ofw_if_source", ":builtin_ofw_bus_if_source"],
+    deps = [":arm64_machine_headers", ":arm64_ofw_if_headers", ":ofw_bus_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/clk:rockchip_headers",
+        "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/fdt:arm64_clk_headers",
+        "//sys/contrib/libfdt:arm64_ofw_headers", "//sys/contrib/libfdt:headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/dev/pci:rockchip_headers",
+        "//sys/dev/pci:pci_if_headers", "//sys/dev/pci:pcib_if_headers", "//sys/kern:bus_if_headers",
+        "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])

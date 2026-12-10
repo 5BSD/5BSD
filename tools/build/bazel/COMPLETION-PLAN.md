@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Open Firmware objects
+
+Normal build-bsd bazel-test builds 13 ARM64 Open Firmware core objects including
+two generated interfaces with current GENERIC configuration
+(bazel-revival-arm64-ofw-20261210-r2). The first attempt exposed libfdt include
+path dependencies. The retained ofw-filename-comparison.json matches all 13
+output names to their manifest rows. Filename coverage does not establish source/
+flag/order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC clock framework objects
 
 Normal build-bsd bazel-test builds seven ARM64 clock framework sources and two
