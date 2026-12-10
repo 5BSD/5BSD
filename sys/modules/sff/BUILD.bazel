@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "sff",
+    objects = ["//sys/dev/sff:arm64_sff_if_module_object_files"] + select({
+        "//tools/build/bazel/config:kernel_fdt_enabled": ["//sys/dev/sff:arm64_sfp_fdt_module_object_files"],
+        "//conditions:default": [],
+    }), object_order = ["sff_if.o"] + select({
+        "//tools/build/bazel/config:kernel_fdt_enabled": ["sfp_fdt.o"],
+        "//conditions:default": [],
+    }))
