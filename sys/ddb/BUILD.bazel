@@ -393,3 +393,75 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
 bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/arm64:__pkg__"])
+
+# ARM64 GENERIC debugger built-ins using target configuration options.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_access', srcs = ['db_access.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_access_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_break', srcs = ['db_break.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_break_headers', '//sys/vm:ddb_core_kernel_db_break_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_capture', srcs = ['db_capture.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_capture_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_command', srcs = ['db_command.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_command_headers', '//sys/security/mac:ddb_core_kernel_db_command_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_ctf', srcs = ['db_ctf.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_ctf_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_examine', srcs = ['db_examine.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_examine_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_expr', srcs = ['db_expr.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_expr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_input', srcs = ['db_input.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_input_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_lex', srcs = ['db_lex.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_lex_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_main', srcs = ['db_main.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_main_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_output', srcs = ['db_output.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_output_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_pprint', srcs = ['db_pprint.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_pprint_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_print', srcs = ['db_print.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_print_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_ps', srcs = ['db_ps.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_ps_headers', '//sys/vm:ddb_core_kernel_db_ps_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_run', srcs = ['db_run.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_run_headers', '//sys/vm:ddb_core_kernel_db_run_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_script', srcs = ['db_script.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_script_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_sym', srcs = ['db_sym.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_sym_headers', '//sys/net:ddb_core_kernel_db_sym_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_thread', srcs = ['db_thread.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_thread_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_textdump', srcs = ['db_textdump.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_textdump_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_variables', srcs = ['db_variables.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_variables_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_watch', srcs = ['db_watch.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_watch_headers', '//sys/vm:ddb_core_kernel_db_watch_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ddb_core_db_write_cmd', srcs = ['db_write_cmd.c'],
+    deps = ['//sys/ddb:ddb_core_kernel_db_write_cmd_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_ddb_object_files", srcs = [
+    ":arm64_generic_ddb_core_db_access_object_files",
+    ":arm64_generic_ddb_core_db_break_object_files",
+    ":arm64_generic_ddb_core_db_capture_object_files",
+    ":arm64_generic_ddb_core_db_command_object_files",
+    ":arm64_generic_ddb_core_db_ctf_object_files",
+    ":arm64_generic_ddb_core_db_examine_object_files",
+    ":arm64_generic_ddb_core_db_expr_object_files",
+    ":arm64_generic_ddb_core_db_input_object_files",
+    ":arm64_generic_ddb_core_db_lex_object_files",
+    ":arm64_generic_ddb_core_db_main_object_files",
+    ":arm64_generic_ddb_core_db_output_object_files",
+    ":arm64_generic_ddb_core_db_pprint_object_files",
+    ":arm64_generic_ddb_core_db_print_object_files",
+    ":arm64_generic_ddb_core_db_ps_object_files",
+    ":arm64_generic_ddb_core_db_run_object_files",
+    ":arm64_generic_ddb_core_db_script_object_files",
+    ":arm64_generic_ddb_core_db_sym_object_files",
+    ":arm64_generic_ddb_core_db_thread_object_files",
+    ":arm64_generic_ddb_core_db_textdump_object_files",
+    ":arm64_generic_ddb_core_db_variables_object_files",
+    ":arm64_generic_ddb_core_db_watch_object_files",
+    ":arm64_generic_ddb_core_db_write_cmd_object_files",
+], visibility = ["//visibility:public"])
