@@ -5,3 +5,13 @@ kernel_interfaces(srcs = glob(["*_if.m"]))
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "arm64_usb_headers", hdrs = ["aw_machdep.h", "a10_sramc.h"], visibility = ["//sys/dev/usb/controller:__pkg__"])
+
+# ARM64 GENERIC Allwinner SoC pin configuration tables.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "arm64_padconf_headers", hdrs = ["allwinner_pinctrl.h"])
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_padconf",
+    srcs = ["a64/a64_padconf.c", "a64/a64_r_padconf.c", "h3/h3_padconf.c", "h3/h3_r_padconf.c",
+        "h6/h6_padconf.c", "h6/h6_r_padconf.c", "h616/h616_padconf.c", "h616/h616_r_padconf.c"],
+    deps = [":arm64_padconf_headers", "//sys/arm64/conf:core_builtin_options_headers"],
+)
