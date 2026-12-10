@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC selected common PCI built-in objects
+
+Normal build-bsd bazel-test builds 14 selected ARM64 common PCI built-in
+objects, including three generated interfaces, with current GENERIC configuration
+(bazel-revival-arm64-pci-20261210-r1). The retained pci-filename-comparison.json
+matches all 14 output names to the selected manifest object rows. ARM64 host
+controllers and other PCI sources are outside this batch. Filename coverage does
+not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
 ### ARM64 GENERIC selected CAM built-in objects
 
 Normal build-bsd bazel-test builds 20 selected ARM64 CAM built-in objects with
