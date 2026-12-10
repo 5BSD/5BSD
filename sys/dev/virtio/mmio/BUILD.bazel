@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+
+bsd_source_headers(name = "mmio_headers", hdrs = ["virtio_mmio.h"], visibility = ["//sys/dev/virtio/mmio:__pkg__"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["virtio_mmio.c", "virtio_mmio_acpi.c", "virtio_mmio_cmdline.c", "virtio_mmio_fdt.c"],
+    deps = [":mmio_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/virtio:virtio_headers", "//sys/dev/virtio:virtio_if_headers",
+        "//sys/dev/virtio:virtio_bus_if_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_usb_fdt_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/dev/fdt:mii_family_headers",
+        "//sys/contrib/libfdt:mii_family_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers"])

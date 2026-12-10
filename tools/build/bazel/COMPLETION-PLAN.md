@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC VirtIO MMIO transport objects
+
+Normal build-bsd bazel-test builds four ARM64 VirtIO MMIO transport objects
+with current GENERIC configuration (bazel-revival-arm64-virtiommio-20261210-r2).
+The first build exposed a missing generated Open Firmware interface dependency.
+The retained virtiommio-filename-comparison.json matches all four output names
+to the corresponding manifest rows. Filename coverage does not establish source/
+flag/order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC selected VirtIO transport and device objects
 
 Normal build-bsd bazel-test builds nine selected ARM64 VirtIO PCI transport,

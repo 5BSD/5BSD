@@ -318,10 +318,10 @@ public_header_installation(name = "public_group_acpica_install", directory = "de
     files = {"acpi_hpet.h": "acpi_hpet.h", "acpiio.h": "acpiio.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
-bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/arm64:__pkg__", "//sys/arm64/coresight:__pkg__", "//sys/arm64/acpica:__pkg__"])
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/virtio/mmio:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/coresight:__pkg__", "//sys/arm64/acpica:__pkg__"])
 
 cc_library(name = "arm64_machine_if_headers", hdrs = [":acpi_if_header_file"],
-    strip_include_prefix = "acpi_if.generated", visibility = ["//sys/arm64/arm64:__pkg__", "//sys/arm64/coresight:__pkg__", "//sys/arm64/acpica:__pkg__"])
+    strip_include_prefix = "acpi_if.generated", visibility = ["//sys/dev/virtio/mmio:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/coresight:__pkg__", "//sys/arm64/acpica:__pkg__"])
 
 filegroup(name = "acpi_bus_if_header_file", srcs = [":acpi_bus_if"], output_group = "header")
 cc_library(name = "arm64_machine_bus_if_headers", hdrs = [":acpi_bus_if_header_file"],
