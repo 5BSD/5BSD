@@ -19,7 +19,7 @@ bsd_source_headers(name = "pci_ethernet_headers", hdrs = ["ofw_bus.h", "ofw_bus_
 
 # Physical prerequisites consumed by independent MII-family module builds.
 bsd_source_headers(name = "mii_family_headers", hdrs = ["ofw_bus.h", "ofw_bus_subr.h", "openfirm.h"],
-    deps = [":ofw_bus_if_headers", "//sys/vm:core_kernel_tty_headers"], visibility = ((((((["//sys/dev/etherswitch:__pkg__", "//sys/dev/mii:__pkg__"]) + ['//sys/dev/gpio:__pkg__']) + ['//sys/dev/iicbus:__pkg__']) + ['//sys/dev/iicbus/mux:__pkg__']) + ['//sys/dev/pwm:__pkg__']) + ['//sys/dev/flash:__pkg__']) + ['//sys/dev/spibus:__pkg__'])
+    deps = [":ofw_bus_if_headers", "//sys/vm:core_kernel_tty_headers"], visibility = ["//sys/dev/usb/net:__pkg__"] + ((((((["//sys/dev/etherswitch:__pkg__", "//sys/dev/mii:__pkg__"]) + ['//sys/dev/gpio:__pkg__']) + ['//sys/dev/iicbus:__pkg__']) + ['//sys/dev/iicbus/mux:__pkg__']) + ['//sys/dev/pwm:__pkg__']) + ['//sys/dev/flash:__pkg__']) + ['//sys/dev/spibus:__pkg__'])
 
 bsd_source_headers(
     name = "usb_net_uether_headers",

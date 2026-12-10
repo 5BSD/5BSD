@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC USB Ethernet core objects
+
+Normal build-bsd bazel-test builds the USB Ethernet core and Realtek driver
+selected by GENERIC (bazel-revival-arm64-usbnet-20261210-r2). The retained
+filename comparison matches both manifest rows; other USB network drivers
+remain separate. This does not establish full source/flag/order parity, kernel
+linking, device runtime, mandatory-option checks or publication. The maintained
+frontend and backend need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC standard USB host objects
 
 Normal build-bsd bazel-test builds nine standard EHCI, OHCI, UHCI, XHCI and
