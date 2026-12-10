@@ -523,3 +523,24 @@ cross_generic_module_objects(arch = "arm64", name = "armv8_crypto_module_assembl
     features = ["-bsd_kernel_no_standard_includes"],
     copts = ["-Wno-error=cast-qual", "-march=armv8-a+crypto"] +
         select({":simd_crypto_optimized": ["-O3"], "//conditions:default": []}))
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 crypto module objects; ARM64 selects the portable Skein implementation.
+cross_generic_module_objects(arch='arm64', name='crypto_des_ecb_module', srcs=['des/des_ecb.c'], deps=['//sys/crypto:crypto_module_context_13'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_des_enc_module', srcs=['des/des_enc.c'], deps=['//sys/crypto:crypto_module_context_14'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_des_setkey_module', srcs=['des/des_setkey.c'], deps=['//sys/crypto:crypto_module_context_15'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_sha1_module', srcs=['sha1.c'], deps=['//sys/crypto:ipv4_kernel_sctp_crc32_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_blake2-sw_module', srcs=['blake2/blake2-sw.c'], deps=['//sys/contrib/libb2:codecs_crypto_kernel_blake2-sw_headers', '//sys/crypto:codecs_crypto_kernel_blake2-sw_headers', '//sys/opencrypto:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/sha2:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_chacha20_poly1305_module', srcs=['chacha20_poly1305.c'], deps=['//sys/crypto:codecs_crypto_kernel_chacha20_poly1305_headers', '//sys/opencrypto:opencrypto_kernel_xform_aes_cbc_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers', '//sys/crypto/camellia:opencrypto_kernel_crypto_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_randombytes_module', srcs=['libsodium/randombytes.c'], deps=['//sys/contrib/libsodium:codecs_crypto_kernel_randombytes_headers', '//sys/crypto:codecs_crypto_kernel_scalarmult_curve25519_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_utils_module', srcs=['libsodium/utils.c'], deps=['//sys/contrib/libsodium:codecs_crypto_kernel_utils_headers', '//sys/crypto:codecs_crypto_kernel_scalarmult_curve25519_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_curve25519_module', srcs=['curve25519.c'], deps=['//sys/crypto:codecs_crypto_kernel_curve25519_headers', '//sys/contrib/libsodium:codecs_crypto_kernel_curve25519_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])

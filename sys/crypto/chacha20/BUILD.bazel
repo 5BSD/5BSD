@@ -62,3 +62,12 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_chach
     deps = ["//sys/crypto/camellia:codecs_crypto_kernel_camellia_headers", "//sys/crypto/chacha20:codecs_crypto_kernel_chacha_headers", "//sys/crypto/rijndael:codecs_crypto_kernel_blake2-sw_headers", "//sys/opencrypto:codecs_crypto_kernel_chacha-sw_headers"], early_deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
 filegroup(name = "arm64_generic_crypto_object_files", srcs = [":arm64_generic_codecs_crypto_chacha_object_files", ":arm64_generic_codecs_crypto_chacha-sw_object_files"], visibility = ["//visibility:public"])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 crypto module objects; ARM64 selects the portable Skein implementation.
+cross_generic_module_objects(arch='arm64', name='crypto_chacha_module', srcs=['chacha.c'], deps=['//sys/crypto/chacha20:core_kernel_kern_shutdown_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_chacha-sw_module', srcs=['chacha-sw.c'], deps=['//sys/crypto/chacha20:core_kernel_kern_shutdown_headers', '//sys/opencrypto:opencrypto_kernel_xform_aes_cbc_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers', '//sys/crypto/camellia:opencrypto_kernel_crypto_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])

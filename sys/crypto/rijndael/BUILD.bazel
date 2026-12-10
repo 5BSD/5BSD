@@ -151,3 +151,12 @@ filegroup(name = "arm64_generic_selected_object_files", srcs = [
     ":arm64_generic_codecs_crypto_rijndael-api-fst_object_files",
     ":arm64_generic_codecs_crypto_rijndael-api_object_files",
 ], visibility = ["//visibility:public"])
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 crypto module objects; ARM64 selects the portable Skein implementation.
+cross_generic_module_objects(arch='arm64', name='crypto_rijndael-alg-fst_module', srcs=['rijndael-alg-fst.c'], deps=['//sys/crypto/rijndael:codecs_crypto_kernel_rijndael-alg-fst_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_rijndael-api_module', srcs=['rijndael-api.c'], deps=['//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_rijndael-api-fst_module', srcs=['rijndael-api-fst.c'], deps=['//sys/crypto/rijndael:codecs_crypto_kernel_rijndael-api-fst_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])

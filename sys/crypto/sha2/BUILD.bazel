@@ -172,3 +172,12 @@ bsd_source_headers(name = 'userboot_entry_headers', hdrs = ['sha256.h', 'sha512.
 # ARM64 GENERIC SHA2 built-ins.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
 cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin", srcs = ["sha256c.c", "sha512c.c"], deps = [":module_headers"])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 crypto module objects; ARM64 selects the portable Skein implementation.
+cross_generic_module_objects(arch='arm64', name='crypto_sha256c_module', srcs=['sha256c.c'], deps=['//sys/crypto/sha2:crypto_module_context_3'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+cross_generic_module_objects(arch='arm64', name='crypto_sha512c_module', srcs=['sha512c.c'], deps=['//sys/crypto/sha2:crypto_module_context_4'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])

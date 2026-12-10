@@ -74,3 +74,10 @@ cross_generic_kernel_objects(
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS,
     copts = ["-DSUFFIX=_ref", "-Wno-cast-qual", "-Wno-unused-function"],
 )
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 crypto module objects; ARM64 selects the portable Skein implementation.
+cross_generic_module_objects(arch='arm64', name='crypto_blake2b-ref_module', srcs=['blake2b-ref.c', 'blake2s-ref.c'], deps=['//sys/crypto:codecs_crypto_kernel_blake2b-ref_headers', '//sys/contrib/libb2:codecs_crypto_kernel_blake2b-ref_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-cast-qual', '-Wno-unused-function'], copts=[], local_defines=['SUFFIX=_ref'])

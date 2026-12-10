@@ -74,3 +74,10 @@ cross_generic_kernel_objects(
     deps = [":codecs_crypto_kernel_camellia_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS,
 )
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 crypto module objects; ARM64 selects the portable Skein implementation.
+cross_generic_module_objects(arch='arm64', name='crypto_camellia_module', srcs=['camellia.c', 'camellia-api.c'], deps=['//sys/crypto/camellia:opencrypto_kernel_crypto_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
