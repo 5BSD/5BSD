@@ -2418,7 +2418,7 @@ MEMBER_TC(x17_audit_record);
 ATF_TC_BODY(x17_audit_record, tc)
 {
 	struct dom d;
-	struct au_mask am = { 0xffffffff, 0xffffffff };
+	struct au_mask am = { 0x40000000, 0x40000000 };
 	char want[64], buf[65536];
 	u_int mode = AUDITPIPE_PRESELECT_MODE_LOCAL;
 	int ap, rfd;
@@ -2446,7 +2446,7 @@ ATF_TC_BODY(x17_audit_record, tc)
 		struct au_evclass_map ec;
 
 		ec.ec_number = 43992;
-		ec.ec_class = 1;
+		ec.ec_class = 0x40000000;	/* a class nothing else has */
 		ATF_REQUIRE_MSG(auditon(A_SETCLASS, &ec, sizeof(ec)) == 0,
 		    "A_SETCLASS: %s", strerror(errno));
 	}
@@ -2457,7 +2457,9 @@ ATF_TC_BODY(x17_audit_record, tc)
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
 		/* a failing join (EBADF) and a successful one */
-		if (rdom_join(700) != -1 || errno != EBADF)
+		/* a failing join: a descriptor that is not a domain (EINVAL) */
+		if (rdom_join(open("/dev/null", O_RDWR)) != -1 ||
+		    errno != EINVAL)
 			_exit(1);
 		if (rdom_join(d.fd) != 0)
 			_exit(2);
@@ -2468,14 +2470,15 @@ ATF_TC_BODY(x17_audit_record, tc)
 	found = fail_found = false;
 	/* the records are queued: read until both are seen, no more than the
 	 * pipe's queue length */
-	/* the records arrive from the audit worker: wait, bounded, per record */
+	/* the records arrive from the audit worker: wait, bounded */
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	for (;;) {
 		struct pollfd pfd = { .fd = ap, .events = POLLIN };
+		size_t off;
 
 		if (found && fail_found)
 			break;
-		/* every other process's records arrive too: a deadline */
+		/* every other process's records may arrive too: a deadline */
 		clock_gettime(CLOCK_MONOTONIC, &t1);
 		if (t1.tv_sec - t0.tv_sec > 20)
 			break;
@@ -2484,19 +2487,24 @@ ATF_TC_BODY(x17_audit_record, tc)
 		n = read(ap, buf, sizeof(buf));
 		if (n <= 0)
 			break;
-		size_t i, wl = strlen(want);
+		/* a read can return several records: walk them by their size */
+		for (off = 0; off + 8 <= (size_t)n;) {
+			unsigned char *r = (unsigned char *)buf + off;
+			size_t len = ((size_t)r[1] << 24) | (r[2] << 16) |
+			    (r[3] << 8) | r[4];
+			int ev = (r[6] << 8) | r[7];
 
-		/* the event number 43992 is 0xABD8, big-endian in the header */
-		for (i = 0; i + 1 < (size_t)n && i < 32; i++)
-			if ((unsigned char)buf[i] == 0xAB &&
-			    (unsigned char)buf[i + 1] == 0xD8)
+			if (len < 8 || off + len > (size_t)n)
 				break;
-		if (i + 1 >= (size_t)n || i >= 32)
-			continue;
-		if (memmem(buf, n, want, wl) != NULL)
-			found = true;
-		else
-			fail_found = true;
+			/* the event number 43992 is 0xABD8 in the header */
+			if (ev == 0xABD8) {
+				if (memmem(r, len, want, strlen(want)) != NULL)
+					found = true;
+				else
+					fail_found = true;
+			}
+			off += len;
+		}
 	}
 	ATF_CHECK_MSG(found, "no record of the successful join with text %s",
 	    want);
