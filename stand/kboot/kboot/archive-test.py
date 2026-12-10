@@ -10,6 +10,7 @@ import tarfile
 import unittest
 
 parser = argparse.ArgumentParser()
+parser.add_argument('--machine', required=True, type=int)
 for name in ['image', 'symbols', 'help-data', 'manifest', 'archive']:
     parser.add_argument('--' + name, type=Path, required=True)
 args, remaining = parser.parse_known_args()
@@ -26,11 +27,11 @@ def elf(data):
 
 
 class KbootLoader(unittest.TestCase):
-    def test_static_amd64_entry_and_installed_image(self):
+    def test_static_target_entry_and_installed_image(self):
         for path in [args.symbols, args.image]:
             with self.subTest(path=path.name):
                 header, segments = elf(path.read_bytes())
-                self.assertEqual(header[1:3], (2, 62))
+                self.assertEqual(header[1:3], (2, args.machine))
                 self.assertNotIn(3, [s[0] for s in segments], 'unexpected PT_INTERP')
                 self.assertNotIn(2, [s[0] for s in segments], 'unexpected PT_DYNAMIC')
                 self.assertTrue(any(s[0] == 1 and s[1] & 1 and s[3] <= header[4] < s[3] + s[6]

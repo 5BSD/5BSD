@@ -11,7 +11,7 @@ _CROSS = {'aarch64': {'rows': [('8x16', ':console_font', ['-Qunused-arguments'])
                       ('bcache', '//stand/common:bcache.c', ['-Qunused-arguments']),
                       ('boot', '//stand/common:boot.c', ['-Qunused-arguments']),
                       ('bootinfo', 'bootinfo.c', ['-Qunused-arguments', '-Isys/teken', '-Icontrib/pnglite']),
-                      ('cache', '//stand:arm64/libarm64/cache.c', ['-Qunused-arguments']),
+                      ('cache', '//stand/arm64/libarm64:kboot_cache_source', ['-Qunused-arguments']),
                       ('commands', '//stand/common:commands.c', ['-Qunused-arguments']),
                       ('conf', 'conf.c', ['-Qunused-arguments']),
                       ('console', '//stand/common:console.c', ['-Qunused-arguments']),

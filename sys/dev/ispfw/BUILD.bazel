@@ -21,6 +21,7 @@ bsd_source_headers(name = "carray_firmware_module_context_5", hdrs = ["asm_2400.
     visibility = ["//sys/dev/ispfw:__pkg__"])
 
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 
 load("//tools/build/bazel:kernel_amd64.bzl", "AMD64_KERNEL_WARNING_FLAGS")
 
@@ -47,3 +48,16 @@ amd64_generic_module_objects(name = "isp_2800_ispfw_module", srcs = ["ispfw.c"],
 amd64_generic_module_objects(name = "ispfw_ispfw_module", srcs = ["ispfw.c"],
     deps = ["//sys/dev/ispfw:carray_firmware_module_context_5"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = ["ISP_ALL"])
+
+cross_generic_module_objects(arch = "arm64", name = "isp_2400_ispfw_module", srcs = ["ispfw.c"],
+    deps = ["//sys/dev/ispfw:carray_firmware_module_context_0"], copts = ["-DMODULE_NAME=\\\"isp_2400\\\""], local_defines = ["ISP_2400"])
+cross_generic_module_objects(arch = "arm64", name = "isp_2500_ispfw_module", srcs = ["ispfw.c"],
+    deps = ["//sys/dev/ispfw:carray_firmware_module_context_1"], copts = ["-DMODULE_NAME=\\\"isp_2500\\\""], local_defines = ["ISP_2500"])
+cross_generic_module_objects(arch = "arm64", name = "isp_2600_ispfw_module", srcs = ["ispfw.c"],
+    deps = ["//sys/dev/ispfw:carray_firmware_module_context_2"], copts = ["-DMODULE_NAME=\\\"isp_2600\\\""], local_defines = ["ISP_2600"])
+cross_generic_module_objects(arch = "arm64", name = "isp_2700_ispfw_module", srcs = ["ispfw.c"],
+    deps = ["//sys/dev/ispfw:carray_firmware_module_context_3"], copts = ["-DMODULE_NAME=\\\"isp_2700\\\""], local_defines = ["ISP_2700"])
+cross_generic_module_objects(arch = "arm64", name = "isp_2800_ispfw_module", srcs = ["ispfw.c"],
+    deps = ["//sys/dev/ispfw:carray_firmware_module_context_4"], copts = ["-DMODULE_NAME=\\\"isp_2800\\\""], local_defines = ["ISP_2800"])
+cross_generic_module_objects(arch = "arm64", name = "ispfw_ispfw_module", srcs = ["ispfw.c"],
+    deps = ["//sys/dev/ispfw:carray_firmware_module_context_5"], local_defines = ["ISP_ALL"])
