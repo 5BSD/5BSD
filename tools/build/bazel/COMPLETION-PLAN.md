@@ -12,11 +12,23 @@ A freshly materialized SDK from the current standard object tree resolves that
 failure: build-bsd bazel-test passes all four selected AMD64 targets, with no
 tests selected (bazel-revival-libc-20261210-r1). This Make-built SDK is not proof
 of a source-matched world or independent bootstrap. The corresponding ARM64
-cross-target run passed analysis but was interrupted during compilation when
-filesystem space became low; it is not a successful build. No ARM64,
+cross-target runs passed analysis but were interrupted during compilation when
+filesystem space became low; neither is a successful build. No ARM64,
 installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
+
+### Current ARM64 configured-world diagnostic
+
+A tests-disabled configured query of //:world_contribution_products on the
+current checkout and refreshed ARM64 SDK completed without build actions. It
+recorded 76,292 configured records and 2,813 incompatible labels
+(bazel-revival-arm64-world-query-20261210-r1 under /usr/obj/usr/src). The
+November inventory recorded 2,814 incompatible labels; the removed label is
+//lib/libregex:installation_archives. These are configured dependency records,
+not a count of missing programs, and the query uses a dirty checkout and a
+Make-built SDK. It does not establish full inventory parity or a world build.
+The retained command, query output and stderr describe the actual settings.
 
 ### ARM64 libregex production targets
 
