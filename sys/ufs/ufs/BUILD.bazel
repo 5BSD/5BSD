@@ -126,3 +126,36 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_ufs_ufs_install", directory = "ufs/ufs",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC UFS built-ins using target configuration options.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_acl', srcs = ['ufs_acl.c'],
+    deps = ['//sys/ufs/ffs:filesystems_rpc_kernel_ffs_tables_headers', '//sys/ufs/ufs:filesystems_rpc_kernel_ufs_acl_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_bmap', srcs = ['ufs_bmap.c'],
+    deps = ['//sys/ufs/ufs:filesystems_rpc_kernel_ffs_balloc_headers', '//sys/vm:filesystems_rpc_kernel_ufs_bmap_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_dirhash', srcs = ['ufs_dirhash.c'],
+    deps = ['//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_extattr', srcs = ['ufs_extattr.c'],
+    deps = ['//sys/ufs/ufs:filesystems_rpc_kernel_ffs_alloc_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_inode', srcs = ['ufs_inode.c'],
+    deps = ['//sys/ufs/ufs:filesystems_rpc_kernel_ffs_balloc_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_lookup', srcs = ['ufs_lookup.c'],
+    deps = ['//sys/ufs/ffs:filesystems_rpc_kernel_ufs_lookup_headers', '//sys/ufs/ufs:filesystems_rpc_kernel_ffs_alloc_headers', '//sys/vm:filesystems_rpc_kernel_nfs_clkdtrace_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_quota', srcs = ['ufs_quota.c'],
+    deps = ['//sys/ufs/ufs:filesystems_rpc_kernel_ffs_balloc_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_vfsops', srcs = ['ufs_vfsops.c'],
+    deps = ['//sys/ufs/ufs:filesystems_rpc_kernel_ffs_balloc_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_ufs_vnops', srcs = ['ufs_vnops.c'],
+    deps = ['//sys/ddb:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/security/audit:filesystems_rpc_kernel_ffs_alloc_headers', '//sys/security/mac:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/ufs/ffs:filesystems_rpc_kernel_ufs_lookup_headers', '//sys/ufs/ufs:filesystems_rpc_kernel_ufs_acl_headers', '//sys/vm:filesystems_rpc_kernel_nfs_clkdtrace_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/ufs/ufs:filesystem_module_headers', '//sys/ufs/ffs:filesystem_module_headers', '//sys/vm:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_ufs_object_files", srcs = [
+    ":arm64_generic_filesystems_rpc_ufs_acl_object_files",
+    ":arm64_generic_filesystems_rpc_ufs_bmap_object_files",
+    ":arm64_generic_filesystems_rpc_ufs_dirhash_object_files",
+    ":arm64_generic_filesystems_rpc_ufs_extattr_object_files",
+    ":arm64_generic_filesystems_rpc_ufs_inode_object_files",
+    ":arm64_generic_filesystems_rpc_ufs_lookup_object_files",
+    ":arm64_generic_filesystems_rpc_ufs_quota_object_files",
+    ":arm64_generic_filesystems_rpc_ufs_vfsops_object_files",
+    ":arm64_generic_filesystems_rpc_ufs_vnops_object_files",
+], visibility = ["//visibility:public"])

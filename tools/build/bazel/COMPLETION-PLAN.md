@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC UFS and FFS built-in objects
+
+Normal build-bsd bazel-test builds 19 ARM64 UFS and FFS objects with the
+current GENERIC configuration (bazel-revival-arm64-ufs-20261210-r2). The first
+attempt exposed directory-hashing header inputs selected by ARM64; the corrected
+build declares those source headers. The retained ufs-filename-comparison.json
+matches all 19 unique output names to the corresponding manifest object rows.
+This is filename coverage only; source/flag/order parity, complete linking,
+runtime, mandatory-option verification, signing and publication remain open.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
 ### ARM64 GENERIC GEOM core and partition objects
 
 Normal build-bsd bazel-test builds the 17 ARM64 GEOM core and selected
