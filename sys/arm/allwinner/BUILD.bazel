@@ -80,3 +80,19 @@ cross_generic_kernel_objects(
         "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# ARM64 GENERIC Allwinner DMA controller and generated DMA interface.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+filegroup(name = "arm64_dma_if_header_file", srcs = [":sunxi_dma_if"], output_group = "header")
+cc_library(name = "arm64_dma_if_headers", hdrs = [":arm64_dma_if_header_file"], strip_include_prefix = "sunxi_dma_if.generated")
+filegroup(name = "arm64_dma_if_source", srcs = [":sunxi_dma_if"], output_group = "source")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_sunxi_dma", srcs = ["a31_dmac.c", ":arm64_dma_if_source"],
+    deps = [
+        ":arm64_platform_headers", ":arm64_dma_if_headers", "//sys/dev/clk:rockchip_headers",
+        "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
