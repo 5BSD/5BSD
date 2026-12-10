@@ -27,3 +27,13 @@ amd64_generic_module_objects(name = "dcons_crom_dcons_crom_module", srcs = ["dco
 
 # The established userspace ABI view references this package-owned file.
 exports_files(["dcons.h"], visibility = ["//:__pkg__"])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 loadable dcons objects use target-generated options.
+cross_generic_module_objects(arch='arm64', name='dcons_dcons_module', srcs=['dcons.c'], deps=['//sys/dev/dcons:system_io_module_context_0'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='dcons_dcons_os_module', srcs=['dcons_os.c'], deps=['//sys/gdb:peripheral_devices_kernel_uart_dbg_headers', '//sys/dev/dcons:system_io_module_context_1', '//sys/ddb:core_kernel_kern_cons_headers', '//sys/vm:lowlevel_kernel_db_trace_headers', '//sys/arm64/conf:generic_opt_dcons_header', '//sys/arm64/conf:core_builtin_options_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='dcons_crom_dcons_crom_module', srcs=['dcons_crom.c'], deps=['//sys/dev/firewire:system_io_module_context_0', '//sys/dev/dcons:system_io_module_context_1', '//sys/vm:lowlevel_kernel_db_trace_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
