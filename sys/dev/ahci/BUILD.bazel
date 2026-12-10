@@ -43,3 +43,13 @@ amd64_generic_kernel_objects(name = "generic_storage_controllers_ahciem", srcs =
 amd64_generic_kernel_objects(name = "generic_storage_controllers_ahci_pci", srcs = ["ahci_pci.c"],
     deps = ["//sys/dev/ahci:storage_controllers_kernel_ahci_headers", "//sys/dev/iommu:storage_controllers_kernel_ahci_pci_headers", "//sys/dev/pci:storage_controllers_kernel_aac_headers", "//sys/vm:storage_controllers_kernel_ahci_pci_headers", "//sys/kern:storage_controllers_kernel_bus_if_headers", "//sys/kern:storage_controllers_kernel_device_if_headers", "//sys/dev/pci:storage_controllers_kernel_pci_if_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# ARM64 GENERIC AHCI built-ins including FDT controllers.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["ahci.c", "ahciem.c", "ahci_pci.c", "ahci_generic.c", "ahci_fsl_fdt.c"],
+    deps = _MODULE_DEPS + ["//sys/arm64/conf:generic_opt_cam_header", "//sys/arm64/conf:generic_opt_acpi_header",
+        "//sys/arm64/conf:generic_opt_platform_header", "//sys/contrib/dev/acpica/include:storage_module_headers",
+        "//sys/dev/acpica:storage_module_headers", "//sys/dev/acpica:acpi_if_headers", "//sys/dev/ofw:storage_module_headers",
+        "//sys/dev/ofw:ofw_bus_if_headers", "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
