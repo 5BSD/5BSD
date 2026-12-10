@@ -487,3 +487,17 @@ filegroup(name = "arm64_generic_crypto_extra_object_files", srcs = [
     ":arm64_generic_codecs_crypto_randombytes_object_files",
     ":arm64_generic_codecs_crypto_utils_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC hardware crypto driver and OpenSSL assembly inputs.
+bsd_source_headers(name = "armv8_openssl_headers", hdrs = ["openssl/arm_arch.h"], includes = ["openssl"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_armv8_crypto",
+    srcs = ["armv8/armv8_crypto.c"],
+    deps = [":armv8_crypto_wrap_headers", "//sys/opencrypto:simd_crypto_kernel_aesni_wrap_headers",
+        "//sys/opencrypto:cryptodev_if_headers", "//sys/crypto/rijndael:simd_crypto_kernel_aesni_wrap_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_armv8_crypto_assembly",
+    srcs = ["//sys/crypto/openssl/aarch64:aesv8-armx.S", "//sys/crypto/openssl/aarch64:ghashv8-armx.S"],
+    deps = [":armv8_crypto_wrap_headers", ":armv8_openssl_headers"], general_regs_only = False,
+    features = ["-bsd_kernel_no_standard_includes"], convert_ctf = False,
+    copts = ["-Wno-error=cast-qual", "-march=armv8-a+crypto"] +
+        select({":simd_crypto_optimized": ["-O3"], "//conditions:default": []}))

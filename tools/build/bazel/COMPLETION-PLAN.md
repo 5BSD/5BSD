@@ -622,6 +622,17 @@ establish full source/flag/order parity, kernel linking, runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC hardware crypto objects
+
+Normal build-bsd bazel-test builds the ARMv8 crypto driver and two checked-in
+OpenSSL assembly objects selected by GENERIC
+(bazel-revival-arm64-armv8crypto-20261210-r1). The assembly uses the existing
+SIMD-enabled target policy and skips CTF conversion; the retained filename
+comparison matches all three manifest rows. This does not establish exact
+Make flag equivalence, kernel linking, cryptographic runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
 ### ARM64 GENERIC common crypto objects
 
 Normal build-bsd bazel-test builds nine common crypto objects selected by

@@ -17,4 +17,4 @@ exports_files([
     "sha256-armv8.S",
     "sha512-armv8.S"
 ],
-    visibility = ["//secure/lib/libcrypto:__pkg__"])
+    visibility = ["//sys/crypto:__pkg__", "//secure/lib/libcrypto:__pkg__"])
