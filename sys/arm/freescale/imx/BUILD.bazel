@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+bsd_source_headers(name = "uart_headers", hdrs = ["imx_ccmvar.h"], visibility = ["//sys/dev/uart:__pkg__"])

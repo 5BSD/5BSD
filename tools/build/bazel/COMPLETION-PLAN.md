@@ -19,6 +19,19 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC architecture-specific UART built-in objects
+
+Normal build-bsd bazel-test builds the eight ARM64-specific UART bus, console
+and device objects with current GENERIC configuration
+(bazel-revival-arm64-uartarm-20261210-r1). The retained
+uart-arm-filename-comparison.json matches all eight output names to their manifest
+rows. Together with the earlier nine common objects this covers the 17 UART
+object filenames in current GENERIC. This is filename coverage only; source/flag/
+order parity, complete kernel linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
 ### ARM64 GENERIC selected UART built-in objects
 
 Normal build-bsd bazel-test builds nine selected ARM64 UART built-in objects,

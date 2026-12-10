@@ -201,3 +201,16 @@ filegroup(name = "arm64_generic_uart_object_files", srcs = [
 ], visibility = ["//visibility:public"])
 
 bsd_source_headers(name = "arm64_fdt_headers", hdrs = ["uart_cpu_fdt.h"], visibility = ["//sys/dev/uart:__pkg__"])
+
+# ARM64-specific GENERIC UART bus, console, and device built-ins.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_arm_devices",
+    srcs = ["uart_bus_fdt.c", "uart_dev_imx.c", "uart_dev_msm.c", "uart_dev_mvebu.c",
+        "uart_dev_pl011.c", "uart_dev_snps.c", "uart_cpu_arm64.c", "uart_dev_mu.c"],
+    deps = [":apple_arm64_headers", ":uart_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/ofw:arm64_usb_fdt_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/arm/freescale/imx:uart_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
