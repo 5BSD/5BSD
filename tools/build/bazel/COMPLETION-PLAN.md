@@ -19,6 +19,19 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC architecture-specific VMBus objects
+
+Normal build-bsd bazel-test builds the three ARM64-specific Hyper-V/VMBus
+objects with current GENERIC configuration
+(bazel-revival-arm64-vmbusarm-20261210-r1). The retained
+vmbus-arm-filename-comparison.json matches all three output names to their
+manifest rows. Together with the earlier eight common objects this covers the
+11 VMBus object filenames in current GENERIC. This is filename coverage only;
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing and publication remain open. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
 ### ARM64 GENERIC common VMBus built-in objects
 
 Normal build-bsd bazel-test builds eight ARM64 common VMBus objects including

@@ -207,3 +207,8 @@ filegroup(name = "arm64_generic_vmbus_object_files", srcs = [
     ":arm64_generic_virtualization_vmbus_xact_object_files",
     ":arm64_generic_kobj_builtins_vmbus_if_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC architecture-specific Hyper-V and VMBus built-ins.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_arm_devices",
+    srcs = ["aarch64/hyperv_aarch64.c", "aarch64/hyperv_machdep.c", "aarch64/vmbus_aarch64.c"],
+    deps = ['//sys/dev/hyperv:virtualization_kernel_hyperv_headers', '//sys/dev/hyperv/vmbus:virtualization_kernel_hyperv_headers', '//sys/dev/pci:virtualization_kernel_hyperv_headers', '//sys/vm:virtualization_kernel_hyperv_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/pci:virtualization_kernel_pci_if_headers', '//sys/contrib/dev/acpica/include:virtualization_kernel_vmbus_x86_headers', '//sys/dev/acpica:virtualization_kernel_xen-acpi_headers', '//sys/dev/hyperv:virtualization_kernel_vmbus_pcib_headers', '//sys/dev/hyperv/vmbus:virtualization_kernel_vmbus_x86_headers', '//sys/vm:virtualization_kernel_vmbus_x86_headers', '//sys/dev/acpica:virtualization_kernel_acpi_if_headers', '//sys/dev/pci:virtualization_kernel_pcib_if_headers', '//sys/dev/hyperv/vmbus:virtualization_kernel_vmbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', ':arm64_register_headers', '//sys/dev/psci:arm64_machine_headers', '//sys/dev/acpica:arm64_machine_headers', '//sys/dev/acpica:arm64_machine_if_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers', '//sys/vm:kernel_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
