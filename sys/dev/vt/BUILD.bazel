@@ -8,7 +8,7 @@ cc_library(name = 'framebuffer_headers', hdrs = ['vt.h', 'hw/fb/vt_fb.h', 'color
         '//tools/build/bazel/config:kboot_arm64': ['//sys/arm64/conf:core_builtin_options_headers'],
         '//conditions:default': ['//sys/amd64/conf:generic_opt_splash_header', '//sys/amd64/conf:generic_opt_syscons_header', '//sys/amd64/conf:generic_opt_teken_header'],
     }),
-    visibility = ['//sys/dev/virtio/gpu:__pkg__'])
+    visibility = ['//sys/arm/broadcom/bcm2835:__pkg__', '//sys/dev/virtio/gpu:__pkg__'])
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 

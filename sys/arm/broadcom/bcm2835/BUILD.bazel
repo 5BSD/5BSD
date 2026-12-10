@@ -83,3 +83,15 @@ cross_generic_kernel_objects(
         "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# ARM64 GENERIC BCM2835 firmware framebuffer.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_framebuffer", srcs = ["bcm2835_fbd.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/mbox:arm64_if_headers", "//sys/dev/fb:fb_if_headers",
+        "//sys/dev/fb:peripheral_devices_kernel_fb_headers", "//sys/dev/vt:framebuffer_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)

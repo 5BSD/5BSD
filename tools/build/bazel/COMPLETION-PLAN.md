@@ -347,6 +347,14 @@ source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
 or publication. The maintained frontend and backend need no new input or policy
 interface for these objects.
 
+### ARM64 GENERIC BCM2835 framebuffer
+
+Normal build-bsd bazel-test builds the BCM2835 framebuffer selected by GENERIC
+(bazel-revival-arm64-bcmfb-20261210-r1). The retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, display runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
 ### ARM64 GENERIC BCM2838 PCI host
 
 Normal build-bsd bazel-test builds the BCM2838 PCI host selected by GENERIC
