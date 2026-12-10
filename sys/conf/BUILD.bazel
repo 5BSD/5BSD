@@ -33,7 +33,8 @@ cc_binary(name = "generic_force_dynamic_shared", srcs = [":generic_force_dynamic
 bsd_object_alias(name = "generic_force_dynamic_link_object", src = ":generic_force_dynamic_shared",
     output = "generic_link_objects/force-dynamic-hack.pico", visibility = ["//visibility:public"])
 
-exports_files(["ldscript.amd64", "debuginfo.ldscript"], visibility = ["//sys/amd64/conf:__pkg__"])
+exports_files(["ldscript.amd64"], visibility = ["//sys/amd64/conf:__pkg__"])
+exports_files(["debuginfo.ldscript"], visibility = ["//sys/amd64/conf:__pkg__", "//sys/arm64/conf:__pkg__"])
 
 # The ARM64 kernel link also needs the empty shared dynamic-link helper.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
@@ -46,3 +47,5 @@ cc_binary(name = "arm64_generic_force_dynamic_shared",
 bsd_object_alias(name = "arm64_generic_force_dynamic_link_object",
     src = ":arm64_generic_force_dynamic_shared", output = "arm64_generic_link_objects/force-dynamic-hack.pico",
     visibility = ["//visibility:public"])
+
+exports_files(["ldscript.arm64"], visibility = ["//sys/arm64/conf:__pkg__"])

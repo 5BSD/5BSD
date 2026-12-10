@@ -542,3 +542,14 @@ load("//tools/build/bazel:arm64_generic_kernel_inputs.bzl", "arm64_generic_kerne
 arm64_generic_kernel_inputs(name = "generic_link_inputs")
 filegroup(name = "generic_input_validation", srcs = [":generic_link_inputs"],
     output_group = "validation", visibility = ["//visibility:public"])
+
+# Link the default ordered GENERIC selection; mapping-symbol stripping, CTF
+# merge, debug splitting, mandatory-option checks and install remain separate.
+load("//tools/build/bazel:bsd_kernel_link.bzl", "bsd_kernel_link")
+bsd_kernel_link(name = "generic_linked_kernel", objects = ":generic_link_inputs",
+    shared_objects = ["force-dynamic-hack.pico"], script = "//sys/conf:ldscript.arm64",
+    script_inputs = ["//sys/conf:debuginfo.ldscript"], emulation = "aarch64elf",
+    linkopts = ["--fix-cortex-a53-843419", "--build-id=sha1", "-z", "bti-report=error",
+        "--defsym=text_start=kernbase + SIZEOF_HEADERS"],
+    output = "generic/kernel.linked", linker = "@bsd_sdk//toolchain:bin/ld.lld",
+    linker_inputs = ["@bsd_sdk//toolchain:link_inputs"], visibility = ["//visibility:public"])
