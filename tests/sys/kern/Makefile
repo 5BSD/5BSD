@@ -98,6 +98,9 @@ ATF_TESTS_SH+=	linux_statx2_test
 ${PACKAGE}FILES+=	linux_statx2.c
 ATF_TESTS_SH+=	rdom_linux_pins_test
 ${PACKAGE}FILES+=	rdom_linux_forms.c
+ATF_TESTS_SH+=	rdom_linux_member_test
+TEST_METADATA.rdom_linux_member_test+=	is_exclusive="true"
+${PACKAGE}FILES+=	rdom_linux_member.c
 ATF_TESTS_SH+=	linux_rlimit_infinity_test
 ${PACKAGE}FILES+=	linux_rlimit_infinity.c
 ATF_TESTS_SH+=	linux_rlimit_setinfinity_test
@@ -231,6 +234,8 @@ ATF_TESTS_C+=	rdom_paths_test
 TEST_METADATA.rdom_paths_test+=	is_exclusive="true"
 ATF_TESTS_C+=	rdom_scremote_test
 TEST_METADATA.rdom_scremote_test+=	is_exclusive="true"
+ATF_TESTS_C+=	rdom_member_test
+TEST_METADATA.rdom_member_test+=	is_exclusive="true"
 ATF_TESTS_C+=	kill_zombie
 .if ${MK_OPENSSL} != "no"
 ATF_TESTS_C+=	ktls_test
@@ -356,6 +361,7 @@ PROGS+=		pwd_paths_helper
 # Native halves of the linuxulator ptrace gate; see above.
 PROGS+=		linux_ptrace_kill_native
 PROGS+=		linux_ptrace_native
+PROGS+=		rdom_linux_native
 PROGS+=		linux_ptrace_capmode
 PROGS+=		ptrace_exit_native
 .endif
@@ -382,6 +388,7 @@ LIBADD.jaildesc_cap_test+=		jail
 LIBADD.rdom_test+=			jail pthread util
 LIBADD.rdom_paths_test+=		jail pthread
 LIBADD.rdom_scremote_test+=		jail pthread
+LIBADD.rdom_member_test+=		jail pthread util procstat
 CFLAGS.rdom_paths_test+=		-I${SRCTOP}/sys
 LIBADD.audit_token_test+=		bsm
 LIBADD.audit_token_helper+=		bsm

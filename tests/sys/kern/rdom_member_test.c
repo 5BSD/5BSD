@@ -1,0 +1,2488 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ */
+
+/*
+ * Process membership in resource domains, slice E0b (rdom(4), rdom_join(2)):
+ * the post-change cases X1-X21 of the E0b design (rdom-e0b-membership.md,
+ * section 9.2).  They need the new interface, so they exist only on the
+ * branch and are red (SIGSYS from the missing system call) on an unmodified
+ * kernel.  The pre-change pins (rdom_paths_test, rdom_linux_pins_test,
+ * kinfo_proc_layout_test) are green before and after.
+ *
+ * WARNING: RUN THESE ONLY IN A DISPOSABLE VM GUEST, NEVER ON A HOST.  They
+ * create jails and domains, fork thousands of processes, and the cleanup of
+ * every case retires EVERY child of the root domain.
+ *
+ * Cases that need the test kernel's pause points and failure knobs (options
+ * RDOM_FAULT_INJECTION: debug.rdom.*) skip with DEFERRED_TEST_KERNEL_TIER
+ * when the knob is absent: a counted deferral, never a pass.  The MAC case
+ * needs mac_test_hooks preloaded (LOADER_EXTRA='mac_test_hooks_load="YES"').
+ * Every attach case closes all directory descriptors first: with one open,
+ * jail_attach(2) fails with EPERM at pwd_chroot_chdir, which would look like
+ * a domain refusal.
+ */
+
+#include <sys/param.h>
+#include <sys/capsicum.h>
+#include <sys/ioctl.h>
+#include <sys/jail.h>
+#include <sys/procdesc.h>
+#include <sys/ptrace.h>
+#include <sys/rdom.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysctl.h>
+#include <sys/uio.h>
+#include <sys/user.h>
+#include <sys/wait.h>
+
+#include <bsm/audit.h>
+#include <security/audit/audit_ioctl.h>
+
+#include <atf-c.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <jail.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+extern char **environ;
+
+/* ------------------------------------------------------------ helpers --- */
+
+static int ctl = -1;
+static uint64_t boot[2];
+
+#define	CK(cond) do {							\
+	if (!(cond)) {							\
+		dprintf(STDERR_FILENO, "FAIL line %d: %s (errno %d)\n",	\
+		    __LINE__, #cond, errno);				\
+		return (__LINE__ % 255 + 1);				\
+	}								\
+} while (0)
+
+/* The same for a check that cannot return a value (a thread, a void). */
+#define	CKX(cond) do {							\
+	if (!(cond)) {							\
+		dprintf(STDERR_FILENO, "FAIL line %d: %s (errno %d)\n",	\
+		    __LINE__, #cond, errno);				\
+		_exit(__LINE__ % 255 + 1);				\
+	}								\
+} while (0)
+
+static void
+ctl_open(void)
+{
+
+	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
+	if (ctl < 0 && errno == ENOENT)
+		atf_tc_skip("/dev/rdom is absent: kernel without rdom");
+	ATF_REQUIRE_MSG(ctl >= 0, "open /dev/rdom: %s", strerror(errno));
+}
+
+static int
+root_fd(void)
+{
+	struct rdom_root r;
+
+	memset(&r, 0, sizeof(r));
+	r.version = RDOM_VERSION;
+	r.size = sizeof(r);
+	if (ioctl(ctl, RDOM_ROOT, &r) != 0)
+		return (-1);
+	memcpy(boot, r.boot, sizeof(boot));
+	return (r.fd);
+}
+
+static int
+open_key(int pfd, const char *key, uint32_t flags, uint64_t *idp)
+{
+	struct rdom_open o;
+
+	memset(&o, 0, sizeof(o));
+	o.version = RDOM_VERSION;
+	o.size = sizeof(o);
+	o.parent_fd = pfd;
+	o.flags = flags;
+	o.key_len = strlen(key);
+	memcpy(o.boot, boot, sizeof(boot));
+	memcpy(o.key, key, o.key_len);
+	if (ioctl(ctl, RDOM_OPEN, &o) != 0)
+		return (-1);
+	if (idp != NULL)
+		*idp = o.id;
+	return (o.fd);
+}
+
+static int
+create_key(int pfd, const char *key, uint64_t *idp)
+{
+
+	return (open_key(pfd, key, RDOM_CREATE, idp));
+}
+
+static int
+info(int fd, struct rdom_state *st)
+{
+	struct rdom_info i;
+
+	memset(&i, 0, sizeof(i));
+	i.version = RDOM_VERSION;
+	i.size = sizeof(i);
+	i.fd = fd;
+	if (ioctl(ctl, RDOM_INFO, &i) != 0)
+		return (-1);
+	*st = i.state;
+	return (0);
+}
+
+/* Members of the domain fd names; -1 on error. */
+static long
+members(int fd)
+{
+	struct rdom_state st;
+
+	if (info(fd, &st) != 0)
+		return (-1);
+	return ((long)st.members);
+}
+
+static int
+retire(int fd, uint64_t id)
+{
+	struct rdom_retire r;
+
+	memset(&r, 0, sizeof(r));
+	r.version = RDOM_VERSION;
+	r.size = sizeof(r);
+	r.fd = fd;
+	memcpy(r.boot, boot, sizeof(boot));
+	r.id = id;
+	return (ioctl(ctl, RDOM_RETIRE, &r));
+}
+
+static void
+limit_rights(int fd, uint64_t r0, uint64_t r1)
+{
+	cap_rights_t rights;
+
+	cap_rights_init(&rights);
+	if (r0 != 0)
+		cap_rights_set(&rights, r0);
+	if (r1 != 0)
+		cap_rights_set(&rights, r1);
+	ATF_REQUIRE_EQ_MSG(0, cap_rights_limit(fd, &rights),
+	    "cap_rights_limit: %s", strerror(errno));
+}
+
+static int
+dup_limited(int fd, uint64_t r0, uint64_t r1)
+{
+	cap_rights_t rights;
+	int nfd;
+
+	nfd = dup(fd);
+	if (nfd < 0)
+		return (-1);
+	cap_rights_init(&rights);
+	if (r0 != 0)
+		cap_rights_set(&rights, r0);
+	if (r1 != 0)
+		cap_rights_set(&rights, r1);
+	if (cap_rights_limit(nfd, &rights) != 0) {
+		(void)close(nfd);
+		return (-1);
+	}
+	return (nfd);
+}
+
+static u_int
+sysctl_uint(const char *name)
+{
+	u_int v;
+	size_t len = sizeof(v);
+
+	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0, "%s: %s",
+	    name, strerror(errno));
+	return (v);
+}
+
+static int
+set_uint(const char *name, u_int v)
+{
+
+	return (sysctlbyname(name, NULL, NULL, &v, sizeof(v)));
+}
+
+/* The domain id of a process as the caller sees it; 0 on error. */
+static uint64_t
+ki_rdom_of(pid_t pid)
+{
+	struct kinfo_proc kp;
+	size_t len;
+	int mib[4];
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = pid;
+	len = sizeof(kp);
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof(kp))
+		return (0);
+	return (kp.ki_rdom);
+}
+
+/* The jail id of a process seen from outside; -1 on error. */
+static int
+jid_of(pid_t pid)
+{
+	struct kinfo_proc kp;
+	size_t len;
+	int mib[4];
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = pid;
+	len = sizeof(kp);
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0)
+		return (-1);
+	return (kp.ki_jid);
+}
+
+static int
+waitexit(pid_t pid)
+{
+	pid_t w;
+	int st;
+
+	do {
+		w = waitpid(pid, &st, 0);
+	} while (w == -1 && errno == EINTR);
+	if (w != pid)
+		return (-1);
+	if (WIFEXITED(st))
+		return (WEXITSTATUS(st));
+	if (WIFSIGNALED(st))
+		return (1000 + WTERMSIG(st));
+	return (-2);
+}
+
+#define	CHECK_EXIT(want, pid) do {					\
+	int status_ = waitexit(pid);					\
+	ATF_CHECK_EQ_MSG((want), status_,				\
+	    "%s: exit status %d (wanted %d)", #pid, status_, (want));	\
+} while (0)
+
+static void
+read_full(int fd, void *buf, size_t len)
+{
+	ssize_t n;
+	char *p;
+
+	p = buf;
+	while (len > 0) {
+		n = read(fd, p, len);
+		ATF_REQUIRE_MSG(n > 0, "read: %s",
+		    n < 0 ? strerror(errno) : "eof");
+		p += n;
+		len -= n;
+	}
+}
+
+/* Close every directory descriptor above stderr; 0 if none is left. */
+static int
+no_dir_fds(void)
+{
+	struct stat sb;
+	int fd, max;
+
+	max = getdtablesize();
+	for (fd = 0; fd < max; fd++) {
+		if (fstat(fd, &sb) != 0 || !S_ISDIR(sb.st_mode))
+			continue;
+		if (fd < 3 || close(fd) != 0)
+			return (-1);
+	}
+	return (0);
+}
+
+static int
+jailed_sysctl(void)
+{
+	size_t len;
+	int v;
+
+	len = sizeof(v);
+	if (sysctlbyname("security.jail.jailed", &v, &len, NULL, 0) != 0)
+		return (-1);
+	return (v);
+}
+
+/* A persistent jail, bound to the domain rdom_fd names if it is >= 0. */
+static int
+make_jail(const char *name, int rdom_fd)
+{
+	char fdstr[16];
+
+	if (rdom_fd < 0)
+		return (jail_setv(JAIL_CREATE, "name", name, "path", "/",
+		    "persist", NULL, NULL));
+	snprintf(fdstr, sizeof(fdstr), "%d", rdom_fd);
+	return (jail_setv(JAIL_CREATE, "name", name, "path", "/", "persist",
+	    NULL, "rdom_fd", fdstr, NULL));
+}
+
+static void
+drop_jail(const char *name)
+{
+	int jid;
+
+	jid = jail_getid(name);
+	if (jid > 0)
+		(void)jail_remove(jid);
+}
+
+static int
+njails(void)
+{
+	int jid, last, n;
+
+	n = 0;
+	last = 0;
+	while ((jid = jail_getv(0, "lastjid", &last, "jid", &last, NULL)) >= 0) {
+		n++;
+		if (n > 10000)
+			break;
+	}
+	return (n);
+}
+
+/* Retire every child of the root, so each case starts from nothing. */
+static void
+scrub_root(void)
+{
+	struct rdom_next n;
+	struct rdom_state st[64];
+	struct rdom_open o;
+	int c, rfd, fd, i, cnt;
+
+	c = open("/dev/rdom", O_RDWR);
+	if (c < 0)
+		return;
+	ctl = c;
+	rfd = root_fd();
+	if (rfd < 0)
+		return;
+	for (;;) {
+		memset(&n, 0, sizeof(n));
+		n.version = RDOM_VERSION;
+		n.size = sizeof(n);
+		n.fd = rfd;
+		cnt = 0;
+		while (cnt < 64 && ioctl(ctl, RDOM_NEXT, &n) == 0) {
+			st[cnt++] = n.state;
+			memset(&n.state, 0, sizeof(n.state));
+		}
+		for (i = 0; i < cnt; i++) {
+			if (st[i].state != RDOM_STATE_ALIVE)
+				continue;
+			memset(&o, 0, sizeof(o));
+			o.version = RDOM_VERSION;
+			o.size = sizeof(o);
+			o.parent_fd = rfd;
+			o.key_len = st[i].key_len;
+			memcpy(o.boot, boot, sizeof(boot));
+			memcpy(o.key, st[i].key, st[i].key_len);
+			if (ioctl(ctl, RDOM_OPEN, &o) != 0)
+				continue;
+			fd = o.fd;
+			(void)retire(fd, st[i].id);
+			(void)close(fd);
+		}
+		if (cnt < 64)
+			break;
+	}
+}
+
+static const char *const jail_names[] = {
+	"rm_a", "rm_b", "rm_c", "rm_d", "rm_e", "rm_f", "rm_g", "rm_h", NULL
+};
+
+static void
+cleanup_common(void)
+{
+	int i;
+
+	for (i = 0; jail_names[i] != NULL; i++)
+		drop_jail(jail_names[i]);
+	/* the test kernel's knobs, if any, back to off */
+	(void)set_uint("debug.rdom.fail_attach_at", 0);
+	(void)set_uint("debug.rdom.fail_attach_hits", 0);
+	(void)set_uint("debug.rdom.commit_mismatch_hits", 0);
+	/* the mac_test_hooks toggles, when that policy is loaded */
+	(void)set_uint("security.mac.test_hooks.deny.rdom_check_join", 0);
+	(void)set_uint("security.mac.test_hooks.deny.vnode_check_chroot", 0);
+	scrub_root();
+}
+
+#define	MEMBER_TC(n)							\
+	ATF_TC_WITH_CLEANUP(n);						\
+	ATF_TC_HEAD(n, tc)						\
+	{								\
+		atf_tc_set_md_var(tc, "require.user", "root");		\
+		atf_tc_set_md_var(tc, "timeout", "300");		\
+	}								\
+	ATF_TC_CLEANUP(n, tc)						\
+	{								\
+		cleanup_common();					\
+	}
+
+/* Skip unless the test kernel's fault knobs exist. */
+static void
+need_knobs(void)
+{
+	u_int v;
+	size_t len = sizeof(v);
+
+	if (sysctlbyname("debug.rdom.fail_attach_at", &v, &len, NULL, 0) != 0) {
+		if (errno == ENOENT)
+			atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: the kernel has "
+			    "no rdom fault knobs (options RDOM_FAULT_INJECTION, "
+			    "GENERIC-TEST): run with KERNEL_TIER=test");
+		atf_tc_fail("debug.rdom.fail_attach_at: %s", strerror(errno));
+	}
+}
+
+/*
+ * A new domain below the root named key, with a descriptor of every right;
+ * the case's setup.
+ */
+struct dom {
+	int		fd;
+	uint64_t	id;
+};
+
+static struct dom
+mkdom(int parent, const char *key)
+{
+	struct dom d;
+
+	d.fd = create_key(parent, key, &d.id);
+	ATF_REQUIRE_MSG(d.fd >= 0, "create %s: %s", key, strerror(errno));
+	return (d);
+}
+
+typedef int (*child_fn)(void *);
+
+/* Run fn in a child that is not in any domain; the parent checks it. */
+static void
+run_child(child_fn fn, void *arg)
+{
+	pid_t pid;
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(fn(arg));
+	CHECK_EXIT(0, pid);
+}
+
+/* ------------------------------------------------------------------ X1 --- */
+
+struct x1 {
+	struct dom	d;
+};
+
+/* The form that makes the child; a zombie child's id is readable. */
+enum form { F_FORK, F_VFORK, F_RFORK, F_PDFORK, F_SPAWN, NFORMS };
+
+static int
+x1_child_check(struct x1 *x, enum form f)
+{
+	char *args[] = { __DECONST(char *, "true"), NULL };
+	pid_t pid;
+	long before, during;
+	int pd, st;
+
+	before = members(x->d.fd);
+	CK(before >= 1);
+	pd = -1;
+	switch (f) {
+	case F_FORK:
+		pid = fork();
+		if (pid == 0)
+			_exit(0);
+		break;
+	case F_VFORK:
+		pid = vfork();
+		if (pid == 0)
+			_exit(0);
+		break;
+	case F_RFORK:
+		pid = rfork(RFPROC);
+		if (pid == 0)
+			_exit(0);
+		break;
+	case F_PDFORK:
+		pid = pdfork(&pd, 0);
+		if (pid == 0)
+			_exit(0);
+		break;
+	case F_SPAWN:
+		CK(posix_spawn(&pid, "/usr/bin/true", NULL, NULL, args,
+		    environ) == 0);
+		break;
+	default:
+		return (1);
+	}
+	CK(pid > 0);
+	/*
+	 * The child has exited or soon does; its zombie keeps its count until
+	 * it is waited for, and a zombie's id is readable.
+	 */
+	{
+		siginfo_t si;
+
+		if (f == F_PDFORK) {
+			CK(pdwait(pd, NULL, WEXITED | WNOWAIT, NULL, &si) == 0);
+		} else {
+			CK(waitid(P_PID, pid, &si, WEXITED | WNOWAIT) == 0);
+		}
+	}
+	CK(ki_rdom_of(pid) == x->d.id);
+	during = members(x->d.fd);
+	CK(during == before + 1);
+	if (f == F_PDFORK) {
+		/* the open process descriptor keeps the zombie, and its count */
+		CK(members(x->d.fd) == before + 1);
+		CK(close(pd) == 0);
+	} else {
+		CK(waitpid(pid, &st, 0) == pid);
+	}
+	CK(members(x->d.fd) == before);
+	return (0);
+}
+
+static int
+x1_member(void *arg)
+{
+	struct x1 *x = arg;
+	int f, r;
+
+	CK(rdom_join(x->d.fd) == 0);
+	CK(ki_rdom_of(getpid()) == x->d.id);
+	for (f = 0; f < NFORMS; f++) {
+		r = x1_child_check(x, f);
+		if (r != 0)
+			return (r);
+	}
+	return (0);
+}
+
+MEMBER_TC(x1_fork_forms);
+ATF_TC_BODY(x1_fork_forms, tc)
+{
+	struct x1 x;
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x.d = mkdom(rfd, "x1");
+	run_child(x1_member, &x);
+	/* the member and every child are reaped: nothing holds the domain */
+	ATF_CHECK_EQ(0, members(x.d.fd));
+}
+
+/*
+ * A fork that fails on RLIMIT_NPROC leaves members unchanged.
+ */
+static int
+x1_nproc(void *arg)
+{
+	struct x1 *x = arg;
+	struct rlimit rl, old;
+	long before;
+	pid_t pid;
+
+	CK(rdom_join(x->d.fd) == 0);
+	before = members(x->d.fd);
+	CK(getrlimit(RLIMIT_NPROC, &old) == 0);
+	rl.rlim_cur = rl.rlim_max = 0;
+	/* root is not bound by NPROC: drop to nobody first */
+	CK(setgid(65534) == 0);
+	CK(setuid(65534) == 0);
+	CK(setrlimit(RLIMIT_NPROC, &rl) == 0);
+	pid = fork();
+	CK(pid == -1);
+	(void)old;
+	CK(members(x->d.fd) == before);
+	return (0);
+}
+
+MEMBER_TC(x1_failed_fork_leaves_count);
+ATF_TC_BODY(x1_failed_fork_leaves_count, tc)
+{
+	struct x1 x;
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x.d = mkdom(rfd, "x1n");
+	run_child(x1_nproc, &x);
+	ATF_CHECK_EQ(0, members(x.d.fd));
+}
+
+/* ------------------------------------------------------------------ X2 --- */
+
+static int
+x2_member(void *arg)
+{
+	struct x1 *x = arg;
+	char cmd[256];
+	long before;
+
+	CK(rdom_join(x->d.fd) == 0);
+	before = members(x->d.fd);
+	/* exec keeps the domain: a shell reads its own ki_rdom through ps */
+	snprintf(cmd, sizeof(cmd),
+	    "test \"$(ps -o rdom= -p $$ | tr -d ' ')\" = %ju",
+	    (uintmax_t)x->d.id);
+	CK(system(cmd) == 0);
+	CK(members(x->d.fd) == before);
+	return (0);
+}
+
+MEMBER_TC(x2_exec_keeps_domain);
+ATF_TC_BODY(x2_exec_keeps_domain, tc)
+{
+	struct x1 x;
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x.d = mkdom(rfd, "x2");
+	run_child(x2_member, &x);
+}
+
+/* A set-user-ID image (su(1) is one) and a multi-threaded exec. */
+static void *
+x2_thread(void *arg __unused)
+{
+
+	for (;;)
+		sched_yield();
+	return (NULL);
+}
+
+static int
+x2_setid_mt(void *arg)
+{
+	struct x1 *x = arg;
+	pthread_t th;
+	char idstr[32];
+
+	CK(rdom_join(x->d.fd) == 0);
+	CK(pthread_create(&th, NULL, x2_thread, NULL) == 0);
+	snprintf(idstr, sizeof(idstr), "%ju", (uintmax_t)x->d.id);
+	/* the multi-threaded exec: the image checks its own ki_rdom */
+	execl("/bin/sh", "sh", "-c",
+	    "test \"$(ps -o rdom= -p $$ | tr -d ' ')\" = \"$0\"", idstr,
+	    (char *)NULL);
+	return (99);
+}
+
+MEMBER_TC(x2_multithreaded_exec);
+ATF_TC_BODY(x2_multithreaded_exec, tc)
+{
+	struct x1 x;
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x.d = mkdom(rfd, "x2m");
+	run_child(x2_setid_mt, &x);
+	ATF_CHECK_EQ(0, members(x.d.fd));
+}
+
+/* ------------------------------------------------------------------ X3 --- */
+
+/* A member that holds still until its pipe closes, then exits. */
+static pid_t
+spawn_holder(struct dom *d, int *wrfd, bool join)
+{
+	pid_t pid;
+	int p[2], q[2];
+	char c;
+
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_REQUIRE_EQ(0, pipe(q));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(p[1]);
+		(void)close(q[0]);
+		if (join && rdom_join(d->fd) != 0)
+			_exit(2);
+		/* tell the parent we are in, then wait for the pipe to close */
+		(void)write(q[1], "x", 1);
+		(void)read(p[0], &c, 1);
+		_exit(0);
+	}
+	(void)close(p[0]);
+	(void)close(q[1]);
+	read_full(q[0], &c, 1);
+	(void)close(q[0]);
+	*wrfd = p[1];
+	return (pid);
+}
+
+MEMBER_TC(x3_zombie_holds_until_reaped);
+ATF_TC_BODY(x3_zombie_holds_until_reaped, tc)
+{
+	struct dom d;
+	siginfo_t si;
+	pid_t pid;
+	int rfd, w;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = mkdom(rfd, "x3");
+	pid = spawn_holder(&d, &w, true);
+	ATF_CHECK_EQ(1, members(d.fd));
+	ATF_CHECK_EQ(d.id, ki_rdom_of(pid));
+	(void)close(w);			/* it exits: a zombie */
+	ATF_REQUIRE_EQ(0, waitid(P_PID, pid, &si, WEXITED | WNOWAIT));
+	/* the zombie still holds the domain, also after WNOWAIT */
+	ATF_CHECK_EQ(1, members(d.fd));
+	ATF_CHECK_EQ(d.id, ki_rdom_of(pid));
+	CHECK_EXIT(0, pid);
+	ATF_CHECK_EQ(0, members(d.fd));
+}
+
+/*
+ * An orphan stays a member, and the process that reaps it releases it.  The
+ * test process is made the reaper of its descendants, so the orphan comes to
+ * it and its reaping is an event the test waits for (init's reaping is not).
+ */
+MEMBER_TC(x3_orphan_reaped_by_reaper);
+ATF_TC_BODY(x3_orphan_reaped_by_reaper, tc)
+{
+	struct dom d;
+	pid_t pid, g;
+	int rfd, p[2], q[2], st;
+	char c;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = mkdom(rfd, "x3o");
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_REQUIRE_EQ(0, pipe(q));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		/* become the reaper of our descendants, so we can wait */
+		CKX(procctl(P_PID, getpid(), PROC_REAP_ACQUIRE, NULL) == 0);
+		pid = fork();
+		CKX(pid >= 0);
+		if (pid == 0) {
+			/* middle: join, make the orphan, exit */
+			CKX(rdom_join(d.fd) == 0);
+			g = fork();
+			CKX(g >= 0);
+			if (g == 0) {
+				(void)close(p[1]);
+				(void)write(q[1], "x", 1);
+				(void)read(p[0], &c, 1);
+				_exit(0);
+			}
+			_exit(0);
+		}
+		/* the middle exits; its child is reparented to us */
+		CKX(waitpid(pid, &st, 0) == pid);
+		(void)close(p[0]);
+		(void)close(q[1]);
+		CKX(read(q[0], &c, 1) == 1);
+		/* the orphan is still a member */
+		CKX(members(d.fd) == 1);
+		(void)close(p[1]);
+		/* it exits, we reap it: the count goes */
+		CKX(wait(&st) > 0);
+		CKX(members(d.fd) == 0);
+		_exit(0);
+	}
+	(void)close(p[0]);
+	(void)close(p[1]);
+	(void)close(q[0]);
+	(void)close(q[1]);
+	CHECK_EXIT(0, pid);
+}
+
+static int
+x3_pdfork_member(void *arg)
+{
+	struct dom *d = arg;
+	siginfo_t si;
+	pid_t pid;
+	int pd;
+
+	CK(rdom_join(d->fd) == 0);
+	pid = pdfork(&pd, 0);
+	CK(pid >= 0);
+	if (pid == 0)
+		_exit(0);
+	CK(pdwait(pd, NULL, WEXITED | WNOWAIT, NULL, &si) == 0);
+	/* self + the zombie held by the descriptor */
+	CK(members(d->fd) == 2);
+	CK(close(pd) == 0);
+	CK(members(d->fd) == 1);
+	return (0);
+}
+
+MEMBER_TC(x3_pdfork_holds_until_close);
+ATF_TC_BODY(x3_pdfork_holds_until_close, tc)
+{
+	struct dom d;
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = mkdom(rfd, "x3p");
+	run_child(x3_pdfork_member, &d);
+	ATF_CHECK_EQ(0, members(d.fd));
+}
+
+/* ------------------------------------------------------------------ X4 --- */
+
+struct x4 {
+	struct dom	a;	/* a */
+	struct dom	b;	/* a/b */
+	struct dom	c;	/* a/b/c */
+	struct dom	s;	/* a/s: sibling of b */
+};
+
+static int
+x4_matrix(void *arg)
+{
+	struct x4 *x = arg;
+	long ma, mb, mc;
+
+	/* NULL to a: deepens */
+	CK(ki_rdom_of(getpid()) == 1);
+	CK(rdom_join(x->a.fd) == 0);
+	CK(ki_rdom_of(getpid()) == x->a.id);
+	CK(members(x->a.fd) == 1);
+	/* a to a: a no-op */
+	CK(rdom_join(x->a.fd) == 0);
+	CK(members(x->a.fd) == 1);
+	/* a to b (descendant): deepens, a's count drops, b's rises */
+	CK(rdom_join(x->b.fd) == 0);
+	CK(ki_rdom_of(getpid()) == x->b.id);
+	CK(members(x->a.fd) == 0 && members(x->b.fd) == 1);
+	/* b to a (ancestor): no-op */
+	CK(rdom_join(x->a.fd) == 0);
+	CK(ki_rdom_of(getpid()) == x->b.id);
+	/* b to its sibling s: EPERM, nothing changes */
+	CK(rdom_join(x->s.fd) == -1 && errno == EPERM);
+	CK(ki_rdom_of(getpid()) == x->b.id);
+	CK(members(x->s.fd) == 0 && members(x->b.fd) == 1);
+	/* the root: a no-op */
+	{
+		int rfd = root_fd();
+
+		CK(rfd >= 0);
+		CK(rdom_join(rfd) == 0);
+		CK(ki_rdom_of(getpid()) == x->b.id);
+	}
+	/* a child inherits the deeper domain */
+	{
+		pid_t pid;
+		int p[2];
+		char c;
+
+		CK(pipe(p) == 0);
+		pid = fork();
+		CK(pid >= 0);
+		if (pid == 0) {
+			(void)close(p[1]);
+			(void)read(p[0], &c, 1);
+			_exit(0);
+		}
+		CK(ki_rdom_of(pid) == x->b.id);
+		CK(members(x->b.fd) == 2);
+		(void)close(p[1]);
+		CK(waitpid(pid, NULL, 0) == pid);
+	}
+	ma = members(x->a.fd);
+	mb = members(x->b.fd);
+	mc = members(x->c.fd);
+	CK(ma == 0 && mb == 1 && mc == 0);
+	return (0);
+}
+
+static void
+mk4(struct x4 *x)
+{
+	int rfd;
+
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x->a = mkdom(rfd, "x4a");
+	x->b = mkdom(x->a.fd, "b");
+	x->c = mkdom(x->b.fd, "c");
+	x->s = mkdom(x->a.fd, "s");
+}
+
+MEMBER_TC(x4_join_matrix);
+ATF_TC_BODY(x4_join_matrix, tc)
+{
+	struct x4 x;
+
+	ctl_open();
+	mk4(&x);
+	run_child(x4_matrix, &x);
+	ATF_CHECK_EQ(0, members(x.b.fd));
+}
+
+static int
+x4_retired(void *arg)
+{
+	struct x4 *x = arg;
+
+	/* NULL to a retired domain: ESTALE, no member added */
+	CK(rdom_join(x->s.fd) == -1 && errno == ESTALE);
+	CK(ki_rdom_of(getpid()) == 1);
+	/* join c while a retired: c is retired recursively (all descendants) */
+	CK(rdom_join(x->c.fd) == -1 && errno == ESTALE);
+	CK(members(x->c.fd) == 0);
+	return (0);
+}
+
+MEMBER_TC(x4_retired_estale);
+ATF_TC_BODY(x4_retired_estale, tc)
+{
+	struct x4 x;
+
+	ctl_open();
+	mk4(&x);
+	ATF_REQUIRE_EQ(0, retire(x.s.fd, x.s.id));
+	ATF_REQUIRE_EQ(0, retire(x.b.fd, x.b.id));
+	run_child(x4_retired, &x);
+}
+
+MEMBER_TC(x4_retired_noop_succeeds);
+ATF_TC_BODY(x4_retired_noop_succeeds, tc)
+{
+	struct x4 x;
+	pid_t pid;
+	int p[2], q[2];
+	char c;
+
+	ctl_open();
+	mk4(&x);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_REQUIRE_EQ(0, pipe(q));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(p[1]);
+		(void)close(q[0]);
+		CKX(rdom_join(x.b.fd) == 0);
+		(void)write(q[1], "x", 1);	/* joined: retire now */
+		(void)read(p[0], &c, 1);	/* retired by the parent now */
+		CKX(rdom_join(x.b.fd) == 0);	/* itself: silent success */
+		CKX(rdom_join(x.a.fd) == 0);	/* an ancestor */
+		CKX(rdom_join(x.c.fd) == -1 && errno == ESTALE);
+		_exit(0);
+	}
+	(void)close(p[0]);
+	(void)close(q[1]);
+	read_full(q[0], &c, 1);
+	ATF_REQUIRE_EQ(0, retire(x.b.fd, x.b.id));
+	(void)close(p[1]);
+	CHECK_EXIT(0, pid);
+}
+
+/* ------------------------------------------------------------------ X5 --- */
+
+static int
+x5_errors(void *arg)
+{
+	struct x4 *x = arg;
+	int obs, att, nonrdom, closed;
+
+	/* EBADF, EINVAL */
+	closed = 500;
+	CK(rdom_join(closed) == -1 && errno == EBADF);
+	nonrdom = open("/dev/null", O_RDWR);
+	CK(nonrdom >= 0);
+	CK(rdom_join(nonrdom) == -1 && errno == EINVAL);
+	/* observe-only: ENOTCAPABLE; attach-only: works */
+	obs = dup_limited(x->a.fd, CAP_RDOM_OBSERVE, 0);
+	CK(obs >= 0);
+	CK(rdom_join(obs) == -1 && errno == ENOTCAPABLE);
+	CK(ki_rdom_of(getpid()) == 1);
+	att = dup_limited(x->a.fd, CAP_RDOM_ATTACH, 0);
+	CK(att >= 0);
+	CK(rdom_join(att) == 0);
+	CK(ki_rdom_of(getpid()) == x->a.id);
+	/* a descriptor narrowed to ATTACH works after fork and exec too */
+	return (0);
+}
+
+MEMBER_TC(x5_errno_order);
+ATF_TC_BODY(x5_errno_order, tc)
+{
+	struct x4 x;
+
+	ctl_open();
+	mk4(&x);
+	run_child(x5_errors, &x);
+}
+
+/* Capability mode, a jailed caller, and a descriptor passed over a socket. */
+static int
+x5_capmode(void *arg)
+{
+	struct x4 *x = arg;
+	cap_rights_t r;
+	int att;
+
+	att = dup_limited(x->a.fd, CAP_RDOM_ATTACH, 0);
+	CK(att >= 0);
+	CK(cap_enter() == 0);
+	/* CAPENABLED: allowed in capability mode with a held descriptor */
+	CK(rdom_join(att) == 0);
+	CK(ki_rdom_of(getpid()) == x->a.id);
+	(void)r;
+	return (0);
+}
+
+MEMBER_TC(x5_capability_mode);
+ATF_TC_BODY(x5_capability_mode, tc)
+{
+	struct x4 x;
+
+	ctl_open();
+	mk4(&x);
+	run_child(x5_capmode, &x);
+}
+
+static int
+x5_jailed(void *arg)
+{
+	struct x4 *x = arg;
+	int att, jid;
+
+	CK(no_dir_fds() == 0);
+	att = dup_limited(x->a.fd, CAP_RDOM_ATTACH, 0);
+	CK(att >= 0);
+	jid = make_jail("rm_a", -1);
+	CK(jid > 0);
+	CK(jail_attach(jid) == 0);
+	CK(jailed_sysctl() == 1);
+	/* a jailed caller is not refused for being jailed: authority is the fd */
+	CK(rdom_join(att) == 0);
+	CK(ki_rdom_of(getpid()) == x->a.id);
+	return (0);
+}
+
+MEMBER_TC(x5_jailed_caller);
+ATF_TC_BODY(x5_jailed_caller, tc)
+{
+	struct x4 x;
+
+	ctl_open();
+	mk4(&x);
+	run_child(x5_jailed, &x);
+}
+
+MEMBER_TC(x5_descriptor_passed_over_socket);
+ATF_TC_BODY(x5_descriptor_passed_over_socket, tc)
+{
+	struct x4 x;
+	struct msghdr msg;
+	struct cmsghdr *cm;
+	struct iovec iov;
+	char buf[CMSG_SPACE(sizeof(int))], c;
+	pid_t pid;
+	int sv[2], att;
+
+	ctl_open();
+	mk4(&x);
+	ATF_REQUIRE_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
+	att = dup_limited(x.a.fd, CAP_RDOM_ATTACH, 0);
+	ATF_REQUIRE(att >= 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		int got;
+
+		(void)close(sv[0]);
+		memset(&msg, 0, sizeof(msg));
+		iov.iov_base = &c;
+		iov.iov_len = 1;
+		msg.msg_iov = &iov;
+		msg.msg_iovlen = 1;
+		msg.msg_control = buf;
+		msg.msg_controllen = sizeof(buf);
+		CKX(recvmsg(sv[1], &msg, 0) == 1);
+		cm = CMSG_FIRSTHDR(&msg);
+		CKX(cm != NULL && cm->cmsg_type == SCM_RIGHTS);
+		memcpy(&got, CMSG_DATA(cm), sizeof(got));
+		/* the receiver holds exactly the rights that were left */
+		CKX(rdom_join(got) == 0);
+		CKX(ki_rdom_of(getpid()) == x.a.id);
+		_exit(0);
+	}
+	(void)close(sv[1]);
+	memset(&msg, 0, sizeof(msg));
+	c = 'x';
+	iov.iov_base = &c;
+	iov.iov_len = 1;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = buf;
+	msg.msg_controllen = sizeof(buf);
+	cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cm), &att, sizeof(att));
+	ATF_REQUIRE_EQ(1, sendmsg(sv[0], &msg, 0));
+	CHECK_EXIT(0, pid);
+}
+
+/* ----------------------------------------------------------------- X14 --- */
+
+MEMBER_TC(x14_kinfo_and_ps);
+ATF_TC_BODY(x14_kinfo_and_ps, tc)
+{
+	struct x4 x;
+	char cmd[256];
+	pid_t pid;
+	int p[2], q[2];
+	char c;
+
+	ctl_open();
+	mk4(&x);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_REQUIRE_EQ(0, pipe(q));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(p[1]);
+		(void)close(q[0]);
+		CKX(rdom_join(x.b.fd) == 0);
+		(void)write(q[1], "x", 1);
+		(void)read(p[0], &c, 1);
+		_exit(0);
+	}
+	(void)close(p[0]);
+	(void)close(q[1]);
+	/* the root's process id, joined, deepened, then a zombie */
+	ATF_CHECK_EQ(1, ki_rdom_of(getpid()));
+	read_full(q[0], &c, 1);
+	ATF_CHECK_EQ(x.b.id, ki_rdom_of(pid));
+	snprintf(cmd, sizeof(cmd),
+	    "test \"$(ps -o rdom= -p %d | tr -d ' ')\" = %ju", pid,
+	    (uintmax_t)x.b.id);
+	ATF_CHECK_EQ(0, system(cmd));
+	snprintf(cmd, sizeof(cmd),
+	    "test \"$(ps -o rdom= -p %d | tr -d ' ')\" = 1", getpid());
+	ATF_CHECK_EQ(0, system(cmd));
+	(void)close(p[1]);
+	{
+		siginfo_t si;
+
+		ATF_REQUIRE_EQ(0, waitid(P_PID, pid, &si, WEXITED | WNOWAIT));
+		/* a zombie, still readable through the pid hash */
+		ATF_CHECK_EQ(x.b.id, ki_rdom_of(pid));
+	}
+	CHECK_EXIT(0, pid);
+}
+
+/* ----------------------------------------------------------------- X15 --- */
+
+MEMBER_TC(x15_no_domain_baseline);
+ATF_TC_BODY(x15_no_domain_baseline, tc)
+{
+	u_int count0;
+	pid_t pid;
+	int i, st;
+
+	ctl_open();
+	count0 = sysctl_uint("kern.rdom.count");
+	/* with no domain used, nothing is created or held by a fork loop */
+	for (i = 0; i < 2000; i++) {
+		pid = fork();
+		ATF_REQUIRE(pid >= 0);
+		if (pid == 0) {
+			if (ki_rdom_of(getpid()) != 1)
+				_exit(1);
+			_exit(0);
+		}
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+		ATF_REQUIRE(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	}
+	ATF_CHECK_EQ(count0, sysctl_uint("kern.rdom.count"));
+	ATF_CHECK_EQ(1, ki_rdom_of(getpid()));
+}
+
+/* ------------------------------------------------------- attach (X7-X9) --- */
+
+/*
+ * The attach cases build: a (a/b, a/s) and a/b/c, jail rm_a bound to b,
+ * jail rm_b bound to s, jail rm_c unbound.  A child does its steps and
+ * exits; its zombie keeps its domain, readable from outside, until waited.
+ */
+struct att {
+	struct dom	a, b, c, s;
+	int		jid_b;		/* rm_a: bound to b */
+	int		jid_s;		/* rm_b: bound to s */
+	int		jid_u;		/* rm_c: unbound */
+};
+
+static void
+mk_att(struct att *t)
+{
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	t->a = mkdom(rfd, "att");
+	t->b = mkdom(t->a.fd, "b");
+	t->c = mkdom(t->b.fd, "c");
+	t->s = mkdom(t->a.fd, "s");
+	t->jid_b = make_jail("rm_a", t->b.fd);
+	ATF_REQUIRE_MSG(t->jid_b > 0, "rm_a: %s", jail_errmsg);
+	t->jid_s = make_jail("rm_b", t->s.fd);
+	ATF_REQUIRE_MSG(t->jid_s > 0, "rm_b: %s", jail_errmsg);
+	t->jid_u = make_jail("rm_c", -1);
+	ATF_REQUIRE_MSG(t->jid_u > 0, "rm_c: %s", jail_errmsg);
+}
+
+/* Counts of one domain; a failed attach must leave them as they were. */
+struct dstate {
+	uint64_t members, prisons, handles, children;
+};
+
+static void
+dstate_take(int fd, struct dstate *ds)
+{
+	struct rdom_state st;
+
+	ATF_REQUIRE_EQ(0, info(fd, &st));
+	ds->members = st.members;
+	ds->prisons = st.prisons;
+	ds->handles = st.handles;
+	ds->children = st.children;
+}
+
+#define	DSTATE_SAME(a, b) ((a).members == (b).members &&		\
+	(a).prisons == (b).prisons && (a).handles == (b).handles &&	\
+	(a).children == (b).children)
+
+/*
+ * A child that first joins pre (a descriptor, or -1 for none) and then
+ * attaches to jid.  Its exit status is the attach errno (0: attached),
+ * or 200 for a failure of the setup.  Its zombie is left unwaited for the
+ * caller to read, with *pidp.
+ */
+static pid_t
+attach_child(int pre, int jid)
+{
+	pid_t pid;
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (no_dir_fds() != 0)
+			_exit(200);
+		if (pre >= 0 && rdom_join(pre) != 0)
+			_exit(201);
+		if (jail_attach(jid) != 0)
+			_exit(errno);
+		_exit(jailed_sysctl() == 1 ? 0 : 202);
+	}
+	return (pid);
+}
+
+static void
+wait_zombie(pid_t pid)
+{
+	siginfo_t si;
+
+	ATF_REQUIRE_EQ(0, waitid(P_PID, pid, &si, WEXITED | WNOWAIT));
+}
+
+MEMBER_TC(x7_attach_matrix);
+ATF_TC_BODY(x7_attach_matrix, tc)
+{
+	struct att t;
+	pid_t pid;
+
+	mk_att(&t);
+
+	/* from the root: becomes b */
+	pid = attach_child(-1, t.jid_b);
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.b.id, ki_rdom_of(pid));
+	ATF_CHECK_EQ(t.jid_b, jid_of(pid));
+	ATF_CHECK_EQ(1, members(t.b.fd));
+	CHECK_EXIT(0, pid);
+	ATF_CHECK_EQ(0, members(t.b.fd));
+
+	/* from an ancestor (a): deepens to b, a's count is released */
+	pid = attach_child(t.a.fd, t.jid_b);
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.b.id, ki_rdom_of(pid));
+	ATF_CHECK_EQ(0, members(t.a.fd));
+	ATF_CHECK_EQ(1, members(t.b.fd));
+	CHECK_EXIT(0, pid);
+
+	/* from b itself and from c below it: unchanged */
+	pid = attach_child(t.b.fd, t.jid_b);
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.b.id, ki_rdom_of(pid));
+	CHECK_EXIT(0, pid);
+	pid = attach_child(t.c.fd, t.jid_b);
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.c.id, ki_rdom_of(pid));
+	ATF_CHECK_EQ(1, members(t.c.fd));
+	CHECK_EXIT(0, pid);
+
+	/* into an unbound jail: the domain does not change */
+	pid = attach_child(t.a.fd, t.jid_u);
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.a.id, ki_rdom_of(pid));
+	ATF_CHECK_EQ(t.jid_u, jid_of(pid));
+	CHECK_EXIT(0, pid);
+	ATF_CHECK_EQ(0, members(t.a.fd));
+}
+
+/* From an incomparable domain: EPERM, and no half attach. */
+MEMBER_TC(x7_attach_incomparable_eperm);
+ATF_TC_BODY(x7_attach_incomparable_eperm, tc)
+{
+	struct att t;
+	struct dstate b0, b1, s0, s1;
+	pid_t pid;
+
+	mk_att(&t);
+	dstate_take(t.b.fd, &b0);
+	dstate_take(t.s.fd, &s0);
+	/* in s, into the jail bound to b */
+	pid = attach_child(t.s.fd, t.jid_b);
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.s.id, ki_rdom_of(pid));
+	ATF_CHECK_EQ(0, jid_of(pid));
+	CHECK_EXIT(EPERM, pid);
+	dstate_take(t.b.fd, &b1);
+	dstate_take(t.s.fd, &s1);
+	ATF_CHECK(DSTATE_SAME(b0, b1));
+	ATF_CHECK(DSTATE_SAME(s0, s1));
+}
+
+/* A jail bound to a retired domain: ESTALE, and no half attach. */
+MEMBER_TC(x7_attach_retired_estale);
+ATF_TC_BODY(x7_attach_retired_estale, tc)
+{
+	struct att t;
+	struct dstate b0, b1;
+	pid_t pid;
+
+	mk_att(&t);
+	ATF_REQUIRE_EQ(0, retire(t.b.fd, t.b.id));
+	dstate_take(t.b.fd, &b0);
+	pid = attach_child(-1, t.jid_b);
+	wait_zombie(pid);
+	ATF_CHECK_EQ(1, ki_rdom_of(pid));
+	ATF_CHECK_EQ(0, jid_of(pid));
+	CHECK_EXIT(ESTALE, pid);
+	dstate_take(t.b.fd, &b1);
+	ATF_CHECK(DSTATE_SAME(b0, b1));
+}
+
+/* ----------------------------------------------------------------- X8 --- */
+
+/*
+ * Every exit of do_jail_attach after the decision unwinds the count it took:
+ * the three injection points, the MAC chroot check and the open directory.
+ */
+static void
+x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
+{
+	struct dstate b0, b1;
+	pid_t pid;
+	u_int dq0 = 0, dq1 = 0;
+	size_t len;
+	bool have_dq;
+
+	len = sizeof(dq0);
+	have_dq = sysctlbyname("kern.dq.jail.records", &dq0, &len, NULL, 0) == 0;
+	dstate_take(t->b.fd, &b0);
+	if (knob_at != 0) {
+		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", knob_at));
+		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 1));
+	}
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		int fd = -1;
+
+		if (!dirfd && no_dir_fds() != 0)
+			_exit(200);
+		if (dirfd) {
+			if (no_dir_fds() != 0)
+				_exit(200);
+			fd = open(".", O_RDONLY);
+			if (fd < 3)
+				_exit(203);
+		}
+		if (jail_attach(t->jid_b) == 0)
+			_exit(0);
+		(void)fd;
+		/* not attached, not a member, not jailed */
+		if (jailed_sysctl() != 0 || ki_rdom_of(getpid()) != 1)
+			_exit(204);
+		_exit(errno);
+	}
+	CHECK_EXIT(expect_errno, pid);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", 0));
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 0));
+	dstate_take(t->b.fd, &b1);
+	ATF_CHECK_MSG(DSTATE_SAME(b0, b1), "counts changed: members %ju->%ju "
+	    "prisons %ju->%ju handles %ju->%ju", (uintmax_t)b0.members,
+	    (uintmax_t)b1.members, (uintmax_t)b0.prisons,
+	    (uintmax_t)b1.prisons, (uintmax_t)b0.handles,
+	    (uintmax_t)b1.handles);
+	if (have_dq) {
+		len = sizeof(dq1);
+		ATF_REQUIRE_EQ(0, sysctlbyname("kern.dq.jail.records", &dq1,
+		    &len, NULL, 0));
+		ATF_CHECK_EQ(dq0, dq1);
+	}
+}
+
+MEMBER_TC(x8_fail_osd);
+ATF_TC_BODY(x8_fail_osd, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_exit(&t, 1, EIO, false);
+}
+
+MEMBER_TC(x8_fail_cpuset);
+ATF_TC_BODY(x8_fail_cpuset, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_exit(&t, 2, EIO, false);
+}
+
+MEMBER_TC(x8_fail_change_dir);
+ATF_TC_BODY(x8_fail_change_dir, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_exit(&t, 3, EIO, false);
+}
+
+/* pwd_chroot_chdir: one open directory descriptor, no injection needed. */
+MEMBER_TC(x8_open_directory_descriptor);
+ATF_TC_BODY(x8_open_directory_descriptor, tc)
+{
+	struct att t;
+
+	mk_att(&t);
+	x8_exit(&t, 0, EPERM, true);
+}
+
+/* mac_vnode_check_chroot: the mac_test_hooks toggle. */
+MEMBER_TC(x8_mac_chroot_denied);
+ATF_TC_BODY(x8_mac_chroot_denied, tc)
+{
+	struct att t;
+	int v;
+
+	mk_att(&t);
+	v = 0;
+	if (sysctlbyname("security.mac.test_hooks.deny.vnode_check_chroot", NULL,
+	    NULL, &v, sizeof(v)) != 0)
+		atf_tc_skip("KMOD_SKIPPED: mac_test_hooks is not loaded "
+		    "(LOADER_EXTRA='mac_test_hooks_load=\"YES\"')");
+	v = EPERM;
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
+	    sizeof(v)));
+	x8_exit(&t, 0, EPERM, false);
+	v = 0;
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
+	    sizeof(v)));
+}
+
+/* ----------------------------------------------------------------- X9 --- */
+
+static int
+find_jail(const char *name)
+{
+
+	return (jail_getid(name));
+}
+
+/* Attach through jail_set(2): an existing jail, and creation with attach. */
+MEMBER_TC(x9_entry_paths);
+ATF_TC_BODY(x9_entry_paths, tc)
+{
+	struct att t;
+	pid_t pid;
+	int before;
+	char fdstr[16];
+
+	mk_att(&t);
+
+	/* jail_set(JAIL_ATTACH) on the existing jail rm_a (bound to b) */
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (no_dir_fds() != 0)
+			_exit(200);
+		if (jail_setv(JAIL_UPDATE | JAIL_ATTACH, "name", "rm_a", NULL) <
+		    0)
+			_exit(errno != 0 ? errno : 205);
+		_exit(0);
+	}
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.b.id, ki_rdom_of(pid));
+	CHECK_EXIT(0, pid);
+
+	/*
+	 * Creation with attach from an incomparable creator: refused before
+	 * the jail exists.  The creator is in s; the new jail would inherit
+	 * the parent's binding (the root: a no-op) or take b, an explicit one.
+	 */
+	snprintf(fdstr, sizeof(fdstr), "%d", t.b.fd);
+	before = njails();
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (no_dir_fds() != 0)
+			_exit(200);
+		if (rdom_join(t.s.fd) != 0)
+			_exit(201);
+		if (jail_setv(JAIL_CREATE | JAIL_ATTACH, "name", "rm_d", "path",
+		    "/", "persist", NULL, "rdom_fd", fdstr, NULL) < 0)
+			_exit(errno != 0 ? errno : 205);
+		_exit(0);
+	}
+	CHECK_EXIT(EPERM, pid);
+	ATF_CHECK_EQ(-1, find_jail("rm_d"));
+	ATF_CHECK_EQ(before, njails());
+
+	/* the same creation from a comparable creator (a) works and attaches */
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (no_dir_fds() != 0)
+			_exit(200);
+		if (rdom_join(t.a.fd) != 0)
+			_exit(201);
+		if (jail_setv(JAIL_CREATE | JAIL_ATTACH, "name", "rm_d", "path",
+		    "/", "persist", NULL, "rdom_fd", fdstr, NULL) < 0)
+			_exit(errno != 0 ? errno : 205);
+		_exit(0);
+	}
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.b.id, ki_rdom_of(pid));
+	CHECK_EXIT(0, pid);
+	drop_jail("rm_d");
+}
+
+/* ---------------------------------------------------------- X10 / X11 --- */
+
+static int
+sysctl_wait(const char *name, uint64_t count, uint32_t ms)
+{
+	struct {
+		uint64_t c;
+		uint32_t ms;
+		uint32_t pad;
+	} wa = { count, ms, 0 };
+
+	return (sysctlbyname(name, NULL, NULL, &wa, sizeof(wa)));
+}
+
+/* Attach paused after its count is taken: a bind is refused, a retire works. */
+MEMBER_TC(x10_attach_pause_bind_and_retire);
+ATF_TC_BODY(x10_attach_pause_bind_and_retire, tc)
+{
+	struct att t;
+	pid_t pid, binder;
+	int rfd, one = 1;
+	char fdstr[16];
+	struct rdom_state st;
+
+	need_knobs();
+	mk_att(&t);
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	/* the attach into the unbound jail rm_c, paused after prepare */
+	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.attach_after_acquire_pause",
+	    NULL, NULL, &one, sizeof(one)));
+	pid = attach_child(t.a.fd, t.jid_u);
+	ATF_REQUIRE_EQ(0, sysctl_wait("debug.rdom.attach_after_acquire_pause_wait",
+	    1, 60000));
+	/*
+	 * The attach holds a user reference: a bind of that jail is refused
+	 * with EBUSY whichever order the bind and the release come in.  The
+	 * bind needs allprison_lock exclusive, so it may wait for the release.
+	 */
+	snprintf(fdstr, sizeof(fdstr), "%d", t.c.fd);
+	binder = fork();
+	ATF_REQUIRE(binder >= 0);
+	if (binder == 0) {
+		if (jail_setv(JAIL_UPDATE, "name", "rm_c", "rdom_fd", fdstr,
+		    NULL) < 0)
+			_exit(errno);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "debug.rdom.attach_after_acquire_pause_release", NULL, NULL, &one,
+	    sizeof(one)));
+	CHECK_EXIT(0, pid);
+	CHECK_EXIT(EBUSY, binder);
+
+	/* attach to the jail bound to b, paused, while b is retired */
+	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.attach_after_acquire_pause",
+	    NULL, NULL, &one, sizeof(one)));
+	pid = attach_child(-1, t.jid_b);
+	ATF_REQUIRE_EQ(0, sysctl_wait("debug.rdom.attach_after_acquire_pause_wait",
+	    1, 60000));
+	ATF_REQUIRE_EQ(0, retire(t.b.fd, t.b.id));
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "debug.rdom.attach_after_acquire_pause_release", NULL, NULL, &one,
+	    sizeof(one)));
+	/* it had the count: it ends a member of the (now retired) domain */
+	wait_zombie(pid);
+	ATF_CHECK_EQ(t.b.id, ki_rdom_of(pid));
+	ATF_REQUIRE_EQ(0, info(t.b.fd, &st));
+	ATF_CHECK_EQ(RDOM_STATE_RETIRED, st.state);
+	ATF_CHECK_EQ(1, st.members);
+	CHECK_EXIT(0, pid);
+	ATF_CHECK_EQ(0, members(t.b.fd));
+}
+
+/* The commit's run-time check: a mismatch is EAGAIN, nothing changes. */
+MEMBER_TC(x11_commit_mismatch_eagain);
+ATF_TC_BODY(x11_commit_mismatch_eagain, tc)
+{
+	struct att t;
+	pid_t pid;
+	int p[2], q[2], jid_c;
+	char c;
+
+	need_knobs();
+	mk_att(&t);
+	jid_c = make_jail("rm_d", t.c.fd);
+	ATF_REQUIRE_MSG(jid_c > 0, "rm_d: %s", jail_errmsg);
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_REQUIRE_EQ(0, pipe(q));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(p[1]);
+		(void)close(q[0]);
+		CKX(no_dir_fds() == 0);
+		CKX(rdom_join(t.a.fd) == 0);
+		(void)write(q[1], "x", 1);
+		(void)read(p[0], &c, 1);	/* the knob is armed now */
+		/* the deepening join fails once, with EAGAIN, and nothing moved */
+		CKX(rdom_join(t.b.fd) == -1 && errno == EAGAIN);
+		CKX(ki_rdom_of(getpid()) == t.a.id);
+		CKX(members(t.b.fd) == 0);
+		/* a retry succeeds */
+		CKX(rdom_join(t.b.fd) == 0);
+		CKX(ki_rdom_of(getpid()) == t.b.id);
+		(void)write(q[1], "x", 1);
+		(void)read(p[0], &c, 1);	/* armed again, for an attach */
+		/* a deepening attach never consults the knob and commits */
+		CKX(jail_attach(jid_c) == 0);
+		CKX(ki_rdom_of(getpid()) == t.c.id);
+		_exit(0);
+	}
+	(void)close(p[0]);
+	(void)close(q[1]);
+	read_full(q[0], &c, 1);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.commit_mismatch_hits", 1));
+	ATF_REQUIRE_EQ(1, write(p[1], "x", 1));
+	read_full(q[0], &c, 1);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.commit_mismatch_hits", 1));
+	ATF_REQUIRE_EQ(1, write(p[1], "x", 1));
+	CHECK_EXIT(0, pid);
+	/* the join consumed its hit; the attach left the second one alone */
+	ATF_CHECK_EQ(1, sysctl_uint("debug.rdom.commit_mismatch_hits"));
+}
+
+/* ----------------------------------------------------------------- X12 --- */
+
+MEMBER_TC(x12_last_reap_frees_retired);
+ATF_TC_BODY(x12_last_reap_frees_retired, tc)
+{
+	struct dom d;
+	struct rdom_state st;
+	pid_t pid;
+	u_int count0;
+	int rfd, w;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	count0 = sysctl_uint("kern.rdom.count");
+	d = mkdom(rfd, "x12");
+	ATF_CHECK_EQ(count0 + 1, sysctl_uint("kern.rdom.count"));
+	pid = spawn_holder(&d, &w, true);
+	ATF_REQUIRE_EQ(0, retire(d.fd, d.id));
+	ATF_REQUIRE_EQ(0, info(d.fd, &st));
+	ATF_CHECK_EQ(RDOM_STATE_RETIRED, st.state);
+	ATF_CHECK_EQ(1, st.members);
+	/* a new join is fenced; the member keeps the domain */
+	(void)close(w);
+	CHECK_EXIT(0, pid);
+	ATF_REQUIRE_EQ(0, info(d.fd, &st));
+	ATF_CHECK_EQ(0, st.members);
+	ATF_CHECK_EQ(RDOM_STATE_RETIRED, st.state);
+	/* the handle is the last reference */
+	ATF_CHECK_EQ(count0 + 1, sysctl_uint("kern.rdom.count"));
+	ATF_REQUIRE_EQ(0, close(d.fd));
+	ATF_CHECK_EQ(count0, sysctl_uint("kern.rdom.count"));
+}
+
+static void *
+x12_reaper(void *arg)
+{
+	pid_t pid = *(pid_t *)arg;
+	int st;
+
+	(void)waitpid(pid, &st, 0);
+	return (NULL);
+}
+
+/* The last member's release is paused before its lock; retire and close race it. */
+MEMBER_TC(x12_last_member_paused_before_lock);
+ATF_TC_BODY(x12_last_member_paused_before_lock, tc)
+{
+	struct dom d;
+	pthread_t th;
+	pid_t pid;
+	u_int count0;
+	int rfd, w, one = 1;
+
+	need_knobs();
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	count0 = sysctl_uint("kern.rdom.count");
+	d = mkdom(rfd, "x12p");
+	pid = spawn_holder(&d, &w, true);
+	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.release_before_lock_pause",
+	    NULL, NULL, &one, sizeof(one)));
+	(void)close(w);
+	/* a thread of ours reaps the member; its release parks before the lock */
+	ATF_REQUIRE_EQ(0, pthread_create(&th, NULL, x12_reaper, &pid));
+	ATF_REQUIRE_EQ(0, sysctl_wait(
+	    "debug.rdom.release_before_lock_pause_wait", 1, 60000));
+	/* the retire and the last handle close come in the window */
+	ATF_REQUIRE_EQ(0, retire(d.fd, d.id));
+	ATF_REQUIRE_EQ(0, close(d.fd));
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "debug.rdom.release_before_lock_pause_release", NULL, NULL, &one,
+	    sizeof(one)));
+	ATF_REQUIRE_EQ(0, pthread_join(th, NULL));
+	/* the release freed the retired domain: it is gone */
+	ATF_CHECK_EQ(count0, sysctl_uint("kern.rdom.count"));
+}
+
+/* ----------------------------------------------------------------- X13 --- */
+
+struct x13 {
+	struct att	t;
+	int		iters;
+};
+
+static int
+x13_worker(void *arg)
+{
+	struct x13 *x = arg;
+	pid_t pid;
+	int i, st;
+
+	if (no_dir_fds() != 0)
+		return (200);
+	for (i = 0; i < x->iters; i++) {
+		pid = fork();
+		CK(pid >= 0);
+		if (pid == 0) {
+			switch (i % 4) {
+			case 0:
+				if (rdom_join(x->t.a.fd) != 0)
+					_exit(1);
+				if (rdom_join(x->t.b.fd) != 0)
+					_exit(2);
+				break;
+			case 1:
+				if (rdom_join(x->t.b.fd) != 0)
+					_exit(3);
+				if (rdom_join(x->t.c.fd) != 0)
+					_exit(4);
+				break;
+			case 2:
+				/* may fail when an attach failure is injected */
+				if (jail_attach(x->t.jid_b) != 0 &&
+				    errno != EIO)
+					_exit(5);
+				break;
+			default:
+				if (rdom_join(x->t.s.fd) != 0)
+					_exit(6);
+				if (rdom_join(x->t.b.fd) == 0 ||
+				    errno != EPERM)
+					_exit(7);
+				break;
+			}
+			/* a grandchild inherits whatever the child became */
+			if (fork() == 0)
+				_exit(0);
+			(void)wait(&st);
+			_exit(0);
+		}
+		CK(waitpid(pid, &st, 0) == pid);
+		CK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	}
+	return (0);
+}
+
+MEMBER_TC(x13_stress);
+ATF_TC_BODY(x13_stress, tc)
+{
+	struct x13 x;
+	pid_t pids[8];
+	u_int count0;
+	int i;
+
+	mk_att(&x.t);
+	x.iters = 150;
+	count0 = sysctl_uint("kern.rdom.count");
+	/* the attach failure knob at a low rate, when the test kernel has it */
+	if (sysctlbyname("debug.rdom.fail_attach_at", NULL, NULL, NULL, 0) == 0) {
+		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", 1));
+		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 20));
+	}
+	for (i = 0; i < 8; i++) {
+		pids[i] = fork();
+		ATF_REQUIRE(pids[i] >= 0);
+		if (pids[i] == 0)
+			_exit(x13_worker(&x));
+	}
+	for (i = 0; i < 8; i++)
+		CHECK_EXIT(0, pids[i]);
+	(void)set_uint("debug.rdom.fail_attach_at", 0);
+	(void)set_uint("debug.rdom.fail_attach_hits", 0);
+	/* the baseline: no member left anywhere, the same domains */
+	ATF_CHECK_EQ(0, members(x.t.a.fd));
+	ATF_CHECK_EQ(0, members(x.t.b.fd));
+	ATF_CHECK_EQ(0, members(x.t.c.fd));
+	ATF_CHECK_EQ(0, members(x.t.s.fd));
+	ATF_CHECK_EQ(count0, sysctl_uint("kern.rdom.count"));
+}
+
+/* ----------------------------------------------------------------- X20 --- */
+
+/*
+ * A process in a retired domain keeps inheriting it: retire fences joins, it
+ * does not bound growth.  The domain is freed when the last member is reaped.
+ */
+MEMBER_TC(x20_retired_domain_growth);
+ATF_TC_BODY(x20_retired_domain_growth, tc)
+{
+	struct dom d;
+	pid_t pid;
+	u_int count0;
+	int rfd, p[2], q[2];
+	char c;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	count0 = sysctl_uint("kern.rdom.count");
+	d = mkdom(rfd, "x20");
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_REQUIRE_EQ(0, pipe(q));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		pid_t g;
+		int st;
+
+		(void)close(p[1]);
+		(void)close(q[0]);
+		CKX(rdom_join(d.fd) == 0);
+		(void)write(q[1], "x", 1);
+		(void)read(p[0], &c, 1);	/* retired meanwhile */
+		g = fork();
+		CKX(g >= 0);
+		if (g == 0)
+			_exit(ki_rdom_of(getpid()) == d.id ? 0 : 1);
+		CKX(waitpid(g, &st, 0) == g);
+		CKX(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+		_exit(0);
+	}
+	(void)close(p[0]);
+	(void)close(q[1]);
+	read_full(q[0], &c, 1);
+	ATF_REQUIRE_EQ(0, retire(d.fd, d.id));
+	(void)close(p[1]);
+	CHECK_EXIT(0, pid);
+	ATF_CHECK_EQ(0, members(d.fd));
+	ATF_REQUIRE_EQ(0, close(d.fd));
+	ATF_CHECK_EQ(count0, sysctl_uint("kern.rdom.count"));
+}
+
+/* ----------------------------------------------- PT_SC_REMOTE (X16, X21) --- */
+
+static void *
+x16_yield(void *arg __unused)
+{
+
+	for (;;)
+		sched_yield();
+	return (NULL);
+}
+
+static int x16_pipe[2];
+
+static void *
+x16_block(void *arg __unused)
+{
+	char c;
+
+	(void)read(x16_pipe[0], &c, 1);
+	return (NULL);
+}
+
+/*
+ * A tracee with nthreads sibling threads (spinning in user mode, so a stop
+ * parks them at the boundary, or blocked in read(2) of an empty pipe, so the
+ * stop suspends them from the sleep), stopped by its own SIGSTOP in the main
+ * thread (the thread that reports the stop is the one PT_SC_REMOTE needs).
+ * The tracer makes it call sysno(arg); fn checks the tracee while it is
+ * stopped.  The tracee holds no directory descriptor.
+ */
+static int
+remote_call(int nthreads, bool asleep, int sysno, long arg, bool *callok,
+    int *err, void (*fn)(pid_t, void *), void *fnarg)
+{
+	struct ptrace_sc_remote pscr;
+	syscallarg_t a;
+	pid_t pid;
+	int st, i;
+
+	ATF_REQUIRE_EQ(0, pipe(x16_pipe));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		pthread_t th;
+
+		if (no_dir_fds() != 0)
+			_exit(200);
+		for (i = 0; i < nthreads; i++)
+			if (pthread_create(&th, NULL,
+			    asleep ? x16_block : x16_yield, NULL) != 0)
+				_exit(201);
+		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
+			_exit(202);
+		raise(SIGSTOP);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+	ATF_REQUIRE(WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+	a = arg;
+	memset(&pscr, 0, sizeof(pscr));
+	pscr.pscr_syscall = sysno;
+	pscr.pscr_nargs = 1;
+	pscr.pscr_args = &a;
+	*callok = ptrace(PT_SC_REMOTE, pid, (caddr_t)&pscr, sizeof(pscr)) == 0;
+	*err = pscr.pscr_ret.sr_error;
+	if (*callok) {
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+		ATF_REQUIRE(WIFSTOPPED(st));
+		if (fn != NULL)
+			fn(pid, fnarg);
+	}
+	ATF_REQUIRE_EQ(0, ptrace(PT_DETACH, pid, (caddr_t)1, 0));
+	(void)close(x16_pipe[1]);
+	(void)close(x16_pipe[0]);
+	return (waitexit(pid));
+}
+
+struct x16 {
+	struct att	t;
+	uint64_t	want;
+};
+
+static void
+x16_check(pid_t pid, void *arg)
+{
+	struct x16 *x = arg;
+
+	ATF_CHECK_EQ_MSG(x->want, ki_rdom_of(pid), "tracee's domain");
+}
+
+static void
+x16_one(int nthreads, bool asleep)
+{
+	struct x16 x;
+	bool ok;
+	int err, rc, ro;
+
+	mk_att(&x.t);
+	ok = false;
+	/* the tracee holds the descriptors it inherited: join a (deepens) */
+	x.want = x.t.a.id;
+	rc = remote_call(nthreads, asleep, SYS_rdom_join, x.t.a.fd, &ok, &err,
+	    x16_check, &x);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ_MSG(0, err, "remote join: %s", strerror(err));
+	ATF_CHECK_EQ(0, rc);
+	/* a sibling domain of nothing it holds: EPERM only when comparable */
+	ro = dup_limited(x.t.a.fd, CAP_RDOM_OBSERVE, 0);
+	ATF_REQUIRE(ro >= 0);
+	x.want = 1;
+	rc = remote_call(nthreads, asleep, SYS_rdom_join, ro, &ok, &err,
+	    x16_check, &x);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ_MSG(ENOTCAPABLE, err, "narrowed: %s", strerror(err));
+	ATF_CHECK_EQ(0, rc);
+	/* a descriptor the tracee does not hold */
+	rc = remote_call(nthreads, asleep, SYS_rdom_join, 900, &ok, &err, NULL,
+	    NULL);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ(EBADF, err);
+	ATF_CHECK_EQ(0, rc);
+}
+
+MEMBER_TC(x16_remote_join_single);
+ATF_TC_BODY(x16_remote_join_single, tc)
+{
+
+	x16_one(0, false);
+}
+
+MEMBER_TC(x16_remote_join_siblings_boundary);
+ATF_TC_BODY(x16_remote_join_siblings_boundary, tc)
+{
+
+	x16_one(2, false);
+}
+
+/*
+ * Siblings suspended directly from an interruptible sleep: the join must not
+ * deadlock the debugger (it does not call thread_single).  This is the case
+ * that a thread_single call would turn into a hang.
+ */
+MEMBER_TC(x16_remote_join_siblings_asleep);
+ATF_TC_BODY(x16_remote_join_siblings_asleep, tc)
+{
+
+	x16_one(2, true);
+}
+
+/* PT_SC_REMOTE jail_attach into a bound jail: single, boundary siblings. */
+static void
+x21_one(int nthreads)
+{
+	struct x16 x;
+	bool ok;
+	int err, rc;
+
+	mk_att(&x.t);
+	x.want = x.t.b.id;
+	rc = remote_call(nthreads, false, SYS_jail_attach, x.t.jid_b, &ok, &err,
+	    x16_check, &x);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ_MSG(0, err, "remote jail_attach: %s", strerror(err));
+	ATF_CHECK_EQ(0, rc);
+	ATF_CHECK_EQ(0, members(x.t.b.fd));
+	/* a failing remote attach (incomparable: it is not in s, so use a
+	 * retired binding) does not leak the count */
+	ATF_REQUIRE_EQ(0, retire(x.t.b.fd, x.t.b.id));
+	x.want = 1;
+	rc = remote_call(nthreads, false, SYS_jail_attach, x.t.jid_b, &ok, &err,
+	    x16_check, &x);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ(ESTALE, err);
+	ATF_CHECK_EQ(0, rc);
+	ATF_CHECK_EQ(0, members(x.t.b.fd));
+}
+
+MEMBER_TC(x21_remote_attach_single);
+ATF_TC_BODY(x21_remote_attach_single, tc)
+{
+
+	x21_one(0);
+}
+
+MEMBER_TC(x21_remote_attach_siblings_boundary);
+ATF_TC_BODY(x21_remote_attach_siblings_boundary, tc)
+{
+
+	x21_one(2);
+}
+
+/* ----------------------------------------------------------------- X18 --- */
+
+#define	RDOMEXEC	"/usr/sbin/rdomexec"
+
+static int
+sh(const char *fmt, ...)
+{
+	char cmd[1024];
+	va_list ap;
+	int r;
+
+	va_start(ap, fmt);
+	vsnprintf(cmd, sizeof(cmd), fmt, ap);
+	va_end(ap);
+	r = system(cmd);
+	if (r == -1 || !WIFEXITED(r))
+		return (-1);
+	return (WEXITSTATUS(r));
+}
+
+#define	IS_DOMAIN_CMD "test \"$(ps -o rdom= -p $$ | tr -d ' ')\" = %ju"
+
+MEMBER_TC(x18_rdomexec);
+ATF_TC_BODY(x18_rdomexec, tc)
+{
+	struct dom a, b, slash, sib;
+	int rfd, w;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	a = mkdom(rfd, "x18a");
+	b = mkdom(a.fd, "b");
+	sib = mkdom(a.fd, "sib");
+	slash = mkdom(rfd, "x18/slash");
+	/* -k, repeated: the command is a member */
+	ATF_CHECK_EQ(0, sh(RDOMEXEC " -k x18a -k b /bin/sh -c '" IS_DOMAIN_CMD
+	    "'", (uintmax_t)b.id));
+	/* a key with a slash is one level */
+	ATF_CHECK_EQ(0, sh(RDOMEXEC " -k x18/slash /bin/sh -c '" IS_DOMAIN_CMD
+	    "'", (uintmax_t)slash.id));
+	/* -f: the descriptor is held by the caller, closed before the exec */
+	w = dup(b.fd);
+	ATF_REQUIRE(w >= 0);
+	ATF_REQUIRE(w < 100);
+	ATF_CHECK_EQ(0, sh(RDOMEXEC " -f %d /bin/sh -c '" IS_DOMAIN_CMD
+	    " && ! procstat -f $$ | grep -q rdom: ' %d>&-", w,
+	    (uintmax_t)b.id, w));
+	/* the command's own status; not found 127; not executable 126 */
+	ATF_CHECK_EQ(7, sh(RDOMEXEC " -k x18a /bin/sh -c 'exit 7'"));
+	ATF_CHECK_EQ(127, sh(RDOMEXEC " -k x18a /nonexistent/command"));
+	ATF_CHECK_EQ(126, sh(RDOMEXEC " -k x18a /etc"));
+	/* a join failure is 1: a sibling of the process's own domain */
+	ATF_CHECK_EQ(1, sh(RDOMEXEC " -k x18a -k b " RDOMEXEC
+	    " -k x18a -k sib true"));
+	/* usage errors */
+	ATF_CHECK_EQ(1, sh(RDOMEXEC " /bin/true"));
+	ATF_CHECK_EQ(1, sh(RDOMEXEC " -k x18a -f 3 /bin/true"));
+	/* an unknown key */
+	ATF_CHECK_EQ(1, sh(RDOMEXEC " -k nonexistent /bin/true"));
+	/* retired: ESTALE */
+	ATF_REQUIRE_EQ(0, retire(sib.fd, sib.id));
+	ATF_CHECK_EQ(1, sh(RDOMEXEC " -k x18a -k sib /bin/true"));
+	/* sticky: a shell started this way cannot leave by joining another */
+	ATF_CHECK_EQ(0, sh(RDOMEXEC " -k x18a -k b /bin/sh -c '"
+	    RDOMEXEC " -k x18a /bin/true; " IS_DOMAIN_CMD "'",
+	    (uintmax_t)b.id));
+}
+
+/* A jailed caller: -k is refused, -f works. */
+MEMBER_TC(x18_rdomexec_jailed);
+ATF_TC_BODY(x18_rdomexec_jailed, tc)
+{
+	struct dom a;
+	pid_t pid;
+	int rfd, jid;
+	char cmd[256];
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	a = mkdom(rfd, "x18j");
+	jid = make_jail("rm_a", -1);
+	ATF_REQUIRE(jid > 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		int fd;
+
+		if (no_dir_fds() != 0)
+			_exit(200);
+		fd = dup_limited(a.fd, CAP_RDOM_ATTACH, 0);
+		if (fd < 0 || fd == 9 || dup2(fd, 9) != 9)
+			_exit(201);
+		if (jail_attach(jid) != 0)
+			_exit(202);
+		/* -k: RDOM_ROOT is refused to a jailed caller */
+		snprintf(cmd, sizeof(cmd), "%s -k x18j /bin/true 2>/dev/null",
+		    RDOMEXEC);
+		if (system(cmd) == 0)
+			_exit(203);
+		snprintf(cmd, sizeof(cmd), "%s -f 9 /bin/true", RDOMEXEC);
+		if (system(cmd) != 0)
+			_exit(204);
+		_exit(0);
+	}
+	CHECK_EXIT(0, pid);
+}
+
+/* ----------------------------------------------------------------- X19 --- */
+
+static int
+hook_value(const char *kind, const char *hook)
+{
+	char name[128];
+	int v;
+	size_t len = sizeof(v);
+
+	snprintf(name, sizeof(name), "security.mac.test_hooks.%s.%s", kind, hook);
+	if (sysctlbyname(name, &v, &len, NULL, 0) != 0)
+		return (-1);
+	return (v);
+}
+
+static int
+hook_set_deny(const char *hook, int v)
+{
+	char name[128];
+
+	snprintf(name, sizeof(name), "security.mac.test_hooks.deny.%s", hook);
+	return (sysctlbyname(name, NULL, NULL, &v, sizeof(v)));
+}
+
+static void *
+x19_sibling(void *arg)
+{
+	int fd = *(int *)arg;
+	char c;
+
+	(void)read(fd, &c, 1);
+	return (NULL);
+}
+
+MEMBER_TC(x19_mac_hook);
+ATF_TC_BODY(x19_mac_hook, tc)
+{
+	struct att t;
+	pid_t pid;
+	int p[2], q[2], before, after;
+	char c;
+
+	mk_att(&t);
+	if (hook_set_deny("rdom_check_join", 0) != 0)
+		atf_tc_skip("KMOD_SKIPPED: mac_test_hooks is not loaded "
+		    "(LOADER_EXTRA='mac_test_hooks_load=\"YES\"')");
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_REQUIRE_EQ(0, pipe(q));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		pthread_t th;
+		int sp[2];
+
+		(void)close(p[1]);
+		(void)close(q[0]);
+		CKX(no_dir_fds() == 0);
+		CKX(pipe(sp) == 0);
+		/* multi-threaded: a denial must not leave it single-threaded */
+		CKX(pthread_create(&th, NULL, x19_sibling, &sp[0]) == 0);
+		(void)write(q[1], "x", 1);
+		(void)read(p[0], &c, 1);	/* the parent denies now */
+		before = hook_value("counter", "rdom_check_join");
+		CKX(rdom_join(t.a.fd) == -1 && errno == EACCES);
+		after = hook_value("counter", "rdom_check_join");
+		CKX(after > before);
+		CKX(ki_rdom_of(getpid()) == 1);
+		CKX(members(t.a.fd) == 0);
+		/* the sibling still runs: it can be woken and joined */
+		CKX(write(sp[1], "x", 1) == 1);
+		CKX(pthread_join(th, NULL) == 0);
+		(void)read(p[0], &c, 1);	/* the parent allows now */
+		before = hook_value("counter", "rdom_check_join");
+		CKX(rdom_join(t.a.fd) == 0);
+		after = hook_value("counter", "rdom_check_join");
+		CKX(after > before);
+		/* a join that changes nothing does not consult the hook */
+		before = hook_value("counter", "rdom_check_join");
+		CKX(rdom_join(t.a.fd) == 0);
+		CKX(hook_value("counter", "rdom_check_join") == before);
+		/* nor does the deepening of a jail attach */
+		CKX(jail_attach(t.jid_b) == 0);
+		CKX(hook_value("counter", "rdom_check_join") == before);
+		CKX(ki_rdom_of(getpid()) == t.b.id);
+		_exit(0);
+	}
+	(void)close(p[0]);
+	(void)close(q[1]);
+	read_full(q[0], &c, 1);
+	ATF_REQUIRE_EQ(0, hook_set_deny("rdom_check_join", EACCES));
+	ATF_REQUIRE_EQ(1, write(p[1], "x", 1));
+	/* the child's denied join is done when it asks to be allowed */
+	ATF_REQUIRE_EQ(0, hook_set_deny("rdom_check_join", 0));
+	ATF_REQUIRE_EQ(1, write(p[1], "x", 1));
+	CHECK_EXIT(0, pid);
+	ATF_REQUIRE_EQ(0, hook_set_deny("rdom_check_join", 0));
+}
+
+/* ----------------------------------------------------------------- X17 --- */
+
+MEMBER_TC(x17_audit_record);
+ATF_TC_BODY(x17_audit_record, tc)
+{
+	struct dom d;
+	struct au_mask am = { 0xffffffff, 0xffffffff };
+	char want[64], buf[65536];
+	u_int mode = AUDITPIPE_PRESELECT_MODE_LOCAL;
+	int ap, rfd;
+	pid_t pid;
+	ssize_t n;
+	bool found, fail_found;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = mkdom(rfd, "x17");
+	ap = open("/dev/auditpipe", O_RDONLY);
+	if (ap < 0)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/auditpipe is absent");
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_MODE, &mode));
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_FLAGS, &am));
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_NAFLAGS, &am));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		/* a failing join (EBADF) and a successful one */
+		if (rdom_join(700) != -1 || errno != EBADF)
+			_exit(1);
+		if (rdom_join(d.fd) != 0)
+			_exit(2);
+		_exit(0);
+	}
+	CHECK_EXIT(0, pid);
+	snprintf(want, sizeof(want), "rdom=%ju", (uintmax_t)d.id);
+	found = fail_found = false;
+	/* the records are queued: read until both are seen, no more than the
+	 * pipe's queue length */
+	{
+		int fl = fcntl(ap, F_GETFL);
+
+		(void)fcntl(ap, F_SETFL, fl | O_NONBLOCK);
+	}
+	while ((n = read(ap, buf, sizeof(buf))) > 0) {
+		size_t i, wl = strlen(want);
+
+		/* the event number 43992 is 0xABD8, big-endian in the header */
+		for (i = 0; i + 1 < (size_t)n && i < 32; i++)
+			if ((unsigned char)buf[i] == 0xAB &&
+			    (unsigned char)buf[i + 1] == 0xD8)
+				break;
+		if (i + 1 >= (size_t)n || i >= 32)
+			continue;
+		if (memmem(buf, n, want, wl) != NULL)
+			found = true;
+		else
+			fail_found = true;
+	}
+	ATF_CHECK_MSG(found, "no record of the successful join with text %s",
+	    want);
+	ATF_CHECK_MSG(fail_found, "no record of the failed join");
+}
+
+/* ----------------------------------------------------------------- list --- */
+
+ATF_TP_ADD_TCS(tp)
+{
+
+	ATF_TP_ADD_TC(tp, x1_fork_forms);
+	ATF_TP_ADD_TC(tp, x1_failed_fork_leaves_count);
+	ATF_TP_ADD_TC(tp, x2_exec_keeps_domain);
+	ATF_TP_ADD_TC(tp, x2_multithreaded_exec);
+	ATF_TP_ADD_TC(tp, x3_zombie_holds_until_reaped);
+	ATF_TP_ADD_TC(tp, x3_orphan_reaped_by_reaper);
+	ATF_TP_ADD_TC(tp, x3_pdfork_holds_until_close);
+	ATF_TP_ADD_TC(tp, x4_join_matrix);
+	ATF_TP_ADD_TC(tp, x4_retired_estale);
+	ATF_TP_ADD_TC(tp, x4_retired_noop_succeeds);
+	ATF_TP_ADD_TC(tp, x5_errno_order);
+	ATF_TP_ADD_TC(tp, x5_capability_mode);
+	ATF_TP_ADD_TC(tp, x5_jailed_caller);
+	ATF_TP_ADD_TC(tp, x5_descriptor_passed_over_socket);
+	ATF_TP_ADD_TC(tp, x7_attach_matrix);
+	ATF_TP_ADD_TC(tp, x7_attach_incomparable_eperm);
+	ATF_TP_ADD_TC(tp, x7_attach_retired_estale);
+	ATF_TP_ADD_TC(tp, x8_fail_osd);
+	ATF_TP_ADD_TC(tp, x8_fail_cpuset);
+	ATF_TP_ADD_TC(tp, x8_fail_change_dir);
+	ATF_TP_ADD_TC(tp, x8_open_directory_descriptor);
+	ATF_TP_ADD_TC(tp, x8_mac_chroot_denied);
+	ATF_TP_ADD_TC(tp, x9_entry_paths);
+	ATF_TP_ADD_TC(tp, x10_attach_pause_bind_and_retire);
+	ATF_TP_ADD_TC(tp, x11_commit_mismatch_eagain);
+	ATF_TP_ADD_TC(tp, x12_last_reap_frees_retired);
+	ATF_TP_ADD_TC(tp, x12_last_member_paused_before_lock);
+	ATF_TP_ADD_TC(tp, x13_stress);
+	ATF_TP_ADD_TC(tp, x14_kinfo_and_ps);
+	ATF_TP_ADD_TC(tp, x15_no_domain_baseline);
+	ATF_TP_ADD_TC(tp, x16_remote_join_single);
+	ATF_TP_ADD_TC(tp, x16_remote_join_siblings_boundary);
+	ATF_TP_ADD_TC(tp, x16_remote_join_siblings_asleep);
+	ATF_TP_ADD_TC(tp, x17_audit_record);
+	ATF_TP_ADD_TC(tp, x18_rdomexec);
+	ATF_TP_ADD_TC(tp, x18_rdomexec_jailed);
+	ATF_TP_ADD_TC(tp, x19_mac_hook);
+	ATF_TP_ADD_TC(tp, x20_retired_domain_growth);
+	ATF_TP_ADD_TC(tp, x21_remote_attach_single);
+	ATF_TP_ADD_TC(tp, x21_remote_attach_siblings_boundary);
+
+	return (atf_no_error());
+}

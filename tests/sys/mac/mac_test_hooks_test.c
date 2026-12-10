@@ -29,6 +29,8 @@
 
 #include <sys/acl.h>
 #include <sys/resource.h>
+#include <sys/rdom.h>
+#include <sys/ioctl.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -59,6 +61,8 @@ static const char *deny_hooks[] = {
 	"mount_check_update",
 	"mount_check_unmount",
 	"system_check_kas_info",
+	"rdom_check_join",
+	"vnode_check_chroot",
 };
 
 static void
@@ -778,6 +782,97 @@ ATF_TC_CLEANUP(pts_check, tc)
 	reset_denies();
 }
 
+/* rdom_check_join (E0b): a deepening join consults the hook, a no-op does not. */
+ATF_TC_WITH_CLEANUP(rdom_check_join);
+ATF_TC_HEAD(rdom_check_join, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Exercise rdom_check_join hook");
+}
+ATF_TC_BODY(rdom_check_join, tc)
+{
+	struct rdom_root r;
+	struct rdom_open o;
+	pid_t pid;
+	int before, ctl, status;
+
+	reset_denies();
+	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
+	if (ctl < 0 && errno == ENOENT)
+		atf_tc_skip("/dev/rdom is absent: kernel without rdom");
+	ATF_REQUIRE(ctl >= 0);
+	memset(&r, 0, sizeof(r));
+	r.version = RDOM_VERSION;
+	r.size = sizeof(r);
+	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_ROOT, &r));
+	memset(&o, 0, sizeof(o));
+	o.version = RDOM_VERSION;
+	o.size = sizeof(o);
+	o.parent_fd = r.fd;
+	o.flags = RDOM_CREATE;
+	o.key_len = 3;
+	memcpy(o.boot, r.boot, sizeof(o.boot));
+	memcpy(o.key, "mth", 3);
+	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_OPEN, &o));
+	before = counter("rdom_check_join");
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		/* the deepening join is denied with the policy's errno */
+		write_deny_value("rdom_check_join", EACCES);
+		if (rdom_join(o.fd) != -1 || errno != EACCES)
+			_exit(1);
+		write_deny_value("rdom_check_join", 0);
+		/* allowed: a deepening join, then one that changes nothing */
+		if (rdom_join(o.fd) != 0)
+			_exit(2);
+		before = counter("rdom_check_join");
+		if (rdom_join(o.fd) != 0 ||
+		    counter("rdom_check_join") != before)
+			_exit(3);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	require_counter_bump("rdom_check_join", before);
+}
+ATF_TC_CLEANUP(rdom_check_join, tc)
+{
+	reset_denies();
+}
+
+/* vnode_check_chroot: the hook an attach-failure test denies (E0b). */
+ATF_TC_WITH_CLEANUP(chroot_check);
+ATF_TC_HEAD(chroot_check, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Exercise vnode_check_chroot hook");
+}
+ATF_TC_BODY(chroot_check, tc)
+{
+	pid_t pid;
+	int before, status;
+
+	reset_denies();
+	before = counter("vnode_check_chroot");
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		write_deny_value("vnode_check_chroot", EPERM);
+		if (chroot("/") != -1 || errno != EPERM)
+			_exit(1);
+		write_deny_value("vnode_check_chroot", 0);
+		_exit(chroot("/") == 0 ? 0 : 2);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	require_counter_bump("vnode_check_chroot", before);
+}
+ATF_TC_CLEANUP(chroot_check, tc)
+{
+	reset_denies();
+}
+
 ATF_TC_WITH_CLEANUP(kld_check);
 ATF_TC_HEAD(kld_check, tc)
 {
@@ -1013,6 +1108,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, vnode_notifications);
 	ATF_TP_ADD_TC(tp, mount_and_kas_info);
 	ATF_TP_ADD_TC(tp, pts_check);
+	ATF_TP_ADD_TC(tp, rdom_check_join);
+	ATF_TP_ADD_TC(tp, chroot_check);
 	ATF_TP_ADD_TC(tp, kld_check);
 	ATF_TP_ADD_TC(tp, vmm_check);
 	ATF_TP_ADD_TC(tp, zfs_snapshot_checks);
