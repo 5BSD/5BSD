@@ -51,3 +51,17 @@ cross_generic_kernel_objects(
         "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# ARM64 GENERIC Allwinner SID and thermal sensors.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_sid_thermal",
+    srcs = ["aw_sid.c", "aw_thermal.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/nvmem:arm64_headers", "//sys/dev/nvmem:arm64_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:cpufreq_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
