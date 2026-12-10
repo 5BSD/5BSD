@@ -52,3 +52,30 @@ amd64_generic_kernel_objects(name = "generic_filesystems_rpc_nlm_prot_xdr", srcs
 amd64_generic_kernel_objects(name = "generic_filesystems_rpc_sm_inter_xdr", srcs = ["sm_inter_xdr.c"],
     deps = ["//sys/net:filesystems_rpc_kernel_nlm_advlock_headers", "//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers", "//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers", "//sys/nlm:filesystems_rpc_kernel_sm_inter_xdr_headers", "//sys/rpc:filesystems_rpc_kernel_nlm_prot_clnt_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# ARM64 GENERIC NLM built-ins using target configuration options.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_nlm_advlock', srcs = ['nlm_advlock.c'],
+    deps = ['//sys/kgssapi:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nfs:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nfsclient:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nlm:filesystems_rpc_kernel_nfs_nfsdport_headers', '//sys/rpc:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_nlm_prot_clnt', srcs = ['nlm_prot_clnt.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nlm:filesystems_rpc_kernel_nlm_prot_clnt_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_clnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_nlm_prot_impl', srcs = ['nlm_prot_impl.c'],
+    deps = ['//sys/ddb:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nfs:filesystems_rpc_kernel_nlm_prot_impl_headers', '//sys/nlm:filesystems_rpc_kernel_nlm_prot_impl_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_impl_headers', '//sys/security/mac:filesystems_rpc_kernel_nfs_commonsubs_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_nlm_prot_server', srcs = ['nlm_prot_server.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nlm:filesystems_rpc_kernel_nfs_nfsdport_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_clnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_nlm_prot_svc', srcs = ['nlm_prot_svc.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nlm:filesystems_rpc_kernel_nfs_nfsdport_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_clnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_nlm_prot_xdr', srcs = ['nlm_prot_xdr.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nlm:filesystems_rpc_kernel_nlm_prot_clnt_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_clnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_sm_inter_xdr', srcs = ['sm_inter_xdr.c'],
+    deps = ['//sys/net:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/netinet6:filesystems_rpc_kernel_nlm_advlock_headers', '//sys/nlm:filesystems_rpc_kernel_sm_inter_xdr_headers', '//sys/rpc:filesystems_rpc_kernel_nlm_prot_clnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_nlm_object_files", srcs = [
+    ":arm64_generic_filesystems_rpc_nlm_advlock_object_files",
+    ":arm64_generic_filesystems_rpc_nlm_prot_clnt_object_files",
+    ":arm64_generic_filesystems_rpc_nlm_prot_impl_object_files",
+    ":arm64_generic_filesystems_rpc_nlm_prot_server_object_files",
+    ":arm64_generic_filesystems_rpc_nlm_prot_svc_object_files",
+    ":arm64_generic_filesystems_rpc_nlm_prot_xdr_object_files",
+    ":arm64_generic_filesystems_rpc_sm_inter_xdr_object_files",
+], visibility = ["//visibility:public"])
