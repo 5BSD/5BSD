@@ -236,3 +236,60 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_geom_install", directory = "geom",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC GEOM core and selected partitioning built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_bsd_enc', srcs = ['geom_bsd_enc.c'],
+    deps = ['//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_ctl', srcs = ['geom_ctl.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_ctl_headers', '//sys/vm:storage_core_kernel_geom_ctl_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_dev', srcs = ['geom_dev.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_dev_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_disk', srcs = ['geom_disk.c'],
+    deps = ['//sys/dev/led:storage_core_kernel_geom_disk_headers', '//sys/geom:storage_core_kernel_geom_disk_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_dump', srcs = ['geom_dump.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_disk_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_event', srcs = ['geom_event.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_dev_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_flashmap', srcs = ['geom_flashmap.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_flashmap_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_io', srcs = ['geom_io.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_dev_headers', '//sys/vm:storage_core_kernel_geom_io_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_kern', srcs = ['geom_kern.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_dev_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_slice', srcs = ['geom_slice.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_slice_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_subr', srcs = ['geom_subr.c'],
+    deps = ['//sys/ddb:storage_core_kernel_cam_iosched_headers', '//sys/geom:storage_core_kernel_geom_subr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_geom_vfs', srcs = ['geom_vfs.c'],
+    deps = ['//sys/geom:storage_core_kernel_geom_vfs_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_part', srcs = ['part/g_part.c'],
+    deps = ['//sys/geom:storage_core_kernel_g_part_headers', '//sys/geom:storage_core_g_part_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_part_bsd', srcs = ['part/g_part_bsd.c'],
+    deps = ['//sys/geom:storage_core_kernel_g_label_gpt_headers', '//sys/geom:storage_core_g_part_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_part_gpt', srcs = ['part/g_part_gpt.c'],
+    deps = ['//sys/geom:storage_core_kernel_g_part_gpt_headers', '//sys/geom:storage_core_g_part_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_part_mbr', srcs = ['part/g_part_mbr.c'],
+    deps = ['//sys/geom:storage_core_kernel_g_part_gpt_headers', '//sys/geom:storage_core_g_part_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_g_part_if', srcs = [':builtin_g_part_if_source'],
+    deps = ['//sys/geom:kobj_builtins_physical_g_part_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/geom:kobj_builtins_kernel_g_part_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_geom_object_files", srcs = [
+    ":arm64_generic_storage_core_geom_bsd_enc_object_files",
+    ":arm64_generic_storage_core_geom_ctl_object_files",
+    ":arm64_generic_storage_core_geom_dev_object_files",
+    ":arm64_generic_storage_core_geom_disk_object_files",
+    ":arm64_generic_storage_core_geom_dump_object_files",
+    ":arm64_generic_storage_core_geom_event_object_files",
+    ":arm64_generic_storage_core_geom_flashmap_object_files",
+    ":arm64_generic_storage_core_geom_io_object_files",
+    ":arm64_generic_storage_core_geom_kern_object_files",
+    ":arm64_generic_storage_core_geom_slice_object_files",
+    ":arm64_generic_storage_core_geom_subr_object_files",
+    ":arm64_generic_storage_core_geom_vfs_object_files",
+    ":arm64_generic_storage_core_g_part_object_files",
+    ":arm64_generic_storage_core_g_part_bsd_object_files",
+    ":arm64_generic_storage_core_g_part_gpt_object_files",
+    ":arm64_generic_storage_core_g_part_mbr_object_files",
+    ":arm64_generic_kobj_builtins_g_part_if_object_files",
+], visibility = ["//visibility:public"])

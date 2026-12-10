@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC GEOM core and partition objects
+
+Normal build-bsd bazel-test builds the 17 ARM64 GEOM core and selected
+partitioning built-in objects, including the generated interface, with current
+GENERIC configuration (bazel-revival-arm64-geom-20261210-r1). The retained
+geom-filename-comparison.json matches all 17 unique names to the corresponding
+manifest rows; EBR is not selected by this config. Filename coverage does not
+establish source/flag/order parity, remaining GEOM classes, complete kernel link,
+runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
 ### ARM64 GENERIC MII built-ins and device-ID host runtime
 
 The shared device-ID AWK action now uses execution-host SDK libraries; its first
