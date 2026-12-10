@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "dwwdt",
+    objects = ["//sys/dev/dwwdt:arm64_dwwdt_module_object_files"])
