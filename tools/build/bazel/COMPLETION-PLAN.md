@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC CD9660 and MS-DOS filesystem objects
+
+Normal build-bsd bazel-test builds seven ARM64 CD9660 and six MS-DOS filesystem
+built-ins with the current GENERIC configuration
+(bazel-revival-arm64-diskfs-20261210-r1). The retained
+diskfs-filename-comparison.json matches all 13 unique output names to the 13
+corresponding manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
 ### ARM64 GENERIC basic filesystem built-in objects
 
 Normal build-bsd bazel-test builds ARM64 devfs, deadfs, fifofs and mntfs
