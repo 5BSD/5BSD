@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Intel Ethernet built-in objects
+
+Normal build-bsd bazel-test builds 23 ARM64 Intel Ethernet built-in objects
+with the current GENERIC configuration (bazel-revival-arm64-e1000-20261210-r1).
+The retained e1000-filename-comparison.json matches all 23 unique output names
+to the corresponding manifest object rows. Filename coverage does not establish
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing or publication. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
 ### Wider ARM64 kernel built-in object build
 
 Normal build-bsd bazel-test passes 57 selected targets spanning ARM64 platform,
