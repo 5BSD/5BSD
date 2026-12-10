@@ -347,6 +347,15 @@ source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
 or publication. The maintained frontend and backend need no new input or policy
 interface for these objects.
 
+### ARM64 GENERIC BCM2835 MMC host objects
+
+Normal build-bsd bazel-test builds the BCM2835 SDHCI and SD host objects selected
+by GENERIC (bazel-revival-arm64-bcmmmc-20261210-r2). The retained filename
+comparison matches both manifest rows. This does not establish full source/
+flag/order parity, kernel linking, storage runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
 ### ARM64 GENERIC BCM2835 mailbox object
 
 Normal build-bsd bazel-test builds the BCM2835 mailbox controller selected by
