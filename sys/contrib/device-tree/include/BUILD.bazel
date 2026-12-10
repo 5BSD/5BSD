@@ -12,3 +12,5 @@ bsd_source_headers(name = "apple_aic_headers", hdrs = ["dt-bindings/interrupt-co
 bsd_source_headers(name = "arm64_rockchip_clock_headers", hdrs = ["dt-bindings/clock/rk3288-cru.h", "dt-bindings/clock/rk3568-cru.h"], includes = ["."], visibility = ["//sys/dev/clk:__pkg__"])
 
 bsd_source_headers(name = "arm64_allwinner_clock_headers", hdrs = ["dt-bindings/clock/sun50i-a64-ccu.h", "dt-bindings/clock/sun50i-h6-ccu.h", "dt-bindings/clock/sun50i-h6-r-ccu.h", "dt-bindings/clock/sun50i-h616-ccu.h", "dt-bindings/clock/sun8i-de2.h", "dt-bindings/clock/sun8i-h3-ccu.h", "dt-bindings/clock/sun8i-r-ccu.h", "dt-bindings/reset/sun50i-a64-ccu.h", "dt-bindings/reset/sun50i-h6-ccu.h", "dt-bindings/reset/sun50i-h6-r-ccu.h", "dt-bindings/reset/sun50i-h616-ccu.h", "dt-bindings/reset/sun8i-de2.h", "dt-bindings/reset/sun8i-h3-ccu.h", "dt-bindings/reset/sun8i-r-ccu.h"], includes = ["."], visibility = ["//sys/dev/clk:__pkg__"])
+
+bsd_source_headers(name = "arm64_tegra_thermal_headers", hdrs = ["dt-bindings/thermal/tegra124-soctherm.h"], includes = ["."], visibility = ["//sys/arm/nvidia:__pkg__"])

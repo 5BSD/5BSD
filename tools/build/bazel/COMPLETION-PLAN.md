@@ -434,6 +434,15 @@ source/flag/order parity, kernel linking, hardware runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC Tegra platform core objects
+
+Normal build-bsd bazel-test builds five Tegra platform-core objects and their
+generated thermal interface (bazel-revival-arm64-tegracore-20261210-r2). The
+retained filename comparison matches all six GENERIC manifest rows. This does
+not establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### Combined ARM64 GENERIC object checkpoint, revision 8
 
 Normal build-bsd bazel-test builds 179 selected target groups together
