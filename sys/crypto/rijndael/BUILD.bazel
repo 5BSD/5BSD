@@ -133,3 +133,21 @@ filegroup(name = 'standalone_sa_rijndael_alg_fst_sources', srcs = ['rijndael-alg
 bsd_source_headers(name = "standalone_sa_headers", hdrs = ['rijndael-api-fst.h', 'rijndael.h', 'rijndael_local.h'], visibility = ["//stand/libsa:__pkg__"])
 
 bsd_source_headers(name = "standalone_sa_efi_headers", hdrs = ['rijndael-api-fst.h', 'rijndael.h', 'rijndael_local.h'], visibility = ["//stand/libsa:__pkg__"])
+
+# ARM64 GENERIC selected kernel library built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_rijndael-alg-fst', srcs = ['rijndael-alg-fst.c'],
+    deps = ['//sys/crypto/rijndael:codecs_crypto_kernel_rijndael-alg-fst_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_rijndael-api-fst', srcs = ['rijndael-api-fst.c'],
+    deps = ['//sys/crypto/rijndael:codecs_crypto_kernel_rijndael-api-fst_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_rijndael-api', srcs = ['rijndael-api.c'],
+    deps = ['//sys/crypto/rijndael:codecs_crypto_kernel_blake2-sw_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_codecs_crypto_rijndael-alg-fst_object_files",
+    ":arm64_generic_codecs_crypto_rijndael-api-fst_object_files",
+    ":arm64_generic_codecs_crypto_rijndael-api_object_files",
+], visibility = ["//visibility:public"])

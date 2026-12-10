@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC kernel nvlist and Rijndael objects
+
+Normal build-bsd bazel-test builds four ARM64 kernel nvlist and three Rijndael
+objects selected by GENERIC (bazel-revival-arm64-nvaes-20261210-r1). The retained
+nvaes-filename-comparison.json matches all seven output names to their manifest
+rows. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
 ### ARM64 GENERIC pseudofs and tmpfs built-in objects
 
 Normal build-bsd bazel-test builds the eight ARM64 pseudofs and tmpfs objects
