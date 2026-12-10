@@ -5,6 +5,10 @@ load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_sources")
 load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_debug_split", "bsd_strip_binary")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
+_SONAME = select({
+    "@platforms//cpu:aarch64": "libclang_rt.asan-aarch64.so",
+    "//conditions:default": "libclang_rt.asan-x86_64.so",
+})
 
 cc_import(name = "cxx_link", shared_library = "//lib/libc++:cxx_shared")
 cc_import(name = "cxxrt_link", shared_library = "//lib/libcxxrt:cxxrt_shared")
@@ -93,20 +97,23 @@ compiler_rt_objects(name = "objects", defines = ["ASAN_DYNAMIC=1"],
 )
 bsd_component_sources(name = "source_inventory", groups = [":objects"], visibility = ["//visibility:public"])
 cc_shared_library(name = "runtime_shared", deps = [":objects"],
-    shared_lib_name = "libclang_rt.asan-x86_64.so",
-    user_link_flags = ["-Wl,-soname,libclang_rt.asan-x86_64.so", "-Wl,-x,--fatal-warnings,--warn-shared-textrel", "-lgcc_s"],
+    shared_lib_name = _SONAME,
+    user_link_flags = select({
+        "@platforms//cpu:aarch64": ["-Wl,-soname,libclang_rt.asan-aarch64.so"],
+        "//conditions:default": ["-Wl,-soname,libclang_rt.asan-x86_64.so"],
+    }) + ["-Wl,-x,--fatal-warnings,--warn-shared-textrel", "-lgcc_s"],
     visibility = ["//visibility:public"])
 bsd_debug_split(name = "debug_split", src = ":runtime_shared",
-    binary_name = "split/libclang_rt.asan-x86_64.so", debug_name = "split/libclang_rt.asan-x86_64.so.debug",
+    binary_name = select({"@platforms//cpu:aarch64": "split/libclang_rt.asan-aarch64.so", "//conditions:default": "split/libclang_rt.asan-x86_64.so"}), debug_name = select({"@platforms//cpu:aarch64": "split/libclang_rt.asan-aarch64.so.debug", "//conditions:default": "split/libclang_rt.asan-x86_64.so.debug"}),
     objcopy = "@bsd_sdk//toolchain:bin/llvm-objcopy", objcopy_inputs = "@bsd_sdk//toolchain:objcopy_inputs")
-bsd_strip_binary(name = "stripped", src = ":debug_split", output = "stripped/libclang_rt.asan-x86_64.so",
+bsd_strip_binary(name = "stripped", src = ":debug_split", output = select({"@platforms//cpu:aarch64": "stripped/libclang_rt.asan-aarch64.so", "//conditions:default": "stripped/libclang_rt.asan-x86_64.so"}),
     strip = "@bsd_sdk//toolchain:bin/llvm-strip", strip_inputs = "@bsd_sdk//toolchain:strip_inputs")
 filegroup(name = "debug_file", srcs = [":debug_split"], output_group = "debug_files")
 bsd_install_file(name = "library_file", src = ":stripped",
-    destination = "/usr/lib/clang/21/lib/freebsd/libclang_rt.asan-x86_64.so",
+    destination = select({"@platforms//cpu:aarch64": "/usr/lib/clang/21/lib/freebsd/libclang_rt.asan-aarch64.so", "//conditions:default": "/usr/lib/clang/21/lib/freebsd/libclang_rt.asan-x86_64.so"}),
     owner = "root", group = "wheel", mode = "0444", install_tags = ["package=clang"])
 bsd_install_file(name = "symbols_file", src = ":debug_file",
-    destination = "/usr/lib/debug/usr/lib/clang/21/lib/freebsd/libclang_rt.asan-x86_64.so.debug",
+    destination = select({"@platforms//cpu:aarch64": "/usr/lib/debug/usr/lib/clang/21/lib/freebsd/libclang_rt.asan-aarch64.so.debug", "//conditions:default": "/usr/lib/debug/usr/lib/clang/21/lib/freebsd/libclang_rt.asan-x86_64.so.debug"}),
     owner = "root", group = "wheel", mode = "0444", install_tags = ["package=clang", "dbg"])
 bsd_install_manifest(name = "install_manifest", entries = [":library_file", ":symbols_file"], visibility = ["//visibility:public"])
 bsd_install_archive(name = "install_archive", manifests = [":install_manifest"],
