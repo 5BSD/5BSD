@@ -2,3 +2,12 @@
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "arm64_headers", hdrs = glob(["**/*.h"]),
     includes = [".", "eth"], visibility = ["//sys/arm/annapurna/alpine:__pkg__", "//sys/dev/al_eth:__pkg__"])
+
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+# GENERIC's custom HAL recipe does not run CTF conversion.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_hal",
+    srcs = ["al_hal_iofic.c", "al_hal_serdes_25g.c", "al_hal_serdes_hssp.c",
+        "al_hal_udma_config.c", "al_hal_udma_debug.c", "al_hal_udma_iofic.c",
+        "al_hal_udma_main.c", "al_serdes.c", "eth/al_hal_eth_kr.c", "eth/al_hal_eth_main.c"],
+    deps = [":arm64_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"],
+    convert_ctf = False)

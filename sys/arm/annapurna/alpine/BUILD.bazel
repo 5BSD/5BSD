@@ -10,3 +10,13 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_platform",
         "//sys/kern:msi_if_headers", "//sys/kern:pic_if_headers",
         "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers",
         "//sys/arm64/conf:core_builtin_options_headers"])
+
+# The serdes object uses the same no-CTF custom vendor recipe.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_serdes", srcs = ["alpine_serdes.c"],
+    deps = [":arm64_headers", "//sys/contrib/alpine-hal:arm64_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers"],
+    convert_ctf = False)
+
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+bsd_source_headers(name = "arm64_headers", hdrs = glob(["*.h"]))
