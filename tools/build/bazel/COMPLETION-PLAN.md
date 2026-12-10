@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ATF production aggregate on ARM64
+
+The ATF parent now admits the existing ARM64 production library producers.
+Normal build-bsd bazel-test builds both production and tests-disabled
+installation aggregates on AMD64 and ARM64
+(bazel-revival-{amd64,arm64}-atf-20261210-r1). The captured ARM64 shared
+libraries are AArch64 ELF objects. The tests-enabled aggregate remains
+incompatible on ARM64; no runtime execution, current Make parity or whole-world
+qualification is implied. This selection uses the existing frontend and does
+not change staging, signing or publication policy.
+
 ### Current AMD64 configured-world diagnostic
 
 Tests-disabled and tests-enabled configured queries of
