@@ -6,7 +6,7 @@ cc_library(name = "ast", srcs = ["APValue.cpp", "ASTConcept.cpp", "ASTConsumer.c
     deps = ["//lib/clang/libllvm:target_definition_headers", "//lib/clang/libllvm:ir_generated_headers", "//lib/clang/libllvm:directive_headers", "//contrib/llvm-project/clang/include:headers", "//contrib/llvm-project/libcxx/include:headers"],
     copts = ["-std=c++17", "-nostdinc++", "-fno-exceptions", "-fno-rtti", "-fvisibility-inlines-hidden", "-ffunction-sections", "-fdata-sections", "-UPIC"] + select({"//tools/build/bazel/config:llvm_full_debuginfo_enabled": ["-g"], "//conditions:default": ["-gline-tables-only"]}),
     local_defines = ["__STDC_CONSTANT_MACROS", "__STDC_FORMAT_MACROS", "__STDC_LIMIT_MACROS", "HAVE_VCS_VERSION_INC"] + select({"//tools/build/bazel/config:llvm_assertions_enabled": [], "//conditions:default": ["NDEBUG"]}) + select({"//tools/build/bazel/config:clang_full_enabled": ["CLANG_ENABLE_STATIC_ANALYZER"], "//conditions:default": []}),
-    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"], visibility = ["//visibility:public"])
 bsd_component_archive(name = "pic_archive", groups = [":ast"], pic = True, visibility = ["//visibility:public"])
 
 exports_files(["ByteCode/Opcodes.td"], visibility = ["//lib/clang/libclang:__pkg__"])
