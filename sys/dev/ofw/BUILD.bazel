@@ -10,7 +10,7 @@ cc_library(name = "storage_module_headers", hdrs = ["ofw_bus.h", "ofw_bus_subr.h
 
 filegroup(name = "ofw_bus_if_header_file", srcs = [":ofw_bus_if"], output_group = "header")
 cc_library(name = "ofw_bus_if_headers", hdrs = [":ofw_bus_if_header_file"],
-    strip_include_prefix = "ofw_bus_if.generated", visibility = (((((((["//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/virtio/mmio:__pkg__", "//sys/dev/ahci:__pkg__", "//sys/dev/alc:__pkg__", "//sys/dev/ale:__pkg__", "//sys/dev/aq:__pkg__", "//sys/dev/bce:__pkg__", "//sys/dev/bge:__pkg__", "//sys/dev/et:__pkg__", "//sys/dev/etherswitch:__pkg__", "//sys/dev/jme:__pkg__", "//sys/dev/mii:__pkg__", "//sys/dev/msk:__pkg__", "//sys/dev/nfe:__pkg__", "//sys/dev/re:__pkg__", "//sys/dev/rge:__pkg__", "//sys/dev/safexcel:__pkg__", "//sys/dev/sge:__pkg__", "//sys/dev/usb/net:__pkg__", "//sys/dev/usb:__pkg__", "//sys/dev/vte:__pkg__"]) + ['//sys/dev/gpio:__pkg__']) + ['//sys/dev/iicbus:__pkg__']) + ['//sys/dev/iicbus/mux:__pkg__']) + ['//sys/dev/ow:__pkg__']) + ['//sys/dev/pwm:__pkg__']) + ['//sys/dev/flash:__pkg__']) + ['//sys/dev/spibus:__pkg__'])
+    strip_include_prefix = "ofw_bus_if.generated", visibility = (((((((["//sys/compat/linuxkpi/common/src:__pkg__", "//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/virtio/mmio:__pkg__", "//sys/dev/ahci:__pkg__", "//sys/dev/alc:__pkg__", "//sys/dev/ale:__pkg__", "//sys/dev/aq:__pkg__", "//sys/dev/bce:__pkg__", "//sys/dev/bge:__pkg__", "//sys/dev/et:__pkg__", "//sys/dev/etherswitch:__pkg__", "//sys/dev/jme:__pkg__", "//sys/dev/mii:__pkg__", "//sys/dev/msk:__pkg__", "//sys/dev/nfe:__pkg__", "//sys/dev/re:__pkg__", "//sys/dev/rge:__pkg__", "//sys/dev/safexcel:__pkg__", "//sys/dev/sge:__pkg__", "//sys/dev/usb/net:__pkg__", "//sys/dev/usb:__pkg__", "//sys/dev/vte:__pkg__"]) + ['//sys/dev/gpio:__pkg__']) + ['//sys/dev/iicbus:__pkg__']) + ['//sys/dev/iicbus/mux:__pkg__']) + ['//sys/dev/ow:__pkg__']) + ['//sys/dev/pwm:__pkg__']) + ['//sys/dev/flash:__pkg__']) + ['//sys/dev/spibus:__pkg__'])
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
@@ -170,7 +170,7 @@ cc_library(name = "arm64_machine_if_headers", hdrs = [":ofw_bus_if_header_file"]
 bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/broadcom:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/intel:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__", "//sys/arm64/freescale/imx:__pkg__"])
 
 bsd_source_headers(name = "arm64_usb_fdt_headers", hdrs = ["ofw_bus.h", "ofw_bus_subr.h", "openfirm.h"],
-    visibility = ["//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/virtio/mmio:__pkg__", "//sys/dev/usb:__pkg__"])
+    visibility = ["//sys/compat/linuxkpi/common/src:__pkg__", "//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/virtio/mmio:__pkg__", "//sys/dev/usb:__pkg__"])
 
 # ARM64 GENERIC Open Firmware core and generated interfaces.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
