@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Rockchip PWM controller
+
+Normal build-bsd bazel-test builds the Rockchip PWM controller selected by
+GENERIC (bazel-revival-arm64-rkpwm-20261210-r1), and the retained filename
+comparison matches its manifest row. Together with the framework checkpoint,
+all six current dev/pwm manifest object names are represented. This does not
+establish source/flag/order parity, kernel linking, runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for this object.
+
 ### ARM64 GENERIC PWM framework objects
 
 Normal build-bsd bazel-test builds five PWM framework objects including the

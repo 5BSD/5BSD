@@ -95,3 +95,15 @@ cross_generic_kernel_objects(
         "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# Rockchip PWM controller selected by ARM64 GENERIC.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_rockchip_pwm",
+    srcs = ["controller/rockchip/rk_pwm.c"],
+    deps = [
+        ":pwmbus_if_headers", "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/vm:core_kernel_tty_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
