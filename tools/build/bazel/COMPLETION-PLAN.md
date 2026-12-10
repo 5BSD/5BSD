@@ -18,6 +18,21 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 core kernel source drift
+
+The ARM64 GENERIC core producer now includes kern_audit_token.c,
+kern_execpolicy.c, kern_rdom.c and sys_channel.c, and consumes their DQ,
+channel and exec-policy headers from the actual generated configuration. Its
+UFS quota header dependency is also declared for vfs_syscalls.c. Normal
+build-bsd bazel-test passes the ARM64 core object target and captures 214
+outputs, including all four new AArch64 CTF-bearing objects
+(bazel-revival-arm64-core-20261210-r2). The selected channel and exec-policy
+headers are empty; the earlier missing quota-header failure is retained in r1.
+Five existing kernel inventory validator unit tests pass. These are object
+builds, not a full config inventory comparison, linked or booted kernel, test
+kernel, runtime, package or publication qualification. No frontend option or
+backend policy change is required for this source and header reconciliation.
+
 ### Exec-policy kernel source
 
 The AMD64 GENERIC graph now produces kern_execpolicy.o, extracts its option
