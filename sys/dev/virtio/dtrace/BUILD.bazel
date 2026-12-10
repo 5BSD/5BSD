@@ -41,3 +41,12 @@ load("//tools/build/bazel:kernel_common.bzl", "KERNEL_BUILTIN_WARNING_FLAGS")
 amd64_generic_kernel_objects(name = "generic_virtualization_virtio_dtrace", srcs = ["virtio_dtrace.c"],
     deps = ["//sys/dev/dttransport:virtualization_kernel_virtio_dtrace_headers", "//sys/dev/virtio:virtualization_kernel_virtio_headers", "//sys/dev/virtio/dtrace:virtualization_kernel_virtio_dtrace_headers", "//sys/kern:virtualization_kernel_bus_if_headers", "//sys/kern:virtualization_kernel_device_if_headers", "//sys/dev/virtio:virtualization_kernel_virtio_if_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# ARM64 GENERIC VirtIO transport or device built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_virtio_dtrace', srcs = ['virtio_dtrace.c'],
+    deps = ['//sys/dev/dttransport:virtualization_kernel_virtio_dtrace_headers', '//sys/dev/virtio:virtualization_kernel_virtio_headers', '//sys/dev/virtio/dtrace:virtualization_kernel_virtio_dtrace_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_virtio_device_object_files", srcs = [
+    ":arm64_generic_virtualization_virtio_dtrace_object_files",
+], visibility = ["//visibility:public"])
