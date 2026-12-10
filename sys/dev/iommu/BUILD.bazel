@@ -46,4 +46,4 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
     ],
     includes = [], visibility = ["//sys/kern:__pkg__"])
 
-bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/mv:__pkg__", "//sys/arm/arm:__pkg__", "//sys/arm64/arm64:__pkg__"])
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/kern:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/mv:__pkg__", "//sys/arm/arm:__pkg__", "//sys/arm64/arm64:__pkg__"])

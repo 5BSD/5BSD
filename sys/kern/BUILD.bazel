@@ -1572,3 +1572,38 @@ cc_library(name = "pic_if_headers", hdrs = [":pic_if_header_file"],
     strip_include_prefix = "pic_if.generated", visibility = ["//visibility:public"])
 
 filegroup(name = 'standalone_sa_core_sources', srcs = ['subr_boot.c'], visibility = ["//stand/libsa:__pkg__"])
+
+# ARM64 GENERIC core generated kernel interfaces.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_bus_if", srcs = [":builtin_bus_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_clock_if", srcs = [":builtin_clock_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_clock_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_cpufreq_if", srcs = [":builtin_cpufreq_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_cpufreq_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_device_if", srcs = [":builtin_device_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_linker_if", srcs = [":builtin_linker_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_linker_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_serdev_if", srcs = [":builtin_serdev_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/kern:kobj_builtins_kernel_serdev_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+filegroup(name = "arm64_msi_if_source", srcs = [":msi_if"], output_group = "source")
+filegroup(name = "arm64_pic_if_source", srcs = [":pic_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_msi_if", srcs = [":arm64_msi_if_source"],
+    deps = [":msi_if_headers", "//sys/dev/iommu:arm64_machine_headers", ":bus_if_headers", ":device_if_headers"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_pic_if", srcs = [":arm64_pic_if_source"],
+    deps = [":pic_if_headers", ":bus_if_headers", ":device_if_headers"])
+filegroup(name = "arm64_generic_core_interfaces_object_files", srcs = [
+    ":arm64_generic_kobj_builtins_bus_if_object_files",
+    ":arm64_generic_kobj_builtins_clock_if_object_files",
+    ":arm64_generic_kobj_builtins_cpufreq_if_object_files",
+    ":arm64_generic_kobj_builtins_device_if_object_files",
+    ":arm64_generic_kobj_builtins_linker_if_object_files",
+    ":arm64_generic_kobj_builtins_serdev_if_object_files",
+    ":arm64_generic_msi_if_object_files", ":arm64_generic_pic_if_object_files",
+], visibility = ["//visibility:public"])

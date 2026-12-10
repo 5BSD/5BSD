@@ -577,6 +577,15 @@ not establish full source/flag/order parity, kernel linking, hardware runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC core generated kernel interfaces
+
+Normal build-bsd bazel-test builds eight core generated kernel interface
+objects selected by GENERIC (bazel-revival-arm64-kernif-20261210-r1). The
+retained filename comparison matches all eight manifest rows. This does not
+establish full source/flag/order parity, kernel linking, runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC platform PCI host objects
 
 Normal build-bsd bazel-test builds eight platform PCI host objects including
