@@ -534,3 +534,23 @@ cross_generic_kernel_objects(
         "//sys/kern:clock_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# ARM64 GENERIC platform I2C controllers.
+bsd_source_headers(name = "arm64_platform_controller_headers", hdrs = glob(["controller/**/*.h"]))
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_controllers",
+    srcs = ["controller/twsi/mv_twsi.c", "controller/twsi/a10_twsi.c", "controller/twsi/twsi.c",
+        "controller/rockchip/rk_i2c.c", "controller/vybrid/vf_i2c.c", "controller/vybrid/vf_i2c_acpi.c",
+        "controller/vybrid/vf_i2c_fdt.c", "controller/cadence/cdnc_i2c.c"],
+    deps = [
+        ":arm64_platform_controller_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/arm/mv:arm64_usb_headers", "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers",
+        "//sys/dev/clk:clknode_if_cross_io_bus_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)

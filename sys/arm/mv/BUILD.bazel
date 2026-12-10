@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
-bsd_source_headers(name = "arm64_usb_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/usb/controller:__pkg__"])
+bsd_source_headers(name = "arm64_usb_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/iicbus:__pkg__", "//sys/dev/usb/controller:__pkg__"])
 
 # ARM64 GENERIC Armada 37xx clock sources.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
