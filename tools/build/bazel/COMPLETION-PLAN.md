@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC IPsec built-in objects
+
+Normal build-bsd bazel-test builds the five ARM64 IPsec built-in producers
+with the current GENERIC configuration (bazel-revival-arm64-ipsec-20261210-r1).
+The retained ipsec-filename-comparison.json matches all five unique output
+names to the five netipsec manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
 ### ARM64 GENERIC Netlink built-in objects
 
 Normal build-bsd bazel-test builds all 14 ARM64 Netlink built-in producers with
