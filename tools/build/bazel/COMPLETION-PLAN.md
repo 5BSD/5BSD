@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 world graph after Kerberos
+
+A refreshed tests-disabled configured query of //:world_contribution_products
+(bazel-revival-arm64-world-query-20261210-r2) reports 77,414 records and
+2,473 incompatible labels. Compared with r1, 340 incompatible labels were
+removed and none added. Labels include propagated ancestors and are not counts
+of programs. This is analysis only, on a dirty checkout and Make-seeded SDK;
+it does not demonstrate compilation or whole-world qualification.
+
 ### ARM64 Kerberos production aggregate
 
 The Kerberos production traversal now admits ARM64 across its libraries,
