@@ -1,11 +1,26 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "@platforms//cpu:riscv64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 cc_library(name = "headers", hdrs = ["vmmapi.h"], strip_include_prefix = ".",
-    deps = ["//sys/sys:vmmapi_headers", "//sys/vm:vmmapi_headers", "//sys/amd64/include:vmmapi_headers", "//sys/dev/vmm:vmmapi_headers"],
+    deps = ["//sys/sys:vmmapi_headers", "//sys/vm:vmmapi_headers", "//sys/dev/vmm:vmmapi_headers"] + select({
+        "@platforms//cpu:x86_64": ["//sys/amd64/include:vmmapi_headers"],
+        "@platforms//cpu:aarch64": ["//sys/arm64/include:kernel_headers"],
+        "@platforms//cpu:riscv64": ["//sys/riscv/include:kernel_headers"],
+        "//conditions:default": [],
+    }),
     target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-cc_library(name = "vmmapi", srcs = ["vmmapi.c", "vmmapi_dirty_log.c", "vmmapi_memory.c", "ppt.c", "amd64/vmmapi_machdep.c", "amd64/vmmapi_freebsd_machdep.c"],
+cc_library(name = "vmmapi", srcs = ["vmmapi.c", "vmmapi_dirty_log.c", "vmmapi_memory.c"] + select({
+        "@platforms//cpu:x86_64": ["ppt.c", "amd64/vmmapi_machdep.c", "amd64/vmmapi_freebsd_machdep.c"],
+        "@platforms//cpu:aarch64": ["aarch64/vmmapi_machdep.c"],
+        "@platforms//cpu:riscv64": ["riscv/vmmapi_machdep.c"],
+        "//conditions:default": [],
+    }),
     hdrs = ["internal.h", "vmmapi_memory.h"], strip_include_prefix = ".",
     deps = [":headers", "//lib/libutil:util"], local_defines = ["WITH_VMMAPI_SNAPSHOT"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
