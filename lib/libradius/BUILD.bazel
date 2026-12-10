@@ -4,12 +4,12 @@ load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 cc_library(name = "headers", hdrs = ["radlib.h", "radlib_vs.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
 cc_library(name = "radius", srcs = ["radlib.c", "radlib_private.h"], deps = [":headers"] + select({"//tools/build/bazel/config:openssl_enabled": ["//secure/lib/libcrypto:crypto"], "//conditions:default": ["//lib/libmd:md_link"]}),
     local_defines = ["OPENSSL_API_COMPAT=0x10100000L"] + select({"//tools/build/bazel/config:openssl_enabled": ["WITH_SSL"], "//conditions:default": []}), linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":radius"], visibility = ["//visibility:public"])
 # ABI version declared by libradius.
 cc_shared_library(name = "radius_shared", deps = [":radius"], dynamic_deps = select({"//tools/build/bazel/config:openssl_enabled": ["//secure/lib/libcrypto:crypto_shared"], "//conditions:default": ["//lib/libmd:md_shared"]}), shared_lib_name = "libradius.so.4",
     user_link_flags = ["-Wl,-z,defs", "-Wl,-soname,libradius.so.4", "-Wl,--fatal-warnings,--warn-shared-textrel"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load(":installation.bzl", "library_installation")
 library_installation(name = "install_manifest")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

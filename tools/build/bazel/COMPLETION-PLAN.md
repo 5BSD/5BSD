@@ -19,6 +19,22 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 PAM production aggregate
+
+PAM's libraries, static registry and modules now select ARM64, as do their
+RADIUS, TACACS+, DNS and SSH library dependencies. PAM and SSH providers
+select the existing target-aware DTrace bootstrap, keeping its executable on
+the host ABI while rewriting ARM64 objects for the target. Normal build-bsd
+bazel-test builds both PAM installation and production aggregates on ARM64
+and AMD64, capturing 127 files each (bazel-revival-arm64-pam-20261210-r5 and
+bazel-revival-amd64-pam-20261210-r1). The ARM64 pam_unix shared module is
+AArch64 and contains a .SUNW_dof section. No tests or authentication runtime,
+Make parity, complete world, package or publication qualification is implied.
+Earlier r1/r2 diagnostics expose transitive restrictions; r3 retains the
+native-rewriter machine mismatch and r4 the corrected Starlark load ordering.
+The refreshed SDKs remain Make-seeded. The existing frontend and publication
+policy need no change for these source selections.
+
 ### ARM64 world graph after Kerberos
 
 A refreshed tests-disabled configured query of //:world_contribution_products

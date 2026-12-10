@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_dtrace_bootstrap.bzl", "target_dtrace_bootstrap")
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_import", "cc_shared_library")
 load("//tools/build/bazel:bsd_dtrace.bzl", "bsd_dtrace_header", "bsd_dtrace_cc_objects")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load(":installation.bzl", "module_installation")
 load("//lib/libpam/libpam:compile_policy.bzl", "pam_warnings")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_DTRACE_BOOTSTRAP = target_dtrace_bootstrap()
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 _TRACE = "//tools/build/bazel/config:dtrace_enabled"
 
 def pam_module(name, srcs, provider = None, deps = [], dynamic_deps = [], manuals = None, local_defines = [], copts = [], package = "pam", manual_sources = {}, warns = 6, base_copts = ["-pipe", "-fno-common"], pam_first = False):
@@ -14,10 +19,10 @@ def pam_module(name, srcs, provider = None, deps = [], dynamic_deps = [], manual
         bsd_dtrace_header(
             name = "provider", source = provider, output = name + "_provider.h",
             flags = ["-C", "-x", "nolibs"], object_path_mode = "relative",
-            dtrace = "//cddl/usr.sbin/dtrace:bootstrap", cpp = "@bsd_sdk//toolchain:bin/cpp",
+            dtrace = _DTRACE_BOOTSTRAP.tool, cpp = "@bsd_sdk//toolchain:bin/cpp",
             linker = "@bsd_sdk//toolchain:bin/ld.lld", objcopy = "@bsd_sdk//toolchain:bin/llvm-objcopy",
             drti = "//cddl/lib/drti:drti",
-            runtime_libraries = ["//cddl/usr.sbin/dtrace:bootstrap_runtime"],
+            runtime_libraries = _DTRACE_BOOTSTRAP.runtime,
             tool_inputs = [ "@bsd_sdk//toolchain:compile_inputs",
                 "@bsd_sdk//toolchain:link_inputs", "@bsd_sdk//toolchain:objcopy_inputs"], static_anchor = False,
         )
