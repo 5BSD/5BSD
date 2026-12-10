@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Allwinner USB and no-op PHY objects
+
+Normal build-bsd bazel-test builds the Allwinner Mentor USB attachment and
+no-op USB PHY selected by GENERIC (bazel-revival-arm64-awusb-20261210-r1).
+The retained filename comparison matches both manifest rows. This does not
+establish full source/flag/order parity, kernel linking, device runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC DesignWare USB OTG attachments
 
 Normal build-bsd bazel-test builds the ACPI, FDT and HiSilicon DesignWare USB
