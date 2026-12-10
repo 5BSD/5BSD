@@ -190,7 +190,7 @@ filegroup(name = "arm64_generic_usb_host_object_files", srcs = [
 ], visibility = ["//visibility:public"])
 
 # ARM64 GENERIC platform USB host wrappers and generated interface.
-bsd_source_headers(name = "arm64_generic_usb_controller_headers", hdrs = glob(["*.h"]))
+bsd_source_headers(name = "arm64_generic_usb_controller_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/usb/controller:__pkg__"])
 filegroup(name = "arm64_generic_usb_if_header_file", srcs = [":generic_usb_if"], output_group = "header")
 cc_library(name = "arm64_generic_usb_if_headers", hdrs = [":arm64_generic_usb_if_header_file"], strip_include_prefix = "generic_usb_if.generated")
 filegroup(name = "arm64_generic_usb_if_source", srcs = [":generic_usb_if"], output_group = "source")
