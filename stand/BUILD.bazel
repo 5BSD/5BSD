@@ -55,8 +55,6 @@ bsd_source_headers(name = 'efi_loader_4th_riscv64_headers', hdrs = ['efi/acpica/
 
 
 
-exports_files(['arm64/libarm64/cache.c'], visibility = ['//stand/efi/loader:__pkg__', '//stand/efi/loader_4th:__pkg__', '//stand/efi/loader_simp:__pkg__'])
-
 exports_files(['efi/acpica/acpi_detect.c'], visibility = ['//stand/efi/loader:__pkg__', '//stand/efi/loader_4th:__pkg__', '//stand/efi/loader_simp:__pkg__'])
 
 load(":installation.bzl", "stand_installation")
