@@ -19,6 +19,19 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC verified-exec built-ins
+
+ARM64 GENERIC now has built-in producers for verified-exec, its SHA-256
+backend and parser, with option headers extracted from the selected config.
+Unlike AMD64 GENERIC, the current ARM64 configuration does not select the
+capimage source; the ARM64 producer reflects that difference. Normal build-bsd
+bazel-test passes the two groups and config manifest
+(bazel-revival-arm64-veriexec-builtins-20261210-r1), with four and one object
+names respectively matching their five config rows. The extracted opt_veriexec
+header is empty in this configuration. This is object compilation only: no
+kernel link, boot, verified boot, runtime security or publication qualification
+is implied. Existing frontend and publication checks are unchanged.
+
 ### GENERIC kernel audit built-ins
 
 The audit producer now includes audit_ret.c, already named in the AMD64 input
