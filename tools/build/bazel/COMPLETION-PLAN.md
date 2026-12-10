@@ -347,6 +347,16 @@ source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
 or publication. The maintained frontend and backend need no new input or policy
 interface for these objects.
 
+### ARM64 GENERIC VCHIQ implementation objects
+
+Normal build-bsd bazel-test builds the nine VCHIQ objects selected by GENERIC
+(bazel-revival-arm64-vchiq-20261210-r1), retaining the current Clang 21 recipe's
+per-source warning suppressions and VCHIQ defines. Other compiler-version
+warning policy still needs qualification. The retained filename comparison
+matches all nine manifest rows; this does not establish full source/flag/order
+parity, kernel linking, hardware runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
 ### ARM64 GENERIC BCM2835 audio object
 
 Normal build-bsd bazel-test builds the BCM2835 VCHIQ audio object selected by

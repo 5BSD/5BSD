@@ -2,3 +2,25 @@
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "arm64_kernel_headers", hdrs = glob(["**/*.h"]), includes = ["."], visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/contrib/vchiq:__pkg__"])
+
+# ARM64 GENERIC VCHIQ implementation with per-source Make warning policy.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+_VCHIQ_DEPS = [
+    ":arm64_kernel_headers", "//sys/arm/broadcom/bcm2835:arm64_platform_headers", "//sys/dev/mbox:arm64_if_headers",
+    "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+    "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+    "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+    "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+]
+_VCHIQ_FLAGS = ["-DUSE_VCHIQ_ARM", "-D__VCCOREVER__=0x04000000"]
+cross_generic_kernel_objects(arch = "arm64", name = "generic_vchiq_common",
+    srcs = ["interface/compat/vchi_bsd.c", "interface/vchiq_arm/vchiq_connected.c", "interface/vchiq_arm/vchiq_core.c",
+        "interface/vchiq_arm/vchiq_kern_lib.c", "interface/vchiq_arm/vchiq_kmod.c", "interface/vchiq_arm/vchiq_shim.c",
+        "interface/vchiq_arm/vchiq_util.c"], deps = _VCHIQ_DEPS, copts = _VCHIQ_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_vchiq_2835",
+    srcs = ["interface/vchiq_arm/vchiq_2835_arm.c"], deps = _VCHIQ_DEPS, copts = _VCHIQ_FLAGS + ["-Wno-unused"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_vchiq_arm",
+    srcs = ["interface/vchiq_arm/vchiq_arm.c"], deps = _VCHIQ_DEPS,
+    copts = _VCHIQ_FLAGS + ["-Wno-unused", "-Wno-default-const-init-field-unsafe"])
+filegroup(name = "arm64_generic_vchiq_object_files", srcs = [":arm64_generic_vchiq_common_object_files",
+    ":arm64_generic_vchiq_2835_object_files", ":arm64_generic_vchiq_arm_object_files"], visibility = ["//visibility:public"])

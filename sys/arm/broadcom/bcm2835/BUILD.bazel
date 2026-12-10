@@ -2,7 +2,7 @@
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
-bsd_source_headers(name = "arm64_platform_headers", hdrs = glob(["*.h"]))
+bsd_source_headers(name = "arm64_platform_headers", hdrs = glob(["*.h"]), visibility = ["//sys/contrib/vchiq:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__"])
 
 # ARM64 GENERIC BCM2835 platform services.
 cross_generic_kernel_objects(
