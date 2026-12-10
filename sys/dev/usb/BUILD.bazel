@@ -1425,3 +1425,84 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_dev_usb_install", directory = "dev/usb",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_usb_enabled")
+
+# ARM64 GENERIC selected USB built-ins and generated interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_umass', srcs = ['storage/umass.c'],
+    deps = ['//sys/cam:device_io_kernel_umass_headers', '//sys/dev/mmc:device_io_kernel_umass_headers', '//sys/dev/nvme:device_io_kernel_umass_headers', '//sys/dev/usb:device_io_kernel_umass_headers', '//sys/net:device_io_kernel_umass_headers', '//sys/netinet:device_io_kernel_umass_headers', '//sys/netinet6:device_io_kernel_umass_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/usb:device_io_id_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_busdma', srcs = ['usb_busdma.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_busdma_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_core', srcs = ['usb_core.c'],
+    deps = ['//sys/dev/usb:device_io_kernel_usb_core_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_debug', srcs = ['usb_debug.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/ddb:device_io_kernel_usb_debug_headers', '//sys/dev/usb:device_io_kernel_usb_debug_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_dev', srcs = ['usb_dev.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_dev_headers', '//sys/vm:device_io_kernel_usb_controller_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_device', srcs = ['usb_device.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_device_headers', '//sys/vm:device_io_kernel_usb_controller_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/usb:device_io_id_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_dynamic', srcs = ['usb_dynamic.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_dynamic_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_error', srcs = ['usb_error.c'],
+    deps = ['//sys/dev/usb:device_io_kernel_usb_core_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_generic', srcs = ['usb_generic.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_generic_headers', '//sys/vm:device_io_kernel_usb_controller_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_handle_request', srcs = ['usb_handle_request.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_handle_request_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/usb:device_io_usb_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_hid', srcs = ['usb_hid.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/hid:device_io_kernel_uaudio_headers', '//sys/dev/usb:device_io_kernel_usb_hid_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_hub', srcs = ['usb_hub.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_hub_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_lookup', srcs = ['usb_lookup.c'],
+    deps = ['//sys/dev/usb:device_io_kernel_usb_core_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_mbuf', srcs = ['usb_mbuf.c'],
+    deps = ['//sys/dev/usb:device_io_kernel_usb_mbuf_headers', '//sys/vm:device_io_kernel_usb_mbuf_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_msctest', srcs = ['usb_msctest.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_msctest_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_parse', srcs = ['usb_parse.c'],
+    deps = ['//sys/dev/usb:device_io_kernel_usb_parse_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_pf', srcs = ['usb_pf.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_pf_headers', '//sys/net:device_io_kernel_usb_pf_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_process', srcs = ['usb_process.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_process_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_request', srcs = ['usb_request.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/hid:device_io_kernel_uaudio_headers', '//sys/dev/usb:device_io_kernel_usb_request_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_transfer', srcs = ['usb_transfer.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_transfer_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_util', srcs = ['usb_util.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/usb:device_io_kernel_usb_util_headers', '//sys/vm:device_io_kernel_ehci_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_ukbd', srcs = ['input/ukbd.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_hcons_headers', '//sys/dev/evdev:device_io_kernel_hcons_headers', '//sys/dev/hid:device_io_kernel_uaudio_headers', '//sys/dev/kbd:device_io_kernel_hkbd_headers', '//sys/dev/usb:device_io_kernel_ukbd_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/usb:device_io_id_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usbhid', srcs = ['input/usbhid.c'],
+    deps = ['//sys/dev/evdev:device_io_kernel_hidquirk_headers', '//sys/dev/hid:device_io_kernel_hid_headers', '//sys/dev/usb:device_io_kernel_usbhid_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/hid:device_io_hid_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_usb_quirk', srcs = ['quirk/usb_quirk.c'],
+    deps = ['//sys/dev/usb:device_io_kernel_usb_quirk_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/usb:device_io_id_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_usb_if', srcs = [':builtin_usb_if_source'],
+    deps = ['//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/usb:kobj_builtins_kernel_usb_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_usb_object_files", srcs = [
+    ":arm64_generic_device_io_umass_object_files",
+    ":arm64_generic_device_io_usb_busdma_object_files",
+    ":arm64_generic_device_io_usb_core_object_files",
+    ":arm64_generic_device_io_usb_debug_object_files",
+    ":arm64_generic_device_io_usb_dev_object_files",
+    ":arm64_generic_device_io_usb_device_object_files",
+    ":arm64_generic_device_io_usb_dynamic_object_files",
+    ":arm64_generic_device_io_usb_error_object_files",
+    ":arm64_generic_device_io_usb_generic_object_files",
+    ":arm64_generic_device_io_usb_handle_request_object_files",
+    ":arm64_generic_device_io_usb_hid_object_files",
+    ":arm64_generic_device_io_usb_hub_object_files",
+    ":arm64_generic_device_io_usb_lookup_object_files",
+    ":arm64_generic_device_io_usb_mbuf_object_files",
+    ":arm64_generic_device_io_usb_msctest_object_files",
+    ":arm64_generic_device_io_usb_parse_object_files",
+    ":arm64_generic_device_io_usb_pf_object_files",
+    ":arm64_generic_device_io_usb_process_object_files",
+    ":arm64_generic_device_io_usb_request_object_files",
+    ":arm64_generic_device_io_usb_transfer_object_files",
+    ":arm64_generic_device_io_usb_util_object_files",
+    ":arm64_generic_device_io_ukbd_object_files",
+    ":arm64_generic_device_io_usbhid_object_files",
+    ":arm64_generic_device_io_usb_quirk_object_files",
+    ":arm64_generic_kobj_builtins_usb_if_object_files",
+], visibility = ["//visibility:public"])

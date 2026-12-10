@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC selected USB built-in objects
+
+Normal build-bsd bazel-test builds 25 selected ARM64 USB built-in objects,
+including the generated interface, with current GENERIC configuration
+(bazel-revival-arm64-usb-20261210-r1). The retained usb-filename-comparison.json
+matches all 25 unique output names to the selected manifest object rows. Other
+USB sources, including usb_fdt_support.c, are not covered by this batch.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No
+ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
 ### ARM64 GENERIC NVMe built-in objects
 
 Normal build-bsd bazel-test builds 13 ARM64 NVMe built-in objects, including
