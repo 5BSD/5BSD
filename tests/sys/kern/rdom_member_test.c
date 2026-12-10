@@ -2434,7 +2434,14 @@ ATF_TC_BODY(x17_audit_record, tc)
 	ap = open("/dev/auditpipe", O_RDONLY);
 	if (ap < 0)
 		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/auditpipe is absent");
-	/* no auditd in the guest: give the event a class the pipe selects */
+	/* no auditd in the guest: system call auditing is off until the trail
+	 * is enabled, and the event has no class until one is set */
+	{
+		int cond = AUC_AUDITING;
+
+		ATF_REQUIRE_MSG(auditon(A_SETCOND, &cond, sizeof(cond)) == 0,
+		    "A_SETCOND: %s", strerror(errno));
+	}
 	{
 		struct au_evclass_map ec;
 
@@ -2494,6 +2501,11 @@ ATF_TC_BODY(x17_audit_record, tc)
 	ATF_CHECK_MSG(found, "no record of the successful join with text %s",
 	    want);
 	ATF_CHECK_MSG(fail_found, "no record of the failed join");
+	{
+		int cond = AUC_NOAUDIT;
+
+		(void)auditon(A_SETCOND, &cond, sizeof(cond));
+	}
 }
 
 /* ----------------------------------------------------------------- list --- */
