@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 # Match libstats/Makefile: userland compilation of the shared kernel sources,
 # with assertions disabled. Make declares no additional linked libraries.
 cc_library(name = "stats", srcs = ["//sys/kern:subr_stats.c", "//sys/netinet:tcp_stats.c"],

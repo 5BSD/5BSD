@@ -21,7 +21,7 @@ load("@rules_cc//cc:defs.bzl", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 cc_library(name = "magic", srcs = ['//contrib/file:src/apprentice.c', '//contrib/file:src/apptype.c', '//contrib/file:src/ascmagic.c', '//contrib/file:src/buffer.c', '//contrib/file:src/cdf.c', '//contrib/file:src/cdf_time.c', '//contrib/file:src/compress.c', '//contrib/file:src/der.c', '//contrib/file:src/encoding.c', '//contrib/file:src/fsmagic.c', '//contrib/file:src/funcs.c', '//contrib/file:src/is_json.c', '//contrib/file:src/is_csv.c', '//contrib/file:src/is_simh.c', '//contrib/file:src/is_tar.c', '//contrib/file:src/magic.c', '//contrib/file:src/print.c', '//contrib/file:src/readcdf.c', '//contrib/file:src/readelf.c', '//contrib/file:src/seccomp.c', '//contrib/file:src/softmagic.c', '//contrib/file:src/swap.c'],
     deps = [":configuration", ":headers", "//contrib/file:headers", "//lib/libz:z"], local_defines = ["HAVE_CONFIG_H"],
-    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":magic"], visibility = ["//visibility:public"])
 cc_shared_library(name = "magic_shared", deps = [":magic"], dynamic_deps = ["//lib/libz:z_shared"],
     shared_lib_name = "libmagic.so.4", user_link_flags = ["-Wl,-soname,libmagic.so.4", "-Wl,-z,defs"], visibility = ["//visibility:public"])
