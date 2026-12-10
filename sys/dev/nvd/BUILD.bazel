@@ -26,3 +26,11 @@ load("//tools/build/bazel:kernel_common.bzl", "KERNEL_BUILTIN_WARNING_FLAGS")
 amd64_generic_kernel_objects(name = "generic_storage_controllers_nvd", srcs = ["nvd.c"],
     deps = ["//sys/dev/nvme:storage_controllers_kernel_nvd_headers", "//sys/dev/pci:storage_controllers_kernel_mpr_headers", "//sys/geom:storage_controllers_kernel_nvd_headers", "//sys/net:storage_controllers_kernel_aac_headers", "//sys/netinet:storage_controllers_kernel_aac_headers", "//sys/netinet6:storage_controllers_kernel_aac_headers", "//sys/vm:storage_controllers_kernel_ciss_headers", "//sys/kern:storage_controllers_kernel_bus_if_headers", "//sys/kern:storage_controllers_kernel_device_if_headers", "//sys/dev/nvme:storage_controllers_kernel_nvme_if_headers", "//sys/dev/pci:storage_controllers_kernel_pci_if_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+
+# ARM64 GENERIC selection of the existing driver.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_storage_controllers_nvd", srcs = ["nvd.c"],
+    deps = ["//sys/dev/nvme:storage_controllers_kernel_nvd_headers", "//sys/dev/pci:storage_controllers_kernel_mpr_headers", "//sys/geom:storage_controllers_kernel_nvd_headers", "//sys/net:storage_controllers_kernel_aac_headers", "//sys/netinet:storage_controllers_kernel_aac_headers", "//sys/netinet6:storage_controllers_kernel_aac_headers", "//sys/vm:storage_controllers_kernel_ciss_headers", "//sys/kern:storage_controllers_kernel_bus_if_headers", "//sys/kern:storage_controllers_kernel_device_if_headers", "//sys/dev/nvme:storage_controllers_kernel_nvme_if_headers", "//sys/dev/pci:storage_controllers_kernel_pci_if_headers"],
+    early_deps = ["//sys/contrib/ck:kernel_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
