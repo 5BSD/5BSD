@@ -16,7 +16,7 @@ cc_binary(
     local_defines = select({"//tools/build/bazel/config:casper_enabled": ["HAVE_CAPSICUM", "WITH_CASPER"], "//conditions:default": []}),
     copts = ["-fPIE"],
     linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"],
 )
 
@@ -53,7 +53,7 @@ cc_binary(
     local_defines = select({"//tools/build/bazel/config:casper_enabled": ["HAVE_CAPSICUM", "WITH_CASPER"], "//conditions:default": []}),
     linkstatic = True,
     features = ["fully_static_link"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
 )
 
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
