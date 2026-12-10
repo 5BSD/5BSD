@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC i.MX objects
+
+The selected i.MX clock and power sources now have an ARM64 built-in producer
+using declared clock and OFW interfaces. Normal build-bsd bazel-test passes
+the group and config manifest (bazel-revival-arm64-imx-20261210-r1); its nine
+output names match the nine arm64/freescale/imx config rows. Other option
+variants, source/flag parity, hardware operation, kernel link, boot and
+publication remain unqualified. Existing frontend and publication checks need
+no change for these declared inputs.
+
 ### ARM64 GENERIC Rockchip objects
 
 The current GENERIC Rockchip selection now has a source-owned ARM64 built-in

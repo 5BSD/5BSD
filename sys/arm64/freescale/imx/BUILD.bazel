@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+
+bsd_source_headers(name = "local_headers", hdrs = glob(["*.h", "clk/*.h"]))
+# The current ARM64 GENERIC includes these i.MX platform clock/power devices.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["imx_ccm.c", "imx8mp_ccm.c", "imx8mq_ccm.c", "clk/imx_clk_gate.c", "clk/imx_clk_mux.c",
+        "clk/imx_clk_composite.c", "clk/imx_clk_sscg_pll.c", "clk/imx_clk_frac_pll.c", "imx7gpc.c"],
+    deps = [":local_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:pic_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clkdev_if_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/ofw:rockchip_headers", "//sys/dev/ofw:arm64_machine_if_headers"])
