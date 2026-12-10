@@ -9,7 +9,9 @@ load(":sources.bzl", "KVM_SOURCES")
 cc_library(name = "headers", hdrs = ["kvm.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
 cc_library(name = "kvm", srcs = KVM_SOURCES + ["kvm_private.h", "kvm_amd64.h", "kvm_aarch64.h", "kvm_riscv.h",
         "//sys/amd64/include:minidump.h", "//sys/arm64/include:minidump.h", "//sys/riscv/include:minidump.h"],
-    deps = [":headers", "//lib/libelf:elf"], local_defines = ["NO__SCCSID"],
+    deps = [":headers", "//lib/libelf:elf"],
+    implementation_deps = ["//sys/bsm:kvm_audit_token_header"],
+    local_defines = ["NO__SCCSID"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":kvm"], visibility = ["//visibility:public"])
 cc_shared_library(name = "kvm_shared", deps = [":kvm"], dynamic_deps = ["//lib/libelf:elf_shared"],
