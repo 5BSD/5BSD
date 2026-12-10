@@ -32,4 +32,4 @@ bsd_source_headers(
 bsd_source_headers(name = "loader_fdt_headers", hdrs = ['fdt.h', 'libfdt.h', 'libfdt_env.h', 'libfdt_internal.h'], visibility = ["//stand/fdt:__pkg__", "//stand/efi/fdt:__pkg__"])
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
-bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), includes = ["."], visibility = ["//sys/arm64/arm64:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), includes = ["."], visibility = ["//sys/arm64/arm64:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])

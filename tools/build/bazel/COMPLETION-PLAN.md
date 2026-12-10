@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC QorIQ objects
+
+The selected QorIQ PCI, GPIO, thermal and clock sources now have an ARM64
+built-in producer with a generated thermal interface and declared device-tree
+and bus inputs. Normal build-bsd bazel-test passes the group and config
+manifest (bazel-revival-arm64-qoriq-20261210-r2); its 11 output names match
+the 11 arm64/qoriq config rows. The initial build records an invalid header
+glob. Other option variants, source/flag parity, hardware operation, kernel
+link, boot and publication remain unqualified. Existing frontend and
+publication checks need no change for these declared inputs.
+
 ### ARM64 GENERIC Tegra210 objects
 
 The selected Tegra210 platform sources now have an ARM64 built-in producer

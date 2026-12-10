@@ -3,3 +3,5 @@ load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "tegra_headers", hdrs = ["dt-bindings/clock/tegra210-car.h", "dt-bindings/mfd/max77620.h",
     "dt-bindings/pinctrl/pinctrl-tegra-xusb.h", "dt-bindings/reset/tegra210-car.h"], includes = ["."],
     visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])
+
+bsd_source_headers(name = "qoriq_headers", hdrs = ["dt-bindings/interrupt-controller/irq.h"], includes = ["."], visibility = ["//sys/arm64/qoriq:__pkg__"])
