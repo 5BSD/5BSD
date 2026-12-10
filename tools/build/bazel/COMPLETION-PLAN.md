@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC USB FDT support object
+
+Normal build-bsd bazel-test builds ARM64 usb_fdt_support.o using declared
+source, generated bus and target option headers
+(bazel-revival-arm64-usbfdt-20261210-r8). The retained
+usb-fdt-filename-comparison.json matches its current GENERIC manifest row.
+Earlier attempts exposed missing header dependencies and are retained. This is
+filename coverage only; remaining USB sources, source/flag/order parity, complete
+kernel link, runtime, mandatory-option verification, signing and publication
+remain open. No ARM64 execution occurred. The existing frontend and backend
+need no new input or policy interface for this object.
+
 ### ARM64 GENERIC selected USB built-in objects
 
 Normal build-bsd bazel-test builds 25 selected ARM64 USB built-in objects,
