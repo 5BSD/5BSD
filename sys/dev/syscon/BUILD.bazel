@@ -8,6 +8,6 @@ load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 # Source headers for ARM64 GENERIC Rockchip built-ins.
-bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/qoriq:__pkg__"])
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/fdt:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/qoriq:__pkg__"])
 filegroup(name = "rockchip_syscon_if_file", srcs = [":syscon_if"], output_group = "header")
-cc_library(name = "rockchip_syscon_if_headers", hdrs = [":rockchip_syscon_if_file"], strip_include_prefix = "syscon_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/broadcom:__pkg__", "//sys/arm64/qoriq:__pkg__"])
+cc_library(name = "rockchip_syscon_if_headers", hdrs = [":rockchip_syscon_if_file"], strip_include_prefix = "syscon_if.generated", visibility = ["//sys/dev/fdt:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/broadcom:__pkg__", "//sys/arm64/qoriq:__pkg__"])
