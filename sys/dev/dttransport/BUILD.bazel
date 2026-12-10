@@ -40,3 +40,9 @@ cc_library(name = "userland_headers", hdrs = ["dttransport.h"], strip_include_pr
 
 # Public include installation consumes the maintained source header.
 exports_files(["dttransport.h"], visibility = ["//include:__pkg__"])
+
+# ARM64 GENERIC peripheral built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_dttransport", srcs = ["dttransport.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/dev/dttransport:peripheral_devices_kernel_dttransport_headers", "//sys/kern:peripheral_devices_kernel_bus_if_headers", "//sys/kern:peripheral_devices_kernel_device_if_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])

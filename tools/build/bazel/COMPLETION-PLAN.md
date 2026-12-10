@@ -633,6 +633,16 @@ Make flag equivalence, kernel linking, cryptographic runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC additional base-device objects
+
+Normal build-bsd bazel-test builds eight selected tracing transport, keyboard,
+TCP log, VM generation counter, verified-exec and SMBIOS objects
+(bazel-revival-arm64-baseperiph2-20261210-r1). The retained filename comparison
+matches all eight GENERIC manifest rows. This does not establish full source/
+flag/order parity, kernel linking, device runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
 ### ARM64 GENERIC base peripheral objects
 
 Normal build-bsd bazel-test builds six LED, null, memory, watchdog and memory

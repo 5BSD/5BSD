@@ -25,3 +25,12 @@ amd64_generic_kernel_objects(name = "generic_peripheral_devices_smbios", srcs = 
 amd64_generic_kernel_objects(name = "generic_peripheral_devices_smbios_subr", srcs = ["smbios_subr.c"],
     deps = ["//sys/dev/smbios:peripheral_devices_kernel_smbios_headers"], early_deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+
+# ARM64 GENERIC peripheral built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_smbios", srcs = ["smbios.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/dev/smbios:peripheral_devices_kernel_smbios_headers", "//sys/isa:peripheral_devices_kernel_efidev_headers", "//sys/vm:peripheral_devices_kernel_smbios_headers", "//sys/kern:peripheral_devices_kernel_bus_if_headers", "//sys/kern:peripheral_devices_kernel_device_if_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_smbios_subr", srcs = ["smbios_subr.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/dev/smbios:peripheral_devices_kernel_smbios_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])

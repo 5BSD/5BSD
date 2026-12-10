@@ -50,3 +50,8 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
         "kbdreg.h",
     ],
     includes = [], visibility = ["//sys/kern:__pkg__"])
+
+# ARM64 GENERIC peripheral built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_kbd", srcs = ["kbd.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/evdev:device_io_kernel_kbd_headers", "//sys/dev/kbd:device_io_kernel_cdev_headers", ], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)

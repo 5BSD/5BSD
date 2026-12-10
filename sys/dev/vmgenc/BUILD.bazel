@@ -13,3 +13,9 @@ load("//tools/build/bazel:kernel_common.bzl", "KERNEL_BUILTIN_WARNING_FLAGS", "K
 amd64_generic_kernel_objects(name = "generic_peripheral_devices_vmgenc_acpi", srcs = ["vmgenc_acpi.c"],
     deps = ["//sys/contrib/dev/acpica/include:peripheral_devices_kernel_efirt_headers", "//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers", "//sys/dev/random:peripheral_devices_kernel_vmgenc_acpi_headers", "//sys/dev/vmgenc:peripheral_devices_kernel_vmgenc_acpi_headers", "//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers", "//sys/kern:peripheral_devices_kernel_bus_if_headers", "//sys/kern:peripheral_devices_kernel_device_if_headers", "//sys/amd64/conf:peripheral_devices_kernel_opt_acpi_header"], early_deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+
+# ARM64 GENERIC peripheral built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_vmgenc_acpi", srcs = ["vmgenc_acpi.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/dev/acpica/include:peripheral_devices_kernel_efirt_headers", "//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers", "//sys/dev/random:peripheral_devices_kernel_vmgenc_acpi_headers", "//sys/dev/vmgenc:peripheral_devices_kernel_vmgenc_acpi_headers", "//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers", "//sys/kern:peripheral_devices_kernel_bus_if_headers", "//sys/kern:peripheral_devices_kernel_device_if_headers", ], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
