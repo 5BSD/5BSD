@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC netmap objects
+
+Normal build-bsd bazel-test builds all 14 ARM64 netmap objects selected by
+GENERIC (bazel-revival-arm64-netmap-20261210-r1). The retained
+netmap-filename-comparison.json matches all 14 output names to their manifest
+rows. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
 ### ARM64 GENERIC kernel nvlist and Rijndael objects
 
 Normal build-bsd bazel-test builds four ARM64 kernel nvlist and three Rijndael

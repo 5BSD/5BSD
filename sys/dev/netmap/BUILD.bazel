@@ -95,3 +95,51 @@ bsd_source_headers(name = "cross_network_builtin_headers", hdrs = [
         "netmap_mbq.h",
     ],
     includes = [], visibility = ["//sys/net:__pkg__", "//sys/netinet:__pkg__"])
+
+# ARM64 GENERIC netmap built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_if_ptnet', srcs = ['if_ptnet.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/dev/pci:monitoring_devices_kernel_if_ptnet_headers', '//sys/dev/virtio/network:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_if_ptnet_headers', '//sys/netinet:monitoring_devices_kernel_if_ptnet_headers', '//sys/netinet6:monitoring_devices_kernel_if_ptnet_headers', '//sys/vm:monitoring_devices_kernel_if_ptnet_headers', '//sys/kern:monitoring_devices_kernel_bus_if_headers', '//sys/kern:monitoring_devices_kernel_device_if_headers', '//sys/dev/pci:monitoring_devices_kernel_pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap', srcs = ['netmap.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_netmap_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_bdg', srcs = ['netmap_bdg.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_netmap_bdg_headers', '//sys/net:monitoring_devices_kernel_netmap_bdg_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_freebsd', srcs = ['netmap_freebsd.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_netmap_freebsd_headers', '//sys/netinet:monitoring_devices_kernel_netmap_freebsd_headers', '//sys/netinet6:monitoring_devices_kernel_netmap_freebsd_headers', '//sys/vm:monitoring_devices_kernel_netmap_freebsd_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_generic', srcs = ['netmap_generic.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_netmap_generic_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_kloop', srcs = ['netmap_kloop.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_netmap_kloop_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_legacy', srcs = ['netmap_legacy.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_netmap_legacy_headers', '//sys/net:monitoring_devices_kernel_netmap_legacy_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_mbq', srcs = ['netmap_mbq.c'],
+    deps = ['//sys/dev/netmap:monitoring_devices_kernel_netmap_mbq_headers', '//sys/vm:monitoring_devices_kernel_netmap_mbq_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_mem2', srcs = ['netmap_mem2.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_netmap_kloop_headers', '//sys/vm:monitoring_devices_kernel_if_ptnet_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_monitor', srcs = ['netmap_monitor.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_netmap_kloop_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_null', srcs = ['netmap_null.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_netmap_kloop_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_offloadings', srcs = ['netmap_offloadings.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_netmap_offloadings_headers', '//sys/net:monitoring_devices_kernel_netmap_offloadings_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_pipe', srcs = ['netmap_pipe.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_if_ptnet_headers', '//sys/net:monitoring_devices_kernel_netmap_kloop_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_monitoring_devices_netmap_vale', srcs = ['netmap_vale.c'],
+    deps = ['//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers', '//sys/dev/netmap:monitoring_devices_kernel_netmap_bdg_headers', '//sys/net:monitoring_devices_kernel_netmap_bdg_headers', '//sys/vm:monitoring_devices_kernel_hwt_record_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_netmap_object_files", srcs = [
+    ":arm64_generic_monitoring_devices_if_ptnet_object_files",
+    ":arm64_generic_monitoring_devices_netmap_object_files",
+    ":arm64_generic_monitoring_devices_netmap_bdg_object_files",
+    ":arm64_generic_monitoring_devices_netmap_freebsd_object_files",
+    ":arm64_generic_monitoring_devices_netmap_generic_object_files",
+    ":arm64_generic_monitoring_devices_netmap_kloop_object_files",
+    ":arm64_generic_monitoring_devices_netmap_legacy_object_files",
+    ":arm64_generic_monitoring_devices_netmap_mbq_object_files",
+    ":arm64_generic_monitoring_devices_netmap_mem2_object_files",
+    ":arm64_generic_monitoring_devices_netmap_monitor_object_files",
+    ":arm64_generic_monitoring_devices_netmap_null_object_files",
+    ":arm64_generic_monitoring_devices_netmap_offloadings_object_files",
+    ":arm64_generic_monitoring_devices_netmap_pipe_object_files",
+    ":arm64_generic_monitoring_devices_netmap_vale_object_files",
+], visibility = ["//visibility:public"])
