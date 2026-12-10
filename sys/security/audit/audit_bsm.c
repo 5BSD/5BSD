@@ -1858,6 +1858,17 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		}
 		break;
 
+	case AUE_RDOM_JOIN:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "fd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_TEXT)) {
+			tok = au_to_text(ar->ar_arg_text);
+			kau_write(rec, tok);
+		}
+		break;
+
 	case AUE_CAP_FCNTLS_LIMIT:
 		FD_VNODE1_TOKENS;
 		if (ARG_IS_VALID(kar, ARG_FCNTL_RIGHTS)) {

@@ -195,6 +195,7 @@ struct p_sched;
 struct proc;
 struct procdesc;
 struct racct;
+struct rdom;
 struct sbuf;
 struct sleepqueue;
 struct socket;
@@ -904,6 +905,14 @@ struct proc {
 	audit_token_t	p_dqfollow_setter;	/* (c) */
 	uint32_t	p_dqfollow_flags;	/* (c) */
 	bool		p_dqexit_attached;	/* (c) */
+	/*
+	 * Resource domain (rdom(4)): NULL is the root domain.  Written under
+	 * PROC_LOCK with a release store by rdom_move_commit() and, for a new
+	 * process, by do_fork() before the process is published; cleared at
+	 * reap.  Outside the zeroed and copied ranges, like the fields above.
+	 * The process holds one count in the domain's members while non-NULL.
+	 */
+	struct rdom	*p_rdom;		/* (c) */
 };
 
 /* p_resp_kind */

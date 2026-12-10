@@ -677,6 +677,9 @@ DQ_TEST_OPEN		opt_dq.h
 # DQ_FAULT_INJECTION adds the dq(4) fault-injection knobs of the test
 # suites; a test kernel as DQ_TEST_OPEN is, and not in NOTES either.
 DQ_FAULT_INJECTION	opt_dq.h
+# RDOM_FAULT_INJECTION adds the rdom(4) pause points and attach-failure knobs
+# of the test suites; a test kernel as DQ_TEST_OPEN is, and not in NOTES.
+RDOM_FAULT_INJECTION	opt_rdom.h
 # CAPPROTECT_TEST_ALLOW_TRACED makes a test kernel that is never published
 # (mac_capability_capprotect(4): a process that is traced may be shielded,
 # so that Capsule or SwitchBoard can be started under a debugger; a row of

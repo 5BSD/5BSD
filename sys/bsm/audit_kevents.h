@@ -721,6 +721,7 @@
 #define	AUE_CAP_XFER_GET	43984	/* 5BSD: cap_xfer_get(2) */
 #define	AUE_CAP_CLOEXEC_GET	43985	/* 5BSD: cap_cloexec_get(2) */
 #define	AUE_CAP_CLOFORK_GET	43986	/* 5BSD: cap_clofork_get(2) */
+#define	AUE_RDOM_JOIN		43992	/* 5BSD: rdom_join(2) */
 
 /*
  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the

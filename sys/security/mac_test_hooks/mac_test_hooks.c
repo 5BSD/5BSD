@@ -195,6 +195,11 @@ HOOK_CHECK_IMPL(kld_check_unload, struct ucred *cred __unused)
 HOOK_CHECK_IMPL(pts_check_open, struct ucred *cred __unused,
     int flags __unused)
 
+HOOK_CHECK_IMPL(rdom_check_join, struct ucred *cred __unused,
+    uint64_t cur_id __unused, uint64_t tgt_id __unused)
+HOOK_CHECK_IMPL(vnode_check_chroot, struct ucred *cred __unused,
+    struct vnode *dvp __unused, struct label *dvplabel __unused)
+
 static struct mac_policy_ops test_hooks_ops = {
 	.mpo_proc_check_fork = test_proc_check_fork,
 	.mpo_proc_check_core = test_proc_check_core,
@@ -256,6 +261,8 @@ static struct mac_policy_ops test_hooks_ops = {
 	.mpo_socket_check_setsockopt = test_socket_check_setsockopt,
 	.mpo_kld_check_unload = test_kld_check_unload,
 	.mpo_pts_check_open = test_pts_check_open,
+	.mpo_rdom_check_join = test_rdom_check_join,
+	.mpo_vnode_check_chroot = test_vnode_check_chroot,
 };
 
 MAC_POLICY_SET(&test_hooks_ops, mac_test_hooks, "TrustedBSD MAC/Test Hooks",

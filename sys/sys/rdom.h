@@ -86,7 +86,9 @@ struct rdom_state {
 	uint32_t	key_len;
 	uint32_t	reserved0;
 	uint8_t		key[RDOM_KEY_MAX];
-	uint64_t	reserved[2];
+	uint64_t	members;	/* processes in the domain, zombies
+					   included; 0 for the root domain */
+	uint64_t	reserved[1];
 };
 
 /* RDOM_INFO (CAP_RDOM_OBSERVE). */
@@ -143,15 +145,82 @@ struct rdom_policy {
 #define	RDOM_NEXT	_IOWR('R', 204, struct rdom_next)
 #define	RDOM_POLICY	_IOW('R', 205, struct rdom_policy)
 
+#ifndef _KERNEL
+#include <sys/cdefs.h>
+
+__BEGIN_DECLS
+int	rdom_join(int fd);
+__END_DECLS
+#endif
+
 #ifdef _KERNEL
 struct file;
+struct proc;
 struct prison;
+struct rdom;
 struct thread;
 
 int	rdom_fd_get(struct thread *td, int fd, struct file **fpp);
 int	rdom_prison_bind(struct prison *pr, struct file *fp);
 uint64_t rdom_prison_id(struct prison *pr);
 void	rdom_prison_release(struct prison *pr);
+
+/*
+ * Process membership.  p_rdom is the process's domain, NULL for the root
+ * domain, and the process holds one count in the domain while it is set.
+ */
+void	rdom_member_inherit(struct rdom *rd);
+void	rdom_member_release(struct rdom *rd);
+uint64_t rdom_proc_id(struct proc *p);
+
+/*
+ * Moving a process into a domain, shared by rdom_join(2) and jail
+ * attach: prepare decides and takes the count, commit publishes it under
+ * PROC_LOCK, done drops the old domain's count after the lock, abort
+ * returns an unpublished count.  rm_acq is non-NULL only between prepare
+ * and commit.
+ */
+struct rdom_move {
+	struct rdom	*rm_cur;	/* the domain decided on; NULL: root */
+	struct rdom	*rm_acq;	/* the count taken, or NULL */
+};
+enum rdom_move_act {
+	RDOM_MOVE_NONE,			/* already at or below the target */
+	RDOM_MOVE_DEEPEN,
+	RDOM_MOVE_REFUSE		/* not comparable */
+};
+enum rdom_move_act rdom_move_decide(struct rdom *cur, struct rdom *tgt);
+int	rdom_move_prepare(struct proc *p, struct rdom *tgt,
+	    struct rdom_move *rm);
+int	rdom_move_commit(struct proc *p, struct rdom_move *rm,
+	    struct rdom **oldp);
+void	rdom_move_done(struct rdom *old);
+void	rdom_move_abort(struct rdom_move *rm);
+int	rdom_attach_preflight(struct proc *p, struct prison *ppr,
+	    struct file *fp);
+
+/*
+ * Test-kernel fault injection (options RDOM_FAULT_INJECTION): pause points
+ * and attach failure points.  The call sites are under the option.
+ */
+enum rdom_fi_pause {
+	RDOM_FI_ATTACH_AFTER_ACQUIRE,
+	RDOM_FI_ATTACH_BEFORE_COMMIT,
+	RDOM_FI_ATTACH_AFTER_COMMIT,
+	RDOM_FI_JOIN_AFTER_ACQUIRE,
+	RDOM_FI_JOIN_BEFORE_STORE,
+	RDOM_FI_RELEASE_BEFORE_LOCK,
+	RDOM_FI_REAP_BEFORE_RELEASE,
+	RDOM_FI_NPAUSE
+};
+enum rdom_fi_fail {
+	RDOM_FI_FAIL_OSD = 1,
+	RDOM_FI_FAIL_CPUSET = 2,
+	RDOM_FI_FAIL_CHANGE_DIR = 3
+};
+void	rdom_faultinj_pause(enum rdom_fi_pause point);
+int	rdom_faultinj_attach_fail(enum rdom_fi_fail point);
+struct rdom *rdom_faultinj_commit_mismatch(struct rdom *cur);
 #endif
 
 #endif /* !_SYS_RDOM_H_ */

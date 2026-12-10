@@ -57,6 +57,7 @@
 #include <sys/namei.h>
 #include <sys/proc.h>
 #include <sys/ptrace.h>
+#include <sys/rdom.h>
 #include <sys/refcount.h>
 #include <sys/resourcevar.h>
 #include <sys/rwlock.h>
@@ -257,6 +258,8 @@ proc_dtor(void *mem, int size, void *arg)
 	kdtrace_proc_dtor(p);
 #endif
 	KASSERT(p->p_ksi == NULL || !KSI_ONQ(p->p_ksi), ("SIGCHLD queue"));
+	KASSERT(p->p_rdom == NULL, ("proc_dtor: %p still in a resource domain",
+	    p));
 }
 
 /*
@@ -281,6 +284,7 @@ proc_init(void *mem, int size, int flags)
 	TAILQ_INIT(&p->p_kqtim_stop);
 	STAILQ_INIT(&p->p_ktr);
 	refcount_init(&p->p_tree_refcnt, 0);
+	p->p_rdom = NULL;
 	return (0);
 }
 
@@ -1125,6 +1129,7 @@ fill_kinfo_proc_only(struct proc *p, struct kinfo_proc *kp)
 	kp->ki_flag2 = p->p_flag2;
 	kp->ki_uniqueid = p->p_uniqueid;
 	kp->ki_execgen = p->p_execgen;
+	kp->ki_rdom = rdom_proc_id(p);
 	{
 		audit_token_t rtok;
 

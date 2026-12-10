@@ -1,0 +1,264 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ *
+ * Resource domains: fault injection for the test suites (options
+ * RDOM_FAULT_INJECTION).
+ *
+ * Two kinds of knob, both inert until armed.  Pause points park the next
+ * thread that reaches one of the places the race tests must hold, at which
+ * no mutex is held; a failure knob makes the next N attaches fail at one of
+ * the three exits of do_jail_attach() that nothing else can reach, and one
+ * counter makes the next N joins see a process that is not in the domain
+ * they decided on.  The pauses are event-driven: the parked thread announces
+ * itself and sleeps until the test releases it, with no timeout and no
+ * polling.  The sleep is not interruptible, so thread_single()'s weeding of
+ * sleepers cannot end it.
+ *
+ * Everything the option adds is in this file, built only with the option
+ * (sys/conf/files); the call sites are under the option.  A kernel built
+ * with the option is a test kernel and must never be published.
+ * release/scripts/check-test-kernel.sh refuses any kernel or module that
+ * carries the marker below or an rdom_faultinj_ symbol; both are in the
+ * option's row of sys/conf/test-options, with the knobs.  Do not rename
+ * either without changing the ledger in the same change.
+ *
+ * The option is not available to a module.
+ */
+
+#include "opt_rdom.h"
+
+#ifdef KLD_MODULE
+#error "options RDOM_FAULT_INJECTION is for the kernel, not for a module"
+#endif
+#ifndef RDOM_FAULT_INJECTION
+#error "kern_rdom_faultinj.c is built only with options RDOM_FAULT_INJECTION"
+#endif
+
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/kernel.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
+#include <sys/proc.h>
+#include <sys/rdom.h>
+#include <sys/sysctl.h>
+
+#include <machine/atomic.h>
+
+/*
+ * The publication check searches kernels and modules for this string (its
+ * row of sys/conf/test-options).
+ */
+static const char rdom_faultinj_marker[] __used =
+    "@(#)5BSD RDOM_FAULT_INJECTION test kernel: not for publication";
+
+static SYSCTL_NODE(_debug, OID_AUTO, rdom, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "Test kernel only: resource domain fault injection");
+
+/* A write of this to <point>_pause_wait bounds the wait in milliseconds. */
+struct rdom_faultinj_wait {
+	uint64_t	wa_count;	/* wait until this many are parked */
+	uint32_t	wa_ms;		/* the wait's bound */
+	uint32_t	wa_pad;
+};
+
+struct rdom_faultinj_point {
+	u_int		fp_armed;	/* the next thread parks here */
+	u_int		fp_parked;
+	uint64_t	fp_gen;		/* releases so far */
+};
+
+static struct mtx rdom_faultinj_mtx;
+MTX_SYSINIT(rdom_faultinj, &rdom_faultinj_mtx, "rdom faultinj", MTX_DEF);
+static struct rdom_faultinj_point rdom_faultinj_points[RDOM_FI_NPAUSE];
+
+/*
+ * The place a thread parks: it announces itself, then sleeps until the
+ * generation moves.  One-shot: the arming is consumed by the thread that
+ * parks.  Holds no lock while asleep (WITNESS warns if the caller holds one).
+ */
+void
+rdom_faultinj_pause(enum rdom_fi_pause point)
+{
+	struct rdom_faultinj_point *fp;
+	uint64_t gen;
+
+	KASSERT(point < RDOM_FI_NPAUSE, ("rdom_faultinj_pause: %d", point));
+	fp = &rdom_faultinj_points[point];
+	if (atomic_load_int(&fp->fp_armed) == 0)
+		return;
+	mtx_lock(&rdom_faultinj_mtx);
+	if (fp->fp_armed == 0) {
+		mtx_unlock(&rdom_faultinj_mtx);
+		return;
+	}
+	fp->fp_armed = 0;
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
+	    "rdom: pause point %d with a lock held", point);
+	fp->fp_parked++;
+	wakeup(&fp->fp_parked);
+	gen = fp->fp_gen;
+	while (fp->fp_gen == gen)
+		msleep(&fp->fp_gen, &rdom_faultinj_mtx, PPAUSE, "rdomfi", 0);
+	fp->fp_parked--;
+	mtx_unlock(&rdom_faultinj_mtx);
+}
+
+static int
+rdom_faultinj_arm_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct rdom_faultinj_point *fp;
+	u_int n;
+	int error;
+
+	fp = &rdom_faultinj_points[arg2];
+	n = atomic_load_int(&fp->fp_armed);
+	error = sysctl_handle_int(oidp, &n, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (n > 1)
+		return (EINVAL);
+	atomic_store_int(&fp->fp_armed, n);
+	return (0);
+}
+
+/* Sleep until the count of parked threads reaches the request, or its bound. */
+static int
+rdom_faultinj_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct rdom_faultinj_point *fp;
+	struct rdom_faultinj_wait wa;
+	sbintime_t deadline;
+	int error;
+
+	if (req->newptr == NULL)
+		return (SYSCTL_OUT(req, NULL, 0));
+	error = SYSCTL_IN(req, &wa, sizeof(wa));
+	if (error != 0)
+		return (error);
+	if (wa.wa_pad != 0 || wa.wa_ms == 0)
+		return (EINVAL);
+	fp = &rdom_faultinj_points[arg2];
+	deadline = sbinuptime() + (sbintime_t)wa.wa_ms * SBT_1MS;
+	mtx_lock(&rdom_faultinj_mtx);
+	while (fp->fp_parked < wa.wa_count) {
+		error = msleep_sbt(&fp->fp_parked, &rdom_faultinj_mtx, PCATCH,
+		    "rdomfw", deadline, 0, C_ABSOLUTE);
+		if (error == EWOULDBLOCK) {
+			error = ETIMEDOUT;
+			break;
+		}
+		if (error != 0)
+			break;
+	}
+	mtx_unlock(&rdom_faultinj_mtx);
+	return (error);
+}
+
+static int
+rdom_faultinj_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct rdom_faultinj_point *fp;
+	u_int n;
+	int error;
+
+	n = 0;
+	error = sysctl_handle_int(oidp, &n, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	fp = &rdom_faultinj_points[arg2];
+	mtx_lock(&rdom_faultinj_mtx);
+	fp->fp_gen++;
+	wakeup(&fp->fp_gen);
+	mtx_unlock(&rdom_faultinj_mtx);
+	return (0);
+}
+
+#define	RDOM_FAULTINJ_POINT(name, point, what)				\
+SYSCTL_PROC(_debug_rdom, OID_AUTO, name##_pause,			\
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, (point),		\
+    rdom_faultinj_arm_sysctl, "IU",					\
+    "Test kernel only: park the next thread " what " (1 arms)");	\
+SYSCTL_PROC(_debug_rdom, OID_AUTO, name##_pause_wait,			\
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, (point),	\
+    rdom_faultinj_wait_sysctl, "S",					\
+    "Test kernel only: sleep until N are parked at " #name);		\
+SYSCTL_PROC(_debug_rdom, OID_AUTO, name##_pause_release,		\
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, (point),		\
+    rdom_faultinj_release_sysctl, "IU",					\
+    "Test kernel only: let every thread parked at " #name " go")
+
+RDOM_FAULTINJ_POINT(attach_after_acquire, RDOM_FI_ATTACH_AFTER_ACQUIRE,
+    "of a jail attach after its member count is taken");
+RDOM_FAULTINJ_POINT(attach_before_commit, RDOM_FI_ATTACH_BEFORE_COMMIT,
+    "of a jail attach before it publishes the domain");
+RDOM_FAULTINJ_POINT(attach_after_commit, RDOM_FI_ATTACH_AFTER_COMMIT,
+    "of a jail attach after it published the domain");
+RDOM_FAULTINJ_POINT(join_after_acquire, RDOM_FI_JOIN_AFTER_ACQUIRE,
+    "of rdom_join(2) after its member count is taken");
+RDOM_FAULTINJ_POINT(join_before_store, RDOM_FI_JOIN_BEFORE_STORE,
+    "of rdom_join(2) before it publishes the domain");
+RDOM_FAULTINJ_POINT(release_before_lock, RDOM_FI_RELEASE_BEFORE_LOCK,
+    "releasing a last member count before it takes rdom_lock");
+RDOM_FAULTINJ_POINT(reap_before_release, RDOM_FI_REAP_BEFORE_RELEASE,
+    "reaping a process before it leaves its domain");
+
+/*
+ * Attach failures: debug.rdom.fail_attach_at names the exit (1 the OSD call,
+ * 2 the cpuset update, 3 change_dir; 0 off) and fail_attach_hits how many
+ * of the next attaches fail there with EIO.  The hook fires after the real
+ * call succeeded, replacing the success, so the production unwinding runs.
+ */
+static u_int rdom_faultinj_fail_at;
+static u_int rdom_faultinj_fail_hits;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, fail_attach_at, CTLFLAG_RW,
+    &rdom_faultinj_fail_at, 0,
+    "Test kernel only: attach exit to fail: 1 OSD, 2 cpuset, 3 change_dir");
+SYSCTL_UINT(_debug_rdom, OID_AUTO, fail_attach_hits, CTLFLAG_RW,
+    &rdom_faultinj_fail_hits, 0,
+    "Test kernel only: the next N attaches fail at fail_attach_at");
+
+/* Take one unit of a "next N times" counter; true if there was one. */
+static bool
+rdom_faultinj_take(u_int *counter)
+{
+	u_int n;
+
+	n = atomic_load_int(counter);
+	while (n != 0)
+		if (atomic_fcmpset_int(counter, &n, n - 1))
+			return (true);
+	return (false);
+}
+
+int
+rdom_faultinj_attach_fail(enum rdom_fi_fail point)
+{
+
+	if (atomic_load_int(&rdom_faultinj_fail_at) != (u_int)point)
+		return (0);
+	return (rdom_faultinj_take(&rdom_faultinj_fail_hits) ? EIO : 0);
+}
+
+/*
+ * The next N joins find, at their commit, a process that is not in the
+ * domain they decided on.  Only sys_rdom_join() calls this, on its own copy
+ * of the decision, so it cannot fail an attach.  The value returned is
+ * never dereferenced (rdom_move_commit() only compares it).
+ */
+static u_int rdom_faultinj_mismatch_hits;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, commit_mismatch_hits, CTLFLAG_RW,
+    &rdom_faultinj_mismatch_hits, 0,
+    "Test kernel only: the next N joins see a changed domain at their commit");
+
+static char rdom_faultinj_bogus;
+
+struct rdom *
+rdom_faultinj_commit_mismatch(struct rdom *cur)
+{
+
+	if (rdom_faultinj_take(&rdom_faultinj_mismatch_hits))
+		return ((struct rdom *)&rdom_faultinj_bogus);
+	return (cur);
+}

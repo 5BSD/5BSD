@@ -794,6 +794,11 @@
 	    (policy)->mpc_name, 3, \
 	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0), (uint64_t)(uintptr_t)(struct vfsoptlist *)(a1), (uint64_t)(int)(a2) }))
 
+#define MAC_HOOK_ARGS_rdom_check_join(policy, a0, a1, a2) \
+	SDT_PROBE4(mac_framework, , , hook__args, "rdom_check_join", \
+	    (policy)->mpc_name, 3, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0), (uint64_t)(uint64_t)(a1), (uint64_t)(uint64_t)(a2) }))
+
 #define MAC_HOOK_ARGS_prison_check_get(policy, a0, a1, a2, a3, a4) \
 	SDT_PROBE4(mac_framework, , , hook__args, "prison_check_get", \
 	    (policy)->mpc_name, 5, \

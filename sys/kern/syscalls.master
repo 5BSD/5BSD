@@ -3541,5 +3541,11 @@
 		    _Out_ int *statep
 		);
 	}
+1035-1039	AUE_NULL	RESERVED
+1040	AUE_RDOM_JOIN	STD|CAPENABLED {
+		int rdom_join(
+		    int fd
+		);
+	}
 
 ; vim: syntax=off

@@ -33,6 +33,7 @@
 #include "opt_inet.h"
 #include "opt_inet6.h"
 #include "opt_nfs.h"
+#include "opt_rdom.h"
 
 #include <sys/param.h>
 #include <sys/types.h>
@@ -1817,6 +1818,21 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 				goto done_deref;
 			}
 
+		/*
+		 * A creation that attaches must be able to enter the domain
+		 * the new jail will be bound to: refuse before anything is
+		 * created or announced (rdom(4)).
+		 */
+		if ((flags & JAIL_ATTACH) != 0) {
+			error = rdom_attach_preflight(td->td_proc, ppr,
+			    rdom_fp);
+			if (error != 0) {
+				vfs_opterror(opts,
+				    "resource domain refuses attach");
+				goto done_deref;
+			}
+		}
+
 		if (deadpr != NULL) {
 			/*
 			 * The prison being created has the same ID as a dying
@@ -3303,9 +3319,11 @@ static int
 do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 {
 	struct dqres_entry de;
+	struct rdom_move rm = { NULL, NULL };
 	struct proc *p;
+	struct rdom *old_rd;
 	struct ucred *newcred, *oldcred;
-	int drflags, error;
+	int drflags, error, rerr;
 
 	sx_assert(&allprison_lock, SX_LOCKED);
 	KASSERT(prison_isvalid(pr), ("Attaching to invalid prison %p", pr));
@@ -3337,7 +3355,22 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 		prison_deref(pr, drflags);
 		return (error);
 	}
+	/*
+	 * Resource domain (rdom(4)): decide and take the member count before
+	 * any side effect, while allprison_lock still freezes the jail's
+	 * binding.  Nothing is changed by a refusal here.
+	 */
+	error = rdom_move_prepare(td->td_proc, pr->pr_rdom, &rm);
+	if (error != 0)
+		goto e_rdom;
+#ifdef RDOM_FAULT_INJECTION
+	rdom_faultinj_pause(RDOM_FI_ATTACH_AFTER_ACQUIRE);
+#endif
 	error = osd_jail_call(pr, PR_METHOD_ATTACH, td);
+#ifdef RDOM_FAULT_INJECTION
+	if (error == 0)
+		error = rdom_faultinj_attach_fail(RDOM_FI_FAIL_OSD);
+#endif
 	if (error)
 		goto e_revert_osd;
 	sx_unlock(&allprison_lock);
@@ -3348,11 +3381,20 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	 */
 	p = td->td_proc;
 	error = cpuset_setproc_update_set(p, pr->pr_cpuset);
+#ifdef RDOM_FAULT_INJECTION
+	if (error == 0)
+		error = rdom_faultinj_attach_fail(RDOM_FI_FAIL_CPUSET);
+#endif
 	if (error)
 		goto e_revert_osd;
 
 	vn_lock(pr->pr_root, LK_EXCLUSIVE | LK_RETRY);
-	if ((error = change_dir(pr->pr_root, td)) != 0)
+	error = change_dir(pr->pr_root, td);
+#ifdef RDOM_FAULT_INJECTION
+	if (error == 0)
+		error = rdom_faultinj_attach_fail(RDOM_FI_FAIL_CHANGE_DIR);
+#endif
+	if (error != 0)
 		goto e_unlock;
 #ifdef MAC
 	if ((error = mac_vnode_check_chroot(td->td_ucred, pr->pr_root)))
@@ -3362,6 +3404,9 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	if ((error = pwd_chroot_chdir(td, pr->pr_root, &de)))
 		goto e_revert_osd;
 
+#ifdef RDOM_FAULT_INJECTION
+	rdom_faultinj_pause(RDOM_FI_ATTACH_BEFORE_COMMIT);
+#endif
 	newcred = crget();
 	PROC_LOCK(p);
 	oldcred = crcopysafe(p, newcred);
@@ -3379,7 +3424,25 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	 */
 	proc_set_cred(p, newcred);
 	setsugid(p);
+	/*
+	 * Publish the domain whose count was taken above.  Nothing can race
+	 * this commit (the attach holds p_singlethread, so no join runs, and
+	 * no other writer exists); a failure is impossible, and on a kernel
+	 * without INVARIANTS its count is released rather than leaked.
+	 */
+	rerr = rdom_move_commit(p, &rm, &old_rd);
+	KASSERT(rerr == 0, ("rdom attach commit raced a join"));
+	if (rerr != 0)
+		old_rd = NULL;
 	PROC_UNLOCK(p);
+	if (rerr != 0)
+		printf("Warning rdom: attach commit of pid %d raced a join\n",
+		    p->p_pid);
+	rdom_move_abort(&rm);
+#ifdef RDOM_FAULT_INJECTION
+	rdom_faultinj_pause(RDOM_FI_ATTACH_AFTER_COMMIT);
+#endif
+	rdom_move_done(old_rd);
 #ifdef RCTL
 	rctl_proc_ucred_changed(p, newcred);
 	crfree(newcred);
@@ -3416,6 +3479,12 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	SDT_PROBE2(jail, kernel, do_jail_attach, attach, p->p_pid, pr->pr_id);
 	return (0);
 
+ e_rdom:
+	/* Nothing acquired, nothing changed: undo what dq's check took. */
+	prison_deref(pr, drflags);
+	dqres_jail_entry_release(&de);
+	return (error);
+
  e_unlock:
 	VOP_UNLOCK(pr->pr_root);
  e_revert_osd:
@@ -3428,6 +3497,7 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	prison_deref(pr, drflags);
 	/* With no lock held now (review 1 Low 4). */
 	dqres_jail_entry_release(&de);
+	rdom_move_abort(&rm);
 	return (error);
 }
 

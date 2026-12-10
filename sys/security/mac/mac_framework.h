@@ -459,6 +459,8 @@ void	mac_prison_relabel(struct ucred *cred, struct prison *pr,
 	    struct label *newlabel);
 void	mac_prison_destroy(struct prison *pr);
 int	mac_prison_check_attach(struct ucred *cred, struct prison *pr);
+int	mac_rdom_check_join(struct ucred *cred, uint64_t cur_id,
+	    uint64_t tgt_id);
 int	mac_prison_check_create(struct ucred *cred, struct vfsoptlist *opts,
 	    int flags);
 int	mac_prison_check_get(struct ucred *cred, struct prison *pr,

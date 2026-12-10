@@ -646,6 +646,7 @@
 43984:AUE_CAP_XFER_GET:cap_xfer_get(2):fm
 43985:AUE_CAP_CLOEXEC_GET:cap_cloexec_get(2):fm
 43986:AUE_CAP_CLOFORK_GET:cap_clofork_get(2):fm
+43992:AUE_RDOM_JOIN:rdom_join(2):ad
 #
 # Solaris userspace events.
 #

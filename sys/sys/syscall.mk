@@ -479,4 +479,5 @@ MIASM =  \
 	chan_ctl.o \
 	cap_xfer_get.o \
 	cap_cloexec_get.o \
-	cap_clofork_get.o
+	cap_clofork_get.o \
+	rdom_join.o

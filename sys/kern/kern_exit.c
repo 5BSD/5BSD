@@ -36,6 +36,7 @@
 
 #include "opt_ddb.h"
 #include "opt_ktrace.h"
+#include "opt_rdom.h"
 
 #define EXTERR_CATEGORY	EXTERR_CAT_PROCEXIT
 #include <sys/systm.h>
@@ -58,6 +59,7 @@
 #include <sys/procdesc.h>
 #include <sys/ptrace.h>
 #include <sys/racct.h>
+#include <sys/rdom.h>
 #include <sys/resourcevar.h>
 #include <sys/sbuf.h>
 #include <sys/sched.h>
@@ -1212,6 +1214,20 @@ proc_reap(struct thread *td, struct proc *p, int *status, int options,
 	 * Do any thread-system specific cleanups.
 	 */
 	thread_wait(p);
+
+	/*
+	 * Nothing can run on the process any more: leave its resource domain.
+	 * No lock is held (rdom(4)).
+	 */
+#ifdef RDOM_FAULT_INJECTION
+	rdom_faultinj_pause(RDOM_FI_REAP_BEFORE_RELEASE);
+#endif
+	if (__predict_false(p->p_rdom != NULL)) {
+		struct rdom *rd = p->p_rdom;
+
+		p->p_rdom = NULL;
+		rdom_member_release(rd);
+	}
 
 	/*
 	 * Give vm and machine-dependent layer a chance to free anything that

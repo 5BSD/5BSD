@@ -62,6 +62,7 @@
 #include <sys/procdesc.h>
 #include <sys/ptrace.h>
 #include <sys/racct.h>
+#include <sys/rdom.h>
 #include <sys/resourcevar.h>
 #include <sys/sched.h>
 #include <sys/sdt.h>
@@ -509,6 +510,14 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	 * (dq-supervision-follows-responsibility.md R-D9, RR6).
 	 */
 	dqres_fork_follow(p1, p2);
+	/*
+	 * The child is in its parent's resource domain and holds a count of
+	 * its own.  The parent's count keeps the domain alive across the
+	 * add (rdom_member_inherit()); a root-domain parent costs nothing.
+	 */
+	p2->p_rdom = p1->p_rdom;
+	if (__predict_false(p2->p_rdom != NULL))
+		rdom_member_inherit(p2->p_rdom);
 	pargs_hold(p2->p_args);
 	PROC_UNLOCK(p1);
 

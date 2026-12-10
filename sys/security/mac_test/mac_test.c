@@ -1775,6 +1775,15 @@ test_prison_check_attach(struct ucred *cred, struct prison *pr,
 	return (0);
 }
 
+COUNTER_DECL(rdom_check_join);
+static int
+test_rdom_check_join(struct ucred *cred, uint64_t cur_id, uint64_t tgt_id)
+{
+
+	COUNTER_INC(rdom_check_join);
+	return (0);
+}
+
 COUNTER_DECL(prison_check_create);
 static int
 test_prison_check_create(struct ucred *cred, struct vfsoptlist *opts, int flags)
@@ -4084,6 +4093,7 @@ static struct mac_policy_ops test_ops =
 	.mpo_prison_check_relabel = test_prison_check_relabel,
 	.mpo_prison_check_attach = test_prison_check_attach,
 	.mpo_prison_check_create = test_prison_check_create,
+	.mpo_rdom_check_join = test_rdom_check_join,
 	.mpo_prison_check_get = test_prison_check_get,
 	.mpo_prison_check_set = test_prison_check_set,
 	.mpo_prison_check_remove = test_prison_check_remove,

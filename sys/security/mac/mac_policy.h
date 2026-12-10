@@ -456,6 +456,8 @@ typedef int	(*mpo_prison_check_attach_t)(struct ucred *cred,
 		    struct prison *pr, struct label *prlabel);
 typedef int	(*mpo_prison_check_create_t)(struct ucred *cred,
 		    struct vfsoptlist *opts, int flags);
+typedef int	(*mpo_rdom_check_join_t)(struct ucred *cred,
+		    uint64_t cur_id, uint64_t tgt_id);
 typedef int	(*mpo_prison_check_get_t)(struct ucred *cred,
 		    struct prison *pr, struct label *prlabel,
 		    struct vfsoptlist *opts, int flags);
@@ -1130,6 +1132,7 @@ struct mac_policy_ops {
 	mpo_prison_relabel_t			mpo_prison_relabel;
 	mpo_prison_check_attach_t		mpo_prison_check_attach;
 	mpo_prison_check_create_t		mpo_prison_check_create;
+	mpo_rdom_check_join_t			mpo_rdom_check_join;
 	mpo_prison_check_get_t			mpo_prison_check_get;
 	mpo_prison_check_set_t			mpo_prison_check_set;
 	mpo_prison_check_remove_t		mpo_prison_check_remove;
@@ -1429,7 +1432,8 @@ struct mac_policy_conf {
 /* Version 34 supplies VFS-classified export-only mount updates. */
 /* Version 35 adds proc_check_inspect, answered by proc_check_debug where a
  * policy lacks it. */
-#define	MAC_VERSION	35
+/* Version 36 adds rdom_check_join. */
+#define	MAC_VERSION	36
 
 #define	MAC_POLICY_SET(mpops, mpname, mpfullname, mpflags, privdata_wanted) \
 	static struct mac_policy_conf mpname##_mac_policy_conf = {	\

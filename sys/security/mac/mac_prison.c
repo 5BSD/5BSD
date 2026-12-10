@@ -183,6 +183,25 @@ mac_prison_check_attach(struct ucred *cred, struct prison *pr)
 	return (error);
 }
 
+/*
+ * Resource domain hook: a process asks to deepen into a domain by
+ * rdom_join(2).  Ids, not pointers: struct rdom is private to kern_rdom.c.
+ * Not consulted for a join that changes nothing, nor for the domain change
+ * a jail attach makes (that is governed by prison_check_attach).
+ */
+MAC_CHECK_PROBE_DEFINE3(rdom_check_join, "struct ucred *", "uint64_t",
+    "uint64_t");
+int
+mac_rdom_check_join(struct ucred *cred, uint64_t cur_id, uint64_t tgt_id)
+{
+	int error;
+
+	MAC_POLICY_CHECK_NOSLEEP(rdom_check_join, cred, cur_id, tgt_id);
+	MAC_CHECK_PROBE3(rdom_check_join, error, cred, cur_id, tgt_id);
+
+	return (error);
+}
+
 MAC_CHECK_PROBE_DEFINE3(prison_check_create, "struct ucred *",
     "struct vfsoptlist *", "int");
 int

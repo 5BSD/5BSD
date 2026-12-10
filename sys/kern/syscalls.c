@@ -1040,4 +1040,10 @@ const char *syscallnames[] = {
 	"cap_xfer_get",			/* 1032 = cap_xfer_get */
 	"cap_cloexec_get",			/* 1033 = cap_cloexec_get */
 	"cap_clofork_get",			/* 1034 = cap_clofork_get */
+	"#1035",			/* 1035 = reserved for local use */
+	"#1036",			/* 1036 = reserved for local use */
+	"#1037",			/* 1037 = reserved for local use */
+	"#1038",			/* 1038 = reserved for local use */
+	"#1039",			/* 1039 = reserved for local use */
+	"rdom_join",			/* 1040 = rdom_join */
 };

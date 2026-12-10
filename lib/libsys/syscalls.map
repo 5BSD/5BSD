@@ -901,4 +901,6 @@ FBSDprivate_1.0 {
 	__sys_cap_cloexec_get;
 	_cap_clofork_get;
 	__sys_cap_clofork_get;
+	_rdom_join;
+	__sys_rdom_join;
 };

@@ -3027,6 +3027,26 @@
       }
     ]
   },
+  "rdom_check_join": {
+    "result": "int",
+    "arguments": [
+      {
+        "name": "cred",
+        "type": "struct ucred *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "cur_id",
+        "type": "uint64_t",
+        "encoding": "scalar"
+      },
+      {
+        "name": "tgt_id",
+        "type": "uint64_t",
+        "encoding": "scalar"
+      }
+    ]
+  },
   "prison_check_get": {
     "result": "int",
     "arguments": [

@@ -3785,6 +3785,7 @@ kern/kern_intr.c		standard
 kern/kern_jail.c		standard
 kern/kern_jaildesc.c		standard
 kern/kern_rdom.c			standard
+kern/kern_rdom_faultinj.c	optional rdom_fault_injection
 kern/kern_jailmeta.c		standard
 kern/kern_kcov.c		optional kcov			\
 	compile-with "${NOSAN_C} ${MSAN_CFLAGS}"

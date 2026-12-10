@@ -2,9 +2,9 @@
  * SPDX-License-Identifier: BSD-2-Clause
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
- * Resource domains, slice E0a: identity, lifetime, descriptor rights, creation
- * authority and jail binding.  No process membership, no accounting and no
- * enforcement; every policy request is refused.
+ * Resource domains, slices E0a and E0b: identity, lifetime, descriptor
+ * rights, creation authority, jail binding and process membership.  No
+ * accounting and no enforcement; every policy request is refused.
  *
  * Objects
  *
@@ -25,7 +25,8 @@
  *		  critical section, so it is never observable.
  *
  *   References are counted in the domain: bound jails (prisons), open
- *   descriptors (handles) and live child entries (children).  The root
+ *   descriptors (handles), live child entries (children) and member
+ *   processes (members).  The root
  *   domain is static and never retires.  No tombstone is kept: ids only grow,
  *   so a stale open (expected_id of an identity that is gone, retired or
  *   replaced under the same key) is recognised as ESTALE without any record
@@ -42,9 +43,13 @@
  *   only callers that hold a lock above it are the jail hooks, which hold
  *   allprison_lock (shared or exclusive) and no pr_mtx.  The cdev and
  *   descriptor entry points hold no lock.  Nothing here takes allprison_lock,
- *   so an edge rdom_lock -> allprison_lock does not exist; E0b's PROC_LOCK ->
- *   rdom_lock edge is compatible because the jail attach path drops
- *   allprison_lock before PROC_LOCK.
+ *   so an edge rdom_lock -> allprison_lock does not exist.  PROC_LOCK and
+ *   rdom_lock are never nested in either direction: a join or attach takes
+ *   its member count before PROC_LOCK and releases the old one after it, and
+ *   fork inherits with an atomic add.  A member count is released without
+ *   the lock unless it is the last (refcount_release_if_not_last); only a
+ *   decrement to zero is made under rdom_lock, so no window exists between
+ *   members reaching zero and the reclaim of a retired domain.
  *
  *   A domain bound to a prison is released only from rdom_prison_release(),
  *   called from the prison's last-free path, so the domain's last release
@@ -87,16 +92,21 @@
  *   no way to open a parent), so a jail cannot name another tenant's domain.
  *   Creation additionally needs PRIV_RDOM_CREATE, which a jail's root has.
  *
- * E0b note
+ * Process membership (E0b)
  *
- *   Binding is refused while the jail is not empty, judged by pr_uref (above
- *   persistence) and pr_childcount under allprison_lock exclusive.  An attach
- *   takes its uref before it drops allprison_lock and commits the credential
- *   later, so this holds for E0a, which has no membership.  E0b adds process
- *   membership and MUST re-prove emptiness against that window (a process whose
- *   attach is committed after the bind) and implement the retired-domain fence
- *   at the PROC_LOCK commit of do_jail_attach, not before it.
+ *   p_rdom (struct proc) points at the member's domain, NULL for the root.  A
+ *   process deepens (NULL to D, D to a descendant) by rdom_join or jail
+ *   attach and never moves otherwise.  A jail's binding changes only while
+ *   no process is in it (pr_uref above persistence refuses); an attach takes
+ *   its user reference before it drops allprison_lock, and its member count,
+ *   which is the retired-domain fence (ESTALE), in the same window, so the
+ *   binding it saw is the binding it commits and every process in a bound
+ *   jail is at or below the binding.  The commit under PROC_LOCK only
+ *   publishes a count already held.
  */
+
+#include "opt_rdom.h"
+
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -114,13 +124,19 @@
 #include <sys/proc.h>
 #include <sys/queue.h>
 #include <sys/rdom.h>
+#include <sys/refcount.h>
 #include <sys/resourcevar.h>
+#include <sys/sdt.h>
 #include <sys/sx.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/sysproto.h>
 #include <sys/tree.h>
 #include <sys/ucred.h>
 #include <sys/user.h>
+
+#include <security/audit/audit.h>
+#include <security/mac/mac_framework.h>
 
 CTASSERT(sizeof(struct rdom_root) == 56);
 CTASSERT(sizeof(struct rdom_open) == 136);
@@ -152,6 +168,7 @@ struct rdom {
 	u_int		prisons;	/* references */
 	u_int		handles;
 	u_int		children;
+	u_int		members;	/* processes (refcount(9)) */
 	uint32_t	depth;
 	uint32_t	key_len;
 	enum rdom_st	state;
@@ -159,7 +176,13 @@ struct rdom {
 	uint8_t		key[RDOM_KEY_MAX];
 };
 
-#define	RDOM_REFS(rd)	((rd)->prisons + (rd)->handles + (rd)->children)
+/*
+ * Evaluated under rdom_lock.  A lock-free member release only lowers members
+ * from a value above one, so a nonzero reading stays nonzero until its
+ * holder's own lock-taking release (rdom(4), invariant I9).
+ */
+#define	RDOM_REFS(rd)	((rd)->prisons + (rd)->handles + (rd)->children + \
+			    refcount_load(&(rd)->members))
 
 static int
 rdom_key_cmp(struct rdom *a, struct rdom *b)
@@ -270,9 +293,9 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	mtx_assert(&rdom_lock, MA_OWNED);
 	KASSERT(rd != &root_domain, ("rdom: reclaiming the root"));
 	KASSERT(rd->state == RDOM_ST_RETIRED && RDOM_REFS(rd) == 0,
-	    ("rdom %ju: reclaim in state %d with %u/%u/%u refs",
+	    ("rdom %ju: reclaim in state %d with %u/%u/%u/%u refs",
 	    (uintmax_t)rd->id, rd->state, rd->prisons, rd->handles,
-	    rd->children));
+	    rd->children, refcount_load(&rd->members)));
 	parent = rd->parent;
 	rd->state = RDOM_ST_DEAD;
 	if (rd->keyed) {
@@ -361,6 +384,7 @@ rdom_fill_state(struct rdom *rd, struct rdom_state *st)
 	st->prisons = rd->prisons;
 	st->handles = rd->handles;
 	st->children = rd->children;
+	st->members = refcount_load(&rd->members);
 	st->capabilities = rdom_features;
 	st->state = rd->state == RDOM_ST_ALIVE ? RDOM_STATE_ALIVE :
 	    RDOM_STATE_RETIRED;
@@ -726,6 +750,296 @@ rdom_op_policy(struct thread *td, struct rdom_policy *req)
 	default:
 		return (EINVAL);
 	}
+}
+
+/*
+ * Process membership (rdom(4)).
+ */
+SDT_PROVIDER_DEFINE(rdom);
+SDT_PROBE_DEFINE3(rdom, , , member__join, "pid_t", "uint64_t", "u_int");
+SDT_PROBE_DEFINE3(rdom, , , member__attach, "pid_t", "uint64_t", "u_int");
+SDT_PROBE_DEFINE3(rdom, , , member__inherit, "pid_t", "uint64_t", "u_int");
+SDT_PROBE_DEFINE3(rdom, , , member__release, "pid_t", "uint64_t", "u_int");
+
+static uint64_t
+rdom_id_of(struct rdom *rd)
+{
+
+	return (rd != NULL ? rd->id : root_domain.id);
+}
+
+/*
+ * A new process takes a count in its parent's domain.  The parent holds one
+ * (a release to zero needs no holder), so the count is above zero and the
+ * add needs no lock.  Called by do_fork() under the parent's PROC_LOCK.
+ */
+void
+rdom_member_inherit(struct rdom *rd)
+{
+	u_int old;
+
+	old = refcount_acquire(&rd->members);
+	KASSERT(old > 0 && old < REFCOUNT_SATURATION_VALUE / 2,
+	    ("rdom %ju: inherit with %u members", (uintmax_t)rd->id, old));
+	SDT_PROBE3(rdom, , , member__inherit, curproc->p_pid, rd->id, old + 1);
+}
+
+/*
+ * Drop a member count.  Called with no lock held.  A count that is not the
+ * last goes without the lock; the decrement that can reach zero and the
+ * reclaim of a retired domain it may allow are one critical section (I9).
+ */
+void
+rdom_member_release(struct rdom *rd)
+{
+	struct rdom *list;
+	bool last;
+
+	SDT_PROBE3(rdom, , , member__release, curproc->p_pid, rd->id,
+	    refcount_load(&rd->members) - 1);
+	if (refcount_release_if_not_last(&rd->members))
+		return;
+#ifdef RDOM_FAULT_INJECTION
+	rdom_faultinj_pause(RDOM_FI_RELEASE_BEFORE_LOCK);
+#endif
+	list = NULL;
+	mtx_lock(&rdom_lock);
+	last = refcount_release(&rd->members);
+	if (last)
+		rdom_reap_locked(rd, &list);
+	mtx_unlock(&rdom_lock);
+	rdom_free_list(list);
+}
+
+/* The id of the process's domain; 1 is the root.  PROC_LOCK(p) is held. */
+uint64_t
+rdom_proc_id(struct proc *p)
+{
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	return (rdom_id_of(p->p_rdom));
+}
+
+/*
+ * Moving a process into a domain.  A process deepens only: from the root
+ * to any domain, or from a domain to one of its descendants.  Anything at
+ * or above where it already is changes nothing; anything else is refused.
+ * &root_domain is the root and is the same as NULL here.
+ */
+enum rdom_move_act
+rdom_move_decide(struct rdom *cur, struct rdom *tgt)
+{
+
+	if (cur == &root_domain)
+		cur = NULL;
+	if (tgt == &root_domain)
+		tgt = NULL;
+	if (tgt == NULL || tgt == cur || rdom_below(cur, tgt))
+		return (RDOM_MOVE_NONE);
+	if (cur == NULL || rdom_below(tgt, cur))
+		return (RDOM_MOVE_DEEPEN);
+	return (RDOM_MOVE_REFUSE);
+}
+
+/*
+ * Decide and, to deepen, take the member count of the target.  This is the
+ * retired-domain fence: the state check and the count are one critical
+ * section.  Only the calling process can change p_rdom while it is being
+ * moved (rdom(4)), so the decision stays valid until the commit.
+ */
+int
+rdom_move_prepare(struct proc *p, struct rdom *tgt, struct rdom_move *rm)
+{
+	u_int old;
+
+	rm->rm_cur = p->p_rdom;
+	rm->rm_acq = NULL;
+	switch (rdom_move_decide(rm->rm_cur, tgt)) {
+	case RDOM_MOVE_NONE:
+		return (0);
+	case RDOM_MOVE_REFUSE:
+		return (EPERM);
+	case RDOM_MOVE_DEEPEN:
+		break;
+	}
+	mtx_lock(&rdom_lock);
+	if (tgt->state != RDOM_ST_ALIVE) {
+		mtx_unlock(&rdom_lock);
+		return (ESTALE);
+	}
+	old = refcount_acquire(&tgt->members);
+	mtx_unlock(&rdom_lock);
+	KASSERT(old < REFCOUNT_SATURATION_VALUE / 2,
+	    ("rdom %ju: acquire with %u members", (uintmax_t)tgt->id, old));
+	rm->rm_acq = tgt;
+	return (0);
+}
+
+/*
+ * Publish the count taken by rdom_move_prepare().  PROC_LOCK(p) is held.
+ * EAGAIN, with nothing changed, if the process is no longer in the domain
+ * the decision was made against.  On success *oldp is the domain whose
+ * count the caller drops with rdom_move_done() after the unlock.
+ */
+int
+rdom_move_commit(struct proc *p, struct rdom_move *rm, struct rdom **oldp)
+{
+	struct rdom *old;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	*oldp = NULL;
+	if (rm->rm_acq == NULL)
+		return (0);
+	old = p->p_rdom;
+	if (old != rm->rm_cur)
+		return (EAGAIN);
+	atomic_store_rel_ptr((volatile uintptr_t *)&p->p_rdom,
+	    (uintptr_t)rm->rm_acq);
+	SDT_PROBE3(rdom, , , member__attach, p->p_pid, rm->rm_acq->id,
+	    refcount_load(&rm->rm_acq->members));
+	rm->rm_acq = NULL;
+	*oldp = old;
+	return (0);
+}
+
+/* Drop the count of the domain a process left.  No lock held. */
+void
+rdom_move_done(struct rdom *old)
+{
+
+	if (old != NULL)
+		rdom_member_release(old);
+}
+
+/* Return a count taken by rdom_move_prepare() and not published. */
+void
+rdom_move_abort(struct rdom_move *rm)
+{
+	struct rdom *rd;
+
+	rd = rm->rm_acq;
+	if (rd == NULL)
+		return;
+	rm->rm_acq = NULL;
+	rdom_member_release(rd);
+}
+
+/*
+ * A jail_set(2) that creates and attaches: the same decision as the attach
+ * will make, taken before anything is created or announced.  Advisory (a
+ * pure read; the attach's prepare is the authority).  allprison_lock is held
+ * exclusive.  tgt is the explicit domain, or the parent jail's binding that
+ * the new jail will inherit.  An explicit retired domain is left to
+ * rdom_prison_bind().
+ */
+int
+rdom_attach_preflight(struct proc *p, struct prison *ppr, struct file *fp)
+{
+	struct rdom *tgt;
+	enum rdom_move_act act;
+	int error;
+
+	sx_assert(&allprison_lock, SA_XLOCKED);
+	tgt = fp != NULL ? fp->f_data : ppr->pr_rdom;
+	if (tgt == &root_domain)
+		tgt = NULL;
+	act = rdom_move_decide(p->p_rdom, tgt);
+	if (act == RDOM_MOVE_REFUSE)
+		return (EPERM);
+	if (act == RDOM_MOVE_DEEPEN && fp == NULL) {
+		mtx_lock(&rdom_lock);
+		error = tgt->state != RDOM_ST_ALIVE ? ESTALE : 0;
+		mtx_unlock(&rdom_lock);
+		return (error);
+	}
+	return (0);
+}
+
+/*
+ * rdom_join(2): the calling process enters the domain the descriptor names
+ * if that is a descendant of its own (it deepens); the same domain, an
+ * ancestor or the root change nothing.  The caller's own call, also when a
+ * debugger injects it with PT_SC_REMOTE.
+ */
+int
+sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
+{
+	struct rdom_move rm = { NULL, NULL };
+	struct proc *p;
+	struct file *fp;
+	struct rdom *tgt, *old;
+	char text[32];
+	bool single;
+	int error;
+
+	p = td->td_proc;
+	AUDIT_ARG_FD(uap->fd);
+	error = rdom_fget(td, uap->fd, &cap_rdom_attach_rights, &fp);
+	if (error != 0)
+		return (error);
+	tgt = fp->f_data;
+	single = false;
+	if ((td->td_dbgflags & TDB_SCREMOTEREQ) != 0) {
+		/*
+		 * A debugger's PT_SC_REMOTE: its trace stop holds every other
+		 * thread, and thread_single() would suspend this one against
+		 * the debugger's wait.  Defensively refuse if another thread
+		 * owns the single-threading, as thread_single() itself does.
+		 */
+		PROC_LOCK(p);
+		if (p->p_singlethread != NULL) {
+			PROC_UNLOCK(p);
+			fdrop(fp, td);
+			return (EBUSY);
+		}
+		PROC_UNLOCK(p);
+	} else if ((atomic_load_int(&p->p_flag) & P_HADTHREADS) != 0) {
+		PROC_LOCK(p);
+		if (thread_single(p, SINGLE_BOUNDARY)) {
+			PROC_UNLOCK(p);
+			fdrop(fp, td);
+			return (ERESTART);
+		}
+		PROC_UNLOCK(p);
+		single = true;
+	}
+#ifdef MAC
+	/* A join that changes nothing needs no decision. */
+	if (rdom_move_decide(p->p_rdom, tgt) == RDOM_MOVE_DEEPEN) {
+		error = mac_rdom_check_join(td->td_ucred,
+		    rdom_id_of(p->p_rdom), rdom_id_of(tgt));
+		if (error != 0)
+			goto out;
+	}
+#endif
+	error = rdom_move_prepare(p, tgt, &rm);
+	if (error != 0)
+		goto out;
+#ifdef RDOM_FAULT_INJECTION
+	rdom_faultinj_pause(RDOM_FI_JOIN_AFTER_ACQUIRE);
+	rdom_faultinj_pause(RDOM_FI_JOIN_BEFORE_STORE);
+	rm.rm_cur = rdom_faultinj_commit_mismatch(rm.rm_cur);
+#endif
+	PROC_LOCK(p);
+	error = rdom_move_commit(p, &rm, &old);
+	PROC_UNLOCK(p);
+	if (error != 0) {
+		rdom_move_abort(&rm);
+		goto out;
+	}
+	SDT_PROBE3(rdom, , , member__join, p->p_pid, rdom_id_of(tgt),
+	    refcount_load(&tgt->members));
+	rdom_move_done(old);
+	snprintf(text, sizeof(text), "rdom=%ju", (uintmax_t)rdom_id_of(tgt));
+	AUDIT_ARG_TEXT(text);
+out:
+	if (single) {
+		PROC_LOCK(p);
+		thread_single_end(p, SINGLE_BOUNDARY);
+		PROC_UNLOCK(p);
+	}
+	fdrop(fp, td);
+	return (error);
 }
 
 /*
