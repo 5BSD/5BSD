@@ -108,3 +108,27 @@ cross_generic_kernel_objects(
     ],
     copts = ["-DUSE_VCHIQ_ARM", "-D__VCCOREVER__=0x04000000"],
 )
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+# ARM64 loadable bcm283x_clkman module.
+cross_generic_module_objects(arch = "arm64", name = "bcm283x_clkman_module",
+    srcs = ["bcm2835_clkman.c"], deps = [
+        ":arm64_platform_headers", "//sys/dev/random:codecs_crypto_kernel_randomdev_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:cpufreq_if_headers", "//sys/kern:pic_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 loadable bcm283x_pwm module.
+cross_generic_module_objects(arch = "arm64", name = "bcm283x_pwm_module",
+    srcs = ["bcm2835_pwm.c"], deps = [
+        ":arm64_platform_headers", "//sys/dev/random:codecs_crypto_kernel_randomdev_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:cpufreq_if_headers", "//sys/kern:pic_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])

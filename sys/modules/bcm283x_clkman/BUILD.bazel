@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "bcm283x_clkman",
+    objects = ["//sys/arm/broadcom/bcm2835:arm64_bcm283x_clkman_module_object_files"], exports = ["bcm2835_clkman_set_frequency"])
