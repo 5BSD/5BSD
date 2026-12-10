@@ -3,12 +3,12 @@ load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 cc_library(name = "headers", hdrs = ["netgraph.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
 cc_library(name = "netgraph", srcs = ["sock.c", "msg.c", "debug.c", "internal.h"], deps = [":headers"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":netgraph"], visibility = ["//visibility:public"])
 # Public ABI version matches the maintained library.
 cc_shared_library(name = "netgraph_shared", deps = [":netgraph"], shared_lib_name = "libnetgraph.so.4",
     user_link_flags = ["-Wl,-soname,libnetgraph.so.4", "-Wl,--fatal-warnings,--warn-shared-textrel"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load(":installation.bzl", "library_installation")
 library_installation(name = "install_manifest")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

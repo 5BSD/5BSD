@@ -4,7 +4,7 @@ cc_binary(name = "getty", srcs = ["main.c", "init.c", "subr.c", "chat.c",
     "extern.h", "gettytab.h", "pathnames.h"],
     deps = ["//lib/libutil:util"], dynamic_deps = ["//lib/libutil:util_shared"],
     copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_compress")
