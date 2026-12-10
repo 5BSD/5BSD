@@ -155,3 +155,36 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     srcs = ['xhci.c'],
     deps = ["//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/vm:usb_net_usie_headers", "//sys/contrib/ck:cross_input_module_headers", "//sys/dev/usb/controller:device_io_kernel_xhci_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/" + arch + "/conf:generic_opt_usb_header"],
 ) for arch in ["arm64", "riscv"]]
+
+# ARM64 GENERIC standard USB host controllers.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ehci", srcs = ["ehci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb/controller:device_io_kernel_ehci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ehci_pci", srcs = ["ehci_pci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/pci:device_io_kernel_hdac_headers", "//sys/dev/usb:device_io_kernel_ehci_pci_headers", "//sys/dev/usb/controller:device_io_kernel_ehci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ohci", srcs = ["ohci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb/controller:device_io_kernel_ohci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ohci_pci", srcs = ["ohci_pci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/pci:device_io_kernel_hdac_headers", "//sys/dev/usb:device_io_kernel_ehci_pci_headers", "//sys/dev/usb/controller:device_io_kernel_ohci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_uhci", srcs = ["uhci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb/controller:device_io_kernel_uhci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_uhci_pci", srcs = ["uhci_pci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/pci:device_io_kernel_hdac_headers", "//sys/dev/usb:device_io_kernel_uhci_pci_headers", "//sys/dev/usb/controller:device_io_kernel_uhci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_xhci", srcs = ["xhci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb/controller:device_io_kernel_xhci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_xhci_pci", srcs = ["xhci_pci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/pci:device_io_kernel_hdac_headers", "//sys/dev/usb:device_io_kernel_ehci_pci_headers", "//sys/dev/usb/controller:device_io_kernel_xhci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_usb_controller", srcs = ["usb_controller.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_usb_controller_headers", "//sys/vm:device_io_kernel_usb_controller_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_usb_host_object_files", srcs = [
+    ":arm64_generic_device_io_ehci_object_files",
+    ":arm64_generic_device_io_ehci_pci_object_files",
+    ":arm64_generic_device_io_ohci_object_files",
+    ":arm64_generic_device_io_ohci_pci_object_files",
+    ":arm64_generic_device_io_uhci_object_files",
+    ":arm64_generic_device_io_uhci_pci_object_files",
+    ":arm64_generic_device_io_xhci_object_files",
+    ":arm64_generic_device_io_xhci_pci_object_files",
+    ":arm64_generic_device_io_usb_controller_object_files",
+], visibility = ["//visibility:public"])
