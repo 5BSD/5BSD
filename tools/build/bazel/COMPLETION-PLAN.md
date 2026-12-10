@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC selected ACPI core objects
+
+Normal build-bsd bazel-test builds 32 selected ARM64 ACPI core and OS service
+objects with current GENERIC configuration (bazel-revival-arm64-acpicore-20261210-r2).
+The first attempt exposed a generated ACPI bus interface dependency. The retained
+acpicore-filename-comparison.json matches all 32 output names to selected
+manifest rows. Other ACPI and ACPICA sources remain outside this batch. Filename
+coverage does not establish source/flag/order parity, complete kernel linking,
+runtime, mandatory-option verification, signing or publication. No ARM64 execution
+was performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
 ### ARM64 GENERIC architecture-specific VMBus objects
 
 Normal build-bsd bazel-test builds the three ARM64-specific Hyper-V/VMBus
