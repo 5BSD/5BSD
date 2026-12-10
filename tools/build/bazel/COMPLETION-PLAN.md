@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC pseudofs and tmpfs built-in objects
+
+Normal build-bsd bazel-test builds the eight ARM64 pseudofs and tmpfs objects
+selected by GENERIC (bazel-revival-arm64-pseudotmp-20261210-r1). The retained
+pseudotmp-filename-comparison.json matches all eight output names to their
+manifest rows. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
 ### Current combined ARM64 kernel built-in object build
 
 Normal build-bsd bazel-test passes 115 selected targets spanning ARM64 platform,
