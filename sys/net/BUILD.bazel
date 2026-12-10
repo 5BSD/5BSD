@@ -2048,3 +2048,8 @@ public_header_installation(name = "public_flat_net_route_install", directory = "
 exports_files(["if_ethersubr.c"], visibility = ["//lib/libc/tests/net:__pkg__"])
 
 bsd_source_headers(name = "arm64_broadcom_headers", hdrs = ["bpf.h", "dlt.h", "ethernet.h", "if.h", "if_dl.h", "if_media.h", "if_types.h", "if_var.h"], visibility = ["//sys/arm64/broadcom:__pkg__"])
+
+# ARM64 GENERIC generated ifdi interface.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_ifdi_if", srcs = [":builtin_ifdi_if_source"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/contrib/ck:kobj_builtins_physical_ifdi_if_headers", "//sys/net:kobj_builtins_physical_ifdi_if_headers", "//sys/vm:kobj_builtins_physical_nvme_if_headers", "//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/net:kobj_builtins_kernel_ifdi_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
