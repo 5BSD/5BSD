@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 _SOURCES = ['mount_nfs.c', '//usr.sbin/rpc.umntall:mounttab.c']
-cc_binary(name = "mount_nfs", srcs = _SOURCES, local_defines = ["NFS"], deps = ["//lib/libutil:util", "//usr.sbin/rpc.umntall:mounttab_headers"], dynamic_deps = ["//lib/libutil:util_shared"], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "mount_nfs", srcs = _SOURCES, local_defines = ["NFS"], deps = ["//lib/libutil:util", "//usr.sbin/rpc.umntall:mounttab_headers"], dynamic_deps = ["//lib/libutil:util_shared"], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "mount_nfs", manual = "mount_nfs.8", package = "nfs", bindir = "/sbin", man_section = "8")
 

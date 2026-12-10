@@ -11,7 +11,7 @@ cc_binary(name = "ping", srcs = _SOURCES,
     deps = _DEPS, dynamic_deps = _SHARED,
     local_defines = ["IPSEC", "WITH_CASPER"] + select({_V4: ["INET"], "//conditions:default": []}) + select({_V6: ["INET6", "KAME_SCOPEID"], "//conditions:default": []}),
     copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + select({"//tools/build/bazel/config:casper_enabled": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}) + select({"//tools/build/bazel/config:casper_enabled": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "ping", manual = "ping.8", package = "runtime", bindir = "/sbin", man_section = "8", binary_mode = "4555",
     extra_entries = select({_V6: [":ping6_link", ":ping6_manual"], "//conditions:default": []}))
