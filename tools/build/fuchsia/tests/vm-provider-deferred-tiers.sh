@@ -36,7 +36,7 @@ lib/libmapstate/s:nineteen  ->  skipped: DEFERRED_SOAK_TIER: a soak runs with so
 KYUA_SKIPPED_LIST_END
 EOS
 out=$(log=$log sh -c "verdict=VM_CLEAN; . '$work/summary.sh'; echo verdict=\$verdict")
-echo "$out" | grep -q '^skipped=19 '
+echo "$out" | grep -q '^skipped=20 '
 echo "$out" | grep -q '^DEFERRED_TO_ENFORCED_TIER=2 '
 echo "$out" | grep -q '^DEFERRED_TO_DEVICE_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PLANEOFF_TIER=1 '
