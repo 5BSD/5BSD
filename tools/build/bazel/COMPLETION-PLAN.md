@@ -19,6 +19,21 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC OES and MAC ABAC built-ins
+
+OES and MAC ABAC now have ARM64 built-in producers using config-derived
+option headers. OES's newer opt_mac_capability.h is extracted from the
+selected GENERIC config for AMD64, ARM64 and RISC-V rather than assumed empty;
+it is declared for the AMD64 and cross-module producers as well. Normal
+build-bsd bazel-test builds 15 ABAC and five OES ARM64 built-ins plus five OES
+module objects (bazel-revival-arm64-security-builtins-20261210-r3). Their
+built-in names match the respective current config rows. The AMD64 OES
+built-in and module object targets also pass
+(bazel-revival-amd64-oes-20261210-r1). The inspected ARM64 and AMD64 GENERIC
+option headers are empty; no test-option binary or publication validation was
+performed. RISC-V compilation, a complete kernel link, boot and runtime remain
+unqualified. The frontend and existing publication checks are unchanged.
+
 ### ARM64 GENERIC DQ built-ins
 
 The ARM64 GENERIC graph now declares built-in DQ object production separately
