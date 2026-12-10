@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC DesignWare 3 USB objects
+
+Normal build-bsd bazel-test builds the DesignWare 3 core and Allwinner,
+Rockchip and Xilinx integrations selected by GENERIC
+(bazel-revival-arm64-dwc3-20261210-r1). The retained filename comparison
+matches all four manifest rows. This does not establish full source/flag/order
+parity, kernel linking, device runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
 ### ARM64 GENERIC Marvell USB attachment
 
 Normal build-bsd bazel-test builds the Marvell EHCI attachment selected by
