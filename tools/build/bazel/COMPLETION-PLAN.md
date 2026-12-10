@@ -30,6 +30,16 @@ complete kernel linking, runtime, mandatory-option verification, signing or
 publication. No ARM64 execution was performed. The existing frontend and backend
 need no new input or policy interface for this object batch.
 
+### ARM64 GENERIC HID objects
+
+Normal build-bsd bazel-test builds all five ARM64 HID objects including the
+generated interface selected by GENERIC (bazel-revival-arm64-hid-20261210-r1).
+The retained hid-filename-comparison.json matches all five output names to their
+manifest rows. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC VirtIO GPU built-in and module objects
 
 The framebuffer header dependency now selects ARM64 configuration headers on

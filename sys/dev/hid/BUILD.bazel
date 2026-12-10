@@ -374,3 +374,24 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_group_hid_install", directory = "dev/hid",
     files = {"hid.h": "hid.h", "hidraw.h": "hidraw.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC selected HID built-ins and generated interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_hid', srcs = ['hid.c'],
+    deps = ['//sys/dev/hid:device_io_kernel_hid_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/hid:device_io_hid_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_hidbus', srcs = ['hidbus.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_cdev_headers', '//sys/dev/hid:device_io_kernel_hidbus_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/hid:device_io_hid_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_hidquirk', srcs = ['hidquirk.c'],
+    deps = ['//sys/dev/evdev:device_io_kernel_hidquirk_headers', '//sys/dev/hid:device_io_kernel_hid_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/usb:device_io_id_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_device_io_hkbd', srcs = ['hkbd.c'],
+    deps = ['//sys/contrib/ck:device_io_kernel_hcons_headers', '//sys/dev/evdev:device_io_kernel_hcons_headers', '//sys/dev/hid:device_io_kernel_hkbd_headers', '//sys/dev/kbd:device_io_kernel_hkbd_headers', '//sys/kern:device_io_device_if_headers', '//sys/kern:device_io_bus_if_headers', '//sys/dev/usb:device_io_id_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_hid_if', srcs = [':builtin_hid_if_source'],
+    deps = ['//sys/dev/hid:kobj_builtins_physical_hid_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/hid:kobj_builtins_kernel_hid_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_hid_object_files", srcs = [
+    ":arm64_generic_device_io_hid_object_files",
+    ":arm64_generic_device_io_hidbus_object_files",
+    ":arm64_generic_device_io_hidquirk_object_files",
+    ":arm64_generic_device_io_hkbd_object_files",
+    ":arm64_generic_kobj_builtins_hid_if_object_files",
+], visibility = ["//visibility:public"])
