@@ -14,3 +14,15 @@ exports_files(["acpi_quirks2h.awk"], visibility = ["//sys/dev/acpica:__pkg__"])
 exports_files(["kernel-gdb.py"], visibility = ["//sys/amd64/conf:__pkg__"])
 
 exports_files(["fw_stub.awk"], visibility = ["//sys/modules:__subpackages__"])
+
+# The built-in Tegra firmware registration stub is generated on the host.
+load("//tools/build/bazel:bsd_awk_output.bzl", "bsd_awk_output")
+bsd_awk_output(name = "tegra210_xusb_fw_stub", script = "fw_stub.awk",
+    output = "tegra210_xusb_fw.c",
+    arguments = ["tegra210_xusb.fw:tegra210_xusb_fw", "-mtegra210_xusb_fw"],
+    awk = "@bsd_sdk//toolchain:awk", redirect = "@bsd_sdk//toolchain:stdout_redirect",
+    runtime = ["@bsd_sdk//toolchain:execution-runtime/lib/libc.so.7",
+        "@bsd_sdk//toolchain:execution-runtime/lib/libsys.so.7",
+        "@bsd_sdk//toolchain:execution-runtime/lib/libm.so.5",
+        "@bsd_sdk//toolchain:execution-runtime/libexec/ld-elf.so.1"],
+    visibility = ["//sys/kern:__pkg__"])
