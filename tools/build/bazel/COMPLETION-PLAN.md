@@ -19,6 +19,21 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Updated combined ARM64 kernel built-in object build
+
+Normal build-bsd bazel-test passes 91 selected targets spanning ARM64 platform,
+core, contributed libraries, networking, storage, filesystems, clock, Open
+Firmware, LinuxKPI, debugging, virtualization, ACPI and security producers with
+the current GENERIC manifest (bazel-revival-arm64-fuller-kernel-20261210-r1).
+The retained fuller-filename-comparison.json records 1,424 unique output names,
+1,422 matching the 2,050 unique manifest names; firmw.o and locore.o are extra
+to manifest object rows, and 628 manifest names are not produced by this selection.
+No selected output names are duplicated. Filename matches do not prove the
+correct producer, source, flags or order; remaining kernel producers, layout
+parity, complete link, ARM64 boot/runtime, modules, mandatory-option verification
+and publication remain open. The normal frontend needs no new input or policy
+interface for this qualification run.
+
 ### ARM64 GENERIC LinuxKPI clock and I2C interface objects
 
 Normal build-bsd bazel-test builds the ARM64 LinuxKPI clock object and generated
