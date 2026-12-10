@@ -129,7 +129,7 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
         "pmc_events.h",
         "pmu_dmc620_reg.h",
     ],
-    includes = [], visibility = ["//sys/kern:__pkg__"])
+    includes = [], visibility = ["//sys/dev/hwt:__pkg__", "//sys/kern:__pkg__"])
 
 load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 
