@@ -19,6 +19,21 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC machine assembly and layout
+
+ARM64 GENERIC now has built-in producers for its 14 ordinary assembly objects,
+BTI-only ptrauth object and current non-sanitized unwind object. assym.inc is
+generated from a target-compiled genassym object and depends on the existing
+genoffset check. Normal build-bsd bazel-test builds these with the prior C and
+interrupt groups and the config manifest
+(bazel-revival-arm64-machine-assembly-20261210-r1). Their 67 unique output
+names exactly match the 67 arm64/arm64 object rows in the current GENERIC
+manifest. The manifest also contains the separate no-object locore.S, which
+remains for kernel startup/link integration. Name matching is not source/flag
+or generated-layout parity; sanitized and arbitrary option configurations,
+complete kernel link, boot and publication are not qualified. The existing
+frontend and publication policy need no change for these producers.
+
 ### ARM64 GENERIC interrupt, nexus and RTC objects
 
 A second ARM64 machine producer builds the 11 selected GIC, nexus and RTC C

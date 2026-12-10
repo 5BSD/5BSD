@@ -40,3 +40,29 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_interrupt",
         "//sys/dev/acpica:arm64_machine_bus_if_headers", "//sys/dev/pci:kernel_headers",
         "//sys/dev/pci:pcib_if_headers", "//sys/dev/iommu:arm64_machine_headers",
         "//sys/kern:clock_if_headers", "//sys/kern:pic_if_headers", "//sys/kern:msi_if_headers"])
+
+# Built-in layout constants use the same target config and genoffset check as
+# GENERIC; genassym runs as a cross-compiled object, not a target executable.
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_object")
+load("//tools/build/bazel:bsd_kernel_constants.bzl", "kernel_constants")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_genassym",
+    srcs = ["genassym.c"], deps = _MACHINE_DEPS, copts = ["-fcommon"], convert_ctf = False)
+bsd_component_object(name = "generic_genassym_object", group = ":arm64_generic_genassym_objects",
+    out = "generic_layout/genassym.o")
+kernel_constants(name = "generic_assym", object = ":generic_genassym_object", kind = "assym",
+    output = "generic_layout/assym.inc", prerequisites = ["//sys/kern:arm64_generic_genoffset_check_object"])
+cc_library(name = "generic_assym_headers", hdrs = [":generic_assym"], strip_include_prefix = "generic_layout")
+
+# The actual GENERIC parser selects these standard assembly sources. locore.S
+# has no ordinary object and is handled separately by the eventual kernel link.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_assembly",
+    srcs = ["bus_space_asm.S", "copyinout.S", "cpufunc_asm.S", "efirt_support.S", "exception.S",
+        "hyp_stub.S", "memcmp.S", "memcpy.S", "memset.S", "sigtramp.S", "strcmp.S", "strncmp.S",
+        "support.S", "swtch.S"],
+    deps = _MACHINE_DEPS + [":generic_assym_headers"], pre_copts = ["-x", "assembler-with-cpp", "-DLOCORE"])
+
+# files.arm64 uses BTI-only for ptrauth and NOSAN_C for unwind. The current
+# GENERIC producer has no sanitizer flags; sanitized configurations remain open.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_ptrauth", srcs = ["ptrauth.c"],
+    deps = _MACHINE_DEPS, copts = ["-mbranch-protection=bti"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_unwind", srcs = ["unwind.c"], deps = _MACHINE_DEPS)
