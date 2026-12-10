@@ -61,3 +61,14 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_allwinner",
         "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
         "//sys/contrib/device-tree/include:arm64_allwinner_clock_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
         "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+
+# ARM64 GENERIC Xilinx clock controllers and reset provider.
+bsd_source_headers(name = "arm64_xilinx_clock_headers", hdrs = glob(["xilinx/*.h"]), visibility = ["//sys/dev/clk:__pkg__"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_xilinx",
+    srcs = ["xilinx/zynqmp_clock.c", "xilinx/zynqmp_clk_div.c", "xilinx/zynqmp_clk_fixed.c", "xilinx/zynqmp_clk_gate.c",
+        "xilinx/zynqmp_clk_mux.c", "xilinx/zynqmp_clk_pll.c", "xilinx/zynqmp_reset.c"],
+    deps = [":rockchip_headers", ":arm64_xilinx_clock_headers", ":rockchip_clkdev_if_headers", ":rockchip_clknode_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/ofw:arm64_usb_fdt_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/dev/firmware/xilinx:clock_headers", "//sys/dev/firmware/xilinx:clock_firmware_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])

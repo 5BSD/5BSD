@@ -2,3 +2,10 @@
 
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+bsd_source_headers(name = "clock_headers", hdrs = ["pm_defs.h"], visibility = ["//sys/dev/clk:__pkg__"])
+filegroup(name = "clock_firmware_if_file", srcs = [":zynqmp_firmware_if"], output_group = "header")
+cc_library(name = "clock_firmware_if_headers", hdrs = [":clock_firmware_if_file"],
+    strip_include_prefix = "zynqmp_firmware_if.generated", visibility = ["//sys/dev/clk:__pkg__"])
