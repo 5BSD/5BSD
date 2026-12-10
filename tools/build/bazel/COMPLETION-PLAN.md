@@ -18,6 +18,17 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### MAC channel kernel source
+
+The AMD64 GENERIC MAC control producer and its input catalog now include
+mac_channel.c in sys/conf/files order. Normal build-bsd bazel-test builds the
+control object group and captures mac_channel.o with CTF
+(bazel-revival-amd64-mac-20261210-r1 under /usr/obj/usr/src); the five kernel
+inventory validator unit tests also pass. This does not establish a complete
+config -J comparison, kernel link or boot, ARM64 MAC built-in coverage, policy
+runtime, or package qualification. The existing build-bsd workflow and policy
+require no new option for this source-list repair.
+
 ### dq exec-guard source and headers
 
 The shared dq kernel/module source list now includes dq_exec.c as selected by

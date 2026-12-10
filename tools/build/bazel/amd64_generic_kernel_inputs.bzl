@@ -1972,6 +1972,7 @@ _INPUT_ROWS = [
     ('', '{"source":"security/audit/bsm_token.c","origin":"kernel","object":"bsm_token.o","flags":0,"compile_with":null,"depends":null}'),
     ('', '{"source":"security/audit/audit_ret.c","origin":"kernel","object":"audit_ret.o","flags":0,"compile_with":null,"depends":null}'),
     ('', '{"source":"security/mac/mac_audit.c","origin":"kernel","object":"mac_audit.o","flags":0,"compile_with":null,"depends":null}'),
+    ('', '{"source":"security/mac/mac_channel.c","origin":"kernel","object":"mac_channel.o","flags":0,"compile_with":null,"depends":null}'),
     ('', '{"source":"security/mac/mac_cred.c","origin":"kernel","object":"mac_cred.o","flags":0,"compile_with":null,"depends":null}'),
     ('', '{"source":"security/mac/mac_kdb.c","origin":"kernel","object":"mac_kdb.o","flags":0,"compile_with":null,"depends":null}'),
     ('', '{"source":"security/mac/mac_framework.c","origin":"kernel","object":"mac_framework.o","flags":0,"compile_with":null,"depends":null}'),
