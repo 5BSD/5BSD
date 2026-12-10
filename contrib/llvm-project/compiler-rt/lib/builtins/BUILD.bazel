@@ -7,6 +7,9 @@ exports_files(['cpu_model/x86.c', 'i386/fp_mode.c', 'absvdi2.c', 'absvsi2.c', 'a
 
 cc_library(name = "assembly_headers", hdrs = ["assembly.h", "int_endianness.h"],
     visibility = ["//lib/libclang_rt:__subpackages__"])
+cc_library(name = "assembly_headers_nested", hdrs = ["assembly.h", "int_endianness.h"],
+    strip_include_prefix = ".", include_prefix = "builtins",
+    visibility = ["//lib/libclang_rt:__subpackages__"])
 
 exports_files(["int_util.c", "gcc_personality_v0.c"], visibility = ["//lib/libgcc_eh:__pkg__", "//lib/libgcc_s:__pkg__", "//lib/libcompiler_rt:__pkg__"])
 

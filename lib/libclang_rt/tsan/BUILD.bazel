@@ -87,8 +87,12 @@ compiler_rt_archive(
         "//contrib/llvm-project/compiler-rt/lib/ubsan:ubsan_monitor.cpp",
         "//contrib/llvm-project/compiler-rt/lib/ubsan:ubsan_value.cpp",
     ],
-    deps = ["//contrib/llvm-project/compiler-rt/lib/interception:headers", "//contrib/llvm-project/compiler-rt/lib/sanitizer_common:headers", "//contrib/llvm-project/compiler-rt/lib/tsan/rtl:headers", "//contrib/llvm-project/compiler-rt/lib/ubsan:headers"],
-    asm_srcs = ["//contrib/llvm-project/compiler-rt/lib/tsan/rtl:tsan_rtl_amd64.S"],
+    deps = ["//contrib/llvm-project/compiler-rt/lib/builtins:assembly_headers_nested", "//contrib/llvm-project/compiler-rt/lib/interception:headers", "//contrib/llvm-project/compiler-rt/lib/sanitizer_common:headers", "//contrib/llvm-project/compiler-rt/lib/tsan/rtl:headers", "//contrib/llvm-project/compiler-rt/lib/ubsan:headers"],
+    asm_srcs = select({
+        "@platforms//cpu:x86_64": ["//contrib/llvm-project/compiler-rt/lib/tsan/rtl:tsan_rtl_amd64.S"],
+        "@platforms//cpu:aarch64": ["//contrib/llvm-project/compiler-rt/lib/tsan/rtl:tsan_rtl_aarch64.S"],
+        "//conditions:default": [],
+    }),
     object_order = [
         "interception_linux.o",
         "interception_type_test.o",
@@ -157,7 +161,11 @@ compiler_rt_archive(
         "tsan_report.o",
         "tsan_rtl.o",
         "tsan_rtl_access.o",
-        "tsan_rtl_amd64.o",
+    ] + select({
+        "@platforms//cpu:x86_64": ["tsan_rtl_amd64.o"],
+        "@platforms//cpu:aarch64": ["tsan_rtl_aarch64.o"],
+        "//conditions:default": [],
+    }) + [
         "tsan_rtl_mutex.o",
         "tsan_rtl_proc.o",
         "tsan_rtl_report.o",
