@@ -28,7 +28,7 @@ filegroup(name = "parser_header", srcs = [":parser"], output_group = "header")
 copy_file(name = "tokens", src = ":parser_header", out = "tokdefs.h")
 cc_library(name = "local_headers", hdrs = ["config.h", ":parser_header", ":scanner_header", ":tokens"], strip_include_prefix = ".")
 _RDMA = "//tools/build/bazel/config:ofed_enabled"
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 _RDMA_LIBS = ["//lib/ofed/lib" + n + ":" + n for n in ["ibverbs", "bnxtre", "mlx5"]]
 _SOURCES = ["//contrib/libpcap:" + name for name in [
     "bpf_dump.c", "bpf_filter.c", "bpf_image.c", "etherent.c", "fad-getad.c", "fmtutils.c", "gencode.c",
