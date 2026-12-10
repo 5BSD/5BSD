@@ -1,12 +1,17 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 _SOURCES = ["//sys/contrib/openzfs:cmd/zdb/zdb.c", "//sys/contrib/openzfs:cmd/zdb/zdb_il.c"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 cc_binary(name = "zdb", srcs = _SOURCES,
     deps = ['//cddl/lib/libnvpair:nvpair', '//cddl/lib/libumem:umem', '//cddl/lib/libzdb:zdb', '//cddl/lib/libzfs_core:zfs_core', '//cddl/lib/libzfs:zfs', '//cddl/lib/libspl:spl', '//cddl/lib/libavl:avl', '//cddl/lib/libzutil:zutil', '//cddl/lib/libzpool:zpool', '//secure/lib/libcrypto:crypto'] + ["//sys/contrib/openzfs:zdb_cli_headers"], dynamic_deps = ['//cddl/lib/libnvpair:nvpair_shared', '//cddl/lib/libumem:umem_shared', '//cddl/lib/libzdb:zdb_shared', '//cddl/lib/libzfs_core:zfs_core_shared', '//cddl/lib/libzfs:zfs_shared', '//cddl/lib/libspl:spl_shared', '//cddl/lib/libavl:avl_shared', '//cddl/lib/libzutil:zutil_shared', '//cddl/lib/libzpool:zpool_shared', '//secure/lib/libcrypto:crypto_shared'],
     local_defines = ["IN_BASE", "HAVE_ISSETUGID", "NEED_SOLARIS_BOOLEAN", "HAVE_STRLCAT", "HAVE_STRLCPY", "DEBUG=1", "ZFS_DEBUG=1"],
     copts = ["-std=c99", "-g", "-fPIE", "-include", "sys/contrib/openzfs/include/sys/simd_config.h", "-include", "sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h"],
     linkopts = ["-pie", "-pthread"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 
 load(":installation.bzl", "zdb_installation")
 zdb_installation(name = "install_manifest")
