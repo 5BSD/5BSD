@@ -18,6 +18,18 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Exec-policy kernel source
+
+The AMD64 GENERIC graph now produces kern_execpolicy.o, extracts its option
+header from the actual configuration, and registers the source and producer
+in the kernel input catalog. Normal build-bsd bazel-test captures the
+CTF-bearing object (bazel-revival-amd64-execpolicy-20261210-r1); its selected
+opt_execpolicy.h is empty. Five existing kernel inventory validator unit tests
+pass. The conditional test-only kern_execpolicy_test.c remains to be integrated
+for test kernels. No full config inventory, kernel link or boot, ARM64,
+runtime, package or publication qualification is implied; existing frontend
+and publication option checks are unchanged.
+
 ### Channel kernel source
 
 The AMD64 GENERIC graph now builds sys_channel.o and registers the source and

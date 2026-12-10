@@ -79,6 +79,13 @@ bsd_tree_file(name = "opt_channel", tree = ":generic_config", member = "opt_chan
 cc_library(name = "generic_opt_channel_header", hdrs = [":opt_channel"],
     strip_include_prefix = "generic_options", visibility = ["//sys/kern:__pkg__"])
 
+# Exec-guard test policy remains controlled by the actual kernel configuration.
+bsd_tree_file(name = "opt_execpolicy", tree = ":generic_config", member = "opt_execpolicy.h",
+    output = "generic_options/opt_execpolicy.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "generic_opt_execpolicy_header", hdrs = [":opt_execpolicy"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/kern:__pkg__"])
+
 # DescriptorQueue: `device dq` generates opt_dq.h (DEV_DQ) for the device and for OES.
 bsd_tree_file(name = "opt_dq", tree = ":generic_config", member = "opt_dq.h",
     output = "generic_options/opt_dq.h", python = "@bsd_sdk//toolchain:extra_python",
