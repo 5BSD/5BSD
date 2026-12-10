@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Allwinner clock-controller objects
+
+Normal build-bsd bazel-test builds all 16 ARM64 Allwinner clock-controller
+objects selected by GENERIC (bazel-revival-arm64-awclock-20261210-r1). The
+retained allwinner-clock-filename-comparison.json matches all 16 output names
+to their manifest rows. Filename coverage does not establish source/flag/order
+parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC Rockchip clock-controller objects
 
 Normal build-bsd bazel-test builds all 12 ARM64 Rockchip clock-controller

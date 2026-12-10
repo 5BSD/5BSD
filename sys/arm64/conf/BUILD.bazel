@@ -500,6 +500,7 @@ _CORE_BUILTIN_OPTION_HEADERS = [
     "opt_hn.h",
     "opt_mmccam.h",
     "opt_tpm.h",
+    "opt_soc.h",
 ]
 [bsd_tree_file(name = "core_builtin_" + name, tree = ":generic_config", member = name,
     output = "core_builtin_options/" + name, python = "@bsd_sdk//toolchain:extra_python",

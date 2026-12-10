@@ -47,3 +47,17 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_rockchip",
         "//sys/dev/syscon:rockchip_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
         "//sys/contrib/device-tree/include:arm64_rockchip_clock_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
         "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+
+# ARM64 GENERIC Allwinner clock controllers.
+bsd_source_headers(name = "arm64_allwinner_clock_headers", hdrs = glob(["allwinner/*.h"]), visibility = ["//sys/dev/clk:__pkg__"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_allwinner",
+    srcs = ["allwinner/aw_ccung.c", "allwinner/aw_clk_frac.c", "allwinner/aw_clk_m.c", "allwinner/aw_clk_mipi.c",
+        "allwinner/aw_clk_nkmp.c", "allwinner/aw_clk_nm.c", "allwinner/aw_clk_nmm.c", "allwinner/aw_clk_np.c",
+        "allwinner/aw_clk_prediv_mux.c", "allwinner/ccu_a64.c", "allwinner/ccu_h3.c", "allwinner/ccu_h6.c",
+        "allwinner/ccu_h6_r.c", "allwinner/ccu_h616.c", "allwinner/ccu_sun8i_r.c", "allwinner/ccu_de2.c"],
+    deps = [":rockchip_headers", ":arm64_allwinner_clock_headers", ":rockchip_clkdev_if_headers", ":rockchip_clknode_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/fdt:arm64_clk_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/ofw:arm64_usb_fdt_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/contrib/device-tree/include:arm64_allwinner_clock_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
