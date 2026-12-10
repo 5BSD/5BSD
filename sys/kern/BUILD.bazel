@@ -548,6 +548,10 @@ amd64_generic_kernel_objects(name = "generic_core_imgact_shell", srcs = ["imgact
 amd64_generic_kernel_objects(name = "generic_core_init_sysent", srcs = ["init_sysent.c"],
     deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+amd64_generic_kernel_objects(name = "generic_core_sys_channel", srcs = ["sys_channel.c"],
+    deps = ["//sys/amd64/conf:generic_opt_channel_header", "//sys/net:network_headers",
+        "//sys/security/audit:kernel_headers", "//sys/security/mac:framework_headers", "//sys/vm:kernel_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_core_kern_audit_token", srcs = ["kern_audit_token.c"],
     deps = ["//sys/amd64/conf:generic_opt_dq_header", "//sys/security/audit:kernel_headers", "//sys/vm:kernel_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)

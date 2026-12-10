@@ -18,6 +18,18 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Channel kernel source
+
+The AMD64 GENERIC graph now builds sys_channel.o and registers the source and
+producer in its input catalog. Its opt_channel.h is extracted from the actual
+GENERIC configuration, not synthesized as an always-empty header. Normal
+build-bsd bazel-test captures the CTF-bearing object
+(bazel-revival-amd64-channel-20261210-r1); the selected generated header is
+empty and the object lacks the CHAN_TEST_HOOKS marker. Five kernel inventory
+validator unit tests pass. This targeted check is not a complete configuration,
+kernel link, boot, ARM64, runtime, package or publication qualification. The
+existing frontend and publication option checks remain unchanged.
+
 ### Audit-token kernel source
 
 The AMD64 GENERIC graph now produces kern_audit_token.o, makes the generated
