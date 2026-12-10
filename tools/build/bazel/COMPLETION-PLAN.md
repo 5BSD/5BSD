@@ -18,6 +18,17 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Audit-token kernel source
+
+The AMD64 GENERIC graph now produces kern_audit_token.o, makes the generated
+DQ option header available to that consumer, and registers its source and
+producer in the kernel input catalog. Normal build-bsd bazel-test captures the
+object with CTF (bazel-revival-amd64-audit-token-20261210-r1); the five existing
+kernel inventory validator unit tests pass. This is not a complete config
+inventory comparison, kernel link or boot, ARM64 built-in coverage, audit
+runtime, or package qualification. No frontend option or backend policy change
+is required for this source-list and dependency repair.
+
 ### Resource-domain kernel source
 
 The AMD64 GENERIC graph now produces kern_rdom.o and registers its source
