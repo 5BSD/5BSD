@@ -56,7 +56,11 @@ static const char rdom_faultinj_marker[] __used =
 static SYSCTL_NODE(_debug, OID_AUTO, rdom, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
     "Test kernel only: resource domain fault injection");
 
-/* A write of this to <point>_pause_wait bounds the wait in milliseconds. */
+/*
+ * A write of this to <point>_pause_wait: sleep until wa_count are parked.
+ * wa_ms is an optional bound in milliseconds; 0 waits for the event alone
+ * (the caller's own timeout, kyua's, is then the only bound).
+ */
 struct rdom_faultinj_wait {
 	uint64_t	wa_count;	/* wait until this many are parked */
 	uint32_t	wa_ms;		/* the wait's bound */
@@ -88,14 +92,18 @@ rdom_faultinj_pause(enum rdom_fi_pause point)
 	fp = &rdom_faultinj_points[point];
 	if (atomic_load_int(&fp->fp_armed) == 0)
 		return;
+	/*
+	 * The caller must hold no lock at a pause point: checked here, before
+	 * this file's own mutex is taken (the msleep below drops that one).
+	 */
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
+	    "rdom: pause point %d with a lock held", point);
 	mtx_lock(&rdom_faultinj_mtx);
 	if (fp->fp_armed == 0) {
 		mtx_unlock(&rdom_faultinj_mtx);
 		return;
 	}
 	fp->fp_armed = 0;
-	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
-	    "rdom: pause point %d with a lock held", point);
 	fp->fp_parked++;
 	wakeup(&fp->fp_parked);
 	gen = fp->fp_gen;
@@ -137,14 +145,15 @@ rdom_faultinj_wait_sysctl(SYSCTL_HANDLER_ARGS)
 	error = SYSCTL_IN(req, &wa, sizeof(wa));
 	if (error != 0)
 		return (error);
-	if (wa.wa_pad != 0 || wa.wa_ms == 0)
+	if (wa.wa_pad != 0)
 		return (EINVAL);
 	fp = &rdom_faultinj_points[arg2];
-	deadline = sbinuptime() + (sbintime_t)wa.wa_ms * SBT_1MS;
+	deadline = wa.wa_ms != 0 ?
+	    sbinuptime() + (sbintime_t)wa.wa_ms * SBT_1MS : 0;
 	mtx_lock(&rdom_faultinj_mtx);
 	while (fp->fp_parked < wa.wa_count) {
 		error = msleep_sbt(&fp->fp_parked, &rdom_faultinj_mtx, PCATCH,
-		    "rdomfw", deadline, 0, C_ABSOLUTE);
+		    "rdomfw", deadline, 0, deadline != 0 ? C_ABSOLUTE : 0);
 		if (error == EWOULDBLOCK) {
 			error = ETIMEDOUT;
 			break;

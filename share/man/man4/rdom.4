@@ -139,9 +139,11 @@ The root cannot be retired
 .Pq Er EPERM .
 A retired domain can no longer be opened by key and gets no new children or
 jail bindings
-.Pq opening under it by key is Er ESTALE, and its key can be created again.
+.Pq opening under it by key is Er ESTALE ,
+and its key can be created again.
 Jails already bound and open descriptors are not affected.
-The domain is freed when its last jail binding, descriptor and child are gone.
+The domain is freed when its last jail binding, descriptor,
+child domain and member process (once waited for) are gone.
 .It Dv RDOM_POLICY
 Set a policy knob
 .Pq Dv CAP_RDOM_CONFIGURE .
@@ -219,7 +221,7 @@ field of
 .Ql ps -o rdom )
 is the identifier of the process's domain, 1 for the root, and 0 where it is
 not known
-.Pq as in a crash dump read with Xr kvm 3 ) .
+.Pq as in a crash dump read with Xr kvm 3 .
 Domain identifiers are global: anyone who can see a process can read the
 domain identifier, as they can read its coalition identifier.
 The domain of the jail attach is not recorded as a separate audit event; the
@@ -232,6 +234,16 @@ It is called only for a join that deepens, not for a join that changes nothing,
 and not for the change a jail attach makes, which is governed by the jail
 attach hooks.
 Its default is to allow.
+.Pp
+The DTrace probes
+.Dq rdom:::member-join ,
+.Dq member-attach ,
+.Dq member-inherit
+and
+.Dq member-release
+report the domain identifier and its member count; their first argument is the
+pid of the process that runs the code, which for a release at reap is the
+process that waits, and for an inherit is the parent.
 .Ss Jails
 .Xr jail_set 2
 takes the parameter

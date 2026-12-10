@@ -107,7 +107,6 @@
 
 #include "opt_rdom.h"
 
-
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/capsicum.h>

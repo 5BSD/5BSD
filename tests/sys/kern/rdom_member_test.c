@@ -435,11 +435,34 @@ static const char *const jail_names[] = {
 	"rm_a", "rm_b", "rm_c", "rm_d", "rm_e", "rm_f", "rm_g", "rm_h", NULL
 };
 
+static const char *const pause_points[] = {
+	"attach_after_acquire", "attach_before_commit", "attach_after_commit",
+	"join_after_acquire", "join_before_store", "release_before_lock",
+	"reap_before_release", NULL
+};
+
 static void
 cleanup_common(void)
 {
 	int i;
 
+	/*
+	 * A case that failed between arming a pause and releasing it must not
+	 * leave a thread parked (it would hold allprison_lock shared and wedge
+	 * the jail removals below) or a point armed for a later case: disarm
+	 * every point, then release it (a release with nothing parked is a
+	 * no-op).  The knobs exist on a test kernel only.
+	 */
+	for (i = 0; pause_points[i] != NULL; i++) {
+		char name[96];
+
+		snprintf(name, sizeof(name), "debug.rdom.%s_pause",
+		    pause_points[i]);
+		(void)set_uint(name, 0);
+		snprintf(name, sizeof(name), "debug.rdom.%s_pause_release",
+		    pause_points[i]);
+		(void)set_uint(name, 1);
+	}
 	for (i = 0; jail_names[i] != NULL; i++)
 		drop_jail(jail_names[i]);
 	/* the test kernel's knobs, if any, back to off */
@@ -624,7 +647,10 @@ ATF_TC_BODY(x1_fork_forms, tc)
 }
 
 /*
- * A fork that fails on RLIMIT_NPROC leaves members unchanged.
+ * A smoke test, not a pin: an RLIMIT_NPROC refusal is made in fork1() before
+ * a process exists, so no change to the inherit code could leak a count
+ * here.  (The inherit is the last step before publication: no fork fails
+ * after it.)
  */
 static int
 x1_nproc(void *arg)
@@ -1659,18 +1685,24 @@ ATF_TC_BODY(x9_entry_paths, tc)
 /* ---------------------------------------------------------- X10 / X11 --- */
 
 static int
-sysctl_wait(const char *name, uint64_t count, uint32_t ms)
+sysctl_wait(const char *name, uint64_t count, uint32_t ms __unused)
 {
+	/* ms 0: no bound of ours; kyua's timeout for the case is the bound */
 	struct {
 		uint64_t c;
 		uint32_t ms;
 		uint32_t pad;
-	} wa = { count, ms, 0 };
+	} wa = { count, 0, 0 };
 
 	return (sysctlbyname(name, NULL, NULL, &wa, sizeof(wa)));
 }
 
-/* Attach paused after its count is taken: a bind is refused, a retire works. */
+/*
+ * Attach paused after its count is taken: a bind is refused (EBUSY, which
+ * E0a's user-reference test gives in either order, so this half does not pin
+ * where the attach reads the binding) and a retire works (the pin: the
+ * process ends a member of the retired domain, counts consistent).
+ */
 MEMBER_TC(x10_attach_pause_bind_and_retire);
 ATF_TC_BODY(x10_attach_pause_bind_and_retire, tc)
 {
@@ -1779,6 +1811,146 @@ ATF_TC_BODY(x11_commit_mismatch_eagain, tc)
 	CHECK_EXIT(0, pid);
 	/* the join consumed its hit; the attach left the second one alone */
 	ATF_CHECK_EQ(1, sysctl_uint("debug.rdom.commit_mismatch_hits"));
+}
+
+
+/* ------------------------------------------------------------------ X6 --- */
+
+/*
+ * A multi-threaded join with siblings that fork at the same time: every
+ * child is in the old domain (the root) or the new one, never anything
+ * else, and the counts end exact.  Also the successful, non-injected join
+ * with live siblings: one blocked in read(2) (woken and restarted across the
+ * single-threading) and one running.
+ */
+#define	X6_SIBLINGS	3
+#define	X6_FORKS	150
+
+static struct x6 {
+	struct dom		d;
+	pthread_barrier_t	barrier;
+	int			pipefd[2];
+	atomic_int		spins;
+	atomic_int		stop;
+	atomic_int		bad;
+	atomic_int		readok;
+} x6;
+
+static void *
+x6_forker(void *arg __unused)
+{
+	pid_t pid;
+	int i, st;
+
+	pthread_barrier_wait(&x6.barrier);
+	for (i = 0; i < X6_FORKS; i++) {
+		pid = fork();
+		if (pid < 0) {
+			atomic_store(&x6.bad, 1);
+			break;
+		}
+		if (pid == 0) {
+			uint64_t id = ki_rdom_of(getpid());
+
+			_exit(id == 1 || id == x6.d.id ? 0 : 1);
+		}
+		if (waitpid(pid, &st, 0) != pid || !WIFEXITED(st) ||
+		    WEXITSTATUS(st) != 0)
+			atomic_store(&x6.bad, 1);
+	}
+	return (NULL);
+}
+
+static int
+x6_body(void *arg __unused)
+{
+	pthread_t th[X6_SIBLINGS];
+	int i;
+
+	pthread_barrier_init(&x6.barrier, NULL, X6_SIBLINGS + 1);
+	for (i = 0; i < X6_SIBLINGS; i++)
+		CK(pthread_create(&th[i], NULL, x6_forker, NULL) == 0);
+	pthread_barrier_wait(&x6.barrier);
+	CK(rdom_join(x6.d.fd) == 0);
+	for (i = 0; i < X6_SIBLINGS; i++)
+		CK(pthread_join(th[i], NULL) == 0);
+	CK(atomic_load(&x6.bad) == 0);
+	CK(ki_rdom_of(getpid()) == x6.d.id);
+	/* every child was reaped: only this process holds the domain */
+	CKEQ(members(x6.d.fd), 1);
+	return (0);
+}
+
+MEMBER_TC(x6_join_with_forking_siblings);
+ATF_TC_BODY(x6_join_with_forking_siblings, tc)
+{
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x6.d = mkdom(rfd, "x6");
+	run_child(x6_body, NULL);
+	ATF_CHECK_EQ(0, members(x6.d.fd));
+}
+
+static void *
+x6_reader(void *arg __unused)
+{
+	char c;
+
+	if (read(x6.pipefd[0], &c, 1) == 1)
+		atomic_store(&x6.readok, 1);
+	return (NULL);
+}
+
+static void *
+x6_spinner(void *arg __unused)
+{
+
+	while (atomic_load(&x6.stop) == 0) {
+		atomic_fetch_add(&x6.spins, 1);
+		sched_yield();
+	}
+	return (NULL);
+}
+
+static int
+x6_live_body(void *arg __unused)
+{
+	pthread_t rd, sp;
+	int before;
+
+	CK(pipe(x6.pipefd) == 0);
+	CK(pthread_create(&rd, NULL, x6_reader, NULL) == 0);
+	CK(pthread_create(&sp, NULL, x6_spinner, NULL) == 0);
+	CK(rdom_join(x6.d.fd) == 0);
+	CK(ki_rdom_of(getpid()) == x6.d.id);
+	/* the siblings run again: the spinner makes progress... */
+	before = atomic_load(&x6.spins);
+	while (atomic_load(&x6.spins) == before)
+		sched_yield();
+	/* ... and the reader is still in its read, which the join restarted */
+	CK(write(x6.pipefd[1], "x", 1) == 1);
+	CK(pthread_join(rd, NULL) == 0);
+	CK(atomic_load(&x6.readok) == 1);
+	atomic_store(&x6.stop, 1);
+	CK(pthread_join(sp, NULL) == 0);
+	CKEQ(members(x6.d.fd), 1);
+	return (0);
+}
+
+MEMBER_TC(x6_join_with_live_siblings);
+ATF_TC_BODY(x6_join_with_live_siblings, tc)
+{
+	int rfd;
+
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x6.d = mkdom(rfd, "x6l");
+	run_child(x6_live_body, NULL);
+	ATF_CHECK_EQ(0, members(x6.d.fd));
 }
 
 /* ----------------------------------------------------------------- X12 --- */
@@ -2427,7 +2599,6 @@ ATF_TC_BODY(x17_audit_record, tc)
 	pid_t pid;
 	ssize_t n;
 	bool found, fail_found;
-	struct timespec t0, t1;
 
 	ctl_open();
 	rfd = root_fd();
@@ -2473,18 +2644,14 @@ ATF_TC_BODY(x17_audit_record, tc)
 	/* the records are queued: read until both are seen, no more than the
 	 * pipe's queue length */
 	/* the records arrive from the audit worker: wait, bounded */
-	clock_gettime(CLOCK_MONOTONIC, &t0);
 	for (;;) {
 		struct pollfd pfd = { .fd = ap, .events = POLLIN };
 		size_t off;
 
 		if (found && fail_found)
 			break;
-		/* every other process's records may arrive too: a deadline */
-		clock_gettime(CLOCK_MONOTONIC, &t1);
-		if (t1.tv_sec - t0.tv_sec > 20)
-			break;
-		if (poll(&pfd, 1, 5000) <= 0)
+		/* the case's own timeout is the bound */
+		if (poll(&pfd, 1, INFTIM) <= 0)
 			break;
 		n = read(ap, buf, sizeof(buf));
 		if (n <= 0)
@@ -2531,6 +2698,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x3_orphan_reaped_by_reaper);
 	ATF_TP_ADD_TC(tp, x3_pdfork_holds_until_close);
 	ATF_TP_ADD_TC(tp, x4_join_matrix);
+	ATF_TP_ADD_TC(tp, x6_join_with_forking_siblings);
+	ATF_TP_ADD_TC(tp, x6_join_with_live_siblings);
 	ATF_TP_ADD_TC(tp, x4_retired_estale);
 	ATF_TP_ADD_TC(tp, x4_retired_noop_succeeds);
 	ATF_TP_ADD_TC(tp, x5_errno_order);
