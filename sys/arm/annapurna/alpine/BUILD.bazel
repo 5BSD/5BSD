@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+# ARM64 GENERIC Annapurna platform support.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_platform",
+    srcs = ["alpine_ccu.c", "alpine_nb_service.c", "alpine_pci.c", "alpine_pci_msix.c"],
+    deps = ["//sys/dev/iommu:arm64_machine_headers", "//sys/contrib/alpine-hal:arm64_headers", "//sys/dev/pci:rockchip_headers",
+        "//sys/dev/pci:pcib_if_headers", "//sys/dev/pci:pci_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:msi_if_headers", "//sys/kern:pic_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers",
+        "//sys/arm64/conf:core_builtin_options_headers"])
