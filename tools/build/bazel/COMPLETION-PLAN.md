@@ -434,6 +434,15 @@ source/flag/order parity, kernel linking, hardware runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC I2C RTC and regulator objects
+
+Normal build-bsd bazel-test builds four I2C RTC and regulator objects selected by
+GENERIC (bazel-revival-arm64-i2creg-20261210-r1). The retained filename
+comparison matches all four manifest rows. This does not establish full source/
+flag/order parity, kernel linking, hardware runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
 ### ARM64 GENERIC shared i.MX objects
 
 Normal build-bsd bazel-test builds three shared i.MX GPIO, I2C and machine
