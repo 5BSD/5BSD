@@ -19,6 +19,22 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC capability-plane built-ins
+
+The mandatory capability plane now has ARM64 built-in producers sharing the
+AMD64 source groups. Both architectures declare the current authority audit
+header and select config-generated mac_capability and capprotect option
+headers, including the production/test distinction. Normal build-bsd
+bazel-test builds the ARM64 group and config manifest
+(bazel-revival-arm64-capability-builtins-20261210-r2): its 15 object names
+match the 15 capability-plane config rows. AMD64 builds its 15 built-in
+objects and all ten existing module object groups
+(bazel-revival-amd64-capability-builtins-20261210-r1). The inspected production
+option headers are empty on both architectures; no test-option binary or
+publication validation was performed. ARM64 module packaging, complete kernel
+link, boot and runtime remain open. No frontend or publication policy change
+is required for these explicit inputs.
+
 ### ARM64 GENERIC MAC framework built-ins
 
 The MAC framework has ARM64 built-in control, network and VFS object groups,

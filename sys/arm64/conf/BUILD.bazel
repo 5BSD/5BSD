@@ -42,13 +42,20 @@ bsd_tree_file(name = "opt_platform", tree = ":generic_config", member = "opt_pla
 cc_library(name = "generic_opt_platform_header", hdrs = [":opt_platform"],
     strip_include_prefix = "generic_options", visibility = (['//sys/dev/ahci:__pkg__', '//sys/dev/alc:__pkg__', '//sys/dev/ale:__pkg__', '//sys/dev/aq:__pkg__', '//sys/dev/backlight:__pkg__', '//sys/dev/bce:__pkg__', '//sys/dev/bge:__pkg__', '//sys/dev/et:__pkg__', '//sys/dev/etherswitch:__pkg__', '//sys/dev/jme:__pkg__', '//sys/dev/mii:__pkg__', '//sys/dev/msk:__pkg__', '//sys/dev/nfe:__pkg__', '//sys/dev/re:__pkg__', '//sys/dev/rge:__pkg__', '//sys/dev/sge:__pkg__', '//sys/dev/usb/net:__pkg__', '//sys/dev/usb:__pkg__', '//sys/dev/vte:__pkg__']) + ['//sys/dev/flash:__pkg__', '//sys/dev/gpio:__pkg__', '//sys/dev/iicbus/mux:__pkg__', '//sys/dev/iicbus:__pkg__', '//sys/dev/ow:__pkg__', '//sys/dev/pwm:__pkg__', '//sys/dev/spibus:__pkg__'])
 
+# The test-only capprotect option is taken from the selected config.
+bsd_tree_file(name = "opt_capprotect", tree = ":generic_config", member = "opt_capprotect.h",
+    output = "generic_options/opt_capprotect.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "generic_opt_capprotect_header", hdrs = [":opt_capprotect"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/dev/mac_capability:__pkg__"])
+
 # Test-permissive capability policy comes from the selected config, including
 # its empty production form; never synthesize an always-empty option header.
 bsd_tree_file(name = "opt_mac_capability", tree = ":generic_config", member = "opt_mac_capability.h",
     output = "generic_options/opt_mac_capability.h", python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
 cc_library(name = "generic_opt_mac_capability_header", hdrs = [":opt_mac_capability"],
-    strip_include_prefix = "generic_options", visibility = ["//sys/security/oes:__pkg__"])
+    strip_include_prefix = "generic_options", visibility = ["//sys/security/oes:__pkg__", "//sys/dev/mac_capability:__pkg__"])
 
 # DescriptorQueue: `device dq` (or its absence) decides opt_dq.h; the device and OES read it.
 bsd_tree_file(name = "opt_dq", tree = ":generic_config", member = "opt_dq.h",
@@ -132,7 +139,7 @@ cc_library(name = "generic_opt_bpf_header", hdrs = [":opt_bpf"],
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for option in ["posix", "sysvipc", "capsicum"]]
 [cc_library(name = "generic_opt_" + option + "_header", hdrs = [":opt_" + option],
-    strip_include_prefix = "generic_options", visibility = (["//sys/kern:__pkg__"]) + {'capsicum': ['//sys/netinet:__pkg__'], 'posix': ['//sys/security/mac:__pkg__']}.get(option, []))
+    strip_include_prefix = "generic_options", visibility = (["//sys/kern:__pkg__"]) + {'capsicum': ['//sys/netinet:__pkg__', '//sys/dev/mac_capability:__pkg__'], 'posix': ['//sys/security/mac:__pkg__']}.get(option, []))
  for option in ["posix", "sysvipc", "capsicum"]]
 
 # Filesystem module options come from the actual target configuration.
