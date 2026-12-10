@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC SCMI mailbox and shared-memory providers
+
+Normal build-bsd bazel-test builds three ARM64 mailbox and shared-memory
+provider objects including the generated interface selected by GENERIC
+(bazel-revival-arm64-scmiproviders-20261210-r1). The retained
+scmi-providers-filename-comparison.json matches all three output names to their
+manifest rows. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC VirtIO SCMI device object
 
 Normal build-bsd bazel-test builds the ARM64 VirtIO SCMI device object selected

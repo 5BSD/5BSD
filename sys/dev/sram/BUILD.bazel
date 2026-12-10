@@ -6,3 +6,8 @@ kernel_interfaces(srcs = glob(["*_if.m"]))
 load("@rules_cc//cc:defs.bzl", "cc_library")
 filegroup(name = "scmi_sram_if_file", srcs = [":mmio_sram_if"], output_group = "header")
 cc_library(name = "scmi_sram_if_headers", hdrs = [":scmi_sram_if_file"], strip_include_prefix = "mmio_sram_if.generated", visibility = ["//sys/dev/firmware/arm:__pkg__"])
+
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+filegroup(name = "builtin_sram_if_source", srcs = [":mmio_sram_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin", srcs = ["mmio_sram.c", ":builtin_sram_if_source"],
+    deps = [":scmi_sram_if_headers"] + ["//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/fdt:arm64_clk_headers", "//sys/contrib/libfdt:mii_family_headers", "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
