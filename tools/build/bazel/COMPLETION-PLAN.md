@@ -19,6 +19,19 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Consolidated ARM64 expanded kernel object build
+
+Normal build-bsd bazel-test builds the ARM64 machine/platform and selected
+IPv6, Netlink, IPsec, debugger, RPC/XDR/NLM, opencrypto and filesystem groups
+together with one current GENERIC manifest
+(bazel-revival-arm64-expanded-kernel-20261210-r1). The retained
+expanded-filename-comparison.json matches all 334 corresponding unique manifest
+object names, plus separately produced locore.o, across 335 captured outputs
+with no duplicate names. This is filename coverage only; source/flag/order and
+layout parity, remaining kernel sources and modules, full linking, runtime,
+mandatory-option verification and publication remain open. No ARM64 execution,
+frontend change or publication check occurred.
+
 ### ARM64 GENERIC NFS built-in objects
 
 Normal build-bsd bazel-test builds 23 ARM64 NFS common, client and server
