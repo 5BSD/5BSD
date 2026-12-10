@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "bsddialog", srcs = ['//contrib/bsddialog/lib:barbox.c', '//contrib/bsddialog/lib:datebox.c', '//contrib/bsddialog/lib:formbox.c', '//contrib/bsddialog/lib:lib_util.c', '//contrib/bsddialog/lib:lib_util.h', '//contrib/bsddialog/lib:libbsddialog.c', '//contrib/bsddialog/lib:menubox.c', '//contrib/bsddialog/lib:messagebox.c', '//contrib/bsddialog/lib:slider.c', '//contrib/bsddialog/lib:textbox.c', '//contrib/bsddialog/lib:theme.c', '//contrib/bsddialog/lib:timebox.c'], deps = ['//contrib/bsddialog/lib:headers', '//lib/ncurses/ncurses:ncurses', '//lib/ncurses/tinfo:tinfo'], local_defines = ["_XOPEN_SOURCE_EXTENDED"], linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":bsddialog"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 cc_shared_library(name = "bsddialog_shared", deps = [":bsddialog"], dynamic_deps = ["//lib/ncurses/ncurses:ncurses_shared", "//lib/ncurses/tinfo:tinfo_shared"],

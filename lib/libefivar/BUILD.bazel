@@ -6,7 +6,7 @@ cc_library(name = "efivar", srcs = ["efivar.c", "//stand/efi/libefi:efichar.c", 
     deps = [":headers"],
     implementation_deps = ["//stand/efi/include:efichar_header", "//sys/contrib/edk2/Include:efivar_headers", "//lib/libgeom:headers"],
     copts = ["-fno-strict-aliasing"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":efivar"], visibility = ["//visibility:public"])
 # Match Make: GEOM symbols remain unresolved here and are supplied by consumers.
 cc_shared_library(name = "efivar_shared", deps = [":efivar"], shared_lib_name = "libefivar.so.1",
