@@ -5,7 +5,12 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive", "bsd_component_sources")
 _FLAGS = ["-fpic", "-fno-builtin", "-fno-exceptions", "-fno-sanitize=safe-stack", "-fno-stack-protector", "-funwind-tables"]
 _DEFINES = ["NDEBUG", "HAVE_RPC_XDR_H=0", "SANITIZER_SUPPORTS_WEAK_HOOKS=0", "UBSAN_CAN_USE_CXXABI", "COMPILER_RT_HAS_ATOMICS=1", "COMPILER_RT_HAS_FCNTL_LCK=1", "COMPILER_RT_HAS_UNAME=1"]
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+_CRTARCH = select({"@platforms//cpu:aarch64": "aarch64", "//conditions:default": "x86_64"})
 cc_library(name = "c_objects", srcs = ['//contrib/llvm-project/compiler-rt/lib/profile:GCDAProfiling.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfiling.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingBuffer.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingFile.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingInternal.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingMerge.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingMergeFile.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingNameVar.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingPlatformLinux.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingPlatformOther.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingUtil.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingValue.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingVersionVar.c', '//contrib/llvm-project/compiler-rt/lib/profile:InstrProfilingWriter.c'],
     deps = ["//contrib/llvm-project/compiler-rt/lib/profile:headers"],
     copts = _FLAGS, local_defines = _DEFINES, target_compatible_with = _PLATFORM)
@@ -16,9 +21,9 @@ bsd_component_archive(name = "profile_archive", groups = [":c_objects", ":cxx_ob
     object_order = ['GCDAProfiling.o', 'InstrProfiling.o', 'InstrProfilingBuffer.o', 'InstrProfilingFile.o', 'InstrProfilingInternal.o', 'InstrProfilingMerge.o', 'InstrProfilingMergeFile.o', 'InstrProfilingNameVar.o', 'InstrProfilingPlatformLinux.o', 'InstrProfilingPlatformOther.o', 'InstrProfilingRuntime.o', 'InstrProfilingUtil.o', 'InstrProfilingValue.o', 'InstrProfilingVersionVar.o', 'InstrProfilingWriter.o'], visibility = ["//visibility:public"])
 bsd_component_sources(name = "source_inventory", groups = [":c_objects", ":cxx_objects"], visibility = ["//visibility:public"])
 
-# Source-owned installation policy, matching compiler-rt-vars.mk for amd64.
+# Source-owned installation policy, matching compiler-rt-vars.mk.
 bsd_install_file(name = "installed_archive", src = ":profile_archive",
-    destination = "/usr/lib/clang/21/lib/freebsd/libclang_rt.profile-x86_64.a",
+    destination = "/usr/lib/clang/21/lib/freebsd/libclang_rt.profile-" + _CRTARCH + ".a",
     owner = "root", group = "wheel", mode = "0444", install_tags = ["package=clang", "dev"])
 [bsd_install_file(name = header, src = "//contrib/llvm-project/compiler-rt/include:profile/" + header,
     destination = "/usr/lib/clang/21/include/profile/" + header,
