@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC SPI framework objects
+
+Normal build-bsd bazel-test builds the four GENERIC SPI framework objects,
+including the generated interface (bazel-revival-arm64-spibus-20261210-r1).
+The retained filename comparison matches all four manifest rows; the separate
+Rockchip controller remains outstanding. Filename coverage does not establish
+full source/flag/order parity, kernel linking, runtime, mandatory-option checks
+or publication. The frontend and backend need no new input or policy interface.
+
 ### ARM64 GENERIC I2C multiplexer objects
 
 Normal build-bsd bazel-test builds the two GENERIC I2C multiplexer drivers
