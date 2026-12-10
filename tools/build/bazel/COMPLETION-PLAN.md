@@ -6,11 +6,15 @@ The libc archive order now includes the 23 newer syscall objects in the order
 of sys/sys/syscall.mk. AMD64 configured analysis succeeds for the static, shared
 and NOSSP archives and shared ABI interface using the retained LMDB SDK. The
 libkvm graph also declares the audit-token internal header required by its Make
-compile; a focused AMD64 Bazel build of //lib/libkvm:kvm passes. A full build of
-the selected libc targets still fails: its execution-side libprocstat consumes
-an older SDK lacking DTYPE_RDOM and KF_TYPE_RDOM/KF_FLAG_* additions. Prepare a
-source-matched SDK before treating that failure as a source graph defect. No
-ARM64, installation, package, runtime or whole-system qualification is implied.
+compile; a focused AMD64 Bazel build of //lib/libkvm:kvm passes. The initial
+libc build failed because its retained SDK lacked newer kernel ABI definitions.
+A freshly materialized SDK from the current standard object tree resolves that
+failure: build-bsd bazel-test passes all four selected AMD64 targets, with no
+tests selected (bazel-revival-libc-20261210-r1). This Make-built SDK is not proof
+of a source-matched world or independent bootstrap. The corresponding ARM64
+cross-target run passed analysis but was interrupted during compilation when
+filesystem space became low; it is not a successful build. No ARM64,
+installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
