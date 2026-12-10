@@ -455,3 +455,35 @@ bsd_source_headers(name = 'userboot_entry_headers', hdrs = ['intake.h'], visibil
 # Netgraph's source policy tests existence, not the file's contents.
 filegroup(name = "rc4_module_selection_source", srcs = glob(["rc4/rc4.c"], allow_empty = True),
     visibility = ["//sys/modules/netgraph:__pkg__"])
+
+# ARM64 GENERIC additional crypto built-ins.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_blake2-sw", srcs = ["blake2/blake2-sw.c"],
+    deps = ["//sys/contrib/libb2:codecs_crypto_kernel_blake2-sw_headers", "//sys/crypto:codecs_crypto_kernel_blake2-sw_headers", "//sys/crypto/rijndael:codecs_crypto_kernel_blake2-sw_headers", "//sys/crypto/sha2:codecs_crypto_kernel_blake2-sw_headers", "//sys/opencrypto:codecs_crypto_kernel_blake2-sw_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = ["-Wno-cast-qual"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_chacha20_poly1305", srcs = ["chacha20_poly1305.c"],
+    deps = ["//sys/crypto:codecs_crypto_kernel_chacha20_poly1305_headers", "//sys/crypto/camellia:codecs_crypto_kernel_camellia_headers", "//sys/crypto/rijndael:codecs_crypto_kernel_blake2-sw_headers", "//sys/opencrypto:codecs_crypto_kernel_chacha-sw_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_curve25519", srcs = ["curve25519.c"],
+    deps = ["//sys/contrib/libsodium:codecs_crypto_kernel_curve25519_headers", "//sys/crypto:codecs_crypto_kernel_curve25519_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_md5c", srcs = ["md5c.c"],
+    deps = [], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_sha1", srcs = ["sha1.c"],
+    deps = ["//sys/crypto:codecs_crypto_kernel_sha1_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_randombytes", srcs = ["libsodium/randombytes.c"],
+    deps = ["//sys/contrib/libsodium:codecs_crypto_kernel_randombytes_headers", "//sys/crypto:codecs_crypto_kernel_scalarmult_curve25519_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_utils", srcs = ["libsodium/utils.c"],
+    deps = ["//sys/contrib/libsodium:codecs_crypto_kernel_utils_headers", "//sys/crypto:codecs_crypto_kernel_scalarmult_curve25519_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+filegroup(name = "arm64_generic_crypto_extra_object_files", srcs = [
+    ":arm64_generic_codecs_crypto_blake2-sw_object_files",
+    ":arm64_generic_codecs_crypto_chacha20_poly1305_object_files",
+    ":arm64_generic_codecs_crypto_curve25519_object_files",
+    ":arm64_generic_codecs_crypto_md5c_object_files",
+    ":arm64_generic_codecs_crypto_sha1_object_files",
+    ":arm64_generic_codecs_crypto_randombytes_object_files",
+    ":arm64_generic_codecs_crypto_utils_object_files",
+], visibility = ["//visibility:public"])

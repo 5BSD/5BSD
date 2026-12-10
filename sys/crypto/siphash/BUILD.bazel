@@ -61,3 +61,13 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
         "siphash.h",
     ],
     includes = [], visibility = ["//sys/kern:__pkg__"])
+
+# ARM64 GENERIC SipHash built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_siphash", srcs = ["siphash.c"],
+    deps = ["//sys/crypto/siphash:codecs_crypto_kernel_siphash_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_siphash_test", srcs = ["siphash_test.c"],
+    deps = ["//sys/crypto/siphash:codecs_crypto_kernel_siphash_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+filegroup(name = "arm64_generic_siphash_object_files", srcs = [":arm64_generic_codecs_crypto_siphash_object_files", ":arm64_generic_codecs_crypto_siphash_test_object_files"], visibility = ["//visibility:public"])
