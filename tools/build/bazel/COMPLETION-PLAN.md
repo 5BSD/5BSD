@@ -213,6 +213,15 @@ matches both manifest rows. This does not establish full kernel source/flag/orde
 parity, linking, runtime, mandatory-option checks or publication. The maintained
 frontend and backend require no new input or policy interface for these objects.
 
+### ARM64 GENERIC Marvell Armada clock objects
+
+Normal build-bsd bazel-test builds the eleven Armada clock objects selected by
+GENERIC (bazel-revival-arm64-mvclock-20261210-r1). The retained filename
+comparison matches all eleven manifest rows. This does not establish full
+source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
 ### Combined ARM64 GENERIC object checkpoint, revision 5
 
 Normal build-bsd bazel-test builds 154 selected target groups together
