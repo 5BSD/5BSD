@@ -14,3 +14,5 @@ bsd_source_headers(name = "arm64_rockchip_clock_headers", hdrs = ["dt-bindings/c
 bsd_source_headers(name = "arm64_allwinner_clock_headers", hdrs = ["dt-bindings/clock/sun50i-a64-ccu.h", "dt-bindings/clock/sun50i-h6-ccu.h", "dt-bindings/clock/sun50i-h6-r-ccu.h", "dt-bindings/clock/sun50i-h616-ccu.h", "dt-bindings/clock/sun8i-de2.h", "dt-bindings/clock/sun8i-h3-ccu.h", "dt-bindings/clock/sun8i-r-ccu.h", "dt-bindings/reset/sun50i-a64-ccu.h", "dt-bindings/reset/sun50i-h6-ccu.h", "dt-bindings/reset/sun50i-h6-r-ccu.h", "dt-bindings/reset/sun50i-h616-ccu.h", "dt-bindings/reset/sun8i-de2.h", "dt-bindings/reset/sun8i-h3-ccu.h", "dt-bindings/reset/sun8i-r-ccu.h"], includes = ["."], visibility = ["//sys/dev/clk:__pkg__"])
 
 bsd_source_headers(name = "arm64_tegra_thermal_headers", hdrs = ["dt-bindings/thermal/tegra124-soctherm.h"], includes = ["."], visibility = ["//sys/arm/nvidia:__pkg__"])
+
+bsd_source_headers(name = "arm64_qcom_gcc_headers", hdrs = ["dt-bindings/clock/qcom,gcc-ipq4019.h"], includes = ["."], visibility = ["//sys/dev/qcom_gcc:__pkg__"])

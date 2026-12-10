@@ -577,6 +577,15 @@ not establish full source/flag/order parity, kernel linking, hardware runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC Qualcomm global clock and reset objects
+
+Normal build-bsd bazel-test builds seven Qualcomm global clock and reset objects
+selected by GENERIC (bazel-revival-arm64-qcomgcc-20261210-r1). The retained
+filename comparison matches all seven manifest rows. This does not establish
+full source/flag/order parity, kernel linking, hardware runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input or
+policy interface for these objects.
+
 ### ARM64 GENERIC Qualcomm clock node objects
 
 Normal build-bsd bazel-test builds seven Qualcomm clock node objects selected by
