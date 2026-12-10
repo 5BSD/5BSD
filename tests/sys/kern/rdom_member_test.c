@@ -1497,8 +1497,10 @@ x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
 		_exit(errno);
 	}
 	CHECK_EXIT(expect_errno, pid);
-	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", 0));
-	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 0));
+	if (knob_at != 0) {
+		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", 0));
+		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 0));
+	}
 	dstate_take(t->b.fd, &b1);
 	ATF_CHECK_MSG(DSTATE_SAME(b0, b1), "counts changed: members %ju->%ju "
 	    "prisons %ju->%ju handles %ju->%ju", (uintmax_t)b0.members,
