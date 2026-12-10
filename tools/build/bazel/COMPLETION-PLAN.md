@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Marvell USB attachment
+
+Normal build-bsd bazel-test builds the Marvell EHCI attachment selected by
+GENERIC (bazel-revival-arm64-mvusb-20261210-r1), and the retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, device runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this object.
+
 ### ARM64 GENERIC Allwinner USB and no-op PHY objects
 
 Normal build-bsd bazel-test builds the Allwinner Mentor USB attachment and

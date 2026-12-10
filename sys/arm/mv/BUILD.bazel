@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+bsd_source_headers(name = "arm64_usb_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/usb/controller:__pkg__"])
