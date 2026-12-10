@@ -31,3 +31,12 @@ amd64_generic_module_objects(name = "zlib_zcalloc_module", srcs = ["zcalloc.c"],
 amd64_generic_module_objects(name = "zlib_zlib_mod_module", srcs = ["zlib_mod.c"],
     deps = [],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-deprecated-non-prototype"], copts = [], local_defines = [], header_overrides = [], preinclude_headers = [], textual_hdrs = [])
+
+# ARM64 GENERIC compression device objects.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_zlib_mod", srcs = ["zlib_mod.c"],
+    deps = [], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_zcalloc", srcs = ["zcalloc.c"],
+    deps = ["//sys/contrib/zlib:codecs_crypto_kernel_adler32_headers", "//sys/dev/zlib:codecs_crypto_kernel_zcalloc_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
