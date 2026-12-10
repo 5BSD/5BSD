@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC ixgbe built-in objects
+
+Normal build-bsd bazel-test builds 22 ARM64 ixgbe built-in objects with the
+current GENERIC configuration (bazel-revival-arm64-ixgbe-20261210-r1). The
+retained ixgbe-filename-comparison.json matches all 22 unique output names to
+the corresponding manifest object rows. The two unselected ixv sources are not
+part of this configuration. Filename coverage does not establish source/flag/
+order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC Intel Ethernet built-in objects
 
 Normal build-bsd bazel-test builds 23 ARM64 Intel Ethernet built-in objects
