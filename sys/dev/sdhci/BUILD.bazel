@@ -113,3 +113,25 @@ filegroup(name = "arm64_generic_selected_object_files", srcs = [
 ], visibility = ["//visibility:public"])
 
 bsd_source_headers(name = "arm64_tegra_sdhci_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/nvidia:__pkg__"])
+
+# ARM64 GENERIC platform SDHCI attachments.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_sdhci",
+    srcs = ["sdhci_fdt.c", "sdhci_fdt_gpio.c", "sdhci_fsl_fdt.c", "sdhci_xenon.c",
+        "sdhci_xenon_acpi.c", "sdhci_xenon_fdt.c", "sdhci_fdt_xilinx.c", "sdhci_fdt_rockchip.c"],
+    deps = [
+        ":arm64_tegra_sdhci_headers", ":sdhci_if_headers", "//sys/dev/mmc:arm64_allwinner_mmc_headers",
+        "//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clkdev_if_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/phy:rockchip_headers",
+        "//sys/dev/phy:rockchip_phydev_if_headers", "//sys/dev/phy:rockchip_phynode_if_headers",
+        "//sys/dev/syscon:rockchip_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)

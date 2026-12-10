@@ -29,7 +29,7 @@ bsd_source_headers(
 )
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
-bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/mmc:__pkg__", "//sys/dev/qcom_tlmm:__pkg__", "//sys/dev/qcom_gcc:__pkg__", "//sys/dev/vnic:__pkg__", "//sys/dev/dpaa2:__pkg__", "//sys/arm/freescale/imx:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/contrib/vchiq:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/nvmem:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/usb/controller:__pkg__", "//sys/arm/arm:__pkg__", "//sys/arm64/arm64:__pkg__"])
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/sdhci:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/dev/qcom_tlmm:__pkg__", "//sys/dev/qcom_gcc:__pkg__", "//sys/dev/vnic:__pkg__", "//sys/dev/dpaa2:__pkg__", "//sys/arm/freescale/imx:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/contrib/vchiq:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/nvmem:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/usb/controller:__pkg__", "//sys/arm/arm:__pkg__", "//sys/arm64/arm64:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
