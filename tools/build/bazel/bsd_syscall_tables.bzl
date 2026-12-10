@@ -46,7 +46,7 @@ bsd_syscall_tables = rule(implementation = _tables, attrs = {
     "interpreter": attr.label(executable = True, cfg = "exec", default = Label("//libexec/flua:flua")),
     "runtime": attr.label_list(allow_files = True, cfg = "exec", default = [
         "//lib/libedit:edit_shared", "//lib/ncurses/tinfo:tinfo_shared", "//lib/msun:m_shared",
-        "@bsd_sdk//toolchain:sysroot/lib/libc.so.7", "@bsd_sdk//toolchain:sysroot/lib/libsys.so.7"]),
+        "@bsd_sdk//toolchain:execution-runtime/lib/libc.so.7", "@bsd_sdk//toolchain:execution-runtime/lib/libsys.so.7"]),
     "_driver": attr.label(allow_single_file = True, default = Label(":syscall_tables.lua")),
     "_modules": attr.label(default = Label("//sys/tools/syscalls:modules")),
     "_module_anchor": attr.label(allow_single_file = True, default = Label("//sys/tools/syscalls:config.lua")),
