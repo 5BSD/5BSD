@@ -5,10 +5,10 @@ load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_man
 
 def nvme_module(name):
     cc_library(name = "objects", srcs = [name + ".c"], deps = ["//sbin/nvmecontrol:headers"], linkstatic = True,
-        target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+        target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}))
     cc_shared_library(name = name, deps = [":objects"], shared_lib_name = name + ".so",
         user_link_flags = ["-Wl,-soname," + name + ".so", "-Wl,--fatal-warnings,--warn-shared-textrel"],
-        target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+        target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
     bsd_debug_split(name = "debug", src = ":" + name, binary_name = "install/" + name + ".so", debug_name = "install/" + name + ".so.debug",
         objcopy = "@bsd_sdk//toolchain:bin/llvm-objcopy", objcopy_inputs = "@bsd_sdk//toolchain:objcopy_inputs")
     bsd_strip_binary(name = "stripped", src = ":debug", output = "install/stripped/" + name + ".so",
