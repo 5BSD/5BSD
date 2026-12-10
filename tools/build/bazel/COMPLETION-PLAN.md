@@ -19,6 +19,20 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC IPv6 built-in objects
+
+The 29 IPv6 source-owned built-in producers now support ARM64 using the actual
+GENERIC network option headers and ARM64 Concurrency Kit header closure. The
+first build exposed missing architecture-specific CK headers; the corrected
+normal build-bsd bazel-test run passes
+(bazel-revival-arm64-ipv6-20261210-r2). Its retained
+ipv6-filename-comparison.json matches all 29 unique output filenames to the
+29 netinet6 object rows in the current GENERIC manifest, with no extras. This
+checks filename coverage only, not source/flag/order parity or a complete kernel
+link, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend require no new input
+or policy interface for these object producers.
+
 ### Consolidated ARM64 machine and platform object build
 
 Normal build-bsd bazel-test builds the selected ARM64 machine and platform

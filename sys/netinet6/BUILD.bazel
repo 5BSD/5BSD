@@ -756,3 +756,96 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_netinet6_install", directory = "netinet6",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC IPv6 built-ins; use the target configuration option headers.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_dest6', srcs = ['dest6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_dest6_headers', '//sys/net:ipv6_kernel_dest6_headers', '//sys/netinet:ipv6_kernel_dest6_headers', '//sys/netinet6:ipv6_kernel_dest6_headers', '//sys/vm:ipv6_kernel_dest6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_frag6', srcs = ['frag6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_frag6_headers', '//sys/ddb:ipv6_kernel_frag6_headers', '//sys/net:ipv6_kernel_frag6_headers', '//sys/netinet:ipv6_kernel_frag6_headers', '//sys/netinet6:ipv6_kernel_frag6_headers', '//sys/security/mac:ipv6_kernel_frag6_headers', '//sys/vm:ipv6_kernel_frag6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_icmp6', srcs = ['icmp6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_icmp6_headers', '//sys/net:ipv6_kernel_icmp6_headers', '//sys/netinet:ipv6_kernel_icmp6_headers', '//sys/netinet/cc:ipv6_kernel_icmp6_headers', '//sys/netinet6:ipv6_kernel_icmp6_headers', '//sys/vm:ipv6_kernel_icmp6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6', srcs = ['in6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_headers', '//sys/ddb:ipv6_kernel_in6_headers', '//sys/net:ipv6_kernel_in6_headers', '//sys/netinet:ipv6_kernel_in6_headers', '//sys/netinet6:ipv6_kernel_in6_headers', '//sys/security/mac:ipv6_kernel_in6_headers', '//sys/vm:ipv6_kernel_in6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_cksum', srcs = ['in6_cksum.c'],
+    deps = ['//sys/net:ipv6_kernel_in6_cksum_headers', '//sys/netinet:ipv6_kernel_in6_cksum_headers', '//sys/netinet6:ipv6_kernel_in6_cksum_headers', '//sys/vm:ipv6_kernel_in6_cksum_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_fib', srcs = ['in6_fib.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_fib_headers', '//sys/net:ipv6_kernel_in6_fib_headers', '//sys/netinet:ipv6_kernel_in6_fib_headers', '//sys/netinet6:ipv6_kernel_in6_fib_headers', '//sys/vm:ipv6_kernel_in6_fib_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_fib_algo', srcs = ['in6_fib_algo.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_fib_algo_headers', '//sys/net:ipv6_kernel_in6_fib_algo_headers', '//sys/netinet:ipv6_kernel_in6_fib_algo_headers', '//sys/netinet6:ipv6_kernel_in6_fib_algo_headers', '//sys/vm:ipv6_kernel_in6_fib_algo_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_gif', srcs = ['in6_gif.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_gif_headers', '//sys/net:ipv6_kernel_in6_gif_headers', '//sys/netinet:ipv6_kernel_in6_gif_headers', '//sys/netinet6:ipv6_kernel_in6_gif_headers', '//sys/vm:ipv6_kernel_in6_gif_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_ifattach', srcs = ['in6_ifattach.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_ifattach_headers', '//sys/crypto/sha2:ipv6_kernel_in6_ifattach_headers', '//sys/net:ipv6_kernel_in6_ifattach_headers', '//sys/netinet:ipv6_kernel_in6_ifattach_headers', '//sys/netinet6:ipv6_kernel_in6_ifattach_headers', '//sys/vm:ipv6_kernel_in6_ifattach_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_jail', srcs = ['in6_jail.c'],
+    deps = ['//sys/net:ipv6_kernel_in6_jail_headers', '//sys/netinet:ipv6_kernel_in6_jail_headers', '//sys/netinet6:ipv6_kernel_in6_jail_headers', '//sys/vm:ipv6_kernel_in6_jail_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_mcast', srcs = ['in6_mcast.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_mcast_headers', '//sys/net:ipv6_kernel_in6_mcast_headers', '//sys/netinet:ipv6_kernel_in6_mcast_headers', '//sys/netinet/cc:ipv6_kernel_in6_mcast_headers', '//sys/netinet6:ipv6_kernel_in6_mcast_headers', '//sys/vm:ipv6_kernel_in6_mcast_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_pcb', srcs = ['in6_pcb.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_pcb_headers', '//sys/net:ipv6_kernel_in6_pcb_headers', '//sys/netinet:ipv6_kernel_in6_pcb_headers', '//sys/netinet6:ipv6_kernel_in6_pcb_headers', '//sys/vm:ipv6_kernel_in6_pcb_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_proto', srcs = ['in6_proto.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_proto_headers', '//sys/net:ipv6_kernel_in6_proto_headers', '//sys/netinet:ipv6_kernel_in6_proto_headers', '//sys/netinet6:ipv6_kernel_in6_proto_headers', '//sys/vm:ipv6_kernel_in6_proto_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_rmx', srcs = ['in6_rmx.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_rmx_headers', '//sys/net:ipv6_kernel_in6_rmx_headers', '//sys/netinet:ipv6_kernel_in6_rmx_headers', '//sys/netinet6:ipv6_kernel_in6_rmx_headers', '//sys/vm:ipv6_kernel_in6_rmx_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_rss', srcs = ['in6_rss.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_rss_headers', '//sys/net:ipv6_kernel_in6_rss_headers', '//sys/netinet:ipv6_kernel_in6_rss_headers', '//sys/netinet6:ipv6_kernel_in6_rss_headers', '//sys/vm:ipv6_kernel_in6_rss_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_in6_src', srcs = ['in6_src.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_in6_src_headers', '//sys/net:ipv6_kernel_in6_src_headers', '//sys/netinet:ipv6_kernel_in6_src_headers', '//sys/netinet6:ipv6_kernel_in6_src_headers', '//sys/vm:ipv6_kernel_in6_src_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_ip6_fastfwd', srcs = ['ip6_fastfwd.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_ip6_fastfwd_headers', '//sys/net:ipv6_kernel_ip6_fastfwd_headers', '//sys/netinet:ipv6_kernel_ip6_fastfwd_headers', '//sys/netinet6:ipv6_kernel_ip6_fastfwd_headers', '//sys/vm:ipv6_kernel_ip6_fastfwd_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_ip6_forward', srcs = ['ip6_forward.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_ip6_forward_headers', '//sys/net:ipv6_kernel_ip6_forward_headers', '//sys/netinet:ipv6_kernel_ip6_forward_headers', '//sys/netinet6:ipv6_kernel_ip6_forward_headers', '//sys/netipsec:ipv6_kernel_ip6_forward_headers', '//sys/vm:ipv6_kernel_ip6_forward_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_ip6_id', srcs = ['ip6_id.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_ip6_id_headers', '//sys/net:ipv6_kernel_ip6_id_headers', '//sys/netinet:ipv6_kernel_ip6_id_headers', '//sys/netinet6:ipv6_kernel_ip6_id_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_ip6_input', srcs = ['ip6_input.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_ip6_input_headers', '//sys/net:ipv6_kernel_ip6_input_headers', '//sys/netinet:ipv6_kernel_ip6_input_headers', '//sys/netinet6:ipv6_kernel_ip6_input_headers', '//sys/netipsec:ipv6_kernel_ip6_input_headers', '//sys/vm:ipv6_kernel_ip6_input_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_ip6_output', srcs = ['ip6_output.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_ip6_output_headers', '//sys/net:ipv6_kernel_ip6_output_headers', '//sys/netinet:ipv6_kernel_ip6_output_headers', '//sys/netinet/cc:ipv6_kernel_ip6_output_headers', '//sys/netinet6:ipv6_kernel_ip6_output_headers', '//sys/netipsec:ipv6_kernel_ip6_output_headers', '//sys/vm:ipv6_kernel_ip6_output_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_mld6', srcs = ['mld6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_mld6_headers', '//sys/ddb:ipv6_kernel_mld6_headers', '//sys/net:ipv6_kernel_mld6_headers', '//sys/netinet:ipv6_kernel_mld6_headers', '//sys/netinet6:ipv6_kernel_mld6_headers', '//sys/security/mac:ipv6_kernel_mld6_headers', '//sys/vm:ipv6_kernel_mld6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_nd6', srcs = ['nd6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_nd6_headers', '//sys/ddb:ipv6_kernel_nd6_headers', '//sys/net:ipv6_kernel_nd6_headers', '//sys/netinet:ipv6_kernel_nd6_headers', '//sys/netinet6:ipv6_kernel_nd6_headers', '//sys/security/mac:ipv6_kernel_nd6_headers', '//sys/vm:ipv6_kernel_nd6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_nd6_nbr', srcs = ['nd6_nbr.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_nd6_nbr_headers', '//sys/net:ipv6_kernel_nd6_nbr_headers', '//sys/netinet:ipv6_kernel_nd6_nbr_headers', '//sys/netinet6:ipv6_kernel_nd6_nbr_headers', '//sys/vm:ipv6_kernel_nd6_nbr_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_nd6_rtr', srcs = ['nd6_rtr.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_nd6_rtr_headers', '//sys/net:ipv6_kernel_nd6_rtr_headers', '//sys/netinet:ipv6_kernel_nd6_rtr_headers', '//sys/netinet6:ipv6_kernel_nd6_rtr_headers', '//sys/vm:ipv6_kernel_nd6_rtr_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_raw_ip6', srcs = ['raw_ip6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_raw_ip6_headers', '//sys/net:ipv6_kernel_raw_ip6_headers', '//sys/netinet:ipv6_kernel_raw_ip6_headers', '//sys/netinet6:ipv6_kernel_raw_ip6_headers', '//sys/netipsec:ipv6_kernel_raw_ip6_headers', '//sys/vm:ipv6_kernel_raw_ip6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_route6', srcs = ['route6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_route6_headers', '//sys/net:ipv6_kernel_route6_headers', '//sys/netinet:ipv6_kernel_route6_headers', '//sys/netinet6:ipv6_kernel_route6_headers', '//sys/vm:ipv6_kernel_route6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_scope6', srcs = ['scope6.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_scope6_headers', '//sys/net:ipv6_kernel_scope6_headers', '//sys/netinet:ipv6_kernel_scope6_headers', '//sys/netinet6:ipv6_kernel_scope6_headers', '//sys/vm:ipv6_kernel_scope6_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_ipv6_udp6_usrreq', srcs = ['udp6_usrreq.c'],
+    deps = ['//sys/contrib/ck:ipv6_kernel_udp6_usrreq_headers', '//sys/ddb:ipv6_kernel_udp6_usrreq_headers', '//sys/net:ipv6_kernel_udp6_usrreq_headers', '//sys/netinet:ipv6_kernel_udp6_usrreq_headers', '//sys/netinet6:ipv6_kernel_udp6_usrreq_headers', '//sys/netipsec:ipv6_kernel_udp6_usrreq_headers', '//sys/security/mac:ipv6_kernel_udp6_usrreq_headers', '//sys/vm:ipv6_kernel_udp6_usrreq_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_ipv6_object_files", srcs = [
+    ":arm64_generic_ipv6_dest6_object_files",
+    ":arm64_generic_ipv6_frag6_object_files",
+    ":arm64_generic_ipv6_icmp6_object_files",
+    ":arm64_generic_ipv6_in6_object_files",
+    ":arm64_generic_ipv6_in6_cksum_object_files",
+    ":arm64_generic_ipv6_in6_fib_object_files",
+    ":arm64_generic_ipv6_in6_fib_algo_object_files",
+    ":arm64_generic_ipv6_in6_gif_object_files",
+    ":arm64_generic_ipv6_in6_ifattach_object_files",
+    ":arm64_generic_ipv6_in6_jail_object_files",
+    ":arm64_generic_ipv6_in6_mcast_object_files",
+    ":arm64_generic_ipv6_in6_pcb_object_files",
+    ":arm64_generic_ipv6_in6_proto_object_files",
+    ":arm64_generic_ipv6_in6_rmx_object_files",
+    ":arm64_generic_ipv6_in6_rss_object_files",
+    ":arm64_generic_ipv6_in6_src_object_files",
+    ":arm64_generic_ipv6_ip6_fastfwd_object_files",
+    ":arm64_generic_ipv6_ip6_forward_object_files",
+    ":arm64_generic_ipv6_ip6_id_object_files",
+    ":arm64_generic_ipv6_ip6_input_object_files",
+    ":arm64_generic_ipv6_ip6_output_object_files",
+    ":arm64_generic_ipv6_mld6_object_files",
+    ":arm64_generic_ipv6_nd6_object_files",
+    ":arm64_generic_ipv6_nd6_nbr_object_files",
+    ":arm64_generic_ipv6_nd6_rtr_object_files",
+    ":arm64_generic_ipv6_raw_ip6_object_files",
+    ":arm64_generic_ipv6_route6_object_files",
+    ":arm64_generic_ipv6_scope6_object_files",
+    ":arm64_generic_ipv6_udp6_usrreq_object_files",
+], visibility = ["//visibility:public"])
