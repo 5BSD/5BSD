@@ -140,3 +140,48 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_group_nvme_install", directory = "dev/nvme",
     files = {"nvme.h": "nvme.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC NVMe built-ins including the generated interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme', srcs = ['nvme.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/dev/nvme:storage_core_nvme_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_ahci', srcs = ['nvme_ahci.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_ctrlr', srcs = ['nvme_ctrlr.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_ctrlr_headers', '//sys/dev/pci:storage_core_kernel_nvme_ctrlr_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_nvme_ctrlr_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/dev/nvme:storage_core_nvme_if_headers', '//sys/dev/pci:pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_ctrlr_cmd', srcs = ['nvme_ctrlr_cmd.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_ns', srcs = ['nvme_ns.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_ctrlr_headers', '//sys/dev/pci:storage_core_kernel_nvme_ctrlr_headers', '//sys/geom:storage_core_kernel_nvme_ns_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/dev/pci:pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_ns_cmd', srcs = ['nvme_ns_cmd.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_pci', srcs = ['nvme_pci.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/dev/pci:storage_core_kernel_nvme_pci_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_nvme_pci_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/dev/nvme:storage_core_nvme_if_headers', '//sys/dev/pci:pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_qpair', srcs = ['nvme_qpair.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/dev/pci:storage_core_kernel_nvme_ctrlr_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/dev/pci:pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_sim', srcs = ['nvme_sim.c'],
+    deps = ['//sys/cam:storage_core_kernel_nvme_sim_headers', '//sys/dev/mmc:storage_core_kernel_cam_headers', '//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/dev/pci:storage_core_kernel_nvme_pci_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/dev/nvme:storage_core_nvme_if_headers', '//sys/dev/pci:pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_sysctl', srcs = ['nvme_sysctl.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_test', srcs = ['nvme_test.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_nvme_headers', '//sys/geom:storage_core_kernel_nvme_ns_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/vm:storage_core_kernel_cam_compat_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_nvme_util', srcs = ['nvme_util.c'],
+    deps = ['//sys/dev/nvme:storage_core_kernel_cam_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_nvme_if', srcs = [':builtin_nvme_if_source'],
+    deps = ['//sys/dev/nvme:kobj_builtins_physical_nvme_if_headers', '//sys/net:kobj_builtins_physical_nvme_if_headers', '//sys/netinet:kobj_builtins_physical_nvme_if_headers', '//sys/netinet6:kobj_builtins_physical_nvme_if_headers', '//sys/vm:kobj_builtins_physical_nvme_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/nvme:kobj_builtins_kernel_nvme_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_nvme_object_files", srcs = [
+    ":arm64_generic_storage_core_nvme_object_files",
+    ":arm64_generic_storage_core_nvme_ahci_object_files",
+    ":arm64_generic_storage_core_nvme_ctrlr_object_files",
+    ":arm64_generic_storage_core_nvme_ctrlr_cmd_object_files",
+    ":arm64_generic_storage_core_nvme_ns_object_files",
+    ":arm64_generic_storage_core_nvme_ns_cmd_object_files",
+    ":arm64_generic_storage_core_nvme_pci_object_files",
+    ":arm64_generic_storage_core_nvme_qpair_object_files",
+    ":arm64_generic_storage_core_nvme_sim_object_files",
+    ":arm64_generic_storage_core_nvme_sysctl_object_files",
+    ":arm64_generic_storage_core_nvme_test_object_files",
+    ":arm64_generic_storage_core_nvme_util_object_files",
+    ":arm64_generic_kobj_builtins_nvme_if_object_files",
+], visibility = ["//visibility:public"])
