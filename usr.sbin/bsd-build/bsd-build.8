@@ -4632,7 +4632,10 @@ and
 .Cm //tools/build/bazel/config:llvm_default_target_triple
 select the produced compiler's host and default output triples.
 An empty value uses the selected C++ toolchain target triple.
-Cross compilers may specify these independently.
+The format-5 build frontend binds the host triple to the SDK's execution
+target and the default target triple to the selected SDK or target architecture.
+Input values for these settings are normalized from the verified SDK receipt,
+so host tools do not use the cross target ABI.
 .Cm //tools/build/bazel/config:llvm_default_sysroot
 sets the produced compiler's default runtime sysroot; its default is empty.
 It does not inherit the SDK used to compile Clang.

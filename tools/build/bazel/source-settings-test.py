@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 from userland_sdk import verify_profile
-from source_graph import frontend_setting_arguments, setting_arguments, platform_arguments, execution_log_format, action_cache_settings, prepare_action_cache, build_state_directory, validate_sdk_toolchains
+from source_graph import frontend_setting_arguments, compiler_triple_settings, setting_arguments, platform_arguments, execution_log_format, action_cache_settings, prepare_action_cache, build_state_directory, validate_sdk_toolchains
 
 
 class SettingsTest(unittest.TestCase):
@@ -24,6 +24,28 @@ class SettingsTest(unittest.TestCase):
         for value in [8, True, '16']:
             with self.assertRaises(ValueError):
                 frontend_setting_arguments({label: value}, 16)
+
+    def test_compiler_triples_follow_execution_and_target_sdks(self):
+        settings = {
+            '//tools/build/bazel/config:llvm_host_triple': 'aarch64-unknown-freebsd16.0',
+            '//tools/build/bazel/config:llvm_default_target_triple': 'aarch64-unknown-freebsd16.0',
+        }
+        host = {'workspace':'/usr/obj/sdk/workspace', 'receipt':'/usr/obj/sdk/toolchain-inputs.json',
+                'receipt_sha256':'a'*64, 'snapshot_sha256':'b'*64}
+        cross = {'format':2, 'target':'aarch64-unknown-freebsd16.0',
+                 'execution_target':'x86_64-unknown-freebsd16.0', 'execution_sdk':host,
+                 'inputs':{host['receipt']:host['receipt_sha256']}, 'snapshot':{}}
+        self.assertEqual(compiler_triple_settings(settings, 'aarch64', 'userland', cross), {
+            '//tools/build/bazel/config:llvm_host_triple': 'x86_64-unknown-freebsd16.0',
+            '//tools/build/bazel/config:llvm_default_target_triple': 'aarch64-unknown-freebsd16.0',
+        })
+        native = {'format': 1, 'target': 'x86_64-unknown-freebsd16.0'}
+        self.assertEqual(compiler_triple_settings(settings, 'aarch64', 'kernel', native), {
+            '//tools/build/bazel/config:llvm_host_triple': 'x86_64-unknown-freebsd16.0',
+            '//tools/build/bazel/config:llvm_default_target_triple': 'aarch64-unknown-freebsd16.0',
+        })
+        with self.assertRaises(ValueError):
+            compiler_triple_settings(settings, 'amd64', 'userland', cross)
 
     def test_scalars(self):
         self.assertEqual(setting_arguments({"//cfg:enabled": True, "//cfg:jobs": 16, "//cfg:name": "two words"}),
