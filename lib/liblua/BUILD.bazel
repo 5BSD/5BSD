@@ -12,7 +12,7 @@ cc_library(name = "config_headers", hdrs = ["luaconf.local.h"],
     deps = ["//contrib/lua/src:headers", "//lib/msun:m"],
     local_defines = ['LUA_PROGNAME=\\\"\\\"'],
     linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"],
 ) for name, flags in [("lua", []), ("lua_pie", ["-fPIE"])]]
 # Make marks this INTERNALLIB: build consumers link it; it is not installed.
