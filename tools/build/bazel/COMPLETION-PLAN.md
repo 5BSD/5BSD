@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC selected Hyper-V device objects
+
+Normal build-bsd bazel-test builds 12 selected ARM64 Hyper-V device objects
+with current GENERIC configuration (bazel-revival-arm64-hyperv-20261210-r3).
+Earlier attempts exposed architecture-specific ACPI and register headers. The
+retained hyperv-filename-comparison.json matches all 12 output names to selected
+manifest rows. VMBus and other Hyper-V sources remain outside this batch.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
 ### ARM64 GENERIC architecture-specific UART built-in objects
 
 Normal build-bsd bazel-test builds the eight ARM64-specific UART bus, console
