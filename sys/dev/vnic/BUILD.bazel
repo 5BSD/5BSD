@@ -2,3 +2,26 @@
 
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
+
+# ARM64 GENERIC ThunderX virtual NIC and generated LMAC interface.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "arm64_vnic_headers", hdrs = glob(["*.h"]), includes = ["."])
+filegroup(name = "arm64_lmac_if_header_file", srcs = [":lmac_if"], output_group = "header")
+cc_library(name = "arm64_lmac_if_headers", hdrs = [":arm64_lmac_if_header_file"], strip_include_prefix = "lmac_if.generated")
+filegroup(name = "arm64_lmac_if_source", srcs = [":lmac_if"], output_group = "source")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_vnic",
+    srcs = ["mrml_bridge.c", "nic_main.c", "nicvf_main.c", "nicvf_queues.c", "thunder_bgx_fdt.c",
+        "thunder_bgx.c", "thunder_mdio_fdt.c", "thunder_mdio.c", ":arm64_lmac_if_source"],
+    deps = [
+        ":arm64_vnic_headers", ":arm64_lmac_if_headers", "//sys/dev/mii:mii_family_headers",
+        "//sys/dev/mii:miibus_if_headers", "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/pci:pci_iov_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:pci_ethernet_headers", "//sys/netinet:arm64_vnic_headers", "//sys/netinet6:arm64_vnic_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)

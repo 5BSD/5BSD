@@ -849,3 +849,5 @@ filegroup(name = "arm64_generic_ipv6_object_files", srcs = [
     ":arm64_generic_ipv6_scope6_object_files",
     ":arm64_generic_ipv6_udp6_usrreq_object_files",
 ], visibility = ["//visibility:public"])
+
+bsd_source_headers(name = "arm64_vnic_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/vnic:__pkg__"])

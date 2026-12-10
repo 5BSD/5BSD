@@ -577,6 +577,15 @@ not establish full source/flag/order parity, kernel linking, hardware runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC ThunderX virtual NIC objects
+
+Normal build-bsd bazel-test builds nine ThunderX virtual NIC objects including
+the generated LMAC interface (bazel-revival-arm64-vnic-20261210-r2). The
+retained filename comparison matches all nine GENERIC manifest rows. This does
+not establish full source/flag/order parity, kernel linking, network runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC EQOS Ethernet objects
 
 Normal build-bsd bazel-test builds the EQOS Ethernet core, FDT attachment and

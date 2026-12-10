@@ -35,7 +35,7 @@ bsd_source_headers(name = "network_support_headers", hdrs = ["pci_iov.h", "pci_p
 
 filegroup(name = "pci_iov_if_header_file", srcs = [":pci_iov_if"], output_group = "header")
 cc_library(name = "pci_iov_if_headers", hdrs = [":pci_iov_if_header_file"],
-    strip_include_prefix = "pci_iov_if.generated", visibility = ["//sys/net:__pkg__", "//sys/dev/bnxt:__pkg__", "//sys/dev/qlnx:__pkg__", "//sys/dev/e1000:__pkg__", "//sys/dev/ice:__pkg__", "//sys/dev/ixgbe:__pkg__", "//sys/dev/ixl:__pkg__", "//sys/dev/mlx5:__pkg__", "//sys/dev/cxgbe:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
+    strip_include_prefix = "pci_iov_if.generated", visibility = ["//sys/dev/vnic:__pkg__", "//sys/net:__pkg__", "//sys/dev/bnxt:__pkg__", "//sys/dev/qlnx:__pkg__", "//sys/dev/e1000:__pkg__", "//sys/dev/ice:__pkg__", "//sys/dev/ixgbe:__pkg__", "//sys/dev/ixl:__pkg__", "//sys/dev/mlx5:__pkg__", "//sys/dev/cxgbe:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
 
 # Network built-in prerequisites.
 bsd_source_headers(name = "net_kernel_iflib_headers", hdrs = ["pci_iov.h", "pci_private.h", "pcireg.h", "pcivar.h"],
@@ -348,7 +348,7 @@ public_header_installation(name = "public_group_pci_install", directory = "dev/p
     files = {"pcireg.h": "pcireg.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
 
 # Source headers for ARM64 GENERIC Rockchip built-ins.
-bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/dpaa2:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__"])
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/vnic:__pkg__", "//sys/dev/dpaa2:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__"])
 
 filegroup(name = "rockchip_pci_dw_if_file", srcs = [":pci_dw_if"], output_group = "header")
 cc_library(name = "rockchip_pci_dw_if_headers", hdrs = [":rockchip_pci_dw_if_file"], strip_include_prefix = "pci_dw_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/qoriq:__pkg__"])
