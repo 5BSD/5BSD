@@ -307,7 +307,7 @@ bsd_source_headers(
         "ifq.h",
         "vnet.h"
     ],
-    visibility = ["//sys/dev/gpio/dwgpio:__pkg__", "//sys/dev/gpio:__pkg__", "//sys/dev/phy:__pkg__", "//sys/dev/regulator:__pkg__", "//sys/dev/hwreset:__pkg__", "//sys/dev/syscon:__pkg__", "//sys/dev/mailbox/arm:__pkg__", "//sys/dev/sram:__pkg__", "//sys/dev/firmware/arm:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/dev/psci:__pkg__", "//sys/dev/fdt:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/virtio/mmio:__pkg__", "//sys/contrib/ena-com:__pkg__", "//sys/dev/gve:__pkg__", "//sys/dev/mxge:__pkg__", "//sys/dev/oce:__pkg__", "//sys/dev/qlnx:__pkg__", "//sys/dev/qlxgb:__pkg__", "//sys/dev/qlxgbe:__pkg__", "//sys/dev/qlxge:__pkg__", "//sys/dev/usb/net:__pkg__", "//sys/dev/usb:__pkg__"],
+    visibility = ["//sys/dev/usb/controller:__pkg__", "//sys/dev/gpio/dwgpio:__pkg__", "//sys/dev/gpio:__pkg__", "//sys/dev/phy:__pkg__", "//sys/dev/regulator:__pkg__", "//sys/dev/hwreset:__pkg__", "//sys/dev/syscon:__pkg__", "//sys/dev/mailbox/arm:__pkg__", "//sys/dev/sram:__pkg__", "//sys/dev/firmware/arm:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/dev/psci:__pkg__", "//sys/dev/fdt:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/virtio/mmio:__pkg__", "//sys/contrib/ena-com:__pkg__", "//sys/dev/gve:__pkg__", "//sys/dev/mxge:__pkg__", "//sys/dev/oce:__pkg__", "//sys/dev/qlnx:__pkg__", "//sys/dev/qlxgb:__pkg__", "//sys/dev/qlxgbe:__pkg__", "//sys/dev/qlxge:__pkg__", "//sys/dev/usb/net:__pkg__", "//sys/dev/usb:__pkg__"],
 )
 
 bsd_source_headers(

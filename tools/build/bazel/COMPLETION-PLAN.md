@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC FDT USB host attachments
+
+Normal build-bsd bazel-test builds the generic EHCI and XHCI FDT attachments
+and OHCI controller selected by GENERIC
+(bazel-revival-arm64-platformusbfdt-20261210-r3). The retained filename
+comparison matches all three manifest rows. This does not establish full
+source/flag/order parity, kernel linking, device runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
 ### ARM64 GENERIC ACPI USB host attachments
 
 Normal build-bsd bazel-test builds the generic EHCI and XHCI ACPI attachments
