@@ -108,3 +108,13 @@ filegroup(name = "arm64_generic_selected_object_files", srcs = [
     ":arm64_generic_peripheral_devices_tpm_tis_core_object_files",
     ":arm64_generic_kobj_builtins_tpm_if_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC TPM SPI transports.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_tpm_spi", srcs = ["tpm_spibus.c", "tpm_tis_spibus.c"],
+    deps = ["//sys/dev/tpm:peripheral_devices_kernel_tpm20_headers", "//sys/dev/tpm:tpm_if_headers",
+        "//sys/contrib/dev/acpica/include:peripheral_devices_kernel_tpm20_headers",
+        "//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers", "//sys/dev/acpica:acpi_if_headers",
+        "//sys/dev/spibus:gpio_module_context_0", "//sys/dev/spibus:spibus_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers"])
