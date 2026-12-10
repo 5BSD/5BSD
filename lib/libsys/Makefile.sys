@@ -336,6 +336,7 @@ MAN+=	abort2.2 \
 	ptrace.2 \
 	quotactl.2 \
 	rctl_add_rule.2 \
+	rdom_join.2 \
 	read.2 \
 	readlink.2 \
 	reboot.2 \

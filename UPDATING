@@ -27,6 +27,15 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261210:
+	Processes are members of resource domains (rdom(4)): new system call
+	rdom_join(2) (1040), new kinfo_proc field ki_rdom (the last spare long
+	of ki_sparelongs; KINFO_PROC_SIZE is unchanged), new utility rdomexec(8)
+	and the MAC framework hook rdom_check_join, which raises MAC_VERSION to
+	36: rebuild every MAC policy module with the kernel.  Out-of-tree
+	policies built for version 35 no longer load.  Rebuild world with the
+	kernel (libsys, ps, libkvm).
+
 20261205:
 	Four new Capsicum rights (CAP_RDOM_CONFIGURE, CAP_RDOM_OBSERVE,
 	CAP_RDOM_ATTACH, CAP_RDOM_DELETE) take CAP_UNUSED1_50 down to

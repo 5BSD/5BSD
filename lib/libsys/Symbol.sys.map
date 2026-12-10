@@ -431,6 +431,7 @@ FBSD_1.9 {
 	pdself;
 	pdrfork;
 	pdrfork_thread;
+	rdom_join;
 	renameat2;
 	responsibility_set;
 };

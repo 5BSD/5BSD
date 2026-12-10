@@ -1,0 +1,107 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 10, 2026
+.Dt RDOM_JOIN 2
+.Os
+.Sh NAME
+.Nm rdom_join
+.Nd place the calling process in a resource domain
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/rdom.h
+.Ft int
+.Fn rdom_join "int fd"
+.Sh DESCRIPTION
+The
+.Fn rdom_join
+system call makes the calling process a member of the resource domain that the
+descriptor
+.Fa fd
+names.
+The descriptor must carry
+.Dv CAP_RDOM_ATTACH ;
+it is the only authority the call needs.
+See
+.Xr rdom 4
+for domains and descriptors.
+.Pp
+A process only goes deeper.
+If the domain is a descendant of the process's own domain, or the process is in
+the root domain, the process enters it, and its children and the programs it
+executes stay in it for the rest of its life: there is no call to leave, and
+the superuser cannot leave either.
+If the domain is the one the process is already in, an ancestor of it, or the
+root domain, nothing changes and the call succeeds, also when that domain has
+been retired; a caller cannot tell the cases apart, so the call can be made
+unconditionally.
+Only the calling process joins.
+There is no call that places another process, and a thread's membership is its
+process's.
+A debugger that makes a traced process execute the call with
+.Dv PT_SC_REMOTE
+makes it the tracee's own call, with the tracee's descriptors and credential.
+.Pp
+A process in a jail may join, and so may a process in capability mode, with a
+descriptor it holds.
+The call takes no other privilege, because a domain only adds limits.
+.Pp
+A security policy may refuse a join that goes deeper
+.Po
+the
+.Va rdom_check_join
+hook of the MAC framework, called with the credential, the identifier of the
+process's domain and that of the target; the root domain is 1
+.Pc .
+The hook is not consulted when nothing changes, nor for the domain change a
+.Xr jail_attach 2
+makes, which is governed by the hooks of the jail.
+.Pp
+The call is recorded by
+.Xr audit 4
+with the descriptor and the identifier of the target domain.
+.Sh RETURN VALUES
+.Rv -std
+.Sh ERRORS
+The checks are made in this order.
+.Bl -tag -width Er
+.It Bq Er EBADF
+The
+.Fa fd
+argument is not an open descriptor.
+.It Bq Er ENOTCAPABLE
+The descriptor does not carry
+.Dv CAP_RDOM_ATTACH .
+.It Bq Er EINVAL
+The descriptor is not a resource domain.
+.It Bq Er ERESTART
+The calling process has several threads and another thread was
+single-threading it; the call is restarted by the system.
+.It Bq Er EPERM
+The target is not comparable with the process's domain: it is a sibling of
+it, or in another tree.
+.It "a MAC policy error"
+A policy's error for a join that goes deeper.
+.It Bq Er ESTALE
+The join would make the process a member of a retired domain.
+.It Bq Er EAGAIN
+The process's domain changed while the call was deciding.
+Nothing has changed and the call may be repeated.
+.It Bq Er EBUSY
+Only for a call made by a debugger with
+.Dv PT_SC_REMOTE
+while another thread of the traced process was single-threading it.
+.El
+.Sh SEE ALSO
+.Xr jail_attach 2 ,
+.Xr ptrace 2 ,
+.Xr rdom 4 ,
+.Xr jexec 8 ,
+.Xr rdomexec 8
+.Sh HISTORY
+The
+.Fn rdom_join
+system call first appeared in 5BSD.

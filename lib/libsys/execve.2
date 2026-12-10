@@ -150,6 +150,10 @@ The signal stack is reset to be undefined (see
 .Xr sigaction 2
 for more information).
 .Pp
+The process keeps its resource domain (see
+.Xr rdom 4 ) ,
+set-user-ID and set-group-ID images included.
+.Pp
 If the set-user-ID mode bit of the new process image file is set
 (see
 .Xr chmod 2 ) ,

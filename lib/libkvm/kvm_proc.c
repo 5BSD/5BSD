@@ -397,6 +397,9 @@ nopgrp:
 		 * kept by the mac_capability coalition module in a hash keyed
 		 * by proc pointer; it is not reconstructed from a crash dump
 		 * and stays 0 here.  The live sysctl path fills it.
+		 * The resource domain (ki_rdom) is behind a pointer to a
+		 * structure private to the kernel, so it too stays 0 here,
+		 * which means "unknown": a live reader sees 1 for the root.
 		 */
 		kp->ki_tdev_freebsd11 = kp->ki_tdev; /* truncate */
 

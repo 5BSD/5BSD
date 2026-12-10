@@ -521,6 +521,19 @@ will fail if:
 .Bl -tag -width Er
 .It Bq Er EPERM
 A user other than the super-user attempted to attach to or remove a jail.
+.It Bq Er EPERM
+For
+.Fn jail_attach
+only: the jail is bound to a resource domain that is not the calling
+process's domain or below it (see
+.Xr rdom 4 ) .
+Nothing about the process has changed.
+.It Bq Er ESTALE
+For
+.Fn jail_attach
+only: the process would have to enter a resource domain that has been
+retired, because the jail is bound to it or inherited its binding.
+Nothing about the process has changed.
 .It Bq Er EINVAL
 The jail specified by
 .Fa jid

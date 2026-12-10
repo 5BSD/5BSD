@@ -1,0 +1,106 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.Dd December 10, 2026
+.Dt RDOMEXEC 8
+.Os
+.Sh NAME
+.Nm rdomexec
+.Nd run a command in a resource domain
+.Sh SYNOPSIS
+.Nm
+.Fl f Ar fd
+.Ar command
+.Op Ar argument ...
+.Nm
+.Fl k Ar key
+.Op Fl k Ar key ...
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+The
+.Nm
+utility makes itself a member of a resource domain, as
+.Xr jexec 8
+makes itself a member of a jail, and then executes
+.Ar command .
+A process that is a member of a domain stays in it for the rest of its life, as
+do its children and the programs it executes (see
+.Xr rdom 4 ) .
+This is the way a program that is not jailed, for example a container
+runtime's helper, is placed in a domain.
+.Pp
+The domain is named in one of two ways:
+.Bl -tag -width ".Fl f Ar fd"
+.It Fl f Ar fd
+use the domain descriptor
+.Ar fd ,
+which the caller holds and which carries
+.Dv CAP_RDOM_ATTACH .
+This works for any caller that was given such a descriptor, including a jailed
+one.
+.It Fl k Ar key
+open the domain by name: the first
+.Fl k
+names a child of the root domain, each following one a child of the one before,
+outermost first.
+Each key is 1 to 64 bytes and may contain any character, including
+.Ql / ,
+so it is given once per level.
+Opening by name needs the authority to open the root domain
+.Pq Xr rdom 4 ,
+which only a process of the host with the superuser's privilege has: the
+request is refused for a process in a jail.
+.El
+.Pp
+Exactly one of
+.Fl f
+and
+.Fl k
+is required.
+The descriptor
+.Nm
+opened or was given is closed before
+.Ar command
+is executed, so the command does not hold a handle that can delete or
+reconfigure the domain it is in.
+.Pp
+A process in capability mode cannot run
+.Nm ;
+it joins with
+.Xr rdom_join 2
+and executes the command with
+.Xr fexecve 2 .
+.Sh EXIT STATUS
+The exit status is that of
+.Ar command .
+.Nm
+exits 126 if the command was found but could not be executed, 127 if it was not
+found, and 1 for a usage error or if the process could not join.
+The message names the error:
+.Er EPERM
+if the domain is not below the process's own,
+.Er ENOTCAPABLE
+if the descriptor lacks the right, and
+.Er ESTALE
+if the domain has been retired.
+.Sh EXAMPLES
+Run a shell that is a member of the domain
+.Ql pod-a/ctr-1 :
+.Pp
+.Dl rdomexec -k pod-a -k ctr-1 /bin/sh
+.Pp
+Consequence of stickiness: a shell started this way, and every process started
+from it, stays in the domain.
+There is no way out of it, for the superuser either.
+.Sh SEE ALSO
+.Xr fexecve 2 ,
+.Xr rdom_join 2 ,
+.Xr rdom 4 ,
+.Xr jexec 8
+.Sh HISTORY
+The
+.Nm
+utility first appeared in 5BSD.

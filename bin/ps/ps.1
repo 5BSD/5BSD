@@ -577,6 +577,11 @@ core residency time (in seconds; 127 = infinity)
 .It Cm rcoal
 responsible coalition ID: the capability-plane coalition on whose behalf
 the process's coalition exists (0 if not set)
+.It Cm rdom
+resource domain ID of the process: 1 for the root domain, otherwise the
+identifier of the domain the process was placed in (see
+.Xr rdom 4 ) .
+Zero means the identifier is unknown, as when reading a crash dump.
 .It Cm rgid
 real group ID
 .It Cm rgroup

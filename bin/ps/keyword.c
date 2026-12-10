@@ -171,6 +171,8 @@ static VAR keywords[] = {
 	 UINT, "d"},
 	{"rcoal", {NULL}, "RCOAL", "responsible-coalition", 0, kvar,
 	 KOFF(ki_rcoalition), LONG, "lu"},
+	{"rdom", {NULL}, "RDOM", "resource-domain", 0, kvar, KOFF(ki_rdom),
+	 LONG, "lu"},
 	{"rgid", {NULL}, "RGID", "real-gid", 0, kvar, KOFF(ki_rgid),
 	 UINT, UIDFMT},
 	{"rgroup", {NULL}, "RGROUP", "real-group", LJUST, rgroupname, 0,

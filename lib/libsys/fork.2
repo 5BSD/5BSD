@@ -86,6 +86,14 @@ are set to 0; see
 All interval timers are cleared; see
 .Xr setitimer 2 .
 .It
+The child process is a member of the parent's resource domain
+(see
+.Xr rdom 4 ) ,
+which it cannot leave.
+This is not a difference: a process never changes domain except by
+.Xr rdom_join 2
+or by attaching to a jail that is bound to one.
+.It
 The robust mutexes list (see
 .Xr pthread_mutexattr_setrobust 3 )
 is cleared for the child.
@@ -255,6 +263,7 @@ There is insufficient swap space for the new process.
 .El
 .Sh SEE ALSO
 .Xr execve 2 ,
+.Xr rdom_join 2 ,
 .Xr rfork 2 ,
 .Xr setitimer 2 ,
 .Xr setrlimit 2 ,

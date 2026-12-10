@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 5, 2026
+.Dd December 10, 2026
 .Dt RDOM 4
 .Os
 .Sh NAME
@@ -14,8 +14,10 @@
 .Sh DESCRIPTION
 A resource domain is a named, kernel-held identity that jails can be bound to.
 Domains form a tree below the root domain.
-This version only tracks identity and lifetime: no process is a member of a
-domain, nothing is accounted and nothing is enforced.
+Processes are members of a domain, for life, and a domain is freed only when
+nothing refers to it.
+This version tracks identity, lifetime and membership: nothing is accounted
+and nothing is enforced.
 Every policy request is refused with
 .Er EOPNOTSUPP
 and the feature bits stay zero.
@@ -29,7 +31,8 @@ open, create and configure children (a policy request).
 .It Dv CAP_RDOM_OBSERVE
 read the state of the domain and list its children.
 .It Dv CAP_RDOM_ATTACH
-bind the domain to a jail.
+bind the domain to a jail, or join it with
+.Xr rdom_join 2 .
 .It Dv CAP_RDOM_DELETE
 retire the domain.
 .El
@@ -109,8 +112,8 @@ an identity that was never issued
 is
 .Er EINVAL .
 .It Dv RDOM_INFO
-Return the identity, parent, state, number of bound jails, open descriptors and
-child entries, depth and key
+Return the identity, parent, state, number of bound jails, open descriptors,
+child entries and member processes, depth and key
 .Pq Dv CAP_RDOM_OBSERVE .
 The output
 .Va state
@@ -150,8 +153,85 @@ an unknown knob with
 .Er EINVAL .
 .El
 .Pp
-A domain that is ALIVE stays registered, even with no descriptor and no jail,
-until it is retired.
+A domain that is ALIVE stays registered, even with no descriptor, jail or
+member, until it is retired.
+.Ss Membership
+Every process is in one domain, the root domain unless it was placed
+elsewhere.
+A process is placed in a domain in three ways:
+it inherits its parent's domain when it is created
+.Po
+.Xr fork 2 ,
+.Xr vfork 2 ,
+.Xr rfork 2 ,
+.Xr pdfork 2 ,
+.Xr posix_spawn 3 ,
+and the Linux process-creating calls
+.Pc ;
+it joins a domain by calling
+.Xr rdom_join 2 ;
+and it enters a jail that is bound to a domain with
+.Xr jail_attach 2 ,
+.Xr jail_set 2
+.Pq Dv JAIL_ATTACH
+or
+.Xr jexec 8 .
+Executing a program does not change the domain, set-user-ID programs
+included.
+Threads share their process's domain.
+.Pp
+A process can only go deeper: from the root domain into any domain, or from a
+domain into one of its descendants.
+It never moves to an ancestor, to a sibling, or into another tree, and it
+cannot leave, which also holds for a process of the superuser.
+Joining a domain a process is already in, an ancestor of it, or the root domain
+changes nothing and succeeds.
+A process that is not in the domain's subtree gets
+.Er EPERM .
+A process that would become a member of a retired domain gets
+.Er ESTALE ;
+a retired domain accepts no new member by
+.Xr rdom_join 2
+or by attaching to a jail bound to it.
+A process that is already in a retired domain, and its children, stay in it:
+retiring fences joining, it does not bound the growth of the members, so a
+domain with a process that keeps creating children is not freed until they are
+gone.
+To tear a domain down, remove its jails, end or wait for its processes, retire
+it, and the last process to be reaped frees it.
+.Pp
+A process is counted in its domain until it has been waited for, so a zombie
+holds the domain, and so does a child whose process descriptor is still open.
+The count is
+.Va members
+in the
+.Dv RDOM_INFO
+state.
+The root domain keeps no count and reports 0.
+After the domain was bound to a jail, every process in the jail is in the
+domain or below it.
+.Pp
+Observation: the
+.Va ki_rdom
+field of
+.Vt "struct kinfo_proc"
+(and
+.Ql ps -o rdom )
+is the identifier of the process's domain, 1 for the root, and 0 where it is
+not known
+.Pq as in a crash dump read with Xr kvm 3 ) .
+Domain identifiers are global: anyone who can see a process can read the
+domain identifier, as they can read its coalition identifier.
+The domain of the jail attach is not recorded as a separate audit event; the
+attach is audited as the jail attach.
+.Pp
+A security policy can refuse a join with the
+.Va rdom_check_join
+hook of the MAC framework.
+It is called only for a join that deepens, not for a join that changes nothing,
+and not for the change a jail attach makes, which is governed by the jail
+attach hooks.
+Its default is to allow.
 .Ss Jails
 .Xr jail_set 2
 takes the parameter
@@ -195,6 +275,17 @@ in
 .Xr jail_get 2
 is the identifier of the bound domain
 .Pq 1 for the root .
+.Pp
+Attaching to a jail bound to a domain puts the process in that domain, by the
+rules of
+.Sx Membership .
+It fails with
+.Er EPERM
+if the process is in a domain that is not above the jail's, and with
+.Er ESTALE
+if it would have to deepen into a retired domain, before anything about the
+process has changed; a call that creates the jail and attaches checks this
+before the jail exists.
 .Ss Limits
 Creating a domain fails with
 .Er EPERM
@@ -226,8 +317,10 @@ the enforcement features, always 0.
 .Xr cap_rights_limit 2 ,
 .Xr ioctl 2 ,
 .Xr jail_set 2 ,
+.Xr rdom_join 2 ,
 .Xr rights 4 ,
-.Xr jail 8
+.Xr jail 8 ,
+.Xr rdomexec 8
 .Sh HISTORY
 Resource domains first appeared in 5BSD.
 .Sh BUGS
