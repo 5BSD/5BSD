@@ -30,6 +30,20 @@ complete kernel linking, runtime, mandatory-option verification, signing or
 publication. No ARM64 execution was performed. The existing frontend and backend
 need no new input or policy interface for this object batch.
 
+### ARM64 GENERIC VirtIO GPU built-in and module objects
+
+The framebuffer header dependency now selects ARM64 configuration headers on
+ARM64 rather than invoking the AMD64 configuration. The initial ARM64 attempt
+failed when that host config action loaded target runtime libraries. Corrected
+normal build-bsd bazel-test builds the ARM64 VirtIO GPU built-in and module
+objects (bazel-revival-arm64-virtiogpu-20261210-r2), and the existing AMD64
+module object still builds (bazel-revival-amd64-virtiogpu-20261210-r1). The
+retained virtiogpu-filename-comparison.json matches the ARM64 built-in manifest
+row. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
 ### ARM64 GENERIC selected virtual-terminal objects
 
 Normal build-bsd bazel-test builds ten selected ARM64 virtual-terminal objects

@@ -27,3 +27,9 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
         "//sys/vm:kernel_headers",
     ],
 ) for arch in ["arm64", "riscv"]]
+
+# ARM64 GENERIC VirtIO GPU built-in.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin", srcs = ["virtio_gpu.c"],
+    deps = [":kernel_headers", "//sys/dev/virtio:driver_headers", "//sys/dev/vt:framebuffer_headers",
+        "//sys/dev/fb:fb_if_headers", "//sys/vm:kernel_headers"])
