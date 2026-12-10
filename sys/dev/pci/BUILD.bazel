@@ -56,7 +56,7 @@ bsd_source_headers(name = "x86_core_kernel_msi_headers", hdrs = ["pcivar.h"],
 # Native x86 core consumer of the existing PCI bridge interface producer.
 filegroup(name = "pcib_if_header_file", srcs = [":pcib_if"], output_group = "header")
 cc_library(name = "pcib_if_headers", hdrs = [":pcib_if_header_file"],
-    strip_include_prefix = "pcib_if.generated", visibility = ["//sys/dev/acpica:__pkg__", "//sys/x86/x86:__pkg__", "//sys/dev/hyperv/vmbus:__pkg__", "//sys/dev/vmd:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/amd64/vmm/amd:__pkg__"])
+    strip_include_prefix = "pcib_if.generated", visibility = ["//sys/arm64/arm64:__pkg__", "//sys/dev/acpica:__pkg__", "//sys/x86/x86:__pkg__", "//sys/dev/hyperv/vmbus:__pkg__", "//sys/dev/vmd:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/amd64/vmm/amd:__pkg__"])
 
 # ACPI core built-in prerequisites.
 bsd_source_headers(name = "acpica_core_kernel_acpi_headers", hdrs = ["pcivar.h"],

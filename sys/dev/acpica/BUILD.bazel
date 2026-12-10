@@ -322,3 +322,7 @@ bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibil
 
 cc_library(name = "arm64_machine_if_headers", hdrs = [":acpi_if_header_file"],
     strip_include_prefix = "acpi_if.generated", visibility = ["//sys/arm64/arm64:__pkg__"])
+
+filegroup(name = "acpi_bus_if_header_file", srcs = [":acpi_bus_if"], output_group = "header")
+cc_library(name = "arm64_machine_bus_if_headers", hdrs = [":acpi_bus_if_header_file"],
+    strip_include_prefix = "acpi_bus_if.generated", visibility = ["//sys/arm64/arm64:__pkg__"])

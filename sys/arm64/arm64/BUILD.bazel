@@ -7,6 +7,17 @@ exports_files(["genassym.c"], visibility = ["//sys/cddl/dev/dtrace:__pkg__"])
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
 cc_library(name = "local_headers", hdrs = glob(["*.h"]))
+_MACHINE_DEPS = [":local_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/vm:kernel_headers",
+        "//sys/security/mac:framework_headers", "//sys/security/audit:kernel_headers",
+        "//sys/kern:linker_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/ddb:arm64_machine_headers", "//sys/gdb:arm64_machine_headers", "//sys/dev/psci:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_headers", "//sys/net:ethernet_headers",
+        "//sys/dev/smbios:lowlevel_kernel_machdep_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:busdma_bounce_implementation", "//sys/kern:lowlevel_kernel_trap_headers"]
+
 cross_generic_kernel_objects(arch = "arm64", name = "generic_machine",
     srcs = [
         "autoconf.c", "bus_machdep.c", "busdma_bounce.c", "busdma_machdep.c", "clock.c",
@@ -18,13 +29,14 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_machine",
         "spec_workaround.c", "stack_machdep.c", "support_ifunc.c", "sys_machdep.c", "trap.c",
         "uio_machdep.c", "undefined.c", "vfp.c", "vm_machdep.c",
     ],
-    deps = [":local_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/vm:kernel_headers",
-        "//sys/security/mac:framework_headers", "//sys/security/audit:kernel_headers",
-        "//sys/kern:linker_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
-        "//sys/ddb:arm64_machine_headers", "//sys/gdb:arm64_machine_headers", "//sys/dev/psci:arm64_machine_headers",
-        "//sys/dev/ofw:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
-        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/contrib/ck:kernel_headers",
-        "//sys/dev/fdt:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_headers", "//sys/net:ethernet_headers",
-        "//sys/dev/smbios:lowlevel_kernel_machdep_headers",
-        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/dev/ofw:arm64_machine_if_headers",
-        "//sys/kern:busdma_bounce_implementation", "//sys/kern:lowlevel_kernel_trap_headers"])
+    deps = _MACHINE_DEPS)
+
+# The selected GIC, nexus and RTC drivers use generated kernel interfaces.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_interrupt",
+    srcs = ["gicv3_its.c", "gic_v3.c", "gic_v3_acpi.c", "gic_v3_fdt.c",
+        "gicv5.c", "gicv5_acpi.c", "gicv5_fdt.c", "gicv5_its.c", "gicv5_iwb.c",
+        "nexus.c", "pl031_rtc.c"],
+    deps = _MACHINE_DEPS + ["//sys/arm/arm:arm64_machine_headers", "//sys/arm/arm:arm64_gic_if_headers",
+        "//sys/dev/acpica:arm64_machine_bus_if_headers", "//sys/dev/pci:kernel_headers",
+        "//sys/dev/pci:pcib_if_headers", "//sys/dev/iommu:arm64_machine_headers",
+        "//sys/kern:clock_if_headers", "//sys/kern:pic_if_headers", "//sys/kern:msi_if_headers"])

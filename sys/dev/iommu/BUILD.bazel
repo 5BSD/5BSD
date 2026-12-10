@@ -45,3 +45,5 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
         "iommu_types.h",
     ],
     includes = [], visibility = ["//sys/kern:__pkg__"])
+
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/arm64:__pkg__"])

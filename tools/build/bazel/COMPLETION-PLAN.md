@@ -19,6 +19,19 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC interrupt, nexus and RTC objects
+
+A second ARM64 machine producer builds the 11 selected GIC, nexus and RTC C
+objects with source-owned dependencies and generated GIC, PCI, ACPI, OFW,
+clock and interrupt interfaces. Normal build-bsd bazel-test passes it with
+the preceding 40-object machine group and the config manifest
+(bazel-revival-arm64-machine-interrupt-20261210-r1). All 51 object names occur
+in the 67 arm64/arm64 object rows for the current GENERIC config; 16 other
+names, no-object startup source and option variants remain outside these two
+groups. No complete source/flag parity, kernel link, boot, runtime or
+publication qualification is implied. Existing frontend and publication
+checks remain unchanged.
+
 ### ARM64 GENERIC machine-dependent C objects
 
 The ARM64 machine-dependent producer builds 40 selected ordinary C inputs
