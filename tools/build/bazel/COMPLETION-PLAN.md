@@ -35,8 +35,9 @@ against a fresh explicit SDK, which overlays the two updated source headers on
 the Make-built object-tree seed and binds a refreshed native execution SDK.
 The r3 aggregate was interrupted for low space; r4 completed after cleanup.
 Existing frontend inputs and publication policy require no change for these
-source and architecture selections. AMD64 regression qualification remains
-separate.
+source and architecture selections. The corresponding AMD64 production target
+also passes build-bsd bazel-test with 52 captured files and no tests
+(bazel-revival-amd64-krb5-20261210-r1).
 
 ### ATF production aggregate on ARM64
 
