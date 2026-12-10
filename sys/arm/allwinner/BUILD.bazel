@@ -128,3 +128,23 @@ cross_generic_kernel_objects(
         "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# ARM64 GENERIC Allwinner audio codecs and I2S controller.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_audio",
+    srcs = ["a10_codec.c", "a33_codec.c", "a64/sun50i_a64_acodec.c", "aw_i2s.c"],
+    deps = [
+        ":arm64_platform_headers", ":arm64_dma_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header",
+        "//sys/dev/sound/fdt:rockchip_headers", "//sys/dev/sound/fdt:rockchip_audio_dai_if_headers",
+        "//sys/dev/sound/pcm:rockchip_headers", "//sys/dev/sound/pcm:rockchip_mixer_if_headers",
+        "//sys/dev/sound/pcm:rockchip_channel_if_headers", "//sys/dev/gpio:rockchip_headers",
+        "//sys/dev/gpio:rockchip_gpio_if_headers", "//sys/dev/clk:rockchip_headers",
+        "//sys/dev/clk:rockchip_clkdev_if_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/syscon:rockchip_headers",
+        "//sys/dev/syscon:rockchip_syscon_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
