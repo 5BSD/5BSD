@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 cc_library(name = "headers", hdrs = ["libveriexec.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
 cc_library(name = "veriexec", srcs = ["exec_script.c", "gbl_check.c", "veriexec_check.c", "veriexec_get.c"], deps = [":headers"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":veriexec"], visibility = ["//visibility:public"])
 cc_shared_library(name = "veriexec_shared", deps = [":veriexec"], shared_lib_name = "libveriexec.so.5", user_link_flags = ["-Wl,-soname,libveriexec.so.5", "-Wl,-z,defs"], visibility = ["//visibility:public"])
 load(":installation.bzl", "library_installation")
@@ -30,4 +35,5 @@ bsd_install_archive(
     python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
     runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"],
+    target_compatible_with = _PLATFORM,
 )
