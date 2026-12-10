@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### GENERIC kernel audit built-ins
+
+The audit producer now includes audit_ret.c, already named in the AMD64 input
+catalog, and shares its source list with a new ARM64 built-in producer. Normal
+build-bsd bazel-test passes both architectures' 15-object groups
+(bazel-revival-{arm64,amd64}-audit-builtins-20261210-r1). The ARM64 output
+names match the 15 security/audit rows in the current GENERIC manifest. The
+conditional DTAUDIT/DTRACEALL producer, complete kernel input/link validation,
+boot, runtime and publication remain unqualified. Existing frontend and
+publication policy need no change for this source correction.
+
 ### ARM64 GENERIC capability-plane built-ins
 
 The mandatory capability plane now has ARM64 built-in producers sharing the
