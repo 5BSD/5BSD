@@ -80,3 +80,17 @@ amd64_generic_module_objects(name = "sound_midi_module", srcs = ["midi.c"],
 amd64_generic_module_objects(name = "sound_mpu401_module", srcs = ["mpu401.c"],
     deps = ["//sys/dev/sound/midi:device_io_kernel_mpu401_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/midi:mpu_if_headers", "//sys/dev/sound/midi:mpufoi_if_headers", "//sys/amd64/conf:device_io_kernel_opt_snd_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [])
+
+# ARM64 GENERIC MIDI objects and generated interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_midi", srcs = ["midi.c"],
+    deps = ["//sys/dev/sound/midi:device_io_kernel_midi_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/dev/sound/midi:device_io_mpu_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_mpu401", srcs = ["mpu401.c"],
+    deps = ["//sys/dev/sound/midi:device_io_kernel_mpu401_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/dev/sound/midi:device_io_mpu_if_headers", "//sys/dev/sound/midi:device_io_mpufoi_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_mpu_if", srcs = [":builtin_mpu_if_source"],
+    deps = ["//sys/dev/sound/midi:kobj_builtins_physical_mpu_if_headers", "//sys/dev/sound/midi:kobj_builtins_kernel_mpu_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_mpufoi_if", srcs = [":builtin_mpufoi_if_source"],
+    deps = ["//sys/dev/sound/midi:kobj_builtins_physical_mpufoi_if_headers", "//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/dev/sound/midi:kobj_builtins_kernel_mpufoi_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+filegroup(name = "arm64_generic_midi_object_files", srcs = [":arm64_generic_device_io_midi_object_files", ":arm64_generic_device_io_mpu401_object_files", ":arm64_generic_kobj_builtins_mpu_if_object_files", ":arm64_generic_kobj_builtins_mpufoi_if_object_files"], visibility = ["//visibility:public"])

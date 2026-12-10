@@ -434,6 +434,15 @@ source/flag/order parity, kernel linking, hardware runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC MIDI framework objects
+
+Normal build-bsd bazel-test builds the MIDI framework and generated interfaces
+selected by GENERIC (bazel-revival-arm64-soundmidi-20261210-r1). The retained
+filename comparison matches all four manifest rows. This does not establish
+full source/flag/order parity, kernel linking, audio runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
 ### ARM64 GENERIC FDT audio framework objects
 
 Normal build-bsd bazel-test builds the FDT audio framework and generated DAI
