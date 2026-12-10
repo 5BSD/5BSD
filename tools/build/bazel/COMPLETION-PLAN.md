@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC platform USB host core objects
+
+Normal build-bsd bazel-test builds the generic EHCI/XHCI wrappers and generated
+USB interface selected by GENERIC (bazel-revival-arm64-platformusb-20261210-r1).
+The retained filename comparison matches all three manifest rows; ACPI, FDT and
+other controllers remain separate. This does not establish full source/flag/order
+parity, kernel linking, device runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
 ### ARM64 GENERIC remaining USB Ethernet drivers
 
 Normal build-bsd bazel-test builds the SMSC and Microchip USB Ethernet drivers
