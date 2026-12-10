@@ -16,3 +16,5 @@ bsd_source_headers(name = "arm64_allwinner_clock_headers", hdrs = ["dt-bindings/
 bsd_source_headers(name = "arm64_tegra_thermal_headers", hdrs = ["dt-bindings/thermal/tegra124-soctherm.h"], includes = ["."], visibility = ["//sys/arm/nvidia:__pkg__"])
 
 bsd_source_headers(name = "arm64_qcom_gcc_headers", hdrs = ["dt-bindings/clock/qcom,gcc-ipq4019.h"], includes = ["."], visibility = ["//sys/dev/qcom_gcc:__pkg__"])
+
+exports_files(["dt-bindings/input/linux-event-codes.h"], visibility = ["//:__pkg__"])

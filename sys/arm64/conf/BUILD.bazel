@@ -525,3 +525,14 @@ bsd_tree_file(name = "opt_mvneta", tree = ":generic_config", member = "opt_mvnet
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
 cc_library(name = "generic_opt_mvneta_header", hdrs = [":opt_mvneta"],
     strip_include_prefix = "generic_options", visibility = ["//sys/dev/neta:__pkg__"])
+
+# Declared generated sources for the ARM64 GENERIC link.
+[bsd_tree_file(name = "generic_" + name + "_source", tree = ":generic_config", member = name + ".c",
+    output = "generic_sources/" + name + ".c", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"],
+    visibility = ["//sys/kern:__pkg__"]) for name in ["config", "env", "hints"]]
+bsd_tree_file(name = "generic_link_opt_config", tree = ":generic_config", member = "opt_config.h",
+    output = "generic_link_options/opt_config.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "generic_link_config_header", hdrs = [":generic_link_opt_config"],
+    strip_include_prefix = "generic_link_options", visibility = ["//sys/kern:__pkg__"])
