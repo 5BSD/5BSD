@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC DesignWare USB OTG attachments
+
+Normal build-bsd bazel-test builds the ACPI, FDT and HiSilicon DesignWare USB
+OTG attachments selected by GENERIC (bazel-revival-arm64-dwcotg-20261210-r1).
+The retained filename comparison matches all three manifest rows. This does not
+establish full source/flag/order parity, kernel linking, device runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC USB OTG controller cores
 
 Normal build-bsd bazel-test builds the DesignWare and Mentor USB OTG controller

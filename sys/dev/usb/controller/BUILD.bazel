@@ -246,3 +246,17 @@ cross_generic_kernel_objects(
         "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
     ],
 )
+
+# ARM64 GENERIC DesignWare USB OTG ACPI, FDT and HiSilicon attachments.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_dwc_otg_attachments",
+    srcs = ["dwc_otg_acpi.c", "dwc_otg_fdt.c", "dwc_otg_hisi.c"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", "//sys/dev/usb:device_io_kernel_ehci_headers",
+        "//sys/dev/usb:device_io_usb_if_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
