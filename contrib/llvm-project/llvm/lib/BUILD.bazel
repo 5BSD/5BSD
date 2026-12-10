@@ -90,7 +90,7 @@ cc_library(
     cxxopts = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fvisibility-inlines-hidden"],
     local_defines = ["__STDC_CONSTANT_MACROS", "__STDC_FORMAT_MACROS", "__STDC_LIMIT_MACROS", "HAVE_VCS_VERSION_INC"] + select({"//tools/build/bazel/config:llvm_assertions_enabled": [], "//conditions:default": ["NDEBUG"]}),
     linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"],
     visibility = ["//visibility:public"],
 )
 bsd_component_archive(name = "minimal_archive", groups = [":llvmminimal"], visibility = ["//visibility:public"])
@@ -254,7 +254,7 @@ cc_library(name = "support", srcs = [
     copts = ["-nostdinc++", "-ffunction-sections", "-fdata-sections", "-UPIC"] + select({"//tools/build/bazel/config:llvm_full_debuginfo_enabled": ["-g"], "//conditions:default": ["-gline-tables-only"]}),
     cxxopts = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-fvisibility-inlines-hidden"],
     local_defines = ["BLAKE3_USE_NEON=0", "__STDC_CONSTANT_MACROS", "__STDC_FORMAT_MACROS", "__STDC_LIMIT_MACROS", "HAVE_VCS_VERSION_INC", "LLVM_BUILD_LLVM_DYLIB"] + select({"//tools/build/bazel/config:llvm_assertions_enabled": [], "//conditions:default": ["NDEBUG"]}),
-    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"], visibility = ["//visibility:public"])
 bsd_component_archive(name = "support_pic_archive", groups = [":support"], pic = True, visibility = ["//visibility:public"])
 
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_objects")
