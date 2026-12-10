@@ -258,6 +258,17 @@ source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
 or publication. The maintained frontend and backend need no new input or policy
 interface for these objects.
 
+### Combined ARM64 GENERIC object checkpoint, revision 6
+
+Normal build-bsd bazel-test builds 159 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r6). The retained filename
+comparison matches 1,729 of 2,050 current GENERIC manifest object names;
+321 are outside this selection. All 25 arm/mv manifest filenames are
+represented. Two outputs, locore.o and firmw.o, are outside the manifest list,
+and no output names repeat. Filename coverage cannot prove producer, source,
+flags, ordering, kernel link, execution, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
 ### Combined ARM64 GENERIC object checkpoint, revision 5
 
 Normal build-bsd bazel-test builds 154 selected target groups together
