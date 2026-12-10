@@ -277,9 +277,9 @@ control_refuse_fires_body()
 	require_dtrace
 	fire dqres:::control-refuse "refuse %d %d" "arg0, arg1" \
 	    dq_control_test d1_unattached_target_refused
-	# The nine native routes and at least six Linux ones.
+	# The ten native routes and at least six Linux ones.
 	n=$(grep -Ec '^refuse [0-9]+ [0-9]+$' fired)
-	[ "${n}" -ge 15 ] ||
+	[ "${n}" -ge 16 ] ||
 	    atf_fail "control-refuse fired ${n} times: $(cat fired)"
 }
 

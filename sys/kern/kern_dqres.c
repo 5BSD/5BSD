@@ -5868,12 +5868,23 @@ static COUNTER_U64_DEFINE_EARLY(dqres_control_refused);
  * and set the flag only around that call), and the skip keeps any control
  * route reached inside them on that rule.
  *
- * PROC_LOCK(p) held, as for p_candebug().  The caller's record is its own
- * process's: installed before this thread could run with it, and kept for
- * the pwddesc's life, so one load.  The target's p_pd is replaced and its
- * record installed under PROC_LOCK(p) (pd_replace, ATTACH, jail entry), and
- * p_dqfollow is written under it; the record is read under the pwddesc
- * mutex, PROC_LOCK -> PWDDESC_XLOCK being the order ATTACH uses.
+ * PROC_LOCK(p) held, as for p_candebug().  The target's p_pd is replaced
+ * and its record installed under PROC_LOCK(p) (pd_replace, ATTACH, jail
+ * entry), and p_dqfollow is written under it; the record is read under the
+ * pwddesc mutex, PROC_LOCK -> PWDDESC_XLOCK being the order ATTACH uses.
+ *
+ * The caller's own record is read without a lock (FK3 review 1 L-3).  A
+ * record is never removed from a pwddesc; it goes with the pwddesc.  The
+ * caller's p_pd is replaced only by a thread of the caller: exec, rfork
+ * (RFCFDG, or RFFDG of a shared pwddesc) and the exec's attach do it
+ * single-threaded (no other thread is here), which leaves pdunshare() of
+ * a pwddesc shared with another process (Linux unshare(CLONE_FS)).  The
+ * old pwddesc then stays held by that other process, so it could be freed
+ * under this read only if that process also exited inside the window (a
+ * load and one pointer read; the binding is then only compared, never
+ * dereferenced).  Taking the caller's pwddesc lock would not close that
+ * window (the lock lives in the pwddesc), and a reference needs
+ * PROC_LOCK(caller), which would nest under the target's.
  */
 int
 dqres_control_check(struct thread *td, struct proc *p)
@@ -5884,7 +5895,7 @@ dqres_control_check(struct thread *td, struct proc *p)
 	bool same;
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
-	if (__predict_true(dqres_ops == NULL) || td->td_proc == p ||
+	if (dqres_ops == NULL || td->td_proc == p ||
 	    (td->td_pflags2 & TDP2_DQ_ATTACH) != 0)
 		return (0);
 	dr = atomic_load_ptr(&td->td_proc->p_pd->pd_dqres);

@@ -1251,7 +1251,8 @@ struct procctl_cmd_info {
 	bool copyout_on_error : 1;
 	bool no_nonnull_data : 1;
 	bool need_candebug : 1;
-	bool need_cancontrol : 1;	/* *_CTL: p_cancontrol() (FK3) */
+	bool need_cancontrol : 1;	/* *_CTL: p_cancontrol() (FK3); set
+					   only with need_candebug */
 	bool role_sees : 1;	/* responsibility role holders: p_cansee() */
 	int copyin_sz;
 	int copyout_sz;
@@ -1537,6 +1538,9 @@ kern_procctl(struct thread *td, idtype_t idtype, id_t id, int com, void *data)
 	 * p_candebug() or p_cansee().
 	 */
 	need_cancontrol = cmd_info->need_cancontrol;
+	KASSERT(!need_cancontrol || cmd_info->need_candebug,
+	    ("procctl: command %d needs p_cancontrol() without p_candebug()",
+	    com));
 	need_candebug = cmd_info->need_candebug &&
 	    !(cmd_info->role_sees && responsibility_role(td));
 

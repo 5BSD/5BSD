@@ -122,18 +122,20 @@ ct_target_end(int pd, int gate, const char *what)
  * The native control routes against pid (process descriptor pd), errnos.
  * D-1's EPERM rows, in order.
  */
-#define	CT_NATIVE	9
+#define	CT_NATIVE	10
 static const char *const ct_native_name[CT_NATIVE] = {
 	"PT_ATTACH", "PT_IO write", "pddupfd", "PROC_TRACE_CTL",
 	"PROC_TRAPCAP_CTL", "PROC_GRANTCORE_CTL", "kern.proc.rlimit write",
 	"kern.proc.osrel write", "fasttrap MAKEPROBE",
+	"PROC_ASLR_CTL",
 };
 
 struct ct_res {
 	int		native[CT_NATIVE];
 	int		detach;		/* after a PT_ATTACH that worked */
 	uint64_t	refused0, refused1, refused2;
-	long		lr[10];		/* the Linux program's answers */
+	long		lr[11];		/* the Linux program's answers */
+	long		robust;		/* get_robust_list of the Linux target */
 	int		linux_status;
 	int		set;		/* D-3 */
 };
@@ -224,6 +226,10 @@ ct_native(pid_t pid, int pd, struct ct_res *r)
 	mib[2] = KERN_PROC_OSREL;
 	r->native[7] = ct_sysctl_rewrite(mib, 4, &osrel, sizeof(osrel));
 	r->native[8] = ct_fasttrap(pid);
+	/* FK3 review 1 L-1: one more *_CTL verb of the shared flag. */
+	v = PROC_ASLR_NOFORCE;
+	r->native[9] = procctl(P_PID, pid, PROC_ASLR_CTL, &v) == 0 ? 0 :
+	    errno;
 }
 
 /* The Linux program against pid, from a child of this process. */
@@ -314,10 +320,63 @@ ct_check_native(const struct ct_res *r, int want, const char *who)
  * D-1
  */
 
+/*
+ * A Linux target (FK3 review 1 L-1: get_robust_list asks for one): the
+ * Linux program in its mode 1, an unattached child of the case, until its
+ * standard input (*inp, the write end) closes.  Its pid.
+ */
+static pid_t
+ct_linux_target(int *inp, pid_t *childp)
+{
+	char *const argv[] = { __DECONST(char *, LINUX_HELPER), NULL };
+	char *const envp[] = { NULL };
+	long words[3], lpid;
+	int in[2], out[2];
+	pid_t l;
+
+	ATF_REQUIRE_EQ(0, pipe(in));
+	ATF_REQUIRE_EQ(0, pipe(out));
+	l = fork();
+	ATF_REQUIRE(l != -1);
+	if (l == 0) {
+		if (dup2(in[0], STDIN_FILENO) != STDIN_FILENO ||
+		    dup2(out[1], STDOUT_FILENO) != STDOUT_FILENO)
+			_exit(126);
+		closefrom(3);
+		execve("./" LINUX_HELPER, argv, envp);
+		_exit(127);
+	}
+	(void)close(in[0]);
+	(void)close(out[1]);
+	words[0] = 1;
+	words[1] = words[2] = 0;
+	ATF_REQUIRE_EQ((ssize_t)sizeof(words), write(in[1], words,
+	    sizeof(words)));
+	ATF_REQUIRE_EQ_MSG(sizeof(lpid), dqt_read_full(out[0], &lpid,
+	    sizeof(lpid)), "the Linux target did not start");
+	(void)close(out[0]);
+	ATF_REQUIRE_EQ_MSG((long)l, lpid, "the Linux target's pid");
+	*inp = in[1];
+	*childp = l;
+	return (l);
+}
+
+static void
+ct_linux_target_end(int in, pid_t l)
+{
+	int status;
+
+	(void)close(in);
+	ATF_REQUIRE_EQ(l, waitpid(l, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "the Linux target exited %#x", status);
+}
+
 struct ct_arg {
 	pid_t	t;
 	int	tpd;
 	int	jid;	/* D-6: P enters it before the attach */
+	pid_t	l;	/* D-1: the Linux target */
 };
 
 static void
@@ -332,6 +391,13 @@ d1_body(void *arg, void *result)
 	r->refused1 = ct_refused();
 	ct_linux(a->t, r);
 	r->refused2 = ct_refused();
+	{
+		struct ct_res lt;
+
+		/* The Linux target: get_robust_list (and the rest). */
+		ct_linux(a->l, &lt);
+		r->robust = lt.lr[10];
+	}
 }
 
 ATF_TC_WITH_CLEANUP(d1_unattached_target_refused);
@@ -339,14 +405,17 @@ ATF_TC_HEAD(d1_unattached_target_refused, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "D-1 (FK3, R-D14): an attached P "
 	    "against an unattached process T of the same uid: PT_ATTACH, PT_IO "
-	    "write, pddupfd, procctl PROC_TRACE_CTL, PROC_TRAPCAP_CTL and "
-	    "PROC_GRANTCORE_CTL, kern.proc.rlimit and kern.proc.osrel writes "
-	    "and a fasttrap pid probe are EPERM, and kern.dq.control.refused "
-	    "grows by exactly 9; Linux ptrace(PTRACE_ATTACH), "
+	    "write, pddupfd, procctl PROC_TRACE_CTL, PROC_TRAPCAP_CTL, "
+	    "PROC_GRANTCORE_CTL and PROC_ASLR_CTL, kern.proc.rlimit and "
+	    "kern.proc.osrel writes and a fasttrap pid probe are EPERM, and "
+	    "kern.dq.control.refused grows by exactly 10; Linux "
+	    "ptrace(PTRACE_ATTACH), "
 	    "process_vm_readv/writev, pidfd_getfd, prlimit64 with new limits "
 	    "and an open of linprocfs fd/0 are EPERM, the mem node is hidden "
 	    "(ENOENT); pidfd_open and a prlimit64 read pass; (m) the "
-	    "unattached test process then controls T");
+	    "unattached test process then controls T; Linux get_robust_list "
+	    "of an unattached Linux target L is EPERM for P and 0 for the "
+	    "unattached test process");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.arch", "amd64");
 }
@@ -356,12 +425,14 @@ ATF_TC_BODY(d1_unattached_target_refused, tc)
 	struct dqt_ctl c;
 	struct ct_arg a;
 	struct ct_res r, m;
-	int gate;
+	int gate, lin;
+	pid_t lchild;
 
 	ct_setup(tc);
 	dqt_init(&c);
 	a.t = ct_target(&a.tpd, &gate);
 	a.jid = 0;
+	a.l = ct_linux_target(&lin, &lchild);
 	dqt_attach_spawn(&c, &ch, d1_body, &a);
 	dqt_attach_collect(&ch, &r, sizeof(r));
 	ct_check_native(&r, EPERM, "attached P against T");
@@ -388,11 +459,18 @@ ATF_TC_BODY(d1_unattached_target_refused, tc)
 	ATF_CHECK_MSG(r.refused2 >= r.refused1 + 6,
 	    "kern.dq.control.refused %ju -> %ju over the Linux rows, want "
 	    "+6 at least", (uintmax_t)r.refused1, (uintmax_t)r.refused2);
+	/* FK3 review 1 L-1. */
+	ATF_CHECK_EQ_MSG(-LINUX_EPERM, r.robust, "get_robust_list of L: %ld",
+	    r.robust);
 	/* (m) D-4: the unattached test process controls T. */
 	memset(&m, 0, sizeof(m));
 	ct_native(a.t, a.tpd, &m);
 	ct_check_native(&m, 0, "unattached test process against T");
 	ATF_CHECK_EQ_MSG(0, m.detach, "PT_DETACH: %s", strerror(m.detach));
+	ct_linux(a.l, &m);
+	ATF_CHECK_EQ_MSG(0, m.lr[10], "(m) get_robust_list of L: %ld",
+	    m.lr[10]);
+	ct_linux_target_end(lin, lchild);
 	ct_target_end(a.tpd, gate, "T");
 	dqt_fini(&c);
 }
