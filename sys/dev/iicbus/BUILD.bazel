@@ -437,3 +437,8 @@ amd64_generic_module_objects(name = 'w83793g_w83793g_module', srcs = ['sensor/w8
 
 # FDT-dependent source alternatives from the original module recipes.
 amd64_generic_module_objects(name = 'iicbus_ofw_iicbus_module', srcs = ['ofw_iicbus.c'], deps = ['//sys/dev/iicbus:iicbus_if_headers', '//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/dev/iicbus:ofw_iicbus_if_cross_io_bus_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/vm:core_kernel_tty_headers'])
+
+filegroup(name = "tegra_ofw_iicbus_if_file", srcs = [":ofw_iicbus_if"], output_group = "header")
+cc_library(name = "tegra_ofw_iicbus_if_headers", hdrs = [":tegra_ofw_iicbus_if_file"], strip_include_prefix = "ofw_iicbus_if.generated", visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])
+
+bsd_source_headers(name = "tegra_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])

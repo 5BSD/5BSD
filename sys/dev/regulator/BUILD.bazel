@@ -6,9 +6,12 @@ kernel_interfaces(srcs = glob(["*_if.m"]))
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
 # Source headers for ARM64 GENERIC Rockchip built-ins.
-bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/rockchip:__pkg__"])
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 filegroup(name = "rockchip_regnode_if_file", srcs = [":regnode_if"], output_group = "header")
-cc_library(name = "rockchip_regnode_if_headers", hdrs = [":rockchip_regnode_if_file"], strip_include_prefix = "regnode_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__"])
+cc_library(name = "rockchip_regnode_if_headers", hdrs = [":rockchip_regnode_if_file"], strip_include_prefix = "regnode_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+
+filegroup(name = "tegra_regdev_if_file", srcs = [":regdev_if"], output_group = "header")
+cc_library(name = "tegra_regdev_if_headers", hdrs = [":tegra_regdev_if_file"], strip_include_prefix = "regdev_if.generated", visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])

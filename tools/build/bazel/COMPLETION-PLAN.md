@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Tegra210 objects
+
+The selected Tegra210 platform sources now have an ARM64 built-in producer
+with declared device-tree, clock, regulator, GPIO, I2C, reset and thermal
+interfaces. Normal build-bsd bazel-test passes the group and config manifest
+(bazel-revival-arm64-tegra-20261210-r3); its 13 output names match the 13
+arm64/nvidia/tegra210 config rows. Earlier runs retain setup and missing-header
+diagnostics. Other option variants, source/flag parity, hardware operation,
+kernel link, boot and publication remain unqualified. Existing frontend and
+publication checks need no change for these declared inputs.
+
 ### ARM64 GENERIC i.MX objects
 
 The selected i.MX clock and power sources now have an ARM64 built-in producer
