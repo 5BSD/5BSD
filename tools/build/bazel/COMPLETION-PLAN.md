@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Expanded combined ARM64 GENERIC object checkpoint
+
+Normal build-bsd bazel-test builds 132 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r2). The retained
+current-filename-comparison.json matches 1,637 of 2,050 unique current GENERIC
+manifest object names, with 413 not represented and no duplicate output names.
+Two outputs, locore.o and firmw.o, are outside the manifest filename list.
+This is filename coverage only: it does not establish producer, source, flags,
+order, linking, ARM64 execution, mandatory-option validation or publication.
+The maintained frontend and backend need no new input or policy interface for
+this checkpoint. All completion gates remain open.
+
 ### ARM64 GENERIC simple framebuffer console object
 
 Normal build-bsd bazel-test builds the ARM64 simple framebuffer object selected
