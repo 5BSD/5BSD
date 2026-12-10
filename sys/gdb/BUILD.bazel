@@ -34,3 +34,18 @@ amd64_generic_kernel_objects(name = "generic_platform_support_netgdb", srcs = ["
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
 bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/arm64:__pkg__"])
+
+# ARM64 GENERIC remote debugger built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_platform_support_gdb_cons', srcs = ['gdb_cons.c'],
+    deps = ['//sys/ddb:platform_support_kernel_gdb_cons_headers', '//sys/gdb:platform_support_kernel_gdb_cons_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_platform_support_gdb_main', srcs = ['gdb_main.c'],
+    deps = ['//sys/ddb:platform_support_kernel_gdb_cons_headers', '//sys/gdb:platform_support_kernel_gdb_cons_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_platform_support_gdb_packet', srcs = ['gdb_packet.c'],
+    deps = ['//sys/ddb:platform_support_kernel_gdb_cons_headers', '//sys/gdb:platform_support_kernel_gdb_cons_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_gdb_object_files", srcs = [
+    ":arm64_generic_platform_support_gdb_cons_object_files",
+    ":arm64_generic_platform_support_gdb_main_object_files",
+    ":arm64_generic_platform_support_gdb_packet_object_files",
+], visibility = ["//visibility:public"])

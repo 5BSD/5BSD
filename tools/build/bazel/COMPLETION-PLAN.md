@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC remote-debugger built-in objects
+
+Normal build-bsd bazel-test builds the three ARM64 remote-debugger built-in
+producers with the current GENERIC configuration
+(bazel-revival-arm64-gdb-20261210-r1). The retained gdb-filename-comparison.json
+matches all three output names to the three gdb manifest object rows; netgdb is
+not selected by this config. This is filename coverage only; source/flag/order
+parity, complete linking, runtime, mandatory-option verification, signing and
+publication remain open. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC NLM built-in objects
 
 Normal build-bsd bazel-test builds all seven ARM64 NLM built-in producers
