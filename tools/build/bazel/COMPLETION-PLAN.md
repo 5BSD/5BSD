@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC MAC framework built-ins
+
+The MAC framework has ARM64 built-in control, network and VFS object groups,
+sharing their source lists with AMD64 and using actual config-generated MAC and
+POSIX headers. Normal build-bsd bazel-test builds the ARM64 group and config
+manifest (bazel-revival-arm64-mac-builtins-20261210-r3); its 22 output names
+match the 22 security/mac config objects. The AMD64 counterpart also builds
+22 objects (bazel-revival-amd64-mac-builtins-20261210-r1). No complete kernel
+link, boot, runtime, test-option binary or publication validation is implied.
+The existing frontend and publication checks need no change for these source
+and header selections.
+
 ### ARM64 GENERIC OES and MAC ABAC built-ins
 
 OES and MAC ABAC now have ARM64 built-in producers using config-derived

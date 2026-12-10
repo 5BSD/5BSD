@@ -132,7 +132,7 @@ cc_library(name = "generic_opt_bpf_header", hdrs = [":opt_bpf"],
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for option in ["posix", "sysvipc", "capsicum"]]
 [cc_library(name = "generic_opt_" + option + "_header", hdrs = [":opt_" + option],
-    strip_include_prefix = "generic_options", visibility = (["//sys/kern:__pkg__"]) + {'capsicum': ['//sys/netinet:__pkg__']}.get(option, []))
+    strip_include_prefix = "generic_options", visibility = (["//sys/kern:__pkg__"]) + {'capsicum': ['//sys/netinet:__pkg__'], 'posix': ['//sys/security/mac:__pkg__']}.get(option, []))
  for option in ["posix", "sysvipc", "capsicum"]]
 
 # Filesystem module options come from the actual target configuration.
