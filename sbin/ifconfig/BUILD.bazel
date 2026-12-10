@@ -34,7 +34,7 @@ cc_binary(
         select({"//tools/build/bazel/config:netlink_support_enabled": [], "//conditions:default": ["WITHOUT_NETLINK"]}),
     copts = ["-fPIE"],
     linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"],
 )
 
@@ -79,7 +79,7 @@ _RESCUE_DEFINES = select({"//tools/build/bazel/config:inet_support_enabled": ["I
 cc_library(name = "rescue_ifpf_objects", srcs = _PF_SOURCES + ["ifconfig.h", "ifconfig_netlink.h"],
     deps = _RESCUE_DEPS, local_defines = ["RESCUE"] + _RESCUE_DEFINES,
     copts = _RESCUE_COPTS + ['-Wno-unused-parameter', '-Wno-cast-align', '-Wno-sign-compare', '-Wno-shadow'],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}))
 rescue_application(srcs = _SOURCES_BEFORE_PF + _SOURCES_AFTER_PF, ordered_sources = _SOURCES,
     deps = _RESCUE_DEPS, defines = _RESCUE_DEFINES, compiler_options = _RESCUE_COPTS,
     components = select({"//tools/build/bazel/config:pf_enabled": [":rescue_ifpf_objects"], "//conditions:default": []}),
