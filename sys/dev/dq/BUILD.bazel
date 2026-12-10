@@ -20,6 +20,21 @@ _MODULE_DEPS = [dep for dep in _KERNEL_DEPS if dep != "//sys/amd64/conf:generic_
 amd64_generic_module_objects(srcs = _KERNEL_SOURCES, deps = _MODULE_DEPS)
 amd64_generic_kernel_objects(name = "generic_builtin", srcs = _KERNEL_SOURCES, deps = _KERNEL_DEPS)
 
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(
+    arch = "arm64",
+    name = "generic_builtin",
+    srcs = _KERNEL_SOURCES,
+    deps = [
+        ":kernel_headers",
+        "//sys/arm64/conf:generic_opt_dq_header",
+        "//sys/arm64/conf:generic_opt_mac_header",
+        "//sys/security/mac:framework_headers", "//sys/security/mac:policy_headers",
+        "//sys/crypto/siphash:kernel_headers", "//sys/dev/mac_capability:label_headers",
+        "//sys/dev/mac_capability:kernel_headers",
+    ],
+)
+
 load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 
 [cross_generic_module_objects(

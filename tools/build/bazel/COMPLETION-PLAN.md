@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC DQ built-ins
+
+The ARM64 GENERIC graph now declares built-in DQ object production separately
+from its loadable module, using the actual GENERIC DQ and MAC option headers.
+Normal build-bsd bazel-test builds the object group and config manifest
+(bazel-revival-arm64-dq-builtin-20261210-r1); its 11 output basenames exactly
+match the 11 dev/dq object rows in that manifest. The inspected dq_exec.o is
+AArch64 with CTF. No complete kernel input catalog or link, ledger-gate
+integration, boot, runtime, module-package or publication qualification is
+implied. The existing frontend accepts the target; kernel identity and
+publication checks are unchanged.
+
 ### ARM64 GENERIC selected built-in inventory
 
 Normal build-bsd bazel-test builds all ten currently declared ARM64
