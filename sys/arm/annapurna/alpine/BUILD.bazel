@@ -19,4 +19,4 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_serdes", srcs = ["a
     convert_ctf = False)
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
-bsd_source_headers(name = "arm64_headers", hdrs = glob(["*.h"]))
+bsd_source_headers(name = "arm64_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/al_eth:__pkg__"])

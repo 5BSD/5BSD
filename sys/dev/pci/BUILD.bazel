@@ -13,7 +13,7 @@ cc_library(name = "acpi_register_headers", hdrs = ["pcireg.h"], strip_include_pr
 
 filegroup(name = "pci_if_header_file", srcs = [":pci_if"], output_group = "header")
 cc_library(name = "pci_if_headers", hdrs = [":pci_if_header_file"],
-    strip_include_prefix = "pci_if.generated", visibility = ["//sys/arm/annapurna/alpine:__pkg__", "//sys/dev/fdt:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/dev/alc:__pkg__", "//sys/dev/ale:__pkg__", "//sys/dev/aq:__pkg__", "//sys/dev/bce:__pkg__", "//sys/dev/bge:__pkg__", "//sys/dev/et:__pkg__", "//sys/dev/jme:__pkg__", "//sys/dev/msk:__pkg__", "//sys/dev/nfe:__pkg__", "//sys/dev/re:__pkg__", "//sys/dev/rge:__pkg__", "//sys/dev/sge:__pkg__", "//sys/dev/vte:__pkg__", "//visibility:public"])
+    strip_include_prefix = "pci_if.generated", visibility = ["//sys/dev/al_eth:__pkg__", "//sys/arm/annapurna/alpine:__pkg__", "//sys/dev/fdt:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/dev/alc:__pkg__", "//sys/dev/ale:__pkg__", "//sys/dev/aq:__pkg__", "//sys/dev/bce:__pkg__", "//sys/dev/bge:__pkg__", "//sys/dev/et:__pkg__", "//sys/dev/jme:__pkg__", "//sys/dev/msk:__pkg__", "//sys/dev/nfe:__pkg__", "//sys/dev/re:__pkg__", "//sys/dev/rge:__pkg__", "//sys/dev/sge:__pkg__", "//sys/dev/vte:__pkg__", "//visibility:public"])
 cc_library(name = "kernel_headers", hdrs = ["pcireg.h", "pcivar.h"],
     strip_include_prefix = "/sys", deps = [":pci_if_headers"],
     visibility = ["//visibility:public"])
@@ -348,7 +348,7 @@ public_header_installation(name = "public_group_pci_install", directory = "dev/p
     files = {"pcireg.h": "pcireg.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
 
 # Source headers for ARM64 GENERIC Rockchip built-ins.
-bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/annapurna/alpine:__pkg__", "//sys/dev/vnic:__pkg__", "//sys/dev/dpaa2:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__"])
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/al_eth:__pkg__", "//sys/arm/annapurna/alpine:__pkg__", "//sys/dev/vnic:__pkg__", "//sys/dev/dpaa2:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__"])
 
 filegroup(name = "rockchip_pci_dw_if_file", srcs = [":pci_dw_if"], output_group = "header")
 cc_library(name = "rockchip_pci_dw_if_headers", hdrs = [":rockchip_pci_dw_if_file"], strip_include_prefix = "pci_dw_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/qoriq:__pkg__"])
