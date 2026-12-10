@@ -131,3 +131,14 @@ filegroup(name = "arm64_generic_contrib_object_files", srcs = [
     ":arm64_generic_codecs_crypto_xz_dec_lzma2_object_files",
     ":arm64_generic_codecs_crypto_xz_dec_stream_object_files",
 ], visibility = ["//visibility:public"])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 module objects use the target architecture module ABI.
+cross_generic_module_objects(arch='arm64', name='xz_xz_crc32_module', srcs=['linux/lib/xz/xz_crc32.c', 'linux/lib/xz/xz_crc64.c', 'linux/lib/xz/xz_dec_bcj.c'], deps=[], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['XZ_USE_CRC64'], header_overrides=['//sys/contrib/xz-embedded:system_io_module_context_0'], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='xz_xz_dec_lzma2_module', srcs=['linux/lib/xz/xz_dec_lzma2.c'], deps=[], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['XZ_USE_CRC64'], header_overrides=['//sys/contrib/xz-embedded:system_io_module_context_1'], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='xz_xz_dec_stream_module', srcs=['linux/lib/xz/xz_dec_stream.c'], deps=[], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['XZ_USE_CRC64'], header_overrides=['//sys/contrib/xz-embedded:system_io_module_context_2'], preinclude_headers=[], textual_hdrs=[])

@@ -141,3 +141,18 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
 cross_generic_module_objects(arch = "arm64", name = "armv8_rng_module", srcs = ["armv8rng.c"],
     deps = [":provider_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
         "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 module objects use the target architecture module ABI.
+cross_generic_module_objects(arch='arm64', name='random_fortuna_randomdev_module', srcs=['randomdev.c'], deps=['//sys/crypto/rijndael:core_kernel_kern_shutdown_headers', '//sys/crypto/sha2:core_kernel_kern_shutdown_headers', '//sys/dev/random:codecs_crypto_kernel_randomdev_headers', '//sys/crypto/chacha20:codecs_crypto_kernel_random_harvestq_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['RANDOM_LOADABLE'], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='random_fortuna_hash_module', srcs=['hash.c'], deps=['//sys/crypto/chacha20:codecs_crypto_kernel_hash_headers', '//sys/crypto/rijndael:core_kernel_kern_shutdown_headers', '//sys/crypto/sha2:core_kernel_kern_shutdown_headers', '//sys/dev/random:codecs_crypto_kernel_hash_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['RANDOM_LOADABLE'], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='random_fortuna_fortuna_module', srcs=['fortuna.c'], deps=['//sys/crypto/chacha20:core_kernel_kern_shutdown_headers', '//sys/crypto/rijndael:core_kernel_kern_shutdown_headers', '//sys/crypto/sha2:core_kernel_kern_shutdown_headers', '//sys/dev/random:codecs_crypto_kernel_random_harvestq_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['RANDOM_LOADABLE'], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='random_OTHER_randomdev_module', srcs=['randomdev.c'], deps=['//sys/crypto/rijndael:core_kernel_kern_shutdown_headers', '//sys/crypto/sha2:core_kernel_kern_shutdown_headers', '//sys/dev/random:codecs_crypto_kernel_randomdev_headers', '//sys/crypto/chacha20:codecs_crypto_kernel_random_harvestq_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['RANDOM_LOADABLE'], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='random_OTHER_hash_module', srcs=['hash.c'], deps=['//sys/crypto/chacha20:codecs_crypto_kernel_hash_headers', '//sys/crypto/rijndael:core_kernel_kern_shutdown_headers', '//sys/crypto/sha2:core_kernel_kern_shutdown_headers', '//sys/dev/random:codecs_crypto_kernel_hash_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['RANDOM_LOADABLE'], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='random_OTHER_other_algorithm_module', srcs=['other_algorithm.c'], deps=['//sys/crypto/rijndael:core_kernel_kern_shutdown_headers', '//sys/crypto/sha2:core_kernel_kern_shutdown_headers', '//sys/dev/random:network_services_module_context_3', '//sys/crypto/chacha20:codecs_crypto_kernel_random_harvestq_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=['RANDOM_LOADABLE'], header_overrides=[], preinclude_headers=[], textual_hdrs=[])

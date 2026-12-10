@@ -218,3 +218,24 @@ filegroup(name = "arm64_generic_contrib_object_files", srcs = [
     ":arm64_generic_codecs_crypto_uncompr_object_files",
     ":arm64_generic_codecs_crypto_zutil_object_files",
 ], visibility = ["//visibility:public"])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 module objects use the target architecture module ABI.
+cross_generic_module_objects(arch='arm64', name='zlib_adler32_module', srcs=['adler32.c'], deps=['//sys/contrib/zlib:core_kernel_subr_compressor_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='zlib_compress_module', srcs=['compress.c', 'uncompr.c'], deps=['//sys/contrib/zlib:opencrypto_kernel_cryptodeflate_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype', '-Wno-cast-qual'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='zlib_crc32_module', srcs=['crc32.c'], deps=['//sys/contrib/zlib:codecs_crypto_kernel_crc32_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='zlib_deflate_module', srcs=['deflate.c'], deps=['//sys/contrib/zlib:codecs_crypto_kernel_deflate_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype', '-Wno-cast-qual'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='zlib_inffast_module', srcs=['inffast.c', 'inflate.c'], deps=['//sys/contrib/zlib:codecs_crypto_kernel_inffast_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='zlib_inftrees_module', srcs=['inftrees.c'], deps=['//sys/contrib/zlib:codecs_crypto_kernel_inftrees_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='zlib_trees_module', srcs=['trees.c'], deps=['//sys/contrib/zlib:codecs_crypto_kernel_trees_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='zlib_zutil_module', srcs=['zutil.c'], deps=['//sys/contrib/zlib:core_kernel_subr_compressor_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])

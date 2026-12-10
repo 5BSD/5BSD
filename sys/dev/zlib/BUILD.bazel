@@ -40,3 +40,12 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_zlib_
 cross_generic_kernel_objects(arch = "arm64", name = "generic_codecs_crypto_zcalloc", srcs = ["zcalloc.c"],
     deps = ["//sys/contrib/zlib:codecs_crypto_kernel_adler32_headers", "//sys/dev/zlib:codecs_crypto_kernel_zcalloc_headers"], early_deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+# ARM64 module objects use the target architecture module ABI.
+cross_generic_module_objects(arch='arm64', name='zlib_zcalloc_module', srcs=['zcalloc.c'], deps=['//sys/dev/zlib:codecs_crypto_kernel_zcalloc_headers', '//sys/contrib/zlib:core_kernel_subr_compressor_headers'], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='zlib_zlib_mod_module', srcs=['zlib_mod.c'], deps=[], warning_flags=KERNEL_WARNING_FLAGS + ['-Wno-deprecated-non-prototype'], copts=[], local_defines=[], header_overrides=[], preinclude_headers=[], textual_hdrs=[])
