@@ -19,6 +19,22 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Current combined ARM64 kernel built-in object build
+
+Normal build-bsd bazel-test passes 115 selected targets spanning ARM64 platform,
+core, contributed libraries, networking, storage, filesystems, clock, FDT,
+LinuxKPI, peripheral, firmware, debugging, virtualization, ACPI and security
+producers with the current GENERIC manifest
+(bazel-revival-arm64-current-kernel-20261210-r1). The retained
+current-filename-comparison.json records 1,542 unique output names, 1,540
+matching the 2,050 unique manifest names; firmw.o and locore.o are extra to
+manifest object rows, and 510 manifest names are not produced by this selection.
+No selected output names are duplicated. Filename matches do not prove the correct
+producer, source, flags or order; remaining kernel producers, layout parity,
+complete link, ARM64 boot/runtime, modules, mandatory-option verification and
+publication remain open. The normal frontend needs no new input or policy
+interface for this qualification run.
+
 ### ARM64 GENERIC SCMI mailbox and shared-memory providers
 
 Normal build-bsd bazel-test builds three ARM64 mailbox and shared-memory
