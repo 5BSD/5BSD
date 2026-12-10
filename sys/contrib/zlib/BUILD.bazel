@@ -172,3 +172,49 @@ bsd_source_headers(name = "bios_simp_headers", hdrs = ['zconf.h', 'zlib.h'], vis
 bsd_source_headers(name = 'kboot_loader_headers', hdrs = ['zconf.h', 'zlib.h'], visibility = ["//stand/kboot/kboot:__pkg__"])
 
 bsd_source_headers(name = 'userboot_entry_headers', hdrs = ['zconf.h', 'zlib.h'], visibility = ['//stand/userboot/userboot:__pkg__'])
+
+# ARM64 GENERIC contributed kernel built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_adler32', srcs = ['adler32.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_adler32_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_compress', srcs = ['compress.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_compress_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_crc32', srcs = ['crc32.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_crc32_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_deflate', srcs = ['deflate.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_deflate_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_inffast', srcs = ['inffast.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_inffast_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_inflate', srcs = ['inflate.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_inffast_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_inftrees', srcs = ['inftrees.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_inftrees_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_trees', srcs = ['trees.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_trees_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_uncompr', srcs = ['uncompr.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_compress_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zutil', srcs = ['zutil.c'],
+    deps = ['//sys/contrib/zlib:codecs_crypto_kernel_adler32_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-Wno-cast-qual', '-Wno-deprecated-non-prototype', '-Wno-strict-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_contrib_object_files", srcs = [
+    ":arm64_generic_codecs_crypto_adler32_object_files",
+    ":arm64_generic_codecs_crypto_compress_object_files",
+    ":arm64_generic_codecs_crypto_crc32_object_files",
+    ":arm64_generic_codecs_crypto_deflate_object_files",
+    ":arm64_generic_codecs_crypto_inffast_object_files",
+    ":arm64_generic_codecs_crypto_inflate_object_files",
+    ":arm64_generic_codecs_crypto_inftrees_object_files",
+    ":arm64_generic_codecs_crypto_trees_object_files",
+    ":arm64_generic_codecs_crypto_uncompr_object_files",
+    ":arm64_generic_codecs_crypto_zutil_object_files",
+], visibility = ["//visibility:public"])

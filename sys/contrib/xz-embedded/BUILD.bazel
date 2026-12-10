@@ -105,3 +105,29 @@ bsd_source_headers(name = 'efi_loader_4th_aarch64_headers', hdrs = ['linux/inclu
 bsd_source_headers(name = 'efi_loader_simp_riscv64_headers', hdrs = ['linux/include/linux/xz.h'], visibility = ["//stand/efi/loader_simp:__pkg__"])
 
 bsd_source_headers(name = 'efi_loader_4th_riscv64_headers', hdrs = ['linux/include/linux/xz.h'], visibility = ["//stand/efi/loader_4th:__pkg__"])
+
+# ARM64 GENERIC contributed kernel built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_xz_crc32', srcs = ['linux/lib/xz/xz_crc32.c'],
+    deps = ['//sys/contrib/xz-embedded:codecs_crypto_kernel_xz_crc32_headers', '//sys/contrib/xz-embedded:codecs_crypto_kernel_port_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-DXZ_USE_CRC64'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_xz_crc64', srcs = ['linux/lib/xz/xz_crc64.c'],
+    deps = ['//sys/contrib/xz-embedded:codecs_crypto_kernel_xz_crc32_headers', '//sys/contrib/xz-embedded:codecs_crypto_kernel_port_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-DXZ_USE_CRC64'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_xz_dec_bcj', srcs = ['linux/lib/xz/xz_dec_bcj.c'],
+    deps = ['//sys/contrib/xz-embedded:codecs_crypto_kernel_xz_crc32_headers', '//sys/contrib/xz-embedded:codecs_crypto_kernel_port_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-DXZ_USE_CRC64'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_xz_dec_lzma2', srcs = ['linux/lib/xz/xz_dec_lzma2.c'],
+    deps = ['//sys/contrib/xz-embedded:codecs_crypto_kernel_xz_dec_lzma2_headers', '//sys/contrib/xz-embedded:codecs_crypto_kernel_port_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-DXZ_USE_CRC64'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_xz_dec_stream', srcs = ['linux/lib/xz/xz_dec_stream.c'],
+    deps = ['//sys/contrib/xz-embedded:codecs_crypto_kernel_xz_dec_stream_headers', '//sys/contrib/xz-embedded:codecs_crypto_kernel_port_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = ['-DXZ_USE_CRC64'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_contrib_object_files", srcs = [
+    ":arm64_generic_codecs_crypto_xz_crc32_object_files",
+    ":arm64_generic_codecs_crypto_xz_crc64_object_files",
+    ":arm64_generic_codecs_crypto_xz_dec_bcj_object_files",
+    ":arm64_generic_codecs_crypto_xz_dec_lzma2_object_files",
+    ":arm64_generic_codecs_crypto_xz_dec_stream_object_files",
+], visibility = ["//visibility:public"])

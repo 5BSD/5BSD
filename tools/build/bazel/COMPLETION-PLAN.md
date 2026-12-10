@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC contributed compression, crypto and concurrency objects
+
+Normal build-bsd bazel-test builds 58 ARM64 objects from zstd, zlib, libsodium,
+Concurrency Kit and xz-embedded selected by current GENERIC
+(bazel-revival-arm64-contrib-20261210-r1). The retained
+contrib-filename-comparison.json matches every output name to its corresponding
+manifest row within each group. The existing per-source options are retained.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
 ### Expanded combined ARM64 kernel built-in object build
 
 Normal build-bsd bazel-test passes 81 selected targets spanning ARM64 platform,
