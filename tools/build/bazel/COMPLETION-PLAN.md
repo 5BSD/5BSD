@@ -77,8 +77,8 @@ frontend and backend require no new input or policy interface for these objects.
 
 Normal build-bsd bazel-test builds 139 selected target groups together
 (bazel-revival-arm64-current-kernel-20261210-r3). The retained filename
-comparison matches 1,650 of 2,050 current GENERIC manifest object names;
-400 are outside this selection. The two extra outputs are locore.o and firmw.o;
+comparison matches 1,654 of 2,050 current GENERIC manifest object names;
+396 are outside this selection. The two extra outputs are locore.o and firmw.o;
 no output names repeat. Filename coverage cannot prove producer, source, flags,
 ordering, kernel link, execution, mandatory-option checks or publication.
 The frontend and backend need no new input or policy interface for this check.
