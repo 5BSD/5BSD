@@ -59,7 +59,13 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_assembly",
     srcs = ["bus_space_asm.S", "copyinout.S", "cpufunc_asm.S", "efirt_support.S", "exception.S",
         "hyp_stub.S", "memcmp.S", "memcpy.S", "memset.S", "sigtramp.S", "strcmp.S", "strncmp.S",
         "support.S", "swtch.S"],
-    deps = _MACHINE_DEPS + [":generic_assym_headers"], pre_copts = ["-x", "assembler-with-cpp", "-DLOCORE"])
+    deps = _MACHINE_DEPS + [":generic_assym_headers"], pre_copts = ["-x", "assembler-with-cpp", "-DLOCORE"],
+    convert_ctf = False)
+
+# config marks locore.S no-obj because the backend adds locore.o first.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_locore", srcs = ["locore.S"],
+    deps = _MACHINE_DEPS + [":generic_assym_headers"], pre_copts = ["-x", "assembler-with-cpp", "-DLOCORE"],
+    convert_ctf = False)
 
 # files.arm64 uses BTI-only for ptrauth and NOSAN_C for unwind. The current
 # GENERIC producer has no sanitizer flags; sanitized configurations remain open.

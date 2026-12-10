@@ -19,6 +19,19 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC startup object
+
+ARM64 locore.S now has a distinct built-in assembly producer for the backend's
+first locore.o input. Ordinary machine assembly and startup objects skip CTF
+conversion, matching their Make recipes. Normal build-bsd bazel-test builds
+all five machine groups, the startup object and config manifest
+(bazel-revival-arm64-machine-locore-20261210-r1): 68 output names equal the
+67 manifest object names plus locore.o. The inspected locore and exception
+objects are AArch64 without a CTF section, and locore defines _start. This
+does not establish generated-layout, source or flag parity, link ordering,
+a linked kernel, boot or publication. Existing frontend and publication
+checks are unchanged.
+
 ### ARM64 GENERIC machine assembly and layout
 
 ARM64 GENERIC now has built-in producers for its 14 ordinary assembly objects,
@@ -28,11 +41,11 @@ genoffset check. Normal build-bsd bazel-test builds these with the prior C and
 interrupt groups and the config manifest
 (bazel-revival-arm64-machine-assembly-20261210-r1). Their 67 unique output
 names exactly match the 67 arm64/arm64 object rows in the current GENERIC
-manifest. The manifest also contains the separate no-object locore.S, which
-remains for kernel startup/link integration. Name matching is not source/flag
-or generated-layout parity; sanitized and arbitrary option configurations,
-complete kernel link, boot and publication are not qualified. The existing
-frontend and publication policy need no change for these producers.
+manifest. The separate no-object locore.S is handled in the later startup
+checkpoint above. Name matching is not source/flag or generated-layout parity;
+sanitized and arbitrary option configurations, complete kernel link, boot and
+publication are not qualified. The existing frontend and publication policy
+need no change for these producers.
 
 ### ARM64 GENERIC interrupt, nexus and RTC objects
 
