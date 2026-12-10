@@ -19,6 +19,14 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC I2C multiplexer objects
+
+Normal build-bsd bazel-test builds the two GENERIC I2C multiplexer drivers
+(bazel-revival-arm64-i2cmux-20261210-r2), and the retained filename comparison
+matches both manifest rows. This does not establish full kernel source/flag/order
+parity, linking, runtime, mandatory-option checks or publication. The maintained
+frontend and backend require no new input or policy interface for these objects.
+
 ### Expanded combined ARM64 GENERIC object checkpoint
 
 Normal build-bsd bazel-test builds 132 selected target groups together

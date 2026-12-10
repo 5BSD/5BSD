@@ -80,3 +80,19 @@ amd64_generic_module_objects(name = 'iic_gpiomux_iic_gpiomux_module', srcs = ['i
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
 cross_generic_kernel_objects(arch = "arm64", name = "generic_iicmux_if", srcs = [":iicmux_if_module_source"],
     deps = [":iicmux_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+
+# ARM64 GENERIC multiplexer drivers (the generated interface is above).
+cross_generic_kernel_objects(
+    arch = "arm64",
+    name = "generic_iicmux_drivers",
+    srcs = ["iicmux.c", "pca954x.c"],
+    deps = [
+        ":i2c_module_context_0", ":iicmux_if_headers",
+        "//sys/dev/iicbus:gpio_module_context_0", "//sys/dev/iicbus:iicbus_if_headers",
+        "//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/vm:core_kernel_tty_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/contrib/ck:kernel_headers",
+    ],
+)
