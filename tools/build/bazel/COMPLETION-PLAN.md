@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Consolidated ARM64 machine and platform object build
+
+Normal build-bsd bazel-test builds the selected ARM64 machine and platform
+object groups together with one current GENERIC manifest
+(bazel-revival-arm64-platform-audit-20261210-r1). The manifest contains 155
+unique arm64/* object rows; the 156 unique captured object names equal those
+155 plus the separately produced locore.o, without duplicate names. The
+retained arm64-platform-filename-comparison.json records the rows and outputs.
+This is filename coverage only: source/flag/order and generated-layout parity,
+other kernel sources and modules, complete link, boot and publication remain
+unqualified. No test execution, frontend change or publication check occurred.
+
 ### ARM64 GENERIC Broadcom platform objects
 
 The selected Broadcom MDIO and GENET sources now have an ARM64 built-in
