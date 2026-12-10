@@ -2,3 +2,7 @@
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 
 amd64_generic_module(module = "safexcel", objects = ["//sys/dev/safexcel:safexcel_safexcel_module_object_files"], object_order = ["safexcel.o"], exports = [], export_all = False, package = "kernel", aliases = [])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "safexcel",
+    objects = ["//sys/dev/safexcel:arm64_safexcel_module_object_files"], object_order = ["safexcel.o"])
