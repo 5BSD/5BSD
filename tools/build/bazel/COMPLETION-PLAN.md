@@ -213,6 +213,15 @@ matches both manifest rows. This does not establish full kernel source/flag/orde
 parity, linking, runtime, mandatory-option checks or publication. The maintained
 frontend and backend require no new input or policy interface for these objects.
 
+### ARM64 GENERIC Marvell Armada GPIO objects
+
+Normal build-bsd bazel-test builds four Armada GPIO and pin-control objects
+selected by GENERIC (bazel-revival-arm64-mvgpio-20261210-r2). The retained
+filename comparison matches all four manifest rows. This does not establish
+full source/flag/order parity, kernel linking, device runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC Marvell Armada interrupt controllers
 
 Normal build-bsd bazel-test builds four Armada interrupt controller objects
