@@ -84,6 +84,7 @@ def world_package_families():
         "//packages/libyaml:family",
         "//packages/locales:family",
         "//packages/mandoc:family",
+        "//packages/mapstate:family",
         "//packages/mtree:family",
         "//packages/ncurses:family",
         "//packages/netmap:family",
