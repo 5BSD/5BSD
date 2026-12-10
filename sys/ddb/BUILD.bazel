@@ -392,7 +392,7 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
     includes = [], visibility = ["//sys/kern:__pkg__"])
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
-bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/arm64:__pkg__"])
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/arm:__pkg__", "//sys/arm64/arm64:__pkg__"])
 
 # ARM64 GENERIC debugger built-ins using target configuration options.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")

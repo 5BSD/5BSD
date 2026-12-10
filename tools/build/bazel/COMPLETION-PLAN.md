@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC shared timer, GIC and PMU objects
+
+Normal build-bsd bazel-test builds the eight ARM timer, GIC and PMU framework
+objects selected by GENERIC, including the generated GIC interface
+(bazel-revival-arm64-armframework-20261210-r5). The retained filename
+comparison matches all eight manifest rows. This does not establish full
+source/flag/order parity, kernel linking, interrupt or PMU runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC Rockchip PWM controller
 
 Normal build-bsd bazel-test builds the Rockchip PWM controller selected by

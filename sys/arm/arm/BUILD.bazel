@@ -10,3 +10,22 @@ bsd_source_headers(name = "arm64_machine_headers", hdrs = ["gic_common.h"],
 filegroup(name = "gic_if_header_file", srcs = [":gic_if"], output_group = "header")
 cc_library(name = "arm64_gic_if_headers", hdrs = [":gic_if_header_file"],
     strip_include_prefix = "gic_if.generated", visibility = ["//sys/arm64/arm64:__pkg__"])
+
+# ARM64 GENERIC shared timer, interrupt controller and PMU framework.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "arm64_builtin_headers", hdrs = glob(["*.h"]))
+filegroup(name = "arm64_gic_if_source", srcs = [":gic_if"], output_group = "source")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_arm_framework",
+    srcs = ["generic_timer.c", "gic.c", "gic_acpi.c", "gic_fdt.c", ":arm64_gic_if_source",
+        "pmu.c", "pmu_acpi.c", "pmu_fdt.c"],
+    deps = [
+        ":arm64_builtin_headers", ":arm64_gic_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/ddb:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_bus_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:pic_if_headers",
+        "//sys/kern:msi_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers",
+        "//sys/dev/iommu:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers", "//sys/dev/acpica:arm64_machine_if_headers", "//sys/dev/hwpmc:arm64_arm_pmu_headers",
+    ],
+)
