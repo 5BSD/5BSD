@@ -414,4 +414,4 @@ bsd_source_headers(name = 'kboot_loader_headers', hdrs = ['acconfig.h', 'actbl.h
 bsd_source_headers(name = 'kboot_loader_headers_platform', hdrs = ['platform/acfreebsd.h'], visibility = ["//stand/kboot/kboot:__pkg__"])
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
-bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h", "platform/*.h"]), visibility = ["//sys/dev/virtio/mmio:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/coresight:__pkg__", "//sys/arm64/acpica:__pkg__"])
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h", "platform/*.h"]), visibility = ["//sys/dev/uart:__pkg__", "//sys/dev/virtio/mmio:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/coresight:__pkg__", "//sys/arm64/acpica:__pkg__"])

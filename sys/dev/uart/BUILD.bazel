@@ -157,3 +157,47 @@ amd64_generic_module_objects(name = "uart_uart_tty_module", srcs = ["uart_tty.c"
 
 bsd_source_headers(name = "apple_arm64_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/apple:__pkg__"])
 cc_library(name = "apple_arm64_uart_if_headers", hdrs = [":uart_if_module_header"], strip_include_prefix = "uart_if.generated", visibility = ["//sys/arm64/apple:__pkg__"])
+
+# ARM64 GENERIC selected UART built-ins and generated interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_uart_bus_acpi', srcs = ['uart_bus_acpi.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_tpm20_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_bus_acpi_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_uart_bus_pci', srcs = ['uart_bus_pci.c'],
+    deps = ['//sys/dev/pci:peripheral_devices_kernel_ichsmb_pci_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_bus_pci_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/pci:peripheral_devices_kernel_pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_uart_core', srcs = ['uart_core.c'],
+    deps = ['//sys/contrib/ck:peripheral_devices_kernel_if_iwn_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_core_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_uart_cpu_acpi', srcs = ['uart_cpu_acpi.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_uart_cpu_acpi_headers', '//sys/dev/pci:peripheral_devices_kernel_uart_cpu_acpi_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_cpu_acpi_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_uart_dbg', srcs = ['uart_dbg.c'],
+    deps = ['//sys/dev/uart:peripheral_devices_kernel_uart_dbg_headers', '//sys/gdb:peripheral_devices_kernel_uart_dbg_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_uart_dev_ns8250', srcs = ['uart_dev_ns8250.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_efirt_headers', '//sys/dev/ic:peripheral_devices_kernel_puc_pci_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_dev_ns8250_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_fdt_headers', '//sys/dev/fdt:mii_family_headers', '//sys/contrib/libfdt:mii_family_headers', '//sys/dev/ofw:arm64_usb_fdt_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/net:usb_net_uether_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers', '//sys/vm:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_uart_subr', srcs = ['uart_subr.c'],
+    deps = ['//sys/dev/uart:peripheral_devices_kernel_uart_dbg_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_uart_tty', srcs = ['uart_tty.c'],
+    deps = ['//sys/contrib/ck:peripheral_devices_kernel_if_iwn_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_bus_pci_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/uart:peripheral_devices_kernel_uart_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_uart_if', srcs = [':builtin_uart_if_source'],
+    deps = ['//sys/dev/uart:kobj_builtins_physical_uart_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/uart:kobj_builtins_kernel_uart_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_uart_object_files", srcs = [
+    ":arm64_generic_peripheral_devices_uart_bus_acpi_object_files",
+    ":arm64_generic_peripheral_devices_uart_bus_pci_object_files",
+    ":arm64_generic_peripheral_devices_uart_core_object_files",
+    ":arm64_generic_peripheral_devices_uart_cpu_acpi_object_files",
+    ":arm64_generic_peripheral_devices_uart_dbg_object_files",
+    ":arm64_generic_peripheral_devices_uart_dev_ns8250_object_files",
+    ":arm64_generic_peripheral_devices_uart_subr_object_files",
+    ":arm64_generic_peripheral_devices_uart_tty_object_files",
+    ":arm64_generic_kobj_builtins_uart_if_object_files",
+], visibility = ["//visibility:public"])
+
+bsd_source_headers(name = "arm64_fdt_headers", hdrs = ["uart_cpu_fdt.h"], visibility = ["//sys/dev/uart:__pkg__"])

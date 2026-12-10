@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC selected UART built-in objects
+
+Normal build-bsd bazel-test builds nine selected ARM64 UART built-in objects,
+including the generated interface, with current GENERIC configuration
+(bazel-revival-arm64-uart-20261210-r3). Earlier attempts exposed FDT and VM
+headers needed under ARM64. The retained uart-filename-comparison.json matches
+all nine output names to the selected manifest rows. ARM64-specific UART sources
+remain outside this batch. Filename coverage does not establish source/flag/order
+parity, complete kernel linking, runtime, mandatory-option verification, signing
+or publication. No ARM64 execution was performed. The existing frontend and
+backend need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC VirtIO MMIO transport objects
 
 Normal build-bsd bazel-test builds four ARM64 VirtIO MMIO transport objects
