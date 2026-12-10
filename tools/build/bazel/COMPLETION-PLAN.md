@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Current AMD64 configured-world diagnostic
+
+Tests-disabled and tests-enabled configured queries of
+//:world_contribution_products on the current checkout and refreshed AMD64 SDK
+completed without build actions (bazel-revival-amd64-world-query-20261210-r1).
+They report 109,702 records / zero incompatible labels and 71,965 records /
+21 incompatible labels respectively. The latter include propagated aggregate
+guards; these are not counts of missing programs. The settings, output and
+stderr are retained. These dirty-checkout, Make-seeded queries do not constitute
+a world build, installation inventory, package parity or test execution.
+
 ### Selected kernel graph and mapstate packages
 
 The current AMD64 GENERIC link-input target passes a configured analysis query
