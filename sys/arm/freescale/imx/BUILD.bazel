@@ -1,3 +1,20 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "uart_headers", hdrs = ["imx_ccmvar.h"], visibility = ["//sys/dev/uart:__pkg__"])
+
+# ARM64 GENERIC shared i.MX GPIO, I2C and machine support.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "arm64_kernel_headers", hdrs = glob(["*.h"]))
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_imx", srcs = ["imx_gpio.c", "imx_i2c.c", "imx_machdep.c"],
+    deps = [
+        ":arm64_kernel_headers", "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers", "//sys/dev/iicbus:arm64_imx_iic_headers",
+        "//sys/dev/iicbus:iicbus_if_headers", "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/dev/fdt:rockchip_fdt_pinctrl_if_headers",
+        "//sys/contrib/libfdt:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:pic_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
