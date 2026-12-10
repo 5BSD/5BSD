@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC opencrypto built-in objects
+
+Normal build-bsd bazel-test builds 25 ARM64 opencrypto sources and the generated
+cryptodev interface object with the current GENERIC configuration
+(bazel-revival-arm64-opencrypto-20261210-r1). The retained
+opencrypto-filename-comparison.json matches all 26 unique output names to the
+26 opencrypto manifest object rows. This is filename coverage only; source/flag/
+order parity, complete linking, runtime, mandatory-option verification, signing
+and publication remain open. No ARM64 execution was performed. The existing
+frontend and backend need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC remote-debugger built-in objects
 
 Normal build-bsd bazel-test builds the three ARM64 remote-debugger built-in

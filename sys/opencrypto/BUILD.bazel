@@ -364,3 +364,87 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_group_opencrypto_install", directory = "crypto",
     files = {"cryptodev.h": "cryptodev.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC opencrypto built-ins and generated device interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_cbc_mac', srcs = ['cbc_mac.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/rijndael:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/sha2:opencrypto_kernel_cbc_mac_headers', '//sys/opencrypto:opencrypto_kernel_cbc_mac_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_criov', srcs = ['criov.c'],
+    deps = ['//sys/opencrypto:opencrypto_kernel_criov_headers', '//sys/vm:opencrypto_kernel_criov_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_crypto', srcs = ['crypto.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_crypto_headers', '//sys/crypto/camellia:opencrypto_kernel_crypto_headers', '//sys/crypto/rijndael:opencrypto_kernel_crypto_headers', '//sys/crypto/sha2:opencrypto_kernel_crypto_headers', '//sys/ddb:opencrypto_kernel_crypto_headers', '//sys/opencrypto:opencrypto_kernel_crypto_headers', '//sys/vm:opencrypto_kernel_crypto_headers', '//sys/kern:bus_if_headers', '//sys/opencrypto:cryptodev_if_headers', '//sys/kern:device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_cryptodev', srcs = ['cryptodev.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_cryptodev_headers', '//sys/crypto/camellia:opencrypto_kernel_cryptodev_headers', '//sys/crypto/rijndael:opencrypto_kernel_cryptodev_headers', '//sys/crypto/sha2:opencrypto_kernel_cryptodev_headers', '//sys/opencrypto:opencrypto_kernel_cryptodev_headers', '//sys/vm:opencrypto_kernel_cryptodev_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_cryptodesc_ed25519', srcs = ['cryptodesc_ed25519.c'],
+    deps = ['//sys/crypto/sha2:opencrypto_kernel_cryptodesc_ed25519_headers', '//sys/opencrypto:opencrypto_kernel_cryptodesc_ed25519_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_cryptodesc_kdf', srcs = ['cryptodesc_kdf.c'],
+    deps = ['//sys/crypto/sha2:opencrypto_kernel_cryptodesc_kdf_headers', '//sys/opencrypto:opencrypto_kernel_cryptodesc_kdf_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_cryptosoft', srcs = ['cryptosoft.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_cryptosoft_headers', '//sys/crypto/camellia:opencrypto_kernel_cryptosoft_headers', '//sys/crypto/rijndael:opencrypto_kernel_cryptosoft_headers', '//sys/crypto/sha2:opencrypto_kernel_cryptosoft_headers', '//sys/opencrypto:opencrypto_kernel_cryptosoft_headers', '//sys/vm:opencrypto_kernel_cryptosoft_headers', '//sys/kern:bus_if_headers', '//sys/opencrypto:cryptodev_if_headers', '//sys/kern:device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_cryptodeflate', srcs = ['cryptodeflate.c'],
+    deps = ['//sys/contrib/zlib:opencrypto_kernel_cryptodeflate_headers', '//sys/opencrypto:opencrypto_kernel_cryptodeflate_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_gmac', srcs = ['gmac.c'],
+    deps = ['//sys/crypto/rijndael:opencrypto_kernel_gmac_headers', '//sys/opencrypto:opencrypto_kernel_gmac_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_gfmult', srcs = ['gfmult.c'],
+    deps = ['//sys/opencrypto:opencrypto_kernel_gfmult_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_ktls_ocf', srcs = ['ktls_ocf.c'],
+    deps = ['//sys/net:opencrypto_kernel_ktls_ocf_headers', '//sys/netinet:opencrypto_kernel_ktls_ocf_headers', '//sys/netinet6:opencrypto_kernel_ktls_ocf_headers', '//sys/opencrypto:opencrypto_kernel_ktls_ocf_headers', '//sys/vm:opencrypto_kernel_ktls_ocf_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_rmd160', srcs = ['rmd160.c'],
+    deps = ['//sys/opencrypto:opencrypto_kernel_rmd160_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_aes_cbc', srcs = ['xform_aes_cbc.c'],
+    deps = ['//sys/crypto/camellia:opencrypto_kernel_xform_aes_cbc_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_aes_cbc_headers', '//sys/opencrypto:opencrypto_kernel_xform_aes_cbc_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_aes_icm', srcs = ['xform_aes_icm.c'],
+    deps = ['//sys/crypto/camellia:opencrypto_kernel_xform_aes_icm_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_aes_icm_headers', '//sys/opencrypto:opencrypto_kernel_xform_aes_icm_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_aes_xts', srcs = ['xform_aes_xts.c'],
+    deps = ['//sys/crypto/camellia:opencrypto_kernel_xform_aes_xts_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_aes_xts_headers', '//sys/opencrypto:opencrypto_kernel_xform_aes_xts_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_cbc_mac', srcs = ['xform_cbc_mac.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_xform_cbc_mac_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_cbc_mac_headers', '//sys/crypto/sha2:opencrypto_kernel_xform_cbc_mac_headers', '//sys/opencrypto:opencrypto_kernel_xform_cbc_mac_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_chacha20_poly1305', srcs = ['xform_chacha20_poly1305.c'],
+    deps = ['//sys/contrib/libsodium:opencrypto_kernel_xform_chacha20_poly1305_headers', '//sys/crypto:opencrypto_kernel_xform_chacha20_poly1305_headers', '//sys/crypto/camellia:opencrypto_kernel_xform_chacha20_poly1305_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_chacha20_poly1305_headers', '//sys/crypto/sha2:opencrypto_kernel_xform_chacha20_poly1305_headers', '//sys/opencrypto:opencrypto_kernel_xform_chacha20_poly1305_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_cml', srcs = ['xform_cml.c'],
+    deps = ['//sys/crypto/camellia:opencrypto_kernel_xform_cml_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_cml_headers', '//sys/opencrypto:opencrypto_kernel_xform_cml_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_deflate', srcs = ['xform_deflate.c'],
+    deps = ['//sys/opencrypto:opencrypto_kernel_xform_deflate_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_gmac', srcs = ['xform_gmac.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_xform_gmac_headers', '//sys/crypto/camellia:opencrypto_kernel_xform_gmac_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_gmac_headers', '//sys/crypto/sha2:opencrypto_kernel_xform_gmac_headers', '//sys/opencrypto:opencrypto_kernel_xform_gmac_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_null', srcs = ['xform_null.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_xform_null_headers', '//sys/crypto/camellia:opencrypto_kernel_xform_null_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_null_headers', '//sys/crypto/sha2:opencrypto_kernel_xform_null_headers', '//sys/opencrypto:opencrypto_kernel_xform_null_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_poly1305', srcs = ['xform_poly1305.c'],
+    deps = ['//sys/contrib/libsodium:opencrypto_kernel_xform_poly1305_headers', '//sys/crypto:opencrypto_kernel_xform_poly1305_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_poly1305_headers', '//sys/crypto/sha2:opencrypto_kernel_xform_poly1305_headers', '//sys/opencrypto:opencrypto_kernel_xform_poly1305_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_rmd160', srcs = ['xform_rmd160.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_xform_rmd160_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_rmd160_headers', '//sys/crypto/sha2:opencrypto_kernel_xform_rmd160_headers', '//sys/opencrypto:opencrypto_kernel_xform_rmd160_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_sha1', srcs = ['xform_sha1.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_xform_sha1_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_sha1_headers', '//sys/crypto/sha2:opencrypto_kernel_xform_sha1_headers', '//sys/opencrypto:opencrypto_kernel_xform_sha1_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_opencrypto_xform_sha2', srcs = ['xform_sha2.c'],
+    deps = ['//sys/crypto:opencrypto_kernel_xform_sha2_headers', '//sys/crypto/rijndael:opencrypto_kernel_xform_sha2_headers', '//sys/crypto/sha2:opencrypto_kernel_xform_sha2_headers', '//sys/opencrypto:opencrypto_kernel_xform_sha2_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_cryptodev_if', srcs = [':builtin_cryptodev_if_source'],
+    deps = ['//sys/opencrypto:kobj_builtins_physical_cryptodev_if_headers', '//sys/opencrypto:kobj_builtins_kernel_cryptodev_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_opencrypto_object_files", srcs = [
+    ":arm64_generic_opencrypto_cbc_mac_object_files",
+    ":arm64_generic_opencrypto_criov_object_files",
+    ":arm64_generic_opencrypto_crypto_object_files",
+    ":arm64_generic_opencrypto_cryptodev_object_files",
+    ":arm64_generic_opencrypto_cryptodesc_ed25519_object_files",
+    ":arm64_generic_opencrypto_cryptodesc_kdf_object_files",
+    ":arm64_generic_opencrypto_cryptosoft_object_files",
+    ":arm64_generic_opencrypto_cryptodeflate_object_files",
+    ":arm64_generic_opencrypto_gmac_object_files",
+    ":arm64_generic_opencrypto_gfmult_object_files",
+    ":arm64_generic_opencrypto_ktls_ocf_object_files",
+    ":arm64_generic_opencrypto_rmd160_object_files",
+    ":arm64_generic_opencrypto_xform_aes_cbc_object_files",
+    ":arm64_generic_opencrypto_xform_aes_icm_object_files",
+    ":arm64_generic_opencrypto_xform_aes_xts_object_files",
+    ":arm64_generic_opencrypto_xform_cbc_mac_object_files",
+    ":arm64_generic_opencrypto_xform_chacha20_poly1305_object_files",
+    ":arm64_generic_opencrypto_xform_cml_object_files",
+    ":arm64_generic_opencrypto_xform_deflate_object_files",
+    ":arm64_generic_opencrypto_xform_gmac_object_files",
+    ":arm64_generic_opencrypto_xform_null_object_files",
+    ":arm64_generic_opencrypto_xform_poly1305_object_files",
+    ":arm64_generic_opencrypto_xform_rmd160_object_files",
+    ":arm64_generic_opencrypto_xform_sha1_object_files",
+    ":arm64_generic_opencrypto_xform_sha2_object_files",
+    ":arm64_generic_kobj_builtins_cryptodev_if_object_files",
+], visibility = ["//visibility:public"])
