@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC PWM framework objects
+
+Normal build-bsd bazel-test builds five PWM framework objects including the
+generated bus interface (bazel-revival-arm64-pwm-20261210-r1). The retained
+filename comparison matches their GENERIC manifest rows; the Rockchip PWM
+controller is separate. This does not establish full source/flag/order parity,
+kernel linking, runtime, mandatory-option checks or publication. The maintained
+frontend and backend need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC Mellanox firmware objects
 
 Normal build-bsd bazel-test builds the three Mellanox firmware objects selected
