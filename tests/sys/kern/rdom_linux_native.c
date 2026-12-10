@@ -119,11 +119,13 @@ main(int argc, char *argv[])
 	CHECK(members(o.fd) == 1);
 	/* the gate is fd 3 for the helper, the ready pipe fd 4 */
 	CHECK(pipe(gate) == 0 && pipe(ready) == 0);
-	CHECK(dup2(gate[0], 3) == 3 && dup2(ready[1], 4) == 4);
 	helper = fork();
 	CHECK(helper >= 0);
 	if (helper == 0) {
 		(void)close(ctl);
+		/* the helper's gate is fd 3, its ready pipe fd 4 */
+		if (dup2(gate[0], 3) != 3 || dup2(ready[1], 4) != 4)
+			_exit(126);
 		(void)close(gate[1]);
 		(void)close(ready[0]);
 		execl(argv[1], argv[1], argv[2], (char *)NULL);

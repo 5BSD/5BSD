@@ -43,6 +43,7 @@
 #include <sys/wait.h>
 
 #include <bsm/audit.h>
+#include <bsm/audit_kevents.h>
 #include <security/audit/audit_ioctl.h>
 
 #include <atf-c.h>
@@ -2303,7 +2304,7 @@ ATF_TC_BODY(x18_rdomexec_jailed, tc)
 		    RDOMEXEC);
 		if (system(cmd) == 0)
 			_exit(203);
-		snprintf(cmd, sizeof(cmd), "%s -f 9 /bin/true 1>&2", RDOMEXEC);
+		snprintf(cmd, sizeof(cmd), "%s -f 9 /rescue/sh -c \'exit 0\' 1>&2", RDOMEXEC);
 		if (system(cmd) != 0)
 			_exit(204);
 		_exit(0);
@@ -2433,6 +2434,15 @@ ATF_TC_BODY(x17_audit_record, tc)
 	ap = open("/dev/auditpipe", O_RDONLY);
 	if (ap < 0)
 		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/auditpipe is absent");
+	/* no auditd in the guest: give the event a class the pipe selects */
+	{
+		struct au_evclass_map ec;
+
+		ec.ec_number = 43992;
+		ec.ec_class = 1;
+		ATF_REQUIRE_MSG(auditon(A_SETCLASS, &ec, sizeof(ec)) == 0,
+		    "A_SETCLASS: %s", strerror(errno));
+	}
 	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_MODE, &mode));
 	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_FLAGS, &am));
 	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_NAFLAGS, &am));
