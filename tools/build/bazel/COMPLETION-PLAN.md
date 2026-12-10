@@ -18,6 +18,17 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### Resource-domain kernel source
+
+The AMD64 GENERIC graph now produces kern_rdom.o and registers its source
+and producer in the kernel input catalog. The maintained build-bsd bazel-test
+builds and captures that object (bazel-revival-amd64-rdom-20261210-r2); the
+initial missing VM-header failure is retained in r1. Five existing kernel
+inventory validator unit tests pass. This does not establish a complete config
+inventory comparison, kernel link or boot, ARM64 resource-domain built-ins,
+module/runtime, package or publication qualification. No frontend option or
+backend policy change is needed for this source-list and dependency repair.
+
 ### MAC channel kernel source
 
 The AMD64 GENERIC MAC control producer and its input catalog now include

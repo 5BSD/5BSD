@@ -572,6 +572,9 @@ amd64_generic_kernel_objects(name = "generic_core_kern_jail", srcs = ["kern_jail
 amd64_generic_kernel_objects(name = "generic_core_kern_jaildesc", srcs = ["kern_jaildesc.c"],
     deps = ["//sys/vm:core_kernel_kern_jaildesc_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+amd64_generic_kernel_objects(name = "generic_core_kern_rdom", srcs = ["kern_rdom.c"],
+    deps = ["//sys/vm:kernel_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_core_kern_jailmeta", srcs = ["kern_jailmeta.c"],
     deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
