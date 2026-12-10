@@ -69,3 +69,14 @@ amd64_generic_module_objects(name = "sound_sndstat_module", srcs = ["sndstat.c"]
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
 cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_sndstat", srcs = ["sndstat.c"],
     deps = ["//sys/dev/sound:device_io_kernel_sound_headers", "//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "snd_dummy_dummy_module", srcs = ["dummy.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/dev/sound/midi:kobj_builtins_physical_mpufoi_if_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:mixer_if_headers", "//sys/dev/sound/midi:mpufoi_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"])
+
+cross_generic_module_objects(arch = "arm64", name = "snd_driver_driver_module", srcs = ["driver.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"])
+
+cross_generic_module_objects(arch = "arm64", name = "snd_spicds_spicds_module", srcs = ["pci/spicds.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/dev/sound:sound_module_context_4", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"])
