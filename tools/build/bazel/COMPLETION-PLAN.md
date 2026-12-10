@@ -19,6 +19,16 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC CoreSight built-ins
+
+The selected CoreSight C sources and generated kernel interface now have an
+ARM64 built-in producer with declared ACPI and OFW inputs. Normal build-bsd
+bazel-test builds the group and config manifest
+(bazel-revival-arm64-coresight-20261210-r1): all 18 output names match the 18
+arm64/coresight config objects. No hardware tracing, runtime execution,
+complete kernel link, boot or publication qualification is implied. Existing
+frontend and publication checks need no change for these declared inputs.
+
 ### ARM64 GENERIC startup object
 
 ARM64 locore.S now has a distinct built-in assembly producer for the backend's
