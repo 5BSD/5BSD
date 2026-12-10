@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC machine ACPI objects
+
+A source-owned ARM64 producer builds the five machine-dependent ACPI objects
+selected by the current GENERIC ACPI/PCI configuration. Normal build-bsd
+bazel-test passes the group and config manifest
+(bazel-revival-arm64-acpica-20261210-r2); the five output names match those
+config rows. Earlier r1 records a missing generated device interface. Other
+option combinations, ACPI hardware operation, kernel link, boot and
+publication remain unqualified. Existing frontend and publication checks need
+no change for these declared inputs.
+
 ### ARM64 GENERIC CoreSight built-ins
 
 The selected CoreSight C sources and generated kernel interface now have an
