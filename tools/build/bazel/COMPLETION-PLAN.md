@@ -11,12 +11,27 @@ libc build failed because its retained SDK lacked newer kernel ABI definitions.
 A freshly materialized SDK from the current standard object tree resolves that
 failure: build-bsd bazel-test passes all four selected AMD64 targets, with no
 tests selected (bazel-revival-libc-20261210-r1). This Make-built SDK is not proof
-of a source-matched world or independent bootstrap. The corresponding ARM64
-cross-target runs passed analysis but were interrupted during compilation when
-filesystem space became low; neither is a successful build. No ARM64,
-installation, package, runtime or whole-system qualification is implied.
+of a source-matched world or independent bootstrap. Two ARM64 cross-target
+runs were interrupted when filesystem space became low; the later retry passes
+the same four selected targets (bazel-revival-arm64-libc-20261210-r3). No
+runtime, full installation, package parity or whole-system qualification is
+implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
+
+### Selected kernel graph and mapstate packages
+
+The current AMD64 GENERIC link-input target passes a configured analysis query
+(bazel-revival-amd64-kernel-graph-20261210-r1); no kernel actions were run in
+that query. Separately, normal build-bsd bazel-test builds runtime, debug and
+development mapstate packages for AMD64 and ARM64
+(bazel-revival-{amd64,arm64}-mapstate-20261210-r1). The runtime package
+manifests report their respective AMD64/AArch64 ABIs; the inspected archives
+contain the mapped-state libraries, mapstatectl, licenses and manual, and the
+ARM64 packaged tool is AArch64 ELF. No package installation, Make package
+parity, test execution, verified repository publication or full-system
+qualification follows from these selected builds. The Make-built SDK and dirty
+source checkout remain explicit limits.
 
 ### UFS ACL kernel source selection
 
