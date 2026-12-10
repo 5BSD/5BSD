@@ -6,12 +6,12 @@ kernel_interfaces(srcs = glob(["*_if.m"]))
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
 bsd_source_headers(name = "gpio_module_context_0", hdrs = ["spi.h", "spibusvar.h"], includes = [],
-    visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/gpio:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/spibus:__pkg__"])
+    visibility = ["//sys/dev/mmc:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/gpio:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/spibus:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 filegroup(name = "spibus_if_module_header", srcs = [":spibus_if"], output_group = "header")
-cc_library(name = "spibus_if_headers", hdrs = [":spibus_if_module_header"], strip_include_prefix = "spibus_if.generated", visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/gpio:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/dev/flash:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/spibus:__pkg__"])
+cc_library(name = "spibus_if_headers", hdrs = [":spibus_if_module_header"], strip_include_prefix = "spibus_if.generated", visibility = ["//sys/dev/mmc:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/gpio:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/dev/flash:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/spibus:__pkg__"])
 
 bsd_source_headers(name = "spi_module_context_1", hdrs = ["spi.h"], includes = [],
     visibility = ["//sys/dev/flash:__pkg__", "//sys/dev/spibus:__pkg__"])

@@ -182,3 +182,19 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_mmc_pwrseq_if", src
     deps = [":builtin_mmc_pwrseq_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
 
 bsd_source_headers(name = "arm64_allwinner_mmc_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__"])
+
+# ARM64 GENERIC MMC SPI, FDT and power-sequencing helpers.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_mmc_helpers",
+    srcs = ["mmcspi.c", "mmc_fdt_helpers.c", "mmc_helpers.c", "mmc_pwrseq.c"],
+    deps = [
+        ":arm64_allwinner_mmc_headers", ":builtin_mmc_pwrseq_if_headers", ":mmcbr_if_headers",
+        "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/spibus:gpio_module_context_0", "//sys/dev/spibus:spibus_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
