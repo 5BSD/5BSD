@@ -949,6 +949,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/dq:arm64_module_product",
     "//sys/modules/mac_abac:arm64_module_product",
     "//sys/modules/oes:arm64_module_product",
+    "//sys/modules/linux_ntsync:arm64_module_product",
     "//sys/modules/my:arm64_module_product",
     "//sys/modules/vsock:arm64_module_product",
     "//sys/modules/scc:arm64_module_product",
