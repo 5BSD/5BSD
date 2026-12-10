@@ -19,6 +19,21 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC selected built-in inventory
+
+Normal build-bsd bazel-test builds all ten currently declared ARM64
+cross_generic_kernel_objects groups plus the GENERIC config input manifest
+(bazel-revival-arm64-kernel-builtins-20261210-r1). The groups capture 378
+objects; the inspected kern_audit_token.o is AArch64 with CTF. The actual
+config manifest has 2,063 input rows, including 2,050 uniquely named object
+rows. A retained filename-only comparison finds 377 config object names among
+these ten groups, 1,673 names outside them and one extra selected object.
+Other producers may cover those names; a basename match proves neither source
+nor flag/order equivalence. See selected-builtins-filename-comparison.json in
+the run directory. This is not a complete producer inventory, kernel link,
+boot, module or package qualification. The existing frontend accepts these
+selected targets and needs no new option for this diagnostic.
+
 ### ARM64 Citrus modules and world graph
 
 The shared Citrus producer admits ARM64 while preserving its iconv-enabled
