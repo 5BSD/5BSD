@@ -19,6 +19,18 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC NFS built-in objects
+
+Normal build-bsd bazel-test builds 23 ARM64 NFS common, client and server
+built-ins using current GENERIC option headers
+(bazel-revival-arm64-nfs-20261210-r1). The retained nfs-filename-comparison.json
+matches all 23 unique output names to the corresponding manifest object rows;
+the optional NFS client tracing source is not selected by this config. This is
+filename coverage only; source/flag/order parity, complete linking, runtime,
+mandatory-option verification, signing and publication remain open. No ARM64
+execution was performed. The existing frontend and backend need no new input
+or policy interface for this object batch.
+
 ### ARM64 GENERIC CD9660 and MS-DOS filesystem objects
 
 Normal build-bsd bazel-test builds seven ARM64 CD9660 and six MS-DOS filesystem
