@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Abseil as the private shared library libprivateabsl (lib/libabsl/Makefile):
 # PRIVATELIB, LIB_CXX, SHLIB_MAJOR 2501, CXXSTD c++17, -I contrib/abseil-cpp,
-# LIBADD pthread.  Sources keep Makefile SRCS order; randen_hwaes.cc, which
-# Make alone compiles with -maes -msse4.1 (CXXFLAGS.randen_hwaes.cc), is its
-# own group so the archive members keep that order.
+# LIBADD pthread. Sources keep Makefile SRCS order; randen_hwaes.cc is its own
+# group so the archive members keep that order. Its target-specific CPU flags
+# follow Makefile CXXFLAGS.randen_hwaes.cc for amd64 and aarch64.
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 SOURCES_BEFORE_HWAES = [
     "absl/base/internal/cycleclock.cc",
     "absl/base/internal/low_level_alloc.cc",
@@ -162,7 +166,11 @@ _COPTS = ["-std=c++17", "-nostdinc++"]
     copts = _COPTS + extra, linkstatic = True, target_compatible_with = _PLATFORM)
  for name, sources, extra in [
     ("objects_before_hwaes", SOURCES_BEFORE_HWAES, []),
-    ("randen_hwaes", ["absl/random/internal/randen_hwaes.cc"], ["-maes", "-msse4.1"]),
+    ("randen_hwaes", ["absl/random/internal/randen_hwaes.cc"], select({
+        "@platforms//cpu:x86_64": ["-maes", "-msse4.1"],
+        "@platforms//cpu:aarch64": ["-march=armv8-a+crypto"],
+        "//conditions:default": [],
+    })),
     ("objects_after_hwaes", SOURCES_AFTER_HWAES, []),
  ]]
 _GROUPS = [":objects_before_hwaes", ":randen_hwaes", ":objects_after_hwaes"]
