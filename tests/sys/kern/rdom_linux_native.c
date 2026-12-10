@@ -32,6 +32,15 @@
 #include <string.h>
 #include <unistd.h>
 
+#define	CHECKEQ(a, b) do {						\
+	long a_ = (long)(a), b_ = (long)(b);				\
+	if (a_ != b_) {							\
+		fprintf(stderr, "FAIL line %d: %s == %s: %ld vs %ld\n",	\
+		    __LINE__, #a, #b, a_, b_);				\
+		exit(__LINE__ % 255 + 1);				\
+	}								\
+} while (0)
+
 #define	CHECK(cond) do {						\
 	if (!(cond)) {							\
 		fprintf(stderr, "FAIL line %d: %s (errno %d)\n",	\
@@ -120,7 +129,7 @@ main(int argc, char *argv[])
 	/* the child is in our domain, and counted: us, the helper, the child */
 	CHECK(ki_rdom_of(pid) == o.id);
 	CHECK(ki_rdom_of(helper) == o.id);
-	CHECK(members(o.fd) == 3);
+	CHECKEQ(members(o.fd), 3);
 	(void)close(gate[1]);
 	CHECK(waitpid(helper, &st, 0) == helper);
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);

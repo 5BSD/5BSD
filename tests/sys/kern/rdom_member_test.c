@@ -52,6 +52,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <poll.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -71,6 +72,16 @@ static uint64_t boot[2];
 	if (!(cond)) {							\
 		dprintf(STDERR_FILENO, "FAIL line %d: %s (errno %d)\n",	\
 		    __LINE__, #cond, errno);				\
+		return (__LINE__ % 255 + 1);				\
+	}								\
+} while (0)
+
+/* An equality check that says both values. */
+#define	CKEQ(a, b) do {							\
+	long a_ = (long)(a), b_ = (long)(b);				\
+	if (a_ != b_) {							\
+		dprintf(STDERR_FILENO, "FAIL line %d: %s == %s: %ld vs "\
+		    "%ld (errno %d)\n", __LINE__, #a, #b, a_, b_, errno);	\
 		return (__LINE__ % 255 + 1);				\
 	}								\
 } while (0)
@@ -568,13 +579,15 @@ x1_child_check(struct x1 *x, enum form f)
 	during = members(x->d.fd);
 	CK(during == before + 1);
 	if (f == F_PDFORK) {
-		/* the open process descriptor keeps the zombie, and its count */
-		CK(members(x->d.fd) == before + 1);
+		/*
+		 * The open process descriptor keeps the zombie and its count;
+		 * a pdfork child is also the parent's to wait for.
+		 */
+		CKEQ(members(x->d.fd), before + 1);
 		CK(close(pd) == 0);
-	} else {
-		CK(waitpid(pid, &st, 0) == pid);
 	}
-	CK(members(x->d.fd) == before);
+	CK(waitpid(pid, &st, 0) == pid);
+	CKEQ(members(x->d.fd), before);
 	return (0);
 }
 
@@ -853,9 +866,12 @@ x3_pdfork_member(void *arg)
 		_exit(0);
 	CK(pdwait(pd, NULL, WEXITED | WNOWAIT, NULL, &si) == 0);
 	/* self + the zombie held by the descriptor */
-	CK(members(d->fd) == 2);
+	CKEQ(members(d->fd), 2);
 	CK(close(pd) == 0);
-	CK(members(d->fd) == 1);
+	/* the child is still the parent's to wait for */
+	CKEQ(members(d->fd), 2);
+	CK(waitpid(pid, NULL, 0) == pid);
+	CKEQ(members(d->fd), 1);
 	return (0);
 }
 
@@ -1066,7 +1082,6 @@ static int
 x5_capmode(void *arg)
 {
 	struct x4 *x = arg;
-	cap_rights_t r;
 	int att;
 
 	att = dup_limited(x->a.fd, CAP_RDOM_ATTACH, 0);
@@ -1074,8 +1089,7 @@ x5_capmode(void *arg)
 	CK(cap_enter() == 0);
 	/* CAPENABLED: allowed in capability mode with a held descriptor */
 	CK(rdom_join(att) == 0);
-	CK(ki_rdom_of(getpid()) == x->a.id);
-	(void)r;
+	/* the sysctl that shows the domain is not: the parent reads it */
 	return (0);
 }
 
@@ -1086,7 +1100,18 @@ ATF_TC_BODY(x5_capability_mode, tc)
 
 	ctl_open();
 	mk4(&x);
-	run_child(x5_capmode, &x);
+	{
+		siginfo_t si;
+		pid_t pid;
+
+		pid = fork();
+		ATF_REQUIRE(pid >= 0);
+		if (pid == 0)
+			_exit(x5_capmode(&x));
+		ATF_REQUIRE_EQ(0, waitid(P_PID, pid, &si, WEXITED | WNOWAIT));
+		ATF_CHECK_EQ(x.a.id, ki_rdom_of(pid));
+		CHECK_EXIT(0, pid);
+	}
 }
 
 static int
@@ -2179,10 +2204,19 @@ sh(const char *fmt, ...)
 	va_list ap;
 	int r;
 
+	char line[256], full[1100];
+	FILE *f;
+
 	va_start(ap, fmt);
 	vsnprintf(cmd, sizeof(cmd), fmt, ap);
 	va_end(ap);
-	r = system(cmd);
+	snprintf(full, sizeof(full), "(%s) 2>&1", cmd);
+	f = popen(full, "r");
+	if (f == NULL)
+		return (-1);
+	while (fgets(line, sizeof(line), f) != NULL)
+		fprintf(stderr, "sh[%s]: %s", cmd, line);
+	r = pclose(f);
 	if (r == -1 || !WIFEXITED(r))
 		return (-1);
 	return (WEXITSTATUS(r));
@@ -2348,6 +2382,7 @@ ATF_TC_BODY(x19_mac_hook, tc)
 		/* the sibling still runs: it can be woken and joined */
 		CKX(write(sp[1], "x", 1) == 1);
 		CKX(pthread_join(th, NULL) == 0);
+		(void)write(q[1], "x", 1);	/* the denial was seen */
 		(void)read(p[0], &c, 1);	/* the parent allows now */
 		before = hook_value("counter", "rdom_check_join");
 		CKX(rdom_join(t.a.fd) == 0);
@@ -2368,7 +2403,8 @@ ATF_TC_BODY(x19_mac_hook, tc)
 	read_full(q[0], &c, 1);
 	ATF_REQUIRE_EQ(0, hook_set_deny("rdom_check_join", EACCES));
 	ATF_REQUIRE_EQ(1, write(p[1], "x", 1));
-	/* the child's denied join is done when it asks to be allowed */
+	/* the child says when its denied join is done */
+	read_full(q[0], &c, 1);
 	ATF_REQUIRE_EQ(0, hook_set_deny("rdom_check_join", 0));
 	ATF_REQUIRE_EQ(1, write(p[1], "x", 1));
 	CHECK_EXIT(0, pid);
@@ -2414,12 +2450,17 @@ ATF_TC_BODY(x17_audit_record, tc)
 	found = fail_found = false;
 	/* the records are queued: read until both are seen, no more than the
 	 * pipe's queue length */
-	{
-		int fl = fcntl(ap, F_GETFL);
+	/* the records arrive from the audit worker: wait, bounded, per record */
+	for (;;) {
+		struct pollfd pfd = { .fd = ap, .events = POLLIN };
 
-		(void)fcntl(ap, F_SETFL, fl | O_NONBLOCK);
-	}
-	while ((n = read(ap, buf, sizeof(buf))) > 0) {
+		if (found && fail_found)
+			break;
+		if (poll(&pfd, 1, 5000) <= 0)
+			break;
+		n = read(ap, buf, sizeof(buf));
+		if (n <= 0)
+			break;
 		size_t i, wl = strlen(want);
 
 		/* the event number 43992 is 0xABD8, big-endian in the header */
