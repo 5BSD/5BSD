@@ -486,3 +486,20 @@ filegroup(name = "builtin_ofw_iicbus_if_source", srcs = [":ofw_iicbus_if"], outp
 cross_generic_kernel_objects(arch = "arm64", name = "generic_ofw_iicbus_if", srcs = [":builtin_ofw_iicbus_if_source"],
     deps = [":ofw_iicbus_if_cross_io_bus_headers", "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:ofw_bus_if_headers",
         "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/vm:kernel_headers", "//sys/contrib/ck:kernel_headers"])
+
+# ARM64 GENERIC additional I2C peripheral built-ins.
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_arm_icee', srcs = ['icee.c'],
+    deps = ['//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/dev/iicbus:iicbus_if_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_arm_rtc_nxprtc', srcs = ['rtc/nxprtc.c'],
+    deps = ['//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/kern:bus_if_headers', '//sys/kern:clock_if_headers', '//sys/kern:device_if_headers', '//sys/dev/iicbus:iicbus_if_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_arm_gpio_tca64xx', srcs = ['gpio/tca64xx.c'],
+    deps = ['//sys/dev/gpio:gpio_if_headers', '//sys/dev/gpio:hardware_module_amdgpio_headers', '//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_arm_ofw_iicbus', srcs = ['ofw_iicbus.c'],
+    deps = ['//sys/dev/iicbus:iicbus_if_headers', '//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/dev/iicbus:ofw_iicbus_if_cross_io_bus_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_i2c_extra_object_files", srcs = [
+    ":arm64_generic_arm_icee_object_files",
+    ":arm64_generic_arm_rtc_nxprtc_object_files",
+    ":arm64_generic_arm_gpio_tca64xx_object_files",
+    ":arm64_generic_arm_ofw_iicbus_object_files",
+], visibility = ["//visibility:public"])

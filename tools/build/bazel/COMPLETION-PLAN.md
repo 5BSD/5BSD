@@ -242,6 +242,17 @@ mandatory-option verification, signing or publication. No ARM64 execution was
 performed. The existing frontend and backend need no new input or policy interface
 for this object batch.
 
+### ARM64 GENERIC additional I2C objects
+
+Normal build-bsd bazel-test builds four additional ARM64 I2C bus and peripheral
+objects selected by GENERIC (bazel-revival-arm64-i2cextra-20261210-r1). The
+retained i2c-extra-filename-comparison.json matches all four output names to their
+manifest rows. Remaining I2C controllers and peripherals are outside this batch.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
 ### ARM64 GENERIC additional I2C and MMC interfaces
 
 Normal build-bsd bazel-test builds the ARM64 Open Firmware I2C, I2C mux and MMC
