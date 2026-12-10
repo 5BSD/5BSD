@@ -19,6 +19,22 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 Citrus modules and world graph
+
+The shared Citrus producer admits ARM64 while preserving its iconv-enabled
+condition. Normal build-bsd bazel-test builds the complete installation archive
+on ARM64 and AMD64 (bazel-revival-{arm64,amd64}-citrus-20261210-r1); no tests
+were selected. The ARM64 archive contains all 23 versioned modules, and its
+UTF8 module is AArch64 and exports the expected getops entry. A configured
+ARM64 query rejects that module with iconv disabled. No module execution, full
+Make parity, world, package or publication qualification is implied. The
+existing frontend and publication policy need no change for this selection.
+
+The prior tests-disabled world query after PAM, Casper and the device libraries
+(bazel-revival-arm64-world-query-20261210-r3) records 78,594 labels, 1,976
+incompatible: 497 fewer than r2 and none added. Propagated labels are not
+program counts. This query predates Citrus and is analysis, not a world build.
+
 ### ARM64 Casper production traversal
 
 The Casper production and tests-disabled installation aggregates now admit
