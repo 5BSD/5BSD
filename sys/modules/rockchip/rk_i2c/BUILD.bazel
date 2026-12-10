@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "rk_i2c",
+    objects = ["//sys/dev/iicbus:arm64_rk_i2c_module_object_files"])

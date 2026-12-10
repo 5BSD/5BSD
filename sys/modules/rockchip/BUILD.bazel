@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_kernel_module_installation.bzl", "bsd_kernel_module_installation", "bsd_kernel_module_set")
+
+# The complete ARM64 selection of sys/modules/rockchip/Makefile.
+bsd_kernel_module_set(name = "arm64_modules", modules = [
+    "//sys/modules/rockchip/rk_i2c:arm64_module_product",
+    "//sys/modules/rockchip/rk805:arm64_module_product",
+    "//sys/modules/rockchip/rk808:arm64_module_product",
+    "//sys/modules/rockchip/rk_dwmmc:arm64_module_product",
+    "//sys/modules/rockchip/rk_spi:arm64_module_product",
+], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

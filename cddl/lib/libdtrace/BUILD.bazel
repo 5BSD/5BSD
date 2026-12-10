@@ -22,7 +22,7 @@ filegroup(name = "generated", srcs = [":lexer", ":parser", ":errtags", ":names",
 
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-load(":sources.bzl", "DTRACE_SOURCES")
+load(":sources.bzl", "DTRACE_SOURCES", "DTRACE_AMD64_SOURCES", "DTRACE_AARCH64_SOURCES")
 filegroup(name = "parser_source", srcs = [":parser"], output_group = "source")
 filegroup(name = "parser_header", srcs = [":parser"], output_group = "header")
 cc_library(name = "generated_headers", hdrs = [":parser_header"], deps = [":proc_compat_headers"], strip_include_prefix = ".")
@@ -34,13 +34,20 @@ _LIBS = ["//cddl/lib/libctf:ctf", "//lib/libelf:elf", "//lib/libproc:proc", "//l
     "//lib/libthr:thr", "//lib/libc++:cxx", "//lib/libcxxrt:cxxrt", "//lib/msun:m"]
 _SHARED = ["//cddl/lib/libctf:ctf_shared", "//lib/libelf:elf_shared", "//lib/libproc:proc_shared", "//lib/librtld_db:rtld_db_shared", "//secure/lib/libcrypto:crypto_shared", "//lib/libxo/libxo:xo_shared",
     "//lib/libthr:thr_shared", "//lib/libc++:cxx_shared", "//lib/libcxxrt:cxxrt_shared", "//lib/msun:m_shared"]
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
+_DTRACE_ARCH = select({
+    "//tools/build/bazel/config:dtrace_link_aarch64": DTRACE_AARCH64_SOURCES,
+    "//conditions:default": DTRACE_AMD64_SOURCES,
+})
 # C and C++ (HyperTrace linker, ELF reader/writer, typing) in Makefile SRCS
 # order; CXXSTD c++20 with -fno-rtti and exceptions; cddl/Makefile.inc adds
 # NEED_SOLARIS_BOOLEAN, HAVE_STRLCAT and HAVE_STRLCPY.
-cc_library(name = "implementation", srcs = DTRACE_SOURCES,
+cc_library(name = "implementation", srcs = DTRACE_SOURCES + _DTRACE_ARCH,
     deps = ["//cddl/contrib/opensolaris:dtrace_headers"] + _LIBS,
-    implementation_deps = [":generated_headers", "//sys/cddl/dev/dtrace:layout_headers", "//sys/cddl/dev/dtrace/x86:headers", "//sys/cddl/dev/kinst:headers", "//sys/cddl/contrib/opensolaris:dtrace_intel_headers",
+    implementation_deps = [":generated_headers", "//sys/cddl/dev/dtrace:layout_headers", "//sys/cddl/dev/kinst:headers", "//sys/cddl/contrib/opensolaris:dtrace_intel_headers"] + select({
+        "//tools/build/bazel/config:dtrace_link_aarch64": ["//sys/arm64/include:kernel_headers"],
+        "//conditions:default": ["//sys/cddl/dev/dtrace/x86:headers"],
+    }) + [
         "//usr.sbin/dtraced:headers", "//contrib/llvm-project/libcxx/include:headers", "//sys/sys:kernel_headers"],
     local_defines = ["IN_BASE", "SKIP_SPL_SYS_CONDVAR_H", "HAVE_ISSETUGID", "DIS_MEM", "NEED_SOLARIS_BOOLEAN", "HAVE_STRLCAT", "HAVE_STRLCPY"] + select({
         "//tools/build/bazel/config:dtrace_link_aarch64": ["DTRACE_TARGET_AARCH64"],

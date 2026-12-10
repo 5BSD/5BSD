@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_kernel_module_installation.bzl", "bsd_kernel_module_installation", "bsd_kernel_module_set")
+
+# The complete ARM64 selection of sys/modules/allwinner/Makefile.
+bsd_kernel_module_set(name = "arm64_modules", modules = [
+    "//sys/modules/allwinner/aw_mmc:arm64_module_product",
+    "//sys/modules/allwinner/aw_pwm:arm64_module_product",
+    "//sys/modules/allwinner/aw_rtc:arm64_module_product",
+    "//sys/modules/allwinner/aw_rsb:arm64_module_product",
+    "//sys/modules/allwinner/aw_sid:arm64_module_product",
+    "//sys/modules/allwinner/aw_spi:arm64_module_product",
+    "//sys/modules/allwinner/aw_thermal:arm64_module_product",
+    "//sys/modules/allwinner/axp81x:arm64_module_product",
+    "//sys/modules/allwinner/if_awg:arm64_module_product",
+], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

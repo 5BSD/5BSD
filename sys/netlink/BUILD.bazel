@@ -300,3 +300,51 @@ public_header_installation(name = "public_flat_netlink_install", directory = "ne
 
 public_header_installation(name = "public_flat_netlink_route_install", directory = "netlink/route",
     files = {header: header.split("/")[-1] for header in glob(["route/*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC Netlink built-ins, using target configuration options.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_glue', srcs = ['netlink_glue.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_netlink_glue_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_nhop_headers', '//sys/netlink:network_policy_kernel_netlink_glue_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_message_parser', srcs = ['netlink_message_parser.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_netlink_message_parser_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_nhop_headers', '//sys/netlink:network_policy_kernel_netlink_message_parser_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_domain', srcs = ['netlink_domain.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_netlink_domain_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_nhop_headers', '//sys/netlink:network_policy_kernel_netlink_domain_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_generic', srcs = ['netlink_generic.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_netlink_domain_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_nhop_headers', '//sys/netlink:network_policy_kernel_netlink_generic_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_sock_diag', srcs = ['netlink_sock_diag.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_cc_headers', '//sys/netinet:network_policy_kernel_netlink_sock_diag_headers', '//sys/netinet/cc:network_policy_kernel_netlink_sock_diag_headers', '//sys/netinet6:network_policy_kernel_netlink_sock_diag_headers', '//sys/netlink:network_policy_kernel_netlink_sock_diag_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_io', srcs = ['netlink_io.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_netlink_domain_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_nhop_headers', '//sys/netlink:network_policy_kernel_netlink_io_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_message_writer', srcs = ['netlink_message_writer.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_netlink_domain_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_nhop_headers', '//sys/netlink:network_policy_kernel_netlink_message_writer_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_module', srcs = ['netlink_module.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_netlink_domain_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_nhop_headers', '//sys/netlink:network_policy_kernel_netlink_module_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_netlink_route', srcs = ['netlink_route.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_netlink_route_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_nhop_headers', '//sys/netlink:network_policy_kernel_netlink_route_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_iface_drivers', srcs = ['route/iface_drivers.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_iface_drivers_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_route_rtentry_headers', '//sys/netlink:network_policy_kernel_netlink_route_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_iface', srcs = ['route/iface.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_iface_headers', '//sys/netinet:network_policy_kernel_iface_headers', '//sys/netinet6:network_policy_kernel_route_ctl_headers', '//sys/netlink:network_policy_kernel_netlink_route_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_neigh', srcs = ['route/neigh.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_neigh_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_neigh_headers', '//sys/netlink:network_policy_kernel_netlink_route_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_nexthop', srcs = ['route/nexthop.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_nexthop_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_route_rtentry_headers', '//sys/netlink:network_policy_kernel_netlink_route_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_network_policy_rt', srcs = ['route/rt.c'],
+    deps = ['//sys/contrib/ck:network_policy_kernel_nhgrp_headers', '//sys/net:network_policy_kernel_rt_headers', '//sys/netinet:network_policy_kernel_nhop_headers', '//sys/netinet6:network_policy_kernel_route_rtentry_headers', '//sys/netlink:network_policy_kernel_netlink_route_headers', '//sys/vm:network_policy_kernel_nhgrp_headers', '//sys/arm64/conf:network_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_netlink_object_files", srcs = [
+    ":arm64_generic_network_policy_netlink_glue_object_files",
+    ":arm64_generic_network_policy_netlink_message_parser_object_files",
+    ":arm64_generic_network_policy_netlink_domain_object_files",
+    ":arm64_generic_network_policy_netlink_generic_object_files",
+    ":arm64_generic_network_policy_netlink_sock_diag_object_files",
+    ":arm64_generic_network_policy_netlink_io_object_files",
+    ":arm64_generic_network_policy_netlink_message_writer_object_files",
+    ":arm64_generic_network_policy_netlink_module_object_files",
+    ":arm64_generic_network_policy_netlink_route_object_files",
+    ":arm64_generic_network_policy_iface_drivers_object_files",
+    ":arm64_generic_network_policy_iface_object_files",
+    ":arm64_generic_network_policy_neigh_object_files",
+    ":arm64_generic_network_policy_nexthop_object_files",
+    ":arm64_generic_network_policy_rt_object_files",
+], visibility = ["//visibility:public"])

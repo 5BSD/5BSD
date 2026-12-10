@@ -98,7 +98,7 @@ amd64_generic_kernel_objects(name = "generic_kobj_builtins_mmcbus_if", srcs = ["
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 
 filegroup(name = "mmcbr_if_module_header", srcs = [":mmcbr_if"], output_group = "header")
-cc_library(name = "mmcbr_if_headers", hdrs = [":mmcbr_if_module_header"], strip_include_prefix = "mmcbr_if.generated", visibility = ["//sys/dev/mmc:__pkg__", "//sys/dev/rtsx:__pkg__", "//sys/dev/sdhci:__pkg__"])
+cc_library(name = "mmcbr_if_headers", hdrs = [":mmcbr_if_module_header"], strip_include_prefix = "mmcbr_if.generated", visibility = ["//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/dev/rtsx:__pkg__", "//sys/dev/sdhci:__pkg__"])
 
 filegroup(name = "mmcbus_if_module_header", srcs = [":mmcbus_if"], output_group = "header")
 cc_library(name = "mmcbus_if_headers", hdrs = [":mmcbus_if_module_header"], strip_include_prefix = "mmcbus_if.generated", visibility = ["//sys/dev/mmc:__pkg__"])
@@ -147,3 +147,86 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_dev_mmc_install", directory = "dev/mmc",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC selected peripheral built-ins and interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_mmc_subr', srcs = ['mmc_subr.c'],
+    deps = ['//sys/dev/mmc:peripheral_devices_kernel_mmc_subr_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_mmc', srcs = ['mmc.c'],
+    deps = ['//sys/dev/mmc:peripheral_devices_kernel_mmc_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_mmcsd', srcs = ['mmcsd.c'],
+    deps = ['//sys/dev/mmc:peripheral_devices_kernel_mmcsd_headers', '//sys/geom:peripheral_devices_kernel_mmcsd_headers', '//sys/net:peripheral_devices_kernel_md_headers', '//sys/netinet:peripheral_devices_kernel_md_headers', '//sys/netinet6:peripheral_devices_kernel_if_iwn_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_mmcbr_if', srcs = [':builtin_mmcbr_if_source'],
+    deps = ['//sys/dev/mmc:kobj_builtins_physical_mmcbr_if_headers', '//sys/dev/mmc:kobj_builtins_kernel_mmcbr_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_mmcbus_if', srcs = [':builtin_mmcbus_if_source'],
+    deps = ['//sys/dev/mmc:kobj_builtins_physical_mmcbr_if_headers', '//sys/dev/mmc:kobj_builtins_kernel_mmcbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_peripheral_devices_mmc_subr_object_files",
+    ":arm64_generic_peripheral_devices_mmc_object_files",
+    ":arm64_generic_peripheral_devices_mmcsd_object_files",
+    ":arm64_generic_kobj_builtins_mmcbr_if_object_files",
+    ":arm64_generic_kobj_builtins_mmcbus_if_object_files",
+], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC MMC power-sequencing interface.
+filegroup(name = "builtin_mmc_pwrseq_if_header", srcs = [":mmc_pwrseq_if"], output_group = "header")
+cc_library(name = "builtin_mmc_pwrseq_if_headers", hdrs = [":builtin_mmc_pwrseq_if_header"], strip_include_prefix = "mmc_pwrseq_if.generated", visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/dev/mmc:__pkg__"])
+filegroup(name = "builtin_mmc_pwrseq_if_source", srcs = [":mmc_pwrseq_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_mmc_pwrseq_if", srcs = [":builtin_mmc_pwrseq_if_source"],
+    deps = [":builtin_mmc_pwrseq_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+
+bsd_source_headers(name = "arm64_allwinner_mmc_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/sdhci:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__"])
+
+# ARM64 GENERIC MMC SPI, FDT and power-sequencing helpers.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_mmc_helpers",
+    srcs = ["mmcspi.c", "mmc_fdt_helpers.c", "mmc_helpers.c", "mmc_pwrseq.c"],
+    deps = [
+        ":arm64_allwinner_mmc_headers", ":builtin_mmc_pwrseq_if_headers", ":mmcbr_if_headers",
+        "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/spibus:gpio_module_context_0", "//sys/dev/spibus:spibus_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC DesignWare MMC hosts.
+bsd_source_headers(name = "arm64_dwmmc_headers", hdrs = glob(["host/*.h"]))
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_dwmmc",
+    srcs = ["host/dwmmc.c", "host/dwmmc_altera.c", "host/dwmmc_hisi.c", "host/dwmmc_rockchip.c"],
+    deps = [
+        ":arm64_allwinner_mmc_headers", "//sys/cam:arm64_dwmmc_headers", "//sys/cam:arm64_mmc_sim_if_headers", ":arm64_dwmmc_headers", ":mmcbr_if_headers",
+        "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/clk:rockchip_headers",
+        "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/dev/fdt:arm64_machine_headers",
+        "//sys/contrib/libfdt:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 Rockchip rk_dwmmc loadable module.
+cross_generic_module_objects(arch = "arm64", name = "rk_dwmmc_module",
+    srcs = ["host/dwmmc.c", "host/dwmmc_rockchip.c"], deps = [
+        ":arm64_allwinner_mmc_headers", "//sys/cam:arm64_dwmmc_headers", "//sys/cam:arm64_mmc_sim_if_headers", ":arm64_dwmmc_headers", ":mmcbr_if_headers",
+        "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/clk:rockchip_headers",
+        "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/dev/fdt:arm64_machine_headers",
+        "//sys/contrib/libfdt:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])

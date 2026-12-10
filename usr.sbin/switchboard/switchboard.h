@@ -291,7 +291,10 @@ struct svc_runtime {
 };
 
 /*
- * Daemon state.
+ * Daemon state.  The install folders: libdq's DQ_STANDING_SB_SYSTEM and
+ * DQ_STANDING_SB_APPS (dq_standing_add_defaults(3)) name the same two, so
+ * that a supervised program cannot load units by writing a bundle into
+ * them; change both together.
  */
 #define	SWITCHBOARD_BUNDLE_DIR_SYSTEM_DEFAULT	"/Capabilities/System"
 #define	SWITCHBOARD_BUNDLE_DIR_USER_DEFAULT		"/Capabilities/Apps"

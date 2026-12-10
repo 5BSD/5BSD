@@ -267,10 +267,35 @@ zfs_uio_get_dio_pages_impl(zfs_uio_t *uio)
 }
 
 /*
+ * Some user mappings are backed by pages that Direct I/O cannot use.
+ * Fictitious pages (device memory) are not ordinary memory that
+ * zfs_map_page() can map.  Unmanaged pages (the shared page, OBJT_PHYS
+ * objects such as largepage shared memory) have no pv entries, so
+ * pmap_remove_write() cannot keep them stable while a write checksums,
+ * compresses or encrypts them.
+ */
+static boolean_t
+zfs_uio_dio_pages_usable(zfs_uio_t *uio, zfs_uio_rw_t rw)
+{
+	for (int i = 0; i < uio->uio_dio.npages; i++) {
+		vm_page_t page = uio->uio_dio.pages[i];
+
+		if ((page->flags & PG_FICTITIOUS) != 0)
+			return (B_FALSE);
+		if (rw == UIO_WRITE && (page->oflags & VPO_UNMANAGED) != 0)
+			return (B_FALSE);
+	}
+
+	return (B_TRUE);
+}
+
+/*
  * This function holds user pages into the kernel. In the event that the user
  * pages are not successfully held an error value is returned.
  *
- * On success, 0 is returned.
+ * On success, 0 is returned.  If the held pages cannot be used for Direct I/O,
+ * they are released and 0 is returned with UIO_DIRECT clear; the caller then
+ * directs the request through the ARC as uncached I/O.
  */
 int
 zfs_uio_get_dio_pages_alloc(zfs_uio_t *uio, zfs_uio_rw_t rw)
@@ -293,6 +318,15 @@ zfs_uio_get_dio_pages_alloc(zfs_uio_t *uio, zfs_uio_rw_t rw)
 	}
 
 	ASSERT3S(uio->uio_dio.npages, >, 0);
+
+	if (!zfs_uio_dio_pages_usable(uio, rw)) {
+		vm_page_unhold_pages(&uio->uio_dio.pages[0],
+		    uio->uio_dio.npages);
+		kmem_free(uio->uio_dio.pages, size);
+		uio->uio_dio.pages = NULL;
+		uio->uio_dio.npages = 0;
+		return (0);
+	}
 
 	/*
 	 * Since we will be writing the user pages we must make sure that

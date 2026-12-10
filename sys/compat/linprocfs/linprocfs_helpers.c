@@ -137,6 +137,20 @@ linprocfs_common_candebug(PFS_VIS_ARGS)
 }
 
 /*
+ * 5BSD: mem's visibility.  Reading or writing a process's memory controls
+ * it (p_cancontrol(): p_candebug(), then the dq clause; dq-supervision-
+ * follows-responsibility.md 4.4, R-D14), so a process attached to a dq(4)
+ * supervisor does not see another binding's mem (ENOENT at lookup).  The
+ * inspection nodes stay on linprocfs_common_candebug().
+ */
+int
+linprocfs_common_cancontrol(PFS_VIS_ARGS)
+{
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	return ((p->p_flag & P_SYSTEM) == 0 && p_cancontrol(td, p) == 0);
+}
+
+/*
  * 5BSD: files that show the process's layout, not its memory contents
  * (auxv), are visible to a process that can inspect the target
  * (p_caninspect(9)).

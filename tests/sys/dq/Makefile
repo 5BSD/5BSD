@@ -68,6 +68,7 @@ ATF_TESTS_C+=	dq_fdlimits_pins_test
 ATF_TESTS_C+=	dq_fdlimits_test
 ATF_TESTS_C+=	dq_execdecide_test
 ATF_TESTS_C+=	dq_follow_test
+ATF_TESTS_C+=	dq_control_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -129,6 +130,8 @@ CFLAGS.dq_follow_pins_test+=	-I${SRCTOP}/tests/sys/kern
 LIBADD.dq_follow_test+=	jail
 CFLAGS.dq_execdecide_test+=	-I${SRCTOP}/tests/sys/kern
 CFLAGS.dq_follow_test+=	-I${SRCTOP}/tests/sys/kern
+LIBADD.dq_control_test+=	jail
+CFLAGS.dq_control_test+=	-I${SRCTOP}/tests/sys/kern
 
 # jail_setv(3) for the jailed rows; capability_service_connect(3) on a
 # device descriptor the caller did not open.
@@ -225,6 +228,9 @@ TEST_METADATA.dq_execdecide_test+=	is_exclusive="true"
 # FK1: the follow gauge and the follow parks are host-wide; creates jails:
 # run alone.
 TEST_METADATA.dq_follow_test+=	is_exclusive="true"
+# FK3: counts kern.dq.control.refused (host-wide), mounts linprocfs and
+# creates a jail: run alone.
+TEST_METADATA.dq_control_test+=	is_exclusive="true"
 # Runs whole suites in a served root and in chroot(8): alone, with time.
 TEST_METADATA.dq_tree_suites_test+=	is_exclusive="true" timeout="7200"
 # Runs one served-root case 200 times beside CPU burners; only with
@@ -326,7 +332,7 @@ BINDIR.dq_legitimacy_helper=	${TESTSDIR}
 # Linux rows of dq_owner_test, dq_served_test, dq_swap_test, dq_mmap_test,
 # dq_legitimacy_test, dq_standing_test, dq_execguard_test,
 # dq_confine_pins_test, dq_realp_test (openat2 RINROOT and NOXDEV) and
-# dq_follow_pins_test, and the
+# dq_follow_pins_test, dq_control_test (FK3), and the
 # i386 FreeBSD and Linux images of dq_legitimacy_test's ilp32_no_abi.  No libc and no
 # headers but dq_linux.h: they are built here with the cross compiler
 # for their own target and installed beside the tests, which run them.
@@ -346,7 +352,8 @@ DQ_FOREIGN_CFLAGS+= -Werror
 .endif
 DQ_LINUX=	dq_owner_linux dq_opath_linux dq_swap_linux dq_legitimacy_linux \
 		dq_standing_linux dq_execguard_linux dq_mmap_linux \
-		dq_confine_linux dq_realp_linux dq_follow_linux
+		dq_confine_linux dq_realp_linux dq_follow_linux \
+		dq_control_linux
 DQ_ILP32=	dq_legitimacy_ilp32_freebsd dq_legitimacy_ilp32_linux
 .for _p in ${DQ_LINUX}
 DQ_TARGET.${_p}=	x86_64-unknown-linux-gnu

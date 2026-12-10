@@ -3703,9 +3703,10 @@ pmc_do_op_pmcattach(struct thread *td, struct pmc_op_pmcattach a)
 	}
 
 	/*
-	 * We are allowed to attach a PMC to a process if we can debug it.
+	 * We are allowed to attach a PMC to a process if we can control it
+	 * (p_cancontrol(): p_candebug(), then 5BSD's dq clause, FK3).
 	 */
-	error = p_candebug(curthread, p);
+	error = p_cancontrol(curthread, p);
 
 	PROC_UNLOCK(p);
 

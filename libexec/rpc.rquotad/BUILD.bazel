@@ -4,7 +4,7 @@ load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 cc_binary(name = "rpc.rquotad", srcs = ["rquotad.c"],
     deps = ["//lib/librpcsvc:rpcsvc", "//lib/libutil:util", "//include/rpcsvc:rquota_public_header"] + nis_runtime_deps(),
     dynamic_deps = ["//lib/librpcsvc:rpcsvc_shared", "//lib/libutil:util_shared"], copts = ["-fPIE"], linkopts = ["-pie"] + nis_runtime_linkopts(),
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "rpc.rquotad", manual = "rpc.rquotad.8", man_section = "8", package = "nfs", bindir = "/usr/libexec")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

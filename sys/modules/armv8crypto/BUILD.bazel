@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "armv8crypto", objects = [
+    "//sys/crypto:arm64_armv8_crypto_module_wrap_object_files",
+    "//sys/crypto:arm64_armv8_crypto_module_assembly_object_files",
+    "//sys/crypto:arm64_armv8_crypto_module_driver_object_files",
+], object_order = ["armv8_crypto_wrap.o", "aesv8-armx.o", "ghashv8-armx.o", "armv8_crypto.o"])

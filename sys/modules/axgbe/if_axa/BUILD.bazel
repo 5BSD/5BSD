@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "if_axa",
+    objects = ["//sys/dev/axgbe:arm64_if_axa_module_object_files"],
+    object_order = ["if_axgbe.o", "xgbe-sysctl.o", "xgbe_osdep.o", "xgbe-desc.o", "xgbe-drv.o", "xgbe-mdio.o", "xgbe-dev.o", "xgbe-i2c.o", "xgbe-phy-v1.o", "xgbe-txrx.o"])

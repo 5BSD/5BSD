@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "vf_i2c",
+    objects = ["//sys/dev/iicbus:arm64_vf_i2c_module_object_files"] + select({
+        "//tools/build/bazel/config:kernel_fdt_enabled": ["//sys/dev/iicbus:arm64_vf_i2c_fdt_module_object_files"],
+        "//conditions:default": [],
+    }) + select({
+        "//tools/build/bazel/config:kernel_dev_acpi_enabled": ["//sys/dev/iicbus:arm64_vf_i2c_acpi_module_object_files"],
+        "//conditions:default": [],
+    }), object_order = ["vf_i2c.o"] + select({
+        "//tools/build/bazel/config:kernel_fdt_enabled": ["vf_i2c_fdt.o"],
+        "//conditions:default": [],
+    }) + select({
+        "//tools/build/bazel/config:kernel_dev_acpi_enabled": ["vf_i2c_acpi.o"],
+        "//conditions:default": [],
+    }))

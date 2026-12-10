@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-load(":sources.bzl", "ICP_C_SOURCES", "ICP_ASM_SOURCES")
+load(":sources.bzl", "ICP_C_SOURCES", "ICP_AMD64_ASM_C_SOURCES", "ICP_AMD64_ASM_SOURCES", "ICP_AARCH64_ASM_SOURCES")
 load(":objects.bzl", "icp_objects")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
-icp_objects(name = "c_objects", srcs = ICP_C_SOURCES)
-icp_objects(name = "asm_objects", srcs = ICP_ASM_SOURCES, assembly = True)
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
+icp_objects(name = "c_objects", srcs = ICP_C_SOURCES + select({"@platforms//cpu:x86_64": ICP_AMD64_ASM_C_SOURCES, "//conditions:default": []}))
+icp_objects(name = "asm_objects", srcs = select({"@platforms//cpu:x86_64": ICP_AMD64_ASM_SOURCES, "@platforms//cpu:aarch64": ICP_AARCH64_ASM_SOURCES, "//conditions:default": []}), assembly = True)
 cc_library(name = "icp", deps = [":asm_objects", ":c_objects"], linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":asm_objects", ":c_objects"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 cc_shared_library(name = "icp_shared", deps = [":icp"], shared_lib_name = "libicp.so.3",

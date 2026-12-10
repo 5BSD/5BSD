@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd April 29, 2026
+.Dd December 8, 2026
 .Dt EXECVE 2
 .Os
 .Sh NAME
@@ -331,13 +331,55 @@ other errors in this list come first.
 .It Bq Er EPERM
 Attaching the program to a Capability Broker was refused because of an
 open directory the attachment does not allow.
+.It Bq Er EIO
+The process is attached to a
+.Xr dq 4
+queue whose controller is gone: its supervisor exited, or its queue was
+closed.
+.It Bq Er EIO
+The process's own queue decides its execs
+.Pq Dv DQ_QF_EXECDECIDE No in Xr dq 4
+and did not answer before the exec's deadline, stayed full until it, or
+died while the decision was pending.
+.It Bq Er EACCES
+The process's own queue decides its execs and refused this one, or the
+exec could not be held for that decision within the caps on execs held at
+once.
+.It Bq Er EPERM
+The process's own queue decides its execs and refused this one with
+.Er EPERM .
+.It Bq Er EACCES
+The process was launched for a
+.Xr dq 4
+queue
+.Pq see Xr responsibility_set 2
+and that queue is gone, or attaching it at this exec was refused: it is
+already attached, or holds the queue's descriptor.
+.It Bq Er EPERM
+The process was launched for a
+.Xr dq 4
+queue and attaching it at this exec was refused: it owns a queue, the
+queue's owner may not supervise it, or the queue's owner is in a jail.
+.It Bq Er EACCES
+The process is attached, or launched for a queue, and the image would
+change its MAC label.
 .It Bq Er EINTR
-A signal was caught while the exec waited for the exec guard: for room
-among the execs held at once, or for the guard's answer.
+A signal was caught while the exec waited for the exec guard, or for the
+process's own queue: for room among the execs held at once, or for the
+answer.
 Nothing has changed by then: a handler installed with
 .Dv SA_RESTART
 restarts the call instead.
 .El
+.Pp
+An attached process, or one launched for a queue, runs every image without
+a change of identity: set-user-ID and set-group-ID bits are ignored and no
+launch grant applies
+.Pq see Sx Attachment and resolution No in Xr dq 4 .
+A launched process is attached immediately before its old image is torn
+down; every error above leaves it as it was, still launched.
+If the exec then fails after the attach because the new address space
+cannot be made, the process stays attached and runs on in its old image.
 .Pp
 While the exec guard decides an exec, the process is in exec: tools that
 inspect it, such as
@@ -358,7 +400,20 @@ will fail and return to the calling process if:
 The
 .Fa fd
 argument is not a valid file descriptor open for executing.
+.It Bq Er EIO
+The process is attached to a
+.Xr dq 4
+queue whose controller is gone, whatever the queue decides.
+.It Bq Er EACCES
+The process was launched for a
+.Xr dq 4
+queue that is gone.
 .El
+.Pp
+These two come after the
+.Fn fexecve
+call's own errors: a descriptor that cannot be executed is reported
+first.
 .Sh SEE ALSO
 .Xr ktrace 1 ,
 .Xr _exit 2 ,

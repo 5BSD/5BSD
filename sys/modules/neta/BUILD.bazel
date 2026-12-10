@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "if_mvneta",
+    objects = ["//sys/dev/neta:arm64_if_mvneta_module_object_files"], object_order = ["if_mvneta.o", "if_mvneta_fdt.o"])

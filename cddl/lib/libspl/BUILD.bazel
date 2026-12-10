@@ -2,6 +2,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load(":sources.bzl", "SPL_SOURCES")
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "spl", srcs = SPL_SOURCES,
     hdrs = ["//sys/modules/zfs:zfs_config.h"],
     deps = ["//lib/libthr:thr"],
@@ -9,7 +10,7 @@ cc_library(name = "spl", srcs = SPL_SOURCES,
     local_defines = ["IN_BASE", "HAVE_ISSETUGID"],
     copts = ["-std=c99", "-include", "sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h",
         "-include", "sys/modules/zfs/zfs_config.h"],
-    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":spl"], visibility = ["//visibility:public"])
 cc_shared_library(name = "spl_shared", deps = [":spl"], dynamic_deps = ["//lib/libthr:thr_shared"], shared_lib_name = "libspl.so.2",
     user_link_flags = ["-Wl,-soname,libspl.so.2", "-Wl,--fatal-warnings,--warn-shared-textrel"], visibility = ["//visibility:public"])
@@ -24,7 +25,7 @@ cc_import(name = "archive_link", static_library = ":static_archive")
         linkstatic = variant == "static", linkopts = ["-pthread"] + (["-static"] if variant == "static" else []),
         local_defines = ["IN_BASE", "HAVE_ISSETUGID"],
         copts = ["-include", "sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h", "-include", "sys/modules/zfs/zfs_config.h"],
-        size = "small", target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+        size = "small", target_compatible_with = _PLATFORM)
     for variant in ["static", "shared"]
 ]
 

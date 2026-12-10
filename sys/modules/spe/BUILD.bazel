@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "spe", export_all = True,
+    objects = ["//sys/arm64/spe:arm64_arm_spe_dev_module_object_files",
+        "//sys/arm64/spe:arm64_arm_spe_backend_module_object_files"] + select({
+        "//tools/build/bazel/config:kernel_fdt_enabled": ["//sys/arm64/spe:arm64_arm_spe_fdt_module_object_files"],
+        "//conditions:default": [],
+    }) + select({
+        "//tools/build/bazel/config:kernel_dev_acpi_enabled": ["//sys/arm64/spe:arm64_arm_spe_acpi_module_object_files"],
+        "//conditions:default": [],
+    }), object_order = ["arm_spe_dev.o", "arm_spe_backend.o"] + select({
+        "//tools/build/bazel/config:kernel_fdt_enabled": ["arm_spe_fdt.o"],
+        "//conditions:default": [],
+    }) + select({
+        "//tools/build/bazel/config:kernel_dev_acpi_enabled": ["arm_spe_acpi.o"],
+        "//conditions:default": [],
+    }))

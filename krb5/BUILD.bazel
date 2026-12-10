@@ -63,4 +63,4 @@ _BUILD_ONLY = ["//krb5/" + owner + ":" + variant for owner in [
 ] for variant in ["static_archive", "pie_archive"]]
 alias(name = "production_installation_archives", actual = ":installation_archives", visibility = ["//visibility:public"])
 filegroup(name = "production_products", srcs = [":production_installation_archives"] + _BUILD_ONLY,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])

@@ -7,3 +7,9 @@ load("//tools/build/bazel:kernel_common.bzl", "KERNEL_BUILTIN_WARNING_FLAGS", "K
 amd64_generic_kernel_objects(name = "generic_peripheral_devices_watchdog", srcs = ["watchdog.c"],
     deps = ["//sys/kern:peripheral_devices_kernel_bus_if_headers", "//sys/kern:peripheral_devices_kernel_device_if_headers", "//sys/amd64/conf:peripheral_devices_kernel_opt_ddb_header"], early_deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+
+# ARM64 GENERIC peripheral built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_watchdog", srcs = ["watchdog.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/kern:peripheral_devices_kernel_bus_if_headers", "//sys/kern:peripheral_devices_kernel_device_if_headers", ], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])

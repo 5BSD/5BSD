@@ -8,7 +8,7 @@ bsd_asm_payload(name = "seed_object", src = "reroot_seed.embed.s", payloads = ["
 cc_binary(name = "init", srcs = _SOURCES + [":seed_object"],
     deps = ["//lib/libutil:util", "//lib/libcrypt:crypt"], dynamic_deps = ["//lib/libutil:util_shared", "//lib/libcrypt:crypt_shared"],
     local_defines = ["DEBUGSHELL", "SECURE", "LOGIN_CAP", "COMPAT_SYSV_INIT"], copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "init", manual = "init.8",
     package = "runtime", bindir = "/sbin", man_section = "8", binary_flags = "schg", extra_entries = [":ttys_install"])

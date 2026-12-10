@@ -155,3 +155,161 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     srcs = ['xhci.c'],
     deps = ["//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/vm:usb_net_usie_headers", "//sys/contrib/ck:cross_input_module_headers", "//sys/dev/usb/controller:device_io_kernel_xhci_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/" + arch + "/conf:generic_opt_usb_header"],
 ) for arch in ["arm64", "riscv"]]
+
+# ARM64 GENERIC standard USB host controllers.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ehci", srcs = ["ehci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb/controller:device_io_kernel_ehci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ehci_pci", srcs = ["ehci_pci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/pci:device_io_kernel_hdac_headers", "//sys/dev/usb:device_io_kernel_ehci_pci_headers", "//sys/dev/usb/controller:device_io_kernel_ehci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ohci", srcs = ["ohci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb/controller:device_io_kernel_ohci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ohci_pci", srcs = ["ohci_pci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/pci:device_io_kernel_hdac_headers", "//sys/dev/usb:device_io_kernel_ehci_pci_headers", "//sys/dev/usb/controller:device_io_kernel_ohci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_uhci", srcs = ["uhci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb/controller:device_io_kernel_uhci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_uhci_pci", srcs = ["uhci_pci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/pci:device_io_kernel_hdac_headers", "//sys/dev/usb:device_io_kernel_uhci_pci_headers", "//sys/dev/usb/controller:device_io_kernel_uhci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_xhci", srcs = ["xhci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb/controller:device_io_kernel_xhci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_xhci_pci", srcs = ["xhci_pci.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/pci:device_io_kernel_hdac_headers", "//sys/dev/usb:device_io_kernel_ehci_pci_headers", "//sys/dev/usb/controller:device_io_kernel_xhci_headers", "//sys/vm:device_io_kernel_ehci_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_usb_controller", srcs = ["usb_controller.c"],
+    deps = ["//sys/contrib/ck:device_io_kernel_cdev_headers", "//sys/dev/usb:device_io_kernel_usb_controller_headers", "//sys/vm:device_io_kernel_usb_controller_headers", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/dev/usb:device_io_usb_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_usb_host_object_files", srcs = [
+    ":arm64_generic_device_io_ehci_object_files",
+    ":arm64_generic_device_io_ehci_pci_object_files",
+    ":arm64_generic_device_io_ohci_object_files",
+    ":arm64_generic_device_io_ohci_pci_object_files",
+    ":arm64_generic_device_io_uhci_object_files",
+    ":arm64_generic_device_io_uhci_pci_object_files",
+    ":arm64_generic_device_io_xhci_object_files",
+    ":arm64_generic_device_io_xhci_pci_object_files",
+    ":arm64_generic_device_io_usb_controller_object_files",
+], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC platform USB host wrappers and generated interface.
+bsd_source_headers(name = "arm64_generic_usb_controller_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/usb/controller:__pkg__"])
+filegroup(name = "arm64_generic_usb_if_header_file", srcs = [":generic_usb_if"], output_group = "header")
+cc_library(name = "arm64_generic_usb_if_headers", hdrs = [":arm64_generic_usb_if_header_file"], strip_include_prefix = "generic_usb_if.generated")
+filegroup(name = "arm64_generic_usb_if_source", srcs = [":generic_usb_if"], output_group = "source")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_usb_core",
+    srcs = ["generic_ehci.c", "generic_xhci.c", ":arm64_generic_usb_if_source"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", ":arm64_generic_usb_if_headers",
+        "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb:device_io_usb_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC ACPI attachments for platform USB hosts.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_usb_acpi",
+    srcs = ["generic_ehci_acpi.c", "generic_xhci_acpi.c"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", ":arm64_generic_usb_if_headers",
+        "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb:device_io_usb_if_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC FDT attachments for platform USB hosts.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_usb_fdt",
+    srcs = ["generic_ehci_fdt.c", "generic_xhci_fdt.c", "generic_ohci.c"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", ":arm64_generic_usb_if_headers",
+        "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb:device_io_usb_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/dev/phy:rockchip_headers", "//sys/dev/phy:rockchip_phydev_if_headers",
+        "//sys/dev/phy:rockchip_phynode_if_headers", "//sys/dev/phy:rockchip_phynode_usb_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC DesignWare and Mentor USB OTG controller cores.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_usb_otg_core",
+    srcs = ["dwc_otg.c", "musb_otg.c"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", "//sys/dev/usb:device_io_kernel_ehci_headers",
+        "//sys/dev/usb:device_io_usb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC DesignWare USB OTG ACPI, FDT and HiSilicon attachments.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_dwc_otg_attachments",
+    srcs = ["dwc_otg_acpi.c", "dwc_otg_fdt.c", "dwc_otg_hisi.c"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", "//sys/dev/usb:device_io_kernel_ehci_headers",
+        "//sys/dev/usb:device_io_usb_if_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC Allwinner Mentor USB and no-op USB PHY.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_allwinner_usb",
+    srcs = ["musb_otg_allwinner.c", "usb_nop_xceiv.c"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", "//sys/arm/allwinner:arm64_usb_headers",
+        "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb:device_io_usb_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/dev/phy:rockchip_headers", "//sys/dev/phy:rockchip_phydev_if_headers",
+        "//sys/dev/phy:rockchip_phynode_if_headers", "//sys/dev/phy:rockchip_phynode_usb_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC Marvell EHCI attachment.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_marvell_ehci",
+    srcs = ["ehci_mv.c"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", "//sys/arm/mv:arm64_usb_headers",
+        "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb:device_io_usb_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC DesignWare 3 core and platform integrations.
+bsd_source_headers(name = "arm64_dwc3_headers", hdrs = glob(["dwc3/*.h"]))
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_dwc3",
+    srcs = ["dwc3/dwc3.c", "dwc3/aw_dwc3.c", "dwc3/rk_dwc3.c", "xlnx_dwc3.c"],
+    deps = [
+        ":arm64_generic_usb_controller_headers", ":arm64_dwc3_headers", ":arm64_generic_usb_if_headers",
+        "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb:device_io_usb_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/dev/phy:rockchip_headers", "//sys/dev/phy:rockchip_phydev_if_headers",
+        "//sys/dev/phy:rockchip_phynode_if_headers", "//sys/dev/phy:rockchip_phynode_usb_if_headers",
+        "//sys/dev/syscon:rockchip_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)

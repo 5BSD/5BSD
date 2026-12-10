@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "aw_thermal",
+    objects = ["//sys/arm/allwinner:arm64_aw_thermal_module_object_files"])

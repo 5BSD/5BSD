@@ -155,3 +155,5 @@ bsd_source_headers(name = "cross_storage_bus_iser_icl_iser_module_headers", hdrs
 bsd_source_headers(name = "standalone_sa_headers", hdrs = ['compiler.h', 'compiler_attributes.h', 'compiler_types.h'], visibility = ["//stand/libsa:__pkg__"])
 
 bsd_source_headers(name = "standalone_sa_efi_headers", hdrs = ['compiler.h', 'compiler_attributes.h', 'compiler_types.h'], visibility = ["//stand/libsa:__pkg__"])
+
+bsd_source_headers(name = "arm64_linux_clk_headers", hdrs = ["clk.h"], visibility = ["//sys/compat/linuxkpi/common/src:__pkg__"])

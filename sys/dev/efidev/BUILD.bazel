@@ -29,3 +29,20 @@ amd64_generic_module_objects(name = "efirt_efidev_module", srcs = ["efidev.c"],
 amd64_generic_module_objects(name = "efirt_efirtc_module", srcs = ["efirtc.c"],
     deps = ["//sys/isa:tracing_core_headers", "//sys/kern:bus_if_headers", "//sys/kern:clock_if_headers", "//sys/kern:device_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = [], preinclude_headers = [], textual_hdrs = [])
+
+# ARM64 GENERIC EFI runtime and clock devices.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_efi_devices",
+    srcs = ["efidev.c", "efirt.c", "efirtc.c"],
+    deps = [
+        "//sys/isa:peripheral_devices_kernel_efidev_headers",
+        "//sys/contrib/dev/acpica/include:peripheral_devices_kernel_efirt_headers",
+        "//sys/vm:peripheral_devices_kernel_efirt_headers",
+        "//sys/kern:peripheral_devices_kernel_bus_if_headers",
+        "//sys/kern:peripheral_devices_kernel_clock_if_headers",
+        "//sys/kern:peripheral_devices_kernel_device_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS,
+)

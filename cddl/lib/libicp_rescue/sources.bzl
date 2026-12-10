@@ -32,10 +32,10 @@ RESCUE_C_SUFFIX_SOURCES = [
     "//sys/contrib/openzfs:module/icp/core/kcf_callprov.c",
     "//sys/contrib/openzfs:module/icp/core/kcf_mech_tabs.c",
     "//sys/contrib/openzfs:module/icp/core/kcf_prov_tabs.c",
-    "//sys/contrib/openzfs:module/icp/asm-x86_64/aes/aeskey.c",
     "//sys/contrib/openzfs:module/zfs/zfs_impl.c",
 ]
-RESCUE_ASM_SOURCES = [
+RESCUE_AMD64_ASM_C_SOURCES = ["//sys/contrib/openzfs:module/icp/asm-x86_64/aes/aeskey.c"]
+RESCUE_AMD64_ASM_SOURCES = [
     "//sys/contrib/openzfs:module/icp/asm-x86_64/aes/aes_amd64.S",
     "//sys/contrib/openzfs:module/icp/asm-x86_64/aes/aes_aesni.S",
     "//sys/contrib/openzfs:module/icp/asm-x86_64/modes/gcm_pclmulqdq.S",
@@ -47,6 +47,12 @@ RESCUE_ASM_SOURCES = [
     "//sys/contrib/openzfs:module/icp/asm-x86_64/blake3/blake3_avx512.S",
     "//sys/contrib/openzfs:module/icp/asm-x86_64/blake3/blake3_sse2.S",
     "//sys/contrib/openzfs:module/icp/asm-x86_64/blake3/blake3_sse41.S",
+]
+RESCUE_AARCH64_ASM_SOURCES = [
+    "//sys/contrib/openzfs:module/icp/asm-aarch64/blake3/b3_aarch64_sse2.S",
+    "//sys/contrib/openzfs:module/icp/asm-aarch64/blake3/b3_aarch64_sse41.S",
+    "//sys/contrib/openzfs:module/icp/asm-aarch64/sha2/sha256-armv8.S",
+    "//sys/contrib/openzfs:module/icp/asm-aarch64/sha2/sha512-armv8.S",
 ]
 RESCUE_GCM_SOURCES = [
     "//sys/contrib/openzfs:module/icp/algs/modes/gcm.c",

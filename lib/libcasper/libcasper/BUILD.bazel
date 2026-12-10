@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_dtrace_bootstrap.bzl", "target_dtrace_bootstrap")
+_DTRACE_BOOTSTRAP = target_dtrace_bootstrap()
 load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_dtrace.bzl", "bsd_dtrace_spec", "bsd_dtrace_cc_objects")
 
@@ -26,12 +28,13 @@ bsd_dtrace_spec(
     output = "casper_provider.o",
     flags = ["-C", "-x", "nolibs"],
     object_path_mode = "relative",
-    dtrace = "@bsd_sdk//toolchain:extra_dtrace",
+    dtrace = _DTRACE_BOOTSTRAP.tool,
     cpp = "@bsd_sdk//toolchain:bin/cpp",
     linker = "@bsd_sdk//toolchain:bin/ld.lld",
     objcopy = "@bsd_sdk//toolchain:bin/llvm-objcopy",
     drti = "//tools/build/bazel:dtrace_runtime_object",
-    tool_inputs = ["@bsd_sdk//toolchain:extra_dtrace_runtime", "@bsd_sdk//toolchain:compile_inputs",
+    runtime_libraries = _DTRACE_BOOTSTRAP.runtime,
+    tool_inputs = [ "@bsd_sdk//toolchain:compile_inputs",
                    "@bsd_sdk//toolchain:link_inputs", "@bsd_sdk//toolchain:objcopy_inputs"],
 )
 bsd_dtrace_cc_objects(

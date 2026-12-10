@@ -3056,7 +3056,7 @@ linux_prlimit64(struct thread *td, struct linux_prlimit64_args *args)
 	exec_blocked = false;
 	flags = PGET_HOLD | PGET_NOTWEXIT;
 	if (args->new != NULL)
-		flags |= PGET_CANDEBUG;
+		flags |= PGET_CANCONTROL;	/* a write: FK3, R-D14 */
 	else
 		flags |= PGET_CANSEE;
 	if (args->pid == 0) {
@@ -3069,7 +3069,7 @@ linux_prlimit64(struct thread *td, struct linux_prlimit64_args *args)
 		exec_blocked = true;
 		PROC_LOCK(p);
 		execve_block_wait(td, p);
-		error = args->new != NULL ? p_candebug(td, p) :
+		error = args->new != NULL ? p_cancontrol(td, p) :
 		    p_cansee(td, p);
 		PROC_UNLOCK(p);
 		if (error != 0)
@@ -3690,7 +3690,8 @@ linux_process_vm_rw(struct thread *td, l_pid_t pid,
 
 	/* Find target process, check permission. */
 	p = NULL;
-	error = pget(pid, PGET_HOLD | PGET_CANDEBUG | PGET_NOTWEXIT, &p);
+	/* process_vm_readv/writev control p (5BSD FK3, R-D14). */
+	error = pget(pid, PGET_HOLD | PGET_CANCONTROL | PGET_NOTWEXIT, &p);
 	if (error != 0) {
 		if (error == EACCES)
 			error = EPERM;

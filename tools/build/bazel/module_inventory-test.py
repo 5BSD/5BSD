@@ -265,5 +265,23 @@ class ModuleInventoryTests(unittest.TestCase):
             self.assertIn("parse failed", result["build_inventory_error"])
 
 
+    def test_arm64_declarations_require_literal_unconditional_arch_and_matching_module(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            module = root / "sys/modules/example"
+            module.mkdir(parents=True)
+            build = module / "BUILD.bazel"
+            build.write_text('load("//tools/build/bazel:cross_generic_module.bzl", cross = "cross_generic_module")\n'
+                             '[cross(arch = a, module = "example", objects = []) for a in ["arm64", "riscv"]]\n'
+                             'cross(arch = "riscv", module = "example", objects = [])\n'
+                             '[cross(arch = a, module = "example", objects = []) for a in ["arm64"] if enabled]\n'
+                             'cross(arch = "arm64", module = "other", objects = [])\n')
+            rows = module_description(root, Path("example"), "example")["arm64_module_declarations"]
+            self.assertEqual(rows, [{"macro": "cross_generic_module", "module": "example", "line": 2}])
+            build.write_text('load("//unrelated:rules.bzl", "cross_generic_module")\n'
+                             'cross_generic_module(arch = "arm64", module = "example", objects = [])\n')
+            self.assertEqual(module_description(root, Path("example"), "example")["arm64_module_declarations"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

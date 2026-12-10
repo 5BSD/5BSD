@@ -123,3 +123,9 @@ amd64_generic_kernel_objects(name = "generic_kobj_builtins_isa_if", srcs = [":bu
 
 bsd_source_headers(name = "device_families_module_context_1", hdrs = ["isavar.h", "pnpvar.h", "rtc.h"], includes = [],
     visibility = ["//sys/dev/ipmi:__pkg__"])
+
+# ARM64 GENERIC generated isa interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_isa_if", srcs = [":builtin_isa_if_source"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/isa:kobj_builtins_physical_isa_if_headers", "//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/isa:kobj_builtins_kernel_isa_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)

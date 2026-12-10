@@ -16,7 +16,7 @@ cc_library(name = "kdb5",
     hdrs = [":error_header"], includes = ["."],
     deps = ["//crypto/krb5/src/lib/kdb:headers"] + _DEPS,
     local_defines = ["KDB5_USE_LIB_KDB_DB2"],
-    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":kdb5"], visibility = ["//visibility:public"])
 cc_shared_library(name = "kdb5_shared", deps = [":kdb5"],

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "config_headers", hdrs = ["kmp_config.h", "kmp_i18n_default.inc", "kmp_i18n_id.inc", "omp-tools.h", "omp.h"], includes = ["."])
 _CXX_SOURCES = ['//contrib/llvm-project/openmp/runtime/src:thirdparty/ittnotify/ittnotify_static.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_affinity.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_alloc.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_atomic.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_barrier.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_cancel.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_csupport.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_debug.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_dispatch.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_environment.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_error.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_ftn_cdecl.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_ftn_extra.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_global.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_gsupport.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_i18n.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_io.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_itt.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_lock.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_runtime.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_sched.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_settings.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_str.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_taskdeps.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_tasking.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_threadprivate.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_utility.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_version.cpp', '//contrib/llvm-project/openmp/runtime/src:kmp_wait_release.cpp', '//contrib/llvm-project/openmp/runtime/src:ompt-general.cpp', '//contrib/llvm-project/openmp/runtime/src:z_Linux_util.cpp']
 cc_library(name = "objects", srcs = _CXX_SOURCES,
@@ -44,7 +44,7 @@ bsd_install_archive(
 
 load("@rules_cc//cc:defs.bzl", "cc_test")
 cc_test(name = "runtime_test", srcs = ["runtime_test.c"],
-    deps = [":omp", ":config_headers", "//lib/libc:shared_link_interface"],
+    deps = [":omp", ":config_headers", "//lib/libc:shared_link_interface", "//lib/libcompiler_rt:compiler_rt"],
     dynamic_deps = [":omp_shared", "//lib/libthr:thr_shared", "//lib/msun:m_shared", "//lib/libc:c_shared", "//lib/libsys:sys_shared"],
     linkopts = ["-nodefaultlibs"],
     copts = ["-fopenmp", "-UNDEBUG"], features = ["bsd_test_runtime_paths"],

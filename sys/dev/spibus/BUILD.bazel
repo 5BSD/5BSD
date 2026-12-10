@@ -6,12 +6,12 @@ kernel_interfaces(srcs = glob(["*_if.m"]))
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
 bsd_source_headers(name = "gpio_module_context_0", hdrs = ["spi.h", "spibusvar.h"], includes = [],
-    visibility = ["//sys/dev/gpio:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/spibus:__pkg__"])
+    visibility = ["//sys/dev/tpm:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/gpio:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/spibus:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 filegroup(name = "spibus_if_module_header", srcs = [":spibus_if"], output_group = "header")
-cc_library(name = "spibus_if_headers", hdrs = [":spibus_if_module_header"], strip_include_prefix = "spibus_if.generated", visibility = ["//sys/dev/gpio:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/dev/flash:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/spibus:__pkg__"])
+cc_library(name = "spibus_if_headers", hdrs = [":spibus_if_module_header"], strip_include_prefix = "spibus_if.generated", visibility = ["//sys/dev/tpm:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/gpio:__pkg__", "//sys/dev/atopcase:__pkg__", "//sys/dev/flash:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/spibus:__pkg__"])
 
 bsd_source_headers(name = "spi_module_context_1", hdrs = ["spi.h"], includes = [],
     visibility = ["//sys/dev/flash:__pkg__", "//sys/dev/spibus:__pkg__"])
@@ -78,3 +78,53 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     srcs = ['spigen.c'],
     deps = ["//sys/dev/ofw:cross_io_bus_spigen_spigen_module_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/dev/spibus:gpio_module_context_0", "//sys/dev/spibus:spibus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/vm:spi_module_context_1", "//sys/" + arch + "/conf:generic_opt_platform_header", "//sys/" + arch + "/conf:generic_opt_spi_header"],
 ) for arch in ['arm64', 'riscv']]
+
+# ARM64 GENERIC SPI framework and generated interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_spibus",
+    srcs = ["spibus.c", "ofw_spibus.c", "acpi_spibus.c", ":spibus_if_module_source"],
+    deps = [
+        ":gpio_module_context_0", ":spi_module_context_1", ":spi_module_context_2", ":spibus_if_headers",
+        "//sys/contrib/dev/acpica/include:peripheral_devices_kernel_acpi_iicbus_headers",
+        "//sys/contrib/libfdt:mii_family_headers", "//sys/dev/acpica:acpi_if_headers",
+        "//sys/dev/acpica:lowlevel_kernel_mp_machdep_headers", "//sys/dev/fdt:mii_family_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/net:cross_io_bus_gpiokeys_gpiokeys_module_headers", "//sys/vm:core_kernel_tty_headers",
+        "//sys/arm64/conf:generic_opt_acpi_header",
+    ],
+)
+
+# Rockchip SPI controller selected by ARM64 GENERIC.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_rockchip_spi",
+    srcs = ["controller/rockchip/rk_spi.c"],
+    deps = [
+        ":gpio_module_context_0", ":spibus_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/hwreset:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/vm:core_kernel_tty_headers",
+    ],
+)
+
+# ARM64 Allwinner spibus loadable controller.
+cross_generic_module_objects(arch = "arm64", name = "aw_spi_module",
+    srcs = ["controller/allwinner/aw_spi.c"], deps = [
+        ":gpio_module_context_0", ":spibus_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/hwreset:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/vm:core_kernel_tty_headers",
+    ])
+
+# ARM64 Rockchip rk_spi loadable controller.
+cross_generic_module_objects(arch = "arm64", name = "rk_spi_module",
+    srcs = ["controller/rockchip/rk_spi.c"], deps = [
+        ":gpio_module_context_0", ":spibus_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/hwreset:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/vm:core_kernel_tty_headers",
+    ])

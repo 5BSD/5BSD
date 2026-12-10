@@ -10,7 +10,7 @@ cc_binary(name = "tftpd", srcs = ["tftpd.c"] + TFTP_SOURCES,
     dynamic_deps = select({"//tools/build/bazel/config:tcp_wrappers_enabled": ["//lib/libwrap:wrap_shared"], "//conditions:default": []}),
     local_defines = select({"//tools/build/bazel/config:tcp_wrappers_enabled": ["LIBWRAP"], "//conditions:default": []}),
     copts = ["-fPIE"], linkopts = ["-pie"] + nis_runtime_linkopts(),
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "tftpd", manual = "tftpd.8", man_section = "8", package = "utilities", bindir = "/usr/libexec")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

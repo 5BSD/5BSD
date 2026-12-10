@@ -16,6 +16,11 @@ cc_library(name = "abi_headers", hdrs = ["mac_abac.h"], strip_include_prefix = "
         "//tests/sys/security/oes:__pkg__"])
 exports_files(["mac_abac.h"], visibility = ["//usr.sbin/mac_abac_ctl:__pkg__"])
 
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = _KERNEL_SOURCES,
+    deps = [":headers", "//sys/arm64/conf:generic_opt_dq_header", "//sys/dev/dq:kernel_headers"])
+
 load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 
 [cross_generic_module_objects(

@@ -42,3 +42,11 @@ load("//tools/build/bazel:kernel_common.bzl", "KERNEL_BUILTIN_WARNING_FLAGS")
 amd64_generic_kernel_objects(name = "generic_ethernet_if_bge", srcs = ["if_bge.c"],
     deps = ["//sys/dev/mii:device_id_headers", "//sys/contrib/ck:ethernet_kernel_if_alc_headers", "//sys/dev/bge:ethernet_kernel_if_bge_headers", "//sys/dev/mii:ethernet_kernel_if_bce_headers", "//sys/dev/pci:ethernet_kernel_if_alc_headers", "//sys/net:ethernet_kernel_if_bge_headers", "//sys/netinet:ethernet_kernel_if_alc_headers", "//sys/netinet6:ethernet_kernel_if_alc_headers", "//sys/vm:ethernet_kernel_if_alc_headers", "//sys/kern:ethernet_kernel_bus_if_headers", "//sys/kern:ethernet_kernel_device_if_headers", "//sys/dev/mii:ethernet_kernel_miibus_if_headers", "//sys/amd64/conf:ethernet_kernel_opt_device_polling_header", "//sys/amd64/conf:ethernet_kernel_opt_platform_header", "//sys/dev/pci:ethernet_kernel_pci_if_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+
+# ARM64 GENERIC selection of the existing driver.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_ethernet_if_bge", srcs = ["if_bge.c"],
+    deps = ["//sys/dev/ofw:arm64_machine_if_headers", "//sys/vm:kernel_headers", "//sys/dev/ofw:arm64_machine_headers", "//sys/arm64/conf:generic_opt_platform_header", "//sys/arm64/conf:generic_opt_device_polling_header", "//sys/dev/mii:device_id_headers", "//sys/contrib/ck:ethernet_kernel_if_alc_headers", "//sys/dev/bge:ethernet_kernel_if_bge_headers", "//sys/dev/mii:ethernet_kernel_if_bce_headers", "//sys/dev/pci:ethernet_kernel_if_alc_headers", "//sys/net:ethernet_kernel_if_bge_headers", "//sys/netinet:ethernet_kernel_if_alc_headers", "//sys/netinet6:ethernet_kernel_if_alc_headers", "//sys/vm:ethernet_kernel_if_alc_headers", "//sys/kern:ethernet_kernel_bus_if_headers", "//sys/kern:ethernet_kernel_device_if_headers", "//sys/dev/mii:ethernet_kernel_miibus_if_headers", "//sys/dev/pci:ethernet_kernel_pci_if_headers"],
+    early_deps = ["//sys/contrib/ck:kernel_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)

@@ -2307,7 +2307,8 @@ fasttrap_makeprobe_checked(fasttrap_probe_spec_t *probe)
 	}
 	PROC_LOCK(p);
 	execve_block_wait(td, p);
-	ret = p_candebug(td, p);
+	/* Instrumenting p's text controls p (5BSD FK3, R-D14). */
+	ret = p_cancontrol(td, p);
 	PROC_UNLOCK(p);
 	SDT_PROBE2(dtrace_fasttrap, , , makeprobe, probe->ftps_pid, ret);
 	if (ret == 0)

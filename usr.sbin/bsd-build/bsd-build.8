@@ -3084,6 +3084,17 @@ They configure native generated audio headers, not a running audio device.
 The optional build-settings object maps source target labels to JSON boolean,
 integer or string values for declared Bazel settings.
 Native command-line flags and composite values are not accepted in this object.
+The //tools/build/bazel/config:kernel_ufs_acl setting accepts
+.Dq auto ,
+.Dq yes
+or
+.Dq no .
+Its default is
+.Dq auto ,
+which follows the checked GENERIC UFS_ACL default for the selected architecture.
+The setting controls both kernel configuration and conditional ACL source
+selection; it does not itself qualify a kernel or package.
+.Pp
 The boolean //tools/build/bazel/config:kernel_zstdio defaults to true for
 native amd64 GENERIC configuration.
 It explicitly overrides ZSTDIO through the native config parser and is also

@@ -5,7 +5,7 @@ load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load("//tools/build/bazel:configured_version_map.bzl", "bsd_configured_version_map")
 cc_library(name = "headers", hdrs = ['libusb20.h', 'libusb20_desc.h', 'usb.h', 'libusb.h', 'libusb10.h', 'libusb20_int.h'], strip_include_prefix = ".", visibility = ["//visibility:public"])
 cc_library(name = "usb", srcs = ['libusb20.c', 'libusb20_desc.c', 'libusb20_ugen20.c', 'libusb01.c', 'libusb10.c', 'libusb10_desc.c', 'libusb10_hotplug.c', 'libusb10_io.c'], deps = [":headers", "//lib/libthr:thr"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":usb"], visibility = ["//visibility:public"])
 bsd_configured_version_map(
     name = "version_map",

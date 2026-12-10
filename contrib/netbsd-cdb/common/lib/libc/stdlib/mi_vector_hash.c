@@ -95,7 +95,14 @@ mi_vector_hash(const void * __restrict key, size_t len, uint32_t seed,
 	a = b = FIXED_SEED;
 	c = seed;
 
-	if ((uintptr_t)key & 3) {
+	/*
+	 * 5BSD local: the word loop below reads whole 32-bit words, so for a
+	 * length that is not a multiple of 4 its last read runs up to three
+	 * bytes past the key (never across a page, but outside the object:
+	 * AddressSanitizer reports it).  Such keys take the byte path, which
+	 * computes the same hash.
+	 */
+	if (((uintptr_t)key & 3) != 0 || (len & 3) != 0) {
 		k = key;
 		while (len >= 12) {
 			a += le32dec(k);

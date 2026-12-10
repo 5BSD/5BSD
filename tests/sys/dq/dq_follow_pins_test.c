@@ -1264,8 +1264,12 @@ ATF_TC_BODY(p9_zombie_attached_requester_esrch, tc)
 }
 
 /*
- * P15: an attached P takes control of an unattached process of the same
- * uid (G8).  T executes the path the debugger wrote into its memory.
+ * P15, inverted by FK3 (dq-supervision-follows-responsibility.md 8.1 P15,
+ * 4.4 R-D14, Q17): on dev an attached P took control of an unattached
+ * process of the same uid (G8: PT_ATTACH 0, and T executed the path the
+ * debugger wrote into its memory).  FK3 refuses every ptrace request of an
+ * attached P against a process off its binding (EPERM), so T gets no path
+ * and executes nothing.
  */
 
 static char p15_path[64];
@@ -1293,7 +1297,8 @@ p15_body(void *arg)
 	(void)close(a->res[0]);
 	memset(&r, 0, sizeof(r));
 	r.attach = ptrace(PT_ATTACH, a->t, NULL, 0) == 0 ? 0 : errno;
-	r.stopped = waitpid(a->t, &status, 0) == a->t && WIFSTOPPED(status);
+	r.stopped = r.attach == 0 && waitpid(a->t, &status, 0) == a->t &&
+	    WIFSTOPPED(status);
 	piod.piod_op = PIOD_WRITE_D;
 	piod.piod_offs = p15_path;
 	piod.piod_addr = __DECONST(char *, path);
@@ -1308,11 +1313,11 @@ p15_body(void *arg)
 ATF_TC(p15_ptrace_unattached);
 ATF_TC_HEAD(p15_ptrace_unattached, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "FS0 P15 (G8; FK3 inverts on Q17: "
-	    "EPERM): an attached P PT_ATTACHes an unattached process T of "
-	    "the same uid (0), writes a path into its memory (PT_IO) and "
-	    "detaches; T then executes that path, unconsulted; P's own "
-	    "lookup is posted");
+	atf_tc_set_md_var(tc, "descr", "FS0 P15, inverted by FK3 (G8, Q17): "
+	    "an attached P's PT_ATTACH, PT_IO write and PT_DETACH against an "
+	    "unattached process T of the same uid are EPERM; T, given no "
+	    "path, executes nothing (exit 122, no marker); P's own lookup is "
+	    "posted");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(p15_ptrace_unattached, tc)
@@ -1360,16 +1365,17 @@ ATF_TC_BODY(p15_ptrace_unattached, tc)
 	ATF_REQUIRE_EQ(sizeof(r), dqt_read_full(a.res[0], &r, sizeof(r)));
 	(void)close(a.res[0]);
 	fs_check_exit(fs_kid_wait(&p), 0, "P");
-	ATF_CHECK_EQ_MSG(0, r.attach, "PT_ATTACH: %s", strerror(r.attach));
-	ATF_CHECK_MSG(r.stopped, "T did not stop for the debugger");
-	ATF_CHECK_EQ_MSG(0, r.io, "PT_IO write: %s", strerror(r.io));
-	ATF_CHECK_EQ_MSG(0, r.detach, "PT_DETACH: %s", strerror(r.detach));
-	/* (m): T executed the path it was given. */
+	ATF_CHECK_EQ_MSG(EPERM, r.attach, "PT_ATTACH: %s", strerror(r.attach));
+	ATF_CHECK_MSG(!r.stopped, "T stopped for the debugger");
+	ATF_CHECK_EQ_MSG(EPERM, r.io, "PT_IO write: %s", strerror(r.io));
+	ATF_CHECK_EQ_MSG(EPERM, r.detach, "PT_DETACH: %s",
+	    strerror(r.detach));
+	/* (m): T ran on, given no path: it executed nothing. */
 	ATF_REQUIRE_EQ(1, write(go[1], "g", 1));
 	fs_read_text(mark[0], marks, sizeof(marks));
 	ATF_REQUIRE_EQ(0, pdwait(tpd, &status, WEXITED, NULL, NULL));
-	fs_check_exit(status, 0, "T");
-	ATF_CHECK_MSG(strcmp(marks, "m") == 0, "T's marker \"%s\"", marks);
+	fs_check_exit(status, 122, "T");
+	ATF_CHECK_MSG(marks[0] == '\0', "T's marker \"%s\"", marks);
 	fs_check_not_posted(&c, "p15_image", "T's exec");
 	/* (+): P's own lookup. */
 	ATF_CHECK_EQ(ENOENT, r.probe);

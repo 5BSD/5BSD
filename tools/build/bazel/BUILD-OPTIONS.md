@@ -30,6 +30,13 @@ Never use `kernel_debug=false` as a substitute for GENERIC-NODEBUG.
 For performance comparisons, match diagnostics, allocator mode, optimization,
 CTF and debug-package choices explicitly on both build systems.
 
+The typed `kernel_ufs_acl` setting selects UFS ACL kernel sources from the
+same verified GENERIC configuration. Its default is `auto` (enabled in the
+current AMD64, ARM64 and RISC-V GENERIC configurations); `yes` and `no` request
+explicit config overrides. The AMD64 input inventory and ARM64/RISC-V core
+object groups use that same setting. This does not establish full-system
+qualification for either option value.
+
 ## Existing native configuration surfaces
 
 - Kernel: source GENERIC configuration/parser and shared checked overrides in

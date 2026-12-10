@@ -290,6 +290,9 @@ amd64_generic_kernel_objects(name = "generic_acl", srcs = ["subr_acl_nfs4.c", "v
     deps = ["//sys/dev/dq:headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/security/mac:framework_headers",
         "//sys/security/audit:kernel_headers"])
 
+amd64_generic_kernel_objects(name = "generic_acl_posix1e", srcs = ["subr_acl_posix1e.c"],
+    deps = ["//sys/vm:kernel_headers"])
+
 amd64_generic_kernel_objects(name = "generic_extattr", srcs = ["vfs_extattr.c"],
     deps = ["//sys/dev/dq:headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/security/mac:framework_headers",
         "//sys/security/audit:kernel_headers", "//sys/amd64/conf:generic_opt_capsicum_header"])
@@ -347,7 +350,7 @@ amd64_generic_kernel_objects(name = "generic_file_locks", srcs = ["kern_lockf.c"
 amd64_generic_kernel_objects(name = "generic_memory_descriptors", srcs = ["subr_memdesc.c", "subr_sglist.c"],
     deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
 
-cc_library(name = "busdma_bounce_implementation", textual_hdrs = ["subr_busdma_bounce.c"], visibility = ["//sys/x86/x86:__pkg__"])
+cc_library(name = "busdma_bounce_implementation", textual_hdrs = ["subr_busdma_bounce.c"], visibility = ["//sys/x86/x86:__pkg__", "//sys/arm64/arm64:__pkg__"])
 
 amd64_generic_kernel_objects(name = "generic_device_resources", srcs = ["subr_devstat.c", "subr_rman.c"],
     deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/netinet:address_headers",
@@ -548,6 +551,16 @@ amd64_generic_kernel_objects(name = "generic_core_imgact_shell", srcs = ["imgact
 amd64_generic_kernel_objects(name = "generic_core_init_sysent", srcs = ["init_sysent.c"],
     deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+amd64_generic_kernel_objects(name = "generic_core_sys_channel", srcs = ["sys_channel.c"],
+    deps = ["//sys/amd64/conf:generic_opt_channel_header", "//sys/net:network_headers",
+        "//sys/security/audit:kernel_headers", "//sys/security/mac:framework_headers", "//sys/vm:kernel_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+amd64_generic_kernel_objects(name = "generic_core_kern_execpolicy", srcs = ["kern_execpolicy.c"],
+    deps = ["//sys/amd64/conf:generic_opt_dq_header", "//sys/amd64/conf:generic_opt_execpolicy_header", "//sys/vm:kernel_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+amd64_generic_kernel_objects(name = "generic_core_kern_audit_token", srcs = ["kern_audit_token.c"],
+    deps = ["//sys/amd64/conf:generic_opt_dq_header", "//sys/security/audit:kernel_headers", "//sys/vm:kernel_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_core_kern_boottrace", srcs = ["kern_boottrace.c"],
     deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
@@ -571,6 +584,9 @@ amd64_generic_kernel_objects(name = "generic_core_kern_jail", srcs = ["kern_jail
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_core_kern_jaildesc", srcs = ["kern_jaildesc.c"],
     deps = ["//sys/vm:core_kernel_kern_jaildesc_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+amd64_generic_kernel_objects(name = "generic_core_kern_rdom", srcs = ["kern_rdom.c"],
+    deps = ["//sys/vm:kernel_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_core_kern_jailmeta", srcs = ["kern_jailmeta.c"],
     deps = [],
@@ -756,7 +772,7 @@ cc_library(name = "generic_assym_header", hdrs = [":generic_assym"],
 
 # Low-level amd64 built-in prerequisites.
 bsd_source_headers(name = "lowlevel_kernel_trap_headers", hdrs = ["subr_syscall.c"],
-    visibility = ["//sys/amd64/amd64:__pkg__"])
+    visibility = ["//sys/amd64/amd64:__pkg__", "//sys/arm64/arm64:__pkg__"])
 
 filegroup(name = "linuxkpi_bus_if_header_file", srcs = [":bus_if"], output_group = "header")
 cc_library(name = "linuxkpi_bus_if_headers", hdrs = [":linuxkpi_bus_if_header_file"],
@@ -964,6 +980,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "init_sysent.c",
         "ksched.c",
         "kern_acct.c",
+        "kern_audit_token.c",
         "kern_boottrace.c",
         "kern_clock.c",
         "kern_clocksource.c",
@@ -982,6 +999,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "kern_et.c",
         "kern_event.c",
         "kern_exec.c",
+        "kern_execpolicy.c",
         "kern_exit.c",
         "kern_fdswap.c",
         "kern_fail.c",
@@ -992,6 +1010,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "kern_intr.c",
         "kern_jail.c",
         "kern_jaildesc.c",
+        "kern_rdom.c",
         "kern_jailmeta.c",
         "kern_kexec.c",
         "kern_khelp.c",
@@ -1051,7 +1070,6 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "sched_shim.c",
         "sched_ule.c",
         "subr_acl_nfs4.c",
-        "subr_acl_posix1e.c",
         "subr_autoconf.c",
         "subr_blist.c",
         "subr_boot.c",
@@ -1109,6 +1127,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "subr_vmem.c",
         "subr_witness.c",
         "sys_capability.c",
+        "sys_channel.c",
         "sys_eventfd.c",
         "kern_envfd.c",
         "sys_generic.c",
@@ -1166,7 +1185,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "subr_intr.c",
         "subr_physmem.c",
         "subr_busdma_bufalloc.c",
-    ],
+    ] + select({"//tools/build/bazel/config:kernel_ufs_acl_enabled": ["subr_acl_posix1e.c"], "//conditions:default": []}),
     deps = [
         "//sys/dev/dq:headers",
         "//sys/contrib/ck:cross_core_builtin_headers",
@@ -1194,6 +1213,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "//sys/security/audit:cross_core_builtin_headers",
         "//sys/security/mac:cross_core_builtin_headers",
         "//sys/teken:cross_core_builtin_headers",
+        "//sys/ufs/ufs:kernel_headers",
         "//sys/vm:cross_core_builtin_headers",
         "//sys/arm64/conf:core_builtin_options_headers",
         "//sys/kern:bus_if_headers",
@@ -1334,7 +1354,6 @@ cross_generic_kernel_objects(arch = "riscv", name = "generic_core",
         "sched_shim.c",
         "sched_ule.c",
         "subr_acl_nfs4.c",
-        "subr_acl_posix1e.c",
         "subr_autoconf.c",
         "subr_blist.c",
         "subr_boot.c",
@@ -1447,7 +1466,7 @@ cross_generic_kernel_objects(arch = "riscv", name = "generic_core",
         "subr_efi_map.c",
         "subr_intr.c",
         "subr_physmem.c",
-    ],
+    ] + select({"//tools/build/bazel/config:kernel_ufs_acl_enabled": ["subr_acl_posix1e.c"], "//conditions:default": []}),
     deps = [
         "//sys/dev/dq:headers",
         "//sys/contrib/ck:cross_core_builtin_headers",
@@ -1553,3 +1572,77 @@ cc_library(name = "pic_if_headers", hdrs = [":pic_if_header_file"],
     strip_include_prefix = "pic_if.generated", visibility = ["//visibility:public"])
 
 filegroup(name = 'standalone_sa_core_sources', srcs = ['subr_boot.c'], visibility = ["//stand/libsa:__pkg__"])
+
+# ARM64 GENERIC core generated kernel interfaces.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_bus_if", srcs = [":builtin_bus_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_clock_if", srcs = [":builtin_clock_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_clock_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_cpufreq_if", srcs = [":builtin_cpufreq_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_cpufreq_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_device_if", srcs = [":builtin_device_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_linker_if", srcs = [":builtin_linker_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_linker_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_serdev_if", srcs = [":builtin_serdev_if_source"],
+    deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/kern:kobj_builtins_kernel_serdev_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+filegroup(name = "arm64_msi_if_source", srcs = [":msi_if"], output_group = "source")
+filegroup(name = "arm64_pic_if_source", srcs = [":pic_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_msi_if", srcs = [":arm64_msi_if_source"],
+    deps = [":msi_if_headers", "//sys/dev/iommu:arm64_machine_headers", ":bus_if_headers", ":device_if_headers"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_pic_if", srcs = [":arm64_pic_if_source"],
+    deps = [":pic_if_headers", ":bus_if_headers", ":device_if_headers"])
+filegroup(name = "arm64_generic_core_interfaces_object_files", srcs = [
+    ":arm64_generic_kobj_builtins_bus_if_object_files",
+    ":arm64_generic_kobj_builtins_clock_if_object_files",
+    ":arm64_generic_kobj_builtins_cpufreq_if_object_files",
+    ":arm64_generic_kobj_builtins_device_if_object_files",
+    ":arm64_generic_kobj_builtins_linker_if_object_files",
+    ":arm64_generic_kobj_builtins_serdev_if_object_files",
+    ":arm64_generic_msi_if_object_files", ":arm64_generic_pic_if_object_files",
+], visibility = ["//visibility:public"])
+
+# Registration code generated by fw_stub.awk for the built-in Tegra payload.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_tegra210_fw_stub",
+    srcs = ["//sys/tools:tegra210_xusb_fw_stub"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+
+# NORMAL_FWO has no CTF conversion; retain its linker-visible .fwo name.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_tegra210_fwo_input",
+    srcs = ["firmw.S"], convert_ctf = False,
+    pre_copts = ["-x", "assembler-with-cpp", "-DLOCORE"],
+    additional_compiler_inputs = ["//sys/contrib/dev/nvidia:tegra210_xusb_firmware"],
+    copts = ["-DFIRMW_SYMBOL=tegra210_xusb_fw",
+        "-DFIRMW_FILE=\\\"$(execpath //sys/contrib/dev/nvidia:tegra210_xusb_firmware)\\\""])
+load("//tools/build/bazel:bsd_named_file.bzl", "bsd_named_file")
+bsd_named_file(name = "arm64_generic_tegra210_fwo",
+    src = ":arm64_generic_tegra210_fwo_input_object_files", output = "tegra210_xusb.fwo",
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:extra_python_runtime", "@bsd_sdk//toolchain:python_stdlib"],
+    visibility = ["//visibility:public"])
+
+# Generated link-tail sources for ARM64 GENERIC.
+bsd_kernel_version(name = "arm64_generic_version_source", identity = "//sys/arm64/conf:generic_identity",
+    compiler_inputs = "@bsd_sdk//toolchain:compile_inputs",
+    shell = "@bsd_sdk//toolchain:sh", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:sh_runtime"],
+    libraries = ["//lib/msun:m_shared", "@bsd_sdk//toolchain:execution-runtime/lib/libc.so.7",
+        "@bsd_sdk//toolchain:execution-runtime/lib/libsys.so.7"], visibility = ["//visibility:public"])
+[cross_generic_kernel_objects(arch = "arm64", name = "generic_link_" + name, srcs = [source],
+    deps = extra, warning_flags = KERNEL_BUILTIN_WARNING_FLAGS,
+    copts = ["-fmacro-prefix-map=$(execpath " + source + ")=" + name + ".c"])
+ for name, source, extra in [
+    ("config", "//sys/arm64/conf:generic_config_source", ["//sys/arm64/conf:generic_link_config_header"]),
+    ("env", "//sys/arm64/conf:generic_env_source", []),
+    ("hints", "//sys/arm64/conf:generic_hints_source", []),
+    ("vnode_if", ":vnode_source", []),
+    ("vers", ":arm64_generic_version_source", []),
+]]

@@ -4,7 +4,7 @@ cc_binary(name = "pflogd", srcs = ["pflogd_5bsd.c", "pflogd_5bsd.h", "//contrib/
     deps = ["//lib/libpcap:pcap", "//lib/libpcap:config_header", "//contrib/libpcap:headers", "//contrib/openbsd-pf/sbin/pflogd:headers", "//sys/netpfil/openbsd-pf/user:util_headers"],
     dynamic_deps = ["//lib/libpcap:pcap_shared"],
     copts = ["-fPIE", "-include", "$(location pflogd_5bsd.h)", "-include", "config.h"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "pflogd", manual = "//contrib/openbsd-pf/sbin/pflogd:pflogd.8",
     package = "pf", bindir = "/sbin", man_section = "8")

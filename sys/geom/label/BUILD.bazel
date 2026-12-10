@@ -87,3 +87,49 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_geom_label_install", directory = "geom/label",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC selected kernel built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label', srcs = ['g_label.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_g_label_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_ext2fs', srcs = ['g_label_ext2fs.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_g_label_ext2fs_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_flashmap', srcs = ['g_label_flashmap.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_g_label_flashmap_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_iso9660', srcs = ['g_label_iso9660.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_g_label_ext2fs_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_msdosfs', srcs = ['g_label_msdosfs.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_msdosfs_headers', '//sys/geom:storage_core_kernel_g_label_ext2fs_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_ntfs', srcs = ['g_label_ntfs.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_nvme_ns_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_ufs', srcs = ['g_label_ufs.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_g_label_ext2fs_headers', '//sys/ufs/ffs:storage_core_kernel_g_label_ufs_headers', '//sys/ufs/ufs:storage_core_kernel_g_label_ufs_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_gpt', srcs = ['g_label_gpt.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_g_label_gpt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_disk_ident', srcs = ['g_label_disk_ident.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_nvme_da_headers', '//sys/geom/multipath:storage_core_kernel_g_label_disk_ident_headers', '//sys/net:storage_core_kernel_cam_headers', '//sys/netinet:storage_core_kernel_cam_headers', '//sys/netinet6:storage_core_kernel_cam_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_storage_core_g_label_swaplinux', srcs = ['g_label_swaplinux.c'],
+    deps = ['//sys/geom/label:storage_core_kernel_g_label_headers', '//sys/geom:storage_core_kernel_g_label_ext2fs_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_storage_core_g_label_object_files",
+    ":arm64_generic_storage_core_g_label_ext2fs_object_files",
+    ":arm64_generic_storage_core_g_label_flashmap_object_files",
+    ":arm64_generic_storage_core_g_label_iso9660_object_files",
+    ":arm64_generic_storage_core_g_label_msdosfs_object_files",
+    ":arm64_generic_storage_core_g_label_ntfs_object_files",
+    ":arm64_generic_storage_core_g_label_ufs_object_files",
+    ":arm64_generic_storage_core_g_label_gpt_object_files",
+    ":arm64_generic_storage_core_g_label_disk_ident_object_files",
+    ":arm64_generic_storage_core_g_label_swaplinux_object_files",
+], visibility = ["//visibility:public"])

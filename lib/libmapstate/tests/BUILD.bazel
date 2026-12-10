@@ -6,5 +6,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load(":tests.bzl", "mapstate_tests")
 mapstate_tests()
 # The helpers header, for usr.sbin/mapstatectl/tests (-I of this directory).
-cc_library(name = "test_header", hdrs = ["mapstate_test.h"], strip_include_prefix = ".",
-    visibility = ["//usr.sbin/mapstatectl/tests:__pkg__"])
+cc_library(name = "test_header", hdrs = ["mapstate_test.h", "mapstate_fi.h", "mapstate_work.h"],
+    strip_include_prefix = ".", visibility = ["//usr.sbin/mapstatectl/tests:__pkg__", "//lib/libmapstate/tests/san:__pkg__", "//usr.sbin/mapstatectl/tests/san:__pkg__"])
+# The sanitized tier (san/) compiles the fuzzer's source itself.
+exports_files(["mapstate_fuzz_test.c"], visibility = ["//lib/libmapstate/tests/san:__pkg__"])

@@ -7,7 +7,10 @@ ATF_TESTS_C+=	mlock_test \
 		msync_pager_test \
 		page_fault_signal \
 		shared_shadow_inval_test \
-		vm_objects_test
+		vm_objects_test \
+		zfs_dio_unmanaged_test
+
+LIBADD.zfs_dio_unmanaged_test+=	util
 
 BINDIR=		${TESTSDIR}
 ATF_TESTS_SH+=	mmap_map_32bit_test

@@ -16,7 +16,7 @@ cc_library(name = "kadm5clnt_mit",
            [":kadm_err_source", ":chpass_util_strings_source"] +
            ["//crypto/krb5/src/lib/kadm5:clnt/" + f for f in ["client_init.c", "client_principal.c", "client_rpc.c", "clnt_chpass_util.c", "clnt_policy.c", "clnt_privs.c"]],
     deps = ["//crypto/krb5/src/lib/kadm5:headers", ":private_profile"] + ['//krb5/lib/rpc:gssrpc', '//krb5/lib/gssapi:gssapi_krb5', '//krb5/lib/krb5:krb5', '//krb5/lib/crypto:k5crypto', '//krb5/util/support:krb5support', '//krb5/util/et:com_err'],
-    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":kadm5clnt_mit"], visibility = ["//visibility:public"])
 cc_shared_library(name = "kadm5clnt_mit_shared", deps = [":kadm5clnt_mit"],

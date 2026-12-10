@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "mlx4", srcs = ['//contrib/ofed/libmlx4:buf.c', '//contrib/ofed/libmlx4:cq.c', '//contrib/ofed/libmlx4:dbrec.c', '//contrib/ofed/libmlx4:mlx4.c', '//contrib/ofed/libmlx4:qp.c', '//contrib/ofed/libmlx4:srq.c', '//contrib/ofed/libmlx4:verbs.c'],
     deps = ["//lib/ofed/libibverbs:ibverbs", "//lib/libthr:thr"], implementation_deps = ["//contrib/ofed/libmlx4:private_headers"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])

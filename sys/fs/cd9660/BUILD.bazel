@@ -113,3 +113,30 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_group_fs9660_install", directory = "isofs/cd9660",
     files = {"cd9660_mount.h": "cd9660_mount.h", "cd9660_node.h": "cd9660_node.h", "cd9660_rrip.h": "cd9660_rrip.h", "iso.h": "iso.h", "iso_rrip.h": "iso_rrip.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC filesystem built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_cd9660_bmap', srcs = ['cd9660_bmap.c'],
+    deps = ['//sys/fs/cd9660:filesystems_rpc_kernel_cd9660_bmap_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_cd9660_lookup', srcs = ['cd9660_lookup.c'],
+    deps = ['//sys/fs/cd9660:filesystems_rpc_kernel_cd9660_lookup_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_cd9660_node', srcs = ['cd9660_node.c'],
+    deps = ['//sys/fs/cd9660:filesystems_rpc_kernel_cd9660_node_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_cd9660_rrip', srcs = ['cd9660_rrip.c'],
+    deps = ['//sys/fs/cd9660:filesystems_rpc_kernel_cd9660_rrip_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_cd9660_util', srcs = ['cd9660_util.c'],
+    deps = ['//sys/fs/cd9660:filesystems_rpc_kernel_cd9660_util_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_cd9660_vfsops', srcs = ['cd9660_vfsops.c'],
+    deps = ['//sys/fs/cd9660:filesystems_rpc_kernel_cd9660_vfsops_headers', '//sys/geom:filesystems_rpc_kernel_msdosfs_vfsops_headers', '//sys/vm:filesystems_rpc_kernel_msdosfs_fat_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_cd9660_vnops', srcs = ['cd9660_vnops.c'],
+    deps = ['//sys/fs/cd9660:filesystems_rpc_kernel_cd9660_vfsops_headers', '//sys/vm:filesystems_rpc_kernel_cd9660_vnops_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_filesystem_object_files", srcs = [
+    ":arm64_generic_filesystems_rpc_cd9660_bmap_object_files",
+    ":arm64_generic_filesystems_rpc_cd9660_lookup_object_files",
+    ":arm64_generic_filesystems_rpc_cd9660_node_object_files",
+    ":arm64_generic_filesystems_rpc_cd9660_rrip_object_files",
+    ":arm64_generic_filesystems_rpc_cd9660_util_object_files",
+    ":arm64_generic_filesystems_rpc_cd9660_vfsops_object_files",
+    ":arm64_generic_filesystems_rpc_cd9660_vnops_object_files",
+], visibility = ["//visibility:public"])

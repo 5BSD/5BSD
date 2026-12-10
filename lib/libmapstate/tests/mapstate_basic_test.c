@@ -1487,6 +1487,109 @@ ATF_TC_BODY(open_stored_clean_damaged_meta, tc)
 	stored_refuses_damage("MAPSTAT", sizeof("MAPSTAT"));
 }
 
+/*
+ * L1b review 2 L-A: the stored verdict names what a consumer would do in
+ * the cases it left out or misstated.
+ */
+static void
+verdict_has(const char *want)
+{
+	struct mapstate *ms;
+	int dfd;
+
+	dfd = mt_dirfd();
+	MT_OK(mapstate_open_stored(dfd, MT_NAME, MAPSTATE_O_RDONLY, &ms));
+	ATF_REQUIRE_MSG(strstr(mapstate_stored_verdict(ms), want) != NULL,
+	    "verdict \"%s\", want \"%s\"", mapstate_stored_verdict(ms), want);
+	MT_OK(mapstate_close(ms));
+	(void)close(dfd);
+}
+
+/*
+ * Damage the root page of the free-page tree the newest meta names: a
+ * page a clean consumer's open never reads, only the verify does.
+ */
+static void
+damage_latest_free_root(void)
+{
+	uint8_t m0[256], m1[256], *m;
+	uint64_t t0, t1, root;
+	size_t psize = (size_t)getpagesize();
+	uint16_t flags;
+	int fd;
+
+	fd = open(MT_DATA, O_RDWR);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(pread(fd, m0, sizeof(m0), 0) == sizeof(m0));
+	ATF_REQUIRE(pread(fd, m1, sizeof(m1), (off_t)psize) == sizeof(m1));
+	memcpy(&t0, m0 + MM_TXNID, 8);
+	memcpy(&t1, m1 + MM_TXNID, 8);
+	m = t0 > t1 ? m0 : m1;
+	memcpy(&root, m + MM_DBS + DB_ROOT, 8);	/* FREE_DBI is 0 */
+	ATF_REQUIRE_MSG(root > 1 && root != UINT64_MAX, "no free-page tree");
+	flags = 0;
+	ATF_REQUIRE(pwrite(fd, &flags, 2, (off_t)(root * psize + PG_FLAGS)) ==
+	    2);
+	(void)close(fd);
+}
+
+/* Closed in order, the latest snapshot damaged: the trusting consumer. */
+ATF_TC_WITHOUT_HEAD(verdict_clean_latest_damaged);
+ATF_TC_BODY(verdict_clean_latest_damaged, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	int i;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	/* Commits that free pages, so the free-page tree has a root. */
+	for (i = 0; i < 4; i++)
+		mt_put(ms, T_KV, "k", i % 2 == 0 ? "even" : "odd");
+	MT_OK(mapstate_close(ms));
+	damage_latest_free_root();
+	verdict_has("a consumer that trusts the clean mark maps the latest "
+	    "one");
+}
+
+/* The epoch says clean, the store's header disagrees. */
+ATF_TC_WITHOUT_HEAD(verdict_clean_mark_disagrees);
+ATF_TC_BODY(verdict_clean_mark_disagrees, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+	uint8_t e[EPT_SIZE];
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "v");
+	MT_OK(mapstate_close(ms));
+	mt_epoch_read(e);
+	/* Another clean run's sequence: clean, but not the store's mark. */
+	le64enc(e + EPT_OPEN, le64dec(e + EPT_OPEN) + 1);
+	le64enc(e + EPT_CLEAN, le64dec(e + EPT_OPEN));
+	mt_epoch_write(e, true);
+	verdict_has("the epoch and the store disagree on the clean mark");
+}
+
+/*
+ * L1c review 1 L-7: a clean epoch, but the read of the header in ms.meta
+ * finds damage (the latest commit's copy; the previous snapshot's is
+ * whole, so the stored open is served from it).
+ */
+ATF_TC_WITHOUT_HEAD(verdict_header_damage_needs_verify);
+ATF_TC_BODY(verdict_header_damage_needs_verify, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	frozen_fill(ms, T_FROZEN, 10, "y");
+	frozen_fill(ms, T_FROZEN, 10, "z");
+	MT_OK(mapstate_close(ms));
+	mt_damage_latest_node("hdr");
+	verdict_has("the header read found damage: a consumer would verify "
+	    "it");
+}
+
 ATF_TC_WITHOUT_HEAD(anon_store);
 ATF_TC_BODY(anon_store, tc)
 {
@@ -1804,6 +1907,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, open_stored_unclean_other_boot_unordered);
 	ATF_TP_ADD_TC(tp, open_stored_clean_damaged_table);
 	ATF_TP_ADD_TC(tp, open_stored_clean_damaged_meta);
+	ATF_TP_ADD_TC(tp, verdict_clean_latest_damaged);
+	ATF_TP_ADD_TC(tp, verdict_clean_mark_disagrees);
+	ATF_TP_ADD_TC(tp, verdict_header_damage_needs_verify);
 	ATF_TP_ADD_TC(tp, anon_store);
 	ATF_TP_ADD_TC(tp, core_excludes_the_store);
 	ATF_TP_ADD_TC(tp, kernel_core_excludes_the_store);

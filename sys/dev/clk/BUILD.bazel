@@ -12,3 +12,63 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 filegroup(name = "clknode_if_cross_io_bus_header_file", srcs = [":clknode_if"], output_group = "header")
 cc_library(name = "clknode_if_cross_io_bus_headers", hdrs = [":clknode_if_cross_io_bus_header_file"], strip_include_prefix = "clknode_if.generated", visibility = ['//sys/dev/iicbus:__pkg__'])
+
+# Source headers for ARM64 GENERIC Rockchip built-ins.
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/flash:__pkg__", "//sys/dev/dwwdt:__pkg__", "//sys/dev/cadence:__pkg__", "//sys/dev/neta:__pkg__", "//sys/dev/cpufreq:__pkg__", "//sys/dev/pci:__pkg__", "//sys/dev/sdhci:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/dev/qcom_gcc:__pkg__", "//sys/dev/qcom_clk:__pkg__", "//sys/dev/eqos:__pkg__", "//sys/dev/dwc:__pkg__", "//sys/arm/freescale/imx:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/usb/controller:__pkg__", "//sys/dev/pwm:__pkg__", "//sys/dev/spibus:__pkg__", "//sys/dev/firmware/arm:__pkg__", "//sys/dev/ahci:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/dev/uart:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__", "//sys/arm64/freescale/imx:__pkg__"])
+filegroup(name = "rockchip_clkdev_if_file", srcs = [":clkdev_if"], output_group = "header")
+cc_library(name = "rockchip_clkdev_if_headers", hdrs = [":rockchip_clkdev_if_file"], strip_include_prefix = "clkdev_if.generated", visibility = ["//sys/dev/sdhci:__pkg__", "//sys/dev/qcom_gcc:__pkg__", "//sys/dev/qcom_clk:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm/mv:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__", "//sys/arm64/freescale/imx:__pkg__"])
+
+filegroup(name = "rockchip_clknode_if_file", srcs = [":clknode_if"], output_group = "header")
+cc_library(name = "rockchip_clknode_if_headers", hdrs = [":rockchip_clknode_if_file"], strip_include_prefix = "clknode_if.generated", visibility = ["//sys/dev/flash:__pkg__", "//sys/dev/dwwdt:__pkg__", "//sys/dev/cadence:__pkg__", "//sys/dev/neta:__pkg__", "//sys/dev/cpufreq:__pkg__", "//sys/dev/pci:__pkg__", "//sys/dev/sdhci:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/dev/qcom_gcc:__pkg__", "//sys/dev/qcom_clk:__pkg__", "//sys/dev/eqos:__pkg__", "//sys/dev/dwc:__pkg__", "//sys/arm/freescale/imx:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/usb/controller:__pkg__", "//sys/dev/pwm:__pkg__", "//sys/dev/spibus:__pkg__", "//sys/dev/firmware/arm:__pkg__", "//sys/dev/ahci:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/dev/uart:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__", "//sys/arm64/freescale/imx:__pkg__"])
+
+# ARM64 GENERIC clock framework and generated interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+filegroup(name = "builtin_clkdev_if_source", srcs = [":clkdev_if"], output_group = "source")
+filegroup(name = "builtin_clknode_if_source", srcs = [":clknode_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_framework",
+    srcs = ["clk.c", "clk_bus.c", "clk_div.c", "clk_fixed.c", "clk_gate.c", "clk_link.c", "clk_mux.c",
+        ":builtin_clkdev_if_source", ":builtin_clknode_if_source"],
+    deps = [":rockchip_headers", ":rockchip_clkdev_if_headers", ":rockchip_clknode_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/fdt:arm64_clk_headers",
+        "//sys/contrib/libfdt:mii_family_headers", "//sys/dev/ofw:arm64_usb_fdt_headers",
+        "//sys/dev/ofw:ofw_bus_if_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+
+# ARM64 GENERIC Rockchip clock controllers.
+bsd_source_headers(name = "arm64_rockchip_clock_headers", hdrs = glob(["rockchip/*.h"]), visibility = ["//sys/dev/clk:__pkg__"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_rockchip",
+    srcs = ["rockchip/rk_cru.c", "rockchip/rk_clk_armclk.c", "rockchip/rk_clk_composite.c", "rockchip/rk_clk_fract.c",
+        "rockchip/rk_clk_gate.c", "rockchip/rk_clk_mux.c", "rockchip/rk_clk_pll.c", "rockchip/rk3328_cru.c",
+        "rockchip/rk3399_cru.c", "rockchip/rk3399_pmucru.c", "rockchip/rk3568_cru.c", "rockchip/rk3568_pmucru.c"],
+    deps = [":rockchip_headers", ":arm64_rockchip_clock_headers", ":rockchip_clkdev_if_headers", ":rockchip_clknode_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/fdt:arm64_clk_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/ofw:arm64_usb_fdt_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/dev/syscon:rockchip_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
+        "//sys/contrib/device-tree/include:arm64_rockchip_clock_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+
+# ARM64 GENERIC Allwinner clock controllers.
+bsd_source_headers(name = "arm64_allwinner_clock_headers", hdrs = glob(["allwinner/*.h"]), visibility = ["//sys/dev/clk:__pkg__"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_allwinner",
+    srcs = ["allwinner/aw_ccung.c", "allwinner/aw_clk_frac.c", "allwinner/aw_clk_m.c", "allwinner/aw_clk_mipi.c",
+        "allwinner/aw_clk_nkmp.c", "allwinner/aw_clk_nm.c", "allwinner/aw_clk_nmm.c", "allwinner/aw_clk_np.c",
+        "allwinner/aw_clk_prediv_mux.c", "allwinner/ccu_a64.c", "allwinner/ccu_h3.c", "allwinner/ccu_h6.c",
+        "allwinner/ccu_h6_r.c", "allwinner/ccu_h616.c", "allwinner/ccu_sun8i_r.c", "allwinner/ccu_de2.c"],
+    deps = [":rockchip_headers", ":arm64_allwinner_clock_headers", ":rockchip_clkdev_if_headers", ":rockchip_clknode_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/fdt:arm64_clk_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/ofw:arm64_usb_fdt_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/contrib/device-tree/include:arm64_allwinner_clock_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+
+# ARM64 GENERIC Xilinx clock controllers and reset provider.
+bsd_source_headers(name = "arm64_xilinx_clock_headers", hdrs = glob(["xilinx/*.h"]), visibility = ["//sys/dev/clk:__pkg__"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_xilinx",
+    srcs = ["xilinx/zynqmp_clock.c", "xilinx/zynqmp_clk_div.c", "xilinx/zynqmp_clk_fixed.c", "xilinx/zynqmp_clk_gate.c",
+        "xilinx/zynqmp_clk_mux.c", "xilinx/zynqmp_clk_pll.c", "xilinx/zynqmp_reset.c"],
+    deps = [":rockchip_headers", ":arm64_xilinx_clock_headers", ":rockchip_clkdev_if_headers", ":rockchip_clknode_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/ofw:arm64_usb_fdt_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/hwreset:rockchip_headers", "//sys/dev/hwreset:tegra_hwreset_if_headers",
+        "//sys/dev/firmware/xilinx:clock_headers", "//sys/dev/firmware/xilinx:clock_firmware_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])

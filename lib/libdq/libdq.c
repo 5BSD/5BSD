@@ -152,6 +152,19 @@ dq_queue_set_flags(int q, uint32_t set, uint32_t clear, uint32_t *oldp)
 	return (0);
 }
 
+int
+dq_queue_execdecide(int q, int on, int *wasp)
+{
+	uint32_t old;
+
+	if (dq_queue_set_flags(q, on ? DQ_QF_EXECDECIDE : 0,
+	    on ? 0 : DQ_QF_EXECDECIDE, &old) == -1)
+		return (-1);
+	if (wasp != NULL)
+		*wasp = (old & DQ_QF_EXECDECIDE) != 0;
+	return (0);
+}
+
 /*
  * Identity and policy
  */
@@ -1445,6 +1458,32 @@ dq_exec_offer_check(int q, uint64_t event, int tokenfd, uint32_t *resultp)
  * the rest (dq(4)).
  */
 int
+dq_standing_add_defaults(int q, int rootfd,
+    uint64_t ids[DQ_STANDING_DEFAULTS])
+{
+	static const char *const folders[DQ_STANDING_DEFAULTS] = {
+		DQ_STANDING_SB_SYSTEM, DQ_STANDING_SB_APPS,
+	};
+	uint64_t got[DQ_STANDING_DEFAULTS];
+	int i, j, save;
+
+	for (i = 0; i < DQ_STANDING_DEFAULTS; i++) {
+		if (dq_standing_add(q, rootfd, folders[i], DQ_STANDING_F_SUBTREE,
+		    DQ_STANDING_OPS_INSTALL_WRITE, DQ_STANDING_ERRNO, EACCES,
+		    &got[i]) == -1) {
+			save = errno;
+			for (j = 0; j < i; j++)
+				(void)dq_standing_del(q, got[j]);
+			errno = save;
+			return (-1);
+		}
+	}
+	if (ids != NULL)
+		memcpy(ids, got, sizeof(got));
+	return (0);
+}
+
+int
 dq_standing_add(int q, int rootfd, const char *path, uint32_t flags,
     uint32_t ops, uint32_t action, int error, uint64_t *idp)
 {
@@ -2139,6 +2178,33 @@ dq_jail_bind(int q, int jailfd, int rootfd, uint32_t flags, int *jidp,
 		*jidp = b.djb_jid;
 	if (serialp != NULL)
 		*serialp = b.djb_serial;
+	return (0);
+}
+
+int
+dq_event_follow(const struct dq_event *ev, struct dq_follow_record *rec)
+{
+	struct dq_follow_record r;
+	const void *body;
+	size_t bodylen;
+
+	if (ev == NULL || rec == NULL || ev->de_op != DQ_OP_FOLLOW ||
+	    ev->de_size < sizeof(*ev) + sizeof(*rec)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	body = dq_event_body(ev, &bodylen);
+	if (bodylen < sizeof(*rec)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	/* *rec is written only for a record that is accepted. */
+	memcpy(&r, body, sizeof(r));
+	if (r.dfr_version != DQ_FOLLOW_VERSION) {
+		errno = EINVAL;
+		return (-1);
+	}
+	*rec = r;
 	return (0);
 }
 

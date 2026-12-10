@@ -1,5 +1,2331 @@
 # Native Bazel completion plan
 
+## Current source drift checkpoint (2026-12-10)
+
+The libc archive order now includes the 23 newer syscall objects in the order
+of sys/sys/syscall.mk. AMD64 configured analysis succeeds for the static, shared
+and NOSSP archives and shared ABI interface using the retained LMDB SDK. The
+libkvm graph also declares the audit-token internal header required by its Make
+compile; a focused AMD64 Bazel build of //lib/libkvm:kvm passes. The initial
+libc build failed because its retained SDK lacked newer kernel ABI definitions.
+A freshly materialized SDK from the current standard object tree resolves that
+failure: build-bsd bazel-test passes all four selected AMD64 targets, with no
+tests selected (bazel-revival-libc-20261210-r1). This Make-built SDK is not proof
+of a source-matched world or independent bootstrap. Two ARM64 cross-target
+runs were interrupted when filesystem space became low; the later retry passes
+the same four selected targets (bazel-revival-arm64-libc-20261210-r3). No
+runtime, full installation, package parity or whole-system qualification is
+implied.
+The existing build-bsd frontend and backend require no option change for this
+metadata repair; the normal frontend remains the qualification path.
+
+### ARM64 GENERIC DesignWare 3 USB objects
+
+Normal build-bsd bazel-test builds the DesignWare 3 core and Allwinner,
+Rockchip and Xilinx integrations selected by GENERIC
+(bazel-revival-arm64-dwc3-20261210-r1). The retained filename comparison
+matches all four manifest rows. This does not establish full source/flag/order
+parity, kernel linking, device runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC Marvell USB attachment
+
+Normal build-bsd bazel-test builds the Marvell EHCI attachment selected by
+GENERIC (bazel-revival-arm64-mvusb-20261210-r1), and the retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, device runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this object.
+
+### ARM64 GENERIC Allwinner USB and no-op PHY objects
+
+Normal build-bsd bazel-test builds the Allwinner Mentor USB attachment and
+no-op USB PHY selected by GENERIC (bazel-revival-arm64-awusb-20261210-r1).
+The retained filename comparison matches both manifest rows. This does not
+establish full source/flag/order parity, kernel linking, device runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC DesignWare USB OTG attachments
+
+Normal build-bsd bazel-test builds the ACPI, FDT and HiSilicon DesignWare USB
+OTG attachments selected by GENERIC (bazel-revival-arm64-dwcotg-20261210-r1).
+The retained filename comparison matches all three manifest rows. This does not
+establish full source/flag/order parity, kernel linking, device runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC USB OTG controller cores
+
+Normal build-bsd bazel-test builds the DesignWare and Mentor USB OTG controller
+cores selected by GENERIC (bazel-revival-arm64-usbotg-20261210-r1). The
+retained filename comparison matches both manifest rows; platform attachment
+sources remain separate. This does not establish full source/flag/order parity,
+kernel linking, device runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC FDT USB host attachments
+
+Normal build-bsd bazel-test builds the generic EHCI and XHCI FDT attachments
+and OHCI controller selected by GENERIC
+(bazel-revival-arm64-platformusbfdt-20261210-r3). The retained filename
+comparison matches all three manifest rows. This does not establish full
+source/flag/order parity, kernel linking, device runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
+### ARM64 GENERIC ACPI USB host attachments
+
+Normal build-bsd bazel-test builds the generic EHCI and XHCI ACPI attachments
+selected by GENERIC (bazel-revival-arm64-platformusbacpi-20261210-r1). The
+retained filename comparison matches both manifest rows. This does not
+establish full source/flag/order parity, kernel linking, firmware or device
+runtime, mandatory-option checks or publication. The maintained frontend and
+backend need no new input or policy interface for these objects.
+
+### ARM64 GENERIC platform USB host core objects
+
+Normal build-bsd bazel-test builds the generic EHCI/XHCI wrappers and generated
+USB interface selected by GENERIC (bazel-revival-arm64-platformusb-20261210-r1).
+The retained filename comparison matches all three manifest rows; ACPI, FDT and
+other controllers remain separate. This does not establish full source/flag/order
+parity, kernel linking, device runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC remaining USB Ethernet drivers
+
+Normal build-bsd bazel-test builds the SMSC and Microchip USB Ethernet drivers
+selected by GENERIC (bazel-revival-arm64-usbnetextra-20261210-r1). The retained
+filename comparison matches both manifest rows; together with the core batch,
+all four current dev/usb/net manifest names are represented. This does not
+establish full source/flag/order parity, kernel linking, device runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC USB Ethernet core objects
+
+Normal build-bsd bazel-test builds the USB Ethernet core and Realtek driver
+selected by GENERIC (bazel-revival-arm64-usbnet-20261210-r2). The retained
+filename comparison matches both manifest rows; other USB network drivers
+remain separate. This does not establish full source/flag/order parity, kernel
+linking, device runtime, mandatory-option checks or publication. The maintained
+frontend and backend need no new input or policy interface for these objects.
+
+### ARM64 GENERIC standard USB host objects
+
+Normal build-bsd bazel-test builds nine standard EHCI, OHCI, UHCI, XHCI and
+USB-controller objects selected by GENERIC
+(bazel-revival-arm64-usbhost-20261210-r1). The retained filename comparison
+matches all nine manifest rows; platform-specific controllers remain separate.
+This does not establish full source/flag/order parity, kernel linking, USB
+runtime, mandatory-option checks or publication. The maintained frontend and
+backend need no new input or policy interface for these objects.
+
+### ARM64 GENERIC shared timer, GIC and PMU objects
+
+Normal build-bsd bazel-test builds the eight ARM timer, GIC and PMU framework
+objects selected by GENERIC, including the generated GIC interface
+(bazel-revival-arm64-armframework-20261210-r5). The retained filename
+comparison matches all eight manifest rows. This does not establish full
+source/flag/order parity, kernel linking, interrupt or PMU runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Rockchip PWM controller
+
+Normal build-bsd bazel-test builds the Rockchip PWM controller selected by
+GENERIC (bazel-revival-arm64-rkpwm-20261210-r1), and the retained filename
+comparison matches its manifest row. Together with the framework checkpoint,
+all six current dev/pwm manifest object names are represented. This does not
+establish source/flag/order parity, kernel linking, runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for this object.
+
+### ARM64 GENERIC PWM framework objects
+
+Normal build-bsd bazel-test builds five PWM framework objects including the
+generated bus interface (bazel-revival-arm64-pwm-20261210-r1). The retained
+filename comparison matches their GENERIC manifest rows; the Rockchip PWM
+controller is separate. This does not establish full source/flag/order parity,
+kernel linking, runtime, mandatory-option checks or publication. The maintained
+frontend and backend need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Mellanox firmware objects
+
+Normal build-bsd bazel-test builds the three Mellanox firmware objects selected
+by GENERIC (bazel-revival-arm64-mlxfw-20261210-r3), preserving the existing
+MLXFW_C warning and define policy. The retained filename comparison matches the
+three manifest rows. This does not establish full source/flag/order parity,
+kernel linking, runtime, mandatory-option checks or publication. The maintained
+frontend and backend need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Ethernet switch objects
+
+Normal build-bsd bazel-test builds the Ethernet switch framework, generated
+interface and MII proxy selected by GENERIC
+(bazel-revival-arm64-etherswitch-20261210-r1). The retained filename comparison
+matches all three manifest rows. This does not establish full source/flag/order
+parity, kernel linking, runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC EFI device objects
+
+Normal build-bsd bazel-test builds the three EFI device objects selected by
+GENERIC (bazel-revival-arm64-efidev-20261210-r2). The retained filename
+comparison matches all three manifest rows. This does not establish full
+source/flag/order parity, kernel linking, firmware/runtime behavior,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC reference cryptography objects
+
+Normal build-bsd bazel-test builds the four BLAKE2 reference and Camellia
+objects selected by GENERIC (bazel-revival-arm64-cryptoextra-20261210-r1),
+retaining the BLAKE2 recipe options. The retained filename comparison matches
+all four manifest rows; it does not establish full source/flag/order parity,
+kernel linking, runtime, mandatory-option checks or publication. The maintained
+frontend and backend need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Rockchip SPI controller
+
+Normal build-bsd bazel-test builds the Rockchip SPI controller selected by
+GENERIC (bazel-revival-arm64-rkspi-20261210-r3), and the retained filename
+comparison matches its manifest row. Together with the framework checkpoint,
+all five current dev/spibus manifest object names are represented. This does
+not establish source/flag/order parity, kernel linking, runtime, mandatory-option
+checks or publication. The frontend and backend need no new input or policy
+interface for this object.
+
+### ARM64 GENERIC SPI framework objects
+
+Normal build-bsd bazel-test builds the four GENERIC SPI framework objects,
+including the generated interface (bazel-revival-arm64-spibus-20261210-r1).
+The retained filename comparison matches all four manifest rows; the separate
+Rockchip controller remains outstanding. Filename coverage does not establish
+full source/flag/order parity, kernel linking, runtime, mandatory-option checks
+or publication. The frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC I2C multiplexer objects
+
+Normal build-bsd bazel-test builds the two GENERIC I2C multiplexer drivers
+(bazel-revival-arm64-i2cmux-20261210-r2), and the retained filename comparison
+matches both manifest rows. This does not establish full kernel source/flag/order
+parity, linking, runtime, mandatory-option checks or publication. The maintained
+frontend and backend require no new input or policy interface for these objects.
+
+### ARM64 GENERIC Allwinner audio objects
+
+Normal build-bsd bazel-test builds four Allwinner audio codec and I2S objects
+selected by GENERIC (bazel-revival-arm64-awaudio-20261210-r1). The retained
+filename comparison matches all four manifest rows. This does not establish
+full source/flag/order parity, kernel linking, audio runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
+### ARM64 GENERIC Allwinner MMC object
+
+Normal build-bsd bazel-test builds the Allwinner MMC host selected by GENERIC
+(bazel-revival-arm64-awmmc-20261210-r3), and the retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, storage runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC Allwinner Ethernet object
+
+Normal build-bsd bazel-test builds the Allwinner Ethernet controller selected by
+GENERIC (bazel-revival-arm64-awnet-20261210-r1), and the retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, network runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this object.
+
+### ARM64 GENERIC Allwinner DMA objects
+
+Normal build-bsd bazel-test builds the Allwinner DMA controller and generated
+interface selected by GENERIC (bazel-revival-arm64-awdma-20261210-r1). The
+retained filename comparison matches both manifest rows. This does not
+establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Allwinner RSB and power objects
+
+Normal build-bsd bazel-test builds the Allwinner RSB and AXP81x objects selected
+by GENERIC (bazel-revival-arm64-awrsb-20261210-r1). The retained filename
+comparison matches both manifest rows. This does not establish full source/
+flag/order parity, kernel linking, hardware runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC Allwinner SID and thermal objects
+
+Normal build-bsd bazel-test builds the Allwinner SID and thermal sensor objects
+selected by GENERIC (bazel-revival-arm64-awsid-20261210-r1). The retained
+filename comparison matches both manifest rows. This does not establish full
+source/flag/order parity, kernel linking, hardware runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
+### ARM64 GENERIC nonvolatile-memory framework
+
+Normal build-bsd bazel-test builds the nonvolatile-memory framework and its
+generated interface selected by GENERIC (bazel-revival-arm64-nvmem-20261210-r1).
+The retained filename comparison matches both manifest rows. This does not
+establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Allwinner GPIO and USB PHY objects
+
+Normal build-bsd bazel-test builds the Allwinner GPIO and two USB PHY objects
+selected by GENERIC (bazel-revival-arm64-awgpio-20261210-r1). The retained
+filename comparison matches all three manifest rows. This does not establish
+full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Allwinner platform core objects
+
+Normal build-bsd bazel-test builds six Allwinner interrupt, timer, RTC, syscon
+and watchdog objects selected by GENERIC (bazel-revival-arm64-awcore-20261210-r1).
+The retained filename comparison matches all six manifest rows. This does not
+establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Allwinner pin configuration objects
+
+Normal build-bsd bazel-test builds eight Allwinner pin configuration tables
+selected by GENERIC (bazel-revival-arm64-awpadconf-20261210-r1). The retained
+filename comparison matches all eight manifest rows. This does not establish
+full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Marvell Armada peripheral objects
+
+Normal build-bsd bazel-test builds the Armada I2C, SPI, RTC and thermal objects
+selected by GENERIC (bazel-revival-arm64-mvperipheral-20261210-r1). The retained
+filename comparison matches all four manifest rows. This does not establish
+full source/flag/order parity, kernel linking, device runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Marvell Armada GPIO objects
+
+Normal build-bsd bazel-test builds four Armada GPIO and pin-control objects
+selected by GENERIC (bazel-revival-arm64-mvgpio-20261210-r2). The retained
+filename comparison matches all four manifest rows. This does not establish
+full source/flag/order parity, kernel linking, device runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Marvell Armada interrupt controllers
+
+Normal build-bsd bazel-test builds four Armada interrupt controller objects
+selected by GENERIC (bazel-revival-arm64-mvintr-20261210-r1). The retained
+filename comparison matches all four manifest rows. This does not establish
+full source/flag/order parity, kernel linking, interrupt runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Marvell AP806 and CP110 clock controllers
+
+Normal build-bsd bazel-test builds the AP806 and CP110 clock controllers
+selected by GENERIC (bazel-revival-arm64-mvsocclock-20261210-r1). The retained
+filename comparison matches both manifest rows. This does not establish full
+source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC Marvell Armada clock objects
+
+Normal build-bsd bazel-test builds the eleven Armada clock objects selected by
+GENERIC (bazel-revival-arm64-mvclock-20261210-r1). The retained filename
+comparison matches all eleven manifest rows. This does not establish full
+source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC VCHIQ implementation objects
+
+Normal build-bsd bazel-test builds the nine VCHIQ objects selected by GENERIC
+(bazel-revival-arm64-vchiq-20261210-r1), retaining the current Clang 21 recipe's
+per-source warning suppressions and VCHIQ defines. Other compiler-version
+warning policy still needs qualification. The retained filename comparison
+matches all nine manifest rows; this does not establish full source/flag/order
+parity, kernel linking, hardware runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC BCM2835 audio object
+
+Normal build-bsd bazel-test builds the BCM2835 VCHIQ audio object selected by
+GENERIC, with its original VCHIQ defines (bazel-revival-arm64-bcmaudio-20261210-r1).
+The retained filename comparison matches its manifest row. This does not
+establish full source/flag/order parity, kernel linking, audio runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for this object.
+
+### ARM64 GENERIC BCM2835 framebuffer
+
+Normal build-bsd bazel-test builds the BCM2835 framebuffer selected by GENERIC
+(bazel-revival-arm64-bcmfb-20261210-r1). The retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, display runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC BCM2838 PCI host
+
+Normal build-bsd bazel-test builds the BCM2838 PCI host selected by GENERIC
+(bazel-revival-arm64-bcmpci-20261210-r1). The retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, PCI runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC BCM283x USB attachments
+
+Normal build-bsd bazel-test builds the BCM283x DesignWare and BCM2838 XHCI
+attachments selected by GENERIC (bazel-revival-arm64-bcmusb-20261210-r3). The
+retained filename comparison matches both manifest rows. This does not
+establish full source/flag/order parity, kernel linking, USB runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC BCM2835 MMC host objects
+
+Normal build-bsd bazel-test builds the BCM2835 SDHCI and SD host objects selected
+by GENERIC (bazel-revival-arm64-bcmmmc-20261210-r2). The retained filename
+comparison matches both manifest rows. This does not establish full source/
+flag/order parity, kernel linking, storage runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC BCM2835 mailbox object
+
+Normal build-bsd bazel-test builds the BCM2835 mailbox controller selected by
+GENERIC (bazel-revival-arm64-bcmmbox-20261210-r1), and the retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC mailbox interface
+
+Normal build-bsd bazel-test builds the generated mailbox interface selected by
+GENERIC (bazel-revival-arm64-mboxif-20261210-r1). The retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC BCM2835 GPIO and bus objects
+
+Normal build-bsd bazel-test builds five BCM2835 GPIO, I2C and SPI objects
+selected by GENERIC (bazel-revival-arm64-bcmgpio-20261210-r1). The retained
+filename comparison matches all five manifest rows. This does not establish
+full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC BCM2835 platform core objects
+
+Normal build-bsd bazel-test builds ten BCM2835 platform-service objects selected
+by GENERIC (bazel-revival-arm64-bcmcore-20261210-r1). The retained filename
+comparison matches all ten manifest rows. This does not establish full
+source/flag/order parity, kernel linking, hardware runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
+### ARM64 GENERIC PCM framework objects and host sound generators
+
+Normal build-bsd bazel-test builds 19 PCM objects including generated interfaces
+(bazel-revival-arm64-soundpcm-20261210-r2). The retained filename comparison
+matches all 19 GENERIC manifest rows. Sound table generators now declare the
+build-host awk runtime rather than the target runtime. Separate normal frontend
+runs on both SDKs (bazel-revival-{arm64,amd64}-sound-generators-20261210-r1)
+produce three byte-identical generated headers. This does not establish full
+source/flag/order parity, kernel linking, audio runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for this correction.
+
+### ARM64 GENERIC sound status object
+
+Normal build-bsd bazel-test builds the sound status object selected by GENERIC
+(bazel-revival-arm64-sndstat-20261210-r1). The retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, audio runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC MIDI framework objects
+
+Normal build-bsd bazel-test builds the MIDI framework and generated interfaces
+selected by GENERIC (bazel-revival-arm64-soundmidi-20261210-r1). The retained
+filename comparison matches all four manifest rows. This does not establish
+full source/flag/order parity, kernel linking, audio runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
+### ARM64 GENERIC FDT audio framework objects
+
+Normal build-bsd bazel-test builds the FDT audio framework and generated DAI
+interface selected by GENERIC (bazel-revival-arm64-soundfdt-20261210-r1). The
+retained filename comparison matches all four manifest rows. This does not
+establish full source/flag/order parity, kernel linking, audio runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC platform I2C controller objects
+
+Normal build-bsd bazel-test builds eight platform I2C controller objects
+selected by GENERIC (bazel-revival-arm64-i2cplatform-20261210-r1). The retained
+filename comparison matches all eight manifest rows. This does not establish
+full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Rockchip RK8xx objects
+
+Normal build-bsd bazel-test builds seven Rockchip RK8xx power-management
+objects selected by GENERIC (bazel-revival-arm64-rk8xx-20261210-r1). The
+retained filename comparison matches all seven manifest rows. This does not
+establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC I2C RTC and regulator objects
+
+Normal build-bsd bazel-test builds four I2C RTC and regulator objects selected by
+GENERIC (bazel-revival-arm64-i2creg-20261210-r1). The retained filename
+comparison matches all four manifest rows. This does not establish full source/
+flag/order parity, kernel linking, hardware runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC shared i.MX objects
+
+Normal build-bsd bazel-test builds three shared i.MX GPIO, I2C and machine
+support objects selected by GENERIC (bazel-revival-arm64-imxshared-20261210-r1).
+The retained filename comparison matches all three manifest rows. This does not
+establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC ChaCha20, Skein and SHA2 objects
+
+Normal build-bsd bazel-test builds the six ChaCha20, Skein and SHA2 objects
+selected by GENERIC (bazel-revival-arm64-cryptorest-20261210-r1). The retained
+filename comparison matches all six manifest rows. This does not establish
+full source/flag/order parity, kernel linking, cryptographic runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Tegra AHCI attachment
+
+Normal build-bsd bazel-test builds the Tegra AHCI attachment selected by GENERIC
+(bazel-revival-arm64-tegraahci-20261210-r1). The retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, storage runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC Tegra PCIe host
+
+Normal build-bsd bazel-test builds the Tegra PCIe host selected by GENERIC
+(bazel-revival-arm64-tegrapcie-20261210-r1). The retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, PCIe runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC Tegra SDHCI attachment
+
+Normal build-bsd bazel-test builds the Tegra SDHCI attachment selected by
+GENERIC (bazel-revival-arm64-tegrasdhci-20261210-r1). The retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, storage runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this object.
+
+### ARM64 GENERIC Tegra USB attachments
+
+Normal build-bsd bazel-test builds three Tegra USB host and PHY objects selected
+by GENERIC (bazel-revival-arm64-tegrausb-20261210-r2). The retained filename
+comparison matches all three manifest rows. This does not establish full
+source/flag/order parity, kernel linking, USB runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC Tegra UART object
+
+Normal build-bsd bazel-test builds the Tegra UART attachment selected by GENERIC
+(bazel-revival-arm64-tegrauart-20261210-r1). The retained filename comparison
+matches its manifest row. This does not establish full source/flag/order parity,
+kernel linking, serial runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC Tegra GPIO and I2C objects
+
+Normal build-bsd bazel-test builds Tegra GPIO and I2C controllers selected by
+GENERIC (bazel-revival-arm64-tegragpio-20261210-r2). The retained filename
+comparison matches both manifest rows. This does not establish full source/
+flag/order parity, kernel linking, hardware runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC Tegra platform core objects
+
+Normal build-bsd bazel-test builds five Tegra platform-core objects and their
+generated thermal interface (bazel-revival-arm64-tegracore-20261210-r2). The
+retained filename comparison matches all six GENERIC manifest rows. This does
+not establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC SFF objects
+
+Normal build-bsd bazel-test builds the SFF interface and FDT attachment selected
+by GENERIC (bazel-revival-arm64-sff-20261210-r1). The retained filename
+comparison matches both manifest rows. This does not establish full source/
+flag/order parity, kernel linking, hardware runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC backlight and framebuffer objects
+
+Normal build-bsd bazel-test builds the backlight and framebuffer devices and
+their generated interfaces (bazel-revival-arm64-backfb-20261210-r1). The
+retained filename comparison matches all four GENERIC manifest rows. This does
+not establish full source/flag/order parity, kernel linking, display runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC ISA and network generated interfaces
+
+Normal build-bsd bazel-test builds the ISA and network generated interface
+objects selected by GENERIC (bazel-revival-arm64-isandi-20261210-r1). The
+retained filename comparison matches both manifest rows. This does not
+establish full source/flag/order parity, kernel linking, runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC MDIO objects
+
+Normal build-bsd bazel-test builds the MDIO bus and generated interface selected
+by GENERIC (bazel-revival-arm64-mdio-20261210-r1). The retained filename
+comparison matches both manifest rows. This does not establish full source/
+flag/order parity, kernel linking, network runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC core generated kernel interfaces
+
+Normal build-bsd bazel-test builds eight core generated kernel interface
+objects selected by GENERIC (bazel-revival-arm64-kernif-20261210-r1). The
+retained filename comparison matches all eight manifest rows. This does not
+establish full source/flag/order parity, kernel linking, runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC hardware crypto objects
+
+Normal build-bsd bazel-test builds the ARMv8 crypto driver and two checked-in
+OpenSSL assembly objects selected by GENERIC
+(bazel-revival-arm64-armv8crypto-20261210-r1). The assembly uses the existing
+SIMD-enabled target policy and skips CTF conversion; the retained filename
+comparison matches all three manifest rows. This does not establish exact
+Make flag equivalence, kernel linking, cryptographic runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
+### ARM64 GENERIC compression device objects
+
+Normal build-bsd bazel-test builds three XZ and zlib device objects selected by
+GENERIC (bazel-revival-arm64-compressiondev-20261210-r1). The retained filename
+comparison matches all three manifest rows. This does not establish full source/
+flag/order parity, kernel linking, runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC additional base-device objects
+
+Normal build-bsd bazel-test builds eight selected tracing transport, keyboard,
+TCP log, VM generation counter, verified-exec and SMBIOS objects
+(bazel-revival-arm64-baseperiph2-20261210-r1). The retained filename comparison
+matches all eight GENERIC manifest rows. This does not establish full source/
+flag/order parity, kernel linking, device runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC base peripheral objects
+
+Normal build-bsd bazel-test builds six LED, null, memory, watchdog and memory
+disk objects selected by GENERIC (bazel-revival-arm64-baseperiph-20261210-r1).
+The retained filename comparison matches all six manifest rows. This does not
+establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC libkern and terminal objects
+
+Normal build-bsd bazel-test builds the remaining selected libkern random,
+string and ARMv8 CRC helpers plus the terminal emulator
+(bazel-revival-arm64-libkernextra-20261210-r1). The retained filename comparison
+matches all four manifest rows. This does not establish full source/flag/order
+parity, kernel linking, runtime, mandatory-option checks or publication. The
+maintained frontend and backend need no new input or policy interface.
+
+### ARM64 GENERIC congestion-control objects
+
+Normal build-bsd bazel-test builds the TCP congestion-control core and Cubic
+objects selected by GENERIC (bazel-revival-arm64-cc-20261210-r1). The retained
+filename comparison matches both manifest rows. This does not establish full
+source/flag/order parity, kernel linking, network runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
+### ARM64 GENERIC NFS service objects
+
+Normal build-bsd bazel-test builds the NFS service and diskless boot objects
+selected by GENERIC (bazel-revival-arm64-nfsservice-20261210-r1). The retained
+filename comparison matches both manifest rows. This does not establish full
+source/flag/order parity, kernel linking, NFS runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC generated RPC TLS objects
+
+Normal build-bsd bazel-test builds four generated RPC TLS client and XDR objects
+selected by GENERIC (bazel-revival-arm64-rpctlsgen-20261210-r1). The retained
+filename comparison matches all four manifest rows. This does not establish
+full source/flag/order parity, kernel linking, runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC common crypto objects
+
+Normal build-bsd bazel-test builds nine common crypto objects selected by
+GENERIC (bazel-revival-arm64-cryptobase-20261210-r1). The retained filename
+comparison matches all nine manifest rows. This does not establish full source/
+flag/order parity, kernel linking, cryptographic runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC platform PCI host objects
+
+Normal build-bsd bazel-test builds eight platform PCI host objects including
+the DesignWare interface selected by GENERIC (bazel-revival-arm64-pcipf-20261210-r1).
+The retained filename comparison matches all eight manifest rows. This does not
+establish full source/flag/order parity, kernel linking, PCI runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC platform SDHCI objects
+
+Normal build-bsd bazel-test builds eight platform SDHCI objects selected by
+GENERIC (bazel-revival-arm64-sdhcipf-20261210-r1). The retained filename
+comparison matches all eight manifest rows. This does not establish full
+source/flag/order parity, kernel linking, storage runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for these objects.
+
+### ARM64 GENERIC DesignWare MMC host objects
+
+Normal build-bsd bazel-test builds four DesignWare MMC host objects selected by
+GENERIC (bazel-revival-arm64-dwmmc-20261210-r3). The retained filename
+comparison matches all four manifest rows. This does not establish full source/
+flag/order parity, kernel linking, storage runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC MMC helper objects
+
+Normal build-bsd bazel-test builds four MMC SPI, FDT and power-sequencing helper
+objects selected by GENERIC (bazel-revival-arm64-mmchelper-20261210-r1). The
+retained filename comparison matches all four manifest rows. This does not
+establish full source/flag/order parity, kernel linking, storage runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Qualcomm TLMM objects
+
+Normal build-bsd bazel-test builds six Qualcomm TLMM GPIO and pin-control
+objects selected by GENERIC (bazel-revival-arm64-qcomtlmm-20261210-r1). The
+retained filename comparison matches all six manifest rows. This does not
+establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC Qualcomm global clock and reset objects
+
+Normal build-bsd bazel-test builds seven Qualcomm global clock and reset objects
+selected by GENERIC (bazel-revival-arm64-qcomgcc-20261210-r1). The retained
+filename comparison matches all seven manifest rows. This does not establish
+full source/flag/order parity, kernel linking, hardware runtime, mandatory-option
+checks or publication. The maintained frontend and backend need no new input or
+policy interface for these objects.
+
+### ARM64 GENERIC Qualcomm clock node objects
+
+Normal build-bsd bazel-test builds seven Qualcomm clock node objects selected by
+GENERIC (bazel-revival-arm64-qcomclk-20261210-r2). The retained filename
+comparison matches all seven manifest rows. This does not establish full source/
+flag/order parity, kernel linking, clock runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
+### ARM64 GENERIC ThunderX virtual NIC objects
+
+Normal build-bsd bazel-test builds nine ThunderX virtual NIC objects including
+the generated LMAC interface (bazel-revival-arm64-vnic-20261210-r2). The
+retained filename comparison matches all nine GENERIC manifest rows. This does
+not establish full source/flag/order parity, kernel linking, network runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC EQOS Ethernet objects
+
+Normal build-bsd bazel-test builds the EQOS Ethernet core, FDT attachment and
+generated interface selected by GENERIC (bazel-revival-arm64-eqos-20261210-r1).
+The retained filename comparison matches all three manifest rows. This does not
+establish full source/flag/order parity, kernel linking, network runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC DesignWare Ethernet objects
+
+Normal build-bsd bazel-test builds eight DesignWare Ethernet objects including
+the generated interface selected by GENERIC (bazel-revival-arm64-dwcnet-20261210-r1).
+The retained filename comparison matches all eight manifest rows. This does not
+establish full source/flag/order parity, kernel linking, network runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### ARM64 GENERIC DPAA2 objects
+
+Normal build-bsd bazel-test builds 23 DPAA2 objects including generated
+interfaces selected by GENERIC (bazel-revival-arm64-dpaa2-20261210-r1). The
+retained filename comparison matches all 23 manifest rows. This does not
+establish full source/flag/order parity, kernel linking, network runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
+### Combined ARM64 GENERIC object checkpoint, revision 15
+
+Normal build-bsd bazel-test builds 215 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r15). The retained filename
+comparison matches 1,969 of 2,050 current GENERIC manifest object names;
+81 are outside this selection. Two outputs, locore.o and firmw.o, are
+outside the manifest list, and no output names repeat. Filename coverage cannot
+prove producer, source, flags, ordering, kernel link, execution, mandatory-option
+checks or publication. The maintained frontend and backend need no new input or
+policy interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 14
+
+Normal build-bsd bazel-test builds 207 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r14). The retained filename
+comparison matches 1,943 of 2,050 current GENERIC manifest object names;
+107 are outside this selection. All 26 MMC and SDHCI manifest filenames
+are represented. Two outputs, locore.o and firmw.o, are outside the manifest
+list, and no output names repeat. Filename coverage cannot prove producer,
+source, flags, ordering, kernel link, execution, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 13
+
+Normal build-bsd bazel-test builds 204 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r13). The retained filename
+comparison matches 1,927 of 2,050 current GENERIC manifest object names;
+123 are outside this selection. All 20 Qualcomm clock, reset and TLMM
+manifest filenames are represented. Two outputs, locore.o and firmw.o, are
+outside the manifest list, and no output names repeat. Filename coverage cannot
+prove producer, source, flags, ordering, kernel link, execution, mandatory-option
+checks or publication. The maintained frontend and backend need no new input or
+policy interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 12
+
+Normal build-bsd bazel-test builds 201 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r12). The retained filename
+comparison matches 1,907 of 2,050 current GENERIC manifest object names;
+143 are outside this selection. Two outputs, locore.o and firmw.o, are
+outside the manifest list, and no output names repeat. Filename coverage cannot
+prove producer, source, flags, ordering, kernel link, execution, mandatory-option
+checks or publication. The maintained frontend and backend need no new input or
+policy interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 11
+
+Normal build-bsd bazel-test builds 197 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r11). The retained filename
+comparison matches 1,864 of 2,050 current GENERIC manifest object names;
+186 are outside this selection. All 28 dev/sound manifest filenames
+are represented. Two outputs, locore.o and firmw.o, are outside the manifest
+list, and no output names repeat. Filename coverage cannot prove producer,
+source, flags, ordering, kernel link, execution, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 10
+
+Normal build-bsd bazel-test builds 193 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r10). The retained filename
+comparison matches 1,836 of 2,050 current GENERIC manifest object names;
+214 are outside this selection. All 35 dev/iicbus manifest filenames
+are represented. Two outputs, locore.o and firmw.o, are outside the manifest
+list, and no output names repeat. Filename coverage cannot prove producer,
+source, flags, ordering, kernel link, execution, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 9
+
+Normal build-bsd bazel-test builds 186 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r9). The retained filename
+comparison matches 1,808 of 2,050 current GENERIC manifest object names;
+242 are outside this selection. All 15 arm/nvidia manifest filenames
+are represented. Two outputs, locore.o and firmw.o, are outside the manifest
+list, and no output names repeat. Filename coverage cannot prove producer,
+source, flags, ordering, kernel link, execution, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 8
+
+Normal build-bsd bazel-test builds 179 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r8). The retained filename
+comparison matches 1,793 of 2,050 current GENERIC manifest object names;
+257 are outside this selection. All 23 arm/broadcom and 9 VCHIQ
+manifest filenames are represented. Two outputs, locore.o and firmw.o, are
+outside the manifest list, and no output names repeat. Filename coverage cannot
+prove producer, source, flags, ordering, kernel link, execution, mandatory-option
+checks or publication. The maintained frontend and backend need no new input or
+policy interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 7
+
+Normal build-bsd bazel-test builds 169 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r7). The retained filename
+comparison matches 1,760 of 2,050 current GENERIC manifest object names;
+290 are outside this selection. All 29 arm/allwinner manifest filenames
+are represented. Two outputs, locore.o and firmw.o, are outside the manifest
+list, and no output names repeat. Filename coverage cannot prove producer,
+source, flags, ordering, kernel link, execution, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 6
+
+Normal build-bsd bazel-test builds 159 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r6). The retained filename
+comparison matches 1,729 of 2,050 current GENERIC manifest object names;
+321 are outside this selection. All 25 arm/mv manifest filenames are
+represented. Two outputs, locore.o and firmw.o, are outside the manifest list,
+and no output names repeat. Filename coverage cannot prove producer, source,
+flags, ordering, kernel link, execution, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
+### Combined ARM64 GENERIC object checkpoint, revision 5
+
+Normal build-bsd bazel-test builds 154 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r5). The retained filename
+comparison matches 1,704 of 2,050 current GENERIC manifest object names;
+346 are outside this selection. All 59 dev/usb manifest filenames
+are represented. Two outputs, locore.o and firmw.o, are outside the manifest
+filename list, and no output names repeat. Filename coverage cannot prove
+producer, source, flags, ordering, kernel link, execution, mandatory-option
+checks or publication. The maintained frontend and backend need no new input
+or policy interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 4
+
+Normal build-bsd bazel-test builds 146 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r4). The retained filename
+comparison matches 1,684 of 2,050 current GENERIC manifest object names;
+366 are outside this selection. Two outputs, locore.o and firmw.o, are
+outside the manifest filename list, and no output names repeat. Filename
+coverage cannot prove producer, source, flags, ordering, kernel link, execution,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for this check.
+
+### Combined ARM64 GENERIC object checkpoint, revision 3
+
+Normal build-bsd bazel-test builds 139 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r3). The retained filename
+comparison matches 1,654 of 2,050 current GENERIC manifest object names;
+396 are outside this selection. The two extra outputs are locore.o and firmw.o;
+no output names repeat. Filename coverage cannot prove producer, source, flags,
+ordering, kernel link, execution, mandatory-option checks or publication.
+The frontend and backend need no new input or policy interface for this check.
+
+### Expanded combined ARM64 GENERIC object checkpoint
+
+Normal build-bsd bazel-test builds 132 selected target groups together
+(bazel-revival-arm64-current-kernel-20261210-r2). The retained
+current-filename-comparison.json matches 1,637 of 2,050 unique current GENERIC
+manifest object names, with 413 not represented and no duplicate output names.
+Two outputs, locore.o and firmw.o, are outside the manifest filename list.
+This is filename coverage only: it does not establish producer, source, flags,
+order, linking, ARM64 execution, mandatory-option validation or publication.
+The maintained frontend and backend need no new input or policy interface for
+this checkpoint. All completion gates remain open.
+
+### ARM64 GENERIC simple framebuffer console object
+
+Normal build-bsd bazel-test builds the ARM64 simple framebuffer object selected
+by GENERIC (bazel-revival-arm64-simplefb-20261210-r1). The retained
+simplefb-filename-comparison.json matches its manifest row. Together with the
+earlier ten objects this covers the 11 dev/vt object filenames selected by
+current GENERIC. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC HID objects
+
+Normal build-bsd bazel-test builds all five ARM64 HID objects including the
+generated interface selected by GENERIC (bazel-revival-arm64-hid-20261210-r1).
+The retained hid-filename-comparison.json matches all five output names to their
+manifest rows. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC VirtIO GPU built-in and module objects
+
+The framebuffer header dependency now selects ARM64 configuration headers on
+ARM64 rather than invoking the AMD64 configuration. The initial ARM64 attempt
+failed when that host config action loaded target runtime libraries. Corrected
+normal build-bsd bazel-test builds the ARM64 VirtIO GPU built-in and module
+objects (bazel-revival-arm64-virtiogpu-20261210-r2), and the existing AMD64
+module object still builds (bazel-revival-amd64-virtiogpu-20261210-r1). The
+retained virtiogpu-filename-comparison.json matches the ARM64 built-in manifest
+row. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### ARM64 GENERIC selected virtual-terminal objects
+
+Normal build-bsd bazel-test builds ten selected ARM64 virtual-terminal objects
+with current GENERIC configuration (bazel-revival-arm64-vt-20261210-r1). The
+retained vt-filename-comparison.json matches all ten output names to selected
+manifest rows. The simple framebuffer driver remains outside this batch. Filename
+coverage does not establish source/flag/order parity, complete kernel linking,
+runtime, mandatory-option verification, signing or publication. No ARM64 execution
+was performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
+### ARM64 GENERIC GEOM RAID objects
+
+Normal build-bsd bazel-test builds all 15 ARM64 GEOM RAID objects, including
+both generated interfaces, selected by GENERIC
+(bazel-revival-arm64-geomraid-20261210-r1). The retained
+geomraid-filename-comparison.json matches all 15 output names to their manifest
+rows. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### ARM64 GENERIC netmap objects
+
+Normal build-bsd bazel-test builds all 14 ARM64 netmap objects selected by
+GENERIC (bazel-revival-arm64-netmap-20261210-r1). The retained
+netmap-filename-comparison.json matches all 14 output names to their manifest
+rows. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### ARM64 GENERIC kernel nvlist and Rijndael objects
+
+Normal build-bsd bazel-test builds four ARM64 kernel nvlist and three Rijndael
+objects selected by GENERIC (bazel-revival-arm64-nvaes-20261210-r1). The retained
+nvaes-filename-comparison.json matches all seven output names to their manifest
+rows. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### ARM64 GENERIC pseudofs and tmpfs built-in objects
+
+Normal build-bsd bazel-test builds the eight ARM64 pseudofs and tmpfs objects
+selected by GENERIC (bazel-revival-arm64-pseudotmp-20261210-r1). The retained
+pseudotmp-filename-comparison.json matches all eight output names to their
+manifest rows. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### Current combined ARM64 kernel built-in object build
+
+Normal build-bsd bazel-test passes 115 selected targets spanning ARM64 platform,
+core, contributed libraries, networking, storage, filesystems, clock, FDT,
+LinuxKPI, peripheral, firmware, debugging, virtualization, ACPI and security
+producers with the current GENERIC manifest
+(bazel-revival-arm64-current-kernel-20261210-r1). The retained
+current-filename-comparison.json records 1,542 unique output names, 1,540
+matching the 2,050 unique manifest names; firmw.o and locore.o are extra to
+manifest object rows, and 510 manifest names are not produced by this selection.
+No selected output names are duplicated. Filename matches do not prove the correct
+producer, source, flags or order; remaining kernel producers, layout parity,
+complete link, ARM64 boot/runtime, modules, mandatory-option verification and
+publication remain open. The normal frontend needs no new input or policy
+interface for this qualification run.
+
+### ARM64 GENERIC SCMI mailbox and shared-memory providers
+
+Normal build-bsd bazel-test builds three ARM64 mailbox and shared-memory
+provider objects including the generated interface selected by GENERIC
+(bazel-revival-arm64-scmiproviders-20261210-r1). The retained
+scmi-providers-filename-comparison.json matches all three output names to their
+manifest rows. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC VirtIO SCMI device object
+
+Normal build-bsd bazel-test builds the ARM64 VirtIO SCMI device object selected
+by GENERIC (bazel-revival-arm64-virtioscmi-20261210-r1). The retained
+virtioscmi-filename-comparison.json matches the manifest row. Filename coverage
+does not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
+### ARM64 GENERIC SCMI firmware objects
+
+Normal build-bsd bazel-test builds all seven ARM64 SCMI firmware and transport
+objects including the generated interface selected by GENERIC
+(bazel-revival-arm64-scmi-20261210-r1). The retained scmi-filename-comparison.json
+matches all seven output names to their manifest rows. Filename coverage does not
+establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
+### ARM64 GENERIC DesignWare GPIO objects
+
+Normal build-bsd bazel-test builds three ARM64 DesignWare GPIO objects including
+the generated interface selected by GENERIC (bazel-revival-arm64-dwgpio-20261210-r2).
+The first analysis exposed an empty header glob. The retained
+dwgpio-filename-comparison.json matches all three output names to their manifest
+rows. Together with the earlier common batch this covers the 16 dev/gpio object
+filenames in current GENERIC. Filename coverage does not establish source/flag/
+order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC common GPIO objects
+
+Normal build-bsd bazel-test builds 13 ARM64 common GPIO/controller objects
+including generated interfaces selected by GENERIC
+(bazel-revival-arm64-gpio-20261210-r2). The first attempt exposed a regulator
+interface dependency. The retained gpio-filename-comparison.json matches all
+13 output names to their manifest rows. The DesignWare GPIO controller remains
+outside this batch. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC PHY, regulator, reset and syscon framework objects
+
+Normal build-bsd bazel-test builds all 16 ARM64 PHY, regulator, hardware-reset
+and syscon framework objects including generated interfaces selected by GENERIC
+(bazel-revival-arm64-platformfw-20261210-r1). The retained
+platform-frameworks-filename-comparison.json matches every output name to its
+manifest row. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC Xilinx firmware objects
+
+Normal build-bsd bazel-test builds the ARM64 Xilinx firmware provider and
+generated interface selected by GENERIC (bazel-revival-arm64-xlnxfw-20261210-r1).
+The retained xilinx-firmware-filename-comparison.json matches both output names
+to their manifest rows. Filename coverage does not establish source/flag/order
+parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC Xilinx clock-controller objects
+
+Normal build-bsd bazel-test builds all seven ARM64 Xilinx clock/reset objects
+selected by GENERIC (bazel-revival-arm64-xlnxclock-20261210-r1). The retained
+xilinx-clock-filename-comparison.json matches all seven output names to their
+manifest rows. Together with the framework, Allwinner and Rockchip batches this
+covers the 44 dev/clk object filenames selected by current GENERIC. Filename
+coverage does not establish source/flag/order parity, complete kernel linking,
+runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
+### ARM64 GENERIC Allwinner clock-controller objects
+
+Normal build-bsd bazel-test builds all 16 ARM64 Allwinner clock-controller
+objects selected by GENERIC (bazel-revival-arm64-awclock-20261210-r1). The
+retained allwinner-clock-filename-comparison.json matches all 16 output names
+to their manifest rows. Filename coverage does not establish source/flag/order
+parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC Rockchip clock-controller objects
+
+Normal build-bsd bazel-test builds all 12 ARM64 Rockchip clock-controller
+objects selected by GENERIC (bazel-revival-arm64-rkclock-20261210-r1). The
+retained rockchip-clock-filename-comparison.json matches all 12 output names to
+their manifest rows. Filename coverage does not establish source/flag/order
+parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC AHCI objects
+
+Normal build-bsd bazel-test builds all five ARM64 AHCI objects selected by
+GENERIC, including the generic and FDT controllers
+(bazel-revival-arm64-ahci-20261210-r1). The retained ahci-filename-comparison.json
+matches all five output names to their manifest rows. Filename coverage does not
+establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
+### ARM64 GENERIC additional I2C objects
+
+Normal build-bsd bazel-test builds four additional ARM64 I2C bus and peripheral
+objects selected by GENERIC (bazel-revival-arm64-i2cextra-20261210-r1). The
+retained i2c-extra-filename-comparison.json matches all four output names to their
+manifest rows. Remaining I2C controllers and peripherals are outside this batch.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
+### ARM64 GENERIC additional I2C and MMC interfaces
+
+Normal build-bsd bazel-test builds the ARM64 Open Firmware I2C, I2C mux and MMC
+power-sequencing interface objects selected by GENERIC
+(bazel-revival-arm64-peripheralif-20261210-r2). The first attempt exposed their
+generated header dependencies. The retained peripheralif-filename-comparison.json
+matches all three output names to their manifest rows. Filename coverage does not
+establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
+### ARM64 GENERIC selected I2C, MMC, SDHCI and TPM objects
+
+Normal build-bsd bazel-test builds 22 selected ARM64 peripheral objects and
+interfaces with current GENERIC configuration
+(bazel-revival-arm64-peripheral-20261210-r4). Earlier attempts exposed ARM64
+FDT dependencies in the I2C path. The retained peripheral-filename-comparison.json
+matches every selected output name to its manifest row. Additional platform
+controllers and interfaces remain outside this batch. Filename coverage does not
+establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
+### ARM64 GENERIC XGBE Ethernet objects
+
+Normal build-bsd bazel-test builds nine ARM64 XGBE objects selected by current
+GENERIC (bazel-revival-arm64-axgbe-20261210-r3). Earlier attempts exposed FDT
+and network header dependencies and a duplicate dependency declaration. The
+retained axgbe-filename-comparison.json matches all nine output names to their
+manifest rows. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC architectural random-device object
+
+Normal build-bsd bazel-test builds the ARMv8 random-device object selected by
+GENERIC (bazel-revival-arm64-armrng-20261210-r1). The retained
+armrng-filename-comparison.json matches the manifest row. Together with the
+previous five random framework objects this covers the six dev/random object
+filenames selected by current GENERIC. Filename coverage does not establish
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing or publication. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC selected random, GEOM label and evdev objects
+
+Normal build-bsd bazel-test builds 20 selected ARM64 random framework, GEOM
+label and input-event objects with current GENERIC configuration
+(bazel-revival-arm64-randomlabel-20261210-r1). The retained
+selected-filename-comparison.json matches all selected output names to their
+manifest rows. The ARMv8 random device is outside this batch. Filename coverage
+does not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
+### ARM64 GENERIC PSCI and SMCCC objects
+
+Normal build-bsd bazel-test builds five ARM64 PSCI/SMCCC objects including the
+assembly source selected by GENERIC (bazel-revival-arm64-psci-20261210-r1).
+The retained psci-filename-comparison.json matches all five output names to their
+manifest rows. Assembly is built without CTF conversion. Filename coverage does
+not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
+### ARM64 GENERIC FDT and pinctrl framework objects
+
+Normal build-bsd bazel-test builds the five ARM64 FDT framework objects,
+including the generated pinctrl interface, selected by GENERIC
+(bazel-revival-arm64-fdtcore-20261210-r1). The retained
+fdtcore-filename-comparison.json matches all five output names to their manifest
+rows. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### Updated combined ARM64 kernel built-in object build
+
+Normal build-bsd bazel-test passes 91 selected targets spanning ARM64 platform,
+core, contributed libraries, networking, storage, filesystems, clock, Open
+Firmware, LinuxKPI, debugging, virtualization, ACPI and security producers with
+the current GENERIC manifest (bazel-revival-arm64-fuller-kernel-20261210-r1).
+The retained fuller-filename-comparison.json records 1,424 unique output names,
+1,422 matching the 2,050 unique manifest names; firmw.o and locore.o are extra
+to manifest object rows, and 628 manifest names are not produced by this selection.
+No selected output names are duplicated. Filename matches do not prove the
+correct producer, source, flags or order; remaining kernel producers, layout
+parity, complete link, ARM64 boot/runtime, modules, mandatory-option verification
+and publication remain open. The normal frontend needs no new input or policy
+interface for this qualification run.
+
+### ARM64 GENERIC LinuxKPI clock and I2C interface objects
+
+Normal build-bsd bazel-test builds the ARM64 LinuxKPI clock object and generated
+I2C interface selected by GENERIC (bazel-revival-arm64-linuxkpiextra-20261210-r1).
+The retained linuxkpi-extra-filename-comparison.json matches both output names
+to their manifest rows. Together with the previous 41 objects this covers the
+43 LinuxKPI object filenames selected by current GENERIC. Filename coverage does
+not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
+### ARM64 GENERIC selected LinuxKPI core objects
+
+Normal build-bsd bazel-test builds 41 selected ARM64 LinuxKPI core objects with
+current GENERIC configuration (bazel-revival-arm64-linuxkpi-20261210-r2). The
+first attempt exposed Open Firmware header dependencies selected by ARM64.
+The retained linuxkpi-filename-comparison.json matches all 41 names to selected
+manifest rows. Other LinuxKPI sources remain outside this batch. Filename coverage
+does not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy interface
+for this object batch.
+
+### ARM64 GENERIC Open Firmware objects
+
+Normal build-bsd bazel-test builds 13 ARM64 Open Firmware core objects including
+two generated interfaces with current GENERIC configuration
+(bazel-revival-arm64-ofw-20261210-r2). The first attempt exposed libfdt include
+path dependencies. The retained ofw-filename-comparison.json matches all 13
+output names to their manifest rows. Filename coverage does not establish source/
+flag/order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC clock framework objects
+
+Normal build-bsd bazel-test builds seven ARM64 clock framework sources and two
+generated interfaces selected by GENERIC (bazel-revival-arm64-clk-20261210-r1).
+The retained clock-framework-filename-comparison.json matches all nine output
+names to the corresponding manifest rows. Platform-specific clock drivers remain
+outside this batch. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC kernel libfdt objects
+
+Normal build-bsd bazel-test builds all six kernel libfdt objects selected by
+ARM64 GENERIC (bazel-revival-arm64-libfdt-20261210-r1). The retained
+libfdt-filename-comparison.json matches all six unique output names to their
+corresponding manifest rows. Filename coverage does not establish source/flag/
+order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC contributed compression, crypto and concurrency objects
+
+Normal build-bsd bazel-test builds 58 ARM64 objects from zstd, zlib, libsodium,
+Concurrency Kit and xz-embedded selected by current GENERIC
+(bazel-revival-arm64-contrib-20261210-r1). The retained
+contrib-filename-comparison.json matches every output name to its corresponding
+manifest row within each group. The existing per-source options are retained.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
+### Expanded combined ARM64 kernel built-in object build
+
+Normal build-bsd bazel-test passes 81 selected targets spanning ARM64 platform,
+core, networking, storage, filesystem, debugging, virtualization, ACPI and
+security producers with the current GENERIC manifest
+(bazel-revival-arm64-wider-kernel-20261210-r1). The retained
+wider-filename-comparison.json records 1,295 unique output names, 1,293 matching
+the 2,050 unique manifest names; firmw.o and locore.o are extra to manifest
+object rows, and 757 manifest names are not produced by this selection. No
+selected output names are duplicated. Filename matches do not prove the correct
+producer, source, flags or order; remaining kernel producers, layout parity,
+complete link, ARM64 boot/runtime, modules, mandatory-option verification and
+publication remain open. The normal frontend needs no new input or policy
+interface for this qualification run.
+
+### ARM64 GENERIC ACPICA engine objects
+
+Normal build-bsd bazel-test builds all 156 contributed ACPICA engine objects
+selected by ARM64 GENERIC (bazel-revival-arm64-acpicaengine-20261210-r1). The
+retained acpica-engine-filename-comparison.json matches all 156 unique output
+names to their corresponding manifest rows. The per-source warning policy is
+preserved. Filename coverage does not establish source/flag/order parity, complete
+kernel linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### ARM64 GENERIC event and generated ACPI interface objects
+
+Normal build-bsd bazel-test builds the ARM64 ACPI event object and three
+interface objects with current GENERIC configuration
+(bazel-revival-arm64-acpiextra-20261210-r1). The retained
+acpi-extra-filename-comparison.json matches all four output names to their
+manifest rows. Together with the earlier 32 ACPI core objects this covers the
+36 dev/acpica object filenames in current GENERIC. Contributed ACPICA sources,
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing and publication remain open. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
+### ARM64 GENERIC selected ACPI core objects
+
+Normal build-bsd bazel-test builds 32 selected ARM64 ACPI core and OS service
+objects with current GENERIC configuration (bazel-revival-arm64-acpicore-20261210-r2).
+The first attempt exposed a generated ACPI bus interface dependency. The retained
+acpicore-filename-comparison.json matches all 32 output names to selected
+manifest rows. Other ACPI and ACPICA sources remain outside this batch. Filename
+coverage does not establish source/flag/order parity, complete kernel linking,
+runtime, mandatory-option verification, signing or publication. No ARM64 execution
+was performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
+### ARM64 GENERIC architecture-specific VMBus objects
+
+Normal build-bsd bazel-test builds the three ARM64-specific Hyper-V/VMBus
+objects with current GENERIC configuration
+(bazel-revival-arm64-vmbusarm-20261210-r1). The retained
+vmbus-arm-filename-comparison.json matches all three output names to their
+manifest rows. Together with the earlier eight common objects this covers the
+11 VMBus object filenames in current GENERIC. This is filename coverage only;
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing and publication remain open. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
+### ARM64 GENERIC common VMBus built-in objects
+
+Normal build-bsd bazel-test builds eight ARM64 common VMBus objects including
+the generated interface with current GENERIC configuration
+(bazel-revival-arm64-vmbus-20261210-r2). The first attempt exposed an ARM64 PSCI
+header dependency. The retained vmbus-filename-comparison.json matches all
+eight output names to selected manifest rows. Three architecture-specific VMBus
+sources remain outside this batch. Filename coverage does not establish source/
+flag/order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC selected Hyper-V device objects
+
+Normal build-bsd bazel-test builds 12 selected ARM64 Hyper-V device objects
+with current GENERIC configuration (bazel-revival-arm64-hyperv-20261210-r3).
+Earlier attempts exposed architecture-specific ACPI and register headers. The
+retained hyperv-filename-comparison.json matches all 12 output names to selected
+manifest rows. VMBus and other Hyper-V sources remain outside this batch.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
+### ARM64 GENERIC architecture-specific UART built-in objects
+
+Normal build-bsd bazel-test builds the eight ARM64-specific UART bus, console
+and device objects with current GENERIC configuration
+(bazel-revival-arm64-uartarm-20261210-r1). The retained
+uart-arm-filename-comparison.json matches all eight output names to their manifest
+rows. Together with the earlier nine common objects this covers the 17 UART
+object filenames in current GENERIC. This is filename coverage only; source/flag/
+order parity, complete kernel linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC selected UART built-in objects
+
+Normal build-bsd bazel-test builds nine selected ARM64 UART built-in objects,
+including the generated interface, with current GENERIC configuration
+(bazel-revival-arm64-uart-20261210-r3). Earlier attempts exposed FDT and VM
+headers needed under ARM64. The retained uart-filename-comparison.json matches
+all nine output names to the selected manifest rows. ARM64-specific UART sources
+remain outside this batch. Filename coverage does not establish source/flag/order
+parity, complete kernel linking, runtime, mandatory-option verification, signing
+or publication. No ARM64 execution was performed. The existing frontend and
+backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC VirtIO MMIO transport objects
+
+Normal build-bsd bazel-test builds four ARM64 VirtIO MMIO transport objects
+with current GENERIC configuration (bazel-revival-arm64-virtiommio-20261210-r2).
+The first build exposed a missing generated Open Firmware interface dependency.
+The retained virtiommio-filename-comparison.json matches all four output names
+to the corresponding manifest rows. Filename coverage does not establish source/
+flag/order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC selected VirtIO transport and device objects
+
+Normal build-bsd bazel-test builds nine selected ARM64 VirtIO PCI transport,
+block, network, SCSI, DTrace and vsock built-in objects including the PCI
+interface with current GENERIC configuration
+(bazel-revival-arm64-virtiodev-20261210-r1). The retained
+virtio-devices-filename-comparison.json matches all nine names to their
+corresponding manifest rows. MMIO and other selected VirtIO devices remain
+outside this batch. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC VirtIO core built-in objects
+
+Normal build-bsd bazel-test builds the four ARM64 VirtIO core built-in objects,
+including two generated interfaces, with current GENERIC configuration
+(bazel-revival-arm64-virtio-20261210-r1). The retained
+virtio-filename-comparison.json matches all four names to the corresponding core
+manifest object rows. VirtIO transports and devices remain outside this batch.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
+### ARM64 GENERIC selected common PCI built-in objects
+
+Normal build-bsd bazel-test builds 14 selected ARM64 common PCI built-in
+objects, including three generated interfaces, with current GENERIC configuration
+(bazel-revival-arm64-pci-20261210-r1). The retained pci-filename-comparison.json
+matches all 14 output names to the selected manifest object rows. ARM64 host
+controllers and other PCI sources are outside this batch. Filename coverage does
+not establish source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
+### ARM64 GENERIC selected CAM built-in objects
+
+Normal build-bsd bazel-test builds 20 selected ARM64 CAM built-in objects with
+current GENERIC configuration (bazel-revival-arm64-cam-20261210-r1). The
+retained cam-filename-comparison.json matches all 20 unique output names to the
+selected manifest object rows. Filename coverage does not establish all CAM
+producers, source/flag/order parity, complete kernel linking, runtime,
+mandatory-option verification, signing or publication. No ARM64 execution
+was performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
+### ARM64 GENERIC USB FDT support object
+
+Normal build-bsd bazel-test builds ARM64 usb_fdt_support.o using declared
+source, generated bus and target option headers
+(bazel-revival-arm64-usbfdt-20261210-r8). The retained
+usb-fdt-filename-comparison.json matches its current GENERIC manifest row.
+Earlier attempts exposed missing header dependencies and are retained. This is
+filename coverage only; remaining USB sources, source/flag/order parity, complete
+kernel link, runtime, mandatory-option verification, signing and publication
+remain open. No ARM64 execution occurred. The existing frontend and backend
+need no new input or policy interface for this object.
+
+### ARM64 GENERIC selected USB built-in objects
+
+Normal build-bsd bazel-test builds 25 selected ARM64 USB built-in objects,
+including the generated interface, with current GENERIC configuration
+(bazel-revival-arm64-usb-20261210-r1). The retained usb-filename-comparison.json
+matches all 25 unique output names to the selected manifest object rows. Other
+USB sources, including usb_fdt_support.c, are not covered by this batch.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No
+ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### ARM64 GENERIC NVMe built-in objects
+
+Normal build-bsd bazel-test builds 13 ARM64 NVMe built-in objects, including
+the generated interface, with current GENERIC configuration
+(bazel-revival-arm64-nvme-20261210-r1). The retained nvme-filename-comparison.json
+matches all 13 unique output names to the corresponding manifest object rows.
+Filename coverage does not establish source/flag/order parity, complete kernel
+linking, runtime, mandatory-option verification, signing or publication. No
+ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### ARM64 GENERIC mlx5 built-in objects
+
+Normal build-bsd bazel-test builds 52 ARM64 mlx5 built-in objects with the
+current GENERIC configuration (bazel-revival-arm64-mlx5-20261210-r2). The
+first analysis failed due to a missing warning-policy symbol; the corrected
+rules retain the existing mlx5 warning policy. The retained
+mlx5-filename-comparison.json matches all 52 unique output names to the
+corresponding manifest object rows. Filename coverage does not establish
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing or publication. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC ixgbe built-in objects
+
+Normal build-bsd bazel-test builds 22 ARM64 ixgbe built-in objects with the
+current GENERIC configuration (bazel-revival-arm64-ixgbe-20261210-r1). The
+retained ixgbe-filename-comparison.json matches all 22 unique output names to
+the corresponding manifest object rows. The two unselected ixv sources are not
+part of this configuration. Filename coverage does not establish source/flag/
+order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC Intel Ethernet built-in objects
+
+Normal build-bsd bazel-test builds 23 ARM64 Intel Ethernet built-in objects
+with the current GENERIC configuration (bazel-revival-arm64-e1000-20261210-r1).
+The retained e1000-filename-comparison.json matches all 23 unique output names
+to the corresponding manifest object rows. Filename coverage does not establish
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing or publication. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### Wider ARM64 kernel built-in object build
+
+Normal build-bsd bazel-test passes 57 selected targets spanning ARM64 platform,
+core, networking, storage, filesystem, debugging and security producers plus
+the current GENERIC manifest (bazel-revival-arm64-wide-kernel-20261210-r1).
+Its retained wide-filename-comparison.json records 876 unique output names,
+874 matching the 2,050 unique manifest object names; firmw.o and locore.o are
+extra to the manifest object rows, and 1,176 manifest names are not produced by
+this selection. There are no duplicate output names in this selection. Filename
+matches do not prove the correct producer, source, flags or order; remaining
+kernel producers, generated layout parity, complete link, ARM64 boot/runtime,
+modules, mandatory-option verification and publication remain open. The normal
+frontend needs no new input or policy interface for this qualification run.
+
+### ARM64 GENERIC UFS and FFS built-in objects
+
+Normal build-bsd bazel-test builds 19 ARM64 UFS and FFS objects with the
+current GENERIC configuration (bazel-revival-arm64-ufs-20261210-r2). The first
+attempt exposed directory-hashing header inputs selected by ARM64; the corrected
+build declares those source headers. The retained ufs-filename-comparison.json
+matches all 19 unique output names to the corresponding manifest object rows.
+This is filename coverage only; source/flag/order parity, complete linking,
+runtime, mandatory-option verification, signing and publication remain open.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch.
+
+### ARM64 GENERIC GEOM core and partition objects
+
+Normal build-bsd bazel-test builds the 17 ARM64 GEOM core and selected
+partitioning built-in objects, including the generated interface, with current
+GENERIC configuration (bazel-revival-arm64-geom-20261210-r1). The retained
+geom-filename-comparison.json matches all 17 unique names to the corresponding
+manifest rows; EBR is not selected by this config. Filename coverage does not
+establish source/flag/order parity, remaining GEOM classes, complete kernel link,
+runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend need no new input or
+policy interface for this object batch.
+
+### ARM64 GENERIC MII built-ins and device-ID host runtime
+
+The shared device-ID AWK action now uses execution-host SDK libraries; its first
+ARM64 attempt failed when the host awk loaded ARM64 libc. Corrected normal
+build-bsd bazel-test builds 39 ARM64 MII built-in objects including the generated
+interface and two config-selected PHYs absent from the existing ARM64 module list
+(bazel-revival-arm64-mii-20261210-r2). The retained mii-filename-comparison.json
+matches all 39 names to current GENERIC manifest rows. The MII device-ID header
+also builds on AMD64 (bazel-revival-amd64-miidevs-20261210-r1) and is byte-identical
+to the ARM64-configured output. Filename coverage and generator execution do not
+establish source/flag/order parity, complete kernel link, runtime, mandatory-option
+verification, signing or publication. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this batch.
+
+### Consolidated ARM64 expanded kernel object build
+
+Normal build-bsd bazel-test builds the ARM64 machine/platform and selected
+IPv6, Netlink, IPsec, debugger, RPC/XDR/NLM, opencrypto and filesystem groups
+together with one current GENERIC manifest
+(bazel-revival-arm64-expanded-kernel-20261210-r1). The retained
+expanded-filename-comparison.json matches all 334 corresponding unique manifest
+object names, plus separately produced locore.o, across 335 captured outputs
+with no duplicate names. This is filename coverage only; source/flag/order and
+layout parity, remaining kernel sources and modules, full linking, runtime,
+mandatory-option verification and publication remain open. No ARM64 execution,
+frontend change or publication check occurred.
+
+### ARM64 GENERIC NFS built-in objects
+
+Normal build-bsd bazel-test builds 23 ARM64 NFS common, client and server
+built-ins using current GENERIC option headers
+(bazel-revival-arm64-nfs-20261210-r1). The retained nfs-filename-comparison.json
+matches all 23 unique output names to the corresponding manifest object rows;
+the optional NFS client tracing source is not selected by this config. This is
+filename coverage only; source/flag/order parity, complete linking, runtime,
+mandatory-option verification, signing and publication remain open. No ARM64
+execution was performed. The existing frontend and backend need no new input
+or policy interface for this object batch.
+
+### ARM64 GENERIC CD9660 and MS-DOS filesystem objects
+
+Normal build-bsd bazel-test builds seven ARM64 CD9660 and six MS-DOS filesystem
+built-ins with the current GENERIC configuration
+(bazel-revival-arm64-diskfs-20261210-r1). The retained
+diskfs-filename-comparison.json matches all 13 unique output names to the 13
+corresponding manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC basic filesystem built-in objects
+
+Normal build-bsd bazel-test builds ARM64 devfs, deadfs, fifofs and mntfs
+built-in producers with the current GENERIC configuration
+(bazel-revival-arm64-basicfs-20261210-r1). The retained
+basicfs-filename-comparison.json matches all eight unique output names to the
+eight corresponding manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC opencrypto built-in objects
+
+Normal build-bsd bazel-test builds 25 ARM64 opencrypto sources and the generated
+cryptodev interface object with the current GENERIC configuration
+(bazel-revival-arm64-opencrypto-20261210-r1). The retained
+opencrypto-filename-comparison.json matches all 26 unique output names to the
+26 opencrypto manifest object rows. This is filename coverage only; source/flag/
+order parity, complete linking, runtime, mandatory-option verification, signing
+and publication remain open. No ARM64 execution was performed. The existing
+frontend and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC remote-debugger built-in objects
+
+Normal build-bsd bazel-test builds the three ARM64 remote-debugger built-in
+producers with the current GENERIC configuration
+(bazel-revival-arm64-gdb-20261210-r1). The retained gdb-filename-comparison.json
+matches all three output names to the three gdb manifest object rows; netgdb is
+not selected by this config. This is filename coverage only; source/flag/order
+parity, complete linking, runtime, mandatory-option verification, signing and
+publication remain open. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
+### ARM64 GENERIC NLM built-in objects
+
+Normal build-bsd bazel-test builds all seven ARM64 NLM built-in producers
+with the current GENERIC configuration (bazel-revival-arm64-nlm-20261210-r1).
+The retained nlm-filename-comparison.json matches all seven unique output
+names to the seven nlm manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC RPC built-in objects and host filter runtime
+
+The kernel RPC filter now uses the execution-host SDK runtime instead of the
+cross target runtime. The first ARM64 attempt failed when its host grep loaded
+an ARM64 libc; the corrected normal build-bsd bazel-test passes all 23 ARM64
+RPC built-in producers and the current GENERIC manifest
+(bazel-revival-arm64-rpc-20261210-r2). The retained rpc-filename-comparison.json
+matches all 23 unique output names to the 23 rpc manifest object rows. The four
+filtered RPC header/client outputs also build through build-bsd on native AMD64
+(bazel-revival-amd64-rpc-filter-20261210-r1). These checks establish filename
+coverage and successful generator execution, not source/flag/order parity,
+complete linking, runtime, mandatory-option verification, signing or publication.
+No ARM64 execution was performed. The existing frontend and backend need no new
+input or policy interface for this object batch or host-runtime correction.
+
+### ARM64 GENERIC XDR built-in objects
+
+Normal build-bsd bazel-test builds the six ARM64 XDR built-in producers with
+the current GENERIC configuration (bazel-revival-arm64-xdr-20261210-r1).
+The retained xdr-filename-comparison.json matches all six unique output names
+to the six xdr manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC debugger core built-in objects
+
+Normal build-bsd bazel-test builds all 22 ARM64 debugger core built-in
+producers with the current GENERIC configuration
+(bazel-revival-arm64-ddb-20261210-r1). The retained ddb-filename-comparison.json
+matches all 22 unique output names to the 22 ddb manifest object rows. This is
+filename coverage only; source/flag/order parity, complete linking, runtime,
+mandatory-option verification, signing and publication remain open. No ARM64
+execution was performed. The existing frontend and backend need no new input
+or policy interface for this object batch.
+
+### ARM64 GENERIC IPsec built-in objects
+
+Normal build-bsd bazel-test builds the five ARM64 IPsec built-in producers
+with the current GENERIC configuration (bazel-revival-arm64-ipsec-20261210-r1).
+The retained ipsec-filename-comparison.json matches all five unique output
+names to the five netipsec manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC Netlink built-in objects
+
+Normal build-bsd bazel-test builds all 14 ARM64 Netlink built-in producers with
+the current GENERIC configuration (bazel-revival-arm64-netlink-20261210-r1).
+The retained netlink-filename-comparison.json matches all 14 unique output
+names to the 14 netlink manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
+### ARM64 GENERIC IPv6 built-in objects
+
+The 29 IPv6 source-owned built-in producers now support ARM64 using the actual
+GENERIC network option headers and ARM64 Concurrency Kit header closure. The
+first build exposed missing architecture-specific CK headers; the corrected
+normal build-bsd bazel-test run passes
+(bazel-revival-arm64-ipv6-20261210-r2). Its retained
+ipv6-filename-comparison.json matches all 29 unique output filenames to the
+29 netinet6 object rows in the current GENERIC manifest, with no extras. This
+checks filename coverage only, not source/flag/order parity or a complete kernel
+link, runtime, mandatory-option verification, signing or publication. No ARM64
+execution was performed. The existing frontend and backend require no new input
+or policy interface for these object producers.
+
+### Consolidated ARM64 machine and platform object build
+
+Normal build-bsd bazel-test builds the selected ARM64 machine and platform
+object groups together with one current GENERIC manifest
+(bazel-revival-arm64-platform-audit-20261210-r1). The manifest contains 155
+unique arm64/* object rows; the 156 unique captured object names equal those
+155 plus the separately produced locore.o, without duplicate names. The
+retained arm64-platform-filename-comparison.json records the rows and outputs.
+This is filename coverage only: source/flag/order and generated-layout parity,
+other kernel sources and modules, complete link, boot and publication remain
+unqualified. No test execution, frontend change or publication check occurred.
+
+### ARM64 GENERIC Broadcom platform objects
+
+The selected Broadcom MDIO and GENET sources now have an ARM64 built-in
+producer with declared network, MII and generated MDIO inputs. Normal
+build-bsd bazel-test passes the group and config manifest
+(bazel-revival-arm64-broadcom-20261210-r4); its four output names match the
+four arm64/broadcom config rows. Earlier runs retain missing transitive header
+diagnostics. Other configuration variants, source/flag parity, hardware
+operation, kernel link, boot and publication remain unqualified. Existing
+frontend and publication checks need no change for these declared inputs.
+
+### ARM64 GENERIC Apple, Cavium and Intel platform objects
+
+Source-owned ARM64 built-in producers now cover the current GENERIC Apple,
+Cavium and Intel platform selections. Normal build-bsd bazel-test passes the
+three groups and config manifest (bazel-revival-arm64-platforms-20261210-r3);
+the previous r2 comparison matched four, four and two output names against
+the corresponding ten config rows. Earlier r1 retains missing-header
+diagnostics. Other configuration variants, source/flag parity, hardware
+operation, kernel link, boot and publication remain unqualified. Existing
+frontend and publication checks need no change for these declared inputs.
+
+### ARM64 GENERIC QorIQ objects
+
+The selected QorIQ PCI, GPIO, thermal and clock sources now have an ARM64
+built-in producer with a generated thermal interface and declared device-tree
+and bus inputs. Normal build-bsd bazel-test passes the group and config
+manifest (bazel-revival-arm64-qoriq-20261210-r2); its 11 output names match
+the 11 arm64/qoriq config rows. The initial build records an invalid header
+glob. Other option variants, source/flag parity, hardware operation, kernel
+link, boot and publication remain unqualified. Existing frontend and
+publication checks need no change for these declared inputs.
+
+### ARM64 GENERIC Tegra210 objects
+
+The selected Tegra210 platform sources now have an ARM64 built-in producer
+with declared device-tree, clock, regulator, GPIO, I2C, reset and thermal
+interfaces. Normal build-bsd bazel-test passes the group and config manifest
+(bazel-revival-arm64-tegra-20261210-r3); its 13 output names match the 13
+arm64/nvidia/tegra210 config rows. Earlier runs retain setup and missing-header
+diagnostics. Other option variants, source/flag parity, hardware operation,
+kernel link, boot and publication remain unqualified. Existing frontend and
+publication checks need no change for these declared inputs.
+
+### ARM64 GENERIC i.MX objects
+
+The selected i.MX clock and power sources now have an ARM64 built-in producer
+using declared clock and OFW interfaces. Normal build-bsd bazel-test passes
+the group and config manifest (bazel-revival-arm64-imx-20261210-r1); its nine
+output names match the nine arm64/freescale/imx config rows. Other option
+variants, source/flag parity, hardware operation, kernel link, boot and
+publication remain unqualified. Existing frontend and publication checks need
+no change for these declared inputs.
+
+### ARM64 GENERIC Rockchip objects
+
+The current GENERIC Rockchip selection now has a source-owned ARM64 built-in
+producer with its two generated interfaces, declared device-tree and device
+headers, and generated bus, clock, GPIO, PHY, regulator, audio and syscon
+interfaces. Normal build-bsd bazel-test passes the group and config manifest
+(bazel-revival-arm64-rockchip-20261210-r4); its 18 output names match the 18
+arm64/rockchip config rows. Earlier runs retain missing-header diagnostics.
+Other configuration variants, source/flag parity, hardware operation, kernel
+link, boot and publication remain unqualified. Existing frontend and
+publication checks need no change for these declared inputs.
+
+### ARM64 GENERIC machine ACPI objects
+
+A source-owned ARM64 producer builds the five machine-dependent ACPI objects
+selected by the current GENERIC ACPI/PCI configuration. Normal build-bsd
+bazel-test passes the group and config manifest
+(bazel-revival-arm64-acpica-20261210-r2); the five output names match those
+config rows. Earlier r1 records a missing generated device interface. Other
+option combinations, ACPI hardware operation, kernel link, boot and
+publication remain unqualified. Existing frontend and publication checks need
+no change for these declared inputs.
+
+### ARM64 GENERIC CoreSight built-ins
+
+The selected CoreSight C sources and generated kernel interface now have an
+ARM64 built-in producer with declared ACPI and OFW inputs. Normal build-bsd
+bazel-test builds the group and config manifest
+(bazel-revival-arm64-coresight-20261210-r1): all 18 output names match the 18
+arm64/coresight config objects. No hardware tracing, runtime execution,
+complete kernel link, boot or publication qualification is implied. Existing
+frontend and publication checks need no change for these declared inputs.
+
+### ARM64 GENERIC startup object
+
+ARM64 locore.S now has a distinct built-in assembly producer for the backend's
+first locore.o input. Ordinary machine assembly and startup objects skip CTF
+conversion, matching their Make recipes. Normal build-bsd bazel-test builds
+all five machine groups, the startup object and config manifest
+(bazel-revival-arm64-machine-locore-20261210-r1): 68 output names equal the
+67 manifest object names plus locore.o. The inspected locore and exception
+objects are AArch64 without a CTF section, and locore defines _start. This
+does not establish generated-layout, source or flag parity, link ordering,
+a linked kernel, boot or publication. Existing frontend and publication
+checks are unchanged.
+
+### ARM64 GENERIC machine assembly and layout
+
+ARM64 GENERIC now has built-in producers for its 14 ordinary assembly objects,
+BTI-only ptrauth object and current non-sanitized unwind object. assym.inc is
+generated from a target-compiled genassym object and depends on the existing
+genoffset check. Normal build-bsd bazel-test builds these with the prior C and
+interrupt groups and the config manifest
+(bazel-revival-arm64-machine-assembly-20261210-r1). Their 67 unique output
+names exactly match the 67 arm64/arm64 object rows in the current GENERIC
+manifest. The separate no-object locore.S is handled in the later startup
+checkpoint above. Name matching is not source/flag or generated-layout parity;
+sanitized and arbitrary option configurations, complete kernel link, boot and
+publication are not qualified. The existing frontend and publication policy
+need no change for these producers.
+
+### ARM64 GENERIC interrupt, nexus and RTC objects
+
+A second ARM64 machine producer builds the 11 selected GIC, nexus and RTC C
+objects with source-owned dependencies and generated GIC, PCI, ACPI, OFW,
+clock and interrupt interfaces. Normal build-bsd bazel-test passes it with
+the preceding 40-object machine group and the config manifest
+(bazel-revival-arm64-machine-interrupt-20261210-r1). All 51 object names occur
+in the 67 arm64/arm64 object rows for the current GENERIC config; 16 other
+names, no-object startup source and option variants remain outside these two
+groups. No complete source/flag parity, kernel link, boot, runtime or
+publication qualification is implied. Existing frontend and publication
+checks remain unchanged.
+
+### ARM64 GENERIC machine-dependent C objects
+
+The ARM64 machine-dependent producer builds 40 selected ordinary C inputs
+with source-owned header closures, generated ACPI/OFW interfaces and actual
+GENERIC option headers. Normal build-bsd bazel-test passes this group together
+with the existing 214-object ARM64 core group and the config manifest
+(bazel-revival-arm64-machine-builtins-20261210-r8); the earlier r7 comparison
+found all 40 names in the current manifest, and the inspected machdep.o is
+AArch64 with CTF. Twenty-seven other arm64/arm64 config object names were not
+covered by that group, including interrupt-controller, assembly and special
+compile-policy inputs; startup, arbitrary option variants, complete source and
+flag parity, kernel link, boot and publication remain open. Earlier failed
+runs retain undeclared-header diagnostics. The existing frontend and kernel
+publication checks need no change for this source-owned producer.
+
+### ARM64 GENERIC verified-exec built-ins
+
+ARM64 GENERIC now has built-in producers for verified-exec, its SHA-256
+backend and parser, with option headers extracted from the selected config.
+Unlike AMD64 GENERIC, the current ARM64 configuration does not select the
+capimage source; the ARM64 producer reflects that difference. Normal build-bsd
+bazel-test passes the two groups and config manifest
+(bazel-revival-arm64-veriexec-builtins-20261210-r1), with four and one object
+names respectively matching their five config rows. The extracted opt_veriexec
+header is empty in this configuration. This is object compilation only: no
+kernel link, boot, verified boot, runtime security or publication qualification
+is implied. Existing frontend and publication checks are unchanged.
+
+### GENERIC kernel audit built-ins
+
+The audit producer now includes audit_ret.c, already named in the AMD64 input
+catalog, and shares its source list with a new ARM64 built-in producer. Normal
+build-bsd bazel-test passes both architectures' 15-object groups
+(bazel-revival-{arm64,amd64}-audit-builtins-20261210-r1). The ARM64 output
+names match the 15 security/audit rows in the current GENERIC manifest. The
+conditional DTAUDIT/DTRACEALL producer, complete kernel input/link validation,
+boot, runtime and publication remain unqualified. Existing frontend and
+publication policy need no change for this source correction.
+
+### ARM64 GENERIC capability-plane built-ins
+
+The mandatory capability plane now has ARM64 built-in producers sharing the
+AMD64 source groups. Both architectures declare the current authority audit
+header and select config-generated mac_capability and capprotect option
+headers, including the production/test distinction. Normal build-bsd
+bazel-test builds the ARM64 group and config manifest
+(bazel-revival-arm64-capability-builtins-20261210-r2): its 15 object names
+match the 15 capability-plane config rows. AMD64 builds its 15 built-in
+objects and all ten existing module object groups
+(bazel-revival-amd64-capability-builtins-20261210-r1). The inspected production
+option headers are empty on both architectures; no test-option binary or
+publication validation was performed. ARM64 module packaging, complete kernel
+link, boot and runtime remain open. No frontend or publication policy change
+is required for these explicit inputs.
+
+### ARM64 GENERIC MAC framework built-ins
+
+The MAC framework has ARM64 built-in control, network and VFS object groups,
+sharing their source lists with AMD64 and using actual config-generated MAC and
+POSIX headers. Normal build-bsd bazel-test builds the ARM64 group and config
+manifest (bazel-revival-arm64-mac-builtins-20261210-r3); its 22 output names
+match the 22 security/mac config objects. The AMD64 counterpart also builds
+22 objects (bazel-revival-amd64-mac-builtins-20261210-r1). No complete kernel
+link, boot, runtime, test-option binary or publication validation is implied.
+The existing frontend and publication checks need no change for these source
+and header selections.
+
+### ARM64 GENERIC OES and MAC ABAC built-ins
+
+OES and MAC ABAC now have ARM64 built-in producers using config-derived
+option headers. OES's newer opt_mac_capability.h is extracted from the
+selected GENERIC config for AMD64, ARM64 and RISC-V rather than assumed empty;
+it is declared for the AMD64 and cross-module producers as well. Normal
+build-bsd bazel-test builds 15 ABAC and five OES ARM64 built-ins plus five OES
+module objects (bazel-revival-arm64-security-builtins-20261210-r3). Their
+built-in names match the respective current config rows. The AMD64 OES
+built-in and module object targets also pass
+(bazel-revival-amd64-oes-20261210-r1). The inspected ARM64 and AMD64 GENERIC
+option headers are empty; no test-option binary or publication validation was
+performed. RISC-V compilation, a complete kernel link, boot and runtime remain
+unqualified. The frontend and existing publication checks are unchanged.
+
+### ARM64 GENERIC DQ built-ins
+
+The ARM64 GENERIC graph now declares built-in DQ object production separately
+from its loadable module, using the actual GENERIC DQ and MAC option headers.
+Normal build-bsd bazel-test builds the object group and config manifest
+(bazel-revival-arm64-dq-builtin-20261210-r1); its 11 output basenames exactly
+match the 11 dev/dq object rows in that manifest. The inspected dq_exec.o is
+AArch64 with CTF. No complete kernel input catalog or link, ledger-gate
+integration, boot, runtime, module-package or publication qualification is
+implied. The existing frontend accepts the target; kernel identity and
+publication checks are unchanged.
+
+### ARM64 GENERIC selected built-in inventory
+
+Normal build-bsd bazel-test builds all ten currently declared ARM64
+cross_generic_kernel_objects groups plus the GENERIC config input manifest
+(bazel-revival-arm64-kernel-builtins-20261210-r1). The groups capture 378
+objects; the inspected kern_audit_token.o is AArch64 with CTF. The actual
+config manifest has 2,063 input rows, including 2,050 uniquely named object
+rows. A retained filename-only comparison finds 377 config object names among
+these ten groups, 1,673 names outside them and one extra selected object.
+Other producers may cover those names; a basename match proves neither source
+nor flag/order equivalence. See selected-builtins-filename-comparison.json in
+the run directory. This is not a complete producer inventory, kernel link,
+boot, module or package qualification. The existing frontend accepts these
+selected targets and needs no new option for this diagnostic.
+
+### ARM64 Citrus modules and world graph
+
+The shared Citrus producer admits ARM64 while preserving its iconv-enabled
+condition. Normal build-bsd bazel-test builds the complete installation archive
+on ARM64 and AMD64 (bazel-revival-{arm64,amd64}-citrus-20261210-r1); no tests
+were selected. The ARM64 archive contains all 23 versioned modules, and its
+UTF8 module is AArch64 and exports the expected getops entry. A configured
+ARM64 query rejects that module with iconv disabled. No module execution, full
+Make parity, world, package or publication qualification is implied. The
+existing frontend and publication policy need no change for this selection.
+
+The prior tests-disabled world query after PAM, Casper and the device libraries
+(bazel-revival-arm64-world-query-20261210-r3) records 78,594 labels, 1,976
+incompatible: 497 fewer than r2 and none added. Propagated labels are not
+program counts. This query predates Citrus and is analysis, not a world build.
+
+### ARM64 Casper production traversal
+
+The Casper production and tests-disabled installation aggregates now admit
+ARM64. All eight service providers and the library select the target-aware
+DTrace rewriter. Normal build-bsd bazel-test passes both aggregates on ARM64
+and AMD64 with 20 unique captured files each
+(bazel-revival-{arm64,amd64}-casper-20261210-r1). The ARM64 cap_dns shared
+library is AArch64 and contains a .SUNW_dof section. No tests, service runtime,
+full Make parity, world, packages or publication qualification is implied.
+The tests-enabled subtrees retain their existing guards. Existing frontend and
+publication policy need no changes for these source selections.
+
+### ARM64 device and audit library group
+
+The 9P, BSM audit, CBOR, blocklist, FIDO and USB production archive targets
+now admit ARM64. BSM declares its current audit record and private token
+headers and installs audit_token(3) and its 13 Make aliases. The selected
+Casper library, cap_pwd and cap_grp providers use the target-aware DTrace
+bootstrap for cross objects. Normal build-bsd bazel-test passes all six
+installation archive targets on ARM64 and AMD64, capturing 17 files each
+(bazel-revival-arm64-devlibs-20261210-r3 and
+bazel-revival-amd64-devlibs-20261210-r1). The ARM64 BSM archive contains the
+14 manual paths and its AArch64 shared library exports audit_token_to_pid and
+au_to_procident. No tests, device or authentication runtime, complete Make
+parity, world, package or publication qualification is implied. The initial
+ARM64 r1 records the missing audit headers and native Casper rewriter failures;
+r2 passed before the manual entries were added. Broader architecture and runtime coverage require separate qualification.
+The existing frontend and publication policy require no change for these
+selections.
+
+### ARM64 PAM production aggregate
+
+PAM's libraries, static registry and modules now select ARM64, as do their
+RADIUS, TACACS+, DNS and SSH library dependencies. PAM and SSH providers
+select the existing target-aware DTrace bootstrap, keeping its executable on
+the host ABI while rewriting ARM64 objects for the target. Normal build-bsd
+bazel-test builds both PAM installation and production aggregates on ARM64
+and AMD64, capturing 127 files each (bazel-revival-arm64-pam-20261210-r5 and
+bazel-revival-amd64-pam-20261210-r1). The ARM64 pam_unix shared module is
+AArch64 and contains a .SUNW_dof section. No tests or authentication runtime,
+Make parity, complete world, package or publication qualification is implied.
+Earlier r1/r2 diagnostics expose transitive restrictions; r3 retains the
+native-rewriter machine mismatch and r4 the corrected Starlark load ordering.
+The refreshed SDKs remain Make-seeded. The existing frontend and publication
+policy need no change for these source selections.
+
+### ARM64 world graph after Kerberos
+
+A refreshed tests-disabled configured query of //:world_contribution_products
+(bazel-revival-arm64-world-query-20261210-r2) reports 77,414 records and
+2,473 incompatible labels. Compared with r1, 340 incompatible labels were
+removed and none added. Labels include propagated ancestors and are not counts
+of programs. This is analysis only, on a dirty checkout and Make-seeded SDK;
+it does not demonstrate compilation or whole-world qualification.
+
+### ARM64 Kerberos production aggregate
+
+The Kerberos production traversal now admits ARM64 across its libraries,
+programs and plugins. libssl selects ARM64 OpenSSL definitions rather than
+AMD64 assembly definitions. Normal build-bsd bazel-test completed the full
+//krb5:production_products target (7,921 actions, 52 captured unique files)
+in bazel-revival-arm64-krb5-20261210-r4. The captured kinit installation
+archive contains an AArch64 ELF executable. No tests, runtime execution,
+Make parity, complete world, package or publication qualification is implied.
+The r1 graph exposed the libssl architecture restriction; r2 found the missing
+process-header audit type and a stale ARM64 SDK audit header. The header was
+corrected in source and all five failing libutil units pass ARM64 syntax checks
+against a fresh explicit SDK, which overlays the two updated source headers on
+the Make-built object-tree seed and binds a refreshed native execution SDK.
+The r3 aggregate was interrupted for low space; r4 completed after cleanup.
+Existing frontend inputs and publication policy require no change for these
+source and architecture selections. The corresponding AMD64 production target
+also passes build-bsd bazel-test with 52 captured files and no tests
+(bazel-revival-amd64-krb5-20261210-r1).
+
+### ATF production aggregate on ARM64
+
+The ATF parent now admits the existing ARM64 production library producers.
+Normal build-bsd bazel-test builds both production and tests-disabled
+installation aggregates on AMD64 and ARM64
+(bazel-revival-{amd64,arm64}-atf-20261210-r1). The captured ARM64 shared
+libraries are AArch64 ELF objects. The tests-enabled aggregate remains
+incompatible on ARM64; no runtime execution, current Make parity or whole-world
+qualification is implied. This selection uses the existing frontend and does
+not change staging, signing or publication policy.
+
+### Current AMD64 configured-world diagnostic
+
+Tests-disabled and tests-enabled configured queries of
+//:world_contribution_products on the current checkout and refreshed AMD64 SDK
+completed without build actions (bazel-revival-amd64-world-query-20261210-r1).
+They report 109,702 records / zero incompatible labels and 71,965 records /
+21 incompatible labels respectively. The latter include propagated aggregate
+guards; these are not counts of missing programs. The settings, output and
+stderr are retained. These dirty-checkout, Make-seeded queries do not constitute
+a world build, installation inventory, package parity or test execution.
+
+### Selected kernel graph and mapstate packages
+
+The current AMD64 GENERIC link-input target passes a configured analysis query
+(bazel-revival-amd64-kernel-graph-20261210-r1); no kernel actions were run in
+that query. Separately, normal build-bsd bazel-test builds runtime, debug and
+development mapstate packages for AMD64 and ARM64
+(bazel-revival-{amd64,arm64}-mapstate-20261210-r1). The runtime package
+manifests report their respective AMD64/AArch64 ABIs; the inspected archives
+contain the mapped-state libraries, mapstatectl, licenses and manual, and the
+ARM64 packaged tool is AArch64 ELF. No package installation, Make package
+parity, test execution, verified repository publication or full-system
+qualification follows from these selected builds. The Make-built SDK and dirty
+source checkout remain explicit limits.
+
+### UFS ACL kernel source selection
+
+The shared kernel_ufs_acl setting now controls actual config parsing and the
+AMD64, ARM64 and RISC-V ACL source selections. Its auto default is enabled
+for all three current GENERIC configurations. AMD64 produces the missing
+subr_acl_posix1e.o and includes it in the input catalog and link-input group
+only when enabled. Normal build-bsd bazel-test builds the AMD64 object and
+passes the real-parser idempotence tests for all three architectures
+(bazel-revival-amd64-ufs-acl-20261210-r2); r1 retained the initial invalid test
+selection. Captured AMD64 config manifests compare exactly with 2,492 enabled
+and 2,491 disabled modeled catalog rows. Public configured dependency queries
+confirm both states select the AMD64 object and ARM64/RISC-V source as expected
+(bazel-revival-ufs-acl-{graph,arm-graph,riscv-graph}-20261210-r1). The disabled
+AMD64 config run is bazel-revival-amd64-no-ufs-acl-20261210-r1. No complete
+kernel link, boot, cross-architecture ACL object build in this round, runtime,
+package or publication qualification is implied. Existing build-bsd format-5
+settings carry the option; the manual and build-options document its contract.
+
+### ARM64 core kernel source drift
+
+The ARM64 GENERIC core producer now includes kern_audit_token.c,
+kern_execpolicy.c, kern_rdom.c and sys_channel.c, and consumes their DQ,
+channel and exec-policy headers from the actual generated configuration. Its
+UFS quota header dependency is also declared for vfs_syscalls.c. Normal
+build-bsd bazel-test passes the ARM64 core object target and captures 214
+outputs, including all four new AArch64 CTF-bearing objects
+(bazel-revival-arm64-core-20261210-r2). The selected channel and exec-policy
+headers are empty; the earlier missing quota-header failure is retained in r1.
+Five existing kernel inventory validator unit tests pass. These are object
+builds, not a full config inventory comparison, linked or booted kernel, test
+kernel, runtime, package or publication qualification. No frontend option or
+backend policy change is required for this source and header reconciliation.
+
+### Exec-policy kernel source
+
+The AMD64 GENERIC graph now produces kern_execpolicy.o, extracts its option
+header from the actual configuration, and registers the source and producer
+in the kernel input catalog. Normal build-bsd bazel-test captures the
+CTF-bearing object (bazel-revival-amd64-execpolicy-20261210-r1); its selected
+opt_execpolicy.h is empty. Five existing kernel inventory validator unit tests
+pass. The conditional test-only kern_execpolicy_test.c remains to be integrated
+for test kernels. No full config inventory, kernel link or boot, ARM64,
+runtime, package or publication qualification is implied; existing frontend
+and publication option checks are unchanged.
+
+### Channel kernel source
+
+The AMD64 GENERIC graph now builds sys_channel.o and registers the source and
+producer in its input catalog. Its opt_channel.h is extracted from the actual
+GENERIC configuration, not synthesized as an always-empty header. Normal
+build-bsd bazel-test captures the CTF-bearing object
+(bazel-revival-amd64-channel-20261210-r1); the selected generated header is
+empty and the object lacks the CHAN_TEST_HOOKS marker. Five kernel inventory
+validator unit tests pass. This targeted check is not a complete configuration,
+kernel link, boot, ARM64, runtime, package or publication qualification. The
+existing frontend and publication option checks remain unchanged.
+
+### Audit-token kernel source
+
+The AMD64 GENERIC graph now produces kern_audit_token.o, makes the generated
+DQ option header available to that consumer, and registers its source and
+producer in the kernel input catalog. Normal build-bsd bazel-test captures the
+object with CTF (bazel-revival-amd64-audit-token-20261210-r1); the five existing
+kernel inventory validator unit tests pass. This is not a complete config
+inventory comparison, kernel link or boot, ARM64 built-in coverage, audit
+runtime, or package qualification. No frontend option or backend policy change
+is required for this source-list and dependency repair.
+
+### Resource-domain kernel source
+
+The AMD64 GENERIC graph now produces kern_rdom.o and registers its source
+and producer in the kernel input catalog. The maintained build-bsd bazel-test
+builds and captures that object (bazel-revival-amd64-rdom-20261210-r2); the
+initial missing VM-header failure is retained in r1. Five existing kernel
+inventory validator unit tests pass. This does not establish a complete config
+inventory comparison, kernel link or boot, ARM64 resource-domain built-ins,
+module/runtime, package or publication qualification. No frontend option or
+backend policy change is needed for this source-list and dependency repair.
+
+### MAC channel kernel source
+
+The AMD64 GENERIC MAC control producer and its input catalog now include
+mac_channel.c in sys/conf/files order. Normal build-bsd bazel-test builds the
+control object group and captures mac_channel.o with CTF
+(bazel-revival-amd64-mac-20261210-r1 under /usr/obj/usr/src); the five kernel
+inventory validator unit tests also pass. This does not establish a complete
+config -J comparison, kernel link or boot, ARM64 MAC built-in coverage, policy
+runtime, or package qualification. The existing build-bsd workflow and policy
+require no new option for this source-list repair.
+
+### dq exec-guard source and headers
+
+The shared dq kernel/module source list now includes dq_exec.c as selected by
+sys/conf/files and sys/modules/dq/Makefile, and its source-controlled generated
+dq_errsets.h is declared to kernel and libdq consumers. The AMD64 GENERIC input
+catalog includes dq_exec.o in source order. The existing ARM64 dq module needed
+visibility of its generated MAC option header; that access is now declared.
+Normal build-bsd bazel-test passes AMD64 GENERIC built-in and module object
+targets and ARM64 module object targets (bazel-revival-amd64-dq-20261210-r2
+and bazel-revival-arm64-dq-20261210-r2). The captured dq_exec.o is x86-64 or
+AArch64 respectively; the ARM64 object contains a CTF section. Five existing
+kernel inventory validator unit tests pass. The initial AMD64 missing-header and
+ARM64 visibility failures remain in the r1 evidence. No complete kernel inventory
+comparison, final kernel or module link, load, boot, runtime, RISC-V, package or
+publication qualification is implied. Other post-freeze kernel source drift
+remains; the existing build-bsd frontend and backend need no new option for these
+metadata repairs.
+
+### Current ARM64 configured-world diagnostic
+
+A tests-disabled configured query of //:world_contribution_products on the
+current checkout and refreshed ARM64 SDK completed without build actions. It
+recorded 76,292 configured records and 2,813 incompatible labels
+(bazel-revival-arm64-world-query-20261210-r1 under /usr/obj/usr/src). The
+November inventory recorded 2,814 incompatible labels; the removed label is
+//lib/libregex:installation_archives. These are configured dependency records,
+not a count of missing programs, and the query uses a dirty checkout and a
+Make-built SDK. It does not establish full inventory parity or a world build.
+The retained command, query output and stderr describe the actual settings.
+
+### ARM64 libregex production targets
+
+The portable libregex shared library and tests-disabled installation aggregate
+now admit ARM64 as well as AMD64, with other CPUs still rejected. The Make
+source list is architecture-independent. Normal build-bsd bazel-test runs pass
+static archive, shared library and installation aggregate on both targets:
+bazel-revival-{arm64,amd64}-libregex-20261210-r1 under /usr/obj/usr/src. No
+tests were selected. The ARM64 output is an AArch64 ELF shared object, and its
+four static archive member names and four exported dynamic symbols match the
+existing November ARM64 Make artifacts. The captured installation tar contains
+the library, link, static archive and debug file. This is not a fresh matched
+Make build, runtime test, package parity or complete ARM64 qualification; the
+tests-enabled graph retains its existing incompatible test dependencies. The
+existing build-bsd frontend and backend need no option or policy change for
+this architecture selection.
+
 ## Execution reset: finish complete endpoints (2026-11-15)
 
 The six original gates and their acceptance scope are unchanged. Component
@@ -8876,3 +11202,165 @@ The former detailed current row is retained here for evidence history; the
 short current ledger and execution sequence above govern the remaining work.
 
 | 6. ARM64 Tier 1 | Complete libc static/PIC archives and DSO build in optimized-production and portable-debug profiles with exact Make order/non-provider object contracts and shared metadata. Nonshared now matches all 12 Make objects and its install contract; public/shared and static ARM64 clients link, NOSSP matches 1,437 ordered members apart from retained provider differences, all NOSSP probe sites and six loader-extracted objects validate. Native R3 passes the explicit host-only symbol visibility test; no ARM64 client is executed. The refreshed production Make world at 4f0683e6286 and its recorded profile complete, including tests. The earlier R7/startup comparison is dated evidence; refreshed SDK, all ten startup-object contracts and focused loader metadata/install/provider comparisons now pass; raw source-path/provider/debug differences remain recorded. Focused five-library/descriptor builds now pass on ARM64 and AMD64, with 240 original Make install metadata records per architecture matching. C++/unwind component builds also pass on both platforms, with 1,681 original Make install metadata records per architecture matching and byte-identical generated ABI maps. AMD64 demangling, native backtrace and static/shared C++ runtime tests pass. Focused libm/static-unwind builds now pass on both platforms: all 277 ARM64 and 280 AMD64 math object contracts and both ABI maps match Make; 322 component install metadata records match per architecture. AMD64 static/shared math smoke tests pass. The 47-program original math suite now builds/installs on both platforms, with all 463 AMD64 ATF bodies passing and complete program ELF metadata matching Make on both platforms. The 462 ARM64 math bodies now execute under BSD user-mode QEMU with identical original Make outcomes: 448 passed, 13 existing expected failures and one unsupported-FP-trap skip. Full ARM64 VM/kernel qualification remains open. Current five-component crypto/compression builds and crypt test installs also match Make archive/ELF/ABI-map and 188 install metadata records per architecture. Target execution outside the focused emulated math scope remains unqualified. Eight selected data/configuration/ATF libraries and 14 installed test programs now match focused Make archive/ELF/map/install contracts (121 metadata records each platform); AMD64 reports 160 passing results and one ASan-only skip. The datagram sysctl case remains VM-only. Five device/output libraries, the CSV plugin and two original CAM test programs now match focused Make archive/ELF/install contracts (215 records each platform); AMD64 parsing/formatting/plugin/string checks pass, while live device/I/O and ARM64 execution remain unqualified. Locale/termcap generation now uses shared explicit target byte-order selection and execution-runtime dependencies: four complete component archives match all 785 original Make metadata records and every 184 regular payloads on each Tier 1 architecture. Library aggregate traversal now admits both Tier 1 architectures and follows Make for x86 vgl/Intel PT versus ARM OpenCSD, including PMC on/off. Focused PMC/OpenCSD/internal support builds match 123 install metadata records each, byte-identical generated event tables and archive/shared contracts, with diagnostic-path differences retained. Full ARM64 world R3 still rejects incompatible transitive children; the earlier 1,534-record diagnostic predates aggregate traversal and is not a remaining-program count. The entire all-options-on /bin aggregate now builds on ARM64: 42 archives, exact 1,469-path Make install inventory/metadata, 41 passing executable ELF comparisons, and matching linked DTrace schemas/counts in 22 programs / 70 locations. No ARM64 /bin program executes in that aggregate run. Fresh AMD64 bin/helper qualification now passes five test targets / 59 Python cases and captures 103 unique files. Fresh ARM64 bin plus four module-tool archives pass three host targets / 40 Python cases and capture 108 files; both complete bin installation and 41-program ELF/provider comparisons pass. The four ARM64 module tools match 16 component install records and all ELF/provider contracts. Ten further portable libraries, libc/libmd installation aggregates and declared fresh-account ARM64 data now pass focused qualification: 14 archive/six DSO contracts and 1,737 complete Make install records per platform; AMD64 elftc/stdbuf runtime tests pass. The capability/FIDL stack adds nine focused archive/shared/install comparisons (344 records per platform), all 29 cross-target IRs and five static DTrace providers (65 locations each platform); its real host/target runtime defect is corrected. These are selected component checkpoints, not complete world or native bootstrap qualification. Full loader runtime, full DWARF, native world/kernel/modules/pkgbase/configurations/runtime remain open. RISC-V stays nonblocking Tier 2. |
+
+- Combined ARM64 GENERIC selection r16: `build-bsd bazel-test --arch arm64` passed for 241 selected targets, including the subsequently added crypto, RPC/TLS, NFS, congestion-control, libkern, peripheral and compression groups. The receipt in `/usr/obj/usr/src/bazel-revival-arm64-current-kernel-20261210-r16` records a filename-only comparison: 2,010 of 2,050 manifest object names matched, 40 remain unmatched, with no duplicate selected basenames. This does not establish source, producer, flags, ordering, linking, runtime or publication parity. No build-bsd interface or publication policy changed.
+
+- ARM64 Tegra built-in firmware registration stub: the declared host AWK action generates `tegra210_xusb_fw.c`, and the cross kernel target compiles its `tegra210_xusb_fw.o`. The `build-bsd bazel-test --arch arm64` receipt is `/usr/obj/usr/src/bazel-revival-arm64-tegrastub-20261210-r1`; generated source was byte-identical to the existing Make-generated GENERIC source. Embedded firmware `.fwo`, linking and runtime are separate outstanding checks. The maintained frontend and backend need no new interface or publication-policy change for this declared object.
+
+- ARM64 Tegra firmware payload: `firmw.S` now has a separate no-CTF built-in producer and a declared regular-file output named `tegra210_xusb.fwo`, matching the GENERIC manifest. The maintained `build-bsd bazel-test --arch arm64` receipt is `/usr/obj/usr/src/bazel-revival-arm64-tegrafwo-20261210-r3`; the output `.rodata` exactly matches the declared decoded firmware and has both expected start/end symbols. This verifies the isolated payload, not a complete kernel link or runtime. No frontend interface or publication policy changed.
+
+- ARM64 GENERIC cpufreq and TPM SPI: cross targets now build `cpufreq_dt.c`, `ichss.c`, `tpm_spibus.c` and `tpm_tis_spibus.c` with declared generated-interface and source headers. `build-bsd bazel-test --arch arm64` passed for all four in `/usr/obj/usr/src/bazel-revival-arm64-cpufreqtpm-20261210-r4`. This is selected-object build coverage, not complete kernel or runtime qualification. No build-bsd interface or publication policy changed.
+
+- ARM64 GENERIC Xilinx board and Qualcomm MDIO objects: Bazel now builds `uart_dev_cdnc.c`, `zy7_gpio.c`, and `qcom_mdio_ipq4018.c` with declared generated interfaces and headers. The `build-bsd bazel-test --arch arm64` receipt is `/usr/obj/usr/src/bazel-revival-arm64-xilinxqcom-20261210-r4`. These are isolated object builds, not kernel link or board runtime qualification; no frontend interface or publication policy changed.
+
+- ARM64 GENERIC PCI Ethernet and NVMe disk objects: existing Bazel definitions now cross-build `if_bge.c`, `if_msk.c`, `if_re.c`, and `nvd.c` with ARM64 option, concurrency and Open Firmware headers. `build-bsd bazel-test --arch arm64` passed for all four in `/usr/obj/usr/src/bazel-revival-arm64-networkstorage-20261210-r5`. This establishes selected-object compilation only; linking and runtime remain unqualified. No build-bsd frontend interface or publication policy changed.
+
+- Combined ARM64 GENERIC selection r17: `build-bsd bazel-test --arch arm64` passed for 253 selected targets, including the corrected separate firmware payload and stub and subsequent CPU-frequency, TPM, Xilinx, Qualcomm, Ethernet and NVMe additions. The receipt in `/usr/obj/usr/src/bazel-revival-arm64-current-kernel-20261210-r17` compares `.o` and `.fwo` filenames: 2,023 of 2,050 manifest names matched, 27 remain unmatched, no duplicate selected basenames. Filename matches do not establish source, producer, flags, ordering, linking, runtime or publication parity. No build-bsd interface or publication policy changed.
+
+- ARM64 Annapurna GENERIC platform: Bazel builds `alpine_ccu.c`, `alpine_nb_service.c`, `alpine_pci.c`, and `alpine_pci_msix.c` with the declared vendor, PCI, IOMMU and generated interface headers. The `build-bsd bazel-test --arch arm64` receipt is `/usr/obj/usr/src/bazel-revival-arm64-alpineplatform-20261210-r2`. Vendor HAL custom recipes, complete linking and runtime remain unqualified. No build-bsd interface or publication policy changed.
+
+- ARM64 Annapurna vendor HAL: ten selected `contrib/alpine-hal` objects and `alpine_serdes.o` now cross-build with declared vendor include roots and CTF conversion disabled, consistent with the custom GENERIC recipe. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-alpinehal-20261210-r2`. Exact compiler-flag equivalence with `${CFLAGS}`, whole-kernel linking and runtime remain unqualified. The maintained frontend and publication policy have no new interface in this change.
+
+- ARM64 Annapurna Ethernet: `al_eth.c`, `al_init_eth_lm.c`, and `al_init_eth_kr.c` now cross-build through declared HAL, board, network and interface headers, without CTF conversion as in the GENERIC custom recipe. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-aleth-20261210-r3`. Exact custom-recipe flag equivalence, kernel linking and runtime remain unqualified. No build-bsd interface or publication policy changed.
+
+- ARM64 GENERIC Cadence and Marvell NETA Ethernet: Bazel now compiles `if_cgem.c`, `if_mvneta.c`, and `if_mvneta_fdt.c`, with NETA options extracted from the declared GENERIC configuration tree. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-cadenceneta-20261210-r2`. These are selected object builds, not a kernel link or board runtime check. No build-bsd interface or publication policy changed.
+
+- ARM64 GENERIC ENETC and FFEC Ethernet: `enetc_mdio.c`, `if_enetc.c`, and `if_ffec.c` now cross-build with declared PCI, FDT, MII and generated iflib interfaces. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-enetcffec-20261210-r1`. This is selected-object build coverage, not a kernel link or runtime check. No build-bsd interface or publication policy changed.
+
+- ARM64 GENERIC SafeXcel crypto: `safexcel.c` now cross-builds with its declared cryptodev, OFW and bus interfaces. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-safexcel-20261210-r1`. This establishes selected-object compilation only, not a linked kernel or hardware runtime. No build-bsd interface or publication policy changed.
+
+- ARM64 GENERIC VMware devices: existing Bazel driver definitions now cross-build `if_vmx.c` and `pvscsi.c` with ARM64 option and concurrency headers. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-vmware-20261210-r1`. This verifies selected objects only, not full linking or VMware runtime. No build-bsd interface or publication policy changed.
+
+- Combined ARM64 GENERIC selection r18: `build-bsd bazel-test --arch arm64` passed for 264 selected targets. The receipt in `/usr/obj/usr/src/bazel-revival-arm64-current-kernel-20261210-r18` compares `.o` and `.fwo` filenames: all 2,050 manifest names have selected outputs, there are no duplicate selected basenames, and `locore.o` is an extra selected output. This is filename coverage only: it does not establish source, producer, flags, ordering, complete kernel linking, runtime, base-program migration, package or publication parity. No build-bsd interface or publication policy changed.
+
+- ARM64 GENERIC link-tail producers: the declared configuration tree now supplies `config.c`, `env.c`, `hints.c` and `opt_config.h`; the maintained version generator uses ARM64 identity; Bazel cross-builds those objects plus `vnode_if.o` and `vers.o`. The device-tree header label in the root package now points to its owning subpackage, repairing root package loading after that package was introduced. `build-bsd bazel-test --arch arm64` passed for the five object targets and repaired header target in `/usr/obj/usr/src/bazel-revival-arm64-linktail-20261210-r3`. This does not establish a full kernel link, runtime or publication. The existing build-bsd interface and policy need no change for these producers.
+
+- ARM64 GENERIC dynamic-link helper: the empty source now builds as a target shared object under the required `force-dynamic-hack.pico` link name. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-force-dynamic-20261210-r1`; `readelf` identifies an ELF64 AArch64 shared object and reports no NEEDED or SONAME entries. Whole-kernel linking and runtime remain unqualified. No frontend or publication-policy interface changed.
+
+- ARM64 GENERIC ordered link input catalog: `generic_link_inputs` explicitly selects the object groups and generated link-tail objects, rejects missing, extra or duplicate object names, and validates the 2,063 default parser manifest rows (2,050 manifest objects) before exposing link order. `build-bsd bazel-test --arch arm64` passed the catalog and validation targets in `/usr/obj/usr/src/bazel-revival-arm64-linkinputs-20261210-r1`. The catalog currently represents only the default configuration and rejects drift; it does not prove producer/source or compiler-flag equivalence, kernel linking, runtime or publication. Existing frontend/backend inputs and publication policy are unchanged.
+
+- ARM64 default GENERIC raw kernel link: the validated ordered inputs now feed `ld.lld` with the ARM64 linker script, Cortex-A53 workaround, build ID, BTI error policy and `text_start` definition. `build-bsd bazel-test --arch arm64` linked `/usr/obj/usr/src/bazel-revival-arm64-kernellink-20261210-r1`; `readelf` reports an AArch64 ELF executable, GNU BTI property and expected `force-dynamic-hack.pico` dependency. This is an intermediate link only: mapping-symbol stripping, CTF merge, debug split, producer/flag parity, runtime, mandatory-option and publication checks remain open. The existing build-bsd interface and publication policy are unchanged.
+
+- ARM64 GENERIC post-link artifacts: the Bazel graph removes ARM mapping symbols using the Makefile pattern, merges CTF and splits the kernel/debug files. `build-bsd bazel-test --arch arm64` passed for the post-link targets in `/usr/obj/usr/src/bazel-revival-arm64-kernelfinal-20261210-r1`. The kernel is an AArch64 ELF executable with `.SUNW_ctf` and a `kernel.debug` link whose CRC matches the generated debug file; the mapping-stripped intermediate has no matching mapping symbols. This does not qualify producer/flag parity, runtime, mandatory options or publication. The existing build-bsd interface and policy are unchanged.
+
+- ARM64 kernel/debug installation records: the existing kernel installation helper now has access to its GDB scripts from the ARM64 package, and the ARM64 graph produces a kernel-only manifest and archive. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-kernelinstall-20261210-r1`; inspection found the kernel, matching debug file and GDB helpers at their expected destinations with mode 0444. This archive excludes modules and is not a complete package, installation, runtime or publication qualification. No frontend or publication-policy interface changed.
+
+- ARM64 module inventory audit: the recursive source audit now recognizes matching literal ARM64 `cross_generic_module` calls and unconditional literal architecture loops, without executing BUILD files. Four representative ARM64 modules (`accf_data`, `if_bge`, `iflib`, `miibus`) built through `build-bsd bazel-test` in `/usr/obj/usr/src/bazel-revival-arm64-moduleprobe-20261210-r1` and were identified as AArch64 ELF. The recursive Make selection audit against the generated ARM64 GENERIC config in `/usr/obj/usr/src/bazel-revival-arm64-module-selection-20261210-r2` traversed 635 selected module leaves; 414 had recognized literal ARM64 declarations and 221 did not. The latter include unrecognized computed/aggregate descriptions and are not a proven missing-build count. The audit unit suite passed 14 cases directly with Python. The retained AMD64 SDK failed receipt verification because an input changed; the ARM64 cross profile correctly refused an undeclared host-artifact test, so neither attempted frontend run passed. No build-bsd option, staging or publication policy changed.
+
+- ARM64 `armv8_rng` loadable module: Bazel now compiles the architectural RNG as a module and produces its module/debug staging manifest. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-armv8rng-module-20261210-r1`; `readelf` identifies an AArch64 shared object. This is an isolated module build; installation-directory parity, the complete module set, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 ENETC loadable module: the graph now builds `if_enetc.ko` with module ABI flags and the Make-selected `if_enetc.o`, `enetc_mdio.o` link order, and emits module/debug installation records. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-enetc-module-20261210-r1`; Make reports `EXPORT_SYMS=NO` for this configuration. Runtime, full module selection, package and publication parity remain open. No frontend or publication-policy interface changed.
+
+- ARM64 SafeXcel loadable module: the module graph now builds `safexcel.ko` with module ABI flags and emits module/debug installation records; Make selects one `safexcel.o` and `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-safexcel-module-20261210-r1`. Full module selection, runtime, package and publication parity remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Allwinner loadable modules: `aw_rtc.ko`, `aw_sid.ko`, and `aw_thermal.ko` now build from separate module-ABI objects and retain the Make-selected one-object and `EXPORT_SYMS=NO` policy. `build-bsd bazel-test --arch arm64` passed all three in `/usr/obj/usr/src/bazel-revival-arm64-allwinner-module-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Allwinner RSB, AXP81x, Ethernet and MMC modules: Bazel now builds `aw_rsb.ko`, `axp81x.ko`, `if_awg.ko`, and `aw_mmc.ko` from module-ABI objects. The selected Make configuration reports a single corresponding object and `EXPORT_SYMS=NO` for each. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-allwinner-module2-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Allwinner PWM and SPI modules: `aw_pwm.ko` and `aw_spi.ko` now compile from module-ABI objects in their existing parent source packages. Make selects one corresponding object and `EXPORT_SYMS=NO` for each. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-allwinner-module3-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Allwinner module subdirectory staging: the nine modules named in `sys/modules/allwinner/Makefile` now form a declared module set and kernel-base installation manifest. `build-bsd bazel-test --arch arm64` passed both in `/usr/obj/usr/src/bazel-revival-arm64-allwinner-group-20261210-r1`; its manifest places all nine modules under `/boot/kernel` for the selected base-directory setting. This is one complete subdirectory, not the complete ARM64 module set or a published package. No frontend or publication-policy interface changed.
+
+- ARM64 `armv8crypto` loadable module: the cross-module helper now permits explicit per-target SIMD and compiler feature exceptions while retaining its previous general-register-only defaults. The module compiles its normal driver plus SIMD wrapper and assembly and links in Make-selected order (`armv8_crypto_wrap.o`, `aesv8-armx.o`, `ghashv8-armx.o`, `armv8_crypto.o`); Make reports `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed the crypto module, its staging manifest and an ordinary RNG module regression target in `/usr/obj/usr/src/bazel-revival-arm64-armv8crypto-module-20261210-r2`. This does not establish exact command parity, hardware runtime, whole-module staging or publication. Existing build-bsd frontend, staging and security policy interfaces need no new option; defaults remain unchanged.
+
+- ARM64 BCM283x clock and PWM modules: Bazel now builds `bcm283x_clkman.ko` and `bcm283x_pwm.ko` from the Make-selected single-object sources. The clock manager retains its explicitly exported `bcm2835_clkman_set_frequency` symbol and the PWM module uses `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-bcm-module-20261210-r1`, and symbol inspection confirmed the clock export. Full module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 DesignWare watchdog module: Bazel now compiles `dwwdt.c` with module ABI flags and builds `dwwdt.ko`, matching Make's single object and `EXPORT_SYMS=NO` selection. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-dwwdt-module-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Cadence and Marvell NETA modules: `if_cgem.ko` and `if_mvneta.ko` now build from module-ABI objects. NETA carries Make's explicit FDT define and selected `if_mvneta.o`, `if_mvneta_fdt.o` order; Make reports `EXPORT_SYMS=NO` for both modules. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-cadenceneta-module-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Rockchip I2C and SPI modules: `rk_i2c.ko` and `rk_spi.ko` now build from the corresponding controller sources using module ABI flags. Make reports one object and `EXPORT_SYMS=NO` for each. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-rockchip-bus-module-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Rockchip power-management and MMC modules: `rk805.ko`, `rk808.ko` and `rk_dwmmc.ko` now build from module-ABI objects in their Make-selected order; Make reports `EXPORT_SYMS=NO` for all three. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-rockchip-pmic-module-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Rockchip module subdirectory staging: the five modules named in `sys/modules/rockchip/Makefile` now form a declared module set and kernel-base installation manifest. `build-bsd bazel-test --arch arm64` passed both in `/usr/obj/usr/src/bazel-revival-arm64-rockchip-group-20261210-r1`; its manifest places all five under `/boot/kernel` for the selected base-directory setting. This is one subdirectory, not the complete ARM64 module set or a published package. No frontend or publication-policy interface changed.
+
+- ARM64 SFF module: the module graph compiles the generated SFF interface and conditionally adds the FDT attachment in Make-selected order. `build-bsd bazel-test --arch arm64` passed both default and FDT-disabled profiles in `/usr/obj/usr/src/bazel-revival-arm64-sff-module-20261210-r1` and `/usr/obj/usr/src/bazel-revival-arm64-sff-no-fdt-module-20261210-r1`; symbol inspection found `sfp_fdt` symbols only in the enabled module. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 FDT SDHCI module: `sdhci_fdt.ko` now builds from `sdhci_fdt.o` and `sdhci_fdt_gpio.o` in Make-selected order, with `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-sdhci-fdt-module-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 FDT slicer and PWM backlight modules: `fdt_slicer.ko` and `pwm_backlight.ko` now build from their corresponding module-ABI objects; Make reports one object and `EXPORT_SYMS=NO` for each. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-fdt-pwm-module-20261210-r4`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 GENI and Vybrid I2C modules: `geni_iic.ko` and `vf_i2c.ko` now build with their Make-selected object order and `EXPORT_SYMS=NO`; Vybrid conditionally selects its FDT and ACPI attachments. `build-bsd bazel-test --arch arm64` passed the default selection in `/usr/obj/usr/src/bazel-revival-arm64-vf-geni-module-20261210-r1` and Vybrid with both attachments disabled in `/usr/obj/usr/src/bazel-revival-arm64-vf-no-fdt-no-acpi-20261210-r1`. Symbol inspection found both attachment families in the default module and neither in the disabled module. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 Broadcom USB and Ethernet modules: `bcm2838_xhci.ko` and `if_genet.ko` now build from their respective module-ABI objects; Make selects one object and `EXPORT_SYMS=NO` for each. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-bcm-usb-genet-module-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 FlexSPI flash module: `flexspi.ko` now builds from its module-ABI object; Make selects `flex_spi.o` and `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-flexspi-module-20261210-r2`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 SPE tracing module: Bazel now builds `spe.ko` with Make-selected object ordering, `EXPORT_SYMS=YES`, and conditional FDT/ACPI attachments. `build-bsd bazel-test --arch arm64` passed the default and attachment-disabled profiles in `/usr/obj/usr/src/bazel-revival-arm64-spe-module-20261210-r1` and `/usr/obj/usr/src/bazel-revival-arm64-spe-no-fdt-no-acpi-20261210-r1`; symbol inspection confirms both optional attachment families disappear when disabled. No tracing was run. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 virtio kernel test modules: `ktest_virtio_iommu.ko` and `ktest_virtio_p9fs.ko` now build from module-ABI objects and retain `package=tests` staging tags. `build-bsd bazel-test --arch arm64` passed both modules and installation manifests in `/usr/obj/usr/src/bazel-revival-arm64-ktest-virtio-module-20261210-r4`; manifest inspection confirmed the tests tags and debug entries. Modules were not loaded or executed. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 module selection audit refresh: the earlier r2 audit read a shared Bazel output path that can change with later configurations and is superseded. The r4 audit uses 190 digest-verified files reconstructed from the default configuration capture `/usr/obj/usr/src/bazel-revival-arm64-config-snapshot-20261210-r1` (parser manifest SHA256 `ac255d7d1ffecced1d16dd2bba6cd378c0b012da416ab7fd55770e4bbc6c2caf`). `/usr/obj/usr/src/bazel-revival-arm64-module-selection-20261210-r4` records 635 selected module leaves, 449 with recognized literal ARM64 declarations and 186 without; computed declarations can be unrecognized, so this is not a proven missing-build count. Three selected leaf directories lack any BUILD file. Traversal completion does not imply module build, runtime or package completion. No build-bsd interface or publication policy changed.
+
+- ARM64 Felix switch module: Bazel now builds `felix.ko` from independently compiled `felix.o` and `enetc_mdio.o` in Make-selected order, with `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-felix-module-20261210-r1`. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 DPAA2 module: Bazel now builds the common sources and generated interfaces in Make-selected order, conditionally appends FDT and ACPI attachments, and uses Make's `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed the default, ACPI-only and FDT-only profiles in `/usr/obj/usr/src/bazel-revival-arm64-dpaa2-module-20261210-r1`, `bazel-revival-arm64-dpaa2-no-fdt-20261210-r1` and `bazel-revival-arm64-dpaa2-no-acpi-20261210-r1`; symbol inspection confirms each disabled attachment is absent. With both FDT and ACPI disabled, the common source fails compilation on an unused variable and undeclared MSI functions (`bazel-revival-arm64-dpaa2-no-fdt-no-acpi-20261210-r1`); equivalence to Make in that configuration has not been established. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 AXA Ethernet module: `if_axa.ko` now builds from its ten Make-selected objects in order, with declared LinuxKPI headers and preinclude, and `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-axa-module-20261210-r1`. Complete compiler-flag parity, module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 HWT framework module: `hwt.ko` now builds from the 13 Make-selected module-ABI objects in order, with `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-hwt-module-20261210-r2`. The module was not loaded and no tracing ran; complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 module batches and syscall generator: the first two groups of 35 recognized module products passed `build-bsd bazel-test --arch arm64` in `/usr/obj/usr/src/bazel-revival-arm64-module-batch01-20261210-r1` and `bazel-revival-arm64-module-batch02-20261210-r2`. The initial second group exposed the syscall-table host Lua generator trying to load target ARM64 libc; its rule now declares the SDK execution-runtime libc and libsys. A focused capture in `bazel-revival-arm64-syscalls-generator-20261210-r1` generated `systrace_args.c`, `syscall.h`, and `sysproto.h` byte-identically to the maintained source files. These are selected module builds, not complete module selection, runtime or publication qualification. The existing build-bsd frontend and policy need no new interface.
+
+- ARM64 recognized-module batches 3 and 4: another 70 module product targets selected from the captured default module audit passed `build-bsd bazel-test --arch arm64` in `/usr/obj/usr/src/bazel-revival-arm64-module-batch03-20261210-r1` and `bazel-revival-arm64-module-batch04-20261210-r1`. Together with batches 1 and 2, 140 selected products built; this does not establish full module selection, source/flag or packaging parity, or runtime. No frontend or publication-policy interface changed.
+
+- ARM64 recognized-module batches 5 and 6: another 70 module product targets passed `build-bsd bazel-test --arch arm64` in `/usr/obj/usr/src/bazel-revival-arm64-module-batch05-20261210-r1` and `bazel-revival-arm64-module-batch06-20261210-r1`. The first six batches cover 210 recognized products from the captured default selection; full module selection, build parity, staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 recognized-module batches 7 and 8: another 70 module product targets passed `build-bsd bazel-test --arch arm64` in `/usr/obj/usr/src/bazel-revival-arm64-module-batch07-20261210-r1` and `bazel-revival-arm64-module-batch08-20261210-r1`. The first eight batches cover 280 recognized products from the captured default selection; full module selection, build parity, staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 recognized-module batches 9 and 10: another 70 module product targets passed `build-bsd bazel-test --arch arm64` in `/usr/obj/usr/src/bazel-revival-arm64-module-batch09-20261210-r1` and `bazel-revival-arm64-module-batch10-20261210-r1`. The first ten batches cover 350 recognized products from the captured default selection; full module selection, build parity, staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 recognized-module batches 11 and 12: another 70 module product targets passed `build-bsd bazel-test --arch arm64` in `/usr/obj/usr/src/bazel-revival-arm64-module-batch11-20261210-r1` and `bazel-revival-arm64-module-batch12-20261210-r1`. The first twelve batches cover 420 recognized products from the captured default selection; full module selection, build parity, staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 recognized-module batch 13 and keyboard option repair: the remaining 29 products from the captured 449-declaration audit passed `build-bsd bazel-test --arch arm64` in `/usr/obj/usr/src/bazel-revival-arm64-module-batch13-20261210-r3`, completing selected builds for all 449 recognized products across batches 1–13. An earlier attempt exposed virtio input inheriting the AMD64 generated keyboard option through `kbd:kernel_headers`; that dependency now selects the target architecture's option header, with ARM64 and RISC-V visibility. A configured query found no path from batch 13 to AMD64 GENERIC after the fix. The AMD64 config generator also now uses host execution libraries; r2 successfully exercised it before removing the unintended dependency. AMD64 and RISC-V regression builds remain unqualified because the retained AMD64 SDK failed receipt verification and no RISC-V build was run. The 186 audit entries without recognized declarations, complete module staging, producer/flag parity, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- AMD64 inventory/keyboard regression refresh: a fresh world-selected SDK was materialized at `/usr/obj/usr/src/bazel-revival-amd64-sdk-20261210-r3`. With that SDK, `build-bsd bazel-test --arch amd64` passed `module_inventory_test` and `kbd:kernel_headers` in `/usr/obj/usr/src/bazel-revival-module-inventory-test-20261210-r3`; a configured query confirmed the keyboard header selects the AMD64 generated option. This supersedes the earlier stale-SDK attempt. RISC-V, whole-world and publication qualification remain open. No frontend or publication-policy interface changed.
+
+- RISC-V keyboard-option regression: a cross SDK was captured from the existing `/usr/obj/usr/src/riscv.riscv64` tree with the fresh native execution SDK. `build-bsd bazel-test --arch riscv64` passed `kbd:kernel_headers` and the virtio-input module object in `/usr/obj/usr/src/bazel-revival-riscv-kbd-20261210-r1`; `readelf` identifies the object as RISC-V, and a configured query confirms the RISC-V generated keyboard option is selected. This supersedes the earlier unqualified RISC-V regression note, but does not establish a source-matched RISC-V world, runtime or publication. No frontend or publication-policy interface changed.
+
+- ARM64 core crypto module: the graph now builds the default `crypto.ko` from 55 module-ABI objects across the opencrypto and crypto source families. The ARM64 selection retains portable Skein code rather than AMD64-only assembly and preserves the Make-selected object order and `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed the module, link recipe and installation manifest in `/usr/obj/usr/src/bazel-revival-arm64-crypto-module-20261210-r2`; the recorded 55-object link order exactly matches the Make query, `readelf` identifies AArch64, the portable Skein block symbols are present, and staging is tagged `package=kernel`. Exact compiler-flag parity, complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 XZ, zlib and random-provider modules: `xz.ko`, `zlib.ko`, `random_fortuna.ko`, and `random_OTHER.ko` now build using module-ABI source groups, Make-selected export policy and captured object order. `build-bsd bazel-test --arch arm64` passed all four plus their link recipes in `/usr/obj/usr/src/bazel-revival-arm64-compression-random-module-20261210-r2`; each recorded object order matches the Make query (6, 12, 3 and 3 objects respectively). Complete compiler-flag parity, module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 dcons modules: `dcons.ko` and `dcons_crom.ko` now build with ARM64-generated debugger options, their Make-selected object order, and respective `EXPORT_SYMS=YES` and `NO` policies. `build-bsd bazel-test --arch arm64` passed in `/usr/obj/usr/src/bazel-revival-arm64-dcons-module-20261210-r1`. Complete compiler-flag parity, module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 hardware-counter module: `hwpmc.ko` now builds from the Make-selected ARM64 core objects and conditionally selected ACPI objects in order, with `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed the default and ACPI-disabled profiles in `/usr/obj/usr/src/bazel-revival-arm64-hwpmc-module-20261210-r2` and `bazel-revival-arm64-hwpmc-no-acpi-20261210-r1`; symbol inspection found CMN600 symbols only when ACPI was enabled. No counters or tracing were run. Complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 OpenSSL kernel module: `ossl.ko` now builds from its ARM64 C and SIMD assembly inputs with module-ABI flags, the AES architecture option, and Make-selected `EXPORT_SYMS=NO`. `build-bsd bazel-test --arch arm64` passed the module and link recipe in `/usr/obj/usr/src/bazel-revival-arm64-ossl-module-20261210-r2`; the captured 16-object order matches the Make query and `readelf` identifies AArch64. Exact command parity, complete module staging, runtime and publication remain open. No frontend or publication-policy interface changed.
+
+- ARM64 base internal libraries: Lua, sendmail database and sendmail utility archives now admit ARM64 as well as AMD64. `build-bsd bazel-test` passed their static and PIE archive targets for both architectures in `/usr/obj/usr/src/bazel-revival-arm64-base-internal-libs-20261210-r1` and `bazel-revival-amd64-base-internal-libs-20261210-r1`; all inspected ARM64 archive members identify as AArch64, and static member order matches the ARM64 Make queries (32, 5 and 6 members). These are internal libraries, not complete program, world, runtime or package qualification. No frontend or publication-policy interface changed.
+- ARM64 libifconfig: the internal static and PIE archives now admit ARM64 alongside AMD64. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-ifconfig-20261210-r1` and `bazel-revival-amd64-ifconfig-20261210-r1`; all 11 static archive members identify as AArch64 and their order matches the ARM64 Make query. This does not qualify its consumers, a complete world, runtime behavior, or packages. No frontend or publication-policy interface changed.
+- ARM64 libwrap and libbegemot: static and shared targets now admit ARM64 alongside AMD64. `build-bsd bazel-test` built all four targets on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-wrap-begemot-20261210-r1` and `bazel-revival-amd64-wrap-begemot-20261210-r1`. The ARM64 shared objects and all 20 and 1 static archive members identify as AArch64; static member order matches ARM64 Make queries. No runtime tests, complete world, or package qualification were performed, and no frontend or publication-policy interface changed.
+- ARM64 libiscsiutil: the internal static and PIE archives now admit ARM64 alongside AMD64. `build-bsd bazel-test` built both targets for both architectures in `/usr/obj/usr/src/bazel-revival-arm64-iscsiutil-20261210-r1` and `bazel-revival-amd64-iscsiutil-20261210-r1`; each ARM64 archive has seven AArch64 members and the static order matches the ARM64 Make query. Consumers, runtime behavior, complete world, and packages remain unqualified. No frontend or publication-policy interface changed.
+- ARM64 libnvmf: the internal static and PIE archives now admit ARM64 alongside AMD64. `build-bsd bazel-test` built both targets for both architectures in `/usr/obj/usr/src/bazel-revival-arm64-nvmf-20261210-r1` and `bazel-revival-amd64-nvmf-20261210-r1`; each ARM64 archive has six AArch64 members and the static order matches the ARM64 Make query. Consumers, runtime behavior, complete world, and packages remain unqualified. No frontend or publication-policy interface changed.
+- ARM64 flua contribution: the interpreter and eight Lua modules now admit ARM64 alongside AMD64. `build-bsd bazel-test` built the interpreter, all modules, and complete installation archive on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-flua-20261210-r1` and `bazel-revival-amd64-flua-20261210-r1`; ARM64 ELF headers identify the interpreter and each module as AArch64. The source names match the ARM64 Make SRCS queries, and the ARM64 archive contains the interpreter, eight modules, Lua support files, manuals and debug files. No ARM64 runtime, complete world or package publication was qualified. No frontend or publication-policy interface changed.
+- ARM64 libalias contribution: the core library and seven protocol modules now admit ARM64 alongside AMD64. `build-bsd bazel-test` built their shared targets, core static archive and aggregate installation archives on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-libalias-20261210-r1` and `bazel-revival-amd64-libalias-20261210-r1`. The ARM64 shared objects and all five core archive members identify as AArch64, and core archive member order matches the ARM64 Make query. No ARM64 runtime, complete world or package publication was qualified. No frontend or publication-policy interface changed.
+- ARM64 OFED library contribution: all 14 Make-selected OFED libraries now admit ARM64 alongside AMD64. `build-bsd bazel-test` built their static archives and aggregate installation archives on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-ofed-20261210-r1` and `bazel-revival-amd64-ofed-20261210-r1`. Every ARM64 static member identifies as AArch64 and each archive's member order matches its ARM64 Make query; all 14 staged shared ELF libraries identify as AArch64. This does not qualify RDMA hardware, runtime, complete world or package publication. No frontend or publication-policy interface changed.
+- ARM64 GEOM class contribution: the eight default Make-selected class plugins now admit ARM64 alongside AMD64. `build-bsd bazel-test` built the plugins and aggregate installation archives on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-geom-classes-20261210-r1` and `bazel-revival-amd64-geom-classes-20261210-r1`. All eight ARM64 plugin ELF files and their staged copies identify as AArch64, and the class names match the ARM64 Make query. No storage operations, ARM64 runtime, complete world or package publication were qualified. No frontend or publication-policy interface changed.
+- ARM64 libcache: static, shared and installation archive targets now admit ARM64 alongside AMD64. `build-bsd bazel-test` built these targets on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-libcache-20261210-r1` and `bazel-revival-amd64-libcache-20261210-r1`, including the notification and FIDL dependency chain. The ARM64 static member matches Make's object order; the shared ELF identifies as AArch64 and records dependencies on libnotify, libservice, libthr and libc. No ARM64 runtime, complete world or package publication was qualified. No frontend or publication-policy interface changed.
+- ARM64 libufs and liblutok: the UFS static, shared and installation archive targets and the internal lutok static and PIE archives now admit ARM64 alongside AMD64. `build-bsd bazel-test` built them on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-ufs-lutok-20261210-r1` and `bazel-revival-amd64-ufs-lutok-20261210-r1`. All inspected ARM64 objects identify as AArch64, and the static archive orders match the Make queries (eight UFS and six lutok members). No filesystem operations, ARM64 runtime, complete world or package publication were qualified. No frontend or publication-policy interface changed.
+- ARM64 nvmecontrol contribution: the nvmecontrol program and four Make-selected vendor modules now admit ARM64 alongside AMD64. `build-bsd bazel-test` built them and the program's combined installation archive on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-nvmecontrol-20261210-r1` and `bazel-revival-amd64-nvmecontrol-20261210-r1`. The ARM64 program and module ELF headers identify AArch64. This does not establish NVMe hardware behavior, ARM64 runtime, complete world or package publication. No frontend or publication-policy interface changed.
+- ARM64 ggate utilities: `ggatec`, `ggated` and `ggatel` now admit ARM64 alongside AMD64. `build-bsd bazel-test` built all three and their combined installation archive on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-ggate-20261210-r1` and `bazel-revival-amd64-ggate-20261210-r1`; all ARM64 program ELF headers identify AArch64. No GEOM network runtime, full system or package publication was qualified. No frontend or publication-policy interface changed.
+- ARM64 ATF utilities: `atf-check`, `atf-sh` and `atf_pytest_wrapper` now admit ARM64 alongside AMD64. `build-bsd bazel-test` built all three and their individual installation archives on both architectures in `/usr/obj/usr/src/bazel-revival-arm64-atf-20261210-r2` and `bazel-revival-amd64-atf-20261210-r2`; all ARM64 executable ELF headers identify AArch64. ATF was not run on an ARM64 system, and complete world/package qualification remains open. No frontend or publication-policy interface changed.
+- ARM64 Bluetooth libraries and virtual audio backends: the Bluetooth and SDP libraries now admit ARM64 alongside AMD64, and `virtual_oss` builds its null, OSS and Bluetooth backends plus installation archive for ARM64. Its DTrace provider now selects the declared target ABI bootstrap, fixing an ARM64 link that used the host-machine generator. `build-bsd bazel-test` passed the selected ARM64 targets in `/usr/obj/usr/src/bazel-revival-arm64-virtual-oss-20261210-r2` and AMD64 regression targets in `bazel-revival-amd64-virtual-oss-20261210-r1`; all five checked ARM64 shared objects identify as AArch64. Audio and Bluetooth runtime, full world and package publication remain unqualified. No frontend or publication-policy interface changed.
+- ARM64 library wave 3: `libefivar`, `libmilter`, `libbsddialog`, `libcapbundle`, and `librpcsec_gss` now admit ARM64 alongside AMD64. `build-bsd bazel-test` passed their selected static/shared targets and installation archives on ARM64 in `/usr/obj/usr/src/bazel-revival-arm64-libs-wave3-20261210-r1`, and regression targets on AMD64 in `bazel-revival-amd64-libs-wave3-20261210-r1`. The capbundle installation target includes its configured test-installation variant. This establishes selected builds and staged archives only; package parity, runtime tests, complete world integration, and publication remain open. No `build-bsd` frontend or backend change was needed for these metadata repairs.
+- ARM64 BLE mesh library: `libblemesh` static/shared targets and installation archive now admit ARM64 alongside AMD64. The DTrace provider selects `bootstrap_aarch64` and its runtime on the ARM64 target; the initial cross-build exposed that the host-ABI bootstrap cannot rewrite AArch64 objects. `build-bsd bazel-test` passes ARM64 in `/usr/obj/usr/src/bazel-revival-arm64-libmesh-wave1-20261210-r2` and AMD64 in `/usr/obj/usr/src/bazel-revival-amd64-libmesh-wave1-20261210-r1`. This is selected build/archive qualification only; BLE mesh runtime, full world, package parity and publication remain open. No frontend/backend interface change was needed.
+- ARM64 `libdq`: static/shared targets and the installation archive now admit ARM64 alongside AMD64. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-libdq-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-libdq-wave1-20261210-r1`. The selected build does not run dq kernel or filesystem tests, prove served-root behavior, package parity, full world integration or publication. No `build-bsd` interface change was needed.
+- ARM64 `libuvmem`: static/shared targets and installation archive now admit ARM64 alongside AMD64. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-libuvmem-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-libuvmem-wave1-20261210-r1`. No allocator runtime, full world, package parity or publication qualification is implied. No `build-bsd` interface change was needed.
+- ARM64 system utilities wave 1: `pfilctl`, `recoverdisk`, and `mount_fusefs` now admit ARM64 alongside AMD64. `build-bsd bazel-test` built each program and its install archive on ARM64 and AMD64 in `/usr/obj/usr/src/bazel-revival-arm64-sbin-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-sbin-wave1-20261210-r1`. No PF, disk-recovery or FUSE runtime tests, full-world/package parity, or publication are implied. The maintained frontend/backend required no interface changes.
+- ARM64 `fsck`: the generic fsck program and its install archive now admit ARM64 alongside AMD64. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-fsck-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-fsck-wave1-20261210-r1`. This does not qualify filesystem-specific fsck tools, filesystem behavior, full world/package parity or publication. The first combined fsck/init qualification exposed a separate x86-only embedded reroot seed, now under investigation; no frontend/backend interface change was needed.
+- ARM64 `init` and embedded reroot seed: both the system init program and its fully static, embedded reroot seed now admit ARM64. `build-bsd bazel-test` passed the executable and install archive on ARM64 and AMD64 in `/usr/obj/usr/src/bazel-revival-arm64-init-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-init-wave1-20261210-r1`. This cross-build does not exercise PID 1 boot, reroot, or package parity/publication; the build-bsd interface is unchanged.
+- ARM64 generic `mount`: the mount program and installation archive now admit ARM64 alongside AMD64. Its DTrace provider uses the AArch64 bootstrap/runtime for ARM64 object rewriting. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-mount-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-mount-wave1-20261210-r1`. No mount/runtime or filesystem tests, full world/package parity, or publication are implied; build-bsd interfaces are unchanged.
+- ARM64 `decryptcore` and `savecore`: both crash-dump utilities now admit ARM64 with the existing Casper configuration gate preserved for savecore. `build-bsd bazel-test` passed the programs and their selected installation archives on ARM64 and AMD64 in `/usr/obj/usr/src/bazel-revival-arm64-coreutils-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-coreutils-wave1-20261210-r1`. No crash-dump runtime, full world/package parity or publication is implied; no build-bsd interface change was needed.
+- ARM64 `ddb`: the kernel debugger userland program and installation archive now admit ARM64 alongside AMD64, depending on the already qualified ARM64 `libkvm`. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-ddb-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-ddb-wave1-20261210-r1`. This does not run debugger commands against an ARM64 kernel or qualify full world/package publication; no frontend/backend interface change was needed.
+- ARM64 `ifconfig`: the normal program, PF rescue component, and selected installation archive now admit ARM64 alongside AMD64 while retaining existing feature selections. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-ifconfig-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-ifconfig-wave1-20261210-r1`. No network interface runtime tests or full world/package publication were performed; frontend/backend interfaces are unchanged.
+- ARM64 system administration utilities wave 2: `umbctl`, `devmatch`, `geom`, and `etherswitchcfg` plus their selected install archives now admit ARM64 alongside AMD64. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-sbin-hwadmin-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-sbin-hwadmin-wave1-20261210-r1`. No USB, device enumeration, GEOM or Ethernet-switch runtime tests, full world/package parity, or publication were performed; build-bsd interfaces are unchanged.
+- ARM64 IPsec and PF administration: `setkey` and `pfctl` now admit ARM64 alongside AMD64, preserving network-feature and parser configuration. Both programs and selected install archives passed `build-bsd bazel-test` on ARM64 and AMD64 in `/usr/obj/usr/src/bazel-revival-arm64-pf-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-pf-wave1-20261210-r1`. No IPsec/PF runtime tests, full world/package parity or publication are implied; no frontend/backend interface change was needed.
+- ARM64 HAST utilities: `hastd`, `hastctl`, and selected installation archives now admit ARM64 alongside AMD64 with the existing IPv4/IPv6 selections retained. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-hast-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-hast-wave1-20261210-r1`. No replicated-storage runtime tests, package parity, full world or publication were performed; build-bsd interfaces are unchanged.
+- ARM64 storage and packet-log utilities: `camcontrol` and `pflogd` plus selected installation archives now admit ARM64 alongside AMD64. `build-bsd bazel-test` passed both architectures in `/usr/obj/usr/src/bazel-revival-arm64-storage-net-wave1-20261210-r1` and `/usr/obj/usr/src/bazel-revival-amd64-storage-net-wave1-20261210-r1`. No CAM device or packet-log runtime tests, package parity, full world, or publication were performed; the build-bsd workflow is unchanged.
+- ARM64 LLVM OpenMP runtime: the OpenMP runtime, shared library, installation archive and runtime-test executable now admit ARM64 alongside AMD64. The runtime test explicitly links `libcompiler_rt`, whose AArch64 archive supplies the LSE atomic helpers required by Clang's lowering. `build-bsd bazel-test` passed the selected targets on ARM64 in `/usr/obj/usr/src/bazel-revival-arm64-libomp-wave1-20261210-r2` and AMD64 in `bazel-revival-amd64-libomp-wave1-20261210-r1`; the runtime test was cross-built, not executed. No OpenMP package parity or publication is implied; the maintained build-bsd frontend/backend require no interface change.
+- ARM64 OpenZFS ICP library: `libicp` now selects the AArch64 BLAKE3 and SHA-2 assembly sources from the maintained Make inventory, excludes AMD64-only source files on ARM64, and applies x86-only defines only on AMD64. `build-bsd bazel-test` passed the static/shared library and installation archive on ARM64 (`/usr/obj/usr/src/bazel-revival-arm64-libicp-wave1-20261210-r2`) and AMD64 (`/usr/obj/usr/src/bazel-revival-amd64-libicp-wave1-20261210-r1`). The initial inventory attempt found an empty header glob, corrected with `allow_empty`; package parity, ZFS runtime and full-world qualification remain open. No build-bsd frontend/backend interface changed.
+- ARM64 ZFS userland libraries: the generic `libavl`, `libnvpair`, `libumem`, `librt`, and `libzutil` dependencies now admit ARM64; `libzpool` selects its AArch64 Fletcher implementation and excludes AMD64-only objects/defines, and `libzfs`, `libzfs_core`, `libzfsbootenv`, and `libbe` build on ARM64. `build-bsd bazel-test` passed the selected static/shared archives and installation archives on ARM64 in `/usr/obj/usr/src/bazel-revival-arm64-zfs-libs-wave1-20261210-r5` and AMD64 in `/usr/obj/usr/src/bazel-revival-amd64-zfs-libs-wave1-20261210-r1`. No ZFS runtime/storage tests or pkgbase parity/publication were performed; `bectl` and `zfsbootcfg` program builds are next. No maintained build-bsd interface changed.
+- ARM64 ZFS control utilities: `bectl` and `zfsbootcfg` now admit ARM64 alongside AMD64 and use the qualified ZFS userland libraries. `build-bsd bazel-test` passed each program and its installation archive on ARM64 in `/usr/obj/usr/src/bazel-revival-arm64-zfs-tools-wave1-20261210-r1` and AMD64 in `/usr/obj/usr/src/bazel-revival-amd64-zfs-tools-wave1-20261210-r1`. No ZFS pool/boot-environment runtime, package parity or publication was tested; the maintained build-bsd interfaces are unchanged.
+- ARM64 ZFS rescue compiler outputs: `libicp_rescue` now chooses OpenZFS AArch64 BLAKE3/SHA-2 assembly and x86-only defines by target CPU; `libzdb`, the regular `zfs`/`zdb` programs, and the rescue outputs for `zfs`, `zpool`, `zdb`, `bectl`, and `zfsbootcfg` admit ARM64. `build-bsd bazel-test` passed the library archives and five rescue outputs plus regular ZFS/zdb binaries on ARM64 (`/usr/obj/usr/src/bazel-revival-arm64-zfs-progs-libraries-20261210-r1`) and AMD64 (`/usr/obj/usr/src/bazel-revival-amd64-zfs-progs-libraries-20261210-r1`). The complete rescue executable/archive is not yet qualified; rescue packaging, runtime and full-world qualification remain open. No frontend or backend interface changed.

@@ -8,6 +8,7 @@ MANUAL_ALIASES = [
     "dq_get_stats",
     "dq_set_queue_depth",
     "dq_queue_set_flags",
+    "dq_queue_execdecide",
     "dq_policy_default",
     "dq_ident_from_stat",
     "dq_mint_file",
@@ -86,7 +87,9 @@ MANUAL_ALIASES = [
     "dq_reply_readdir",
     "dq_standing_add",
     "dq_standing_del",
-    "dq_standing_flush"
+    "dq_standing_flush",
+    "dq_event_follow",
+    "dq_standing_add_defaults"
 ]
 
 def library_installation(name):

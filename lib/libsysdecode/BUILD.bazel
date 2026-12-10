@@ -61,7 +61,9 @@ bsd_script_output(
     compiler_inputs = "@bsd_sdk//toolchain:configured_compile_inputs",
     environment = select({"//tools/build/bazel/config:pf_enabled": {"MK_PF": "yes"}, "//conditions:default": {"MK_PF": "no"}}),
     output = "ioctl.c",
-    runtime_libraries = ["@bsd_sdk//toolchain:sysroot/lib/libc.so.7", "@bsd_sdk//toolchain:sysroot/lib/libsys.so.7", "@bsd_sdk//toolchain:extra_grep_runtime", "@bsd_sdk//toolchain:extra_sort_runtime"],
+    # This generator runs on the execution host; target-architecture libc
+    # cannot be placed on its LD_LIBRARY_PATH during an AArch64 cross-build.
+    runtime_libraries = ["@bsd_sdk//toolchain:extra_grep_runtime", "@bsd_sdk//toolchain:extra_sort_runtime"],
     path_tools = {
         "@bsd_sdk//toolchain:awk": "awk",
         "@bsd_sdk//toolchain:extra_grep": "grep",
@@ -78,7 +80,7 @@ bsd_script_output(
 
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "headers", hdrs = ["sysdecode.h"], strip_include_prefix = ".",
     visibility = ["//visibility:public"])
 cc_library(name = "generated_headers", hdrs = [":native_tables", ":linux_tables"],
@@ -87,8 +89,11 @@ cc_library(
     name = "sysdecode",
     srcs = ["errno.c", "flags.c", ":ioctl_source", "netlink.c", "signal.c", "syscallnames.c", "utrace.c", "support.c", "linux.c", "support.h"],
     deps = [":headers"],
-    implementation_deps = [":generated_headers", "//sys/compat/linux:sysdecode_headers",
-        "//sys/amd64/linux:sysdecode_headers", "//sys/kern:sysdecode_syscalls", "//libexec/rtld-elf:utrace_header"],
+    implementation_deps = [":generated_headers", "//sys/compat/linux:sysdecode_headers", "//sys/sys:channel_header"] + select({
+        "@platforms//cpu:x86_64": ["//sys/amd64/linux:sysdecode_headers"],
+        "@platforms//cpu:aarch64": ["//sys/arm64/linux:sysdecode_headers"],
+        "//conditions:default": [],
+    }) + ["//sys/kern:sysdecode_syscalls", "//libexec/rtld-elf:utrace_header"],
     local_defines = select({"//tools/build/bazel/config:pf_enabled": ["PF"], "//conditions:default": []}),
     linkstatic = True,
     target_compatible_with = _PLATFORM,

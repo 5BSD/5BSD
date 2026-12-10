@@ -6,6 +6,7 @@
 
 #include <sys/types.h>
 #include <sys/dtrace.h>
+#include <machine/armreg.h>
 
 int
 dtrace_instr_size(uint8_t *instr __unused)

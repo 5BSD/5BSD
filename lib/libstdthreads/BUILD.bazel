@@ -2,7 +2,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load("//tools/build/bazel:configured_version_map.bzl", "bsd_configured_version_map")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "headers", hdrs = ["threads.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
 cc_library(name = "stdthreads", srcs = ["call_once.c", "cnd.c", "mtx.c", "thrd.c", "tss.c"],
     deps = [":headers", "//lib/libthr:thr"], linkstatic = True,
@@ -57,7 +57,10 @@ bsd_install_archive(
 
 load("@rules_cc//cc:defs.bzl", "cc_test")
 cc_test(name = "runtime_test", srcs = ["runtime_test.c"],
-    deps = [":stdthreads", "//lib/libc:shared_link_interface"],
+    deps = [":stdthreads", "//lib/libc:shared_link_interface"] + select({
+        "@platforms//cpu:aarch64": ["//lib/libcompiler_rt:compiler_rt"],
+        "//conditions:default": [],
+    }),
     dynamic_deps = [":stdthreads_shared", "//lib/libthr:thr_shared", "//lib/libc:c_shared", "//lib/libsys:sys_shared"],
     linkopts = ["-nodefaultlibs"],
     features = ["bsd_test_runtime_paths"], copts = ["-UNDEBUG"], linkstatic = True,

@@ -25,14 +25,15 @@ KERNEL_OPTION_SETTINGS = {
     Label("//tools/build/bazel/config:kernel_zstdio"): "ZSTDIO",
     Label("//tools/build/bazel/config:kernel_nfs_root"): "NFS_ROOT",
     Label("//tools/build/bazel/config:kernel_tcp_hhook"): "TCP_HHOOK",
+    Label("//tools/build/bazel/config:kernel_ufs_acl"): "UFS_ACL",
 }
 
 # Source-owned GENERIC defaults used by analysis-time selectors. Configuration
 # generation verifies these against the actual parser headers before consumption.
 KERNEL_OPTION_DEFAULTS = {
-    "amd64": {"KDTRACE_HOOKS": "yes", "IPSEC": "no", "SCTP_SUPPORT": "yes", "SCTP": "no", "INET": "yes", "INET6": "yes", "FIB_ALGO": "yes", "MMCCAM": "no", "DEV_ACPI": "yes", "MAC": "yes", "DDB": "yes", "VIMAGE": "yes", "SMP": "yes", "KCSAN": "no", "IPSEC_SUPPORT": "yes", "TCP_SIGNATURE": "no", "FDT": "no"},
-    "arm64": {"KDTRACE_HOOKS": "yes", "IPSEC": "no", "SCTP_SUPPORT": "yes", "SCTP": "no", "INET": "yes", "INET6": "yes", "FIB_ALGO": "yes", "MMCCAM": "no", "DEV_ACPI": "yes", "MAC": "yes", "DDB": "yes", "VIMAGE": "yes", "SMP": "yes", "KCSAN": "no", "IPSEC_SUPPORT": "yes", "TCP_SIGNATURE": "no", "FDT": "yes"},
-    "riscv": {"KDTRACE_HOOKS": "yes", "IPSEC": "no", "SCTP_SUPPORT": "yes", "SCTP": "no", "INET": "yes", "INET6": "yes", "FIB_ALGO": "yes", "MMCCAM": "no", "DEV_ACPI": "no", "MAC": "yes", "DDB": "yes", "VIMAGE": "yes", "SMP": "yes", "KCSAN": "no", "IPSEC_SUPPORT": "yes", "TCP_SIGNATURE": "no", "FDT": "yes"},
+    "amd64": {"KDTRACE_HOOKS": "yes", "IPSEC": "no", "SCTP_SUPPORT": "yes", "SCTP": "no", "INET": "yes", "INET6": "yes", "FIB_ALGO": "yes", "MMCCAM": "no", "DEV_ACPI": "yes", "MAC": "yes", "DDB": "yes", "VIMAGE": "yes", "SMP": "yes", "KCSAN": "no", "IPSEC_SUPPORT": "yes", "TCP_SIGNATURE": "no", "UFS_ACL": "yes", "FDT": "no"},
+    "arm64": {"KDTRACE_HOOKS": "yes", "IPSEC": "no", "SCTP_SUPPORT": "yes", "SCTP": "no", "INET": "yes", "INET6": "yes", "FIB_ALGO": "yes", "MMCCAM": "no", "DEV_ACPI": "yes", "MAC": "yes", "DDB": "yes", "VIMAGE": "yes", "SMP": "yes", "KCSAN": "no", "IPSEC_SUPPORT": "yes", "TCP_SIGNATURE": "no", "UFS_ACL": "yes", "FDT": "yes"},
+    "riscv": {"KDTRACE_HOOKS": "yes", "IPSEC": "no", "SCTP_SUPPORT": "yes", "SCTP": "no", "INET": "yes", "INET6": "yes", "FIB_ALGO": "yes", "MMCCAM": "no", "DEV_ACPI": "no", "MAC": "yes", "DDB": "yes", "VIMAGE": "yes", "SMP": "yes", "KCSAN": "no", "IPSEC_SUPPORT": "yes", "TCP_SIGNATURE": "no", "UFS_ACL": "yes", "FDT": "yes"},
 }
 KERNEL_ARCH_CPUS = {"amd64": "x86_64", "arm64": "aarch64", "riscv": "riscv64"}
 

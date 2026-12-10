@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 4, 2026
+.Dd December 8, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -11,6 +11,8 @@
 .Nm dq_open ,
 .Nm dq_get_stats ,
 .Nm dq_set_queue_depth ,
+.Nm dq_queue_set_flags ,
+.Nm dq_queue_execdecide ,
 .Nm dq_policy_default ,
 .Nm dq_ident_from_stat ,
 .Nm dq_mint_file ,
@@ -39,6 +41,7 @@
 .Nm dq_attach_starts_flags ,
 .Nm dq_jail_bind ,
 .Nm dq_event_jail ,
+.Nm dq_event_follow ,
 .Nm dq_event_resolve_root ,
 .Nm dq_event_resolve ,
 .Nm dq_reply_resolve_pass ,
@@ -80,6 +83,7 @@
 .Nm dq_standing_add_limits ,
 .Nm dq_standing_del ,
 .Nm dq_standing_flush ,
+.Nm dq_standing_add_defaults ,
 .Nm dq_execguard_bind ,
 .Nm dq_execguard_arm ,
 .Nm dq_execguard_watch ,
@@ -136,6 +140,8 @@ DescriptorQueue controller library
 .Fo dq_queue_set_flags
 .Fa "int q" "uint32_t set" "uint32_t clear" "uint32_t *oldp"
 .Fc
+.Ft int
+.Fn dq_queue_execdecide "int q" "int on" "int *wasp"
 .Ft void
 .Fn dq_policy_default "struct dq_policy *pol"
 .Ft int
@@ -224,6 +230,8 @@ DescriptorQueue controller library
 .Fa "const struct dq_event *ev" "struct dq_jail_record *rec"
 .Fa "const char **name"
 .Fc
+.Ft int
+.Fn dq_event_follow "const struct dq_event *ev" "struct dq_follow_record *rec"
 .Ft int
 .Fo dq_event_resolve_root
 .Fa "const struct dq_event *ev" "const struct dq_resolve_body **body"
@@ -364,6 +372,10 @@ DescriptorQueue controller library
 .Fn dq_standing_del "int q" "uint64_t id"
 .Ft int
 .Fn dq_standing_flush "int q"
+.Ft int
+.Fo dq_standing_add_defaults
+.Fa "int q" "int rootfd" "uint64_t ids[DQ_STANDING_DEFAULTS]"
+.Fc
 .Ft int
 .Fn dq_execguard_bind "int q" "uint32_t flags"
 .Ft int
@@ -616,6 +628,44 @@ The data and attribute waits of an object take the same choice from
 .Dv DQ_PF_INTR
 in its policy's
 .Va dp_flags .
+.Pp
+.Fn dq_queue_execdecide
+sets
+.Dv DQ_QF_EXECDECIDE
+when
+.Fa on
+is non-zero and clears it otherwise, and stores in
+.Fa *wasp ,
+unless it is
+.Dv NULL ,
+1 when the flag was set before and 0 when it was not.
+With the flag the queue decides the execs of its attached processes and
+of the processes launched for it
+.Pq Xr dq 4 , Sx Exec decisions of attached processes :
+each arrives as a
+.Dv DQ_OP_EXEC_DECIDE
+event flagged
+.Dv DQ_EXEC_F_SUPERVISED ,
+read with
+.Fn dq_event_exec
+and answered with
+.Fn dq_exec_answer_init
+and
+.Fn dq_reply_exec ,
+.Dv DQ_EXEC_PASS
+or
+.Dv DQ_EXEC_DENY
+with
+.Er EACCES
+or
+.Er EPERM .
+No answer before the exec's deadline fails the exec with
+.Er EIO .
+It fails with
+.Er EINVAL
+on the bound exec guard's queue and
+.Er ENXIO
+on a dead queue.
 .Ss Identity and policy
 .Fn dq_policy_default
 fills
@@ -1348,6 +1398,25 @@ and points
 at the jail's NUL-terminated name inside the event; it fails with
 .Er EINVAL
 for another operation or a malformed record.
+.Fn dq_event_follow
+copies a
+.Dv DQ_OP_FOLLOW
+record, a process launched for one of the queue's attached processes
+and attached at its exec
+.Pq Xr dq 4 , Sx Supervision follows responsibility ,
+into
+.Fa rec ;
+it fails with
+.Er EINVAL
+for another operation, a record shorter than
+.Vt struct dq_follow_record ,
+or a
+.Va dfr_version
+other than
+.Dv DQ_FOLLOW_VERSION ,
+leaving
+.Fa rec
+unchanged.
 A supervisor started by
 .Xr jail 8
 receives the jail descriptor from
@@ -2166,6 +2235,69 @@ does not give is posted instead.
 The two ioctl lists of
 .Fa lim
 together hold at most 256 commands.
+.Pp
+.Fn dq_standing_add_defaults
+adds the rules libdq ships for every controller.
+.Xr switchboard 8
+loads a bundle written into its install folders with no management
+request, so a supervised program could start units by writing one.
+For each of
+.Dv DQ_STANDING_SB_SYSTEM
+.Pq Pa /Capabilities/System
+and
+.Dv DQ_STANDING_SB_APPS
+.Pq Pa /Capabilities/Apps ,
+under
+.Fa rootfd
+as for
+.Fn dq_standing_add ,
+it adds a
+.Dv DQ_STANDING_F_SUBTREE
+rule refusing with
+.Er EACCES
+the operations of
+.Dv DQ_STANDING_OPS_INSTALL_WRITE :
+unlink, rmdir, symlink, mkdir, mknod, mkfifo, the attribute calls and
+truncate.
+The rules are a partial default, not a closure: a supervised program can
+still place a bundle in a folder in three ways, each posted to the
+controller, which must decide it itself:
+.Bl -enum -compact
+.It
+a rename or a link of a bundle prepared elsewhere: standing rules take no
+two-path operation;
+.It
+.Xr open 2
+with
+.Dv O_CREAT
+inside an existing bundle directory: a rule for opens decides read opens
+too
+.Po
+.Dv DQ_STANDING_F_OPEN_WRITE
+adds write opens to the read opens it covers, and no rule covers write
+opens alone
+.Pc ;
+.It
+a relative name, such as
+.Ql cd /Capabilities/Apps && mkdir x.cap :
+standing rules decide absolute names only.
+.El
+The extended attribute and ACL calls are not covered either, because
+their operations cover reads too.
+The rule ids are stored in
+.Fa ids ,
+.Dv DQ_STANDING_DEFAULTS
+of them in that order, unless it is
+.Dv NULL .
+It adds both or neither: on a refusal it removes the rule it added and
+fails with the refusal's errno, as
+.Fn dq_standing_add
+does
+.Po
+.Er EEXIST
+when the queue already has a rule on a folder for one of those
+operations
+.Pc .
 .Ss The exec guard
 These calls are the transport of the exec guard and of the Capability
 Brokers it hands processes to; the requests, their rules and their errors

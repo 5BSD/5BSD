@@ -61,6 +61,7 @@ exports_files([
     "lib/libdtrace/common/dt_ident.c",
     "lib/libdtrace/common/dt_dfg.cc",
     "lib/libdtrace/i386/dt_isadep.c",
+    "lib/libdtrace/aarch64/dt_isadep.c",
     "lib/libdtrace/common/dt_inttab.c",
     "lib/libdtrace/common/dt_link.c",
     "lib/libdtrace/common/dt_linker_subr.cc",

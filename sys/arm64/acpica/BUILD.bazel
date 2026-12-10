@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+
+# GENERIC selects ACPI and PCI; other option combinations remain separate.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["acpi_iort.c", "acpi_machdep.c", "OsdEnvironment.c", "acpi_wakeup.c", "pci_cfgreg.c"],
+    deps = ["//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])

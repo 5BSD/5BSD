@@ -1694,7 +1694,7 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
     DEFERRED_DEVICE_TIER DEFERRED_STACK_TIER DEFERRED_PID1_ONLY DEFERRED_SOURCE_TIER DEFERRED_KNOB_TIER \
     DEFERRED_GUEST_SETUP DEFERRED_DISPOSABLE_GUEST DEFERRED_TEST_KERNEL_TIER \
     DEFERRED_RACCT_ZERO_TIER DEFERRED_QUOTA_KERNEL_TIER \
-    DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER \
+    DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER DEFERRED_SOAK_TIER \
     "configuration property 'authority_anchor'" \
     "configuration property 'rdom_scremote_hang'"; do
 	case $token in DEFERRED_*) deferred_known="$deferred_known $token";; esac
@@ -1726,6 +1726,8 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 		echo "DEFERRED_TO_DEBUG_KERNEL_TIER=$ndefer (they check through WITNESS or INVARIANTS: run with a stage whose kernel has both, such as GENERIC; not a pass)";;
 	DEFERRED_ZFS_ROOT_TIER)
 		echo "DEFERRED_TO_ZFS_ROOT_TIER=$ndefer (they check a ZFS behaviour: run with ROOT_FS=zfs and the same stage and suites; not a pass)";;
+	DEFERRED_SOAK_TIER)
+		echo "DEFERRED_TO_SOAK_TIER=$ndefer (long runs: run with KYUA_VARS=test_suites.FreeBSD.soak=yes and the same stage and suites; not a pass)";;
 	DEFERRED_DISPOSABLE_GUEST)
 		echo "DEFERRED_DISPOSABLE_GUEST=$ndefer (destructive cases: run them in a guest of their own with their opt-in, disposable_vm=yes or live_securelevel=yes in KYUA_VARS; not a pass)";;
 	"configuration property 'authority_anchor'")

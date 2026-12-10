@@ -7,7 +7,7 @@ load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
 # Physical prerequisites for native LinuxKPI built-ins.
 bsd_source_headers(name = "linuxkpi_kernel_linux_i2c_headers", hdrs = ["iic.h", "iicbus.h", "iiconf.h"],
-    visibility = ["//sys/compat/linuxkpi/common/src:__pkg__", "//sys/dev/cyapa:__pkg__", "//sys/dev/ichiic:__pkg__", "//sys/dev/iicbus/mux:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/dev/isl:__pkg__", "//sys/dev/pcf:__pkg__", "//sys/dev/usb:__pkg__", "//sys/dev/chromebook_platform:__pkg__"])
+    visibility = ["//sys/arm/freescale/imx:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm/mv:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/dev/cyapa:__pkg__", "//sys/dev/ichiic:__pkg__", "//sys/dev/iicbus/mux:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/dev/isl:__pkg__", "//sys/dev/pcf:__pkg__", "//sys/dev/usb:__pkg__", "//sys/dev/chromebook_platform:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
@@ -90,7 +90,7 @@ bsd_source_headers(name = "i2c_module_context_3", hdrs = ["iic.h", "iicbus.h", "
     visibility = ["//sys/dev/iicbus:__pkg__"])
 
 filegroup(name = "iicbus_if_module_header", srcs = [":iicbus_if"], output_group = "header")
-cc_library(name = "iicbus_if_headers", hdrs = [":iicbus_if_module_header"], strip_include_prefix = "iicbus_if.generated", visibility = ["//sys/dev/cyapa:__pkg__", "//sys/dev/ichiic:__pkg__", "//sys/dev/iicbus/mux:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/dev/isl:__pkg__", "//sys/dev/pcf:__pkg__", "//sys/dev/usb:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
+cc_library(name = "iicbus_if_headers", hdrs = [":iicbus_if_module_header"], strip_include_prefix = "iicbus_if.generated", visibility = ["//sys/arm/freescale/imx:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm/mv:__pkg__", "//sys/dev/cyapa:__pkg__", "//sys/dev/ichiic:__pkg__", "//sys/dev/iicbus/mux:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/dev/isl:__pkg__", "//sys/dev/pcf:__pkg__", "//sys/dev/usb:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
 
 filegroup(name = "iicbb_if_module_source", srcs = [":iicbb_if"], output_group = "source")
 
@@ -437,3 +437,226 @@ amd64_generic_module_objects(name = 'w83793g_w83793g_module', srcs = ['sensor/w8
 
 # FDT-dependent source alternatives from the original module recipes.
 amd64_generic_module_objects(name = 'iicbus_ofw_iicbus_module', srcs = ['ofw_iicbus.c'], deps = ['//sys/dev/iicbus:iicbus_if_headers', '//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/dev/iicbus:ofw_iicbus_if_cross_io_bus_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/vm:core_kernel_tty_headers'])
+
+filegroup(name = "tegra_ofw_iicbus_if_file", srcs = [":ofw_iicbus_if"], output_group = "header")
+cc_library(name = "tegra_ofw_iicbus_if_headers", hdrs = [":tegra_ofw_iicbus_if_file"], strip_include_prefix = "ofw_iicbus_if.generated", visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])
+
+bsd_source_headers(name = "tegra_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])
+
+# ARM64 GENERIC selected peripheral built-ins and interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_acpi_iicbus', srcs = ['acpi_iicbus.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iic', srcs = ['iic.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/vm:peripheral_devices_kernel_iic_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iic_recover_bus', srcs = ['iic_recover_bus.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_iic_recover_bus_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iicbb', srcs = ['iicbb.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/smbus:peripheral_devices_kernel_ichsmb_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbb_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', '//sys/dev/ofw:arm64_machine_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/vm:kernel_headers', '//sys/dev/fdt:mii_family_headers', '//sys/contrib/libfdt:mii_family_headers', '//sys/net:usb_net_uether_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iicbus', srcs = ['iicbus.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_iiconf', srcs = ['iiconf.c'],
+    deps = ['//sys/dev/iicbus:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/iicbus:peripheral_devices_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_iicbb_if', srcs = [':builtin_iicbb_if_source'],
+    deps = ['//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/iicbus:kobj_builtins_kernel_iicbb_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_iicbus_if', srcs = [':builtin_iicbus_if_source'],
+    deps = ['//sys/dev/iicbus:kobj_builtins_physical_iicbus_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/iicbus:kobj_builtins_kernel_iicbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_peripheral_devices_acpi_iicbus_object_files",
+    ":arm64_generic_peripheral_devices_iic_object_files",
+    ":arm64_generic_peripheral_devices_iic_recover_bus_object_files",
+    ":arm64_generic_peripheral_devices_iicbb_object_files",
+    ":arm64_generic_peripheral_devices_iicbus_object_files",
+    ":arm64_generic_peripheral_devices_iiconf_object_files",
+    ":arm64_generic_kobj_builtins_iicbb_if_object_files",
+    ":arm64_generic_kobj_builtins_iicbus_if_object_files",
+], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC Open Firmware I2C interface.
+filegroup(name = "builtin_ofw_iicbus_if_source", srcs = [":ofw_iicbus_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_ofw_iicbus_if", srcs = [":builtin_ofw_iicbus_if_source"],
+    deps = [":ofw_iicbus_if_cross_io_bus_headers", "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/vm:kernel_headers", "//sys/contrib/ck:kernel_headers"])
+
+# ARM64 GENERIC additional I2C peripheral built-ins.
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_arm_icee', srcs = ['icee.c'],
+    deps = ['//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/dev/iicbus:iicbus_if_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_arm_rtc_nxprtc', srcs = ['rtc/nxprtc.c'],
+    deps = ['//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/kern:bus_if_headers', '//sys/kern:clock_if_headers', '//sys/kern:device_if_headers', '//sys/dev/iicbus:iicbus_if_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_arm_gpio_tca64xx', srcs = ['gpio/tca64xx.c'],
+    deps = ['//sys/dev/gpio:gpio_if_headers', '//sys/dev/gpio:hardware_module_amdgpio_headers', '//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_arm_ofw_iicbus', srcs = ['ofw_iicbus.c'],
+    deps = ['//sys/dev/iicbus:iicbus_if_headers', '//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers', '//sys/dev/iicbus:ofw_iicbus_if_cross_io_bus_headers', '//sys/dev/ofw:mii_family_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/vm:core_kernel_tty_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_i2c_extra_object_files", srcs = [
+    ":arm64_generic_arm_icee_object_files",
+    ":arm64_generic_arm_rtc_nxprtc_object_files",
+    ":arm64_generic_arm_gpio_tca64xx_object_files",
+    ":arm64_generic_arm_ofw_iicbus_object_files",
+], visibility = ["//visibility:public"])
+
+bsd_source_headers(name = "arm64_imx_iic_headers", hdrs = ["iic_recover_bus.h"], visibility = ["//sys/arm/freescale/imx:__pkg__"])
+
+# ARM64 GENERIC I2C RTC and regulator peripherals.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_rtc_regulators",
+    srcs = ["rtc/pcf85063.c", "pmic/fan53555.c", "pmic/silergy/sy8106a.c", "pmic/silergy/syr827.c"],
+    deps = [
+        ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers", "//sys/dev/regulator:rockchip_headers",
+        "//sys/dev/regulator:rockchip_regnode_if_headers", "//sys/dev/regulator:tegra_regdev_if_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/vm:core_kernel_tty_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:clock_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC Rockchip RK8xx power-management family.
+bsd_source_headers(name = "arm64_rk8xx_headers", hdrs = glob(["pmic/rockchip/*.h"]))
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_rk8xx",
+    srcs = ["pmic/rockchip/rk8xx.c", "pmic/rockchip/rk8xx_clocks.c", "pmic/rockchip/rk8xx_regulators.c",
+        "pmic/rockchip/rk8xx_rtc.c", "pmic/rockchip/rk805.c", "pmic/rockchip/rk808.c", "pmic/rockchip/rk817.c"],
+    deps = [
+        ":arm64_rk8xx_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers", "//sys/dev/clk:clknode_if_cross_io_bus_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/vm:core_kernel_tty_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:clock_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC platform I2C controllers.
+bsd_source_headers(name = "arm64_platform_controller_headers", hdrs = glob(["controller/**/*.h"]))
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_controllers",
+    srcs = ["controller/twsi/mv_twsi.c", "controller/twsi/a10_twsi.c", "controller/twsi/twsi.c",
+        "controller/rockchip/rk_i2c.c", "controller/vybrid/vf_i2c.c", "controller/vybrid/vf_i2c_acpi.c",
+        "controller/vybrid/vf_i2c_fdt.c", "controller/cadence/cdnc_i2c.c"],
+    deps = [
+        ":arm64_platform_controller_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/arm/mv:arm64_usb_headers", "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers",
+        "//sys/dev/clk:clknode_if_cross_io_bus_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 Rockchip rk_i2c loadable controller.
+cross_generic_module_objects(arch = "arm64", name = "rk_i2c_module",
+    srcs = ["controller/rockchip/rk_i2c.c"], deps = [
+        ":arm64_platform_controller_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/arm/mv:arm64_usb_headers", "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers",
+        "//sys/dev/clk:clknode_if_cross_io_bus_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 Rockchip rk805 loadable module.
+cross_generic_module_objects(arch = "arm64", name = "rk805_module",
+    srcs = ["pmic/rockchip/rk8xx.c", "pmic/rockchip/rk805.c", "pmic/rockchip/rk8xx_clocks.c", "pmic/rockchip/rk8xx_rtc.c", "pmic/rockchip/rk8xx_regulators.c"], deps = [
+        ":arm64_rk8xx_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers", "//sys/dev/clk:clknode_if_cross_io_bus_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/vm:core_kernel_tty_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:clock_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 Rockchip rk808 loadable module.
+cross_generic_module_objects(arch = "arm64", name = "rk808_module",
+    srcs = ["pmic/rockchip/rk8xx.c", "pmic/rockchip/rk808.c", "pmic/rockchip/rk8xx_clocks.c", "pmic/rockchip/rk8xx_rtc.c", "pmic/rockchip/rk8xx_regulators.c"], deps = [
+        ":arm64_rk8xx_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers", "//sys/dev/clk:clknode_if_cross_io_bus_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/vm:core_kernel_tty_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:clock_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 vf_i2c loadable controller object.
+cross_generic_module_objects(arch = "arm64", name = "vf_i2c_module",
+    srcs = ["controller/vybrid/vf_i2c.c"], deps = [
+        ":arm64_platform_controller_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/arm/mv:arm64_usb_headers", "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers",
+        "//sys/dev/clk:clknode_if_cross_io_bus_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 vf_i2c_fdt loadable controller object.
+cross_generic_module_objects(arch = "arm64", name = "vf_i2c_fdt_module",
+    srcs = ["controller/vybrid/vf_i2c_fdt.c"], deps = [
+        ":arm64_platform_controller_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/arm/mv:arm64_usb_headers", "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers",
+        "//sys/dev/clk:clknode_if_cross_io_bus_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 vf_i2c_acpi loadable controller object.
+cross_generic_module_objects(arch = "arm64", name = "vf_i2c_acpi_module",
+    srcs = ["controller/vybrid/vf_i2c_acpi.c"], deps = [
+        ":arm64_platform_controller_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/arm/mv:arm64_usb_headers", "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers",
+        "//sys/dev/clk:clknode_if_cross_io_bus_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 geni_iic loadable controller object.
+cross_generic_module_objects(arch = "arm64", name = "geni_iic_module",
+    srcs = ["controller/qcom/geni_iic.c"], deps = [
+        ":arm64_platform_controller_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/arm/mv:arm64_usb_headers", "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers",
+        "//sys/dev/clk:clknode_if_cross_io_bus_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 geni_iic_acpi loadable controller object.
+cross_generic_module_objects(arch = "arm64", name = "geni_iic_acpi_module",
+    srcs = ["controller/qcom/geni_iic_acpi.c"], deps = [
+        ":arm64_platform_controller_headers", ":linuxkpi_kernel_linux_i2c_headers", ":iicbus_if_headers",
+        "//sys/arm/mv:arm64_usb_headers", "//sys/dev/clk:cross_io_bus_hym8563_hym8563_module_headers",
+        "//sys/dev/clk:clknode_if_cross_io_bus_headers", "//sys/dev/hwreset:rockchip_headers",
+        "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/dev/fdt:mii_family_headers", "//sys/contrib/libfdt:mii_family_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])

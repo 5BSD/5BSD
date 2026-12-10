@@ -5,7 +5,7 @@ cc_binary(name = "growfs", srcs = ["growfs.c", "debug.h"] + select({":gfsdbg_ena
     deps = ["//lib/libufs:ufs", "//lib/libutil:util"], dynamic_deps = ["//lib/libufs:ufs_shared", "//lib/libutil:util_shared"],
     local_defines = select({":gfsdbg_enabled": ["FS_DEBUG"], "//conditions:default": []}),
     copts = ["-fPIE"] + select({":gfsdbg_enabled": ["-Wno-cast-align"], "//conditions:default": []}), linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "growfs", manual = "growfs.8",

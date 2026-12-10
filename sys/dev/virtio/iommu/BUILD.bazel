@@ -4,7 +4,7 @@ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objec
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 cc_library(name = "kernel_headers", hdrs = ['virtio_iommu.h'], strip_include_prefix = "/sys",
-    visibility = ["//sys/dev/virtio:__pkg__", "//sys/dev/virtio/pci:__pkg__"])
+    visibility = ["//sys/tests:__pkg__", "//sys/dev/virtio:__pkg__", "//sys/dev/virtio/pci:__pkg__"])
 
 amd64_generic_module_objects(srcs = ["virtio_iommu.c"],
     deps = [":kernel_headers", "//sys/dev/virtio:driver_headers"])

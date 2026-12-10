@@ -93,3 +93,21 @@ filegroup(name = "builtin_virtio_pci_if_source", srcs = [":virtio_pci_if"], outp
 amd64_generic_kernel_objects(name = "generic_kobj_builtins_virtio_pci_if", srcs = [":builtin_virtio_pci_if_source"],
     deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/dev/virtio/pci:kobj_builtins_kernel_virtio_pci_if_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# ARM64 GENERIC VirtIO transport or device built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_virtio_pci', srcs = ['virtio_pci.c'],
+    deps = ['//sys/dev/pci:virtualization_kernel_virtio_pci_headers', '//sys/dev/virtio:virtualization_kernel_virtio_headers', '//sys/dev/virtio/pci:virtualization_kernel_virtio_pci_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/pci:virtualization_kernel_pci_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_if_headers', '//sys/dev/virtio/pci:virtualization_kernel_virtio_pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_virtio_pci_legacy', srcs = ['virtio_pci_legacy.c'],
+    deps = ['//sys/dev/pci:virtualization_kernel_virtio_pci_headers', '//sys/dev/virtio:virtualization_kernel_virtio_headers', '//sys/dev/virtio/pci:virtualization_kernel_virtio_pci_legacy_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/pci:virtualization_kernel_pci_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_bus_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_if_headers', '//sys/dev/virtio/pci:virtualization_kernel_virtio_pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_virtio_pci_modern', srcs = ['virtio_pci_modern.c'],
+    deps = ['//sys/dev/pci:virtualization_kernel_virtio_pci_headers', '//sys/dev/virtio:virtualization_kernel_virtio_headers', '//sys/dev/virtio/iommu:virtualization_kernel_virtio_iommu_headers', '//sys/dev/virtio/pci:virtualization_kernel_virtio_pci_modern_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/pci:virtualization_kernel_pci_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_bus_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_if_headers', '//sys/dev/virtio/pci:virtualization_kernel_virtio_pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_virtio_pci_if', srcs = [':builtin_virtio_pci_if_source'],
+    deps = ['//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/virtio/pci:kobj_builtins_kernel_virtio_pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_virtio_device_object_files", srcs = [
+    ":arm64_generic_virtualization_virtio_pci_object_files",
+    ":arm64_generic_virtualization_virtio_pci_legacy_object_files",
+    ":arm64_generic_virtualization_virtio_pci_modern_object_files",
+    ":arm64_generic_kobj_builtins_virtio_pci_if_object_files",
+], visibility = ["//visibility:public"])

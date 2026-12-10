@@ -206,3 +206,101 @@ bsd_source_headers(name = 'efi_loader_4th_aarch64_headers', hdrs = ['lib/zstd.h'
 bsd_source_headers(name = 'efi_loader_simp_riscv64_headers', hdrs = ['lib/zstd.h', 'lib/zstd_errors.h'], visibility = ["//stand/efi/loader_simp:__pkg__"])
 
 bsd_source_headers(name = 'efi_loader_4th_riscv64_headers', hdrs = ['lib/zstd.h', 'lib/zstd_errors.h'], visibility = ["//stand/efi/loader_4th:__pkg__"])
+
+# ARM64 GENERIC contributed kernel built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_kmalloc', srcs = ['lib/freebsd/zstd_kmalloc.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_kmalloc_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_common', srcs = ['lib/common/zstd_common.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_common_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_fse_decompress', srcs = ['lib/common/fse_decompress.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_fse_decompress_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_entropy_common', srcs = ['lib/common/entropy_common.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_entropy_common_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_error_private', srcs = ['lib/common/error_private.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_error_private_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_xxhash', srcs = ['lib/common/xxhash.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_xxhash_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_compress', srcs = ['lib/compress/zstd_compress.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_compress_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_compress_literals', srcs = ['lib/compress/zstd_compress_literals.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_compress_literals_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_compress_sequences', srcs = ['lib/compress/zstd_compress_sequences.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_compress_sequences_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_compress_superblock', srcs = ['lib/compress/zstd_compress_superblock.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_compress_superblock_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes', '-Wno-unused-but-set-variable'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_preSplit', srcs = ['lib/compress/zstd_preSplit.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_preSplit_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_fse_compress', srcs = ['lib/compress/fse_compress.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_fse_compress_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_hist', srcs = ['lib/compress/hist.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_hist_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_huf_compress', srcs = ['lib/compress/huf_compress.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_huf_compress_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_double_fast', srcs = ['lib/compress/zstd_double_fast.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_double_fast_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_fast', srcs = ['lib/compress/zstd_fast.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_fast_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_lazy', srcs = ['lib/compress/zstd_lazy.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_lazy_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_ldm', srcs = ['lib/compress/zstd_ldm.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_ldm_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_opt', srcs = ['lib/compress/zstd_opt.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_opt_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_ddict', srcs = ['lib/decompress/zstd_ddict.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_ddict_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_decompress', srcs = ['lib/decompress/zstd_decompress.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_decompress_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_zstd_decompress_block', srcs = ['lib/decompress/zstd_decompress_block.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_zstd_decompress_block_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_huf_decompress', srcs = ['lib/decompress/huf_decompress.c'],
+    deps = ['//sys/contrib/zstd:codecs_crypto_kernel_huf_decompress_headers', '//sys/contrib/ck:kernel_headers'], early_deps = ['//sys/contrib/zstd:codecs_crypto_kernel_port_headers'], copts = ['-DZSTD_HEAPMODE=1', '-U__BMI__', '-DZSTD_NO_INTRINSICS', '-Wno-missing-prototypes', '-Wno-bitwise-instead-of-logical'],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_contrib_object_files", srcs = [
+    ":arm64_generic_codecs_crypto_zstd_kmalloc_object_files",
+    ":arm64_generic_codecs_crypto_zstd_common_object_files",
+    ":arm64_generic_codecs_crypto_fse_decompress_object_files",
+    ":arm64_generic_codecs_crypto_entropy_common_object_files",
+    ":arm64_generic_codecs_crypto_error_private_object_files",
+    ":arm64_generic_codecs_crypto_xxhash_object_files",
+    ":arm64_generic_codecs_crypto_zstd_compress_object_files",
+    ":arm64_generic_codecs_crypto_zstd_compress_literals_object_files",
+    ":arm64_generic_codecs_crypto_zstd_compress_sequences_object_files",
+    ":arm64_generic_codecs_crypto_zstd_compress_superblock_object_files",
+    ":arm64_generic_codecs_crypto_zstd_preSplit_object_files",
+    ":arm64_generic_codecs_crypto_fse_compress_object_files",
+    ":arm64_generic_codecs_crypto_hist_object_files",
+    ":arm64_generic_codecs_crypto_huf_compress_object_files",
+    ":arm64_generic_codecs_crypto_zstd_double_fast_object_files",
+    ":arm64_generic_codecs_crypto_zstd_fast_object_files",
+    ":arm64_generic_codecs_crypto_zstd_lazy_object_files",
+    ":arm64_generic_codecs_crypto_zstd_ldm_object_files",
+    ":arm64_generic_codecs_crypto_zstd_opt_object_files",
+    ":arm64_generic_codecs_crypto_zstd_ddict_object_files",
+    ":arm64_generic_codecs_crypto_zstd_decompress_object_files",
+    ":arm64_generic_codecs_crypto_zstd_decompress_block_object_files",
+    ":arm64_generic_codecs_crypto_huf_decompress_object_files",
+], visibility = ["//visibility:public"])

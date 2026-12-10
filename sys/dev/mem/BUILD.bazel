@@ -22,3 +22,12 @@ amd64_generic_module_objects(name = "mem_memdev_module", srcs = ["memdev.c"],
 amd64_generic_module_objects(name = "mem_memutil_module", srcs = ["memutil.c"],
     deps = [],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = [], preinclude_headers = [], textual_hdrs = [])
+
+# ARM64 GENERIC peripheral built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_memdev", srcs = ["memdev.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:peripheral_devices_kernel_memdev_headers"], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_peripheral_devices_memutil", srcs = ["memutil.c"],
+    deps = ["//sys/contrib/ck:kernel_headers", ], early_deps = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS, copts = [])

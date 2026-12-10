@@ -42,6 +42,14 @@ marked "5BSD local":
 	The kernel build (kmem_alloc KM_SLEEP) cannot fail, so the check is
 	harmless there.  To be offered upstream.
 
+	mi_vector_hash.c: a key whose length is not a multiple of 4 takes
+	the byte-wise path even when it is 4-byte aligned.  The aligned
+	word loop read up to three bytes past the key (inside the same
+	page, so it never faulted, but outside the object); both paths give
+	the same hash, so stored images are unchanged.  Found by the
+	sanitized libmapstate fuzzer (mapped-state slice L1c).  To be
+	offered upstream.
+
 Note for libmapstate: get_uintX() in cdbr.c loads 16- and 32-bit index
 entries in place, so an image must start 4-byte aligned; libmapstate
 keeps images in LMDB overflow pages and checks the alignment.

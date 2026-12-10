@@ -6,9 +6,13 @@ cc_library(name = "thread_db_header", hdrs = ["thread_db.h"], strip_include_pref
 load("@rules_cc//cc:defs.bzl", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load("//tools/build/bazel:configured_version_map.bzl", "bsd_configured_version_map")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "private_headers", hdrs = ["thread_db_int.h", "libpthread_db.h", "kse.h"], strip_include_prefix = ".")
-cc_library(name = "thread_db", srcs = ["thread_db.c", "//lib/libthread_db/arch/amd64:libpthread_md.c", "libpthread_db.c", "libthr_db.c"],
+cc_library(name = "thread_db", srcs = ["thread_db.c"] + select({
+        "@platforms//cpu:x86_64": ["//lib/libthread_db/arch/amd64:libpthread_md.c"],
+        "@platforms//cpu:aarch64": ["//lib/libthread_db/arch/aarch64:libpthread_md.c"],
+        "//conditions:default": [],
+    }) + ["libpthread_db.c", "libthr_db.c"],
     deps = [":thread_db_header"], implementation_deps = [":private_headers"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":thread_db"], target_compatible_with = _PLATFORM)

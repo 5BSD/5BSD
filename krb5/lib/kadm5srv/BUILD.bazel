@@ -8,7 +8,7 @@ cc_library(name = "kadm5srv_mit",
            ["//krb5/lib/kadm5clnt:kadm_err_source", "//krb5/lib/kadm5clnt:chpass_util_strings_source"] +
            ["//crypto/krb5/src/lib/kadm5:srv/" + f for f in ['adb_xdr.c', 'kadm5_hook.c', 'pwqual.c', 'pwqual_dict.c', 'pwqual_empty.c', 'pwqual_hesiod.c', 'pwqual_princ.c', 'server_init.c', 'server_kdb.c', 'server_misc.c', 'svr_chpass_util.c', 'svr_iters.c', 'svr_policy.c', 'svr_principal.c']],
     deps = ["//crypto/krb5/src/lib/kadm5:headers", ":private_profile"] + ['//krb5/lib/rpc:gssrpc', '//krb5/lib/gssapi:gssapi_krb5', '//krb5/lib/kdb:kdb5', '//krb5/lib/krb5:krb5', '//krb5/lib/crypto:k5crypto', '//krb5/util/support:krb5support', '//krb5/util/et:com_err'],
-    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":kadm5srv_mit"], visibility = ["//visibility:public"])
 cc_shared_library(name = "kadm5srv_mit_shared", deps = [":kadm5srv_mit"],

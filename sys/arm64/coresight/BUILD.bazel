@@ -2,3 +2,22 @@
 
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "local_headers", hdrs = glob(["*.h"]))
+filegroup(name = "coresight_if_header_file", srcs = [":coresight_if"], output_group = "header")
+filegroup(name = "coresight_if_source_file", srcs = [":coresight_if"], output_group = "source")
+cc_library(name = "coresight_if_headers", hdrs = [":coresight_if_header_file"], strip_include_prefix = "coresight_if.generated")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["coresight.c", "coresight_acpi.c", "coresight_fdt.c", ":coresight_if_source_file",
+        "coresight_cmd.c", "coresight_cpu_debug.c", "coresight_etm4x.c", "coresight_etm4x_acpi.c",
+        "coresight_etm4x_fdt.c", "coresight_funnel.c", "coresight_funnel_acpi.c", "coresight_funnel_fdt.c",
+        "coresight_replicator.c", "coresight_replicator_acpi.c", "coresight_replicator_fdt.c",
+        "coresight_tmc.c", "coresight_tmc_acpi.c", "coresight_tmc_fdt.c"],
+    deps = [":local_headers", ":coresight_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])

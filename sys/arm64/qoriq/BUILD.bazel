@@ -2,3 +2,23 @@
 
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "local_headers", hdrs = glob(["clk/*.h"]))
+filegroup(name = "qoriq_therm_if_header_file", srcs = [":qoriq_therm_if"], output_group = "header")
+filegroup(name = "qoriq_therm_if_source_file", srcs = [":qoriq_therm_if"], output_group = "source")
+cc_library(name = "qoriq_therm_if_headers", hdrs = [":qoriq_therm_if_header_file"], strip_include_prefix = "qoriq_therm_if.generated")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["qoriq_dw_pci.c", "qoriq_gpio_pic.c", "qoriq_therm.c", ":qoriq_therm_if_source_file",
+        "clk/ls1028a_clkgen.c", "clk/ls1028a_flexspi_clk.c", "clk/ls1046a_clkgen.c", "clk/ls1088a_clkgen.c",
+        "clk/lx2160a_clkgen.c", "clk/qoriq_clk_pll.c", "clk/qoriq_clkgen.c"],
+    deps = [":local_headers", ":qoriq_therm_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:pic_if_headers", "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clkdev_if_headers",
+        "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/fdt:rockchip_headers", "//sys/dev/gpio:rockchip_headers",
+        "//sys/dev/gpio:rockchip_gpio_if_headers", "//sys/dev/ofw:rockchip_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/pci:pcib_if_headers",
+        "//sys/dev/pci:rockchip_pci_dw_if_headers", "//sys/dev/syscon:rockchip_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
+        "//sys/contrib/libfdt:arm64_machine_headers", "//sys/net:ethernet_headers", "//sys/contrib/device-tree/include:qoriq_headers"])

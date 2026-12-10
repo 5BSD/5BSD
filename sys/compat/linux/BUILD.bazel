@@ -13,7 +13,7 @@ cc_library(
     textual_hdrs = ["linux_errno.inc"],
     strip_include_prefix = ".",
     include_prefix = "compat/linux",
-    visibility = ["//usr.bin/kdump:__pkg__", "//lib/libsysdecode:__pkg__", "//sys/amd64/linux:__pkg__"],
+    visibility = ["//usr.bin/kdump:__pkg__", "//lib/libsysdecode:__pkg__", "//sys/amd64/linux:__pkg__", "//sys/arm64/linux:__pkg__"],
 )
 
 cc_library(name = "fuse_errno_headers", hdrs = ["linux_errno.h"], textual_hdrs = ["linux_errno.inc"], strip_include_prefix = "/sys",

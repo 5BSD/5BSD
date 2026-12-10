@@ -568,44 +568,6 @@ ATF_TC_BODY(other_boot_ordered_verifies, tc)
 }
 
 /*
- * The data file layout, as lib/liblmdb/tests pins it: a page header, then
- * the meta (MDB_meta) on pages 0 and 1.
- */
-#define	SZ		sizeof(size_t)
-#define	PG_FLAGS	(2 * SZ + 2)
-#define	PG_PTRS		(2 * SZ + 8)
-#define	MM_DBS		(PG_PTRS + 8 + sizeof(void *) + SZ)
-#define	DB_SIZE		(8 + 5 * SZ)
-#define	DB_ROOT		(8 + 4 * SZ)
-#define	MM_TXNID	(MM_DBS + 2 * DB_SIZE + SZ)
-#define	MAIN_DBI_	1
-
-/* Damage the root page of the main tree that the newest meta names. */
-static void
-damage_latest_root(void)
-{
-	uint8_t m0[256], m1[256], *m;
-	uint64_t t0, t1, root;
-	size_t psize = (size_t)getpagesize();
-	uint16_t flags;
-	int fd;
-
-	fd = open(MT_DATA, O_RDWR);
-	ATF_REQUIRE(fd >= 0);
-	ATF_REQUIRE(pread(fd, m0, sizeof(m0), 0) == sizeof(m0));
-	ATF_REQUIRE(pread(fd, m1, sizeof(m1), (off_t)psize) == sizeof(m1));
-	memcpy(&t0, m0 + MM_TXNID, 8);
-	memcpy(&t1, m1 + MM_TXNID, 8);
-	m = t0 > t1 ? m0 : m1;
-	memcpy(&root, m + MM_DBS + MAIN_DBI_ * DB_SIZE + DB_ROOT, 8);
-	ATF_REQUIRE(root > 1);
-	flags = 0;
-	ATF_REQUIRE(pwrite(fd, &flags, 2, (off_t)(root * psize + PG_FLAGS)) ==
-	    2);
-	(void)close(fd);
-}
-
-/*
  * 6.4 step 7.4: the latest snapshot fails its verify, the previous one
  * passes, and the store opens on it with MDB_PREVSNAPSHOT.
  */
@@ -617,7 +579,7 @@ ATF_TC_BODY(prev_snapshot_after_damaged_latest, tc)
 
 	ladder_schema = mt_schema(0);
 	crash("one");		/* commits a=one, then b=one */
-	damage_latest_root();
+	mt_damage_latest_root();
 	ms = ladder_open(&ladder_schema, 0, 0);
 	ATF_REQUIRE_EQ(2, shim.verify_calls);
 	ATF_REQUIRE_EQ(1, shim.verify_ok);
@@ -829,6 +791,242 @@ ATF_TC_BODY(second_instance_waits, tc)
 	(void)close(pd);
 }
 
+/*
+ * L1a follow-up L3: a clean store, but the read of a frozen image finds
+ * its pages damaged (the overflow run's page count, not the image's
+ * bytes): the open verifies before deciding, as for an unclean store,
+ * instead of marking the table absent without a verify.  Both snapshots
+ * share the image, so the verify fails and the DERIVED store is rebuilt.
+ */
+#define	P_OVERFLOW_	0x04		/* mdb.c P_OVERFLOW */
+#define	PG_PAGES	(PG_FLAGS + 2)	/* mdb.c mp_pb.pb_pages */
+
+static void
+damage_overflow_run(const char *marker)
+{
+	uint8_t *b, bad[4];
+	size_t len, psize, p, off, mlen;
+	uint64_t pgno;
+	uint32_t pages;
+	uint16_t flags;
+	int fd, n;
+
+	psize = (size_t)getpagesize();
+	mlen = strlen(marker);
+	mt_file(MT_DATA, &b, &len);
+	for (off = 0; off + mlen <= len; off++)
+		if (memcmp(b + off, marker, mlen) == 0)
+			break;
+	ATF_REQUIRE_MSG(off + mlen <= len, "%s not found", marker);
+	fd = open(MT_DATA, O_WRONLY);
+	ATF_REQUIRE(fd >= 0);
+	le32enc(bad, UINT32_MAX);
+	n = 0;
+	/* The run's head: an overflow page whose run holds the marker. */
+	for (p = 0; p * psize < len; p++) {
+		memcpy(&pgno, b + p * psize, sizeof(pgno));
+		memcpy(&flags, b + p * psize + PG_FLAGS, sizeof(flags));
+		memcpy(&pages, b + p * psize + PG_PAGES, sizeof(pages));
+		if (pgno != p || (flags & P_OVERFLOW_) == 0 ||
+		    off < p * psize || off >= (p + pages) * psize)
+			continue;
+		ATF_REQUIRE(pwrite(fd, bad, sizeof(bad),
+		    (off_t)(p * psize + PG_PAGES)) == sizeof(bad));
+		n++;
+	}
+	ATF_REQUIRE_MSG(n > 0, "no overflow run holds %s", marker);
+	(void)close(fd);
+	free(b);
+}
+
+ATF_TC_WITHOUT_HEAD(clean_damaged_frozen_read_verifies);
+ATF_TC_BODY(clean_damaged_frozen_read_verifies, tc)
+{
+	struct mapstate *ms;
+
+	ladder_schema = mt_schema(0);
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
+	frozen_free_fill(ms);
+	MT_OK(mapstate_close(ms));
+	damage_overflow_run("FROZEN-RECORD-0042");
+	ms = ladder_open(&ladder_schema, 0, MAPSTATE_REBUILD);
+	ATF_REQUIRE_MSG(shim.verify_calls > 0, "a damaged read on the clean "
+	    "path was not verified");
+	MT_OK(mapstate_close(ms));
+}
+
+/*
+ * L1a follow-up L3, where the previous snapshot is good (L1c review 1
+ * M-3).  A clean store's latest commit is always its close's, which
+ * rewrites the ms.meta leaf (the clean mark) and nothing else: the
+ * previous snapshot holds the same data, without the mark.  The table
+ * descriptor in the close's leaf is damaged; the clean-path read finds the
+ * damage, the verify fails the latest snapshot and passes the previous
+ * one, and the store is served from it, with the last data commit's
+ * contents and no rebuild.
+ *
+ * The reverify also resets the table states the first pass set.  That
+ * matters only for a frozen table marked absent by a digest mismatch
+ * before another table's image read finds damage, both in the latest
+ * snapshot only.  A clean store's latest-only pages are the close's
+ * ms.meta leaf and main-tree leaf, and every image read goes through the
+ * main-tree leaf's ms.frozen record, so the first image read would find
+ * that damage before any table is marked: no store the library writes
+ * reaches the reset, and it is not pinned.
+ */
+/* One commit: each of the ntables frozen tables from tid 0 gets an image. */
+static void
+frozen_tagged_fill(struct mapstate *ms, uint32_t tid, uint32_t ntables,
+    const char *tag)
+{
+	struct mapstate_frozen *fz;
+	struct mapstate_txn *tx;
+	char k[16], v[32];
+	uint32_t t;
+	int i;
+
+	MT_OK(mapstate_txn_begin(ms, &tx));
+	for (t = tid; t < tid + ntables; t++) {
+		MT_OK(mapstate_frozen_begin(tx, t, &fz));
+		for (i = 0; i < 100; i++) {
+			snprintf(k, sizeof(k), "f%d", i);
+			snprintf(v, sizeof(v), "%c-%s-RECORD-%04d", 'A' + t,
+			    tag, i);
+			MT_OK(mapstate_frozen_add(fz, k, strlen(k), v,
+			    strlen(v), 0));
+		}
+		MT_OK(mapstate_frozen_commit(fz));
+	}
+	MT_OK(mapstate_txn_commit(tx));
+}
+
+static void
+expect_frozen(struct mapstate *ms, uint32_t tid, const char *want)
+{
+	struct mapstate_view *v;
+	const void *p;
+	size_t vlen;
+
+	ATF_REQUIRE_EQ(MAPSTATE_TS_OK, mapstate_table_state(ms, tid));
+	MT_OK(mapstate_view_alloc(ms, &v));
+	MT_OK(mapstate_view_begin(v));
+	MT_OK(mapstate_get(v, tid, "f42", 3, &p, &vlen));
+	ATF_REQUIRE_MSG(vlen == strlen(want) && memcmp(p, want, vlen) == 0,
+	    "table %u f42: \"%.*s\", want \"%s\"", tid, (int)vlen,
+	    (const char *)p, want);
+	mapstate_view_end(v);
+	mapstate_view_free(v);
+}
+
+ATF_TC_WITHOUT_HEAD(clean_damaged_descriptor_prev);
+ATF_TC_BODY(clean_damaged_descriptor_prev, tc)
+{
+	struct mapstate_stats st;
+	struct mapstate *ms;
+
+	ladder_schema = mt_schema(0);
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE, 0);
+	frozen_tagged_fill(ms, T_FROZEN, 1, "ONE");
+	frozen_tagged_fill(ms, T_FROZEN, 1, "TWO");
+	MT_OK(mapstate_close(ms));
+	/* The close's commit rewrote the ms.meta leaf with the descriptor. */
+	mt_damage_latest_node("t/frozen");
+	ms = ladder_open(&ladder_schema, 0, 0);
+	ATF_REQUIRE_EQ_MSG(2, shim.verify_calls, "a damaged descriptor read "
+	    "on the clean path: %d verifies, want 2 (latest, previous)",
+	    shim.verify_calls);
+	ATF_REQUIRE_EQ(1, shim.verify_ok);
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(1, st.st_recovered_prev);
+	ATF_REQUIRE_EQ(0, st.st_rebuilds);
+	/* The last data commit's image; the close's mark is not in it. */
+	expect_frozen(ms, T_FROZEN, "G-TWO-RECORD-0042");
+	MT_OK(mapstate_close(ms));
+}
+
+/*
+ * L1a follow-up L4: a rebuild interrupted after it moved the damaged store
+ * aside (to st.corrupt) leaves the epoch file with no store beside it, the
+ * new one never renamed into place.  Its finish keeps st.corrupt and
+ * reports the rebuild, with or without MAPSTATE_O_CREATE (L1c review 1
+ * M-2); a PRIMARY or read-only open refuses.
+ */
+static void
+interrupted_rebuild(void)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+
+	ms = mt_open(&s, MAPSTATE_O_CREATE, 0);
+	mt_put(ms, T_KV, "k", "v");
+	MT_OK(mapstate_close(ms));
+	ATF_REQUIRE(rename(MT_NAME, MT_NAME ".corrupt") == 0);
+}
+
+static void
+interrupted_rebuild_finished(struct mapstate *ms)
+{
+	struct mapstate_stats st;
+	struct stat sb;
+
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(1, st.st_rebuilds);
+	ATF_REQUIRE_MSG(stat(MT_NAME ".corrupt/data.mdb", &sb) == 0,
+	    "the interrupted rebuild's st.corrupt is gone");
+	mt_expect(ms, T_KV, "k", NULL);
+}
+
+ATF_TC_WITHOUT_HEAD(interrupted_rebuild_finishes);
+ATF_TC_BODY(interrupted_rebuild_finishes, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate_schema p = mt_schema(MAPSTATE_S_PRIMARY);
+	struct mapstate *ms;
+
+	interrupted_rebuild();
+	ms = mt_open(&p, MAPSTATE_O_WEAK_DURABILITY, EINTEGRITY);
+	ms = mt_open(&s, MAPSTATE_O_RDONLY, EINTEGRITY);
+	ms = mt_open(&s, 0, MAPSTATE_REBUILD);
+	interrupted_rebuild_finished(ms);
+	mt_put(ms, T_KV, "k", "again");
+	MT_OK(mapstate_close(ms));
+	ms = mt_open(&s, 0, 0);
+	mt_expect(ms, T_KV, "k", "again");
+	MT_OK(mapstate_close(ms));
+}
+
+ATF_TC_WITHOUT_HEAD(interrupted_rebuild_finishes_create);
+ATF_TC_BODY(interrupted_rebuild_finishes_create, tc)
+{
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate *ms;
+
+	interrupted_rebuild();
+	ms = mt_open(&s, MAPSTATE_O_CREATE, MAPSTATE_REBUILD);
+	interrupted_rebuild_finished(ms);
+	MT_OK(mapstate_close(ms));
+}
+
+/* A PRIMARY store is never rebuilt: with O_CREATE it is made again. */
+ATF_TC_WITHOUT_HEAD(removed_primary_store_created);
+ATF_TC_BODY(removed_primary_store_created, tc)
+{
+	struct mapstate_schema p = mt_schema(MAPSTATE_S_PRIMARY);
+	struct mapstate_stats st;
+	struct mapstate *ms;
+
+	ms = mt_open(&p, MAPSTATE_O_CREATE | MAPSTATE_O_WEAK_DURABILITY, 0);
+	mt_put(ms, T_KV, "k", "v");
+	MT_OK(mapstate_close(ms));
+	ATF_REQUIRE(rename(MT_NAME, MT_NAME ".gone") == 0);
+	ms = mt_open(&p, MAPSTATE_O_WEAK_DURABILITY, EINTEGRITY);
+	ms = mt_open(&p, MAPSTATE_O_CREATE | MAPSTATE_O_WEAK_DURABILITY, 0);
+	MT_OK(mapstate_stats(ms, &st));
+	ATF_REQUIRE_EQ(0, st.st_rebuilds);
+	mt_expect(ms, T_KV, "k", NULL);
+	MT_OK(mapstate_close(ms));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -846,5 +1044,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, frozen_digest_mismatch_primary_fails);
 	ATF_TP_ADD_TC(tp, frozen_absent_then_error_counts);
 	ATF_TP_ADD_TC(tp, second_instance_waits);
+	ATF_TP_ADD_TC(tp, clean_damaged_frozen_read_verifies);
+	ATF_TP_ADD_TC(tp, clean_damaged_descriptor_prev);
+	ATF_TP_ADD_TC(tp, interrupted_rebuild_finishes);
+	ATF_TP_ADD_TC(tp, interrupted_rebuild_finishes_create);
+	ATF_TP_ADD_TC(tp, removed_primary_store_created);
 	return (atf_no_error());
 }

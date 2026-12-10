@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "ibmad", srcs = ['//contrib/ofed/libibmad:bm.c', '//contrib/ofed/libibmad:cc.c', '//contrib/ofed/libibmad:dump.c', '//contrib/ofed/libibmad:fields.c', '//contrib/ofed/libibmad:gs.c', '//contrib/ofed/libibmad:mad.c', '//contrib/ofed/libibmad:portid.c', '//contrib/ofed/libibmad:register.c', '//contrib/ofed/libibmad:resolve.c', '//contrib/ofed/libibmad:rpc.c', '//contrib/ofed/libibmad:sa.c', '//contrib/ofed/libibmad:serv.c', '//contrib/ofed/libibmad:smp.c', '//contrib/ofed/libibmad:vendor.c'],
     deps = ['//contrib/ofed/libibmad:headers', '//lib/ofed/libibumad:ibumad'], implementation_deps = ["//contrib/ofed/libibmad:private_headers"],
     local_defines = ["HAVE_CONFIG_H=1"],

@@ -71,6 +71,17 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual((output / 'config.c').read_bytes(), (control / 'config.c').read_bytes())
         validate_directory(output, expected)
 
+    def test_disable_ufs_acl_matches_independent_parser(self):
+        self.assertIn('UFS_ACL', self.defined)
+        expected = {'UFS_ACL': False}
+        output, _, _ = self.generate([{'option': 'UFS_ACL', 'enabled': False, 'device': None}], expected)
+        reference = self.root / 'no-ufs-acl-reference.conf'
+        reference.write_text('include "GENERIC"\nnooptions UFS_ACL\n')
+        control = self.root / 'no-ufs-acl-control'
+        self.original(reference, control)
+        self.assertEqual((output / 'config.c').read_bytes(), (control / 'config.c').read_bytes())
+        validate_directory(output, expected)
+
     def test_enable_absent_option_matches_independent_parser(self):
         self.assertNotIn('TCP_SIGNATURE', self.defined)
         expected = {'TCP_SIGNATURE': True}

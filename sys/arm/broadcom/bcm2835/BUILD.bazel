@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "arm64_platform_headers", hdrs = glob(["*.h"]), visibility = ["//sys/contrib/vchiq:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__"])
+
+# ARM64 GENERIC BCM2835 platform services.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_core",
+    srcs = ["bcm2835_clkman.c", "bcm2835_cpufreq.c", "bcm2835_dma.c", "bcm2835_firmware.c",
+        "bcm2835_intr.c", "bcm2835_rng.c", "bcm2835_vcbus.c", "bcm2835_vcio.c", "bcm2835_wdog.c", "bcm2836.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/random:codecs_crypto_kernel_randomdev_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:cpufreq_if_headers", "//sys/kern:pic_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC BCM2835 GPIO, I2C and SPI devices.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_gpio_buses",
+    srcs = ["bcm2835_bsc.c", "bcm2835_spi.c", "bcm2835_gpio.c", "raspberrypi_gpio.c", "raspberrypi_virtgpio.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/iicbus:linuxkpi_kernel_linux_i2c_headers", "//sys/dev/iicbus:iicbus_if_headers",
+        "//sys/dev/spibus:gpio_module_context_0", "//sys/dev/spibus:spibus_if_headers",
+        "//sys/dev/fdt:rockchip_fdt_pinctrl_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/dev/fdt:arm64_machine_headers",
+        "//sys/contrib/libfdt:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:pic_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC BCM2835 mailbox controller.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_mbox", srcs = ["bcm2835_mbox.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/mbox:arm64_if_headers", "//sys/dev/ofw:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC BCM2835 MMC host controllers.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_mmc_hosts", srcs = ["bcm2835_sdhci.c", "bcm2835_sdhost.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/mmc:arm64_allwinner_mmc_headers",
+        "//sys/dev/mmc:builtin_mmc_pwrseq_if_headers", "//sys/dev/mmc:mmcbr_if_headers",
+        "//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers", "//sys/dev/sdhci:sdhci_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers", "//sys/dev/regulator:tegra_regdev_if_headers",
+        "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC BCM2835 DesignWare and BCM2838 XHCI attachments.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_usb_attachments", srcs = ["bcm283x_dwc_fdt.c", "bcm2838_xhci.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/usb/controller:arm64_generic_usb_controller_headers",
+        "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb:device_io_kernel_ehci_pci_headers",
+        "//sys/dev/pci:kernel_headers", "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC BCM2838 PCI host controller.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_pci_host", srcs = ["bcm2838_pci.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/pci:rockchip_headers", "//sys/dev/pci:pci_if_headers",
+        "//sys/dev/pci:pcib_if_headers", "//sys/dev/iommu:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:msi_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC BCM2835 firmware framebuffer.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_framebuffer", srcs = ["bcm2835_fbd.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/mbox:arm64_if_headers", "//sys/dev/fb:fb_if_headers",
+        "//sys/dev/fb:peripheral_devices_kernel_fb_headers", "//sys/dev/vt:framebuffer_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 GENERIC BCM2835 VCHIQ audio driver.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_audio", srcs = ["bcm2835_audio.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/contrib/vchiq:arm64_kernel_headers",
+        "//sys/dev/sound/pcm:rockchip_headers", "//sys/dev/sound/pcm:rockchip_mixer_if_headers",
+        "//sys/dev/sound/pcm:rockchip_channel_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+    copts = ["-DUSE_VCHIQ_ARM", "-D__VCCOREVER__=0x04000000"],
+)
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+# ARM64 loadable bcm283x_clkman module.
+cross_generic_module_objects(arch = "arm64", name = "bcm283x_clkman_module",
+    srcs = ["bcm2835_clkman.c"], deps = [
+        ":arm64_platform_headers", "//sys/dev/random:codecs_crypto_kernel_randomdev_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:cpufreq_if_headers", "//sys/kern:pic_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 loadable bcm283x_pwm module.
+cross_generic_module_objects(arch = "arm64", name = "bcm283x_pwm_module",
+    srcs = ["bcm2835_pwm.c"], deps = [
+        ":arm64_platform_headers", "//sys/dev/random:codecs_crypto_kernel_randomdev_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:cpufreq_if_headers", "//sys/kern:pic_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+# ARM64 Broadcom bcm2838_xhci loadable module.
+cross_generic_module_objects(arch = "arm64", name = "bcm2838_xhci_module",
+    srcs = ["bcm2838_xhci.c"], deps = [
+        ":arm64_platform_headers", "//sys/dev/usb/controller:arm64_generic_usb_controller_headers",
+        "//sys/dev/usb:device_io_kernel_ehci_headers", "//sys/dev/usb:device_io_kernel_ehci_pci_headers",
+        "//sys/dev/pci:kernel_headers", "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])

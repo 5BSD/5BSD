@@ -7,7 +7,7 @@ load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
 # Physical prerequisites for native peripheral device built-ins.
 bsd_source_headers(name = "peripheral_devices_kernel_sdhci_headers", hdrs = ["sdhci.h"],
-    visibility = ["//sys/dev/amdsmn:__pkg__", "//sys/dev/amdtemp:__pkg__", "//sys/dev/backlight:__pkg__", "//sys/dev/coretemp:__pkg__", "//sys/dev/cpuctl:__pkg__", "//sys/dev/cpufreq:__pkg__", "//sys/dev/dttransport:__pkg__", "//sys/dev/efidev:__pkg__", "//sys/dev/fb:__pkg__", "//sys/dev/ichsmb:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/dev/intpm:__pkg__", "//sys/dev/io:__pkg__", "//sys/dev/iommu:__pkg__", "//sys/dev/iwn:__pkg__", "//sys/dev/kbdmux:__pkg__", "//sys/dev/kvm_clock:__pkg__", "//sys/dev/led:__pkg__", "//sys/dev/md:__pkg__", "//sys/dev/mdio:__pkg__", "//sys/dev/mem:__pkg__", "//sys/dev/mlxfw:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/dev/null:__pkg__", "//sys/dev/pci:__pkg__", "//sys/dev/puc:__pkg__", "//sys/dev/sdhci:__pkg__", "//sys/dev/smbios:__pkg__", "//sys/dev/smbus:__pkg__", "//sys/dev/tcp_log:__pkg__", "//sys/dev/tpm:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/veriexec:__pkg__", "//sys/dev/video:__pkg__", "//sys/dev/vkbd:__pkg__", "//sys/dev/vmd:__pkg__", "//sys/dev/vmgenc:__pkg__", "//sys/dev/vmware:__pkg__", "//sys/dev/watchdog:__pkg__"])
+    visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/amdsmn:__pkg__", "//sys/dev/amdtemp:__pkg__", "//sys/dev/backlight:__pkg__", "//sys/dev/coretemp:__pkg__", "//sys/dev/cpuctl:__pkg__", "//sys/dev/cpufreq:__pkg__", "//sys/dev/dttransport:__pkg__", "//sys/dev/efidev:__pkg__", "//sys/dev/fb:__pkg__", "//sys/dev/ichsmb:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/dev/intpm:__pkg__", "//sys/dev/io:__pkg__", "//sys/dev/iommu:__pkg__", "//sys/dev/iwn:__pkg__", "//sys/dev/kbdmux:__pkg__", "//sys/dev/kvm_clock:__pkg__", "//sys/dev/led:__pkg__", "//sys/dev/md:__pkg__", "//sys/dev/mdio:__pkg__", "//sys/dev/mem:__pkg__", "//sys/dev/mlxfw:__pkg__", "//sys/dev/mmc:__pkg__", "//sys/dev/null:__pkg__", "//sys/dev/pci:__pkg__", "//sys/dev/puc:__pkg__", "//sys/dev/sdhci:__pkg__", "//sys/dev/smbios:__pkg__", "//sys/dev/smbus:__pkg__", "//sys/dev/tcp_log:__pkg__", "//sys/dev/tpm:__pkg__", "//sys/dev/uart:__pkg__", "//sys/dev/veriexec:__pkg__", "//sys/dev/video:__pkg__", "//sys/dev/vkbd:__pkg__", "//sys/dev/vmd:__pkg__", "//sys/dev/vmgenc:__pkg__", "//sys/dev/vmware:__pkg__", "//sys/dev/watchdog:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
@@ -42,7 +42,7 @@ amd64_generic_kernel_objects(name = "generic_kobj_builtins_sdhci_if", srcs = [":
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 
 filegroup(name = "sdhci_if_module_header", srcs = [":sdhci_if"], output_group = "header")
-cc_library(name = "sdhci_if_headers", hdrs = [":sdhci_if_module_header"], strip_include_prefix = "sdhci_if.generated", visibility = ["//sys/dev/sdhci:__pkg__"])
+cc_library(name = "sdhci_if_headers", hdrs = [":sdhci_if_module_header"], strip_include_prefix = "sdhci_if.generated", visibility = ["//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/sdhci:__pkg__"])
 
 filegroup(name = "sdhci_if_module_source", srcs = [":sdhci_if"], output_group = "source")
 
@@ -89,3 +89,67 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     srcs = ['sdhci_pci.c'],
     deps = ["//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/mmc:peripheral_devices_kernel_sdhci_pci_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers", "//sys/dev/sdhci:sdhci_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/" + arch + "/conf:generic_opt_mmccam_header"],
 ) for arch in ['arm64', 'riscv']]
+
+# ARM64 GENERIC selected peripheral built-ins and interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_sdhci', srcs = ['sdhci.c'],
+    deps = ['//sys/cam:peripheral_devices_kernel_sdhci_headers', '//sys/dev/mmc:peripheral_devices_kernel_sdhci_headers', '//sys/dev/nvme:peripheral_devices_kernel_sdhci_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers', '//sys/net:peripheral_devices_kernel_md_headers', '//sys/netinet:peripheral_devices_kernel_md_headers', '//sys/netinet6:peripheral_devices_kernel_if_iwn_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_sdhci_acpi', srcs = ['sdhci_acpi.c'],
+    deps = ['//sys/contrib/dev/acpica/include:peripheral_devices_kernel_efirt_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_iicbus_headers', '//sys/dev/mmc:peripheral_devices_kernel_sdhci_acpi_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers', '//sys/dev/acpica:peripheral_devices_kernel_acpi_if_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_peripheral_devices_sdhci_pci', srcs = ['sdhci_pci.c'],
+    deps = ['//sys/dev/mmc:peripheral_devices_kernel_sdhci_pci_headers', '//sys/dev/pci:peripheral_devices_kernel_ichsmb_pci_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_headers', '//sys/kern:peripheral_devices_kernel_bus_if_headers', '//sys/kern:peripheral_devices_kernel_device_if_headers', '//sys/dev/mmc:peripheral_devices_kernel_mmcbr_if_headers', '//sys/dev/pci:peripheral_devices_kernel_pci_if_headers', '//sys/dev/sdhci:peripheral_devices_kernel_sdhci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_sdhci_if', srcs = [':builtin_sdhci_if_source'],
+    deps = ['//sys/dev/mmc:kobj_builtins_physical_sdhci_if_headers', '//sys/dev/sdhci:kobj_builtins_physical_sdhci_if_headers', '//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/sdhci:kobj_builtins_kernel_sdhci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_peripheral_devices_sdhci_object_files",
+    ":arm64_generic_peripheral_devices_sdhci_acpi_object_files",
+    ":arm64_generic_peripheral_devices_sdhci_pci_object_files",
+    ":arm64_generic_kobj_builtins_sdhci_if_object_files",
+], visibility = ["//visibility:public"])
+
+bsd_source_headers(name = "arm64_tegra_sdhci_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/nvidia:__pkg__"])
+
+# ARM64 GENERIC platform SDHCI attachments.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_sdhci",
+    srcs = ["sdhci_fdt.c", "sdhci_fdt_gpio.c", "sdhci_fsl_fdt.c", "sdhci_xenon.c",
+        "sdhci_xenon_acpi.c", "sdhci_xenon_fdt.c", "sdhci_fdt_xilinx.c", "sdhci_fdt_rockchip.c"],
+    deps = [
+        ":arm64_tegra_sdhci_headers", ":sdhci_if_headers", "//sys/dev/mmc:arm64_allwinner_mmc_headers",
+        "//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clkdev_if_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/phy:rockchip_headers",
+        "//sys/dev/phy:rockchip_phydev_if_headers", "//sys/dev/phy:rockchip_phynode_if_headers",
+        "//sys/dev/syscon:rockchip_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 FDT SDHCI attachment as a loadable module.
+cross_generic_module_objects(arch = "arm64", name = "sdhci_fdt_module",
+    srcs = ["sdhci_fdt.c", "sdhci_fdt_gpio.c"], deps = [
+        ":arm64_tegra_sdhci_headers", ":sdhci_if_headers", "//sys/dev/mmc:arm64_allwinner_mmc_headers",
+        "//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clkdev_if_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/phy:rockchip_headers",
+        "//sys/dev/phy:rockchip_phydev_if_headers", "//sys/dev/phy:rockchip_phynode_if_headers",
+        "//sys/dev/syscon:rockchip_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/dev/acpica:arm64_machine_headers",
+        "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])

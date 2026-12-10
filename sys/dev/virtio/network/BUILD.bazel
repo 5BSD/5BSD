@@ -58,3 +58,12 @@ bsd_source_headers(name = "cross_network_builtin_headers", hdrs = [
         "virtio_net.h",
     ],
     includes = [], visibility = ["//sys/net:__pkg__", "//sys/netinet:__pkg__"])
+
+# ARM64 GENERIC VirtIO transport or device built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_if_vtnet', srcs = ['if_vtnet.c'],
+    deps = ['//sys/contrib/ck:virtualization_kernel_if_vtnet_headers', '//sys/dev/netmap:virtualization_kernel_if_vtnet_headers', '//sys/dev/virtio:virtualization_kernel_virtio_headers', '//sys/dev/virtio/network:virtualization_kernel_if_vtnet_headers', '//sys/net:virtualization_kernel_if_vtnet_headers', '//sys/netinet:virtualization_kernel_if_vtnet_headers', '//sys/netinet6:virtualization_kernel_if_vtnet_headers', '//sys/vm:virtualization_kernel_if_vtnet_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/virtio:virtualization_kernel_virtio_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_virtio_device_object_files", srcs = [
+    ":arm64_generic_virtualization_if_vtnet_object_files",
+], visibility = ["//visibility:public"])

@@ -17,7 +17,7 @@ cc_library(
     local_defines = ['DEFAULT_LIBRARY="k5ev"', "BUILTIN_MODULE=k5ev"],
     deps = ["//crypto/krb5/src/util/verto:headers", "//krb5/include:config_headers"],
     linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"],
 )
 bsd_component_archive(name = "static_archive", groups = [":verto"], visibility = ["//visibility:public"])

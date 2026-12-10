@@ -139,9 +139,10 @@ nresolves(struct dqt_ctl *c)
  */
 enum kind {
 	K_STAT, K_LSTAT, K_ACCESS, K_OPEN, K_READLINK, K_CHROOT, K_CHDIR,
-	K_STATAT, K_OPENAT, K_DIRFD, K_CAPENTER, K_EMPTYSTAT
+	K_STATAT, K_OPENAT, K_DIRFD, K_CAPENTER, K_EMPTYSTAT, K_MKDIR,
+	K_UNLINK, K_RMDIR, K_SYMLINK, K_CHMOD, K_TRUNCATE, K_MKFIFO, K_MKNOD
 };
-#define	NSTEPS		12
+#define	NSTEPS		16
 
 struct step {
 	enum kind	 kind;
@@ -228,6 +229,30 @@ c_steps(void *arg, void *result)
 			break;
 		case K_CAPENTER:
 			DQT_RR(r->r[i], cap_enter());
+			break;
+		case K_MKDIR:
+			DQT_RR(r->r[i], mkdir(s->s[i].path, 0755));
+			break;
+		case K_UNLINK:
+			DQT_RR(r->r[i], unlink(s->s[i].path));
+			break;
+		case K_RMDIR:
+			DQT_RR(r->r[i], rmdir(s->s[i].path));
+			break;
+		case K_SYMLINK:
+			DQT_RR(r->r[i], symlink("target", s->s[i].path));
+			break;
+		case K_CHMOD:
+			DQT_RR(r->r[i], chmod(s->s[i].path, 0600));
+			break;
+		case K_TRUNCATE:
+			DQT_RR(r->r[i], truncate(s->s[i].path, 0));
+			break;
+		case K_MKFIFO:
+			DQT_RR(r->r[i], mkfifo(s->s[i].path, 0600));
+			break;
+		case K_MKNOD:
+			DQT_RR(r->r[i], mknod(s->s[i].path, S_IFCHR | 0600, 0));
 			break;
 		case K_EMPTYSTAT:
 			/* The file itself (AT_EMPTY_PATH). */
@@ -1032,6 +1057,111 @@ ATF_TC_BODY(chroot_root_qualifier, tc)
 	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_STAT, at("cr/f")));
 	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_STAT, "/f"));
 	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_CHROOT, at("cr")));
+	dqt_fini(&c);
+}
+
+/*
+ * dq_standing_add_defaults() (dq-supervision-follows-responsibility.md G9,
+ * R-8): under the process's root, SwitchBoard's install folders refuse
+ * names and attribute changes with EACCES and post nothing; a read in them
+ * and a write elsewhere post as before (+); a write open there is posted
+ * (the documented limit).  A process chrooted into the work directory, the
+ * rules' root, stands for one whose root is the host's.  All or nothing:
+ * with a conflicting rule on the second folder the call fails EEXIST and
+ * leaves no rule of its own.
+ */
+DQ_TC(defaults_install_folders);
+ATF_TC_BODY(defaults_install_folders, tc)
+{
+	static const struct {
+		uint32_t	 op;
+		const char	*path;
+	} refused[] = {
+		{ DQ_ROP_MKDIR, DQ_STANDING_SB_APPS "/new.cap" },
+		{ DQ_ROP_UNLINK, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
+		{ DQ_ROP_RMDIR, DQ_STANDING_SB_SYSTEM "/b.cap" },
+		{ DQ_ROP_SYMLINK, DQ_STANDING_SB_APPS "/l" },
+		{ DQ_ROP_SETATTR, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
+		{ DQ_ROP_TRUNCATE, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
+		{ DQ_ROP_MKFIFO, DQ_STANDING_SB_APPS "/fifo" },
+		{ DQ_ROP_MKNOD, DQ_STANDING_SB_APPS "/node" },
+	};
+	uint64_t ids[DQ_STANDING_DEFAULTS], other, pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	struct stat st;
+	size_t i;
+	int dfd;
+
+	wd_init();
+	mkdirs(at("Capabilities"));
+	mkdirs(at("Capabilities/System"));
+	mkdirs(at("Capabilities/System/b.cap"));
+	mkfile(at("Capabilities/System/b.cap/f"));
+	ATF_REQUIRE(truncate(at("Capabilities/System/b.cap/f"), 5) == 0);
+	mkdirs(at("Capabilities/Apps"));
+	mkdirs(at("elsewhere"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);					/* 0 */
+	step(&s, K_STAT, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);		/* 1 */
+	/* 2-9: the eight operations of the rules, each refused. */
+	step(&s, K_MKDIR, DQ_STANDING_SB_APPS "/new.cap", 0);
+	step(&s, K_UNLINK, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
+	step(&s, K_RMDIR, DQ_STANDING_SB_SYSTEM "/b.cap", 0);
+	step(&s, K_SYMLINK, DQ_STANDING_SB_APPS "/l", 0);
+	step(&s, K_CHMOD, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
+	step(&s, K_TRUNCATE, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
+	step(&s, K_MKFIFO, DQ_STANDING_SB_APPS "/fifo", 0);
+	step(&s, K_MKNOD, DQ_STANDING_SB_APPS "/node", 0);
+	/* 10-11: posted, the documented limits (an open, elsewhere). */
+	step(&s, K_OPEN, DQ_STANDING_SB_APPS "/x", O_WRONLY | O_CREAT);
+	step(&s, K_MKDIR, "/elsewhere/d", 0);
+	/* 12-13: a relative name in a folder is posted (absolute only). */
+	step(&s, K_CHDIR, DQ_STANDING_SB_APPS, 0);
+	step(&s, K_MKDIR, "rel.cap", 0);
+	dqt_init(&c);
+	dfd = open(wd, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(dfd >= 0);
+	/* All or nothing: a rule of its own on Apps makes the call fail. */
+	other = rule_ok(c.q, dfd, DQ_STANDING_SB_APPS, DQ_STANDING_F_SUBTREE,
+	    OP(MKDIR), DQ_STANDING_ASK, 0);
+	ATF_CHECK_ERRNO(EEXIST, dq_standing_add_defaults(c.q, dfd, ids) ==
+	    -1);
+	ATF_REQUIRE_EQ(0, dq_standing_del(c.q, other));
+	/* No rule of the failed call is left: this one would be EEXIST. */
+	memset(ids, 0, sizeof(ids));
+	ATF_REQUIRE_EQ_MSG(0, dq_standing_add_defaults(c.q, dfd, ids),
+	    "dq_standing_add_defaults: %s", strerror(errno));
+	ATF_CHECK(ids[0] != 0 && ids[1] != 0 && ids[0] != ids[1]);
+	(void)close(dfd);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 0, 0);
+	CHECK_RR(&r, 1, 0);
+	for (i = 2; i <= 9; i++)
+		CHECK_RR(&r, i, EACCES);
+	for (i = 10; i <= 13; i++)
+		CHECK_RR(&r, i, 0);
+	/* (+) the read, the write open, elsewhere and the relative name. */
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_STAT,
+	    DQ_STANDING_SB_SYSTEM "/b.cap/f"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN, DQ_STANDING_SB_APPS "/x"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_MKDIR, "/elsewhere/d"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_MKDIR, "rel.cap"));
+	/* The refused ones did not post, and changed nothing. */
+	for (i = 0; i < nitems(refused); i++)
+		ATF_CHECK_EQ_MSG(0, nposted(&c, refused[i].op,
+		    refused[i].path), "op %u %s posted", refused[i].op,
+		    refused[i].path);
+	ATF_CHECK_EQ(0, stat(at("Capabilities/System/b.cap/f"), &st));
+	ATF_CHECK_EQ(5, st.st_size);
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/new.cap"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/l"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/fifo"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/node"), F_OK));
+	ATF_CHECK_EQ(0, access(at("Capabilities/Apps/rel.cap"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(8, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
 	dqt_fini(&c);
 }
 
@@ -2015,5 +2145,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, never_relaxes_beneath);
 	ATF_TP_ADD_TC(tp, never_relaxes_capmode);
 	ATF_TP_ADD_TC(tp, emptypath_same);
+	ATF_TP_ADD_TC(tp, defaults_install_folders);
 	return (atf_no_error());
 }

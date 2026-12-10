@@ -8,3 +8,8 @@ load("//tools/build/bazel:kernel_common.bzl", "KERNEL_BUILTIN_WARNING_FLAGS")
 amd64_generic_kernel_objects(name = "generic_filesystems_rpc_fifo_vnops", srcs = ["fifo_vnops.c"],
     deps = ["//sys/vm:filesystems_rpc_kernel_fifo_vnops_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# ARM64 GENERIC filesystem built-in objects.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_filesystems_rpc_fifo_vnops', srcs = ['fifo_vnops.c'],
+    deps = ['//sys/vm:filesystems_rpc_kernel_fifo_vnops_headers', '//sys/contrib/ck:kernel_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)

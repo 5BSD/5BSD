@@ -230,4 +230,10 @@ ZPOOL_COMPRESSION_SOURCES = [
     "module/zstd/lib/compress/zstd_ldm.c",
     "module/zstd/lib/compress/zstd_opt.c",
 ]
-ZPOOL_SOURCES = [source for source in ZPOOL_ORDERED_SOURCES if source not in ZPOOL_COMPRESSION_SOURCES]
+ZPOOL_AMD64_SOURCES = [
+    "module/zfs/vdev_raidz_math_sse2.c",
+    "module/zfs/vdev_raidz_math_ssse3.c",
+    "module/zcommon/zfs_fletcher_intel.c",
+    "module/zcommon/zfs_fletcher_sse.c",
+    "module/zcommon/zfs_fletcher_avx512.c",
+]

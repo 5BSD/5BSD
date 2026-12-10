@@ -52,3 +52,13 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_nfs_install", directory = "nfs",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC NFS service and diskless boot objects.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_monitoring_devices_nfs_diskless", srcs = ["nfs_diskless.c"],
+    deps = ["//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/contrib/ck:monitoring_devices_kernel_hwpmc_logging_headers", "//sys/fs/nfs:monitoring_devices_kernel_nfs_diskless_headers", "//sys/net:monitoring_devices_kernel_nfs_diskless_headers", "//sys/netinet:monitoring_devices_kernel_netmap_freebsd_headers", "//sys/netinet6:monitoring_devices_kernel_netmap_freebsd_headers", "//sys/nfs:monitoring_devices_kernel_nfs_diskless_headers", "//sys/nfsclient:monitoring_devices_kernel_nfs_diskless_headers", "//sys/vm:monitoring_devices_kernel_netmap_mbq_headers", ], early_deps = [],
+    pre_copts = [], copts = [], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_monitoring_devices_nfs_nfssvc", srcs = ["nfs_nfssvc.c"],
+    deps = ["//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/nfs:monitoring_devices_kernel_nfs_nfssvc_headers", "//sys/security/audit:monitoring_devices_kernel_nfs_nfssvc_headers", "//sys/vm:monitoring_devices_kernel_hwpmc_logging_headers", ], early_deps = [],
+    pre_copts = [], copts = [], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+filegroup(name = "arm64_generic_nfs_service_object_files", srcs = [":arm64_generic_monitoring_devices_nfs_diskless_object_files", ":arm64_generic_monitoring_devices_nfs_nfssvc_object_files"], visibility = ["//visibility:public"])

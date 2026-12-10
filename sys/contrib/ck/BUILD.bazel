@@ -1346,3 +1346,53 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
         "include/gcc/ck_pr.h",
     ],
     includes = ['include'], visibility = ["//sys/kern:__pkg__"])
+
+# ARM64 GENERIC contributed kernel built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_array', srcs = ['src/ck_array.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_array_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_barrier_centralized', srcs = ['src/ck_barrier_centralized.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_barrier_centralized_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_barrier_combining', srcs = ['src/ck_barrier_combining.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_barrier_centralized_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_barrier_dissemination', srcs = ['src/ck_barrier_dissemination.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_barrier_dissemination_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_barrier_mcs', srcs = ['src/ck_barrier_mcs.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_barrier_centralized_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_barrier_tournament', srcs = ['src/ck_barrier_tournament.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_barrier_dissemination_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_epoch', srcs = ['src/ck_epoch.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_epoch_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_hp', srcs = ['src/ck_hp.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_hp_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_hs', srcs = ['src/ck_hs.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_hs_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_ht', srcs = ['src/ck_ht.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_ht_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_codecs_crypto_ck_rhs', srcs = ['src/ck_rhs.c'],
+    deps = ['//sys/contrib/ck:codecs_crypto_kernel_ck_rhs_headers', '//sys/contrib/ck:kernel_headers'], early_deps = [], copts = [],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_contrib_object_files", srcs = [
+    ":arm64_generic_codecs_crypto_ck_array_object_files",
+    ":arm64_generic_codecs_crypto_ck_barrier_centralized_object_files",
+    ":arm64_generic_codecs_crypto_ck_barrier_combining_object_files",
+    ":arm64_generic_codecs_crypto_ck_barrier_dissemination_object_files",
+    ":arm64_generic_codecs_crypto_ck_barrier_mcs_object_files",
+    ":arm64_generic_codecs_crypto_ck_barrier_tournament_object_files",
+    ":arm64_generic_codecs_crypto_ck_epoch_object_files",
+    ":arm64_generic_codecs_crypto_ck_hp_object_files",
+    ":arm64_generic_codecs_crypto_ck_hs_object_files",
+    ":arm64_generic_codecs_crypto_ck_ht_object_files",
+    ":arm64_generic_codecs_crypto_ck_rhs_object_files",
+], visibility = ["//visibility:public"])

@@ -2,3 +2,15 @@
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 
 amd64_generic_module(module = "hwpmc", objects = ["//sys/dev/hwpmc:hwpmc_hwpmc_mod_module_object_files", "//sys/dev/hwpmc:hwpmc_hwpmc_logging_module_object_files", "//sys/dev/hwpmc:hwpmc_hwpmc_soft_module_object_files", "//sys/dev/hwpmc:hwpmc_hwpmc_amd_module_object_files", "//sys/dev/hwpmc:hwpmc_hwpmc_core_module_object_files", "//sys/dev/hwpmc:hwpmc_hwpmc_x86_module_object_files"], object_order = ["hwpmc_mod.o", "hwpmc_logging.o", "hwpmc_soft.o", "hwpmc_amd.o", "hwpmc_core.o", "hwpmc_ibs.o", "hwpmc_intel.o", "hwpmc_perf.o", "hwpmc_rapl.o", "hwpmc_tsc.o", "hwpmc_uncore.o", "hwpmc_x86.o"], exports = [], export_all = False, package = "kernel", aliases = [])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "hwpmc",
+    objects = ["//sys/dev/hwpmc:arm64_hwpmc_core_module_object_files"] + select({
+        "//tools/build/bazel/config:kernel_dev_acpi_enabled": [
+            "//sys/arm64/arm64:arm64_hwpmc_cmn600_module_object_files",
+            "//sys/dev/hwpmc:arm64_hwpmc_acpi_module_object_files"],
+        "//conditions:default": [],
+    }), object_order = ["hwpmc_mod.o", "hwpmc_logging.o", "hwpmc_soft.o", "hwpmc_arm64.o", "hwpmc_arm64_md.o"] + select({
+        "//tools/build/bazel/config:kernel_dev_acpi_enabled": ["cmn600.o", "hwpmc_cmn600.o", "hwpmc_dmc620.o", "pmu_dmc620.o"],
+        "//conditions:default": [],
+    }))

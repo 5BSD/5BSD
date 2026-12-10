@@ -15,6 +15,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_get_stats.3 \
 		libdq.3 dq_set_queue_depth.3 \
 		libdq.3 dq_queue_set_flags.3 \
+		libdq.3 dq_queue_execdecide.3 \
 		libdq.3 dq_policy_default.3 \
 		libdq.3 dq_ident_from_stat.3 \
 		libdq.3 dq_mint_file.3 \
@@ -43,6 +44,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_attach_starts_flags.3 \
 		libdq.3 dq_jail_bind.3 \
 		libdq.3 dq_event_jail.3 \
+		libdq.3 dq_event_follow.3 \
 		libdq.3 dq_event_resolve_root.3 \
 		libdq.3 dq_event_resolve.3 \
 		libdq.3 dq_reply_resolve_pass.3 \
@@ -113,6 +115,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_standing_add_limits.3 \
 		libdq.3 dq_standing_del.3 \
 		libdq.3 dq_standing_flush.3 \
+		libdq.3 dq_standing_add_defaults.3 \
 		libdq.3 dq_execguard_bind.3 \
 		libdq.3 dq_execguard_arm.3 \
 		libdq.3 dq_execguard_watch.3 \

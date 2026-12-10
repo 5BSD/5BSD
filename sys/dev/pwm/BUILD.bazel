@@ -80,3 +80,47 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_dev_pwm_install", directory = "dev/pwm",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+# ARM64 GENERIC PWM framework and generated bus interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_pwm_framework",
+    srcs = ["pwmc.c", "pwmbus.c", "ofw_pwm.c", "ofw_pwmbus.c", ":pwmbus_if_module_source"],
+    deps = [
+        ":device_families_module_context_0", ":device_families_module_context_1",
+        ":cross_io_bus_pwmbus_ofw_pwm_module_headers", ":pwmbus_if_headers",
+        "//sys/contrib/libfdt:mii_family_headers", "//sys/dev/fdt:mii_family_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/net:cross_io_bus_gpiokeys_gpiokeys_module_headers", "//sys/vm:core_kernel_tty_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# Rockchip PWM controller selected by ARM64 GENERIC.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_rockchip_pwm",
+    srcs = ["controller/rockchip/rk_pwm.c"],
+    deps = [
+        ":pwmbus_if_headers", "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/vm:core_kernel_tty_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
+
+# ARM64 Allwinner pwm loadable controller.
+cross_generic_module_objects(arch = "arm64", name = "aw_pwm_module",
+    srcs = ["controller/allwinner/aw_pwm.c"], deps = [
+        ":pwmbus_if_headers", "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/vm:core_kernel_tty_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+cross_generic_module_objects(arch = "arm64", name = "pwm_backlight_module", srcs = ["pwm_backlight.c"],
+    deps = [":cross_io_bus_pwmbus_ofw_pwm_module_headers", "//sys/arm64/conf:generic_opt_platform_header", ":device_families_module_context_0", ":device_families_module_context_1", ":pwmbus_if_headers",
+        "//sys/dev/backlight:kernel_headers", "//sys/dev/backlight:backlight_if_headers",
+        "//sys/dev/regulator:rockchip_headers", "//sys/dev/regulator:rockchip_regnode_if_headers",
+        "//sys/dev/ofw:mii_family_headers", "//sys/dev/ofw:ofw_bus_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])

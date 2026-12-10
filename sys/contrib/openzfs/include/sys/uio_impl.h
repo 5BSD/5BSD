@@ -37,6 +37,13 @@ extern int zfs_uiomove(void *, size_t, zfs_uio_rw_t, zfs_uio_t *);
 extern int zfs_uiocopy(void *, size_t, zfs_uio_rw_t, zfs_uio_t *, size_t *);
 extern void zfs_uioskip(zfs_uio_t *, size_t);
 extern void zfs_uio_free_dio_pages(zfs_uio_t *, zfs_uio_rw_t);
+/*
+ * Hold the user pages of a Direct I/O request.  On error nothing is held.
+ * On success either UIO_DIRECT is set and uio_dio holds the pages (released
+ * by zfs_uio_free_dio_pages()), or the platform declined pages it cannot
+ * use for Direct I/O: then UIO_DIRECT is clear, uio_dio.pages is NULL and
+ * the caller performs the request through the ARC.
+ */
 extern int zfs_uio_get_dio_pages_alloc(zfs_uio_t *, zfs_uio_rw_t);
 extern boolean_t zfs_uio_page_aligned(zfs_uio_t *);
 

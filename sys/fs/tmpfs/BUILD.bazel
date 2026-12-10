@@ -23,3 +23,9 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
         "//sys/security/audit:kernel_headers",
     ],
 ) for arch in ["arm64", "riscv"]]
+
+# ARM64 GENERIC tmpfs built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin", srcs = _KERNEL_SOURCES,
+    deps = [":headers", "//sys/arm64/conf:generic_opt_tmpfs_header", "//sys/arm64/conf:generic_opt_ddb_header",
+        "//sys/security/mac:framework_headers", "//sys/security/audit:kernel_headers"])

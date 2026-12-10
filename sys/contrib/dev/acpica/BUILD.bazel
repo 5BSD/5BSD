@@ -785,3 +785,477 @@ amd64_generic_kernel_objects(name = "generic_acpica_engine_utxferror", srcs = ["
 amd64_generic_kernel_objects(name = "generic_acpica_engine_utxfinit", srcs = ["components/utilities/utxfinit.c"],
     deps = ["//sys/contrib/dev/acpica/include:engine_utxfinit_headers", "//sys/amd64/conf:acpica_engine_opt_acpi_header"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# ARM64 GENERIC ACPICA engine built-ins using target configuration options.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsargs', srcs = ['components/dispatcher/dsargs.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsargs_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dscontrol', srcs = ['components/dispatcher/dscontrol.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dscontrol_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsdebug', srcs = ['components/dispatcher/dsdebug.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsdebug_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsfield', srcs = ['components/dispatcher/dsfield.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsfield_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsinit', srcs = ['components/dispatcher/dsinit.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsinit_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsmethod', srcs = ['components/dispatcher/dsmethod.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsmethod_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsmthdat', srcs = ['components/dispatcher/dsmthdat.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsmthdat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsobject', srcs = ['components/dispatcher/dsobject.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsfield_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsopcode', srcs = ['components/dispatcher/dsopcode.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsopcode_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dspkginit', srcs = ['components/dispatcher/dspkginit.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsfield_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dsutils', srcs = ['components/dispatcher/dsutils.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsmethod_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dswexec', srcs = ['components/dispatcher/dswexec.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsmethod_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dswload', srcs = ['components/dispatcher/dswload.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsfield_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dswload2', srcs = ['components/dispatcher/dswload2.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dswload2_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dswscope', srcs = ['components/dispatcher/dswscope.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dswscope_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_dswstate', srcs = ['components/dispatcher/dswstate.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dswstate_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evevent', srcs = ['components/events/evevent.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evevent_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evglock', srcs = ['components/events/evglock.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evglock_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evgpe', srcs = ['components/events/evgpe.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evgpe_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evgpeblk', srcs = ['components/events/evgpeblk.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evgpe_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evgpeinit', srcs = ['components/events/evgpeinit.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evgpe_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evgpeutil', srcs = ['components/events/evgpeutil.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evevent_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evhandler', srcs = ['components/events/evhandler.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evhandler_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evmisc', srcs = ['components/events/evmisc.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evgpe_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evregion', srcs = ['components/events/evregion.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evhandler_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evrgnini', srcs = ['components/events/evrgnini.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evhandler_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evsci', srcs = ['components/events/evsci.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evevent_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evxface', srcs = ['components/events/evxface.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evhandler_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evxfevnt', srcs = ['components/events/evxfevnt.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evxfevnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evxfgpe', srcs = ['components/events/evxfgpe.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evgpe_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_evxfregn', srcs = ['components/events/evxfregn.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evgpe_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exconcat', srcs = ['components/executer/exconcat.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exconcat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exconfig', srcs = ['components/executer/exconfig.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exconfig_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exconvrt', srcs = ['components/executer/exconvrt.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exconvrt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_excreate', srcs = ['components/executer/excreate.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_excreate_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exdebug', srcs = ['components/executer/exdebug.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exdebug_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exdump', srcs = ['components/executer/exdump.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_excreate_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exfield', srcs = ['components/executer/exfield.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exfield_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exfldio', srcs = ['components/executer/exfldio.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exfldio_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exmisc', srcs = ['components/executer/exmisc.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exconvrt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exmutex', srcs = ['components/executer/exmutex.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evglock_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exnames', srcs = ['components/executer/exnames.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exconvrt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exoparg1', srcs = ['components/executer/exoparg1.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsfield_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exoparg2', srcs = ['components/executer/exoparg2.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exoparg2_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exoparg3', srcs = ['components/executer/exoparg3.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exoparg3_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exoparg6', srcs = ['components/executer/exoparg6.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exoparg3_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exprep', srcs = ['components/executer/exprep.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exprep_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exregion', srcs = ['components/executer/exregion.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exdebug_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exresnte', srcs = ['components/executer/exresnte.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsmthdat_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exresolv', srcs = ['components/executer/exresolv.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exprep_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exresop', srcs = ['components/executer/exresop.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exresop_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exserial', srcs = ['components/executer/exserial.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exfield_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exstore', srcs = ['components/executer/exstore.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exprep_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exstoren', srcs = ['components/executer/exstoren.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exconvrt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exstorob', srcs = ['components/executer/exstorob.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exdebug_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exsystem', srcs = ['components/executer/exsystem.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exdebug_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_extrace', srcs = ['components/executer/extrace.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_extrace_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_exutils', srcs = ['components/executer/exutils.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exconvrt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwacpi', srcs = ['components/hardware/hwacpi.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwesleep', srcs = ['components/hardware/hwesleep.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwgpe', srcs = ['components/hardware/hwgpe.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evevent_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwpci', srcs = ['components/hardware/hwpci.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwregs', srcs = ['components/hardware/hwregs.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evevent_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwsleep', srcs = ['components/hardware/hwsleep.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwtimer', srcs = ['components/hardware/hwtimer.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwvalid', srcs = ['components/hardware/hwvalid.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwxface', srcs = ['components/hardware/hwxface.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_hwxfsleep', srcs = ['components/hardware/hwxfsleep.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsaccess', srcs = ['components/namespace/nsaccess.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsaccess_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsalloc', srcs = ['components/namespace/nsalloc.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsarguments', srcs = ['components/namespace/nsarguments.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsarguments_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsconvert', srcs = ['components/namespace/nsconvert.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsconvert_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsdump', srcs = ['components/namespace/nsdump.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nseval', srcs = ['components/namespace/nseval.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nseval_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsinit', srcs = ['components/namespace/nsinit.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsinit_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsload', srcs = ['components/namespace/nsload.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsinit_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsnames', srcs = ['components/namespace/nsnames.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsnames_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsobject', srcs = ['components/namespace/nsobject.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsparse', srcs = ['components/namespace/nsparse.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsparse_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nspredef', srcs = ['components/namespace/nspredef.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsarguments_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsprepkg', srcs = ['components/namespace/nsprepkg.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsarguments_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsrepair', srcs = ['components/namespace/nsrepair.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsconvert_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsrepair2', srcs = ['components/namespace/nsrepair2.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nssearch', srcs = ['components/namespace/nssearch.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsutils', srcs = ['components/namespace/nsutils.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsnames_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nswalk', srcs = ['components/namespace/nswalk.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsxfeval', srcs = ['components/namespace/nsxfeval.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_extrace_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsxfname', srcs = ['components/namespace/nsxfname.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsxfname_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_nsxfobj', srcs = ['components/namespace/nsxfobj.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psargs', srcs = ['components/parser/psargs.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_psargs_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psloop', srcs = ['components/parser/psloop.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_psloop_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psobject', srcs = ['components/parser/psobject.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_psobject_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psopcode', srcs = ['components/parser/psopcode.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_psopcode_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psopinfo', srcs = ['components/parser/psopinfo.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_psopinfo_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psparse', srcs = ['components/parser/psparse.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_dsfield_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psscope', srcs = ['components/parser/psscope.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_psscope_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_pstree', srcs = ['components/parser/pstree.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_pstree_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psutils', srcs = ['components/parser/psutils.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_pstree_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_pswalk', srcs = ['components/parser/pswalk.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_pswalk_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_psxface', srcs = ['components/parser/psxface.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsparse_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsaddr', srcs = ['components/resources/rsaddr.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rscalc', srcs = ['components/resources/rscalc.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rscalc_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rscreate', srcs = ['components/resources/rscreate.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rscalc_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsdumpinfo', srcs = ['components/resources/rsdumpinfo.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsinfo', srcs = ['components/resources/rsinfo.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsio', srcs = ['components/resources/rsio.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsirq', srcs = ['components/resources/rsirq.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rslist', srcs = ['components/resources/rslist.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsmemory', srcs = ['components/resources/rsmemory.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsmisc', srcs = ['components/resources/rsmisc.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsserial', srcs = ['components/resources/rsserial.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsutils', srcs = ['components/resources/rsutils.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rscalc_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_rsxface', srcs = ['components/resources/rsxface.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rscalc_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbdata', srcs = ['components/tables/tbdata.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_tbdata_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbfadt', srcs = ['components/tables/tbfadt.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evxfevnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbfind', srcs = ['components/tables/tbfind.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evxfevnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbinstal', srcs = ['components/tables/tbinstal.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evxfevnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbprint', srcs = ['components/tables/tbprint.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_tbprint_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbutils', srcs = ['components/tables/tbutils.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evxfevnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbxface', srcs = ['components/tables/tbxface.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evxfevnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbxfload', srcs = ['components/tables/tbxfload.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_tbdata_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_tbxfroot', srcs = ['components/tables/tbxfroot.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evxfevnt_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utaddress', srcs = ['components/utilities/utaddress.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utalloc', srcs = ['components/utilities/utalloc.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_utalloc_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utascii', srcs = ['components/utilities/utascii.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utbuffer', srcs = ['components/utilities/utbuffer.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utcache', srcs = ['components/utilities/utcache.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utcksum', srcs = ['components/utilities/utcksum.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_utcksum_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utcopy', srcs = ['components/utilities/utcopy.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utdebug', srcs = ['components/utilities/utdebug.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exdebug_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utdecode', srcs = ['components/utilities/utdecode.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_nsnames_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utdelete', srcs = ['components/utilities/utdelete.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_evhandler_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_uterror', srcs = ['components/utilities/uterror.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_uteval', srcs = ['components/utilities/uteval.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utexcep', srcs = ['components/utilities/utexcep.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utglobal', srcs = ['components/utilities/utglobal.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_uthex', srcs = ['components/utilities/uthex.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utids', srcs = ['components/utilities/utids.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_exdebug_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utinit', srcs = ['components/utilities/utinit.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_tbdata_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utlock', srcs = ['components/utilities/utlock.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utmath', srcs = ['components/utilities/utmath.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utmisc', srcs = ['components/utilities/utmisc.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utmutex', srcs = ['components/utilities/utmutex.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utnonansi', srcs = ['components/utilities/utnonansi.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utobject', srcs = ['components/utilities/utobject.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utosi', srcs = ['components/utilities/utosi.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utownerid', srcs = ['components/utilities/utownerid.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utpredef', srcs = ['components/utilities/utpredef.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_utpredef_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utresrc', srcs = ['components/utilities/utresrc.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_rsaddr_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utstate', srcs = ['components/utilities/utstate.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utstring', srcs = ['components/utilities/utstring.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwxface_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utstrsuppt', srcs = ['components/utilities/utstrsuppt.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utstrtoul64', srcs = ['components/utilities/utstrtoul64.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utxface', srcs = ['components/utilities/utxface.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_utalloc_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utxferror', srcs = ['components/utilities/utxferror.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_hwacpi_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_acpica_engine_utxfinit', srcs = ['components/utilities/utxfinit.c'],
+    deps = ['//sys/contrib/dev/acpica/include:engine_utxfinit_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/dev/acpica/include:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_acpica_engine_object_files", srcs = [
+    ":arm64_generic_acpica_engine_dsargs_object_files",
+    ":arm64_generic_acpica_engine_dscontrol_object_files",
+    ":arm64_generic_acpica_engine_dsdebug_object_files",
+    ":arm64_generic_acpica_engine_dsfield_object_files",
+    ":arm64_generic_acpica_engine_dsinit_object_files",
+    ":arm64_generic_acpica_engine_dsmethod_object_files",
+    ":arm64_generic_acpica_engine_dsmthdat_object_files",
+    ":arm64_generic_acpica_engine_dsobject_object_files",
+    ":arm64_generic_acpica_engine_dsopcode_object_files",
+    ":arm64_generic_acpica_engine_dspkginit_object_files",
+    ":arm64_generic_acpica_engine_dsutils_object_files",
+    ":arm64_generic_acpica_engine_dswexec_object_files",
+    ":arm64_generic_acpica_engine_dswload_object_files",
+    ":arm64_generic_acpica_engine_dswload2_object_files",
+    ":arm64_generic_acpica_engine_dswscope_object_files",
+    ":arm64_generic_acpica_engine_dswstate_object_files",
+    ":arm64_generic_acpica_engine_evevent_object_files",
+    ":arm64_generic_acpica_engine_evglock_object_files",
+    ":arm64_generic_acpica_engine_evgpe_object_files",
+    ":arm64_generic_acpica_engine_evgpeblk_object_files",
+    ":arm64_generic_acpica_engine_evgpeinit_object_files",
+    ":arm64_generic_acpica_engine_evgpeutil_object_files",
+    ":arm64_generic_acpica_engine_evhandler_object_files",
+    ":arm64_generic_acpica_engine_evmisc_object_files",
+    ":arm64_generic_acpica_engine_evregion_object_files",
+    ":arm64_generic_acpica_engine_evrgnini_object_files",
+    ":arm64_generic_acpica_engine_evsci_object_files",
+    ":arm64_generic_acpica_engine_evxface_object_files",
+    ":arm64_generic_acpica_engine_evxfevnt_object_files",
+    ":arm64_generic_acpica_engine_evxfgpe_object_files",
+    ":arm64_generic_acpica_engine_evxfregn_object_files",
+    ":arm64_generic_acpica_engine_exconcat_object_files",
+    ":arm64_generic_acpica_engine_exconfig_object_files",
+    ":arm64_generic_acpica_engine_exconvrt_object_files",
+    ":arm64_generic_acpica_engine_excreate_object_files",
+    ":arm64_generic_acpica_engine_exdebug_object_files",
+    ":arm64_generic_acpica_engine_exdump_object_files",
+    ":arm64_generic_acpica_engine_exfield_object_files",
+    ":arm64_generic_acpica_engine_exfldio_object_files",
+    ":arm64_generic_acpica_engine_exmisc_object_files",
+    ":arm64_generic_acpica_engine_exmutex_object_files",
+    ":arm64_generic_acpica_engine_exnames_object_files",
+    ":arm64_generic_acpica_engine_exoparg1_object_files",
+    ":arm64_generic_acpica_engine_exoparg2_object_files",
+    ":arm64_generic_acpica_engine_exoparg3_object_files",
+    ":arm64_generic_acpica_engine_exoparg6_object_files",
+    ":arm64_generic_acpica_engine_exprep_object_files",
+    ":arm64_generic_acpica_engine_exregion_object_files",
+    ":arm64_generic_acpica_engine_exresnte_object_files",
+    ":arm64_generic_acpica_engine_exresolv_object_files",
+    ":arm64_generic_acpica_engine_exresop_object_files",
+    ":arm64_generic_acpica_engine_exserial_object_files",
+    ":arm64_generic_acpica_engine_exstore_object_files",
+    ":arm64_generic_acpica_engine_exstoren_object_files",
+    ":arm64_generic_acpica_engine_exstorob_object_files",
+    ":arm64_generic_acpica_engine_exsystem_object_files",
+    ":arm64_generic_acpica_engine_extrace_object_files",
+    ":arm64_generic_acpica_engine_exutils_object_files",
+    ":arm64_generic_acpica_engine_hwacpi_object_files",
+    ":arm64_generic_acpica_engine_hwesleep_object_files",
+    ":arm64_generic_acpica_engine_hwgpe_object_files",
+    ":arm64_generic_acpica_engine_hwpci_object_files",
+    ":arm64_generic_acpica_engine_hwregs_object_files",
+    ":arm64_generic_acpica_engine_hwsleep_object_files",
+    ":arm64_generic_acpica_engine_hwtimer_object_files",
+    ":arm64_generic_acpica_engine_hwvalid_object_files",
+    ":arm64_generic_acpica_engine_hwxface_object_files",
+    ":arm64_generic_acpica_engine_hwxfsleep_object_files",
+    ":arm64_generic_acpica_engine_nsaccess_object_files",
+    ":arm64_generic_acpica_engine_nsalloc_object_files",
+    ":arm64_generic_acpica_engine_nsarguments_object_files",
+    ":arm64_generic_acpica_engine_nsconvert_object_files",
+    ":arm64_generic_acpica_engine_nsdump_object_files",
+    ":arm64_generic_acpica_engine_nseval_object_files",
+    ":arm64_generic_acpica_engine_nsinit_object_files",
+    ":arm64_generic_acpica_engine_nsload_object_files",
+    ":arm64_generic_acpica_engine_nsnames_object_files",
+    ":arm64_generic_acpica_engine_nsobject_object_files",
+    ":arm64_generic_acpica_engine_nsparse_object_files",
+    ":arm64_generic_acpica_engine_nspredef_object_files",
+    ":arm64_generic_acpica_engine_nsprepkg_object_files",
+    ":arm64_generic_acpica_engine_nsrepair_object_files",
+    ":arm64_generic_acpica_engine_nsrepair2_object_files",
+    ":arm64_generic_acpica_engine_nssearch_object_files",
+    ":arm64_generic_acpica_engine_nsutils_object_files",
+    ":arm64_generic_acpica_engine_nswalk_object_files",
+    ":arm64_generic_acpica_engine_nsxfeval_object_files",
+    ":arm64_generic_acpica_engine_nsxfname_object_files",
+    ":arm64_generic_acpica_engine_nsxfobj_object_files",
+    ":arm64_generic_acpica_engine_psargs_object_files",
+    ":arm64_generic_acpica_engine_psloop_object_files",
+    ":arm64_generic_acpica_engine_psobject_object_files",
+    ":arm64_generic_acpica_engine_psopcode_object_files",
+    ":arm64_generic_acpica_engine_psopinfo_object_files",
+    ":arm64_generic_acpica_engine_psparse_object_files",
+    ":arm64_generic_acpica_engine_psscope_object_files",
+    ":arm64_generic_acpica_engine_pstree_object_files",
+    ":arm64_generic_acpica_engine_psutils_object_files",
+    ":arm64_generic_acpica_engine_pswalk_object_files",
+    ":arm64_generic_acpica_engine_psxface_object_files",
+    ":arm64_generic_acpica_engine_rsaddr_object_files",
+    ":arm64_generic_acpica_engine_rscalc_object_files",
+    ":arm64_generic_acpica_engine_rscreate_object_files",
+    ":arm64_generic_acpica_engine_rsdumpinfo_object_files",
+    ":arm64_generic_acpica_engine_rsinfo_object_files",
+    ":arm64_generic_acpica_engine_rsio_object_files",
+    ":arm64_generic_acpica_engine_rsirq_object_files",
+    ":arm64_generic_acpica_engine_rslist_object_files",
+    ":arm64_generic_acpica_engine_rsmemory_object_files",
+    ":arm64_generic_acpica_engine_rsmisc_object_files",
+    ":arm64_generic_acpica_engine_rsserial_object_files",
+    ":arm64_generic_acpica_engine_rsutils_object_files",
+    ":arm64_generic_acpica_engine_rsxface_object_files",
+    ":arm64_generic_acpica_engine_tbdata_object_files",
+    ":arm64_generic_acpica_engine_tbfadt_object_files",
+    ":arm64_generic_acpica_engine_tbfind_object_files",
+    ":arm64_generic_acpica_engine_tbinstal_object_files",
+    ":arm64_generic_acpica_engine_tbprint_object_files",
+    ":arm64_generic_acpica_engine_tbutils_object_files",
+    ":arm64_generic_acpica_engine_tbxface_object_files",
+    ":arm64_generic_acpica_engine_tbxfload_object_files",
+    ":arm64_generic_acpica_engine_tbxfroot_object_files",
+    ":arm64_generic_acpica_engine_utaddress_object_files",
+    ":arm64_generic_acpica_engine_utalloc_object_files",
+    ":arm64_generic_acpica_engine_utascii_object_files",
+    ":arm64_generic_acpica_engine_utbuffer_object_files",
+    ":arm64_generic_acpica_engine_utcache_object_files",
+    ":arm64_generic_acpica_engine_utcksum_object_files",
+    ":arm64_generic_acpica_engine_utcopy_object_files",
+    ":arm64_generic_acpica_engine_utdebug_object_files",
+    ":arm64_generic_acpica_engine_utdecode_object_files",
+    ":arm64_generic_acpica_engine_utdelete_object_files",
+    ":arm64_generic_acpica_engine_uterror_object_files",
+    ":arm64_generic_acpica_engine_uteval_object_files",
+    ":arm64_generic_acpica_engine_utexcep_object_files",
+    ":arm64_generic_acpica_engine_utglobal_object_files",
+    ":arm64_generic_acpica_engine_uthex_object_files",
+    ":arm64_generic_acpica_engine_utids_object_files",
+    ":arm64_generic_acpica_engine_utinit_object_files",
+    ":arm64_generic_acpica_engine_utlock_object_files",
+    ":arm64_generic_acpica_engine_utmath_object_files",
+    ":arm64_generic_acpica_engine_utmisc_object_files",
+    ":arm64_generic_acpica_engine_utmutex_object_files",
+    ":arm64_generic_acpica_engine_utnonansi_object_files",
+    ":arm64_generic_acpica_engine_utobject_object_files",
+    ":arm64_generic_acpica_engine_utosi_object_files",
+    ":arm64_generic_acpica_engine_utownerid_object_files",
+    ":arm64_generic_acpica_engine_utpredef_object_files",
+    ":arm64_generic_acpica_engine_utresrc_object_files",
+    ":arm64_generic_acpica_engine_utstate_object_files",
+    ":arm64_generic_acpica_engine_utstring_object_files",
+    ":arm64_generic_acpica_engine_utstrsuppt_object_files",
+    ":arm64_generic_acpica_engine_utstrtoul64_object_files",
+    ":arm64_generic_acpica_engine_utxface_object_files",
+    ":arm64_generic_acpica_engine_utxferror_object_files",
+    ":arm64_generic_acpica_engine_utxfinit_object_files",
+], visibility = ["//visibility:public"])

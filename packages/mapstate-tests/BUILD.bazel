@@ -11,8 +11,13 @@ _MANIFESTS = ["//lib/liblmdb/tests:install_" + program for program in [
     "lmdb_open_test", "lmdb_verify_test", "lmdb_verify", "mtest", "mtest2", "mtest3", "mtest4", "mtest5"]] + [
     "//lib/liblmdb/tests:install_extra"] + ["//lib/libmapstate/tests:install_" + program for program in [
     "mapstate_basic_test", "mapstate_capsicum_test", "mapstate_concurrency_test", "mapstate_ladder_test",
-    "cdb_test"]] + ["//lib/libmapstate/tests:install_extra"] + [
-    "//usr.sbin/mapstatectl/tests:install_mapstatectl_test", "//usr.sbin/mapstatectl/tests:install_extra"]
+    "cdb_test", "mapstate_crash_test", "mapstate_crashstate_test", "mapstate_kill_test", "mapstate_fuzz_test",
+    "mapstate_model_test", "mapstate_compat_test", "mapstate_zinject_test", "mapstate_soak_test",
+    "mapstate_golden"]] + ["//lib/libmapstate/tests:install_extra"] + [
+    "//lib/libmapstate/tests/san:install_mapstate_fuzz_test", "//lib/libmapstate/tests/san:install_extra"] + [
+    "//usr.sbin/mapstatectl/tests:install_mapstatectl_test", "//usr.sbin/mapstatectl/tests:install_extra"] + [
+    "//usr.sbin/mapstatectl/tests/san:install_" + program for program in ["mapstatectl", "mapstatectl_test"]] + [
+    "//usr.sbin/mapstatectl/tests/san:install_extra"]
 
 bsd_install_archive(
     name = "install_archive",
@@ -20,9 +25,12 @@ bsd_install_archive(
     directories = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests","dbg"]}' for d in [
         "/usr/lib/debug/usr", "/usr/lib/debug/usr/tests", "/usr/lib/debug/usr/tests/lib",
         "/usr/lib/debug/usr/tests/lib/liblmdb", "/usr/lib/debug/usr/tests/lib/libmapstate",
-        "/usr/lib/debug/usr/tests/usr.sbin", "/usr/lib/debug/usr/tests/usr.sbin/mapstatectl"]} | {
+        "/usr/lib/debug/usr/tests/lib/libmapstate/san", "/usr/lib/debug/usr/tests/usr.sbin",
+        "/usr/lib/debug/usr/tests/usr.sbin/mapstatectl", "/usr/lib/debug/usr/tests/usr.sbin/mapstatectl/san"]} | {
         d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=mapstate-tests"]}' for d in [
-        "/usr/tests/lib/liblmdb", "/usr/tests/lib/libmapstate", "/usr/tests/usr.sbin/mapstatectl"]},
+        "/usr/tests/lib/liblmdb", "/usr/tests/lib/libmapstate", "/usr/tests/lib/libmapstate/files",
+        "/usr/tests/lib/libmapstate/san", "/usr/tests/usr.sbin/mapstatectl",
+        "/usr/tests/usr.sbin/mapstatectl/san"]},
     mtree_specs = {
         "//etc/mtree:BSD.tests.dist": "/usr/tests",
         "//etc/mtree:BSD.root.dist": "/",

@@ -1,6 +1,15 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
+# Userland sysdecode and kdump consume the Linux ABI names with their
+# architecture-qualified include path, matching sys/amd64/linux.
+load("@rules_cc//cc:defs.bzl", "cc_library")
+cc_library(name = "sysdecode_headers", hdrs = ["linux.h", "linux_syscall.h"],
+    textual_hdrs = ["linux_syscalls.c"],
+    deps = ["//sys/compat/linux:sysdecode_headers"],
+    strip_include_prefix = ".", include_prefix = "arm64/linux",
+    visibility = ["//usr.bin/kdump:__pkg__", "//lib/libsysdecode:__pkg__"])
+
 # Physical Linux compatibility ABI prerequisites for ARM64 module consumers.
 bsd_source_headers(
     name = "module_headers",

@@ -6,7 +6,7 @@ cc_library(name = "objects", srcs = ["lfs.c", "lfs.h"],
 # Lua API symbols resolve from the interpreter; do not embed another Lua runtime.
 cc_shared_library(name = "module", deps = [":objects"], shared_lib_name = "lfs.so",
     user_link_flags = ["-Wl,-soname,lfs.so", "-Wl,--fatal-warnings,--warn-shared-textrel"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"])
 load("//libexec/flua:module_installation.bzl", "module_installation")
 module_installation(name = "install_manifest", module = "lfs.so")

@@ -1102,10 +1102,11 @@ SYSCTL_BOOL(_security_cap_exclusion, OID_AUTO, debug_allowed, CTLFLAG_RDTUN,
  * May td debug, trace or pull from p (p_candebug(9), after the MAC hook)?
  * An excluded process is refused to every actor that is not excluded
  * itself, root included (EPERM).  Inside DQ_IOC_ATTACH, and a self follow
- * of responsibility_set(2) (dq-supervision-follows-responsibility.md 3.3),
- * the attach decides for itself, more narrowly
- * (cap_exclusion_attach_check()); ptrace, ktrace and procfs never reach
- * here with TDP2_DQ_ATTACH set.  Inspection
+ * of responsibility_set(2) (dq-supervision-follows-responsibility.md 3.3,
+ * R-D7, L2), the attach decides for itself, more narrowly
+ * (cap_exclusion_attach_check()), and p_cancontrol()'s dq clause
+ * (dqres_control_check()) is skipped as well; ptrace, ktrace and procfs
+ * never reach here with TDP2_DQ_ATTACH set.  Inspection
  * (p_caninspect(9): memory map, auxv, kernel stack, USDT) is not refused.
  * PROC_LOCK(p) held; the actor's own p_flag2 is read unlocked: it is the
  * caller's process.
