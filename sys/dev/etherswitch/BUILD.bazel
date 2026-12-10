@@ -86,7 +86,7 @@ cross_generic_kernel_objects(
 )
 
 bsd_source_headers(name = "arm64_felix_headers", hdrs = glob(["felix/*.h"]))
-cross_generic_module_objects(arch = "arm64", name = "felix_module", srcs = ["felix/felix.c"], deps = [":arm64_felix_headers", "//sys/dev/enetc:arm64_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/pci:pci_if_headers", 
+cross_generic_module_objects(arch = "arm64", name = "felix_module", srcs = ["felix/felix.c"], deps = [":arm64_felix_headers", "//sys/dev/enetc:arm64_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/pci:pci_if_headers",
         ":network_support_headers", ":mii_family_headers", ":etherswitch_if_headers",
         "//sys/bsm:mii_family_headers", "//sys/contrib/ck:mii_family_headers",
         "//sys/contrib/ck:kernel_headers", "//sys/dev/mii:mii_family_headers",
