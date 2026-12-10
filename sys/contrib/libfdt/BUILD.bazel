@@ -33,3 +33,11 @@ bsd_source_headers(name = "loader_fdt_headers", hdrs = ['fdt.h', 'libfdt.h', 'li
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
 bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), includes = ["."], visibility = ["//sys/arm64/arm64:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/intel:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+
+# ARM64 GENERIC FDT library objects; only the kernel-selected sources.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cc_library(name = "kernel_private_headers", hdrs = ["libfdt_internal.h"], includes = ["."],
+    visibility = ["//sys/contrib/libfdt:__pkg__"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["fdt.c", "fdt_ro.c", "fdt_rw.c", "fdt_strerror.c", "fdt_sw.c", "fdt_wip.c"],
+    deps = [":headers", ":kernel_private_headers"])
