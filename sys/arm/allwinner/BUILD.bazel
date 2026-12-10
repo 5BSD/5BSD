@@ -15,3 +15,19 @@ cross_generic_kernel_objects(
         "h6/h6_padconf.c", "h6/h6_r_padconf.c", "h616/h616_padconf.c", "h616/h616_r_padconf.c"],
     deps = [":arm64_padconf_headers", "//sys/arm64/conf:core_builtin_options_headers"],
 )
+
+# ARM64 GENERIC Allwinner interrupt, timer, RTC, syscon and watchdog devices.
+bsd_source_headers(name = "arm64_platform_headers", hdrs = glob(["*.h"]))
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_core",
+    srcs = ["aw_nmi.c", "aw_r_intc.c", "aw_rtc.c", "aw_syscon.c", "aw_timer.c", "aw_wdog.c"],
+    deps = [
+        ":arm64_platform_headers", "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/syscon:rockchip_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/contrib/libfdt:arm64_machine_headers",
+        "//sys/net:usb_net_uether_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:clock_if_headers", "//sys/kern:pic_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)
