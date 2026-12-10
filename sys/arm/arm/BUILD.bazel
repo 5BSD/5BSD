@@ -6,7 +6,7 @@ kernel_interfaces(srcs = glob(["*_if.m"]))
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "arm64_machine_headers", hdrs = ["gic_common.h"],
-    visibility = ["//sys/arm64/arm64:__pkg__"])
+    visibility = ["//sys/arm/mv:__pkg__", "//sys/arm64/arm64:__pkg__"])
 filegroup(name = "gic_if_header_file", srcs = [":gic_if"], output_group = "header")
 cc_library(name = "arm64_gic_if_headers", hdrs = [":gic_if_header_file"],
     strip_include_prefix = "gic_if.generated", visibility = ["//sys/arm64/arm64:__pkg__"])
