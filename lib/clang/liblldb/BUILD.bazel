@@ -202,7 +202,11 @@ load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive", "
 bsd_llvm_targets(name = "registered_targets")
 bsd_clang_defaults(name = "compiler_defaults")
 exports_files(["sources.bzl"], visibility = ["//contrib/llvm-project/lldb:__pkg__"])
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 cc_library(name = "generated_cpp_headers", hdrs = [":generated_headers"], strip_include_prefix = ".")
 _COPTS = ['-pipe', '-fno-common', '-Wno-format-zero-length', '-Wdate-time', '-Wno-empty-body', '-Wno-string-plus-int', '-Wno-unused-const-variable', '-Wno-error=unused-but-set-parameter', '-Wno-error=cast-function-type-mismatch', '-Wno-tautological-compare', '-Wno-unused-value', '-Wno-parentheses-equality', '-Wno-unused-function', '-Wno-enum-conversion', '-Wno-unused-local-typedef', '-Wno-address-of-packed-member', '-Wno-switch', '-Wno-switch-enum', '-Wno-knr-promoted-parameter', '-Wno-parentheses', '-Qunused-arguments', '-Wno-c++20-extensions', '-Wno-c++23-lambda-attributes', '-Wno-nullability-completeness', '-std=c++17', '-nostdinc++', '-fno-exceptions', '-fno-rtti', '-fvisibility-inlines-hidden', '-ffunction-sections', '-fdata-sections']
 _COPTS += select({"//tools/build/bazel/config:llvm_full_debuginfo_enabled": ["-g"], "//conditions:default": ["-gline-tables-only"]})
