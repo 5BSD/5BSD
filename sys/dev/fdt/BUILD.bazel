@@ -38,7 +38,7 @@ bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility =
 filegroup(name = "rockchip_fdt_pinctrl_if_file", srcs = [":fdt_pinctrl_if"], output_group = "header")
 cc_library(name = "rockchip_fdt_pinctrl_if_headers", hdrs = [":rockchip_fdt_pinctrl_if_file"], strip_include_prefix = "fdt_pinctrl_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
 
-bsd_source_headers(name = "arm64_clk_headers", hdrs = ["fdt_common.h", "simplebus.h"], visibility = ["//sys/dev/phy:__pkg__", "//sys/dev/regulator:__pkg__", "//sys/dev/hwreset:__pkg__", "//sys/dev/syscon:__pkg__", "//sys/dev/mailbox/arm:__pkg__", "//sys/dev/sram:__pkg__", "//sys/dev/firmware/arm:__pkg__", "//sys/dev/firmware/xilinx:__pkg__", "//sys/dev/psci:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/dev/clk:__pkg__"])
+bsd_source_headers(name = "arm64_clk_headers", hdrs = ["fdt_common.h", "simplebus.h"], visibility = ["//sys/dev/gpio:__pkg__", "//sys/dev/phy:__pkg__", "//sys/dev/regulator:__pkg__", "//sys/dev/hwreset:__pkg__", "//sys/dev/syscon:__pkg__", "//sys/dev/mailbox/arm:__pkg__", "//sys/dev/sram:__pkg__", "//sys/dev/firmware/arm:__pkg__", "//sys/dev/firmware/xilinx:__pkg__", "//sys/dev/psci:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/dev/clk:__pkg__"])
 
 # ARM64 GENERIC flattened device-tree bus and pinctrl framework.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")

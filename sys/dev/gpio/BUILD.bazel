@@ -215,3 +215,15 @@ amd64_generic_module_objects(name = 'gpioled_gpioled_fdt_module', srcs = ['gpiol
 bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/regulator:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
 filegroup(name = "rockchip_gpio_if_file", srcs = [":gpio_if"], output_group = "header")
 cc_library(name = "rockchip_gpio_if_headers", hdrs = [":rockchip_gpio_if_file"], strip_include_prefix = "gpio_if.generated", visibility = ["//sys/dev/regulator:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/broadcom:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+
+# ARM64 GENERIC common GPIO and controller built-ins.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["acpi_gpiobus.c", "gpioaei.c", "gpiobus.c", "gpioc.c", "gpioled_fdt.c", "gpioregulator.c",
+        "ofw_gpiobus.c", "pl061.c", "pl061_acpi.c", "pl061_fdt.c", "qoriq_gpio.c", ":gpio_if_module_source", ":gpiobus_if_module_source"],
+    deps = [":rockchip_headers", ":gpio_if_headers", ":gpiobus_if_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:ofw_bus_if_headers", "//sys/dev/fdt:arm64_clk_headers",
+        "//sys/contrib/libfdt:mii_family_headers", "//sys/net:usb_net_uether_headers", "//sys/dev/regulator:rockchip_headers",
+        "//sys/dev/regulator:tegra_regdev_if_headers", "//sys/dev/regulator:rockchip_regnode_if_headers", "//sys/dev/led:acpi_support_headers", "//sys/kern:pic_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])

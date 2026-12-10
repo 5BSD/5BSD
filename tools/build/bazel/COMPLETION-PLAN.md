@@ -154,6 +154,18 @@ mandatory-option verification, signing or publication. No ARM64 execution was
 performed. The existing frontend and backend need no new input or policy interface
 for this object batch.
 
+### ARM64 GENERIC common GPIO objects
+
+Normal build-bsd bazel-test builds 13 ARM64 common GPIO/controller objects
+including generated interfaces selected by GENERIC
+(bazel-revival-arm64-gpio-20261210-r2). The first attempt exposed a regulator
+interface dependency. The retained gpio-filename-comparison.json matches all
+13 output names to their manifest rows. The DesignWare GPIO controller remains
+outside this batch. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC PHY, regulator, reset and syscon framework objects
 
 Normal build-bsd bazel-test builds all 16 ARM64 PHY, regulator, hardware-reset
