@@ -347,6 +347,14 @@ source/flag/order parity, kernel linking, clock runtime, mandatory-option checks
 or publication. The maintained frontend and backend need no new input or policy
 interface for these objects.
 
+### ARM64 GENERIC BCM2835 mailbox object
+
+Normal build-bsd bazel-test builds the BCM2835 mailbox controller selected by
+GENERIC (bazel-revival-arm64-bcmmbox-20261210-r1), and the retained filename
+comparison matches its manifest row. This does not establish full source/flag/
+order parity, kernel linking, runtime, mandatory-option checks or publication.
+The maintained frontend and backend need no new input or policy interface.
+
 ### ARM64 GENERIC mailbox interface
 
 Normal build-bsd bazel-test builds the generated mailbox interface selected by
