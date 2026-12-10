@@ -434,6 +434,18 @@ source/flag/order parity, kernel linking, hardware runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC PCM framework objects and host sound generators
+
+Normal build-bsd bazel-test builds 19 PCM objects including generated interfaces
+(bazel-revival-arm64-soundpcm-20261210-r2). The retained filename comparison
+matches all 19 GENERIC manifest rows. Sound table generators now declare the
+build-host awk runtime rather than the target runtime. Separate normal frontend
+runs on both SDKs (bazel-revival-{arm64,amd64}-sound-generators-20261210-r1)
+produce three byte-identical generated headers. This does not establish full
+source/flag/order parity, kernel linking, audio runtime, mandatory-option checks
+or publication. The maintained frontend and backend need no new input or policy
+interface for this correction.
+
 ### ARM64 GENERIC sound status object
 
 Normal build-bsd bazel-test builds the sound status object selected by GENERIC

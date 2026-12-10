@@ -215,3 +215,69 @@ cc_library(name = "rockchip_mixer_if_headers", hdrs = [":rockchip_mixer_if_file"
 
 filegroup(name = "rockchip_channel_if_file", srcs = [":channel_if"], output_group = "header")
 cc_library(name = "rockchip_channel_if_headers", hdrs = [":rockchip_channel_if_file"], strip_include_prefix = "channel_if.generated", visibility = ["//sys/dev/sound/fdt:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
+
+# ARM64 GENERIC PCM framework and generated interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_ac97", srcs = ["ac97.c"],
+    deps = ["//sys/dev/pci:device_io_kernel_ac97_headers", "//sys/dev/sound/pcm:device_io_kernel_ac97_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_ac97_if_headers", "//sys/dev/pci:device_io_pci_if_headers", "//sys/dev/sound/pcm:device_io_mixer_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_buffer", srcs = ["buffer.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers", "//sys/tools/sound:snd_fxdiv_gen_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_channel", srcs = ["channel.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_channel_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_dsp", srcs = ["dsp.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_channel_headers", "//sys/vm:device_io_kernel_dsp_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_feeder", srcs = ["feeder.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_feeder_chain", srcs = ["feeder_chain.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_feeder_eq", srcs = ["feeder_eq.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_eq_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers", "//sys/tools/sound:snd_fxdiv_gen_headers", "//sys/tools/sound:feeder_eq_gen_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_feeder_format", srcs = ["feeder_format.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_eq_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers", "//sys/tools/sound:snd_fxdiv_gen_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_feeder_matrix", srcs = ["feeder_matrix.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_eq_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers", "//sys/tools/sound:snd_fxdiv_gen_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_feeder_mixer", srcs = ["feeder_mixer.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_mixer_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers", "//sys/tools/sound:snd_fxdiv_gen_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_feeder_rate", srcs = ["feeder_rate.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_eq_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers", "//sys/tools/sound:snd_fxdiv_gen_headers", "//sys/tools/sound:feeder_rate_gen_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_feeder_volume", srcs = ["feeder_volume.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_eq_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers", "//sys/tools/sound:snd_fxdiv_gen_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_mixer", srcs = ["mixer.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers", "//sys/dev/sound/pcm:device_io_mixer_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_sound", srcs = ["sound.c"],
+    deps = ["//sys/dev/sound:device_io_kernel_sound_headers", "//sys/dev/sound/pcm:device_io_kernel_sound_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers", "//sys/dev/sound/pcm:device_io_ac97_if_headers", "//sys/dev/sound/pcm:device_io_feeder_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_vchan", srcs = ["vchan.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_channel_headers", "//sys/vm:device_io_kernel_hdaa_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/kern:device_io_device_if_headers", "//sys/kern:device_io_bus_if_headers", "//sys/dev/sound/pcm:device_io_channel_if_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_ac97_if", srcs = [":builtin_ac97_if_source"],
+    deps = ["//sys/dev/sound/pcm:kobj_builtins_physical_ac97_if_headers", "//sys/vm:kobj_builtins_physical_ac97_if_headers", "//sys/dev/sound/pcm:kobj_builtins_kernel_ac97_if_headers", "//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/dev/sound/pcm:kobj_builtins_kernel_channel_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_channel_if", srcs = [":builtin_channel_if_source"],
+    deps = ["//sys/dev/sound/pcm:kobj_builtins_physical_ac97_if_headers", "//sys/vm:kobj_builtins_physical_ac97_if_headers", "//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/dev/sound/pcm:kobj_builtins_kernel_channel_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_feeder_if", srcs = [":builtin_feeder_if_source"],
+    deps = ["//sys/dev/sound/pcm:kobj_builtins_physical_ac97_if_headers", "//sys/vm:kobj_builtins_physical_ac97_if_headers", "//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/dev/sound/pcm:kobj_builtins_kernel_channel_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/dev/sound/pcm:kobj_builtins_kernel_feeder_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = "generic_kobj_builtins_mixer_if", srcs = [":builtin_mixer_if_source"],
+    deps = ["//sys/dev/sound/pcm:kobj_builtins_physical_ac97_if_headers", "//sys/vm:kobj_builtins_physical_ac97_if_headers", "//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/dev/sound/pcm:kobj_builtins_kernel_channel_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/dev/sound/pcm:kobj_builtins_kernel_mixer_if_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+filegroup(name = "arm64_generic_pcm_object_files", srcs = [
+    ":arm64_generic_device_io_ac97_object_files",
+    ":arm64_generic_device_io_buffer_object_files",
+    ":arm64_generic_device_io_channel_object_files",
+    ":arm64_generic_device_io_dsp_object_files",
+    ":arm64_generic_device_io_feeder_object_files",
+    ":arm64_generic_device_io_feeder_chain_object_files",
+    ":arm64_generic_device_io_feeder_eq_object_files",
+    ":arm64_generic_device_io_feeder_format_object_files",
+    ":arm64_generic_device_io_feeder_matrix_object_files",
+    ":arm64_generic_device_io_feeder_mixer_object_files",
+    ":arm64_generic_device_io_feeder_rate_object_files",
+    ":arm64_generic_device_io_feeder_volume_object_files",
+    ":arm64_generic_device_io_mixer_object_files",
+    ":arm64_generic_device_io_sound_object_files",
+    ":arm64_generic_device_io_vchan_object_files",
+    ":arm64_generic_kobj_builtins_ac97_if_object_files",
+    ":arm64_generic_kobj_builtins_channel_if_object_files",
+    ":arm64_generic_kobj_builtins_feeder_if_object_files",
+    ":arm64_generic_kobj_builtins_mixer_if_object_files",
+], visibility = ["//visibility:public"])
