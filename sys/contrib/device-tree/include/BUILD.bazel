@@ -8,3 +8,5 @@ bsd_source_headers(name = "qoriq_headers", hdrs = ["dt-bindings/interrupt-contro
 
 bsd_source_headers(name = "apple_aic_headers", hdrs = ["dt-bindings/interrupt-controller/apple-aic.h", "dt-bindings/interrupt-controller/irq.h"],
     includes = ["."], visibility = ["//sys/arm64/apple:__pkg__"])
+
+bsd_source_headers(name = "arm64_rockchip_clock_headers", hdrs = ["dt-bindings/clock/rk3288-cru.h", "dt-bindings/clock/rk3568-cru.h"], includes = ["."], visibility = ["//sys/dev/clk:__pkg__"])
