@@ -4,7 +4,11 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 cc_library(name = 'kernel_headers', hdrs = ['kbdreg.h'],
     strip_include_prefix = "/sys",
-    deps = ['//sys/amd64/conf:generic_opt_kbd_header'],
+    deps = select({
+        '@platforms//cpu:aarch64': ['//sys/arm64/conf:generic_opt_kbd_header'],
+        '@platforms//cpu:riscv64': ['//sys/riscv/conf:generic_opt_kbd_header'],
+        '//conditions:default': ['//sys/amd64/conf:generic_opt_kbd_header'],
+    }),
     visibility = ['//sys/dev/evdev:__pkg__'])
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
