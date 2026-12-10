@@ -428,3 +428,13 @@ filegroup(name = "arm64_generic_acpi_object_files", srcs = [
     ":arm64_generic_monitoring_devices_OsdSynch_object_files",
     ":arm64_generic_monitoring_devices_OsdTable_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC event device and generated ACPI interfaces.
+filegroup(name = "builtin_acpi_bus_if_source", srcs = [":acpi_bus_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_arm_acpi_extra",
+    srcs = ["acpi_ged.c", ":builtin_apei_if_source", ":builtin_acpi_if_source", ":builtin_acpi_bus_if_source"],
+    deps = [":arm64_machine_headers", ":arm64_machine_if_headers", ":arm64_machine_bus_if_headers",
+        ":kobj_builtins_kernel_apei_if_headers", ":kobj_builtins_kernel_acpi_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers", "//sys/arm64/conf:core_builtin_options_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)

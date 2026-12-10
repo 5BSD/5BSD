@@ -19,6 +19,19 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC event and generated ACPI interface objects
+
+Normal build-bsd bazel-test builds the ARM64 ACPI event object and three
+interface objects with current GENERIC configuration
+(bazel-revival-arm64-acpiextra-20261210-r1). The retained
+acpi-extra-filename-comparison.json matches all four output names to their
+manifest rows. Together with the earlier 32 ACPI core objects this covers the
+36 dev/acpica object filenames in current GENERIC. Contributed ACPICA sources,
+source/flag/order parity, complete kernel linking, runtime, mandatory-option
+verification, signing and publication remain open. No ARM64 execution was
+performed. The existing frontend and backend need no new input or policy
+interface for this object batch.
+
 ### ARM64 GENERIC selected ACPI core objects
 
 Normal build-bsd bazel-test builds 32 selected ARM64 ACPI core and OS service
