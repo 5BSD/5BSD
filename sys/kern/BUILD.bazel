@@ -1612,3 +1612,18 @@ filegroup(name = "arm64_generic_core_interfaces_object_files", srcs = [
 cross_generic_kernel_objects(arch = "arm64", name = "generic_tegra210_fw_stub",
     srcs = ["//sys/tools:tegra210_xusb_fw_stub"],
     deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
+
+# NORMAL_FWO has no CTF conversion; retain its linker-visible .fwo name.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_tegra210_fwo_input",
+    srcs = ["firmw.S"], convert_ctf = False,
+    pre_copts = ["-x", "assembler-with-cpp", "-DLOCORE"],
+    additional_compiler_inputs = ["//sys/contrib/dev/nvidia:tegra210_xusb_firmware"],
+    copts = ["-DFIRMW_SYMBOL=tegra210_xusb_fw",
+        "-DFIRMW_FILE=\\\"$(execpath //sys/contrib/dev/nvidia:tegra210_xusb_firmware)\\\""])
+load("//tools/build/bazel:bsd_named_file.bzl", "bsd_named_file")
+bsd_named_file(name = "arm64_generic_tegra210_fwo",
+    src = ":arm64_generic_tegra210_fwo_input_object_files", output = "tegra210_xusb.fwo",
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:extra_python_runtime", "@bsd_sdk//toolchain:python_stdlib"],
+    visibility = ["//visibility:public"])
