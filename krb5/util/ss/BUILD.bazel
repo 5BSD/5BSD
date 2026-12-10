@@ -14,7 +14,7 @@ mit_command_table(name = "requests", src = "//crypto/krb5/src/util/ss:std_rqs.ct
     srcs = ["//crypto/krb5/src/util/ss:" + f for f in ['data.c', 'error.c', 'execute_cmd.c', 'help.c', 'invocation.c', 'list_rqs.c', 'listen.c', 'pager.c', 'parse.c', 'prompt.c', 'request_tbl.c', 'requests.c']] + [":requests", ":error_source"],
     deps = ["//lib/libedit:edit", "//crypto/krb5/src/util/ss:headers", "//contrib/libedit:readline_compat_headers", "//lib/libedit/readline:history_compat_headers", "//crypto/krb5/src/util/et:headers"],
     local_defines = ["HAVE_READLINE=1"] + defines, copts = flags, linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//krb5:__subpackages__"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//krb5:__subpackages__"])
  for suffix, flags, defines in [("", [], []), ("_pie", ["-fpie"], ["PIC"])]]
 bsd_component_archive(name = "static_archive", groups = [":krb5ss"], visibility = ["//visibility:public"])
 

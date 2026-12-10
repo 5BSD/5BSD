@@ -19,6 +19,25 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 Kerberos production aggregate
+
+The Kerberos production traversal now admits ARM64 across its libraries,
+programs and plugins. libssl selects ARM64 OpenSSL definitions rather than
+AMD64 assembly definitions. Normal build-bsd bazel-test completed the full
+//krb5:production_products target (7,921 actions, 52 captured unique files)
+in bazel-revival-arm64-krb5-20261210-r4. The captured kinit installation
+archive contains an AArch64 ELF executable. No tests, runtime execution,
+Make parity, complete world, package or publication qualification is implied.
+The r1 graph exposed the libssl architecture restriction; r2 found the missing
+process-header audit type and a stale ARM64 SDK audit header. The header was
+corrected in source and all five failing libutil units pass ARM64 syntax checks
+against a fresh explicit SDK, which overlays the two updated source headers on
+the Make-built object-tree seed and binds a refreshed native execution SDK.
+The r3 aggregate was interrupted for low space; r4 completed after cleanup.
+Existing frontend inputs and publication policy require no change for these
+source and architecture selections. AMD64 regression qualification remains
+separate.
+
 ### ATF production aggregate on ARM64
 
 The ATF parent now admits the existing ARM64 production library producers.

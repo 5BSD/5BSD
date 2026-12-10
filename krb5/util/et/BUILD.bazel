@@ -5,7 +5,7 @@ load(":error_table.bzl", "mit_error_table")
 cc_library(name = "com_err", srcs = ["//crypto/krb5/src/util/et:" + f for f in ["com_err.c", "error_message.c", "et_name.c"]],
     deps = ["//crypto/krb5/src/util/et:headers", "//krb5/util/support:krb5support"],
     linkstatic = True, visibility = ["//visibility:public"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}))
 bsd_component_archive(name = "static_archive", groups = [":com_err"], visibility = ["//visibility:public"])
 cc_shared_library(name = "com_err_shared", deps = [":com_err"],
     dynamic_deps = ["//krb5/util/support:krb5support_shared"],

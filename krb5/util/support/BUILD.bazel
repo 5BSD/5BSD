@@ -6,7 +6,7 @@ cc_library(
     srcs = ['//crypto/krb5/src/util/support:base64.c', '//crypto/krb5/src/util/support:bcmp.c', '//crypto/krb5/src/util/support:dir_filenames.c', '//crypto/krb5/src/util/support:errors.c', '//crypto/krb5/src/util/support:fake-addrinfo.c', '//crypto/krb5/src/util/support:gmt_mktime.c', '//crypto/krb5/src/util/support:hashtab.c', '//crypto/krb5/src/util/support:hex.c', '//crypto/krb5/src/util/support:init-addrinfo.c', '//crypto/krb5/src/util/support:json.c', '//crypto/krb5/src/util/support:k5buf.c', '//crypto/krb5/src/util/support:path.c', '//crypto/krb5/src/util/support:plugins.c', '//crypto/krb5/src/util/support:strerror_r.c', '//crypto/krb5/src/util/support:threads.c', '//crypto/krb5/src/util/support:utf8.c', '//crypto/krb5/src/util/support:utf8_conv.c', '//crypto/krb5/src/util/support:zap.c'],
     deps = ["//crypto/krb5/src/util/support:headers"],
     linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"],
 )
 bsd_component_archive(name = "static_archive", groups = [":krb5support"], visibility = ["//visibility:public"])
