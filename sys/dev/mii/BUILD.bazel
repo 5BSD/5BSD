@@ -371,3 +371,8 @@ filegroup(name = "builtin_miibus_if_source", srcs = [":miibus_if"], output_group
 amd64_generic_kernel_objects(name = "generic_kobj_builtins_miibus_if", srcs = [":builtin_miibus_if_source"],
     deps = ["//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/dev/mii:kobj_builtins_kernel_miibus_if_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+bsd_source_headers(name = "arm64_broadcom_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/broadcom:__pkg__"])
+
+filegroup(name = "arm64_broadcom_miibus_if_file", srcs = [":miibus_if"], output_group = "header")
+cc_library(name = "arm64_broadcom_miibus_if_headers", hdrs = [":arm64_broadcom_miibus_if_file"], strip_include_prefix = "miibus_if.generated", visibility = ["//sys/arm64/broadcom:__pkg__"])

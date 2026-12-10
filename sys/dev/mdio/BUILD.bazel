@@ -72,3 +72,6 @@ filegroup(name = "builtin_mdio_if_source", srcs = [":mdio_if"], output_group = "
 amd64_generic_kernel_objects(name = "generic_kobj_builtins_mdio_if", srcs = [":builtin_mdio_if_source"],
     deps = ["//sys/dev/mdio:kobj_builtins_physical_mdio_if_headers", "//sys/kern:kobj_builtins_kernel_bus_if_headers", "//sys/kern:kobj_builtins_kernel_device_if_headers", "//sys/dev/mdio:kobj_builtins_kernel_mdio_if_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_broadcom_mdio_if_file", srcs = [":mdio_if"], output_group = "header")
+cc_library(name = "arm64_broadcom_mdio_if_headers", hdrs = [":arm64_broadcom_mdio_if_file"], strip_include_prefix = "mdio_if.generated", visibility = ["//sys/arm64/broadcom:__pkg__"])

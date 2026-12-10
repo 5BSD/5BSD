@@ -214,4 +214,4 @@ amd64_generic_module_objects(name = 'gpioled_gpioled_fdt_module', srcs = ['gpiol
 # Source headers for ARM64 GENERIC Rockchip built-ins.
 bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
 filegroup(name = "rockchip_gpio_if_file", srcs = [":gpio_if"], output_group = "header")
-cc_library(name = "rockchip_gpio_if_headers", hdrs = [":rockchip_gpio_if_file"], strip_include_prefix = "gpio_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+cc_library(name = "rockchip_gpio_if_headers", hdrs = [":rockchip_gpio_if_file"], strip_include_prefix = "gpio_if.generated", visibility = ["//sys/arm64/rockchip:__pkg__", "//sys/arm64/broadcom:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])

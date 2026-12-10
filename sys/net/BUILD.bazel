@@ -2046,3 +2046,5 @@ public_header_installation(name = "public_flat_net_route_install", directory = "
 
 # Original libc network-test generator extracts from this maintained source.
 exports_files(["if_ethersubr.c"], visibility = ["//lib/libc/tests/net:__pkg__"])
+
+bsd_source_headers(name = "arm64_broadcom_headers", hdrs = ["bpf.h", "dlt.h", "ethernet.h", "if.h", "if_dl.h", "if_media.h", "if_types.h", "if_var.h"], visibility = ["//sys/arm64/broadcom:__pkg__"])

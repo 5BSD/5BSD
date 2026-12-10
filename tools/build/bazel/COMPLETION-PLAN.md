@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC Broadcom platform objects
+
+The selected Broadcom MDIO and GENET sources now have an ARM64 built-in
+producer with declared network, MII and generated MDIO inputs. Normal
+build-bsd bazel-test passes the group and config manifest
+(bazel-revival-arm64-broadcom-20261210-r4); its four output names match the
+four arm64/broadcom config rows. Earlier runs retain missing transitive header
+diagnostics. Other configuration variants, source/flag parity, hardware
+operation, kernel link, boot and publication remain unqualified. Existing
+frontend and publication checks need no change for these declared inputs.
+
 ### ARM64 GENERIC Apple, Cavium and Intel platform objects
 
 Source-owned ARM64 built-in producers now cover the current GENERIC Apple,

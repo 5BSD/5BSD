@@ -1669,3 +1669,5 @@ public_header_installation(name = "public_flat_netinet_netdump_install", directo
 
 public_header_installation(name = "public_flat_netinet_tcp_stacks_install", directory = "netinet/tcp_stacks",
     files = {header: header.split("/")[-1] for header in glob(["tcp_stacks/*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+bsd_source_headers(name = "arm64_broadcom_headers", hdrs = ["in.h", "ip.h", "ip6.h"], visibility = ["//sys/arm64/broadcom:__pkg__"])

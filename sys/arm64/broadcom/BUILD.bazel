@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "local_headers", hdrs = ["genet/if_genetreg.h"])
+# Current GENERIC selects the Broadcom MDIO and GENET devices.
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ["brcmmdio/mdio_mux_iproc.c", "brcmmdio/mdio_nexus_iproc.c", "brcmmdio/mdio_ns2_pcie_phy.c", "genet/if_genet.c"],
+    deps = [":local_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/fdt:rockchip_headers", "//sys/dev/ofw:rockchip_headers",
+        "//sys/dev/ofw:arm64_machine_if_headers", "//sys/dev/gpio:rockchip_gpio_if_headers", "//sys/dev/syscon:rockchip_syscon_if_headers",
+        "//sys/dev/mii:arm64_broadcom_headers", "//sys/dev/mii:arm64_broadcom_miibus_if_headers", "//sys/dev/mdio:arm64_broadcom_mdio_if_headers",
+        "//sys/net:arm64_broadcom_headers", "//sys/net:interface_headers", "//sys/net:network_headers", "//sys/netinet:arm64_broadcom_headers", "//sys/netinet6:address_headers"])
