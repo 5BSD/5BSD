@@ -31,10 +31,13 @@ ATF_TESTS_C=	mapstate_basic_test \
 		mapstate_model_test \
 		mapstate_compat_test \
 		mapstate_zinject_test \
-		mapstate_soak_test
+		mapstate_soak_test \
+		mapstate_vcache_test
 LIBADD+=	mapstate lmdb
 LIBADD.mapstate_concurrency_test+= pthread
 LIBADD.mapstate_soak_test+= pthread
+# Slice T0: g_vcache, through libgeom's gctl.
+LIBADD.mapstate_vcache_test+= geom
 
 # Slice L1c (design 13.3-13.8): the crash tests link the counted
 # fault-injection shim (mapstate_fi.c) into the program; libmapstate_fi/

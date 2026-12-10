@@ -20,11 +20,13 @@ _PACKAGE = "mapstate-tests"
         ("atf", "//lib/atf/libatf-c:atf_c_shared", ["//contrib/atf:c_headers"]),
         ("mapstate", "//lib/libmapstate:mapstate_shared", ["//lib/libmapstate:headers"]),
         ("lmdb", "//lib/liblmdb:lmdb_shared", ["//contrib/lmdb:headers"]),
+        ("geom", "//lib/libgeom:geom_shared", ["//lib/libgeom:headers"]),
     ]]
 bsd_link_sequence(name = "mapstatectl_test_link", deps = [":atf_interface", ":mapstate_interface",
-    ":lmdb_interface", "//lib/libmapstate/tests:test_header", "//lib/libc:shared_abi_interface"])
+    ":lmdb_interface", ":geom_interface", "//lib/libmapstate/tests:test_header", "//lib/libc:shared_abi_interface"])
 cc_library(name = "objects", srcs = ["mapstatectl_test.c"], deps = ["//contrib/atf:c_headers",
-    "//lib/libmapstate:headers", "//contrib/lmdb:headers", "//lib/libmapstate/tests:test_header"],
+    "//lib/libmapstate:headers", "//contrib/lmdb:headers", "//lib/libmapstate/tests:test_header",
+    "//lib/libgeom:headers"],
     copts = libc_test_copts(6), defines = ["PIC"], linkstatic = True, target_compatible_with = _PLATFORM)
 cc_binary(name = "mapstatectl_test", deps = [":objects", ":mapstatectl_test_link"],
     linkopts = ["-pie", "-nodefaultlibs"], target_compatible_with = _PLATFORM)

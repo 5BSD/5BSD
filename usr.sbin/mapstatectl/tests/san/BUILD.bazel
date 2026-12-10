@@ -48,7 +48,8 @@ cc_binary(name = "mapstatectl", deps = [":mapstatectl_compile", ":mapstatectl_li
 utility_installation(name = "install_mapstatectl", program = "mapstatectl", manual = "", package = _PACKAGE,
     bindir = _DIRECTORY)
 cc_library(name = "mapstatectl_test_compile", srcs = ["//usr.sbin/mapstatectl/tests:mapstatectl_test.c"],
-    deps = ["//lib/libmapstate/tests:test_header", ":atf_interface", ":mapstate_interface", ":lmdb_interface"],
+    deps = ["//lib/libmapstate/tests:test_header", ":atf_interface", ":mapstate_interface", ":lmdb_interface",
+        "//lib/libgeom:headers"],
     # copts are shell-tokenized: the compiler sees -DCTL="...", as Make's.
     copts = libc_test_copts(6) + ["-DCTL=\\\"" + _DIRECTORY + "/mapstatectl\\\"", "-DCTL_SANITIZED"],
     defines = ["PIC"], linkstatic = True,

@@ -49,6 +49,9 @@ _PROGRAMS = {
         ["atf", "mapstate", "lmdb"]),
     "mapstate_zinject_test": (["mapstate_zinject_test.c", "mapstate_test.h"], [], ["atf", "mapstate", "lmdb"]),
     "mapstate_soak_test": (["mapstate_soak_test.c", "mapstate_test.h"], [], ["atf", "mapstate", "lmdb", "thr"]),
+    # Slice T0 (design 13.3): g_vcache, through libgeom's gctl.
+    "mapstate_vcache_test": (["mapstate_vcache_test.c", "mapstate_vcache.h", "mapstate_work.h", "mapstate_test.h"],
+        [], ["atf", "mapstate", "lmdb", "geom"]),
 }
 # Helper programs installed beside the tests, not in the Kyuafile.
 _HELPERS = {
@@ -64,6 +67,7 @@ def mapstate_tests():
         ("mapstate", "//lib/libmapstate:mapstate_shared", ["//lib/libmapstate:headers"]),
         ("lmdb", "//lib/liblmdb:lmdb_shared", ["//contrib/lmdb:headers"]),
         ("thr", "//lib/libthr:thr_shared", []),
+        ("geom", "//lib/libgeom:geom_shared", ["//lib/libgeom:headers"]),
     ]:
         cc_import(name = name + "_interface", shared_library = library, deps = headers,
             target_compatible_with = _PLATFORM)

@@ -25,6 +25,8 @@ ATF_TESTS_C=	mapstatectl_test
 TESTS_SUBDIRS+=	san
 .endif
 LIBADD+=	mapstate lmdb
+# load_power_loss_zfs (slice T0): g_vcache, through libgeom's gctl.
+LIBADD+=	geom
 
 WARNS?=		6
 
