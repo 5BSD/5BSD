@@ -72,3 +72,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_locore", srcs = ["l
 cross_generic_kernel_objects(arch = "arm64", name = "generic_ptrauth", srcs = ["ptrauth.c"],
     deps = _MACHINE_DEPS, copts = ["-mbranch-protection=bti"])
 cross_generic_kernel_objects(arch = "arm64", name = "generic_unwind", srcs = ["unwind.c"], deps = _MACHINE_DEPS)
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+cross_generic_module_objects(arch = "arm64", name = "hwpmc_cmn600_module", srcs = ["cmn600.c"],
+    deps = _MACHINE_DEPS)

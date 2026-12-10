@@ -138,3 +138,40 @@ public_header_installation(name = "public_flat_dev_hwpmc_install", directory = "
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
 
 bsd_source_headers(name = "arm64_arm_pmu_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/arm:__pkg__"])
+
+bsd_source_headers(name = "arm64_module_headers", hdrs = glob(["*.h"]))
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "hwpmc_core_module", srcs = ["hwpmc_mod.c", "hwpmc_logging.c", "hwpmc_soft.c", "hwpmc_arm64.c", "hwpmc_arm64_md.c"],
+    deps = [
+        "//sys/contrib/ck:core_kernel_kern_intr_headers",
+        "//sys/dev/hwpmc:monitoring_devices_kernel_hwpmc_mod_headers",
+        "//sys/vm:monitoring_devices_kernel_hwpmc_mod_headers",
+        "//sys/vm:core_kernel_imgact_shell_headers",
+        "//sys/dev/hwpmc:tracing_core_headers",
+        ":arm64_module_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers",
+        "//sys/kern:device_if_headers",
+        "//sys/vm:kernel_headers",
+        "//sys/contrib/ck:kernel_headers",
+        "//sys/arm64/conf:core_builtin_options_headers",
+    ])
+
+cross_generic_module_objects(arch = "arm64", name = "hwpmc_acpi_module", srcs = ["hwpmc_cmn600.c", "hwpmc_dmc620.c", "pmu_dmc620.c"],
+    deps = [
+        "//sys/contrib/ck:core_kernel_kern_intr_headers",
+        "//sys/dev/hwpmc:monitoring_devices_kernel_hwpmc_mod_headers",
+        "//sys/vm:monitoring_devices_kernel_hwpmc_mod_headers",
+        "//sys/vm:core_kernel_imgact_shell_headers",
+        "//sys/dev/hwpmc:tracing_core_headers",
+        ":arm64_module_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers",
+        "//sys/kern:device_if_headers",
+        "//sys/vm:kernel_headers",
+        "//sys/contrib/ck:kernel_headers",
+        "//sys/arm64/conf:core_builtin_options_headers",
+    ])
