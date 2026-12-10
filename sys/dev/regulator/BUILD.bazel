@@ -15,3 +15,11 @@ cc_library(name = "rockchip_regnode_if_headers", hdrs = [":rockchip_regnode_if_f
 
 filegroup(name = "tegra_regdev_if_file", srcs = [":regdev_if"], output_group = "header")
 cc_library(name = "tegra_regdev_if_headers", hdrs = [":tegra_regdev_if_file"], strip_include_prefix = "regdev_if.generated", visibility = ["//sys/arm64/nvidia/tegra210:__pkg__"])
+
+# ARM64 GENERIC framework built-ins and generated interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+filegroup(name = "builtin_regdev_if_source", srcs = [":regdev_if"], output_group = "source")
+filegroup(name = "builtin_regnode_if_source", srcs = [":regnode_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ['regulator.c', 'regulator_bus.c', 'regulator_fixed.c', ':builtin_regdev_if_source', ':builtin_regnode_if_source'],
+    deps = [':rockchip_headers', ':tegra_regdev_if_headers', ':rockchip_regnode_if_headers', '//sys/dev/gpio:rockchip_headers', '//sys/dev/gpio:rockchip_gpio_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/dev/fdt:arm64_clk_headers', '//sys/contrib/libfdt:mii_family_headers', '//sys/dev/ofw:arm64_machine_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/net:usb_net_uether_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/contrib/ck:kernel_headers', '//sys/vm:kernel_headers'])

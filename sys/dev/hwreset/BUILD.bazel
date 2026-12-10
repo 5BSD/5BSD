@@ -12,3 +12,10 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 filegroup(name = "tegra_hwreset_if_file", srcs = [":hwreset_if"], output_group = "header")
 cc_library(name = "tegra_hwreset_if_headers", hdrs = [":tegra_hwreset_if_file"], strip_include_prefix = "hwreset_if.generated", visibility = ["//sys/dev/clk:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+
+# ARM64 GENERIC framework built-ins and generated interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+filegroup(name = "builtin_hwreset_if_source", srcs = [":hwreset_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ['hwreset.c', 'hwreset_array.c', ':builtin_hwreset_if_source'],
+    deps = [':rockchip_headers', ':tegra_hwreset_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/dev/fdt:arm64_clk_headers', '//sys/contrib/libfdt:mii_family_headers', '//sys/dev/ofw:arm64_machine_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/net:usb_net_uether_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/contrib/ck:kernel_headers', '//sys/vm:kernel_headers'])

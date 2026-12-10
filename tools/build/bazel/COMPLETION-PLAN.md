@@ -154,6 +154,17 @@ mandatory-option verification, signing or publication. No ARM64 execution was
 performed. The existing frontend and backend need no new input or policy interface
 for this object batch.
 
+### ARM64 GENERIC PHY, regulator, reset and syscon framework objects
+
+Normal build-bsd bazel-test builds all 16 ARM64 PHY, regulator, hardware-reset
+and syscon framework objects including generated interfaces selected by GENERIC
+(bazel-revival-arm64-platformfw-20261210-r1). The retained
+platform-frameworks-filename-comparison.json matches every output name to its
+manifest row. Filename coverage does not establish source/flag/order parity,
+complete kernel linking, runtime, mandatory-option verification, signing or
+publication. No ARM64 execution was performed. The existing frontend and backend
+need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC Xilinx firmware objects
 
 Normal build-bsd bazel-test builds the ARM64 Xilinx firmware provider and

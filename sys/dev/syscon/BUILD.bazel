@@ -11,3 +11,10 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/clk:__pkg__", "//sys/dev/fdt:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/qoriq:__pkg__"])
 filegroup(name = "rockchip_syscon_if_file", srcs = [":syscon_if"], output_group = "header")
 cc_library(name = "rockchip_syscon_if_headers", hdrs = [":rockchip_syscon_if_file"], strip_include_prefix = "syscon_if.generated", visibility = ["//sys/dev/clk:__pkg__", "//sys/dev/fdt:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/broadcom:__pkg__", "//sys/arm64/qoriq:__pkg__"])
+
+# ARM64 GENERIC framework built-ins and generated interfaces.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+filegroup(name = "builtin_syscon_if_source", srcs = [":syscon_if"], output_group = "source")
+cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
+    srcs = ['syscon.c', 'syscon_generic.c', ':builtin_syscon_if_source'],
+    deps = [':rockchip_headers', ':rockchip_syscon_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/dev/fdt:arm64_clk_headers', '//sys/contrib/libfdt:mii_family_headers', '//sys/dev/ofw:arm64_machine_headers', '//sys/dev/ofw:ofw_bus_if_headers', '//sys/net:usb_net_uether_headers', '//sys/kern:bus_if_headers', '//sys/kern:device_if_headers', '//sys/contrib/ck:kernel_headers', '//sys/vm:kernel_headers'])
