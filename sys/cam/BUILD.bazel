@@ -558,3 +558,8 @@ filegroup(name = "arm64_generic_cam_object_files", srcs = [
     ":arm64_generic_storage_core_scsi_pass_object_files",
     ":arm64_generic_storage_core_smp_all_object_files",
 ], visibility = ["//visibility:public"])
+
+# Physical and generated MMC CAM interfaces for ARM64 host controllers.
+bsd_source_headers(name = "arm64_dwmmc_headers", hdrs = glob(["*.h", "mmc/*.h"]), visibility = ["//sys/dev/mmc:__pkg__"])
+filegroup(name = "arm64_mmc_sim_if_header_file", srcs = [":mmc_sim_if"], output_group = "header")
+cc_library(name = "arm64_mmc_sim_if_headers", hdrs = [":arm64_mmc_sim_if_header_file"], strip_include_prefix = "mmc_sim_if.generated", visibility = ["//sys/dev/mmc:__pkg__"])

@@ -6,12 +6,12 @@ kernel_interfaces(srcs = glob(["*_if.m"]))
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
 # Source headers for ARM64 GENERIC Rockchip built-ins.
-bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/qcom_gcc:__pkg__", "//sys/dev/eqos:__pkg__", "//sys/dev/dwc:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/dev/usb/controller:__pkg__", "//sys/dev/spibus:__pkg__", "//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/mmc:__pkg__", "//sys/dev/qcom_gcc:__pkg__", "//sys/dev/eqos:__pkg__", "//sys/dev/dwc:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/dev/usb/controller:__pkg__", "//sys/dev/spibus:__pkg__", "//sys/dev/clk:__pkg__", "//sys/dev/uart:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 
 filegroup(name = "tegra_hwreset_if_file", srcs = [":hwreset_if"], output_group = "header")
-cc_library(name = "tegra_hwreset_if_headers", hdrs = [":tegra_hwreset_if_file"], strip_include_prefix = "hwreset_if.generated", visibility = ["//sys/dev/qcom_gcc:__pkg__", "//sys/dev/eqos:__pkg__", "//sys/dev/dwc:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/dev/usb/controller:__pkg__", "//sys/dev/spibus:__pkg__", "//sys/dev/clk:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+cc_library(name = "tegra_hwreset_if_headers", hdrs = [":tegra_hwreset_if_file"], strip_include_prefix = "hwreset_if.generated", visibility = ["//sys/dev/mmc:__pkg__", "//sys/dev/qcom_gcc:__pkg__", "//sys/dev/eqos:__pkg__", "//sys/dev/dwc:__pkg__", "//sys/dev/iicbus:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/dev/usb/controller:__pkg__", "//sys/dev/spibus:__pkg__", "//sys/dev/clk:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
 
 # ARM64 GENERIC framework built-ins and generated interfaces.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")

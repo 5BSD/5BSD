@@ -577,6 +577,15 @@ not establish full source/flag/order parity, kernel linking, hardware runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC DesignWare MMC host objects
+
+Normal build-bsd bazel-test builds four DesignWare MMC host objects selected by
+GENERIC (bazel-revival-arm64-dwmmc-20261210-r3). The retained filename
+comparison matches all four manifest rows. This does not establish full source/
+flag/order parity, kernel linking, storage runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
 ### ARM64 GENERIC MMC helper objects
 
 Normal build-bsd bazel-test builds four MMC SPI, FDT and power-sequencing helper
