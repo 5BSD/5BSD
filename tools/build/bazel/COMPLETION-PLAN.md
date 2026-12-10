@@ -577,6 +577,15 @@ not establish full source/flag/order parity, kernel linking, hardware runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC MDIO objects
+
+Normal build-bsd bazel-test builds the MDIO bus and generated interface selected
+by GENERIC (bazel-revival-arm64-mdio-20261210-r1). The retained filename
+comparison matches both manifest rows. This does not establish full source/
+flag/order parity, kernel linking, network runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
 ### ARM64 GENERIC core generated kernel interfaces
 
 Normal build-bsd bazel-test builds eight core generated kernel interface
