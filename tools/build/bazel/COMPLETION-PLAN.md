@@ -18,6 +18,24 @@ installation, package, runtime or whole-system qualification is implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### dq exec-guard source and headers
+
+The shared dq kernel/module source list now includes dq_exec.c as selected by
+sys/conf/files and sys/modules/dq/Makefile, and its source-controlled generated
+dq_errsets.h is declared to kernel and libdq consumers. The AMD64 GENERIC input
+catalog includes dq_exec.o in source order. The existing ARM64 dq module needed
+visibility of its generated MAC option header; that access is now declared.
+Normal build-bsd bazel-test passes AMD64 GENERIC built-in and module object
+targets and ARM64 module object targets (bazel-revival-amd64-dq-20261210-r2
+and bazel-revival-arm64-dq-20261210-r2). The captured dq_exec.o is x86-64 or
+AArch64 respectively; the ARM64 object contains a CTF section. Five existing
+kernel inventory validator unit tests pass. The initial AMD64 missing-header and
+ARM64 visibility failures remain in the r1 evidence. No complete kernel inventory
+comparison, final kernel or module link, load, boot, runtime, RISC-V, package or
+publication qualification is implied. Other post-freeze kernel source drift
+remains; the existing build-bsd frontend and backend need no new option for these
+metadata repairs.
+
 ### Current ARM64 configured-world diagnostic
 
 A tests-disabled configured query of //:world_contribution_products on the

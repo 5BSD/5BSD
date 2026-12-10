@@ -73,7 +73,7 @@ cc_library(name = "generic_opt_dq_header", hdrs = [":opt_dq"],
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for option in ["mac"]]
 [cc_library(name = "generic_opt_" + option + "_header", hdrs = [":opt_" + option],
-    strip_include_prefix = "generic_options", visibility = ["//sys/security:__subpackages__", "//sys/modules/alq:__pkg__"])
+    strip_include_prefix = "generic_options", visibility = ["//sys/security:__subpackages__", "//sys/modules/alq:__pkg__", "//sys/dev/dq:__pkg__"])
  for option in ["mac"]]
 
 # Netgraph module option contents come from the target config tree.
