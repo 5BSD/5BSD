@@ -19,6 +19,17 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC XDR built-in objects
+
+Normal build-bsd bazel-test builds the six ARM64 XDR built-in producers with
+the current GENERIC configuration (bazel-revival-arm64-xdr-20261210-r1).
+The retained xdr-filename-comparison.json matches all six unique output names
+to the six xdr manifest object rows. This is filename coverage only;
+source/flag/order parity, complete linking, runtime, mandatory-option verification,
+signing and publication remain open. No ARM64 execution was performed. The
+existing frontend and backend need no new input or policy interface for this
+object batch.
+
 ### ARM64 GENERIC debugger core built-in objects
 
 Normal build-bsd bazel-test builds all 22 ARM64 debugger core built-in
