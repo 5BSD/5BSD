@@ -91,7 +91,7 @@ amd64_generic_module_objects(name = "puc_uart_bus_puc_module", srcs = ["uart_bus
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = [], preinclude_headers = [], textual_hdrs = [])
 
 filegroup(name = "uart_if_module_header", srcs = [":uart_if"], output_group = "header")
-cc_library(name = "uart_if_headers", hdrs = [":uart_if_module_header"], strip_include_prefix = "uart_if.generated", visibility = ["//sys/arm/nvidia:__pkg__", "//sys/dev/uart:__pkg__"])
+cc_library(name = "uart_if_headers", hdrs = [":uart_if_module_header"], strip_include_prefix = "uart_if.generated", visibility = ["//sys/arm/xilinx:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/dev/uart:__pkg__"])
 
 filegroup(name = "uart_if_module_source", srcs = [":uart_if"], output_group = "source")
 
@@ -215,4 +215,4 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_arm_devices",
         "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
         "//sys/vm:kernel_headers"], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 
-bsd_source_headers(name = "arm64_tegra_uart_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/nvidia:__pkg__"])
+bsd_source_headers(name = "arm64_tegra_uart_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm/xilinx:__pkg__", "//sys/arm/nvidia:__pkg__"])
