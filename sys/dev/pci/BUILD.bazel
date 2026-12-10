@@ -414,3 +414,22 @@ filegroup(name = "arm64_generic_pci_object_files", srcs = [
     ":arm64_generic_kobj_builtins_pci_iov_if_object_files",
     ":arm64_generic_kobj_builtins_pcib_if_object_files",
 ], visibility = ["//visibility:public"])
+
+# ARM64 GENERIC platform PCI host controllers and DesignWare interface.
+filegroup(name = "arm64_pci_dw_if_source", srcs = [":pci_dw_if"], output_group = "source")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_platform_pci",
+    srcs = ["controller/pci_n1sdp.c", "pci_host_generic.c", "pci_host_generic_acpi.c",
+        "pci_host_generic_den0115.c", "pci_host_generic_fdt.c", "pci_dw_mv.c", "pci_dw.c", ":arm64_pci_dw_if_source"],
+    deps = [
+        ":rockchip_headers", ":rockchip_pci_dw_if_headers", ":pci_if_headers", ":pcib_if_headers",
+        "//sys/dev/clk:rockchip_headers", "//sys/dev/clk:rockchip_clknode_if_headers",
+        "//sys/dev/phy:rockchip_headers", "//sys/dev/phy:rockchip_phydev_if_headers",
+        "//sys/dev/phy:rockchip_phynode_if_headers", "//sys/dev/psci:arm64_machine_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/acpica:arm64_machine_headers", "//sys/dev/acpica:arm64_machine_if_headers",
+        "//sys/dev/acpica:arm64_machine_bus_if_headers", "//sys/contrib/dev/acpica/include:arm64_machine_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)

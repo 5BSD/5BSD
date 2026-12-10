@@ -6,7 +6,7 @@ bsd_source_headers(name = "tracing_core_headers", hdrs = ["psci.h", "smccc.h"], 
     visibility = ["//sys/cddl/dev/dtrace:__pkg__", "//sys/cddl/dev/fbt:__pkg__", "//sys/cddl/dev/kinst:__pkg__", "//sys/modules/dtrace/dtraceall:__pkg__"])
 
 # Physical headers for ARM64 GENERIC machine-dependent built-ins.
-bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/firmware/arm:__pkg__", "//sys/dev/firmware/xilinx:__pkg__", "//sys/dev/hyperv/vmbus:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/intel:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
+bsd_source_headers(name = "arm64_machine_headers", hdrs = glob(["*.h"]), visibility = ["//sys/dev/pci:__pkg__", "//sys/dev/firmware/arm:__pkg__", "//sys/dev/firmware/xilinx:__pkg__", "//sys/dev/hyperv/vmbus:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/intel:__pkg__", "//sys/arm64/nvidia/tegra210:__pkg__"])
 
 # ARM64 GENERIC PSCI and SMCCC built-ins.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
