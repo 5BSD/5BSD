@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+bsd_source_headers(name = "arm64_headers", hdrs = glob(["*.h"]), includes = ["."])
+
+# ARM64 GENERIC Qualcomm TLMM GPIO and pin-control devices.
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_qcom_tlmm",
+    srcs = ["qcom_tlmm_debug.c", "qcom_tlmm_pin.c", "qcom_tlmm_pinmux.c",
+        "qcom_tlmm.c", "qcom_tlmm_ipq4018.c", "qcom_tlmm_ipq4018_hw.c"],
+    deps = [
+        ":arm64_headers", "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",
+        "//sys/dev/ofw:arm64_machine_headers", "//sys/dev/ofw:arm64_machine_if_headers",
+        "//sys/dev/fdt:arm64_machine_headers", "//sys/dev/fdt:rockchip_fdt_pinctrl_if_headers",
+        "//sys/contrib/libfdt:arm64_machine_headers", "//sys/net:usb_net_uether_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
+        "//sys/vm:kernel_headers", "//sys/arm64/conf:core_builtin_options_headers",
+    ],
+)

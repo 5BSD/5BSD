@@ -577,6 +577,15 @@ not establish full source/flag/order parity, kernel linking, hardware runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC Qualcomm TLMM objects
+
+Normal build-bsd bazel-test builds six Qualcomm TLMM GPIO and pin-control
+objects selected by GENERIC (bazel-revival-arm64-qcomtlmm-20261210-r1). The
+retained filename comparison matches all six manifest rows. This does not
+establish full source/flag/order parity, kernel linking, hardware runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC Qualcomm global clock and reset objects
 
 Normal build-bsd bazel-test builds seven Qualcomm global clock and reset objects
