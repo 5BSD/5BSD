@@ -576,3 +576,8 @@ bsd_debug_split(name = "generic_kernel", src = ":generic_full_kernel", binary_na
     visibility = ["//visibility:public"])
 filegroup(name = "generic_kernel_debug", srcs = [":generic_kernel"], output_group = "debug_files",
     visibility = ["//visibility:public"])
+
+# Kernel/debug installation records only; the full module installation is separate.
+load("//tools/build/bazel:bsd_kernel_installation.bzl", "kernel_installation")
+kernel_installation(name = "install_manifest", kernel = ":generic_kernel",
+    debug = ":generic_kernel_debug", epoch = 0)
