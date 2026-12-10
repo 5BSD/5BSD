@@ -19,6 +19,15 @@ implied.
 The existing build-bsd frontend and backend require no option change for this
 metadata repair; the normal frontend remains the qualification path.
 
+### ARM64 GENERIC reference cryptography objects
+
+Normal build-bsd bazel-test builds the four BLAKE2 reference and Camellia
+objects selected by GENERIC (bazel-revival-arm64-cryptoextra-20261210-r1),
+retaining the BLAKE2 recipe options. The retained filename comparison matches
+all four manifest rows; it does not establish full source/flag/order parity,
+kernel linking, runtime, mandatory-option checks or publication. The maintained
+frontend and backend need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC Rockchip SPI controller
 
 Normal build-bsd bazel-test builds the Rockchip SPI controller selected by

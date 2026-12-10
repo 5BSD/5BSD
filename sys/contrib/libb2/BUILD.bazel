@@ -64,3 +64,13 @@ amd64_generic_module_objects(name = "blake2_blake2bp_module", srcs = ["blake2bp.
 amd64_generic_module_objects(name = "crypto_blake2b-ref_module", srcs = ["blake2b-ref.c", "blake2s-ref.c"],
     deps = ["//sys/crypto:codecs_crypto_kernel_blake2b-ref_headers", "//sys/contrib/libb2:codecs_crypto_kernel_blake2b-ref_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-cast-qual", "-Wno-unused-function"], copts = [], local_defines = ["SKEIN_ASM", "SKEIN_USE_ASM=1792", "SUFFIX=_ref"])
+
+# ARM64 GENERIC reference BLAKE2 built-ins retain the Make recipe options.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(
+    arch = "arm64", name = "generic_blake2_reference",
+    srcs = ["blake2b-ref.c", "blake2s-ref.c"],
+    deps = [":codecs_crypto_kernel_blake2b-ref_headers", "//sys/crypto:codecs_crypto_kernel_blake2b-ref_headers"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS,
+    copts = ["-DSUFFIX=_ref", "-Wno-cast-qual", "-Wno-unused-function"],
+)
