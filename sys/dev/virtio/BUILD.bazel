@@ -25,7 +25,7 @@ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objec
 cc_library(name = "driver_headers", deps = [
     ":virtio_headers", ":virtio_if_headers", ":virtio_bus_if_headers",
     "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
-], visibility = ["//sys/dev/virtio:__subpackages__"])
+], visibility = ["//sys/tests:__pkg__", "//sys/dev/virtio:__subpackages__"])
 
 amd64_generic_module_objects(name = "generic_driver", srcs = ["virtio.c", "virtqueue.c"],
     deps = [":driver_headers", "//sys/dev/virtio/iommu:kernel_headers", "//sys/vm:kernel_headers"])

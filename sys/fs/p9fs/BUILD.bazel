@@ -5,7 +5,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(name = 'transport_headers', hdrs = ['p9_client.h', 'p9_debug.h', 'p9_protocol.h', 'p9_transport.h'],
     strip_include_prefix = "/sys",
     deps = [],
-    visibility = ['//sys/dev/virtio/p9fs:__pkg__'])
+    visibility = ['//sys/tests:__pkg__', '//sys/dev/virtio/p9fs:__pkg__'])
 
 cc_library(name = "filesystem_module_headers", hdrs = glob(["*.h"]), strip_include_prefix = "/sys",
     visibility = ["//sys/fs:__subpackages__", "//sys/ufs:__subpackages__"])
