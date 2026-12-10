@@ -177,3 +177,33 @@ amd64_generic_module_objects(name = "hv_vmbus_vmbus_x86_module", srcs = ["x86/vm
 
 bsd_source_headers(name = "arm64_register_headers", hdrs = ["aarch64/hyperv_reg.h", "aarch64/hyperv_machdep.h"],
     visibility = ["//sys/dev/hyperv:__pkg__"])
+
+# ARM64 GENERIC common VMBus built-ins and generated interface.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_hyperv', srcs = ['hyperv.c'],
+    deps = ['//sys/dev/hyperv:virtualization_kernel_hyperv_headers', '//sys/dev/hyperv/vmbus:virtualization_kernel_hyperv_headers', '//sys/dev/pci:virtualization_kernel_hyperv_headers', '//sys/vm:virtualization_kernel_hyperv_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/pci:virtualization_kernel_pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_register_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_hyperv_busdma', srcs = ['hyperv_busdma.c'],
+    deps = ['//sys/dev/hyperv:virtualization_kernel_hyperv_busdma_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_register_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_vmbus', srcs = ['vmbus.c'],
+    deps = ['//sys/contrib/dev/acpica/include:virtualization_kernel_vmbus_x86_headers', '//sys/dev/acpica:virtualization_kernel_xen-acpi_headers', '//sys/dev/hyperv:virtualization_kernel_vmbus_pcib_headers', '//sys/dev/hyperv/vmbus:virtualization_kernel_vmbus_x86_headers', '//sys/dev/pci:virtualization_kernel_hyperv_headers', '//sys/vm:virtualization_kernel_vmbus_x86_headers', '//sys/dev/acpica:virtualization_kernel_acpi_if_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/pci:virtualization_kernel_pci_if_headers', '//sys/dev/pci:virtualization_kernel_pcib_if_headers', '//sys/dev/hyperv/vmbus:virtualization_kernel_vmbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_register_headers', '//sys/dev/psci:arm64_machine_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_vmbus_br', srcs = ['vmbus_br.c'],
+    deps = ['//sys/dev/hyperv:virtualization_kernel_vmbus_br_headers', '//sys/dev/hyperv/vmbus:virtualization_kernel_vmbus_br_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_register_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_vmbus_chan', srcs = ['vmbus_chan.c'],
+    deps = ['//sys/dev/hyperv:virtualization_kernel_vmbus_pcib_headers', '//sys/dev/hyperv/vmbus:virtualization_kernel_vmbus_chan_headers', '//sys/dev/pci:virtualization_kernel_hyperv_headers', '//sys/vm:virtualization_kernel_vmbus_x86_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/dev/pci:virtualization_kernel_pci_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_register_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_vmbus_res', srcs = ['vmbus_res.c'],
+    deps = ['//sys/contrib/dev/acpica/include:virtualization_kernel_vmbus_x86_headers', '//sys/dev/acpica:virtualization_kernel_xen-acpi_headers', '//sys/dev/hyperv:virtualization_kernel_vmbus_et_headers', '//sys/dev/acpica:virtualization_kernel_acpi_if_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_register_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_virtualization_vmbus_xact', srcs = ['vmbus_xact.c'],
+    deps = ['//sys/dev/hyperv:virtualization_kernel_vmbus_xact_headers', '//sys/vm:virtualization_kernel_vmbus_xact_headers', '//sys/kern:virtualization_kernel_bus_if_headers', '//sys/kern:virtualization_kernel_device_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_register_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_vmbus_if', srcs = [':builtin_vmbus_if_source'],
+    deps = ['//sys/kern:kobj_builtins_kernel_bus_if_headers', '//sys/kern:kobj_builtins_kernel_device_if_headers', '//sys/dev/hyperv/vmbus:kobj_builtins_kernel_vmbus_if_headers', '//sys/arm64/conf:core_builtin_options_headers', '//sys/contrib/ck:kernel_headers', ':arm64_register_headers'], warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+filegroup(name = "arm64_generic_vmbus_object_files", srcs = [
+    ":arm64_generic_virtualization_hyperv_object_files",
+    ":arm64_generic_virtualization_hyperv_busdma_object_files",
+    ":arm64_generic_virtualization_vmbus_object_files",
+    ":arm64_generic_virtualization_vmbus_br_object_files",
+    ":arm64_generic_virtualization_vmbus_chan_object_files",
+    ":arm64_generic_virtualization_vmbus_res_object_files",
+    ":arm64_generic_virtualization_vmbus_xact_object_files",
+    ":arm64_generic_kobj_builtins_vmbus_if_object_files",
+], visibility = ["//visibility:public"])
