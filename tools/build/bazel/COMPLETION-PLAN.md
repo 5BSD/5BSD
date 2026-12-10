@@ -154,6 +154,18 @@ mandatory-option verification, signing or publication. No ARM64 execution was
 performed. The existing frontend and backend need no new input or policy interface
 for this object batch.
 
+### ARM64 GENERIC DesignWare GPIO objects
+
+Normal build-bsd bazel-test builds three ARM64 DesignWare GPIO objects including
+the generated interface selected by GENERIC (bazel-revival-arm64-dwgpio-20261210-r2).
+The first analysis exposed an empty header glob. The retained
+dwgpio-filename-comparison.json matches all three output names to their manifest
+rows. Together with the earlier common batch this covers the 16 dev/gpio object
+filenames in current GENERIC. Filename coverage does not establish source/flag/
+order parity, complete kernel linking, runtime, mandatory-option verification,
+signing or publication. No ARM64 execution was performed. The existing frontend
+and backend need no new input or policy interface for this object batch.
+
 ### ARM64 GENERIC common GPIO objects
 
 Normal build-bsd bazel-test builds 13 ARM64 common GPIO/controller objects
