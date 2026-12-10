@@ -633,6 +633,15 @@ Make flag equivalence, kernel linking, cryptographic runtime, mandatory-option
 checks or publication. The maintained frontend and backend need no new input
 or policy interface for these objects.
 
+### ARM64 GENERIC NFS service objects
+
+Normal build-bsd bazel-test builds the NFS service and diskless boot objects
+selected by GENERIC (bazel-revival-arm64-nfsservice-20261210-r1). The retained
+filename comparison matches both manifest rows. This does not establish full
+source/flag/order parity, kernel linking, NFS runtime, mandatory-option checks or
+publication. The maintained frontend and backend need no new input or policy
+interface for these objects.
+
 ### ARM64 GENERIC generated RPC TLS objects
 
 Normal build-bsd bazel-test builds four generated RPC TLS client and XDR objects
