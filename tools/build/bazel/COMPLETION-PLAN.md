@@ -577,6 +577,15 @@ not establish full source/flag/order parity, kernel linking, hardware runtime,
 mandatory-option checks or publication. The maintained frontend and backend
 need no new input or policy interface for these objects.
 
+### ARM64 GENERIC EQOS Ethernet objects
+
+Normal build-bsd bazel-test builds the EQOS Ethernet core, FDT attachment and
+generated interface selected by GENERIC (bazel-revival-arm64-eqos-20261210-r1).
+The retained filename comparison matches all three manifest rows. This does not
+establish full source/flag/order parity, kernel linking, network runtime,
+mandatory-option checks or publication. The maintained frontend and backend
+need no new input or policy interface for these objects.
+
 ### ARM64 GENERIC DesignWare Ethernet objects
 
 Normal build-bsd bazel-test builds eight DesignWare Ethernet objects including

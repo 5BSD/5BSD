@@ -9,7 +9,7 @@ load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objec
 bsd_source_headers(name = "rockchip_headers", hdrs = glob(["*.h"]))
 [filegroup(name = name + "_header_file", srcs = [":" + name], output_group = "header") for name in ["rk_otp_if", "rk_tsadc_if"]]
 [filegroup(name = name + "_source_file", srcs = [":" + name], output_group = "source") for name in ["rk_otp_if", "rk_tsadc_if"]]
-[cc_library(name = name + "_headers", hdrs = [":" + name + "_header_file"], strip_include_prefix = name + ".generated") for name in ["rk_otp_if", "rk_tsadc_if"]]
+[cc_library(name = name + "_headers", hdrs = [":" + name + "_header_file"], strip_include_prefix = name + ".generated", visibility = ["//sys/dev/eqos:__pkg__", "//sys/arm64/rockchip:__pkg__"]) for name in ["rk_otp_if", "rk_tsadc_if"]]
 cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin",
     srcs = ["rk3399_emmcphy.c", "rk3568_combphy.c", "rk3568_pcie.c", "rk3568_pciephy.c", "rk_i2s.c",
         "rk_otp.c", ":rk_otp_if_source_file", "rk_grf.c", "rk_grf_gpio.c", "rk_pinctrl.c", "rk_gpio.c",
