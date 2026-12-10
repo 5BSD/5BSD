@@ -544,3 +544,31 @@ cross_generic_module_objects(arch='arm64', name='crypto_randombytes_module', src
 cross_generic_module_objects(arch='arm64', name='crypto_utils_module', srcs=['libsodium/utils.c'], deps=['//sys/contrib/libsodium:codecs_crypto_kernel_utils_headers', '//sys/crypto:codecs_crypto_kernel_scalarmult_curve25519_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
 
 cross_generic_module_objects(arch='arm64', name='crypto_curve25519_module', srcs=['curve25519.c'], deps=['//sys/crypto:codecs_crypto_kernel_curve25519_headers', '//sys/contrib/libsodium:codecs_crypto_kernel_curve25519_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[])
+
+bsd_source_headers(name = "arm64_ossl_headers", hdrs = glob(["openssl/*.h"]))
+
+# ARM64 OpenSSL module core objects.
+cross_generic_module_objects(arch='arm64', name='ossl_ossl_module', srcs=['openssl/ossl.c'], deps=[':arm64_ossl_headers', '//sys/opencrypto:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/sha2:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers', '//sys/kern:bus_if_headers', '//sys/opencrypto:cryptodev_if_headers', '//sys/kern:device_if_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=['//sys/crypto:ossl_kernel_module_context_0'], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='ossl_ossl_aes_module', srcs=['openssl/ossl_aes.c'], deps=[':arm64_ossl_headers', '//sys/opencrypto:codecs_crypto_kernel_aesni_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=['//sys/crypto:ossl_kernel_module_context_1'], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='ossl_ossl_chacha20_module', srcs=['openssl/ossl_chacha20.c'], deps=[':arm64_ossl_headers', '//sys/opencrypto:opencrypto_kernel_criov_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=['//sys/crypto:ossl_kernel_module_context_2'], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='ossl_ossl_poly1305_module', srcs=['openssl/ossl_poly1305.c'], deps=[':arm64_ossl_headers', '//sys/opencrypto:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/sha2:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=['//sys/crypto:ossl_kernel_module_context_3'], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='ossl_ossl_sha1_module', srcs=['openssl/ossl_sha1.c', 'openssl/ossl_sha256.c'], deps=[':arm64_ossl_headers', '//sys/opencrypto:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/sha2:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=['//sys/crypto:ossl_kernel_module_context_4'], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch='arm64', name='ossl_ossl_sha512_module', srcs=['openssl/ossl_sha512.c'], deps=[':arm64_ossl_headers', '//sys/opencrypto:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/sha2:opencrypto_kernel_cbc_mac_headers', '//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers'], warning_flags=KERNEL_WARNING_FLAGS + [], copts=[], local_defines=[], header_overrides=['//sys/crypto:ossl_kernel_module_context_5'], preinclude_headers=[], textual_hdrs=[])
+
+cross_generic_module_objects(arch = "arm64", name = "ossl_aarch64_module",
+    srcs = ["openssl/ossl_aarch64.c"],
+    deps = [":arm64_ossl_headers", ":ossl_kernel_module_context_6", "//sys/crypto/rijndael:wlan_kernel_ieee80211_crypto_ccmp_headers"])
+cross_generic_module_objects(arch = "arm64", name = "ossl_aesv8_module",
+    srcs = ["//sys/crypto/openssl/aarch64:aesv8-armx.S"],
+    deps = [":armv8_openssl_headers"], general_regs_only = False, copts = ["-march=armv8-a+crypto"])
+cross_generic_module_objects(arch = "arm64", name = "ossl_arm64_assembly_module",
+    srcs = ["//sys/crypto/openssl/aarch64:chacha-armv8.S", "//sys/crypto/openssl/aarch64:chacha-armv8-sve.S",
+        "//sys/crypto/openssl/aarch64:poly1305-armv8.S", "//sys/crypto/openssl/aarch64:sha1-armv8.S",
+        "//sys/crypto/openssl/aarch64:sha256-armv8.S", "//sys/crypto/openssl/aarch64:sha512-armv8.S",
+        "//sys/crypto/openssl/aarch64:vpaes-armv8.S"], deps = [":armv8_openssl_headers"],
+    general_regs_only = False)
