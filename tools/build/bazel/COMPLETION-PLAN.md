@@ -11457,3 +11457,28 @@ architecture only, not device operation or installation.
 - ARM64 GENERIC mlx5en Ethernet module: Make selects 13 ordered objects (12 mlx5_en sources plus generated lkpi_iic_if.c), with EXPORT_SYMS=NO. The ARM64 product passed in `/usr/obj/usr/src/bazel-state/4ea37815e65ffb617bf7300689c81ed675a57445cf0840b22704b5ee4c6ebfba/isolated-builds/arm64-mlx5en-jdk21-20261211/bazel-root` (26,450 configured targets, 4,949 actions); readelf confirms ELF64/AArch64 and linked parameters match all 13 Make objects in order. The module inventory test passes 15 tests. Hardware operation and package staging are not qualified.
 
 - ARM64 GENERIC mlx5ib RDMA module: Make selects 14 ordered objects (13 mlx5_ib sources plus generated lkpi_iic_if.c), with EXPORT_SYMS=NO and CONFIG_INFINIBAND_USER_MEM. The focused ARM64 Bazel product passed in the maintained staged-JDK output root (127 configured targets; 25 actions executed, with 5 cached); readelf confirms ELF64/AArch64 and linked parameters match all 14 Make objects in order. The module inventory test passes 15 tests. Hardware operation and package staging are not qualified.
+
+### ARM64 GENERIC VMM module and nVHE payload
+
+The ARM64 VMM product follows the 36-object order selected by the maintained
+`sys/modules/vmm/Makefile` for AArch64 GENERIC: `vmm.o`, `vmm_dev.o`,
+`vmm_dev_machdep.o`, `vmm_instruction_emul.o`, `vmm_event_checkpoint.o`,
+`vmm_event_coordinator.o`, `vmm_event_ingress.o`, `vmm_startup_event.o`,
+`vmm_startup_mode.o`, `vmm_startup_entry_owner.o`,
+`vmm_startup_handshake.o`, `vmm_startup_controller.o`,
+`vmm_startup_request.o`, `vmm_startup_run_request.o`, `vmm_event_wait.o`,
+`vmm_dirty_log.o`, `vmm_dirty_log_collector.o`,
+`vmm_dirty_log_machdep.o`, `vmm_dirty_log_map.o`, `vmm_dirty_log_owner.o`,
+`vmm_dirty_log_request.o`, `vmm_mem.o`, `vmm_stat.o`, `vmm_vm.o`,
+`vmm_arm64.o`, `vmm_reset.o`, `vmm_call.o`, `vmm_handlers.o`, `vmm_mmu.o`,
+`vmm_vhe_exception.o`, `vmm_vhe.o`, `vmm_hyp_el2.o`, `vgic.o`, `vgic_if.o`,
+`vgic_v3.o`, and `vtimer.o`. The generated `vgic_if.o` and embedded nVHE
+payload object are included. The nVHE chain compiles its two inputs as PIE
+without debug information, links through `ldscript.arm64` with Make's trailing
+`--defsym` options, strips debug data, converts the ELF to a flat binary, and
+embeds that binary. The maintained Make ARM64 object root records Clang 21.1.8
+(`/usr/obj/usr/src/arm64.aarch64/toolchain-metadata.mk`); its blob SHA-256
+matches the Bazel blob: `831627084e131fe3e9f60c1070def98f70875c2be9aa4627125d627feb6b2e7`.
+The Bazel module product builds as ELF64/AArch64 and is enrolled in
+`arm64_modules`. This qualifies the selected product and payload build only;
+it does not qualify VMM runtime behavior or package publication.

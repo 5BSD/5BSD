@@ -2,6 +2,8 @@
 
 load("//tools/build/bazel:bsd_kernel_config.bzl", "bsd_kernel_config")
 load("//tools/build/bazel:kernel_option_settings.bzl", "KERNEL_OPTION_SETTINGS", "KERNEL_OPTION_DEFAULTS", "KERNEL_DEVICE_OPTIONS")
+load("//tools/build/bazel:bsd_tree_file.bzl", "bsd_tree_file")
+load("@rules_cc//cc:defs.bzl", "cc_library")
 
 # These are target configuration inputs; config itself runs on the build host.
 filegroup(name = "configuration_inputs", srcs = glob(["*"], exclude = ["BUILD.bazel"]),
@@ -25,6 +27,12 @@ filegroup(name = "generic_identity", srcs = [":generic_config"], output_group = 
     visibility = ["//visibility:public"])
 filegroup(name = "generic_debug_identity", srcs = [":generic_debug_config"], output_group = "identity",
     visibility = ["//visibility:public"])
+
+bsd_tree_file(name = "opt_bhyve_snapshot", tree = ":generic_config", member = "opt_bhyve_snapshot.h",
+    output = "generic_options/opt_bhyve_snapshot.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "arm64_vmm_module_opt_bhyve_snapshot_header", hdrs = [":opt_bhyve_snapshot"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/arm64/vmm:__pkg__", "//sys/arm64/vmm/io:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_tree_file.bzl", "bsd_tree_file")

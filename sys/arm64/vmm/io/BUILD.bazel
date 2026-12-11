@@ -1,4 +1,23 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
+load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+
 kernel_interfaces(srcs = glob(["*_if.m"]))
+exports_files(["vgic.c", "vgic_v3.c", "vtimer.c"])
+
+filegroup(name = "vgic_if_c", srcs = [":vgic_if"], output_group = "source",
+    visibility = ["//sys/arm64/vmm:__pkg__"])
+filegroup(name = "vgic_if_header_file", srcs = [":vgic_if"], output_group = "header",
+    visibility = ["//sys/arm64/vmm:__pkg__"])
+cc_library(name = "vgic_if_headers", hdrs = [":vgic_if_header_file"],
+    strip_include_prefix = "vgic_if.generated", visibility = ["//sys/arm64/vmm:__pkg__"])
+
+bsd_source_headers(name = "arm64_vmm_io_headers", hdrs = glob(["*.h"]), includes = ["."],
+    visibility = ["//sys/arm64/vmm:__pkg__", "//sys/modules/vmm:__pkg__"])
+
+# The machine VMM's arm64.h includes this interface as io/vgic_v3.h.
+cc_library(name = "arm64_vmm_io_subdir_headers", hdrs = ["vgic_v3.h", "vtimer.h"],
+    strip_include_prefix = ".", include_prefix = "io",
+    visibility = ["//sys/arm64/vmm:__pkg__"])

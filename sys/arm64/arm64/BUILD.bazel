@@ -6,7 +6,7 @@ exports_files(["genassym.c"], visibility = ["//sys/cddl/dev/dtrace:__pkg__"])
 # unwind exceptions need their own producer policies.
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
-cc_library(name = "local_headers", hdrs = glob(["*.h"]))
+cc_library(name = "local_headers", hdrs = glob(["*.h"]), visibility = ["//sys/arm64/arm64:__pkg__", "//sys/arm64/vmm:__pkg__"])
 _MACHINE_DEPS = [":local_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/vm:kernel_headers",
         "//sys/security/mac:framework_headers", "//sys/security/audit:kernel_headers",
         "//sys/kern:linker_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
@@ -59,8 +59,9 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_genassym",
 bsd_component_object(name = "generic_genassym_object", group = ":arm64_generic_genassym_objects",
     out = "generic_layout/genassym.o")
 kernel_constants(name = "generic_assym", object = ":generic_genassym_object", kind = "assym",
-    output = "generic_layout/assym.inc", prerequisites = ["//sys/kern:arm64_generic_genoffset_check_object"])
-cc_library(name = "generic_assym_headers", hdrs = [":generic_assym"], strip_include_prefix = "generic_layout", visibility = ["//sys/arm64/linux:__pkg__", "//sys/arm64/arm64:__pkg__"])
+    output = "generic_layout/assym.inc", prerequisites = ["//sys/kern:arm64_generic_genoffset_check_object"],
+    visibility = ["//sys/arm64/vmm:__pkg__"])
+cc_library(name = "generic_assym_headers", hdrs = [":generic_assym"], strip_include_prefix = "generic_layout", visibility = ["//sys/arm64/linux:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/vmm:__pkg__"])
 
 # The actual GENERIC parser selects these standard assembly sources. locore.S
 # has no ordinary object and is handled separately by the eventual kernel link.

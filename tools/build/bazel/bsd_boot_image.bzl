@@ -140,7 +140,7 @@ def _link(ctx):
     args.add_all(inputs)
     args.add_all(ctx.attr.trailing_linkopts)
     ctx.actions.run(executable = ctx.attr.linker[DefaultInfo].files_to_run,
-        arguments = [args], inputs = inputs + [ctx.file.script], tools = ctx.files.runtime,
+        arguments = [args], inputs = inputs + [ctx.file.script] + ctx.files.linker_inputs, tools = ctx.files.runtime,
         outputs = [out], env = _environment(ctx.files.runtime), use_default_shell_env = False,
         mnemonic = "BSDBootLink")
     return [DefaultInfo(files = depset([out]))]
@@ -153,6 +153,7 @@ bsd_boot_link = rule(implementation = _link, attrs = {
     "linkopts": attr.string_list(mandatory = True),
     "script_linkopts": attr.string_list(doc = "Linker options placed after -T SCRIPT and before -o."),
     "trailing_linkopts": attr.string_list(doc = "Linker options placed after ordered object inputs."),
+    "linker_inputs": attr.label_list(allow_files = True, doc = "Non-object files required by linker scripts."),
     "output": attr.string(mandatory = True),
     "linker": attr.label(default = "@bsd_sdk//toolchain:bin/ld.lld", executable = True, cfg = "exec", allow_single_file = True),
     "runtime": attr.label_list(default = ["@bsd_sdk//toolchain:ld.lld_runtime"], allow_files = True, cfg = "exec"),

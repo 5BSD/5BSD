@@ -988,6 +988,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/videomode:arm64_module_product",
     "//sys/modules/vkbd:arm64_module_product",
     "//sys/modules/vte:arm64_module_product",
+    "//sys/modules/vmm:arm64_module_product",
     "//sys/modules/vmware/pvscsi:arm64_module_product",
     "//sys/modules/wlan:arm64_module_product",
     "//sys/modules/wlan_acl:arm64_module_product",

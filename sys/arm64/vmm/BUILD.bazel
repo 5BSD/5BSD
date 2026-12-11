@@ -1,3 +1,88 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_object")
+load("//tools/build/bazel:bsd_kernel_constants.bzl", "kernel_constants")
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:bsd_boot_image.bzl", "bsd_boot_link", "bsd_boot_flat_image")
+load("//tools/build/bazel:bsd_asm_payload.bzl", "bsd_asm_payload")
+
 exports_files(["vmm_instruction_emul.c"], visibility = ["//usr.sbin/bhyve:__pkg__"])
+
+bsd_source_headers(name = "arm64_vmm_module_headers",
+    hdrs = glob(["*.h"]), includes = ["."],
+    visibility = ["//sys/arm64/vmm:__pkg__", "//sys/modules/vmm:__pkg__"])
+
+# Make's module build generates this assembly layout from the same ARM64
+# GENERIC offset file used by the kernel's assym generation.
+cross_generic_module_objects(arch = "arm64", name = "vmm_hyp_genassym",
+    srcs = ["hyp_genassym.c"],
+    copts = ["-Isys/arm64/vmm", "-fcommon"],
+    deps = [":arm64_vmm_module_headers", "//sys/arm64/vmm/io:arm64_vmm_io_subdir_headers", "//sys/arm64/arm64:local_headers",
+        "//sys/vm:kernel_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+bsd_component_object(name = "vmm_hyp_genassym_object", group = ":arm64_vmm_hyp_genassym_objects",
+    out = "hyp_genassym.o")
+kernel_constants(name = "vmm_hyp_assym", object = ":vmm_hyp_genassym_object",
+    kind = "assym", output = "hyp_layout/hyp_assym.h", prerequisites = ["//sys/kern:arm64_generic_offset"])
+cc_library(name = "vmm_hyp_assym_header", hdrs = [":vmm_hyp_assym"],
+    strip_include_prefix = "hyp_layout", visibility = ["//sys/arm64/vmm:__pkg__"])
+
+# Make links a tiny, position-independent EL2 image before embedding its flat
+# payload in the kernel module's vmm_hyp_el2.o.
+cross_generic_module_objects(arch = "arm64", name = "vmm_nvhyp_exception",
+    srcs = ["vmm_nvhe_exception.S"],
+    textual_hdrs = ["vmm_hyp_exception.S", "vmm_hyp.c", "//sys/arm64/arm64:generic_assym"],
+    deps = [":arm64_vmm_module_headers", "//sys/arm64/vmm/io:arm64_vmm_io_headers",
+        "//sys/arm64/vmm/io:vgic_if_headers", "//sys/arm64/arm64:local_headers", "//sys/arm64/arm64:generic_assym_headers", ":vmm_hyp_assym_header",
+        "//sys/dev/vmm:vmm_arm64_kernel_headers", "//sys/vm:kernel_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    copts = ["-Isys/arm64/vmm", "-fpie", "-g0", "-mbranch-protection=none", "-fno-stack-protector"],
+    local_defines = ["LOCORE", "VMM_KEEP_STATS"])
+cross_generic_module_objects(arch = "arm64", name = "vmm_nvhyp_c",
+    srcs = ["vmm_nvhe.c"], textual_hdrs = ["vmm_hyp.c"],
+    deps = [":arm64_vmm_module_headers", "//sys/arm64/vmm/io:arm64_vmm_io_headers",
+        "//sys/arm64/vmm/io:vgic_if_headers", "//sys/arm64/arm64:local_headers",
+        "//sys/dev/vmm:vmm_arm64_kernel_headers", "//sys/vm:kernel_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    copts = ["-Isys/arm64/vmm", "-fpie", "-g0", "-mbranch-protection=none", "-fno-stack-protector"],
+    local_defines = ["VMM_KEEP_STATS"])
+bsd_component_object(name = "vmm_nvhyp_exception_object", group = ":arm64_vmm_nvhyp_exception_objects",
+    out = "vmm_nvhe_exception.o")
+bsd_component_object(name = "vmm_nvhyp_object", group = ":arm64_vmm_nvhyp_c_objects",
+    out = "vmm_nvhe.o")
+bsd_boot_link(name = "vmm_nvhyp_elf_full",
+    objects = [":vmm_nvhyp_exception_object", ":vmm_nvhyp_object"],
+    script = "//sys/conf:ldscript.arm64", output = "vmm_hyp_blob.elf.full",
+    linker_inputs = ["//sys/conf:debuginfo.ldscript"],
+    linkopts = ["-m", "aarch64elf", "-Bdynamic", "-L", "sys/conf"],
+    script_linkopts = ["--fix-cortex-a53-843419", "-warn-common", "--build-id=sha1", "--no-relax",
+        "--no-warn-mismatch", "--warn-common", "--export-dynamic", "--dynamic-linker", "/red/herring", "-X"],
+    trailing_linkopts = ["--defsym=_start=0x0", "--defsym=text_start=0x0"])
+bsd_boot_flat_image(name = "vmm_nvhyp_flat", src = ":vmm_nvhyp_elf_full",
+    output = "vmm_hyp_blob.bin")
+bsd_asm_payload(name = "vmm_hyp_el2_payload_object", src = "vmm_hyp_el2.S",
+    payloads = [":vmm_nvhyp_flat"], deps = ["//sys/sys:kernel_headers", "//sys/arm64/include:kernel_headers"],
+    copts = ["-DLOCORE", "-mbranch-protection=standard"], visibility = ["//sys/modules/vmm:__pkg__"])
+
+cross_generic_module_objects(arch = "arm64", name = "vmm_arm64_machine_module",
+    srcs = ["vmm.c", "vmm_dev_machdep.c", "vmm_dirty_log_machdep.c", "vmm_instruction_emul.c", "vmm_arm64.c",
+        "vmm_reset.c", "vmm_call.S", "vmm_handlers.c", "vmm_mmu.c",
+        "vmm_vhe_exception.S", "vmm_vhe.c", "//sys/arm64/vmm/io:vgic_if_c",
+        "//sys/arm64/vmm/io:vgic.c", "//sys/arm64/vmm/io:vgic_v3.c",
+        "//sys/arm64/vmm/io:vtimer.c"],
+    textual_hdrs = ["vmm_hyp.c", "vmm_hyp_exception.S", "//sys/arm64/arm64:generic_assym", ":vmm_hyp_assym"],
+    deps = [":arm64_vmm_module_headers", "//sys/arm64/vmm/io:arm64_vmm_io_headers", "//sys/arm64/vmm/io:arm64_vmm_io_subdir_headers",
+        "//sys/arm64/vmm/io:vgic_if_headers",
+        "//sys/arm64/conf:arm64_vmm_module_opt_bhyve_snapshot_header",
+        "//sys/arm64/arm64:generic_assym_headers", ":vmm_hyp_assym_header",
+        "//sys/arm64/arm64:local_headers",
+        "//sys/dev/vmm:vmm_arm64_kernel_headers", "//sys/vm:kernel_headers",
+        "//sys/dev/ofw:vmm_arm64_headers", "//sys/dev/psci:bhyve_engine_headers",
+        "//sys/arm/arm:vmm_arm64_gic_common_headers", "//sys/dev/pci:kernel_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/dev/pci:pci_if_headers",
+        "//sys/dev/acpica:acpi_if_headers", "//sys/dev/pci:pcib_if_headers"],
+    copts = ["-Isys/arm64/vmm"],
+    local_defines = ["VMM_KEEP_STATS"])

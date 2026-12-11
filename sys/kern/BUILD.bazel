@@ -493,7 +493,9 @@ _CROSS_LAYOUT_FORCED_HEADERS = {
 [bsd_component_object(name = arch + "_generic_genoffset_object", group = ":" + arch + "_generic_genoffset",
     out = arch + "_generic_layout/genoffset.o") for arch in ["arm64", "riscv"]]
 [kernel_constants(name = arch + "_generic_offset", object = ":" + arch + "_generic_genoffset_object",
-    kind = "offset", output = arch + "_generic_layout/offset.inc") for arch in ["arm64", "riscv"]]
+    kind = "offset", output = arch + "_generic_layout/offset.inc",
+    visibility = ["//visibility:public"])
+ for arch in ["arm64", "riscv"]]
 
 [cc_library(name = arch + "_generic_offset_header", hdrs = [":" + arch + "_generic_offset"],
     strip_include_prefix = arch + "_generic_layout", visibility = ["//visibility:public"])
