@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
 
 # Preserve original Make export policy and complete object order.
 amd64_generic_module(module = "ath_dfs", objects = ["//sys/dev/ath:ath_dfs_if_ath_dfs_module_object_files", "//sys/dev/ath:ath_dfs_dfs_null_module_object_files"],
+    object_order = ["if_ath_dfs.o", "dfs_null.o"], export_all = False)
+
+cross_generic_module(arch = "arm64", module = "ath_dfs",
+    objects = ["//sys/dev/ath:arm64_ath_dfs_if_ath_dfs_module_object_files", "//sys/dev/ath:arm64_ath_dfs_dfs_null_module_object_files"],
     object_order = ["if_ath_dfs.o", "dfs_null.o"], export_all = False)
