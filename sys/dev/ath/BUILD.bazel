@@ -1209,6 +1209,10 @@ amd64_generic_module_objects(name = "ath_hal_ar9300_ah_osdep_ar9300_module", src
     deps = ["//sys/dev/ath:ath_module_context_8", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header", "//sys/amd64/conf:ath_kernel_opt_wlan_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar9300_ah_osdep_ar9300_module", srcs = ["ah_osdep_ar9300.c"],
+    deps = ["//sys/dev/ath:ath_module_context_8", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header", "//sys/arm64/conf:wlan_kernel_opt_wlan_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_main_if_ath_module", srcs = ["if_ath.c"],
     deps = ["//sys/vm:usb_net_usie_headers", "//sys/net:ath_kernel_if_ath_headers", "//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/net80211:wlan_kernel_ieee80211_regdomain_headers", "//sys/netinet:net_kernel_if_llatbl_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/ath:ath_module_context_63", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header", "//sys/amd64/conf:ath_kernel_opt_ath_header", "//sys/amd64/conf:ath_kernel_opt_inet_header", "//sys/amd64/conf:ath_kernel_opt_wlan_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable", "-Wno-error=sometimes-uninitialized"])
