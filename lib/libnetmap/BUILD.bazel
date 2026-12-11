@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_library_installation_archives")
-load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
-load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_import", "cc_shared_library")
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive", "bsd_component_objects")
 cc_library(name = "headers", hdrs = ['libnetmap.h'], strip_include_prefix = ".", deps = ['//sys/net:netmap_user_headers'], visibility = ["//visibility:public"])
-cc_library(name = "netmap", srcs = ['nmctx.c', 'nmport.c', 'nmctx-pthreads.c', 'nmreq.c'], deps = [":headers"], linkstatic = True, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":netmap"], visibility = ["//visibility:public"])
+cc_library(name = "objects", srcs = ['nmctx.c', 'nmport.c', 'nmctx-pthreads.c', 'nmreq.c'],
+    copts = ["-Ilib/libnetmap", "-Isys/net"], deps = [":headers"], features = ["bsd_small_pic"], linkstatic = True)
+bsd_component_archive(name = "static_archive", groups = [":objects"], visibility = ["//visibility:public"])
+bsd_component_archive(name = "pic_archive", groups = [":objects"], pic = True)
+cc_import(name = "archive_link", static_library = ":static_archive", pic_static_library = ":pic_archive")
+cc_library(name = "netmap", deps = [":headers", ":archive_link"], linkstatic = True, visibility = ["//visibility:public"])
 cc_shared_library(name = "netmap_shared", deps = [":netmap"], shared_lib_name = "libnetmap.so.5", user_link_flags = ["-Wl,-soname,libnetmap.so.5", "-Wl,--fatal-warnings,--warn-shared-textrel"], visibility = ["//visibility:public"])
+bsd_component_objects(name = "regular_objects", group = ":objects", visibility = ["//visibility:public"])
+bsd_component_objects(name = "pic_objects", group = ":objects", pic = True, visibility = ["//visibility:public"])
 
 load(":installation.bzl", "library_installation")
 library_installation(name = "install_manifest")

@@ -30,6 +30,7 @@ _INSTALLATION_CANDIDATES = [
     "//tests/sys/fifo:install_archive",
     "//tests/sys/file:install_archive",
     "//tests/sys/mqueue:install_archive",
+    "//tests/sys/netmap:install_archive",
     "//tests/sys/posixshm:install_archive",
     "//tests/sys/ses:install_archive",
     "//tests/sys/common:install_archive",
