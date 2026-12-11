@@ -35,6 +35,14 @@ bsd_tree_file(name = "opt_global", tree = ":generic_config", member = "opt_globa
 cc_library(name = "generic_global_headers", hdrs = [":opt_global"],
     strip_include_prefix = "generic_options", visibility = ["//visibility:public"])
 
+# `if_ath_drv.c` includes the module-local generated option header even when
+# the GENERIC kernel does not enable ATH.
+bsd_tree_file(name = "opt_ah", tree = ":generic_config", member = "opt_ah.h",
+    output = "generic_options/opt_ah.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "ath_kernel_opt_ah_header", hdrs = [":opt_ah"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/dev/ath:__pkg__"])
+
 bsd_tree_file(name = "opt_platform", tree = ":generic_config", member = "opt_platform.h",
     output = "generic_options/opt_platform.h", python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
@@ -109,7 +117,7 @@ cc_library(name = "generic_opt_dq_header", hdrs = [":opt_dq"],
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for option in ["mac"]]
 [cc_library(name = "generic_opt_" + option + "_header", hdrs = [":opt_" + option],
-    strip_include_prefix = "generic_options", visibility = ["//sys/security:__subpackages__", "//sys/modules/alq:__pkg__", "//sys/dev/dq:__pkg__"])
+    strip_include_prefix = "generic_options", visibility = ["//sys/security:__subpackages__", "//sys/modules/alq:__pkg__", "//sys/dev/dq:__pkg__", "//sys/compat/linux:__pkg__"])
  for option in ["mac"]]
 
 # Netgraph module option contents come from the target config tree.
@@ -151,7 +159,7 @@ cc_library(name = "generic_opt_bpf_header", hdrs = [":opt_bpf"],
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for option in ["bus", "usb"]]
 [cc_library(name = "generic_opt_" + option + "_header", hdrs = [":opt_" + option],
-    strip_include_prefix = "generic_options", visibility = (["//sys/netgraph/bluetooth:__pkg__", "//sys/dev/usb/net:__pkg__"]) + {'usb': ['//sys/dev/usb/controller:__pkg__', '//sys/dev/usb:__pkg__']}.get(option, []))
+    strip_include_prefix = "generic_options", visibility = (["//sys/netgraph/bluetooth:__pkg__", "//sys/dev/usb/net:__pkg__"]) + {'usb': ['//sys/dev/usb/controller:__pkg__', '//sys/dev/usb:__pkg__', '//sys/compat/linux:__pkg__']}.get(option, []))
  for option in ["bus", "usb"]]
 
 # IPC option contents are generated from the actual target configuration.
@@ -314,7 +322,7 @@ bsd_tree_file(name = "opt_ktrace", tree = ":generic_config", member = "opt_ktrac
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
 
 cc_library(name = "generic_opt_ktrace_header", hdrs = [":opt_ktrace"],
-    strip_include_prefix = "generic_options", visibility = ['//sys/netinet:__pkg__', "//sys/arm64/linux:__pkg__"])
+    strip_include_prefix = "generic_options", visibility = ["//sys/netinet:__pkg__", "//sys/arm64/linux:__pkg__", "//sys/compat/linux:__pkg__"])
 
 bsd_tree_file(name = "opt_mrouting", tree = ":generic_config", member = "opt_mrouting.h",
     output = "generic_options/opt_mrouting.h", python = "@bsd_sdk//toolchain:extra_python",

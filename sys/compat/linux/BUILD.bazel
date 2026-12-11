@@ -340,3 +340,101 @@ cross_generic_module_objects(arch = "arm64", name = "linux64_linux_vdso_inc_modu
     additional_compiler_inputs = ["//sys/arm64/linux:module_vdso"])
 
 filegroup(name = "linux64_arm64_compat_header_sources", srcs = ["linux.h", "linux_dtrace.h", "linux_elf.h", "linux_emul.h", "linux_fork.h", "linux_ioctl.h", "linux_mib.h", "linux_misc.h", "linux_mmap.h", "linux_siginfo.h", "linux_signal.h", "linux_util.h", "linux_vdso.h"], visibility = ["//sys/arm64/include:__pkg__"])
+
+
+# ARM64 generic Linux64 objects share compat sources, with ARM64 header views.
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_elf64_module", srcs = ["linux_elf64.c"],
+    deps = ["//sys/compat/linux:linux64_module_context_1", "//sys/vm:core_kernel_tty_info_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_event_module", srcs = ["linux_event.c"],
+    deps = ["//sys/vm:core_kernel_tty_info_headers", "//sys/compat/linux:linux64_module_context_2"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_file_module", srcs = ["linux_file.c"],
+    deps = ["//sys/vm:mii_family_headers", "//sys/security/audit:core_kernel_coredump_vnode_headers", "//sys/security/mac:core_kernel_kern_ktrace_headers", "//sys/ddb:core_kernel_kern_cons_headers", "//sys/compat/linux:linux64_module_context_3"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_fork_module", srcs = ["linux_fork.c"],
+    deps = ["//sys/vm:core_kernel_tty_info_headers", "//sys/compat/linux:linux64_module_context_4"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_futex_module", srcs = ["linux_futex.c"],
+    deps = ["//sys/vm:vmm_module_context_1", "//sys/compat/linux:linux64_module_context_5"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_getcwd_module", srcs = ["linux_getcwd.c"],
+    deps = ["//sys/compat/linux:linux64_module_context_6"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_ioctl_module", srcs = ["linux_ioctl.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/vm:mii_family_headers", "//sys/net:linux64_module_context_0", "//sys/netinet:tracing_core_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/evdev:linux64_module_context_0", "//sys/dev/hid:linux64_module_context_0", "//sys/dev/iicbus:kobj_builtins_physical_iicbus_if_headers", "//sys/dev/usb:hid_module_context_1", "//sys/compat/linux:linux64_module_context_7", "//sys/contrib/v4l:linux64_module_context_0", "//sys/cam:linux64_module_context_0", "//sys/dev/nvme:linux64_module_context_0", "//sys/arm64/conf:generic_opt_usb_header"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_ipc_module", srcs = ["linux_ipc.c"],
+    deps = ["//sys/compat/linux:linux64_module_context_8"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_misc_module", srcs = ["linux_misc.c"],
+    deps = ["//sys/vm:linux64_module_context_4", "//sys/security/audit:core_kernel_coredump_vnode_headers", "//sys/security/mac:core_kernel_kern_ktrace_headers", "//sys/ddb:core_kernel_kern_cons_headers", "//sys/compat/linux:linux64_module_context_10"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_perf_module", srcs = ["linux_perf.c"],
+    deps = ["//sys/vm:core_kernel_imgact_shell_headers", "//sys/compat/linux:linux64_module_context_11"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_pidfd_module", srcs = ["linux_pidfd.c"],
+    deps = ["//sys/vm:core_kernel_imgact_shell_headers", "//sys/compat/linux:linux64_module_context_12"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_signalfd_module", srcs = ["linux_signalfd.c"],
+    deps = ["//sys/vm:core_kernel_imgact_shell_headers", "//sys/compat/linux:linux64_module_context_13"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_ptrace_module", srcs = ["linux_ptrace.c"],
+    deps = ["//sys/compat/linux:compat_services_module_context_2", "//sys/compat/linux:linux64_module_context_14"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_quota_module", srcs = ["linux_quota.c"],
+    deps = ["//sys/dev/dq:headers", "//sys/vm:mii_family_headers", "//sys/compat/linux:tracing_remaining_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_remap_module", srcs = ["linux_remap.c"],
+    deps = ["//sys/vm:vm_kernel_vm_unix_headers", "//sys/compat/linux:linux64_module_context_16"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_rseq_module", srcs = ["linux_rseq.c"],
+    deps = ["//sys/compat/linux:linux64_module_context_17"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_signal_module", srcs = ["linux_signal.c"],
+    deps = ["//sys/security/audit:core_kernel_coredump_vnode_headers", "//sys/vm:core_kernel_imgact_shell_headers", "//sys/compat/linux:linux64_module_context_18", "//sys/arm64/conf:generic_opt_ktrace_header"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_socket_module", srcs = ["linux_socket.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/vm:mii_family_headers", "//sys/net:linux64_module_context_1", "//sys/netinet:linux64_module_context_1", "//sys/netinet6:network_services_module_context_1", "//sys/security/audit:core_kernel_coredump_vnode_headers", "//sys/security/mac:core_kernel_kern_ktrace_headers", "//sys/ddb:core_kernel_kern_cons_headers", "//sys/compat/linux:linux64_module_context_19", "//sys/arm64/conf:generic_opt_inet_header", "//sys/arm64/conf:generic_opt_inet6_header", "//sys/arm64/conf:generic_opt_mac_header"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_stats_module", srcs = ["linux_stats.c"],
+    deps = ["//sys/security/mac:framework_headers", "//sys/dev/dq:headers", "//sys/vm:mii_family_headers", "//sys/security/audit:core_kernel_coredump_vnode_headers", "//sys/compat/linux:linux64_module_context_20", "//sys/arm64/conf:generic_opt_ktrace_header"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_sysctl_module", srcs = ["linux_sysctl.c"],
+    deps = ["//sys/compat/linux:linux64_module_context_21"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_time_module", srcs = ["linux_time.c"],
+    deps = ["//sys/compat/linux:linux64_module_context_23"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_vdso_module", srcs = ["linux_vdso.c"],
+    deps = ["//sys/vm:vmm_module_context_6", "//sys/compat/linux:linux64_module_context_24"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_timer_module", srcs = ["linux_timer.c"],
+    deps = ["//sys/compat/linux:linux64_module_context_25"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_xattr_module", srcs = ["linux_xattr.c"],
+    deps = ["//sys/dev/dq:headers", "//sys/vm:mii_family_headers", "//sys/security/mac:core_kernel_kern_ktrace_headers", "//sys/ddb:core_kernel_kern_cons_headers", "//sys/compat/linux:linux64_module_context_20"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = ["//sys/arm64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [])
