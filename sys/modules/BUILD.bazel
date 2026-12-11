@@ -979,6 +979,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/linux_common:arm64_module_product",
     "//sys/modules/linsysfs:arm64_module_product",
     "//sys/modules/my:arm64_module_product",
+    "//sys/modules/proto:arm64_module_product",
     "//sys/modules/vsock:arm64_module_product",
     "//sys/modules/scc:arm64_module_product",
     "//sys/modules/firewire/fwcam:arm64_module_product",
