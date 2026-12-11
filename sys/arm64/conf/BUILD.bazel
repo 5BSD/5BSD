@@ -73,6 +73,14 @@ cc_library(name = "bwn_module_opt_bwn_header", hdrs = [":opt_bwn"],
 cc_library(name = "bwn_module_opt_wlan_header", hdrs = [":opt_wlan"],
     strip_include_prefix = "generic_options", visibility = ["//sys/dev/bwn:__pkg__"])
 
+# ARM64 BNXT module network options from the selected GENERIC configuration.
+cc_library(name = "bnxt_en_opt_inet_header", hdrs = [":opt_inet"], strip_include_prefix = "generic_options",
+    visibility = ["//sys/dev/bnxt:__pkg__"])
+cc_library(name = "bnxt_en_opt_inet6_header", hdrs = [":opt_inet6"], strip_include_prefix = "generic_options",
+    visibility = ["//sys/dev/bnxt:__pkg__"])
+cc_library(name = "bnxt_en_opt_rss_header", hdrs = [":opt_rss"], strip_include_prefix = "generic_options",
+    visibility = ["//sys/dev/bnxt:__pkg__"])
+
 # ARM64 IXL module options from the selected GENERIC configuration.
 bsd_tree_file(name = "opt_ixl", tree = ":generic_config", member = "opt_ixl.h",
     output = "generic_options/opt_ixl.h", python = "@bsd_sdk//toolchain:extra_python",

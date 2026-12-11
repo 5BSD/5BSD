@@ -524,6 +524,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/bcm283x_clkman:arm64_module_product",
     "//sys/modules/bcm283x_pwm:arm64_module_product",
     "//sys/modules/bge:arm64_module_product",
+    "//sys/modules/bnxt/bnxt_en:arm64_module_product",
     "//sys/modules/bwi:arm64_module_product",
     "//sys/modules/bwn:arm64_module_product",
     "//sys/modules/bridgestp:arm64_module_product",
