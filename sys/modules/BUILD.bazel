@@ -1009,6 +1009,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/linuxkpi_hdmi:arm64_module_product",
     "//sys/modules/linuxkpi_video:arm64_module_product",
     "//sys/modules/linux_common:arm64_module_product",
+    "//sys/modules/irdma:arm64_module_product",
     "//sys/modules/ibcore:arm64_module_product",
     "//sys/modules/linuxkpi_wlan:arm64_module_product",
     "//sys/modules/linux64:arm64_module_product",
