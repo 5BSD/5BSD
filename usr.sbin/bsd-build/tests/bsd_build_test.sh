@@ -513,7 +513,7 @@ bazel_package_workflow_head()
 bazel_package_workflow_body()
 {
     setup
-    atf_check -s exit:0 -o ignore -e match:'Ran 2 tests' \
+    atf_check -s exit:0 -o ignore -e match:'Ran 6 tests' \
         /usr/local/bin/python3.12 "$(atf_get_srcdir)/bazel_package_workflow_test.py" -v
 }
 
