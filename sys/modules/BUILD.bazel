@@ -878,6 +878,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/usb/smsc:arm64_module_product",
     "//sys/modules/usb/template:arm64_module_product",
     "//sys/modules/usb/u3g:arm64_module_product",
+    "//sys/modules/usb/uacpi:arm64_module_product",
     "//sys/modules/usb/uark:arm64_module_product",
     "//sys/modules/usb/ubsa:arm64_module_product",
     "//sys/modules/usb/ubser:arm64_module_product",
