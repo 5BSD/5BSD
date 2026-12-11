@@ -13,7 +13,7 @@ def text_locales(category, locales, aliases):
             visibility = ["//visibility:public"],
             tool = "//usr.bin/grep:grep", arguments = ["-v", "-E", "^(#$|#[ ])"],
             redirect = "@bsd_sdk//toolchain:stdout_redirect",
-            runtime_libraries = ["@bsd_sdk//toolchain:sysroot/lib/libc.so.7", "@bsd_sdk//toolchain:sysroot/lib/libsys.so.7", "//lib/libregex:regex_shared"])
+            runtime_libraries = ["@bsd_sdk//toolchain:execution-runtime/lib/libc.so.7", "@bsd_sdk//toolchain:execution-runtime/lib/libsys.so.7", "//lib/libregex:regex_shared"])
         bsd_install_file(name = "install_" + locale, src = ":" + locale,
             destination = "/usr/share/locale/" + locale + "/" + category,
             owner = "root", group = "wheel", mode = "0444", install_tags = ["package=locales"])
