@@ -5,7 +5,8 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 
 # libc object group; qualification archives are not independently installed.
-cc_library(
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "isc_objects",
     srcs = ['ev_streams.c', 'ev_timers.c', 'eventlib_p.h'],

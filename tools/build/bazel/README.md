@@ -9445,16 +9445,18 @@ rejects an older staged toolchain lacking that feature. The new SDK snapshot is
 /usr/obj/usr/src/bazel-openssl-sdk-20261025; earlier snapshots were not edited.
 
 The installed archive contract uses ordinary objects. cc_static_library prefers
-PIC objects, which is not the same contract here. bsd_component_archive uses
-CcInfo to select only the explicitly named groups' own requested object variant
-and cc_common.create_linking_context_from_compilation_outputs to create the
-archive through the resolved toolchain. Missing variants and duplicate object
-inputs fail analysis. It does not absorb external dependencies or substitute
-PIC objects. Ordinary and PIC compilation reuse the same native cc_library
-graph. Internal groups are static-only; the complete libcrypto target owns the
-shared library. pthread belongs to the contributing C group so the shared rule
-retains it. The initial missing dependency was exposed by executable linkage and
-corrected, not added to the test to mask the missing DSO dependency.
+PIC objects, which is not the same contract here. bsd_component_archive selects
+only the explicitly named groups' own requested object variant and invokes the
+SDK llvm-ar directly. Missing variants and duplicate or ambiguous object names
+fail analysis. It does not absorb external dependencies or substitute PIC
+objects. DTrace's internal `.nopic.o` and `.pic.o` names are normalized only at
+the archive boundary to Make's `.o` and `.pico` member names; the selected
+object bytes remain unchanged. Ordinary and PIC compilation reuse the same
+native cc_library graph. Internal groups are static-only; the complete libcrypto
+target owns the shared library. pthread belongs to the contributing C group so
+the shared rule retains it. The initial missing dependency was exposed by
+executable linkage and corrected, not added to the test to mask the missing DSO
+dependency.
 
 Evidence: /usr/obj/usr/src/bazel-openssl-tests-r3-20261025/receipt.json and
 qualification/{receipt.json,runtime.json,compare.py}, with frozen native outputs.
@@ -49494,3 +49496,17 @@ target and execution preprocessing over declared OS headers, and inspects ABI
 markers without executing target programs. AMD64 passes; ARM64 R3's test passes
 while its full CSU component build and Make comparison remain pending. See the
 completion plan for the retained failures and evidence paths.
+
+### Source-backed libc archive variants (2026-12-11)
+
+The selected libc common and static groups expose source-backed regular and PIC
+objects while preserving their existing cc_library targets for consumers. The
+archive rule emits Make-compatible `.o` regular and `.pico` PIC members, including
+when DTrace rewrites compiler artifacts. AMD64 static and shared archives match
+the current Make profile's exact member order with DTrace enabled and disabled;
+configured representative actions also retain Make's `-pipe -fno-common` flags
+and separate regular/PIC options. ARM64 archive analysis passes, but compilation
+with the current SDK stops at missing `sys/param.h`; a refreshed world SDK is
+required for ARM64 compile qualification. The standalone DTrace composition
+fixture has been extended for regular/PIC member naming and needs a complete
+SDK receipt/workspace to run.

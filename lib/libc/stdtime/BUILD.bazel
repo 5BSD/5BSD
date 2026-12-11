@@ -2,6 +2,7 @@
 load("//lib/libc:nossp.bzl", "LIBC_VARIANT_FEATURES")
 load("//lib/libc:platforms.bzl", "LIBC_PORTABLE_PLATFORMS")
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 cc_library(features = LIBC_VARIANT_FEATURES, name = "localedef_headers", hdrs = ["timelocal.h"],
     strip_include_prefix = ".", deps = ["//lib/libc/locale:localedef_headers"],
     visibility = ["//usr.bin/localedef:__pkg__"])
@@ -9,7 +10,7 @@ cc_library(features = LIBC_VARIANT_FEATURES, name = "localedef_headers", hdrs = 
 exports_files(["timelocal.h"], visibility = ["//lib/libc/locale:__pkg__"])
 
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = 'time_objects',
     srcs = ['//contrib/tzcode:asctime.c', '//contrib/tzcode:difftime.c', 'strftime.c', 'strptime.c', 'timelocal.c', 'timelocal.h'],
@@ -20,7 +21,7 @@ cc_library(
     target_compatible_with = LIBC_PORTABLE_PLATFORMS,
     visibility = ["//lib/libc:__pkg__"],
 )
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = 'localtime_objects',
     srcs = ['//contrib/tzcode:localtime.c'],
@@ -31,7 +32,7 @@ cc_library(
     target_compatible_with = LIBC_PORTABLE_PLATFORMS,
     visibility = ["//lib/libc:__pkg__"],
 )
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = 'time32_objects',
     srcs = ['time32.c'],

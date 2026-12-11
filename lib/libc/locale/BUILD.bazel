@@ -3,6 +3,7 @@ load("//lib/libc:nossp.bzl", "LIBC_VARIANT_FEATURES")
 load("//lib/libc:platforms.bzl", "LIBC_PORTABLE_PLATFORMS")
 
 # Preserve the original BSD compiler source identity in assertion diagnostics.
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _SOURCE_IDENTITY_COPTS = [
     "-ffile-prefix-map=" + prefix + "lib/libc/locale/=/usr/src/lib/libc/locale/"
     for prefix in ["", "./"]
@@ -24,7 +25,7 @@ cc_library(features = LIBC_VARIANT_FEATURES, name = "gdtoa_headers", hdrs = ['xl
 cc_library(features = LIBC_VARIANT_FEATURES, name = "stdio_headers", hdrs = ["xlocale_private.h", "setlocale.h", "mblocal.h", "collate.h"], strip_include_prefix = ".", visibility = ["//lib/libc/stdio:__pkg__"])
 
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "locale_objects",
     srcs = [

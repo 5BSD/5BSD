@@ -6,11 +6,10 @@ contract selects a variant and includes only these groups' own objects. External
 link dependencies remain the responsibility of the component's normal CcInfo.
 
 member_order declares canonical ordinary .o identities across native .o/.pic.o/
-.nopic.o spellings. It never changes compiler variants or member names. All order
-interfaces reject missing, extra or ambiguous selected objects.
+.nopic.o spellings. Compiler variants stay separate; archive-boundary aliases restore Make member names
+(.o for regular and .pico for PIC) after DTrace rewrites. All order interfaces reject missing, extra
+or ambiguous selected objects.
 """
-load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
-load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 
 BSDComponentObjectsInfo = provider(
@@ -19,14 +18,18 @@ BSDComponentObjectsInfo = provider(
 )
 
 def _impl(ctx):
-    toolchain = find_cc_toolchain(ctx)
-    features = cc_common.configure_features(ctx = ctx, cc_toolchain = toolchain,
-        requested_features = ctx.features, unsupported_features = ctx.disabled_features)
     objects = []
     for group in ctx.attr.groups:
         selected = []
+        # bsd_library exports the exact source objects needed for archive
+        # composition. cc_library commonly exposes only static archive inputs.
+        if OutputGroupInfo in group:
+            output_group = "pic_objects" if ctx.attr.pic else "regular_objects"
+            outputs = getattr(group[OutputGroupInfo], output_group, None)
+            if outputs != None:
+                selected = outputs.to_list()
         for item in group[CcInfo].linking_context.linker_inputs.to_list():
-            if item.owner == group.label:
+            if not selected and item.owner == group.label:
                 for library in item.libraries:
                     selected += library.pic_objects if ctx.attr.pic else library.objects
         if not selected:
@@ -58,7 +61,9 @@ def _impl(ctx):
                 fail("ambiguous or unsupported archive object identity: " + obj.path)
             by_member[identity] = obj
         if sorted(ctx.attr.member_order) != sorted(by_member.keys()):
-            fail("member_order must name every selected object identity exactly once")
+            missing = sorted([identity for identity in by_member.keys() if identity not in ctx.attr.member_order])
+            absent = sorted([identity for identity in ctx.attr.member_order if identity not in by_member])
+            fail("member_order must name every selected object identity exactly once; extra=" + str(missing) + "; missing=" + str(absent))
         order = [by_member[identity].basename for identity in ctx.attr.member_order]
     if ctx.attr.object_order or ctx.attr.ordered_sources or ctx.attr.member_order:
         by_name = {obj.basename: obj for obj in objects}
@@ -67,33 +72,61 @@ def _impl(ctx):
         if sorted(order) != sorted(by_name.keys()):
             fail("explicit archive order must name every selected object exactly once")
         objects = [by_name[name] for name in order]
-    compilation = cc_common.create_compilation_outputs(
-        objects = depset([] if ctx.attr.pic else objects),
-        pic_objects = depset(objects if ctx.attr.pic else []))
-    _, outputs = cc_common.create_linking_context_from_compilation_outputs(
-        actions = ctx.actions, name = ctx.label.name, cc_toolchain = toolchain,
-        feature_configuration = features, compilation_outputs = compilation,
-        disallow_dynamic_library = True)
-    library = outputs.library_to_link
-    archive = library.pic_static_library if ctx.attr.pic else library.static_library
-    if archive == None:
-        fail("toolchain did not produce the requested archive variant")
+    # DTrace gives rewritten objects variant-specific filenames. Preserve the
+    # selected bytes while restoring Make's stable .o archive member names.
+    # Reject aliases that would make the archive ambiguous.
+    archive_objects = []
+    archive_names = {}
+    for index, obj in enumerate(objects):
+        member = obj.basename
+        for suffix in [".nopic.o", ".pic.o"]:
+            if member.endswith(suffix):
+                member = member[:-len(suffix)] + (".pico" if ctx.attr.pic else ".o")
+                break
+        if member in archive_names:
+            fail("archive member name collision after variant normalization: " + member)
+        archive_names[member] = obj
+        if member == obj.basename:
+            archive_objects.append(obj)
+        else:
+            alias = ctx.actions.declare_file(ctx.label.name + "/members/" + str(index) + "/" + member)
+            ctx.actions.symlink(output = alias, target_file = obj)
+            archive_objects.append(alias)
+    # Archive the selected object bytes directly. cc_common requires object
+    # artifact extensions ending in .o, while Make names PIC archive members
+    # .pico; llvm-ar accepts both without changing their contents.
+    archive = ctx.actions.declare_file("lib" + ctx.label.name + (".pic.a" if ctx.attr.pic else ".a"))
+    ctx.actions.run(
+        executable = ctx.executable.archiver,
+        arguments = ["-crsD", archive.path] + [obj.path for obj in archive_objects],
+        inputs = depset(archive_objects),
+        tools = [ctx.attr.archiver[DefaultInfo].files_to_run],
+        outputs = [archive],
+        env = {"LC_ALL": "C"},
+        use_default_shell_env = False,
+        mnemonic = "BSDComponentArchive",
+    )
     return [DefaultInfo(files = depset([archive]))]
 
 bsd_component_archive = rule(implementation = _impl,
     attrs = {"groups": attr.label_list(providers = [CcInfo], mandatory = True),
              "pic": attr.bool(default = False),
+             "archiver": attr.label(default = Label("@bsd_sdk//toolchain:bin/llvm-ar"), executable = True, cfg = "exec", allow_files = True),
              "object_order": attr.string_list(),
              "member_order": attr.string_list(),
-             "ordered_sources": attr.label_list(allow_files = True)},
-    toolchains = use_cc_toolchain(), fragments = ["cpp"])
+             "ordered_sources": attr.label_list(allow_files = True)})
 
 
 def _object(ctx):
     objects = []
     group = ctx.attr.group
+    if OutputGroupInfo in group:
+        output_group = "pic_objects" if ctx.attr.pic else "regular_objects"
+        selected = getattr(group[OutputGroupInfo], output_group, None)
+        if selected != None:
+            objects = selected.to_list()
     for item in group[CcInfo].linking_context.linker_inputs.to_list():
-        if item.owner == group.label:
+        if not objects and item.owner == group.label:
             for library in item.libraries:
                 objects += library.pic_objects if ctx.attr.pic else library.objects
     if len(objects) != 1:

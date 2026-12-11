@@ -6,6 +6,7 @@ load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 
 # This is a libc object group, not a replacement library for NIS consumers.
 # The eventual libc aggregate selects it when the nis setting is enabled.
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 [bsd_rpcgen(
     name = output + "_generate",
     source = "//include/rpcsvc:yp.x",
@@ -27,7 +28,7 @@ cc_library(
     visibility = ["//usr.bin/ypcat:__pkg__", "//usr.bin/ypmatch:__pkg__", "//usr.bin/ypwhich:__pkg__", "//usr.sbin/ypserv/common:__pkg__"] + ["//usr.sbin/ypbind:__pkg__", "//usr.sbin/yp_mkdb:__pkg__", "//usr.sbin/yppoll:__pkg__", "//usr.sbin/yppush:__pkg__", "//usr.sbin/ypset:__pkg__", "//usr.sbin/ypserv:__pkg__", "//usr.sbin/rpc.ypxfrd:__pkg__", "//usr.sbin/rpc.yppasswdd:__pkg__", "//usr.sbin/rpc.ypupdated:__pkg__", "//usr.sbin/ypldap:__pkg__"],
 )
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "yp_objects",
     srcs = ["xdryp.c", "yplib.c", ":yp_xdr.c", ":yp.h"],

@@ -3,7 +3,8 @@ load("//lib/libc:nossp.bzl", "LIBC_VARIANT_FEATURES")
 load("//lib/libc:platforms.bzl", "LIBC_PORTABLE_PLATFORMS")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-cc_library(
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = 'objects',
     srcs = ['fgets_chk.c', 'memcpy_chk.c', 'memmove_chk.c', 'mempcpy_chk.c', 'memset_chk.c', 'stpcpy_chk.c', 'stpncpy_chk.c', 'strcat_chk.c', 'strcpy_chk.c', 'strlcat_chk.c', 'strncat_chk.c', 'strlcpy_chk.c', 'strncpy_chk.c', 'stack_protector_compat.c'],
@@ -14,7 +15,7 @@ cc_library(
     target_compatible_with = LIBC_PORTABLE_PLATFORMS,
     visibility = ["//lib/libc:__pkg__"],
 )
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = 'format_objects',
     srcs = ['snprintf_chk.c', 'sprintf_chk.c', 'vsnprintf_chk.c', 'vsprintf_chk.c'],
@@ -26,7 +27,7 @@ cc_library(
     visibility = ["//lib/libc:__pkg__"],
 )
 # libc/Makefile excludes this implementation from SSP instrumentation.
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = 'stack_protector_objects',
     srcs = ["libc_stack_protector.c"],

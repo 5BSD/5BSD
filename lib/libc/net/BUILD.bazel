@@ -8,6 +8,7 @@ _SOURCE_IDENTITY_COPTS = [
     for prefix in ["", "./"]
 ]
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:native_cc.bzl", "bsd_library")
 cc_library(features = LIBC_VARIANT_FEATURES, name = "resolver_config_headers", hdrs = ["res_config.h"],
     strip_include_prefix = ".", visibility = ["//lib/libc/resolv:__pkg__"])
 
@@ -22,20 +23,22 @@ bsd_lex(name = "lexer", src = "nslexer.l", output = "nslexer.c", flags = ["-P_ns
 cc_library(features = LIBC_VARIANT_FEATURES, name = "private_headers", hdrs = ["netdb_private.h", "nss_backends.h", "res_config.h", ":parser_header"],
     strip_include_prefix = ".")
 _TRACE = "//tools/build/bazel/config:dtrace_enabled"
-_DEFINES = (["_FORTIFY_SOURCE_read=_read", "NO__SCCSID", "NO__RCSID"] +
-    select({"//tools/build/bazel/config:nls_enabled": ["NLS"], "//conditions:default": []}) +
-    select({"//tools/build/bazel/config:nis_enabled": ["YP"], "//conditions:default": []}) +
-    select({"//tools/build/bazel/config:ns_caching_enabled": ["NS_CACHING"], "//conditions:default": []}) +
-    select({"//tools/build/bazel/config:hesiod_enabled": ["HESIOD"], "//conditions:default": []}) +
-    select({"//tools/build/bazel/config:inet6_support_enabled": ["INET6"], "//conditions:default": []}) +
-    select({_TRACE: ["WITH_COVERAGE_DTRACE"], "//conditions:default": []}))
+_BASE_DEFINES = ["_FORTIFY_SOURCE_read=_read", "NO__SCCSID", "NO__RCSID"]
 _DEPS = ([":private_headers", "//lib/libc/include:rpc_private_headers", "//lib/libc/resolv:net_private_headers"] +
     select({_TRACE: ["//lib/libc:nameres_provider_headers"], "//conditions:default": []}) +
     select({"//tools/build/bazel/config:hesiod_enabled": ["//include:hesiod_header"], "//conditions:default": []}))
 # Raw objects retain NSS probe references for final combined libc DOF processing.
-[cc_library(features = LIBC_VARIANT_FEATURES, name = name, srcs = sources,
-    implementation_deps = _DEPS, local_defines = _DEFINES + extra_defines,
-    copts = ["-ftls-model=initial-exec"] + _SOURCE_IDENTITY_COPTS, linkstatic = True,
+[bsd_library(features = LIBC_VARIANT_FEATURES, name = name, srcs = sources,
+    implementation_deps = _DEPS,
+    copts = ["-D" + define for define in _BASE_DEFINES + extra_defines] +
+        select({"//tools/build/bazel/config:nls_enabled": ["-DNLS"], "//conditions:default": []}) +
+        select({"//tools/build/bazel/config:nis_enabled": ["-DYP"], "//conditions:default": []}) +
+        select({"//tools/build/bazel/config:ns_caching_enabled": ["-DNS_CACHING"], "//conditions:default": []}) +
+        select({"//tools/build/bazel/config:hesiod_enabled": ["-DHESIOD"], "//conditions:default": []}) +
+        select({"//tools/build/bazel/config:inet6_support_enabled": ["-DINET6"], "//conditions:default": []}) +
+        select({_TRACE: ["-DWITH_COVERAGE_DTRACE"], "//conditions:default": []}) +
+        ["-ftls-model=initial-exec"] + _SOURCE_IDENTITY_COPTS,
+    arflags = ["-crsD"],
     target_compatible_with = LIBC_PORTABLE_PLATFORMS,
     visibility = ["//lib/libc:__pkg__"],
 ) for name, sources, extra_defines in [

@@ -6,6 +6,7 @@ load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 # Match the maintained SOURCE_ALIAS inputs before compilation, preserving archive
 # member identity and avoiding basename collisions without renaming ELF outputs.
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _NETLIB_COMMON_SOURCES = ['//contrib/gdtoa:dmisc.c', '//contrib/gdtoa:dtoa.c', '//contrib/gdtoa:gdtoa.c', '//contrib/gdtoa:gethex.c', '//contrib/gdtoa:gmisc.c', '//contrib/gdtoa:hd_init.c', '//contrib/gdtoa:hexnan.c', '//contrib/gdtoa:misc.c', '//contrib/gdtoa:smisc.c', '//contrib/gdtoa:strtod.c', '//contrib/gdtoa:strtodg.c', '//contrib/gdtoa:strtof.c', '//contrib/gdtoa:strtord.c', '//contrib/gdtoa:sum.c', '//contrib/gdtoa:ulp.c']
 _PLATFORM = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [],
@@ -16,7 +17,7 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
     out = "gdtoa_" + src.split(":")[-1], allow_symlink = True) for src in _NETLIB_COMMON_SOURCES + ["//contrib/gdtoa:strtorx.c", "//contrib/gdtoa:strtorQ.c"]]
 
 # Preserve per-source aliasing flags only on imported netlib routines.
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = 'gdtoa_objects',
     srcs = ['_hdtoa.c', '_hldtoa.c', '_ldtoa.c', 'glue.c'] + select({
@@ -30,7 +31,7 @@ cc_library(
     target_compatible_with = _PLATFORM,
     visibility = ["//lib/libc:__pkg__"],
 )
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = 'netlib_objects',
     srcs = select({

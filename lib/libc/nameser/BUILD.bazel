@@ -3,6 +3,7 @@ load("//lib/libc:nossp.bzl", "LIBC_VARIANT_FEATURES")
 load("//lib/libc:platforms.bzl", "LIBC_PORTABLE_PLATFORMS")
 
 # Preserve the original BSD compiler source identity in assertion diagnostics.
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _SOURCE_IDENTITY_COPTS = [
     "-ffile-prefix-map=" + prefix + "lib/libc/nameser/=/usr/src/lib/libc/nameser/"
     for prefix in ["", "./"]
@@ -12,7 +13,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 
 # libc object group; qualification archives are not independently installed.
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "nameser_objects",
     srcs = ['ns_name.c', 'ns_netint.c', 'ns_parse.c', 'ns_print.c', 'ns_samedomain.c', 'ns_ttl.c'],

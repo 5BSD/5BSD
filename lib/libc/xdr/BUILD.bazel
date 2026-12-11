@@ -5,7 +5,8 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 
 # libc owns these objects; the archives below are qualification artifacts.
-cc_library(
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "xdr_objects",
     srcs = [

@@ -2,12 +2,14 @@
 load("//lib/libc:nossp.bzl", "LIBC_VARIANT_FEATURES")
 load("//lib/libc:platforms.bzl", "LIBC_PORTABLE_PLATFORMS")
 # Preserve BSD's logical source identity in ordinary source/header diagnostics.
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _SOURCE_IDENTITY_COPTS = [
     "-ffile-prefix-map=" + prefix + "lib/libc/gen/=/usr/src/lib/libc/gen/"
     for prefix in ["", "./"]
 ]
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools/build/bazel:native_cc.bzl", "bsd_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 exports_files(["pw_scan.c"], visibility = ["//lib/libutil:__pkg__", "//usr.sbin/pwd_mkdb:__pkg__", "//usr.bin/chpass:__pkg__"])
 cc_library(features = LIBC_VARIANT_FEATURES, name = "pw_scan_headers", hdrs = ["pw_scan.h"], strip_include_prefix = ".", visibility = ["//lib/libutil:__pkg__", "//usr.sbin/pwd_mkdb:__pkg__", "//usr.bin/chpass:__pkg__"])
@@ -19,7 +21,7 @@ exports_files(["getcap.c"], visibility = ["//usr.bin/cap_mkdb:__pkg__", "//lib/l
 
 exports_files(["ldexp.c"], visibility = ["//lib/libc/amd64/gen:__pkg__", "//lib/libc/aarch64/gen:__pkg__"])
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "directory_objects",
     srcs = [
@@ -58,7 +60,7 @@ cc_library(
     visibility = ["//lib/libc:__pkg__"],
 )
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "directory_blocks_objects",
     srcs = [
@@ -81,7 +83,7 @@ cc_library(
 bsd_component_archive(name = "directory_archive", groups = [":directory_objects", ":directory_blocks_objects"])
 bsd_component_archive(name = "directory_pic_archive", groups = [":directory_objects", ":directory_blocks_objects"], pic = True, visibility = ["//lib/libc:__pkg__", "//lib/libc/tests/gen:__pkg__"])
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "process_objects",
     srcs = [
@@ -147,23 +149,22 @@ load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 _CANCELPOINT_SOURCES = ["sem.c", "sem_new.c"]
 [copy_file(name = "cancelpoint_source_" + src, src = src,
     out = "cancelpoints_" + src, allow_symlink = True) for src in _CANCELPOINT_SOURCES]
-cc_library(
+bsd_library(
     features = LIBC_VARIANT_FEATURES,
     name = "semaphore_objects",
     srcs = [":cancelpoint_source_" + src for src in _CANCELPOINT_SOURCES],
     implementation_deps = ["//lib/libc/include:semaphore_headers"],
-    local_defines = ["_FORTIFY_SOURCE_read=_read", "NO__SCCSID", "NO__RCSID"] + select({
-        "//tools/build/bazel/config:nls_enabled": ["NLS"],
+    copts = ["-D_FORTIFY_SOURCE_read=_read", "-DNO__SCCSID", "-DNO__RCSID"] + select({
+        "//tools/build/bazel/config:nls_enabled": ["-DNLS"],
         "//conditions:default": [],
     }) + select({
-        "//tools/build/bazel/config:dtrace_enabled": ["WITH_COVERAGE_DTRACE"],
+        "//tools/build/bazel/config:dtrace_enabled": ["-DWITH_COVERAGE_DTRACE"],
         "//conditions:default": [],
-    }),
-    copts = ["-ftls-model=initial-exec"] + select({
+    }) + ["-ftls-model=initial-exec"] + select({
         "//tools/build/bazel/config:thread_stack_unwind_enabled": ["-fexceptions"],
         "//conditions:default": [],
     }),
-    linkstatic = True,
+    arflags = ["-crsD"],
     target_compatible_with = LIBC_PORTABLE_PLATFORMS,
     visibility = ["//lib/libc:__pkg__"],
 )
@@ -171,7 +172,7 @@ cc_library(
 bsd_component_archive(name = "semaphore_archive", groups = [":semaphore_objects"])
 bsd_component_archive(name = "semaphore_pic_archive", groups = [":semaphore_objects"], pic = True)
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "random_objects",
     srcs = [
@@ -204,7 +205,7 @@ cc_library(
 bsd_component_archive(name = "random_archive", groups = [":random_objects"])
 bsd_component_archive(name = "random_pic_archive", groups = [":random_objects"], pic = True, visibility = ["//lib/libc:__pkg__", "//lib/libc/tests/gen:__pkg__"])
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "system_helper_objects",
     srcs = [
@@ -289,7 +290,7 @@ cc_library(
 bsd_component_archive(name = "system_helpers_archive", groups = [":system_helper_objects"])
 bsd_component_archive(name = "system_helpers_pic_archive", groups = [":system_helper_objects"], pic = True)
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "support_objects",
     srcs = [
@@ -334,7 +335,7 @@ cc_library(
 bsd_component_archive(name = "support_archive", groups = [":support_objects"])
 bsd_component_archive(name = "support_pic_archive", groups = [":support_objects"], pic = True)
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "loader_import_objects",
     srcs = ["dlfcn.c", "tls.c", "sysconf.c", "unvis-compat.c",
@@ -356,7 +357,7 @@ cc_library(
 bsd_component_archive(name = "loader_import_archive", groups = [":loader_import_objects"])
 bsd_component_archive(name = "loader_import_pic_archive", groups = [":loader_import_objects"], pic = True)
 
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "account_objects",
     srcs = ["getgrent.c", "getgrouplist.c", "getnetgrent.c", "getpwent.c", "initgroups.c"],

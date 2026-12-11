@@ -31,20 +31,21 @@ exports_files(["genassym.sh", "genoffset.sh"], visibility = ["//visibility:publi
 
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_object")
 load("//tools/build/bazel:bsd_kernel_constants.bzl", "kernel_constants")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 # Initial amd64 GENERIC layout-only compilation. Full kernel policy is separate.
 load("//tools/build/bazel:kernel_amd64.bzl", _AMD64_LAYOUT_FLAGS = "AMD64_KERNEL_FLAGS", _AMD64_LAYOUT_DEPS = "AMD64_KERNEL_HEADER_DEPS")
-cc_library(name = "generic_genoffset", srcs = ["genoffset.c"],
+bsd_cc_library(name = "generic_genoffset", srcs = ["genoffset.c"],
     deps = _AMD64_LAYOUT_DEPS, copts = _AMD64_LAYOUT_FLAGS,
     local_defines = ["_KERNEL", "HAVE_KERNEL_OPTION_HEADERS"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
-bsd_component_object(name = "generic_genoffset_object", group = ":generic_genoffset", out = "generic_layout/genoffset.o")
+bsd_component_object(name = "generic_genoffset_object", group = ":generic_genoffset_archive_variants", out = "generic_layout/genoffset.o")
 kernel_constants(name = "generic_offset", object = ":generic_genoffset_object", kind = "offset", output = "generic_layout/offset.inc")
 cc_library(name = "generic_offset_header", hdrs = [":generic_offset"], strip_include_prefix = "generic_layout", visibility = ["//visibility:public"])
-cc_library(name = "generic_genoffset_check", srcs = ["genoffset.c"],
+bsd_cc_library(name = "generic_genoffset_check", srcs = ["genoffset.c"],
     deps = _AMD64_LAYOUT_DEPS + [":generic_offset_header"], copts = _AMD64_LAYOUT_FLAGS,
     local_defines = ["_KERNEL", "HAVE_KERNEL_OPTION_HEADERS", "OFFSET_TEST"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
-bsd_component_object(name = "generic_genoffset_check_object", group = ":generic_genoffset_check", out = "generic_layout/genoffset_test.o", visibility = ["//sys/amd64/vmm/intel:__pkg__", "//sys/amd64/vmm/amd:__pkg__", "//sys/amd64/linux:__pkg__"])
+bsd_component_object(name = "generic_genoffset_check_object", group = ":generic_genoffset_check_archive_variants", out = "generic_layout/genoffset_test.o", visibility = ["//sys/amd64/vmm/intel:__pkg__", "//sys/amd64/vmm/amd:__pkg__", "//sys/amd64/linux:__pkg__"])
 
 cc_library(name = "generic_genassym", srcs = ["//sys/amd64/amd64:genassym.c"],
     deps = _AMD64_LAYOUT_DEPS + [":generic_offset_header", ":vnode_headers", "//sys/amd64/conf:generic_assym_headers",

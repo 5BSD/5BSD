@@ -4,7 +4,8 @@ load("//lib/libc:platforms.bzl", "LIBC_PORTABLE_PLATFORMS")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 
-cc_library(
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "db_objects",
     srcs = [

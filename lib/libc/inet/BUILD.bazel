@@ -3,6 +3,7 @@ load("//lib/libc:nossp.bzl", "LIBC_VARIANT_FEATURES")
 load("//lib/libc:platforms.bzl", "LIBC_PORTABLE_PLATFORMS")
 
 # Preserve the original BSD compiler source identity in assertion diagnostics.
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _SOURCE_IDENTITY_COPTS = [
     "-ffile-prefix-map=" + prefix + "lib/libc/inet/=/usr/src/lib/libc/inet/"
     for prefix in ["", "./"]
@@ -12,7 +13,7 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 
 # libc object group; qualification archives are not independently installed.
-cc_library(
+bsd_cc_library(
     features = LIBC_VARIANT_FEATURES,
     name = "inet_objects",
     srcs = ['inet_addr.c', 'inet_cidr_ntop.c', 'inet_cidr_pton.c', 'inet_lnaof.c', 'inet_makeaddr.c', 'inet_net_ntop.c', 'inet_net_pton.c', 'inet_neta.c', 'inet_netof.c', 'inet_network.c', 'inet_ntoa.c', 'inet_ntop.c', 'inet_pton.c', 'nsap_addr.c'],

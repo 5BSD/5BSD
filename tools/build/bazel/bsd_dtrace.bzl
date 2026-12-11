@@ -69,6 +69,11 @@ def dtrace_rewrite(actions, spec, objects, runner, directory, provider_name, nop
     """Register a copy/rewrite action; return rewritten inputs and provider ELF."""
     if not objects:
         fail("DTrace requires declared object inputs")
+    # cc_import accepts only object artifacts. Most callers pass a descriptive
+    # provider prefix; native_cc callers may already provide variant-specific
+    # names such as ``foo.nopic.o``. Preserve those explicit suffixes.
+    if not provider_name.endswith(".o"):
+        provider_name += ".o"
     output = actions.declare_file(directory + "/" + provider_name)
     rewritten = []
     args = []
@@ -188,8 +193,11 @@ def _cc_objects(ctx):
     for source in sources:
         own_regular = []
         own_pic = []
+        if OutputGroupInfo in source:
+            own_regular = getattr(source[OutputGroupInfo], "regular_objects", depset()).to_list()
+            own_pic = getattr(source[OutputGroupInfo], "pic_objects", depset()).to_list()
         for linker_input in source[CcInfo].linking_context.linker_inputs.to_list():
-            if linker_input.owner == source.label:
+            if not own_regular and not own_pic and linker_input.owner == source.label:
                 for library in linker_input.libraries:
                     own_regular += library.objects
                     own_pic += library.pic_objects
