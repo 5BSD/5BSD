@@ -13,6 +13,7 @@ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive_set")
 # Audit contributions only. No root Kyuafile claims that these partial suites
 # constitute the complete /usr/tests hierarchy.
 _INSTALLATION_CANDIDATES = [
+    "//tests/sys/acl:install_archive",
     "//tests/sys/auditpipe:install_archive",
     "//tests/sys/fs:installation_archives",
     "//tests/sys/geom:installation_archives",
