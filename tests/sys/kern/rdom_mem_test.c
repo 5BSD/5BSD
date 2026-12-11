@@ -934,7 +934,7 @@ chk_m8(int unused __unused)
 {
 	struct rsv a;
 	pthread_t t;
-	int rfd, d, one = 1;
+	int rfd, d, e500, e600, one = 1;
 
 	rfd = root_fd();
 	d = mkdom(rfd, "m8", NULL);
@@ -944,11 +944,18 @@ chk_m8(int unused __unused)
 	    sizeof(one)) == 0);
 	CK(pthread_create(&t, NULL, rsv_thread, &a) == 0);
 	CK(sysctl_wait("debug.rdom.mem_after_cas_pause_wait", 1) == 0);
-	CK(tm_limit(d, 500) == EBUSY);
-	CK(tm_limit(d, 600) == 0);
+	/*
+	 * Both lowerings are made while the reserver is parked, and the reserver
+	 * is let go and joined before anything is judged: a failed check must not
+	 * leave it running into the repair.
+	 */
+	e500 = tm_limit(d, 500);
+	e600 = tm_limit(d, 600);
 	CK(sysctlbyname("debug.rdom.mem_after_cas_pause_release", NULL, NULL,
 	    &one, sizeof(one)) == 0);
 	CK(pthread_join(t, NULL) == 0);
+	CK(e500 == EBUSY);
+	CK(e600 == 0);
 	CK(a.rc == 0);
 	ST(d, 600, 0, 600, 0, 1);
 	return (0);
@@ -968,8 +975,7 @@ MEM_TC(r8_setter_does_not_see_the_charge);
 ATF_TC_BODY(r8_setter_does_not_see_the_charge, tc)
 {
 
-	red_case(RDOM_MUT_SETLIMIT_NOCHECK, chk_m8, 0,
-	    "tm_limit(d, 500) == EBUSY");
+	red_case(RDOM_MUT_SETLIMIT_NOCHECK, chk_m8, 0, "e500 == EBUSY");
 }
 
 /*
