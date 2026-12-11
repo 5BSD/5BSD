@@ -3139,6 +3139,14 @@ before Bazel actions. The current maintained source graph has no configured
 signature trust store, so it rejects signed manifests; an unsigned manifest
 requires an explicit allow_unsigned input decision. This path does not yet
 establish a production trust policy for external SDK releases.
+The build-bsd plan reports that receipt verification is pending before Bazel
+actions, along with the execution-host and requested-target architectures and
+the applicable signature policy; this is a plan declaration, not evidence of
+verification. A successful source-graph receipt records the verified host and
+target architectures, archive and manifest digests, and whether the SDK was
+accepted through a trusted signature verifier or explicit unsigned allowance.
+The current source graph can produce only the latter result because it has no
+configured signature verifier.
 Paths must be absolute; targets must be a nonempty array of explicit source labels.
 For cross-target builds, the frontend binds
 .Li llvm_host_triple

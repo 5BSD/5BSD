@@ -178,6 +178,22 @@ def external_toolchain_receipt_path(value, workspace, inventory, *, obj_root=Pat
     return receipt
 
 
+def bootstrap_sdk_summary(receipt):
+    """Expose only the architecture and trust result from a verified receipt."""
+    sdk = receipt['source_input']['bootstrap_sdk']
+    if type(sdk.get('signature_verified')) is not bool:
+        raise ValueError('external bootstrap SDK signature result must be explicit')
+    return dict(
+        status='verified',
+        host_architecture=sdk['host_arch'],
+        target_architecture=sdk['target_arch'],
+        trust_mode=('verifier-backed-signature' if sdk['signature_verified']
+                    else 'explicitly-allowed-unsigned'),
+        manifest_sha256=sdk['manifest_sha256'],
+        archive_sha256=sdk['archive_sha256'],
+        signature_verified=sdk['signature_verified'])
+
+
 def platform_arguments(config, target_arch, receipt=None):
     """Separate the execution SDK from the explicitly selected target ABI."""
     kind = config.get('target-kind', 'userland')
@@ -672,7 +688,7 @@ def _qualify(config, args, state):
             limitations.append('Prepared Make-built SDK; no world/kernel/bootstrap qualification.')
         else:
             limitations.append('External bootstrap SDK workspace bytes were verified; signature trust is not configured and the associated toolchain receipt inputs were checked to exclude source-tree Make OBJTOP.')
-        (out/'receipt.json').write_text(json.dumps(dict(status='passed',scope='selected maintained BUILD targets',target_architecture=args.target_arch,target_kind=config.get('target-kind','userland'),action_cache=action_cache,test_execution=('host-artifacts' if host_artifacts_only else 'userland') if config['tests'] else 'none',targets=config['targets'],tests=tests,test_reports=reports,target_inventory_sha256=digest(out/'target-inventory.json'),test_inventory_sha256=digest(out/'test-inventory.json'),test_artifact_build=test_artifact_build,artifacts=artifacts,build_state=str(state),bazel_output_user_root=str(user_root),sdk_repository=str(repository),external_bootstrap_sdk=({'receipt':str(bootstrap_path),'manifest_sha256':bootstrap_receipt['source_input']['bootstrap_sdk']['manifest_sha256'],'archive_sha256':bootstrap_receipt['source_input']['bootstrap_sdk']['archive_sha256'],'signature_verified':bootstrap_receipt['source_input']['bootstrap_sdk']['signature_verified']} if bootstrap_receipt else None),input_sha256=bindings,sdk_verification=dict(path=str(out/'sdk-verification.json'),sha256=digest(out/'sdk-verification.json'),phases=verification),offline_inputs={'repository_cache':str(selected['repository-cache']),'repository_cache_sha256':cache_digest,'repository_cache_entries':cache_entries,'staged_repository_cache':str(staged_cache),'staged_repository_cache_before':{'sha256':staged_digest,'entries':staged_entries},'staged_repository_cache_after':{'sha256':staged_cache_after[0],'entries':staged_cache_after[1]},'distdirs':len(distdirs),'distdir_sha256':distdir_digest,'distdir_files':distdir_files,'source_inputs_unchanged':True},profile=dict(path=str(profile_path),sha256=digest(profile_path)),execution_log_sha256=log_digest,execution_log=dict(format=log_format,path=str(log_path),bytes=log_path.stat().st_size,sha256=log_digest),limitations=limitations),indent=2)+'\n')
+        (out/'receipt.json').write_text(json.dumps(dict(status='passed',scope='selected maintained BUILD targets',target_architecture=args.target_arch,target_kind=config.get('target-kind','userland'),action_cache=action_cache,test_execution=('host-artifacts' if host_artifacts_only else 'userland') if config['tests'] else 'none',targets=config['targets'],tests=tests,test_reports=reports,target_inventory_sha256=digest(out/'target-inventory.json'),test_inventory_sha256=digest(out/'test-inventory.json'),test_artifact_build=test_artifact_build,artifacts=artifacts,build_state=str(state),bazel_output_user_root=str(user_root),sdk_repository=str(repository),external_bootstrap_sdk=({'receipt':str(bootstrap_path),**bootstrap_sdk_summary(bootstrap_receipt)} if bootstrap_receipt else None),input_sha256=bindings,sdk_verification=dict(path=str(out/'sdk-verification.json'),sha256=digest(out/'sdk-verification.json'),phases=verification),offline_inputs={'repository_cache':str(selected['repository-cache']),'repository_cache_sha256':cache_digest,'repository_cache_entries':cache_entries,'staged_repository_cache':str(staged_cache),'staged_repository_cache_before':{'sha256':staged_digest,'entries':staged_entries},'staged_repository_cache_after':{'sha256':staged_cache_after[0],'entries':staged_cache_after[1]},'distdirs':len(distdirs),'distdir_sha256':distdir_digest,'distdir_files':distdir_files,'source_inputs_unchanged':True},profile=dict(path=str(profile_path),sha256=digest(profile_path)),execution_log_sha256=log_digest,execution_log=dict(format=log_format,path=str(log_path),bytes=log_path.stat().st_size,sha256=log_digest),limitations=limitations),indent=2)+'\n')
         print(out/'receipt.json')
     except Exception as error:
         failure = dict(status='failed', error=str(error), input_sha256=bindings)

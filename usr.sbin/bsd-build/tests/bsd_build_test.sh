@@ -1935,6 +1935,10 @@ assert rows[1]['argv'][rows[1]['argv'].index('--objtop') + 1] == '/usr/obj/usr/s
 PYTEST
     done
     [ ! -e "$output" ] || atf_fail 'native plan created output'
+assert rows[0]['bootstrap_sdk_receipt'] == 'optional-format-5-field'
+assert rows[0]['bootstrap_sdk_verification'] == 'pending-before-Bazel-actions'
+assert rows[0]['bootstrap_sdk_host_architecture'] == rows[0]['bootstrap_sdk_target_architecture']
+assert rows[0]['bootstrap_sdk_trust_mode'] == 'signed-requires-trusted-verifier;unsigned-requires-explicit-allow'
     atf_check -s not-exit:0 -o empty -e match:'only to bazel-test' "$tool" plan world --bazel-inputs "$PWD/native-inputs.json"
     atf_check -s not-exit:0 -o empty -e match:'only to bazel-test' "$tool" plan world --bazel-modules "$PWD/modules.json"
     atf_check -s not-exit:0 -o empty -e match:'requires --bazel-modules' "$tool" plan bazel-test --bazel /usr/bin/true
@@ -1983,6 +1987,9 @@ import json
 rows=[json.loads(line) for line in open('world-plan.jsonl')]
 assert rows[0]['action']=='world'
 assert rows[0]['verification_scope']=='configured-Bazel-world-kernel-compilation'
+assert rows[0]['bootstrap_sdk_receipt']=='optional-format-5-field'
+assert rows[0]['bootstrap_sdk_verification']=='pending-before-Bazel-actions'
+assert rows[0]['bootstrap_sdk_target_architecture']=='aarch64'
 assert [row['name'] for row in rows if row.get('record')=='step']==['source-provenance','bazel-world-inputs','bazel-world']
 PY
     atf_check -s exit:0 -o save:packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --candidate-publication --format json
