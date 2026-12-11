@@ -293,7 +293,7 @@ cc_library(name = "generic_opt_isa_header", hdrs = [":opt_isa"],
     strip_include_prefix = "generic_options", visibility = ['//sys/dev/viapm:__pkg__'])
 
 cc_library(name = "generic_opt_kbd_header", hdrs = [":opt_kbd"],
-    strip_include_prefix = "generic_options", visibility = ['//sys/dev/kbd:__pkg__', '//sys/dev/cyapa:__pkg__', '//sys/dev/gpio:__pkg__', '//sys/dev/vkbd:__pkg__'])
+    strip_include_prefix = "generic_options", visibility = ['//sys/dev/kbd:__pkg__', '//sys/dev/cyapa:__pkg__', '//sys/dev/gpio:__pkg__', '//sys/dev/vkbd:__pkg__', '//sys/net:__pkg__'])
 
 bsd_tree_file(name = "opt_videomode", tree = ":generic_config", member = "opt_videomode.h",
     output = "generic_options/opt_videomode.h", python = "@bsd_sdk//toolchain:extra_python",
