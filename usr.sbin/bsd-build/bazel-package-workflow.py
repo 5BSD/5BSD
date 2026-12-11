@@ -3,12 +3,15 @@
 # Copyright (c) 2026 Kory Heard
 """Qualify, import, and publish a Bazel package set with maintained helpers.
 
-The currently complete hardware integration is ARM64's identity-only profile.
-AMD64 port publication remains gated until Bazel supplies source packages and
-a matching kernel build tree.
+Hardware publication uses the maintained identity and ports checks. On
+AMD64, Bazel also captures a deterministic KERNBUILDDIR bundle from the
+configuration tree and GENERIC kernel, then binds it to the kernel package
+before package import. It supplies generated kernel inputs to native ports;
+Make still orchestrates system-packages and hardware publication.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 
 from importlib.machinery import SourceFileLoader
 
@@ -24,6 +28,14 @@ from importlib.machinery import SourceFileLoader
 PACKAGE_IMPORTER = SourceFileLoader(
     "bazel_package_import",
     str(Path(__file__).with_name("bazel-package-import.py"))).load_module()
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, repository_root,
@@ -115,6 +127,126 @@ def run(argv):
     subprocess.run(list(map(str, argv)), check=True)
 
 
+def _target_outputs(manifest, label):
+    rows = [entry for entry in manifest.get("targets", [])
+            if isinstance(entry, dict) and isinstance(entry.get("target"), dict) and
+            entry["target"].get("label") == label]
+    if len(rows) != 1 or not isinstance(rows[0].get("outputs"), list):
+        raise SystemExit("Bazel artifact manifest lacks exactly one target: " + label)
+    return rows[0]["outputs"]
+
+
+def verify_kernel_artifact(qualification, arch):
+    """Return the captured GENERIC KERNBUILDDIR bundle from its bound receipt."""
+    qualification = Path(qualification)
+    receipt_path = qualification / "receipt.json"
+    manifest_path = qualification / "artifacts/manifest.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    binding = receipt.get("artifacts", {})
+    if (binding.get("manifest") != "artifacts/manifest.json" or
+            binding.get("sha256") != hashlib.sha256(manifest_bytes).hexdigest()):
+        raise SystemExit("kernel artifact manifest is not hash-bound by its receipt")
+    if arch == "amd64":
+        target = "//sys/amd64/conf:generic_kernel_build_tree"
+        expected_name = "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar"
+    elif arch == "aarch64":
+        target = "//sys/arm64/conf:generic_kernel"
+        expected_name = "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic/kernel"
+    else:
+        raise SystemExit("Bazel kernel packages are declared only for AMD64 and ARM64")
+    if (receipt.get("status") != "passed" or receipt.get("target_kind") != "kernel" or
+            receipt.get("target_architecture") != arch or receipt.get("targets") != [target]):
+        raise SystemExit("kernel qualification receipt does not name the selected GENERIC build tree")
+    outputs = [row for row in _target_outputs(manifest, target)
+               if isinstance(row, dict) and isinstance(row.get("name"), str) and
+               row["name"] == expected_name]
+    if len(outputs) != 1:
+        raise SystemExit("GENERIC target must emit exactly one expected kernel artifact")
+    output = outputs[0]
+    source = PACKAGE_IMPORTER._contained_file(qualification / "artifacts", output.get("file"),
+                                               "captured GENERIC kernel artifact")
+    digest = sha256_file(source)
+    if output.get("sha256") != digest or output.get("size") != source.stat().st_size:
+        raise SystemExit("captured GENERIC artifact differs from its artifact manifest")
+    return source, digest
+
+
+def verify_kernel_package_binding(package_qualification, kernel_qualification, arch, output_tree):
+    """Extract the validated build-tree bundle only after package kernel identity matches."""
+    kernel_artifact, artifact_digest = verify_kernel_artifact(kernel_qualification, arch)
+    package_qualification = Path(package_qualification)
+    receipt_path = package_qualification / "receipt.json"
+    manifest_path = package_qualification / "artifacts/manifest.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    binding = receipt.get("artifacts", {})
+    if (receipt.get("status") != "passed" or
+            binding.get("manifest") != "artifacts/manifest.json" or
+            binding.get("sha256") != hashlib.sha256(manifest_bytes).hexdigest()):
+        raise SystemExit("package artifact manifest is not hash-bound by its receipt")
+    package_target, package_dir, _ = PACKAGE_IMPORTER.TARGETS[arch]
+    if (receipt.get("target_kind") != "userland" or
+            receipt.get("target_architecture") != arch or
+            receipt.get("targets") != [package_target]):
+        raise SystemExit("package qualification receipt does not name the selected system target")
+    rows = PACKAGE_IMPORTER._selected_packages(
+        package_qualification, receipt, manifest, arch, package_target, package_dir)
+    kernel_packages = [row for row in rows if row[0].startswith("5BSD-kernel-generic-")]
+    if len(kernel_packages) != 1:
+        raise SystemExit("Bazel package target must emit exactly one GENERIC kernel package")
+    package = kernel_packages[0][1]
+    extracted = subprocess.run(["/usr/bin/tar", "-xOf", str(package),
+                                "boot/kernel/kernel"], check=False,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if extracted.returncode or not extracted.stdout:
+        raise SystemExit("cannot extract kernel from Bazel GENERIC package")
+    package_digest = hashlib.sha256(extracted.stdout).hexdigest()
+    output_tree = Path(output_tree)
+    if output_tree.exists() or output_tree.is_symlink():
+        raise SystemExit("fresh KERNBUILDDIR output path required")
+    output_tree.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".bazel-kernbuild-", dir=output_tree.parent) as temporary:
+        stage = Path(temporary) / "tree"
+        try:
+            from kernel_build_tree import extract as extract_kernel_build_tree
+        except ImportError:
+            helper_path = Path(__file__).resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            spec = importlib.util.spec_from_file_location("kernel_build_tree", helper_path)
+            helper = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(helper)
+            extract_kernel_build_tree = helper.extract
+        if arch == "amd64":
+            tree_kernel_digest = extract_kernel_build_tree(
+                kernel_artifact, stage, expected_sha256=artifact_digest)
+            bundle_digest = artifact_digest
+        else:
+            stage.mkdir(mode=0o700)
+            tree_kernel_digest = artifact_digest
+            (stage / "kernel").write_bytes(kernel_artifact.read_bytes())
+            bundle_digest = None
+        if tree_kernel_digest != package_digest:
+            raise SystemExit("Bazel GENERIC KERNBUILDDIR kernel does not match the kernel package")
+        identity = {
+            "format": 1, "status": "verified", "architecture": arch,
+            "target": ("//sys/amd64/conf:generic_kernel_build_tree" if arch == "amd64"
+                       else "//sys/arm64/conf:generic_kernel"),
+            "artifact_sha256": bundle_digest,
+            "kernel_sha256": tree_kernel_digest,
+            "kernel_qualification_receipt_sha256": hashlib.sha256(
+                (Path(kernel_qualification) / "receipt.json").read_bytes()).hexdigest(),
+            "package_qualification_receipt_sha256": hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
+            "package_archive_sha256": kernel_packages[0][2],
+            "scope": ("Bazel config-generated KERNBUILDDIR plus GENERIC kernel; Make system-packages orchestrates native ports"
+                      if arch == "amd64" else "ARM64 GENERIC kernel identity only"),
+        }
+        (stage / "kernel-identity.json").write_text(
+            json.dumps(identity, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        os.replace(stage, output_tree)
+    return output_tree
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--src", type=Path, required=True)
@@ -122,6 +254,7 @@ def main():
     parser.add_argument("--objtop", type=Path, required=True)
     parser.add_argument("--bazel", type=Path, required=True)
     parser.add_argument("--inputs", type=Path, required=True)
+    parser.add_argument("--kernel-inputs", type=Path, required=True)
     parser.add_argument("--arch", choices=("amd64", "aarch64"), required=True)
     parser.add_argument("--jobs", type=int, required=True)
     parser.add_argument("--pkg", type=Path, default=Path("/usr/local/sbin/pkg-static"))
@@ -144,12 +277,28 @@ def main():
         parser.error("--inputs must be a regular file")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.hardware_backend == "native-ports" and args.arch != "amd64":
+        parser.error("native-ports Bazel publication is currently supported only on AMD64")
+    expected_profile = {
+        ("amd64", "kernel-identity-only"): src / "release/tools/hardware-ports.amd64-identity",
+        ("aarch64", "kernel-identity-only"): src / "release/tools/hardware-ports.aarch64",
+        ("amd64", "native-ports"): src / "release/tools/hardware-ports.amd64",
+    }[(args.arch, args.hardware_backend)]
+    if args.hardware_profile.resolve(strict=True) != expected_profile.resolve(strict=True):
+        parser.error("Bazel package action requires the maintained profile for its selected hardware backend")
     qualify = obj / "bazel-packages"
+    kernel_qualify = obj / "bazel-packages-kernel"
+    kernel_build = obj / "bazel-kernel-build-tree"
     candidate = obj / "bazel-package-candidate"
     hardware_repo = obj / "bazel-package-candidate.hardware"
     if any(path.exists() or path.is_symlink() for path in
-           (qualify, candidate, hardware_repo)):
+           (qualify, kernel_qualify, kernel_build, candidate, hardware_repo)):
         parser.error("qualification and candidate paths must be fresh")
+    run(("/usr/local/bin/python3.12", src / "tools/build/bazel/native-qualify.py",
+         "--src", src, "--objtop", args.objtop, "--bazel", args.bazel,
+         "--output", kernel_qualify, "--jobs", args.jobs, "--inputs", args.kernel_inputs,
+         "--target-arch", args.arch))
+
     run(("/usr/local/bin/python3.12", src / "tools/build/bazel/native-qualify.py",
          "--src", src, "--objtop", args.objtop, "--bazel", args.bazel,
          "--output", qualify, "--jobs", args.jobs, "--inputs", args.inputs,
@@ -168,6 +317,8 @@ def main():
         "receipt_sha256": hashlib.sha256(args.source_receipt.read_bytes()).hexdigest(),
     }
 
+    kernel_build = verify_kernel_package_binding(qualify, kernel_qualify, args.arch,
+                                                 obj / "bazel-kernel-build-tree")
     importer = PACKAGE_IMPORTER
     result = importer.import_packages(qualify / "receipt.json",
                                       qualify / "artifacts/manifest.json",
@@ -181,23 +332,11 @@ def main():
         if record is None or inventory.get("package_archive_sha256") != record["sha256"]:
             raise SystemExit("imported source package differs from its source inventory: " + package)
     if args.hardware_backend == "native-ports":
-        if result["target_architecture"] != "amd64":
-            raise SystemExit("native-ports Bazel publication is currently supported only on AMD64")
         package_names = {record["name"] for record in result["packages"]}
         missing = {"5BSD-src", "5BSD-src-sys"} - package_names
         if missing:
             raise SystemExit("AMD64 native-hardware ports require Bazel source package artifacts "
                              "5BSD-src and 5BSD-src-sys; absent: " + ", ".join(sorted(missing)))
-        raise SystemExit("AMD64 native-hardware ports also require a Bazel-generated KERNBUILDDIR "
-                         "whose kernel matches the imported kernel package; that artifact is not "
-                         "yet in the native-qualify contract")
-    identity_profile = {
-        "amd64": src / "release/tools/hardware-ports.amd64-identity",
-        "aarch64": src / "release/tools/hardware-ports.aarch64",
-    }.get(result["target_architecture"])
-    if (args.hardware_backend != "kernel-identity-only" or identity_profile is None or
-            args.hardware_profile.resolve(strict=True) != identity_profile.resolve(strict=True)):
-        raise SystemExit("Bazel package action requires the maintained target-specific identity-only profile")
     if source_binding["freebsd_version"] != result["pkg_freebsd_version"]:
         raise SystemExit("package FreeBSD_version differs from the qualified source version")
     if args.allow_debug_publication and args.advance_latest != "no":
@@ -260,7 +399,7 @@ def main():
         base_repository=base_repository, import_record=candidate / "import.json",
         repo_manifest=obj / "bazel-base-repository.json", hardware_repo=hardware_repo,
         hardware_profile=args.hardware_profile, hardware_backend=args.hardware_backend,
-        ports=args.ports, kernel_build=candidate / "kernel-identity", pkg=args.pkg,
+        ports=args.ports, kernel_build=kernel_build, pkg=args.pkg,
         source_receipt=args.source_receipt,
         allow_debug=args.allow_debug_publication, signing_key=args.signing_key)
     run(make_args)

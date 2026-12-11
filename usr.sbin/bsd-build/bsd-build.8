@@ -85,24 +85,30 @@ target, imports only receipt-bound archives, validates package ABI, version,
 hashes and the source
 .Va __FreeBSD_version ,
 then checks and publishes through the maintained hardware helpers. The
-candidate and publication remain under
+package action separately qualifies the GENERIC kernel target and compares its
+captured binary hash with the kernel archive before importing any package. Its
+private kernel identity directory carries that binary and a receipt binding;
+it is not a Make-equivalent kernel object tree. The maintained hardware target
+still validates the identity and runs any selected ports through its existing
+checks. The candidate and publication remain under
 .Pa /usr/obj ;
 the shared
 .Pa latest
 pointer advances only after combined publication and final source-provenance
 checks. Debug-malloc test publication is always a candidate and cannot advance
 .Pa latest .
-ARM64 currently supports the maintained kernel-identity-only profile. Standard
-AMD64 hardware publication remains gated until qualification provides a
-matching kernel build directory. Bazel emits the
+ARM64 currently supports the maintained kernel-identity-only profile. AMD64
+native-port publication uses a receipt-bound Bazel KERNBUILDDIR bundle
+containing the GENERIC config-generated files and matching kernel. Bazel emits the
 .Pa 5BSD-src
 and
 .Pa 5BSD-src-sys
 packages from Git-tracked files inventoried against the captured source
 provenance receipt; package import checks those inventory bindings and archive
-hashes before native ports can consume them. The action reports any missing
-artifact or binding after receipt validation and does not build base payloads
-with Make.
+hashes before native ports can consume them. The action does not build base
+payloads with Make. Make still orchestrates system-packages and native-port
+publication; the bundle supplies generated kernel inputs to port modules and
+is checked against the kernel package before import.
 Bundle signing, verified boot, and protection against compromised root are
 separate properties; this publication path verifies only the checks it runs.
 World package creation rejects conflicting installation metadata before
@@ -1601,10 +1607,16 @@ and combined-publication checks. It may advance the repository's
 link only after complete publication and provenance verification;
 .Fl -candidate-publication
 leaves that link unchanged. Package publication does not install packages or
-reboot the host. Only the GENERIC kernel is currently supported. The Bazel
-package path currently supports the kernel-identity-only hardware profile;
-native ports publication still requires a Bazel-generated kernel build
-directory in the package artifact contract. Nonempty src.conf, make.conf or
+reboot the host. Only the GENERIC kernel is currently supported. The package
+workflow separately qualifies the GENERIC kernel. On AMD64 it also qualifies
+a deterministic bundle of the GENERIC configuration output directory and
+kernel, validates its paths and file types, extracts it under
+.Pa /usr/obj ,
+and checks the kernel hash against the package before import. The tree
+contains config-generated headers and sources used by native port modules;
+Make continues to run system-packages and the hardware publication checks.
+ARM64 package builds retain kernel identity checks without a native-port tree.
+Nonempty src.conf, make.conf or
 source-environment overrides, custom kernel directories, incremental mode,
 debug profile and signed bundle output are rejected because their semantics
 are not mapped to the source graph yet. Package builds use the production

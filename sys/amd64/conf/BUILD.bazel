@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_kernel_config.bzl", "bsd_kernel_config")
+load("//tools/build/bazel:bsd_kernel_build_tree.bzl", "bsd_kernel_build_tree")
 load("//tools/build/bazel:kernel_option_settings.bzl", "KERNEL_OPTION_SETTINGS", "KERNEL_OPTION_DEFAULTS", "KERNEL_DEVICE_OPTIONS")
 # Configuration sources remain ordinary inputs, including DEFAULTS and includes.
 filegroup(name = "configuration_inputs", srcs = glob(["*"], exclude = ["BUILD.bazel"]), visibility = ["//visibility:public"])
@@ -909,6 +910,15 @@ filegroup(name = "generic_kernel_debug", srcs = [":generic_kernel"], output_grou
 
 load("//tools/build/bazel:bsd_kernel_installation.bzl", "kernel_installation")
 kernel_installation(name = "install_manifest", kernel = ":generic_kernel", debug = ":generic_kernel_debug", epoch = 0)
+bsd_kernel_build_tree(
+    name = "generic_kernel_build_tree",
+    config_tree = ":generic_config",
+    kernel = ":generic_kernel",
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib"],
+    visibility = ["//visibility:public"],
+)
 
 # Original GENERIC watchdog option header, also consumed by its module.
 bsd_tree_file(name = "opt_amdsbwd", tree = ":generic_config", member = "opt_amdsbwd.h",

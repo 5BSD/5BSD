@@ -1040,10 +1040,18 @@ plan(void)
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
+   const char *kernel_input=format("%s/bazel-packages-kernel-inputs.json",request.run);
+   s=step("bazel-packages-kernel-inputs");
+   args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
+       "--template",get("bazel-inputs"),"--output",kernel_input,"--action",
+       !strcmp(request.arch,"amd64")?"kernel-tree":"kernel",
+       "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
+       "--production",request.production?"yes":"no","--src",SOURCE,
+       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
    s=step("bazel-packages-workflow");
    args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/bazel-package-workflow.py",
        "--src",SOURCE,"--obj",request.run,"--objtop",execution_objtop(),"--bazel",get("bazel"),
-       "--inputs",input,"--arch",request.arch,"--jobs",format("%u",request.jobs),
+       "--inputs",input,"--kernel-inputs",kernel_input,"--arch",request.arch,"--jobs",format("%u",request.jobs),
        "--pkg",package_tool,
        "--ports",get("ports"),"--publish-repository",get("publish-repository"),
        "--hardware-profile",get("hardware-profile"),"--hardware-backend",

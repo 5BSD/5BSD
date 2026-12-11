@@ -1985,6 +1985,9 @@ assert request['verification_scope']=='receipt-bound-Bazel-package-import-and-co
 steps=[row for row in rows if row['record']=='step']
 inputs=next(row['argv'] for row in steps if row['name']=='bazel-packages-inputs')
 workflow=next(row['argv'] for row in steps if row['name']=='bazel-packages-workflow')
+kernel_inputs=next(row['argv'] for row in steps if row['name']=='bazel-packages-kernel-inputs')
+assert kernel_inputs[kernel_inputs.index('--action')+1]=='kernel'
+assert workflow[workflow.index('--kernel-inputs')+1].endswith('/bazel-packages-kernel-inputs.json')
 assert inputs[inputs.index('--action')+1]=='packages'
 assert inputs[inputs.index('--production')+1]=='yes'
 assert workflow[workflow.index('--arch')+1]=='aarch64'

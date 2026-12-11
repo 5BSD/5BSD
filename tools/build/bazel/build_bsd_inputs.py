@@ -123,9 +123,9 @@ def prepare(template, output, action, arch, kernel, jobs, production,
     for item in actions:
         selected = dict(config)
         selected['tests'] = []
-        selected['target-kind'] = 'kernel' if item == 'kernel' else 'userland'
+        selected['target-kind'] = 'kernel' if item in ('kernel', 'kernel-tree') else 'userland'
         settings = dict(selected.get('build-settings', {}))
-        if item != 'kernel':
+        if item not in ('kernel', 'kernel-tree'):
             settings.update(settings_from_profile)
         settings['//tools/build/bazel/config:malloc_production'] = bool(production)
         settings['//tools/build/bazel/config:build_jobs'] = jobs
@@ -135,6 +135,10 @@ def prepare(template, output, action, arch, kernel, jobs, production,
             selected['targets'] = ['//:world_installation_candidates']
         elif item == 'packages':
             selected['targets'] = [f'//:{arch}_system_packages']
+        elif item == 'kernel-tree':
+            if arch != 'amd64':
+                raise ValueError('Make native ports consume a full Bazel KERNBUILDDIR bundle on AMD64 only')
+            selected['targets'] = [f'//sys/{arch}/conf:generic_kernel_build_tree']
         else:
             selected['targets'] = [f'//sys/{arch}/conf:generic_kernel']
         dest = output if len(actions) == 1 else output.with_name(output.name + '-' + item)
@@ -153,7 +157,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--template', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--action', choices=('build', 'world', 'kernel', 'packages'), required=True)
+    parser.add_argument('--action', choices=('build', 'world', 'kernel', 'kernel-tree', 'packages'), required=True)
     parser.add_argument('--arch', choices=('amd64', 'aarch64', 'riscv64'), required=True)
     parser.add_argument('--kernel', required=True)
     parser.add_argument('--jobs', type=int, required=True)

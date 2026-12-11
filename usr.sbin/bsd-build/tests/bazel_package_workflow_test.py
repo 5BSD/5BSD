@@ -4,8 +4,10 @@
 """Tests source receipt checks and the maintained Bazel publication target."""
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 
@@ -20,6 +22,30 @@ SPEC.loader.exec_module(WORKFLOW)
 
 
 class BazelPackageWorkflowTest(unittest.TestCase):
+    def test_arm64_kernel_receipt_remains_identity_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            qualification = root / "qualification"
+            capture = qualification / "artifacts"
+            capture.mkdir(parents=True)
+            payload = b"ARM64 GENERIC kernel"
+            (capture / "kernel").write_bytes(payload)
+            manifest = {"format": 1, "targets": [{
+                "target": {"label": "//sys/arm64/conf:generic_kernel"},
+                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic/kernel",
+                             "file": "kernel", "size": len(payload),
+                             "sha256": hashlib.sha256(payload).hexdigest()}]}]}
+            encoded = json.dumps(manifest).encode()
+            (capture / "manifest.json").write_bytes(encoded)
+            (qualification / "receipt.json").write_text(json.dumps({
+                "status": "passed", "target_kind": "kernel", "target_architecture": "aarch64",
+                "targets": ["//sys/arm64/conf:generic_kernel"],
+                "artifacts": {"manifest": "artifacts/manifest.json",
+                              "sha256": hashlib.sha256(encoded).hexdigest()}}))
+            kernel, digest = WORKFLOW.verify_kernel_artifact(qualification, "aarch64")
+            self.assertEqual(kernel.read_bytes(), payload)
+            self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
+
     def test_source_inventory_receipt_verification(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -70,6 +96,157 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             result = WORKFLOW.verify_source_package_inputs(
                 qualification, manifest, receipt_path, "aarch64")
             self.assertEqual(set(result), {"src", "src-sys"})
+
+    def test_kernel_package_matches_receipt_bound_kernel_before_import(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            kernel = b"qualified GENERIC kernel\n"
+            kernel_qualification = root / "kernel-qualification"
+            kernel_capture = kernel_qualification / "artifacts"
+            kernel_capture.mkdir(parents=True)
+            kernel_file = kernel_capture / "kernel"
+            kernel_file.write_bytes(kernel)
+            import importlib.util
+            helper_path = SCRIPT.resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            helper_spec = importlib.util.spec_from_file_location("kernel_build_tree", helper_path)
+            helper = importlib.util.module_from_spec(helper_spec)
+            helper_spec.loader.exec_module(helper)
+            config_tree = root / "config-tree"
+            config_tree.mkdir()
+            for name in helper.REQUIRED_PATHS:
+                if name != "kernel":
+                    (config_tree / name).write_bytes((name + "\n").encode())
+            (config_tree / "machine").symlink_to("/usr/src/sys/amd64/include")
+            bundle_path = kernel_capture / "bundle.tar"
+            bundle_hash = helper.create(config_tree, kernel_file, bundle_path)
+            bundle_bytes = bundle_path.read_bytes()
+            kernel_manifest = {"format": 1, "targets": [{
+                "target": {"label": "//sys/amd64/conf:generic_kernel_build_tree"},
+                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
+                             "file": "bundle.tar", "size": len(bundle_bytes),
+                             "sha256": bundle_hash}]}]}
+            kernel_manifest_bytes = json.dumps(kernel_manifest).encode()
+            (kernel_capture / "manifest.json").write_bytes(kernel_manifest_bytes)
+            (kernel_qualification / "receipt.json").write_text(json.dumps({
+                "status": "passed", "target_kind": "kernel", "target_architecture": "amd64",
+                "targets": ["//sys/amd64/conf:generic_kernel_build_tree"],
+                "artifacts": {"manifest": "artifacts/manifest.json",
+                              "sha256": hashlib.sha256(kernel_manifest_bytes).hexdigest()}}))
+
+            package_qualification = root / "package-qualification"
+            package_capture = package_qualification / "artifacts"
+            package_capture.mkdir(parents=True)
+            package_file = package_capture / "kernel.pkg"
+            with tarfile.open(package_file, "w", format=tarfile.USTAR_FORMAT) as archive:
+                info = tarfile.TarInfo("./boot/kernel/kernel")
+                info.size = len(kernel)
+                archive.addfile(info, io.BytesIO(kernel))
+            package_bytes = package_file.read_bytes()
+            package_manifest = {"format": 1, "targets": [{
+                "target": {"label": "//:amd64_system_packages"},
+                "outputs": [{"name": "bazel-out/freebsd-opt/bin/amd64_system_packages/5BSD-kernel-generic-1.pkg",
+                             "file": "kernel.pkg", "size": len(package_bytes),
+                             "sha256": hashlib.sha256(package_bytes).hexdigest()}]}]}
+            package_manifest_bytes = json.dumps(package_manifest).encode()
+            (package_capture / "manifest.json").write_bytes(package_manifest_bytes)
+            (package_qualification / "receipt.json").write_text(json.dumps({
+                "status": "passed", "target_kind": "userland", "target_architecture": "amd64",
+                "targets": ["//:amd64_system_packages"],
+                "artifacts": {"manifest": "artifacts/manifest.json",
+                              "sha256": hashlib.sha256(package_manifest_bytes).hexdigest()}}))
+
+            tree = WORKFLOW.verify_kernel_package_binding(
+                package_qualification, kernel_qualification, "amd64", root / "kernel-tree")
+            self.assertEqual((tree / "kernel").read_bytes(), kernel)
+            identity = json.loads((tree / "kernel-identity.json").read_text())
+            self.assertEqual(identity["status"], "verified")
+            self.assertEqual(identity["kernel_sha256"], hashlib.sha256(kernel).hexdigest())
+            self.assertEqual(identity["artifact_sha256"], bundle_hash)
+            self.assertIn("Make system-packages orchestrates native ports", identity["scope"])
+            self.assertEqual((tree / "opt_global.h").read_bytes(), b"opt_global.h\n")
+
+            package_receipt = package_qualification / "receipt.json"
+            valid_package_receipt = package_receipt.read_bytes()
+            tampered_receipt = json.loads(valid_package_receipt)
+            tampered_receipt["artifacts"]["sha256"] = "0" * 64
+            package_receipt.write_text(json.dumps(tampered_receipt))
+            with self.assertRaisesRegex(SystemExit, "not hash-bound"):
+                WORKFLOW.verify_kernel_package_binding(
+                    package_qualification, kernel_qualification, "amd64", root / "tampered-receipt")
+            package_receipt.write_bytes(valid_package_receipt)
+
+            manifest_path = kernel_capture / "manifest.json"
+            altered = json.loads(manifest_path.read_text())
+            altered["targets"][0]["outputs"][0]["name"] += ".unexpected"
+            altered_bytes = json.dumps(altered).encode()
+            manifest_path.write_bytes(altered_bytes)
+            kernel_receipt_path = kernel_qualification / "receipt.json"
+            altered_receipt = json.loads(kernel_receipt_path.read_text())
+            altered_receipt["artifacts"]["sha256"] = hashlib.sha256(altered_bytes).hexdigest()
+            kernel_receipt_path.write_text(json.dumps(altered_receipt))
+            with self.assertRaisesRegex(SystemExit, "exactly one expected kernel artifact"):
+                WORKFLOW.verify_kernel_artifact(kernel_qualification, "amd64")
+
+    def test_kernel_package_mismatch_rejected_before_tree_creation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            kernel_qualification = root / "kernel-qualification"
+            capture = kernel_qualification / "artifacts"
+            capture.mkdir(parents=True)
+            data = b"qualified kernel"
+            (capture / "kernel").write_bytes(data)
+            import importlib.util
+            helper_path = SCRIPT.resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            helper_spec = importlib.util.spec_from_file_location("kernel_build_tree", helper_path)
+            helper = importlib.util.module_from_spec(helper_spec)
+            helper_spec.loader.exec_module(helper)
+            config_tree = root / "config-tree"
+            config_tree.mkdir()
+            for name in helper.REQUIRED_PATHS:
+                if name != "kernel":
+                    (config_tree / name).write_bytes((name + "\n").encode())
+            bundle_path = capture / "bundle.tar"
+            bundle_hash = helper.create(config_tree, capture / "kernel", bundle_path)
+            bundle_bytes = bundle_path.read_bytes()
+            manifest = {"format": 1, "targets": [{
+                "target": {"label": "//sys/amd64/conf:generic_kernel_build_tree"},
+                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
+                             "file": "bundle.tar", "size": len(bundle_bytes),
+                             "sha256": bundle_hash}]}]}
+            payload = json.dumps(manifest).encode()
+            (capture / "manifest.json").write_bytes(payload)
+            (kernel_qualification / "receipt.json").write_text(json.dumps({
+                "status": "passed", "target_kind": "kernel", "target_architecture": "amd64",
+                "targets": ["//sys/amd64/conf:generic_kernel_build_tree"],
+                "artifacts": {"manifest": "artifacts/manifest.json",
+                              "sha256": hashlib.sha256(payload).hexdigest()}}))
+            package_qualification = root / "package-qualification"
+            pcapture = package_qualification / "artifacts"
+            pcapture.mkdir(parents=True)
+            package_file = pcapture / "kernel.pkg"
+            with tarfile.open(package_file, "w", format=tarfile.USTAR_FORMAT) as archive:
+                mismatched = b"different kernel"
+                info = tarfile.TarInfo("./boot/kernel/kernel")
+                info.size = len(mismatched)
+                archive.addfile(info, io.BytesIO(mismatched))
+            package_bytes = package_file.read_bytes()
+            pmanifest = {"format": 1, "targets": [{
+                "target": {"label": "//:amd64_system_packages"},
+                "outputs": [{"name": "bazel-out/freebsd-opt/bin/amd64_system_packages/5BSD-kernel-generic-1.pkg",
+                             "file": "kernel.pkg", "size": len(package_bytes),
+                             "sha256": hashlib.sha256(package_bytes).hexdigest()}]}]}
+            pbytes = json.dumps(pmanifest).encode()
+            (pcapture / "manifest.json").write_bytes(pbytes)
+            (package_qualification / "receipt.json").write_text(json.dumps({
+                "status": "passed", "target_kind": "userland", "target_architecture": "amd64",
+                "targets": ["//:amd64_system_packages"],
+                "artifacts": {"manifest": "artifacts/manifest.json",
+                              "sha256": hashlib.sha256(pbytes).hexdigest()}}))
+            tree = root / "kernel-tree"
+            with self.assertRaisesRegex(SystemExit, "does not match the kernel package"):
+                WORKFLOW.verify_kernel_package_binding(
+                    package_qualification, kernel_qualification, "amd64", tree)
+            self.assertFalse(tree.exists())
 
     def test_publication_uses_maintained_system_packages_target(self):
         root = Path("/usr/obj/work")

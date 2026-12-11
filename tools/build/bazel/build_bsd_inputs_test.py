@@ -113,6 +113,18 @@ class BuildBsdInputsTest(unittest.TestCase):
             self.prepare(self.template, self.output, 'packages',
                                      'riscv64', 'GENERIC', 16, True)
 
+    def test_kernel_tree_action_selects_amd64_bundle_only(self):
+        result = self.prepare(self.template, self.output, 'kernel-tree',
+                              'amd64', 'GENERIC', 16, True)
+        self.assertEqual(result, [('kernel-tree', self.output)])
+        config = self.load()
+        self.assertEqual(config['target-kind'], 'kernel')
+        self.assertEqual(config['targets'],
+                         ['//sys/amd64/conf:generic_kernel_build_tree'])
+        with self.assertRaisesRegex(ValueError, 'AMD64 only'):
+            self.prepare(self.template, self.output, 'kernel-tree',
+                         'aarch64', 'GENERIC', 16, True)
+
     def test_rejects_unsupported_kernel_and_non_format5(self):
         with self.assertRaisesRegex(ValueError, 'only the declared GENERIC'):
             self.prepare(self.template, self.output, 'kernel',
