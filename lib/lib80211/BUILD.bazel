@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library", "cc_test")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(
     name = "headers",
@@ -8,7 +9,7 @@ cc_library(
     strip_include_prefix = ".",
     visibility = ["//visibility:public"],
 )
-cc_library(
+bsd_cc_library(
     name = "80211",
     srcs = ["lib80211_regdomain.c", "lib80211_ioctl.c"],
     deps = [":headers", "//lib/libsbuf:sbuf", "//lib/libexpat:bsdxml"],
@@ -18,7 +19,7 @@ cc_library(
 )
 bsd_component_archive(
     name = "static_archive",
-    groups = [":80211"],
+    groups = [":80211_archive_variants"],
     target_compatible_with = _PLATFORM,
     visibility = ["//visibility:public"],
 )
