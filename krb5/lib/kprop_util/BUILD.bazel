@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
-load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 # Make declares INTERNALLIB: no independently installed payload.
-[cc_library(
+[bsd_cc_library(
     name = "kprop_util" + suffix,
     srcs = ["//crypto/krb5/src/kprop:kprop_util.c"],
     deps = ["//crypto/krb5/src/kprop:headers", "//crypto/krb5/src/include:internal_headers"],
@@ -11,6 +11,6 @@ load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
     target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//krb5:__subpackages__"],
 ) for suffix, flags, defines in [("", [], []), ("_pie", ["-fpie"], ["PIC"])]]
-bsd_component_archive(name = "static_archive", groups = [":kprop_util"], visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":kprop_util_archive_variants"], visibility = ["//visibility:public"])
 
-bsd_component_archive(name = "pie_archive", groups = [":kprop_util_pie"], visibility = ["//visibility:public"])
+bsd_component_archive(name = "pie_archive", groups = [":kprop_util_pie_archive_variants"], visibility = ["//visibility:public"])

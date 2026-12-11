@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
-load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_shared_library", "cc_test")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 load(":rename.bzl", "verto_rename")
 verto_rename(
     name = "rename",
@@ -9,7 +10,7 @@ verto_rename(
     redirect = "@bsd_sdk//toolchain:stdout_redirect",
     runtime = ["@bsd_sdk//toolchain:awk_runtime"],
 )
-cc_library(
+bsd_cc_library(
     name = "verto",
     srcs = ["//crypto/krb5/src/util/verto:" + f for f in ["module.c", "verto-k5ev.c", "verto.c"]],
     hdrs = [":rename"],
@@ -20,7 +21,7 @@ cc_library(
     target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"],
 )
-bsd_component_archive(name = "static_archive", groups = [":verto"], visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":verto_archive_variants"], visibility = ["//visibility:public"])
 cc_shared_library(
     name = "verto_shared",
     deps = [":verto"],
