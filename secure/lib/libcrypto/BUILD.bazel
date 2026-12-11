@@ -2,6 +2,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_import", "cc_library", "cc_shared_library", "cc_test")
 load(":buildinfo.bzl", "openssl_buildinfo")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//crypto/openssl:crypto_sources_amd64.bzl", "AMD64_CRYPTO_SOURCES", "AMD64_ASM_SOURCES")
 load("//crypto/openssl:crypto_sources_selected.bzl", "AMD64_CORE_SOURCE_ORDER", "AARCH64_CORE_SOURCE_ORDER", "RISCV64_CORE_SOURCE_ORDER")
@@ -45,7 +46,7 @@ cc_library(name = "buildinfo_headers", hdrs = [":buildinfo"],
     strip_include_prefix = "/secure/lib/libcrypto",
     visibility = ["//secure/lib/libssl:__pkg__", "//secure/usr.bin/openssl:__pkg__"])
 [
-    cc_library(name = name, srcs = sources, linkstatic = True,
+    bsd_cc_library(name = name, srcs = sources, linkstatic = True,
         implementation_deps = ["//crypto/openssl:core_compilation_headers", ":buildinfo_headers"],
         copts = flags + _KTLS, features = ["bsd_openssl_pic"],
         target_compatible_with = _PLATFORM)
@@ -57,15 +58,20 @@ cc_library(name = "buildinfo_headers", hdrs = [":buildinfo"],
             for arch, labels in _SOURCES.items()}), _ASM_COPTS),
     ]
 ]
-cc_library(name = "arm_crypto_objects", srcs = _ARM_CRYPTO, linkstatic = True,
+bsd_cc_library(name = "arm_crypto_objects", srcs = _ARM_CRYPTO, linkstatic = True,
     implementation_deps = ["//crypto/openssl:core_compilation_headers", ":buildinfo_headers"],
     copts = AARCH64_CORE_ASM_COPTS + ["-march=armv8-a+crypto"] + _KTLS,
     features = ["bsd_openssl_pic"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"])
-bsd_component_archive(name = "static_archive", groups = _GROUPS,
+_ARCHIVE_GROUPS = select({
+    ":target_amd64": [":crypto_objects_archive_variants", ":nist_objects_archive_variants", ":asm_objects_archive_variants"],
+    ":target_aarch64": [":crypto_objects_archive_variants", ":nist_objects_archive_variants", ":asm_objects_archive_variants", ":arm_crypto_objects_archive_variants"],
+    ":target_riscv64": [":crypto_objects_archive_variants", ":nist_objects_archive_variants"],
+})
+bsd_component_archive(name = "static_archive", groups = _ARCHIVE_GROUPS,
     object_order = select(_ORDINARY_ORDER), target_compatible_with = _PLATFORM,
     visibility = ["//visibility:public"])
-bsd_component_archive(name = "pic_archive", groups = _GROUPS, pic = True,
+bsd_component_archive(name = "pic_archive", groups = _ARCHIVE_GROUPS, pic = True,
     object_order = select({arch: [name[:-2] + ".pic.o" for name in order]
         for arch, order in _ORDINARY_ORDER.items()}), target_compatible_with = _PLATFORM)
 cc_import(name = "archive_link", static_library = ":static_archive", pic_static_library = ":pic_archive",
