@@ -6359,9 +6359,10 @@ or an unlinked directory) matches no rule; one that cannot be named at
 all is refused with
 .Er EACCES
 .Pq Li dq:::standing-miss No reason 5
-when a
+when any
 .Dv DQ_STANDING_ERRNO
-rule of the root names the operation.
+rule of the process root names the operation, wherever its path: the
+kernel cannot tell where an unnamed directory lies.
 The name is taken under the destination's vnode locks from the name
 cache alone; when the cache cannot give it, the kernel releases the
 call's vnodes, names the directory without them and redoes the call,
@@ -6409,8 +6410,19 @@ another process becomes reachable, exactly as under a controller that
 passes the same names, so pass subtrees only whose writers and mounts are
 trusted.
 The rules decide lookups only: a descriptor the program already holds
-(opened before the attach, or received) writes without one, and a mount
-point, a kernel-consumer lookup, is never decided by a rule.
+(opened before the attach, or received) writes without one, so does a
+file opened by handle
+.Po
+.Xr fhopen 2
+and
+.Xr fhlink 2 Ns 's
+source, after
+.Xr getfh 2
+of a name a rule only reads, which needs
+.Dv PRIV_VFS_FHOPEN
+.Pc ,
+and a mount point, a kernel-consumer lookup, is never decided by a
+rule.
 .Pp
 .Sy Changes .
 .Dv DQ_IOC_STANDING_DEL

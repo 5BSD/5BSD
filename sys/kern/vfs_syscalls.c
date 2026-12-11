@@ -2363,8 +2363,13 @@ kern_linkat_dqimpl(struct thread *td, int fd1, int fd2, const char *path1,
 			}
 		}
 		error = kern_linkat_vp(td, nd.ni_vp, fd2, path2, segflag);
-		/* 5BSD: a redo stops for a signal, as kern_renameat's. */
-		if (error == ERELOOKUP && (error = sig_intr()) == 0)
+		/*
+		 * 5BSD: dq's destination redo (dqres_dest_check) stops for a
+		 * signal, as kern_renameat's does; a file system's ERELOOKUP
+		 * retries as upstream's, which link(2) never interrupts.
+		 */
+		if (error == ERELOOKUP && dqres_dest_redo(td) &&
+		    (error = sig_intr()) == 0)
 			error = ERELOOKUP;
 	} while (error ==  EAGAIN || error == ERELOOKUP);
 	return (error);
@@ -2423,6 +2428,9 @@ kern_linkat_vp(struct thread *td, struct vnode *vp, int fd, const char *path,
 		 * EEXIST and EXDEV (SR-W 2.3, 2.4); ERELOOKUP redoes the call.
 		 */
 		error = dqres_dest_check(td, &nd, DQ_ROP_LINK);
+		/* Test kernels: a file system's retry, a signal pending. */
+		if (error == 0 && dqres_link_relookup_inject(td))
+			error = ERELOOKUP;
 		if (error != 0) {
 			NDFREE_PNBUF(&nd);
 			if (nd.ni_vp == NULL)
@@ -6627,8 +6635,13 @@ kern_fhlinkat_dqimpl(struct thread *td, int fd, const char *path,
 #endif
 		VOP_UNLOCK(vp);
 		error = kern_linkat_vp(td, vp, fd, path, pathseg);
-		/* 5BSD: a redo stops for a signal, as kern_renameat's. */
-		if (error == ERELOOKUP && (error = sig_intr()) == 0)
+		/*
+		 * 5BSD: dq's destination redo (dqres_dest_check) stops for a
+		 * signal, as kern_renameat's does; a file system's ERELOOKUP
+		 * retries as upstream's, which link(2) never interrupts.
+		 */
+		if (error == ERELOOKUP && dqres_dest_redo(td) &&
+		    (error = sig_intr()) == 0)
 			error = ERELOOKUP;
 	} while (error == EAGAIN || error == ERELOOKUP);
 	return (error);

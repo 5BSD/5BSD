@@ -631,6 +631,8 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 					  .fh_maxpoint = 4 },
 	[DQ_FI_FOLLOW] =		{ .fh_wmesg = "dqfifo",
 					  .fh_maxpoint = 3 },
+	[DQ_FI_DEST] =			{ .fh_wmesg = "dqfidst",
+					  .fh_maxpoint = 1 },
 };
 
 void
@@ -1058,6 +1060,46 @@ dq_faultinj_standing_refuse_writes(void)
 {
 
 	return (dq_faultinj_take(&dq_faultinj_standing_refuse));
+}
+
+/*
+ * SR-W implementation review 1: debug.dq.dest_park (with dest_park_wait
+ * and dest_park_release) parks a rename or link in dqres_dest_settle after
+ * it named the stored destination and before the redo, with no vnode lock
+ * held (I-M1: the namespace can change under the stored reference);
+ * debug.dq.link_relookup makes the next N links take a file system's
+ * ERELOOKUP retry with SIGUSR1 posted (I-M2).
+ */
+SYSCTL_PROC(_debug_dq, OID_AUTO, dest_park,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_DEST,
+    dq_faultinj_hold_arm_sysctl, "IU",
+    "Test kernel only: park the next destination settle (1)");
+SYSCTL_PROC(_debug_dq, OID_AUTO, dest_park_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, DQ_FI_DEST,
+    dq_faultinj_hold_wait_sysctl, "S",
+    "Test kernel only: sleep until N are parked at dest_park");
+SYSCTL_PROC(_debug_dq, OID_AUTO, dest_park_release,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_DEST,
+    dq_faultinj_hold_release_sysctl, "IU",
+    "Test kernel only: let every thread parked at dest_park go");
+static u_int dq_faultinj_link_relookups;
+SYSCTL_UINT(_debug_dq, OID_AUTO, link_relookup, CTLFLAG_RW,
+    &dq_faultinj_link_relookups, 0,
+    "Test kernel only: the next N links retry on ERELOOKUP with SIGUSR1 "
+    "posted");
+
+void
+dq_faultinj_dest_park(void)
+{
+
+	dq_faultinj_pause_at(DQ_FI_DEST, 1);
+}
+
+bool
+dq_faultinj_link_relookup(void)
+{
+
+	return (dq_faultinj_take(&dq_faultinj_link_relookups));
 }
 
 struct dq_faultinj_fullpath {

@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <jail.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3147,6 +3148,160 @@ ATF_TC_BODY(srw_p15_ancestor_swap, tc)
 	dqt_fini(&c);
 }
 
+/*
+ * SR-P17 (implementation review 1 I-M1): the stored destination of a redo
+ * is never released under the rename's vnode locks.  The lock-free walk
+ * gives up once, the rename parks after naming the directory A with no
+ * lock held; meanwhile A is removed and a new directory made at its name;
+ * the redo then walks to the new directory, and the reference to A (its
+ * last: A is unlinked) is dropped only after the call's vnodes are
+ * unlocked.  The rename lands in the new directory, nothing hangs, and the
+ * run's WITNESS output must stay clean (the run is VM_CLEAN only then).
+ */
+#define	SRW_PARK_WAIT_MS	(300 * 1000)
+
+struct srw_p17 {
+	char	 from[256], to[256];
+};
+
+static void
+c_srw_p17(void *arg, void *result)
+{
+	const struct srw_p17 *a = arg;
+	struct dqt_rr *rr = result;
+
+	DQT_RR(*rr, rename(a->from, a->to));
+}
+
+DQ_TC_CLEANUP(srw_p17_dest_stale_released_unlocked);
+ATF_TC_BODY(srw_p17_dest_stale_released_unlocked, tc)
+{
+	struct dqt_achild ch;
+	struct srw_p17 a;
+	struct dqt_ctl c;
+	struct dqt_rr rr;
+	struct stat st1, st2;
+
+	dqt_require_fault_knob(DEST_SMR_ABORT);
+	dqt_require_fault_knob(DQT_HOOK_DEST);
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("p"));
+	mkdirs(at("p/A"));
+	mkfile(at("f"));
+	ATF_REQUIRE_EQ(0, stat(at("p/A"), &st1));
+	memset(&a, 0, sizeof(a));
+	strlcpy(a.from, at("f"), sizeof(a.from));
+	strlcpy(a.to, at("p/A/f"), sizeof(a.to));
+	dqt_init(&c);
+	/* A RENAME rule elsewhere makes the destination check run. */
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(RENAME),
+	    DQ_STANDING_ERRNO, EACCES);
+	knob_set(DEST_SMR_ABORT, 1);
+	dqt_hook_arm(DQT_HOOK_DEST, 1);
+	dqt_attach_spawn(&c, &ch, c_srw_p17, &a);
+	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_DEST, 1, SRW_PARK_WAIT_MS),
+	    "the rename did not park after naming its destination");
+	/* A goes; a new directory takes its name. */
+	ATF_REQUIRE_EQ(0, rmdir(at("p/A")));
+	mkdirs(at("p/A"));
+	ATF_REQUIRE_EQ(0, stat(at("p/A"), &st2));
+	ATF_REQUIRE(st1.st_ino != st2.st_ino || st1.st_gen != st2.st_gen);
+	dqt_hook_release(DQT_HOOK_DEST);
+	memset(&rr, 0, sizeof(rr));
+	dqt_attach_collect(&ch, &rr, sizeof(rr));
+	ATF_CHECK_EQ_MSG(0, rr.err, "rename: %s", strerror(rr.err));
+	ATF_CHECK_EQ(0, access(at("p/A/f"), F_OK));
+	ATF_CHECK_EQ(0u, knob_get(DEST_SMR_ABORT));
+	/* The controller was asked once: the redo replayed its answer. */
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, a.from, a.to));
+	dqt_fini(&c);
+}
+ATF_TC_CLEANUP(srw_p17_dest_stale_released_unlocked, tc)
+{
+	u_int zero;
+
+	zero = 0;
+	(void)sysctlbyname(DEST_SMR_ABORT, NULL, NULL, &zero, sizeof(zero));
+	dqt_hooks_cleanup();
+}
+
+/*
+ * SR-P18 (implementation review 1 I-M2): an unsupervised link(2) that
+ * takes a file system's ERELOOKUP retry with a signal pending is not
+ * interrupted, as upstream's: the retry runs, the link is made, and the
+ * signal is delivered after it (no EINTR).  The retry is simulated by the
+ * test knob debug.dq.link_relookup, which posts SIGUSR1 to the process as
+ * it returns ERELOOKUP; softupdates gives no deterministic one.  The
+ * handler is installed without SA_RESTART, so an interrupted link would
+ * fail EINTR.
+ */
+#define	LINK_RELOOKUP	"debug.dq.link_relookup"
+
+static volatile sig_atomic_t srw_p18_got;
+
+static void
+srw_p18_handler(int sig __unused)
+{
+
+	srw_p18_got++;
+}
+
+struct srw_p18 {
+	char	 from[256], to[256];
+};
+
+struct srw_p18_res {
+	struct dqt_rr	 rr;
+	int		 got;
+};
+
+static void
+c_srw_p18(void *arg, void *result)
+{
+	const struct srw_p18 *a = arg;
+	struct srw_p18_res *r = result;
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = srw_p18_handler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;			/* no SA_RESTART */
+	if (sigaction(SIGUSR1, &sa, NULL) != 0)
+		_exit(2);
+	knob_set(LINK_RELOOKUP, 1);
+	DQT_RR(r->rr, link(a->from, a->to));
+	r->got = srw_p18_got;
+}
+
+DQ_TC_CLEANUP(srw_p18_link_relookup_not_interrupted);
+ATF_TC_BODY(srw_p18_link_relookup_not_interrupted, tc)
+{
+	struct srw_p18_res r;
+	struct srw_p18 a;
+
+	dqt_require_fault_knob(LINK_RELOOKUP);
+	wd_init();
+	mkfile(at("lf"));
+	memset(&a, 0, sizeof(a));
+	strlcpy(a.from, at("lf"), sizeof(a.from));
+	strlcpy(a.to, at("lf2"), sizeof(a.to));
+	memset(&r, 0, sizeof(r));
+	/* Unsupervised: a plain child, no queue. */
+	dqt_run_child(c_srw_p18, &a, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(0, r.rr.err, "link: %s", strerror(r.rr.err));
+	ATF_CHECK_EQ(0, access(at("lf2"), F_OK));
+	ATF_CHECK_EQ_MSG(1, r.got, "SIGUSR1 delivered %d times", r.got);
+	ATF_CHECK_EQ(0u, knob_get(LINK_RELOOKUP));
+}
+ATF_TC_CLEANUP(srw_p18_link_relookup_not_interrupted, tc)
+{
+	u_int zero;
+
+	zero = 0;
+	(void)sysctlbyname(LINK_RELOOKUP, NULL, NULL, &zero, sizeof(zero));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -3197,5 +3352,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, srw_p13_dest_slow_path);
 	ATF_TP_ADD_TC(tp, srw_p14_fallback_old_kernel);
 	ATF_TP_ADD_TC(tp, srw_p15_ancestor_swap);
+	ATF_TP_ADD_TC(tp, srw_p17_dest_stale_released_unlocked);
+	ATF_TP_ADD_TC(tp, srw_p18_link_relookup_not_interrupted);
 	return (atf_no_error());
 }

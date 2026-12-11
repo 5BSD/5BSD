@@ -1163,6 +1163,8 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          4 in a guard decision whose post ended EIO,
  *                          before its outcome is classified;
  *   DQ_FI_FOLLOW           supervision follows responsibility
+ *   DQ_FI_DEST             a rename's or link's destination named by
+ *                          dqres_dest_settle, before the redo (SR-W)
  *                          (debug.dq.follow_park; dqres.h): points 1 and
  *                          2 in responsibility_set(2)'s third-party
  *                          window, the target held and unlocked and
@@ -1182,7 +1184,8 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_OWNER_PWD		9
 #define	DQ_FI_EXEC_HOLD		10
 #define	DQ_FI_FOLLOW		11
-#define	DQ_FI_NHOLDS		12
+#define	DQ_FI_DEST		12
+#define	DQ_FI_NHOLDS		13
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

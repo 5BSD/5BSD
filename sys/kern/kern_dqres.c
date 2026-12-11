@@ -708,6 +708,7 @@ dq_islot_forget(struct dq_islot *s)
 }
 
 static void dqres_dest_forget(struct dq_intent *di);
+static void dqres_dest_release(struct dq_intent *di);
 
 void
 dq_intent_leave(struct thread *td, struct dq_intent *di)
@@ -719,6 +720,7 @@ dq_intent_leave(struct thread *td, struct dq_intent *di)
 	for (i = 0; i < DQ_INTENT_SLOTS; i++)
 		dq_islot_forget(&di->di_slot[i]);
 	dqres_dest_forget(di);
+	dqres_dest_release(di);
 	if (di->di_res.da_kind != 0)
 		dqres_answer_free(td, &di->di_res);
 	free(di->di_startioctls, M_TEMP);
@@ -5974,18 +5976,66 @@ dqres_dest_applies(struct thread *td, struct dq_intent *di, uint32_t op,
 	return (true);
 }
 
+/*
+ * Give up the stored destination.  Inside dqres_dest_check the call's
+ * vnode locks are held, and a vrele that drops the last reference runs
+ * VOP_INACTIVE, which locks that vnode: so the reference only moves to
+ * di_dest_stale (review I-M1), which dqres_dest_release drops where no
+ * vnode lock is held.  Between two of those points dqres_dest_check stores
+ * at most one directory, so the slot is free.
+ */
 static void
 dqres_dest_forget(struct dq_intent *di)
 {
 
 	if (di->di_dest_vp != NULL) {
-		vrele(di->di_dest_vp);
+		KASSERT(di->di_dest_stale == NULL,
+		    ("dq: two stale destination references"));
+		di->di_dest_stale = di->di_dest_vp;
 		di->di_dest_vp = NULL;
 	}
 	free(di->di_dest_name, M_TEMP);
 	di->di_dest_name = NULL;
 	di->di_dest_named = false;
 	di->di_dest_unnamed = false;
+}
+
+/* No vnode lock held: dqres_dest_settle and dq_intent_leave. */
+static void
+dqres_dest_release(struct dq_intent *di)
+{
+
+	if (di->di_dest_stale != NULL) {
+		vrele(di->di_dest_stale);
+		di->di_dest_stale = NULL;
+	}
+}
+
+bool
+dqres_dest_redo(struct thread *td)
+{
+	struct dq_intent *di;
+
+	di = td->td_dqintent;
+	return (di != NULL && di->di_dest_redo);
+}
+
+bool
+dqres_link_relookup_inject(struct thread *td)
+{
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	struct proc *p;
+
+	if (!dq_faultinj_link_relookup())
+		return (false);
+	p = td->td_proc;
+	PROC_LOCK(p);
+	kern_psignal(p, SIGUSR1);
+	PROC_UNLOCK(p);
+	return (true);
+#else
+	return (false);
+#endif
 }
 
 int
@@ -6002,6 +6052,8 @@ dqres_dest_check(struct thread *td, struct nameidata *ndp, uint32_t op)
 	bool abort;
 
 	di = td->td_dqintent;
+	if (di != NULL)
+		di->di_dest_redo = false;
 	if (!dqres_dest_applies(td, di, op, &dr))
 		return (0);
 	pwd = pwd_hold(td);
@@ -6067,6 +6119,7 @@ dqres_dest_check(struct thread *td, struct nameidata *ndp, uint32_t op)
 		dqres_dest_forget(di);
 		vref(dvp);
 		di->di_dest_vp = dvp;
+		di->di_dest_redo = true;
 		error = ERELOOKUP;
 	}
 	uma_zfree(namei_zone, buf);
@@ -6083,7 +6136,11 @@ dqres_dest_settle(struct thread *td)
 	int error, save;
 
 	di = td->td_dqintent;
-	if (di == NULL || di->di_dest_vp == NULL || di->di_dest_named)
+	if (di == NULL)
+		return;
+	di->di_dest_redo = false;
+	dqres_dest_release(di);
+	if (di->di_dest_vp == NULL || di->di_dest_named)
 		return;
 	pwd = pwd_hold(td);
 	/* The walk can look ".." up (vop_stdvptocnp): the kernel's own. */
@@ -6098,4 +6155,8 @@ dqres_dest_settle(struct thread *td)
 	} else if (error != ENOENT)
 		di->di_dest_unnamed = true;
 	di->di_dest_named = true;
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	/* debug.dq.dest_park (review I-M1 pin): before the redo. */
+	dq_faultinj_dest_park();
+#endif
 }

@@ -2280,7 +2280,9 @@ outside the root), and a source name with a
 component or reached through a relative symbolic link, which are posted;
 .It
 a descriptor the program already holds, opened before it was attached or
-received from another process, which writes without a lookup;
+received from another process, which writes without a lookup, and a file
+opened by handle
+.Pq Xr fhopen 2 , No root only ;
 .It
 a folder reached through another mount of its file system (a
 .Xr nullfs 5

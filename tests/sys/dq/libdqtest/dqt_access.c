@@ -263,6 +263,7 @@ static const char *const dqt_hook_knobs[] = {
 	DQT_HOOK_OWNER_PWD,
 	DQT_HOOK_EXEC_HOLD,
 	DQT_HOOK_FOLLOW,
+	DQT_HOOK_DEST,
 };
 
 void
