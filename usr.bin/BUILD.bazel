@@ -127,6 +127,7 @@ _ARCHIVES = [
     "//usr.bin/rev:install_archive",
     "//usr.bin/revoke:install_archive",
     "//usr.bin/rpcinfo:install_archive",
+    "//usr.bin/rusers:install_archive",
     "//usr.bin/rs:install_archive",
     "//usr.bin/runat:install_archive",
     "//usr.bin/script:install_archive",
