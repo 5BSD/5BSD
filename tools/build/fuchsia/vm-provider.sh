@@ -1695,6 +1695,7 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
     DEFERRED_GUEST_SETUP DEFERRED_DISPOSABLE_GUEST DEFERRED_TEST_KERNEL_TIER \
     DEFERRED_RACCT_ZERO_TIER DEFERRED_QUOTA_KERNEL_TIER \
     DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER DEFERRED_SOAK_TIER \
+    DEFERRED_PRODUCTION_KERNEL_TIER DEFERRED_PANIC_RUN \
     "configuration property 'authority_anchor'" \
     "configuration property 'rdom_scremote_hang'"; do
 	case $token in DEFERRED_*) deferred_known="$deferred_known $token";; esac
@@ -1726,6 +1727,10 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 		echo "DEFERRED_TO_DEBUG_KERNEL_TIER=$ndefer (they check through WITNESS or INVARIANTS: run with a stage whose kernel has both, such as GENERIC; not a pass)";;
 	DEFERRED_ZFS_ROOT_TIER)
 		echo "DEFERRED_TO_ZFS_ROOT_TIER=$ndefer (they check a ZFS behaviour: run with ROOT_FS=zfs and the same stage and suites; not a pass)";;
+	DEFERRED_PRODUCTION_KERNEL_TIER)
+		echo "DEFERRED_TO_PRODUCTION_KERNEL_TIER=$ndefer (they check a kernel without a test option: run with a stage whose kernel is GENERIC or GENERIC-NODEBUG; not a pass)";;
+	DEFERRED_PANIC_RUN)
+		echo "DEFERRED_TO_PANIC_RUN=$ndefer (a case that ends the guest by design: run alone with its KYUA_VARS opt-in; the verdict is the panic text in the serial log; not a pass)";;
 	DEFERRED_SOAK_TIER)
 		echo "DEFERRED_TO_SOAK_TIER=$ndefer (long runs: run with KYUA_VARS=test_suites.FreeBSD.soak=yes and the same stage and suites; not a pass)";;
 	DEFERRED_DISPOSABLE_GUEST)
