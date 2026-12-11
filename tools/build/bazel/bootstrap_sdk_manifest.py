@@ -72,6 +72,7 @@ def _validate_manifest(data, manifest_path, host_arch, target_arch, allow_unsign
     origin = data['origin']
     _require(isinstance(origin, dict) and set(origin) == {'kind', 'uri', 'release'},
              'bootstrap origin must name kind, uri, and release')
+    _require(isinstance(origin['uri'], str), 'bootstrap SDK origin URI must be a string')
     uri = urlparse(origin['uri'])
     _require(origin['kind'] == 'external-release' and uri.scheme == 'https' and uri.netloc,
              'bootstrap SDK must name an HTTPS external-release origin')
@@ -89,9 +90,11 @@ def _validate_manifest(data, manifest_path, host_arch, target_arch, allow_unsign
     _require(isinstance(archive['sha256'], str) and HEX256.fullmatch(archive['sha256']),
              'archive sha256 must be lowercase hexadecimal')
     _require(_digest(archive_path) == archive['sha256'], 'bootstrap archive digest mismatch')
-    _require(data['host_arch'] in ARCHES and data['host_arch'] == host_arch,
+    _require(isinstance(data['host_arch'], str) and data['host_arch'] in ARCHES and
+             data['host_arch'] == host_arch,
              'bootstrap host architecture does not match the execution host')
-    _require(data['target_arch'] in ARCHES and data['target_arch'] == target_arch,
+    _require(isinstance(data['target_arch'], str) and data['target_arch'] in ARCHES and
+             data['target_arch'] == target_arch,
              'bootstrap target architecture does not match the requested target')
     strip_prefix = data['strip_prefix']
     _require(isinstance(strip_prefix, str) and strip_prefix and
@@ -198,7 +201,9 @@ def verify_manifest(manifest_path, *, host_arch, target_arch, signature_verifier
         'host_arch': host_arch,
         'target_arch': target_arch,
         'files': len(actual),
+        'snapshot': actual,
         'signature_verified': signature_verified,
         'unsigned_explicitly_allowed': unsigned and allow_unsigned,
+        'signature_key_id': signature['key_id'] if signature is not None else None,
         'external_origin': data['origin'],
     }
