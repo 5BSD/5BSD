@@ -116,6 +116,70 @@ bsd_component_archive = rule(implementation = _impl,
              "member_order": attr.string_list(),
              "ordered_sources": attr.label_list(allow_files = True)})
 
+_ComponentSources = provider(fields = ["sources", "compile_sources"])
+
+def _sources_aspect_impl(target, ctx):
+    if not hasattr(ctx.rule.files, "srcs"):
+        fail("component has no declared srcs: " + str(target.label))
+    return [_ComponentSources(
+        sources = ctx.rule.files.srcs,
+        compile_sources = [f for f in ctx.rule.files.srcs if f.extension in ["c", "cc", "cpp", "cxx", "C", "s", "S", "asm"]],
+    )]
+
+_sources_aspect = aspect(implementation = _sources_aspect_impl)
+
+def _source_identity_archive_impl(ctx):
+    """Archive each group's own objects in declared srcs order.
+
+    Unlike member_order, source paths disambiguate equal Make member names.
+    The archive intentionally retains repeated basenames when their sources
+    differ, as BSD make's ar invocation does.
+    """
+    members = []
+    seen_sources = {}
+    seen_objects = {}
+    for group in ctx.attr.groups:
+        sources = group[_ComponentSources].compile_sources
+        objects = []
+        for item in group[CcInfo].linking_context.linker_inputs.to_list():
+            if item.owner == group.label:
+                for library in item.libraries:
+                    objects += library.pic_objects if ctx.attr.pic else library.objects
+        if len(sources) != len(objects):
+            fail("source/object count mismatch for %s: %d sources, %d objects" % (group.label, len(sources), len(objects)))
+        for i in range(len(sources)):
+            source, obj = sources[i], objects[i]
+            if source.extension not in ["c", "cc", "cpp", "cxx", "C", "s", "S", "asm"]:
+                fail("unsupported source in source-identity archive: " + source.path)
+            if source.path in seen_sources:
+                fail("duplicate source identity in source-identity archive: " + source.path)
+            if obj.path in seen_objects:
+                fail("duplicate object identity in source-identity archive: " + obj.path)
+            stem = source.basename[:-(len(source.extension) + 1)]
+            if not obj.basename.startswith(stem + "."):
+                fail("source/object order mismatch: %s -> %s" % (source.path, obj.path))
+            seen_sources[source.path] = True
+            seen_objects[obj.path] = True
+            member = stem + (".pico" if ctx.attr.pic else ".o")
+            alias = ctx.actions.declare_file(ctx.label.name + "/members/%d/%s" % (len(members), member))
+            ctx.actions.symlink(output = alias, target_file = obj)
+            members.append(alias)
+    if not members:
+        fail("source-identity archive requires sources")
+    archive = ctx.actions.declare_file("lib" + ctx.label.name + (".pic.a" if ctx.attr.pic else ".a"))
+    ctx.actions.run(executable = ctx.executable.archiver,
+        arguments = ["-crsD", archive.path] + [f.path for f in members],
+        inputs = depset(members), tools = [ctx.attr.archiver[DefaultInfo].files_to_run],
+        outputs = [archive], env = {"LC_ALL": "C"}, use_default_shell_env = False,
+        mnemonic = "BSDSourceIdentityArchive")
+    return [DefaultInfo(files = depset([archive]))]
+
+bsd_source_identity_archive = rule(implementation = _source_identity_archive_impl, attrs = {
+    "groups": attr.label_list(providers = [CcInfo], aspects = [_sources_aspect], mandatory = True),
+    "pic": attr.bool(default = False),
+    "archiver": attr.label(default = Label("@bsd_sdk//toolchain:bin/llvm-ar"), executable = True, cfg = "exec", allow_files = True),
+})
+
 
 def _object(ctx):
     objects = []
@@ -207,15 +271,6 @@ bsd_component_objects = rule(implementation = _all_objects, attrs = {
     "pic": attr.bool(default = False),
 })
 
-
-_ComponentSources = provider(fields = ["sources"])
-
-def _sources_aspect_impl(target, ctx):
-    if not hasattr(ctx.rule.files, "srcs"):
-        fail("component has no declared srcs: " + str(target.label))
-    return [_ComponentSources(sources = ctx.rule.files.srcs)]
-
-_sources_aspect = aspect(implementation = _sources_aspect_impl)
 
 def _sources_impl(ctx):
     rows = []

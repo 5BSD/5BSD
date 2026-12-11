@@ -164,7 +164,7 @@ cc_library(name = "loongarch_generated_headers", hdrs = [":loongarch_" + stem.lo
 filegroup(name = "loongarch_generated_outputs", srcs = [":loongarch_" + stem.lower() for stem, _ in _LOONGARCH_TABLES], visibility = ["//visibility:public"])
 
 # Installed LLVM source/object aggregate; linkage and installation remain separate.
-load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive", "bsd_component_sources")
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_source_identity_archive", "bsd_component_sources")
 _COMPONENTS = [
     "//contrib/llvm-project/llvm/lib/Analysis:analysis",
     "//contrib/llvm-project/llvm/lib/AsmParser:asmparser",
@@ -210,7 +210,7 @@ _COMPONENTS = [
 ], "//conditions:default": []}) + select({"//tools/build/bazel/config:llvm_target_aarch64_enabled": ["//contrib/llvm-project/llvm/lib/Target/AArch64:aarch64"], "//conditions:default": []}) + select({"//tools/build/bazel/config:llvm_target_arm_enabled": ["//contrib/llvm-project/llvm/lib/Target/ARM:arm"], "//conditions:default": []}) + select({"//tools/build/bazel/config:llvm_target_bpf_enabled": ["//contrib/llvm-project/llvm/lib/Target/BPF:bpf"], "//conditions:default": []}) + select({"//tools/build/bazel/config:llvm_target_loongarch_enabled": ["//contrib/llvm-project/llvm/lib/Target/LoongArch:loongarch"], "//conditions:default": []}) + select({"//tools/build/bazel/config:llvm_target_powerpc_enabled": ["//contrib/llvm-project/llvm/lib/Target/PowerPC:powerpc"], "//conditions:default": []}) + select({"//tools/build/bazel/config:llvm_target_riscv_enabled": ["//contrib/llvm-project/llvm/lib/Target/RISCV:riscv"], "//conditions:default": []}) + select({"//tools/build/bazel/config:llvm_target_x86_enabled": ["//contrib/llvm-project/llvm/lib/Target/X86:x86"], "//conditions:default": []})
 _COMPONENTS += select({"//tools/build/bazel/config:clang_extras_or_lldb_enabled": ["//contrib/llvm-project/llvm/lib/Telemetry:telemetry"], "//conditions:default": []})
 bsd_component_sources(name = "source_inventory", groups = _COMPONENTS, visibility = ["//visibility:public"])
-bsd_component_archive(name = "pic_archive", groups = _COMPONENTS, pic = True, visibility = ["//visibility:public"])
+bsd_source_identity_archive(name = "pic_archive", groups = _COMPONENTS, pic = True, visibility = ["//visibility:public"])
 
 # Imported native aggregate preserves exactly the selected installed LLVM objects.
 # Compression/terminal libraries remain executable dependencies, as in llvm.prog.mk.

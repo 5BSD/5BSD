@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library")
-load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:bsd_python_test.bzl", "bsd_host_artifact_test")
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive", "bsd_source_identity_archive")
 load(":tests.bzl", "failure_test")
 
 # Distinct compiler outputs with the same source basename cannot be assigned one
 # member identity. These are analyzed only; the failure tests do not compile them.
 cc_library(name = "a", srcs = ["a/item.c"], linkstatic = True)
+alias(name = "a_alias", actual = ":a")
 cc_library(name = "b", srcs = ["b/item.c"], linkstatic = True)
+bsd_source_identity_archive(name = "duplicate_members", groups = [":a", ":b"], pic = True)
+bsd_host_artifact_test(name = "duplicate_members_test", src = "duplicate_members_test.py",
+    data = [":duplicate_members"], tools = ["@bsd_sdk//toolchain:bin/llvm-ar"])
+bsd_source_identity_archive(name = "duplicate_identity", groups = [":a", ":a_alias"], pic = True)
 bsd_component_archive(name = "ambiguous", groups = [":a", ":b"], member_order = ["item.o"])
 bsd_component_archive(name = "missing", groups = ["//lib/libdq:dq"],
     member_order = ["libdq.o", "libdq_serve.o"])
@@ -21,6 +27,7 @@ bsd_component_archive(name = "conflicting", groups = ["//lib/libdq:dq"],
     ("missing", "member_order must name every selected object identity exactly once"),
     ("duplicate", "member_order must name every selected object identity exactly once"),
     ("conflicting", "choose object_order, ordered_sources or member_order"),
+    ("duplicate_identity", "duplicate source identity in source-identity archive"),
 ]]
-test_suite(name = "tests", tests = [":" + name + "_test" for name in ["ambiguous", "missing", "duplicate", "conflicting"]],
+test_suite(name = "tests", tests = [":" + name + "_test" for name in ["ambiguous", "missing", "duplicate", "conflicting", "duplicate_identity"]],
     visibility = ["//visibility:public"])
