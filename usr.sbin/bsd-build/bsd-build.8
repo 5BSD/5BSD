@@ -2636,6 +2636,24 @@ The source-owned
 .Pa tools/build/bazel/RESOURCE-ACCOUNTING.md
 specifies complete private-server lifecycle measurements and their limits.
 .Pp
+The Bazel world and package actions derive their mapped source-selection
+settings, including tests, DTrace/CDDL, sendmail, LPR, FDT, NIS and test
+support, from effective Make option values queried inside the selected target's
+.Pa buildenv
+environment.
+The target object directory and its
+.Pa .src_opts
+profile must exist and identify the requested target.
+The generated inputs bind the package graph to those settings, and a
+.Pa .make-profile.json
+sidecar records their values, profile digest and generated-input digest.
+The explicit Bazel test-label list remains empty for these actions; that list
+controls test execution and does not disable the selected tests package family.
+Settings without an equivalent Make option retain their explicit Bazel input
+or declared default. Kernel-only options such as
+.Va kernel_fdt
+remain sourced from the kernel configuration.
+.Pp
 .Cm bazel-test
 runs maintained native amd64 qualification and explicitly selected cross-target
 artifact qualification, with separate target and execution SDKs where required.

@@ -3,11 +3,96 @@
 # Copyright (c) 2026 Kory Heard
 """Bind a build-bsd world/kernel request to explicit format-5 graph inputs."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import shlex
+import subprocess
 
 
-def prepare(template, output, action, arch, kernel, jobs, production):
+PROFILE_SETTINGS = {
+    '//tools/build/bazel/config:tests': ('MK_TESTS', 'bool'),
+    '//tools/build/bazel/config:tests_support': ('MK_TESTS_SUPPORT', 'tri'),
+    '//tools/build/bazel/config:dtrace': ('MK_DTRACE', 'bool'),
+    '//tools/build/bazel/config:cddl': ('MK_CDDL', 'bool'),
+    '//tools/build/bazel/config:sendmail': ('MK_SENDMAIL', 'bool'),
+    '//tools/build/bazel/config:lpr': ('MK_LPR', 'bool'),
+    '//tools/build/bazel/config:fdt': ('MK_FDT', 'bool'),
+    '//tools/build/bazel/config:nis': ('MK_NIS', 'bool'),
+}
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def profile_settings(src, objtop, arch, make='make'):
+    """Query equivalent package-selection options in the selected buildenv."""
+    target, target_arch = {'amd64': ('amd64', 'amd64'),
+                           'aarch64': ('arm64', 'aarch64'),
+                           'riscv64': ('riscv', 'riscv64')}[arch]
+    src, objtop = src.resolve(strict=True), objtop.resolve(strict=True)
+    profile = objtop / '.src_opts'
+    if not objtop.is_relative_to('/usr/obj') or not profile.is_file():
+        raise ValueError('selected target OBJTOP must contain its authoritative .src_opts under /usr/obj')
+    before = digest(profile)
+    assignments = {}
+    for line in profile.read_text().splitlines():
+        if not line:
+            continue
+        if not re.fullmatch(r'[A-Z][A-Z_0-9]*=[^\s=]+', line):
+            raise ValueError('unsupported target .src_opts record: '+repr(line))
+        key, value = line.split('=', 1)
+        if key in assignments:
+            raise ValueError('duplicate target .src_opts assignment: '+key)
+        assignments[key] = value
+    if (assignments.get('TARGET'), assignments.get('TARGET_ARCH')) != (target, target_arch):
+        raise ValueError('target .src_opts identity differs from requested architecture')
+    options = [key+'='+value for key, value in assignments.items()]
+    variables = [variable for variable, _ in PROFILE_SETTINGS.values()]
+    inner = [make, '-C', str(src / 'lib/libmd'), *options,
+             'SRCTOP='+str(src), 'OBJTOP='+str(objtop), '-V', 'OBJTOP',
+             '-V', 'MACHINE', '-V', 'MACHINE_ARCH']
+    for variable in variables:
+        inner += ['-V', variable]
+    outer = [make, '-C', str(src), *options, 'buildenv',
+             'BUILDENV_SHELL='+shlex.join(inner)]
+    env = dict(os.environ, MAKEOBJDIRPREFIX='/usr/obj', SRCCONF='/dev/null',
+               __MAKE_CONF='/dev/null', SRC_ENV_CONF='/dev/null', LC_ALL='C')
+    done = subprocess.run(outer, env=env, capture_output=True, text=True)
+    if done.returncode:
+        raise ValueError('selected target Make buildenv query failed: '+done.stderr+done.stdout)
+    first, sep, values = done.stdout.partition('\n')
+    expected = 'Entering world for '+target_arch+':'+target
+    rows = values.splitlines()
+    if not sep or first != expected or len(rows) != 3 + len(variables):
+        raise ValueError('ambiguous selected target Make buildenv output: '+repr(done.stdout))
+    if rows[:3] != [str(objtop), target, target_arch]:
+        raise ValueError('selected target Make buildenv identity differs from requested OBJTOP/architecture')
+    if digest(profile) != before:
+        raise ValueError('selected target .src_opts changed during feature query')
+    result = {}
+    for label, (variable, kind), value in zip(PROFILE_SETTINGS, PROFILE_SETTINGS.values(), rows[3:]):
+        if kind == 'bool':
+            if value not in ('yes', 'no'):
+                raise ValueError('ambiguous Make feature value '+variable+': '+repr(value))
+            result[label] = value == 'yes'
+        elif kind == 'tri':
+            if value not in ('yes', 'no'):
+                raise ValueError('ambiguous Make feature value '+variable+': '+repr(value))
+            result[label] = value
+        else:
+            raise ValueError('unsupported profile mapping kind: '+kind)
+    return result, {'path': str(profile), 'sha256': before, 'target': target,
+                    'target_arch': target_arch,
+                    'query': {'make': make, 'component': str(src / 'lib/libmd'),
+                              'variables': variables, 'buildenv': True}}
+
+
+def prepare(template, output, action, arch, kernel, jobs, production,
+            src=None, objtop=None, make='make'):
     if kernel != 'GENERIC':
         raise ValueError('Bazel backend currently supports only the declared GENERIC kernel')
     config = json.loads(template.read_text())
@@ -27,11 +112,20 @@ def prepare(template, output, action, arch, kernel, jobs, production):
         raise ValueError('Bazel system package builds require production malloc')
     actions = ('world', 'kernel') if action == 'build' else (action,)
     outputs = []
+    if action in ('packages', 'world', 'build'):
+        if src is None or objtop is None:
+            raise ValueError('packages/world require source and target OBJTOP for profile-bound Make feature settings')
+        settings_from_profile, profile = profile_settings(src, objtop,
+            {'amd64':'amd64','arm64':'aarch64','riscv':'riscv64'}[arch], make)
+    else:
+        settings_from_profile, profile = {}, None
     for item in actions:
         selected = dict(config)
         selected['tests'] = []
         selected['target-kind'] = 'kernel' if item == 'kernel' else 'userland'
         settings = dict(selected.get('build-settings', {}))
+        if item != 'kernel':
+            settings.update(settings_from_profile)
         settings['//tools/build/bazel/config:malloc_production'] = bool(production)
         settings['//tools/build/bazel/config:build_jobs'] = jobs
         settings['//tools/build/bazel/config:source_packages'] = item == 'packages'
@@ -44,6 +138,12 @@ def prepare(template, output, action, arch, kernel, jobs, production):
             selected['targets'] = [f'//sys/{arch}/conf:generic_kernel']
         dest = output if len(actions) == 1 else output.with_name(output.name + '-' + item)
         dest.write_text(json.dumps(selected, sort_keys=True, indent=2) + '\n')
+        if profile and item != 'kernel':
+            provenance = {'format': 1, 'profile': profile,
+                          'settings': settings_from_profile,
+                          'input': str(dest), 'input_sha256': digest(dest)}
+            dest.with_name(dest.name + '.make-profile.json').write_text(
+                json.dumps(provenance, sort_keys=True, indent=2) + '\n')
         outputs.append((item, dest))
     return outputs
 
@@ -57,6 +157,9 @@ def main():
     parser.add_argument('--kernel', required=True)
     parser.add_argument('--jobs', type=int, required=True)
     parser.add_argument('--production', choices=('yes', 'no'), required=True)
+    parser.add_argument('--src', type=Path)
+    parser.add_argument('--objtop', type=Path)
+    parser.add_argument('--make', default='make')
     args = parser.parse_args()
     if args.jobs < 1:
         raise ValueError('positive jobs required')
@@ -64,7 +167,8 @@ def main():
         raise ValueError('absolute template and output paths required')
     for action, path in prepare(args.template, args.output, args.action,
                                 args.arch, args.kernel, args.jobs,
-                                args.production == 'yes'):
+                                args.production == 'yes', args.src,
+                                args.objtop, args.make):
         print(f'{action} inputs={path}')
 
 
