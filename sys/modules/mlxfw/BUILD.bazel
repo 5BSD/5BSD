@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
 
 amd64_generic_module(module = "mlxfw", objects = ["//sys/dev/mlxfw:mlxfw_mlxfw_fsm_module_object_files", "//sys/dev/mlxfw:mlxfw_mlxfw_mfa2_module_object_files", "//sys/dev/mlxfw:mlxfw_mlxfw_mfa2_tlv_multi_module_object_files", "//sys/compat/linuxkpi/common/src:mlxfw_lkpi_iic_if_module_object_files"], object_order = ["mlxfw_fsm.o", "mlxfw_mfa2.o", "mlxfw_mfa2_tlv_multi.o", "lkpi_iic_if.o"], export_all = True, package = "kernel", aliases = [])
+
+cross_generic_module(arch = "arm64", module = "mlxfw", objects = ["//sys/dev/mlxfw:arm64_mlxfw_mlxfw_fsm_module_object_files", "//sys/dev/mlxfw:arm64_mlxfw_mlxfw_mfa2_module_object_files", "//sys/dev/mlxfw:arm64_mlxfw_mlxfw_mfa2_tlv_multi_module_object_files", "//sys/compat/linuxkpi/common/src:arm64_linuxkpi_hdmi_lkpi_iic_if_module_object_files"], object_order = ["mlxfw_fsm.o", "mlxfw_mfa2.o", "mlxfw_mfa2_tlv_multi.o", "lkpi_iic_if.o"], exports = [], export_all = True, package = "kernel")

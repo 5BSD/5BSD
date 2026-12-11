@@ -705,29 +705,57 @@ amd64_generic_module_objects(name = "ath_hal_ah_osdep_module", srcs = ["ah_osdep
     deps = ["//sys/net:ath_kernel_ah_osdep_headers", "//sys/dev/ath:ath_module_context_1", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ah_osdep_module", srcs = ["ah_osdep.c"],
+    deps = ["//sys/net:ath_kernel_ah_osdep_headers", "//sys/dev/ath:ath_module_context_1", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ah_module", srcs = ["ath_hal/ah.c"],
     deps = ["//sys/dev/ath:ath_module_context_2", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ah_module", srcs = ["ath_hal/ah.c"],
+    deps = ["//sys/dev/ath:ath_module_context_2", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ah_regdomain_module", srcs = ["ath_hal/ah_regdomain.c"],
     deps = ["//sys/dev/ath:ath_module_context_3", "//sys/net80211:ath_kernel_ah_regdomain_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable", "-Wno-shift-count-negative", "-Wno-shift-count-overflow"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ah_regdomain_module", srcs = ["ath_hal/ah_regdomain.c"],
+    deps = ["//sys/dev/ath:ath_module_context_3", "//sys/net80211:ath_kernel_ah_regdomain_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable", "-Wno-shift-count-negative", "-Wno-shift-count-overflow"])
+
 amd64_generic_module_objects(name = "ath_hal_ah_eeprom_v1_module", srcs = ["ath_hal/ah_eeprom_v1.c"],
     deps = ["//sys/dev/ath:ath_module_context_4", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ah_eeprom_v1_module", srcs = ["ath_hal/ah_eeprom_v1.c"],
+    deps = ["//sys/dev/ath:ath_module_context_4", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ah_eeprom_v3_module", srcs = ["ath_hal/ah_eeprom_v3.c"],
     deps = ["//sys/dev/ath:ath_module_context_5", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ah_eeprom_v3_module", srcs = ["ath_hal/ah_eeprom_v3.c"],
+    deps = ["//sys/dev/ath:ath_module_context_5", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ah_eeprom_v14_module", srcs = ["ath_hal/ah_eeprom_v14.c"],
     deps = ["//sys/dev/ath:ath_module_context_6", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ah_eeprom_v14_module", srcs = ["ath_hal/ah_eeprom_v14.c"],
+    deps = ["//sys/dev/ath:ath_module_context_6", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ah_eeprom_v4k_module", srcs = ["ath_hal/ah_eeprom_v4k.c"],
     deps = ["//sys/dev/ath:ath_module_context_7", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ah_eeprom_v4k_module", srcs = ["ath_hal/ah_eeprom_v4k.c"],
+    deps = ["//sys/dev/ath:ath_module_context_7", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ar5210_ah_osdep_ar5210_module", srcs = ["ah_osdep_ar5210.c"],
     deps = ["//sys/dev/ath:ath_module_context_8", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header", "//sys/amd64/conf:ath_kernel_opt_wlan_header"],

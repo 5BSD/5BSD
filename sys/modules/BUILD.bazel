@@ -732,6 +732,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/mfi:arm64_module_product",
     "//sys/modules/mii:arm64_module_product",
     "//sys/modules/miiproxy:arm64_module_product",
+    "//sys/modules/mlxfw:arm64_module_product",
     "//sys/modules/mmc:arm64_module_product",
     "//sys/modules/mmcsd:arm64_module_product",
     "//sys/modules/mpr:arm64_module_product",
