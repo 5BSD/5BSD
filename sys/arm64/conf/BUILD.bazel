@@ -113,9 +113,9 @@ cc_library(name = "krping_opt_inet6_header", hdrs = [":opt_inet6"],
 
 # ARM64 GENERIC option headers used by the OFED IPoIB module.
 cc_library(name = "rdma_module_opt_inet_header", hdrs = [":opt_inet"],
-    strip_include_prefix = "generic_options", visibility = ["//sys/ofed/drivers/infiniband/ulp/ipoib:__pkg__", "//sys/dev/mthca:__pkg__", "//sys/ofed/drivers/infiniband/core:__pkg__", "//sys/dev/irdma:__pkg__", "//sys/dev/mlx4/mlx4_core:__pkg__", "//sys/dev/mlx4/mlx4_en:__pkg__"])
+    strip_include_prefix = "generic_options", visibility = ["//sys/ofed/drivers/infiniband/ulp/ipoib:__pkg__", "//sys/dev/mthca:__pkg__", "//sys/ofed/drivers/infiniband/core:__pkg__", "//sys/dev/irdma:__pkg__", "//sys/dev/mlx4/mlx4_core:__pkg__", "//sys/dev/mlx4/mlx4_en:__pkg__", "//sys/dev/mlx4/mlx4_ib:__pkg__"])
 cc_library(name = "rdma_module_opt_inet6_header", hdrs = [":opt_inet6"],
-    strip_include_prefix = "generic_options", visibility = ["//sys/ofed/drivers/infiniband/ulp/ipoib:__pkg__", "//sys/dev/mthca:__pkg__", "//sys/ofed/drivers/infiniband/core:__pkg__", "//sys/dev/irdma:__pkg__", "//sys/dev/mlx4/mlx4_core:__pkg__", "//sys/dev/mlx4/mlx4_en:__pkg__"])
+    strip_include_prefix = "generic_options", visibility = ["//sys/ofed/drivers/infiniband/ulp/ipoib:__pkg__", "//sys/dev/mthca:__pkg__", "//sys/ofed/drivers/infiniband/core:__pkg__", "//sys/dev/irdma:__pkg__", "//sys/dev/mlx4/mlx4_core:__pkg__", "//sys/dev/mlx4/mlx4_en:__pkg__", "//sys/dev/mlx4/mlx4_ib:__pkg__"])
 cc_library(name = "rdma_module_opt_ofed_header", hdrs = [":opt_ofed"],
     strip_include_prefix = "generic_options", visibility = ["//sys/ofed/drivers/infiniband/ulp/ipoib:__pkg__", "//sys/dev/mthca:__pkg__"])
 
