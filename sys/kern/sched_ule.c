@@ -61,6 +61,7 @@
 #include <sys/turnstile.h>
 #include <sys/umtxvar.h>
 #include <sys/vmmeter.h>
+#include <sys/rdom.h>
 #include <sys/cpuset.h>
 #include <sys/sbuf.h>
 
@@ -84,6 +85,11 @@
  * by the thread lock.
  */
 struct td_sched {
+	/*
+	 * rdom(4) CPU bandwidth state: first, so that td_rdomcpu() (the
+	 * address after struct thread) finds it without this type.
+	 */
+	struct td_rdomcpu ts_rdc;
 	short		ts_flags;	/* TSF_* flags. */
 	int		ts_cpu;		/* CPU we are on, or were last on. */
 	u_int		ts_rltick;	/* Real last tick, for affinity. */
@@ -105,6 +111,9 @@ struct td_sched {
 #define	THREAD_CAN_MIGRATE(td)	((td)->td_pinned == 0)
 #define	THREAD_CAN_SCHED(td, cpu)	\
     CPU_ISSET((cpu), &(td)->td_cpuset->cs_mask)
+
+_Static_assert(offsetof(struct td_sched, ts_rdc) == 0,
+    "td_rdomcpu() needs ts_rdc first");
 
 _Static_assert(sizeof(struct thread) + sizeof(struct td_sched) <=
     sizeof(struct thread0_storage),
@@ -2338,6 +2347,8 @@ sched_ule_switch(struct thread *td, int flags)
 	tdq = TDQ_SELF();
 	ts = td_get_sched(td);
 	sched_pctcpu_update(ts, 1);
+	if (__predict_false(atomic_load_int(&rdom_cpu_nactive) != 0))
+		rdom_cpu_switchout(td);
 #ifdef SMP
 	pickcpu = (td->td_flags & TDF_PICKCPU) != 0;
 	if (pickcpu)
@@ -2578,6 +2589,7 @@ sched_ule_fork_thread(struct thread *td, struct thread *child)
 	child->td_domain.dr_policy = td->td_cpuset->cs_domain;
 	ts2->ts_cpu = ts->ts_cpu;
 	ts2->ts_flags = 0;
+	bzero(&ts2->ts_rdc, sizeof(ts2->ts_rdc));
 	/*
 	 * Grab our parents cpu estimation information.
 	 */

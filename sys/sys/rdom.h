@@ -112,6 +112,21 @@ struct rdom_state {
 	uint64_t	mem_reserved;
 	uint64_t	mem_failcnt;	/* reservations this limit refused */
 	uint64_t	charges;	/* tokens pinning this domain itself */
+	/*
+	 * CPU bandwidth (slice E2), nanoseconds.  The policy of this domain
+	 * itself (RDOM_CPU_UNLIMITED and 0 if it has none).  The statistics
+	 * are the group's own and read 0 for a domain that never had a
+	 * policy.  They map to cgroup v2 cpu.max and cpu.stat.
+	 */
+	uint64_t	cpu_quota;
+	uint64_t	cpu_period;
+	uint64_t	cpu_usage_ns;	/* all charged time */
+	uint64_t	cpu_nr_periods;	/* period boundaries passed */
+	uint64_t	cpu_nr_throttled; /* periods that ended throttled or
+					   in debt */
+	uint64_t	cpu_throttled_ns; /* time parked, summed over threads */
+	uint64_t	cpu_overdraw_max_ns; /* largest per-period excess so
+					   far: the measured overshoot */
 };
 
 /* RDOM_INFO (CAP_RDOM_OBSERVE). */
@@ -149,8 +164,11 @@ struct rdom_next {
 };
 
 /*
- * RDOM_POLICY (CAP_RDOM_CONFIGURE): version 1 has no policy.  A known knob
- * fails with EOPNOTSUPP, an unknown one with EINVAL.
+ * RDOM_POLICY (CAP_RDOM_CONFIGURE).  RDOM_KNOB_CPU_BANDWIDTH takes the quota
+ * in value and the period in value2, both in nanoseconds; value
+ * RDOM_CPU_UNLIMITED, with value2 0, removes the quota.  value2 is 0 for
+ * every other knob.  A knob whose enforcement is not implemented fails with
+ * EOPNOTSUPP, an unknown one with EINVAL.
  */
 struct rdom_policy {
 	uint32_t	version;
@@ -158,8 +176,15 @@ struct rdom_policy {
 	int32_t		fd;
 	uint32_t	knob;
 	uint64_t	value;
-	uint64_t	reserved[2];
+	uint64_t	value2;
+	uint64_t	reserved[1];
 };
+
+#define	RDOM_CPU_UNLIMITED	UINT64_MAX
+#define	RDOM_CPU_PERIOD_MIN	1000000ULL	/* 1 ms */
+#define	RDOM_CPU_PERIOD_MAX	1000000000ULL	/* 1 s */
+#define	RDOM_CPU_QUOTA_MIN	1000000ULL	/* 1 ms */
+#define	RDOM_CPU_QUOTA_MAX	(1ULL << 39)	/* about 550 s */
 
 #define	RDOM_ROOT	_IOWR('R', 200, struct rdom_root)
 #define	RDOM_OPEN	_IOWR('R', 201, struct rdom_open)
@@ -277,6 +302,52 @@ void	rdom_charge_release(struct rdom_charge *c);
 int	rdom_mem_set_limit(struct rdom *rd, uint64_t limit);
 
 /*
+ * CPU bandwidth (rdom(4), slice E2).  ULE timeshare only.  Per thread state
+ * is the first member of the ULE td_sched, which follows struct thread.
+ * rc_grp is the group (the quota domain on the process's chain) the thread
+ * is charged to, valid only while rc_gen equals the global generation; the
+ * thread holds rc_credit nanoseconds of the group's budget, drawn in epoch
+ * rc_epoch, only while it is running.  rc_t0 is the start of the run not yet
+ * charged (0: none).  The scheduler fields are protected by the thread lock
+ * or, for the running thread, by the CPU it runs on.
+ */
+struct rdom_cpu;
+struct td_rdomcpu {
+	struct rdom_cpu	*rc_grp;
+	uint64_t	 rc_credit;
+	sbintime_t	 rc_t0;
+	u_int		 rc_gen;
+	u_int		 rc_epoch;
+};
+#define	td_rdomcpu(td)	((struct td_rdomcpu *)((td) + 1))
+
+/*
+ * The count of domains with a CPU quota.  Every scheduler hook is behind it:
+ * with no quota anywhere a context switch pays one load and one untaken
+ * branch.
+ */
+extern u_int rdom_cpu_nactive;
+
+void	rdom_cpu_switchin(struct thread *td);
+void	rdom_cpu_switchout(struct thread *td);
+void	rdom_cpu_fork_exit(struct thread *td);
+void	rdom_cpu_thread_exit(struct thread *td);
+bool	rdom_cpu_class_ok(struct thread *td, u_short type);
+int	rdom_cpu_member_ok(struct proc *p, struct rdom *tgt);
+void	rdom_cpu_moved(struct proc *p);
+int	rdom_cpu_set(struct rdom *rd, uint64_t quota, uint64_t period);
+void	rdom_cpu_fill(struct rdom_cpu *g, struct rdom_state *st);
+void	rdom_cpu_free(struct rdom_cpu *g);
+
+/* The structure the groups hang on (kern_rdom.c). */
+struct rdom_cpu *rdom_cpu_chain(struct rdom *start);
+struct rdom_cpu *rdom_cpu_get(struct rdom *rd);
+bool	rdom_proc_within(struct proc *p, struct rdom *rd);
+int	rdom_cpu_claim(struct rdom *rd, struct rdom_cpu *fresh,
+	    struct rdom_cpu **gp);
+void	rdom_cpu_unclaim(struct rdom *rd);
+
+/*
  * Test-kernel fault injection (options RDOM_FAULT_INJECTION): pause points
  * and attach failure points.  The call sites are under the option.
  */
@@ -307,6 +378,14 @@ bool	rdom_faultinj_mem_survive(void);
 int	rdom_faultinj_fget(struct thread *td, int fd, struct file **fpp,
 	    struct rdom **rdp);
 int	rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data);
+
+/* CPU bandwidth (E2) test hooks. */
+struct rdom_test_cpu;
+extern u_int rdom_faultinj_cmutate;
+extern u_int rdom_faultinj_cpu_hold;	/* the expiry timer does nothing */
+void	rdom_faultinj_cpu_park(void);	/* a thread parked: count and wake */
+int	rdom_faultinj_cpu_ioctl(struct thread *td, caddr_t data);
+int	rdom_faultinj_cpu_op(struct rdom *rd, struct rdom_test_cpu *req);
 #endif
 
 #endif /* !_SYS_RDOM_H_ */

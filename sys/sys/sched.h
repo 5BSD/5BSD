@@ -513,6 +513,7 @@ struct sched_selection {
 	    __CONCAT(_sched_selector_, var_name));
 
 void sched_instance_select(void);
+bool sched_is_ule(void);
 
 /*
  * Miscellaneous.

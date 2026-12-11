@@ -1364,6 +1364,8 @@ fork_exit(void (*callout)(void *, struct trapframe *), void *arg,
 		thread_stash(dtd);
 	}
 	thread_unlock(td);
+	if (__predict_false(atomic_load_int(&rdom_cpu_nactive) != 0))
+		rdom_cpu_fork_exit(td);
 
 	/*
 	 * cpu_fork_kthread_handler intercepts this function call to

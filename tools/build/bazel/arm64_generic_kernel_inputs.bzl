@@ -889,6 +889,7 @@ _INPUT_ROWS = [
     "{\"source\":\"kern/kern_jail.c\",\"origin\":\"kernel\",\"object\":\"kern_jail.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"kern/kern_jaildesc.c\",\"origin\":\"kernel\",\"object\":\"kern_jaildesc.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"kern/kern_rdom.c\",\"origin\":\"kernel\",\"object\":\"kern_rdom.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+    "{\"source\":\"kern/kern_rdom_cpu.c\",\"origin\":\"kernel\",\"object\":\"kern_rdom_cpu.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"kern/kern_jailmeta.c\",\"origin\":\"kernel\",\"object\":\"kern_jailmeta.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"kern/kern_kexec.c\",\"origin\":\"kernel\",\"object\":\"kern_kexec.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"kern/kern_khelp.c\",\"origin\":\"kernel\",\"object\":\"kern_khelp.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",

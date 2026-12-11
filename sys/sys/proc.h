@@ -414,7 +414,7 @@ struct thread {
 
 struct thread0_storage {
 	struct thread t0st_thread;
-	uint64_t t0st_sched[10];
+	uint64_t t0st_sched[12];
 };
 
 struct mtx *thread_lock_block(struct thread *);
@@ -512,6 +512,7 @@ enum {
 	TDA_GEOM,
 	TDA_KQUEUE,
 	TDA_RACCT,
+	TDA_RDOMCPU,		/* rdom CPU bandwidth: park at user return */
 	TDA_MOD1,		/* For third party use, before signals are */
 	TDA_MOD2,		/* processed .. */
 	TDA_PSELECT,		/* For discarding temporary signal mask */

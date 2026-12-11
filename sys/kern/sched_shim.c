@@ -259,3 +259,14 @@ SYSCTL_PROC(_kern_sched, OID_AUTO, topology_spec, CTLTYPE_STRING |
     CTLFLAG_MPSAFE | CTLFLAG_RD, NULL, 0,
     sysctl_kern_sched_topology_spec, "A",
     "XML dump of detected CPU topology");
+
+/*
+ * Whether the ULE instance was selected: rdom(4) CPU bandwidth hooks only
+ * ULE's td_sched (slice E2).
+ */
+bool
+sched_is_ule(void)
+{
+
+	return (strcmp(sched_name, "ULE") == 0);
+}
