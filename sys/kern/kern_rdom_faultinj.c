@@ -43,6 +43,7 @@
 #include <sys/proc.h>
 #include <sys/rdom.h>
 #include <sys/rdom_faultinj.h>
+#include <sys/sleepqueue.h>
 #include <sys/sysctl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
@@ -394,21 +395,21 @@ SYSCTL_UINT(_debug_rdom, OID_AUTO, cpu_expiry_hold, CTLFLAG_RW,
     "Test kernel only: the per-CPU credit expiry timer does nothing");
 
 static uint64_t rdom_faultinj_cpu_parks;
-static struct mtx rdom_faultinj_park_mtx;
-MTX_SYSINIT(rdom_faultinj_park, &rdom_faultinj_park_mtx, "rdom faultinj park",
-    MTX_DEF);
 SYSCTL_U64(_debug_rdom, OID_AUTO, cpu_parks, CTLFLAG_RD,
     &rdom_faultinj_cpu_parks, 0,
     "Test kernel only: threads parked by a CPU quota since boot");
 
+/*
+ * Called from the next switch in on the CPU (interrupts off, no lock): the
+ * threads that went to sleep in the park.  An atomic add and a wakeup, which
+ * the waiter below pairs with the sleep queue lock.
+ */
 void
-rdom_faultinj_cpu_park(void)
+rdom_faultinj_cpu_parked(u_int n)
 {
 
-	mtx_lock(&rdom_faultinj_park_mtx);
-	rdom_faultinj_cpu_parks++;
+	atomic_add_64(&rdom_faultinj_cpu_parks, n);
 	wakeup(&rdom_faultinj_cpu_parks);
-	mtx_unlock(&rdom_faultinj_park_mtx);
 }
 
 /* A write of {count, ms} sleeps until cpu_parks reaches count. */
@@ -428,11 +429,22 @@ rdom_faultinj_cpu_parks_wait_sysctl(SYSCTL_HANDLER_ARGS)
 		return (EINVAL);
 	deadline = wa.wa_ms != 0 ?
 	    sbinuptime() + (sbintime_t)wa.wa_ms * SBT_1MS : 0;
-	mtx_lock(&rdom_faultinj_park_mtx);
-	while (rdom_faultinj_cpu_parks < wa.wa_count) {
-		error = msleep_sbt(&rdom_faultinj_cpu_parks,
-		    &rdom_faultinj_park_mtx, PCATCH, "rdomfp", deadline, 0,
-		    deadline != 0 ? C_ABSOLUTE : 0);
+	error = 0;
+	for (;;) {
+		sleepq_lock(&rdom_faultinj_cpu_parks);
+		if (atomic_load_64(&rdom_faultinj_cpu_parks) >= wa.wa_count) {
+			sleepq_release(&rdom_faultinj_cpu_parks);
+			break;
+		}
+		sleepq_add(&rdom_faultinj_cpu_parks, NULL, "rdomfp",
+		    SLEEPQ_SLEEP | SLEEPQ_INTERRUPTIBLE, 0);
+		if (deadline != 0) {
+			sleepq_set_timeout_sbt(&rdom_faultinj_cpu_parks,
+			    deadline, 0, C_ABSOLUTE);
+			error = sleepq_timedwait_sig(&rdom_faultinj_cpu_parks,
+			    0);
+		} else
+			error = sleepq_wait_sig(&rdom_faultinj_cpu_parks, 0);
 		if (error == EWOULDBLOCK) {
 			error = ETIMEDOUT;
 			break;
@@ -440,7 +452,6 @@ rdom_faultinj_cpu_parks_wait_sysctl(SYSCTL_HANDLER_ARGS)
 		if (error != 0)
 			break;
 	}
-	mtx_unlock(&rdom_faultinj_park_mtx);
 	return (error);
 }
 SYSCTL_PROC(_debug_rdom, OID_AUTO, cpu_parks_wait,

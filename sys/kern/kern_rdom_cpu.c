@@ -111,6 +111,9 @@ struct rdc_pc {
 	struct callout	co;
 	struct thread	*td;		/* the thread the timer is armed for */
 	struct rdom_cpu	*wake;		/* whose parked threads to wake */
+#ifdef RDOM_FAULT_INJECTION
+	u_int		parks;		/* parks this CPU switched out, to report */
+#endif
 };
 DPCPU_DEFINE_STATIC(struct rdc_pc, rdc_pc);
 
@@ -421,6 +424,10 @@ rdom_cpu_switchout(struct thread *td)
 		rdc_forget(tr);
 		return;
 	}
+#ifdef RDOM_FAULT_INJECTION
+	if (tr->rc_parking != 0)
+		pc->parks++;		/* it sleeps: told at the next switch in */
+#endif
 	if (tr->rc_t0 == 0)
 		return;
 	rdc_charge(tr, g, sbinuptime(), false);
@@ -442,6 +449,12 @@ rdom_cpu_switchin(struct thread *td)
 		pc->wake = NULL;
 		wakeup(g);
 	}
+#ifdef RDOM_FAULT_INJECTION
+	if (pc->parks != 0) {
+		rdom_faultinj_cpu_parked(pc->parks);
+		pc->parks = 0;
+	}
+#endif
 	if ((td->td_proc->p_flag & P_SYSTEM) != 0)
 		return;
 	tr = td_rdomcpu(td);
@@ -585,9 +598,7 @@ ast_rdomcpu(struct thread *td, int tda __unused)
 		}
 		atomic_add_int(&g->parked, 1);
 		SDT_PROBE1(rdom, , , cpu__park, g);
-#ifdef RDOM_FAULT_INJECTION
-		rdom_faultinj_cpu_park();
-#endif
+		tr->rc_parking = 1;
 		flags = SLEEPQ_SLEEP;
 		if (!RDC_MUT(RDOM_CMUT_NO_INTR_PARK))
 			flags |= SLEEPQ_INTERRUPTIBLE;
@@ -598,6 +609,7 @@ ast_rdomcpu(struct thread *td, int tda __unused)
 			sleepq_wait(g, PUSER);
 			error = 0;
 		}
+		tr->rc_parking = 0;
 		atomic_subtract_int(&g->parked, 1);
 		atomic_add_64(&g->throttled_ns, sbt2ns_up(sbinuptime() - t1));
 		SDT_PROBE2(rdom, , , cpu__unpark, g, error);
