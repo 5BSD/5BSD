@@ -267,6 +267,7 @@ bsd_script_output(
 load("@rules_cc//cc:defs.bzl", "cc_shared_library")
 load(":abi.bzl", "LIBRARY_ABIS")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 
 # Match Make's INCSLINKS in the compilation view as well as installation.
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
@@ -346,7 +347,7 @@ _SOURCES = [
     "//contrib/ncurses:ncurses/trace/lib_trace.c",
     "//contrib/ncurses:ncurses/trace/visbuf.c",
 ]
-cc_library(
+bsd_cc_library(
     name = "tinfo",
     srcs = _SOURCES,
     deps = [":public_headers"],
@@ -363,7 +364,7 @@ cc_shared_library(
     user_link_flags = ["-Wl,-soname,libtinfow.so." + str(LIBRARY_ABIS["tinfow"]), "-Wl,--fatal-warnings,--warn-shared-textrel"],
     visibility = ["//visibility:public"],
 )
-bsd_component_archive(name = "static_archive", groups = [":tinfo"], ordered_sources = _SOURCES, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":tinfo_archive_variants"], ordered_sources = _SOURCES, visibility = ["//visibility:public"])
 
 load(":manuals.bzl", "MANUAL_SOURCES")
 

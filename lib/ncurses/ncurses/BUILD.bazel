@@ -2,6 +2,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_script_output.bzl", "bsd_script_output")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 load("//lib/ncurses/tinfo:abi.bzl", "LIBRARY_ABIS")
 _CPP_DEPS = ["//lib/ncurses/tinfo:public_headers", "//lib/ncurses/tinfo:library_generated_headers", "//contrib/ncurses:library_include_headers", "//contrib/ncurses:library_private_headers"]
 _TOOLS = ["sh", "awk", "cat", "sed", "rm", "extra_grep", "extra_head"]
@@ -136,7 +137,7 @@ _SOURCES = [
     "//contrib/ncurses:ncurses/widechar/lib_wacs.c",
     "//contrib/ncurses:ncurses/widechar/lib_wunctrl.c",
 ]
-cc_library(
+bsd_cc_library(
     name = "ncurses",
     srcs = _SOURCES,
     deps = ["//lib/ncurses/tinfo:tinfo"],
@@ -145,7 +146,7 @@ cc_library(
     linkstatic = True,
     visibility = ["//visibility:public"],
 )
-bsd_component_archive(name = "static_archive", groups = [":ncurses"], ordered_sources = _SOURCES, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":ncurses_archive_variants"], ordered_sources = _SOURCES, visibility = ["//visibility:public"])
 cc_shared_library(name = "ncurses_shared", deps = [":ncurses"],
     shared_lib_name = "libncursesw.so." + str(LIBRARY_ABIS["ncursesw"]),
     dynamic_deps = ["//lib/ncurses/tinfo:tinfo_shared"],
