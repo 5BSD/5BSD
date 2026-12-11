@@ -270,6 +270,25 @@ class BazelPackageWorkflowTest(unittest.TestCase):
                              "hardware-packages.py" in value for value in command))
         self.assertNotIn("ALLOW_DEBUG_MALLOC=yes", command)
 
+        amd64 = WORKFLOW.maintained_system_packages_command(
+            src=Path("/usr/src"), jobs=16, objtop=Path("/usr/obj/usr/src/amd64.amd64"),
+            arch="amd64", abi="FreeBSD:16:amd64",
+            repository_root=root / "repo-amd64",
+            complete=root / "repo-amd64/FreeBSD:16:amd64/test.complete",
+            base_repository=root / "base-amd64/FreeBSD:16:amd64/latest-built",
+            import_record=root / "import-amd64.json",
+            repo_manifest=root / "manifest-amd64.json", hardware_repo=root / "hardware-amd64",
+            hardware_profile=Path("/usr/src/release/tools/hardware-ports.amd64"),
+            hardware_backend="native-ports", ports=Path("/usr/obj/5BSD-ports"),
+            kernel_build=root / "bazel-kernel-build-tree",
+            pkg=Path("/usr/local/sbin/pkg-static"), source_receipt=root / "source.json",
+            allow_debug=False)
+        self.assertEqual(amd64[-1], "system-packages")
+        self.assertIn("KERNBUILDDIR=/usr/obj/work/bazel-kernel-build-tree", amd64)
+        self.assertIn("HARDWARE_BACKEND=native-ports", amd64)
+        self.assertIn("HARDWARE_PORT_LIST=/usr/src/release/tools/hardware-ports.amd64", amd64)
+        self.assertIn("PORTSDIR=/usr/obj/5BSD-ports", amd64)
+
 
 if __name__ == "__main__":
     unittest.main()
