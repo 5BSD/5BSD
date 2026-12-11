@@ -889,49 +889,97 @@ amd64_generic_module_objects(name = "ath_hal_ar5212_ah_osdep_ar5212_module", src
     deps = ["//sys/dev/ath:ath_module_context_8", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header", "//sys/amd64/conf:ath_kernel_opt_wlan_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ah_osdep_ar5212_module", srcs = ["ah_osdep_ar5212.c"],
+    deps = ["//sys/dev/ath:ath_module_context_8", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header", "//sys/arm64/conf:wlan_kernel_opt_wlan_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_ani_module", srcs = ["ath_hal/ar5212/ar5212_ani.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_ani_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_ani_module", srcs = ["ath_hal/ar5212/ar5212_ani.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_ani_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_attach_module", srcs = ["ath_hal/ar5212/ar5212_attach.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_attach_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_attach_module", srcs = ["ath_hal/ar5212/ar5212_attach.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_attach_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_beacon_module", srcs = ["ath_hal/ar5212/ar5212_beacon.c", "ath_hal/ar5212/ar5212_keycache.c", "ath_hal/ar5212/ar5212_power.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_beacon_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_beacon_module", srcs = ["ath_hal/ar5212/ar5212_beacon.c", "ath_hal/ar5212/ar5212_keycache.c", "ath_hal/ar5212/ar5212_power.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_beacon_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_eeprom_module", srcs = ["ath_hal/ar5212/ar5212_eeprom.c", "ath_hal/ar5212/ar5212_gpio.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_eeprom_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_eeprom_module", srcs = ["ath_hal/ar5212/ar5212_eeprom.c", "ath_hal/ar5212/ar5212_gpio.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_eeprom_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_interrupts_module", srcs = ["ath_hal/ar5212/ar5212_interrupts.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_interrupts_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_interrupts_module", srcs = ["ath_hal/ar5212/ar5212_interrupts.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_interrupts_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_misc_module", srcs = ["ath_hal/ar5212/ar5212_misc.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_misc_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_misc_module", srcs = ["ath_hal/ar5212/ar5212_misc.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_misc_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_phy_module", srcs = ["ath_hal/ar5212/ar5212_phy.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_phy_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_phy_module", srcs = ["ath_hal/ar5212/ar5212_phy.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_phy_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_recv_module", srcs = ["ath_hal/ar5212/ar5212_recv.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_recv_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_recv_module", srcs = ["ath_hal/ar5212/ar5212_recv.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_recv_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_reset_module", srcs = ["ath_hal/ar5212/ar5212_reset.c", "ath_hal/ar5212/ar5212_rfgain.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_reset_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_reset_module", srcs = ["ath_hal/ar5212/ar5212_reset.c", "ath_hal/ar5212/ar5212_rfgain.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_reset_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5212_xmit_module", srcs = ["ath_hal/ar5212/ar5212_xmit.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar5212_xmit_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5212_xmit_module", srcs = ["ath_hal/ar5212/ar5212_xmit.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar5212_xmit_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_hal_ar5212_ar5111_module", srcs = ["ath_hal/ar5212/ar5111.c", "ath_hal/ar5212/ar5112.c", "ath_hal/ar5212/ar2413.c", "ath_hal/ar5212/ar2425.c", "ath_hal/ar5212/ar5413.c"],
     deps = ["//sys/dev/ath:ath_kernel_ar2413_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
+
+cross_generic_module_objects(arch = "arm64", name = "ath_hal_ar5212_ar5111_module", srcs = ["ath_hal/ar5212/ar5111.c", "ath_hal/ar5212/ar5112.c", "ath_hal/ar5212/ar2413.c", "ath_hal/ar5212/ar2425.c", "ath_hal/ar5212/ar5413.c"],
+    deps = ["//sys/dev/ath:ath_kernel_ar2413_headers", "//sys/net80211:ath_kernel_ah_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
 
 amd64_generic_module_objects(name = "ath_hal_ar5416_ah_osdep_ar5416_module", srcs = ["ah_osdep_ar5416.c"],
     deps = ["//sys/dev/ath:ath_module_context_8", "//sys/net80211:ath_kernel_ah_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header", "//sys/amd64/conf:ath_kernel_opt_wlan_header"],
