@@ -1,0 +1,3 @@
+# Use this profile when publishing only AMD64 base packages and their sealed
+# kernel identity. It intentionally builds no native hardware ports.
+no-hardware-ports

@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Focused tests for build-bsd source and stage provenance records."""
+
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+
+HERE = pathlib.Path(__file__).resolve().parent
+HELPER = next(path for path in (HERE / 'source-provenance.py',
+                                HERE.parent / 'source-provenance.py') if path.exists())
+SPEC = importlib.util.spec_from_file_location('source_provenance', HELPER)
+provenance = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(provenance)
+
+
+class SourceProvenanceTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.temp.name)
+        self.source = self.root / 'source'
+        self.source.mkdir()
+        self.git('init', '-q')
+        self.git('config', 'user.email', 'test@example.invalid')
+        self.git('config', 'user.name', 'Source Provenance Test')
+        (self.source / 'tracked.c').write_text('int value = 1;\n')
+        self.git('add', 'tracked.c')
+        self.git('commit', '-qm', 'fixture')
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', str(self.source), *args], check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+    def test_clean_and_dirty_state_include_untracked_content(self):
+        clean = self.root / 'clean.json'
+        provenance.capture(self.source, clean)
+        first = json.loads(clean.read_text())
+        self.assertEqual(first['worktree'], 'clean')
+        self.assertRegex(first['git_commit'], r'^[0-9a-f]{40,64}$')
+        (self.source / 'tracked.c').write_text('int value = 2;\n')
+        (self.source / 'new.c').write_text('int new_value;\n')
+        dirty = self.root / 'dirty.json'
+        provenance.capture(self.source, dirty)
+        second = json.loads(dirty.read_text())
+        self.assertEqual(second['worktree'], 'dirty')
+        self.assertNotEqual(second['tracked_diff_sha256'], first['tracked_diff_sha256'])
+        self.assertEqual(len(second['untracked_files']), 1)
+        self.assertRegex(second['untracked_files'][0]['sha256'], r'^[0-9a-f]{64}$')
+
+    def test_stage_digest_binds_payload_mode_and_symlink_target(self):
+        source_receipt = self.root / 'receipt.json'
+        provenance.capture(self.source, source_receipt)
+        stage = self.root / 'stage'
+        stage.mkdir()
+        (stage / 'kernel').write_bytes(b'kernel-a')
+        os.chmod(stage / 'kernel', 0o755)
+        (stage / 'link').symlink_to('kernel')
+        provenance.finalize(source_receipt, stage, self.source)
+        receipt = json.loads(source_receipt.read_text())
+        self.assertEqual(receipt['stage_tree']['entries'], 2)
+        self.assertTrue(receipt['source_tree_stable'])
+        first_digest = receipt['stage_tree']['sha256']
+        (stage / 'kernel').write_bytes(b'kernel-b')
+        second_digest = provenance.tree_digest(stage)['sha256']
+        self.assertNotEqual(first_digest, second_digest)
+        with self.assertRaisesRegex(ValueError, 'already has'):
+            provenance.finalize(source_receipt, stage, self.source)
+
+    def test_source_only_finalize_records_stable_source_without_fake_stage(self):
+        receipt = self.root / 'source-only.json'
+        provenance.capture(self.source, receipt)
+        provenance.finalize(receipt, None, self.source)
+        result = json.loads(receipt.read_text())
+        self.assertTrue(result['source_tree_stable'])
+        self.assertNotIn('stage_tree', result)
+
+    def test_changed_source_is_recorded_and_rejected(self):
+        receipt = self.root / 'changing.json'
+        provenance.capture(self.source, receipt)
+        stage = self.root / 'stage'
+        stage.mkdir()
+        (self.source / 'tracked.c').write_text('int value = 9;\n')
+        with self.assertRaisesRegex(ValueError, 'source or build tool changed'):
+            provenance.finalize(receipt, stage, self.source)
+        result = json.loads(receipt.read_text())
+        self.assertFalse(result['source_tree_stable'])
+        self.assertIn('source_end', result)
+
+    def test_capture_is_exclusive(self):
+        receipt = self.root / 'receipt.json'
+        provenance.capture(self.source, receipt)
+        with self.assertRaises(FileExistsError):
+            provenance.capture(self.source, receipt)
+
+    def dtrace_fixture(self, path, version):
+        path.write_text(f'#!/bin/sh\nprintf "%s\\n" "{version}"\n')
+        path.chmod(0o755)
+
+    def test_dtrace_tool_identity_is_recorded_and_stable(self):
+        dtrace = self.root / 'dtrace'
+        self.dtrace_fixture(dtrace, 'dtrace: test bootstrap 1')
+        receipt_path = self.root / 'receipt.json'
+        provenance.capture(self.source, receipt_path, dtrace)
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual(receipt['dtrace_tool']['path'], str(dtrace))
+        self.assertEqual(receipt['dtrace_tool']['version'], 'dtrace: test bootstrap 1')
+        self.assertRegex(receipt['dtrace_tool']['sha256'], r'^[0-9a-f]{64}$')
+        stage = self.root / 'stage'
+        stage.mkdir()
+        provenance.finalize(receipt_path, stage, self.source)
+        self.assertTrue(json.loads(receipt_path.read_text())['source_tree_stable'])
+
+    def test_dtrace_tool_change_invalidates_source_stability(self):
+        dtrace = self.root / 'dtrace'
+        self.dtrace_fixture(dtrace, 'dtrace: test bootstrap 1')
+        receipt_path = self.root / 'receipt.json'
+        provenance.capture(self.source, receipt_path, dtrace)
+        self.dtrace_fixture(dtrace, 'dtrace: changed bootstrap 2')
+        stage = self.root / 'stage'
+        stage.mkdir()
+        with self.assertRaisesRegex(ValueError, 'source or build tool changed'):
+            provenance.finalize(receipt_path, stage, self.source)
+        receipt = json.loads(receipt_path.read_text())
+        self.assertFalse(receipt['source_tree_stable'])
+        self.assertNotEqual(receipt['dtrace_tool']['sha256'],
+                            receipt['source_end']['dtrace_tool']['sha256'])
+
+    def test_world_check_verifies_tool_without_mutating_receipt(self):
+        dtrace = self.root / 'dtrace'
+        self.dtrace_fixture(dtrace, 'dtrace: test bootstrap 1')
+        receipt_path = self.root / 'receipt.json'
+        provenance.capture(self.source, receipt_path, dtrace)
+        before = receipt_path.read_bytes()
+        provenance.check_source(receipt_path, self.source)
+        receipt = json.loads(receipt_path.read_text())
+        self.assertNotIn('stage_tree', receipt)
+        self.assertNotIn('source_tree_stable', receipt)
+        self.assertEqual(receipt_path.read_bytes(), before)
+        self.assertEqual(receipt['dtrace_tool']['sha256'],
+                         provenance.tool_record(dtrace)['sha256'])
+
+    def test_world_check_rejects_source_drift_without_rewriting_receipt(self):
+        receipt_path = self.root / 'receipt.json'
+        provenance.capture(self.source, receipt_path)
+        before = receipt_path.read_bytes()
+        (self.source / 'tracked.c').write_text('int value = 5;\n')
+        with self.assertRaisesRegex(ValueError, 'source or build tool changed'):
+            provenance.check_source(receipt_path, self.source)
+        self.assertEqual(receipt_path.read_bytes(), before)
+
+
+if __name__ == '__main__':
+    unittest.main()

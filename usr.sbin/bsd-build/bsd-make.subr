@@ -23,6 +23,7 @@ bsd_make_build()
 {
     target=$1
     shift
+    if [ "$cross" = no ]; then set -- "$@" DTRACE=/usr/sbin/dtrace; fi
     if [ -n "$kernel_dir" ]; then set -- "$@" KERNCONFDIR="$kernel_dir"; fi
     [ "$build_profile" != debug ] || set -- "$@" DEBUG_FLAGS=-g
     [ "$allow_debug_publication" != yes ] || set -- "$@" ALLOW_DEBUG_MALLOC=yes

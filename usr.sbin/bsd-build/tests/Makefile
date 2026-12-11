@@ -29,4 +29,8 @@ ${PACKAGE}FILES+= database_payload.py database_payload_test.py payload_extract.p
 ${PACKAGE}FILES+= construction.py construction_test.py certificate_policy.py certificate_policy_test.py module_policy.py module_policy_test.py library_policy.py library_policy_test.py installation_policy.py installation_policy_test.py
 ${PACKAGE}FILES+= configuration_compose.py configuration_compose_test.py ucl_policy_json_test.py
 ${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/capsule/tests/capsule_config_cli_test.sh
+${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/bsd-build/source-provenance.py source_provenance_test.py
+${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/bsd-build/package-repository-provenance.py package_repository_provenance_test.py
+${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/bsd-build/bazel-package-import.py bazel_package_import_test.py
+${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/bsd-build/bazel-package-workflow.py
 .include <bsd.test.mk>

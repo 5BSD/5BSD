@@ -34,6 +34,16 @@ HARDWARE_ABI!= ${PKG_CMD} -o ABI_FILE=${HARDWARE_ABI_FILE:Q} config ABI
 .error ${PKG_CMD} did not report the ${HARDWARE_ARCH} package ABI
 .endif
 BASE_REPOSITORY?= ${REPODIR}/${HARDWARE_ABI}/latest-built
+.if defined(BAZEL_BASE_REPOSITORY) && !empty(BAZEL_BASE_REPOSITORY)
+.if !defined(BAZEL_IMPORT_RECORD) || empty(BAZEL_IMPORT_RECORD) || \
+    !defined(BAZEL_REPO_MANIFEST) || empty(BAZEL_REPO_MANIFEST)
+.error BAZEL_BASE_REPOSITORY requires BAZEL_IMPORT_RECORD and BAZEL_REPO_MANIFEST
+.endif
+# Receipt-imported base packages are already staged and indexed by pkg.  The
+# system-packages integration below validates them and deliberately skips
+# only the Make `packages` producer.
+BASE_REPOSITORY= ${BAZEL_BASE_REPOSITORY}
+.endif
 HARDWARE_REPO?= ${BASE_REPOSITORY:tA}.hardware
 # Final publication can live independently of disposable base/hardware staging.
 PUBLISH_REPODIR?= ${REPODIR}
@@ -141,10 +151,43 @@ publish-packages: .PHONY
 
 .ORDER: hardware-packages publish-packages
 
+
+# Keep base repository publication and its source receipt in one serialized
+# critical section. Direct `make packages` uses the same lock below.
 system-packages: .PHONY
+	@mkdir -p ${REPODIR:Q}
+	lockf -k ${REPODIR:Q}/.packages-build.lock \
+	    ${MAKE} -C ${.CURDIR} SYSTEM_PACKAGES_LOCK_HELD=yes \
+	    _system-packages-locked
+
+_system-packages-locked: .PHONY
+.if defined(BAZEL_BASE_REPOSITORY) && !empty(BAZEL_BASE_REPOSITORY)
+	@test -d ${BAZEL_BASE_REPOSITORY:Q} -a ! -L ${BAZEL_BASE_REPOSITORY:Q} || \
+	    { echo "ERROR: BAZEL_BASE_REPOSITORY must be a staged regular directory" >&2; false; }
+	${MALLOC_PRODUCTION_CHECK} -r ${BAZEL_BASE_REPOSITORY:Q}
+	${KERNEL_TEST_OPTION_CHECK} -r ${BAZEL_BASE_REPOSITORY:Q}
+	${KERNEL_MANDATORY_OPTION_CHECK} -r ${BAZEL_BASE_REPOSITORY:Q}
+.else
 	${MAKE} -C ${.CURDIR} malloc-production-check
 	${MAKE} -C ${.CURDIR} kernel-test-option-check
 	${MAKE} -C ${.CURDIR} kernel-mandatory-option-check
-	${MAKE} -C ${.CURDIR} packages
+	${MAKE} -C ${.CURDIR} packages SYSTEM_PACKAGES_LOCK_HELD=yes
+.endif
+	${MAKE} -C ${.CURDIR} hardware-packages-check
 	${MAKE} -C ${.CURDIR} hardware-packages
 	${MAKE} -C ${.CURDIR} publish-packages
+.if defined(BUILD_BSD_SOURCE_RECEIPT) && !empty(BUILD_BSD_SOURCE_RECEIPT)
+	${HARDWARE_PYTHON} ${.CURDIR}/usr.sbin/bsd-build/source-provenance.py check \
+	    --receipt ${BUILD_BSD_SOURCE_RECEIPT:Q} --source ${.CURDIR:Q}
+.if defined(BAZEL_BASE_REPOSITORY) && !empty(BAZEL_BASE_REPOSITORY)
+	${HARDWARE_PYTHON} ${.CURDIR}/usr.sbin/bsd-build/package-repository-provenance.py \
+	    --bazel-base-repository ${BAZEL_BASE_REPOSITORY:Q} \
+	    --import-record ${BAZEL_IMPORT_RECORD:Q} --repo-manifest ${BAZEL_REPO_MANIFEST:Q} \
+	    --complete-repository ${COMPLETE_REPOSITORY:Q} \
+	    --source-receipt ${BUILD_BSD_SOURCE_RECEIPT:Q}
+.else
+	${HARDWARE_PYTHON} ${.CURDIR}/usr.sbin/bsd-build/package-repository-provenance.py \
+	    --repo-root ${REPODIR:Q} --arch ${HARDWARE_ARCH:Q} \
+	    --source-receipt ${BUILD_BSD_SOURCE_RECEIPT:Q}
+.endif
+.endif

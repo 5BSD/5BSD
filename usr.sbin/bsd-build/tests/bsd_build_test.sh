@@ -58,6 +58,7 @@ plans_body()
     [ ! -e "$output" ] || atf_fail 'plan created a stage'
     atf_check -s exit:0 -o ignore grep 'host-tools:' stage
     atf_check -s exit:0 -o ignore grep "installworld:.*NO_ROOT=yes DESTDIR=$output" stage
+    atf_check -s exit:0 -o ignore grep "installworld:.*DTRACE=/usr/sbin/dtrace" stage
     atf_check -s exit:0 -o ignore grep 'CAPIMAGE_SIGNING_MODE=development' stage
     atf_check -s exit:0 -o save:packages -e empty env REPODIR=/home/incorrect MAKEOBJDIRPREFIX=/home/incorrect "$tool" plan packages
     atf_check -s exit:0 -o ignore grep 'buildworld:.*WITH_MALLOC_PRODUCTION=yes.*buildworld' packages
@@ -421,6 +422,7 @@ atf_test_case successful_stage cleanup
 successful_stage_head()
 {
     atf_set descr 'A staged build preserves order, private destinations, and signing configuration'
+    atf_set require.progs python3.12
 }
 successful_stage_body()
 {
@@ -448,6 +450,14 @@ SCRIPT
     case "$run" in /usr/obj/usr/src/build-runs/*) ;; *) atf_fail 'missing completion log location';; esac
     printf '%s\n' "$run" > created-run
     atf_check -s exit:0 -o match:'complete action=stage' -e empty "$tool" status "$run"
+    [ -s "$run/source-provenance.json" ] || atf_fail 'missing source provenance receipt'
+    /usr/local/bin/python3.12 - "$run/source-provenance.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as stream:
+    receipt = json.load(stream)
+if receipt.get('schema') != 'org.5bsd.build-source-provenance.v1' or 'stage_tree' not in receipt or receipt.get('source_tree_stable') is not True:
+    raise SystemExit('receipt does not bind source state and completed stage')
+PY
 }
 successful_stage_cleanup()
 {
@@ -456,6 +466,65 @@ successful_stage_cleanup()
         stage=$(cat created-stage)
         case "$stage" in /usr/obj/usr/src/bsd-build-test-stage-*) rmdir "$stage";; esac
     fi
+}
+atf_test_case source_provenance
+source_provenance_head()
+{
+    atf_set descr 'Source and completed-stage provenance receipts bind exact build inputs and outputs'
+    atf_set require.progs python3.12
+}
+source_provenance_body()
+{
+    atf_check -s exit:0 -o empty -e match:'Ran 9 tests' \
+        /usr/local/bin/python3.12 "$(atf_get_srcdir)/source_provenance_test.py"
+}
+atf_test_case package_repository_provenance
+package_repository_provenance_head()
+{
+    atf_set descr 'System package publication writes source-bound repository provenance'
+    atf_set require.progs python3.12
+}
+package_repository_provenance_body()
+{
+    setup
+    atf_check -s exit:0 -o empty -e match:'Ran 6 tests' \
+        /usr/local/bin/python3.12 "$(atf_get_srcdir)/package_repository_provenance_test.py"
+    atf_check -s exit:0 -o save:packages -e empty "$tool" plan packages
+    atf_check -s exit:0 -o ignore grep '^worker-stage-directory:.*package-stage/worker' packages
+    atf_check -s exit:0 -o ignore grep '^installworld:.*DESTDIR=.*/package-stage/worker' packages
+    atf_check -s exit:0 -o ignore grep '^stage-digest:.*--stage .*/package-stage/worker' packages
+    atf_check -s exit:0 -o ignore grep '^source-provenance-check:' packages
+    atf_check -s exit:0 -o ignore grep '^system-packages:.*BUILD_BSD_SOURCE_RECEIPT=.*/source-provenance.json' packages
+    atf_check -s exit:1 -o ignore grep '^package-repository-provenance:' packages
+    atf_check -s exit:0 -o ignore grep 'make(_system-packages-locked)' /usr/src/Makefile
+    atf_check -s exit:0 -o ignore grep 'lockf -k .*\.packages-build\.lock' /usr/src/Makefile.inc1
+    atf_check -s exit:0 -o ignore grep 'lockf -k .*\.packages-build\.lock' /usr/src/release/Makefile.hardware
+    atf_check -s exit:0 -o ignore grep 'package-repository-provenance.py' /usr/src/release/Makefile.hardware
+    atf_check -s exit:0 -o save:external-system-packages -e empty make -C /usr/src -f release/Makefile.hardware -n _system-packages-locked BAZEL_BASE_REPOSITORY=/usr/obj/bazel/latest-built BAZEL_IMPORT_RECORD=/usr/obj/import.json BAZEL_REPO_MANIFEST=/usr/obj/repo.json BUILD_BSD_SOURCE_RECEIPT=/usr/obj/source.json TARGET=arm64 TARGET_ARCH=aarch64 HARDWARE_ABI=FreeBSD:16:aarch64 COMPLETE_REPOSITORY=/usr/obj/repo/FreeBSD:16:aarch64/16.test.complete HARDWARE_REPO=/usr/obj/hardware KERNBUILDDIR=/usr/obj/kernel
+    atf_check -s exit:0 -o ignore grep 'make -C /usr/src hardware-packages-check' external-system-packages
+    atf_check -s exit:0 -o ignore grep 'make -C /usr/src hardware-packages$' external-system-packages
+}
+atf_test_case bazel_package_import
+bazel_package_import_head()
+{
+    atf_set descr 'Bazel package import binds qualification, artifacts and package metadata'
+    atf_set require.progs python3.12
+}
+bazel_package_import_body()
+{
+    atf_check -s exit:0 -o empty -e match:'Ran 10 tests' \
+        /usr/local/bin/python3.12 "$(atf_get_srcdir)/bazel_package_import_test.py"
+}
+atf_test_case dtrace_bootstrap_plan
+dtrace_bootstrap_plan_body()
+{
+    setup
+    atf_check -s exit:0 -o save:world -e empty "$tool" plan world
+    atf_check -s exit:0 -o ignore grep '^source-provenance:.*--dtrace /usr/sbin/dtrace' world
+    atf_check -s exit:0 -o ignore grep '^buildworld:.*DTRACE=/usr/sbin/dtrace.*buildworld' world
+    atf_check -s exit:0 -o save:cross -e empty "$tool" plan world --arch arm64
+    atf_check -s exit:1 -o empty grep 'DTRACE=/usr/sbin/dtrace' cross
+    atf_check -s exit:0 -o ignore grep 'DTRACE_CROSS' /usr/src/Makefile.inc1
 }
 atf_test_case configuration
 configuration_body()
@@ -1863,6 +1932,65 @@ PYTEST
     atf_check -s not-exit:0 -o empty -e match:'must be executable' "$tool" plan bazel-test --bazel "$(pwd)/noexec" --bazel-modules "$PWD/modules.json"
 }
 
+atf_test_case bazel_build_backend_plan
+bazel_build_backend_plan_head()
+{
+    atf_set descr 'Opt-in Bazel frontend binds world and kernel actions to format-5 inputs'
+    atf_set require.progs python3.12
+}
+bazel_build_backend_plan_body()
+{
+    setup
+    printf '%s\n' '{"format":5,"toolchain-workspace":"/usr/obj/sdk","toolchain-receipt":"/usr/obj/sdk.json","java-home":"/usr/local/openjdk","repository-cache":"/usr/obj/cache","distdirs":[],"targets":["//placeholder:target"],"tests":[]}' > inputs.json
+    printf '%s\n' 'WITH_FOO=yes' > make-overrides.conf
+    atf_check -s exit:0 -o save:build-plan.jsonl -e empty "$tool" plan build --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --jobs 3 --format json
+    atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'
+import json, sys
+rows=[json.loads(line) for line in open('build-plan.jsonl')]
+assert rows[0]['action']=='build' and rows[0]['build_backend']=='bazel'
+assert rows[0]['build_profile']=='production'
+assert rows[0]['verification_scope']=='configured-Bazel-world-kernel-compilation'
+assert rows[0]['system_backend_qualification']=='not-qualified'
+steps=[row for row in rows if row['record']=='step']
+assert [row['name'] for row in steps if row['name'].startswith('bazel-')]==[
+ 'bazel-world-inputs','bazel-world','bazel-kernel-inputs','bazel-kernel']
+world=next(row['argv'] for row in steps if row['name']=='bazel-world')
+kernel=next(row['argv'] for row in steps if row['name']=='bazel-kernel')
+assert world[world.index('--inputs')+1].endswith('/bazel-world-inputs.json')
+assert kernel[kernel.index('--target-arch')+1]=='amd64'
+assert world[world.index('--jobs')+1]=='3'
+assert all(row['argv'][1]=='/usr/src/tools/build/bazel/native-qualify.py' for row in rows if row.get('name') in ('bazel-world','bazel-kernel'))
+PY
+    atf_check -s exit:0 -o save:packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --candidate-publication --format json
+    atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'
+import json
+rows=[json.loads(line) for line in open('packages-plan.jsonl')]
+request=rows[0]
+assert request['action']=='packages' and request['target_arch']=='aarch64'
+assert request['build_profile']=='production'
+assert request['verification_scope']=='receipt-bound-Bazel-package-import-and-combined-publication'
+steps=[row for row in rows if row['record']=='step']
+inputs=next(row['argv'] for row in steps if row['name']=='bazel-packages-inputs')
+workflow=next(row['argv'] for row in steps if row['name']=='bazel-packages-workflow')
+assert inputs[inputs.index('--action')+1]=='packages'
+assert inputs[inputs.index('--production')+1]=='yes'
+assert workflow[workflow.index('--arch')+1]=='aarch64'
+assert workflow[workflow.index('--advance-latest')+1]=='no'
+assert workflow[workflow.index('--pkg')+1]=='/usr/local/sbin/pkg-static'
+assert not any('make' in arg.lower() and 'install' in arg.lower() for arg in workflow)
+PY
+    atf_check -s exit:0 -o save:debug-packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --build-profile development --allow-debug-publication --format json
+    atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'
+import json
+rows=[json.loads(line) for line in open('debug-packages-plan.jsonl')]
+workflow=next(row['argv'] for row in rows if row.get('name')=='bazel-packages-workflow')
+assert workflow[workflow.index('--advance-latest')+1]=='no'
+assert '--allow-debug-publication' in workflow
+PY
+    atf_check -s not-exit:0 -o empty -e match:'nonempty Make configuration overrides' "$tool" plan world --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf "$PWD/make-overrides.conf" --src-env-conf /dev/null
+    atf_check -s not-exit:0 -o empty -e match:'only the source-declared GENERIC kernel' "$tool" plan kernel --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --kernel CUSTOM --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null
+}
+
 atf_test_case application_selection_plan
 application_selection_plan_head()
 {
@@ -1933,6 +2061,7 @@ atf_init_test_cases()
     atf_add_test_case deploy_lifecycle
     atf_add_test_case package_closure
     atf_add_test_case package_inventory
+    atf_add_test_case bazel_build_backend_plan
     atf_add_test_case generation_reconciliation
     atf_add_test_case inventory_plan
     atf_add_test_case inventory_audit

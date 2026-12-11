@@ -93,6 +93,7 @@ make_conf_selected=no
 production=no
 build_profile=auto
 allow_debug_publication=no
+candidate_publication=no
 clean=yes
 stage=
 mode=auto
@@ -104,6 +105,7 @@ hardware_profile=
 distfiles=
 devkey_selected=no
 ports=${PORTSDIR:-/usr/obj/5BSD-ports}
+package_tool=/usr/local/sbin/pkg-static
 build_backend=bsd-make
 bazel=/usr/local/bin/bazel
 bazel_inputs=
@@ -132,6 +134,7 @@ load_config()
         kernel) kernel=$value; kernel_selected=yes;;
         kernel_dir) kernel_dir=$value;;
         pkg_key) pkg_key=$value;;
+        package_tool) package_tool=$value;;
         root) verify_root=$value;;
         public_key) public_key=$value;;
         repository) repository=$value;;
@@ -151,10 +154,11 @@ load_config()
         hardware_profile) hardware_profile=$value;;
         distfiles) distfiles=$value;;
         output) stage=$value;;
-        allow_debug_publication|production|incremental|relaxed_signatures)
+        allow_debug_publication|candidate_publication|production|incremental|relaxed_signatures)
             case "$value" in yes|no) ;; *) fail "$setting must be yes or no";; esac
             case "$setting" in
             allow_debug_publication) allow_debug_publication=$value;;
+            candidate_publication) candidate_publication=$value;;
             production) if [ "$value" = yes ]; then build_profile=production; else build_profile=development; fi;;
             incremental) if [ "$value" = yes ]; then clean=no; else clean=yes; fi;;
             relaxed_signatures) if [ "$value" = yes ]; then enforce=no; else enforce=; fi;;
@@ -174,7 +178,7 @@ scan_config()
             [ -z "$config" ] || fail 'only one --config is allowed'
             config=$2
             shift 2;;
-        --publish-repository|--format|--hardware-profile|--distfiles|--board|--build-profile|--media-format|--repository|--pkg-public-key|--bootenv|--arch|--root|--public-key|--pkg-key|--kernel-dir|--jobs|--src-conf|--make-conf|--kernel|--output|--signing|--key|--development-key|--ports|--build-backend|--bazel|--bazel-inputs)
+        --publish-repository|--format|--hardware-profile|--distfiles|--board|--build-profile|--media-format|--repository|--pkg-public-key|--bootenv|--arch|--root|--public-key|--pkg-key|--package-tool|--kernel-dir|--jobs|--src-conf|--make-conf|--kernel|--output|--signing|--key|--development-key|--ports|--build-backend|--bazel|--bazel-inputs)
             [ $# -ge 2 ] || usage
             shift 2;;
         *) shift;;
@@ -203,9 +207,10 @@ parse()
         case "$1" in
         --production) build_profile=production; shift;;
         --allow-debug-publication) allow_debug_publication=yes; shift;;
+        --candidate-publication) candidate_publication=yes; shift;;
         --incremental) clean=no; shift;;
         --relaxed-signatures) enforce=no; shift;;
-        --publish-repository|--format|--hardware-profile|--distfiles|--board|--build-profile|--media-format|--repository|--pkg-public-key|--bootenv|--arch|--root|--public-key|--pkg-key|--kernel-dir|--config|--jobs|--src-conf|--make-conf|--kernel|--output|--signing|--key|--development-key|--ports|--build-backend|--bazel|--bazel-inputs)
+        --publish-repository|--format|--hardware-profile|--distfiles|--board|--build-profile|--media-format|--repository|--pkg-public-key|--bootenv|--arch|--root|--public-key|--pkg-key|--package-tool|--kernel-dir|--config|--jobs|--src-conf|--make-conf|--kernel|--output|--signing|--key|--development-key|--ports|--build-backend|--bazel|--bazel-inputs)
             [ $# -ge 2 ] && [ -n "$2" ] || usage
             case "$1" in
             --format) plan_format=$2;;
@@ -219,6 +224,7 @@ parse()
             --arch) architecture=$2;;
             --root) verify_root=$2;; --public-key) public_key=$2;;
             --pkg-key) pkg_key=$2;; --kernel-dir) kernel_dir=$2;;
+            --package-tool) package_tool=$2;;
             --config) :;; --jobs) jobs=$2;;
             --src-conf) src_conf=$2; src_conf_selected=yes;;
             --make-conf) make_conf=$2; make_conf_selected=yes;;
@@ -289,7 +295,7 @@ fi
 case "$build_backend" in
     bsd-make) [ -z "$bazel_inputs" ] || fail '--bazel-inputs requires --build-backend=bazel';;
     bazel)
-        case "$action" in build|world|kernel) ;; *) fail 'Bazel backend currently supports only build, world and kernel; stage, packages and media remain Make-only';; esac
+        case "$action" in build|world|kernel|packages) ;; *) fail 'Bazel backend currently supports only build, world, kernel and packages; stage and media remain Make-only';; esac
         [ -n "$bazel_inputs" ] || fail 'Bazel backend requires --bazel-inputs with format-5 SDK and offline repository inputs'
         [ -f "$bazel_inputs" ] && [ -r "$bazel_inputs" ] && [ ! -L "$bazel_inputs" ] || fail 'Bazel inputs must be a readable regular file, not a symlink'
         [ -x "$bazel" ] || fail 'Bazel backend requires an executable --bazel (Bazel 9 or later)'
@@ -297,7 +303,11 @@ case "$build_backend" in
         [ "$clean" = yes ] || fail 'Bazel backend rejects --incremental; it uses the declared Bazel action cache'
         { [ "$mode" = auto ] && [ -z "$key" ]; } || [ "$mode" = unsigned ] || fail 'Bazel backend requires unsigned output'
         [ "$build_profile" != debug ] || fail 'Bazel backend does not support the debug build profile'
-        [ -z "$pkg_key$pkg_public_key$hardware_profile$distfiles" ] && [ "$publish_selected" = no ] && [ "$ports_selected" = no ] || fail 'Bazel compile qualification does not accept package, ports or publication inputs'
+        if [ "$action" != packages ]; then
+            [ -z "$pkg_key$pkg_public_key$hardware_profile$distfiles" ] && [ "$publish_selected" = no ] && [ "$ports_selected" = no ] || fail 'Bazel compile qualification does not accept package, ports or publication inputs'
+        else
+            [ -z "$pkg_public_key$distfiles" ] && [ "$publish_selected" = no ] || fail 'Bazel package action does not accept deploy trust or distfile inputs'
+        fi
         case "$bazel_inputs" in /*) ;; *) fail '--bazel-inputs must be an absolute path';; esac
         for conf_path in "$src_conf" "$make_conf"; do
             [ ! -f "$conf_path" ] || awk 'BEGIN { ok=1 } { sub(/#.*/, ""); if ($0 ~ /[^[:space:]]/) ok=0 } END { exit !ok }' "$conf_path" || fail 'Bazel backend refuses nonempty Make configuration overrides'
@@ -305,6 +315,9 @@ case "$build_backend" in
         ;;
     *) fail '--build-backend must be bsd-make or bazel';;
 esac
+if [ "$action" = packages ] && [ "$build_backend" = bazel ] && [ -z "$hardware_profile" ]; then
+    hardware_profile=/usr/src/release/tools/hardware-ports.$target_arch
+fi
 # Use the adapter shipped with this frontend, never a backend path from the environment.
 backend_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
 if [ -f "$backend_dir/bsd-make.subr" ]; then
@@ -384,6 +397,10 @@ if [ -n "$pkg_key" ]; then
     # Code-signing Ed25519 keys remain separate identities.
     openssl rsa -in "$pkg_key" -check -noout </dev/null >/dev/null 2>&1 || fail 'package signing requires an unencrypted RSA private key'
 fi
+case "$package_tool" in /*) ;; *) fail '--package-tool must be an absolute path';; esac
+case "$package_tool" in *[!a-zA-Z0-9_./+-]*) fail '--package-tool path contains unsafe characters';; esac
+[ -f "$package_tool" ] && [ -x "$package_tool" ] && [ ! -L "$package_tool" ] || fail '--package-tool must be an executable regular file, not a symlink'
+package_tool=$(realpath "$package_tool")
 case "$mode" in auto|unsigned|development|signed) ;; *) fail 'unknown signing mode';; esac
 if [ "$mode" = auto ]; then
     if [ -n "$key" ]; then mode=signed; else mode=unsigned; fi
@@ -491,23 +508,64 @@ run_step()
         "$@" 2>&1 | tee "$run/$(printf '%02d' "$number")-$step.log"
     fi
 }
+if [ "$action" = build ] || [ "$action" = world ] || [ "$action" = kernel ] || [ "$action" = stage ] || [ "$action" = packages ]; then
+    if [ "$cross" = no ]; then
+        run_step source-provenance /usr/local/bin/python3.12 /usr/src/usr.sbin/bsd-build/source-provenance.py capture --source /usr/src --output "$run/source-provenance.json" --dtrace /usr/sbin/dtrace
+    else
+        run_step source-provenance /usr/local/bin/python3.12 /usr/src/usr.sbin/bsd-build/source-provenance.py capture --source /usr/src --output "$run/source-provenance.json"
+    fi
+fi
 make_step()
 {
     bsd_make_build "$@"
 }
 if [ "$plan_format" = json ]; then
     if [ "$build_backend" = bazel ]; then
-        emit_plan request "$action" "$target_machine" "$target_arch" "$kernel" "$board" "$build_profile" "$mode" "$jobs" "$build_backend" not-invoked configured-Bazel-world-kernel-compilation not-qualified
+        if [ "$action" = packages ]; then scope=receipt-bound-Bazel-package-candidate-and-combined-publication; else scope=configured-Bazel-world-kernel-compilation; fi
+        emit_plan request "$action" "$target_machine" "$target_arch" "$kernel" "$board" "$build_profile" "$mode" "$jobs" "$build_backend" not-invoked "$scope" not-qualified
     else
         emit_plan request "$action" "$target_machine" "$target_arch" "$kernel" "$board" "$build_profile" "$mode" "$jobs" "$build_backend" native-ports system-bundles not-requested
     fi
 else
 printf 'build-bsd: action=%s cpus=%s kernel=%s production=%s clean=%s signing=%s arch=%s target=%s/%s cross=%s board=%s backend=%s\n' "$action" "$jobs" "$kernel" "$production" "$clean" "$mode" "$architecture" "$target_machine" "$target_arch" "$cross" "$board" "$build_backend"
 if [ "$build_backend" = bazel ]; then
-    printf 'qualification: scope=configured-Bazel-world-kernel-compilation system-backend=not-qualified stage=not-built packages=not-built publication=not-performed\n'
+    if [ "$action" = packages ]; then
+        printf 'qualification: scope=receipt-bound-Bazel-package-candidate system-backend=maintained-hardware-publication stage=not-built packages=planned publication=not-performed\n'
+    else
+        printf 'qualification: scope=configured-Bazel-world-kernel-compilation system-backend=not-qualified stage=not-built packages=not-built publication=not-performed\n'
+    fi
 fi
 fi
 if [ "$build_backend" = bazel ]; then
+    if [ "$action" = packages ]; then
+        input=$run/bazel-packages-inputs.json
+        run_step bazel-packages-inputs /usr/local/bin/python3.12 /usr/src/tools/build/bazel/build_bsd_inputs.py \
+            --template "$bazel_inputs" --output "$input" --action packages \
+            --arch "$target_arch" --kernel "$kernel" --jobs "$jobs" --production "$production"
+        host_objtop=/usr/obj/usr/src/amd64.amd64
+        case "$host_arch" in
+        arm64|aarch64) host_objtop=/usr/obj/usr/src/arm64.aarch64;;
+        riscv|riscv64) host_objtop=/usr/obj/usr/src/riscv.riscv64;;
+        esac
+        if [ "$hardware_profile" = /usr/src/release/tools/hardware-ports.$target_arch ] &&
+            grep -q '^no-hardware-ports$' "$hardware_profile"; then backend=kernel-identity-only; else backend=native-ports; fi
+        set -- --src /usr/src --obj "$run" --objtop "$host_objtop" --bazel "$bazel" \
+            --inputs "$input" --arch "$target_arch" --jobs "$jobs" --pkg "$package_tool" \
+            --ports "$ports" --publish-repository "$publish_repository" \
+            --hardware-profile "$hardware_profile" --hardware-backend "$backend" \
+            --source-receipt "$run/source-provenance.json"
+        if [ "$candidate_publication" = yes ] || [ "$allow_debug_publication" = yes ]; then
+            set -- "$@" --advance-latest no
+        fi
+        [ "$allow_debug_publication" = yes ] && set -- "$@" --allow-debug-publication
+        [ -z "$pkg_key" ] || set -- "$@" --signing-key "$pkg_key"
+        run_step bazel-packages-workflow /usr/local/bin/python3.12 /usr/src/usr.sbin/bsd-build/bazel-package-workflow.py "$@"
+        if [ "$plan" = no ]; then
+            printf 'complete action=packages backend=bazel scope=receipt-bound-Bazel-package-candidate-and-combined-publication logs=%s\n' "$run" > "$run/status"
+            cat "$run/status"
+        fi
+        exit 0
+    fi
     case "$action" in build) selected_actions='world kernel';; *) selected_actions=$action;; esac
     for selected_action in $selected_actions; do
         input=$run/bazel-$selected_action-inputs.json
@@ -602,15 +660,26 @@ stage)
     make_step distribution NO_ROOT=yes DESTDIR="$stage"
     make_step installkernel NO_ROOT=yes DESTDIR="$stage"
     signing_step capimage-stage NO_ROOT=yes DESTDIR="$stage"
+    run_step stage-digest /usr/local/bin/python3.12 /usr/src/usr.sbin/bsd-build/source-provenance.py finalize --receipt "$run/source-provenance.json" --stage "$stage" --source /usr/src
     ;;
 packages)
+    worker_stage=$run/package-stage/worker
+    run_step worker-stage-directory mkdir -p "$worker_stage"
+    make_step installworld NO_ROOT=yes DESTDIR="$worker_stage"
+    make_step distribution NO_ROOT=yes DESTDIR="$worker_stage"
+    make_step installkernel NO_ROOT=yes DESTDIR="$worker_stage"
+    signing_step capimage-stage NO_ROOT=yes DESTDIR="$worker_stage"
+    run_step stage-digest /usr/local/bin/python3.12 /usr/src/usr.sbin/bsd-build/source-provenance.py finalize --receipt "$run/source-provenance.json" --stage "$worker_stage" --source /usr/src
     if [ -n "$pkg_key" ]; then
-        signing_step system-packages PORTSDIR="$ports" HARDWARE_PORT_LIST="$hardware_profile" DISTDIR="$distfiles" REPODIR=/usr/obj/usr/src/repo PUBLISH_REPODIR="$publish_repository" PKG_REPO_SIGNING_KEY="$pkg_key" HARDWARE_SIGNING_KEY="$pkg_key"
+        signing_step system-packages PORTSDIR="$ports" HARDWARE_PORT_LIST="$hardware_profile" DISTDIR="$distfiles" REPODIR=/usr/obj/usr/src/repo PUBLISH_REPODIR="$publish_repository" BUILD_BSD_SOURCE_RECEIPT="$run/source-provenance.json" PKG_REPO_SIGNING_KEY="$pkg_key" HARDWARE_SIGNING_KEY="$pkg_key"
     else
-        signing_step system-packages PORTSDIR="$ports" HARDWARE_PORT_LIST="$hardware_profile" DISTDIR="$distfiles" REPODIR=/usr/obj/usr/src/repo PUBLISH_REPODIR="$publish_repository"
+        signing_step system-packages PORTSDIR="$ports" HARDWARE_PORT_LIST="$hardware_profile" DISTDIR="$distfiles" REPODIR=/usr/obj/usr/src/repo PUBLISH_REPODIR="$publish_repository" BUILD_BSD_SOURCE_RECEIPT="$run/source-provenance.json"
     fi
     ;;
 esac
+if [ "$action" = build ] || [ "$action" = packages ]; then
+    run_step source-provenance-check /usr/local/bin/python3.12 /usr/src/usr.sbin/bsd-build/source-provenance.py check --receipt "$run/source-provenance.json" --source /usr/src
+fi
 if [ "$plan" = no ]; then
     printf 'complete action=%s logs=%s stage=%s\n' "$action" "$run" "$stage" > "$run/status"
     cat "$run/status"

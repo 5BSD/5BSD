@@ -70,12 +70,48 @@ distribution and kernel installation there, and finalizes signing.
 Packages defaults to a production world/kernel build and invokes
 system-packages,
 which checks production malloc and kernel/hardware identity, stages base and
-hardware separately, and publishes one combined repository.
+hardware separately, and publishes one combined repository. It also installs
+world, distribution and GENERIC into a fresh private worker stage, finalizes
+capimage signing, and records that stage digest in the source-provenance
+receipt so worker-image builders can verify the exact staged files.
 A target whose hardware profile contains only no-hardware-ports is published
 with its base packages and sealed kernel identity and without hardware
 packages; the plan reports that as the kernel-identity-only hardware backend.
+.Pp
+With
+.Fl -build-backend bazel ,
+the packages action qualifies an exact architecture-specific system-package
+target, imports only receipt-bound archives, validates package ABI, version,
+hashes and the source
+.Va __FreeBSD_version ,
+then checks and publishes through the maintained hardware helpers. The
+candidate and publication remain under
+.Pa /usr/obj ;
+the shared
+.Pa latest
+pointer advances only after combined publication and final source-provenance
+checks. Debug-malloc test publication is always a candidate and cannot advance
+.Pa latest .
+ARM64 currently supports the maintained kernel-identity-only profile. Standard
+AMD64 hardware publication remains gated: current Bazel package artifacts omit
+the
+.Pa 5BSD-src
+and
+.Pa 5BSD-src-sys
+packages needed by native ports, and the qualification contract does not yet
+provide a matching kernel build directory. The action reports these artifact
+gaps after receipt validation and does not build base payloads with Make.
+Bundle signing, verified boot, and protection against compromised root are
+separate properties; this publication path verifies only the checks it runs.
 World package creation rejects conflicting installation metadata before
 sorting METALOG and generating package lists.
+For native builds, the make backend passes the host bootstrap DTrace at
+.Pa /usr/sbin/dtrace .
+The world build needs DTrace to generate libc provider headers before the
+source-built DTrace in the object tree is available, and a clean build removes
+that object-tree executable.  Cross builds continue to use the target-aware
+provider linker prepared by Makefile.inc1.
+
 Each invocation selects fresh world, kernel and source package stages beneath
 its run directory in
 .Pa /usr/obj/usr/src/build-runs .
@@ -84,11 +120,51 @@ installation stage. Failed stages are retained with their run logs.
 The repository remains
 .Pa /usr/obj/usr/src/repo ;
 base-only output does not advance latest.
+After a successful packages action, the build frontend also writes
+.Pa system-packages-provenance.json
+inside the selected ABI's
+.Pa latest-built
+generation. The receipt binds that immutable generation, the base package and
+repository catalogs to the verified source-provenance receipt. It is build
+evidence for consumers such as the Kubernetes worker-image builder; it is not
+a package signature or an independent trust anchor. The plan includes a
+source-receipt input on the
+.Cm system-packages
+step. Direct
+.Cm packages
+builds and
+.Cm system-packages
+share a repository lock. The latter checks source stability and writes the
+repository receipt while holding that lock, so another base-package build
+cannot move
+.Pa latest-built
+between publication and receipt creation. The frontend also checks source
+stability after the target returns.
 .Pp
 Plan prints the actions without building, creating directories, generating
 keys,
 or publishing anything.
 Status prints a run's current or final state.
+Build, world, kernel, stage and packages runs write a private
+.Pa source-provenance.json
+before compilation.  It records the source Git commit and branch, whether the
+worktree was dirty, the complete porcelain status records, a hash of the
+tracked diff, and hashes for untracked files.  A completed stage additionally
+records a deterministic digest of the staged tree after capimage-stage
+finishes.  That digest covers relative paths, file types, modes, regular-file
+bytes and symlink targets; it excludes ownership and timestamps.  The receipt
+identifies source state, and the stage receipt also binds the staged output and
+fails if the recorded source state changes before finalization.  It does not
+archive modified source contents or make the build reproducible by itself.
+Existing runs without this receipt cannot be retroactively bound to their
+source state.
+The source-provenance receipt records the native bootstrap executable's
+resolved path, SHA-256, mode, size and version.  World, kernel and package
+actions verify that source and tool state after the build; stage finalization
+also verifies them while binding the completed stage tree.  Cross builds
+continue to use the target-aware DTrace tool built by the maintained
+.Va DTRACE_CROSS
+target.
 Snapshot verifies and copies a completed signed repository using the maintained
 consumer verifier.  It requires
 .Fl repository ,
@@ -3004,6 +3080,13 @@ It does not extract Make component metadata or generate component BUILD files.
 Required fields are format (5), toolchain-workspace, toolchain-receipt,
 java-home, repository-cache, distdirs, targets and tests.
 Paths must be absolute; targets must be a nonempty array of explicit source labels.
+For cross-target builds, the frontend binds
+.Li llvm_host_triple
+to the SDK's native execution target and
+.Li llvm_default_target_triple
+to the selected target architecture. Values supplied for those two build
+settings are normalized from the verified SDK receipt so host tools do not
+link against the target ABI.
 The tests array lists selected test or test_suite targets and may be empty for
 build-only work.
 Every listed label must be included in targets.
