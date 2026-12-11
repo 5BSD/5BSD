@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 10, 2026
+.Dd December 11, 2026
 .Dt RDOM 4
 .Os
 .Sh NAME
@@ -16,8 +16,10 @@ A resource domain is a named, kernel-held identity that jails can be bound to.
 Domains form a tree below the root domain.
 Processes are members of a domain, for life, and a domain is freed only when
 nothing refers to it.
-This version tracks identity, lifetime and membership: nothing is accounted
-and nothing is enforced.
+This version tracks identity, lifetime and membership and has a memory
+counter (see
+.Sx Memory counter ) :
+nothing is charged to it yet and nothing is enforced.
 Every policy request is refused with
 .Er EOPNOTSUPP
 and the feature bits stay zero.
@@ -153,6 +155,8 @@ fail with
 .Er EOPNOTSUPP ,
 an unknown knob with
 .Er EINVAL .
+A memory limit is refused because nothing charges the counter yet: a limit
+that is accepted must be a limit that is enforced.
 .El
 .Pp
 A domain that is ALIVE stays registered, even with no descriptor, jail or
@@ -298,6 +302,56 @@ if the process is in a domain that is not above the jail's, and with
 if it would have to deepen into a retired domain, before anything about the
 process has changed; a call that creates the jail and attaches checks this
 before the jail exists.
+.Ss Memory counter
+Every domain has a byte counter with a limit, kept for the domain and
+inclusively for its descendants, and reported by
+.Dv RDOM_INFO
+and
+.Dv RDOM_NEXT
+in
+.Va mem_limit
+.Pq Dv RDOM_MEM_UNLIMITED
+when there is none,
+.Va mem_committed ,
+.Va mem_reserved ,
+.Va mem_failcnt
+.Pq reservations the limit refused
+and
+.Va charges
+.Pq outstanding reservations pinning this domain itself .
+The numbers are separate atomic loads and exact when nothing is running.
+.Pp
+The counter is a kernel interface for the virtual-memory code that will charge
+it.
+A reservation of
+.Va n
+bytes, taken for a domain and every ancestor but the root, succeeds only if
+.Va committed + reserved + n
+is within every limit on the way; it is then
+committed, or cancelled, and a committed one is released.
+Each reservation is a single-owner token, and each step is an atomic state
+change, so a second commit, cancel or release of one token is detected: it is
+counted in
+.Va kern.rdom.mem_misuse
+and ignored, and it panics a kernel built with
+.Dv INVARIANTS .
+A token that is not free holds the domain, and with it all its ancestors:
+a retired domain is freed only after its last reservation is released.
+Lowering a limit below
+.Va committed + reserved
+fails with
+.Er EBUSY
+and leaves the limit as it was.
+A contended reservation can be refused because another one that is itself
+refused held a transient charge; a reservation never succeeds above a limit,
+and no charge is ever lost or counted twice.
+.Pp
+Nothing charges the counter in this version: the numbers stay 0 and the limit
+.Dv RDOM_MEM_UNLIMITED
+for every domain, the knob
+.Dv RDOM_KNOB_MEMORY
+is refused and the feature bit stays 0, until the virtual-memory integration
+exists.
 .Ss Limits
 Creating a domain fails with
 .Er EPERM

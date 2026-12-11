@@ -92,6 +92,13 @@
  *   no way to open a parent), so a jail cannot name another tenant's domain.
  *   Creation additionally needs PRIV_RDOM_CREATE, which a jail's root has.
  *
+ * Memory counter (E1)
+ *
+ *   Per-domain limit and usage, charged by single-owner tokens that pin the
+ *   domain; no lock on the charge path.  See the section before
+ *   rdom_move_decide() and rdom-e1-memory-counter.md.  Nothing charges it
+ *   before the VM integration (E4).
+ *
  * Process membership (E0b)
  *
  *   p_rdom (struct proc) points at the member's domain, NULL for the root.  A
@@ -127,6 +134,8 @@
 #include <sys/resourcevar.h>
 #include <sys/sdt.h>
 #include <sys/sx.h>
+#include <sys/syslog.h>
+#include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/sysproto.h>
@@ -134,15 +143,20 @@
 #include <sys/ucred.h>
 #include <sys/user.h>
 
+#ifdef RDOM_FAULT_INJECTION
+#include <sys/rdom_faultinj.h>
+#endif
+
 #include <security/audit/audit.h>
 #include <security/mac/mac_framework.h>
 
 CTASSERT(sizeof(struct rdom_root) == 56);
 CTASSERT(sizeof(struct rdom_open) == 136);
-CTASSERT(sizeof(struct rdom_state) == 160);
-CTASSERT(sizeof(struct rdom_info) == 176);
+CTASSERT(sizeof(struct rdom_state) == 200);
+CTASSERT(sizeof(struct rdom_info) == 216);
 CTASSERT(sizeof(struct rdom_retire) == 56);
-CTASSERT(sizeof(struct rdom_next) == 200);
+CTASSERT(sizeof(struct rdom_next) == 240);
+CTASSERT(sizeof(uint64_t) == sizeof(u_long));
 CTASSERT(sizeof(struct rdom_policy) == 40);
 
 static MALLOC_DEFINE(M_RDOM, "rdom", "Resource domains");
@@ -168,6 +182,11 @@ struct rdom {
 	u_int		handles;
 	u_int		children;
 	u_int		members;	/* processes (refcount(9)) */
+	u_int		charges;	/* memory tokens (refcount(9)) */
+	uint64_t	mem_limit;	/* RDOM_MEM_UNLIMITED if none */
+	uint64_t	mem_charged;	/* committed + reserved, inclusive */
+	uint64_t	mem_committed;	/* inclusive */
+	uint64_t	mem_failcnt;
 	uint32_t	depth;
 	uint32_t	key_len;
 	enum rdom_st	state;
@@ -181,7 +200,8 @@ struct rdom {
  * holder's own lock-taking release (rdom(4), invariant I9).
  */
 #define	RDOM_REFS(rd)	((rd)->prisons + (rd)->handles + (rd)->children + \
-			    refcount_load(&(rd)->members))
+			    refcount_load(&(rd)->members) + \
+			    refcount_load(&(rd)->charges))
 
 static int
 rdom_key_cmp(struct rdom *a, struct rdom *b)
@@ -204,7 +224,9 @@ rdom_id_cmp(struct rdom *a, struct rdom *b)
 RB_GENERATE_STATIC(rdom_keys, rdom, key_link, rdom_key_cmp);
 RB_GENERATE_STATIC(rdom_ids, rdom, id_link, rdom_id_cmp);
 
-static struct rdom root_domain = { .id = 1, .state = RDOM_ST_ALIVE };
+static struct rdom root_domain = {
+	.id = 1, .state = RDOM_ST_ALIVE, .mem_limit = RDOM_MEM_UNLIMITED
+};
 static struct mtx rdom_lock;
 MTX_SYSINIT(rdom_lock, &rdom_lock, "resource domains", MTX_DEF);
 static uint64_t boot_identity[2];
@@ -292,9 +314,14 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	mtx_assert(&rdom_lock, MA_OWNED);
 	KASSERT(rd != &root_domain, ("rdom: reclaiming the root"));
 	KASSERT(rd->state == RDOM_ST_RETIRED && RDOM_REFS(rd) == 0,
-	    ("rdom %ju: reclaim in state %d with %u/%u/%u/%u refs",
+	    ("rdom %ju: reclaim in state %d with %u/%u/%u/%u/%u refs",
 	    (uintmax_t)rd->id, rd->state, rd->prisons, rd->handles,
-	    rd->children, refcount_load(&rd->members)));
+	    rd->children, refcount_load(&rd->members),
+	    refcount_load(&rd->charges)));
+	KASSERT(rd->mem_charged == 0 && rd->mem_committed == 0,
+	    ("rdom %ju: reclaim with %ju bytes charged, %ju committed",
+	    (uintmax_t)rd->id, (uintmax_t)rd->mem_charged,
+	    (uintmax_t)rd->mem_committed));
 	parent = rd->parent;
 	rd->state = RDOM_ST_DEAD;
 	if (rd->keyed) {
@@ -371,6 +398,22 @@ rdom_retire_locked(struct rdom *rd, struct rdom **list)
 		rdom_unlink_locked(rd, list);
 }
 
+/* The counter's numbers for rdom_fill_state(); no lock needed. */
+static void
+rdom_fill_mem(struct rdom *rd, struct rdom_state *st)
+{
+	uint64_t charged, committed;
+
+	charged = atomic_load_acq_64(&rd->mem_charged);
+	committed = atomic_load_acq_64(&rd->mem_committed);
+	st->mem_limit = atomic_load_64(&rd->mem_limit);
+	st->mem_committed = committed;
+	/* Two loads, not a snapshot: never report a negative reserve. */
+	st->mem_reserved = charged > committed ? charged - committed : 0;
+	st->mem_failcnt = atomic_load_64(&rd->mem_failcnt);
+	st->charges = refcount_load(&rd->charges);
+}
+
 static void
 rdom_fill_state(struct rdom *rd, struct rdom_state *st)
 {
@@ -384,6 +427,7 @@ rdom_fill_state(struct rdom *rd, struct rdom_state *st)
 	st->handles = rd->handles;
 	st->children = rd->children;
 	st->members = refcount_load(&rd->members);
+	rdom_fill_mem(rd, st);
 	st->capabilities = rdom_features;
 	st->state = rd->state == RDOM_ST_ALIVE ? RDOM_STATE_ALIVE :
 	    RDOM_STATE_RETIRED;
@@ -591,6 +635,7 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
 				rd->id = next_id++;
 				rd->depth = parent->depth + 1;
 				rd->state = RDOM_ST_ALIVE;
+				rd->mem_limit = RDOM_MEM_UNLIMITED;
 				rd->key_len = req->key_len;
 				memcpy(rd->key, req->key, req->key_len);
 				RB_INIT(&rd->by_key);
@@ -745,6 +790,10 @@ rdom_op_policy(struct thread *td, struct rdom_policy *req)
 	case RDOM_KNOB_CPU_BANDWIDTH:
 	case RDOM_KNOB_CPU_WEIGHT:
 	case RDOM_KNOB_MEMORY:
+		/*
+		 * The counter exists (E1) but nothing charges it before the
+		 * VM integration (E4): a limit set now would enforce nothing.
+		 */
 		return (EOPNOTSUPP);
 	default:
 		return (EINVAL);
@@ -784,30 +833,38 @@ rdom_member_inherit(struct rdom *rd)
 }
 
 /*
- * Drop a member count.  Called with no lock held.  A count that is not the
- * last goes without the lock; the decrement that can reach zero and the
- * reclaim of a retired domain it may allow are one critical section (I9).
+ * Drop a count of the reference kind cnt (the members or the charges of rd).
+ * Called with no lock held.  A count that is not the last goes without the
+ * lock; the decrement that can reach zero and the reclaim of a retired
+ * domain it may allow are one critical section (I9).
  */
-void
-rdom_member_release(struct rdom *rd)
+static void
+rdom_pin_release(struct rdom *rd, u_int *cnt)
 {
 	struct rdom *list;
 	bool last;
 
-	SDT_PROBE3(rdom, , , member__release, curproc->p_pid, rd->id,
-	    refcount_load(&rd->members) - 1);
-	if (refcount_release_if_not_last(&rd->members))
+	if (refcount_release_if_not_last(cnt))
 		return;
 #ifdef RDOM_FAULT_INJECTION
 	rdom_faultinj_pause(RDOM_FI_RELEASE_BEFORE_LOCK);
 #endif
 	list = NULL;
 	mtx_lock(&rdom_lock);
-	last = refcount_release(&rd->members);
+	last = refcount_release(cnt);
 	if (last)
 		rdom_reap_locked(rd, &list);
 	mtx_unlock(&rdom_lock);
 	rdom_free_list(list);
+}
+
+void
+rdom_member_release(struct rdom *rd)
+{
+
+	SDT_PROBE3(rdom, , , member__release, curproc->p_pid, rd->id,
+	    refcount_load(&rd->members) - 1);
+	rdom_pin_release(rd, &rd->members);
 }
 
 /* The id of the process's domain; 1 is the root.  PROC_LOCK(p) is held. */
@@ -817,6 +874,269 @@ rdom_proc_id(struct proc *p)
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	return (rdom_id_of(p->p_rdom));
+}
+
+/*
+ * Memory counter (slice E1; rdom(4), the design rdom-e1-memory-counter.md).
+ *
+ * A domain keeps mem_charged (committed + reserved) and mem_committed, both
+ * inclusive of its descendants, and a limit.  The charge path takes no lock:
+ * one compare-and-set per level.  The limit is checked before the charge (so
+ * a refusal never touches the counter) and again after it, behind a full
+ * fence.  rdom_mem_set_limit() writes the limit, fences and then reads the
+ * charge.  In the one order of the two fences either the reserver's charge
+ * is before the setter's read (the setter sees it: EBUSY) or the setter's
+ * write is before the reserver's re-read (the reserver sees the new limit and
+ * backs out), so no charge stays above a successfully lowered limit and no
+ * lowering succeeds under an accepted charge.  A reservation may be refused
+ * because a concurrent one that is itself refused held a transient charge
+ * (a hierarchy undo or a failed lowering); an accepted one never exceeds a
+ * limit and no charge is ever lost or doubled.
+ *
+ * Tokens (struct rdom_charge) are single-owner and every state edge is a
+ * compare-and-set, so a double commit, cancel or release is detected whoever
+ * races: a KASSERT with INVARIANTS, otherwise counted, logged, ignored.  A
+ * token that is not FREE holds a count in rd->charges, part of RDOM_REFS(),
+ * so a retired domain and its ancestors (each live child is a count in its
+ * parent) stay allocated until the last token is released.
+ */
+SDT_PROBE_DEFINE3(rdom, , , mem__reserve, "uint64_t", "uint64_t", "uint64_t");
+SDT_PROBE_DEFINE3(rdom, , , mem__refuse, "uint64_t", "uint64_t", "uint64_t");
+SDT_PROBE_DEFINE2(rdom, , , mem__commit, "uint64_t", "uint64_t");
+SDT_PROBE_DEFINE2(rdom, , , mem__cancel, "uint64_t", "uint64_t");
+SDT_PROBE_DEFINE2(rdom, , , mem__release, "uint64_t", "uint64_t");
+SDT_PROBE_DEFINE3(rdom, , , mem__limit, "uint64_t", "uint64_t", "uint64_t");
+
+static u_long rdom_mem_misuse_count;
+SYSCTL_ULONG(_kern_rdom, OID_AUTO, mem_misuse, CTLFLAG_RD,
+    &rdom_mem_misuse_count, 0,
+    "Charge token transitions refused as misuse (double commit, release, ...)");
+
+static void
+rdom_charge_misuse(struct rdom_charge *c, const char *op, u_int state)
+{
+	static struct timeval lasterr;
+	static int curerr;
+
+	atomic_add_long(&rdom_mem_misuse_count, 1);
+#ifdef RDOM_FAULT_INJECTION
+	if (rdom_faultinj_mem_survive())
+		return;
+#endif
+	KASSERT(0, ("rdom charge %p: %s in state %u", c, op, state));
+	if (ppsratecheck(&lasterr, &curerr, 1))
+		log(LOG_ERR, "rdom: charge %p: %s in state %u: ignored\n",
+		    c, op, state);
+}
+
+/* One level.  true: charged, with the validated total in *after. */
+static bool
+rdom_mem_charge1(struct rdom *rd, uint64_t n, struct rdom_mem_seen *seen)
+{
+	uint64_t c, l;
+
+	c = atomic_load_acq_64(&rd->mem_charged);
+	for (;;) {
+		l = atomic_load_64(&rd->mem_limit);
+		if (n > RDOM_MEM_MAX - c || c + n > l)
+			goto refuse;
+#ifdef RDOM_FAULT_INJECTION
+		rdom_faultinj_pause(RDOM_FI_MEM_BEFORE_CAS);
+#endif
+		if (atomic_fcmpset_64(&rd->mem_charged, &c, c + n))
+			break;
+	}
+#ifdef RDOM_FAULT_INJECTION
+	rdom_faultinj_pause(RDOM_FI_MEM_AFTER_CAS);
+#endif
+	atomic_thread_fence_seq_cst();
+	l = atomic_load_64(&rd->mem_limit);
+	if (c + n > l) {
+		atomic_subtract_64(&rd->mem_charged, n);
+		goto refuse;
+	}
+	if (seen != NULL) {
+		seen->after = c + n;
+		seen->limit = l;
+	}
+	return (true);
+refuse:
+	atomic_add_64(&rd->mem_failcnt, 1);
+	SDT_PROBE3(rdom, , , mem__refuse, rd->id, n, c);
+	if (seen != NULL) {
+		seen->after = c;
+		seen->limit = l;
+	}
+	return (false);
+}
+
+/* Subtract from the levels from rd up to, not including, stop. */
+static void
+rdom_mem_uncharge(struct rdom *rd, struct rdom *stop, uint64_t n,
+    bool committed)
+{
+	uint64_t old;
+
+	for (; rd != stop && rd != &root_domain; rd = rd->parent) {
+		if (committed) {
+			old = atomic_fetchadd_64(&rd->mem_committed, -n);
+			KASSERT(old >= n, ("rdom %ju: committed underflow",
+			    (uintmax_t)rd->id));
+		}
+		old = atomic_fetchadd_64(&rd->mem_charged, -n);
+		KASSERT(old >= n, ("rdom %ju: charged underflow",
+		    (uintmax_t)rd->id));
+	}
+}
+
+int
+rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c, uint64_t n,
+    struct rdom_mem_seen *seen)
+{
+	struct rdom *d;
+	uint64_t cur, lim;
+	u_int old, state;
+
+	state = atomic_load_acq_int(&c->rc_state);
+	if (state != RDOM_CH_FREE) {
+		rdom_charge_misuse(c, "reserve", state);
+		return (EINVAL);
+	}
+	if (n == 0 || n > RDOM_MEM_MAX)
+		return (EINVAL);
+	if (rd == &root_domain)
+		rd = NULL;
+	if (rd != NULL) {
+		/* Read-only pass: a plain refusal leaves no transient charge. */
+		for (d = rd; d != &root_domain; d = d->parent) {
+			cur = atomic_load_acq_64(&d->mem_charged);
+			lim = atomic_load_64(&d->mem_limit);
+			if (n > RDOM_MEM_MAX - cur || cur + n > lim) {
+				atomic_add_64(&d->mem_failcnt, 1);
+				SDT_PROBE3(rdom, , , mem__refuse, d->id, n, cur);
+				if (seen != NULL) {
+					seen->after = cur;
+					seen->limit = lim;
+				}
+				return (ENOMEM);
+			}
+		}
+		old = refcount_acquire(&rd->charges);
+		KASSERT(old < REFCOUNT_SATURATION_VALUE / 2,
+		    ("rdom %ju: charge pin with %u tokens", (uintmax_t)rd->id,
+		    old));
+		for (d = rd; d != &root_domain; d = d->parent) {
+			if (rdom_mem_charge1(d, n, d == rd ? seen : NULL))
+				continue;
+			rdom_mem_uncharge(rd, d, n, false);
+			rdom_pin_release(rd, &rd->charges);
+			return (ENOMEM);
+		}
+		SDT_PROBE3(rdom, , , mem__reserve, rd->id, n,
+		    atomic_load_64(&rd->mem_charged));
+	}
+	c->rc_rd = rd;
+	c->rc_bytes = n;
+	atomic_store_rel_int(&c->rc_state, RDOM_CH_RESERVED);
+	return (0);
+}
+
+int
+rdom_charge_reserve(struct rdom *rd, struct rdom_charge *c, uint64_t n)
+{
+
+	return (rdom_charge_reserve_seen(rd, c, n, NULL));
+}
+
+void
+rdom_charge_commit(struct rdom_charge *c)
+{
+	struct rdom *rd, *d;
+	uint64_t n;
+
+	if (!atomic_cmpset_acq_int(&c->rc_state, RDOM_CH_RESERVED,
+	    RDOM_CH_COMMITTED)) {
+		rdom_charge_misuse(c, "commit", atomic_load_int(&c->rc_state));
+		return;
+	}
+	rd = c->rc_rd;
+	n = c->rc_bytes;
+	for (d = rd; d != NULL && d != &root_domain; d = d->parent)
+		atomic_add_64(&d->mem_committed, n);
+	if (rd != NULL)
+		SDT_PROBE2(rdom, , , mem__commit, rd->id, n);
+}
+
+/* From state RESERVED or COMMITTED (from) to FREE through BUSY. */
+static void
+rdom_charge_end(struct rdom_charge *c, u_int from, const char *op)
+{
+	struct rdom *rd;
+	uint64_t n;
+
+	if (!atomic_cmpset_acq_int(&c->rc_state, from, RDOM_CH_BUSY)) {
+		rdom_charge_misuse(c, op, atomic_load_int(&c->rc_state));
+		return;
+	}
+	rd = c->rc_rd;
+	n = c->rc_bytes;
+	c->rc_rd = NULL;
+	c->rc_bytes = 0;
+	if (rd != NULL) {
+		rdom_mem_uncharge(rd, NULL, n, from == RDOM_CH_COMMITTED);
+		if (from == RDOM_CH_COMMITTED)
+			SDT_PROBE2(rdom, , , mem__release, rd->id, n);
+		else
+			SDT_PROBE2(rdom, , , mem__cancel, rd->id, n);
+		/* The last statement that may use rd. */
+		atomic_store_rel_int(&c->rc_state, RDOM_CH_FREE);
+		rdom_pin_release(rd, &rd->charges);
+		return;
+	}
+	atomic_store_rel_int(&c->rc_state, RDOM_CH_FREE);
+}
+
+void
+rdom_charge_cancel(struct rdom_charge *c)
+{
+
+	rdom_charge_end(c, RDOM_CH_RESERVED, "cancel");
+}
+
+void
+rdom_charge_release(struct rdom_charge *c)
+{
+
+	rdom_charge_end(c, RDOM_CH_COMMITTED, "release");
+}
+
+/*
+ * Set the limit of rd (the caller holds a count in it).  Setters are
+ * serialised by rdom_lock, a leaf, so a refused lowering cannot restore over
+ * another setter's value; the charge path never takes it.
+ */
+int
+rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
+{
+	uint64_t old;
+	int error;
+
+	if (limit != RDOM_MEM_UNLIMITED && limit > RDOM_MEM_MAX)
+		return (EINVAL);
+	if (rd == &root_domain)
+		return (EPERM);
+	error = 0;
+	mtx_lock(&rdom_lock);
+	old = atomic_load_64(&rd->mem_limit);
+	atomic_store_64(&rd->mem_limit, limit);
+	atomic_thread_fence_seq_cst();
+	if (atomic_load_acq_64(&rd->mem_charged) > limit) {
+		atomic_store_64(&rd->mem_limit, old);
+		error = EBUSY;
+	}
+	mtx_unlock(&rdom_lock);
+	SDT_PROBE3(rdom, , , mem__limit, rd->id, old, error == 0 ? limit : old);
+	return (error);
 }
 
 /*
@@ -1041,6 +1361,21 @@ out:
 	return (error);
 }
 
+#ifdef RDOM_FAULT_INJECTION
+/* The test driver's domain: a descriptor with CAP_RDOM_CONFIGURE. */
+int
+rdom_faultinj_fget(struct thread *td, int fd, struct file **fpp,
+    struct rdom **rdp)
+{
+	int error;
+
+	error = rdom_fget(td, fd, &cap_rdom_configure_rights, fpp);
+	if (error == 0)
+		*rdp = (*fpp)->f_data;
+	return (error);
+}
+#endif
+
 /*
  * Jail integration.  See the header comment for the binding rule.
  */
@@ -1189,6 +1524,10 @@ rdom_dev_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t data,
 		return (rdom_op_next(td, (struct rdom_next *)data));
 	case RDOM_POLICY:
 		return (rdom_op_policy(td, (struct rdom_policy *)data));
+#ifdef RDOM_FAULT_INJECTION
+	case RDOM_TEST_MEM:
+		return (rdom_faultinj_mem_ioctl(td, data));
+#endif
 	default:
 		return (ENOTTY);
 	}

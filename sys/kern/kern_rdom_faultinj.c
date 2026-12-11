@@ -42,7 +42,10 @@
 #include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/rdom.h>
+#include <sys/rdom_faultinj.h>
 #include <sys/sysctl.h>
+#include <sys/file.h>
+#include <sys/filedesc.h>
 
 #include <machine/atomic.h>
 
@@ -270,4 +273,92 @@ rdom_faultinj_commit_mismatch(struct rdom *cur)
 	if (rdom_faultinj_take(&rdom_faultinj_mismatch_hits))
 		return ((struct rdom *)&rdom_faultinj_bogus);
 	return (cur);
+}
+
+/*
+ * Memory counter test driver (slice E1): RDOM_TEST_MEM on /dev/rdom, and the
+ * two pause points of the reservation and the survive-misuse knob.
+ */
+RDOM_FAULTINJ_POINT(mem_before_cas, RDOM_FI_MEM_BEFORE_CAS,
+    "of a memory reservation after it read the limit, before it charges");
+RDOM_FAULTINJ_POINT(mem_after_cas, RDOM_FI_MEM_AFTER_CAS,
+    "of a memory reservation after it charged, before it validates");
+
+static u_int rdom_faultinj_mem_misuse_survive;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, mem_misuse_survive, CTLFLAG_RW,
+    &rdom_faultinj_mem_misuse_survive, 0,
+    "Test kernel only: a misused charge token is counted, not a KASSERT");
+
+bool
+rdom_faultinj_mem_survive(void)
+{
+
+	return (atomic_load_int(&rdom_faultinj_mem_misuse_survive) != 0);
+}
+
+static struct rdom_charge rdom_faultinj_slots[RDOM_TEST_SLOTS];
+
+int
+rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data)
+{
+	struct rdom_test_mem *req = (struct rdom_test_mem *)data;
+	struct rdom_mem_seen seen;
+	struct rdom_charge *c;
+	struct file *fp;
+	struct rdom *rd;
+	u_int i;
+	int error;
+
+	if (req->op == RDOM_TEST_MEM_DRAIN) {
+		for (i = 0; i < RDOM_TEST_SLOTS; i++) {
+			c = &rdom_faultinj_slots[i];
+			switch (atomic_load_int(&c->rc_state)) {
+			case RDOM_CH_RESERVED:
+				rdom_charge_cancel(c);
+				break;
+			case RDOM_CH_COMMITTED:
+				rdom_charge_release(c);
+				break;
+			}
+		}
+		return (0);
+	}
+	if (req->op == RDOM_TEST_MEM_SET_LIMIT) {
+		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+		if (error != 0)
+			return (error);
+		error = rdom_mem_set_limit(rd, req->bytes);
+		fdrop(fp, td);
+		return (error);
+	}
+	if (req->slot >= RDOM_TEST_SLOTS)
+		return (EINVAL);
+	c = &rdom_faultinj_slots[req->slot];
+	switch (req->op) {
+	case RDOM_TEST_MEM_RESERVE:
+		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+		if (error != 0)
+			return (error);
+		bzero(&seen, sizeof(seen));
+		error = rdom_charge_reserve_seen(rd, c, req->bytes, &seen);
+		req->after = seen.after;
+		req->limit = seen.limit;
+		fdrop(fp, td);
+		return (error);
+	case RDOM_TEST_MEM_COMMIT:
+		rdom_charge_commit(c);
+		return (0);
+	case RDOM_TEST_MEM_CANCEL:
+		rdom_charge_cancel(c);
+		return (0);
+	case RDOM_TEST_MEM_RELEASE:
+		rdom_charge_release(c);
+		return (0);
+	case RDOM_TEST_MEM_STATE:
+		req->state = atomic_load_acq_int(&c->rc_state);
+		req->bytes = c->rc_bytes;
+		return (0);
+	default:
+		return (EINVAL);
+	}
 }
