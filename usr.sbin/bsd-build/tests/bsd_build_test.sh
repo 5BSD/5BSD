@@ -1948,7 +1948,7 @@ PYTEST
 atf_test_case bazel_build_backend_plan
 bazel_build_backend_plan_head()
 {
-    atf_set descr 'Opt-in Bazel frontend binds world and kernel actions to format-5 inputs'
+    atf_set descr 'Bazel build uses the receipt-bound package and publication workflow while world and kernel remain compile-only'
     atf_set require.progs python3.12
 }
 bazel_build_backend_plan_body()
@@ -1960,19 +1960,27 @@ bazel_build_backend_plan_body()
     atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'
 import json, sys
 rows=[json.loads(line) for line in open('build-plan.jsonl')]
-assert rows[0]['action']=='build' and rows[0]['build_backend']=='bazel'
+assert rows[0]['action']=='packages' and rows[0]['build_backend']=='bazel'
 assert rows[0]['build_profile']=='production'
-assert rows[0]['verification_scope']=='configured-Bazel-world-kernel-compilation'
-assert rows[0]['system_backend_qualification']=='not-qualified'
+assert rows[0]['verification_scope']=='receipt-bound-Bazel-package-import-and-combined-publication'
 steps=[row for row in rows if row['record']=='step']
-assert [row['name'] for row in steps if row['name'].startswith('bazel-')]==[
- 'bazel-world-inputs','bazel-world','bazel-kernel-inputs','bazel-kernel']
-world=next(row['argv'] for row in steps if row['name']=='bazel-world')
-kernel=next(row['argv'] for row in steps if row['name']=='bazel-kernel')
-assert world[world.index('--inputs')+1].endswith('/bazel-world-inputs.json')
-assert kernel[kernel.index('--target-arch')+1]=='amd64'
-assert world[world.index('--jobs')+1]=='3'
-assert all(row['argv'][1]=='/usr/src/tools/build/bazel/native-qualify.py' for row in rows if row.get('name') in ('bazel-world','bazel-kernel'))
+names=[row['name'] for row in steps]
+assert names==['source-provenance','bazel-packages-inputs','bazel-packages-kernel-inputs','bazel-packages-workflow']
+workflow=next(row['argv'] for row in steps if row['name']=='bazel-packages-workflow')
+assert workflow[workflow.index('--inputs')+1].endswith('/bazel-packages-inputs.json')
+assert workflow[workflow.index('--kernel-inputs')+1].endswith('/bazel-packages-kernel-inputs.json')
+assert workflow[workflow.index('--jobs')+1]=='3'
+assert workflow[workflow.index('--advance-latest')+1]=='yes'
+assert workflow[workflow.index('--hardware-backend')+1]=='native-ports'
+assert not any('install' in arg or 'reboot' in arg for arg in workflow)
+PY
+    atf_check -s exit:0 -o save:world-plan.jsonl -e empty "$tool" plan world --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --jobs 3 --format json
+    atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'
+import json
+rows=[json.loads(line) for line in open('world-plan.jsonl')]
+assert rows[0]['action']=='world'
+assert rows[0]['verification_scope']=='configured-Bazel-world-kernel-compilation'
+assert [row['name'] for row in rows if row.get('record')=='step']==['source-provenance','bazel-world-inputs','bazel-world']
 PY
     atf_check -s exit:0 -o save:packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --candidate-publication --format json
     atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'

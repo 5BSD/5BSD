@@ -1597,7 +1597,9 @@ kind, binds the requested target architecture and job limit, and sets
 .Pa //tools/build/bazel/config:malloc_production
 from the selected build profile. The
 .Cm build
-action qualifies the world and kernel separately. The
+action is an alias for
+.Cm packages
+and uses the complete receipt-bound package workflow described below. The
 .Cm packages
 action builds the selected architecture's production Bazel package graph,
 captures a source receipt, imports only receipt-bound package artifacts, and
@@ -1624,7 +1626,7 @@ malloc profile by default; debug-malloc test publication must be explicit and
 cannot advance
 .Pa latest .
 .Pp
-World and kernel actions remain compile qualification: they do not stage,
+The explicit world and kernel actions remain compile qualification: they do not stage,
 package, sign or publish outputs, run tests unless selected by an input
 template (the frontend-generated selections currently contain no tests), or
 establish Make parity or installation qualification. Stage and media continue

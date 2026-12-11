@@ -505,7 +505,8 @@ parse(int argc,char **argv)
   struct option *o=lookup(argv[i]+2);set(o->name,o->boolean?"yes":argv[++i],true);
  }
  request.bazel_backend=!strcmp(get("build-backend"),"bazel");
- if(action("build") && !request.bazel_backend)request.action="packages";
+ /* `build` is the production packages workflow for either backend. */
+ if(action("build"))request.action="packages";
  request.packages=action("packages");request.json=!strcmp(get("format"),"json");
  if(!oneof(get("format"),"text|json"))fail("--format must be text or json");
  if(request.json && !request.plan)fail("--format json requires plan");
