@@ -13,6 +13,13 @@
 PACKAGE=	mapstate-tests
 TESTSDIR=	${TESTSBASE}/usr.sbin/mapstatectl/san
 
+.include <bsd.compiler.mk>
+
+# The sanitizer runtime is staged in the target sysroot's Clang resource
+# directory.  The compiler's default cross-target lookup uses a triple-named
+# directory, which does not match the in-tree FreeBSD runtime layout.
+.include "${SRCTOP}/lib/libclang_rt/compiler-rt-vars.mk"
+
 LMS=		${SRCTOP}/lib/libmapstate
 LMDB=		${SRCTOP}/contrib/lmdb
 CDB=		${SRCTOP}/contrib/netbsd-cdb
@@ -45,7 +52,7 @@ CFLAGS.mapstatectl+= -Dcap_ioctls_get=san_cap_ioctls_get
 CFLAGS.mapstatectl+= -I${LMS} -I${LMS}/cdb -I${LMDB} \
 		-I${CDB}/include -I${CDB}/sys/sys -DHAVE_NBTOOL_CONFIG_H=1 \
 		-DMDB_USE_POSIX_MUTEX=1 -DMDB_USE_ROBUST=1 ${SANITIZE}
-LDFLAGS.mapstatectl+= ${SANITIZE}
+LDFLAGS.mapstatectl+= ${SANITIZE} ${SANITIZER_LDFLAGS}
 LIBADD.mapstatectl+= md pthread
 # LMDB and the cdb code build at their own warning levels.
 WARNS.mapstatectl?= 2

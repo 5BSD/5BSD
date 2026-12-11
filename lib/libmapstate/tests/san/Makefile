@@ -9,6 +9,9 @@
 # Installed in /usr/tests/lib/libmapstate/san; run in a guest.
 
 PACKAGE=	mapstate-tests
+
+.include <bsd.compiler.mk>
+.include "${SRCTOP}/lib/libclang_rt/compiler-rt-vars.mk"
 TESTSDIR=	${TESTSBASE}/lib/libmapstate/san
 
 LMS=		${SRCTOP}/lib/libmapstate
@@ -33,7 +36,7 @@ CFLAGS+=	-I${.CURDIR:H} -I${LMS} -I${LMS}/cdb -I${LMDB} \
 SANITIZE=	-fsanitize=address,undefined -fno-sanitize=alignment \
 		-fno-sanitize-recover=all -fno-omit-frame-pointer
 CFLAGS+=	${SANITIZE}
-LDFLAGS+=	${SANITIZE}
+LDFLAGS+=	${SANITIZE} ${SANITIZER_LDFLAGS}
 LIBADD+=	md pthread
 # LMDB and the cdb code build at their own warning levels (lib/liblmdb,
 # lib/libmapstate); the tier keeps the lowest of them.
