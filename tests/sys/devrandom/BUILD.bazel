@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+
+_DIRECTORY = "/usr/tests/sys/devrandom"
+cc_binary(name = "uint128_test", srcs = ["uint128_test.c", "//sys/dev/random:hash.c",
+    "//sys/crypto/rijndael:rijndael-alg-fst.c", "//sys/crypto/rijndael:rijndael-api-fst.c"],
+    deps = ["//lib/atf/libatf-c:atf_c", "//lib/libmd:md_archive",
+        "//sys/dev/random:userland_hash_test_headers"],
+    dynamic_deps = ["//lib/atf/libatf-c:atf_c_shared"],
+    copts = ["-fPIE", "-Wno-unused-parameter"],
+    linkopts = ["-pie"], linkstatic = True,
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+        "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }))
+utility_installation(name = "uint128_test_install", program = "uint128_test", manual = None,
+    package = "tests", bindir = _DIRECTORY)
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["uint128_test"],
+    interfaces = {"uint128_test": "atf"})
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest", entries = [":kyuafile_install"],
+    manifests = [":uint128_test_install"])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], debug = True, visibility = ["//tests:__pkg__"])

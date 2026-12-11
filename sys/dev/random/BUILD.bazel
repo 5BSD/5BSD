@@ -16,6 +16,11 @@ bsd_source_headers(name = "codecs_crypto_kernel_randomdev_headers", hdrs = ["has
     visibility = ["//sys/arm/broadcom/bcm2835:__pkg__", "//sys/contrib/ck:__pkg__", "//sys/contrib/libb2:__pkg__", "//sys/contrib/libnv:__pkg__", "//sys/contrib/libsodium:__pkg__", "//sys/contrib/xz-embedded:__pkg__", "//sys/contrib/zlib:__pkg__", "//sys/contrib/zstd:__pkg__", "//sys/crypto:__pkg__", "//sys/crypto/camellia:__pkg__", "//sys/crypto/chacha20:__pkg__", "//sys/crypto/rijndael:__pkg__", "//sys/crypto/siphash:__pkg__", "//sys/crypto/skein:__pkg__", "//sys/dev/random:__pkg__", "//sys/dev/xz:__pkg__", "//sys/dev/zlib:__pkg__"])
 bsd_source_headers(name = "codecs_crypto_kernel_hash_headers", hdrs = ["hash.h", "randomdev.h", "uint128.h"],
     visibility = ["//sys/contrib/ck:__pkg__", "//sys/contrib/libb2:__pkg__", "//sys/contrib/libnv:__pkg__", "//sys/contrib/libsodium:__pkg__", "//sys/contrib/xz-embedded:__pkg__", "//sys/contrib/zlib:__pkg__", "//sys/contrib/zstd:__pkg__", "//sys/crypto:__pkg__", "//sys/crypto/camellia:__pkg__", "//sys/crypto/chacha20:__pkg__", "//sys/crypto/rijndael:__pkg__", "//sys/crypto/siphash:__pkg__", "//sys/crypto/skein:__pkg__", "//sys/dev/random:__pkg__", "//sys/dev/xz:__pkg__", "//sys/dev/zlib:__pkg__"])
+bsd_source_headers(name = "userland_hash_test_headers", hdrs = ["hash.h", "randomdev.h", "uint128.h"],
+    includes = ["../.."],
+    deps = ["//sys/crypto/chacha20:codecs_crypto_kernel_hash_headers", "//sys/crypto/rijndael:userland_hash_test_headers", "//sys/crypto/sha2:core_kernel_kern_shutdown_headers"],
+    visibility = ["//tests/sys/devrandom:__pkg__"])
+exports_files(["hash.c"], visibility = ["//tests/sys/devrandom:__pkg__"])
 
 load("//tools/build/bazel:amd64_generic_kernel.bzl", "amd64_generic_kernel_objects")
 load("//tools/build/bazel:kernel_common.bzl", "KERNEL_BUILTIN_WARNING_FLAGS")

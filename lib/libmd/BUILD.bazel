@@ -278,7 +278,7 @@ bsd_component_archive(name = "md_pic_archive", groups = _GROUPS, pic = True,
     object_order = _PIC_ORDER, visibility = ["//lib/libmd/tests:__pkg__"])
 cc_import(name = "md_archive", static_library = ":md", pic_static_library = ":md_pic_archive", deps = _HEADERS,
     target_compatible_with = _PLATFORM,
-    visibility = ["//lib/libmd/tests:__pkg__", "//sbin/md5:__pkg__", "//lib/liblzma:__pkg__", "//lib/libarchive:__pkg__"])
+    visibility = ["//lib/libmd/tests:__pkg__", "//sbin/md5:__pkg__", "//lib/liblzma:__pkg__", "//lib/libarchive:__pkg__", "//tests/sys/devrandom:__pkg__"])
 
 bsd_configured_version_map(
     name = "version_map",

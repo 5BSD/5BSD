@@ -19,6 +19,11 @@ amd64_generic_module_objects(name = "wlan_module", srcs = ["rijndael-alg-fst.c",
 
 # Core kernel physical prerequisites.
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+exports_files(["rijndael-alg-fst.c", "rijndael-api-fst.c"], visibility = ["//tests/sys/devrandom:__pkg__"])
+bsd_source_headers(name = "userland_hash_test_headers",
+    hdrs = ["rijndael-api-fst.h", "rijndael.h", "rijndael_local.h"],
+    includes = ["../.."],
+    visibility = ["//sys/dev/random:__pkg__", "//tests/sys/devrandom:__pkg__"])
 bsd_source_headers(name = "core_kernel_kern_shutdown_headers", hdrs = ["rijndael-api-fst.h", "rijndael.h"],
     visibility = ["//sys/kern:__pkg__", "//sys/dev/random:__pkg__", "//sys/dev/qat/qat:__pkg__", "//sys/dev/qat/qat_api/common/compression:__pkg__", "//sys/dev/qat/qat_api/common/crypto/sym/key:__pkg__", "//sys/dev/qat/qat_api/common/crypto/sym/qat:__pkg__", "//sys/dev/qat/qat_api/common/crypto/sym:__pkg__", "//sys/dev/qat/qat_api/common/ctrl:__pkg__", "//sys/dev/qat/qat_api/common/qat_comms:__pkg__", "//sys/dev/qat/qat_api/common/stubs:__pkg__", "//sys/dev/qat/qat_api/common/utils:__pkg__", "//sys/dev/qat/qat_api/device:__pkg__", "//sys/dev/qat/qat_api/qat_kernel/src:__pkg__", "//sys/dev/qat/qat_api/qat_utils/src:__pkg__", "//sys/dev/qat/qat_api:__pkg__"])
 
