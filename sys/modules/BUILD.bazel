@@ -710,6 +710,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/rtwn_usb:arm64_module_product",
     "//sys/modules/rtwn_pci:arm64_module_product",
     "//sys/modules/rtw88:arm64_module_product",
+    "//sys/modules/rtw89:arm64_module_product",
     "//sys/modules/ice:arm64_module_product",
     "//sys/modules/imgact_binmisc:arm64_module_product",
     "//sys/modules/ip6_mroute_mod:arm64_module_product",

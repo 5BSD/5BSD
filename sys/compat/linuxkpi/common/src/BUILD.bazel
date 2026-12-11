@@ -817,3 +817,8 @@ arm64_cross_generic_module_objects(arch = "arm64", name = "mlx5ib_lkpi_iic_if_mo
 arm64_cross_generic_module_objects(arch = "arm64", name = "if_rtw88_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
     deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
     warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "'-DKBUILD_MODNAME=\"rtw88\"'"], local_defines = ["CONFIG_RTW88_DEBUG", "CONFIG_RTW88_DEBUGFS", "LINUXKPI_VERSION=70000"], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+# ARM64 if_rtw89 LinuxKPI IIC interface.
+arm64_cross_generic_module_objects(arch = "arm64", name = "if_rtw89_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
+    deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "'-DKBUILD_MODNAME=\"rtw89\"'"], local_defines = ["CONFIG_ACPI", "CONFIG_RTW89_DEBUGMSG", "LINUXKPI_VERSION=70000", "LINUXKPI_WANT_LINUX_ACPI"], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
