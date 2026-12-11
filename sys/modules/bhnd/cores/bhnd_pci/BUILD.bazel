@@ -4,3 +4,7 @@ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 # Original export policy and complete link order.
 amd64_generic_module(module = "bhnd_pci", objects = ["//sys/dev/bhnd:bhnd_pci_bhnd_pci_module_object_files", "//sys/dev/bhnd:bhnd_pci_bhnd_pcie2_module_object_files"],
     object_order = ["bhnd_pci.o", "bhnd_pcie2.o"], export_all = True)
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "bhnd_pci", objects = ["//sys/dev/bhnd:arm64_bhnd_pci_bhnd_pci_module_object_files", "//sys/dev/bhnd:arm64_bhnd_pci_bhnd_pcie2_module_object_files"],
+    object_order = ["bhnd_pci.o", "bhnd_pcie2.o"], export_all = True)
