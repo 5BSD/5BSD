@@ -1099,7 +1099,11 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/ktest/ktest_virtio_iommu:arm64_module_product",
     "//sys/modules/ktest/ktest_virtio_p9fs:arm64_module_product",
     "//sys/modules/mac_test_hooks:arm64_module_product",
+    "//sys/modules/mac_capability_test_cleanup:arm64_module_product",
+    "//sys/modules/mac_capability_test_kernelstore:arm64_module_product",
+    "//sys/modules/mac_capability_test_keystore:arm64_module_product",
 ], "//conditions:default": []}), module_sets = [
+    "//sys/modules/bhnd:arm64_modules",
     "//sys/modules/allwinner:arm64_modules",
     "//sys/modules/rockchip:arm64_modules",
 ], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
