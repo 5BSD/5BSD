@@ -14,6 +14,7 @@ bsd_cc_library(
     name = "verto",
     srcs = ["//crypto/krb5/src/util/verto:" + f for f in ["module.c", "verto-k5ev.c", "verto.c"]],
     hdrs = [":rename"],
+    generated_headers = [":rename"],
     includes = ["."],
     local_defines = ['DEFAULT_LIBRARY="k5ev"', "BUILTIN_MODULE=k5ev"],
     deps = ["//crypto/krb5/src/util/verto:headers", "//krb5/include:config_headers"],

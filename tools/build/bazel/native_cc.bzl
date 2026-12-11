@@ -260,13 +260,16 @@ bsd_library = rule(
     toolchains = use_cc_toolchain(),
 )
 
-def bsd_cc_library(name, srcs, **kwargs):
+def bsd_cc_library(name, srcs, generated_headers = None, **kwargs):
     """Keep cc_library semantics for dependents and expose exact dual objects for archives."""
+    if generated_headers == None:
+        generated_headers = []
     cc_library(name = name, srcs = srcs, **kwargs)
     bsd_library(
         name = name + "_archive_variants",
         srcs = srcs,
         hdrs = kwargs.get("hdrs", []),
+        generated_headers = generated_headers,
         private_hdrs = kwargs.get("textual_hdrs", []),
         deps = kwargs.get("deps", []),
         implementation_deps = kwargs.get("implementation_deps", []),
