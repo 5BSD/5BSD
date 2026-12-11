@@ -1,11 +1,11 @@
 # DescriptorQueue test Make selection audit (2026-12-11)
 
-This is a source and profile inventory for a future Bazel integration. It does
-not claim a Make compile, Bazel analysis, archive build, or package parity.
-`tests/sys/dq` has no root `BUILD.bazel`; the existing
-`tests/sys/dq/libdqtest/BUILD.bazel` is only a two-source support target used by
-`lib/libdq/tests`, and explicitly says the `/usr/tests/sys/dq` suite remains
-Make-only.
+This is a source and profile inventory and initial Bazel declaration for the
+DQ suite. The Make source selection below is exact, but the new Bazel targets
+have not yet passed analysis, compilation, archive construction, or package
+parity. The existing `tests/sys/dq/libdqtest/BUILD.bazel` target `:support`
+remains the two-source support used by `lib/libdq/tests`; the new `:dqtest`
+target models the full seven-source library required by `/usr/tests/sys/dq`.
 
 ## Make-selected outputs
 
@@ -81,12 +81,18 @@ Bazel archive must preserve that metadata, wrapper/helper/data payloads, and
 AMD64-only foreign images, and must remain fail-closed until both profiles
 have fresh archive verification.
 
+The new `tests/sys/dq/BUILD.bazel` declares the native and foreign targets,
+the Kyuafile and data entries, and the `dq-tests` installation archive;
+`tests/BUILD.bazel` includes that archive in the fail-closed candidates. It
+also adds only the source visibility needed for Make's `responsibility_pins.h`
+and the two `share/examples/dq` C sources. These declarations still require
+analysis and output qualification.
+
 ## Qualification status
 
 The maintained build-bsd SDK gate is still pending fresh staged headers. The
-recent `tests/sys/capsicum` Make probe also stopped on a missing current
-`sys/channel.h` in the host include tree, so no DQ compilation has been
-attempted against that incomplete environment. Resume compilation and Bazel
-archive qualification only after the active world build supplies fresh
-verified SDK inputs; do not infer success from the existing libdqtest support
-label or old archive receipts.
+recent `tests/sys/capsicum` Make probe stopped on a missing current
+`sys/channel.h` in the host include tree, so DQ compilation and Bazel
+qualification are deferred until the active world build supplies fresh
+verified SDK inputs. No standalone Bazel invocation or old archive receipt is
+being used to qualify these declarations.

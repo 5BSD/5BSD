@@ -1,3 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load(":tests.bzl", "descriptor_tests")
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(name = "responsibility_pins_headers", hdrs = ["responsibility_pins.h", "audit_token_pins.h"],
+    strip_include_prefix = ".", visibility = ["//tests/sys/dq:__pkg__"])
+
 descriptor_tests()

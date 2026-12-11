@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("//tools/build/bazel:bsd_component.bzl", "BSD_DEBUG_LINKOPTS", "BSD_PROG_PIE_LINKOPTS", "bsd_cflags")
+load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+
+_DIRECTORY = "/usr/tests/sys/dq"
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+config_setting(name = "amd64_clang_lld", constraint_values = ["@platforms//os:freebsd",
+    "@platforms//cpu:x86_64"], flag_values = {
+        "//tools/build/bazel/config:clang": "true",
+        "//tools/build/bazel/config:lld": "true",
+    })
+_ATF_C = ["dq_identity_test", "dq_read_test", "dq_stage1a_test", "dq_lifecycle_test",
+    "dq_concurrency_test", "dq_deadline_test", "dq_observer_test", "dq_observe_test",
+    "dq_negative_test", "dq_oes_test", "dq_write_test", "dq_setattr_test", "dq_fsync_test",
+    "dq_lock_test", "dq_ioctl_test", "dq_note_test", "dq_group_test", "dq_kqueue_oracle_test",
+    "dq_mac_test", "dq_mmap_test", "dq_sendfile_test", "dq_cache_test", "dq_async_test",
+    "dq_attach_test", "dq_resolve_test", "dq_socket_test", "dq_served_test", "dq_start_test",
+    "dq_tree_oracle_test", "dq_cwd_test", "dq_getcwd_test", "dq_kclass_test", "dq_exec_test",
+    "dq_launch_test", "dq_bootstrap_test", "dq_legitimacy_test", "dq_owner_test", "dq_swap_test",
+    "dq_restricted_test", "dq_standing_test", "dq_ptrace_test", "dq_execpin_test",
+    "dq_present_test", "dq_execguard_test", "dq_abi_test", "dq_confine_pins_test",
+    "dq_realp_test", "dq_jailscope_pins_test", "dq_jail_test", "dq_fullpath_under_test",
+    "dq_follow_pins_test", "dq_fdlimits_pins_test", "dq_fdlimits_test", "dq_execdecide_test",
+    "dq_follow_test", "dq_control_test"]
+_ATF_SH = ["dq_dtrace_test", "dq_testopen_test", "dq_oracle_test", "dq_tree_suites_test",
+    "dq_tree_hang_loop", "dq_dqswap_test"]
+_PROGRAMS = ["dqpass", "dq_hangwatch", "dqswap", "dqtree", "dq_exec_helper",
+    "dq_execpin_helper", "dq_confine_helper", "dq_jailscope_helper", "dq_follow_helper",
+    "dq_owner_helper", "dq_legitimacy_helper", "dq_sockprog"]
+_ALL_PROGRAMS = _ATF_C + _PROGRAMS
+_COMMON_COPTS = ["-Isys", "-Ilib/libdq", "-Itests/sys/dq/libdqtest"]
+_COPTS = {
+    "dq_oes_test": ["-Ilib/liboes"],
+    "dq_bootstrap_test": ["-Ilib/libservice", "-Ilib/libcapsulert", "-Ilib/libnotify",
+        "-Ilib/liblogcmp", "-Ilib/libsysctlcmp"],
+    "dq_confine_pins_test": ["-Ilib/liboes"],
+    "dq_follow_pins_test": ["-Itests/sys/kern"],
+    "dq_execdecide_test": ["-Itests/sys/kern"],
+    "dq_follow_test": ["-Itests/sys/kern"],
+    "dq_control_test": ["-Itests/sys/kern"],
+    "dq_legitimacy_test": ["-Ilib/libcapability"],
+    "dq_confine_helper": ["-Ilib/libservice"],
+    "dq_follow_helper": ["-Itests/sys/kern"],
+    "dq_legitimacy_helper": ["-Ilib/libcapability"],
+}
+_KERN_HEADER_USERS = ["dq_follow_pins_test", "dq_execdecide_test", "dq_follow_test",
+    "dq_control_test", "dq_follow_helper"]
+_JAIL_USERS = ["dq_read_test", "dq_resolve_test", "dq_socket_test", "dq_restricted_test",
+    "dq_standing_test", "dq_execpin_test", "dq_present_test", "dq_execguard_test",
+    "dq_jailscope_pins_test", "dq_jail_test", "dq_follow_pins_test", "dq_follow_test",
+    "dq_control_test", "dq_legitimacy_test", "dqswap"]
+_LIBS = {
+    "dq_oes_test": ["//lib/liboes:oes"],
+    "dq_confine_pins_test": ["//lib/liboes:oes"],
+    "dq_bootstrap_test": ["//lib/libnotify:notify", "//lib/liblogcmp:logcmp",
+        "//lib/libsysctlcmp:sysctlcmp", "//lib/libservice:service"],
+    "dq_confine_helper": ["//lib/libservice:service"],
+    "dq_legitimacy_test": ["//lib/libcapability:capability"],
+    "dq_owner_test": ["//lib/libmemstat:memstat"],
+}
+_SHARED_LIBS = {
+    "//lib/libdq:dq": "//lib/libdq:dq_shared",
+    "//lib/libthr:thr": "//lib/libthr:thr_shared",
+    "//lib/libutil:util": "//lib/libutil:util_shared",
+    "//lib/libjail:jail": "//lib/libjail:jail_shared",
+    "//lib/liboes:oes": "//lib/liboes:oes_shared",
+    "//lib/libnotify:notify": "//lib/libnotify:notify_shared",
+    "//lib/liblogcmp:logcmp": "//lib/liblogcmp:logcmp_shared",
+    "//lib/libsysctlcmp:sysctlcmp": "//lib/libsysctlcmp:sysctlcmp_shared",
+    "//lib/libservice:service": "//lib/libservice:service_shared",
+    "//lib/libcapability:capability": "//lib/libcapability:capability_shared",
+    "//lib/libmemstat:memstat": "//lib/libmemstat:memstat_shared",
+}
+
+def _deps_for(program, atf = False):
+    deps = ["//lib/libdq:dq", "//lib/libthr:thr", "//lib/libutil:util"] + _LIBS.get(program, [])
+    if program in _JAIL_USERS:
+        deps.append("//lib/libjail:jail")
+    if program in _KERN_HEADER_USERS:
+        deps.append("//tests/sys/kern:responsibility_pins_headers")
+    if program == "dq_legitimacy_helper":
+        deps.append("//tests/sys/dq/libdqtest:dqtest")
+    if atf:
+        deps += ["//lib/atf/libatf-c:atf_c", "//tests/sys/dq/libdqtest:dqtest"]
+    return deps
+
+def _dynamic_for(program, atf = False):
+    deps = ["//lib/libdq:dq_shared", "//lib/libthr:thr_shared", "//lib/libutil:util_shared"]
+    for dep in _LIBS.get(program, []):
+        deps.append(_SHARED_LIBS[dep])
+    if program in _JAIL_USERS:
+        deps.append("//lib/libjail:jail_shared")
+    if atf:
+        deps.append("//lib/atf/libatf-c:atf_c_shared")
+    return deps
+
+cc_library(name = "suite_headers", hdrs = glob(["*.h", "libdqtest/*.h"]),
+    deps = ["//sys/dev/dq:headers", "//lib/libdq:headers", "//lib/liboes:headers",
+        "//lib/libservice:headers", "//lib/libnotify:headers", "//lib/liblogcmp:headers",
+        "//lib/libsysctlcmp:headers", "//lib/libcapability:headers",
+        "//tests/sys/kern:responsibility_pins_headers"],
+    includes = ["libdqtest"], visibility = ["//visibility:public"])
+
+[cc_binary(name = p, srcs = [p + ".c"], deps = _deps_for(p, atf = True) + [":suite_headers"],
+    dynamic_deps = _dynamic_for(p, atf = True), copts = bsd_cflags(6, pieo = True, prog = True,
+        local = _COMMON_COPTS + _COPTS.get(p, [])),
+    linkopts = BSD_DEBUG_LINKOPTS + BSD_PROG_PIE_LINKOPTS, linkstatic = True,
+    features = ["-pic"], testonly = True, target_compatible_with = _PLATFORM) for p in _ATF_C]
+
+_PROGRAM_SRCS = {
+    "dqpass": "//share/examples:dq/dqpass.c",
+    "dqswap": "//share/examples:dq/dqswap.c",
+}
+for p in _PROGRAMS:
+    src = _PROGRAM_SRCS.get(p, p + ".c")
+    is_static = p == "dq_follow_helper"
+    cc_binary(name = p, srcs = [src], deps = _deps_for(p) + [":suite_headers"],
+        dynamic_deps = [] if is_static else _dynamic_for(p),
+        copts = bsd_cflags(6, prog = not is_static,
+            pieo = not is_static, local = _COMMON_COPTS + _COPTS.get(p, [])),
+        linkopts = (BSD_DEBUG_LINKOPTS + BSD_PROG_PIE_LINKOPTS if not is_static else ["-static"]),
+        linkstatic = True, features = ["-pic"], target_compatible_with = _PLATFORM)
+
+_EXCLUSIVE = ["dq_concurrency_test", "dq_deadline_test", "dq_dtrace_test", "dq_write_test",
+    "dq_swap_test", "dq_oes_test", "dq_mac_test", "dq_async_test", "dq_mmap_test",
+    "dq_group_test", "dq_kqueue_oracle_test", "dq_resolve_test", "dq_lock_test",
+    "dq_socket_test", "dq_served_test", "dq_identity_test", "dq_legitimacy_test",
+    "dq_owner_test", "dq_start_test", "dq_restricted_test", "dq_standing_test",
+    "dq_dqswap_test", "dq_cwd_test", "dq_getcwd_test", "dq_present_test", "dq_kclass_test",
+    "dq_execguard_test", "dq_confine_pins_test", "dq_realp_test", "dq_jailscope_pins_test",
+    "dq_jail_test", "dq_fullpath_under_test", "dq_follow_pins_test", "dq_execdecide_test",
+    "dq_follow_test", "dq_control_test", "dq_tree_suites_test", "dq_tree_hang_loop",
+    "dq_oracle_test"]
+_METADATA = {p: {"is_exclusive": True} for p in _EXCLUSIVE}
+_METADATA["dq_tree_suites_test"] = {"is_exclusive": True, "timeout": "7200"}
+_METADATA["dq_oracle_test"] = {"is_exclusive": True, "timeout": "7200"}
+
+[utility_installation(name = p + "_install", program = p, binary = ":" + p,
+    manual = None, package = "dq-tests", bindir = _DIRECTORY) for p in _ALL_PROGRAMS]
+
+[bsd_script_wrapper(name = p, body = p + ".sh", interpreter = "/usr/libexec/atf-sh",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"],
+    redirect = "@bsd_sdk//toolchain:stdout_redirect") for p in _ATF_SH]
+[bsd_install_file(name = p + "_install", src = ":" + p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=dq-tests"])
+    for p in _ATF_SH]
+
+_FOREIGN_LINUX = ["dq_owner_linux", "dq_opath_linux", "dq_swap_linux", "dq_legitimacy_linux",
+    "dq_standing_linux", "dq_execguard_linux", "dq_mmap_linux", "dq_confine_linux",
+    "dq_realp_linux", "dq_follow_linux", "dq_control_linux"]
+_FOREIGN_ILP32 = ["dq_legitimacy_ilp32_freebsd", "dq_legitimacy_ilp32_linux"]
+_FOREIGN = _FOREIGN_LINUX + _FOREIGN_ILP32
+_FOREIGN_TARGET = {p: "x86_64-unknown-linux-gnu" for p in _FOREIGN_LINUX}
+_FOREIGN_TARGET.update({"dq_legitimacy_ilp32_freebsd": "i386-unknown-freebsd",
+    "dq_legitimacy_ilp32_linux": "i386-unknown-linux-gnu"})
+_AMD64_CLANG_LLD = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + select({
+    ":amd64_clang_lld": [], "//conditions:default": ["@platforms//:incompatible"],
+})
+[cc_binary(name = p, srcs = ["dq_legitimacy_ilp32.c" if p.startswith("dq_legitimacy_ilp32_") else p + ".c"],
+    copts = ["--target=" + _FOREIGN_TARGET[p], "-fuse-ld=lld", "-nostdlib", "-static",
+        "-fno-stack-protector", "-fno-builtin", "-O2", "-Wall", "-Wextra", "-Werror"],
+    linkopts = ["--target=" + _FOREIGN_TARGET[p], "-fuse-ld=lld", "-nostdlib", "-static"],
+    target_compatible_with = _AMD64_CLANG_LLD) for p in _FOREIGN]
+for p in _FOREIGN:
+    bsd_install_file(name = p + "_install", src = ":" + p, destination = _DIRECTORY + "/" + p,
+        owner = "root", group = "wheel", mode = "0555", install_tags = ["package=dq-tests"])
+_FOREIGN_FILES = select({
+    ":amd64_clang_lld": [":" + p + "_install" for p in _FOREIGN],
+    "//conditions:default": [],
+})
+
+_DATA = ["dqpass.expected", "dqtree.expected", "dq_errsets.expected", "dq_suites.subr", "dq_hang.subr"]
+[bsd_install_file(name = p + "_install", src = p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=dq-tests"])
+    for p in _DATA]
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = sorted(_ATF_C + _ATF_SH),
+    interfaces = {p: "atf" for p in _ATF_C + _ATF_SH},
+    metadata = {p: json.encode(v) for p, v in _METADATA.items()})
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=dq-tests"])
+bsd_install_manifest(name = "install_manifest", entries = [":kyuafile_install"] + _FOREIGN_FILES +
+    [":" + p + "_install" for p in _ATF_SH + _DATA],
+    manifests = [":" + p + "_install" for p in _ALL_PROGRAMS],
+    visibility = ["//visibility:public"])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], debug = True, package = "dq-tests",
+    visibility = ["//tests:__pkg__"])
