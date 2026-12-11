@@ -799,3 +799,6 @@ arm64_cross_generic_module_objects(arch = "arm64", name = "mlx4en_lkpi_iic_if_mo
 arm64_cross_generic_module_objects(arch = "arm64", name = "mlx4ib_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
     deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
     warning_flags = KERNEL_WARNING_FLAGS + ["-Wno-cast-qual", "-Wno-pointer-arith"], copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"], local_defines = ["CONFIG_INFINIBAND_USER_MEM", "INET", "INET6"], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+arm64_cross_generic_module_objects(arch = "arm64", name = "mlx5_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
+    deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
