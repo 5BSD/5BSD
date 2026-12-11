@@ -74,7 +74,8 @@ class BazelPackageWorkflowTest(unittest.TestCase):
     def test_publication_uses_maintained_system_packages_target(self):
         root = Path("/usr/obj/work")
         command = WORKFLOW.maintained_system_packages_command(
-            src=Path("/usr/src"), jobs=16, arch="aarch64", abi="FreeBSD:16:aarch64",
+            src=Path("/usr/src"), jobs=16, objtop=Path("/usr/obj/usr/src/amd64.amd64"),
+            arch="aarch64", abi="FreeBSD:16:aarch64",
             repository_root=root / "repo", complete=root / "repo/FreeBSD:16:aarch64/test.complete",
             base_repository=root / "base/FreeBSD:16:aarch64/latest-built",
             import_record=root / "import.json", repo_manifest=root / "manifest.json",
@@ -84,6 +85,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             source_receipt=root / "source.json", allow_debug=False)
         self.assertEqual(command[:4], ("/usr/bin/make", "-C", "/usr/src", "-j"))
         self.assertEqual(command[-1], "system-packages")
+        self.assertIn("MAKEOBJDIRPREFIX=/usr/obj/usr/src", command)
         self.assertIn("PUBLISH_ADVANCE_LATEST=no", command)
         self.assertIn("HARDWARE_BACKEND=kernel-identity-only", command)
         self.assertIn("BAZEL_IMPORT_RECORD=/usr/obj/work/import.json", command)

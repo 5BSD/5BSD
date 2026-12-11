@@ -26,7 +26,7 @@ PACKAGE_IMPORTER = SourceFileLoader(
     str(Path(__file__).with_name("bazel-package-import.py"))).load_module()
 
 
-def maintained_system_packages_command(*, src, jobs, arch, abi, repository_root,
+def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, repository_root,
                                        complete, base_repository, import_record,
                                        repo_manifest, hardware_repo, hardware_profile,
                                        hardware_backend, ports, kernel_build, pkg,
@@ -35,6 +35,7 @@ def maintained_system_packages_command(*, src, jobs, arch, abi, repository_root,
     target, target_arch = (("amd64", "amd64") if arch == "amd64"
                            else ("arm64", "aarch64"))
     command = ["/usr/bin/make", "-C", str(src), "-j", str(jobs),
+               "MAKEOBJDIRPREFIX=" + str(Path(objtop).parent),
                "TARGET=" + target, "TARGET_ARCH=" + target_arch,
                "KERNCONF=GENERIC", "HARDWARE_ABI=" + abi,
                "REPODIR=" + str(repository_root),
@@ -254,7 +255,7 @@ def main():
     # package repository when requested. PUBLISH_ADVANCE_LATEST=no keeps this
     # run as a candidate until provenance has been checked below.
     make_args = maintained_system_packages_command(
-        src=src, jobs=args.jobs, arch=args.arch, abi=abi,
+        src=src, jobs=args.jobs, objtop=args.objtop, arch=args.arch, abi=abi,
         repository_root=repository_root, complete=complete,
         base_repository=base_repository, import_record=candidate / "import.json",
         repo_manifest=obj / "bazel-base-repository.json", hardware_repo=hardware_repo,
