@@ -198,8 +198,8 @@ struct rdom {
 	uint64_t	mem_committed;	/* inclusive */
 	uint64_t	mem_failcnt;
 	struct rdom_cpu *cpu;	/* CPU bandwidth group, kept once made */
-	u_int		cpu_has;	/* this domain carries a quota (atomic) */
-	u_int		cpu_below;	/* descendants that carry one (rdom_lock) */
+	u_int		cpu_has;	/* it carries a quota (atomic) */
+	u_int		cpu_below;	/* descendants that carry one */
 	uint32_t	depth;
 	uint32_t	key_len;
 	enum rdom_st	state;

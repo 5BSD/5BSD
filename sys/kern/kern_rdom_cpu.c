@@ -93,7 +93,7 @@ struct rdom_cpu {
 	uint64_t	quota;		/* RDOM_CPU_UNLIMITED: none (atomic) */
 	uint64_t	period;		/* (g->lock, atomic reads) */
 	uint64_t	chunk;		/* the most one draw of credit takes */
-	uint64_t	tick;		/* a thread freed from a park runs one */
+	uint64_t	tick;		/* grace of a thread that leaves a park */
 	sbintime_t	epoch_start;	/* of the current epoch (atomic) */
 	u_int		armed;		/* the period timer is armed (atomic) */
 	u_int		parked;		/* threads in the park (atomic) */
@@ -112,7 +112,7 @@ struct rdc_pc {
 	struct thread	*td;		/* the thread the timer is armed for */
 	struct rdom_cpu	*wake;		/* whose parked threads to wake */
 #ifdef RDOM_FAULT_INJECTION
-	u_int		parks;		/* parks this CPU switched out, to report */
+	u_int		parks;		/* parks switched out, to be told */
 #endif
 };
 DPCPU_DEFINE_STATIC(struct rdc_pc, rdc_pc);
@@ -426,7 +426,7 @@ rdom_cpu_switchout(struct thread *td)
 	}
 #ifdef RDOM_FAULT_INJECTION
 	if (tr->rc_parking != 0)
-		pc->parks++;		/* it sleeps: told at the next switch in */
+		pc->parks++;	/* it sleeps: told at the next switch in */
 #endif
 	if (tr->rc_t0 == 0)
 		return;
@@ -1050,7 +1050,7 @@ rdom_faultinj_cpu_op(struct rdom *rd, struct rdom_test_cpu *req)
 		    RDOM_CPU_UNLIMITED)
 			return (ENXIO);
 		mtx_lock(&g->lock);
-		/* Pretend the boundary is now: the grid moves to this instant. */
+		/* Pretend the boundary is now: move the grid to this instant. */
 		atomic_store_64((volatile uint64_t *)&g->epoch_start,
 		    (uint64_t)(sbinuptime() -
 		    nstosbt(atomic_load_64(&g->period))));

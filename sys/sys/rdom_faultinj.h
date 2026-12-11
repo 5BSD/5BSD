@@ -60,12 +60,12 @@ struct rdom_test_mem {
  */
 #define	RDOM_CMUT_DOUBLE_CHARGE		0x01	/* a run is charged twice */
 #define	RDOM_CMUT_NO_ROLLOVER_WAKE	0x02	/* a boundary wakes nobody */
-#define	RDOM_CMUT_HONOR_STALE		0x04	/* a credit of a past epoch counts */
-#define	RDOM_CMUT_FORGIVE_DEBT		0x08	/* a boundary forgets the debt */
-#define	RDOM_CMUT_NO_INTR_PARK		0x10	/* a throttled thread sleeps deaf */
-#define	RDOM_CMUT_CLEAR_NO_WAKE		0x20	/* clearing a quota wakes nobody */
-#define	RDOM_CMUT_NO_CLASS_GATE		0x40	/* rtprio into a limited chain */
-#define	RDOM_CMUT_PRETEND_4BSD		0x80	/* not ULE: set refuses (no red twin) */
+#define	RDOM_CMUT_HONOR_STALE		0x04	/* a stale credit counts */
+#define	RDOM_CMUT_FORGIVE_DEBT		0x08	/* a boundary forgets debt */
+#define	RDOM_CMUT_NO_INTR_PARK		0x10	/* the park sleeps deaf */
+#define	RDOM_CMUT_CLEAR_NO_WAKE		0x20	/* clearing wakes nobody */
+#define	RDOM_CMUT_NO_CLASS_GATE		0x40	/* no class gate */
+#define	RDOM_CMUT_PRETEND_4BSD		0x80	/* not ULE: set refuses */
 #define	RDOM_CMUT_ANY			0x7f
 
 #define	RDOM_TEST_CPU_ROLLOVER	1	/* fd: end the period now */
@@ -76,11 +76,11 @@ struct rdom_test_cpu {
 	int32_t		fd;
 	uint32_t	epoch;		/* out: epoch tag of the budget word */
 	uint32_t	parked;		/* out: threads parked in the group */
-	uint64_t	used;		/* out: spent + reserved + debt, this epoch */
+	uint64_t	used;		/* out: spent + reserved + debt */
 	uint64_t	quota;		/* out */
-	uint64_t	chunk;		/* out: the largest credit one draw takes */
+	uint64_t	chunk;		/* out: the most one draw takes */
 	uint64_t	armed;		/* out: the period timer is armed */
-	uint64_t	hooks;		/* out: scheduler hook calls, all groups */
+	uint64_t	hooks;		/* out: scheduler hook calls */
 	uint64_t	hook_charges;	/* out: charges those calls made */
 	uint64_t	reserved[2];
 };

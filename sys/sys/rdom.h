@@ -318,7 +318,7 @@ struct td_rdomcpu {
 	sbintime_t	 rc_t0;
 	u_int		 rc_gen;
 	u_int		 rc_epoch;
-	u_int		 rc_parking;	/* in the park, from the sleep add to the wake */
+	u_int		 rc_parking;	/* in the park, sleep add to wake */
 };
 #define	td_rdomcpu(td)	((struct td_rdomcpu *)((td) + 1))
 
@@ -384,7 +384,7 @@ int	rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data);
 struct rdom_test_cpu;
 extern u_int rdom_faultinj_cmutate;
 extern u_int rdom_faultinj_cpu_hold;	/* the expiry timer does nothing */
-void	rdom_faultinj_cpu_parked(u_int n);	/* n threads went to sleep parked */
+void	rdom_faultinj_cpu_parked(u_int n);	/* n went to sleep parked */
 int	rdom_faultinj_cpu_ioctl(struct thread *td, caddr_t data);
 int	rdom_faultinj_cpu_op(struct rdom *rd, struct rdom_test_cpu *req);
 #endif
