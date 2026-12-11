@@ -19,8 +19,23 @@ bsd_source_headers(
 
 filegroup(
     name = "module_header_sources",
-    srcs = ["linux.h", "linux_proto.h", "linux_syscall.h"],
+    srcs = ["linux.h", "linux_emul_md.h", "linux_proto.h", "linux_syscall.h"],
     visibility = ["//sys/arm64/include:__pkg__"],
+)
+
+filegroup(
+    name = "compat_services_architecture_header_sources",
+    srcs = ["linux.h", "linux_emul_md.h", "linux_proto.h"],
+    visibility = ["//sys/arm64/include:__pkg__"],
+)
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(
+    arch = "arm64",
+    name = "linux_common_linux_emul_md_module",
+    srcs = ["linux_emul_md.c"],
+    deps = ["//sys/compat/linux:compat_services_module_context_6", "//sys/compat/linux:compat_services_module_context_8"],
 )
 
 # Generated syscall tables that systrace_linux compiles in.
