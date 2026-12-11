@@ -50,6 +50,37 @@ class BuildBsdInputsTest(unittest.TestCase):
         self.assertEqual(kernel['targets'], ['//sys/amd64/conf:generic_kernel'])
         self.assertIs(kernel['build-settings']['//tools/build/bazel/config:malloc_production'], False)
 
+    def test_kernel_target_maps_all_frontend_architectures_and_jobs(self):
+        for arch, target in (('amd64', '//sys/amd64/conf:generic_kernel'),
+                             ('aarch64', '//sys/arm64/conf:generic_kernel'),
+                             ('riscv64', '//sys/riscv/conf:generic_kernel')):
+            with self.subTest(arch=arch):
+                build_bsd_inputs.prepare(self.template, self.output, 'kernel',
+                                         arch, 'GENERIC', 11, False)
+                config = self.load()
+                self.assertEqual(config['targets'], [target])
+                self.assertEqual(config['target-kind'], 'kernel')
+                self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 11)
+
+    def test_packages_select_system_pkgbase_and_require_production_malloc(self):
+        for arch, target in (('amd64', '//:amd64_system_packages'),
+                             ('aarch64', '//:arm64_system_packages')):
+            with self.subTest(arch=arch):
+                build_bsd_inputs.prepare(self.template, self.output, 'packages',
+                                         arch, 'GENERIC', 16, True)
+                config = self.load()
+                self.assertEqual(config['targets'], [target])
+                self.assertEqual(config['target-kind'], 'userland')
+                self.assertEqual(config['tests'], [])
+                self.assertIs(config['build-settings']['//tools/build/bazel/config:malloc_production'], True)
+                self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)
+        with self.assertRaisesRegex(ValueError, 'production malloc'):
+            build_bsd_inputs.prepare(self.template, self.output, 'packages',
+                                     'amd64', 'GENERIC', 16, False)
+        with self.assertRaisesRegex(ValueError, 'only for amd64 and arm64'):
+            build_bsd_inputs.prepare(self.template, self.output, 'packages',
+                                     'riscv64', 'GENERIC', 16, True)
+
     def test_rejects_unsupported_kernel_and_non_format5(self):
         with self.assertRaisesRegex(ValueError, 'only the declared GENERIC'):
             build_bsd_inputs.prepare(self.template, self.output, 'kernel',

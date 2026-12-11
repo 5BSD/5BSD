@@ -21,6 +21,10 @@ def prepare(template, output, action, arch, kernel, jobs, production):
     if not isinstance(config.get('build-settings', {}), dict):
         raise ValueError('format-5 build-settings must be an object')
     arch = {'amd64': 'amd64', 'aarch64': 'arm64', 'riscv64': 'riscv'}[arch]
+    if action == 'packages' and arch == 'riscv':
+        raise ValueError('Bazel system packages are currently declared only for amd64 and arm64')
+    if action == 'packages' and not production:
+        raise ValueError('Bazel system package builds require production malloc')
     actions = ('world', 'kernel') if action == 'build' else (action,)
     outputs = []
     for item in actions:
@@ -33,6 +37,8 @@ def prepare(template, output, action, arch, kernel, jobs, production):
         selected['build-settings'] = settings
         if item == 'world':
             selected['targets'] = ['//:world_installation_candidates']
+        elif item == 'packages':
+            selected['targets'] = [f'//:{arch}_system_packages']
         else:
             selected['targets'] = [f'//sys/{arch}/conf:generic_kernel']
         dest = output if len(actions) == 1 else output.with_name(output.name + '-' + item)
@@ -45,7 +51,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--template', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--action', choices=('build', 'world', 'kernel'), required=True)
+    parser.add_argument('--action', choices=('build', 'world', 'kernel', 'packages'), required=True)
     parser.add_argument('--arch', choices=('amd64', 'aarch64', 'riscv64'), required=True)
     parser.add_argument('--kernel', required=True)
     parser.add_argument('--jobs', type=int, required=True)
