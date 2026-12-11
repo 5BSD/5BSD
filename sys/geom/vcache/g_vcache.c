@@ -420,12 +420,22 @@ g_vcache_access(struct g_provider *pp, int dr, int dw, int de)
 	return (g_access(LIST_FIRST(&pp->geom->consumer), dr, dw, de));
 }
 
-/* Hand a verb to the worker and wait for it (the g_event thread). */
+/*
+ * Hand a verb to the worker and wait for it (the g_event thread, with the
+ * topology lock).  A verb may write below (a seeded cut, passthrough on)
+ * while no one has the provider open, so the consumer holds write access
+ * for its duration.
+ */
 static int
-g_vcache_cmd(struct g_vcache_softc *sc, enum g_vcache_cmd cmd, uint64_t seed)
+g_vcache_cmd(struct g_geom *gp, enum g_vcache_cmd cmd, uint64_t seed)
 {
+	struct g_vcache_softc *sc = gp->softc;
+	struct g_consumer *cp = LIST_FIRST(&gp->consumer);
 	int error;
 
+	g_topology_assert();
+	if ((error = g_access(cp, 0, 1, 0)) != 0)
+		return (error);
 	mtx_lock(&sc->sc_mtx);
 	while (sc->sc_cmd != G_VCACHE_CMD_NONE)
 		msleep(&sc->sc_cmd, &sc->sc_mtx, PRIBIO, "vcache:c", 0);
@@ -436,6 +446,7 @@ g_vcache_cmd(struct g_vcache_softc *sc, enum g_vcache_cmd cmd, uint64_t seed)
 		msleep(&sc->sc_cmd, &sc->sc_mtx, PRIBIO, "vcache:c", 0);
 	error = sc->sc_cmd_error;
 	mtx_unlock(&sc->sc_mtx);
+	(void)g_access(cp, 0, -1, 0);
 	return (error);
 }
 
@@ -590,7 +601,6 @@ g_vcache_find(struct gctl_req *req, struct g_class *mp)
 static void
 g_vcache_config(struct gctl_req *req, struct g_class *mp, const char *verb)
 {
-	struct g_vcache_softc *sc;
 	struct g_geom *gp;
 	const char *mode;
 	uint32_t *version;
@@ -611,7 +621,6 @@ g_vcache_config(struct gctl_req *req, struct g_class *mp, const char *verb)
 	}
 	if ((gp = g_vcache_find(req, mp)) == NULL)
 		return;
-	sc = gp->softc;
 	if (strcmp(verb, "destroy") == 0) {
 		flag = gctl_get_paraml(req, "force", sizeof(*flag));
 		if (flag == NULL)
@@ -620,24 +629,24 @@ g_vcache_config(struct gctl_req *req, struct g_class *mp, const char *verb)
 	} else if (strcmp(verb, "cut") == 0) {
 		mode = gctl_get_asciiparam(req, "mode");
 		if (mode != NULL && strcmp(mode, "drop") == 0)
-			error = g_vcache_cmd(sc, G_VCACHE_CMD_CUT_DROP, 0);
+			error = g_vcache_cmd(gp, G_VCACHE_CMD_CUT_DROP, 0);
 		else if (mode != NULL && strcmp(mode, "reorder") == 0) {
 			seed = gctl_get_paraml(req, "seed", sizeof(*seed));
 			if (seed == NULL)
 				return;
-			error = g_vcache_cmd(sc, G_VCACHE_CMD_CUT_REORDER,
+			error = g_vcache_cmd(gp, G_VCACHE_CMD_CUT_REORDER,
 			    (uint64_t)*seed);
 		} else {
 			gctl_error(req, "Invalid 'mode' argument.");
 			return;
 		}
 	} else if (strcmp(verb, "rearm") == 0)
-		error = g_vcache_cmd(sc, G_VCACHE_CMD_REARM, 0);
+		error = g_vcache_cmd(gp, G_VCACHE_CMD_REARM, 0);
 	else if (strcmp(verb, "passthrough") == 0) {
 		flag = gctl_get_paraml(req, "on", sizeof(*flag));
 		if (flag == NULL)
 			return;
-		error = g_vcache_cmd(sc, *flag != 0 ?
+		error = g_vcache_cmd(gp, *flag != 0 ?
 		    G_VCACHE_CMD_PASSTHROUGH_ON : G_VCACHE_CMD_PASSTHROUGH_OFF,
 		    0);
 	} else {

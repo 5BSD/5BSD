@@ -21,6 +21,7 @@
 #include <sys/param.h>
 #include <sys/disk.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
 
 #include <inttypes.h>
 #include <libgeom.h>
@@ -258,6 +259,16 @@ stack_zfs(struct stack *st)
 	vc_note("pool", st->pool);
 }
 
+/* Whether path is the root of a mounted file system. */
+static inline bool
+vc_mounted(const char *path)
+{
+	struct statfs sfs;
+
+	return (statfs(path, &sfs) == 0 &&
+	    strcmp(sfs.f_mntonname, path) == 0);
+}
+
 /*
  * The power cut and the reboot: the cut, the copy of the disk below, the
  * old stack torn down, the copy checked and mounted at the same place.
@@ -274,13 +285,27 @@ stack_cut(struct stack *st, const char *mode, intmax_t seed)
 		VC_OK(vc_ctl("cut", st->vc, "seed", seed, "mode", "reorder"));
 	vc_copy(st->md, STORE_DISK, st->copy, sizeof(st->copy));
 	if (st->zfs) {
-		ATF_REQUIRE_MSG(vc_sh("zpool export -f %s", st->pool) == 0,
-		    "zpool export -f after a cut failed (Q-T0-4)");
+		/*
+		 * Q-T0-4: the writes the cut failed suspend the pool whatever
+		 * its failmode (zio_done suspends a failed write that cannot
+		 * fail), and no export, forced or not, returns while it is
+		 * suspended.  The copy is already taken, so the cache is
+		 * rearmed, the pool resumed onto the disk below and exported.
+		 */
+		VC_OK(vc_ctl("rearm", st->vc, NULL, 0, NULL, NULL));
+		ATF_REQUIRE(vc_sh("zpool clear %s", st->pool) == 0);
+		ATF_REQUIRE(vc_sh("zpool export %s", st->pool) == 0);
 		VC_OK(vc_ctl("destroy", st->vc, "force", 1, NULL, NULL));
 		ATF_REQUIRE(vc_sh("zpool import -d /dev/%s %s", st->copy,
 		    st->pool) == 0);
 	} else {
-		ATF_REQUIRE(vc_sh("umount -f %s", st->mnt) == 0);
+		/*
+		 * A cut may already have unmounted the file system: UFS
+		 * unmounts itself when its disk answers ENXIO (ffs_fsfail).
+		 */
+		if (vc_sh("umount -f %s", st->mnt) != 0)
+			ATF_REQUIRE_MSG(!vc_mounted(st->mnt),
+			    "%s is still mounted after the cut", st->mnt);
 		VC_OK(vc_ctl("destroy", st->vc, "force", 1, NULL, NULL));
 		ATF_REQUIRE(vc_sh("fsck_ffs -y /dev/%s > /dev/null", st->copy) ==
 		    0);
@@ -319,12 +344,17 @@ vc_cleanup(void)
 	    fgets(lines[n], sizeof(lines[n]), f) != NULL; n++)
 		;
 	(void)fclose(f);
+	/* A cut pool is suspended until its cache is rearmed. */
+	for (int i = 0; i < n; i++)
+		if (sscanf(lines[i], "%7s %1023s", kind, name) == 2 &&
+		    strcmp(kind, "vc") == 0)
+			(void)vc_ctl("rearm", name, NULL, 0, NULL, NULL);
 	while (n-- > 0) {
 		if (sscanf(lines[n], "%7s %1023s", kind, name) != 2)
 			continue;
 		if (strcmp(kind, "pool") == 0)
-			(void)vc_sh("zpool export -f %s || "
-			    "zpool destroy -f %s", name, name);
+			(void)vc_sh("zpool clear %s; zpool export -f %s || "
+			    "zpool destroy -f %s", name, name, name);
 		else if (strcmp(kind, "mnt") == 0)
 			(void)vc_sh("umount -f %s", name);
 		else if (strcmp(kind, "vc") == 0)
