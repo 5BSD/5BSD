@@ -24,3 +24,24 @@ cc_test(name = "constructor_registration_test",
     deps = select({_TRACE: [":traced"], "//conditions:default": [":objects"]}),
     linkopts = ["-static"], linkstatic = True, size = "small", target_compatible_with = ["@platforms//os:freebsd"],
     visibility = ["//visibility:public"])
+
+# The small-PIC feature intentionally leaves cc_library with only PIC object
+# inputs.  DTrace composition must still expose a usable regular cc_import
+# object/provider group for the static link path.
+cc_library(name = "pic_only_objects", srcs = ["registration.c"], alwayslink = True,
+    features = ["bsd_small_pic"],
+    local_defines = select({_TRACE: ["WITH_DTRACE"], "//conditions:default": []}))
+bsd_dtrace_cc_objects(name = "pic_only_traced_objects", library = ":pic_only_objects",
+    provider = ":provider", provider_object = "pic_only_provider",
+    copy_runner = "//tools/build/bazel:dtrace_copy_runner")
+filegroup(name = "pic_only_regular_objects", srcs = [":pic_only_traced_objects"], output_group = "regular_objects")
+filegroup(name = "pic_only_pic_objects", srcs = [":pic_only_traced_objects"], output_group = "pic_objects")
+filegroup(name = "pic_only_regular_provider", srcs = [":pic_only_traced_objects"], output_group = "regular_provider")
+filegroup(name = "pic_only_pic_provider", srcs = [":pic_only_traced_objects"], output_group = "pic_provider")
+cc_import(name = "pic_only_provider_link", objects = [":pic_only_regular_provider"],
+    pic_objects = [":pic_only_pic_provider"], alwayslink = True)
+cc_import(name = "pic_only_traced", objects = [":pic_only_regular_objects"],
+    pic_objects = [":pic_only_pic_objects"], alwayslink = True, deps = [":pic_only_provider_link"])
+cc_test(name = "pic_only_constructor_registration_test", srcs = ["main.c"],
+    deps = [":pic_only_traced"], linkopts = ["-static"], linkstatic = True,
+    size = "small", target_compatible_with = ["@platforms//os:freebsd"])

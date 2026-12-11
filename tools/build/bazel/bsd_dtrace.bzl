@@ -81,7 +81,16 @@ def dtrace_rewrite(actions, spec, objects, runner, directory, provider_name, nop
         if source.basename in names:
             fail("duplicate DTrace object basename: " + source.basename)
         names.append(source.basename)
-        basename = source.basename[:-2] + ".nopic.o" if nopic_names else source.basename
+        if nopic_names:
+            # A cc_library configured for small PIC may expose only the PIC
+            # compilation variant.  When that object is reused for a regular
+            # link, give it the regular cc_import suffix without retaining the
+            # intermediate .pic component.
+            basename = (source.basename[:-6] + ".nopic.o"
+                        if source.basename.endswith(".pic.o")
+                        else source.basename[:-2] + ".nopic.o")
+        else:
+            basename = source.basename
         target = actions.declare_file(directory + "/" + basename)
         rewritten.append(target)
         args += ["--copy", source.path, target.path]
@@ -202,6 +211,12 @@ def _cc_objects(ctx):
                     own_pic += library.pic_objects
         if not own_regular and not own_pic:
             fail("DTrace input must expose its own compiled C/C++ objects: " + str(source.label))
+        # Some cc_library targets (notably those using the small-PIC feature)
+        # publish only PIC compilation outputs. PIC objects remain valid
+        # inputs to static links, so include that declared variant in the
+        # regular set as well.
+        if not own_regular and own_pic:
+            own_regular = list(own_pic)
         regular += own_regular
         pic += own_pic
     for objects in [regular, pic]:
