@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+
+_DIRECTORY = "/usr/tests/sys/net"
+_ATF = ["if_epair"]
+_SCRIPTS = ["if_epair_test", "if_bridge_test", "if_clone_test", "if_gif", "if_gre",
+    "if_lagg_test", "if_tun_test", "if_vlan", "if_wg", "if_geneve", "rdomain_test"]
+_PROGRAMS = ["nl_ifupdown", "randsleep", "transient_tuntap"]
+_FILES = ["dhclient_pcp.conf", "pcp.py", "stp.py"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+_TEST_METADATA = {p: {"execenv": "jail", "execenv_jail_params": "vnet allow.raw_sockets"}
+    for p in _ATF + _SCRIPTS}
+
+cc_binary(name = "if_epair", srcs = ["if_epair.c"],
+    deps = ["//tests:suite_macros", "//lib/atf/libatf-c:atf_c"],
+    dynamic_deps = ["//lib/atf/libatf-c:atf_c_shared"],
+    copts = ["-fPIE", "-Itests"], linkopts = ["-pie"], linkstatic = True,
+    target_compatible_with = _PLATFORM)
+utility_installation(name = "if_epair_install", program = "if_epair", manual = None,
+    package = "tests", bindir = _DIRECTORY)
+
+[cc_binary(name = p, srcs = [p + ".c"], copts = ["-fPIE", "-Itests"],
+    linkopts = ["-pie"], linkstatic = True, target_compatible_with = _PLATFORM)
+    for p in _PROGRAMS]
+utility_installation(name = "bridge_install", program = "bridge", binary = "//tools/tools/netmap:bridge",
+    manual = None, package = "tests", bindir = _DIRECTORY)
+[utility_installation(name = p + "_install", program = p, manual = None,
+    package = "tests", bindir = _DIRECTORY) for p in _PROGRAMS]
+
+[bsd_script_wrapper(name = p, body = p + ".sh", interpreter = "/usr/libexec/atf-sh",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"],
+    redirect = "@bsd_sdk//toolchain:stdout_redirect") for p in _SCRIPTS]
+[bsd_install_file(name = p + "_install", src = ":" + p,
+    destination = _DIRECTORY + "/" + p, owner = "root", group = "wheel", mode = "0555",
+    install_tags = ["package=tests"]) for p in _SCRIPTS]
+[bsd_install_file(name = p + "_install", src = p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555" if p.endswith(".py") else "0444",
+    install_tags = ["package=tests"]) for p in _FILES]
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = sorted(_ATF + _SCRIPTS),
+    interfaces = {p: "atf" for p in _ATF + _SCRIPTS}, metadata = {p: json.encode(v) for p, v in _TEST_METADATA.items()})
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest", entries = [":kyuafile_install"] +
+    [":" + p + "_install" for p in _SCRIPTS + _FILES],
+    manifests = [":bridge_install"] + [":" + p + "_install" for p in _PROGRAMS] + [":if_epair_install"])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], debug = True, visibility = ["//tests:__pkg__"])
