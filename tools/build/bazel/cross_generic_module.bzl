@@ -17,7 +17,9 @@ _ARCH = {
         headers = [], linkopts = []),
 }
 
-def cross_generic_module_objects(arch, srcs, textual_hdrs = [], deps = [], name = "generic_module", copts = [], header_overrides = [], warning_flags = None, preinclude_headers = [], local_defines = [], additional_compiler_inputs = [], source_identity = None, general_regs_only = True, features = []):
+def cross_generic_module_objects(arch, srcs, textual_hdrs = [], deps = [], name = "generic_module", copts = [], header_overrides = [], warning_flags = None, preinclude_headers = [], local_defines = [], additional_compiler_inputs = [], source_identity = None, general_regs_only = True, features = [], convert_ctf = True):
+    if type(convert_ctf) != "bool":
+        fail("convert_ctf must be a bool")
     policy = _ARCH[arch]
     name = arch + "_" + name
     # Preserve forced compatibility headers before the ordinary opt_global.h input.
@@ -44,7 +46,7 @@ def cross_generic_module_objects(arch, srcs, textual_hdrs = [], deps = [], name 
     bsd_ctf_library(name = name + "_ctf", library = ":" + name + "_objects",
         converter = "//cddl/usr.bin/ctfconvert:ctfconvert", preserve_debug = True,
         ctf_label_setting = "//tools/build/bazel/config:kernel_ctf_label",
-        enabled = select({"//tools/build/bazel/config:kernel_ctf_enabled": True, "//conditions:default": False}),
+        enabled = select({"//tools/build/bazel/config:kernel_ctf_enabled": True, "//conditions:default": False}) if convert_ctf else False,
         runtime = ["//cddl/lib/libspl:spl_shared", "//lib/libdwarf:dwarf_shared", "//lib/libelf:elf_shared", "//lib/libz:z_shared",
             "@bsd_sdk//toolchain:execution-runtime/lib/libc.so.7", "@bsd_sdk//toolchain:execution-runtime/lib/libsys.so.7"])
     native.filegroup(name = name + "_object_files", srcs = [":" + name + "_ctf"], output_group = "regular_objects",

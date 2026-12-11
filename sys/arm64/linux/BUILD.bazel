@@ -19,7 +19,7 @@ bsd_source_headers(
 
 filegroup(
     name = "module_header_sources",
-    srcs = ["linux.h", "linux_emul_md.h", "linux_proto.h", "linux_syscall.h"],
+    srcs = ["linux.h", "linux_emul_md.h", "linux_proto.h", "linux_sigframe.h", "linux_syscall.h"],
     visibility = ["//sys/arm64/include:__pkg__"],
 )
 
@@ -52,7 +52,7 @@ filegroup(name = "linux_syscall_tables_sysproto_h", srcs = [":linux_syscall_tabl
 filegroup(name = "linux_syscall_tables_syscall_h", srcs = [":linux_syscall_tables"], output_group = "syscall_h")
 filegroup(name = "module_syscalls_source", srcs = [":linux_syscall_tables_syscalls"])
 filegroup(name = "module_sysent_source", srcs = [":linux_syscall_tables"], output_group = "init_sysent")
-filegroup(name = "module_generated_headers", srcs = [":linux_syscall_tables_sysproto_h", ":linux_syscall_tables_syscall_h", "linux.h", "linux_emul_md.h"], visibility = ["//sys/arm64/include:__pkg__"])
+filegroup(name = "module_generated_headers", srcs = [":linux_syscall_tables_sysproto_h", ":linux_syscall_tables_syscall_h", "linux.h", "linux_emul_md.h", "linux_sigframe.h"], visibility = ["//sys/arm64/include:__pkg__"])
 filegroup(name = "module_generated_headers_for_arch", srcs = [":module_generated_headers"], visibility = ["//sys/arm64/include:__pkg__"])
 
 # linux64's generated assembly constants use the same ARM64 target layout as
@@ -90,3 +90,23 @@ cc_library(name = "module_linux_vdso_gtod", srcs = ["linux_vdso_gtod.c"],
 bsd_component_object(name = "module_linux_vdso_gtod_object", group = ":module_linux_vdso_gtod", out = "module_vdso/linux_vdso_gtod.o")
 bsd_vdso_link(name = "module_vdso", objects = [":module_linux_locore_object", ":module_linux_vdso_gtod_object"], script = "linux_vdso.lds.s",
     linkopts = ["--shared", "--eh-frame-hdr", "-soname=linux-vdso.so.1", "--no-undefined", "--hash-style=both", "-warn-common", "-nostdlib", "--strip-debug", "-s", "--build-id=sha1", "-Bsymbolic"], output = "module_vdso/linux_vdso.so.o", visibility = ["//sys/compat/linux:__pkg__"])
+
+# Architecture-selected linux64 producers. Their generated syscall tables and
+# source paths are ARM64-owned; these are not aliases of the AMD64 objects.
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_dummy_machdep_module", srcs = ["linux_dummy_machdep.c"],
+    deps = ["//sys/compat/linux:compat_services_module_context_9", "//sys/arm64/conf:generic_opt_ktrace_header"],
+    header_overrides = ["//sys/arm64/include:linux64_module_headers"], copts = ["-Isys"])
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_machdep_module", srcs = ["linux_machdep.c"],
+    deps = ["//sys/vm:kernel_headers", "//sys/compat/linux:linux64_module_context_9"],
+    header_overrides = ["//sys/arm64/include:linux64_module_headers"], copts = ["-Isys"])
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_syscalls_module", srcs = [":module_syscalls_source"],
+    header_overrides = ["//sys/arm64/include:linux64_module_headers"], copts = ["-Isys"])
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_sysent_module", srcs = [":module_sysent_source"],
+    header_overrides = ["//sys/arm64/include:linux64_module_headers"], copts = ["-Isys"])
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_sysvec_module", srcs = ["linux_sysvec.c"],
+    deps = ["//sys/vm:kernel_headers", "//sys/compat/linux:linux64_module_context_22", "//sys/arm64/conf:generic_opt_ktrace_header", "//sys/arm64/arm64:generic_assym_headers"],
+    header_overrides = ["//sys/arm64/include:linux64_module_headers"], copts = ["-Isys"])
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_support_module", srcs = ["linux_support.S"],
+    deps = ["//sys/arm64/arm64:generic_assym_headers", ":module_assym_header"], copts = ["-x", "assembler-with-cpp", "-Isys"],
+    local_defines = ["LOCORE"], header_overrides = ["//sys/arm64/include:linux64_module_headers"], convert_ctf = False)

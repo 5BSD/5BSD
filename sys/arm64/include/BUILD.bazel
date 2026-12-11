@@ -67,6 +67,7 @@ bsd_architecture_headers(
         ":architecture_view_machine_sources": "machine",
         "//sys/arm64/linux:module_generated_headers": "linux",
         "//sys/arm64/linux:module_generated_headers_for_arch": "arm64/linux",
+        "//sys/compat/linux:linux64_arm64_compat_header_sources": "compat/linux",
     },
     visibility = ["//sys/arm64/linux:__pkg__", "//sys/compat/linux:__pkg__"],
 )

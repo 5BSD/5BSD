@@ -58,7 +58,7 @@ bsd_source_headers(name = "compat_services_module_context_8", hdrs = ["linux_emu
     visibility = ["//sys/compat/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
 
 bsd_source_headers(name = "compat_services_module_context_9", hdrs = ["linux.h", "linux_dtrace.h", "linux_siginfo.h", "linux_util.h"], includes = [],
-    visibility = ["//sys/compat/linux:__pkg__", "//sys/amd64/linux:__pkg__", "//sys/x86/linux:__pkg__"])
+    visibility = ["//sys/compat/linux:__pkg__", "//sys/amd64/linux:__pkg__", "//sys/x86/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
 
 bsd_source_headers(name = "compat_services_module_context_10", hdrs = ["linux.h", "linux_errno.h", "linux_errno.inc"], includes = [],
     visibility = ["//sys/compat/linux:__pkg__"])
@@ -76,7 +76,7 @@ bsd_source_headers(name = "compat_services_module_context_14", hdrs = ["linux.h"
     visibility = ["//sys/compat/linux:__pkg__"])
 
 bsd_source_headers(name = "compat_services_module_context_15", hdrs = ["linux_emul.h", "linux_mmap.h"], includes = [],
-    visibility = ["//sys/amd64/linux:__pkg__"])
+    visibility = ["//sys/amd64/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
 
 bsd_source_headers(name = "compat_services_module_context_16", hdrs = ["linux.h", "linux_common.h", "linux_ioctl.h", "linux_siginfo.h"], includes = [],
     visibility = ["//sys/dev/ntsync:__pkg__"])
@@ -180,7 +180,7 @@ bsd_source_headers(name = "linux64_module_context_8", hdrs = ["linux.h", "linux_
     visibility = ["//sys/compat/linux:__pkg__"])
 
 bsd_source_headers(name = "linux64_module_context_9", hdrs = ["linux.h", "linux_emul.h", "linux_fork.h", "linux_misc.h", "linux_mmap.h", "linux_siginfo.h", "linux_util.h"], includes = [],
-    visibility = ["//sys/amd64/linux:__pkg__"])
+    visibility = ["//sys/amd64/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
 
 bsd_source_headers(name = "linux64_module_context_10", hdrs = ["linux.h", "linux_common.h", "linux_dtrace.h", "linux_emul.h", "linux_file.h", "linux_mib.h", "linux_misc.h", "linux_mmap.h", "linux_persona.h", "linux_pidfd.h", "linux_siginfo.h", "linux_signal.h", "linux_time.h", "linux_util.h"], includes = [],
     visibility = ["//sys/compat/linux:__pkg__"])
@@ -216,7 +216,7 @@ bsd_source_headers(name = "linux64_module_context_21", hdrs = ["linux.h", "linux
     visibility = ["//sys/compat/linux:__pkg__"])
 
 bsd_source_headers(name = "linux64_module_context_22", hdrs = ["linux.h", "linux_elf.h", "linux_emul.h", "linux_fork.h", "linux_ioctl.h", "linux_mib.h", "linux_misc.h", "linux_siginfo.h", "linux_signal.h", "linux_util.h", "linux_vdso.h"], includes = [],
-    visibility = ["//sys/amd64/linux:__pkg__"])
+    visibility = ["//sys/amd64/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
 
 bsd_source_headers(name = "linux64_module_context_23", hdrs = ["linux.h", "linux_dtrace.h", "linux_misc.h", "linux_siginfo.h", "linux_time.h", "linux_util.h"], includes = [],
     visibility = ["//sys/compat/linux:__pkg__"])
@@ -228,7 +228,7 @@ bsd_source_headers(name = "linux64_module_context_25", hdrs = ["linux.h", "linux
     visibility = ["//sys/compat/linux:__pkg__"])
 
 bsd_source_headers(name = "linux64_module_context_26", hdrs = ["linux.h", "linux_emul.h", "linux_siginfo.h", "linux_util.h"], includes = [],
-    visibility = ["//sys/amd64/linux:__pkg__"])
+    visibility = ["//sys/amd64/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
 
 amd64_generic_module_objects(name = "linux64_linux_elf64_module", srcs = ["linux_elf64.c"],
     deps = ["//sys/compat/linux:linux64_module_context_1", "//sys/vm:core_kernel_tty_info_headers", "//sys/amd64/linux:linux64_module_context_1"],
@@ -330,7 +330,7 @@ amd64_generic_module_objects(name = "linux64_linux_vdso_inc_module", srcs = ["li
     deps = [],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(BINDIR)/sys/amd64/include/linux64_module_headers.includes/machine=/usr/src/sys/amd64/include", "-fdebug-prefix-map=$(BINDIR)/sys/amd64/include/linux64_module_headers.includes/machine=/usr/src/sys/amd64/include", "-fmacro-prefix-map=$(BINDIR)/sys/amd64/include/linux64_module_headers.includes/linux=/usr/src/sys/amd64/linux", "-fdebug-prefix-map=$(BINDIR)/sys/amd64/include/linux64_module_headers.includes/linux=/usr/src/sys/amd64/linux", "-fmacro-prefix-map=$(BINDIR)/sys/amd64/include/linux64_module_headers.includes/amd64/linux=/usr/src/sys/amd64/linux", "-fdebug-prefix-map=$(BINDIR)/sys/amd64/include/linux64_module_headers.includes/amd64/linux=/usr/src/sys/amd64/linux", "-Wa,-I,$(BINDIR)/sys/amd64/linux/module_vdso"], local_defines = [], header_overrides = ["//sys/amd64/include:linux64_module_headers"], preinclude_headers = [], textual_hdrs = [], additional_compiler_inputs = ["//sys/amd64/linux:module_vdso"])
 
-bsd_source_headers(name = "linux_layout_extra_headers", hdrs = ["linux.h", "linux_mib.h", "linux_siginfo.h"], includes = [], visibility = ["//sys/amd64/linux:__pkg__"])
+bsd_source_headers(name = "linux_layout_extra_headers", hdrs = ["linux.h", "linux_mib.h", "linux_siginfo.h"], includes = [], visibility = ["//sys/amd64/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
 
 bsd_source_headers(name = "linux_vdso_gtod_vdso_headers", hdrs = ["linux.h", "linux_errno.h", "linux_siginfo.h", "linux_time.h", "linux_vdso_gtod.inc"], includes = [], visibility = ["//sys/amd64/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
 
@@ -338,3 +338,5 @@ bsd_source_headers(name = "linux_vdso_gtod_vdso_headers", hdrs = ["linux.h", "li
 cross_generic_module_objects(arch = "arm64", name = "linux64_linux_vdso_inc_module", srcs = ["linux_vdso_inc.S"],
     copts = ["-Wa,-I,$(BINDIR)/sys/arm64/linux/module_vdso"], header_overrides = ["//sys/arm64/include:linux64_module_headers"],
     additional_compiler_inputs = ["//sys/arm64/linux:module_vdso"])
+
+filegroup(name = "linux64_arm64_compat_header_sources", srcs = ["linux.h", "linux_dtrace.h", "linux_elf.h", "linux_emul.h", "linux_fork.h", "linux_ioctl.h", "linux_mib.h", "linux_misc.h", "linux_mmap.h", "linux_siginfo.h", "linux_signal.h", "linux_util.h", "linux_vdso.h"], visibility = ["//sys/arm64/include:__pkg__"])
