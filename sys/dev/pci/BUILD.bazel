@@ -53,6 +53,9 @@ bsd_source_headers(name = "x86_core_kernel_io_apic_headers", hdrs = ["pcireg.h",
 bsd_source_headers(name = "x86_core_kernel_msi_headers", hdrs = ["pcivar.h"],
     visibility = ["//sys/x86/x86:__pkg__", "//sys/crypto:__pkg__", "//sys/dev/sound/pcm:__pkg__", "//sys/dev/intel:__pkg__", "//sys/dev/viawd:__pkg__", "//sys/dev/mpr:__pkg__", "//sys/dev/mps:__pkg__", "//sys/dev/ocs_fc:__pkg__", "//sys/dev/cpufreq:__pkg__", "//sys/dev/fb:__pkg__", "//sys/dev/proto:__pkg__", "//sys/dev/qat/qat:__pkg__", "//sys/dev/qat/qat_api/qat_kernel/src:__pkg__", "//sys/dev/qat/qat_api:__pkg__", "//sys/dev/qat/qat_common:__pkg__", "//sys/dev/qat/qat_hw/qat_200xx:__pkg__", "//sys/dev/qat/qat_hw/qat_4xxx:__pkg__", "//sys/dev/qat/qat_hw/qat_4xxxvf:__pkg__", "//sys/dev/qat/qat_hw/qat_c3xxx:__pkg__", "//sys/dev/qat/qat_hw/qat_c4xxx:__pkg__", "//sys/dev/qat/qat_hw/qat_c62x:__pkg__", "//sys/dev/qat/qat_hw/qat_dh895xcc:__pkg__"])
 
+bsd_source_headers(name = "arm64_sound_pcm_ac97_headers", hdrs = ["pcivar.h"],
+    visibility = ["//sys/dev/sound/pcm:__pkg__"])
+
 # Native x86 core consumer of the existing PCI bridge interface producer.
 filegroup(name = "pcib_if_header_file", srcs = [":pcib_if"], output_group = "header")
 cc_library(name = "pcib_if_headers", hdrs = [":pcib_if_header_file"],

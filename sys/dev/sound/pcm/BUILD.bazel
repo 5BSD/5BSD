@@ -204,6 +204,73 @@ amd64_generic_module_objects(name = "sound_vchan_module", srcs = ["vchan.c"],
     deps = ["//sys/dev/sound/pcm:device_io_kernel_channel_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:device_io_kernel_opt_snd_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [])
 
+# ARM64 GENERIC sound module objects, matching the Make-selected product.
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "sound_ac97_if_module", srcs = [":ac97_if_module_source"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/dev/sound/pcm:ac97_if_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :ac97_if_module_source)=ac97_if.c", "-fdebug-prefix-map=$(execpath :ac97_if_module_source)=ac97_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_channel_if_module", srcs = [":channel_if_module_source"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :channel_if_module_source)=channel_if.c", "-fdebug-prefix-map=$(execpath :channel_if_module_source)=channel_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_feeder_if_module", srcs = [":feeder_if_module_source"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :feeder_if_module_source)=feeder_if.c", "-fdebug-prefix-map=$(execpath :feeder_if_module_source)=feeder_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_mixer_if_module", srcs = [":mixer_if_module_source"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:mixer_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :mixer_if_module_source)=mixer_if.c", "-fdebug-prefix-map=$(execpath :mixer_if_module_source)=mixer_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_feeder_module", srcs = ["feeder.c", "feeder_chain.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_feeder_rate_module", srcs = ["feeder_rate.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_eq_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/tools/sound:feeder_rate_gen_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/tools/sound:snd_fxdiv_gen_headers"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_feeder_volume_module", srcs = ["feeder_volume.c", "feeder_format.c", "feeder_matrix.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_eq_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/tools/sound:snd_fxdiv_gen_headers"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_feeder_eq_module", srcs = ["feeder_eq.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_eq_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/tools/sound:feeder_eq_gen_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/tools/sound:snd_fxdiv_gen_headers"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_feeder_mixer_module", srcs = ["feeder_mixer.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_feeder_mixer_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/tools/sound:snd_fxdiv_gen_headers"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_ac97_module", srcs = ["ac97.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_ac97_headers", "//sys/vm:acpi_support_headers", "//sys/dev/pci:arm64_sound_pcm_ac97_headers", "//sys/dev/sound/pcm:ac97_if_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:mixer_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/dev/pci:pci_if_headers"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_buffer_module", srcs = ["buffer.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/tools/sound:snd_fxdiv_gen_headers"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_channel_module", srcs = ["channel.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_channel_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_dsp_module", srcs = ["dsp.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_channel_headers", "//sys/vm:filesystems_rpc_kernel_cuse_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_mixer_module", srcs = ["mixer.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/dev/sound/pcm:mixer_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_sound_module", srcs = ["sound.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_sound_headers", "//sys/vm:acpi_support_headers", "//sys/dev/sound:device_io_kernel_sound_headers", "//sys/dev/sound/pcm:ac97_if_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:feeder_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_vchan_module", srcs = ["vchan.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_channel_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"],
+    copts = [])
+
 # Userland sample-conversion tests do not import the kernel-only header closure.
 cc_library(name = "userland_test_headers", hdrs = ["sound.h", "pcm.h", "g711.h"],
     strip_include_prefix = "/sys", visibility = ["//tests/sys/sound:__pkg__"])

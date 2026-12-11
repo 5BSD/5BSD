@@ -81,6 +81,25 @@ amd64_generic_module_objects(name = "sound_mpu401_module", srcs = ["mpu401.c"],
     deps = ["//sys/dev/sound/midi:device_io_kernel_mpu401_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/midi:mpu_if_headers", "//sys/dev/sound/midi:mpufoi_if_headers", "//sys/amd64/conf:device_io_kernel_opt_snd_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [])
 
+# ARM64 GENERIC sound module interface and MIDI objects.
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "sound_mpu_if_module", srcs = [":mpu_if_module_source"],
+    deps = ["//sys/dev/sound/midi:kobj_builtins_physical_mpu_if_headers", "//sys/dev/sound/midi:mpu_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :mpu_if_module_source)=mpu_if.c", "-fdebug-prefix-map=$(execpath :mpu_if_module_source)=mpu_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_mpufoi_if_module", srcs = [":mpufoi_if_module_source"],
+    deps = ["//sys/dev/sound/midi:kobj_builtins_physical_mpufoi_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/midi:mpufoi_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :mpufoi_if_module_source)=mpufoi_if.c", "-fdebug-prefix-map=$(execpath :mpufoi_if_module_source)=mpufoi_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_midi_module", srcs = ["midi.c"],
+    deps = ["//sys/dev/sound/midi:device_io_kernel_midi_headers", "//sys/dev/sound/midi:mpu_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"],
+    copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "sound_mpu401_module", srcs = ["mpu401.c"],
+    deps = ["//sys/dev/sound/midi:device_io_kernel_mpu401_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/midi:mpu_if_headers", "//sys/dev/sound/midi:mpufoi_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"],
+    copts = [])
+
 # ARM64 GENERIC MIDI objects and generated interfaces.
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
 cross_generic_kernel_objects(arch = "arm64", name = "generic_device_io_midi", srcs = ["midi.c"],

@@ -827,6 +827,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/sge:arm64_module_product",
     "//sys/modules/siftr:arm64_module_product",
     "//sys/modules/spe:arm64_module_product",
+    "//sys/modules/sound/sound:arm64_module_product",
     "//sys/modules/sound/driver/envy24:arm64_module_product",
     "//sys/modules/sound/driver/envy24ht:arm64_module_product",
     "//sys/modules/sound/driver/hdsp:arm64_module_product",
