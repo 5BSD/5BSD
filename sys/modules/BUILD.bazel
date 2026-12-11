@@ -978,6 +978,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/em:arm64_module_product",
     "//sys/modules/oce:arm64_module_product",
     "//sys/modules/linuxkpi_hdmi:arm64_module_product",
+    "//sys/modules/linuxkpi_video:arm64_module_product",
     "//sys/modules/linux_common:arm64_module_product",
     "//sys/modules/linprocfs:arm64_module_product",
     "//sys/modules/linsysfs:arm64_module_product",
