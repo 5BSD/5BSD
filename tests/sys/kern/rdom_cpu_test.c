@@ -1,0 +1,1713 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ */
+
+/*
+ * CPU bandwidth of resource domains, slice E2 (rdom(4); design
+ * rdom-e2-cpu-quota.md, section 9: cases C1-C13).  The quota is enforced on
+ * every kernel, so c0 runs on any; the other cases drive and observe the
+ * enforcement through the test kernel's hooks (options RDOM_FAULT_INJECTION:
+ * force a period boundary, hold the credit timer, count the scheduler hooks,
+ * wait for a park) and skip with DEFERRED_TEST_KERNEL_TIER elsewhere.
+ *
+ * CPU-time assertions use the kernel's own counters (the period count, the
+ * charged time) and the processes' rusage, never a wall-clock rate; wall
+ * time is a liveness bound only.  Every red case turns off one check with
+ * debug.rdom.cpu_mutate and must fail at the condition it names.
+ *
+ * WARNING: RUN THESE ONLY IN A DISPOSABLE VM GUEST, NEVER ON A HOST.  The
+ * cleanup of every case retires every child of the root domain.
+ */
+
+#include <sys/param.h>
+#include <sys/cpuset.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <sys/rdom.h>
+#include <sys/rdom_faultinj.h>
+#include <sys/resource.h>
+#include <sys/rtprio.h>
+#include <sys/sysctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+#include <atf-c.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <pthread_np.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define	UNLIM	RDOM_CPU_UNLIMITED
+#define	MS	1000000ULL
+
+static int ctl = -1;
+static uint64_t boot[2];
+static int ncpu;
+static volatile uint64_t *shm;		/* counters shared with the children */
+#define	NSHM	64
+
+#define	MAXKIDS	64
+static pid_t kids[MAXKIDS];
+static int nkids;
+
+static int
+rjoin(int fd)
+{
+
+	return (syscall(SYS_rdom_join, fd));
+}
+
+static void
+ctl_open(void)
+{
+	size_t len = sizeof(ncpu);
+
+	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
+	if (ctl < 0 && errno == ENOENT)
+		atf_tc_skip("/dev/rdom is absent: kernel without rdom");
+	ATF_REQUIRE_MSG(ctl >= 0, "open /dev/rdom: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, sysctlbyname("hw.ncpu", &ncpu, &len, NULL, 0));
+	if (ncpu < 2)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: the cases need two CPUs");
+	if (shm == NULL) {
+		shm = mmap(NULL, NSHM * sizeof(uint64_t), PROT_READ | PROT_WRITE,
+		    MAP_SHARED | MAP_ANON, -1, 0);
+		ATF_REQUIRE(shm != MAP_FAILED);
+	}
+}
+
+static int
+root_fd(void)
+{
+	struct rdom_root r;
+
+	memset(&r, 0, sizeof(r));
+	r.version = RDOM_VERSION;
+	r.size = sizeof(r);
+	if (ioctl(ctl, RDOM_ROOT, &r) != 0)
+		return (-1);
+	memcpy(boot, r.boot, sizeof(boot));
+	return (r.fd);
+}
+
+static int
+open_key(int pfd, const char *key, uint32_t flags, uint64_t *idp)
+{
+	struct rdom_open o;
+
+	memset(&o, 0, sizeof(o));
+	o.version = RDOM_VERSION;
+	o.size = sizeof(o);
+	o.parent_fd = pfd;
+	o.flags = flags;
+	o.key_len = strlen(key);
+	memcpy(o.boot, boot, sizeof(boot));
+	memcpy(o.key, key, o.key_len);
+	if (ioctl(ctl, RDOM_OPEN, &o) != 0)
+		return (-1);
+	if (idp != NULL)
+		*idp = o.id;
+	return (o.fd);
+}
+
+static int
+mkdom(int pfd, const char *key, uint64_t *idp)
+{
+	int fd;
+
+	fd = open_key(pfd, key, RDOM_CREATE, idp);
+	ATF_REQUIRE_MSG(fd >= 0, "create %s: %s", key, strerror(errno));
+	return (fd);
+}
+
+static int
+info(int fd, struct rdom_state *st)
+{
+	struct rdom_info i;
+
+	memset(&i, 0, sizeof(i));
+	i.version = RDOM_VERSION;
+	i.size = sizeof(i);
+	i.fd = fd;
+	if (ioctl(ctl, RDOM_INFO, &i) != 0)
+		return (-1);
+	*st = i.state;
+	return (0);
+}
+
+static struct rdom_state
+st_of(int fd)
+{
+	struct rdom_state st;
+
+	ATF_REQUIRE_EQ_MSG(0, info(fd, &st), "RDOM_INFO: %s", strerror(errno));
+	return (st);
+}
+
+static int
+retire(int fd, uint64_t id)
+{
+	struct rdom_retire r;
+
+	memset(&r, 0, sizeof(r));
+	r.version = RDOM_VERSION;
+	r.size = sizeof(r);
+	r.fd = fd;
+	memcpy(r.boot, boot, sizeof(boot));
+	r.id = id;
+	return (ioctl(ctl, RDOM_RETIRE, &r));
+}
+
+/* The policy call: 0 or the errno. */
+static int
+cpu_set(int fd, uint64_t quota, uint64_t period)
+{
+	struct rdom_policy p;
+
+	memset(&p, 0, sizeof(p));
+	p.version = RDOM_VERSION;
+	p.size = sizeof(p);
+	p.fd = fd;
+	p.knob = RDOM_KNOB_CPU_BANDWIDTH;
+	p.value = quota;
+	p.value2 = period;
+	if (ioctl(ctl, RDOM_POLICY, &p) != 0)
+		return (errno);
+	return (0);
+}
+
+static int
+set_uint(const char *name, u_int v)
+{
+
+	return (sysctlbyname(name, NULL, NULL, &v, sizeof(v)));
+}
+
+static uint64_t
+parks_now(void)
+{
+	uint64_t v;
+	size_t len = sizeof(v);
+
+	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.cpu_parks", &v, &len, NULL,
+	    0));
+	return (v);
+}
+
+/* Sleep in the kernel until count threads have parked since boot. */
+static int
+parks_wait(uint64_t count, uint32_t ms)
+{
+	struct {
+		uint64_t c;
+		uint32_t ms;
+		uint32_t pad;
+	} wa = { count, ms, 0 };
+
+	if (sysctlbyname("debug.rdom.cpu_parks_wait", NULL, NULL, &wa,
+	    sizeof(wa)) != 0)
+		return (errno);
+	return (0);
+}
+
+#define	PARK_BOUND_MS	60000	/* liveness bound of a wait for a park */
+
+static int
+tc_op(int fd, u_int op, struct rdom_test_cpu *out)
+{
+	struct rdom_test_cpu r;
+
+	memset(&r, 0, sizeof(r));
+	r.op = op;
+	r.fd = fd;
+	if (ioctl(ctl, RDOM_TEST_CPU, &r) != 0)
+		return (errno);
+	if (out != NULL)
+		*out = r;
+	return (0);
+}
+
+static int
+rollover(int fd)
+{
+
+	return (tc_op(fd, RDOM_TEST_CPU_ROLLOVER, NULL));
+}
+
+static int
+tstate(int fd, struct rdom_test_cpu *out)
+{
+
+	return (tc_op(fd, RDOM_TEST_CPU_STATE, out));
+}
+
+/* Skip unless the kernel has the test driver (and set up ctl). */
+static void
+need_driver(void)
+{
+	struct rdom_test_cpu r;
+
+	ctl_open();
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_CPU_STATE;
+	r.fd = -1;
+	if (ioctl(ctl, RDOM_TEST_CPU, &r) != 0 && errno == ENOTTY)
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: the kernel has no rdom "
+		    "test driver (options RDOM_FAULT_INJECTION, GENERIC-TEST): "
+		    "run with KERNEL_TIER=test");
+}
+
+static void
+nsleep_ms(unsigned ms)
+{
+	struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+
+	while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
+		;
+}
+
+/* ---------------------------------------------------------- children --- */
+
+static void
+spin_forever(int idx)
+{
+
+	for (;;)
+		shm[idx]++;
+}
+
+/*
+ * Start a child that joins domain dfd (if not negative), tells the parent it
+ * is in, and runs body(arg).  Returns the pid and, in *wfd, the read end of
+ * a pipe the child writes one byte to when it is ready; the caller reads it.
+ */
+static pid_t
+spawn(int dfd, void (*body)(int), int arg)
+{
+	int p[2];
+	pid_t pid;
+	char c = 1;
+
+	ATF_REQUIRE_EQ(0, pipe(p));
+	ATF_REQUIRE(nkids < MAXKIDS);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(p[0]);
+		if (dfd >= 0 && rjoin(dfd) != 0)
+			_exit(10);
+		(void)write(p[1], &c, 1);
+		close(p[1]);
+		body(arg);
+		_exit(0);
+	}
+	close(p[1]);
+	ATF_REQUIRE_EQ(1, read(p[0], &c, 1));
+	close(p[0]);
+	kids[nkids++] = pid;
+	return (pid);
+}
+
+/* Kill and wait for every child; their rusage in ns summed into *cpu_ns. */
+static void
+reap_all(uint64_t *cpu_ns)
+{
+	struct rusage ru;
+	int i, status;
+	uint64_t t;
+
+	t = 0;
+	for (i = 0; i < nkids; i++)
+		kill(kids[i], SIGKILL);
+	for (i = 0; i < nkids; i++) {
+		if (wait4(kids[i], &status, 0, &ru) == kids[i])
+			t += ((uint64_t)ru.ru_utime.tv_sec +
+			    (uint64_t)ru.ru_stime.tv_sec) * 1000000000ULL +
+			    ((uint64_t)ru.ru_utime.tv_usec +
+			    (uint64_t)ru.ru_stime.tv_usec) * 1000ULL;
+	}
+	nkids = 0;
+	if (cpu_ns != NULL)
+		*cpu_ns = t;
+}
+
+static int
+wait_stopped(pid_t pid)
+{
+	int status;
+
+	if (waitpid(pid, &status, WUNTRACED) != pid)
+		return (-1);
+	return (WIFSTOPPED(status) ? 0 : -1);
+}
+
+/* ------------------------------------------------------------ cleanup --- */
+
+/* Retire every child of the root, so each case starts from nothing. */
+static void
+scrub_root(void)
+{
+	struct rdom_next n;
+	struct rdom_state st[64];
+	struct rdom_open o;
+	int c, rfd, fd, i, cnt;
+
+	c = open("/dev/rdom", O_RDWR);
+	if (c < 0)
+		return;
+	ctl = c;
+	rfd = root_fd();
+	if (rfd < 0)
+		return;
+	for (;;) {
+		memset(&n, 0, sizeof(n));
+		n.version = RDOM_VERSION;
+		n.size = sizeof(n);
+		n.fd = rfd;
+		cnt = 0;
+		while (cnt < 64 && ioctl(ctl, RDOM_NEXT, &n) == 0) {
+			st[cnt++] = n.state;
+			memset(&n.state, 0, sizeof(n.state));
+		}
+		for (i = 0; i < cnt; i++) {
+			if (st[i].state != RDOM_STATE_ALIVE)
+				continue;
+			memset(&o, 0, sizeof(o));
+			o.version = RDOM_VERSION;
+			o.size = sizeof(o);
+			o.parent_fd = rfd;
+			o.key_len = st[i].key_len;
+			memcpy(o.boot, boot, sizeof(boot));
+			memcpy(o.key, st[i].key, st[i].key_len);
+			if (ioctl(ctl, RDOM_OPEN, &o) != 0)
+				continue;
+			fd = o.fd;
+			(void)cpu_set(fd, UNLIM, 0);
+			(void)retire(fd, st[i].id);
+			(void)close(fd);
+		}
+		if (cnt < 64)
+			break;
+	}
+}
+
+static void
+cleanup_common(void)
+{
+
+	(void)set_uint("debug.rdom.cpu_mutate", 0);
+	(void)set_uint("debug.rdom.cpu_expiry_hold", 0);
+	reap_all(NULL);
+	scrub_root();
+}
+
+#define	CPU_TC(n)							\
+	ATF_TC_WITH_CLEANUP(n);						\
+	ATF_TC_HEAD(n, tc)						\
+	{								\
+		atf_tc_set_md_var(tc, "require.user", "root");		\
+		atf_tc_set_md_var(tc, "timeout", "600");		\
+	}								\
+	ATF_TC_CLEANUP(n, tc)						\
+	{								\
+		cleanup_common();					\
+	}
+
+/*
+ * The checks return 0 or the line of the first failed condition, so a case
+ * can run one on a correct kernel (green) and, with one check turned off
+ * (debug.rdom.cpu_mutate), show that the check is what the case tests (red).
+ */
+static const char *ck_failed;
+
+#define	CK(cond) do {							\
+	if (!(cond)) {							\
+		ck_failed = #cond;					\
+		dprintf(STDERR_FILENO, "check failed, line %d: %s (errno "\
+		    "%d)\n", __LINE__, #cond, errno);			\
+		return (__LINE__);					\
+	}								\
+} while (0)
+
+static int
+mutate_knob(u_int v)
+{
+
+	return (set_uint("debug.rdom.cpu_mutate", v));
+}
+
+static void
+repair_all(void)
+{
+
+	(void)mutate_knob(0);
+	(void)set_uint("debug.rdom.cpu_expiry_hold", 0);
+	reap_all(NULL);
+}
+
+static void
+red_case(u_int mask, int (*fn)(int), int arg, const char *expect)
+{
+	int r;
+
+	need_driver();
+	ck_failed = "";
+	ATF_REQUIRE_EQ(0, mutate_knob(mask));
+	r = fn(arg);
+	repair_all();
+	ATF_REQUIRE_MSG(r != 0, "the check passed with mutation %#x on: it "
+	    "does not test what it says", mask);
+	ATF_REQUIRE_MSG(strstr(ck_failed, expect) != NULL, "mutation %#x "
+	    "failed the check at '%s', not at '%s'", mask, ck_failed, expect);
+}
+
+#define	GREEN(fn, arg) do {						\
+	int r_;								\
+									\
+	need_driver();							\
+	r_ = fn(arg);							\
+	ATF_REQUIRE_MSG(r_ == 0, #fn " failed at line %d", r_);		\
+} while (0)
+
+/* The overshoot the cases tolerate: see rdom(4) and the design, section 7. */
+static uint64_t
+declared_b(uint64_t chunk)
+{
+
+	/* credit held by the other CPUs, plus timer and kernel latency */
+	return ((uint64_t)(ncpu - 1) * chunk + 60 * MS);
+}
+
+/* ------------------------------------------------------------------ C0 --- */
+
+/*
+ * The quota is enforced, on any kernel: one spinner under a quota of 20 ms
+ * per 100 ms is held to it, parks, and the numbers move.
+ */
+CPU_TC(c0_enforced_on_any_kernel);
+ATF_TC_BODY(c0_enforced_on_any_kernel, tc)
+{
+	struct rdom_state s0, s1;
+	uint64_t feat, q, p, n;
+	size_t len = sizeof(feat);
+	int rfd, d;
+
+	ctl_open();
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.rdom.features", &feat, &len, NULL,
+	    0));
+	ATF_CHECK((feat & RDOM_CAP_CPU_BANDWIDTH) != 0);
+	rfd = root_fd();
+	d = mkdom(rfd, "c0", NULL);
+	s0 = st_of(d);
+	ATF_CHECK_EQ(UNLIM, s0.cpu_quota);
+	ATF_CHECK_EQ(0, (long)s0.cpu_period);
+	ATF_CHECK((s0.capabilities & RDOM_CAP_CPU_BANDWIDTH) != 0);
+	q = 20 * MS;
+	p = 100 * MS;
+	ATF_REQUIRE_EQ(0, cpu_set(d, q, p));
+	s0 = st_of(d);
+	ATF_CHECK_EQ(q, s0.cpu_quota);
+	ATF_CHECK_EQ(p, s0.cpu_period);
+	(void)spawn(d, spin_forever, 0);
+	nsleep_ms(3000);
+	s1 = st_of(d);
+	n = s1.cpu_nr_periods - s0.cpu_nr_periods;
+	ATF_CHECK_MSG(n >= 5, "only %ju periods in 3 s", (uintmax_t)n);
+	ATF_CHECK_MSG(s1.cpu_usage_ns <= (n + 1) * q + declared_b(q / (2 * ncpu)),
+	    "usage %ju over %ju periods of %ju", (uintmax_t)s1.cpu_usage_ns,
+	    (uintmax_t)n, (uintmax_t)q);
+	ATF_CHECK_MSG(s1.cpu_usage_ns >= n * q / 2, "usage %ju is below half "
+	    "of %ju periods", (uintmax_t)s1.cpu_usage_ns, (uintmax_t)n);
+	ATF_CHECK(s1.cpu_nr_throttled > 0);
+	ATF_CHECK(s1.cpu_throttled_ns > 0);
+	printf("c0: %ju periods, usage %ju ns, throttled %ju periods, "
+	    "overdraw max %ju ns\n", (uintmax_t)n, (uintmax_t)s1.cpu_usage_ns,
+	    (uintmax_t)s1.cpu_nr_throttled,
+	    (uintmax_t)s1.cpu_overdraw_max_ns);
+}
+
+/* ------------------------------------------------------------------ C1 --- */
+
+static int
+chk_c1(int unused __unused)
+{
+	struct rdom_state s0, s1, s2;
+	struct rdom_test_cpu t;
+	uint64_t q, p, n, usage, rusage_ns, diff, bound;
+	int rfd, d, i;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c1", NULL);
+	/* four spinners, a quarter of the CPUs worth of quota (one half CPU) */
+	p = 100 * MS;
+	q = 50 * MS;
+	CK(cpu_set(d, q, p) == 0);
+	for (i = 0; i < 4; i++)
+		(void)spawn(d, spin_forever, i);
+	CK(tstate(d, &t) == 0);
+	s0 = st_of(d);
+	nsleep_ms(5000);
+	s1 = st_of(d);
+	n = s1.cpu_nr_periods - s0.cpu_nr_periods;
+	usage = s1.cpu_usage_ns - s0.cpu_usage_ns;
+	bound = (n + 1) * q + declared_b(t.chunk);
+	printf("c1: %ju periods, usage %ju of at most %ju ns, overdraw max "
+	    "%ju\n", (uintmax_t)n, (uintmax_t)usage, (uintmax_t)bound,
+	    (uintmax_t)s1.cpu_overdraw_max_ns);
+	CK(n >= 40);
+	CK(usage <= bound);
+	CK(usage >= n * q / 2);
+	/* the kernel's charge is the processes' own CPU time */
+	reap_all(&rusage_ns);
+	s2 = st_of(d);
+	diff = s2.cpu_usage_ns > rusage_ns ? s2.cpu_usage_ns - rusage_ns :
+	    rusage_ns - s2.cpu_usage_ns;
+	printf("c1: charged %ju ns, rusage %ju ns\n",
+	    (uintmax_t)s2.cpu_usage_ns, (uintmax_t)rusage_ns);
+	CK(diff <= rusage_ns / 10 + 50 * MS);	/* rusage */
+	return (0);
+}
+
+CPU_TC(c1_two_cpu_conservation);
+ATF_TC_BODY(c1_two_cpu_conservation, tc)
+{
+
+	GREEN(chk_c1, 0);
+}
+
+CPU_TC(r1_double_charge);
+ATF_TC_BODY(r1_double_charge, tc)
+{
+
+	red_case(RDOM_CMUT_DOUBLE_CHARGE, chk_c1, 0, "rusage");
+}
+
+/*
+ * A stopped thread has returned every credit: in one epoch what is used is
+ * exactly what was charged.
+ */
+static int
+chk_c1b(int unused __unused)
+{
+	struct rdom_state s;
+	struct rdom_test_cpu t;
+	int rfd, d;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c1b", NULL);
+	CK(cpu_set(d, 800 * MS, 1000 * MS) == 0);
+	pid = spawn(d, spin_forever, 0);
+	nsleep_ms(40);
+	CK(kill(pid, SIGSTOP) == 0);
+	CK(wait_stopped(pid) == 0);
+	s = st_of(d);
+	CK(tstate(d, &t) == 0);
+	CK(s.cpu_usage_ns > 10 * MS);
+	CK(t.used == s.cpu_usage_ns);	/* credit conservation */
+	return (0);
+}
+
+CPU_TC(c1b_credit_returned_at_switch_out);
+ATF_TC_BODY(c1b_credit_returned_at_switch_out, tc)
+{
+
+	GREEN(chk_c1b, 0);
+}
+
+/* ------------------------------------------------------------------ C13 --- */
+
+static void
+migrator(int idx)
+{
+	cpuset_t set;
+	int cpu, n;
+
+	n = ncpu;
+	for (cpu = 0;; cpu = (cpu + 1) % n) {
+		CPU_ZERO(&set);
+		CPU_SET(cpu, &set);
+		(void)cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1,
+		    sizeof(set), &set);
+		for (int i = 0; i < 200000; i++)
+			shm[idx]++;
+		/* and loose again, so the thread is placed by the scheduler */
+		CPU_ZERO(&set);
+		for (int c = 0; c < n; c++)
+			CPU_SET(c, &set);
+		(void)cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1,
+		    sizeof(set), &set);
+		sched_yield();
+	}
+}
+
+static int
+chk_c13(int unused __unused)
+{
+	struct rdom_state s;
+	uint64_t rusage_ns, diff;
+	int rfd, d, i;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c13", NULL);
+	/* never throttles: the check is that a migrating thread is charged once */
+	CK(cpu_set(d, RDOM_CPU_QUOTA_MAX, 1000 * MS) == 0);
+	for (i = 0; i < 4; i++)
+		(void)spawn(d, migrator, i);
+	nsleep_ms(4000);
+	reap_all(&rusage_ns);
+	s = st_of(d);
+	diff = s.cpu_usage_ns > rusage_ns ? s.cpu_usage_ns - rusage_ns :
+	    rusage_ns - s.cpu_usage_ns;
+	printf("c13: charged %ju ns, rusage %ju ns\n",
+	    (uintmax_t)s.cpu_usage_ns, (uintmax_t)rusage_ns);
+	CK(rusage_ns > 1000 * MS);
+	CK(diff <= rusage_ns / 10 + 50 * MS);	/* rusage */
+	return (0);
+}
+
+CPU_TC(c13_migration);
+ATF_TC_BODY(c13_migration, tc)
+{
+
+	GREEN(chk_c13, 0);
+}
+
+CPU_TC(r13_migration_double_charge);
+ATF_TC_BODY(r13_migration_double_charge, tc)
+{
+
+	red_case(RDOM_CMUT_DOUBLE_CHARGE, chk_c13, 0, "rusage");
+}
+
+/* ------------------------------------------------------------------ C2 --- */
+
+static int
+chk_c2(int unused __unused)
+{
+	struct rdom_state s;
+	uint64_t base, parks;
+	int rfd, d;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c2", NULL);
+	CK(cpu_set(d, 10 * MS, 100 * MS) == 0);
+	base = parks_now();
+	(void)spawn(d, spin_forever, 0);
+	/* the spinner parks once per period: four parks, no sooner */
+	CK(parks_wait(base + 4, PARK_BOUND_MS) == 0);	/* parks_wait */
+	parks = parks_now() - base;
+	s = st_of(d);
+	CK(s.cpu_nr_periods + 1 >= parks);	/* no resume before a boundary */
+	CK(s.cpu_nr_throttled >= 3);
+	CK(s.cpu_throttled_ns > 0);
+	CK(s.cpu_usage_ns >= 3 * 10 * MS);
+	return (0);
+}
+
+CPU_TC(c2_period_boundaries);
+ATF_TC_BODY(c2_period_boundaries, tc)
+{
+
+	GREEN(chk_c2, 0);
+}
+
+CPU_TC(r2_no_wake_at_rollover);
+ATF_TC_BODY(r2_no_wake_at_rollover, tc)
+{
+
+	red_case(RDOM_CMUT_NO_ROLLOVER_WAKE, chk_c2, 0, "parks_wait");
+}
+
+/* ------------------------------------------------------------------ C3 --- */
+
+/*
+ * A credit drawn in an epoch that has ended is void: the time the thread ran
+ * since the boundary is charged to the new epoch.  The credit timer is held
+ * so the thread keeps its credit across the boundary the case forces.
+ */
+static int
+chk_c3(int unused __unused)
+{
+	struct rdom_test_cpu t0, t1, t2;
+	int rfd, d;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c3", NULL);
+	/* the credit is a quota over two CPUs' worth: well above what runs */
+	CK(cpu_set(d, 800 * MS, 1000 * MS) == 0);
+	CK(set_uint("debug.rdom.cpu_expiry_hold", 1) == 0);
+	pid = spawn(d, spin_forever, 0);
+	nsleep_ms(30);
+	CK(tstate(d, &t0) == 0);
+	CK(rollover(d) == 0);
+	CK(tstate(d, &t1) == 0);
+	CK(t1.epoch == ((t0.epoch + 1) & 0xffffff));
+	nsleep_ms(30);
+	CK(kill(pid, SIGSTOP) == 0);
+	CK(wait_stopped(pid) == 0);
+	CK(tstate(d, &t2) == 0);
+	CK(t2.epoch == t1.epoch);
+	printf("c3: used %ju ns after the boundary\n", (uintmax_t)t2.used);
+	CK(t2.used >= 15 * MS);		/* used >= the time since the boundary */
+	CK(t2.used <= 200 * MS);
+	return (0);
+}
+
+CPU_TC(c3_stale_credit);
+ATF_TC_BODY(c3_stale_credit, tc)
+{
+
+	GREEN(chk_c3, 0);
+}
+
+CPU_TC(r3_honor_stale_credit);
+ATF_TC_BODY(r3_honor_stale_credit, tc)
+{
+
+	red_case(RDOM_CMUT_HONOR_STALE, chk_c3, 0, "used >=");
+}
+
+/* ------------------------------------------------------------------ C4 --- */
+
+/*
+ * Debt carries.  A thread that runs well past its credit (the timer held)
+ * overdraws; each boundary takes one quota of the debt, and nothing is
+ * forgiven.
+ */
+static int
+chk_c4(int unused __unused)
+{
+	struct rdom_test_cpu t;
+	uint64_t q, prev;
+	int rfd, d, i;
+	pid_t pid;
+
+	q = 100 * MS;
+	rfd = root_fd();
+	d = mkdom(rfd, "c4", NULL);
+	CK(cpu_set(d, q, 1000 * MS) == 0);
+	CK(set_uint("debug.rdom.cpu_expiry_hold", 1) == 0);
+	pid = spawn(d, spin_forever, 0);
+	nsleep_ms(350);
+	CK(kill(pid, SIGSTOP) == 0);
+	CK(wait_stopped(pid) == 0);
+	CK(tstate(d, &t) == 0);
+	CK(t.used >= 2 * q);			/* the debt is real */
+	for (i = 0; i < 4; i++) {
+		prev = t.used;
+		CK(rollover(d) == 0);
+		CK(tstate(d, &t) == 0);
+		CK(t.used == (prev > q ? prev - q : 0));	/* carry */
+	}
+	CK(t.used == 0);			/* and the debt is repaid */
+	return (0);
+}
+
+CPU_TC(c4_debt_carry);
+ATF_TC_BODY(c4_debt_carry, tc)
+{
+
+	GREEN(chk_c4, 0);
+}
+
+CPU_TC(r4_forgive_debt);
+ATF_TC_BODY(r4_forgive_debt, tc)
+{
+
+	red_case(RDOM_CMUT_FORGIVE_DEBT, chk_c4, 0, "prev - q");
+}
+
+/* ------------------------------------------------------------------ C5 --- */
+
+/*
+ * A domain with a 1 ms quota and a 1 s period, one spinner parked with the
+ * boundary a full period away: parked twice, the second time right after a
+ * forced boundary.  Returns the period count then.
+ */
+static int
+park_one(int d, pid_t *pidp, uint64_t *nperiods, void (*body)(int))
+{
+	struct rdom_state s;
+	uint64_t base;
+
+	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
+	base = parks_now();
+	*pidp = spawn(d, body, 0);
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	CK(rollover(d) == 0);
+	CK(parks_wait(base + 2, PARK_BOUND_MS) == 0);
+	CK(info(d, &s) == 0);
+	*nperiods = s.cpu_nr_periods;
+	return (0);
+}
+
+static int
+chk_c5_kill(int unused __unused)
+{
+	struct rdom_state s;
+	uint64_t n0;
+	int rfd, d, status;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c5k", NULL);
+	if (park_one(d, &pid, &n0, spin_forever) != 0)
+		return (-1);
+	CK(kill(pid, SIGKILL) == 0);
+	CK(waitpid(pid, &status, 0) == pid);
+	nkids = 0;
+	CK(info(d, &s) == 0);
+	CK(s.cpu_nr_periods == n0);		/* the kill did not wait the period */
+	return (0);
+}
+
+CPU_TC(c5_kill_of_parked);
+ATF_TC_BODY(c5_kill_of_parked, tc)
+{
+
+	GREEN(chk_c5_kill, 0);
+}
+
+CPU_TC(r5_deaf_park);
+ATF_TC_BODY(r5_deaf_park, tc)
+{
+
+	red_case(RDOM_CMUT_NO_INTR_PARK, chk_c5_kill, 0, "nr_periods == n0");
+}
+
+static int
+chk_c5_stop_cont(int unused __unused)
+{
+	struct rdom_state s;
+	uint64_t n0, base;
+	int rfd, d;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c5s", NULL);
+	if (park_one(d, &pid, &n0, spin_forever) != 0)
+		return (-1);
+	base = parks_now();
+	CK(kill(pid, SIGSTOP) == 0);
+	CK(wait_stopped(pid) == 0);
+	CK(info(d, &s) == 0);
+	CK(s.cpu_nr_periods == n0);		/* stopped before any boundary */
+	CK(kill(pid, SIGCONT) == 0);
+	/* it is asked to park again, after its grace, in the same period */
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	CK(info(d, &s) == 0);
+	CK(s.cpu_nr_periods == n0);
+	return (0);
+}
+
+CPU_TC(c5_stop_and_continue_of_parked);
+ATF_TC_BODY(c5_stop_and_continue_of_parked, tc)
+{
+
+	GREEN(chk_c5_stop_cont, 0);
+}
+
+static int
+chk_c5_ptrace(int unused __unused)
+{
+	struct rdom_state s;
+	uint64_t n0;
+	int rfd, d, status;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c5p", NULL);
+	if (park_one(d, &pid, &n0, spin_forever) != 0)
+		return (-1);
+	CK(ptrace(PT_ATTACH, pid, 0, 0) == 0);
+	CK(waitpid(pid, &status, 0) == pid);
+	CK(WIFSTOPPED(status));
+	CK(info(d, &s) == 0);
+	CK(s.cpu_nr_periods == n0);		/* attached before any boundary */
+	CK(ptrace(PT_DETACH, pid, (caddr_t)1, 0) == 0);
+	return (0);
+}
+
+CPU_TC(c5_ptrace_attach_of_parked);
+ATF_TC_BODY(c5_ptrace_attach_of_parked, tc)
+{
+
+	GREEN(chk_c5_ptrace, 0);
+}
+
+/* A thread of a parked process joins a sub-domain: single-threading it. */
+static int c5j_fds[3];
+
+static void *
+c5j_joiner(void *arg __unused)
+{
+	char c;
+	int e;
+
+	if (read(c5j_fds[0], &c, 1) != 1)
+		return (NULL);
+	e = rjoin(c5j_fds[2]) == 0 ? 0 : errno;
+	(void)write(c5j_fds[1], &e, sizeof(e));
+	return (NULL);
+}
+
+static void
+c5j_main(int arg __unused)
+{
+	pthread_t th;
+
+	pthread_create(&th, NULL, c5j_joiner, NULL);
+	spin_forever(0);
+}
+
+static int
+chk_c5_join(int unused __unused)
+{
+	struct rdom_state s;
+	uint64_t n0, base;
+	int rfd, d, sub, go[2], res[2], e;
+	char c = 1;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c5j", NULL);
+	sub = mkdom(d, "sub", NULL);
+	CK(pipe(go) == 0);
+	CK(pipe(res) == 0);
+	c5j_fds[0] = go[0];
+	c5j_fds[1] = res[1];
+	c5j_fds[2] = sub;
+	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
+	base = parks_now();
+	pid = spawn(d, c5j_main, 0);
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	CK(rollover(d) == 0);
+	CK(parks_wait(base + 2, PARK_BOUND_MS) == 0);
+	CK(info(d, &s) == 0);
+	n0 = s.cpu_nr_periods;
+	CK(write(go[1], &c, 1) == 1);
+	CK(read(res[0], &e, sizeof(e)) == sizeof(e));
+	CK(e == 0);
+	CK(info(d, &s) == 0);
+	CK(s.cpu_nr_periods == n0);	/* the join did not wait the period */
+	CK(kill(pid, SIGKILL) == 0);
+	return (0);
+}
+
+CPU_TC(c5_join_of_parked_process);
+ATF_TC_BODY(c5_join_of_parked_process, tc)
+{
+
+	GREEN(chk_c5_join, 0);
+}
+
+/* ------------------------------------------------------------------ C6 --- */
+
+static void
+counter_spin(int idx)
+{
+
+	for (;;)
+		shm[idx]++;
+}
+
+static int
+chk_c6_clear(int unused __unused)
+{
+	struct rdom_state s;
+	uint64_t base, c0, c1;
+	int rfd, d;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c6c", NULL);
+	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
+	base = parks_now();
+	shm[0] = 0;
+	(void)spawn(d, counter_spin, 0);
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	c0 = shm[0];
+	CK(cpu_set(d, UNLIM, 0) == 0);
+	nsleep_ms(300);
+	c1 = shm[0];
+	CK(c1 > c0 + 100000);		/* the parked thread ran: counter moved */
+	CK(info(d, &s) == 0);
+	CK(s.cpu_quota == UNLIM);
+	return (0);
+}
+
+CPU_TC(c6_clear_wakes_parked);
+ATF_TC_BODY(c6_clear_wakes_parked, tc)
+{
+
+	GREEN(chk_c6_clear, 0);
+}
+
+CPU_TC(r6_clear_wakes_nobody);
+ATF_TC_BODY(r6_clear_wakes_nobody, tc)
+{
+
+	red_case(RDOM_CMUT_CLEAR_NO_WAKE, chk_c6_clear, 0, "c1 > c0");
+}
+
+/* Two processes bounce a byte: about two context switches per round trip. */
+static int
+pingpong(int rounds)
+{
+	int a[2], b[2], i;
+	pid_t pid;
+	char c = 'x';
+
+	if (pipe(a) != 0 || pipe(b) != 0)
+		return (-1);
+	pid = fork();
+	if (pid < 0)
+		return (-1);
+	if (pid == 0) {
+		for (i = 0; i < rounds; i++) {
+			if (read(a[0], &c, 1) != 1 || write(b[1], &c, 1) != 1)
+				_exit(1);
+		}
+		_exit(0);
+	}
+	for (i = 0; i < rounds; i++) {
+		if (write(a[1], &c, 1) != 1 || read(b[0], &c, 1) != 1)
+			break;
+	}
+	(void)waitpid(pid, NULL, 0);
+	close(a[0]); close(a[1]); close(b[0]); close(b[1]);
+	return (i == rounds ? 0 : -1);
+}
+
+static int
+chk_c6_retire(int unused __unused)
+{
+	struct rdom_test_cpu t0, t1;
+	struct rdom_state s;
+	uint64_t base, id;
+	int rfd, d, status;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c6r", &id);
+	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
+	base = parks_now();
+	pid = spawn(d, spin_forever, 0);
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	CK(retire(d, id) == 0);
+	CK(info(d, &s) == 0);
+	CK(s.state == RDOM_STATE_RETIRED);
+	CK(kill(pid, SIGKILL) == 0);
+	CK(waitpid(pid, &status, 0) == pid);
+	nkids = 0;
+	CK(close(d) == 0);
+	/* the domain is reclaimed with its quota: no hook runs any more */
+	CK(tstate(rfd, &t0) == 0);
+	CK(pingpong(2000) == 0);
+	CK(tstate(rfd, &t1) == 0);
+	CK(t1.hooks == t0.hooks);	/* hooks did not run */
+	return (0);
+}
+
+CPU_TC(c6_retire_and_reap_with_parked_member);
+ATF_TC_BODY(c6_retire_and_reap_with_parked_member, tc)
+{
+
+	GREEN(chk_c6_retire, 0);
+}
+
+/* ------------------------------------------------------------------ C7 --- */
+
+static uint64_t
+neighbour_count(unsigned ms)
+{
+	uint64_t best = 0, v;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		shm[NSHM - 1] = 0;
+		(void)spawn(-1, spin_forever, NSHM - 1);
+		nsleep_ms(ms);
+		v = shm[NSHM - 1];
+		kill(kids[nkids - 1], SIGKILL);
+		(void)waitpid(kids[nkids - 1], NULL, 0);
+		nkids--;
+		if (v > best)
+			best = v;
+	}
+	return (best);
+}
+
+static int
+chk_c7(int unused __unused)
+{
+	uint64_t alone, loaded;
+	int rfd, d, i;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c7", NULL);
+	alone = neighbour_count(500);
+	CK(cpu_set(d, 5 * MS, 100 * MS) == 0);
+	for (i = 0; i < 4; i++)
+		(void)spawn(d, spin_forever, i);
+	loaded = neighbour_count(500);
+	printf("c7: neighbour %ju loops alone, %ju beside throttled "
+	    "spinners\n", (uintmax_t)alone, (uintmax_t)loaded);
+	CK(alone > 0);
+	CK(loaded * 10 >= alone * 9);	/* ratio >= 0.9 */
+	return (0);
+}
+
+CPU_TC(c7_unconstrained_neighbour);
+ATF_TC_BODY(c7_unconstrained_neighbour, tc)
+{
+
+	GREEN(chk_c7, 0);
+}
+
+/* ------------------------------------------------------------------ C8 --- */
+
+static int
+chk_c8(int unused __unused)
+{
+	struct rdom_test_cpu t0, t1, t2, t3;
+	struct rdom_state s;
+	int rfd, d;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c8", NULL);
+	/* no policy anywhere: a million switches run no hook */
+	CK(tstate(rfd, &t0) == 0);
+	CK(pingpong(500000) == 0);
+	CK(tstate(rfd, &t1) == 0);
+	CK(t1.hooks == t0.hooks);	/* hooks did not run */
+	/* a quota elsewhere: the hook runs but charges nobody outside it */
+	CK(cpu_set(d, 100 * MS, 100 * MS) == 0);
+	CK(tstate(rfd, &t2) == 0);
+	CK(pingpong(50000) == 0);
+	CK(tstate(rfd, &t3) == 0);
+	CK(t3.hooks > t2.hooks);
+	CK(t3.hook_charges == t2.hook_charges);	/* charges */
+	CK(info(d, &s) == 0);
+	CK(s.cpu_usage_ns == 0);
+	/* and with the quota gone the hooks stop again */
+	CK(cpu_set(d, UNLIM, 0) == 0);
+	CK(tstate(rfd, &t2) == 0);
+	CK(pingpong(20000) == 0);
+	CK(tstate(rfd, &t3) == 0);
+	CK(t3.hooks == t2.hooks);	/* hooks stopped */
+	return (0);
+}
+
+CPU_TC(c8_no_policy_pin);
+ATF_TC_BODY(c8_no_policy_pin, tc)
+{
+
+	GREEN(chk_c8, 0);
+}
+
+/* ------------------------------------------------------------------ C9 --- */
+
+static int
+chk_c9(int unused __unused)
+{
+	struct rdom_state s0, s1, s2;
+	uint64_t base, q1, q2;
+	int rfd, d;
+
+	q1 = 100 * MS;
+	q2 = 400 * MS;
+	rfd = root_fd();
+	d = mkdom(rfd, "c9", NULL);
+	CK(cpu_set(d, q1, 1000 * MS) == 0);
+	base = parks_now();
+	(void)spawn(d, spin_forever, 0);
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	s0 = st_of(d);
+	/* below what is used: allowed, and nothing is released */
+	CK(cpu_set(d, 50 * MS, 1000 * MS) == 0);
+	CK(st_of(d).cpu_quota == 50 * MS);
+	/* raised in the same period: the parked thread runs on the difference */
+	CK(cpu_set(d, q2, 1000 * MS) == 0);
+	CK(parks_wait(base + 2, PARK_BOUND_MS) == 0);
+	s1 = st_of(d);
+	CK(s1.cpu_nr_periods == s0.cpu_nr_periods);	/* same period */
+	/* one budget, not two: what was used stays used */
+	CK(s1.cpu_usage_ns <= q2 + declared_b(q2));
+	CK(s1.cpu_usage_ns >= q2 - declared_b(q2) / 2 + 20 * MS);
+	CK(s1.cpu_usage_ns < q1 + q2 - 40 * MS);
+	/* a shorter period moves the boundary: periods follow quickly */
+	CK(cpu_set(d, 50 * MS, 100 * MS) == 0);
+	CK(parks_wait(base + 4, PARK_BOUND_MS) == 0);
+	s2 = st_of(d);
+	CK(s2.cpu_nr_periods > s1.cpu_nr_periods);
+	CK(s2.cpu_period == 100 * MS);
+	/* the same pair again is a no-op */
+	CK(cpu_set(d, 50 * MS, 100 * MS) == 0);
+	return (0);
+}
+
+CPU_TC(c9_mid_period_update);
+ATF_TC_BODY(c9_mid_period_update, tc)
+{
+
+	GREEN(chk_c9, 0);
+}
+
+/* ----------------------------------------------------------------- C10 --- */
+
+/* The probes report their errno over this pipe: a read, no polling. */
+static int probe_pipe[2];
+
+static void
+class_probe(int arg)
+{
+	struct rtprio rtp;
+	struct sched_param sp;
+	int e = 0;
+
+	/* arg: 1 realtime, 2 idle, 3 sched_setscheduler FIFO; reports errno */
+	memset(&sp, 0, sizeof(sp));
+	if (arg == 3) {
+		sp.sched_priority = 1;
+		if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0)
+			e = errno;
+	} else {
+		rtp.type = arg == 1 ? RTP_PRIO_REALTIME : RTP_PRIO_IDLE;
+		rtp.prio = 1;
+		if (rtprio(RTP_SET, 0, &rtp) != 0)
+			e = errno;
+	}
+	(void)write(probe_pipe[1], &e, sizeof(e));
+	for (;;)
+		pause();
+}
+
+static int
+probe_errno(int dfd, void (*body)(int), int arg)
+{
+	pid_t pid;
+	int e;
+
+	if (pipe(probe_pipe) != 0)
+		return (-1);
+	pid = spawn(dfd, body, arg);
+	if (read(probe_pipe[0], &e, sizeof(e)) != sizeof(e))
+		e = -1;
+	kill(pid, SIGKILL);
+	(void)waitpid(pid, NULL, 0);
+	nkids--;
+	close(probe_pipe[0]);
+	close(probe_pipe[1]);
+	return (e);
+}
+
+static int
+class_errno(int d, int arg)
+{
+
+	return (probe_errno(d, class_probe, arg));
+}
+
+static int
+chk_c10_gate(int unused __unused)
+{
+	int rfd, d;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c10g", NULL);
+	CK(cpu_set(d, 100 * MS, 100 * MS) == 0);
+	CK(class_errno(d, 1) == EPERM);		/* class gate: realtime */
+	CK(class_errno(d, 2) == EPERM);		/* class gate: idle */
+	CK(class_errno(d, 3) == EPERM);		/* class gate: FIFO */
+	/* without the quota the same calls are allowed */
+	CK(cpu_set(d, UNLIM, 0) == 0);
+	CK(class_errno(d, 1) == 0);
+	return (0);
+}
+
+CPU_TC(c10_class_gate);
+ATF_TC_BODY(c10_class_gate, tc)
+{
+	int r;
+
+	ctl_open();
+	r = chk_c10_gate(0);
+	ATF_REQUIRE_MSG(r == 0, "chk_c10_gate failed at line %d", r);
+}
+
+CPU_TC(r10_no_class_gate);
+ATF_TC_BODY(r10_no_class_gate, tc)
+{
+
+	red_case(RDOM_CMUT_NO_CLASS_GATE, chk_c10_gate, 0, "class_errno(d, 1)");
+}
+
+static int
+chk_c10_policy(int unused __unused)
+{
+	struct rdom_state s;
+	struct rdom_policy p;
+	int rfd, d, a, e;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c10a", NULL);
+	a = mkdom(d, "c10b", NULL);
+	/* ranges */
+	CK(cpu_set(d, 0, 100 * MS) == EINVAL);
+	CK(cpu_set(d, 100 * MS, 0) == EINVAL);
+	CK(cpu_set(d, RDOM_CPU_QUOTA_MIN - 1, 100 * MS) == EINVAL);
+	CK(cpu_set(d, RDOM_CPU_QUOTA_MAX + 1, 100 * MS) == EINVAL);
+	CK(cpu_set(d, 100 * MS, RDOM_CPU_PERIOD_MIN - 1) == EINVAL);
+	CK(cpu_set(d, 100 * MS, RDOM_CPU_PERIOD_MAX + 1) == EINVAL);
+	CK(cpu_set(d, UNLIM, 100 * MS) == EINVAL);
+	CK(cpu_set(rfd, 100 * MS, 100 * MS) == EINVAL);
+	/* burst and the other knobs */
+	memset(&p, 0, sizeof(p));
+	p.version = RDOM_VERSION;
+	p.size = sizeof(p);
+	p.fd = d;
+	p.knob = RDOM_KNOB_CPU_BANDWIDTH;
+	p.value = 100 * MS;
+	p.value2 = 100 * MS;
+	p.reserved[0] = 1;		/* burst */
+	CK(ioctl(ctl, RDOM_POLICY, &p) == -1 && errno == EINVAL);
+	p.reserved[0] = 0;
+	p.knob = RDOM_KNOB_CPU_WEIGHT;
+	p.value2 = 0;
+	CK(ioctl(ctl, RDOM_POLICY, &p) == -1 && errno == EOPNOTSUPP);
+	p.knob = RDOM_KNOB_MEMORY;
+	CK(ioctl(ctl, RDOM_POLICY, &p) == -1 && errno == EOPNOTSUPP);
+	p.value2 = 1;
+	CK(ioctl(ctl, RDOM_POLICY, &p) == -1 && errno == EINVAL);
+	/* one quota per chain */
+	CK(cpu_set(a, 50 * MS, 100 * MS) == 0);
+	CK(cpu_set(d, 100 * MS, 100 * MS) == EBUSY);	/* descendant has one */
+	CK(cpu_set(a, UNLIM, 0) == 0);
+	CK(cpu_set(d, 100 * MS, 100 * MS) == 0);
+	CK(cpu_set(a, 50 * MS, 100 * MS) == EBUSY);	/* ancestor has one */
+	CK(cpu_set(d, 100 * MS, 100 * MS) == 0);	/* the same: a no-op */
+	CK(cpu_set(d, UNLIM, 0) == 0);
+	CK(cpu_set(d, UNLIM, 0) == 0);			/* and again */
+	CK(info(d, &s) == 0);
+	CK(s.cpu_quota == UNLIM && s.cpu_period == 0);
+	/* a member thread outside the timeshare class: it stays while we try */
+	CK(pipe(probe_pipe) == 0);
+	pid = spawn(d, class_probe, 1);
+	CK(read(probe_pipe[0], &e, sizeof(e)) == sizeof(e));
+	CK(e == 0);
+	CK(cpu_set(d, 100 * MS, 100 * MS) == EBUSY);	/* RT member */
+	CK(info(d, &s) == 0);
+	CK(s.cpu_quota == UNLIM);
+	kill(pid, SIGKILL);
+	(void)waitpid(pid, NULL, 0);
+	nkids--;
+	close(probe_pipe[0]);
+	close(probe_pipe[1]);
+	CK(cpu_set(d, 100 * MS, 100 * MS) == 0);
+	return (0);
+}
+
+CPU_TC(c10_policy_errors);
+ATF_TC_BODY(c10_policy_errors, tc)
+{
+
+	int r;
+
+	ctl_open();
+	r = chk_c10_policy(0);
+	ATF_REQUIRE_MSG(r == 0, "chk_c10_policy failed at line %d", r);
+}
+
+/* An RT process outside the domain: rdom_join into a limited chain is EPERM. */
+static void
+join_probe(int arg)
+{
+	struct rtprio rtp;
+	int e;
+
+	rtp.type = RTP_PRIO_REALTIME;
+	rtp.prio = 1;
+	if (rtprio(RTP_SET, 0, &rtp) != 0)
+		e = -2;
+	else
+		e = rjoin(arg) == 0 ? 0 : errno;
+	(void)write(probe_pipe[1], &e, sizeof(e));
+	for (;;)
+		pause();
+}
+
+static int
+chk_c10_join(int unused __unused)
+{
+	int rfd, d, e;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c10j", NULL);
+	CK(cpu_set(d, 100 * MS, 100 * MS) == 0);
+	e = probe_errno(-1, join_probe, d);
+	CK(e == EPERM);		/* join of a realtime process */
+	return (0);
+}
+
+CPU_TC(c10_realtime_process_does_not_join);
+ATF_TC_BODY(c10_realtime_process_does_not_join, tc)
+{
+	int r;
+
+	ctl_open();
+	r = chk_c10_join(0);
+	ATF_REQUIRE_MSG(r == 0, "chk_c10_join failed at line %d", r);
+}
+
+CPU_TC(c10_not_ule);
+ATF_TC_BODY(c10_not_ule, tc)
+{
+	int rfd, d;
+
+	need_driver();
+	rfd = root_fd();
+	d = mkdom(rfd, "c10u", NULL);
+	ATF_REQUIRE_EQ(0, mutate_knob(RDOM_CMUT_PRETEND_4BSD));
+	ATF_CHECK_EQ(EOPNOTSUPP, cpu_set(d, 100 * MS, 100 * MS));
+	ATF_CHECK_EQ(UNLIM, st_of(d).cpu_quota);
+	ATF_REQUIRE_EQ(0, mutate_knob(0));
+	ATF_CHECK_EQ(0, cpu_set(d, 100 * MS, 100 * MS));
+}
+
+/* ----------------------------------------------------------------- C11 --- */
+
+#define	NDOM	4
+static int sdom[NDOM];
+static int ssub[NDOM];
+
+static void
+stress_worker(int arg)
+{
+	struct timespec ts;
+	unsigned r, k;
+	int i;
+
+	srandom(arg * 7919 + getpid());
+	for (i = 0; i < 4000; i++) {
+		r = random();
+		k = r % 5;
+		if (k == 0) {
+			for (int j = 0; j < 20000 + (int)(r % 50000); j++)
+				shm[arg % 16]++;
+		} else if (k == 1) {
+			ts.tv_sec = 0;
+			ts.tv_nsec = (r % 2000) * 1000L;
+			nanosleep(&ts, NULL);
+		} else if (k == 2) {
+			sched_yield();
+		} else if (k == 3) {
+			pid_t p = fork();
+
+			if (p == 0) {
+				for (int j = 0; j < 5000; j++)
+					shm[16]++;
+				_exit(0);
+			}
+			if (p > 0)
+				(void)waitpid(p, NULL, 0);
+		} else if (i % 997 == 0 && ssub[arg % NDOM] >= 0) {
+			(void)rjoin(ssub[arg % NDOM]);
+		}
+	}
+	_exit(0);
+}
+
+static int
+chk_c11(int unused __unused)
+{
+	static const uint64_t qs[] = { 5, 20, 50, 400 };
+	static const uint64_t ps[] = { 20, 50, 100, 200 };
+	struct rdom_test_cpu t;
+	struct rdom_state s;
+	char key[8];
+	int rfd, i, round, nw;
+	pid_t pid;
+
+	rfd = root_fd();
+	for (i = 0; i < NDOM; i++) {
+		snprintf(key, sizeof(key), "s%d", i);
+		sdom[i] = mkdom(rfd, key, NULL);
+		snprintf(key, sizeof(key), "t%d", i);
+		ssub[i] = mkdom(sdom[i], key, NULL);
+		CK(cpu_set(sdom[i], qs[i] * MS, ps[i] * MS) == 0);
+	}
+	nw = 12;
+	for (i = 0; i < nw; i++)
+		(void)spawn(sdom[i % NDOM], stress_worker, i);
+	/* meanwhile: quotas flip, boundaries are forced */
+	for (round = 0; round < 300; round++) {
+		i = round % NDOM;
+		switch (round % 4) {
+		case 0:
+			CK(cpu_set(sdom[i], qs[i] * MS, ps[i] * MS) == 0);
+			break;
+		case 1:
+			CK(cpu_set(sdom[i], UNLIM, 0) == 0);
+			break;
+		case 2:
+			CK(cpu_set(sdom[i], qs[i] * 2 * MS, ps[i] * MS) == 0);
+			break;
+		case 3:
+			(void)rollover(sdom[i]);
+			break;
+		}
+		nsleep_ms(5);
+	}
+	for (i = 0; i < NDOM; i++)
+		CK(cpu_set(sdom[i], qs[i] * MS, ps[i] * MS) == 0);
+	for (i = 0; i < nkids; i++) {
+		pid = kids[i];
+		kill(pid, SIGKILL);
+		(void)waitpid(pid, NULL, 0);
+	}
+	nkids = 0;
+	for (i = 0; i < NDOM; i++) {
+		CK(tstate(sdom[i], &t) == 0);
+		CK(t.parked == 0);	/* nobody is left parked */
+		CK(info(sdom[i], &s) == 0);
+		/* every boundary the debt is repaid: it ends at zero */
+		for (round = 0; round < 64 && t.used != 0; round++) {
+			CK(rollover(sdom[i]) == 0);
+			CK(tstate(sdom[i], &t) == 0);
+		}
+		CK(t.used == 0);
+	}
+	return (0);
+}
+
+CPU_TC(c11_stress);
+ATF_TC_BODY(c11_stress, tc)
+{
+
+	GREEN(chk_c11, 0);
+}
+
+/* ----------------------------------------------------------------- C12 --- */
+
+static int
+chk_c12(int unused __unused)
+{
+	static const uint64_t qs[] = { 1, 10, 50 };
+	struct rdom_state s;
+	struct rdom_test_cpu t;
+	char key[8];
+	int rfd, d, i;
+
+	rfd = root_fd();
+	for (i = 0; i < 3; i++) {
+		snprintf(key, sizeof(key), "q%ju", (uintmax_t)qs[i]);
+		d = mkdom(rfd, key, NULL);
+		CK(cpu_set(d, qs[i] * MS, 100 * MS) == 0);
+		(void)spawn(d, spin_forever, i);
+		/* 100 periods of 100 ms */
+		nsleep_ms(10500);
+		s = st_of(d);
+		CK(tstate(d, &t) == 0);
+		printf("c12: quota %ju ms: %ju periods, usage %ju ns (mean "
+		    "%ju per period), throttled %ju, overdraw max %ju ns "
+		    "(declared bound %ju)\n", (uintmax_t)qs[i],
+		    (uintmax_t)s.cpu_nr_periods, (uintmax_t)s.cpu_usage_ns,
+		    (uintmax_t)(s.cpu_nr_periods != 0 ?
+		    s.cpu_usage_ns / s.cpu_nr_periods : 0),
+		    (uintmax_t)s.cpu_nr_throttled,
+		    (uintmax_t)s.cpu_overdraw_max_ns,
+		    (uintmax_t)declared_b(t.chunk));
+		CK(s.cpu_nr_periods >= 80);
+		CK(s.cpu_overdraw_max_ns <= declared_b(t.chunk));
+		CK(s.cpu_usage_ns <= (s.cpu_nr_periods + 1) * qs[i] * MS +
+		    declared_b(t.chunk));
+		reap_all(NULL);
+	}
+	return (0);
+}
+
+CPU_TC(c12_measured_overshoot);
+ATF_TC_BODY(c12_measured_overshoot, tc)
+{
+
+	GREEN(chk_c12, 0);
+}
+
+/* ----------------------------------------------------------------- C14 --- */
+
+/* A kernel without the test option has none of the test hooks. */
+CPU_TC(c14_production_kernel);
+ATF_TC_BODY(c14_production_kernel, tc)
+{
+	struct rdom_test_cpu r;
+	size_t len;
+	u_int v;
+
+	ctl_open();
+	len = sizeof(v);
+	if (sysctlbyname("debug.rdom.cpu_mutate", &v, &len, NULL, 0) == 0)
+		atf_tc_skip("DEFERRED_PRODUCTION_KERNEL_TIER: a test kernel; "
+		    "the case for a kernel without RDOM_FAULT_INJECTION runs "
+		    "on GENERIC");
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_CPU_STATE;
+	r.fd = -1;
+	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_TEST_CPU, &r));
+	ATF_CHECK_EQ(ENOTTY, errno);
+	ATF_CHECK_EQ(-1, sysctlbyname("debug.rdom.cpu_expiry_hold", &v, &len,
+	    NULL, 0));
+	ATF_CHECK_EQ(-1, sysctlbyname("debug.rdom.cpu_parks", &v, &len, NULL,
+	    0));
+}
+
+ATF_TP_ADD_TCS(tp)
+{
+
+	ATF_TP_ADD_TC(tp, c0_enforced_on_any_kernel);
+	ATF_TP_ADD_TC(tp, c1_two_cpu_conservation);
+	ATF_TP_ADD_TC(tp, r1_double_charge);
+	ATF_TP_ADD_TC(tp, c1b_credit_returned_at_switch_out);
+	ATF_TP_ADD_TC(tp, c2_period_boundaries);
+	ATF_TP_ADD_TC(tp, r2_no_wake_at_rollover);
+	ATF_TP_ADD_TC(tp, c3_stale_credit);
+	ATF_TP_ADD_TC(tp, r3_honor_stale_credit);
+	ATF_TP_ADD_TC(tp, c4_debt_carry);
+	ATF_TP_ADD_TC(tp, r4_forgive_debt);
+	ATF_TP_ADD_TC(tp, c5_kill_of_parked);
+	ATF_TP_ADD_TC(tp, r5_deaf_park);
+	ATF_TP_ADD_TC(tp, c5_stop_and_continue_of_parked);
+	ATF_TP_ADD_TC(tp, c5_ptrace_attach_of_parked);
+	ATF_TP_ADD_TC(tp, c5_join_of_parked_process);
+	ATF_TP_ADD_TC(tp, c6_clear_wakes_parked);
+	ATF_TP_ADD_TC(tp, r6_clear_wakes_nobody);
+	ATF_TP_ADD_TC(tp, c6_retire_and_reap_with_parked_member);
+	ATF_TP_ADD_TC(tp, c7_unconstrained_neighbour);
+	ATF_TP_ADD_TC(tp, c8_no_policy_pin);
+	ATF_TP_ADD_TC(tp, c9_mid_period_update);
+	ATF_TP_ADD_TC(tp, c10_class_gate);
+	ATF_TP_ADD_TC(tp, r10_no_class_gate);
+	ATF_TP_ADD_TC(tp, c10_policy_errors);
+	ATF_TP_ADD_TC(tp, c10_realtime_process_does_not_join);
+	ATF_TP_ADD_TC(tp, c10_not_ule);
+	ATF_TP_ADD_TC(tp, c11_stress);
+	ATF_TP_ADD_TC(tp, c12_measured_overshoot);
+	ATF_TP_ADD_TC(tp, c13_migration);
+	ATF_TP_ADD_TC(tp, r13_migration_double_charge);
+	ATF_TP_ADD_TC(tp, c14_production_kernel);
+	return (atf_no_error());
+}
