@@ -134,8 +134,12 @@ def materialize(config_path, workspace, receipt_path, *, signature_verifier=None
 def verify_workspace(receipt_path, workspace, *, host_arch, target_arch,
                      signature_verifier=None):
     """Verify the immutable workspace bytes and external receipt before use."""
-    receipt_file = Path(receipt_path).resolve(strict=True)
-    root = Path(workspace).resolve(strict=True)
+    requested_receipt = Path(receipt_path)
+    requested_root = Path(workspace)
+    if requested_receipt.is_symlink() or requested_root.is_symlink():
+        raise ValueError('bootstrap workspace and receipt cannot be symlinks')
+    receipt_file = requested_receipt.resolve(strict=True)
+    root = requested_root.resolve(strict=True)
     if (not receipt_file.is_relative_to(OBJ_ROOT) or receipt_file.is_relative_to(OBJTOP) or
             not root.is_relative_to(OBJ_ROOT) or root.is_relative_to(OBJTOP) or
             not root.is_dir() or root.is_symlink()):

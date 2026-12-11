@@ -192,9 +192,44 @@ def bootstrap_sdk_summary(receipt):
         target_architecture=sdk['target_arch'],
         trust_mode=('verifier-backed-signature' if sdk['signature_verified']
                     else 'explicitly-allowed-unsigned'),
+        trust=receipt.get('trust'),
         manifest_sha256=sdk['manifest_sha256'],
         archive_sha256=sdk['archive_sha256'],
         signature_verified=sdk['signature_verified'])
+
+
+def verify_external_bootstrap_sdk(config, receipt_path, workspace, *,
+                                  host_arch, target_arch):
+    """Re-verify a materialized SDK and attach its explicit trust evidence."""
+    if (('bootstrap-sdk-trust-store' in config) !=
+            ('bootstrap-sdk-trust-policy-sha256' in config)):
+        raise ValueError('bootstrap SDK trust store and policy digest must be supplied together')
+    import bootstrap_sdk_workspace
+    import bootstrap_sdk_trust
+
+    verifier = None
+    trust = None
+    if 'bootstrap-sdk-trust-store' in config:
+        verifier, trust = bootstrap_sdk_trust.load_trust_store(
+            config['bootstrap-sdk-trust-store'],
+            config['bootstrap-sdk-trust-policy-sha256'])
+    receipt = bootstrap_sdk_workspace.verify_workspace(
+        receipt_path, workspace, host_arch=host_arch,
+        target_arch=target_arch, signature_verifier=verifier)
+    sdk = receipt['source_input']['bootstrap_sdk']
+    if sdk['signature_verified']:
+        if trust is None:
+            raise ValueError('signed bootstrap SDK requires an explicit trust store')
+        key_id = sdk['signature_key_id']
+        if key_id not in trust['key_sha256']:
+            raise ValueError('bootstrap SDK signing key is absent from trust policy')
+        receipt['trust'] = dict(
+            key_id=key_id, key_sha256=trust['key_sha256'][key_id],
+            key_path=trust['key_paths'][key_id],
+            policy_path=trust['path'], policy_sha256=trust['policy_sha256'])
+    elif trust is not None:
+        raise ValueError('unsigned test bootstrap SDK cannot claim a signature trust policy')
+    return receipt
 
 
 def platform_arguments(config, target_arch, receipt=None):
@@ -436,7 +471,8 @@ def _qualify(config, args, state):
     required={'format','toolchain-workspace','toolchain-receipt','java-home',
               'repository-cache','distdirs','targets','tests'}
     optional = {'build-settings', 'target-kind', 'execution-log-format', 'action-cache',
-                'build-state', 'bootstrap-sdk-receipt'}
+                'build-state', 'bootstrap-sdk-receipt', 'bootstrap-sdk-trust-store',
+                'bootstrap-sdk-trust-policy-sha256'}
     if not required <= set(config) or set(config) - required - optional or type(config['format']) is not int or config['format']!=5:
         raise ValueError('exact format-5 source graph configuration required')
     cache_policy = action_cache_settings(config)
@@ -470,6 +506,11 @@ def _qualify(config, args, state):
         raise ValueError('fresh nonoverlapping /usr/obj output required')
     sdk=selected['toolchain-workspace'];receipt=json.loads(selected['toolchain-receipt'].read_text())
     bootstrap_receipt = None
+    trust_metadata = None
+    if ('bootstrap-sdk-receipt' not in config and
+            ('bootstrap-sdk-trust-store' in config or
+             'bootstrap-sdk-trust-policy-sha256' in config)):
+        raise ValueError('bootstrap SDK trust policy requires a bootstrap SDK receipt')
     if 'bootstrap-sdk-receipt' in config:
         bootstrap_path = Path(config['bootstrap-sdk-receipt'])
         if not bootstrap_path.is_absolute():
@@ -479,9 +520,9 @@ def _qualify(config, args, state):
                 bootstrap_path.is_relative_to(args.objtop.resolve(strict=True)) or
                 not bootstrap_path.is_file()):
             raise ValueError('external bootstrap SDK receipt must be a file under /usr/obj outside OBJTOP')
-        import bootstrap_sdk_workspace
         import bootstrap_sdk_inputs
         import bootstrap_sdk_manifest
+        import bootstrap_sdk_trust
         host_arch = {'amd64': 'amd64', 'x86_64': 'amd64',
                      'arm64': 'arm64', 'aarch64': 'arm64'}.get(platform.machine().lower())
         if host_arch is None:
@@ -490,9 +531,10 @@ def _qualify(config, args, state):
                             'arm64': 'arm64'}.get(args.target_arch)
         if bootstrap_target is None:
             raise ValueError('external bootstrap SDK supports amd64 and arm64 targets only')
-        bootstrap_receipt = bootstrap_sdk_workspace.verify_workspace(
-            bootstrap_path, sdk, host_arch=host_arch,
+        bootstrap_receipt = verify_external_bootstrap_sdk(
+            config, bootstrap_path, sdk, host_arch=host_arch,
             target_arch=bootstrap_target)
+        trust_metadata = bootstrap_receipt.get('trust')
     validate_sdk_toolchains(receipt)
     platforms = platform_arguments(config, args.target_arch, receipt)
     settings = frontend_setting_arguments(compiler_triple_settings(
@@ -531,12 +573,21 @@ def _qualify(config, args, state):
                 if (dependency.is_relative_to(args.objtop.resolve(strict=True)) or
                         dependency.is_relative_to('/usr/obj/usr/src')):
                     raise ValueError('external bootstrap toolchain receipt depends on source-tree Make OBJTOP: ' + value)
+        import bootstrap_sdk_workspace
         bound_files.extend([bootstrap_path, Path(bootstrap_sdk_workspace.__file__).resolve(),
                             Path(bootstrap_sdk_inputs.__file__).resolve(),
-                            Path(bootstrap_sdk_manifest.__file__).resolve()])
+                            Path(bootstrap_sdk_manifest.__file__).resolve(),
+                            Path(bootstrap_sdk_trust.__file__).resolve()])
+        if trust_metadata is not None:
+            bound_files.append(Path(trust_metadata['path']))
+            bound_files.append(Path(trust_metadata['key_path']))
     if source_receipt:
         bound_files.append(source_receipt)
     bindings={str(p):digest(p) for p in bound_files}
+    if trust_metadata is not None:
+        if (bindings[trust_metadata['policy_path']] != trust_metadata['policy_sha256'] or
+                bindings[trust_metadata['key_path']] != trust_metadata['key_sha256']):
+            raise ValueError('bootstrap SDK trust input changed during verification')
     out.mkdir(parents=True)
     module = 'module(name="bsd_sdk",version="0.0.0")\nbazel_dep(name="rules_cc",version="0.2.17")\nbazel_dep(name="platforms",version="1.0.0")\n'
     sdk_key = hashlib.sha256(json.dumps(dict(snapshot=receipt['snapshot'], module=module),sort_keys=True).encode()).hexdigest()
@@ -690,7 +741,9 @@ def _qualify(config, args, state):
         if bootstrap_receipt is None:
             limitations.append('Prepared Make-built SDK; no world/kernel/bootstrap qualification.')
         else:
-            limitations.append('External bootstrap SDK workspace bytes were verified; signature trust is not configured and the associated toolchain receipt inputs were checked to exclude source-tree Make OBJTOP.')
+            trust_mode = bootstrap_sdk_summary(bootstrap_receipt)['trust_mode']
+            limitations.append('External bootstrap SDK workspace bytes were verified using ' +
+                                trust_mode + ' trust; associated toolchain receipt inputs were checked to exclude source-tree Make OBJTOP.')
         (out/'receipt.json').write_text(json.dumps(dict(status='passed',scope='selected maintained BUILD targets',target_architecture=args.target_arch,target_kind=config.get('target-kind','userland'),action_cache=action_cache,test_execution=('host-artifacts' if host_artifacts_only else 'userland') if config['tests'] else 'none',targets=config['targets'],tests=tests,test_reports=reports,target_inventory_sha256=digest(out/'target-inventory.json'),test_inventory_sha256=digest(out/'test-inventory.json'),test_artifact_build=test_artifact_build,artifacts=artifacts,build_state=str(state),bazel_output_user_root=str(user_root),sdk_repository=str(repository),external_bootstrap_sdk=({'receipt':str(bootstrap_path),**bootstrap_sdk_summary(bootstrap_receipt)} if bootstrap_receipt else None),input_sha256=bindings,sdk_verification=dict(path=str(out/'sdk-verification.json'),sha256=digest(out/'sdk-verification.json'),phases=verification),offline_inputs={'repository_cache':str(selected['repository-cache']),'repository_cache_sha256':cache_digest,'repository_cache_entries':cache_entries,'staged_repository_cache':str(staged_cache),'staged_repository_cache_before':{'sha256':staged_digest,'entries':staged_entries},'staged_repository_cache_after':{'sha256':staged_cache_after[0],'entries':staged_cache_after[1]},'distdirs':len(distdirs),'distdir_sha256':distdir_digest,'distdir_files':distdir_files,'source_inputs_unchanged':True},profile=dict(path=str(profile_path),sha256=digest(profile_path)),execution_log_sha256=log_digest,execution_log=dict(format=log_format,path=str(log_path),bytes=log_path.stat().st_size,sha256=log_digest),limitations=limitations),indent=2)+'\n')
         print(out/'receipt.json')
     except Exception as error:
