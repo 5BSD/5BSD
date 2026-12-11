@@ -67,6 +67,16 @@ system_pkgbase(name = "amd64_system_packages", kernel_packages = "//sys/amd64/co
         "@source_package_inputs//:inputs/src.tar", "@source_package_inputs//:inputs/src.json",
         "@source_package_inputs//:inputs/src-sys.tar", "@source_package_inputs//:inputs/src-sys.json"],
         "//conditions:default": []}))
+# Package publication validates this direct kernel output against the kernel
+# pkgbase member before importing the receipt-bound package archives.
+filegroup(name = "arm64_system_packages_with_kernel_identity",
+    srcs = [":arm64_system_packages", "//sys/arm64/conf:generic_kernel"],
+    visibility = ["//visibility:public"])
+# Package publication validates this direct kernel output against the kernel
+# pkgbase member before importing the receipt-bound package archives.
+filegroup(name = "amd64_system_packages_with_kernel_identity",
+    srcs = [":amd64_system_packages", "//sys/amd64/conf:generic_kernel"],
+    visibility = ["//visibility:public"])
 system_pkgbase(name = "arm64_system_packages", kernel_packages = "//sys/arm64/conf:kernel_packages",
     kernel_packages_families = "//sys/arm64/conf:kernel_packages_families_userland",
     kernel_packages_installation = "//sys/arm64/conf:kernel_packages_installation_userland",
