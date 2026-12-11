@@ -865,7 +865,9 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/usb/muge:arm64_module_product",
     "//sys/modules/usb/ohci:arm64_module_product",
     "//sys/modules/usb/quirk:arm64_module_product",
+    "//sys/modules/usb/mtw:arm64_module_product",
     "//sys/modules/usb/rue:arm64_module_product",
+    "//sys/modules/usb/ural:arm64_module_product",
     "//sys/modules/usb/smsc:arm64_module_product",
     "//sys/modules/usb/template:arm64_module_product",
     "//sys/modules/usb/u3g:arm64_module_product",
@@ -991,7 +993,11 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/sound/driver/dummy:arm64_module_product",
     "//sys/modules/sound/driver/driver:arm64_module_product",
     "//sys/modules/sound/driver/spicds:arm64_module_product",
-] + select({":policy_tests": [
+] + select({":policy_sourceless_ucode": [
+    "//sys/modules/usb/rum:arm64_module_product",
+    "//sys/modules/usb/run:arm64_module_product",
+    "//sys/modules/usb/zyd:arm64_module_product",
+], "//conditions:default": []}) + select({":policy_tests": [
     "//sys/modules/ktest/ktest:arm64_module_product",
     "//sys/modules/ktest/ktest_example:arm64_module_product",
     "//sys/modules/ktest/ktest_netlink_message_writer:arm64_module_product",
