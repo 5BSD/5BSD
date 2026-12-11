@@ -32,6 +32,7 @@ _INSTALLATION_CANDIDATES = [
     "//tests/sys/mqueue:install_archive",
     "//tests/sys/net:install_archive",
     "//tests/sys/netinet:install_archive",
+    "//tests/sys/netlink:install_archive",
     "//tests/sys/netinet6:install_archive",
     "//tests/sys/netinet6/frag6:install_archive",
     "//tests/sys/netmap:install_archive",
