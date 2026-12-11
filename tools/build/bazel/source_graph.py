@@ -183,6 +183,9 @@ def bootstrap_sdk_summary(receipt):
     sdk = receipt['source_input']['bootstrap_sdk']
     if type(sdk.get('signature_verified')) is not bool:
         raise ValueError('external bootstrap SDK signature result must be explicit')
+    if (type(sdk.get('unsigned_explicitly_allowed')) is not bool or
+            sdk['unsigned_explicitly_allowed'] == sdk['signature_verified']):
+        raise ValueError('external bootstrap SDK trust mode is inconsistent')
     return dict(
         status='verified',
         host_architecture=sdk['host_arch'],

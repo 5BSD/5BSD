@@ -52,6 +52,7 @@ class ExternalToolchainReceiptTest(unittest.TestCase):
             'host_arch': 'amd64', 'target_arch': 'arm64',
             'manifest_sha256': 'a' * 64, 'archive_sha256': 'b' * 64,
             'signature_verified': False,
+            'unsigned_explicitly_allowed': True,
         }}}
         summary = source_graph.bootstrap_sdk_summary(receipt)
         self.assertEqual(summary['status'], 'verified')
@@ -59,6 +60,15 @@ class ExternalToolchainReceiptTest(unittest.TestCase):
         self.assertEqual(summary['target_architecture'], 'arm64')
         self.assertEqual(summary['trust_mode'], 'explicitly-allowed-unsigned')
         self.assertIs(summary['signature_verified'], False)
+
+    def test_bootstrap_summary_rejects_ambiguous_trust_mode(self):
+        receipt = {'source_input': {'bootstrap_sdk': {
+            'host_arch': 'amd64', 'target_arch': 'amd64',
+            'manifest_sha256': 'a' * 64, 'archive_sha256': 'b' * 64,
+            'signature_verified': False, 'unsigned_explicitly_allowed': False,
+        }}}
+        with self.assertRaisesRegex(ValueError, 'trust mode is inconsistent'):
+            source_graph.bootstrap_sdk_summary(receipt)
 
 
 if __name__ == '__main__':
