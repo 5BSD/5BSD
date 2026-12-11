@@ -33,7 +33,7 @@ def main():
             'selected source-owned member order is empty or ambiguous')
     require(ordinary == expected, 'selected original core member count/order differs')
     require(all(name.endswith('.o') for name in ordinary), 'ordinary object suffix differs')
-    require(pic == [name.removesuffix('.o') + '.pic.o' for name in ordinary],
+    require(pic == [name.removesuffix('.o') + '.pico' for name in ordinary],
             'PIC/ordinary member order or variant differs')
     symbols = subprocess.check_output([args.nm, '--format=posix', '--extern-only', '--defined-only', args.static_consumer], text=True)
     defined = {line.split()[0] for line in symbols.splitlines() if line.split()}
