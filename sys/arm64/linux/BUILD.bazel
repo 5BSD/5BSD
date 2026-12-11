@@ -14,7 +14,7 @@ cc_library(name = "sysdecode_headers", hdrs = ["linux.h", "linux_syscall.h"],
 bsd_source_headers(
     name = "module_headers",
     hdrs = ["linux.h", "linux_proto.h", "linux_syscall.h"],
-    visibility = ["//sys/dev/mfi:__pkg__", "//sys/dev/mrsas:__pkg__", "//sys/dev/ntsync:__pkg__"],
+    visibility = ["//sys/dev/mfi:__pkg__", "//sys/dev/mrsas:__pkg__", "//sys/dev/ntsync:__pkg__", "//sys/dev/ipmi:__pkg__"],
 )
 
 filegroup(

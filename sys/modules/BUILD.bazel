@@ -687,6 +687,8 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/ip6_mroute_mod:arm64_module_product",
     "//sys/modules/ip_mroute_mod:arm64_module_product",
     "//sys/modules/ipsec:arm64_module_product",
+    "//sys/modules/ipmi:arm64_module_product",
+    "//sys/modules/ipmi/ipmi_linux:arm64_module_product",
     "//sys/modules/iscsi:arm64_module_product",
     "//sys/modules/iser:arm64_module_product",
     "//sys/modules/isp:arm64_module_product",

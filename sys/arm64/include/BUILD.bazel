@@ -18,7 +18,7 @@ bsd_architecture_headers(
         ":architecture_view_machine_sources": "machine",
         "//sys/arm64/linux:module_header_sources": "linux",
     },
-    visibility = ["//sys/dev/mfi:__pkg__", "//sys/dev/mrsas:__pkg__", "//sys/dev/ntsync:__pkg__"],
+    visibility = ["//sys/dev/mfi:__pkg__", "//sys/dev/mrsas:__pkg__", "//sys/dev/ntsync:__pkg__", "//sys/dev/ipmi:__pkg__"],
 )
 
 filegroup(name = "standalone_lua_headers", srcs = ['_inttypes.h', '_limits.h', '_stdint.h', '_types.h', 'endian.h', 'metadata.h', 'param.h', 'setjmp.h'], visibility = ["//stand/liblua:__pkg__"])
