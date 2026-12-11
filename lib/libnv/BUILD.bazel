@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 
 cc_library(
     name = "internal_headers",
@@ -10,7 +11,7 @@ cc_library(
 # The same source declaration controls compilation and installed archive order.
 _SOURCES = ["//sys/contrib/libnv:cnvlist.c", "//sys/contrib/libnv:dnvlist.c",
     "msgio.c", "//sys/contrib/libnv:nvlist.c", "//sys/contrib/libnv:bsd_nvpair.c"]
-cc_library(
+bsd_cc_library(
     name = "nv",
     srcs = _SOURCES + ["//sys/contrib/libnv:nv_impl.h", "//sys/contrib/libnv:nvlist_impl.h",
         "//sys/contrib/libnv:nvpair_impl.h"],
@@ -34,7 +35,7 @@ cc_shared_library(
 )
 
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-bsd_component_archive(name = "static_archive", groups = [":nv"], ordered_sources = _SOURCES, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":nv_archive_variants"], ordered_sources = _SOURCES, visibility = ["//visibility:public"])
 
 load(":installation.bzl", "libnv_installation")
 libnv_installation(name = "install_manifest")

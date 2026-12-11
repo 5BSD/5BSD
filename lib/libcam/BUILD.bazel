@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _PLATFORM = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
 cc_library(name = "headers", hdrs = ["camlib.h", "scsi_wrap.h"], deps = ["//sys/cam:headers"], strip_include_prefix = ".", visibility = ["//visibility:public"])
-cc_library(name = "cam", srcs = ['camlib.c', 'scsi_cmdparse.c', '//sys/cam:scsi/scsi_all.c', '//sys/cam:scsi/scsi_da.c', '//sys/cam:scsi/scsi_sa.c', '//sys/cam:cam.c', '//sys/cam:ata/ata_all.c', '//sys/cam:nvme/nvme_all.c', '//sys/dev/nvme:nvme_util.c', '//sys/cam:scsi/smp_all.c', 'scsi_wrap.c'],
+bsd_cc_library(name = "cam", srcs = ['camlib.c', 'scsi_cmdparse.c', '//sys/cam:scsi/scsi_all.c', '//sys/cam:scsi/scsi_da.c', '//sys/cam:scsi/scsi_sa.c', '//sys/cam:cam.c', '//sys/cam:ata/ata_all.c', '//sys/cam:nvme/nvme_all.c', '//sys/dev/nvme:nvme_util.c', '//sys/cam:scsi/smp_all.c', 'scsi_wrap.c'],
     deps = [":headers", "//lib/libsbuf:sbuf"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":cam"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":cam_archive_variants"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 cc_shared_library(name = "cam_shared", deps = [":cam"], dynamic_deps = ["//lib/libsbuf:sbuf_shared"],
     shared_lib_name = "libcam.so.7", user_link_flags = ["-Wl,-soname,libcam.so.7", "-Wl,--fatal-warnings,--warn-shared-textrel"],
     target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
