@@ -1344,17 +1344,21 @@ ATF_TC_CLEANUP(opath_as_vnode, tc)
  * EINVAL, after every check of the open, and an open that created the
  * file has no O_TRUNC left (vn_open_cred), so it succeeds.  The served
  * open answers each row as the unattached open of the backing tree does,
- * and neither truncates anything.
+ * and neither truncates anything.  Regular files only: this tree mode
+ * (iii-a) serves no directory or symbolic link (those names resolve in the
+ * real namespace, where the prefix does not exist).  The served directory
+ * and O_NOFOLLOW link take the same completion path; they are not pinned
+ * here.
  */
 enum {
-	OT_A, OT_A_CREAT, OT_NEW, OT_NEW_EXCL, OT_DIR, OT_LINK, OT_MISSING,
+	OT_A, OT_A_CREAT, OT_NEW, OT_NEW_EXCL, OT_MISSING,
 	OT_A_SIZE, OT_NEW_THERE, OT_NEW_EXCL_THERE, OT__N
 };
 _Static_assert(OT__N <= RES_MAX, "RES_MAX");
 
 static const char *const ot_names[OT__N] = {
 	"existing", "existing, O_CREAT", "new, O_CREAT", "new, O_CREAT|O_EXCL",
-	"directory", "symbolic link, O_NOFOLLOW", "missing", "size of a",
+	"missing", "size of a",
 	"new file left", "O_EXCL file left",
 };
 
@@ -1386,8 +1390,6 @@ c_opath_trunc(struct srv *s, int *r)
 	r[OT_NEW] = ot_open(base, "ot_new", O_PATH | O_CREAT | O_TRUNC);
 	r[OT_NEW_EXCL] = ot_open(base, "ot_excl",
 	    O_PATH | O_CREAT | O_EXCL | O_TRUNC);
-	r[OT_DIR] = ot_open(base, "d", O_PATH | O_TRUNC);
-	r[OT_LINK] = ot_open(base, "l", O_PATH | O_NOFOLLOW | O_TRUNC);
 	r[OT_MISSING] = ot_open(base, "ot_missing", O_PATH | O_TRUNC);
 	snprintf(path, sizeof(path), "%s/a", base);
 	r[OT_A_SIZE] = stat(path, &st) == 0 ? (int)st.st_size : -errno;
@@ -1411,8 +1413,6 @@ ATF_TC_BODY(opath_otrunc, tc)
 	ATF_CHECK_EQ(EINVAL, vnode[OT_A_CREAT]);
 	ATF_CHECK_EQ(0, vnode[OT_NEW]);
 	ATF_CHECK_EQ(0, vnode[OT_NEW_EXCL]);
-	ATF_CHECK_EQ(EINVAL, vnode[OT_DIR]);
-	ATF_CHECK_EQ(EINVAL, vnode[OT_LINK]);
 	ATF_CHECK_EQ(ENOENT, vnode[OT_MISSING]);
 	ATF_CHECK_EQ(7, vnode[OT_A_SIZE]);
 	ATF_REQUIRE_EQ(0, unlink("backing/ot_new"));
