@@ -1005,6 +1005,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/wlan_xauth:arm64_module_product",
     "//sys/modules/xdr:arm64_module_product",
     "//sys/modules/xz:arm64_module_product",
+    "//sys/modules/zfs:arm64_module_product",
     "//sys/modules/zlib:arm64_module_product",
     "//sys/modules/dq:arm64_module_product",
     "//sys/modules/mac_abac:arm64_module_product",
