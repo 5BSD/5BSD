@@ -51,11 +51,21 @@ bsd_source_headers(name = "device_families_module_context_10", hdrs = ["vmci/vmc
 
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
 
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
 load("//tools/build/bazel:kernel_amd64.bzl", "AMD64_KERNEL_WARNING_FLAGS")
 
 amd64_generic_module_objects(name = "pvscsi_pvscsi_module", srcs = ["pvscsi/pvscsi.c"],
     deps = ["//sys/dev/pci:pci_ethernet_headers", "//sys/cam:isci_kernel_isci_io_request_headers", "//sys/dev/nvme:isci_kernel_isci_headers", "//sys/net:core_kernel_kern_jail_headers", "//sys/netinet:tracing_core_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/mmc:isci_kernel_isci_headers", "//sys/dev/vmware:peripheral_devices_kernel_pvscsi_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:storage_hba_kernel_opt_cam_header", "//sys/dev/pci:pci_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [])
+
+# ARM64 GENERIC selects the same PCI pvscsi leaf with the GENERIC CAM options.
+cross_generic_module_objects(
+    arch = "arm64",
+    name = "pvscsi_pvscsi_module",
+    srcs = ["pvscsi/pvscsi.c"],
+    deps = ["//sys/dev/pci:pci_ethernet_headers", "//sys/cam:isci_kernel_isci_io_request_headers", "//sys/dev/nvme:isci_kernel_isci_headers", "//sys/net:core_kernel_kern_jail_headers", "//sys/netinet:tracing_core_headers", "//sys/netinet6:usb_net_if_ure_headers", "//sys/dev/mmc:isci_kernel_isci_headers", "//sys/dev/vmware:peripheral_devices_kernel_pvscsi_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/pci:pci_if_headers"],
+)
 
 amd64_generic_module_objects(name = "vmci_vmci_module", srcs = ["vmci/vmci.c"],
     deps = ["//sys/dev/pci:pci_ethernet_headers", "//sys/dev/vmware:device_families_module_context_1", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
