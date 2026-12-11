@@ -615,7 +615,8 @@ chk_m4(int undo)
 	pthread_t t;
 
 	rfd = root_fd();
-	pod = mkdom(rfd, "m4", NULL);
+	/* one domain per call: a key that exists is opened, with its counters */
+	pod = mkdom(rfd, undo ? "m4u" : "m4", NULL);
 	c1 = mkdom(pod, "c1", NULL);
 	c2 = mkdom(pod, "c2", NULL);
 	CK(tm_limit(pod, 1000) == 0);
@@ -648,22 +649,23 @@ chk_m4(int undo)
 	}
 	/*
 	 * The undo of the lower levels: the reservation passes the read-only
-	 * pass, charges the child, and finds the pod's limit lowered under it
-	 * (parked between the two), so the pod refuses and the child's charge
+	 * pass (700 + 250 <= 1000), is parked before it charges the child, the
+	 * pod's limit is lowered to 900 (usage 700: allowed), and then the child
+	 * is charged and the pod refuses (700 + 250 > 900): the child's charge
 	 * must go back.
 	 */
-	a = (struct rsv){ c2, 1, 400, -1 };
+	a = (struct rsv){ c2, 1, 250, -1 };
 	CK(sysctlbyname("debug.rdom.mem_before_cas_pause", NULL, NULL, &one,
 	    sizeof(one)) == 0);
 	CK(pthread_create(&t, NULL, rsv_thread, &a) == 0);
 	CK(sysctl_wait("debug.rdom.mem_before_cas_pause_wait", 1) == 0);
-	CK(tm_limit(pod, 700) == 0);
+	CK(tm_limit(pod, 900) == 0);
 	CK(sysctlbyname("debug.rdom.mem_before_cas_pause_release", NULL, NULL,
 	    &one, sizeof(one)) == 0);
 	CK(pthread_join(t, NULL) == 0);
 	CK(a.rc == ENOMEM);
 	ST(c2, UNLIM, 0, 0, 0, 0);
-	ST(pod, 700, 700, 0, 1, 0);
+	ST(pod, 900, 700, 0, 1, 0);
 	CK(tm_state(1) == RDOM_CH_FREE);
 	return (0);
 }
