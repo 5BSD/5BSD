@@ -245,18 +245,31 @@ stack_ufs(struct stack *st, bool passthrough)
 static inline void
 stack_zfs(struct stack *st)
 {
-	char cwd[PATH_MAX];
 
 	memset(st, 0, sizeof(*st));
 	st->zfs = true;
-	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
-	snprintf(st->mnt, sizeof(st->mnt), "%s/mnt", cwd);
+	/*
+	 * Mounted outside the work directory: a pool that cannot be resumed
+	 * stays suspended, and kyua's unmount of a work directory under it
+	 * would sleep for ever.
+	 */
 	snprintf(st->pool, sizeof(st->pool), "vc%d", (int)getpid());
+	snprintf(st->mnt, sizeof(st->mnt), "/var/tmp/mapstate-%s", st->pool);
 	vc_md(STORE_DISK, st->md, sizeof(st->md));
 	vc_create(st->md, STORE_DISK, st->vc, sizeof(st->vc));
+	vc_note("dir", st->mnt);
 	ATF_REQUIRE(vc_sh("zpool create -o failmode=continue -O sync=standard "
 	    "-O mountpoint=%s %s /dev/%s", st->mnt, st->pool, st->vc) == 0);
 	vc_note("pool", st->pool);
+}
+
+/* Whether a pool is suspended (zpool(8) health "SUSPENDED"). */
+static inline bool
+vc_suspended(const char *pool)
+{
+
+	return (vc_sh("zpool list -H -o health %s | grep -qx SUSPENDED",
+	    pool) == 0);
 }
 
 /* Whether path is the root of a mounted file system. */
@@ -291,9 +304,14 @@ stack_cut(struct stack *st, const char *mode, intmax_t seed)
 		 * fail), and no export, forced or not, returns while it is
 		 * suspended.  The copy is already taken, so the cache is
 		 * rearmed, the pool resumed onto the disk below and exported.
+		 * A pool that does not resume (no valid label reached the
+		 * disk) is left suspended, outside the work directory.
 		 */
 		VC_OK(vc_ctl("rearm", st->vc, NULL, 0, NULL, NULL));
-		ATF_REQUIRE(vc_sh("zpool clear %s", st->pool) == 0);
+		(void)vc_sh("zpool clear %s", st->pool);
+		ATF_REQUIRE_MSG(!vc_suspended(st->pool), "pool %s did not "
+		    "resume after the cut: the disk below holds no valid "
+		    "label, so the pool stays suspended", st->pool);
 		ATF_REQUIRE(vc_sh("zpool export %s", st->pool) == 0);
 		VC_OK(vc_ctl("destroy", st->vc, "force", 1, NULL, NULL));
 		ATF_REQUIRE(vc_sh("zpool import -d /dev/%s %s", st->copy,
@@ -326,8 +344,7 @@ stack_teardown(struct stack *st)
 		ATF_REQUIRE(vc_sh("umount %s", st->mnt) == 0);
 	ATF_REQUIRE(vc_sh("mdconfig -d -u %s", st->copy) == 0);
 	ATF_REQUIRE(vc_sh("mdconfig -d -u %s", st->md) == 0);
-	if (!st->zfs)
-		ATF_REQUIRE(rmdir(st->mnt) == 0);
+	ATF_REQUIRE(rmdir(st->mnt) == 0);
 }
 
 /* Undo what VC_RESOURCES lists, newest first (a case's cleanup). */
@@ -352,9 +369,14 @@ vc_cleanup(void)
 	while (n-- > 0) {
 		if (sscanf(lines[n], "%7s %1023s", kind, name) != 2)
 			continue;
-		if (strcmp(kind, "pool") == 0)
-			(void)vc_sh("zpool clear %s; zpool export -f %s || "
-			    "zpool destroy -f %s", name, name, name);
+		if (strcmp(kind, "pool") == 0) {
+			/* Never an export of a suspended pool: it sleeps. */
+			(void)vc_sh("zpool clear %s", name);
+			if (!vc_suspended(name))
+				(void)vc_sh("zpool export -f %s || "
+				    "zpool destroy -f %s", name, name);
+		} else if (strcmp(kind, "dir") == 0)
+			(void)rmdir(name);
 		else if (strcmp(kind, "mnt") == 0)
 			(void)vc_sh("umount -f %s", name);
 		else if (strcmp(kind, "vc") == 0)
