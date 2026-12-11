@@ -97,7 +97,14 @@ the shared
 pointer advances only after combined publication and final source-provenance
 checks. Debug-malloc test publication is always a candidate and cannot advance
 .Pa latest .
-ARM64 currently supports the maintained kernel-identity-only profile. AMD64
+AMD64 and ARM64 packages qualify a deterministic bundle of the GENERIC
+configuration output directory and kernel, validate its paths and file types,
+extract it under
+.Pa /usr/obj ,
+and check the kernel hash against the package before import. Native hardware
+profiles require a target-native builder. ARM64's maintained profile selects
+Wi-Fi firmware and both Bluetooth firmware ports; cross-host Bazel package
+plans reject that profile before qualification. AMD64
 native-port publication uses a receipt-bound Bazel KERNBUILDDIR bundle
 containing the GENERIC config-generated files and matching kernel. Bazel emits the
 .Pa 5BSD-src
@@ -1609,17 +1616,10 @@ and combined-publication checks. It may advance the repository's
 link only after complete publication and provenance verification;
 .Fl -candidate-publication
 leaves that link unchanged. Package publication does not install packages or
-reboot the host. Only the GENERIC kernel is currently supported. The package workflow
-separately qualifies the GENERIC kernel tree on AMD64 and ARM64. It qualifies a
-deterministic bundle of the configuration output directory and kernel,
-validates its paths and file types, extracts it under
-.Pa /usr/obj ,
-and checks the kernel hash against the package before import. The tree
-contains config-generated headers and sources used by native port modules;
-Make continues to run system-packages and the hardware publication checks.
-Native hardware profiles require a target-native builder. ARM64's maintained
-profile selects Wi-Fi firmware and both Bluetooth firmware ports; cross-host
-Bazel package plans reject that profile before qualification.
+reboot the host. Only the GENERIC kernel is currently supported. The package
+workflow separately qualifies the GENERIC kernel tree. The tree contains
+config-generated headers and sources used by native port modules; Make
+continues to run system-packages and the hardware publication checks.
 Nonempty src.conf, make.conf or
 source-environment overrides, custom kernel directories, incremental mode,
 debug profile and signed bundle output are rejected because their semantics
@@ -1749,9 +1749,10 @@ kernel.
 That publication carries the same production-malloc, single-kernel and
 kernel-object identity checks; it makes no statement about hardware support
 on the target.
-The profile is selected by architecture, so an arm64 board kernel is published
-the same way.
-Such a generation holds no hardware packages for
+The default profile is selected by target architecture. The maintained ARM64
+profile selects firmware ports, so a foreign-target ARM64 packages request is
+rejected and requires a native ARM64 builder. A generation built with a
+no-port profile holds no hardware packages for
 .Xr fwget 8
 to install: on a machine where a device selects one, hardware installation
 fails rather than fetching a foreign module, and a scripted installation
@@ -3135,18 +3136,25 @@ An optional bootstrap-sdk-receipt selects an independently acquired and
 materialized bootstrap SDK. When present, toolchain-workspace must be that
 receipt's exact workspace. The source graph re-verifies its external input,
 archive inventory, host/target architecture and materialized file hashes
-before Bazel actions. The current maintained source graph has no configured
-signature trust store, so it rejects signed manifests; an unsigned manifest
-requires an explicit allow_unsigned input decision. This path does not yet
-establish a production trust policy for external SDK releases.
+before Bazel actions. Signed manifests require both bootstrap-sdk-trust-store
+and bootstrap-sdk-trust-policy-sha256 in format-5 input. The trust store is
+format-1 JSON with a nonempty keys array; each entry names a unique key_id and
+an absolute public_key path to an Ed25519 PEM key. The policy digest pins the
+exact trust-store bytes. OpenSSL Ed25519 verification rejects unknown key IDs
+and malformed signatures. Key and policy digests are included in the
+source-graph input bindings and successful receipt. Do not enable a release
+key until its provisioning and rotation policy are established. Unsigned
+manifests remain available only through explicit allow_unsigned for test
+fixtures and cannot claim signature trust.
 The build-bsd plan reports that receipt verification is pending before Bazel
 actions, along with the execution-host and requested-target architectures and
 the applicable signature policy; this is a plan declaration, not evidence of
 verification. A successful source-graph receipt records the verified host and
 target architectures, archive and manifest digests, and whether the SDK was
 accepted through a trusted signature verifier or explicit unsigned allowance.
-The current source graph can produce only the latter result because it has no
-configured signature verifier.
+For signed input it also records key ID and public-key and trust-policy
+digests. Plan metadata is a declaration of pending verification, not evidence
+that a release SDK or release key has qualified.
 Paths must be absolute; targets must be a nonempty array of explicit source labels.
 For cross-target builds, the frontend binds
 .Li llvm_host_triple

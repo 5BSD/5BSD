@@ -214,6 +214,74 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "exactly one expected kernel artifact"):
                 WORKFLOW.verify_kernel_artifact(kernel_qualification, "amd64")
 
+    def test_arm64_kernel_package_matches_receipt_bound_kernel_before_import(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            kernel = b"qualified ARM64 GENERIC kernel\n"
+            kernel_qualification = root / "kernel-qualification"
+            capture = kernel_qualification / "artifacts"
+            capture.mkdir(parents=True)
+            kernel_file = capture / "kernel"
+            kernel_file.write_bytes(kernel)
+            helper_path = SCRIPT.resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            helper_spec = importlib.util.spec_from_file_location("kernel_build_tree_arm64", helper_path)
+            helper = importlib.util.module_from_spec(helper_spec)
+            helper_spec.loader.exec_module(helper)
+            config_tree = root / "config-tree"
+            config_tree.mkdir()
+            for name in helper.REQUIRED_PATHS:
+                if name != "kernel":
+                    (config_tree / name).write_bytes((name + "\n").encode())
+            (config_tree / "machine").symlink_to("/usr/src/sys/arm64/include")
+            bundle = capture / "bundle.tar"
+            bundle_hash = helper.create(config_tree, kernel_file, bundle, architecture="aarch64")
+            bundle_bytes = bundle.read_bytes()
+            kernel_manifest = {"format": 1, "targets": [{
+                "target": {"label": "//sys/arm64/conf:generic_kernel_build_tree"},
+                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
+                             "file": "bundle.tar", "size": len(bundle_bytes),
+                             "sha256": bundle_hash}]}]}
+            kernel_manifest_bytes = json.dumps(kernel_manifest).encode()
+            (capture / "manifest.json").write_bytes(kernel_manifest_bytes)
+            (kernel_qualification / "receipt.json").write_text(json.dumps({
+                "status": "passed", "target_kind": "kernel", "target_architecture": "aarch64",
+                "targets": ["//sys/arm64/conf:generic_kernel_build_tree"],
+                "artifacts": {"manifest": "artifacts/manifest.json",
+                              "sha256": hashlib.sha256(kernel_manifest_bytes).hexdigest()}}))
+
+            package_qualification = root / "package-qualification"
+            package_capture = package_qualification / "artifacts"
+            package_capture.mkdir(parents=True)
+            package_file = package_capture / "kernel.pkg"
+            with tarfile.open(package_file, "w", format=tarfile.USTAR_FORMAT) as archive:
+                info = tarfile.TarInfo("./boot/kernel/kernel")
+                info.size = len(kernel)
+                archive.addfile(info, io.BytesIO(kernel))
+            package_bytes = package_file.read_bytes()
+            package_manifest = {"format": 1, "targets": [{
+                "target": {"label": "//:arm64_system_packages"},
+                "outputs": [{"name": "bazel-out/freebsd-opt/bin/arm64_system_packages/5BSD-kernel-generic-1.pkg",
+                             "file": "kernel.pkg", "size": len(package_bytes),
+                             "sha256": hashlib.sha256(package_bytes).hexdigest()}]}]}
+            package_manifest_bytes = json.dumps(package_manifest).encode()
+            (package_capture / "manifest.json").write_bytes(package_manifest_bytes)
+            (package_qualification / "receipt.json").write_text(json.dumps({
+                "status": "passed", "target_kind": "userland", "target_architecture": "aarch64",
+                "targets": ["//:arm64_system_packages"],
+                "artifacts": {"manifest": "artifacts/manifest.json",
+                              "sha256": hashlib.sha256(package_manifest_bytes).hexdigest()}}))
+
+            tree = WORKFLOW.verify_kernel_package_binding(
+                package_qualification, kernel_qualification, "aarch64", root / "kernel-tree")
+            self.assertEqual((tree / "kernel").read_bytes(), kernel)
+            identity = json.loads((tree / "kernel-identity.json").read_text())
+            self.assertEqual(identity["status"], "verified")
+            self.assertEqual(identity["architecture"], "aarch64")
+            self.assertEqual(identity["target"], "//sys/arm64/conf:generic_kernel_build_tree")
+            self.assertEqual(identity["kernel_sha256"], hashlib.sha256(kernel).hexdigest())
+            self.assertEqual(identity["artifact_sha256"], bundle_hash)
+            self.assertEqual((tree / "machine").readlink(), Path("/usr/src/sys/arm64/include"))
+
     def test_kernel_package_mismatch_rejected_before_tree_creation(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
