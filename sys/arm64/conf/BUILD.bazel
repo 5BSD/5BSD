@@ -81,6 +81,10 @@ cc_library(name = "bnxt_en_opt_inet6_header", hdrs = [":opt_inet6"], strip_inclu
 cc_library(name = "bnxt_en_opt_rss_header", hdrs = [":opt_rss"], strip_include_prefix = "generic_options",
     visibility = ["//sys/dev/bnxt:__pkg__"])
 
+# ARM64 BNXT RDMA module Ratelimit option from GENERIC.
+cc_library(name = "bnxt_re_opt_ratelimit_header", hdrs = [":opt_ratelimit"], strip_include_prefix = "generic_options",
+    visibility = ["//sys/dev/bnxt:__pkg__"])
+
 # ARM64 IXL module options from the selected GENERIC configuration.
 bsd_tree_file(name = "opt_ixl", tree = ":generic_config", member = "opt_ixl.h",
     output = "generic_options/opt_ixl.h", python = "@bsd_sdk//toolchain:extra_python",
