@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
-bsd_source_headers(name = "loader_fdt_headers", hdrs = ['fdt_platform.h'], visibility = ["//stand/fdt:__pkg__", "//stand/efi/fdt:__pkg__"])
+bsd_source_headers(name = "loader_fdt_headers", hdrs = ['fdt_platform.h'], visibility = ["//stand/fdt:__pkg__", "//stand/efi/fdt:__pkg__", "//stand/kboot/kboot:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")

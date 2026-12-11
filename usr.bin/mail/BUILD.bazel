@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-cc_binary(name = 'mail', srcs = ['version.c', 'cmd1.c', 'cmd2.c', 'cmd3.c', 'cmdtab.c', 'collect.c', 'edit.c', 'fio.c', 'getname.c', 'head.c', 'v7.local.c', 'lex.c', 'list.c', 'main.c', 'names.c', 'popen.c', 'quit.c', 'send.c', 'strings.c', 'temp.c', 'tty.c', 'util.c', 'vars.c', 'def.h', 'extern.h', 'glob.h', 'pathnames.h', 'rcv.h'], deps = [], dynamic_deps = [], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = 'mail', srcs = ['version.c', 'cmd1.c', 'cmd2.c', 'cmd3.c', 'cmdtab.c', 'collect.c', 'edit.c', 'fio.c', 'getname.c', 'head.c', 'v7.local.c', 'lex.c', 'list.c', 'main.c', 'names.c', 'popen.c', 'quit.c', 'send.c', 'strings.c', 'temp.c', 'tty.c', 'util.c', 'vars.c', 'def.h', 'extern.h', 'glob.h', 'pathnames.h', 'rcv.h'], deps = [], dynamic_deps = [], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = 'mail', manual = 'mail.1', package = 'utilities', bindir = "/usr/bin", man_section = '1', aliases = ["Mail", "mailx"], extra_entries = [":help", ":tildehelp", ":configuration"])
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

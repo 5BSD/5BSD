@@ -278,6 +278,19 @@ class ModuleInventoryTests(unittest.TestCase):
                              'cross(arch = "arm64", module = "other", objects = [])\n')
             rows = module_description(root, Path("example"), "example")["arm64_module_declarations"]
             self.assertEqual(rows, [{"macro": "cross_generic_module", "module": "example", "line": 2}])
+
+    def test_arm64_firmware_products_are_recognized_from_literal_arch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            module = root / "sys/modules/example"
+            module.mkdir(parents=True)
+            build = module / "BUILD.bazel"
+            build.write_text('load("//tools/build/bazel:bsd_firmware_module.bzl", fw = "bsd_firmware_module")\n'
+                             'fw(arch = "amd64", module = "example", images = [])\n'
+                             '[fw(arch = a, module = "example", images = []) for a in ["arm64"]]\n'
+                             'fw(arch = "arm64", module = "other", images = [])\n')
+            rows = module_description(root, Path("example"), "example")["arm64_module_declarations"]
+            self.assertEqual(rows, [{"macro": "bsd_firmware_module", "module": "example", "line": 3}])
             build.write_text('load("//unrelated:rules.bzl", "cross_generic_module")\n'
                              'cross_generic_module(arch = "arm64", module = "example", objects = [])\n')
             self.assertEqual(module_description(root, Path("example"), "example")["arm64_module_declarations"], [])

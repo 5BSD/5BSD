@@ -1,17 +1,29 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_import")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 load("//tools/build/bazel:bsd_dtrace.bzl", "bsd_dtrace_header", "bsd_dtrace_cc_objects")
+load("//tools/build/bazel:bsd_dtrace_bootstrap.bzl", "target_dtrace_bootstrap")
+_DTRACE_BOOTSTRAP = target_dtrace_bootstrap()
 _TRACE = "//tools/build/bazel/config:dtrace_enabled"
+_HOST_CPP = select({"@platforms//cpu:aarch64": "@bsd_sdk//toolchain/host:bin/cpp", "//conditions:default": "@bsd_sdk//toolchain:bin/cpp"})
+_HOST_LD = select({"@platforms//cpu:aarch64": "@bsd_sdk//toolchain/host:bin/ld.lld", "//conditions:default": "@bsd_sdk//toolchain:bin/ld.lld"})
+_HOST_OBJCOPY = select({"@platforms//cpu:aarch64": "@bsd_sdk//toolchain/host:bin/llvm-objcopy", "//conditions:default": "@bsd_sdk//toolchain:bin/llvm-objcopy"})
+_HOST_TOOL_INPUTS = select({
+    "@platforms//cpu:aarch64": ["@bsd_sdk//toolchain/host:compile_inputs", "@bsd_sdk//toolchain/host:link_inputs", "@bsd_sdk//toolchain/host:objcopy_inputs"],
+    "//conditions:default": ["@bsd_sdk//toolchain:compile_inputs", "@bsd_sdk//toolchain:link_inputs", "@bsd_sdk//toolchain:objcopy_inputs"],
+})
 bsd_dtrace_header(
     name = "provider", source = "fileowner_provider.d", output = "fileowner_provider.h",
     flags = ["-C", "-x", "nolibs"], object_path_mode = "relative",
-    dtrace = "//cddl/usr.sbin/dtrace:bootstrap", cpp = "@bsd_sdk//toolchain:bin/cpp",
-    linker = "@bsd_sdk//toolchain:bin/ld.lld", objcopy = "@bsd_sdk//toolchain:bin/llvm-objcopy",
+    dtrace = _DTRACE_BOOTSTRAP.tool, cpp = _HOST_CPP,
+    linker = _HOST_LD, objcopy = _HOST_OBJCOPY,
     drti = "//cddl/lib/drti:drti",
-    runtime_libraries = ["//cddl/usr.sbin/dtrace:bootstrap_runtime"],
-    tool_inputs = [ "@bsd_sdk//toolchain:compile_inputs",
-        "@bsd_sdk//toolchain:link_inputs", "@bsd_sdk//toolchain:objcopy_inputs"], static_anchor = False,
+    runtime_libraries = _DTRACE_BOOTSTRAP.runtime,
+    tool_inputs = _HOST_TOOL_INPUTS, static_anchor = False,
 )
 cc_library(name = "provider_headers", hdrs = [":provider"], strip_include_prefix = ".")
 

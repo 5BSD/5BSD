@@ -84,6 +84,7 @@ def world_package_families():
         "//packages/libyaml:family",
         "//packages/locales:family",
         "//packages/mandoc:family",
+        "//packages/mapstate:family",
         "//packages/mtree:family",
         "//packages/ncurses:family",
         "//packages/netmap:family",
@@ -166,6 +167,7 @@ def world_package_families():
     families += select({"//tools/build/bazel/config:package_bluetooth_tests": ["//packages/bluetooth-tests:family"], "//conditions:default": []})
     families += select({"//tools/build/bazel/config:package_bhyve_tests": ["//packages/waspnest-tests:family"], "//conditions:default": []})
     families += select({"//tools/build/bazel/config:tests_enabled": ["//packages/bsd-build-tests:family", "//packages/libjail-tests:family", "//packages/runtime-tests:family", "//packages/pam-tests:family"], "//conditions:default": []})
+    families += select({"//tools/build/bazel/config:tests_enabled": ["//packages/mapstate-tests:family"], "//conditions:default": []})
     families += select({"//tools/build/bazel/config:package_openssl_tests": ["//packages/capsign-tests:family"], "//conditions:default": []})
     families += select({"//tools/build/bazel/config:tests_enabled": ["//packages/capsule-tests:family", "//packages/capsulectl-tests:family"], "//conditions:default": []})
     families += select({"//tools/build/bazel/config:package_dtrace_tests": ["//packages/bsdinstruments-tests:family", "//packages/bsdtrace-provider-tests:family", "//packages/libtracecmp-tests:family"], "//conditions:default": []})

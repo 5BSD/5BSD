@@ -42,3 +42,22 @@ amd64_generic_module_objects(name = "bhnd_bhnd_pwrctl_if_module", srcs = [":bhnd
 amd64_generic_module_objects(name = "bhnd_bhnd_pwrctl_hostb_if_module", srcs = [":bhnd_pwrctl_hostb_if_module_source"],
     deps = ["//sys/dev/bhnd:broadcom_module_context_4", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_hostb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :bhnd_pwrctl_hostb_if_module_source)=bhnd_pwrctl_hostb_if.c", "-fdebug-prefix-map=$(execpath :bhnd_pwrctl_hostb_if_module_source)=bhnd_pwrctl_hostb_if.c"])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_pwrctl_module", srcs = ["bhnd_pwrctl.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_4", "//sys/dev/bhnd/nvram:broadcom_module_context_1", "//sys/dev/bhnd/cores/chipc:broadcom_module_context_6", "//sys/dev/bhnd/cores/pmu:broadcom_module_context_1", "//sys/dev/bhnd/cores/chipc/pwrctl:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc:bhnd_chipc_if_headers", "//sys/dev/bhnd/cores/pmu:bhnd_pmu_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_hostb_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_pwrctl_subr_module", srcs = ["bhnd_pwrctl_subr.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_4", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/bhndb:broadcom_module_context_0", "//sys/dev/bhnd/cores/chipc:broadcom_module_context_7", "//sys/dev/bhnd/cores/pmu:broadcom_module_context_1", "//sys/dev/bhnd/cores/chipc/pwrctl:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc:bhnd_chipc_if_headers", "//sys/dev/bhnd/cores/pmu:bhnd_pmu_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_hostb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_pwrctl_if_module", srcs = [":bhnd_pwrctl_if_module_source"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_4", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :bhnd_pwrctl_if_module_source)=bhnd_pwrctl_if.c", "-fdebug-prefix-map=$(execpath :bhnd_pwrctl_if_module_source)=bhnd_pwrctl_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_pwrctl_hostb_if_module", srcs = [":bhnd_pwrctl_hostb_if_module_source"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_4", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_hostb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :bhnd_pwrctl_hostb_if_module_source)=bhnd_pwrctl_hostb_if.c", "-fdebug-prefix-map=$(execpath :bhnd_pwrctl_hostb_if_module_source)=bhnd_pwrctl_hostb_if.c"])

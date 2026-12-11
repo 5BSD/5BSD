@@ -4,3 +4,7 @@ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 # Original export policy and complete link order.
 amd64_generic_module(module = "siba", objects = ["//sys/dev/bhnd:siba_siba_module_object_files", "//sys/dev/bhnd:siba_siba_subr_module_object_files", "//sys/dev/bhnd:siba_siba_erom_module_object_files"],
     object_order = ["siba.o", "siba_subr.o", "siba_erom.o"], export_all = True)
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "siba", objects = ["//sys/dev/bhnd:arm64_siba_siba_module_object_files", "//sys/dev/bhnd:arm64_siba_siba_subr_module_object_files", "//sys/dev/bhnd:arm64_siba_siba_erom_module_object_files"],
+    object_order = ["siba.o", "siba_subr.o", "siba_erom.o"], export_all = True)

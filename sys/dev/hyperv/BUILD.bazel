@@ -129,6 +129,7 @@ bsd_source_headers(name = "firewire_hyperv_module_context_13", hdrs = ["include/
     visibility = ["//sys/dev/hyperv/vmbus:__pkg__"])
 
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 
 load("//tools/build/bazel:kernel_amd64.bzl", "AMD64_KERNEL_WARNING_FLAGS")
 
@@ -136,9 +137,15 @@ amd64_generic_module_objects(name = "hv_hid_hv_hid_module", srcs = ["input/hv_hi
     deps = ["//sys/dev/evdev:device_io_kernel_hidquirk_headers", "//sys/dev/hid:device_io_kernel_uaudio_headers", "//sys/dev/hyperv:firewire_hyperv_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/hid:hid_if_headers", "//sys/dev/hyperv/vmbus:vmbus_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [])
 
+cross_generic_module_objects(arch = "arm64", name = "hv_hid_hv_hid_module", srcs = ["input/hv_hid.c"],
+    deps = ["//sys/dev/evdev:device_io_kernel_hidquirk_headers", "//sys/dev/hid:device_io_kernel_uaudio_headers", "//sys/dev/hyperv:firewire_hyperv_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/hid:hid_if_headers", "//sys/dev/hyperv/vmbus:vmbus_if_headers"])
+
 amd64_generic_module_objects(name = "hv_sock_hv_sock_module", srcs = ["hvsock/hv_sock.c"],
     deps = ["//sys/net:tracing_core_headers", "//sys/dev/hyperv/vmbus:firewire_hyperv_module_context_0", "//sys/dev/hyperv:firewire_hyperv_module_context_1", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [])
+
+cross_generic_module_objects(arch = "arm64", name = "hv_sock_hv_sock_module", srcs = ["hvsock/hv_sock.c"],
+    deps = ["//sys/net:tracing_core_headers", "//sys/dev/hyperv/vmbus:firewire_hyperv_module_context_0", "//sys/dev/hyperv/vmbus:arm64_register_headers", "//sys/dev/hyperv:firewire_hyperv_module_context_1", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
 
 amd64_generic_module_objects(name = "hv_netvsc_hn_nvs_module", srcs = ["netvsc/hn_nvs.c"],
     deps = ["//sys/vm:tracing_module_headers", "//sys/net:virtualization_kernel_hn_nvs_headers", "//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/netinet:virtualization_kernel_hn_nvs_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/hyperv:firewire_hyperv_module_context_2", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:core_kernel_opt_inet_header", "//sys/amd64/conf:core_kernel_opt_inet6_header"],

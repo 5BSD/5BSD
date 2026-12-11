@@ -28,7 +28,11 @@ _SHARED = ["//cddl/lib/libctf:ctf_shared", "//lib/libelf:elf_shared", "//lib/lib
 def dtraced_production():
     # One compilation context permits mutually including source sys headers.
     # Absolute workspace stripping preserves Make's -I sys include spellings.
-    cc_library(name = "source_kernel_headers", hdrs = ["//sys/amd64/include:dtraced_userland_headers", "//sys/bsm:dtraced_userland_headers", "//sys/dev/vmm:dtraced_userland_headers", "//sys/sys:dtraced_userland_headers"],
+    cc_library(name = "source_kernel_headers", hdrs = select({
+            "@platforms//cpu:x86_64": ["//sys/amd64/include:dtraced_userland_headers"],
+            "@platforms//cpu:aarch64": ["//sys/arm64/include:dtraced_userland_headers"],
+            "//conditions:default": [],
+        }) + ["//sys/bsm:dtraced_userland_headers", "//sys/dev/vmm:dtraced_userland_headers", "//sys/sys:dtraced_userland_headers"],
         strip_include_prefix = "/sys")
     # This candidate rejects other architectures rather than enabling LTO on
     # Make-excluded platforms such as RISC-V. Cross-platform closure is pending.
@@ -60,7 +64,10 @@ def dtraced_production():
             select({"//tools/build/bazel/config:dtraced_debug_enabled": ["-DDTRACED_DEBUG"], "//conditions:default": []}) +
             select({"//tools/build/bazel/config:werror_enabled": ["-Werror"], "//conditions:default": []}),
         linkopts = ["-pie", "-Wl,-z,now", "-Wl,-z,relro"] + lto + sanitize,
-        target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+        target_compatible_with = ["@platforms//os:freebsd"] + select({
+            "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
         visibility = ["//visibility:public"],
     )
     native.filegroup(name = "source_objects", srcs = [":dtraced"], output_group = "compilation_outputs", visibility = ["//visibility:public"])

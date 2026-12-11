@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
 
 amd64_generic_module(module = "kbdmux", objects = ["//sys/dev/kbdmux:kbdmux_kbdmux_module_object_files"], object_order = ["kbdmux.o"], exports = [], export_all = False, package = "kernel", aliases = [])
+
+cross_generic_module(arch = "arm64", module = "kbdmux", objects = ["//sys/dev/kbdmux:arm64_kbdmux_kbdmux_module_object_files"], object_order = ["kbdmux.o"], export_all = False)

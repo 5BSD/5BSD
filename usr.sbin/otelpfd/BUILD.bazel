@@ -2,7 +2,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 # otelpfd (usr.sbin/otelpfd/Makefile): PACKAGE otel, -I lib/libotelexport, LIBADD otelexport.
 cc_library(name = "headers", hdrs = ["pfstat.h"], strip_include_prefix = ".", visibility = ["//usr.sbin/otelpfd/tests:__pkg__"])
 exports_files(["otelpfd.c", "pfstat.c"], visibility = ["//usr.sbin/otelpfd/tests:__pkg__"])

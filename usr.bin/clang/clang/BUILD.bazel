@@ -16,7 +16,10 @@ bsd_clang_defaults(name = "compiler_defaults")
     local_defines = select({"//tools/build/bazel/config:clang_full_enabled": ["CLANG_ENABLE_STATIC_ANALYZER"], "//conditions:default": []}) + ["__STDC_CONSTANT_MACROS", "__STDC_FORMAT_MACROS", "__STDC_LIMIT_MACROS", "HAVE_VCS_VERSION_INC"] + select({"//tools/build/bazel/config:llvm_assertions_enabled": [], "//conditions:default": ["NDEBUG"]}),
     features = ["bsd_test_runtime_paths"] if runtime else [],
     linkopts = ["-pie", "-Wl,--gc-sections"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
     visibility = ["//visibility:public"],
 ) for name, runtime in [("clang", True), ("clang_installed", False)]]
 
@@ -32,7 +35,10 @@ cc_test(name = "codegen_test", srcs = ["codegen_test.c"],
         select({"//tools/build/bazel/config:llvm_target_bpf_enabled": ["bpfel", "247"], "//conditions:default": []}) +
         select({"//tools/build/bazel/config:llvm_target_loongarch_enabled": ["loongarch64-unknown-freebsd16.0", "258"], "//conditions:default": []}),
     linkopts = ["-static"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
     visibility = ["//visibility:public"])
 
 load("//tools/build/bazel:bsd_compiler_probe.bzl", "bsd_compiler_probe")
@@ -41,10 +47,16 @@ load("//tools/build/bazel:bsd_program_test.bzl", "bsd_program_test")
     compiler = ":clang", linker = "@bsd_sdk//toolchain:bin/ld.lld",
     sdk = ["@bsd_sdk//toolchain:compile_inputs", "@bsd_sdk//toolchain:link_inputs"], src = "sdk_probe." + language,
     cxx = language == "cc",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
 ) for language in ["c", "cc"]]
 [bsd_program_test(name = "sdk_" + language + "_test", program = ":sdk_" + language + "_probe",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
     visibility = ["//visibility:public"],
 ) for language in ["c", "cc"]]
 
@@ -56,28 +68,43 @@ clang_installation(binary = ":clang_installed")
     compiler = ":clang", linker = "//usr.bin/clang/lld:ld.lld",
     sdk = ["@bsd_sdk//toolchain:compile_inputs", "@bsd_sdk//toolchain:link_inputs"],
     src = "sdk_probe." + language, cxx = language == "cc",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
 ) for language in ["c", "cc"]]
 [bsd_program_test(name = "native_link_" + language + "_test", program = ":native_link_" + language + "_probe",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"],
 ) for language in ["c", "cc"]]
 
 [bsd_compiler_probe(name = "native_lto_" + mode + "_" + language + "_probe",
     compiler = ":clang", linker = "//usr.bin/clang/lld:ld.lld",
     sdk = ["@bsd_sdk//toolchain:compile_inputs", "@bsd_sdk//toolchain:link_inputs"],
     src = "sdk_probe." + language, cxx = language == "cc", lto = mode,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
 ) for mode in ["full", "thin"] for language in ["c", "cc"]]
 [bsd_program_test(name = "native_lto_" + mode + "_" + language + "_test",
     program = ":native_lto_" + mode + "_" + language + "_probe",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"],
 ) for mode in ["full", "thin"] for language in ["c", "cc"]]
 
 bsd_compiler_probe(name = "coverage_probe", compiler = ":clang", linker = "//usr.bin/clang/lld:ld.lld",
     sdk = ["@bsd_sdk//toolchain:compile_inputs", "@bsd_sdk//toolchain:link_inputs"],
     src = "sdk_probe.c", coverage = True,
     profile_runtime = "//lib/libclang_rt/profile:profile_archive",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 
 # Native startup objects with SDK system libraries; not independent bootstrap.
 [bsd_compiler_probe(name = "native_startup_" + language + "_probe",
@@ -85,10 +112,16 @@ bsd_compiler_probe(name = "coverage_probe", compiler = ":clang", linker = "//usr
     sdk = ["@bsd_sdk//toolchain:compile_inputs", "@bsd_sdk//toolchain:link_inputs"],
     startup_objects = "//lib/csu/amd64:startup_objects",
     src = "sdk_probe." + language, cxx = language == "cc",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
 ) for language in ["c", "cc"]]
 [bsd_program_test(name = "native_startup_" + language + "_test",
     program = ":native_startup_" + language + "_probe",
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
     visibility = ["//visibility:public"],
 ) for language in ["c", "cc"]]

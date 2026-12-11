@@ -3,6 +3,7 @@
 
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain", "use_cc_toolchain")
+load(":bsd_dtrace_bootstrap.bzl", "target_dtrace_bootstrap")
 
 
 def _runtime_object(ctx):
@@ -130,7 +131,27 @@ def _attrs():
     return result
 
 _header_attrs = _attrs()
-bsd_dtrace_header = rule(implementation = _header, attrs = _header_attrs)
+_bsd_dtrace_header = rule(implementation = _header, attrs = _header_attrs)
+
+
+def _target_dtrace_kwargs(kwargs):
+    """Use a host-executable DTrace generator that emits the target ELF ABI."""
+    result = dict(kwargs)
+    dtrace = result.get("dtrace")
+    if dtrace in ["//cddl/usr.sbin/dtrace:bootstrap",
+                  "@bsd_sdk//toolchain:extra_dtrace"]:
+        selected = target_dtrace_bootstrap()
+        result["dtrace"] = selected.tool
+        result["runtime_libraries"] = selected.runtime
+        # SDK DTrace shared libraries belong to the SDK's native DTrace binary.
+        # The selected in-tree bootstrap has its own matching runtime closure.
+        result["tool_inputs"] = [tool for tool in result.get("tool_inputs", [])
+                                 if tool != "@bsd_sdk//toolchain:extra_dtrace_runtime"]
+    return result
+
+
+def bsd_dtrace_header(**kwargs):
+    _bsd_dtrace_header(**_target_dtrace_kwargs(kwargs))
 _object_attrs = _attrs()
 _object_attrs["objects"] = attr.label_list(allow_files = True, mandatory = True)
 _object_attrs["copy_runner"] = attr.label(executable = True, cfg = "exec", mandatory = True)
@@ -141,7 +162,11 @@ def _spec(ctx):
     return [DefaultInfo(files = depset()), _info(ctx)]
 
 # For providers whose consumers already have maintained probe macros.
-bsd_dtrace_spec = rule(implementation = _spec, attrs = _attrs())
+_bsd_dtrace_spec = rule(implementation = _spec, attrs = _attrs())
+
+
+def bsd_dtrace_spec(**kwargs):
+    _bsd_dtrace_spec(**_target_dtrace_kwargs(kwargs))
 
 BSDDTraceObjectsInfo = provider(
     doc = "Exact input-to-rewritten artifact maps and provider objects.",

@@ -2,7 +2,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_import")
 load("//tools/build/bazel:bsd_dtrace.bzl", "bsd_dtrace_spec", "bsd_dtrace_cc_objects")
 _TRACE = "//tools/build/bazel/config:dtrace_enabled"
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 bsd_dtrace_spec(name = "provider", source = "switchboard_provider.d", output = "switchboard_provider.o",
     flags = ["-C", "-x", "nolibs"], static_anchor = False, object_path_mode = "relative",
     dtrace = "//cddl/usr.sbin/dtrace:bootstrap", cpp = "@bsd_sdk//toolchain:bin/cpp",
@@ -12,8 +15,8 @@ bsd_dtrace_spec(name = "provider", source = "switchboard_provider.d", output = "
     tool_inputs = [ "@bsd_sdk//toolchain:compile_inputs",
         "@bsd_sdk//toolchain:link_inputs", "@bsd_sdk//toolchain:objcopy_inputs"])
 
-_LIBRARIES = ['//lib/libcapability:capability', '//lib/libcapimage:capimage', '//secure/lib/libcrypto:crypto', '//lib/libcapbundle:capbundle', '//lib/libchannel:channel', '//lib/libcapsulert:capsulert', '//lib/libservice:service', '//lib/libucl:ucl', '//lib/libutil:util', '//lib/libbsm:bsm', '//lib/libmd:md_link']
-_SHARED_LIBRARIES = ['//lib/libcapability:capability_shared', '//lib/libcapimage:capimage_shared', '//secure/lib/libcrypto:crypto_shared', '//lib/libcapbundle:capbundle_shared', '//lib/libchannel:channel_shared', '//lib/libcapsulert:capsulert_shared', '//lib/libservice:service_shared', '//lib/libucl:ucl_shared', '//lib/libutil:util_shared', '//lib/libbsm:bsm_shared', '//lib/libmd:md_shared']
+_LIBRARIES = ['//lib/libcapability:capability', '//lib/libcapimage:capimage', '//secure/lib/libcrypto:crypto', '//lib/libcapbundle:capbundle', '//lib/libchannel:channel', '//lib/libcapsulert:capsulert', '//lib/libservice:service', '//lib/libucl:ucl', '//lib/libutil:util', '//lib/libbsm:bsm', '//lib/libmd:md_link', '//lib/libsys:sys']
+_SHARED_LIBRARIES = ['//lib/libcapability:capability_shared', '//lib/libcapimage:capimage_shared', '//secure/lib/libcrypto:crypto_shared', '//lib/libcapbundle:capbundle_shared', '//lib/libchannel:channel_shared', '//lib/libcapsulert:capsulert_shared', '//lib/libservice:service_shared', '//lib/libucl:ucl_shared', '//lib/libutil:util_shared', '//lib/libbsm:bsm_shared', '//lib/libmd:md_shared', '//lib/libsys:sys_shared']
 cc_library(
     name = "objects",
     srcs = ['switchboard.c', 'account_nss.c', 'nss_child.c', 'nss_exchange.c', 'nss-helper/nss_protocol.c', 'activation.c', 'anoint.c', 'activation_calendar.c', 'bundle_registry.c', 'bundle_selection.c', 'authority.c', 'authority_policy.c', 'boot_authority.c', 'domain.c', 'mac_capability_direct.c', 'execute.c', 'run_container_cleanup.c', 'lifecycle.c', 'reclaim_publish.c', 'registry_watch.c', 'fd_budget.c', 'management.c', 'manifest_compare.c', 'naming.c', 'on_demand.c', 'capsule_client.c', 'rc_adopt.c', 'responsibility.c', 'rc_ingest.c', 'reload.c', 'sctl.c', 'switchboard_audit.c', 'startup.c', 'svc_proto.c', 'supervisor.c', 'oom_protect.c', 'account_nss.h', 'activation_calendar.h', 'authority.h', 'boot_storage.h', 'bundle_policy.h', 'bundle_selection.h', 'fd_budget.h', 'identity_trace.h', 'launch_limits.h', 'management.h', 'manifest_compare.h', 'nss_child.h', 'nss_exchange.h', 'oom_protect.h', 'rc_adopt.h', 'rc_ingest.h', 'register_lookup_gate.h', 'run_container_directory.h', 'run_container_cleanup.h', 'run_container_identity.h', 'scope_identity.h', 'scope_storage.h', 'scope_target.h', 'sctl_gate.h', 'switchboard.h', 'switchboard_audit.h', 'switchboard_probes.h', 'trace_pressure.h', 'nss-helper/nss_protocol.h'],

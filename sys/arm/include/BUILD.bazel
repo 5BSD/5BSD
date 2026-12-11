@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 # ARM64 shares these machine-independent ARM definitions with the source tree.
 cc_library(name = "kernel_headers", hdrs = glob(["*.h"]),
@@ -6,3 +7,8 @@ cc_library(name = "kernel_headers", hdrs = glob(["*.h"]),
 
 load(":public_headers.bzl", "ARM_COMPANION_HEADERS")
 exports_files(ARM_COMPANION_HEADERS, visibility = ["//include:__pkg__"])
+
+bsd_source_headers(name = "kboot_loader_headers", hdrs = glob(["*.h"]),
+    visibility = ["//stand/kboot/kboot:__pkg__", "//stand/kboot/libkboot:__pkg__"])
+bsd_source_headers(name = "kboot_platform_headers", hdrs = glob(["*.h"]),
+    visibility = ["//stand/kboot/libkboot:__pkg__"])

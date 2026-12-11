@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
 
 # Original export policy and complete link order.
 amd64_generic_module(module = "gpioaei", objects = ["//sys/dev/gpio:gpioaei_gpioaei_module_object_files"],
+    object_order = ["gpioaei.o"], export_all = False)
+
+cross_generic_module(arch = "arm64", module = "gpioaei", objects = ["//sys/dev/gpio:arm64_gpioaei_gpioaei_module_object_files"],
     object_order = ["gpioaei.o"], export_all = False)

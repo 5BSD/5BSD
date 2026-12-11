@@ -8,7 +8,10 @@ _TOOL_DEPS, _TOOL_SHARED = shared_tool_libraries()
 
 bsd_llvm_targets(name = "registered_targets")
 bsd_clang_defaults(name = "compiler_defaults")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 cc_library(name = "objects", srcs = ["llvm-ar-driver.cpp", "//contrib/llvm-project/llvm/tools/llvm-ar:llvm-ar.cpp"],
     deps = [":registered_targets", ":compiler_defaults", "//contrib/llvm-project/llvm/include:headers", "//contrib/llvm-project/libcxx/include:headers", "//lib/clang/libllvm:intrinsic_headers", "//lib/clang/libllvm:ir_generated_headers", "//usr.bin/clang/llvm-min-tblgen:value_type_headers"],
     copts = ["-fPIE", "-std=c++17", "-nostdinc++", "-fno-exceptions", "-fno-rtti", "-fvisibility-inlines-hidden", "-ffunction-sections", "-fdata-sections"] + select({"//tools/build/bazel/config:llvm_full_debuginfo_enabled": ["-g"], "//conditions:default": ["-gline-tables-only"]}),

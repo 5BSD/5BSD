@@ -11,11 +11,17 @@ cc_library(name = "generated_headers", hdrs = [":tree_headers"], strip_include_p
 cc_library(name = "objects", srcs = ["hostres_begemot.c", "hostres_device_tbl.c", "hostres_diskstorage_tbl.c", "hostres_fs_tbl.c", "hostres_network_tbl.c", "hostres_partition_tbl.c", "hostres_printer_tbl.c", "hostres_processor_tbl.c", "hostres_scalars.c", "hostres_snmp.c", "hostres_storage_tbl.c", "hostres_swinstalled_tbl.c", "hostres_swrun_tbl.c", "hostres_snmp.h"] + [":tree_source"],
     deps = [":generated_headers", "//contrib/bsnmp/snmpd:public_headers", "//usr.sbin/lpr/common_source:printcap_headers", "//lib/libkvm:kvm", "//lib/libdevinfo:devinfo", "//lib/msun:m", "//lib/libgeom:geom", "//lib/libmemstat:memstat"],
     local_defines = ["HAVE_STRLCPY", "NDEBUG"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}))
 # Make compiles this shared printcap source separately with PIC and NDEBUG.
 cc_library(name = "printcap", srcs = ["//usr.sbin/lpr/common_source:printcap.c"],
     deps = ["//usr.sbin/lpr/common_source:printcap_headers"], local_defines = ["PIC", "NDEBUG", "HAVE_STRLCPY"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}))
 cc_shared_library(name = "module", deps = [":objects", ":printcap"], dynamic_deps = ["//lib/libkvm:kvm_shared", "//lib/libdevinfo:devinfo_shared", "//lib/msun:m_shared", "//lib/libgeom:geom_shared", "//lib/libmemstat:memstat_shared"], shared_lib_name = "snmp_hostres.so.6",
     user_link_flags = ["-Wl,-soname,snmp_hostres.so.6", "-Wl,--fatal-warnings,--warn-shared-textrel"], visibility = ["//visibility:public"])
 

@@ -51,6 +51,33 @@ def frontend_setting_arguments(settings, jobs):
     return setting_arguments(dict(settings, **{label: jobs}))
 
 
+def compiler_triple_settings(settings, target_arch, target_kind, receipt):
+    """Bind LLVM's host and target triples to the selected SDK/target split."""
+    result = dict(settings)
+    target = receipt.get('target')
+    execution = receipt.get('execution_target') or target
+    sdk_target_arch = userland_sdk.target_architecture(target)
+    userland_sdk.target_architecture(execution)
+    if target_kind == 'userland':
+        if sdk_target_arch != target_arch:
+            raise ValueError('userland SDK target differs from selected target architecture')
+        target_triple = target
+    else:
+        # Preserve the SDK's OS ABI version while selecting the requested
+        # compile target. The execution triple remains separately bound above.
+        suffix = target[target.index('-unknown-freebsd'):]
+        cpu = userland_sdk.ARCHITECTURES[target_arch]['triple_cpu']
+        target_triple = cpu + suffix
+    expected = {
+        '//tools/build/bazel/config:llvm_host_triple': execution,
+        '//tools/build/bazel/config:llvm_default_target_triple': target_triple,
+    }
+    # These values describe the toolchain split, so format-5 inputs cannot
+    # accidentally make host utilities load or link against the target ABI.
+    result.update(expected)
+    return result
+
+
 def execution_log_format(config):
     """Select Bazel's documented complete log encodings without implicit fallback."""
     value = config.get('execution-log-format', 'json')
@@ -378,7 +405,6 @@ def _qualify(config, args, state):
     log_format = execution_log_format(config)
     log_path = args.output.resolve() / ('execution.' + log_format)
     profile_path = args.output.resolve() / 'profile.json.gz'
-    settings = frontend_setting_arguments(config.get('build-settings', {}), args.jobs)
     for key in ('targets','tests'):
         values=config[key]
         if not isinstance(values,list) or len(values)!=len(set(values)) or any(
@@ -407,6 +433,9 @@ def _qualify(config, args, state):
     sdk=selected['toolchain-workspace'];receipt=json.loads(selected['toolchain-receipt'].read_text())
     validate_sdk_toolchains(receipt)
     platforms = platform_arguments(config, args.target_arch, receipt)
+    settings = frontend_setting_arguments(compiler_triple_settings(
+        config.get('build-settings', {}), args.target_arch,
+        config.get('target-kind', 'userland'), receipt), args.jobs)
     host_artifacts_only = config.get('target-kind') in ('kernel', 'standalone') or args.target_arch != 'amd64'
     verification = {}
     for field in ('inputs', 'execution_host_dependencies'):
@@ -450,8 +479,13 @@ def _qualify(config, args, state):
     action_cache, cache_flags = prepare_action_cache(cache_policy, state)
     commands=[]
     try:
-        argv=[str(args.bazel),'--ignore_all_rc_files','--max_idle_secs='+str(BAZEL_IDLE_SECONDS),'--server_javabase='+str(selected['java-home']),'--output_user_root='+str(user_root),
+        argv=[str(args.bazel),'--ignore_all_rc_files','--max_idle_secs='+str(BAZEL_IDLE_SECONDS),
+              '--server_javabase='+str(selected['java-home']),
+              '--output_user_root='+str(user_root),
               'test' if config['tests'] else 'build','--override_module=bsd_sdk='+str(repository),
+              # Repository rules use JAVA_HOME to register the Java toolchain;
+              # the server JDK flag alone does not bind that discovery.
+              '--repo_env=JAVA_HOME='+str(selected['java-home']),
               '--lockfile_mode=error','--repository_disable_download','--repository_cache='+str(staged_cache),
               *platforms, *cache_flags,
               # Complete independent actions to expose all reachable failures in

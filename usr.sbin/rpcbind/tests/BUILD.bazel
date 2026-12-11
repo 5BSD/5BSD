@@ -5,7 +5,10 @@ cc_binary(name = "addrmerge_test", srcs = ["addrmerge_test.c", "//usr.sbin/rpcbi
     deps = ["//usr.sbin/rpcbind:headers", "//lib/atf/libatf-c:atf_c"],
     dynamic_deps = ["//lib/atf/libatf-c:atf_c_shared"],
     local_defines = select({"//tools/build/bazel/config:inet6_support_enabled": ["INET6"], "//conditions:default": []}),
-    copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+    copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}))
 _IPV4_CASES = ['addrmerge_noifaddrs', 'addrmerge_localhost_only', 'addrmerge_singlehomed', 'addrmerge_one_addr_on_each_subnet', 'addrmerge_one_addr_on_each_subnet_rev', 'addrmerge_point2point', 'addrmerge_point2point_rev', 'addrmerge_bindip', 'addrmerge_bindip_rev', 'addrmerge_recvdstaddr', 'addrmerge_recvdstaddr_rev']
 _IPV6_CASES = ['addrmerge_localhost_only6', 'addrmerge_singlehomed6', 'addrmerge_one_addr_on_each_subnet6', 'addrmerge_one_addr_on_each_subnet6_rev', 'addrmerge_point2point6', 'addrmerge_point2point6_rev', 'addrmerge_bindip6', 'addrmerge_bindip6_rev', 'addrmerge_ipv6_linklocal', 'addrmerge_ipv6_linklocal_rev', 'addrmerge_recvdstaddr6', 'addrmerge_recvdstaddr6_rev', 'addrmerge_ipv6_other_subnet']
 [bsd_atf_test(name = case, case_name = case, interface = "program", body = ":addrmerge_test",

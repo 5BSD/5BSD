@@ -12,7 +12,10 @@ _MAN_TAGS = select({"//tools/build/bazel/config:split_manpages_enabled": ["packa
 bsd_install_file(manual = True, name = "install_manual5", src = ":manual5", destination = "/usr/share/man/man5/kbdmap.5.gz", owner = "root", group = "wheel", mode = "0444", install_tags = _MAN_TAGS)
 bsd_install_link(manual = True, name = "manual5_alias", destination = "/usr/share/man/man5/keymap.5.gz", target = "/usr/share/man/man5/kbdmap.5.gz", kind = "hardlink", owner = "root", group = "wheel", mode = "0444", install_tags = _MAN_TAGS)
 # Installed system program; Make's reduced BOOTSTRAPPING variant is separate.
-cc_binary(name = "kbdcontrol", srcs = ["kbdcontrol.c", ":lexer"], deps = [":headers"], local_defines = ["COMPAT_FREEBSD13"], dynamic_deps = [], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "kbdcontrol", srcs = ["kbdcontrol.c", ":lexer"], deps = [":headers"], local_defines = ["COMPAT_FREEBSD13"], dynamic_deps = [], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 utility_installation(name = "install_manifest", program = "kbdcontrol", manual = "kbdcontrol.1", package = "console-tools", bindir = "/usr/sbin", man_section = "1", aliases = [], extra_entries = [":install_manual5", ":manual5_alias"])
 bsd_install_archive(name = "install_archive",
     manifests = [":install_manifest"],

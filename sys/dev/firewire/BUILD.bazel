@@ -110,3 +110,14 @@ load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
 # Public installed ABI headers follow include/Makefile source groups.
 public_header_installation(name = "public_flat_dev_firewire_install", directory = "dev/firewire",
     files = {header: header.split("/")[-1] for header in glob(["*.h"], allow_empty = False)}, enabled = "//tools/build/bazel/config:includes_enabled")
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "fwcam_fwcam_module", srcs = ["fwcam.c"],
+    deps = ["//sys/vm:usb_net_usie_headers", "//sys/dev/firewire:firewire_hyperv_module_context_7", "//sys/dev/video:device_io_kernel_uvideo_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/video:video_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "fwdv_fwdv_module", srcs = ["fwdv.c"],
+    deps = ["//sys/vm:usb_net_usie_headers", "//sys/dev/firewire:firewire_hyperv_module_context_8", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "fwisound_fwisound_module", srcs = ["fwisound.c"],
+    deps = ["//sys/vm:pci_ethernet_headers", "//sys/dev/firewire:firewire_hyperv_module_context_9", "//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "fwisound_fwisound_pcm_module", srcs = ["fwisound_pcm.c"],
+    deps = ["//sys/dev/firewire:firewire_hyperv_module_context_10", "//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers"])

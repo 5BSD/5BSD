@@ -2,6 +2,9 @@
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive_set")
 load("//tools/build/bazel:bsd_script_installation.bzl", "script_install_archive")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_compress", "bsd_install_file", "bsd_install_manifest")
+config_setting(name = "pmc_x86_64", flag_values = {"//tools/build/bazel/config:pmc": "true"}, constraint_values = ["@platforms//cpu:x86_64"])
+config_setting(name = "apm_x86_64", flag_values = {"//tools/build/bazel/config:apm": "true"}, constraint_values = ["@platforms//cpu:x86_64"])
+config_setting(name = "bhyve_x86_64", flag_values = {"//tools/build/bazel/config:bhyve": "true"}, constraint_values = ["@platforms//cpu:x86_64"])
 
 # Source-owned usr.sbin/Makefile and Makefile.amd64 production selection.
 # Make supplies independent qualification inventory, never build metadata.
@@ -148,8 +151,6 @@ _ARCHIVES = [
     "//usr.sbin/zic:install_archive",
     "//usr.sbin/zonectl:install_archive",
     "//usr.sbin/boot0cfg:install_archive",
-    "//usr.sbin/cpucontrol:install_archive",
-    "//usr.sbin/mptable:install_archive",
     "//usr.sbin/spkrtest:production_install_archive",
     "//usr.sbin/zzz:install_archive",
     ":manual_install_archive",
@@ -188,12 +189,19 @@ _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:ntp_enabled": ["//us
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:openssl_ktls_enabled": ["//usr.sbin/rpc.tlsclntd:install_archive", "//usr.sbin/rpc.tlsservd:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:pf_enabled": ["//usr.sbin/ftp-proxy:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:pkgbootstrap_enabled": ["//usr.sbin/pkg:install_archive"], "//conditions:default": []})
-_ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:pmc_enabled": ["//usr.sbin/pmc:install_archive", "//usr.sbin/pmcannotate:install_archive", "//usr.sbin/pmccontrol:install_archive", "//usr.sbin/pmcstat:install_archive", "//usr.sbin/pmcstudy:install_archive", "//usr.sbin/bsdtrace:install_archive"], "//conditions:default": []})
+_ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:pmc_enabled": ["//usr.sbin/pmc:install_archive", "//usr.sbin/pmcannotate:install_archive", "//usr.sbin/pmccontrol:install_archive", "//usr.sbin/pmcstat:install_archive", "//usr.sbin/pmcstudy:install_archive"], "//conditions:default": []})
+_ARCHIVES = _ARCHIVES + select({":pmc_x86_64": ["//usr.sbin/bsdtrace:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:quotas_enabled": ["//usr.sbin/edquota:install_archive", "//usr.sbin/quotaon:install_archive", "//usr.sbin/repquota:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:sound_enabled": ["//usr.sbin/mixer:install_archive", "//usr.sbin/sndctl:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({":cuse_sound": ["//usr.sbin/virtual_oss:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:tcp_wrappers_enabled": ["//usr.sbin/tcpdchk:install_archive", "//usr.sbin/tcpdmatch:install_archive"], "//conditions:default": []})
-_ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:toolchain_enabled": ["//usr.sbin/config:install_archive", "//usr.sbin/crunch:installation_archives", "//usr.sbin/btxld:install_archive"], "//conditions:default": []})
+_ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:toolchain_enabled": ["//usr.sbin/config:install_archive", "//usr.sbin/crunch:installation_archives"], "//conditions:default": []})
+# cross-tools builds btxld only when the target ABI is amd64 or i386
+# (Makefile.inc1:_btxld). It is not an arm64 userland package contribution.
+config_setting(name = "btxld_cross_tool_enabled",
+    flag_values = {"//tools/build/bazel/config:toolchain": "true"},
+    constraint_values = ["@platforms//cpu:x86_64"])
+_ARCHIVES = _ARCHIVES + select({":btxld_cross_tool_enabled": ["//usr.sbin/btxld:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:unbound_enabled": ["//usr.sbin/unbound:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:usb_enabled": ["//usr.sbin/uathload:install_archive", "//usr.sbin/uhsoctl:install_archive", "//usr.sbin/usbconfig:install_archive", "//usr.sbin/usbdump:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:utmpx_enabled": ["//usr.sbin/ac:install_archive", "//usr.sbin/lastlogin:install_archive", "//usr.sbin/utx:install_archive"], "//conditions:default": []})
@@ -202,8 +210,10 @@ _ARCHIVES = _ARCHIVES + select({":audit_crypto": ["//usr.sbin/auditdistd:install
 _ARCHIVES = _ARCHIVES + select({":openssl_caroot": ["//usr.sbin/certctl:install_archive", "//usr.sbin/capsign:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({":efi_crypto": ["//usr.sbin/uefisign:install_archive"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:acpi_enabled": ["//usr.sbin/acpi:installation_archives"], "//conditions:default": []})
-_ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:apm_enabled": ["//usr.sbin/apm:install_archive"], "//conditions:default": []})
-_ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:bhyve_enabled": ["//usr.sbin/bhyve:install_archive", "//usr.sbin/virtiofsd:install_archive", "//usr.sbin/bhyvectl:install_archive", "//usr.sbin/bhyveload:install_archive"], "//conditions:default": []})
+_ARCHIVES = _ARCHIVES + select({":apm_x86_64": ["//usr.sbin/apm:install_archive"], "//conditions:default": []})
+_ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:bhyve_enabled": ["//usr.sbin/bhyve:install_archive", "//usr.sbin/virtiofsd:install_archive", "//usr.sbin/bhyvectl:install_archive"], "//conditions:default": []})
+_ARCHIVES = _ARCHIVES + select({":bhyve_x86_64": ["//usr.sbin/bhyveload:install_archive"], "//conditions:default": []})
+_ARCHIVES = _ARCHIVES + select({"@platforms//cpu:x86_64": ["//usr.sbin/cpucontrol:install_archive", "//usr.sbin/mptable:install_archive"], "//conditions:default": []})
 
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:bootparamd_enabled": ["//usr.sbin/bootparamd:installation_archives"], "//conditions:default": []})
 _ARCHIVES = _ARCHIVES + select({"//tools/build/bazel/config:fdt_enabled": ["//usr.sbin/ofwdump:install_archive"], "//conditions:default": []})
@@ -228,7 +238,10 @@ script_install_archive(name = "manual_install_archive", manifest = ":manual_mani
 
 # Missing optional subtrees and installed tests remain explicit migration work.
 # Reject their selection rather than silently omitting their Make-owned outputs.
-_INSTALL_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_INSTALL_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 _PLATFORM = _INSTALL_PLATFORM + select({"//tools/build/bazel/config:tests_enabled": ["@platforms//:incompatible"], "//conditions:default": []})
 # Qualification artifact only: audit every currently selected contribution.
 # The production target below still rejects the incomplete installed-test mode.

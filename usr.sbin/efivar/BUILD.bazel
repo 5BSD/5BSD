@@ -4,7 +4,10 @@ load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
 cc_binary(name = "efivar", srcs = ["efivar.c"], deps = ["//lib/libefivar:efivar", "//lib/libgeom:geom", "//stand/efi/include:efichar_header"],
     dynamic_deps = ["//lib/libefivar:efivar_shared", "//lib/libgeom:geom_shared"], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 utility_installation(name = "install_manifest", program = "efivar", manual = "efivar.8", package = "efi-tools", bindir = "/usr/sbin", man_section = "8")
 bsd_install_archive(name = "install_archive",
     manifests = [":install_manifest"],

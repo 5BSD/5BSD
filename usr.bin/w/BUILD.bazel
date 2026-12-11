@@ -3,7 +3,10 @@ load("@rules_cc//cc:defs.bzl", "cc_binary")
 cc_binary(name = "w", srcs = ["w.c", "pr_time.c", "proc_compare.c", "extern.h", "//bin/ps:fmt.c", "//bin/ps:ps.h", "//bin/ps:extern.h"],
     deps = ["//lib/libkvm:kvm", "//lib/libsbuf:sbuf", "//lib/libxo/libxo:xo", "//lib/libutil:util"],
     dynamic_deps = ["//lib/libkvm:kvm_shared", "//lib/libsbuf:sbuf_shared", "//lib/libxo/libxo:xo_shared", "//lib/libutil:util_shared"],
-    copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_link", "bsd_compress")
 bsd_install_link(name = "uptime_link", destination = "/usr/bin/uptime", target = "/usr/bin/w", kind = "hardlink", owner = "root", group = "wheel", mode = "0555", install_tags = ["package=utilities"])
 bsd_compress(name = "uptime_manual", src = "uptime.1", output = "uptime.1.gz", arguments = ["-cn"], compressor = "@bsd_sdk//toolchain:extra_gzip", redirect = "@bsd_sdk//toolchain:stdout_redirect", runtime = ["@bsd_sdk//toolchain:extra_gzip_runtime"])

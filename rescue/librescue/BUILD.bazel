@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive", "bsd_component_objects")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 _SOURCES = ["//lib/libc/gen:exec.c", "//lib/libc/gen:getusershell.c", "//lib/libutil:login_class.c", "//lib/libc/gen:popen.c", "//lib/libc/net:rcmdsh.c", "//lib/libc/gen:sysctl.c", "//lib/libc/stdlib:system.c", "//lib/libutil:logincap_probes.h"]
 # Original INTERNAL library: no installed archive, manifest or package target.
 # rescue/rescue consumes regular compiler objects before ordinary libraries.

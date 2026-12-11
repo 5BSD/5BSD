@@ -69,7 +69,11 @@ SRCS+=		tsan/rtl/tsan_preinit.cpp
 SRCS+=		tsan/rtl/tsan_report.cpp
 SRCS+=		tsan/rtl/tsan_rtl.cpp
 SRCS+=		tsan/rtl/tsan_rtl_access.cpp
+.if ${MACHINE_CPUARCH} == amd64
 SRCS+=		tsan/rtl/tsan_rtl_amd64.S
+.elif ${MACHINE_CPUARCH} == aarch64
+SRCS+=		tsan/rtl/tsan_rtl_aarch64.S
+.endif
 SRCS+=		tsan/rtl/tsan_rtl_mutex.cpp
 SRCS+=		tsan/rtl/tsan_rtl_proc.cpp
 SRCS+=		tsan/rtl/tsan_rtl_report.cpp

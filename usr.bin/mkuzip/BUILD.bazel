@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-cc_binary(name = "mkuzip", srcs = ['mkuzip.c', 'mkuz_blockcache.c', 'mkuz_lzma.c', 'mkuz_zlib.c', 'mkuz_conveyor.c', 'mkuz_blk.c', 'mkuz_fqueue.c', 'mkuz_time.c', 'mkuz_insize.c', 'mkuz_zstd.c', 'mkuz_blk.h', 'mkuz_blk_chain.h', 'mkuz_blockcache.h', 'mkuz_cfg.h', 'mkuz_cloop.h', 'mkuz_conveyor.h', 'mkuz_format.h', 'mkuz_fqueue.h', 'mkuz_insize.h', 'mkuz_lzma.h', 'mkuz_time.h', 'mkuz_zlib.h', 'mkuz_zstd.h', 'mkuzip.h'], deps = ['//lib/liblzma:lzma', '//lib/libmd:md_link', '//lib/libz:z', '//lib/libzstd:zstd'], dynamic_deps = ['//lib/liblzma:lzma_shared', '//lib/libmd:md_shared', '//lib/libz:z_shared', '//lib/libzstd:zstd_shared'], copts = ["-fPIE", "-pthread"], linkopts = ["-pie", "-pthread"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "mkuzip", srcs = ['mkuzip.c', 'mkuz_blockcache.c', 'mkuz_lzma.c', 'mkuz_zlib.c', 'mkuz_conveyor.c', 'mkuz_blk.c', 'mkuz_fqueue.c', 'mkuz_time.c', 'mkuz_insize.c', 'mkuz_zstd.c', 'mkuz_blk.h', 'mkuz_blk_chain.h', 'mkuz_blockcache.h', 'mkuz_cfg.h', 'mkuz_cloop.h', 'mkuz_conveyor.h', 'mkuz_format.h', 'mkuz_fqueue.h', 'mkuz_insize.h', 'mkuz_lzma.h', 'mkuz_time.h', 'mkuz_zlib.h', 'mkuz_zstd.h', 'mkuzip.h'], deps = ['//lib/liblzma:lzma', '//lib/libmd:md_link', '//lib/libz:z', '//lib/libzstd:zstd'], dynamic_deps = ['//lib/liblzma:lzma_shared', '//lib/libmd:md_shared', '//lib/libz:z_shared', '//lib/libzstd:zstd_shared'], copts = ["-fPIE", "-pthread"], linkopts = ["-pie", "-pthread"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "mkuzip", manual = "mkuzip.8", package = "utilities", man_section = "8")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

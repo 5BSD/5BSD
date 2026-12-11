@@ -29,7 +29,7 @@ load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 bsd_source_headers(name = "efi_loader_entry_headers", hdrs = ['efi/acpica/include/acpi_detect.h'], visibility = ["//stand/efi/loader:__pkg__"])
 bsd_source_headers(name = 'efi_loader_4th_headers', hdrs = ['efi/acpica/include/acpi_detect.h'], visibility = ["//stand/efi/loader_4th:__pkg__"])
 bsd_source_headers(name = 'efi_loader_simp_headers', hdrs = ['efi/acpica/include/acpi_detect.h'], visibility = ["//stand/efi/loader_simp:__pkg__"])
-bsd_source_headers(name = 'efi_loader_aarch64_headers', hdrs = ['arm64/libarm64/cache.h', 'efi/acpica/include/acpi_detect.h'], visibility = ["//stand/efi/loader:__pkg__"])
+bsd_source_headers(name = 'efi_loader_aarch64_headers', hdrs = ['efi/acpica/include/acpi_detect.h'], deps = ['//stand/arm64/libarm64:kboot_cache_headers'], visibility = ["//stand/efi/loader:__pkg__"])
 bsd_source_headers(name = 'efi_loader_riscv64_headers', hdrs = ['efi/acpica/include/acpi_detect.h'], visibility = ["//stand/efi/loader:__pkg__"])
 
 
@@ -43,9 +43,9 @@ bsd_host_artifact_test(name = "boot_data_test", src = "boot_data_test.py",
 
 filegroup(name = "no_directory_overrides", srcs = [], visibility = ["//visibility:public"])
 
-bsd_source_headers(name = 'efi_loader_simp_aarch64_headers', hdrs = ['arm64/libarm64/cache.h', 'efi/acpica/include/acpi_detect.h'], visibility = ["//stand/efi/loader_simp:__pkg__"])
+bsd_source_headers(name = 'efi_loader_simp_aarch64_headers', hdrs = ['efi/acpica/include/acpi_detect.h'], deps = ['//stand/arm64/libarm64:kboot_cache_headers'], visibility = ["//stand/efi/loader_simp:__pkg__"])
 
-bsd_source_headers(name = 'efi_loader_4th_aarch64_headers', hdrs = ['arm64/libarm64/cache.h', 'efi/acpica/include/acpi_detect.h'], visibility = ["//stand/efi/loader_4th:__pkg__"])
+bsd_source_headers(name = 'efi_loader_4th_aarch64_headers', hdrs = ['efi/acpica/include/acpi_detect.h'], deps = ['//stand/arm64/libarm64:kboot_cache_headers'], visibility = ["//stand/efi/loader_4th:__pkg__"])
 
 bsd_source_headers(name = 'efi_loader_simp_riscv64_headers', hdrs = ['efi/acpica/include/acpi_detect.h'], visibility = ["//stand/efi/loader_simp:__pkg__"])
 
@@ -54,8 +54,6 @@ bsd_source_headers(name = 'efi_loader_4th_riscv64_headers', hdrs = ['efi/acpica/
 
 
 
-
-exports_files(['arm64/libarm64/cache.c'], visibility = ['//stand/efi/loader:__pkg__', '//stand/efi/loader_4th:__pkg__', '//stand/efi/loader_simp:__pkg__'])
 
 exports_files(['efi/acpica/acpi_detect.c'], visibility = ['//stand/efi/loader:__pkg__', '//stand/efi/loader_4th:__pkg__', '//stand/efi/loader_simp:__pkg__'])
 

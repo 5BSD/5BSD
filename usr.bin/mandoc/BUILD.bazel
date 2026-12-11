@@ -4,7 +4,10 @@ _SOURCES = ['//contrib/mandoc:man.c', '//contrib/mandoc:man_macro.c', '//contrib
 cc_binary(name = "mandoc", srcs = _SOURCES,
     deps = ["//contrib/mandoc:headers", "//lib/libopenbsd:openbsd_pie", "//lib/libz:z"], dynamic_deps = ["//lib/libz:z_shared"],
     local_defines = ["HAVE_CONFIG_H"], copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_compress", "bsd_install_file", "bsd_install_link")
 _MANUALS = ['mandoc.db.5', 'eqn.7', 'mandoc_char.7', 'tbl.7', 'man.7', 'mdoc.7', 'roff.7', 'apropos.1', 'makewhatis.8']
 _MAN_TAGS = select({"//tools/build/bazel/config:split_manpages_enabled": ["package=mandoc-man"], "//conditions:default": ["package=mandoc"]})

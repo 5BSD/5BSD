@@ -22,7 +22,10 @@ cc_library(name = "utilities", srcs = ["//contrib/libarchive:test_utils/test_uti
 cc_binary(name = "bsdcat_test", srcs = TEST_SOURCES + ["//contrib/libarchive:test_utils/test_main.c"],
     deps = _LIBRARIES + _DEPS + [":utilities"], local_defines = _DEFINES, copts = ["-fPIE"], linkopts = ["-pie"],
     dynamic_deps = _SHARED + ["//lib/libarchive:archive_shared"], data = REFERENCE_FILES,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 
 load("//contrib/libarchive:cli_test.bzl", "archive_cli_suite")
 archive_cli_suite(name = "functional_test", harness = ":bsdcat_test", program = "//usr.bin/bsdcat:bsdcat", references = REFERENCE_FILES)

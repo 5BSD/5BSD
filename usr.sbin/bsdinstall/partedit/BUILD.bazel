@@ -2,7 +2,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
-cc_binary(name = "partedit", srcs = ['diskmenu.c', 'partedit.c', 'gpart_ops.c', 'partedit_x86.c', 'part_wizard.c', 'scripted.c', 'diskmenu.h', 'partedit.h'], deps = ['//lib/libgeom:geom', '//lib/libutil:util', '//lib/libbsddialog:bsddialog', '//usr.sbin/bsdinstall/include:headers'], dynamic_deps = ['//lib/libgeom:geom_shared', '//lib/libutil:util_shared', '//lib/libbsddialog:bsddialog_shared'], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "partedit", srcs = ['diskmenu.c', 'partedit.c', 'gpart_ops.c', 'partedit_x86.c', 'part_wizard.c', 'scripted.c', 'diskmenu.h', 'partedit.h'], deps = ['//lib/libgeom:geom', '//lib/libutil:util', '//lib/libbsddialog:bsddialog', '//usr.sbin/bsdinstall/include:headers'], dynamic_deps = ['//lib/libgeom:geom_shared', '//lib/libutil:util_shared', '//lib/libbsddialog:bsddialog_shared'], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_compress", "bsd_install_file", "bsd_install_link")
 bsd_compress(name = "manual", src = "sade.8", output = "sade.8.gz", arguments = ["-cn"], compressor = "@bsd_sdk//toolchain:extra_gzip", redirect = "@bsd_sdk//toolchain:stdout_redirect", runtime = ["@bsd_sdk//toolchain:extra_gzip_runtime"])
 bsd_install_file(manual = True, name = "manual_file", src = ":manual", destination = "/usr/share/man/man8/sade.8.gz", owner = "root", group = "wheel", mode = "0444", install_tags = select({"//tools/build/bazel/config:split_manpages_enabled": ["package=bsdinstall-man"], "//conditions:default": ["package=bsdinstall"]}))

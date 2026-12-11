@@ -2,3 +2,6 @@
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 
 amd64_generic_module(module = "ktest_tcphpts", objects = ["//sys/netinet:ktest_tcphpts_tcp_hpts_test_module_object_files"], object_order = ["tcp_hpts_test.o"], export_all = False, package = "tests")
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "ktest_tcphpts", objects = ["//sys/netinet:arm64_ktest_tcphpts_tcp_hpts_test_module_object_files"], object_order = ["tcp_hpts_test.o"], export_all = False, package = "tests")

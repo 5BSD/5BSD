@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
 
 amd64_generic_module(module = "video", objects = ["//sys/dev/video:video_video_module_object_files", "//sys/dev/video:video_video_if_module_object_files"], object_order = ["video.o", "video_if.o"], exports = [], export_all = True, package = "kernel", aliases = [])
+
+cross_generic_module(arch = "arm64", module = "video", objects = ["//sys/dev/video:arm64_video_video_module_object_files", "//sys/dev/video:arm64_video_video_if_module_object_files"],
+    object_order = ["video.o", "video_if.o"], export_all = True)

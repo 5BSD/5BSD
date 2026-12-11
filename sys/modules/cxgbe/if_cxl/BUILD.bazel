@@ -2,3 +2,6 @@
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 
 amd64_generic_module(module = "if_cxl", objects = ["//sys/dev/cxgbe:if_cxl_if_cxl_module_object_files"], object_order = ["if_cxl.o"], export_all = False, package = "kernel", aliases = [])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "if_cxl", objects = ["//sys/dev/cxgbe:arm64_if_cxl_if_cxl_module_object_files"], object_order = ["if_cxl.o"], export_all = False, package = "kernel", aliases = [])

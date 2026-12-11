@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+
+bsd_source_headers(name = "kboot_cache_headers", hdrs = ["cache.h"],
+    visibility = ["//stand/kboot/kboot:__pkg__", "//stand/efi/loader:__pkg__",
+        "//stand/efi/loader_4th:__pkg__", "//stand/efi/loader_simp:__pkg__",
+        "//stand:__pkg__"])
+filegroup(name = "kboot_cache_source", srcs = ["cache.c"],
+    visibility = ["//stand/kboot/kboot:__pkg__", "//stand/efi/loader:__pkg__",
+        "//stand/efi/loader_4th:__pkg__", "//stand/efi/loader_simp:__pkg__"])

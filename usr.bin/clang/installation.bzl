@@ -47,7 +47,10 @@ def llvm_family_installation():
         name = "binutils_without_compiler",
         match_all = [":compiler_disabled", "//tools/build/bazel/config:llvm_binutils_enabled"],
     )
-    compatibility = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + select({
+    compatibility = ["@platforms//os:freebsd"] + select({
+        "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }) + select({
         "//tools/build/bazel/config:clang_extras_enabled": ["@platforms//:incompatible"],
         ":binutils_without_compiler": ["@platforms//:incompatible"],
         "//conditions:default": [],

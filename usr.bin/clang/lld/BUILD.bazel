@@ -17,7 +17,10 @@ bsd_tablegen(name = "options", src = "//contrib/llvm-project/lld:ELF/Options.td"
     include_dirs = ["contrib/llvm-project/llvm/include"], flags = ["-gen-opt-parser-defs"],
     output = "Options.inc", tool = "//usr.bin/clang/llvm-tblgen:bootstrap")
 cc_library(name = "option_headers", hdrs = [":options"], strip_include_prefix = ".")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 cc_library(name = "objects", srcs = ["lld-driver.cpp"] + ["//contrib/llvm-project/lld:" + name for name in [
     "Common/Args.cpp",
     "Common/CommonLinkerContext.cpp",

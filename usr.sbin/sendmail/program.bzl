@@ -11,7 +11,10 @@ def sendmail_program(name, srcs, deps, shared = [], defines = [], bindir = "/usr
         dynamic_deps = shared, local_defines = defines,
         copts = ["-fPIE", "-std=gnu17", "-Wno-deprecated-non-prototype"],
         linkopts = ["-pie"] + nis_runtime_linkopts(), linkstatic = True,
-        target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + select({
+        target_compatible_with = ["@platforms//os:freebsd"] + select({
+            "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }) + select({
             "//tools/build/bazel/config:sendmail_enabled": [], "//conditions:default": ["@platforms//:incompatible"]}),
         visibility = ["//visibility:public"])
     utility_installation(name = "install_manifest", program = name, manual = "//contrib/sendmail:" + ("src/" if name == "sendmail" else name + "/") + name + ".8",

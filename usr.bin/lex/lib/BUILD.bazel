@@ -3,7 +3,10 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_link", "bsd_install_manifest")
 cc_library(name = "ln", srcs = ["//contrib/flex/src:libmain.c", "//contrib/flex/src:libyywrap.c"],
-    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 # Make's NO_PIC contract installs the ordinary archive only.
 bsd_component_archive(name = "static_archive", groups = [":ln"], visibility = ["//visibility:public"])
 bsd_install_file(name = "archive_install", src = ":static_archive", destination = "/usr/lib/libln.a",

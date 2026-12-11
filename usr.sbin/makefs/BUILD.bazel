@@ -34,7 +34,10 @@ cc_binary(
     dynamic_deps = ["//lib/libutil:util_shared", "//lib/libsbuf:sbuf_shared"],
     local_defines = ["MAKEFS", "_WANT_MSDOSFS_INTERNALS", "HAVE_STRUCT_STAT_ST_FLAGS=1"] + select({_ZFS: ["HAVE_ZFS"], "//conditions:default": []}),
     copts = ["-fPIE", "-Iusr.sbin/makefs", "-Isbin/newfs_msdos"] + select({_ZFS: ["-Iusr.sbin/makefs/zfs"], "//conditions:default": []}),
-    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"],
+    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"],
 )
 utility_installation(name = "install_manifest", program = "makefs", manual = "makefs.8", package = "utilities", bindir = "/usr/sbin", man_section = "8")
 bsd_install_archive(

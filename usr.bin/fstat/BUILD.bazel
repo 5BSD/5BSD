@@ -3,7 +3,10 @@ load("@rules_cc//cc:defs.bzl", "cc_binary")
 cc_binary(name = "fstat", srcs = ["fstat.c", "fuser.c", "main.c", "functions.h"],
     deps = ["//lib/libprocstat:procstat"], dynamic_deps = ["//lib/libprocstat:procstat_shared"],
     copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_link", "bsd_install_file", "bsd_compress")
 # fuser is a hardlink to the executable, but has its own distinct manual.
 bsd_install_link(name = "fuser_link", destination = "/usr/bin/fuser", target = "/usr/bin/fstat",

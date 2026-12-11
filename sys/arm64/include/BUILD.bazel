@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 exports_files(["minidump.h"], visibility = ["//lib/libkvm:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
@@ -7,6 +8,9 @@ cc_library(name = "kernel_headers", hdrs = glob(["*.h"]),
 
 # Preserve the architecture's real machine/../linux include relationship.
 filegroup(name = "architecture_view_machine_sources", srcs = glob(["*.h"]))
+filegroup(name = "dtraced_userland_headers", srcs = ["vmm_dev.h"],
+    visibility = ["//usr.sbin/dtraced:__pkg__"])
+cc_library(name = "bhyve_source_headers", hdrs = ["vmm_dev.h"], strip_include_prefix = "/sys", visibility = ["//usr.sbin/bhyve:__pkg__"])
 load("//tools/build/bazel:bsd_architecture_headers.bzl", "bsd_architecture_headers")
 bsd_architecture_headers(
     name = "linux_module_headers",
@@ -14,7 +18,7 @@ bsd_architecture_headers(
         ":architecture_view_machine_sources": "machine",
         "//sys/arm64/linux:module_header_sources": "linux",
     },
-    visibility = ["//sys/dev/mfi:__pkg__", "//sys/dev/mrsas:__pkg__"],
+    visibility = ["//sys/dev/mfi:__pkg__", "//sys/dev/mrsas:__pkg__", "//sys/dev/ntsync:__pkg__"],
 )
 
 filegroup(name = "standalone_lua_headers", srcs = ['_inttypes.h', '_limits.h', '_stdint.h', '_types.h', 'endian.h', 'metadata.h', 'param.h', 'setjmp.h'], visibility = ["//stand/liblua:__pkg__"])
@@ -26,6 +30,9 @@ filegroup(name = "loader_fdt_headers", srcs = ['_limits.h', '_stdint.h', '_types
 filegroup(name = "standalone_ficl_headers", srcs = ['_inttypes.h', '_limits.h', '_stdint.h', '_types.h', 'endian.h', 'metadata.h', 'param.h', 'setjmp.h'], visibility = ["//stand/ficl:__pkg__"])
 
 filegroup(name = "standalone_sa_arch_headers", srcs = ['_armreg.h', '_inttypes.h', '_limits.h', '_stdint.h', '_types.h', 'armreg.h', 'asm.h', 'atomic.h', 'cpufunc.h', 'debug_monitor.h', 'elf.h', 'endian.h', 'fpu.h', 'md_var.h', 'param.h', 'pcb.h', 'proc.h', 'setjmp.h', 'signal.h', 'ucontext.h', 'vfp.h'], visibility = ["//stand/libsa:__pkg__"])
+
+bsd_source_headers(name = "kboot_platform_headers", hdrs = ['_armreg.h', '_inttypes.h', '_limits.h', '_stdint.h', '_types.h', 'armreg.h', 'asm.h', 'atomic.h', 'cpufunc.h', 'efi.h', 'elf.h', 'endian.h', 'metadata.h', 'param.h', 'psl.h', 'setjmp.h'], visibility = ["//stand/kboot/libkboot:__pkg__"])
+bsd_source_headers(name = "kboot_loader_headers", hdrs = ['_armreg.h', '_inttypes.h', '_limits.h', '_stdint.h', '_types.h', 'armreg.h', 'asm.h', 'atomic.h', 'cpufunc.h', 'efi.h', 'elf.h', 'endian.h', 'exec.h', 'metadata.h', 'param.h', 'psl.h', 'setjmp.h'], visibility = ["//stand/kboot/kboot:__pkg__"])
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 

@@ -6,7 +6,10 @@ cc_binary(name = "authpf", srcs = ["//contrib/openbsd-pf/usr.sbin/authpf:authpf.
     deps = ["//contrib/openbsd-pf/usr.sbin/authpf:headers", "//sys/netpfil/openbsd-pf/user:compat_headers", "//lib/msun:m", "//lib/libutil:util"],
     dynamic_deps = ["//lib/msun:m_shared", "//lib/libutil:util_shared"],
     copts = ["-fPIE", "-include", "openbsd_compat.h", "-Wno-sign-compare", "-Wno-incompatible-pointer-types-discards-qualifiers"],
-    linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 utility_installation(name = "install_manifest", program = "authpf", manual = "//contrib/openbsd-pf/usr.sbin/authpf:authpf.8", package = "pf", bindir = "/usr/sbin", man_section = "8", binary_group = "authpf", binary_mode = "6555", aliases = ["authpf-noip"])
 bsd_install_archive(name = "install_archive",
     manifests = [":install_manifest"],

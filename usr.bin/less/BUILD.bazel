@@ -8,7 +8,10 @@ cc_binary(name = "less", srcs = _PROGRAM_SOURCES,
     deps = [":configuration", "//contrib/less:headers", "//lib/ncurses/tinfo:tinfo"],
     dynamic_deps = ["//lib/ncurses/tinfo:tinfo_shared"],
     copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 _SCRIPTS = {"lesspipe.sh": "lesspipe.sh", "zless": "zless.sh", "less-osc8-open": "//contrib/less:less-osc8-open.sh"}
 [bsd_install_file(name = "script_" + name, src = source, destination = "/usr/bin/" + name,
     owner = "root", group = "wheel", mode = "0555", install_tags = ["package=runtime"]) for name, source in _SCRIPTS.items()]

@@ -171,3 +171,82 @@ amd64_generic_module_objects(name = "siba_siba_erom_module", srcs = ["siba/siba_
 amd64_generic_module_objects(name = "siba_bhndb_siba_bhndb_module", srcs = ["siba/siba_bhndb.c"],
     deps = ["//sys/dev/bhnd:broadcom_module_context_23", "//sys/dev/bhnd/bhndb:broadcom_module_context_1", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_module", srcs = ["bhnd.c"],
+    deps = ["//sys/dev/bhnd/cores/pmu:broadcom_module_context_0", "//sys/dev/bhnd:broadcom_module_context_0", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc:bhnd_chipc_if_headers", "//sys/dev/bhnd/nvram:bhnd_nvram_if_headers", "//sys/dev/bhnd/cores/pmu:bhnd_pmu_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_subr_module", srcs = ["bhnd_subr.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_1", "//sys/dev/bhnd/cores/chipc:broadcom_module_context_0", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc:bhnd_chipc_if_headers", "//sys/dev/bhnd/nvram:bhnd_nvram_if_headers", "//sys/dev/bhnd/nvram:nvram_map_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_bus_if_module", srcs = [":bhnd_bus_if_module_source"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_2", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :bhnd_bus_if_module_source)=bhnd_bus_if.c", "-fdebug-prefix-map=$(execpath :bhnd_bus_if_module_source)=bhnd_bus_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_erom_module", srcs = ["bhnd_erom.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_3", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/cores/chipc:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_bhnd_erom_if_module", srcs = [":bhnd_erom_if_module_source"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_4", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :bhnd_erom_if_module_source)=bhnd_erom_if.c", "-fdebug-prefix-map=$(execpath :bhnd_erom_if_module_source)=bhnd_erom_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "bcma_bcma_module", srcs = ["bcma/bcma.c"],
+    deps = ["//sys/dev/bhnd/cores/pmu:broadcom_module_context_0", "//sys/dev/bhnd:broadcom_module_context_7", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/dev/bhnd/cores/pmu:bhnd_pmu_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bcma_bcma_subr_module", srcs = ["bcma/bcma_subr.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_8", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bcma_bcma_erom_module", srcs = ["bcma/bcma_erom.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_9", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bcma_bhndb_bcma_bhndb_module", srcs = ["bcma/bcma_bhndb.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_10", "//sys/dev/bhnd/bhndb:broadcom_module_context_1", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_pci_bhnd_pci_module", srcs = ["cores/pci/bhnd_pci.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_16", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/mdio:mii_family_headers", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_pci_bhnd_pcie2_module", srcs = ["cores/pcie2/bhnd_pcie2.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_17", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/mdio:mii_family_headers", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_pci_hostb_bhnd_pci_hostb_module", srcs = ["cores/pci/bhnd_pci_hostb.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_18", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/bhnd/cores/chipc:broadcom_module_context_7", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc:bhnd_chipc_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_pci_hostb_bhnd_pcie2_hostb_module", srcs = ["cores/pcie2/bhnd_pcie2_hostb.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_19", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_pcib_bhnd_pcib_module", srcs = ["cores/pci/bhnd_pcib.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_20", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhnd_pcib_bhnd_pcie2b_module", srcs = ["cores/pcie2/bhnd_pcie2b.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_21", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "siba_siba_module", srcs = ["siba/siba.c"],
+    deps = ["//sys/dev/bhnd/cores/chipc:broadcom_module_context_4", "//sys/dev/bhnd:broadcom_module_context_22", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/cores/chipc/pwrctl:broadcom_module_context_1", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc:bhnd_chipc_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "siba_siba_subr_module", srcs = ["siba/siba_subr.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_23", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "siba_siba_erom_module", srcs = ["siba/siba_erom.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_24", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/cores/chipc:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "siba_bhndb_siba_bhndb_module", srcs = ["siba/siba_bhndb.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_23", "//sys/dev/bhnd/bhndb:broadcom_module_context_1", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])

@@ -1,13 +1,23 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_template.bzl", "bsd_template")
-bsd_template(name = "target_description", template = "target.xml.in", output = "target.xml",
+config_setting(name = "arm64", constraint_values = ["@platforms//cpu:aarch64"])
+bsd_template(name = "target_description_amd64", template = "target.xml.in", output = "target-amd64.xml",
     substitutions = {"@ARCH@": "i386:x86-64", "@INCLUDES@": '  <xi:include href="amd64.xml"/>\n'},
     target_compatible_with = ["@platforms//cpu:x86_64"])
+bsd_template(name = "target_description_arm64", template = "target.xml.in", output = "target-aarch64.xml",
+    substitutions = {"@ARCH@": "aarch64", "@INCLUDES@": '  <xi:include href="aarch64-core.xml"/>\n'},
+    target_compatible_with = ["@platforms//cpu:aarch64"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest")
-[bsd_install_file(name = "install_" + name, src = src, destination = "/usr/share/bhyve/gdb/" + name,
+bsd_install_file(name = "install_target", src = select({":arm64": ":target_description_arm64", "//conditions:default": ":target_description_amd64"}), destination = "/usr/share/bhyve/gdb/target.xml",
     owner = "root", group = "wheel", mode = "0444", install_tags = ["package=bhyve"])
- for name, src in [("target.xml", ":target_description"), ("amd64.xml", "amd64.xml")]]
-bsd_install_manifest(name = "install_manifest", entries = [":install_target.xml", ":install_amd64.xml"], visibility = ["//visibility:public"])
+bsd_install_file(name = "install_amd64", src = "amd64.xml", destination = "/usr/share/bhyve/gdb/amd64.xml",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=bhyve"], target_compatible_with = ["@platforms//cpu:x86_64"])
+bsd_install_file(name = "install_arm64", src = "aarch64-core.xml", destination = "/usr/share/bhyve/gdb/aarch64-core.xml",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=bhyve"], target_compatible_with = ["@platforms//cpu:aarch64"])
+bsd_install_manifest(name = "install_manifest", entries = [":install_target"] + select({
+    ":arm64": [":install_arm64"],
+    "//conditions:default": [":install_amd64"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
 
 # Aggregate installation candidate; pkgbase subpackage construction is separate.

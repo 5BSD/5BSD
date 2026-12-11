@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//lib/libclang_rt:runtime.bzl", "compiler_rt_archive")
 
-# Native amd64 selection; other architecture backends remain unqualified.
+# Architecture-specific XRay backends follow the compiler-rt target ABI.
 compiler_rt_archive(
     stem = "xray",
     defines = ["SANITIZER_COMMON_NO_REDEFINE_BUILTINS"],
@@ -40,10 +40,17 @@ compiler_rt_archive(
         "//contrib/llvm-project/compiler-rt/lib/xray:xray_interface.cpp",
         "//contrib/llvm-project/compiler-rt/lib/xray:xray_log_interface.cpp",
         "//contrib/llvm-project/compiler-rt/lib/xray:xray_utils.cpp",
-        "//contrib/llvm-project/compiler-rt/lib/xray:xray_x86_64.cpp",
-    ],
+    ] + select({
+        "@platforms//cpu:x86_64": ["//contrib/llvm-project/compiler-rt/lib/xray:xray_x86_64.cpp"],
+        "@platforms//cpu:aarch64": ["//contrib/llvm-project/compiler-rt/lib/xray:xray_AArch64.cpp"],
+        "//conditions:default": [],
+    }),
     deps = ["//contrib/llvm-project/compiler-rt/lib/builtins:assembly_headers", "//contrib/llvm-project/compiler-rt/lib/sanitizer_common:headers", "//contrib/llvm-project/compiler-rt/lib/xray:headers"],
-    asm_srcs = ["//contrib/llvm-project/compiler-rt/lib/xray:xray_trampoline_x86_64.S"],
+    asm_srcs = select({
+        "@platforms//cpu:x86_64": ["//contrib/llvm-project/compiler-rt/lib/xray:xray_trampoline_x86_64.S"],
+        "@platforms//cpu:aarch64": ["//contrib/llvm-project/compiler-rt/lib/xray:xray_trampoline_AArch64.S"],
+        "//conditions:default": [],
+    }),
     object_order = [
         "sanitizer_allocator.o",
         "sanitizer_allocator_checks.o",
@@ -79,8 +86,10 @@ compiler_rt_archive(
         "xray_interface.o",
         "xray_log_interface.o",
         "xray_utils.o",
-        "xray_trampoline_x86_64.o",
-        "xray_x86_64.o",
-    ],
+    ] + select({
+        "@platforms//cpu:x86_64": ["xray_trampoline_x86_64.o", "xray_x86_64.o"],
+        "@platforms//cpu:aarch64": ["xray_trampoline_AArch64.o", "xray_AArch64.o"],
+        "//conditions:default": [],
+    }),
     installed_headers = {"//contrib/llvm-project/compiler-rt/include:xray/xray_interface.h": "xray/xray_interface.h", "//contrib/llvm-project/compiler-rt/include:xray/xray_log_interface.h": "xray/xray_log_interface.h", "//contrib/llvm-project/compiler-rt/include:xray/xray_records.h": "xray/xray_records.h"},
 )

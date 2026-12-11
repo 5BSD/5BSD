@@ -1647,3 +1647,16 @@ bsd_kernel_version(name = "arm64_generic_version_source", identity = "//sys/arm6
     ("vnode_if", ":vnode_source", []),
     ("vers", ":arm64_generic_version_source", []),
 ]]
+
+
+cross_generic_module_objects(arch = "arm64", name = "imgact_binmisc_imgact_binmisc_module", srcs = ["imgact_binmisc.c"],
+    deps = ["//sys/vm:mii_family_headers"])
+
+cross_generic_module_objects(arch = "arm64", name = "scc_serdev_if_module", srcs = [":serdev_if_module_source"],
+    deps = ["//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:serdev_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :serdev_if_module_source)=serdev_if.c", "-fdebug-prefix-map=$(execpath :serdev_if_module_source)=serdev_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "vsock_uipc_vsock_module", srcs = ["uipc_vsock.c"],
+    deps = ["//sys/vm:usb_net_usie_headers", "//sys/net:tracing_core_headers", "//sys/kern:core_kernel_uipc_vsock_headers"])
+cross_generic_module_objects(arch = "arm64", name = "vsock_uipc_vsock_user_module", srcs = ["uipc_vsock_user.c"],
+    deps = ["//sys/vm:mii_family_headers", "//sys/kern:core_kernel_uipc_vsock_headers", "//sys/security/audit:core_kernel_coredump_vnode_headers", "//sys/security/mac:core_kernel_kern_ktrace_headers", "//sys/ddb:core_kernel_kern_cons_headers", "//sys/arm64/conf:core_builtin_options_headers"])

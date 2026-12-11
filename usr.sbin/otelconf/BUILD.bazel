@@ -2,7 +2,10 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 # otelconf (usr.sbin/otelconf/Makefile): PACKAGE otel, -I lib/libotelexport, LIBADD otelexport;
 # installs otel.conf(5) and the CONFS/DEFAULTS configuration files.
 exports_files(["otelconf.c", "otel.conf", "otel.conf.defaults"], visibility = ["//usr.sbin/otelconf/tests:__pkg__"])

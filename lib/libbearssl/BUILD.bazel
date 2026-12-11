@@ -2,9 +2,14 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library", "cc_test")
 load(":sources.bzl", "LOADER_SOURCES", "LIBRARY_SOURCES", "SSL_SOURCES")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 cc_library(name = "bearssl", srcs = ["//contrib/bearssl:" + p for p in LOADER_SOURCES + LIBRARY_SOURCES] + select({"//tools/build/bazel/config:bearssl_ssl_enabled": ["//contrib/bearssl:" + p for p in SSL_SOURCES], "//conditions:default": []}),
     deps = ["//contrib/bearssl:headers", "//contrib/bearssl:internal_headers", "//contrib/bearssl:tool_headers"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":bearssl"], visibility = ["//visibility:public"])
 cc_shared_library(name = "bearssl_shared", deps = [":bearssl"], shared_lib_name = "libbearssl.so.5", user_link_flags = ["-Wl,-soname,libbearssl.so.5", "-Wl,-z,defs"], visibility = ["//visibility:public"])
 load(":installation.bzl", "library_installation")
@@ -31,6 +36,7 @@ bsd_install_archive(
     python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
     runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"],
+    target_compatible_with = _PLATFORM,
 )
 
 # Unmodified upstream known-answer and arithmetic tests; no arguments only

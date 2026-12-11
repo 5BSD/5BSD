@@ -10,7 +10,10 @@ filegroup(name = "parser_header", srcs = [":parser"], output_group = "header")
 copy_file(name = "parse_source", src = ":parser_source", out = "parse.c")
 bsd_lex(name = "lexer", src = "token.l", output = "token.c", lex = "//usr.bin/lex:lex", m4 = "//usr.bin/m4:m4")
 cc_library(name = "headers", hdrs = ["conf.h", "ctld.hh", "iscsi.hh", "isns.hh", "nvmf.hh", ":parser_header"], strip_include_prefix = ".")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 _LIBRARIES = ["//lib/libexpat:bsdxml", "//lib/libiscsiutil:iscsiutil_pie", "//lib/libmd:md_link", "//lib/libnvmf:nvmf_pie", "//lib/libnv:nv", "//lib/libsbuf:sbuf", "//lib/libutil:util", "//lib/libucl:ucl", "//lib/msun:m", "//lib/libutil++:utilpp_pie", "//lib/libc++:cxx", "//lib/libcxxrt:cxxrt"]
 _DEPS = [":headers", "//sys/cam:headers", "//sys/dev/iscsi:user_headers", "//contrib/libucl:cxx_headers"] + _LIBRARIES
 _PIE = ["-fPIE", "-DPIC"]

@@ -10,7 +10,10 @@ cc_binary(name = "cxgbetool", srcs = ['cxgbetool.c', 'tcb_common.c', 'tcbinfot4.
     deps = [':local_headers', '//sys/dev/cxgbe:tool_headers', '//sys/sys:cxgbetool_headers', '//sys/net:cxgbetool_headers', '//sys/netinet:cxgbetool_headers', '//sys/netinet6:cxgbetool_headers', '//lib/libpcap:pcap'],
     dynamic_deps = ["//lib/libpcap:pcap_shared"],
     copts = ["-std=gnu17", "-fpie", "-DPIC", "-fPIE", "-pipe", "-fno-common", "-Qunused-arguments", "-Wno-format-zero-length", "-Wsystem-headers"] + select({"//tools/build/bazel/config:werror_enabled": ["-Werror"], "//conditions:default": []}) + _WARNINGS,
-    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 utility_installation(name = "install_manifest", program = "cxgbetool", manual = "cxgbetool.8", package = "cxgbe-tools", bindir = "/usr/sbin", man_section = "8")
 bsd_install_archive(name = "install_archive", manifests = [":install_manifest"],
     directories = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=cxgbe-tools","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/sbin"]},

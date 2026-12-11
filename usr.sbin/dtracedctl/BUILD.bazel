@@ -23,7 +23,10 @@ cc_binary(name = "dtracedctl", srcs = ["dtracedctl.c"], deps = ["//usr.sbin/dtra
         "//tools/build/bazel/config:werror_enabled": ["-Werror"], "//conditions:default": [],
     }) + _WARNINGS + _LTO,
     linkopts = ["-pie", "-O2", "-g", "-gz=zlib"] + _LTO,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 # Standard rules_cc output group exposes genuine objects without a wrapper or
 # copied substitute, so qualification can inspect real full-LTO bitcode.
 filegroup(name = "source_objects", srcs = [":dtracedctl"], output_group = "compilation_outputs", visibility = ["//visibility:public"])

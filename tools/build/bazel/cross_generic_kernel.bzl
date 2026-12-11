@@ -29,7 +29,7 @@ def cross_generic_kernel_objects(arch, name, srcs, deps = [], copts = [],
         "//sys/bsm:kernel_headers", "//sys/kern:" + arch + "_generic_offset_header",
         "//sys/kern:vnode_headers"] + policy.headers
     forced = [flag for header in policy.forced_headers for flag in ["-include", "$(execpath " + header + ")"]]
-    flags = ["-fno-strict-aliasing", "-include", "opt_global.h", "-fno-common"] + forced + policy.flags
+    flags = ["-ffreestanding", "-fno-strict-aliasing", "-include", "opt_global.h", "-fno-common"] + forced + policy.flags
     if arch == "arm64" and general_regs_only:
         flags += ["-mgeneral-regs-only"]
     flags += ["-fwrapv"] + (["-fstack-protector-strong"] if stack_protector else [])

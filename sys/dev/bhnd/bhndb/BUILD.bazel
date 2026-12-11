@@ -86,3 +86,42 @@ amd64_generic_module_objects(name = "bhndb_pci_bhndb_pci_hwdata_module", srcs = 
 amd64_generic_module_objects(name = "bhndb_pci_bhndb_pci_sprom_module", srcs = ["bhndb_pci_sprom.c"],
     deps = ["//sys/dev/pci:pci_ethernet_headers", "//sys/dev/bhnd:broadcom_module_context_15", "//sys/dev/bhnd/nvram:broadcom_module_context_1", "//sys/dev/bhnd/bhndb:broadcom_module_context_8", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/nvram:bhnd_nvram_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_bhndb_module", srcs = ["bhndb.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_11", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/cores/chipc:broadcom_module_context_0", "//sys/dev/bhnd/bhndb:broadcom_module_context_2", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc:bhnd_chipc_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/dev/bhnd/nvram:bhnd_nvram_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_bhndb_subr_module", srcs = ["bhndb_subr.c"],
+    deps = ["//sys/dev/bhnd/bhndb:broadcom_module_context_3", "//sys/dev/bhnd:broadcom_module_context_2", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_bhndb_hwdata_module", srcs = ["bhndb_hwdata.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_12", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/bhndb:broadcom_module_context_4", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_bhnd_bhndb_module", srcs = ["bhnd_bhndb.c"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_2", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/bhndb:broadcom_module_context_5", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_hostb_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_bhndb_bus_if_module", srcs = [":bhndb_bus_if_module_source"],
+    deps = ["//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :bhndb_bus_if_module_source)=bhndb_bus_if.c", "-fdebug-prefix-map=$(execpath :bhndb_bus_if_module_source)=bhndb_bus_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_bhndb_if_module", srcs = [":bhndb_if_module_source"],
+    deps = ["//sys/dev/bhnd:broadcom_module_context_2", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/bhndb:broadcom_module_context_5", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :bhndb_if_module_source)=bhndb_if.c", "-fdebug-prefix-map=$(execpath :bhndb_if_module_source)=bhndb_if.c"])
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_pci_bhndb_pci_module", srcs = ["bhndb_pci.c"],
+    deps = ["//sys/dev/pci:pci_ethernet_headers", "//sys/dev/bhnd:broadcom_module_context_13", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd/bhndb:broadcom_module_context_6", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd:bhnd_erom_if_headers", "//sys/dev/bhnd/cores/chipc/pwrctl:bhnd_pwrctl_hostb_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_pci_bhndb_pci_hwdata_module", srcs = ["bhndb_pci_hwdata.c"],
+    deps = ["//sys/dev/pci:pci_ethernet_headers", "//sys/dev/bhnd:broadcom_module_context_14", "//sys/dev/bhnd/bhndb:broadcom_module_context_7", "//sys/dev/bhnd/nvram:broadcom_module_context_0", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])
+
+cross_generic_module_objects(arch = "arm64", name = "bhndb_pci_bhndb_pci_sprom_module", srcs = ["bhndb_pci_sprom.c"],
+    deps = ["//sys/dev/pci:pci_ethernet_headers", "//sys/dev/bhnd:broadcom_module_context_15", "//sys/dev/bhnd/nvram:broadcom_module_context_1", "//sys/dev/bhnd/bhndb:broadcom_module_context_8", "//sys/dev/bhnd:bhnd_bus_if_headers", "//sys/dev/bhnd/nvram:bhnd_nvram_if_headers", "//sys/dev/bhnd/bhndb:bhndb_bus_if_headers", "//sys/dev/bhnd/bhndb:bhndb_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = [])

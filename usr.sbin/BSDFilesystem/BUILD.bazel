@@ -9,7 +9,10 @@ exports_files(['capbundle/bsdfilesystem.ucl'], visibility = ["//usr.sbin/switchb
 exports_files(["bsdfilesystem.ucl"], visibility = ["//usr.sbin/BSDNetwork/tests:__pkg__", "//usr.sbin/BSDFilesystem/tests:__pkg__"])
 
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_import")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 load("//tools/build/bazel:bsd_dtrace.bzl", "bsd_dtrace_header", "bsd_dtrace_cc_objects")
 _TRACE = "//tools/build/bazel/config:dtrace_enabled"
 bsd_dtrace_header(

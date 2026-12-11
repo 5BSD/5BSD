@@ -125,7 +125,10 @@ cc_binary(
     local_defines = ["__REGEX_PRIVATE", "_XOPEN_SOURCE_EXTENDED=1"] + select({"//tools/build/bazel/config:iconv_enabled": ["USE_ICONV", "ICONV_TRADITIONAL"], "//conditions:default": []}),
     copts = ["-fPIE", "-Icontrib/nvi", "-Icontrib/nvi/regex", "-Iusr.bin/vi/ex"],
     linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}),
     visibility = ["//visibility:public"],
 )
 

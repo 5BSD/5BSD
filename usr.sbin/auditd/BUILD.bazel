@@ -6,7 +6,10 @@ cc_binary(name = "auditd", srcs = ['//contrib/openbsm:bin/auditd/auditd.c', '//c
     deps = ["//lib/libauditd:auditd", "//lib/libbsm:bsm"],
     dynamic_deps = ["//lib/libauditd:auditd_shared", "//lib/libbsm:bsm_shared"],
     copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 _CONFIGS = {'audit_class': '0444', 'audit_control': '0600', 'audit_event': '0444', 'audit_user': '0600', 'audit_warn': '0500'}
 [bsd_install_file(name = "config_" + name, src = "//contrib/openbsm:etc/" + name,
     destination = "/etc/security/" + name, owner = "root", group = "wheel",

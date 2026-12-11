@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""Native amd64 compiler-rt static-library policy from Makefile.inc.
+"""Native compiler-rt static-library policy shared by supported ABIs.
 
 Callers own explicit source inventories and extra component definitions. PIC
 objects form the single installed archive; this does not enable instrumentation
@@ -13,7 +13,12 @@ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
 _COPTS = ["-fpic", "-fno-builtin", "-fno-exceptions", "-fno-sanitize=safe-stack", "-fno-stack-protector", "-funwind-tables"]
 _CXXOPTS = ["-std=c++17"] + _COPTS + ["-fno-rtti", "-fvisibility-inlines-hidden", "-fvisibility=hidden"]
 _DEFINES = ["NDEBUG", "HAVE_RPC_XDR_H=0", "SANITIZER_SUPPORTS_WEAK_HOOKS=0", "UBSAN_CAN_USE_CXXABI"]
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+_CRTARCH = select({"@platforms//cpu:aarch64": "aarch64", "//conditions:default": "x86_64"})
 
 def compiler_rt_objects(name, cxx_srcs, deps, defines = [], cxxopts = []):
     cc_library(name = name, srcs = cxx_srcs, deps = deps,
@@ -36,7 +41,7 @@ def compiler_rt_archive(stem, cxx_srcs, deps, asm_srcs = [], defines = [], cxxop
     bsd_component_sources(name = "source_inventory", groups = groups,
         visibility = ["//visibility:public"])
     bsd_install_file(name = "archive_file", src = ":static_archive",
-        destination = "/usr/lib/clang/21/lib/freebsd/libclang_rt." + stem + "-x86_64.a",
+        destination = "/usr/lib/clang/21/lib/freebsd/libclang_rt." + stem + "-" + _CRTARCH + ".a",
         owner = "root", group = "wheel", mode = "0444", install_tags = ["package=clang", "dev"])
     entries = [":archive_file"]
     for index, (source, destination) in enumerate(data_files.items()):

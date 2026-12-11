@@ -103,6 +103,9 @@ amd64_generic_module_objects(name = "tglhgpio_tglhgpio_module", srcs = ["intel/t
 
 load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 
+cross_generic_module_objects(arch = "arm64", name = "gpioaei_gpioaei_module", srcs = ["gpioaei.c"],
+    deps = ["//sys/contrib/dev/acpica/include:lowlevel_kernel_mp_machdep_headers", "//sys/dev/acpica:lowlevel_kernel_mp_machdep_headers", "//sys/dev/gpio:gpio_module_context_0", "//sys/dev/ofw:hardware_module_adlngpio_headers", "//sys/vm:core_kernel_imgact_shell_headers", "//sys/dev/acpica:acpi_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/gpio:gpio_if_headers", "//sys/dev/gpio:gpiobus_if_headers", "//sys/arm64/conf:core_builtin_options_headers", "//sys/arm64/conf:generic_opt_platform_header"])
+
 [cross_generic_module_objects(
     arch = arch,
     name = "gpiobus_gpiobus_module",

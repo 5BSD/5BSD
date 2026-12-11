@@ -4,8 +4,7 @@ exports_files(["runtime.bzl"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_manifest")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
 
-# Complete maintained amd64 runtime selection. Other architectures require
-# their own source/availability qualification before using this aggregate.
+# Match the maintained per-architecture selections in libclang_rt/Makefile.
 _AMD64_COMPONENTS = [
     "asan",
     "asan-preinit",
@@ -35,9 +34,45 @@ _AMD64_COMPONENTS = [
     "xray-fdr",
     "xray-profiling",
 ]
+_ARM64_COMPONENTS = [
+    "asan",
+    "asan-preinit",
+    "asan_cxx",
+    "asan_dynamic",
+    "asan_static",
+    "cfi",
+    "cfi_diag",
+    "fuzzer",
+    "fuzzer_interceptors",
+    "fuzzer_no_main",
+    "include",
+    "msan",
+    "msan_cxx",
+    "profile",
+    "safestack",
+    "stats",
+    "stats_client",
+    "tsan",
+    "tsan_cxx",
+    "ubsan_minimal",
+    "ubsan_standalone",
+    "ubsan_standalone_cxx",
+    "xray",
+    "xray-basic",
+    "xray-fdr",
+    "xray-profiling",
+]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 bsd_install_manifest(name = "install_manifest",
-    manifests = ["//lib/libclang_rt/" + component + ":install_manifest" for component in _AMD64_COMPONENTS],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    manifests = select({
+        "@platforms//cpu:x86_64": ["//lib/libclang_rt/" + component + ":install_manifest" for component in _AMD64_COMPONENTS],
+        "@platforms//cpu:aarch64": ["//lib/libclang_rt/" + component + ":install_manifest" for component in _ARM64_COMPONENTS],
+    }),
+    target_compatible_with = _PLATFORM,
     visibility = ["//visibility:public"])
 _DEBUG_DIRECTORIES = [
     "/usr/lib/debug/usr", "/usr/lib/debug/usr/lib", "/usr/lib/debug/usr/lib/clang",
@@ -52,5 +87,5 @@ bsd_install_archive(name = "install_archive", manifests = [":install_manifest"],
     passwd = "//etc:master.passwd", group = "//etc:group", mtree = "@bsd_sdk//toolchain:extra_mtree", epoch = 0,
     python = "@bsd_sdk//toolchain:extra_python", python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
     runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = _PLATFORM,
     visibility = ["//visibility:public"])

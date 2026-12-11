@@ -66,3 +66,22 @@ No signing/staging/publication policy changes. Linux/kexec/VM execution, alterna
 profiles, complete world/kernel/modules/packages/bootstrap/debug and system
 CPU/memory/disk performance gates remain open. Make remains the production
 default; BIP is excluded.
+
+## ARM64 qualification (2026-12-10)
+
+The ARM64 GENERIC-selected Kboot loader now has a source-owned AArch64 entry
+graph, ARM64 `libkboot` archive, architecture-specific ELF machine checks, and
+an FDT archive selected when FDT is enabled. The FDT archive follows Lua and
+precedes libsa in the link order, matching the Make `${LIBSAFDT}` / `${LIBSA}`
+ordering. The Kboot install archive contains `/boot/loader.kboot` and
+`/boot/loader.help.kboot`; the loader artifact test passed its ARM64 ELF check
+(EM_AARCH64, machine 183), and the libkboot archive test passed.
+
+Maintained qualification passed for `//stand:kboot_archive`,
+`//stand/kboot/kboot:artifact_test`, and
+`//stand/kboot/libkboot:archive_test`. Receipt:
+`/usr/obj/usr/src/bazel-revival-arm64-kboot-20261210-r12/receipt.json`.
+The archived loader was inspected as a statically linked AArch64 ELF executable.
+This is selected build/archive/test evidence only; it does not establish boot
+execution, system-package parity, full world/kernel/module qualification, or
+other architecture/profile support.

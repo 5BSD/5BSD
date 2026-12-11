@@ -98,22 +98,27 @@ def module_description(src, relative, kmod):
             for keyword in call.keywords:
                 if isinstance(keyword.value, ast.Constant) and keyword.value.value == symbol:
                     producers[keyword.arg] = symbol
-        # Recognize only literal ARM64 macro calls, including the common
-        # unconditional [cross_generic_module(arch = arch, ...) for arch in
-        # ["arm64", "riscv"]] form. Dynamic Starlark remains unrecognized.
-        arm64_names = set()
+        # Recognize only literal ARM64 cross-build macro calls, including the
+        # common unconditional [macro(arch = arch, ...) for arch in
+        # ["arm64", ...]] form. Dynamic Starlark remains unrecognized.
+        arm64_producers = {
+            "//tools/build/bazel:cross_generic_module.bzl": "cross_generic_module",
+            "//tools/build/bazel:bsd_firmware_module.bzl": "bsd_firmware_module",
+        }
+        arm64_names = {}
         for call in calls:
             if not isinstance(call.func, ast.Name) or call.func.id != "load" or not call.args:
                 continue
             origin = call.args[0]
-            if not isinstance(origin, ast.Constant) or origin.value != "//tools/build/bazel:cross_generic_module.bzl":
+            symbol = arm64_producers.get(origin.value) if isinstance(origin, ast.Constant) else None
+            if symbol is None:
                 continue
             for arg in call.args[1:]:
-                if isinstance(arg, ast.Constant) and arg.value == "cross_generic_module":
-                    arm64_names.add(arg.value)
+                if isinstance(arg, ast.Constant) and arg.value == symbol:
+                    arm64_names[arg.value] = symbol
             for keyword in call.keywords:
-                if isinstance(keyword.value, ast.Constant) and keyword.value.value == "cross_generic_module":
-                    arm64_names.add(keyword.arg)
+                if isinstance(keyword.value, ast.Constant) and keyword.value.value == symbol:
+                    arm64_names[keyword.arg] = symbol
         candidates = [(call, {}) for call in calls]
         for node in tree.body:
             expression = node.value if isinstance(node, ast.Expr) else None
@@ -137,7 +142,7 @@ def module_description(src, relative, kmod):
             arches = ([arch.value] if isinstance(arch, ast.Constant) else
                       bindings.get(arch.id, []) if isinstance(arch, ast.Name) else [])
             if isinstance(module, ast.Constant) and module.value == kmod and "arm64" in arches:
-                arm64_declarations.append({"macro": "cross_generic_module", "module": kmod,
+                arm64_declarations.append({"macro": arm64_names[call.func.id], "module": kmod,
                                            "line": call.lineno})
         for call in calls:
             if not isinstance(call.func, ast.Name) or call.func.id not in producers:

@@ -55,3 +55,18 @@ The current format-5 build-bsd dispatcher already accepts the source-owned graph
 no C dispatch or signing/staging/publication policy change is needed. Its manual
 is updated. Full world/kernel/module/package/bootstrap/debug/runtime/performance
 qualification remains open. Make remains the production default; BIP is excluded.
+
+## ARM64 qualification (2026-12-10)
+
+The AArch64 `libkboot` source/archive profile now builds through the maintained
+standalone SDK boundary. Its ARM64 host-syscall assembly, source/header
+providers, and AArch64 ELF archive test are selected for `aarch64`; the
+retained AMD64 profile and ordering are unchanged. The focused ARM64 archive
+test passed all three methods as part of the complete Kboot target
+qualification.
+
+Evidence: `/usr/obj/usr/src/bazel-revival-arm64-kboot-20261210-r12/receipt.json`.
+The qualified scope is `//stand/kboot/libkboot:archive_test` under the ARM64
+standalone configuration and the library archive consumed by the loader. This
+does not qualify other architectures, regular verifier profiles, installation,
+package parity, or runtime execution.

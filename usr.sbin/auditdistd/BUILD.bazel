@@ -12,7 +12,10 @@ cc_library(name = "generated_headers", hdrs = [":parser_header"], includes = [".
 cc_binary(name = "auditdistd", srcs = ["//contrib/openbsm:bin/auditdistd/auditdistd.c", "//contrib/openbsm:bin/auditdistd/pjdlog.c", "//contrib/openbsm:bin/auditdistd/proto.c", "//contrib/openbsm:bin/auditdistd/proto_common.c", "//contrib/openbsm:bin/auditdistd/proto_socketpair.c", "//contrib/openbsm:bin/auditdistd/proto_tcp.c", "//contrib/openbsm:bin/auditdistd/proto_tls.c", "//contrib/openbsm:bin/auditdistd/receiver.c", "//contrib/openbsm:bin/auditdistd/sandbox.c", "//contrib/openbsm:bin/auditdistd/sender.c", "//contrib/openbsm:bin/auditdistd/subr.c", "//contrib/openbsm:bin/auditdistd/trail.c", ":parser_source", ":lexer"],
     deps = ["//lib/libutil:util", "//secure/lib/libcrypto:crypto", "//secure/lib/libssl:ssl", "//lib/libthr:thr", ":generated_headers", "//contrib/openbsm:auditdistd_headers"], dynamic_deps = ["//lib/libutil:util_shared", "//secure/lib/libcrypto:crypto_shared", "//secure/lib/libssl:ssl_shared", "//lib/libthr:thr_shared"],
     local_defines = ["OPENSSL_API_COMPAT=0x10100000L"], copts = ["-fPIE", "-Wno-thread-safety-analysis"], linkopts = ["-pie"], linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_install.bzl", "bsd_compress", "bsd_install_file")
 bsd_compress(name = "config_manual_gz", src = "//contrib/openbsm:bin/auditdistd/auditdistd.conf.5", output = "auditdistd.conf.5.gz", arguments = ["-cn"], compressor = "@bsd_sdk//toolchain:extra_gzip", redirect = "@bsd_sdk//toolchain:stdout_redirect", runtime = ["@bsd_sdk//toolchain:extra_gzip_runtime"])
 bsd_install_file(manual = True, name = "config_manual", src = ":config_manual_gz", destination = "/usr/share/man/man5/auditdistd.conf.5.gz", owner = "root", group = "wheel", mode = "0444", install_tags = select({"//tools/build/bazel/config:split_manpages_enabled": ["package=audit-man"], "//conditions:default": ["package=audit"]}))

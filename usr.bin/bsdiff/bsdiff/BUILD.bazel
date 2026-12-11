@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-cc_binary(name = "bsdiff", srcs = ["bsdiff.c", "//contrib/libdivsufsort:lib/divsufsort.c", "//contrib/libdivsufsort:lib/sssort.c", "//contrib/libdivsufsort:lib/trsort.c", "//contrib/libdivsufsort:lib/utils.c"], deps = [":headers", "//contrib/libdivsufsort:headers", "//lib/libbz2:bz2"], local_defines = ["HAVE_CONFIG_H=1", "_FILE_OFFSET_BITS=64", "_LARGEFILE_SOURCE", "_LARGE_FILES", "__STDC_CONSTANT_MACROS", "__STDC_FORMAT_MACROS", "__STDC_LIMIT_MACROS", "BUILD_DIVSUFSORT64"], dynamic_deps = ["//lib/libbz2:bz2_shared"], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "bsdiff", srcs = ["bsdiff.c", "//contrib/libdivsufsort:lib/divsufsort.c", "//contrib/libdivsufsort:lib/sssort.c", "//contrib/libdivsufsort:lib/trsort.c", "//contrib/libdivsufsort:lib/utils.c"], deps = [":headers", "//contrib/libdivsufsort:headers", "//lib/libbz2:bz2"], local_defines = ["HAVE_CONFIG_H=1", "_FILE_OFFSET_BITS=64", "_LARGEFILE_SOURCE", "_LARGE_FILES", "__STDC_CONSTANT_MACROS", "__STDC_FORMAT_MACROS", "__STDC_LIMIT_MACROS", "BUILD_DIVSUFSORT64"], dynamic_deps = ["//lib/libbz2:bz2_shared"], copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "bsdiff", manual = "bsdiff.1", package = "utilities", bindir = "/usr/bin", man_section = "1")
 

@@ -107,6 +107,10 @@ amd64_generic_module_objects(name = "ktest_netlink_message_writer_ktest_netlink_
     deps = ["//sys/tests:storage_tcp_ktest_module_context_0", "//sys/netlink:storage_tcp_ktest_module_context_2", "//sys/netinet:tracing_core_headers", "//sys/net:tracing_core_headers", "//sys/netinet6:tracing_core_headers", "//sys/contrib/ck:core_kernel_kern_intr_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [])
 
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+cross_generic_module_objects(arch = "arm64", name = "ktest_netlink_message_writer_ktest_netlink_message_writer_module", srcs = ["ktest_netlink_message_writer.c"],
+    deps = ["//sys/tests:storage_tcp_ktest_module_context_0", ":storage_tcp_ktest_module_context_2", "//sys/netinet:tracing_core_headers", "//sys/net:tracing_core_headers", "//sys/netinet6:tracing_core_headers", "//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/arm64/conf:network_builtin_options_headers"])
+
 bsd_source_headers(name = "system_io_module_context_0", hdrs = ["netlink.h", "netlink_ctl.h", "netlink_debug.h", "netlink_generic.h", "netlink_message_parser.h", "netlink_message_writer.h", "netlink_sysevent.h"], includes = [],
     visibility = ["//sys/netlink:__pkg__"])
 

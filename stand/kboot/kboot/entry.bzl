@@ -150,3 +150,38 @@ DEPS = ['//stand/libsa:kboot_loader_headers', ':architecture_headers',
 VIEWS = {'//sys/amd64/include:kboot_loader_headers': 'machine',
  '//sys/amd64/include:kboot_loader_headers_pc': 'machine/pc',
  '//sys/x86/include:kboot_loader_headers': 'x86'}
+
+# The kboot source Makefiles select these architecture-specific files for
+# MACHINE_ARCH=aarch64. Keep the MI sources shared, but compile them with the
+# arm64 ABI and use the AArch64 trampoline/loader implementation.
+ARM64_CFLAGS = [flag for flag in CFLAGS if flag not in [
+    '-Istand/kboot/include/arch/amd64', '-mno-mmx', '-mno-sse', '-mno-avx',
+    '-mno-avx2', '-msoft-float', '-mno-red-zone', '-mno-relax',
+    '-Istand/kboot/kboot/arch/amd64', '-Istand/kboot/libkboot/arch/amd64',
+]] + ['-Istand/arm64/libarm64', '-Istand/fdt', '-Istand/kboot/include/arch/aarch64', '-Istand/kboot/kboot/arch/aarch64',
+    '-Istand/kboot/libkboot/arch/aarch64', '-mgeneral-regs-only', '-ffixed-x18',
+    '-mbranch-protection=standard', '-mno-outline-atomics', '-fPIC', '-DRELOC=0x0']
+ARM64_SOURCES = [(name, source, extra) for name, source, extra in SOURCES
+    if name not in ['amd64_tramp', 'elf64_freebsd', 'load_addr', 'fdt_arch']] + [
+    ('tramp', '//stand/kboot/kboot:kboot_loader_arm64_tramp_source', []),
+    ('exec', '//stand/kboot/kboot:kboot_loader_arm64_exec_source', []),
+    ('load_addr', '//stand/kboot/kboot:kboot_loader_arm64_load_addr_source', []),
+    ('fdt_arch', '//stand/kboot/kboot:kboot_loader_arm64_fdt_arch_source', []),
+    ('cache', '//stand/arm64/libarm64:kboot_cache_source', []),
+]
+ARM64_FDT_SOURCES = [('kbootfdt', '//stand/kboot/kboot:kboot_loader_fdt_source', [])]
+ARM64_ORDER = [name + '.o' for name, _, _ in ARM64_SOURCES]
+ARM64_DEPS = [dep for dep in DEPS if dep not in [
+    '//stand/kboot/include/arch/amd64:kboot_loader_headers',
+    '//stand/kboot/libkboot/arch/amd64:kboot_platform_headers',
+    ':architecture_headers',
+    '//sys/amd64/include:kboot_loader_headers', '//sys/amd64/include:kboot_loader_headers_pc',
+    '//sys/x86/include:kboot_loader_headers',
+]] + ['//stand/kboot/include/arch/aarch64:kboot_loader_headers',
+    '//stand/kboot/libkboot/arch/aarch64:kboot_platform_headers',
+    '//stand/arm64/libarm64:kboot_cache_headers', '//stand/fdt:loader_fdt_headers',
+    '//sys/contrib/libfdt:loader_fdt_headers']
+ARM64_VIEWS = {
+    '//sys/arm64/include:kboot_loader_headers': 'machine',
+    '//sys/arm/include:kboot_loader_headers': 'arm',
+}

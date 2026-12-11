@@ -21,7 +21,10 @@ _SOURCES = _SOURCES + select({"//tools/build/bazel/config:netlink_support_enable
 _DEFINES = _DEFINES + select({"//tools/build/bazel/config:jail_enabled": ['JAIL'], "//conditions:default": []})
 _DEPS = _DEPS + select({"//tools/build/bazel/config:jail_enabled": ['//lib/libjail:jail'], "//conditions:default": []})
 _DYNAMIC = _DYNAMIC + select({"//tools/build/bazel/config:jail_enabled": ['//lib/libjail:jail_shared'], "//conditions:default": []})
-cc_binary(name = "netstat", srcs = _SOURCES, deps = _DEPS, dynamic_deps = _DYNAMIC, local_defines = _DEFINES, copts = ["-fPIE", "-fno-strict-aliasing"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+cc_binary(name = "netstat", srcs = _SOURCES, deps = _DEPS, dynamic_deps = _DYNAMIC, local_defines = _DEFINES, copts = ["-fPIE", "-fno-strict-aliasing"], linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "netstat", manual = "netstat.1", package = "utilities")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")

@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_import")
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 load("//tools/build/bazel:bsd_dtrace.bzl", "bsd_dtrace_header", "bsd_dtrace_cc_objects")
 _TRACE = "//tools/build/bazel/config:dtrace_enabled"
 bsd_dtrace_header(
@@ -15,7 +18,7 @@ bsd_dtrace_header(
 )
 cc_library(name = "provider_headers", hdrs = [":provider"], strip_include_prefix = ".")
 
-cc_library(name = "objects", srcs = ['procstat.c', 'procstat_advlock.c', 'procstat_args.c', 'procstat_auxv.c', 'procstat_basic.c', 'procstat_coalition.c', 'procstat_bin.c', 'procstat_cred.c', 'procstat_cs.c', 'procstat_files.c', 'procstat_kqueue.c', 'procstat_kstack.c', 'procstat_penv.c', 'procstat_ptlwpinfo.c', 'procstat_pwdx.c', 'procstat_rlimit.c', 'procstat_rlimitusage.c', 'procstat_rusage.c', 'procstat_sigs.c', 'procstat_threads.c', 'procstat_vm.c', 'procstat.h', 'processquery_trace.h'],
+cc_library(name = "objects", srcs = ['procstat.c', 'procstat_advlock.c', 'procstat_args.c', 'procstat_auxv.c', 'procstat_basic.c', 'procstat_coalition.c', 'procstat_bin.c', 'procstat_cred.c', 'procstat_cs.c', 'procstat_files.c', 'procstat_kqueue.c', 'procstat_kstack.c', 'procstat_penv.c', 'procstat_ptlwpinfo.c', 'procstat_pwdx.c', 'procstat_rlimit.c', 'procstat_rlimitusage.c', 'procstat_rusage.c', 'procstat_sigs.c', 'procstat_threads.c', 'procstat_token.c', 'procstat_vm.c', 'procstat.h', 'processquery_trace.h'],
     deps = ['//lib/libprocstat:procstat', '//lib/libxo/libxo:xo', '//lib/libutil:util', '//lib/libsbuf:sbuf'] + select({_TRACE: [":provider_headers"], "//conditions:default": []}),
     local_defines = select({_TRACE: ["WITH_COVERAGE_DTRACE"], "//conditions:default": []}),
     copts = ["-fPIE"], target_compatible_with = _PLATFORM)

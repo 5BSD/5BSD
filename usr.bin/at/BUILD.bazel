@@ -5,7 +5,10 @@ load("//tools/build/bazel:bsd_template.bzl", "bsd_template")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file")
 cc_binary(name = "at", srcs = ["at.c", "panic.c", "parsetime.c", "perm.c", "at.h", "panic.h", "parsetime.h", "perm.h", "privs.h"],
     local_defines = at_defines(), copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 bsd_template(name = "manual", template = "at.man", output = "at.1", substitutions = {"_" + k: AT_POLICY[k] for k in ["ATSPOOL_DIR", "ATJOB_DIR", "DEFAULT_BATCH_QUEUE", "DEFAULT_AT_QUEUE", "LOADAVG_MX", "PERM_PATH", "LOCKFILE"]})
 bsd_install_file(name = "cron_config", src = "atrun", destination = "/etc/cron.d/at",
     owner = "root", group = "wheel", mode = "0644", install_tags = ["package=at", "config"])

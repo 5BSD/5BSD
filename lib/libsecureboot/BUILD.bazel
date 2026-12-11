@@ -2,6 +2,11 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_secureboot_headers.bzl", "bsd_secureboot_headers")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 
 # Selecting no policy must fail when the library is analyzed. There is no
 # implicit empty-trust or test policy for production consumers.
@@ -28,7 +33,7 @@ cc_library(
     deps = [":headers", ":generated_headers", "//contrib/bearssl:tool_headers", "//lib/libbearssl:bearssl"],
     copts = ["-include", "secureboot_config.h"],
     linkstatic = True,
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = _PLATFORM,
     visibility = ["//visibility:public"],
 )
 bsd_component_archive(name = "static_archive", groups = [":secureboot"], visibility = ["//visibility:public"])
@@ -61,6 +66,7 @@ bsd_install_archive(
     python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
     runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"],
+    target_compatible_with = _PLATFORM,
 )
 
 # A unit-test translation unit includes the production implementation to corrupt

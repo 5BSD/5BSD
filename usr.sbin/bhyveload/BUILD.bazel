@@ -4,7 +4,10 @@ cc_binary(name = "bhyveload", srcs = ["bhyveload.c"],
     deps = ["//lib/libvmmapi:vmmapi", "//stand/userboot:interface_headers"],
     dynamic_deps = ["//lib/libvmmapi:vmmapi_shared"],
     copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({
+        "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": ["@platforms//:incompatible"],
+    "//conditions:default": ["@platforms//:incompatible"],
+}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "bhyveload", manual = "bhyveload.8", package = "bhyve", bindir = "/usr/sbin", man_section = "8")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
