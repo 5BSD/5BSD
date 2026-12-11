@@ -126,6 +126,12 @@
 #include <machine/cputypes.h>
 #include <machine/md_var.h>
 #endif /* __i386__ || __amd64__ */
+#if defined(__aarch64__)
+#include <machine/cpu.h>
+#include <machine/elf.h>
+#include <machine/md_var.h>
+#include <machine/pcpu.h>
+#endif /* __aarch64__ */
 
 #include <compat/linux/linux.h>
 #include <compat/linux/linux_common.h>
@@ -440,8 +446,128 @@ linprocfs_docpuinfo(PFS_FILL_ARGS)
 
 	return (0);
 }
+#elif defined(__aarch64__)
+struct linprocfs_arm64_feature {
+	u_long	mask;
+	const char *name;
+};
+
+static const struct linprocfs_arm64_feature linprocfs_arm64_features[] = {
+	{ HWCAP_FP, "fp" },
+	{ HWCAP_ASIMD, "asimd" },
+	{ HWCAP_EVTSTRM, "evtstrm" },
+	{ HWCAP_AES, "aes" },
+	{ HWCAP_PMULL, "pmull" },
+	{ HWCAP_SHA1, "sha1" },
+	{ HWCAP_SHA2, "sha2" },
+	{ HWCAP_CRC32, "crc32" },
+	{ HWCAP_ATOMICS, "atomics" },
+	{ HWCAP_FPHP, "fphp" },
+	{ HWCAP_ASIMDHP, "asimdhp" },
+	{ HWCAP_CPUID, "cpuid" },
+	{ HWCAP_ASIMDRDM, "asimdrdm" },
+	{ HWCAP_JSCVT, "jscvt" },
+	{ HWCAP_FCMA, "fcma" },
+	{ HWCAP_LRCPC, "lrcpc" },
+	{ HWCAP_DCPOP, "dcpop" },
+	{ HWCAP_SHA3, "sha3" },
+	{ HWCAP_SM3, "sm3" },
+	{ HWCAP_SM4, "sm4" },
+	{ HWCAP_ASIMDDP, "asimddp" },
+	{ HWCAP_SHA512, "sha512" },
+	{ HWCAP_SVE, "sve" },
+	{ HWCAP_ASIMDFHM, "asimdfhm" },
+	{ HWCAP_DIT, "dit" },
+	{ HWCAP_USCAT, "uscat" },
+	{ HWCAP_ILRCPC, "ilrcpc" },
+	{ HWCAP_FLAGM, "flagm" },
+	{ HWCAP_SSBS, "ssbs" },
+	{ HWCAP_SB, "sb" },
+	{ HWCAP_PACA, "paca" },
+	{ HWCAP_PACG, "pacg" },
+};
+
+static const struct linprocfs_arm64_feature linprocfs_arm64_features2[] = {
+	{ HWCAP2_DCPODP, "dcpodp" },
+	{ HWCAP2_SVE2, "sve2" },
+	{ HWCAP2_SVEAES, "sveaes" },
+	{ HWCAP2_SVEPMULL, "svepmull" },
+	{ HWCAP2_SVEBITPERM, "svebitperm" },
+	{ HWCAP2_SVESHA3, "svesha3" },
+	{ HWCAP2_SVESM4, "svesm4" },
+	{ HWCAP2_FLAGM2, "flagm2" },
+	{ HWCAP2_FRINT, "frint" },
+	{ HWCAP2_SVEI8MM, "svei8mm" },
+	{ HWCAP2_SVEF32MM, "svef32mm" },
+	{ HWCAP2_SVEF64MM, "svef64mm" },
+	{ HWCAP2_SVEBF16, "svebf16" },
+	{ HWCAP2_I8MM, "i8mm" },
+	{ HWCAP2_BF16, "bf16" },
+	{ HWCAP2_DGH, "dgh" },
+	{ HWCAP2_RNG, "rng" },
+	{ HWCAP2_BTI, "bti" },
+	{ HWCAP2_MTE, "mte" },
+	{ HWCAP2_ECV, "ecv" },
+	{ HWCAP2_AFP, "afp" },
+	{ HWCAP2_RPRES, "rpres" },
+	{ HWCAP2_MTE3, "mte3" },
+	{ HWCAP2_SME, "sme" },
+	{ HWCAP2_WFXT, "wfxt" },
+	{ HWCAP2_EBF16, "ebf16" },
+	{ HWCAP2_CSSC, "cssc" },
+	{ HWCAP2_RPRFM, "rprfm" },
+	{ HWCAP2_SVE2P1, "sve2p1" },
+	{ HWCAP2_SME2, "sme2" },
+	{ HWCAP2_MOPS, "mops" },
+	{ HWCAP2_HBC, "hbc" },
+	{ HWCAP2_LRCPC3, "lrcpc3" },
+	{ HWCAP2_LSE128, "lse128" },
+	{ HWCAP2_FPMR, "fpmr" },
+	{ HWCAP2_LUT, "lut" },
+	{ HWCAP2_FAMINMAX, "faminmax" },
+	{ HWCAP2_F8CVT, "f8cvt" },
+};
+
+static int
+linprocfs_docpuinfo(PFS_FILL_ARGS)
+{
+	struct pcpu *pcpu;
+	u_int midr;
+	size_t j;
+	int i;
+
+	for (i = 0; i < mp_ncpus; ++i) {
+		pcpu = pcpu_find(i);
+		if (pcpu == NULL)
+			continue;
+		midr = pcpu->pc_midr;
+		sbuf_printf(sb, "processor\t: %d\nFeatures\t:", i);
+		for (j = 0; j < nitems(linprocfs_arm64_features); j++) {
+			if ((linux_elf_hwcap &
+			    linprocfs_arm64_features[j].mask) != 0)
+				sbuf_printf(sb, " %s",
+				    linprocfs_arm64_features[j].name);
+		}
+		for (j = 0; j < nitems(linprocfs_arm64_features2); j++) {
+			if ((linux_elf_hwcap2 &
+			    linprocfs_arm64_features2[j].mask) != 0)
+				sbuf_printf(sb, " %s",
+				    linprocfs_arm64_features2[j].name);
+		}
+		sbuf_cat(sb, "\n");
+		sbuf_printf(sb,
+		    "CPU implementer\t: 0x%02x\n"
+		    "CPU architecture: 8\n"
+		    "CPU variant\t: 0x%x\n"
+		    "CPU part\t: 0x%03x\n"
+		    "CPU revision\t: %u\n",
+		    CPU_IMPL(midr), CPU_VAR(midr), CPU_PART(midr), CPU_REV(midr));
+		sbuf_cat(sb, "\n");
+	}
+
+	return (0);
+}
 #else
-/* ARM64TODO: implement non-stubbed linprocfs_docpuinfo */
 static int
 linprocfs_docpuinfo(PFS_FILL_ARGS)
 {
@@ -450,18 +576,14 @@ linprocfs_docpuinfo(PFS_FILL_ARGS)
 	for (i = 0; i < mp_ncpus; ++i) {
 		sbuf_printf(sb,
 		    "processor\t: %d\n"
-		    "BogoMIPS\t: %d.%02d\n",
-		    i, 0, 0);
-		sbuf_cat(sb, "Features\t: ");
-		sbuf_cat(sb, "\n");
-		sbuf_printf(sb,
+		    "BogoMIPS\t: %d.%02d\n"
+		    "Features\t: \n"
 		    "CPU implementer\t: \n"
 		    "CPU architecture: \n"
 		    "CPU variant\t: 0x%x\n"
 		    "CPU part\t: 0x%x\n"
-		    "CPU revision\t: %d\n",
-		    0, 0, 0);
-		sbuf_cat(sb, "\n");
+		    "CPU revision\t: %d\n\n",
+		    i, 0, 0, 0, 0, 0);
 	}
 
 	return (0);
