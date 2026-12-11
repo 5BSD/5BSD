@@ -1071,8 +1071,9 @@ channel_fd(const struct channel *channel)
 }
 
 /*
- * Wait for the channel to become ready via kqueue.  Capability channels are
- * kqueue-only (poll(2)/select(2) are unsupported by the kernel), so this is
+ * Wait for the channel to become ready via kqueue.  Kernel-service instances
+ * are kqueue-only (they answer poll(2) with POLLNVAL; channel(4) ends do not
+ * since channel S2), so this is
  * the sole readiness primitive.  A lazily-created kqueue is cached on the
  * channel with a persistent EVFILT_READ registration; EVFILT_WRITE is toggled
  * per call to match want_write.  timeout_ms < 0 blocks indefinitely, 0 polls

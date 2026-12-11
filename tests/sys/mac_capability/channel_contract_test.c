@@ -303,7 +303,7 @@ catch_sigusr1(int flags)
 	ATF_REQUIRE(sem_init(&signal_handled, 0, 0) == 0);
 	atomic_store(&signals_taken, 0);
 	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = on_signal;
+	sa.sa_handler = on_sigio;
 	sa.sa_flags = flags;
 	sigemptyset(&sa.sa_mask);
 	ATF_REQUIRE(sigaction(SIGUSR1, &sa, NULL) == 0);
@@ -1733,9 +1733,16 @@ ATF_TC_BODY(s2_no_writable_after_eagain, tc)
  * owner's proc or pgrp lock, from a context holding no other lock).  dev's
  * device instances send no SIGIO: that check fails on dev, by design.
  */
+/* Never runs: SIGIO stays blocked and is taken by sigtimedwait(). */
+static void
+on_sigio(int signo __unused)
+{
+}
+
 static void
 s2_terminate_owner(pid_t owner)
 {
+	struct sigaction sa;
 	struct helper h;
 	struct sleep_watch watch;
 	pthread_t thread;
@@ -1748,6 +1755,14 @@ s2_terminate_owner(pid_t owner)
 	ATF_REQUIRE(send_msg(P[1], "queued", 6) == 0);
 	sigemptyset(&set);
 	sigaddset(&set, SIGIO);
+	/*
+	 * SIGIO is ignored by default, and an ignored signal is discarded
+	 * even while blocked: a handler keeps it pending for sigtimedwait().
+	 */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_sigio;
+	sigemptyset(&sa.sa_mask);
+	ATF_REQUIRE(sigaction(SIGIO, &sa, NULL) == 0);
 	ATF_REQUIRE(sigprocmask(SIG_BLOCK, &set, NULL) == 0);
 	/* dev: FIOSETOWN is not a device command (ENOTTY). */
 	ATF_CHECK_EQ_MSG(0, fcntl(P[1], F_SETOWN, owner), "F_SETOWN: %s",

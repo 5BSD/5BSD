@@ -2691,6 +2691,41 @@ txq_len(int fd)
 }
 
 /*
+ * A connected pair of device "channel" instances: CONNECT, then
+ * CHANNEL_OP_CREATE, whose reply carries the peer.  From S2
+ * mac_capability_channel_create() makes channel(4) ends instead, so the
+ * device's own pairs come from the service (channel-ipc-promotion.md 13):
+ * the cases that pin the device instance's internals (its RX and TX
+ * queues, direct delivery, the forward and its refusal, revocation and the
+ * reaper) use these, as they did through the syscall before S2.
+ */
+static void
+device_pair(int fds[2])
+{
+	struct mac_capability_sendmsg_args sa;
+	struct mac_capability_recvmsg_args ra;
+	uint32_t op;
+
+	fds[0] = mac_capability_connect("channel");
+	ATF_REQUIRE_MSG(fds[0] >= 0, "connect channel: %s", strerror(errno));
+	op = CHANNEL_OP_CREATE;
+	memset(&sa, 0, sizeof(sa));
+	sa.payload = &op;
+	sa.payload_len = sizeof(op);
+	ATF_REQUIRE_MSG(ioctl(fds[0], MAC_CAPABILITY_SENDMSG, &sa) == 0,
+	    "CHANNEL_OP_CREATE: %s", strerror(errno));
+	fds[1] = -1;
+	memset(&ra, 0, sizeof(ra));
+	ra.fds = &fds[1];
+	ra.nfds = 1;
+	ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
+	ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
+	ATF_REQUIRE_MSG(ioctl(fds[0], MAC_CAPABILITY_RECVMSG, &ra) == 0,
+	    "CHANNEL_OP_CREATE reply: %s", strerror(errno));
+	ATF_REQUIRE(ra.nfds == 1 && fds[1] >= 0);
+}
+
+/*
  * The channel's TX queue limit.  With direct delivery a send from an idle
  * endpoint lands on its peer's TX queue before the send returns, as long
  * as that queue is below its limit; the first send that does not is the
@@ -2703,7 +2738,7 @@ chan_tx_limit(void)
 	uint32_t seq;
 	int C[2], saved;
 
-	ATF_REQUIRE(chan_create_required(C) == 0);
+	device_pair(C);
 	saved = set_direct(1);
 	ATF_REQUIRE_MSG(saved >= 0, "kern.mac_capability.direct_delivery: %s",
 	    strerror(errno));
@@ -2826,7 +2861,7 @@ ATF_TC_BODY(revoke_frees_queued_endpoint, tc)
 	char rx[32];
 	int P[2], Q[2];
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(chan_create(Q) == 0);
 	queue_carried_fd(P, Q[0]);
 	revoke_and_check_witness(P[0]);
@@ -2858,7 +2893,7 @@ ATF_TC_BODY(revoke_frees_queued_socket, tc)
 {
 	int P[2], sv[2];
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	queue_carried_fd(P, sv[0]);
 	revoke_and_check_witness(P[0]);
@@ -2984,7 +3019,7 @@ ATF_TC_BODY(refused_forward_frees_outside_mutex, tc)
 		atf_tc_skip("DEFERRED_DEBUG_KERNEL_TIER: checks only through "
 		    "WITNESS_WARN; the kernel has no WITNESS or its checking "
 		    "is off");
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	fill_peer_tx(P, chan_tx_limit());
 	/* The forward of the carrier ends refused (EAGAIN): its copy is freed. */
@@ -3045,7 +3080,7 @@ ATF_TC_BODY(peer_close_frees_endpoint_carrying_itself, tc)
 	pid_t child;
 	char c;
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	/*
 	 * P[0]'s RX queue holds the only references to P[0] and to sv[0], in
@@ -3126,7 +3161,7 @@ ATF_TC_BODY(handler_revoke_frees_endpoint_carrying_itself, tc)
 		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs the handler park of "
 		    "the test kernel (GENERIC-TEST, debug.mac_capability."
 		    "test_park_len)");
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	/*
 	 * Through P[0]'s handler, not straight to P[1]'s queue: the handler
@@ -3200,7 +3235,7 @@ ATF_TC_BODY(revoke_drops_shared_descriptors_inline, tc)
 	uint32_t seq;
 	int P[2], sv[2];
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	/*
 	 * A carrier behind a retried message on a full peer, holding a
@@ -3343,38 +3378,6 @@ ATF_TC_BODY(close_frees_chained_endpoints, tc)
 	ATF_CHECK_MSG(socket_closed(sv[1]), "sv[0] was written");
 	close(sv[1]);
 	free(b);
-}
-
-/*
- * A connected pair of device "channel" instances: CONNECT, then
- * CHANNEL_OP_CREATE, whose reply carries the peer.  From S2
- * mac_capability_channel_create() makes channel(4) ends instead, so the
- * device's own pairs come from the service (channel-ipc-promotion.md 13).
- */
-static void
-device_pair(int fds[2])
-{
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
-	uint32_t op;
-
-	fds[0] = mac_capability_connect("channel");
-	ATF_REQUIRE_MSG(fds[0] >= 0, "connect channel: %s", strerror(errno));
-	op = CHANNEL_OP_CREATE;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &op;
-	sa.payload_len = sizeof(op);
-	ATF_REQUIRE_MSG(ioctl(fds[0], MAC_CAPABILITY_SENDMSG, &sa) == 0,
-	    "CHANNEL_OP_CREATE: %s", strerror(errno));
-	fds[1] = -1;
-	memset(&ra, 0, sizeof(ra));
-	ra.fds = &fds[1];
-	ra.nfds = 1;
-	ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	ATF_REQUIRE_MSG(ioctl(fds[0], MAC_CAPABILITY_RECVMSG, &ra) == 0,
-	    "CHANNEL_OP_CREATE reply: %s", strerror(errno));
-	ATF_REQUIRE(ra.nfds == 1 && fds[1] >= 0);
 }
 
 /*

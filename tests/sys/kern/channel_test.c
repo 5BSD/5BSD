@@ -2857,6 +2857,8 @@ revoke_async_owner(pid_t owner)
 
 	require_test_hooks();
 	pair(P);
+	/* Ignored by default, so discarded even while blocked: catch it. */
+	catch_signal(SIGIO, false);
 	sigemptyset(&set);
 	sigaddset(&set, SIGIO);
 	ATF_REQUIRE(sigprocmask(SIG_BLOCK, &set, NULL) == 0);

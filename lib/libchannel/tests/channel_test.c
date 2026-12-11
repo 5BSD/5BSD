@@ -750,18 +750,21 @@ ATF_TC_CLEANUP(destroy_from_callback, tc)
 }
 
 /*
- * Capability channels are kqueue-only: poll(2)/select(2) must fail with
- * POLLNVAL rather than reporting a bogus always-ready result.  This guards the
- * kernel fo_poll behaviour that channel_wait's readiness contract depends on.
+ * poll(2) on a channel reports readiness (channel-ipc-promotion.md P0.1,
+ * from S2: the pair is a channel(4) pair).  Until S2 a mac_capability
+ * "channel" instance answered POLLNVAL.  An idle pair is writable, not
+ * readable; a queued message makes the receiving end readable.
  */
-ATF_TC_WITH_CLEANUP(poll_is_unsupported);
-ATF_TC_HEAD(poll_is_unsupported, tc)
+ATF_TC_WITH_CLEANUP(poll_reports_readiness);
+ATF_TC_HEAD(poll_reports_readiness, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "poll(2) on a channel returns POLLNVAL");
+	atf_tc_set_md_var(tc, "descr", "poll(2) on a channel reports "
+	    "POLLOUT when idle and POLLIN with a message queued");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(poll_is_unsupported, tc)
+ATF_TC_BODY(poll_reports_readiness, tc)
 {
+	struct mac_capability_sendmsg_args sa;
 	struct pollfd pollfd;
 	int first, second;
 
@@ -771,13 +774,20 @@ ATF_TC_BODY(poll_is_unsupported, tc)
 	pollfd.fd = first;
 	pollfd.events = POLLIN | POLLOUT;
 	ATF_REQUIRE_MSG(poll(&pollfd, 1, 0) == 1, "poll: %s", strerror(errno));
-	ATF_CHECK_EQ_MSG(POLLNVAL, pollfd.revents & POLLNVAL,
-	    "expected POLLNVAL, got %#x", pollfd.revents);
-	ATF_CHECK_EQ(0, pollfd.revents & (POLLIN | POLLOUT));
+	ATF_CHECK_EQ_MSG(POLLOUT, pollfd.revents, "revents %#x",
+	    pollfd.revents);
+	memset(&sa, 0, sizeof(sa));
+	sa.payload = "x";
+	sa.payload_len = 1;
+	ATF_REQUIRE(ioctl(second, MAC_CAPABILITY_SENDMSG, &sa) == 0);
+	pollfd.revents = 0;
+	ATF_REQUIRE_MSG(poll(&pollfd, 1, 0) == 1, "poll: %s", strerror(errno));
+	ATF_CHECK_EQ_MSG(POLLIN | POLLOUT, pollfd.revents, "revents %#x",
+	    pollfd.revents);
 	(void)close(first);
 	(void)close(second);
 }
-ATF_TC_CLEANUP(poll_is_unsupported, tc)
+ATF_TC_CLEANUP(poll_reports_readiness, tc)
 {
 	(void)tc;
 }
@@ -3606,7 +3616,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, invalid_arguments);
 	ATF_TP_ADD_TC(tp, sender_identity_stamp);
 	ATF_TP_ADD_TC(tp, message_null_accessors);
-	ATF_TP_ADD_TC(tp, poll_is_unsupported);
+	ATF_TP_ADD_TC(tp, poll_reports_readiness);
 	ATF_TP_ADD_TC(tp, channel_wait_readiness);
 	ATF_TP_ADD_TC(tp, request_reply_event_and_cancellation);
 	ATF_TP_ADD_TC(tp, reordered_replies_and_retained_requests);
