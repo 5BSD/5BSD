@@ -5681,6 +5681,15 @@ installation records; matching-kernel module loading and device operation remain
 unqualified.
 
 .Pp
+The ARM64 module graph now has explicit ENA and GVE PCI network-driver
+products. Their source groups use the ARM64 module ABI and target-generated RSS
+and INET6 option headers, while AMD64 retains its existing module producers.
+The focused ARM64 and AMD64 Bazel build qualification is pending because the
+available SDK receipts bind generated syscall headers that have since changed.
+The drivers have not been claimed as built, staged, or runtime tested for this
+change.
+
+.Pp
 Explicit ARM64 and RISC-V64 filesystem candidates include the two ACL modules,
 cd9660 and cd9660_iconv, fdescfs, nullfs, pseudofs, tmpfs and unionfs.
 They use target-generated options and the existing kernel CTF/debug settings.
