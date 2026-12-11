@@ -35,6 +35,10 @@ def csu_installation(cpu):
     }
     [cc_library(name = name + "_objects", srcs = [spec[0]],
         deps = [":arch_header", "//lib/csu/common:notes_header", "//lib/csu/common:csu_header"],
+        # Startup object flags choose PIC explicitly per variant below. Do not
+        # let the toolchain's default PIC feature turn ordinary objects into
+        # .pic.o artifacts or inject -fPIC ahead of the Make-equivalent flags.
+        features = ["-pic", "-supports_pic"],
         copts = _FLAGS + (["-fPIC"] if spec[2] else []),
         local_defines = ["STRIP_FBSDID"] + spec[1],
         target_compatible_with = _PLATFORM) for name, spec in _SOURCES.items()]

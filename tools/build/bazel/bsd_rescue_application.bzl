@@ -64,7 +64,12 @@ def rescue_application(srcs, object_names = None, deps = [], copts = [], defines
     cc_library(name = "rescue_objects", srcs = srcs, textual_hdrs = textual_hdrs,
         local_defines = ["RESCUE"] + defines + (select({_TRACE: ["WITH_COVERAGE_DTRACE"], "//conditions:default": []}) if provider else []),
         deps = deps + (select({_TRACE: [":provider_headers"], "//conditions:default": []}) if provider else []),
-        copts = options, target_compatible_with = _PLATFORM)
+        # Rescue's nested Make build compiles regular .o objects (no implicit
+        # PIC variant). The toolchain enables PIC by default, so disable that
+        # feature at the producer instead of selecting mislabeled .pic.o
+        # outputs later.
+        features = ["-pic", "-supports_pic"], copts = options,
+        target_compatible_with = _PLATFORM)
     bsd_component_selected_objects(name = "rescue_raw_compiler_outputs" if provider else "rescue_compiler_outputs",
         groups = [":rescue_objects"] + components, archives = archives,
         object_names = object_names if object_names != None else [],
