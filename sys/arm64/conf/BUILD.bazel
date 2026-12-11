@@ -53,6 +53,17 @@ cc_library(name = "ath_kernel_opt_ath_header", hdrs = [":opt_ath"],
 cc_library(name = "ath_kernel_opt_inet_header", hdrs = [":opt_inet"],
     strip_include_prefix = "generic_options", visibility = ["//sys/dev/ath:__pkg__"])
 
+# ARM64 if_bwi module option headers from the selected GENERIC configuration.
+bsd_tree_file(name = "opt_bwi", tree = ":generic_config", member = "opt_bwi.h",
+    output = "broadcom_options/opt_bwi.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "broadcom_module_opt_bwi_header", hdrs = [":opt_bwi"],
+    strip_include_prefix = "broadcom_options", visibility = ["//sys/dev/bwi:__pkg__"])
+cc_library(name = "broadcom_module_opt_inet_header", hdrs = [":opt_inet"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/dev/bwi:__pkg__"])
+cc_library(name = "broadcom_module_opt_wlan_header", hdrs = [":opt_wlan"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/dev/bwi:__pkg__"])
+
 bsd_tree_file(name = "opt_platform", tree = ":generic_config", member = "opt_platform.h",
     output = "generic_options/opt_platform.h", python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
