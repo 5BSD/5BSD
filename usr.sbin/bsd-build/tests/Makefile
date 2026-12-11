@@ -32,5 +32,6 @@ ${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/capsule/tests/capsule_config_cli_test.sh
 ${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/bsd-build/source-provenance.py source_provenance_test.py
 ${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/bsd-build/package-repository-provenance.py package_repository_provenance_test.py
 ${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/bsd-build/bazel-package-import.py bazel_package_import_test.py
+${PACKAGE}FILES+= bazel_package_workflow_test.py
 ${PACKAGE}FILES+= ${SRCTOP}/usr.sbin/bsd-build/bazel-package-workflow.py
 .include <bsd.test.mk>

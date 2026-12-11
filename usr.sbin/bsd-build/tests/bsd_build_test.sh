@@ -504,6 +504,19 @@ package_repository_provenance_body()
     atf_check -s exit:0 -o ignore grep 'make -C /usr/src hardware-packages-check' external-system-packages
     atf_check -s exit:0 -o ignore grep 'make -C /usr/src hardware-packages$' external-system-packages
 }
+atf_test_case bazel_package_workflow
+bazel_package_workflow_head()
+{
+    atf_set descr 'Bazel package publication uses maintained system-packages integration'
+    atf_set require.progs python3.12
+}
+bazel_package_workflow_body()
+{
+    setup
+    atf_check -s exit:0 -o ignore -e match:'Ran 2 tests' \
+        /usr/local/bin/python3.12 "$(atf_get_srcdir)/bazel_package_workflow_test.py" -v
+}
+
 atf_test_case bazel_package_import
 bazel_package_import_head()
 {
@@ -2099,4 +2112,9 @@ atf_init_test_cases()
     atf_add_test_case path_preflight
     atf_add_test_case failure_stops_pipeline
     atf_add_test_case successful_stage
+    atf_add_test_case source_provenance
+    atf_add_test_case package_repository_provenance
+    atf_add_test_case bazel_package_import
+    atf_add_test_case bazel_package_workflow
+    atf_add_test_case dtrace_bootstrap_plan
 }

@@ -1572,11 +1572,11 @@ Sign the stage but omit the bundle signature-enforcement marker for testing.
 This does not disable rejection of recognized invalid executable signatures.
 .It Fl -build-backend Ar bsd-make|bazel
 Select the build adapter.
-The default is bsd-make. The opt-in bazel backend currently accepts only
-.Cm build , world ,
-and
-.Cm kernel
-and requires
+The default is bsd-make. The opt-in bazel backend accepts
+.Cm build , world , kernel ,
+and production-profile
+.Cm packages
+actions, and requires
 .Fl -bazel
 and
 .Fl -bazel-inputs .
@@ -1591,18 +1591,34 @@ kind, binds the requested target architecture and job limit, and sets
 .Pa //tools/build/bazel/config:malloc_production
 from the selected build profile. The
 .Cm build
-action qualifies the world and kernel separately. Only the GENERIC kernel is
-currently supported. Nonempty src.conf, make.conf or source-environment
-overrides, custom kernel directories, incremental mode, debug profile and
-signed output are rejected because their semantics are not mapped to the
-source graph yet.
+action qualifies the world and kernel separately. The
+.Cm packages
+action builds the selected architecture's production Bazel package graph,
+captures a source receipt, imports only receipt-bound package artifacts, and
+passes the candidate through the maintained malloc, kernel-option, hardware,
+and combined-publication checks. It may advance the repository's
+.Pa latest
+link only after complete publication and provenance verification;
+.Fl -candidate-publication
+leaves that link unchanged. Package publication does not install packages or
+reboot the host. Only the GENERIC kernel is currently supported. The Bazel
+package path currently supports the kernel-identity-only hardware profile;
+native ports publication still requires a Bazel-generated kernel build
+directory in the package artifact contract. Nonempty src.conf, make.conf or
+source-environment overrides, custom kernel directories, incremental mode,
+debug profile and signed bundle output are rejected because their semantics
+are not mapped to the source graph yet. Package builds use the production
+malloc profile by default; debug-malloc test publication must be explicit and
+cannot advance
+.Pa latest .
 .Pp
-This is a transitional compile qualification path: it does not stage, package,
-sign or publish outputs, run tests unless selected by an input template (the
-frontend-generated selections currently contain no tests), or establish
-Make parity, installation or system-backend qualification. The production
-backend remains bsd-make. Stage, packages and media continue to use Make even
-when Bazel is selected, and currently reject that backend selection.
+World and kernel actions remain compile qualification: they do not stage,
+package, sign or publish outputs, run tests unless selected by an input
+template (the frontend-generated selections currently contain no tests), or
+establish Make parity or installation qualification. Stage and media continue
+to use Make and reject the Bazel backend selection. The Bazel package path
+performs package and combined-repository checks, but does not establish
+installed-system or boot qualification.
 .It Fl -bazel Ar executable
 Select a Bazel 9 or later executable for the opt-in Bazel build backend.
 .It Fl -bazel-inputs Ar file

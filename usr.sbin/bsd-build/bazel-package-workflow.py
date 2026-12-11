@@ -8,7 +8,6 @@ AMD64 port publication remains gated until Bazel supplies source packages and
 a matching kernel build tree.
 """
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -20,6 +19,44 @@ import subprocess
 import sys
 
 from importlib.machinery import SourceFileLoader
+
+
+PACKAGE_IMPORTER = SourceFileLoader(
+    "bazel_package_import",
+    str(Path(__file__).with_name("bazel-package-import.py"))).load_module()
+
+
+def maintained_system_packages_command(*, src, jobs, arch, abi, repository_root,
+                                       complete, base_repository, import_record,
+                                       repo_manifest, hardware_repo, hardware_profile,
+                                       hardware_backend, ports, kernel_build, pkg,
+                                       source_receipt, allow_debug=False,
+                                       signing_key=None):
+    target, target_arch = (("amd64", "amd64") if arch == "amd64"
+                           else ("arm64", "aarch64"))
+    command = ["/usr/bin/make", "-C", str(src), "-j", str(jobs),
+               "TARGET=" + target, "TARGET_ARCH=" + target_arch,
+               "KERNCONF=GENERIC", "HARDWARE_ABI=" + abi,
+               "REPODIR=" + str(repository_root),
+               "PUBLISH_REPODIR=" + str(repository_root),
+               "COMPLETE_REPOSITORY=" + str(complete),
+               "BAZEL_BASE_REPOSITORY=" + str(base_repository),
+               "BAZEL_IMPORT_RECORD=" + str(import_record),
+               "BAZEL_REPO_MANIFEST=" + str(repo_manifest),
+               "HARDWARE_REPO=" + str(hardware_repo),
+               "HARDWARE_PORT_LIST=" + str(hardware_profile),
+               "HARDWARE_BACKEND=" + hardware_backend,
+               "PORTSDIR=" + str(ports),
+               "DISTDIR=" + str(ports / "distfiles"),
+               "KERNBUILDDIR=" + str(kernel_build), "PKG_CMD=" + str(pkg),
+               "BUILD_BSD_SOURCE_RECEIPT=" + str(source_receipt),
+               "PUBLISH_ADVANCE_LATEST=no"]
+    if allow_debug:
+        command.append("ALLOW_DEBUG_MALLOC=yes")
+    if signing_key:
+        command.append("HARDWARE_SIGNING_KEY=" + str(signing_key))
+    command.append("system-packages")
+    return tuple(command)
 
 
 def verify_source_package_inputs(qualification, manifest_path, receipt_path, arch):
@@ -56,7 +93,7 @@ def verify_source_package_inputs(qualification, manifest_path, receipt_path, arc
         basename = Path(name).name
         if basename not in expected_names or basename in results:
             raise SystemExit("unexpected or duplicate source inventory output: " + basename)
-        payload_path = importer._contained_file(capture, output.get("file"), "source inventory")
+        payload_path = PACKAGE_IMPORTER._contained_file(capture, output.get("file"), "source inventory")
         payload = json.loads(payload_path.read_text(encoding="utf-8"))
         if (payload.get("format") != 1 or payload.get("scope") != "git-tracked source package inputs" or
                 payload.get("source_binding_sha256") != binding or
@@ -75,20 +112,6 @@ def verify_source_package_inputs(qualification, manifest_path, receipt_path, arc
 def run(argv):
     print("+", " ".join(map(str, argv)), flush=True)
     subprocess.run(list(map(str, argv)), check=True)
-
-
-def acquire_package_lock(repository_root):
-    """Hold the same fcntl record lock as Makefile.hardware's lockf wrapper."""
-    repository_root.mkdir(mode=0o755, parents=True, exist_ok=True)
-    if repository_root.is_symlink() or not repository_root.is_dir():
-        raise SystemExit("publication repository root must be a regular directory")
-    lock_path = repository_root / ".packages-build.lock"
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        os.close(fd)
-        raise SystemExit("package publication lock must be a regular file")
-    fcntl.lockf(fd, fcntl.LOCK_EX)
-    return fd
 
 
 def main():
@@ -144,9 +167,7 @@ def main():
         "receipt_sha256": hashlib.sha256(args.source_receipt.read_bytes()).hexdigest(),
     }
 
-    importer = SourceFileLoader(
-        "bazel_package_import",
-        str(src / "usr.sbin/bsd-build/bazel-package-import.py")).load_module()
+    importer = PACKAGE_IMPORTER
     result = importer.import_packages(qualify / "receipt.json",
                                       qualify / "artifacts/manifest.json",
                                       candidate, pkg_tool=args.pkg,
@@ -220,54 +241,30 @@ def main():
     if (not repository_root.is_relative_to(object_root) or repository_root == object_root or
             repository_root == src or src in repository_root.parents):
         raise SystemExit("publication repository must be a separate path under /usr/obj")
-    repository_root.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    package_lock_fd = acquire_package_lock(repository_root)
+    repository_root.mkdir(mode=0o755, parents=True, exist_ok=True)
+    if repository_root.is_symlink() or not repository_root.is_dir():
+        raise SystemExit("publication repository root must be a regular directory")
     complete = repository_root / abi / (version + ".complete")
     if complete.exists() or complete.is_symlink():
         raise SystemExit("complete repository already exists: " + str(complete))
-    check_malloc = src / "release/scripts/check-malloc-production.sh"
-    check_test = src / "release/scripts/check-test-kernel.sh"
-    check_mandatory = src / "release/scripts/check-mandatory-kernel.sh"
-    native_hardware = src / "release/scripts/native-hardware.py"
-    hardware_packages = src / "release/scripts/hardware-packages.py"
-    malloc_args = ["/bin/sh", check_malloc]
-    if args.allow_debug_publication:
-        malloc_args.append("-a")
-    run(tuple(malloc_args + ["-r", str(base_repository)]))
-    run(("/bin/sh", check_test, "-r", base_repository))
-    run(("/bin/sh", check_mandatory, "-r", base_repository))
-    hardware_args = ("/usr/local/bin/python3.12", native_hardware,
-                     "--base", base_repository,
-                     "--kernel-build", candidate / "kernel-identity",
-                     "--ports", args.ports, "--profile", args.hardware_profile,
-                     "--work", obj / "hardware-work", "--output", hardware_repo,
-                     "--distfiles", args.ports / "distfiles", "--pkg", args.pkg,
-                     "--expect-backend", args.hardware_backend)
-    run(hardware_args + ("--check",))
-    run(hardware_args)
-    run(hardware_args + ("--check",))
-    run(("/bin/sh", check_test, "-r", base_repository, "-r", hardware_repo))
-    run(("/bin/sh", check_mandatory, "-r", base_repository, "-r", hardware_repo))
-    malloc_args = ["/bin/sh", check_malloc]
-    if args.allow_debug_publication:
-        malloc_args.append("-a")
-    run(tuple(malloc_args + ["-r", str(base_repository)]))
-    publish = ["/usr/local/bin/python3.12", hardware_packages, "publish",
-               "--repository", hardware_repo, "--base-repository", base_repository,
-               "--output", complete, "--pkg", args.pkg, "--no-latest"]
-    if args.signing_key:
-        publish += ["--signing-key", args.signing_key]
-    run(publish)
-    run(("/usr/local/bin/python3.12", src / "usr.sbin/bsd-build/source-provenance.py",
-         "check", "--receipt", args.source_receipt, "--source", src))
-    run(("/usr/local/bin/python3.12", src / "usr.sbin/bsd-build/package-repository-provenance.py",
-         "--bazel-base-repository", base_repository,
-         "--import-record", candidate / "import.json",
-         "--repo-manifest", obj / "bazel-base-repository.json",
-         "--complete-repository", complete,
-         "--source-receipt", args.source_receipt))
-    # Recheck immediately before atomically advancing the channel pointer. The
-    # package lock is still held, and publication was verified with --no-latest.
+
+    # Keep the Bazel producer behind the same maintained targets used by the
+    # Make package path. system-packages serializes publication, performs the
+    # hardware preflight/build and publication checks, and signs only the
+    # package repository when requested. PUBLISH_ADVANCE_LATEST=no keeps this
+    # run as a candidate until provenance has been checked below.
+    make_args = maintained_system_packages_command(
+        src=src, jobs=args.jobs, arch=args.arch, abi=abi,
+        repository_root=repository_root, complete=complete,
+        base_repository=base_repository, import_record=candidate / "import.json",
+        repo_manifest=obj / "bazel-base-repository.json", hardware_repo=hardware_repo,
+        hardware_profile=args.hardware_profile, hardware_backend=args.hardware_backend,
+        ports=args.ports, kernel_build=candidate / "kernel-identity", pkg=args.pkg,
+        source_receipt=args.source_receipt,
+        allow_debug=args.allow_debug_publication, signing_key=args.signing_key)
+    run(make_args)
+    if not complete.is_dir() or complete.is_symlink():
+        raise SystemExit("maintained system-packages target did not create the complete repository")
     run(("/usr/local/bin/python3.12", src / "usr.sbin/bsd-build/source-provenance.py",
          "check", "--receipt", args.source_receipt, "--source", src))
     if args.advance_latest == "yes":
@@ -277,7 +274,7 @@ def main():
         temporary = complete.parent / (".latest-bazel-" + str(os.getpid()))
         temporary.symlink_to(complete.name)
         os.replace(temporary, latest)
-    os.close(package_lock_fd)
+
 
 
 if __name__ == "__main__":
