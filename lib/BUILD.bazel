@@ -53,6 +53,7 @@ _ARCHIVES = [
     "//lib/libdevstat:install_archive",
     "//lib/libdl:install_archive",
     "//lib/libdq:install_archive",
+    "//lib/libexecguard:install_archive",
     "//lib/libdwarf:install_archive",
     "//lib/libedit:install_archive",
     "//lib/libelftc:production_install_archive",

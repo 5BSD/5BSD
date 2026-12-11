@@ -1,10 +1,9 @@
-comment = "DescriptorQueue controller library (libdq)"
+comment = "DescriptorQueue libraries and exec guard client"
 
 desc = <<EOD
-libdq, the userland controller library for the dq(4) DescriptorQueue
-device.  A controller opens a queue, mints file descriptors that present an
-identity of its choosing, reads the operations the kernel turns into events
-on them, and answers them.  The library also connects to the dq.observe
-capability service to list queues and objects and to subscribe to a queue's
-observer stream.
+libdq provides the userland controller interface for the dq(4) DescriptorQueue
+device.  libexecguard implements the typed client used by a Capability Broker
+to register with BSDExecGuard and receive guarded exec requests.  bsdexecguard
+is the reference exec-guard daemon; its execguard.ucl(5) policy format is
+installed with it.
 EOD

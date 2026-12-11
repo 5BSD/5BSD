@@ -16,6 +16,7 @@ _ARCHIVES = [
     "//usr.sbin/binmiscctl:install_archive",
     "//usr.sbin/boottrace:install_archive",
     "//usr.sbin/bsd-build:install_archive",
+    "//usr.sbin/BSDExecGuard:install_archive",
     "//usr.sbin/bsdconfig:production_install_archive",
     "//usr.sbin/camdd:install_archive",
     "//usr.sbin/cdcontrol:install_archive",
