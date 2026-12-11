@@ -759,6 +759,98 @@ ATF_TC_BODY(swap_created, tc)
 }
 
 /*
+ * Case: O_PATH | O_TRUNC
+ * (2026-12-08-served-opath-otrunc-open-succeeds-plain-einval.md).  Base
+ * fails it EINVAL (path_fileops cannot truncate) unless the open created
+ * the file, which leaves no O_TRUNC.  The swap answers the same: EINVAL
+ * for an existing file, success for one declared created by an O_CREAT
+ * request, EINVAL when that declaration is missing or not honoured.
+ */
+static void
+a_opath_existing(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb)
+{
+	int fd;
+
+	ATF_CHECK((rb->drs_mode & (O_PATH | O_TRUNC)) == (O_PATH | O_TRUNC));
+	fd = sw_open("subst", O_PATH);
+	ATF_CHECK_EQ(0, dq_reply_resolve_swap(x->c.q, ev->de_id, fd, 0));
+}
+
+static void
+a_opath_created(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb)
+{
+	int fd;
+
+	ATF_CHECK((rb->drs_mode & (O_PATH | O_CREAT | O_TRUNC)) ==
+	    (O_PATH | O_CREAT | O_TRUNC));
+	(void)unlink("made");
+	fd = open("made", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+	ATF_REQUIRE_MSG(fd != -1, "create: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, fchown(fd, created_owner, (gid_t)-1));
+	ATF_REQUIRE_EQ(0, close(fd));
+	fd = sw_open("made", O_PATH);
+	ATF_CHECK_EQ(0, dq_reply_resolve_swap(x->c.q, ev->de_id, fd,
+	    created_flags));
+}
+
+ATF_TC_WITHOUT_HEAD(swap_opath_otrunc);
+ATF_TC_BODY(swap_opath_otrunc, tc)
+{
+	struct sw x;
+	struct sw_res res;
+	char buf[64];
+	int flags;
+
+	sw_write_file("orig", "ORIGINAL", 0644);
+	sw_write_file("subst", "SUBSTITUTE", 0644);
+
+	/* The plain open first: EINVAL, nothing truncated. */
+	flags = O_PATH | O_TRUNC;
+	ATF_CHECK_ERRNO(EINVAL, open("orig", flags) == -1);
+	sw_read_file("orig", buf, sizeof(buf));
+	ATF_CHECK_STREQ("ORIGINAL", buf);
+
+	/* An existing file handed over: EINVAL, as base. */
+	sw_init(&x, "orig", a_opath_existing);
+	sw_run(&x, p_write, &flags, &res);
+	ATF_CHECK_EQ(1, x.answered);
+	ATF_CHECK_EQ(-1, res.r[0].rv);
+	ATF_CHECK_EQ(EINVAL, res.r[0].err);
+	sw_read_file("subst", buf, sizeof(buf));
+	ATF_CHECK_STREQ("SUBSTITUTE", buf);
+	dqt_fini(&x.c);
+
+	/* Created for this O_CREAT request, declared, the program's own. */
+	flags = O_PATH | O_CREAT | O_TRUNC | 0x40000000;
+	created_owner = SW_UID;
+	created_flags = DQ_SWAP_F_CREATED;
+	sw_init(&x, "orig", a_opath_created);
+	sw_run(&x, p_write, &flags, &res);
+	ATF_CHECK_EQ(0, res.r[10].rv);
+	ATF_CHECK_MSG(res.r[0].rv >= 0, "open: %s", strerror(res.r[0].err));
+	dqt_fini(&x.c);
+
+	/* Not declared: the file is an existing one, EINVAL. */
+	created_flags = 0;
+	sw_init(&x, "orig", a_opath_created);
+	sw_run(&x, p_write, &flags, &res);
+	ATF_CHECK_EQ(-1, res.r[0].rv);
+	ATF_CHECK_EQ(EINVAL, res.r[0].err);
+	dqt_fini(&x.c);
+
+	/* Declared, another user's file: not honoured, EINVAL. */
+	created_owner = 0;
+	created_flags = DQ_SWAP_F_CREATED;
+	sw_init(&x, "orig", a_opath_created);
+	sw_run(&x, p_write, &flags, &res);
+	ATF_CHECK_EQ(-1, res.r[0].rv);
+	ATF_CHECK_EQ(EINVAL, res.r[0].err);
+	dqt_fini(&x.c);
+}
+
+/*
  * Case: O_PATH.  Any vnode may answer an O_PATH open, a device included:
  * it is a reference to the node, as the program's own O_PATH open gives.
  */
@@ -2819,6 +2911,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, swap_refused_types);
 	ATF_TP_ADD_TC(tp, swap_created);
 	ATF_TP_ADD_TC(tp, swap_opath_device);
+	ATF_TP_ADD_TC(tp, swap_opath_otrunc);
 	ATF_TP_ADD_TC(tp, swap_directory);
 	ATF_TP_ADD_TC(tp, swap_emfile);
 	ATF_TP_ADD_TC(tp, swap_noxfer);

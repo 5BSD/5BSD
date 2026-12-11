@@ -638,6 +638,13 @@ struct dq_queue {
 						   the opener's at the open,
 						   which PRIV_DRIVER keeps
 						   prison0 */
+	struct prison		*q_owner_pr;	/* held: the prison the owner
+						   is in, moved by the same
+						   jail_attach method (dq_mtx
+						   and q_mtx; read under
+						   q_mtx); an exec decision
+						   names jails relative to it
+						   (R-16) */
 	pid_t			 q_pid;		/* controller pid at open */
 	TAILQ_HEAD(, dq_event_k) q_pending;
 	struct dq_inflight_tree	 q_inflight;
@@ -835,12 +842,14 @@ int	dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
  * deadline, with the held exec riding on it.  *idp is the event's id once
  * it was posted, else 0.  cflags (DQ_CALLER_F_*) are added to the
  * caller's: an attached process's own exec (DQ_QF_EXECDECIDE) is
- * ATTACHED, a launched one's FOLLOW.
+ * ATTACHED, a launched one's FOLLOW.  *deadlinep is true when an EIO was
+ * the deadline (unanswered, or a full queue at it), false when the queue
+ * closed or died: the cause, not the clock read afterwards.
  */
 int	dq_event_post_wait_exec(struct dq_queue *q, const void *body,
 	    size_t bodylen, struct thread *td, sbintime_t deadline,
 	    struct dq_exec_hold *xh, uint32_t cflags, struct dq_data **replyp,
-	    uint64_t *idp);
+	    uint64_t *idp, bool *deadlinep);
 /* Does p own a queue that has not died? */
 bool	dq_proc_owns_queue(struct proc *p);
 /* n slots of the queue were freed: wake that many waiters for one. */
@@ -1128,7 +1137,9 @@ bool	dq_faultinj_fullpath_fail(void);
  *                          owner's pwddesc and PWDDESC_XLOCK (point 1);
  *   DQ_FI_EXEC_HOLD        an attached process's exec at exec_hold():
  *                          point 1 before anything there, point 2 just
- *                          before the phases are read;
+ *                          before the phases are read; point 3 in a
+ *                          supervised decision after its post returned,
+ *                          before its outcome is classified (L5);
  *   DQ_FI_FOLLOW           supervision follows responsibility
  *                          (debug.dq.follow_park; dqres.h): points 1 and
  *                          2 in responsibility_set(2)'s third-party
@@ -1158,10 +1169,14 @@ bool	dq_faultinj_fullpath_fail(void);
 #define	DQ_FI_NCOUNTS		5
 /*
  * Gauges (C10): debug.dq.proofs_live, the size proofs kept on every
- * object's o_proofs; DQ_FI_GAUGE adds a signed delta.
+ * object's o_proofs; debug.dq.owner_pwd_refs, the references dq holds on
+ * queue owners' pwddescs (each live queue's q_owner_pd, and
+ * dq_queue_owner_pwd's while it reads the root: X-20); DQ_FI_GAUGE adds a
+ * signed delta.
  */
 #define	DQ_FI_PROOFS_LIVE	0
-#define	DQ_FI_NGAUGES		1
+#define	DQ_FI_OWNER_PWD_REFS	1
+#define	DQ_FI_NGAUGES		2
 #ifdef DQ_FAULT_INJECTION
 void	dq_faultinj_pause_at(u_int knob, u_int point);
 void	dq_faultinj_count(u_int counter);

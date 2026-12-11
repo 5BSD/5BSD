@@ -1338,6 +1338,96 @@ ATF_TC_CLEANUP(opath_as_vnode, tc)
 }
 
 /*
+ * open(2) with O_PATH | O_TRUNC
+ * (2026-12-08-served-opath-otrunc-open-succeeds-plain-einval.md): base
+ * truncates the O_PATH file through path_fileops, whose badfo_truncate is
+ * EINVAL, after every check of the open, and an open that created the
+ * file has no O_TRUNC left (vn_open_cred), so it succeeds.  The served
+ * open answers each row as the unattached open of the backing tree does,
+ * and neither truncates anything.
+ */
+enum {
+	OT_A, OT_A_CREAT, OT_NEW, OT_NEW_EXCL, OT_DIR, OT_LINK, OT_MISSING,
+	OT_A_SIZE, OT_NEW_THERE, OT_NEW_EXCL_THERE, OT__N
+};
+_Static_assert(OT__N <= RES_MAX, "RES_MAX");
+
+static const char *const ot_names[OT__N] = {
+	"existing", "existing, O_CREAT", "new, O_CREAT", "new, O_CREAT|O_EXCL",
+	"directory", "symbolic link, O_NOFOLLOW", "missing", "size of a",
+	"new file left", "O_EXCL file left",
+};
+
+/* 0, or the open's errno; the descriptor is closed. */
+static int
+ot_open(const char *base, const char *name, int flags)
+{
+	char path[PATH_MAX];
+	int fd;
+
+	snprintf(path, sizeof(path), "%s/%s", base, name);
+	fd = open(path, flags, 0644);
+	if (fd == -1)
+		return (errno);
+	(void)close(fd);
+	return (0);
+}
+
+static void
+c_opath_trunc(struct srv *s, int *r)
+{
+	char path[PATH_MAX];
+	const char *base;
+	struct stat st;
+
+	base = opath_served ? s->prefix : s->backing;
+	r[OT_A] = ot_open(base, "a", O_PATH | O_TRUNC);
+	r[OT_A_CREAT] = ot_open(base, "a", O_PATH | O_CREAT | O_TRUNC);
+	r[OT_NEW] = ot_open(base, "ot_new", O_PATH | O_CREAT | O_TRUNC);
+	r[OT_NEW_EXCL] = ot_open(base, "ot_excl",
+	    O_PATH | O_CREAT | O_EXCL | O_TRUNC);
+	r[OT_DIR] = ot_open(base, "d", O_PATH | O_TRUNC);
+	r[OT_LINK] = ot_open(base, "l", O_PATH | O_NOFOLLOW | O_TRUNC);
+	r[OT_MISSING] = ot_open(base, "ot_missing", O_PATH | O_TRUNC);
+	snprintf(path, sizeof(path), "%s/a", base);
+	r[OT_A_SIZE] = stat(path, &st) == 0 ? (int)st.st_size : -errno;
+	snprintf(path, sizeof(path), "%s/ot_new", base);
+	r[OT_NEW_THERE] = DQT_ERRNO_OF(stat(path, &st));
+	snprintf(path, sizeof(path), "%s/ot_excl", base);
+	r[OT_NEW_EXCL_THERE] = DQT_ERRNO_OF(stat(path, &st));
+}
+
+ATF_TC_WITHOUT_HEAD(opath_otrunc);
+ATF_TC_BODY(opath_otrunc, tc)
+{
+	struct srv s;
+	int i, served[RES_MAX], vnode[RES_MAX];
+
+	srv_start(&s, DQ_TREE_F_WRITE);
+	opath_served = false;
+	run_child_as(&s, c_opath_trunc, vnode, (uid_t)-1, false);
+	/* The plain answers, as the issue states them. */
+	ATF_CHECK_EQ(EINVAL, vnode[OT_A]);
+	ATF_CHECK_EQ(EINVAL, vnode[OT_A_CREAT]);
+	ATF_CHECK_EQ(0, vnode[OT_NEW]);
+	ATF_CHECK_EQ(0, vnode[OT_NEW_EXCL]);
+	ATF_CHECK_EQ(EINVAL, vnode[OT_DIR]);
+	ATF_CHECK_EQ(EINVAL, vnode[OT_LINK]);
+	ATF_CHECK_EQ(ENOENT, vnode[OT_MISSING]);
+	ATF_CHECK_EQ(7, vnode[OT_A_SIZE]);
+	ATF_REQUIRE_EQ(0, unlink("backing/ot_new"));
+	ATF_REQUIRE_EQ(0, unlink("backing/ot_excl"));
+	opath_served = true;
+	run_child(&s, c_opath_trunc, served);
+	for (i = 0; i < OT__N; i++)
+		ATF_CHECK_EQ_MSG(vnode[i], served[i],
+		    "%s: vnode %d, served %d", ot_names[i], vnode[i],
+		    served[i]);
+	ATF_CHECK_EQ(0, srv_wait_live(&s, 0));
+	srv_stop(&s);
+}
+
+/*
  * fexecve(2) lets an O_PATH descriptor past its open-mode test, a served
  * one too, and then wants a vnode: a served file, however it was opened,
  * has none to execute before stage 3, which fgetvp_exec answers EACCES,
@@ -2334,6 +2424,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, vm_create_enomem);
 	ATF_TP_ADD_TC(tp, opath_exlock_xfer);
 	ATF_TP_ADD_TC(tp, opath_as_vnode);
+	ATF_TP_ADD_TC(tp, opath_otrunc);
 	ATF_TP_ADD_TC(tp, served_fexecve_aio_fsync);
 	ATF_TP_ADD_TC(tp, opath_linux);
 	ATF_TP_ADD_TC(tp, emptypath_fallbacks);

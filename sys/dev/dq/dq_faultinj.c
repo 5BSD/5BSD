@@ -627,7 +627,8 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_WRITE_APPLY] =		{ .fh_wmesg = "dqfiwa" },
 	[DQ_FI_EXECDECIDE_SET] =	{ .fh_wmesg = "dqfies" },
 	[DQ_FI_OWNER_PWD] =		{ .fh_wmesg = "dqfiop" },
-	[DQ_FI_EXEC_HOLD] =		{ .fh_wmesg = "dqfieh" },
+	[DQ_FI_EXEC_HOLD] =		{ .fh_wmesg = "dqfieh",
+					  .fh_maxpoint = 3 },
 	[DQ_FI_FOLLOW] =		{ .fh_wmesg = "dqfifo",
 					  .fh_maxpoint = 3 },
 };
@@ -934,7 +935,8 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, ident_walks,
 
 /*
  * Gauges (C10): the size proofs kept on the objects' o_proofs lists
- * (dq_object_size_proven adds one, every free removes one).  Read-only.
+ * (dq_object_size_proven adds one, every free removes one), and the
+ * references dq holds on queue owners' pwddescs (X-20).  Read-only.
  */
 static int64_t dq_faultinj_gauges[DQ_FI_NGAUGES];
 
@@ -964,6 +966,10 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, proofs_live,
     CTLTYPE_S64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_PROOFS_LIVE,
     dq_faultinj_gauge_sysctl, "Q",
     "Test kernel only: size proofs kept on all objects (o_proofs)");
+SYSCTL_PROC(_debug_dq, OID_AUTO, owner_pwd_refs,
+    CTLTYPE_S64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_OWNER_PWD_REFS,
+    dq_faultinj_gauge_sysctl, "Q",
+    "Test kernel only: references dq holds on queue owners' pwddescs");
 
 static int
 dq_faultinj_park_wait_sysctl(SYSCTL_HANDLER_ARGS)

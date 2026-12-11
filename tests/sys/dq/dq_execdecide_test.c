@@ -45,6 +45,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "dqt.h"
@@ -72,6 +73,7 @@
 #define	K_QUEUE_DIE		"debug.dq.queue_die"
 #define	K_FULLPATH_FAIL		"debug.dq.fullpath_fail"
 #define	K_EXEC_HOLD		"debug.dq.exec_hold_pause"
+#define	K_OWNER_PWD_REFS	"debug.dq.owner_pwd_refs"
 
 #define	SV_STR		256
 
@@ -1099,11 +1101,13 @@ ATF_TC_BODY(x4_invalid_answers, tc)
 	struct kid k;
 	struct sv s;
 	char text[32];
+	uint64_t refused;
 	int i;
 
 	image(tc, "image");
 	sv_init(&s, true);
 	held_kid(&s, &k, &a, &d);
+	refused = xd_counter("reply_refused");
 	for (i = 0; i < 11; i++) {
 		sv_answer_init(&an, DQ_EXEC_PASS, 0);
 		switch (i) {
@@ -1122,6 +1126,8 @@ ATF_TC_BODY(x4_invalid_answers, tc)
 		ATF_CHECK_EQ_MSG(EINVAL, sv_answer_raw(s.q, d.id, &an),
 		    "answer %d accepted", i);
 	}
+	/* L5: each refused answer is counted. */
+	ATF_CHECK_EQ(refused + 11, xd_counter("reply_refused"));
 	ATF_CHECK_EQ(0, sv_answer(s.q, d.id, 0));
 	check_exit(kid_finish(&k, text, sizeof(text)), 0, "the kid");
 	ATF_CHECK_MSG(strcmp(text, "m") == 0, "after the PASS: \"%s\"", text);
@@ -1536,8 +1542,9 @@ ATF_TC_HEAD(x5b_jailed_owner_reach, tc)
 	    "fexecve of (a) a host file outside P's root, received by "
 	    "SCM_RIGHTS, is posted with NAME_UNKNOWN and an empty image name, "
 	    "and EXEC_FD is EPERM; (b) a file inside the root is named "
-	    "relative to it and EXEC_FD reads it; (c) the same, renamed out of "
-	    "the root after the post, is EPERM at EXEC_FD");
+	    "relative to it, its jail is named as P sees itself (\"0\", R-16), "
+	    "and EXEC_FD reads it; (c) the same, renamed out of the root "
+	    "after the post, is EPERM at EXEC_FD");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(x5b_jailed_owner_reach, tc)
@@ -1587,12 +1594,12 @@ ATF_TC_BODY(x5b_jailed_owner_reach, tc)
 	ATF_CHECK_EQ_MSG(0, r.seen[1].fd_error, "(b) EXEC_FD: %s",
 	    strerror(r.seen[1].fd_error));
 	/*
-	 * The jail is named relative to the queue's credential (q_cred,
-	 * the opener's at the open, on the host here), not the owner's
-	 * current jail: the kernel holds the owner's pwddesc, not its
-	 * credential.
+	 * R-16: the jail is named as the owner's current jail sees it (its
+	 * jail_attach moved the queue's owner prison), not relative to the
+	 * host it opened the queue on: K is in O's own jail, "0".  Before
+	 * the fix it was the host-relative "xk1x5b".
 	 */
-	ATF_CHECK_STREQ("xk1x5b", r.seen[1].jail);
+	ATF_CHECK_STREQ("0", r.seen[1].jail);
 	/* (c) */
 	ATF_CHECK_STREQ("/c_image", r.seen[2].image);
 	ATF_CHECK_EQ_MSG(EPERM, r.seen[2].fd_error, "(c) EXEC_FD after the "
@@ -1806,7 +1813,7 @@ ATF_TC_BODY(x7_deadline_and_signals, tc)
 	struct kid k;
 	struct sv s;
 	char text[32], buf[32];
-	uint64_t timeouts;
+	uint64_t dead, timeouts;
 	int status;
 
 	image(tc, "image");
@@ -1815,10 +1822,12 @@ ATF_TC_BODY(x7_deadline_and_signals, tc)
 	/* No answer. */
 	sysctl_set_int(EG_DEADLINE, 500);
 	timeouts = xd_counter("timeout");
+	dead = xd_counter("dead");
 	held_kid(&s, &k, &a, &d);
 	check_exit(kid_finish(&k, text, sizeof(text)), 0, "the kid");
 	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "unanswered: \"%s\"", text);
 	ATF_CHECK_EQ(timeouts + 1, xd_counter("timeout"));
+	ATF_CHECK_EQ_MSG(dead, xd_counter("dead"), "a deadline counted dead");
 	/* A caught signal, SA_RESTART: posted again. */
 	sysctl_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
 	sv_hold(&s, true, 0);
@@ -1882,6 +1891,7 @@ ATF_TC_BODY(x8_full_queue_and_uid_cap, tc)
 	struct kid k1, k2;
 	struct sv_rec d;
 	struct sv s;
+	uint64_t capped;
 	uint32_t depth;
 	char t1[32], t2[32];
 	int q;
@@ -1912,11 +1922,13 @@ ATF_TC_BODY(x8_full_queue_and_uid_cap, tc)
 	sysctl_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
 	held_kid(&s, &k1, &a1, &d);
 	sysctl_set_int(EG_DEADLINE, EG_DEADLINE_MIN_MS);
+	capped = xd_counter("capped");
 	kid_arg_init(&a2);
 	kid_arg_step(&a2, KS_EXEC, "./image");
 	kid_run(s.q, &k2, NULL, kid_body, &a2);
 	check_exit(kid_finish(&k2, t2, sizeof(t2)), 0, "the capped kid");
 	ATF_CHECK_MSG(strcmp(t2, "E13") == 0, "capped: \"%s\"", t2);
+	ATF_CHECK_EQ(capped + 1, xd_counter("capped"));
 	ATF_CHECK_EQ(0, sv_answer(s.q, d.id, 0));
 	check_exit(kid_finish(&k1, t1, sizeof(t1)), 0, "the held kid");
 	ATF_CHECK_MSG(strcmp(t1, "m") == 0, "(+) held, passed: \"%s\"", t1);
@@ -1947,18 +1959,89 @@ ATF_TC_BODY(x9_dead_queue, tc)
 	struct kid k;
 	struct sv s;
 	char text[32];
-	uint64_t dead;
+	uint64_t dead, timeouts;
 
 	image(tc, "image");
 	sv_init(&s, true);
 	dead = xd_counter("dead");
+	timeouts = xd_counter("timeout");
 	held_kid(&s, &k, &a, &d);
 	sv_fini(&s);
 	check_exit(kid_finish(&k, text, sizeof(text)), 0, "the kid");
 	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "pending at the death: \"%s\"",
 	    text);
 	ATF_CHECK_EQ(dead + 1, xd_counter("dead"));
+	ATF_CHECK_EQ_MSG(timeouts, xd_counter("timeout"), "a death counted "
+	    "as a timeout");
 	ATF_CHECK_EQ(0u, sysctl_uint(EG_PHASES) & PH_BROKER);
+}
+
+/*
+ * X-9d (XK1 review 1 L5): what ended the wait decides the count, not the
+ * clock when the exec'ing thread gets to count it.  The kid's decision is
+ * pending; its queue dies well before the deadline; the kid, woken with
+ * EIO, is parked (debug.dq.exec_hold_pause point 3) until the deadline has
+ * passed, then let go.  It is dead +1, timeout +0.  The kernel took the
+ * deadline from the exec's start, after t0 and before the post the
+ * supervisor saw at t1, so the deadline is before t1 + D: the case sleeps
+ * to that point, on the clock the kernel's deadline uses (CLOCK_UPTIME).
+ */
+ATF_TC_WITH_CLEANUP(x9d_death_counted_late);
+ATF_TC_HEAD(x9d_death_counted_late, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-9d (L5): a decision whose queue "
+	    "dies before the deadline is counted dead, not timeout, though "
+	    "the exec'ing thread counts it after the deadline "
+	    "(debug.dq.exec_hold_pause point 3)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x9d_death_counted_late, tc)
+{
+	struct timespec t0, t1, until;
+	struct sv_rec d;
+	struct kid_arg a;
+	struct kid k;
+	struct sv s;
+	char text[32];
+	uint64_t dead, timeouts;
+
+	dqt_require_fault_knob(K_EXEC_HOLD);
+	image(tc, "image");
+	caps_save();
+	sysctl_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
+	sv_init(&s, true);
+	dqt_hook_arm(K_EXEC_HOLD, 3);
+	dead = xd_counter("dead");
+	timeouts = xd_counter("timeout");
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_UPTIME, &t0));
+	held_kid(&s, &k, &a, &d);
+	sv_fini(&s);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_UPTIME, &t1));
+	/* The precondition: the death came before any deadline could. */
+	ATF_REQUIRE_MSG(t1.tv_sec - t0.tv_sec < EG_DEADLINE_MAX_MS / 1000,
+	    "the post and the death took %jd s", (intmax_t)(t1.tv_sec -
+	    t0.tv_sec));
+	ATF_REQUIRE_MSG(dqt_hook_wait(K_EXEC_HOLD, 1, DQT_WAIT_MS),
+	    "the kid did not reach point 3");
+	until = t1;
+	until.tv_sec += EG_DEADLINE_MAX_MS / 1000 + 1;
+	ATF_REQUIRE_EQ(0, clock_nanosleep(CLOCK_UPTIME, TIMER_ABSTIME, &until,
+	    NULL));
+	dqt_hook_release(K_EXEC_HOLD);
+	check_exit(kid_finish(&k, text, sizeof(text)), 0, "the kid");
+	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "pending at the death: \"%s\"",
+	    text);
+	ATF_CHECK_EQ_MSG(dead + 1, xd_counter("dead"), "dead +%ju",
+	    (uintmax_t)(xd_counter("dead") - dead));
+	ATF_CHECK_EQ_MSG(timeouts, xd_counter("timeout"), "a death counted "
+	    "as a timeout");
+	caps_restore();
+}
+ATF_TC_CLEANUP(x9d_death_counted_late, tc)
+{
+
+	dqt_hooks_cleanup();
+	caps_restore();
 }
 
 /* An attached kid of a queue that dies before the kid's go; its text. */
@@ -2948,7 +3031,9 @@ ATF_TC_HEAD(x20_owner_exit_parked, tc)
 	atf_tc_set_md_var(tc, "descr", "X-20: a decision parked between its "
 	    "reference to the owner's pwddesc and PWDDESC_XLOCK "
 	    "(debug.dq.owner_pwd_pause) while the owner exits completes: the "
-	    "exec fails EIO and nothing panics");
+	    "exec fails EIO, nothing panics, and the references dq holds on "
+	    "owners' pwddescs (debug.dq.owner_pwd_refs) return to their "
+	    "baseline (review 1 L3)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(x20_owner_exit_parked, tc)
@@ -2956,9 +3041,13 @@ ATF_TC_BODY(x20_owner_exit_parked, tc)
 	struct kid_arg a;
 	int go[2], die[2], out[2], rep[2], ready[2], q, kpd, status;
 	char text[32], b;
+	uint64_t refs;
 	pid_t o, kp;
 
 	dqt_require_fault_knob(K_OWNER_PWD);
+	dqt_require_fault_knob(K_OWNER_PWD_REFS);
+	/* Exclusive program: no other queue opens or dies meanwhile. */
+	refs = dqt_counter(K_OWNER_PWD_REFS);
 	image(tc, "image");
 	ATF_REQUIRE_EQ(0, pipe(go));
 	ATF_REQUIRE_EQ(0, pipe(die));
@@ -3022,12 +3111,18 @@ ATF_TC_BODY(x20_owner_exit_parked, tc)
 	ATF_REQUIRE_EQ(1, write(die[1], "d", 1));
 	ATF_REQUIRE_EQ(o, waitpid(o, &status, 0));
 	check_exit(status, 0, "the owner");
+	/* The die dropped the queue's; K's parked one is still held. */
+	ATF_CHECK_EQ(refs + 1, dqt_counter(K_OWNER_PWD_REFS));
 	dqt_hook_release(K_OWNER_PWD);
 	/* K is an orphan now: its exec's outcome comes through out. */
 	read_text(out[0], text, sizeof(text));
 	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "after the owner's exit: "
 	    "\"%s\"", text);
 	(void)close(out[0]);
+	/* K's reference went before its exec failed: back to baseline. */
+	ATF_CHECK_EQ_MSG(refs, dqt_counter(K_OWNER_PWD_REFS), "%jd "
+	    "references left", (intmax_t)(dqt_counter(K_OWNER_PWD_REFS) -
+	    refs));
 	(void)close(go[1]);
 	(void)close(die[1]);
 	(void)close(rep[0]);
@@ -3330,6 +3425,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x7_deadline_and_signals);
 	ATF_TP_ADD_TC(tp, x8_full_queue_and_uid_cap);
 	ATF_TP_ADD_TC(tp, x9_dead_queue);
+	ATF_TP_ADD_TC(tp, x9d_death_counted_late);
 	ATF_TP_ADD_TC(tp, x9b_death_before_hold_point);
 	ATF_TP_ADD_TC(tp, x9c_death_after_binding_check);
 	ATF_TP_ADD_TC(tp, x9c_d_death_guard_armed);

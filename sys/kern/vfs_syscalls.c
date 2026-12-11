@@ -1667,6 +1667,8 @@ open_swap_admit(struct file *fp, int oflags, uint32_t rflags,
  * (what a false declaration then gains is bounded by what the owner's
  * chmod could have).  *createdp says whether it was honoured; the caller
  * then does not truncate, as base does not truncate a file it created.
+ * The same holds for O_PATH: base skips the O_EXEC check of a file it
+ * created and, having no O_TRUNC left, does not fail the open EINVAL.
  */
 int
 open_swap_check(struct thread *td, struct file *fp, int fflags,
@@ -1689,7 +1691,7 @@ open_swap_check(struct thread *td, struct file *fp, int fflags,
 		goto out;
 	}
 	created = false;
-	if (declared_created && (fflags & (O_CREAT | O_PATH)) == O_CREAT &&
+	if (declared_created && (fflags & O_CREAT) != 0 &&
 	    vp->v_type == VREG) {
 		error = VOP_GETATTR(vp, &va, td->td_ucred);
 		if (error != 0)
@@ -1835,8 +1837,21 @@ openatfp_dqserved(struct thread *td, struct dq_intent *di, int flags,
 	 * O_TRUNC as openatfp_dqimpl applies it, after D166 checked write
 	 * access (so O_RDONLY | O_TRUNC truncates as on a real file): the
 	 * object's SETATTR.  For SWAP, the real file's truncation.
+	 *
+	 * With O_PATH, base truncates through path_fileops, whose
+	 * badfo_truncate fails the open EINVAL at this point, unless the
+	 * open created the file (vn_open_cred clears O_TRUNC then): an FD
+	 * answer that created it (DQ_MINT_F_CREATED, only with O_CREAT), or
+	 * a SWAP whose declaration was honoured.  The file a refused open
+	 * created stays, as in base; nothing is truncated.
 	 */
-	if ((flags & O_TRUNC) != 0 && (flags & O_PATH) == 0 && !created) {
+	if ((flags & (O_TRUNC | O_PATH)) == (O_TRUNC | O_PATH)) {
+		if (!(swap ? created :
+		    (di->di_res.da_mflags & DQ_MINT_F_CREATED) != 0)) {
+			fdrop(fp, td);
+			return (EINVAL);
+		}
+	} else if ((flags & O_TRUNC) != 0 && !created) {
 		error = fo_truncate(fp, 0, td->td_ucred, td);
 		if (error != 0) {
 			fdrop(fp, td);
