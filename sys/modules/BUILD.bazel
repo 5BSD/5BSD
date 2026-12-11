@@ -39,6 +39,7 @@ selects.config_setting_group(name = "policy_module_zfs", match_all = ["//tools/b
 selects.config_setting_group(name = "policy_netgraph", match_all = ["//tools/build/bazel/config:netgraph_enabled"])
 selects.config_setting_group(name = "policy_ofed", match_all = ["//tools/build/bazel/config:ofed_enabled"])
 selects.config_setting_group(name = "policy_sourceless_ucode", match_all = ["//tools/build/bazel/config:sourceless_ucode_enabled"])
+selects.config_setting_group(name = "policy_sourceless_ucode_ofed", match_all = ["//tools/build/bazel/config:sourceless_ucode_enabled", "//tools/build/bazel/config:ofed_enabled"])
 selects.config_setting_group(name = "policy_tests", match_all = ["//tools/build/bazel/config:tests_enabled"])
 selects.config_setting_group(name = "policy_usb", match_all = ["//tools/build/bazel/config:usb_enabled"])
 
@@ -1008,6 +1009,8 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/cxgbe/t6_firmware:arm64_module_product",
     "//sys/modules/cxgbe/t7_firmware:arm64_module_product",
     "//sys/modules/cxgbe/tom:arm64_module_product",
+], "//conditions:default": []}) + select({":policy_sourceless_ucode_ofed": [
+    "//sys/modules/cxgbe/iw_cxgbe:arm64_module_product",
 ], "//conditions:default": []}) + select({":policy_tests": [
     "//sys/modules/ktest/ktest:arm64_module_product",
     "//sys/modules/ktest/ktest_example:arm64_module_product",
