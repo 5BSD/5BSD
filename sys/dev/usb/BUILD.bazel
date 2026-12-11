@@ -1516,3 +1516,23 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_usb_fdt", srcs = ["
         "//sys/kern:device_if_headers", "//sys/dev/ofw:ofw_bus_if_headers",
         "//sys/contrib/ck:kernel_headers", "//sys/net:interface_headers", "//sys/net:usb_net_uether_headers", "//sys/vm:kernel_headers"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+
+# ARM64 GENERIC-selected USB WLAN modules.
+[cross_generic_module_objects(
+    arch = "arm64",
+    name = "if_" + module + "_if_" + module + "_module",
+    srcs = ["wlan/if_" + module + ".c"],
+    deps = ["//sys/vm:usb_net_usie_headers", "//sys/net:usb_remaining_module_context_1",
+        "//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/net80211:peripheral_devices_kernel_if_iwn_headers",
+        "//sys/netinet:" + inet_context, "//sys/netinet6:" + inet6_context,
+        "//sys/dev/usb:usb_remaining_module_context_" + usb_context,
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/arm64/conf:input_module_opt_usb_header", "//sys/arm64/conf:wlan_kernel_opt_wlan_header",
+        "//sys/dev/usb:device_id_headers"],
+) for module, usb_context, inet_context, inet6_context in [
+    ("mtw", "9", "i2c_module_context_0", "usb_net_umb_headers"),
+    ("rum", "12", "tracing_core_headers", "tracing_core_headers"),
+    ("run", "13", "i2c_module_context_0", "usb_net_umb_headers"),
+    ("ural", "38", "tracing_core_headers", "tracing_core_headers"),
+    ("zyd", "62", "tracing_core_headers", "tracing_core_headers"),
+]]
