@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
+load("//tools/build/bazel:cross_generic_module.bzl", arm64_cross_generic_module_objects = "cross_generic_module_objects")
+
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
 
@@ -511,6 +513,33 @@ amd64_generic_module_objects(name = "linuxkpi_wlan_linux_mhi_module", srcs = ["l
 amd64_generic_module_objects(name = "linuxkpi_wlan_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
     deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+# ARM64 linuxkpi_wlan module objects use the selected ARM64 GENERIC ABI and
+# wlan option header while retaining the source-specific LinuxKPI overlays.
+arm64_cross_generic_module_objects(arch = "arm64", name = "linuxkpi_wlan_linux_80211_fullmac_module", srcs = ["linux_80211_fullmac.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/vm:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/net:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/net80211:wlan_kernel_ieee80211_freebsd_headers", "//sys/netinet:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/netinet6:net_kernel_if_ethersubr_headers", "//sys/fs/pseudofs:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/compat/linuxkpi/common/src:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:wlan_kernel_opt_wlan_header", "//sys/arm64/conf:core_builtin_options_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-Isys/compat/linuxkpi/common/include"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:compat_services_module_context_19"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+arm64_cross_generic_module_objects(arch = "arm64", name = "linuxkpi_wlan_linux_80211_module", srcs = ["linux_80211.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/net:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/vm:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/net80211:linuxkpi_kernel_linux_80211_headers", "//sys/netinet:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/netinet6:net_kernel_if_ethersubr_headers", "//sys/fs/pseudofs:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/compat/linuxkpi/common/src:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:wlan_kernel_opt_wlan_header", "//sys/arm64/conf:core_builtin_options_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-Isys/compat/linuxkpi/common/include"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:compat_services_module_context_19"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+arm64_cross_generic_module_objects(arch = "arm64", name = "linuxkpi_wlan_linux_80211_macops_module", srcs = ["linux_80211_macops.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/vm:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/net:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/netinet:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/netinet6:net_kernel_if_ethersubr_headers", "//sys/net80211:wlan_kernel_ieee80211_ageq_headers", "//sys/fs/pseudofs:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/compat/linuxkpi/common/src:linuxkpi_kernel_linux_80211_macops_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:wlan_kernel_opt_wlan_header", "//sys/arm64/conf:core_builtin_options_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-Isys/compat/linuxkpi/common/include"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:compat_services_module_context_19"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+arm64_cross_generic_module_objects(arch = "arm64", name = "linuxkpi_wlan_linuxkpi_80211_pm_module", srcs = ["linuxkpi_80211_pm.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/vm:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/net:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/netinet:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/netinet6:net_kernel_if_ethersubr_headers", "//sys/net80211:wlan_kernel_ieee80211_ageq_headers", "//sys/dev/pci:acpica_core_kernel_acpi_pci_headers", "//sys/compat/linuxkpi/common/src:linuxkpi_kernel_linux_80211_macops_headers", "//sys/fs/pseudofs:linuxkpi_kernel_linux_80211_fullmac_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:wlan_kernel_opt_wlan_header", "//sys/arm64/conf:core_builtin_options_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-Isys/compat/linuxkpi/common/include"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:compat_services_module_context_42"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+arm64_cross_generic_module_objects(arch = "arm64", name = "linuxkpi_wlan_linux_mhi_module", srcs = ["linux_mhi.c"],
+    deps = ["//sys/vm:linuxkpi_kernel_linux_mhi_headers", "//sys/arm64/conf:core_builtin_options_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-Isys/compat/linuxkpi/common/include"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:compat_services_module_context_43"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+arm64_cross_generic_module_objects(arch = "arm64", name = "linuxkpi_wlan_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
+    deps = [":lkpi_iic_if_headers", "//sys/arm64/conf:core_builtin_options_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-Isys/compat/linuxkpi/common/include", "-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
 
 amd64_generic_module_objects(name = "if_iwlwifi_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
     deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
