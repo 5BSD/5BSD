@@ -235,7 +235,7 @@ amd64_generic_module_objects(source_identity = _LINUXKPI_SDIO_SOURCE_IDENTITY,
         "//sys/compat/linuxkpi/common/include/linux:linuxkpi_kernel_linux_sdio_headers",
         "//sys/compat/linuxkpi/common/include:linuxkpi_kernel_linux_of_headers",
         "//sys/dev/sdio:system_io_module_context_0", "//sys/dev/sdio:sdio_if_headers",
-        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [],
     copts = ["-Isys/compat/linuxkpi/common/include", "-Isys/compat/linuxkpi/dummy/include"],
     preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"])
@@ -246,9 +246,9 @@ arm64_cross_generic_module_objects(arch = "arm64", source_identity = _LINUXKPI_S
         "//sys/compat/linuxkpi/common/include/linux:linuxkpi_kernel_linux_sdio_headers",
         "//sys/compat/linuxkpi/common/include:linuxkpi_kernel_linux_of_headers",
         "//sys/dev/sdio:system_io_module_context_0", "//sys/dev/sdio:sdio_if_headers",
-        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers"],
     warning_flags = KERNEL_WARNING_FLAGS + [],
-    copts = ["-Isys/compat/linuxkpi/common/include", "-Isys/compat/linuxkpi/dummy/include"],
+    copts = ["-Isys/compat/linuxkpi/common/include"],
     preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"])
 
 amd64_generic_module_objects(name = "if_bnxt_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],

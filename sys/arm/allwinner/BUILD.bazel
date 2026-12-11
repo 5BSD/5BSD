@@ -204,7 +204,7 @@ cross_generic_module_objects(arch = "arm64", name = "if_awg_module", srcs = ["if
 # ARM64 loadable aw_mmc uses module ABI flags.
 cross_generic_module_objects(arch = "arm64", name = "aw_mmc_module", srcs = ["aw_mmc.c"],
     deps = [
-        ":arm64_platform_headers", "//sys/dev/mmc:arm64_allwinner_mmc_headers",
+        ":arm64_platform_headers", "//sys/dev/mmc:arm64_allwinner_mmc_headers", "//sys/cam:arm64_dwmmc_headers", "//sys/cam:arm64_mmc_sim_if_headers",
         "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers", "//sys/dev/mmc:builtin_mmc_pwrseq_if_headers", "//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/clk:rockchip_headers",
         "//sys/dev/clk:rockchip_clknode_if_headers", "//sys/dev/hwreset:rockchip_headers",
         "//sys/dev/hwreset:tegra_hwreset_if_headers", "//sys/dev/regulator:rockchip_headers",

@@ -45,6 +45,10 @@ _BRCMFMAC_DEPS = [
     "//sys/net:wlan_headers", "//sys/netinet:wlan_headers", "//sys/netinet6:wlan_headers",
     "//sys/ddb:wlan_headers", "//sys/crypto/rijndael:wlan_headers", "//sys/security/mac:framework_headers",
     "//sys/vm:kernel_headers", "//sys/contrib/ck:kernel_headers",
+    "//sys/dev/pci:kernel_headers",
+    "//sys/dev/pci:linuxkpi_kernel_linux_pci_headers",
+    "//sys/contrib/dev/acpica/include:acpi_support_headers",
+    "//sys/fs/pseudofs:linuxkpi_kernel_linux_80211_fullmac_headers",
     "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers",
     "//sys/dev/sdio:system_io_module_context_0", "//sys/dev/sdio:sdio_if_headers", "//sys/dev/sdio:sdiodevs_headers",
     "//sys/arm64/conf:broadcom_module_opt_inet_header",
@@ -62,6 +66,9 @@ _BRCMFMAC_CORE_DEPS = [
     "//sys/compat/linuxkpi/common/include:brcm80211_module_context",
     "//sys/compat/linuxkpi/common/include/linux:brcm80211_module_context",
     "//sys/compat/linuxkpi/dummy/include:brcm80211_module_context",
+    "//sys/contrib/ck:kernel_headers",
+    "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+    "//sys/fs/pseudofs:linuxkpi_kernel_linux_80211_fullmac_headers",
 ]
 
 _BRCMFMAC_COPTS = [

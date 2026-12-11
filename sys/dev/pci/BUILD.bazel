@@ -35,7 +35,7 @@ bsd_source_headers(name = "network_support_headers", hdrs = ["pci_iov.h", "pci_p
 
 filegroup(name = "pci_iov_if_header_file", srcs = [":pci_iov_if"], output_group = "header")
 cc_library(name = "pci_iov_if_headers", hdrs = [":pci_iov_if_header_file"],
-    strip_include_prefix = "pci_iov_if.generated", visibility = ["//sys/dev/vnic:__pkg__", "//sys/net:__pkg__", "//sys/dev/bnxt:__pkg__", "//sys/dev/qlnx:__pkg__", "//sys/dev/e1000:__pkg__", "//sys/dev/ice:__pkg__", "//sys/dev/ixgbe:__pkg__", "//sys/dev/ixl:__pkg__", "//sys/dev/mlx5:__pkg__", "//sys/dev/cxgbe:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
+    strip_include_prefix = "pci_iov_if.generated", visibility = ["//sys/dev/vnic:__pkg__", "//sys/net:__pkg__", "//sys/dev/bnxt:__pkg__", "//sys/dev/qlnx:__pkg__", "//sys/dev/e1000:__pkg__", "//sys/dev/ice:__pkg__", "//sys/dev/ixgbe:__pkg__", "//sys/dev/ixl:__pkg__", "//sys/dev/mlx5:__pkg__", "//sys/dev/cxgbe:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/modules/brcm80211/brcmfmac:__pkg__", "//sys/modules/brcm80211/brcmutil:__pkg__"])
 
 # Network built-in prerequisites.
 bsd_source_headers(name = "net_kernel_iflib_headers", hdrs = ["pci_iov.h", "pci_private.h", "pcireg.h", "pcivar.h"],
@@ -59,7 +59,7 @@ bsd_source_headers(name = "arm64_sound_pcm_ac97_headers", hdrs = ["pcivar.h"],
 # Native x86 core consumer of the existing PCI bridge interface producer.
 filegroup(name = "pcib_if_header_file", srcs = [":pcib_if"], output_group = "header")
 cc_library(name = "pcib_if_headers", hdrs = [":pcib_if_header_file"],
-    strip_include_prefix = "pcib_if.generated", visibility = ["//sys/arm/annapurna/alpine:__pkg__", "//sys/dev/dpaa2:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/fdt:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/dev/acpica:__pkg__", "//sys/x86/x86:__pkg__", "//sys/dev/hyperv/vmbus:__pkg__", "//sys/dev/vmd:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/amd64/vmm/amd:__pkg__", "//sys/arm64/vmm:__pkg__"])
+    strip_include_prefix = "pcib_if.generated", visibility = ["//sys/arm/annapurna/alpine:__pkg__", "//sys/dev/dpaa2:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/dev/fdt:__pkg__", "//sys/dev/ofw:__pkg__", "//sys/arm64/arm64:__pkg__", "//sys/arm64/rockchip:__pkg__", "//sys/arm64/apple:__pkg__", "//sys/arm64/cavium:__pkg__", "//sys/arm64/qoriq:__pkg__", "//sys/dev/acpica:__pkg__", "//sys/x86/x86:__pkg__", "//sys/dev/hyperv/vmbus:__pkg__", "//sys/dev/vmd:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/amd64/vmm/amd:__pkg__", "//sys/arm64/vmm:__pkg__", "//sys/modules/brcm80211/brcmfmac:__pkg__", "//sys/modules/brcm80211/brcmutil:__pkg__"])
 
 # ACPI core built-in prerequisites.
 bsd_source_headers(name = "acpica_core_kernel_acpi_headers", hdrs = ["pcivar.h"],
@@ -91,7 +91,7 @@ bsd_source_headers(name = "isci_kernel_isci_headers", hdrs = ["pcireg.h", "pciva
 bsd_source_headers(name = "linuxkpi_kernel_linuxkpi_80211_pm_headers", hdrs = ["pci_private.h", "pcireg.h", "pcivar.h"],
     visibility = ["//sys/compat/linuxkpi/common/src:__pkg__"])
 bsd_source_headers(name = "linuxkpi_kernel_linux_pci_headers", hdrs = ["pci_iov.h", "pci_private.h", "pcireg.h", "pcivar.h"],
-    visibility = ["//sys/compat/linuxkpi/common/src:__pkg__"])
+    visibility = ["//sys/compat/linuxkpi/common/src:__pkg__", "//sys/modules/brcm80211/brcmfmac:__pkg__"])
 
 filegroup(name = "linuxkpi_pci_if_header_file", srcs = [":pci_if"], output_group = "header")
 cc_library(name = "linuxkpi_pci_if_headers", hdrs = [":linuxkpi_pci_if_header_file"],

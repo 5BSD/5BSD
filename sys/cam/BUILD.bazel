@@ -572,7 +572,7 @@ filegroup(name = "arm64_generic_cam_object_files", srcs = [
 ], visibility = ["//visibility:public"])
 
 # Physical and generated MMC CAM interfaces for ARM64 host controllers.
-bsd_source_headers(name = "arm64_dwmmc_headers", hdrs = glob(["*.h", "mmc/*.h"]), visibility = ["//sys/dev/mmc:__pkg__", "//sys/cam:__pkg__", "//sys/arm/allwinner:__pkg__"])
+bsd_source_headers(name = "arm64_dwmmc_headers", hdrs = glob(["*.h", "mmc/*.h"]), visibility = ["//sys/dev/mmc:__pkg__", "//sys/cam:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/dev/rtsx:__pkg__"])
 filegroup(name = "arm64_mmc_sim_if_header_file", srcs = [":mmc_sim_if"], output_group = "header")
 filegroup(name = "arm64_mmc_sim_if_source_file", srcs = [":mmc_sim_if"], output_group = "source")
-cc_library(name = "arm64_mmc_sim_if_headers", hdrs = [":arm64_mmc_sim_if_header_file"], strip_include_prefix = "mmc_sim_if.generated", visibility = ["//sys/dev/mmc:__pkg__", "//sys/cam:__pkg__", "//sys/arm/allwinner:__pkg__"])
+cc_library(name = "arm64_mmc_sim_if_headers", hdrs = [":arm64_mmc_sim_if_header_file"], strip_include_prefix = "mmc_sim_if.generated", visibility = ["//sys/dev/mmc:__pkg__", "//sys/cam:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/dev/rtsx:__pkg__"])

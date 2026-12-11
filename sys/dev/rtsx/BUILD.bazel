@@ -19,5 +19,5 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     arch = arch,
     name = "rtsx_rtsx_module",
     srcs = ['rtsx.c'],
-    deps = ["//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/mmc:peripheral_devices_kernel_sdhci_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/rtsx:system_io_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/" + arch + "/conf:generic_opt_mmccam_header"],
+    deps = ["//sys/dev/mmc:mmcbr_if_headers", "//sys/dev/mmc:peripheral_devices_kernel_sdhci_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/pci:pci_if_headers", "//sys/dev/rtsx:system_io_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/" + arch + "/conf:generic_opt_cam_header", "//sys/" + arch + "/conf:generic_opt_mmccam_header", "//sys/cam:arm64_dwmmc_headers", "//sys/cam:arm64_mmc_sim_if_headers"],
 ) for arch in ['arm64', 'riscv']]

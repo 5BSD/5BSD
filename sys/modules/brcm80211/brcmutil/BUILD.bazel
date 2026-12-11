@@ -14,7 +14,7 @@ cross_generic_module_objects(arch = "arm64", name = "brcmutil", srcs = _BRCMUTIL
         "//sys/compat/linuxkpi/common/include:brcm80211_module_context",
         "//sys/compat/linuxkpi/common/include/linux:brcm80211_module_context",
         "//sys/compat/linuxkpi/dummy/include:brcm80211_module_context",
-        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/contrib/ck:kernel_headers",
         "//sys/dev/pci:pci_if_headers",
         "//sys/arm64/conf:generic_opt_inet_header",
         "//sys/arm64/conf:generic_opt_inet6_header",
