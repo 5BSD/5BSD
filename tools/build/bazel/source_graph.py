@@ -162,6 +162,22 @@ def validate_sdk_toolchains(receipt):
         raise ValueError('SDK toolchain declarations must be bound in its snapshot')
 
 
+def external_toolchain_receipt_path(value, workspace, inventory, *, obj_root=Path('/usr/obj')):
+    """Require the schema-2 receipt itself to be part of the external SDK."""
+    requested = Path(value)
+    root = Path(workspace).resolve(strict=True)
+    if requested.is_symlink():
+        raise ValueError('external bootstrap toolchain receipt cannot be a symlink')
+    receipt = requested.resolve(strict=True)
+    if (not receipt.is_file() or not root.is_relative_to(obj_root) or
+            root.is_relative_to(obj_root / 'usr/src') or not receipt.is_relative_to(root)):
+        raise ValueError('external bootstrap toolchain receipt must be a regular file inside its verified /usr/obj workspace')
+    relative = receipt.relative_to(root).as_posix()
+    if relative not in inventory or inventory[relative].get('type') != 'file':
+        raise ValueError('external bootstrap toolchain receipt is not covered by the SDK archive inventory')
+    return receipt
+
+
 def platform_arguments(config, target_arch, receipt=None):
     """Separate the execution SDK from the explicitly selected target ABI."""
     kind = config.get('target-kind', 'userland')
@@ -484,6 +500,9 @@ def _qualify(config, args, state):
         jobs=args.jobs, prefix='SDK snapshot changed: ')
     bound_files=[args.inputs.resolve(),args.bazel.resolve(),selected['toolchain-receipt'],Path(__file__).resolve(),Path(bep_artifacts.__file__).resolve(),Path(test_reports.__file__).resolve(),Path(userland_sdk.__file__).resolve(),Path(sdk_copy.__file__).resolve(),Path(sdk_digests.__file__).resolve(),Path(bsd_toolchain.__file__).resolve(),src/'MODULE.bazel',src/'MODULE.bazel.lock',src/'REPO.bazel']
     if bootstrap_receipt is not None:
+        external_toolchain_receipt_path(
+            config['toolchain-receipt'], sdk,
+            bootstrap_receipt['workspace_inventory'])
         for field in ('inputs', 'execution_host_dependencies'):
             records = receipt.get(field)
             if not isinstance(records, dict):

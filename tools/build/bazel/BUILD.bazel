@@ -68,13 +68,6 @@ exports_files(["kernel_config.py"], visibility = ["//visibility:public"])
 exports_files(["kernel_build_tree.py"], visibility = ["//visibility:public"])
 exports_files(["tree_file.py"])
 
-bsd_python_test(
-    name = "bootstrap_sdk_workspace_test",
-    src = "bootstrap-sdk-workspace-test.py",
-    data = ["bootstrap_sdk_workspace.py", "bootstrap_sdk_inputs.py",
-            "bootstrap_sdk_manifest.py"],
-)
-
 exports_files(["kernel_version.py"])
 
 exports_files(["module_exports.py"])
@@ -89,6 +82,23 @@ exports_files(["tests/libc_runtime.c"], visibility = ["//lib/libc:__pkg__"])
 
 
 load(":bsd_python_test.bzl", "bsd_host_artifact_test", "bsd_python_test")
+
+bsd_python_test(
+    name = "bootstrap_sdk_workspace_test",
+    src = "bootstrap-sdk-workspace-test.py",
+    data = ["bootstrap_sdk_workspace.py", "bootstrap_sdk_inputs.py",
+            "bootstrap_sdk_manifest.py"],
+)
+
+bsd_python_test(
+    name = "source_graph_bootstrap_receipt_test",
+    src = "source-graph-bootstrap-receipt-test.py",
+    data = ["source_graph.py", "bootstrap_sdk_workspace.py",
+            "bootstrap_sdk_inputs.py", "bootstrap_sdk_manifest.py",
+            "bep_artifacts.py", "test_reports.py", "bsd_toolchain.py",
+            "userland_sdk.py", "sdk_copy.py", "sdk_digests.py",
+            "libmd_environment.py"],
+)
 
 bsd_python_test(
     name = "bep_artifacts_test",
