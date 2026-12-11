@@ -873,6 +873,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/tests/framework:arm64_module_product",
     "//sys/modules/tws:arm64_module_product",
     "//sys/modules/tpm:arm64_module_product",
+    "//sys/modules/uart:arm64_module_product",
     "//sys/modules/ufs:arm64_module_product",
     "//sys/modules/uinput:arm64_module_product",
     "//sys/modules/unionfs:arm64_module_product",
