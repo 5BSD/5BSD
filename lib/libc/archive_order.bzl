@@ -1067,6 +1067,7 @@ _BEFORE_NIS = [
     "cap_xfer_get.o",
     "cap_cloexec_get.o",
     "cap_clofork_get.o",
+    "rdom_join.o",
     "___realpathat.o",
     "_clock_gettime.o",
     "_getlogin.o",
