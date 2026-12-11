@@ -2,3 +2,6 @@
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 
 amd64_generic_module(module = "if_cxgbev", objects = ["//sys/dev/cxgbe:if_cxgbev_t4_vf_module_object_files", "//sys/dev/cxgbe:if_cxgbev_t4vf_hw_module_object_files"], object_order = ["t4_vf.o", "t4vf_hw.o"], export_all = False, package = "kernel", aliases = [])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "if_cxgbev", objects = ["//sys/dev/cxgbe:arm64_if_cxgbev_t4_vf_module_object_files", "//sys/dev/cxgbe:arm64_if_cxgbev_t4vf_hw_module_object_files"], object_order = ["t4_vf.o", "t4vf_hw.o"], export_all = False, package = "kernel", aliases = [])
