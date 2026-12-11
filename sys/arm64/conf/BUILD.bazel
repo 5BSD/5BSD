@@ -617,10 +617,10 @@ _CORE_BUILTIN_OPTION_HEADERS = [
     runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for name in _CORE_BUILTIN_OPTION_HEADERS]
 
-cc_library(name = "ipmi_opt_acpi_header", hdrs = [":core_builtin_opt_acpi"],
+cc_library(name = "ipmi_opt_acpi_header", hdrs = [":core_builtin_opt_acpi.h"],
     strip_include_prefix = "core_builtin_options", visibility = ["//sys/dev/ipmi:__pkg__"])
 
-cc_library(name = "uacpi_opt_acpi_header", hdrs = [":core_builtin_opt_acpi"],
+cc_library(name = "uacpi_opt_acpi_header", hdrs = [":core_builtin_opt_acpi.h"],
     strip_include_prefix = "core_builtin_options", visibility = ["//sys/dev/usb:__pkg__", "//sys/dev/ufshci:__pkg__"])
 
 
