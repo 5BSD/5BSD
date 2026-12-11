@@ -1537,6 +1537,20 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_usb_fdt", srcs = ["
 # ARM64 GENERIC-selected USB WLAN modules.
 [cross_generic_module_objects(
     arch = "arm64",
+    name = "if_rsu_if_rsu_module",
+    srcs = ["wlan/if_rsu.c"],
+    deps = ["//sys/vm:usb_net_usie_headers", "//sys/net:usb_remaining_module_context_1",
+        "//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/netinet:i2c_module_context_0",
+        "//sys/netinet6:arm64_usb_rsu_inet6_headers",
+        "//sys/net80211:peripheral_devices_kernel_if_iwn_headers",
+        "//sys/dev/usb:usb_remaining_module_context_11", "//sys/dev/rtwn:usb_remaining_module_context_0",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/usb:usb_if_headers",
+        "//sys/arm64/conf:core_builtin_options_headers", "//sys/arm64/conf:wlan_kernel_opt_wlan_header",
+        "//sys/dev/usb:device_id_headers"],
+) for _ in ["arm64"]]
+
+[cross_generic_module_objects(
+    arch = "arm64",
     name = "if_" + module + "_if_" + module + "_module",
     srcs = ["wlan/if_" + module + ".c"],
     deps = ["//sys/vm:usb_net_usie_headers", "//sys/net:usb_remaining_module_context_1",

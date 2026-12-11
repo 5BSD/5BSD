@@ -971,6 +971,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/ufshci:arm64_module_product",
     "//sys/modules/usb/runfw:arm64_module_product",
     "//sys/modules/usb/rsufw/rsurtl8712fw:arm64_module_product",
+    "//sys/modules/usb/rsu:arm64_module_product",
     "//sys/modules/igc:arm64_module_product",
     "//sys/modules/oce:arm64_module_product",
     "//sys/modules/linux_common:arm64_module_product",

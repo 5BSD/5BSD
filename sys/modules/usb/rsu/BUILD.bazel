@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
 
 # Original export policy and complete link order.
 amd64_generic_module(module = "if_rsu", objects = ["//sys/dev/usb:if_rsu_if_rsu_module_object_files"],
+    object_order = ["if_rsu.o"], export_all = False)
+
+cross_generic_module(arch = "arm64", module = "if_rsu",
+    objects = ["//sys/dev/usb:arm64_if_rsu_if_rsu_module_object_files"],
     object_order = ["if_rsu.o"], export_all = False)
