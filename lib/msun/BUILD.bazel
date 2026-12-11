@@ -2,6 +2,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load("//tools/build/bazel:configured_version_map.bzl", "bsd_configured_version_map")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 load(":sources.bzl", "MATH_SOURCES", "TEXTUAL_SOURCES", "AARCH64_MATH_SOURCES", "AARCH64_TEXTUAL_SOURCES")
 _PLATFORM = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
@@ -15,7 +16,7 @@ cc_library(name = "headers", hdrs = glob(["src/*.h"]) + select({
     }),
     includes = select({"@platforms//cpu:aarch64": ["ld128", "aarch64", "src"],
         "//conditions:default": ["x86", "ld80", "amd64", "src"]}), visibility = ["//lib/libgcc_s:__pkg__"])
-cc_library(name = "m", srcs = _SOURCES, textual_hdrs = select({
+bsd_cc_library(name = "m", srcs = _SOURCES, textual_hdrs = select({
         "@platforms//cpu:aarch64": AARCH64_TEXTUAL_SOURCES,
         "//conditions:default": TEXTUAL_SOURCES}),
     implementation_deps = [":headers", "//lib/libc/include:math_headers"] + select({
@@ -29,7 +30,7 @@ cc_library(name = "m", srcs = _SOURCES, textual_hdrs = select({
         "@platforms//cpu:x86_64": ["-ffp-exception-behavior=maytrap"],
         "//conditions:default": []}),
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":m"], ordered_sources = _SOURCES, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":m_archive_variants"], ordered_sources = _SOURCES, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_configured_version_map(
     name = "version_map",
     symbol_maps = select({

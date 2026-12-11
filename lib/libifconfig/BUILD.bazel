@@ -13,6 +13,7 @@ sfp_tables(
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 filegroup(name = "generated_headers", srcs = [":sfp_tables"], output_group = "headers")
 filegroup(name = "generated_sources", srcs = [":sfp_tables"], output_group = "sources")
 cc_library(
@@ -23,7 +24,7 @@ cc_library(
 )
 cc_library(name = "internal_headers", hdrs = ["libifconfig_internal.h"], strip_include_prefix = ".")
 # INTERNALLIB: linked into consumers; no installed shared library or API headers.
-[cc_library(
+[bsd_cc_library(
     name = "ifconfig" + suffix,
     srcs = ["libifconfig.c", "libifconfig_bridge.c", "libifconfig_carp.c",
             "libifconfig_inet.c", "libifconfig_inet6.c", "libifconfig_internal.c",
@@ -37,6 +38,6 @@ cc_library(name = "internal_headers", hdrs = ["libifconfig_internal.h"], strip_i
     visibility = ["//visibility:public"],
 ) for suffix in ["", "_pie"]]
 
-bsd_component_archive(name = "static_archive", groups = [":ifconfig"], visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":ifconfig_archive_variants"], visibility = ["//visibility:public"])
 
-bsd_component_archive(name = "pie_archive", groups = [":ifconfig_pie"], visibility = ["//visibility:public"])
+bsd_component_archive(name = "pie_archive", groups = [":ifconfig_pie_archive_variants"], visibility = ["//visibility:public"])
