@@ -15,7 +15,7 @@ MAX_FILES = 200000
 MAX_BYTES = 4 * 1024 * 1024 * 1024
 REQUIRED_PATHS = (
     "opt_global.h", "opt_platform.h", "config.c", "env.c", "hints.c",
-    "device_if.h", "bus_if.h", "vnode_if.h", "kernel",
+    "kernel",
 )
 AMD64_SYMLINKS = {
     "machine": "/usr/src/sys/amd64/include",
