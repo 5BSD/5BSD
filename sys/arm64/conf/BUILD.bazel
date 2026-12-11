@@ -64,6 +64,15 @@ cc_library(name = "broadcom_module_opt_inet_header", hdrs = [":opt_inet"],
 cc_library(name = "broadcom_module_opt_wlan_header", hdrs = [":opt_wlan"],
     strip_include_prefix = "generic_options", visibility = ["//sys/dev/bwi:__pkg__"])
 
+# ARM64 if_bwn module options from the selected GENERIC configuration.
+bsd_tree_file(name = "opt_bwn", tree = ":generic_config", member = "opt_bwn.h",
+    output = "broadcom_options/opt_bwn.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "bwn_module_opt_bwn_header", hdrs = [":opt_bwn"],
+    strip_include_prefix = "broadcom_options", visibility = ["//sys/dev/bwn:__pkg__"])
+cc_library(name = "bwn_module_opt_wlan_header", hdrs = [":opt_wlan"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/dev/bwn:__pkg__"])
+
 # ARM64 krping module network options, generated from GENERIC.
 cc_library(name = "krping_opt_inet_header", hdrs = [":opt_inet"],
     strip_include_prefix = "generic_options", visibility = ["//sys/contrib/rdma/krping:__pkg__"])
