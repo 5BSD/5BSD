@@ -24,7 +24,8 @@ cc_library(name = "library_local_headers", hdrs = [":" + n + ".h" for n in RPCSV
     visibility = ["//libexec/" + consumer + ":__pkg__"] +
         (["//usr.bin/quota:__pkg__"] if name == "rquota" else []) +
         (["//usr.bin/rusers:__pkg__"] if name == "rnusers" else []) +
-        (["//usr.bin/rwall:__pkg__"] if name == "rwall" else []))
+        (["//usr.bin/rwall:__pkg__"] if name == "rwall" else []) +
+        (["//usr.bin/rup:__pkg__"] if name == "rstat" else []))
  for name, consumer in [("ypxfrd", "ypxfr"), ("spray", "rpc.sprayd"), ("rquota", "rpc.rquotad"), ("rwall", "rpc.rwalld"), ("rstat", "rpc.rstatd"), ("rnusers", "rpc.rusersd")]]
 
 cc_library(name = "locking_protocol_headers", hdrs = [":sm_inter.h", ":nlm_prot.h"], strip_include_prefix = ".", include_prefix = "rpcsvc", visibility = ["//usr.sbin/rpc.lockd:__pkg__", "//usr.sbin/clear_locks:__pkg__"])
