@@ -81,7 +81,7 @@ bsd_install_archive(name = "daemon_install_archive", visibility = ["//usr.sbin:_
     runtime = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_mtree_runtime"])
 
 cc_library(name = "test_headers", hdrs = ["bsdfilesystem.h"], strip_include_prefix = ".",
-    deps = ["//lib/libcapsulert:headers"], visibility = ["//usr.sbin/BSDFilesystem/tests:__pkg__"])
+    deps = ["//lib/libcapsulert:headers"], visibility = ["//usr.sbin/BSDFilesystem/tests:__pkg__", "//tests/sys/tzfs:__pkg__"])
 
 exports_files(["oes_factory.c", "oes_session.c"], visibility = ["//usr.sbin/BSDFilesystem/tests:__pkg__"])
 cc_library(name = "oes_test_headers", hdrs = ["oes_factory.h"], textual_hdrs = ["oes_factory.c", "oes_session.c"],
