@@ -1728,7 +1728,7 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 	DEFERRED_ZFS_ROOT_TIER)
 		echo "DEFERRED_TO_ZFS_ROOT_TIER=$ndefer (they check a ZFS behaviour: run with ROOT_FS=zfs and the same stage and suites; not a pass)";;
 	DEFERRED_PRODUCTION_KERNEL_TIER)
-		echo "DEFERRED_TO_PRODUCTION_KERNEL_TIER=$ndefer (they check a kernel without a test option: run with a stage whose kernel is GENERIC; not a pass)";;
+		echo "DEFERRED_TO_PRODUCTION_KERNEL_TIER=$ndefer (they check a kernel without a test option: run with a stage whose kernel is GENERIC or GENERIC-NODEBUG; not a pass)";;
 	DEFERRED_PANIC_RUN)
 		echo "DEFERRED_TO_PANIC_RUN=$ndefer (a case that ends the guest by design: run alone with its KYUA_VARS opt-in; the verdict is the panic text in the serial log; not a pass)";;
 	DEFERRED_SOAK_TIER)

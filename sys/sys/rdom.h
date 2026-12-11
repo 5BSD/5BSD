@@ -269,6 +269,11 @@ void	rdom_charge_commit(struct rdom_charge *c);
 void	rdom_charge_cancel(struct rdom_charge *c);
 void	rdom_charge_release(struct rdom_charge *c);
 /* EBUSY if the limit would be below committed + reserved. */
+/*
+ * The comparison includes the transient charge of a reservation that is being
+ * made and may still back out, so EBUSY can be spurious: retry.  A lowering
+ * never succeeds under usage that stays.
+ */
 int	rdom_mem_set_limit(struct rdom *rd, uint64_t limit);
 
 /*

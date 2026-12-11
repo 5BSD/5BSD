@@ -719,7 +719,7 @@ ATF_TC_BODY(r4_no_undo_of_lower_levels, tc)
 static int
 chk_m5(int full)
 {
-	u_long m0;
+	u_long m0, dbl;
 	int rfd, d;
 
 	CK(set_uint("debug.rdom.mem_misuse_survive", 1) == 0);
@@ -730,7 +730,8 @@ chk_m5(int full)
 	tm_op(RDOM_TEST_MEM_COMMIT, 0);
 	tm_op(RDOM_TEST_MEM_RELEASE, 0);
 	tm_op(RDOM_TEST_MEM_RELEASE, 0);	/* double release */
-	CK(misuse_count() == m0 + 1);
+	dbl = misuse_count();
+	CK(dbl == m0 + 1);
 	ST(d, UNLIM, 0, 0, 0, 0);
 	tm_op(RDOM_TEST_MEM_CANCEL, 0);		/* cancel after release */
 	tm_op(RDOM_TEST_MEM_COMMIT, 0);		/* commit of a free token */
@@ -780,7 +781,30 @@ ATF_TC_BODY(r5_token_edges_unchecked, tc)
 	need_driver();
 	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 1));
 	red_case(RDOM_MUT_NO_STATE_CHECK, chk_m5, 0,
-	    "misuse_count() == m0 + 1");
+	    "dbl == m0 + 1");
+}
+
+/* Whether the running kernel was configured with options INVARIANTS. */
+static bool
+kernel_has_invariants(void)
+{
+	char *txt, *p;
+	size_t len = 0;
+	bool found = false;
+
+	if (sysctlbyname("kern.conftxt", NULL, &len, NULL, 0) != 0 || len == 0)
+		return (true);		/* cannot tell: assume it has them */
+	txt = calloc(1, len + 1);
+	ATF_REQUIRE(txt != NULL);
+	if (sysctlbyname("kern.conftxt", txt, &len, NULL, 0) == 0)
+		for (p = txt; (p = strstr(p, "INVARIANTS")) != NULL; p++)
+			if ((p == txt || p[-1] == '\t') &&
+			    (p[10] == '\n' || p[10] == '\0')) {
+				found = true;
+				break;
+			}
+	free(txt);
+	return (found);
 }
 
 /*
@@ -792,17 +816,14 @@ ATF_TC_BODY(r5_token_edges_unchecked, tc)
 MEM_TC(m5c_production_misuse_path);
 ATF_TC_BODY(m5c_production_misuse_path, tc)
 {
-	char ident[64];
-	size_t len = sizeof(ident);
 	u_long m0;
 	int rfd, d;
 
 	need_driver();
-	if (sysctlbyname("kern.ident", ident, &len, NULL, 0) != 0 ||
-	    strstr(ident, "NODEBUG") == NULL)
+	if (kernel_has_invariants())
 		atf_tc_skip("DEFERRED_PRODUCTION_KERNEL_TIER: the misuse path "
 		    "without a panic needs a kernel without INVARIANTS and with "
-		    "the test driver (GENERIC-TEST-NODEBUG)");
+		    "the test driver (a GENERIC-TEST without std.debug)");
 	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 0));
 	rfd = root_fd();
 	d = mkdom(rfd, "m5c", NULL);
@@ -983,33 +1004,47 @@ ATF_TC_BODY(r8_setter_does_not_see_the_charge, tc)
  * the claim (it does not charge), the first charges exactly once.  The first
  * is parked between its limit read and its charge, so the claim has been made.
  */
-MEM_TC(m5b_racing_reserve_of_one_token);
-ATF_TC_BODY(m5b_racing_reserve_of_one_token, tc)
+static int
+chk_m5b(int unused __unused)
 {
 	struct rsv a;
 	pthread_t t;
-	u_long m0;
-	int rfd, d, one = 1;
+	u_long m0, m1;
+	int rfd, d, e2, one = 1;
 
-	need_driver();
-	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 1));
+	CK(set_uint("debug.rdom.mem_misuse_survive", 1) == 0);
 	rfd = root_fd();
 	d = mkdom(rfd, "m5b", NULL);
 	m0 = misuse_count();
 	a = (struct rsv){ d, 0, 300, -1 };
-	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.mem_before_cas_pause", NULL,
-	    NULL, &one, sizeof(one)));
-	ATF_REQUIRE_EQ(0, pthread_create(&t, NULL, rsv_thread, &a));
-	ATF_REQUIRE_EQ(0, sysctl_wait("debug.rdom.mem_before_cas_pause_wait", 1));
-	ATF_CHECK_EQ(EINVAL, tm_reserve(d, 0, 300, NULL));
-	ATF_CHECK_EQ(m0 + 1, misuse_count());
-	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.mem_before_cas_pause_release",
-	    NULL, NULL, &one, sizeof(one)));
-	ATF_REQUIRE_EQ(0, pthread_join(t, NULL));
-	ATF_CHECK_EQ(0, a.rc);
-	CHECK_MEM(st_of(d), UNLIM, 0, 300, 0, 1);
+	CK(sysctlbyname("debug.rdom.mem_before_cas_pause", NULL, NULL, &one,
+	    sizeof(one)) == 0);
+	CK(pthread_create(&t, NULL, rsv_thread, &a) == 0);
+	CK(sysctl_wait("debug.rdom.mem_before_cas_pause_wait", 1) == 0);
+	e2 = tm_reserve(d, 0, 300, NULL);
+	m1 = misuse_count();
+	CK(sysctlbyname("debug.rdom.mem_before_cas_pause_release", NULL, NULL,
+	    &one, sizeof(one)) == 0);
+	CK(pthread_join(t, NULL) == 0);
+	CK(e2 == EINVAL);
+	CK(m1 == m0 + 1);
+	CK(a.rc == 0);
+	ST(d, UNLIM, 0, 300, 0, 1);
 	tm_op(RDOM_TEST_MEM_CANCEL, 0);
-	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
+	ST(d, UNLIM, 0, 0, 0, 0);
+	return (0);
+}
+
+MEM_TC(m5b_racing_reserve_of_one_token);
+ATF_TC_BODY(m5b_racing_reserve_of_one_token, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_m5b(0);
+	/* a failed check can leave the reserver parked: let it go */
+	repair_all();
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_m5b failed at line %d (%s)", r, ck_failed);
 }
 /* ----------------------------------------------------------------- M9b --- */
 
@@ -1087,6 +1122,7 @@ ATF_TC_BODY(r9_nonatomic_subtract, tc)
 static int stress_fd[NDOMS];		/* pod, c1, c2 */
 static atomic_int stress_stop;
 static atomic_int stress_bad;
+static atomic_int stress_lowered, stress_refused;	/* flipper's lowerings */
 
 struct worker {
 	pthread_t	thr;
@@ -1155,9 +1191,13 @@ stress_flipper(void *arg)
 	uint64_t hi = (uint64_t)(uintptr_t)arg, lo = hi / 2;
 	u_int n = 0;
 
+	int e;
+
 	while (atomic_load(&stress_stop) == 0) {
-		(void)tm_limit(stress_fd[0], (n++ & 1) ? lo : hi);
-		(void)tm_limit(stress_fd[1], (n & 1) ? hi / 4 : hi / 3);
+		e = tm_limit(stress_fd[0], (n++ & 1) ? lo : hi);
+		atomic_fetch_add(e == 0 ? &stress_lowered : &stress_refused, 1);
+		e = tm_limit(stress_fd[1], (n & 1) ? hi / 4 : hi / 3);
+		atomic_fetch_add(e == 0 ? &stress_lowered : &stress_refused, 1);
 	}
 	return (NULL);
 }
@@ -1181,6 +1221,8 @@ ATF_TC_BODY(m9_stress, tc)
 	ATF_REQUIRE_EQ(0, tm_limit(stress_fd[0], hi));
 	atomic_store(&stress_stop, 0);
 	atomic_store(&stress_bad, 0);
+	atomic_store(&stress_lowered, 0);
+	atomic_store(&stress_refused, 0);
 	ATF_REQUIRE_EQ(0, pthread_create(&flip, NULL, stress_flipper,
 	    (void *)(uintptr_t)hi));
 	for (i = 0; i < NT; i++) {
@@ -1194,6 +1236,18 @@ ATF_TC_BODY(m9_stress, tc)
 	atomic_store(&stress_stop, 1);
 	ATF_REQUIRE_EQ(0, pthread_join(flip, NULL));
 	ATF_CHECK_EQ(0, atomic_load(&stress_bad));
+	/*
+	 * Report how often the guarded window was entered: limit changes that
+	 * took, limit changes refused with EBUSY (usage above the new limit, or
+	 * a transient charge of a reserver that was about to back out), and the
+	 * reservations the limits refused.
+	 */
+	dprintf(STDERR_FILENO, "m9: %d limit changes took, %d refused (EBUSY); "
+	    "failcnt pod %ju c1 %ju c2 %ju\n", atomic_load(&stress_lowered),
+	    atomic_load(&stress_refused), (uintmax_t)st_of(stress_fd[0]).mem_failcnt,
+	    (uintmax_t)st_of(stress_fd[1]).mem_failcnt,
+	    (uintmax_t)st_of(stress_fd[2]).mem_failcnt);
+	ATF_CHECK_MSG(atomic_load(&stress_lowered) > 0, "no limit change took");
 	/* conservation: the counters are the sum of what the threads hold */
 	memset(sum, 0, sizeof(sum));
 	for (i = 0; i < NT; i++)

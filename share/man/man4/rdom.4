@@ -342,6 +342,12 @@ Lowering a limit below
 fails with
 .Er EBUSY
 and leaves the limit as it was.
+The comparison sees the charge of a reservation that is being made and may
+still back out (it fails a validation, or a refusal higher up undoes it), so a
+lowering can fail with
+.Er EBUSY
+although the usage that remains would fit; the caller retries.
+It never succeeds under usage that stays.
 A contended reservation can be refused because another one that is itself
 refused held a transient charge; a reservation never succeeds above a limit,
 and no charge is ever lost or counted twice.
