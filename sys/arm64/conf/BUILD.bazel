@@ -725,3 +725,18 @@ bsd_kernel_package_boundary(name = "kernel_packages_installation_userland", src 
     visibility = ["//visibility:public"])
 bsd_kernel_package_boundary(name = "kernel_packages_world_modules_userland", src = ":kernel_packages_world_modules", architecture = "arm64",
     visibility = ["//visibility:public"])
+
+# ARM64 GENERIC if_ice module option headers. PCI IOV is selected by GENERIC.
+bsd_tree_file(name = "opt_ice", tree = ":generic_config", member = "opt_ice.h",
+    output = "generic_options/opt_ice.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "ice_opt_ice_header", hdrs = [":opt_ice"], strip_include_prefix = "generic_options",
+    visibility = ["//sys/dev/ice:__pkg__"])
+bsd_tree_file(name = "opt_driver_failpoints", tree = ":generic_config", member = "opt_driver_failpoints.h",
+    output = "generic_options/opt_driver_failpoints.h", python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+cc_library(name = "ice_opt_driver_failpoints_header", hdrs = [":opt_driver_failpoints"], strip_include_prefix = "generic_options",
+    visibility = ["//sys/dev/ice:__pkg__"])
+cc_library(name = "ice_opt_inet_header", hdrs = [":opt_inet"], strip_include_prefix = "generic_options", visibility = ["//sys/dev/ice:__pkg__"])
+cc_library(name = "ice_opt_inet6_header", hdrs = [":opt_inet6"], strip_include_prefix = "generic_options", visibility = ["//sys/dev/ice:__pkg__"])
+cc_library(name = "ice_opt_rss_header", hdrs = [":opt_rss"], strip_include_prefix = "generic_options", visibility = ["//sys/dev/ice:__pkg__"])

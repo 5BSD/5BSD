@@ -705,6 +705,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/if_vxlan:arm64_module_product",
     "//sys/modules/if_wg:arm64_module_product",
     "//sys/modules/iflib:arm64_module_product",
+    "//sys/modules/ice:arm64_module_product",
     "//sys/modules/imgact_binmisc:arm64_module_product",
     "//sys/modules/ip6_mroute_mod:arm64_module_product",
     "//sys/modules/ip_mroute_mod:arm64_module_product",
