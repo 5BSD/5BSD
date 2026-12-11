@@ -40,6 +40,8 @@
 
 static int ctl = -1;
 static uint64_t boot[2];
+static int doms[64];		/* every domain this case made, for repair */
+static int ndoms;
 
 #define	UNLIM	RDOM_MEM_UNLIMITED
 
@@ -101,6 +103,8 @@ mkdom(int pfd, const char *key, uint64_t *idp)
 
 	fd = open_key(pfd, key, RDOM_CREATE, idp);
 	ATF_REQUIRE_MSG(fd >= 0, "create %s: %s", key, strerror(errno));
+	ATF_REQUIRE(ndoms < 64);
+	doms[ndoms++] = fd;
 	return (fd);
 }
 
@@ -271,7 +275,7 @@ need_driver(void)
 }
 
 static const char *const pause_points[] = {
-	"mem_before_cas", "mem_after_cas", NULL
+	"mem_before_cas", "mem_after_cas", "mem_rmw", NULL
 };
 
 /* Retire every child of the root, so each case starts from nothing. */
@@ -338,6 +342,7 @@ cleanup_common(void)
 		(void)set_uint(name, 1);
 	}
 	(void)set_uint("debug.rdom.mem_misuse_survive", 0);
+	(void)set_uint("debug.rdom.mem_mutate", 0);
 	/* Held tokens pin their domains: drain, then retire. */
 	ctl = open("/dev/rdom", O_RDWR);
 	if (ctl >= 0) {
@@ -446,179 +451,6 @@ ATF_TC_BODY(m2_limit_boundary, tc)
 	CHECK_MEM(st_of(d), UNLIM, 0, RDOM_MEM_MAX, 2, 2);
 }
 
-/* ------------------------------------------------------------------ M3 --- */
-
-MEM_TC(m3_set_limit);
-ATF_TC_BODY(m3_set_limit, tc)
-{
-	cap_rights_t rights;
-	int rfd, d, ro;
-
-	need_driver();
-	rfd = root_fd();
-	d = mkdom(rfd, "m3", NULL);
-	ATF_REQUIRE_EQ(0, tm_reserve(d, 0, 600, NULL));
-	tm_op(RDOM_TEST_MEM_COMMIT, 0);
-	ATF_REQUIRE_EQ(0, tm_reserve(d, 1, 200, NULL));
-	/* usage is committed + reserved */
-	ATF_CHECK_EQ(EBUSY, tm_limit(d, 799));
-	CHECK_MEM(st_of(d), UNLIM, 600, 200, 0, 2);
-	ATF_CHECK_EQ(EBUSY, tm_limit(d, 0));
-	ATF_CHECK_EQ(0, tm_limit(d, 800));
-	CHECK_MEM(st_of(d), 800, 600, 200, 0, 2);
-	/* the limit now binds */
-	ATF_CHECK_EQ(ENOMEM, tm_reserve(d, 2, 1, NULL));
-	ATF_CHECK_EQ(EBUSY, tm_limit(d, 799));
-	CHECK_MEM(st_of(d), 800, 600, 200, 1, 2);
-	ATF_CHECK_EQ(0, tm_limit(d, UNLIM));
-	ATF_CHECK_EQ(EINVAL, tm_limit(d, RDOM_MEM_MAX + 1));
-	ATF_CHECK_EQ(0, tm_limit(d, RDOM_MEM_MAX));
-	/* the root domain has no limit; a descriptor needs CONFIGURE */
-	ATF_CHECK_EQ(EPERM, tm_limit(rfd, 1));
-	ro = dup(d);
-	ATF_REQUIRE(ro >= 0);
-	cap_rights_init(&rights, CAP_RDOM_OBSERVE);
-	ATF_REQUIRE_EQ(0, cap_rights_limit(ro, &rights));
-	ATF_CHECK_EQ(ENOTCAPABLE, tm_limit(ro, 1));
-	tm_op(RDOM_TEST_MEM_CANCEL, 1);
-	tm_op(RDOM_TEST_MEM_RELEASE, 0);
-	/* zero is a limit, with no usage */
-	ATF_CHECK_EQ(0, tm_limit(d, 0));
-	ATF_CHECK_EQ(ENOMEM, tm_reserve(d, 0, 1, NULL));
-}
-
-/* ------------------------------------------------------------------ M4 --- */
-
-MEM_TC(m4_hierarchy);
-ATF_TC_BODY(m4_hierarchy, tc)
-{
-	int rfd, pod, c1, c2;
-	struct rdom_state st;
-
-	need_driver();
-	rfd = root_fd();
-	pod = mkdom(rfd, "m4", NULL);
-	c1 = mkdom(pod, "c1", NULL);
-	c2 = mkdom(pod, "c2", NULL);
-	ATF_REQUIRE_EQ(0, tm_limit(pod, 1000));
-	ATF_REQUIRE_EQ(0, tm_limit(c1, 800));
-	ATF_REQUIRE_EQ(0, tm_reserve(c1, 0, 700, NULL));
-	tm_op(RDOM_TEST_MEM_COMMIT, 0);
-	/* inclusive usage */
-	CHECK_MEM(st_of(pod), 1000, 700, 0, 0, 0);
-	CHECK_MEM(st_of(c1), 800, 700, 0, 0, 1);
-	/* the pod refuses; nothing is left at either level */
-	ATF_CHECK_EQ(ENOMEM, tm_reserve(c2, 1, 400, NULL));
-	CHECK_MEM(st_of(pod), 1000, 700, 0, 1, 0);
-	CHECK_MEM(st_of(c2), UNLIM, 0, 0, 0, 0);
-	/* the child refuses first; the pod is not touched */
-	ATF_CHECK_EQ(ENOMEM, tm_reserve(c1, 1, 200, NULL));
-	CHECK_MEM(st_of(pod), 1000, 700, 0, 1, 0);
-	CHECK_MEM(st_of(c1), 800, 700, 0, 1, 1);
-	/* a reservation that fits both, split across children */
-	ATF_REQUIRE_EQ(0, tm_reserve(c2, 1, 300, NULL));
-	CHECK_MEM(st_of(pod), 1000, 700, 300, 1, 0);
-	/* the pod cannot be lowered below the sum of its children */
-	ATF_CHECK_EQ(EBUSY, tm_limit(pod, 999));
-	tm_op(RDOM_TEST_MEM_RELEASE, 0);
-	tm_op(RDOM_TEST_MEM_CANCEL, 1);
-	CHECK_MEM(st_of(pod), 1000, 0, 0, 1, 0);
-	CHECK_MEM(st_of(c1), 800, 0, 0, 1, 0);
-	CHECK_MEM(st_of(c2), UNLIM, 0, 0, 0, 0);
-	/* depth: charges are on the owning domain, not the ancestors */
-	st = st_of(pod);
-	ATF_CHECK_EQ(0, (long)st.charges);
-}
-
-/* ------------------------------------------------------------------ M5 --- */
-
-MEM_TC(m5_misuse);
-ATF_TC_BODY(m5_misuse, tc)
-{
-	u_long m0;
-	int rfd, d;
-
-	need_driver();
-	if (set_uint("debug.rdom.mem_misuse_survive", 1) != 0)
-		atf_tc_fail("debug.rdom.mem_misuse_survive: %s", strerror(errno));
-	rfd = root_fd();
-	d = mkdom(rfd, "m5", NULL);
-	m0 = misuse_count();
-	ATF_REQUIRE_EQ(0, tm_reserve(d, 0, 100, NULL));
-	tm_op(RDOM_TEST_MEM_COMMIT, 0);
-	tm_op(RDOM_TEST_MEM_COMMIT, 0);		/* double commit */
-	ATF_CHECK_EQ(m0 + 1, misuse_count());
-	CHECK_MEM(st_of(d), UNLIM, 100, 0, 0, 1);
-	tm_op(RDOM_TEST_MEM_CANCEL, 0);		/* cancel of a committed token */
-	ATF_CHECK_EQ(m0 + 2, misuse_count());
-	CHECK_MEM(st_of(d), UNLIM, 100, 0, 0, 1);
-	/* a second owner of the same state: reserve on a held token */
-	ATF_CHECK_EQ(EINVAL, tm_reserve(d, 0, 7, NULL));
-	ATF_CHECK_EQ(m0 + 3, misuse_count());
-	CHECK_MEM(st_of(d), UNLIM, 100, 0, 0, 1);
-	tm_op(RDOM_TEST_MEM_RELEASE, 0);
-	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
-	tm_op(RDOM_TEST_MEM_RELEASE, 0);	/* double release */
-	ATF_CHECK_EQ(m0 + 4, misuse_count());
-	tm_op(RDOM_TEST_MEM_CANCEL, 0);		/* cancel after release */
-	tm_op(RDOM_TEST_MEM_COMMIT, 0);		/* commit of a free token */
-	ATF_CHECK_EQ(m0 + 6, misuse_count());
-	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
-	ATF_REQUIRE_EQ(0, tm_reserve(d, 1, 5, NULL));
-	tm_op(RDOM_TEST_MEM_RELEASE, 1);	/* release of a reserved token */
-	ATF_CHECK_EQ(m0 + 7, misuse_count());
-	CHECK_MEM(st_of(d), UNLIM, 0, 5, 0, 1);
-	tm_op(RDOM_TEST_MEM_CANCEL, 1);
-	tm_op(RDOM_TEST_MEM_CANCEL, 1);		/* double cancel */
-	ATF_CHECK_EQ(m0 + 8, misuse_count());
-	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
-}
-
-/* ------------------------------------------------------------------ M6 --- */
-
-MEM_TC(m6_teardown);
-ATF_TC_BODY(m6_teardown, tc)
-{
-	struct rdom_state st, pst;
-	uint64_t pid_, cid;
-	int rfd, p, c;
-
-	need_driver();
-	rfd = root_fd();
-	p = mkdom(rfd, "m6", &pid_);
-	c = mkdom(p, "child", &cid);
-	ATF_REQUIRE_EQ(0, tm_reserve(c, 0, 4096, NULL));
-	tm_op(RDOM_TEST_MEM_COMMIT, 0);
-	ATF_REQUIRE_EQ(0, retire(p, pid_));
-	ATF_REQUIRE_EQ(0, close(c));
-	ATF_REQUIRE_EQ(0, close(p));
-	/* no handle, no member, no jail: only the token holds the pair */
-	ATF_REQUIRE_MSG(child_listed(rfd, pid_, &pst), "retired parent gone");
-	ATF_CHECK_EQ(RDOM_STATE_RETIRED, (int)pst.state);
-	ATF_CHECK_EQ(1, (long)pst.children);
-	ATF_CHECK_EQ(4096, (long)pst.mem_committed);
-	ATF_CHECK_EQ(0, (long)pst.handles);
-	ATF_CHECK_EQ(0, (long)pst.members);
-	ATF_CHECK_EQ(0, (long)pst.charges);
-	tm_op(RDOM_TEST_MEM_RELEASE, 0);
-	ATF_CHECK_MSG(!child_listed(rfd, pid_, &st),
-	    "the pair outlived its last token");
-	/* the token's own domain shows the pin while the handle is open */
-	p = mkdom(rfd, "m6b", &pid_);
-	ATF_REQUIRE_EQ(0, tm_reserve(p, 1, 8, NULL));
-	CHECK_MEM(st_of(p), UNLIM, 0, 8, 0, 1);
-	ATF_REQUIRE_EQ(0, retire(p, pid_));
-	ATF_REQUIRE_EQ(0, close(p));
-	ATF_REQUIRE_MSG(child_listed(rfd, pid_, &pst), "retired domain gone");
-	ATF_CHECK_EQ(1, (long)pst.charges);
-	ATF_CHECK_EQ(8, (long)pst.mem_reserved);
-	tm_op(RDOM_TEST_MEM_CANCEL, 1);
-	ATF_CHECK_MSG(!child_listed(rfd, pid_, &st),
-	    "the domain outlived its last token");
-}
-
-/* ----------------------------------------------------------- M7 / M8 --- */
-
 struct rsv {
 	int		fd;
 	u_int		slot;
@@ -636,33 +468,400 @@ rsv_thread(void *arg)
 }
 
 /*
+ * M3-M7 are written as checks that return 0 or the line of the first failed
+ * condition, so a case can run them on a correct kernel (green) and, with one
+ * counter check turned off (debug.rdom.mem_mutate), show that the check is
+ * what the case tests (red): "R" cases below.
+ */
+#define	CK(cond) do {							\
+	if (!(cond)) {							\
+		dprintf(STDERR_FILENO, "check failed, line %d: %s (errno "\
+		    "%d)\n", __LINE__, #cond, errno);			\
+		return (__LINE__);					\
+	}								\
+} while (0)
+
+static int
+st_chk(int fd, uint64_t lim, uint64_t com, uint64_t res, uint64_t fail,
+    uint64_t chg, int line)
+{
+	struct rdom_state s;
+
+	if (info(fd, &s) != 0)
+		return (line);
+	if (s.mem_limit != lim || s.mem_committed != com ||
+	    s.mem_reserved != res || s.mem_failcnt != fail ||
+	    s.charges != chg) {
+		dprintf(STDERR_FILENO, "state, line %d: limit %ju com %ju res "
+		    "%ju fail %ju chg %ju; wanted %ju %ju %ju %ju %ju\n", line,
+		    (uintmax_t)s.mem_limit, (uintmax_t)s.mem_committed,
+		    (uintmax_t)s.mem_reserved, (uintmax_t)s.mem_failcnt,
+		    (uintmax_t)s.charges, (uintmax_t)lim, (uintmax_t)com,
+		    (uintmax_t)res, (uintmax_t)fail, (uintmax_t)chg);
+		return (line);
+	}
+	return (0);
+}
+#define	ST(fd, l, c, r, f, g) do {					\
+	int e_ = st_chk((fd), (l), (c), (r), (f), (g), __LINE__);	\
+	if (e_ != 0)							\
+		return (e_);						\
+} while (0)
+
+static int mutate_knob(u_int v)
+{
+
+	return (set_uint("debug.rdom.mem_mutate", v));
+}
+
+/* After a mutation case: forget what a broken counter left, drop tokens. */
+static void
+repair_all(void)
+{
+	struct rdom_test_mem r;
+	int i;
+
+	(void)mutate_knob(0);
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_MEM_DRAIN;
+	(void)tm(&r);
+	for (i = 0; i < ndoms; i++) {
+		memset(&r, 0, sizeof(r));
+		r.op = RDOM_TEST_MEM_REPAIR;
+		r.fd = doms[i];
+		(void)tm(&r);
+	}
+}
+
+/* Run check fn(arg) with the mutation on; it must notice. */
+static void
+red_case(u_int mask, int (*fn)(int), int arg)
+{
+	int r;
+
+	need_driver();
+	ATF_REQUIRE_EQ(0, mutate_knob(mask));
+	r = fn(arg);
+	repair_all();
+	ATF_REQUIRE_MSG(r != 0, "the check passed with mutation %#x on: it "
+	    "does not test what it says", mask);
+}
+
+/* ------------------------------------------------------------------ M3 --- */
+
+static int
+chk_m3(int unused __unused)
+{
+	cap_rights_t rights;
+	int rfd, d, ro;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "m3", NULL);
+	CK(tm_reserve(d, 0, 600, NULL) == 0);
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);
+	CK(tm_reserve(d, 1, 200, NULL) == 0);
+	/* usage is committed + reserved */
+	CK(tm_limit(d, 799) == EBUSY);
+	ST(d, UNLIM, 600, 200, 0, 2);
+	CK(tm_limit(d, 0) == EBUSY);
+	CK(tm_limit(d, 800) == 0);
+	ST(d, 800, 600, 200, 0, 2);
+	/* the limit now binds */
+	CK(tm_reserve(d, 2, 1, NULL) == ENOMEM);
+	CK(tm_limit(d, 799) == EBUSY);
+	ST(d, 800, 600, 200, 1, 2);
+	CK(tm_limit(d, UNLIM) == 0);
+	CK(tm_limit(d, RDOM_MEM_MAX + 1) == EINVAL);
+	CK(tm_limit(d, RDOM_MEM_MAX) == 0);
+	/* the root domain has no limit; a descriptor needs CONFIGURE */
+	CK(tm_limit(rfd, 1) == EPERM);
+	ro = dup(d);
+	CK(ro >= 0);
+	cap_rights_init(&rights, CAP_RDOM_OBSERVE);
+	CK(cap_rights_limit(ro, &rights) == 0);
+	CK(tm_limit(ro, 1) == ENOTCAPABLE);
+	tm_op(RDOM_TEST_MEM_CANCEL, 1);
+	tm_op(RDOM_TEST_MEM_RELEASE, 0);
+	/* zero is a limit, with no usage */
+	CK(tm_limit(d, 0) == 0);
+	CK(tm_reserve(d, 0, 1, NULL) == ENOMEM);
+	return (0);
+}
+
+MEM_TC(m3_set_limit);
+ATF_TC_BODY(m3_set_limit, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_m3(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_m3 failed at line %d", r);
+}
+
+MEM_TC(r3_setter_without_usage_check);
+ATF_TC_BODY(r3_setter_without_usage_check, tc)
+{
+
+	red_case(RDOM_MUT_SETLIMIT_NOCHECK, chk_m3, 0);
+}
+
+/* ------------------------------------------------------------------ M4 --- */
+
+static int
+chk_m4(int undo)
+{
+	int rfd, pod, c1, c2, one = 1;
+	struct rsv a;
+	pthread_t t;
+
+	rfd = root_fd();
+	pod = mkdom(rfd, "m4", NULL);
+	c1 = mkdom(pod, "c1", NULL);
+	c2 = mkdom(pod, "c2", NULL);
+	CK(tm_limit(pod, 1000) == 0);
+	CK(tm_limit(c1, 800) == 0);
+	CK(tm_reserve(c1, 0, 700, NULL) == 0);
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);
+	/* inclusive usage */
+	ST(pod, 1000, 700, 0, 0, 0);
+	ST(c1, 800, 700, 0, 0, 1);
+	if (!undo) {
+		/* the pod refuses; nothing is left at either level */
+		CK(tm_reserve(c2, 1, 400, NULL) == ENOMEM);
+		ST(pod, 1000, 700, 0, 1, 0);
+		ST(c2, UNLIM, 0, 0, 0, 0);
+		/* the child refuses first; the pod is not touched */
+		CK(tm_reserve(c1, 1, 200, NULL) == ENOMEM);
+		ST(pod, 1000, 700, 0, 1, 0);
+		ST(c1, 800, 700, 0, 1, 1);
+		/* a reservation that fits both, split across children */
+		CK(tm_reserve(c2, 1, 300, NULL) == 0);
+		ST(pod, 1000, 700, 300, 1, 0);
+		/* the pod cannot be lowered below its children's sum */
+		CK(tm_limit(pod, 999) == EBUSY);
+		tm_op(RDOM_TEST_MEM_RELEASE, 0);
+		tm_op(RDOM_TEST_MEM_CANCEL, 1);
+		ST(pod, 1000, 0, 0, 1, 0);
+		ST(c1, 800, 0, 0, 1, 0);
+		ST(c2, UNLIM, 0, 0, 0, 0);
+		return (0);
+	}
+	/*
+	 * The undo of the lower levels: the reservation passes the read-only
+	 * pass, charges the child, and finds the pod's limit lowered under it
+	 * (parked between the two), so the pod refuses and the child's charge
+	 * must go back.
+	 */
+	a = (struct rsv){ c2, 1, 400, -1 };
+	CK(sysctlbyname("debug.rdom.mem_before_cas_pause", NULL, NULL, &one,
+	    sizeof(one)) == 0);
+	CK(pthread_create(&t, NULL, rsv_thread, &a) == 0);
+	CK(sysctl_wait("debug.rdom.mem_before_cas_pause_wait", 1) == 0);
+	CK(tm_limit(pod, 700) == 0);
+	CK(sysctlbyname("debug.rdom.mem_before_cas_pause_release", NULL, NULL,
+	    &one, sizeof(one)) == 0);
+	CK(pthread_join(t, NULL) == 0);
+	CK(a.rc == ENOMEM);
+	ST(c2, UNLIM, 0, 0, 0, 0);
+	ST(pod, 700, 700, 0, 1, 0);
+	CK(tm_state(1) == RDOM_CH_FREE);
+	return (0);
+}
+
+MEM_TC(m4_hierarchy);
+ATF_TC_BODY(m4_hierarchy, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_m4(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_m4 failed at line %d", r);
+	r = chk_m4(1);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_m4 (undo) failed at line %d", r);
+}
+
+MEM_TC(r4_no_undo_of_lower_levels);
+ATF_TC_BODY(r4_no_undo_of_lower_levels, tc)
+{
+
+	red_case(RDOM_MUT_NO_UNDO, chk_m4, 1);
+}
+
+/* ------------------------------------------------------------------ M5 --- */
+
+/* full: also the edges the mutated kernel cannot survive (release of a reserve) */
+static int
+chk_m5(int full)
+{
+	u_long m0;
+	int rfd, d;
+
+	CK(set_uint("debug.rdom.mem_misuse_survive", 1) == 0);
+	rfd = root_fd();
+	d = mkdom(rfd, "m5", NULL);
+	m0 = misuse_count();
+	CK(tm_reserve(d, 0, 100, NULL) == 0);
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);
+	tm_op(RDOM_TEST_MEM_RELEASE, 0);
+	tm_op(RDOM_TEST_MEM_RELEASE, 0);	/* double release */
+	CK(misuse_count() == m0 + 1);
+	ST(d, UNLIM, 0, 0, 0, 0);
+	tm_op(RDOM_TEST_MEM_CANCEL, 0);		/* cancel after release */
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);		/* commit of a free token */
+	CK(misuse_count() == m0 + 3);
+	ST(d, UNLIM, 0, 0, 0, 0);
+	if (!full)
+		return (0);
+	CK(tm_reserve(d, 0, 100, NULL) == 0);
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);		/* double commit */
+	CK(misuse_count() == m0 + 4);
+	ST(d, UNLIM, 100, 0, 0, 1);
+	tm_op(RDOM_TEST_MEM_CANCEL, 0);		/* cancel of a committed token */
+	CK(misuse_count() == m0 + 5);
+	ST(d, UNLIM, 100, 0, 0, 1);
+	/* a second owner of the same state: reserve on a held token */
+	CK(tm_reserve(d, 0, 7, NULL) == EINVAL);
+	CK(misuse_count() == m0 + 6);
+	ST(d, UNLIM, 100, 0, 0, 1);
+	tm_op(RDOM_TEST_MEM_RELEASE, 0);
+	ST(d, UNLIM, 0, 0, 0, 0);
+	CK(tm_reserve(d, 1, 5, NULL) == 0);
+	tm_op(RDOM_TEST_MEM_RELEASE, 1);	/* release of a reserved token */
+	CK(misuse_count() == m0 + 7);
+	ST(d, UNLIM, 0, 5, 0, 1);
+	tm_op(RDOM_TEST_MEM_CANCEL, 1);
+	tm_op(RDOM_TEST_MEM_CANCEL, 1);		/* double cancel */
+	CK(misuse_count() == m0 + 8);
+	ST(d, UNLIM, 0, 0, 0, 0);
+	return (0);
+}
+
+MEM_TC(m5_misuse);
+ATF_TC_BODY(m5_misuse, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_m5(1);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_m5 failed at line %d", r);
+}
+
+MEM_TC(r5_token_edges_unchecked);
+ATF_TC_BODY(r5_token_edges_unchecked, tc)
+{
+
+	need_driver();
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 1));
+	red_case(RDOM_MUT_NO_STATE_CHECK, chk_m5, 0);
+}
+
+/* ------------------------------------------------------------------ M6 --- */
+
+static int
+chk_m6(int nested)
+{
+	struct rdom_state st, pst;
+	uint64_t pid_, cid;
+	int rfd, p, c;
+
+	rfd = root_fd();
+	if (nested) {
+		p = mkdom(rfd, "m6", &pid_);
+		c = mkdom(p, "child", &cid);
+		CK(tm_reserve(c, 0, 4096, NULL) == 0);
+		tm_op(RDOM_TEST_MEM_COMMIT, 0);
+		CK(retire(p, pid_) == 0);
+		CK(close(c) == 0);
+		CK(close(p) == 0);
+		/* no handle, member or jail: only the token holds the pair */
+		CK(child_listed(rfd, pid_, &pst));
+		CK(pst.state == RDOM_STATE_RETIRED);
+		CK(pst.children == 1);
+		CK(pst.mem_committed == 4096);
+		CK(pst.handles == 0 && pst.members == 0 && pst.charges == 0);
+		tm_op(RDOM_TEST_MEM_RELEASE, 0);
+		CK(!child_listed(rfd, pid_, &st));
+	}
+	/* a token pins its own domain, too, with every handle closed */
+	p = mkdom(rfd, "m6b", &pid_);
+	CK(tm_reserve(p, 1, 8, NULL) == 0);
+	ST(p, UNLIM, 0, 8, 0, 1);
+	CK(retire(p, pid_) == 0);
+	CK(close(p) == 0);
+	CK(child_listed(rfd, pid_, &pst));
+	CK(pst.charges == 1 && pst.mem_reserved == 8);
+	tm_op(RDOM_TEST_MEM_CANCEL, 1);
+	CK(!child_listed(rfd, pid_, &st));
+	return (0);
+}
+
+MEM_TC(m6_teardown);
+ATF_TC_BODY(m6_teardown, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_m6(1);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_m6 failed at line %d", r);
+}
+
+MEM_TC(r6_token_does_not_pin_domain);
+ATF_TC_BODY(r6_token_does_not_pin_domain, tc)
+{
+
+	/* the kernel leaks the unpinned domain, so the late release is safe */
+	red_case(RDOM_MUT_CHARGES_NOT_REFS, chk_m6, 0);
+}
+
+/* ----------------------------------------------------------- M7 / M8 --- */
+
+/*
  * The reserver has read the limit and not yet charged; the limit is lowered
  * (it succeeds: nothing is charged); the reserver must see the new limit.
  */
-MEM_TC(m7_limit_lowered_after_read);
-ATF_TC_BODY(m7_limit_lowered_after_read, tc)
+static int
+chk_m7(int unused __unused)
 {
 	struct rsv a;
 	pthread_t t;
 	int rfd, d, one = 1;
 
-	need_driver();
 	rfd = root_fd();
 	d = mkdom(rfd, "m7", NULL);
-	ATF_REQUIRE_EQ(0, tm_limit(d, 1000));
+	CK(tm_limit(d, 1000) == 0);
 	a = (struct rsv){ d, 0, 600, -1 };
-	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.mem_before_cas_pause", NULL,
-	    NULL, &one, sizeof(one)));
-	ATF_REQUIRE_EQ(0, pthread_create(&t, NULL, rsv_thread, &a));
-	ATF_REQUIRE_EQ(0, sysctl_wait("debug.rdom.mem_before_cas_pause_wait", 1));
-	ATF_REQUIRE_EQ(0, tm_limit(d, 500));
-	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.mem_before_cas_pause_release",
-	    NULL, NULL, &one, sizeof(one)));
-	ATF_REQUIRE_EQ(0, pthread_join(t, NULL));
-	ATF_CHECK_EQ(ENOMEM, a.rc);
-	CHECK_MEM(st_of(d), 500, 0, 0, 1, 0);
-	ATF_CHECK_EQ(RDOM_CH_FREE, tm_state(0));
+	CK(sysctlbyname("debug.rdom.mem_before_cas_pause", NULL, NULL, &one,
+	    sizeof(one)) == 0);
+	CK(pthread_create(&t, NULL, rsv_thread, &a) == 0);
+	CK(sysctl_wait("debug.rdom.mem_before_cas_pause_wait", 1) == 0);
+	CK(tm_limit(d, 500) == 0);
+	CK(sysctlbyname("debug.rdom.mem_before_cas_pause_release", NULL, NULL,
+	    &one, sizeof(one)) == 0);
+	CK(pthread_join(t, NULL) == 0);
+	CK(a.rc == ENOMEM);
+	ST(d, 500, 0, 0, 1, 0);
+	CK(tm_state(0) == RDOM_CH_FREE);
+	return (0);
 }
+
+MEM_TC(m7_limit_lowered_after_read);
+ATF_TC_BODY(m7_limit_lowered_after_read, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_m7(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_m7 failed at line %d", r);
+}
+
+MEM_TC(r7_no_validation_after_charge);
+ATF_TC_BODY(r7_no_validation_after_charge, tc)
+{
+
+	red_case(RDOM_MUT_NO_VALIDATE, chk_m7, 0);
+}
+
 
 /*
  * The reserver has charged and not yet validated: lowering the limit below
@@ -692,6 +891,71 @@ ATF_TC_BODY(m8_limit_lowered_after_charge, tc)
 	ATF_REQUIRE_EQ(0, pthread_join(t, NULL));
 	ATF_CHECK_EQ(0, a.rc);
 	CHECK_MEM(st_of(d), 600, 0, 600, 0, 1);
+}
+/* ----------------------------------------------------------------- M9b --- */
+
+static void *
+rel_thread(void *arg)
+{
+	struct rsv *a = arg;
+
+	tm_op(RDOM_TEST_MEM_RELEASE, a->slot);
+	return (NULL);
+}
+
+/*
+ * Two releases of different tokens at once.  With the mutated subtract, the
+ * first is parked inside its read-modify-write while the second completes, so
+ * the first overwrites the second's subtract: a lost update.  Without the
+ * mutation the point is never reached and the check just runs both.
+ */
+static int
+chk_m9b(int mut)
+{
+	struct rsv a;
+	pthread_t t;
+	int rfd, d, one = 1;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "m9b", NULL);
+	CK(tm_reserve(d, 0, 100, NULL) == 0);
+	CK(tm_reserve(d, 1, 50, NULL) == 0);
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);
+	tm_op(RDOM_TEST_MEM_COMMIT, 1);
+	a = (struct rsv){ d, 0, 0, 0 };
+	if (mut)
+		CK(sysctlbyname("debug.rdom.mem_rmw_pause", NULL, NULL, &one,
+		    sizeof(one)) == 0);
+	CK(pthread_create(&t, NULL, rel_thread, &a) == 0);
+	if (mut)
+		CK(sysctl_wait("debug.rdom.mem_rmw_pause_wait", 1) == 0);
+	else
+		CK(pthread_join(t, NULL) == 0);
+	tm_op(RDOM_TEST_MEM_RELEASE, 1);
+	if (mut) {
+		CK(sysctlbyname("debug.rdom.mem_rmw_pause_release", NULL, NULL,
+		    &one, sizeof(one)) == 0);
+		CK(pthread_join(t, NULL) == 0);
+	}
+	ST(d, UNLIM, 0, 0, 0, 0);
+	return (0);
+}
+
+MEM_TC(m9b_concurrent_release);
+ATF_TC_BODY(m9b_concurrent_release, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_m9b(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_m9b failed at line %d", r);
+}
+
+MEM_TC(r9_nonatomic_subtract);
+ATF_TC_BODY(r9_nonatomic_subtract, tc)
+{
+
+	red_case(RDOM_MUT_NONATOMIC_SUB, chk_m9b, 1);
 }
 
 /* ------------------------------------------------------------------ M9 --- */
@@ -928,7 +1192,7 @@ ATF_TC_BODY(m11_production_kernel, tc)
 	ctl_open();
 	len = sizeof(v);
 	if (sysctlbyname("debug.rdom.mem_misuse_survive", &v, &len, NULL, 0) == 0)
-		atf_tc_skip("DEFERRED_NODEBUG_TIER: a test kernel; the cases "
+		atf_tc_skip("DEFERRED_PRODUCTION_KERNEL_TIER: a test kernel; the cases "
 		    "for a kernel without RDOM_FAULT_INJECTION run on GENERIC");
 	rfd = root_fd();
 	d = mkdom(rfd, "m11", NULL);
@@ -958,7 +1222,7 @@ ATF_TC_BODY(m12_double_release_panics, tc)
 	int rfd, d;
 
 	if (!atf_tc_has_config_var(tc, "rdom_mem_panic"))
-		atf_tc_skip("DEFERRED_TO_PANIC_RUN=1: ends the guest; run with "
+		atf_tc_skip("DEFERRED_PANIC_RUN: ends the guest; run with "
 		    "KYUA_VARS=test_suites.FreeBSD.rdom_mem_panic=1");
 	need_driver();
 	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 0));
@@ -978,12 +1242,19 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, m1_arithmetic);
 	ATF_TP_ADD_TC(tp, m2_limit_boundary);
 	ATF_TP_ADD_TC(tp, m3_set_limit);
+	ATF_TP_ADD_TC(tp, r3_setter_without_usage_check);
 	ATF_TP_ADD_TC(tp, m4_hierarchy);
+	ATF_TP_ADD_TC(tp, r4_no_undo_of_lower_levels);
 	ATF_TP_ADD_TC(tp, m5_misuse);
+	ATF_TP_ADD_TC(tp, r5_token_edges_unchecked);
 	ATF_TP_ADD_TC(tp, m6_teardown);
+	ATF_TP_ADD_TC(tp, r6_token_does_not_pin_domain);
 	ATF_TP_ADD_TC(tp, m7_limit_lowered_after_read);
+	ATF_TP_ADD_TC(tp, r7_no_validation_after_charge);
 	ATF_TP_ADD_TC(tp, m8_limit_lowered_after_charge);
 	ATF_TP_ADD_TC(tp, m9_stress);
+	ATF_TP_ADD_TC(tp, m9b_concurrent_release);
+	ATF_TP_ADD_TC(tp, r9_nonatomic_subtract);
 	ATF_TP_ADD_TC(tp, m10_no_policy_pin);
 	ATF_TP_ADD_TC(tp, m11_production_kernel);
 	ATF_TP_ADD_TC(tp, m12_double_release_panics);

@@ -271,6 +271,7 @@ enum rdom_fi_pause {
 	RDOM_FI_REAP_BEFORE_RELEASE,
 	RDOM_FI_MEM_BEFORE_CAS,		/* limit read, charge not yet made */
 	RDOM_FI_MEM_AFTER_CAS,		/* charge made, not yet validated */
+	RDOM_FI_MEM_RMW,		/* inside the mutated plain subtract */
 	RDOM_FI_NPAUSE
 };
 enum rdom_fi_fail {
@@ -281,6 +282,8 @@ enum rdom_fi_fail {
 void	rdom_faultinj_pause(enum rdom_fi_pause point);
 int	rdom_faultinj_attach_fail(enum rdom_fi_fail point);
 struct rdom *rdom_faultinj_commit_mismatch(struct rdom *cur);
+extern u_int rdom_faultinj_mutate;
+void	rdom_faultinj_mem_repair(struct rdom *rd);
 bool	rdom_faultinj_mem_survive(void);
 int	rdom_faultinj_fget(struct thread *td, int fd, struct file **fpp,
 	    struct rdom **rdp);

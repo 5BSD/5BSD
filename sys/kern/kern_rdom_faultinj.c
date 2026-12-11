@@ -283,6 +283,13 @@ RDOM_FAULTINJ_POINT(mem_before_cas, RDOM_FI_MEM_BEFORE_CAS,
     "of a memory reservation after it read the limit, before it charges");
 RDOM_FAULTINJ_POINT(mem_after_cas, RDOM_FI_MEM_AFTER_CAS,
     "of a memory reservation after it charged, before it validates");
+RDOM_FAULTINJ_POINT(mem_rmw, RDOM_FI_MEM_RMW,
+    "inside the mutated (non-atomic) subtract of a token release");
+
+u_int rdom_faultinj_mutate;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, mem_mutate, CTLFLAG_RW,
+    &rdom_faultinj_mutate, 0,
+    "Test kernel only: turn off counter checks (RDOM_MUT_*), to prove tests");
 
 static u_int rdom_faultinj_mem_misuse_survive;
 SYSCTL_UINT(_debug_rdom, OID_AUTO, mem_misuse_survive, CTLFLAG_RW,
@@ -321,6 +328,14 @@ rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data)
 				break;
 			}
 		}
+		return (0);
+	}
+	if (req->op == RDOM_TEST_MEM_REPAIR) {
+		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+		if (error != 0)
+			return (error);
+		rdom_faultinj_mem_repair(rd);
+		fdrop(fp, td);
 		return (0);
 	}
 	if (req->op == RDOM_TEST_MEM_SET_LIMIT) {

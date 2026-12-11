@@ -145,6 +145,9 @@
 
 #ifdef RDOM_FAULT_INJECTION
 #include <sys/rdom_faultinj.h>
+#define	RDOM_MUT(bit)	((atomic_load_int(&rdom_faultinj_mutate) & (bit)) != 0)
+#else
+#define	RDOM_MUT(bit)	(0)
 #endif
 
 #include <security/audit/audit.h>
@@ -201,7 +204,8 @@ struct rdom {
  */
 #define	RDOM_REFS(rd)	((rd)->prisons + (rd)->handles + (rd)->children + \
 			    refcount_load(&(rd)->members) + \
-			    refcount_load(&(rd)->charges))
+			    (RDOM_MUT(RDOM_MUT_CHARGES_NOT_REFS) ? 0 : \
+			    refcount_load(&(rd)->charges)))
 
 static int
 rdom_key_cmp(struct rdom *a, struct rdom *b)
@@ -318,7 +322,8 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	    (uintmax_t)rd->id, rd->state, rd->prisons, rd->handles,
 	    rd->children, refcount_load(&rd->members),
 	    refcount_load(&rd->charges)));
-	KASSERT(rd->mem_charged == 0 && rd->mem_committed == 0,
+	KASSERT(RDOM_MUT(RDOM_MUT_ANY) ||
+	    (rd->mem_charged == 0 && rd->mem_committed == 0),
 	    ("rdom %ju: reclaim with %ju bytes charged, %ju committed",
 	    (uintmax_t)rd->id, (uintmax_t)rd->mem_charged,
 	    (uintmax_t)rd->mem_committed));
@@ -370,6 +375,15 @@ rdom_free_list(struct rdom *list)
 		list = rd->free_next;
 		if (rd->creator_ui != NULL)
 			uifree(rd->creator_ui);
+#ifdef RDOM_FAULT_INJECTION
+		/*
+		 * A kernel with a counter check turned off (debug.rdom.
+		 * mem_mutate) can reach here with a token outstanding: leak
+		 * the domain, so the token's release is not a use after free.
+		 */
+		if (refcount_load(&rd->charges) != 0)
+			continue;
+#endif
 		free(rd, M_RDOM);
 	}
 }
@@ -951,7 +965,7 @@ rdom_mem_charge1(struct rdom *rd, uint64_t n, struct rdom_mem_seen *seen)
 #endif
 	atomic_thread_fence_seq_cst();
 	l = atomic_load_64(&rd->mem_limit);
-	if (c + n > l) {
+	if (c + n > l && !RDOM_MUT(RDOM_MUT_NO_VALIDATE)) {
 		atomic_subtract_64(&rd->mem_charged, n);
 		goto refuse;
 	}
@@ -983,7 +997,14 @@ rdom_mem_uncharge(struct rdom *rd, struct rdom *stop, uint64_t n,
 			KASSERT(old >= n, ("rdom %ju: committed underflow",
 			    (uintmax_t)rd->id));
 		}
-		old = atomic_fetchadd_64(&rd->mem_charged, -n);
+		if (RDOM_MUT(RDOM_MUT_NONATOMIC_SUB)) {
+			old = rd->mem_charged;
+#ifdef RDOM_FAULT_INJECTION
+			rdom_faultinj_pause(RDOM_FI_MEM_RMW);
+#endif
+			rd->mem_charged = old - n;
+		} else
+			old = atomic_fetchadd_64(&rd->mem_charged, -n);
 		KASSERT(old >= n, ("rdom %ju: charged underflow",
 		    (uintmax_t)rd->id));
 	}
@@ -1028,7 +1049,8 @@ rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c, uint64_t n,
 		for (d = rd; d != &root_domain; d = d->parent) {
 			if (rdom_mem_charge1(d, n, d == rd ? seen : NULL))
 				continue;
-			rdom_mem_uncharge(rd, d, n, false);
+			if (!RDOM_MUT(RDOM_MUT_NO_UNDO))
+				rdom_mem_uncharge(rd, d, n, false);
 			rdom_pin_release(rd, &rd->charges);
 			return (ENOMEM);
 		}
@@ -1074,7 +1096,8 @@ rdom_charge_end(struct rdom_charge *c, u_int from, const char *op)
 	struct rdom *rd;
 	uint64_t n;
 
-	if (!atomic_cmpset_acq_int(&c->rc_state, from, RDOM_CH_BUSY)) {
+	if (!atomic_cmpset_acq_int(&c->rc_state, from, RDOM_CH_BUSY) &&
+	    !RDOM_MUT(RDOM_MUT_NO_STATE_CHECK)) {
 		rdom_charge_misuse(c, op, atomic_load_int(&c->rc_state));
 		return;
 	}
@@ -1130,7 +1153,8 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 	old = atomic_load_64(&rd->mem_limit);
 	atomic_store_64(&rd->mem_limit, limit);
 	atomic_thread_fence_seq_cst();
-	if (atomic_load_acq_64(&rd->mem_charged) > limit) {
+	if (atomic_load_acq_64(&rd->mem_charged) > limit &&
+	    !RDOM_MUT(RDOM_MUT_SETLIMIT_NOCHECK)) {
 		atomic_store_64(&rd->mem_limit, old);
 		error = EBUSY;
 	}
@@ -1362,6 +1386,17 @@ out:
 }
 
 #ifdef RDOM_FAULT_INJECTION
+/* After a mutation proof: forget what the broken counter left behind. */
+void
+rdom_faultinj_mem_repair(struct rdom *rd)
+{
+
+	atomic_store_64(&rd->mem_charged, 0);
+	atomic_store_64(&rd->mem_committed, 0);
+	atomic_store_64(&rd->mem_limit, RDOM_MEM_UNLIMITED);
+	atomic_store_64(&rd->mem_failcnt, 0);
+}
+
 /* The test driver's domain: a descriptor with CAP_RDOM_CONFIGURE. */
 int
 rdom_faultinj_fget(struct thread *td, int fd, struct file **fpp,
