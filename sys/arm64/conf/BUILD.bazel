@@ -235,7 +235,7 @@ cc_library(name = "generic_opt_bpf_header", hdrs = [":opt_bpf"],
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
  for option in ["bus", "usb"]]
 [cc_library(name = "generic_opt_" + option + "_header", hdrs = [":opt_" + option],
-    strip_include_prefix = "generic_options", visibility = (["//sys/netgraph/bluetooth:__pkg__", "//sys/dev/usb/net:__pkg__", "//sys/dev/otus:__pkg__"]) + {'usb': ['//sys/dev/usb/controller:__pkg__', '//sys/dev/usb:__pkg__', '//sys/compat/linux:__pkg__']}.get(option, []))
+    strip_include_prefix = "generic_options", visibility = (["//sys/netgraph/bluetooth:__pkg__", "//sys/dev/usb/net:__pkg__", "//sys/dev/otus:__pkg__"]) + {'usb': ['//sys/dev/usb/controller:__pkg__', '//sys/dev/usb:__pkg__', '//sys/compat/linux:__pkg__', '//sys/dev/rtwn:__pkg__']}.get(option, []))
  for option in ["bus", "usb"]]
 
 # IPC option contents are generated from the actual target configuration.
@@ -286,7 +286,7 @@ cc_library(name = "generic_opt_bpf_header", hdrs = [":opt_bpf"],
 # USB WLAN modules use the same option header generated from the ARM64
 # GENERIC configuration as the built-in net80211 stack.
 cc_library(name = "wlan_kernel_opt_wlan_header", hdrs = [":opt_wlan"],
-    strip_include_prefix = "generic_options", visibility = ["//sys/dev/usb:__pkg__", "//sys/dev/otus:__pkg__", "//sys/dev/ath:__pkg__", "//sys/contrib/dev/ath:__pkg__"])
+    strip_include_prefix = "generic_options", visibility = ["//sys/dev/usb:__pkg__", "//sys/dev/otus:__pkg__", "//sys/dev/ath:__pkg__", "//sys/contrib/dev/ath:__pkg__", "//sys/dev/rtwn:__pkg__"])
 
 # Storage option contents come from the actual target config tree.
 [bsd_tree_file(name = "opt_" + option, tree = ":generic_config", member = "opt_" + option + ".h",

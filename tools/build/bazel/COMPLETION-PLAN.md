@@ -11434,3 +11434,11 @@ so the closure includes `ice_iov.o` and `ice_vf_mbx.o`. Bazel builds the
 ARM64-tied product `//sys/modules/ice:arm64_module_product`; this qualifies
 compilation and ELF architecture only, not hardware operation or installation.
 - ARM64 MTHCA RDMA module: `mthca` now has ARM64 source producers and a product for Make’s exact 19-object closure: `mthca_allocator.o`, `mthca_av.o`, `mthca_catas.o`, `mthca_cmd.o`, `mthca_cq.o`, `mthca_eq.o`, `mthca_mad.o`, `mthca_main.o`, `mthca_mcg.o`, `mthca_memfree.o`, `mthca_mr.o`, `mthca_pd.o`, `mthca_profile.o`, `mthca_provider.o`, `mthca_qp.o`, `mthca_reset.o`, `mthca_srq.o`, `mthca_uar.o`, and generated `lkpi_iic_if.o`; `EXPORT_SYMS=NO` is retained. The producers preserve Make’s `CONFIG_INFINIBAND_USER_MEM`, `INET`, `INET6`, OFED/LinuxKPI header contexts, and warning exceptions. ARM64 GENERIC option wrappers are exposed to the module package. The maintained ARM64 product passed in `/usr/obj/usr/src/bazel-revival-arm64-mthca-module-20261211-r1` (26,437 configured targets, 67 actions), and the AMD64 product passed in `/usr/obj/usr/src/bazel-revival-amd64-mthca-module-20261211-r1` (17,996 configured targets, 71 actions). `readelf` confirms ELF64/AArch64 and linker parameters confirm exact object order. `make -V SRCS -V OBJS -V EXPORT_SYMS` confirms all 19 objects and no symbol export; module inventory tests pass 15/15 and `git diff --check` passes. The pre-change inventory `/usr/obj/usr/src/arm64-gap-post-ice-20261211.json` reported 616/635 declarations (19 residual). This qualifies the module product only; hardware, staging and publication remain separate.
+
+### ARM64 GENERIC Realtek `rtwn` core and USB modules
+
+The ARM64 `rtwn`, `if_rtwn_usb`, and `if_rtwn_pci` products follow the
+captured GENERIC Make closures: 63 core objects, 24 USB objects, and 14 PCI
+objects. Both bus-specific modules are built alongside their shared core. All
+three products build as ARM64-tied modules; this qualifies compilation and ELF
+architecture only, not device operation or installation.
