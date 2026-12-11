@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd June 5, 2026
+.Dd December 11, 2026
 .Dt MAC_CAPABILITY_CHANNEL 4
 .Os
 .Sh NAME
@@ -33,6 +33,20 @@ with the
 .Dv MAC_CAPABILITY_SVC_MINTABLE
 flag, allowing holders to mint additional instances via
 .Dv MAC_CAPABILITY_MINT_INSTANCE .
+.Pp
+The pair system call
+.Fn mac_capability_channel_create
+does not use this service: it makes a
+.Xr channel 4
+pair whose ends answer the commands below with this service's results,
+through a transition layer that goes once the libraries use the
+.Xr channel 4
+calls.
+Capsule and SwitchBoard make their channels that way.
+Instances of this service refuse a
+.Xr channel 4
+end in a message with
+.Er EOPNOTSUPP .
 .Ss Protocol
 .Bl -enum -compact
 .It
@@ -155,6 +169,7 @@ The message payload is too small, or an operation other than
 was sent on an unconnected instance.
 .El
 .Sh SEE ALSO
+.Xr channel 4 ,
 .Xr mac_capability 4 ,
 .Xr mac_capability_identity 4 ,
 .Xr capsule 8
