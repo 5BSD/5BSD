@@ -136,6 +136,16 @@ def _target_outputs(manifest, label):
     return rows[0]["outputs"]
 
 
+def hardware_profile_backend(profile_path):
+    """Read the maintained profile grammar and return its selected backend."""
+    helper_path = Path(__file__).resolve().parents[2] / "release/scripts/native-hardware.py"
+    spec = importlib.util.spec_from_file_location("native_hardware_profile", helper_path)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    origins = helper.parse_profile(Path(profile_path).read_bytes())
+    return "kernel-identity-only" if origins is None else "native-ports"
+
+
 def verify_kernel_artifact(qualification, arch):
     """Return the captured GENERIC KERNBUILDDIR bundle from its bound receipt."""
     qualification = Path(qualification)
@@ -271,12 +281,21 @@ def main():
         parser.error("--inputs must be a regular file")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    try:
+        selected_backend = hardware_profile_backend(args.hardware_profile)
+    except (OSError, ValueError) as exc:
+        parser.error("cannot validate hardware profile: " + str(exc))
+    if selected_backend != args.hardware_backend:
+        parser.error("hardware profile selects " + selected_backend +
+                     ", not the requested " + args.hardware_backend + " backend")
     expected_profile = {
         ("amd64", "kernel-identity-only"): src / "release/tools/hardware-ports.amd64-identity",
-        ("aarch64", "kernel-identity-only"): src / "release/tools/hardware-ports.aarch64",
         ("amd64", "native-ports"): src / "release/tools/hardware-ports.amd64",
         ("aarch64", "native-ports"): src / "release/tools/hardware-ports.aarch64",
-    }[(args.arch, args.hardware_backend)]
+    }
+    if (args.arch, args.hardware_backend) not in expected_profile:
+        parser.error("no maintained profile for the selected architecture and hardware backend")
+    expected_profile = expected_profile[(args.arch, args.hardware_backend)]
     if args.hardware_profile.resolve(strict=True) != expected_profile.resolve(strict=True):
         parser.error("Bazel package action requires the maintained profile for its selected hardware backend")
     qualify = obj / "bazel-packages"
@@ -328,7 +347,7 @@ def main():
         package_names = {record["name"] for record in result["packages"]}
         missing = {"5BSD-src", "5BSD-src-sys"} - package_names
         if missing:
-            raise SystemExit("AMD64 native-hardware ports require Bazel source package artifacts "
+            raise SystemExit("native-hardware ports require Bazel source package artifacts "
                              "5BSD-src and 5BSD-src-sys; absent: " + ", ".join(sorted(missing)))
     if source_binding["freebsd_version"] != result["pkg_freebsd_version"]:
         raise SystemExit("package FreeBSD_version differs from the qualified source version")

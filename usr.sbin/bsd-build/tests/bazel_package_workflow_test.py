@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Kory Heard
 """Tests source receipt checks and the maintained Bazel publication target."""
+import contextlib
 import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
+import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT = next(path for path in (
@@ -22,6 +25,30 @@ SPEC.loader.exec_module(WORKFLOW)
 
 
 class BazelPackageWorkflowTest(unittest.TestCase):
+    def test_arm64_identity_backend_mismatch_stops_before_qualification(self):
+        with tempfile.TemporaryDirectory(dir="/usr/obj") as temporary:
+            root = Path(temporary)
+            inputs = root / "inputs.json"
+            kernel_inputs = root / "kernel-inputs.json"
+            inputs.write_text("{}")
+            kernel_inputs.write_text("{}")
+            argv = [
+                "bazel-package-workflow.py", "--src", "/usr/src", "--obj", str(root),
+                "--objtop", "/usr/obj/usr/src/arm64.aarch64", "--bazel", "/usr/bin/true",
+                "--inputs", str(inputs), "--kernel-inputs", str(kernel_inputs),
+                "--arch", "aarch64", "--jobs", "1", "--hardware-profile",
+                "/usr/src/release/tools/hardware-ports.aarch64", "--hardware-backend",
+                "kernel-identity-only", "--source-receipt", str(root / "source.json"),
+            ]
+            error = io.StringIO()
+            with mock.patch.object(WORKFLOW.sys, "argv", argv), \
+                    mock.patch.object(WORKFLOW, "run") as run, \
+                    contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as raised:
+                WORKFLOW.main()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("hardware profile selects native-ports", error.getvalue())
+            run.assert_not_called()
+
     def test_arm64_kernel_receipt_binds_build_tree_bundle(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -252,11 +279,11 @@ class BazelPackageWorkflowTest(unittest.TestCase):
         root = Path("/usr/obj/work")
         command = WORKFLOW.maintained_system_packages_command(
             src=Path("/usr/src"), jobs=16, objtop=Path("/usr/obj/usr/src/amd64.amd64"),
-            arch="aarch64", abi="FreeBSD:16:aarch64",
-            repository_root=root / "repo", complete=root / "repo/FreeBSD:16:aarch64/test.complete",
-            base_repository=root / "base/FreeBSD:16:aarch64/latest-built",
+            arch="amd64", abi="FreeBSD:16:amd64",
+            repository_root=root / "repo", complete=root / "repo/FreeBSD:16:amd64/test.complete",
+            base_repository=root / "base/FreeBSD:16:amd64/latest-built",
             import_record=root / "import.json", repo_manifest=root / "manifest.json",
-            hardware_repo=root / "hardware", hardware_profile=Path("/usr/src/release/tools/hardware-ports.aarch64"),
+            hardware_repo=root / "hardware", hardware_profile=Path("/usr/src/release/tools/hardware-ports.amd64-identity"),
             hardware_backend="kernel-identity-only", ports=Path("/usr/obj/5BSD-ports"),
             kernel_build=root / "kernel-identity", pkg=Path("/usr/local/sbin/pkg-static"),
             source_receipt=root / "source.json", allow_debug=False)
