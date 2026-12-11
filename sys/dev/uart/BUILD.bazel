@@ -4,6 +4,7 @@ load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
 
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 
 # Physical prerequisites for native peripheral device built-ins.
 bsd_source_headers(name = "peripheral_devices_kernel_uart_bus_acpi_headers", hdrs = ["uart.h", "uart_bus.h", "uart_cpu_acpi.h"],
@@ -89,6 +90,9 @@ load("//tools/build/bazel:kernel_amd64.bzl", "AMD64_KERNEL_WARNING_FLAGS")
 amd64_generic_module_objects(name = "puc_uart_bus_puc_module", srcs = ["uart_bus_puc.c"],
     deps = ["//sys/dev/puc:peripheral_devices_kernel_uart_bus_puc_headers", "//sys/dev/uart:peripheral_devices_kernel_uart_bus_isa_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:serdev_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = [], local_defines = [], header_overrides = [], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "puc_uart_bus_puc_module", srcs = ["uart_bus_puc.c"],
+    deps = ["//sys/dev/puc:peripheral_devices_kernel_uart_bus_puc_headers", "//sys/dev/uart:peripheral_devices_kernel_uart_bus_isa_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:serdev_if_headers"])
 
 filegroup(name = "uart_if_module_header", srcs = [":uart_if"], output_group = "header")
 cc_library(name = "uart_if_headers", hdrs = [":uart_if_module_header"], strip_include_prefix = "uart_if.generated", visibility = ["//sys/arm/xilinx:__pkg__", "//sys/arm/nvidia:__pkg__", "//sys/dev/uart:__pkg__"])
