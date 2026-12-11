@@ -553,7 +553,7 @@ rdc_grace(struct thread *td, struct td_rdomcpu *tr, struct rdom_cpu *g)
 }
 
 static void
-ast_rdomcpu(struct thread *td, int tda __unused)
+ast_rdomcpu(struct thread *td, int tda)
 {
 	struct td_rdomcpu *tr;
 	struct rdom_cpu *g;
@@ -587,6 +587,17 @@ ast_rdomcpu(struct thread *td, int tda __unused)
 			wakeup(g);
 		if (ok)
 			return;
+		/*
+		 * The AST bits this pass was started with are gone from td_ast,
+		 * and a sleep looks at td_ast for a signal or a suspension that
+		 * is pending: asleep now, the thread would not see them.  Let
+		 * this pass handle them (they follow in this pass) and come
+		 * back.
+		 */
+		if ((tda & (TDAI(TDA_SIG) | TDAI(TDA_SUSPEND))) != 0) {
+			rdc_flag_ast(td);
+			return;
+		}
 		/* Out of budget: sleep, unless the budget came back. */
 		if (atomic_load_int(&g->armed) == 0)
 			rdc_period_start(g);

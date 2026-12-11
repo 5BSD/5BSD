@@ -792,17 +792,26 @@ static int
 chk_c4(int unused __unused)
 {
 	struct rdom_test_cpu t;
-	uint64_t q, prev;
+	uint64_t q, prev, base;
 	int rfd, d, i;
 	pid_t pid;
+
 
 	q = 100 * MS;
 	rfd = root_fd();
 	d = mkdom(rfd, "c4", NULL);
-	CK(cpu_set(d, q, 1000 * MS) == 0);
-	CK(set_uint("debug.rdom.cpu_expiry_hold", 1) == 0);
+	/*
+	 * A thread runs under a quota four times q, then the quota is lowered
+	 * to q: what it used is debt, as time run past a credit is.  (A thread
+	 * that is allowed to overrun is parked at its next switch in; this
+	 * makes the debt without waiting for a switch.)
+	 */
+	CK(cpu_set(d, 4 * q, 1000 * MS) == 0);
+	base = parks_now();
 	pid = spawn(d, spin_forever, 0);
-	nsleep_ms(350);
+	nsleep_ms(300);
+	CK(cpu_set(d, q, 1000 * MS) == 0);
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
 	CK(kill(pid, SIGSTOP) == 0);
 	CK(wait_stopped(pid) == 0);
 	CK(tstate(d, &t) == 0);
@@ -906,11 +915,12 @@ chk_c5_stop_cont(int unused __unused)
 	CK(wait_stopped(pid) == 0);
 	CK(info(d, &s) == 0);
 	CK(s.cpu_nr_periods == n0);		/* stopped before any boundary */
+	/* it goes on asleep: a stop does not end the park, a boundary does */
 	CK(kill(pid, SIGCONT) == 0);
-	/* it is asked to park again, after its grace, in the same period */
+	CK(rollover(d) == 0);
 	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
 	CK(info(d, &s) == 0);
-	CK(s.cpu_nr_periods == n0);
+	CK(s.cpu_nr_periods == n0 + 1);	/* the forced boundary only */
 	return (0);
 }
 
@@ -1225,6 +1235,7 @@ static int
 chk_c9(int unused __unused)
 {
 	struct rdom_state s0, s1, s2;
+	struct rdom_test_cpu t;
 	uint64_t base, q1, q2;
 	int rfd, d;
 
@@ -1242,12 +1253,13 @@ chk_c9(int unused __unused)
 	CK(st_of(d).cpu_quota == 50 * MS);
 	/* raised in the same period: the parked thread runs on the difference */
 	CK(cpu_set(d, q2, 1000 * MS) == 0);
+	CK(tstate(d, &t) == 0);
 	CK(parks_wait(base + 2, PARK_BOUND_MS) == 0);
 	s1 = st_of(d);
 	CK(s1.cpu_nr_periods == s0.cpu_nr_periods);	/* same period */
 	/* one budget, not two: what was used stays used */
-	CK(s1.cpu_usage_ns <= q2 + declared_b(q2));
-	CK(s1.cpu_usage_ns >= q2 - declared_b(q2) / 2 + 20 * MS);
+	CK(s1.cpu_usage_ns <= q2 + declared_b(t.chunk));
+	CK(s1.cpu_usage_ns + 2 * t.chunk >= q2);
 	CK(s1.cpu_usage_ns < q1 + q2 - 40 * MS);
 	/* a shorter period moves the boundary: periods follow quickly */
 	CK(cpu_set(d, 50 * MS, 100 * MS) == 0);
@@ -1582,7 +1594,19 @@ chk_c11(int unused __unused)
 	}
 	nkids = 0;
 	for (i = 0; i < NDOM; i++) {
-		CK(tstate(sdom[i], &t) == 0);
+		/*
+		 * A worker's own children outlive its kill and may be parked
+		 * in the group for a period: wait until the members are gone
+		 * (a bounded retry; there is no event to wait on from here).
+		 */
+		for (round = 0; round < 500; round++) {
+			CK(tstate(sdom[i], &t) == 0);
+			CK(info(sdom[i], &s) == 0);
+			if (s.members == 0)
+				break;
+			nsleep_ms(20);
+		}
+		CK(s.members == 0);
 		CK(t.parked == 0);	/* nobody is left parked */
 		CK(info(sdom[i], &s) == 0);
 		/* every boundary the debt is repaid: it ends at zero */
@@ -1715,36 +1739,49 @@ cmp_u64(const void *a, const void *b)
 	return (x < y ? -1 : x > y);
 }
 
+/* About a second per run, whatever the kernel: a trial run sizes it. */
+static int
+c15_rounds(void)
+{
+	uint64_t ns;
+	int rounds;
+
+	ATF_REQUIRE_EQ(0, pp_bench(-1, 2000, &ns));
+	rounds = (int)(1000000000ULL / (ns != 0 ? ns : 1));
+	return (rounds < 2000 ? 2000 : rounds > 200000 ? 200000 : rounds);
+}
+
 static void
-c15_report(const char *what, int dfd)
+c15_report(const char *what, int dfd, int rounds)
 {
 	uint64_t v[9];
 	int i;
 
 	for (i = 0; i < 9; i++)
-		ATF_REQUIRE_EQ(0, pp_bench(dfd, 100000, &v[i]));
+		ATF_REQUIRE_EQ(0, pp_bench(dfd, rounds, &v[i]));
 	qsort(v, 9, sizeof(v[0]), cmp_u64);
-	printf("c15: %s: %ju ns per round trip, median of 9 (min %ju, max "
-	    "%ju)\n", what, (uintmax_t)v[4], (uintmax_t)v[0],
-	    (uintmax_t)v[8]);
+	printf("c15: %s: %ju ns per round trip, median of 9 runs of %d (min "
+	    "%ju, max %ju)\n", what, (uintmax_t)v[4], rounds,
+	    (uintmax_t)v[0], (uintmax_t)v[8]);
 }
 
 CPU_TC(c15_switch_cost);
 ATF_TC_BODY(c15_switch_cost, tc)
 {
-	int rfd, d, e;
+	int rfd, d, e, rounds;
 
 	ctl_open();
 	rfd = root_fd();
-	c15_report("no quota anywhere", -1);
+	rounds = c15_rounds();
+	c15_report("no quota anywhere", -1, rounds);
 	d = mkdom(rfd, "c15a", NULL);
 	e = cpu_set(d, RDOM_CPU_QUOTA_MAX, 1000 * MS);
 	if (e != 0) {
 		printf("c15: this kernel has no CPU quota (%s)\n", strerror(e));
 		return;
 	}
-	c15_report("a quota elsewhere, the pair outside it", -1);
-	c15_report("the pair inside a quota that never throttles", d);
+	c15_report("a quota elsewhere, the pair outside it", -1, rounds);
+	c15_report("the pair inside a quota that never throttles", d, rounds);
 }
 
 /* ----------------------------------------------------------------- C14 --- */
