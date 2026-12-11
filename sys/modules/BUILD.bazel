@@ -755,6 +755,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/mlx4ib:arm64_module_product",
     "//sys/modules/mlx5:arm64_module_product",
     "//sys/modules/mlx5en:arm64_module_product",
+    "//sys/modules/mlx5ib:arm64_module_product",
     "//sys/modules/mlxfw:arm64_module_product",
     "//sys/modules/mmc:arm64_module_product",
     "//sys/modules/mmcsd:arm64_module_product",
