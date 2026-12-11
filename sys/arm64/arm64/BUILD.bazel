@@ -31,6 +31,15 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_machine",
     ],
     deps = _MACHINE_DEPS)
 
+# The loadable EFI runtime module shares the architecture sources and generated
+# layout constants used by GENERIC, but needs distinct KLD objects.
+cross_generic_module_objects(arch = "arm64", name = "efirt_efirt_machdep_module",
+    srcs = ["efirt_machdep.c"], deps = _MACHINE_DEPS)
+cross_generic_module_objects(arch = "arm64", name = "efirt_efirt_support_module",
+    srcs = ["efirt_support.S"], deps = _MACHINE_DEPS + [":generic_assym_headers"],
+    additional_compiler_inputs = [":generic_assym"],
+    copts = ["-x", "assembler-with-cpp", "-DLOCORE"])
+
 # The selected GIC, nexus and RTC drivers use generated kernel interfaces.
 cross_generic_kernel_objects(arch = "arm64", name = "generic_interrupt",
     srcs = ["gicv3_its.c", "gic_v3.c", "gic_v3_acpi.c", "gic_v3_fdt.c",

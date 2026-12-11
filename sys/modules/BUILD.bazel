@@ -499,6 +499,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/accf_tls:arm64_module_product",
     "//sys/modules/acl_nfs4:arm64_module_product",
     "//sys/modules/acl_posix1e:arm64_module_product",
+    "//sys/modules/efirt:arm64_module_product",
     "//sys/modules/acpi/acpi_einj:arm64_module_product",
     "//sys/modules/acpi/acpi_ged:arm64_module_product",
     "//sys/modules/ahci:arm64_module_product",

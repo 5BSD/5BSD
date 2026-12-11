@@ -46,3 +46,19 @@ cross_generic_kernel_objects(
     ],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS,
 )
+
+# ARM64 KLD object producers use the same selected EFI sources and generated
+# interfaces as the built-ins, with module ABI flags supplied by the helper.
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+cross_generic_module_objects(arch = "arm64", name = "efirt_efirt_module", srcs = ["efirt.c"],
+    deps = ["//sys/contrib/dev/acpica/include:peripheral_devices_kernel_efirt_headers",
+        "//sys/isa:peripheral_devices_kernel_efidev_headers",
+        "//sys/vm:peripheral_devices_kernel_efirt_headers",
+        "//sys/arm64/conf:core_builtin_options_headers"])
+cross_generic_module_objects(arch = "arm64", name = "efirt_efidev_module", srcs = ["efidev.c"],
+    deps = ["//sys/isa:peripheral_devices_kernel_efidev_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "efirt_efirtc_module", srcs = ["efirtc.c"],
+    deps = ["//sys/isa:peripheral_devices_kernel_efidev_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:clock_if_headers",
+        "//sys/kern:device_if_headers"])
