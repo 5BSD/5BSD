@@ -4,3 +4,6 @@ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 # Original export policy and complete link order.
 amd64_generic_module(module = "snd_hdsp", objects = ["//sys/dev/sound:snd_hdsp_hdsp_module_object_files"],
     object_order = ["hdsp.o", "hdsp-pcm.o"], export_all = False)
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "snd_hdsp", objects = ["//sys/dev/sound:arm64_snd_hdsp_hdsp_module_object_files"], object_order = ["hdsp.o", "hdsp-pcm.o"], export_all = False)

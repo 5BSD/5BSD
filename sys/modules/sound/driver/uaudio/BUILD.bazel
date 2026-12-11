@@ -4,3 +4,6 @@ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 # Original export policy and complete link order.
 amd64_generic_module(module = "snd_uaudio", objects = ["//sys/dev/sound/usb:snd_uaudio_uaudio_pcm_module_object_files", "//sys/dev/sound/usb:snd_uaudio_uaudio_module_object_files"],
     object_order = ["uaudio_pcm.o", "uaudio.o"], export_all = False)
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "snd_uaudio", objects = ["//sys/dev/sound/usb:arm64_snd_uaudio_uaudio_pcm_module_object_files", "//sys/dev/sound/usb:arm64_snd_uaudio_uaudio_module_object_files"], object_order = ["uaudio_pcm.o", "uaudio.o"], export_all = False)

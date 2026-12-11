@@ -54,7 +54,7 @@ bsd_tree_file(name = "rockchip_opt_snd", tree = ":generic_config", member = "opt
     output = "rockchip_options/opt_snd.h", python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
 cc_library(name = "rockchip_opt_snd_header", hdrs = [":rockchip_opt_snd"],
-    strip_include_prefix = "rockchip_options", visibility = ["//sys/dev/sound/pcm:__pkg__", "//sys/dev/sound:__pkg__", "//sys/dev/sound/midi:__pkg__", "//sys/dev/sound/fdt:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
+    strip_include_prefix = "rockchip_options", visibility = ["//sys/dev/sound/pcm:__pkg__", "//sys/dev/sound:__pkg__", "//sys/dev/sound/usb:__pkg__", "//sys/dev/sound/midi:__pkg__", "//sys/dev/sound/fdt:__pkg__", "//sys/arm/broadcom/bcm2835:__pkg__", "//sys/arm/allwinner:__pkg__", "//sys/arm64/rockchip:__pkg__"])
 
 # Verified-exec options are taken from the selected target configuration.
 bsd_tree_file(name = "opt_veriexec", tree = ":generic_config", member = "opt_veriexec.h",
@@ -254,7 +254,7 @@ filegroup(name = "generic_input_manifest", srcs = [":generic_config"],
  for option in ["hid", "kbd", "hkbd"]]
 [cc_library(name = "input_module_opt_" + option + "_header", hdrs = [":opt_" + option],
     strip_include_prefix = "generic_options",
-    visibility = ["//sys/dev/hid:__pkg__", "//sys/dev/evdev:__pkg__", "//sys/dev/usb:__pkg__"])
+    visibility = ["//sys/dev/hid:__pkg__", "//sys/dev/evdev:__pkg__", "//sys/dev/usb:__pkg__", "//sys/dev/sound/usb:__pkg__"])
  for option in ["hid", "kbd", "hkbd", "evdev", "usb"]]
 
 # USB serial debugger and keyboard options come from the selected target config.

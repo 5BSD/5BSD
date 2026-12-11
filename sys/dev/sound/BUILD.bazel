@@ -80,3 +80,15 @@ cross_generic_module_objects(arch = "arm64", name = "snd_driver_driver_module", 
 
 cross_generic_module_objects(arch = "arm64", name = "snd_spicds_spicds_module", srcs = ["pci/spicds.c"],
     deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/dev/sound:sound_module_context_4", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header"])
+
+cross_generic_module_objects(arch = "arm64", name = "snd_envy24_envy24_module", srcs = ["pci/envy24.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_ac97_headers", "//sys/vm:acpi_support_headers", ":sound_module_context_0", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/sound/pcm:ac97_if_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:mixer_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/dev/pci:pci_if_headers"])
+
+cross_generic_module_objects(arch = "arm64", name = "snd_envy24ht_envy24ht_module", srcs = ["pci/envy24ht.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_ac97_headers", "//sys/vm:acpi_support_headers", ":sound_module_context_1", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/sound/pcm:ac97_if_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:mixer_if_headers", "//sys/arm64/conf:rockchip_opt_snd_header", "//sys/dev/pci:pci_if_headers"])
+
+cross_generic_module_objects(arch = "arm64", name = "snd_hdsp_hdsp_module", srcs = ["pci/hdsp.c", "pci/hdsp-pcm.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", ":sound_module_context_2", "//sys/dev/pci:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:mixer_if_headers", "//sys/dev/pci:pci_if_headers"])
+
+cross_generic_module_objects(arch = "arm64", name = "snd_hdspe_hdspe_module", srcs = ["pci/hdspe.c", "pci/hdspe-pcm.c"],
+    deps = ["//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", ":sound_module_context_3", "//sys/dev/pci:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers", "//sys/dev/sound/pcm:mixer_if_headers", "//sys/dev/pci:pci_if_headers"])
