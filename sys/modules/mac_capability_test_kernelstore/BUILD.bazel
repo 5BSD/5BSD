@@ -4,5 +4,9 @@
 # tests/sys/mac_capability/fixtures/Makefile.fixture).  amd64 only, like the
 # Bazel description of the mac_capability services.
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
 amd64_generic_module(module = "mac_capability_test_kernelstore", objects = ["//tests/sys/mac_capability/fixtures/kernelstore:generic_module_object_files"],
+    package = "mac-capability-tests", install_directory = "/usr/tests/sys/mac_capability/fixtures")
+
+cross_generic_module(arch = "arm64", module = "mac_capability_test_kernelstore", objects = ["//tests/sys/mac_capability/fixtures/kernelstore:arm64_generic_module_object_files"],
     package = "mac-capability-tests", install_directory = "/usr/tests/sys/mac_capability/fixtures")
