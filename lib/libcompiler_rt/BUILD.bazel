@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_import", "cc_test")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 
 # Native Clang builtins with explicit per-architecture source/variant ownership.
 # No product action evaluates Make or substitutes another architecture.
@@ -21,7 +22,7 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
 })
 
 
-cc_library(name = "objects",
+bsd_cc_library(name = "objects",
     srcs = select({
         "@platforms//cpu:x86_64": ["//contrib/llvm-project/compiler-rt/lib/builtins:" + n for n in AMD64_BUILTIN_SOURCES],
         "@platforms//cpu:aarch64": ["//contrib/llvm-project/compiler-rt/lib/builtins:" + n for n in AARCH64_BUILTIN_SOURCES],
@@ -44,7 +45,7 @@ _LSE_NAMES = ["outline_atomic_" + pattern + str(size) + "_" + str(model)
               for pattern, size, model in _LSE]
 [copy_file(name = name + "_source", src = "//contrib/llvm-project/compiler-rt/lib/builtins:aarch64/lse.S",
     out = name + ".S", allow_symlink = True) for name in _LSE_NAMES]
-[cc_library(name = "outline_atomic_" + pattern + str(size) + "_" + str(model) + "_objects",
+[bsd_cc_library(name = "outline_atomic_" + pattern + str(size) + "_" + str(model) + "_objects",
     srcs = [":outline_atomic_" + pattern + str(size) + "_" + str(model) + "_source"],
     implementation_deps = ["//contrib/llvm-project/compiler-rt/lib/builtins:headers"],
     copts = _BUILTIN_COPTS,
@@ -53,8 +54,8 @@ _LSE_NAMES = ["outline_atomic_" + pattern + str(size) + "_" + str(model)
     linkstatic = True,
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"])
  for pattern, size, model in _LSE]
-bsd_component_archive(name = "static_archive", groups = [":objects"] + select({
-    "@platforms//cpu:aarch64": [":" + name + "_objects" for name in _LSE_NAMES],
+bsd_component_archive(name = "static_archive", groups = [":objects_archive_variants"] + select({
+    "@platforms//cpu:aarch64": [":" + name + "_objects_archive_variants" for name in _LSE_NAMES],
     "//conditions:default": [],
 }), member_order = select({
     "@platforms//cpu:aarch64": [name.split("/")[-1].rsplit(".", 1)[0] + ".o" for name in AARCH64_BUILTIN_SOURCES] + [name + ".o" for name in _LSE_NAMES],

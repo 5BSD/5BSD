@@ -2,6 +2,7 @@
 load(":generators.bzl", "libmd_highlevel", "libmd_manual")
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_import", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 
 load("//tools/build/bazel:configured_version_map.bzl", "bsd_configured_version_map")
 
@@ -236,7 +237,7 @@ _HEADERS = [":headers", "//sys/sys:md_headers", "//sys/crypto/sha2:headers", "//
 _COPTS = ['-pipe', '-fno-common', '-std=gnu17', '-Wno-format-zero-length', '-Wno-pointer-sign', '-Wdate-time', '-Wno-empty-body', '-Wno-string-plus-int', '-Wno-unused-const-variable', '-Wno-error=unused-but-set-parameter', '-Wno-error=cast-function-type-mismatch', '-Wno-tautological-compare', '-Wno-unused-value', '-Wno-parentheses-equality', '-Wno-unused-function', '-Wno-enum-conversion', '-Wno-unused-local-typedef', '-Wno-address-of-packed-member', '-Wno-switch', '-Wno-switch-enum', '-Wno-knr-promoted-parameter', '-Wno-parentheses', '-Qunused-arguments']
 cc_library(name = "headers", hdrs = ["md4.h", "md5.h", "ripemd.h", "sha.h"],
     strip_include_prefix = "/lib/libmd", deps = ["//sys/sys:md_headers"], visibility = ["//lib/libc/tests/hash:__pkg__"])
-cc_library(name = "common_objects",
+bsd_cc_library(name = "common_objects",
     srcs = [":highlevel_sources", "//sys/crypto:md4c.c", "//sys/crypto:md5c.c",
         "rmd160c.c", "rmd_locl.h", "rmdconst.h", "sha0c.c", "sha1c.c", "sha_locl.h",
         "//sys/crypto/sha2:sha256c.c", "//sys/crypto/sha2:sha512c.c", "//sys/crypto/skein:skein.c"] + select({
@@ -244,10 +245,10 @@ cc_library(name = "common_objects",
             ":optimized_aarch64": ["aarch64/sha1dispatch.c"], "//conditions:default": []}),
     local_defines = _C_DEFINES, copts = _COPTS, deps = _HEADERS,
     features = ["bsd_small_pic"], target_compatible_with = _PLATFORM)
-cc_library(name = "skein_block_objects", srcs = ["//sys/crypto/skein:skein_block.c"],
+bsd_cc_library(name = "skein_block_objects", srcs = ["//sys/crypto/skein:skein_block.c"],
     local_defines = _C_DEFINES + ["SKEIN_LOOP=995"], copts = _COPTS, deps = _HEADERS,
     features = ["bsd_small_pic"], target_compatible_with = _PLATFORM)
-cc_library(name = "assembly_objects", srcs = select({
+bsd_cc_library(name = "assembly_objects", srcs = select({
     ":optimized_amd64": ["amd64/md5block.S", "amd64/sha1block.S", "//sys/crypto/skein:amd64/skein_block_asm.S"],
     ":optimized_aarch64": ["aarch64/md5block.S", "aarch64/sha1block.S"], "//conditions:default": []}),
     local_defines = _C_DEFINES + select({":optimized_amd64": ["SKEIN_LOOP=0", "ELF"], "//conditions:default": []}),
@@ -255,7 +256,7 @@ cc_library(name = "assembly_objects", srcs = select({
     deps = _HEADERS, features = ["bsd_small_pic"], target_compatible_with = _PLATFORM)
 # The selected receipt-bound compiler supports the original aarch64-sha512 feature.
 [
-    cc_library(name = name, srcs = select({":optimized_aarch64": [source], "//conditions:default": []}),
+    bsd_cc_library(name = name, srcs = select({":optimized_aarch64": [source], "//conditions:default": []}),
         local_defines = _C_DEFINES, copts = _COPTS + [isa], deps = _HEADERS,
         features = ["bsd_small_pic"], target_compatible_with = _PLATFORM)
     for name, source, isa in [
@@ -263,14 +264,19 @@ cc_library(name = "assembly_objects", srcs = select({
         ("arm_sha512_objects", "//sys/crypto/sha2:sha512c_arm64.c", "-march=armv8.2-a+sha3"),
     ]
 ]
-_GROUPS = [":common_objects", ":skein_block_objects"] + select({
+_OBJECT_GROUPS = [":common_objects", ":skein_block_objects"] + select({
     ":optimized_amd64": [":assembly_objects"],
     ":optimized_aarch64": [":assembly_objects", ":arm_sha256_objects", ":arm_sha512_objects"],
     "//conditions:default": [],
 })
+_GROUPS = [":common_objects_archive_variants", ":skein_block_objects_archive_variants"] + select({
+    ":optimized_amd64": [":assembly_objects_archive_variants"],
+    ":optimized_aarch64": [":assembly_objects_archive_variants", ":arm_sha256_objects_archive_variants", ":arm_sha512_objects_archive_variants"],
+    "//conditions:default": [],
+})
 _ORDER = ['md4c.o', 'md5c.o', 'md4hl.o', 'md5hl.o', 'rmd160c.o', 'rmd160hl.o', 'sha0c.o', 'sha0hl.o', 'sha1c.o', 'sha1hl.o', 'sha224hl.o', 'sha256c.o', 'sha256hl.o', 'sha384hl.o', 'sha512c.o', 'sha512hl.o', 'sha512t224hl.o', 'sha512t256hl.o', 'skein.o', 'skein_block.o', 'skein256hl.o', 'skein512hl.o', 'skein1024hl.o'] + select({":optimized_amd64": ['md5block.o', 'md5dispatch.o', 'sha1block.o', 'sha1dispatch.o', 'skein_block_asm.o'], ":optimized_aarch64": ['md5block.o', 'sha1block.o', 'sha1dispatch.o', 'sha256c_arm64.o', 'sha512c_arm64.o'], "//conditions:default": []})
 _PIC_ORDER = ['md4c.pic.o', 'md5c.pic.o', 'md4hl.pic.o', 'md5hl.pic.o', 'rmd160c.pic.o', 'rmd160hl.pic.o', 'sha0c.pic.o', 'sha0hl.pic.o', 'sha1c.pic.o', 'sha1hl.pic.o', 'sha224hl.pic.o', 'sha256c.pic.o', 'sha256hl.pic.o', 'sha384hl.pic.o', 'sha512c.pic.o', 'sha512hl.pic.o', 'sha512t224hl.pic.o', 'sha512t256hl.pic.o', 'skein.pic.o', 'skein_block.pic.o', 'skein256hl.pic.o', 'skein512hl.pic.o', 'skein1024hl.pic.o'] + select({":optimized_amd64": ['md5block.pic.o', 'md5dispatch.pic.o', 'sha1block.pic.o', 'sha1dispatch.pic.o', 'skein_block_asm.pic.o'], ":optimized_aarch64": ['md5block.pic.o', 'sha1block.pic.o', 'sha1dispatch.pic.o', 'sha256c_arm64.pic.o', 'sha512c_arm64.pic.o'], "//conditions:default": []})
-filegroup(name = "compilation", srcs = _GROUPS, target_compatible_with = _PLATFORM,
+filegroup(name = "compilation", srcs = _OBJECT_GROUPS, target_compatible_with = _PLATFORM,
     visibility = ["//visibility:public"])
 bsd_component_archive(name = "md", groups = _GROUPS, object_order = _ORDER,
     visibility = ["//visibility:public"])
