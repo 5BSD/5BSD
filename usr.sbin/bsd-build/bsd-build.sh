@@ -25,6 +25,7 @@ options: --config FILE --jobs COUNT|auto --kernel NAME
          --signing unsigned|development|signed --key private.pem
          --development-key private.pem --relaxed-signatures
          --ports DIRECTORY
+         --build-backend bsd-make|bazel --bazel-inputs FORMAT-5.json
          --publish-repository DIRECTORY (packages/build)
          --root DIRECTORY (verify/deploy) --public-key trusted-code.pem
          --repository GENERATION --pkg-public-key FILE (deploy/bsdinstall/media)
@@ -103,6 +104,9 @@ hardware_profile=
 distfiles=
 devkey_selected=no
 ports=${PORTSDIR:-/usr/obj/5BSD-ports}
+build_backend=bsd-make
+bazel=/usr/local/bin/bazel
+bazel_inputs=
 # This is data, never shell input. Exact key=value records, blank lines and
 # whole-line comments; no expansion, quoting, includes, or duplicate settings.
 load_config()
@@ -141,6 +145,9 @@ load_config()
         key) key=$value;;
         development_key) devkey=$value; devkey_selected=yes;;
         ports) ports=$value;;
+        build_backend) build_backend=$value;;
+        bazel) bazel=$value;;
+        bazel_inputs) bazel_inputs=$value;;
         hardware_profile) hardware_profile=$value;;
         distfiles) distfiles=$value;;
         output) stage=$value;;
@@ -167,7 +174,7 @@ scan_config()
             [ -z "$config" ] || fail 'only one --config is allowed'
             config=$2
             shift 2;;
-        --publish-repository|--format|--hardware-profile|--distfiles|--board|--build-profile|--media-format|--repository|--pkg-public-key|--bootenv|--arch|--root|--public-key|--pkg-key|--kernel-dir|--jobs|--src-conf|--make-conf|--kernel|--output|--signing|--key|--development-key|--ports)
+        --publish-repository|--format|--hardware-profile|--distfiles|--board|--build-profile|--media-format|--repository|--pkg-public-key|--bootenv|--arch|--root|--public-key|--pkg-key|--kernel-dir|--jobs|--src-conf|--make-conf|--kernel|--output|--signing|--key|--development-key|--ports|--build-backend|--bazel|--bazel-inputs)
             [ $# -ge 2 ] || usage
             shift 2;;
         *) shift;;
@@ -189,7 +196,7 @@ parse()
         cat "$1/status"
         exit 0
         ;;
-    build|stage|packages|verify|deploy|bsdinstall|media) ;;
+    build|world|kernel|stage|packages|verify|deploy|bsdinstall|media) ;;
     *) usage;;
     esac
     while [ $# -gt 0 ]; do
@@ -198,7 +205,7 @@ parse()
         --allow-debug-publication) allow_debug_publication=yes; shift;;
         --incremental) clean=no; shift;;
         --relaxed-signatures) enforce=no; shift;;
-        --publish-repository|--format|--hardware-profile|--distfiles|--board|--build-profile|--media-format|--repository|--pkg-public-key|--bootenv|--arch|--root|--public-key|--pkg-key|--kernel-dir|--config|--jobs|--src-conf|--make-conf|--kernel|--output|--signing|--key|--development-key|--ports)
+        --publish-repository|--format|--hardware-profile|--distfiles|--board|--build-profile|--media-format|--repository|--pkg-public-key|--bootenv|--arch|--root|--public-key|--pkg-key|--kernel-dir|--config|--jobs|--src-conf|--make-conf|--kernel|--output|--signing|--key|--development-key|--ports|--build-backend|--bazel|--bazel-inputs)
             [ $# -ge 2 ] && [ -n "$2" ] || usage
             case "$1" in
             --format) plan_format=$2;;
@@ -218,6 +225,7 @@ parse()
             --kernel) kernel=$2; kernel_selected=yes;; --output) stage=$2;; --signing) mode=$2;;
             --key) key=$2;; --development-key) devkey=$2; devkey_selected=yes;;
             --ports) ports=$2; ports_selected=yes;;
+            --build-backend) build_backend=$2;; --bazel) bazel=$2;; --bazel-inputs) bazel_inputs=$2;;
             esac
             shift 2
             ;;
@@ -265,8 +273,8 @@ esac
 cross=no
 [ "$target_arch" = "$host_arch" ] || cross=yes
 case "$build_profile" in
-    auto) if [ "$action" = packages ]; then build_profile=production; else build_profile=development; fi;;
-    production|development|debug) case "$action" in packages|stage) ;; *) fail '--build-profile applies only to build, packages or stage';; esac;;
+    auto) if [ "$action" = packages ] || { [ "$action" = build ] && [ "$build_backend" = bazel ]; }; then build_profile=production; else build_profile=development; fi;;
+    production|development|debug) case "$action" in build|world|kernel|packages|stage) ;; *) fail '--build-profile applies only to build, world, kernel, packages or stage';; esac;;
     *) fail '--build-profile must be production, development or debug';;
 esac
 [ "$build_profile" != production ] || production=yes
@@ -276,6 +284,27 @@ fi
 if [ "$allow_debug_publication" = yes ]; then
     [ "$action" = packages ] && [ "$production" = no ] || fail '--allow-debug-publication requires development/debug packages'
 fi
+# The transitional Bazel backend covers compile-only world/kernel requests.
+# Stage and package installation continue through the maintained Make path.
+case "$build_backend" in
+    bsd-make) [ -z "$bazel_inputs" ] || fail '--bazel-inputs requires --build-backend=bazel';;
+    bazel)
+        case "$action" in build|world|kernel) ;; *) fail 'Bazel backend currently supports only build, world and kernel; stage, packages and media remain Make-only';; esac
+        [ -n "$bazel_inputs" ] || fail 'Bazel backend requires --bazel-inputs with format-5 SDK and offline repository inputs'
+        [ -f "$bazel_inputs" ] && [ -r "$bazel_inputs" ] && [ ! -L "$bazel_inputs" ] || fail 'Bazel inputs must be a readable regular file, not a symlink'
+        [ -x "$bazel" ] || fail 'Bazel backend requires an executable --bazel (Bazel 9 or later)'
+        [ "$kernel" = GENERIC ] && [ -z "$kernel_dir" ] || fail 'Bazel backend currently supports only source-declared GENERIC; --kernel-dir is unsupported'
+        [ "$clean" = yes ] || fail 'Bazel backend rejects --incremental; it uses the declared Bazel action cache'
+        { [ "$mode" = auto ] && [ -z "$key" ]; } || [ "$mode" = unsigned ] || fail 'Bazel backend requires unsigned output'
+        [ "$build_profile" != debug ] || fail 'Bazel backend does not support the debug build profile'
+        [ -z "$pkg_key$pkg_public_key$hardware_profile$distfiles" ] && [ "$publish_selected" = no ] && [ "$ports_selected" = no ] || fail 'Bazel compile qualification does not accept package, ports or publication inputs'
+        case "$bazel_inputs" in /*) ;; *) fail '--bazel-inputs must be an absolute path';; esac
+        for conf_path in "$src_conf" "$make_conf"; do
+            [ ! -f "$conf_path" ] || awk 'BEGIN { ok=1 } { sub(/#.*/, ""); if ($0 ~ /[^[:space:]]/) ok=0 } END { exit !ok }' "$conf_path" || fail 'Bazel backend refuses nonempty Make configuration overrides'
+        done
+        ;;
+    *) fail '--build-backend must be bsd-make or bazel';;
+esac
 # Use the adapter shipped with this frontend, never a backend path from the environment.
 backend_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
 if [ -f "$backend_dir/bsd-make.subr" ]; then
@@ -283,7 +312,7 @@ if [ -f "$backend_dir/bsd-make.subr" ]; then
 else
     . /usr/libexec/build-bsd/bsd-make.subr
 fi
-bsd_make_preflight
+if [ "$build_backend" = bsd-make ]; then bsd_make_preflight; fi
 emit_plan()
 {
     if [ -f "$backend_dir/plan-record.py" ]; then
@@ -467,9 +496,35 @@ make_step()
     bsd_make_build "$@"
 }
 if [ "$plan_format" = json ]; then
-    emit_plan request "$action" "$target_machine" "$target_arch" "$kernel" "$board" "$build_profile" "$mode" "$jobs" bsd-make native-ports
+    if [ "$build_backend" = bazel ]; then
+        emit_plan request "$action" "$target_machine" "$target_arch" "$kernel" "$board" "$build_profile" "$mode" "$jobs" "$build_backend" not-invoked configured-Bazel-world-kernel-compilation not-qualified
+    else
+        emit_plan request "$action" "$target_machine" "$target_arch" "$kernel" "$board" "$build_profile" "$mode" "$jobs" "$build_backend" native-ports system-bundles not-requested
+    fi
 else
-printf 'build-bsd: action=%s cpus=%s kernel=%s production=%s clean=%s signing=%s arch=%s target=%s/%s cross=%s board=%s\n' "$action" "$jobs" "$kernel" "$production" "$clean" "$mode" "$architecture" "$target_machine" "$target_arch" "$cross" "$board"
+printf 'build-bsd: action=%s cpus=%s kernel=%s production=%s clean=%s signing=%s arch=%s target=%s/%s cross=%s board=%s backend=%s\n' "$action" "$jobs" "$kernel" "$production" "$clean" "$mode" "$architecture" "$target_machine" "$target_arch" "$cross" "$board" "$build_backend"
+if [ "$build_backend" = bazel ]; then
+    printf 'qualification: scope=configured-Bazel-world-kernel-compilation system-backend=not-qualified stage=not-built packages=not-built publication=not-performed\n'
+fi
+fi
+if [ "$build_backend" = bazel ]; then
+    case "$action" in build) selected_actions='world kernel';; *) selected_actions=$action;; esac
+    for selected_action in $selected_actions; do
+        input=$run/bazel-$selected_action-inputs.json
+        output=$run/bazel-$selected_action
+        run_step "bazel-$selected_action-inputs" /usr/local/bin/python3.12 /usr/src/tools/build/bazel/build_bsd_inputs.py \
+            --template "$bazel_inputs" --output "$input" --action "$selected_action" \
+            --arch "$target_arch" --kernel "$kernel" --jobs "$jobs" --production "$production"
+        run_step "bazel-$selected_action" /usr/local/bin/python3.12 /usr/src/tools/build/bazel/native-qualify.py \
+            --src /usr/src --objtop /usr/obj/usr/src/amd64.amd64 --bazel "$bazel" \
+            --output "$output" --jobs "$jobs" --inputs "$input" --target-arch "$target_arch"
+    done
+    if [ "$plan" = no ]; then
+        run_step source-provenance-check /usr/local/bin/python3.12 /usr/src/usr.sbin/bsd-build/source-provenance.py check --receipt "$run/source-provenance.json" --source /usr/src
+        printf 'complete action=%s backend=bazel scope=configured-world-kernel-compilation system-backend=not-qualified stage=not-built packages=not-built publication=not-performed logs=%s\n' "$action" "$run" > "$run/status"
+        cat "$run/status"
+    fi
+    exit 0
 fi
 if [ "$action" = verify ] || [ "$action" = deploy ] || [ "$action" = bsdinstall ] || [ "$action" = media ] || [ "$mode" != unsigned ]; then
     run_step host-tools-directory mkdir -p "$native"

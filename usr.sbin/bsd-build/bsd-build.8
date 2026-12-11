@@ -1492,10 +1492,46 @@ The default is /usr/obj/usr/src/signing-keys/development.pem.
 .It Fl -relaxed-signatures
 Sign the stage but omit the bundle signature-enforcement marker for testing.
 This does not disable rejection of recognized invalid executable signatures.
-.It Fl -build-backend Ar bsd-make
+.It Fl -build-backend Ar bsd-make|bazel
 Select the build adapter.
-Currently only bsd-make is implemented; unknown
-backends are rejected.
+The default is bsd-make. The opt-in bazel backend currently accepts only
+.Cm build , world ,
+and
+.Cm kernel
+and requires
+.Fl -bazel
+and
+.Fl -bazel-inputs .
+The input file must be a maintained format-5 source-graph configuration with
+the staged execution SDK, toolchain receipt, Java home, repository cache and
+distdirs. build-bsd replaces its selected targets with
+.Pa //:world_installation_candidates
+and the source-declared
+.Pa //sys/{amd64,arm64,riscv}/conf:generic_kernel
+target as appropriate, selects the corresponding userland or kernel target
+kind, binds the requested target architecture and job limit, and sets
+.Pa //tools/build/bazel/config:malloc_production
+from the selected build profile. The
+.Cm build
+action qualifies the world and kernel separately. Only the GENERIC kernel is
+currently supported. Nonempty src.conf, make.conf or source-environment
+overrides, custom kernel directories, incremental mode, debug profile and
+signed output are rejected because their semantics are not mapped to the
+source graph yet.
+.Pp
+This is a transitional compile qualification path: it does not stage, package,
+sign or publish outputs, run tests unless selected by an input template (the
+frontend-generated selections currently contain no tests), or establish
+Make parity, installation or system-backend qualification. The production
+backend remains bsd-make. Stage, packages and media continue to use Make even
+when Bazel is selected, and currently reject that backend selection.
+.It Fl -bazel Ar executable
+Select a Bazel 9 or later executable for the opt-in Bazel build backend.
+.It Fl -bazel-inputs Ar file
+Explicit format-5 native source-graph inputs for the opt-in Bazel backend.
+The offline SDK and repository inputs are verified by native-qualify before
+the selected actions execute. For build, the frontend writes separate
+world and kernel format-5 inputs under its run directory.
 .It Fl -format Ar text|json
 Output format for plan.
 JSON emits one request record followed by one record

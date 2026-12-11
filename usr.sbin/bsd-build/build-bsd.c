@@ -81,7 +81,7 @@ struct request {
  const char *action, *target, *arch;
  char *run, *native;
  unsigned jobs;
- bool plan, json, packages, cross, production, hardware;
+ bool plan, json, packages, cross, production, hardware, bazel_backend;
  struct step steps[MAX_STEPS]; size_t count;
 };
 static struct request request;
@@ -468,6 +468,21 @@ usage(void)
 {
  usage_status(64);
 }
+static bool
+empty_make_config(const char *path)
+{
+ FILE *fp=fopen(path,"r");
+ if(!fp)return errno==ENOENT;
+ char *line=NULL;size_t cap=0;ssize_t n;bool empty=true;
+ while((n=getline(&line,&cap,fp))>=0){
+  (void)n;char *p=line;
+  while(isspace((unsigned char)*p))p++;
+  if(!*p || *p=='#')continue;
+  empty=false;break;
+ }
+ if(ferror(fp))empty=false;
+ free(line);fclose(fp);return empty;
+}
 static void
 parse(int argc,char **argv)
 {
@@ -488,7 +503,8 @@ parse(int argc,char **argv)
   if(!strcmp(argv[i],"--config")){i++;continue;}
   struct option *o=lookup(argv[i]+2);set(o->name,o->boolean?"yes":argv[++i],true);
  }
- if(action("build"))request.action="packages";
+ request.bazel_backend=!strcmp(get("build-backend"),"bazel");
+ if(action("build") && !request.bazel_backend)request.action="packages";
  request.packages=action("packages");request.json=!strcmp(get("format"),"json");
  if(!oneof(get("format"),"text|json"))fail("--format must be text or json");
  if(request.json && !request.plan)fail("--format json requires plan");
@@ -577,15 +593,33 @@ validate(void)
  if(action("boot-observe") && strcmp(request.arch,"amd64"))fail("boot-observe currently requires amd64");
  if(!strcmp(get("jobs"),"auto")){int cpus;len=sizeof(cpus);if(sysctlbyname("hw.ncpu",&cpus,&len,NULL,0)<0)err(1,"CPUs");request.jobs=cpus;}
  else {char *end;errno=0;unsigned long j=strtoul(get("jobs"),&end,10);if(strspn(get("jobs"),"0123456789")!=strlen(get("jobs")) || errno || *end || !j || j>104857 || strlen(get("jobs"))>6)fail("--jobs must be a positive integer or auto");request.jobs=j;}
- if(!strcmp(get("build-profile"),"auto"))set("build-profile",request.packages?"production":"development",false);
+ if(!strcmp(get("build-profile"),"auto"))set("build-profile",(request.packages || action("build"))?"production":"development",false);
  if(!oneof(get("build-profile"),"production|development|debug"))fail("--build-profile must be production, development or debug");
  request.production=!strcmp(get("build-profile"),"production");
  if(request.packages && !request.production && !yes("allow-debug-publication"))fail("development/debug publication requires --allow-debug-publication");
  if(yes("allow-debug-publication") && (!request.packages || request.production))fail("--allow-debug-publication requires development/debug packages");
- if(strcmp(get("build-backend"),"bsd-make"))fail("unknown build backend");
- if(!*get("kernel") || strspn(get("kernel"),"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")!=strlen(get("kernel")))fail("kernel must be a configuration name");
+ if(!strcmp(get("signing"),"auto"))set("signing",*get("key")?"signed":"unsigned",false);
+ if(!oneof(get("build-backend"),"bsd-make|bazel"))fail("unknown build backend");
  const char *paths[]={"src-conf","make-conf","src-env-conf"};
  for(size_t i=0;i<nitems(paths);i++) {if(*get(paths[i])!='/' || strchr(get(paths[i]),'$'))fail("world configuration paths must be absolute without make expansion");if(selected(paths[i]) && strcmp(get(paths[i]),"/dev/null"))regular(get(paths[i]),false);}
+ if(request.bazel_backend){
+  if(!oneof(request.action,"build|world|kernel"))fail("Bazel build backend currently supports only build, world and kernel; stage, packages and media remain Make-only");
+  if(strcmp(get("signing"),"unsigned"))fail("Bazel build backend requires unsigned output");
+  if(yes("incremental"))fail("Bazel build backend does not accept --incremental; it uses Bazel's declared action cache");
+  if(!oneof(get("build-profile"),"production|development"))fail("Bazel build backend does not support the debug build profile");
+  if(*get("kernel-dir"))fail("Bazel build backend requires the source-declared GENERIC kernel; --kernel-dir is unsupported");
+  if(strcmp(get("kernel"),"GENERIC"))fail("Bazel build backend currently supports only the source-declared GENERIC kernel");
+  for(size_t i=0;i<nitems(paths);i++)if(!empty_make_config(get(paths[i])))
+   fail("Bazel build backend refuses nonempty Make configuration overrides");
+  if(!*get("bazel-inputs"))fail("Bazel build backend requires --bazel-inputs with format-5 SDK and offline repository inputs");
+  if(!selected("bazel") && access(get("bazel"),F_OK)<0)fail("Bazel build backend requires --bazel (Bazel 9 or later)");
+  canonical("bazel");regular(get("bazel"),false);
+  if(access(get("bazel"),X_OK)<0)fail("--bazel must be executable");
+  canonical("bazel-inputs");regular(get("bazel-inputs"),false);
+ } else if(selected("bazel") || selected("bazel-inputs")) {
+  if(!action("bazel-test"))fail("--bazel and --bazel-inputs apply only to --build-backend=bazel or bazel-test");
+ }
+ if(!*get("kernel") || strspn(get("kernel"),"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")!=strlen(get("kernel")))fail("kernel must be a configuration name");
  if(*get("kernel-dir")){canonical("kernel-dir");regular(format("%s/%s",get("kernel-dir"),get("kernel")),false);}
  /* Actions that build a world: BSM audit is mandatory. */
  if(oneof(request.action,"build|world|stage|packages|media")){
@@ -970,6 +1004,28 @@ plan(void)
   else args(s,"--bzlmod-inputs",get("bazel-modules"),NULL);
   return;
  }
+ if(request.bazel_backend) {
+  const char *actions[2];size_t count=0;
+  if(action("build")){actions[count++]="world";actions[count++]="kernel";}
+  else actions[count++]=request.action;
+  for(size_t i=0;i<count;i++){
+   const char *kind=actions[i];
+   const char *input=format("%s/bazel-%s-inputs.json",request.run,kind);
+   s=step(format("bazel-%s-inputs",kind));
+   args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
+       "--template",get("bazel-inputs"),"--output",input,"--action",kind,
+       "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
+       "--production",request.production?"yes":"no",NULL);
+   const char *qualified_input=action("build")?format("%s/bazel-%s-inputs.json",request.run,kind):input;
+   const char *qualified_output=format("%s/bazel-%s",request.run,kind);
+   s=step(format("bazel-%s",kind));
+   args(s,PYTHON,SOURCE "/tools/build/bazel/native-qualify.py",
+       "--src",SOURCE,"--objtop",OBJECT "/usr/src/amd64.amd64",
+       "--bazel",get("bazel"),"--output",qualified_output,"--jobs",format("%u",request.jobs),
+       "--inputs",qualified_input,"--target-arch",request.arch,NULL);
+  }
+  return;
+ }
  if(action("loader-build")) {
   s=step("loader-build");args(s,PYTHON,HELPERS "loader_build.py","--anchors",get("loader-anchors"),"--output",get("output"),"--jobs",format("%u",request.jobs),NULL);return;
  }
@@ -985,6 +1041,7 @@ plan(void)
  if(action("boot-observe")){s=step("boot-observe");args(s,PYTHON,SOURCE "/tools/test/boot-observe/run.py","--policy",get("boot-observation-policy"),"--work",get("output"),NULL);return;}
  if(action("boot-check") || action("boot-stage")) {
   if(action("boot-stage")){s=step("kernel-test-option-check");args(s,"sh",KERNEL_TEST_CHECK,"-a",get("boot-archive"),NULL);s=step("kernel-mandatory-option-check");args(s,"sh",KERNEL_MANDATORY_CHECK,"-a",get("boot-archive"),NULL);}
+
   s=step(request.action);args(s,PYTHON,HELPERS "generation_boot.py","--image",get("boot-image"),"--boot-archive",get("boot-archive"),"--image-receipt",get("image-receipt"),NULL);if(action("boot-stage"))args(s,"--output",get("output"),NULL);if(*get("boot-generated"))args(s,"--generated",get("boot-generated"),NULL);if(*get("boot-policy"))args(s,"--boot-policy",get("boot-policy"),NULL);if(*get("boot-verity-image"))args(s,"--verity-image",get("boot-verity-image"),"--verity-descriptor",get("boot-verity-descriptor"),NULL);if(*get("boot-root-path"))args(s,"--root-path",get("boot-root-path"),NULL);if(*get("boot-signing-key"))args(s,"--signing-key",get("boot-signing-key"),"--signing-certificate",get("boot-signing-certificate"),"--openssl",get("boot-openssl"),NULL);if(*get("boot-efi-path"))args(s,"--efi-path",get("boot-efi-path"),"--efi-signer",get("boot-efi-signer"),"--efi-signature-verifier",get("boot-efi-signature-verifier"),"--loader-build-receipt",get("boot-loader-build"),"--loader-build-sha256",get("boot-loader-build-sha256"),"--manifest-verifier",get("boot-manifest-verifier"),NULL);if(*get("boot-efi-signing-key"))args(s,"--efi-signing-key",get("boot-efi-signing-key"),"--efi-signing-certificate",get("boot-efi-signing-certificate"),NULL);if(*get("boot-media-makefs"))args(s,"--media-makefs",get("boot-media-makefs"),"--media-mkimg",get("boot-media-mkimg"),"--efi-fallback-name",get("boot-efi-fallback"),"--esp-mib",get("boot-esp-mib"),"--boot-free-percent",get("boot-free-percent"),NULL);return;
  }
  if(action("image")) {
@@ -1133,13 +1190,13 @@ json_string(const char *s)
 static void
 show_request(void)
 {
- if(!request.json){printf("build-bsd: action=%s cpus=%u kernel=%s production=%s bundle-signing-mode=%s target=%s/%s board=%s\n",request.action,request.jobs,get("kernel"),request.production?"yes":"no",get("signing"),request.target,request.arch,get("board"));puts(action("bazel-test")?(*get("bazel-inputs")?"qualification: scope=source-configured-qualification workspace-mode=explicit-inputs bazel=9-or-later runtime=selected-by-inputs system-backend=not-qualified":"qualification: scope=bazel-compile-comparison bazel=9-or-later module-resolution=offline-pinned-lockfile make-install-reference=requested runtime=not-performed system-backend=not-qualified"):firmware_test()?"security: verification-scope=firmware-only boot-verification=qemu-qualification-requested system-image-verification=not-performed root-protection-verification=not-performed":action("loader-build")?"security: verification-scope=trusted-builder-loader-compilation boot-verification=not-performed root-protection-verification=not-performed activation-authorized=no":action("inventory")?"security: verification-scope=package-payload-inventory input-authentication=not-performed activation-authorized=no":action("inventory-audit")?"security: verification-scope=selected-package-review-inventory input-authentication=not-performed program-compatibility-verification=not-performed authority-assigned=no":action("state-storage")?"security: verification-scope=offline-state-provisioning generation-authentication=not-performed activation-authorized=no":action("snapshot")?"security: verification-scope=signed-repository-snapshot consumer-verification=requested generation-authentication=not-performed activation-authorized=no":action("compose-config")?"security: verification-scope=explicit-configuration-composition input-authentication=not-performed service-policy-validation=not-performed activation-authorized=no":action("boot-observe")?"security: verification-scope=installed-boot-observation boot-verification=not-performed program-compatibility-verification=not-performed activation-authorized=no":action("boot-stage")?"security: verification-scope=boot-transport-makefs-input generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("boot-check")?"security: verification-scope=collected-boot-transport-consistency generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("image")?"security: verification-scope=trusted-builder-filesystem-image input-authentication=not-performed generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("construct")?"security: verification-scope=trusted-builder-construction input-authentication=not-performed generation-authentication=not-performed activation-authorized=no":action("deploy")?"security: verification-scope=packages-bundles-and-filesystem generation-authentication=not-performed boot-verification=not-performed root-protection-verification=not-performed":action("reconcile")?"security: verification-scope=offline-filesystem-reconciliation input-authentication=not-performed boot-verification=not-performed root-protection-verification=not-performed":action("secureboot-test")?"security: verification-scope=uefi-and-loader boot-verification=qemu-qualification-requested system-image-verification=qemu-qualification-requested root-protection-verification=not-performed bootstrap-integrity-verification=kernel-dependent program-compatibility-verification=bounded-vm-fixture-requested":"security: verification-scope=system-bundles boot-verification=not-performed root-protection-verification=not-performed");printf("publication: kernel-test-option-configuration=%s kernel-test-option-binary-check=%s kernel-mandatory-option-configuration=%s kernel-mandatory-option-binary-check=%s\n",kernel_option_configuration(),kernel_option_binary_check(),kernel_mandatory_configuration(),kernel_option_binary_check());
+ if(!request.json){printf("build-bsd: action=%s cpus=%u kernel=%s production=%s bundle-signing-mode=%s target=%s/%s board=%s backend=%s\n",request.action,request.jobs,get("kernel"),request.production?"yes":"no",get("signing"),request.target,request.arch,get("board"),request.bazel_backend?"bazel":"bsd-make");puts(request.bazel_backend?"qualification: scope=configured-Bazel-world-kernel-compilation system-backend=not-qualified tests=not-selected stage=not-built packages=not-built publication=not-performed":action("bazel-test")?(*get("bazel-inputs")?"qualification: scope=source-configured-qualification workspace-mode=explicit-inputs bazel=9-or-later runtime=selected-by-inputs system-backend=not-qualified":"qualification: scope=bazel-compile-comparison bazel=9-or-later module-resolution=offline-pinned-lockfile make-install-reference=requested runtime=not-performed system-backend=not-qualified"):firmware_test()?"security: verification-scope=firmware-only boot-verification=qemu-qualification-requested system-image-verification=not-performed root-protection-verification=not-performed":action("loader-build")?"security: verification-scope=trusted-builder-loader-compilation boot-verification=not-performed root-protection-verification=not-performed activation-authorized=no":action("inventory")?"security: verification-scope=package-payload-inventory input-authentication=not-performed activation-authorized=no":action("inventory-audit")?"security: verification-scope=selected-package-review-inventory input-authentication=not-performed program-compatibility-verification=not-performed authority-assigned=no":action("state-storage")?"security: verification-scope=offline-state-provisioning generation-authentication=not-performed activation-authorized=no":action("snapshot")?"security: verification-scope=signed-repository-snapshot consumer-verification=requested generation-authentication=not-performed activation-authorized=no":action("compose-config")?"security: verification-scope=explicit-configuration-composition input-authentication=not-performed service-policy-validation=not-performed activation-authorized=no":action("boot-observe")?"security: verification-scope=installed-boot-observation boot-verification=not-performed program-compatibility-verification=not-performed activation-authorized=no":action("boot-stage")?"security: verification-scope=boot-transport-makefs-input generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("boot-check")?"security: verification-scope=collected-boot-transport-consistency generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("image")?"security: verification-scope=trusted-builder-filesystem-image input-authentication=not-performed generation-authentication=not-performed boot-verification=not-performed activation-authorized=no":action("construct")?"security: verification-scope=trusted-builder-construction input-authentication=not-performed generation-authentication=not-performed activation-authorized=no":action("deploy")?"security: verification-scope=packages-bundles-and-filesystem generation-authentication=not-performed boot-verification=not-performed root-protection-verification=not-performed":action("reconcile")?"security: verification-scope=offline-filesystem-reconciliation input-authentication=not-performed boot-verification=not-performed root-protection-verification=not-performed":action("secureboot-test")?"security: verification-scope=uefi-and-loader boot-verification=qemu-qualification-requested system-image-verification=qemu-qualification-requested root-protection-verification=not-performed bootstrap-integrity-verification=kernel-dependent program-compatibility-verification=bounded-vm-fixture-requested":"security: verification-scope=system-bundles boot-verification=not-performed root-protection-verification=not-performed");printf("publication: kernel-test-option-configuration=%s kernel-test-option-binary-check=%s kernel-mandatory-option-configuration=%s kernel-mandatory-option-binary-check=%s\n",kernel_option_configuration(),kernel_option_binary_check(),kernel_mandatory_configuration(),kernel_option_binary_check());
   /* A profile without ports publishes the kernel identity and no hardware packages. */
   if(request.packages && !request.hardware)puts("hardware: backend=kernel-identity-only hardware-packages=none hardware-compilation=not-performed");
   return;}
  printf("{\"schema\":\"org.5bsd.build-plan.v1\",\"record\":\"request\",\"action\":");json_string(request.action);
- const char *names[]={"target","target_arch","kernel","board","build_profile","signing","signing_scope","build_backend","hardware_backend","verification_scope","boot_verification","root_protection_verification","system_image_verification","bootstrap_integrity_verification","program_compatibility_verification","kernel_test_option_configuration","kernel_test_option_binary_check","kernel_mandatory_option_configuration","kernel_mandatory_option_binary_check"};
- const char *values[]={request.target,request.arch,get("kernel"),get("board"),get("build-profile"),get("signing"),"system-bundles",backend.name,(request.packages && !request.hardware)?"kernel-identity-only":"native-ports",action("bazel-test")?(*get("bazel-inputs")?(!strcmp(request.arch,"amd64")?"native-configured-qualification":"cross-configured-qualification"):"bazel-compile-comparison"):firmware_test()?"firmware-only":action("loader-build")?"trusted-builder-loader-compilation":action("inventory")?"package-payload-inventory":action("inventory-audit")?"selected-package-review-inventory":action("state-storage")?"offline-state-provisioning":action("snapshot")?"signed-repository-snapshot":action("compose-config")?"explicit-configuration-composition":action("boot-observe")?"installed-boot-observation":action("boot-stage")?"boot-transport-makefs-input":action("boot-check")?"collected-boot-transport-consistency":action("image")?"trusted-builder-filesystem-image":action("construct")?"trusted-builder-construction":action("deploy")?"packages-bundles-and-filesystem":action("reconcile")?"offline-filesystem-reconciliation":action("secureboot-test")?"uefi-and-loader":"system-bundles",action("secureboot-test")?"qemu-qualification-requested":"not-performed","not-performed",(action("secureboot-test") && !firmware_test())?"qemu-qualification-requested":"not-performed",(action("secureboot-test") && !firmware_test())?"kernel-dependent":"not-performed",(action("secureboot-test") && !firmware_test())?"bounded-vm-fixture-requested":"not-performed",kernel_option_configuration(),kernel_option_binary_check(),kernel_mandatory_configuration(),kernel_option_binary_check()};
+ const char *names[]={"target","target_arch","kernel","board","build_profile","signing","signing_scope","build_backend","hardware_backend","verification_scope","system_backend_qualification","boot_verification","root_protection_verification","system_image_verification","bootstrap_integrity_verification","program_compatibility_verification","kernel_test_option_configuration","kernel_test_option_binary_check","kernel_mandatory_option_configuration","kernel_mandatory_option_binary_check"};
+ const char *values[]={request.target,request.arch,get("kernel"),get("board"),get("build-profile"),get("signing"),"system-bundles",request.bazel_backend?"bazel":backend.name,request.bazel_backend?"not-invoked":(request.packages && !request.hardware)?"kernel-identity-only":"native-ports",request.bazel_backend?"configured-Bazel-world-kernel-compilation":action("bazel-test")?(*get("bazel-inputs")?(!strcmp(request.arch,"amd64")?"native-configured-qualification":"cross-configured-qualification"):"bazel-compile-comparison"):firmware_test()?"firmware-only":action("loader-build")?"trusted-builder-loader-compilation":action("inventory")?"package-payload-inventory":action("inventory-audit")?"selected-package-review-inventory":action("state-storage")?"offline-state-provisioning":action("snapshot")?"signed-repository-snapshot":action("compose-config")?"explicit-configuration-composition":action("boot-observe")?"installed-boot-observation":action("boot-stage")?"boot-transport-makefs-input":action("boot-check")?"collected-boot-transport-consistency":action("image")?"trusted-builder-filesystem-image":action("construct")?"trusted-builder-construction":action("deploy")?"packages-bundles-and-filesystem":action("reconcile")?"offline-filesystem-reconciliation":action("secureboot-test")?"uefi-and-loader":"system-bundles",request.bazel_backend?"not-qualified":"not-requested",action("secureboot-test")?"qemu-qualification-requested":"not-performed","not-performed",(action("secureboot-test") && !firmware_test())?"qemu-qualification-requested":"not-performed",(action("secureboot-test") && !firmware_test())?"kernel-dependent":"not-performed",(action("secureboot-test") && !firmware_test())?"bounded-vm-fixture-requested":"not-performed",kernel_option_configuration(),kernel_option_binary_check(),kernel_mandatory_configuration(),kernel_option_binary_check()};
  for(size_t i=0;i<nitems(names);i++){printf(",\"%s\":",names[i]);json_string(values[i]);}if(action("bazel-test"))printf(",\"make_install_reference\":\"%s\",\"bazel_minimum_major\":9,\"module_resolution\":\"%s\"",*get("bazel-inputs")?"not-performed":"requested",*get("bazel-inputs")?"native-inputs":"offline-pinned-lockfile");printf(",\"jobs\":%u}\n",request.jobs);
 }
 static void

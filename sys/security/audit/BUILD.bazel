@@ -14,7 +14,11 @@ _GENERIC_SOURCES = ["audit.c", "audit_arg.c", "audit_bsm.c", "audit_bsm_db.c", "
     "bsm_domain.c", "bsm_errno.c", "bsm_fcntl.c", "bsm_socket_type.c", "bsm_token.c", "audit_ret.c"]
 _GENERIC_DEPS = ["//sys/dev/dq:headers", ":internal_headers", "//sys/security/mac:framework_headers",
     "//sys/netinet:pcb_headers", "//sys/netinet:ipv4_wire_headers"]
-amd64_generic_kernel_objects(name = "generic", srcs = _GENERIC_SOURCES, deps = _GENERIC_DEPS)
+# amd64 has a source-specific audit_ret target below for its additional
+# compatibility headers. Keep the source in the shared ARM64 list, but do not
+# compile a second amd64 object with the same output name.
+_AMD64_GENERIC_SOURCES = [src for src in _GENERIC_SOURCES if src != "audit_ret.c"]
+amd64_generic_kernel_objects(name = "generic", srcs = _AMD64_GENERIC_SOURCES, deps = _GENERIC_DEPS)
 load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
 cross_generic_kernel_objects(arch = "arm64", name = "generic", srcs = _GENERIC_SOURCES, deps = _GENERIC_DEPS)
 

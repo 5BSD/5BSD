@@ -9,9 +9,12 @@ record = {'schema': 'org.5bsd.build-plan.v1', 'record': kind}
 if kind == 'request':
     names = ('action', 'target', 'target_arch', 'kernel', 'board', 'build_profile',
              'signing', 'jobs', 'build_backend', 'hardware_backend')
-    if len(values) != len(names):
+    extra = ('verification_scope', 'system_backend_qualification')
+    if len(values) not in (len(names), len(names) + len(extra)):
         raise SystemExit('invalid request record')
     record.update(zip(names, values))
+    if len(values) > len(names):
+        record.update(zip(extra, values[len(names):]))
     record['jobs'] = int(record['jobs'])
 elif kind == 'step':
     if len(values) < 3:
