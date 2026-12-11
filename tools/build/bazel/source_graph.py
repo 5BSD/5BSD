@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import re
 from pathlib import Path
 import shutil
@@ -399,7 +400,9 @@ def qualify(config, args):
 def _qualify(config, args, state):
     required={'format','toolchain-workspace','toolchain-receipt','java-home',
               'repository-cache','distdirs','targets','tests'}
-    if not required <= set(config) or set(config) - required - {'build-settings', 'target-kind', 'execution-log-format', 'action-cache', 'build-state'} or type(config['format']) is not int or config['format']!=5:
+    optional = {'build-settings', 'target-kind', 'execution-log-format', 'action-cache',
+                'build-state', 'bootstrap-sdk-receipt'}
+    if not required <= set(config) or set(config) - required - optional or type(config['format']) is not int or config['format']!=5:
         raise ValueError('exact format-5 source graph configuration required')
     cache_policy = action_cache_settings(config)
     log_format = execution_log_format(config)
@@ -431,6 +434,30 @@ def _qualify(config, args, state):
         any(p==out or p.is_relative_to(out) or (p.is_dir() and out.is_relative_to(p)) for p in protected)):
         raise ValueError('fresh nonoverlapping /usr/obj output required')
     sdk=selected['toolchain-workspace'];receipt=json.loads(selected['toolchain-receipt'].read_text())
+    bootstrap_receipt = None
+    if 'bootstrap-sdk-receipt' in config:
+        bootstrap_path = Path(config['bootstrap-sdk-receipt'])
+        if not bootstrap_path.is_absolute():
+            raise ValueError('absolute external bootstrap SDK receipt required')
+        bootstrap_path = bootstrap_path.resolve(strict=True)
+        if (not bootstrap_path.is_relative_to('/usr/obj') or
+                bootstrap_path.is_relative_to(args.objtop.resolve(strict=True)) or
+                not bootstrap_path.is_file()):
+            raise ValueError('external bootstrap SDK receipt must be a file under /usr/obj outside OBJTOP')
+        import bootstrap_sdk_workspace
+        import bootstrap_sdk_inputs
+        import bootstrap_sdk_manifest
+        host_arch = {'amd64': 'amd64', 'x86_64': 'amd64',
+                     'arm64': 'arm64', 'aarch64': 'arm64'}.get(platform.machine().lower())
+        if host_arch is None:
+            raise ValueError('unsupported bootstrap SDK execution host architecture')
+        bootstrap_target = {'amd64': 'amd64', 'aarch64': 'arm64',
+                            'arm64': 'arm64'}.get(args.target_arch)
+        if bootstrap_target is None:
+            raise ValueError('external bootstrap SDK supports amd64 and arm64 targets only')
+        bootstrap_receipt = bootstrap_sdk_workspace.verify_workspace(
+            bootstrap_path, sdk, host_arch=host_arch,
+            target_arch=bootstrap_target)
     validate_sdk_toolchains(receipt)
     platforms = platform_arguments(config, args.target_arch, receipt)
     settings = frontend_setting_arguments(compiler_triple_settings(
@@ -456,6 +483,19 @@ def _qualify(config, args, state):
     verification['snapshot'] = sdk_digests.verify(receipt['snapshot'], root=sdk,
         jobs=args.jobs, prefix='SDK snapshot changed: ')
     bound_files=[args.inputs.resolve(),args.bazel.resolve(),selected['toolchain-receipt'],Path(__file__).resolve(),Path(bep_artifacts.__file__).resolve(),Path(test_reports.__file__).resolve(),Path(userland_sdk.__file__).resolve(),Path(sdk_copy.__file__).resolve(),Path(sdk_digests.__file__).resolve(),Path(bsd_toolchain.__file__).resolve(),src/'MODULE.bazel',src/'MODULE.bazel.lock',src/'REPO.bazel']
+    if bootstrap_receipt is not None:
+        for field in ('inputs', 'execution_host_dependencies'):
+            records = receipt.get(field)
+            if not isinstance(records, dict):
+                raise ValueError('external bootstrap toolchain receipt lacks ' + field)
+            for value in records:
+                dependency = Path(value).resolve()
+                if (dependency.is_relative_to(args.objtop.resolve(strict=True)) or
+                        dependency.is_relative_to('/usr/obj/usr/src')):
+                    raise ValueError('external bootstrap toolchain receipt depends on source-tree Make OBJTOP: ' + value)
+        bound_files.extend([bootstrap_path, Path(bootstrap_sdk_workspace.__file__).resolve(),
+                            Path(bootstrap_sdk_inputs.__file__).resolve(),
+                            Path(bootstrap_sdk_manifest.__file__).resolve()])
     if source_receipt:
         bound_files.append(source_receipt)
     bindings={str(p):digest(p) for p in bound_files}
@@ -605,7 +645,15 @@ def _qualify(config, args, state):
             raise ValueError('verified distdir inputs changed during qualification')
         staged_cache_after = bsd_toolchain.verify_repository_cache(staged_cache)
         log_digest = digest(log_path)
-        (out/'receipt.json').write_text(json.dumps(dict(status='passed',scope='selected maintained BUILD targets',target_architecture=args.target_arch,target_kind=config.get('target-kind','userland'),action_cache=action_cache,test_execution=('host-artifacts' if host_artifacts_only else 'userland') if config['tests'] else 'none',targets=config['targets'],tests=tests,test_reports=reports,target_inventory_sha256=digest(out/'target-inventory.json'),test_inventory_sha256=digest(out/'test-inventory.json'),test_artifact_build=test_artifact_build,artifacts=artifacts,build_state=str(state),bazel_output_user_root=str(user_root),sdk_repository=str(repository),input_sha256=bindings,sdk_verification=dict(path=str(out/'sdk-verification.json'),sha256=digest(out/'sdk-verification.json'),phases=verification),offline_inputs={'repository_cache':str(selected['repository-cache']),'repository_cache_sha256':cache_digest,'repository_cache_entries':cache_entries,'staged_repository_cache':str(staged_cache),'staged_repository_cache_before':{'sha256':staged_digest,'entries':staged_entries},'staged_repository_cache_after':{'sha256':staged_cache_after[0],'entries':staged_cache_after[1]},'distdirs':len(distdirs),'distdir_sha256':distdir_digest,'distdir_files':distdir_files,'source_inputs_unchanged':True},profile=dict(path=str(profile_path),sha256=digest(profile_path)),execution_log_sha256=log_digest,execution_log=dict(format=log_format,path=str(log_path),bytes=log_path.stat().st_size,sha256=log_digest),limitations=['time -l measures '+CLIENT_RUSAGE_SCOPE+'; not complete build resource accounting.','Bazel PASSED describes action success; see test_reports for passing, skipped and expected-failure case counts.','Prepared Make-built SDK; no world/kernel/bootstrap qualification.','No installation, package parity, publication or performance comparison established.']),indent=2)+'\n')
+        limitations = ['time -l measures '+CLIENT_RUSAGE_SCOPE+'; not complete build resource accounting.',
+                       'Bazel PASSED describes action success; see test_reports for passing, skipped and expected-failure case counts.',
+                       'No source-built bootstrap qualification, package parity, publication or performance comparison established.',
+                       'No installation performed.']
+        if bootstrap_receipt is None:
+            limitations.append('Prepared Make-built SDK; no world/kernel/bootstrap qualification.')
+        else:
+            limitations.append('External bootstrap SDK workspace bytes were verified; signature trust is not configured and the associated toolchain receipt inputs were checked to exclude source-tree Make OBJTOP.')
+        (out/'receipt.json').write_text(json.dumps(dict(status='passed',scope='selected maintained BUILD targets',target_architecture=args.target_arch,target_kind=config.get('target-kind','userland'),action_cache=action_cache,test_execution=('host-artifacts' if host_artifacts_only else 'userland') if config['tests'] else 'none',targets=config['targets'],tests=tests,test_reports=reports,target_inventory_sha256=digest(out/'target-inventory.json'),test_inventory_sha256=digest(out/'test-inventory.json'),test_artifact_build=test_artifact_build,artifacts=artifacts,build_state=str(state),bazel_output_user_root=str(user_root),sdk_repository=str(repository),external_bootstrap_sdk=({'receipt':str(bootstrap_path),'manifest_sha256':bootstrap_receipt['source_input']['bootstrap_sdk']['manifest_sha256'],'archive_sha256':bootstrap_receipt['source_input']['bootstrap_sdk']['archive_sha256'],'signature_verified':bootstrap_receipt['source_input']['bootstrap_sdk']['signature_verified']} if bootstrap_receipt else None),input_sha256=bindings,sdk_verification=dict(path=str(out/'sdk-verification.json'),sha256=digest(out/'sdk-verification.json'),phases=verification),offline_inputs={'repository_cache':str(selected['repository-cache']),'repository_cache_sha256':cache_digest,'repository_cache_entries':cache_entries,'staged_repository_cache':str(staged_cache),'staged_repository_cache_before':{'sha256':staged_digest,'entries':staged_entries},'staged_repository_cache_after':{'sha256':staged_cache_after[0],'entries':staged_cache_after[1]},'distdirs':len(distdirs),'distdir_sha256':distdir_digest,'distdir_files':distdir_files,'source_inputs_unchanged':True},profile=dict(path=str(profile_path),sha256=digest(profile_path)),execution_log_sha256=log_digest,execution_log=dict(format=log_format,path=str(log_path),bytes=log_path.stat().st_size,sha256=log_digest),limitations=limitations),indent=2)+'\n')
         print(out/'receipt.json')
     except Exception as error:
         failure = dict(status='failed', error=str(error), input_sha256=bindings)

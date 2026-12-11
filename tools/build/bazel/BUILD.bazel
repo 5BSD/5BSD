@@ -68,6 +68,13 @@ exports_files(["kernel_config.py"], visibility = ["//visibility:public"])
 exports_files(["kernel_build_tree.py"], visibility = ["//visibility:public"])
 exports_files(["tree_file.py"])
 
+bsd_python_test(
+    name = "bootstrap_sdk_workspace_test",
+    src = "bootstrap-sdk-workspace-test.py",
+    data = ["bootstrap_sdk_workspace.py", "bootstrap_sdk_inputs.py",
+            "bootstrap_sdk_manifest.py"],
+)
+
 exports_files(["kernel_version.py"])
 
 exports_files(["module_exports.py"])

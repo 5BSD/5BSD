@@ -25,6 +25,7 @@ class BuildBsdInputsTest(unittest.TestCase):
             'format': 5, 'toolchain-workspace': '/usr/obj/sdk',
             'toolchain-receipt': '/usr/obj/sdk.json', 'java-home': '/usr/local/openjdk',
             'repository-cache': '/usr/obj/cache', 'distdirs': [],
+            'bootstrap-sdk-receipt': '/usr/obj/external-sdk/receipt.json',
             'targets': ['//placeholder:target'], 'tests': [],
             'build-settings': {'//tools/build/bazel/config:kernel_debug': False},
         }))
@@ -59,6 +60,8 @@ class BuildBsdInputsTest(unittest.TestCase):
         config = self.load()
         self.assertEqual(config['target-kind'], 'userland')
         self.assertEqual(config['targets'], ['//:world_installation_candidates'])
+        self.assertEqual(config['bootstrap-sdk-receipt'],
+                         '/usr/obj/external-sdk/receipt.json')
         self.assertEqual(config['tests'], [])
         self.assertIs(config['build-settings']['//tools/build/bazel/config:malloc_production'], True)
         self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)
