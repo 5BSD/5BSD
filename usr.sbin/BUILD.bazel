@@ -107,6 +107,7 @@ _ARCHIVES = [
     "//usr.sbin/quot:install_archive",
     "//usr.sbin/rarpd:install_archive",
     "//usr.sbin/rmt:install_archive",
+    "//usr.sbin/rwhod:install_archive",
     "//usr.sbin/reclaimstat:install_archive",
     "//usr.sbin/rpcbind:install_archive",
     "//usr.sbin/rpc.lockd:install_archive",
