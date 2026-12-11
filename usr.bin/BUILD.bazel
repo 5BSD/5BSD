@@ -177,6 +177,7 @@ _ARCHIVES = [
     "//usr.bin/xargs:install_archive",
     "//usr.bin/xinstall:install_archive",
     "//usr.bin/xo:install_archive",
+    "//usr.bin/xopo:install_archive",
     "//usr.bin/xz:install_archive",
     "//usr.bin/xzdec:install_archive",
     "//usr.bin/yes:install_archive",

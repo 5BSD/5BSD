@@ -12,8 +12,10 @@ MAN=	xopo.1
 CFLAGS+=-I${LIBXOSRC}/libxo
 
 # XXX For xo_config.h
-CFLAGS+=-I${SRCTOP}/lib/libxo
+CFLAGS+=-I${SRCTOP}/lib/libxo/libxo
 
 LIBADD=	xo util
+
+CWARNFLAGS+=	-Wno-error=unused-but-set-variable
 
 .include <bsd.prog.mk>
