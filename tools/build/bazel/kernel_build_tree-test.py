@@ -13,7 +13,7 @@ import kernel_build_tree as tree
 
 
 class KernelBuildTreeTest(unittest.TestCase):
-    def fixture(self, root):
+    def fixture(self, root, architecture="amd64"):
         source = root / "config"
         source.mkdir()
         files = {
@@ -28,7 +28,8 @@ class KernelBuildTreeTest(unittest.TestCase):
         }
         for name, data in files.items():
             (source / name).write_bytes(data)
-        (source / "machine").symlink_to("/usr/src/sys/amd64/include")
+        include = "/usr/src/sys/amd64/include" if architecture == "amd64" else "/usr/src/sys/arm64/include"
+        (source / "machine").symlink_to(include)
         kernel = root / "kernel"
         kernel.write_bytes(b"GENERIC kernel bytes\n")
         return source, kernel
@@ -48,6 +49,20 @@ class KernelBuildTreeTest(unittest.TestCase):
                 self.assertTrue((destination / name).is_file(), name)
             self.assertEqual((destination / "machine").readlink(),
                              Path("/usr/src/sys/amd64/include"))
+
+    def test_arm64_bundle_preserves_only_target_machine_alias(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, kernel = self.fixture(root, "aarch64")
+            archive = root / "arm64.tar"
+            digest = tree.create(source, kernel, archive, "aarch64")
+            destination = root / "arm64-out"
+            tree.extract(archive, destination, expected_sha256=digest,
+                         architecture="aarch64")
+            self.assertEqual((destination / "machine").readlink(),
+                             Path("/usr/src/sys/arm64/include"))
+            with self.assertRaisesRegex(ValueError, "Make kernel include alias"):
+                tree.extract(archive, root / "wrong-arch", architecture="amd64")
 
     def test_rejects_unreviewed_symlinks_at_creation(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -17,10 +17,15 @@ REQUIRED_PATHS = (
     "opt_global.h", "opt_platform.h", "config.c", "env.c", "hints.c",
     "kernel",
 )
-AMD64_SYMLINKS = {
+ARCH_SYMLINKS = {
+    "amd64": {
     "machine": "/usr/src/sys/amd64/include",
     "x86": "/usr/src/sys/x86/include",
     "i386": "/usr/src/sys/i386/include",
+    },
+    "aarch64": {
+        "machine": "/usr/src/sys/arm64/include",
+    },
 }
 
 
@@ -40,11 +45,11 @@ def _relative(name):
     return path
 
 
-def _link_target(member, target):
+def _link_target(member, target, architecture):
     if not target or "\\" in target or any(ord(c) < 32 or ord(c) == 127 for c in target):
         raise ValueError("unsafe kernel build tree symlink target")
     if target.startswith("/"):
-        if AMD64_SYMLINKS.get(str(member)) != target:
+        if ARCH_SYMLINKS.get(architecture, {}).get(str(member)) != target:
             raise ValueError("absolute kernel build tree symlink is not a Make kernel include alias")
         return
     raise ValueError("relative kernel build tree symlink is not part of the AMD64 Make contract")
@@ -64,10 +69,12 @@ def _tar_info(name, mode, kind, size=0, linkname=""):
     return info
 
 
-def create(tree, kernel, output):
+def create(tree, kernel, output, architecture="amd64"):
     tree = Path(tree)
     kernel = Path(kernel)
     output = Path(output)
+    if architecture not in ARCH_SYMLINKS:
+        raise ValueError("unsupported kernel build tree architecture")
     if not tree.is_dir() or not kernel.is_file():
         raise ValueError("config tree and kernel binary must be regular Bazel inputs")
     records = []
@@ -99,7 +106,7 @@ def create(tree, kernel, output):
                 archive.addfile(_tar_info(str(relative) + "/", st.st_mode, tarfile.DIRTYPE))
             elif stat.S_ISLNK(st.st_mode):
                 target = os.readlink(path)
-                _link_target(relative, target)
+                _link_target(relative, target, architecture)
                 archive.addfile(_tar_info(str(relative), st.st_mode, tarfile.SYMTYPE,
                                           linkname=target))
             elif stat.S_ISREG(st.st_mode):
@@ -114,9 +121,11 @@ def create(tree, kernel, output):
     return _sha256_file(output)
 
 
-def extract(archive_path, destination, *, expected_sha256=None):
+def extract(archive_path, destination, *, expected_sha256=None, architecture="amd64"):
     archive_path = Path(archive_path)
     destination = Path(destination)
+    if architecture not in ARCH_SYMLINKS:
+        raise ValueError("unsupported kernel build tree architecture")
     if expected_sha256 is not None:
         digest = _sha256_file(archive_path)
         if digest != expected_sha256:
@@ -162,7 +171,7 @@ def extract(archive_path, destination, *, expected_sha256=None):
                     else:
                         target.mkdir(mode=mode or 0o755)
                 elif member.issym():
-                    _link_target(relative, member.linkname)
+                    _link_target(relative, member.linkname, architecture)
                     os.symlink(member.linkname, target)
                 elif member.isreg():
                     total += member.size
@@ -202,15 +211,18 @@ def main():
     bundle.add_argument("tree", type=Path)
     bundle.add_argument("kernel", type=Path)
     bundle.add_argument("output", type=Path)
+    bundle.add_argument("--arch", choices=tuple(ARCH_SYMLINKS), default="amd64")
     unpack = sub.add_parser("extract")
     unpack.add_argument("archive", type=Path)
     unpack.add_argument("destination", type=Path)
     unpack.add_argument("--sha256")
+    unpack.add_argument("--arch", choices=tuple(ARCH_SYMLINKS), default="amd64")
     args = parser.parse_args()
     if args.command == "create":
-        print(create(args.tree, args.kernel, args.output))
+        print(create(args.tree, args.kernel, args.output, args.arch))
     else:
-        print(extract(args.archive, args.destination, expected_sha256=args.sha256))
+        print(extract(args.archive, args.destination, expected_sha256=args.sha256,
+                      architecture=args.arch))
 
 
 if __name__ == "__main__":

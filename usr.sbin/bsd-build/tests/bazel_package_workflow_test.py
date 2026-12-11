@@ -22,24 +22,24 @@ SPEC.loader.exec_module(WORKFLOW)
 
 
 class BazelPackageWorkflowTest(unittest.TestCase):
-    def test_arm64_kernel_receipt_remains_identity_only(self):
+    def test_arm64_kernel_receipt_binds_build_tree_bundle(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             qualification = root / "qualification"
             capture = qualification / "artifacts"
             capture.mkdir(parents=True)
-            payload = b"ARM64 GENERIC kernel"
-            (capture / "kernel").write_bytes(payload)
+            payload = b"ARM64 GENERIC KERNBUILDDIR bundle"
+            (capture / "bundle.tar").write_bytes(payload)
             manifest = {"format": 1, "targets": [{
-                "target": {"label": "//sys/arm64/conf:generic_kernel"},
-                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic/kernel",
-                             "file": "kernel", "size": len(payload),
+                "target": {"label": "//sys/arm64/conf:generic_kernel_build_tree"},
+                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
+                             "file": "bundle.tar", "size": len(payload),
                              "sha256": hashlib.sha256(payload).hexdigest()}]}]}
             encoded = json.dumps(manifest).encode()
             (capture / "manifest.json").write_bytes(encoded)
             (qualification / "receipt.json").write_text(json.dumps({
                 "status": "passed", "target_kind": "kernel", "target_architecture": "aarch64",
-                "targets": ["//sys/arm64/conf:generic_kernel"],
+                "targets": ["//sys/arm64/conf:generic_kernel_build_tree"],
                 "artifacts": {"manifest": "artifacts/manifest.json",
                               "sha256": hashlib.sha256(encoded).hexdigest()}}))
             kernel, digest = WORKFLOW.verify_kernel_artifact(qualification, "aarch64")
@@ -288,6 +288,23 @@ class BazelPackageWorkflowTest(unittest.TestCase):
         self.assertIn("HARDWARE_BACKEND=native-ports", amd64)
         self.assertIn("HARDWARE_PORT_LIST=/usr/src/release/tools/hardware-ports.amd64", amd64)
         self.assertIn("PORTSDIR=/usr/obj/5BSD-ports", amd64)
+
+        arm64 = WORKFLOW.maintained_system_packages_command(
+            src=Path("/usr/src"), jobs=16, objtop=Path("/usr/obj/usr/src/arm64.aarch64"),
+            arch="aarch64", abi="FreeBSD:16:aarch64",
+            repository_root=root / "repo-arm64",
+            complete=root / "repo-arm64/FreeBSD:16:aarch64/test.complete",
+            base_repository=root / "base-arm64/FreeBSD:16:aarch64/latest-built",
+            import_record=root / "import-arm64.json",
+            repo_manifest=root / "manifest-arm64.json", hardware_repo=root / "hardware-arm64",
+            hardware_profile=Path("/usr/src/release/tools/hardware-ports.aarch64"),
+            hardware_backend="native-ports", ports=Path("/usr/obj/5BSD-ports"),
+            kernel_build=root / "bazel-kernel-build-tree",
+            pkg=Path("/usr/local/sbin/pkg-static"), source_receipt=root / "source.json")
+        self.assertEqual(arm64[-1], "system-packages")
+        self.assertIn("KERNBUILDDIR=/usr/obj/work/bazel-kernel-build-tree", arm64)
+        self.assertIn("HARDWARE_BACKEND=native-ports", arm64)
+        self.assertIn("HARDWARE_PORT_LIST=/usr/src/release/tools/hardware-ports.aarch64", arm64)
 
 
 if __name__ == "__main__":

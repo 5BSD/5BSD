@@ -398,7 +398,9 @@ class HardwarePackages(unittest.TestCase):
 
     def test_maintained_profiles_select_their_backends(self):
         tools = SRC / 'release/tools'
-        self.assertIsNone(host.parse_profile((tools / 'hardware-ports.aarch64').read_bytes()))
+        self.assertEqual(host.parse_profile((tools / 'hardware-ports.aarch64').read_bytes()),
+                         ['net/wifi-firmware-kmod@release',
+                          'comms/iwmbt-firmware', 'comms/rtlbt-firmware'])
         self.assertTrue(host.parse_profile((tools / 'hardware-ports.amd64').read_bytes()))
 
     def test_profile_must_select_the_planned_backend(self):

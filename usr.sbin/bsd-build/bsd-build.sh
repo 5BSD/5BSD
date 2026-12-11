@@ -318,6 +318,11 @@ esac
 if [ "$action" = packages ] && [ "$build_backend" = bazel ] && [ -z "$hardware_profile" ]; then
     hardware_profile=/usr/src/release/tools/hardware-ports.$target_arch
 fi
+if [ "$action" = packages ] && [ "$build_backend" = bazel ] && [ "$cross" = yes ] &&
+    [ -r "$hardware_profile" ] &&
+    awk 'NF && $1 !~ /^#/ && $1 != "no-hardware-ports" { found=1 } END { exit !found }' "$hardware_profile"; then
+    fail 'Bazel native hardware ports require a target-native builder'
+fi
 # Use the adapter shipped with this frontend, never a backend path from the environment.
 backend_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
 if [ -f "$backend_dir/bsd-make.subr" ]; then
@@ -542,15 +547,20 @@ if [ "$build_backend" = bazel ]; then
         run_step bazel-packages-inputs /usr/local/bin/python3.12 /usr/src/tools/build/bazel/build_bsd_inputs.py \
             --template "$bazel_inputs" --output "$input" --action packages \
             --arch "$target_arch" --kernel "$kernel" --jobs "$jobs" --production "$production"
+        kernel_input=$run/bazel-packages-kernel-inputs.json
         host_objtop=/usr/obj/usr/src/amd64.amd64
         case "$host_arch" in
         arm64|aarch64) host_objtop=/usr/obj/usr/src/arm64.aarch64;;
         riscv|riscv64) host_objtop=/usr/obj/usr/src/riscv.riscv64;;
         esac
+        run_step bazel-packages-kernel-inputs /usr/local/bin/python3.12 /usr/src/tools/build/bazel/build_bsd_inputs.py \
+            --template "$bazel_inputs" --output "$kernel_input" --action kernel-tree \
+            --arch "$target_arch" --kernel "$kernel" --jobs "$jobs" --production "$production" \
+            --src /usr/src --objtop "$host_objtop"
         if [ "$hardware_profile" = /usr/src/release/tools/hardware-ports.$target_arch ] &&
             grep -q '^no-hardware-ports$' "$hardware_profile"; then backend=kernel-identity-only; else backend=native-ports; fi
         set -- --src /usr/src --obj "$run" --objtop "$host_objtop" --bazel "$bazel" \
-            --inputs "$input" --arch "$target_arch" --jobs "$jobs" --pkg "$package_tool" \
+            --inputs "$input" --kernel-inputs "$kernel_input" --arch "$target_arch" --jobs "$jobs" --pkg "$package_tool" \
             --ports "$ports" --publish-repository "$publish_repository" \
             --hardware-profile "$hardware_profile" --hardware-backend "$backend" \
             --source-receipt "$run/source-provenance.json"

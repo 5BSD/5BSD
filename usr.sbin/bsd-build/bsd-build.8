@@ -1609,15 +1609,17 @@ and combined-publication checks. It may advance the repository's
 link only after complete publication and provenance verification;
 .Fl -candidate-publication
 leaves that link unchanged. Package publication does not install packages or
-reboot the host. Only the GENERIC kernel is currently supported. The package
-workflow separately qualifies the GENERIC kernel. On AMD64 it also qualifies
-a deterministic bundle of the GENERIC configuration output directory and
-kernel, validates its paths and file types, extracts it under
+reboot the host. Only the GENERIC kernel is currently supported. The package workflow
+separately qualifies the GENERIC kernel tree on AMD64 and ARM64. It qualifies a
+deterministic bundle of the configuration output directory and kernel,
+validates its paths and file types, extracts it under
 .Pa /usr/obj ,
 and checks the kernel hash against the package before import. The tree
 contains config-generated headers and sources used by native port modules;
 Make continues to run system-packages and the hardware publication checks.
-ARM64 package builds retain kernel identity checks without a native-port tree.
+Native hardware profiles require a target-native builder. ARM64's maintained
+profile selects Wi-Fi firmware and both Bluetooth firmware ports; cross-host
+Bazel package plans reject that profile before qualification.
 Nonempty src.conf, make.conf or
 source-environment overrides, custom kernel directories, incremental mode,
 debug profile and signed bundle output are rejected because their semantics

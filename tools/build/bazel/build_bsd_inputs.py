@@ -136,8 +136,6 @@ def prepare(template, output, action, arch, kernel, jobs, production,
         elif item == 'packages':
             selected['targets'] = [f'//:{arch}_system_packages']
         elif item == 'kernel-tree':
-            if arch != 'amd64':
-                raise ValueError('Make native ports consume a full Bazel KERNBUILDDIR bundle on AMD64 only')
             selected['targets'] = [f'//sys/{arch}/conf:generic_kernel_build_tree']
         else:
             selected['targets'] = [f'//sys/{arch}/conf:generic_kernel']

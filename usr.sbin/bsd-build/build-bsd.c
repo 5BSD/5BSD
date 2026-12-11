@@ -1045,7 +1045,7 @@ plan(void)
    s=step("bazel-packages-kernel-inputs");
    args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
        "--template",get("bazel-inputs"),"--output",kernel_input,"--action",
-       !strcmp(request.arch,"amd64")?"kernel-tree":"kernel",
+       "kernel-tree",
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);

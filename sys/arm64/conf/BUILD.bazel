@@ -694,6 +694,18 @@ load("//tools/build/bazel:bsd_kernel_installation.bzl", "kernel_installation")
 kernel_installation(name = "install_manifest", kernel = ":generic_kernel",
     debug = ":generic_kernel_debug", epoch = 0)
 
+load("//tools/build/bazel:bsd_kernel_build_tree.bzl", "bsd_kernel_build_tree")
+bsd_kernel_build_tree(
+    name = "generic_kernel_build_tree",
+    config_tree = ":generic_config",
+    kernel = ":generic_kernel",
+    architecture = "aarch64",
+    python = "@bsd_sdk//toolchain:extra_python",
+    python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["@bsd_sdk//toolchain:python_stdlib"],
+    visibility = ["//visibility:public"],
+)
+
 # Dcons module option selected by the ARM64 GENERIC configuration.
 bsd_tree_file(name = "opt_dcons", tree = ":generic_config", member = "opt_dcons.h",
     output = "generic_options/opt_dcons.h", python = "@bsd_sdk//toolchain:extra_python",

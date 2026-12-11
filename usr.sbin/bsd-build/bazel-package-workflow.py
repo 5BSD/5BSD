@@ -152,8 +152,8 @@ def verify_kernel_artifact(qualification, arch):
         target = "//sys/amd64/conf:generic_kernel_build_tree"
         expected_name = "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar"
     elif arch == "aarch64":
-        target = "//sys/arm64/conf:generic_kernel"
-        expected_name = "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic/kernel"
+        target = "//sys/arm64/conf:generic_kernel_build_tree"
+        expected_name = "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar"
     else:
         raise SystemExit("Bazel kernel packages are declared only for AMD64 and ARM64")
     if (receipt.get("status") != "passed" or receipt.get("target_kind") != "kernel" or
@@ -218,29 +218,23 @@ def verify_kernel_package_binding(package_qualification, kernel_qualification, a
             helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(helper)
             extract_kernel_build_tree = helper.extract
-        if arch == "amd64":
-            tree_kernel_digest = extract_kernel_build_tree(
-                kernel_artifact, stage, expected_sha256=artifact_digest)
-            bundle_digest = artifact_digest
-        else:
-            stage.mkdir(mode=0o700)
-            tree_kernel_digest = artifact_digest
-            (stage / "kernel").write_bytes(kernel_artifact.read_bytes())
-            bundle_digest = None
+        tree_kernel_digest = extract_kernel_build_tree(
+            kernel_artifact, stage, expected_sha256=artifact_digest,
+            architecture=arch)
+        bundle_digest = artifact_digest
         if tree_kernel_digest != package_digest:
             raise SystemExit("Bazel GENERIC KERNBUILDDIR kernel does not match the kernel package")
         identity = {
             "format": 1, "status": "verified", "architecture": arch,
             "target": ("//sys/amd64/conf:generic_kernel_build_tree" if arch == "amd64"
-                       else "//sys/arm64/conf:generic_kernel"),
+                       else "//sys/arm64/conf:generic_kernel_build_tree"),
             "artifact_sha256": bundle_digest,
             "kernel_sha256": tree_kernel_digest,
             "kernel_qualification_receipt_sha256": hashlib.sha256(
                 (Path(kernel_qualification) / "receipt.json").read_bytes()).hexdigest(),
             "package_qualification_receipt_sha256": hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
             "package_archive_sha256": kernel_packages[0][2],
-            "scope": ("Bazel config-generated KERNBUILDDIR plus GENERIC kernel; Make system-packages orchestrates native ports"
-                      if arch == "amd64" else "ARM64 GENERIC kernel identity only"),
+            "scope": "Bazel config-generated KERNBUILDDIR plus GENERIC kernel; Make system-packages orchestrates native ports",
         }
         (stage / "kernel-identity.json").write_text(
             json.dumps(identity, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -277,12 +271,11 @@ def main():
         parser.error("--inputs must be a regular file")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
-    if args.hardware_backend == "native-ports" and args.arch != "amd64":
-        parser.error("native-ports Bazel publication is currently supported only on AMD64")
     expected_profile = {
         ("amd64", "kernel-identity-only"): src / "release/tools/hardware-ports.amd64-identity",
         ("aarch64", "kernel-identity-only"): src / "release/tools/hardware-ports.aarch64",
         ("amd64", "native-ports"): src / "release/tools/hardware-ports.amd64",
+        ("aarch64", "native-ports"): src / "release/tools/hardware-ports.aarch64",
     }[(args.arch, args.hardware_backend)]
     if args.hardware_profile.resolve(strict=True) != expected_profile.resolve(strict=True):
         parser.error("Bazel package action requires the maintained profile for its selected hardware backend")

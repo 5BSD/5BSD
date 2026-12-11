@@ -11,6 +11,8 @@ def _impl(ctx):
     archive = ctx.actions.declare_file(ctx.label.name + ".tar")
     args = ctx.actions.args()
     args.add(ctx.file._runner.path)
+    args.add("create")
+    args.add("--arch", ctx.attr.architecture)
     args.add(tree_files[0].path)
     args.add(kernel_files[0].path)
     args.add(archive.path)
@@ -30,6 +32,8 @@ def _impl(ctx):
 bsd_kernel_build_tree = rule(implementation = _impl, attrs = {
     "config_tree": attr.label(mandatory = True),
     "kernel": attr.label(mandatory = True),
+    "architecture": attr.string(mandatory = True,
+                                 values = ["amd64", "aarch64"]),
     "python": attr.label(executable = True, allow_single_file = True,
                          cfg = "exec", mandatory = True),
     "python_home": attr.label(allow_single_file = True, cfg = "exec", mandatory = True),

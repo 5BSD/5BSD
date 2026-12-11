@@ -851,11 +851,14 @@ assert not any(a.startswith(("PORTSDIR=","DISTDIR=")) for a in packages["argv"])
     printf '# nothing\n' > empty
     atf_check -s not-exit:0 -o empty -e match:'empty hardware profile' "$tool" plan packages --arch "$foreign" --hardware-profile "$(pwd)/empty"
     atf_check -s not-exit:0 -o empty -e match:'empty hardware profile' "$tool" plan packages --hardware-profile "$(pwd)/empty"
-    # The maintained arm64 profile has no ports, so a cross builder plans it
-    # by default; a target without a maintained profile is told which file.
+    # ARM64 firmware ports require a target-native builder. An ARM64 host may
+    # plan the maintained profile; an AMD64 host must fail before any build.
     if [ "$(uname -p)" != aarch64 ]; then
+        atf_check -s not-exit:0 -o empty -e match:'native hardware backend cannot publish a foreign target' "$tool" plan packages --arch arm64
+        atf_check -s not-exit:0 -o empty -e match:'native hardware backend cannot publish a foreign target' "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs /usr/src/tools/build/bazel/bazel9.json
+    else
         atf_check -s exit:0 -o save:plan -e empty "$tool" plan packages --arch arm64
-        atf_check -s exit:0 -o ignore grep '^hardware: backend=kernel-identity-only ' plan
+        atf_check -s exit:0 -o ignore grep '^hardware: backend=native-ports ' plan
         atf_check -s exit:0 -o ignore grep '^system-packages:.* HARDWARE_PORT_LIST=[^ ]*/release/tools/hardware-ports.aarch64 ' plan
     fi
     atf_check -s not-exit:0 -o empty -e match:'readable hardware profile: .*/release/tools/hardware-ports.riscv64$' "$tool" plan packages --arch riscv64
