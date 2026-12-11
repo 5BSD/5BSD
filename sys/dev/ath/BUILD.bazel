@@ -679,6 +679,12 @@ amd64_generic_module_objects(name = "if_ath_if_ath_drv_module", srcs = ["if_ath_
     deps = ["//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
 
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "if_ath_drv_module", srcs = ["if_ath_drv.c"],
+    deps = ["//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:ath_kernel_opt_ah_header"],
+    warning_flags = ["-Wno-unused-but-set-variable"])
+
 amd64_generic_module_objects(name = "ath_dfs_if_ath_dfs_module", srcs = ["if_ath_dfs.c"],
     deps = ["//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:ath_kernel_opt_ah_header"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + ["-Wno-unused-but-set-variable"])
