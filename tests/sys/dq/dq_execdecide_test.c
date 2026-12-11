@@ -1813,19 +1813,30 @@ ATF_TC_BODY(x7_deadline_and_signals, tc)
 	struct kid k;
 	struct sv s;
 	char text[32], buf[32];
-	uint64_t dead, timeouts;
+	uint64_t dead, posted, timeouts;
 	int status;
 
 	image(tc, "image");
 	caps_save();
 	sv_init(&s, true);
-	/* No answer. */
+	/*
+	 * No answer.  The case waits for the kid, not for the decision's
+	 * record: a decision the reader has not read by the deadline is
+	 * withdrawn unread, so waiting for its record could wait for ever
+	 * on a loaded guest.  posted +1 and timeout +1 (counted by the
+	 * cause since L5) show it was posted and ended at the deadline.
+	 */
 	sysctl_set_int(EG_DEADLINE, 500);
+	posted = xd_counter("posted");
 	timeouts = xd_counter("timeout");
 	dead = xd_counter("dead");
-	held_kid(&s, &k, &a, &d);
+	sv_hold(&s, true, 0);
+	kid_arg_init(&a);
+	kid_arg_step(&a, KS_EXEC, "./image");
+	kid_run(s.q, &k, NULL, kid_body, &a);
 	check_exit(kid_finish(&k, text, sizeof(text)), 0, "the kid");
 	ATF_CHECK_MSG(strcmp(text, "E5") == 0, "unanswered: \"%s\"", text);
+	ATF_CHECK_EQ(posted + 1, xd_counter("posted"));
 	ATF_CHECK_EQ(timeouts + 1, xd_counter("timeout"));
 	ATF_CHECK_EQ_MSG(dead, xd_counter("dead"), "a deadline counted dead");
 	/* A caught signal, SA_RESTART: posted again. */
