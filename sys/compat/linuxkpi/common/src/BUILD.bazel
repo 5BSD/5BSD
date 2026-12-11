@@ -730,3 +730,12 @@ cross_generic_module_objects(arch = "arm64", name = "bnxt_re_lkpi_iic_if_module"
     copts = ["-Isys/compat/linuxkpi/common/include", "-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"],
     local_defines = ["CONFIG_INFINIBAND_USER_MEM"], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"],
     preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
+
+
+# ARM64 ipoib module's LinuxKPI IIC interface generated from GENERIC.
+cross_generic_module_objects(arch = "arm64", name = "ipoib_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
+    deps = [":lkpi_iic_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + ["-Wno-cast-qual", "-Wno-pointer-arith"],
+    copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"],
+    local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"],
+    preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])

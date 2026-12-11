@@ -110,6 +110,15 @@ cc_library(name = "krping_opt_inet_header", hdrs = [":opt_inet"],
 cc_library(name = "krping_opt_inet6_header", hdrs = [":opt_inet6"],
     strip_include_prefix = "generic_options", visibility = ["//sys/contrib/rdma/krping:__pkg__"])
 
+
+# ARM64 GENERIC option headers used by the OFED IPoIB module.
+cc_library(name = "rdma_module_opt_inet_header", hdrs = [":opt_inet"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/ofed/drivers/infiniband/ulp/ipoib:__pkg__"])
+cc_library(name = "rdma_module_opt_inet6_header", hdrs = [":opt_inet6"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/ofed/drivers/infiniband/ulp/ipoib:__pkg__"])
+cc_library(name = "rdma_module_opt_ofed_header", hdrs = [":opt_ofed"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/ofed/drivers/infiniband/ulp/ipoib:__pkg__"])
+
 bsd_tree_file(name = "opt_platform", tree = ":generic_config", member = "opt_platform.h",
     output = "generic_options/opt_platform.h", python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json",

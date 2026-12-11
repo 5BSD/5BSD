@@ -817,6 +817,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/nvmf/nvmf_tcp:arm64_module_product",
     "//sys/modules/nvmf/nvmf_transport:arm64_module_product",
     "//sys/modules/nvmf/nvmft:arm64_module_product",
+    "//sys/modules/ipoib:arm64_module_product",
     "//sys/modules/opensolaris:arm64_module_product",
     "//sys/modules/ossl:arm64_module_product",
     "//sys/modules/ow/ow:arm64_module_product",
