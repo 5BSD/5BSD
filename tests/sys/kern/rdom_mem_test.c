@@ -774,6 +774,39 @@ ATF_TC_BODY(r5_token_edges_unchecked, tc)
 	    "misuse_count() == m0 + 1");
 }
 
+/*
+ * The production misuse path: a kernel without INVARIANTS that carries the
+ * test driver (kern.ident ends in NODEBUG).  With the survive knob off, a
+ * double release is counted, logged (rate limited) and ignored: no panic, no
+ * charge.  On a kernel with INVARIANTS it would panic (case m12), so skip.
+ */
+MEM_TC(m5c_production_misuse_path);
+ATF_TC_BODY(m5c_production_misuse_path, tc)
+{
+	char ident[64];
+	size_t len = sizeof(ident);
+	u_long m0;
+	int rfd, d;
+
+	need_driver();
+	if (sysctlbyname("kern.ident", ident, &len, NULL, 0) != 0 ||
+	    strstr(ident, "NODEBUG") == NULL)
+		atf_tc_skip("DEFERRED_PRODUCTION_KERNEL_TIER: the misuse path "
+		    "without a panic needs a kernel without INVARIANTS and with "
+		    "the test driver (GENERIC-TEST-NODEBUG)");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 0));
+	rfd = root_fd();
+	d = mkdom(rfd, "m5c", NULL);
+	m0 = misuse_count();
+	ATF_REQUIRE_EQ(0, tm_reserve(d, 0, 100, NULL));
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);
+	tm_op(RDOM_TEST_MEM_RELEASE, 0);
+	tm_op(RDOM_TEST_MEM_RELEASE, 0);	/* double release */
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);		/* commit of a free token */
+	ATF_CHECK_EQ(m0 + 2, misuse_count());
+	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
+}
+
 /* ------------------------------------------------------------------ M6 --- */
 
 static int
@@ -1334,6 +1367,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, m7_limit_lowered_after_read);
 	ATF_TP_ADD_TC(tp, r7_no_validation_after_charge);
 	ATF_TP_ADD_TC(tp, m5b_racing_reserve_of_one_token);
+	ATF_TP_ADD_TC(tp, m5c_production_misuse_path);
 	ATF_TP_ADD_TC(tp, m8_limit_lowered_after_charge);
 	ATF_TP_ADD_TC(tp, r8_setter_does_not_see_the_charge);
 	ATF_TP_ADD_TC(tp, m9_stress);
