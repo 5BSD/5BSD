@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+
+_DIRECTORY = "/usr/tests/sys/netinet6/frag6"
+_TESTS = ["frag6_02", "frag6_03", "frag6_04", "frag6_05", "frag6_06", "frag6_07",
+    "frag6_08", "frag6_09", "frag6_10", "frag6_11", "frag6_12", "frag6_13",
+    "frag6_14", "frag6_15", "frag6_16", "frag6_17", "frag6_18", "frag6_19", "frag6_20"]
+_FILES = ["sniffer.py"] + [p + ".py" for p in _TESTS]
+
+[bsd_script_wrapper(name = p, body = p + ".sh", interpreter = "/usr/libexec/atf-sh",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"],
+    redirect = "@bsd_sdk//toolchain:stdout_redirect") for p in _TESTS]
+[bsd_install_file(name = p + "_install", src = ":" + p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+    for p in _TESTS]
+[bsd_install_file(name = p + "_install", src = p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+    for p in _FILES]
+bsd_install_file(name = "frag6_subr_install", src = "frag6.subr",
+    destination = _DIRECTORY + "/frag6.subr", owner = "root", group = "wheel", mode = "0444",
+    install_tags = ["package=tests"])
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = _TESTS,
+    interfaces = {p: "atf" for p in _TESTS},
+    metadata = {p: json.encode({"is_exclusive": True}) for p in _TESTS})
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest",
+    entries = [":kyuafile_install", ":frag6_subr_install"] +
+        [":" + p + "_install" for p in _TESTS + _FILES])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], debug = True, visibility = ["//tests:__pkg__"])

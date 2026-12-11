@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+
+_DIRECTORY = "/usr/tests/sys/netinet6"
+_ATF_SHELL = ["exthdr", "mld", "scapyi386", "redirect", "divert", "forward6",
+    "output6", "lpm6", "fibs6", "ndp", "proxy_ndp", "addr6"]
+_PYTEST = ["test_ip6_output.py"]
+_FILES = ["exthdr.py", "mld.py", "scapyi386.py", "ra.py", "redirect.py"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+_METADATA = {p: {"execenv": "jail", "execenv_jail_params": "vnet allow.raw_sockets"}
+    for p in ["divert", "exthdr", "forward6", "ndp", "output6", "proxy_ndp", "redirect", "scapyi386", "addr6"]}
+_METADATA["output6"]["required_programs"] = "python"
+_METADATA["test_ip6_output.py"] = {"required_programs": "pytest"}
+
+[bsd_script_wrapper(name = p, body = p + ".sh", interpreter = "/usr/libexec/atf-sh",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"],
+    redirect = "@bsd_sdk//toolchain:stdout_redirect") for p in _ATF_SHELL]
+bsd_script_wrapper(name = "test_ip6_output_py", body = "test_ip6_output.py",
+    interpreter = "/usr/libexec/atf_pytest_wrapper -P /usr/tests",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"],
+    redirect = "@bsd_sdk//toolchain:stdout_redirect")
+[bsd_install_file(name = p + "_install", src = ":" + p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+    for p in _ATF_SHELL]
+bsd_install_file(name = "test_ip6_output_install", src = ":test_ip6_output_py",
+    destination = _DIRECTORY + "/test_ip6_output.py", owner = "root", group = "wheel",
+    mode = "0555", install_tags = ["package=tests"])
+[bsd_install_file(name = p + "_install", src = p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+    for p in _FILES]
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = sorted(_ATF_SHELL + _PYTEST),
+    subdirectories = ["frag6"],
+    interfaces = {p: "atf" for p in _ATF_SHELL + _PYTEST},
+    metadata = {p: json.encode(v) for p, v in _METADATA.items()})
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest",
+    entries = [":kyuafile_install", ":test_ip6_output_install"] +
+        [":" + p + "_install" for p in _ATF_SHELL + _FILES])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], debug = True, visibility = ["//tests:__pkg__"])
