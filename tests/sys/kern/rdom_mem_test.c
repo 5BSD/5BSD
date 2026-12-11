@@ -526,8 +526,17 @@ static void
 repair_all(void)
 {
 	struct rdom_test_mem r;
+	char name[96];
 	int i;
 
+	/* A check that failed early can leave a reserver parked: let it go. */
+	for (i = 0; pause_points[i] != NULL; i++) {
+		snprintf(name, sizeof(name), "debug.rdom.%s_pause", pause_points[i]);
+		(void)set_uint(name, 0);
+		snprintf(name, sizeof(name), "debug.rdom.%s_pause_release",
+		    pause_points[i]);
+		(void)set_uint(name, 1);
+	}
 	(void)mutate_knob(0);
 	memset(&r, 0, sizeof(r));
 	r.op = RDOM_TEST_MEM_DRAIN;
