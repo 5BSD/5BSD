@@ -854,6 +854,8 @@ config_setting(name = "ssp_enabled", flag_values = {":ssp": "true"}, visibility 
 string_flag(name = "package_name_prefix", build_setting_default = "5BSD", visibility = ["//visibility:public"])
 string_flag(name = "package_maintainer", build_setting_default = "re@5bsd.org", visibility = ["//visibility:public"])
 string_flag(name = "package_www", build_setting_default = "https://github.com/5BSD/5BSD", visibility = ["//visibility:public"])
+bool_flag(name = "source_packages", build_setting_default = False, visibility = ["//visibility:public"])
+config_setting(name = "source_packages_enabled", flag_values = {":source_packages": "true"}, visibility = ["//visibility:public"])
 bool_flag(name = "debug_files", build_setting_default = True, visibility = ["//visibility:public"])
 config_setting(name = "debug_files_enabled", flag_values = {":debug_files": "true"}, visibility = ["//visibility:public"])
 selects.config_setting_group(name = "tests_and_debug_files_enabled", match_all = [":tests_enabled", ":debug_files_enabled"], visibility = ["//visibility:public"])

@@ -9,12 +9,17 @@ load(":bsd_world_pkg_create.bzl", "bsd_world_pkg_create")
 load(":bsd_world_pkg_solver_test.bzl", "bsd_world_pkg_solver_test")
 load(":world_installation.bzl", "world_construction_inputs")
 
-def system_pkgbase(name, kernel_packages):
+def system_pkgbase(name, kernel_packages, kernel_packages_families = None,
+                   kernel_packages_installation = None,
+                   kernel_packages_world_modules = None, source_inputs = None):
     """Combine one explicit kernel graph with the source-selected world graph."""
+    families = kernel_packages_families if kernel_packages_families != None else kernel_packages + "_families"
+    installation = kernel_packages_installation if kernel_packages_installation != None else kernel_packages + "_installation"
+    world_modules = kernel_packages_world_modules if kernel_packages_world_modules != None else kernel_packages + "_world_modules"
     bsd_pkg_family_set(name = name + "_families", families = ["//packages:world_family_manifests",
-        kernel_packages + "_families"], visibility = ["//visibility:public"])
+        families], visibility = ["//visibility:public"])
     bsd_install_archive_set(name = name + "_installation", archives = ["//:fresh_world_contributions",
-        kernel_packages + "_installation", kernel_packages + "_world_modules"], visibility = ["//visibility:public"])
+        installation, world_modules], visibility = ["//visibility:public"])
     native.filegroup(name = name + "_payloads", srcs = [":" + name + "_installation"],
         output_group = "payload", visibility = ["//visibility:public"])
     bsd_install_payload_inventory(name = name + "_payload_inventory", installation = ":" + name + "_installation",
@@ -26,7 +31,8 @@ def system_pkgbase(name, kernel_packages):
         families = ":" + name + "_families", visibility = ["//visibility:public"])
     bsd_world_pkg_create(name = name, families = ":" + name + "_families", archives = ":" + name + "_installation",
         inventory = ":" + name + "_inventory", reconciliation = ":" + name + "_reconciliation",
-        abi_file = "//usr.bin/uname:uname", suffix_tags = suffixes, visibility = ["//visibility:public"])
+        abi_file = "//usr.bin/uname:uname", suffix_tags = suffixes,
+        source_inputs = source_inputs or [], visibility = ["//visibility:public"])
     bsd_world_pkg_solver_test(name = name + "_solver_test", packages = ":" + name,
         families = ":" + name + "_families", abi_file = "//usr.bin/uname:uname", size = "large", timeout = "long",
         visibility = ["//visibility:public"])

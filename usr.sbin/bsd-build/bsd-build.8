@@ -93,14 +93,16 @@ pointer advances only after combined publication and final source-provenance
 checks. Debug-malloc test publication is always a candidate and cannot advance
 .Pa latest .
 ARM64 currently supports the maintained kernel-identity-only profile. Standard
-AMD64 hardware publication remains gated: current Bazel package artifacts omit
-the
+AMD64 hardware publication remains gated until qualification provides a
+matching kernel build directory. Bazel emits the
 .Pa 5BSD-src
 and
 .Pa 5BSD-src-sys
-packages needed by native ports, and the qualification contract does not yet
-provide a matching kernel build directory. The action reports these artifact
-gaps after receipt validation and does not build base payloads with Make.
+packages from Git-tracked files inventoried against the captured source
+provenance receipt; package import checks those inventory bindings and archive
+hashes before native ports can consume them. The action reports any missing
+artifact or binding after receipt validation and does not build base payloads
+with Make.
 Bundle signing, verified boot, and protection against compromised root are
 separate properties; this publication path verifies only the checks it runs.
 World package creation rejects conflicting installation metadata before

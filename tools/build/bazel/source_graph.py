@@ -436,6 +436,18 @@ def _qualify(config, args, state):
     settings = frontend_setting_arguments(compiler_triple_settings(
         config.get('build-settings', {}), args.target_arch,
         config.get('target-kind', 'userland'), receipt), args.jobs)
+    source_packages = config.get('build-settings', {}).get('//tools/build/bazel/config:source_packages', False)
+    if type(source_packages) is not bool:
+        raise ValueError('source_packages must be an explicit boolean build setting')
+    source_receipt = None
+    if source_packages:
+        if args.source_receipt is None:
+            raise ValueError('source package graph requires a source-provenance receipt')
+        source_receipt_input = args.source_receipt.absolute()
+        source_receipt = source_receipt_input.resolve(strict=True)
+        if (source_receipt_input.is_symlink() or not source_receipt.is_file() or
+                not source_receipt.is_relative_to('/usr/obj')):
+            raise ValueError('source-provenance receipt must be a regular file under /usr/obj')
     host_artifacts_only = config.get('target-kind') in ('kernel', 'standalone') or args.target_arch != 'amd64'
     verification = {}
     for field in ('inputs', 'execution_host_dependencies'):
@@ -443,7 +455,10 @@ def _qualify(config, args, state):
             prefix='SDK input changed: ')
     verification['snapshot'] = sdk_digests.verify(receipt['snapshot'], root=sdk,
         jobs=args.jobs, prefix='SDK snapshot changed: ')
-    bindings={str(p):digest(p) for p in [args.inputs.resolve(),args.bazel.resolve(),selected['toolchain-receipt'],Path(__file__).resolve(),Path(bep_artifacts.__file__).resolve(),Path(test_reports.__file__).resolve(),Path(userland_sdk.__file__).resolve(),Path(sdk_copy.__file__).resolve(),Path(sdk_digests.__file__).resolve(),Path(bsd_toolchain.__file__).resolve(),src/'MODULE.bazel',src/'MODULE.bazel.lock',src/'REPO.bazel']}
+    bound_files=[args.inputs.resolve(),args.bazel.resolve(),selected['toolchain-receipt'],Path(__file__).resolve(),Path(bep_artifacts.__file__).resolve(),Path(test_reports.__file__).resolve(),Path(userland_sdk.__file__).resolve(),Path(sdk_copy.__file__).resolve(),Path(sdk_digests.__file__).resolve(),Path(bsd_toolchain.__file__).resolve(),src/'MODULE.bazel',src/'MODULE.bazel.lock',src/'REPO.bazel']
+    if source_receipt:
+        bound_files.append(source_receipt)
+    bindings={str(p):digest(p) for p in bound_files}
     out.mkdir(parents=True)
     module = 'module(name="bsd_sdk",version="0.0.0")\nbazel_dep(name="rules_cc",version="0.2.17")\nbazel_dep(name="platforms",version="1.0.0")\n'
     sdk_key = hashlib.sha256(json.dumps(dict(snapshot=receipt['snapshot'], module=module),sort_keys=True).encode()).hexdigest()
@@ -499,6 +514,11 @@ def _qualify(config, args, state):
               '--profile='+str(profile_path),
               '--execution_log_'+log_format+'_file='+str(log_path),'--noexecution_log_sort',
               *['--distdir='+str(p) for p in distdirs],*settings,*config['targets']]
+        if source_receipt:
+            command_index = argv.index('test' if config['tests'] else 'build')
+            argv[command_index + 1:command_index + 1] = [
+                '--repo_env=BSD_SOURCE_RECEIPT=' + str(source_receipt),
+                '--repo_env=BSD_PYTHON=' + sys.executable]
         env=dict(os.environ,JAVA_HOME=str(selected['java-home']),LC_ALL='C',BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN='1')
         query_target_inventory(argv, config['targets'], src, env, out, commands)
         expected, incompatible, selector_inventories = [], [], []

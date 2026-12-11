@@ -40,3 +40,9 @@ kernel_audit_repository = use_repo_rule("//tools/build/bazel:kernel_audit_reposi
 kernel_audit_repository(name = "kernel_audit_src", source_marker = "//:COPYRIGHT",
     python = "@bsd_sdk//toolchain:bin/extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json")
+
+# Source-package inputs are materialized only for maintained pkgbase builds and
+# are checked against build-bsd's source-provenance receipt before Bazel consumes them.
+source_package_repository = use_repo_rule("//tools/build/bazel:source_package_repository.bzl", "source_package_repository")
+source_package_repository(name = "source_package_inputs", source_marker = "//:COPYRIGHT",
+    provenance_helper = "//usr.sbin/bsd-build:source-provenance.py")

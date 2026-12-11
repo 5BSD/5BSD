@@ -59,7 +59,22 @@ bsd_install_archive_set(name = "sys_world_installation_archives", archives = [],
     visibility = ["//visibility:public"])
 
 load("//tools/build/bazel:system_installation.bzl", "system_pkgbase")
-system_pkgbase(name = "amd64_system_packages", kernel_packages = "//sys/amd64/conf:kernel_packages")
+system_pkgbase(name = "amd64_system_packages", kernel_packages = "//sys/amd64/conf:kernel_packages",
+    kernel_packages_families = "//sys/amd64/conf:kernel_packages_families_userland",
+    kernel_packages_installation = "//sys/amd64/conf:kernel_packages_installation_userland",
+    kernel_packages_world_modules = "//sys/amd64/conf:kernel_packages_world_modules_userland",
+    source_inputs = select({"//tools/build/bazel/config:source_packages_enabled": [
+        "@source_package_inputs//:inputs/src.tar", "@source_package_inputs//:inputs/src.json",
+        "@source_package_inputs//:inputs/src-sys.tar", "@source_package_inputs//:inputs/src-sys.json"],
+        "//conditions:default": []}))
+system_pkgbase(name = "arm64_system_packages", kernel_packages = "//sys/arm64/conf:kernel_packages",
+    kernel_packages_families = "//sys/arm64/conf:kernel_packages_families_userland",
+    kernel_packages_installation = "//sys/arm64/conf:kernel_packages_installation_userland",
+    kernel_packages_world_modules = "//sys/arm64/conf:kernel_packages_world_modules_userland",
+    source_inputs = select({"//tools/build/bazel/config:source_packages_enabled": [
+        "@source_package_inputs//:inputs/src.tar", "@source_package_inputs//:inputs/src.json",
+        "@source_package_inputs//:inputs/src-sys.tar", "@source_package_inputs//:inputs/src-sys.json"],
+        "//conditions:default": []}))
 
 load("//tools/build/bazel:bsd_pkg_image.bzl", "bsd_pkg_image")
 load("//tools/build/bazel:world_installation.bzl", "world_construction_inputs")

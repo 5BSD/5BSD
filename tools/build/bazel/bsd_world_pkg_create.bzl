@@ -101,8 +101,55 @@ def _create(ctx):
         arguments = ["-B", "-S", ctx.file._driver.path, "index", request.path],
         inputs = common_inputs + [request] + indexes, tools = ctx.files.runtime,
         outputs = [index], env = environment, use_default_shell_env = False, mnemonic = "BSDWorldPackageIndex")
-    return [DefaultInfo(files = depset(outputs + [index])),
+    source_outputs = _source_packages(ctx)
+    return [DefaultInfo(files = depset(outputs + source_outputs + [index])),
         OutputGroupInfo(metadata = depset(plans.values()), package_index = depset([index]))]
+
+def _source_packages(ctx):
+    if not ctx.files.source_inputs:
+        return []
+    inputs = {f.basename: f for f in ctx.files.source_inputs}
+    version = ctx.attr.version[BuildSettingInfo].value
+    prefix = ctx.attr.package_name_prefix[BuildSettingInfo].value
+    maintainer = ctx.attr.package_maintainer[BuildSettingInfo].value
+    www = ctx.attr.package_www[BuildSettingInfo].value
+    if not version or not prefix or not maintainer or not www:
+        fail("source package identity settings must be nonempty")
+    outputs = []
+    for name in ["src", "src-sys"]:
+        archive_name = name + ".tar"
+        manifest_name = name + ".json"
+        if archive_name not in inputs or manifest_name not in inputs:
+            fail("source package archive and manifest must be selected together: " + name)
+        output = ctx.actions.declare_file(ctx.label.name + "/" + prefix + "-" + name + "-" + version + ".pkg")
+        provenance_output = ctx.actions.declare_file(ctx.label.name + "/" + name + "-source-inputs.json")
+        request = ctx.actions.declare_file(ctx.label.name + "/source-" + name + ".inputs.json")
+        ctx.actions.write(request, json.encode(dict(package = name, version = version,
+            prefix = prefix, maintainer = maintainer, www = www,
+            archive = inputs[archive_name].path, inventory = inputs[manifest_name].path,
+            output = output.path, provenance_output = provenance_output.path,
+            pkg = ctx.executable.pkg.path, flua = ctx.executable.flua.path,
+            template = ctx.file._source_template.path, ucl_dir = ctx.file._source_ucl.dirname,
+            ucl_input = (ctx.file._source_ucl.path if name == "src" else ctx.file._source_sys_ucl.path),
+            generator = ctx.file._source_generator.path,
+            abi_file = ctx.file.abi_file.path, osversion_header = ctx.file.osversion_header.path,
+            epoch = ctx.attr.epoch[BuildSettingInfo].value,
+            threads = ctx.attr.threads[BuildSettingInfo].value)) + "\n")
+        runtime = ctx.files.runtime + ctx.files._flua_runtime
+        environment = {"PYTHONHOME": ctx.file.python_home.dirname, "PYTHONNOUSERSITE": "1",
+            "LC_ALL": "C", "LD_LIBRARY_PATH": ":".join(sorted(depset([f.dirname for f in runtime]).to_list()))}
+        ctx.actions.run(executable = ctx.attr.python[DefaultInfo].files_to_run,
+            arguments = ["-B", "-S", ctx.file._source_driver.path, request.path],
+            inputs = [request, ctx.file._source_driver, ctx.file._source_template,
+                ctx.file._source_generator, ctx.file.python_home, ctx.file.abi_file,
+                ctx.file.osversion_header, ctx.file._source_ucl, ctx.file._source_sys_ucl,
+                inputs[archive_name], inputs[manifest_name]],
+            tools = [ctx.attr.pkg[DefaultInfo].files_to_run, ctx.attr.flua[DefaultInfo].files_to_run] + runtime,
+            outputs = [output, provenance_output], env = environment, use_default_shell_env = False,
+            mnemonic = "BSDSourcePackageCreate")
+        outputs.append(output)
+        outputs.append(provenance_output)
+    return outputs
 
 bsd_world_pkg_create = rule(implementation = _create, attrs = {
     "families": attr.label(providers = [BsdPackageFamilySetInfo], mandatory = True),
@@ -118,9 +165,21 @@ bsd_world_pkg_create = rule(implementation = _create, attrs = {
     "epoch": attr.label(default = Label("//tools/build/bazel/config:package_epoch"), providers = [BuildSettingInfo]),
     "memory_mb": attr.int(default = 512),
     "pkg": attr.label(default = "@bsd_sdk//toolchain:extra_pkg", executable = True, allow_single_file = True, cfg = "exec"),
+    "source_inputs": attr.label_list(allow_files = True),
+    "version": attr.label(default = Label("//tools/build/bazel/config:package_version"), providers = [BuildSettingInfo]),
+    "package_name_prefix": attr.label(default = Label("//tools/build/bazel/config:package_name_prefix"), providers = [BuildSettingInfo]),
+    "package_maintainer": attr.label(default = Label("//tools/build/bazel/config:package_maintainer"), providers = [BuildSettingInfo]),
+    "package_www": attr.label(default = Label("//tools/build/bazel/config:package_www"), providers = [BuildSettingInfo]),
+    "flua": attr.label(default = "@bsd_sdk//toolchain:extra_flua", executable = True, allow_single_file = True, cfg = "exec"),
+    "_source_driver": attr.label(default = Label(":source_pkg_create.py"), allow_single_file = True),
+    "_source_generator": attr.label(default = Label("//release/packages:generate-ucl.lua"), allow_single_file = True),
+    "_source_template": attr.label(default = Label("//release/packages:template.ucl"), allow_single_file = True),
+    "_source_ucl": attr.label(default = Label("//release/packages/ucl:src-all.ucl"), allow_single_file = True),
+    "_source_sys_ucl": attr.label(default = Label("//release/packages/ucl:src-sys-all.ucl"), allow_single_file = True),
     "python": attr.label(default = "@bsd_sdk//toolchain:extra_python", executable = True, allow_single_file = True, cfg = "exec"),
     "python_home": attr.label(default = "@bsd_sdk//toolchain:python-home/runtime.json", allow_single_file = True, cfg = "exec"),
     "runtime": attr.label_list(default = ["@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_pkg_runtime"], allow_files = True, cfg = "exec"),
+    "_flua_runtime": attr.label_list(default = ["@bsd_sdk//toolchain:extra_flua_runtime"], allow_files = True, cfg = "exec"),
     "_driver": attr.label(default = Label(":world_pkg_create.py"), allow_single_file = True),
     "_modules": attr.label_list(default = [Label(":pkg_create.py"), Label(":package_symlinks.py")], allow_files = True),
 })

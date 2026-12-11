@@ -34,6 +34,7 @@ def prepare(template, output, action, arch, kernel, jobs, production):
         settings = dict(selected.get('build-settings', {}))
         settings['//tools/build/bazel/config:malloc_production'] = bool(production)
         settings['//tools/build/bazel/config:build_jobs'] = jobs
+        settings['//tools/build/bazel/config:source_packages'] = item == 'packages'
         selected['build-settings'] = settings
         if item == 'world':
             selected['targets'] = ['//:world_installation_candidates']

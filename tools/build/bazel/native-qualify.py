@@ -33,6 +33,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('src', 'objtop', 'bazel', 'output', 'inputs'):
         parser.add_argument('--'+name, type=Path, required=True)
+    parser.add_argument('--source-receipt', type=Path)
     parser.add_argument('--jobs', type=int, required=True)
     parser.add_argument('--target-arch', choices=('amd64', 'aarch64', 'riscv64'), default='amd64')
     args = parser.parse_args()
@@ -41,6 +42,8 @@ def main():
     bsd_toolchain.check_bazel_version(args.bazel)
     config = json.loads(args.inputs.read_text())
     if isinstance(config, dict) and type(config.get("format")) is int and config["format"] == 5:
+        if config.get('build-settings', {}).get('//tools/build/bazel/config:source_packages') and not args.source_receipt:
+            raise ValueError('source package qualification requires --source-receipt')
         source_graph.qualify(config, args)
         return
     if args.target_arch != 'amd64':

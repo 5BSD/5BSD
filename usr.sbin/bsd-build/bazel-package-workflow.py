@@ -22,6 +22,56 @@ import sys
 from importlib.machinery import SourceFileLoader
 
 
+def verify_source_package_inputs(qualification, manifest_path, receipt_path, arch):
+    provenance = SourceFileLoader(
+        "build_bsd_source_provenance",
+        str(Path(__file__).with_name("source-provenance.py"))).load_module()
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if receipt.get("source_tree_stable") is not True:
+        raise SystemExit("source provenance receipt is not finalized and stable")
+    binding = provenance.source_state_binding(receipt)
+    qualification_receipt = json.loads((qualification / "receipt.json").read_text(encoding="utf-8"))
+    captured_receipt_hash = qualification_receipt.get("inputs", {}).get(str(receipt_path.resolve()))
+    target_label, target_directory, _ = {
+        "amd64": ("//:amd64_system_packages", "amd64_system_packages", "amd64"),
+        "aarch64": ("//:arm64_system_packages", "arm64_system_packages", "aarch64"),
+    }[arch]
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    selected = [entry for entry in manifest.get("targets", [])
+                if isinstance(entry, dict) and isinstance(entry.get("target"), dict) and
+                entry["target"].get("label") == target_label]
+    if len(selected) != 1:
+        raise SystemExit("Bazel artifact manifest lacks exactly one selected system package target")
+    capture = qualification / "artifacts"
+    results = {}
+    expected_names = {"src-source-inputs.json", "src-sys-source-inputs.json"}
+    for output in selected[0].get("outputs", []):
+        if not isinstance(output, dict) or not isinstance(output.get("name"), str):
+            continue
+        name = output["name"]
+        if not name.endswith("-source-inputs.json"):
+            continue
+        if not name.startswith("bazel-out/freebsd-opt/bin/" + target_directory + "/"):
+            raise SystemExit("source inventory output is outside selected package target")
+        basename = Path(name).name
+        if basename not in expected_names or basename in results:
+            raise SystemExit("unexpected or duplicate source inventory output: " + basename)
+        payload_path = importer._contained_file(capture, output.get("file"), "source inventory")
+        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        if (payload.get("format") != 1 or payload.get("scope") != "git-tracked source package inputs" or
+                payload.get("source_binding_sha256") != binding or
+                payload.get("source_receipt_sha256") != captured_receipt_hash):
+            raise SystemExit("Bazel source inventory is not bound to the finalized source receipt")
+        digest = hashlib.sha256(payload_path.read_bytes()).hexdigest()
+        if (output.get("sha256") != digest or
+                output.get("size") != payload_path.stat().st_size):
+            raise SystemExit("Bazel source inventory output differs from the artifact manifest")
+        results[payload.get("package")] = payload
+    if set(results) != {"src", "src-sys"}:
+        raise SystemExit("Bazel system package target must emit both source inventories")
+    return results
+
+
 def run(argv):
     print("+", " ".join(map(str, argv)), flush=True)
     subprocess.run(list(map(str, argv)), check=True)
@@ -79,10 +129,12 @@ def main():
     run(("/usr/local/bin/python3.12", src / "tools/build/bazel/native-qualify.py",
          "--src", src, "--objtop", args.objtop, "--bazel", args.bazel,
          "--output", qualify, "--jobs", args.jobs, "--inputs", args.inputs,
-         "--target-arch", args.arch))
+         "--target-arch", args.arch, "--source-receipt", args.source_receipt))
 
     run(("/usr/local/bin/python3.12", src / "usr.sbin/bsd-build/source-provenance.py",
          "finalize", "--receipt", args.source_receipt, "--source", src))
+    source_package_inventories = verify_source_package_inputs(
+        qualify, qualify / "artifacts/manifest.json", args.source_receipt, args.arch)
     param_h = (src / "sys/sys/param.h").read_text(encoding="ascii")
     versions = re.findall(r"(?m)^\s*#\s*define\s+__FreeBSD_version\s+([0-9]+)\s*$", param_h)
     if len(versions) != 1:
@@ -100,6 +152,12 @@ def main():
                                       candidate, pkg_tool=args.pkg,
                                       object_root=object_root,
                                       source_binding=source_binding)
+    imported_by_name = {record["name"]: record for record in result["packages"]}
+    for package in ("src", "src-sys"):
+        record = imported_by_name.get("5BSD-" + package)
+        inventory = source_package_inventories[package]
+        if record is None or inventory.get("package_archive_sha256") != record["sha256"]:
+            raise SystemExit("imported source package differs from its source inventory: " + package)
     if args.hardware_backend == "native-ports":
         if result["target_architecture"] != "amd64":
             raise SystemExit("native-ports Bazel publication is currently supported only on AMD64")

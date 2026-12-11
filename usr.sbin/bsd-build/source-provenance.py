@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tarfile
 
 
 SCHEMA = 'org.5bsd.build-source-provenance.v1'
@@ -210,6 +211,88 @@ def check_source(receipt_path, source):
         raise ValueError('source provenance receipt records an unstable source tree')
 
 
+def source_package_inputs(receipt_path, source, output):
+    """Create declared source-package input archives from receipt-checked Git files."""
+    check_source(receipt_path, source)
+    source = os.path.realpath(source)
+    with open(receipt_path, encoding='utf-8') as stream:
+        receipt = json.load(stream)
+    raw = run_git(source, 'ls-files', '--recurse-submodules', '-z')
+    paths = sorted(set(item for item in raw.split(b'\0') if item))
+    inventories = {'src': [], 'src-sys': []}
+    root = os.fsencode(source)
+    for relative in paths:
+        if b'\n' in relative or b'\r' in relative:
+            raise ValueError('source package paths cannot contain line breaks')
+        path = os.path.join(root, relative)
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            record = {'path_b64': base64.b64encode(relative).decode('ascii'),
+                      'type': 'file', 'mode': stat.S_IMODE(info.st_mode),
+                      'size': info.st_size, 'sha256': hash_file(path)}
+        elif stat.S_ISLNK(info.st_mode):
+            target = os.fsencode(os.readlink(path))
+            record = {'path_b64': base64.b64encode(relative).decode('ascii'),
+                      'type': 'symlink', 'mode': stat.S_IMODE(info.st_mode),
+                      'target_b64': base64.b64encode(target).decode('ascii'),
+                      'sha256': hashlib.sha256(target).hexdigest()}
+        else:
+            continue
+        package = 'src-sys' if relative.startswith(b'sys/') else 'src'
+        inventories[package].append((relative, path, record))
+    if not inventories['src'] or not inventories['src-sys']:
+        raise ValueError('both source package inventories must be nonempty')
+    binding_sha = source_state_binding(receipt)
+    output = os.path.realpath(output)
+    os.makedirs(output, mode=0o700)
+    for package, files in inventories.items():
+        entries = [record for _, _, record in files]
+        tar_path = os.path.join(output, package + '.tar')
+        with tarfile.open(tar_path, 'w', format=tarfile.PAX_FORMAT) as archive:
+            directories = set()
+            for relative, _, _ in files:
+                parent = os.path.dirname(relative)
+                while parent:
+                    directories.add(parent)
+                    parent = os.path.dirname(parent)
+            for directory in sorted(directories, key=lambda p: (p.count(b'/'), p)):
+                info = tarfile.TarInfo('usr/src/' + os.fsdecode(directory))
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                archive.addfile(info)
+            for relative, path, record in files:
+                name = 'usr/src/' + os.fsdecode(relative)
+                info = tarfile.TarInfo(name)
+                info.mode = record['mode']
+                if record['type'] == 'symlink':
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = os.fsdecode(base64.b64decode(record['target_b64']))
+                    archive.addfile(info)
+                else:
+                    info.size = record['size']
+                    with open(path, 'rb') as stream:
+                        archive.addfile(info, stream)
+        manifest = {'format': 1, 'scope': 'git-tracked source package inputs',
+            'package': package, 'source_binding_sha256': binding_sha,
+            'source_receipt_sha256': hash_file(receipt_path), 'entries': entries,
+            'archive_sha256': hash_file(tar_path)}
+        with open(os.path.join(output, package + '.json'), 'x', encoding='utf-8') as stream:
+            json.dump(manifest, stream, sort_keys=True, indent=2)
+            stream.write('\n')
+
+
+def source_state_binding(receipt):
+    """Hash source identity fields that remain stable across receipt finalization."""
+    binding_fields = ('git_commit', 'git_branch', 'worktree', 'status_sha256',
+                      'tracked_diff_sha256', 'untracked_files')
+    binding = {field: receipt[field] for field in binding_fields}
+    return hashlib.sha256(json.dumps(binding, sort_keys=True,
+        separators=(',', ':')).encode()).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser()
     modes = parser.add_subparsers(dest='mode', required=True)
@@ -224,11 +307,17 @@ def main():
     check = modes.add_parser('check')
     check.add_argument('--receipt', required=True)
     check.add_argument('--source', required=True)
+    packages = modes.add_parser('source-packages')
+    packages.add_argument('--receipt', required=True)
+    packages.add_argument('--source', required=True)
+    packages.add_argument('--output', required=True)
     args = parser.parse_args()
     if args.mode == 'capture':
         capture(args.source, args.output, args.dtrace)
     elif args.mode == 'finalize':
         finalize(args.receipt, args.stage, args.source)
+    elif args.mode == 'source-packages':
+        source_package_inputs(args.receipt, args.source, args.output)
     else:
         check_source(args.receipt, args.source)
 

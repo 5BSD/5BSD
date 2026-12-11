@@ -74,6 +74,7 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertEqual(config['tests'], [])
                 self.assertIs(config['build-settings']['//tools/build/bazel/config:malloc_production'], True)
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)
+                self.assertIs(config['build-settings']['//tools/build/bazel/config:source_packages'], True)
         with self.assertRaisesRegex(ValueError, 'production malloc'):
             build_bsd_inputs.prepare(self.template, self.output, 'packages',
                                      'amd64', 'GENERIC', 16, False)
@@ -89,6 +90,14 @@ class BuildBsdInputsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'format-5'):
             build_bsd_inputs.prepare(self.template, self.output, 'world',
                                      'amd64', 'GENERIC', 8, False)
+
+    def test_source_packages_are_exclusive_to_packages_action(self):
+        for action in ('build', 'world', 'kernel'):
+            with self.subTest(action=action):
+                build_bsd_inputs.prepare(self.template, self.output, action,
+                                         'amd64', 'GENERIC', 8, False)
+                path = self.output.with_name(self.output.name + '-world') if action == 'build' else self.output
+                self.assertIs(json.loads(path.read_text())['build-settings']['//tools/build/bazel/config:source_packages'], False)
 
 
 if __name__ == '__main__':

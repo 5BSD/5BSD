@@ -8,6 +8,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import tarfile
 import unittest
 
 
@@ -155,6 +156,35 @@ class SourceProvenanceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'source or build tool changed'):
             provenance.check_source(receipt_path, self.source)
         self.assertEqual(receipt_path.read_bytes(), before)
+
+    def test_source_package_inputs_are_split_and_receipt_bound(self):
+        (self.source / 'sys').mkdir()
+        (self.source / 'sys' / 'kernel.c').write_text('int kernel_value;\n')
+        (self.source / 'user.h').write_text('#define USER_VALUE 1\n')
+        (self.source / 'source-link').symlink_to('user.h')
+        self.git('add', 'sys/kernel.c', 'user.h', 'source-link')
+        self.git('commit', '-qm', 'add source package fixture')
+        receipt = self.root / 'receipt.json'
+        provenance.capture(self.source, receipt)
+        output = self.root / 'inputs'
+        provenance.source_package_inputs(receipt, self.source, output)
+        user = json.loads((output / 'src.json').read_text())
+        kernel = json.loads((output / 'src-sys.json').read_text())
+        self.assertEqual(user['source_receipt_sha256'], provenance.hash_file(receipt))
+        self.assertEqual(kernel['source_binding_sha256'], user['source_binding_sha256'])
+        user_paths = {os.fsdecode(__import__('base64').b64decode(row['path_b64']))
+                      for row in user['entries']}
+        kernel_paths = {os.fsdecode(__import__('base64').b64decode(row['path_b64']))
+                        for row in kernel['entries']}
+        self.assertIn('user.h', user_paths)
+        self.assertIn('source-link', user_paths)
+        self.assertNotIn('sys/kernel.c', user_paths)
+        self.assertEqual(kernel_paths, {'sys/kernel.c'})
+        with tarfile.open(output / 'src.tar') as archive:
+            self.assertIn('usr/src/source-link', archive.getnames())
+        (self.source / 'sys' / 'kernel.c').write_text('int changed;\n')
+        with self.assertRaisesRegex(ValueError, 'source or build tool changed'):
+            provenance.source_package_inputs(receipt, self.source, self.root / 'changed-inputs')
 
 
 if __name__ == '__main__':

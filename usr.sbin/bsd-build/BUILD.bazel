@@ -2,6 +2,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
+exports_files(["source-provenance.py"], visibility = ["//visibility:public"])
 cc_binary(name = "build-bsd", srcs = ["build-bsd.c"], deps = ["//lib/libmd:md_link"], dynamic_deps = ["//lib/libmd:md_shared"], copts = ["-fPIE"], linkopts = ["-pie"], linkstatic = True, target_compatible_with = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
     "//conditions:default": ["@platforms//:incompatible"],
