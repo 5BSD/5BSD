@@ -46,7 +46,7 @@ bsd_loader_version(name = "version_configured", version = "version", output = "v
     metadata = "//tools/build/bazel/config:loader_version_metadata", target_compatible_with = _KBOOT_COMPAT)
 [cc_library(name = "entry_" + name, srcs = [source], copts = CFLAGS + extra,
     deps = DEPS + ([":lua_paths"] if name == "interp_lua" else []),
-    features = ["-opt", "-bsd_debug_info", "-bsd_ssp", "-bsd_riscv_userland_abi"],
+    features = ["-opt", "-bsd_debug_info", "-bsd_ssp", "-bsd_riscv_userland_abi", "-pic", "-supports_pic"],
     linkstatic = True, target_compatible_with = _COMPAT) for name, source, extra in SOURCES]
 [bsd_component_objects(name = "entry_" + name + "_objects", group = ":entry_" + name,
     target_compatible_with = _COMPAT) for name, _, _ in SOURCES]
@@ -76,7 +76,7 @@ bsd_firmware_link(name = "native_symbols", output = "loader.kboot.full", objects
     object_order = select({":arm64_fdt_enabled": ARM64_ORDER + ["kbootfdt.o"],
         "@platforms//cpu:aarch64": ARM64_ORDER, "//conditions:default": ORDER}),
     archives = ["//stand/liblua:static_archive"] + select({
-        ":arm64_fdt_enabled": ["//stand/fdt:static_archive"],
+        "@platforms//cpu:aarch64": ["//stand/fdt:static_archive"],
         "//conditions:default": [],
     }) + ["//stand/libsa:static_archive", "//stand/kboot/libkboot:native_archive"],
     script = select({"@platforms//cpu:aarch64": "arch/aarch64/aarch64.ldscript", "//conditions:default": "arch/amd64/amd64.ldscript"}),

@@ -26,7 +26,7 @@ _DEPS = ['//stand/common:kboot_platform_headers', '//stand/kboot/include:kboot_p
 _COMMON_SOURCES = [('crt1', 'crt1.c'), ('dfk', 'dfk.c'), ('host_syscalls', 'host_syscalls.c'), ('seg', 'seg.c'), ('termios', 'termios.c'), ('util', 'util.c'), ('efi', 'efi.c')]
 _SOURCES = [('crt1', 'crt1.c'), ('dfk', 'dfk.c'), ('host_syscall', '//stand/kboot/libkboot/arch/amd64:host_syscall.S'), ('host_syscalls', 'host_syscalls.c'), ('seg', 'seg.c'), ('termios', 'termios.c'), ('util', 'util.c'), ('efi', 'efi.c')]
 [cc_library(name = name + "_compile", srcs = [source], copts = _CFLAGS,
-    deps = _DEPS, features = ["-opt", "-bsd_ssp", "-bsd_riscv_userland_abi"],
+    deps = _DEPS, features = ["-opt", "-bsd_ssp", "-bsd_riscv_userland_abi", "-pic", "-supports_pic"],
     linkstatic = True, target_compatible_with = _COMPAT) for name, source in _SOURCES]
 _ARM64_CFLAGS = (['-O2', '-pipe', '-fno-common', '-Istand/kboot/include',
     '-Istand/kboot/include/arch/aarch64', '-nostdinc', '-Istand/libsa',
