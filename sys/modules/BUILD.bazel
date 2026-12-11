@@ -1007,6 +1007,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/sound/driver/dummy:arm64_module_product",
     "//sys/modules/sound/driver/driver:arm64_module_product",
     "//sys/modules/sound/driver/spicds:arm64_module_product",
+    "//sys/modules/lindebugfs:arm64_module_product",
 ] + select({":policy_ofed": [
     "//sys/modules/if_infiniband:arm64_module_product",
 ], "//conditions:default": []}) + select({":policy_sourceless_ucode": [

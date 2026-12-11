@@ -534,6 +534,14 @@ cross_generic_module_objects(arch = "arm64", name = "iw_cxgbe_lkpi_iic_if_module
     header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"],
     preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"])
 
+# ARM64 lindebugfs module consumer.
+cross_generic_module_objects(arch = "arm64", name = "lindebugfs_lkpi_iic_if_module",
+    srcs = [":lkpi_iic_if_module_source"],
+    deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"],
+    local_defines = [],
+    preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"])
+
 [cross_generic_module_objects(
     arch = arch,
     name = "iser_lkpi_iic_if_module",
