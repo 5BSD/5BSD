@@ -28,3 +28,8 @@ SPL_SOURCES = [
     "//sys/contrib/openzfs:lib/libspl/os/freebsd/getextmntent.c",
     "//sys/contrib/openzfs:lib/libspl/os/freebsd/mnttab.c"
 ]
+
+# Split around the second getexecname.c source: the native archive compiler
+# uses each source basename as its object output name, and these two sources
+# intentionally contribute distinct members both named getexecname.o.
+SPL_ARCHIVE_SOURCE_GROUPS = [SPL_SOURCES[:22], SPL_SOURCES[22:23], SPL_SOURCES[23:]]

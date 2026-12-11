@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
-load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
-load(":sources.bzl", "SPL_SOURCES")
+load(":archive_objects.bzl", "bsd_spl_archive", "spl_archive_objects")
+load(":sources.bzl", "SPL_ARCHIVE_SOURCE_GROUPS", "SPL_SOURCES")
 _PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "spl", srcs = SPL_SOURCES,
     hdrs = ["//sys/modules/zfs:zfs_config.h"],
@@ -11,7 +11,16 @@ cc_library(name = "spl", srcs = SPL_SOURCES,
     copts = ["-std=c99", "-include", "sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h",
         "-include", "sys/modules/zfs/zfs_config.h"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":spl"], visibility = ["//visibility:public"])
+[
+    spl_archive_objects(name = "spl_archive_objects_" + str(index), srcs = sources)
+    for index, sources in enumerate(SPL_ARCHIVE_SOURCE_GROUPS)
+]
+bsd_spl_archive(name = "static_archive",
+    groups = [":spl_archive_objects_" + str(index) + "_archive_variants" for index in range(len(SPL_ARCHIVE_SOURCE_GROUPS))],
+    visibility = ["//visibility:public"])
+bsd_spl_archive(name = "pic_archive", pic = True,
+    groups = [":spl_archive_objects_" + str(index) + "_archive_variants" for index in range(len(SPL_ARCHIVE_SOURCE_GROUPS))],
+    visibility = ["//cddl/lib/libspl:__pkg__"])
 cc_shared_library(name = "spl_shared", deps = [":spl"], dynamic_deps = ["//lib/libthr:thr_shared"], shared_lib_name = "libspl.so.2",
     user_link_flags = ["-Wl,-soname,libspl.so.2", "-Wl,--fatal-warnings,--warn-shared-textrel"], visibility = ["//visibility:public"])
 

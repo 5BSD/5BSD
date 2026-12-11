@@ -1,19 +1,20 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _PLATFORM = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [],
     "@platforms//cpu:aarch64": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
-cc_library(name = "zdb", srcs = ["//sys/contrib/openzfs:lib/libzdb/libzdb.c"],
+bsd_cc_library(name = "zdb", srcs = ["//sys/contrib/openzfs:lib/libzdb/libzdb.c"],
     hdrs = ["//sys/modules/zfs:zfs_config.h"],
     deps = ["//sys/contrib/openzfs:zdb_headers"],
     implementation_deps = ["//cddl/compat/opensolaris/include:headers"],
     local_defines = ["IN_BASE", "HAVE_ISSETUGID", "NEED_SOLARIS_BOOLEAN", "HAVE_STRLCAT", "HAVE_STRLCPY"],
     copts = ["-std=c99", "-include", "sys/contrib/openzfs/include/sys/simd_config.h", "-include", "sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h", "-include", "sys/modules/zfs/zfs_config.h"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":zdb"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":zdb_archive_variants"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 cc_shared_library(name = "zdb_shared", deps = [":zdb"],     shared_lib_name = "libzdb.so.2", user_link_flags = ["-Wl,-soname,libzdb.so.2", "-Wl,--fatal-warnings,--warn-shared-textrel"],
     target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 
