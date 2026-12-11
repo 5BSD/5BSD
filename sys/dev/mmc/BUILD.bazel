@@ -168,8 +168,6 @@ cross_generic_kernel_objects(arch = "arm64", name = 'generic_kobj_builtins_mmcbu
 
 filegroup(name = "arm64_generic_selected_object_files", srcs = [
     ":arm64_generic_peripheral_devices_mmc_subr_object_files",
-    ":arm64_generic_peripheral_devices_mmc_object_files",
-    ":arm64_generic_peripheral_devices_mmcsd_object_files",
     ":arm64_generic_kobj_builtins_mmcbr_if_object_files",
     ":arm64_generic_kobj_builtins_mmcbus_if_object_files",
 ], visibility = ["//visibility:public"])
@@ -186,7 +184,7 @@ bsd_source_headers(name = "arm64_allwinner_mmc_headers", hdrs = glob(["*.h"]), v
 # ARM64 GENERIC MMC SPI, FDT and power-sequencing helpers.
 cross_generic_kernel_objects(
     arch = "arm64", name = "generic_mmc_helpers",
-    srcs = ["mmcspi.c", "mmc_fdt_helpers.c", "mmc_helpers.c", "mmc_pwrseq.c"],
+    srcs = ["mmc_fdt_helpers.c", "mmc_helpers.c", "mmc_pwrseq.c"],
     deps = [
         ":arm64_allwinner_mmc_headers", ":builtin_mmc_pwrseq_if_headers", ":mmcbr_if_headers",
         "//sys/dev/gpio:rockchip_headers", "//sys/dev/gpio:rockchip_gpio_if_headers",

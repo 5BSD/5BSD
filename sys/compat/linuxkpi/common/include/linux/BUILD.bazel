@@ -10,7 +10,7 @@ bsd_source_headers(name = "brcm80211_module_context",
     visibility = ["//sys/modules/brcm80211/brcmfmac:__pkg__", "//sys/modules/brcm80211/brcmutil:__pkg__"])
 
 bsd_source_headers(name = "linuxkpi_kernel_linux_sdio_headers",
-    hdrs = ["mmc/card.h", "mmc/host.h", "mmc/sdio.h", "mmc/sdio_func.h", "mmc/sdio_ids.h"],
+    hdrs = ["delay.h", "mmc/card.h", "mmc/core.h", "mmc/host.h", "mmc/mmc.h", "mmc/pm.h", "mmc/sdio.h", "mmc/sdio_func.h", "mmc/sdio_ids.h"],
     visibility = ["//sys/modules/linuxkpi_sdio:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
 bsd_source_headers(name = "tracing_module_headers", hdrs = ["compiler.h", "compiler_attributes.h", "compiler_types.h"],
     includes = [], visibility = ["//sys/dev/dttransport:__pkg__", "//sys/cddl/dev/hypertrace:__pkg__", "//sys/security/audit:__pkg__", "//sys/cddl/dev/dtmalloc:__pkg__", "//sys/fs/nfsclient:__pkg__", "//sys/cddl/dev/profile:__pkg__", "//sys/cddl/dev:__pkg__", "//sys/cddl/dev/sdt:__pkg__"])

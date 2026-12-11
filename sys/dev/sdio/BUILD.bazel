@@ -53,6 +53,30 @@ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objec
     deps = ["//sys/cam:storage_core_kernel_ata_pmp_headers", "//sys/dev/mmc:isci_kernel_isci_headers", "//sys/dev/nvme:isci_kernel_isci_headers", "//sys/dev/sdio:sdio_if_headers", "//sys/dev/sdio:system_io_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/net:core_kernel_kern_jail_headers", "//sys/netinet6:tracing_core_headers", "//sys/netinet:tracing_core_headers", "//sys/vm:usb_net_usie_headers", "//sys/" + arch + "/conf:generic_opt_cam_header"],
 ) for arch in ['arm64', 'riscv']]
 
+# ARM64 GENERIC's MMCCAM path uses the SDIO bus in the base kernel.
+load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
+
+cross_generic_kernel_objects(arch = "arm64", name = "generic_sdio_sdiob", srcs = ["sdiob.c"],
+    deps = ["//sys/cam:storage_core_kernel_ata_pmp_headers", "//sys/dev/nvme:isci_kernel_isci_headers",
+        "//sys/net:core_kernel_kern_jail_headers", "//sys/netinet:tracing_core_headers",
+        "//sys/netinet6:tracing_core_headers", "//sys/dev/mmc:isci_kernel_isci_headers",
+        "//sys/vm:usb_net_usie_headers", ":system_io_module_context_0", ":sdio_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/arm64/conf:generic_opt_cam_header", "//sys/arm64/conf:core_builtin_options_headers"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_sdio_sdio_subr", srcs = ["sdio_subr.c"],
+    deps = ["//sys/dev/mmc:kobj_builtins_physical_mmcbr_if_headers", ":system_io_module_context_0",
+        ":sdio_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_kernel_objects(arch = "arm64", name = "generic_sdio_sdio_if", srcs = [":sdio_if_module_source"],
+    deps = [":sdio_if_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :sdio_if_module_source)=sdio_if.c",
+        "-fdebug-prefix-map=$(execpath :sdio_if_module_source)=sdio_if.c"])
+
+filegroup(name = "arm64_generic_selected_object_files", srcs = [
+    ":arm64_generic_sdio_sdiob_object_files",
+    ":arm64_generic_sdio_sdio_subr_object_files",
+    ":arm64_generic_sdio_sdio_if_object_files",
+], visibility = ["//visibility:public"])
+
 [cross_generic_module_objects(
     source_identity = _SDIO_SOURCE_IDENTITY,
     arch = arch,
