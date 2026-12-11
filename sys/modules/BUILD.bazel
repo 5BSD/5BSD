@@ -511,6 +511,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/ath:arm64_module_product",
     "//sys/modules/ath_dfs:arm64_module_product",
     "//sys/modules/ath_hal:arm64_module_product",
+    "//sys/modules/ath_hal_ar5210:arm64_module_product",
     "//sys/modules/ath_rate:arm64_module_product",
     "//sys/modules/autofs:arm64_module_product",
     "//sys/modules/axgbe/if_axa:arm64_module_product",
