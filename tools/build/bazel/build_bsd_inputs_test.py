@@ -26,6 +26,8 @@ class BuildBsdInputsTest(unittest.TestCase):
             'toolchain-receipt': '/usr/obj/sdk.json', 'java-home': '/usr/local/openjdk',
             'repository-cache': '/usr/obj/cache', 'distdirs': [],
             'bootstrap-sdk-receipt': '/usr/obj/external-sdk/receipt.json',
+            'bootstrap-sdk-trust-store': '/etc/5bsd/bootstrap-sdk-trust.json',
+            'bootstrap-sdk-trust-policy-sha256': 'a' * 64,
             'targets': ['//placeholder:target'], 'tests': [],
             'build-settings': {'//tools/build/bazel/config:kernel_debug': False},
         }))
@@ -62,6 +64,9 @@ class BuildBsdInputsTest(unittest.TestCase):
         self.assertEqual(config['targets'], ['//:world_installation_candidates'])
         self.assertEqual(config['bootstrap-sdk-receipt'],
                          '/usr/obj/external-sdk/receipt.json')
+        self.assertEqual(config['bootstrap-sdk-trust-store'],
+                         '/etc/5bsd/bootstrap-sdk-trust.json')
+        self.assertEqual(config['bootstrap-sdk-trust-policy-sha256'], 'a' * 64)
         self.assertEqual(config['tests'], [])
         self.assertIs(config['build-settings']['//tools/build/bazel/config:malloc_production'], True)
         self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)

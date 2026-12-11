@@ -100,7 +100,8 @@ def prepare(template, output, action, arch, kernel, jobs, production,
     required = {'format', 'toolchain-workspace', 'toolchain-receipt', 'java-home',
                 'repository-cache', 'distdirs', 'targets', 'tests'}
     optional = {'build-settings', 'target-kind', 'execution-log-format',
-                'action-cache', 'build-state', 'bootstrap-sdk-receipt'}
+                'action-cache', 'build-state', 'bootstrap-sdk-receipt',
+                'bootstrap-sdk-trust-store', 'bootstrap-sdk-trust-policy-sha256'}
     if (not isinstance(config, dict) or config.get('format') != 5 or
             not required <= set(config) or set(config) - required - optional):
         raise ValueError('exact format-5 source graph inputs required')
