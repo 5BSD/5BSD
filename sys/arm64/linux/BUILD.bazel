@@ -54,3 +54,39 @@ filegroup(name = "module_syscalls_source", srcs = [":linux_syscall_tables_syscal
 filegroup(name = "module_sysent_source", srcs = [":linux_syscall_tables"], output_group = "init_sysent")
 filegroup(name = "module_generated_headers", srcs = [":linux_syscall_tables_sysproto_h", ":linux_syscall_tables_syscall_h", "linux.h", "linux_emul_md.h"], visibility = ["//sys/arm64/include:__pkg__"])
 filegroup(name = "module_generated_headers_for_arch", srcs = [":module_generated_headers"], visibility = ["//sys/arm64/include:__pkg__"])
+
+# linux64's generated assembly constants use the same ARM64 target layout as
+# GENERIC. linux_genassym.c currently contributes no additional symbols.
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS", "KERNEL_DEBUG_FLAGS")
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_object")
+load("//tools/build/bazel:bsd_kernel_constants.bzl", "kernel_constants")
+load("@rules_cc//cc:defs.bzl", "cc_library")
+cc_library(name = "module_layout_object", srcs = ["linux_genassym.c"],
+    deps = ["//sys/arm64/include:linux64_module_headers", "//sys/arm64/conf:generic_global_headers", "//sys/sys:kernel_headers", "//sys/bsm:kernel_headers"],
+    copts = ["-mgeneral-regs-only", "-ffixed-x18", "-fno-strict-aliasing", "-fcommon", "-include", "opt_global.h", "-fno-omit-frame-pointer", "-fwrapv", "-fstack-protector-strong", "-std=gnu17"] + KERNEL_WARNING_FLAGS + KERNEL_DEBUG_FLAGS,
+    local_defines = ["_KERNEL", "KLD_MODULE", "KLD_TIED", "HAVE_KERNEL_OPTION_HEADERS", "__printf__=__freebsd_kprintf__"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64", "//tools/build/bazel/kernel_toolchain:kernel"])
+bsd_component_object(name = "module_layout", group = ":module_layout_object", out = "module_layout/linux_genassym.o")
+kernel_constants(name = "module_assym", object = ":module_layout", kind = "assym", output = "module_layout/linux_assym.h", prerequisites = ["//sys/kern:arm64_generic_genoffset_check_object"])
+cc_library(name = "module_assym_header", hdrs = [":module_assym"], strip_include_prefix = "module_layout", visibility = ["//sys/compat/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
+
+# Build and embed the native AArch64 Linux VDSO following linux64/Makefile's
+# private compiler and linker recipes.
+load("//tools/build/bazel:native_cc.bzl", "bsd_source_alias")
+load("//tools/build/bazel:bsd_vdso.bzl", "bsd_vdso_link")
+bsd_source_alias(name = "module_locore_source", source = "linux_locore.asm", output = "module_vdso/linux_locore.S")
+bsd_source_headers(name = "linux_locore_vdso_headers", hdrs = ["linux_syscall.h"], includes = [], visibility = ["//sys/arm64/linux:__pkg__"])
+cc_library(name = "module_linux_locore", srcs = [":module_locore_source"],
+    deps = ["//sys/arm64/include:linux64_module_headers", ":linux_locore_vdso_headers", "//sys/sys:kernel_headers", "//sys/arm64/include:kernel_headers", "//sys/bsm:kernel_headers", "//sys/arm64/arm64:generic_assym_headers", ":module_assym_header"],
+    copts = ["-fPIC", "-pipe", "-O2", "-Werror", "-mcmodel=small", "-mgeneral-regs-only", "-ffixed-x18", "-nostdinc", "-fasynchronous-unwind-tables", "-fno-omit-frame-pointer", "-foptimize-sibling-calls", "-fno-stack-protector", "-x", "assembler-with-cpp"],
+    local_defines = ["LOCORE"], features = ["-bsd_kernel_freestanding"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"])
+bsd_component_object(name = "module_linux_locore_object", group = ":module_linux_locore", out = "module_vdso/linux_locore.o")
+bsd_source_headers(name = "linux_vdso_gtod_vdso_headers", hdrs = ["linux.h", "linux_syscall.h"], includes = [], visibility = ["//sys/arm64/linux:__pkg__"])
+cc_library(name = "module_linux_vdso_gtod", srcs = ["linux_vdso_gtod.c"],
+    deps = ["//sys/arm64/include:linux64_module_headers", "//include:linux_vdso_gtod_vdso_headers", ":linux_vdso_gtod_vdso_headers", "//sys/compat/linux:linux_vdso_gtod_vdso_headers", "//sys/sys:kernel_headers", "//sys/arm64/include:kernel_headers", "//sys/bsm:kernel_headers"],
+    copts = ["-fPIC", "-pipe", "-O2", "-Werror", "-mcmodel=small", "-mgeneral-regs-only", "-ffixed-x18", "-nostdinc", "-fasynchronous-unwind-tables", "-fno-omit-frame-pointer", "-foptimize-sibling-calls", "-fno-stack-protector"],
+    features = ["-bsd_kernel_freestanding"], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"])
+bsd_component_object(name = "module_linux_vdso_gtod_object", group = ":module_linux_vdso_gtod", out = "module_vdso/linux_vdso_gtod.o")
+bsd_vdso_link(name = "module_vdso", objects = [":module_linux_locore_object", ":module_linux_vdso_gtod_object"], script = "linux_vdso.lds.s",
+    linkopts = ["--shared", "--eh-frame-hdr", "-soname=linux-vdso.so.1", "--no-undefined", "--hash-style=both", "-warn-common", "-nostdlib", "--strip-debug", "-s", "--build-id=sha1", "-Bsymbolic"], output = "module_vdso/linux_vdso.so.o", visibility = ["//sys/compat/linux:__pkg__"])

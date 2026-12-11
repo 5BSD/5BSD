@@ -60,7 +60,7 @@ bsd_component_object(name = "generic_genassym_object", group = ":arm64_generic_g
     out = "generic_layout/genassym.o")
 kernel_constants(name = "generic_assym", object = ":generic_genassym_object", kind = "assym",
     output = "generic_layout/assym.inc", prerequisites = ["//sys/kern:arm64_generic_genoffset_check_object"])
-cc_library(name = "generic_assym_headers", hdrs = [":generic_assym"], strip_include_prefix = "generic_layout")
+cc_library(name = "generic_assym_headers", hdrs = [":generic_assym"], strip_include_prefix = "generic_layout", visibility = ["//sys/arm64/linux:__pkg__", "//sys/arm64/arm64:__pkg__"])
 
 # The actual GENERIC parser selects these standard assembly sources. locore.S
 # has no ordinary object and is handled separately by the eventual kernel link.

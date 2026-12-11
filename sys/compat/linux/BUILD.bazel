@@ -332,4 +332,9 @@ amd64_generic_module_objects(name = "linux64_linux_vdso_inc_module", srcs = ["li
 
 bsd_source_headers(name = "linux_layout_extra_headers", hdrs = ["linux.h", "linux_mib.h", "linux_siginfo.h"], includes = [], visibility = ["//sys/amd64/linux:__pkg__"])
 
-bsd_source_headers(name = "linux_vdso_gtod_vdso_headers", hdrs = ["linux.h", "linux_errno.h", "linux_siginfo.h", "linux_time.h", "linux_vdso_gtod.inc"], includes = [], visibility = ["//sys/amd64/linux:__pkg__"])
+bsd_source_headers(name = "linux_vdso_gtod_vdso_headers", hdrs = ["linux.h", "linux_errno.h", "linux_siginfo.h", "linux_time.h", "linux_vdso_gtod.inc"], includes = [], visibility = ["//sys/amd64/linux:__pkg__", "//sys/arm64/linux:__pkg__"])
+
+# The ARM64 linux64 image embeds its declared native AArch64 VDSO output.
+cross_generic_module_objects(arch = "arm64", name = "linux64_linux_vdso_inc_module", srcs = ["linux_vdso_inc.S"],
+    copts = ["-Wa,-I,$(BINDIR)/sys/arm64/linux/module_vdso"], header_overrides = ["//sys/arm64/include:linux64_module_headers"],
+    additional_compiler_inputs = ["//sys/arm64/linux:module_vdso"])
