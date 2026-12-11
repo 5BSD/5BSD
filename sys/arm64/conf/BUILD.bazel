@@ -73,6 +73,12 @@ cc_library(name = "bwn_module_opt_bwn_header", hdrs = [":opt_bwn"],
 cc_library(name = "bwn_module_opt_wlan_header", hdrs = [":opt_wlan"],
     strip_include_prefix = "generic_options", visibility = ["//sys/dev/bwn:__pkg__"])
 
+# ARM64 cxgb module network options from the selected GENERIC configuration.
+cc_library(name = "cxgb_opt_inet_header", hdrs = [":opt_inet"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/dev/cxgb:__pkg__"])
+cc_library(name = "cxgb_opt_inet6_header", hdrs = [":opt_inet6"],
+    strip_include_prefix = "generic_options", visibility = ["//sys/dev/cxgb:__pkg__"])
+
 # ARM64 krping module network options, generated from GENERIC.
 cc_library(name = "krping_opt_inet_header", hdrs = [":opt_inet"],
     strip_include_prefix = "generic_options", visibility = ["//sys/contrib/rdma/krping:__pkg__"])

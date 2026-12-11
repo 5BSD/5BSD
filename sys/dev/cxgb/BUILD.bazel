@@ -53,3 +53,32 @@ amd64_generic_module_objects(name = "cxgb_t3fw_cxgb_t3fw_module", srcs = ["cxgb_
 load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 cross_generic_module_objects(arch = "arm64", name = "cxgb_t3fw_cxgb_t3fw_module", srcs = ["cxgb_t3fw.c"],
     copts = ["-g"], header_overrides = ["//sys/dev/cxgb:network_families_module_context_4"])
+
+
+# ARM64 GENERIC if_cxgb module sources from the exact Make-selected closure.
+load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+
+cross_generic_module_objects(arch = "arm64", name = "if_cxgb_cxgb_mc5_module", srcs = ["common/cxgb_mc5.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/dev/mii:ethernet_kernel_if_rge_headers", "//sys/vm:usb_net_usie_headers", "//sys/net:network_families_module_context_12", "//sys/netinet:virtualization_kernel_hn_nvs_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-g"], local_defines = ["DEFAULT_JUMBO"], header_overrides = ["//sys/dev/cxgb:network_families_module_context_0"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "if_cxgb_cxgb_vsc8211_module", srcs = ["common/cxgb_vsc8211.c", "common/cxgb_ael1002.c", "common/cxgb_mv88e1xxx.c", "common/cxgb_xgmac.c", "common/cxgb_t3_hw.c", "common/cxgb_aq100x.c", "common/cxgb_tn1010.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/dev/mii:ethernet_kernel_if_rge_headers", "//sys/vm:usb_net_usie_headers", "//sys/net:network_families_module_context_12", "//sys/netinet:virtualization_kernel_hn_nvs_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-g"], local_defines = ["DEFAULT_JUMBO"], header_overrides = ["//sys/dev/cxgb:network_families_module_context_1"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "if_cxgb_cxgb_vsc7323_module", srcs = ["common/cxgb_vsc7323.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/dev/mii:ethernet_kernel_if_rge_headers", "//sys/vm:usb_net_usie_headers", "//sys/net:network_families_module_context_12", "//sys/netinet:virtualization_kernel_hn_nvs_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-g"], local_defines = ["DEFAULT_JUMBO"], header_overrides = ["//sys/dev/cxgb:network_families_module_context_2"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "if_cxgb_cxgb_main_module", srcs = ["cxgb_main.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/vm:usb_net_usie_headers", "//sys/net:ethernet_kernel_if_bge_headers", "//sys/netinet:network_families_module_context_5", "//sys/netinet6:tracing_core_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/mii:ethernet_kernel_if_rge_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:cxgb_opt_inet_header", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-g"], local_defines = ["DEFAULT_JUMBO"], header_overrides = ["//sys/dev/cxgb:network_families_module_context_1"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "if_cxgb_cxgb_sge_module", srcs = ["cxgb_sge.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/net:network_families_module_context_13", "//sys/vm:pci_ethernet_headers", "//sys/netinet:network_families_module_context_6", "//sys/netinet6:tracing_core_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/dev/mii:ethernet_kernel_if_rge_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:cxgb_opt_inet_header", "//sys/arm64/conf:cxgb_opt_inet6_header", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-g"], local_defines = ["DEFAULT_JUMBO"], header_overrides = ["//sys/dev/cxgb:network_families_module_context_3"], preinclude_headers = [], textual_hdrs = [])
+
+cross_generic_module_objects(arch = "arm64", name = "if_cxgb_uipc_mvec_module", srcs = ["sys/uipc_mvec.c"],
+    deps = ["//sys/contrib/ck:core_kernel_kern_intr_headers", "//sys/vm:pci_ethernet_headers", "//sys/dev/mii:ethernet_kernel_if_rge_headers", "//sys/net:network_families_module_context_12", "//sys/netinet:virtualization_kernel_hn_nvs_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/pci:pci_ethernet_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-g"], local_defines = ["DEFAULT_JUMBO"], header_overrides = ["//sys/dev/cxgb:network_families_module_context_3"], preinclude_headers = [], textual_hdrs = [])
