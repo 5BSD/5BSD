@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_import", "cc_shared_library", "cc_test", "cc_binary")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _DEFINES = ["XXH_NAMESPACE=ZSTD_", "ZSTD_MULTITHREAD=1", "ZSTD_DISABLE_ASM"]
 _PLATFORM = ["@platforms//os:freebsd"]
 config_setting(name = "target_riscv64", constraint_values = ["@platforms//cpu:riscv64"])
@@ -10,7 +11,7 @@ _ORDER = ['entropy_common.o', 'error_private.o', 'fse_decompress.o', 'pool.o', '
 _ORDER = _ORDER + select({":target_riscv64": ["zstd_kfreebsd.o"], "//conditions:default": []})
 _COPTS = ['-pipe', '-fno-common', '-std=gnu17', '-fvisibility=hidden', '-Wno-format-zero-length', '-Wsystem-headers', '-Werror', '-Wall', '-Wno-format-y2k', '-Wno-uninitialized', '-Wno-pointer-sign', '-Wdate-time', '-Wno-empty-body', '-Wno-string-plus-int', '-Wno-unused-const-variable', '-Wno-error=unused-but-set-parameter', '-Wno-error=cast-function-type-mismatch', '-Wno-tautological-compare', '-Wno-unused-value', '-Wno-parentheses-equality', '-Wno-unused-function', '-Wno-enum-conversion', '-Wno-unused-local-typedef', '-Wno-address-of-packed-member', '-Wno-switch', '-Wno-switch-enum', '-Wno-knr-promoted-parameter', '-Qunused-arguments']
 [
-    cc_library(name = name, srcs = units,
+    bsd_cc_library(name = name, srcs = units,
         deps = ["//sys/contrib/zstd:headers"],
         implementation_deps = ["//sys/contrib/zstd:internal_headers"],
         local_defines = _DEFINES, copts = _COPTS + flags,
@@ -23,7 +24,7 @@ _COPTS = ['-pipe', '-fno-common', '-std=gnu17', '-fvisibility=hidden', '-Wno-for
         ("huf_objects", ["//sys/contrib/zstd:lib/decompress/huf_decompress.c"], ["-Wno-bitwise-instead-of-logical"]),
     ]
 ]
-_GROUPS = [":common_objects", ":pool_objects", ":huf_objects"]
+_GROUPS = [":common_objects_archive_variants", ":pool_objects_archive_variants", ":huf_objects_archive_variants"]
 bsd_component_archive(name = "static_archive", groups = _GROUPS, visibility = ["//rescue/rescue:__pkg__"], object_order = _ORDER)
 bsd_component_archive(name = "pic_archive", groups = _GROUPS, pic = True,
     object_order = ['entropy_common.pic.o', 'error_private.pic.o', 'fse_decompress.pic.o', 'pool.pic.o', 'threading.pic.o', 'xxhash.pic.o', 'zstd_common.pic.o', 'fse_compress.pic.o', 'huf_compress.pic.o', 'zstd_compress.pic.o', 'zstd_compress_literals.pic.o', 'zstd_compress_sequences.pic.o', 'zstd_compress_superblock.pic.o', 'zstd_preSplit.pic.o', 'zstdmt_compress.pic.o', 'huf_decompress.pic.o', 'zstd_ddict.pic.o', 'zstd_decompress.pic.o', 'zstd_decompress_block.pic.o', 'zbuff_common.pic.o', 'zbuff_compress.pic.o', 'zbuff_decompress.pic.o', 'cover.pic.o', 'divsufsort.pic.o', 'zdict.pic.o', 'zstd_fast.pic.o', 'zstd_lazy.pic.o', 'zstd_ldm.pic.o', 'zstd_opt.pic.o', 'zstd_double_fast.pic.o', 'debug.pic.o', 'hist.pic.o', 'fastcover.pic.o'] + select({":target_riscv64": ["zstd_kfreebsd.pic.o"], "//conditions:default": []}))

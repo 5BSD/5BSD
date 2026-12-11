@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_import", "cc_shared_library", "cc_test", "cc_binary")
 load("//tools/build/bazel:configured_version_map.bzl", "bsd_configured_version_map")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 
-cc_library(
+bsd_cc_library(
     name = "objects",
     srcs = ['//sys/contrib/zlib:adler32.c', '//sys/contrib/zlib:compress.c', '//sys/contrib/zlib:crc32.c', '//sys/contrib/zlib:deflate.c', '//sys/contrib/zlib:gzclose.c', '//sys/contrib/zlib:gzlib.c', '//sys/contrib/zlib:gzread.c', '//sys/contrib/zlib:gzwrite.c', '//sys/contrib/zlib:infback.c', '//sys/contrib/zlib:inffast.c', '//sys/contrib/zlib:inflate.c', '//sys/contrib/zlib:inftrees.c', '//sys/contrib/zlib:trees.c', '//sys/contrib/zlib:uncompr.c', '//sys/contrib/zlib:zutil.c', 'zopen.c', '//sys/contrib/zlib:inftrees.h', '//sys/contrib/zlib:inffast.h', '//sys/contrib/zlib:crc32.h', '//sys/contrib/zlib:deflate.h', '//sys/contrib/zlib:trees.h', '//sys/contrib/zlib:zutil.h', '//sys/contrib/zlib:gzguts.h', '//sys/contrib/zlib:inffixed.h', '//sys/contrib/zlib:inflate.h', '//sys/contrib/zlib:zlib.h', '//sys/contrib/zlib:zconf.h'],
     # Project C files find their own local headers. zopen.c intentionally uses
@@ -18,9 +19,9 @@ cc_library(
     target_compatible_with = ["@platforms//os:freebsd"],
 )
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive", "bsd_component_objects")
-bsd_component_archive(name = "static_archive", groups = [":objects"], visibility = ["//rescue/rescue:__pkg__"],
+bsd_component_archive(name = "static_archive", groups = [":objects_archive_variants"], visibility = ["//rescue/rescue:__pkg__"],
     object_order = ['adler32.o', 'compress.o', 'crc32.o', 'deflate.o', 'gzclose.o', 'gzlib.o', 'gzread.o', 'gzwrite.o', 'infback.o', 'inffast.o', 'inflate.o', 'inftrees.o', 'trees.o', 'uncompr.o', 'zutil.o', 'zopen.o'])
-bsd_component_archive(name = "pic_archive", groups = [":objects"], pic = True,
+bsd_component_archive(name = "pic_archive", groups = [":objects_archive_variants"], pic = True,
     object_order = ['adler32.pic.o', 'compress.pic.o', 'crc32.pic.o', 'deflate.pic.o', 'gzclose.pic.o', 'gzlib.pic.o', 'gzread.pic.o', 'gzwrite.pic.o', 'infback.pic.o', 'inffast.pic.o', 'inflate.pic.o', 'inftrees.pic.o', 'trees.pic.o', 'uncompr.pic.o', 'zutil.pic.o', 'zopen.pic.o'])
 cc_import(name = "archive_link", static_library = ":static_archive", pic_static_library = ":pic_archive")
 cc_library(name = "z", deps = ["//sys/contrib/zlib:headers", ":archive_link"],

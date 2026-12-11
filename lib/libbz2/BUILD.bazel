@@ -3,8 +3,9 @@ load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_debug_split", "bsd_strip_bina
 load(":pkgconfig.bzl", "bzip2_pkgconfig")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_link", "bsd_install_manifest", "bsd_install_directory")
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_binary", "cc_import", "cc_shared_library")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 
-cc_library(
+bsd_cc_library(
     name = "objects",
     srcs = [
         "//contrib/bzip2:bzlib.c",
@@ -28,9 +29,9 @@ cc_library(name = "headers", hdrs = ["//contrib/bzip2:bzlib.h"],
     strip_include_prefix = "/contrib/bzip2", visibility = ["//visibility:public"])
 # The installed archive and ordinary CcInfo consumers select the same original
 # seven-member order. PIC has a separate original object variant for the DSO.
-bsd_component_archive(name = "static_archive", groups = [":objects"],
+bsd_component_archive(name = "static_archive", groups = [":objects_archive_variants"],
     object_order = ['bzlib.o', 'blocksort.o', 'compress.o', 'crctable.o', 'decompress.o', 'huffman.o', 'randtable.o'], visibility = ["//visibility:public"])
-bsd_component_archive(name = "pic_archive", groups = [":objects"], pic = True,
+bsd_component_archive(name = "pic_archive", groups = [":objects_archive_variants"], pic = True,
     object_order = ['bzlib.pic.o', 'blocksort.pic.o', 'compress.pic.o', 'crctable.pic.o', 'decompress.pic.o', 'huffman.pic.o', 'randtable.pic.o'])
 cc_import(name = "archive_link", static_library = ":static_archive", pic_static_library = ":pic_archive")
 cc_library(name = "bz2", deps = [":headers", ":archive_link"], visibility = ["//visibility:public"])
