@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//tools/build/bazel:bsd_atf.bzl", "bsd_atf_test")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+
+_DIRECTORY = "/usr/tests/sys/arch/aarch64"
+_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"]
+_ATF_RUNTIME = ["//lib/atf/libatf-c:atf_c_shared",
+    "@bsd_sdk//toolchain:sysroot/lib/libc.so.7",
+    "@bsd_sdk//toolchain:sysroot/lib/libsys.so.7"]
+
+cc_binary(name = "sve", srcs = ["sve.c"],
+    deps = ["//contrib/atf:c_headers", "//lib/atf/libatf-c:atf_c"],
+    dynamic_deps = ["//lib/atf/libatf-c:atf_c_shared"],
+    copts = ["-fPIE"], linkopts = ["-pie"],
+    target_compatible_with = _PLATFORM)
+cc_binary(name = "sve_ptrace_helper", srcs = ["sve_ptrace_helper.c"],
+    copts = ["-fPIE"], linkopts = ["-pie"],
+    target_compatible_with = _PLATFORM)
+[bsd_atf_test(name = "sve_" + case, case_name = case, interface = "program",
+    body = ":sve", runner = "//tools/build/bazel:atf_runner",
+    runtime_lib = _ATF_RUNTIME, size = "small") for case in [
+        "sve_registers", "sve_signal", "sve_signal_altstack", "sve_ptrace",
+        "sve_fork_env", "sve_fork_regs"]]
+utility_installation(name = "sve_install", program = "sve", manual = None,
+    package = "tests", bindir = _DIRECTORY)
+utility_installation(name = "sve_ptrace_helper_install", program = "sve_ptrace_helper",
+    manual = None, package = "tests", bindir = _DIRECTORY)
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["sve"],
+    interfaces = {"sve": "atf"})
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile",
+    destination = _DIRECTORY + "/Kyuafile", owner = "root", group = "wheel",
+    mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest", entries = [":kyuafile_install"],
+    manifests = [":sve_install", ":sve_ptrace_helper_install"])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], debug = True,
+    visibility = ["//tests/sys/arch:__pkg__"])

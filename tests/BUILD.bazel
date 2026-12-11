@@ -21,6 +21,7 @@ _INSTALLATION_CANDIDATES = [
     "//tests/etc:installation_archives",
     "//tests/release:install_archive",
     "//tests/sys/sys:install_archive",
+    "//tests/sys/arch:installation_archives",
     "//tests/sys/sound:install_archive",
     "//tests/sys/vfs:install_archive",
     "//tests/sys/vm:installation_archives",

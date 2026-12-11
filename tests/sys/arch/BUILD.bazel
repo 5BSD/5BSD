@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive_set")
+bsd_install_archive_set(name = "installation_archives", archives = select({
+    "@platforms//cpu:x86_64": ["//tests/sys/arch/amd64:install_archive"],
+    "@platforms//cpu:aarch64": ["//tests/sys/arch/aarch64:install_archive"],
+    "//conditions:default": [],
+}), visibility = ["//tests:__pkg__"])
