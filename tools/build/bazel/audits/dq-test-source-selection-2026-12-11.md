@@ -19,12 +19,42 @@ wrappers and every declared program/helper install in the same test directory.
 The Makefile also adds `dqpass.expected`, `dqtree.expected`,
 `dq_errsets.expected`, `dq_suites.subr`, and `dq_hang.subr` as package files.
 
+The exact C ATF selections are `dq_identity_test`, `dq_read_test`,
+`dq_stage1a_test`, `dq_lifecycle_test`, `dq_concurrency_test`,
+`dq_deadline_test`, `dq_observer_test`, `dq_observe_test`,
+`dq_negative_test`, `dq_oes_test`, `dq_write_test`, `dq_setattr_test`,
+`dq_fsync_test`, `dq_lock_test`, `dq_ioctl_test`, `dq_note_test`,
+`dq_group_test`, `dq_kqueue_oracle_test`, `dq_mac_test`, `dq_mmap_test`,
+`dq_sendfile_test`, `dq_cache_test`, `dq_async_test`, `dq_attach_test`,
+`dq_resolve_test`, `dq_socket_test`, `dq_served_test`, `dq_start_test`,
+`dq_tree_oracle_test`, `dq_cwd_test`, `dq_getcwd_test`, `dq_kclass_test`,
+`dq_exec_test`, `dq_launch_test`, `dq_bootstrap_test`,
+`dq_legitimacy_test`, `dq_owner_test`, `dq_swap_test`,
+`dq_restricted_test`, `dq_standing_test`, `dq_ptrace_test`,
+`dq_execpin_test`, `dq_present_test`, `dq_execguard_test`, `dq_abi_test`,
+`dq_confine_pins_test`, `dq_realp_test`, `dq_jailscope_pins_test`,
+`dq_jail_test`, `dq_fullpath_under_test`, `dq_follow_pins_test`,
+`dq_fdlimits_pins_test`, `dq_fdlimits_test`, `dq_execdecide_test`,
+`dq_follow_test`, and `dq_control_test`. The six shell selections are
+`dq_dtrace_test`, `dq_testopen_test`, `dq_oracle_test`,
+`dq_tree_suites_test`, `dq_tree_hang_loop`, and `dq_dqswap_test`.
+
+The twelve additional native programs are `dqpass`, `dq_hangwatch`,
+`dqswap`, `dqtree`, `dq_exec_helper`, `dq_execpin_helper`,
+`dq_confine_helper`, `dq_jailscope_helper`, `dq_follow_helper`,
+`dq_owner_helper`, `dq_legitimacy_helper`, and `dq_sockprog`.
+
 A further 13 freestanding foreign-ABI executables are generated as package
 files only when `MACHINE_ARCH=amd64`, `COMPILER_TYPE=clang`, and
 `LINKER_TYPE=lld`: eleven x86-64 Linux images and two i386 images (one
 FreeBSD, one Linux). The foreign programs use `-nostdlib -static`, the local
 `dq_linux.h`, and the explicit clang target; they are not normal native
-`PROGS`. ARM64 selection excludes all thirteen.
+`PROGS`. The x86-64 Linux names are `dq_owner_linux`, `dq_opath_linux`,
+`dq_swap_linux`, `dq_legitimacy_linux`, `dq_standing_linux`,
+`dq_execguard_linux`, `dq_mmap_linux`, `dq_confine_linux`,
+`dq_realp_linux`, `dq_follow_linux`, and `dq_control_linux`; the i386 names
+are `dq_legitimacy_ilp32_freebsd` and `dq_legitimacy_ilp32_linux`. ARM64
+selection excludes all thirteen.
 
 ## Source and dependency shape
 
