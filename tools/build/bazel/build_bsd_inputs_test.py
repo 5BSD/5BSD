@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -27,15 +28,16 @@ class BuildBsdInputsTest(unittest.TestCase):
             'targets': ['//placeholder:target'], 'tests': [],
             'build-settings': {'//tools/build/bazel/config:kernel_debug': False},
         }))
+        profile_values = {label: (False if kind == 'bool' else 'no')
+                          for label, (_, kind) in build_bsd_inputs.PROFILE_SETTINGS.items()}
+        profile_values.update({
+            '//tools/build/bazel/config:tests': True,
+            '//tools/build/bazel/config:tests_support': 'yes',
+            '//tools/build/bazel/config:dtrace': True,
+            '//tools/build/bazel/config:cddl': True,
+        })
         self.profile_patch = mock.patch.object(build_bsd_inputs, 'profile_settings',
-            return_value=({'//tools/build/bazel/config:tests': True,
-                           '//tools/build/bazel/config:tests_support': 'yes',
-                           '//tools/build/bazel/config:dtrace': True,
-                           '//tools/build/bazel/config:cddl': True,
-                           '//tools/build/bazel/config:sendmail': False,
-                           '//tools/build/bazel/config:lpr': False,
-                           '//tools/build/bazel/config:fdt': False,
-                           '//tools/build/bazel/config:nis': False},
+            return_value=(profile_values,
                           {'path': str(self.objtop / '.src_opts'), 'sha256': 'profile'}))
         self.profile_patch.start()
 
@@ -132,21 +134,26 @@ class BuildBsdInputsTest(unittest.TestCase):
         self.profile_patch.stop()
         self.profile_patch = None
         self.objtop.joinpath('.src_opts').write_text('TARGET=amd64\nTARGET_ARCH=amd64\nWITH_TESTS=1\n')
-        output = 'Entering world for amd64:amd64\n' + str(self.objtop) + '\namd64\namd64\nyes\nyes\nyes\nyes\nno\nno\nno\nno\n'
+        values = []
+        for label, (_, kind) in build_bsd_inputs.PROFILE_SETTINGS.items():
+            values.append('yes' if label in {
+                '//tools/build/bazel/config:tests',
+                '//tools/build/bazel/config:tests_support',
+                '//tools/build/bazel/config:dtrace',
+                '//tools/build/bazel/config:cddl'} else 'no')
+        output = ('Entering world for amd64:amd64\n' + str(self.objtop) +
+                  '\namd64\namd64\n' + '\n'.join(values) + '\n')
         completed = mock.Mock(returncode=0, stdout=output, stderr='')
         with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
              mock.patch.object(build_bsd_inputs.subprocess, 'run', return_value=completed) as run:
             values, profile = build_bsd_inputs.profile_settings(self.src, self.objtop, 'amd64')
-        self.assertEqual(values, {
-            '//tools/build/bazel/config:tests': True,
-            '//tools/build/bazel/config:tests_support': 'yes',
-            '//tools/build/bazel/config:dtrace': True,
-            '//tools/build/bazel/config:cddl': True,
-            '//tools/build/bazel/config:sendmail': False,
-            '//tools/build/bazel/config:lpr': False,
-            '//tools/build/bazel/config:fdt': False,
-            '//tools/build/bazel/config:nis': False,
-        })
+        self.assertEqual(set(values), set(build_bsd_inputs.PROFILE_SETTINGS))
+        self.assertIs(values['//tools/build/bazel/config:tests'], True)
+        self.assertEqual(values['//tools/build/bazel/config:tests_support'], 'yes')
+        self.assertIs(values['//tools/build/bazel/config:sendmail'], False)
+        self.assertIs(values['//tools/build/bazel/config:lpr'], False)
+        self.assertIs(values['//tools/build/bazel/config:fdt'], False)
+        self.assertIs(values['//tools/build/bazel/config:nis'], False)
         self.assertEqual(profile['target'], 'amd64')
         argv = run.call_args.args[0]
         self.assertIn('buildenv', argv)
@@ -155,7 +162,12 @@ class BuildBsdInputsTest(unittest.TestCase):
     def test_profile_setting_rejects_ambiguous_make_value(self):
         self.profile_patch.stop()
         self.profile_patch = None
-        output = 'Entering world for amd64:amd64\n' + str(self.objtop) + '\namd64\namd64\n1\nyes\nyes\nyes\nno\nno\nno\nno\n'
+        values = ['yes' if kind == 'tri' else 'no'
+                  for _, (_, kind) in build_bsd_inputs.PROFILE_SETTINGS.items()]
+        values[list(build_bsd_inputs.PROFILE_SETTINGS).index(
+            '//tools/build/bazel/config:tests')] = '1'
+        output = ('Entering world for amd64:amd64\n' + str(self.objtop) +
+                  '\namd64\namd64\n' + '\n'.join(values) + '\n')
         completed = mock.Mock(returncode=0, stdout=output, stderr='')
         with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
              mock.patch.object(build_bsd_inputs.subprocess, 'run', return_value=completed):
@@ -166,13 +178,59 @@ class BuildBsdInputsTest(unittest.TestCase):
         self.profile_patch.stop()
         self.profile_patch = None
         self.objtop.joinpath('.src_opts').write_text('TARGET=arm64\nTARGET_ARCH=aarch64\nWITHOUT_FDT=1\n')
-        output = 'Entering world for aarch64:arm64\n' + str(self.objtop) + '\narm64\naarch64\nyes\nyes\nyes\nyes\nno\nno\nyes\nno\n'
+        values = ['no' for _ in build_bsd_inputs.PROFILE_SETTINGS]
+        values[0] = 'yes'
+        values[1] = 'yes'
+        fdt_index = list(build_bsd_inputs.PROFILE_SETTINGS).index('//tools/build/bazel/config:fdt')
+        values[fdt_index] = 'yes'
+        output = ('Entering world for aarch64:arm64\n' + str(self.objtop) +
+                  '\narm64\naarch64\n' + '\n'.join(values) + '\n')
         completed = mock.Mock(returncode=0, stdout=output, stderr='')
         with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
              mock.patch.object(build_bsd_inputs.subprocess, 'run', return_value=completed):
             values, profile = build_bsd_inputs.profile_settings(self.src, self.objtop, 'aarch64')
         self.assertIs(values['//tools/build/bazel/config:fdt'], True)
         self.assertEqual((profile['target'], profile['target_arch']), ('arm64', 'aarch64'))
+
+    def test_package_selector_manifest_covers_reachable_labels(self):
+        root = Path(build_bsd_inputs.__file__).resolve().parents[3]
+        manifest = json.loads((root / 'tools/build/bazel/package-selector-manifest.json').read_text())
+        settings = manifest['settings']
+        declared = {f'//tools/build/bazel/config:{name}' for name in re.findall(
+            r'(?:bool_flag|string_flag|int_flag|label_flag|kernel_option_setting|'
+            r'config_setting|selects\.config_setting_group)\(\s*name\s*=\s*"([^"]+)"',
+            (root / 'tools/build/bazel/config/BUILD.bazel').read_text())}
+        sources = [root / path for path in manifest['aggregate_sources']]
+        if manifest.get('world_package_family_builds'):
+            world_packages = (root / manifest['world_package_family_source']).read_text()
+            package_names = set(re.findall(r'//packages/([^:/]+):family', world_packages))
+            sources.extend(root / 'packages' / name / 'BUILD.bazel' for name in package_names)
+        reachable = set()
+        for path in sources:
+            text = path.read_text()
+            reachable.update(re.findall(r'//tools/build/bazel/config:([A-Za-z0-9_]+)', text))
+        labels = {f'//tools/build/bazel/config:{name}' for name in reachable}
+        self.assertTrue(labels <= set(settings), 'unclassified reachable selectors: ' +
+                        ', '.join(sorted(labels - set(settings))))
+        self.assertTrue(set(settings) <= declared, 'manifest labels not declared in config BUILD: ' +
+                        ', '.join(sorted(set(settings) - declared)))
+        self.assertEqual(set(build_bsd_inputs.PROFILE_SETTINGS), {
+            label for label, row in settings.items() if row['class'] == 'direct-mk'})
+        self.assertFalse([label for label, row in settings.items()
+                          if row['class'] == 'unmapped-source'],
+                         'source-selection selectors must have an explicit mapping or class')
+        for label, row in settings.items():
+            kind = row['class']
+            self.assertIn(kind, {'direct-mk', 'derived', 'platform-derived',
+                                 'kernel-only', 'metadata-policy'}, label)
+            if kind == 'direct-mk':
+                self.assertRegex(row.get('make_variable', ''), r'^MK_[A-Z0-9_]+$', label)
+                self.assertIn(row.get('conversion'), {'bool', 'tri'}, label)
+            elif kind in ('derived', 'platform-derived'):
+                self.assertTrue(row.get('depends_on'), label)
+                self.assertTrue(set(row['depends_on']) <= set(settings), label)
+            else:
+                self.assertTrue(row.get('reason'), label)
 
 
 if __name__ == '__main__':

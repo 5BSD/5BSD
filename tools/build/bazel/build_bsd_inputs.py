@@ -12,15 +12,12 @@ import shlex
 import subprocess
 
 
+SELECTOR_MANIFEST = Path(__file__).with_name('package-selector-manifest.json')
+_SELECTOR_DATA = json.loads(SELECTOR_MANIFEST.read_text())
 PROFILE_SETTINGS = {
-    '//tools/build/bazel/config:tests': ('MK_TESTS', 'bool'),
-    '//tools/build/bazel/config:tests_support': ('MK_TESTS_SUPPORT', 'tri'),
-    '//tools/build/bazel/config:dtrace': ('MK_DTRACE', 'bool'),
-    '//tools/build/bazel/config:cddl': ('MK_CDDL', 'bool'),
-    '//tools/build/bazel/config:sendmail': ('MK_SENDMAIL', 'bool'),
-    '//tools/build/bazel/config:lpr': ('MK_LPR', 'bool'),
-    '//tools/build/bazel/config:fdt': ('MK_FDT', 'bool'),
-    '//tools/build/bazel/config:nis': ('MK_NIS', 'bool'),
+    label: (row['make_variable'], row['conversion'])
+    for label, row in _SELECTOR_DATA['settings'].items()
+    if row['class'] == 'direct-mk'
 }
 
 
@@ -33,6 +30,10 @@ def profile_settings(src, objtop, arch, make='make'):
     target, target_arch = {'amd64': ('amd64', 'amd64'),
                            'aarch64': ('arm64', 'aarch64'),
                            'riscv64': ('riscv', 'riscv64')}[arch]
+    unmapped = sorted(label for label, row in _SELECTOR_DATA['settings'].items()
+                      if row['class'] == 'unmapped-source')
+    if unmapped:
+        raise ValueError('unmapped source-selection settings: '+', '.join(unmapped))
     src, objtop = src.resolve(strict=True), objtop.resolve(strict=True)
     profile = objtop / '.src_opts'
     if not objtop.is_relative_to('/usr/obj') or not profile.is_file():
