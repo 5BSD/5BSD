@@ -231,8 +231,17 @@ int	rdom_attach_preflight(struct proc *p, struct prison *ppr,
  * A token that is not FREE holds a count in its domain.  The caller of
  * rdom_charge_reserve() holds a count in the domain (a member count, a
  * descriptor, a binding or another token).  A NULL domain, or the root, is
- * not charged: the token still walks its states.  No lock is held and
- * nothing sleeps in any of these.
+ * not charged: the token still walks its states.
+ *
+ * Context.  reserve and commit take no lock and never sleep.  cancel and
+ * release take none either unless they drop the last count of a domain (a
+ * retired one, or one whose last member has gone): that drop takes rdom_lock,
+ * a sleep mutex, and then frees the domain (free(9), uifree()), so they must
+ * not be called from a spin lock or a critical section, and a caller's own
+ * locks must order before rdom_lock (rdom_lock is a leaf: it takes nothing
+ * and the code under it sleeps on nothing).  rdom_mem_set_limit() always
+ * takes rdom_lock.  A refusal by reserve leaves the token FREE.  E4 states
+ * which VM lock is held at its cancel of a failed fault.
  */
 struct rdom_charge {
 	struct rdom	*rc_rd;
@@ -241,7 +250,12 @@ struct rdom_charge {
 };
 #define	RDOM_CHARGE_INITIALIZER	{ NULL, 0, RDOM_CH_FREE }
 
-/* What a reservation validated against, at its own (lowest) level. */
+/*
+ * What a reservation validated against: on success the lowest level's charged
+ * total and limit; on a refusal by the read-only pass the refusing level's
+ * (an ancestor's, if it refused), after a race the lowest level's.  For the
+ * test driver only: the one production symbol that exists for a test (no cost).
+ */
 struct rdom_mem_seen {
 	uint64_t	after;		/* charged total after it */
 	uint64_t	limit;		/* the limit it was checked against */

@@ -133,25 +133,31 @@
 #include <sys/refcount.h>
 #include <sys/resourcevar.h>
 #include <sys/sdt.h>
+#include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/syslog.h>
-#include <sys/time.h>
-#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/sysproto.h>
+#include <sys/time.h>
 #include <sys/tree.h>
 #include <sys/ucred.h>
 #include <sys/user.h>
-
 #ifdef RDOM_FAULT_INJECTION
 #include <sys/rdom_faultinj.h>
-#define	RDOM_MUT(bit)	((atomic_load_int(&rdom_faultinj_mutate) & (bit)) != 0)
-#else
-#define	RDOM_MUT(bit)	(0)
 #endif
 
 #include <security/audit/audit.h>
 #include <security/mac/mac_framework.h>
+
+/*
+ * A switch of the test option that turns off one counter check
+ * (debug.rdom.mem_mutate); 0 in a kernel without the option.
+ */
+#ifdef RDOM_FAULT_INJECTION
+#define	RDOM_MUT(bit)	((atomic_load_int(&rdom_faultinj_mutate) & (bit)) != 0)
+#else
+#define	RDOM_MUT(bit)	(0)
+#endif
 
 CTASSERT(sizeof(struct rdom_root) == 56);
 CTASSERT(sizeof(struct rdom_open) == 136);
@@ -159,6 +165,7 @@ CTASSERT(sizeof(struct rdom_state) == 200);
 CTASSERT(sizeof(struct rdom_info) == 216);
 CTASSERT(sizeof(struct rdom_retire) == 56);
 CTASSERT(sizeof(struct rdom_next) == 240);
+/* The counters are uint64_t and the misuse count an u_long: LP64 only. */
 CTASSERT(sizeof(uint64_t) == sizeof(u_long));
 CTASSERT(sizeof(struct rdom_policy) == 40);
 
@@ -943,7 +950,10 @@ rdom_charge_misuse(struct rdom_charge *c, const char *op, u_int state)
 		    c, op, state);
 }
 
-/* One level.  true: charged, with the validated total in *after. */
+/*
+ * One level.  true: charged.  *seen, if given, gets the validated total and
+ * the limit it was checked against.
+ */
 static bool
 rdom_mem_charge1(struct rdom *rd, uint64_t n, struct rdom_mem_seen *seen)
 {
@@ -1016,15 +1026,16 @@ rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c, uint64_t n,
 {
 	struct rdom *d;
 	uint64_t cur, lim;
-	u_int old, state;
+	u_int old __diagused;
 
-	state = atomic_load_acq_int(&c->rc_state);
-	if (state != RDOM_CH_FREE) {
-		rdom_charge_misuse(c, "reserve", state);
-		return (EINVAL);
-	}
 	if (n == 0 || n > RDOM_MEM_MAX)
 		return (EINVAL);
+	/* Claim the token: a second reserve of a held token is misuse. */
+	if (!atomic_cmpset_acq_int(&c->rc_state, RDOM_CH_FREE, RDOM_CH_BUSY)) {
+		rdom_charge_misuse(c, "reserve",
+		    atomic_load_int(&c->rc_state));
+		return (EINVAL);
+	}
 	if (rd == &root_domain)
 		rd = NULL;
 	if (rd != NULL) {
@@ -1039,6 +1050,8 @@ rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c, uint64_t n,
 					seen->after = cur;
 					seen->limit = lim;
 				}
+				atomic_store_rel_int(&c->rc_state,
+				    RDOM_CH_FREE);
 				return (ENOMEM);
 			}
 		}
@@ -1052,6 +1065,7 @@ rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c, uint64_t n,
 			if (!RDOM_MUT(RDOM_MUT_NO_UNDO))
 				rdom_mem_uncharge(rd, d, n, false);
 			rdom_pin_release(rd, &rd->charges);
+			atomic_store_rel_int(&c->rc_state, RDOM_CH_FREE);
 			return (ENOMEM);
 		}
 		SDT_PROBE3(rdom, , , mem__reserve, rd->id, n,
@@ -1076,8 +1090,9 @@ rdom_charge_commit(struct rdom_charge *c)
 	struct rdom *rd, *d;
 	uint64_t n;
 
+	/* BUSY while the committed counts are added: no other edge can start. */
 	if (!atomic_cmpset_acq_int(&c->rc_state, RDOM_CH_RESERVED,
-	    RDOM_CH_COMMITTED)) {
+	    RDOM_CH_BUSY)) {
 		rdom_charge_misuse(c, "commit", atomic_load_int(&c->rc_state));
 		return;
 	}
@@ -1087,6 +1102,7 @@ rdom_charge_commit(struct rdom_charge *c)
 		atomic_add_64(&d->mem_committed, n);
 	if (rd != NULL)
 		SDT_PROBE2(rdom, , , mem__commit, rd->id, n);
+	atomic_store_rel_int(&c->rc_state, RDOM_CH_COMMITTED);
 }
 
 /* From state RESERVED or COMMITTED (from) to FREE through BUSY. */
