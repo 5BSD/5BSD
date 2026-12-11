@@ -37,7 +37,7 @@ _BASE_DEPS = [":configured_paths", ":architecture_headers", "//stand/libsa:stand
     "//sys/crypto/sha2:standalone_lua_headers"]
 _DEPS = _BASE_DEPS + select({
     "//tools/build/bazel/config:veriexec_enabled": ["//lib/libsecureboot:standalone_verify_header"], "//conditions:default": []})
-_FEATURES = ["-opt", "-bsd_ssp", "-bsd_riscv_userland_abi"]
+_FEATURES = ["-opt", "-bsd_ssp", "-bsd_riscv_userland_abi", "-pic", "-supports_pic"]
 loader_lua_library(name = "static_archive", prefix = "", copts = _CFLAGS + _VERIFY_CFLAGS,
     deps = _DEPS, features = _FEATURES, compatible = _COMPAT)
 # EFI policy is local to this private context; it never changes shared BIOS inputs.
