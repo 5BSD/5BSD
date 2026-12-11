@@ -1193,7 +1193,7 @@ rdom_move_decide(struct rdom *cur, struct rdom *tgt)
 int
 rdom_move_prepare(struct proc *p, struct rdom *tgt, struct rdom_move *rm)
 {
-	u_int old;
+	u_int old __diagused;
 
 	rm->rm_cur = p->p_rdom;
 	rm->rm_acq = NULL;
