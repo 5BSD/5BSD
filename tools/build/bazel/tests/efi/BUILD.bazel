@@ -13,6 +13,10 @@ load("//tools/build/bazel:bsd_python_test.bzl", "bsd_python_test")
 [bsd_boot_link(name = name, objects = [":" + name + "_object"], script = "fixture.ld",
     linkopts = ["-shared", "-Bsymbolic", "-z", "notext"], output = name + ".sym", testonly = True)
  for name in ["fixture", "unresolved"]]
+bsd_boot_link(name = "trailing_linkopts_fixture", objects = [":fixture_object"], script = "fixture.ld",
+    linkopts = ["-shared", "-Bsymbolic"], script_linkopts = ["--build-id=none"],
+    trailing_linkopts = ["--defsym=VMM_TEST_TRAILING_OPTION=0x5a17"],
+    output = "trailing_linkopts_fixture.sym", testonly = True)
 # The dependencies belong to the host elfcopy process, separately from Python.
 _RUNTIME = ["//lib/libelf:elf_shared", "//lib/libarchive:archive_shared", "//lib/libz:z_shared",
     "//lib/libbz2:bz2_shared", "//lib/liblzma:lzma_shared", "//lib/libexpat:bsdxml_shared",
@@ -43,4 +47,11 @@ bsd_python_test(name = "conversion_test", src = "conversion-test.py",
         "--strip-inputs", "$(locations @bsd_sdk//toolchain:strip_inputs)",
         "--objcopy-runtime", "$(locations :elfcopy_runtime)"],
     size = "small", visibility = ["//visibility:public"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])
+
+bsd_python_test(name = "link_order_test", src = "link-order-test.py",
+    data = [":trailing_linkopts_fixture", "@bsd_sdk//toolchain:bin/llvm-nm"],
+    args = ["--image", "$(location :trailing_linkopts_fixture)",
+        "--nm", "$(location @bsd_sdk//toolchain:bin/llvm-nm)"],
+    size = "small", testonly = True, visibility = ["//visibility:public"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"])

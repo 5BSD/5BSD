@@ -134,8 +134,11 @@ def _link(ctx):
         if type(origin) != "int" or origin < 0 or origin > 4294967295:
             fail("boot link origin must fit an unsigned 32-bit address")
         args.add_all(["--defsym", "ORG=" + str(origin)])
-    args.add_all(["-T", ctx.file.script.path, "-o", out.path])
+    args.add_all(["-T", ctx.file.script.path])
+    args.add_all(ctx.attr.script_linkopts)
+    args.add_all(["-o", out.path])
     args.add_all(inputs)
+    args.add_all(ctx.attr.trailing_linkopts)
     ctx.actions.run(executable = ctx.attr.linker[DefaultInfo].files_to_run,
         arguments = [args], inputs = inputs + [ctx.file.script], tools = ctx.files.runtime,
         outputs = [out], env = _environment(ctx.files.runtime), use_default_shell_env = False,
@@ -148,6 +151,8 @@ bsd_boot_link = rule(implementation = _link, attrs = {
     "script": attr.label(allow_single_file = True, mandatory = True),
     "origin_setting": attr.label(providers = [BuildSettingInfo]),
     "linkopts": attr.string_list(mandatory = True),
+    "script_linkopts": attr.string_list(doc = "Linker options placed after -T SCRIPT and before -o."),
+    "trailing_linkopts": attr.string_list(doc = "Linker options placed after ordered object inputs."),
     "output": attr.string(mandatory = True),
     "linker": attr.label(default = "@bsd_sdk//toolchain:bin/ld.lld", executable = True, cfg = "exec", allow_single_file = True),
     "runtime": attr.label_list(default = ["@bsd_sdk//toolchain:ld.lld_runtime"], allow_files = True, cfg = "exec"),
