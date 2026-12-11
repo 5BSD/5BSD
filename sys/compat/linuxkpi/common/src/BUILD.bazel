@@ -525,6 +525,15 @@ amd64_generic_module_objects(name = "if_rtw89_lkpi_iic_if_module", srcs = [":lkp
 
 load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 
+# ARM64 OFED consumer used by the cxgbe iWARP module.
+cross_generic_module_objects(arch = "arm64", name = "iw_cxgbe_lkpi_iic_if_module",
+    srcs = [":lkpi_iic_if_module_source"],
+    deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
+    copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"],
+    local_defines = ["CONFIG_INFINIBAND_USER_MEM", "INET", "INET6", "LINUX_TYPES_DEFINED"],
+    header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"],
+    preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"])
+
 [cross_generic_module_objects(
     arch = arch,
     name = "iser_lkpi_iic_if_module",
