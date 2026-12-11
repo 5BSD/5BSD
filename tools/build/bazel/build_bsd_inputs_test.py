@@ -153,7 +153,7 @@ class BuildBsdInputsTest(unittest.TestCase):
     def test_profile_settings_query_is_bound_and_maps_yes_no(self):
         self.profile_patch.stop()
         self.profile_patch = None
-        self.objtop.joinpath('.src_opts').write_text('TARGET=amd64\nTARGET_ARCH=amd64\nWITH_TESTS=1\n')
+        self.objtop.joinpath('.src_opts').write_text('TARGET=amd64\nTARGET_ARCH=amd64\nWITH_TESTS=1\nWITHOUT_LOADER_VERIEXEC_VECTX=1\nWITHOUT_LOADER_VERIEXEC_PASS_MANIFEST=1\n')
         values = []
         for label, (_, kind) in build_bsd_inputs.PROFILE_SETTINGS.items():
             values.append('yes' if label in {
@@ -174,10 +174,14 @@ class BuildBsdInputsTest(unittest.TestCase):
         self.assertIs(values['//tools/build/bazel/config:lpr'], False)
         self.assertIs(values['//tools/build/bazel/config:fdt'], False)
         self.assertIs(values['//tools/build/bazel/config:nis'], False)
+        self.assertIs(values['//tools/build/bazel/config:loader_veriexec_vectx'], False)
+        self.assertIs(values['//tools/build/bazel/config:loader_veriexec_pass_manifest'], False)
         self.assertEqual(profile['target'], 'amd64')
         argv = run.call_args.args[0]
         self.assertIn('buildenv', argv)
         self.assertIn('TARGET_ARCH=amd64', argv)
+        self.assertIn('WITHOUT_LOADER_VERIEXEC_VECTX=1', argv)
+        self.assertIn('WITHOUT_LOADER_VERIEXEC_PASS_MANIFEST=1', argv)
 
     def test_profile_setting_rejects_ambiguous_make_value(self):
         self.profile_patch.stop()

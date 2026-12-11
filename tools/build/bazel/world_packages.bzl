@@ -96,6 +96,7 @@ def world_package_families():
         "//packages/powerd:family",
         "//packages/ppp:family",
         "//packages/rc:family",
+        "//packages/rcmds:family",
         "//packages/resolvconf:family",
         "//packages/runtime:family",
         "//packages/smart:family",

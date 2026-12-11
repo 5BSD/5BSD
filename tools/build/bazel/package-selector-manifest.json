@@ -14,6 +14,7 @@
     "include/BUILD.bazel",
     "etc/BUILD.bazel",
     "stand/BUILD.bazel",
+    "stand/installation.bzl",
     "rescue/BUILD.bazel",
     "tests/BUILD.bazel",
     "secure/BUILD.bazel",
@@ -902,6 +903,28 @@
         "//tools/build/bazel/config:loader_bios"
       ]
     },
+    "//tools/build/bazel/config:loader_ia32": {
+      "class": "direct-mk",
+      "conversion": "bool",
+      "make_variable": "MK_LOADER_IA32"
+    },
+    "//tools/build/bazel/config:loader_ia32_enabled": {
+      "class": "derived",
+      "depends_on": ["//tools/build/bazel/config:loader_ia32"]
+    },
+    "//tools/build/bazel/config:loader_ia32_disabled": {
+      "class": "derived",
+      "depends_on": ["//tools/build/bazel/config:loader_ia32"]
+    },
+    "//tools/build/bazel/config:loader_kboot": {
+      "class": "direct-mk",
+      "conversion": "bool",
+      "make_variable": "MK_LOADER_KBOOT"
+    },
+    "//tools/build/bazel/config:loader_kboot_enabled": {
+      "class": "derived",
+      "depends_on": ["//tools/build/bazel/config:loader_kboot"]
+    },
     "//tools/build/bazel/config:loader_lua": {
       "class": "direct-mk",
       "conversion": "bool",
@@ -909,9 +932,22 @@
     },
     "//tools/build/bazel/config:loader_lua_enabled": {
       "class": "derived",
+      "depends_on": ["//tools/build/bazel/config:loader_lua"]
+    },
+    "//tools/build/bazel/config:loader_lua_enabled": {
+      "class": "derived",
       "depends_on": [
         "//tools/build/bazel/config:loader_lua"
       ]
+    },
+    "//tools/build/bazel/config:loader_pxeboot": {
+      "class": "direct-mk",
+      "conversion": "bool",
+      "make_variable": "MK_LOADER_PXEBOOT"
+    },
+    "//tools/build/bazel/config:loader_pxeboot_enabled": {
+      "class": "derived",
+      "depends_on": ["//tools/build/bazel/config:loader_pxeboot"]
     },
     "//tools/build/bazel/config:loader_source_date_epoch": {
       "class": "metadata-policy",
@@ -926,6 +962,73 @@
       "class": "derived",
       "depends_on": [
         "//tools/build/bazel/config:loader_userboot"
+      ]
+    },
+    "//tools/build/bazel/config:loader_zfs": {
+      "class": "direct-mk",
+      "conversion": "bool",
+      "make_variable": "MK_LOADER_ZFS"
+    },
+    "//tools/build/bazel/config:loader_zfs_enabled": {
+      "class": "derived",
+      "depends_on": ["//tools/build/bazel/config:loader_zfs"]
+    },
+    "//tools/build/bazel/config:stand_userboot_alias_enabled": {
+      "class": "derived",
+      "depends_on": [
+        "//tools/build/bazel/config:stand_userboot_lua_alias",
+        "//tools/build/bazel/config:stand_userboot_4th_alias"
+      ]
+    },
+    "//tools/build/bazel/config:stand_userboot_lua_alias": {
+      "class": "derived",
+      "depends_on": [
+        "//tools/build/bazel/config:loader_default_lua",
+        "//tools/build/bazel/config:loader_lua_enabled"
+      ]
+    },
+    "//tools/build/bazel/config:stand_userboot_4th_alias": {
+      "class": "derived",
+      "depends_on": [
+        "//tools/build/bazel/config:loader_default_4th",
+        "//tools/build/bazel/config:forth_enabled"
+      ]
+    },
+    "//tools/build/bazel/config:loader_default_interpreter": {
+      "class": "metadata-policy",
+      "reason": "loader interpreter mode is an explicit Bazel configuration policy; Make resolves auto mode from selected features"
+    },
+    "//tools/build/bazel/config:loader_default_lua": {
+      "class": "derived",
+      "depends_on": [
+        "//tools/build/bazel/config:loader_default_interpreter",
+        "//tools/build/bazel/config:loader_lua"
+      ]
+    },
+    "//tools/build/bazel/config:loader_default_4th": {
+      "class": "derived",
+      "depends_on": [
+        "//tools/build/bazel/config:loader_default_interpreter",
+        "//tools/build/bazel/config:loader_lua",
+        "//tools/build/bazel/config:forth"
+      ]
+    },
+    "//tools/build/bazel/config:loader_veriexec_pass_manifest": {
+      "class": "direct-mk",
+      "conversion": "bool",
+      "make_variable": "MK_LOADER_VERIEXEC_PASS_MANIFEST"
+    },
+    "//tools/build/bazel/config:loader_veriexec_vectx": {
+      "class": "direct-mk",
+      "conversion": "bool",
+      "make_variable": "MK_LOADER_VERIEXEC_VECTX"
+    },
+    "//tools/build/bazel/config:stand_ia32_lua_selected": {
+      "class": "derived",
+      "depends_on": [
+        "//tools/build/bazel/config:loader_ia32_enabled",
+        "//tools/build/bazel/config:loader_default_lua",
+        "//tools/build/bazel/config:loader_lua_enabled"
       ]
     },
     "//tools/build/bazel/config:locales": {

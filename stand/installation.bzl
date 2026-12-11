@@ -33,7 +33,7 @@ def stand_installation():
     bsd_install_archive_set(name = "efi_installation_archives", archives = [":efi_help_archive", ":efi_boot1_archive", ":efi_gptboot_archive", ":efi_loader_simp_archive"] +
         select({"//tools/build/bazel/config:forth_enabled": [":efi_loader_4th_archive"], "//conditions:default": []}) +
         select({"//tools/build/bazel/config:loader_lua_enabled": [":efi_loader_archive"], "//conditions:default": []}) +
-        select({"//tools/build/bazel/config:stand_ia32_lua_selected": [":efi_loader_ia32_archive"], "//tools/build/bazel/config:loader_ia32_disabled": []}, no_match_error = "IA32 aggregation currently supports Lua only; disable IA32 for other default interpreters"))
+        select({"//stand:stand_ia32_lua_x86_selected": [":efi_loader_ia32_archive"], "@platforms//cpu:aarch64": [], "//tools/build/bazel/config:loader_ia32_disabled": []}, no_match_error = "IA32 aggregation currently supports Lua only; disable IA32 for other default interpreters"))
     bsd_install_archive_set(name = "userboot_installation_archives", archives = select({"//tools/build/bazel/config:stand_userboot_alias_enabled": [":userboot_bindir_archive"], "//conditions:default": []}) +
         select({"//tools/build/bazel/config:forth_enabled": ["//stand/userboot/userboot_4th:install_archive"], "//conditions:default": []}) +
         select({"//tools/build/bazel/config:loader_lua_enabled": ["//stand/userboot/userboot_lua:install_archive"], "//conditions:default": []}))
@@ -41,9 +41,9 @@ def stand_installation():
         select({"//tools/build/bazel/config:loader_lua_enabled": [":data_lua_archive"], "//conditions:default": []}) +
         select({"//tools/build/bazel/config:forth_enabled": [":data_forth_archive"], "//conditions:default": []}) +
         select({"//tools/build/bazel/config:efi_enabled": [":efi_installation_archives"], "//conditions:default": []}) +
-        select({"//tools/build/bazel/config:loader_bios_enabled": [":bios_installation_archives"], "//conditions:default": []}) +
-        select({"//tools/build/bazel/config:loader_userboot_enabled": [":userboot_installation_archives"], "//conditions:default": []}) +
+        select({"//stand:bios_production_enabled": [":bios_installation_archives"], "//conditions:default": []}) +
+        select({"//stand:userboot_enabled": [":userboot_installation_archives"], "//conditions:default": []}) +
         select({"//tools/build/bazel/config:loader_kboot_enabled": [":kboot_archive"], "//conditions:default": []}),
-        target_compatible_with = ["@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
-    native.filegroup(name = "production_products", srcs = [":production_installation_archives"] + select({"//tools/build/bazel/config:loader_userboot_enabled": ["//stand/userboot/test:harness"], "//conditions:default": []}),
-        target_compatible_with = ["@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+        target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
+    native.filegroup(name = "production_products", srcs = [":production_installation_archives"] + select({"//stand:userboot_enabled": ["//stand/userboot/test:harness"], "//conditions:default": []}),
+        target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
