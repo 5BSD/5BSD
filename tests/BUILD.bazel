@@ -34,6 +34,8 @@ _INSTALLATION_CANDIDATES = [
     "//tests/sys/netinet:install_archive",
     "//tests/sys/netlink:install_archive",
     "//tests/sys/opencrypto:install_archive",
+    "//tests/sys/kqueue:install_archive",
+    "//tests/sys/kqueue/libkqueue:install_archive",
     "//tests/sys/netinet6:install_archive",
     "//tests/sys/netinet6/frag6:install_archive",
     "//tests/sys/netmap:install_archive",
