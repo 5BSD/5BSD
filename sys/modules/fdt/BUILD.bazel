@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_kernel_module_installation.bzl", "bsd_kernel_module_set")
+
+# The source parent selects fdt_slicer on ARM64.  It has no parent KMOD of
+# its own; keep the Make SUBDIR composition as an architecture-scoped set.
+bsd_kernel_module_set(
+    name = "arm64_modules",
+    modules = ["//sys/modules/fdt/fdt_slicer:arm64_module_product"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"],
+)
