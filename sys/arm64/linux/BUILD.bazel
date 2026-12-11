@@ -42,3 +42,15 @@ cross_generic_module_objects(
 bsd_source_headers(name = "systrace_headers", hdrs = ["linux.h", "linux_proto.h", "linux_syscall.h"],
     visibility = ["//sys/cddl/dev/systrace:__pkg__"])
 exports_files(["linux_syscalls.c", "linux_systrace_args.c"], visibility = ["//sys/cddl/dev/systrace:__pkg__"])
+
+# linux64 consumes architecture-specific generated syscall interfaces and table.
+load("//tools/build/bazel:bsd_syscall_tables.bzl", "bsd_syscall_tables")
+bsd_syscall_tables(name = "linux_syscall_tables", master = "syscalls.master", config = "syscalls.conf",
+    outputs = {"syscalls": "generated/arm64/linux/linux_syscalls.c", "sysproto_h": "generated/arm64/linux/linux_proto.h", "syscall_h": "generated/arm64/linux/linux_syscall.h", "init_sysent": "generated/arm64/linux/linux_sysent.c"})
+filegroup(name = "linux_syscall_tables_syscalls", srcs = [":linux_syscall_tables"], output_group = "syscalls")
+filegroup(name = "linux_syscall_tables_sysproto_h", srcs = [":linux_syscall_tables"], output_group = "sysproto_h")
+filegroup(name = "linux_syscall_tables_syscall_h", srcs = [":linux_syscall_tables"], output_group = "syscall_h")
+filegroup(name = "module_syscalls_source", srcs = [":linux_syscall_tables_syscalls"])
+filegroup(name = "module_sysent_source", srcs = [":linux_syscall_tables"], output_group = "init_sysent")
+filegroup(name = "module_generated_headers", srcs = [":linux_syscall_tables_sysproto_h", ":linux_syscall_tables_syscall_h", "linux.h", "linux_emul_md.h"], visibility = ["//sys/arm64/include:__pkg__"])
+filegroup(name = "module_generated_headers_for_arch", srcs = [":module_generated_headers"], visibility = ["//sys/arm64/include:__pkg__"])
