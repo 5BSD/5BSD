@@ -3131,6 +3131,14 @@ builds maintained BUILD targets directly from the selected source tree.
 It does not extract Make component metadata or generate component BUILD files.
 Required fields are format (5), toolchain-workspace, toolchain-receipt,
 java-home, repository-cache, distdirs, targets and tests.
+An optional bootstrap-sdk-receipt selects an independently acquired and
+materialized bootstrap SDK. When present, toolchain-workspace must be that
+receipt's exact workspace. The source graph re-verifies its external input,
+archive inventory, host/target architecture and materialized file hashes
+before Bazel actions. The current maintained source graph has no configured
+signature trust store, so it rejects signed manifests; an unsigned manifest
+requires an explicit allow_unsigned input decision. This path does not yet
+establish a production trust policy for external SDK releases.
 Paths must be absolute; targets must be a nonempty array of explicit source labels.
 For cross-target builds, the frontend binds
 .Li llvm_host_triple
