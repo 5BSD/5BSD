@@ -54,12 +54,12 @@ filegroup(name = "entry_objects", srcs = [":entry_" + name + "_objects" for name
 _ARM64_ENTRY_DEPS = ARM64_DEPS + [":arm64_architecture_headers"]
 [cc_library(name = "arm64_entry_" + name, srcs = [source], copts = ARM64_CFLAGS + extra,
     deps = _ARM64_ENTRY_DEPS + ([":lua_paths"] if name == "interp_lua" else []),
-    features = ["-opt", "-bsd_debug_info", "-bsd_ssp", "-bsd_riscv_userland_abi"],
+    features = ["-opt", "-bsd_debug_info", "-bsd_ssp", "-bsd_riscv_userland_abi", "-pic", "-supports_pic"],
     linkstatic = True, target_compatible_with = _ARM64_COMPAT) for name, source, extra in ARM64_SOURCES]
 [bsd_component_objects(name = "arm64_entry_" + name + "_objects", group = ":arm64_entry_" + name,
     target_compatible_with = _ARM64_COMPAT) for name, _, _ in ARM64_SOURCES]
 [cc_library(name = "arm64_entry_" + name, srcs = [source], copts = ARM64_CFLAGS + extra,
-    deps = _ARM64_ENTRY_DEPS, features = ["-opt", "-bsd_debug_info", "-bsd_ssp", "-bsd_riscv_userland_abi"],
+    deps = _ARM64_ENTRY_DEPS, features = ["-opt", "-bsd_debug_info", "-bsd_ssp", "-bsd_riscv_userland_abi", "-pic", "-supports_pic"],
     linkstatic = True, target_compatible_with = _ARM64_COMPAT + select({":arm64_fdt_enabled": [], "//conditions:default": ["@platforms//:incompatible"]}))
     for name, source, extra in ARM64_FDT_SOURCES]
 [bsd_component_objects(name = "arm64_entry_" + name + "_objects", group = ":arm64_entry_" + name,
