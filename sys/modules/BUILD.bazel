@@ -518,6 +518,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/bridgestp:arm64_module_product",
     "//sys/modules/cam:arm64_module_product",
     "//sys/modules/carp:arm64_module_product",
+    "//sys/modules/cxgb/cxgb_t3fw:arm64_module_product",
     "//sys/modules/cc/cc_cdg:arm64_module_product",
     "//sys/modules/cc/cc_chd:arm64_module_product",
     "//sys/modules/cc/cc_cubic:arm64_module_product",

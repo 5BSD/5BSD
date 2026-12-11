@@ -48,3 +48,8 @@ amd64_generic_module_objects(name = "if_cxgb_uipc_mvec_module", srcs = ["sys/uip
 amd64_generic_module_objects(name = "cxgb_t3fw_cxgb_t3fw_module", srcs = ["cxgb_t3fw.c"],
     deps = [],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = ["-g", "-gdwarf-4"], local_defines = [], header_overrides = ["//sys/dev/cxgb:network_families_module_context_4"], preinclude_headers = [], textual_hdrs = [])
+
+# cxgb_t3fw is selected on arm64 with the same single C source as on amd64.
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+cross_generic_module_objects(arch = "arm64", name = "cxgb_t3fw_cxgb_t3fw_module", srcs = ["cxgb_t3fw.c"],
+    copts = ["-g"], header_overrides = ["//sys/dev/cxgb:network_families_module_context_4"])
