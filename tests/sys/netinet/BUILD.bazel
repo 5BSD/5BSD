@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+
+_DIRECTORY = "/usr/tests/sys/netinet"
+_ATF = ["broadcast", "fibs_multibind_test", "ip_reass_test", "ip6_v4mapped_test",
+    "in_legacy_ioctl", "raw", "so_reuseport_lb_test", "socket_afinet",
+    "tcp_connect_port_test", "tcp_socket", "tcp_md5_getsockopt", "udp_bindings", "udp_io"]
+_ATF_SHELL = ["arp", "carp", "divert", "fibs", "fibs_test", "forward", "lpm",
+    "multicast", "output", "redirect"]
+_PYTEST = ["carp.py", "fib_bind.py", "igmp.py", "ip_mroute.py", "tcp_hpts_test.py"]
+_PROGRAMS = ["ip6_mrouted", "multicast-send", "multicast-receive", "tcp_user_cookie", "udp_dontroute"]
+_FILES = ["redirect.py"]
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+_THREAD_TESTS = ["so_reuseport_lb_test", "udp_bindings"]
+_ATF_DEPS = {p: (["//lib/libthr:thr"] if p in _THREAD_TESTS else []) for p in _ATF}
+_ATF_SHARED = {p: (["//lib/libthr:thr_shared"] if p in _THREAD_TESTS else []) for p in _ATF}
+_METADATA = {
+    "arp": {"is_exclusive": "true"},
+    "carp": {"execenv": "jail", "execenv_jail_params": "vnet allow.raw_sockets"},
+    "fibs_test": {"execenv": "jail", "execenv_jail_params": "vnet allow.raw_sockets"},
+    "in_legacy_ioctl": {"execenv": "jail", "execenv_jail_params": "vnet"},
+    "multicast": {"execenv": "jail", "execenv_jail_params": "vnet"},
+    "output": {"required_programs": "python"},
+    "raw": {"execenv": "jail", "execenv_jail_params": "vnet allow.raw_sockets"},
+    "redirect": {"required_programs": "python"},
+}
+_METADATA.update({p: {"required_programs": "pytest"} for p in _PYTEST})
+_METADATA_JSON = {p: json.encode(v) for p, v in _METADATA.items()}
+_METADATA_JSON.update({
+    "divert": '{"required_programs":"python","execenv":"jail","execenv_jail_params":"vnet allow.raw_sockets"}',
+    "forward": '{"required_programs":"python","execenv":"jail","execenv_jail_params":"vnet allow.raw_sockets"}',
+})
+
+[cc_binary(name = p, srcs = [p + ".c"],
+    deps = ["//lib/atf/libatf-c:atf_c"] + _ATF_DEPS.get(p, []),
+    dynamic_deps = ["//lib/atf/libatf-c:atf_c_shared"] + _ATF_SHARED.get(p, []),
+    copts = ["-fPIE"] + (["-pthread"] if p in _THREAD_TESTS else []),
+    linkopts = ["-pie"] + (["-pthread"] if p in _THREAD_TESTS else []),
+    linkstatic = True, target_compatible_with = _PLATFORM) for p in _ATF]
+[utility_installation(name = p + "_install", program = p, manual = None,
+    package = "tests", bindir = _DIRECTORY) for p in _ATF]
+[cc_binary(name = p, srcs = [p + ".c"], copts = ["-fPIE"], linkopts = ["-pie"],
+    linkstatic = True, target_compatible_with = _PLATFORM) for p in _PROGRAMS]
+[utility_installation(name = p + "_install", program = p, manual = None,
+    package = "tests", bindir = _DIRECTORY) for p in _PROGRAMS]
+
+[bsd_script_wrapper(name = p, body = p + ".sh", interpreter = "/usr/libexec/atf-sh",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"],
+    redirect = "@bsd_sdk//toolchain:stdout_redirect") for p in _ATF_SHELL]
+[bsd_script_wrapper(name = p.replace(".", "_"), body = p,
+    interpreter = "/usr/libexec/atf_pytest_wrapper -P /usr/tests",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"],
+    redirect = "@bsd_sdk//toolchain:stdout_redirect") for p in _PYTEST]
+[bsd_install_file(name = p + "_install", src = ":" + p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+    for p in _ATF_SHELL]
+[bsd_install_file(name = p.replace(".", "_") + "_install", src = ":" + p.replace(".", "_"),
+    destination = _DIRECTORY + "/" + p, owner = "root", group = "wheel", mode = "0555",
+    install_tags = ["package=tests"]) for p in _PYTEST]
+[bsd_install_file(name = p + "_install", src = p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+    for p in _FILES]
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = sorted(_ATF + _ATF_SHELL + _PYTEST),
+    subdirectories = ["libalias"],
+    interfaces = {p: "atf" for p in _ATF + _ATF_SHELL + _PYTEST},
+    metadata = _METADATA_JSON)
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest",
+    entries = [":kyuafile_install"] + [":" + p + "_install" for p in _ATF_SHELL] +
+        [":" + p.replace(".", "_") + "_install" for p in _PYTEST] +
+        [":" + p + "_install" for p in _FILES],
+    manifests = [":" + p + "_install" for p in _ATF + _PROGRAMS])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], debug = True, visibility = ["//tests:__pkg__"])
