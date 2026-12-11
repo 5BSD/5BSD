@@ -1003,6 +1003,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
 ] + select({":policy_sourceless_ucode": [
     "//sys/modules/usb/rum:arm64_module_product",
     "//sys/modules/usb/run:arm64_module_product",
+    "//sys/modules/usb/uath:arm64_module_product",
     "//sys/modules/usb/zyd:arm64_module_product",
 ], "//conditions:default": []}) + select({":policy_sourceless_ucode": [
     "//sys/modules/cxgbe/ccr:arm64_module_product",
