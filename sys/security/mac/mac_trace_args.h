@@ -59,6 +59,11 @@
 	    (policy)->mpc_name, 1, \
 	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0) }))
 
+#define MAC_HOOK_ARGS_chan_check_ctl(policy, a0, a1, a2) \
+	SDT_PROBE4(mac_framework, , , hook__args, "chan_check_ctl", \
+	    (policy)->mpc_name, 3, \
+	    ((const uint64_t[]){ (uint64_t)(uintptr_t)(struct ucred *)(a0), (uint64_t)(uintptr_t)(struct chan_end *)(a1), (uint64_t)(uintptr_t)(struct label *)(a2) }))
+
 #define MAC_HOOK_ARGS_chan_check_recv(policy, a0, a1, a2) \
 	SDT_PROBE4(mac_framework, , , hook__args, "chan_check_recv", \
 	    (policy)->mpc_name, 3, \

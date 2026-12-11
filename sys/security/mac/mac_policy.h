@@ -148,6 +148,8 @@ typedef int	(*mpo_chan_check_accept_t)(struct ucred *cred,
 typedef int	(*mpo_chan_check_connect_t)(struct ucred *cred,
 		    struct chanlistener *cl);
 typedef int	(*mpo_chan_check_create_t)(struct ucred *cred);
+typedef int	(*mpo_chan_check_ctl_t)(struct ucred *cred,
+		    struct chan_end *ce, struct label *celabel);
 typedef int	(*mpo_chan_check_recv_t)(struct ucred *cred,
 		    struct chan_end *ce, struct label *celabel);
 typedef int	(*mpo_chan_check_send_t)(struct ucred *cred,
@@ -966,6 +968,7 @@ struct mac_policy_ops {
 	mpo_chan_check_accept_t			mpo_chan_check_accept;
 	mpo_chan_check_connect_t		mpo_chan_check_connect;
 	mpo_chan_check_create_t			mpo_chan_check_create;
+	mpo_chan_check_ctl_t			mpo_chan_check_ctl;
 	mpo_chan_check_recv_t			mpo_chan_check_recv;
 	mpo_chan_check_send_t			mpo_chan_check_send;
 	mpo_chan_destroy_label_t		mpo_chan_destroy_label;

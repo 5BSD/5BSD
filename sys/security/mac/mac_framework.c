@@ -166,6 +166,7 @@ FPFLAG_RARE(pipe_check_stat);
 FPFLAG_RARE(pipe_check_poll);
 FPFLAG_RARE(pipe_check_read);
 FPFLAG_RARE(chan_check_create);
+FPFLAG_RARE(chan_check_ctl);
 FPFLAG_RARE(chan_check_connect);
 FPFLAG_RARE(chan_check_accept);
 FPFLAG_RARE(chan_check_send);
@@ -516,6 +517,7 @@ struct mac_policy_fastpath_elem mac_policy_fastpath_array[] = {
 	FPE(socket_check_poll),
 	FPE(socket_check_stat),
 	FPE(chan_check_create),
+	FPE(chan_check_ctl),
 	FPE(chan_check_connect),
 	FPE(chan_check_accept),
 	FPE(chan_check_send),
