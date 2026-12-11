@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _PLATFORM = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
 cc_library(name = "headers", hdrs = ["libgeom.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
-cc_library(name = "geom", srcs = ["geom_getxml.c", "geom_stats.c", "geom_xml2tree.c", "geom_ctl.c", "geom_util.c"],
+bsd_cc_library(name = "geom", srcs = ["geom_getxml.c", "geom_stats.c", "geom_xml2tree.c", "geom_ctl.c", "geom_util.c"],
     deps = [":headers", "//lib/libexpat:bsdxml", "//lib/libsbuf:sbuf"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":geom"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":geom_archive_variants"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 cc_shared_library(name = "geom_shared", deps = [":geom"], dynamic_deps = ["//lib/libexpat:bsdxml_shared", "//lib/libsbuf:sbuf_shared"],
     shared_lib_name = "libgeom.so.5", user_link_flags = ["-Wl,-soname,libgeom.so.5", "-Wl,--fatal-warnings,--warn-shared-textrel"],
     target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])

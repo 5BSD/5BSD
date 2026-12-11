@@ -2,6 +2,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_script_output.bzl", "bsd_script_output")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _TOOLS = {"@bsd_sdk//toolchain:awk": "awk", "@bsd_sdk//toolchain:cat": "cat", "@bsd_sdk//toolchain:sed": "sed", "@bsd_sdk//toolchain:extra_basename": "basename", "@bsd_sdk//toolchain:extra_sort": "sort", "@bsd_sdk//toolchain:extra_tr": "tr"}
 _RUNTIME = ["@bsd_sdk//toolchain:" + n + "_runtime" for n in ["sh", "awk", "cat", "sed", "extra_basename", "extra_sort", "extra_tr"]]
 [bsd_script_output(name = name + "_header", script = "//contrib/libedit:makelist",
@@ -17,11 +18,11 @@ _RUNTIME = ["@bsd_sdk//toolchain:" + n + "_runtime" for n in ["sh", "awk", "cat"
     ("help", "-bh", "//contrib/libedit:vi.c", ["//contrib/libedit:emacs.c", "//contrib/libedit:common.c"]),
 ]]
 cc_library(name = "generated_headers", hdrs = [":" + n + "_header" for n in ["vi", "emacs", "common", "fcns", "func", "help"]], strip_include_prefix = ".")
-cc_library(name = "edit", srcs = ['//contrib/libedit:chared.c', '//contrib/libedit:chartype.c', '//contrib/libedit:common.c', '//contrib/libedit:el.c', '//contrib/libedit:eln.c', '//contrib/libedit:emacs.c', '//contrib/libedit:filecomplete.c', '//contrib/libedit:hist.c', '//contrib/libedit:history.c', '//contrib/libedit:historyn.c', '//contrib/libedit:keymacro.c', '//contrib/libedit:literal.c', '//contrib/libedit:map.c', '//contrib/libedit:parse.c', '//contrib/libedit:prompt.c', '//contrib/libedit:read.c', '//contrib/libedit:readline.c', '//contrib/libedit:refresh.c', '//contrib/libedit:search.c', '//contrib/libedit:sig.c', '//contrib/libedit:terminal.c', '//contrib/libedit:tokenizer.c', '//contrib/libedit:tokenizern.c', '//contrib/libedit:tty.c', '//contrib/libedit:vi.c'],
+bsd_cc_library(name = "edit", srcs = ['//contrib/libedit:chared.c', '//contrib/libedit:chartype.c', '//contrib/libedit:common.c', '//contrib/libedit:el.c', '//contrib/libedit:eln.c', '//contrib/libedit:emacs.c', '//contrib/libedit:filecomplete.c', '//contrib/libedit:hist.c', '//contrib/libedit:history.c', '//contrib/libedit:historyn.c', '//contrib/libedit:keymacro.c', '//contrib/libedit:literal.c', '//contrib/libedit:map.c', '//contrib/libedit:parse.c', '//contrib/libedit:prompt.c', '//contrib/libedit:read.c', '//contrib/libedit:readline.c', '//contrib/libedit:refresh.c', '//contrib/libedit:search.c', '//contrib/libedit:sig.c', '//contrib/libedit:terminal.c', '//contrib/libedit:tokenizer.c', '//contrib/libedit:tokenizern.c', '//contrib/libedit:tty.c', '//contrib/libedit:vi.c'],
     deps = ["//contrib/libedit:headers", "//lib/ncurses/tinfo:tinfo"],
     implementation_deps = ["//contrib/libedit:private_headers", ":generated_headers"],
     linkstatic = True, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":edit"], visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":edit_archive_variants"], visibility = ["//visibility:public"])
 cc_shared_library(name = "edit_shared", deps = [":edit"], shared_lib_name = "libedit.so.8",
     dynamic_deps = ["//lib/ncurses/tinfo:tinfo_shared"],
     user_link_flags = ["-Wl,-soname,libedit.so.8", "-Wl,--fatal-warnings,--warn-shared-textrel"],

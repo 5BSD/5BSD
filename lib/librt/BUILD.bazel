@@ -2,13 +2,14 @@
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load("//tools/build/bazel:configured_version_map.bzl", "bsd_configured_version_map")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
-cc_library(name = "rt", srcs = ["aio.c", "mq.c", "sigev_thread.c", "timer.c", "sigev_thread.h"],
+bsd_cc_library(name = "rt", srcs = ["aio.c", "mq.c", "sigev_thread.c", "timer.c", "sigev_thread.h"],
     implementation_deps = ["//lib/libc/include:rt_private_headers"],
     deps = ["//lib/libthr:thr"],
     copts = ["-fexceptions", "-Wall"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":rt"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":rt_archive_variants"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_configured_version_map(
     name = "version_map",
     symbol_maps = ["Symbol.map"],

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:native_cc.bzl", "bsd_cc_library")
 _PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
 cc_library(name = "headers", hdrs = ["mtlib.h"], strip_include_prefix = ".", visibility = ["//visibility:public"])
-cc_library(name = "mt", srcs = ["mtlib.c"], deps = [":headers", "//lib/libsbuf:sbuf", "//lib/libexpat:bsdxml"],
+bsd_cc_library(name = "mt", srcs = ["mtlib.c"], deps = [":headers", "//lib/libsbuf:sbuf", "//lib/libexpat:bsdxml"],
     linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":mt"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+bsd_component_archive(name = "static_archive", groups = [":mt_archive_variants"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 cc_shared_library(name = "mt_shared", deps = [":mt"], dynamic_deps = ["//lib/libsbuf:sbuf_shared", "//lib/libexpat:bsdxml_shared"], shared_lib_name = "libmt.so.5",
     user_link_flags = ["-Wl,-soname,libmt.so.5", "-Wl,--fatal-warnings,--warn-shared-textrel"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 load(":installation.bzl", "library_installation")
