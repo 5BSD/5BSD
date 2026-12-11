@@ -113,7 +113,7 @@ def prepare(template, output, action, arch, kernel, jobs, production,
         raise ValueError('Bazel system package builds require production malloc')
     actions = ('world', 'kernel') if action == 'build' else (action,)
     outputs = []
-    if action in ('packages', 'world', 'build'):
+    if action in ('packages', 'world', 'build', 'kernel-tree'):
         if src is None or objtop is None:
             raise ValueError('packages/world require source and target OBJTOP for profile-bound Make feature settings')
         settings_from_profile, profile = profile_settings(src, objtop,
@@ -125,7 +125,7 @@ def prepare(template, output, action, arch, kernel, jobs, production,
         selected['tests'] = []
         selected['target-kind'] = 'kernel' if item in ('kernel', 'kernel-tree') else 'userland'
         settings = dict(selected.get('build-settings', {}))
-        if item not in ('kernel', 'kernel-tree'):
+        if item != 'kernel':
             settings.update(settings_from_profile)
         settings['//tools/build/bazel/config:malloc_production'] = bool(production)
         settings['//tools/build/bazel/config:build_jobs'] = jobs

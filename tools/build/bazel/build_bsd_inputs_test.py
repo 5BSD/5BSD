@@ -121,6 +121,7 @@ class BuildBsdInputsTest(unittest.TestCase):
         self.assertEqual(config['target-kind'], 'kernel')
         self.assertEqual(config['targets'],
                          ['//sys/amd64/conf:generic_kernel_build_tree'])
+        self.assertIs(config['build-settings']['//tools/build/bazel/config:tests'], True)
         with self.assertRaisesRegex(ValueError, 'AMD64 only'):
             self.prepare(self.template, self.output, 'kernel-tree',
                          'aarch64', 'GENERIC', 16, True)
