@@ -303,7 +303,7 @@ catch_sigusr1(int flags)
 	ATF_REQUIRE(sem_init(&signal_handled, 0, 0) == 0);
 	atomic_store(&signals_taken, 0);
 	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = on_sigio;
+	sa.sa_handler = on_signal;
 	sa.sa_flags = flags;
 	sigemptyset(&sa.sa_mask);
 	ATF_REQUIRE(sigaction(SIGUSR1, &sa, NULL) == 0);
