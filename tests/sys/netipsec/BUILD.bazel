@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+
+_DIRECTORY = "/usr/tests/sys/netipsec"
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = [], interfaces = {},
+    subdirectories = ["tunnel"])
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest", entries = [":kyuafile_install"])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], visibility = ["//tests:__pkg__"])

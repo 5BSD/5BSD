@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_test_installation.bzl", "bsd_test_install_archive")
+
+_DIRECTORY = "/usr/tests/sys/netipsec/tunnel"
+_PROGRAMS = ["empty", "aes_cbc_128_hmac_sha1", "aes_cbc_256_hmac_sha2_256",
+    "aes_gcm_128", "aes_gcm_256", "aesni_aes_cbc_128_hmac_sha1",
+    "aesni_aes_cbc_256_hmac_sha2_256", "aesni_aes_gcm_128",
+    "aesni_aes_gcm_256", "chacha20_poly1305"]
+_METADATA = {p: {"execenv": "jail", "execenv_jail_params": "vnet allow.raw_sockets"}
+    for p in _PROGRAMS}
+
+[bsd_script_wrapper(name = p, body = p + ".sh", interpreter = "/usr/libexec/atf-sh",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"],
+    redirect = "@bsd_sdk//toolchain:stdout_redirect") for p in _PROGRAMS]
+[bsd_install_file(name = p + "_install", src = ":" + p, destination = _DIRECTORY + "/" + p,
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+    for p in _PROGRAMS]
+bsd_install_file(name = "utils_install", src = "utils.subr", destination = _DIRECTORY + "/utils.subr",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = sorted(_PROGRAMS),
+    interfaces = {p: "atf" for p in _PROGRAMS},
+    metadata = {p: json.encode(fields) for p, fields in _METADATA.items()})
+bsd_install_file(name = "kyuafile_install", src = ":kyuafile", destination = _DIRECTORY + "/Kyuafile",
+    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest", entries = [":kyuafile_install", ":utils_install"] +
+    [":" + p + "_install" for p in _PROGRAMS])
+bsd_test_install_archive(name = "install_archive", directory = _DIRECTORY,
+    manifests = [":install_manifest"], visibility = ["//tests:__pkg__"])
