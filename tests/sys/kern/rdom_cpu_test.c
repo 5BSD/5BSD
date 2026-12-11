@@ -1648,6 +1648,105 @@ ATF_TC_BODY(c12_measured_overshoot, tc)
 	GREEN(chk_c12, 0);
 }
 
+/* ----------------------------------------------------------------- C15 --- */
+
+/*
+ * What a context switch costs (informational, no bound): two processes bounce
+ * a byte on one CPU, so every round trip is two switches.  Run on a kernel
+ * with no quota, with a quota that does not cover them, and with them inside
+ * a quota that never throttles.  Under QEMU TCG the numbers are for comparing
+ * kernels run the same way, not a performance claim.
+ */
+static int
+pp_bench(int dfd, int rounds, uint64_t *nsp)
+{
+	struct timespec t0, t1;
+	cpuset_t set;
+	int ab[2], ba[2], res[2], i;
+	pid_t a, b;
+	uint64_t ns;
+	char c = 'x';
+
+	if (pipe(ab) != 0 || pipe(ba) != 0 || pipe(res) != 0)
+		return (-1);
+	CPU_ZERO(&set);
+	CPU_SET(ncpu - 1, &set);
+	b = fork();
+	if (b == 0) {
+		if ((dfd >= 0 && rjoin(dfd) != 0) ||
+		    cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
+		    sizeof(set), &set) != 0)
+			_exit(1);
+		for (i = 0; i < rounds; i++)
+			if (read(ab[0], &c, 1) != 1 || write(ba[1], &c, 1) != 1)
+				_exit(1);
+		_exit(0);
+	}
+	a = fork();
+	if (a == 0) {
+		if ((dfd >= 0 && rjoin(dfd) != 0) ||
+		    cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
+		    sizeof(set), &set) != 0)
+			_exit(1);
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		for (i = 0; i < rounds; i++)
+			if (write(ab[1], &c, 1) != 1 || read(ba[0], &c, 1) != 1)
+				_exit(1);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		ns = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
+		    (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+		(void)write(res[1], &ns, sizeof(ns));
+		_exit(0);
+	}
+	i = read(res[0], &ns, sizeof(ns)) == sizeof(ns) ? 0 : -1;
+	(void)waitpid(a, NULL, 0);
+	(void)waitpid(b, NULL, 0);
+	close(ab[0]); close(ab[1]); close(ba[0]); close(ba[1]);
+	close(res[0]); close(res[1]);
+	*nsp = ns / rounds;
+	return (i);
+}
+
+static int
+cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+static void
+c15_report(const char *what, int dfd)
+{
+	uint64_t v[9];
+	int i;
+
+	for (i = 0; i < 9; i++)
+		ATF_REQUIRE_EQ(0, pp_bench(dfd, 100000, &v[i]));
+	qsort(v, 9, sizeof(v[0]), cmp_u64);
+	printf("c15: %s: %ju ns per round trip, median of 9 (min %ju, max "
+	    "%ju)\n", what, (uintmax_t)v[4], (uintmax_t)v[0],
+	    (uintmax_t)v[8]);
+}
+
+CPU_TC(c15_switch_cost);
+ATF_TC_BODY(c15_switch_cost, tc)
+{
+	int rfd, d, e;
+
+	ctl_open();
+	rfd = root_fd();
+	c15_report("no quota anywhere", -1);
+	d = mkdom(rfd, "c15a", NULL);
+	e = cpu_set(d, RDOM_CPU_QUOTA_MAX, 1000 * MS);
+	if (e != 0) {
+		printf("c15: this kernel has no CPU quota (%s)\n", strerror(e));
+		return;
+	}
+	c15_report("a quota elsewhere, the pair outside it", -1);
+	c15_report("the pair inside a quota that never throttles", d);
+}
+
 /* ----------------------------------------------------------------- C14 --- */
 
 /* A kernel without the test option has none of the test hooks. */
@@ -1708,6 +1807,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, c12_measured_overshoot);
 	ATF_TP_ADD_TC(tp, c13_migration);
 	ATF_TP_ADD_TC(tp, r13_migration_double_charge);
+	ATF_TP_ADD_TC(tp, c15_switch_cost);
 	ATF_TP_ADD_TC(tp, c14_production_kernel);
 	return (atf_no_error());
 }
