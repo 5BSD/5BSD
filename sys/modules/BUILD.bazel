@@ -832,6 +832,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/sound/driver/envy24ht:arm64_module_product",
     "//sys/modules/sound/driver/hdsp:arm64_module_product",
     "//sys/modules/sound/driver/hdspe:arm64_module_product",
+    "//sys/modules/sound/driver/hda:arm64_module_product",
     "//sys/modules/sound/driver/uaudio:arm64_module_product",
     "//sys/modules/spi/at45d:arm64_module_product",
     "//sys/modules/spi/mx25l:arm64_module_product",
