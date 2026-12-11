@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
+load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//tools/build/bazel:kernel_source_paths.bzl", "module_relative_source_identity")
 _SDIO_SOURCE_IDENTITY = module_relative_source_identity('sys/modules/sdio', '../../dev/sdio')
 
@@ -6,15 +7,23 @@ _SDIO_SOURCE_IDENTITY = module_relative_source_identity('sys/modules/sdio', '../
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
 
+# `brcmfmac`'s MMCCAM module compiles the same SDIO device table header as
+# the native kernel module recipe.
+load("//tools/build/bazel:bsd_device_ids.bzl", "bsd_device_ids_header")
+bsd_device_ids_header(name = "sdiodevs_header", src = "sdiodevs",
+    generator = "//sys/tools:sdiodevs2h.awk", header = "sdiodevs.h", arguments = ["-h"],
+    mnemonic = "BSDSdioDeviceIds", visibility = ["//sys/modules/brcm80211/brcmfmac:__pkg__"])
+cc_library(name = "sdiodevs_headers", hdrs = [":sdiodevs_header"],
+    strip_include_prefix = "sdiodevs_header.generated",
+    visibility = ["//sys/modules/brcm80211/brcmfmac:__pkg__"])
+
 load("//tools/build/bazel:bsd_source_headers.bzl", "bsd_source_headers")
 
 bsd_source_headers(name = "system_io_module_context_0", hdrs = ["sdio_subr.h", "sdiob.h"], includes = [],
-    visibility = ["//sys/dev/sdio:__pkg__"])
-
-load("@rules_cc//cc:defs.bzl", "cc_library")
+    visibility = ["//sys/dev/sdio:__pkg__", "//sys/modules/linuxkpi_sdio:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__", "//sys/modules/brcm80211/brcmfmac:__pkg__"])
 
 filegroup(name = "sdio_if_module_header", srcs = [":sdio_if"], output_group = "header")
-cc_library(name = "sdio_if_headers", hdrs = [":sdio_if_module_header"], strip_include_prefix = "sdio_if.generated", visibility = ["//sys/dev/sdio:__pkg__"])
+cc_library(name = "sdio_if_headers", hdrs = [":sdio_if_module_header"], strip_include_prefix = "sdio_if.generated", visibility = ["//sys/dev/sdio:__pkg__", "//sys/modules/linuxkpi_sdio:__pkg__", "//sys/modules/brcm80211/brcmfmac:__pkg__", "//sys/compat/linuxkpi/common/src:__pkg__"])
 
 filegroup(name = "sdio_if_module_source", srcs = [":sdio_if"], output_group = "source")
 

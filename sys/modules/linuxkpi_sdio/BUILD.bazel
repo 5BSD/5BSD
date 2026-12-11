@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+
+amd64_generic_module(module = "linuxkpi_sdio",
+    objects = ["//sys/compat/linuxkpi/common/src:linuxkpi_sdio_linux_sdio_module_object_files", "//sys/compat/linuxkpi/common/src:linuxkpi_wlan_lkpi_iic_if_module_object_files"],
+    object_order = ["linux_sdio.o", "lkpi_iic_if.o"], exports = [], export_all = True, package = "kernel")
+
+cross_generic_module(arch = "arm64", module = "linuxkpi_sdio",
+    objects = ["//sys/compat/linuxkpi/common/src:arm64_linuxkpi_sdio_linux_sdio_module_object_files", "//sys/compat/linuxkpi/common/src:arm64_linuxkpi_wlan_lkpi_iic_if_module_object_files"],
+    object_order = ["linux_sdio.o", "lkpi_iic_if.o"], exports = [], export_all = True, package = "kernel")

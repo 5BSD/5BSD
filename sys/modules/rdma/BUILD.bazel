@@ -13,3 +13,19 @@ bsd_kernel_module_set(name = "amd64_modules",
 bsd_kernel_module_installation(name = "amd64_base_installation", module_sets = [":amd64_modules"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"])
+
+# sys/modules/Makefile includes rdma only when MK_OFED is enabled; krping is
+# the only child in sys/modules/rdma/Makefile.
+bsd_kernel_module_set(name = "arm64_modules",
+    modules = select({
+        "//tools/build/bazel/config:ofed_enabled": [
+            "//sys/modules/rdma/krping:arm64_module_product",
+        ],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

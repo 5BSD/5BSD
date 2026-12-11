@@ -39,3 +39,29 @@ bsd_kernel_module_set(name = "amd64_modules",
 bsd_kernel_module_installation(name = "amd64_base_installation", module_sets = [":amd64_modules"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"])
+
+# The DTrace Makefile includes these children on aarch64, including kinst.
+bsd_kernel_module_set(name = "arm64_modules",
+    modules = [
+        "//sys/modules/dtrace/dtaudit:arm64_module_product",
+        "//sys/modules/dtrace/dtmalloc:arm64_module_product",
+        "//sys/modules/dtrace/dtnfscl:arm64_module_product",
+        "//sys/modules/dtrace/dtrace:arm64_module_product",
+        "//sys/modules/dtrace/dtraceall:arm64_module_product",
+        "//sys/modules/dtrace/dtrace_test:arm64_module_product",
+        "//sys/modules/dtrace/hypertrace:arm64_module_product",
+        "//sys/modules/dtrace/fbt:arm64_module_product",
+        "//sys/modules/dtrace/profile:arm64_module_product",
+        "//sys/modules/dtrace/prototype:arm64_module_product",
+        "//sys/modules/dtrace/sdt:arm64_module_product",
+        "//sys/modules/dtrace/systrace:arm64_module_product",
+        "//sys/modules/dtrace/fasttrap:arm64_module_product",
+        "//sys/modules/dtrace/systrace_linux:arm64_module_product",
+        "//sys/modules/dtrace/kinst:arm64_module_product",
+    ],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

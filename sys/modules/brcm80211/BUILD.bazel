@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:bsd_kernel_module_installation.bzl", "bsd_kernel_module_set", "bsd_kernel_module_installation")
+
+# sys/modules/Makefile adds brcm80211 only on AArch64 when MK_MMCCAM is set.
+bsd_kernel_module_set(name = "arm64_modules",
+    modules = [
+        "//sys/modules/brcm80211/brcmfmac:arm64_module_product",
+        "//sys/modules/brcm80211/brcmutil:arm64_module_product",
+    ],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

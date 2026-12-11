@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 load("//tools/build/bazel:cross_generic_module.bzl", arm64_cross_generic_module_objects = "cross_generic_module_objects")
-
 load("//tools/build/bazel:bsd_kobj.bzl", "kernel_interfaces")
 kernel_interfaces(srcs = glob(["*_if.m"]))
 
@@ -17,7 +16,9 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 filegroup(name = "linuxkpi_lkpi_iic_if_header_file", srcs = [":lkpi_iic_if"], output_group = "header")
 cc_library(name = "linuxkpi_lkpi_iic_if_headers", hdrs = [":linuxkpi_lkpi_iic_if_header_file"],
-    strip_include_prefix = "lkpi_iic_if.generated", visibility = ["//sys/compat/linuxkpi/common/src:__pkg__"])
+    strip_include_prefix = "lkpi_iic_if.generated", visibility = ["//sys/compat/linuxkpi/common/src:__pkg__", "//sys/modules/brcm80211/brcmfmac:__pkg__", "//sys/modules/brcm80211/brcmutil:__pkg__"])
+
+exports_files(["linux_sdio.c"], visibility = ["//sys/modules/linuxkpi_sdio:__pkg__"])
 
 # Built-ins keep LinuxKPI's local include-root order; headers are explicit deps.
 load("//tools/build/bazel:amd64_generic_kernel.bzl", "amd64_generic_kernel_objects")
@@ -222,11 +223,31 @@ cc_library(name = "lkpi_iic_if_headers", hdrs = [":lkpi_iic_if_module_header"], 
 filegroup(name = "lkpi_iic_if_module_source", srcs = [":lkpi_iic_if"], output_group = "source")
 
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
-load("//tools/build/bazel:cross_generic_module.bzl", arm64_cross_generic_module_objects = "cross_generic_module_objects")
 
 load("//tools/build/bazel:kernel_amd64.bzl", "AMD64_KERNEL_WARNING_FLAGS")
 load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
-load("//tools/build/bazel:kernel_common.bzl", "KERNEL_WARNING_FLAGS")
+load("//tools/build/bazel:kernel_source_paths.bzl", "module_relative_source_identity")
+_LINUXKPI_SDIO_SOURCE_IDENTITY = module_relative_source_identity("sys/modules/linuxkpi_sdio", "../../compat/linuxkpi/common/src")
+
+amd64_generic_module_objects(source_identity = _LINUXKPI_SDIO_SOURCE_IDENTITY,
+    name = "linuxkpi_sdio_linux_sdio_module", srcs = ["linux_sdio.c"],
+    deps = ["//sys/compat/linuxkpi/common/include/linux:linuxkpi_kernel_linux_of_headers",
+        "//sys/compat/linuxkpi/common/include/linux:linuxkpi_kernel_linux_sdio_headers",
+        "//sys/dev/sdio:system_io_module_context_0", "//sys/dev/sdio:sdio_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = AMD64_KERNEL_WARNING_FLAGS + [],
+    copts = ["-Isys/compat/linuxkpi/common/include", "-Isys/compat/linuxkpi/dummy/include"],
+    preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"])
+
+arm64_cross_generic_module_objects(arch = "arm64", source_identity = _LINUXKPI_SDIO_SOURCE_IDENTITY,
+    name = "linuxkpi_sdio_linux_sdio_module", srcs = ["linux_sdio.c"],
+    deps = ["//sys/compat/linuxkpi/common/include/linux:linuxkpi_kernel_linux_of_headers",
+        "//sys/compat/linuxkpi/common/include/linux:linuxkpi_kernel_linux_sdio_headers",
+        "//sys/dev/sdio:system_io_module_context_0", "//sys/dev/sdio:sdio_if_headers",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + [],
+    copts = ["-Isys/compat/linuxkpi/common/include", "-Isys/compat/linuxkpi/dummy/include"],
+    preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"])
 
 amd64_generic_module_objects(name = "if_bnxt_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
     deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
@@ -542,7 +563,6 @@ arm64_cross_generic_module_objects(arch = "arm64", name = "linuxkpi_wlan_lkpi_ii
     deps = [":lkpi_iic_if_headers", "//sys/arm64/conf:core_builtin_options_headers"],
     warning_flags = KERNEL_WARNING_FLAGS + [], copts = ["-Isys/compat/linuxkpi/common/include", "-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
 
-
 amd64_generic_module_objects(name = "if_iwlwifi_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
     deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
     warning_flags = AMD64_KERNEL_WARNING_FLAGS + [], copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "'-DKBUILD_MODNAME=\"iwlwifi\"'"], local_defines = select({"//tools/build/bazel/config:kernel_dev_acpi_enabled": ["CONFIG_ACPI"], "//conditions:default": []}) + ["CONFIG_IWLDVM=0", "CONFIG_IWLMLD=1", "CONFIG_IWLMVM=1", "CONFIG_IWLWIFI_DEBUG=1", "CONFIG_IWLWIFI_DEVICE_TRACING=1", "CONFIG_PM", "CONFIG_PM_SLEEP", "LINUXKPI_VERSION=70000", "LINUXKPI_WANT_LINUX_ACPI"], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
@@ -802,6 +822,7 @@ arm64_cross_generic_module_objects(arch = "arm64", name = "mlx4ib_lkpi_iic_if_mo
 
 arm64_cross_generic_module_objects(arch = "arm64", name = "mlx5_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],
     deps = ["//sys/compat/linuxkpi/common/src:lkpi_iic_if_headers"],
+    warning_flags = KERNEL_WARNING_FLAGS + ["-Wno-cast-qual", "-Wno-pointer-arith"], copts = ["-fmacro-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c", "-fdebug-prefix-map=$(execpath :lkpi_iic_if_module_source)=lkpi_iic_if.c"], local_defines = [], header_overrides = ["//sys/compat/linuxkpi/common/include:network_families_module_context_0"], preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"], textual_hdrs = [])
 
 # ARM64 mlx5en module LinuxKPI IIC interface.
 arm64_cross_generic_module_objects(arch = "arm64", name = "mlx5en_lkpi_iic_if_module", srcs = [":lkpi_iic_if_module_source"],

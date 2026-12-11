@@ -14,3 +14,14 @@ bsd_kernel_module_set(name = "amd64_modules",
 bsd_kernel_module_installation(name = "amd64_base_installation", module_sets = [":amd64_modules"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"])
+bsd_kernel_module_set(name = "arm64_modules",
+    modules = [
+        "//sys/modules/otusfw/otusfw_init:arm64_module_product",
+        "//sys/modules/otusfw/otusfw_main:arm64_module_product",
+    ],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

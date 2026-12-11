@@ -22,3 +22,22 @@ bsd_kernel_module_set(name = "amd64_modules",
 bsd_kernel_module_installation(name = "amd64_base_installation", module_sets = [":amd64_modules"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"])
+bsd_kernel_module_set(name = "arm64_modules",
+    modules = [
+        "//sys/modules/rtwnfw/rtwnrtl8188eu:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8192cT:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8192cU:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8192eu:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8812au:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8821au:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8192cE:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8192cEB:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8188ee:arm64_module_product",
+        "//sys/modules/rtwnfw/rtwnrtl8723bu:arm64_module_product",
+    ],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

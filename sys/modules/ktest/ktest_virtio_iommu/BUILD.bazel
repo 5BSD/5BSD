@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+amd64_generic_module(module = "ktest_virtio_iommu", package = "tests",
+    objects = ["//sys/tests:ktest_virtio_iommu_module_object_files"])
 load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
 cross_generic_module(arch = "arm64", module = "ktest_virtio_iommu", package = "tests",
     objects = ["//sys/tests:arm64_ktest_virtio_iommu_module_object_files"])

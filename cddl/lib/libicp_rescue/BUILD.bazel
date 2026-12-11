@@ -1,12 +1,20 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
 load(":sources.bzl", "RESCUE_C_PREFIX_SOURCES", "RESCUE_C_SUFFIX_SOURCES", "RESCUE_AMD64_ASM_C_SOURCES", "RESCUE_AMD64_ASM_SOURCES", "RESCUE_AARCH64_ASM_SOURCES", "RESCUE_GCM_SOURCES")
 load(":objects.bzl", "rescue_objects")
 _PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
+# The C implementation and assembly routine share Make's basename. Give the
+# assembly object a unique identity so both CPU dispatch pieces remain archived.
+copy_file(name = "gcm_pclmulqdq_assembly_source",
+    src = "//sys/contrib/openzfs:module/icp/asm-x86_64/modes/gcm_pclmulqdq.S",
+    out = "generated/gcm_pclmulqdq_assembly.S", allow_symlink = False)
+_RESCUE_AMD64_ASM_SOURCES = [source for source in RESCUE_AMD64_ASM_SOURCES
+    if source != "//sys/contrib/openzfs:module/icp/asm-x86_64/modes/gcm_pclmulqdq.S"] + [":gcm_pclmulqdq_assembly_source"]
 rescue_objects(name = "c_prefix_objects", srcs = RESCUE_C_PREFIX_SOURCES)
 rescue_objects(name = "c_suffix_objects", srcs = RESCUE_C_SUFFIX_SOURCES + select({"@platforms//cpu:x86_64": RESCUE_AMD64_ASM_C_SOURCES, "//conditions:default": []}))
-rescue_objects(name = "asm_objects", srcs = select({"@platforms//cpu:x86_64": RESCUE_AMD64_ASM_SOURCES, "@platforms//cpu:aarch64": RESCUE_AARCH64_ASM_SOURCES, "//conditions:default": []}), assembly = True)
+rescue_objects(name = "asm_objects", srcs = select({"@platforms//cpu:x86_64": _RESCUE_AMD64_ASM_SOURCES, "@platforms//cpu:aarch64": RESCUE_AARCH64_ASM_SOURCES, "//conditions:default": []}), assembly = True)
 rescue_objects(name = "gcm_objects", srcs = RESCUE_GCM_SOURCES, extra_copts = ["-UCAN_USE_GCM_ASM"])
 cc_library(name = "icp_rescue", deps = [":asm_objects", ":c_prefix_objects", ":gcm_objects", ":c_suffix_objects"], linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 bsd_component_archive(name = "static_archive", groups = [":asm_objects", ":c_prefix_objects", ":gcm_objects", ":c_suffix_objects"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])

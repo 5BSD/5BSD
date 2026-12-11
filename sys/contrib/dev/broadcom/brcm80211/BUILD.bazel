@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# The module Makefiles compile this imported source tree directly through
+# .PATH; expose those physical inputs to the source-owned Bazel consumers.
+exports_files([
+    "brcmfmac/bca/core.c",
+    "brcmfmac/bcmsdh.c",
+    "brcmfmac/bcdc.c",
+    "brcmfmac/btcoex.c",
+    "brcmfmac/cfg80211.c",
+    "brcmfmac/chip.c",
+    "brcmfmac/common.c",
+    "brcmfmac/core.c",
+    "brcmfmac/cyw/core.c",
+    "brcmfmac/debug.c",
+    "brcmfmac/feature.c",
+    "brcmfmac/firmware.c",
+    "brcmfmac/fwsignal.c",
+    "brcmfmac/fweh.c",
+    "brcmfmac/fwil.c",
+    "brcmfmac/fwvid.c",
+    "brcmfmac/of.c",
+    "brcmfmac/p2p.c",
+    "brcmfmac/pno.c",
+    "brcmfmac/proto.c",
+    "brcmfmac/sdio.c",
+    "brcmfmac/vendor.c",
+    "brcmfmac/wcc/core.c",
+    "brcmfmac/xtlv.c",
+    "brcmutil/d11.c",
+    "brcmutil/utils.c",
+], visibility = ["//sys/modules/brcm80211/brcmfmac:__pkg__", "//sys/modules/brcm80211/brcmutil:__pkg__"])
+
+cc_library(name = "module_headers", hdrs = glob(["brcmfmac/**/*.h", "include/**/*.h"], allow_empty = False),
+    includes = ["brcmfmac", "brcmutil", "include"],
+    visibility = ["//sys/modules/brcm80211/brcmfmac:__pkg__", "//sys/modules/brcm80211/brcmutil:__pkg__"])

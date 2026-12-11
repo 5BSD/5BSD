@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module", "cross_generic_module_objects")
+load("//tools/build/bazel:kernel_source_paths.bzl", "module_relative_source_identity")
+
+_BRCMUTIL_SOURCE_IDENTITY = module_relative_source_identity("sys/modules/brcm80211/brcmutil", "../../../contrib/dev/broadcom/brcm80211/brcmutil")
+_BRCMUTIL_SOURCES = [
+    "//sys/contrib/dev/broadcom/brcm80211:brcmutil/d11.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmutil/utils.c",
+]
+
+cross_generic_module_objects(arch = "arm64", name = "brcmutil", srcs = _BRCMUTIL_SOURCES,
+    deps = ["//sys/contrib/dev/broadcom/brcm80211:module_headers",
+        "//sys/compat/linuxkpi/common/include:brcm80211_module_context",
+        "//sys/compat/linuxkpi/common/include/linux:brcm80211_module_context",
+        "//sys/compat/linuxkpi/dummy/include:brcm80211_module_context",
+        "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers",
+        "//sys/dev/pci:pci_if_headers",
+        "//sys/arm64/conf:generic_opt_inet_header",
+        "//sys/arm64/conf:generic_opt_inet6_header",
+        "//sys/arm64/conf:generic_opt_wlan_header",
+        "//sys/arm64/conf:brcm80211_linuxkpi_option_headers",
+        "//sys/compat/linuxkpi/common/src:linuxkpi_lkpi_iic_if_headers",
+        "//sys/dev/iicbus:iicbus_if_headers",
+        "//sys/dev/iicbus:iicbb_if_headers"],
+    local_defines = ["DEBUG", "LINUXKPI_VERSION=70000"],
+    copts = ["-Isys/compat/linuxkpi/common/include", "-Isys/compat/linuxkpi/dummy/include",
+        "-Isys/contrib/dev/broadcom/brcm80211/brcmutil", "-Isys/contrib/dev/broadcom/brcm80211/include",
+        "'-DKBUILD_MODNAME=\"brcmutil\"'"],
+    preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"],
+    source_identity = _BRCMUTIL_SOURCE_IDENTITY)
+
+cross_generic_module(arch = "arm64", module = "brcmutil", objects = [":arm64_brcmutil_object_files", "//sys/compat/linuxkpi/common/src:arm64_linuxkpi_wlan_lkpi_iic_if_module_object_files"],
+    object_order = ["d11.o", "utils.o", "lkpi_iic_if.o"], exports = [], export_all = True, package = "kernel")

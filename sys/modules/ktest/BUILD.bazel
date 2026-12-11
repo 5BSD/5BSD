@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("//tools/build/bazel:bsd_kernel_module_installation.bzl", "bsd_kernel_module_set")
+
+# Mirrors the parent Makefile: the VirtIO cases are modules on AMD64 and ARM64.
+bsd_kernel_module_set(name = "amd64_modules", modules = [
+    "//sys/modules/ktest/ktest:module_product",
+    "//sys/modules/ktest/ktest_example:module_product",
+    "//sys/modules/ktest/ktest_netlink_message_writer:module_product",
+    "//sys/modules/ktest/ktest_sglist_boundary:module_product",
+    "//sys/modules/ktest/ktest_virtio_p9fs:module_product",
+    "//sys/modules/ktest/ktest_virtio_iommu:module_product",
+    "//sys/modules/ktest/ktest_tcphpts:module_product",
+], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    visibility = ["//visibility:public"])
+
+bsd_kernel_module_set(name = "arm64_modules", modules = [
+    "//sys/modules/ktest/ktest:arm64_module_product",
+    "//sys/modules/ktest/ktest_example:arm64_module_product",
+    "//sys/modules/ktest/ktest_netlink_message_writer:arm64_module_product",
+    "//sys/modules/ktest/ktest_sglist_boundary:arm64_module_product",
+    "//sys/modules/ktest/ktest_virtio_p9fs:arm64_module_product",
+    "//sys/modules/ktest/ktest_virtio_iommu:arm64_module_product",
+    "//sys/modules/ktest/ktest_tcphpts:arm64_module_product",
+], target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

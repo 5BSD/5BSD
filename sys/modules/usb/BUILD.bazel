@@ -91,3 +91,53 @@ bsd_kernel_module_set(name = "amd64_modules",
 bsd_kernel_module_installation(name = "amd64_base_installation", module_sets = [":amd64_modules"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"])
+
+# AArch64's sys/modules/usb/Makefile traversal. Architecture-specific
+# children are kept in their Make order; urtw is amd64/i386 only.
+bsd_kernel_module_set(name = "arm64_modules",
+    modules = ["//sys/modules/usb/" + module + ":arm64_module_product" for module in [
+        "usb", "ehci", "ohci", "uhci", "xhci",
+    ]] + select({"//tools/build/bazel/config:sourceless_ucode_enabled": [
+        "//sys/modules/usb/rsu:arm64_module_product",
+    ], "//conditions:default": []}) + [
+        "//sys/modules/usb/bcm2838_xhci:arm64_module_product",
+        "//sys/modules/usb/mtw:arm64_module_product",
+    ] + select({"//tools/build/bazel/config:sourceless_ucode_enabled": [
+        "//sys/modules/usb/rum:arm64_module_product",
+        "//sys/modules/usb/run:arm64_module_product",
+        "//sys/modules/usb/runfw:arm64_module_product",
+        "//sys/modules/usb/uath:arm64_module_product",
+        "//sys/modules/usb/zyd:arm64_module_product",
+    ], "//conditions:default": []}) + [
+        "//sys/modules/usb/usie:arm64_module_product",
+        "//sys/modules/usb/ural:arm64_module_product",
+    ] + ["//sys/modules/usb/" + module + ":arm64_module_product" for module in [
+        "atp", "cfumass", "uhid", "uhid_snes", "ukbd", "ums", "udbp",
+        "uep", "wmt", "wsp", "ugold", "uled", "usbhid", "ucom", "u3g",
+        "uark", "ubsa", "ubser", "uchcom", "ucycom", "udbc", "ufoma",
+        "uftdi", "ugensa", "uipaq", "ulpt", "umb", "umct", "umcs",
+        "umodem", "umoscom", "uplcom", "uslcom", "uvisor", "uvscom",
+        "i2ctinyusb", "cp2112", "udl", "uvideo", "uether", "aue", "axe",
+        "axge", "cdce", "cdceem", "cue",
+    ]] + select({"//tools/build/bazel/config:sourceless_ucode_enabled": [
+        "//sys/modules/usb/kue:arm64_module_product",
+    ], "//conditions:default": []}) + ["//sys/modules/usb/" + module + ":arm64_module_product" for module in [
+        "mos", "rue", "smsc", "udav", "uhso", "ipheth", "muge", "ure",
+        "urndis", "usfs", "umass", "urio", "uacpi", "quirk", "template",
+    ]] + select({"//tools/build/bazel/config:usb_gadget_examples_enabled": [
+        "//sys/modules/usb/g_audio:arm64_module_product",
+        "//sys/modules/usb/g_keyboard:arm64_module_product",
+        "//sys/modules/usb/g_modem:arm64_module_product",
+        "//sys/modules/usb/g_mouse:arm64_module_product",
+    ], "//conditions:default": []}) + select({
+        "//tools/build/bazel/config:sourceless_ucode_enabled": [
+            "//sys/modules/usb/rsufw/rsurtl8712fw:arm64_module_product",
+        ],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])

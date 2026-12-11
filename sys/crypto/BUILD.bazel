@@ -5,8 +5,11 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 cc_library(name = "intake_headers", hdrs = ["intake.h"], includes = [".."], visibility = ["//visibility:public"])
 
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
-cc_library(name = "sha1_headers", hdrs = ["sha1.h"], includes = [".."], visibility = ["//sys/security/mac_veriexec:__pkg__", "//sys/opencrypto:__pkg__", "//sys/netgraph:__pkg__", "//sys/netinet:__pkg__"])
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+cc_library(name = "sha1_headers", hdrs = ["sha1.h"], includes = [".."], visibility = ["//sys/security/mac_veriexec:__pkg__", "//sys/modules/mac_veriexec_sha1:__pkg__", "//sys/opencrypto:__pkg__", "//sys/netgraph:__pkg__", "//sys/netinet:__pkg__"])
 amd64_generic_module_objects(name = "sha1_module", srcs = ["sha1.c"], deps = [":sha1_headers"])
+
+cross_generic_module_objects(arch = "arm64", name = "sha1_module", srcs = ["sha1.c"], deps = [":sha1_headers"])
 
 cc_library(name = "rc4_headers", hdrs = ["rc4/rc4.h"], strip_include_prefix = "/sys",
     visibility = ["//sys/modules/rc4:__pkg__", "//sys/netgraph:__pkg__"])
@@ -14,8 +17,6 @@ amd64_generic_module_objects(name = "rc4_module", srcs = ["rc4/rc4.c"], deps = [
 
 cc_library(name = "curve25519_headers", hdrs = ["curve25519.h"], strip_include_prefix = "/sys",
     visibility = ["//sys/opencrypto:__pkg__"])
-
-load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 
 [cross_generic_module_objects(
     arch = arch,
@@ -503,7 +504,6 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_armv8_crypto_assemb
         select({":simd_crypto_optimized": ["-O3"], "//conditions:default": []}))
 
 # ARM64 armv8crypto loadable module: the wrapper and assembly permit SIMD.
-load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
 cross_generic_module_objects(arch = "arm64", name = "armv8_crypto_module_driver",
     srcs = ["armv8/armv8_crypto.c"],
     deps = [":armv8_crypto_wrap_headers", "//sys/opencrypto:simd_crypto_kernel_aesni_wrap_headers",

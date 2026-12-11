@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: BSD-2-Clause
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module", "cross_generic_module_objects")
+load("//tools/build/bazel:kernel_source_paths.bzl", "module_relative_source_identity")
+load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
+
+# The Makefile's SDIO + DEBUG + OF ARM64/MMCCAM selection. PCI, USB, DMI,
+# ACPI, tracing and PCIe message-buffer sources are intentionally not selected.
+_BRCMFMAC_SOURCE_IDENTITY = module_relative_source_identity("sys/modules/brcm80211/brcmfmac", "../../../contrib/dev/broadcom/brcm80211/brcmfmac")
+_BRCMFMAC_SOURCES = [
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/core.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/btcoex.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/cfg80211.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/chip.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/common.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/feature.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/firmware.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/fweh.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/fwil.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/fwvid.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/p2p.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/pno.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/proto.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/vendor.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/xtlv.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/bcmsdh.c",
+    "sdio_module.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/bcdc.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/fwsignal.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/debug.c",
+    "//sys/contrib/dev/broadcom/brcm80211:brcmfmac/of.c",
+]
+_BRCMFMAC_OBJECTS = [
+    "core.o", "btcoex.o", "cfg80211.o", "chip.o", "common.o", "feature.o", "firmware.o",
+    "fweh.o", "fwil.o", "fwvid.o", "p2p.o", "pno.o", "proto.o", "vendor.o", "xtlv.o",
+    "wcc_core.o", "cyw_core.o", "bca_core.o", "sdio.o", "bcmsdh.o", "sdio_module.o", "bcdc.o",
+    "fwsignal.o", "debug.o", "of.o", "lkpi_iic_if.o",
+]
+_BRCMFMAC_DEPS = [
+    "//sys/contrib/dev/broadcom/brcm80211:module_headers",
+    "//sys/compat/linuxkpi/common/include:brcm80211_module_context",
+    "//sys/compat/linuxkpi/common/include/linux:brcm80211_module_context",
+    "//sys/compat/linuxkpi/dummy/include:brcm80211_module_context",
+    "//sys/net80211:module_headers",
+    "//sys/net:wlan_headers", "//sys/netinet:wlan_headers", "//sys/netinet6:wlan_headers",
+    "//sys/ddb:wlan_headers", "//sys/crypto/rijndael:wlan_headers", "//sys/security/mac:framework_headers",
+    "//sys/vm:kernel_headers", "//sys/contrib/ck:kernel_headers",
+    "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers",
+    "//sys/dev/sdio:system_io_module_context_0", "//sys/dev/sdio:sdio_if_headers", "//sys/dev/sdio:sdiodevs_headers",
+    "//sys/arm64/conf:broadcom_module_opt_inet_header",
+    "//sys/arm64/conf:broadcom_module_opt_wlan_header",
+    "//sys/arm64/conf:generic_opt_inet_header",
+    "//sys/arm64/conf:generic_opt_inet6_header",
+    "//sys/arm64/conf:generic_opt_wlan_header",
+    "//sys/arm64/conf:brcm80211_linuxkpi_option_headers",
+    "//sys/compat/linuxkpi/common/src:linuxkpi_lkpi_iic_if_headers",
+    "//sys/dev/iicbus:iicbus_if_headers",
+    "//sys/dev/iicbus:iicbb_if_headers",
+]
+_BRCMFMAC_CORE_DEPS = [
+    "//sys/contrib/dev/broadcom/brcm80211:module_headers",
+    "//sys/compat/linuxkpi/common/include:brcm80211_module_context",
+    "//sys/compat/linuxkpi/common/include/linux:brcm80211_module_context",
+    "//sys/compat/linuxkpi/dummy/include:brcm80211_module_context",
+]
+
+_BRCMFMAC_COPTS = [
+    "-I",
+    "sys/compat/linuxkpi/common/include",
+    "-I",
+    "sys/compat/linuxkpi/dummy/include",
+    "-I",
+    "sys/contrib/dev/broadcom/brcm80211/brcmfmac",
+    "-I",
+    "sys/contrib/dev/broadcom/brcm80211/include",
+    "-DLINUXKPI_VERSION=70000",
+    "'-DKBUILD_MODNAME=\"brcmfmac\"'",
+]
+
+_BRCMFMAC_DEFINES = ["DEBUG", "CONFIG_BRCMDBG", "CONFIG_BRCMFMAC_SDIO", "CONFIG_BRCMFMAC_PROTO_BCDC", "CONFIG_OF"]
+
+cross_generic_module_objects(arch = "arm64", name = "if_brcmfmac", srcs = _BRCMFMAC_SOURCES,
+    deps = _BRCMFMAC_DEPS, local_defines = _BRCMFMAC_DEFINES,
+    copts = _BRCMFMAC_COPTS, preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"],
+    source_identity = _BRCMFMAC_SOURCE_IDENTITY)
+
+# The Makefile scopes these warning exceptions to sdio.c only.
+cross_generic_module_objects(arch = "arm64", name = "if_brcmfmac_sdio",
+    srcs = ["//sys/contrib/dev/broadcom/brcm80211:brcmfmac/sdio.c"],
+    deps = _BRCMFMAC_DEPS, local_defines = _BRCMFMAC_DEFINES,
+    copts = _BRCMFMAC_COPTS + ["-Wno-trigraphs", "-Wno-cast-qual", "-Wno-gnu-pointer-arith"],
+    preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"],
+    source_identity = _BRCMFMAC_SOURCE_IDENTITY)
+# Keep same-basename upstream core files distinct in the module link manifest.
+# BUILD files do not permit loops, so spell out each source and copied object.
+cross_generic_module_objects(arch = "arm64", name = "if_brcmfmac_wcc_core",
+    srcs = ["//sys/contrib/dev/broadcom/brcm80211:brcmfmac/wcc/core.c"],
+    deps = _BRCMFMAC_CORE_DEPS, local_defines = _BRCMFMAC_DEFINES,
+    copts = _BRCMFMAC_COPTS, preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"],
+    source_identity = _BRCMFMAC_SOURCE_IDENTITY)
+copy_file(name = "wcc_core_module_object", src = ":arm64_if_brcmfmac_wcc_core_object_files",
+    out = "module-objects/wcc_core.o", allow_symlink = False)
+
+cross_generic_module_objects(arch = "arm64", name = "if_brcmfmac_cyw_core",
+    srcs = ["//sys/contrib/dev/broadcom/brcm80211:brcmfmac/cyw/core.c"],
+    deps = _BRCMFMAC_CORE_DEPS, local_defines = _BRCMFMAC_DEFINES,
+    copts = _BRCMFMAC_COPTS, preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"],
+    source_identity = _BRCMFMAC_SOURCE_IDENTITY)
+copy_file(name = "cyw_core_module_object", src = ":arm64_if_brcmfmac_cyw_core_object_files",
+    out = "module-objects/cyw_core.o", allow_symlink = False)
+
+cross_generic_module_objects(arch = "arm64", name = "if_brcmfmac_bca_core",
+    srcs = ["//sys/contrib/dev/broadcom/brcm80211:brcmfmac/bca/core.c"],
+    deps = _BRCMFMAC_CORE_DEPS, local_defines = _BRCMFMAC_DEFINES,
+    copts = _BRCMFMAC_COPTS, preinclude_headers = ["//sys/compat/linuxkpi/common/include/linux:kconfig.h"],
+    source_identity = _BRCMFMAC_SOURCE_IDENTITY)
+copy_file(name = "bca_core_module_object", src = ":arm64_if_brcmfmac_bca_core_object_files",
+    out = "module-objects/bca_core.o", allow_symlink = False)
+
+cross_generic_module(arch = "arm64", module = "if_brcmfmac",
+    objects = [":arm64_if_brcmfmac_module_objects", ":wcc_core_module_object", ":cyw_core_module_object", ":bca_core_module_object", ":arm64_if_brcmfmac_sdio_object_files", "//sys/compat/linuxkpi/common/src:arm64_linuxkpi_wlan_lkpi_iic_if_module_object_files"],
+    object_order = _BRCMFMAC_OBJECTS, ctf_object_paths = ["brcmfmac/" + name for name in _BRCMFMAC_OBJECTS],
+    export_all = False, package = "kernel")
+
+filegroup(name = "arm64_if_brcmfmac_module_objects", srcs = [":arm64_if_brcmfmac_ctf"], output_group = "regular_objects", visibility = ["//visibility:public"])

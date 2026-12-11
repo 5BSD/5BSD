@@ -18,3 +18,18 @@ bsd_kernel_module_set(name = "amd64_modules",
 bsd_kernel_module_installation(name = "amd64_base_installation", module_sets = [":amd64_modules"],
     target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
     visibility = ["//visibility:public"])
+bsd_kernel_module_set(name = "arm64_modules",
+    modules = [
+        "//sys/modules/ispfw/ispfw:arm64_module_product",
+        "//sys/modules/ispfw/isp_2400:arm64_module_product",
+        "//sys/modules/ispfw/isp_2500:arm64_module_product",
+        "//sys/modules/ispfw/isp_2600:arm64_module_product",
+        "//sys/modules/ispfw/isp_2700:arm64_module_product",
+        "//sys/modules/ispfw/isp_2800:arm64_module_product",
+    ],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
+
+bsd_kernel_module_installation(name = "arm64_base_installation", module_sets = [":arm64_modules"],
+    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:aarch64"],
+    visibility = ["//visibility:public"])
