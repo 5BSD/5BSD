@@ -133,6 +133,10 @@ class BootstrapSdkManifestTest(unittest.TestCase):
         bad['files'][0]['path'] = '../compiler'
         with self.assertRaisesRegex(ValueError, 'unsafe SDK relative path'):
             self.verify(manifest=bad, allow_unsigned=True)
+        with self.assertRaisesRegex(ValueError, 'archive member'):
+            sdk._safe_member('seed/bin/compiler\x00suffix', 'seed')
+        with self.assertRaisesRegex(ValueError, 'symlink target'):
+            sdk._safe_link('bin/cc', 'compiler\x00suffix')
         with tarfile.open(self.archive, 'w') as archive:
             device = tarfile.TarInfo('seed/dev/null')
             device.type = tarfile.CHRTYPE

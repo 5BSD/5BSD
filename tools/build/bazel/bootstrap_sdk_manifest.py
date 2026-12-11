@@ -35,7 +35,7 @@ def _digest(path):
 
 
 def _safe_member(name, strip_prefix):
-    _require(isinstance(name, str) and name and '\\' not in name,
+    _require(isinstance(name, str) and name and '\\' not in name and '\x00' not in name,
              'archive member must be a nonempty POSIX path')
     path = PurePosixPath(name)
     _require(not path.is_absolute() and all(p not in ('', '.', '..') for p in name.split('/')),
@@ -49,7 +49,8 @@ def _safe_member(name, strip_prefix):
 
 
 def _safe_link(path, target):
-    _require(isinstance(target, str) and target and not target.startswith('/') and '\\' not in target,
+    _require(isinstance(target, str) and target and not target.startswith('/') and
+             '\\' not in target and '\x00' not in target,
              'SDK symlink target must be relative')
     parts = list(PurePosixPath(path).parent.parts)
     for part in target.split('/'):
