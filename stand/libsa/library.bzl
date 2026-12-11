@@ -413,7 +413,7 @@ def standalone_sa_groups(deps, compatible, prefix = "sa_", early_cflags = _EARLY
             sources = [source for source in sources if source not in ["//stand/libsa:amd64/_setjmp.S", "//stand/libsa:x86/hypervisor.c"]] + _ARCH_SOURCES
         cc_library(name = target, srcs = sources,
             copts = early_cflags + group.early + cflags + group.extra + _ARCH_CFLAGS + getattr(group, "suffix", []),
-            deps = deps, features = ["-opt", "-bsd_ssp", "-bsd_riscv_userland_abi"],
+            deps = deps, features = ["-opt", "-bsd_ssp", "-bsd_riscv_userland_abi", "-pic", "-supports_pic"],
             linkstatic = True, target_compatible_with = compatible)
         groups.append(":" + target)
     return groups
