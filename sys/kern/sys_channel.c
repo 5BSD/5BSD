@@ -4348,8 +4348,16 @@ chan_compat_call(struct thread *td, struct chan_end *ce, int fd,
 		return (error);
 	}
 	if (!chan_kmsg_fits(km, rep)) {
-		/* As a receive, it is not lost: the next message to take. */
-		STAILQ_INSERT_HEAD(&ce->ce_rcvq, km, km_link);
+		/*
+		 * As a receive, it is not lost: the next message to take.  A
+		 * head another receiver is delivering (CE_RCVBUSY) stays the
+		 * head until that receive ends; this one follows it.
+		 */
+		if ((ce->ce_flags & CE_RCVBUSY) != 0)
+			STAILQ_INSERT_AFTER(&ce->ce_rcvq,
+			    STAILQ_FIRST(&ce->ce_rcvq), km, km_link);
+		else
+			STAILQ_INSERT_HEAD(&ce->ce_rcvq, km, km_link);
 		ce->ce_rcv_msgs++;
 		ce->ce_rcv_bytes += km->km_charge;
 		if (km->km_compat != NULL)
