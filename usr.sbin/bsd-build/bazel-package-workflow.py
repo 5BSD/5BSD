@@ -47,7 +47,6 @@ def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, reposito
     target, target_arch = (("amd64", "amd64") if arch == "amd64"
                            else ("arm64", "aarch64"))
     command = ["/usr/bin/make", "-C", str(src), "-j", str(jobs),
-               "MAKEOBJDIRPREFIX=" + str(Path(objtop).parent),
                "TARGET=" + target, "TARGET_ARCH=" + target_arch,
                "KERNCONF=GENERIC", "HARDWARE_ABI=" + abi,
                "REPODIR=" + str(repository_root),
@@ -72,6 +71,13 @@ def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, reposito
         command.append("HARDWARE_SIGNING_KEY=" + str(signing_key))
     command.append("system-packages")
     return tuple(command)
+
+
+def maintained_system_packages_environment(*, objtop, base=None):
+    """Set MAKEOBJDIRPREFIX through the environment, as /usr/src requires."""
+    environment = dict(os.environ if base is None else base)
+    environment["MAKEOBJDIRPREFIX"] = str(Path(objtop).parent)
+    return environment
 
 
 def verify_source_package_inputs(qualification, manifest_path, receipt_path, arch):
@@ -124,9 +130,9 @@ def verify_source_package_inputs(qualification, manifest_path, receipt_path, arc
     return results
 
 
-def run(argv):
+def run(argv, *, env=None):
     print("+", " ".join(map(str, argv)), flush=True)
-    subprocess.run(list(map(str, argv)), check=True)
+    subprocess.run(list(map(str, argv)), check=True, env=env)
 
 
 def _target_outputs(manifest, label):
@@ -505,7 +511,7 @@ def main():
         ports_support_package=ports_support_package,
         ports_support_record=ports_support_stage / "ports-support.json",
         allow_debug=args.allow_debug_publication, signing_key=args.signing_key)
-    run(make_args)
+    run(make_args, env=maintained_system_packages_environment(objtop=args.objtop))
     if not complete.is_dir() or complete.is_symlink():
         raise SystemExit("maintained system-packages target did not create the complete repository")
     run(("/usr/local/bin/python3.12", src / "usr.sbin/bsd-build/source-provenance.py",

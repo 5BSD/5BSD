@@ -448,7 +448,10 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             allow_debug=False)
         self.assertEqual(command[:4], ("/usr/bin/make", "-C", "/usr/src", "-j"))
         self.assertEqual(command[-1], "system-packages")
-        self.assertIn("MAKEOBJDIRPREFIX=/usr/obj/usr/src", command)
+        self.assertNotIn("MAKEOBJDIRPREFIX=/usr/obj/usr/src", command)
+        self.assertEqual(WORKFLOW.maintained_system_packages_environment(
+            objtop=Path("/usr/obj/usr/src/amd64.amd64"), base={}),
+            {"MAKEOBJDIRPREFIX": "/usr/obj/usr/src"})
         self.assertIn("PUBLISH_ADVANCE_LATEST=no", command)
         self.assertIn("HARDWARE_BACKEND=kernel-identity-only", command)
         self.assertIn("BAZEL_IMPORT_RECORD=/usr/obj/work/import.json", command)
