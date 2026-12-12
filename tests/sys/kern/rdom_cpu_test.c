@@ -2200,7 +2200,7 @@ chk_c18(int unused __unused)
 	struct rdom_state s;
 	char fdstr[16];
 	uint64_t base, id;
-	int rfd, d, status;
+	int rfd, d, i, status;
 	pid_t pid;
 
 	rfd = root_fd();
@@ -2225,9 +2225,19 @@ chk_c18(int unused __unused)
 	CK(t0.parked == 0);
 	CK(retire(d, id) == 0);
 	CK(close(d) == 0);
-	CK(tstate(rfd, &t0) == 0);
-	CK(pingpong(2000) == 0);
-	CK(tstate(rfd, &t1) == 0);
+	/*
+	 * The jail goes when its last reference does, a little after the
+	 * process is reaped: until then the domain, and with it the hooks,
+	 * stay.  A bounded retry (there is no event to wait on from here).
+	 */
+	for (i = 0; i < 100; i++) {
+		CK(tstate(rfd, &t0) == 0);
+		CK(pingpong(200) == 0);
+		CK(tstate(rfd, &t1) == 0);
+		if (t1.hooks == t0.hooks)
+			break;
+		nsleep_ms(100);
+	}
 	CK(t1.hooks == t0.hooks);	/* hooks stopped with the domain */
 	return (0);
 }
