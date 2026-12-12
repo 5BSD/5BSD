@@ -2690,6 +2690,7 @@ chk_n6a(int unused __unused)
 	nsleep_ms(60);
 	CK(kill(pid, SIGSTOP) == 0);
 	CK(wait_stopped(pid) == 0);
+	nsleep_ms(100);		/* its last switch out charges after the parent sees it */
 	sp = st_of(p);
 	sc = st_of(c);
 	sg = st_of(g);
@@ -2735,6 +2736,7 @@ chk_n6b(int unused __unused)
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	wall = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
 	    (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+	nsleep_ms(100);		/* its last switch out charges after the parent sees it */
 	sp = st_of(p);
 	sc = st_of(c);
 	note("n6b: ran %ju ns by the clock, charged parent %ju child %ju\n",
@@ -2977,6 +2979,7 @@ u64_sysctl(const char *name)
 static int
 chk_c17g(int unused __unused)
 {
+	struct rdom_test_cpu t;
 	uint64_t base, seen0;
 	int rfd, d, i;
 
@@ -2996,7 +2999,16 @@ chk_c17g(int unused __unused)
 	}
 	CK(tc_op(d, RDOM_TEST_CPU_RETURN, NULL) == 0);
 	CK(set_uint("debug.rdom.cpu_park_gate", 0) == 0);
-	/* it runs on the returned credit and parks again: no boundary came */
+	/*
+	 * It runs on the returned credit and parks again, no boundary came.  Time
+	 * to sleep and, if it was woken, to run and park again; then the state
+	 * the lost wake leaves is a thread parked with budget back.
+	 */
+	nsleep_ms(300);
+	CK(tstate(d, &t) == 0);
+	note("c17g: parked %u, used %ju of %ju\n", t.parked, (uintmax_t)t.used,
+	    (uintmax_t)t.quota);
+	CK(!(t.parked >= 1 && t.used < t.quota));	/* the wake was lost */
 	CK(parks_wait(base + 2, 10000) == 0);	/* base + 2, the second park */
 	return (0);
 }
@@ -3012,7 +3024,7 @@ CPU_TC(r17g_park_looks_before_it_publishes);
 ATF_TC_BODY(r17g_park_looks_before_it_publishes, tc)
 {
 
-	red_case(RDOM_CMUT_PARK_CHECK_FIRST, chk_c17g, 0, "base + 2");
+	red_case(RDOM_CMUT_PARK_CHECK_FIRST, chk_c17g, 0, "t.parked >= 1");
 }
 
 /*
