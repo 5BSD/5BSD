@@ -200,8 +200,8 @@ struct rdom {
 	uint64_t	mem_charged;	/* committed + reserved, inclusive */
 	uint64_t	mem_committed;	/* inclusive */
 	uint64_t	mem_failcnt;
-	uint64_t	mem_counted;
-	uint64_t	mem_overcommit;
+	uint64_t	mem_counted;	/* counted charges of this level only */
+	uint64_t	mem_overcommit;	/* forced charges that ended over */
 	struct rdom_cpu *cpu;	/* CPU bandwidth group, kept once made */
 	u_int		cpu_has;	/* it carries a quota (atomic) */
 	u_int		cpu_below;	/* descendants that carry one */
@@ -446,10 +446,11 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	    rd->children, refcount_load(&rd->members),
 	    refcount_load(&rd->charges)));
 	KASSERT(RDOM_MUT(RDOM_MUT_ANY) ||
-	    (rd->mem_charged == 0 && rd->mem_committed == 0),
-	    ("rdom %ju: reclaim with %ju bytes charged, %ju committed",
-	    (uintmax_t)rd->id, (uintmax_t)rd->mem_charged,
-	    (uintmax_t)rd->mem_committed));
+	    (rd->mem_charged == 0 && rd->mem_committed == 0 &&
+	    rd->mem_counted == 0),
+	    ("rdom %ju: reclaim with %ju bytes charged, %ju committed, "
+	    "%ju counted", (uintmax_t)rd->id, (uintmax_t)rd->mem_charged,
+	    (uintmax_t)rd->mem_committed, (uintmax_t)rd->mem_counted));
 	parent = rd->parent;
 	rd->state = RDOM_ST_DEAD;
 	if (rd->cpu_has != 0) {
@@ -1066,7 +1067,28 @@ SDT_PROBE_DEFINE3(rdom, , , mem__limit, "uint64_t", "uint64_t", "uint64_t");
 static u_long rdom_mem_misuse_count;
 SYSCTL_ULONG(_kern_rdom, OID_AUTO, mem_misuse, CTLFLAG_RD,
     &rdom_mem_misuse_count, 0,
-    "Charge token transitions refused as misuse (double commit, release, ...)");
+    "Memory counter misuse refused (double release, over-subtract, ...)");
+
+static u_long rdom_mem_overcommit_count;
+SYSCTL_ULONG(_kern_rdom, OID_AUTO, mem_overcommit, CTLFLAG_RD,
+    &rdom_mem_overcommit_count, 0,
+    "Forced counted charges that left a domain above a limit");
+
+/*
+ * Count a misuse.  False: a test kernel is told to survive it, so the caller
+ * only returns.  True: the caller asserts (INVARIANTS) or logs.
+ */
+static bool
+rdom_mem_misuse_hit(void)
+{
+
+	atomic_add_long(&rdom_mem_misuse_count, 1);
+#ifdef RDOM_FAULT_INJECTION
+	if (rdom_faultinj_mem_survive())
+		return (false);
+#endif
+	return (true);
+}
 
 static void
 rdom_charge_misuse(struct rdom_charge *c, const char *op, u_int state)
@@ -1074,15 +1096,28 @@ rdom_charge_misuse(struct rdom_charge *c, const char *op, u_int state)
 	static struct timeval lasterr;
 	static int curerr;
 
-	atomic_add_long(&rdom_mem_misuse_count, 1);
-#ifdef RDOM_FAULT_INJECTION
-	if (rdom_faultinj_mem_survive())
+	if (!rdom_mem_misuse_hit())
 		return;
-#endif
 	KASSERT(0, ("rdom charge %p: %s in state %u", c, op, state));
 	if (ppsratecheck(&lasterr, &curerr, 1))
 		log(LOG_ERR, "rdom: charge %p: %s in state %u: ignored\n",
 		    c, op, state);
+}
+
+static void
+rdom_counted_misuse(struct rdom *rd, uint64_t n, uint64_t counted)
+{
+	static struct timeval lasterr;
+	static int curerr;
+
+	if (!rdom_mem_misuse_hit())
+		return;
+	KASSERT(0, ("rdom %ju: counted charge change of %ju bytes, %ju counted",
+	    (uintmax_t)rd->id, (uintmax_t)n, (uintmax_t)counted));
+	if (ppsratecheck(&lasterr, &curerr, 1))
+		log(LOG_ERR, "rdom %ju: counted charge change of %ju bytes, %ju "
+		    "counted: ignored\n", (uintmax_t)rd->id, (uintmax_t)n,
+		    (uintmax_t)counted);
 }
 
 /*
@@ -1129,7 +1164,11 @@ refuse:
 	return (false);
 }
 
-/* Subtract from the levels from rd up to, not including, stop. */
+/*
+ * Subtract from the levels from rd up to, not including, stop.  A committed
+ * charge is also taken off mem_committed, before mem_charged, so a reader of
+ * both never sees committed above charged by more than a racing pair.
+ */
 static void
 rdom_mem_uncharge(struct rdom *rd, struct rdom *stop, uint64_t n,
     bool committed)
@@ -1139,7 +1178,8 @@ rdom_mem_uncharge(struct rdom *rd, struct rdom *stop, uint64_t n,
 	for (; rd != stop && rd != &root_domain; rd = rd->parent) {
 		if (committed) {
 			old = atomic_fetchadd_64(&rd->mem_committed, -n);
-			KASSERT(old >= n, ("rdom %ju: committed underflow",
+			KASSERT(RDOM_MUT(RDOM_MUT_ANY) || old >= n,
+			    ("rdom %ju: committed underflow",
 			    (uintmax_t)rd->id));
 		}
 		if (RDOM_MUT(RDOM_MUT_NONATOMIC_SUB)) {
@@ -1150,17 +1190,55 @@ rdom_mem_uncharge(struct rdom *rd, struct rdom *stop, uint64_t n,
 			rd->mem_charged = old - n;
 		} else
 			old = atomic_fetchadd_64(&rd->mem_charged, -n);
-		KASSERT(old >= n, ("rdom %ju: charged underflow",
-		    (uintmax_t)rd->id));
+		KASSERT(RDOM_MUT(RDOM_MUT_ANY) || old >= n,
+		    ("rdom %ju: charged underflow", (uintmax_t)rd->id));
 	}
+}
+
+/*
+ * Charge n at rd and at every ancestor up to, not including, end (the root
+ * for everybody but the mutation that turns propagation off), each level
+ * validated against its limit.  All or nothing: ENOMEM leaves nothing
+ * charged.  A read-only pass over the levels comes first when there is more
+ * than one, so a refusal by an ancestor does not charge, and so briefly
+ * hold, the levels below it.  The caller holds a count in rd.
+ */
+static int
+rdom_mem_charge_chain(struct rdom *rd, struct rdom *end, uint64_t n,
+    struct rdom_mem_seen *seen)
+{
+	struct rdom *d;
+	uint64_t cur, lim;
+
+	if (rd->parent != end) {
+		for (d = rd; d != end; d = d->parent) {
+			cur = atomic_load_acq_64(&d->mem_charged);
+			lim = atomic_load_64(&d->mem_limit);
+			if (n > RDOM_MEM_MAX - cur || cur + n > lim) {
+				atomic_add_64(&d->mem_failcnt, 1);
+				SDT_PROBE3(rdom, , , mem__refuse, d->id, n, cur);
+				if (seen != NULL) {
+					seen->after = cur;
+					seen->limit = lim;
+				}
+				return (ENOMEM);
+			}
+		}
+	}
+	for (d = rd; d != end; d = d->parent) {
+		if (rdom_mem_charge1(d, n, d == rd ? seen : NULL))
+			continue;
+		if (!RDOM_MUT(RDOM_MUT_NO_UNDO))
+			rdom_mem_uncharge(rd, d, n, false);
+		return (ENOMEM);
+	}
+	return (0);
 }
 
 int
 rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c, uint64_t n,
     struct rdom_mem_seen *seen)
 {
-	struct rdom *d;
-	uint64_t cur, lim;
 	u_int old __diagused;
 
 	if (n == 0 || n > RDOM_MEM_MAX)
@@ -1174,35 +1252,15 @@ rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c, uint64_t n,
 	if (rd == &root_domain)
 		rd = NULL;
 	if (rd != NULL) {
-		/* Read-only pass: a plain refusal leaves no transient charge. */
-		for (d = rd; d != &root_domain; d = d->parent) {
-			cur = atomic_load_acq_64(&d->mem_charged);
-			lim = atomic_load_64(&d->mem_limit);
-			if (n > RDOM_MEM_MAX - cur || cur + n > lim) {
-				atomic_add_64(&d->mem_failcnt, 1);
-				SDT_PROBE3(rdom, , , mem__refuse, d->id, n, cur);
-				if (seen != NULL) {
-					seen->after = cur;
-					seen->limit = lim;
-				}
-				atomic_store_rel_int(&c->rc_state,
-				    RDOM_CH_FREE);
-				return (ENOMEM);
-			}
+		if (rdom_mem_charge_chain(rd, &root_domain, n, seen) != 0) {
+			atomic_store_rel_int(&c->rc_state, RDOM_CH_FREE);
+			return (ENOMEM);
 		}
+		/* The caller's own count keeps rd alive until here. */
 		old = refcount_acquire(&rd->charges);
 		KASSERT(old < REFCOUNT_SATURATION_VALUE / 2,
 		    ("rdom %ju: charge pin with %u tokens", (uintmax_t)rd->id,
 		    old));
-		for (d = rd; d != &root_domain; d = d->parent) {
-			if (rdom_mem_charge1(d, n, d == rd ? seen : NULL))
-				continue;
-			if (!RDOM_MUT(RDOM_MUT_NO_UNDO))
-				rdom_mem_uncharge(rd, d, n, false);
-			rdom_pin_release(rd, &rd->charges);
-			atomic_store_rel_int(&c->rc_state, RDOM_CH_FREE);
-			return (ENOMEM);
-		}
 		SDT_PROBE3(rdom, , , mem__reserve, rd->id, n,
 		    atomic_load_64(&rd->mem_charged));
 	}
@@ -1285,9 +1343,154 @@ rdom_charge_release(struct rdom_charge *c)
 }
 
 /*
+ * Counted charges (slice E4-0; rdom-e1-memory-counter.md, section 11).  The
+ * levels the counted calls touch end at the root, or, with the mutation that
+ * turns propagation off, at the domain's own parent.
+ */
+static struct rdom *
+rdom_mem_top(struct rdom *rd)
+{
+
+	return (RDOM_MUT(RDOM_MUT_COUNTED_NO_ANCESTORS) ? rd->parent :
+	    &root_domain);
+}
+
+/* Make a charge that is already in mem_charged a committed, counted one. */
+static void
+rdom_mem_counted_commit(struct rdom *rd, struct rdom *end, uint64_t n)
+{
+	struct rdom *d;
+
+	atomic_add_64(&rd->mem_counted, n);
+	for (d = rd; d != end; d = d->parent)
+		atomic_add_64(&d->mem_committed, n);
+}
+
+struct rdom *
+rdom_mem_pin(struct rdom *rd)
+{
+	u_int old __diagused;
+
+	if (rd == NULL || rd == &root_domain)
+		return (NULL);
+	old = refcount_acquire(&rd->charges);
+	KASSERT(old < REFCOUNT_SATURATION_VALUE / 2,
+	    ("rdom %ju: pin with %u charge counts", (uintmax_t)rd->id, old));
+	return (rd);
+}
+
+void
+rdom_mem_unpin(struct rdom *rd)
+{
+
+	if (rd != NULL)
+		rdom_pin_release(rd, &rd->charges);
+}
+
+int
+rdom_mem_add_seen(struct rdom *rd, uint64_t n, struct rdom_mem_seen *seen)
+{
+	struct rdom *end;
+	int error;
+
+	if (n == 0 || n > RDOM_MEM_MAX)
+		return (EINVAL);
+	if (rd == NULL || rd == &root_domain)
+		return (0);
+	end = rdom_mem_top(rd);
+	if (RDOM_MUT(RDOM_MUT_ADD_NO_LIMIT)) {
+		rdom_mem_add_force(rd, n);
+		return (0);
+	}
+	error = rdom_mem_charge_chain(rd, end, n, seen);
+	if (error != 0)
+		return (error);
+	rdom_mem_counted_commit(rd, end, n);
+	return (0);
+}
+
+int
+rdom_mem_add(struct rdom *rd, uint64_t n)
+{
+
+	return (rdom_mem_add_seen(rd, n, NULL));
+}
+
+/*
+ * Charge every level and judge each against its limit afterwards.  The fence
+ * is the reserver's (charge, fence, read the limit): a limit lowered at the
+ * same time either sees this charge (the lowering is EBUSY) or is seen here
+ * (counted as an overcommit), so a lowering that succeeded and a charge that
+ * stayed above it are always counted.
+ */
+void
+rdom_mem_add_force(struct rdom *rd, uint64_t n)
+{
+	struct rdom *d, *end;
+	uint64_t c;
+	bool over;
+
+	if (rd == NULL || rd == &root_domain)
+		return;
+	if (n == 0 || n > RDOM_MEM_MAX) {
+		rdom_counted_misuse(rd, n, atomic_load_64(&rd->mem_counted));
+		return;
+	}
+	end = rdom_mem_top(rd);
+	over = false;
+	for (d = rd; d != end; d = d->parent) {
+#ifdef RDOM_FAULT_INJECTION
+		rdom_faultinj_pause(RDOM_FI_MEM_BEFORE_CAS);
+#endif
+		c = atomic_fetchadd_64(&d->mem_charged, n);
+		/* Bytes of memory: no domain can come near RDOM_MEM_MAX. */
+		KASSERT(RDOM_MUT(RDOM_MUT_ANY) || c <= RDOM_MEM_MAX - n,
+		    ("rdom %ju: charged overflow",
+		    (uintmax_t)d->id));
+#ifdef RDOM_FAULT_INJECTION
+		rdom_faultinj_pause(RDOM_FI_MEM_AFTER_CAS);
+#endif
+		atomic_thread_fence_seq_cst();
+		if (c + n > atomic_load_64(&d->mem_limit) &&
+		    !RDOM_MUT(RDOM_MUT_FORCE_NOT_COUNTED)) {
+			atomic_add_64(&d->mem_overcommit, 1);
+			over = true;
+		}
+	}
+	if (over)
+		atomic_add_long(&rdom_mem_overcommit_count, 1);
+	rdom_mem_counted_commit(rd, end, n);
+}
+
+int
+rdom_mem_sub(struct rdom *rd, uint64_t n)
+{
+	uint64_t c;
+
+	if (rd == NULL || rd == &root_domain)
+		return (0);
+	/* Claim the bytes from this level's own total: underflow is exact. */
+	c = atomic_load_64(&rd->mem_counted);
+	for (;;) {
+		if (n == 0 || n > RDOM_MEM_MAX ||
+		    (c < n && !RDOM_MUT(RDOM_MUT_SUB_NO_UNDERFLOW))) {
+			rdom_counted_misuse(rd, n, c);
+			return (EINVAL);
+		}
+		if (atomic_fcmpset_64(&rd->mem_counted, &c, c - n))
+			break;
+	}
+	rdom_mem_uncharge(rd, rdom_mem_top(rd), n, true);
+	return (0);
+}
+
+/*
  * Set the limit of rd (the caller holds a count in it).  Setters are
  * serialised by rdom_lock, a leaf, so a refused lowering cannot restore over
- * another setter's value; the charge path never takes it.
+ * another setter's value; the charge path never takes it.  Only a lowering
+ * is checked against the usage: a limit that is not below the old one cannot
+ * make any accepted charge exceed it more than before, and a forced charge
+ * may have left the usage above the limit it keeps.
  */
 int
 rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
@@ -1304,7 +1507,7 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 	old = atomic_load_64(&rd->mem_limit);
 	atomic_store_64(&rd->mem_limit, limit);
 	atomic_thread_fence_seq_cst();
-	if (atomic_load_acq_64(&rd->mem_charged) > limit &&
+	if (limit < old && atomic_load_acq_64(&rd->mem_charged) > limit &&
 	    !RDOM_MUT(RDOM_MUT_SETLIMIT_NOCHECK)) {
 		atomic_store_64(&rd->mem_limit, old);
 		error = EBUSY;
@@ -1313,61 +1516,6 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 	SDT_PROBE3(rdom, , , mem__limit, rd->id, old, error == 0 ? limit : old);
 	return (error);
 }
-
-/*
- * RED STAGE ONLY (never merged): the counted interface present and doing
- * nothing, so the new tests can be shown to fail on a kernel that has the
- * test driver and the layout but no accounting.
- */
-static u_long rdom_mem_overcommit_count;
-SYSCTL_ULONG(_kern_rdom, OID_AUTO, mem_overcommit, CTLFLAG_RD,
-    &rdom_mem_overcommit_count, 0, "stub");
-
-struct rdom *
-rdom_mem_pin(struct rdom *rd)
-{
-
-	if (rd == NULL || rd == &root_domain)
-		return (NULL);
-	refcount_acquire(&rd->charges);
-	return (rd);
-}
-
-void
-rdom_mem_unpin(struct rdom *rd)
-{
-
-	if (rd != NULL)
-		rdom_pin_release(rd, &rd->charges);
-}
-
-int
-rdom_mem_add_seen(struct rdom *rd __unused, uint64_t n,
-    struct rdom_mem_seen *seen __unused)
-{
-
-	return (n == 0 || n > RDOM_MEM_MAX ? EINVAL : 0);
-}
-
-int
-rdom_mem_add(struct rdom *rd, uint64_t n)
-{
-
-	return (rdom_mem_add_seen(rd, n, NULL));
-}
-
-void
-rdom_mem_add_force(struct rdom *rd __unused, uint64_t n __unused)
-{
-}
-
-int
-rdom_mem_sub(struct rdom *rd __unused, uint64_t n __unused)
-{
-
-	return (0);
-}
-
 
 /*
  * Moving a process into a domain.  A process deepens only: from the root
