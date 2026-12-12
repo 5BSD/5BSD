@@ -16,11 +16,14 @@
  *     returned durable are not on the disk after a cut (today's behaviour,
  *     pinned); after a cut that lets some sectors land, a DERIVED store is
  *     rebuilt whole, never served stale; with the cache write-through
- *     (passthrough) every durable commit survives;
+ *     (passthrough) the new store's data file is on the disk (its name is
+ *     synced), and every durable commit should survive, which UFS
+ *     fdatasync(2) does not give today (an expected failure, below);
  *   - ZFS: every durable commit survives a cut, whichever sectors land
- *     (ZFS flushes before a synchronous write returns).  The pool is made
- *     with failmode=continue, and zpool export -f must complete after a
- *     cut (owner decision Q-T0-4, proven here).
+ *     (ZFS flushes before a synchronous write returns).  A cut suspends
+ *     the pool; after the copy is taken the cache is rearmed and the pool
+ *     resumed and exported (stack_cut(); the design's Q-T0-4 replacement
+ *     for "export -f", pending the owner's decision).
  * The cases need the GENERIC-TEST kernel (DEFERRED_TEST_KERNEL_TIER), the
  * ZFS ones a ZFS root (DEFERRED_ZFS_ROOT_TIER).
  */
@@ -224,6 +227,95 @@ ATF_TC_BODY(vcache_passthrough, tc)
 	ATF_REQUIRE_EQ(0x51, dev_read(md, 1));
 }
 
+/*
+ * A write held in the queue: the class's hold, then a child that writes
+ * byte b to sector s of vc (its exit status is the write's errno, 0 for
+ * success), and an event (G_VCACHE_IOC_WAITQ on fd) once it is queued.
+ */
+static pid_t
+held_write(const char *vc, int fd, off_t s, uint8_t b)
+{
+	char path[PATH_MAX];
+	uint8_t buf[SECTOR];
+	pid_t pid;
+	int n = 1, wfd;
+
+	VC_OK(vc_ctl("hold", vc, "on", 1, NULL, NULL));
+	snprintf(path, sizeof(path), "/dev/%s", vc);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		memset(buf, b, sizeof(buf));
+		if ((wfd = open(path, O_RDWR)) < 0)
+			_exit(errno);
+		_exit(pwrite(wfd, buf, sizeof(buf), s * SECTOR) ==
+		    (ssize_t)sizeof(buf) ? 0 : errno);
+	}
+	ATF_REQUIRE_MSG(ioctl(fd, VC_IOC_WAITQ, &n) == 0, "waitq: %s",
+	    strerror(errno));
+	return (pid);
+}
+
+/* The held write's errno (0: it succeeded). */
+static int
+held_write_errno(pid_t pid)
+{
+	int status;
+
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE_MSG(WIFEXITED(status), "writer status %#x", status);
+	return (WEXITSTATUS(status));
+}
+
+/* A cut finds a request still queued: it fails with ENXIO, lands nothing. */
+VC_TC(vcache_cut_fails_queued);
+ATF_TC_BODY(vcache_cut_fails_queued, tc)
+{
+	char md[32], vc[48], path[PATH_MAX];
+	pid_t pid;
+	int fd;
+
+	VC_REQUIRE();
+	vc_md(SMALL_DISK, md, sizeof(md));
+	vc_create(md, SMALL_DISK, vc, sizeof(vc));
+	VC_OK(vc_ctl("passthrough", vc, "on", 1, NULL, NULL));
+	snprintf(path, sizeof(path), "/dev/%s", vc);
+	ATF_REQUIRE((fd = open(path, O_RDONLY)) >= 0);
+	pid = held_write(vc, fd, 3, 0x77);
+	VC_OK(vc_ctl("cut", vc, NULL, 0, "mode", "drop"));
+	ATF_REQUIRE_EQ_MSG(ENXIO, held_write_errno(pid), "a request queued "
+	    "at the cut did not fail with ENXIO");
+	VC_OK(vc_ctl("rearm", vc, NULL, 0, NULL, NULL));
+	VC_OK(vc_ctl("hold", vc, "on", 0, NULL, NULL));
+	ATF_REQUIRE_EQ(0, dev_read(md, 3));
+	(void)close(fd);
+}
+
+/*
+ * A forced destroy finds a request still queued: it fails with ENXIO, as
+ * at power off, and never waits for a worker that is gone.
+ */
+VC_TC(vcache_destroy_fails_queued);
+ATF_TC_BODY(vcache_destroy_fails_queued, tc)
+{
+	char md[32], vc[48], path[PATH_MAX];
+	pid_t pid;
+	int fd;
+
+	VC_REQUIRE();
+	vc_md(SMALL_DISK, md, sizeof(md));
+	vc_create(md, SMALL_DISK, vc, sizeof(vc));
+	VC_OK(vc_ctl("passthrough", vc, "on", 1, NULL, NULL));
+	snprintf(path, sizeof(path), "/dev/%s", vc);
+	ATF_REQUIRE((fd = open(path, O_RDONLY)) >= 0);
+	pid = held_write(vc, fd, 4, 0x78);
+	VC_OK(vc_ctl("destroy", vc, "force", 1, NULL, NULL));
+	ATF_REQUIRE_EQ_MSG(ENXIO, held_write_errno(pid), "a request queued "
+	    "at a forced destroy did not fail with ENXIO");
+	ATF_REQUIRE_EQ(0, dev_read(md, 4));
+	(void)close(fd);
+}
+
 static uint32_t work_schema_flags;
 
 /* In a child, on the mount: every batch committed, then no close. */
@@ -306,13 +398,24 @@ ATF_TC_BODY(ufs_cut_reorder_never_served_stale, tc)
 	}
 }
 
-/* UFS with the cache write-through: every durable commit survives. */
+/*
+ * UFS with the cache write-through:
+ *   - the new store's data file is on the disk: libmapstate syncs the
+ *     store directory before renaming it into place (issue
+ *     2026-12-11-mapstate-new-store-data-file-name-not-synced);
+ *   - every durable commit should survive.  It does not today: UFS
+ *     fdatasync(2) does not write the inode of a file that grew (issue
+ *     2026-12-12-ufs-fdatasync-soft-updates-extension-not-durable), fixed
+ *     upstream by FreeBSD 8ff663dde22, 1498efc4243, 26d84bb8bf9 and
+ *     e8534ba3ad3, not yet in 5BSD.  An expected failure until they are.
+ */
 VC_TC(ufs_passthrough_keeps_durable);
 ATF_TC_BODY(ufs_passthrough_keeps_durable, tc)
 {
 	struct mapstate_schema s = mt_schema(MAPSTATE_S_DURABLE |
 	    MAPSTATE_S_PRIMARY);
 	struct stack st;
+	struct stat sb;
 	struct mapstate *ms;
 
 	VC_REQUIRE();
@@ -320,6 +423,12 @@ ATF_TC_BODY(ufs_passthrough_keeps_durable, tc)
 	run_work(&st, MAPSTATE_S_DURABLE | MAPSTATE_S_PRIMARY,
 	    MAPSTATE_O_WEAK_DURABILITY);
 	stack_cut(&st, "drop", 0);
+	ATF_REQUIRE_MSG(stat(MT_DATA, &sb) == 0, "the store's data file is "
+	    "not on the disk: its name was not synced");
+	atf_tc_expect_fail("UFS fdatasync(2) does not write the grown inode "
+	    "(issue 2026-12-12-ufs-fdatasync-soft-updates-extension-not-"
+	    "durable; fixed upstream by 8ff663dde22, 1498efc4243, 26d84bb8bf9, "
+	    "e8534ba3ad3)");
 	vc_other_boot();
 	/* PRIMARY after another boot on UFS: verified, then served. */
 	ms = mt_open(&s, MAPSTATE_O_WEAK_DURABILITY, 0);
@@ -375,6 +484,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, vcache_cut_reorder_seeded);
 	ATF_TP_ADD_TC(tp, vcache_full_writes_back_oldest);
 	ATF_TP_ADD_TC(tp, vcache_passthrough);
+	ATF_TP_ADD_TC(tp, vcache_cut_fails_queued);
+	ATF_TP_ADD_TC(tp, vcache_destroy_fails_queued);
 	ATF_TP_ADD_TC(tp, ufs_durable_commits_lost_without_flush);
 	ATF_TP_ADD_TC(tp, ufs_cut_reorder_never_served_stale);
 	ATF_TP_ADD_TC(tp, ufs_passthrough_keeps_durable);

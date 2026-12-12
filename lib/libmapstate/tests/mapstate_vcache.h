@@ -33,6 +33,7 @@
 #define	VC_CLASS	"VCACHE"
 #define	VC_VERSION	1
 #define	VC_SUFFIX	".vcache"
+#define	VC_IOC_WAITQ	_IOW('V', 1, int)	/* G_VCACHE_IOC_WAITQ */
 
 #define	VC_RESOURCES	"vc.resources"
 
@@ -55,8 +56,8 @@ vc_sh(const char *fmt, ...)
 }
 
 /*
- * Note a resource for vc_cleanup(): "md NAME", "vc NAME", "mnt PATH" or
- * "pool NAME".
+ * Note a resource for vc_cleanup(): "md NAME", "vc NAME", "mnt PATH",
+ * "dir PATH" or "pool NAME".
  */
 static inline void
 vc_note(const char *kind, const char *name)
@@ -203,8 +204,15 @@ static inline void
 vc_other_boot(void)
 {
 	uint8_t e[EPT_SIZE];
+	struct stat sb;
 	int i;
 
+	/*
+	 * A cut can land the epoch file's creation without its write: a
+	 * short epoch is the library's "garbled" case already, left as is.
+	 */
+	if (stat(MT_EPOCH, &sb) != 0 || sb.st_size != EPT_SIZE)
+		return;
 	mt_epoch_read(e);
 	for (i = 0; i < 16; i++)
 		e[EPT_BOOTID + i] ^= 0xff;
@@ -258,6 +266,11 @@ stack_zfs(struct stack *st)
 	vc_md(STORE_DISK, st->md, sizeof(st->md));
 	vc_create(st->md, STORE_DISK, st->vc, sizeof(st->vc));
 	vc_note("dir", st->mnt);
+	/*
+	 * failmode=continue changes nothing the cases rely on: a cut
+	 * suspends the pool whatever its failmode (stack_cut()).  It keeps
+	 * reads of a damaged pool answering EIO instead of waiting.
+	 */
 	ATF_REQUIRE(vc_sh("zpool create -o failmode=continue -O sync=standard "
 	    "-O mountpoint=%s %s /dev/%s", st->mnt, st->pool, st->vc) == 0);
 	vc_note("pool", st->pool);
@@ -347,43 +360,90 @@ stack_teardown(struct stack *st)
 	ATF_REQUIRE(rmdir(st->mnt) == 0);
 }
 
-/* Undo what VC_RESOURCES lists, newest first (a case's cleanup). */
-static inline void
-vc_cleanup(void)
+/* VC_RESOURCES whole, NUL-terminated (any number of lines), or NULL. */
+static inline char *
+vc_resources(void)
 {
-	char lines[64][PATH_MAX + 8], kind[8], name[PATH_MAX];
-	FILE *f;
-	int n;
+	struct stat sb;
+	char *buf;
+	int fd;
 
-	if ((f = fopen(VC_RESOURCES, "r")) == NULL)
+	if ((fd = open(VC_RESOURCES, O_RDONLY)) < 0)
+		return (NULL);
+	buf = NULL;
+	if (fstat(fd, &sb) == 0 && (buf = malloc((size_t)sb.st_size + 1)) !=
+	    NULL) {
+		if (read(fd, buf, (size_t)sb.st_size) != sb.st_size) {
+			free(buf);
+			buf = NULL;
+		} else
+			buf[sb.st_size] = '\0';
+	}
+	(void)close(fd);
+	return (buf);
+}
+
+/* Undo the resources of one kind, newest first. */
+static inline void
+vc_cleanup_kind(const char *want)
+{
+	char *buf, *line, kind[8], name[PATH_MAX];
+	size_t n;
+
+	if ((buf = vc_resources()) == NULL)
 		return;
-	for (n = 0; n < (int)nitems(lines) &&
-	    fgets(lines[n], sizeof(lines[n]), f) != NULL; n++)
-		;
-	(void)fclose(f);
-	/* A cut pool is suspended until its cache is rearmed. */
-	for (int i = 0; i < n; i++)
-		if (sscanf(lines[i], "%7s %1023s", kind, name) == 2 &&
-		    strcmp(kind, "vc") == 0)
-			(void)vc_ctl("rearm", name, NULL, 0, NULL, NULL);
-	while (n-- > 0) {
-		if (sscanf(lines[n], "%7s %1023s", kind, name) != 2)
+	for (n = strlen(buf); n > 0; ) {
+		if (buf[n - 1] == '\n')
+			buf[--n] = '\0';
+		line = memrchr(buf, '\n', n);
+		line = line == NULL ? buf : line + 1;
+		n = (size_t)(line - buf);
+		if (sscanf(line, "%7s %1023s", kind, name) != 2 ||
+		    strcmp(kind, want) != 0)
 			continue;
-		if (strcmp(kind, "pool") == 0) {
+		if (strcmp(kind, "vc") == 0)
+			(void)vc_ctl("destroy", name, "force", 1, NULL, NULL);
+		else if (strcmp(kind, "pool") == 0) {
 			/* Never an export of a suspended pool: it sleeps. */
 			(void)vc_sh("zpool clear %s", name);
 			if (!vc_suspended(name))
 				(void)vc_sh("zpool export -f %s || "
 				    "zpool destroy -f %s", name, name);
-		} else if (strcmp(kind, "dir") == 0)
-			(void)rmdir(name);
-		else if (strcmp(kind, "mnt") == 0)
+		} else if (strcmp(kind, "mnt") == 0)
 			(void)vc_sh("umount -f %s", name);
-		else if (strcmp(kind, "vc") == 0)
-			(void)vc_ctl("destroy", name, "force", 1, NULL, NULL);
+		else if (strcmp(kind, "dir") == 0)
+			(void)rmdir(name);
 		else if (strcmp(kind, "md") == 0)
 			(void)vc_sh("mdconfig -d -u %s", name);
 	}
+	free(buf);
+}
+
+/*
+ * Undo what VC_RESOURCES lists (a case's cleanup), by kind: the caches
+ * rearmed (a cut pool stays suspended until then), then the pools and
+ * mounts, the mount points, the caches, and last the disks under them.
+ * A pool that stays suspended is left, mounted outside the work
+ * directory; vm-provider lists it in the run's verdict.
+ */
+static inline void
+vc_cleanup(void)
+{
+	char *buf, *line;
+
+	if ((buf = vc_resources()) != NULL) {
+		for (line = strtok(buf, "\n"); line != NULL;
+		    line = strtok(NULL, "\n"))
+			if (strncmp(line, "vc ", 3) == 0)
+				(void)vc_ctl("rearm", line + 3, NULL, 0, NULL,
+				    NULL);
+		free(buf);
+	}
+	vc_cleanup_kind("pool");
+	vc_cleanup_kind("mnt");
+	vc_cleanup_kind("dir");
+	vc_cleanup_kind("vc");
+	vc_cleanup_kind("md");
 }
 
 #endif /* !_MAPSTATE_VCACHE_H_ */

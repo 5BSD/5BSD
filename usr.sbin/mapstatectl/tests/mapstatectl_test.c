@@ -863,31 +863,22 @@ ATF_TC_BODY(load_crash_points, tc)
 }
 
 /*
- * load's rename order across a power loss (slice T0, the case L1c
- * deferred): on ZFS on g_vcache, load crashed before each call from its
- * directory rename on, then a power cut that lets a seeded subset of the
- * unflushed sectors land (the seed is the crash point).  The copy of the
- * disk never holds an epoch file without its store: the fsync of the
- * parent between the two renames reaches the disk before the epoch
- * rename can.  The crash points are found first on the working directory:
- * the first call whose crash leaves the store renamed, and the one before
- * it.  GENERIC-TEST on a ZFS root.
+ * load's renames across a power loss (slice T0, the case L1c deferred):
+ * load crashed before each call from its directory rename on, then a
+ * power cut, and the copy of the disk must never hold an epoch file
+ * without its store.  The crash points are found first on the working
+ * directory: the first call whose crash leaves the store renamed, and the
+ * one before it.  GENERIC-TEST.
+ *   - ZFS root, g_vcache write-back, a cut that lets a seeded subset of
+ *     the unflushed sectors land (the seed is the crash point).  ZFS
+ *     keeps namespace operations in order whatever is synced, so this
+ *     pins the order of the two renames, not the fsync between them.
+ *   - UFS (soft updates), g_vcache write-through, so that what load made
+ *     durable is on the disk and nothing else: what the parent's fsync
+ *     between the renames wrote is all the copy can hold.
  */
-ATF_TC_WITH_CLEANUP(load_power_loss_zfs);
-ATF_TC_HEAD(load_power_loss_zfs, tc)
-{
-
-	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "is.exclusive", "true");
-}
-
-ATF_TC_CLEANUP(load_power_loss_zfs, tc)
-{
-
-	vc_cleanup();
-}
-
-ATF_TC_BODY(load_power_loss_zfs, tc)
+static void
+load_power_loss(bool zfs)
 {
 	const char *argv[] = { "mapstatectl", "load", MT_COPY, NULL };
 	struct stack st;
@@ -898,8 +889,6 @@ ATF_TC_BODY(load_power_loss_zfs, tc)
 	FILE *f;
 	int status;
 
-	VC_REQUIRE();
-	MT_REQUIRE_ZFS();
 	ATF_REQUIRE(getcwd(work, sizeof(work)) != NULL);
 	make_store(MT_NAME, 0, 0);
 	CTL_EXPECT(0, NULL, "d", "dump", MT_NAME, NULL);
@@ -921,7 +910,10 @@ ATF_TC_BODY(load_power_loss_zfs, tc)
 	    (uintmax_t)c, (uintmax_t)first);
 	for (i = first - 1; i <= c; i++) {
 		ATF_REQUIRE(chdir(work) == 0);
-		stack_zfs(&st);
+		if (zfs)
+			stack_zfs(&st);
+		else
+			stack_ufs(&st, true);
 		ATF_REQUIRE(chdir(st.mnt) == 0);
 		make_store(MT_NAME, 0, 0);
 		CTL_EXPECT(0, NULL, "d", "dump", MT_NAME, NULL);
@@ -930,7 +922,10 @@ ATF_TC_BODY(load_power_loss_zfs, tc)
 		ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) ==
 		    FI_EXIT_CRASH, "crash at call %ju: status %#x",
 		    (uintmax_t)i, status);
-		stack_cut(&st, "reorder", (intmax_t)i);
+		if (zfs)
+			stack_cut(&st, "reorder", (intmax_t)i);
+		else
+			stack_cut(&st, "drop", 0);
 		dir = stat(MT_COPY, &sb) == 0;
 		ep = stat(MT_COPY ".epoch", &sb) == 0;
 		printf("crash at call %ju, then a cut: store %s, epoch %s\n",
@@ -940,6 +935,35 @@ ATF_TC_BODY(load_power_loss_zfs, tc)
 		    "cut: an epoch file with no store", (uintmax_t)i);
 		stack_teardown(&st);
 	}
+}
+
+#define	LOAD_POWER_LOSS_TC(name)					\
+	ATF_TC_WITH_CLEANUP(name);					\
+	ATF_TC_HEAD(name, tc)						\
+	{								\
+		atf_tc_set_md_var(tc, "require.user", "root");		\
+		atf_tc_set_md_var(tc, "is.exclusive", "true");		\
+	}								\
+	ATF_TC_CLEANUP(name, tc)					\
+	{								\
+		vc_cleanup();						\
+	}
+
+LOAD_POWER_LOSS_TC(load_power_loss_zfs);
+ATF_TC_BODY(load_power_loss_zfs, tc)
+{
+
+	VC_REQUIRE();
+	MT_REQUIRE_ZFS();
+	load_power_loss(true);
+}
+
+LOAD_POWER_LOSS_TC(load_power_loss_ufs);
+ATF_TC_BODY(load_power_loss_ufs, tc)
+{
+
+	VC_REQUIRE();
+	load_power_loss(false);
 }
 #endif /* !CTL_SANITIZED */
 
@@ -1086,6 +1110,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, load_order);
 	ATF_TP_ADD_TC(tp, load_crash_points);
 	ATF_TP_ADD_TC(tp, load_power_loss_zfs);
+	ATF_TP_ADD_TC(tp, load_power_loss_ufs);
 #endif
 	ATF_TP_ADD_TC(tp, previous_snapshot_dump);
 	ATF_TP_ADD_TC(tp, load_parser_mutations);
