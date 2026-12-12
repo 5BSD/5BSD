@@ -114,11 +114,12 @@ def add_ports_support(args, packages, kernel_meta):
             binding.get('sha256') != hashlib.sha256(manifest_bytes).hexdigest() or
             receipt_json.get('input_sha256', {}).get(str(source_receipt)) != record.get('source_receipt_sha256')):
         raise ValueError('ports-support qualification receipt binding is invalid')
+    artifact_relative = artifact.relative_to(artifact_manifest.parent).as_posix()
     output_rows = [row for target_row in target_rows if isinstance(target_row, dict)
                    and isinstance(target_row.get('target'), dict)
                    and target_row['target'].get('label') == '//:ports_bmake_packages'
                    for row in target_row.get('outputs', [])
-                   if isinstance(row, dict) and row.get('file') == artifact.name]
+                   if isinstance(row, dict) and row.get('file') == artifact_relative]
     if (len(output_rows) != 1 or output_rows[0].get('sha256') != hw.sha256(artifact) or
             output_rows[0].get('sha256') != record.get('sha256') or
             output_rows[0].get('size') != artifact.stat().st_size):
@@ -130,7 +131,7 @@ def add_ports_support(args, packages, kernel_meta):
     bmake_osversion = metadata.get('annotations', {}).get('FreeBSD_version')
     if not str(source_osversion).isdigit() or bmake_osversion != str(source_osversion):
         raise ValueError('bmake package OS version differs from the kernel package')
-    destination = Path(packages) / package.name
+    destination = Path(packages) / record['file']
     if destination.exists():
         raise ValueError('ports-support package filename conflicts with hardware packages')
     shutil.copy2(package, destination)
