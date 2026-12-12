@@ -394,6 +394,11 @@ SYSCTL_UINT(_debug_rdom, OID_AUTO, cpu_expiry_hold, CTLFLAG_RW,
     &rdom_faultinj_cpu_hold, 0,
     "Test kernel only: the per-CPU credit expiry timer does nothing");
 
+u_int rdom_faultinj_cpu_period_hold;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, cpu_period_hold, CTLFLAG_RW,
+    &rdom_faultinj_cpu_period_hold, 0,
+    "Test kernel only: the period timer fires and does nothing");
+
 static uint64_t rdom_faultinj_cpu_parks;
 SYSCTL_U64(_debug_rdom, OID_AUTO, cpu_parks, CTLFLAG_RD,
     &rdom_faultinj_cpu_parks, 0,

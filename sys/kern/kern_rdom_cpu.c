@@ -699,6 +699,11 @@ rdc_period(void *arg)
 {
 	struct rdom_cpu *g = arg;
 
+#ifdef RDOM_FAULT_INJECTION
+	/* A test holds the boundary away: it comes when the test forces it. */
+	if (atomic_load_int(&rdom_faultinj_cpu_period_hold) != 0)
+		return;
+#endif
 	mtx_lock(&g->lock);
 	if (atomic_load_64(&g->quota) == RDOM_CPU_UNLIMITED)
 		atomic_store_rel_int(&g->armed, 0);

@@ -384,6 +384,7 @@ int	rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data);
 struct rdom_test_cpu;
 extern u_int rdom_faultinj_cmutate;
 extern u_int rdom_faultinj_cpu_hold;	/* the expiry timer does nothing */
+extern u_int rdom_faultinj_cpu_period_hold; /* so does the period timer */
 void	rdom_faultinj_cpu_parked(u_int n);	/* n went to sleep parked */
 int	rdom_faultinj_cpu_ioctl(struct thread *td, caddr_t data);
 int	rdom_faultinj_cpu_op(struct rdom *rd, struct rdom_test_cpu *req);

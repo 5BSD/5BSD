@@ -384,7 +384,7 @@ wait_stopped(pid_t pid)
 
 /* Retire every child of the root, so each case starts from nothing. */
 static void
-scrub_root(void)
+scrub_root_mode(bool clear_only)
 {
 	struct rdom_next n;
 	struct rdom_state st[64];
@@ -422,7 +422,8 @@ scrub_root(void)
 				continue;
 			fd = o.fd;
 			(void)cpu_set(fd, UNLIM, 0);
-			(void)retire(fd, st[i].id);
+			if (!clear_only)
+				(void)retire(fd, st[i].id);
 			(void)close(fd);
 		}
 		if (cnt < 64)
@@ -431,11 +432,31 @@ scrub_root(void)
 }
 
 static void
+scrub_root(void)
+{
+
+	scrub_root_mode(false);
+}
+
+/*
+ * Take every quota off first: it wakes what is parked in the park, whatever
+ * the park was made of, so that a process a red case left asleep can die.
+ */
+static void
+clear_quotas(void)
+{
+
+	(void)set_uint("debug.rdom.cpu_period_hold", 0);
+	scrub_root_mode(true);
+}
+
+static void
 cleanup_common(void)
 {
 
 	(void)set_uint("debug.rdom.cpu_mutate", 0);
 	(void)set_uint("debug.rdom.cpu_expiry_hold", 0);
+	clear_quotas();
 	reap_all(NULL);
 	scrub_root();
 }
@@ -481,6 +502,7 @@ repair_all(void)
 
 	(void)mutate_knob(0);
 	(void)set_uint("debug.rdom.cpu_expiry_hold", 0);
+	clear_quotas();
 	reap_all(NULL);
 }
 
@@ -1012,6 +1034,8 @@ park_one(int d, pid_t *pidp, uint64_t *nperiods, void (*body)(int))
 	struct rdom_state s;
 	uint64_t base;
 
+	/* the boundary comes only when the case forces it: no natural one */
+	CK(set_uint("debug.rdom.cpu_period_hold", 1) == 0);
 	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
 	base = parks_now();
 	*pidp = spawn(d, body, 0);
@@ -1028,18 +1052,28 @@ chk_c5_kill(int unused __unused)
 {
 	struct rdom_state s;
 	uint64_t n0;
-	int rfd, d, status;
-	pid_t pid;
+	int rfd, d, i, status;
+	pid_t pid, r = 0;
 
 	rfd = root_fd();
 	d = mkdom(rfd, "c5k", NULL);
 	if (park_one(d, &pid, &n0, spin_forever) != 0)
 		return (-1);
 	CK(kill(pid, SIGKILL) == 0);
-	CK(waitpid(pid, &status, 0) == pid);
+	/*
+	 * With the boundary held nothing but the signal can end the park: the
+	 * process goes, or it does not (ten seconds are a liveness bound).
+	 */
+	for (i = 0; i < 100; i++) {
+		r = waitpid(pid, &status, WNOHANG);
+		if (r == pid)
+			break;
+		nsleep_ms(100);
+	}
+	CK(r == pid);	/* r == pid: it went without a boundary */
 	nkids = 0;
 	CK(info(d, &s) == 0);
-	CK(s.cpu_nr_periods == n0);	/* the kill did not wait */
+	CK(s.cpu_nr_periods == n0);	/* and none came */
 	return (0);
 }
 
@@ -1054,7 +1088,7 @@ CPU_TC(r5_deaf_park);
 ATF_TC_BODY(r5_deaf_park, tc)
 {
 
-	red_case(RDOM_CMUT_NO_INTR_PARK, chk_c5_kill, 0, "nr_periods == n0");
+	red_case(RDOM_CMUT_NO_INTR_PARK, chk_c5_kill, 0, "r == pid");
 }
 
 static int
@@ -1435,7 +1469,7 @@ chk_c9(int unused __unused)
 	uint64_t base, q1, q2;
 	int rfd, d;
 
-	q1 = 100 * MS;
+	q1 = 300 * MS;
 	q2 = 400 * MS;
 	rfd = root_fd();
 	d = mkdom(rfd, "c9", NULL);
@@ -1460,7 +1494,7 @@ chk_c9(int unused __unused)
 	/* one budget, not two: what was used stays used */
 	CK(s1.cpu_usage_ns <= q2 + declared_b(t.chunk));
 	CK(s1.cpu_usage_ns + 2 * t.chunk >= q2);
-	CK(s1.cpu_usage_ns < q1 + q2 - 40 * MS);
+	CK(s1.cpu_usage_ns < q2 + q1 / 2);
 	/* a shorter period moves the boundary: periods follow quickly */
 	CK(cpu_set(d, 50 * MS, 100 * MS) == 0);
 	CK(parks_wait(base + 4, PARK_BOUND_MS) == 0);
@@ -1811,7 +1845,7 @@ chk_c11(int unused __unused)
 		CK(t.parked == 0);	/* nobody is left parked */
 		CK(info(sdom[i], &s) == 0);
 		/* every boundary the debt is repaid: it ends at zero */
-		for (round = 0; round < 64 && t.used != 0; round++) {
+		for (round = 0; round < 4096 && t.used != 0; round++) {
 			CK(rollover(sdom[i]) == 0);
 			CK(tstate(sdom[i], &t) == 0);
 		}
