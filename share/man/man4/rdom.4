@@ -445,9 +445,16 @@ is the debt of the period (kernel time to the return to user mode, the latency
 of the credit timer) plus the credit that other CPUs still hold when the budget
 runs out, at most half the quota for quotas of at least two ticks per CPU.
 It is not a fixed number: the largest value seen is reported as
-.Va cpu_overdraw_max_ns
-and the overshoot measured on the test guests is stated in the design,
-not here.
+.Va cpu_overdraw_max_ns .
+On the test guests (QEMU TCG, four virtual CPUs, a loaded host) a spinner
+under 1, 10 and 50 ms of each 100 ms carried at most 3.8, 2.2 and 1.0 ms into
+the next period, and the charged time was within 1.2% of N times the quota
+(1 ms) and within 0.04% (10 and 50 ms).
+Four spinners under half a CPU carried up to 88 ms once, when the host
+descheduled a virtual CPU for that long (that time is charged as run time,
+like the kernel's own accounting), and used 2508 ms in 50 periods of 50 ms.
+These are the numbers of an emulated, loaded guest and not a performance
+claim.
 Time reported in
 .Va cpu_usage_ns
 is the sum of the intervals each thread ran, measured with the system
