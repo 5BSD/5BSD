@@ -169,7 +169,7 @@ def verify_ports_support_package(qualification, arch, source_receipt, source_bin
     if captured != source_hash:
         raise SystemExit("ports-support receipt did not capture the finalized source receipt")
     outputs = _target_outputs(manifest, target)
-    packages = []
+    packages = {}
     for row in outputs:
         if not isinstance(row, dict) or not str(row.get("name", "")).endswith(".pkg"):
             continue
@@ -182,15 +182,20 @@ def verify_ports_support_package(qualification, arch, source_receipt, source_bin
         if row.get("sha256") != digest or row.get("size") != source.stat().st_size:
             raise SystemExit("ports-support archive differs from artifact manifest")
         metadata = PACKAGE_IMPORTER._pkg_metadata(pkg_tool, source)
-        if metadata.get("name") != "5BSD-bmake" or metadata.get("abi", "").split(":")[-1] != arch:
+        name = metadata.get("name")
+        if name not in ("5BSD-bmake", "5BSD-bmake-dbg"):
+            raise SystemExit("ports-support target emitted an unexpected package: " + str(name))
+        if metadata.get("abi", "").split(":")[-1] != arch:
             raise SystemExit("ports-support target must emit the selected architecture's 5BSD-bmake")
         version = metadata.get("annotations", {}).get("FreeBSD_version")
         if version != source_binding["freebsd_version"]:
             raise SystemExit("bmake package OS version differs from source receipt")
-        packages.append((source, row, metadata))
-    if len(packages) != 1:
-        raise SystemExit("ports-support target must emit exactly one bmake package archive")
-    source, row, metadata = packages[0]
+        if name in packages:
+            raise SystemExit("ports-support target emitted a duplicate package: " + name)
+        packages[name] = (source, row, metadata)
+    if "5BSD-bmake" not in packages:
+        raise SystemExit("ports-support target did not emit the selected 5BSD-bmake package")
+    source, row, metadata = packages["5BSD-bmake"]
     output = Path(output)
     output.mkdir(mode=0o700, parents=False, exist_ok=False)
     destination = output / Path(row["name"]).name
@@ -206,6 +211,10 @@ def verify_ports_support_package(qualification, arch, source_receipt, source_bin
               "artifact_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
               "source_receipt_sha256": source_hash, "file": destination.name,
               "sha256": row["sha256"], "size": row["size"],
+              "qualified_packages": [
+                  {"name": name, "sha256": package_row["sha256"],
+                   "size": package_row["size"]}
+                  for name, (_, package_row, _) in sorted(packages.items())],
               "name": metadata["name"], "version": metadata["version"]}
     (output / "ports-support.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
     return destination, record

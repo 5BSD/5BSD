@@ -8709,6 +8709,11 @@ Pkg uses reproducible numeric UID/GID placeholders and resolves owner names on
 installation; archive encoding does not replace installed-ownership validation.
 These selected native tests and archives do not establish normal boot, upgrades,
 comparative performance or production publication. Make remains production/default.
+The Bazel package workflow separately qualifies the //:ports_bmake_packages
+target. It verifies both the bmake and bmake-dbg receipt-bound archives, then
+passes the base 5BSD-bmake archive and source-provenance record to the
+maintained hardware-packages target. The debug companion is verified but is
+not installed as the ports build tool.
 See
 .Pa tools/build/bazel/SYSTEM-PKGBASE-COMPOSITION-QUALIFICATION.md .
 

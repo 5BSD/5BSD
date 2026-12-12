@@ -111,14 +111,20 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             capture.mkdir(parents=True)
             archive = capture / "bmake.pkg"
             archive.write_bytes(b"receipt-bound bmake archive")
+            debug_archive = capture / "bmake-dbg.pkg"
+            debug_archive.write_bytes(b"receipt-bound bmake debug archive")
             source_receipt = root / "source.json"
             source_receipt.write_text('{"source_tree_stable":true}\n')
             source_hash = hashlib.sha256(source_receipt.read_bytes()).hexdigest()
             row = {"name": "bazel-out/freebsd-opt/bin/ports_bmake_packages/5BSD-bmake-1.pkg",
                    "file": archive.name, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
                    "size": archive.stat().st_size}
+            debug_row = {"name": "bazel-out/freebsd-opt/bin/ports_bmake_packages/5BSD-bmake-dbg-1.pkg",
+                         "file": debug_archive.name,
+                         "sha256": hashlib.sha256(debug_archive.read_bytes()).hexdigest(),
+                         "size": debug_archive.stat().st_size}
             manifest = {"format": 1, "targets": [{"target": {"label": "//:ports_bmake_packages"},
-                                                    "outputs": [row]}]}
+                                                    "outputs": [row, debug_row]}]}
             raw_manifest = json.dumps(manifest).encode()
             (capture / "manifest.json").write_bytes(raw_manifest)
             receipt = {"status": "passed", "target_kind": "userland",
@@ -129,13 +135,21 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             (qualification / "receipt.json").write_text(json.dumps(receipt))
             metadata = {"name": "5BSD-bmake", "version": "1", "abi": "FreeBSD:16:amd64",
                         "annotations": {"FreeBSD_version": "1600027"}}
+            debug_metadata = {"name": "5BSD-bmake-dbg", "version": "1", "abi": "FreeBSD:16:amd64",
+                              "annotations": {"FreeBSD_version": "1600027"}}
             output = root / "staged"
-            with mock.patch.object(WORKFLOW.PACKAGE_IMPORTER, "_pkg_metadata", return_value=metadata):
+            def package_metadata(_pkg_tool, package):
+                return debug_metadata if package.name == debug_archive.name else metadata
+            with mock.patch.object(WORKFLOW.PACKAGE_IMPORTER, "_pkg_metadata",
+                                   side_effect=package_metadata):
                 copied, record = WORKFLOW.verify_ports_support_package(
                     qualification, "amd64", source_receipt,
                     {"freebsd_version": "1600027"}, output, Path("pkg-mock"))
             self.assertEqual(copied.read_bytes(), archive.read_bytes())
+            self.assertFalse((output / debug_archive.name).exists())
             self.assertEqual(record["source_receipt_sha256"], source_hash)
+            self.assertEqual([package["name"] for package in record["qualified_packages"]],
+                             ["5BSD-bmake", "5BSD-bmake-dbg"])
             self.assertTrue((output / "ports-support.json").is_file())
 
     def test_source_inventory_receipt_verification(self):
