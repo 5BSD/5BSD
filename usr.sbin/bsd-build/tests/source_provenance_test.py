@@ -3,6 +3,7 @@
 """Focused tests for build-bsd source and stage provenance records."""
 
 import importlib.util
+import hashlib
 import json
 import os
 import pathlib
@@ -10,6 +11,7 @@ import subprocess
 import tempfile
 import tarfile
 import unittest
+from unittest import mock
 
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -180,11 +182,43 @@ class SourceProvenanceTest(unittest.TestCase):
         self.assertIn('source-link', user_paths)
         self.assertNotIn('sys/kernel.c', user_paths)
         self.assertEqual(kernel_paths, {'sys/kernel.c'})
+        user_row = next(row for row in user['entries']
+                        if os.fsdecode(__import__('base64').b64decode(row['path_b64'])) == 'user.h')
+        self.assertEqual(user_row['sha256'], hashlib.sha256(b'#define USER_VALUE 1\n').hexdigest())
+        self.assertEqual(user['archive_sha256'], provenance.hash_file(output / 'src.tar'))
         with tarfile.open(output / 'src.tar') as archive:
             self.assertIn('usr/src/source-link', archive.getnames())
+            user_bytes = archive.extractfile('usr/src/user.h').read()
+            self.assertEqual(hashlib.sha256(user_bytes).hexdigest(), user_row['sha256'])
+        repeated = self.root / 'repeated-inputs'
+        provenance.source_package_inputs(receipt, self.source, repeated)
+        for name in ('src.tar', 'src.json', 'src-sys.tar', 'src-sys.json'):
+            self.assertEqual((output / name).read_bytes(), (repeated / name).read_bytes())
         (self.source / 'sys' / 'kernel.c').write_text('int changed;\n')
         with self.assertRaisesRegex(ValueError, 'source or build tool changed'):
             provenance.source_package_inputs(receipt, self.source, self.root / 'changed-inputs')
+
+    def test_source_package_rejects_mutation_while_archiving(self):
+        (self.source / 'sys').mkdir()
+        (self.source / 'sys' / 'kernel.c').write_text('int kernel_value;\n')
+        self.git('add', 'sys/kernel.c')
+        self.git('commit', '-qm', 'add source package fixture')
+        receipt = self.root / 'receipt.json'
+        provenance.capture(self.source, receipt)
+        original_read = provenance._HashingReader.read
+        changed = False
+
+        def mutate_after_read(reader, size=-1):
+            nonlocal changed
+            data = original_read(reader, size)
+            if data and not changed:
+                changed = True
+                (self.source / 'tracked.c').write_text('int value = 2;\n')
+            return data
+
+        with mock.patch.object(provenance._HashingReader, 'read', mutate_after_read):
+            with self.assertRaisesRegex(ValueError, 'source changed while archiving'):
+                provenance.source_package_inputs(receipt, self.source, self.root / 'inputs')
 
 
 if __name__ == '__main__':

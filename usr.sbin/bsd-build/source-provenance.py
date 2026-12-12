@@ -232,7 +232,7 @@ def source_package_inputs(receipt_path, source, output):
         if stat.S_ISREG(info.st_mode):
             record = {'path_b64': base64.b64encode(relative).decode('ascii'),
                       'type': 'file', 'mode': stat.S_IMODE(info.st_mode),
-                      'size': info.st_size, 'sha256': hash_file(path)}
+                      'size': info.st_size}
         elif stat.S_ISLNK(info.st_mode):
             target = os.fsencode(os.readlink(path))
             record = {'path_b64': base64.b64encode(relative).decode('ascii'),
@@ -242,18 +242,19 @@ def source_package_inputs(receipt_path, source, output):
         else:
             continue
         package = 'src-sys' if relative.startswith(b'sys/') else 'src'
-        inventories[package].append((relative, path, record))
+        inventories[package].append((relative, path, record,
+                                     _source_stat_identity(info)))
     if not inventories['src'] or not inventories['src-sys']:
         raise ValueError('both source package inventories must be nonempty')
     binding_sha = source_state_binding(receipt)
     output = os.path.realpath(output)
     os.makedirs(output, mode=0o700)
     for package, files in inventories.items():
-        entries = [record for _, _, record in files]
+        entries = [record for _, _, record, _ in files]
         tar_path = os.path.join(output, package + '.tar')
         with tarfile.open(tar_path, 'w', format=tarfile.PAX_FORMAT) as archive:
             directories = set()
-            for relative, _, _ in files:
+            for relative, _, _, _ in files:
                 parent = os.path.dirname(relative)
                 while parent:
                     directories.add(parent)
@@ -263,18 +264,27 @@ def source_package_inputs(receipt_path, source, output):
                 info.type = tarfile.DIRTYPE
                 info.mode = 0o755
                 archive.addfile(info)
-            for relative, path, record in files:
+            for relative, path, record, identity in files:
                 name = 'usr/src/' + os.fsdecode(relative)
                 info = tarfile.TarInfo(name)
                 info.mode = record['mode']
                 if record['type'] == 'symlink':
+                    if _source_stat_identity(os.lstat(path)) != identity:
+                        raise ValueError(f'source changed while archiving {os.fsdecode(relative)}')
                     info.type = tarfile.SYMTYPE
                     info.linkname = os.fsdecode(base64.b64decode(record['target_b64']))
                     archive.addfile(info)
                 else:
                     info.size = record['size']
                     with open(path, 'rb') as stream:
-                        archive.addfile(info, stream)
+                        if _source_stat_identity(os.fstat(stream.fileno())) != identity:
+                            raise ValueError(f'source changed while archiving {os.fsdecode(relative)}')
+                        reader = _HashingReader(stream)
+                        archive.addfile(info, reader)
+                        if (reader.bytes_read != record['size'] or
+                                _source_stat_identity(os.fstat(stream.fileno())) != identity):
+                            raise ValueError(f'source changed while archiving {os.fsdecode(relative)}')
+                        record['sha256'] = reader.digest.hexdigest()
         manifest = {'format': 1, 'scope': 'git-tracked source package inputs',
             'package': package, 'source_binding_sha256': binding_sha,
             'source_receipt_sha256': hash_file(receipt_path), 'entries': entries,
@@ -291,6 +301,26 @@ def source_state_binding(receipt):
     binding = {field: receipt[field] for field in binding_fields}
     return hashlib.sha256(json.dumps(binding, sort_keys=True,
         separators=(',', ':')).encode()).hexdigest()
+
+
+def _source_stat_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, stat.S_IMODE(info.st_mode),
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+class _HashingReader:
+    """Hash the exact regular-file bytes streamed into a source archive."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+        self.bytes_read = 0
+
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        self.digest.update(data)
+        self.bytes_read += len(data)
+        return data
 
 
 def main():
