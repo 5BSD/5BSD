@@ -902,8 +902,12 @@ chk_c13(int unused __unused)
 	note("c13: four migrating threads made %ju loops, %ju loops a ms "
 	    "pinned, so %ju ns of running; charged %ju ns\n", (uintmax_t)loops,
 	    (uintmax_t)rate / 1000, (uintmax_t)expect, (uintmax_t)charged);
-	/* once: not half of it, not twice */
-	CK(charged <= expect * 3 / 2 + 100 * MS);
+	/*
+	 * Once, not twice.  The migrating loop makes fewer loops a nanosecond
+	 * than the pinned one (it migrates and yields): seen 1.5 charged to
+	 * the loops, 2.9 with the double charge.
+	 */
+	CK(charged <= expect * 2 + 100 * MS);
 	CK(charged * 10 >= expect * 6);
 	return (0);
 }
