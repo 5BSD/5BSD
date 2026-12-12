@@ -150,7 +150,7 @@ ATF_TC_BODY(sysctl_shim_surface, tc)
  * ULE's own node.  The values are ULE's tuning: a new instance publishes its
  * own nodes (kern.sched.<name>.*) and may choose its own values.
  */
-ATF_TC(sysctl_ule_knobs);
+ATF_TC_WITH_CLEANUP(sysctl_ule_knobs);
 ATF_TC_HEAD(sysctl_ule_knobs, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "class: may-differ (ULE's own "
@@ -216,6 +216,11 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 	knob_restore(&k);
 	ATF_CHECK_EQ(slice, sysctl_get_int("kern.sched.ule.slice"));
 	ATF_CHECK_EQ(quantum, sysctl_get_int("kern.sched.ule.quantum"));
+}
+ATF_TC_CLEANUP(sysctl_ule_knobs, tc)
+{
+
+	knobs_cleanup();
 }
 
 /* ------------------------------------------------------------------------ */

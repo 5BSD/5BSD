@@ -543,7 +543,7 @@ ATF_TC_BODY(stealing_pulls_to_idle, tc)
  * spinners stay queued on one CPU.  It shows the case above can fail, and
  * pins that these knobs are what pulls.  An instance has its own knobs.
  */
-ATF_TC(stealing_knobs_off_control);
+ATF_TC_WITH_CLEANUP(stealing_knobs_off_control);
 ATF_TC_HEAD(stealing_knobs_off_control, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "class: may-differ (ULE knobs "
@@ -587,6 +587,11 @@ ATF_TC_BODY(stealing_knobs_off_control, tc)
 	    "CPUs (stall %ju ms)\n", r, (uintmax_t)(s / MS));
 	ATF_CHECK_MSG(r < 1.5, "with stealing off the widened spinners "
 	    "still used %.2f CPUs", r);
+}
+ATF_TC_CLEANUP(stealing_knobs_off_control, tc)
+{
+
+	knobs_cleanup();
 }
 
 ATF_TP_ADD_TCS(tp)

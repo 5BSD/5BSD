@@ -289,6 +289,13 @@ knob_set(struct knob *k, const char *name, int v)
 		k->name = name;
 		k->old = sysctl_get_int(name);
 		k->saved = true;
+		/* For the cleanup routine: a failed case still restores it. */
+		FILE *sf = fopen("knobs.save", "a");
+
+		if (sf != NULL) {
+			fprintf(sf, "%s %d\n", name, k->old);
+			fclose(sf);
+		}
 	}
 	ATF_REQUIRE_MSG(sysctlbyname(name, NULL, NULL, &v, len) == 0,
 	    "set %s=%d: %s", name, v, strerror(errno));
@@ -302,6 +309,21 @@ knob_restore(struct knob *k)
 		(void)sysctlbyname(k->name, NULL, NULL, &k->old, sizeof(int));
 		k->saved = false;
 	}
+}
+
+/* The cleanup of a case that sets knobs: put back what knobs.save holds. */
+static void
+knobs_cleanup(void)
+{
+	char n[96];
+	int v;
+	FILE *sf = fopen("knobs.save", "r");
+
+	if (sf == NULL)
+		return;
+	while (fscanf(sf, "%95s %d", n, &v) == 2)
+		(void)sysctlbyname(n, NULL, NULL, &v, sizeof(v));
+	fclose(sf);
 }
 
 /*

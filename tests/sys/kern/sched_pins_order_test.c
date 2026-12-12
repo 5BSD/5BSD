@@ -53,6 +53,7 @@ struct waiter {
 static struct waiter W[16];
 static int nwaiters;
 static int ready_pipe[2];	/* waiter -> controller: "asleep" */
+static int go_pipe[2];
 static int done_pipe[2];	/* last waiter -> controller */
 
 static void
@@ -74,6 +75,7 @@ waiter_body(int idx)
 		set_class(RTP_PRIO_IDLE, w->prio);
 		break;
 	case CL_TS:
+		set_class(RTP_PRIO_NORMAL, 0);
 		if (setpriority(PRIO_PROCESS, 0, w->prio) != 0)
 			_exit(71);
 		break;
@@ -94,11 +96,58 @@ waiter_body(int idx)
  * them; order[] receives the order they ran in (waiter indexes).
  */
 static void
+controller_on_test_cpu(void)
+{
+
+	ATF_REQUIRE_EQ(0, pin_self(test_cpu));
+	/*
+	 * The best realtime priority: no waiter can preempt the controller
+	 * while it wakes them.  rtprio(2) on the process, as the waiters.
+	 */
+	struct rtprio rtp = { RTP_PRIO_REALTIME, 0 };
+	ATF_REQUIRE_EQ(0, rtprio(RTP_SET, 0, &rtp));
+}
+
+/*
+ * Wait until every waiter is asleep.  The waiters report from the test CPU
+ * and the controller sits on the control CPU, so a report does not stop the
+ * reporter; the state is read to be sure it has reached read(2).  There is
+ * no event for "a thread has gone to sleep": the check naps a millisecond,
+ * and the gap it covers is a few instructions (or a stop of the virtual CPU).
+ */
+static void
+wait_all_asleep(void)
+{
+	struct kinfo_proc k;
+	int i;
+
+	for (i = 0; i < nkids; i++) {
+		for (;;) {
+			kinfo_of(kids[i].pid, &k);
+			if (k.ki_stat == SSLEEP &&
+			    strncmp(k.ki_wmesg, "piperd", 6) == 0)
+				break;
+			nsleep_ms(1);
+		}
+	}
+}
+
+static void
+controller_to_ctl_cpu(void)
+{
+	struct rtprio rtp = { RTP_PRIO_NORMAL, 0 };
+
+	ATF_REQUIRE_EQ(0, pin_self(ctl_cpu));
+	ATF_REQUIRE_EQ(0, rtprio(RTP_SET, 0, &rtp));
+}
+
+static void
 dispatch_round(const int *perm, int *order)
 {
 	char c;
 	int i;
 
+	controller_to_ctl_cpu();
 	shm[SLOT_CTR] = 0;
 	for (i = 0; i < nwaiters; i++)
 		ATF_REQUIRE_EQ(0, pipe(W[i].wake));
@@ -109,17 +158,19 @@ dispatch_round(const int *perm, int *order)
 		spawn(waiter_body, i);
 	for (i = 0; i < nwaiters; i++)
 		ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));
+	wait_all_asleep();
 	/*
-	 * Every waiter now sleeps (or is about to, in read(2)): the wake-up
-	 * of a waiter that has not reached read(2) is simply a pipe that is
-	 * not empty, which it reads at once and logs.  What the controller
-	 * relies on is that nothing runs on this CPU before it sleeps.
+	 * Now to the test CPU at the best realtime priority: nothing can
+	 * preempt the controller while it wakes the waiters, and nothing
+	 * else of ours runs on this CPU until it sleeps in read(2).
 	 */
+	controller_on_test_cpu();
 	for (i = 0; i < nwaiters; i++)
 		ATF_REQUIRE_EQ(1, write(W[perm[i]].wake[1], &c, 1));
 	ATF_REQUIRE_EQ(1, read(done_pipe[0], &c, 1));
 	for (i = 0; i < nwaiters; i++)
 		order[i] = (int)shm[SLOT_ORDER + i] - 1;
+	controller_to_ctl_cpu();
 	reap_all();
 	for (i = 0; i < nwaiters; i++) {
 		close(W[i].wake[0]);
@@ -140,19 +191,6 @@ order_str(char *buf, size_t len, const int *order)
 	for (i = 0; i < nwaiters && n < (int)len; i++)
 		n += snprintf(buf + n, len - n, "%s%d", i ? " " : "",
 		    order[i]);
-}
-
-static void
-controller_on_test_cpu(void)
-{
-
-	ATF_REQUIRE_EQ(0, pin_self(test_cpu));
-	/*
-	 * The best realtime priority: no waiter can preempt the controller
-	 * while it wakes them.  rtprio(2) on the process, as the waiters.
-	 */
-	struct rtprio rtp = { RTP_PRIO_REALTIME, 0 };
-	ATF_REQUIRE_EQ(0, rtprio(RTP_SET, 0, &rtp));
 }
 
 ATF_TC(class_dispatch_order);
@@ -197,7 +235,6 @@ ATF_TC_BODY(class_dispatch_order, tc)
 			W[i].cls = spec[i].cls;
 			W[i].prio = spec[i].prio;
 		}
-		controller_on_test_cpu();
 		dispatch_round(perms[p], order);
 		order_str(buf, sizeof(buf), order);
 		atf_tc_expect_pass();
@@ -259,7 +296,6 @@ ATF_TC_BODY(rt_priority_numeric_order, tc)
 		W[i].prio = prios[i];
 		perm[i] = i;		/* wake order: as listed */
 	}
-	controller_on_test_cpu();
 	dispatch_round(perm, order);
 	order_str(buf, sizeof(buf), order);
 	for (i = 1; i < n; i++)
@@ -499,6 +535,52 @@ ATF_TC_BODY(timeslice_rotation, tc)
 	ATF_CHECK_MSG(rotates(&rr), "SCHED_RR spinners do not rotate");
 	ATF_CHECK_MSG(!rotates(&ff), "SCHED_FIFO spinners of one priority "
 	    "rotate");
+}
+
+ATF_TC_WITH_CLEANUP(timeslice_mutation_control);
+ATF_TC_HEAD(timeslice_mutation_control, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "class: may-differ (ULE's "
+	    "kern.sched.ule.slice).  The mutation run of timeslice_rotation: "
+	    "with the timeshare slice raised from about 94 ms to about "
+	    "30 s the same three timeshare spinners no longer rotate in "
+	    "four seconds, so rotates() can fail and what it measures is "
+	    "the clock slicing.  catches: rotates() being true for a "
+	    "reason other than the slice (for instance a stall charged "
+	    "to all three).  control: this is it.");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_BODY(timeslice_mutation_control, tc)
+{
+	struct spinner_spec sp[3];
+	struct share ts;
+	struct knob k = { 0 };
+	char name[32];
+	size_t len = sizeof(name);
+	int i;
+
+	pins_init(2);
+	if (sysctlbyname("kern.sched.name", name, &len, NULL, 0) != 0 ||
+	    strcmp(name, "ULE") != 0)
+		atf_tc_skip("the slice knob is ULE's; this is %s", name);
+	knob_set(&k, "kern.sched.ule.slice", 4000);
+	for (i = 0; i < 3; i++) {
+		sp[i].cls = CL_TS;
+		sp[i].prio = 0;
+	}
+	(void)run_spinners(sp, 3, 4000, &ts);
+	knob_restore(&k);
+	for (i = 0; i < 3; i++)
+		printf("timeslice_mutation_control: spinner %d share %.3f "
+		    "(%ld ivcsw)\n", i, share_of(&ts, i), ts.nivcsw[i]);
+	ATF_CHECK_MSG(!rotates(&ts), "with a 30 s slice the spinners "
+	    "still rotate: rotates() does not measure the slice");
+}
+ATF_TC_CLEANUP(timeslice_mutation_control, tc)
+{
+
+	knobs_cleanup();
 }
 
 ATF_TC(idle_class_starves);
@@ -887,6 +969,8 @@ ATF_TC_BODY(posix_sched_calls, tc)
 	    (intmax_t)ts.tv_sec, ts.tv_nsec);
 	ATF_CHECK(ts.tv_sec == 0 && ts.tv_nsec > 0);
 
+	memset(&sp, 0, sizeof(sp));
+	ATF_REQUIRE_EQ(0, sched_setscheduler(0, SCHED_OTHER, &sp));
 	/* An unprivileged process cannot become realtime. */
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -1052,6 +1136,230 @@ ATF_TC_BODY(nice_calls, tc)
 	ATF_REQUIRE_EQ(0, setpriority(PRIO_PROCESS, 0, 0));
 }
 
+/* ------------------------------------------------------------------------ */
+/* Interrupt-class work and wake-up preemption                              */
+/* ------------------------------------------------------------------------ */
+
+#include <signal.h>
+
+static volatile sig_atomic_t alarms;
+
+static void
+on_alarm(int sig)
+{
+
+	(void)sig;
+	alarms++;
+}
+
+static void
+spin_pinned_ts(int arg)
+{
+	char c = 1;
+
+	(void)arg;
+	pin_self(test_cpu);
+	(void)write(ready_pipe[1], &c, 1);
+	if (read(go_pipe[0], &c, 1) != 1)
+		_exit(72);
+	for (;;)
+		;
+}
+
+static unsigned timer_interval_us;
+
+static void
+rt_timer_spinner(int idx)
+{
+	struct itimerval it;
+	uint64_t t0;
+	char c = 1;
+
+	pin_self(test_cpu);
+	set_class(RTP_PRIO_FIFO, 0);	/* the best realtime priority */
+	signal(SIGALRM, on_alarm);
+	memset(&it, 0, sizeof(it));
+	it.it_interval.tv_usec = timer_interval_us;
+	it.it_value.tv_usec = timer_interval_us;
+	if (timer_interval_us != 0 && setitimer(ITIMER_REAL, &it, NULL) != 0)
+		_exit(71);
+	t0 = now_ns();
+	while (now_ns() - t0 < 3 * SEC)
+		;
+	shm[idx] = (uint64_t)alarms;
+	(void)write(done_pipe[1], &c, 1);
+	for (;;)
+		pause();
+}
+
+ATF_TC(interrupt_class_ahead_of_realtime);
+ATF_TC_HEAD(interrupt_class_ahead_of_realtime, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "class: must-keep.  Interrupt-class "
+	    "work (the clock interrupt, its callout and swi threads) runs "
+	    "on a CPU even though a SCHED_FIFO spinner of the best "
+	    "realtime priority never yields it: a 10 ms interval timer "
+	    "armed by that spinner delivers at least a third of its "
+	    "signals in three seconds.  catches: an instance that ranks "
+	    "interrupt threads below realtime user threads (the band "
+	    "order of priority.h).  control: the same spinner without a "
+	    "timer receives none, so the count is the timer's.");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_BODY(interrupt_class_ahead_of_realtime, tc)
+{
+	uint64_t armed, none;
+	char c;
+	int k;
+
+	pins_init(2);
+	pin_self(ctl_cpu);
+	ATF_REQUIRE_EQ(0, pipe(done_pipe));
+	kids_forget();
+	timer_interval_us = 10000;
+	k = spawn(rt_timer_spinner, 40);
+	ATF_REQUIRE_EQ(1, read(done_pipe[0], &c, 1));
+	armed = shm[40];
+	reap_kid(&kids[k], SIGKILL);
+	timer_interval_us = 0;
+	k = spawn(rt_timer_spinner, 41);
+	ATF_REQUIRE_EQ(1, read(done_pipe[0], &c, 1));
+	none = shm[41];
+	reap_kid(&kids[k], SIGKILL);
+	printf("interrupt_class_ahead_of_realtime: %ju timer signals in "
+	    "3 s with the timer, %ju without\n", (uintmax_t)armed,
+	    (uintmax_t)none);
+	ATF_CHECK_MSG(armed >= 100, "only %ju of about 300 timer signals "
+	    "reached the realtime spinner", (uintmax_t)armed);
+	ATF_CHECK_EQ(0, (int)none);
+	close(done_pipe[0]);
+	close(done_pipe[1]);
+}
+
+/*
+ * A sleeper's wake-up overshoot (time slept beyond the request) while a
+ * timeshare spinner holds the CPU.
+ */
+#define	WAKES	40
+#define	SLOT_OVER	128	/* shm[128 .. 128+WAKES) */
+
+static int sleeper_class;	/* CL_RT or CL_TS */
+
+static void
+wake_sleeper(int idx)
+{
+	struct timespec req = { 0, 10 * 1000 * 1000 };
+	uint64_t a, b;
+	char c = 1;
+	int i;
+
+	(void)idx;
+	pin_self(test_cpu);
+	if (sleeper_class == CL_RT)
+		set_class(RTP_PRIO_REALTIME, 10);
+	else if (setpriority(PRIO_PROCESS, 0, 19) != 0)
+		_exit(71);
+	(void)write(ready_pipe[1], &c, 1);
+	if (read(go_pipe[0], &c, 1) != 1)
+		_exit(72);
+	for (i = 0; i < WAKES; i++) {
+		a = now_ns();
+		nanosleep(&req, NULL);
+		b = now_ns();
+		shm[SLOT_OVER + i] = (b - a) - 10 * MS;
+	}
+	(void)write(done_pipe[1], &c, 1);
+	for (;;)
+		pause();
+}
+
+static int go_pipe_i[2];
+
+static int
+cmp_u64(const void *a, const void *b)
+{
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+/* Returns the median overshoot in ns; *worst is the largest. */
+static uint64_t
+wake_round(int cls, uint64_t *worst, uint64_t *stallp)
+{
+	uint64_t v[WAKES];
+	char c = 1;
+	int i, s, sp;
+
+	sleeper_class = cls;
+	ATF_REQUIRE_EQ(0, pipe(ready_pipe));
+	ATF_REQUIRE_EQ(0, pipe(done_pipe));
+	ATF_REQUIRE_EQ(0, pipe(go_pipe));
+	(void)go_pipe_i;
+	pin_self(ctl_cpu);
+	kids_forget();
+	probe_start();
+	sp = spawn(spin_pinned_ts, 0);
+	s = spawn(wake_sleeper, 0);
+	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));
+	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));
+	ATF_REQUIRE_EQ(2, write(go_pipe[1], "gg", 2));
+	ATF_REQUIRE_EQ(1, read(done_pipe[0], &c, 1));
+	*stallp = probe_stop();
+	for (i = 0; i < WAKES; i++)
+		v[i] = shm[SLOT_OVER + i];
+	reap_kid(&kids[s], SIGKILL);
+	reap_kid(&kids[sp], SIGKILL);
+	qsort(v, WAKES, sizeof(v[0]), cmp_u64);
+	*worst = v[WAKES - 1];
+	close(ready_pipe[0]);
+	close(ready_pipe[1]);
+	close(done_pipe[0]);
+	close(done_pipe[1]);
+	close(go_pipe[0]);
+	close(go_pipe[1]);
+	return (v[WAKES / 2]);
+}
+
+ATF_TC(rt_wake_preempts_timeshare);
+ATF_TC_HEAD(rt_wake_preempts_timeshare, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "class: direction must-keep "
+	    "(a woken realtime thread runs ahead of a running timeshare "
+	    "thread), magnitudes may-differ.  A realtime sleeper (rtprio "
+	    "10) and a nice-0 spinner on one CPU: the median overshoot of "
+	    "forty 10 ms sleeps is far below a timeslice, and below the "
+	    "median of a nice-19 timeshare sleeper in the same setup, "
+	    "which has to wait for the spinner's slice.  catches: "
+	    "realtime wake-up that does not preempt (a missing "
+	    "preemption or priority-threshold path).  control: the "
+	    "timeshare sleeper round is the configuration the check must "
+	    "reject; both medians and the longest stall are printed.");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_BODY(rt_wake_preempts_timeshare, tc)
+{
+	uint64_t mrt, mts, wrt, wts, s1, s2;
+
+	pins_init(2);
+	mrt = wake_round(CL_RT, &wrt, &s1);
+	mts = wake_round(CL_TS, &wts, &s2);
+	printf("rt_wake_preempts_timeshare: realtime sleeper median %ju us "
+	    "worst %ju us (stall %ju ms); nice-19 sleeper median %ju us "
+	    "worst %ju us (stall %ju ms)\n", (uintmax_t)(mrt / 1000),
+	    (uintmax_t)(wrt / 1000), (uintmax_t)(s1 / MS),
+	    (uintmax_t)(mts / 1000), (uintmax_t)(wts / 1000),
+	    (uintmax_t)(s2 / MS));
+	ATF_CHECK_MSG(mrt < 20 * MS + 2 * s1, "realtime median overshoot "
+	    "%ju us", (uintmax_t)(mrt / 1000));
+	ATF_CHECK_MSG(mrt < mts, "the timeshare sleeper (%ju us) wakes "
+	    "no later than the realtime one (%ju us): the case does not "
+	    "see preemption", (uintmax_t)(mts / 1000),
+	    (uintmax_t)(mrt / 1000));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1059,11 +1367,14 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, rt_priority_numeric_order);
 	ATF_TP_ADD_TC(tp, nice_share_order);
 	ATF_TP_ADD_TC(tp, timeslice_rotation);
+	ATF_TP_ADD_TC(tp, timeslice_mutation_control);
 	ATF_TP_ADD_TC(tp, idle_class_starves);
 	ATF_TP_ADD_TC(tp, yield_semantics);
 	ATF_TP_ADD_TC(tp, interactive_before_hog);
 	ATF_TP_ADD_TC(tp, posix_sched_calls);
 	ATF_TP_ADD_TC(tp, rtprio_calls);
 	ATF_TP_ADD_TC(tp, nice_calls);
+	ATF_TP_ADD_TC(tp, interrupt_class_ahead_of_realtime);
+	ATF_TP_ADD_TC(tp, rt_wake_preempts_timeshare);
 	return (atf_no_error());
 }
