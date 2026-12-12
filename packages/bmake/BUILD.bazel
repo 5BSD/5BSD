@@ -6,5 +6,5 @@ bsd_pkg_family(
     family = "bmake",
     template = "bmake.ucl",
     sets = ["devel"],
-    visibility = ["//packages:__pkg__"],
+    visibility = ["//packages:__pkg__", "//:__pkg__"],
 )
