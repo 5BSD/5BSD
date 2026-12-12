@@ -829,6 +829,9 @@ ATF_TC_BODY(c1b_credit_returned_at_switch_out, tc)
 /* ------------------------------------------------------------------ C13 --- */
 
 static void
+pinned_spin(int idx);
+
+static void
 migrator(int idx)
 {
 	cpuset_t set;
@@ -858,28 +861,49 @@ chk_c13(int unused __unused)
 {
 	struct timespec t0, t1;
 	struct rdom_state s;
-	uint64_t wall, charged;
+	uint64_t wall, charged, loops, rate, expect, cal;
 	int rfd, d, i;
 
 	rfd = root_fd();
 	d = mkdom(rfd, "c13", NULL);
-	/* never throttles: a migrating thread must be charged once */
+	/*
+	 * The reference is the loop the threads run, by the guest clock: a
+	 * pinned thread of the same loop, never throttled, says how many loops
+	 * a nanosecond of running is.  (How many CPUs the migrating threads
+	 * get out of a busy host is not known; how much they ran is, by the
+	 * loops they made.)  A thread charged for a nanosecond once, not
+	 * twice, makes charged about loops / rate.
+	 */
 	CK(cpu_set(d, RDOM_CPU_QUOTA_MAX, 1000 * MS) == 0);
-	for (i = 0; i < 4; i++)
-		(void)spawn(d, migrator, i);
+	shm[1] = 0;
+	(void)spawn(d, pinned_spin, 1);
 	clock_gettime(CLOCK_MONOTONIC, &t0);
-	nsleep_ms(4000);
-	reap_all(NULL);
+	nsleep_ms(1500);
+	loops = shm[1];
 	clock_gettime(CLOCK_MONOTONIC, &t1);
-	s = st_of(d);
 	wall = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
 	    (uint64_t)(t1.tv_nsec - t0.tv_nsec);
-	charged = s.cpu_usage_ns;
-	note("c13: four migrating threads, %ju ns by the clock, charged %ju\n",
-	    (uintmax_t)wall, (uintmax_t)charged);
-	/* no more than four CPUs' time, and most of it: once, not twice */
-	CK(charged <= 4 * wall + wall / 5 + 100 * MS);
-	CK(charged >= 2 * wall);
+	reap_all(NULL);
+	cal = st_of(d).cpu_usage_ns;
+	CK(loops > 0);
+	rate = loops * 1000000 / wall;		/* loops per millisecond */
+	CK(rate > 0);
+	for (i = 0; i < 4; i++) {
+		shm[i + 2] = 0;
+		(void)spawn(d, migrator, i + 2);
+	}
+	nsleep_ms(4000);
+	reap_all(NULL);
+	s = st_of(d);
+	loops = shm[2] + shm[3] + shm[4] + shm[5];
+	charged = s.cpu_usage_ns - cal;
+	expect = loops * 1000000 / rate;
+	note("c13: four migrating threads made %ju loops, %ju loops a ms "
+	    "pinned, so %ju ns of running; charged %ju ns\n", (uintmax_t)loops,
+	    (uintmax_t)rate / 1000, (uintmax_t)expect, (uintmax_t)charged);
+	/* once: not half of it, not twice */
+	CK(charged <= expect * 3 / 2 + 100 * MS);
+	CK(charged * 10 >= expect * 6);
 	return (0);
 }
 

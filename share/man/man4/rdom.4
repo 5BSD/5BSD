@@ -462,6 +462,9 @@ carried at most 2.9 ms.
 On a host at a load of 40 to 50 a virtual CPU was stopped for 0.1 to 0.5 s
 several times; that time is charged as run time, like the kernel's own
 accounting, and showed as a carry of that size.
+A period that finds its domain idle with debt a thread added at its last
+switch out does not repay that debt: the next time the domain runs it starts
+its period with it.
 These are the numbers of an emulated guest on a busy host and not a
 performance claim.
 Time reported in
