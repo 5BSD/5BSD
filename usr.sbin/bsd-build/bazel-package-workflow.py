@@ -213,9 +213,15 @@ def verify_kernel_package_binding(package_qualification, kernel_qualification, a
     if len(kernel_packages) != 1:
         raise SystemExit("Bazel package target must emit exactly one GENERIC kernel package")
     package = kernel_packages[0][1]
-    extracted = subprocess.run(["/usr/bin/tar", "-xOf", str(package),
-                                "boot/kernel/kernel"], check=False,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # pkg archives preserve absolute install paths. Some tar implementations
+    # normalize those to ./boot/kernel/kernel when creating test fixtures.
+    extracted = None
+    for member in ("/boot/kernel/kernel", "./boot/kernel/kernel"):
+        extracted = subprocess.run(["/usr/bin/tar", "-xOf", str(package), member],
+                                   check=False, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        if extracted.returncode == 0 and extracted.stdout:
+            break
     if extracted.returncode or not extracted.stdout:
         raise SystemExit("cannot extract kernel from Bazel GENERIC package")
     package_digest = hashlib.sha256(extracted.stdout).hexdigest()
