@@ -169,10 +169,15 @@ class BazelPackageWorkflowTest(unittest.TestCase):
                 info.size = len(kernel)
                 archive.addfile(info, io.BytesIO(kernel))
             package_bytes = package_file.read_bytes()
+            debug_package_file = package_capture / "kernel-dbg.pkg"
+            debug_package_file.write_bytes(package_bytes)
             package_manifest = {"format": 1, "targets": [{
                 "target": {"label": "//:amd64_system_packages"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/amd64_system_packages/5BSD-kernel-generic-1.pkg",
                              "file": "kernel.pkg", "size": len(package_bytes),
+                             "sha256": hashlib.sha256(package_bytes).hexdigest()},
+                            {"name": "bazel-out/freebsd-opt/bin/amd64_system_packages/5BSD-kernel-generic-dbg-1.pkg",
+                             "file": "kernel-dbg.pkg", "size": len(package_bytes),
                              "sha256": hashlib.sha256(package_bytes).hexdigest()}]}]}
             package_manifest_bytes = json.dumps(package_manifest).encode()
             (package_capture / "manifest.json").write_bytes(package_manifest_bytes)
@@ -258,10 +263,15 @@ class BazelPackageWorkflowTest(unittest.TestCase):
                 info.size = len(kernel)
                 archive.addfile(info, io.BytesIO(kernel))
             package_bytes = package_file.read_bytes()
+            debug_package_file = package_capture / "kernel-dbg.pkg"
+            debug_package_file.write_bytes(package_bytes)
             package_manifest = {"format": 1, "targets": [{
                 "target": {"label": "//:arm64_system_packages"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/arm64_system_packages/5BSD-kernel-generic-1.pkg",
                              "file": "kernel.pkg", "size": len(package_bytes),
+                             "sha256": hashlib.sha256(package_bytes).hexdigest()},
+                            {"name": "bazel-out/freebsd-opt/bin/arm64_system_packages/5BSD-kernel-generic-dbg-1.pkg",
+                             "file": "kernel-dbg.pkg", "size": len(package_bytes),
                              "sha256": hashlib.sha256(package_bytes).hexdigest()}]}]}
             package_manifest_bytes = json.dumps(package_manifest).encode()
             (package_capture / "manifest.json").write_bytes(package_manifest_bytes)

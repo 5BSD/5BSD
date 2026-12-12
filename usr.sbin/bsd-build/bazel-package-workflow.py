@@ -204,7 +204,12 @@ def verify_kernel_package_binding(package_qualification, kernel_qualification, a
         raise SystemExit("package qualification receipt does not name the selected system target")
     rows = PACKAGE_IMPORTER._selected_packages(
         package_qualification, receipt, manifest, arch, package_target, package_dir)
-    kernel_packages = [row for row in rows if row[0].startswith("5BSD-kernel-generic-")]
+    # The aggregate also publishes a separate debug-symbol package.  It has
+    # the same prefix, but only the non-debug GENERIC package contains the
+    # bootable kernel whose identity must match the qualified kernel tree.
+    kernel_packages = [row for row in rows
+                       if row[0].startswith("5BSD-kernel-generic-") and
+                       not row[0].startswith("5BSD-kernel-generic-dbg-")]
     if len(kernel_packages) != 1:
         raise SystemExit("Bazel package target must emit exactly one GENERIC kernel package")
     package = kernel_packages[0][1]
