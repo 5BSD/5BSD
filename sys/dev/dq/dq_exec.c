@@ -1316,6 +1316,7 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	struct session *sess;
 	struct vattr nva;
 	struct ucred *cred;
+	struct prison *opr;
 	struct proc *p;
 	struct pwd *pwd;
 	const char *envv;
@@ -1351,14 +1352,28 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	(void)dq_exec_global(&st, DQ_EXEC_S_ROOT_G, 3, pwd->pwd_rdir, ordir,
 	    &flags);
 	pwd_drop(pwd);
+	/*
+	 * A supervised event names the jail as the owner's current jail sees
+	 * it (R-16): q_owner_pr, held across the naming, since jail_attach
+	 * moves it.
+	 */
+	opr = NULL;
+	if (ordir != NULL) {
+		DQ_LOCK(gq);
+		opr = gq->q_owner_pr;
+		prison_hold(opr);
+		DQ_UNLOCK(gq);
+	}
 	mtx_lock(&cred->cr_prison->pr_mtx);
 	if (ordir == NULL)
 		strlcpy(st.jail, cred->cr_prison->pr_name, sizeof(st.jail));
-	else if (cred->cr_prison == gq->q_cred->cr_prison ||
-	    prison_ischild(gq->q_cred->cr_prison, cred->cr_prison))
-		strlcpy(st.jail, prison_name(gq->q_cred->cr_prison,
-		    cred->cr_prison), sizeof(st.jail));
+	else if (cred->cr_prison == opr || prison_ischild(opr,
+	    cred->cr_prison))
+		strlcpy(st.jail, prison_name(opr, cred->cr_prison),
+		    sizeof(st.jail));
 	mtx_unlock(&cred->cr_prison->pr_mtx);
+	if (opr != NULL)
+		prison_free(opr);
 	st.s[DQ_EXEC_S_JAIL] = st.jail;
 	st.s[DQ_EXEC_S_INTERP] = __DECONST(char *,
 	    ex->interp != NULL ? ex->interp : "");
@@ -1567,7 +1582,7 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 	size_t len;
 	char *body;
 	int error, verdict;
-	bool attached, bound;
+	bool attached, bound, missed;
 
 	p = td->td_proc;
 	*keepp = false;
@@ -1651,7 +1666,7 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 	deadline = exec_hold_deadline(imgp);
 	dq_exec_count(DQX_POSTED);
 	error = dq_event_post_wait_exec(gq, body, len, td, deadline, xh, 0,
-	    &reply, &event);
+	    &reply, &event, &missed);
 	free(body, M_DQ);
 	dq_reply_free(reply);
 	xa = NULL;
@@ -1690,11 +1705,11 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 		 * EIO: the deadline passed, or the guard closed or died
 		 * meanwhile; a full guard queue was waited for within the
 		 * same deadline (D205).  Without a required scope the exec
-		 * runs.  The deadline and the waits that end at it are on
-		 * sbinuptime() (the C_ABSOLUTE sleeps, dq_wait_room's
-		 * check), so this tells a deadline from a dead guard.
+		 * runs.  The post says which (missed): a guard that died
+		 * before the deadline is "guard gone" however late this
+		 * thread runs after it.
 		 */
-		if (sbinuptime() >= deadline) {
+		if (missed) {
 			dq_exec_decision(p->p_pid, 0, DQX_TIMEOUT, 0);
 			dq_exec_log(p, "timeout", false);
 		} else {
@@ -1985,7 +2000,7 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 	size_t len;
 	char *body;
 	int error, verdict;
-	bool follow, guard;
+	bool follow, guard, missed;
 
 	p = td->td_proc;
 	*keepp = false;
@@ -2035,7 +2050,7 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 	dq_xd_decision(p->p_pid, 0, DQXD_POSTED, 0);
 	error = dq_event_post_wait_exec(q, body, len, td, deadline, xh,
 	    follow ? DQ_CALLER_F_FOLLOW : DQ_CALLER_F_ATTACHED, &reply,
-	    &event);
+	    &event, &missed);
 	free(body, M_DQ);
 	dq_reply_free(reply);
 	xa = NULL;
@@ -2051,6 +2066,12 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 			error = EIO;
 	}
 	dq_exec_hold_rele(xh);
+	/*
+	 * L5: the outcome is classified by what ended the post, never by the
+	 * clock read here, which a thread that runs late would put past the
+	 * deadline (debug.dq.exec_hold_pause point 3 parks it here).
+	 */
+	DQ_FI_PAUSE(DQ_FI_EXEC_HOLD, 3);
 	switch (error) {
 	case 0:
 		break;
@@ -2061,13 +2082,13 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 		return (error);
 	default:
 		/*
-		 * The deadline passed, the queue died, or it stayed full
-		 * until the deadline (EIO); EDEADLK would be a process that
-		 * holds its own controller's queue, which ATTACH refuses.
-		 * Fail closed.
+		 * EIO at the deadline (unanswered, or the queue full until
+		 * it) is a timeout.  Otherwise the queue closed or died:
+		 * dead, as is EDEADLK, a process that holds its own
+		 * controller's queue, which ATTACH refuses.  Fail closed.
 		 */
-		dq_xd_decision(p->p_pid, 0, sbinuptime() >= deadline ?
-		    DQXD_TIMEOUT : DQXD_DEAD, EIO);
+		dq_xd_decision(p->p_pid, 0, missed ? DQXD_TIMEOUT : DQXD_DEAD,
+		    EIO);
 		return (EIO);
 	}
 	verdict = (int)xa->xa_verdict;

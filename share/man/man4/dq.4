@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 8, 2026
+.Dd December 11, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -4162,7 +4162,20 @@ is applied by the kernel after the access check, through the object's
 .Dv DQ_OP_SETATTR
 (so
 .Dv O_RDONLY | O_TRUNC
-truncates as on a real file);
+truncates as on a real file), and
+.Dv O_PATH | O_TRUNC
+fails
+.Er EINVAL
+at that point, as a real open of an
+.Dv O_PATH
+file does, unless the controller said
+.Dv DQ_MINT_F_CREATED
+(a real open that created the file has no
+.Dv O_TRUNC
+left; for
+.Dv DQ_RESOLVE_SWAP ,
+an honoured
+.Dv DQ_SWAP_F_CREATED ) ;
 .Dv O_EXLOCK
 and
 .Dv O_SHLOCK
@@ -4550,6 +4563,15 @@ does not check access to a file it has just created
 and the completion does the same, and does not truncate, when the file is
 a regular file owned by the requester's effective user with no immutable
 or append-only flag.
+For an
+.Dv O_PATH | O_CREAT
+request the same rule keeps an
+.Dv O_TRUNC
+from failing the open
+.Er EINVAL ,
+as for a file
+.Xr open 2
+created.
 Otherwise the flag is ignored and the file is checked as an existing one.
 .El
 .Pp
@@ -7260,12 +7282,12 @@ Its global names, of the image, the named file, the working directory and
 the root, are their names under the queue owner's root: a file outside
 that root, or whose name cannot be found, has an empty name and
 .Dv DQ_EXEC_F_NAME_UNKNOWN .
-The jail's name is relative to the jail of the queue's credential, the
-credential the owner opened the queue with: the process's jail as that
-jail sees it, or empty when the process is not in it or beneath it.
-An owner that entered a jail after it opened the queue on the host still
-gets names relative to the host
-.Pq Sx BUGS .
+The jail's name is relative to the jail the owner is in now, which
+follows the owner's
+.Xr jail_attach 2
+after the open: the process's jail as the owner's jail sees it
+.Pq Dq 0 for that jail itself ,
+or empty when the process is not in it or beneath it.
 .Va dxe_jid
 is the process's jail id.
 .Dv DQ_EXEC_F_UNREADABLE
@@ -7347,6 +7369,12 @@ and
 .Va skipped ,
 execs of processes of a queue that became the guard's during the exec,
 which are not decided.
+.Va timeout
+counts the decisions that reached the deadline unanswered or waiting for
+room in a full queue;
+.Va dead
+counts those that the queue's death or close ended, however late the
+exec'ing thread runs afterwards.
 The probe
 .Li execguard:::broker-decision
 reports each one.
@@ -7977,7 +8005,15 @@ between its activation reference and its queue lock),
 .Va debug.dq.owner_pwd_pause
 (a read of a queue owner's root from another thread) and
 .Va debug.dq.exec_hold_pause
-(an attached process's exec at its hold point).
+(an attached process's exec at its hold point, points 1 and 2, or after
+its decision's post returned and before the outcome is counted, point 3).
+The gauge
+.Va debug.dq.owner_pwd_refs
+reads the references
+.Nm
+holds on queue owners' working-directory state (pwddesc): one per live
+queue, and one while another thread reads an owner's
+root.
 .Va debug.dq.queue_die
 takes a queue's ID and makes that queue die at once, from the writing
 thread.
@@ -8416,11 +8452,3 @@ The
 device first appeared in 5BSD 16.0.
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
-.Sh BUGS
-The jail name in an exec decision posted to a queue with
-.Dv DQ_QF_EXECDECIDE
-.Pq Sx Exec decisions of attached processes
-is relative to the jail of the queue's credential, which is the opener's
-at the open, not to the owner's current jail: an owner that opened its
-queue on the host and then entered a jail receives host-relative jail
-names, including those of its jail's siblings.

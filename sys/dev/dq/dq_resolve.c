@@ -741,15 +741,25 @@ dq_binding_jailed(struct dqres_binding *b)
  * guards an opener that is already jailed, which PRIV_DRIVER refuses
  * today, not this case.)
  *
+ * The same walk moves the queue's reference to the owner's prison
+ * (q_owner_pr, under q_mtx), which the exec decision names jails relative
+ * to (R-16): the owner sees its own jail as "0" and its descendants by
+ * their names under it, as jls(8) in that jail would, and no jail outside
+ * it.  The reference taken here is the new prison's; the old one is
+ * released after the swap (prison_free defers a last release, so it is
+ * safe under these locks).
+ *
  * kern_jail.c undoes a failed attach (e_revert_osd) by calling the method
- * again with the old prison, which puts the flag back.  If an earlier OSD
- * slot refuses that revert call, the walk stops before this method and
- * the flag stays true on an owner still in prison0: check 3 then refuses
- * its follows, failing closed.
+ * again with the old prison, which puts the flag and the prison back.  If
+ * an earlier OSD slot refuses that revert call, the walk stops before this
+ * method and the flag stays true on an owner still in prison0: check 3
+ * then refuses its follows, and the exec decision names only the jails
+ * under the prison it failed to enter, failing closed both ways.
  */
 static int
 dq_queue_owner_jail_attach(void *obj, void *data)
 {
+	struct prison *opr, *pr;
 	struct thread *td;
 	struct dq_queue *q;
 	bool jailed;
@@ -757,11 +767,19 @@ dq_queue_owner_jail_attach(void *obj, void *data)
 	td = data;
 	if ((td->td_proc->p_flag2 & P2_DQOWNER) == 0)
 		return (0);
-	jailed = (struct prison *)obj != &prison0;
+	pr = obj;
+	jailed = pr != &prison0;
 	mtx_lock(&dq_mtx);
 	LIST_FOREACH(q, &dq_queues, q_all) {
-		if (q->q_owner == td->td_proc)
-			atomic_store_bool(&q->q_owner_jailed, jailed);
+		if (q->q_owner != td->td_proc)
+			continue;
+		atomic_store_bool(&q->q_owner_jailed, jailed);
+		prison_hold(pr);
+		DQ_LOCK(q);
+		opr = q->q_owner_pr;
+		q->q_owner_pr = pr;
+		DQ_UNLOCK(q);
+		prison_free(opr);
 	}
 	mtx_unlock(&dq_mtx);
 	return (0);
@@ -1574,7 +1592,7 @@ dq_resolve_swap_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	if ((rw->drw_flags & ~DQ_SWAP_F_VALID) != 0 || rw->drw_spare[0] != 0 ||
 	    rw->drw_spare[1] != 0 || rw->drw_spare[2] != 0 ||
 	    ((rw->drw_flags & DQ_SWAP_F_CREATED) != 0 &&
-	    (mode & (O_CREAT | O_PATH)) != O_CREAT)) {
+	    (mode & O_CREAT) == 0)) {
 		error = EINVAL;
 		goto refused;
 	}

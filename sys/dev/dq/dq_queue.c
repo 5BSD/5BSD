@@ -105,6 +105,7 @@ dq_queue_create(struct thread *td, struct file *fp, struct pwddesc *pdp)
 	q->q_cred = crhold(td->td_ucred);
 	/* dq_open's hold of the owner's pwddesc; the die drops it. */
 	q->q_owner_pd = pdp;
+	DQ_FI_GAUGE(DQ_FI_OWNER_PWD_REFS, 1);
 	q->q_pid = td->td_proc->p_pid;
 	/* Set by dq_open, before this, and never changed (the exec guard). */
 	q->q_owner_token = td->td_proc->p_dqowner_token;
@@ -120,6 +121,9 @@ dq_queue_create(struct thread *td, struct file *fp, struct pwddesc *pdp)
 	 * until listed below: a plain store.
 	 */
 	q->q_owner_jailed = jailed(td->td_ucred);
+	/* The prison the jail names are relative to, moved with the flag. */
+	q->q_owner_pr = td->td_ucred->cr_prison;
+	prison_hold(q->q_owner_pr);
 	atomic_add_int(&td->td_proc->p_dqqueues, 1);
 	q->q_flags = DQ_Q_PINNED;
 	TAILQ_INIT(&q->q_pending);
@@ -171,6 +175,7 @@ dq_queue_rele(struct dq_queue *q)
 	seldrain(&q->q_sel);
 	dq_standing_fini(q);
 	crfree(q->q_cred);
+	prison_free(q->q_owner_pr);
 	sx_destroy(&q->q_rdsx);
 	mtx_destroy(&q->q_mtx);
 	free(q, M_DQ);
@@ -261,8 +266,10 @@ dq_queue_die(struct dq_queue *q)
 	if (execdecide)
 		exec_hold_ref_active(EXEC_HOLD_PHASE_BROKER, -1);
 	/* It may be the last reference: it frees and vrele's (no lock). */
-	if (pdp != NULL)
+	if (pdp != NULL) {
 		pddrop(pdp);
+		DQ_FI_GAUGE(DQ_FI_OWNER_PWD_REFS, -1);
+	}
 	/*
 	 * The exec guard: the queue's exec attach tokens die, and if it is
 	 * the guard queue the binding ends before its pending decisions are
@@ -417,12 +424,14 @@ dq_queue_owner_pwd(struct dq_queue *q, struct pwd **pwdp)
 	pdp = q->q_owner_pd;
 	pdref(pdp);
 	DQ_UNLOCK(q);
+	DQ_FI_GAUGE(DQ_FI_OWNER_PWD_REFS, 1);
 	/* X-20: the owner may exit and the queue die here. */
 	DQ_FI_PAUSE(DQ_FI_OWNER_PWD, 1);
 	PWDDESC_XLOCK(pdp);
 	pwd = pwd_hold_pwddesc(pdp);
 	PWDDESC_XUNLOCK(pdp);
 	pddrop(pdp);
+	DQ_FI_GAUGE(DQ_FI_OWNER_PWD_REFS, -1);
 	KASSERT(pwd != NULL, ("dq: queue %p: its owner's pwddesc has no pwd",
 	    q));
 	*pwdp = pwd;
@@ -1895,12 +1904,15 @@ dq_wait_room(struct dq_queue *q, struct dq_event_k *ev, void *chan,
  * waited on last (DQ_QUOTA_*, 0 for none), whether it waited for a slot of
  * a full queue, and whether it may hold a slot's wakeup it did not use.
  * dq:::quota-wait and dq:::wait-full fire once when the wait ends: with
- * the errno that ended the post, or 0 when the post went on.
+ * the errno that ended the post, or 0 when the post went on.  pw_missed:
+ * the post ended at its deadline (a wait for room or for the answer), not
+ * by the queue's death or a failure; dq_post_waits_done keeps it.
  */
 struct dq_post_waits {
 	int	pw_quota;
 	bool	pw_full;
 	bool	pw_pass;
+	bool	pw_missed;
 };
 
 static void
@@ -1950,8 +1962,10 @@ dq_post_quota_sleep(struct dq_queue *q, struct dq_event_k *ev, void *chan,
 #endif
 	error = dq_wait_room(q, ev, chan, wmesg, td, mode, deadline);
 	q->q_stats.ds2_quota_waiters--;
-	if (error == EIO)
+	if (error == EIO) {
 		q->q_stats.ds2_deadline_misses++;
+		pw->pw_missed = true;
+	}
 	return (error);
 }
 
@@ -1978,8 +1992,10 @@ dq_post_space_sleep(struct dq_queue *q, struct dq_event_k *ev,
 	}
 	error = dq_wait_room(q, ev, &q->q_space, "dqfull", td, mode,
 	    deadline);
-	if (error == EIO)
+	if (error == EIO) {
 		q->q_stats.ds2_deadline_misses++;
+		pw->pw_missed = true;
+	}
 	pw->pw_pass = error == 0 && q->q_count < q->q_depth;
 	return (error);
 }
@@ -2110,12 +2126,17 @@ dq_wait_event(struct dq_queue *q, struct dq_event_k *ev, struct thread *td,
  * object and a SWAP answer's file, each moved out of the event under
  * q_mtx (D91: the state before the wake reason).  An object event's reply
  * number goes to the waiter's dq_agenrec when the reply is accepted.
+ * pa_deadline is the one field a failed post sets: its EIO was the
+ * deadline (in a wait for room or for the answer), not the queue's death,
+ * a revoke or a failure, so the caller tells them apart by the cause and
+ * not by reading the clock after the wait.
  */
 struct dq_post_answer {
 	struct dq_data	*pa_reply;
 	int		 pa_errno;
 	struct dq_object *pa_robj;
 	struct fdswap	 pa_rswap;
+	bool		 pa_deadline;
 };
 
 /*
@@ -2160,7 +2181,8 @@ dq_event_withdraw_locked(struct dq_queue *q, struct dq_event_k *ev, int error,
  * kept.  The wait for room before the post (the quotas, a full queue) and
  * the wait for the answer after it are both in mode and bounded by the
  * one deadline (0: none).  Returns 0 with the answer in *pa; otherwise ev
- * was never posted, failed, or was withdrawn, and *pa is empty.
+ * was never posted, failed, or was withdrawn, and *pa is empty but for
+ * pa_deadline.
  */
 static int
 dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
@@ -2297,6 +2319,8 @@ dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
 		break;
 	case DQ_EV_PENDING:
 	case DQ_EV_DELIVERED:
+		/* Unanswered at the deadline: dq_event_withdraw_locked's EIO. */
+		pw.pw_missed = error == EWOULDBLOCK;
 		error = dq_event_withdraw_locked(q, ev, error, &interrupt);
 		drop_list_ref = true;
 		break;
@@ -2316,6 +2340,7 @@ dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
 out_locked:
 	dq_post_waits_done(q, ev, &pw, error);
 	DQ_UNLOCK(q);
+	pa->pa_deadline = error == EIO && pw.pw_missed;
 	dq_wait_mask_leave(td, &wm);
 	if (newrq != NULL)
 		free(newrq, M_DQ);
@@ -2552,7 +2577,8 @@ dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 int
 dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
     struct thread *td, sbintime_t deadline, struct dq_exec_hold *xh,
-    uint32_t cflags, struct dq_data **replyp, uint64_t *idp)
+    uint32_t cflags, struct dq_data **replyp, uint64_t *idp,
+    bool *deadlinep)
 {
 	struct dq_event_k *ev;
 	struct dq_post_answer pa;
@@ -2560,6 +2586,7 @@ dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
 
 	*replyp = NULL;
 	*idp = 0;
+	*deadlinep = false;
 	if (dq_caller_holds_queue(q, td))
 		return (EDEADLK);
 	ev = dq_event_alloc(NULL, DQ_OP_EXEC_DECIDE, body, bodylen, td);
@@ -2570,6 +2597,7 @@ dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
 	error = dq_event_post_wait_ev(q, NULL, ev, td, DQ_WAIT_CATCH,
 	    deadline, &pa);
 	*idp = ev->ev_hdr.de_id;
+	*deadlinep = pa.pa_deadline;
 	if (error == 0) {
 		KASSERT(pa.pa_robj == NULL && pa.pa_rswap.fs_fp == NULL,
 		    ("dq: EXEC_DECIDE %p answered with a RESOLVE kind", ev));
