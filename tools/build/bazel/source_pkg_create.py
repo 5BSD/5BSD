@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -42,6 +43,8 @@ def create(request):
         if path.is_absolute() or not path.parts or '..' in path.parts or str(path) in seen:
             raise ValueError('unsafe or duplicate source inventory path')
         seen.add(str(path))
+        if entry.get('type') not in ('file', 'symlink'):
+            raise ValueError('unsupported source inventory entry type')
         if (name == 'src') == (path.parts[0] == 'sys'):
             raise ValueError('source package split differs from inventory')
 
@@ -56,6 +59,7 @@ def create(request):
             members = archive.getmembers()
             expected = {'usr/src/' + value for value in seen}
             regular_or_symlinks = {m.name for m in members if m.isfile() or m.issym()}
+            payload_members = {m.name: m for m in members if m.isfile() or m.issym()}
             if regular_or_symlinks != expected:
                 raise ValueError('source tar member coverage differs from its inventory')
             for member in members:
@@ -67,10 +71,23 @@ def create(request):
         for entry in entries:
             relative = os.fsdecode(base64.b64decode(entry['path_b64'], validate=True))
             payload = stage / 'usr/src' / relative
+            member = payload_members['usr/src/' + relative]
+            if ((entry['type'] == 'file') != member.isfile() or member.mode != entry['mode']):
+                raise ValueError('source tar type/mode differs from inventory: ' + relative)
+            payload_stat = payload.lstat()
+            if entry['type'] == 'file' and not stat.S_ISREG(payload_stat.st_mode):
+                raise ValueError('source payload is not a regular file: ' + relative)
+            if entry['type'] == 'symlink' and not stat.S_ISLNK(payload_stat.st_mode):
+                raise ValueError('source payload is not a symlink: ' + relative)
+            # tarfile's safe data filter adds owner read/write permission while
+            # extracting. Restore the archive/inventory mode after validating
+            # it, so read-only source checkouts retain their exact package mode.
+            if entry['type'] == 'file':
+                os.chmod(payload, entry['mode'])
             if payload.lstat().st_mode & 0o7777 != entry['mode']:
                 raise ValueError('source payload mode differs from inventory: ' + relative)
             if entry['type'] == 'file':
-                if payload.is_symlink() or payload.stat().st_size != entry['size'] or digest(payload) != entry['sha256']:
+                if payload.stat().st_size != entry['size'] or digest(payload) != entry['sha256']:
                     raise ValueError('source file bytes differ from inventory: ' + relative)
             elif entry['type'] == 'symlink':
                 if not payload.is_symlink():
@@ -102,7 +119,7 @@ def create(request):
         created.mkdir()
         subprocess.run([request['pkg'], '-o', 'ABI=' + abi, '-o', 'OSVERSION=' + osversions[0],
             'create', '-f', 'tzst', '-T', str(request['threads']), '-t', str(request['epoch']),
-            '-M', str(manifest), '-p', str(plist), '-r', str(stage), '-o', str(created)], check=True)
+            '-M', str(manifest), '-p', str(plist), '-r', str(stage / 'usr/src'), '-o', str(created)], check=True)
         expected_name = prefix + '-' + name + '-' + version + '.pkg'
         archive_path = created / expected_name
         if not archive_path.is_file():

@@ -8,6 +8,7 @@ cc_binary(
         "//include/rpcsvc:rstat_public_header",
         "//lib/librpcsvc:rpcsvc",
     ],
+    dynamic_deps = ["//lib/librpcsvc:rpcsvc_shared"],
     copts = ["-fPIE"],
     linkopts = ["-pie"],
     target_compatible_with = ["@platforms//os:freebsd"] + select({

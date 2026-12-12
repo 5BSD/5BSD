@@ -478,6 +478,17 @@ source_provenance_body()
     atf_check -s exit:0 -o empty -e match:'Ran 9 tests' \
         /usr/local/bin/python3.12 "$(atf_get_srcdir)/source_provenance_test.py"
 }
+atf_test_case source_pkg_create
+source_pkg_create_head()
+{
+    atf_set descr 'Bazel source packages preserve verified file modes and package roots'
+    atf_set require.progs python3.12
+}
+source_pkg_create_body()
+{
+    atf_check -s exit:0 -o empty -e match:'Ran 1 test' \
+        /usr/local/bin/python3.12 "$(atf_get_srcdir)/source_pkg_create_test.py"
+}
 atf_test_case package_repository_provenance
 package_repository_provenance_head()
 {
@@ -2134,6 +2145,7 @@ atf_init_test_cases()
     atf_add_test_case failure_stops_pipeline
     atf_add_test_case successful_stage
     atf_add_test_case source_provenance
+    atf_add_test_case source_pkg_create
     atf_add_test_case package_repository_provenance
     atf_add_test_case bazel_package_import
     atf_add_test_case bazel_package_workflow

@@ -4,7 +4,7 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
     "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
-cc_binary(name = "bsdexecguard", srcs = ["bsdexecguard.c", "guard.c", "policy.c"],
+cc_binary(name = "bsdexecguard", srcs = ["bsdexecguard.c", "guard.c", "policy.c", "guard.h"],
     deps = ["//lib/libexecguard:execguard", "//lib/libdq:dq", "//lib/libservice:service",
         "//lib/libchannel:channel", "//lib/libucl:ucl", "//lib/libfidl:fidl", "//lib/libc++:cxx",
         "//lib/libcxxrt:cxxrt", "//lib/libjail:jail", "//lib/libthr:thr"],
