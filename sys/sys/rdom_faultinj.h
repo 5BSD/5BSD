@@ -30,7 +30,11 @@
 #define	RDOM_MUT_CHARGES_NOT_REFS	0x08	/* tokens do not pin the domain */
 #define	RDOM_MUT_NO_VALIDATE		0x10	/* no re-read after the charge */
 #define	RDOM_MUT_NONATOMIC_SUB		0x20	/* a plain read-modify-write */
-#define	RDOM_MUT_ANY			0x3f
+#define	RDOM_MUT_SUB_NO_UNDERFLOW	0x40	/* counted over-subtract passes */
+#define	RDOM_MUT_ADD_NO_LIMIT		0x80	/* counted add ignores limits */
+#define	RDOM_MUT_COUNTED_NO_ANCESTORS	0x100	/* counted calls skip ancestors */
+#define	RDOM_MUT_FORCE_NOT_COUNTED	0x200	/* forced charge not counted over */
+#define	RDOM_MUT_ANY			0x3ff
 
 #define	RDOM_TEST_MEM_RESERVE	1	/* fd, slot, bytes; out: seen */
 #define	RDOM_TEST_MEM_COMMIT	2	/* slot */
@@ -41,6 +45,34 @@
 #define	RDOM_TEST_MEM_DRAIN	7	/* cancel or release every held slot */
 #define	RDOM_TEST_MEM_REPAIR	8	/* fd: zero its counters (after a mutation) */
 
+/*
+ * Counted charges (slice E4-0).  The driver is a pool of RDOM_TEST_OWNERS
+ * owners, each a pin on one domain and a tally of the bytes it holds, named
+ * by index in `slot` like the tokens (their own index space).  The tally is
+ * the owner's own books, the one a vm_object keeps in resident_page_count, so
+ * a test can tell what the domain's counters should read.
+ */
+#define	RDOM_TEST_OWNERS	64
+
+#define	RDOM_TEST_MEM_OWN_PIN	9	/* fd, slot: pin; EBUSY if pinned */
+#define	RDOM_TEST_MEM_OWN_ADD	10	/* slot, bytes; out: after, limit */
+#define	RDOM_TEST_MEM_OWN_FORCE	11	/* slot, bytes */
+#define	RDOM_TEST_MEM_OWN_SUB	12	/* slot, bytes; EINVAL if refused */
+#define	RDOM_TEST_MEM_OWN_UNPIN	13	/* slot; EBUSY while it holds bytes */
+#define	RDOM_TEST_MEM_OWN_STATE	14	/* slot; out: bytes held, state */
+#define	RDOM_TEST_MEM_OWN_SUB_ALL 15	/* slot: subtract all it holds */
+#define	RDOM_TEST_MEM_OWN_FORGET 16	/* slot: zero its tally only */
+#define	RDOM_TEST_MEM_OWN_ABANDON 17	/* unpin every owner, subtract nothing */
+
+/*
+ * flags, for the OWN_ operations: do the call with a sleepable rw lock held
+ * that WITNESS knows by the name of the VM object lock, so that a lock-order
+ * reversal against rdom_lock would be reported (E4a asks for exactly this
+ * order: object lock, then the counted calls and the last unpin).
+ */
+#define	RDOM_TEST_F_UNDER_OBJLOCK	0x1
+#define	RDOM_TEST_F_NO_OWNERS		0x2	/* DRAIN: tokens only */
+
 struct rdom_test_mem {
 	uint32_t	op;
 	int32_t		fd;
@@ -49,7 +81,8 @@ struct rdom_test_mem {
 	uint64_t	bytes;		/* in (RESERVE, SET_LIMIT), out (STATE) */
 	uint64_t	after;		/* out (RESERVE): charged after */
 	uint64_t	limit;		/* out (RESERVE): limit validated against */
-	uint64_t	reserved[2];
+	uint64_t	flags;		/* RDOM_TEST_F_* (OWN_ operations) */
+	uint64_t	reserved[1];
 };
 
 #define	RDOM_TEST_MEM		_IOWR('R', 230, struct rdom_test_mem)

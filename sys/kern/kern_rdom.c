@@ -164,10 +164,10 @@
 
 CTASSERT(sizeof(struct rdom_root) == 56);
 CTASSERT(sizeof(struct rdom_open) == 136);
-CTASSERT(sizeof(struct rdom_state) == 256);
-CTASSERT(sizeof(struct rdom_info) == 272);
+CTASSERT(sizeof(struct rdom_state) == 272);
+CTASSERT(sizeof(struct rdom_info) == 288);
 CTASSERT(sizeof(struct rdom_retire) == 56);
-CTASSERT(sizeof(struct rdom_next) == 296);
+CTASSERT(sizeof(struct rdom_next) == 312);
 /* The counters are uint64_t and the misuse count an u_long: LP64 only. */
 CTASSERT(sizeof(uint64_t) == sizeof(u_long));
 CTASSERT(sizeof(struct rdom_policy) == 40);
@@ -200,6 +200,8 @@ struct rdom {
 	uint64_t	mem_charged;	/* committed + reserved, inclusive */
 	uint64_t	mem_committed;	/* inclusive */
 	uint64_t	mem_failcnt;
+	uint64_t	mem_counted;
+	uint64_t	mem_overcommit;
 	struct rdom_cpu *cpu;	/* CPU bandwidth group, kept once made */
 	u_int		cpu_has;	/* it carries a quota (atomic) */
 	u_int		cpu_below;	/* descendants that carry one */
@@ -553,6 +555,8 @@ rdom_fill_mem(struct rdom *rd, struct rdom_state *st)
 	st->mem_reserved = charged > committed ? charged - committed : 0;
 	st->mem_failcnt = atomic_load_64(&rd->mem_failcnt);
 	st->charges = refcount_load(&rd->charges);
+	st->mem_counted = atomic_load_64(&rd->mem_counted);
+	st->mem_overcommit = atomic_load_64(&rd->mem_overcommit);
 }
 
 static void
@@ -1311,6 +1315,61 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 }
 
 /*
+ * RED STAGE ONLY (never merged): the counted interface present and doing
+ * nothing, so the new tests can be shown to fail on a kernel that has the
+ * test driver and the layout but no accounting.
+ */
+static u_long rdom_mem_overcommit_count;
+SYSCTL_ULONG(_kern_rdom, OID_AUTO, mem_overcommit, CTLFLAG_RD,
+    &rdom_mem_overcommit_count, 0, "stub");
+
+struct rdom *
+rdom_mem_pin(struct rdom *rd)
+{
+
+	if (rd == NULL || rd == &root_domain)
+		return (NULL);
+	refcount_acquire(&rd->charges);
+	return (rd);
+}
+
+void
+rdom_mem_unpin(struct rdom *rd)
+{
+
+	if (rd != NULL)
+		rdom_pin_release(rd, &rd->charges);
+}
+
+int
+rdom_mem_add_seen(struct rdom *rd __unused, uint64_t n,
+    struct rdom_mem_seen *seen __unused)
+{
+
+	return (n == 0 || n > RDOM_MEM_MAX ? EINVAL : 0);
+}
+
+int
+rdom_mem_add(struct rdom *rd, uint64_t n)
+{
+
+	return (rdom_mem_add_seen(rd, n, NULL));
+}
+
+void
+rdom_mem_add_force(struct rdom *rd __unused, uint64_t n __unused)
+{
+}
+
+int
+rdom_mem_sub(struct rdom *rd __unused, uint64_t n __unused)
+{
+
+	return (0);
+}
+
+
+/*
  * Moving a process into a domain.  A process deepens only: from the root
  * to any domain, or from a domain to one of its descendants.  Anything at
  * or above where it already is changes nothing; anything else is refused.
@@ -1558,6 +1617,8 @@ rdom_faultinj_mem_repair(struct rdom *rd)
 	atomic_store_64(&rd->mem_committed, 0);
 	atomic_store_64(&rd->mem_limit, RDOM_MEM_UNLIMITED);
 	atomic_store_64(&rd->mem_failcnt, 0);
+	atomic_store_64(&rd->mem_counted, 0);
+	atomic_store_64(&rd->mem_overcommit, 0);
 }
 
 /* The test driver's domain: a descriptor with CAP_RDOM_CONFIGURE. */
