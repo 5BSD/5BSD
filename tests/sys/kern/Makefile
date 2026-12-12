@@ -275,6 +275,25 @@ TEST_METADATA.ptrace_sleep_test+=	is_exclusive="true" timeout="300"
 ATF_TESTS_C+=	reaper
 ATF_TESTS_C+=	resolve_beneath_test
 ATF_TESTS_C+=	sched_affinity
+# Scheduler pins (S0 of the new-scheduler program): what ULE does today, in
+# the classes must-keep and may-differ; see sched_pins.h and
+# designs/sched-s0-pins.md.  They pin CPUs and start realtime spinners, so
+# they run alone, in a disposable guest only.
+ATF_TESTS_C+=	sched_pins_lend_test
+ATF_TESTS_C+=	sched_pins_order_test
+ATF_TESTS_C+=	sched_pins_place_test
+ATF_TESTS_C+=	sched_pins_rdom_test
+ATF_TESTS_C+=	sched_pins_sysctl_test
+ATF_TESTS_SH+=	sched_pins_dtrace_test
+PROGS+=		sched_pins_helper
+TEST_METADATA.sched_pins_lend_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_order_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_place_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_rdom_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_sysctl_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_dtrace_test+=	is_exclusive="true"
+LIBADD.sched_pins_lend_test+=		pthread
+CFLAGS.sched_pins_rdom_test+=		-I${SRCTOP}/sys
 ATF_TESTS_C+=	shutdown_dgram
 ATF_TESTS_C+=	sigaltstack
 # SIGKILL to a debugger-held tracee; sets debug.ptrace_attach_transparent
