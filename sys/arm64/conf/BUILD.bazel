@@ -751,6 +751,8 @@ kernel_pkgbase(name = "kernel_packages", installation = ":complete_install_archi
 # The system root is configured for the hosted aarch64 SDK. Reconfigure each
 # kernel-owned provider edge under the disjoint kernel toolchain platform.
 load("//tools/build/bazel:bsd_kernel_package_boundary.bzl", "bsd_kernel_package_boundary")
+bsd_kernel_package_boundary(name = "generic_kernel_build_tree_userland", src = ":generic_kernel_build_tree", architecture = "arm64",
+    visibility = ["//visibility:public"])
 bsd_kernel_package_boundary(name = "kernel_packages_families_userland", src = ":kernel_packages_families", architecture = "arm64",
     visibility = ["//visibility:public"])
 bsd_kernel_package_boundary(name = "kernel_packages_installation_userland", src = ":kernel_packages_installation", architecture = "arm64",

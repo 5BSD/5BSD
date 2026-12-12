@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_kernel_config.bzl", "bsd_kernel_config")
 load("//tools/build/bazel:bsd_kernel_build_tree.bzl", "bsd_kernel_build_tree")
-load("//tools/build/bazel:bsd_kernel_build_tree.bzl", "bsd_kernel_build_tree")
 load("//tools/build/bazel:kernel_option_settings.bzl", "KERNEL_OPTION_SETTINGS", "KERNEL_OPTION_DEFAULTS", "KERNEL_DEVICE_OPTIONS")
 # Configuration sources remain ordinary inputs, including DEFAULTS and includes.
 filegroup(name = "configuration_inputs", srcs = glob(["*"], exclude = ["BUILD.bazel"]), visibility = ["//visibility:public"])
@@ -1014,3 +1013,13 @@ bsd_linker_hints_test(name = "complete_kernel_hints_test", hints = ":complete_ke
 load("//tools/build/bazel:bsd_kernel_packages.bzl", "kernel_pkgbase")
 kernel_pkgbase(name = "kernel_packages", installation = ":complete_install_archive",
     configuration = "//sys/amd64/conf:GENERIC")
+
+load("//tools/build/bazel:bsd_kernel_package_boundary.bzl", "bsd_kernel_package_boundary")
+bsd_kernel_package_boundary(name = "generic_kernel_build_tree_userland", src = ":generic_kernel_build_tree", architecture = "amd64",
+    visibility = ["//visibility:public"])
+bsd_kernel_package_boundary(name = "kernel_packages_families_userland", src = ":kernel_packages_families", architecture = "amd64",
+    visibility = ["//visibility:public"])
+bsd_kernel_package_boundary(name = "kernel_packages_installation_userland", src = ":kernel_packages_installation", architecture = "amd64",
+    visibility = ["//visibility:public"])
+bsd_kernel_package_boundary(name = "kernel_packages_world_modules_userland", src = ":kernel_packages_world_modules", architecture = "amd64",
+    visibility = ["//visibility:public"])
