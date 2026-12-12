@@ -998,78 +998,66 @@ ATF_TC_BODY(c5_ptrace_attach_of_parked, tc)
 	GREEN(chk_c5_ptrace, 0);
 }
 
-/* A thread of a parked process joins a sub-domain: single-threading it. */
-static int c5j_fds[3];
+/*
+ * A process of two threads, one parked and one asleep in a read: a SIGKILL
+ * ends the sleep of the one and wakes the other into the AST pass, where it
+ * is throttled too.  It must leave the pass for the signal, not sleep on in
+ * the park (a sleep does not see what the pass was started with), or the
+ * exit waits out the period.
+ */
+static int mt_fds[2];
 
 static void *
-c5j_joiner(void *arg __unused)
+mt_reader(void *arg __unused)
 {
 	char c;
-	int e;
 
-	if (read(c5j_fds[0], &c, 1) != 1)
-		return (NULL);
-	e = rjoin(c5j_fds[2]) == 0 ? 0 : errno;
-	(void)write(c5j_fds[1], &e, sizeof(e));
+	(void)read(mt_fds[0], &c, 1);
 	return (NULL);
 }
 
 static void
-c5j_main(int arg __unused)
+mt_main(int arg __unused)
 {
 	pthread_t th;
 
-	pthread_create(&th, NULL, c5j_joiner, NULL);
+	pthread_create(&th, NULL, mt_reader, NULL);
 	spin_forever(0);
 }
 
 static int
-chk_c5_join(int unused __unused)
+chk_c5_mtkill(int unused __unused)
 {
 	struct rdom_state s;
-	uint64_t n0, base;
-	int rfd, d, sub, go[2], res[2], e;
-	char c = 1;
+	uint64_t n0;
+	int rfd, d, status;
 	pid_t pid;
 
 	rfd = root_fd();
-	d = mkdom(rfd, "c5j", NULL);
-	sub = mkdom(d, "sub", NULL);
-	CK(pipe(go) == 0);
-	CK(pipe(res) == 0);
-	c5j_fds[0] = go[0];
-	c5j_fds[1] = res[1];
-	c5j_fds[2] = sub;
-	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
-	base = parks_now();
-	pid = spawn(d, c5j_main, 0);
-	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
-	CK(rollover(d) == 0);
-	CK(parks_wait(base + 2, PARK_BOUND_MS) == 0);
-	CK(info(d, &s) == 0);
-	n0 = s.cpu_nr_periods;
-	/*
-	 * The joiner is a thread of the group too: woken from its read it is
-	 * throttled and parks.  The boundary lets it go; it then single-threads
-	 * the process whose other thread is parked or about to park again, and
-	 * that must not wait for the next boundary.
-	 */
-	CK(write(go[1], &c, 1) == 1);
-	CK(parks_wait(base + 3, PARK_BOUND_MS) == 0);
-	CK(rollover(d) == 0);
-	CK(read(res[0], &e, sizeof(e)) == sizeof(e));
-	CK(e == 0);
-	CK(info(d, &s) == 0);
-	CK(s.cpu_nr_periods == n0 + 1);	/* the join did not wait the period */
+	d = mkdom(rfd, "c5m", NULL);
+	CK(pipe(mt_fds) == 0);
+	if (park_one(d, &pid, &n0, mt_main) != 0)
+		return (-1);
 	CK(kill(pid, SIGKILL) == 0);
+	CK(waitpid(pid, &status, 0) == pid);
+	nkids = 0;
+	CK(info(d, &s) == 0);
+	CK(s.cpu_nr_periods == n0);	/* the kill did not wait the period */
 	return (0);
 }
 
-CPU_TC(c5_join_of_parked_process);
-ATF_TC_BODY(c5_join_of_parked_process, tc)
+CPU_TC(c5_kill_of_two_thread_parked_process);
+ATF_TC_BODY(c5_kill_of_two_thread_parked_process, tc)
 {
 
-	GREEN(chk_c5_join, 0);
+	GREEN(chk_c5_mtkill, 0);
+}
+
+CPU_TC(r5_park_ignores_ast_snapshot);
+ATF_TC_BODY(r5_park_ignores_ast_snapshot, tc)
+{
+
+	red_case(RDOM_CMUT_NO_SNAPSHOT, chk_c5_mtkill, 0, "nr_periods == n0");
 }
 
 /* ------------------------------------------------------------------ C6 --- */
@@ -1626,7 +1614,7 @@ chk_c11(int unused __unused)
 	static const uint64_t qs[] = { 5, 20, 50, 400 };
 	static const uint64_t ps[] = { 20, 50, 100, 200 };
 	struct rdom_test_cpu t;
-	struct rdom_state s;
+	struct rdom_state s, s2;
 	char key[8];
 	int rfd, i, round, nw;
 	pid_t pid;
@@ -1678,7 +1666,8 @@ chk_c11(int unused __unused)
 		for (round = 0; round < 500; round++) {
 			CK(tstate(sdom[i], &t) == 0);
 			CK(info(sdom[i], &s) == 0);
-			if (s.members == 0)
+			CK(info(ssub[i], &s2) == 0);
+			if (s.members == 0 && s2.members == 0 && t.parked == 0)
 				break;
 			nsleep_ms(20);
 		}
@@ -1904,7 +1893,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, r5_deaf_park);
 	ATF_TP_ADD_TC(tp, c5_stop_and_continue_of_parked);
 	ATF_TP_ADD_TC(tp, c5_ptrace_attach_of_parked);
-	ATF_TP_ADD_TC(tp, c5_join_of_parked_process);
+	ATF_TP_ADD_TC(tp, c5_kill_of_two_thread_parked_process);
+	ATF_TP_ADD_TC(tp, r5_park_ignores_ast_snapshot);
 	ATF_TP_ADD_TC(tp, c6_clear_wakes_parked);
 	ATF_TP_ADD_TC(tp, r6_clear_wakes_nobody);
 	ATF_TP_ADD_TC(tp, c6_retire_and_reap_with_parked_member);
