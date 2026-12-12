@@ -15,6 +15,7 @@ ${PACKAGE}FILES+= loader_build_test.py loader_build.py loader_production_test.py
 ${PACKAGE}FILES+= elf_dependencies.py elf_dependencies_test.py elf_features_build_test.py
 ${PACKAGE}FILES+= sign-stage.sh signing_custody_test.py
 ${PACKAGE}FILES+= hardware-profile-cases
+${PACKAGE}FILES+= ${SRCTOP}/release/tools/hardware-ports.aarch64-identity
 ${PACKAGE}FILES+= generation_boot.py generation_boot_test.py
 # Files the installed helpers and tests load from beside themselves
 # (Path(__file__).with_name, atf_get_srcdir); bsd_build_test:installed_support

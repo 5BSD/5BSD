@@ -1,0 +1,2 @@
+# Use this profile when publishing only ARM64 base packages and their sealed kernel identity.
+no-hardware-ports

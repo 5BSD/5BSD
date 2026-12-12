@@ -108,13 +108,13 @@ def prepare(template, output, action, arch, kernel, jobs, production,
     if not isinstance(config.get('build-settings', {}), dict):
         raise ValueError('format-5 build-settings must be an object')
     arch = {'amd64': 'amd64', 'aarch64': 'arm64', 'riscv64': 'riscv'}[arch]
-    if action == 'packages' and arch == 'riscv':
-        raise ValueError('Bazel system packages are currently declared only for amd64 and arm64')
-    if action == 'packages' and not production:
-        raise ValueError('Bazel system package builds require production malloc')
+    if action in ('packages', 'ports-support') and arch == 'riscv':
+        raise ValueError('Bazel package builds are currently declared only for amd64 and arm64')
+    if action in ('packages', 'ports-support') and not production:
+        raise ValueError('Bazel package builds require production malloc')
     actions = ('world', 'kernel') if action == 'build' else (action,)
     outputs = []
-    if action in ('packages', 'world', 'build', 'kernel-tree'):
+    if action in ('packages', 'ports-support', 'world', 'build', 'kernel-tree'):
         if src is None or objtop is None:
             raise ValueError('packages/world require source and target OBJTOP for profile-bound Make feature settings')
         settings_from_profile, profile = profile_settings(src, objtop,
@@ -128,11 +128,15 @@ def prepare(template, output, action, arch, kernel, jobs, production,
         settings = dict(selected.get('build-settings', {}))
         if item != 'kernel':
             settings.update(settings_from_profile)
-        if item == 'packages':
-            # The production pkgbase excludes the incomplete installed-test
-            # hierarchy. Test programs are qualified separately from this
-            # publication graph, regardless of the Make profile's WITH_TESTS.
+        if item in ('packages', 'ports-support', 'kernel-tree'):
+            # Published package and kernel-identity inputs must agree on the
+            # base configuration; omit the incomplete test hierarchy.
             settings['//tools/build/bazel/config:tests'] = False
+        if item in ('packages', 'ports-support', 'kernel-tree', 'world'):
+            # Base outputs omit make(1); the separate ports-support root is
+            # the only production package target that carries bmake and
+            # /usr/share/mk. This policy is independent of .src_opts.
+            settings['//tools/build/bazel/config:make'] = False
         settings['//tools/build/bazel/config:malloc_production'] = bool(production)
         settings['//tools/build/bazel/config:build_jobs'] = jobs
         settings['//tools/build/bazel/config:source_packages'] = item == 'packages'
@@ -140,7 +144,9 @@ def prepare(template, output, action, arch, kernel, jobs, production,
         if item == 'world':
             selected['targets'] = ['//:world_installation_candidates']
         elif item == 'packages':
-            selected['targets'] = [f'//:{arch}_system_packages']
+            selected['targets'] = [f'//:{arch}_system_packages_with_kernel_identity']
+        elif item == 'ports-support':
+            selected['targets'] = ['//:ports_bmake_packages']
         elif item == 'kernel-tree':
             selected['targets'] = [f'//sys/{arch}/conf:generic_kernel_build_tree']
         else:
@@ -161,7 +167,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--template', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--action', choices=('build', 'world', 'kernel', 'kernel-tree', 'packages'), required=True)
+    parser.add_argument('--action', choices=('build', 'world', 'kernel', 'kernel-tree', 'packages', 'ports-support'), required=True)
     parser.add_argument('--arch', choices=('amd64', 'aarch64', 'riscv64'), required=True)
     parser.add_argument('--kernel', required=True)
     parser.add_argument('--jobs', type=int, required=True)

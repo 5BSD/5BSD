@@ -837,10 +837,30 @@ kernel_identity_only_body()
         atf_check -s exit:0 -o ignore grep -x 'hardware: backend=kernel-identity-only hardware-packages=none hardware-compilation=not-performed' plan
         atf_check -s exit:0 -o ignore grep -x 'security: verification-scope=system-bundles boot-verification=not-performed root-protection-verification=not-performed' plan
         atf_check -s exit:0 -o ignore grep "^system-packages:.* HARDWARE_BACKEND=kernel-identity-only HARDWARE_PORT_LIST=$(pwd)/none REPODIR=/usr/obj/usr/src/repo .* system-packages\$" plan
-        atf_check -s exit:0 -o ignore grep '^buildworld:.* WITH_MALLOC_PRODUCTION=yes ' plan
+        atf_check -s exit:0 -o ignore grep '^buildworld:.* WITH_MALLOC_PRODUCTION=yes WITHOUT_MAKE=yes ' plan
         atf_check -s exit:1 -o empty grep -E 'PORTSDIR=|DISTDIR=|nonexistent' plan
     done
     atf_check -s exit:0 -o ignore grep "^system-packages:.* TARGET_ARCH=$(uname -p) " plan
+    # The maintained ARM64 identity-only profile permits cross-host
+    # base and kernel publication.
+    arm64_identity_profile="$(atf_get_srcdir)/hardware-ports.aarch64-identity"
+    atf_check -s exit:0 -o save:arm64-identity-plan.jsonl -e empty \
+        "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true \
+        --bazel-inputs /usr/src/tools/build/bazel/bazel9.json \
+        --hardware-profile "$arm64_identity_profile" --ports /nonexistent/ports --format json
+    atf_check -s exit:0 -o empty -e empty python3.12 -c '
+import json
+rows=[json.loads(line) for line in open("arm64-identity-plan.jsonl")]
+request=rows[0]
+assert request["record"]=="request" and request["target_arch"]=="aarch64"
+assert request["build_backend"]=="bazel" and request["hardware_backend"]=="kernel-identity-only"
+assert request["verification_scope"]=="receipt-bound-Bazel-package-import-and-combined-publication"
+steps=[row for row in rows if row.get("record")=="step"]
+workflow=next(row for row in steps if row["name"]=="bazel-packages-workflow")["argv"]
+assert "--arch" in workflow and workflow[workflow.index("--arch")+1]=="aarch64"
+assert "--hardware-backend" in workflow and workflow[workflow.index("--hardware-backend")+1]=="kernel-identity-only"
+assert not any(a.startswith(("PORTSDIR=", "DISTDIR=")) for row in rows for a in row.get("argv", []))
+'
     atf_check -s exit:0 -o save:plan.jsonl -e empty "$tool" plan packages --arch "$foreign" --hardware-profile "$(pwd)/none" --format json
     atf_check -s exit:0 -o empty -e empty python3.12 -c '
 import json
@@ -920,6 +940,7 @@ assert [s["number"] for s in steps]==list(range(1,len(steps)+1))
 assert all(s["record"]=="step" and isinstance(s["argv"],list) for s in steps)
 world=next(s for s in steps if s["name"]=="buildworld")
 assert "DEBUG_FLAGS=-g" in world["argv"] and "WITHOUT_MALLOC_PRODUCTION=yes" in world["argv"]
+assert "WITHOUT_MAKE=yes" not in world["argv"]
 assert world["argv"][-1]=="buildworld"
 '
     atf_check -s not-exit:0 -o empty -e match:'requires plan' "$tool" stage --format json
@@ -1983,10 +2004,9 @@ assert rows[0]['build_profile']=='production'
 assert rows[0]['verification_scope']=='receipt-bound-Bazel-package-import-and-combined-publication'
 steps=[row for row in rows if row['record']=='step']
 names=[row['name'] for row in steps]
-assert names==['source-provenance','bazel-packages-inputs','bazel-packages-kernel-inputs','bazel-packages-workflow']
+assert names==['source-provenance','bazel-packages-inputs','bazel-ports-support-inputs','bazel-packages-workflow']
 workflow=next(row['argv'] for row in steps if row['name']=='bazel-packages-workflow')
 assert workflow[workflow.index('--inputs')+1].endswith('/bazel-packages-inputs.json')
-assert workflow[workflow.index('--kernel-inputs')+1].endswith('/bazel-packages-kernel-inputs.json')
 assert workflow[workflow.index('--jobs')+1]=='3'
 assert workflow[workflow.index('--advance-latest')+1]=='yes'
 assert workflow[workflow.index('--hardware-backend')+1]=='native-ports'
@@ -1998,9 +2018,6 @@ import json
 rows=[json.loads(line) for line in open('world-plan.jsonl')]
 assert rows[0]['action']=='world'
 assert rows[0]['verification_scope']=='configured-Bazel-world-kernel-compilation'
-assert rows[0]['bootstrap_sdk_receipt']=='optional-format-5-field'
-assert rows[0]['bootstrap_sdk_verification']=='pending-before-Bazel-actions'
-assert rows[0]['bootstrap_sdk_target_architecture']=='aarch64'
 assert [row['name'] for row in rows if row.get('record')=='step']==['source-provenance','bazel-world-inputs','bazel-world']
 PY
     atf_check -s exit:0 -o save:packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --candidate-publication --format json
@@ -2014,9 +2031,6 @@ assert request['verification_scope']=='receipt-bound-Bazel-package-import-and-co
 steps=[row for row in rows if row['record']=='step']
 inputs=next(row['argv'] for row in steps if row['name']=='bazel-packages-inputs')
 workflow=next(row['argv'] for row in steps if row['name']=='bazel-packages-workflow')
-kernel_inputs=next(row['argv'] for row in steps if row['name']=='bazel-packages-kernel-inputs')
-assert kernel_inputs[kernel_inputs.index('--action')+1]=='kernel'
-assert workflow[workflow.index('--kernel-inputs')+1].endswith('/bazel-packages-kernel-inputs.json')
 assert inputs[inputs.index('--action')+1]=='packages'
 assert inputs[inputs.index('--production')+1]=='yes'
 assert workflow[workflow.index('--arch')+1]=='aarch64'

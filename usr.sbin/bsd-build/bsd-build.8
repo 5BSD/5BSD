@@ -88,9 +88,21 @@ then checks and publishes through the maintained hardware helpers. The
 package action separately qualifies the GENERIC kernel target and compares its
 captured binary hash with the kernel archive before importing any package. Its
 private kernel identity directory carries that binary and a receipt binding;
-it is not a Make-equivalent kernel object tree. The maintained hardware target
-still validates the identity and runs any selected ports through its existing
-checks. The candidate and publication remain under
+it is not a Make-equivalent kernel object tree. The package workflow also qualifies a separate production
+.Pa //:ports_bmake_packages
+target with the selected profile's
+.Va WITHOUT_MAKE
+setting. It imports the exact
+.Pa 5BSD-bmake
+archive through its qualification receipt and passes that archive and its
+handoff record to the maintained hardware target. Native hardware packaging
+seals it as
+.Pa 5BSD-hw-bmake
+in the hardware repository; it is excluded from the base package repository.
+The hardware target checks the package hash, ABI and source OS version before
+sealing. This package supplies bmake and
+.Pa /usr/share/mk
+for ports workflows. The candidate and publication remain under
 .Pa /usr/obj ;
 the shared
 .Pa latest
@@ -102,10 +114,12 @@ configuration output directory and kernel, validate its paths and file types,
 extract it under
 .Pa /usr/obj ,
 and check the kernel hash against the package before import. Native hardware
-profiles require a target-native builder. ARM64's maintained profile selects
-Wi-Fi firmware and both Bluetooth firmware ports; cross-host Bazel package
-plans reject that profile before qualification. AMD64
-native-port publication uses a receipt-bound Bazel KERNBUILDDIR bundle
+profiles require a target-native builder. ARM64's maintained hardware profile
+selects Wi-Fi firmware and both Bluetooth firmware ports; cross-host Bazel
+package plans reject the hardware profile before qualification.
+A separate ARM64 identity-only profile allows cross-host publication of base
+packages and the sealed kernel identity, without claiming hardware support.
+AMD64 native-port publication uses a receipt-bound Bazel KERNBUILDDIR bundle
 containing the GENERIC config-generated files and matching kernel. Bazel emits the
 .Pa 5BSD-src
 and
@@ -1749,9 +1763,13 @@ kernel.
 That publication carries the same production-malloc, single-kernel and
 kernel-object identity checks; it makes no statement about hardware support
 on the target.
-The default profile is selected by target architecture. The maintained ARM64
-profile selects firmware ports, so a foreign-target ARM64 packages request is
-rejected and requires a native ARM64 builder. A generation built with a
+The default profile is selected by target architecture.
+The maintained ARM64 hardware profile selects firmware ports.
+A foreign-target ARM64 packages request with that profile is rejected and
+requires a native ARM64 builder.
+Use the maintained ARM64 identity-only profile for a cross-host base and kernel
+identity publication.
+A generation built with a
 no-port profile holds no hardware packages for
 .Xr fwget 8
 to install: on a machine where a device selects one, hardware installation

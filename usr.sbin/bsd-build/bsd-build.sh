@@ -553,6 +553,11 @@ if [ "$build_backend" = bazel ]; then
         arm64|aarch64) host_objtop=/usr/obj/usr/src/arm64.aarch64;;
         riscv|riscv64) host_objtop=/usr/obj/usr/src/riscv.riscv64;;
         esac
+        ports_support_input=$run/bazel-ports-support-inputs.json
+        run_step bazel-ports-support-inputs /usr/local/bin/python3.12 /usr/src/tools/build/bazel/build_bsd_inputs.py \
+            --template "$bazel_inputs" --output "$ports_support_input" --action ports-support \
+            --arch "$target_arch" --kernel "$kernel" --jobs "$jobs" --production "$production" \
+            --src /usr/src --objtop "$host_objtop"
         run_step bazel-packages-kernel-inputs /usr/local/bin/python3.12 /usr/src/tools/build/bazel/build_bsd_inputs.py \
             --template "$bazel_inputs" --output "$kernel_input" --action kernel-tree \
             --arch "$target_arch" --kernel "$kernel" --jobs "$jobs" --production "$production" \
@@ -560,7 +565,7 @@ if [ "$build_backend" = bazel ]; then
         if [ "$hardware_profile" = /usr/src/release/tools/hardware-ports.$target_arch ] &&
             grep -q '^no-hardware-ports$' "$hardware_profile"; then backend=kernel-identity-only; else backend=native-ports; fi
         set -- --src /usr/src --obj "$run" --objtop "$host_objtop" --bazel "$bazel" \
-            --inputs "$input" --kernel-inputs "$kernel_input" --arch "$target_arch" --jobs "$jobs" --pkg "$package_tool" \
+            --inputs "$input" --ports-support-inputs "$ports_support_input" --kernel-inputs "$kernel_input" --arch "$target_arch" --jobs "$jobs" --pkg "$package_tool" \
             --ports "$ports" --publish-repository "$publish_repository" \
             --hardware-profile "$hardware_profile" --hardware-backend "$backend" \
             --source-receipt "$run/source-provenance.json"

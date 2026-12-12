@@ -3,6 +3,7 @@
 # Copyright (c) 2026 Kory Heard
 """Build a selected hardware profile using native, unprivileged ports staging."""
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -51,6 +52,91 @@ def parse_profile(data):
     return None if none else origins
 
 
+def add_ports_support(args, packages, kernel_meta):
+    package = getattr(args, 'ports_support_package', None)
+    record_path = getattr(args, 'ports_support_record', None)
+    if bool(package) != bool(record_path):
+        raise ValueError('ports-support package and receipt record must be supplied together')
+    if package is None:
+        return None
+    package, record_path = Path(package), Path(record_path)
+    if package.is_symlink() or not package.is_file() or record_path.is_symlink() or not record_path.is_file():
+        raise ValueError('ports-support package and record must be regular files')
+    record = json.loads(record_path.read_text())
+    if not isinstance(record, dict):
+        raise ValueError('ports-support handoff record must be a JSON object')
+    for candidate in (package, record_path):
+        if not candidate.is_absolute() or not candidate.is_relative_to('/usr/obj'):
+            raise ValueError('ports-support package and record must be under /usr/obj')
+        current = Path(candidate.anchor)
+        for part in candidate.parts[1:]:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError('ports-support package or record path contains a symlink')
+    if (record.get('target') != '//:ports_bmake_packages' or
+            record.get('name') != '5BSD-bmake' or record.get('file') != package.name or
+            record.get('sha256') != hw.sha256(package) or record.get('size') != package.stat().st_size):
+        raise ValueError('ports-support package differs from its qualified receipt record')
+    def bound_regular(field, digest_field):
+        path = Path(record.get(field, ''))
+        if not path.is_absolute() or not path.is_relative_to('/usr/obj'):
+            raise ValueError('ports-support receipt inputs must be absolute paths under /usr/obj')
+        current = Path(path.anchor)
+        for part in path.parts[1:]:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError('ports-support receipt path contains a symlink')
+        if not path.is_file() or hw.sha256(path) != record.get(digest_field):
+            raise ValueError('ports-support receipt input hash mismatch: ' + field)
+        return path
+    qualification_receipt = bound_regular('qualification_receipt',
+                                           'qualification_receipt_sha256')
+    artifact_manifest = bound_regular('artifact_manifest', 'artifact_manifest_sha256')
+    source_receipt = bound_regular('source_receipt', 'source_receipt_sha256')
+    artifact = bound_regular('captured_artifact', 'sha256')
+    receipt_json = json.loads(qualification_receipt.read_text())
+    source_json = json.loads(source_receipt.read_text())
+    manifest_bytes = artifact_manifest.read_bytes()
+    manifest_json = json.loads(manifest_bytes)
+    if not isinstance(receipt_json, dict) or not isinstance(manifest_json, dict):
+        raise ValueError('ports-support receipt and artifact manifest must be JSON objects')
+    binding = receipt_json.get('artifacts', {})
+    target_rows = manifest_json.get('targets', [])
+    if not isinstance(binding, dict) or not isinstance(target_rows, list):
+        raise ValueError('ports-support receipt binding or target inventory is malformed')
+    if not isinstance(source_json, dict) or source_json.get('source_tree_stable') is not True:
+        raise ValueError('ports-support source receipt is not finalized')
+    if (receipt_json.get('status') != 'passed' or
+            receipt_json.get('target_kind') != 'userland' or
+            receipt_json.get('target_architecture') != record.get('architecture') or
+            receipt_json.get('targets') != ['//:ports_bmake_packages'] or
+            binding.get('manifest') != 'artifacts/manifest.json' or
+            binding.get('sha256') != hashlib.sha256(manifest_bytes).hexdigest() or
+            receipt_json.get('input_sha256', {}).get(str(source_receipt)) != record.get('source_receipt_sha256')):
+        raise ValueError('ports-support qualification receipt binding is invalid')
+    output_rows = [row for target_row in target_rows if isinstance(target_row, dict)
+                   and isinstance(target_row.get('target'), dict)
+                   and target_row['target'].get('label') == '//:ports_bmake_packages'
+                   for row in target_row.get('outputs', [])
+                   if isinstance(row, dict) and row.get('file') == artifact.name]
+    if (len(output_rows) != 1 or output_rows[0].get('sha256') != hw.sha256(artifact) or
+            output_rows[0].get('sha256') != record.get('sha256') or
+            output_rows[0].get('size') != artifact.stat().st_size):
+        raise ValueError('ports-support artifact is not listed in its qualified manifest')
+    metadata = hw.manifest(package)
+    if metadata.get('name') != '5BSD-bmake' or metadata.get('abi') != kernel_meta.get('abi'):
+        raise ValueError('bmake package identity or architecture differs from the kernel package')
+    source_osversion = kernel_meta.get('annotations', {}).get('FreeBSD_version')
+    bmake_osversion = metadata.get('annotations', {}).get('FreeBSD_version')
+    if not str(source_osversion).isdigit() or bmake_osversion != str(source_osversion):
+        raise ValueError('bmake package OS version differs from the kernel package')
+    destination = Path(packages) / package.name
+    if destination.exists():
+        raise ValueError('ports-support package filename conflicts with hardware packages')
+    shutil.copy2(package, destination)
+    return '5BSD-bmake'
+
+
 def build(args):
     base = args.base.resolve(strict=True)
     archives = hw.inventory(base)
@@ -84,10 +170,14 @@ def build(args):
         # target-native builder is needed.  The kernel identity is sealed as
         # it is for a profile with ports, which keeps the publication format.
         if args.check:
+            with tempfile.TemporaryDirectory() as temporary:
+                add_ports_support(args, Path(temporary), hw.manifest(kernel))
             print('Kernel identity inputs verified (no hardware ports): ' + str(base))
             return
         with tempfile.TemporaryDirectory() as empty:
-            hw.seal(SimpleNamespace(packages=Path(empty), seeds=[], kernel_package=kernel,
+            package_dir = Path(empty)
+            support_seed = add_ports_support(args, package_dir, hw.manifest(kernel))
+            hw.seal(SimpleNamespace(packages=package_dir, seeds=([support_seed] if support_seed else []), kernel_package=kernel,
                 output=args.output, epoch=int(time.time()), pkg=args.pkg))
         hw.verify(args.output, kernel)
         (args.output/'native-build.json').write_text(json.dumps(dict(uid=os.getuid(),
@@ -105,6 +195,8 @@ def build(args):
         if not (args.ports / origin.split('@', 1)[0] / 'Makefile').is_file():
             raise ValueError('port missing from PORTSDIR: ' + origin)
     if args.check:
+        with tempfile.TemporaryDirectory() as temporary:
+            add_ports_support(args, Path(temporary), hw.manifest(kernel))
         print('Native hardware inputs verified: ' + str(base))
         return
     args.work.mkdir(parents=True, exist_ok=False)
@@ -175,6 +267,9 @@ def build(args):
         if meta.get('deps',{}) != deps:
             raise ValueError('package dependency metadata mismatch: '+origin)
         shutil.copy2(package,raw/package.name)
+    support_seed = add_ports_support(args, raw, hw.manifest(kernel))
+    if support_seed:
+        seeds.append(support_seed)
     hw.closure(hw.inventory(raw),seeds)
     if hw.sha256(args.kernel_build/'kernel') != digest:
         raise ValueError('kernel changed during build')
@@ -194,6 +289,8 @@ def main():
     p.add_argument('--pkg',default='/usr/local/sbin/pkg-static')
     p.add_argument('--check',action='store_true')
     p.add_argument('--expect-backend',choices=BACKENDS)
+    p.add_argument('--ports-support-package',type=Path)
+    p.add_argument('--ports-support-record',type=Path)
     args=p.parse_args()
     try: build(args)
     except (ValueError,OSError,KeyError,hw.subprocess.CalledProcessError) as e: p.exit(1,str(e)+'\n')

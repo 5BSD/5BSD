@@ -96,8 +96,8 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 11)
 
     def test_packages_select_system_pkgbase_and_require_production_malloc(self):
-        for arch, target in (('amd64', '//:amd64_system_packages'),
-                             ('aarch64', '//:arm64_system_packages')):
+        for arch, target in (('amd64', '//:amd64_system_packages_with_kernel_identity'),
+                             ('aarch64', '//:arm64_system_packages_with_kernel_identity')):
             with self.subTest(arch=arch):
                 self.prepare(self.template, self.output, 'packages',
                                          arch, 'GENERIC', 16, True)
@@ -110,6 +110,7 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertIs(config['build-settings']['//tools/build/bazel/config:malloc_production'], True)
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)
                 self.assertIs(config['build-settings']['//tools/build/bazel/config:source_packages'], True)
+                self.assertIs(config['build-settings']['//tools/build/bazel/config:make'], False)
                 provenance = json.loads(self.output.with_name(self.output.name + '.make-profile.json').read_text())
                 self.assertEqual(provenance['input_sha256'], build_bsd_inputs.digest(self.output))
                 self.assertEqual(provenance['profile']['path'], str(self.objtop / '.src_opts'))
@@ -121,17 +122,48 @@ class BuildBsdInputsTest(unittest.TestCase):
             self.prepare(self.template, self.output, 'packages',
                                      'riscv64', 'GENERIC', 16, True)
 
+    def test_ports_support_root_is_separate_and_forces_make_disabled(self):
+        for arch in ('amd64', 'aarch64'):
+            with self.subTest(arch=arch):
+                self.prepare(self.template, self.output, 'ports-support',
+                             arch, 'GENERIC', 16, True)
+                config = self.load()
+                self.assertEqual(config['targets'], ['//:ports_bmake_packages'])
+                self.assertFalse(config['build-settings']['//tools/build/bazel/config:source_packages'])
+                self.assertIs(config['build-settings']['//tools/build/bazel/config:make'], False)
+                self.assertIs(config['build-settings']['//tools/build/bazel/config:tests'], False)
+        profile_values = {label: (False if kind == 'bool' else 'no')
+                          for label, (_, kind) in build_bsd_inputs.PROFILE_SETTINGS.items()}
+        profile_values['//tools/build/bazel/config:make'] = True
+        profile = {'path': str(self.objtop / '.src_opts'), 'sha256': 'profile'}
+        with mock.patch.object(build_bsd_inputs, 'profile_settings',
+                               return_value=(profile_values, profile)):
+            for arch in ('amd64', 'aarch64'):
+                self.prepare(self.template, self.output, 'packages',
+                             arch, 'GENERIC', 16, True)
+                self.assertIs(self.load()['build-settings']['//tools/build/bazel/config:make'], False)
+                provenance = json.loads(self.output.with_name(self.output.name + '.make-profile.json').read_text())
+                self.assertIs(provenance['settings']['//tools/build/bazel/config:make'], True)
+
     def test_kernel_tree_action_selects_architecture_bundle(self):
         for arch, label in (('amd64', '//sys/amd64/conf:generic_kernel_build_tree'),
                             ('aarch64', '//sys/arm64/conf:generic_kernel_build_tree')):
             with self.subTest(arch=arch):
-                result = self.prepare(self.template, self.output, 'kernel-tree',
-                                      arch, 'GENERIC', 16, True)
+                profile_values = {label: (False if kind == 'bool' else 'no')
+                                  for label, (_, kind) in build_bsd_inputs.PROFILE_SETTINGS.items()}
+                profile_values['//tools/build/bazel/config:make'] = True
+                profile_values['//tools/build/bazel/config:tests'] = True
+                profile = {'path': str(self.objtop / '.src_opts'), 'sha256': 'profile'}
+                with mock.patch.object(build_bsd_inputs, 'profile_settings',
+                                       return_value=(profile_values, profile)):
+                    result = self.prepare(self.template, self.output, 'kernel-tree',
+                                          arch, 'GENERIC', 16, True)
                 self.assertEqual(result, [('kernel-tree', self.output)])
                 config = self.load()
                 self.assertEqual(config['target-kind'], 'kernel')
                 self.assertEqual(config['targets'], [label])
-                self.assertIs(config['build-settings']['//tools/build/bazel/config:tests'], True)
+                self.assertIs(config['build-settings']['//tools/build/bazel/config:tests'], False)
+                self.assertIs(config['build-settings']['//tools/build/bazel/config:make'], False)
 
     def test_rejects_unsupported_kernel_and_non_format5(self):
         with self.assertRaisesRegex(ValueError, 'only the declared GENERIC'):

@@ -19,8 +19,8 @@ import sys
 
 
 TARGETS = {
-    "amd64": ("//:amd64_system_packages", "amd64_system_packages", "amd64"),
-    "aarch64": ("//:arm64_system_packages", "arm64_system_packages", "aarch64"),
+    "amd64": ("//:amd64_system_packages_with_kernel_identity", "amd64_system_packages", "amd64"),
+    "aarch64": ("//:arm64_system_packages_with_kernel_identity", "arm64_system_packages", "aarch64"),
 }
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 

@@ -348,6 +348,15 @@ does for now: its generation carries the kernel identity and no hardware
 packages, and says so in the `publication.json` scope. The build checks the literal package names in all
 fwget providers against the produced dependency closure. A missing dependency
 or supported-device package fails the build instead of fetching a binary module.
+The Bazel production package workflow also qualifies a separate `ports_bmake_packages`
+root with the production profile's `WITHOUT_MAKE` setting. The receipt-bound
+`5BSD-bmake` archive is passed to native hardware packaging and published only
+as `5BSD-hw-bmake` in the hardware repository; it is not copied into the base
+repository. This package supplies bmake and `/usr/share/mk` for native ports
+workflows. The base YP package omits its bmake dependency when `MK_MAKE=no`, so
+rebuilding sample YP databases requires installing the hardware repository's
+bmake support package.
+
 Firmware already shipped in the base kernel remains part of the base packages.
 Raw board firmware (for example the RPi profile's boot firmware) retains its
 board-specific staging process; its compatibility is not inferred from a kernel

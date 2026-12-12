@@ -402,6 +402,7 @@ class HardwarePackages(unittest.TestCase):
                          ['net/wifi-firmware-kmod@release',
                           'comms/iwmbt-firmware', 'comms/rtlbt-firmware'])
         self.assertTrue(host.parse_profile((tools / 'hardware-ports.amd64').read_bytes()))
+        self.assertIsNone(host.parse_profile((tools / 'hardware-ports.aarch64-identity').read_bytes()))
 
     def test_profile_must_select_the_planned_backend(self):
         # build-bsd passes the backend its plan reported.  A profile changed
@@ -427,6 +428,75 @@ class HardwarePackages(unittest.TestCase):
         host.build(args)
         self.assertEqual(marker.read_text(), 'preserve')
         self.assertFalse(args.work.exists())
+
+    def test_bazel_bmake_is_receipt_pinned_and_sealed_as_hardware_only(self):
+        import hashlib
+        import shutil
+        import tempfile
+        kernel = self.package('5BSD-kernel-generic', {'/boot/kernel/kernel': 'kernel'})
+        source = self.package('5BSD-bmake', {'/usr/bin/bmake': 'bmake',
+            '/usr/share/mk/bsd.port.mk': 'ports make rules'}, origin='5bsd/bmake')
+        qualification_root = Path(tempfile.mkdtemp(dir='/usr/obj'))
+        self.addCleanup(shutil.rmtree, qualification_root)
+        capture = qualification_root / 'artifacts'; capture.mkdir()
+        artifact = capture / 'bmake.pkg'; shutil.copy2(source, artifact)
+        source_receipt = qualification_root / 'source-provenance.json'
+        source_receipt.write_text('{"source_tree_stable":true}\n')
+        source_hash = hw.sha256(source_receipt)
+        output_row = {'name': 'bazel-out/freebsd-opt/bin/ports_bmake_packages/' + source.name,
+            'file': artifact.name, 'sha256': hw.sha256(artifact), 'size': artifact.stat().st_size}
+        manifest_data = {'format': 1, 'targets': [{'target': {'label': '//:ports_bmake_packages'},
+                                                   'outputs': [output_row]}]}
+        manifest = capture / 'manifest.json'
+        manifest_bytes = json.dumps(manifest_data).encode()
+        manifest.write_bytes(manifest_bytes)
+        receipt = qualification_root / 'receipt.json'
+        receipt_bytes = json.dumps({'status': 'passed', 'target_kind': 'userland',
+            'target_architecture': 'amd64', 'targets': ['//:ports_bmake_packages'],
+            'input_sha256': {str(source_receipt): source_hash},
+            'artifacts': {'manifest': 'artifacts/manifest.json',
+                          'sha256': hashlib.sha256(manifest_bytes).hexdigest()}}).encode()
+        receipt.write_bytes(receipt_bytes)
+        record = {'target': '//:ports_bmake_packages', 'architecture': 'amd64',
+            'qualification_receipt': str(receipt), 'artifact_manifest': str(manifest),
+            'captured_artifact': str(artifact), 'source_receipt': str(source_receipt),
+            'qualification_receipt_sha256': hw.sha256(receipt),
+            'artifact_manifest_sha256': hw.sha256(manifest), 'source_receipt_sha256': source_hash,
+            'file': artifact.name, 'sha256': hw.sha256(artifact), 'size': artifact.stat().st_size,
+            'name': '5BSD-bmake'}
+        record_path = qualification_root / 'ports-support.json'
+        record_path.write_text(json.dumps(record))
+        packages = self.base / 'raw-hardware'; packages.mkdir()
+        self.assertEqual(host.add_ports_support(SimpleNamespace(ports_support_package=artifact,
+            ports_support_record=record_path), packages, hw.manifest(kernel)), '5BSD-bmake')
+        output = self.base / 'bmake-hardware'
+        hw.seal(SimpleNamespace(output=output, kernel_package=kernel,
+            packages=packages, seeds=['5BSD-bmake'], epoch=100, pkg=PKG))
+        info = hw.verify(output, kernel)
+        self.assertIn('bmake', info['packages'])
+        archive = output / info['packages']['bmake']['file']
+        metadata = hw.manifest(archive)
+        self.assertEqual(metadata['name'], '5BSD-hw-bmake')
+        self.assertIn('/usr/share/mk/bsd.port.mk', metadata['files'])
+        self.assertNotIn('5BSD-bmake', hw.inventory(output))
+
+        original_manifest = manifest.read_bytes()
+        manifest.write_bytes(original_manifest + b'tamper')
+        rejected = self.base / 'rejected-hardware'; rejected.mkdir()
+        support_args = SimpleNamespace(ports_support_package=artifact,
+            ports_support_record=record_path)
+        with self.assertRaisesRegex(ValueError, 'artifact_manifest'):
+            host.add_ports_support(support_args, rejected, hw.manifest(kernel))
+        self.assertEqual(list(rejected.iterdir()), [])
+        manifest.write_bytes(original_manifest)
+        receipt.write_bytes(receipt.read_bytes() + b'tamper')
+        with self.assertRaisesRegex(ValueError, 'qualification_receipt'):
+            host.add_ports_support(support_args, rejected, hw.manifest(kernel))
+        receipt.write_bytes(receipt_bytes)
+        artifact.write_bytes(artifact.read_bytes() + b'tamper')
+        with self.assertRaisesRegex(ValueError, 'qualified receipt record'):
+            host.add_ports_support(support_args, rejected, hw.manifest(kernel))
+        self.assertEqual(list(rejected.iterdir()), [])
 
     def repository(self, label='old', epoch=100, kernel_name='5BSD-kernel-generic'):
         kernel = self.package(kernel_name, {'/boot/kernel/kernel': label}, version=str(epoch))

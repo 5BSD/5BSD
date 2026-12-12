@@ -36,3 +36,27 @@ def system_pkgbase(name, kernel_packages, kernel_packages_families = None,
     bsd_world_pkg_solver_test(name = name + "_solver_test", packages = ":" + name,
         families = ":" + name + "_families", abi_file = "//usr.bin/uname:uname", size = "large", timeout = "long",
         visibility = ["//visibility:public"])
+
+
+def ports_bmake_pkgbase(name):
+    """Create bmake and installed Make interfaces for the ports repository."""
+    bsd_pkg_family_set(name = name + "_families",
+        families = ["//packages/bmake:family"], visibility = ["//visibility:public"])
+    bsd_install_archive_set(name = name + "_installation", archives = [
+        "//usr.bin/bmake:install_archive", "//share/mk:install_archive",
+    ], visibility = ["//visibility:public"])
+    suffixes = ["dbg", "dev", "lib"] + select({
+        "//tools/build/bazel/config:split_manpages_enabled": ["man"],
+        "//conditions:default": [],
+    })
+    bsd_world_package_inventory(name = name + "_inventory",
+        archives = [":" + name + "_installation"],
+        construction = [], suffix_tags = suffixes,
+        visibility = ["//visibility:public"])
+    bsd_world_package_reconciliation(name = name + "_reconciliation",
+        inventory = ":" + name + "_inventory", families = ":" + name + "_families",
+        visibility = ["//visibility:public"])
+    bsd_world_pkg_create(name = name, families = ":" + name + "_families",
+        archives = ":" + name + "_installation", inventory = ":" + name + "_inventory",
+        reconciliation = ":" + name + "_reconciliation", abi_file = "//usr.bin/uname:uname",
+        suffix_tags = suffixes, visibility = ["//visibility:public"])

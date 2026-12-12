@@ -29,13 +29,13 @@ class BazelPackageWorkflowTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir="/usr/obj") as temporary:
             root = Path(temporary)
             inputs = root / "inputs.json"
-            kernel_inputs = root / "kernel-inputs.json"
+            ports_support_inputs = root / "ports-support-inputs.json"
             inputs.write_text("{}")
-            kernel_inputs.write_text("{}")
+            ports_support_inputs.write_text("{}")
             argv = [
                 "bazel-package-workflow.py", "--src", "/usr/src", "--obj", str(root),
                 "--objtop", "/usr/obj/usr/src/arm64.aarch64", "--bazel", "/usr/bin/true",
-                "--inputs", str(inputs), "--kernel-inputs", str(kernel_inputs),
+                "--inputs", str(inputs), "--ports-support-inputs", str(ports_support_inputs),
                 "--arch", "aarch64", "--jobs", "1", "--hardware-profile",
                 "/usr/src/release/tools/hardware-ports.aarch64", "--hardware-backend",
                 "kernel-identity-only", "--source-receipt", str(root / "source.json"),
@@ -49,6 +49,36 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             self.assertIn("hardware profile selects native-ports", error.getvalue())
             run.assert_not_called()
 
+    def test_arm64_identity_profile_passes_preflight(self):
+        src = Path(__file__).resolve().parents[3]
+        profile = src / "release/tools/hardware-ports.aarch64-identity"
+        with tempfile.TemporaryDirectory(dir="/usr/obj") as temporary:
+            root = Path(temporary)
+            inputs = root / "inputs.json"
+            ports_support_inputs = root / "ports-support-inputs.json"
+            inputs.write_text("{}")
+            ports_support_inputs.write_text("{}")
+            argv = [
+                "bazel-package-workflow.py", "--src", str(src), "--obj", str(root),
+                "--objtop", "/usr/obj/usr/src/arm64.aarch64", "--bazel", "/usr/bin/true",
+                "--inputs", str(inputs), "--ports-support-inputs", str(ports_support_inputs),
+                "--arch", "aarch64", "--jobs", "1",
+                "--hardware-profile", str(profile),
+                "--hardware-backend", "kernel-identity-only", "--source-receipt", str(root / "source.json"),
+            ]
+            def stop_after_package_qualification(command):
+                if "--source-receipt" in command:
+                    raise RuntimeError("stop after profile preflight")
+            with mock.patch.object(WORKFLOW.sys, "argv", argv), \
+                    mock.patch.object(WORKFLOW, "run", side_effect=stop_after_package_qualification) as run, \
+                    self.assertRaisesRegex(RuntimeError, "stop after profile preflight"):
+                WORKFLOW.main()
+            self.assertEqual(run.call_count, 1)
+            command = run.call_args.args[0]
+            self.assertIn("--source-receipt", command)
+            self.assertIn("--target-arch", command)
+            self.assertIn("aarch64", command)
+
     def test_arm64_kernel_receipt_binds_build_tree_bundle(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -58,20 +88,55 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             payload = b"ARM64 GENERIC KERNBUILDDIR bundle"
             (capture / "bundle.tar").write_bytes(payload)
             manifest = {"format": 1, "targets": [{
-                "target": {"label": "//sys/arm64/conf:generic_kernel_build_tree"},
+                "target": {"label": "//:arm64_system_packages_with_kernel_identity"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
                              "file": "bundle.tar", "size": len(payload),
                              "sha256": hashlib.sha256(payload).hexdigest()}]}]}
             encoded = json.dumps(manifest).encode()
             (capture / "manifest.json").write_bytes(encoded)
             (qualification / "receipt.json").write_text(json.dumps({
-                "status": "passed", "target_kind": "kernel", "target_architecture": "aarch64",
-                "targets": ["//sys/arm64/conf:generic_kernel_build_tree"],
+                "status": "passed", "target_kind": "userland", "target_architecture": "aarch64",
+                "targets": ["//:arm64_system_packages_with_kernel_identity"],
                 "artifacts": {"manifest": "artifacts/manifest.json",
                               "sha256": hashlib.sha256(encoded).hexdigest()}}))
             kernel, digest = WORKFLOW.verify_kernel_artifact(qualification, "aarch64")
             self.assertEqual(kernel.read_bytes(), payload)
             self.assertEqual(digest, hashlib.sha256(payload).hexdigest())
+
+    def test_ports_support_handoff_requires_receipt_and_copies_exact_package(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            qualification = root / "qualification"
+            capture = qualification / "artifacts"
+            capture.mkdir(parents=True)
+            archive = capture / "bmake.pkg"
+            archive.write_bytes(b"receipt-bound bmake archive")
+            source_receipt = root / "source.json"
+            source_receipt.write_text('{"source_tree_stable":true}\n')
+            source_hash = hashlib.sha256(source_receipt.read_bytes()).hexdigest()
+            row = {"name": "bazel-out/freebsd-opt/bin/ports_bmake_packages/5BSD-bmake-1.pkg",
+                   "file": archive.name, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                   "size": archive.stat().st_size}
+            manifest = {"format": 1, "targets": [{"target": {"label": "//:ports_bmake_packages"},
+                                                    "outputs": [row]}]}
+            raw_manifest = json.dumps(manifest).encode()
+            (capture / "manifest.json").write_bytes(raw_manifest)
+            receipt = {"status": "passed", "target_kind": "userland",
+                       "target_architecture": "amd64", "targets": ["//:ports_bmake_packages"],
+                       "input_sha256": {str(source_receipt.resolve()): source_hash},
+                       "artifacts": {"manifest": "artifacts/manifest.json",
+                                     "sha256": hashlib.sha256(raw_manifest).hexdigest()}}
+            (qualification / "receipt.json").write_text(json.dumps(receipt))
+            metadata = {"name": "5BSD-bmake", "version": "1", "abi": "FreeBSD:16:amd64",
+                        "annotations": {"FreeBSD_version": "1600027"}}
+            output = root / "staged"
+            with mock.patch.object(WORKFLOW.PACKAGE_IMPORTER, "_pkg_metadata", return_value=metadata):
+                copied, record = WORKFLOW.verify_ports_support_package(
+                    qualification, "amd64", source_receipt,
+                    {"freebsd_version": "1600027"}, output, Path("pkg-mock"))
+            self.assertEqual(copied.read_bytes(), archive.read_bytes())
+            self.assertEqual(record["source_receipt_sha256"], source_hash)
+            self.assertTrue((output / "ports-support.json").is_file())
 
     def test_source_inventory_receipt_verification(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -117,7 +182,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
                 })
             manifest = capture / "manifest.json"
             manifest.write_text(json.dumps({"targets": [{
-                "target": {"label": "//:arm64_system_packages"},
+                "target": {"label": "//:arm64_system_packages_with_kernel_identity"},
                 "outputs": outputs,
             }]}))
             result = WORKFLOW.verify_source_package_inputs(
@@ -148,15 +213,15 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             bundle_hash = helper.create(config_tree, kernel_file, bundle_path)
             bundle_bytes = bundle_path.read_bytes()
             kernel_manifest = {"format": 1, "targets": [{
-                "target": {"label": "//sys/amd64/conf:generic_kernel_build_tree"},
+                "target": {"label": "//:amd64_system_packages_with_kernel_identity"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
                              "file": "bundle.tar", "size": len(bundle_bytes),
                              "sha256": bundle_hash}]}]}
             kernel_manifest_bytes = json.dumps(kernel_manifest).encode()
             (kernel_capture / "manifest.json").write_bytes(kernel_manifest_bytes)
             (kernel_qualification / "receipt.json").write_text(json.dumps({
-                "status": "passed", "target_kind": "kernel", "target_architecture": "amd64",
-                "targets": ["//sys/amd64/conf:generic_kernel_build_tree"],
+                "status": "passed", "target_kind": "userland", "target_architecture": "amd64",
+                "targets": ["//:amd64_system_packages_with_kernel_identity"],
                 "artifacts": {"manifest": "artifacts/manifest.json",
                               "sha256": hashlib.sha256(kernel_manifest_bytes).hexdigest()}}))
 
@@ -172,7 +237,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             debug_package_file = package_capture / "kernel-dbg.pkg"
             debug_package_file.write_bytes(package_bytes)
             package_manifest = {"format": 1, "targets": [{
-                "target": {"label": "//:amd64_system_packages"},
+                "target": {"label": "//:amd64_system_packages_with_kernel_identity"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/amd64_system_packages/5BSD-kernel-generic-1.pkg",
                              "file": "kernel.pkg", "size": len(package_bytes),
                              "sha256": hashlib.sha256(package_bytes).hexdigest()},
@@ -183,7 +248,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             (package_capture / "manifest.json").write_bytes(package_manifest_bytes)
             (package_qualification / "receipt.json").write_text(json.dumps({
                 "status": "passed", "target_kind": "userland", "target_architecture": "amd64",
-                "targets": ["//:amd64_system_packages"],
+                "targets": ["//:amd64_system_packages_with_kernel_identity"],
                 "artifacts": {"manifest": "artifacts/manifest.json",
                               "sha256": hashlib.sha256(package_manifest_bytes).hexdigest()}}))
 
@@ -242,15 +307,15 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             bundle_hash = helper.create(config_tree, kernel_file, bundle, architecture="aarch64")
             bundle_bytes = bundle.read_bytes()
             kernel_manifest = {"format": 1, "targets": [{
-                "target": {"label": "//sys/arm64/conf:generic_kernel_build_tree"},
+                "target": {"label": "//:arm64_system_packages_with_kernel_identity"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
                              "file": "bundle.tar", "size": len(bundle_bytes),
                              "sha256": bundle_hash}]}]}
             kernel_manifest_bytes = json.dumps(kernel_manifest).encode()
             (capture / "manifest.json").write_bytes(kernel_manifest_bytes)
             (kernel_qualification / "receipt.json").write_text(json.dumps({
-                "status": "passed", "target_kind": "kernel", "target_architecture": "aarch64",
-                "targets": ["//sys/arm64/conf:generic_kernel_build_tree"],
+                "status": "passed", "target_kind": "userland", "target_architecture": "aarch64",
+                "targets": ["//:arm64_system_packages_with_kernel_identity"],
                 "artifacts": {"manifest": "artifacts/manifest.json",
                               "sha256": hashlib.sha256(kernel_manifest_bytes).hexdigest()}}))
 
@@ -266,7 +331,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             debug_package_file = package_capture / "kernel-dbg.pkg"
             debug_package_file.write_bytes(package_bytes)
             package_manifest = {"format": 1, "targets": [{
-                "target": {"label": "//:arm64_system_packages"},
+                "target": {"label": "//:arm64_system_packages_with_kernel_identity"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/arm64_system_packages/5BSD-kernel-generic-1.pkg",
                              "file": "kernel.pkg", "size": len(package_bytes),
                              "sha256": hashlib.sha256(package_bytes).hexdigest()},
@@ -277,7 +342,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             (package_capture / "manifest.json").write_bytes(package_manifest_bytes)
             (package_qualification / "receipt.json").write_text(json.dumps({
                 "status": "passed", "target_kind": "userland", "target_architecture": "aarch64",
-                "targets": ["//:arm64_system_packages"],
+                "targets": ["//:arm64_system_packages_with_kernel_identity"],
                 "artifacts": {"manifest": "artifacts/manifest.json",
                               "sha256": hashlib.sha256(package_manifest_bytes).hexdigest()}}))
 
@@ -314,15 +379,15 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             bundle_hash = helper.create(config_tree, capture / "kernel", bundle_path)
             bundle_bytes = bundle_path.read_bytes()
             manifest = {"format": 1, "targets": [{
-                "target": {"label": "//sys/amd64/conf:generic_kernel_build_tree"},
+                "target": {"label": "//:amd64_system_packages_with_kernel_identity"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
                              "file": "bundle.tar", "size": len(bundle_bytes),
                              "sha256": bundle_hash}]}]}
             payload = json.dumps(manifest).encode()
             (capture / "manifest.json").write_bytes(payload)
             (kernel_qualification / "receipt.json").write_text(json.dumps({
-                "status": "passed", "target_kind": "kernel", "target_architecture": "amd64",
-                "targets": ["//sys/amd64/conf:generic_kernel_build_tree"],
+                "status": "passed", "target_kind": "userland", "target_architecture": "amd64",
+                "targets": ["//:amd64_system_packages_with_kernel_identity"],
                 "artifacts": {"manifest": "artifacts/manifest.json",
                               "sha256": hashlib.sha256(payload).hexdigest()}}))
             package_qualification = root / "package-qualification"
@@ -336,7 +401,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
                 archive.addfile(info, io.BytesIO(mismatched))
             package_bytes = package_file.read_bytes()
             pmanifest = {"format": 1, "targets": [{
-                "target": {"label": "//:amd64_system_packages"},
+                "target": {"label": "//:amd64_system_packages_with_kernel_identity"},
                 "outputs": [{"name": "bazel-out/freebsd-opt/bin/amd64_system_packages/5BSD-kernel-generic-1.pkg",
                              "file": "kernel.pkg", "size": len(package_bytes),
                              "sha256": hashlib.sha256(package_bytes).hexdigest()}]}]}
@@ -344,7 +409,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             (pcapture / "manifest.json").write_bytes(pbytes)
             (package_qualification / "receipt.json").write_text(json.dumps({
                 "status": "passed", "target_kind": "userland", "target_architecture": "amd64",
-                "targets": ["//:amd64_system_packages"],
+                "targets": ["//:amd64_system_packages_with_kernel_identity"],
                 "artifacts": {"manifest": "artifacts/manifest.json",
                               "sha256": hashlib.sha256(pbytes).hexdigest()}}))
             tree = root / "kernel-tree"
@@ -364,13 +429,17 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             hardware_repo=root / "hardware", hardware_profile=Path("/usr/src/release/tools/hardware-ports.amd64-identity"),
             hardware_backend="kernel-identity-only", ports=Path("/usr/obj/5BSD-ports"),
             kernel_build=root / "kernel-identity", pkg=Path("/usr/local/sbin/pkg-static"),
-            source_receipt=root / "source.json", allow_debug=False)
+            source_receipt=root / "source.json",
+            ports_support_package=root / "bmake.pkg", ports_support_record=root / "bmake.json",
+            allow_debug=False)
         self.assertEqual(command[:4], ("/usr/bin/make", "-C", "/usr/src", "-j"))
         self.assertEqual(command[-1], "system-packages")
         self.assertIn("MAKEOBJDIRPREFIX=/usr/obj/usr/src", command)
         self.assertIn("PUBLISH_ADVANCE_LATEST=no", command)
         self.assertIn("HARDWARE_BACKEND=kernel-identity-only", command)
         self.assertIn("BAZEL_IMPORT_RECORD=/usr/obj/work/import.json", command)
+        self.assertIn("BAZEL_PORTS_SUPPORT_PACKAGE=/usr/obj/work/bmake.pkg", command)
+        self.assertIn("BAZEL_PORTS_SUPPORT_RECORD=/usr/obj/work/bmake.json", command)
         self.assertFalse(any("native-hardware.py" in value or
                              "hardware-packages.py" in value for value in command))
         self.assertNotIn("ALLOW_DEBUG_MALLOC=yes", command)
@@ -387,6 +456,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             hardware_backend="native-ports", ports=Path("/usr/obj/5BSD-ports"),
             kernel_build=root / "bazel-kernel-build-tree",
             pkg=Path("/usr/local/sbin/pkg-static"), source_receipt=root / "source.json",
+            ports_support_package=root / "bmake-amd64.pkg", ports_support_record=root / "bmake-amd64.json",
             allow_debug=False)
         self.assertEqual(amd64[-1], "system-packages")
         self.assertIn("KERNBUILDDIR=/usr/obj/work/bazel-kernel-build-tree", amd64)
@@ -405,7 +475,8 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             hardware_profile=Path("/usr/src/release/tools/hardware-ports.aarch64"),
             hardware_backend="native-ports", ports=Path("/usr/obj/5BSD-ports"),
             kernel_build=root / "bazel-kernel-build-tree",
-            pkg=Path("/usr/local/sbin/pkg-static"), source_receipt=root / "source.json")
+            pkg=Path("/usr/local/sbin/pkg-static"), source_receipt=root / "source.json",
+            ports_support_package=root / "bmake-arm64.pkg", ports_support_record=root / "bmake-arm64.json")
         self.assertEqual(arm64[-1], "system-packages")
         self.assertIn("KERNBUILDDIR=/usr/obj/work/bazel-kernel-build-tree", arm64)
         self.assertIn("HARDWARE_BACKEND=native-ports", arm64)

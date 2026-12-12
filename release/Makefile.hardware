@@ -116,6 +116,8 @@ hardware-packages hardware-packages-check: .PHONY
 	    --ports ${PORTSDIR:Q} --profile ${HARDWARE_PORT_LIST:Q} \
 	    --work ${HARDWARE_WORKDIR:Q} --output ${HARDWARE_REPO:Q} \
 	    --distfiles ${DISTDIR:Q} --pkg ${PKG_CMD:Q} \
+	    ${BAZEL_PORTS_SUPPORT_PACKAGE:D--ports-support-package ${BAZEL_PORTS_SUPPORT_PACKAGE:Q}} \
+	    ${BAZEL_PORTS_SUPPORT_RECORD:D--ports-support-record ${BAZEL_PORTS_SUPPORT_RECORD:Q}} \
 	    ${HARDWARE_BACKEND:D--expect-backend ${HARDWARE_BACKEND:Q}} \
 	    ${.TARGET:Mhardware-packages-check:S/hardware-packages-check/--check/}
 # A repository that was built is always read.  hardware-packages-check only

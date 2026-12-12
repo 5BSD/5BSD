@@ -6,6 +6,6 @@ bsd_pkg_family(
     family = "yp",
     template = "yp.ucl",
     subpackages = ["dbg", "dev", "lib", "man"],
-    dependencies = {"yp": ["bmake"]},
+    dependencies = select({"//tools/build/bazel/config:make_enabled": {"yp": ["bmake"]}, "//conditions:default": {}}),
     visibility = ["//packages:__pkg__"],
 )

@@ -236,8 +236,9 @@ def seal_with_firmware(args, firmware_output):
         if (has_modules and m['abi'] != km['abi']) or not fnmatch.fnmatchcase(km['abi'], m['abi']):
             raise ValueError('wrong architecture: ' + name)
         m['abi'], m['arch'] = km['abi'], km.get('arch', km['abi'])
-        m['name'] = '5BSD-hw-' + name
-        m['origin'] = '5bsd-hardware/' + name
+        hardware_name = 'bmake' if name == '5BSD-bmake' else name
+        m['name'] = '5BSD-hw-' + hardware_name
+        m['origin'] = '5bsd-hardware/' + hardware_name
         kind = package_kind(original)
         m['version'] = hardware_version(original, args.epoch)
         # Raw firmware is data, so it has no exact-kernel dependency. Kernel
@@ -262,7 +263,7 @@ def seal_with_firmware(args, firmware_output):
         # An upstream package cannot silently replace our namespaced package.
         m.pop('conflicts', None)
         built = create(args.pkg, out, m, p)
-        records[name] = {'package': m['name'], 'file': built.name,
+        records[hardware_name] = {'package': m['name'], 'file': built.name,
                          'sha256': sha256(built), 'kind': m['annotations']['5BSD_hardware_kind']}
     km['vital'] = True
     km.setdefault('deps', {}).update(dep)
