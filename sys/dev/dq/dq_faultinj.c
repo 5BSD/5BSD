@@ -628,7 +628,7 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_EXECDECIDE_SET] =	{ .fh_wmesg = "dqfies" },
 	[DQ_FI_OWNER_PWD] =		{ .fh_wmesg = "dqfiop" },
 	[DQ_FI_EXEC_HOLD] =		{ .fh_wmesg = "dqfieh",
-					  .fh_maxpoint = 3 },
+					  .fh_maxpoint = 4 },
 	[DQ_FI_FOLLOW] =		{ .fh_wmesg = "dqfifo",
 					  .fh_maxpoint = 3 },
 };

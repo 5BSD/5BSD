@@ -1323,7 +1323,7 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	size_t argcap, lens[8], len, n, off;
 	uint32_t flags;
 	char *body;
-	int i;
+	int i, jid;
 	bool trunc;
 
 	p = td->td_proc;
@@ -1355,7 +1355,11 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	/*
 	 * A supervised event names the jail as the owner's current jail sees
 	 * it (R-16): q_owner_pr, held across the naming, since jail_attach
-	 * moves it.
+	 * moves it.  The id goes with the name (L6): a jail the owner's jail
+	 * can see keeps its id, as ps(1) shows it there (ki_jid); one it
+	 * cannot see (a process attached on the host, outside the jail the
+	 * owner entered afterwards) has no name and id 0, since a jail never
+	 * shows what lies outside it.
 	 */
 	opr = NULL;
 	if (ordir != NULL) {
@@ -1364,6 +1368,7 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 		prison_hold(opr);
 		DQ_UNLOCK(gq);
 	}
+	jid = cred->cr_prison->pr_id;
 	mtx_lock(&cred->cr_prison->pr_mtx);
 	if (ordir == NULL)
 		strlcpy(st.jail, cred->cr_prison->pr_name, sizeof(st.jail));
@@ -1371,6 +1376,8 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	    cred->cr_prison))
 		strlcpy(st.jail, prison_name(opr, cred->cr_prison),
 		    sizeof(st.jail));
+	else
+		jid = 0;
 	mtx_unlock(&cred->cr_prison->pr_mtx);
 	if (opr != NULL)
 		prison_free(opr);
@@ -1467,7 +1474,7 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 		de->dxe_groups[i] = cred->cr_groups[i];
 	if (cred->cr_ngroups > 16)
 		flags |= DQ_EXEC_F_GROUPS_TRUNC;
-	de->dxe_jid = cred->cr_prison->pr_id;
+	de->dxe_jid = jid;
 	de->dxe_tty = NODEV;
 	de->dxe_parent_owner_token = p->p_dqbroker_token;
 	de->dxe_deadline_ns = (uint64_t)sbttons(exec_hold_deadline(imgp));
@@ -1707,8 +1714,10 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 		 * same deadline (D205).  Without a required scope the exec
 		 * runs.  The post says which (missed): a guard that died
 		 * before the deadline is "guard gone" however late this
-		 * thread runs after it.
+		 * thread runs after it (debug.dq.exec_hold_pause point 4
+		 * parks it here).
 		 */
+		DQ_FI_PAUSE(DQ_FI_EXEC_HOLD, 4);
 		if (missed) {
 			dq_exec_decision(p->p_pid, 0, DQX_TIMEOUT, 0);
 			dq_exec_log(p, "timeout", false);
