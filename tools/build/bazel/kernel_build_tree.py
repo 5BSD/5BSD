@@ -55,6 +55,21 @@ def _link_target(member, target, architecture):
     raise ValueError("relative kernel build tree symlink is not part of the AMD64 Make contract")
 
 
+def _sandbox_materialized_target(path, target):
+    """Resolve a processwrapper input link to its matching execroot artifact."""
+    parts = Path(path).absolute().parts
+    for index, part in enumerate(parts):
+        if (part == "sandbox" and index + 5 < len(parts) and
+                parts[index + 1] in ("processwrapper-sandbox", "linux-sandbox") and
+                parts[index + 3:index + 5] == ("execroot", "_main")):
+            artifact_root = Path(*parts[:index]) / "execroot" / "_main"
+            artifact = artifact_root.joinpath(*parts[index + 5:])
+            if Path(target) == artifact and artifact.is_file() and not artifact.is_symlink():
+                return artifact
+            return None
+    return None
+
+
 def _tar_info(name, mode, kind, size=0, linkname=""):
     info = tarfile.TarInfo(name)
     info.uid = 0
@@ -106,9 +121,21 @@ def create(tree, kernel, output, architecture="amd64"):
                 archive.addfile(_tar_info(str(relative) + "/", st.st_mode, tarfile.DIRTYPE))
             elif stat.S_ISLNK(st.st_mode):
                 target = os.readlink(path)
-                _link_target(relative, target, architecture)
-                archive.addfile(_tar_info(str(relative), st.st_mode, tarfile.SYMTYPE,
-                                          linkname=target))
+                if target.startswith("/") and ARCH_SYMLINKS.get(architecture, {}).get(str(relative)) == target:
+                    archive.addfile(_tar_info(str(relative), st.st_mode, tarfile.SYMTYPE,
+                                              linkname=target))
+                else:
+                    materialized = _sandbox_materialized_target(path, target)
+                    if materialized is None:
+                        _link_target(relative, target, architecture)
+                    materialized_stat = materialized.stat()
+                    total += materialized_stat.st_size
+                    if total > MAX_BYTES:
+                        raise ValueError("kernel build tree exceeds byte bound")
+                    info = _tar_info(str(relative), materialized_stat.st_mode,
+                                     tarfile.REGTYPE, materialized_stat.st_size)
+                    with materialized.open("rb") as stream:
+                        archive.addfile(info, stream)
             elif stat.S_ISREG(st.st_mode):
                 total += st.st_size
                 if total > MAX_BYTES:

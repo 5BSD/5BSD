@@ -50,6 +50,14 @@ def _impl(ctx):
         feature(name = "bsd_kernel_freestanding", enabled = True, flag_sets = [
             flag_set(actions = _COMPILE,
                 flag_groups = [flag_group(flags = ["-ffreestanding", "-fdebug-compilation-dir=."])])]),
+        # bsd_cc_library exposes both regular and PIC archive variants. The
+        # kernel build only consumes regular objects, but analysis and layout
+        # generators still require the configured PIC variant to be supported.
+        feature(name = "supports_pic", enabled = True),
+        feature(name = "pic", enabled = True, flag_sets = [flag_set(
+            actions = _COMPILE,
+            flag_groups = [flag_group(flags = ["-fPIC", "-DPIC"], expand_if_available = "pic")],
+        )]),
         # A kernel link must supply its declared scripts/objects. Do not search
         # the host libc or add userland startup objects on a foreign target.
         feature(name = "bsd_kernel_link", enabled = True, flag_sets = [flag_set(

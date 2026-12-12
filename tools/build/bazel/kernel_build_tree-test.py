@@ -72,6 +72,44 @@ class KernelBuildTreeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Make kernel include alias"):
                 tree.create(source, kernel, root / "out.tar")
 
+    def test_materializes_processwrapper_links_to_matching_execroot_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output_base = root / "bazel-root"
+            relative = Path("bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_config.generated")
+            source = (output_base / "sandbox/processwrapper-sandbox/123/execroot/_main" / relative)
+            source.mkdir(parents=True)
+            artifact = output_base / "execroot/_main" / relative
+            artifact.mkdir(parents=True)
+            for name, data in {
+                "opt_global.h": b"#define FOO 1\n",
+                "opt_platform.h": b"#define FDT 1\n",
+                "config.c": b"/* generated config */\n",
+                "env.c": b"/* generated env */\n",
+                "hints.c": b"/* generated hints */\n",
+            }.items():
+                (source / name).write_bytes(data)
+            (source / "machine").symlink_to("/usr/src/sys/amd64/include")
+            (artifact / "opt_generated.h").write_bytes(b"/* generated */\n")
+            (source / "opt_generated.h").symlink_to(artifact / "opt_generated.h")
+            kernel_relative = Path("bazel-out/freebsd-opt/bin/sys/amd64/conf/generic/kernel")
+            kernel = (output_base / "sandbox/processwrapper-sandbox/123/execroot/_main" /
+                      kernel_relative)
+            kernel.parent.mkdir(parents=True)
+            kernel_artifact = output_base / "execroot/_main" / kernel_relative
+            kernel_artifact.parent.mkdir(parents=True)
+            kernel_artifact.write_bytes(b"GENERIC kernel bytes\n")
+            kernel.symlink_to(kernel_artifact)
+            archive = root / "bundle.tar"
+            tree.create(source, kernel, archive)
+            with tarfile.open(archive) as bundle:
+                member = bundle.getmember("opt_generated.h")
+                self.assertTrue(member.isfile())
+                self.assertEqual(bundle.extractfile(member).read(), b"/* generated */\n")
+                member = bundle.getmember("kernel")
+                self.assertTrue(member.isfile())
+                self.assertEqual(bundle.extractfile(member).read(), b"GENERIC kernel bytes\n")
+
     def test_rejects_traversal_and_symlink_parent_archive_members(self):
         cases = (("../escape", tarfile.REGTYPE, ""),
                  ("config", tarfile.SYMTYPE, "/tmp"),
