@@ -182,7 +182,7 @@ ksched_setscheduler(struct ksched *ksched, struct thread *td, int policy,
 			rtp.prio = p4prio_to_rtpprio(param->sched_priority);
 			rtp.type = (policy == SCHED_FIFO) ? RTP_PRIO_FIFO :
 			    RTP_PRIO_REALTIME;
-			rtp_to_pri(&rtp, td);
+			e = rtp_to_pri(&rtp, td);
 		} else {
 			e = EINVAL;
 		}
@@ -192,7 +192,7 @@ ksched_setscheduler(struct ksched *ksched, struct thread *td, int policy,
 		    (PRI_MAX_TIMESHARE - PRI_MIN_TIMESHARE)) {
 			rtp.type = RTP_PRIO_NORMAL;
 			rtp.prio = p4prio_to_tsprio(param->sched_priority);
-			rtp_to_pri(&rtp, td);
+			e = rtp_to_pri(&rtp, td);
 		} else {
 			e = EINVAL;
 		}

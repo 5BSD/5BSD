@@ -16,13 +16,13 @@ A resource domain is a named, kernel-held identity that jails can be bound to.
 Domains form a tree below the root domain.
 Processes are members of a domain, for life, and a domain is freed only when
 nothing refers to it.
-This version tracks identity, lifetime and membership and has a memory
-counter (see
-.Sx Memory counter ) :
-nothing is charged to it yet and nothing is enforced.
-Every policy request is refused with
+This version tracks identity, lifetime and membership, has a memory counter
+.Pq see Sx Memory counter ,
+which nothing charges yet, and enforces a CPU bandwidth quota
+.Pq see Sx CPU bandwidth .
+The memory and CPU weight policies are refused with
 .Er EOPNOTSUPP
-and the feature bits stay zero.
+and their feature bits stay zero.
 .Pp
 A domain is used through descriptors.
 Each descriptor carries Capsicum rights, and the right needed is checked on the
@@ -149,8 +149,12 @@ child domain and member process (once waited for) are gone.
 .It Dv RDOM_POLICY
 Set a policy knob
 .Pq Dv CAP_RDOM_CONFIGURE .
-All knobs
-.Pq Dv RDOM_KNOB_CPU_BANDWIDTH , RDOM_KNOB_CPU_WEIGHT , RDOM_KNOB_MEMORY
+.Dv RDOM_KNOB_CPU_BANDWIDTH
+sets the CPU bandwidth quota (see
+.Sx CPU bandwidth ) .
+.Dv RDOM_KNOB_CPU_WEIGHT
+and
+.Dv RDOM_KNOB_MEMORY
 fail with
 .Er EOPNOTSUPP ,
 an unknown knob with
@@ -358,6 +362,140 @@ for every domain, the knob
 .Dv RDOM_KNOB_MEMORY
 is refused and the feature bit stays 0, until the virtual-memory integration
 exists.
+.Ss CPU bandwidth
+A domain can carry a CPU quota:
+.Dv RDOM_KNOB_CPU_BANDWIDTH
+in
+.Dv RDOM_POLICY
+takes the quota in
+.Va value
+and the period in
+.Va value2 ,
+both in nanoseconds.
+The period is 1 ms to 1 s and the quota 1 ms to 2^39 ns
+.Pq about 550 s ;
+anything else fails with
+.Er EINVAL ,
+as does a period with
+.Dv RDOM_CPU_UNLIMITED .
+A quota at or above the period times the number of CPUs never throttles.
+.Va value
+.Dv RDOM_CPU_UNLIMITED
+with
+.Va value2
+0 removes the quota; setting the pair a domain has is a successful no-op.
+A change applies to the period in progress, so the domain never has the old
+and the new budget together; a new period moves the boundary.
+Without the ULE scheduler the knob fails with
+.Er EOPNOTSUPP .
+.Pp
+The quota bounds the CPU time the timeshare threads of all member processes
+may use, those of descendant domains included, on all CPUs together, in each
+period.
+A domain may carry a quota only if no ancestor and no descendant does
+.Pq Er EBUSY .
+So an administrator can no longer set one on a domain after the holder of a
+domain below it (a jail's root may create domains) set one there: set the
+quota first.
+A thread is charged to the one quota domain on its chain.
+Setting a quota also fails with
+.Er EBUSY
+while a member thread is not in the timeshare class, and with
+.Er EINVAL
+for the root domain.
+While the quota is in force a thread of the domain cannot enter the realtime
+or idle class:
+.Xr rtprio 2 ,
+.Xr rtprio_thread 2 ,
+.Xr sched_setscheduler 2 ,
+.Xr thr_new 2
+and the Linux forms fail with
+.Er EPERM ,
+and so does
+.Xr rdom_join 2
+and a jail attach of a process that already has such a thread.
+Kernel processes
+.Pq Dv P_SYSTEM
+are never charged.
+.Pp
+A thread draws credit from the domain's budget while it runs, charges the time
+it ran when it stops, at its return to user mode and when its credit ends, and
+returns what it did not use.
+The time it runs beyond its credit, kernel time up to the next return to user
+mode and timer latency, is debt: it counts against the quota at once and, at the
+period boundary, against the next period, never forgiven.
+Unused budget is not saved.
+A domain that was idle starts a period with its whole quota.
+When a domain is out of budget its threads sleep in the kernel, at their return
+to user mode and holding no lock, until the next boundary or until another
+thread returns unused credit.
+The sleep ends at once for a fatal signal and for
+.Xr thread_single 9
+(exec, exit,
+.Xr rdom_join 2 ,
+jail attach), and a thread that leaves it so runs one more scheduler tick
+before it is asked to sleep again; that time is debt.
+A stop (
+.Dv SIGSTOP ,
+a debugger) does not end it: the thread is stopped in the sleep and goes on
+sleeping after it continues, until the budget is back.
+A thread that comes to the park with a signal pending, handled or not, leaves
+it for that signal first: the signal is taken, and the thread parks before any
+user code of it, the handler's included, runs.
+.Pp
+Over any N consecutive periods the CPU time charged to the domain is at most
+N times the quota plus the overshoot
+.Va B
+of the last period.
+.Va B
+is the debt of the period (kernel time to the return to user mode, the latency
+of the credit timer) plus the credit that other CPUs still hold when the budget
+runs out, at most half the quota for quotas of at least two ticks per CPU.
+It is not a fixed number: the largest value seen is reported as
+.Va cpu_overdraw_max_ns .
+On the test guests (QEMU TCG, four virtual CPUs, a host that was busy) a
+spinner under 1, 10 and 50 ms of each 100 ms carried at most 0.4 to 11.5 ms
+into the next period over 105 periods, and was charged 1.01, 10.00 and 50.00 ms
+a period on average.
+Four spinners under half a CPU were charged 2525 ms in 50 periods of 50 ms and
+carried at most 2.9 ms.
+On a host at a load of 40 to 50 a virtual CPU was stopped for 0.1 to 0.5 s
+several times; that time is charged as run time, like the kernel's own
+accounting, and showed as a carry of that size.
+A period that finds its domain idle with debt a thread added at its last
+switch out does not repay that debt: the next time the domain runs it starts
+its period with it.
+These are the numbers of an emulated guest on a busy host and not a
+performance claim.
+Time reported in
+.Va cpu_usage_ns
+is the sum of the intervals each thread ran, measured with the system
+uptime clock and rounded up, so it includes the time a virtual CPU spends
+descheduled by a hypervisor.
+.Pp
+.Dv RDOM_INFO
+and
+.Dv RDOM_NEXT
+report
+.Va cpu_quota
+and
+.Va cpu_period
+.Pq Dv RDOM_CPU_UNLIMITED and 0 if the domain has none ,
+.Va cpu_usage_ns ,
+.Va cpu_nr_periods
+.Pq boundaries passed while the domain was active ,
+.Va cpu_nr_throttled
+.Pq boundaries at which the budget was used up or in debt ,
+.Va cpu_throttled_ns
+.Pq time threads spent asleep for want of budget ,
+and
+.Va cpu_overdraw_max_ns .
+They correspond to cgroup v2
+.Va cpu.max
+and
+.Va cpu.stat
+.Va ( usage_usec , nr_periods , nr_throttled , throttled_usec ) .
+The statistics of a domain whose quota was removed keep their values.
 .Ss Limits
 Creating a domain fails with
 .Er EPERM
@@ -380,7 +518,9 @@ or at depth
 .Va kern.rdom.count
 is the number of live domains and
 .Va kern.rdom.features
-the enforcement features, always 0.
+the enforcement features:
+.Dv RDOM_CAP_CPU_BANDWIDTH
+is set, the others are 0.
 .Sh FILES
 .Bl -tag -width ".Pa /dev/rdom"
 .It Pa /dev/rdom
@@ -390,6 +530,7 @@ the enforcement features, always 0.
 .Xr ioctl 2 ,
 .Xr jail_set 2 ,
 .Xr rdom_join 2 ,
+.Xr rtprio 2 ,
 .Xr rights 4 ,
 .Xr jail 8 ,
 .Xr rdomexec 8

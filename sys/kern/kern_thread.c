@@ -42,6 +42,7 @@
 #include <sys/bitstring.h>
 #include <sys/epoch.h>
 #include <sys/rangelock.h>
+#include <sys/rdom.h>
 #include <sys/resourcevar.h>
 #include <sys/sdt.h>
 #include <sys/smp.h>
@@ -1044,6 +1045,8 @@ thread_exit(void)
 	witness_thread_exit(td);
 #endif
 	CTR1(KTR_PROC, "thread_exit: cpu_throw() thread %p", td);
+	if (__predict_false(atomic_load_int(&rdom_cpu_nactive) != 0))
+		rdom_cpu_thread_exit(td);
 	sched_throw(td);
 	panic("I'm a teapot!");
 	/* NOTREACHED */

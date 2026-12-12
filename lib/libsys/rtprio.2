@@ -178,6 +178,10 @@ variable
 is deprecated.
 If set to non-zero, it lets any user change the idle priority of threads
 they own.
+.It Bq Er EPERM
+The thread belongs to a process in a resource domain whose chain carries a CPU
+bandwidth quota, and the call would move it out of the timeshare class
+.Pq see Xr rdom 4 .
 .It Bq Er ESRCH
 The specified process or thread was not found or visible.
 .El

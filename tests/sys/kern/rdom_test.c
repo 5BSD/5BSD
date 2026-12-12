@@ -1127,7 +1127,7 @@ ATF_TC_BODY(reclaim_counts, tc)
 	ATF_CHECK_EQ(1, st.children);
 	ATF_CHECK_EQ(0, st.prisons);
 	ATF_CHECK_EQ(pid_, st.parent_id);
-	ATF_CHECK_EQ(0, st.capabilities);
+	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, st.capabilities);
 	/* Retire the top: the whole subtree retires; nothing is freed yet. */
 	ATF_REQUIRE_EQ(0, retire(p, pid_));
 	ATF_CHECK_EQ(base + 3, live());
@@ -1210,8 +1210,9 @@ ATF_TC_BODY(policy_rejected, tc)
 	ctl_open();
 	rfd = root_fd();
 	ATF_REQUIRE(rfd >= 0);
+	/* the quota is enforced since E2: policy() sends 1 ns, out of range */
 	ATF_CHECK_EQ(-1, policy(rfd, RDOM_KNOB_CPU_BANDWIDTH));
-	ATF_CHECK_EQ(EOPNOTSUPP, errno);
+	ATF_CHECK_EQ(EINVAL, errno);
 	ATF_CHECK_EQ(-1, policy(rfd, RDOM_KNOB_CPU_WEIGHT));
 	ATF_CHECK_EQ(EOPNOTSUPP, errno);
 	ATF_CHECK_EQ(-1, policy(rfd, RDOM_KNOB_MEMORY));
@@ -1219,10 +1220,10 @@ ATF_TC_BODY(policy_rejected, tc)
 	ATF_CHECK_EQ(-1, policy(rfd, 99));
 	ATF_CHECK_EQ(EINVAL, errno);
 	ATF_REQUIRE_EQ(0, info(rfd, &st));
-	ATF_CHECK_EQ(0, st.capabilities);
+	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, st.capabilities);
 	ATF_REQUIRE_EQ(0, sysctlbyname("kern.rdom.features", &feat, &len, NULL,
 	    0));
-	ATF_CHECK_EQ(0, feat);
+	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, feat);
 	/* The root cannot be retired. */
 	ATF_CHECK_EQ(-1, retire(rfd, st.id));
 	ATF_CHECK_EQ(EPERM, errno);

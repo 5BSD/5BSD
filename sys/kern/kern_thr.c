@@ -44,6 +44,7 @@
 #include <sys/posix4.h>
 #include <sys/ptrace.h>
 #include <sys/racct.h>
+#include <sys/rdom.h>
 #include <sys/resourcevar.h>
 #include <sys/rtprio.h>
 #include <sys/rwlock.h>
@@ -206,6 +207,13 @@ thread_create(struct thread *td, struct rtprio *rtp,
 				return (EPERM);
 			if (rtp->prio > RTP_PRIO_MAX)
 				return (EINVAL);
+			/* A limited rdom(4) domain stays timeshare (E2). */
+			PROC_LOCK(p);
+			if (!rdom_cpu_class_ok(td, rtp->type)) {
+				PROC_UNLOCK(p);
+				return (EPERM);
+			}
+			PROC_UNLOCK(p);
 			break;
 		case RTP_PRIO_NORMAL:
 			rtp->prio = 0;
@@ -276,8 +284,11 @@ thread_create(struct thread *td, struct rtprio *rtp,
 
 	/* ignore timesharing class */
 	if (rtp != NULL && !(td->td_pri_class == PRI_TIMESHARE &&
-	    rtp->type == RTP_PRIO_NORMAL))
+	    rtp->type == RTP_PRIO_NORMAL)) {
+		PROC_LOCK(p);
 		rtp_to_pri(rtp, newtd);
+		PROC_UNLOCK(p);
+	}
 
 	thread_lock(newtd);
 	TD_SET_CAN_RUN(newtd);

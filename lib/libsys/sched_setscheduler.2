@@ -139,6 +139,11 @@ The system is not configured to support this functionality.
 .It Bq Er EPERM
 The requesting process doesn not have permission as detailed in
 .St -p1003.1b-93 .
+.It Bq Er EPERM
+The thread belongs to a process in a resource domain whose chain carries a CPU
+bandwidth quota, and the policy is not
+.Dv SCHED_OTHER
+.Pq see Xr rdom 4 .
 .It Bq Er ESRCH
 No process can be found corresponding to that specified by
 .Fa pid .

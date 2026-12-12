@@ -43,6 +43,7 @@
 #include <sys/proc.h>
 #include <sys/rdom.h>
 #include <sys/rdom_faultinj.h>
+#include <sys/sleepqueue.h>
 #include <sys/sysctl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
@@ -376,4 +377,105 @@ rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data)
 	default:
 		return (EINVAL);
 	}
+}
+
+/*
+ * CPU bandwidth test hooks (slice E2): the mutation switches, the expiry
+ * hold, the count of parks with the event the tests wait on, and the
+ * RDOM_TEST_CPU ioctl.
+ */
+u_int rdom_faultinj_cmutate;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, cpu_mutate, CTLFLAG_RW,
+    &rdom_faultinj_cmutate, 0,
+    "Test kernel only: turn off CPU bandwidth checks (RDOM_CMUT_*)");
+
+u_int rdom_faultinj_cpu_hold;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, cpu_expiry_hold, CTLFLAG_RW,
+    &rdom_faultinj_cpu_hold, 0,
+    "Test kernel only: the per-CPU credit expiry timer does nothing");
+
+u_int rdom_faultinj_cpu_period_hold;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, cpu_period_hold, CTLFLAG_RW,
+    &rdom_faultinj_cpu_period_hold, 0,
+    "Test kernel only: the period timer fires and does nothing");
+
+static uint64_t rdom_faultinj_cpu_parks;
+SYSCTL_U64(_debug_rdom, OID_AUTO, cpu_parks, CTLFLAG_RD,
+    &rdom_faultinj_cpu_parks, 0,
+    "Test kernel only: threads parked by a CPU quota since boot");
+
+/*
+ * Called from the next switch in on the CPU (interrupts off, no lock): the
+ * threads that went to sleep in the park.  An atomic add and a wakeup, which
+ * the waiter below pairs with the sleep queue lock.
+ */
+void
+rdom_faultinj_cpu_parked(u_int n)
+{
+
+	atomic_add_64(&rdom_faultinj_cpu_parks, n);
+	wakeup(&rdom_faultinj_cpu_parks);
+}
+
+/* A write of {count, ms} sleeps until cpu_parks reaches count. */
+static int
+rdom_faultinj_cpu_parks_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct rdom_faultinj_wait wa;
+	sbintime_t deadline;
+	int error;
+
+	if (req->newptr == NULL)
+		return (SYSCTL_OUT(req, NULL, 0));
+	error = SYSCTL_IN(req, &wa, sizeof(wa));
+	if (error != 0)
+		return (error);
+	if (wa.wa_pad != 0)
+		return (EINVAL);
+	deadline = wa.wa_ms != 0 ?
+	    sbinuptime() + (sbintime_t)wa.wa_ms * SBT_1MS : 0;
+	error = 0;
+	for (;;) {
+		sleepq_lock(&rdom_faultinj_cpu_parks);
+		if (atomic_load_64(&rdom_faultinj_cpu_parks) >= wa.wa_count) {
+			sleepq_release(&rdom_faultinj_cpu_parks);
+			break;
+		}
+		sleepq_add(&rdom_faultinj_cpu_parks, NULL, "rdomfp",
+		    SLEEPQ_SLEEP | SLEEPQ_INTERRUPTIBLE, 0);
+		if (deadline != 0) {
+			sleepq_set_timeout_sbt(&rdom_faultinj_cpu_parks,
+			    deadline, 0, C_ABSOLUTE);
+			error = sleepq_timedwait_sig(&rdom_faultinj_cpu_parks,
+			    0);
+		} else
+			error = sleepq_wait_sig(&rdom_faultinj_cpu_parks, 0);
+		if (error == EWOULDBLOCK) {
+			error = ETIMEDOUT;
+			break;
+		}
+		if (error != 0)
+			break;
+	}
+	return (error);
+}
+SYSCTL_PROC(_debug_rdom, OID_AUTO, cpu_parks_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
+    rdom_faultinj_cpu_parks_wait_sysctl, "S",
+    "Test kernel only: sleep until N threads have parked since boot");
+
+int
+rdom_faultinj_cpu_ioctl(struct thread *td, caddr_t data)
+{
+	struct rdom_test_cpu *req = (struct rdom_test_cpu *)data;
+	struct file *fp;
+	struct rdom *rd;
+	int error;
+
+	error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+	if (error != 0)
+		return (error);
+	error = rdom_faultinj_cpu_op(rd, req);
+	fdrop(fp, td);
+	return (error);
 }

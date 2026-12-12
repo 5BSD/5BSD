@@ -592,6 +592,9 @@ amd64_generic_kernel_objects(name = "generic_core_kern_rdom", srcs = ["kern_rdom
     deps = ["//sys/vm:kernel_headers", "//sys/security/mac:framework_headers",
         "//sys/security/audit:kernel_headers", "//sys/amd64/conf:generic_opt_rdom_header"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+amd64_generic_kernel_objects(name = "generic_core_kern_rdom_cpu", srcs = ["kern_rdom_cpu.c"],
+    deps = ["//sys/vm:kernel_headers", "//sys/amd64/conf:generic_opt_rdom_header"],
+    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_core_kern_jailmeta", srcs = ["kern_jailmeta.c"],
     deps = [],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
@@ -1015,6 +1018,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_core",
         "kern_jail.c",
         "kern_jaildesc.c",
         "kern_rdom.c",
+        "kern_rdom_cpu.c",
         "kern_jailmeta.c",
         "kern_kexec.c",
         "kern_khelp.c",

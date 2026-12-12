@@ -49,6 +49,7 @@
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
+#include <sys/rdom.h>
 #include <sys/resourcevar.h>
 #include <sys/sched.h>
 #include <sys/sdt.h>
@@ -535,6 +536,13 @@ mi_switch(int flags)
 		PCPU_SET(deadthread, NULL);
 		thread_stash(td);
 	}
+	/*
+	 * rdom(4) CPU bandwidth: the thread now running takes its credit.  This
+	 * is before spinlock_exit() so that it cannot be switched out between
+	 * the switch in and the hook.
+	 */
+	if (__predict_false(atomic_load_int(&rdom_cpu_nactive) != 0))
+		rdom_cpu_switchin(curthread);
 	spinlock_exit();
 	/* An ABI may need to repair user state before this thread returns. */
 	td = curthread;

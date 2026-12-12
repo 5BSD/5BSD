@@ -3,8 +3,11 @@
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
  * Resource domains, slices E0a and E0b: identity, lifetime, descriptor
- * rights, creation authority, jail binding and process membership.  No
- * accounting and no enforcement; every policy request is refused.
+ * rights, creation authority, jail binding and process membership.  The
+ * memory counter (E1) is accounting without a caller; the CPU bandwidth quota
+ * (E2) is enforced and lives in kern_rdom_cpu.c, which kern_rdom.c serves with
+ * the structure it hangs on (the group of a domain, one quota per chain).
+ * Every other policy request is refused.
  *
  * Objects
  *
@@ -161,10 +164,10 @@
 
 CTASSERT(sizeof(struct rdom_root) == 56);
 CTASSERT(sizeof(struct rdom_open) == 136);
-CTASSERT(sizeof(struct rdom_state) == 200);
-CTASSERT(sizeof(struct rdom_info) == 216);
+CTASSERT(sizeof(struct rdom_state) == 256);
+CTASSERT(sizeof(struct rdom_info) == 272);
 CTASSERT(sizeof(struct rdom_retire) == 56);
-CTASSERT(sizeof(struct rdom_next) == 240);
+CTASSERT(sizeof(struct rdom_next) == 296);
 /* The counters are uint64_t and the misuse count an u_long: LP64 only. */
 CTASSERT(sizeof(uint64_t) == sizeof(u_long));
 CTASSERT(sizeof(struct rdom_policy) == 40);
@@ -197,6 +200,9 @@ struct rdom {
 	uint64_t	mem_charged;	/* committed + reserved, inclusive */
 	uint64_t	mem_committed;	/* inclusive */
 	uint64_t	mem_failcnt;
+	struct rdom_cpu *cpu;	/* CPU bandwidth group, kept once made */
+	u_int		cpu_has;	/* it carries a quota (atomic) */
+	u_int		cpu_below;	/* descendants that carry one */
 	uint32_t	depth;
 	uint32_t	key_len;
 	enum rdom_st	state;
@@ -260,10 +266,10 @@ SYSCTL_UINT(_kern_rdom, OID_AUTO, max_per_prison, CTLFLAG_RWTUN,
     "Maximum live resource domains created from one jail");
 SYSCTL_UINT(_kern_rdom, OID_AUTO, count, CTLFLAG_RD, &entries, 0,
     "Live resource domains");
-static const uint64_t rdom_features = 0;
+static const uint64_t rdom_features = RDOM_CAP_CPU_BANDWIDTH;
 SYSCTL_U64(_kern_rdom, OID_AUTO, features, CTLFLAG_RD,
     __DECONST(uint64_t *, &rdom_features), 0,
-    "Enforcement feature bits (RDOM_CAP_*): none in this version");
+    "Enforcement feature bits (RDOM_CAP_*)");
 
 static fo_stat_t rdom_stat;
 static fo_close_t rdom_close;
@@ -314,6 +320,114 @@ rdom_below(struct rdom *rd, struct rdom *anc)
 }
 
 /*
+ * CPU bandwidth (slice E2): the structure the group hangs on.  A domain
+ * carries at most one group object (made at the first quota and kept until
+ * the domain is reclaimed) and cpu_has says whether its quota is in force.
+ * One quota per chain: a domain may carry one only if no ancestor and no
+ * descendant does, so cpu_below counts the descendants that carry one.
+ */
+static void
+rdom_cpu_below_adjust(struct rdom *rd, int delta)
+{
+	struct rdom *a;
+
+	mtx_assert(&rdom_lock, MA_OWNED);
+	for (a = rd->parent; a != NULL && a != &root_domain; a = a->parent) {
+		KASSERT(delta > 0 || a->cpu_below > 0,
+		    ("rdom %ju: cpu_below underflow", (uintmax_t)a->id));
+		a->cpu_below += delta;
+	}
+}
+
+struct rdom_cpu *
+rdom_cpu_get(struct rdom *rd)
+{
+
+	return ((struct rdom_cpu *)atomic_load_acq_ptr(
+	    (volatile uintptr_t *)&rd->cpu));
+}
+
+/*
+ * The group a thread of a process in start is charged to: the quota domain
+ * at or above start, or NULL.  Lock free; the caller keeps start alive (the
+ * member count of a process under PROC_LOCK, a descriptor, a held count).
+ */
+struct rdom_cpu *
+rdom_cpu_chain(struct rdom *start)
+{
+	struct rdom *rd;
+
+	for (rd = start; rd != NULL && rd != &root_domain; rd = rd->parent)
+		if (atomic_load_acq_int(&rd->cpu_has) != 0)
+			return (rdom_cpu_get(rd));
+	return (NULL);
+}
+
+/* Is the process in rd or in a descendant of it?  PROC_LOCK(p) is held. */
+bool
+rdom_proc_within(struct proc *p, struct rdom *rd)
+{
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	return (rdom_below(p->p_rdom, rd));
+}
+
+/*
+ * Make rd carry a quota: EBUSY if an ancestor or a descendant carries one.
+ * On success *gp is the group object of rd, which is fresh if rd had none
+ * (the caller frees fresh when *gp is something else) and cpu_has is set.
+ * The caller serializes policy changes (rdom_cpu_set()).
+ */
+int
+rdom_cpu_claim(struct rdom *rd, struct rdom_cpu *fresh, struct rdom_cpu **gp)
+{
+	struct rdom *a;
+	int error;
+
+	if (rd == &root_domain)
+		return (EINVAL);
+	error = 0;
+	mtx_lock(&rdom_lock);
+	if (rd->state == RDOM_ST_DEAD)
+		error = ESTALE;
+	else if (rd->cpu_has != 0)
+		*gp = rd->cpu;
+	else if (rd->cpu_below != 0)
+		error = EBUSY;
+	else {
+		for (a = rd->parent; a != NULL && a != &root_domain;
+		    a = a->parent)
+			if (a->cpu_has != 0) {
+				error = EBUSY;
+				break;
+			}
+		if (error == 0) {
+			if (rd->cpu == NULL)
+				atomic_store_rel_ptr((volatile uintptr_t *)
+				    &rd->cpu, (uintptr_t)fresh);
+			*gp = rd->cpu;
+			rdom_cpu_below_adjust(rd, 1);
+			atomic_store_rel_int(&rd->cpu_has, 1);
+		}
+	}
+	mtx_unlock(&rdom_lock);
+	return (error);
+}
+
+/* rd no longer carries a quota; its group object stays. */
+void
+rdom_cpu_unclaim(struct rdom *rd)
+{
+
+	mtx_lock(&rdom_lock);
+	if (rd->cpu_has != 0) {
+		atomic_store_rel_int(&rd->cpu_has, 0);
+		rdom_cpu_below_adjust(rd, -1);
+	}
+	mtx_unlock(&rdom_lock);
+}
+
+/*
  * Reclaim.  All of these run with rdom_lock held and only move a domain onto
  * a list; rdom_free_list() does the frees after the unlock.
  */
@@ -336,6 +450,10 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	    (uintmax_t)rd->mem_committed));
 	parent = rd->parent;
 	rd->state = RDOM_ST_DEAD;
+	if (rd->cpu_has != 0) {
+		rdom_cpu_below_adjust(rd, -1);
+		rd->cpu_has = 0;
+	}
 	if (rd->keyed) {
 		RB_REMOVE(rdom_keys, &parent->by_key, rd);
 		rd->keyed = false;
@@ -382,6 +500,8 @@ rdom_free_list(struct rdom *list)
 		list = rd->free_next;
 		if (rd->creator_ui != NULL)
 			uifree(rd->creator_ui);
+		if (rd->cpu != NULL)
+			rdom_cpu_free(rd->cpu);
 #ifdef RDOM_FAULT_INJECTION
 		/*
 		 * A kernel with a counter check turned off (debug.rdom.
@@ -449,6 +569,7 @@ rdom_fill_state(struct rdom *rd, struct rdom_state *st)
 	st->children = rd->children;
 	st->members = refcount_load(&rd->members);
 	rdom_fill_mem(rd, st);
+	rdom_cpu_fill(rdom_cpu_get(rd), st);
 	st->capabilities = rdom_features;
 	st->state = rd->state == RDOM_ST_ALIVE ? RDOM_STATE_ALIVE :
 	    RDOM_STATE_RETIRED;
@@ -806,19 +927,29 @@ rdom_op_policy(struct thread *td, struct rdom_policy *req)
 	error = rdom_fget(td, req->fd, &cap_rdom_configure_rights, &fp);
 	if (error != 0)
 		return (error);
-	fdrop(fp, td);
 	switch (req->knob) {
 	case RDOM_KNOB_CPU_BANDWIDTH:
+		/* The group's policy: ULE only, one quota per chain. */
+		error = rdom_cpu_set(fp->f_data, req->value, req->value2);
+		break;
 	case RDOM_KNOB_CPU_WEIGHT:
 	case RDOM_KNOB_MEMORY:
+		if (req->value2 != 0) {
+			error = EINVAL;
+			break;
+		}
 		/*
 		 * The counter exists (E1) but nothing charges it before the
 		 * VM integration (E4): a limit set now would enforce nothing.
 		 */
-		return (EOPNOTSUPP);
+		error = EOPNOTSUPP;
+		break;
 	default:
-		return (EINVAL);
+		error = EINVAL;
+		break;
 	}
+	fdrop(fp, td);
+	return (error);
 }
 
 /*
@@ -1210,6 +1341,7 @@ int
 rdom_move_prepare(struct proc *p, struct rdom *tgt, struct rdom_move *rm)
 {
 	u_int old __diagused;
+	int error;
 
 	rm->rm_cur = p->p_rdom;
 	rm->rm_acq = NULL;
@@ -1221,6 +1353,13 @@ rdom_move_prepare(struct proc *p, struct rdom *tgt, struct rdom_move *rm)
 	case RDOM_MOVE_DEEPEN:
 		break;
 	}
+	/*
+	 * A process with a thread outside the timeshare class does not enter
+	 * a domain whose chain carries a CPU quota (rdom(4), E2).
+	 */
+	error = rdom_cpu_member_ok(p, tgt);
+	if (error != 0)
+		return (error);
 	mtx_lock(&rdom_lock);
 	if (tgt->state != RDOM_ST_ALIVE) {
 		mtx_unlock(&rdom_lock);
@@ -1254,6 +1393,7 @@ rdom_move_commit(struct proc *p, struct rdom_move *rm, struct rdom **oldp)
 		return (EAGAIN);
 	atomic_store_rel_ptr((volatile uintptr_t *)&p->p_rdom,
 	    (uintptr_t)rm->rm_acq);
+	rdom_cpu_moved(p);
 	SDT_PROBE3(rdom, , , member__attach, p->p_pid, rm->rm_acq->id,
 	    refcount_load(&rm->rm_acq->members));
 	rm->rm_acq = NULL;
@@ -1380,7 +1520,14 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 	rm.rm_cur = rdom_faultinj_commit_mismatch(rm.rm_cur);
 #endif
 	PROC_LOCK(p);
-	error = rdom_move_commit(p, &rm, &old);
+	/*
+	 * A thread may have left the timeshare class since the check of
+	 * prepare, by another process's rtprio(2): the process lock orders
+	 * that with this commit.  (A jail attach cannot be refused here.)
+	 */
+	error = rdom_cpu_member_ok_locked(p, rm.rm_acq);
+	if (error == 0)
+		error = rdom_move_commit(p, &rm, &old);
 	PROC_UNLOCK(p);
 	if (error != 0) {
 		rdom_move_abort(&rm);
@@ -1578,6 +1725,8 @@ rdom_dev_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t data,
 #ifdef RDOM_FAULT_INJECTION
 	case RDOM_TEST_MEM:
 		return (rdom_faultinj_mem_ioctl(td, data));
+	case RDOM_TEST_CPU:
+		return (rdom_faultinj_cpu_ioctl(td, data));
 #endif
 	default:
 		return (ENOTTY);

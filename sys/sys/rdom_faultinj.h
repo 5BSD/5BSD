@@ -54,4 +54,40 @@ struct rdom_test_mem {
 
 #define	RDOM_TEST_MEM		_IOWR('R', 230, struct rdom_test_mem)
 
+/*
+ * CPU bandwidth (slice E2).  Mutation switches (debug.rdom.cpu_mutate): each
+ * turns off one check so the suite can show the check is what its case tests.
+ */
+#define	RDOM_CMUT_DOUBLE_CHARGE		0x01	/* a run is charged twice */
+#define	RDOM_CMUT_NO_ROLLOVER_WAKE	0x02	/* a boundary wakes nobody */
+#define	RDOM_CMUT_HONOR_STALE		0x04	/* a stale credit counts */
+#define	RDOM_CMUT_FORGIVE_DEBT		0x08	/* a boundary forgets debt */
+#define	RDOM_CMUT_NO_INTR_PARK		0x10	/* the park sleeps deaf */
+#define	RDOM_CMUT_CLEAR_NO_WAKE		0x20	/* clearing wakes nobody */
+#define	RDOM_CMUT_NO_CLASS_GATE		0x40	/* no class gate */
+#define	RDOM_CMUT_PRETEND_4BSD		0x80	/* not ULE: set refuses */
+#define	RDOM_CMUT_NO_RETURN_WAKE	0x100	/* a returned credit wakes nobody */
+#define	RDOM_CMUT_ANY			0x17f
+
+#define	RDOM_TEST_CPU_ROLLOVER	1	/* fd: end the period now */
+#define	RDOM_TEST_CPU_STATE	2	/* fd: read the group's numbers */
+#define	RDOM_TEST_CPU_RESERVE	3	/* fd: a thread-less draw of one credit */
+#define	RDOM_TEST_CPU_RETURN	4	/* fd: give that credit back */
+
+struct rdom_test_cpu {
+	uint32_t	op;
+	int32_t		fd;
+	uint32_t	epoch;		/* out: epoch tag of the budget word */
+	uint32_t	parked;		/* out: threads parked in the group */
+	uint64_t	used;		/* out: spent + reserved + debt */
+	uint64_t	quota;		/* out */
+	uint64_t	chunk;		/* out: the most one draw takes */
+	uint64_t	armed;		/* out: the period timer is armed */
+	uint64_t	hooks;		/* out: scheduler hook calls */
+	uint64_t	hook_charges;	/* out: charges those calls made */
+	uint64_t	reserved[2];
+};
+
+#define	RDOM_TEST_CPU		_IOWR('R', 231, struct rdom_test_cpu)
+
 #endif /* !_SYS_RDOM_FAULTINJ_H_ */

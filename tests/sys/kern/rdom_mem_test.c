@@ -1344,11 +1344,12 @@ no_policy_checks(int d)
 	p.value = 1 << 20;
 	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_POLICY, &p));
 	ATF_CHECK_EQ(EOPNOTSUPP, errno);
-	ATF_CHECK_EQ(0, (long)st_of(d).capabilities);
+	/* only the CPU quota is enforced (E2): the memory bit stays clear */
+	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, (long)st_of(d).capabilities);
 	len = sizeof(feat);
 	ATF_REQUIRE_EQ(0, sysctlbyname("kern.rdom.features", &feat, &len, NULL,
 	    0));
-	ATF_CHECK_EQ(0, (long)feat);
+	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, (long)feat);
 	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
 }
 

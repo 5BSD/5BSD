@@ -83,6 +83,10 @@ single-threading it; the call is restarted by the system.
 .It Bq Er EPERM
 The target is not comparable with the process's domain: it is a sibling of
 it, or in another tree.
+.It Bq Er EPERM
+The target domain, or an ancestor of it, carries a CPU bandwidth quota and a
+thread of the process is not in the timeshare class
+.Pq see Xr rdom 4 .
 .It "a MAC policy error"
 A policy's error for a join that goes deeper.
 .It Bq Er ESTALE
