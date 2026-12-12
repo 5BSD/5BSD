@@ -506,6 +506,12 @@ ATF_TC_CLEANUP(quota_object_one_deadline, tc)
  * the late reply is ESRCH.  Either way the requester's next call on the
  * same queue is posted and answered, so nothing it held (the slot, the
  * quotas) is left behind.
+ *
+ * The test learns that the first call ended from the child (a byte on
+ * 'first' once it returned), not by watching the queue's counters: a
+ * pending event the deadline withdraws before a stats poll looks is never
+ * seen pending at all, as X-7's record never arrives
+ * (2026-12-11-execdecide-x7-waits-for-a-withdrawn-record.md).
  */
 enum wd_at { WD_PENDING, WD_DELIVERED };
 enum wd_by { WD_DEADLINE, WD_SIGNAL };
@@ -513,6 +519,7 @@ enum wd_by { WD_DEADLINE, WD_SIGNAL };
 struct wd_arg {
 	int		 fd;		/* READ: the served file */
 	int		 go[2];		/* the test says: post the second call */
+	int		 first[2];	/* the child says: the first call ended */
 };
 
 struct wd_res {
@@ -528,6 +535,17 @@ wd_on_signal(int sig __unused)
 {
 
 	wd_signals++;
+}
+
+#define	WD_EXIT_NOFIRST		3	/* could not report the first call */
+
+/* Tell the test the first call has returned. */
+static void
+wd_first_done(struct wd_arg *a)
+{
+
+	if (write(a->first[1], "f", 1) != 1)
+		_exit(WD_EXIT_NOFIRST);
 }
 
 /* Catch sig without SA_RESTART, so a caught signal ends the call. */
@@ -551,6 +569,7 @@ wd_child_read(void *argp, void *result)
 
 	wd_catch(SIGALRM);
 	DQT_RR(r->first, pread(a->fd, buf, sizeof(buf), 0));
+	wd_first_done(a);
 	if (read(a->go[0], &g, 1) != 1)
 		_exit(DQT_EXIT_NOGO);
 	DQT_RR(r->second, pread(a->fd, buf, sizeof(buf), 0));
@@ -567,40 +586,52 @@ wd_child_stat(void *argp, void *result)
 
 	wd_catch(SIGUSR1);
 	DQT_RR(r->first, stat("wd-first", &sb));
+	wd_first_done(a);
 	if (read(a->go[0], &g, 1) != 1)
 		_exit(DQT_EXIT_NOGO);
 	DQT_RR(r->second, stat("wd-second", &sb));
 	r->signals = wd_signals;
 }
 
-/* Nothing queued and nothing in flight: the event was withdrawn. */
-static bool
-wd_pred_withdrawn(const struct dq_stats *st, uintptr_t unused __unused)
-{
-
-	return (st->ds_queue_current == 0 && st->ds_inflight == 0);
-}
-
 /*
  * Bring the first call to where it is given up: pending or delivered
- * (held), then signalled if by is WD_SIGNAL; wait until it is withdrawn.
+ * (held), then signalled if by is WD_SIGNAL; wait until the child says it
+ * returned, by when the requester withdrew it (nothing queued, nothing in
+ * flight).  Pending by the deadline waits for nothing before that: the
+ * paused controller cannot read the event, the deadline withdraws it
+ * however late this thread runs, and wd_check's deadline miss shows that
+ * it was posted.  Pending by a signal there is no deadline, so the event
+ * is still queued when this thread looks.  Delivered, the controller must
+ * have read it (held) before its deadline: a scheduling dependency of a
+ * deadline counted from the post, recorded with X-7's issue.
  */
 static void
-wd_give_up(struct dqt_ctl *c, pid_t pid, int sig, enum wd_at at,
-    enum wd_by by)
+wd_give_up(struct dqt_ctl *c, struct wd_arg *a, pid_t pid, int sig,
+    enum wd_at at, enum wd_by by)
 {
+	struct dq_stats st;
+	char f;
 
-	if (at == WD_PENDING)
+	/* The child's end only: a child that died is EOF, not a hang. */
+	(void)close(a->first[1]);
+	a->first[1] = -1;
+	if (at == WD_DELIVERED)
+		ATF_REQUIRE(dqt_wait_held(c, 1, DQT_WAIT_MS));
+	else if (by == WD_SIGNAL)
 		ATF_REQUIRE(dqt_wait_stats(c, dqt_pred_current, 1,
 		    DQT_WAIT_MS));
-	else
-		ATF_REQUIRE(dqt_wait_held(c, 1, DQT_WAIT_MS));
 	if (by == WD_SIGNAL) {
 		ATF_REQUIRE(dqt_wait_wmesg(pid, DQT_WMESG_REPLY,
 		    DQT_WAIT_MS));
 		ATF_REQUIRE_EQ(0, kill(pid, sig));
 	}
-	ATF_REQUIRE(dqt_wait_stats(c, wd_pred_withdrawn, 0, DQT_WAIT_MS));
+	ATF_REQUIRE_EQ_MSG(1, read(a->first[0], &f, 1), "the child did not "
+	    "report its first call's end");
+	dqt_stats(c, &st);
+	ATF_CHECK_EQ_MSG(0u, st.ds_queue_current, "queued after the first "
+	    "call returned");
+	ATF_CHECK_EQ_MSG(0u, st.ds_inflight, "in flight after the first "
+	    "call returned");
 }
 
 /* What the controller saw of the first event, and the counters. */
@@ -673,8 +704,9 @@ wd_object(enum wd_at at, enum wd_by by, unsigned seed)
 	memset(&a, 0, sizeof(a));
 	a.fd = o->fd;
 	ATF_REQUIRE_EQ(0, pipe(a.go));
+	ATF_REQUIRE_EQ(0, pipe(a.first));
 	dqt_spawn(&ch, wd_child_read, &a);
-	wd_give_up(&c, ch.pid, SIGALRM, at, by);
+	wd_give_up(&c, &a, ch.pid, SIGALRM, at, by);
 	if (at == WD_PENDING)
 		dqt_resume(&c);
 	else
@@ -688,6 +720,7 @@ wd_object(enum wd_at at, enum wd_by by, unsigned seed)
 	dqt_fini(&c);
 	(void)close(a.go[0]);
 	(void)close(a.go[1]);
+	(void)close(a.first[0]);
 	(void)close(oracle);
 }
 
@@ -720,8 +753,9 @@ wd_resolve(enum wd_at at, enum wd_by by)
 
 	memset(&a, 0, sizeof(a));
 	ATF_REQUIRE_EQ(0, pipe(a.go));
+	ATF_REQUIRE_EQ(0, pipe(a.first));
 	dqt_attach_spawn(&c, &ch, wd_child_stat, &a);
-	wd_give_up(&c, ch.pid, SIGUSR1, at, by);
+	wd_give_up(&c, &a, ch.pid, SIGUSR1, at, by);
 	if (at == WD_PENDING)
 		dqt_resume(&c);
 	else
@@ -736,6 +770,7 @@ wd_resolve(enum wd_at at, enum wd_by by)
 	dqt_fini(&c);
 	(void)close(a.go[0]);
 	(void)close(a.go[1]);
+	(void)close(a.first[0]);
 	if (by == WD_DEADLINE)
 		ATF_REQUIRE(dqt_sysctl_restore(DEFAULT_DEADLINE));
 }
