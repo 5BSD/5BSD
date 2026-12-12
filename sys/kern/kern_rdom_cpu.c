@@ -594,8 +594,7 @@ ast_rdomcpu(struct thread *td, int tda)
 		 * this pass handle them (they follow in this pass) and come
 		 * back.
 		 */
-		if ((tda & (TDAI(TDA_SIG) | TDAI(TDA_SUSPEND))) != 0 &&
-		    !RDC_MUT(RDOM_CMUT_NO_SNAPSHOT)) {
+		if ((tda & (TDAI(TDA_SIG) | TDAI(TDA_SUSPEND))) != 0) {
 			rdc_flag_ast(td);
 			return;
 		}

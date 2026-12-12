@@ -66,8 +66,7 @@ struct rdom_test_mem {
 #define	RDOM_CMUT_CLEAR_NO_WAKE		0x20	/* clearing wakes nobody */
 #define	RDOM_CMUT_NO_CLASS_GATE		0x40	/* no class gate */
 #define	RDOM_CMUT_PRETEND_4BSD		0x80	/* not ULE: set refuses */
-#define	RDOM_CMUT_NO_SNAPSHOT		0x100	/* the park ignores the AST snapshot */
-#define	RDOM_CMUT_ANY			0x17f
+#define	RDOM_CMUT_ANY			0x7f
 
 #define	RDOM_TEST_CPU_ROLLOVER	1	/* fd: end the period now */
 #define	RDOM_TEST_CPU_STATE	2	/* fd: read the group's numbers */

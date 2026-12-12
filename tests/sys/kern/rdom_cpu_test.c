@@ -1001,9 +1001,11 @@ ATF_TC_BODY(c5_ptrace_attach_of_parked, tc)
 /*
  * A process of two threads, one parked and one asleep in a read: a SIGKILL
  * ends the sleep of the one and wakes the other into the AST pass, where it
- * is throttled too.  It must leave the pass for the signal, not sleep on in
- * the park (a sleep does not see what the pass was started with), or the
- * exit waits out the period.
+ * is throttled too.  Both must go, not wait for the boundary.  (The park
+ * leaves the pass for a signal that the pass was started with instead of
+ * sleeping on it, as a sleep does not see those; exit1() aborts every
+ * interruptible sleep too, so this case does not tell the two apart and has
+ * no red twin.)
  */
 static int mt_fds[2];
 
@@ -1051,13 +1053,6 @@ ATF_TC_BODY(c5_kill_of_two_thread_parked_process, tc)
 {
 
 	GREEN(chk_c5_mtkill, 0);
-}
-
-CPU_TC(r5_park_ignores_ast_snapshot);
-ATF_TC_BODY(r5_park_ignores_ast_snapshot, tc)
-{
-
-	red_case(RDOM_CMUT_NO_SNAPSHOT, chk_c5_mtkill, 0, "nr_periods == n0");
 }
 
 /* ------------------------------------------------------------------ C6 --- */
@@ -1176,22 +1171,37 @@ ATF_TC_BODY(c6_retire_and_reap_with_parked_member, tc)
 
 /* ------------------------------------------------------------------ C7 --- */
 
+/*
+ * The share of a CPU a spinner outside every domain gets over ms milliseconds,
+ * in parts per thousand, by the guest's own clock and its own accounting of
+ * the spinner's run time: a virtual CPU the host stops shows in both.  Best
+ * of three.
+ */
 static uint64_t
-neighbour_count(unsigned ms)
+neighbour_share(unsigned ms)
 {
-	uint64_t best = 0, v;
-	int i;
+	struct timespec t0, t1;
+	struct rusage ru;
+	uint64_t best = 0, run, wall;
+	int i, status;
+	pid_t pid;
 
 	for (i = 0; i < 3; i++) {
-		shm[NSHM - 1] = 0;
-		(void)spawn(-1, spin_forever, NSHM - 1);
+		clock_gettime(CLOCK_MONOTONIC, &t0);
+		pid = spawn(-1, spin_forever, NSHM - 1);
 		nsleep_ms(ms);
-		v = shm[NSHM - 1];
-		kill(kids[nkids - 1], SIGKILL);
-		(void)waitpid(kids[nkids - 1], NULL, 0);
+		clock_gettime(CLOCK_MONOTONIC, &t1);
+		kill(pid, SIGKILL);
+		(void)wait4(pid, &status, 0, &ru);
 		nkids--;
-		if (v > best)
-			best = v;
+		run = ((uint64_t)ru.ru_utime.tv_sec +
+		    (uint64_t)ru.ru_stime.tv_sec) * 1000000000ULL +
+		    ((uint64_t)ru.ru_utime.tv_usec +
+		    (uint64_t)ru.ru_stime.tv_usec) * 1000ULL;
+		wall = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
+		    (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+		if (run * 1000 / wall > best)
+			best = run * 1000 / wall;
 	}
 	return (best);
 }
@@ -1204,13 +1214,13 @@ chk_c7(int unused __unused)
 
 	rfd = root_fd();
 	d = mkdom(rfd, "c7", NULL);
-	alone = neighbour_count(500);
+	alone = neighbour_share(500);
 	CK(cpu_set(d, 5 * MS, 100 * MS) == 0);
 	for (i = 0; i < 4; i++)
 		(void)spawn(d, spin_forever, i);
-	loaded = neighbour_count(500);
-	note("c7: neighbour %ju loops alone, %ju beside throttled "
-	    "spinners\n", (uintmax_t)alone, (uintmax_t)loaded);
+	loaded = neighbour_share(500);
+	note("c7: the neighbour had %ju per mille of a CPU alone, %ju beside "
+	    "throttled spinners\n", (uintmax_t)alone, (uintmax_t)loaded);
 	CK(alone > 0);
 	CK(loaded * 10 >= alone * 9);	/* ratio >= 0.9 */
 	return (0);
@@ -1894,7 +1904,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, c5_stop_and_continue_of_parked);
 	ATF_TP_ADD_TC(tp, c5_ptrace_attach_of_parked);
 	ATF_TP_ADD_TC(tp, c5_kill_of_two_thread_parked_process);
-	ATF_TP_ADD_TC(tp, r5_park_ignores_ast_snapshot);
 	ATF_TP_ADD_TC(tp, c6_clear_wakes_parked);
 	ATF_TP_ADD_TC(tp, r6_clear_wakes_nobody);
 	ATF_TP_ADD_TC(tp, c6_retire_and_reap_with_parked_member);

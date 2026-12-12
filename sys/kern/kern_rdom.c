@@ -3,8 +3,11 @@
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
  * Resource domains, slices E0a and E0b: identity, lifetime, descriptor
- * rights, creation authority, jail binding and process membership.  No
- * accounting and no enforcement; every policy request is refused.
+ * rights, creation authority, jail binding and process membership.  The
+ * memory counter (E1) is accounting without a caller; the CPU bandwidth quota
+ * (E2) is enforced and lives in kern_rdom_cpu.c, which kern_rdom.c serves with
+ * the structure it hangs on (the group of a domain, one quota per chain).
+ * Every other policy request is refused.
  *
  * Objects
  *
