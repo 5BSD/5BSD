@@ -81,7 +81,7 @@ def verify_source_package_inputs(qualification, manifest_path, receipt_path, arc
         raise SystemExit("source provenance receipt is not finalized and stable")
     binding = provenance.source_state_binding(receipt)
     qualification_receipt = json.loads((qualification / "receipt.json").read_text(encoding="utf-8"))
-    captured_receipt_hash = qualification_receipt.get("inputs", {}).get(str(receipt_path.resolve()))
+    captured_receipt_hash = qualification_receipt.get("input_sha256", {}).get(str(receipt_path.resolve()))
     target_label, target_directory, _ = {
         "amd64": ("//:amd64_system_packages", "amd64_system_packages", "amd64"),
         "aarch64": ("//:arm64_system_packages", "arm64_system_packages", "aarch64"),

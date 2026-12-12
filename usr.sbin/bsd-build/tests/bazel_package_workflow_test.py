@@ -92,7 +92,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             receipt_path.write_text(json.dumps(receipt))
             captured_hash = "d" * 64
             (qualification / "receipt.json").write_text(json.dumps({
-                "inputs": {str(receipt_path.resolve()): captured_hash},
+                "input_sha256": {str(receipt_path.resolve()): captured_hash},
             }))
             source_binding = WORKFLOW.SourceFileLoader(
                 "workflow_test_provenance", str(SCRIPT.with_name("source-provenance.py"))
