@@ -20,12 +20,17 @@
  * (each record kept with probability 1/2) reach it, in an order permuted
  * by the same seed.  A sector is never torn.  After a cut every I/O fails
  * with ENXIO until "rearm".  "passthrough on" makes the cache
- * write-through (a drive with its write cache off).
+ * write-through (a drive with its write cache off).  The disk below's
+ * "GEOM::candelete" is answered 0: BIO_DELETE is not modelled.
  *
  * Every request and every control verb is carried out by the geom's worker
  * thread, which may sleep on the I/O below: requests in arrival order, a
  * verb before the requests still queued (a cut finds them in flight, and
- * they fail with ENXIO).  The
+ * they fail with ENXIO).  "hold on" stops the worker taking requests (it
+ * still carries out verbs), so that a test can queue one: the provider's
+ * G_VCACHE_IOC_WAITQ ioctl sleeps until that many are queued.  When the
+ * geom is destroyed, the requests still queued and any that arrive later
+ * fail with ENXIO, as at power off.  The
  * class is built only into a test kernel (options GEOM_VCACHE_TEST, a row
  * of the test-kernel option ledger, sys/conf/test-options) and has no
  * module.
@@ -78,11 +83,15 @@ enum g_vcache_cmd {
 	G_VCACHE_CMD_REARM,
 	G_VCACHE_CMD_PASSTHROUGH_ON,
 	G_VCACHE_CMD_PASSTHROUGH_OFF,
+	G_VCACHE_CMD_HOLD_ON,
+	G_VCACHE_CMD_HOLD_OFF,
 };
 
 struct g_vcache_softc {
 	struct mtx		 sc_mtx;
 	struct bio_queue_head	 sc_queue;	/* (m) */
+	uint64_t		 sc_nqueued;	/* (m) requests in sc_queue */
+	bool			 sc_hold;	/* (m) take no requests */
 	enum g_vcache_cmd	 sc_cmd;	/* (m) pending verb */
 	uint64_t		 sc_seed;	/* (m) for CUT_REORDER */
 	int			 sc_cmd_error;	/* (m) the verb's result */
@@ -110,6 +119,7 @@ static g_orphan_t g_vcache_orphan;
 static g_start_t g_vcache_start;
 static g_dumpconf_t g_vcache_dumpconf;
 static g_provgone_t g_vcache_providergone;
+static g_ioctl_t g_vcache_ioctl;
 static void g_vcache_config(struct gctl_req *, struct g_class *,
     const char *);
 static int g_vcache_destroy_geom(struct gctl_req *, struct g_class *,
@@ -125,6 +135,7 @@ struct g_class g_vcache_class = {
 	.start = g_vcache_start,
 	.dumpconf = g_vcache_dumpconf,
 	.providergone = g_vcache_providergone,
+	.ioctl = g_vcache_ioctl,
 };
 
 /* splitmix64: the seeded choices of "cut reorder". */
@@ -302,6 +313,7 @@ static int
 g_vcache_do_cmd(struct g_consumer *cp, struct g_vcache_softc *sc,
     enum g_vcache_cmd cmd, uint64_t seed)
 {
+	int error;
 
 	switch (cmd) {
 	case G_VCACHE_CMD_CUT_DROP:
@@ -321,11 +333,23 @@ g_vcache_do_cmd(struct g_consumer *cp, struct g_vcache_softc *sc,
 	case G_VCACHE_CMD_PASSTHROUGH_ON:
 		if (sc->sc_cut)
 			return (ENXIO);
+		/*
+		 * What the cache holds goes to disk first, as the drive
+		 * would; write-through only once nothing cached is left to
+		 * overlay a read.
+		 */
+		if ((error = g_vcache_write_back_all(cp, sc)) != 0)
+			return (error);
 		sc->sc_passthrough = true;
-		/* What the cache holds goes to disk, as the drive would. */
-		return (g_vcache_write_back_all(cp, sc));
+		return (0);
 	case G_VCACHE_CMD_PASSTHROUGH_OFF:
 		sc->sc_passthrough = false;
+		return (0);
+	case G_VCACHE_CMD_HOLD_ON:
+	case G_VCACHE_CMD_HOLD_OFF:
+		mtx_lock(&sc->sc_mtx);
+		sc->sc_hold = cmd == G_VCACHE_CMD_HOLD_ON;
+		mtx_unlock(&sc->sc_mtx);
 		return (0);
 	default:
 		return (EINVAL);
@@ -354,13 +378,16 @@ g_vcache_worker(void *arg)
 			wakeup(&sc->sc_cmd);
 			continue;
 		}
-		bp = bioq_takefirst(&sc->sc_queue);
+		if (sc->sc_stop)
+			break;
+		/* Held, the queue waits; a cut fails it all the same. */
+		bp = sc->sc_hold && !sc->sc_cut ? NULL :
+		    bioq_takefirst(&sc->sc_queue);
 		if (bp == NULL) {
-			if (sc->sc_stop)
-				break;
 			msleep(sc, &sc->sc_mtx, PRIBIO, "vcache:w", 0);
 			continue;
 		}
+		sc->sc_nqueued--;
 		mtx_unlock(&sc->sc_mtx);
 		if (sc->sc_cut)
 			g_io_deliver(bp, ENXIO);
@@ -374,7 +401,18 @@ g_vcache_worker(void *arg)
 			g_io_deliver(bp, EOPNOTSUPP);
 		mtx_lock(&sc->sc_mtx);
 	}
-	/* Stopping: what the cache held is lost, as at power off. */
+	/*
+	 * Stopping: the requests still queued fail, and what the cache held
+	 * is lost, as at power off.  g_vcache_start() fails those that come
+	 * later.
+	 */
+	while ((bp = bioq_takefirst(&sc->sc_queue)) != NULL) {
+		sc->sc_nqueued--;
+		mtx_unlock(&sc->sc_mtx);
+		g_io_deliver(bp, ENXIO);
+		mtx_lock(&sc->sc_mtx);
+	}
+	wakeup(&sc->sc_nqueued);
 	g_vcache_drop_all(sc);
 	sc->sc_stopped = true;
 	wakeup(&sc->sc_stopped);
@@ -391,7 +429,10 @@ g_vcache_start(struct bio *bp)
 
 	switch (bp->bio_cmd) {
 	case BIO_GETATTR:
-		/* Attributes are the provider below's. */
+		/* BIO_DELETE is refused, so a TRIM is never offered. */
+		if (g_handleattr_int(bp, "GEOM::candelete", 0))
+			return;
+		/* The other attributes are the provider below's. */
 		if ((cbp = g_clone_bio(bp)) == NULL) {
 			g_io_deliver(bp, ENOMEM);
 			return;
@@ -403,14 +444,52 @@ g_vcache_start(struct bio *bp)
 	case BIO_WRITE:
 	case BIO_FLUSH:
 		mtx_lock(&sc->sc_mtx);
+		if (sc->sc_stop) {
+			/* The worker is gone or going: power is off. */
+			mtx_unlock(&sc->sc_mtx);
+			g_io_deliver(bp, ENXIO);
+			return;
+		}
 		bioq_insert_tail(&sc->sc_queue, bp);
+		sc->sc_nqueued++;
 		wakeup(sc);
+		wakeup(&sc->sc_nqueued);
 		mtx_unlock(&sc->sc_mtx);
 		return;
 	default:
 		g_io_deliver(bp, EOPNOTSUPP);
 		return;
 	}
+}
+
+/*
+ * G_VCACHE_IOC_WAITQ: sleep until at least that many requests are queued
+ * (a test's event that its request is held), or the geom stops.  The
+ * sleep is the caller's, and a signal ends it.
+ */
+static int
+g_vcache_ioctl(struct g_provider *pp, u_long cmd, void *data,
+    int fflag __unused, struct thread *td __unused)
+{
+	struct g_vcache_softc *sc = pp->geom->softc;
+	int error, n;
+
+	if (cmd != G_VCACHE_IOC_WAITQ)
+		return (ENOIOCTL);
+	if (sc == NULL)
+		return (ENXIO);
+	n = *(int *)data;
+	if (n < 1)
+		return (EINVAL);
+	error = 0;
+	mtx_lock(&sc->sc_mtx);
+	while (error == 0 && sc->sc_nqueued < (uint64_t)n && !sc->sc_stop)
+		error = msleep(&sc->sc_nqueued, &sc->sc_mtx, PRIBIO | PCATCH,
+		    "vcache:q", 0);
+	if (error == 0 && sc->sc_nqueued < (uint64_t)n)
+		error = ENXIO;
+	mtx_unlock(&sc->sc_mtx);
+	return (error);
 }
 
 static int
@@ -649,6 +728,12 @@ g_vcache_config(struct gctl_req *req, struct g_class *mp, const char *verb)
 		error = g_vcache_cmd(gp, *flag != 0 ?
 		    G_VCACHE_CMD_PASSTHROUGH_ON : G_VCACHE_CMD_PASSTHROUGH_OFF,
 		    0);
+	} else if (strcmp(verb, "hold") == 0) {
+		flag = gctl_get_paraml(req, "on", sizeof(*flag));
+		if (flag == NULL)
+			return;
+		error = g_vcache_cmd(gp, *flag != 0 ? G_VCACHE_CMD_HOLD_ON :
+		    G_VCACHE_CMD_HOLD_OFF, 0);
 	} else {
 		gctl_error(req, "Unknown verb.");
 		return;
@@ -673,6 +758,9 @@ g_vcache_dumpconf(struct sbuf *sb, const char *indent, struct g_geom *gp,
 	sbuf_printf(sb, "%s<Cut>%d</Cut>\n", indent, sc->sc_cut);
 	sbuf_printf(sb, "%s<Passthrough>%d</Passthrough>\n", indent,
 	    sc->sc_passthrough);
+	sbuf_printf(sb, "%s<Hold>%d</Hold>\n", indent, sc->sc_hold);
+	sbuf_printf(sb, "%s<Queued>%ju</Queued>\n", indent,
+	    (uintmax_t)sc->sc_nqueued);
 	sbuf_printf(sb, "%s<Flushes>%ju</Flushes>\n", indent,
 	    (uintmax_t)sc->sc_flushes);
 	sbuf_printf(sb, "%s<Writebacks>%ju</Writebacks>\n", indent,
