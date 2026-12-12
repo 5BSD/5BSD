@@ -56,7 +56,7 @@ class PackageImporterTest(unittest.TestCase):
         self.tar_tool.write_text("#!" + sys.executable + "\nimport sys\nsys.stdout.buffer.write(b'kernel-bytes')\n")
         self.tar_tool.chmod(0o755)
         self.arch = "amd64"
-        self.target = "//:amd64_system_packages"
+        self.target = "//:amd64_system_packages_with_kernel_identity"
         self.target_dir = "amd64_system_packages"
         self.receipt_path = self.qual / "receipt.json"
         self.manifest_path = self.capture / "manifest.json"
@@ -157,7 +157,7 @@ class PackageImporterTest(unittest.TestCase):
 
     def test_accepts_arm64_only_with_arm64_label_and_metadata(self):
         self.arch = "aarch64"
-        self.target = "//:arm64_system_packages"
+        self.target = "//:arm64_system_packages_with_kernel_identity"
         self.target_dir = "arm64_system_packages"
         self.metadata.update(abi="FreeBSD:16:aarch64", arch="freebsd:16:aarch64:64")
         self.basename = self.pkgname + "-" + self.version + ".pkg"
@@ -165,6 +165,33 @@ class PackageImporterTest(unittest.TestCase):
         self.write_documents()
         result = self.run_import()
         self.assertEqual(result["target_architecture"], "aarch64")
+
+    def test_accepts_only_expected_kernel_tree_as_aggregate_side_output(self):
+        manifest = json.loads(self.manifest_path.read_text())
+        manifest["targets"][0]["outputs"].append({
+            "name": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
+            "file": "files/kernel-tree.tar",
+            "sha256": hashlib.sha256(b"kernel-tree").hexdigest(),
+            "size": len(b"kernel-tree"), "mode": "0444",
+        })
+        (self.capture / "files/kernel-tree.tar").write_bytes(b"kernel-tree")
+        manifest_bytes = (json.dumps(manifest, separators=(",", ":")) + "\n").encode()
+        self.manifest_path.write_bytes(manifest_bytes)
+        receipt = json.loads(self.receipt_path.read_text())
+        receipt["artifacts"]["sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
+        self.receipt_path.write_text(json.dumps(receipt))
+
+        result = self.run_import()
+        self.assertEqual(result["package_count"], 1)
+
+        manifest["targets"][0]["outputs"][-1]["name"] = (
+            "bazel-out/freebsd-opt/bin/sys/amd64/conf/unexpected.tar")
+        manifest_bytes = (json.dumps(manifest, separators=(",", ":")) + "\n").encode()
+        self.manifest_path.write_bytes(manifest_bytes)
+        receipt["artifacts"]["sha256"] = hashlib.sha256(manifest_bytes).hexdigest()
+        self.receipt_path.write_text(json.dumps(receipt))
+        with self.assertRaisesRegex(ValueError, "does not belong to selected package target"):
+            self.run_import()
 
 
 if __name__ == "__main__":

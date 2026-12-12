@@ -137,11 +137,16 @@ def _selected_packages(qualification, receipt, manifest, arch, target_label,
     rows = []
     seen_outputs, seen_files, seen_basenames = set(), set(), set()
     expected_dir = "bazel-out/freebsd-opt/bin/" + target_directory + "/"
+    kernel_tree = {
+        "amd64": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
+        "aarch64": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
+    }[arch]
     for output in outputs:
         if not isinstance(output, dict):
             raise ValueError("malformed artifact output")
         name = output.get("name")
-        if not isinstance(name, str) or not name.startswith(expected_dir):
+        if (not isinstance(name, str) or
+                (not name.startswith(expected_dir) and name != kernel_tree)):
             raise ValueError("artifact output does not belong to selected package target")
         if name in seen_outputs:
             raise ValueError("duplicate artifact output name: " + name)
