@@ -508,13 +508,79 @@ red_case(u_int mask, int (*fn)(int), int arg, const char *expect)
 	ATF_REQUIRE_MSG(r_ == 0, #fn " failed at line %d", r_);		\
 } while (0)
 
+/*
+ * A guest on a loaded host is stopped now and then, for longer than any
+ * latency of the kernel (a virtual CPU the host does not run).  That time is
+ * charged as run time, so a period can overdraw by it.  Probes outside every
+ * domain spin and record the longest gap between two reads of the clock; the
+ * bound a case allows includes twice the longest gap they saw while the case
+ * ran.
+ */
+#define	PROBE_SLOT	40	/* shm slots 40 .. 47 */
+#define	PROBE_MAX	8
+
+static uint64_t stall_ns;
+static pid_t probes[PROBE_MAX];
+static int nprobes;
+
+static void
+gap_probe(int idx)
+{
+	struct timespec a, b;
+	uint64_t g, m;
+
+	m = 0;
+	clock_gettime(CLOCK_MONOTONIC, &a);
+	for (;;) {
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		g = (uint64_t)(b.tv_sec - a.tv_sec) * 1000000000ULL +
+		    (uint64_t)(b.tv_nsec - a.tv_nsec);
+		if (g > m) {
+			m = g;
+			shm[idx] = m;
+		}
+		a = b;
+	}
+}
+
+/* One probe for each CPU the measured threads do not need. */
+static void
+probes_start(int spare)
+{
+	int i;
+
+	nprobes = 0;
+	stall_ns = 0;
+	for (i = 0; i < spare && i < PROBE_MAX; i++) {
+		shm[PROBE_SLOT + i] = 0;
+		probes[nprobes++] = spawn(-1, gap_probe, PROBE_SLOT + i);
+	}
+}
+
+static void
+probes_stop(void)
+{
+	int i;
+
+	for (i = 0; i < nprobes; i++) {
+		kill(probes[i], SIGKILL);
+		(void)waitpid(probes[i], NULL, 0);
+		if (shm[PROBE_SLOT + i] > stall_ns)
+			stall_ns = shm[PROBE_SLOT + i];
+	}
+	nprobes = 0;
+}
+
 /* The overshoot the cases tolerate: see rdom(4) and the design, section 7. */
 static uint64_t
 declared_b(uint64_t chunk)
 {
 
-	/* credit held by the other CPUs, plus timer and kernel latency */
-	return ((uint64_t)(ncpu - 1) * chunk + 60 * MS);
+	/*
+	 * Credit held by the other CPUs, the longest stop the host gave the
+	 * guest in the case, twice, and timer and kernel latency.
+	 */
+	return ((uint64_t)(ncpu - 1) * chunk + 2 * stall_ns + 20 * MS);
 }
 
 /* ------------------------------------------------------------------ C0 --- */
@@ -547,9 +613,11 @@ ATF_TC_BODY(c0_enforced_on_any_kernel, tc)
 	s0 = st_of(d);
 	ATF_CHECK_EQ(q, s0.cpu_quota);
 	ATF_CHECK_EQ(p, s0.cpu_period);
+	probes_start(ncpu - 1);
 	(void)spawn(d, spin_forever, 0);
 	nsleep_ms(3000);
 	s1 = st_of(d);
+	probes_stop();
 	n = s1.cpu_nr_periods - s0.cpu_nr_periods;
 	ATF_CHECK_MSG(n >= 5, "only %ju periods in 3 s", (uintmax_t)n);
 	ATF_CHECK_MSG(s1.cpu_usage_ns <= (n + 1) * q +
@@ -571,9 +639,9 @@ ATF_TC_BODY(c0_enforced_on_any_kernel, tc)
 static int
 chk_c1(int unused __unused)
 {
-	struct rdom_state s0, s1, s2;
+	struct rdom_state s0, s1;
 	struct rdom_test_cpu t;
-	uint64_t q, p, n, usage, rusage_ns, diff, bound;
+	uint64_t q, p, n, usage, bound;
 	int rfd, d, i;
 
 	rfd = root_fd();
@@ -603,15 +671,7 @@ chk_c1(int unused __unused)
 	note("c1: %ju periods, usage %ju of at most %ju ns, overdraw max "
 	    "%ju\n", (uintmax_t)n, (uintmax_t)usage, (uintmax_t)bound,
 	    (uintmax_t)s1.cpu_overdraw_max_ns);
-	/* the kernel's charge is the processes' own CPU time */
-	reap_all(&rusage_ns);
-	s2 = st_of(d);
-	diff = s2.cpu_usage_ns > rusage_ns ? s2.cpu_usage_ns - rusage_ns :
-	    rusage_ns - s2.cpu_usage_ns;
-	note("c1: charged %ju ns, rusage %ju ns\n",
-	    (uintmax_t)s2.cpu_usage_ns, (uintmax_t)rusage_ns);
-	CK(diff <= rusage_ns / 10 + 50 * MS);	/* rusage */
-	/* and the window is held to the quota */
+	/* the window is held to the quota */
 	CK(n >= 40);
 	CK(usage <= bound);
 	CK(usage >= n * q / 2);
@@ -625,11 +685,66 @@ ATF_TC_BODY(c1_two_cpu_conservation, tc)
 	GREEN(chk_c1, 0);
 }
 
+/*
+ * What is charged is the time the thread ran, by the clock the guest keeps:
+ * one thread, pinned, never throttled, charged for about as long as it ran.
+ * (rusage is not the reference: it is kept in cpu ticks, whose rate the guest
+ * estimates, and under emulation on a loaded host it was seen to differ from
+ * the clock by 40%.)
+ */
+static void
+pinned_spin(int idx)
+{
+	cpuset_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(ncpu - 1, &set);
+	(void)cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
+	    sizeof(set), &set);
+	spin_forever(idx);
+}
+
+static int
+chk_c1w(int unused __unused)
+{
+	struct timespec t0, t1;
+	struct rdom_state s;
+	uint64_t wall, charged;
+	int rfd, d;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c1w", NULL);
+	CK(cpu_set(d, RDOM_CPU_QUOTA_MAX, 1000 * MS) == 0);
+	pid = spawn(d, pinned_spin, 0);
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	nsleep_ms(1500);
+	CK(kill(pid, SIGSTOP) == 0);
+	CK(wait_stopped(pid) == 0);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	wall = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
+	    (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+	CK(info(d, &s) == 0);
+	charged = s.cpu_usage_ns;
+	note("c1w: ran %ju ns by the clock, charged %ju ns\n", (uintmax_t)wall,
+	    (uintmax_t)charged);
+	CK(charged <= wall + wall / 20 + 50 * MS);
+	CK(charged + wall / 5 + 50 * MS >= wall);
+	return (0);
+}
+
+CPU_TC(c1w_charge_is_the_time_run);
+ATF_TC_BODY(c1w_charge_is_the_time_run, tc)
+{
+
+	GREEN(chk_c1w, 0);
+}
+
 CPU_TC(r1_double_charge);
 ATF_TC_BODY(r1_double_charge, tc)
 {
 
-	red_case(RDOM_CMUT_DOUBLE_CHARGE, chk_c1, 0, "rusage");
+	red_case(RDOM_CMUT_DOUBLE_CHARGE, chk_c1w, 0, "charged <=");
 }
 
 /*
@@ -694,8 +809,9 @@ migrator(int idx)
 static int
 chk_c13(int unused __unused)
 {
+	struct timespec t0, t1;
 	struct rdom_state s;
-	uint64_t rusage_ns, diff;
+	uint64_t wall, charged;
 	int rfd, d, i;
 
 	rfd = root_fd();
@@ -704,15 +820,19 @@ chk_c13(int unused __unused)
 	CK(cpu_set(d, RDOM_CPU_QUOTA_MAX, 1000 * MS) == 0);
 	for (i = 0; i < 4; i++)
 		(void)spawn(d, migrator, i);
+	clock_gettime(CLOCK_MONOTONIC, &t0);
 	nsleep_ms(4000);
-	reap_all(&rusage_ns);
+	reap_all(NULL);
+	clock_gettime(CLOCK_MONOTONIC, &t1);
 	s = st_of(d);
-	diff = s.cpu_usage_ns > rusage_ns ? s.cpu_usage_ns - rusage_ns :
-	    rusage_ns - s.cpu_usage_ns;
-	note("c13: charged %ju ns, rusage %ju ns\n",
-	    (uintmax_t)s.cpu_usage_ns, (uintmax_t)rusage_ns);
-	CK(rusage_ns > 1000 * MS);
-	CK(diff <= rusage_ns / 10 + 50 * MS);	/* rusage */
+	wall = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
+	    (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+	charged = s.cpu_usage_ns;
+	note("c13: four migrating threads, %ju ns by the clock, charged %ju\n",
+	    (uintmax_t)wall, (uintmax_t)charged);
+	/* no more than four CPUs' time, and most of it: once, not twice */
+	CK(charged <= 4 * wall + wall / 5 + 100 * MS);
+	CK(charged >= 2 * wall);
 	return (0);
 }
 
@@ -727,7 +847,7 @@ CPU_TC(r13_migration_double_charge);
 ATF_TC_BODY(r13_migration_double_charge, tc)
 {
 
-	red_case(RDOM_CMUT_DOUBLE_CHARGE, chk_c13, 0, "rusage");
+	red_case(RDOM_CMUT_DOUBLE_CHARGE, chk_c13, 0, "charged <=");
 }
 
 /* ------------------------------------------------------------------ C2 --- */
@@ -1723,10 +1843,12 @@ chk_c12(int unused __unused)
 		snprintf(key, sizeof(key), "q%ju", (uintmax_t)qs[i]);
 		d = mkdom(rfd, key, NULL);
 		CK(cpu_set(d, qs[i] * MS, 100 * MS) == 0);
+		probes_start(ncpu - 1);
 		(void)spawn(d, spin_forever, i);
 		/* 100 periods of 100 ms */
 		nsleep_ms(10500);
 		s = st_of(d);
+		probes_stop();
 		CK(tstate(d, &t) == 0);
 		note("c12: quota %ju ms: %ju periods, usage %ju ns (mean "
 		    "%ju per period), throttled %ju, overdraw max %ju ns "
@@ -1889,6 +2011,7 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, c0_enforced_on_any_kernel);
 	ATF_TP_ADD_TC(tp, c1_two_cpu_conservation);
+	ATF_TP_ADD_TC(tp, c1w_charge_is_the_time_run);
 	ATF_TP_ADD_TC(tp, r1_double_charge);
 	ATF_TP_ADD_TC(tp, c1b_credit_returned_at_switch_out);
 	ATF_TP_ADD_TC(tp, c2_period_boundaries);
