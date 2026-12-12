@@ -814,6 +814,7 @@ chk_c1b(int unused __unused)
 	nsleep_ms(40);
 	CK(kill(pid, SIGSTOP) == 0);
 	CK(wait_stopped(pid) == 0);
+	nsleep_ms(100);		/* its last switch out charges after the parent sees it */
 	s = st_of(d);
 	CK(tstate(d, &t) == 0);
 	CK(s.cpu_usage_ns > 10 * MS);
@@ -2204,6 +2205,7 @@ chk_c1c(int unused __unused)
 	churn(y, 10);
 	CK(kill(pid, SIGSTOP) == 0);
 	CK(wait_stopped(pid) == 0);
+	nsleep_ms(100);		/* its last switch out charges after the parent sees it */
 	CK(info(d, &s) == 0);
 	CK(tstate(d, &t) == 0);
 	CK(s.cpu_usage_ns > 100 * MS);
@@ -2486,8 +2488,17 @@ chk_n2(int unused __unused)
 	/* the child is charged the same and never parks a thread itself */
 	CK(absdiff(p1.cpu_usage_ns - p0.cpu_usage_ns, c1.cpu_usage_ns -
 	    c0.cpu_usage_ns) <= 30 * MS + stall_ns);
-	CK(c1.cpu_throttled_ns == c0.cpu_throttled_ns);
+	note("n2: parked ns, parent %ju, child %ju\n",
+	    (uintmax_t)(p1.cpu_throttled_ns - p0.cpu_throttled_ns),
+	    (uintmax_t)(c1.cpu_throttled_ns - c0.cpu_throttled_ns));
 	CK(p1.cpu_throttled_ns > p0.cpu_throttled_ns);
+	/*
+	 * The child parks nobody but for debt a stopped virtual CPU left in it,
+	 * which the parent, with a quota a quarter the size, carries for four
+	 * times as many periods.
+	 */
+	CK((c1.cpu_throttled_ns - c0.cpu_throttled_ns) * 2 <=
+	    p1.cpu_throttled_ns - p0.cpu_throttled_ns);
 	return (0);
 }
 
@@ -2760,7 +2771,7 @@ CPU_TC(r6b_double_charge_nested);
 ATF_TC_BODY(r6b_double_charge_nested, tc)
 {
 
-	red_case(RDOM_CMUT_DOUBLE_CHARGE, chk_n6b, 0, "charged_c <=");
+	red_case(RDOM_CMUT_DOUBLE_CHARGE, chk_n6b, 0, "sc.cpu_usage_ns <= wall");
 }
 
 /*

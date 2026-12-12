@@ -422,8 +422,11 @@ rdom_faultinj_cpu_parked(u_int n)
  * budget and found none counts itself in cpu_park_seen; with the mutation
  * RDOM_CMUT_PARK_CHECK_FIRST it then waits here, between looking and
  * publishing itself, for as long as cpu_park_gate is set, which is the window
- * the order before the fix had.  Bounded, so a test that dies cannot leave a
- * thread here.
+ * the order before the fix had.  It spins with interrupts off and no
+ * preemption: a sleep here would be a context switch, and the switch hooks
+ * draw and return credit, which wakes a thread that has already counted
+ * itself as parked and so hides the lost wake the window is for.  Bounded, so
+ * a test that dies cannot leave a thread here.
  */
 static uint64_t rdom_faultinj_cpu_park_seen_n;
 SYSCTL_U64(_debug_rdom, OID_AUTO, cpu_park_seen, CTLFLAG_RD,
@@ -445,11 +448,14 @@ rdom_faultinj_cpu_park_seen(void)
 void
 rdom_faultinj_cpu_park_gate(void)
 {
-	int i;
+	sbintime_t end;
 
-	for (i = 0; i < 10 * hz &&
-	    atomic_load_int(&rdom_faultinj_cpu_park_gate_v) != 0; i++)
-		pause("rdgate", 1);
+	end = sbinuptime() + 5 * SBT_1S;
+	spinlock_enter();
+	while (atomic_load_int(&rdom_faultinj_cpu_park_gate_v) != 0 &&
+	    sbinuptime() < end)
+		cpu_spinwait();
+	spinlock_exit();
 }
 
 /* A write of {count, ms} sleeps until cpu_parks reaches count. */
