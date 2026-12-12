@@ -839,7 +839,7 @@ migrator(int idx)
 
 	n = ncpu;
 	/* start on different CPUs: in step they stay on different CPUs */
-	for (cpu = idx % n;; cpu = (cpu + 1) % n) {
+	for (cpu = (idx / 8) % n;; cpu = (cpu + 1) % n) {
 		CPU_ZERO(&set);
 		CPU_SET(cpu, &set);
 		(void)cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1,
@@ -888,14 +888,15 @@ chk_c13(int unused __unused)
 	CK(loops > 0);
 	rate = loops * 1000000 / wall;		/* loops per millisecond */
 	CK(rate > 0);
-	for (i = 0; i < 4; i++) {
-		shm[i + 2] = 0;
-		(void)spawn(d, migrator, i + 2);
+	/* one cache line a thread: shared, the loop would be five times slower */
+	for (i = 1; i <= 4; i++) {
+		shm[i * 8] = 0;
+		(void)spawn(d, migrator, i * 8);
 	}
 	nsleep_ms(4000);
 	reap_all(NULL);
 	s = st_of(d);
-	loops = shm[2] + shm[3] + shm[4] + shm[5];
+	loops = shm[8] + shm[16] + shm[24] + shm[32];
 	charged = s.cpu_usage_ns - cal;
 	expect = loops * 1000000 / rate;
 	note("c13: four migrating threads made %ju loops, %ju loops a ms "
