@@ -236,6 +236,9 @@ ATF_TESTS_C+=	rdom_scremote_test
 TEST_METADATA.rdom_scremote_test+=	is_exclusive="true"
 ATF_TESTS_C+=	rdom_member_test
 TEST_METADATA.rdom_member_test+=	is_exclusive="true"
+# The memory counter of resource domains (rdom(4), slice E1): global counters.
+ATF_TESTS_C+=	rdom_mem_test
+TEST_METADATA.rdom_mem_test+=	is_exclusive="true"
 ATF_TESTS_C+=	kill_zombie
 .if ${MK_OPENSSL} != "no"
 ATF_TESTS_C+=	ktls_test
@@ -389,6 +392,8 @@ LIBADD.rdom_test+=			jail pthread util
 LIBADD.rdom_paths_test+=		jail pthread
 LIBADD.rdom_scremote_test+=		jail pthread
 LIBADD.rdom_member_test+=		jail pthread util procstat
+LIBADD.rdom_mem_test+=			pthread
+CFLAGS.rdom_mem_test+=			-I${SRCTOP}/sys
 CFLAGS.rdom_paths_test+=		-I${SRCTOP}/sys
 LIBADD.audit_token_test+=		bsm
 LIBADD.audit_token_helper+=		bsm

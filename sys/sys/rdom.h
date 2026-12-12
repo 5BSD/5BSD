@@ -23,6 +23,18 @@
 #define	RDOM_KEY_MAX		64
 #define	RDOM_DEPTH_MAX		32
 
+/* mem_limit: no limit.  A limit is at most RDOM_MEM_MAX. */
+#define	RDOM_MEM_UNLIMITED	((uint64_t)-1)
+#define	RDOM_MEM_MAX		((uint64_t)0x7fffffffffffffffULL)
+
+/* Memory counter token states (the test driver reports them). */
+enum rdom_charge_state {
+	RDOM_CH_FREE,
+	RDOM_CH_RESERVED,
+	RDOM_CH_COMMITTED,
+	RDOM_CH_BUSY			/* a cancel or release in progress */
+};
+
 /* rdom_open.flags */
 #define	RDOM_CREATE		0x1
 
@@ -89,6 +101,17 @@ struct rdom_state {
 	uint64_t	members;	/* processes in the domain, zombies
 					   included; 0 for the root domain */
 	uint64_t	reserved[1];
+	/*
+	 * Memory counter (slice E1).  Bytes, inclusive of descendants.  The
+	 * numbers are separate atomic loads, exact at quiescence.  Nothing
+	 * charges them before the VM integration (E4): they read 0, and
+	 * mem_limit RDOM_MEM_UNLIMITED, on every kernel.
+	 */
+	uint64_t	mem_limit;	/* RDOM_MEM_UNLIMITED if none */
+	uint64_t	mem_committed;
+	uint64_t	mem_reserved;
+	uint64_t	mem_failcnt;	/* reservations this limit refused */
+	uint64_t	charges;	/* tokens pinning this domain itself */
 };
 
 /* RDOM_INFO (CAP_RDOM_OBSERVE). */
@@ -200,6 +223,60 @@ int	rdom_attach_preflight(struct proc *p, struct prison *ppr,
 	    struct file *fp);
 
 /*
+ * Memory counter (rdom(4), slice E1).  A token is one reservation of bytes
+ * against a domain and every ancestor but the root; it has one owner at a
+ * time and the states below, each edge an atomic compare-and-set, so a
+ * second commit, cancel or release of the same token is detected on every
+ * kernel (counted, ignored; a panic with INVARIANTS) and charges nothing.
+ * A token that is not FREE holds a count in its domain.  The caller of
+ * rdom_charge_reserve() holds a count in the domain (a member count, a
+ * descriptor, a binding or another token).  A NULL domain, or the root, is
+ * not charged: the token still walks its states.
+ *
+ * Context.  reserve and commit take no lock and never sleep.  cancel and
+ * release take none either unless they drop the last count of a domain (a
+ * retired one, or one whose last member has gone): that drop takes rdom_lock,
+ * a sleep mutex, and then frees the domain (free(9), uifree()), so they must
+ * not be called from a spin lock or a critical section, and a caller's own
+ * locks must order before rdom_lock (rdom_lock is a leaf: it takes nothing
+ * and the code under it sleeps on nothing).  rdom_mem_set_limit() always
+ * takes rdom_lock.  A refusal by reserve leaves the token FREE.  E4 states
+ * which VM lock is held at its cancel of a failed fault.
+ */
+struct rdom_charge {
+	struct rdom	*rc_rd;
+	uint64_t	rc_bytes;
+	u_int		rc_state;	/* enum rdom_charge_state, atomic */
+};
+#define	RDOM_CHARGE_INITIALIZER	{ NULL, 0, RDOM_CH_FREE }
+
+/*
+ * What a reservation validated against: on success the lowest level's charged
+ * total and limit; on a refusal by the read-only pass the refusing level's
+ * (an ancestor's, if it refused), after a race the lowest level's.  For the
+ * test driver only: the one production symbol that exists for a test (no cost).
+ */
+struct rdom_mem_seen {
+	uint64_t	after;		/* charged total after it */
+	uint64_t	limit;		/* the limit it was checked against */
+};
+int	rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c,
+	    uint64_t n, struct rdom_mem_seen *seen);
+
+/* ENOMEM: a limit refused it.  EINVAL: n is 0 or above RDOM_MEM_MAX. */
+int	rdom_charge_reserve(struct rdom *rd, struct rdom_charge *c, uint64_t n);
+void	rdom_charge_commit(struct rdom_charge *c);
+void	rdom_charge_cancel(struct rdom_charge *c);
+void	rdom_charge_release(struct rdom_charge *c);
+/* EBUSY if the limit would be below committed + reserved. */
+/*
+ * The comparison includes the transient charge of a reservation that is being
+ * made and may still back out, so EBUSY can be spurious: retry.  A lowering
+ * never succeeds under usage that stays.
+ */
+int	rdom_mem_set_limit(struct rdom *rd, uint64_t limit);
+
+/*
  * Test-kernel fault injection (options RDOM_FAULT_INJECTION): pause points
  * and attach failure points.  The call sites are under the option.
  */
@@ -211,6 +288,9 @@ enum rdom_fi_pause {
 	RDOM_FI_JOIN_BEFORE_STORE,
 	RDOM_FI_RELEASE_BEFORE_LOCK,
 	RDOM_FI_REAP_BEFORE_RELEASE,
+	RDOM_FI_MEM_BEFORE_CAS,		/* limit read, charge not yet made */
+	RDOM_FI_MEM_AFTER_CAS,		/* charge made, not yet validated */
+	RDOM_FI_MEM_RMW,		/* inside the mutated plain subtract */
 	RDOM_FI_NPAUSE
 };
 enum rdom_fi_fail {
@@ -221,6 +301,12 @@ enum rdom_fi_fail {
 void	rdom_faultinj_pause(enum rdom_fi_pause point);
 int	rdom_faultinj_attach_fail(enum rdom_fi_fail point);
 struct rdom *rdom_faultinj_commit_mismatch(struct rdom *cur);
+extern u_int rdom_faultinj_mutate;
+void	rdom_faultinj_mem_repair(struct rdom *rd);
+bool	rdom_faultinj_mem_survive(void);
+int	rdom_faultinj_fget(struct thread *td, int fd, struct file **fpp,
+	    struct rdom **rdp);
+int	rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data);
 #endif
 
 #endif /* !_SYS_RDOM_H_ */
