@@ -105,7 +105,7 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertEqual(config['targets'], [target])
                 self.assertEqual(config['target-kind'], 'userland')
                 self.assertEqual(config['tests'], [])
-                self.assertIs(config['build-settings']['//tools/build/bazel/config:tests'], True)
+                self.assertIs(config['build-settings']['//tools/build/bazel/config:tests'], False)
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:tests_support'], 'yes')
                 self.assertIs(config['build-settings']['//tools/build/bazel/config:malloc_production'], True)
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)

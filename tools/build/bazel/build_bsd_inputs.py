@@ -128,6 +128,11 @@ def prepare(template, output, action, arch, kernel, jobs, production,
         settings = dict(selected.get('build-settings', {}))
         if item != 'kernel':
             settings.update(settings_from_profile)
+        if item == 'packages':
+            # The production pkgbase excludes the incomplete installed-test
+            # hierarchy. Test programs are qualified separately from this
+            # publication graph, regardless of the Make profile's WITH_TESTS.
+            settings['//tools/build/bazel/config:tests'] = False
         settings['//tools/build/bazel/config:malloc_production'] = bool(production)
         settings['//tools/build/bazel/config:build_jobs'] = jobs
         settings['//tools/build/bazel/config:source_packages'] = item == 'packages'
