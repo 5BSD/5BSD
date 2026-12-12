@@ -24,6 +24,7 @@
 #include <sys/param.h>
 #include <sys/cpuset.h>
 #include <sys/ioctl.h>
+#include <sys/jail.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/rdom.h>
@@ -37,6 +38,7 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <jail.h>
 #include <pthread.h>
 #include <pthread_np.h>
 #include <sched.h>
@@ -2013,6 +2015,277 @@ ATF_TC_BODY(c15_switch_cost, tc)
 	c15_report("the pair inside a quota that never throttles", d, rounds);
 }
 
+/* ----------------------------------------------------------------- C16 --- */
+
+/*
+ * Policy events elsewhere must not unmeter a thread (review 1, H1) and must
+ * not burn its credit (M1).  The churn: another domain gets a quota and loses
+ * it, and a process joins it, every few milliseconds, which is faster than a
+ * ULE slice, so a thread alone on its CPU meets no scheduler hook between two
+ * events.
+ */
+static void
+churn(int y, int rounds)
+{
+	pid_t p;
+	int i, status;
+
+	for (i = 0; i < rounds; i++) {
+		(void)cpu_set(y, 30 * MS, 100 * MS);
+		(void)cpu_set(y, UNLIM, 0);
+		if (i % 5 == 0) {
+			p = fork();
+			if (p == 0) {
+				_exit(rjoin(y) == 0 ? 0 : 1);
+			}
+			if (p > 0)
+				(void)waitpid(p, &status, 0);
+		}
+		nsleep_ms(10);
+	}
+}
+
+/* Pinned and alone: counts the time between clock reads that are close. */
+static void
+metered_spin(int idx)
+{
+	struct timespec a, b;
+	cpuset_t set;
+	uint64_t d;
+
+	CPU_ZERO(&set);
+	CPU_SET(ncpu - 1, &set);
+	(void)cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
+	    sizeof(set), &set);
+	clock_gettime(CLOCK_MONOTONIC, &a);
+	for (;;) {
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		d = (uint64_t)(b.tv_sec - a.tv_sec) * 1000000000ULL +
+		    (uint64_t)(b.tv_nsec - a.tv_nsec);
+		if (d < 2 * MS)
+			shm[idx] += d;
+		a = b;
+	}
+}
+
+static int
+chk_c16(int unused __unused)
+{
+	struct rdom_state s0, s1;
+	uint64_t q, n, ran;
+	int rfd, d, y;
+
+	q = 20 * MS;
+	rfd = root_fd();
+	d = mkdom(rfd, "c16", NULL);
+	y = mkdom(rfd, "c16y", NULL);
+	CK(cpu_set(d, q, 100 * MS) == 0);
+	shm[0] = 0;
+	(void)spawn(d, metered_spin, 0);
+	s0 = st_of(d);
+	churn(y, 300);
+	s1 = st_of(d);
+	n = s1.cpu_nr_periods - s0.cpu_nr_periods;
+	ran = shm[0];
+	note("c16: %ju periods, the thread ran %ju ns of its own count (quota "
+	    "%ju per period), charged %ju\n", (uintmax_t)n, (uintmax_t)ran,
+	    (uintmax_t)q, (uintmax_t)(s1.cpu_usage_ns - s0.cpu_usage_ns));
+	CK(n >= 20);
+	CK(ran <= (n + 1) * q + 150 * MS);	/* ran <= */
+	CK(ran >= n * q / 2);
+	return (0);
+}
+
+CPU_TC(c16_metered_through_policy_churn);
+ATF_TC_BODY(c16_metered_through_policy_churn, tc)
+{
+
+	GREEN(chk_c16, 0);
+}
+
+static int
+chk_c1c(int unused __unused)
+{
+	struct rdom_state s;
+	struct rdom_test_cpu t;
+	int rfd, d, y;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c1c", NULL);
+	y = mkdom(rfd, "c1c-y", NULL);
+	CK(cpu_set(d, 800 * MS, 1000 * MS) == 0);
+	pid = spawn(d, spin_forever, 0);
+	nsleep_ms(60);
+	churn(y, 10);
+	CK(kill(pid, SIGSTOP) == 0);
+	CK(wait_stopped(pid) == 0);
+	CK(info(d, &s) == 0);
+	CK(tstate(d, &t) == 0);
+	CK(s.cpu_usage_ns > 100 * MS);
+	CK(t.used == s.cpu_usage_ns);	/* credit returned, not burnt */
+	return (0);
+}
+
+CPU_TC(c1c_credit_returned_across_policy_events);
+ATF_TC_BODY(c1c_credit_returned_across_policy_events, tc)
+{
+
+	GREEN(chk_c1c, 0);
+}
+
+/* ----------------------------------------------------------------- C17 --- */
+
+/*
+ * Credit returned while a thread is parked wakes it before the boundary.  The
+ * boundary is held; a draw with no thread behind it fills the pool, the
+ * spinner parks, the draw is returned, and the spinner must run again.
+ */
+static int
+chk_c17(int unused __unused)
+{
+	uint64_t base;
+	int rfd, d;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c17", NULL);
+	CK(set_uint("debug.rdom.cpu_period_hold", 1) == 0);
+	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
+	CK(tc_op(d, RDOM_TEST_CPU_RESERVE, NULL) == 0);
+	base = parks_now();
+	(void)spawn(d, spin_forever, 0);
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	CK(tc_op(d, RDOM_TEST_CPU_RETURN, NULL) == 0);
+	/* it runs on the returned credit and parks again, no boundary came */
+	CK(parks_wait(base + 2, 10000) == 0);	/* parks_wait */
+	return (0);
+}
+
+CPU_TC(c17_early_wake_on_credit_return);
+ATF_TC_BODY(c17_early_wake_on_credit_return, tc)
+{
+
+	GREEN(chk_c17, 0);
+}
+
+CPU_TC(r17_returned_credit_wakes_nobody);
+ATF_TC_BODY(r17_returned_credit_wakes_nobody, tc)
+{
+
+	red_case(RDOM_CMUT_NO_RETURN_WAKE, chk_c17, 0, "parks_wait");
+}
+
+/* ----------------------------------------------------------------- C18 --- */
+
+/*
+ * A jail bound to a limited domain, its process attached and parked; the jail
+ * is removed: the process dies out of the park, the domain is reclaimed with
+ * nothing parked in it and the hooks stop.
+ */
+static int c18_jid;
+
+static void
+jail_spin(int idx)
+{
+
+	if (jail_attach(c18_jid) != 0)
+		_exit(10);
+	spin_forever(idx);
+}
+
+static int
+chk_c18(int unused __unused)
+{
+	struct rdom_test_cpu t0, t1;
+	struct rdom_state s;
+	char fdstr[16];
+	uint64_t base, id;
+	int rfd, d, status;
+	pid_t pid;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c18", &id);
+	CK(set_uint("debug.rdom.cpu_period_hold", 1) == 0);
+	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
+	snprintf(fdstr, sizeof(fdstr), "%d", d);
+	c18_jid = jail_setv(JAIL_CREATE, "name", "rdomcpu18", "path", "/",
+	    "persist", NULL, "rdom_fd", fdstr, NULL);
+	CK(c18_jid > 0);
+	base = parks_now();
+	pid = spawn(-1, jail_spin, 0);
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	CK(info(d, &s) == 0);
+	CK(s.members == 1);
+	CK(jail_remove(c18_jid) == 0);
+	CK(waitpid(pid, &status, 0) == pid);
+	nkids = 0;
+	CK(WIFSIGNALED(status));
+	/* nothing is left in the park; retire and let go: the domain is freed */
+	CK(tstate(d, &t0) == 0);
+	CK(t0.parked == 0);
+	CK(retire(d, id) == 0);
+	CK(close(d) == 0);
+	CK(tstate(rfd, &t0) == 0);
+	CK(pingpong(2000) == 0);
+	CK(tstate(rfd, &t1) == 0);
+	CK(t1.hooks == t0.hooks);	/* hooks stopped with the domain */
+	return (0);
+}
+
+CPU_TC(c18_jail_removal_with_a_parked_member);
+ATF_TC_BODY(c18_jail_removal_with_a_parked_member, tc)
+{
+
+	GREEN(chk_c18, 0);
+}
+
+/* ----------------------------------------------------------------- C19 --- */
+
+/*
+ * Who gets the budget: four spinners of one group on a quota of one CPU.  The
+ * counts each makes are reported; none may be starved.  (Linux hands runtime
+ * out in order of asking; here the thread that is woken or draws first wins
+ * each period, so shares are not promised equal.  This only finds a thread
+ * that never runs.)
+ */
+static int
+chk_c19(int unused __unused)
+{
+	uint64_t c[4], sum, min;
+	int rfd, d, i;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c19", NULL);
+	CK(cpu_set(d, 100 * MS, 100 * MS) == 0);
+	for (i = 0; i < 4; i++) {
+		shm[i] = 0;
+		(void)spawn(d, spin_forever, i);
+	}
+	nsleep_ms(5000);
+	sum = 0;
+	min = UINT64_MAX;
+	for (i = 0; i < 4; i++) {
+		c[i] = shm[i];
+		sum += c[i];
+		if (c[i] < min)
+			min = c[i];
+	}
+	note("c19: loops of four spinners on one CPU of quota: %ju %ju %ju %ju "
+	    "(min %ju of mean %ju)\n", (uintmax_t)c[0], (uintmax_t)c[1],
+	    (uintmax_t)c[2], (uintmax_t)c[3], (uintmax_t)min,
+	    (uintmax_t)(sum / 4));
+	CK(sum > 0);
+	CK(min * 20 >= sum / 4);	/* none is starved */
+	return (0);
+}
+
+CPU_TC(c19_no_spinner_is_starved);
+ATF_TC_BODY(c19_no_spinner_is_starved, tc)
+{
+
+	GREEN(chk_c19, 0);
+}
+
 /* ----------------------------------------------------------------- C14 --- */
 
 /* A kernel without the test option has none of the test hooks. */
@@ -2075,6 +2348,12 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, c13_migration);
 	ATF_TP_ADD_TC(tp, r13_migration_double_charge);
 	ATF_TP_ADD_TC(tp, c15_switch_cost);
+	ATF_TP_ADD_TC(tp, c16_metered_through_policy_churn);
+	ATF_TP_ADD_TC(tp, c1c_credit_returned_across_policy_events);
+	ATF_TP_ADD_TC(tp, c17_early_wake_on_credit_return);
+	ATF_TP_ADD_TC(tp, r17_returned_credit_wakes_nobody);
+	ATF_TP_ADD_TC(tp, c18_jail_removal_with_a_parked_member);
+	ATF_TP_ADD_TC(tp, c19_no_spinner_is_starved);
 	ATF_TP_ADD_TC(tp, c14_production_kernel);
 	return (atf_no_error());
 }
