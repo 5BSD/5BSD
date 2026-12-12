@@ -232,11 +232,7 @@ def verify_kernel_artifact(qualification, arch):
     if (binding.get("manifest") != "artifacts/manifest.json" or
             binding.get("sha256") != hashlib.sha256(manifest_bytes).hexdigest()):
         raise SystemExit("kernel artifact manifest is not hash-bound by its receipt")
-    if arch == "amd64":
-        expected_name = "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar"
-    elif arch == "aarch64":
-        expected_name = "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar"
-    else:
+    if arch not in PACKAGE_IMPORTER.KERNEL_TREE_OUTPUTS:
         raise SystemExit("Bazel kernel packages are declared only for AMD64 and ARM64")
     identity_target, _, _ = PACKAGE_IMPORTER.TARGETS[arch]
     if (receipt.get("status") != "passed" or receipt.get("target_kind") != "userland" or
@@ -245,7 +241,7 @@ def verify_kernel_artifact(qualification, arch):
         raise SystemExit("package qualification receipt does not name the GENERIC identity target")
     outputs = [row for row in _target_outputs(manifest, identity_target)
                if isinstance(row, dict) and isinstance(row.get("name"), str) and
-               row["name"] == expected_name]
+               PACKAGE_IMPORTER._is_kernel_tree_output(row["name"], arch)]
     if len(outputs) != 1:
         raise SystemExit("GENERIC target must emit exactly one expected kernel artifact")
     output = outputs[0]

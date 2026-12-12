@@ -23,6 +23,17 @@ TARGETS = {
     "aarch64": ("//:arm64_system_packages_with_kernel_identity", "arm64_system_packages", "aarch64"),
 }
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+KERNEL_TREE_OUTPUTS = {
+    "amd64": "sys/amd64/conf/generic_kernel_build_tree.tar",
+    "aarch64": "sys/arm64/conf/generic_kernel_build_tree.tar",
+}
+
+
+def _is_kernel_tree_output(name, arch):
+    """Match only the selected architecture's kernel-platform output path."""
+    suffix = re.escape(KERNEL_TREE_OUTPUTS[arch])
+    return re.fullmatch(
+        r"bazel-out/freebsd-opt-ST-[0-9a-f]{12}/bin/" + suffix, name) is not None
 
 
 def _unique_object(pairs):
@@ -137,16 +148,13 @@ def _selected_packages(qualification, receipt, manifest, arch, target_label,
     rows = []
     seen_outputs, seen_files, seen_basenames = set(), set(), set()
     expected_dir = "bazel-out/freebsd-opt/bin/" + target_directory + "/"
-    kernel_tree = {
-        "amd64": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
-        "aarch64": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
-    }[arch]
     for output in outputs:
         if not isinstance(output, dict):
             raise ValueError("malformed artifact output")
         name = output.get("name")
         if (not isinstance(name, str) or
-                (not name.startswith(expected_dir) and name != kernel_tree)):
+                (not name.startswith(expected_dir) and
+                 not _is_kernel_tree_output(name, arch))):
             raise ValueError("artifact output does not belong to selected package target")
         if name in seen_outputs:
             raise ValueError("duplicate artifact output name: " + name)

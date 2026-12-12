@@ -23,6 +23,17 @@ SPEC.loader.exec_module(IMPORTER)
 
 
 class PackageImporterTest(unittest.TestCase):
+    def test_kernel_tree_path_requires_selected_architecture_transition(self):
+        self.assertTrue(IMPORTER._is_kernel_tree_output(
+            "bazel-out/freebsd-opt-ST-0123456789ab/bin/sys/amd64/conf/"
+            "generic_kernel_build_tree.tar", "amd64"))
+        self.assertFalse(IMPORTER._is_kernel_tree_output(
+            "bazel-out/freebsd-opt/bin/sys/amd64/conf/"
+            "generic_kernel_build_tree.tar", "amd64"))
+        self.assertFalse(IMPORTER._is_kernel_tree_output(
+            "bazel-out/freebsd-opt-ST-0123456789ab/bin/sys/arm64/conf/"
+            "generic_kernel_build_tree.tar", "amd64"))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -169,7 +180,7 @@ class PackageImporterTest(unittest.TestCase):
     def test_accepts_only_expected_kernel_tree_as_aggregate_side_output(self):
         manifest = json.loads(self.manifest_path.read_text())
         manifest["targets"][0]["outputs"].append({
-            "name": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
+            "name": "bazel-out/freebsd-opt-ST-0123456789ab/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
             "file": "files/kernel-tree.tar",
             "sha256": hashlib.sha256(b"kernel-tree").hexdigest(),
             "size": len(b"kernel-tree"), "mode": "0444",

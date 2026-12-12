@@ -89,7 +89,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             (capture / "bundle.tar").write_bytes(payload)
             manifest = {"format": 1, "targets": [{
                 "target": {"label": "//:arm64_system_packages_with_kernel_identity"},
-                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
+                "outputs": [{"name": "bazel-out/freebsd-opt-ST-0123456789ab/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
                              "file": "bundle.tar", "size": len(payload),
                              "sha256": hashlib.sha256(payload).hexdigest()}]}]}
             encoded = json.dumps(manifest).encode()
@@ -228,7 +228,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             bundle_bytes = bundle_path.read_bytes()
             kernel_manifest = {"format": 1, "targets": [{
                 "target": {"label": "//:amd64_system_packages_with_kernel_identity"},
-                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
+                "outputs": [{"name": "bazel-out/freebsd-opt-ST-0123456789ab/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
                              "file": "bundle.tar", "size": len(bundle_bytes),
                              "sha256": bundle_hash}]}]}
             kernel_manifest_bytes = json.dumps(kernel_manifest).encode()
@@ -322,7 +322,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             bundle_bytes = bundle.read_bytes()
             kernel_manifest = {"format": 1, "targets": [{
                 "target": {"label": "//:arm64_system_packages_with_kernel_identity"},
-                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
+                "outputs": [{"name": "bazel-out/freebsd-opt-ST-0123456789ab/bin/sys/arm64/conf/generic_kernel_build_tree.tar",
                              "file": "bundle.tar", "size": len(bundle_bytes),
                              "sha256": bundle_hash}]}]}
             kernel_manifest_bytes = json.dumps(kernel_manifest).encode()
@@ -394,7 +394,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             bundle_bytes = bundle_path.read_bytes()
             manifest = {"format": 1, "targets": [{
                 "target": {"label": "//:amd64_system_packages_with_kernel_identity"},
-                "outputs": [{"name": "bazel-out/freebsd-opt/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
+                "outputs": [{"name": "bazel-out/freebsd-opt-ST-0123456789ab/bin/sys/amd64/conf/generic_kernel_build_tree.tar",
                              "file": "bundle.tar", "size": len(bundle_bytes),
                              "sha256": bundle_hash}]}]}
             payload = json.dumps(manifest).encode()
