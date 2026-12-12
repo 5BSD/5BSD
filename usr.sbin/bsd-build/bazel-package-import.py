@@ -344,7 +344,7 @@ def import_packages(receipt_path, manifest_path, candidate, *, pkg_tool,
         kernel_identity.mkdir(mode=0o700)
         kernel_output = kernel_identity / "kernel"
         extraction = subprocess.run([str(tar_tool), "-xOf", str(kernel_rows[0]),
-                                     "boot/kernel/kernel"], check=False,
+                                     "/boot/kernel/kernel"], check=False,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if extraction.returncode or not extraction.stdout:
             raise ValueError("cannot extract the package kernel identity")

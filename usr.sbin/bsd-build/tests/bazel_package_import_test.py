@@ -64,7 +64,12 @@ class PackageImporterTest(unittest.TestCase):
         self.pkg_tool.chmod(0o755)
         Path(str(self.source) + ".meta.json").write_text(json.dumps(self.metadata))
         self.tar_tool = self.root / "tar-mock.py"
-        self.tar_tool.write_text("#!" + sys.executable + "\nimport sys\nsys.stdout.buffer.write(b'kernel-bytes')\n")
+        self.tar_tool.write_text(
+            "#!" + sys.executable + "\n"
+            "import sys\n"
+            "if sys.argv[-1] != '/boot/kernel/kernel':\n"
+            "    raise SystemExit(1)\n"
+            "sys.stdout.buffer.write(b'kernel-bytes')\n")
         self.tar_tool.chmod(0o755)
         self.arch = "amd64"
         self.target = "//:amd64_system_packages_with_kernel_identity"
