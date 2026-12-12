@@ -42,7 +42,7 @@ enum rdom_charge_state {
 #define	RDOM_STATE_ALIVE	0
 #define	RDOM_STATE_RETIRED	1
 
-/* Enforcement feature bits: version 1 implements none. */
+/* Enforcement feature bits (kern.rdom.features, rdom_state.capabilities). */
 #define	RDOM_CAP_CPU_BANDWIDTH	0x1ULL
 #define	RDOM_CAP_CPU_WEIGHT	0x2ULL
 #define	RDOM_CAP_MEMORY		0x4ULL
@@ -305,7 +305,9 @@ int	rdom_mem_set_limit(struct rdom *rd, uint64_t limit);
  * CPU bandwidth (rdom(4), slice E2).  ULE timeshare only.  Per thread state
  * is the first member of the ULE td_sched, which follows struct thread.
  * rc_grp is the group (the quota domain on the process's chain) the thread
- * is charged to, valid only while rc_gen equals the global generation; the
+ * is charged to (valid for as long as the thread is a member of a domain at or
+ * below the group's: moves only deepen and a domain is freed with no member);
+ * rc_resolved is 0 when a policy event asks for the lookup again.  The
  * thread holds rc_credit nanoseconds of the group's budget, drawn in epoch
  * rc_epoch, only while it is running.  rc_t0 is the start of the run not yet
  * charged (0: none).  The scheduler fields are protected by the thread lock
@@ -316,7 +318,7 @@ struct td_rdomcpu {
 	struct rdom_cpu	*rc_grp;
 	uint64_t	 rc_credit;
 	sbintime_t	 rc_t0;
-	u_int		 rc_gen;
+	u_int		 rc_resolved;
 	u_int		 rc_epoch;
 	u_int		 rc_parking;	/* in the park, sleep add to wake */
 };
@@ -335,6 +337,7 @@ void	rdom_cpu_fork_exit(struct thread *td);
 void	rdom_cpu_thread_exit(struct thread *td);
 bool	rdom_cpu_class_ok(struct thread *td, u_short type);
 int	rdom_cpu_member_ok(struct proc *p, struct rdom *tgt);
+int	rdom_cpu_member_ok_locked(struct proc *p, struct rdom *tgt);
 void	rdom_cpu_moved(struct proc *p);
 int	rdom_cpu_set(struct rdom *rd, uint64_t quota, uint64_t period);
 void	rdom_cpu_fill(struct rdom_cpu *g, struct rdom_state *st);

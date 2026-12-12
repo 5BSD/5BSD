@@ -38,13 +38,13 @@
 #endif
 #include <sys/limits.h>
 #include <sys/lock.h>
-#include <sys/rdom.h>
 #include <sys/mutex.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/posix4.h>
 #include <sys/ptrace.h>
 #include <sys/racct.h>
+#include <sys/rdom.h>
 #include <sys/resourcevar.h>
 #include <sys/rtprio.h>
 #include <sys/rwlock.h>

@@ -36,13 +36,13 @@
 #include <sys/asan.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
-#include <sys/rdom.h>
 #include <sys/msan.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/bitstring.h>
 #include <sys/epoch.h>
 #include <sys/rangelock.h>
+#include <sys/rdom.h>
 #include <sys/resourcevar.h>
 #include <sys/sdt.h>
 #include <sys/smp.h>

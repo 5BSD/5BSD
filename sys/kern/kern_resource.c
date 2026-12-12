@@ -37,6 +37,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/queue.h>
+#include <sys/rdom.h>
 #include <sys/sdt.h>
 #include <sys/sysproto.h>
 #include <sys/capsicum.h>
@@ -44,7 +45,6 @@
 #include <sys/filedesc.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
-#include <sys/rdom.h>
 #include <sys/malloc.h>
 #include <sys/mutex.h>
 #include <sys/priv.h>
@@ -513,12 +513,6 @@ rtp_to_pri(struct rtprio *rtp, struct thread *td)
 {
 	u_char  newpri, oldclass, oldpri;
 
-	/*
-	 * rdom(4) CPU bandwidth: a thread of a limited domain stays timeshare
-	 * (the caller holds the process lock).
-	 */
-	if (!rdom_cpu_class_ok(td, rtp->type))
-		return (EPERM);
 	switch (RTP_PRIO_BASE(rtp->type)) {
 	case RTP_PRIO_REALTIME:
 		if (rtp->prio > RTP_PRIO_MAX)
@@ -538,6 +532,14 @@ rtp_to_pri(struct rtprio *rtp, struct thread *td)
 	default:
 		return (EINVAL);
 	}
+
+	/*
+	 * rdom(4) CPU bandwidth: a thread of a limited domain stays timeshare
+	 * (the caller holds the process lock).  After the checks of the
+	 * request, so an invalid one answers as it always did.
+	 */
+	if (!rdom_cpu_class_ok(td, rtp->type))
+		return (EPERM);
 
 	thread_lock(td);
 	oldclass = td->td_pri_class;

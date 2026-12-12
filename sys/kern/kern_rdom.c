@@ -1520,7 +1520,14 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 	rm.rm_cur = rdom_faultinj_commit_mismatch(rm.rm_cur);
 #endif
 	PROC_LOCK(p);
-	error = rdom_move_commit(p, &rm, &old);
+	/*
+	 * A thread may have left the timeshare class since the check of
+	 * prepare, by another process's rtprio(2): the process lock orders
+	 * that with this commit.  (A jail attach cannot be refused here.)
+	 */
+	error = rdom_cpu_member_ok_locked(p, rm.rm_acq);
+	if (error == 0)
+		error = rdom_move_commit(p, &rm, &old);
 	PROC_UNLOCK(p);
 	if (error != 0) {
 		rdom_move_abort(&rm);

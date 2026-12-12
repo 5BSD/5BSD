@@ -393,9 +393,12 @@ The quota bounds the CPU time the timeshare threads of all member processes
 may use, those of descendant domains included, on all CPUs together, in each
 period.
 A domain may carry a quota only if no ancestor and no descendant does
-.Pq Er EBUSY ;
-a thread is charged to the one quota domain on its chain.
-It also fails with
+.Pq Er EBUSY .
+So an administrator can no longer set one on a domain after the holder of a
+domain below it (a jail's root may create domains) set one there: set the
+quota first.
+A thread is charged to the one quota domain on its chain.
+Setting a quota also fails with
 .Er EBUSY
 while a member thread is not in the timeshare class, and with
 .Er EINVAL
@@ -426,15 +429,19 @@ A domain that was idle starts a period with its whole quota.
 When a domain is out of budget its threads sleep in the kernel, at their return
 to user mode and holding no lock, until the next boundary or until another
 thread returns unused credit.
-The sleep ends at once for a fatal signal, for
+The sleep ends at once for a fatal signal and for
 .Xr thread_single 9
 (exec, exit,
 .Xr rdom_join 2 ,
-jail attach) and for a stop by a debugger or
-.Dv SIGSTOP ;
-a thread that leaves the sleep so, and a thread that receives a signal it
-handles, runs one more scheduler tick before it is asked to sleep again, and
-that time is debt.
+jail attach), and a thread that leaves it so runs one more scheduler tick
+before it is asked to sleep again; that time is debt.
+A stop (
+.Dv SIGSTOP ,
+a debugger) does not end it: the thread is stopped in the sleep and goes on
+sleeping after it continues, until the budget is back.
+A thread that comes to the park with a signal pending, handled or not, leaves
+it for that signal first: the signal is taken, and the thread parks before any
+user code of it, the handler's included, runs.
 .Pp
 Over any N consecutive periods the CPU time charged to the domain is at most
 N times the quota plus the overshoot

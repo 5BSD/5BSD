@@ -49,6 +49,7 @@
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
+#include <sys/rdom.h>
 #include <sys/resource.h>
 #include <sys/resourcevar.h>
 #include <sys/runq.h>
@@ -61,7 +62,6 @@
 #include <sys/turnstile.h>
 #include <sys/umtxvar.h>
 #include <sys/vmmeter.h>
-#include <sys/rdom.h>
 #include <sys/cpuset.h>
 #include <sys/sbuf.h>
 
