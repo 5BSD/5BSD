@@ -53,6 +53,20 @@ def frontend_setting_arguments(settings, jobs):
     return setting_arguments(dict(settings, **{label: jobs}))
 
 
+def source_receipt_path(value, *, required=False):
+    """Validate an optional provenance input; any supplied receipt is bound."""
+    if value is None:
+        if required:
+            raise ValueError('source package graph requires a source-provenance receipt')
+        return None
+    receipt_input = Path(value).absolute()
+    receipt = receipt_input.resolve(strict=True)
+    if (receipt_input.is_symlink() or not receipt.is_file() or
+            not receipt.is_relative_to('/usr/obj')):
+        raise ValueError('source-provenance receipt must be a regular file under /usr/obj')
+    return receipt
+
+
 def compiler_triple_settings(settings, target_arch, target_kind, receipt):
     """Bind LLVM's host and target triples to the selected SDK/target split."""
     result = dict(settings)
@@ -544,15 +558,8 @@ def _qualify(config, args, state):
     source_packages = config.get('build-settings', {}).get('//tools/build/bazel/config:source_packages', False)
     if type(source_packages) is not bool:
         raise ValueError('source_packages must be an explicit boolean build setting')
-    source_receipt = None
-    if source_packages:
-        if args.source_receipt is None:
-            raise ValueError('source package graph requires a source-provenance receipt')
-        source_receipt_input = args.source_receipt.absolute()
-        source_receipt = source_receipt_input.resolve(strict=True)
-        if (source_receipt_input.is_symlink() or not source_receipt.is_file() or
-                not source_receipt.is_relative_to('/usr/obj')):
-            raise ValueError('source-provenance receipt must be a regular file under /usr/obj')
+    source_receipt = source_receipt_path(args.source_receipt,
+                                         required=source_packages)
     host_artifacts_only = config.get('target-kind') in ('kernel', 'standalone') or args.target_arch != 'amd64'
     verification = {}
     for field in ('inputs', 'execution_host_dependencies'):
@@ -644,7 +651,7 @@ def _qualify(config, args, state):
               '--profile='+str(profile_path),
               '--execution_log_'+log_format+'_file='+str(log_path),'--noexecution_log_sort',
               *['--distdir='+str(p) for p in distdirs],*settings,*config['targets']]
-        if source_receipt:
+        if source_packages:
             command_index = argv.index('test' if config['tests'] else 'build')
             argv[command_index + 1:command_index + 1] = [
                 '--repo_env=BSD_SOURCE_RECEIPT=' + str(source_receipt),

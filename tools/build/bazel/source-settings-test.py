@@ -10,10 +10,34 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 from userland_sdk import verify_profile
-from source_graph import frontend_setting_arguments, compiler_triple_settings, setting_arguments, platform_arguments, execution_log_format, action_cache_settings, prepare_action_cache, build_state_directory, validate_sdk_toolchains
+from source_graph import frontend_setting_arguments, compiler_triple_settings, setting_arguments, platform_arguments, execution_log_format, action_cache_settings, prepare_action_cache, build_state_directory, validate_sdk_toolchains, source_receipt_path
 
 
 class SettingsTest(unittest.TestCase):
+    def test_optional_source_receipt_is_still_bound_when_supplied(self):
+        with tempfile.TemporaryDirectory(dir='/usr/obj') as directory:
+            receipt = Path(directory) / 'source-provenance.json'
+            receipt.write_text('{}\n')
+            self.assertEqual(source_receipt_path(receipt), receipt.resolve())
+            with self.assertRaisesRegex(ValueError, 'requires a source-provenance receipt'):
+                source_receipt_path(None, required=True)
+            self.assertIsNone(source_receipt_path(None))
+
+    def test_source_receipt_must_be_regular_and_under_obj(self):
+        with tempfile.TemporaryDirectory(dir='/usr/obj') as directory:
+            root = Path(directory)
+            target = root / 'source.json'
+            target.write_text('{}\n')
+            link = root / 'source-link.json'
+            link.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, 'regular file under /usr/obj'):
+                source_receipt_path(link)
+        with tempfile.TemporaryDirectory() as directory:
+            receipt = Path(directory) / 'source.json'
+            receipt.write_text('{}\n')
+            with self.assertRaisesRegex(ValueError, 'regular file under /usr/obj'):
+                source_receipt_path(receipt)
+
     def test_frontend_cpu_budget(self):
         label = '//tools/build/bazel/config:build_jobs'
         self.assertEqual(frontend_setting_arguments({}, 16), ['--'+label+'=16'])
