@@ -349,6 +349,28 @@ spawn(int dfd, void (*body)(int), int arg)
 	return (pid);
 }
 
+/*
+ * As spawn(), without waiting for the child to say it is in: a child whose
+ * group is out of budget parks before it can (the caller waits for the park).
+ */
+static pid_t
+spawn_async(int dfd, void (*body)(int), int arg)
+{
+	pid_t pid;
+
+	ATF_REQUIRE(nkids < MAXKIDS);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (dfd >= 0 && rjoin(dfd) != 0)
+			_exit(10);
+		body(arg);
+		_exit(0);
+	}
+	kids[nkids++] = pid;
+	return (pid);
+}
+
 /* Kill and wait for every child; their rusage in ns summed into *cpu_ns. */
 static void
 reap_all(uint64_t *cpu_ns)
@@ -813,7 +835,8 @@ migrator(int idx)
 	int cpu, n;
 
 	n = ncpu;
-	for (cpu = 0;; cpu = (cpu + 1) % n) {
+	/* start on different CPUs: in step they stay on different CPUs */
+	for (cpu = idx % n;; cpu = (cpu + 1) % n) {
 		CPU_ZERO(&set);
 		CPU_SET(cpu, &set);
 		(void)cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_TID, -1,
@@ -2092,7 +2115,8 @@ chk_c16(int unused __unused)
 	    (uintmax_t)q, (uintmax_t)(s1.cpu_usage_ns - s0.cpu_usage_ns));
 	CK(n >= 20);
 	CK(ran <= (n + 1) * q + 150 * MS);	/* ran <= */
-	CK(ran >= n * q / 2);
+	/* not starved: by the kernel's charge (the count misses what the host stops) */
+	CK(s1.cpu_usage_ns - s0.cpu_usage_ns >= n * q / 2);
 	return (0);
 }
 
@@ -2153,7 +2177,7 @@ chk_c17(int unused __unused)
 	CK(cpu_set(d, 1 * MS, 1000 * MS) == 0);
 	CK(tc_op(d, RDOM_TEST_CPU_RESERVE, NULL) == 0);
 	base = parks_now();
-	(void)spawn(d, spin_forever, 0);
+	(void)spawn_async(d, spin_forever, 0);
 	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
 	CK(tc_op(d, RDOM_TEST_CPU_RETURN, NULL) == 0);
 	/* it runs on the returned credit and parks again, no boundary came */
