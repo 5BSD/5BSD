@@ -39,9 +39,6 @@
 #include <unistd.h>
 
 /* The feature bits a kernel with nested CPU quotas reports (rdom.h). */
-#ifndef RDOM_CAP_CPU_NESTED
-#define	RDOM_CAP_CPU_NESTED	0x8ULL
-#endif
 #define	RDOM_CAPS_NOW	(RDOM_CAP_CPU_BANDWIDTH | RDOM_CAP_CPU_NESTED)
 
 static int ctl = -1;

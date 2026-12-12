@@ -417,6 +417,41 @@ rdom_faultinj_cpu_parked(u_int n)
 	wakeup(&rdom_faultinj_cpu_parks);
 }
 
+/*
+ * The order of the park (review 2, M1).  A parker that has looked at the
+ * budget and found none counts itself in cpu_park_seen; with the mutation
+ * RDOM_CMUT_PARK_CHECK_FIRST it then waits here, between looking and
+ * publishing itself, for as long as cpu_park_gate is set, which is the window
+ * the order before the fix had.  Bounded, so a test that dies cannot leave a
+ * thread here.
+ */
+static uint64_t rdom_faultinj_cpu_park_seen_n;
+SYSCTL_U64(_debug_rdom, OID_AUTO, cpu_park_seen, CTLFLAG_RD,
+    &rdom_faultinj_cpu_park_seen_n, 0,
+    "Test kernel only: parks that found the budget exhausted");
+
+static u_int rdom_faultinj_cpu_park_gate_v;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, cpu_park_gate, CTLFLAG_RW,
+    &rdom_faultinj_cpu_park_gate_v, 0,
+    "Test kernel only: hold a mutated parker between looking and publishing");
+
+void
+rdom_faultinj_cpu_park_seen(void)
+{
+
+	atomic_add_64(&rdom_faultinj_cpu_park_seen_n, 1);
+}
+
+void
+rdom_faultinj_cpu_park_gate(void)
+{
+	int i;
+
+	for (i = 0; i < 10 * hz &&
+	    atomic_load_int(&rdom_faultinj_cpu_park_gate_v) != 0; i++)
+		pause("rdgate", 1);
+}
+
 /* A write of {count, ms} sleeps until cpu_parks reaches count. */
 static int
 rdom_faultinj_cpu_parks_wait_sysctl(SYSCTL_HANDLER_ARGS)

@@ -55,14 +55,6 @@
 #define	UNLIM	RDOM_CPU_UNLIMITED
 #define	MS	1000000ULL
 
-/* Nested quotas (design rev 4, section 000); defined here for an older header. */
-#ifndef RDOM_CAP_CPU_NESTED
-#define	RDOM_CAP_CPU_NESTED	0x8ULL
-#endif
-#ifndef RDOM_CPU_NEST_MAX
-#define	RDOM_CPU_NEST_MAX	4
-#endif
-
 static int ctl = -1;
 static uint64_t boot[2];
 static int ncpu;
@@ -3015,10 +3007,6 @@ ATF_TC_BODY(c17g_park_publishes_before_it_looks, tc)
 
 	GREEN(chk_c17g, 0);
 }
-
-#ifndef RDOM_CMUT_PARK_CHECK_FIRST
-#define	RDOM_CMUT_PARK_CHECK_FIRST	0x200
-#endif
 
 CPU_TC(r17g_park_looks_before_it_publishes);
 ATF_TC_BODY(r17g_park_looks_before_it_publishes, tc)

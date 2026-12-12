@@ -5,12 +5,14 @@
  */
 
 /*
- * Resource domains: CPU bandwidth (rdom(4), slice E2; design
+ * Resource domains: CPU bandwidth (rdom(4), slices E2 and E2N; design
  * rdom-e2-cpu-quota.md).
  *
  * A domain with a quota (nanoseconds per period) bounds the CPU time that
  * the threads of its members, descendant domains included, may consume per
- * period.  Only the ULE scheduler is hooked.
+ * period.  Only the ULE scheduler is hooked.  Quotas nest: the effective
+ * quota of a thread is the least over the limited domains on its chain (at
+ * most RDOM_CPU_NEST_MAX), and the thread keeps one credit at each level.
  *
  * Budget.  The group's budget is one 64-bit word, "bw": the epoch tag of the
  * period (24 bits) and the budget used in it (40 bits).  Used is time spent
@@ -30,6 +32,12 @@
  * no kernel lock is held.  A per-CPU one-shot callout ends the credit of the
  * thread running on that CPU; a per-group callout, armed only while the group
  * is active, ends the period.
+ *
+ * Levels.  A thread draws at every level of its chain, innermost first, all
+ * or nothing: a refusal at one level returns what was drawn at the inner ones
+ * and the thread parks on the group that refused.  A run is charged to every
+ * level, and every level returns its own credit with its own epoch test, so
+ * the protocol of one group is repeated, not changed, at each level.
  *
  * Locks.  rdom_cpu_sx serializes policy changes and is taken before rdom_lock
  * and allproc_lock; g->lock (a leaf) serializes the period boundary against a
@@ -83,6 +91,9 @@ static MALLOC_DEFINE(M_RDOMCPU, "rdomcpu", "Resource domain CPU bandwidth");
 
 static void rdc_period(void *arg);
 static void rdc_expire(void *arg);
+#ifdef RDOM_FAULT_INJECTION
+static void rdc_phantom_forget(struct rdom_cpu *g);
+#endif
 
 #define	BW_USED_BITS	40
 #define	BW_USED_MASK	((1ULL << BW_USED_BITS) - 1)
@@ -113,7 +124,7 @@ struct rdom_cpu {
 struct rdc_pc {
 	struct callout	co;
 	struct thread	*td;		/* the thread the timer is armed for */
-	struct rdom_cpu	*wake;		/* whose parked threads to wake */
+	struct rdom_cpu	*wake[RDOM_CPU_NEST_MAX];	/* whose parked to wake */
 #ifdef RDOM_FAULT_INJECTION
 	u_int		parks;		/* parks switched out, to be told */
 #endif
@@ -172,6 +183,55 @@ rdc_flag_ast(struct thread *td)
 	atomic_set_int((volatile u_int *)&td->td_ast, TDAI(TDA_RDOMCPU));
 }
 
+/*
+ * The groups whose parked threads a return made runnable.  The caller wakes
+ * them where it may (a scheduler hook defers them to the next switch in).
+ */
+struct rdc_wake {
+	struct rdom_cpu	*g[RDOM_CPU_NEST_MAX];
+	u_int		n;
+};
+
+static void
+rdc_wake_add(struct rdc_wake *w, struct rdom_cpu *g)
+{
+	u_int i;
+
+	for (i = 0; i < w->n; i++)
+		if (w->g[i] == g)
+			return;
+	w->g[w->n++] = g;
+}
+
+static void
+rdc_wake_run(struct rdc_wake *w)
+{
+	u_int i;
+
+	for (i = 0; i < w->n; i++)
+		wakeup(w->g[i]);
+	w->n = 0;
+}
+
+/* Hand the wakes to the next switch in on this CPU (a slot is not reused). */
+static void
+rdc_wake_defer(struct rdc_pc *pc, struct rdc_wake *w)
+{
+	u_int i, j;
+
+	for (i = 0; i < w->n; i++) {
+		for (j = 0; j < RDOM_CPU_NEST_MAX; j++) {
+			if (pc->wake[j] == w->g[i])
+				break;
+			if (pc->wake[j] == NULL) {
+				pc->wake[j] = w->g[i];
+				break;
+			}
+		}
+	}
+	w->n = 0;
+}
+
 static bool
 rdc_throttled(struct rdom_cpu *g)
 {
@@ -227,16 +287,49 @@ rdc_add_debt(struct rdom_cpu *g, uint64_t d, bool canarm)
 }
 
 /*
- * Charge the time the thread has run since its cursor.  Within its credit and
- * epoch the time is already counted in used; beyond it, or in a later epoch,
- * it is debt.  A credit of a past epoch is void (its reservation went with
- * the epoch) and only the time since the boundary is charged to the new one.
+ * Charge the time a thread ran to one level.  Within the credit and epoch of
+ * the level the time is already counted in used; beyond it, or in a later
+ * epoch, it is debt.  A credit of a past epoch is void (its reservation went
+ * with the epoch) and only the time since the boundary is charged to the new
+ * one.
  */
 static void
-rdc_charge(struct td_rdomcpu *tr, struct rdom_cpu *g, sbintime_t now,
+rdc_charge_lvl(struct td_rdomcpu_lvl *l, uint64_t ran, sbintime_t now,
     bool canarm)
 {
-	uint64_t ran, w, d, since;
+	struct rdom_cpu *g;
+	uint64_t w, d, since;
+
+	g = l->lv_grp;
+	atomic_add_64(&g->usage, ran);
+	SDT_PROBE3(rdom, , , cpu__charge, g, ran, l->lv_credit);
+	w = atomic_load_64(&g->bw);
+	if (l->lv_epoch == bw_epoch(w) || RDC_MUT(RDOM_CMUT_HONOR_STALE)) {
+		if (ran <= l->lv_credit) {
+			l->lv_credit -= ran;
+			return;
+		}
+		d = ran - l->lv_credit;
+	} else {
+		since = sbt2ns_up(now -
+		    (sbintime_t)atomic_load_64((volatile uint64_t *)
+		    &g->epoch_start));
+		d = ran < since ? ran : since;
+	}
+	l->lv_credit = 0;
+	if (d != 0)
+		rdc_add_debt(g, d, canarm);
+}
+
+/*
+ * Charge the time the thread has run since its cursor: one run, charged to
+ * every level of its chain.
+ */
+static void
+rdc_charge(struct td_rdomcpu *tr, sbintime_t now, bool canarm)
+{
+	uint64_t ran;
+	u_int i;
 
 	if (tr->rc_t0 == 0) {
 		tr->rc_t0 = now;
@@ -249,36 +342,22 @@ rdc_charge(struct td_rdomcpu *tr, struct rdom_cpu *g, sbintime_t now,
 	if (RDC_MUT(RDOM_CMUT_DOUBLE_CHARGE))
 		ran *= 2;
 	RDC_HOOK_CHARGE();
-	atomic_add_64(&g->usage, ran);
-	SDT_PROBE3(rdom, , , cpu__charge, g, ran, tr->rc_credit);
-	w = atomic_load_64(&g->bw);
-	if (tr->rc_epoch == bw_epoch(w) || RDC_MUT(RDOM_CMUT_HONOR_STALE)) {
-		if (ran <= tr->rc_credit) {
-			tr->rc_credit -= ran;
-			return;
-		}
-		d = ran - tr->rc_credit;
-	} else {
-		since = sbt2ns_up(now -
-		    (sbintime_t)atomic_load_64((volatile uint64_t *)
-		    &g->epoch_start));
-		d = ran < since ? ran : since;
-	}
-	tr->rc_credit = 0;
-	if (d != 0)
-		rdc_add_debt(g, d, canarm);
+	for (i = 0; i < tr->rc_n; i++)
+		rdc_charge_lvl(&tr->rc_lv[i], ran, now, canarm);
 }
 
 /*
- * Draw a credit.  False if the group is out of budget.  The thread holds
- * no credit on entry.
+ * Draw a credit of at most cap at one level.  False if the level is out of
+ * budget.  A level whose quota is gone meters nothing: no credit, true.
  */
 static bool
-rdc_acquire(struct td_rdomcpu *tr, struct rdom_cpu *g)
+rdc_draw_lvl(struct td_rdomcpu_lvl *l, uint64_t cap)
 {
+	struct rdom_cpu *g;
 	uint64_t quota, w, u, c;
 
-	tr->rc_credit = 0;
+	g = l->lv_grp;
+	l->lv_credit = 0;
 	quota = atomic_load_64(&g->quota);
 	if (quota == RDOM_CPU_UNLIMITED)
 		return (true);
@@ -288,37 +367,40 @@ rdc_acquire(struct td_rdomcpu *tr, struct rdom_cpu *g)
 		if (u >= quota)
 			return (false);
 		c = quota - u;
-		if (c > g->chunk)
-			c = g->chunk;
+		if (c > cap)
+			c = cap;
 		if (atomic_fcmpset_64(&g->bw, &w, bw_pack(bw_epoch(w), u + c)))
 			break;
 	}
 	atomic_thread_fence_seq_cst();
-	tr->rc_credit = c;
-	tr->rc_epoch = bw_epoch(w);
+	l->lv_credit = c;
+	l->lv_epoch = bw_epoch(w);
 	if (atomic_load_int(&g->armed) == 0)
 		rdc_period_start(g);
 	return (true);
 }
 
 /*
- * Return the credit the thread did not use.  True if a parked thread should
- * be woken because the budget is available again: the caller does it where
- * it may (a scheduler hook defers it to the next switch in).
+ * Return the credit of one level that the thread did not use.  The group is
+ * added to wk if a parked thread should be woken because the budget is
+ * available again: the caller wakes where it may (a scheduler hook defers it
+ * to the next switch in).
  */
-static bool
-rdc_return(struct td_rdomcpu *tr, struct rdom_cpu *g)
+static void
+rdc_return_lvl(struct td_rdomcpu_lvl *l, struct rdc_wake *wk)
 {
+	struct rdom_cpu *g;
 	uint64_t c, w, u;
 
-	c = tr->rc_credit;
-	tr->rc_credit = 0;
+	g = l->lv_grp;
+	c = l->lv_credit;
+	l->lv_credit = 0;
 	if (c == 0)
-		return (false);
+		return;
 	w = atomic_load_64(&g->bw);
 	do {
-		if (bw_epoch(w) != tr->rc_epoch)
-			return (false);	/* the epoch took the reservation */
+		if (bw_epoch(w) != l->lv_epoch)
+			return;		/* the epoch took the reservation */
 		u = bw_used(w);
 		KASSERT(u >= c, ("rdom cpu %p: returning %ju of %ju used", g,
 		    (uintmax_t)c, (uintmax_t)u));
@@ -327,13 +409,64 @@ rdc_return(struct td_rdomcpu *tr, struct rdom_cpu *g)
 	/* The budget is published before the park is looked at (see the park). */
 	atomic_thread_fence_seq_cst();
 	if (RDC_MUT(RDOM_CMUT_NO_RETURN_WAKE))
-		return (false);
-	return (atomic_load_int(&g->parked) != 0 && !rdc_throttled(g));
+		return;
+	if (atomic_load_int(&g->parked) != 0 && !rdc_throttled(g))
+		rdc_wake_add(wk, g);
+}
+
+static void
+rdc_return(struct td_rdomcpu *tr, struct rdc_wake *wk)
+{
+	u_int i;
+
+	for (i = 0; i < tr->rc_n; i++)
+		rdc_return_lvl(&tr->rc_lv[i], wk);
 }
 
 /*
- * Arm the expiry timer of this CPU for the end of the thread's credit.  The
- * caller cannot be preempted (interrupts off or in a hook).
+ * Draw a credit at every level, innermost first, all or nothing.  The thread
+ * holds no credit on entry.  A draw is at most the least chunk of the limited
+ * levels, and at most what an inner level granted, so an outer level is not
+ * asked for more than the thread can use before its least credit ends.  NULL
+ * if every level granted; otherwise the group that refused, with what the
+ * inner levels granted returned (their wakes in wk).
+ */
+static struct rdom_cpu *
+rdc_acquire(struct td_rdomcpu *tr, struct rdc_wake *wk)
+{
+	struct td_rdomcpu_lvl *l;
+	struct rdom_cpu *g;
+	uint64_t cap, ch;
+	u_int i, j;
+
+	cap = UINT64_MAX;
+	for (i = 0; i < tr->rc_n; i++) {
+		l = &tr->rc_lv[i];
+		l->lv_credit = 0;
+		if (atomic_load_64(&l->lv_grp->quota) != RDOM_CPU_UNLIMITED) {
+			ch = atomic_load_64(&l->lv_grp->chunk);
+			if (ch < cap)
+				cap = ch;
+		}
+	}
+	for (i = 0; i < tr->rc_n; i++) {
+		l = &tr->rc_lv[i];
+		if (!rdc_draw_lvl(l, cap)) {
+			g = l->lv_grp;
+			for (j = 0; j < i; j++)
+				rdc_return_lvl(&tr->rc_lv[j], wk);
+			return (g);
+		}
+		if (l->lv_credit != 0 && l->lv_credit < cap)
+			cap = l->lv_credit;
+	}
+	return (NULL);
+}
+
+/*
+ * Arm the expiry timer of this CPU for the end of the thread's least credit,
+ * or let a pending one lapse if it holds none.  The caller cannot be
+ * preempted (interrupts off or in a hook).
  */
 static void
 rdc_arm_ns(struct thread *td, struct td_rdomcpu *tr, uint64_t ns)
@@ -346,28 +479,45 @@ rdc_arm_ns(struct thread *td, struct td_rdomcpu *tr, uint64_t ns)
 	    NULL, curcpu, C_DIRECT_EXEC | C_ABSOLUTE);
 }
 
+static void
+rdc_arm(struct thread *td, struct td_rdomcpu *tr)
+{
+	uint64_t c, m;
+	u_int i;
+
+	m = 0;
+	for (i = 0; i < tr->rc_n; i++) {
+		c = tr->rc_lv[i].lv_credit;
+		if (c != 0 && (m == 0 || c < m))
+			m = c;
+	}
+	if (m != 0)
+		rdc_arm_ns(td, tr, m);
+	else
+		(DPCPU_PTR(rdc_pc))->td = NULL;
+}
+
 /*
  * The credit of the thread running on this CPU is spent (direct callout,
- * interrupt context).  Charge it and draw the next; out of budget, send the
- * thread to the park at its return to user mode, which the return from this
- * interrupt reaches if it was in user mode.
+ * interrupt context).  Charge it and draw the next at every level; out of
+ * budget, send the thread to the park at its return to user mode, which the
+ * return from this interrupt reaches if it was in user mode.
  */
 static void
 rdc_expire(void *arg __unused)
 {
 	struct rdc_pc *pc;
 	struct td_rdomcpu *tr;
+	struct rdc_wake wk;
 	struct rdom_cpu *g;
 	struct thread *td;
-	bool wake;
 
 	pc = DPCPU_PTR(rdc_pc);
 	td = curthread;
 	if (pc->td != td)
 		return;			/* the thread it was armed for left */
 	tr = td_rdomcpu(td);
-	g = tr->rc_grp;
-	if (g == NULL) {
+	if (tr->rc_n == 0) {
 		pc->td = NULL;
 		return;
 	}
@@ -375,22 +525,20 @@ rdc_expire(void *arg __unused)
 	if (atomic_load_int(&rdom_faultinj_cpu_hold) != 0)
 		return;
 #endif
-	rdc_charge(tr, g, sbinuptime(), true);
-	wake = rdc_return(tr, g);
-	if (rdc_acquire(tr, g)) {
-		if (tr->rc_credit != 0)
-			rdc_arm_ns(td, tr, tr->rc_credit);
-		else
-			pc->td = NULL;
-	} else {
+	wk.n = 0;
+	rdc_charge(tr, sbinuptime(), true);
+	rdc_return(tr, &wk);
+	g = rdc_acquire(tr, &wk);
+	if (g == NULL)
+		rdc_arm(td, tr);
+	else {
 		pc->td = NULL;
 		SDT_PROBE2(rdom, , , cpu__throttle, g, 0);
 		thread_lock(td);
 		ast_sched_locked(td, TDA_RDOMCPU);
 		thread_unlock(td);
 	}
-	if (wake)
-		wakeup(g);
+	rdc_wake_run(&wk);
 }
 
 /*
@@ -403,8 +551,7 @@ static void
 rdc_clear(struct td_rdomcpu *tr)
 {
 
-	tr->rc_grp = NULL;
-	tr->rc_credit = 0;
+	tr->rc_n = 0;
 	tr->rc_t0 = 0;
 }
 
@@ -413,15 +560,14 @@ rdom_cpu_switchout(struct thread *td)
 {
 	struct rdc_pc *pc;
 	struct td_rdomcpu *tr;
-	struct rdom_cpu *g;
+	struct rdc_wake wk;
 
 	RDC_HOOK();
 	pc = DPCPU_PTR(rdc_pc);
 	if (pc->td == td)
 		pc->td = NULL;
 	tr = td_rdomcpu(td);
-	g = tr->rc_grp;
-	if (g == NULL)
+	if (tr->rc_n == 0)
 		return;
 #ifdef RDOM_FAULT_INJECTION
 	if (tr->rc_parking != 0)
@@ -429,9 +575,10 @@ rdom_cpu_switchout(struct thread *td)
 #endif
 	if (tr->rc_t0 == 0)
 		return;
-	rdc_charge(tr, g, sbinuptime(), false);
-	if (rdc_return(tr, g) && pc->wake == NULL)
-		pc->wake = g;		/* woken by the next thread in */
+	wk.n = 0;
+	rdc_charge(tr, sbinuptime(), false);
+	rdc_return(tr, &wk);
+	rdc_wake_defer(pc, &wk);	/* woken by the next thread in */
 	tr->rc_t0 = 0;
 }
 
@@ -440,13 +587,17 @@ rdom_cpu_switchin(struct thread *td)
 {
 	struct rdc_pc *pc;
 	struct td_rdomcpu *tr;
+	struct rdc_wake wk;
 	struct rdom_cpu *g;
+	u_int i;
 
 	RDC_HOOK();
 	pc = DPCPU_PTR(rdc_pc);
-	if ((g = pc->wake) != NULL) {
-		pc->wake = NULL;
-		wakeup(g);
+	for (i = 0; i < RDOM_CPU_NEST_MAX; i++) {
+		if ((g = pc->wake[i]) != NULL) {
+			pc->wake[i] = NULL;
+			wakeup(g);
+		}
 	}
 #ifdef RDOM_FAULT_INJECTION
 	if (pc->parks != 0) {
@@ -459,27 +610,28 @@ rdom_cpu_switchin(struct thread *td)
 	tr = td_rdomcpu(td);
 	/*
 	 * Not resolved: a new thread, or a policy event that may change its
-	 * group.  It goes on with the group it has until the AST looks again.
+	 * groups.  It goes on with the groups it has until the AST looks again.
 	 */
 	if (atomic_load_int(&tr->rc_resolved) == 0)
 		rdc_flag_ast(td);
-	g = tr->rc_grp;
-	if (g == NULL)
+	if (tr->rc_n == 0)
 		return;
 	tr->rc_t0 = sbinuptime();
-	if (!rdc_acquire(tr, g)) {
+	wk.n = 0;
+	if (rdc_acquire(tr, &wk) != NULL)
 		rdc_flag_ast(td);
-		return;
-	}
-	if (tr->rc_credit != 0)
-		rdc_arm_ns(td, tr, tr->rc_credit);
+	else
+		rdc_arm(td, tr);
+	rdc_wake_run(&wk);
 }
 
-/* A new thread starts to run (fork_exit()): resolve its group at once. */
+/* A new thread starts to run (fork_exit()): resolve its groups at once. */
 void
 rdom_cpu_fork_exit(struct thread *td)
 {
-	struct rdom_cpu *w;
+	struct rdom_cpu *w[RDOM_CPU_NEST_MAX];
+	struct rdc_pc *pc;
+	u_int i;
 
 	RDC_HOOK();
 	/*
@@ -487,11 +639,15 @@ rdom_cpu_fork_exit(struct thread *td)
 	 * out before it left for it is told here.
 	 */
 	critical_enter();
-	w = (DPCPU_PTR(rdc_pc))->wake;
-	(DPCPU_PTR(rdc_pc))->wake = NULL;
+	pc = DPCPU_PTR(rdc_pc);
+	for (i = 0; i < RDOM_CPU_NEST_MAX; i++) {
+		w[i] = pc->wake[i];
+		pc->wake[i] = NULL;
+	}
 	critical_exit();
-	if (w != NULL)
-		wakeup(w);
+	for (i = 0; i < RDOM_CPU_NEST_MAX; i++)
+		if (w[i] != NULL)
+			wakeup(w[i]);
 	if ((td->td_proc->p_flag & P_SYSTEM) != 0)
 		return;
 	rdc_clear(td_rdomcpu(td));
@@ -509,106 +665,127 @@ rdom_cpu_thread_exit(struct thread *td)
 }
 
 /*
- * Resolve the thread's group: the quota domain on its process's chain.  The
- * process lock holds p_rdom and the domain it pins still.  A thread that
- * resolves to nothing caches that at the generation it read, before the walk,
- * so a change during the walk makes the next hook look again.
+ * Resolve the thread's groups: the quota domains on its process's chain,
+ * innermost first.  The process lock holds p_rdom and the domains it pins
+ * still.  A thread whose chain is unchanged keeps its credits and its
+ * cursor.  One whose chain changed is paid for what it ran, at the old levels
+ * it had, and given those credits back; the new levels start at its next
+ * draw.  The old groups are alive: the thread is a member of a domain at or
+ * below every one of them, and a domain is freed with no member.
+ * rc_resolved is set under the process lock, which is what the events that
+ * clear it hold.
  */
 static void
 rdc_resolve(struct thread *td, struct td_rdomcpu *tr)
 {
-	struct rdom_cpu *g, *old;
+	struct rdom_cpu *ng[RDOM_CPU_NEST_MAX];
+	struct rdc_wake wk;
 	struct proc *p;
-	bool wake;
+	u_int i, j, n;
+	bool same;
 
 	if (atomic_load_acq_int(&tr->rc_resolved) != 0)
 		return;
 	p = td->td_proc;
-	g = NULL;
-	wake = false;
+	n = 0;
+	wk.n = 0;
 	PROC_LOCK(p);
 	if ((p->p_flag & P_SYSTEM) == 0) {
-		g = rdom_cpu_chain(p->p_rdom);
-		if (g != NULL && atomic_load_64(&g->quota) ==
-		    RDOM_CPU_UNLIMITED)
-			g = NULL;
+		n = rdom_cpu_chain(p->p_rdom, ng, RDOM_CPU_NEST_MAX);
+		/* a group whose quota is gone meters nothing: left out */
+		for (i = j = 0; i < n; i++)
+			if (atomic_load_64(&ng[i]->quota) != RDOM_CPU_UNLIMITED)
+				ng[j++] = ng[i];
+		n = j;
 	}
-	/*
-	 * The same group keeps its credit and its cursor.  Another one is
-	 * paid what the thread ran and given back its credit first.  The
-	 * old group is alive: the thread is a member of a domain at or below
-	 * it, and a domain is freed with no member.  rc_resolved is set under
-	 * the process lock, which is what the events that clear it hold.
-	 */
 	spinlock_enter();
-	old = tr->rc_grp;
-	if (old != g) {
-		if (old != NULL && tr->rc_t0 != 0) {
-			rdc_charge(tr, old, sbinuptime(), true);
-			wake = rdc_return(tr, old);
+	same = n == tr->rc_n;
+	for (i = 0; same && i < n; i++)
+		same = ng[i] == tr->rc_lv[i].lv_grp;
+	if (!same) {
+		if (tr->rc_n != 0 && tr->rc_t0 != 0) {
+			rdc_charge(tr, sbinuptime(), true);
+			rdc_return(tr, &wk);
 		}
-		tr->rc_grp = g;
-		tr->rc_credit = 0;
+		for (i = 0; i < n; i++) {
+			tr->rc_lv[i].lv_grp = ng[i];
+			tr->rc_lv[i].lv_credit = 0;
+			tr->rc_lv[i].lv_epoch = 0;
+		}
+		tr->rc_n = n;
 		tr->rc_t0 = 0;
 	}
 	atomic_store_rel_int(&tr->rc_resolved, 1);
 	spinlock_exit();
 	PROC_UNLOCK(p);
-	if (wake)
-		wakeup(old);
+	rdc_wake_run(&wk);
 }
 
 /*
- * The park.  A thread that cannot draw credit sleeps on the group until the
- * budget is back: the boundary of the period (rdc_period()) or credit
- * returned by a running thread, whichever comes first.  The sleep is
- * interruptible, so a signal that kills the process, thread_single() (exec,
- * exit, rdom_join(2), jail attach) and a debugger's stop do not wait for the
- * period.  A thread that leaves the park that way, and so would run on
- * without a credit, is given one tick of grace (no reservation, all debt):
- * its expiry then sends it back here if the group is still out of budget.
+ * The park.  A thread that cannot draw credit at some level sleeps on the
+ * group that refused until its budget is back: the boundary of its period
+ * (rdc_period()) or credit returned by a running thread, whichever comes
+ * first.  A thread parked on a parent is parked for the threads of every
+ * child.  The sleep is interruptible, so a signal that kills the process,
+ * thread_single() (exec, exit, rdom_join(2), jail attach) and a debugger's
+ * stop do not wait for the period.  A thread that leaves the park that way,
+ * and so would run on without a credit, is given one tick of grace (no
+ * reservation, all debt): its expiry then sends it back here if the group is
+ * still out of budget.
  */
 static void
 rdc_grace(struct thread *td, struct td_rdomcpu *tr, struct rdom_cpu *g)
 {
+	u_int i;
 
 	spinlock_enter();
-	tr->rc_credit = 0;
+	for (i = 0; i < tr->rc_n; i++)
+		tr->rc_lv[i].lv_credit = 0;
 	tr->rc_t0 = sbinuptime();
 	rdc_arm_ns(td, tr, g->tick);
 	spinlock_exit();
+}
+
+static bool
+rdc_in_chain(struct td_rdomcpu *tr, struct rdom_cpu *g)
+{
+	u_int i;
+
+	for (i = 0; i < tr->rc_n; i++)
+		if (tr->rc_lv[i].lv_grp == g)
+			return (true);
+	return (false);
 }
 
 static void
 ast_rdomcpu(struct thread *td, int tda)
 {
 	struct td_rdomcpu *tr;
+	struct rdc_wake wk;
 	struct rdom_cpu *g;
 	sbintime_t t1;
 	int error, flags;
-	bool ok, wake;
 
 	tr = td_rdomcpu(td);
 	for (;;) {
 		rdc_resolve(td, tr);
-		g = tr->rc_grp;
-		if (g == NULL)
+		if (tr->rc_n == 0)
 			return;
 		/*
-		 * Charge, return what is left, draw afresh.  The thread
-		 * cannot be switched out or interrupted by its own expiry
-		 * timer in between.
+		 * Charge, return what is left, draw afresh at every level.  The
+		 * thread cannot be switched out or interrupted by its own
+		 * expiry timer in between.
 		 */
+		wk.n = 0;
 		spinlock_enter();
-		rdc_charge(tr, g, sbinuptime(), true);
-		wake = rdc_return(tr, g);
-		ok = rdc_acquire(tr, g);
-		if (ok && tr->rc_credit != 0)
-			rdc_arm_ns(td, tr, tr->rc_credit);
+		rdc_charge(tr, sbinuptime(), true);
+		rdc_return(tr, &wk);
+		g = rdc_acquire(tr, &wk);
+		if (g == NULL)
+			rdc_arm(td, tr);
 		spinlock_exit();
-		if (wake)
-			wakeup(g);
-		if (ok)
+		rdc_wake_run(&wk);
+		if (g == NULL)
 			return;
 		/*
 		 * The AST bits this pass was started with are gone from td_ast,
@@ -621,22 +798,41 @@ ast_rdomcpu(struct thread *td, int tda)
 			rdc_flag_ast(td);
 			return;
 		}
-		/* Out of budget: sleep, unless the budget came back. */
+		/* Out of budget at g: sleep, unless the budget came back. */
 		if (atomic_load_int(&g->armed) == 0)
 			rdc_period_start(g);
 		t1 = sbinuptime();
 		/*
 		 * Publish the park, then look at the budget: a thread that
 		 * returns credit publishes the budget, then looks at the park
-		 * (rdc_return()), and one of the two sees the other.
+		 * (rdc_return_lvl()), and one of the two sees the other.
 		 */
-		sleepq_lock(g);
-		atomic_add_int(&g->parked, 1);
-		atomic_thread_fence_seq_cst();
-		if (!rdc_throttled(g)) {
-			atomic_subtract_int(&g->parked, 1);
-			sleepq_release(g);
-			continue;
+#ifdef RDOM_FAULT_INJECTION
+		if (RDC_MUT(RDOM_CMUT_PARK_CHECK_FIRST)) {
+			/*
+			 * The order before the fix: look, then publish, with a
+			 * gate between the two that a test holds shut.
+			 */
+			if (!rdc_throttled(g))
+				continue;
+			rdom_faultinj_cpu_park_seen();
+			rdom_faultinj_cpu_park_gate();
+			sleepq_lock(g);
+			atomic_add_int(&g->parked, 1);
+		} else
+#endif
+		{
+			sleepq_lock(g);
+			atomic_add_int(&g->parked, 1);
+			atomic_thread_fence_seq_cst();
+			if (!rdc_throttled(g)) {
+				atomic_subtract_int(&g->parked, 1);
+				sleepq_release(g);
+				continue;
+			}
+#ifdef RDOM_FAULT_INJECTION
+			rdom_faultinj_cpu_park_seen();
+#endif
 		}
 		SDT_PROBE1(rdom, , , cpu__park, g);
 		tr->rc_parking = 1;
@@ -657,10 +853,11 @@ ast_rdomcpu(struct thread *td, int tda)
 		/*
 		 * g is alive: this thread is a member of a domain at or below
 		 * its domain (moves only deepen), whatever happened while it
-		 * slept.
+		 * slept.  A thread whose chain no longer holds g is resolved
+		 * again at the top.
 		 */
 		if (error != 0) {
-			if (tr->rc_grp == g)
+			if (rdc_in_chain(tr, g))
 				rdc_grace(td, tr, g);
 			return;
 		}
@@ -781,6 +978,9 @@ rdom_cpu_free(struct rdom_cpu *g)
 		atomic_store_64(&g->quota, RDOM_CPU_UNLIMITED);
 		atomic_subtract_int(&rdom_cpu_nactive, 1);
 	}
+#ifdef RDOM_FAULT_INJECTION
+	rdc_phantom_forget(g);
+#endif
 	rdc_destroy(g);
 }
 
@@ -814,13 +1014,14 @@ rdc_new_epoch(struct rdom_cpu *g)
 }
 
 /*
- * Every member thread must be timeshare, and every one gets the AST that
- * resolves its group: a thread that is running resolves it at its next return
- * to user mode, a sleeping one at its next switch in.  The class checks and
+ * Every thread of the domain and below gets the AST that resolves its groups
+ * again: a thread that is running resolves them at its next return to user
+ * mode, a sleeping one at its next switch in.  A new quota also needs every
+ * member thread to be timeshare (classcheck); the class checks and
  * rdom_cpu_class_ok() are ordered by the process lock.
  */
 static int
-rdc_scan(struct rdom *rd)
+rdc_scan(struct rdom *rd, bool classcheck)
 {
 	struct proc *p;
 	struct thread *td;
@@ -837,7 +1038,7 @@ rdc_scan(struct rdom *rd)
 		}
 		FOREACH_THREAD_IN_PROC(p, td) {
 			thread_lock(td);
-			if (td->td_pri_class != PRI_TIMESHARE)
+			if (classcheck && td->td_pri_class != PRI_TIMESHARE)
 				error = EBUSY;
 			else {
 				atomic_store_rel_int(
@@ -854,7 +1055,12 @@ rdc_scan(struct rdom *rd)
 	return (error);
 }
 
-/* The quota is gone: let every parked thread go and void every credit. */
+/*
+ * The quota is gone: let every parked thread go, void every credit and have
+ * the threads of the domain and below drop the group at their next return to
+ * user mode (they would otherwise be charged to it for as long as any quota
+ * exists).
+ */
 static void
 rdc_deactivate(struct rdom *rd, struct rdom_cpu *g)
 {
@@ -867,6 +1073,7 @@ rdc_deactivate(struct rdom *rd, struct rdom_cpu *g)
 	rdc_new_epoch(g);
 	if (!RDC_MUT(RDOM_CMUT_CLEAR_NO_WAKE))
 		wakeup(g);
+	(void)rdc_scan(rd, false);
 	callout_drain(&g->period_co);
 	atomic_store_rel_int(&g->armed, 0);
 }
@@ -948,7 +1155,7 @@ rdom_cpu_set(struct rdom *rd, uint64_t quota, uint64_t period)
 	atomic_store_rel_64(&g->quota, quota);
 	atomic_add_int(&rdom_cpu_nactive, 1);
 	atomic_thread_fence_seq_cst();
-	error = rdc_scan(rd);
+	error = rdc_scan(rd, true);
 	if (error != 0)
 		rdc_deactivate(rd, g);
 	sx_xunlock(&rdom_cpu_sx);
@@ -963,6 +1170,7 @@ rdom_cpu_set(struct rdom *rd, uint64_t quota, uint64_t period)
 bool
 rdom_cpu_class_ok(struct thread *td, u_short type)
 {
+	struct rdom_cpu *g;
 	struct proc *p;
 
 	if (RTP_PRIO_BASE(type) == RTP_PRIO_NORMAL ||
@@ -972,23 +1180,26 @@ rdom_cpu_class_ok(struct thread *td, u_short type)
 	if ((p->p_flag & P_SYSTEM) != 0 || RDC_MUT(RDOM_CMUT_NO_CLASS_GATE))
 		return (true);
 	PROC_LOCK_ASSERT(p, MA_OWNED);
-	return (rdom_cpu_chain(p->p_rdom) == NULL);
+	return (rdom_cpu_chain(p->p_rdom, &g, 1) == 0);
 }
 
 /*
- * A process whose thread is not timeshare does not enter a limited chain.
- * (A class change racing with the move is left to the gate above: the
- * thread would be charged and parked like any other.)
+ * A process whose thread is not timeshare does not enter a limited chain.  A
+ * class change racing with the commit of rdom_join(2) is stopped by the check
+ * its commit repeats under this lock; one racing with a jail attach, whose
+ * commit cannot be refused, is left to the gate above: the thread is charged
+ * and parked like any other.
  */
 int
 rdom_cpu_member_ok_locked(struct proc *p, struct rdom *tgt)
 {
+	struct rdom_cpu *g;
 	struct thread *td;
 	int error;
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	if (tgt == NULL || atomic_load_int(&rdom_cpu_nactive) == 0 ||
-	    (p->p_flag & P_SYSTEM) != 0 || rdom_cpu_chain(tgt) == NULL)
+	    (p->p_flag & P_SYSTEM) != 0 || rdom_cpu_chain(tgt, &g, 1) == 0)
 		return (0);
 	error = 0;
 	FOREACH_THREAD_IN_PROC(p, td) {
@@ -1014,36 +1225,35 @@ rdom_cpu_member_ok(struct proc *p, struct rdom *tgt)
 /*
  * The process moved to another domain (rdom_move_commit(), PROC_LOCK held).
  * The calling thread, which is the moving process's, pays what it ran to the
- * group it was in, and every thread of the process looks its group up again
- * (the others are held by the single-threading of the move).  The groups of
- * the old chain stay alive: the new domain is below them.
+ * groups it was charged to, and every thread of the process looks its groups
+ * up again (the others are held by the single-threading of the move).  The
+ * groups of the old chain stay alive: the new domain is below them.
  */
 void
 rdom_cpu_moved(struct proc *p)
 {
 	struct td_rdomcpu *tr;
+	struct rdc_wake wk;
 	struct thread *td;
-	struct rdom_cpu *g;
-	bool wake;
+	u_int i;
 
 	if (atomic_load_int(&rdom_cpu_nactive) == 0)
 		return;
 	td = curthread;
 	if (td->td_proc == p) {
 		tr = td_rdomcpu(td);
-		wake = false;
-		g = tr->rc_grp;
+		wk.n = 0;
 		spinlock_enter();
-		if (g != NULL && tr->rc_t0 != 0) {
-			rdc_charge(tr, g, sbinuptime(), true);
-			wake = rdc_return(tr, g);
+		if (tr->rc_n != 0 && tr->rc_t0 != 0) {
+			rdc_charge(tr, sbinuptime(), true);
+			rdc_return(tr, &wk);
 		}
-		tr->rc_credit = 0;
+		for (i = 0; i < tr->rc_n; i++)
+			tr->rc_lv[i].lv_credit = 0;
 		tr->rc_t0 = 0;
 		(DPCPU_PTR(rdc_pc))->td = NULL;
 		spinlock_exit();
-		if (wake)
-			wakeup(g);
+		rdc_wake_run(&wk);
 	}
 	FOREACH_THREAD_IN_PROC(p, td) {
 		atomic_store_rel_int(&td_rdomcpu(td)->rc_resolved, 0);
@@ -1079,12 +1289,23 @@ static struct td_rdomcpu rdc_phantom;
 static struct mtx rdc_phantom_mtx;
 MTX_SYSINIT(rdc_phantom, &rdc_phantom_mtx, "rdom cpu phantom", MTX_DEF);
 
+/* The group is being freed: the phantom must not return into it later. */
+static void
+rdc_phantom_forget(struct rdom_cpu *g)
+{
+
+	mtx_lock(&rdc_phantom_mtx);
+	if (rdc_phantom.rc_n != 0 && rdc_phantom.rc_lv[0].lv_grp == g)
+		rdc_phantom.rc_n = 0;
+	mtx_unlock(&rdc_phantom_mtx);
+}
+
 int
 rdom_faultinj_cpu_op(struct rdom *rd, struct rdom_test_cpu *req)
 {
+	struct rdc_wake wk;
 	struct rdom_cpu *g;
 	uint64_t w;
-	bool wake;
 
 	g = rdom_cpu_get(rd);
 	switch (req->op) {
@@ -1123,19 +1344,26 @@ rdom_faultinj_cpu_op(struct rdom *rd, struct rdom_test_cpu *req)
 			return (ENXIO);
 		mtx_lock(&rdc_phantom_mtx);
 		/* a draw an earlier case left is not returned: it is that group's */
-		rdc_phantom.rc_grp = g;
-		rdc_phantom.rc_credit = 0;
-		w = rdc_acquire(&rdc_phantom, g) ? rdc_phantom.rc_credit : 0;
+		rdc_phantom.rc_n = 1;
+		rdc_phantom.rc_lv[0].lv_grp = g;
+		w = rdc_draw_lvl(&rdc_phantom.rc_lv[0],
+		    atomic_load_64(&g->chunk)) ?
+		    rdc_phantom.rc_lv[0].lv_credit : 0;
 		mtx_unlock(&rdc_phantom_mtx);
 		return (w != 0 ? 0 : EAGAIN);
 	case RDOM_TEST_CPU_RETURN:
+		wk.n = 0;
 		mtx_lock(&rdc_phantom_mtx);
-		g = rdc_phantom.rc_grp;
-		wake = g != NULL && rdc_return(&rdc_phantom, g);
+		/* it returns into the group of the domain named, and no other */
+		if (g == NULL || rdc_phantom.rc_n == 0 ||
+		    rdc_phantom.rc_lv[0].lv_grp != g) {
+			mtx_unlock(&rdc_phantom_mtx);
+			return (ENXIO);
+		}
+		rdc_return_lvl(&rdc_phantom.rc_lv[0], &wk);
 		mtx_unlock(&rdc_phantom_mtx);
-		if (wake)
-			wakeup(g);
-		return (g != NULL ? 0 : ENXIO);
+		rdc_wake_run(&wk);
+		return (0);
 	default:
 		return (EINVAL);
 	}
