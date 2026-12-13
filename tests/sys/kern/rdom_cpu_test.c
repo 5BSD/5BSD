@@ -2651,7 +2651,8 @@ refusal_probe(int p, int c)
 	CK(tp.parked == 1);
 	CK(tc_.parked == 0);
 	/* the refused thread holds nothing at the child */
-	CK(tc_.used == c1.cpu_usage_ns - c0.cpu_usage_ns);	/* tc_.used == */
+	/* tc_.used == */
+	CK(tc_.used == c1.cpu_usage_ns - c0.cpu_usage_ns);
 	CK(tc_op(p, RDOM_TEST_CPU_RETURN, NULL) == 0);
 	CK(tstate(p, &tp) == 0);
 	/*
@@ -2752,12 +2753,14 @@ chk_n4(int unused __unused)
 		nsleep_ms(1300);
 		pb[i] = st_of(p);
 		cb[i] = st_of(c);
-		note("n4 phase %d: parent usage %ju throttled %ju ns, child usage "
-		    "%ju throttled %ju ns\n", i,
+		note("n4 phase %d: parent usage %ju throttled %ju ns, "
+		    "child usage %ju throttled %ju ns\n", i,
 		    (uintmax_t)(pb[i].cpu_usage_ns - pa[i].cpu_usage_ns),
-		    (uintmax_t)(pb[i].cpu_throttled_ns - pa[i].cpu_throttled_ns),
+		    (uintmax_t)(pb[i].cpu_throttled_ns -
+		    pa[i].cpu_throttled_ns),
 		    (uintmax_t)(cb[i].cpu_usage_ns - ca[i].cpu_usage_ns),
-		    (uintmax_t)(cb[i].cpu_throttled_ns - ca[i].cpu_throttled_ns));
+		    (uintmax_t)(cb[i].cpu_throttled_ns -
+		    ca[i].cpu_throttled_ns));
 	}
 	probes_stop();
 	CK(held_to(&pa[0], &pb[0], 30 * MS, 8, "n4 both set, parent binds") ==
