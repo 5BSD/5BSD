@@ -714,17 +714,25 @@ init_types(ctf_file_t *fp, const ctf_header_t *cth)
 	 * fails with ECTF_NOTYPE) although the container holds that pointer
 	 * type for another copy.  Walk the type table from the end so that a
 	 * tag resolves to the last of its definitions that has a pointer.
+	 *
+	 * Distinct types can also share a tag name across compilation units
+	 * (libnv's and ZFS's struct nvlist).  Moving the hash entry changes
+	 * what the tag itself names, so move it only to a copy with the same
+	 * size and the same number of members as the hashed one: one of the
+	 * merge's split copies, never a differently laid-out type.
 	 */
 	for (id = fp->ctf_typemax; id >= 1; id--) {
+		const void *htp;
 		ctf_helem_t *hep;
 		const char *name;
-		uint_t hindex, kind;
+		ssize_t hsize, size;
+		uint_t hindex, hvlen, kind, vlen;
 
 		if (fp->ctf_ptrtab[id] == 0)
 			continue;
 
 		tp = LCTF_INDEX_TO_TYPEPTR(fp, id);
-		ctf_get_ctt_info(fp, tp, &kind, NULL, NULL);
+		ctf_get_ctt_info(fp, tp, &kind, &vlen, NULL);
 
 		switch (kind) {
 		case CTF_K_STRUCT:
@@ -746,7 +754,14 @@ init_types(ctf_file_t *fp, const ctf_header_t *cth)
 			continue;
 
 		hindex = LCTF_TYPE_TO_INDEX(fp, hep->h_type);
-		if (hindex != id && fp->ctf_ptrtab[hindex] == 0)
+		if (hindex == id || fp->ctf_ptrtab[hindex] != 0)
+			continue;
+
+		htp = LCTF_INDEX_TO_TYPEPTR(fp, hindex);
+		ctf_get_ctt_info(fp, htp, NULL, &hvlen, NULL);
+		(void) ctf_get_ctt_size(fp, htp, &hsize, NULL);
+		(void) ctf_get_ctt_size(fp, tp, &size, NULL);
+		if (hsize == size && hvlen == vlen)
 			hep->h_type = LCTF_INDEX_TO_TYPE(fp, id, child);
 	}
 

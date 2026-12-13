@@ -9,6 +9,7 @@ CFLAGS+=	-DHAVE_ISSETUGID
 CFLAGS+=	-I${SRCTOP}/sys/cddl/compat/opensolaris \
 		-I${SRCTOP}/cddl/compat/opensolaris/include \
 		-I${SRCTOP}/cddl/contrib/opensolaris/head \
+		-I${SRCTOP}/cddl/contrib/opensolaris/common/ctf \
 		-I${SRCTOP}/cddl/contrib/opensolaris/lib/libctf/common \
 		-I${SRCTOP}/sys/cddl/contrib/opensolaris/uts/common
 
