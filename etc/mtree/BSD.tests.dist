@@ -82,6 +82,8 @@
     ..
     cddl
         lib
+            libctf
+            ..
         ..
         oclo
         ..

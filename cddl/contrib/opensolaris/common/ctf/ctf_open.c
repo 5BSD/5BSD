@@ -705,6 +705,51 @@ init_types(ctf_file_t *fp, const ctf_header_t *cth)
 		}
 	}
 
+	/*
+	 * ctfmerge does not always reduce a struct, union or enum to a single
+	 * definition, so a container can hold several definitions of one tag,
+	 * and the second pass leaves the last of them in the tag's hash.
+	 * Nothing need refer to that copy.  When no pointer type refers to it,
+	 * "struct foo *" cannot be resolved by name (ctf_lookup_by_name()
+	 * fails with ECTF_NOTYPE) although the container holds that pointer
+	 * type for another copy.  Walk the type table from the end so that a
+	 * tag resolves to the last of its definitions that has a pointer.
+	 */
+	for (id = fp->ctf_typemax; id >= 1; id--) {
+		ctf_helem_t *hep;
+		const char *name;
+		uint_t hindex, kind;
+
+		if (fp->ctf_ptrtab[id] == 0)
+			continue;
+
+		tp = LCTF_INDEX_TO_TYPEPTR(fp, id);
+		ctf_get_ctt_info(fp, tp, &kind, NULL, NULL);
+
+		switch (kind) {
+		case CTF_K_STRUCT:
+			hp = &fp->ctf_structs;
+			break;
+		case CTF_K_UNION:
+			hp = &fp->ctf_unions;
+			break;
+		case CTF_K_ENUM:
+			hp = &fp->ctf_enums;
+			break;
+		default:
+			continue;
+		}
+
+		name = ctf_type_rname(fp, tp);
+		if (name[0] == '\0' ||
+		    (hep = ctf_hash_lookup(hp, fp, name, strlen(name))) == NULL)
+			continue;
+
+		hindex = LCTF_TYPE_TO_INDEX(fp, hep->h_type);
+		if (hindex != id && fp->ctf_ptrtab[hindex] == 0)
+			hep->h_type = LCTF_INDEX_TO_TYPE(fp, id, child);
+	}
+
 	return (0);
 }
 
