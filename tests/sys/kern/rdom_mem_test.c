@@ -1892,6 +1892,42 @@ ATF_TC_BODY(c4c_production_counted_misuse, tc)
 	CHECK_MEM(st_of(pod), UNLIM, 0, 0, 0, 0);
 }
 
+/*
+ * An owner that unpins with bytes still held (its own bug) leaves them
+ * charged in every ancestor.  The reclaim of the domain returns them, counts
+ * a misuse and logs; with INVARIANTS the reclaim assertion fires first, so
+ * only a kernel without it runs this.
+ */
+MEM_TC(c4d_unpin_with_bytes_returns_them_to_the_ancestors);
+ATF_TC_BODY(c4d_unpin_with_bytes_returns_them_to_the_ancestors, tc)
+{
+	struct rdom_state st;
+	uint64_t cid;
+	u_long m0;
+	int rfd, pod, c1;
+
+	need_driver();
+	if (kernel_has_invariants())
+		atf_tc_skip("DEFERRED_PRODUCTION_KERNEL_TIER: the reclaim of a "
+		    "domain with bytes held panics a kernel with INVARIANTS");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 0));
+	rfd = root_fd();
+	pod = mkdom(rfd, "c4d", NULL);
+	c1 = mkdom(pod, "c1", &cid);
+	ATF_REQUIRE_EQ(0, OWN_PIN(0, c1));
+	ATF_REQUIRE_EQ(0, OWN_ADD(0, 4096, NULL));
+	CHECK_MEM(st_of(pod), UNLIM, 4096, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, retire(c1, cid));
+	ATF_REQUIRE_EQ(0, close(c1));
+	ATF_REQUIRE(child_listed(pod, cid, &st));
+	m0 = misuse_count();
+	ATF_REQUIRE_EQ(0, own(RDOM_TEST_MEM_OWN_UNPIN, 0, -1, 0,
+	    RDOM_TEST_F_LEAK, NULL));
+	ATF_CHECK(!child_listed(pod, cid, &st));
+	ATF_CHECK_EQ(m0 + 1, misuse_count());
+	CHECK_MEM(st_of(pod), UNLIM, 0, 0, 0, 0);
+}
+
 
 /* ----------------------------------------------------------------- C5 --- */
 
@@ -1980,6 +2016,14 @@ ATF_TC_BODY(rc5_forced_charge_not_counted, tc)
 {
 
 	red_case(RDOM_MUT_FORCE_NOT_COUNTED, chk_c5, 0, "STC(d)");
+}
+
+MEM_TC(rc5b_old_limit_rule);
+ATF_TC_BODY(rc5b_old_limit_rule, tc)
+{
+
+	/* the rule before E4-0: a raise is checked against the usage, too */
+	red_case(RDOM_MUT_SETLIMIT_ALWAYS, chk_c5, 0, "tm_limit(d, 1100) == 0");
 }
 
 /* ----------------------------------------------------------------- C6 --- */
@@ -2245,21 +2289,60 @@ ATF_TC_BODY(rc8_pin_does_not_pin_domain, tc)
 /* ----------------------------------------------------------------- C9 --- */
 
 /*
- * The pin and the counted calls with a sleepable lock held that WITNESS knows
- * as the VM object lock, the order E4a uses: object lock, then the charge, the
- * subtract, and the unpin that frees a retired domain (the last count takes
- * rdom_lock).  A reversal against rdom_lock would be a WITNESS report on the
- * console of a kernel with it; the case itself checks the results.
+ * The pin and the counted calls with a lock held that WITNESS knows as the VM
+ * object lock (an rwlock: nothing may sleep under it), the order E4a uses:
+ * object lock, then the charge, the subtract, and the unpin that frees a
+ * retired domain (the last count takes rdom_lock).  A reversal against
+ * rdom_lock would be a WITNESS report on the console of a kernel with it.  The
+ * driver also marks the thread as not allowed to sleep for the call, and the
+ * case checks the result of that: with a CPU policy the domain owns a group
+ * whose destroy drains a callout and may sleep, which must not happen in the
+ * unpin (kern_rdom_faultinj counts the destroys made by such a thread).
  */
+static u_long
+cpu_nosleep_count(void)
+{
+	u_long v;
+	size_t len = sizeof(v);
+
+	ATF_REQUIRE_MSG(sysctlbyname("debug.rdom.cpu_destroy_nosleep", &v, &len,
+	    NULL, 0) == 0, "debug.rdom.cpu_destroy_nosleep: %s", strerror(errno));
+	return (v);
+}
+
+/* A CPU quota on the domain, so that it owns a group.  0 or the errno. */
 static int
-chk_c9(int unused __unused)
+cpu_policy(int fd)
+{
+	struct rdom_policy pol;
+
+	memset(&pol, 0, sizeof(pol));
+	pol.version = RDOM_VERSION;
+	pol.size = sizeof(pol);
+	pol.fd = fd;
+	pol.knob = RDOM_KNOB_CPU_BANDWIDTH;
+	pol.value = 50 * 1000000ULL;
+	pol.value2 = 100 * 1000000ULL;
+	return (ioctl(ctl, RDOM_POLICY, &pol) == 0 ? 0 : errno);
+}
+
+static int
+chk_c9(int with_cpu)
 {
 	struct rdom_state st;
 	uint64_t pid_;
+	u_long n0;
 	int rfd, p, i;
 
 	rfd = root_fd();
-	p = mkdom(rfd, "c9", &pid_);
+	p = mkdom(rfd, with_cpu ? "c9c" : "c9", &pid_);
+	if (with_cpu) {
+		i = cpu_policy(p);
+		if (i == EOPNOTSUPP)
+			return (-1);
+		CK(i == 0);
+	}
+	n0 = cpu_nosleep_count();
 	CK(OWN_PIN(0, p) == 0);
 	for (i = 0; i < 16; i++)
 		CK(own(RDOM_TEST_MEM_OWN_ADD, 0, -1, 4096,
@@ -2279,6 +2362,7 @@ chk_c9(int unused __unused)
 	CK(own(RDOM_TEST_MEM_OWN_UNPIN, 0, -1, 0, RDOM_TEST_F_UNDER_OBJLOCK,
 	    NULL) == 0);
 	CK(!child_listed(rfd, pid_, &st));
+	CK(cpu_nosleep_count() == n0);
 	return (0);
 }
 
@@ -2289,6 +2373,19 @@ ATF_TC_BODY(c9_counted_under_a_vm_object_lock, tc)
 
 	need_driver();
 	r = chk_c9(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c9 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(c9b_counted_unpin_frees_a_domain_with_a_cpu_group);
+ATF_TC_BODY(c9b_counted_unpin_frees_a_domain_with_a_cpu_group, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c9(1);
+	if (r == -1)
+		atf_tc_skip("DEFERRED_SCHED_TIER: no CPU bandwidth policy "
+		    "without the ULE scheduler");
 	ATF_REQUIRE_EQ_MSG(0, r, "chk_c9 failed at line %d (%s)", r, ck_failed);
 }
 
@@ -2598,8 +2695,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, rc4_over_subtract_goes_through);
 	ATF_TP_ADD_TC(tp, c4b_over_subtract_panics);
 	ATF_TP_ADD_TC(tp, c4c_production_counted_misuse);
+	ATF_TP_ADD_TC(tp, c4d_unpin_with_bytes_returns_them_to_the_ancestors);
 	ATF_TP_ADD_TC(tp, c5_forced_charge);
 	ATF_TP_ADD_TC(tp, rc5_forced_charge_not_counted);
+	ATF_TP_ADD_TC(tp, rc5b_old_limit_rule);
 	ATF_TP_ADD_TC(tp, c6a_force_then_limit_change);
 	ATF_TP_ADD_TC(tp, c6b_limit_change_then_force);
 	ATF_TP_ADD_TC(tp, rc6a_setter_does_not_see_the_forced_charge);
@@ -2611,6 +2710,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, c8_counted_pin_outlives_retirement);
 	ATF_TP_ADD_TC(tp, rc8_pin_does_not_pin_domain);
 	ATF_TP_ADD_TC(tp, c9_counted_under_a_vm_object_lock);
+	ATF_TP_ADD_TC(tp, c9b_counted_unpin_frees_a_domain_with_a_cpu_group);
 	ATF_TP_ADD_TC(tp, c10_concurrent_subtract);
 	ATF_TP_ADD_TC(tp, rc10_nonatomic_counted_subtract);
 	ATF_TP_ADD_TC(tp, c11_stress_add_sub_under_limit_changes);

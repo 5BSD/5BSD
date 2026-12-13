@@ -765,6 +765,9 @@ static void
 rdc_destroy(struct rdom_cpu *g)
 {
 
+#ifdef RDOM_FAULT_INJECTION
+	rdom_faultinj_cpu_destroy();
+#endif
 	callout_drain(&g->period_co);
 	KASSERT(atomic_load_int(&g->parked) == 0,
 	    ("rdom cpu %p: freed with %u parked", g, g->parked));

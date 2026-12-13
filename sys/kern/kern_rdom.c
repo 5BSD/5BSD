@@ -1507,7 +1507,8 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 	old = atomic_load_64(&rd->mem_limit);
 	atomic_store_64(&rd->mem_limit, limit);
 	atomic_thread_fence_seq_cst();
-	if (limit < old && atomic_load_acq_64(&rd->mem_charged) > limit &&
+	if ((limit < old || RDOM_MUT(RDOM_MUT_SETLIMIT_ALWAYS)) &&
+	    atomic_load_acq_64(&rd->mem_charged) > limit &&
 	    !RDOM_MUT(RDOM_MUT_SETLIMIT_NOCHECK)) {
 		atomic_store_64(&rd->mem_limit, old);
 		error = EBUSY;

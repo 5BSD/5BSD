@@ -34,7 +34,8 @@
 #define	RDOM_MUT_ADD_NO_LIMIT		0x80	/* counted add ignores limits */
 #define	RDOM_MUT_COUNTED_NO_ANCESTORS	0x100	/* counted calls skip ancestors */
 #define	RDOM_MUT_FORCE_NOT_COUNTED	0x200	/* forced charge not counted over */
-#define	RDOM_MUT_ANY			0x3ff
+#define	RDOM_MUT_SETLIMIT_ALWAYS	0x400	/* old rule: raising checks usage */
+#define	RDOM_MUT_ANY			0x7ff
 
 #define	RDOM_TEST_MEM_RESERVE	1	/* fd, slot, bytes; out: seen */
 #define	RDOM_TEST_MEM_COMMIT	2	/* slot */
@@ -72,6 +73,8 @@
  */
 #define	RDOM_TEST_F_UNDER_OBJLOCK	0x1
 #define	RDOM_TEST_F_NO_OWNERS		0x2	/* DRAIN: tokens only */
+#define	RDOM_TEST_F_LEAK		0x4	/* UNPIN: even with bytes held */
+#define	RDOM_TEST_F_ALL			0x7
 
 struct rdom_test_mem {
 	uint32_t	op;

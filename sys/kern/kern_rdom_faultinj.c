@@ -319,6 +319,23 @@ struct rdom_faultinj_owner {
 };
 static struct rdom_faultinj_owner rdom_faultinj_owners[RDOM_TEST_OWNERS];
 
+/*
+ * Destroys of a CPU group made by a thread that may not sleep (the unpin of
+ * an owner under the object lock stand-in): the destroy drains a callout.
+ */
+static u_long rdom_faultinj_cpu_destroy_nosleep;
+SYSCTL_ULONG(_debug_rdom, OID_AUTO, cpu_destroy_nosleep, CTLFLAG_RD,
+    &rdom_faultinj_cpu_destroy_nosleep, 0,
+    "Test kernel only: CPU group destroys made where sleeping is not allowed");
+
+void
+rdom_faultinj_cpu_destroy(void)
+{
+
+	if (curthread->td_no_sleeping != 0)
+		atomic_add_long(&rdom_faultinj_cpu_destroy_nosleep, 1);
+}
+
 /* A lock WITNESS takes for the VM object lock class: see the header. */
 static struct rwlock rdom_faultinj_objlock;
 RW_SYSINIT_FLAGS(rdom_faultinj_objlock, &rdom_faultinj_objlock, "vmobject",
@@ -383,9 +400,14 @@ rdom_faultinj_own_ioctl(struct thread *td, struct rdom_test_mem *req)
 	}
 	if (o->fo_rd == NULL)
 		return (ENXIO);
+	if ((req->flags & ~RDOM_TEST_F_ALL) != 0)
+		return (EINVAL);
 	locked = (req->flags & RDOM_TEST_F_UNDER_OBJLOCK) != 0;
-	if (locked)
+	if (locked) {
 		rw_wlock(&rdom_faultinj_objlock);
+		/* The real object lock is an rwlock: nothing may sleep. */
+		THREAD_NO_SLEEPING();
+	}
 	error = 0;
 	switch (req->op) {
 	case RDOM_TEST_MEM_OWN_ADD:
@@ -424,7 +446,8 @@ rdom_faultinj_own_ioctl(struct thread *td, struct rdom_test_mem *req)
 		}
 		break;
 	case RDOM_TEST_MEM_OWN_UNPIN:
-		if (atomic_load_64(&o->fo_held) != 0)
+		if (atomic_load_64(&o->fo_held) != 0 &&
+		    (req->flags & RDOM_TEST_F_LEAK) == 0)
 			error = EBUSY;
 		else
 			rdom_faultinj_own_unpin(o);
@@ -440,8 +463,10 @@ rdom_faultinj_own_ioctl(struct thread *td, struct rdom_test_mem *req)
 		error = EINVAL;
 		break;
 	}
-	if (locked)
+	if (locked) {
+		THREAD_SLEEPING_OK();
 		rw_wunlock(&rdom_faultinj_objlock);
+	}
 	return (error);
 }
 

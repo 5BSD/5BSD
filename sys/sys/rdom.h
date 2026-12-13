@@ -445,6 +445,7 @@ int	rdom_faultinj_attach_fail(enum rdom_fi_fail point);
 struct rdom *rdom_faultinj_commit_mismatch(struct rdom *cur);
 extern u_int rdom_faultinj_mutate;
 void	rdom_faultinj_mem_repair(struct rdom *rd);
+void	rdom_faultinj_cpu_destroy(void);
 bool	rdom_faultinj_mem_survive(void);
 int	rdom_faultinj_fget(struct thread *td, int fd, struct file **fpp,
 	    struct rdom **rdp);
