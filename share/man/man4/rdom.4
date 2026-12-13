@@ -400,8 +400,9 @@ that carry one: a child's quota binds the child's threads when it is tighter
 than its parent's, and the parent's binds them, and every other child's, when
 it is tighter.
 A thread is charged to every quota domain on its chain, so the usage of a
-domain is the sum over itself and everything below it, and a domain whose
-budget is used up puts to sleep the threads of all its children.
+domain that carries a quota is the sum over itself and everything below it
+(a domain without one has no budget of its own and reports none), and a
+domain whose budget is used up puts to sleep the threads of all its children.
 At most
 .Dv RDOM_CPU_NEST_MAX
 (4) domains on one chain, a domain and its ancestors and the longest run of
@@ -416,6 +417,11 @@ so a consumer that sets pod and container limits requires both bits.
 A holder of a domain below an administrator's may set a quota there: it can
 only make its own threads slower, and the administrator's descriptor reaches
 the subtree and can clear it.
+Four limited levels below a domain make its own first quota fail with
+.Er EBUSY
+all the same, so set the outermost quota first.
+Changing the quota of a domain that already has one is never refused for
+depth.
 Setting a quota also fails with
 .Er EBUSY
 while a member thread is not in the timeshare class, and with
@@ -519,6 +525,9 @@ They correspond to cgroup v2
 and
 .Va cpu.stat
 .Va ( usage_usec , nr_periods , nr_throttled , throttled_usec ) .
+A thread is counted in the domain whose budget it waited for: with nested
+quotas that is the parent for a thread the parent refused, not the child it
+belongs to.
 The statistics of a domain whose quota was removed keep their values.
 .Ss Limits
 Creating a domain fails with
