@@ -763,8 +763,9 @@ ATF_TC_BODY(swap_created, tc)
  * (2026-12-08-served-opath-otrunc-open-succeeds-plain-einval.md).  Base
  * fails it EINVAL (path_fileops cannot truncate) unless the open created
  * the file, which leaves no O_TRUNC.  The swap answers the same: EINVAL
- * for an existing file, success for one declared created by an O_CREAT
- * request, EINVAL when that declaration is missing or not honoured.
+ * for an existing file (a directory, or a symbolic link for O_NOFOLLOW,
+ * too), success for one declared created by an O_CREAT request, EINVAL
+ * when that declaration is missing or not honoured.
  */
 static void
 a_opath_existing(struct sw *x, const struct dq_event *ev,
@@ -795,6 +796,51 @@ a_opath_created(struct sw *x, const struct dq_event *ev,
 	    created_flags));
 }
 
+/*
+ * A directory, and a symbolic link for O_PATH | O_NOFOLLOW: the only other
+ * types an O_PATH request admits (open_swap_admit).  Base opens both and
+ * then fails the truncation EINVAL, as for a regular file.
+ */
+static void
+a_opath_dir(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb)
+{
+	int fd;
+
+	ATF_CHECK((rb->drs_mode & (O_PATH | O_TRUNC)) == (O_PATH | O_TRUNC));
+	fd = sw_open("substdir", O_PATH);
+	ATF_CHECK_EQ(0, dq_reply_resolve_swap(x->c.q, ev->de_id, fd, 0));
+}
+
+static void
+a_opath_link(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb)
+{
+	int fd;
+
+	ATF_CHECK((rb->drs_mode & (O_PATH | O_NOFOLLOW | O_TRUNC)) ==
+	    (O_PATH | O_NOFOLLOW | O_TRUNC));
+	fd = sw_open("sublink", O_PATH | O_NOFOLLOW);
+	ATF_CHECK_EQ(0, dq_reply_resolve_swap(x->c.q, ev->de_id, fd, 0));
+}
+
+/* The directory, the link and the link's target are as they were. */
+static void
+opath_otrunc_unchanged(void)
+{
+	char buf[64];
+	ssize_t n;
+
+	sw_read_file("substdir/inside", buf, sizeof(buf));
+	ATF_CHECK_STREQ("INSIDE", buf);
+	n = readlink("sublink", buf, sizeof(buf) - 1);
+	ATF_REQUIRE_MSG(n != -1, "readlink: %s", strerror(errno));
+	buf[n] = '\0';
+	ATF_CHECK_STREQ("subst", buf);
+	sw_read_file("subst", buf, sizeof(buf));
+	ATF_CHECK_STREQ("SUBSTITUTE", buf);
+}
+
 ATF_TC_WITHOUT_HEAD(swap_opath_otrunc);
 ATF_TC_BODY(swap_opath_otrunc, tc)
 {
@@ -805,6 +851,34 @@ ATF_TC_BODY(swap_opath_otrunc, tc)
 
 	sw_write_file("orig", "ORIGINAL", 0644);
 	sw_write_file("subst", "SUBSTITUTE", 0644);
+	ATF_REQUIRE_EQ(0, mkdir("substdir", 0755));
+	sw_write_file("substdir/inside", "INSIDE", 0644);
+	ATF_REQUIRE_EQ(0, symlink("subst", "sublink"));
+
+	/* Base, for the directory and the link: EINVAL, nothing changed. */
+	flags = O_PATH | O_TRUNC;
+	ATF_CHECK_ERRNO(EINVAL, open("substdir", flags) == -1);
+	ATF_CHECK_ERRNO(EINVAL, open("sublink", flags | O_NOFOLLOW) == -1);
+	opath_otrunc_unchanged();
+
+	/* A directory handed over: EINVAL, as base. */
+	sw_init(&x, "orig", a_opath_dir);
+	sw_run(&x, p_write, &flags, &res);
+	ATF_CHECK_EQ(1, x.answered);
+	ATF_CHECK_EQ(-1, res.r[0].rv);
+	ATF_CHECK_EQ(EINVAL, res.r[0].err);
+	opath_otrunc_unchanged();
+	dqt_fini(&x.c);
+
+	/* A symbolic link handed over for O_NOFOLLOW: EINVAL, as base. */
+	flags = O_PATH | O_NOFOLLOW | O_TRUNC;
+	sw_init(&x, "orig", a_opath_link);
+	sw_run(&x, p_write, &flags, &res);
+	ATF_CHECK_EQ(1, x.answered);
+	ATF_CHECK_EQ(-1, res.r[0].rv);
+	ATF_CHECK_EQ(EINVAL, res.r[0].err);
+	opath_otrunc_unchanged();
+	dqt_fini(&x.c);
 
 	/* The plain open first: EINVAL, nothing truncated. */
 	flags = O_PATH | O_TRUNC;

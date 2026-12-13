@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 11, 2026
+.Dd December 12, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -7144,7 +7144,14 @@ privilege
 A guard that does not answer before the deadline, or that dies, lets the
 exec run, logged at most once a second
 .Pq Va timeout , dead , failopen ;
-a full guard queue is waited for within the same deadline.
+room in a full guard queue, and under the requester's in-flight bound
+.Pq Va kern.dq.max_inflight_per_requester ,
+is waited for within the same deadline.
+.Va timeout
+counts the waits the deadline ended, for the answer or for room;
+.Va dead
+counts those the guard's death ended, however late the exec'ing thread
+runs afterwards.
 A caught signal ends the wait
 .Pq Va intr :
 the decision changes nothing, so with
@@ -7289,7 +7296,12 @@ after the open: the process's jail as the owner's jail sees it
 .Pq Dq 0 for that jail itself ,
 or empty when the process is not in it or beneath it.
 .Va dxe_jid
-is the process's jail id.
+is the process's jail id, as
+.Xr ps 1
+shows it in the owner's jail, and 0 when the name is empty.
+The event header's
+.Va dc_jid
+is the caller's jail id as in every event.
 .Dv DQ_EXEC_F_UNREADABLE
 is judged against the queue's credential.
 .Pp
@@ -7318,10 +7330,10 @@ One deadline,
 bounds the wait for room and for the answer, from the start of the exec;
 .Dv DQ_QF_NODEADLINE
 does not apply.
-Unlike the guard, the controller fails closed: no answer by the deadline
+Unlike the guard, the controller fails closed: no answer by the deadline,
+or no room by it
 .Pq Va timeout ,
-a queue full until the deadline, or the queue's death while the exec
-waits
+or the queue's death while the exec waits
 .Pq Va dead
 is
 .Er EIO .
@@ -7371,7 +7383,8 @@ execs of processes of a queue that became the guard's during the exec,
 which are not decided.
 .Va timeout
 counts the decisions that reached the deadline unanswered or waiting for
-room in a full queue;
+room (in a full queue, or under the requester's in-flight bound,
+.Va kern.dq.max_inflight_per_requester ) ;
 .Va dead
 counts those that the queue's death or close ended, however late the
 exec'ing thread runs afterwards.
@@ -8006,7 +8019,9 @@ between its activation reference and its queue lock),
 (a read of a queue owner's root from another thread) and
 .Va debug.dq.exec_hold_pause
 (an attached process's exec at its hold point, points 1 and 2, or after
-its decision's post returned and before the outcome is counted, point 3).
+its decision's post returned and before the outcome is counted, point 3;
+an exec the guard decides, after its post ended without an answer and
+before the outcome is counted, point 4).
 The gauge
 .Va debug.dq.owner_pwd_refs
 reads the references

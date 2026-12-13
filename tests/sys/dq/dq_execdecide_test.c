@@ -1285,20 +1285,23 @@ ATF_TC_BODY(x5_x13_linux_execveat, tc)
  * X-5b, X-19, X-21 (jailed or chrooted owner): an owner process O, a
  * child of the case, opens its queue on the host, sets the flag, then
  * confines itself (jail) and forks K, or forks K and attaches it before it
- * confines itself (chroot).  K runs its steps; O answers each of K's
- * EXEC_DECIDE after trying DQ_IOC_EXEC_FD (DENY EACCES, so K goes on),
- * telling the case first when the case renames the file out of O's root
- * before that.  O reports what it saw.
+ * confines itself (chroot, or a jail entered after the attach, K then
+ * being on the host or in a jail of its own).  K runs its steps; O
+ * answers each of K's EXEC_DECIDE after trying DQ_IOC_EXEC_FD (DENY
+ * EACCES, so K goes on), telling the case first when the case renames the
+ * file out of O's root before that.  O reports what it saw.
  */
 
 #define	OW_JAIL		1
 #define	OW_CHROOT	2
+#define	OW_JAIL_LATE	3
 #define	OW_MAX		3
 
 struct ow_seen {
 	uint32_t	xflags;
 	uint32_t	cflags;
 	int		fd_error;	/* 0: EXEC_FD gave a readable image */
+	int		jid;		/* dxe_jid */
 	char		image[SV_STR];
 	char		root[SV_STR];
 	char		jail[SV_STR];
@@ -1308,6 +1311,8 @@ struct ow_rep {
 	int		error;		/* O's own failing step, or 0 */
 	int		n;
 	struct ow_seen	seen[OW_MAX];
+	int		ojid;		/* O's jail, or 0 */
+	int		kjid;		/* K's own jail (kjname), or 0 */
 	int		kstatus;
 	char		ktext[32];
 };
@@ -1316,6 +1321,9 @@ struct ow_arg {
 	int		 mode;
 	const char	*root;		/* the jail's or the chroot's */
 	const char	*jname;
+	const char	*kjname;	/* OW_JAIL_LATE: K's own jail, at
+					   "/", before the attach (NULL:
+					   K stays on the host) */
 	struct kid_arg	 ka;
 	int		 rename_at;	/* the decision before whose EXEC_FD
 					   the case renames (-1: none) */
@@ -1324,6 +1332,7 @@ struct ow_arg {
 	int		 rep;		/* write end */
 };
 
+/* Create a jail at root named name and enter it: its jid, or -1. */
 static int
 ow_jail(const char *root, const char *name)
 {
@@ -1337,7 +1346,7 @@ ow_jail(const char *root, const char *name)
 	iov[2].iov_len = sizeof("name");
 	iov[3].iov_base = __DECONST(char *, name);
 	iov[3].iov_len = strlen(name) + 1;
-	return (jail_set(iov, 4, JAIL_CREATE | JAIL_ATTACH) > 0 ? 0 : -1);
+	return (jail_set(iov, 4, JAIL_CREATE | JAIL_ATTACH));
 }
 
 static void
@@ -1391,6 +1400,7 @@ ow_serve(struct ow_arg *a, int q, int kpd, struct ow_rep *r)
 			(void)strlcpy(r->seen[r->n].image, rec.path, SV_STR);
 			(void)strlcpy(r->seen[r->n].root, rec.root_g, SV_STR);
 			(void)strlcpy(r->seen[r->n].jail, rec.jail, SV_STR);
+			r->seen[r->n].jid = rec.jid;
 			if (r->n == a->rename_at) {
 				if (write(a->note, "h", 1) != 1 ||
 				    read(a->ack, &c, 1) != 1)
@@ -1417,7 +1427,7 @@ ow_main(struct ow_arg *a)
 {
 	struct ow_rep r;
 	struct kid k;
-	int go[2], out[2], q, status;
+	int go[2], kj[2], out[2], jid, q, status;
 	char b;
 
 	memset(&r, 0, sizeof(r));
@@ -1426,11 +1436,11 @@ ow_main(struct ow_arg *a)
 		r.error = 1;
 		goto out;
 	}
-	if (a->mode == OW_JAIL && ow_jail(a->root, a->jname) != 0) {
+	if (a->mode == OW_JAIL && (r.ojid = ow_jail(a->root, a->jname)) <= 0) {
 		r.error = 2;
 		goto out;
 	}
-	if (pipe(go) != 0 || pipe(out) != 0) {
+	if (pipe(go) != 0 || pipe(out) != 0 || pipe(kj) != 0) {
 		r.error = 3;
 		goto out;
 	}
@@ -1442,6 +1452,12 @@ ow_main(struct ow_arg *a)
 	if (k.pid == 0) {
 		(void)close(go[1]);
 		(void)close(out[0]);
+		(void)close(kj[0]);
+		/* K's own jail, entered before O attaches it. */
+		jid = a->kjname != NULL ? ow_jail("/", a->kjname) : 0;
+		if (write(kj[1], &jid, sizeof(jid)) != sizeof(jid) || jid < 0)
+			_exit(DQT_EXIT_NOGO);
+		(void)close(kj[1]);
 		kid_pre(&a->ka, out[1]);
 		if (read(go[0], &b, 1) != 1)
 			_exit(DQT_EXIT_NOGO);
@@ -1450,12 +1466,24 @@ ow_main(struct ow_arg *a)
 	}
 	(void)close(go[0]);
 	(void)close(out[1]);
+	(void)close(kj[1]);
+	if (dqt_read_full(kj[0], &r.kjid, sizeof(r.kjid)) != sizeof(r.kjid) ||
+	    r.kjid < 0) {
+		r.error = 9;
+		goto out;
+	}
+	(void)close(kj[0]);
 	if (dq_attach(q, k.pd) != 0) {
 		r.error = 5;
 		goto out;
 	}
 	if (a->mode == OW_CHROOT && (chroot(a->root) != 0 || chdir("/") != 0)) {
 		r.error = 6;
+		goto out;
+	}
+	if (a->mode == OW_JAIL_LATE &&
+	    (r.ojid = ow_jail(a->root, a->jname)) <= 0) {
+		r.error = 10;
 		goto out;
 	}
 	/* Ready: the case may arm a knob now. */
@@ -1600,6 +1628,9 @@ ATF_TC_BODY(x5b_jailed_owner_reach, tc)
 	 * the fix it was the host-relative "xk1x5b".
 	 */
 	ATF_CHECK_STREQ("0", r.seen[1].jail);
+	/* L6: the id goes with the name, P's own id as ps(1) shows it. */
+	ATF_CHECK_EQ_MSG(r.ojid, r.seen[1].jid, "(b) dxe_jid %d, P is %d",
+	    r.seen[1].jid, r.ojid);
 	/* (c) */
 	ATF_CHECK_STREQ("/c_image", r.seen[2].image);
 	ATF_CHECK_EQ_MSG(EPERM, r.seen[2].fd_error, "(c) EXEC_FD after the "
@@ -1610,6 +1641,55 @@ ATF_TC_BODY(x5b_jailed_owner_reach, tc)
 	    r.ktext);
 	(void)close(sock[0]);
 	(void)close(sock[1]);
+}
+
+/*
+ * X-5c (closeout review 1 L6): a process outside the owner's jail.  O
+ * attaches K on the host while K is in a jail A of its own (at "/"), then
+ * enters a jail P beside A.  K's exec is posted with no jail name, as P
+ * cannot see A, and dxe_jid 0, not A's id: the id goes with the name.
+ * Before the fix dxe_jid was A's id.
+ */
+ATF_TC(x5c_jailed_owner_outside_jid);
+ATF_TC_HEAD(x5c_jailed_owner_outside_jid, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-5c (L6): an owner that attached a "
+	    "process in jail A, then entered jail P beside it, gets the "
+	    "process's exec with an empty jail name and dxe_jid 0");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x5c_jailed_owner_outside_jid, tc)
+{
+	char root[PATH_MAX], img[PATH_MAX];
+	struct ow_arg a;
+	struct ow_rep r;
+
+	image(tc, "image");
+	ATF_REQUIRE_EQ(0, mkdir("p_root", 0755));
+	wd_path("p_root", root, sizeof(root));
+	wd_path("image", img, sizeof(img));
+	memset(&a, 0, sizeof(a));
+	a.mode = OW_JAIL_LATE;
+	a.root = root;
+	a.jname = "xk1x5cp";
+	a.kjname = "xk1x5ca";
+	kid_arg_init(&a.ka);
+	kid_arg_step(&a.ka, KS_EXEC, img);
+	a.rename_at = -1;
+	ow_run(&a, NULL, 0, NULL, NULL, &r);
+	ATF_REQUIRE_EQ_MSG(1, r.n, "%d decisions posted", r.n);
+	ATF_REQUIRE_MSG(r.kjid > 0 && r.ojid > 0 && r.kjid != r.ojid,
+	    "jails: K's %d, O's %d", r.kjid, r.ojid);
+	ATF_CHECK_STREQ_MSG("", r.seen[0].jail, "A named in P: \"%s\"",
+	    r.seen[0].jail);
+	ATF_CHECK_EQ_MSG(0, r.seen[0].jid, "dxe_jid %d (A is %d) for a jail "
+	    "P cannot see", r.seen[0].jid, r.kjid);
+	/* Outside O's root too: no name, no descriptor. */
+	ATF_CHECK_MSG((r.seen[0].xflags & DQ_EXEC_F_NAME_UNKNOWN) != 0,
+	    "flags %#x", r.seen[0].xflags);
+	ATF_CHECK_STREQ("", r.seen[0].image);
+	check_exit(r.kstatus, 0, "K");
+	ATF_CHECK_MSG(strcmp(r.ktext, "E13") == 0, "K: \"%s\"", r.ktext);
 }
 
 ATF_TC(x19_owner_chroot);
@@ -2514,6 +2594,82 @@ ATF_TC_CLEANUP(x9c_d_death_guard_armed, tc)
 {
 
 	dqt_hooks_cleanup();
+}
+
+/*
+ * X-9e (closeout review 1 L4): X-9d for the guard.  An unattached exec's
+ * decision is pending at the guard; the guard dies well before the
+ * deadline; the exec, woken with EIO, is parked (debug.dq.exec_hold_pause
+ * point 4) until the deadline has passed, then let go.  It runs (the guard
+ * fails open) and is counted "guard gone" (kern.dq.exec.dead +1), not
+ * timeout.  The deadline arithmetic is X-9d's.  Point 4 parks the first
+ * guard decision that ends without an answer: the case checks that it is
+ * its own exec there.
+ */
+#define	GX_COUNTER(name)	sysctl_u64("kern.dq.exec." name)
+
+ATF_TC_WITH_CLEANUP(x9e_guard_death_counted_late);
+ATF_TC_HEAD(x9e_guard_death_counted_late, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-9e (L4): a guard decision whose "
+	    "guard dies before the deadline is counted dead (guard gone), not "
+	    "timeout, though the exec'ing thread counts it after the deadline "
+	    "(debug.dq.exec_hold_pause point 4); the exec runs");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x9e_guard_death_counted_late, tc)
+{
+	struct timespec t0, t1, until;
+	struct ut u;
+	struct gd g;
+	char text[32];
+	uint64_t dead, timeouts;
+
+	require_knob_tier();
+	dqt_require_fault_knob(K_EXEC_HOLD);
+	image(tc, "image");
+	caps_save();
+	ATF_REQUIRE_EQ_MSG(0u, sysctl_uint(EG_PHASES) & PH_GUARD,
+	    "another guard is bound");
+	sysctl_set_int(EG_DEADLINE, EG_DEADLINE_MAX_MS);
+	ut_start(&u);
+	gd_start(&g);
+	gd_hold(&g, u.pid);
+	dqt_hook_arm(K_EXEC_HOLD, 4);
+	dead = GX_COUNTER("dead");
+	timeouts = GX_COUNTER("timeout");
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_UPTIME, &t0));
+	ut_go(&u);
+	(void)gd_held(&g);
+	/* The last close: the guard queue dies, its decision fails EIO. */
+	gd_stop(&g);
+	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_UPTIME, &t1));
+	ATF_REQUIRE_MSG(t1.tv_sec - t0.tv_sec < EG_DEADLINE_MAX_MS / 1000,
+	    "the post and the death took %jd s", (intmax_t)(t1.tv_sec -
+	    t0.tv_sec));
+	ATF_REQUIRE_MSG(dqt_hook_wait(K_EXEC_HOLD, 1, DQT_WAIT_MS),
+	    "the exec did not reach point 4");
+	ATF_REQUIRE_MSG(dqt_wait_wmesg(u.pid, "dqfieh", DQT_WAIT_MS),
+	    "another exec took point 4");
+	until = t1;
+	until.tv_sec += EG_DEADLINE_MAX_MS / 1000 + 1;
+	ATF_REQUIRE_EQ(0, clock_nanosleep(CLOCK_UPTIME, TIMER_ABSTIME, &until,
+	    NULL));
+	dqt_hook_release(K_EXEC_HOLD);
+	ut_finish(&u, text, sizeof(text));
+	ATF_CHECK_MSG(strcmp(text, "m") == 0, "guard gone, fail open: \"%s\"",
+	    text);
+	ATF_CHECK_EQ_MSG(dead + 1, GX_COUNTER("dead"), "dead +%ju",
+	    (uintmax_t)(GX_COUNTER("dead") - dead));
+	ATF_CHECK_EQ_MSG(timeouts, GX_COUNTER("timeout"), "a guard's death "
+	    "counted as a timeout");
+	caps_restore();
+}
+ATF_TC_CLEANUP(x9e_guard_death_counted_late, tc)
+{
+
+	dqt_hooks_cleanup();
+	caps_restore();
 }
 
 ATF_TC_WITH_CLEANUP(x10_x14_two_phases);
@@ -3432,6 +3588,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x5_fexecve_decided);
 	ATF_TP_ADD_TC(tp, x5_x13_linux_execveat);
 	ATF_TP_ADD_TC(tp, x5b_jailed_owner_reach);
+	ATF_TP_ADD_TC(tp, x5c_jailed_owner_outside_jid);
 	ATF_TP_ADD_TC(tp, x6_script_one_decision);
 	ATF_TP_ADD_TC(tp, x7_deadline_and_signals);
 	ATF_TP_ADD_TC(tp, x8_full_queue_and_uid_cap);
@@ -3440,6 +3597,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x9b_death_before_hold_point);
 	ATF_TP_ADD_TC(tp, x9c_death_after_binding_check);
 	ATF_TP_ADD_TC(tp, x9c_d_death_guard_armed);
+	ATF_TP_ADD_TC(tp, x9e_guard_death_counted_late);
 	ATF_TP_ADD_TC(tp, x9f_fexecve_dead_binding_flag_off);
 	ATF_TP_ADD_TC(tp, x10_x14_two_phases);
 	ATF_TP_ADD_TC(tp, x10f_x14f_launch_two_phases);

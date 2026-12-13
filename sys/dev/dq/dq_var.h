@@ -1139,7 +1139,9 @@ bool	dq_faultinj_fullpath_fail(void);
  *                          point 1 before anything there, point 2 just
  *                          before the phases are read; point 3 in a
  *                          supervised decision after its post returned,
- *                          before its outcome is classified (L5);
+ *                          before its outcome is classified (L5); point
+ *                          4 in a guard decision whose post ended EIO,
+ *                          before its outcome is classified;
  *   DQ_FI_FOLLOW           supervision follows responsibility
  *                          (debug.dq.follow_park; dqres.h): points 1 and
  *                          2 in responsibility_set(2)'s third-party
