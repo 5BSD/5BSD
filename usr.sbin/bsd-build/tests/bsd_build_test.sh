@@ -540,7 +540,7 @@ bazel_package_workflow_head()
 bazel_package_workflow_body()
 {
     setup
-    atf_check -s exit:0 -o ignore -e match:'Ran 6 tests' \
+    atf_check -s exit:0 -o ignore -e match:'Ran 9 tests' \
         /usr/local/bin/python3.12 "$(atf_get_srcdir)/bazel_package_workflow_test.py" -v
 }
 
@@ -552,7 +552,7 @@ bazel_package_import_head()
 }
 bazel_package_import_body()
 {
-    atf_check -s exit:0 -o empty -e match:'Ran 10 tests' \
+    atf_check -s exit:0 -o empty -e match:'Ran 12 tests' \
         /usr/local/bin/python3.12 "$(atf_get_srcdir)/bazel_package_import_test.py"
 }
 atf_test_case dtrace_bootstrap_plan
@@ -1966,6 +1966,10 @@ rows = [json.loads(line) for line in open('native-plan.jsonl')]
 assert rows[0]['verification_scope'] == 'native-configured-qualification'
 assert rows[0]['make_install_reference'] == 'not-performed'
 assert rows[0]['build_backend'] == 'bsd-make'
+assert rows[0]['bootstrap_sdk_receipt'] == 'optional-format-5-field'
+assert rows[0]['bootstrap_sdk_verification'] == 'pending-before-Bazel-actions'
+assert rows[0]['bootstrap_sdk_host_architecture'] == rows[0]['bootstrap_sdk_target_architecture']
+assert rows[0]['bootstrap_sdk_trust_mode'] == 'signed-requires-trusted-verifier;unsigned-requires-explicit-allow'
 assert rows[1]['argv'][1] == '/usr/src/tools/build/bazel/native-qualify.py'
 assert rows[1]['argv'][-4:] == ['--inputs', sys.argv[1], '--target-arch', 'amd64']
 PYTEST
@@ -1983,16 +1987,12 @@ assert rows[1]['argv'][rows[1]['argv'].index('--objtop') + 1] == '/usr/obj/usr/s
 PYTEST
     done
     [ ! -e "$output" ] || atf_fail 'native plan created output'
-assert rows[0]['bootstrap_sdk_receipt'] == 'optional-format-5-field'
-assert rows[0]['bootstrap_sdk_verification'] == 'pending-before-Bazel-actions'
-assert rows[0]['bootstrap_sdk_host_architecture'] == rows[0]['bootstrap_sdk_target_architecture']
-assert rows[0]['bootstrap_sdk_trust_mode'] == 'signed-requires-trusted-verifier;unsigned-requires-explicit-allow'
-    atf_check -s not-exit:0 -o empty -e match:'only to bazel-test' "$tool" plan world --bazel-inputs "$PWD/native-inputs.json"
-    atf_check -s not-exit:0 -o empty -e match:'only to bazel-test' "$tool" plan world --bazel-modules "$PWD/modules.json"
+    atf_check -s not-exit:0 -o empty -e match:'apply only to --build-backend=bazel or bazel-test' "$tool" plan world --bazel-inputs "$PWD/native-inputs.json"
+    atf_check -s not-exit:0 -o empty -e match:'apply only to --build-backend=bazel or bazel-test' "$tool" plan world --bazel-modules "$PWD/modules.json"
     atf_check -s not-exit:0 -o empty -e match:'requires --bazel-modules' "$tool" plan bazel-test --bazel /usr/bin/true
     atf_check -s not-exit:0 -o empty -e match:'native --bazel-inputs names its own' "$tool" plan bazel-test --bazel /usr/bin/true --bazel-inputs "$PWD/native-inputs.json" --bazel-modules "$PWD/modules.json"
     atf_check -s not-exit:0 -o empty -e match:'cross-target bazel-test requires explicit' "$tool" plan bazel-test --bazel /usr/bin/true --bazel-modules "$PWD/modules.json" --arch arm64
-    atf_check -s not-exit:0 -o empty -e match:'only to bazel-test' "$tool" plan world --bazel /usr/bin/true
+    atf_check -s not-exit:0 -o empty -e match:'apply only to --build-backend=bazel or bazel-test' "$tool" plan world --bazel /usr/bin/true
     atf_check -s not-exit:0 -o empty -e match:'fresh qualification' "$tool" plan bazel-test --bazel /usr/bin/true --bazel-modules "$PWD/modules.json" --incremental
     atf_check -s not-exit:0 -o empty -e match:'fixed comparison configuration' "$tool" plan bazel-test --bazel /usr/bin/true --bazel-modules "$PWD/modules.json" --src-conf /dev/null
     cp /usr/bin/true noexec
@@ -2018,6 +2018,9 @@ rows=[json.loads(line) for line in open('build-plan.jsonl')]
 assert rows[0]['action']=='packages' and rows[0]['build_backend']=='bazel'
 assert rows[0]['build_profile']=='production'
 assert rows[0]['verification_scope']=='receipt-bound-Bazel-package-import-and-combined-publication'
+assert rows[0]['bootstrap_sdk_receipt']=='optional-format-5-field'
+assert rows[0]['bootstrap_sdk_verification']=='pending-before-Bazel-actions'
+assert rows[0]['bootstrap_sdk_target_architecture']==rows[0]['target_arch']
 steps=[row for row in rows if row['record']=='step']
 names=[row['name'] for row in steps]
 assert names==['source-provenance','bazel-packages-inputs','bazel-ports-support-inputs','bazel-packages-workflow']
@@ -2036,7 +2039,7 @@ assert rows[0]['action']=='world'
 assert rows[0]['verification_scope']=='configured-Bazel-world-kernel-compilation'
 assert [row['name'] for row in rows if row.get('record')=='step']==['source-provenance','bazel-world-inputs','bazel-world']
 PY
-    atf_check -s exit:0 -o save:packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --candidate-publication --format json
+    atf_check -s exit:0 -o save:packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --hardware-profile /usr/src/release/tools/hardware-ports.aarch64-identity --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --candidate-publication --format json
     atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'
 import json
 rows=[json.loads(line) for line in open('packages-plan.jsonl')]
@@ -2054,7 +2057,7 @@ assert workflow[workflow.index('--advance-latest')+1]=='no'
 assert workflow[workflow.index('--pkg')+1]=='/usr/local/sbin/pkg-static'
 assert not any('make' in arg.lower() and 'install' in arg.lower() for arg in workflow)
 PY
-    atf_check -s exit:0 -o save:debug-packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --build-profile development --allow-debug-publication --format json
+    atf_check -s exit:0 -o save:debug-packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --hardware-profile /usr/src/release/tools/hardware-ports.aarch64-identity --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --build-profile development --allow-debug-publication --format json
     atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'
 import json
 rows=[json.loads(line) for line in open('debug-packages-plan.jsonl')]
@@ -2173,6 +2176,7 @@ atf_init_test_cases()
     atf_add_test_case module_selectors
     atf_add_test_case production_loader_plan
     atf_add_test_case make_object_environment
+    atf_add_test_case capsule_reroot_seed_libc
     atf_add_test_case make_clean_options
     atf_add_test_case invalid_options
     atf_add_test_case path_preflight

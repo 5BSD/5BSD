@@ -144,6 +144,10 @@ trees_and_archives_body()
     atf_check -s exit:0 tar -cf good.tar -C stage boot
     atf_check -s exit:0 -o match:'2 kernel' -e empty ./check -a good.tar
     atf_check -s exit:0 -o match:'2 kernel' -e empty ./check -r repo
+    # Published repositories are often addressed through latest-built.
+    ln -s repo latest-built
+    atf_check -s exit:0 -o match:'2 kernel' -e empty ./check -r latest-built
+    rm latest-built
     atf_check -s exit:0 tar -cf repo/All/kernel-bad.pkg -C bad boot
     atf_check -s exit:1 -o empty -e match:'built without' ./check -r repo
     atf_check -s exit:0 tar -cf nokernel.tar fake.c

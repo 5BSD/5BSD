@@ -50,7 +50,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             run.assert_not_called()
 
     def test_arm64_identity_profile_passes_preflight(self):
-        src = Path(__file__).resolve().parents[3]
+        src = Path("/usr/src")
         profile = src / "release/tools/hardware-ports.aarch64-identity"
         with tempfile.TemporaryDirectory(dir="/usr/obj") as temporary:
             root = Path(temporary)
@@ -213,7 +213,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             kernel_file = kernel_capture / "kernel"
             kernel_file.write_bytes(kernel)
             import importlib.util
-            helper_path = SCRIPT.resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            helper_path = Path("/usr/src/tools/build/bazel/kernel_build_tree.py")
             helper_spec = importlib.util.spec_from_file_location("kernel_build_tree", helper_path)
             helper = importlib.util.module_from_spec(helper_spec)
             helper_spec.loader.exec_module(helper)
@@ -267,7 +267,8 @@ class BazelPackageWorkflowTest(unittest.TestCase):
                               "sha256": hashlib.sha256(package_manifest_bytes).hexdigest()}}))
 
             tree = WORKFLOW.verify_kernel_package_binding(
-                package_qualification, kernel_qualification, "amd64", root / "kernel-tree")
+                package_qualification, kernel_qualification, "amd64", root / "kernel-tree",
+                Path("/usr/src"))
             self.assertEqual((tree / "kernel").read_bytes(), kernel)
             identity = json.loads((tree / "kernel-identity.json").read_text())
             self.assertEqual(identity["status"], "verified")
@@ -283,7 +284,8 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             package_receipt.write_text(json.dumps(tampered_receipt))
             with self.assertRaisesRegex(SystemExit, "not hash-bound"):
                 WORKFLOW.verify_kernel_package_binding(
-                    package_qualification, kernel_qualification, "amd64", root / "tampered-receipt")
+                    package_qualification, kernel_qualification, "amd64", root / "tampered-receipt",
+                    Path("/usr/src"))
             package_receipt.write_bytes(valid_package_receipt)
 
             manifest_path = kernel_capture / "manifest.json"
@@ -307,7 +309,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             capture.mkdir(parents=True)
             kernel_file = capture / "kernel"
             kernel_file.write_bytes(kernel)
-            helper_path = SCRIPT.resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            helper_path = Path("/usr/src/tools/build/bazel/kernel_build_tree.py")
             helper_spec = importlib.util.spec_from_file_location("kernel_build_tree_arm64", helper_path)
             helper = importlib.util.module_from_spec(helper_spec)
             helper_spec.loader.exec_module(helper)
@@ -361,7 +363,8 @@ class BazelPackageWorkflowTest(unittest.TestCase):
                               "sha256": hashlib.sha256(package_manifest_bytes).hexdigest()}}))
 
             tree = WORKFLOW.verify_kernel_package_binding(
-                package_qualification, kernel_qualification, "aarch64", root / "kernel-tree")
+                package_qualification, kernel_qualification, "aarch64", root / "kernel-tree",
+                Path("/usr/src"))
             self.assertEqual((tree / "kernel").read_bytes(), kernel)
             identity = json.loads((tree / "kernel-identity.json").read_text())
             self.assertEqual(identity["status"], "verified")
@@ -380,7 +383,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             data = b"qualified kernel"
             (capture / "kernel").write_bytes(data)
             import importlib.util
-            helper_path = SCRIPT.resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            helper_path = Path("/usr/src/tools/build/bazel/kernel_build_tree.py")
             helper_spec = importlib.util.spec_from_file_location("kernel_build_tree", helper_path)
             helper = importlib.util.module_from_spec(helper_spec)
             helper_spec.loader.exec_module(helper)
@@ -429,7 +432,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             tree = root / "kernel-tree"
             with self.assertRaisesRegex(SystemExit, "does not match the kernel package"):
                 WORKFLOW.verify_kernel_package_binding(
-                    package_qualification, kernel_qualification, "amd64", tree)
+                    package_qualification, kernel_qualification, "amd64", tree, Path("/usr/src"))
             self.assertFalse(tree.exists())
 
     def test_publication_uses_maintained_system_packages_target(self):

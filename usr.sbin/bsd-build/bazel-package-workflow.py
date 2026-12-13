@@ -145,9 +145,9 @@ def _target_outputs(manifest, label):
     return rows[0]["outputs"]
 
 
-def hardware_profile_backend(profile_path):
+def hardware_profile_backend(profile_path, source_root):
     """Read the maintained profile grammar and return its selected backend."""
-    helper_path = Path(__file__).resolve().parents[2] / "release/scripts/native-hardware.py"
+    helper_path = Path(source_root) / "release/scripts/native-hardware.py"
     spec = importlib.util.spec_from_file_location("native_hardware_profile", helper_path)
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
@@ -260,7 +260,8 @@ def verify_kernel_artifact(qualification, arch):
     return source, digest
 
 
-def verify_kernel_package_binding(package_qualification, kernel_qualification, arch, output_tree):
+def verify_kernel_package_binding(package_qualification, kernel_qualification, arch,
+                                  output_tree, source_root):
     """Extract the package configuration's kernel tree after exact identity verification."""
     kernel_artifact, artifact_digest = verify_kernel_artifact(kernel_qualification, arch)
     package_qualification = Path(package_qualification)
@@ -311,7 +312,7 @@ def verify_kernel_package_binding(package_qualification, kernel_qualification, a
         try:
             from kernel_build_tree import extract as extract_kernel_build_tree
         except ImportError:
-            helper_path = Path(__file__).resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            helper_path = Path(source_root) / "tools/build/bazel/kernel_build_tree.py"
             spec = importlib.util.spec_from_file_location("kernel_build_tree", helper_path)
             helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(helper)
@@ -372,7 +373,7 @@ def main():
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     try:
-        selected_backend = hardware_profile_backend(args.hardware_profile)
+        selected_backend = hardware_profile_backend(args.hardware_profile, src)
     except (OSError, ValueError) as exc:
         parser.error("cannot validate hardware profile: " + str(exc))
     if selected_backend != args.hardware_backend:
@@ -426,7 +427,7 @@ def main():
         ports_support_stage, args.pkg)
 
     kernel_build = verify_kernel_package_binding(qualify, qualify, args.arch,
-                                                 obj / "bazel-kernel-build-tree")
+                                                 obj / "bazel-kernel-build-tree", src)
     importer = PACKAGE_IMPORTER
     result = importer.import_packages(qualify / "receipt.json",
                                       qualify / "artifacts/manifest.json",
