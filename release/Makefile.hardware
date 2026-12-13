@@ -186,6 +186,7 @@ _system-packages-locked: .PHONY
 	    --bazel-base-repository ${BAZEL_BASE_REPOSITORY:Q} \
 	    --import-record ${BAZEL_IMPORT_RECORD:Q} --repo-manifest ${BAZEL_REPO_MANIFEST:Q} \
 	    --complete-repository ${COMPLETE_REPOSITORY:Q} \
+	    --arch ${HARDWARE_ARCH:Q} \
 	    --source-receipt ${BUILD_BSD_SOURCE_RECEIPT:Q}
 .else
 	${HARDWARE_PYTHON} ${.CURDIR}/usr.sbin/bsd-build/package-repository-provenance.py \

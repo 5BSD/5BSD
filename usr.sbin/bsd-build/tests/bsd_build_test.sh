@@ -514,6 +514,7 @@ package_repository_provenance_body()
     atf_check -s exit:0 -o save:external-system-packages -e empty make -C /usr/src -f release/Makefile.hardware -n _system-packages-locked BAZEL_BASE_REPOSITORY=/usr/obj/bazel/latest-built BAZEL_IMPORT_RECORD=/usr/obj/import.json BAZEL_REPO_MANIFEST=/usr/obj/repo.json BUILD_BSD_SOURCE_RECEIPT=/usr/obj/source.json TARGET=arm64 TARGET_ARCH=aarch64 HARDWARE_ABI=FreeBSD:16:aarch64 COMPLETE_REPOSITORY=/usr/obj/repo/FreeBSD:16:aarch64/16.test.complete HARDWARE_REPO=/usr/obj/hardware KERNBUILDDIR=/usr/obj/kernel
     atf_check -s exit:0 -o ignore grep 'make -C /usr/src hardware-packages-check' external-system-packages
     atf_check -s exit:0 -o ignore grep 'make -C /usr/src hardware-packages$' external-system-packages
+    atf_check -s exit:0 -o ignore grep -- '--arch aarch64' external-system-packages
 }
 atf_test_case bazel_package_workflow
 bazel_package_workflow_head()
