@@ -251,6 +251,58 @@ All under `/usr/obj/5BSD-l1a-vm/bazel`.
   each with one Make variant).  The library sources are unchanged since
   44ceb16841e, so `parity-l1c-r4`'s archive symbols stand.
 
+## T0: g_vcache and the power-loss tests (test/vcache-t0, 6eaea2f0941)
+
+Evidence under `/usr/obj/5BSD-t0-vm` (run dirs keep `results/`,
+`serial.log`, `.out` and `.host`; removals in `REMOVED.txt`).
+
+- **Kernels.** GENERIC and GENERIC-TEST are each built by their own
+  KERNCONF in their own kernel objdir; the `GEOM_VCACHE_TEST` marker is
+  in GENERIC-TEST only. GENERIC has nothing new, so it was not relinked
+  (its version string stays at 7216bc54c432).
+- **Make/Bazel.** `bazel/native-t0-r2/receipt.json` passed, 23 targets at
+  e3c93f54e01, on a fresh SDK. `bazel/parity-t0/` against `make -n` at
+  454e0338917: 108 compile actions, the L1c spelling-only differences;
+  no Makefile, BUILD or tests.bzl file changed after it. The
+  `mapstate_vcache_test` program needs libgeom (`LIBADD geom`, the
+  `//lib/libgeom:geom_shared` interface).
+- **Packages.** PKGA-ON (454e0338917): install, kyua run and delete of
+  the Make pkgbase packages in a guest, VM_CLEAN. `mapstate-tests` gains
+  one program; no other file set changed.
+- **Guests at the tip** (pass F; TZ5-ON ZFS root, TU5-ON UFS; GENERIC-TEST;
+  `lib/libmapstate`, `usr.sbin/mapstatectl`):
+  - every `mapstate_vcache_test` class case passes on both;
+  - `ufs_durable_commits_lost_without_flush` (H1) holds;
+  - `ufs_cut_reorder_never_served_stale` passes;
+  - TZ5-ON: `zfs_durable_survives_cut_drop`, `..._cut_reorder` and
+    `mapstatectl_test:load_power_loss_zfs` pass, so the in-guest ZFS
+    teardown (rearm, `zpool clear`, export) works;
+  - `ufs_passthrough_keeps_durable` fails on both ("batch 0 of 3"): UFS
+    `fdatasync(2)` under soft updates does not make a file's extension
+    durable (issue `2026-12-12-ufs-fdatasync-soft-updates-extension-not-durable.md`,
+    diagnostic runs DX-ON, DY-ON, DZ-ON);
+  - TU5-ON `san/mapstatectl_test:load_parser_mutations` ran out 300 s,
+    as in most L1c runs (issue
+    `2026-12-12-mapstatectl-san-load-parser-mutations-300s-timeout.md`).
+- **Red proofs** (ZFS root, `lib/libmapstate`):
+  - RK3-ON, `proof/vcache-t0-red-k3` (a cut lands every record; a full
+    cache evicts the newest): fails `vcache_cut_drop`,
+    `vcache_full_writes_back_oldest`, `vcache_cut_reorder_seeded` and
+    `ufs_durable_commits_lost_without_flush`;
+  - RJ4-ON, `proof/vcache-t0-red-j4` (a flush writes nothing;
+    passthrough ignored): fails `vcache_write_back_and_flush`,
+    `vcache_passthrough`, `vcache_cut_drop` and both `zfs_durable_*`
+    cases, which now fail instead of hanging the guest.
+- **build-bsd.** `build-bsd.c` is unchanged: it reads the ledger row.
+  TS2-ON and TS3-ON (GENERIC-TEST, `usr.sbin/bsd-build` with
+  `SRC_IMAGE`, TS3 also `PORTS_IMAGE`) pass `test_options_test`
+  (`config_sweep`, `ledger_tree`), `kernel_test_option_test` and
+  `mandatory_option_test` apart from run-out bounds under host load. The
+  other failures are the guest's: no `pkg-static` (the three `*_plan`
+  cases, on the dev source too, TD-ON) and Python subprocess timeouts at
+  host load 75 (`configuration_composition`, `ucl_policy_normalization`,
+  which pass in TD-ON at a lower load).
+
 ## Open
 
 - **Blocked by the libc graph:**

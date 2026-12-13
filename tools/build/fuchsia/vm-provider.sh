@@ -1289,6 +1289,15 @@ vars=; for v in $KYUA_VARS; do vars="$vars -v $v"; done
     printf '%s\n' "$test_status" > "$R/kyua-test.status"
 } | tee "$R/kyua-test.out" || true
 echo "KYUA_TEST_STATUS=$(cat "$R/kyua-test.status")"
+# A ZFS pool a test left suspended (the g_vcache cases leave one when it
+# cannot resume after a cut) stays for the cases after it, which share the
+# kernel: it is listed, and the run is not clean.
+if command -v zpool > /dev/null 2>&1; then
+	zpool list -H -o name,health 2> /dev/null |
+	    awk '$2 == "SUSPENDED" { print $1 }' > "$R/suspended-pools"
+	[ ! -s "$R/suspended-pools" ] ||
+	    echo "SUSPENDED_POOLS: $(tr '\n' ' ' < "$R/suspended-pools")"
+fi
 # After an expiry only the reserve is left, and it was spent on the expiry
 # export: the reports (over a results.db kyua did not finish) are skipped,
 # and so is the export below, so that it cannot be cut short over the
@@ -1672,6 +1681,10 @@ if LC_ALL=C tr -d '\r' < "$log" | grep -aqE '(PHASE_STEP_EXPIRED step=|^PHASE_DE
 	verdict=VM_NOT_CLEAN
 fi
 # --- end of the phase verdict
+if [ -s "$work/results/kyua-results/suspended-pools" ]; then
+	echo "SUSPENDED_POOLS: $(tr '\n' ' ' < "$work/results/kyua-results/suspended-pools")"
+	verdict=VM_NOT_CLEAN
+fi
 echo "qemu_exit=$rc forced=$forced guest_poweroff=$guest_off"
 LC_ALL=C tr -d '\r' < "$log" | grep -aE '^(TIER_INFO: (KERNEL_TIER|TEST_KERNEL|stack-tier)=|STACK_TIER|REROOT_|TEST_KERNEL_PROOF|PLANEON_GATE|PLANEOFF|KYUA_SUMMARY|PLANEON_PID1|PLANEON_ISOLATION|BSDTIME|PHASE_RESERVE|PHASE_STEP_EXPIRED|PHASE_DEPENDENCY_STOPPED|PHASE_DEPENDENCY_UNKNOWN|PHASE_EXPIRY|PHASE_STEP_LEFTOVER|KYUA_REPORTS_SKIPPED|KYUA_RESULTS_DISK)' || true
 # Host load over the run and the guest's last progress line (vm-monitor).

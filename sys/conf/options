@@ -120,6 +120,11 @@ GEOM_MAP	opt_geom.h
 GEOM_MIRROR	opt_geom.h
 GEOM_MULTIPATH	opt_geom.h
 GEOM_NOP	opt_geom.h
+# GEOM_VCACHE_TEST makes a test kernel that is never published (g_vcache:
+# a volatile write cache with simulated power cuts; a row of the
+# test-kernel option ledger, sys/conf/test-options).  It is deliberately
+# not in NOTES: LINT must not build it.
+GEOM_VCACHE_TEST	opt_geom.h
 GEOM_PART_APM	opt_geom.h
 GEOM_PART_BSD	opt_geom.h
 GEOM_PART_BSD64	opt_geom.h
