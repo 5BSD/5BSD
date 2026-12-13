@@ -1358,8 +1358,11 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	 * moves it.  The id goes with the name (L6): a jail the owner's jail
 	 * can see keeps its id, as ps(1) shows it there (ki_jid); one it
 	 * cannot see (a process attached on the host, outside the jail the
-	 * owner entered afterwards) has no name and id 0, since a jail never
-	 * shows what lies outside it.
+	 * owner entered afterwards) has no name and id 0, so the id and the
+	 * name always agree.  That does not confine the record: the event
+	 * header's dc_jid (dq_queue.c) stays the caller's raw jail id, so the
+	 * owner still sees the outside jail's id there (a recorded residual;
+	 * dq.4, design section 13).
 	 */
 	opr = NULL;
 	if (ordir != NULL) {

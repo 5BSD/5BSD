@@ -753,11 +753,13 @@ dq_faultinj_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
 	return (0);
 }
 
-#define	DQ_FAULTINJ_HOLD_SYSCTLS(name, knob, what)			\
+/* points: what the arm accepts, 1 to fh_maxpoint (2 when that is 0). */
+#define	DQ_FAULTINJ_HOLD_SYSCTLS_N(name, knob, what, points)		\
 SYSCTL_PROC(_debug_dq, OID_AUTO, name,					\
     CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, (knob),		\
     dq_faultinj_hold_arm_sysctl, "IU",					\
-    "Test kernel only: park the next " what " at this point (1 or 2)");	\
+    "Test kernel only: park the next " what " at this point ("	\
+    points ")");							\
 SYSCTL_PROC(_debug_dq, OID_AUTO, name##_wait,				\
     CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, (knob),	\
     dq_faultinj_hold_wait_sysctl, "S",					\
@@ -766,6 +768,8 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, name##_release,			\
     CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, (knob),		\
     dq_faultinj_hold_release_sysctl, "IU",				\
     "Test kernel only: let every thread parked at " #name " go")
+#define	DQ_FAULTINJ_HOLD_SYSCTLS(name, knob, what)			\
+	DQ_FAULTINJ_HOLD_SYSCTLS_N(name, knob, what, "1 or 2")
 
 DQ_FAULTINJ_HOLD_SYSCTLS(vm_hold_pause, DQ_FI_VM_HOLD,
     "controller-side VM hold");
@@ -787,10 +791,13 @@ DQ_FAULTINJ_HOLD_SYSCTLS(execdecide_set_pause, DQ_FI_EXECDECIDE_SET,
     "set of DQ_QF_EXECDECIDE between its reference and its section");
 DQ_FAULTINJ_HOLD_SYSCTLS(owner_pwd_pause, DQ_FI_OWNER_PWD,
     "read of a queue owner's root before PWDDESC_XLOCK");
-DQ_FAULTINJ_HOLD_SYSCTLS(exec_hold_pause, DQ_FI_EXEC_HOLD,
-    "attached process's exec at its hold point");
+DQ_FAULTINJ_HOLD_SYSCTLS_N(exec_hold_pause, DQ_FI_EXEC_HOLD,
+    "exec in its hold or its guard decision", "1 to 4");
 
-/* kern_execpolicy.c's exec_hold(), for an attached exec only. */
+/*
+ * Points 1 and 2: kern_execpolicy.c's exec_hold(), for an attached exec
+ * only.  Points 3 and 4 are DQ_FI_PAUSE calls in dq_exec.c.
+ */
 void
 dq_faultinj_exec_hold_pause(u_int point)
 {
