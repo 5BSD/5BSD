@@ -19,6 +19,12 @@ PROFILE_SETTINGS = {
     for label, row in _SELECTOR_DATA['settings'].items()
     if row['class'] == 'direct-mk'
 }
+MODULE_SELECTOR_LABELS = {
+    '//tools/build/bazel/config:modules_override': 'MODULES_OVERRIDE',
+    '//tools/build/bazel/config:modules_extra': 'MODULES_EXTRA',
+    '//tools/build/bazel/config:without_modules': 'WITHOUT_MODULES',
+    '//tools/build/bazel/config:all_modules': 'ALL_MODULES',
+}
 
 
 def digest(path):
@@ -93,7 +99,8 @@ def profile_settings(src, objtop, arch, make='make'):
 
 
 def prepare(template, output, action, arch, kernel, jobs, production,
-            src=None, objtop=None, make='make', allow_debug_publication=False):
+            src=None, objtop=None, make='make', allow_debug_publication=False,
+            module_selectors=None):
     if kernel != 'GENERIC':
         raise ValueError('Bazel backend currently supports only the declared GENERIC kernel')
     config = json.loads(template.read_text())
@@ -107,6 +114,28 @@ def prepare(template, output, action, arch, kernel, jobs, production,
         raise ValueError('exact format-5 source graph inputs required')
     if not isinstance(config.get('build-settings', {}), dict):
         raise ValueError('format-5 build-settings must be an object')
+    selected = config.get('build-settings', {})
+    module_selectors = dict(module_selectors or {})
+    if set(module_selectors) - {'modules-override', 'modules-extra', 'without-modules', 'all-modules'}:
+        raise ValueError('unsupported module selector option')
+    for option in ('modules-override', 'modules-extra', 'without-modules'):
+        if option in module_selectors and (not isinstance(module_selectors[option], str) or
+                                           not module_selectors[option]):
+            raise ValueError(option + ' selector must be a nonempty string')
+    if 'all-modules' in module_selectors and type(module_selectors['all-modules']) is not bool:
+        raise ValueError('all-modules selector must be boolean')
+    requested = [name for label, name in MODULE_SELECTOR_LABELS.items() if label in selected]
+    if requested:
+        raise ValueError('Bazel module selection is not yet implemented; refusing requested selectors: ' +
+                         ', '.join(requested))
+    requested += [name for option, name in (('modules-override', 'MODULES_OVERRIDE'),
+                 ('modules-extra', 'MODULES_EXTRA'), ('without-modules', 'WITHOUT_MODULES'))
+                 if module_selectors.get(option)]
+    if module_selectors.get('all-modules'):
+        requested.append('ALL_MODULES')
+    if requested:
+        raise ValueError('Bazel module selection is not yet implemented; refusing requested selectors: ' +
+                         ', '.join(requested))
     arch = {'amd64': 'amd64', 'aarch64': 'arm64', 'riscv64': 'riscv'}[arch]
     if action in ('packages', 'ports-support') and arch == 'riscv':
         raise ValueError('Bazel package builds are currently declared only for amd64 and arm64')
@@ -175,6 +204,10 @@ def main():
     parser.add_argument('--jobs', type=int, required=True)
     parser.add_argument('--production', choices=('yes', 'no'), required=True)
     parser.add_argument('--allow-debug-publication', choices=('yes', 'no'), default='no')
+    parser.add_argument('--modules-override')
+    parser.add_argument('--modules-extra')
+    parser.add_argument('--without-modules')
+    parser.add_argument('--all-modules', choices=('yes', 'no'), default='no')
     parser.add_argument('--src', type=Path)
     parser.add_argument('--objtop', type=Path)
     parser.add_argument('--make', default='make')
@@ -187,7 +220,13 @@ def main():
                                 args.arch, args.kernel, args.jobs,
                                 args.production == 'yes', args.src,
                                 args.objtop, args.make,
-                                args.allow_debug_publication == 'yes'):
+                                args.allow_debug_publication == 'yes',
+                                {key: value for key, value in {
+                                    'modules-override': args.modules_override,
+                                    'modules-extra': args.modules_extra,
+                                    'without-modules': args.without_modules,
+                                    'all-modules': args.all_modules == 'yes',
+                                }.items() if value is not None and (key != 'all-modules' or value)}):
         print(f'{action} inputs={path}')
 
 

@@ -71,6 +71,20 @@ plans_body()
     atf_check -s exit:0 -o ignore grep '^system-packages:' development
     atf_check -s exit:1 -o empty grep host-tools development
 }
+atf_test_case module_selectors
+module_selectors_body()
+{
+    setup
+    atf_check -s exit:0 -o save:plan -e empty "$tool" plan kernel --modules-override 'foo bar' --modules-extra baz --without-modules 'old*' --all-modules
+    atf_check -s exit:0 -o ignore grep 'MODULES_OVERRIDE=foo bar' plan
+    atf_check -s exit:0 -o ignore grep 'MODULES_EXTRA=baz' plan
+    atf_check -s exit:0 -o ignore grep 'WITHOUT_MODULES=old\*' plan
+    atf_check -s exit:0 -o ignore grep 'ALL_MODULES=yes' plan
+    atf_check -s not-exit:0 -o empty -e match:'Bazel backend refuses MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES and ALL_MODULES' \
+        "$tool" plan kernel --build-backend bazel --bazel /usr/bin/true --bazel-inputs /usr/src/tools/build/bazel/bazel9.json --modules-override foo
+    atf_check -s not-exit:0 -o empty -e match:'module selectors apply only to build, world, kernel, stage, packages or media' \
+        "$tool" plan inventory --modules-extra baz
+}
 atf_test_case bootstrap_pkg_plan
 bootstrap_pkg_plan_head()
 {
@@ -2155,6 +2169,7 @@ atf_init_test_cases()
     atf_add_test_case bootstrap_pkg_plan
     atf_add_test_case application_selection_plan
     atf_add_test_case plans
+    atf_add_test_case module_selectors
     atf_add_test_case production_loader_plan
     atf_add_test_case make_object_environment
     atf_add_test_case make_clean_options

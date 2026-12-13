@@ -49,9 +49,10 @@ class BuildBsdInputsTest(unittest.TestCase):
             self.profile_patch.stop()
         self.temp.cleanup()
 
-    def prepare(self, *args, allow_debug_publication=False):
+    def prepare(self, *args, allow_debug_publication=False, module_selectors=None):
         return build_bsd_inputs.prepare(*args, self.src, self.objtop,
-                                        allow_debug_publication=allow_debug_publication)
+                                        allow_debug_publication=allow_debug_publication,
+                                        module_selectors=module_selectors)
 
     def load(self):
         return json.loads(self.output.read_text())
@@ -307,6 +308,25 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertTrue(set(row['depends_on']) <= set(settings), label)
             else:
                 self.assertTrue(row.get('reason'), label)
+
+    def test_module_selector_inputs_are_refused_until_bazel_root_graph_supports_them(self):
+        selectors = {
+            'modules-override': 'foo bar',
+            'modules-extra': 'baz',
+            'without-modules': 'old*',
+            'all-modules': True,
+        }
+        for action in ('world', 'packages'):
+            with self.subTest(action=action), self.assertRaisesRegex(
+                    ValueError, 'refusing requested selectors: MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES, ALL_MODULES'):
+                self.prepare(self.template, self.output, action,
+                             'amd64', 'GENERIC', 8, True,
+                             module_selectors=selectors)
+        config = json.loads(self.template.read_text())
+        config['build-settings']['//tools/build/bazel/config:modules_override'] = 'foo'
+        self.template.write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError, 'refusing requested selectors: MODULES_OVERRIDE'):
+            self.prepare(self.template, self.output, 'kernel', 'amd64', 'GENERIC', 8, False)
 
 
 if __name__ == '__main__':

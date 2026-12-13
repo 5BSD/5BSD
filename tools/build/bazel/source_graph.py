@@ -490,6 +490,20 @@ def _qualify(config, args, state):
                 'bootstrap-sdk-trust-policy-sha256'}
     if not required <= set(config) or set(config) - required - optional or type(config['format']) is not int or config['format']!=5:
         raise ValueError('exact format-5 source graph configuration required')
+    module_selectors = config.get('build-settings', {})
+    if not isinstance(module_selectors, dict):
+        raise ValueError('build-settings must be an object')
+    unsupported_selector_labels = {
+        '//tools/build/bazel/config:modules_override': 'MODULES_OVERRIDE',
+        '//tools/build/bazel/config:modules_extra': 'MODULES_EXTRA',
+        '//tools/build/bazel/config:without_modules': 'WITHOUT_MODULES',
+        '//tools/build/bazel/config:all_modules': 'ALL_MODULES',
+    }
+    selected_module_inputs = [name for label, name in unsupported_selector_labels.items()
+                              if label in module_selectors]
+    if selected_module_inputs:
+        raise ValueError('Bazel kernel module selection is not yet implemented; refusing requested selectors: ' +
+                         ', '.join(selected_module_inputs))
     cache_policy = action_cache_settings(config)
     log_format = execution_log_format(config)
     log_path = args.output.resolve() / ('execution.' + log_format)

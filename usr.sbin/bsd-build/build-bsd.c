@@ -38,6 +38,7 @@ static struct option options[] = {
 #define B(n) {n,"no",NULL,true,false}
  S("arch","native"), S("board","generic"), S("jobs","auto"),
  S("kernel","GENERIC"), S("kernel-dir",""), S("src-conf","/etc/src.conf"),
+ S("modules-override",""), S("modules-extra",""), S("without-modules",""),
  S("make-conf","/etc/make.conf"), S("src-env-conf","/etc/src-env.conf"), S("build-profile","auto"),
  S("signing","auto"), S("key",""),
  S("development-key","/usr/obj/usr/src/signing-keys/development.pem"),
@@ -73,7 +74,7 @@ static struct option options[] = {
  S("bazel","/usr/local/bin/bazel"), S("bazel-inputs",""), S("bazel-modules",""),
  S("format","text"), S("build-backend","bsd-make"),
  B("incremental"), B("candidate-publication"), B("image-boot-archive"),
- B("relaxed-signatures"), B("allow-debug-publication"), B("production")
+ B("relaxed-signatures"), B("allow-debug-publication"), B("production"), B("all-modules")
 #undef S
 #undef B
 };
@@ -606,6 +607,9 @@ validate(void)
  if(!strcmp(get("build-profile"),"auto"))set("build-profile",(request.packages || action("build"))?"production":"development",false);
  if(!oneof(get("build-profile"),"production|development|debug"))fail("--build-profile must be production, development or debug");
  request.production=!strcmp(get("build-profile"),"production");
+ if((selected("modules-override") || selected("modules-extra") || selected("without-modules") || yes("all-modules")) &&
+    !oneof(request.action,"build|world|kernel|stage|packages|media"))
+  fail("module selectors apply only to build, world, kernel, stage, packages or media");
  const char *paths[]={"src-conf","make-conf","src-env-conf"};
  if(request.packages && !request.production && !yes("allow-debug-publication"))fail("development/debug publication requires --allow-debug-publication");
  if(yes("allow-debug-publication") && (!request.packages || request.production))fail("--allow-debug-publication requires development/debug packages");
@@ -618,6 +622,8 @@ validate(void)
   if(!oneof(get("build-profile"),"production|development"))fail("Bazel build backend does not support the debug build profile");
   if(*get("kernel-dir"))fail("Bazel build backend requires the source-declared GENERIC kernel; --kernel-dir is unsupported");
   if(strcmp(get("kernel"),"GENERIC"))fail("Bazel build backend currently supports only the source-declared GENERIC kernel");
+  if(selected("modules-override") || selected("modules-extra") || selected("without-modules") || yes("all-modules"))
+   fail("Bazel backend refuses MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES and ALL_MODULES until full root module selection is implemented");
   for(size_t i=0;i<nitems(paths);i++)if(!empty_make_config(get(paths[i])))
    fail("Bazel build backend refuses nonempty Make configuration overrides");
   if(!*get("bazel-inputs"))fail("Bazel build backend requires --bazel-inputs with format-5 SDK and offline repository inputs");
@@ -1003,6 +1009,10 @@ bsd_make(const char *name,bool signing)
  /* Native buildworld needs a bootstrap DTrace before OBJTOP is rebuilt.
   * Cross builds retain Makefile.inc1's target-aware DTRACE_CROSS setting. */
  if(!request.cross)assignment(s,"DTRACE",DTRACE_BOOTSTRAP);
+ if(selected("modules-override"))assignment(s,"MODULES_OVERRIDE",get("modules-override"));
+ if(selected("modules-extra"))assignment(s,"MODULES_EXTRA",get("modules-extra"));
+ if(selected("without-modules"))assignment(s,"WITHOUT_MODULES",get("without-modules"));
+ if(yes("all-modules"))assignment(s,"ALL_MODULES","yes");
  assignment(s,"KERNCONF",get("kernel"));make_configuration(s);
  kernel_configuration_directory(s);
  if(!strcmp(get("build-profile"),"debug"))arg(s,"DEBUG_FLAGS=-g");

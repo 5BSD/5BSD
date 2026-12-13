@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 from userland_sdk import verify_profile
-from source_graph import frontend_setting_arguments, compiler_triple_settings, setting_arguments, platform_arguments, execution_log_format, action_cache_settings, prepare_action_cache, build_state_directory, validate_sdk_toolchains, source_receipt_path
+from source_graph import frontend_setting_arguments, compiler_triple_settings, setting_arguments, platform_arguments, execution_log_format, action_cache_settings, prepare_action_cache, build_state_directory, validate_sdk_toolchains, source_receipt_path, _qualify
 
 
 class SettingsTest(unittest.TestCase):
@@ -311,6 +311,27 @@ class ExecutionLogFormatTest(unittest.TestCase):
         for value in (None, True, 1, [], {}, 'binary', 'COMPACT', '--execution_log_json_file=/escape'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 execution_log_format({'execution-log-format': value})
+
+
+class ModuleSelectorRefusalTest(unittest.TestCase):
+    def test_unimplemented_module_selection_refused_before_bazel_or_disk_work(self):
+        from types import SimpleNamespace
+        config = {
+            'format': 5,
+            'toolchain-workspace': '',
+            'toolchain-receipt': '',
+            'java-home': '',
+            'repository-cache': '',
+            'distdirs': [],
+            'targets': ['//sys/arm64/conf:kernel_packages'],
+            'tests': [],
+            'build-settings': {
+                '//tools/build/bazel/config:modules_override': 'foo bar',
+                '//tools/build/bazel/config:all_modules': True,
+            },
+        }
+        with self.assertRaisesRegex(ValueError, 'refusing requested selectors: MODULES_OVERRIDE, ALL_MODULES'):
+            _qualify(config, SimpleNamespace(), Path('/tmp'))
 
 
 if __name__ == "__main__":
