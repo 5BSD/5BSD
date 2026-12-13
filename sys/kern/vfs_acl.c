@@ -483,7 +483,8 @@ kern___acl_set_path(struct thread *td, const char *path,
 
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (kern___acl_set_path_dqimpl(td, path, type, aclp, follow));
-	dq_intent_enter(td, &dqi, DQ_ROP_ACL, DQI_USER);
+	/* 5BSD: a write for standing rules (SR-W 1.3). */
+	dq_intent_enter(td, &dqi, DQ_ROP_ACL, DQI_USER | DQI_WRITE);
 	dq_intent_slot(&dqi, 0, path, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern___acl_set_path_dqimpl(td, path, type, aclp, follow);
 	dq_intent_leave(td, &dqi);
@@ -616,7 +617,8 @@ kern___acl_delete_path(struct thread *td, const char *path,
 
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (kern___acl_delete_path_dqimpl(td, path, type, follow));
-	dq_intent_enter(td, &dqi, DQ_ROP_ACL, DQI_USER);
+	/* 5BSD: a write for standing rules (SR-W 1.3). */
+	dq_intent_enter(td, &dqi, DQ_ROP_ACL, DQI_USER | DQI_WRITE);
 	dq_intent_slot(&dqi, 0, path, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern___acl_delete_path_dqimpl(td, path, type, follow);
 	dq_intent_leave(td, &dqi);

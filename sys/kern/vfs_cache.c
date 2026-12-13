@@ -715,6 +715,10 @@ static void cache_zap_locked(struct namecache *ncp);
  */
 static int vn_fullpath_any_smr(struct vnode *vp, struct vnode *rdir, char *buf,
     char **retbuf, size_t *buflen, size_t addend, bool strict);
+static int vn_fullpath_any_smr_impl(struct vnode *vp, struct vnode *rdir,
+    char *buf, char **retbuf, size_t *buflen, size_t addend, bool strict,
+    bool macfree);
+static int cache_fast_lookup;
 static int vn_fullpath_any(struct vnode *vp, struct vnode *rdir, char *buf,
     char **retbuf, size_t *buflen, bool strict);
 static int vn_fullpath_dir(struct vnode *vp, struct vnode *rdir, char *buf,
@@ -3568,6 +3572,31 @@ vn_fullpath_under(struct vnode *vp, struct vnode *rdir, char **retbuf,
 	return (error);
 }
 
+/*
+ * 5BSD (dq standing rules, slice SR-W 2.3): the lock-free half of
+ * vn_fullpath_under alone, for a caller that holds vnode locks (the locked
+ * walk may lock vnodes and call VOP_VPTOCNP).  buf of *buflen bytes is the
+ * caller's.  0 with *retbuf in buf: vp's path from rdir; ENOENT: the walk
+ * reached the global root without meeting rdir; -1: the walk gave up (a
+ * name not in the cache, a concurrent change, a mount it does not cross),
+ * ask again with no lock held; ENOMEM: the path does not fit.  Gated on
+ * vfs.cache.param.fast_lookup alone (vn_fullpath_any_smr_impl).
+ */
+int
+vn_fullpath_under_smr(struct vnode *vp, struct vnode *rdir, char *buf,
+    char **retbuf, size_t *buflen)
+{
+	int error;
+
+	if (__predict_false(vp == NULL || rdir == NULL))
+		return (EINVAL);
+	vfs_smr_enter();
+	error = vn_fullpath_any_smr_impl(vp, rdir, buf, retbuf, buflen, 0,
+	    true, true);
+	VFS_SMR_ASSERT_NOT_ENTERED();
+	return (error);
+}
+
 static struct namecache *
 vn_dd_from_dst(struct vnode *vp)
 {
@@ -3809,6 +3838,27 @@ static int
 vn_fullpath_any_smr(struct vnode *vp, struct vnode *rdir, char *buf,
     char **retbuf, size_t *buflen, size_t addend, bool strict)
 {
+
+	return (vn_fullpath_any_smr_impl(vp, rdir, buf, retbuf, buflen, addend,
+	    strict, false));
+}
+
+/*
+ * 5BSD (dq standing rules, slice SR-W): macfree gates the walk on the
+ * administrator's vfs.cache.param.fast_lookup alone.  The combined flag
+ * cache_fast_lookup_enabled is cleared while a MAC policy has
+ * mac_vnode_check_lookup or mac_vnode_check_readlink hooks
+ * (cache_fast_lookup_enabled_recalc) because the forward lockless lookup
+ * (cache_fplookup) would skip them.  This reverse walk makes no MAC check
+ * in either of its forms: neither it nor the locked vn_fullpath_dir and
+ * vn_vptocnp calls a mac_ function, so under MAC it returns the names the
+ * locked walk returns, and no policy has ever seen a reverse walk through
+ * that gate.  Every upstream caller passes false.
+ */
+static int
+vn_fullpath_any_smr_impl(struct vnode *vp, struct vnode *rdir, char *buf,
+    char **retbuf, size_t *buflen, size_t addend, bool strict, bool macfree)
+{
 #ifdef KDTRACE_HOOKS
 	struct vnode *startvp = vp;
 #endif
@@ -3826,7 +3876,8 @@ vn_fullpath_any_smr(struct vnode *vp, struct vnode *rdir, char *buf,
 
 	VFS_SMR_ASSERT_ENTERED();
 
-	if (!atomic_load_char(&cache_fast_lookup_enabled)) {
+	if (macfree ? atomic_load_int(&cache_fast_lookup) == 0 :
+	    !atomic_load_char(&cache_fast_lookup_enabled)) {
 		vfs_smr_exit();
 		return (-1);
 	}

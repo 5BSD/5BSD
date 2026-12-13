@@ -331,6 +331,8 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
 #define	DQT_HOOK_EXEC_HOLD	"debug.dq.exec_hold_pause"
 /* FK1: 1, 2 responsibility_set(2)'s third-party window; 3 the commit. */
 #define	DQT_HOOK_FOLLOW		"debug.dq.follow_park"
+/* SR-W: 1 a rename/link destination settled, before the redo. */
+#define	DQT_HOOK_DEST		"debug.dq.dest_park"
 void	dqt_hook_arm(const char *knob, u_int point);
 bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
 void	dqt_hook_release(const char *knob);
