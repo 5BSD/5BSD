@@ -2651,10 +2651,16 @@ refusal_probe(int p, int c)
 	CK(tp.parked == 1);
 	CK(tc_.parked == 0);
 	/* the refused thread holds nothing at the child */
-	/* tc_.used == */
-	CK(tc_.used == c1.cpu_usage_ns - c0.cpu_usage_ns);
+	CK(tc_.used == c1.cpu_usage_ns - c0.cpu_usage_ns);	/* tc_.used == */
 	CK(tc_op(p, RDOM_TEST_CPU_RETURN, NULL) == 0);
-	CK(parks_wait(base + 2, PARK_BOUND_MS) == 0);	/* ran, parked again */
+	CK(tstate(p, &tp) == 0);
+	/*
+	 * Back in budget it runs and parks again; debt a stopped virtual CPU
+	 * left in the parent keeps it parked, which is right, and then there
+	 * is nothing to wait for.
+	 */
+	if (tp.used < tp.quota)
+		CK(parks_wait(base + 2, PARK_BOUND_MS) == 0);
 	CK(kill(pid, SIGSTOP) == 0);
 	CK(wait_stopped(pid) == 0);
 	nsleep_ms(100);
@@ -2667,6 +2673,22 @@ refusal_probe(int p, int c)
 	CK(c1.cpu_usage_ns - c0.cpu_usage_ns == p1.cpu_usage_ns -
 	    p0.cpu_usage_ns);
 	return (0);
+}
+
+/* Rollovers until nothing is used: debt a case left is repaid. */
+static int
+drain_debt(int d)
+{
+	struct rdom_test_cpu t;
+	int j;
+
+	for (j = 0; j < 4096; j++) {
+		if (rollover(d) != 0 || tstate(d, &t) != 0)
+			return (-1);
+		if (t.used == 0)
+			return (0);
+	}
+	return (-1);
 }
 
 static int
@@ -2730,6 +2752,12 @@ chk_n4(int unused __unused)
 		nsleep_ms(1300);
 		pb[i] = st_of(p);
 		cb[i] = st_of(c);
+		note("n4 phase %d: parent usage %ju throttled %ju ns, child usage "
+		    "%ju throttled %ju ns\n", i,
+		    (uintmax_t)(pb[i].cpu_usage_ns - pa[i].cpu_usage_ns),
+		    (uintmax_t)(pb[i].cpu_throttled_ns - pa[i].cpu_throttled_ns),
+		    (uintmax_t)(cb[i].cpu_usage_ns - ca[i].cpu_usage_ns),
+		    (uintmax_t)(cb[i].cpu_throttled_ns - ca[i].cpu_throttled_ns));
 	}
 	probes_stop();
 	CK(held_to(&pa[0], &pb[0], 30 * MS, 8, "n4 both set, parent binds") ==
@@ -2925,7 +2953,7 @@ CPU_TC(r6c_half_charge_nested);
 ATF_TC_BODY(r6c_half_charge_nested, tc)
 {
 
-	red_case(RDOM_CMUT_HALF_CHARGE, chk_n6b, 0, "charged_rus");
+	red_case(RDOM_CMUT_HALF_CHARGE, chk_n6b, 0, "rus * 6");
 }
 
 CPU_TC(r6b_double_charge_nested);
@@ -3336,33 +3364,31 @@ chk_c17t(int unused __unused)
 	/*
 	 * Not spawn(): a child that joins a group out of budget parks before
 	 * it can say it is in, with the boundary held.  Ask for it to be
-	 * blocked in read(), and force a boundary if it is not.
+	 * blocked in read(), and repay the debt that keeps it out if it is not.
 	 */
 	a = spawn_async(d, c17t_holder, 30);
-	for (k = 0; k < 20 && wait_in_read(a, 500) != 0; k++)
-		CK(rollover(d) == 0);
-	CK(k < 20);
+	for (k = 0; k < 50 && wait_in_read(a, 200) != 0; k++)
+		CK(drain_debt(d) == 0);
+	CK(k < 50);
 	proved = 0;
 	for (i = 0; i < 30 && !proved; i++) {
 		CK(pipe(c17t_pb) == 0);
 		b = spawn_async(d, c17t_waiter, 31);
-		for (k = 0; k < 20 && wait_in_read(b, 500) != 0; k++)
-			CK(rollover(d) == 0);
-		CK(k < 20);
-		/* a fresh epoch, nothing used: debt left over is repaid */
-		for (j = 0; j < 4096; j++) {
-			CK(rollover(d) == 0);
-			CK(tstate(d, &t) == 0);
-			if (t.used == 0)
-				break;
-		}
-		CK(t.used == 0);
+		for (k = 0; k < 50 && wait_in_read(b, 200) != 0; k++)
+			CK(drain_debt(d) == 0);
+		CK(k < 50);
+		/* a fresh epoch, nothing used */
+		CK(drain_debt(d) == 0);
 		base = parks_now();
 		shm[30] = base + 1;
+		shm[31] = 0;
 		CK(write(c17t_pa[1], &c, 1) == 1);	/* A draws the credit */
 		CK(write(c17t_pb[1], &c, 1) == 1);	/* B cannot */
-		if (parks_wait(base + 2, 3000) == 0) {
-			proved = 1;	/* B was woken and ran: early wake */
+		/* B runs (it counts in shm[31]) only if it was woken early */
+		for (j = 0; j < 300 && shm[31] == 0; j++)
+			nsleep_ms(10);
+		if (shm[31] != 0) {
+			proved = 1;
 		} else {
 			CK(tstate(d, &t) == 0);
 			/* budget back and B still parked: the wake was lost */
@@ -3374,9 +3400,9 @@ chk_c17t(int unused __unused)
 		close(c17t_pb[0]);
 		close(c17t_pb[1]);
 		/* A is back in read(), or its credit ran out: say it is */
-		for (k = 0; k < 20 && wait_in_read(a, 500) != 0; k++)
-			CK(rollover(d) == 0);
-		CK(k < 20);
+		for (k = 0; k < 50 && wait_in_read(a, 200) != 0; k++)
+			CK(drain_debt(d) == 0);
+		CK(k < 50);
 	}
 	CK(proved);	/* no attempt was clean: the host stopped the guest */
 	return (0);

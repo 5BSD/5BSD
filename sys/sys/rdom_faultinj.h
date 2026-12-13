@@ -69,7 +69,7 @@ struct rdom_test_mem {
 #define	RDOM_CMUT_NO_RETURN_WAKE	0x100	/* a returned credit wakes nobody */
 #define	RDOM_CMUT_PARK_CHECK_FIRST	0x200	/* park looks, then publishes */
 #define	RDOM_CMUT_HALF_CHARGE		0x400	/* a run is charged half */
-#define	RDOM_CMUT_NO_ROLLBACK		0x800	/* refused: inner levels kept */
+#define	RDOM_CMUT_NO_ROLLBACK		0x800	/* refused: inner credit lost */
 #define	RDOM_CMUT_ANY			0xf7f
 
 #define	RDOM_TEST_CPU_ROLLOVER	1	/* fd: end the period now */

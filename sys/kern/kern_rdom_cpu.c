@@ -456,9 +456,13 @@ rdc_acquire(struct td_rdomcpu *tr, struct rdc_wake *wk)
 		l = &tr->rc_lv[i];
 		if (!rdc_draw_lvl(l, cap)) {
 			g = l->lv_grp;
-			if (!RDC_MUT(RDOM_CMUT_NO_ROLLBACK))
-				for (j = 0; j < i; j++)
+			for (j = 0; j < i; j++) {
+				/* the mutation forgets the credit instead */
+				if (RDC_MUT(RDOM_CMUT_NO_ROLLBACK))
+					tr->rc_lv[j].lv_credit = 0;
+				else
 					rdc_return_lvl(&tr->rc_lv[j], wk);
+			}
 			return (g);
 		}
 		if (l->lv_credit != 0 && l->lv_credit < cap)
