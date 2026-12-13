@@ -68,7 +68,9 @@ struct rdom_test_mem {
 #define	RDOM_CMUT_PRETEND_4BSD		0x80	/* not ULE: set refuses */
 #define	RDOM_CMUT_NO_RETURN_WAKE	0x100	/* a returned credit wakes nobody */
 #define	RDOM_CMUT_PARK_CHECK_FIRST	0x200	/* the park looks, then publishes */
-#define	RDOM_CMUT_ANY			0x37f
+#define	RDOM_CMUT_HALF_CHARGE		0x400	/* a run is charged half */
+#define	RDOM_CMUT_NO_ROLLBACK		0x800	/* a refused draw keeps the inner levels */
+#define	RDOM_CMUT_ANY			0xf7f
 
 #define	RDOM_TEST_CPU_ROLLOVER	1	/* fd: end the period now */
 #define	RDOM_TEST_CPU_STATE	2	/* fd: read the group's numbers */

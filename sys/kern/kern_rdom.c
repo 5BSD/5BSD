@@ -366,8 +366,11 @@ rdom_proc_within(struct proc *p, struct rdom *rd)
 
 /*
  * The longest run of limited domains below rd (rd itself not counted).
- * rdom_lock is held; the recursion is bounded by RDOM_DEPTH_MAX and the walk
- * by the number of domains (kern.rdom.max).
+ * rdom_lock is held, a mutex every reference change takes, for the whole
+ * walk: the recursion is bounded by RDOM_DEPTH_MAX and the walk by the
+ * subtree, at most kern.rdom.max domains (a holder of 1024 domains makes its
+ * own first quota cost that many steps).  A per-domain count of limited
+ * descendants would make it constant if that ever matters.
  */
 static u_int
 rdom_cpu_depth_below(struct rdom *rd)

@@ -124,7 +124,8 @@ struct rdom_cpu {
 struct rdc_pc {
 	struct callout	co;
 	struct thread	*td;		/* the thread the timer is armed for */
-	struct rdom_cpu	*wake[RDOM_CPU_NEST_MAX];	/* whose parked to wake */
+	/* whose parked threads to wake at the next switch in */
+	struct rdom_cpu	*wake[RDOM_CPU_NEST_MAX];
 #ifdef RDOM_FAULT_INJECTION
 	u_int		parks;		/* parks switched out, to be told */
 #endif
@@ -341,6 +342,8 @@ rdc_charge(struct td_rdomcpu *tr, sbintime_t now, bool canarm)
 		return;
 	if (RDC_MUT(RDOM_CMUT_DOUBLE_CHARGE))
 		ran *= 2;
+	if (RDC_MUT(RDOM_CMUT_HALF_CHARGE))
+		ran /= 2;
 	RDC_HOOK_CHARGE();
 	for (i = 0; i < tr->rc_n; i++)
 		rdc_charge_lvl(&tr->rc_lv[i], ran, now, canarm);
@@ -453,8 +456,9 @@ rdc_acquire(struct td_rdomcpu *tr, struct rdc_wake *wk)
 		l = &tr->rc_lv[i];
 		if (!rdc_draw_lvl(l, cap)) {
 			g = l->lv_grp;
-			for (j = 0; j < i; j++)
-				rdc_return_lvl(&tr->rc_lv[j], wk);
+			if (!RDC_MUT(RDOM_CMUT_NO_ROLLBACK))
+				for (j = 0; j < i; j++)
+					rdc_return_lvl(&tr->rc_lv[j], wk);
 			return (g);
 		}
 		if (l->lv_credit != 0 && l->lv_credit < cap)
@@ -736,25 +740,20 @@ rdc_resolve(struct thread *td, struct td_rdomcpu *tr)
 static void
 rdc_grace(struct thread *td, struct td_rdomcpu *tr, struct rdom_cpu *g)
 {
-	u_int i;
+	struct rdc_wake wk;
 
+	/*
+	 * The switch in that ended the sleep may have drawn a credit at every
+	 * level, the outer ones shared; give it back (epoch checked) rather
+	 * than leave the reservation in used until the epoch ends.
+	 */
+	wk.n = 0;
 	spinlock_enter();
-	for (i = 0; i < tr->rc_n; i++)
-		tr->rc_lv[i].lv_credit = 0;
+	rdc_return(tr, &wk);
 	tr->rc_t0 = sbinuptime();
 	rdc_arm_ns(td, tr, g->tick);
 	spinlock_exit();
-}
-
-static bool
-rdc_in_chain(struct td_rdomcpu *tr, struct rdom_cpu *g)
-{
-	u_int i;
-
-	for (i = 0; i < tr->rc_n; i++)
-		if (tr->rc_lv[i].lv_grp == g)
-			return (true);
-	return (false);
+	rdc_wake_run(&wk);
 }
 
 static void
@@ -853,12 +852,10 @@ ast_rdomcpu(struct thread *td, int tda)
 		/*
 		 * g is alive: this thread is a member of a domain at or below
 		 * its domain (moves only deepen), whatever happened while it
-		 * slept.  A thread whose chain no longer holds g is resolved
-		 * again at the top.
+		 * slept, and only the thread itself changes its levels.
 		 */
 		if (error != 0) {
-			if (rdc_in_chain(tr, g))
-				rdc_grace(td, tr, g);
+			rdc_grace(td, tr, g);
 			return;
 		}
 	}
