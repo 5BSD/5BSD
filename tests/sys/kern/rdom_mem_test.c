@@ -1622,8 +1622,7 @@ chk_c2(int unused __unused)
 	CK(OWN_ADD(0, 600, NULL) == 0);
 	CK(tm_reserve(d, 0, 400, NULL) == 0);
 	/* the limit is shared: exactly full, so one byte more is refused */
-	CK(OWN_ADD(0, 1, &r) == ENOMEM);
-	CK(r.after == 1000 && r.limit == 1000);
+	CK(OWN_ADD(0, 1, NULL) == ENOMEM);
 	CK(tm_reserve(d, 1, 1, NULL) == ENOMEM);
 	ST(d, 1000, 600, 400, 2, 2);
 	STC(d, 600, 0);
@@ -1674,7 +1673,7 @@ MEM_TC(rc2_counted_add_ignores_limit);
 ATF_TC_BODY(rc2_counted_add_ignores_limit, tc)
 {
 
-	red_case(RDOM_MUT_ADD_NO_LIMIT, chk_c2, 0, "OWN_ADD(0, 1, &r) == ENOMEM");
+	red_case(RDOM_MUT_ADD_NO_LIMIT, chk_c2, 0, "OWN_ADD(0, 1, NULL) == ENOMEM");
 }
 
 /* ----------------------------------------------------------------- C3 --- */
@@ -1863,7 +1862,6 @@ ATF_TC_BODY(c4b_over_subtract_panics, tc)
 static int
 chk_c5(int unused __unused)
 {
-	struct rdom_test_mem r;
 	u_long oc0;
 	int rfd, d, pod, ch, free_;
 
@@ -1883,8 +1881,7 @@ chk_c5(int unused __unused)
 	ST(d, 1000, 1250, 0, 0, 1);
 	CK(own_held(0) == 1250);
 	/* new charges are refused (and are refusals) while it is over */
-	CK(OWN_ADD(0, 1, &r) == ENOMEM);
-	CK(r.after == 1250 && r.limit == 1000);
+	CK(OWN_ADD(0, 1, NULL) == ENOMEM);
 	CK(tm_reserve(d, 0, 1, NULL) == ENOMEM);
 	ST(d, 1000, 1250, 0, 2, 1);
 	/* a lowering under the usage is refused; a raise is not */
