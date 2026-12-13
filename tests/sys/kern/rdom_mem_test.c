@@ -1859,6 +1859,40 @@ ATF_TC_BODY(c4b_over_subtract_panics, tc)
 	    "kernel, or the check is missing)");
 }
 
+/*
+ * The production path of the counted misuse: no INVARIANTS and no survive
+ * knob, so the over-subtract and the subtract of nothing are counted, logged
+ * and ignored, and nothing at any level moves.
+ */
+MEM_TC(c4c_production_counted_misuse);
+ATF_TC_BODY(c4c_production_counted_misuse, tc)
+{
+	u_long m0;
+	int rfd, pod, c1;
+
+	need_driver();
+	if (kernel_has_invariants())
+		atf_tc_skip("DEFERRED_PRODUCTION_KERNEL_TIER: the misuse path "
+		    "without a panic needs a kernel without INVARIANTS and with "
+		    "the test driver (a GENERIC-TEST without std.debug)");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 0));
+	rfd = root_fd();
+	pod = mkdom(rfd, "c4c", NULL);
+	c1 = mkdom(pod, "c1", NULL);
+	ATF_REQUIRE_EQ(0, OWN_PIN(0, c1));
+	ATF_REQUIRE_EQ(0, OWN_ADD(0, 100, NULL));
+	m0 = misuse_count();
+	ATF_CHECK_EQ(EINVAL, OWN_SUB(0, 101));
+	ATF_CHECK_EQ(EINVAL, OWN_SUB(0, 0));
+	ATF_CHECK_EQ(m0 + 2, misuse_count());
+	CHECK_MEM(st_of(c1), UNLIM, 100, 0, 0, 1);
+	CHECK_MEM(st_of(pod), UNLIM, 100, 0, 0, 0);
+	ATF_CHECK_EQ(100, (long)own_held(0));
+	ATF_CHECK_EQ(0, OWN_SUB(0, 100));
+	CHECK_MEM(st_of(pod), UNLIM, 0, 0, 0, 0);
+}
+
+
 /* ----------------------------------------------------------------- C5 --- */
 
 /*
@@ -2563,6 +2597,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, c4_counted_misuse);
 	ATF_TP_ADD_TC(tp, rc4_over_subtract_goes_through);
 	ATF_TP_ADD_TC(tp, c4b_over_subtract_panics);
+	ATF_TP_ADD_TC(tp, c4c_production_counted_misuse);
 	ATF_TP_ADD_TC(tp, c5_forced_charge);
 	ATF_TP_ADD_TC(tp, rc5_forced_charge_not_counted);
 	ATF_TP_ADD_TC(tp, c6a_force_then_limit_change);
