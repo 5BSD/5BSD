@@ -72,6 +72,12 @@ class BuildBsdInputsTest(unittest.TestCase):
         self.assertEqual(config['tests'], [])
         self.assertIs(config['build-settings']['//tools/build/bazel/config:malloc_production'], True)
         self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)
+        self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_policy'],
+                         '//lib/libsecureboot:build_policy.json')
+        self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_trust_anchors'],
+                         '//lib/libsecureboot:no_certificates')
+        self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_verification_certificates'],
+                         '//lib/libsecureboot:no_certificates')
 
     def test_build_splits_userland_and_kernel_configs(self):
         result = self.prepare(self.template, self.output, 'build',
@@ -85,6 +91,8 @@ class BuildBsdInputsTest(unittest.TestCase):
             '//sys/amd64/conf:generic_kernel',
             '//sys/modules:amd64_base_installation',
         ])
+        self.assertEqual(world['build-settings']['//tools/build/bazel/config:secureboot_policy'],
+                         '//lib/libsecureboot:build_policy.json')
         self.assertIs(kernel['build-settings']['//tools/build/bazel/config:malloc_production'], False)
         self.assertNotIn('//tools/build/bazel/config:tests', kernel['build-settings'])
 

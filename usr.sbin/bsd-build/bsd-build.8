@@ -1648,9 +1648,10 @@ reboot the host. Only the GENERIC kernel is currently supported. The package
 workflow separately qualifies the GENERIC kernel tree. The tree contains
 config-generated headers and sources used by native port modules; Make
 continues to run system-packages and the hardware publication checks. The
-Bazel package graph selects the source-declared reproducible libsecureboot
-build policy, with no embedded site trust anchors, to match the Make defaults;
-the low-level Bazel graph still rejects an unconfigured trust policy.
+Bazel world and package actions select the source-declared reproducible
+libsecureboot build policy, with no embedded site trust anchors, to match the
+Make defaults; the low-level Bazel graph still rejects an unconfigured trust
+policy.
 The Bazel kernel action also builds the complete module installation root for
 AMD64 and ARM64 under the matching kernel toolchain.
 RISC-V currently builds the GENERIC kernel target only.
