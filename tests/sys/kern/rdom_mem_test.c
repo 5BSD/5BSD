@@ -1361,6 +1361,9 @@ no_policy_checks(int d)
 	    0));
 	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, (long)feat);
 	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
+	/* nothing uses the counted interface (E4-0): its numbers stay 0 */
+	ATF_CHECK_EQ(0, (long)st_of(d).mem_counted);
+	ATF_CHECK_EQ(0, (long)st_of(d).mem_overcommit);
 }
 
 MEM_TC(m10_no_policy_pin);
@@ -1381,6 +1384,7 @@ ATF_TC_BODY(m11_production_kernel, tc)
 {
 	struct rdom_test_mem r;
 	size_t len;
+	u_long oc;
 	u_int v;
 	int rfd, d;
 
@@ -1399,8 +1403,12 @@ ATF_TC_BODY(m11_production_kernel, tc)
 	len = sizeof(v);
 	ATF_CHECK_EQ(-1, sysctlbyname("debug.rdom.mem_before_cas_pause", &v,
 	    &len, NULL, 0));
-	/* the misuse counter is production-visible */
-	(void)misuse_count();
+	/* the misuse counter is production-visible; so is the overcommit one */
+	ATF_CHECK_EQ(0, (long)misuse_count());
+	len = sizeof(oc);
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.rdom.mem_overcommit", &oc, &len,
+	    NULL, 0));
+	ATF_CHECK_EQ(0, (long)oc);
 }
 
 /* ----------------------------------------------------------------- M12 --- */
