@@ -1,5 +1,25 @@
 # Bazel qualification
 
+## Maintained build frontend status (2026-12-13)
+
+The maintained `build-bsd` frontend can route `build`, `world`, `kernel`, and
+`packages` through Bazel with `--build-backend bazel`; Bazel remains opt-in and
+BSD Make remains the default. The `stage` and release-media actions still use
+the Make workflow. Use the frontend and its format-5 input generation for
+qualification; direct Bazel invocations and historical `bazel-revival-*`
+scratch runs are not substitutes for a maintained build result.
+
+The kernel qualification path resolves Make's module selectors and builds the
+selected kernel plus the full architecture-specific module installation roots.
+The package path imports Bazel-produced system packages, checks provenance and
+kernel identity, then uses the maintained Make ports/hardware and combined
+publication flow. A complete AMD64 package workflow has passed. ARM64 package
+qualification has not completed: recent runs stopped before producing package
+receipts, and full ARM64 world, runtime, and hardware-builder qualification
+remain open. Neither architecture has full end-to-end Bazel replacement
+qualification yet; see [COMPLETION-PLAN.md](COMPLETION-PLAN.md) for the current
+gates and evidence.
+
 See [BUILD-OPTIONS.md](BUILD-OPTIONS.md) for GENERIC/NODEBUG, diagnostics versus
 debug symbols, native option boundaries and remaining Make compatibility.
 
