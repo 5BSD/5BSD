@@ -202,7 +202,6 @@ struct rdom {
 	uint64_t	mem_failcnt;
 	struct rdom_cpu *cpu;	/* CPU bandwidth group, kept once made */
 	u_int		cpu_has;	/* it carries a quota (atomic) */
-	u_int		cpu_below;	/* descendants that carry one */
 	uint32_t	depth;
 	uint32_t	key_len;
 	enum rdom_st	state;
@@ -266,7 +265,8 @@ SYSCTL_UINT(_kern_rdom, OID_AUTO, max_per_prison, CTLFLAG_RWTUN,
     "Maximum live resource domains created from one jail");
 SYSCTL_UINT(_kern_rdom, OID_AUTO, count, CTLFLAG_RD, &entries, 0,
     "Live resource domains");
-static const uint64_t rdom_features = RDOM_CAP_CPU_BANDWIDTH;
+static const uint64_t rdom_features = RDOM_CAP_CPU_BANDWIDTH |
+    RDOM_CAP_CPU_NESTED;
 SYSCTL_U64(_kern_rdom, OID_AUTO, features, CTLFLAG_RD,
     __DECONST(uint64_t *, &rdom_features), 0,
     "Enforcement feature bits (RDOM_CAP_*)");
@@ -320,25 +320,13 @@ rdom_below(struct rdom *rd, struct rdom *anc)
 }
 
 /*
- * CPU bandwidth (slice E2): the structure the group hangs on.  A domain
- * carries at most one group object (made at the first quota and kept until
- * the domain is reclaimed) and cpu_has says whether its quota is in force.
- * One quota per chain: a domain may carry one only if no ancestor and no
- * descendant does, so cpu_below counts the descendants that carry one.
+ * CPU bandwidth (slices E2 and E2N): the structure the groups hang on.  A
+ * domain carries at most one group object (made at the first quota and kept
+ * until the domain is reclaimed) and cpu_has says whether its quota is in
+ * force.  Quotas nest: a thread is charged at every limited level of its
+ * chain, so at most RDOM_CPU_NEST_MAX domains on one chain carry a quota
+ * (rdom_cpu_claim() holds that bound for the whole subtree it changes).
  */
-static void
-rdom_cpu_below_adjust(struct rdom *rd, int delta)
-{
-	struct rdom *a;
-
-	mtx_assert(&rdom_lock, MA_OWNED);
-	for (a = rd->parent; a != NULL && a != &root_domain; a = a->parent) {
-		KASSERT(delta > 0 || a->cpu_below > 0,
-		    ("rdom %ju: cpu_below underflow", (uintmax_t)a->id));
-		a->cpu_below += delta;
-	}
-}
-
 struct rdom_cpu *
 rdom_cpu_get(struct rdom *rd)
 {
@@ -348,19 +336,23 @@ rdom_cpu_get(struct rdom *rd)
 }
 
 /*
- * The group a thread of a process in start is charged to: the quota domain
- * at or above start, or NULL.  Lock free; the caller keeps start alive (the
- * member count of a process under PROC_LOCK, a descriptor, a held count).
+ * The groups a thread of a process in start is charged to: the quota domains
+ * at or above start, innermost first, at most max of them; the count.  Lock
+ * free; the caller keeps start alive (the member count of a process under
+ * PROC_LOCK, a descriptor, a held count).
  */
-struct rdom_cpu *
-rdom_cpu_chain(struct rdom *start)
+u_int
+rdom_cpu_chain(struct rdom *start, struct rdom_cpu **out, u_int max)
 {
 	struct rdom *rd;
+	u_int n;
 
-	for (rd = start; rd != NULL && rd != &root_domain; rd = rd->parent)
+	n = 0;
+	for (rd = start; rd != NULL && rd != &root_domain && n < max;
+	    rd = rd->parent)
 		if (atomic_load_acq_int(&rd->cpu_has) != 0)
-			return (rdom_cpu_get(rd));
-	return (NULL);
+			out[n++] = rdom_cpu_get(rd);
+	return (n);
 }
 
 /* Is the process in rd or in a descendant of it?  PROC_LOCK(p) is held. */
@@ -373,15 +365,42 @@ rdom_proc_within(struct proc *p, struct rdom *rd)
 }
 
 /*
- * Make rd carry a quota: EBUSY if an ancestor or a descendant carries one.
- * On success *gp is the group object of rd, which is fresh if rd had none
- * (the caller frees fresh when *gp is something else) and cpu_has is set.
- * The caller serializes policy changes (rdom_cpu_set()).
+ * The longest run of limited domains below rd (rd itself not counted).
+ * rdom_lock is held, a mutex every reference change takes, for the whole
+ * walk: the recursion is bounded by RDOM_DEPTH_MAX and the walk by the
+ * subtree, at most kern.rdom.max (16384) domains, and a uid holds at most
+ * kern.rdom.max_uid (1024) of them.  A per-domain count of limited
+ * descendants would make it constant if that ever matters.
+ */
+static u_int
+rdom_cpu_depth_below(struct rdom *rd)
+{
+	struct rdom *c;
+	u_int d, m;
+
+	mtx_assert(&rdom_lock, MA_OWNED);
+	m = 0;
+	RB_FOREACH(c, rdom_ids, &rd->by_id) {
+		d = rdom_cpu_depth_below(c) + (c->cpu_has != 0 ? 1 : 0);
+		if (d > m)
+			m = d;
+	}
+	return (m);
+}
+
+/*
+ * Make rd carry a quota: EBUSY if that would put more than RDOM_CPU_NEST_MAX
+ * limited domains on one chain (the limited ancestors, rd, and the longest
+ * run of limited descendants).  On success *gp is the group object of rd,
+ * which is fresh if rd had none (the caller frees fresh when *gp is something
+ * else) and cpu_has is set.  The caller serializes policy changes
+ * (rdom_cpu_set()).
  */
 int
 rdom_cpu_claim(struct rdom *rd, struct rdom_cpu *fresh, struct rdom_cpu **gp)
 {
 	struct rdom *a;
+	u_int above;
 	int error;
 
 	if (rd == &root_domain)
@@ -392,21 +411,19 @@ rdom_cpu_claim(struct rdom *rd, struct rdom_cpu *fresh, struct rdom_cpu **gp)
 		error = ESTALE;
 	else if (rd->cpu_has != 0)
 		*gp = rd->cpu;
-	else if (rd->cpu_below != 0)
-		error = EBUSY;
 	else {
+		above = 0;
 		for (a = rd->parent; a != NULL && a != &root_domain;
 		    a = a->parent)
-			if (a->cpu_has != 0) {
-				error = EBUSY;
-				break;
-			}
-		if (error == 0) {
+			if (a->cpu_has != 0)
+				above++;
+		if (above + 1 + rdom_cpu_depth_below(rd) > RDOM_CPU_NEST_MAX)
+			error = EBUSY;
+		else {
 			if (rd->cpu == NULL)
 				atomic_store_rel_ptr((volatile uintptr_t *)
 				    &rd->cpu, (uintptr_t)fresh);
 			*gp = rd->cpu;
-			rdom_cpu_below_adjust(rd, 1);
 			atomic_store_rel_int(&rd->cpu_has, 1);
 		}
 	}
@@ -420,10 +437,7 @@ rdom_cpu_unclaim(struct rdom *rd)
 {
 
 	mtx_lock(&rdom_lock);
-	if (rd->cpu_has != 0) {
-		atomic_store_rel_int(&rd->cpu_has, 0);
-		rdom_cpu_below_adjust(rd, -1);
-	}
+	atomic_store_rel_int(&rd->cpu_has, 0);
 	mtx_unlock(&rdom_lock);
 }
 
@@ -450,10 +464,7 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	    (uintmax_t)rd->mem_committed));
 	parent = rd->parent;
 	rd->state = RDOM_ST_DEAD;
-	if (rd->cpu_has != 0) {
-		rdom_cpu_below_adjust(rd, -1);
-		rd->cpu_has = 0;
-	}
+	rd->cpu_has = 0;
 	if (rd->keyed) {
 		RB_REMOVE(rdom_keys, &parent->by_key, rd);
 		rd->keyed = false;
