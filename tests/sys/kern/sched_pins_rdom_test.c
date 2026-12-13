@@ -155,6 +155,7 @@ run_domain(const char *key, uint64_t quota, uint64_t period,
 
 	rfd = root_fd();
 	ATF_REQUIRE(rfd >= 0);
+	printf("rdom_quota_smoke: domain %s: creating\n", key);
 	dom_fd = open_key(rfd, key, RDOM_CREATE, NULL);
 	ATF_REQUIRE_MSG(dom_fd >= 0, "create %s: %s", key, strerror(errno));
 	if (quota != RDOM_CPU_UNLIMITED)
@@ -165,8 +166,10 @@ run_domain(const char *key, uint64_t quota, uint64_t period,
 	probe_start();
 	k = spawn(dom_spinner, 8);
 	nsleep_ms(window_ms);
+	printf("rdom_quota_smoke: domain %s: window over\n", key);
 	s1 = st_of(dom_fd);
 	*stallp = probe_stop();
+	printf("rdom_quota_smoke: domain %s: reaping\n", key);
 	reap_kid(&kids[k], SIGKILL);
 	s1.cpu_nr_periods -= s0.cpu_nr_periods;
 	s1.cpu_nr_throttled -= s0.cpu_nr_throttled;

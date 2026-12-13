@@ -50,7 +50,7 @@ l_body(int arg)
 	(void)arg;
 	pin_self(test_cpu);
 	if (lcls == L_IDLE)
-		set_class(RTP_PRIO_IDLE, 31);
+		set_class(RTP_PRIO_IDLE, 30);
 	else if (setpriority(PRIO_PROCESS, 0, 19) != 0)
 		_exit(71);
 	if (pthread_mutex_lock(pm) != 0)

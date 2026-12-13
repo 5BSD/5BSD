@@ -342,7 +342,7 @@ gap_probe(int idx)
 {
 	uint64_t a, b, g, m = 0;
 
-	set_class(RTP_PRIO_IDLE, 31);
+	set_class(RTP_PRIO_IDLE, 30);
 	a = now_ns();
 	for (;;) {
 		b = now_ns();
