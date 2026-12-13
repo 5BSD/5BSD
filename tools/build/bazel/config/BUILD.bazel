@@ -38,6 +38,9 @@ int_flag(
 # root traversal has resolved selectors to exact Bazel module_product labels.
 bool_flag(name = "kernel_module_selection_enabled", build_setting_default = False,
     visibility = ["//visibility:public"])
+config_setting(name = "kernel_module_selection_active",
+    flag_values = {":kernel_module_selection_enabled": "true"},
+    visibility = ["//visibility:public"])
 string_flag(name = "kernel_module_products", build_setting_default = "",
     visibility = ["//visibility:public"])
 

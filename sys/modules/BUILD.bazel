@@ -26,6 +26,7 @@ selects.config_setting_group(name = "policy_kernel_ipsec_disabled_kernel_ipsec_s
 selects.config_setting_group(name = "policy_kernel_kcsan_disabled_module_sourceless_host", match_all = ["//tools/build/bazel/config:kernel_kcsan_disabled", "//tools/build/bazel/config:module_sourceless_host_enabled"])
 selects.config_setting_group(name = "policy_kernel_mac", match_all = ["//tools/build/bazel/config:kernel_mac_enabled"])
 selects.config_setting_group(name = "policy_kernel_mac_module_veriexec", match_all = ["//tools/build/bazel/config:kernel_mac_enabled", "//tools/build/bazel/config:module_veriexec_enabled"])
+selects.config_setting_group(name = "policy_kernel_module_veriexec_or_selection", match_any = [":policy_kernel_mac_module_veriexec", "//tools/build/bazel/config:kernel_module_selection_active"])
 selects.config_setting_group(name = "policy_kernel_mac_tests", match_all = ["//tools/build/bazel/config:kernel_mac_enabled", "//tools/build/bazel/config:tests_enabled"])
 selects.config_setting_group(name = "policy_kernel_mmccam", match_all = ["//tools/build/bazel/config:kernel_mmccam_enabled"])
 selects.config_setting_group(name = "policy_kernel_vimage", match_all = ["//tools/build/bazel/config:kernel_vimage_enabled"])
@@ -354,7 +355,7 @@ bsd_kernel_module_set(
         "//sys/modules/mac_priority:module_product",
         "//sys/modules/mac_test:module_product",
     ], "//conditions:default": []})
-    + select({":policy_kernel_mac_module_veriexec": [
+    + select({":policy_kernel_module_veriexec_or_selection": [
         "//sys/modules/mac_veriexec:module_product",
         "//sys/modules/mac_veriexec_sha1:module_product",
         "//sys/modules/mac_veriexec_sha256:module_product",
@@ -964,7 +965,7 @@ bsd_kernel_module_set(name = "arm64_modules", modules = [
     "//sys/modules/mac_capability_test_cleanup:arm64_module_product",
     "//sys/modules/mac_capability_test_kernelstore:arm64_module_product",
     "//sys/modules/mac_capability_test_keystore:arm64_module_product",
-], "//conditions:default": []}) + select({":policy_kernel_mac_module_veriexec": [
+], "//conditions:default": []}) + select({":policy_kernel_module_veriexec_or_selection": [
     "//sys/modules/mac_veriexec:arm64_module_product",
     "//sys/modules/mac_veriexec_sha1:arm64_module_product",
     "//sys/modules/mac_veriexec_sha256:arm64_module_product",
