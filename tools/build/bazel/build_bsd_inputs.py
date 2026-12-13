@@ -332,6 +332,12 @@ def prepare(template, output, action, arch, kernel, jobs, production,
             selected['targets'] = [f'//sys/{arch}/conf:generic_kernel_build_tree']
         else:
             selected['targets'] = [f'//sys/{arch}/conf:generic_kernel']
+            module_installation = {
+                'amd64': '//sys/modules:amd64_base_installation',
+                'arm64': '//sys/modules:arm64_base_installation',
+            }.get(arch)
+            if module_installation is not None:
+                selected['targets'].append(module_installation)
         if item in ('kernel', 'packages') and active_selectors:
             module_selection = resolve_module_selection(
                 src, objtop, {'amd64': 'amd64', 'arm64': 'aarch64', 'riscv': 'riscv64'}[arch],

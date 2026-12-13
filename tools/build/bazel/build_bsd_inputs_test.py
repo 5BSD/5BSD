@@ -81,19 +81,25 @@ class BuildBsdInputsTest(unittest.TestCase):
         kernel = json.loads(result[1][1].read_text())
         self.assertEqual(world['target-kind'], 'userland')
         self.assertEqual(kernel['target-kind'], 'kernel')
-        self.assertEqual(kernel['targets'], ['//sys/amd64/conf:generic_kernel'])
+        self.assertEqual(kernel['targets'], [
+            '//sys/amd64/conf:generic_kernel',
+            '//sys/modules:amd64_base_installation',
+        ])
         self.assertIs(kernel['build-settings']['//tools/build/bazel/config:malloc_production'], False)
         self.assertNotIn('//tools/build/bazel/config:tests', kernel['build-settings'])
 
     def test_kernel_target_maps_all_frontend_architectures_and_jobs(self):
-        for arch, target in (('amd64', '//sys/amd64/conf:generic_kernel'),
-                             ('aarch64', '//sys/arm64/conf:generic_kernel'),
-                             ('riscv64', '//sys/riscv/conf:generic_kernel')):
+        for arch, targets in (
+                ('amd64', ['//sys/amd64/conf:generic_kernel',
+                           '//sys/modules:amd64_base_installation']),
+                ('aarch64', ['//sys/arm64/conf:generic_kernel',
+                             '//sys/modules:arm64_base_installation']),
+                ('riscv64', ['//sys/riscv/conf:generic_kernel'])):
             with self.subTest(arch=arch):
                 self.prepare(self.template, self.output, 'kernel',
                                          arch, 'GENERIC', 11, False)
                 config = self.load()
-                self.assertEqual(config['targets'], [target])
+                self.assertEqual(config['targets'], targets)
                 self.assertEqual(config['target-kind'], 'kernel')
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 11)
 

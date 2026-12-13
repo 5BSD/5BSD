@@ -1648,6 +1648,9 @@ reboot the host. Only the GENERIC kernel is currently supported. The package
 workflow separately qualifies the GENERIC kernel tree. The tree contains
 config-generated headers and sources used by native port modules; Make
 continues to run system-packages and the hardware publication checks.
+The Bazel kernel action also builds the complete module installation root for
+AMD64 and ARM64 under the matching kernel toolchain.
+RISC-V currently builds the GENERIC kernel target only.
 The Bazel backend resolves
 .Fl -modules-override ,
 .Fl -modules-extra ,
