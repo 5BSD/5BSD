@@ -23,7 +23,7 @@
  *     (ZFS flushes before a synchronous write returns).  A cut suspends
  *     the pool; after the copy is taken the cache is rearmed and the pool
  *     resumed and exported (stack_cut(); the design's Q-T0-4 replacement
- *     for "export -f", pending the owner's decision).
+ *     for "export -f", accepted by the owner on 2026-12-12).
  * The cases need the GENERIC-TEST kernel (DEFERRED_TEST_KERNEL_TIER), the
  * ZFS ones a ZFS root (DEFERRED_ZFS_ROOT_TIER).
  */
