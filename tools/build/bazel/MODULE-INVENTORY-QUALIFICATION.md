@@ -58,8 +58,11 @@ selected source KMOD has exactly one recognized literal module producer. An
 unresolved status means no unique source candidate was found. These labels are
 not verified by Bazel analysis, provider inspection, package membership, or
 build execution, and they do not implement Make selectors. They are inputs to
-the still-required selector resolver; Bazel selector requests remain rejected
-until the resolver and typed kernel installation/package filtering are complete.
+the maintained selector resolver. The resolver binds the selected target's
+`.src_opts`, generated `opt*.h` option files, architecture, selector values,
+Make inventory, and resulting product labels into the Bazel source-graph input
+and qualification receipt. Product graph coverage and package parity remain
+unqualified; absent root products fail closed during analysis.
 The module inventory test suite passes all 18 cases, including candidates for
 three real FireWire BUILD declarations.
 

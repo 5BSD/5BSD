@@ -309,24 +309,93 @@ class BuildBsdInputsTest(unittest.TestCase):
             else:
                 self.assertTrue(row.get('reason'), label)
 
-    def test_module_selector_inputs_are_refused_until_bazel_root_graph_supports_them(self):
-        selectors = {
-            'modules-override': 'foo bar',
-            'modules-extra': 'baz',
-            'without-modules': 'old*',
-            'all-modules': True,
+    def test_module_selector_inputs_are_resolved_and_bound_to_bazel_settings(self):
+        selectors = {'modules-override': 'foo bar', 'modules-extra': 'baz',
+                     'without-modules': 'old*', 'all-modules': True}
+        kernel = self.objtop / 'sys/GENERIC'
+        kernel.mkdir(parents=True)
+        inventory = {
+            'status': 'complete', 'target': 'amd64', 'target_arch': 'amd64',
+            'kernel_build_dir': str(kernel),
+            'kernel_options': [], 'kernel_option_headers': [],
+            'root_module_selection_vars': {
+                'MODULES_OVERRIDE': 'foo bar', 'MODULES_EXTRA': 'baz',
+                'WITHOUT_MODULES': 'old*', 'ALL_MODULES': 'yes'},
+            'selected_leaf_kmods': 1,
+            'modules': [{
+                'dir': 'foo',
+                'bazel_module_product_label_candidates': {
+                    'amd64': '//sys/modules/foo:module_product'},
+                'bazel_module_product_label_candidate_status': {
+                    'amd64': 'source-macro-candidate'},
+            }],
         }
-        for action in ('world', 'packages'):
-            with self.subTest(action=action), self.assertRaisesRegex(
-                    ValueError, 'refusing requested selectors: MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES, ALL_MODULES'):
-                self.prepare(self.template, self.output, action,
-                             'amd64', 'GENERIC', 8, True,
-                             module_selectors=selectors)
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             mock.patch.object(build_bsd_inputs.module_inventory, 'audit', return_value=inventory) as audit:
+            self.prepare(self.template, self.output, 'kernel', 'amd64', 'GENERIC', 8, False,
+                         module_selectors=selectors)
+        config = self.load()
+        self.assertEqual(config['build-settings'][build_bsd_inputs.MODULE_SELECTION_ENABLED], True)
+        self.assertEqual(config['build-settings'][build_bsd_inputs.MODULE_SELECTION_PRODUCTS],
+                         '//sys/modules/foo:module_product')
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True):
+            record = build_bsd_inputs.validate_module_selection(config, 'amd64')
+        self.assertEqual(record['product_labels'], ['//sys/modules/foo:module_product'])
+        audit.assert_called_once()
+        self.assertEqual(audit.call_args.kwargs['root_make_vars'], inventory['root_module_selection_vars'])
+        changed = dict(config)
+        changed['build-settings'] = dict(config['build-settings'])
+        changed['build-settings'][build_bsd_inputs.MODULE_SELECTION_PRODUCTS] = '//sys/modules/bar:module_product'
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             self.assertRaisesRegex(ValueError, 'settings differ from Make resolution'):
+            build_bsd_inputs.validate_module_selection(changed, 'amd64')
+        (kernel / 'opt_test.h').write_text('#define TEST_OPTION 1\n')
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             self.assertRaisesRegex(ValueError, 'option headers changed'):
+            build_bsd_inputs.validate_module_selection(config, 'amd64')
+        (kernel / 'opt_test.h').unlink()
+        original_profile = (self.objtop / '.src_opts').read_text()
+        (self.objtop / '.src_opts').write_text(original_profile + 'WITH_CHANGED_PROFILE=1\n')
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             self.assertRaisesRegex(ValueError, 'target .src_opts changed'):
+            build_bsd_inputs.validate_module_selection(config, 'amd64')
+        (self.objtop / '.src_opts').write_text(original_profile)
+
+        self.prepare(self.template, self.output, 'kernel', 'amd64', 'GENERIC', 8, False)
+        self.assertIsNone(build_bsd_inputs.validate_module_selection(self.load(), 'amd64'))
         config = json.loads(self.template.read_text())
         config['build-settings']['//tools/build/bazel/config:modules_override'] = 'foo'
         self.template.write_text(json.dumps(config))
-        with self.assertRaisesRegex(ValueError, 'refusing requested selectors: MODULES_OVERRIDE'):
+        with self.assertRaisesRegex(ValueError, 'may not set Make module selectors directly'):
             self.prepare(self.template, self.output, 'kernel', 'amd64', 'GENERIC', 8, False)
+
+    def test_arm64_selector_uses_arm64_product_label(self):
+        kernel = self.objtop / 'sys/GENERIC'
+        kernel.mkdir(parents=True)
+        inventory = {
+            'status': 'complete', 'target': 'arm64', 'target_arch': 'aarch64',
+            'kernel_build_dir': str(kernel), 'kernel_options': [],
+            'kernel_option_headers': [], 'root_module_selection_vars': {'MODULES_EXTRA': 'if_bridge'},
+            'selected_leaf_kmods': 1,
+            'modules': [{
+                'dir': 'if_bridge',
+                'bazel_module_product_label_candidates': {
+                    'arm64': '//sys/modules/if_bridge:arm64_module_product'},
+                'bazel_module_product_label_candidate_status': {
+                    'arm64': 'source-macro-candidate'},
+            }],
+        }
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             mock.patch.object(build_bsd_inputs.module_inventory, 'audit', return_value=inventory):
+            selection = build_bsd_inputs.resolve_module_selection(
+                self.src, self.objtop, 'aarch64', 'GENERIC', {'modules-extra': 'if_bridge'})
+        config = {'module-selection': selection, 'build-settings': {
+            build_bsd_inputs.MODULE_SELECTION_ENABLED: True,
+            build_bsd_inputs.MODULE_SELECTION_PRODUCTS: '//sys/modules/if_bridge:arm64_module_product',
+        }}
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True):
+            self.assertEqual(build_bsd_inputs.validate_module_selection(config, 'aarch64')['product_labels'],
+                             ['//sys/modules/if_bridge:arm64_module_product'])
 
 
 if __name__ == '__main__':

@@ -40,6 +40,15 @@ def kernel_options(kernel_build_dir):
     return sorted(options)
 
 
+def kernel_option_headers(kernel_build_dir):
+    """Hash every generated option header that can shape module Makefiles."""
+    rows = []
+    for path in sorted(Path(kernel_build_dir).glob("opt*.h")):
+        rows.append({"path": str(path),
+                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    return rows
+
+
 def parse_make_query(output):
     """Parse `make -V SUBDIR -V KMOD`, retaining the empty values."""
     lines = output.splitlines()
@@ -322,6 +331,8 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
         "target": target,
         "target_arch": target_arch,
         "kernel_build_dir": str(kernel_build_dir),
+        "kernel_options": kernel_options(kernel_build_dir),
+        "kernel_option_headers": kernel_option_headers(kernel_build_dir),
         "system_source_dir": str(src / "sys"),
         "module_tied": True,
         "source_config": srconf,

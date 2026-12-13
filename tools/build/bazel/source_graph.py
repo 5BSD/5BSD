@@ -15,6 +15,7 @@ import sys
 import time
 import tempfile
 import bep_artifacts
+import build_bsd_inputs
 import test_reports
 import bsd_toolchain
 import userland_sdk
@@ -487,23 +488,13 @@ def _qualify(config, args, state):
               'repository-cache','distdirs','targets','tests'}
     optional = {'build-settings', 'target-kind', 'execution-log-format', 'action-cache',
                 'build-state', 'bootstrap-sdk-receipt', 'bootstrap-sdk-trust-store',
-                'bootstrap-sdk-trust-policy-sha256'}
+                'bootstrap-sdk-trust-policy-sha256', 'module-selection'}
     if not required <= set(config) or set(config) - required - optional or type(config['format']) is not int or config['format']!=5:
         raise ValueError('exact format-5 source graph configuration required')
     module_selectors = config.get('build-settings', {})
     if not isinstance(module_selectors, dict):
         raise ValueError('build-settings must be an object')
-    unsupported_selector_labels = {
-        '//tools/build/bazel/config:modules_override': 'MODULES_OVERRIDE',
-        '//tools/build/bazel/config:modules_extra': 'MODULES_EXTRA',
-        '//tools/build/bazel/config:without_modules': 'WITHOUT_MODULES',
-        '//tools/build/bazel/config:all_modules': 'ALL_MODULES',
-    }
-    selected_module_inputs = [name for label, name in unsupported_selector_labels.items()
-                              if label in module_selectors]
-    if selected_module_inputs:
-        raise ValueError('Bazel kernel module selection is not yet implemented; refusing requested selectors: ' +
-                         ', '.join(selected_module_inputs))
+    module_selection = build_bsd_inputs.validate_module_selection(config, args.target_arch)
     cache_policy = action_cache_settings(config)
     log_format = execution_log_format(config)
     log_path = args.output.resolve() / ('execution.' + log_format)
@@ -581,7 +572,11 @@ def _qualify(config, args, state):
             prefix='SDK input changed: ')
     verification['snapshot'] = sdk_digests.verify(receipt['snapshot'], root=sdk,
         jobs=args.jobs, prefix='SDK snapshot changed: ')
-    bound_files=[args.inputs.resolve(),args.bazel.resolve(),selected['toolchain-receipt'],Path(__file__).resolve(),Path(bep_artifacts.__file__).resolve(),Path(test_reports.__file__).resolve(),Path(userland_sdk.__file__).resolve(),Path(sdk_copy.__file__).resolve(),Path(sdk_digests.__file__).resolve(),Path(bsd_toolchain.__file__).resolve(),src/'MODULE.bazel',src/'MODULE.bazel.lock',src/'REPO.bazel']
+    bound_files=[args.inputs.resolve(),args.bazel.resolve(),selected['toolchain-receipt'],Path(__file__).resolve(),Path(build_bsd_inputs.__file__).resolve(),Path(build_bsd_inputs.module_inventory.__file__).resolve(),Path(bep_artifacts.__file__).resolve(),Path(test_reports.__file__).resolve(),Path(userland_sdk.__file__).resolve(),Path(sdk_copy.__file__).resolve(),Path(sdk_digests.__file__).resolve(),Path(bsd_toolchain.__file__).resolve(),src/'MODULE.bazel',src/'MODULE.bazel.lock',src/'REPO.bazel']
+    if module_selection is not None:
+        bound_files.extend(Path(row['path']) for row in
+                           module_selection['make_inventory']['kernel_option_headers'])
+        bound_files.append(Path(module_selection['make_profile']['path']))
     if bootstrap_receipt is not None:
         external_toolchain_receipt_path(
             config['toolchain-receipt'], sdk,
@@ -766,7 +761,7 @@ def _qualify(config, args, state):
             trust_mode = bootstrap_sdk_summary(bootstrap_receipt)['trust_mode']
             limitations.append('External bootstrap SDK workspace bytes were verified using ' +
                                 trust_mode + ' trust; associated toolchain receipt inputs were checked to exclude source-tree Make OBJTOP.')
-        (out/'receipt.json').write_text(json.dumps(dict(status='passed',scope='selected maintained BUILD targets',target_architecture=args.target_arch,target_kind=config.get('target-kind','userland'),action_cache=action_cache,test_execution=('host-artifacts' if host_artifacts_only else 'userland') if config['tests'] else 'none',targets=config['targets'],tests=tests,test_reports=reports,target_inventory_sha256=digest(out/'target-inventory.json'),test_inventory_sha256=digest(out/'test-inventory.json'),test_artifact_build=test_artifact_build,artifacts=artifacts,build_state=str(state),bazel_output_user_root=str(user_root),sdk_repository=str(repository),external_bootstrap_sdk=({'receipt':str(bootstrap_path),**bootstrap_sdk_summary(bootstrap_receipt)} if bootstrap_receipt else None),input_sha256=bindings,sdk_verification=dict(path=str(out/'sdk-verification.json'),sha256=digest(out/'sdk-verification.json'),phases=verification),offline_inputs={'repository_cache':str(selected['repository-cache']),'repository_cache_sha256':cache_digest,'repository_cache_entries':cache_entries,'staged_repository_cache':str(staged_cache),'staged_repository_cache_before':{'sha256':staged_digest,'entries':staged_entries},'staged_repository_cache_after':{'sha256':staged_cache_after[0],'entries':staged_cache_after[1]},'distdirs':len(distdirs),'distdir_sha256':distdir_digest,'distdir_files':distdir_files,'source_inputs_unchanged':True},profile=dict(path=str(profile_path),sha256=digest(profile_path)),execution_log_sha256=log_digest,execution_log=dict(format=log_format,path=str(log_path),bytes=log_path.stat().st_size,sha256=log_digest),limitations=limitations),indent=2)+'\n')
+        (out/'receipt.json').write_text(json.dumps(dict(status='passed',scope='selected maintained BUILD targets',target_architecture=args.target_arch,target_kind=config.get('target-kind','userland'),module_selection=module_selection,action_cache=action_cache,test_execution=('host-artifacts' if host_artifacts_only else 'userland') if config['tests'] else 'none',targets=config['targets'],tests=tests,test_reports=reports,target_inventory_sha256=digest(out/'target-inventory.json'),test_inventory_sha256=digest(out/'test-inventory.json'),test_artifact_build=test_artifact_build,artifacts=artifacts,build_state=str(state),bazel_output_user_root=str(user_root),sdk_repository=str(repository),external_bootstrap_sdk=({'receipt':str(bootstrap_path),**bootstrap_sdk_summary(bootstrap_receipt)} if bootstrap_receipt else None),input_sha256=bindings,sdk_verification=dict(path=str(out/'sdk-verification.json'),sha256=digest(out/'sdk-verification.json'),phases=verification),offline_inputs={'repository_cache':str(selected['repository-cache']),'repository_cache_sha256':cache_digest,'repository_cache_entries':cache_entries,'staged_repository_cache':str(staged_cache),'staged_repository_cache_before':{'sha256':staged_digest,'entries':staged_entries},'staged_repository_cache_after':{'sha256':staged_cache_after[0],'entries':staged_cache_after[1]},'distdirs':len(distdirs),'distdir_sha256':distdir_digest,'distdir_files':distdir_files,'source_inputs_unchanged':True},profile=dict(path=str(profile_path),sha256=digest(profile_path)),execution_log_sha256=log_digest,execution_log=dict(format=log_format,path=str(log_path),bytes=log_path.stat().st_size,sha256=log_digest),limitations=limitations),indent=2)+'\n')
         print(out/'receipt.json')
     except Exception as error:
         failure = dict(status='failed', error=str(error), input_sha256=bindings)

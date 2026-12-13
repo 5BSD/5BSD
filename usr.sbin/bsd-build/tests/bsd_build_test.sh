@@ -80,8 +80,9 @@ module_selectors_body()
     atf_check -s exit:0 -o ignore grep 'MODULES_EXTRA=baz' plan
     atf_check -s exit:0 -o ignore grep 'WITHOUT_MODULES=old\*' plan
     atf_check -s exit:0 -o ignore grep 'ALL_MODULES=yes' plan
-    atf_check -s not-exit:0 -o empty -e match:'Bazel backend refuses MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES and ALL_MODULES' \
-        "$tool" plan kernel --build-backend bazel --bazel /usr/bin/true --bazel-inputs /usr/src/tools/build/bazel/bazel9.json --modules-override foo
+    atf_check -s exit:0 -o save:bazel-plan -e empty "$tool" plan kernel --build-backend bazel --bazel /usr/bin/true --bazel-inputs /usr/src/tools/build/bazel/bazel9.json \
+        --modules-override 'foo bar' --modules-extra baz --without-modules 'old*' --all-modules
+    atf_check -s exit:0 -o ignore grep 'bazel-kernel-inputs:.*--modules-override foo bar.*--modules-extra baz.*--without-modules old\*.*--all-modules yes' bazel-plan
     atf_check -s not-exit:0 -o empty -e match:'module selectors apply only to build, world, kernel, stage, packages or media' \
         "$tool" plan inventory --modules-extra baz
 }

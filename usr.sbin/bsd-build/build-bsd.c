@@ -610,6 +610,11 @@ validate(void)
  if((selected("modules-override") || selected("modules-extra") || selected("without-modules") || yes("all-modules")) &&
     !oneof(request.action,"build|world|kernel|stage|packages|media"))
   fail("module selectors apply only to build, world, kernel, stage, packages or media");
+ if(request.bazel_backend &&
+    (selected("modules-override") || selected("modules-extra") ||
+     selected("without-modules") || yes("all-modules")) &&
+    !oneof(request.action,"build|kernel|packages"))
+  fail("Bazel module selectors apply only to build, kernel or packages");
  const char *paths[]={"src-conf","make-conf","src-env-conf"};
  if(request.packages && !request.production && !yes("allow-debug-publication"))fail("development/debug publication requires --allow-debug-publication");
  if(yes("allow-debug-publication") && (!request.packages || request.production))fail("--allow-debug-publication requires development/debug packages");
@@ -622,8 +627,6 @@ validate(void)
   if(!oneof(get("build-profile"),"production|development"))fail("Bazel build backend does not support the debug build profile");
   if(*get("kernel-dir"))fail("Bazel build backend requires the source-declared GENERIC kernel; --kernel-dir is unsupported");
   if(strcmp(get("kernel"),"GENERIC"))fail("Bazel build backend currently supports only the source-declared GENERIC kernel");
-  if(selected("modules-override") || selected("modules-extra") || selected("without-modules") || yes("all-modules"))
-   fail("Bazel backend refuses MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES and ALL_MODULES until full root module selection is implemented");
   for(size_t i=0;i<nitems(paths);i++)if(!empty_make_config(get(paths[i])))
    fail("Bazel build backend refuses nonempty Make configuration overrides");
   if(!*get("bazel-inputs"))fail("Bazel build backend requires --bazel-inputs with format-5 SDK and offline repository inputs");
@@ -1026,6 +1029,14 @@ bsd_make(const char *name,bool signing)
  }
  return s;
 }
+static void
+module_selectors(struct step *s)
+{
+ if(selected("modules-override"))args(s,"--modules-override",get("modules-override"),NULL);
+ if(selected("modules-extra"))args(s,"--modules-extra",get("modules-extra"),NULL);
+ if(selected("without-modules"))args(s,"--without-modules",get("without-modules"),NULL);
+ if(yes("all-modules"))args(s,"--all-modules","yes",NULL);
+}
 struct build_backend { const char *name; struct step *(*make)(const char *,bool); };
 static const struct build_backend backend={"bsd-make",bsd_make};
 static void
@@ -1057,6 +1068,7 @@ plan(void)
        "--production",request.production?"yes":"no","--src",SOURCE,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
        "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
+   module_selectors(s);
    const char *ports_support_input=format("%s/bazel-ports-support-inputs.json",request.run);
    s=step("bazel-ports-support-inputs");
    args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
@@ -1091,6 +1103,7 @@ plan(void)
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
+   if(!strcmp(kind,"kernel"))module_selectors(s);
    const char *qualified_input=action("build")?format("%s/bazel-%s-inputs.json",request.run,kind):input;
    const char *qualified_output=format("%s/bazel-%s",request.run,kind);
    s=step(format("bazel-%s",kind));

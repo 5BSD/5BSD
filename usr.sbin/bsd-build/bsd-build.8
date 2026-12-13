@@ -1557,9 +1557,11 @@ Append these source module directory names to the default kernel module roots.
 Filter selected module directory names with Make-style patterns.
 .It Fl -all-modules
 Set ALL_MODULES=yes for Make module traversal, including alternate producer
-selection. The Bazel backend currently refuses any non-default module selector
-because its complete root-selection and ALL_MODULES producer graph is not
-implemented.
+selection. For Bazel kernel and package actions, build-bsd resolves all four
+selectors through the recursive Make module traversal and passes the resulting
+architecture-specific product labels to the configured root installation.
+Unresolved Make modules and products absent from the declared Bazel root graph
+fail closed. Full selector/package parity remains a qualification requirement.
 .It Fl -production
 Build with WITH_MALLOC_PRODUCTION=yes.
 Alias for --build-profile production.
@@ -1646,15 +1648,16 @@ reboot the host. Only the GENERIC kernel is currently supported. The package
 workflow separately qualifies the GENERIC kernel tree. The tree contains
 config-generated headers and sources used by native port modules; Make
 continues to run system-packages and the hardware publication checks.
-The Bazel backend refuses
+The Bazel backend resolves
 .Fl -modules-override ,
 .Fl -modules-extra ,
 .Fl -without-modules ,
 and
 .Fl -all-modules
-until the complete Make root-selection semantics and alternate ALL_MODULES
-producer inventory are represented in the native graph. The maintained Make
-backend forwards these selectors directly to the source build.
+with the maintained recursive Make inventory and binds the selected product
+labels into the configured module installation. Root graph analysis rejects
+selected labels that are missing from that architecture's declared graph. The
+maintained Make backend forwards these selectors directly to the source build.
 Nonempty src.conf, make.conf or
 source-environment overrides, custom kernel directories, incremental mode,
 debug profile and signed bundle output are rejected because their semantics
