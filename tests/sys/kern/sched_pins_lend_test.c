@@ -116,11 +116,15 @@ inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 	lcls = l;
 	mcls = m;
 	protocol = proto;
-	if (pm == NULL) {
-		pm = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-		    MAP_SHARED | MAP_ANON, -1, 0);
-		ATF_REQUIRE(pm != MAP_FAILED);
-	}
+	/*
+	 * A fresh page for every round: a process-shared mutex whose holder
+	 * was killed keeps its owner and queue links, and libthr (built with
+	 * invariants) aborts on re-initialising it in place.  Not unmapped:
+	 * a later round never reuses the address.
+	 */
+	pm = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON,
+	    -1, 0);
+	ATF_REQUIRE(pm != MAP_FAILED);
 	ATF_REQUIRE_EQ(0, pthread_mutexattr_init(&ma));
 	ATF_REQUIRE_EQ(0, pthread_mutexattr_setpshared(&ma,
 	    PTHREAD_PROCESS_SHARED));
@@ -155,7 +159,10 @@ inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 		FD_SET(done_pipe[0], &rs);
 		tv.tv_sec = wait_ms / 1000;
 		tv.tv_usec = (wait_ms % 1000) * 1000;
-		r = select(done_pipe[0] + 1, &rs, NULL, NULL, &tv) > 0;
+		do {
+			r = select(done_pipe[0] + 1, &rs, NULL, NULL, &tv);
+		} while (r < 0 && errno == EINTR);
+		r = r > 0;
 	}
 	*waited = now_ns() - t0;
 	(void)to;
@@ -166,7 +173,6 @@ inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 	close(go_pipe[0]);
 	close(go_pipe[1]);
 	close(done_pipe[1]);
-	pthread_mutex_destroy(pm);
 	return (r);
 }
 
@@ -241,7 +247,7 @@ l_wait_body(int arg)
 
 	(void)arg;
 	pin_self(test_cpu);
-	set_class(RTP_PRIO_IDLE, 31);
+	set_class(RTP_PRIO_IDLE, 30);
 	if (pthread_mutex_lock(pm) != 0)
 		_exit(75);
 	(void)write(ready_pipe[1], &c, 1);	/* the lock is held */
@@ -264,7 +270,7 @@ ATF_TC_HEAD(lent_priority_visible, tc)
 	    "publish or later restore the lent priority, or lends the wrong "
 	    "number.  control: the same holder before the waiter arrives, "
 	    "and after the release, has its own priority (idle class, "
-	    "PRI_MIN_IDLE + 31), which differs from the lent one.  The "
+	    "PRI_MIN_IDLE + 30), which differs from the lent one.  The "
 	    "waiter's arrival cannot be observed as an event; the case "
 	    "samples the holder's priority every 5 ms until it changes, "
 	    "up to 60 s, and the sampling bound is only the failure path.");
@@ -309,7 +315,7 @@ ATF_TC_BODY(lent_priority_visible, tc)
 	    kl0.ki_pri.pri_user, kl0.ki_pri.pri_level, kl0.ki_pri.pri_class,
 	    kl1.ki_pri.pri_user, kl1.ki_pri.pri_level, n);
 	ATF_CHECK_EQ(PRI_IDLE, kl0.ki_pri.pri_class);
-	ATF_CHECK_EQ(PRI_MIN_IDLE + 31, kl0.ki_pri.pri_user);
+	ATF_CHECK_EQ(PRI_MIN_IDLE + 30, kl0.ki_pri.pri_user);
 	ATF_CHECK_EQ(PRI_MIN_REALTIME + 5, kl1.ki_pri.pri_user);
 	ATF_CHECK_EQ(PRI_IDLE, kl1.ki_pri.pri_class);
 	ATF_REQUIRE_EQ(1, write(go_pipe[1], "g", 1));
@@ -317,7 +323,7 @@ ATF_TC_BODY(lent_priority_visible, tc)
 	kinfo_of(kids[l].pid, &kl2);
 	printf("lent_priority_visible: holder after the unlock: user %d\n",
 	    kl2.ki_pri.pri_user);
-	ATF_CHECK_EQ(PRI_MIN_IDLE + 31, kl2.ki_pri.pri_user);
+	ATF_CHECK_EQ(PRI_MIN_IDLE + 30, kl2.ki_pri.pri_user);
 	reap_all();
 }
 

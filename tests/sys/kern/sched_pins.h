@@ -130,6 +130,8 @@ pins_init(int need_cpus)
 	size_t len = sizeof(ncpu);
 	int c, lo, hi;
 
+	/* a case that aborts must not lose what it printed */
+	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 	ATF_REQUIRE_EQ(0, sysctlbyname("hw.ncpu", &ncpu, &len, NULL, 0));
 	ATF_REQUIRE_EQ(0, cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID,
 	    -1, sizeof(set), &set));

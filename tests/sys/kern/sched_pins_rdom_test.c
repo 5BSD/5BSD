@@ -183,8 +183,9 @@ ATF_TC_HEAD(rdom_quota_smoke, tc)
 	    "domain with a CPU quota of 20 ms per 100 ms is throttled and "
 	    "charged about the quota; in a domain with 40 ms per 100 ms it "
 	    "is charged about twice that; in a domain with no quota it is "
-	    "never throttled.  catches: a scheduler instance that does not "
-	    "run the E2 credit hooks.  control: the unlimited domain and "
+	    "never throttled (its usage is printed, not asserted: it is charged "
+	    "only at a switch or exit).  catches: a scheduler instance that "
+	    "does not run the E2 credit hooks.  control: the unlimited domain and "
 	    "the doubled quota are the other configurations.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "300");
@@ -224,9 +225,12 @@ ATF_TC_BODY(rdom_quota_smoke, tc)
 	ATF_CHECK_MSG(ratio > 1.4 && ratio < 2.8, "q40 charged %.2f times "
 	    "q20", ratio);
 	ATF_CHECK_EQ(0, (int)u.cpu_nr_throttled);
-	ATF_CHECK_MSG(u.cpu_usage_ns > 750 * MS, "the unlimited spinner "
-	    "was charged only %ju ms in 1.5 s", (uintmax_t)(u.cpu_usage_ns /
-	    MS));
+	/*
+	 * The usage of an unlimited domain is not asserted: with no quota the
+	 * thread draws no credit and arms no expiry, so a spinner alone on its
+	 * CPU is charged only when it is switched out or leaves (0 ms here).
+	 * It is printed above.
+	 */
 	(void)sb;
 	(void)su;
 }

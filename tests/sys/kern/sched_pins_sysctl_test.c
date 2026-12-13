@@ -346,7 +346,7 @@ ATF_TC_BODY(priority_bands_in_kinfo, tc)
 {
 	struct kinfo_proc *kp;
 	size_t len = 0;
-	int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL | KERN_PROC_INC_THREAD };
+	int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC | KERN_PROC_INC_THREAD };
 	int n, i, nidle = 0, nintr = 0, nuser = 0, nsys = 0, ncpus;
 	int worst_idle = 255, max_ithd = 0;
 	struct rtprio rtp = { RTP_PRIO_REALTIME, 9 };
@@ -467,7 +467,7 @@ ATF_TC_BODY(ps_procstat_top_fields, tc)
 	ATF_CHECK_EQ(PRI_FIFO, ks.ki_pri.pri_class);
 	ATF_CHECK_EQ(test_cpu, (int)ks.ki_oncpu);
 
-	snprintf(cmd, sizeof(cmd), "ps -o pri=,upr=,nice= -p %d",
+	snprintf(cmd, sizeof(cmd), "ps -o pri= -o upr= -o nice= -p %d",
 	    (int)kids[s].pid);
 	read_cmd(cmd, out, sizeof(out));
 	ATF_REQUIRE_EQ(3, sscanf(out, "%d %d %d", &ppri, &pupr, &pnice));

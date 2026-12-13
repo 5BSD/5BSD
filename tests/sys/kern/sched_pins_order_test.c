@@ -357,10 +357,19 @@ spinner_body(int idx)
 
 static struct spinner_spec *specs;	/* set before fork; read by kids */
 
+/*
+ * Warm-up before the measured window (0: none).  A forked spinner starts with
+ * its parent's scheduling history, which is mostly sleep, so ULE rates it
+ * interactive and ignores nice until its own run time has outweighed that;
+ * the shares are the difference of ki_runtime over the window after it.
+ */
+static unsigned spin_warm_ms;
+
 static uint64_t
 run_spinners(const struct spinner_spec *sp, int n, unsigned window_ms,
     struct share *out)
 {
+	struct kinfo_proc k0[8], k1[8];
 	uint64_t stall;
 	char c = 1;
 	int i, first;
@@ -385,13 +394,24 @@ run_spinners(const struct spinner_spec *sp, int n, unsigned window_ms,
 		ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));
 	for (i = 0; i < n; i++)
 		ATF_REQUIRE_EQ(1, write(done_pipe[1], &c, 1));
+	if (spin_warm_ms != 0) {
+		nsleep_ms(spin_warm_ms);
+		for (i = 0; i < n; i++)
+			kinfo_of(kids[first + i].pid, &k0[i]);
+	}
 	nsleep_ms(window_ms);
+	if (spin_warm_ms != 0)
+		for (i = 0; i < n; i++)
+			kinfo_of(kids[first + i].pid, &k1[i]);
 	stall = probe_stop();
 	for (i = 0; i < n; i++)
 		reap_kid(&kids[first + i], SIGKILL);
 	out->n = n;
 	for (i = 0; i < n; i++) {
 		out->cpu[i] = kids[first + i].cpu_ns;
+		if (spin_warm_ms != 0)
+			out->cpu[i] = (k1[i].ki_runtime - k0[i].ki_runtime) *
+			    1000ULL;
 		out->nivcsw[i] = kids[first + i].nivcsw;
 	}
 	close(ready_pipe[0]);
@@ -448,7 +468,9 @@ ATF_TC_BODY(nice_share_order, tc)
 		sp[0].prio = 0;
 		sp[1].cls = CL_TS;
 		sp[1].prio = nices[k];
+		spin_warm_ms = 8000;
 		stall = run_spinners(sp, 2, 5000, &sh);
+		spin_warm_ms = 0;
 		s[k] = share_of(&sh, 0);
 		printf("nice_share_order: nice 0 vs %2d: share of nice 0 = "
 		    "%.3f (cpu %ju ms vs %ju ms, stall %ju ms)\n", nices[k],
@@ -986,16 +1008,24 @@ ATF_TC_BODY(posix_sched_calls, tc)
 		errno = 0;
 		r1 = sched_setscheduler(0, SCHED_FIFO, &sp);
 		e1 = errno;
-		/* control: the same call as SCHED_OTHER prio 0 is allowed */
+		/*
+		 * sched_setscheduler(2) needs PRIV_SCHED_SETPOLICY for every
+		 * policy: SCHED_OTHER is refused too.  Control: raising the
+		 * nice value is allowed.
+		 */
 		sp.sched_priority = 0;
-		if (sched_setscheduler(0, SCHED_OTHER, &sp) != 0)
+		errno = 0;
+		if (sched_setscheduler(0, SCHED_OTHER, &sp) != -1 ||
+		    errno != EPERM)
+			_exit(5);
+		if (setpriority(PRIO_PROCESS, 0, 1) != 0)
 			_exit(3);
 		_exit(r1 == -1 && e1 == EPERM ? 0 : 4);
 	}
 	ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
 	ATF_CHECK_MSG(WIFEXITED(st) && WEXITSTATUS(st) == 0,
 	    "unprivileged SCHED_FIFO: child exit %d (2 no nobody, 3 control "
-	    "refused, 4 not EPERM)", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+	    "refused, 4 not EPERM, 5 SCHED_OTHER not EPERM)", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 
 	/* Back to timeshare. */
 	memset(&sp, 0, sizeof(sp));
@@ -1052,11 +1082,24 @@ ATF_TC_BODY(rtprio_calls, tc)
 	ATF_CHECK_EQ(PRI_MIN_REALTIME + 31, k1.ki_pri.pri_user);
 
 	rtp.type = RTP_PRIO_IDLE;
+	rtp.prio = 30;
+	ATF_REQUIRE_EQ(0, rtprio(RTP_SET, 0, &rtp));
+	kinfo_of(getpid(), &k1);
+	ATF_CHECK_EQ(PRI_IDLE, k1.ki_pri.pri_class);
+	ATF_CHECK_EQ(PRI_MIN_IDLE + 30, k1.ki_pri.pri_user);
+	/*
+	 * ULE quirk (as FreeBSD): sched_user_prio() does not publish a base
+	 * priority that is not better than the lent one, which starts at
+	 * PRI_MAX, so idle priority 31 (= PRI_MAX) leaves the user priority
+	 * as it was.  The class and the base priority are set.
+	 */
 	rtp.prio = 31;
 	ATF_REQUIRE_EQ(0, rtprio(RTP_SET, 0, &rtp));
 	kinfo_of(getpid(), &k1);
 	ATF_CHECK_EQ(PRI_IDLE, k1.ki_pri.pri_class);
-	ATF_CHECK_EQ(PRI_MIN_IDLE + 31, k1.ki_pri.pri_user);
+	ATF_CHECK_EQ(PRI_MIN_IDLE + 30, k1.ki_pri.pri_user);
+	ATF_REQUIRE_EQ(0, rtprio(RTP_LOOKUP, 0, &rtp));
+	ATF_CHECK_EQ(31, (int)rtp.prio);
 
 	rtp.type = RTP_PRIO_REALTIME;
 	rtp.prio = 32;
