@@ -775,15 +775,26 @@ rdc_destroy(struct rdom_cpu *g)
 	free(g, M_RDOMCPU);
 }
 
-/* The domain was reclaimed: nothing runs in it and nobody can set it. */
+/*
+ * The domain was reclaimed: nothing runs in it and nobody can set it.  The
+ * group stops counting at once (a lock-free step, made wherever the last count
+ * of the domain was dropped); rdom_cpu_destroy() frees it and drains its
+ * callout, so it may sleep and is made from a thread context.
+ */
 void
-rdom_cpu_free(struct rdom_cpu *g)
+rdom_cpu_unhook(struct rdom_cpu *g)
 {
 
 	if (atomic_load_64(&g->quota) != RDOM_CPU_UNLIMITED) {
 		atomic_store_64(&g->quota, RDOM_CPU_UNLIMITED);
 		atomic_subtract_int(&rdom_cpu_nactive, 1);
 	}
+}
+
+void
+rdom_cpu_destroy(struct rdom_cpu *g)
+{
+
 	rdc_destroy(g);
 }
 

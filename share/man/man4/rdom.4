@@ -377,6 +377,8 @@ finish its action, and every level it leaves above its limit counts one in
 .Pq the system total of such calls is Va kern.rdom.mem_overcommit .
 It is not a refusal and does not count in
 .Va mem_failcnt .
+The count is a lower bound: a forced add made while a limit change that is
+about to be refused is published sees the lowered limit and counts.
 A subtract of nothing, or of more than the domain's own
 .Va mem_counted ,
 is misuse, counted in
@@ -386,6 +388,8 @@ ignored, and a panic with
 The domain keeps one total for all its owners, so an owner that subtracts more
 than it added is noticed only when the total would go below zero: each owner
 keeps its own books.
+A domain reclaimed with bytes still charged is counted as a misuse too, and
+the bytes are taken off its ancestors.
 At quiescence, for every domain,
 .Va mem_committed
 is

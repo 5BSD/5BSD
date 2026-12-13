@@ -141,6 +141,7 @@
 #include <sys/sysctl.h>
 #include <sys/syslog.h>
 #include <sys/sysproto.h>
+#include <sys/taskqueue.h>
 #include <sys/time.h>
 #include <sys/tree.h>
 #include <sys/ucred.h>
@@ -433,6 +434,8 @@ rdom_cpu_unclaim(struct rdom *rd)
  * Reclaim.  All of these run with rdom_lock held and only move a domain onto
  * a list; rdom_free_list() does the frees after the unlock.
  */
+static void rdom_mem_return_residual(struct rdom *rd);
+
 static void
 rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 {
@@ -451,6 +454,7 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	    ("rdom %ju: reclaim with %ju bytes charged, %ju committed, "
 	    "%ju counted", (uintmax_t)rd->id, (uintmax_t)rd->mem_charged,
 	    (uintmax_t)rd->mem_committed, (uintmax_t)rd->mem_counted));
+	rdom_mem_return_residual(rd);
 	parent = rd->parent;
 	rd->state = RDOM_ST_DEAD;
 	if (rd->cpu_has != 0) {
@@ -494,6 +498,47 @@ rdom_reap_locked(struct rdom *rd, struct rdom **list)
 	}
 }
 
+/*
+ * A domain that owns a CPU group is not freed where its last count was
+ * dropped: destroying the group drains its period callout, which may sleep, and
+ * the drop can be made with a lock that does not allow it (a VM object's, for
+ * the owner of a counted charge).  The domain is already unlinked and
+ * unreachable; its group has stopped counting.  A task on the system thread
+ * queue destroys the group and frees the domain.
+ */
+static struct mtx rdom_dead_mtx;
+MTX_SYSINIT(rdom_dead_mtx, &rdom_dead_mtx, "resource domains dead", MTX_DEF);
+static struct rdom *rdom_dead;			/* (rdom_dead_mtx) */
+static void rdom_dead_run(void *, int);
+static struct task rdom_dead_task = TASK_INITIALIZER(0, rdom_dead_run, NULL);
+
+static void
+rdom_dead_run(void *arg __unused, int pending __unused)
+{
+	struct rdom *list, *rd;
+
+	mtx_lock(&rdom_dead_mtx);
+	list = rdom_dead;
+	rdom_dead = NULL;
+	mtx_unlock(&rdom_dead_mtx);
+	while ((rd = list) != NULL) {
+		list = rd->free_next;
+		rdom_cpu_destroy(rd->cpu);
+		free(rd, M_RDOM);
+	}
+}
+
+static void
+rdom_defer_destroy(struct rdom *rd)
+{
+
+	mtx_lock(&rdom_dead_mtx);
+	rd->free_next = rdom_dead;
+	rdom_dead = rd;
+	mtx_unlock(&rdom_dead_mtx);
+	taskqueue_enqueue(taskqueue_thread, &rdom_dead_task);
+}
+
 static void
 rdom_free_list(struct rdom *list)
 {
@@ -503,17 +548,21 @@ rdom_free_list(struct rdom *list)
 		list = rd->free_next;
 		if (rd->creator_ui != NULL)
 			uifree(rd->creator_ui);
-		if (rd->cpu != NULL)
-			rdom_cpu_free(rd->cpu);
 #ifdef RDOM_FAULT_INJECTION
 		/*
 		 * A kernel with a counter check turned off (debug.rdom.
 		 * mem_mutate) can reach here with a token outstanding: leak
-		 * the domain, so the token's release is not a use after free.
+		 * the domain and its CPU group, so the token's release is not a
+		 * use after free.
 		 */
 		if (refcount_load(&rd->charges) != 0)
 			continue;
 #endif
+		if (rd->cpu != NULL) {
+			rdom_cpu_unhook(rd->cpu);
+			rdom_defer_destroy(rd);
+			continue;
+		}
 		free(rd, M_RDOM);
 	}
 }
@@ -1118,6 +1167,38 @@ rdom_counted_misuse(struct rdom *rd, uint64_t n, uint64_t counted)
 		log(LOG_ERR, "rdom %ju: counted charge change of %ju bytes, %ju "
 		    "counted: ignored\n", (uintmax_t)rd->id, (uintmax_t)n,
 		    (uintmax_t)counted);
+}
+
+/*
+ * The reclaim of a domain that still has bytes charged: an owner unpinned
+ * without subtracting (its own bug; with INVARIANTS the reclaim assertion
+ * panics first).  They are counted as a misuse, logged, and taken off every
+ * ancestor, which would otherwise carry them for good.  Called with rdom_lock
+ * held and no count left in rd, so nothing charges it.
+ */
+static void
+rdom_mem_return_residual(struct rdom *rd)
+{
+	static struct timeval lasterr;
+	static int curerr;
+	struct rdom *p;
+	uint64_t charged, committed;
+
+	charged = rd->mem_charged;
+	committed = rd->mem_committed;
+	if ((charged == 0 && committed == 0) || RDOM_MUT(RDOM_MUT_ANY))
+		return;
+	atomic_add_long(&rdom_mem_misuse_count, 1);
+	if (ppsratecheck(&lasterr, &curerr, 1))
+		log(LOG_ERR, "rdom %ju: reclaimed with %ju bytes charged, %ju "
+		    "committed: returned to the ancestors\n",
+		    (uintmax_t)rd->id, (uintmax_t)charged,
+		    (uintmax_t)committed);
+	for (p = rd->parent; p != &root_domain; p = p->parent) {
+		atomic_subtract_64(&p->mem_committed, committed);
+		atomic_subtract_64(&p->mem_charged, charged);
+	}
+	rd->mem_charged = rd->mem_committed = rd->mem_counted = 0;
 }
 
 /*
