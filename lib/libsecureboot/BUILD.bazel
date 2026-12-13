@@ -12,6 +12,7 @@ _PLATFORM = ["@platforms//os:freebsd"] + select({
 # implicit empty-trust or test policy for production consumers.
 filegroup(name = "unconfigured_policy", srcs = [], visibility = ["//visibility:public"])
 filegroup(name = "no_certificates", srcs = [], visibility = ["//visibility:public"])
+exports_files(["build_policy.json"], visibility = ["//visibility:public"])
 
 bsd_secureboot_headers(
     name = "generated",

@@ -318,6 +318,17 @@ def prepare(template, output, action, arch, kernel, jobs, production,
             # the only production package target that carries bmake and
             # /usr/share/mk. This policy is independent of .src_opts.
             settings['//tools/build/bazel/config:make'] = False
+        if item == 'packages':
+            # Match libsecureboot's reproducible Make defaults explicitly:
+            # compile the verifier and its self-tests with no embedded site
+            # trust anchors. The source graph's low-level default remains
+            # fail-closed when no policy is selected.
+            settings['//tools/build/bazel/config:secureboot_policy'] = \
+                '//lib/libsecureboot:build_policy.json'
+            settings['//tools/build/bazel/config:secureboot_trust_anchors'] = \
+                '//lib/libsecureboot:no_certificates'
+            settings['//tools/build/bazel/config:secureboot_verification_certificates'] = \
+                '//lib/libsecureboot:no_certificates'
         settings['//tools/build/bazel/config:malloc_production'] = bool(production)
         settings['//tools/build/bazel/config:build_jobs'] = jobs
         settings['//tools/build/bazel/config:source_packages'] = item == 'packages'

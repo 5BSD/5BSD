@@ -119,6 +119,12 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)
                 self.assertIs(config['build-settings']['//tools/build/bazel/config:source_packages'], True)
                 self.assertIs(config['build-settings']['//tools/build/bazel/config:make'], False)
+                self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_policy'],
+                                 '//lib/libsecureboot:build_policy.json')
+                self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_trust_anchors'],
+                                 '//lib/libsecureboot:no_certificates')
+                self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_verification_certificates'],
+                                 '//lib/libsecureboot:no_certificates')
                 provenance = json.loads(self.output.with_name(self.output.name + '.make-profile.json').read_text())
                 self.assertEqual(provenance['input_sha256'], build_bsd_inputs.digest(self.output))
                 self.assertEqual(provenance['profile']['path'], str(self.objtop / '.src_opts'))
