@@ -594,20 +594,39 @@ wd_child_stat(void *argp, void *result)
 }
 
 /*
+ * The deadline of the by-deadline cases, counted from each post.  Every
+ * controller-side step a case takes before its deadline (the reader
+ * thread reading a delivered first event, and answering the second call)
+ * is one the harness already allows DQT_WAIT_MS for, so the cases assume
+ * nothing beyond what every dqt_wait_* assumes.  The price: the first call
+ * takes this long to fail.
+ */
+#define	WD_DEADLINE_MS	DQT_WAIT_MS
+
+/*
  * Bring the first call to where it is given up: pending or delivered
  * (held), then signalled if by is WD_SIGNAL; wait until the child says it
- * returned, by when the requester withdrew it (nothing queued, nothing in
- * flight).  Pending by the deadline waits for nothing before that: the
- * paused controller cannot read the event, the deadline withdraws it
- * however late this thread runs, and wd_check's deadline miss shows that
- * it was posted.  Pending by a signal there is no deadline, so the event
- * is still queued when this thread looks.  Delivered, the controller must
- * have read it (held) before its deadline: a scheduling dependency of a
- * deadline counted from the post, recorded with X-7's issue.
+ * returned.  Pending by the deadline waits for nothing before that: the
+ * paused controller cannot read the event, and the deadline withdraws it
+ * however late this thread runs.  Pending by a signal there is no
+ * deadline, so the event is still queued when this thread looks.
+ * Delivered, the controller must have read it (held) before its deadline;
+ * WD_DEADLINE_MS makes that the harness's own wait bound.
+ *
+ * posted is ds_events_posted before the child ran.  The requester unlinks
+ * its event before the call returns, and a pending event is withdrawn
+ * silently, so after the byte one read of the counters shows nothing
+ * queued or in flight, and exactly one post: the event reached the queue
+ * (a room or quota sleep that expires before posting also counts a
+ * deadline miss, but posts nothing).  A delivered event, withdrawn, makes
+ * the requester post an INTERRUPT notice after the unlink and before it
+ * returns; the notice stays queued until the reader thread takes it, so
+ * wait for that first, and the same read then shows two posts and nothing
+ * left.
  */
 static void
 wd_give_up(struct dqt_ctl *c, struct wd_arg *a, pid_t pid, int sig,
-    enum wd_at at, enum wd_by by)
+    enum wd_at at, enum wd_by by, uint64_t posted)
 {
 	struct dq_stats st;
 	char f;
@@ -627,7 +646,11 @@ wd_give_up(struct dqt_ctl *c, struct wd_arg *a, pid_t pid, int sig,
 	}
 	ATF_REQUIRE_EQ_MSG(1, read(a->first[0], &f, 1), "the child did not "
 	    "report its first call's end");
+	if (at == WD_DELIVERED)
+		ATF_REQUIRE(dqt_wait_interrupts(c, 1, DQT_WAIT_MS));
 	dqt_stats(c, &st);
+	ATF_CHECK_EQ_MSG(at == WD_DELIVERED ? 2u : 1u,
+	    st.ds_events_posted - posted, "posts by the first call");
 	ATF_CHECK_EQ_MSG(0u, st.ds_queue_current, "queued after the first "
 	    "call returned");
 	ATF_CHECK_EQ_MSG(0u, st.ds_inflight, "in flight after the first "
@@ -679,6 +702,7 @@ wd_object(enum wd_at at, enum wd_by by, unsigned seed)
 	struct dqt_ctl c;
 	struct dqt_object *o;
 	struct dq_policy pol;
+	struct dq_stats st;
 	struct dqt_child ch;
 	struct wd_arg a;
 	struct wd_res r;
@@ -690,7 +714,7 @@ wd_object(enum wd_at at, enum wd_by by, unsigned seed)
 	dqt_init(&c);
 	dq_policy_default(&pol);
 	if (by == WD_DEADLINE) {
-		pol.dp_deadline_ms = 300;
+		pol.dp_deadline_ms = WD_DEADLINE_MS;
 	} else {
 		pol.dp_deadline_ms = 0;
 		pol.dp_flags = DQ_PF_INTR;
@@ -705,8 +729,9 @@ wd_object(enum wd_at at, enum wd_by by, unsigned seed)
 	a.fd = o->fd;
 	ATF_REQUIRE_EQ(0, pipe(a.go));
 	ATF_REQUIRE_EQ(0, pipe(a.first));
+	dqt_stats(&c, &st);
 	dqt_spawn(&ch, wd_child_read, &a);
-	wd_give_up(&c, &a, ch.pid, SIGALRM, at, by);
+	wd_give_up(&c, &a, ch.pid, SIGALRM, at, by, st.ds_events_posted);
 	if (at == WD_PENDING)
 		dqt_resume(&c);
 	else
@@ -740,7 +765,7 @@ wd_resolve(enum wd_at at, enum wd_by by)
 	ATF_REQUIRE(fd != -1);
 	(void)close(fd);
 	if (by == WD_DEADLINE)
-		dqt_sysctl_save_set_uint(DEFAULT_DEADLINE, 300);
+		dqt_sysctl_save_set_uint(DEFAULT_DEADLINE, WD_DEADLINE_MS);
 	dqt_init(&c);
 	if (by == WD_SIGNAL)
 		ATF_REQUIRE_EQ(0, dq_queue_set_flags(c.q, DQ_QF_INTR, 0,
@@ -755,7 +780,7 @@ wd_resolve(enum wd_at at, enum wd_by by)
 	ATF_REQUIRE_EQ(0, pipe(a.go));
 	ATF_REQUIRE_EQ(0, pipe(a.first));
 	dqt_attach_spawn(&c, &ch, wd_child_stat, &a);
-	wd_give_up(&c, &a, ch.pid, SIGUSR1, at, by);
+	wd_give_up(&c, &a, ch.pid, SIGUSR1, at, by, st.ds_events_posted);
 	if (at == WD_PENDING)
 		dqt_resume(&c);
 	else
