@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
-from module_inventory import audit, module_description, parse_make_query, resolve_subdir, parse_make_exports
+from module_inventory import audit, module_description, parse_make_query, resolve_subdir, parse_make_exports, parse_root_make_vars
 
 
 class ModuleInventoryTests(unittest.TestCase):
@@ -102,6 +102,37 @@ class ModuleInventoryTests(unittest.TestCase):
             parse_make_exports("not-an-assignment")
         with self.assertRaisesRegex(ValueError, "conflicting"):
             parse_make_exports("X=one X=two")
+
+    def test_root_module_selector_arguments_are_allowlisted_and_unambiguous(self):
+        self.assertEqual(parse_root_make_vars([
+            "MODULES_OVERRIDE=foo bar", "WITHOUT_MODULES=foo*", "ALL_MODULES=no",
+        ]), {"MODULES_OVERRIDE": "foo bar", "WITHOUT_MODULES": "foo*", "ALL_MODULES": "no"})
+        with self.assertRaisesRegex(ValueError, "allowed module selector"):
+            parse_root_make_vars(["SRCTOP=/tmp"])
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            parse_root_make_vars(["MODULES_EXTRA=foo", "MODULES_EXTRA=bar"])
+
+    def test_selection_variables_are_passed_only_to_the_root_make_query(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src = Path(temp)
+            modules = src / "sys/modules"
+            child = modules / "child"
+            child.mkdir(parents=True)
+            (modules / "Makefile").touch()
+            (child / "Makefile").touch()
+            kernel = src / "kernel"
+            kernel.mkdir()
+            def query(command, **kwargs):
+                relative = Path(command[2]).relative_to(modules).as_posix()
+                self.assertIn("MODULES_OVERRIDE=child", command) if relative == "." else self.assertNotIn("MODULES_OVERRIDE=child", command)
+                output = "child\n\namd64\namd64\n\n" if relative == "." else "\nchild_kmod\namd64\namd64\n\n"
+                return SimpleNamespace(returncode=0, stdout=output, stderr="")
+            with patch("module_inventory.subprocess.run", side_effect=query):
+                result = audit(src, "make", "amd64", "amd64", kernel,
+                    "/dev/null", "/dev/null", "/dev/null", jobs=1,
+                    root_make_vars={"MODULES_OVERRIDE": "child"})
+            self.assertEqual(result["status"], "complete")
+            self.assertEqual(result["root_module_selection_vars"], {"MODULES_OVERRIDE": "child"})
 
     def test_real_make_propagates_parent_exports_before_leaf_conditionals(self):
         make = shutil.which("make")

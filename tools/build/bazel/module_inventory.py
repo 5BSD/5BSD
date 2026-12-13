@@ -163,9 +163,23 @@ def module_description(src, relative, kmod):
 
 
 LEAF_POLICY_KEYS = ("KMODOWN", "KMODGRP", "KMODMODE", "KMODTAGS", "KMODDBGTAGS", "SYMLINKS", "${OBJS}", "${BLOB_OBJS}")
+ROOT_SELECTION_VARS = ("MODULES_OVERRIDE", "MODULES_EXTRA", "WITHOUT_MODULES", "ALL_MODULES")
 
 
-def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, env_conf, jobs=1, leaf_policy=False):
+def parse_root_make_vars(values):
+    """Parse selector assignments passed only to the sys/modules root query."""
+    result = {}
+    for value in values:
+        name, separator, setting = value.partition("=")
+        if not separator or name not in ROOT_SELECTION_VARS or "\0" in setting:
+            raise ValueError("expected an allowed module selector NAME=VALUE")
+        if name in result and result[name] != setting:
+            raise ValueError("conflicting module selector assignment: " + name)
+        result[name] = setting
+    return result
+
+
+def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, env_conf, jobs=1, leaf_policy=False, root_make_vars=None):
     src = Path(src).resolve(strict=True)
     modules_root = src / "sys/modules"
     kernel_build_dir = Path(kernel_build_dir).resolve(strict=True)
@@ -181,6 +195,10 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
     errors = []
     if jobs < 1:
         raise ValueError("positive query job count required")
+    root_make_vars = dict(root_make_vars or {})
+    unknown_root_vars = set(root_make_vars) - set(ROOT_SELECTION_VARS)
+    if unknown_root_vars:
+        raise ValueError("unsupported root module selector: " + ", ".join(sorted(unknown_root_vars)))
 
     def query(item):
         relative, inherited = item
@@ -197,6 +215,8 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
         ] + (["KMODDIR=/boot/kernel", "KERN_DEBUGDIR=/usr/lib/debug", "DEBUG_FLAGS=-g"] if leaf_policy else []) + [
             arg for key in query_keys + [EXPORT_QUERY] for arg in ["-V", key]
         ]
+        if relative == Path():
+            command.extend(name + "=" + value for name, value in sorted(root_make_vars.items()))
         result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=dict(os.environ, **inherited))
         if leaf_policy:
@@ -281,6 +301,7 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
         "source_config": srconf,
         "make_config": make_conf,
         "source_environment_config": env_conf,
+        "root_module_selection_vars": root_make_vars,
         "module_makefile_directories": len(makefiles),
         "selected_leaf_kmods": len(records),
         "selected_with_build_file": build_files,
@@ -306,15 +327,21 @@ def main():
     parser.add_argument("--make-conf", default="/dev/null")
     parser.add_argument("--source-env-conf", default="/dev/null")
     parser.add_argument("--leaf-policy", action="store_true", help="capture original leaf installation/link policy and full source query transcripts")
+    parser.add_argument("--make-var", action="append", default=[], metavar="NAME=VALUE",
+                        help="set a root module selector (MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES, ALL_MODULES); repeatable")
     parser.add_argument("--output", required=True)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                         help="maximum independent read-only Make queries (default: logical CPU count)")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    try:
+        root_make_vars = parse_root_make_vars(args.make_var)
+    except ValueError as error:
+        parser.error(str(error))
     report = audit(args.src, args.make, args.target, args.target_arch,
                    args.kernel_build_dir, args.src_conf, args.make_conf,
-                   args.source_env_conf, args.jobs, args.leaf_policy)
+                   args.source_env_conf, args.jobs, args.leaf_policy, root_make_vars)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
