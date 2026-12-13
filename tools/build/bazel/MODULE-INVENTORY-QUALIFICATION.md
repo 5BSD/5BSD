@@ -62,3 +62,21 @@ the still-required selector resolver; Bazel selector requests remain rejected
 until the resolver and typed kernel installation/package filtering are complete.
 The module inventory test suite passes all 18 cases, including candidates for
 three real FireWire BUILD declarations.
+
+## `ALL_MODULES` nested producer traversal (2026-12-13)
+
+The selector-aware traversal now carries `ALL_MODULES` into every nested Make
+query. This matches recursive Make command-line propagation and is required by
+nested producers in `khelp`, `cc`, `tcp`, `netgraph`, and other module families;
+the other three selectors remain root-only because the maintained root Makefile
+applies them while constructing its `SUBDIR` list. All 18 inventory unit tests
+pass with a regression asserting this boundary.
+
+Fresh real Make traversals with `ALL_MODULES=yes` completed without traversal
+errors for both architectures: 740 AMD64 leaves and 640 ARM64 leaves. Each leaf
+has a unique source-macro candidate for its architecture (740/740 and 640/640).
+These are still candidates: the run did not configure-check every target,
+verify membership in the aggregate Bazel roots, build the products, or compare
+the resulting pkgbase payloads. The authoritative JSON reports and hashes are
+recorded in
+[`AMD64-ARM64-MODULE-CANDIDATE-INVENTORY.md`](AMD64-ARM64-MODULE-CANDIDATE-INVENTORY.md).

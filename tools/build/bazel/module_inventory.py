@@ -233,8 +233,16 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
         ] + (["KMODDIR=/boot/kernel", "KERN_DEBUGDIR=/usr/lib/debug", "DEBUG_FLAGS=-g"] if leaf_policy else []) + [
             arg for key in query_keys + [EXPORT_QUERY] for arg in ["-V", key]
         ]
-        if relative == Path():
-            command.extend(name + "=" + value for name, value in sorted(root_make_vars.items()))
+        # The real top-level make invocation propagates command-line variables
+        # to recursive make processes.  The selectors that shape sys/modules'
+        # SUBDIR list (MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES) are
+        # evaluated at that root only, but ALL_MODULES also gates producer
+        # branches inside nested Makefiles, so preserve it in every query.
+        query_vars = root_make_vars if relative == Path() else {
+            name: value for name, value in root_make_vars.items()
+            if name == "ALL_MODULES"
+        }
+        command.extend(name + "=" + value for name, value in sorted(query_vars.items()))
         result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=dict(os.environ, **inherited))
         if leaf_policy:

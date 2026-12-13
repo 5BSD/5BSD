@@ -24,3 +24,20 @@ The inventory tool's 18 Python unit tests pass. Complete selector support still
 requires Make-resolved membership, configured target/provider verification,
 filtering of the combined kernel installation and pkgbase payload, and
 qualification of selector combinations on both architectures.
+
+## `ALL_MODULES` traversal coverage
+
+After fixing nested propagation of `ALL_MODULES`, fresh traversals completed
+without Make errors and found 740 AMD64 leaves and 640 ARM64 leaves. Every
+selected leaf had one architecture-specific source-macro candidate. The reports
+are `amd64-all-modules.json` (SHA256
+`f70f6984167477f6910478df61e9cb7494cec81d4fcff4b32e52e01627556530`) and
+`arm64-all-modules.json` (SHA256
+`0d1b7c8b0ca33ad8bcd43517feb174f59c53cdbcdc0c64cf82c236e450d7af38`).
+
+These runs prove Make traversal and candidate availability only. Direct `cquery`
+attempts against the aggregate installation roots did not qualify graph
+coverage: the isolated commands lacked the maintained frontend's complete SDK
+and target build settings and failed in unrelated OpenSSL/toolchain analysis.
+Use the maintained `build-bsd` path for configured provider and package
+qualification after selector resolution is wired.

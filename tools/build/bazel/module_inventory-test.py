@@ -130,7 +130,7 @@ class ModuleInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conflicting"):
             parse_root_make_vars(["MODULES_EXTRA=foo", "MODULES_EXTRA=bar"])
 
-    def test_selection_variables_are_passed_only_to_the_root_make_query(self):
+    def test_root_selectors_stay_at_root_but_all_modules_reaches_nested_queries(self):
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp)
             modules = src / "sys/modules"
@@ -142,16 +142,21 @@ class ModuleInventoryTests(unittest.TestCase):
             kernel.mkdir()
             def query(command, **kwargs):
                 relative = Path(command[2]).relative_to(modules).as_posix()
-                self.assertIn("MODULES_OVERRIDE=child", command) if relative == "." else self.assertNotIn("MODULES_OVERRIDE=child", command)
+                if relative == ".":
+                    self.assertIn("MODULES_OVERRIDE=child", command)
+                    self.assertIn("ALL_MODULES=yes", command)
+                else:
+                    self.assertNotIn("MODULES_OVERRIDE=child", command)
+                    self.assertIn("ALL_MODULES=yes", command)
                 output = "child\n\namd64\namd64\n\n" if relative == "." else "\nchild_kmod\namd64\namd64\n\n"
                 return SimpleNamespace(returncode=0, stdout=output, stderr="")
             with patch("module_inventory.subprocess.run", side_effect=query):
                 result = audit(src, "make", "amd64", "amd64", kernel,
                     "/dev/null", "/dev/null", "/dev/null", jobs=1,
-                    root_make_vars={"MODULES_OVERRIDE": "child"})
+                    root_make_vars={"MODULES_OVERRIDE": "child", "ALL_MODULES": "yes"})
             self.assertEqual(result["status"], "complete")
             self.assertEqual(result["format"], 4)
-            self.assertEqual(result["root_module_selection_vars"], {"MODULES_OVERRIDE": "child"})
+            self.assertEqual(result["root_module_selection_vars"], {"MODULES_OVERRIDE": "child", "ALL_MODULES": "yes"})
 
     def test_real_make_propagates_parent_exports_before_leaf_conditionals(self):
         make = shutil.which("make")
