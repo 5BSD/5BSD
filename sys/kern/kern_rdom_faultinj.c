@@ -348,6 +348,8 @@ rdom_faultinj_own_unpin(struct rdom_faultinj_owner *o)
 
 	rd = o->fo_rd;
 	o->fo_rd = NULL;
+	/* A leaked pin (RDOM_TEST_F_LEAK) leaves no tally behind for the slot. */
+	atomic_store_64(&o->fo_held, 0);
 	rdom_mem_unpin(rd);
 }
 
