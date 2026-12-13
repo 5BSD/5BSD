@@ -41,7 +41,7 @@ def sha256_file(path):
 def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, repository_root,
                                        complete, base_repository, import_record,
                                        repo_manifest, hardware_repo, hardware_profile,
-                                       hardware_backend, ports, kernel_build, pkg,
+                                       hardware_backend, ports, kernel_build, hardware_work, pkg,
                                        source_receipt, ports_support_package, ports_support_record, allow_debug=False,
                                        signing_key=None):
     target, target_arch = (("amd64", "amd64") if arch == "amd64"
@@ -56,6 +56,7 @@ def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, reposito
                "BAZEL_IMPORT_RECORD=" + str(import_record),
                "BAZEL_REPO_MANIFEST=" + str(repo_manifest),
                "HARDWARE_REPO=" + str(hardware_repo),
+               "HARDWARE_WORKDIR=" + str(hardware_work),
                "HARDWARE_PORT_LIST=" + str(hardware_profile),
                "HARDWARE_BACKEND=" + hardware_backend,
                "PORTSDIR=" + str(ports),
@@ -506,7 +507,8 @@ def main():
         base_repository=base_repository, import_record=candidate / "import.json",
         repo_manifest=obj / "bazel-base-repository.json", hardware_repo=hardware_repo,
         hardware_profile=args.hardware_profile, hardware_backend=args.hardware_backend,
-        ports=args.ports, kernel_build=kernel_build, pkg=args.pkg,
+        ports=args.ports, kernel_build=kernel_build, hardware_work=obj / "hardware-work",
+        pkg=args.pkg,
         source_receipt=args.source_receipt,
         ports_support_package=ports_support_package,
         ports_support_record=ports_support_stage / "ports-support.json",

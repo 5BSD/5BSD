@@ -442,7 +442,8 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             import_record=root / "import.json", repo_manifest=root / "manifest.json",
             hardware_repo=root / "hardware", hardware_profile=Path("/usr/src/release/tools/hardware-ports.amd64-identity"),
             hardware_backend="kernel-identity-only", ports=Path("/usr/obj/5BSD-ports"),
-            kernel_build=root / "kernel-identity", pkg=Path("/usr/local/sbin/pkg-static"),
+            kernel_build=root / "kernel-identity", hardware_work=root / "hardware-work",
+            pkg=Path("/usr/local/sbin/pkg-static"),
             source_receipt=root / "source.json",
             ports_support_package=root / "bmake.pkg", ports_support_record=root / "bmake.json",
             allow_debug=False)
@@ -454,6 +455,7 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             {"MAKEOBJDIRPREFIX": "/usr/obj/usr/src"})
         self.assertIn("PUBLISH_ADVANCE_LATEST=no", command)
         self.assertIn("HARDWARE_BACKEND=kernel-identity-only", command)
+        self.assertIn("HARDWARE_WORKDIR=/usr/obj/work/hardware-work", command)
         self.assertIn("BAZEL_IMPORT_RECORD=/usr/obj/work/import.json", command)
         self.assertIn("BAZEL_PORTS_SUPPORT_PACKAGE=/usr/obj/work/bmake.pkg", command)
         self.assertIn("BAZEL_PORTS_SUPPORT_RECORD=/usr/obj/work/bmake.json", command)
@@ -471,13 +473,14 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             repo_manifest=root / "manifest-amd64.json", hardware_repo=root / "hardware-amd64",
             hardware_profile=Path("/usr/src/release/tools/hardware-ports.amd64"),
             hardware_backend="native-ports", ports=Path("/usr/obj/5BSD-ports"),
-            kernel_build=root / "bazel-kernel-build-tree",
+            kernel_build=root / "bazel-kernel-build-tree", hardware_work=root / "hardware-work-amd64",
             pkg=Path("/usr/local/sbin/pkg-static"), source_receipt=root / "source.json",
             ports_support_package=root / "bmake-amd64.pkg", ports_support_record=root / "bmake-amd64.json",
             allow_debug=False)
         self.assertEqual(amd64[-1], "system-packages")
         self.assertIn("KERNBUILDDIR=/usr/obj/work/bazel-kernel-build-tree", amd64)
         self.assertIn("HARDWARE_BACKEND=native-ports", amd64)
+        self.assertIn("HARDWARE_WORKDIR=/usr/obj/work/hardware-work-amd64", amd64)
         self.assertIn("HARDWARE_PORT_LIST=/usr/src/release/tools/hardware-ports.amd64", amd64)
         self.assertIn("PORTSDIR=/usr/obj/5BSD-ports", amd64)
 
@@ -491,12 +494,13 @@ class BazelPackageWorkflowTest(unittest.TestCase):
             repo_manifest=root / "manifest-arm64.json", hardware_repo=root / "hardware-arm64",
             hardware_profile=Path("/usr/src/release/tools/hardware-ports.aarch64"),
             hardware_backend="native-ports", ports=Path("/usr/obj/5BSD-ports"),
-            kernel_build=root / "bazel-kernel-build-tree",
+            kernel_build=root / "bazel-kernel-build-tree", hardware_work=root / "hardware-work-arm64",
             pkg=Path("/usr/local/sbin/pkg-static"), source_receipt=root / "source.json",
             ports_support_package=root / "bmake-arm64.pkg", ports_support_record=root / "bmake-arm64.json")
         self.assertEqual(arm64[-1], "system-packages")
         self.assertIn("KERNBUILDDIR=/usr/obj/work/bazel-kernel-build-tree", arm64)
         self.assertIn("HARDWARE_BACKEND=native-ports", arm64)
+        self.assertIn("HARDWARE_WORKDIR=/usr/obj/work/hardware-work-arm64", arm64)
         self.assertIn("HARDWARE_PORT_LIST=/usr/src/release/tools/hardware-ports.aarch64", arm64)
 
 
