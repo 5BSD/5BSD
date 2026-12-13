@@ -10,7 +10,7 @@ cc_binary(
         'SYSCONFDIR=\\"/etc\\"', 'PKGDATADIR=\\"/usr/share/zfs\\"'],
     copts = ["-fPIE", "-include", "sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h", "-include", "sys/modules/zfs/zfs_config.h"],
     linkopts = ["-pie", "-pthread"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}),
     visibility = ["//visibility:public"],
 )
 

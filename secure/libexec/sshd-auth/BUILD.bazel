@@ -7,7 +7,7 @@ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
 _TRACE = "//tools/build/bazel/config:dtrace_enabled"
 config_setting(name = "heimdal_flags", flag_values = {"//tools/build/bazel/config:crypt": "true", "//tools/build/bazel/config:openssl": "true", "//tools/build/bazel/config:mitkrb5": "false"})
 selects.config_setting_group(name = "heimdal", match_all = [":heimdal_flags", "//tools/build/bazel/config:kerberos_support_enabled"])
-_PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + select({":heimdal": ["@platforms//:incompatible"], "//conditions:default": []})
+_PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}) + select({":heimdal": ["@platforms//:incompatible"], "//conditions:default": []})
 # Keep PAM before SSH, as in the maintained static-link dependency order.
 _DEPS = ["//lib/libpam/libpam:pam", "//secure/lib/libssh:ssh", "//lib/libutil:util"] + select({
     "//tools/build/bazel/config:audit_enabled": ["//lib/libbsm:bsm"], "//conditions:default": [],

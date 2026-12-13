@@ -6,7 +6,7 @@ cc_binary(name = "ztest",
     dynamic_deps = ['//lib/libgeom:geom_shared', '//lib/msun:m_shared', '//cddl/lib/libnvpair:nvpair_shared', '//cddl/lib/libumem:umem_shared', '//cddl/lib/libzpool:zpool_shared', '//cddl/lib/libavl:avl_shared', '//cddl/lib/libzfs_core:zfs_core_shared', '//cddl/lib/libspl:spl_shared', '//cddl/lib/libzutil:zutil_shared', '//cddl/lib/libzfs:zfs_shared', '//cddl/lib/libicp:icp_shared'],
     local_defines = ['IN_BASE', 'HAVE_ISSETUGID', 'NEED_SOLARIS_BOOLEAN', 'HAVE_STRLCAT', 'HAVE_STRLCPY', 'DEBUG=1', 'ZFS_DEBUG=1'],
     copts = ['-fPIE', '-include', 'sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h', '-include', 'sys/modules/zfs/zfs_config.h', '-std=c99', '-g', '-Wno-format', '-include', 'sys/contrib/openzfs/include/sys/simd_config.h'], linkopts = ["-pie", "-pthread"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "ztest", manual = "//sys/contrib/openzfs:man/man1/ztest.1", package = "zfs")
 load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
