@@ -95,6 +95,24 @@ class ModuleInventoryTests(unittest.TestCase):
             self.assertEqual(result["selected_leaf_kmods"], 0)
             self.assertIn("differs from requested", result["errors"][0]["error"])
 
+    def test_module_description_derives_conservative_product_label_candidates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            src = Path(temp)
+            module = src / "sys/modules/foo"
+            module.mkdir(parents=True)
+            (module / "BUILD.bazel").write_text(
+                'load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")\n'
+                'load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")\n'
+                'amd64_generic_module(module = "foo", objects = [])\n'
+                'cross_generic_module(arch = "arm64", module = "foo", objects = [])\n')
+            record = module_description(src, Path("foo"), "foo")
+        self.assertEqual(record["bazel_module_product_label_candidates"], {
+            "amd64": "//sys/modules/foo:module_product",
+            "arm64": "//sys/modules/foo:arm64_module_product",
+        })
+        self.assertEqual(record["bazel_module_product_label_candidate_status"], {
+            "amd64": "source-macro-candidate", "arm64": "source-macro-candidate"})
+
     def test_exports_decode_quoted_values_without_shell_execution(self):
         self.assertEqual(parse_make_exports(r"OPT_FDT=\#define\ FDT\ 1 EMPTY= X='$(do-not-execute)' X='$(do-not-execute)'"),
                          {"OPT_FDT": "#define FDT 1", "EMPTY": "", "X": "$(do-not-execute)"})
@@ -132,6 +150,7 @@ class ModuleInventoryTests(unittest.TestCase):
                     "/dev/null", "/dev/null", "/dev/null", jobs=1,
                     root_make_vars={"MODULES_OVERRIDE": "child"})
             self.assertEqual(result["status"], "complete")
+            self.assertEqual(result["format"], 4)
             self.assertEqual(result["root_module_selection_vars"], {"MODULES_OVERRIDE": "child"})
 
     def test_real_make_propagates_parent_exports_before_leaf_conditionals(self):
@@ -244,7 +263,7 @@ class ModuleInventoryTests(unittest.TestCase):
             result = audit(src, make, "amd64", "amd64", kernel,
                            "/dev/null", "/dev/null", "/dev/null", jobs=2, leaf_policy=True)
             self.assertEqual(result["errors"], [])
-            self.assertEqual(result["format"], 4)
+            self.assertEqual(result["format"], 5)
             policy = result["modules"][0]["make_policy"]
             self.assertEqual(policy["${OBJS}"], "second.o first.o")
             self.assertEqual(policy["${BLOB_OBJS}"], "prebuilt.o")

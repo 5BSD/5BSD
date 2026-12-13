@@ -151,10 +151,28 @@ def module_description(src, relative, kmod):
             if isinstance(module, ast.Constant) and module.value == kmod:
                 declarations.append({"macro": producers[call.func.id], "module": kmod,
                                      "line": call.lineno})
+    product_labels = {}
+    # The native producer helpers expose one consistently named product
+    # target per architecture. Keep this mapping conservative: it is only a
+    # candidate until a Bazel query confirms the label and provider.
+    amd64_macros = {"amd64_generic_module", "amd64_firmware_module"}
+    arm64_macros = {"cross_generic_module", "bsd_firmware_module"}
+    amd64_matches = [row for row in declarations if row["macro"] in amd64_macros]
+    arm64_matches = [row for row in arm64_declarations if row["macro"] in arm64_macros]
+    if len(amd64_matches) == 1:
+        product_labels["amd64"] = "//sys/modules/" + (relative.as_posix() or ".") + ":module_product"
+    if len(arm64_matches) == 1:
+        product_labels["arm64"] = "//sys/modules/" + (relative.as_posix() or ".") + ":arm64_module_product"
+
     return {
         "dir": relative.as_posix() or ".",
         "kmod": kmod,
         "build_file": build_file.is_file(),
+        "bazel_module_product_label_candidates": product_labels,
+        "bazel_module_product_label_candidate_status": {
+            "amd64": "source-macro-candidate" if len(amd64_matches) == 1 else "unresolved",
+            "arm64": "source-macro-candidate" if len(arm64_matches) == 1 else "unresolved",
+        },
         "direct_module_macro": any(row["macro"] == "amd64_generic_module" for row in declarations),
         "amd64_module_declarations": declarations,
         "arm64_module_declarations": arm64_declarations,
@@ -286,7 +304,7 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
     build_files = sum(record["build_file"] for record in records)
     return {
         **({"source_queries": sorted(source_queries, key=lambda row: row["dir"])} if leaf_policy else {}),
-        "format": 4 if leaf_policy else 3,
+        "format": 5 if leaf_policy else 4,
         "source_make_path": str(src / "share/mk"),
         "kcsan_enabled": kcsan,
         "query_jobs": jobs,

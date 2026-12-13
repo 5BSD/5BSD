@@ -48,3 +48,17 @@ This changes audit reporting only. No build-bsd input, backend build contract,
 installation, signing, security policy or publication behavior changes; no
 frontend-C or manual interface update is required. Make remains the production
 default. BIP stays excluded.
+
+
+## Architecture product-label candidates (2026-12-13)
+
+The inventory now emits format 4 (or format 5 with Make leaf-policy data) and
+reports conservative per-architecture Bazel product-label candidates when a
+selected source KMOD has exactly one recognized literal module producer. An
+unresolved status means no unique source candidate was found. These labels are
+not verified by Bazel analysis, provider inspection, package membership, or
+build execution, and they do not implement Make selectors. They are inputs to
+the still-required selector resolver; Bazel selector requests remain rejected
+until the resolver and typed kernel installation/package filtering are complete.
+The module inventory test suite passes all 18 cases, including candidates for
+three real FireWire BUILD declarations.
