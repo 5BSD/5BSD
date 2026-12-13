@@ -334,3 +334,19 @@ Next: all installed metadata and legitimate firstboot deltas, real version/BE
 upgrade/rollback/removal, then the remaining optional/custom/cross/bootstrap/
 source-isolation/cache/sandbox/reproducibility/performance/hardware/publication
 gates. Make stays production/default and BIP remains excluded.
+
+## Kernel pkgbase ABI input follows selected SDK (2026-12-13)
+
+`kernel_pkgbase` now defaults `abi_file` to the selected SDK's target
+`sysroot/lib/libc.so.7`; callers may still pass an explicit ABI input. The
+normal GENERIC kernel package targets therefore inspect target ABI data instead
+of the `uname` executable, preserving the target-configured ABI role recorded in
+KOBJ-EXECUTION-RUNTIME-QUALIFICATION.md. This requires no build-bsd option,
+staging, signing or publication interface change: the existing SDK selection
+supplies the input.
+
+Direct `pkg config ABI` checks against the receipt-bound SDK libc files returned
+`FreeBSD:16:aarch64` for ARM64 and `FreeBSD:16:amd64` for the AMD64 execution
+SDK. Their SHA256 values match the SDK input ledger. This verifies ABI extraction
+and SDK file identity only; the full kernel package build and solver qualification
+remain outstanding.
