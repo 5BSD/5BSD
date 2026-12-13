@@ -66,6 +66,24 @@ static volatile uint64_t *shm;		/* counters shared with the children */
 static pid_t kids[MAXKIDS];
 static int nkids;
 
+/* h1's CPU hogs: not in kids[], which every repair_all() reaps */
+static pid_t hogs[16];
+static int nhogs;
+/* clean attempts of c17t that proved the early wake */
+static int c17t_proofs;
+
+static void
+reap_hogs(void)
+{
+	int i;
+
+	for (i = 0; i < nhogs; i++) {
+		kill(hogs[i], SIGKILL);
+		(void)waitpid(hogs[i], NULL, 0);
+	}
+	nhogs = 0;
+}
+
 static int
 rjoin(int fd)
 {
@@ -518,6 +536,7 @@ cleanup_common(void)
 	(void)set_uint("debug.rdom.cpu_park_gate", 0);
 	clear_quotas();
 	reap_all(NULL);
+	reap_hogs();
 	scrub_root();
 }
 
@@ -3412,6 +3431,8 @@ chk_c17t(int lenient)
 	 * of h1 (lenient) that is not a failure: h1 looks for a hang, and the
 	 * early wake is proved by the case alone.
 	 */
+	if (proved)
+		c17t_proofs++;
 	if (!proved && lenient)
 		note("c17t: no clean attempt under load\n");
 	else
@@ -3466,37 +3487,47 @@ ATF_TC_BODY(c14_production_kernel, tc)
  * a CPU hog twice the number of CPUs, each pass from a clean root.
  */
 static int
-chk_h1(int unused __unused)
+chk_h1(int blind)
 {
-	pid_t hog[16];
-	int i, n, r;
+	int i, r;
 
-	n = 0;
+	/*
+	 * blind: the red check of the proof below, one pass that does not run
+	 * c17t, as if no attempt of it had been clean.
+	 */
+	c17t_proofs = 0;
+	nhogs = 0;
 	for (i = 0; i < 2 * ncpu && i < 16; i++) {
-		hog[n] = fork();
-		CK(hog[n] >= 0);
-		if (hog[n] == 0)
+		hogs[nhogs] = fork();
+		CK(hogs[nhogs] >= 0);
+		if (hogs[nhogs] == 0)
 			for (;;)
 				;
-		n++;
+		nhogs++;
 	}
 	r = 0;
-	for (i = 0; i < 20 && r == 0; i++) {
+	for (i = 0; i < (blind ? 1 : 20) && r == 0; i++) {
 		r = chk_c5_stop_cont(0);
 		repair_all();
 		scrub_root();
-		if (r == 0) {
+		if (r == 0 && !blind) {
 			r = chk_c17t(1);
 			repair_all();
 			scrub_root();
 		}
 		note("h1: pass %d, result %d\n", i, r);
 	}
-	for (i = 0; i < n; i++) {
-		kill(hog[i], SIGKILL);
-		(void)waitpid(hog[i], NULL, 0);
-	}
-	return (r);
+	reap_hogs();
+	if (r != 0)
+		return (r);
+	/*
+	 * c17t is lenient under the hogs (a stopped guest has no clean
+	 * attempt), but a run in which none of the 20 proved the early wake
+	 * has not looked at the case it is for.
+	 */
+	note("h1: %d of 20 passes proved the early wake\n", c17t_proofs);
+	CK(c17t_proofs > 0);
+	return (0);
 }
 
 ATF_TC_WITH_CLEANUP(h1_start_up_handshakes_under_load);
@@ -3513,6 +3544,28 @@ ATF_TC_BODY(h1_start_up_handshakes_under_load, tc)
 {
 
 	GREEN(chk_h1, 0);
+}
+
+/* h1 fails when no pass proved the early wake (it can be red). */
+ATF_TC_WITH_CLEANUP(r_h1_no_proof_fails);
+ATF_TC_HEAD(r_h1_no_proof_fails, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_CLEANUP(r_h1_no_proof_fails, tc)
+{
+	cleanup_common();
+}
+ATF_TC_BODY(r_h1_no_proof_fails, tc)
+{
+	int r;
+
+	need_driver();
+	ck_failed = "";
+	r = chk_h1(1);
+	ATF_REQUIRE_MSG(r != 0, "h1 passed with no proof");
+	ATF_REQUIRE_MSG(strstr(ck_failed, "c17t_proofs > 0") != NULL,
+	    "h1 failed at '%s'", ck_failed);
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -3573,6 +3626,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, r17g_park_looks_before_it_publishes);
 	ATF_TP_ADD_TC(tp, c17t_early_wake_from_a_real_switch_out);
 	ATF_TP_ADD_TC(tp, h1_start_up_handshakes_under_load);
+	ATF_TP_ADD_TC(tp, r_h1_no_proof_fails);
 	ATF_TP_ADD_TC(tp, n3b_refusal_leaves_nothing_at_the_inner_level);
 	ATF_TP_ADD_TC(tp, r3b_refused_draw_keeps_the_inner_levels);
 	ATF_TP_ADD_TC(tp, r6c_half_charge_nested);
