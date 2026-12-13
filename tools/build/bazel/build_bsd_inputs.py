@@ -93,7 +93,7 @@ def profile_settings(src, objtop, arch, make='make'):
 
 
 def prepare(template, output, action, arch, kernel, jobs, production,
-            src=None, objtop=None, make='make'):
+            src=None, objtop=None, make='make', allow_debug_publication=False):
     if kernel != 'GENERIC':
         raise ValueError('Bazel backend currently supports only the declared GENERIC kernel')
     config = json.loads(template.read_text())
@@ -110,8 +110,10 @@ def prepare(template, output, action, arch, kernel, jobs, production,
     arch = {'amd64': 'amd64', 'aarch64': 'arm64', 'riscv64': 'riscv'}[arch]
     if action in ('packages', 'ports-support') and arch == 'riscv':
         raise ValueError('Bazel package builds are currently declared only for amd64 and arm64')
-    if action in ('packages', 'ports-support') and not production:
-        raise ValueError('Bazel package builds require production malloc')
+    if action in ('packages', 'ports-support') and not production and not allow_debug_publication:
+        raise ValueError('Bazel package builds require production malloc unless debug publication is explicitly allowed')
+    if allow_debug_publication and (action not in ('packages', 'ports-support') or production):
+        raise ValueError('debug publication is allowed only for development/debug package builds')
     actions = ('world', 'kernel') if action == 'build' else (action,)
     outputs = []
     if action in ('packages', 'ports-support', 'world', 'build', 'kernel-tree'):
@@ -172,6 +174,7 @@ def main():
     parser.add_argument('--kernel', required=True)
     parser.add_argument('--jobs', type=int, required=True)
     parser.add_argument('--production', choices=('yes', 'no'), required=True)
+    parser.add_argument('--allow-debug-publication', choices=('yes', 'no'), default='no')
     parser.add_argument('--src', type=Path)
     parser.add_argument('--objtop', type=Path)
     parser.add_argument('--make', default='make')
@@ -183,7 +186,8 @@ def main():
     for action, path in prepare(args.template, args.output, args.action,
                                 args.arch, args.kernel, args.jobs,
                                 args.production == 'yes', args.src,
-                                args.objtop, args.make):
+                                args.objtop, args.make,
+                                args.allow_debug_publication == 'yes'):
         print(f'{action} inputs={path}')
 
 

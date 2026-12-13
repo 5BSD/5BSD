@@ -49,8 +49,9 @@ class BuildBsdInputsTest(unittest.TestCase):
             self.profile_patch.stop()
         self.temp.cleanup()
 
-    def prepare(self, *args):
-        return build_bsd_inputs.prepare(*args, self.src, self.objtop)
+    def prepare(self, *args, allow_debug_publication=False):
+        return build_bsd_inputs.prepare(*args, self.src, self.objtop,
+                                        allow_debug_publication=allow_debug_publication)
 
     def load(self):
         return json.loads(self.output.read_text())
@@ -118,9 +119,28 @@ class BuildBsdInputsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'production malloc'):
             self.prepare(self.template, self.output, 'packages',
                                      'amd64', 'GENERIC', 16, False)
+        with self.assertRaisesRegex(ValueError, 'production malloc'):
+            self.prepare(self.template, self.output, 'ports-support',
+                         'amd64', 'GENERIC', 16, False)
         with self.assertRaisesRegex(ValueError, 'only for amd64 and arm64'):
             self.prepare(self.template, self.output, 'packages',
                                      'riscv64', 'GENERIC', 16, True)
+
+    def test_explicit_debug_publication_allows_both_combined_package_roots(self):
+        for action in ('packages', 'ports-support'):
+            with self.subTest(action=action):
+                self.prepare(self.template, self.output, action,
+                             'aarch64', 'GENERIC', 16, False,
+                             allow_debug_publication=True)
+                self.assertIs(self.load()['build-settings']['//tools/build/bazel/config:malloc_production'], False)
+        with self.assertRaisesRegex(ValueError, 'only for development/debug package builds'):
+            self.prepare(self.template, self.output, 'world',
+                         'amd64', 'GENERIC', 16, False,
+                         allow_debug_publication=True)
+        with self.assertRaisesRegex(ValueError, 'only for development/debug package builds'):
+            self.prepare(self.template, self.output, 'packages',
+                         'amd64', 'GENERIC', 16, True,
+                         allow_debug_publication=True)
 
     def test_ports_support_root_is_separate_and_forces_make_disabled(self):
         for arch in ('amd64', 'aarch64'):

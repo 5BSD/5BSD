@@ -2044,6 +2044,9 @@ PY
 import json
 rows=[json.loads(line) for line in open('debug-packages-plan.jsonl')]
 workflow=next(row['argv'] for row in rows if row.get('name')=='bazel-packages-workflow')
+for name in ('bazel-packages-inputs', 'bazel-ports-support-inputs'):
+    argv=next(row['argv'] for row in rows if row.get('name')==name)
+    assert argv[argv.index('--allow-debug-publication')+1]=='yes'
 assert workflow[workflow.index('--advance-latest')+1]=='no'
 assert '--allow-debug-publication' in workflow
 PY

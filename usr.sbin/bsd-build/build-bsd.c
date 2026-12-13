@@ -1045,14 +1045,16 @@ plan(void)
        "--template",get("bazel-inputs"),"--output",input,"--action","packages",
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
-       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
+       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
+       "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
    const char *ports_support_input=format("%s/bazel-ports-support-inputs.json",request.run);
    s=step("bazel-ports-support-inputs");
    args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
        "--template",get("bazel-inputs"),"--output",ports_support_input,"--action","ports-support",
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
-       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
+       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
+       "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
    s=step("bazel-packages-workflow");
    args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/bazel-package-workflow.py",
        "--src",SOURCE,"--obj",request.run,"--objtop",execution_objtop(),"--bazel",get("bazel"),
