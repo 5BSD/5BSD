@@ -912,7 +912,7 @@ void	dq_faultinj_follow_park(u_int point);
 bool	dq_faultinj_dest_name_fail(void);
 bool	dq_faultinj_dest_smr_abort(void);
 void	dq_faultinj_dest_park(void);
-bool	dq_faultinj_link_relookup(void);
+bool	dq_faultinj_link_relookup(pid_t pid);
 #endif
 /*
  * Standing rules on a rename's or link's destination (slice SR-W,
@@ -934,10 +934,10 @@ void	dqres_dest_settle(struct thread *td);
  */
 bool	dqres_dest_redo(struct thread *td);
 /*
- * Test kernels (DQ_FAULT_INJECTION, debug.dq.link_relookup): the next N
- * links take a file system's ERELOOKUP retry with SIGUSR1 posted to the
- * process, as a signal arriving meanwhile would be; always false
- * elsewhere.  The process is unlocked.
+ * Test kernels (DQ_FAULT_INJECTION, debug.dq.link_relookup set to a pid):
+ * that process's next link takes a file system's ERELOOKUP retry with
+ * SIGUSR1 posted to it, as a signal arriving meanwhile would be; always
+ * false elsewhere.  The process is unlocked.
  */
 bool	dqres_link_relookup_inject(struct thread *td);
 /*

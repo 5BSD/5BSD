@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 12, 2026
+.Dd December 13, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -6409,19 +6409,26 @@ Text decides: what is renamed, linked or mounted into a covered subtree by
 another process becomes reachable, exactly as under a controller that
 passes the same names, so pass subtrees only whose writers and mounts are
 trusted.
-The rules decide lookups only: a descriptor the program already holds
-(opened before the attach, or received) writes without one, so does a
-file opened by handle
-.Po
-.Xr fhopen 2
-and
-.Xr fhlink 2 Ns 's
-source, after
+The rules decide lookups only.
+A descriptor the program already holds (opened before the attach, or
+received) writes without a lookup, and so does a file reached by handle:
+after
 .Xr getfh 2
-of a name a rule only reads, which needs
-.Dv PRIV_VFS_FHOPEN
-.Pc ,
-and a mount point, a kernel-consumer lookup, is never decided by a
+of a name a rule only reads, the handle can be opened with
+.Xr fhopen 2
+or linked elsewhere as
+.Xr fhlink 2 Ns 's
+source.
+.Xr getfh 2
+and
+.Xr fhlink 2
+need
+.Dv PRIV_VFS_GETFH ,
+and
+.Xr fhopen 2
+needs
+.Dv PRIV_VFS_FHOPEN .
+A mount point, which is a kernel-consumer lookup, is never decided by a
 rule.
 .Pp
 .Sy Changes .

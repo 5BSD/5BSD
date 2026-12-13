@@ -6000,12 +6000,20 @@ dqres_dest_forget(struct dq_intent *di)
 	di->di_dest_unnamed = false;
 }
 
-/* No vnode lock held: dqres_dest_settle and dq_intent_leave. */
+/*
+ * No vnode lock held: dqres_dest_settle and dq_intent_leave.  Vnode locks
+ * are DUPOK, so WITNESS never reports a same-type pair taken by the final
+ * vrele's VOP_INACTIVE; the explicit check (WARN_SLEEPOK clear, so a held
+ * lockmgr vnode lock counts) catches any caller that holds one (review 2
+ * L1).
+ */
 static void
 dqres_dest_release(struct dq_intent *di)
 {
 
 	if (di->di_dest_stale != NULL) {
+		WITNESS_WARN(WARN_GIANTOK | WARN_PANIC, NULL,
+		    "dq: stale destination release");
 		vrele(di->di_dest_stale);
 		di->di_dest_stale = NULL;
 	}
@@ -6026,7 +6034,7 @@ dqres_link_relookup_inject(struct thread *td)
 #if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
 	struct proc *p;
 
-	if (!dq_faultinj_link_relookup())
+	if (!dq_faultinj_link_relookup(td->td_proc->p_pid))
 		return (false);
 	p = td->td_proc;
 	PROC_LOCK(p);

@@ -1067,8 +1067,10 @@ dq_faultinj_standing_refuse_writes(void)
  * and dest_park_release) parks a rename or link in dqres_dest_settle after
  * it named the stored destination and before the redo, with no vnode lock
  * held (I-M1: the namespace can change under the stored reference);
- * debug.dq.link_relookup makes the next N links take a file system's
- * ERELOOKUP retry with SIGUSR1 posted (I-M2).
+ * debug.dq.link_relookup, set to a process id, makes that process's next
+ * link take a file system's ERELOOKUP retry with SIGUSR1 posted (I-M2).
+ * It is keyed to the pid (review 2 L2) so that no other process's link
+ * takes the signal, and the link that takes it clears it.
  */
 SYSCTL_PROC(_debug_dq, OID_AUTO, dest_park,
     CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_DEST,
@@ -1082,11 +1084,11 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, dest_park_release,
     CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_DEST,
     dq_faultinj_hold_release_sysctl, "IU",
     "Test kernel only: let every thread parked at dest_park go");
-static u_int dq_faultinj_link_relookups;
+static u_int dq_faultinj_link_relookup_pid;
 SYSCTL_UINT(_debug_dq, OID_AUTO, link_relookup, CTLFLAG_RW,
-    &dq_faultinj_link_relookups, 0,
-    "Test kernel only: the next N links retry on ERELOOKUP with SIGUSR1 "
-    "posted");
+    &dq_faultinj_link_relookup_pid, 0,
+    "Test kernel only: the next link by this pid retries on ERELOOKUP with "
+    "SIGUSR1 posted (0: off)");
 
 void
 dq_faultinj_dest_park(void)
@@ -1096,10 +1098,14 @@ dq_faultinj_dest_park(void)
 }
 
 bool
-dq_faultinj_link_relookup(void)
+dq_faultinj_link_relookup(pid_t pid)
 {
+	u_int want;
 
-	return (dq_faultinj_take(&dq_faultinj_link_relookups));
+	want = atomic_load_int(&dq_faultinj_link_relookup_pid);
+	if (want == 0 || want != (u_int)pid)
+		return (false);
+	return (atomic_cmpset_int(&dq_faultinj_link_relookup_pid, want, 0) != 0);
 }
 
 struct dq_faultinj_fullpath {

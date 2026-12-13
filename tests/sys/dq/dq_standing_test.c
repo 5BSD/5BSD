@@ -3156,7 +3156,15 @@ ATF_TC_BODY(srw_p15_ancestor_swap, tc)
  * the redo then walks to the new directory, and the reference to A (its
  * last: A is unlinked) is dropped only after the call's vnodes are
  * unlocked.  The rename lands in the new directory, nothing hangs, and the
- * run's WITNESS output must stay clean (the run is VM_CLEAN only then).
+ * controller is asked once (the redo replays its answer).
+ *
+ * What this pin does not show by itself (review 2 L1): vnode locks are
+ * DUPOK, so WITNESS stays silent for a same-type pair, and an unlocked A
+ * makes a vrele under the call's locks pass here too.  The unlocked
+ * release is guarded by WITNESS_WARN in dqres_dest_release, which panics a
+ * WITNESS kernel when a caller holds a vnode lock; this case drives that
+ * release, so on a WITNESS test kernel it fails if the release moves back
+ * under the locks (shown red once with forget calling release).
  */
 #define	SRW_PARK_WAIT_MS	(300 * 1000)
 
@@ -3231,7 +3239,8 @@ ATF_TC_CLEANUP(srw_p17_dest_stale_released_unlocked, tc)
  * takes a file system's ERELOOKUP retry with a signal pending is not
  * interrupted, as upstream's: the retry runs, the link is made, and the
  * signal is delivered after it (no EINTR).  The retry is simulated by the
- * test knob debug.dq.link_relookup, which posts SIGUSR1 to the process as
+ * test knob debug.dq.link_relookup, keyed to the child's pid so that no
+ * other process's link takes it, which posts SIGUSR1 to the process as
  * it returns ERELOOKUP; softupdates gives no deterministic one.  The
  * handler is installed without SA_RESTART, so an interrupted link would
  * fail EINTR.
@@ -3269,7 +3278,7 @@ c_srw_p18(void *arg, void *result)
 	sa.sa_flags = 0;			/* no SA_RESTART */
 	if (sigaction(SIGUSR1, &sa, NULL) != 0)
 		_exit(2);
-	knob_set(LINK_RELOOKUP, 1);
+	knob_set(LINK_RELOOKUP, (u_int)getpid());
 	DQT_RR(r->rr, link(a->from, a->to));
 	r->got = srw_p18_got;
 }
