@@ -121,3 +121,21 @@ cross_generic_module_objects(arch = "arm64", name = "fwisound_fwisound_module", 
     deps = ["//sys/vm:pci_ethernet_headers", "//sys/dev/firewire:firewire_hyperv_module_context_9", "//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers"])
 cross_generic_module_objects(arch = "arm64", name = "fwisound_fwisound_pcm_module", srcs = ["fwisound_pcm.c"],
     deps = ["//sys/dev/firewire:firewire_hyperv_module_context_10", "//sys/dev/sound/pcm:device_io_kernel_hdaa_headers", "//sys/vm:acpi_support_headers", "//sys/kern:bus_if_headers", "//sys/dev/sound/pcm:channel_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "firewire_firewire_module", srcs = ["firewire.c"],
+    deps = ["//sys/dev/firewire:firewire_hyperv_module_context_0", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "firewire_fwohci_module", srcs = ["fwohci.c"],
+    deps = ["//sys/vm:usb_net_usie_headers", "//sys/dev/firewire:firewire_hyperv_module_context_1", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "firewire_fwohci_pci_module", srcs = ["fwohci_pci.c"],
+    deps = ["//sys/dev/pci:pci_ethernet_headers", "//sys/dev/firewire:firewire_hyperv_module_context_2", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/dev/pci:pci_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "firewire_fwcrom_module", srcs = ["fwcrom.c"],
+    deps = ["//sys/dev/firewire:firewire_hyperv_module_context_3"])
+cross_generic_module_objects(arch = "arm64", name = "firewire_fwdev_module", srcs = ["fwdev.c"],
+    deps = ["//sys/vm:usb_net_usie_headers", "//sys/dev/firewire:firewire_hyperv_module_context_4", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "firewire_fwmem_module", srcs = ["fwmem.c"],
+    deps = ["//sys/vm:core_kernel_imgact_shell_headers", "//sys/dev/firewire:firewire_hyperv_module_context_5", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "firewire_fwdma_module", srcs = ["fwdma.c"],
+    deps = ["//sys/dev/firewire:firewire_hyperv_module_context_6", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
+cross_generic_module_objects(arch = "arm64", name = "sbp_sbp_module", srcs = ["sbp.c"],
+    deps = ["//sys/cam:isci_kernel_isci_headers", "//sys/dev/nvme:isci_kernel_isci_headers", "//sys/net:core_kernel_kern_jail_headers", "//sys/netinet:tracing_core_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/mmc:isci_kernel_isci_headers", "//sys/vm:usb_net_usie_headers", "//sys/dev/firewire:firewire_hyperv_module_context_11", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:core_builtin_options_headers"])
+cross_generic_module_objects(arch = "arm64", name = "sbp_targ_sbp_targ_module", srcs = ["sbp_targ.c"],
+    deps = ["//sys/dev/firewire:firewire_hyperv_module_context_12", "//sys/cam:storage_hba_kernel_ocs_gendump_headers", "//sys/dev/nvme:isci_kernel_isci_headers", "//sys/net:core_kernel_kern_jail_headers", "//sys/netinet:tracing_core_headers", "//sys/netinet6:tracing_core_headers", "//sys/dev/mmc:isci_kernel_isci_headers", "//sys/vm:usb_net_usie_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/arm64/conf:core_builtin_options_headers"])

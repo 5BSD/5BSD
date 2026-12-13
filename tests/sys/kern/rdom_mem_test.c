@@ -38,6 +38,9 @@
 #include <string.h>
 #include <unistd.h>
 
+/* The feature bits a kernel with nested CPU quotas reports (rdom.h). */
+#define	RDOM_CAPS_NOW	(RDOM_CAP_CPU_BANDWIDTH | RDOM_CAP_CPU_NESTED)
+
 static int ctl = -1;
 static uint64_t boot[2];
 static int doms[64];		/* every domain this case made, for repair */
@@ -1355,11 +1358,11 @@ no_policy_checks(int d)
 	ATF_CHECK_EQ(-1, ioctl(ctl, RDOM_POLICY, &p));
 	ATF_CHECK_EQ(EOPNOTSUPP, errno);
 	/* only the CPU quota is enforced (E2): the memory bit stays clear */
-	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, (long)st_of(d).capabilities);
+	ATF_CHECK_EQ(RDOM_CAPS_NOW, (long)st_of(d).capabilities);
 	len = sizeof(feat);
 	ATF_REQUIRE_EQ(0, sysctlbyname("kern.rdom.features", &feat, &len, NULL,
 	    0));
-	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, (long)feat);
+	ATF_CHECK_EQ(RDOM_CAPS_NOW, (long)feat);
 	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
 	/* nothing uses the counted interface (E4-0): its numbers stay 0 */
 	ATF_CHECK_EQ(0, (long)st_of(d).mem_counted);

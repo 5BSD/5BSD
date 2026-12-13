@@ -513,7 +513,6 @@ ms_build_store(struct mapstate *ms, int dirfd, bool replace)
 	}
 	/* Made durably whatever the class: it is renamed into place. */
 	rc = mdb_env_openat(env, nfd, MDB_NOTLS, 0600);
-	(void)close(nfd);
 	if (rc == 0)
 		rc = mdb_txn_begin(env, NULL, 0, &txn);
 	if (rc == 0) {
@@ -525,8 +524,18 @@ ms_build_store(struct mapstate *ms, int dirfd, bool replace)
 			mdb_txn_abort(txn);
 	}
 	mdb_env_close(env);
+	/*
+	 * The data file's name: LMDB syncs the file with fdatasync(2), which
+	 * on UFS does not write the directory entry (only fsync(2) does,
+	 * softdep_fsync), so a durable commit could be lost with its name.
+	 */
+	if (rc == 0 && fsync(nfd) != 0)
+		rc = errno;
+	else if (rc != 0)
+		rc = ms_errno(rc);
+	(void)close(nfd);
 	if (rc != 0)
-		return (ms_errno(rc));
+		return (rc);
 	if (replace) {
 		if ((rc = ms_remove_dir(dirfd, cname)) != 0)
 			return (rc);

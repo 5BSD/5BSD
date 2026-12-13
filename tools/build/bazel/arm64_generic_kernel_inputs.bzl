@@ -17,8 +17,6 @@ _INPUT_ROWS = [
     "{\"source\":\"teken_state.h\",\"origin\":\"kernel\",\"object\":null,\"flags\":39,\"compile_with\":\"${AWK} -f $S/teken/gensequences $S/teken/sequences > teken_state.h\",\"depends\":\"$S/teken/gensequences $S/teken/sequences\"}",
     "{\"source\":\"usbdevs.h\",\"origin\":\"kernel\",\"object\":null,\"flags\":39,\"compile_with\":\"${AWK} -f $S/tools/usbdevs2h.awk $S/dev/usb/usbdevs -h\",\"depends\":\"$S/tools/usbdevs2h.awk $S/dev/usb/usbdevs\"}",
     "{\"source\":\"usbdevs_data.h\",\"origin\":\"kernel\",\"object\":null,\"flags\":39,\"compile_with\":\"${AWK} -f $S/tools/usbdevs2h.awk $S/dev/usb/usbdevs -d\",\"depends\":\"$S/tools/usbdevs2h.awk $S/dev/usb/usbdevs\"}",
-    "{\"source\":\"sdiodevs.h\",\"origin\":\"kernel\",\"object\":null,\"flags\":39,\"compile_with\":\"${AWK} -f $S/tools/sdiodevs2h.awk $S/dev/sdio/sdiodevs -h\",\"depends\":\"$S/tools/sdiodevs2h.awk $S/dev/sdio/sdiodevs\"}",
-    "{\"source\":\"sdiodevs_data.h\",\"origin\":\"kernel\",\"object\":null,\"flags\":39,\"compile_with\":\"${AWK} -f $S/tools/sdiodevs2h.awk $S/dev/sdio/sdiodevs -d\",\"depends\":\"$S/tools/sdiodevs2h.awk $S/dev/sdio/sdiodevs\"}",
     "{\"source\":\"cam/cam.c\",\"origin\":\"kernel\",\"object\":\"cam.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"cam/cam_compat.c\",\"origin\":\"kernel\",\"object\":\"cam_compat.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"cam/cam_iosched.c\",\"origin\":\"kernel\",\"object\":\"cam_iosched.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
@@ -616,9 +614,6 @@ _INPUT_ROWS = [
     "{\"source\":\"dev/sdhci/sdhci_if.m\",\"origin\":\"kernel\",\"object\":\"sdhci_if.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/sdhci/sdhci_acpi.c\",\"origin\":\"kernel\",\"object\":\"sdhci_acpi.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/sdhci/sdhci_pci.c\",\"origin\":\"kernel\",\"object\":\"sdhci_pci.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
-    "{\"source\":\"dev/sdio/sdio_if.m\",\"origin\":\"kernel\",\"object\":\"sdio_if.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
-    "{\"source\":\"dev/sdio/sdio_subr.c\",\"origin\":\"kernel\",\"object\":\"sdio_subr.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
-    "{\"source\":\"dev/sdio/sdiob.c\",\"origin\":\"kernel\",\"object\":\"sdiob.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/sff/sff_if.m\",\"origin\":\"kernel\",\"object\":\"sff_if.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/sff/sfp_fdt.c\",\"origin\":\"kernel\",\"object\":\"sfp_fdt.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/smbios/smbios.c\",\"origin\":\"kernel\",\"object\":\"smbios.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
@@ -1283,7 +1278,6 @@ _INPUT_ROWS = [
     "{\"source\":\"compat/linuxkpi/common/src/linux_acpi.c\",\"origin\":\"kernel\",\"object\":\"linux_acpi.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
     "{\"source\":\"compat/linuxkpi/common/src/linux_of.c\",\"origin\":\"kernel\",\"object\":\"linux_of.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
     "{\"source\":\"compat/linuxkpi/common/src/linux_clk.c\",\"origin\":\"kernel\",\"object\":\"linux_clk.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
-    "{\"source\":\"compat/linuxkpi/common/src/linux_sdio.c\",\"origin\":\"kernel\",\"object\":\"linux_sdio.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
     "{\"source\":\"compat/linuxkpi/common/src/linux_compat.c\",\"origin\":\"kernel\",\"object\":\"linux_compat.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
     "{\"source\":\"compat/linuxkpi/common/src/linux_current.c\",\"origin\":\"kernel\",\"object\":\"linux_current.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
     "{\"source\":\"compat/linuxkpi/common/src/linux_devres.c\",\"origin\":\"kernel\",\"object\":\"linux_devres.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
@@ -2182,7 +2176,6 @@ _OBJECT_GROUPS = [
     "//sys/dev/iicbus:arm64_generic_selected_object_files",
     "//sys/dev/mmc:arm64_generic_selected_object_files",
     "//sys/dev/sdhci:arm64_generic_selected_object_files",
-    "//sys/dev/sdio:arm64_generic_selected_object_files",
     "//sys/dev/tpm:arm64_generic_selected_object_files",
     "//sys/dev/iicbus:arm64_generic_ofw_iicbus_if_object_files",
     "//sys/dev/mmc:arm64_generic_mmc_pwrseq_if_object_files",
@@ -2351,11 +2344,56 @@ _OBJECT_GROUPS = [
     "//sys/kern:arm64_generic_link_vnode_if_object_files",
     "//sys/kern:arm64_generic_link_vers_object_files",
     "//sys/conf:arm64_generic_force_dynamic_link_object",
+] + select({
+    "//tools/build/bazel/config:kernel_mmccam_enabled": [
+        "//sys/dev/sdio:arm64_generic_selected_object_files",
+    ],
+    "//conditions:default": [],
+})
+
+_MMCCAM_SDIO_INPUT_ROWS = [
+    "{\"source\":\"sdiodevs.h\",\"origin\":\"kernel\",\"object\":null,\"flags\":39,\"compile_with\":\"${AWK} -f $S/tools/sdiodevs2h.awk $S/dev/sdio/sdiodevs -h\",\"depends\":\"$S/tools/sdiodevs2h.awk $S/dev/sdio/sdiodevs\"}",
+    "{\"source\":\"sdiodevs_data.h\",\"origin\":\"kernel\",\"object\":null,\"flags\":39,\"compile_with\":\"${AWK} -f $S/tools/sdiodevs2h.awk $S/dev/sdio/sdiodevs -d\",\"depends\":\"$S/tools/sdiodevs2h.awk $S/dev/sdio/sdiodevs\"}",
+    "{\"source\":\"dev/sdio/sdio_if.m\",\"origin\":\"kernel\",\"object\":\"sdio_if.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+    "{\"source\":\"dev/sdio/sdio_subr.c\",\"origin\":\"kernel\",\"object\":\"sdio_subr.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+    "{\"source\":\"dev/sdio/sdiob.c\",\"origin\":\"kernel\",\"object\":\"sdiob.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+]
+_MMCCAM_CAM_INPUT_ROWS = [
+    "{\"source\":\"cam/mmc/mmc_xpt.c\",\"origin\":\"kernel\",\"object\":\"mmc_xpt.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+    "{\"source\":\"cam/mmc/mmc_sim.c\",\"origin\":\"kernel\",\"object\":\"mmc_sim.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+    "{\"source\":\"cam/mmc/mmc_sim_if.m\",\"origin\":\"kernel\",\"object\":\"mmc_sim_if.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+    "{\"source\":\"cam/mmc/mmc_da.c\",\"origin\":\"kernel\",\"object\":\"mmc_da.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
 ]
 
 def arm64_generic_kernel_inputs(name):
     bsd_kernel_inputs(
-        name = name, objects = _OBJECT_GROUPS, inventory = _INPUT_ROWS,
+        name = name, objects = _OBJECT_GROUPS,
+        inventory = _INPUT_ROWS[:8] + select({
+            "//tools/build/bazel/config:kernel_mmccam_enabled": _MMCCAM_SDIO_INPUT_ROWS[:2],
+            "//conditions:default": [],
+        }) + _INPUT_ROWS[8:25] + select({
+            "//tools/build/bazel/config:kernel_mmccam_enabled": _MMCCAM_CAM_INPUT_ROWS,
+            "//conditions:default": [],
+        }) + _INPUT_ROWS[29:514] + select({
+            "//tools/build/bazel/config:kernel_mmccam_enabled": [],
+            "//conditions:default": [
+                "{\"source\":\"dev/mmc/mmc.c\",\"origin\":\"kernel\",\"object\":\"mmc.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+            ],
+        }) + _INPUT_ROWS[514:516] + select({
+            "//tools/build/bazel/config:kernel_mmccam_enabled": [],
+            "//conditions:default": [
+                "{\"source\":\"dev/mmc/mmcsd.c\",\"origin\":\"kernel\",\"object\":\"mmcsd.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+                "{\"source\":\"dev/mmc/mmcspi.c\",\"origin\":\"kernel\",\"object\":\"mmcspi.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+            ],
+        }) + _INPUT_ROWS[516:605] + select({
+            "//tools/build/bazel/config:kernel_mmccam_enabled": _MMCCAM_SDIO_INPUT_ROWS[2:],
+            "//conditions:default": [],
+        }) + _INPUT_ROWS[605:1269] + select({
+            "//tools/build/bazel/config:kernel_mmccam_enabled": [
+                "{\"source\":\"compat/linuxkpi/common/src/linux_sdio.c\",\"origin\":\"kernel\",\"object\":\"linux_sdio.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
+            ],
+            "//conditions:default": [],
+        }) + _INPUT_ROWS[1269:],
         prefix = ["locore.o"],
         suffix = ["config.o", "env.o", "hints.o", "vnode_if.o", "force-dynamic-hack.pico", "vers.o"],
         manifest = "//sys/arm64/conf:generic_input_manifest",

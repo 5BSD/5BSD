@@ -13,6 +13,7 @@ _MANIFESTS = ["//lib/liblmdb/tests:install_" + program for program in [
     "mapstate_basic_test", "mapstate_capsicum_test", "mapstate_concurrency_test", "mapstate_ladder_test",
     "cdb_test", "mapstate_crash_test", "mapstate_crashstate_test", "mapstate_kill_test", "mapstate_fuzz_test",
     "mapstate_model_test", "mapstate_compat_test", "mapstate_zinject_test", "mapstate_soak_test",
+    "mapstate_vcache_test",
     "mapstate_golden"]] + ["//lib/libmapstate/tests:install_extra"] + [
     "//lib/libmapstate/tests/san:install_mapstate_fuzz_test", "//lib/libmapstate/tests/san:install_extra"] + [
     "//usr.sbin/mapstatectl/tests:install_mapstatectl_test", "//usr.sbin/mapstatectl/tests:install_extra"] + [

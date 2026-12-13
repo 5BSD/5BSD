@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_link", "bsd_install_manifest")
 load("//tools/build/bazel:bsd_kernel_module_installation.bzl", "bsd_kernel_module_installation", "bsd_kernel_module_set")
-load(":tests.bzl", "path_test", "custom_path_test", "inline_debug_test", "collision_test", "fixture_product", "invalid_base_test", "invalid_debug_test", "source_selection_test")
+load(":tests.bzl", "path_test", "custom_path_test", "inline_debug_test", "collision_test", "fixture_product", "invalid_base_test", "invalid_debug_test", "source_selection_test", "module_filter_test", "module_installation_filter_test", "module_missing_product_test", "module_filter_empty_test", "module_installation_filter_empty_test")
 
 bsd_install_file(name = "module", src = "sample.ko", destination = "/sample.ko",
     destination_prefixes = ["//tools/build/bazel/config:kernel_directory"],
@@ -15,6 +15,7 @@ bsd_install_link(name = "alias", destination = "/alias.ko", target = "sample.ko"
 bsd_install_manifest(name = "standalone", entries = [":module", ":debug", ":alias"])
 fixture_product(name = "product", binary = "sample.ko", debug = "sample.ko.debug")
 fixture_product(name = "duplicate_product", binary = "sample.ko", debug = "sample.ko.debug")
+fixture_product(name = "other_product", binary = "sample2.ko", debug = "sample2.ko.debug", aliases = ["alias2.ko"])
 bsd_kernel_module_installation(name = "base", modules = [":product"])
 bsd_kernel_module_installation(name = "collision", modules = [":product", ":duplicate_product"])
 path_test(name = "standalone_test", target_under_test = ":standalone",
@@ -56,5 +57,24 @@ bsd_kernel_module_set(name = "source_absent", modules = [":product"], source_ava
 bsd_kernel_module_set(name = "source_present", modules = [":product"], source_availability = ":present_selection_source")
 source_selection_test(name = "source_absent_test", target_under_test = ":source_absent", expected = 0)
 source_selection_test(name = "source_present_test", target_under_test = ":source_present", expected = 1)
+
+# The filtered view narrows members while preserving the source-available
+# universe for package-root completeness checks.
+bsd_kernel_module_set(name = "two_products", modules = [":product", ":other_product"])
+# No selection preserves the declared default membership.
+source_selection_test(name = "module_default_membership_test", target_under_test = ":two_products",
+    expected = 2, expected_available = 2, expected_payload = 4)
+module_filter_test(name = "module_filter_test", target_under_test = ":two_products",
+    expected = 1, expected_available = 2, expected_payload = 2)
+module_filter_empty_test(name = "module_filter_empty_test", target_under_test = ":two_products",
+    expected = 0, expected_available = 2, expected_payload = 0)
+bsd_kernel_module_installation(name = "two_product_installation", validate_selection = True,
+    modules = [":product", ":other_product"])
+module_installation_filter_test(name = "module_installation_filter_test",
+    target_under_test = ":two_product_installation", expected_records = 3, expected_payload = 2)
+module_installation_filter_empty_test(name = "module_installation_filter_empty_test",
+    target_under_test = ":two_product_installation", expected_records = 0, expected_payload = 0)
+module_missing_product_test(name = "module_missing_product_test",
+    target_under_test = ":two_product_installation")
 bsd_kernel_module_set(name = "generated_selection_source", modules = [":product"], source_availability = ":standalone")
 collision_test(name = "generated_selection_source_test", target_under_test = ":generated_selection_source", expected = "module selection availability requires source-only files")

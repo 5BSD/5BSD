@@ -5,7 +5,7 @@ cc_binary(name = "ctfconvert", srcs = SOURCES,
     # Preserve source LIBADD order for dynamic lookup/interposition.
     deps = ["//cddl/contrib/opensolaris:ctf_tool_headers", "//cddl/lib/libspl:spl", "//lib/libdwarf:dwarf", "//lib/libelf:elf", "//lib/libz:z"], dynamic_deps = ["//cddl/lib/libspl:spl_shared", "//lib/libdwarf:dwarf_shared", "//lib/libelf:elf_shared", "//lib/libz:z_shared"],
     local_defines = ["IN_BASE", "HAVE_ISSETUGID"], copts = ["-fPIE"], linkopts = ["-pie", "-pthread"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"], visibility = ["//visibility:public"])
+    target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}), visibility = ["//visibility:public"])
 
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
 utility_installation(name = "install_manifest", program = "ctfconvert", manual = "ctfconvert.1", package = "ctf")

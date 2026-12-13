@@ -18,6 +18,7 @@
 
 #include "mapstate_fi.h"
 #include "mapstate_test.h"
+#include "mapstate_vcache.h"
 
 /* The tool under test; tests/san builds it sanitized and names its own. */
 #ifndef CTL
@@ -860,6 +861,110 @@ ATF_TC_BODY(load_crash_points, tc)
 		    (uintmax_t)i, st);
 	}
 }
+
+/*
+ * load's renames across a power loss (slice T0, the case L1c deferred):
+ * load crashed before each call from its directory rename on, then a
+ * power cut, and the copy of the disk must never hold an epoch file
+ * without its store.  The crash points are found first on the working
+ * directory: the first call whose crash leaves the store renamed, and the
+ * one before it.  GENERIC-TEST.
+ *   - ZFS root, g_vcache write-back, a cut that lets a seeded subset of
+ *     the unflushed sectors land (the seed is the crash point).  ZFS
+ *     keeps namespace operations in order whatever is synced, so this
+ *     pins the order of the two renames, not the fsync between them.
+ *   - UFS (soft updates), g_vcache write-through, so that what load made
+ *     durable is on the disk and nothing else: what the parent's fsync
+ *     between the renames wrote is all the copy can hold.
+ */
+static void
+load_power_loss(bool zfs)
+{
+	const char *argv[] = { "mapstatectl", "load", MT_COPY, NULL };
+	struct stack st;
+	struct stat sb;
+	char fi[32], buf[32], work[PATH_MAX];
+	uint64_t c, i, first;
+	bool dir, ep;
+	FILE *f;
+	int status;
+
+	ATF_REQUIRE(getcwd(work, sizeof(work)) != NULL);
+	make_store(MT_NAME, 0, 0);
+	CTL_EXPECT(0, NULL, "d", "dump", MT_NAME, NULL);
+	status = ctl_run("d", NULL, NULL, "count:3", "count", argv);
+	ATF_REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	f = fopen("count", "r");
+	ATF_REQUIRE(f != NULL && fgets(buf, sizeof(buf), f) != NULL);
+	(void)fclose(f);
+	c = strtoull(buf, NULL, 10);
+	for (first = 0, i = 1; i <= c && first == 0; i++) {
+		wl_cleanup_copy();
+		snprintf(fi, sizeof(fi), "crash:%ju", (uintmax_t)i);
+		(void)ctl_run("d", NULL, NULL, fi, NULL, argv);
+		if (stat(MT_COPY, &sb) == 0)
+			first = i;
+	}
+	ATF_REQUIRE_MSG(first > 1, "no crash point leaves the store renamed");
+	printf("load: %ju calls; the store is renamed from crash point %ju\n",
+	    (uintmax_t)c, (uintmax_t)first);
+	for (i = first - 1; i <= c; i++) {
+		ATF_REQUIRE(chdir(work) == 0);
+		if (zfs)
+			stack_zfs(&st);
+		else
+			stack_ufs(&st, true);
+		ATF_REQUIRE(chdir(st.mnt) == 0);
+		make_store(MT_NAME, 0, 0);
+		CTL_EXPECT(0, NULL, "d", "dump", MT_NAME, NULL);
+		snprintf(fi, sizeof(fi), "crash:%ju", (uintmax_t)i);
+		status = ctl_run("d", NULL, NULL, fi, NULL, argv);
+		ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) ==
+		    FI_EXIT_CRASH, "crash at call %ju: status %#x",
+		    (uintmax_t)i, status);
+		if (zfs)
+			stack_cut(&st, "reorder", (intmax_t)i);
+		else
+			stack_cut(&st, "drop", 0);
+		dir = stat(MT_COPY, &sb) == 0;
+		ep = stat(MT_COPY ".epoch", &sb) == 0;
+		printf("crash at call %ju, then a cut: store %s, epoch %s\n",
+		    (uintmax_t)i, dir ? "there" : "absent",
+		    ep ? "there" : "absent");
+		ATF_REQUIRE_MSG(dir || !ep, "crash at call %ju and a power "
+		    "cut: an epoch file with no store", (uintmax_t)i);
+		stack_teardown(&st);
+	}
+}
+
+#define	LOAD_POWER_LOSS_TC(name)					\
+	ATF_TC_WITH_CLEANUP(name);					\
+	ATF_TC_HEAD(name, tc)						\
+	{								\
+		atf_tc_set_md_var(tc, "require.user", "root");		\
+		atf_tc_set_md_var(tc, "is.exclusive", "true");		\
+	}								\
+	ATF_TC_CLEANUP(name, tc)					\
+	{								\
+		vc_cleanup();						\
+	}
+
+LOAD_POWER_LOSS_TC(load_power_loss_zfs);
+ATF_TC_BODY(load_power_loss_zfs, tc)
+{
+
+	VC_REQUIRE();
+	MT_REQUIRE_ZFS();
+	load_power_loss(true);
+}
+
+LOAD_POWER_LOSS_TC(load_power_loss_ufs);
+ATF_TC_BODY(load_power_loss_ufs, tc)
+{
+
+	VC_REQUIRE();
+	load_power_loss(false);
+}
 #endif /* !CTL_SANITIZED */
 
 /*
@@ -1004,6 +1109,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, parent_rights);
 	ATF_TP_ADD_TC(tp, load_order);
 	ATF_TP_ADD_TC(tp, load_crash_points);
+	ATF_TP_ADD_TC(tp, load_power_loss_zfs);
+	ATF_TP_ADD_TC(tp, load_power_loss_ufs);
 #endif
 	ATF_TP_ADD_TC(tp, previous_snapshot_dump);
 	ATF_TP_ADD_TC(tp, load_parser_mutations);

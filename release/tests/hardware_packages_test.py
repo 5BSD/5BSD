@@ -439,12 +439,14 @@ class HardwarePackages(unittest.TestCase):
         qualification_root = Path(tempfile.mkdtemp(dir='/usr/obj'))
         self.addCleanup(shutil.rmtree, qualification_root)
         capture = qualification_root / 'artifacts'; capture.mkdir()
-        artifact = capture / 'bmake.pkg'; shutil.copy2(source, artifact)
+        files = capture / 'files'; files.mkdir()
+        artifact = files / hw.sha256(source); shutil.copy2(source, artifact)
+        package = qualification_root / source.name; shutil.copy2(source, package)
         source_receipt = qualification_root / 'source-provenance.json'
         source_receipt.write_text('{"source_tree_stable":true}\n')
         source_hash = hw.sha256(source_receipt)
         output_row = {'name': 'bazel-out/freebsd-opt/bin/ports_bmake_packages/' + source.name,
-            'file': artifact.name, 'sha256': hw.sha256(artifact), 'size': artifact.stat().st_size}
+            'file': 'files/' + artifact.name, 'sha256': hw.sha256(artifact), 'size': artifact.stat().st_size}
         manifest_data = {'format': 1, 'targets': [{'target': {'label': '//:ports_bmake_packages'},
                                                    'outputs': [output_row]}]}
         manifest = capture / 'manifest.json'
@@ -462,13 +464,14 @@ class HardwarePackages(unittest.TestCase):
             'captured_artifact': str(artifact), 'source_receipt': str(source_receipt),
             'qualification_receipt_sha256': hw.sha256(receipt),
             'artifact_manifest_sha256': hw.sha256(manifest), 'source_receipt_sha256': source_hash,
-            'file': artifact.name, 'sha256': hw.sha256(artifact), 'size': artifact.stat().st_size,
+            'file': package.name, 'sha256': hw.sha256(artifact), 'size': artifact.stat().st_size,
             'name': '5BSD-bmake'}
         record_path = qualification_root / 'ports-support.json'
         record_path.write_text(json.dumps(record))
         packages = self.base / 'raw-hardware'; packages.mkdir()
-        self.assertEqual(host.add_ports_support(SimpleNamespace(ports_support_package=artifact,
+        self.assertEqual(host.add_ports_support(SimpleNamespace(ports_support_package=package,
             ports_support_record=record_path), packages, hw.manifest(kernel)), '5BSD-bmake')
+        self.assertTrue((packages / package.name).is_file())
         output = self.base / 'bmake-hardware'
         hw.seal(SimpleNamespace(output=output, kernel_package=kernel,
             packages=packages, seeds=['5BSD-bmake'], epoch=100, pkg=PKG))
@@ -483,7 +486,7 @@ class HardwarePackages(unittest.TestCase):
         original_manifest = manifest.read_bytes()
         manifest.write_bytes(original_manifest + b'tamper')
         rejected = self.base / 'rejected-hardware'; rejected.mkdir()
-        support_args = SimpleNamespace(ports_support_package=artifact,
+        support_args = SimpleNamespace(ports_support_package=package,
             ports_support_record=record_path)
         with self.assertRaisesRegex(ValueError, 'artifact_manifest'):
             host.add_ports_support(support_args, rejected, hw.manifest(kernel))
@@ -494,7 +497,7 @@ class HardwarePackages(unittest.TestCase):
             host.add_ports_support(support_args, rejected, hw.manifest(kernel))
         receipt.write_bytes(receipt_bytes)
         artifact.write_bytes(artifact.read_bytes() + b'tamper')
-        with self.assertRaisesRegex(ValueError, 'qualified receipt record'):
+        with self.assertRaisesRegex(ValueError, 'receipt input hash mismatch: captured_artifact'):
             host.add_ports_support(support_args, rejected, hw.manifest(kernel))
         self.assertEqual(list(rejected.iterdir()), [])
 

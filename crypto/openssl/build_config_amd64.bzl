@@ -7,6 +7,6 @@ AMD64_DEFINES = [
     "MD5_ASM", "AES_ASM", "BSAES_ASM", "VPAES_ASM", "WHIRLPOOL_ASM",
     "GHASH_ASM", "CMLL_ASM", "ECP_NISTZ256_ASM", "X25519_ASM",
     "PADLOCK_ASM", "POLY1305_ASM", "NDEBUG",
-    'OPENSSLDIR=\\"/etc/ssl\\"', 'ENGINESDIR=\\"/usr/lib/engines-3\\"',
-    'MODULESDIR=\\"/usr/lib/ossl-modules\\"',
+    'OPENSSLDIR="/etc/ssl"', 'ENGINESDIR="/usr/lib/engines-3"',
+    'MODULESDIR="/usr/lib/ossl-modules"',
 ]

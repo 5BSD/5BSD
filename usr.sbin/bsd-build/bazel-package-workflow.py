@@ -41,13 +41,12 @@ def sha256_file(path):
 def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, repository_root,
                                        complete, base_repository, import_record,
                                        repo_manifest, hardware_repo, hardware_profile,
-                                       hardware_backend, ports, kernel_build, pkg,
+                                       hardware_backend, ports, kernel_build, hardware_work, pkg,
                                        source_receipt, ports_support_package, ports_support_record, allow_debug=False,
                                        signing_key=None):
     target, target_arch = (("amd64", "amd64") if arch == "amd64"
                            else ("arm64", "aarch64"))
     command = ["/usr/bin/make", "-C", str(src), "-j", str(jobs),
-               "MAKEOBJDIRPREFIX=" + str(Path(objtop).parent),
                "TARGET=" + target, "TARGET_ARCH=" + target_arch,
                "KERNCONF=GENERIC", "HARDWARE_ABI=" + abi,
                "REPODIR=" + str(repository_root),
@@ -57,6 +56,7 @@ def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, reposito
                "BAZEL_IMPORT_RECORD=" + str(import_record),
                "BAZEL_REPO_MANIFEST=" + str(repo_manifest),
                "HARDWARE_REPO=" + str(hardware_repo),
+               "HARDWARE_WORKDIR=" + str(hardware_work),
                "HARDWARE_PORT_LIST=" + str(hardware_profile),
                "HARDWARE_BACKEND=" + hardware_backend,
                "PORTSDIR=" + str(ports),
@@ -72,6 +72,13 @@ def maintained_system_packages_command(*, src, jobs, objtop, arch, abi, reposito
         command.append("HARDWARE_SIGNING_KEY=" + str(signing_key))
     command.append("system-packages")
     return tuple(command)
+
+
+def maintained_system_packages_environment(*, objtop, base=None):
+    """Set MAKEOBJDIRPREFIX through the environment, as /usr/src requires."""
+    environment = dict(os.environ if base is None else base)
+    environment["MAKEOBJDIRPREFIX"] = str(Path(objtop).parent)
+    return environment
 
 
 def verify_source_package_inputs(qualification, manifest_path, receipt_path, arch):
@@ -124,9 +131,9 @@ def verify_source_package_inputs(qualification, manifest_path, receipt_path, arc
     return results
 
 
-def run(argv):
+def run(argv, *, env=None):
     print("+", " ".join(map(str, argv)), flush=True)
-    subprocess.run(list(map(str, argv)), check=True)
+    subprocess.run(list(map(str, argv)), check=True, env=env)
 
 
 def _target_outputs(manifest, label):
@@ -138,9 +145,9 @@ def _target_outputs(manifest, label):
     return rows[0]["outputs"]
 
 
-def hardware_profile_backend(profile_path):
+def hardware_profile_backend(profile_path, source_root):
     """Read the maintained profile grammar and return its selected backend."""
-    helper_path = Path(__file__).resolve().parents[2] / "release/scripts/native-hardware.py"
+    helper_path = Path(source_root) / "release/scripts/native-hardware.py"
     spec = importlib.util.spec_from_file_location("native_hardware_profile", helper_path)
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
@@ -253,7 +260,8 @@ def verify_kernel_artifact(qualification, arch):
     return source, digest
 
 
-def verify_kernel_package_binding(package_qualification, kernel_qualification, arch, output_tree):
+def verify_kernel_package_binding(package_qualification, kernel_qualification, arch,
+                                  output_tree, source_root):
     """Extract the package configuration's kernel tree after exact identity verification."""
     kernel_artifact, artifact_digest = verify_kernel_artifact(kernel_qualification, arch)
     package_qualification = Path(package_qualification)
@@ -304,7 +312,7 @@ def verify_kernel_package_binding(package_qualification, kernel_qualification, a
         try:
             from kernel_build_tree import extract as extract_kernel_build_tree
         except ImportError:
-            helper_path = Path(__file__).resolve().parents[2] / "tools/build/bazel/kernel_build_tree.py"
+            helper_path = Path(source_root) / "tools/build/bazel/kernel_build_tree.py"
             spec = importlib.util.spec_from_file_location("kernel_build_tree", helper_path)
             helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(helper)
@@ -365,7 +373,7 @@ def main():
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     try:
-        selected_backend = hardware_profile_backend(args.hardware_profile)
+        selected_backend = hardware_profile_backend(args.hardware_profile, src)
     except (OSError, ValueError) as exc:
         parser.error("cannot validate hardware profile: " + str(exc))
     if selected_backend != args.hardware_backend:
@@ -419,7 +427,7 @@ def main():
         ports_support_stage, args.pkg)
 
     kernel_build = verify_kernel_package_binding(qualify, qualify, args.arch,
-                                                 obj / "bazel-kernel-build-tree")
+                                                 obj / "bazel-kernel-build-tree", src)
     importer = PACKAGE_IMPORTER
     result = importer.import_packages(qualify / "receipt.json",
                                       qualify / "artifacts/manifest.json",
@@ -500,12 +508,13 @@ def main():
         base_repository=base_repository, import_record=candidate / "import.json",
         repo_manifest=obj / "bazel-base-repository.json", hardware_repo=hardware_repo,
         hardware_profile=args.hardware_profile, hardware_backend=args.hardware_backend,
-        ports=args.ports, kernel_build=kernel_build, pkg=args.pkg,
+        ports=args.ports, kernel_build=kernel_build, hardware_work=obj / "hardware-work",
+        pkg=args.pkg,
         source_receipt=args.source_receipt,
         ports_support_package=ports_support_package,
         ports_support_record=ports_support_stage / "ports-support.json",
         allow_debug=args.allow_debug_publication, signing_key=args.signing_key)
-    run(make_args)
+    run(make_args, env=maintained_system_packages_environment(objtop=args.objtop))
     if not complete.is_dir() or complete.is_symlink():
         raise SystemExit("maintained system-packages target did not create the complete repository")
     run(("/usr/local/bin/python3.12", src / "usr.sbin/bsd-build/source-provenance.py",

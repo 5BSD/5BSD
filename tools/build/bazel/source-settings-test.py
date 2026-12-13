@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 from userland_sdk import verify_profile
-from source_graph import frontend_setting_arguments, compiler_triple_settings, setting_arguments, platform_arguments, execution_log_format, action_cache_settings, prepare_action_cache, build_state_directory, validate_sdk_toolchains, source_receipt_path
+from source_graph import frontend_setting_arguments, compiler_triple_settings, setting_arguments, platform_arguments, execution_log_format, action_cache_settings, prepare_action_cache, build_state_directory, validate_sdk_toolchains, source_receipt_path, _qualify
 
 
 class SettingsTest(unittest.TestCase):
@@ -311,6 +311,28 @@ class ExecutionLogFormatTest(unittest.TestCase):
         for value in (None, True, 1, [], {}, 'binary', 'COMPACT', '--execution_log_json_file=/escape'):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 execution_log_format({'execution-log-format': value})
+
+
+class ModuleSelectorValidationTest(unittest.TestCase):
+    def test_module_selection_settings_require_make_traversal_record(self):
+        from types import SimpleNamespace
+        from build_bsd_inputs import MODULE_SELECTION_ENABLED
+        config = {
+            'format': 5,
+            'toolchain-workspace': '',
+            'toolchain-receipt': '',
+            'java-home': '',
+            'repository-cache': '',
+            'distdirs': [],
+            'targets': ['//sys/arm64/conf:kernel_packages'],
+            'tests': [],
+            'build-settings': {
+                MODULE_SELECTION_ENABLED: True,
+            },
+        }
+        with self.assertRaisesRegex(ValueError, 'module selection settings lack a Make traversal record'):
+            _qualify(config, SimpleNamespace(target_arch='aarch64', output=Path('/tmp')),
+                     Path('/tmp'))
 
 
 if __name__ == "__main__":

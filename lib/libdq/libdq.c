@@ -1459,27 +1459,45 @@ dq_exec_offer_check(int q, uint64_t event, int tokenfd, uint32_t *resultp)
  */
 int
 dq_standing_add_defaults(int q, int rootfd,
-    uint64_t ids[DQ_STANDING_DEFAULTS])
+    uint64_t ids[DQ_STANDING_DEFAULTS], uint32_t *setp)
 {
 	static const char *const folders[DQ_STANDING_DEFAULTS] = {
 		DQ_STANDING_SB_SYSTEM, DQ_STANDING_SB_APPS,
 	};
 	uint64_t got[DQ_STANDING_DEFAULTS];
+	uint32_t flags, ops, set;
 	int i, j, save;
 
+	set = DQ_STANDING_DEFAULTS_FULL;
+	flags = DQ_STANDING_F_SUBTREE | DQ_STANDING_F_WRITES;
+	ops = DQ_STANDING_OPS_INSTALL_WRITE;
 	for (i = 0; i < DQ_STANDING_DEFAULTS; i++) {
-		if (dq_standing_add(q, rootfd, folders[i], DQ_STANDING_F_SUBTREE,
-		    DQ_STANDING_OPS_INSTALL_WRITE, DQ_STANDING_ERRNO, EACCES,
-		    &got[i]) == -1) {
-			save = errno;
-			for (j = 0; j < i; j++)
-				(void)dq_standing_del(q, got[j]);
-			errno = save;
-			return (-1);
+		if (dq_standing_add(q, rootfd, folders[i], flags, ops,
+		    DQ_STANDING_ERRNO, EACCES, &got[i]) == 0)
+			continue;
+		/*
+		 * The add checks the rule before its root (dq(4)): EINVAL
+		 * at the first add is a kernel without the write-only rules
+		 * or the two-path operations.  Install FK2's set instead.
+		 */
+		if (i == 0 && errno == EINVAL &&
+		    set == DQ_STANDING_DEFAULTS_FULL) {
+			set = DQ_STANDING_DEFAULTS_FK2;
+			flags = DQ_STANDING_F_SUBTREE;
+			ops = DQ_STANDING_OPS_INSTALL_WRITE_FK2;
+			i = -1;
+			continue;
 		}
+		save = errno;
+		for (j = 0; j < i; j++)
+			(void)dq_standing_del(q, got[j]);
+		errno = save;
+		return (-1);
 	}
 	if (ids != NULL)
 		memcpy(ids, got, sizeof(got));
+	if (setp != NULL)
+		*setp = set;
 	return (0);
 }
 

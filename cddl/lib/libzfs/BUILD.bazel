@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_library", "cc_shared_library")
-load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_component_archive")
+load("//tools/build/bazel:bsd_component_archive.bzl", "bsd_source_identity_archive")
 load(":sources.bzl", "ZFS_USER_SOURCES", "ZFS_BTREE_SOURCES", "ZFS_CITYHASH_SOURCES", "ZFS_RANGE_TREE_SOURCES", "ZFS_COMMON_SOURCES")
 load(":objects.bzl", "zfs_objects")
 _PLATFORM = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]})
@@ -11,7 +11,7 @@ zfs_objects(name = "cityhash_objects", sources = ZFS_CITYHASH_SOURCES, flags = [
 zfs_objects(name = "range_tree_objects", sources = ZFS_RANGE_TREE_SOURCES, flags = ["-fvisibility=hidden"], deps = _LIBS, platform = _PLATFORM)
 zfs_objects(name = "common_objects", sources = ZFS_COMMON_SOURCES, flags = [], deps = _LIBS, platform = _PLATFORM)
 cc_library(name = "zfs", deps = [":user_objects", ":btree_objects", ":cityhash_objects", ":range_tree_objects", ":common_objects"], linkstatic = True, target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
-bsd_component_archive(name = "static_archive", groups = [":user_objects", ":btree_objects", ":cityhash_objects", ":range_tree_objects", ":common_objects"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
+bsd_source_identity_archive(name = "static_archive", groups = [":user_objects", ":btree_objects", ":cityhash_objects", ":range_tree_objects", ":common_objects"], target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])
 cc_shared_library(name = "zfs_shared", deps = [":zfs"], dynamic_deps = ['//cddl/lib/libavl:avl_shared', '//lib/libexpat:bsdxml_shared', '//secure/lib/libcrypto:crypto_shared', '//lib/libgeom:geom_shared', '//lib/msun:m_shared', '//lib/libmd:md_shared', '//cddl/lib/libnvpair:nvpair_shared', '//lib/librt:rt_shared', '//cddl/lib/libumem:umem_shared', '//lib/libutil:util_shared', '//lib/libz:z_shared', '//cddl/lib/libzfs_core:zfs_core_shared', '//cddl/lib/libzutil:zutil_shared'],
     shared_lib_name = "libzfs.so.4", user_link_flags = ["-Wl,-soname,libzfs.so.4", "-Wl,--fatal-warnings,--warn-shared-textrel"],
     target_compatible_with = _PLATFORM, visibility = ["//visibility:public"])

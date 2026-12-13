@@ -258,6 +258,27 @@ struct dq_intent {
 	 */
 	struct fdlimits	 di_limits;
 	bool		 di_haslimits;
+	/*
+	 * SR-W 2.3: a rename's or link's destination directory whose name the
+	 * lock-free walk could not give under the call's vnode locks
+	 * (dqres_dest_check): held for dqres_dest_settle, which names it with
+	 * no lock held (di_dest_name, M_TEMP, NULL until then or when it has
+	 * no name: di_dest_unnamed).
+	 */
+	struct vnode	*di_dest_vp;
+	char		*di_dest_name;
+	bool		 di_dest_named;	/* settle ran */
+	bool		 di_dest_unnamed;
+	bool		 di_dest_redo;	/* the last ERELOOKUP was the check's:
+					   the link loops test signals only
+					   then (review I-M1/I-M2) */
+	/*
+	 * A destination reference given up inside dqres_dest_check, where the
+	 * call's vnode locks are held: its vrele (which may be the last and
+	 * run VOP_INACTIVE) waits for dqres_dest_settle or dq_intent_leave,
+	 * with no vnode lock held (review I-M1).
+	 */
+	struct vnode	*di_dest_stale;
 };
 #define	DQI_SERVED		0x0020	/* di_accept declared */
 #define	DQI_COMPLETING		0x0040	/* the completion runs: no lookup */
@@ -267,6 +288,9 @@ struct dq_intent {
 #define	DQI_NOINSTALL		0x0100	/* an open whose file is returned to
 					   the kernel, not installed: no
 					   answer block (DQ_RF_NOINSTALL) */
+#define	DQI_WRITE		0x0200	/* an extattr or ACL set or delete:
+					   the write class of standing rules
+					   (SR-W 1.3, rq_write) */
 
 /* What a consultation asks (filled by kern_dqres.c, posted by dev/dq). */
 struct dqres_req {
@@ -313,6 +337,7 @@ struct dqres_req {
 					   may match this event under, or
 					   NULL (dqres_namei and
 					   dqres_namei_symlink only) */
+	bool		 rq_write;	/* DQI_WRITE (SR-W 1.3) */
 };
 
 /*
@@ -427,6 +452,18 @@ struct dqres_ops {
 	int	(*dro_follow_post)(struct dqres_binding *, struct thread *,
 		    struct dq_follow_record *, struct vnode *,
 		    const struct vattr *);
+	/*
+	 * Standing rules on a rename's or link's destination (slice SR-W,
+	 * standing-rules-write-only-and-destinations.md 2.3).  dest_active:
+	 * the binding's queue has a rule naming RENAME or LINK (lock-free).
+	 * dest_decide: the destination directory's name under root (NULL: it
+	 * has none) and the last component; 0 or the refusal's errno.  No
+	 * lock taken but the rules' leaf rmlock; the caller may hold the
+	 * destination's vnode locks.
+	 */
+	bool	(*dro_dest_active)(struct dqres_binding *);
+	int	(*dro_dest_decide)(struct dqres_binding *, struct vnode *,
+		    uint32_t, const char *, size_t, const char *, size_t);
 };
 
 void	dqres_register(const struct dqres_ops *ops);
@@ -866,7 +903,43 @@ int	dqres_control_check(struct thread *td, struct proc *p);
  */
 bool	dq_faultinj_follow_armed(u_int point);
 void	dq_faultinj_follow_park(u_int point);
+/*
+ * SR-W 2.3 (SR-P12, SR-P13): debug.dq.dest_name_fail makes the next N
+ * destination namings fail as if the directory had no name;
+ * debug.dq.dest_smr_abort makes the next N lock-free walks of a
+ * destination check abort.
+ */
+bool	dq_faultinj_dest_name_fail(void);
+bool	dq_faultinj_dest_smr_abort(void);
+void	dq_faultinj_dest_park(void);
+bool	dq_faultinj_link_relookup(pid_t pid);
 #endif
+/*
+ * Standing rules on a rename's or link's destination (slice SR-W,
+ * standing-rules-write-only-and-destinations.md 2.3), from
+ * kern_renameat_dqimpl, kern_linkat_vp and their retry loops.
+ * dqres_dest_check: after the destination's namei, with ni_dvp (and a
+ * rename's target) locked; 0, a refusal's errno, or ERELOOKUP when the
+ * directory must be named with no lock held (the caller releases
+ * everything and redoes the call, which replays the lookups' answers).
+ * dqres_dest_settle: at the top of each redo, with no vnode lock held.
+ */
+int	dqres_dest_check(struct thread *td, struct nameidata *ndp,
+	    uint32_t op);
+void	dqres_dest_settle(struct thread *td);
+/*
+ * Did the ERELOOKUP the link loops just got come from dqres_dest_check
+ * (dq's redo, bounded by a signal), not from the file system (upstream's
+ * retry, which link(2) never interrupts)?
+ */
+bool	dqres_dest_redo(struct thread *td);
+/*
+ * Test kernels (DQ_FAULT_INJECTION, debug.dq.link_relookup set to a pid):
+ * that process's next link takes a file system's ERELOOKUP retry with
+ * SIGUSR1 posted to it, as a signal arriving meanwhile would be; always
+ * false elsewhere.  The process is unlocked.
+ */
+bool	dqres_link_relookup_inject(struct thread *td);
 /*
  * Part X of dq-supervision-follows-responsibility.md (exec decisions of
  * supervised processes) and its seam with FK1 (supervision follows

@@ -48,3 +48,38 @@ This changes audit reporting only. No build-bsd input, backend build contract,
 installation, signing, security policy or publication behavior changes; no
 frontend-C or manual interface update is required. Make remains the production
 default. BIP stays excluded.
+
+
+## Architecture product-label candidates (2026-12-13)
+
+The inventory now emits format 4 (or format 5 with Make leaf-policy data) and
+reports conservative per-architecture Bazel product-label candidates when a
+selected source KMOD has exactly one recognized literal module producer. An
+unresolved status means no unique source candidate was found. These labels are
+not verified by Bazel analysis, provider inspection, package membership, or
+build execution, and they do not implement Make selectors. They are inputs to
+the maintained selector resolver. The resolver binds the selected target's
+`.src_opts`, generated `opt*.h` option files, architecture, selector values,
+Make inventory, and resulting product labels into the Bazel source-graph input
+and qualification receipt. Product graph coverage and package parity remain
+unqualified; absent root products fail closed during analysis.
+The module inventory test suite passes all 18 cases, including candidates for
+three real FireWire BUILD declarations.
+
+## `ALL_MODULES` nested producer traversal (2026-12-13)
+
+The selector-aware traversal now carries `ALL_MODULES` into every nested Make
+query. This matches recursive Make command-line propagation and is required by
+nested producers in `khelp`, `cc`, `tcp`, `netgraph`, and other module families;
+the other three selectors remain root-only because the maintained root Makefile
+applies them while constructing its `SUBDIR` list. All 18 inventory unit tests
+pass with a regression asserting this boundary.
+
+Fresh real Make traversals with `ALL_MODULES=yes` completed without traversal
+errors for both architectures: 740 AMD64 leaves and 640 ARM64 leaves. Each leaf
+has a unique source-macro candidate for its architecture (740/740 and 640/640).
+These are still candidates: the run did not configure-check every target,
+verify membership in the aggregate Bazel roots, build the products, or compare
+the resulting pkgbase payloads. The authoritative JSON reports and hashes are
+recorded in
+[`AMD64-ARM64-MODULE-CANDIDATE-INVENTORY.md`](AMD64-ARM64-MODULE-CANDIDATE-INVENTORY.md).

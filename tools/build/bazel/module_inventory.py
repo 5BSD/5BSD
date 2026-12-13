@@ -40,6 +40,15 @@ def kernel_options(kernel_build_dir):
     return sorted(options)
 
 
+def kernel_option_headers(kernel_build_dir):
+    """Hash every generated option header that can shape module Makefiles."""
+    rows = []
+    for path in sorted(Path(kernel_build_dir).glob("opt*.h")):
+        rows.append({"path": str(path),
+                     "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+    return rows
+
+
 def parse_make_query(output):
     """Parse `make -V SUBDIR -V KMOD`, retaining the empty values."""
     lines = output.splitlines()
@@ -151,10 +160,28 @@ def module_description(src, relative, kmod):
             if isinstance(module, ast.Constant) and module.value == kmod:
                 declarations.append({"macro": producers[call.func.id], "module": kmod,
                                      "line": call.lineno})
+    product_labels = {}
+    # The native producer helpers expose one consistently named product
+    # target per architecture. Keep this mapping conservative: it is only a
+    # candidate until a Bazel query confirms the label and provider.
+    amd64_macros = {"amd64_generic_module", "amd64_firmware_module"}
+    arm64_macros = {"cross_generic_module", "bsd_firmware_module"}
+    amd64_matches = [row for row in declarations if row["macro"] in amd64_macros]
+    arm64_matches = [row for row in arm64_declarations if row["macro"] in arm64_macros]
+    if len(amd64_matches) == 1:
+        product_labels["amd64"] = "//sys/modules/" + (relative.as_posix() or ".") + ":module_product"
+    if len(arm64_matches) == 1:
+        product_labels["arm64"] = "//sys/modules/" + (relative.as_posix() or ".") + ":arm64_module_product"
+
     return {
         "dir": relative.as_posix() or ".",
         "kmod": kmod,
         "build_file": build_file.is_file(),
+        "bazel_module_product_label_candidates": product_labels,
+        "bazel_module_product_label_candidate_status": {
+            "amd64": "source-macro-candidate" if len(amd64_matches) == 1 else "unresolved",
+            "arm64": "source-macro-candidate" if len(arm64_matches) == 1 else "unresolved",
+        },
         "direct_module_macro": any(row["macro"] == "amd64_generic_module" for row in declarations),
         "amd64_module_declarations": declarations,
         "arm64_module_declarations": arm64_declarations,
@@ -163,9 +190,23 @@ def module_description(src, relative, kmod):
 
 
 LEAF_POLICY_KEYS = ("KMODOWN", "KMODGRP", "KMODMODE", "KMODTAGS", "KMODDBGTAGS", "SYMLINKS", "${OBJS}", "${BLOB_OBJS}")
+ROOT_SELECTION_VARS = ("MODULES_OVERRIDE", "MODULES_EXTRA", "WITHOUT_MODULES", "ALL_MODULES")
 
 
-def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, env_conf, jobs=1, leaf_policy=False):
+def parse_root_make_vars(values):
+    """Parse selector assignments passed only to the sys/modules root query."""
+    result = {}
+    for value in values:
+        name, separator, setting = value.partition("=")
+        if not separator or name not in ROOT_SELECTION_VARS or "\0" in setting:
+            raise ValueError("expected an allowed module selector NAME=VALUE")
+        if name in result and result[name] != setting:
+            raise ValueError("conflicting module selector assignment: " + name)
+        result[name] = setting
+    return result
+
+
+def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, env_conf, jobs=1, leaf_policy=False, root_make_vars=None):
     src = Path(src).resolve(strict=True)
     modules_root = src / "sys/modules"
     kernel_build_dir = Path(kernel_build_dir).resolve(strict=True)
@@ -181,6 +222,10 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
     errors = []
     if jobs < 1:
         raise ValueError("positive query job count required")
+    root_make_vars = dict(root_make_vars or {})
+    unknown_root_vars = set(root_make_vars) - set(ROOT_SELECTION_VARS)
+    if unknown_root_vars:
+        raise ValueError("unsupported root module selector: " + ", ".join(sorted(unknown_root_vars)))
 
     def query(item):
         relative, inherited = item
@@ -197,6 +242,16 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
         ] + (["KMODDIR=/boot/kernel", "KERN_DEBUGDIR=/usr/lib/debug", "DEBUG_FLAGS=-g"] if leaf_policy else []) + [
             arg for key in query_keys + [EXPORT_QUERY] for arg in ["-V", key]
         ]
+        # The real top-level make invocation propagates command-line variables
+        # to recursive make processes.  The selectors that shape sys/modules'
+        # SUBDIR list (MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES) are
+        # evaluated at that root only, but ALL_MODULES also gates producer
+        # branches inside nested Makefiles, so preserve it in every query.
+        query_vars = root_make_vars if relative == Path() else {
+            name: value for name, value in root_make_vars.items()
+            if name == "ALL_MODULES"
+        }
+        command.extend(name + "=" + value for name, value in sorted(query_vars.items()))
         result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env=dict(os.environ, **inherited))
         if leaf_policy:
@@ -266,7 +321,7 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
     build_files = sum(record["build_file"] for record in records)
     return {
         **({"source_queries": sorted(source_queries, key=lambda row: row["dir"])} if leaf_policy else {}),
-        "format": 4 if leaf_policy else 3,
+        "format": 5 if leaf_policy else 4,
         "source_make_path": str(src / "share/mk"),
         "kcsan_enabled": kcsan,
         "query_jobs": jobs,
@@ -276,11 +331,14 @@ def audit(src, make, target, target_arch, kernel_build_dir, srconf, make_conf, e
         "target": target,
         "target_arch": target_arch,
         "kernel_build_dir": str(kernel_build_dir),
+        "kernel_options": kernel_options(kernel_build_dir),
+        "kernel_option_headers": kernel_option_headers(kernel_build_dir),
         "system_source_dir": str(src / "sys"),
         "module_tied": True,
         "source_config": srconf,
         "make_config": make_conf,
         "source_environment_config": env_conf,
+        "root_module_selection_vars": root_make_vars,
         "module_makefile_directories": len(makefiles),
         "selected_leaf_kmods": len(records),
         "selected_with_build_file": build_files,
@@ -306,15 +364,21 @@ def main():
     parser.add_argument("--make-conf", default="/dev/null")
     parser.add_argument("--source-env-conf", default="/dev/null")
     parser.add_argument("--leaf-policy", action="store_true", help="capture original leaf installation/link policy and full source query transcripts")
+    parser.add_argument("--make-var", action="append", default=[], metavar="NAME=VALUE",
+                        help="set a root module selector (MODULES_OVERRIDE, MODULES_EXTRA, WITHOUT_MODULES, ALL_MODULES); repeatable")
     parser.add_argument("--output", required=True)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
                         help="maximum independent read-only Make queries (default: logical CPU count)")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    try:
+        root_make_vars = parse_root_make_vars(args.make_var)
+    except ValueError as error:
+        parser.error(str(error))
     report = audit(args.src, args.make, args.target, args.target_arch,
                    args.kernel_build_dir, args.src_conf, args.make_conf,
-                   args.source_env_conf, args.jobs, args.leaf_policy)
+                   args.source_env_conf, args.jobs, args.leaf_policy, root_make_vars)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")

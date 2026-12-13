@@ -11,9 +11,14 @@
  * made it return.  Every lookup a rule does not decide posts as before.
  */
 
+#define	_ACL_PRIVATE		/* the __acl_* system calls (SR-W SR-P3) */
 #include <sys/param.h>
+#include <sys/acl.h>
 #include <sys/capsicum.h>
+#include <sys/extattr.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/uio.h>
 #include <sys/jail.h>
 #include <sys/procdesc.h>
 #include <sys/stat.h>
@@ -25,6 +30,7 @@
 #include <fcntl.h>
 #include <jail.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,14 +146,21 @@ nresolves(struct dqt_ctl *c)
 enum kind {
 	K_STAT, K_LSTAT, K_ACCESS, K_OPEN, K_READLINK, K_CHROOT, K_CHDIR,
 	K_STATAT, K_OPENAT, K_DIRFD, K_CAPENTER, K_EMPTYSTAT, K_MKDIR,
-	K_UNLINK, K_RMDIR, K_SYMLINK, K_CHMOD, K_TRUNCATE, K_MKFIFO, K_MKNOD
+	K_UNLINK, K_RMDIR, K_SYMLINK, K_CHMOD, K_TRUNCATE, K_MKFIFO, K_MKNOD,
+	/* SR-W: two paths (path, path2), extattr and ACL calls. */
+	K_RENAME, K_RENAME_NOREPLACE, K_LINK, K_SYMLINK_TO, K_XSET, K_XGET,
+	K_XDEL, K_XLIST, K_XSET_LINK, K_ASET, K_AGET, K_ADEL_DEF, K_ACHECK
 };
-#define	NSTEPS		16
+#define	NSTEPS		24
+#define	NSTEPS_ST	12	/* steps that keep their stat (the
+				   result fits DQT_RESULT_MAX) */
 
 struct step {
 	enum kind	 kind;
 	int		 flags;
 	char		 path[256];
+	char		 path2[256];	/* K_RENAME, K_LINK: the new name;
+					   K_SYMLINK_TO: the target */
 };
 
 struct steps {
@@ -157,8 +170,12 @@ struct steps {
 
 struct sres {
 	struct dqt_rr	 r[NSTEPS];
-	struct stat	 st[NSTEPS];
+	struct stat	 st[NSTEPS_ST];
 };
+_Static_assert(sizeof(struct sres) <= DQT_RESULT_MAX, "sres");
+
+/* Step i's stat buffer: its own for the first NSTEPS_ST, else scratch. */
+#define	STBUF(r, i, scratch)	((i) < NSTEPS_ST ? &(r)->st[(i)] : (scratch))
 
 static void
 step(struct steps *s, enum kind kind, const char *path, int flags)
@@ -168,7 +185,53 @@ step(struct steps *s, enum kind kind, const char *path, int flags)
 	s->s[s->n].kind = kind;
 	s->s[s->n].flags = flags;
 	strlcpy(s->s[s->n].path, path, sizeof(s->s[0].path));
+	s->s[s->n].path2[0] = '\0';
 	s->n++;
+}
+
+/* A step with a second path (a rename's or link's new name, a target). */
+static void
+step2(struct steps *s, enum kind kind, const char *path, const char *path2)
+{
+
+	step(s, kind, path, 0);
+	strlcpy(s->s[s->n - 1].path2, path2, sizeof(s->s[0].path2));
+}
+
+/*
+ * The ACL steps: __acl_set_file, __acl_get_file, __acl_aclcheck_file and
+ * __acl_delete_file (of the default ACL), each one lookup, with a minimal
+ * POSIX.1e access ACL (user, group, other).
+ */
+static void
+c_acl_step(const struct step *st, struct dqt_rr *rr)
+{
+	struct acl a;
+
+	memset(&a, 0, sizeof(a));
+	a.acl_maxcnt = ACL_MAX_ENTRIES;
+	a.acl_cnt = 3;
+	a.acl_entry[0].ae_tag = ACL_USER_OBJ;
+	a.acl_entry[0].ae_perm = ACL_READ | ACL_WRITE;
+	a.acl_entry[1].ae_tag = ACL_GROUP_OBJ;
+	a.acl_entry[1].ae_perm = ACL_READ;
+	a.acl_entry[2].ae_tag = ACL_OTHER;
+	a.acl_entry[2].ae_perm = ACL_READ;
+	switch (st->kind) {
+	case K_ASET:
+		DQT_RR(*rr, __acl_set_file(st->path, ACL_TYPE_ACCESS, &a));
+		break;
+	case K_AGET:
+		DQT_RR(*rr, __acl_get_file(st->path, ACL_TYPE_ACCESS, &a));
+		break;
+	case K_ACHECK:
+		DQT_RR(*rr, __acl_aclcheck_file(st->path, ACL_TYPE_ACCESS,
+		    &a));
+		break;
+	default:
+		DQT_RR(*rr, __acl_delete_file(st->path, ACL_TYPE_DEFAULT));
+		break;
+	}
 }
 
 static void
@@ -176,6 +239,7 @@ c_steps(void *arg, void *result)
 {
 	const struct steps *s = arg;
 	struct sres *r = result;
+	struct stat scr;
 	char buf[PATH_MAX];
 	int dfd, fd, i;
 
@@ -183,10 +247,10 @@ c_steps(void *arg, void *result)
 	for (i = 0; i < s->n; i++) {
 		switch (s->s[i].kind) {
 		case K_STAT:
-			DQT_RR(r->r[i], stat(s->s[i].path, &r->st[i]));
+			DQT_RR(r->r[i], stat(s->s[i].path, STBUF(r, i, &scr)));
 			break;
 		case K_LSTAT:
-			DQT_RR(r->r[i], lstat(s->s[i].path, &r->st[i]));
+			DQT_RR(r->r[i], lstat(s->s[i].path, STBUF(r, i, &scr)));
 			break;
 		case K_ACCESS:
 			DQT_RR(r->r[i], access(s->s[i].path, F_OK));
@@ -195,7 +259,7 @@ c_steps(void *arg, void *result)
 			DQT_RR(r->r[i], open(s->s[i].path, s->s[i].flags,
 			    0644));
 			if (r->r[i].rv >= 0) {
-				(void)fstat((int)r->r[i].rv, &r->st[i]);
+				(void)fstat((int)r->r[i].rv, STBUF(r, i, &scr));
 				(void)close((int)r->r[i].rv);
 			}
 			break;
@@ -216,14 +280,14 @@ c_steps(void *arg, void *result)
 			dfd = (int)r->r[i].rv;
 			break;
 		case K_STATAT:
-			DQT_RR(r->r[i], fstatat(dfd, s->s[i].path, &r->st[i],
+			DQT_RR(r->r[i], fstatat(dfd, s->s[i].path, STBUF(r, i, &scr),
 			    s->s[i].flags));
 			break;
 		case K_OPENAT:
 			DQT_RR(r->r[i], openat(dfd, s->s[i].path,
 			    s->s[i].flags));
 			if (r->r[i].rv >= 0) {
-				(void)fstat((int)r->r[i].rv, &r->st[i]);
+				(void)fstat((int)r->r[i].rv, STBUF(r, i, &scr));
 				(void)close((int)r->r[i].rv);
 			}
 			break;
@@ -254,11 +318,51 @@ c_steps(void *arg, void *result)
 		case K_MKNOD:
 			DQT_RR(r->r[i], mknod(s->s[i].path, S_IFCHR | 0600, 0));
 			break;
+		case K_RENAME:
+			DQT_RR(r->r[i], rename(s->s[i].path, s->s[i].path2));
+			break;
+		case K_RENAME_NOREPLACE:
+			DQT_RR(r->r[i], renameat2(AT_FDCWD, s->s[i].path,
+			    AT_FDCWD, s->s[i].path2, AT_RENAME_NOREPLACE));
+			break;
+		case K_LINK:
+			DQT_RR(r->r[i], link(s->s[i].path, s->s[i].path2));
+			break;
+		case K_SYMLINK_TO:
+			DQT_RR(r->r[i], symlink(s->s[i].path2, s->s[i].path));
+			break;
+		case K_XSET:
+			DQT_RR(r->r[i], extattr_set_file(s->s[i].path,
+			    EXTATTR_NAMESPACE_USER, "srw", "v", 1));
+			break;
+		case K_XSET_LINK:
+			DQT_RR(r->r[i], extattr_set_link(s->s[i].path,
+			    EXTATTR_NAMESPACE_USER, "srw", "v", 1));
+			break;
+		case K_XGET:
+			DQT_RR(r->r[i], extattr_get_file(s->s[i].path,
+			    EXTATTR_NAMESPACE_USER, "srw", buf, sizeof(buf)));
+			break;
+		case K_XDEL:
+			DQT_RR(r->r[i], extattr_delete_file(s->s[i].path,
+			    EXTATTR_NAMESPACE_USER, "srw"));
+			break;
+		case K_XLIST:
+			DQT_RR(r->r[i], extattr_list_file(s->s[i].path,
+			    EXTATTR_NAMESPACE_USER, buf, sizeof(buf)));
+			break;
+		case K_ASET:
+		case K_AGET:
+		case K_ACHECK:
+		case K_ADEL_DEF:
+			/* The system calls themselves, one lookup each. */
+			c_acl_step(&s->s[i], &r->r[i]);
+			break;
 		case K_EMPTYSTAT:
 			/* The file itself (AT_EMPTY_PATH). */
 			fd = open(s->s[i].path, O_RDONLY);
 			DQT_RR(r->r[i], fd == -1 ? -1 :
-			    fstatat(fd, "", &r->st[i], AT_EMPTY_PATH));
+			    fstatat(fd, "", STBUF(r, i, &scr), AT_EMPTY_PATH));
 			if (fd != -1)
 				(void)close(fd);
 			break;
@@ -1062,13 +1166,16 @@ ATF_TC_BODY(chroot_root_qualifier, tc)
 
 /*
  * dq_standing_add_defaults() (dq-supervision-follows-responsibility.md G9,
- * R-8): under the process's root, SwitchBoard's install folders refuse
- * names and attribute changes with EACCES and post nothing; a read in them
- * and a write elsewhere post as before (+); a write open there is posted
- * (the documented limit).  A process chrooted into the work directory, the
- * rules' root, stands for one whose root is the host's.  All or nothing:
- * with a conflicting rule on the second folder the call fails EEXIST and
- * leaves no rule of its own.
+ * R-8; SR-W SR-P7, standing-rules-write-only-and-destinations.md): under
+ * the process's root, SwitchBoard's install folders refuse with EACCES
+ * every write-class lookup: the eight single-path operations FK2 covered,
+ * write and creating opens, renames and links into and out of them,
+ * extattr and ACL writes, and a relative name in them (Q-W1); a read open,
+ * a stat and an extattr read post as before (+), and so does a write
+ * elsewhere.  A process chrooted into the work directory, the rules' root,
+ * stands for one whose root is the host's.  All or nothing: with a
+ * conflicting rule on the second folder the call fails EEXIST and leaves
+ * no rule of its own; *setp reports the full set.
  */
 DQ_TC(defaults_install_folders);
 ATF_TC_BODY(defaults_install_folders, tc)
@@ -1085,12 +1192,18 @@ ATF_TC_BODY(defaults_install_folders, tc)
 		{ DQ_ROP_TRUNCATE, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
 		{ DQ_ROP_MKFIFO, DQ_STANDING_SB_APPS "/fifo" },
 		{ DQ_ROP_MKNOD, DQ_STANDING_SB_APPS "/node" },
+		{ DQ_ROP_OPEN, DQ_STANDING_SB_APPS "/x" },
+		{ DQ_ROP_RENAME, DQ_STANDING_SB_SYSTEM "/b.cap" },
+		{ DQ_ROP_LINK, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
+		{ DQ_ROP_ACL, DQ_STANDING_SB_SYSTEM "/b.cap/f" },
+		{ DQ_ROP_MKDIR, "rel.cap" },
 	};
 	uint64_t ids[DQ_STANDING_DEFAULTS], other, pass, deny;
 	struct dqt_ctl c;
 	struct steps s;
 	struct sres r;
 	struct stat st;
+	uint32_t set;
 	size_t i;
 	int dfd;
 
@@ -1102,10 +1215,14 @@ ATF_TC_BODY(defaults_install_folders, tc)
 	ATF_REQUIRE(truncate(at("Capabilities/System/b.cap/f"), 5) == 0);
 	mkdirs(at("Capabilities/Apps"));
 	mkdirs(at("elsewhere"));
+	mkdirs(at("elsewhere/e.cap"));
+	mkfile(at("elsewhere/g"));
 	memset(&s, 0, sizeof(s));
 	step(&s, K_CHROOT, wd, 0);					/* 0 */
 	step(&s, K_STAT, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);		/* 1 */
-	/* 2-9: the eight operations of the rules, each refused. */
+	step(&s, K_OPEN, DQ_STANDING_SB_SYSTEM "/b.cap/f", O_RDONLY);	/* 2 */
+	step(&s, K_XGET, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);		/* 3 */
+	/* 4-11: FK2's eight operations, each refused. */
 	step(&s, K_MKDIR, DQ_STANDING_SB_APPS "/new.cap", 0);
 	step(&s, K_UNLINK, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
 	step(&s, K_RMDIR, DQ_STANDING_SB_SYSTEM "/b.cap", 0);
@@ -1114,10 +1231,18 @@ ATF_TC_BODY(defaults_install_folders, tc)
 	step(&s, K_TRUNCATE, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
 	step(&s, K_MKFIFO, DQ_STANDING_SB_APPS "/fifo", 0);
 	step(&s, K_MKNOD, DQ_STANDING_SB_APPS "/node", 0);
-	/* 10-11: posted, the documented limits (an open, elsewhere). */
+	/* 12-19: SR-W's, each refused. */
 	step(&s, K_OPEN, DQ_STANDING_SB_APPS "/x", O_WRONLY | O_CREAT);
+	step(&s, K_OPEN, DQ_STANDING_SB_SYSTEM "/b.cap/f", O_RDONLY | O_CREAT);
+	step2(&s, K_RENAME, "/elsewhere/e.cap", DQ_STANDING_SB_APPS "/e.cap");
+	step2(&s, K_RENAME, DQ_STANDING_SB_SYSTEM "/b.cap", "/elsewhere/b2");
+	step2(&s, K_LINK, "/elsewhere/g", DQ_STANDING_SB_APPS "/g");
+	step2(&s, K_LINK, DQ_STANDING_SB_SYSTEM "/b.cap/f", "/elsewhere/f2");
+	step(&s, K_XSET, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
+	step(&s, K_ASET, DQ_STANDING_SB_SYSTEM "/b.cap/f", 0);
+	/* 20: a write elsewhere posts. */
 	step(&s, K_MKDIR, "/elsewhere/d", 0);
-	/* 12-13: a relative name in a folder is posted (absolute only). */
+	/* 21-22: a relative name in a folder is refused (Q-W1). */
 	step(&s, K_CHDIR, DQ_STANDING_SB_APPS, 0);
 	step(&s, K_MKDIR, "rel.cap", 0);
 	dqt_init(&c);
@@ -1126,42 +1251,62 @@ ATF_TC_BODY(defaults_install_folders, tc)
 	/* All or nothing: a rule of its own on Apps makes the call fail. */
 	other = rule_ok(c.q, dfd, DQ_STANDING_SB_APPS, DQ_STANDING_F_SUBTREE,
 	    OP(MKDIR), DQ_STANDING_ASK, 0);
-	ATF_CHECK_ERRNO(EEXIST, dq_standing_add_defaults(c.q, dfd, ids) ==
-	    -1);
+	ATF_CHECK_ERRNO(EEXIST, dq_standing_add_defaults(c.q, dfd, ids,
+	    NULL) == -1);
 	ATF_REQUIRE_EQ(0, dq_standing_del(c.q, other));
 	/* No rule of the failed call is left: this one would be EEXIST. */
 	memset(ids, 0, sizeof(ids));
-	ATF_REQUIRE_EQ_MSG(0, dq_standing_add_defaults(c.q, dfd, ids),
+	set = 0;
+	ATF_REQUIRE_EQ_MSG(0, dq_standing_add_defaults(c.q, dfd, ids, &set),
 	    "dq_standing_add_defaults: %s", strerror(errno));
 	ATF_CHECK(ids[0] != 0 && ids[1] != 0 && ids[0] != ids[1]);
+	ATF_CHECK_EQ_MSG((uint32_t)DQ_STANDING_DEFAULTS_FULL, set,
+	    "the set installed: %u", set);
 	(void)close(dfd);
 	run_steps(&c, &s, &r);
-	CHECK_RR(&r, 0, 0);
-	CHECK_RR(&r, 1, 0);
-	for (i = 2; i <= 9; i++)
-		CHECK_RR(&r, i, EACCES);
-	for (i = 10; i <= 13; i++)
+	for (i = 0; i <= 2; i++)
 		CHECK_RR(&r, i, 0);
-	/* (+) the read, the write open, elsewhere and the relative name. */
+	for (i = 4; i <= 19; i++)
+		CHECK_RR(&r, i, EACCES);
+	CHECK_RR(&r, 20, 0);
+	CHECK_RR(&r, 21, 0);
+	CHECK_RR(&r, 22, EACCES);
+	/* (+) the reads, and the write elsewhere. */
 	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_STAT,
 	    DQ_STANDING_SB_SYSTEM "/b.cap/f"));
-	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN, DQ_STANDING_SB_APPS "/x"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN,
+	    DQ_STANDING_SB_SYSTEM "/b.cap/f"));
+	/* The extattr read only: the write was refused unposted. */
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_XATTR,
+	    DQ_STANDING_SB_SYSTEM "/b.cap/f"));
 	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_MKDIR, "/elsewhere/d"));
-	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_MKDIR, "rel.cap"));
-	/* The refused ones did not post, and changed nothing. */
+	/*
+	 * The refused ones did not post (a rename or link into a folder is
+	 * posted with its source and refused after its destination's lookup:
+	 * twopath_sides), and changed nothing.
+	 */
 	for (i = 0; i < nitems(refused); i++)
 		ATF_CHECK_EQ_MSG(0, nposted(&c, refused[i].op,
 		    refused[i].path), "op %u %s posted", refused[i].op,
 		    refused[i].path);
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_RENAME, "/elsewhere/e.cap"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_LINK, "/elsewhere/g"));
 	ATF_CHECK_EQ(0, stat(at("Capabilities/System/b.cap/f"), &st));
 	ATF_CHECK_EQ(5, st.st_size);
+	ATF_CHECK_EQ(1, st.st_nlink);
 	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/new.cap"), F_OK));
 	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/l"), F_OK));
 	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/fifo"), F_OK));
 	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/node"), F_OK));
-	ATF_CHECK_EQ(0, access(at("Capabilities/Apps/rel.cap"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/x"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/e.cap"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/g"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/rel.cap"), F_OK));
+	ATF_CHECK_EQ(0, access(at("elsewhere/e.cap"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("elsewhere/b2"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("elsewhere/f2"), F_OK));
 	stats2(&c, &pass, &deny);
-	ATF_CHECK_EQ_MSG(8, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	ATF_CHECK_EQ_MSG(17, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
 	dqt_fini(&c);
 }
 
@@ -1965,9 +2110,10 @@ ATF_TC_BODY(stress_close_while_lookups, tc)
 }
 
 /*
- * Absolute names only (dq-standing-decisions Q16, §4.9): a relative start
- * (the working directory, a directory descriptor, a relative symbolic
- * link's directory) always posts, a "/" rule notwithstanding.
+ * A PASS is never made from a start hint (dq-standing-decisions Q16, §4.9;
+ * SR-W 3.2): a relative start (the working directory, a directory
+ * descriptor, a relative symbolic link's directory) posts under a "/" PASS
+ * rule; ERRNO and ASK rules decide relative names (srw_p8).
  */
 DQ_TC(relative_starts_post);
 ATF_TC_BODY(relative_starts_post, tc)
@@ -2111,6 +2257,1060 @@ ATF_TC_BODY(emptypath_same, tc)
 	dqt_fini(&c);
 }
 
+/*
+ * Slice SR-W (standing-rules-write-only-and-destinations.md rev 3.1):
+ * write-only rules, RENAME and LINK rules (the source at the consultation,
+ * the destination after its lookup), the ancestor fit and relative
+ * refusals.  Every case chroots its child into the work directory, the
+ * root its rules are added under (wd_rule).
+ */
+static uint64_t
+wd_rule(struct dqt_ctl *c, const char *path, uint32_t flags, uint32_t ops,
+    uint32_t action, int error)
+{
+	uint64_t id;
+	int dfd;
+
+	dfd = open(wd, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(dfd >= 0);
+	id = rule_ok(c->q, dfd, path, flags, ops, action, error);
+	(void)close(dfd);
+	return (id);
+}
+
+static int
+wd_rule_errno(struct dqt_ctl *c, const char *path, uint32_t flags,
+    uint32_t ops, uint32_t action, int error)
+{
+	int dfd, rv, save;
+
+	dfd = open(wd, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(dfd >= 0);
+	rv = dq_standing_add(c->q, dfd, path, flags, ops, action, error, NULL);
+	save = errno;
+	(void)close(dfd);
+	return (rv == 0 ? 0 : save);
+}
+
+/* The events of op whose two paths are exactly path and path2. */
+static int
+nposted2(struct dqt_ctl *c, uint32_t op, const char *path, const char *path2)
+{
+	int i, n;
+
+	n = 0;
+	dqt_lock(c);
+	for (i = 0; i < c->nrs; i++)
+		if (c->rs[i].op == op && strcmp(c->rs[i].path, path) == 0 &&
+		    strcmp(c->rs[i].path2, path2) == 0)
+			n++;
+	dqt_unlock(c);
+	return (n);
+}
+
+static off_t
+file_size(const char *path)
+{
+	struct stat st;
+
+	ATF_REQUIRE_MSG(stat(path, &st) == 0, "%s: %s", path, strerror(errno));
+	return (st.st_size);
+}
+
+static void
+mkfile5(const char *path)
+{
+
+	mkfile(path);
+	ATF_REQUIRE(truncate(path, 5) == 0);
+}
+
+/*
+ * SR-P0 (dev behaviour, green on dev and on SR-W): FK2's rule set (no
+ * OPEN, RENAME or LINK) leaves a rename and a link into the folder and a
+ * write open of a file in it to the controller, which passes them: the
+ * hole SR-W closes for a queue that asks.
+ */
+DQ_TC(srw_p0_fk2_rules_post_twopath);
+ATF_TC_BODY(srw_p0_fk2_rules_post_twopath, tc)
+{
+	static const uint32_t fk2 = OP(UNLINK) | OP(RMDIR) | OP(SYMLINK) |
+	    OP(MKDIR) | OP(MKNOD) | OP(MKFIFO) | OP(SETATTR) | OP(TRUNCATE);
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+
+	wd_init();
+	mkdirs(at("D"));
+	mkfile(at("D/h"));
+	mkdirs(at("w"));
+	mkdirs(at("w/x.cap"));
+	mkfile(at("w/f"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step2(&s, K_RENAME, "/w/x.cap", "/D/x.cap");
+	step2(&s, K_LINK, "/w/f", "/D/g");
+	step(&s, K_OPEN, "/D/h", O_WRONLY);
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, fk2, DQ_STANDING_ERRNO,
+	    EACCES);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 1, 0);
+	CHECK_RR(&r, 2, 0);
+	CHECK_RR(&r, 3, 0);
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/w/x.cap", "/D/x.cap"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_LINK, "/w/f", "/D/g"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN, "/D/h"));
+	ATF_CHECK_EQ(0, access(at("D/x.cap"), F_OK));
+	ATF_CHECK_EQ(0, access(at("D/g"), F_OK));
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P1: the write class of an open (1.2).  A WRITES OPEN ERRNO rule
+ * refuses exactly the opens that write, create or truncate; the others
+ * post and behave as plain FreeBSD (O_PATH|O_TRUNC then fails EINVAL).
+ */
+DQ_TC(srw_p1_writes_open_class);
+ATF_TC_BODY(srw_p1_writes_open_class, tc)
+{
+	static const struct {
+		const char	*path;
+		int		 flags;
+		int		 want;		/* -1: refused EACCES */
+	} t[] = {
+		{ "/D/f", O_RDONLY, 0 },
+		{ "/D/f", O_RDONLY | O_APPEND, 0 },
+		{ "/D/xf", O_EXEC, 0 },
+		{ "/D/sub", O_SEARCH, 0 },
+		{ "/D/f", O_PATH, 0 },
+		{ "/D/f", O_PATH | O_WRONLY, 0 },
+		{ "/D/f", O_PATH | O_TRUNC, EINVAL },
+		{ "/D/sub", O_RDONLY | O_CREAT | O_DIRECTORY, 0 },
+		{ "/D/fifo", O_RDONLY | O_NONBLOCK, 0 },
+		{ "/D/f", O_WRONLY, -1 },
+		{ "/D/f", O_RDWR, -1 },
+		{ "/D/f", O_RDONLY | O_CREAT, -1 },
+		{ "/D/f", O_RDONLY | O_TRUNC, -1 },
+		{ "/D/new1", O_PATH | O_CREAT, -1 },
+		{ "/D/new2", O_EXEC | O_CREAT, -1 },
+		{ "/D/xf", O_EXEC | O_TRUNC, -1 },
+		{ "/D/fifo", O_WRONLY | O_NONBLOCK, -1 },
+	};
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	size_t i;
+	int nref;
+
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("D/sub"));
+	mkfile5(at("D/f"));
+	mkfile5(at("D/xf"));
+	ATF_REQUIRE(chmod(at("D/xf"), 0755) == 0);
+	ATF_REQUIRE(mkfifo(at("D/fifo"), 0644) == 0);
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	for (i = 0; i < nitems(t); i++)
+		step(&s, K_OPEN, t[i].path, t[i].flags);
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE | DQ_STANDING_F_WRITES,
+	    OP(OPEN), DQ_STANDING_ERRNO, EACCES);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 0, 0);
+	nref = 0;
+	for (i = 0; i < nitems(t); i++) {
+		CHECK_RR(&r, i + 1, t[i].want == -1 ? EACCES : t[i].want);
+		if (t[i].want == -1)
+			nref++;
+	}
+	/* Posted: one event per read-class open of each name. */
+	ATF_CHECK_EQ(5, nposted(&c, DQ_ROP_OPEN, "/D/f"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN, "/D/xf"));
+	ATF_CHECK_EQ(2, nposted(&c, DQ_ROP_OPEN, "/D/sub"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN, "/D/fifo"));
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_OPEN, "/D/new1"));
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_OPEN, "/D/new2"));
+	/* Nothing written, truncated or created. */
+	ATF_CHECK_EQ(5, file_size(at("D/f")));
+	ATF_CHECK_EQ(5, file_size(at("D/xf")));
+	ATF_CHECK_EQ(-1, access(at("D/new1"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("D/new2"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG((uint64_t)nref, deny, "ds2_standing_deny %ju",
+	    (uintmax_t)deny);
+	ATF_CHECK_EQ(8, nref);
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P2, SR-P2b (Q-W3): O_PATH|O_WRONLY and O_CREAT|O_DIRECTORY are read
+ * class, as open(2) treats them: an OPEN read PASS rule (no OPEN_WRITE)
+ * decides them; O_WRONLY still posts.  On dev both posted (write class).
+ */
+DQ_TC(srw_p2_opath_wronly_is_read);
+ATF_TC_BODY(srw_p2_opath_wronly_is_read, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+
+	wd_init();
+	mkdirs(at("D"));
+	mkfile5(at("D/f"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step(&s, K_OPEN, "/D/f", O_PATH | O_WRONLY);
+	step(&s, K_OPEN, "/D/f", O_WRONLY);
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(OPEN),
+	    DQ_STANDING_PASS, 0);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 1, 0);
+	CHECK_RR(&r, 2, 0);
+	/* Only the O_WRONLY open posted. */
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN, "/D/f"));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(1, pass, "ds2_standing_pass %ju", (uintmax_t)pass);
+	dqt_fini(&c);
+}
+
+DQ_TC(srw_p2b_creat_directory_is_read);
+ATF_TC_BODY(srw_p2b_creat_directory_is_read, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("D/sub"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step(&s, K_OPEN, "/D/sub", O_RDONLY | O_CREAT | O_DIRECTORY);
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(OPEN),
+	    DQ_STANDING_PASS, 0);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 1, 0);
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_OPEN, "/D/sub"));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(1, pass, "ds2_standing_pass %ju", (uintmax_t)pass);
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P3: extattr and ACL calls by entry point (1.3).  A WRITES XATTR|ACL
+ * ERRNO rule refuses the set and delete calls unposted and leaves the
+ * get, list and check calls to the controller (their plain results, which
+ * depend on the file system, are not compared).
+ */
+DQ_TC(srw_p3_writes_xattr_acl);
+ATF_TC_BODY(srw_p3_writes_xattr_acl, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	int i;
+
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("D/sub"));
+	mkfile(at("D/f"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step(&s, K_XSET, "/D/f", 0);		/* 1-5: refused */
+	step(&s, K_XDEL, "/D/f", 0);
+	step(&s, K_XSET_LINK, "/D/f", 0);
+	step(&s, K_ASET, "/D/f", 0);
+	step(&s, K_ADEL_DEF, "/D/sub", 0);
+	step(&s, K_XGET, "/D/f", 0);		/* 6-9: posted */
+	step(&s, K_XLIST, "/D/f", 0);
+	step(&s, K_AGET, "/D/f", 0);
+	step(&s, K_ACHECK, "/D/f", 0);
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE | DQ_STANDING_F_WRITES,
+	    OP(XATTR) | OP(ACL), DQ_STANDING_ERRNO, EACCES);
+	run_steps(&c, &s, &r);
+	for (i = 1; i <= 5; i++)
+		CHECK_RR(&r, i, EACCES);
+	/* The four reads posted, one event each; the writes none. */
+	ATF_CHECK_EQ(2, nposted(&c, DQ_ROP_XATTR, "/D/f"));
+	ATF_CHECK_EQ(2, nposted(&c, DQ_ROP_ACL, "/D/f"));
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_ACL, "/D/sub"));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(5, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P4 (and SR-P10's count): an ERRNO RENAME|LINK subtree rule refuses a
+ * rename and a link into the subtree (the event is posted with its
+ * source, then refused after the destination's lookup) and out of it (at
+ * the consultation, unposted, Q-W2); a rename elsewhere posts and runs.
+ * dq_dtrace_test counts dq:::standing-match for this case.
+ */
+DQ_TC(srw_p4_twopath_sides);
+ATF_TC_BODY(srw_p4_twopath_sides, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	int i;
+
+	wd_init();
+	mkdirs(at("D"));
+	mkfile(at("D/in.f"));
+	mkdirs(at("w"));
+	mkfile(at("w/out.f"));
+	mkfile(at("w/a.f"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step2(&s, K_RENAME, "/w/out.f", "/D/x");	/* 1: in */
+	step2(&s, K_RENAME, "/D/in.f", "/w/y");		/* 2: out */
+	step2(&s, K_LINK, "/w/a.f", "/D/l");		/* 3: in */
+	step2(&s, K_LINK, "/D/in.f", "/w/l2");		/* 4: out */
+	step2(&s, K_RENAME, "/w/a.f", "/w/b.f");	/* 5: elsewhere */
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(RENAME) | OP(LINK),
+	    DQ_STANDING_ERRNO, EACCES);
+	run_steps(&c, &s, &r);
+	for (i = 1; i <= 4; i++)
+		CHECK_RR(&r, i, EACCES);
+	CHECK_RR(&r, 5, 0);
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/w/out.f", "/D/x"));
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_RENAME, "/D/in.f"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_LINK, "/w/a.f", "/D/l"));
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_LINK, "/D/in.f"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/w/a.f", "/w/b.f"));
+	ATF_CHECK_EQ(0, access(at("w/out.f"), F_OK));
+	ATF_CHECK_EQ(0, access(at("D/in.f"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("D/x"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("D/l"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("w/y"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("w/l2"), F_OK));
+	ATF_CHECK_EQ(0, access(at("w/b.f"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(4, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	ATF_CHECK_EQ_MSG(0, pass, "ds2_standing_pass %ju", (uintmax_t)pass);
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P5: the errno order of 2.4.  A source refusal comes at the
+ * consultation; a destination refusal after the destination's lookup:
+ * after the source's and the destination's own errors (ENOENT, ENOTDIR,
+ * link's EPERM for a directory) and before EEXIST, EISDIR and EXDEV.
+ */
+#define	SRW_P5_MNT	"m"
+
+static int
+srw_mount_tmpfs(const char *dir)
+{
+	struct iovec iov[4];
+
+	iov[0].iov_base = __DECONST(char *, "fstype");
+	iov[0].iov_len = sizeof("fstype");
+	iov[1].iov_base = __DECONST(char *, "tmpfs");
+	iov[1].iov_len = sizeof("tmpfs");
+	iov[2].iov_base = __DECONST(char *, "fspath");
+	iov[2].iov_len = sizeof("fspath");
+	iov[3].iov_base = __DECONST(char *, dir);
+	iov[3].iov_len = strlen(dir) + 1;
+	return (nmount(iov, 4, 0));
+}
+
+DQ_TC_CLEANUP(srw_p5_twopath_order);
+ATF_TC_BODY(srw_p5_twopath_order, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+
+	wd_init();
+	mkdirs(at("S"));
+	mkdirs(at("S/ask"));
+	mkfile(at("S/f"));
+	mkfile(at("S/ask/f"));
+	mkdirs(at("D"));
+	mkfile(at("D/exists"));
+	mkdirs(at("D/adir"));
+	mkdirs(at("w"));
+	mkfile(at("w/file"));
+	mkdirs(at("w/dir"));
+	mkfile(at("w/g"));
+	mkdirs(at(SRW_P5_MNT));
+	ATF_REQUIRE_MSG(srw_mount_tmpfs(at(SRW_P5_MNT)) == 0, "tmpfs: %s",
+	    strerror(errno));
+	mkfile(at(SRW_P5_MNT "/t"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step2(&s, K_RENAME, "/S/f", "/D/x");			/* (a) 1 */
+	step2(&s, K_RENAME, "/S/ask/f", "/D/y");		/* (b) 2 */
+	step2(&s, K_RENAME, "/nonexistent", "/D/z");		/* (c) 3 */
+	step2(&s, K_RENAME, "/w/file/x", "/D/z");		/* (d) 4 */
+	step2(&s, K_LINK, "/w/dir", "/D/l");			/* (e) 5 */
+	step2(&s, K_RENAME_NOREPLACE, "/w/g", "/D/exists");	/* (f) 6 */
+	step2(&s, K_LINK, "/w/g", "/D/exists");			/* (g) 7 */
+	step2(&s, K_RENAME, "/w/g", "/D/adir");			/* (h) 8 */
+	step2(&s, K_RENAME, "/" SRW_P5_MNT "/t", "/D/t");	/* (i) 9 */
+	dqt_init(&c);
+	(void)wd_rule(&c, "/S", DQ_STANDING_F_SUBTREE, OP(RENAME),
+	    DQ_STANDING_ERRNO, EPERM);
+	(void)wd_rule(&c, "/S/ask", DQ_STANDING_F_SUBTREE, OP(RENAME),
+	    DQ_STANDING_ASK, 0);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(RENAME) | OP(LINK),
+	    DQ_STANDING_ERRNO, EACCES);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 1, EPERM);
+	CHECK_RR(&r, 2, EACCES);
+	CHECK_RR(&r, 3, ENOENT);
+	CHECK_RR(&r, 4, ENOTDIR);
+	CHECK_RR(&r, 5, EPERM);
+	CHECK_RR(&r, 6, EACCES);
+	CHECK_RR(&r, 7, EACCES);
+	CHECK_RR(&r, 8, EACCES);
+	CHECK_RR(&r, 9, EACCES);
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_RENAME, "/S/f"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/S/ask/f", "/D/y"));
+	ATF_CHECK_EQ(0, access(at("S/f"), F_OK));
+	ATF_CHECK_EQ(0, access(at("S/ask/f"), F_OK));
+	ATF_CHECK_EQ(0, access(at("w/g"), F_OK));
+	ATF_CHECK_EQ(0, access(at(SRW_P5_MNT "/t"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(6, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	dqt_fini(&c);
+	(void)unmount(at(SRW_P5_MNT), MNT_FORCE);
+}
+ATF_TC_CLEANUP(srw_p5_twopath_order, tc)
+{
+	char p[PATH_MAX];
+
+	if (getcwd(p, sizeof(p)) != NULL &&
+	    strlcat(p, "/" SRW_P5_MNT, sizeof(p)) < sizeof(p))
+		(void)unmount(p, MNT_FORCE);
+}
+
+/*
+ * SR-P6: symbolic links on the destination's walk.  The event's text
+ * matches no rule and posts; the controller passes it; the destination
+ * check, on the directory the walk reached, refuses it.  On dev the rule
+ * is EINVAL at its add (and with no rule, all three move: SR-P0's shape).
+ */
+DQ_TC(srw_p6_twopath_dest_symlink);
+ATF_TC_BODY(srw_p6_twopath_dest_symlink, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	int i;
+
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("w"));
+	mkfile(at("w/x"));
+	mkfile(at("w/f"));
+	ATF_REQUIRE_EQ(0, symlink("/D", at("w/lnk")));
+	ATF_REQUIRE_EQ(0, symlink("../D", at("w/rlnk")));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step2(&s, K_RENAME, "/w/x", "/w/lnk/x");
+	step2(&s, K_RENAME, "/w/x", "/w/rlnk/x");
+	step2(&s, K_LINK, "/w/f", "/w/lnk/g");
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(RENAME) | OP(LINK),
+	    DQ_STANDING_ERRNO, EACCES);
+	run_steps(&c, &s, &r);
+	for (i = 1; i <= 3; i++)
+		CHECK_RR(&r, i, EACCES);
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/w/x", "/w/lnk/x"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/w/x", "/w/rlnk/x"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_LINK, "/w/f", "/w/lnk/g"));
+	ATF_CHECK_EQ(-1, access(at("D/x"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("D/g"), F_OK));
+	ATF_CHECK_EQ(0, access(at("w/x"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(3, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P8 (Q-W1): relative names are refused through their start hint by
+ * ERRNO rules: a mkdir from a working directory in the subtree, a creating
+ * openat from a descriptor of it; a name with ".." posts; a PASS rule
+ * never decides a relative name (it posts).
+ */
+DQ_TC(srw_p8_relative_refusals);
+ATF_TC_BODY(srw_p8_relative_refusals, tc)
+{
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("sib"));
+	mkdirs(at("P"));
+	mkfile(at("P/f"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);				/* 0 */
+	step(&s, K_CHDIR, "/D", 0);				/* 1 */
+	step(&s, K_MKDIR, "x", 0);				/* 2 */
+	step(&s, K_DIRFD, "/D", 0);				/* 3 */
+	step(&s, K_OPENAT, "y", O_WRONLY | O_CREAT);		/* 4 */
+	step(&s, K_CHDIR, "/sib", 0);				/* 5 */
+	step(&s, K_MKDIR, "../D/z", 0);				/* 6 */
+	step(&s, K_CHDIR, "/P", 0);				/* 7 */
+	step(&s, K_STAT, "f", 0);				/* 8 */
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(MKDIR),
+	    DQ_STANDING_ERRNO, EACCES);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE | DQ_STANDING_F_WRITES,
+	    OP(OPEN), DQ_STANDING_ERRNO, EACCES);
+	(void)wd_rule(&c, "/P", DQ_STANDING_F_SUBTREE, OP(STAT),
+	    DQ_STANDING_PASS, 0);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 2, EACCES);
+	CHECK_RR(&r, 4, EACCES);
+	CHECK_RR(&r, 6, 0);
+	CHECK_RR(&r, 8, 0);
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_MKDIR, "x"));
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_OPEN, "y"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_MKDIR, "../D/z"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_STAT, "f"));
+	ATF_CHECK_EQ(-1, access(at("D/x"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("D/y"), F_OK));
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P9: the new EINVAL causes, in the add's first group, and EEXIST by
+ * (operation, class).
+ */
+DQ_TC(srw_p9_writes_validation);
+ATF_TC_BODY(srw_p9_writes_validation, tc)
+{
+	struct dqt_ctl c;
+
+	wd_init();
+	dqt_init(&c);
+	ATF_CHECK_EQ(EINVAL, wd_rule_errno(&c, "/v", DQ_STANDING_F_WRITES |
+	    DQ_STANDING_F_OPEN_WRITE, OP(OPEN), DQ_STANDING_ERRNO, EACCES));
+	ATF_CHECK_EQ(EINVAL, wd_rule_errno(&c, "/v", DQ_STANDING_F_WRITES,
+	    OP(STAT) | OP(ACCESS), DQ_STANDING_ERRNO, EACCES));
+	ATF_CHECK_EQ(EINVAL, wd_rule_errno(&c, "/v", 0, OP(RENAME),
+	    DQ_STANDING_PASS, 0));
+	ATF_CHECK_EQ(EINVAL, wd_rule_errno(&c, "/v", 0, OP(LINK) | OP(STAT),
+	    DQ_STANDING_PASS, 0));
+	/* EINVAL before the root: a bad descriptor is not reached. */
+	ATF_CHECK_ERRNO(EINVAL, dq_standing_add(c.q, 1000, "/v",
+	    DQ_STANDING_F_WRITES, OP(STAT), DQ_STANDING_ERRNO, EACCES,
+	    NULL) == -1);
+	/* Accepted. */
+	ATF_CHECK_EQ(0, wd_rule_errno(&c, "/r", 0, OP(RENAME) | OP(LINK),
+	    DQ_STANDING_ERRNO, EACCES));
+	ATF_CHECK_EQ(0, wd_rule_errno(&c, "/a", 0, OP(RENAME),
+	    DQ_STANDING_ASK, 0));
+	ATF_CHECK_EQ(0, wd_rule_errno(&c, "/w", DQ_STANDING_F_WRITES,
+	    OP(STAT) | OP(OPEN), DQ_STANDING_ERRNO, EACCES));
+	/* Reads pass, writes refused, on one path: disjoint classes. */
+	ATF_CHECK_EQ(0, wd_rule_errno(&c, "/e", DQ_STANDING_F_SUBTREE,
+	    OP(OPEN), DQ_STANDING_PASS, 0));
+	ATF_CHECK_EQ(0, wd_rule_errno(&c, "/e", DQ_STANDING_F_SUBTREE |
+	    DQ_STANDING_F_WRITES, OP(OPEN), DQ_STANDING_ERRNO, EACCES));
+	/* OPEN_WRITE covers writes too: EEXIST. */
+	ATF_CHECK_EQ(0, wd_rule_errno(&c, "/e2", DQ_STANDING_F_OPEN_WRITE,
+	    OP(OPEN), DQ_STANDING_PASS, 0));
+	ATF_CHECK_EQ(EEXIST, wd_rule_errno(&c, "/e2", DQ_STANDING_F_WRITES,
+	    OP(OPEN), DQ_STANDING_ERRNO, EACCES));
+	/* A WRITES MKDIR rule and a plain MKDIR rule share the write class. */
+	ATF_CHECK_EQ(0, wd_rule_errno(&c, "/e3", 0, OP(MKDIR),
+	    DQ_STANDING_ASK, 0));
+	ATF_CHECK_EQ(EEXIST, wd_rule_errno(&c, "/e3", DQ_STANDING_F_WRITES,
+	    OP(MKDIR), DQ_STANDING_ERRNO, EACCES));
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P11: ".." in a symbolic link or a name on the destination cannot hide
+ * the folder: the destination check names the directory the walk reached.
+ * Any text-matching destination check (rev 1 of the design) passes these.
+ */
+DQ_TC(srw_p11_dotdot_dest_bypass);
+ATF_TC_BODY(srw_p11_dotdot_dest_bypass, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	int dfd;
+
+	wd_init();
+	mkdirs(at("Capabilities"));
+	mkdirs(at("Capabilities/System"));
+	mkdirs(at("Capabilities/Apps"));
+	mkdirs(at("tmp"));
+	mkdirs(at("w"));
+	mkdirs(at("w/x.cap"));
+	mkdirs(at("w/y.cap"));
+	mkdirs(at("w/z.cap"));
+	ATF_REQUIRE_EQ(0, symlink("../Capabilities/Apps", at("w/rlnk")));
+	ATF_REQUIRE_EQ(0, symlink("/tmp/../Capabilities/Apps", at("w/alnk")));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step2(&s, K_RENAME, "/w/x.cap", "/w/rlnk/x.cap");
+	step2(&s, K_RENAME, "/w/y.cap", "/w/alnk/y.cap");
+	step(&s, K_CHDIR, "/w", 0);
+	step2(&s, K_RENAME, "z.cap", "../Capabilities/Apps/z.cap");
+	dqt_init(&c);
+	dfd = open(wd, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(dfd >= 0);
+	ATF_REQUIRE_EQ_MSG(0, dq_standing_add_defaults(c.q, dfd, NULL, NULL),
+	    "dq_standing_add_defaults: %s", strerror(errno));
+	(void)close(dfd);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 1, EACCES);
+	CHECK_RR(&r, 2, EACCES);
+	CHECK_RR(&r, 4, EACCES);
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/w/x.cap",
+	    "/w/rlnk/x.cap"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/w/y.cap",
+	    "/w/alnk/y.cap"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "z.cap",
+	    "../Capabilities/Apps/z.cap"));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/x.cap"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/y.cap"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Capabilities/Apps/z.cap"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(3, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P12 (Q-W4): a destination directory that cannot be named under the
+ * process root fails closed (EACCES, counted) for a queue with a refusing
+ * RENAME rule, here an unrelated directory made unnameable by the test
+ * knob; without the knob the same rename runs.
+ */
+#define	DEST_NAME_FAIL	"debug.dq.dest_name_fail"
+#define	DEST_SMR_ABORT	"debug.dq.dest_smr_abort"
+
+static void
+knob_set(const char *name, u_int v)
+{
+
+	ATF_REQUIRE_MSG(sysctlbyname(name, NULL, NULL, &v, sizeof(v)) == 0,
+	    "%s: %s", name, strerror(errno));
+}
+
+static u_int
+knob_get(const char *name)
+{
+	size_t len;
+	u_int v;
+
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0, "%s: %s",
+	    name, strerror(errno));
+	return (v);
+}
+
+DQ_TC_CLEANUP(srw_p12_dest_unnamed_fail_closed);
+ATF_TC_BODY(srw_p12_dest_unnamed_fail_closed, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+
+	dqt_require_fault_knob(DEST_NAME_FAIL);
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("u"));
+	mkfile(at("a"));
+	mkfile(at("b"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step2(&s, K_RENAME, "/a", "/u/a");
+	step2(&s, K_RENAME, "/b", "/u/b");
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(RENAME),
+	    DQ_STANDING_ERRNO, EACCES);
+	knob_set(DEST_NAME_FAIL, 1);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 1, EACCES);
+	CHECK_RR(&r, 2, 0);
+	ATF_CHECK_EQ(0u, knob_get(DEST_NAME_FAIL));
+	ATF_CHECK_EQ(0, access(at("a"), F_OK));
+	ATF_CHECK_EQ(0, access(at("u/b"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(1, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	dqt_fini(&c);
+}
+ATF_TC_CLEANUP(srw_p12_dest_unnamed_fail_closed, tc)
+{
+	u_int zero;
+
+	zero = 0;
+	(void)sysctlbyname(DEST_NAME_FAIL, NULL, NULL, &zero, sizeof(zero));
+}
+
+/*
+ * SR-P13: the slow path.  With the lock-free walk made to give up once,
+ * the destination is named with no lock held and the call redone (a fresh
+ * walk decides); twice, the settled name decides.  Either way a rename
+ * into the subtree is refused and one elsewhere runs, and the controller
+ * sees each RENAME once: the redo replays the lookups' answers.
+ */
+DQ_TC_CLEANUP(srw_p13_dest_slow_path);
+ATF_TC_BODY(srw_p13_dest_slow_path, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	u_int aborts;
+
+	dqt_require_fault_knob(DEST_SMR_ABORT);
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("u"));
+	mkfile(at("a"));
+	mkfile(at("b"));
+	dqt_init(&c);
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(RENAME),
+	    DQ_STANDING_ERRNO, EACCES);
+	for (aborts = 1; aborts <= 2; aborts++) {
+		memset(&s, 0, sizeof(s));
+		step(&s, K_CHROOT, wd, 0);
+		step2(&s, K_RENAME, aborts == 1 ? "/a" : "/b",
+		    aborts == 1 ? "/D/a" : "/D/b");
+		knob_set(DEST_SMR_ABORT, aborts);
+		run_steps(&c, &s, &r);
+		CHECK_RR(&r, 1, EACCES);
+		ATF_CHECK_EQ_MSG(0u, knob_get(DEST_SMR_ABORT), "aborts %u",
+		    aborts);
+		memset(&s, 0, sizeof(s));
+		step(&s, K_CHROOT, wd, 0);
+		step2(&s, K_RENAME, aborts == 1 ? "/a" : "/b",
+		    aborts == 1 ? "/u/a" : "/u/b");
+		knob_set(DEST_SMR_ABORT, aborts);
+		run_steps(&c, &s, &r);
+		CHECK_RR(&r, 1, 0);
+	}
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/a", "/D/a"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/a", "/u/a"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/b", "/D/b"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/b", "/u/b"));
+	ATF_CHECK_EQ(-1, access(at("D/a"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("D/b"), F_OK));
+	ATF_CHECK_EQ(0, access(at("u/a"), F_OK));
+	ATF_CHECK_EQ(0, access(at("u/b"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(2, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	dqt_fini(&c);
+}
+ATF_TC_CLEANUP(srw_p13_dest_slow_path, tc)
+{
+	u_int zero;
+
+	zero = 0;
+	(void)sysctlbyname(DEST_SMR_ABORT, NULL, NULL, &zero, sizeof(zero));
+}
+
+/*
+ * SR-P14 (R-L5): on a kernel that refuses WRITES and the two-path
+ * operations (an older one, here the test knob) dq_standing_add_defaults
+ * installs FK2's set and says so; FK2's refusals hold and the new ones
+ * post.
+ */
+#define	REFUSE_WRITES	"debug.dq.standing_refuse_writes"
+
+DQ_TC_CLEANUP(srw_p14_fallback_old_kernel);
+ATF_TC_BODY(srw_p14_fallback_old_kernel, tc)
+{
+	uint64_t ids[DQ_STANDING_DEFAULTS];
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	uint32_t set;
+	int dfd;
+
+	dqt_require_fault_knob(REFUSE_WRITES);
+	wd_init();
+	mkdirs(at("Capabilities"));
+	mkdirs(at("Capabilities/System"));
+	mkdirs(at("Capabilities/Apps"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step(&s, K_MKDIR, DQ_STANDING_SB_APPS "/a.cap", 0);
+	step(&s, K_OPEN, DQ_STANDING_SB_APPS "/x", O_WRONLY | O_CREAT);
+	dqt_init(&c);
+	dfd = open(wd, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(dfd >= 0);
+	knob_set(REFUSE_WRITES, 1);
+	set = 0;
+	ATF_REQUIRE_EQ_MSG(0, dq_standing_add_defaults(c.q, dfd, ids, &set),
+	    "dq_standing_add_defaults: %s", strerror(errno));
+	(void)close(dfd);
+	ATF_CHECK_EQ(0u, knob_get(REFUSE_WRITES));
+	ATF_CHECK_EQ_MSG((uint32_t)DQ_STANDING_DEFAULTS_FK2, set,
+	    "the set installed: %u", set);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 1, EACCES);
+	CHECK_RR(&r, 2, 0);
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_OPEN, DQ_STANDING_SB_APPS "/x"));
+	dqt_fini(&c);
+}
+ATF_TC_CLEANUP(srw_p14_fallback_old_kernel, tc)
+{
+	u_int zero;
+
+	zero = 0;
+	(void)sysctlbyname(REFUSE_WRITES, NULL, NULL, &zero, sizeof(zero));
+}
+
+/*
+ * SR-P15 (Q-W5, review 3 L1 and L2): a refusing subtree rule also refuses
+ * the operations it names on a proper ancestor of its path: (a) renaming
+ * it, (b) removing it, (c) renaming onto a missing one, (f) a symbolic
+ * link at a missing one; (d) a sibling posts; (e) an ASK on the ancestor
+ * does not reopen it; (g) a rule naming only MKDIR does not refuse a
+ * rename of its ancestor.
+ */
+DQ_TC(srw_p15_ancestor_swap);
+ATF_TC_BODY(srw_p15_ancestor_swap, tc)
+{
+	uint64_t pass, deny;
+	struct dqt_ctl c;
+	struct steps s;
+	struct sres r;
+	int dfd;
+
+	wd_init();
+	mkdirs(at("Capabilities"));
+	mkdirs(at("Capabilities/System"));
+	mkdirs(at("Capabilities/Apps"));
+	mkdirs(at("tmp"));
+	mkdirs(at("tmp/C"));
+	mkdirs(at("M"));
+	mkdirs(at("M/sub"));
+	memset(&s, 0, sizeof(s));
+	step(&s, K_CHROOT, wd, 0);
+	step2(&s, K_RENAME, "/Capabilities", "/CapOld");	/* (a) 1 */
+	step(&s, K_RMDIR, "/Capabilities", 0);			/* (b) 2 */
+	step2(&s, K_RENAME, "/tmp/C", "/Anc");			/* (c) 3 */
+	step(&s, K_MKDIR, "/Capabilities2", 0);			/* (d) 4 */
+	step2(&s, K_SYMLINK_TO, "/Anc", "/tmp/C");		/* (f) 5 */
+	step2(&s, K_RENAME, "/M", "/M2");			/* (g) 6 */
+	dqt_init(&c);
+	dfd = open(wd, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(dfd >= 0);
+	ATF_REQUIRE_EQ_MSG(0, dq_standing_add_defaults(c.q, dfd, NULL, NULL),
+	    "dq_standing_add_defaults: %s", strerror(errno));
+	(void)close(dfd);
+	/* (e) an ASK on the ancestor itself. */
+	(void)wd_rule(&c, "/Capabilities", 0, OP(RENAME) | OP(RMDIR),
+	    DQ_STANDING_ASK, 0);
+	/* (c), (f): a rule under a missing ancestor. */
+	(void)wd_rule(&c, "/Anc/Apps", DQ_STANDING_F_SUBTREE,
+	    OP(RENAME) | OP(SYMLINK), DQ_STANDING_ERRNO, EACCES);
+	/* (g) */
+	(void)wd_rule(&c, "/M/sub", DQ_STANDING_F_SUBTREE, OP(MKDIR),
+	    DQ_STANDING_ERRNO, EACCES);
+	run_steps(&c, &s, &r);
+	CHECK_RR(&r, 1, EACCES);
+	CHECK_RR(&r, 2, EACCES);
+	CHECK_RR(&r, 3, EACCES);
+	CHECK_RR(&r, 4, 0);
+	CHECK_RR(&r, 5, EACCES);
+	CHECK_RR(&r, 6, 0);
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_RENAME, "/Capabilities"));
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_RMDIR, "/Capabilities"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/tmp/C", "/Anc"));
+	ATF_CHECK_EQ(1, nposted(&c, DQ_ROP_MKDIR, "/Capabilities2"));
+	ATF_CHECK_EQ(0, nposted(&c, DQ_ROP_SYMLINK, "/Anc"));
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, "/M", "/M2"));
+	ATF_CHECK_EQ(0, access(at("Capabilities/Apps"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("CapOld"), F_OK));
+	ATF_CHECK_EQ(-1, access(at("Anc"), F_OK));
+	ATF_CHECK_EQ(0, access(at("tmp/C"), F_OK));
+	stats2(&c, &pass, &deny);
+	ATF_CHECK_EQ_MSG(4, deny, "ds2_standing_deny %ju", (uintmax_t)deny);
+	dqt_fini(&c);
+}
+
+/*
+ * SR-P17 (implementation review 1 I-M1): the stored destination of a redo
+ * is never released under the rename's vnode locks.  The lock-free walk
+ * gives up once, the rename parks after naming the directory A with no
+ * lock held; meanwhile A is removed and a new directory made at its name;
+ * the redo then walks to the new directory, and the reference to A (its
+ * last: A is unlinked) is dropped only after the call's vnodes are
+ * unlocked.  The rename lands in the new directory, nothing hangs, and the
+ * controller is asked once (the redo replays its answer).
+ *
+ * What this pin does not show by itself (review 2 L1): vnode locks are
+ * DUPOK, so WITNESS stays silent for a same-type pair, and an unlocked A
+ * makes a vrele under the call's locks pass here too.  The unlocked
+ * release is guarded by WITNESS_WARN in dqres_dest_release, which panics a
+ * WITNESS kernel when a caller holds a vnode lock; this case drives that
+ * release, so on a WITNESS test kernel it fails if the release moves back
+ * under the locks (shown red once with forget calling release).
+ */
+#define	SRW_PARK_WAIT_MS	(300 * 1000)
+
+struct srw_p17 {
+	char	 from[256], to[256];
+};
+
+static void
+c_srw_p17(void *arg, void *result)
+{
+	const struct srw_p17 *a = arg;
+	struct dqt_rr *rr = result;
+
+	DQT_RR(*rr, rename(a->from, a->to));
+}
+
+DQ_TC_CLEANUP(srw_p17_dest_stale_released_unlocked);
+ATF_TC_BODY(srw_p17_dest_stale_released_unlocked, tc)
+{
+	struct dqt_achild ch;
+	struct srw_p17 a;
+	struct dqt_ctl c;
+	struct dqt_rr rr;
+	struct stat st1, st2;
+
+	dqt_require_fault_knob(DEST_SMR_ABORT);
+	dqt_require_fault_knob(DQT_HOOK_DEST);
+	wd_init();
+	mkdirs(at("D"));
+	mkdirs(at("p"));
+	mkdirs(at("p/A"));
+	mkfile(at("f"));
+	ATF_REQUIRE_EQ(0, stat(at("p/A"), &st1));
+	memset(&a, 0, sizeof(a));
+	strlcpy(a.from, at("f"), sizeof(a.from));
+	strlcpy(a.to, at("p/A/f"), sizeof(a.to));
+	dqt_init(&c);
+	/* A RENAME rule elsewhere makes the destination check run. */
+	(void)wd_rule(&c, "/D", DQ_STANDING_F_SUBTREE, OP(RENAME),
+	    DQ_STANDING_ERRNO, EACCES);
+	knob_set(DEST_SMR_ABORT, 1);
+	dqt_hook_arm(DQT_HOOK_DEST, 1);
+	dqt_attach_spawn(&c, &ch, c_srw_p17, &a);
+	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_DEST, 1, SRW_PARK_WAIT_MS),
+	    "the rename did not park after naming its destination");
+	/* A goes; a new directory takes its name. */
+	ATF_REQUIRE_EQ(0, rmdir(at("p/A")));
+	mkdirs(at("p/A"));
+	ATF_REQUIRE_EQ(0, stat(at("p/A"), &st2));
+	ATF_REQUIRE(st1.st_ino != st2.st_ino || st1.st_gen != st2.st_gen);
+	dqt_hook_release(DQT_HOOK_DEST);
+	memset(&rr, 0, sizeof(rr));
+	dqt_attach_collect(&ch, &rr, sizeof(rr));
+	ATF_CHECK_EQ_MSG(0, rr.err, "rename: %s", strerror(rr.err));
+	ATF_CHECK_EQ(0, access(at("p/A/f"), F_OK));
+	ATF_CHECK_EQ(0u, knob_get(DEST_SMR_ABORT));
+	/* The controller was asked once: the redo replayed its answer. */
+	ATF_CHECK_EQ(1, nposted2(&c, DQ_ROP_RENAME, a.from, a.to));
+	dqt_fini(&c);
+}
+ATF_TC_CLEANUP(srw_p17_dest_stale_released_unlocked, tc)
+{
+	u_int zero;
+
+	zero = 0;
+	(void)sysctlbyname(DEST_SMR_ABORT, NULL, NULL, &zero, sizeof(zero));
+	dqt_hooks_cleanup();
+}
+
+/*
+ * SR-P18 (implementation review 1 I-M2): an unsupervised link(2) that
+ * takes a file system's ERELOOKUP retry with a signal pending is not
+ * interrupted, as upstream's: the retry runs, the link is made, and the
+ * signal is delivered after it (no EINTR).  The retry is simulated by the
+ * test knob debug.dq.link_relookup, keyed to the child's pid so that no
+ * other process's link takes it, which posts SIGUSR1 to the process as
+ * it returns ERELOOKUP; softupdates gives no deterministic one.  The
+ * handler is installed without SA_RESTART, so an interrupted link would
+ * fail EINTR.
+ */
+#define	LINK_RELOOKUP	"debug.dq.link_relookup"
+
+static volatile sig_atomic_t srw_p18_got;
+
+static void
+srw_p18_handler(int sig __unused)
+{
+
+	srw_p18_got++;
+}
+
+struct srw_p18 {
+	char	 from[256], to[256];
+};
+
+struct srw_p18_res {
+	struct dqt_rr	 rr;
+	int		 got;
+};
+
+static void
+c_srw_p18(void *arg, void *result)
+{
+	const struct srw_p18 *a = arg;
+	struct srw_p18_res *r = result;
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = srw_p18_handler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;			/* no SA_RESTART */
+	if (sigaction(SIGUSR1, &sa, NULL) != 0)
+		_exit(2);
+	knob_set(LINK_RELOOKUP, (u_int)getpid());
+	DQT_RR(r->rr, link(a->from, a->to));
+	r->got = srw_p18_got;
+}
+
+DQ_TC_CLEANUP(srw_p18_link_relookup_not_interrupted);
+ATF_TC_BODY(srw_p18_link_relookup_not_interrupted, tc)
+{
+	struct srw_p18_res r;
+	struct srw_p18 a;
+
+	dqt_require_fault_knob(LINK_RELOOKUP);
+	wd_init();
+	mkfile(at("lf"));
+	memset(&a, 0, sizeof(a));
+	strlcpy(a.from, at("lf"), sizeof(a.from));
+	strlcpy(a.to, at("lf2"), sizeof(a.to));
+	memset(&r, 0, sizeof(r));
+	/* Unsupervised: a plain child, no queue. */
+	dqt_run_child(c_srw_p18, &a, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(0, r.rr.err, "link: %s", strerror(r.rr.err));
+	ATF_CHECK_EQ(0, access(at("lf2"), F_OK));
+	ATF_CHECK_EQ_MSG(1, r.got, "SIGUSR1 delivered %d times", r.got);
+	ATF_CHECK_EQ(0u, knob_get(LINK_RELOOKUP));
+}
+ATF_TC_CLEANUP(srw_p18_link_relookup_not_interrupted, tc)
+{
+	u_int zero;
+
+	zero = 0;
+	(void)sysctlbyname(LINK_RELOOKUP, NULL, NULL, &zero, sizeof(zero));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2146,5 +3346,22 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, never_relaxes_capmode);
 	ATF_TP_ADD_TC(tp, emptypath_same);
 	ATF_TP_ADD_TC(tp, defaults_install_folders);
+	ATF_TP_ADD_TC(tp, srw_p0_fk2_rules_post_twopath);
+	ATF_TP_ADD_TC(tp, srw_p1_writes_open_class);
+	ATF_TP_ADD_TC(tp, srw_p2_opath_wronly_is_read);
+	ATF_TP_ADD_TC(tp, srw_p2b_creat_directory_is_read);
+	ATF_TP_ADD_TC(tp, srw_p3_writes_xattr_acl);
+	ATF_TP_ADD_TC(tp, srw_p4_twopath_sides);
+	ATF_TP_ADD_TC(tp, srw_p5_twopath_order);
+	ATF_TP_ADD_TC(tp, srw_p6_twopath_dest_symlink);
+	ATF_TP_ADD_TC(tp, srw_p8_relative_refusals);
+	ATF_TP_ADD_TC(tp, srw_p9_writes_validation);
+	ATF_TP_ADD_TC(tp, srw_p11_dotdot_dest_bypass);
+	ATF_TP_ADD_TC(tp, srw_p12_dest_unnamed_fail_closed);
+	ATF_TP_ADD_TC(tp, srw_p13_dest_slow_path);
+	ATF_TP_ADD_TC(tp, srw_p14_fallback_old_kernel);
+	ATF_TP_ADD_TC(tp, srw_p15_ancestor_swap);
+	ATF_TP_ADD_TC(tp, srw_p17_dest_stale_released_unlocked);
+	ATF_TP_ADD_TC(tp, srw_p18_link_relookup_not_interrupted);
 	return (atf_no_error());
 }

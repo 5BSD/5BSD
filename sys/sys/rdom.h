@@ -46,6 +46,14 @@ enum rdom_charge_state {
 #define	RDOM_CAP_CPU_BANDWIDTH	0x1ULL
 #define	RDOM_CAP_CPU_WEIGHT	0x2ULL
 #define	RDOM_CAP_MEMORY		0x4ULL
+/*
+ * A quota may be set on a domain and on its ancestors and descendants: the
+ * effective quota of a thread is the least over its chain (up to
+ * RDOM_CPU_NEST_MAX limited levels).  Without this bit a kernel allows one
+ * quota per chain.  A consumer that needs pod and container limits requires
+ * it together with RDOM_CAP_CPU_BANDWIDTH.
+ */
+#define	RDOM_CAP_CPU_NESTED	0x8ULL
 
 /* rdom_policy.knob */
 #define	RDOM_KNOB_CPU_BANDWIDTH	1
@@ -193,6 +201,9 @@ struct rdom_policy {
 #define	RDOM_CPU_PERIOD_MAX	1000000000ULL	/* 1 s */
 #define	RDOM_CPU_QUOTA_MIN	1000000ULL	/* 1 ms */
 #define	RDOM_CPU_QUOTA_MAX	(1ULL << 39)	/* about 550 s */
+
+/* The most limited levels on one chain (a quota at a fifth level is EBUSY). */
+#define	RDOM_CPU_NEST_MAX	4
 
 #define	RDOM_ROOT	_IOWR('R', 200, struct rdom_root)
 #define	RDOM_OPEN	_IOWR('R', 201, struct rdom_open)
@@ -378,25 +389,32 @@ void	rdom_mem_add_force(struct rdom *rd, uint64_t n);
 int	rdom_mem_sub(struct rdom *rd, uint64_t n);
 
 /*
- * CPU bandwidth (rdom(4), slice E2).  ULE timeshare only.  Per thread state
- * is the first member of the ULE td_sched, which follows struct thread.
- * rc_grp is the group (the quota domain on the process's chain) the thread
- * is charged to (valid for as long as the thread is a member of a domain at or
- * below the group's: moves only deepen and a domain is freed with no member);
- * rc_resolved is 0 when a policy event asks for the lookup again.  The
- * thread holds rc_credit nanoseconds of the group's budget, drawn in epoch
- * rc_epoch, only while it is running.  rc_t0 is the start of the run not yet
- * charged (0: none).  The scheduler fields are protected by the thread lock
- * or, for the running thread, by the CPU it runs on.
+ * CPU bandwidth (rdom(4), slices E2 and E2N).  ULE timeshare only.  Per
+ * thread state is the first member of the ULE td_sched, which follows struct
+ * thread.  rc_lv[] are the groups (the quota domains on the chain of the
+ * thread's process, innermost first, at most RDOM_CPU_NEST_MAX) the thread is
+ * charged to; each pointer is valid for as long as the thread is a member of
+ * a domain at or below the group's (moves only deepen and a domain is freed
+ * with no member).  rc_resolved is 0 when a policy event asks for the lookup
+ * again.  The thread holds, only while it is running, one credit of
+ * lv_credit nanoseconds of each group's budget, drawn in epoch lv_epoch of
+ * that group.  rc_t0 is the start of the run not yet charged (0: none): one
+ * cursor, the same run is charged to every level.  The scheduler fields are
+ * protected by the thread lock or, for the running thread, by the CPU it
+ * runs on.
  */
 struct rdom_cpu;
+struct td_rdomcpu_lvl {
+	struct rdom_cpu	*lv_grp;
+	uint64_t	 lv_credit;
+	u_int		 lv_epoch;
+};
 struct td_rdomcpu {
-	struct rdom_cpu	*rc_grp;
-	uint64_t	 rc_credit;
 	sbintime_t	 rc_t0;
 	u_int		 rc_resolved;
-	u_int		 rc_epoch;
 	u_int		 rc_parking;	/* in the park, sleep add to wake */
+	u_int		 rc_n;		/* levels in rc_lv */
+	struct td_rdomcpu_lvl rc_lv[RDOM_CPU_NEST_MAX];
 };
 #define	td_rdomcpu(td)	((struct td_rdomcpu *)((td) + 1))
 
@@ -421,7 +439,7 @@ void	rdom_cpu_unhook(struct rdom_cpu *g);
 void	rdom_cpu_destroy(struct rdom_cpu *g);
 
 /* The structure the groups hang on (kern_rdom.c). */
-struct rdom_cpu *rdom_cpu_chain(struct rdom *start);
+u_int	rdom_cpu_chain(struct rdom *start, struct rdom_cpu **out, u_int max);
 struct rdom_cpu *rdom_cpu_get(struct rdom *rd);
 bool	rdom_proc_within(struct proc *p, struct rdom *rd);
 int	rdom_cpu_claim(struct rdom *rd, struct rdom_cpu *fresh,
@@ -467,6 +485,8 @@ extern u_int rdom_faultinj_cmutate;
 extern u_int rdom_faultinj_cpu_hold;	/* the expiry timer does nothing */
 extern u_int rdom_faultinj_cpu_period_hold; /* so does the period timer */
 void	rdom_faultinj_cpu_parked(u_int n);	/* n went to sleep parked */
+void	rdom_faultinj_cpu_park_seen(void);	/* a parker saw no budget */
+void	rdom_faultinj_cpu_park_gate(void);	/* hold it while the test says */
 int	rdom_faultinj_cpu_ioctl(struct thread *td, caddr_t data);
 int	rdom_faultinj_cpu_op(struct rdom *rd, struct rdom_test_cpu *req);
 #endif

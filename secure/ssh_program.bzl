@@ -12,7 +12,7 @@ def ssh_program(name, srcs, deps = ["//secure/lib/libssh:ssh"], dynamic_deps = [
         additional_compiler_inputs = ["//secure/lib/libssh:ssh_build_config"],
         copts = ["-fPIE", "-include", "$(location //secure/lib/libssh:ssh_build_config)"],
         local_defines = ["OPENSSL_API_COMPAT=0x10100000L"] + select({"//tools/build/bazel/config:ldns_enabled": ["HAVE_LDNS=1"], "//conditions:default": []}) + select({"//tools/build/bazel/config:tcp_wrappers_enabled": ["LIBWRAP=1"], "//conditions:default": []}),
-        linkopts = ["-pie"] + nis_runtime_linkopts(), target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"] + target_compatible_with, visibility = ["//visibility:public"])
+        linkopts = ["-pie"] + nis_runtime_linkopts(), target_compatible_with = ["@platforms//os:freebsd"] + select({"@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [], "//conditions:default": ["@platforms//:incompatible"]}) + target_compatible_with, visibility = ["//visibility:public"])
     utility_installation(name = "install_manifest", program = name,
         manual = "//crypto/openssh:" + name + "." + man_section, package = "ssh", bindir = bindir, man_section = man_section, binary_mode = binary_mode, aliases = aliases, extra_entries = extra_entries)
     directories = {d: json.encode({"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=ssh", "dbg"]}) for d in ["/usr/lib/debug/usr", "/usr/lib/debug" + bindir]}

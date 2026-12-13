@@ -46,13 +46,17 @@ struct fp_req {
 	int32_t		fp_fd;
 	int32_t		fp_rootfd;
 	int32_t		fp_error;
-	int32_t		fp_pad;
+	int32_t		fp_mode;	/* 0 vn_fullpath_under, 1 its lock-free
+					   half (vn_fullpath_under_smr) */
 	char		fp_path[MAXPATHLEN];
 };
 
 #define	FP_SYSCTL	"debug.dq.fullpath_under"
 #define	FP_FAIL		"debug.dq.fullpath_fail"
 #define	FAST_LOOKUP	"vfs.cache.param.fast_lookup"
+#define	SMR_ABORT	"debug.dq.dest_smr_abort"
+
+static int walk_mode;		/* fp_mode of the next walks */
 
 /* The walk of path's file from rootfd: its errno; the path in out. */
 static int
@@ -69,6 +73,7 @@ walk(const char *path, int rootfd, char *out, size_t outlen)
 	memset(&r, 0, sizeof(r));
 	r.fp_fd = fd;
 	r.fp_rootfd = rootfd;
+	r.fp_mode = walk_mode;
 	len = sizeof(r);
 	ATF_REQUIRE_MSG(sysctlbyname(FP_SYSCTL, &r, &len, &r, sizeof(r)) == 0,
 	    "%s: %s", FP_SYSCTL, strerror(errno));
@@ -315,9 +320,116 @@ ATF_TC_CLEANUP(fullpath_under, tc)
 	tree_unmount();
 }
 
+/*
+ * SR-P16 (standing-rules-write-only-and-destinations.md, slice SR-W): the
+ * lock-free half of vn_fullpath_under alone (vn_fullpath_under_smr), the
+ * walk a rename or link destination check runs under the destination's
+ * vnode locks.  It is gated on vfs.cache.param.fast_lookup alone, not on
+ * the MAC lookup hooks that keep fast lookup off on 5BSD kernels, so these
+ * rows exercise its exits there: a directory under the root, the root, a
+ * mount crossed under the root, a directory outside (ENOENT, strict), a
+ * nullfs lower directory (ENOENT); the walk made to give up (-1); and with
+ * fast_lookup 0, -1 (the administrator's switch).  Directories only: a
+ * file has no ".." entry for the walk (the check names directories).
+ * Closes 2026-12-05-vn-fullpath-under-lockless-exits-untested.md.
+ */
+static int
+walk_smr(const char *path, int rootfd, char *out, size_t outlen)
+{
+	char abs[PATH_MAX];
+	int error, fd;
+
+	/*
+	 * Enter every name up from the global root in the cache, as the
+	 * lookup a destination check follows did.
+	 */
+	ATF_REQUIRE_MSG(realpath(path, abs) != NULL, "realpath %s: %s", path,
+	    strerror(errno));
+	fd = open(abs, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE_MSG(fd != -1, "open %s: %s", path, strerror(errno));
+	(void)close(fd);
+	walk_mode = 1;
+	error = walk(path, rootfd, out, outlen);
+	walk_mode = 0;
+	return (error);
+}
+
+ATF_TC_WITH_CLEANUP(fullpath_under_smr);
+ATF_TC_HEAD(fullpath_under_smr, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "SR-P16: vn_fullpath_under_smr gives "
+	    "the path of a directory under the root (also the root and across "
+	    "a mount point), ENOENT outside it and for a nullfs lower "
+	    "directory, -1 when it gives up or fast_lookup is 0, with MAC "
+	    "lookup hooks loaded");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(fullpath_under_smr, tc)
+{
+	char got[MAXPATHLEN];
+	u_int aborts;
+	size_t len;
+	int error, rootfd, saved;
+
+	dqt_require_fault_knob(SMR_ABORT);
+	tree_make();
+	ATF_REQUIRE_EQ(0, mkdir("R/mnt/d", 0755));
+	ATF_REQUIRE_EQ(0, mkdir("L/d", 0755));
+	saved = fast_lookup(1);
+	if (fast_lookup_active() != 0)
+		printf("vfs.cache.param.fast_lookup_active is 1: no MAC lookup "
+		    "hooks on this kernel\n");
+	rootfd = open("R", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(rootfd != -1);
+
+	error = walk_smr("R/sub", rootfd, got, sizeof(got));
+	ATF_CHECK_EQ_MSG(0, error, "under: %d", error);
+	ATF_CHECK_STREQ("/sub", got);
+	error = walk_smr("R", rootfd, got, sizeof(got));
+	ATF_CHECK_EQ_MSG(0, error, "the root: %d", error);
+	ATF_CHECK_STREQ("/", got);
+	error = walk_smr("R/mnt/d", rootfd, got, sizeof(got));
+	ATF_CHECK_EQ_MSG(0, error, "across a mount point: %d", error);
+	ATF_CHECK_STREQ("/mnt/d", got);
+	error = walk_smr("L", rootfd, got, sizeof(got));
+	ATF_CHECK_EQ_MSG(ENOENT, error, "outside: %d", error);
+	ATF_CHECK_STREQ("", got);
+	error = walk_smr("L/d", rootfd, got, sizeof(got));
+	ATF_CHECK_EQ_MSG(ENOENT, error, "nullfs lower: %d", error);
+	/* The walk made to give up: -1, the knob taken. */
+	aborts = 1;
+	ATF_REQUIRE_EQ(0, sysctlbyname(SMR_ABORT, NULL, NULL, &aborts,
+	    sizeof(aborts)));
+	error = walk_smr("R/sub", rootfd, got, sizeof(got));
+	ATF_CHECK_EQ_MSG(-1, error, "forced abort: %d", error);
+	len = sizeof(aborts);
+	ATF_REQUIRE_EQ(0, sysctlbyname(SMR_ABORT, &aborts, &len, NULL, 0));
+	ATF_CHECK_EQ(0u, aborts);
+	/* The administrator's switch. */
+	(void)fast_lookup(0);
+	error = walk_smr("R/sub", rootfd, got, sizeof(got));
+	ATF_CHECK_EQ_MSG(-1, error, "fast_lookup 0: %d", error);
+	/* No anonymous mount exists on this tree to walk from. */
+	printf("an anonymous mount: not pinnable on this tree\n");
+	(void)fast_lookup(saved);
+	(void)close(rootfd);
+	tree_unmount();
+}
+ATF_TC_CLEANUP(fullpath_under_smr, tc)
+{
+	int one;
+
+	one = 1;
+	(void)sysctlbyname(FAST_LOOKUP, NULL, NULL, &one, sizeof(one));
+	one = 0;
+	(void)sysctlbyname(SMR_ABORT, NULL, NULL, &one, sizeof(one));
+	tree_unmount();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, fullpath_under);
+	ATF_TP_ADD_TC(tp, fullpath_under_smr);
 	return (atf_no_error());
 }

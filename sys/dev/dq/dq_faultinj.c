@@ -628,9 +628,11 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_EXECDECIDE_SET] =	{ .fh_wmesg = "dqfies" },
 	[DQ_FI_OWNER_PWD] =		{ .fh_wmesg = "dqfiop" },
 	[DQ_FI_EXEC_HOLD] =		{ .fh_wmesg = "dqfieh",
-					  .fh_maxpoint = 3 },
+					  .fh_maxpoint = 4 },
 	[DQ_FI_FOLLOW] =		{ .fh_wmesg = "dqfifo",
 					  .fh_maxpoint = 3 },
+	[DQ_FI_DEST] =			{ .fh_wmesg = "dqfidst",
+					  .fh_maxpoint = 1 },
 };
 
 void
@@ -753,11 +755,13 @@ dq_faultinj_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
 	return (0);
 }
 
-#define	DQ_FAULTINJ_HOLD_SYSCTLS(name, knob, what)			\
+/* points: what the arm accepts, 1 to fh_maxpoint (2 when that is 0). */
+#define	DQ_FAULTINJ_HOLD_SYSCTLS_N(name, knob, what, points)		\
 SYSCTL_PROC(_debug_dq, OID_AUTO, name,					\
     CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, (knob),		\
     dq_faultinj_hold_arm_sysctl, "IU",					\
-    "Test kernel only: park the next " what " at this point (1 or 2)");	\
+    "Test kernel only: park the next " what " at this point ("	\
+    points ")");							\
 SYSCTL_PROC(_debug_dq, OID_AUTO, name##_wait,				\
     CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, (knob),	\
     dq_faultinj_hold_wait_sysctl, "S",					\
@@ -766,6 +770,8 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, name##_release,			\
     CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, (knob),		\
     dq_faultinj_hold_release_sysctl, "IU",				\
     "Test kernel only: let every thread parked at " #name " go")
+#define	DQ_FAULTINJ_HOLD_SYSCTLS(name, knob, what)			\
+	DQ_FAULTINJ_HOLD_SYSCTLS_N(name, knob, what, "1 or 2")
 
 DQ_FAULTINJ_HOLD_SYSCTLS(vm_hold_pause, DQ_FI_VM_HOLD,
     "controller-side VM hold");
@@ -787,10 +793,13 @@ DQ_FAULTINJ_HOLD_SYSCTLS(execdecide_set_pause, DQ_FI_EXECDECIDE_SET,
     "set of DQ_QF_EXECDECIDE between its reference and its section");
 DQ_FAULTINJ_HOLD_SYSCTLS(owner_pwd_pause, DQ_FI_OWNER_PWD,
     "read of a queue owner's root before PWDDESC_XLOCK");
-DQ_FAULTINJ_HOLD_SYSCTLS(exec_hold_pause, DQ_FI_EXEC_HOLD,
-    "attached process's exec at its hold point");
+DQ_FAULTINJ_HOLD_SYSCTLS_N(exec_hold_pause, DQ_FI_EXEC_HOLD,
+    "exec in its hold or its guard decision", "1 to 4");
 
-/* kern_execpolicy.c's exec_hold(), for an attached exec only. */
+/*
+ * Points 1 and 2: kern_execpolicy.c's exec_hold(), for an attached exec
+ * only.  Points 3 and 4 are DQ_FI_PAUSE calls in dq_exec.c.
+ */
 void
 dq_faultinj_exec_hold_pause(u_int point)
 {
@@ -1006,11 +1015,107 @@ dq_faultinj_fullpath_fail(void)
 	return (dq_faultinj_take(&dq_faultinj_fullpath_fails));
 }
 
+/*
+ * Standing rules (slice SR-W, standing-rules-write-only-and-destinations.md
+ * SR-P12 to SR-P14): debug.dq.dest_name_fail makes the next N rename or
+ * link destination checks find the directory unnameable;
+ * debug.dq.dest_smr_abort makes the next N lock-free walks of a
+ * destination check give up (the settle and redo path);
+ * debug.dq.standing_refuse_writes makes the next N standing-rule ADDs that
+ * use DQ_STANDING_F_WRITES or a two-path operation EINVAL, as a kernel
+ * without SR-W refuses them.
+ */
+static u_int dq_faultinj_dest_name_fails;
+SYSCTL_UINT(_debug_dq, OID_AUTO, dest_name_fail, CTLFLAG_RW,
+    &dq_faultinj_dest_name_fails, 0,
+    "Test kernel only: the next N rename/link destination checks find the "
+    "directory unnameable");
+static u_int dq_faultinj_dest_smr_aborts;
+SYSCTL_UINT(_debug_dq, OID_AUTO, dest_smr_abort, CTLFLAG_RW,
+    &dq_faultinj_dest_smr_aborts, 0,
+    "Test kernel only: the next N lock-free walks of a rename/link "
+    "destination check give up");
+static u_int dq_faultinj_standing_refuse;
+SYSCTL_UINT(_debug_dq, OID_AUTO, standing_refuse_writes, CTLFLAG_RW,
+    &dq_faultinj_standing_refuse, 0,
+    "Test kernel only: the next N standing-rule ADDs with WRITES or a "
+    "two-path operation are EINVAL");
+
+bool
+dq_faultinj_dest_name_fail(void)
+{
+
+	return (dq_faultinj_take(&dq_faultinj_dest_name_fails));
+}
+
+bool
+dq_faultinj_dest_smr_abort(void)
+{
+
+	return (dq_faultinj_take(&dq_faultinj_dest_smr_aborts));
+}
+
+bool
+dq_faultinj_standing_refuse_writes(void)
+{
+
+	return (dq_faultinj_take(&dq_faultinj_standing_refuse));
+}
+
+/*
+ * SR-W implementation review 1: debug.dq.dest_park (with dest_park_wait
+ * and dest_park_release) parks a rename or link in dqres_dest_settle after
+ * it named the stored destination and before the redo, with no vnode lock
+ * held (I-M1: the namespace can change under the stored reference);
+ * debug.dq.link_relookup, set to a process id, makes that process's next
+ * link take a file system's ERELOOKUP retry with SIGUSR1 posted (I-M2).
+ * It is keyed to the pid (review 2 L2) so that no other process's link
+ * takes the signal, and the link that takes it clears it.
+ */
+SYSCTL_PROC(_debug_dq, OID_AUTO, dest_park,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_DEST,
+    dq_faultinj_hold_arm_sysctl, "IU",
+    "Test kernel only: park the next destination settle (1)");
+SYSCTL_PROC(_debug_dq, OID_AUTO, dest_park_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, DQ_FI_DEST,
+    dq_faultinj_hold_wait_sysctl, "S",
+    "Test kernel only: sleep until N are parked at dest_park");
+SYSCTL_PROC(_debug_dq, OID_AUTO, dest_park_release,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_DEST,
+    dq_faultinj_hold_release_sysctl, "IU",
+    "Test kernel only: let every thread parked at dest_park go");
+static u_int dq_faultinj_link_relookup_pid;
+SYSCTL_UINT(_debug_dq, OID_AUTO, link_relookup, CTLFLAG_RW,
+    &dq_faultinj_link_relookup_pid, 0,
+    "Test kernel only: the next link by this pid retries on ERELOOKUP with "
+    "SIGUSR1 posted (0: off)");
+
+void
+dq_faultinj_dest_park(void)
+{
+
+	dq_faultinj_pause_at(DQ_FI_DEST, 1);
+}
+
+bool
+dq_faultinj_link_relookup(pid_t pid)
+{
+	u_int want;
+
+	want = atomic_load_int(&dq_faultinj_link_relookup_pid);
+	if (want == 0 || want != (u_int)pid)
+		return (false);
+	return (atomic_cmpset_int(&dq_faultinj_link_relookup_pid, want, 0) != 0);
+}
+
 struct dq_faultinj_fullpath {
 	int32_t		fp_fd;		/* in: the file */
 	int32_t		fp_rootfd;	/* in: the root directory */
 	int32_t		fp_error;	/* out: the walk's errno */
-	int32_t		fp_pad;
+	int32_t		fp_mode;	/* in: 0 vn_fullpath_under; 1 its
+					   lock-free half alone,
+					   vn_fullpath_under_smr (SR-W
+					   SR-P16; -1: it gave up) */
 	char		fp_path[MAXPATHLEN];	/* out: the path, or "" */
 };
 
@@ -1037,6 +1142,7 @@ dq_faultinj_fullpath_sysctl(SYSCTL_HANDLER_ARGS)
 	struct dq_faultinj_fullpath *fpa;
 	struct file *fp, *rfp;
 	char *freebuf, *path;
+	size_t buflen;
 	int error;
 
 	if (req->newptr == NULL || req->oldptr == NULL)
@@ -1053,9 +1159,20 @@ dq_faultinj_fullpath_sysctl(SYSCTL_HANDLER_ARGS)
 		fdrop(fp, req->td);
 		goto out;
 	}
-	if (rfp->f_vnode->v_type != VDIR)
+	if (rfp->f_vnode->v_type != VDIR ||
+	    (fpa->fp_mode != 0 && fpa->fp_mode != 1))
 		error = EINVAL;
-	else {
+	else if (fpa->fp_mode == 1) {
+		freebuf = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
+		buflen = MAXPATHLEN;
+		memset(fpa->fp_path, 0, sizeof(fpa->fp_path));
+		fpa->fp_error = dq_faultinj_take(&dq_faultinj_dest_smr_aborts) ?
+		    -1 : vn_fullpath_under_smr(fp->f_vnode, rfp->f_vnode,
+		    freebuf, &path, &buflen);
+		if (fpa->fp_error == 0)
+			strlcpy(fpa->fp_path, path, sizeof(fpa->fp_path));
+		free(freebuf, M_TEMP);
+	} else {
 		memset(fpa->fp_path, 0, sizeof(fpa->fp_path));
 		fpa->fp_error = dq_fullpath_under(fp->f_vnode, rfp->f_vnode,
 		    &path, &freebuf);

@@ -61,7 +61,8 @@ bsd_kernel_package_installation = rule(implementation = _project, attrs = {
     "kind": attr.string(mandatory = True, values = ["kernel", "world"]),
 }, doc = "Retain actual payload Files and physical directory policy, projecting only package ownership.")
 
-def kernel_pkgbase(name, installation, configuration):
+def kernel_pkgbase(name, installation, configuration,
+                   abi_file = "@bsd_sdk//toolchain:sysroot/lib/libc.so.7"):
     # The selected source file is the kernel configuration name, as KERNCONF in
     # Make. The projection checks the actual File basename before exposing data.
     kernconf = Label(configuration).name
@@ -84,7 +85,7 @@ def kernel_pkgbase(name, installation, configuration):
         families = ":" + name + "_families", visibility = ["//visibility:public"])
     bsd_world_pkg_create(name = name, families = ":" + name + "_families", archives = ":" + name + "_installation",
         inventory = ":" + name + "_inventory", reconciliation = ":" + name + "_reconciliation",
-        abi_file = "//usr.bin/uname:uname", suffix_tags = ["dbg"], visibility = ["//visibility:public"])
+        abi_file = abi_file, suffix_tags = ["dbg"], visibility = ["//visibility:public"])
     bsd_world_pkg_solver_test(name = name + "_solver_test", packages = ":" + name,
-        families = ":" + name + "_families", abi_file = "//usr.bin/uname:uname", size = "large",
+        families = ":" + name + "_families", abi_file = abi_file, size = "large",
         visibility = ["//visibility:public"])

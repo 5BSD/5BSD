@@ -450,7 +450,8 @@ kern_extattr_set_path(struct thread *td, const char *path, int attrnamespace,
 
 	if (!(pathseg == UIO_USERSPACE) || !DQRES_ATTACHED_TD(td))
 		return (kern_extattr_set_path_dqimpl(td, path, attrnamespace, attrname, data, nbytes, follow, pathseg));
-	dq_intent_enter(td, &dqi, DQ_ROP_XATTR, DQI_USER);
+	/* 5BSD: a write for standing rules (SR-W 1.3). */
+	dq_intent_enter(td, &dqi, DQ_ROP_XATTR, DQI_USER | DQI_WRITE);
 	dq_intent_slot(&dqi, 0, path, pathseg, AT_FDCWD);
 	dqerror = kern_extattr_set_path_dqimpl(td, path, attrnamespace, attrname, data, nbytes, follow, pathseg);
 	dq_intent_leave(td, &dqi);
@@ -852,7 +853,8 @@ kern_extattr_delete_path(struct thread *td, const char *path, int attrnamespace,
 
 	if (!(pathseg == UIO_USERSPACE) || !DQRES_ATTACHED_TD(td))
 		return (kern_extattr_delete_path_dqimpl(td, path, attrnamespace, attrname, follow, pathseg));
-	dq_intent_enter(td, &dqi, DQ_ROP_XATTR, DQI_USER);
+	/* 5BSD: a write for standing rules (SR-W 1.3). */
+	dq_intent_enter(td, &dqi, DQ_ROP_XATTR, DQI_USER | DQI_WRITE);
 	dq_intent_slot(&dqi, 0, path, pathseg, AT_FDCWD);
 	dqerror = kern_extattr_delete_path_dqimpl(td, path, attrnamespace, attrname, follow, pathseg);
 	dq_intent_leave(td, &dqi);

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 8, 2026
+.Dd December 9, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -375,6 +375,7 @@ DescriptorQueue controller library
 .Ft int
 .Fo dq_standing_add_defaults
 .Fa "int q" "int rootfd" "uint64_t ids[DQ_STANDING_DEFAULTS]"
+.Fa "uint32_t *setp"
 .Fc
 .Ft int
 .Fn dq_execguard_bind "int q" "uint32_t flags"
@@ -2252,38 +2253,65 @@ under
 as for
 .Fn dq_standing_add ,
 it adds a
-.Dv DQ_STANDING_F_SUBTREE
+.Dv DQ_STANDING_F_SUBTREE | DQ_STANDING_F_WRITES
 rule refusing with
 .Er EACCES
-the operations of
-.Dv DQ_STANDING_OPS_INSTALL_WRITE :
+every write-class lookup of the operations of
+.Dv DQ_STANDING_OPS_INSTALL_WRITE
+.Pq Xr dq 4 , Sx Standing rules :
 unlink, rmdir, symlink, mkdir, mknod, mkfifo, the attribute calls and
-truncate.
-The rules are a partial default, not a closure: a supervised program can
-still place a bundle in a folder in three ways, each posted to the
-controller, which must decide it itself:
-.Bl -enum -compact
+truncate; opens that write, create or truncate; the extended attribute
+and ACL set and delete calls; renames and links into and out of the
+folder, the destination decided on the directory the lookup reached, so
+symbolic links and
+.Ql ..
+cannot hide it; the same on an ancestor of the folder (renaming or
+removing
+.Pa /Capabilities ,
+a symbolic link at a missing one); and relative names, through their
+start hint.
+Reads are not decided: they post as before.
+A controller still decides what no rule can see:
+.Bl -bullet -compact
 .It
-a rename or a link of a bundle prepared elsewhere: standing rules take no
-two-path operation;
+a relative name whose start has no valid hint (a descriptor opened
+outside the root), and a source name with a
+.Ql ..
+component or reached through a relative symbolic link, which are posted;
 .It
-.Xr open 2
-with
-.Dv O_CREAT
-inside an existing bundle directory: a rule for opens decides read opens
-too
-.Po
-.Dv DQ_STANDING_F_OPEN_WRITE
-adds write opens to the read opens it covers, and no rule covers write
-opens alone
-.Pc ;
+a descriptor the program already holds, opened before it was attached or
+received from another process, which writes without a lookup, and a file
+opened by handle
+.Pq Xr fhopen 2 , No root only ;
 .It
-a relative name, such as
-.Ql cd /Capabilities/Apps && mkdir x.cap :
-standing rules decide absolute names only.
+a folder reached through another mount of its file system (a
+.Xr nullfs 5
+alias), which has another name, and a mount over a folder or an
+ancestor, which a rule never decides.
 .El
-The extended attribute and ACL calls are not covered either, because
-their operations cover reads too.
+On a kernel without
+.Dv DQ_STANDING_F_WRITES
+or the two-path rules, which refuses the first rule with
+.Er EINVAL ,
+it installs FK2's narrower set instead: the same rules without
+.Dv DQ_STANDING_F_WRITES ,
+for the operations of
+.Dv DQ_STANDING_OPS_INSTALL_WRITE_FK2
+(the eight name and attribute operations), which leaves opens, renames,
+links and extended attribute and ACL calls to the controller.
+.Fa *setp ,
+unless
+.Fa setp
+is
+.Dv NULL ,
+is
+.Dv DQ_STANDING_DEFAULTS_FULL
+or
+.Dv DQ_STANDING_DEFAULTS_FK2 .
+The
+.Fa setp
+argument is new in 5BSD after FK2 (a signature change under the pre-1.0
+rule, with no compatibility entry point).
 The rule ids are stored in
 .Fa ids ,
 .Dv DQ_STANDING_DEFAULTS
@@ -2295,8 +2323,8 @@ fails with the refusal's errno, as
 does
 .Po
 .Er EEXIST
-when the queue already has a rule on a folder for one of those
-operations
+when the queue already has a rule on a folder covering one of those
+operations in the write class
 .Pc .
 .Ss The exec guard
 These calls are the transport of the exec guard and of the Capability

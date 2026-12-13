@@ -49,8 +49,10 @@ class BuildBsdInputsTest(unittest.TestCase):
             self.profile_patch.stop()
         self.temp.cleanup()
 
-    def prepare(self, *args):
-        return build_bsd_inputs.prepare(*args, self.src, self.objtop)
+    def prepare(self, *args, allow_debug_publication=False, module_selectors=None):
+        return build_bsd_inputs.prepare(*args, self.src, self.objtop,
+                                        allow_debug_publication=allow_debug_publication,
+                                        module_selectors=module_selectors)
 
     def load(self):
         return json.loads(self.output.read_text())
@@ -70,6 +72,12 @@ class BuildBsdInputsTest(unittest.TestCase):
         self.assertEqual(config['tests'], [])
         self.assertIs(config['build-settings']['//tools/build/bazel/config:malloc_production'], True)
         self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)
+        self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_policy'],
+                         '//lib/libsecureboot:build_policy.json')
+        self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_trust_anchors'],
+                         '//lib/libsecureboot:no_certificates')
+        self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_verification_certificates'],
+                         '//lib/libsecureboot:no_certificates')
 
     def test_build_splits_userland_and_kernel_configs(self):
         result = self.prepare(self.template, self.output, 'build',
@@ -79,19 +87,27 @@ class BuildBsdInputsTest(unittest.TestCase):
         kernel = json.loads(result[1][1].read_text())
         self.assertEqual(world['target-kind'], 'userland')
         self.assertEqual(kernel['target-kind'], 'kernel')
-        self.assertEqual(kernel['targets'], ['//sys/amd64/conf:generic_kernel'])
+        self.assertEqual(kernel['targets'], [
+            '//sys/amd64/conf:generic_kernel',
+            '//sys/modules:amd64_base_installation',
+        ])
+        self.assertEqual(world['build-settings']['//tools/build/bazel/config:secureboot_policy'],
+                         '//lib/libsecureboot:build_policy.json')
         self.assertIs(kernel['build-settings']['//tools/build/bazel/config:malloc_production'], False)
         self.assertNotIn('//tools/build/bazel/config:tests', kernel['build-settings'])
 
     def test_kernel_target_maps_all_frontend_architectures_and_jobs(self):
-        for arch, target in (('amd64', '//sys/amd64/conf:generic_kernel'),
-                             ('aarch64', '//sys/arm64/conf:generic_kernel'),
-                             ('riscv64', '//sys/riscv/conf:generic_kernel')):
+        for arch, targets in (
+                ('amd64', ['//sys/amd64/conf:generic_kernel',
+                           '//sys/modules:amd64_base_installation']),
+                ('aarch64', ['//sys/arm64/conf:generic_kernel',
+                             '//sys/modules:arm64_base_installation']),
+                ('riscv64', ['//sys/riscv/conf:generic_kernel'])):
             with self.subTest(arch=arch):
                 self.prepare(self.template, self.output, 'kernel',
                                          arch, 'GENERIC', 11, False)
                 config = self.load()
-                self.assertEqual(config['targets'], [target])
+                self.assertEqual(config['targets'], targets)
                 self.assertEqual(config['target-kind'], 'kernel')
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 11)
 
@@ -111,6 +127,12 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 16)
                 self.assertIs(config['build-settings']['//tools/build/bazel/config:source_packages'], True)
                 self.assertIs(config['build-settings']['//tools/build/bazel/config:make'], False)
+                self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_policy'],
+                                 '//lib/libsecureboot:build_policy.json')
+                self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_trust_anchors'],
+                                 '//lib/libsecureboot:no_certificates')
+                self.assertEqual(config['build-settings']['//tools/build/bazel/config:secureboot_verification_certificates'],
+                                 '//lib/libsecureboot:no_certificates')
                 provenance = json.loads(self.output.with_name(self.output.name + '.make-profile.json').read_text())
                 self.assertEqual(provenance['input_sha256'], build_bsd_inputs.digest(self.output))
                 self.assertEqual(provenance['profile']['path'], str(self.objtop / '.src_opts'))
@@ -118,9 +140,28 @@ class BuildBsdInputsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'production malloc'):
             self.prepare(self.template, self.output, 'packages',
                                      'amd64', 'GENERIC', 16, False)
+        with self.assertRaisesRegex(ValueError, 'production malloc'):
+            self.prepare(self.template, self.output, 'ports-support',
+                         'amd64', 'GENERIC', 16, False)
         with self.assertRaisesRegex(ValueError, 'only for amd64 and arm64'):
             self.prepare(self.template, self.output, 'packages',
                                      'riscv64', 'GENERIC', 16, True)
+
+    def test_explicit_debug_publication_allows_both_combined_package_roots(self):
+        for action in ('packages', 'ports-support'):
+            with self.subTest(action=action):
+                self.prepare(self.template, self.output, action,
+                             'aarch64', 'GENERIC', 16, False,
+                             allow_debug_publication=True)
+                self.assertIs(self.load()['build-settings']['//tools/build/bazel/config:malloc_production'], False)
+        with self.assertRaisesRegex(ValueError, 'only for development/debug package builds'):
+            self.prepare(self.template, self.output, 'world',
+                         'amd64', 'GENERIC', 16, False,
+                         allow_debug_publication=True)
+        with self.assertRaisesRegex(ValueError, 'only for development/debug package builds'):
+            self.prepare(self.template, self.output, 'packages',
+                         'amd64', 'GENERIC', 16, True,
+                         allow_debug_publication=True)
 
     def test_ports_support_root_is_separate_and_forces_make_disabled(self):
         for arch in ('amd64', 'aarch64'):
@@ -287,6 +328,94 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertTrue(set(row['depends_on']) <= set(settings), label)
             else:
                 self.assertTrue(row.get('reason'), label)
+
+    def test_module_selector_inputs_are_resolved_and_bound_to_bazel_settings(self):
+        selectors = {'modules-override': 'foo bar', 'modules-extra': 'baz',
+                     'without-modules': 'old*', 'all-modules': True}
+        kernel = self.objtop / 'sys/GENERIC'
+        kernel.mkdir(parents=True)
+        inventory = {
+            'status': 'complete', 'target': 'amd64', 'target_arch': 'amd64',
+            'kernel_build_dir': str(kernel),
+            'kernel_options': [], 'kernel_option_headers': [],
+            'root_module_selection_vars': {
+                'MODULES_OVERRIDE': 'foo bar', 'MODULES_EXTRA': 'baz',
+                'WITHOUT_MODULES': 'old*', 'ALL_MODULES': 'yes'},
+            'selected_leaf_kmods': 1,
+            'modules': [{
+                'dir': 'foo',
+                'bazel_module_product_label_candidates': {
+                    'amd64': '//sys/modules/foo:module_product'},
+                'bazel_module_product_label_candidate_status': {
+                    'amd64': 'source-macro-candidate'},
+            }],
+        }
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             mock.patch.object(build_bsd_inputs.module_inventory, 'audit', return_value=inventory) as audit:
+            self.prepare(self.template, self.output, 'kernel', 'amd64', 'GENERIC', 8, False,
+                         module_selectors=selectors)
+        config = self.load()
+        self.assertEqual(config['build-settings'][build_bsd_inputs.MODULE_SELECTION_ENABLED], True)
+        self.assertEqual(config['build-settings'][build_bsd_inputs.MODULE_SELECTION_PRODUCTS],
+                         '//sys/modules/foo:module_product')
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True):
+            record = build_bsd_inputs.validate_module_selection(config, 'amd64')
+        self.assertEqual(record['product_labels'], ['//sys/modules/foo:module_product'])
+        audit.assert_called_once()
+        self.assertEqual(audit.call_args.kwargs['root_make_vars'], inventory['root_module_selection_vars'])
+        changed = dict(config)
+        changed['build-settings'] = dict(config['build-settings'])
+        changed['build-settings'][build_bsd_inputs.MODULE_SELECTION_PRODUCTS] = '//sys/modules/bar:module_product'
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             self.assertRaisesRegex(ValueError, 'settings differ from Make resolution'):
+            build_bsd_inputs.validate_module_selection(changed, 'amd64')
+        (kernel / 'opt_test.h').write_text('#define TEST_OPTION 1\n')
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             self.assertRaisesRegex(ValueError, 'option headers changed'):
+            build_bsd_inputs.validate_module_selection(config, 'amd64')
+        (kernel / 'opt_test.h').unlink()
+        original_profile = (self.objtop / '.src_opts').read_text()
+        (self.objtop / '.src_opts').write_text(original_profile + 'WITH_CHANGED_PROFILE=1\n')
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             self.assertRaisesRegex(ValueError, 'target .src_opts changed'):
+            build_bsd_inputs.validate_module_selection(config, 'amd64')
+        (self.objtop / '.src_opts').write_text(original_profile)
+
+        self.prepare(self.template, self.output, 'kernel', 'amd64', 'GENERIC', 8, False)
+        self.assertIsNone(build_bsd_inputs.validate_module_selection(self.load(), 'amd64'))
+        config = json.loads(self.template.read_text())
+        config['build-settings']['//tools/build/bazel/config:modules_override'] = 'foo'
+        self.template.write_text(json.dumps(config))
+        with self.assertRaisesRegex(ValueError, 'may not set Make module selectors directly'):
+            self.prepare(self.template, self.output, 'kernel', 'amd64', 'GENERIC', 8, False)
+
+    def test_arm64_selector_uses_arm64_product_label(self):
+        kernel = self.objtop / 'sys/GENERIC'
+        kernel.mkdir(parents=True)
+        inventory = {
+            'status': 'complete', 'target': 'arm64', 'target_arch': 'aarch64',
+            'kernel_build_dir': str(kernel), 'kernel_options': [],
+            'kernel_option_headers': [], 'root_module_selection_vars': {'MODULES_EXTRA': 'if_bridge'},
+            'selected_leaf_kmods': 1,
+            'modules': [{
+                'dir': 'if_bridge',
+                'bazel_module_product_label_candidates': {
+                    'arm64': '//sys/modules/if_bridge:arm64_module_product'},
+                'bazel_module_product_label_candidate_status': {
+                    'arm64': 'source-macro-candidate'},
+            }],
+        }
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True), \
+             mock.patch.object(build_bsd_inputs.module_inventory, 'audit', return_value=inventory):
+            selection = build_bsd_inputs.resolve_module_selection(
+                self.src, self.objtop, 'aarch64', 'GENERIC', {'modules-extra': 'if_bridge'})
+        config = {'module-selection': selection, 'build-settings': {
+            build_bsd_inputs.MODULE_SELECTION_ENABLED: True,
+            build_bsd_inputs.MODULE_SELECTION_PRODUCTS: '//sys/modules/if_bridge:arm64_module_product',
+        }}
+        with mock.patch.object(build_bsd_inputs.Path, 'is_relative_to', return_value=True):
+            self.assertEqual(build_bsd_inputs.validate_module_selection(config, 'aarch64')['product_labels'],
+                             ['//sys/modules/if_bridge:arm64_module_product'])
 
 
 if __name__ == '__main__':

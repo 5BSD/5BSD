@@ -38,6 +38,7 @@ static struct option options[] = {
 #define B(n) {n,"no",NULL,true,false}
  S("arch","native"), S("board","generic"), S("jobs","auto"),
  S("kernel","GENERIC"), S("kernel-dir",""), S("src-conf","/etc/src.conf"),
+ S("modules-override",""), S("modules-extra",""), S("without-modules",""),
  S("make-conf","/etc/make.conf"), S("src-env-conf","/etc/src-env.conf"), S("build-profile","auto"),
  S("signing","auto"), S("key",""),
  S("development-key","/usr/obj/usr/src/signing-keys/development.pem"),
@@ -73,7 +74,7 @@ static struct option options[] = {
  S("bazel","/usr/local/bin/bazel"), S("bazel-inputs",""), S("bazel-modules",""),
  S("format","text"), S("build-backend","bsd-make"),
  B("incremental"), B("candidate-publication"), B("image-boot-archive"),
- B("relaxed-signatures"), B("allow-debug-publication"), B("production")
+ B("relaxed-signatures"), B("allow-debug-publication"), B("production"), B("all-modules")
 #undef S
 #undef B
 };
@@ -606,6 +607,14 @@ validate(void)
  if(!strcmp(get("build-profile"),"auto"))set("build-profile",(request.packages || action("build"))?"production":"development",false);
  if(!oneof(get("build-profile"),"production|development|debug"))fail("--build-profile must be production, development or debug");
  request.production=!strcmp(get("build-profile"),"production");
+ if((selected("modules-override") || selected("modules-extra") || selected("without-modules") || yes("all-modules")) &&
+    !oneof(request.action,"build|world|kernel|stage|packages|media"))
+  fail("module selectors apply only to build, world, kernel, stage, packages or media");
+ if(request.bazel_backend &&
+    (selected("modules-override") || selected("modules-extra") ||
+     selected("without-modules") || yes("all-modules")) &&
+    !oneof(request.action,"build|kernel|packages"))
+  fail("Bazel module selectors apply only to build, kernel or packages");
  const char *paths[]={"src-conf","make-conf","src-env-conf"};
  if(request.packages && !request.production && !yes("allow-debug-publication"))fail("development/debug publication requires --allow-debug-publication");
  if(yes("allow-debug-publication") && (!request.packages || request.production))fail("--allow-debug-publication requires development/debug packages");
@@ -1003,6 +1012,10 @@ bsd_make(const char *name,bool signing)
  /* Native buildworld needs a bootstrap DTrace before OBJTOP is rebuilt.
   * Cross builds retain Makefile.inc1's target-aware DTRACE_CROSS setting. */
  if(!request.cross)assignment(s,"DTRACE",DTRACE_BOOTSTRAP);
+ if(selected("modules-override"))assignment(s,"MODULES_OVERRIDE",get("modules-override"));
+ if(selected("modules-extra"))assignment(s,"MODULES_EXTRA",get("modules-extra"));
+ if(selected("without-modules"))assignment(s,"WITHOUT_MODULES",get("without-modules"));
+ if(yes("all-modules"))assignment(s,"ALL_MODULES","yes");
  assignment(s,"KERNCONF",get("kernel"));make_configuration(s);
  kernel_configuration_directory(s);
  if(!strcmp(get("build-profile"),"debug"))arg(s,"DEBUG_FLAGS=-g");
@@ -1015,6 +1028,14 @@ bsd_make(const char *name,bool signing)
   assignment(s,"CAPSIGN_HOST",format("%s/capsign",request.native));
  }
  return s;
+}
+static void
+module_selectors(struct step *s)
+{
+ if(selected("modules-override"))args(s,"--modules-override",get("modules-override"),NULL);
+ if(selected("modules-extra"))args(s,"--modules-extra",get("modules-extra"),NULL);
+ if(selected("without-modules"))args(s,"--without-modules",get("without-modules"),NULL);
+ if(yes("all-modules"))args(s,"--all-modules","yes",NULL);
 }
 struct build_backend { const char *name; struct step *(*make)(const char *,bool); };
 static const struct build_backend backend={"bsd-make",bsd_make};
@@ -1045,14 +1066,17 @@ plan(void)
        "--template",get("bazel-inputs"),"--output",input,"--action","packages",
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
-       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
+       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
+       "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
+   module_selectors(s);
    const char *ports_support_input=format("%s/bazel-ports-support-inputs.json",request.run);
    s=step("bazel-ports-support-inputs");
    args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
        "--template",get("bazel-inputs"),"--output",ports_support_input,"--action","ports-support",
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
-       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
+       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
+       "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
    s=step("bazel-packages-workflow");
    args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/bazel-package-workflow.py",
        "--src",SOURCE,"--obj",request.run,"--objtop",execution_objtop(),"--bazel",get("bazel"),
@@ -1079,6 +1103,7 @@ plan(void)
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
+   if(!strcmp(kind,"kernel"))module_selectors(s);
    const char *qualified_input=action("build")?format("%s/bazel-%s-inputs.json",request.run,kind):input;
    const char *qualified_output=format("%s/bazel-%s",request.run,kind);
    s=step(format("bazel-%s",kind));

@@ -2,13 +2,20 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("//crypto/openssl:ssl_cli_sources.bzl", "CLI_SOURCES")
 load("//crypto/openssl:build_config_amd64.bzl", "AMD64_DEFINES")
+_AARCH64_DEFINES = ["L_ENDIAN", "NDEBUG", 'OPENSSLDIR="/etc/ssl"',
+    'ENGINESDIR="/usr/lib/engines-3"', 'MODULESDIR="/usr/lib/ossl-modules"']
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [], "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 cc_binary(name = "openssl", srcs = CLI_SOURCES,
     deps = ["//secure/lib/libssl:ssl", "//secure/lib/libcrypto:crypto",
         "//crypto/openssl:internal_headers", "//crypto/openssl:app_headers",
         "//secure/lib/libcrypto:buildinfo_headers"],
     dynamic_deps = ["//secure/lib/libssl:ssl_shared", "//secure/lib/libcrypto:crypto_shared"],
-    local_defines = AMD64_DEFINES, copts = ["-fPIE"], linkopts = ["-pie"],
-    target_compatible_with = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"],
+    local_defines = select({"@platforms//cpu:x86_64": AMD64_DEFINES,
+        "@platforms//cpu:aarch64": _AARCH64_DEFINES, "//conditions:default": []}),
+    copts = ["-fPIE"], linkopts = ["-pie"], target_compatible_with = _PLATFORM,
     visibility = ["//visibility:public"])
 
 load(":installation.bzl", "openssl_installation")

@@ -41,6 +41,9 @@
 #include <string.h>
 #include <unistd.h>
 
+/* The feature bits a kernel with nested CPU quotas reports (rdom.h). */
+#define	RDOM_CAPS_NOW	(RDOM_CAP_CPU_BANDWIDTH | RDOM_CAP_CPU_NESTED)
+
 #define	NOBODY	65534
 
 static int ctl = -1;
@@ -1127,7 +1130,7 @@ ATF_TC_BODY(reclaim_counts, tc)
 	ATF_CHECK_EQ(1, st.children);
 	ATF_CHECK_EQ(0, st.prisons);
 	ATF_CHECK_EQ(pid_, st.parent_id);
-	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, st.capabilities);
+	ATF_CHECK_EQ(RDOM_CAPS_NOW, st.capabilities);
 	/* Retire the top: the whole subtree retires; nothing is freed yet. */
 	ATF_REQUIRE_EQ(0, retire(p, pid_));
 	ATF_CHECK_EQ(base + 3, live());
@@ -1220,10 +1223,10 @@ ATF_TC_BODY(policy_rejected, tc)
 	ATF_CHECK_EQ(-1, policy(rfd, 99));
 	ATF_CHECK_EQ(EINVAL, errno);
 	ATF_REQUIRE_EQ(0, info(rfd, &st));
-	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, st.capabilities);
+	ATF_CHECK_EQ(RDOM_CAPS_NOW, st.capabilities);
 	ATF_REQUIRE_EQ(0, sysctlbyname("kern.rdom.features", &feat, &len, NULL,
 	    0));
-	ATF_CHECK_EQ(RDOM_CAP_CPU_BANDWIDTH, feat);
+	ATF_CHECK_EQ(RDOM_CAPS_NOW, feat);
 	/* The root cannot be retired. */
 	ATF_CHECK_EQ(-1, retire(rfd, st.id));
 	ATF_CHECK_EQ(EPERM, errno);

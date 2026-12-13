@@ -761,6 +761,8 @@ int	vn_fullpath_jail(struct vnode *vp, char **retbuf, char **freebuf);
 int	vn_fullpath_global(struct vnode *vp, char **retbuf, char **freebuf);
 int	vn_fullpath_under(struct vnode *vp, struct vnode *rdir, char **retbuf,
 	    char **freebuf);	/* 5BSD */
+int	vn_fullpath_under_smr(struct vnode *vp, struct vnode *rdir, char *buf,
+	    char **retbuf, size_t *buflen);	/* 5BSD */
 int	vn_fullpath_hardlink(struct vnode *vp, struct vnode *dvp,
 	    const char *hdrl_name, size_t hrdl_name_length, char **retbuf,
 	    char **freebuf, size_t *buflen);

@@ -1,3 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
 amd64_generic_module(module = "mac_veriexec_sha512", objects = ["//sys/security/mac_veriexec:sha512_module_object_files", "//sys/crypto/sha2:sha512_module_object_files"])
+
+load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module")
+cross_generic_module(arch = "arm64", module = "mac_veriexec_sha512",
+    objects = ["//sys/security/mac_veriexec:arm64_sha512_module_object_files", "//sys/crypto/sha2:arm64_crypto_sha512c_module_object_files"],
+    object_order = ["mac_veriexec_sha512.o", "sha512c.o"], package = "kernel")

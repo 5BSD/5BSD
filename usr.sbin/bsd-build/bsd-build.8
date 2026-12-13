@@ -1548,6 +1548,20 @@ Non-generic boards are therefore rejected by media.
 These profiles do not establish hardware qualification or Pi 5 device support.
 .It Fl -kernel Ar name
 Kernel configuration; defaults to KERNCONF or GENERIC.
+.It Fl -modules-override Ar directories
+Set MODULES_OVERRIDE for kernel module traversal. Use source module directory
+names separated by spaces, as with the Make variable.
+.It Fl -modules-extra Ar directories
+Append these source module directory names to the default kernel module roots.
+.It Fl -without-modules Ar patterns
+Filter selected module directory names with Make-style patterns.
+.It Fl -all-modules
+Set ALL_MODULES=yes for Make module traversal, including alternate producer
+selection. For Bazel kernel and package actions, build-bsd resolves all four
+selectors through the recursive Make module traversal and passes the resulting
+architecture-specific product labels to the configured root installation.
+Unresolved Make modules and products absent from the declared Bazel root graph
+fail closed. Full selector/package parity remains a qualification requirement.
 .It Fl -production
 Build with WITH_MALLOC_PRODUCTION=yes.
 Alias for --build-profile production.
@@ -1633,7 +1647,24 @@ leaves that link unchanged. Package publication does not install packages or
 reboot the host. Only the GENERIC kernel is currently supported. The package
 workflow separately qualifies the GENERIC kernel tree. The tree contains
 config-generated headers and sources used by native port modules; Make
-continues to run system-packages and the hardware publication checks.
+continues to run system-packages and the hardware publication checks. The
+Bazel world and package actions select the source-declared reproducible
+libsecureboot build policy, with no embedded site trust anchors, to match the
+Make defaults; the low-level Bazel graph still rejects an unconfigured trust
+policy.
+The Bazel kernel action also builds the complete module installation root for
+AMD64 and ARM64 under the matching kernel toolchain.
+RISC-V currently builds the GENERIC kernel target only.
+The Bazel backend resolves
+.Fl -modules-override ,
+.Fl -modules-extra ,
+.Fl -without-modules ,
+and
+.Fl -all-modules
+with the maintained recursive Make inventory and binds the selected product
+labels into the configured module installation. Root graph analysis rejects
+selected labels that are missing from that architecture's declared graph. The
+maintained Make backend forwards these selectors directly to the source build.
 Nonempty src.conf, make.conf or
 source-environment overrides, custom kernel directories, incremental mode,
 debug profile and signed bundle output are rejected because their semantics

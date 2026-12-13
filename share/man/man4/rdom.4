@@ -437,12 +437,36 @@ Without the ULE scheduler the knob fails with
 The quota bounds the CPU time the timeshare threads of all member processes
 may use, those of descendant domains included, on all CPUs together, in each
 period.
-A domain may carry a quota only if no ancestor and no descendant does
-.Pq Er EBUSY .
-So an administrator can no longer set one on a domain after the holder of a
-domain below it (a jail's root may create domains) set one there: set the
-quota first.
-A thread is charged to the one quota domain on its chain.
+.Pp
+Quotas nest.
+A domain may carry a quota whether or not an ancestor or a descendant does,
+and the effective quota of a thread is the least over the domains on its chain
+that carry one: a child's quota binds the child's threads when it is tighter
+than its parent's, and the parent's binds them, and every other child's, when
+it is tighter.
+A thread is charged to every quota domain on its chain, so the usage of a
+domain that carries a quota is the sum over itself and everything below it
+(a domain without one has no budget of its own and reports none), and a
+domain whose budget is used up puts to sleep the threads of all its children.
+At most
+.Dv RDOM_CPU_NEST_MAX
+(4) domains on one chain, a domain and its ancestors and the longest run of
+descendants together, may carry a quota; one more fails with
+.Er EBUSY .
+A kernel that nests reports
+.Dv RDOM_CAP_CPU_NESTED ;
+without the bit a kernel allows one quota per chain and fails a nested quota
+with
+.Er EBUSY ,
+so a consumer that sets pod and container limits requires both bits.
+A holder of a domain below an administrator's may set a quota there: it can
+only make its own threads slower, and the administrator's descriptor reaches
+the subtree and can clear it.
+Four limited levels below a domain make its own first quota fail with
+.Er EBUSY
+all the same, so set the outermost quota first.
+Changing the quota of a domain that already has one is never refused for
+depth.
 Setting a quota also fails with
 .Er EBUSY
 while a member thread is not in the timeshare class, and with
@@ -474,6 +498,9 @@ A domain that was idle starts a period with its whole quota.
 When a domain is out of budget its threads sleep in the kernel, at their return
 to user mode and holding no lock, until the next boundary or until another
 thread returns unused credit.
+A thread out of budget at one level sleeps on that level's domain, whichever
+level it is, and draws again at every level when it wakes.
+It holds no credit, at any level, while it sleeps.
 The sleep ends at once for a fatal signal and for
 .Xr thread_single 9
 (exec, exit,
@@ -512,6 +539,9 @@ switch out does not repay that debt: the next time the domain runs it starts
 its period with it.
 These are the numbers of an emulated guest on a busy host and not a
 performance claim.
+The cost of nesting, which grows with the depth of the chain (one draw and one
+return of credit at each level on every switch of a limited thread), was not
+measured.
 Time reported in
 .Va cpu_usage_ns
 is the sum of the intervals each thread ran, measured with the system
@@ -540,6 +570,9 @@ They correspond to cgroup v2
 and
 .Va cpu.stat
 .Va ( usage_usec , nr_periods , nr_throttled , throttled_usec ) .
+A thread is counted in the domain whose budget it waited for: with nested
+quotas that is the parent for a thread the parent refused, not the child it
+belongs to.
 The statistics of a domain whose quota was removed keep their values.
 .Ss Limits
 Creating a domain fails with
@@ -565,7 +598,9 @@ is the number of live domains and
 .Va kern.rdom.features
 the enforcement features:
 .Dv RDOM_CAP_CPU_BANDWIDTH
-is set, the others are 0.
+and
+.Dv RDOM_CAP_CPU_NESTED
+are set, the others are 0.
 .Sh FILES
 .Bl -tag -width ".Pa /dev/rdom"
 .It Pa /dev/rdom
