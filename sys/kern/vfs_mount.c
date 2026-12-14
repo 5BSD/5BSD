@@ -1908,6 +1908,11 @@ vfs_anon_anchor(struct thread *td, struct mount_anchor *ma,
 		goto drop;
 	}
 	fp->f_vnode = vp;
+	/*
+	 * The root is a directory, and no VOP_OPEN installs fileops on one
+	 * (devfs does for VCHR, tmpfs and pseudofs snapshots for VREG,
+	 * fifofs for VFIFO); nullfs passes the open to its lower.
+	 */
 	MPASS(fp->f_ops == &badfileops);
 	finit_vnode(fp, FREAD, ma, &vfs_anon_fileops);
 	VOP_UNLOCK(vp);
@@ -1955,6 +1960,7 @@ struct mount_anon_type {
 	const char * const	*mat_opts;
 	const char		*mat_required;	/* the size option */
 	off_t			 mat_required_max; /* largest that is a limit */
+	bool			 mat_lower;	/* takes lowerfd */
 };
 
 static const char * const mount_anon_tmpfs_opts[] = {
@@ -1964,10 +1970,97 @@ static const char * const mount_anon_tmpfs_opts[] = {
 	NULL
 };
 
+static const char * const mount_anon_nullfs_opts[] = {
+	"cache", "nocache", "unixbypass", "nounixbypass", "privlocks",
+	NULL
+};
+
 static const struct mount_anon_type mount_anon_types[] = {
 	/* tmpfs reads 0, and anything above OFF_MAX - PAGE_SIZE, as no limit. */
-	{ "tmpfs", mount_anon_tmpfs_opts, "size", OFF_MAX - PAGE_SIZE },
+	{ "tmpfs", mount_anon_tmpfs_opts, "size", OFF_MAX - PAGE_SIZE, false },
+	{ "nullfs", mount_anon_nullfs_opts, NULL, 0, true },
 };
+
+/*
+ * A nullfs view's lower directory, from lowerfd, and the anchor it gives:
+ * never looser than lowerfd (the derived-descriptor rule, design 2.4).
+ */
+struct mount_anon_lower {
+	struct file		*ml_fp;		/* holds the lower vnode */
+	struct filecaps		 ml_caps;	/* lowerfd's rights and limits */
+	struct filecaps		 ml_xcaps;	/* lowerfd's transfer ceiling */
+	struct fdinstall_prop	 ml_prop;	/* lowerfd's Boundary states */
+	int			 ml_oflags;	/* O_RESOLVE_BENEATH, if lowerfd's */
+	bool			 ml_rdonly;	/* a write-set right is missing */
+};
+
+/*
+ * Take lowerfd: a vnode (EINVAL otherwise) that is a directory (ENOTDIR),
+ * with CAP_LOOKUP and CAP_FSTAT (ENOTCAPABLE).  Its entry is read as an
+ * O_EMPTY_PATH reopen reads it (namei_setup()): the rights and ioctl/fcntl
+ * limits with the file (fget_cap()), then the Boundary states, the
+ * capability-mode flags and the transfer ceiling with the identity check
+ * (fdprop_reopen(), EBADF if the entry no longer holds the file).  The
+ * anchor is a vnode like lowerfd, so all of these carry over as they are,
+ * and UF_RESOLVE_BENEATH (both are directories) as O_RESOLVE_BENEATH.
+ *
+ * Lacking any right of the write set makes the view read-only (design
+ * 2.2(5)): the file system then refuses what the rights would refuse on
+ * every descriptor derived from the anchor, and more (extended attributes,
+ * ACLs and labels of a read-only nullfs).
+ */
+static int
+mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
+{
+	cap_rights_t rights;
+	struct file *fp;
+	int error;
+	uint8_t fdflags;
+
+	bzero(ml, sizeof(*ml));
+	error = fget_cap(td, lowerfd, cap_rights_init(&rights, CAP_LOOKUP,
+	    CAP_FSTAT), &fdflags, &fp, &ml->ml_caps);
+	if (error != 0) {
+		filecaps_free(&ml->ml_caps);
+		return (error);
+	}
+	if (fp->f_vnode == NULL || fp->f_ops == &badfileops)
+		error = EINVAL;
+	else if (fp->f_vnode->v_type != VDIR)
+		error = ENOTDIR;
+	else
+		error = fdprop_reopen(td->td_proc->p_fd, lowerfd, fp,
+		    &ml->ml_prop, &ml->ml_xcaps);
+	if (error != 0) {
+		filecaps_free(&ml->ml_caps);
+		filecaps_free(&ml->ml_xcaps);
+		fdrop(fp, td);
+		return (error);
+	}
+	ml->ml_fp = fp;
+	if ((fdflags & UF_RESOLVE_BENEATH) != 0)
+		ml->ml_oflags = O_RESOLVE_BENEATH;
+	ml->ml_rdonly = !cap_rights_contains(&ml->ml_caps.fc_rights,
+	    cap_rights_init(&rights, CAP_WRITE, CAP_CREATE, CAP_FTRUNCATE,
+	    CAP_MKDIRAT, CAP_MKFIFOAT, CAP_MKNODAT, CAP_SYMLINKAT,
+	    CAP_LINKAT_SOURCE, CAP_LINKAT_TARGET, CAP_RENAMEAT_SOURCE,
+	    CAP_RENAMEAT_TARGET, CAP_UNLINKAT, CAP_FCHMOD, CAP_FCHOWN,
+	    CAP_FCHFLAGS, CAP_FUTIMES, CAP_EXTATTR_SET, CAP_EXTATTR_DELETE,
+	    CAP_ACL_SET, CAP_ACL_DELETE));
+	return (0);
+}
+
+static void
+mount_anon_lower_done(struct thread *td, struct mount_anon_lower *ml)
+{
+
+	if (ml->ml_fp != NULL)
+		fdrop(ml->ml_fp, td);
+	ml->ml_fp = NULL;
+	/* Empty once the anchor install has taken them. */
+	filecaps_free(&ml->ml_caps);
+	filecaps_free(&ml->ml_xcaps);
+}
 
 /*
  * Only the type's own options: the generic flag names vfs_donmount()
@@ -2053,6 +2146,7 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
     u_int iovcnt, int lowerfd, int flags)
 {
 	const struct mount_anon_type *mat;
+	struct mount_anon_lower ml;
 	struct mount_anchor *ma;
 	struct vfsoptlist *opts;
 	struct vfsconf *vfsp;
@@ -2060,8 +2154,9 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	char fstype[MFSNAMELEN], *errmsg;
 	uint64_t mntflags;
 	u_int i;
-	int error, errmsg_len, errmsg_pos, fd;
+	int error, errmsg_len, errmsg_pos, fd, oflags;
 
+	bzero(&ml, sizeof(ml));
 	AUDIT_ARG_FFLAGS(flags);
 	if ((flags & ~MOUNT_ANON_FLAGS) != 0)
 		return (EINVAL);
@@ -2112,8 +2207,18 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		error = EPERM;
 		goto out;
 	}
-	/* tmpfs has no lower directory. */
-	if (lowerfd != -1) {
+	/*
+	 * The lower directory of a type that stacks (nullfs), whose rights
+	 * may make the mount read-only; -1 for any other type (tmpfs).
+	 */
+	if (mat->mat_lower) {
+		AUDIT_ARG_FD(lowerfd);
+		error = mount_anon_lower(td, lowerfd, &ml);
+		if (error != 0)
+			goto out;
+		if (ml.ml_rdonly)
+			flags |= MOUNT_ANON_RDONLY;
+	} else if (lowerfd != -1) {
 		error = EINVAL;
 		goto out;
 	}
@@ -2154,8 +2259,14 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		 * an error here is the mount's own.
 		 */
 		error = vfs_mount_anon_anchored(td, vfsp, opts, mntflags,
-		    td->td_ucred, NULL, &ma);
+		    td->td_ucred, ml.ml_fp != NULL ? ml.ml_fp->f_vnode : NULL,
+		    &ma);
 		vfsp = NULL;
+	}
+	/* The view holds its lower now. */
+	if (ml.ml_fp != NULL) {
+		fdrop(ml.ml_fp, td);
+		ml.ml_fp = NULL;
 	}
 	if (error != 0) {
 		if (errmsg_pos != -1 && errmsg_len > 0 && errmsg != NULL &&
@@ -2171,13 +2282,18 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	}
 	if (auio != NULL)
 		freeuio(auio);
-	error = vfs_anon_anchor(td, ma, NULL, NULL, NULL,
-	    (flags & MOUNT_ANON_CLOEXEC) != 0 ? O_CLOEXEC : 0, &fd);
+	oflags = (flags & MOUNT_ANON_CLOEXEC) != 0 ? O_CLOEXEC : 0;
+	if (mat->mat_lower)
+		error = vfs_anon_anchor(td, ma, &ml.ml_caps, &ml.ml_prop,
+		    &ml.ml_xcaps, oflags | ml.ml_oflags, &fd);
+	else
+		error = vfs_anon_anchor(td, ma, NULL, NULL, NULL, oflags, &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
 out:
 	if (vfsp != NULL)
 		vfs_unref_vfsconf(vfsp);
+	mount_anon_lower_done(td, &ml);
 	return (error);
 }
 

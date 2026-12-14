@@ -605,6 +605,43 @@ ATF_TC_BODY(am13_unionfs_over_zfs_anon, tc)
 	ATF_CHECK(!anon_listed(&fsid, NULL));
 }
 
+/*
+ * AM-13, anonymous form, over a TrustedZFS anonymous mount (AM2): an
+ * anonymous nullfs whose lower is the root or a directory of an anonymous
+ * ZFS mount is ENOENT, and the root descriptor's close still unmounts.
+ */
+ANON_ZFS_CASE(am13_anon_nullfs_over_zfs_anon,
+    "AM-13: mount_anon(nullfs) over an anonymous ZFS mount is ENOENT");
+ATF_TC_BODY(am13_anon_nullfs_over_zfs_anon, tc)
+{
+	char ds[256];
+	fsid_t fsid;
+	int d, dirfd, error, fd, zfd;
+
+	anon_zfs_setup(tc, ds, sizeof(ds));
+	dirfd = anon_zfs_claim(ds, &zfd);
+	anon_fsid_of(dirfd, &fsid);
+	ATF_REQUIRE(mkdirat(dirfd, "d", 0755) == 0);
+	d = openat(dirfd, "d", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(d >= 0);
+	fd = mount_anon("nullfs", NULL, 0, d, 0);
+	error = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	ATF_CHECK_EQ_MSG(ENOENT, error, "nullfs over a directory of the "
+	    "anonymous ZFS mount: %s", strerror(error));
+	fd = mount_anon("nullfs", NULL, 0, dirfd, 0);
+	error = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	ATF_CHECK_EQ_MSG(ENOENT, error, "nullfs over the anonymous ZFS root: "
+	    "%s", strerror(error));
+	close(d);
+	close(zfd);
+	close(dirfd);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+}
+
 /* AP-H1b (stays).  No path mount on a directory in an anonymous mount. */
 ANON_ZFS_CASE(aph1b_nmount_inside_anon,
     "AP-H1b: nmount on a directory inside an anonymous mount is ENOENT");

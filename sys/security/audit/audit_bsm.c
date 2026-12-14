@@ -1291,6 +1291,10 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 			tok = au_to_arg32(5, "flags", ar->ar_arg_fflags);
 			kau_write(rec, tok);
 		}
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(4, "lowerfd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
 		if (ARG_IS_VALID(kar, ARG_TEXT)) {
 			tok = au_to_text(ar->ar_arg_text);
 			kau_write(rec, tok);
