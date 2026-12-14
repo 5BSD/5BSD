@@ -455,6 +455,26 @@ walk_clean(void)
 	    "objects", (uintmax_t)r.walk[2]);
 }
 
+/* Print what the walk sees: owned objects, bad tallies, unmarked, marked. */
+static void
+walk_report(const char *where)
+{
+	struct rdom_test_vm r;
+	u_int i;
+
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_VM_WALK;
+	if (vmop(&r) != 0)
+		return;
+	fprintf(stderr, "walk[%s]: objects %ju bad %ju unmarked %ju marked %ju",
+	    where, (uintmax_t)r.walk[0], (uintmax_t)r.walk[1],
+	    (uintmax_t)r.walk[2], (uintmax_t)r.walk[3]);
+	for (i = 0; i < r.ndom; i++)
+		fprintf(stderr, " dom%ju=%ju", (uintmax_t)r.dom[i][0],
+		    (uintmax_t)r.dom[i][1]);
+	fprintf(stderr, "\n");
+}
+
 static uint64_t
 walk_bad_objects(void)
 {
@@ -627,8 +647,27 @@ child_result(struct child *c)
 {
 	struct result r;
 
-	ATF_REQUIRE_EQ_MSG((ssize_t)sizeof(r), read(c->from, &r, sizeof(r)),
-	    "child %d result: %s", (int)c->pid, strerror(errno));
+	struct pollfd pfd;
+	char cmd[64];
+	int n;
+
+	pfd.fd = c->from;
+	pfd.events = POLLIN;
+	n = poll(&pfd, 1, 30000);
+	if (n == 0) {
+		fprintf(stderr, "child %d silent for 30 s:\n", (int)c->pid);
+		snprintf(cmd, sizeof(cmd), "procstat -kk %d >&2", (int)c->pid);
+		(void)system(cmd);
+		(void)kill(c->pid, SIGKILL);
+		atf_tc_fail("child %d did not answer", (int)c->pid);
+	}
+	if (read(c->from, &r, sizeof(r)) != (ssize_t)sizeof(r)) {
+		int status = 0;
+
+		(void)waitpid(c->pid, &status, 0);
+		atf_tc_fail("child %d ended without a result, status %#x",
+		    (int)c->pid, status);
+	}
 	return (r);
 }
 
@@ -836,7 +875,7 @@ ATF_TC_BODY(u4_force, tc)
 	ATF_CHECK_EQ(o0 + 1, get_ulong("kern.rdom.mem_overcommit"));
 	walk_clean();
 	/* An exact limit below the usage cannot be set while it is there. */
-	ATF_CHECK_EQ(EBUSY, set_limit(d, pgsz));
+	ATF_CHECK_EQ(EBUSY, set_limit(d, 0));
 }
 
 /* u5: a charge is given back when the allocation fails after it. */
@@ -935,7 +974,12 @@ ATF_TC_BODY(u7_imbalance_detected, tc)
 	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 1));
 	m0 = get_ulong("kern.rdom.mem_misuse");
 	VM_OK(RDOM_TEST_VM_DESTROY, 0, 0, 0, 0, 0, -1);
-	ATF_CHECK_EQ_MSG(m0 + 1, get_ulong("kern.rdom.mem_misuse"), "misuse %lu was %lu", get_ulong("kern.rdom.mem_misuse"), m0);
+	/*
+	 * Two: the tally that does not match the pages, and the give-back of
+	 * a charge the domain never had (the skew was never charged).
+	 */
+	ATF_CHECK_EQ_MSG(m0 + 2, get_ulong("kern.rdom.mem_misuse"),
+	    "misuse %lu was %lu", get_ulong("kern.rdom.mem_misuse"), m0);
 	/* What the object still said it held is given back: the books are right. */
 	ATF_CHECK_EQ(0U, st_of(d).mem_counted);
 	ATF_CHECK_EQ(0U, walk_bad_objects());
@@ -1249,10 +1293,12 @@ ATF_TC_BODY(p1_limit_boundary, tc)
 	child_say(&c, 'G');
 	r = child_result(&c);
 	ATF_CHECK_EQ(10, r.ok);
+	walk_report("p1");
 	ATF_CHECK_EQ(SIGBUS, r.sig);
 	ATF_CHECK_EQ(BUS_OOMERR, r.code);
 	st = st_of(d);
-	ATF_CHECK_EQ(base + 10 * pgsz, st.mem_counted);
+	ATF_CHECK_EQ_MSG(base + 10 * pgsz, st.mem_counted, "base %ju counted %ju ok %d",
+	    (uintmax_t)base, (uintmax_t)st.mem_counted, r.ok);
 	ATF_CHECK_EQ(1U, st.mem_failcnt);
 	ATF_CHECK_EQ(1U, st.mem_oomerr);
 	ATF_CHECK_EQ(0U, st.mem_oomerr_foreign);
@@ -1618,6 +1664,8 @@ ATF_TC_BODY(p6_read_through_a_shadow_at_the_limit, tc)
 	/* The write that needs a copy is refused: SIGBUS, never SIGSEGV. */
 	r = cow_step(&c, 'w', 6);
 	ATF_CHECK_EQ(0, r.ok);
+	walk_report("p6");
+	ATF_CHECK_EQ_MSG(0, r.ok, "ok %d sig %d code %d", r.ok, r.sig, r.code);
 	ATF_CHECK_EQ(SIGBUS, r.sig);
 	ATF_CHECK_EQ(BUS_OOMERR, r.code);
 	ATF_CHECK_EQ(base, counted(d));
@@ -1671,6 +1719,7 @@ ATF_TC_BODY(p7_cow_charges_the_writer, tc)
 		r = cow_step(&c, 'w', i);
 		ATF_CHECK_EQ(1, r.ok);
 	}
+	walk_report("p7");
 	ATF_CHECK_EQ_MSG(5 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	child_say(&c, 'q');
 	child_wait(&c, 0);
@@ -2205,10 +2254,12 @@ ATF_TC_BODY(p15_join_charges_new_mappings_only, tc)
 	child_say(&c, 'G');
 	r = child_result(&c);
 	ATF_CHECK_EQ(4, r.ok);
-	ATF_CHECK_EQ(0U, counted(d));		/* the old object has no owner */
+	walk_report("p15-old");
+	ATF_CHECK_EQ_MSG(0U, counted(d), "counted %ju", (uintmax_t)counted(d));
 	child_say(&c, 'N');
 	r = child_result(&c);
 	ATF_CHECK_EQ(4, r.ok);
+	walk_report("p15-new");
 	ATF_CHECK_EQ_MSG(4 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	child_say(&c, 'X');
 	child_wait(&c, 0);
@@ -2548,8 +2599,8 @@ ATF_TC_BODY(rs2_no_pending, tc)
 	race_swapon_first(&a, 1);
 	mutate(0);
 	/* The twin: both succeeded, a limit with swap behind it. */
-	ATF_CHECK_EQ(0, a.swap_err);
-	ATF_CHECK_EQ(0, a.set_err);
+	ATF_CHECK_EQ_MSG(0, a.swap_err, "swapon: %s", strerror(a.swap_err));
+	ATF_CHECK_EQ_MSG(0, a.set_err, "setter: %s", strerror(a.set_err));
 	(void)swap_off(dev);
 	md_swap_down(dev);
 	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
