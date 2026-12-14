@@ -1685,8 +1685,12 @@ Select a Bazel 9 or later executable for the opt-in Bazel build backend.
 .It Fl -bazel-inputs Ar file
 Explicit format-5 native source-graph inputs for the opt-in Bazel backend.
 The offline SDK and repository inputs are verified by native-qualify before
-the selected actions execute. For build, the frontend writes separate
-world and kernel format-5 inputs under its run directory.
+the selected actions execute.
+The frontend binds the kernel source revision
+to the source-provenance receipt captured for that run, replacing any revision
+inherited from the input template.
+For build, it writes separate world and kernel format-5 inputs under its run
+directory.
 .It Fl -format Ar text|json
 Output format for plan.
 JSON emits one request record followed by one record
@@ -4719,8 +4723,15 @@ C compiler identity, and the parsed identity from
 The format-5 build-settings string
 .Dq //tools/build/bazel/config:kernel_source_revision
 must explicitly identify the source revision or archive; an empty value fails
-analysis. This value is caller-supplied provenance, not automatic source
-verification. The existing version_branch setting also applies.
+analysis.
+The maintained build-bsd frontend derives it from the source-provenance receipt:
+the full Git commit, with a dirty marker when the captured worktree has changes.
+The receipt separately binds the worktree state and diff.
+Direct uses of the input generator may pass
+.Fl -source-receipt
+to derive the same value or supply their own explicit setting for a named
+source archive.
+The existing version_branch setting also applies.
 .Dq //sys/kern:generic_vers_object
 adds normal kernel compilation, CTF conversion and retained DWARF. Make object
 comparison and limited invalidation checks pass; complete kernel/modules,

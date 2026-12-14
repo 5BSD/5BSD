@@ -1067,6 +1067,7 @@ plan(void)
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
+       "--source-receipt",format("%s/source-provenance.json",request.run),
        "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
    module_selectors(s);
    const char *ports_support_input=format("%s/bazel-ports-support-inputs.json",request.run);
@@ -1076,6 +1077,7 @@ plan(void)
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
+       "--source-receipt",format("%s/source-provenance.json",request.run),
        "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
    s=step("bazel-packages-workflow");
    args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/bazel-package-workflow.py",
@@ -1102,7 +1104,8 @@ plan(void)
        "--template",get("bazel-inputs"),"--output",input,"--action",kind,
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
        "--production",request.production?"yes":"no","--src",SOURCE,
-       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),NULL);
+       "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
+       "--source-receipt",format("%s/source-provenance.json",request.run),NULL);
    if(!strcmp(kind,"kernel"))module_selectors(s);
    const char *qualified_input=action("build")?format("%s/bazel-%s-inputs.json",request.run,kind):input;
    const char *qualified_output=format("%s/bazel-%s",request.run,kind);

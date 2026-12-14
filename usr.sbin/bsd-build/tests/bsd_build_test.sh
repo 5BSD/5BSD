@@ -83,6 +83,7 @@ module_selectors_body()
     atf_check -s exit:0 -o save:bazel-plan -e empty "$tool" plan kernel --build-backend bazel --bazel /usr/bin/true --bazel-inputs /usr/src/tools/build/bazel/bazel9.json \
         --modules-override 'foo bar' --modules-extra baz --without-modules 'old*' --all-modules
     atf_check -s exit:0 -o ignore grep 'bazel-kernel-inputs:.*--modules-override foo bar.*--modules-extra baz.*--without-modules old\*.*--all-modules yes' bazel-plan
+    atf_check -s exit:0 -o ignore grep 'bazel-kernel-inputs:.*--source-receipt .*/source-provenance.json' bazel-plan
     atf_check -s not-exit:0 -o empty -e match:'module selectors apply only to build, world, kernel, stage, packages or media' \
         "$tool" plan inventory --modules-extra baz
 }
@@ -2024,6 +2025,11 @@ assert rows[0]['bootstrap_sdk_target_architecture']==rows[0]['target_arch']
 steps=[row for row in rows if row['record']=='step']
 names=[row['name'] for row in steps]
 assert names==['source-provenance','bazel-packages-inputs','bazel-ports-support-inputs','bazel-packages-workflow']
+source_receipt=next(row['argv'][row['argv'].index('--output')+1]
+                    for row in steps if row['name']=='source-provenance')
+for name in ('bazel-packages-inputs','bazel-ports-support-inputs'):
+    argv=next(row['argv'] for row in steps if row['name']==name)
+    assert argv[argv.index('--source-receipt')+1]==source_receipt
 workflow=next(row['argv'] for row in steps if row['name']=='bazel-packages-workflow')
 assert workflow[workflow.index('--inputs')+1].endswith('/bazel-packages-inputs.json')
 assert workflow[workflow.index('--jobs')+1]=='3'
@@ -2037,7 +2043,12 @@ import json
 rows=[json.loads(line) for line in open('world-plan.jsonl')]
 assert rows[0]['action']=='world'
 assert rows[0]['verification_scope']=='configured-Bazel-world-kernel-compilation'
-assert [row['name'] for row in rows if row.get('record')=='step']==['source-provenance','bazel-world-inputs','bazel-world']
+steps=[row for row in rows if row.get('record')=='step']
+assert [row['name'] for row in steps]==['source-provenance','bazel-world-inputs','bazel-world']
+source_receipt=next(row['argv'][row['argv'].index('--output')+1]
+                    for row in steps if row['name']=='source-provenance')
+inputs=next(row['argv'] for row in steps if row['name']=='bazel-world-inputs')
+assert inputs[inputs.index('--source-receipt')+1]==source_receipt
 PY
     atf_check -s exit:0 -o save:packages-plan.jsonl -e empty "$tool" plan packages --arch arm64 --build-backend bazel --bazel /usr/bin/true --bazel-inputs "$PWD/inputs.json" --hardware-profile /usr/src/release/tools/hardware-ports.aarch64-identity --src-conf /dev/null --make-conf /dev/null --src-env-conf /dev/null --candidate-publication --format json
     atf_check -s exit:0 -o empty -e empty python3.12 - <<'PY'
@@ -2052,6 +2063,9 @@ inputs=next(row['argv'] for row in steps if row['name']=='bazel-packages-inputs'
 workflow=next(row['argv'] for row in steps if row['name']=='bazel-packages-workflow')
 assert inputs[inputs.index('--action')+1]=='packages'
 assert inputs[inputs.index('--production')+1]=='yes'
+source_receipt=next(row['argv'][row['argv'].index('--output')+1]
+                    for row in steps if row['name']=='source-provenance')
+assert inputs[inputs.index('--source-receipt')+1]==source_receipt
 assert workflow[workflow.index('--arch')+1]=='aarch64'
 assert workflow[workflow.index('--advance-latest')+1]=='no'
 assert workflow[workflow.index('--pkg')+1]=='/usr/local/sbin/pkg-static'

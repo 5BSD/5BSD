@@ -35002,11 +35002,12 @@ with -i and has direct native-tool include/override/error checks.
 
 The format-5 build-settings string //tools/build/bazel/config:kernel_source_revision
 is required when selecting the version target; its empty default causes analysis
-to fail. It must identify the source checkout/revision or a named source archive.
-The caller is responsible for accurate provenance. It is not a signature or an
-automatic dirty-tree detector. Existing version_branch also applies here. The
-frontend accepts these through its maintained settings mechanism; no new C API
-is needed. Automatic provenance acquisition/publication validation is still open.
+to fail. The maintained build-bsd workflow derives it from the run's
+source-provenance receipt: the full Git commit, with a dirty marker when the
+captured worktree has changes. The receipt binds the exact dirty state; the
+revision string is descriptive and is not a signature. Direct input-generator
+users can pass --source-receipt for the same derivation or provide an explicit
+setting for a named source archive. Existing version_branch also applies here.
 
 //sys/kern:generic_vers_object compiles this source with GENERIC kernel flags,
 CTF conversion and retained DWARF. Evidence under

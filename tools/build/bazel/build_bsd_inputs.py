@@ -34,6 +34,28 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+SOURCE_PROVENANCE_SCHEMA = 'org.5bsd.build-source-provenance.v1'
+KERNEL_SOURCE_REVISION = '//tools/build/bazel/config:kernel_source_revision'
+
+
+def source_revision_from_receipt(receipt_path, src):
+    """Return an explicit kernel revision bound to the captured source state."""
+    receipt = json.loads(receipt_path.read_text())
+    if (not isinstance(receipt, dict) or
+            receipt.get('schema') != SOURCE_PROVENANCE_SCHEMA or
+            receipt.get('record') != 'source-state'):
+        raise ValueError('unrecognized source provenance receipt')
+    source_root = receipt.get('source_root')
+    if not isinstance(source_root, str) or Path(source_root).resolve() != src.resolve(strict=True):
+        raise ValueError('source provenance receipt names a different source tree')
+    commit = receipt.get('git_commit')
+    if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise ValueError('source provenance receipt lacks a full Git commit')
+    if receipt.get('worktree') not in ('clean', 'dirty'):
+        raise ValueError('source provenance receipt lacks a worktree state')
+    return commit + ('-dirty' if receipt['worktree'] == 'dirty' else '')
+
+
 def profile_settings(src, objtop, arch, make='make'):
     """Query equivalent package-selection options in the selected buildenv."""
     target, target_arch = {'amd64': ('amd64', 'amd64'),
@@ -250,7 +272,7 @@ def validate_module_selection(config, target_arch):
 
 def prepare(template, output, action, arch, kernel, jobs, production,
             src=None, objtop=None, make='make', allow_debug_publication=False,
-            module_selectors=None):
+            module_selectors=None, source_receipt=None):
     if kernel != 'GENERIC':
         raise ValueError('Bazel backend currently supports only the declared GENERIC kernel')
     config = json.loads(template.read_text())
@@ -265,6 +287,11 @@ def prepare(template, output, action, arch, kernel, jobs, production,
     if not isinstance(config.get('build-settings', {}), dict):
         raise ValueError('format-5 build-settings must be an object')
     selected = config.get('build-settings', {})
+    source_revision = None
+    if source_receipt is not None:
+        if src is None:
+            raise ValueError('source provenance requires the source tree')
+        source_revision = source_revision_from_receipt(source_receipt, src)
     module_selectors = dict(module_selectors or {})
     if set(module_selectors) - {'modules-override', 'modules-extra', 'without-modules', 'all-modules'}:
         raise ValueError('unsupported module selector option')
@@ -307,6 +334,8 @@ def prepare(template, output, action, arch, kernel, jobs, production,
         selected['tests'] = []
         selected['target-kind'] = 'kernel' if item in ('kernel', 'kernel-tree') else 'userland'
         settings = dict(selected.get('build-settings', {}))
+        if source_revision is not None:
+            settings[KERNEL_SOURCE_REVISION] = source_revision
         if item != 'kernel':
             settings.update(settings_from_profile)
         if item in ('packages', 'ports-support', 'kernel-tree'):
@@ -386,6 +415,7 @@ def main():
     parser.add_argument('--all-modules', choices=('yes', 'no'), default='no')
     parser.add_argument('--src', type=Path)
     parser.add_argument('--objtop', type=Path)
+    parser.add_argument('--source-receipt', type=Path)
     parser.add_argument('--make', default='make')
     args = parser.parse_args()
     if args.jobs < 1:
@@ -402,7 +432,8 @@ def main():
                                     'modules-extra': args.modules_extra,
                                     'without-modules': args.without_modules,
                                     'all-modules': args.all_modules == 'yes',
-                                }.items() if value is not None and (key != 'all-modules' or value)}):
+                                }.items() if value is not None and (key != 'all-modules' or value)},
+                                args.source_receipt):
         print(f'{action} inputs={path}')
 
 

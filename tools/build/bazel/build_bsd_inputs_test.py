@@ -49,10 +49,23 @@ class BuildBsdInputsTest(unittest.TestCase):
             self.profile_patch.stop()
         self.temp.cleanup()
 
-    def prepare(self, *args, allow_debug_publication=False, module_selectors=None):
+    def prepare(self, *args, allow_debug_publication=False, module_selectors=None,
+                source_receipt=None):
         return build_bsd_inputs.prepare(*args, self.src, self.objtop,
                                         allow_debug_publication=allow_debug_publication,
-                                        module_selectors=module_selectors)
+                                        module_selectors=module_selectors,
+                                        source_receipt=source_receipt)
+
+    def write_source_receipt(self, *, dirty, source=None, commit=None):
+        path = self.root / 'source-provenance.json'
+        path.write_text(json.dumps({
+            'schema': build_bsd_inputs.SOURCE_PROVENANCE_SCHEMA,
+            'record': 'source-state',
+            'source_root': str((source or self.src).resolve()),
+            'git_commit': commit or '0123456789abcdef0123456789abcdef01234567',
+            'worktree': 'dirty' if dirty else 'clean',
+        }))
+        return path
 
     def load(self):
         return json.loads(self.output.read_text())
@@ -110,6 +123,30 @@ class BuildBsdInputsTest(unittest.TestCase):
                 self.assertEqual(config['targets'], targets)
                 self.assertEqual(config['target-kind'], 'kernel')
                 self.assertEqual(config['build-settings']['//tools/build/bazel/config:build_jobs'], 11)
+
+    def test_source_receipt_replaces_stale_kernel_revision(self):
+        receipt = self.write_source_receipt(dirty=True)
+        self.prepare(self.template, self.output, 'kernel', 'amd64',
+                     'GENERIC', 8, False, source_receipt=receipt)
+        config = self.load()
+        self.assertEqual(config['build-settings'][build_bsd_inputs.KERNEL_SOURCE_REVISION],
+                         '0123456789abcdef0123456789abcdef01234567-dirty')
+
+    def test_source_receipt_revision_marks_clean_checkout(self):
+        receipt = self.write_source_receipt(dirty=False)
+        self.prepare(self.template, self.output, 'world', 'amd64',
+                     'GENERIC', 8, False, source_receipt=receipt)
+        config = self.load()
+        self.assertEqual(config['build-settings'][build_bsd_inputs.KERNEL_SOURCE_REVISION],
+                         '0123456789abcdef0123456789abcdef01234567')
+
+    def test_source_receipt_must_name_selected_source_tree(self):
+        other = self.root / 'other-src'
+        other.mkdir()
+        receipt = self.write_source_receipt(dirty=True, source=other)
+        with self.assertRaisesRegex(ValueError, 'different source tree'):
+            self.prepare(self.template, self.output, 'kernel', 'amd64',
+                         'GENERIC', 8, False, source_receipt=receipt)
 
     def test_packages_select_system_pkgbase_and_require_production_malloc(self):
         for arch, target in (('amd64', '//:amd64_system_packages_with_kernel_identity'),
