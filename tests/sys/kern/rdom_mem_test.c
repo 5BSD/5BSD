@@ -1344,9 +1344,23 @@ no_policy_checks(int d)
 	ATF_REQUIRE(WIFSTOPPED(status));
 	st = st_of(d);
 	ATF_CHECK_EQ(1, (long)st.members);
-	CHECK_MEM(st, UNLIM, 0, 0, 0, 0);
+	/*
+	 * Slice E4a-1a changed this pin (it read 0 before the VM charged
+	 * anything): the pages of the 32 MiB the member made after it joined
+	 * are charged to its domain, and the objects pin it.  No limit
+	 * exists, none was set and none refused.
+	 */
+	ATF_CHECK_EQ(UNLIM, st.mem_limit);
+	ATF_CHECK_MSG(st.mem_committed >= (32 << 20),
+	    "committed %ju: the member's pages are not charged",
+	    (uintmax_t)st.mem_committed);
+	ATF_CHECK_EQ(st.mem_committed, st.mem_counted);
+	ATF_CHECK_EQ(0, (long)st.mem_failcnt);
+	ATF_CHECK_EQ(0, (long)st.mem_reserved);
+	ATF_CHECK(st.charges > 0);
 	(void)kill(pid, SIGCONT);
 	(void)waitpid(pid, &status, 0);
+	/* Everything is given back when the member is gone. */
 	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
 	/* the production knob is still refused, and says no enforcement */
 	memset(&p, 0, sizeof(p));

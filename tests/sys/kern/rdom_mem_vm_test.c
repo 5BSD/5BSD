@@ -2020,6 +2020,97 @@ ATF_TC_BODY(p11_rename_refused, tc)
 }
 
 
+/*
+ * V10c, the zygote: the parent (in domain A) makes memory and forks a child,
+ * the child joins the deeper domain B and writes every page, the parent
+ * leaves.  The copies are charged to B; the originals stay in the object
+ * that A owns, which cannot be collapsed with B's (different owners), so A
+ * keeps paying for them as long as the child lives: the dead-page bound of
+ * the design (5.2), then both are given back when the child exits.
+ */
+static void
+zy_child(int rd, int wr, int bdom)
+{
+	struct result res;
+	pid_t me;
+	char ch;
+
+	catch_signals();
+	if (rjoin(bdom) != 0)
+		_exit(93);
+	me = getpid();
+	(void)write(wr, &me, sizeof(me));
+	for (;;) {
+		if (read(rd, &ch, 1) != 1 || ch == 'q')
+			_exit(0);
+		memset(&res, 0, sizeof(res));
+		touch(region.p, 8, 0, &res);
+		(void)write(wr, &res, sizeof(res));
+	}
+}
+
+VM_TC(p20_zygote_dead_pages);
+ATF_TC_BODY(p20_zygote_dead_pages, tc)
+{
+	struct result res;
+	int pc[2], cr[2], pp[2];
+	pid_t pid, cpid;
+	int rfd, a, b, status;
+	uint64_t a0;
+
+	need_driver();
+	rfd = root_fd();
+	a = mkdom(rfd, "p20a");
+	b = open_key(a, "b", RDOM_CREATE, NULL);
+	ATF_REQUIRE(b >= 0);
+	doms[ndoms++] = b;
+	ATF_REQUIRE_EQ(0, procctl(P_PID, getpid(), PROC_REAP_ACQUIRE, NULL));
+	ATF_REQUIRE_EQ(0, pipe(pc));
+	ATF_REQUIRE_EQ(0, pipe(cr));
+	ATF_REQUIRE_EQ(0, pipe(pp));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		char ch;
+		pid_t c;
+
+		close(pc[1]); close(cr[0]); close(pp[1]);
+		if (ctl >= 0)
+			close(ctl);
+		if (rjoin(a) != 0)
+			_exit(91);
+		region_make(8);
+		c = fork();
+		if (c < 0)
+			_exit(92);
+		if (c == 0) {
+			close(pp[0]);
+			zy_child(pc[0], cr[1], b);
+		}
+		(void)read(pp[0], &ch, 1);
+		_exit(0);
+	}
+	close(pc[0]); close(cr[1]); close(pp[0]);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(cpid), read(cr[0], &cpid, sizeof(cpid)));
+	ATF_REQUIRE_EQ(1, write(pc[1], "a", 1));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(res), read(cr[0], &res, sizeof(res)));
+	ATF_CHECK_EQ(8, res.ok);
+	/* The parent leaves. */
+	ATF_REQUIRE_EQ(1, write(pp[1], "x", 1));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	a0 = counted(a);
+	ATF_CHECK_MSG(a0 >= 8 * (uint64_t)pgsz,
+	    "A paid for %ju bytes: the dead originals are gone", (uintmax_t)a0);
+	ATF_CHECK_MSG(counted(b) >= 8 * (uint64_t)pgsz,
+	    "B was charged %ju bytes for its 8 copies", (uintmax_t)counted(b));
+	walk_clean();
+	ATF_REQUIRE_EQ(1, write(pc[1], "q", 1));
+	ATF_REQUIRE_EQ(cpid, waitpid(cpid, &status, 0));
+	ATF_CHECK_EQ(0U, counted(a));
+	ATF_CHECK_EQ(0U, counted(b));
+	close(pc[1]); close(cr[0]); close(pp[1]);
+}
+
 /* ---- wired memory: forks and protection changes are charged ahead. */
 
 struct wired_arg {
@@ -2793,6 +2884,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, rp9_rename_without_credit);
 	ATF_TP_ADD_TC(tp, p10_rename_from_unowned);
 	ATF_TP_ADD_TC(tp, p11_rename_refused);
+	ATF_TP_ADD_TC(tp, p20_zygote_dead_pages);
 	ATF_TP_ADD_TC(tp, p12_wired_fork);
 	ATF_TP_ADD_TC(tp, p12b_wired_fork_with_room);
 	ATF_TP_ADD_TC(tp, rp12_no_preflight_spins);
