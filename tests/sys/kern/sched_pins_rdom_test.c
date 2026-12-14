@@ -225,8 +225,15 @@ ATF_TC_BODY(rdom_quota_smoke, tc)
 	ATF_CHECK(a.cpu_nr_throttled > 0);
 	ATF_CHECK(b.cpu_nr_throttled > 0);
 	ratio = (double)b.cpu_usage_ns / (double)(a.cpu_usage_ns + 1);
-	ATF_CHECK_MSG(ratio > 1.4 && ratio < 2.8, "q40 charged %.2f times "
-	    "q20", ratio);
+	/*
+	 * A virtual CPU that stood still during a window takes quota from it
+	 * (a 220 ms stall gave 1.28 here): the ratio is checked only for
+	 * windows without a stall of 100 ms or more, the direction always.
+	 */
+	ATF_CHECK_MSG(ratio > 1.0, "q40 charged %.2f times q20", ratio);
+	if (sa < 100 * MS && sb < 100 * MS)
+		ATF_CHECK_MSG(ratio > 1.4 && ratio < 2.8, "q40 charged %.2f "
+		    "times q20", ratio);
 	ATF_CHECK_EQ(0, (int)u.cpu_nr_throttled);
 	/*
 	 * The usage of an unlimited domain is not asserted: with no quota the

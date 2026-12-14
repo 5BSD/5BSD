@@ -46,15 +46,20 @@ l_body(int arg)
 	volatile uint64_t x = 0;
 	uint64_t i;
 	char c = 1;
+	int r;
 
 	(void)arg;
 	pin_self(test_cpu);
 	if (lcls == L_IDLE)
 		set_class(RTP_PRIO_IDLE, 30);
-	else if (setpriority(PRIO_PROCESS, 0, 19) != 0)
+	else if (setpriority(PRIO_PROCESS, 0, 19) != 0) {
+		fprintf(stderr, "L: setpriority: %s\n", strerror(errno));
 		_exit(71);
-	if (pthread_mutex_lock(pm) != 0)
+	}
+	if ((r = pthread_mutex_lock(pm)) != 0) {
+		fprintf(stderr, "L: pthread_mutex_lock: %s\n", strerror(r));
 		_exit(75);
+	}
 	(void)write(ready_pipe[1], &c, 1);	/* the lock is held */
 	if (read(go_pipe[0], &c, 1) != 1)	/* the waiter is blocked */
 		_exit(72);
@@ -87,8 +92,12 @@ h_body(int arg)
 	char c = 1;
 
 	(void)arg;
-	pin_self(test_cpu);
+	/*
+	 * Realtime first, then to the test CPU: a timeshare process pinned
+	 * there would never run while the FIFO spinner holds that CPU.
+	 */
 	set_class(RTP_PRIO_REALTIME, 5);
+	pin_self(test_cpu);
 	(void)write(ready_pipe[1], &c, 1);	/* about to block on the lock */
 	if (pthread_mutex_lock(pm) != 0)
 		_exit(76);
