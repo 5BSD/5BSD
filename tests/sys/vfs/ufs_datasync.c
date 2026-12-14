@@ -20,15 +20,31 @@
  * data-only sync tested the in-core IN_SIZEMOD | IN_IBLKDATA bits against
  * the chflags(2) word, skipped dirty indirect blocks, and (with soft
  * updates) could leave the inode or indirect block written with the new
- * pointers rolled back, so the copy held the old size.  The syncer writes
- * the inode within about 30 seconds, so the pin catches the old behaviour
- * only when the copy is taken before that; the fsync(2) cases are controls
- * for the method and pass on either kernel.
+ * pointers rolled back, so the copy held the old size.  The cases were
+ * shown red on a kernel with none of the four commits; no case shows that
+ * 1498efc4243 or e8534ba3ad3 is needed on its own.  The fsync(2) cases
+ * are controls for the method and pass on either kernel.
+ *
+ * The window.  The copy is taken while background writes may still run,
+ * so a kernel without the commits can turn green if the syncer writes the
+ * inode (and its indirect block) before dd(1) reads them; a kernel with
+ * them cannot turn red that way.  No tunable bounds when that happens:
+ * kern.metadelay, kern.filedelay and kern.dirdelay are the delays of a
+ * bufobj's first entry on the syncer worklist, but the device's bufobj may
+ * already be due from the fixture's own metadata writes, the mount's lazy
+ * sync (ffs_sync_lazy(), which writes dirty inodes) fires at an offset set
+ * by the order of mounts, and soft updates can rush the syncer.  So the
+ * case checks no time bound; an exact crash image needs a write-through
+ * g_vcache cut taken at the sync's return, as mapstate_vcache_test does.
+ * The margin seen: without the commits each of the nine non-control cases
+ * then in this file was red in four runs (36 of 36), in runs where a case
+ * took up to 19 seconds.
  */
 
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -43,6 +59,7 @@
 #define	MNT		"mnt"
 #define	LOOK		"look"
 #define	FNAME		"f"
+#define	FSCK_OUT	"fsck.out"
 #define	BASE		4096		/* bytes made durable by fsync(2) */
 #define	GROW		(96 * 1024)	/* bytes appended, in the direct blocks */
 #define	FAR		(1024 * 1024)	/* past UFS_NDADDR 32 KB blocks */
@@ -170,7 +187,7 @@ static void
 grow_and_check(bool softdep, enum how how, off_t off, size_t len)
 {
 	char cmd[256], unit[32], copy[32];
-	int fd, oflags;
+	int fd, oflags, status;
 
 	fixture(softdep, unit, sizeof(unit));
 	md_create(copy, sizeof(copy));
@@ -200,8 +217,20 @@ grow_and_check(bool softdep, enum how how, off_t off, size_t len)
 	run(cmd);
 	ATF_REQUIRE_EQ(0, close(fd));
 
-	snprintf(cmd, sizeof(cmd), "fsck_ffs -y /dev/%s >/dev/null", copy);
-	(void)system(cmd);
+	/*
+	 * fsck_ffs -y exits 0 once it has repaired the copy.  Anything else
+	 * means the copy could not be repaired, which is not the same red as
+	 * lost data: say so, with fsck's report on stderr.
+	 */
+	snprintf(cmd, sizeof(cmd), "fsck_ffs -y /dev/%s >" FSCK_OUT " 2>&1",
+	    copy);
+	status = system(cmd);
+	if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		(void)system("cat " FSCK_OUT " >&2");
+		atf_tc_fail("fsck_ffs -y on the copy: status %#x (exit %d); "
+		    "the copy was not repairable, see stderr", status,
+		    WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+	}
 	ATF_REQUIRE_EQ(0, mkdir(LOOK, 0755));
 	snprintf(cmd, sizeof(cmd), "mount -o ro /dev/%s %s", copy, LOOK);
 	run(cmd);
@@ -255,6 +284,9 @@ DATASYNC_TC(fdatasync_grow_nosu, false, HOW_FDATASYNC, BASE, GROW,
 DATASYNC_TC(fdatasync_indirect_nosu, false, HOW_FDATASYNC, FAR, GROW,
     "fdatasync(2) after a write that allocates an indirect block writes "
     "the inode and the indirect block, no soft updates")
+DATASYNC_TC(odsync_grow_nosu, false, HOW_ODSYNC, BASE, GROW,
+    "O_DSYNC writes appending in the direct blocks write the new size and "
+    "pointers, no soft updates")
 DATASYNC_TC(odsync_indirect_nosu, false, HOW_ODSYNC, FAR, GROW,
     "An O_DSYNC write that allocates an indirect block writes the inode "
     "and the indirect block, no soft updates")
@@ -271,6 +303,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, osync_indirect_su);
 	ATF_TP_ADD_TC(tp, fdatasync_grow_nosu);
 	ATF_TP_ADD_TC(tp, fdatasync_indirect_nosu);
+	ATF_TP_ADD_TC(tp, odsync_grow_nosu);
 	ATF_TP_ADD_TC(tp, odsync_indirect_nosu);
 	return (atf_no_error());
 }

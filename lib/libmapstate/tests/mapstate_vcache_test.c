@@ -17,8 +17,8 @@
  *     pinned); after a cut that lets some sectors land, a DERIVED store is
  *     rebuilt whole, never served stale; with the cache write-through
  *     (passthrough) the new store's data file is on the disk (its name is
- *     synced), and every durable commit should survive, which UFS
- *     fdatasync(2) does not give today (an expected failure, below);
+ *     synced), and every durable commit survives (UFS fdatasync(2) writes
+ *     the inode of a file that grew);
  *   - ZFS: every durable commit survives a cut, whichever sectors land
  *     (ZFS flushes before a synchronous write returns).  A cut suspends
  *     the pool; after the copy is taken the cache is rearmed and the pool
@@ -30,6 +30,7 @@
 
 #include <sys/param.h>
 #include <sys/mount.h>
+#include <sys/procctl.h>
 #include <sys/stat.h>
 
 #include <signal.h>
@@ -349,21 +350,42 @@ ATF_TC_BODY(vcache_verb_after_forced_destroy, tc)
 	char md[32], vc[48], path[PATH_MAX], want[128];
 	uint8_t buf[SECTOR];
 	const char *e;
-	pid_t pid;
+	pid_t parent, pid;
 	size_t i;
-	int fd, n = 1, status;
+	int fd, n = 1, p[2], sig = SIGKILL, status;
+	char ready;
 
 	VC_REQUIRE();
 	vc_md(SMALL_DISK, md, sizeof(md));
 	vc_create(md, SMALL_DISK, vc, sizeof(vc));
 	snprintf(path, sizeof(path), "/dev/%s", vc);
 	ATF_REQUIRE((fd = open(path, O_RDONLY)) >= 0);
+	ATF_REQUIRE(pipe(p) == 0);
+	parent = getpid();
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
+		/*
+		 * A parked child keeps the destroyed device's destruction,
+		 * and so taskqueue_thread, waiting: it must not outlive the
+		 * test, also when the program runs outside kyua (whose
+		 * process-group kill would end it).  It dies with its
+		 * parent, and parks only once that is armed and its parent
+		 * is still the test.
+		 */
+		(void)close(p[0]);
+		ready = procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig) == 0 &&
+		    getppid() == parent ? 'y' : 'n';
+		if (write(p[1], &ready, 1) != 1 || ready != 'y')
+			_exit(1);
+		(void)close(p[1]);
 		(void)ioctl(fd, VC_IOC_PARK);
 		_exit(0);
 	}
+	(void)close(p[1]);
+	ATF_REQUIRE_MSG(read(p[0], &ready, 1) == 1 && ready == 'y',
+	    "the child could not arm its parent-death signal");
+	(void)close(p[0]);
 	ATF_REQUIRE_MSG(ioctl(fd, VC_IOC_WAITPARK, &n) == 0, "waitpark: %s",
 	    strerror(errno));
 	VC_OK(vc_ctl("destroy", vc, "force", 1, NULL, NULL));
@@ -377,7 +399,12 @@ ATF_TC_BODY(vcache_verb_after_forced_destroy, tc)
 		    v[i].verb, v[i].sval != NULL ? v[i].sval : "-",
 		    v[i].ival, e != NULL ? e : "succeeded", want);
 	}
-	/* The device is still there, and its I/O fails as at power off. */
+	/*
+	 * devfs refuses I/O on the destroyed device (dev_refthread() once
+	 * its destruction is scheduled), so this read never reaches
+	 * g_vcache: it shows only that the device is going.  The geom's own
+	 * refusal of I/O after a stop is pinned by vcache_destroy_fails_queued.
+	 */
 	ATF_CHECK_MSG(pread(fd, buf, sizeof(buf), 0) == -1 && errno == ENXIO,
 	    "read after a forced destroy: %s", strerror(errno));
 	ATF_REQUIRE(kill(pid, SIGTERM) == 0);

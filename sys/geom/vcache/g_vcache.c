@@ -36,10 +36,9 @@
  * G_VCACHE_IOC_PARK keeps a thread in the provider's ioctl, and so keeps
  * devfs from finishing the device's destruction, so that a test can send
  * a verb in that window (G_VCACHE_IOC_WAITPARK sleeps until the thread is
- * there).  The
- * class is built only into a test kernel (options GEOM_VCACHE_TEST, a row
- * of the test-kernel option ledger, sys/conf/test-options) and has no
- * module.
+ * there).  The class is built only into a test kernel (options
+ * GEOM_VCACHE_TEST, a row of the test-kernel option ledger,
+ * sys/conf/test-options) and has no module.
  */
 
 #include <sys/param.h>
@@ -408,9 +407,6 @@ g_vcache_worker(void *arg)
 			g_io_deliver(bp, EOPNOTSUPP);
 		mtx_lock(&sc->sc_mtx);
 	}
-	/* The worker looks at sc_stop only with no verb pending. */
-	KASSERT(sc->sc_cmd == G_VCACHE_CMD_NONE,
-	    ("g_vcache: worker stops with verb %d pending", sc->sc_cmd));
 	/*
 	 * Stopping: the requests still queued fail, and what the cache held
 	 * is lost, as at power off.  g_vcache_start() fails those that come
@@ -549,12 +545,16 @@ g_vcache_access(struct g_provider *pp, int dr, int dw, int de)
  *
  * A geom destroyed with "force" stays listed while its provider is open,
  * or until g_dev drops a destroyed device's access from a later event,
- * but its worker is gone: nothing would take the verb, and the topology
- * lock held here would stop all of GEOM.  The verb fails with ENXIO, as
- * an I/O request does, power being off.  sc_stop is set only with the
- * topology lock held (g_vcache_stop()), so it cannot be set while this
- * verb is pending, and the worker carries out a pending verb before it
- * looks at sc_stop.
+ * but its worker is gone: nothing would take the verb, and the g_event
+ * thread waiting here would stop all of GEOM.  The verb fails with ENXIO,
+ * as an I/O request does, power being off.
+ *
+ * A verb and g_vcache_stop() never overlap: both run as GEOM events (a
+ * verb and a destroy are ctl requests, an orphan comes from the event
+ * loop), so the g_event thread runs one at a time, and stop waits for the
+ * worker to exit before it returns.  Holding the topology lock is not what
+ * orders them: g_access() below may drop it in g_topology_sleep().
+ * sc_stop is written with the topology lock and sc_mtx held.
  */
 static int
 g_vcache_cmd(struct g_geom *gp, enum g_vcache_cmd cmd, uint64_t seed)
@@ -564,6 +564,8 @@ g_vcache_cmd(struct g_geom *gp, enum g_vcache_cmd cmd, uint64_t seed)
 	int error;
 
 	g_topology_assert();
+	KASSERT(g_is_geom_thread(curthread),
+	    ("g_vcache: verb %d off the GEOM event thread", cmd));
 	if (sc->sc_stop)
 		return (ENXIO);
 	if ((error = g_access(cp, 0, 1, 0)) != 0)
@@ -582,12 +584,22 @@ g_vcache_cmd(struct g_geom *gp, enum g_vcache_cmd cmd, uint64_t seed)
 	return (error);
 }
 
+/*
+ * Stop the worker, on the g_event thread: from a ctl destroy or an orphan.
+ * (destroy_geom is reached only from g_unload_class() at a module unload,
+ * and the class is compiled in with no module.)  On that thread stop
+ * cannot begin while a verb is pending; see g_vcache_cmd().
+ */
 static void
 g_vcache_stop(struct g_vcache_softc *sc)
 {
 
 	g_topology_assert();
+	KASSERT(g_is_geom_thread(curthread),
+	    ("g_vcache: stop off the GEOM event thread"));
 	mtx_lock(&sc->sc_mtx);
+	KASSERT(sc->sc_cmd == G_VCACHE_CMD_NONE,
+	    ("g_vcache: stop with verb %d pending", sc->sc_cmd));
 	sc->sc_stop = true;
 	wakeup(sc);
 	while (!sc->sc_stopped)
