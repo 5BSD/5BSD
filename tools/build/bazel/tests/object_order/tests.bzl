@@ -10,6 +10,7 @@ def _valid(ctx):
     asserts.equals(env, ["a.o", "z.o"], [f.basename for f in ordered_objects(files, ["a.o", "z.o"])])
     pic_files = [struct(basename = "z.pic.o"), struct(basename = "a.pic.o")]
     asserts.equals(env, ["a.pic.o", "z.pic.o"], [f.basename for f in ordered_objects(pic_files, ["a.o", "z.o"])])
+    asserts.equals(env, ["a.pic.o", "z.pic.o"], [f.basename for f in ordered_objects(pic_files, ["a.pic.o", "z.pic.o"])])
     return unittest.end(env)
 
 valid_test = unittest.make(_valid)
