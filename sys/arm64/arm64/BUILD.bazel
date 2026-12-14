@@ -57,7 +57,7 @@ load("//tools/build/bazel:bsd_kernel_constants.bzl", "kernel_constants")
 cross_generic_kernel_objects(arch = "arm64", name = "generic_genassym",
     srcs = ["genassym.c"], deps = _MACHINE_DEPS, copts = ["-fcommon"], convert_ctf = False)
 bsd_component_object(name = "generic_genassym_object", group = ":arm64_generic_genassym_objects",
-    out = "generic_layout/genassym.o")
+    pic = True, out = "generic_layout/genassym.o")
 kernel_constants(name = "generic_assym", object = ":generic_genassym_object", kind = "assym",
     output = "generic_layout/assym.inc", prerequisites = ["//sys/kern:arm64_generic_genoffset_check_object"],
     visibility = ["//sys/arm64/vmm:__pkg__"])

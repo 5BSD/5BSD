@@ -49,7 +49,7 @@ def cross_generic_module_objects(arch, srcs, textual_hdrs = [], deps = [], name 
         enabled = select({"//tools/build/bazel/config:kernel_ctf_enabled": True, "//conditions:default": False}) if convert_ctf else False,
         runtime = ["//cddl/lib/libspl:spl_shared", "//lib/libdwarf:dwarf_shared", "//lib/libelf:elf_shared", "//lib/libz:z_shared",
             "@bsd_sdk//toolchain:execution-runtime/lib/libc.so.7", "@bsd_sdk//toolchain:execution-runtime/lib/libsys.so.7"])
-    native.filegroup(name = name + "_object_files", srcs = [":" + name + "_ctf"], output_group = "regular_objects",
+    native.filegroup(name = name + "_object_files", srcs = [":" + name + "_ctf"], output_group = "pic_objects",
         visibility = ["//visibility:public"])
 
 def cross_generic_module(arch, module, objects, exports = [], export_all = False, package = "kernel", object_order = [], aliases = [], ctf_object_paths = [], install_directory = ""):

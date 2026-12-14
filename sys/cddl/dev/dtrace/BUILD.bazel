@@ -90,8 +90,8 @@ cross_cddl_module_objects(arch = "arm64", name = "layout_assym", srcs = ["//sys/
     deps = _CORE_DEPS + ["//sys/arm64/conf:generic_opt_kstack_pages_header", "//sys/arm64/conf:generic_opt_hwpmc_hooks_header", "//sys/arm64/conf:generic_opt_nfs_header"], header_overrides = [":core_search_headers", ":arm64_core_search_headers", "//sys/cddl/contrib/opensolaris:core_source_search_headers"], leading_headers = [],
     copts = _CORE_COPTS + ["-fcommon"])
 
-bsd_component_object(name = "arm64_layout_check_object", group = ":arm64_layout_check_objects", out = "arm64_layout/genoffset_test.o")
-bsd_component_object(name = "arm64_layout_assym_object", group = ":arm64_layout_assym_objects", out = "arm64_layout/genassym.o")
+bsd_component_object(name = "arm64_layout_check_object", group = ":arm64_layout_check_objects", pic = True, out = "arm64_layout/genoffset_test.o")
+bsd_component_object(name = "arm64_layout_assym_object", group = ":arm64_layout_assym_objects", pic = True, out = "arm64_layout/genassym.o")
 kernel_constants(name = "arm64_assym", object = ":arm64_layout_assym_object", kind = "assym",
     output = "arm64_layout/assym.inc", prerequisites = [":arm64_layout_check_object"])
 cc_library(name = "arm64_assym_headers", hdrs = [":arm64_assym"], strip_include_prefix = "arm64_layout")
@@ -130,8 +130,8 @@ cross_cddl_module_objects(arch = "riscv", name = "layout_assym", srcs = ["//sys/
     deps = _CORE_DEPS + ["//sys/riscv/conf:generic_opt_kstack_pages_header", "//sys/riscv/conf:generic_opt_hwpmc_hooks_header", "//sys/riscv/conf:generic_opt_nfs_header"], header_overrides = [":core_search_headers", ":riscv_core_search_headers", "//sys/cddl/contrib/opensolaris:core_source_search_headers"], leading_headers = [],
     copts = _CORE_COPTS + ["-fcommon"])
 
-bsd_component_object(name = "riscv_layout_check_object", group = ":riscv_layout_check_objects", out = "riscv_layout/genoffset_test.o")
-bsd_component_object(name = "riscv_layout_assym_object", group = ":riscv_layout_assym_objects", out = "riscv_layout/genassym.o")
+bsd_component_object(name = "riscv_layout_check_object", group = ":riscv_layout_check_objects", pic = True, out = "riscv_layout/genoffset_test.o")
+bsd_component_object(name = "riscv_layout_assym_object", group = ":riscv_layout_assym_objects", pic = True, out = "riscv_layout/genassym.o")
 kernel_constants(name = "riscv_assym", object = ":riscv_layout_assym_object", kind = "assym",
     output = "riscv_layout/assym.inc", prerequisites = [":riscv_layout_check_object"])
 cc_library(name = "riscv_assym_headers", hdrs = [":riscv_assym"], strip_include_prefix = "riscv_layout")

@@ -211,14 +211,29 @@ def _selected_objects(ctx):
         fail("choose group or groups for component selection")
     groups = [ctx.attr.group] if ctx.attr.group else ctx.attr.groups
     available = {}
+    logical_available = {}
     for group in groups:
         for item in group[CcInfo].linking_context.linker_inputs.to_list():
             if item.owner == group.label:
                 for library in item.libraries:
-                    for obj in (library.pic_objects if ctx.attr.pic else library.objects):
-                        if obj.basename in available:
-                            fail("ambiguous component object basename: " + obj.basename)
-                        available[obj.basename] = obj
+                    objects = library.pic_objects if ctx.attr.pic else library.objects
+                    # ARM64/RISC-V module producers expose only position-
+                    # independent objects. Use those when no regular object
+                    # inventory exists, while keeping Make's .o names as the
+                    # selection contract.
+                    if not objects and not ctx.attr.pic:
+                        objects = library.pic_objects
+                    for obj in objects:
+                        basename = obj.basename
+                        if basename in available:
+                            fail("ambiguous component object basename: " + basename)
+                        available[basename] = obj
+                        logical_name = basename
+                        if basename.endswith(".pic.o"):
+                            logical_name = basename[:-len(".pic.o")] + ".o"
+                        if logical_name in logical_available:
+                            fail("ambiguous component object basename: " + logical_name)
+                        logical_available[logical_name] = obj
     if ctx.attr.object_names and ctx.attr.ordered_sources:
         fail("choose object_names or ordered_sources")
     requested = ctx.attr.object_names
@@ -230,14 +245,14 @@ def _selected_objects(ctx):
                     requested.append(source.basename[:-len(source.extension)] + "o")
                 elif source.extension not in ["h", "hh", "hpp", "hxx", "inc"]:
                     fail("unsupported ordered component source: " + source.path)
-        if sorted(requested) != sorted(available.keys()):
+        if sorted(requested) != sorted(logical_available.keys()):
             fail("ordered sources must account for every own compiler output")
     if not requested or len(requested) != len(depset(requested).to_list()):
         fail("component object selection must be nonempty and unique")
-    missing = [name for name in requested if name not in available]
+    missing = [name for name in requested if name not in available and name not in logical_available]
     if missing:
         fail("component object selection absent: " + str(missing))
-    objects = [available[name] for name in requested]
+    objects = [available[name] if name in available else logical_available[name] for name in requested]
     # Forward compiler artifacts directly, with source-order metadata. No archive
     # extraction, filesystem discovery or transitive linker input can expand it.
     return [DefaultInfo(files = depset(objects)),

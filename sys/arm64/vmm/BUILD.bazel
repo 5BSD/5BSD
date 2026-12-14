@@ -23,7 +23,7 @@ cross_generic_module_objects(arch = "arm64", name = "vmm_hyp_genassym",
         "//sys/vm:kernel_headers",
         "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"])
 bsd_component_object(name = "vmm_hyp_genassym_object", group = ":arm64_vmm_hyp_genassym_objects",
-    out = "hyp_genassym.o")
+    pic = True, out = "hyp_genassym.o")
 kernel_constants(name = "vmm_hyp_assym", object = ":vmm_hyp_genassym_object",
     kind = "assym", output = "hyp_layout/hyp_assym.h", prerequisites = ["//sys/kern:arm64_generic_offset"])
 cc_library(name = "vmm_hyp_assym_header", hdrs = [":vmm_hyp_assym"],
@@ -49,9 +49,9 @@ cross_generic_module_objects(arch = "arm64", name = "vmm_nvhyp_c",
     copts = ["-Isys/arm64/vmm", "-fpie", "-g0", "-mbranch-protection=none", "-fno-stack-protector"],
     local_defines = ["VMM_KEEP_STATS"])
 bsd_component_object(name = "vmm_nvhyp_exception_object", group = ":arm64_vmm_nvhyp_exception_objects",
-    out = "vmm_nvhe_exception.o")
+    pic = True, out = "vmm_nvhe_exception.o")
 bsd_component_object(name = "vmm_nvhyp_object", group = ":arm64_vmm_nvhyp_c_objects",
-    out = "vmm_nvhe.o")
+    pic = True, out = "vmm_nvhe.o")
 bsd_boot_link(name = "vmm_nvhyp_elf_full",
     objects = [":vmm_nvhyp_exception_object", ":vmm_nvhyp_object"],
     script = "//sys/conf:ldscript.arm64", output = "vmm_hyp_blob.elf.full",

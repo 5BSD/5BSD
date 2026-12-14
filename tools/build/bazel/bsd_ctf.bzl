@@ -102,7 +102,10 @@ def _merge(ctx):
         for obj, path in zip(source_objects, object_paths):
             if not path or path.startswith("/") or "\\" in path or any([part in ["", ".", ".."] for part in path.split("/")]):
                 fail("CTF object paths must be safe relative paths")
-            if path.split("/")[-1] != obj.basename:
+            basename = obj.basename
+            if basename.endswith(".pic.o"):
+                basename = basename[:-len(".pic.o")] + ".o"
+            if path.split("/")[-1] != basename:
                 fail("CTF object path basename must match its ordered object")
     if not ctx.attr.enabled:
         ctx.actions.symlink(output = out, target_file = ctx.file.linked)

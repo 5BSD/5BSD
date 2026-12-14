@@ -11,9 +11,15 @@ def ordered_objects(files, names):
         fail("explicit object order requires basenames")
     indexed = {}
     for file in files:
-        if file.basename in indexed:
-            fail("ambiguous object basename: " + file.basename)
-        indexed[file.basename] = file
+        # rules_cc names a position-independent object "name.pic.o". Keep the
+        # source-level order contract in Make's "name.o" spelling while
+        # preserving the actual PIC file passed to the linker.
+        name = file.basename
+        if name.endswith(".pic.o"):
+            name = name[:-len(".pic.o")] + ".o"
+        if name in indexed:
+            fail("ambiguous object basename: " + name)
+        indexed[name] = file
     if sorted(indexed) != sorted(names):
         fail("explicit object order must cover the complete object inventory")
     return [indexed[name] for name in names]

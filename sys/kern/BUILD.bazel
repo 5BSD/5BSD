@@ -491,7 +491,7 @@ _CROSS_LAYOUT_FORCED_HEADERS = {
         "//tools/build/bazel/kernel_toolchain:kernel"])
  for arch, cpu, arch_flags, extra_headers in _CROSS_LAYOUT_TARGETS]
 [bsd_component_object(name = arch + "_generic_genoffset_object", group = ":" + arch + "_generic_genoffset",
-    out = arch + "_generic_layout/genoffset.o") for arch in ["arm64", "riscv"]]
+    pic = True, out = arch + "_generic_layout/genoffset.o") for arch in ["arm64", "riscv"]]
 [kernel_constants(name = arch + "_generic_offset", object = ":" + arch + "_generic_genoffset_object",
     kind = "offset", output = arch + "_generic_layout/offset.inc",
     visibility = ["//visibility:public"])
@@ -1560,7 +1560,7 @@ cross_generic_kernel_objects(arch = "riscv", name = "generic_ticks_assembly",
  for arch, cpu, arch_flags, extra_headers in _CROSS_LAYOUT_TARGETS]
 [bsd_component_object(name = arch + "_generic_genoffset_check_object",
     group = ":" + arch + "_generic_genoffset_check",
-    out = arch + "_generic_layout/genoffset_test.o", visibility = ["//visibility:public"])
+    pic = True, out = arch + "_generic_layout/genoffset_test.o", visibility = ["//visibility:public"])
  for arch in ["arm64", "riscv"]]
 
 # Decode the declared source payload using the native producer. The assembler

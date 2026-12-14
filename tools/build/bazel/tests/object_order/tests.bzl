@@ -8,6 +8,8 @@ def _valid(ctx):
     files = [struct(basename = "z.o"), struct(basename = "a.o")]
     asserts.equals(env, ["z.o", "a.o"], [f.basename for f in ordered_objects(files, [])])
     asserts.equals(env, ["a.o", "z.o"], [f.basename for f in ordered_objects(files, ["a.o", "z.o"])])
+    pic_files = [struct(basename = "z.pic.o"), struct(basename = "a.pic.o")]
+    asserts.equals(env, ["a.pic.o", "z.pic.o"], [f.basename for f in ordered_objects(pic_files, ["a.o", "z.o"])])
     return unittest.end(env)
 
 valid_test = unittest.make(_valid)
@@ -36,6 +38,7 @@ def object_order_tests(name):
         ("missing_object", ["a.o", "z.o"], ["a.o"], "complete object inventory"),
         ("surplus_name", ["a.o"], ["a.o", "z.o"], "complete object inventory"),
         ("ambiguous_basename", ["a.o", "a.o"], ["a.o"], "ambiguous object basename"),
+        ("ambiguous_pic_variant", ["a.o", "a.pic.o"], ["a.o"], "ambiguous object basename"),
         ("path_order", ["a.o"], ["../a.o"], "requires basenames"),
     ]:
         subject(name = case, files = files, order = order, tags = ["manual"])

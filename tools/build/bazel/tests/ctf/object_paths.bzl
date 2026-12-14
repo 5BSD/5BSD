@@ -5,6 +5,16 @@ load("//tools/build/bazel/tests/object_order:tests.bzl", "failure_test")
 
 
 def ctf_object_path_tests():
+    bsd_ctf_merge(
+        name = "paths_pic_basename",
+        linked = ":unmerged", objects = [":pic_objects"],
+        object_order = ["first.o", "second.o"],
+        object_paths = ["first.o", "second.o"],
+        merger = "//cddl/usr.bin/ctfmerge:ctfmerge",
+        copy_runner = "//tools/build/bazel:dtrace_copy_runner",
+        output = "rejected-paths/pic-basename", ctf_label = "path-validation",
+        enabled = False, testonly = True, tags = ["manual"],
+    )
     for name, paths, expected in [
         ("traversal", ["../first.o", "second.o"], "safe relative paths"),
         ("incomplete", ["first.o"], "complete ordered object inventory"),
