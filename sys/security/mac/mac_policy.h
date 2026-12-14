@@ -1436,7 +1436,8 @@ struct mac_policy_conf {
 /* Version 35 adds proc_check_inspect, answered by proc_check_debug where a
  * policy lacks it. */
 /* Version 36 adds rdom_check_join. */
-#define	MAC_VERSION	36
+/* Version 37 adds chan_check_ctl. */
+#define	MAC_VERSION	37
 
 #define	MAC_POLICY_SET(mpops, mpname, mpfullname, mpflags, privdata_wanted) \
 	static struct mac_policy_conf mpname##_mac_policy_conf = {	\
