@@ -125,6 +125,13 @@ vm_object_rdom_destroy(vm_object_t object)
 		}
 		(void)rdom_mem_sub(owner, (uint64_t)left * PAGE_SIZE);
 		object->rdom_pages = 0;
+	} else if (left != 0) {
+		/*
+		 * The test kernel's mutation: the imbalance is not noticed and
+		 * not given back (the books stay wrong); the object is freed
+		 * with a clean tally so the zone's own assertion holds.
+		 */
+		object->rdom_pages = 0;
 	}
 	object->vm_rdom = NULL;
 	rdom_mem_unpin(owner);

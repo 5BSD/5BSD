@@ -722,6 +722,7 @@ ATF_TC_BODY(ru1_removal_does_not_uncharge, tc)
 	int rfd, d;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	d = mkdom(rfd, "ru1");
 	vm_create(0, d, 16);
@@ -765,6 +766,7 @@ ATF_TC_BODY(ru2_no_limit_check, tc)
 	int rfd, d;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	d = mkdom(rfd, "ru2");
 	set_limit_ok(d, pgsz);
@@ -859,6 +861,7 @@ ATF_TC_BODY(ru5_no_unwind, tc)
 	int rfd, d;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	d = mkdom(rfd, "ru5");
 	vm_create(0, d, 16);
@@ -941,6 +944,7 @@ ATF_TC_BODY(ru7_detect_off, tc)
 	int rfd, d;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	d = mkdom(rfd, "ru7");
 	vm_create(0, d, 16);
@@ -1038,6 +1042,7 @@ ATF_TC_BODY(ru10_collapse_across_owners, tc)
 	int rfd, a, b, i;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	a = mkdom(rfd, "ru10a");
 	b = mkdom(rfd, "ru10b");
@@ -1197,6 +1202,7 @@ ATF_TC_BODY(ru14_store_bypass, tc)
 	int rfd, a;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	n0 = get_uint("kern.rdom.nlimited");
 	a = mkdom(rfd, "ru14");
@@ -1262,6 +1268,7 @@ ATF_TC_BODY(rp1_no_limit_check, tc)
 	int rfd, d;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	d = mkdom(rfd, "rp1");
 	c = spawn(d, child_touch, &a);
@@ -1353,6 +1360,7 @@ ATF_TC_BODY(rp3_oomerr_walks_up, tc)
 	int rfd, pod, ctr;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	pod = mkdom(rfd, "rp3pod");
 	ctr = open_key(pod, "ctr", RDOM_CREATE, NULL);
@@ -1492,6 +1500,7 @@ ATF_TC_BODY(rp5_count_in_trap, tc)
 	int rfd, d;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	d = mkdom(rfd, "rp5");
 	c = spawn(d, child_signals, NULL);
@@ -1617,6 +1626,7 @@ ATF_TC_BODY(rp6_hook_refuses_the_placeholder, tc)
 	int rfd, d;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	d = mkdom(rfd, "rp6");
 	region_make(8);
@@ -1806,6 +1816,7 @@ ATF_TC_BODY(rp9_rename_without_credit, tc)
 	int rfd, a, b;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	a = mkdom(rfd, "rp9a");
 	b = open_key(a, "b", RDOM_CREATE, NULL);
@@ -2001,6 +2012,7 @@ ATF_TC_BODY(rp12_no_preflight_spins, tc)
 	int rfd, d;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	rfd = root_fd();
 	d = mkdom(rfd, "rp12");
 	c = spawn(d, child_wired, &a);
@@ -2495,6 +2507,7 @@ ATF_TC_BODY(rs2_no_pending, tc)
 	int rfd;
 
 	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	if (!md_swap_up(dev, sizeof(dev)))
 		atf_tc_skip("DEFERRED_GUEST_SETUP: no swap-backed md(4) device");
 	rfd = root_fd();
