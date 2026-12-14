@@ -1433,9 +1433,17 @@ chan_ioctl(struct file *fp, u_long com, void *data,
 #endif
 
 	ce = chan_file_end(fp);
-	/* The mac_capability(4) channel commands (S2-S5). */
-	if (ce != NULL && chan_compat_ioctl_cmd(com))
+	/*
+	 * The mac_capability(4) channel commands (S2-S5), only on the ends
+	 * of a pair kern_chan_pair_compat() made: any other end keeps
+	 * dev's ENOTTY, so its holders' CAP_SEND, CAP_RECV and
+	 * CAP_SHUTDOWN limits and its charge stand (13.1).
+	 */
+	if (ce != NULL && chan_compat_ioctl_cmd(com)) {
+		if (!ce->ce_pair->cp_compat)
+			return (ENOTTY);
 		return (chan_compat_ioctl(fp, ce, com, data, td));
+	}
 #ifdef MAC
 	/* Every other command of an end, as chan_ctl(2) (13, D-S2.1). */
 	if (ce != NULL) {
@@ -1510,14 +1518,16 @@ chan_compat_room(const struct chan_end *x)
 }
 
 /*
- * Writability (poll, EVFILT_WRITE) asks for both bounds: room for the
- * largest native message, and the shim's depth, so a shim send refused
- * with EAGAIN is never followed by a writable event before one drains.
+ * Writability (poll, EVFILT_WRITE) asks for room for the largest native
+ * message; on a compat pair also for the shim's depth, so a shim send
+ * refused with EAGAIN is never followed by a writable event before one
+ * drains.
  */
 static bool
 chan_writable(const struct chan_end *x)
 {
-	return (chan_room(x, CHAN_MAX_CHARGE) && chan_compat_room(x));
+	return (chan_room(x, CHAN_MAX_CHARGE) &&
+	    (!x->ce_pair->cp_compat || chan_compat_room(x)));
 }
 
 static bool
@@ -1835,6 +1845,8 @@ kern_chan_pair_common(struct thread *td, int *fds, int flags, int charge_fd,
 	crfree(cred);
 	if (error != 0)
 		return (error);
+	/* Set before either file is published, never changed. */
+	cp->cp_compat = compat;
 	/*
 	 * Both descriptors first, as kern_socketpair(): the first file is
 	 * held until the second is allocated, so a failure closes it by

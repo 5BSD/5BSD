@@ -57,7 +57,8 @@ struct chan_kfd {
  * The transition shim (sys_channel_compat.c; channel-ipc-promotion.md 6 S2
  * and 13; deleted in S5).  Ends made by mac_capability_channel_create(2)
  * are channel(4) ends that also answer the mac_capability(4) channel
- * ioctls with dev's results.  What dev's receive reports and the audit
+ * ioctls with dev's results (cp_compat); every other end answers them
+ * ENOTTY, as on dev.  What dev's receive reports and the audit
  * token does not hold is recorded at a shim send in a compat stamp that
  * only the shim reads; a native chan_recv(2) never sees it, nor the user
  * token it carries (a shim message is an event to it).
@@ -224,6 +225,8 @@ struct chanpair {
 	struct chan_end	cp_end[2];
 	u_int		cp_refs;	/* (a) open ends and call records */
 	struct chanlistener *cp_listener; /* (c) referenced; NULL for a pair */
+	bool		cp_compat;	/* (c) kern_chan_pair_compat(): the shim
+					   answers on its ends (S2-S5) */
 };
 
 /* cl_flags */
