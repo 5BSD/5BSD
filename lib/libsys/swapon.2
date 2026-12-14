@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 8, 2021
+.Dd December 14, 2026
 .Dt SWAPON 2
 .Os
 .Sh NAME
@@ -121,7 +121,10 @@ is not a block device.
 The device specified by
 .Fa special
 has already
-been made available for swapping
+been made available for swapping,
+or a resource domain has a memory limit
+.Pq Xr rdom 4 :
+memory limits and swap cannot both be configured.
 .It Bq Er ENXIO
 The major device number of
 .Fa special
@@ -146,6 +149,7 @@ Not enough virtual memory is available to safely disable
 paging and swapping to the given device.
 .El
 .Sh SEE ALSO
+.Xr rdom 4 ,
 .Xr config 8 ,
 .Xr swapon 8 ,
 .Xr sysctl 8
