@@ -70,6 +70,7 @@
 #define	M_TRANSFER		RDOM_MUT_VM_TRANSFER_ATTEMPT
 #define	M_WALK_UP		RDOM_MUT_VM_WALK_UP_CHAIN
 #define	M_COUNT_IN_TRAP		RDOM_MUT_VM_COUNT_IN_TRAP
+#define	M_DEFER_REFUSES		RDOM_MUT_VM_DEFER_REFUSES
 
 /* The VM_ALLOC_* bits the driver passes on (sys/vm/vm_page.h). */
 #define	A_DEFER			0x0004
@@ -329,6 +330,8 @@ cleanup_common(bool twin)
 
 	(void)set_uint("debug.rdom.vm_mutate", 0);
 	(void)set_uint("debug.rdom.vm_alloc_fail_hits", 0);
+	(void)set_uint("debug.rdom.vm_defer_fail_hits", 0);
+	(void)set_uint("vm.pfault_oom_wait", 10);
 	/* A failed swap case leaves its md swap device on: take it off. */
 	(void)system("swapoff -a >/dev/null 2>&1; "
 	    "for u in $(mdconfig -l); do mdconfig -d -u $u -o force; done "
@@ -2012,8 +2015,8 @@ ATF_TC_BODY(p11_rename_refused, tc)
 	 * A kept its page: it was not relieved.  (It may have grown by a page
 	 * of the child's own stack: memory made before the join is A's.)
 	 */
-	ATF_CHECK_MSG(o.a1 >= o.a0, "a0 %ju a1 %ju", (uintmax_t)o.a0,
-	    (uintmax_t)o.a1);
+	ATF_CHECK_MSG(o.a1 >= o.a0 && o.a1 - o.a0 <= 2 * (uint64_t)pgsz,
+	    "a0 %ju a1 %ju", (uintmax_t)o.a0, (uintmax_t)o.a1);
 	ATF_CHECK_EQ(o.b0, o.b1);
 	ATF_CHECK_EQ(1U, st_of(b).mem_oomerr);
 	walk_clean();
@@ -2124,9 +2127,10 @@ child_wired(int rd, int wr, void *argv)
 	struct wired_arg *a = argv;
 	struct result res;
 	char *p;
-	pid_t pid, gpid;
+	pid_t pid, gpid, fpid;
 	int status;
 
+	fpid = -1;
 	memset(&res, 0, sizeof(res));
 	if (a->action == 1) {
 		p = mmap(NULL, (size_t)a->n * pgsz, PROT_READ,
@@ -2163,13 +2167,17 @@ child_wired(int rd, int wr, void *argv)
 	(void)hear(rd);
 	switch (a->action) {
 	case 0:
+		/* The forked process stays, so its copy can be counted. */
 		pid = fork();
-		if (pid == 0)
+		if (pid == 0) {
+			(void)signal(SIGBUS, SIG_DFL);
+			(void)signal(SIGSEGV, SIG_DFL);
+			pause();
 			_exit(0);
+		}
 		res.ok = pid > 0;
 		res.err = pid > 0 ? 0 : errno;
-		if (pid > 0)
-			(void)waitpid(pid, &status, 0);
+		fpid = pid;
 		break;
 	case 1:
 		res.ok = mprotect(p, (size_t)a->n * pgsz,
@@ -2193,6 +2201,10 @@ child_wired(int rd, int wr, void *argv)
 	if (gpid > 0) {
 		(void)kill(gpid, SIGKILL);
 		(void)waitpid(gpid, &status, 0);
+	}
+	if (fpid > 0) {
+		(void)kill(fpid, SIGKILL);
+		(void)waitpid(fpid, &status, 0);
 	}
 }
 
@@ -2249,11 +2261,16 @@ ATF_TC_BODY(p12b_wired_fork_with_room, tc)
 	child_say(&c, 'G');
 	r = child_result(&c);
 	ATF_CHECK_EQ(1, r.ok);
-	/* The copy was charged, and given back when the child exited; what
-	   remains is a few pages the parent copied on write meanwhile. */
-	ATF_CHECK_MSG(counted(d) >= base && counted(d) <= base + 80 * pgsz,
-	    "counted %ju base %ju", (uintmax_t)counted(d), (uintmax_t)base);
+	/*
+	 * While the forked process lives, its 16 copied pages are charged
+	 * (a build that did not charge the wired copy fails here); nothing
+	 * was refused and nothing was forced.
+	 */
+	ATF_CHECK_MSG(counted(d) >= base + 16 * pgsz,
+	    "counted %ju base %ju: the copy was not charged",
+	    (uintmax_t)counted(d), (uintmax_t)base);
 	ATF_CHECK_EQ(0U, st_of(d).mem_failcnt);
+	ATF_CHECK_EQ(0U, st_of(d).mem_overcommit);
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 	ATF_CHECK_EQ(0U, counted(d));
@@ -2318,8 +2335,9 @@ ATF_TC_BODY(p13_wired_mprotect, tc)
 	r = child_result(&c);
 	ATF_CHECK_EQ(0, r.ok);
 	ATF_CHECK_EQ(ENOMEM, r.err);
-	/* No copy was charged (16 pages would not fit): only noise remains. */
-	ATF_CHECK_MSG(counted(d) <= base + 8 * pgsz, "counted %ju base %ju",
+	/* Nothing was charged on the refusal path: the sleeping process
+	   changes no page of its own, so the count is exactly the base. */
+	ATF_CHECK_EQ_MSG(base, counted(d), "counted %ju base %ju",
 	    (uintmax_t)counted(d), (uintmax_t)base);
 	child_say(&c, 'X');
 	child_wait(&c, 0);
@@ -2347,9 +2365,10 @@ ATF_TC_BODY(p13b_wired_mprotect_with_room, tc)
 	ATF_CHECK_EQ(1, r.ok);
 	ATF_CHECK_EQ(16, r.extra[0]);	/* all the pages are writable */
 	/* The old pages stay with the sleeping process: both are charged. */
-	ATF_CHECK_MSG(counted(d) >= base + 16 * pgsz &&
-	    counted(d) <= base + 24 * pgsz, "counted %ju base %ju",
+	ATF_CHECK_MSG(counted(d) >= base + 16 * pgsz, "counted %ju base %ju",
 	    (uintmax_t)counted(d), (uintmax_t)base);
+	ATF_CHECK_EQ(0U, st_of(d).mem_failcnt);
+	ATF_CHECK_EQ(0U, st_of(d).mem_overcommit);
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 	ATF_CHECK_EQ(0U, counted(d));
@@ -2617,6 +2636,181 @@ ATF_TC_BODY(p19_upgrade_only_mprotect, tc)
 	r = child_result(&c);
 	ATF_CHECK_EQ(1, r.ok);
 	ATF_CHECK_EQ(base, counted(d));
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+}
+
+/*
+ * M1 of review 1: a deferred (uncharged) placeholder that fails to allocate
+ * for want of physical memory is a shortage, not a refusal by the limit: the
+ * fault waits and restarts, the read gets its data, nothing is sent and
+ * mem_oomerr does not move.  The twin restores the old test (the refusal
+ * branch for any owned object that has no room).
+ */
+static void
+defer_fail_case(bool twin)
+{
+	struct rdom_state st;
+	struct child c;
+	struct result r;
+	int rfd, d;
+
+	need_driver();
+	(void)set_uint("debug.rdom.mem_misuse_survive", twin ? 1 : 0);
+	ATF_REQUIRE_EQ(0, set_uint("vm.pfault_oom_wait", 1));
+	rfd = root_fd();
+	d = mkdom(rfd, twin ? "rp21" : "p21");
+	c = spawn(d, child_cow, NULL);
+	ATF_REQUIRE_EQ('R', child_hear(&c));
+	r = cow_step(&c, 'w', 0);
+	ATF_REQUIRE_EQ(1, r.ok);
+	child_say(&c, 'x');
+	r = child_result(&c);
+	ATF_REQUIRE_EQ(1, r.ok);
+	set_limit_ok(d, counted(d));
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.vm_defer_fail_hits", 1));
+	if (twin)
+		mutate(M_DEFER_REFUSES);
+	r = cow_step(&c, 'r', 6);
+	mutate(0);
+	st = st_of(d);
+	if (twin) {
+		/* The old code: a limit refusal that no charge made. */
+		ATF_CHECK_EQ(0, r.ok);
+		ATF_CHECK_EQ(SIGBUS, r.sig);
+		ATF_CHECK_EQ(1U, st.mem_oomerr);
+	} else {
+		ATF_CHECK_EQ(1, r.ok);
+		ATF_CHECK_EQ(0, r.sig);
+		ATF_CHECK_EQ(7, r.extra[0]);
+		ATF_CHECK_EQ(0U, st.mem_oomerr);
+	}
+	ATF_CHECK_EQ(0U, get_uint("debug.rdom.vm_defer_fail_hits"));
+	child_say(&c, 'q');
+	child_wait(&c, 0);
+	(void)set_uint("vm.pfault_oom_wait", 10);
+}
+
+VM_TC(p21_deferred_failure_is_not_a_refusal);
+ATF_TC_BODY(p21_deferred_failure_is_not_a_refusal, tc)
+{
+
+	defer_fail_case(false);
+}
+
+VM_TC(rp21_deferred_failure_refuses);
+ATF_TC_BODY(rp21_deferred_failure_refuses, tc)
+{
+
+	defer_fail_case(true);
+}
+
+/*
+ * M2 of review 1, awaiting the owner's decision: after a join without exec a
+ * new mapping adjacent to an old one extends the old object and so belongs to
+ * the old owner (here nobody): it is not charged.  The pin states the
+ * intended behaviour (charged) and is an expected failure until the owner
+ * decides; it must then flip, and p15's MAP_NOCORE can go.
+ */
+static void
+child_coalesce(int rd, int wr, void *argv)
+{
+	struct joinarg *j = argv;
+	struct result res;
+	char *old, *new;
+
+	memset(&res, 0, sizeof(res));
+	old = mmap(NULL, 8 * pgsz, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (old == MAP_FAILED)
+		_exit(92);
+	old[0] = 1;
+	say(wr, 'R');
+	(void)hear(rd);
+	if (rjoin(j->fd) != 0)
+		_exit(93);
+	/* Adjacent, compatible: the kernel extends the old entry. */
+	new = mmap(NULL, 8 * pgsz, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (new == MAP_FAILED)
+		_exit(94);
+	touch(new, 4, 0, &res);
+	send_result(wr, &res);
+	(void)hear(rd);
+}
+
+VM_TC(p15b_coalesced_mapping_is_charged);
+ATF_TC_BODY(p15b_coalesced_mapping_is_charged, tc)
+{
+	struct joinarg j;
+	struct child c;
+	struct result r;
+	int rfd, d;
+
+	need_driver();
+	atf_tc_expect_fail("M2: a new mapping that coalesces with a pre-join "
+	    "object keeps the old owner; awaiting the owner's decision");
+	rfd = root_fd();
+	d = mkdom(rfd, "p15b");
+	j.fd = d;
+	c = spawn(-1, child_coalesce, &j);
+	ATF_REQUIRE_EQ('R', child_hear(&c));
+	child_say(&c, 'G');
+	r = child_result(&c);
+	ATF_CHECK_EQ(4, r.ok);
+	ATF_CHECK_EQ_MSG(4 * pgsz, (long)counted(d), "counted %ju",
+	    (uintmax_t)counted(d));
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+}
+
+/*
+ * M3 of review 1, awaiting the owner's decision: MADV_FREE leaves the pages
+ * resident and charged until the page daemon frees them, which it does not
+ * without pressure.  The pin states the V5 claim (the charge is returned) as
+ * an expected failure.
+ */
+static void
+child_madv(int rd, int wr, void *argv __unused)
+{
+	struct result res;
+	char *p;
+
+	memset(&res, 0, sizeof(res));
+	p = mmap(NULL, 16 * pgsz, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (p == MAP_FAILED)
+		_exit(92);
+	touch(p, 16, 0, &res);
+	say(wr, 'R');
+	(void)hear(rd);
+	res.ok = madvise(p, 16 * pgsz, MADV_FREE) == 0;
+	send_result(wr, &res);
+	(void)hear(rd);
+}
+
+VM_TC(p22_madv_free_returns_the_charge);
+ATF_TC_BODY(p22_madv_free_returns_the_charge, tc)
+{
+	struct child c;
+	struct result r;
+	uint64_t before;
+	int rfd, d;
+
+	need_driver();
+	atf_tc_expect_fail("M3: MADV_FREE pages stay resident and charged; "
+	    "awaiting the owner's decision");
+	rfd = root_fd();
+	d = mkdom(rfd, "p22");
+	c = spawn(d, child_madv, NULL);
+	ATF_REQUIRE_EQ('R', child_hear(&c));
+	before = counted(d);
+	child_say(&c, 'G');
+	r = child_result(&c);
+	ATF_CHECK_EQ(1, r.ok);
+	ATF_CHECK_MSG(counted(d) + 16 * (uint64_t)pgsz <= before,
+	    "counted %ju before %ju: the charge was not returned",
+	    (uintmax_t)counted(d), (uintmax_t)before);
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 }
@@ -2895,6 +3089,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p16_exec_after_join);
 	ATF_TP_ADD_TC(tp, p17_vfork_child_joins);
 	ATF_TP_ADD_TC(tp, p18_foreign_predicate);
+	ATF_TP_ADD_TC(tp, p21_deferred_failure_is_not_a_refusal);
+	ATF_TP_ADD_TC(tp, rp21_deferred_failure_refuses);
+	ATF_TP_ADD_TC(tp, p15b_coalesced_mapping_is_charged);
+	ATF_TP_ADD_TC(tp, p22_madv_free_returns_the_charge);
 	ATF_TP_ADD_TC(tp, p19_upgrade_only_mprotect);
 	ATF_TP_ADD_TC(tp, s1_swap_and_limits_exclude);
 	ATF_TP_ADD_TC(tp, s2_swapon_first_then_setter);

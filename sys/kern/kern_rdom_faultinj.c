@@ -733,6 +733,19 @@ rdom_faultinj_vm_alloc_fail(void)
 	return (rdom_faultinj_take(&rdom_faultinj_vm_alloc_fail_hits));
 }
 
+static u_int rdom_faultinj_vm_defer_fail_hits;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, vm_defer_fail_hits, CTLFLAG_RW,
+    &rdom_faultinj_vm_defer_fail_hits, 0,
+    "Test kernel only: the next N deferred (uncharged) page allocations of an "
+    "owned object fail, as for a shortage of physical memory");
+
+bool
+rdom_faultinj_vm_defer_fail(void)
+{
+
+	return (rdom_faultinj_take(&rdom_faultinj_vm_defer_fail_hits));
+}
+
 static int
 rdom_faultinj_nlimited_sysctl(SYSCTL_HANDLER_ARGS)
 {

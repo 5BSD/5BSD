@@ -1821,8 +1821,9 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 #ifdef RDOM_FAULT_INJECTION
 		rdom_faultinj_pause(RDOM_FI_SETTER_AFTER_NLIMITED);
 #endif
-		if (swap_pager_nswapdev() +
-		    atomic_load_int(&rdom_swapon_pending) != 0) {
+		/* pending first, with acquire: see rdom_swapon_end() */
+		if (atomic_load_acq_int(&rdom_swapon_pending) +
+		    swap_pager_nswapdev() != 0) {
 			if (count)
 				atomic_subtract_int(&rdom_nlimited, 1);
 			error = EBUSY;
@@ -1881,8 +1882,15 @@ void
 rdom_swapon_end(void)
 {
 
+	/*
+	 * Release: the device is published (nswapdev++, a plain store under
+	 * sw_dev_mtx) before the pending count drops, so a setter that reads
+	 * the new pending count with acquire (swap_pager_nswapdev()) also sees
+	 * the device.  Without the release the pair could both pass on a weakly
+	 * ordered machine (arm64).
+	 */
 	if (!RDOM_MUT_VM(RDOM_MUT_VM_NO_PENDING))
-		atomic_subtract_int(&rdom_swapon_pending, 1);
+		atomic_subtract_rel_int(&rdom_swapon_pending, 1);
 }
 
 /*

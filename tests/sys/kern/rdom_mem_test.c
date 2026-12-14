@@ -1347,8 +1347,9 @@ no_policy_checks(int d)
 	/*
 	 * Slice E4a-1a changed this pin (it read 0 before the VM charged
 	 * anything): the pages of the 32 MiB the member made after it joined
-	 * are charged to its domain, and the objects pin it.  No limit
-	 * exists, none was set and none refused.
+	 * are charged to its domain, and the objects pin it.  It now pins that
+	 * the counters count without a limit (none set, none refused); that a
+	 * limit is enforced is pinned by rdom_mem_vm_test (p1, rp1), not here.
 	 */
 	ATF_CHECK_EQ(UNLIM, st.mem_limit);
 	ATF_CHECK_MSG(st.mem_committed >= (32 << 20),

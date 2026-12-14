@@ -292,7 +292,7 @@ vm_object_rdom_terminated(vm_object_t object, u_int n)
 	KASSERT(object->vm_rdom != NULL && object->rdom_pages >= n,
 	    ("%s: object %p: %u marked pages freed, %u charged", __func__,
 	    object, n, object->rdom_pages));
-	object->rdom_pages -= n;
+	atomic_subtract_int(&object->rdom_pages, n);
 	if (!RDOM_MUT_VM(RDOM_MUT_VM_SUB_SKIPPED))
 		(void)rdom_mem_sub(object->vm_rdom, (uint64_t)n * PAGE_SIZE);
 }

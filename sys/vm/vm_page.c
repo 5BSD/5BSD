@@ -2182,6 +2182,11 @@ vm_page_alloc_domain_iter(vm_object_t object, vm_pindex_t pindex, int domain,
 	 * kept).  A refusal is NULL like any other failure to allocate.
 	 */
 	charged = false;
+#ifdef RDOM_FAULT_INJECTION
+	if (__predict_false(object->vm_rdom != NULL) &&
+	    (req & VM_ALLOC_RDOM_DEFER) != 0 && rdom_faultinj_vm_defer_fail())
+		return (NULL);
+#endif
 	if (__predict_false(object->vm_rdom != NULL) &&
 	    (req & VM_ALLOC_RDOM_DEFER) == 0) {
 		if (!vm_page_rdom_credit(object, req))

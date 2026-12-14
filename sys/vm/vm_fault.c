@@ -1493,11 +1493,17 @@ vm_fault_allocate(struct faultstate *fs, struct pctrie_iter *pages)
 		/*
 		 * A page of an owned object that the domain refused is not
 		 * a shortage of memory: no waiting, no out-of-memory kill.
-		 * Only an object whose pager might hold the page gets here
-		 * (swap is configured, so no limit exists), the first object's
-		 * page is not charged.
+		 * Only a backing object whose pager might hold the page gets
+		 * here with a charge (swap is configured, so no limit exists).
+		 * The first object's placeholder is deferred, uncharged: a NULL
+		 * for it is a physical shortage whatever the limit says, and
+		 * takes the usual wait and restart (a pod at its limit under
+		 * memory pressure is not sent SIGBUS for a read that needs no
+		 * charge, nor counted in mem_oomerr).
 		 */
 		if (__predict_false(fs->object->vm_rdom != NULL) &&
+		    (fs->object != fs->first_object ||
+		    RDOM_MUT_VM(RDOM_MUT_VM_DEFER_REFUSES)) &&
 		    !vm_object_rdom_room(fs->object)) {
 			vm_fault_rdom_refused(fs->object);
 			vm_fault_unlock_and_deallocate(fs);
@@ -2592,9 +2598,20 @@ again:
 			 */
 			credited = dst_object->vm_rdom != NULL &&
 			    vm_rdom_credit_has(credit, dst_object->vm_rdom);
+			/*
+			 * No credit for an owned object means the count went
+			 * stale (an object that lost pages after it was counted):
+			 * the page is charged by force, overshoot counted in
+			 * mem_overcommit, rather than refused by a loop that
+			 * waits with the map locks held.  The test kernel's
+			 * mutation restores the refusing allocation.
+			 */
 			dst_m = vm_page_alloc_iter(dst_object, pindex,
 			    VM_ALLOC_NORMAL |
-			    (credited ? VM_ALLOC_RDOM_DEFER : 0), &pages);
+			    (credited ? VM_ALLOC_RDOM_DEFER :
+			    dst_object->vm_rdom != NULL &&
+			    !RDOM_MUT_VM(RDOM_MUT_VM_PREFLIGHT_OFF) ?
+			    VM_ALLOC_RDOM_FORCE : 0), &pages);
 			if (dst_m != NULL && credited) {
 				vm_rdom_credit_take(credit, dst_object->vm_rdom);
 				vm_page_rdom_mark(dst_m);
