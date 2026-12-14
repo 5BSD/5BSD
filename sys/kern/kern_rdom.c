@@ -1865,14 +1865,15 @@ rdom_swapon_begin(void)
 	if (!RDOM_MUT_VM(RDOM_MUT_VM_NO_PENDING))
 		atomic_add_int(&rdom_swapon_pending, 1);
 	atomic_thread_fence_seq_cst();
-#ifdef RDOM_FAULT_INJECTION
-	rdom_faultinj_pause(RDOM_FI_SWAPON_AFTER_PENDING);
-#endif
 	if (atomic_load_int(&rdom_nlimited) != 0) {
 		if (!RDOM_MUT_VM(RDOM_MUT_VM_NO_PENDING))
 			atomic_subtract_int(&rdom_swapon_pending, 1);
 		return (EBUSY);
 	}
+#ifdef RDOM_FAULT_INJECTION
+	/* Parked after the check passed: the setter's side is forced here. */
+	rdom_faultinj_pause(RDOM_FI_SWAPON_AFTER_PENDING);
+#endif
 	return (0);
 }
 

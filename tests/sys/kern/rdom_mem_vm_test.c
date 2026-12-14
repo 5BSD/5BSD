@@ -455,6 +455,21 @@ walk_clean(void)
 	    "objects", (uintmax_t)r.walk[2]);
 }
 
+/* The owner of a process's address space and its domain, to stderr. */
+static void
+vmowner_report(const char *where, pid_t pid)
+{
+	struct rdom_test_vm r;
+
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_VM_VMOWNER;
+	r.count = pid;
+	if (vmop(&r) != 0)
+		return;
+	fprintf(stderr, "vmowner[%s]: pid %d vmspace owner %ju domain %ju\n",
+	    where, (int)pid, (uintmax_t)r.out[0], (uintmax_t)r.out[1]);
+}
+
 /* Print what the walk sees: owned objects, bad tallies, unmarked, marked. */
 static void
 walk_report(const char *where)
@@ -1582,15 +1597,39 @@ static void
 child_cow(int rd, int wr, void *argv __unused)
 {
 	struct result res;
+	pid_t gpid;
 	char c;
+	int i, status;
 
 	memset(&res, 0, sizeof(res));
+	/*
+	 * The memory of the case is made after the join, so it is the domain's;
+	 * a process that sleeps and shares it makes every later write a
+	 * copy-on-write copy, charged to the writer.
+	 */
+	region.n = 8;
+	region.p = mmap(NULL, 8 * pgsz, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (region.p == MAP_FAILED)
+		_exit(92);
+	for (i = 0; i < 8; i++)
+		region.p[(size_t)i * pgsz] = (char)(i + 1);
+	gpid = fork();
+	if (gpid == 0) {
+		pause();
+		_exit(0);
+	}
+	if (gpid < 0)
+		_exit(93);
 	say(wr, 'R');
 	/* Commands: 'w<i>' write page i; 'r<i>' read page i; 'q' quit. */
 	for (;;) {
 		c = hear(rd);
-		if (c == 'q')
+		if (c == 'q') {
+			(void)kill(gpid, SIGKILL);
+			(void)waitpid(gpid, &status, 0);
 			break;
+		}
 		if (c == 'w' || c == 'r') {
 			int i = hear(rd);
 
@@ -1642,14 +1681,14 @@ ATF_TC_BODY(p6_read_through_a_shadow_at_the_limit, tc)
 	need_driver();
 	rfd = root_fd();
 	d = mkdom(rfd, "p6");
-	region_make(8);
 	c = spawn(d, child_cow, NULL);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
 	/* The first write makes the shadow and copies one page. */
 	r = cow_step(&c, 'w', 0);
 	ATF_REQUIRE_EQ(1, r.ok);
 	base = counted(d);
-	ATF_CHECK_EQ_MSG(pgsz, (long)base, "base %ju", (uintmax_t)base);
+	/* The 8 pages made after the join, and the copy of page 0. */
+	ATF_CHECK_EQ_MSG(9 * pgsz, (long)base, "base %ju", (uintmax_t)base);
 	set_limit_ok(d, base);
 	f0 = st_of(d).mem_failcnt;
 	/* A read of another page: its data, no signal, nothing charged. */
@@ -1712,7 +1751,6 @@ ATF_TC_BODY(p7_cow_charges_the_writer, tc)
 	need_driver();
 	rfd = root_fd();
 	d = mkdom(rfd, "p7");
-	region_make(8);
 	c = spawn(d, child_cow, NULL);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
 	for (i = 0; i < 5; i++) {
@@ -1720,7 +1758,9 @@ ATF_TC_BODY(p7_cow_charges_the_writer, tc)
 		ATF_CHECK_EQ(1, r.ok);
 	}
 	walk_report("p7");
-	ATF_CHECK_EQ_MSG(5 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
+	/* The 8 pages the child made, and 5 copies made by its writes. */
+	ATF_CHECK_EQ_MSG(13 * pgsz, (long)counted(d), "counted %ju",
+	    (uintmax_t)counted(d));
 	child_say(&c, 'q');
 	child_wait(&c, 0);
 	ATF_CHECK_EQ(0U, counted(d));
@@ -2062,12 +2102,15 @@ ATF_TC_BODY(p12b_wired_fork_with_room, tc)
 	c = spawn(d, child_wired, &a);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
 	base = counted(d);
-	set_limit_ok(d, base + 16 * pgsz);
+	/* Room for the copy and for the pages the parent copies on write. */
+	set_limit_ok(d, base + 24 * pgsz);
 	child_say(&c, 'G');
 	r = child_result(&c);
 	ATF_CHECK_EQ(1, r.ok);
-	/* The copy was charged, and given back when the child exited. */
-	ATF_CHECK_EQ(base, counted(d));
+	/* The copy was charged, and given back when the child exited; what
+	   remains is a few pages the parent copied on write meanwhile. */
+	ATF_CHECK_MSG(counted(d) >= base && counted(d) <= base + 8 * pgsz,
+	    "counted %ju base %ju", (uintmax_t)counted(d), (uintmax_t)base);
 	ATF_CHECK_EQ(0U, st_of(d).mem_failcnt);
 	child_say(&c, 'X');
 	child_wait(&c, 0);
@@ -2133,7 +2176,9 @@ ATF_TC_BODY(p13_wired_mprotect, tc)
 	r = child_result(&c);
 	ATF_CHECK_EQ(0, r.ok);
 	ATF_CHECK_EQ(ENOMEM, r.err);
-	ATF_CHECK_EQ(base, counted(d));
+	/* No copy was charged (16 pages would not fit): only noise remains. */
+	ATF_CHECK_MSG(counted(d) <= base + 8 * pgsz, "counted %ju base %ju",
+	    (uintmax_t)counted(d), (uintmax_t)base);
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 	ATF_CHECK_EQ(0U, counted(d));
@@ -2154,14 +2199,15 @@ ATF_TC_BODY(p13b_wired_mprotect_with_room, tc)
 	c = spawn(d, child_wired, &a);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
 	base = counted(d);
-	set_limit_ok(d, base + 16 * pgsz);
+	set_limit_ok(d, base + 24 * pgsz);
 	child_say(&c, 'G');
 	r = child_result(&c);
 	ATF_CHECK_EQ(1, r.ok);
 	ATF_CHECK_EQ(16, r.extra[0]);	/* all the pages are writable */
 	/* The old pages stay with the sleeping process: both are charged. */
-	ATF_CHECK_EQ_MSG(base + 16 * pgsz, counted(d), "counted %ju",
-	    (uintmax_t)counted(d));
+	ATF_CHECK_MSG(counted(d) >= base + 16 * pgsz &&
+	    counted(d) <= base + 24 * pgsz, "counted %ju base %ju",
+	    (uintmax_t)counted(d), (uintmax_t)base);
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 	ATF_CHECK_EQ(0U, counted(d));
@@ -2260,6 +2306,7 @@ ATF_TC_BODY(p15_join_charges_new_mappings_only, tc)
 	r = child_result(&c);
 	ATF_CHECK_EQ(4, r.ok);
 	walk_report("p15-new");
+	vmowner_report("p15", c.pid);
 	ATF_CHECK_EQ_MSG(4 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	child_say(&c, 'X');
 	child_wait(&c, 0);

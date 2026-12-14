@@ -851,6 +851,17 @@ rdom_faultinj_vm_op(struct thread *td, struct rdom_test_vm *req)
 		if (fp != NULL)
 			fdrop(fp, td);
 		return (0);
+	case RDOM_TEST_VM_VMOWNER: {
+		struct proc *p;
+
+		p = pfind(req->count);
+		if (p == NULL)
+			return (ESRCH);
+		req->out[0] = rdom_id(p->p_vmspace->vm_rdom);
+		req->out[1] = rdom_id(p->p_rdom);
+		PROC_UNLOCK(p);
+		return (0);
+	}
 	case RDOM_TEST_VM_WITHIN:
 		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
 		if (error != 0)
