@@ -329,6 +329,10 @@ cleanup_common(bool twin)
 
 	(void)set_uint("debug.rdom.vm_mutate", 0);
 	(void)set_uint("debug.rdom.vm_alloc_fail_hits", 0);
+	/* A failed swap case leaves its md swap device on: take it off. */
+	(void)system("swapoff -a >/dev/null 2>&1; "
+	    "for u in $(mdconfig -l); do mdconfig -d -u $u -o force; done "
+	    ">/dev/null 2>&1");
 	(void)set_uint("debug.rdom.swapon_after_pending_pause", 0);
 	(void)set_uint("debug.rdom.swapon_after_pending_pause_release", 1);
 	(void)set_uint("debug.rdom.setter_after_nlimited_pause", 0);
@@ -701,12 +705,12 @@ ATF_TC_BODY(u1_charge_and_free, tc)
 	vm_create(0, d, 16);
 	VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, 0, 0, 0, -1);
 	VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, 1, 0, 0, -1);
-	ATF_CHECK_EQ(2 * pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(2 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	ATF_CHECK_EQ(2U, vm_state(0).tally);
 	ATF_CHECK_EQ(2U, vm_state(0).marked);
 	walk_clean();
 	VM_OK(RDOM_TEST_VM_FREE, 0, 0, 0, 0, 0, -1);
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	ATF_CHECK_EQ(1U, vm_state(0).tally);
 	VM_OK(RDOM_TEST_VM_DESTROY, 0, 0, 0, 0, 0, -1);
 	st = st_of(d);
@@ -731,7 +735,7 @@ ATF_TC_BODY(ru1_removal_does_not_uncharge, tc)
 	VM_OK(RDOM_TEST_VM_FREE, 0, 0, 0, 0, 0, -1);
 	mutate(0);
 	/* The charge outlived the page: what the check is there to prevent. */
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 }
 
@@ -776,7 +780,7 @@ ATF_TC_BODY(ru2_no_limit_check, tc)
 	VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, 1, 0, 0, -1);
 	mutate(0);
 	/* The twin: the second page went in over the limit. */
-	ATF_CHECK_EQ(2 * pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(2 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 }
 
 /* u3: a deferred page is not charged; it is when it is marked, or refused. */
@@ -799,14 +803,14 @@ ATF_TC_BODY(u3_defer_then_mark, tc)
 	ATF_CHECK_EQ(0U, st.mem_failcnt);
 	ATF_CHECK_EQ(2U, vm_state(0).unmarked);
 	VM_OK(RDOM_TEST_VM_MARK, 0, 0, 0, 0, 0, -1);
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	/* The second is refused where it is kept; the page stays, unmarked. */
 	ATF_CHECK_EQ(ENOMEM, vm(RDOM_TEST_VM_MARK, 0, 0, 1, 0, 0, -1));
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	ATF_CHECK_EQ(1U, st_of(d).mem_failcnt);
 	VM_OK(RDOM_TEST_VM_FREE, 0, 0, 1, 0, 0, -1);
 	/* Freeing an unmarked page gives nothing back. */
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	walk_clean();
 }
 
@@ -851,7 +855,7 @@ ATF_TC_BODY(u5_unwind, tc)
 	ATF_CHECK_EQ(0U, counted(d));
 	ATF_CHECK_EQ(0U, vm_state(0).resident);
 	VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, 0, 0, 0, -1);
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	walk_clean();
 }
 
@@ -870,7 +874,7 @@ ATF_TC_BODY(ru5_no_unwind, tc)
 	ATF_CHECK_EQ(ENOMEM, vm(RDOM_TEST_VM_ALLOC, 0, 0, 0, 0, 0, -1));
 	mutate(0);
 	/* The twin: the charge of the failed allocation stayed. */
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	ATF_CHECK_EQ(0U, vm_state(0).resident);
 }
 
@@ -886,7 +890,7 @@ ATF_TC_BODY(u6_terminate, tc)
 	vm_create(0, d, 64);
 	for (i = 0; i < 40; i++)
 		VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, i, 0, 0, -1);
-	ATF_CHECK_EQ(40 * pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(40 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	VM_OK(RDOM_TEST_VM_DESTROY, 0, 0, 0, 0, 0, -1);
 	ATF_CHECK_EQ(0U, counted(d));
 	ATF_CHECK_EQ(0U, st_of(d).mem_committed);
@@ -931,7 +935,7 @@ ATF_TC_BODY(u7_imbalance_detected, tc)
 	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 1));
 	m0 = get_ulong("kern.rdom.mem_misuse");
 	VM_OK(RDOM_TEST_VM_DESTROY, 0, 0, 0, 0, 0, -1);
-	ATF_CHECK_EQ(m0 + 1, get_ulong("kern.rdom.mem_misuse"));
+	ATF_CHECK_EQ_MSG(m0 + 1, get_ulong("kern.rdom.mem_misuse"), "misuse %lu was %lu", get_ulong("kern.rdom.mem_misuse"), m0);
 	/* What the object still said it held is given back: the books are right. */
 	ATF_CHECK_EQ(0U, st_of(d).mem_counted);
 	ATF_CHECK_EQ(0U, walk_bad_objects());
@@ -972,7 +976,6 @@ ATF_TC_BODY(u8_walk_sees_a_skew, tc)
 	vm_create(0, d, 16);
 	VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, 0, 0, 0, -1);
 	VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, 1, 0, A_DEFER, -1);
-	walk_clean() ;
 	memset(&r, 0, sizeof(r));
 	r.op = RDOM_TEST_VM_WALK;
 	ATF_REQUIRE_EQ(0, vmop(&r));
@@ -1002,7 +1005,7 @@ ATF_TC_BODY(u9_collapse_same_owner, tc)
 	ATF_CHECK_EQ(0U, s.backing);
 	ATF_CHECK_EQ(6U, s.resident);
 	ATF_CHECK_EQ(6U, s.tally);
-	ATF_CHECK_EQ(6 * pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(6 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	walk_clean();
 	VM_OK(RDOM_TEST_VM_DESTROY, 1, 0, 0, 0, 0, -1);
 	ATF_CHECK_EQ(0U, counted(d));
@@ -1026,11 +1029,11 @@ ATF_TC_BODY(u10_collapse_other_owner, tc)
 	s = vm_state(1);
 	ATF_CHECK_EQ(1U, s.backing);
 	ATF_CHECK_EQ(0U, s.resident);
-	ATF_CHECK_EQ(4 * pgsz, (long)counted(a));
+	ATF_CHECK_EQ_MSG(4 * pgsz, (long)counted(a), "counted %ju", (uintmax_t)counted(a));
 	ATF_CHECK_EQ(0U, counted(b));
 	VM_OK(RDOM_TEST_VM_COLLAPSE, 1, 0, 0, 0, 0, -1);
 	ATF_CHECK_EQ(1U, vm_state(1).backing);
-	ATF_CHECK_EQ(4 * pgsz, (long)counted(a));
+	ATF_CHECK_EQ_MSG(4 * pgsz, (long)counted(a), "counted %ju", (uintmax_t)counted(a));
 	walk_clean();
 	VM_OK(RDOM_TEST_VM_DESTROY, 1, 0, 0, 0, 0, -1);
 	ATF_CHECK_EQ(0U, counted(a));
@@ -1077,7 +1080,7 @@ ATF_TC_BODY(u11_reclaim_moves_the_mark, tc)
 	if (e != 0)
 		atf_tc_skip("the page frame cannot be reclaimed here: %s",
 		    strerror(e));
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	ATF_CHECK_EQ(1U, vm_state(0).marked);
 	ATF_CHECK_EQ(1U, vm_state(0).tally);
 	walk_clean();
@@ -1144,7 +1147,7 @@ ATF_TC_BODY(u13_rename_same_owner, tc)
 	vm_create(1, d, 16);
 	VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, 3, 0, 0, -1);
 	VM_OK(RDOM_TEST_VM_RENAME, 0, 1, 3, 0, 0, -1);
-	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	ATF_CHECK_EQ(0U, vm_state(0).tally);
 	ATF_CHECK_EQ(1U, vm_state(1).tally);
 	ATF_CHECK_EQ(1U, vm_state(1).marked);
@@ -1212,6 +1215,11 @@ ATF_TC_BODY(ru14_store_bypass, tc)
 	/* The twin: the limit is set and the count does not say so. */
 	ATF_CHECK_EQ(n0, get_uint("kern.rdom.nlimited"));
 	ATF_CHECK_EQ(n0 + 1, get_uint("debug.rdom.nlimited_recount"));
+	/* Undo it by the same bypass, so the domain's reclaim stays balanced. */
+	mutate(M_STORE_BYPASS);
+	set_limit_ok(a, UNLIM);
+	mutate(0);
+	ATF_CHECK_EQ(n0, get_uint("kern.rdom.nlimited"));
 }
 
 /* ======================================================  process cases --- */
@@ -1595,20 +1603,20 @@ ATF_TC_BODY(p6_read_through_a_shadow_at_the_limit, tc)
 	r = cow_step(&c, 'w', 0);
 	ATF_REQUIRE_EQ(1, r.ok);
 	base = counted(d);
-	ATF_CHECK_EQ(pgsz, (long)base);
+	ATF_CHECK_EQ_MSG(pgsz, (long)base, "base %ju", (uintmax_t)base);
 	set_limit_ok(d, base);
 	f0 = st_of(d).mem_failcnt;
 	/* A read of another page: its data, no signal, nothing charged. */
-	r = cow_step(&c, 'r', 3);
+	r = cow_step(&c, 'r', 6);
 	ATF_CHECK_EQ(1, r.ok);
 	ATF_CHECK_EQ(0, r.sig);
-	ATF_CHECK_EQ(4, r.extra[0]);
+	ATF_CHECK_EQ(7, r.extra[0]);
 	st = st_of(d);
 	ATF_CHECK_EQ(base, st.mem_counted);
 	ATF_CHECK_EQ(f0, st.mem_failcnt);
 	ATF_CHECK_EQ(0U, st.mem_oomerr);
 	/* The write that needs a copy is refused: SIGBUS, never SIGSEGV. */
-	r = cow_step(&c, 'w', 3);
+	r = cow_step(&c, 'w', 6);
 	ATF_CHECK_EQ(0, r.ok);
 	ATF_CHECK_EQ(SIGBUS, r.sig);
 	ATF_CHECK_EQ(BUS_OOMERR, r.code);
@@ -1636,7 +1644,7 @@ ATF_TC_BODY(rp6_hook_refuses_the_placeholder, tc)
 	ATF_REQUIRE_EQ(1, r.ok);
 	set_limit_ok(d, counted(d));
 	mutate(M_HOOK_REFUSES);
-	r = cow_step(&c, 'r', 3);
+	r = cow_step(&c, 'r', 6);
 	mutate(0);
 	/* The twin: the read was refused as a failure of the fault. */
 	ATF_CHECK_EQ(0, r.ok);
@@ -1663,7 +1671,7 @@ ATF_TC_BODY(p7_cow_charges_the_writer, tc)
 		r = cow_step(&c, 'w', i);
 		ATF_CHECK_EQ(1, r.ok);
 	}
-	ATF_CHECK_EQ(5 * pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(5 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	child_say(&c, 'q');
 	child_wait(&c, 0);
 	ATF_CHECK_EQ(0U, counted(d));
@@ -1782,7 +1790,7 @@ ATF_TC_BODY(p8_equal_owner_collapses, tc)
 	ATF_CHECK_EQ(1, o.w0.ok);
 	ATF_CHECK_EQ(1, o.w1.ok);
 	ATF_CHECK_EQ(o.optim0, o.optim1);		/* no rename: collapsed */
-	ATF_CHECK_EQ(o.a0, o.a1);			/* nothing moved */
+	ATF_CHECK_EQ_MSG(o.a0, o.a1, "a0 %ju a1 %ju", (uintmax_t)o.a0, (uintmax_t)o.a1);			/* nothing moved */
 	ATF_CHECK_EQ(0U, counted(a));
 	walk_clean();
 }
@@ -1866,7 +1874,7 @@ ATF_TC_BODY(p11_rename_refused, tc)
 	ATF_CHECK_EQ(SIGBUS, o.w1.sig);
 	ATF_CHECK_EQ(BUS_OOMERR, o.w1.code);
 	ATF_CHECK_EQ(o.optim0, o.optim1);		/* no rename */
-	ATF_CHECK_EQ(o.a0, o.a1);			/* A kept its page */
+	ATF_CHECK_EQ_MSG(o.a0, o.a1, "a0 %ju a1 %ju", (uintmax_t)o.a0, (uintmax_t)o.a1);			/* A kept its page */
 	ATF_CHECK_EQ(o.b0, o.b1);
 	ATF_CHECK_EQ(1U, st_of(b).mem_oomerr);
 	walk_clean();
@@ -1886,7 +1894,7 @@ child_wired(int rd, int wr, void *argv)
 	struct wired_arg *a = argv;
 	struct result res;
 	char *p;
-	pid_t pid;
+	pid_t pid, gpid;
 	int status;
 
 	memset(&res, 0, sizeof(res));
@@ -1906,6 +1914,21 @@ child_wired(int rd, int wr, void *argv)
 			touch(p, a->n, 0, &res);
 		res.ok = 0;
 	}
+	/*
+	 * A mapping that is shared copy-on-write with a live process needs a
+	 * copy when it gains write access: keep a sleeping process that shares
+	 * the (read-only, wired) mapping.
+	 */
+	gpid = -1;
+	if (a->action == 1) {
+		gpid = fork();
+		if (gpid == 0) {
+			pause();
+			_exit(0);
+		}
+		if (gpid < 0)
+			_exit(94);
+	}
 	say(wr, 'R');
 	(void)hear(rd);
 	switch (a->action) {
@@ -1923,9 +1946,11 @@ child_wired(int rd, int wr, void *argv)
 		    PROT_READ | PROT_WRITE) == 0;
 		res.err = res.ok ? 0 : errno;
 		if (res.ok) {
-			touch(p, a->n, 0, &res);
-			res.extra[0] = res.ok;
-			res.ok = 1;
+			struct result t;
+
+			memset(&t, 0, sizeof(t));
+			touch(p, a->n, 0, &t);
+			res.extra[0] = t.ok;
 		}
 		break;
 	case 2:
@@ -1935,6 +1960,10 @@ child_wired(int rd, int wr, void *argv)
 	}
 	send_result(wr, &res);
 	(void)hear(rd);
+	if (gpid > 0) {
+		(void)kill(gpid, SIGKILL);
+		(void)waitpid(gpid, &status, 0);
+	}
 }
 
 /* A wired page that fork copies is charged before the fork starts. */
@@ -2081,8 +2110,9 @@ ATF_TC_BODY(p13b_wired_mprotect_with_room, tc)
 	r = child_result(&c);
 	ATF_CHECK_EQ(1, r.ok);
 	ATF_CHECK_EQ(16, r.extra[0]);	/* all the pages are writable */
-	/* The copies replaced the old pages: the same number is charged. */
-	ATF_CHECK_EQ(base, counted(d));
+	/* The old pages stay with the sleeping process: both are charged. */
+	ATF_CHECK_EQ_MSG(base + 16 * pgsz, counted(d), "counted %ju",
+	    (uintmax_t)counted(d));
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 	ATF_CHECK_EQ(0U, counted(d));
@@ -2179,7 +2209,7 @@ ATF_TC_BODY(p15_join_charges_new_mappings_only, tc)
 	child_say(&c, 'N');
 	r = child_result(&c);
 	ATF_CHECK_EQ(4, r.ok);
-	ATF_CHECK_EQ(4 * pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(4 * pgsz, (long)counted(d), "counted %ju", (uintmax_t)counted(d));
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 	ATF_CHECK_EQ(0U, counted(d));

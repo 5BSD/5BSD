@@ -1662,6 +1662,12 @@ rdom_mem_oomerr(struct rdom *member, bool foreign)
 		return;
 	atomic_add_64(foreign ? &member->mem_oomerr_foreign :
 	    &member->mem_oomerr, 1);
+	/* The test kernel's mutation: the counter walks up the chain too. */
+	if (RDOM_MUT_VM(RDOM_MUT_VM_WALK_UP_CHAIN))
+		for (member = member->parent; member != NULL &&
+		    member != &root_domain; member = member->parent)
+			atomic_add_64(foreign ? &member->mem_oomerr_foreign :
+			    &member->mem_oomerr, 1);
 }
 
 uint64_t
