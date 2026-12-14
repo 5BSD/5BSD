@@ -139,10 +139,13 @@ inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 	ATF_REQUIRE_EQ(0, pin_self(ctl_cpu));
 	kids_forget();
 	spawn(l_body, 0);
+	printf("inversion_round: l=%d m=%d proto=%d: L spawned\n", l, m, proto);
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));	/* L holds the lock */
 	spawn(m_body, 0);
+	printf("inversion_round: M spawned\n");
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));	/* M runs, L waits */
 	spawn(h_body, 0);
+	printf("inversion_round: H spawned\n");
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));	/* H is about to wait */
 	/*
 	 * H runs at a realtime priority from its start and keeps the CPU until
@@ -165,8 +168,10 @@ inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 		r = r > 0;
 	}
 	*waited = now_ns() - t0;
+	printf("inversion_round: wait over (r=%d), reaping\n", r);
 	(void)to;
 	reap_all();
+	printf("inversion_round: reaped\n");
 	close(ready_pipe[0]);
 	close(ready_pipe[1]);
 	close(done_pipe[0]);
