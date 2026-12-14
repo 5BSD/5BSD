@@ -1149,7 +1149,7 @@ struct mount_anchor {
 };
 struct filecaps;
 struct fdinstall_prop;
-int	vfs_mount_anon_anchored(struct thread *, const char *,
+int	vfs_mount_anon_anchored(struct thread *, struct vfsconf *,
 	    struct vfsoptlist *, uint64_t, struct ucred *,
 	    struct mount_anchor **);
 int	vfs_anon_anchor(struct thread *, struct mount_anchor *,

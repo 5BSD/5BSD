@@ -1478,12 +1478,14 @@ vfs_domount_first(
  * descriptor on the mount root is the only way in, and nothing can be
  * stacked over it (vfs_register_upper_from_vp()).
  *
- * The type is looked up without loading a module: a capability-mode caller
- * of mount_anon(2) must not reach the linker, and the only other caller,
- * TrustedZFS, runs inside its loaded module.  The mount emits the events a
- * path mount emits, in the same order (VQ_MOUNT, vfs_mounted with the root
- * vnode locked, devctl MOUNT), so observers see the pair the unmount
- * completes.
+ * The caller looks the type up without loading a module (vfs_byname()): a
+ * capability-mode caller of mount_anon(2) must not reach the linker, and the
+ * only other caller, TrustedZFS, runs inside its loaded module.  vfsp's
+ * reference becomes the mount's (vfs_mount_destroy() drops it, on failure
+ * too), so an error returned here is the mount's own, never a lookup's.
+ * The mount emits the events a path mount emits, in the same order
+ * (VQ_MOUNT, vfs_mounted with the root vnode locked, devctl MOUNT), so
+ * observers see the pair the unmount completes.
  *
  * On success the option list becomes mp->mnt_opt; on failure it is left to
  * the caller, which may read the file system's "errmsg" from it.  The mount
@@ -1496,18 +1498,13 @@ vfs_domount_first(
  * admission evaluates it before VFS_MOUNT or publication.
  */
 static int
-vfs_mount_anon_common(struct thread *td, const char *fstype,
+vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
     struct vfsoptlist *opts, uint64_t mntflags, struct ucred *actor_cred,
     struct mount_anchor *ma, struct mount **mpp)
 {
-	struct vfsconf *vfsp;
 	struct mount *mp;
 	struct vnode *rootvp;
 	int error;
-
-	vfsp = vfs_byname(fstype);
-	if (vfsp == NULL)
-		return (ENODEV);
 
 	mp = vfs_mount_alloc(NULL, vfsp, VFS_ANON_FSPATH, td->td_ucred);
 	mp->mnt_kern_flag |= MNTK_ANON;
@@ -1589,15 +1586,22 @@ vfs_mount_anon_common(struct thread *td, const char *fstype,
  * caller owns, and no record (mnt_anchor stays NULL), so dounmount() treats
  * it as it always did.  Only MNT_UPDATEMASK flags are taken from mntflags.
  * The caller owns the option list on entry and must not free it afterwards:
- * on success it becomes mp->mnt_opt, and on failure it is freed here.
+ * on success it becomes mp->mnt_opt, and on failure it is freed here.  A
+ * type that is not loaded is ENODEV.
  */
 int
 vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
     uint64_t mntflags, struct ucred *actor_cred, struct mount **mpp)
 {
+	struct vfsconf *vfsp;
 	int error;
 
-	error = vfs_mount_anon_common(td, fstype, opts,
+	vfsp = vfs_byname(fstype);
+	if (vfsp == NULL) {
+		vfs_freeopts(opts);
+		return (ENODEV);
+	}
+	error = vfs_mount_anon_common(td, vfsp, opts,
 	    mntflags & MNT_UPDATEMASK, actor_cred, NULL, mpp);
 	if (error != 0)
 		vfs_freeopts(opts);
@@ -1616,10 +1620,11 @@ vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
  * MNT_RDONLY and the MNT_UPDATEMASK flags are taken from mntflags; the
  * caller passes the matching "ro" option (the file system reads either).
  * On success the option list becomes the mount's; on failure the caller
- * keeps it (for "errmsg") and frees it.
+ * keeps it (for "errmsg") and frees it.  vfsp is the type the caller looked
+ * up (vfs_byname()); its reference is consumed on every return.
  */
 int
-vfs_mount_anon_anchored(struct thread *td, const char *fstype,
+vfs_mount_anon_anchored(struct thread *td, struct vfsconf *vfsp,
     struct vfsoptlist *opts, uint64_t mntflags, struct ucred *actor_cred,
     struct mount_anchor **map)
 {
@@ -1632,7 +1637,7 @@ vfs_mount_anon_anchored(struct thread *td, const char *fstype,
 	ma->ma_anchors = 1;
 	/* The provisional anchor's reference and the mount link's. */
 	refcount_init(&ma->ma_refs, 2);
-	error = vfs_mount_anon_common(td, fstype, opts,
+	error = vfs_mount_anon_common(td, vfsp, opts,
 	    mntflags & (MNT_UPDATEMASK | MNT_RDONLY), actor_cred, ma, &mp);
 	if (error != 0) {
 		mtx_destroy(&ma->ma_mtx);
@@ -2041,14 +2046,17 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	char fstype[MFSNAMELEN], *errmsg;
 	uint64_t mntflags;
 	u_int i;
-	int error, errmsg_len, errmsg_pos, fd, prison_flag;
-	bool anon;
+	int error, errmsg_len, errmsg_pos, fd;
 
 	AUDIT_ARG_FFLAGS(flags);
 	if ((flags & ~MOUNT_ANON_FLAGS) != 0)
 		return (EINVAL);
 
-	/* The type: no module load, and only one built for it. */
+	/*
+	 * The type: no module load, and only one built for it.  The
+	 * reference is kept for the mount, which consumes it, so the type
+	 * cannot go between this check and the mount.
+	 */
 	error = copyinstr(ufstype, fstype, sizeof(fstype), NULL);
 	if (error == ENAMETOOLONG)
 		return (EOPNOTSUPP);
@@ -2058,15 +2066,15 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	vfsp = vfs_byname(fstype);
 	if (vfsp == NULL)
 		return (EOPNOTSUPP);
-	anon = (vfsp->vfc_flags & VFCF_ANON) != 0;
-	prison_flag = vfsp->vfc_prison_flag;
-	vfs_unref_vfsconf(vfsp);
 	mat = NULL;
-	for (i = 0; anon && i < nitems(mount_anon_types); i++)
+	for (i = 0; (vfsp->vfc_flags & VFCF_ANON) != 0 &&
+	    i < nitems(mount_anon_types); i++)
 		if (strcmp(fstype, mount_anon_types[i].mat_name) == 0)
 			mat = &mount_anon_types[i];
-	if (mat == NULL)
-		return (EOPNOTSUPP);
+	if (mat == NULL) {
+		error = EOPNOTSUPP;
+		goto out;
+	}
 
 	/*
 	 * Always the mount privilege: vfs.usermount is not consulted.  A
@@ -2075,19 +2083,26 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	 */
 	error = priv_check(td, PRIV_VFS_MOUNT);
 	if (error != 0)
-		return (error);
-	if (jailed(td->td_ucred) && !prison_allow(td->td_ucred, prison_flag))
-		return (EPERM);
+		goto out;
+	if (jailed(td->td_ucred) &&
+	    !prison_allow(td->td_ucred, vfsp->vfc_prison_flag)) {
+		error = EPERM;
+		goto out;
+	}
 	/*
 	 * A dq-attached caller's path mounts are consulted on their paths
 	 * (vfs_donmount_dqres()); this one has none and would create a
 	 * namespace root its controller never saw.  Fail closed.
 	 */
-	if (DQRES_ATTACHED_TD(td))
-		return (EPERM);
+	if (DQRES_ATTACHED_TD(td)) {
+		error = EPERM;
+		goto out;
+	}
 	/* tmpfs has no lower directory. */
-	if (lowerfd != -1)
-		return (EINVAL);
+	if (lowerfd != -1) {
+		error = EINVAL;
+		goto out;
+	}
 
 	/*
 	 * The options, and "errmsg", the user buffer an error message is
@@ -2098,15 +2113,17 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		opts = malloc(sizeof(*opts), M_MOUNT, M_WAITOK);
 		TAILQ_INIT(opts);
 	} else {
-		if ((iovcnt & 1) != 0)
-			return (EINVAL);
+		if ((iovcnt & 1) != 0) {
+			error = EINVAL;
+			goto out;
+		}
 		error = copyinuio(iovp, iovcnt, &auio);
 		if (error != 0)
-			return (error);
+			goto out;
 		error = vfs_buildopts(auio, &opts);
 		if (error != 0) {
 			freeuio(auio);
-			return (error);
+			goto out;
 		}
 	}
 	errmsg = NULL;
@@ -2117,12 +2134,14 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	error = mount_anon_checkopts(mat, opts, errmsg, errmsg_len);
 	if (error == 0) {
 		mntflags = mount_anon_flags(flags, opts);
-		/* MAC admission and VFS_MOUNT; on success opts are the mount's. */
-		error = vfs_mount_anon_anchored(td, fstype, opts, mntflags,
+		/*
+		 * MAC admission and VFS_MOUNT; on success opts are the
+		 * mount's.  The type's reference is consumed either way, so
+		 * an error here is the mount's own.
+		 */
+		error = vfs_mount_anon_anchored(td, vfsp, opts, mntflags,
 		    td->td_ucred, &ma);
-		/* The type was unloaded since it was looked up above. */
-		if (error == ENODEV)
-			error = EOPNOTSUPP;
+		vfsp = NULL;
 	}
 	if (error != 0) {
 		if (errmsg_pos != -1 && errmsg_len > 0 && errmsg != NULL &&
@@ -2134,16 +2153,18 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		vfs_freeopts(opts);
 		if (auio != NULL)
 			freeuio(auio);
-		return (error);
+		goto out;
 	}
 	if (auio != NULL)
 		freeuio(auio);
 	error = vfs_anon_anchor(td, ma, NULL, NULL, NULL,
 	    (flags & MOUNT_ANON_CLOEXEC) != 0 ? O_CLOEXEC : 0, &fd);
-	if (error != 0)
-		return (error);
-	td->td_retval[0] = fd;
-	return (0);
+	if (error == 0)
+		td->td_retval[0] = fd;
+out:
+	if (vfsp != NULL)
+		vfs_unref_vfsconf(vfsp);
+	return (error);
 }
 
 int
