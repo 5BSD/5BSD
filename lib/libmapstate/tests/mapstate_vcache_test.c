@@ -403,11 +403,10 @@ ATF_TC_BODY(ufs_cut_reorder_never_served_stale, tc)
  *   - the new store's data file is on the disk: libmapstate syncs the
  *     store directory before renaming it into place (issue
  *     2026-12-11-mapstate-new-store-data-file-name-not-synced);
- *   - every durable commit should survive.  It does not today: UFS
- *     fdatasync(2) does not write the inode of a file that grew (issue
- *     2026-12-12-ufs-fdatasync-soft-updates-extension-not-durable), fixed
- *     upstream by FreeBSD 8ff663dde22, 1498efc4243, 26d84bb8bf9 and
- *     e8534ba3ad3, not yet in 5BSD.  An expected failure until they are.
+ *   - every durable commit survives: fdatasync(2) writes the inode and
+ *     the block pointers of a file that grew (FreeBSD 8ff663dde22,
+ *     1498efc4243, 26d84bb8bf9 and e8534ba3ad3; issue
+ *     2026-12-12-ufs-fdatasync-soft-updates-extension-not-durable).
  */
 VC_TC(ufs_passthrough_keeps_durable);
 ATF_TC_BODY(ufs_passthrough_keeps_durable, tc)
@@ -425,10 +424,6 @@ ATF_TC_BODY(ufs_passthrough_keeps_durable, tc)
 	stack_cut(&st, "drop", 0);
 	ATF_REQUIRE_MSG(stat(MT_DATA, &sb) == 0, "the store's data file is "
 	    "not on the disk: its name was not synced");
-	atf_tc_expect_fail("UFS fdatasync(2) does not write the grown inode "
-	    "(issue 2026-12-12-ufs-fdatasync-soft-updates-extension-not-"
-	    "durable; fixed upstream by 8ff663dde22, 1498efc4243, 26d84bb8bf9, "
-	    "e8534ba3ad3)");
 	vc_other_boot();
 	/* PRIMARY after another boot on UFS: verified, then served. */
 	ms = mt_open(&s, MAPSTATE_O_WEAK_DURABILITY, 0);
