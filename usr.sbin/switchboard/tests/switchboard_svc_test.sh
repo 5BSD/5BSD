@@ -397,6 +397,10 @@ shutdown_drain_waits_under_load_body()
 	wait "$daemon_pid" 2>/dev/null || true
 	daemon_pid=
 	pwait "$svc_pid" 2>/dev/null || true
+	# How far the unit got (rewritten after each heartbeat), and when
+	# SwitchBoard gave up on it, for a run that fails.
+	echo "progress: $(cat flood.done.progress 2>/dev/null)"
+	grep -E "flood|stop timeout|SIGKILL|drain" "$logfile" 2>/dev/null | tail -20
 	[ -s flood.done ] ||
 	    fail_case "SwitchBoard finished its drain before the unit stopped"
 	cat flood.done
@@ -410,7 +414,7 @@ shutdown_drain_waits_under_load_cleanup()
 		    2>/dev/null || true
 	fi
 	cleanup_common
-	rm -f flood.ready flood.done
+	rm -f flood.ready flood.done flood.done.progress
 }
 
 # ===================================================================

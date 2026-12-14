@@ -2223,7 +2223,11 @@ scenario_lifecycle_quiesce_flood(const char *name, const char *ready_marker,
     const char *done_marker, const char *count_text)
 {
 	struct service_listener *listener;
-	struct timespec start, end;
+	struct timespec start, end, t0, t1;
+	char progress[PATH_MAX], line[128];
+	int64_t ms, slow_ms, call_ms;
+	long busy, slow_n;
+	int len, pfd;
 	const char *errstr;
 	long count, n;
 	int client;
@@ -2245,15 +2249,53 @@ scenario_lifecycle_quiesce_flood(const char *name, const char *ready_marker,
 		err(1, "service_listener_accept");
 	if (clock_gettime(CLOCK_MONOTONIC, &start) == -1)
 		err(1, "clock_gettime");
-	for (n = 0; n < count; n++)
-		if (service_heartbeat(fixture_service_context) == -1 &&
-		    errno != EBUSY)
-			err(1, "heartbeat %ld", n);
+	/*
+	 * Progress, rewritten in place after each heartbeat (one pwrite,
+	 * no lock): if SwitchBoard kills the unit before it is done, the
+	 * file says how far it got, when, and the slowest round trip.
+	 */
+	if (snprintf(progress, sizeof(progress), "%s.progress",
+	    result_relative(done_marker)) >= (int)sizeof(progress))
+		errx(1, "progress marker name too long");
+	pfd = openat(result_dir_fd, progress, O_WRONLY | O_CREAT | O_TRUNC |
+	    O_CLOEXEC, 0600);
+	if (pfd == -1)
+		err(1, "openat %s", progress);
+	busy = 0;
+	slow_n = -1;
+	slow_ms = 0;
+	for (n = 0; n < count; n++) {
+		if (clock_gettime(CLOCK_MONOTONIC, &t0) == -1)
+			err(1, "clock_gettime");
+		if (service_heartbeat(fixture_service_context) == -1) {
+			if (errno != EBUSY)
+				err(1, "heartbeat %ld", n);
+			busy++;
+		}
+		if (clock_gettime(CLOCK_MONOTONIC, &t1) == -1)
+			err(1, "clock_gettime");
+		call_ms = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000 +
+		    (t1.tv_nsec - t0.tv_nsec) / 1000000;
+		if (call_ms > slow_ms || slow_n < 0) {
+			slow_ms = call_ms;
+			slow_n = n;
+		}
+		ms = (int64_t)(t1.tv_sec - start.tv_sec) * 1000 +
+		    (t1.tv_nsec - start.tv_nsec) / 1000000;
+		len = snprintf(line, sizeof(line), "completed=%ld/%ld "
+		    "ms=%jd busy=%ld slowest=%ld:%jdms      \n", n + 1, count,
+		    (intmax_t)ms, busy, slow_n, (intmax_t)slow_ms);
+		if (pwrite(pfd, line, (size_t)len, 0) != len)
+			err(1, "write %s", progress);
+	}
+	close(pfd);
 	if (clock_gettime(CLOCK_MONOTONIC, &end) == -1)
 		err(1, "clock_gettime");
-	write_result(done_marker, "done heartbeats=%ld ms=%jd\n", count,
+	write_result(done_marker, "done heartbeats=%ld ms=%jd busy=%ld "
+	    "slowest=%ld:%jdms\n", count,
 	    (intmax_t)((end.tv_sec - start.tv_sec) * 1000 +
-	    (end.tv_nsec - start.tv_nsec) / 1000000));
+	    (end.tv_nsec - start.tv_nsec) / 1000000), busy, slow_n,
+	    (intmax_t)slow_ms);
 	if (service_provider_quiesce_complete(fixture_service_provider, 0) == -1)
 		err(1, "service_provider_quiesce_complete");
 	return (0);
