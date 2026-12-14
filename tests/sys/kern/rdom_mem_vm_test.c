@@ -2820,6 +2820,10 @@ child_madv(int rd, int wr, void *argv __unused)
 VM_TC(p22_madv_free_keeps_the_charge);
 ATF_TC_BODY(p22_madv_free_keeps_the_charge, tc)
 {
+	/*
+	 * This pins the v1 behaviour.  The expected count is meant to change
+	 * when reclaim lands (E4b): MADV_FREE pages may then be uncharged.
+	 */
 	struct child c;
 	struct result r;
 	uint64_t before;

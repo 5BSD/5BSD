@@ -1803,7 +1803,7 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 {
 	uint64_t old;
 	bool becoming, count;
-	int error;
+	int error, pending;
 
 	if (limit != RDOM_MEM_UNLIMITED && limit > RDOM_MEM_MAX)
 		return (EINVAL);
@@ -1821,9 +1821,14 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 #ifdef RDOM_FAULT_INJECTION
 		rdom_faultinj_pause(RDOM_FI_SETTER_AFTER_NLIMITED);
 #endif
-		/* pending first, with acquire: see rdom_swapon_end() */
-		if (atomic_load_acq_int(&rdom_swapon_pending) +
-		    swap_pager_nswapdev() != 0) {
+		/*
+		 * Pending first, with acquire, as its own statement: the
+		 * operands of one expression are unsequenced, so the compiler
+		 * could read nswapdev before the acquire.  See
+		 * rdom_swapon_end().
+		 */
+		pending = atomic_load_acq_int(&rdom_swapon_pending);
+		if (pending + swap_pager_nswapdev() != 0) {
 			if (count)
 				atomic_subtract_int(&rdom_nlimited, 1);
 			error = EBUSY;
