@@ -108,7 +108,8 @@ struct rdom_state {
 	uint8_t		key[RDOM_KEY_MAX];
 	uint64_t	members;	/* processes in the domain, zombies
 					   included; 0 for the root domain */
-	uint64_t	reserved[1];
+	uint64_t	mem_oomerr;	/* user faults refused by this domain's own
+					   memory limit (E4a): SIGBUS BUS_OOMERR */
 	/*
 	 * Memory counter (slice E1).  Bytes, inclusive of descendants.  The
 	 * numbers are separate atomic loads, exact at quiescence.  Nothing
@@ -143,6 +144,8 @@ struct rdom_state {
 	 */
 	uint64_t	mem_counted;
 	uint64_t	mem_overcommit;
+	uint64_t	mem_oomerr_foreign; /* BUS_OOMERR refusals of an object
+					   another domain owns (E4a) */
 };
 
 /* RDOM_INFO (CAP_RDOM_OBSERVE). */
@@ -326,6 +329,25 @@ void	rdom_charge_release(struct rdom_charge *c);
 int	rdom_mem_set_limit(struct rdom *rd, uint64_t limit);
 
 /*
+ * The VM integration (slice E4a; rdom(4), rdom-e4-memory-vm-integration.md).
+ * rdom_mem_has_room(): would a charge of n bytes pass every level now?  A
+ * stateless advisory test that counts nothing; the charge is the authority.
+ * rdom_curproc_within(): is the calling process in owner or below it?
+ * rdom_mem_oomerr(): a refused user fault was posted as SIGBUS BUS_OOMERR to
+ * a process of member; count it there only.  rdom_mem_unclassified(): the
+ * safety valve of the site table.  rdom_swapon_begin()/end(): memory limits
+ * and swap exclude each other (EBUSY both ways).
+ */
+bool	rdom_mem_misuse_note(void);
+bool	rdom_mem_has_room(struct rdom *rd, uint64_t n);
+bool	rdom_curproc_within(struct rdom *owner);
+void	rdom_mem_oomerr(struct rdom *member, bool foreign);
+uint64_t rdom_id(struct rdom *rd);
+void	rdom_mem_unclassified(void);
+int	rdom_swapon_begin(void);
+void	rdom_swapon_end(void);
+
+/*
  * Counted charges (slice E4-0): the interface for an owner that charges and
  * uncharges in small units, one object's pages, with no token to carry.  An
  * owner takes a pin on its domain once, adds and subtracts bytes against the
@@ -447,6 +469,18 @@ int	rdom_cpu_claim(struct rdom *rd, struct rdom_cpu *fresh,
 void	rdom_cpu_unclaim(struct rdom *rd);
 
 /*
+ * A switch of the test option that turns off one check of the VM integration
+ * (debug.rdom.vm_mutate, RDOM_MUT_VM_* in <sys/rdom_faultinj.h>); 0 in a
+ * kernel without the option.  The including file has included opt_rdom.h.
+ */
+#ifdef RDOM_FAULT_INJECTION
+#include <sys/rdom_faultinj.h>
+#define	RDOM_MUT_VM(bit)	((atomic_load_int(&rdom_faultinj_vmutate) & (bit)) != 0)
+#else
+#define	RDOM_MUT_VM(bit)	(0)
+#endif
+
+/*
  * Test-kernel fault injection (options RDOM_FAULT_INJECTION): pause points
  * and attach failure points.  The call sites are under the option.
  */
@@ -461,6 +495,9 @@ enum rdom_fi_pause {
 	RDOM_FI_MEM_BEFORE_CAS,		/* limit read, charge not yet made */
 	RDOM_FI_MEM_AFTER_CAS,		/* charge made, not yet validated */
 	RDOM_FI_MEM_RMW,		/* inside the mutated plain subtract */
+	RDOM_FI_SWAPON_AFTER_PENDING,	/* swapon: pending raised and checked */
+	RDOM_FI_SETTER_AFTER_NLIMITED,	/* limit setter: nlimited raised */
+
 	RDOM_FI_NPAUSE
 };
 enum rdom_fi_fail {
@@ -472,7 +509,12 @@ void	rdom_faultinj_pause(enum rdom_fi_pause point);
 int	rdom_faultinj_attach_fail(enum rdom_fi_fail point);
 struct rdom *rdom_faultinj_commit_mismatch(struct rdom *cur);
 extern u_int rdom_faultinj_mutate;
+extern u_int rdom_faultinj_vmutate;	/* RDOM_MUT_VM_* */
 void	rdom_faultinj_mem_repair(struct rdom *rd);
+bool	rdom_faultinj_vm_alloc_fail(void);	/* the next owned allocation fails */
+bool	rdom_faultinj_vm_defer_fail(void);	/* ... a deferred one: physical shortage */
+int	rdom_faultinj_vm_ioctl(struct thread *td, caddr_t data);
+u_int	rdom_faultinj_nlimited_recount(bool fix);
 void	rdom_faultinj_cpu_destroy(void);
 bool	rdom_faultinj_mem_survive(void);
 int	rdom_faultinj_fget(struct thread *td, int fd, struct file **fpp,

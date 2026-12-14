@@ -293,11 +293,14 @@ vm_map_is_system(vm_map_t map)
 #endif	/* KLD_MODULE */
 #endif	/* _KERNEL */
 
+struct rdom;
+
 /*
  * Shareable process virtual address space.
  *
  * List of locks
  *	(c)	const until freed
+ *	(m)	the map lock
  */
 struct vmspace {
 	struct vm_map vm_map;	/* VM address map */
@@ -312,6 +315,9 @@ struct vmspace {
 	vm_offset_t vm_stacktop; /* top of the stack, may not be page-aligned */
 	vm_offset_t vm_shp_base; /* shared page address */
 	u_int vm_refcnt;	/* number of references */
+	struct rdom *vm_rdom;	/* (m) owner of the objects made for this map,
+				   a pin on the domain of the creating process;
+				   NULL: none (rdom(4), E4a) */
 	/*
 	 * Keep the PMAP last, so that CPU-specific variations of that
 	 * structure on a single architecture don't result in offset
@@ -511,6 +517,26 @@ int vm_map_lookup (vm_map_t *, vm_offset_t, vm_prot_t, vm_map_entry_t *, vm_obje
 int vm_map_lookup_locked(vm_map_t *, vm_offset_t, vm_prot_t, vm_map_entry_t *, vm_object_t *,
     vm_pindex_t *, vm_prot_t *, boolean_t *);
 void vm_map_lookup_done (vm_map_t, vm_map_entry_t);
+struct rdom *vm_map_owner(vm_map_t);
+
+/*
+ * The charge for the pages of a wired copy, taken before the copy starts
+ * (vm_rdom.c).
+ */
+#define	VM_RDOM_CREDIT_OWNERS	4
+struct vm_rdom_credit {
+	struct rdom	*owner[VM_RDOM_CREDIT_OWNERS];
+	uint64_t	bytes[VM_RDOM_CREDIT_OWNERS];
+	u_int		n;
+};
+int vm_rdom_credit_add(struct vm_rdom_credit *c, struct rdom *owner,
+    uint64_t bytes);
+bool vm_rdom_credit_has(struct vm_rdom_credit *c, struct rdom *owner);
+void vm_rdom_credit_take(struct vm_rdom_credit *c, struct rdom *owner);
+void vm_rdom_credit_release(struct vm_rdom_credit *c);
+uint64_t vm_rdom_copy_pages(vm_map_t map, vm_map_entry_t entry, bool upgrade,
+    struct rdom **ownerp);
+struct rdom *vmspace_set_owner(struct vmspace *, struct rdom *);
 boolean_t vm_map_lookup_entry (vm_map_t, vm_offset_t, vm_map_entry_t *);
 struct vnode *vm_map_lookup_vnode(vm_map_t, vm_offset_t);
 int vm_map_set_anon_name(vm_map_t, vm_offset_t, vm_size_t, const char *);

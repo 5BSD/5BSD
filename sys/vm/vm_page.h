@@ -392,6 +392,7 @@ extern vm_page_t bogus_page;
 #define	PGA_NOSYNC	0x0080		/* do not collect for syncer */
 #define	PGA_SWAP_FREE	0x0100		/* page with swap space was dirtied */
 #define	PGA_SWAP_SPACE	0x0200		/* page has allocated swap space */
+#define	PGA_RDOMCHG	0x0400		/* page is charged to its object's rdom */
 
 #define	PGA_QUEUE_OP_MASK	(PGA_DEQUEUE | PGA_REQUEUE | PGA_REQUEUE_HEAD)
 #define	PGA_QUEUE_STATE_MASK	(PGA_ENQUEUED | PGA_QUEUE_OP_MASK)
@@ -491,7 +492,7 @@ vm_page_t PHYS_TO_VM_PAGE(vm_paddr_t pa);
 #define VM_ALLOC_INTERRUPT	1
 #define VM_ALLOC_SYSTEM		2
 #define	VM_ALLOC_CLASS_MASK	3
-#define	VM_ALLOC_AVAIL0		0x0004
+#define	VM_ALLOC_RDOM_DEFER	0x0004	/* (a) Owned object: charge later */
 #define	VM_ALLOC_WAITOK		0x0008	/* (gnp) Sleep and retry */
 #define	VM_ALLOC_WAITFAIL	0x0010	/* (acgnp) Sleep and return error */
 #define	VM_ALLOC_WIRED		0x0020	/* (acgnp) Allocate a wired page */
@@ -500,7 +501,7 @@ vm_page_t PHYS_TO_VM_PAGE(vm_paddr_t pa);
 #define	VM_ALLOC_NOFREE		0x0100	/* (agnp) Page will never be freed */
 #define	VM_ALLOC_NOBUSY		0x0200	/* (acgp) Do not excl busy the page */
 #define	VM_ALLOC_NOCREAT	0x0400	/* (gp) Do not allocate a page */
-#define	VM_ALLOC_AVAIL1		0x0800
+#define	VM_ALLOC_RDOM_FORCE	0x0800	/* (agp) Owned object: charge, cannot fail */
 #define	VM_ALLOC_IGN_SBUSY	0x1000	/* (gp) Ignore shared busy state */
 #define	VM_ALLOC_NODUMP		0x2000	/* (acgnp) Do not include in dump */
 #define	VM_ALLOC_SBUSY		0x4000	/* (acgp) Shared busy the page */
@@ -646,6 +647,15 @@ void vm_page_release_locked(vm_page_t m, int flags);
 vm_page_t vm_page_relookup(vm_object_t, vm_pindex_t);
 bool vm_page_remove(vm_page_t);
 bool vm_page_remove_xbusy(vm_page_t);
+bool vm_page_remove_xbusy_keepcharge(vm_page_t);
+/* Resource domains: the charge of the pages of an owned object (vm_rdom.c). */
+void vm_page_rdom_mark(vm_page_t m);
+int vm_page_rdom_charge_new(vm_page_t m);
+void vm_page_rdom_force(vm_page_t m);
+void vm_page_rdom_removed(vm_page_t m, vm_object_t object, bool keepcharge);
+void vm_page_rdom_moved(vm_page_t m, vm_object_t to);
+bool vm_page_rdom_credit(vm_object_t object, int req);
+void vm_page_rdom_unwind(vm_object_t object);
 void vm_page_replace(vm_page_t mnew, vm_object_t object,
     vm_pindex_t pindex, vm_page_t mold);
 int vm_page_sbusied(vm_page_t m);

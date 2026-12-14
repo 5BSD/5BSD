@@ -513,6 +513,7 @@ enum {
 	TDA_KQUEUE,
 	TDA_RACCT,
 	TDA_RDOMCPU,		/* rdom CPU bandwidth: park at user return */
+	TDA_RDOMVM,		/* rdom: the vmspace follows the process's domain */
 	TDA_MOD1,		/* For third party use, before signals are */
 	TDA_MOD2,		/* processed .. */
 	TDA_PSELECT,		/* For discarding temporary signal mask */
@@ -603,6 +604,11 @@ enum {
 /* 5BSD private bits are allocated downward from 0x80000000. */
 #define	TDP2_CAPCHAN_RECV 0x80000000 /* Admitting a descriptor received
 					      over a capability channel */
+#define	TDP2_RDOM_REFUSED 0x20000000 /* The last fault was refused by a
+					      memory limit of a resource
+					      domain (rdom(4), E4a) */
+#define	TDP2_RDOM_FOREIGN 0x10000000 /* ... by the limit of an object
+					      that another domain owns */
 #define	TDP2_DQ_ATTACH	0x40000000 /* Inside DQ_IOC_ATTACH's, or a self
 					      follow's (responsibility_set,
 					      R-D7 L2), p_candebug(): base

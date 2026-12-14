@@ -63,6 +63,7 @@
  */
 
 #include "opt_vm.h"
+#include "opt_rdom.h"
 
 #include <sys/systm.h>
 #include <sys/sdt.h>
@@ -79,6 +80,7 @@
 #include <sys/mutex.h>
 #include <sys/pctrie.h>
 #include <sys/proc.h>
+#include <sys/rdom.h>
 #include <sys/refcount.h>
 #include <sys/shm.h>
 #include <sys/sx.h>
@@ -196,6 +198,9 @@ vm_object_zdtor(void *mem, int size, void *arg)
 	KASSERT(object->resident_page_count == 0,
 	    ("object %p resident_page_count = %d",
 	    object, object->resident_page_count));
+	KASSERT(object->vm_rdom == NULL && object->rdom_pages == 0,
+	    ("object %p has an owner %p or %u charged pages", object,
+	    object->vm_rdom, object->rdom_pages));
 	KASSERT(atomic_load_int(&object->shadow_count) == 0,
 	    ("object %p shadow_count = %d",
 	    object, atomic_load_int(&object->shadow_count)));
@@ -260,6 +265,8 @@ _vm_object_allocate(objtype_t type, vm_pindex_t size, u_short flags,
 	refcount_init(&object->ref_count, 1);
 	object->memattr = VM_MEMATTR_DEFAULT;
 	object->cred = NULL;
+	object->vm_rdom = NULL;
+	object->rdom_pages = 0;
 	object->handle = handle;
 	object->backing_object = NULL;
 	object->backing_object_offset = (vm_ooffset_t) 0;
@@ -457,7 +464,7 @@ vm_object_allocate_dyn(objtype_t dyntype, vm_pindex_t size, u_short flags)
  */
 vm_object_t
 vm_object_allocate_anon(vm_pindex_t size, vm_object_t backing_object,
-    struct ucred *cred)
+    struct ucred *cred, struct rdom *owner)
 {
 	vm_object_t handle, object;
 
@@ -471,6 +478,7 @@ vm_object_allocate_anon(vm_pindex_t size, vm_object_t backing_object,
 	_vm_object_allocate(OBJT_SWAP, size,
 	    OBJ_ANON | OBJ_ONEMAPPING | OBJ_SWAP, object, handle);
 	object->cred = cred;
+	vm_object_set_rdom(object, owner);
 	return (object);
 }
 
@@ -696,6 +704,7 @@ vm_object_deallocate(vm_object_t object)
 void
 vm_object_destroy(vm_object_t object)
 {
+	vm_object_rdom_destroy(object);
 	uma_zfree(obj_zone, object);
 }
 
@@ -876,21 +885,38 @@ vm_object_backing_collapse_wait(vm_object_t object)
 	return (backing_object);
 }
 
+struct vm_object_term_arg {
+	vm_object_t	object;
+	u_int		nmarked;	/* charged pages freed or released */
+};
+
 /*
  *	vm_object_terminate_single_page removes a pageable page from the object,
  *	and removes it from the paging queues and frees it, if it is not wired.
  *	It is invoked via callback from vm_object_terminate_pages.
  */
 static void
-vm_object_terminate_single_page(vm_page_t p, void *objectv)
+vm_object_terminate_single_page(vm_page_t p, void *argv)
 {
-	vm_object_t object __diagused = objectv;
+	struct vm_object_term_arg *arg = argv;
+	vm_object_t object __diagused = arg->object;
 
 	vm_page_assert_unbusied(p);
 	KASSERT(p->object == object &&
 	    (p->ref_count & VPRC_OBJREF) != 0,
 	    ("%s: page %p is inconsistent", __func__, p));
 	p->object = NULL;
+	if (__predict_false((p->a.flags & PGA_RDOMCHG) != 0)) {
+		/* The charge of all of them is given back once, below. */
+		arg->nmarked++;
+		/*
+		 * A page that is freed is reset when it is allocated again; one
+		 * that stays (wired or held by someone) leaves uncharged and
+		 * must not be marked.
+		 */
+		if (p->ref_count != VPRC_OBJREF)
+			vm_page_aflag_clear(p, PGA_RDOMCHG);
+	}
 	if (vm_page_drop(p, VPRC_OBJREF) == VPRC_OBJREF) {
 		KASSERT((object->flags & OBJ_UNMANAGED) != 0 ||
 		    vm_page_astate_load(p).queue != PQ_NONE,
@@ -907,6 +933,8 @@ vm_object_terminate_single_page(vm_page_t p, void *objectv)
 static void
 vm_object_terminate_pages(vm_object_t object)
 {
+	struct vm_object_term_arg arg;
+
 	VM_OBJECT_ASSERT_WLOCKED(object);
 
 	/*
@@ -917,9 +945,12 @@ vm_object_terminate_pages(vm_object_t object)
 	if (object->resident_page_count == 0)
 		return;
 
+	arg.object = object;
+	arg.nmarked = 0;
 	vm_radix_reclaim_callback(&object->rtree,
-	    vm_object_terminate_single_page, object);
+	    vm_object_terminate_single_page, &arg);
 	object->resident_page_count = 0;
+	vm_object_rdom_terminated(object, arg.nmarked);
 	if (object->type == OBJT_VNODE)
 		vdrop(object->handle);
 }
@@ -1359,7 +1390,7 @@ next_pindex:
  */
 void
 vm_object_shadow(vm_object_t *object, vm_ooffset_t *offset, vm_size_t length,
-    struct ucred *cred, bool shared)
+    struct ucred *cred, bool shared, struct rdom *owner)
 {
 	vm_object_t source;
 	vm_object_t result;
@@ -1381,7 +1412,7 @@ vm_object_shadow(vm_object_t *object, vm_ooffset_t *offset, vm_size_t length,
 	/*
 	 * Allocate a new object with the given length.
 	 */
-	result = vm_object_allocate_anon(atop(length), source, cred);
+	result = vm_object_allocate_anon(atop(length), source, cred, owner);
 
 	/*
 	 * Store the offset into the source object, and fix up the offset into
@@ -1479,7 +1510,8 @@ vm_object_split(vm_map_entry_t entry)
 		cred = NULL;
 	}
 
-	new_object = vm_object_allocate_anon(size, orig_object, cred);
+	new_object = vm_object_allocate_anon(size, orig_object, cred,
+	    orig_object->vm_rdom);
 
 	/*
 	 * We must wait for the orig_object to complete any in-progress
@@ -1784,6 +1816,18 @@ vm_object_collapse(vm_object_t object)
 		backing_object = vm_object_backing_collapse_wait(object);
 		if (backing_object == NULL)
 			return;
+
+		/*
+		 * Pages are charged to the owner of the object that holds
+		 * them and a page moves between objects only within one
+		 * owner, so objects of different owners are left as they are.
+		 * Both objects are locked and their owners never change.
+		 */
+		if (object->vm_rdom != backing_object->vm_rdom &&
+		    !RDOM_MUT_VM(RDOM_MUT_VM_TRANSFER_ATTEMPT)) {
+			VM_OBJECT_WUNLOCK(backing_object);
+			break;
+		}
 
 		KASSERT(object->ref_count > 0 &&
 		    object->ref_count > atomic_load_int(&object->shadow_count),

@@ -88,8 +88,9 @@ bool kernacc(void *, int, int);
 bool useracc(void *, int, int);
 int vm_fault(vm_map_t map, vm_offset_t vaddr, vm_prot_t fault_type,
     int fault_flags, vm_page_t *m_hold);
+struct vm_rdom_credit;
 void vm_fault_copy_entry(vm_map_t, vm_map_t, vm_map_entry_t, vm_map_entry_t,
-    vm_ooffset_t *);
+    vm_ooffset_t *, struct vm_rdom_credit *);
 int vm_fault_disable_pagefaults(void);
 void vm_fault_enable_pagefaults(int save);
 int vm_fault_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len,
@@ -122,6 +123,9 @@ int vmspace_exec(struct proc *, vm_offset_t, vm_offset_t);
 int vmspace_unshare(struct proc *);
 void vmspace_exit(struct thread *);
 struct vmspace *vmspace_acquire_ref(struct proc *);
+struct thread;
+void vm_fault_rdom_signal(struct thread *, int);
+void vm_rdom_process_moved(struct proc *);
 void vmspace_free(struct vmspace *);
 void vmspace_exitfree(struct proc *);
 void vmspace_switch_aio(struct vmspace *);
