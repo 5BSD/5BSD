@@ -30,6 +30,8 @@
  *	passthrough	"on": 1 write-through, 0 write-back;
  *	hold		"on": 1 the worker takes no request (verbs still run;
  *			a cut fails the queue), 0 it takes them again.
+ * Once the geom is destroyed (it stays listed until the last access to
+ * its provider goes), every verb but destroy fails with ENXIO.
  *
  * The provider's ioctl G_VCACHE_IOC_WAITQ (an int n >= 1) sleeps until n
  * requests are queued; ENXIO if the geom stops first, EINTR on a signal.
