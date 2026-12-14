@@ -1616,6 +1616,12 @@ child_cow(int rd, int wr, void *argv __unused)
 		region.p[(size_t)i * pgsz] = (char)(i + 1);
 	gpid = fork();
 	if (gpid == 0) {
+		/*
+		 * The handler of the case jumps into the child's own jump
+		 * buffer: it must never run in this process.
+		 */
+		(void)signal(SIGBUS, SIG_DFL);
+		(void)signal(SIGSEGV, SIG_DFL);
 		pause();
 		_exit(0);
 	}
@@ -1637,6 +1643,20 @@ child_cow(int rd, int wr, void *argv __unused)
 			(void)kill(gpid, SIGKILL);
 			(void)waitpid(gpid, &status, 0);
 			break;
+		}
+		if (c == 'x') {
+			/*
+			 * Warm the signal path: its frames are pages of the
+			 * child's own stack, copied (and charged) the first time.
+			 * A case that sets a limit at the usage runs this first.
+			 */
+			memset(&res, 0, sizeof(res));
+			gotsig = 0;
+			if (sigsetjmp(jb, 1) == 0)
+				(void)kill(getpid(), SIGBUS);
+			res.ok = gotsig == SIGBUS;
+			send_result(wr, &res);
+			continue;
 		}
 		if (c == 'w' || c == 'r') {
 			int i = hear(rd);
@@ -1699,6 +1719,9 @@ ATF_TC_BODY(p6_read_through_a_shadow_at_the_limit, tc)
 	 */
 	r = cow_step(&c, 'w', 0);
 	ATF_REQUIRE_EQ(1, r.ok);
+	child_say(&c, 'x');
+	r = child_result(&c);
+	ATF_REQUIRE_EQ(1, r.ok);
 	base = counted(d);
 	ATF_CHECK_MSG(base > c0, "the copy was not charged: %ju then %ju",
 	    (uintmax_t)c0, (uintmax_t)base);
@@ -1740,6 +1763,9 @@ ATF_TC_BODY(rp6_hook_refuses_the_placeholder, tc)
 	c = spawn(d, child_cow, NULL);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
 	r = cow_step(&c, 'w', 0);
+	ATF_REQUIRE_EQ(1, r.ok);
+	child_say(&c, 'x');
+	r = child_result(&c);
 	ATF_REQUIRE_EQ(1, r.ok);
 	set_limit_ok(d, counted(d));
 	mutate(M_HOOK_REFUSES);
