@@ -2160,7 +2160,11 @@ vm_page_alloc_domain_iter(vm_object_t object, vm_pindex_t pindex, int domain,
 			 VM_ALLOC_WIRED | VM_ALLOC_ZERO)
 #define	VPA_FLAGS	(VM_ALLOC_COMMON | VM_ALLOC_COUNT_MASK |	\
 			 VM_ALLOC_NOBUSY | VM_ALLOC_NOFREE |		\
-			 VM_ALLOC_SBUSY)
+			 VM_ALLOC_SBUSY | VM_ALLOC_RDOM_DEFER |		\
+			 VM_ALLOC_RDOM_FORCE)
+	/* The two flags of the VM integration must be accepted here. */
+	CTASSERT((VPA_FLAGS & (VM_ALLOC_RDOM_DEFER | VM_ALLOC_RDOM_FORCE)) ==
+	    (VM_ALLOC_RDOM_DEFER | VM_ALLOC_RDOM_FORCE));
 	KASSERT((req & ~VPA_FLAGS) == 0,
 	    ("invalid request %#x", req));
 	KASSERT(((req & (VM_ALLOC_NOBUSY | VM_ALLOC_SBUSY)) !=
