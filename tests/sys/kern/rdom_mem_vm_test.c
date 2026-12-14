@@ -312,22 +312,40 @@ need_driver(void)
 		    "run with KERNEL_TIER=test");
 }
 
+/* A red twin (ru*, rp*, rs*) leaves skewed books on purpose. */
+static bool
+is_twin(const char *name)
+{
+
+	return (name[0] == 'r' && (name[1] == 'u' || name[1] == 'p' ||
+	    name[1] == 's'));
+}
+
 static void
-cleanup_common(void)
+cleanup_common(bool twin)
 {
 	struct rdom_test_vm r;
 	u_int i;
 
 	(void)set_uint("debug.rdom.vm_mutate", 0);
 	(void)set_uint("debug.rdom.vm_alloc_fail_hits", 0);
-	(void)set_uint("debug.rdom.mem_mutate", 0);
 	(void)set_uint("debug.rdom.swapon_after_pending_pause", 0);
 	(void)set_uint("debug.rdom.swapon_after_pending_pause_release", 1);
 	(void)set_uint("debug.rdom.setter_after_nlimited_pause", 0);
 	(void)set_uint("debug.rdom.setter_after_nlimited_pause_release", 1);
 
-	/* An object whose books a failed case left wrong is counted, not fatal. */
-	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
+	/*
+	 * Only a red twin may leave wrong books: for it, misuse is counted, not
+	 * fatal, and a counter mutation (SUB_NO_UNDERFLOW, which changes nothing
+	 * else) turns off the reclaim-with-bytes assertion of the domain it
+	 * skewed.  A green case runs its cleanup with every assertion armed: a
+	 * leak of the code under test panics the guest here.
+	 */
+	if (twin) {
+		(void)set_uint("debug.rdom.mem_misuse_survive", 1);
+		(void)set_uint("debug.rdom.mem_mutate",
+		    RDOM_MUT_SUB_NO_UNDERFLOW);
+	}
 	ctl = open("/dev/rdom", O_RDWR);
 	if (ctl >= 0) {
 		for (i = 0; i < RDOM_TEST_VM_SLOTS; i++) {
@@ -342,6 +360,7 @@ cleanup_common(void)
 		}
 	}
 	scrub_root();
+	(void)set_uint("debug.rdom.mem_mutate", 0);
 	(void)set_uint("debug.rdom.mem_misuse_survive", 0);
 }
 
@@ -354,7 +373,7 @@ cleanup_common(void)
 	}								\
 	ATF_TC_CLEANUP(n, tc)						\
 	{								\
-		cleanup_common();					\
+		cleanup_common(is_twin(#n));				\
 	}
 
 /* The page and object driver. */
@@ -1448,7 +1467,11 @@ ATF_TC_BODY(p5_signals_that_are_not_a_refusal, tc)
 	d = mkdom(rfd, "p5");
 	c = spawn(d, child_signals, NULL);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
-	set_limit_ok(d, st_of(d).mem_counted);	/* at its limit */
+	/*
+	 * No limit is set: the child's own library may fault in new pages after
+	 * the join, and a refusal there would be caught by the handlers of the
+	 * case.  The case shows that none of these signals is counted.
+	 */
 	child_say(&c, 'G');
 	r = child_result(&c);
 	ATF_CHECK_EQ(2, r.ok);
