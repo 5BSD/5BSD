@@ -87,6 +87,7 @@
 #include <sys/pctrie.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
+#include <sys/rdom.h>
 #include <sys/racct.h>
 #include <sys/resource.h>
 #include <sys/resourcevar.h>
@@ -1936,7 +1937,7 @@ int
 swap_pager_nswapdev(void)
 {
 
-	return (nswapdev);
+	return (atomic_load_int(&nswapdev));
 }
 
 static void
@@ -2760,6 +2761,15 @@ kern_swapon_priority_dqimpl(struct thread *td, const char *name, int priority,
 	if (error != 0)
 		return (error);
 
+	/*
+	 * Memory limits and swap exclude each other (rdom(4)): refused while
+	 * any domain has a limit, and a limit cannot be set while this call
+	 * adds a device.  Every path below passes through `done`.
+	 */
+	error = rdom_swapon_begin();
+	if (error != 0)
+		return (error);
+
 	sx_xlock(&swdev_syscall_lock);
 
 	/*
@@ -2798,6 +2808,7 @@ kern_swapon_priority_dqimpl(struct thread *td, const char *name, int priority,
 		VOP_UNLOCK(vp);
 done:
 	sx_xunlock(&swdev_syscall_lock);
+	rdom_swapon_end();
 	SDT_PROBE2(swap, , , on, (uintptr_t)name, error);
 	return (error);
 }
