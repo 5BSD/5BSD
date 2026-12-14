@@ -851,6 +851,13 @@ rdom_faultinj_vm_op(struct thread *td, struct rdom_test_vm *req)
 		if (fp != NULL)
 			fdrop(fp, td);
 		return (0);
+	case RDOM_TEST_VM_WITHIN:
+		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+		if (error != 0)
+			return (error);
+		req->out[0] = rdom_curproc_within(rd);
+		fdrop(fp, td);
+		return (0);
 	case RDOM_TEST_VM_WALK:
 		req->ndom = 0;
 		memset(req->walk, 0, sizeof(req->walk));

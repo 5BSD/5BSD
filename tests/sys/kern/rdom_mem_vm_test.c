@@ -2216,6 +2216,101 @@ ATF_TC_BODY(p17_vfork_child_joins, tc)
 	ATF_CHECK_EQ(0U, counted(d));
 }
 
+/* V3b: a refusal is "own" for a process in the owner's domain or below. */
+static void
+child_within(int rd, int wr, void *argv)
+{
+	struct result res;
+	struct rdom_test_vm r;
+	int *fd = argv;
+
+	memset(&res, 0, sizeof(res));
+	ctl = open("/dev/rdom", O_RDWR);
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_VM_WITHIN;
+	r.fd = *fd;
+	res.err = ioctl(ctl, RDOM_TEST_VM, &r) != 0 ? errno : 0;
+	res.ok = (int)r.out[0];
+	say(wr, 'R');
+	(void)hear(rd);
+	send_result(wr, &res);
+}
+
+VM_TC(p18_foreign_predicate);
+ATF_TC_BODY(p18_foreign_predicate, tc)
+{
+	struct rdom_test_vm r;
+	struct child c;
+	struct result res;
+	int rfd, a, b;
+
+	need_driver();
+	rfd = root_fd();
+	a = mkdom(rfd, "p18a");
+	b = open_key(a, "b", RDOM_CREATE, NULL);
+	ATF_REQUIRE(b >= 0);
+	doms[ndoms++] = b;
+	/* The root domain is not within an owner: its faults are foreign. */
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_VM_WITHIN;
+	r.fd = a;
+	ATF_REQUIRE_EQ(0, vmop(&r));
+	ATF_CHECK_EQ(0U, r.out[0]);
+	/* A process of a descendant of the owner is own. */
+	c = spawn(b, child_within, &a);
+	ATF_REQUIRE_EQ('R', child_hear(&c));
+	child_say(&c, 'G');
+	res = child_result(&c);
+	ATF_CHECK_EQ(0, res.err);
+	ATF_CHECK_EQ(1, res.ok);
+	child_wait(&c, 0);
+}
+
+/* Upgrade-only mprotect of wired memory that needs no copy charges nothing. */
+static void
+child_upgrade(int rd, int wr, void *argv __unused)
+{
+	struct result res;
+	char *p;
+
+	memset(&res, 0, sizeof(res));
+	p = mmap(NULL, 8 * pgsz, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (p == MAP_FAILED || mlock(p, 8 * pgsz) != 0)
+		_exit(92);
+	if (mprotect(p, 8 * pgsz, PROT_READ) != 0)
+		_exit(93);
+	say(wr, 'R');
+	(void)hear(rd);
+	res.ok = mprotect(p, 8 * pgsz, PROT_READ | PROT_WRITE) == 0;
+	res.err = res.ok ? 0 : errno;
+	send_result(wr, &res);
+	(void)hear(rd);
+}
+
+VM_TC(p19_upgrade_only_mprotect);
+ATF_TC_BODY(p19_upgrade_only_mprotect, tc)
+{
+	struct child c;
+	struct result r;
+	uint64_t base;
+	int rfd, d;
+
+	need_driver();
+	rfd = root_fd();
+	d = mkdom(rfd, "p19");
+	c = spawn(d, child_upgrade, NULL);
+	ATF_REQUIRE_EQ('R', child_hear(&c));
+	base = counted(d);
+	set_limit_ok(d, base);		/* no room at all */
+	child_say(&c, 'G');
+	r = child_result(&c);
+	ATF_CHECK_EQ(1, r.ok);
+	ATF_CHECK_EQ(base, counted(d));
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+}
+
 /* ---- swap and limits exclude each other. */
 
 static bool
@@ -2472,6 +2567,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p15_join_charges_new_mappings_only);
 	ATF_TP_ADD_TC(tp, p16_exec_after_join);
 	ATF_TP_ADD_TC(tp, p17_vfork_child_joins);
+	ATF_TP_ADD_TC(tp, p18_foreign_predicate);
+	ATF_TP_ADD_TC(tp, p19_upgrade_only_mprotect);
 	ATF_TP_ADD_TC(tp, s1_swap_and_limits_exclude);
 	ATF_TP_ADD_TC(tp, s2_swapon_first_then_setter);
 	ATF_TP_ADD_TC(tp, rs2_no_pending);

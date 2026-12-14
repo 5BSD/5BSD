@@ -190,6 +190,8 @@ struct rdom_test_cpu {
 #define	RDOM_TEST_VM_WIRE	14	/* slot, pindex: wire the page (a
 				   survivor of the end of the object) */
 #define	RDOM_TEST_VM_SURVIVOR_FREE 15	/* slot: unwire the page WIRE kept */
+#define	RDOM_TEST_VM_WITHIN	16	/* fd: out[0]: the calling process is in
+				   the domain or below (the foreign test) */
 
 /* STATE: out[0] rdom_pages, [1] resident, [2] marked, [3] unmarked, [4] has a
    backing object, [5] owner id (0: none). */

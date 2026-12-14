@@ -63,6 +63,22 @@
 #endif
 
 /*
+ * Layout (V0): the tally sits in the padding after resident_page_count, the
+ * owner is the last field; a page is 88 bytes.  LP64 architectures only.
+ */
+#ifdef __LP64__
+_Static_assert(offsetof(struct vm_object, rdom_pages) ==
+    offsetof(struct vm_object, resident_page_count) + sizeof(int),
+    "rdom_pages is not in the padding after resident_page_count");
+_Static_assert(offsetof(struct vm_object, vm_rdom) + sizeof(void *) ==
+    sizeof(struct vm_object), "vm_rdom is not the last field");
+_Static_assert(sizeof(struct vm_page) == 88, "struct vm_page size changed");
+#endif
+_Static_assert(PGA_RDOMCHG == 0x0400 && (PGA_RDOMCHG & (PGA_SWAP_SPACE |
+    PGA_SWAP_FREE | PGA_NOSYNC | PGA_QUEUE_STATE_MASK | PGA_WRITEABLE |
+    PGA_REFERENCED | PGA_PMAP_PRIV1)) == 0, "PGA_RDOMCHG collides");
+
+/*
  * Give an object created for anonymous memory its owner.  The object is
  * private to the caller; `owner` is borrowed (NULL or the root: no owner),
  * the object takes its own pin.

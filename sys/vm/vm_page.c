@@ -2439,6 +2439,13 @@ vm_page_alloc_contig_domain(vm_object_t object, vm_pindex_t pindex, int domain,
 	    ("vm_page_alloc_contig: object %p has fictitious pages",
 	    object));
 	KASSERT(npages > 0, ("vm_page_alloc_contig: npages is zero"));
+	/*
+	 * Contiguous allocations are made for OBJT_PHYS, device and kernel
+	 * objects, never for the anonymous swap objects that have owners; an
+	 * owner's SHM_LARGEPAGE (slice 1b) is charged by its shmfd instead.
+	 */
+	KASSERT(object->vm_rdom == NULL,
+	    ("vm_page_alloc_contig: owned object %p", object));
 
 	vm_page_iter_init(&pages, object);
 	m_ret = NULL;
