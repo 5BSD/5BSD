@@ -18,8 +18,9 @@
  * With lending, L runs ahead of M at H's priority, releases the mutex, and H
  * gets it.  Without lending (PTHREAD_PRIO_NONE) L is starved by M and H
  * waits as long as M runs: the control.  The wait for H is a read of a pipe
- * with no deadline for the passing case; the control waits a stall-sized
- * time for an event that must NOT happen, and says how long it waited.
+ * with no deadline for the passing case; the control waits
+ * CONTROL_WAIT_MS for an event that must NOT happen, and says how long it
+ * waited.
  */
 
 #include "sched_pins.h"
@@ -36,6 +37,28 @@ static int ready_pipe[2];
 static int done_pipe[2];
 static int go_pipe[2];
 static int lcls, mcls, protocol;
+
+/*
+ * The bounds of this file, none of them a time the scheduler is held to:
+ *
+ * L_WORK_ITERATIONS    the holder's work between taking and releasing the
+ *                      mutex, a count of loop iterations (long enough to
+ *                      need many slices under a starving spinner, so that
+ *                      lending is what lets it finish);
+ * CONTROL_WAIT_MS      how long the PRIO_NONE control waits for an event that
+ *                      must not happen; it only has to be long enough to
+ *                      outlast the holder's work if it were running, and the
+ *                      case fails only if the waiter does get the mutex;
+ * LENT_SAMPLE_MS, LENT_SAMPLE_MAX
+ *                      the sampling of the holder's priority (no event says
+ *                      the waiter has blocked): the product, 60 s, is the
+ *                      failure path only and sits well inside the ATF
+ *                      timeout of the case (300 s).
+ */
+#define	L_WORK_ITERATIONS	30000000ULL
+#define	CONTROL_WAIT_MS		2000
+#define	LENT_SAMPLE_MS		5
+#define	LENT_SAMPLE_MAX		12000
 
 #define	SLOT_LDONE	1
 #define	SLOT_MRUN	2
@@ -64,7 +87,7 @@ l_body(int arg)
 	if (read(go_pipe[0], &c, 1) != 1)	/* the waiter is blocked */
 		_exit(72);
 	/* Work that needs the CPU: a count, not a time. */
-	for (i = 0; i < 30000000ULL; i++)
+	for (i = 0; i < L_WORK_ITERATIONS; i++)
 		x += i;
 	shm[SLOT_LDONE] = 1;
 	pthread_mutex_unlock(pm);
@@ -115,7 +138,6 @@ static int
 inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 {
 	pthread_mutexattr_t ma;
-	struct timespec to;
 	fd_set rs;
 	struct timeval tv;
 	uint64_t t0;
@@ -148,13 +170,10 @@ inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 	ATF_REQUIRE_EQ(0, pin_self(ctl_cpu));
 	kids_forget();
 	spawn(l_body, 0);
-	printf("inversion_round: l=%d m=%d proto=%d: L spawned\n", l, m, proto);
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));	/* L holds the lock */
 	spawn(m_body, 0);
-	printf("inversion_round: M spawned\n");
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));	/* M runs, L waits */
 	spawn(h_body, 0);
-	printf("inversion_round: H spawned\n");
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));	/* H is about to wait */
 	/*
 	 * H runs at a realtime priority from its start and keeps the CPU until
@@ -177,10 +196,7 @@ inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 		r = r > 0;
 	}
 	*waited = now_ns() - t0;
-	printf("inversion_round: wait over (r=%d), reaping\n", r);
-	(void)to;
 	reap_all();
-	printf("inversion_round: reaped\n");
 	close(ready_pipe[0]);
 	close(ready_pipe[1]);
 	close(done_pipe[0]);
@@ -204,8 +220,9 @@ ATF_TC_HEAD(priority_inheritance_umtx, tc)
 	    "not requeued when it is lent a better priority.  control: "
 	    "the same threads with PTHREAD_PRIO_NONE: the holder is "
 	    "starved and the waiter does not get the mutex for as long as "
-	    "the spinner runs; the case waits a stall-sized time for the "
-	    "event that must not happen and prints it.");
+	    "the spinner runs; the case waits CONTROL_WAIT_MS for the "
+	    "event that must not happen and prints how long it waited (and the "
+	    "longest stall of the control CPU, for the reader).");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "600");
 }
@@ -221,15 +238,13 @@ ATF_TC_BODY(priority_inheritance_umtx, tc)
 	pins_init(3);
 	for (i = 0; i < 2; i++) {
 		/*
-		 * The control first: how long the waiter is really kept out
-		 * is measured with a probe, and the wait is two seconds plus
-		 * twice the longest stall of the previous round (none yet:
-		 * the first control uses 2 s, and the case fails only if H
-		 * gets the mutex, which an idle or starved holder cannot do).
+		 * The control first: it waits CONTROL_WAIT_MS, and the case
+		 * fails only if H gets the mutex, which an idle or starved
+		 * holder cannot do.  The probe is for the printed stall.
 		 */
 		probe_start();
-		r = inversion_round(cfg[i].l, cfg[i].m, PTHREAD_PRIO_NONE, 2000,
-		    &waited);
+		r = inversion_round(cfg[i].l, cfg[i].m, PTHREAD_PRIO_NONE,
+		    CONTROL_WAIT_MS, &waited);
 		stall = probe_stop();
 		printf("priority_inheritance_umtx: [%s] control (no "
 		    "inheritance): waiter got the mutex = %d after %ju ms "
@@ -286,8 +301,9 @@ ATF_TC_HEAD(lent_priority_visible, tc)
 	    "and after the release, has its own priority (idle class, "
 	    "PRI_MIN_IDLE + 30), which differs from the lent one.  The "
 	    "waiter's arrival cannot be observed as an event; the case "
-	    "samples the holder's priority every 5 ms until it changes, "
-	    "up to 60 s, and the sampling bound is only the failure path.");
+	    "samples the holder's priority every LENT_SAMPLE_MS until it "
+	    "changes, up to LENT_SAMPLE_MAX times (60 s), and the sampling "
+	    "bound is only the failure path.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "300");
 }
@@ -318,11 +334,11 @@ ATF_TC_BODY(lent_priority_visible, tc)
 	kinfo_of(kids[l].pid, &kl0);
 	spawn(h_body, 0);
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));	/* H about to wait */
-	for (n = 0; n < 12000; n++) {
+	for (n = 0; n < LENT_SAMPLE_MAX; n++) {
 		kinfo_of(kids[l].pid, &kl1);
 		if (kl1.ki_pri.pri_user != kl0.ki_pri.pri_user)
 			break;
-		nsleep_ms(5);
+		nsleep_ms(LENT_SAMPLE_MS);
 	}
 	printf("lent_priority_visible: holder before: user %d level %d "
 	    "class %d; waiting: user %d level %d (after %d samples)\n",

@@ -41,7 +41,8 @@ ctl_open(void)
 
 	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
 	if (ctl < 0 && errno == ENOENT)
-		atf_tc_skip("/dev/rdom is absent: kernel without rdom");
+		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/rdom is absent: a kernel "
+		    "without rdom (the E2 credit hooks cannot be pinned)");
 	ATF_REQUIRE_MSG(ctl >= 0, "open /dev/rdom: %s", strerror(errno));
 }
 
@@ -155,7 +156,6 @@ run_domain(const char *key, uint64_t quota, uint64_t period,
 
 	rfd = root_fd();
 	ATF_REQUIRE(rfd >= 0);
-	printf("rdom_quota_smoke: domain %s: creating\n", key);
 	dom_fd = open_key(rfd, key, RDOM_CREATE, NULL);
 	ATF_REQUIRE_MSG(dom_fd >= 0, "create %s: %s", key, strerror(errno));
 	if (quota != RDOM_CPU_UNLIMITED)
@@ -166,10 +166,8 @@ run_domain(const char *key, uint64_t quota, uint64_t period,
 	probe_start();
 	k = spawn(dom_spinner, 8);
 	nsleep_ms(window_ms);
-	printf("rdom_quota_smoke: domain %s: window over\n", key);
 	s1 = st_of(dom_fd);
 	*stallp = probe_stop();
-	printf("rdom_quota_smoke: domain %s: reaping\n", key);
 	reap_kid(&kids[k], SIGKILL);
 	s1.cpu_nr_periods -= s0.cpu_nr_periods;
 	s1.cpu_nr_throttled -= s0.cpu_nr_throttled;
@@ -178,6 +176,21 @@ run_domain(const char *key, uint64_t quota, uint64_t period,
 	close(rfd);
 	return (s1);
 }
+
+/*
+ * The bounds: the quotas and period are the case's own; a window of 3 s holds
+ * 30 periods, so at least RDOM_MIN_PERIODS prove the period timer ran; the
+ * doubled quota is charged 2.0 times (exactly, in the runs without a stall),
+ * checked between RDOM_RATIO_LO and RDOM_RATIO_HI only when neither window
+ * lost RDOM_STALL_MAX_MS or more to a stopped virtual CPU (a 220 ms stall
+ * gave 1.28); the usage may exceed the quota by one period plus twice the
+ * stall plus RDOM_SLACK_MS (one timer tick and a switch).
+ */
+#define	RDOM_MIN_PERIODS	5
+#define	RDOM_RATIO_LO		1.4
+#define	RDOM_RATIO_HI		2.8
+#define	RDOM_STALL_MAX_MS	100
+#define	RDOM_SLACK_MS		40
 
 ATF_TC_WITH_CLEANUP(rdom_quota_smoke);
 ATF_TC_HEAD(rdom_quota_smoke, tc)
@@ -212,10 +225,10 @@ ATF_TC_BODY(rdom_quota_smoke, tc)
 	    (uintmax_t)b.cpu_nr_periods, (uintmax_t)(b.cpu_usage_ns / MS),
 	    (uintmax_t)b.cpu_nr_throttled, (uintmax_t)(sb / MS),
 	    (uintmax_t)(u.cpu_usage_ns / MS), (uintmax_t)u.cpu_nr_throttled);
-	ATF_CHECK_MSG(a.cpu_nr_periods >= 5, "only %ju periods in 3 s",
+	ATF_CHECK_MSG(a.cpu_nr_periods >= RDOM_MIN_PERIODS, "only %ju periods in 3 s",
 	    (uintmax_t)a.cpu_nr_periods);
 	/* Over the quota by at most one period plus the stalls of the window. */
-	slack = 2 * sa + 40 * MS;
+	slack = 2 * sa + RDOM_SLACK_MS * MS;
 	ATF_CHECK_MSG(a.cpu_usage_ns <= (a.cpu_nr_periods + 1) * 20 * MS +
 	    slack, "q20 usage %ju ms over %ju periods", (uintmax_t)(
 	    a.cpu_usage_ns / MS), (uintmax_t)a.cpu_nr_periods);
@@ -231,8 +244,8 @@ ATF_TC_BODY(rdom_quota_smoke, tc)
 	 * windows without a stall of 100 ms or more, the direction always.
 	 */
 	ATF_CHECK_MSG(ratio > 1.0, "q40 charged %.2f times q20", ratio);
-	if (sa < 100 * MS && sb < 100 * MS)
-		ATF_CHECK_MSG(ratio > 1.4 && ratio < 2.8, "q40 charged %.2f "
+	if (sa < RDOM_STALL_MAX_MS * MS && sb < RDOM_STALL_MAX_MS * MS)
+		ATF_CHECK_MSG(ratio > RDOM_RATIO_LO && ratio < RDOM_RATIO_HI, "q40 charged %.2f "
 		    "times q20", ratio);
 	ATF_CHECK_EQ(0, (int)u.cpu_nr_throttled);
 	/*

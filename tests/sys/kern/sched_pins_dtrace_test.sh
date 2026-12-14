@@ -23,8 +23,17 @@ require_sched_provider()
 {
 	kldstat -q -m dtrace || atf_skip "DEFERRED_GUEST_SETUP: the dtrace" \
 	    "module is not loaded; boot with dtraceall_load=YES"
-	dtrace -l -P sched > probes.list 2>&1 ||
-	    atf_skip "DEFERRED_GUEST_SETUP: no sched provider: $(cat probes.list)"
+	if ! dtrace -l -P sched > probes.list 2>&1; then
+		# The sched provider's probes carry psinfo.d types (struct thread,
+		# struct proc): without kernel CTF in the stage dtrace cannot
+		# resolve them, which breaks every provider that uses psinfo.d.
+		# That is a stage without usable CTF, not a missing provider.
+		if grep -q "failed to resolve type" probes.list; then
+			atf_skip "DEFERRED_GUEST_SETUP: no usable kernel CTF in" \
+			    "the stage (dtrace -l -P sched: $(head -n 3 probes.list))"
+		fi
+		atf_fail "dtrace -l -P sched failed: $(cat probes.list)"
+	fi
 }
 
 # counts MODE: run the helper under dtrace; leaves "name count" in counts.MODE
@@ -62,7 +71,7 @@ get()
 atf_test_case probes_fire
 probes_fire_head()
 {
-	atf_set descr "class: must-keep.  The sched provider's probes on-cpu, off-cpu, enqueue, dequeue, change-pri and load-change fire for a process that sleeps twenty times and changes its nice value; the provider lists the nine probes change-pri, dequeue, enqueue, lend-pri, load-change, off-cpu, on-cpu, remain-cpu and surrender.  catches: an instance that drops a probe or fires it with another argument layout (the predicates read args[1]->pr_pid).  control: the same script on a process that never sleeps (spin) fires enqueue and dequeue far fewer times than the sleeper, so the counts follow the behaviour."
+	atf_set descr "class: must-keep.  The sched provider's probes on-cpu, off-cpu, enqueue, dequeue and change-pri fire at least ten times for a process that sleeps twenty times and changes its nice value (filtered to that process by pid), and load-change fires at least once (it names no process); the provider lists the nine probes change-pri, dequeue, enqueue, lend-pri, load-change, off-cpu, on-cpu, remain-cpu and surrender.  catches: an instance that drops a probe or fires it with another argument layout (the predicates read args[1]->pr_pid).  control: the same script on a process that never sleeps (spin) fires enqueue and dequeue far fewer times than the sleeper, so the counts follow the behaviour."
 	atf_set require.user root
 	atf_set timeout 300
 }
@@ -77,10 +86,15 @@ probes_fire_body()
 	done
 	counts sleep
 	counts spin
-	for n in on-cpu off-cpu enqueue dequeue change-pri load-change; do
+	for n in on-cpu off-cpu enqueue dequeue change-pri; do
 		m=$(get sleep $n)
 		[ "$m" -ge 10 ] || atf_fail "$n fired $m times for the sleeper, want at least 10"
 	done
+	# load-change carries no process: it fires for any run queue change on
+	# any CPU while the target lives, so a count says nothing about the
+	# target.  It is only required to be wired (fires at least once).
+	m=$(get sleep load-change)
+	[ "$m" -ge 1 ] || atf_fail "load-change never fired while the sleeper ran"
 	# control: the spinner sleeps never; it is made runnable and chosen far less
 	for n in enqueue dequeue; do
 		m=$(get spin $n)

@@ -24,6 +24,7 @@
 
 #include <sys/user.h>
 #include <libutil.h>
+#include <poll.h>
 #include <pwd.h>
 
 /* ------------------------------------------------------------------------ */
@@ -91,20 +92,13 @@ waiter_body(int idx)
 		pause();
 }
 
-/*
- * Run one round.  perm[] lists the waiters in the order the controller wakes
- * them; order[] receives the order they ran in (waiter indexes).
- */
+/* The controller moves to the test CPU at the best realtime priority. */
 static void
 controller_on_test_cpu(void)
 {
+	struct rtprio rtp = { RTP_PRIO_REALTIME, 0 };
 
 	ATF_REQUIRE_EQ(0, pin_self(test_cpu));
-	/*
-	 * The best realtime priority: no waiter can preempt the controller
-	 * while it wakes them.  rtprio(2) on the process, as the waiters.
-	 */
-	struct rtprio rtp = { RTP_PRIO_REALTIME, 0 };
 	ATF_REQUIRE_EQ(0, rtprio(RTP_SET, 0, &rtp));
 }
 
@@ -112,9 +106,15 @@ controller_on_test_cpu(void)
  * Wait until every waiter is asleep.  The waiters report from the test CPU
  * and the controller sits on the control CPU, so a report does not stop the
  * reporter; the state is read to be sure it has reached read(2).  There is
- * no event for "a thread has gone to sleep": the check naps a millisecond,
- * and the gap it covers is a few instructions (or a stop of the virtual CPU).
+ * no event for "a thread has gone to sleep": the check naps ASLEEP_NAP_MS
+ * between reads, and the gap it covers is the few instructions between the
+ * waiter's write(2) and its read(2) (or a stop of the virtual CPU).  The wait
+ * has no time limit of its own, because it has no honest one; what ends it
+ * for a waiter that will never sleep is that the waiter is gone (a zombie,
+ * or no process), which fails the case at once instead of at the ATF timeout.
  */
+#define	ASLEEP_NAP_MS	1
+
 static void
 wait_all_asleep(void)
 {
@@ -123,11 +123,13 @@ wait_all_asleep(void)
 
 	for (i = 0; i < nkids; i++) {
 		for (;;) {
-			kinfo_of(kids[i].pid, &k);
+			ATF_REQUIRE_MSG(kinfo_try(kids[i].pid, &k) &&
+			    k.ki_stat != SZOMB, "waiter %d (pid %d) died "
+			    "before it went to sleep", i, (int)kids[i].pid);
 			if (k.ki_stat == SSLEEP &&
 			    strncmp(k.ki_wmesg, "piperd", 6) == 0)
 				break;
-			nsleep_ms(1);
+			nsleep_ms(ASLEEP_NAP_MS);
 		}
 	}
 }
@@ -141,6 +143,10 @@ controller_to_ctl_cpu(void)
 	ATF_REQUIRE_EQ(0, rtprio(RTP_SET, 0, &rtp));
 }
 
+/*
+ * Run one round.  perm[] lists the waiters in the order the controller wakes
+ * them; order[] receives the order they ran in (waiter indexes).
+ */
 static void
 dispatch_round(const int *perm, int *order)
 {
@@ -237,7 +243,6 @@ ATF_TC_BODY(class_dispatch_order, tc)
 		}
 		dispatch_round(perms[p], order);
 		order_str(buf, sizeof(buf), order);
-		atf_tc_expect_pass();
 		ATF_CHECK_MSG(order[0] == 4 && order[1] == 3 && order[2] == 2 &&
 		    ((order[3] == 1 && order[4] == 5) ||
 		    (order[3] == 5 && order[4] == 1)) && order[5] == 0,
@@ -278,8 +283,10 @@ ATF_TC_HEAD(rt_priority_numeric_order, tc)
 	    "range 0..31, whatever the wake order.  catches: a priority "
 	    "inversion in the mapping of rtprio to the run queue (off by "
 	    "one, reversed, or two priorities sharing a queue).  control: "
-	    "the waiters woken in descending order must still run in "
-	    "ascending order, so an arrival-ordered dispatcher fails.");
+	    "the waiters are woken in a shuffled order (the order listed in "
+	    "the case, neither ascending nor descending), and must still "
+	    "run in ascending priority order, so an arrival-ordered "
+	    "dispatcher fails.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "300");
 }
@@ -394,28 +401,36 @@ run_spinners(const struct spinner_spec *sp, int n, unsigned window_ms,
 		ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));
 	for (i = 0; i < n; i++)
 		ATF_REQUIRE_EQ(1, write(done_pipe[1], &c, 1));
-	if (spin_warm_ms != 0) {
-		nsleep_ms(spin_warm_ms);
-		for (i = 0; i < n; i++)
-			kinfo_of(kids[first + i].pid, &k0[i]);
-	}
-	nsleep_ms(window_ms);
 	if (spin_warm_ms != 0)
-		for (i = 0; i < n; i++)
-			kinfo_of(kids[first + i].pid, &k1[i]);
+		nsleep_ms(spin_warm_ms);
+	/*
+	 * The window is the difference of two kinfo readings (run time and
+	 * involuntary switches), not the rusage of the reaped child.  Killing
+	 * and reaping spinners one at a time takes seconds on a loaded guest,
+	 * and the survivors keep the CPU meanwhile: the rusage of the reaped
+	 * idle spinner of run T4 (0.1948 of the CPU) and the 1.9 s of CPU time
+	 * beyond a 4 s window seen in run R3 are that tail, which gives the
+	 * worse class the CPU once the better class is dead.
+	 */
+	for (i = 0; i < n; i++)
+		kinfo_of(kids[first + i].pid, &k0[i]);
+	nsleep_ms(window_ms);
+	for (i = 0; i < n; i++)
+		kinfo_of(kids[first + i].pid, &k1[i]);
 	stall = probe_stop();
-	/* Kill them all first: a queued FIFO spinner cannot exit while another holds the CPU. */
+	/*
+	 * Kill them all before reaping any: a queued FIFO spinner cannot exit
+	 * while another holds the CPU.
+	 */
 	for (i = 0; i < n; i++)
 		kill(kids[first + i].pid, SIGKILL);
 	for (i = 0; i < n; i++)
 		reap_kid(&kids[first + i], 0);
 	out->n = n;
 	for (i = 0; i < n; i++) {
-		out->cpu[i] = kids[first + i].cpu_ns;
-		if (spin_warm_ms != 0)
-			out->cpu[i] = (k1[i].ki_runtime - k0[i].ki_runtime) *
-			    1000ULL;
-		out->nivcsw[i] = kids[first + i].nivcsw;
+		out->cpu[i] = (k1[i].ki_runtime - k0[i].ki_runtime) * 1000ULL;
+		out->nivcsw[i] = k1[i].ki_rusage.ru_nivcsw -
+		    k0[i].ki_rusage.ru_nivcsw;
 	}
 	close(ready_pipe[0]);
 	close(ready_pipe[1]);
@@ -436,62 +451,88 @@ share_of(const struct share *s, int i)
 }
 
 /*
- * Nice: the lower nice value gets the larger share of one CPU, and the
- * larger the difference the larger the advantage.  The magnitude is ULE's
- * (priority from the nice value and the recent run time) and is recorded,
- * not asserted.
+ * Nice: the lower nice value gets the larger share of one CPU.  ULE gives
+ * nice little effect between two spinners: measured on the tip runs, nice 0
+ * against 19 gives the first spinner 0.47-0.54 of the CPU (nothing a test can
+ * separate from equal nice), and only a wide difference (-20 against 19, 0.62
+ * to 0.72) shows.  So the case asserts the direction on that one pair, as the
+ * median of NICE_REPEATS windows, and records the rest.  That the effect is
+ * small is itself ULE's tuning (the calendar queue: nice shifts the priority
+ * by at most a few queue steps, and the run-time score moves it back), which
+ * S2's weights will change; it is classed may-differ for the magnitude only.
  */
+#define	NICE_WARM_MS		8000	/* see spin_warm_ms */
+#define	NICE_WINDOW_MS		5000
+#define	NICE_REPEATS		3
+#define	NICE_EQUAL_TOLERANCE	0.20	/* equal nice: 0.5 +- this */
+#define	NICE_DIRECTION_MARGIN	0.05	/* -20 against 19: above 0.5 + this */
+
+static int
+cmp_double(const void *a, const void *b)
+{
+	double x = *(const double *)a, y = *(const double *)b;
+
+	return (x < y ? -1 : x > y);
+}
+
+static double
+nice_round(int na, int nb, uint64_t *stallp)
+{
+	struct spinner_spec sp[2];
+	struct share sh;
+	double s;
+
+	sp[0].cls = CL_TS;
+	sp[0].prio = na;
+	sp[1].cls = CL_TS;
+	sp[1].prio = nb;
+	spin_warm_ms = NICE_WARM_MS;
+	*stallp = run_spinners(sp, 2, NICE_WINDOW_MS, &sh);
+	spin_warm_ms = 0;
+	s = share_of(&sh, 0);
+	printf("nice_share_order: nice %d vs %2d: share of the first = %.3f "
+	    "(cpu %ju ms vs %ju ms, stall %ju ms)\n", na, nb, s,
+	    (uintmax_t)(sh.cpu[0] / MS), (uintmax_t)(sh.cpu[1] / MS),
+	    (uintmax_t)(*stallp / MS));
+	return (s);
+}
+
 ATF_TC(nice_share_order);
 ATF_TC_HEAD(nice_share_order, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "class: direction must-keep, "
-	    "magnitude may-differ.  Two spinners on one CPU: equal nice "
-	    "shares the CPU about equally; a spinner at a lower nice value "
-	    "gets the larger share (-20 against 19; the smaller differences "
-	    "are printed, not asserted: ULE's effect is small).  catches: nice ignored, nice "
-	    "inverted, or a non-monotonic nice mapping.  control: equal "
-	    "nice must give a share near one half, so a scheduler that "
-	    "always favours the first started fails it; the measured "
-	    "shares are printed.");
+	    "magnitude may-differ (ULE's nice is nearly inert between two "
+	    "spinners: nice 0 against 19 gives about one half).  Two "
+	    "spinners on one CPU: equal nice shares the CPU about equally; "
+	    "a spinner at nice -20 against one at nice 19 gets the larger "
+	    "share (median of three windows).  Nice 0 against 19 is "
+	    "printed, not asserted.  catches: nice ignored or inverted.  "
+	    "control: equal nice must give a share near one half, so a "
+	    "scheduler that always favours the first started fails it; the "
+	    "measured shares and the stall of each window are printed.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "600");
 }
 ATF_TC_BODY(nice_share_order, tc)
 {
-	static const int na[] = { 0, 0, 0, 0, -20 };
-	static const int nices[] = { 0, 5, 10, 19, 19 };
-	struct spinner_spec sp[2];
-	struct share sh;
-	double s[5], tol;
+	double eq, mild, wide[NICE_REPEATS];
 	uint64_t stall;
 	int k;
 
 	pins_init(2);
-	for (k = 0; k < 5; k++) {
-		sp[0].cls = CL_TS;
-		sp[0].prio = na[k];
-		sp[1].cls = CL_TS;
-		sp[1].prio = nices[k];
-		spin_warm_ms = 8000;
-		stall = run_spinners(sp, 2, 5000, &sh);
-		spin_warm_ms = 0;
-		s[k] = share_of(&sh, 0);
-		printf("nice_share_order: nice %d vs %2d: share of the first = "
-		    "%.3f (cpu %ju ms vs %ju ms, stall %ju ms)\n", na[k], nices[k],
-		    s[k], (uintmax_t)(sh.cpu[0] / MS),
-		    (uintmax_t)(sh.cpu[1] / MS), (uintmax_t)(stall / MS));
-	}
-	/*
-	 * ULE's calendar queue gives nice a small effect between two
-	 * spinners (measured 0.51-0.55 for nice 0 against 19); only the
-	 * direction is asserted, on the widest difference (-20 against 19; 0 against 19 is 0.50-0.55).
-	 */
-	tol = 0.05;
-	ATF_CHECK_MSG(s[0] > 0.5 - 0.20 && s[0] < 0.5 + 0.20,
-	    "equal nice: share of the first spinner is %.3f, want near 0.5",
-	    s[0]);
-	ATF_CHECK_MSG(s[4] > 0.5 + tol, "nice -20 against nice 19: share "
-		    "%.3f is not above %.2f", s[4], 0.5 + tol);
+	eq = nice_round(0, 0, &stall);
+	mild = nice_round(0, 19, &stall);
+	for (k = 0; k < NICE_REPEATS; k++)
+		wide[k] = nice_round(-20, 19, &stall);
+	qsort(wide, NICE_REPEATS, sizeof(wide[0]), cmp_double);
+	printf("nice_share_order: equal %.3f, 0 vs 19 %.3f (not asserted), "
+	    "-20 vs 19 median %.3f\n", eq, mild, wide[NICE_REPEATS / 2]);
+	ATF_CHECK_MSG(eq > 0.5 - NICE_EQUAL_TOLERANCE &&
+	    eq < 0.5 + NICE_EQUAL_TOLERANCE, "equal nice: share of the first "
+	    "spinner is %.3f, want near 0.5", eq);
+	ATF_CHECK_MSG(wide[NICE_REPEATS / 2] > 0.5 + NICE_DIRECTION_MARGIN,
+	    "nice -20 against nice 19: median share %.3f is not above %.2f",
+	    wide[NICE_REPEATS / 2], 0.5 + NICE_DIRECTION_MARGIN);
 }
 
 /*
@@ -560,11 +601,15 @@ ATF_TC_BODY(timeslice_rotation, tc)
 	    "rotate");
 }
 
+/* A slice of this many ticks is longer than the four-second window. */
+#define	MUTATION_SLICE_TICKS	4000
+
 ATF_TC_WITH_CLEANUP(timeslice_mutation_control);
 ATF_TC_HEAD(timeslice_mutation_control, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "class: may-differ (ULE's "
-	    "kern.sched.ule.slice).  The mutation run of timeslice_rotation: "
+	atf_tc_set_md_var(tc, "descr", "class: may-differ (the instance's "
+	    "slice knob, kern.sched.<name>.slice: ULE's on ULE, deferred "
+	    "with DEFERRED_GUEST_SETUP on an instance without it).  The mutation run of timeslice_rotation: "
 	    "with the timeshare slice raised from about 94 ms to about "
 	    "30 s the same three timeshare spinners no longer rotate in "
 	    "four seconds, so rotates() can fail and what it measures is "
@@ -579,15 +624,12 @@ ATF_TC_BODY(timeslice_mutation_control, tc)
 	struct spinner_spec sp[3];
 	struct share ts;
 	struct knob k = { 0 };
-	char name[32];
-	size_t len = sizeof(name);
+	char path[96];
 	int i;
 
 	pins_init(2);
-	if (sysctlbyname("kern.sched.name", name, &len, NULL, 0) != 0 ||
-	    strcmp(name, "ULE") != 0)
-		atf_tc_skip("the slice knob is ULE's; this is %s", name);
-	knob_set(&k, "kern.sched.ule.slice", 4000);
+	knob_path_require(path, sizeof(path), "slice");
+	knob_set(&k, path, MUTATION_SLICE_TICKS);
 	for (i = 0; i < 3; i++) {
 		sp[i].cls = CL_TS;
 		sp[i].prio = 0;
@@ -606,15 +648,24 @@ ATF_TC_CLEANUP(timeslice_mutation_control, tc)
 	knobs_cleanup();
 }
 
+#define	IDLE_WINDOW_MS		4000
+#define	IDLE_MAX_SHARE		0.03	/* measured 0.0006-0.0026 */
+#define	IDLE_CONTROL_MIN_SHARE	0.3	/* two timeshare spinners: about 0.5 */
+#define	IDLE_ATTEMPTS		2
+
 ATF_TC(idle_class_starves);
 ATF_TC_HEAD(idle_class_starves, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "class: must-keep.  An idle-class "
 	    "spinner gets (almost) no CPU while a timeshare spinner is "
-	    "runnable on the same CPU.  catches: an idle class that shares "
-	    "the CPU, or that is dispatched ahead of timeshare.  control: "
-	    "two timeshare spinners in the same setup give the second one "
-	    "a share near one half.");
+	    "runnable on the same CPU: under 3% of the two spinners' CPU "
+	    "time in a four second window.  The bound does not scale with a "
+	    "stall: a window that fails is run once more, and the case "
+	    "fails only if both fail (a scheduler that shares with the idle "
+	    "class fails every window).  catches: an idle class that "
+	    "shares the CPU, or that is dispatched ahead of timeshare.  "
+	    "control: two timeshare spinners in the same setup give the "
+	    "second one a share near one half.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "600");
 }
@@ -622,27 +673,36 @@ ATF_TC_BODY(idle_class_starves, tc)
 {
 	struct spinner_spec sp[2];
 	struct share idle, flat;
-	double si, sf;
-	uint64_t stall;
+	double si = 1.0, sf;
+	uint64_t stall = 0;
+	int attempt;
 
 	pins_init(2);
 	sp[0].cls = CL_TS;
 	sp[0].prio = 0;
-	sp[1].cls = CL_IDLE;
-	sp[1].prio = 0;
-	stall = run_spinners(sp, 2, 4000, &idle);
 	sp[1].cls = CL_TS;
-	(void)run_spinners(sp, 2, 4000, &flat);
-	si = share_of(&idle, 1);
+	sp[1].prio = 0;
+	(void)run_spinners(sp, 2, IDLE_WINDOW_MS, &flat);
 	sf = share_of(&flat, 1);
-	printf("idle_class_starves: idle share %.4f (cpu %ju ms), control "
-	    "share %.3f\n", si, (uintmax_t)(idle.cpu[1] / MS), sf);
-	ATF_CHECK_MSG(sf > 0.3, "control: the second timeshare spinner got "
-	    "only %.3f: the setup does not share the CPU", sf);
-	/* A stalled virtual CPU lets the idle spinner in: allow for it. */
-	ATF_CHECK_MSG(si < 0.03 + 3.0 * (double)(stall / MS) / 4000.0,
-	    "the idle spinner got %.4f of the CPU next to a timeshare "
-	    "spinner (stall %ju ms)", si, (uintmax_t)(stall / MS));
+	printf("idle_class_starves: control (two timeshare) share %.3f\n", sf);
+	ATF_CHECK_MSG(sf > IDLE_CONTROL_MIN_SHARE, "control: the second "
+	    "timeshare spinner got only %.3f: the setup does not share the "
+	    "CPU", sf);
+	sp[1].cls = CL_IDLE;
+	for (attempt = 1; attempt <= IDLE_ATTEMPTS; attempt++) {
+		stall = run_spinners(sp, 2, IDLE_WINDOW_MS, &idle);
+		si = share_of(&idle, 1);
+		printf("idle_class_starves: attempt %d: idle share %.4f (cpu "
+		    "%ju ms of %ju ms), stall %ju ms\n", attempt, si,
+		    (uintmax_t)(idle.cpu[1] / MS),
+		    (uintmax_t)((idle.cpu[0] + idle.cpu[1]) / MS),
+		    (uintmax_t)(stall / MS));
+		if (si < IDLE_MAX_SHARE)
+			break;
+	}
+	ATF_CHECK_MSG(si < IDLE_MAX_SHARE, "the idle spinner got %.4f of the "
+	    "CPU next to a timeshare spinner in %d windows (last stall %ju "
+	    "ms)", si, IDLE_ATTEMPTS, (uintmax_t)(stall / MS));
 }
 
 
@@ -1192,7 +1252,6 @@ ATF_TC_BODY(nice_calls, tc)
 /* Interrupt-class work and wake-up preemption                              */
 /* ------------------------------------------------------------------------ */
 
-#include <signal.h>
 
 static volatile sig_atomic_t alarms;
 
@@ -1244,6 +1303,22 @@ rt_timer_spinner(int idx)
 		pause();
 }
 
+/*
+ * The timer interval and the least number of signals that prove the clock
+ * work ran.  The spinner measures three seconds; a 10 ms timer is rounded to
+ * the clock tick (hz = 100 gives 20 ms, so about 150 in three seconds at
+ * most, 67-144 measured), and a host that stops the virtual CPU takes some
+ * away.  What the case pins is not a rate but that the timer delivers at all
+ * while the FIFO-0 spinner never yields: an instance that ranks the clock
+ * work below that spinner delivers none.  INTR_MIN_SIGNALS is the bar for
+ * "delivers": a small fraction of the least measured count, far above the
+ * broken value of zero.  There is no allowance for a stall: the stall the
+ * probe sees is on the control CPU, which says nothing about the test CPU,
+ * where the timer ran; it is printed for the reader only.
+ */
+#define	INTR_TIMER_US		10000
+#define	INTR_MIN_SIGNALS	10
+
 ATF_TC(interrupt_class_ahead_of_realtime);
 ATF_TC_HEAD(interrupt_class_ahead_of_realtime, tc)
 {
@@ -1251,11 +1326,14 @@ ATF_TC_HEAD(interrupt_class_ahead_of_realtime, tc)
 	    "work (the clock interrupt, its callout and swi threads) runs "
 	    "on a CPU even though a SCHED_FIFO spinner of the best "
 	    "realtime priority never yields it: a 10 ms interval timer "
-	    "armed by that spinner delivers at least a third of its "
-	    "signals in three seconds.  catches: an instance that ranks "
-	    "interrupt threads below realtime user threads (the band "
-	    "order of priority.h).  control: the same spinner without a "
-	    "timer receives none, so the count is the timer's.");
+	    "armed by that spinner delivers at least ten signals in three "
+	    "seconds (about 70 to 150 are seen; an instance that ranks "
+	    "interrupt threads below realtime user threads delivers none).  "
+	    "catches: an instance that ranks interrupt threads below "
+	    "realtime user threads (the band order of priority.h).  "
+	    "control: the same spinner without a timer receives none, so "
+	    "the count is the timer's.  The stall of the control CPU is "
+	    "printed and takes no part in the bound.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "300");
 }
@@ -1270,7 +1348,7 @@ ATF_TC_BODY(interrupt_class_ahead_of_realtime, tc)
 	pin_self(ctl_cpu);
 	ATF_REQUIRE_EQ(0, pipe(done_pipe));
 	kids_forget();
-	timer_interval_us = 10000;
+	timer_interval_us = INTR_TIMER_US;
 	probe_start();
 	k = spawn(rt_timer_spinner, 40);
 	ATF_REQUIRE_EQ(1, read(done_pipe[0], &c, 1));
@@ -1283,12 +1361,12 @@ ATF_TC_BODY(interrupt_class_ahead_of_realtime, tc)
 	none = shm[41];
 	reap_kid(&kids[k], SIGKILL);
 	printf("interrupt_class_ahead_of_realtime: %ju timer signals in "
-	    "3 s with the timer, %ju without\n", (uintmax_t)armed,
-	    (uintmax_t)none);
-	/* Each 10 ms the virtual CPU stood still costs one signal. */
-	ATF_CHECK_MSG(armed + 2 * (stall / MS) / 10 >= 100, "only %ju of "
-	    "about 300 timer signals reached the realtime spinner (stall "
-	    "%ju ms)", (uintmax_t)armed, (uintmax_t)(stall / MS));
+	    "3 s with the timer, %ju without (control-CPU stall %ju ms, not "
+	    "used)\n", (uintmax_t)armed, (uintmax_t)none,
+	    (uintmax_t)(stall / MS));
+	ATF_CHECK_MSG(armed >= INTR_MIN_SIGNALS, "only %ju timer signals "
+	    "reached the realtime spinner in 3 s, want at least %d",
+	    (uintmax_t)armed, INTR_MIN_SIGNALS);
 	ATF_CHECK_EQ(0, (int)none);
 	close(done_pipe[0]);
 	close(done_pipe[1]);
@@ -1298,15 +1376,17 @@ ATF_TC_BODY(interrupt_class_ahead_of_realtime, tc)
  * A sleeper's wake-up overshoot (time slept beyond the request) while a
  * timeshare spinner holds the CPU.
  */
-#define	WAKES	40
-#define	SLOT_OVER	128	/* shm[128 .. 128+WAKES) */
+#define	WAKES		40
+#define	WAKE_REQ_MS	10		/* the sleeper asks for this */
+#define	SLOT_OVER	128		/* shm[128 .. 128+WAKES) */
 
-static int sleeper_class;	/* CL_RT or CL_TS */
+static int sleeper_class;	/* CL_RT, CL_TS (nice 19) or CL_IDLE */
+static int sleeper_wakes;
 
 static void
 wake_sleeper(int idx)
 {
-	struct timespec req = { 0, 10 * 1000 * 1000 };
+	struct timespec req = { 0, WAKE_REQ_MS * 1000 * 1000 };
 	uint64_t a, b;
 	char c = 1;
 	int i;
@@ -1315,23 +1395,23 @@ wake_sleeper(int idx)
 	pin_self(test_cpu);
 	if (sleeper_class == CL_RT)
 		set_class(RTP_PRIO_REALTIME, 10);
+	else if (sleeper_class == CL_IDLE)
+		set_class(RTP_PRIO_IDLE, 30);
 	else if (setpriority(PRIO_PROCESS, 0, 19) != 0)
 		_exit(71);
 	(void)write(ready_pipe[1], &c, 1);
 	if (read(go_pipe[0], &c, 1) != 1)
 		_exit(72);
-	for (i = 0; i < WAKES; i++) {
+	for (i = 0; i < sleeper_wakes; i++) {
 		a = now_ns();
 		nanosleep(&req, NULL);
 		b = now_ns();
-		shm[SLOT_OVER + i] = (b - a) - 10 * MS;
+		shm[SLOT_OVER + i] = (b - a) - WAKE_REQ_MS * MS;
 	}
 	(void)write(done_pipe[1], &c, 1);
 	for (;;)
 		pause();
 }
-
-static int go_pipe_i[2];
 
 static int
 cmp_u64(const void *a, const void *b)
@@ -1341,19 +1421,29 @@ cmp_u64(const void *a, const void *b)
 	return (x < y ? -1 : x > y);
 }
 
-/* Returns the median overshoot in ns; *worst is the largest. */
+/*
+ * One round: a sleeper of class cls next to a nice-0 spinner on the test CPU.
+ * Returns the median overshoot in ns; *worst is the largest.  For the idle
+ * class, whose wake-up cannot preempt and which the spinner starves, the wait
+ * has a deadline (give_up_ms after the go, an event wait with a timeout, not
+ * a poll): if the sleeper has not finished then, *finished is false and the
+ * overshoot returned is the least it can have been.
+ */
 static uint64_t
-wake_round(int cls, uint64_t *worst, uint64_t *stallp)
+wake_round(int cls, unsigned give_up_ms, bool *finished, uint64_t *worst,
+    uint64_t *stallp)
 {
 	uint64_t v[WAKES];
+	struct pollfd pfd;
 	char c = 1;
-	int i, s, sp;
+	int i, s, sp, n, r;
 
 	sleeper_class = cls;
+	sleeper_wakes = cls == CL_IDLE ? 1 : WAKES;
+	n = sleeper_wakes;
 	ATF_REQUIRE_EQ(0, pipe(ready_pipe));
 	ATF_REQUIRE_EQ(0, pipe(done_pipe));
 	ATF_REQUIRE_EQ(0, pipe(go_pipe));
-	(void)go_pipe_i;
 	pin_self(ctl_cpu);
 	kids_forget();
 	probe_start();
@@ -1362,62 +1452,92 @@ wake_round(int cls, uint64_t *worst, uint64_t *stallp)
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));
 	ATF_REQUIRE_EQ(2, write(go_pipe[1], "gg", 2));
-	ATF_REQUIRE_EQ(1, read(done_pipe[0], &c, 1));
+	if (give_up_ms == 0) {
+		ATF_REQUIRE_EQ(1, read(done_pipe[0], &c, 1));
+		*finished = true;
+	} else {
+		pfd.fd = done_pipe[0];
+		pfd.events = POLLIN;
+		do {
+			r = poll(&pfd, 1, (int)give_up_ms);
+		} while (r < 0 && errno == EINTR);
+		ATF_REQUIRE(r >= 0);
+		*finished = r > 0;
+	}
 	*stallp = probe_stop();
-	for (i = 0; i < WAKES; i++)
-		v[i] = shm[SLOT_OVER + i];
-	reap_kid(&kids[s], SIGKILL);
-	reap_kid(&kids[sp], SIGKILL);
-	qsort(v, WAKES, sizeof(v[0]), cmp_u64);
-	*worst = v[WAKES - 1];
+	for (i = 0; i < n; i++)
+		v[i] = *finished ? shm[SLOT_OVER + i] :
+		    (uint64_t)give_up_ms * MS - WAKE_REQ_MS * MS;
+	/* Both die before either is reaped: a starved idle sleeper needs the CPU to exit. */
+	kill(kids[s].pid, SIGKILL);
+	kill(kids[sp].pid, SIGKILL);
+	reap_kid(&kids[s], 0);
+	reap_kid(&kids[sp], 0);
+	qsort(v, n, sizeof(v[0]), cmp_u64);
+	*worst = v[n - 1];
 	close(ready_pipe[0]);
 	close(ready_pipe[1]);
 	close(done_pipe[0]);
 	close(done_pipe[1]);
 	close(go_pipe[0]);
 	close(go_pipe[1]);
-	return (v[WAKES / 2]);
+	return (v[n / 2]);
 }
 
 ATF_TC(rt_wake_preempts_timeshare);
 ATF_TC_HEAD(rt_wake_preempts_timeshare, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "class: direction must-keep "
-	    "(a woken realtime thread runs ahead of a running timeshare "
-	    "thread), magnitudes may-differ.  A realtime sleeper (rtprio "
-	    "10) and a nice-0 spinner on one CPU: the median overshoot of "
-	    "forty 10 ms sleeps is far below a timeslice.  catches: "
-	    "realtime wake-up that does not preempt (a missing "
-	    "preemption or priority-threshold path).  control: "
-	    "the bound is the configuration a missing preemption would "
-	    "break (a slice of the spinner); a nice-19 sleeper, which ULE "
-	    "rates interactive and also preempts, is measured and printed, "
-	    "not asserted, with the longest stall.");
+	    "(a woken thread of a better priority runs ahead of a running "
+	    "timeshare thread), magnitudes may-differ.  A realtime sleeper "
+	    "(rtprio 10) and a nice-0 spinner on one CPU: the median "
+	    "overshoot of forty 10 ms sleeps is below one scheduling slice "
+	    "(from sched_rr_get_interval(2); the medians seen are 0.4 to "
+	    "2.2 ms against a slice of about 90 ms), with no allowance for "
+	    "a stall (a median of forty is not moved by a few).  catches: "
+	    "a woken better-priority thread that waits for the spinner's "
+	    "slice to end.  control: an idle-class sleeper in the same "
+	    "setup, whose wake-up cannot preempt a timeshare spinner and "
+	    "which the spinner starves, must overshoot by at least a slice "
+	    "(it has not finished one 10 ms sleep a slice later), so the "
+	    "bound can fail.  A nice-19 sleeper, which ULE rates "
+	    "interactive and which preempts as the realtime one does, is "
+	    "measured and printed, not asserted.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "300");
 }
 ATF_TC_BODY(rt_wake_preempts_timeshare, tc)
 {
-	uint64_t mrt, mts, wrt, wts, s1, s2;
+	uint64_t mrt, mts, midle, wrt, wts, widle, s1, s2, s3, slice;
+	bool f;
 
 	pins_init(2);
-	mrt = wake_round(CL_RT, &wrt, &s1);
-	mts = wake_round(CL_TS, &wts, &s2);
-	printf("rt_wake_preempts_timeshare: realtime sleeper median %ju us "
-	    "worst %ju us (stall %ju ms); nice-19 sleeper median %ju us "
-	    "worst %ju us (stall %ju ms)\n", (uintmax_t)(mrt / 1000),
+	slice = slice_ns();
+	ATF_REQUIRE(slice > 0);
+	mrt = wake_round(CL_RT, 0, &f, &wrt, &s1);
+	mts = wake_round(CL_TS, 0, &f, &wts, &s2);
+	/*
+	 * The idle sleeper: one 10 ms sleep.  Overshoot of a slice or more
+	 * is "has not finished a slice (plus the sleep) after the go".
+	 */
+	midle = wake_round(CL_IDLE, (unsigned)((slice + MS - 1) / MS) + WAKE_REQ_MS, &f,
+	    &widle, &s3);
+	printf("rt_wake_preempts_timeshare: slice %ju us; realtime sleeper "
+	    "median %ju us worst %ju us (stall %ju ms); nice-19 sleeper "
+	    "median %ju us worst %ju us (stall %ju ms); idle sleeper %s, "
+	    "overshoot at least %ju us (stall %ju ms)\n",
+	    (uintmax_t)(slice / 1000), (uintmax_t)(mrt / 1000),
 	    (uintmax_t)(wrt / 1000), (uintmax_t)(s1 / MS),
 	    (uintmax_t)(mts / 1000), (uintmax_t)(wts / 1000),
-	    (uintmax_t)(s2 / MS));
-	ATF_CHECK_MSG(mrt < 20 * MS + 2 * s1, "realtime median overshoot "
-	    "%ju us", (uintmax_t)(mrt / 1000));
-	/*
-	 * Not asserted: a nice-19 sleeper that sleeps 10 ms at a time is
-	 * rated interactive by ULE and preempts the spinner too, so its
-	 * overshoot is of the same size as the realtime one (measured: equal
-	 * within noise).  The control is the bound above: without wake-up
-	 * preemption the overshoot would be a slice of the spinner.
-	 */
+	    (uintmax_t)(s2 / MS), f ? "finished" : "had not finished",
+	    (uintmax_t)(midle / 1000), (uintmax_t)(s3 / MS));
+	ATF_CHECK_MSG(midle >= slice, "control: the idle-class sleeper "
+	    "overshot by only %ju us next to a timeshare spinner, below a "
+	    "slice (%ju us): the case cannot tell a preempting wake-up",
+	    (uintmax_t)(midle / 1000), (uintmax_t)(slice / 1000));
+	ATF_CHECK_MSG(mrt < slice, "realtime median overshoot %ju us is not "
+	    "below a slice (%ju us)", (uintmax_t)(mrt / 1000),
+	    (uintmax_t)(slice / 1000));
 	(void)mts;
 }
 

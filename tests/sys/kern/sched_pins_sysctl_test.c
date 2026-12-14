@@ -154,10 +154,10 @@ ATF_TC_WITH_CLEANUP(sysctl_ule_knobs);
 ATF_TC_HEAD(sysctl_ule_knobs, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "class: may-differ (ULE's own "
-	    "nodes).  Under ULE, kern.sched.ule.{interact,preempt_thresh,"
+	    "nodes, or a copy's under kern.sched.<name>).  The nodes kern.sched.<name>.{interact,preempt_thresh,"
 	    "static_boost,steal_idle,steal_thresh,trysteal_limit,"
-	    "always_steal,affinity,balance,idlespins,quantum,slice} exist "
-	    "with ULE's present defaults; slice and quantum are consistent; "
+	    "always_steal,affinity,balance,idlespins,quantum,slice} "
+	    "exist on the running instance (deferred with DEFERRED_GUEST_SETUP if one is missing); on ULE they have ULE's present defaults (printed, not pinned, elsewhere); slice and quantum are consistent; "
 	    "a write of slice = 0 is EINVAL; a write round-trips and is "
 	    "restored.  catches: a change of ULE's defaults or of the "
 	    "write checks while the instance code is copied or shared.  "
@@ -175,26 +175,34 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 		{ "idlespins", 10000 },
 	};
 	struct knob k = { 0 };
-	char path[96], *name;
+	char path[96], spath[96], qpath[96];
 	size_t i;
+	bool ulep;
 	int slice, quantum, v, stathz;
 	size_t len;
 	struct clockinfo ci;
 
-	name = sysctl_str("kern.sched.name");
-	if (strcmp(name, "ULE") != 0)
-		atf_tc_skip("not ULE: %s", name);
-	free(name);
+	/*
+	 * The knobs are those of the running instance (kern.sched.<name>): a
+	 * copy of ULE publishes the same names.  The defaults are ULE's tuning
+	 * and are pinned only on ULE; elsewhere they are printed, and the
+	 * existence of every node, the slice/quantum relation and the write
+	 * checks are still asserted.
+	 */
+	ulep = sched_is_ule();
 	for (i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
-		snprintf(path, sizeof(path), "kern.sched.ule.%s", d[i].name);
+		knob_path_require(path, sizeof(path), d[i].name);
 		v = sysctl_get_int(path);
-		printf("sysctl_ule_knobs: %s = %d (pinned default %d)\n", path,
-		    v, d[i].def);
-		ATF_CHECK_MSG(v == d[i].def, "%s is %d, pinned %d", path, v,
-		    d[i].def);
+		printf("sysctl_ule_knobs: %s = %d (ULE default %d%s)\n", path,
+		    v, d[i].def, ulep ? ", pinned" : ", not pinned here");
+		if (ulep)
+			ATF_CHECK_MSG(v == d[i].def, "%s is %d, pinned %d",
+			    path, v, d[i].def);
 	}
-	slice = sysctl_get_int("kern.sched.ule.slice");
-	quantum = sysctl_get_int("kern.sched.ule.quantum");
+	knob_path_require(spath, sizeof(spath), "slice");
+	knob_path_require(qpath, sizeof(qpath), "quantum");
+	slice = sysctl_get_int(spath);
+	quantum = sysctl_get_int(qpath);
 	len = sizeof(ci);
 	ATF_REQUIRE_EQ(0, sysctlbyname("kern.clockrate", &ci, &len, NULL, 0));
 	stathz = ci.stathz != 0 ? ci.stathz : ci.hz;
@@ -208,14 +216,14 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 
 	errno = 0;
 	v = 0;
-	ATF_CHECK(sysctlbyname("kern.sched.ule.slice", NULL, NULL, &v,
+	ATF_CHECK(sysctlbyname(spath, NULL, NULL, &v,
 	    sizeof(v)) == -1 && errno == EINVAL);
-	knob_set(&k, "kern.sched.ule.slice", slice * 2);
-	ATF_CHECK_EQ(slice * 2, sysctl_get_int("kern.sched.ule.slice"));
-	ATF_CHECK(sysctl_get_int("kern.sched.ule.quantum") > quantum);
+	knob_set(&k, spath, slice * 2);
+	ATF_CHECK_EQ(slice * 2, sysctl_get_int(spath));
+	ATF_CHECK(sysctl_get_int(qpath) > quantum);
 	knob_restore(&k);
-	ATF_CHECK_EQ(slice, sysctl_get_int("kern.sched.ule.slice"));
-	ATF_CHECK_EQ(quantum, sysctl_get_int("kern.sched.ule.quantum"));
+	ATF_CHECK_EQ(slice, sysctl_get_int(spath));
+	ATF_CHECK_EQ(quantum, sysctl_get_int(qpath));
 }
 ATF_TC_CLEANUP(sysctl_ule_knobs, tc)
 {
@@ -434,7 +442,7 @@ ATF_TC_HEAD(ps_procstat_top_fields, tc)
 	    "procstat -t's PRI column is pri_level and its CPU column the "
 	    "CPU it runs on, ps -o nice and kinfo agree, %cpu is positive "
 	    "for the spinner after a few seconds and below the spinner's "
-	    "for a sleeper, and top -b lists the spinner.  catches: an "
+	    "for a stopped sibling (SIGSTOP, on the same CPU), and top -b lists the spinner.  catches: an "
 	    "instance that changes what these fields mean (the scale, "
 	    "the CPU, the windowed %cpu).  control: a sleeper pinned to "
 	    "the same CPU is measured next to the spinner and must show "
@@ -453,8 +461,8 @@ ATF_TC_BODY(ps_procstat_top_fields, tc)
 	ATF_REQUIRE_EQ(0, pin_self(ctl_cpu));
 	kids_forget();
 	s = spawn(spin_pinned, 0);
-	z = spawn(spin_pinned, 0);	/* becomes the sleeper below */
-	/* Make the first one realtime FIFO 12 and the other a sleeper. */
+	z = spawn(spin_pinned, 0);	/* is stopped below: the control */
+	/* Make the first one realtime FIFO 12; the other is stopped. */
 	{
 		struct rtprio rtp = { RTP_PRIO_FIFO, 12 };
 

@@ -66,6 +66,8 @@
 
 #include <sys/user.h>
 
+#include <ctype.h>
+
 #define	MS	1000000ULL
 #define	SEC	1000000000ULL
 
@@ -264,6 +266,68 @@ spawn(void (*body)(int), int arg)
 	return (nkids++);
 }
 
+/*
+ * The sysctl node of the running instance: kern.sched.<name>, with the name
+ * of kern.sched.name in lower case ("ULE" -> kern.sched.ule).  An instance
+ * that is a copy of ULE publishes the same knob names under its own node, so
+ * the controls that write a knob run on it unchanged.
+ */
+static void
+sched_node(char *buf, size_t len)
+{
+	char name[32];
+	size_t nlen = sizeof(name), i;
+
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.sched.name", name, &nlen, NULL,
+	    0));
+	for (i = 0; name[i] != '\0'; i++)
+		name[i] = (char)tolower((unsigned char)name[i]);
+	snprintf(buf, len, "kern.sched.%s", name);
+}
+
+static bool
+sched_is_ule(void)
+{
+	char name[32];
+	size_t nlen = sizeof(name);
+
+	return (sysctlbyname("kern.sched.name", name, &nlen, NULL, 0) == 0 &&
+	    strcmp(name, "ULE") == 0);
+}
+
+/*
+ * Name of the knob `leaf' of the running instance in buf.  A case that needs
+ * the knob is deferred, with the tier token, when the instance does not
+ * publish it: that is not a pass, and the message says which knob.
+ */
+static void
+knob_path_require(char *buf, size_t len, const char *leaf)
+{
+	char node[64];
+	int mib[CTL_MAXNAME];
+	size_t mlen = CTL_MAXNAME;
+
+	sched_node(node, sizeof(node));
+	snprintf(buf, len, "%s.%s", node, leaf);
+	if (sysctlnametomib(buf, mib, &mlen) != 0)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: the instance has no knob "
+		    "%s", buf);
+}
+
+/*
+ * The scheduling slice (the round-robin interval) of the running instance,
+ * in ns, from sched_rr_get_interval(2): the same call on every instance, so
+ * a bound written in slices means the same on all of them.
+ */
+static uint64_t
+slice_ns(void)
+{
+	struct timespec ts;
+
+	ATF_REQUIRE_EQ(0, sched_rr_get_interval(0, &ts));
+	return ((uint64_t)ts.tv_sec * SEC + (uint64_t)ts.tv_nsec);
+}
+
 /* The owner of a sysctl knob restores it at the end of the case. */
 struct knob {
 	const char *name;
@@ -377,16 +441,22 @@ probe_stop(void)
 	return (g);
 }
 
-/* The kinfo_proc of one process, as ps(1) reads it. */
-static void
-kinfo_of(pid_t pid, struct kinfo_proc *kp)
+/* The kinfo_proc of one process, as ps(1) reads it; false if it is gone. */
+static bool
+kinfo_try(pid_t pid, struct kinfo_proc *kp)
 {
 	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
 	size_t len = sizeof(*kp);
 
 	memset(kp, 0, sizeof(*kp));
-	ATF_REQUIRE_MSG(sysctl(mib, 4, kp, &len, NULL, 0) == 0 &&
-	    len == sizeof(*kp), "kern.proc.pid.%d: %s", (int)pid,
+	return (sysctl(mib, 4, kp, &len, NULL, 0) == 0 && len == sizeof(*kp));
+}
+
+static void
+kinfo_of(pid_t pid, struct kinfo_proc *kp)
+{
+
+	ATF_REQUIRE_MSG(kinfo_try(pid, kp), "kern.proc.pid.%d: %s", (int)pid,
 	    strerror(errno));
 }
 

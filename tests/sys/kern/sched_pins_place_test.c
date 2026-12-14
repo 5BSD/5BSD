@@ -272,6 +272,16 @@ ATF_TC_BODY(affinity_honoured, tc)
  */
 #define	SLOT_GEN	100
 
+/*
+ * The mover waits for its move with a loop that ends at the move.  If the
+ * kernel never moves it the loop would run for ever, so it gives up after
+ * MOVE_SPIN_LIMIT samples of sched_getcpu() (seconds of spinning: the move
+ * is an IPI away) and exits, which fails the case.  After arriving it is
+ * sampled STAY_SAMPLES times to see that it stays.
+ */
+#define	MOVE_SPIN_LIMIT	2000000000
+#define	STAY_SAMPLES	200000
+
 static void
 mover_body(int idx)
 {
@@ -293,10 +303,10 @@ mover_body(int idx)
 		if (want < 0)
 			break;
 		for (k = 0; sched_getcpu() != want; k++)
-			if (k > 2000000000)
+			if (k > MOVE_SPIN_LIMIT)
 				_exit(73);
 		c = 'k';
-		for (k = 0; k < 200000; k++)
+		for (k = 0; k < STAY_SAMPLES; k++)
 			if (sched_getcpu() != want) {
 				c = 'X';
 				break;
@@ -322,11 +332,13 @@ ATF_TC_HEAD(mask_change_migrates, tc)
 	    "thread asleep in read(2) when its mask changes runs on the new "
 	    "mask at its first instruction after the wake.  catches: a mask "
 	    "change that is not enforced on a running thread (no IPI or "
-	    "resched), or not on a queued one.  control: the first CPU "
-	    "is checked to differ from the second before the change, so "
-	    "the thread really has to move; the wait for the move is a "
-	    "loop that ends at the move, and a thread that never moves "
-	    "exits and fails the case.");
+	    "resched), or not on a queued one.  control: every hop of "
+	    "either phase goes to a CPU other than the one the thread "
+	    "holds (the case requires it; the mover is first put on "
+	    "the test CPU), so the thread "
+	    "really has to move; the wait for the move is a loop that "
+	    "ends at the move, and a thread that never moves exits and "
+	    "fails the case.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "300");
 }
@@ -346,13 +358,20 @@ ATF_TC_BODY(mask_change_migrates, tc)
 	kids_forget();
 	spawn(mover_body, 0);
 	ATF_REQUIRE_EQ(1, read(ready_pipe[0], &c, 1));
-	hops[0] = a;
-	hops[1] = b;
-	hops[2] = a;
-	hops[3] = b;
+	/*
+	 * The mover starts on the mask it inherited (the control CPU) and is
+	 * first put on a; every hop after that goes to the other CPU, ending on
+	 * a, so that every hop of the sleeper phase is a move as well.
+	 */
+	hops[0] = b;
+	hops[1] = a;
+	hops[2] = b;
+	hops[3] = a;
 	cpus[0] = a;
 	set_mask(kids[0].pid, cpus, 1);
 	for (i = 0; i < 4; i++) {
+		ATF_REQUIRE_MSG(hops[i] != (i == 0 ? a : hops[i - 1]), "hop %d "
+		    "is not a move", i);
 		cpus[0] = hops[i];
 		shm[SLOT_STATE] = (uint64_t)hops[i];
 		set_mask(kids[0].pid, cpus, 1);
@@ -369,13 +388,16 @@ ATF_TC_BODY(mask_change_migrates, tc)
 	for (i = 0; i < 4; i++) {
 		ATF_REQUIRE_EQ(1, read(back_pipe[0], &c, 1));
 		ATF_REQUIRE_EQ('s', c);			/* asleep */
-		shm[SLOT_STATE] = (uint64_t)hops[(i + 1) & 3];
-		cpus[0] = hops[(i + 1) & 3];
+		/* The mask it holds is hops[i - 1] (hops[3] for i = 0). */
+		ATF_REQUIRE_MSG(hops[i] != hops[(i + 3) & 3], "sleeper %d: "
+		    "the new mask is the one it holds: no move", i);
+		shm[SLOT_STATE] = (uint64_t)hops[i];
+		cpus[0] = hops[i];
 		set_mask(kids[0].pid, cpus, 1);		/* while it sleeps */
 		ATF_REQUIRE_EQ(1, write(go_pipe[1], "g", 1));
 		ATF_REQUIRE_EQ(1, read(back_pipe[0], &c, 1));
 		ATF_CHECK_MSG(c == 'k', "sleeper %d: first run after the wake "
-		    "was not on CPU %d", i, hops[(i + 1) & 3]);
+		    "was not on CPU %d", i, hops[i]);
 		/* The reply order: next loop's "s" is read at the top. */
 	}
 	reap_all();
@@ -403,8 +425,9 @@ ATF_TC_HEAD(spread_over_idle_cpus, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "class: direction must-keep, exact "
 	    "placement may-differ.  With NCPU-1 runnable spinners and the "
-	    "other CPU asleep, the spinners end on different CPUs (at "
-	    "least NCPU-2 distinct CPUs, read twice), not queued on one.  "
+	    "other CPU asleep, the spinners end on different CPUs: at "
+	    "least NCPU-2 distinct CPUs after three seconds and NCPU-1 "
+	    "(none sharing) after four, not queued on one.  "
 	    "catches: a placement that fills one CPU's queue while others "
 	    "idle, or a work-conservation loss in the idle search.  "
 	    "control: the same spinners pinned to one CPU end on one CPU, "
@@ -433,8 +456,14 @@ ATF_TC_BODY(spread_over_idle_cpus, tc)
 	d2 = distinct_last(k);
 	printf("spread_over_idle_cpus: %d spinners, distinct CPUs %d then "
 	    "%d\n", k, d1, d2);
-	ATF_CHECK_MSG(d1 >= k - 1 && d2 >= k - 1, "%d spinners on %d then "
-	    "%d distinct CPUs", k, d1, d2);
+	/*
+	 * k spinners on ncpu CPUs with the control CPU asleep: no two share a CPU
+	 * while another is idle once the balancer has had its time (the second
+	 * read, four seconds in); the first read, three seconds in, may still
+	 * have one pair queued.
+	 */
+	ATF_CHECK_MSG(d1 >= k - 1 && d2 == k, "%d spinners on %d then %d "
+	    "distinct CPUs (want at least %d, then %d)", k, d1, d2, k - 1, k);
 	reap_all();
 	pipes_close();
 
@@ -452,24 +481,41 @@ ATF_TC_BODY(spread_over_idle_cpus, tc)
 	dpin = distinct_last(k);
 	printf("spread_over_idle_cpus: control pinned: %d distinct\n", dpin);
 	ATF_CHECK_MSG(dpin == 1, "control: pinned spinners on %d CPUs", dpin);
-	ATF_CHECK_MSG(!(dpin >= k - 1), "control: the spread check passed "
-	    "on a pinned run");
+	ATF_CHECK_MSG(dpin != k, "control: the spread check passed on a "
+	    "pinned run");
 	reap_all();
 	pipes_close();
 }
 
 /*
- * Work stealing: threads queued on one loaded CPU whose mask is then
- * widened are pulled to idle CPUs, so total CPU time rises from one CPU's
- * worth towards the number of spinners.
+ * Work stealing: spinners released on one CPU whose mask is then widened are
+ * pulled to idle CPUs, so total CPU time rises from one CPU's worth towards
+ * the number of spinners.  Nothing checks the queue state at the instant of
+ * the widening: the spinners are released by the go writes while pinned to
+ * the one CPU, so one runs and the others are made runnable on it or still
+ * waking, and the mask is widened at once after the last go.  What the case
+ * shows is the outcome (the pinned control stays at one CPU, the knobs-off
+ * control of stealing_knobs_off_control stays there too, the widened round
+ * does not), not the intermediate state.
  */
-/* Returns the CPU time of the spinners over the window, in CPUs. */
+/*
+ * Returns the CPU time the spinners used over the window, in CPUs, as the
+ * difference of two ki_runtime readings and the wall time between the same two
+ * readings.  The reading at the end of the window is not the rusage of the
+ * reaped child: killing and reaping spinners one at a time takes seconds on a
+ * loaded guest, and the others keep running meanwhile (runs R1 and R2 of the
+ * follow-up measured a pinned 1.55 CPUs that way, against 1.03 before).
+ */
+#define	STEAL_WINDOW_MS	5000
+
 static double
 stealing_round(int m, bool widen, uint64_t *stallp)
 {
+	struct kinfo_proc k0[MAXKIDS], k1[MAXKIDS];
 	int allbut[64], one[1], n, i;
-	uint64_t t0, win;
+	uint64_t t0, win, tot = 0;
 
+	ATF_REQUIRE(m <= MAXKIDS - 1);
 	n = 0;
 	for (i = 0; i < ncpu && i < 64; i++)
 		if (i != ctl_cpu)
@@ -487,20 +533,22 @@ stealing_round(int m, bool widen, uint64_t *stallp)
 		for (i = 0; i < m; i++)
 			set_mask(kids[1 + i].pid, allbut, n);
 	t0 = now_ns();
-	nsleep_ms(5000);
+	for (i = 0; i < m; i++)
+		kinfo_of(kids[1 + i].pid, &k0[i]);
+	nsleep_ms(STEAL_WINDOW_MS);
+	for (i = 0; i < m; i++)
+		kinfo_of(kids[1 + i].pid, &k1[i]);
 	win = now_ns() - t0;
 	*stallp = probe_stop();
 	/* kids[0] is the probe: its slot is not part of the sum. */
 	for (i = 0; i < m; i++)
-		reap_kid(&kids[1 + i], SIGKILL);
-	{
-		uint64_t tot = 0;
-
-		for (i = 0; i < m; i++)
-			tot += kids[1 + i].cpu_ns;
-		pipes_close();
-		return ((double)tot / (double)win);
-	}
+		tot += (k1[i].ki_runtime - k0[i].ki_runtime) * 1000ULL;
+	for (i = 0; i < m; i++)
+		kill(kids[1 + i].pid, SIGKILL);
+	for (i = 0; i < m; i++)
+		reap_kid(&kids[1 + i], 0);
+	pipes_close();
+	return ((double)tot / (double)win);
 }
 
 ATF_TC(stealing_pulls_to_idle);
@@ -514,7 +562,9 @@ ATF_TC_HEAD(stealing_pulls_to_idle, tc)
 	    "clearly more (at least half of NCPU-1 CPUs more).  catches: "
 	    "idle CPUs that do not steal or balance, a balancer that moves "
 	    "work the wrong way, a mask widening that leaves threads "
-	    "queued.  control: the first round is the pinned control, and "
+	    "queued on the CPU they were released on (the spinners are "
+	    "released on one CPU and widened at once; the queue state at the "
+	    "instant of the widening is not observed).  control: the first round is the pinned control, and "
 	    "must stay near one CPU.");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "600");
@@ -543,12 +593,16 @@ ATF_TC_BODY(stealing_pulls_to_idle, tc)
  * spinners stay queued on one CPU.  It shows the case above can fail, and
  * pins that these knobs are what pulls.  An instance has its own knobs.
  */
+/* A steal threshold no run queue reaches: stealing in switch is off. */
+#define	STEAL_THRESH_NEVER	1000
+
 ATF_TC_WITH_CLEANUP(stealing_knobs_off_control);
 ATF_TC_HEAD(stealing_knobs_off_control, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "class: may-differ (ULE knobs "
-	    "kern.sched.ule.steal_idle, balance, trysteal_limit, "
-	    "steal_thresh).  With stealing from idle, the periodic balancer "
+	atf_tc_set_md_var(tc, "descr", "class: may-differ (the instance's knobs "
+	    "kern.sched.<name>.steal_idle, balance, trysteal_limit, "
+	    "steal_thresh: ULE's on ULE; deferred with DEFERRED_GUEST_SETUP "
+	    "on an instance without them).  With stealing from idle, the periodic balancer "
 	    "and stealing in switch off, widened spinners stay on the CPU "
 	    "they are queued on (CPU time near one CPU).  catches: the "
 	    "case above passing for a reason other than stealing.  "
@@ -559,25 +613,23 @@ ATF_TC_HEAD(stealing_knobs_off_control, tc)
 ATF_TC_BODY(stealing_knobs_off_control, tc)
 {
 	struct knob k1 = { 0 }, k2 = { 0 }, k3 = { 0 }, k4 = { 0 };
+	char p1[96], p2[96], p3[96], p4[96];
 	uint64_t s;
 	double r;
 	int m;
 
 	pins_init(4);
-	{
-		char name[64];
-		size_t len = sizeof(name);
-
-		if (sysctlbyname("kern.sched.name", name, &len, NULL, 0) != 0 ||
-		    strcmp(name, "ULE") != 0)
-			atf_tc_skip("the knobs are ULE's; this is %s", name);
-	}
+	/* The instance's own knobs; deferred (not a pass) if it has none. */
+	knob_path_require(p1, sizeof(p1), "steal_idle");
+	knob_path_require(p2, sizeof(p2), "balance");
+	knob_path_require(p3, sizeof(p3), "trysteal_limit");
+	knob_path_require(p4, sizeof(p4), "steal_thresh");
 	pin_self(ctl_cpu);
 	m = ncpu - 1;
-	knob_set(&k1, "kern.sched.ule.steal_idle", 0);
-	knob_set(&k2, "kern.sched.ule.balance", 0);
-	knob_set(&k3, "kern.sched.ule.trysteal_limit", 0);
-	knob_set(&k4, "kern.sched.ule.steal_thresh", 1000);
+	knob_set(&k1, p1, 0);
+	knob_set(&k2, p2, 0);
+	knob_set(&k3, p3, 0);
+	knob_set(&k4, p4, STEAL_THRESH_NEVER);
 	r = stealing_round(m, true, &s);
 	knob_restore(&k1);
 	knob_restore(&k2);
