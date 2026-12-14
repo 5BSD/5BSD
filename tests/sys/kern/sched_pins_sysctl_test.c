@@ -182,6 +182,7 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 	size_t len;
 	struct clockinfo ci;
 
+	require_guest();
 	/*
 	 * The knobs are those of the running instance (kern.sched.<name>): a
 	 * copy of ULE publishes the same names.  The defaults are ULE's tuning

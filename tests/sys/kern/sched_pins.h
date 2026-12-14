@@ -125,6 +125,24 @@ pin_self(int cpu)
  * The CPUs the process may use now: the test CPU is the highest, the control
  * CPU the lowest, so a guest with two CPUs still has two distinct ones.
  */
+/*
+ * These programs start realtime and FIFO spinners, write scheduler knobs and
+ * switch balancing off.  They run in a guest only: on a machine kern.vm_guest
+ * is "none" and every case skips (a plain skip, no tier token: this is not a
+ * deferral, the case is never meant to run there).
+ */
+static void
+require_guest(void)
+{
+	char g[32];
+	size_t glen = sizeof(g);
+
+	if (sysctlbyname("kern.vm_guest", g, &glen, NULL, 0) != 0 ||
+	    strcmp(g, "none") == 0)
+		atf_tc_skip("the scheduler pins run only in a disposable VM "
+		    "guest (kern.vm_guest is \"none\" or unreadable)");
+}
+
 static void
 pins_init(int need_cpus)
 {
@@ -132,6 +150,7 @@ pins_init(int need_cpus)
 	size_t len = sizeof(ncpu);
 	int c, lo, hi;
 
+	require_guest();
 	/* a case that aborts must not lose what it printed */
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 	ATF_REQUIRE_EQ(0, sysctlbyname("hw.ncpu", &ncpu, &len, NULL, 0));

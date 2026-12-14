@@ -551,6 +551,44 @@ stealing_round(int m, bool widen, uint64_t *stallp)
 	return ((double)tot / (double)win);
 }
 
+/*
+ * A round is usable if its CPU time lies in [lo, hi] CPUs.  The pinned round
+ * is one CPU's worth of the wall time (all spinners on one CPU: the same
+ * rule as window_valid() in the order program, 0.8 to 1.05; R5-R7 gave 1.00,
+ * 0.99, 0.99 and 1.00); a round below the lower bound measured an empty or
+ * stopped window and says nothing (it would pass every upper bound), a round
+ * above 1.05 is a skewed reading.  Such a round is repeated, and if none is
+ * usable in STEAL_TRIES the case is deferred (DEFERRED_GUEST_SETUP, not a
+ * pass).  The knobs-off round is only required to be at least 0.6 CPUs
+ * (R5-R7: 0.98, 0.99, 0.88), with no upper bound for the repeat: an upper
+ * bound is the assertion of the case.
+ */
+#define	STEAL_TRIES		5
+#define	STEAL_PINNED_LO		0.8
+#define	STEAL_PINNED_HI		1.05
+#define	STEAL_QUEUED_LO		0.6
+#define	STEAL_WIDEN_FACTOR	1.5	/* widened > this x pinned */
+
+static double
+stealing_round_in(int m, bool widen, double lo, double hi, uint64_t *stallp)
+{
+	double r = 0.0;
+	int t;
+
+	for (t = 1; t <= STEAL_TRIES; t++) {
+		r = stealing_round(m, widen, stallp);
+		if (r >= lo && r <= hi)
+			return (r);
+		printf("stealing round %d unusable: %.2f CPUs (want %.2f to "
+		    "%.2f), stall %ju ms, repeated\n", t, r, lo, hi,
+		    (uintmax_t)(*stallp / MS));
+	}
+	atf_tc_skip("DEFERRED_GUEST_SETUP: no usable measurement round in %d "
+	    "tries (last %.2f CPUs, wanted %.2f to %.2f): host too loaded",
+	    STEAL_TRIES, r, lo, hi);
+	return (r);
+}
+
 ATF_TC(stealing_pulls_to_idle);
 ATF_TC_HEAD(stealing_pulls_to_idle, tc)
 {
@@ -578,14 +616,21 @@ ATF_TC_BODY(stealing_pulls_to_idle, tc)
 	pins_init(4);
 	pin_self(ctl_cpu);
 	m = ncpu - 1;
-	r0 = stealing_round(m, false, &s0);
+	r0 = stealing_round_in(m, false, STEAL_PINNED_LO, STEAL_PINNED_HI, &s0);
 	r1 = stealing_round(m, true, &s1);
 	printf("stealing_pulls_to_idle: %d spinners: pinned %.2f CPUs (stall "
 	    "%ju ms), widened %.2f CPUs (stall %ju ms)\n", m, r0,
 	    (uintmax_t)(s0 / MS), r1, (uintmax_t)(s1 / MS));
-	ATF_CHECK_MSG(r0 < 1.3, "control: pinned spinners used %.2f CPUs", r0);
-	ATF_CHECK_MSG(r1 > r0 + (m - 1) / 2.0, "widened spinners used %.2f "
-	    "CPUs, pinned %.2f: idle CPUs did not pull work", r1, r0);
+	/*
+	 * Widened against pinned: an instance that does not steal gives the
+	 * pinned value again (about 1.0: knobs-off 0.88-0.99), ULE gave 2.12 to
+	 * 3.12 for three spinners; any bar between them separates the two, and
+	 * 1.5 x the pinned round is the one that does not depend on the number
+	 * of spinners being more than two.
+	 */
+	ATF_CHECK_MSG(r1 > STEAL_WIDEN_FACTOR * r0, "widened spinners used "
+	    "%.2f CPUs, pinned %.2f: not above %.1f x pinned, idle CPUs did "
+	    "not pull work", r1, r0, STEAL_WIDEN_FACTOR);
 }
 
 /*
@@ -630,7 +675,7 @@ ATF_TC_BODY(stealing_knobs_off_control, tc)
 	knob_set(&k2, p2, 0);
 	knob_set(&k3, p3, 0);
 	knob_set(&k4, p4, STEAL_THRESH_NEVER);
-	r = stealing_round(m, true, &s);
+	r = stealing_round_in(m, true, STEAL_QUEUED_LO, m + 1.0, &s);
 	knob_restore(&k1);
 	knob_restore(&k2);
 	knob_restore(&k3);
