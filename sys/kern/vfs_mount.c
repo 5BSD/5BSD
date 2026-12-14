@@ -757,6 +757,7 @@ vfs_mount_alloc(struct vnode *vp, struct vfsconf *vfsp, const char *fspath,
 	mp->mnt_taskqueue_flags = 0;
 	mp->mnt_unmount_retries = 0;
 	mp->mnt_anchor = NULL;
+	mp->mnt_anon_lower = NULL;
 	return (mp);
 }
 
@@ -806,6 +807,7 @@ vfs_mount_destroy(struct mount *mp)
 	KASSERT(TAILQ_EMPTY(&mp->mnt_uppers), ("mnt_uppers"));
 	KASSERT(TAILQ_EMPTY(&mp->mnt_notify), ("mnt_notify"));
 	KASSERT(mp->mnt_anchor == NULL, ("mnt_anchor"));
+	KASSERT(mp->mnt_anon_lower == NULL, ("mnt_anon_lower"));
 	MPPASS(mp->mnt_nvnodelistsize == 0, mp);
 	MPPASS(mp->mnt_lazyvnodelistsize == 0, mp);
 	MPPASS(mp->mnt_lockref == 0, mp);
@@ -1487,6 +1489,12 @@ vfs_domount_first(
  * (VQ_MOUNT, vfs_mounted with the root vnode locked, devctl MOUNT), so
  * observers see the pair the unmount completes.
  *
+ * lowervp is the lower directory of a type that stacks (nullfs from
+ * mount_anon(2)), never a path: VFS_MOUNT finds it in mnt_anon_lower, set
+ * only around the call.  The caller holds it (by the file it came from)
+ * across the call; the file system takes its own reference.  NULL for any
+ * other type.
+ *
  * On success the option list becomes mp->mnt_opt; on failure it is left to
  * the caller, which may read the file system's "errmsg" from it.  The mount
  * is returned with one reference and unbusied.
@@ -1500,7 +1508,7 @@ vfs_domount_first(
 static int
 vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
     struct vfsoptlist *opts, uint64_t mntflags, struct ucred *actor_cred,
-    struct mount_anchor *ma, struct mount **mpp)
+    struct vnode *lowervp, struct mount_anchor *ma, struct mount **mpp)
 {
 	struct mount *mp;
 	struct vnode *rootvp;
@@ -1517,8 +1525,11 @@ vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
 #ifdef MAC
 	error = mac_mount_check_mount_anon(actor_cred, mp);
 #endif
-	if (error == 0)
+	if (error == 0) {
+		mp->mnt_anon_lower = lowervp;
 		error = vfs_mount_exempt(mp);
+		mp->mnt_anon_lower = NULL;
+	}
 	if (error != 0) {
 		mp->mnt_optnew = NULL;	/* the caller's again */
 		vfs_unbusy(mp);		/* vfs_mount_alloc busies the mount */
@@ -1602,7 +1613,7 @@ vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
 		return (ENODEV);
 	}
 	error = vfs_mount_anon_common(td, vfsp, opts,
-	    mntflags & MNT_UPDATEMASK, actor_cred, NULL, mpp);
+	    mntflags & MNT_UPDATEMASK, actor_cred, NULL, NULL, mpp);
 	if (error != 0)
 		vfs_freeopts(opts);
 	return (error);
@@ -1621,12 +1632,14 @@ vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
  * caller passes the matching "ro" option (the file system reads either).
  * On success the option list becomes the mount's; on failure the caller
  * keeps it (for "errmsg") and frees it.  vfsp is the type the caller looked
- * up (vfs_byname()); its reference is consumed on every return.
+ * up (vfs_byname()); its reference is consumed on every return.  lowervp
+ * is the lower directory of a type that stacks, held by the caller across
+ * the call, else NULL (vfs_mount_anon_common()).
  */
 int
 vfs_mount_anon_anchored(struct thread *td, struct vfsconf *vfsp,
     struct vfsoptlist *opts, uint64_t mntflags, struct ucred *actor_cred,
-    struct mount_anchor **map)
+    struct vnode *lowervp, struct mount_anchor **map)
 {
 	struct mount_anchor *ma;
 	struct mount *mp;
@@ -1638,7 +1651,8 @@ vfs_mount_anon_anchored(struct thread *td, struct vfsconf *vfsp,
 	/* The provisional anchor's reference and the mount link's. */
 	refcount_init(&ma->ma_refs, 2);
 	error = vfs_mount_anon_common(td, vfsp, opts,
-	    mntflags & (MNT_UPDATEMASK | MNT_RDONLY), actor_cred, ma, &mp);
+	    mntflags & (MNT_UPDATEMASK | MNT_RDONLY), actor_cred, lowervp, ma,
+	    &mp);
 	if (error != 0) {
 		mtx_destroy(&ma->ma_mtx);
 		free(ma, M_MOUNT);
@@ -2140,7 +2154,7 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		 * an error here is the mount's own.
 		 */
 		error = vfs_mount_anon_anchored(td, vfsp, opts, mntflags,
-		    td->td_ucred, &ma);
+		    td->td_ucred, NULL, &ma);
 		vfsp = NULL;
 	}
 	if (error != 0) {

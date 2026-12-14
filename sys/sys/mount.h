@@ -278,6 +278,7 @@ struct mount {
 	uint64_t	mnt_taskqueue_flags;	/* (d) unmount flags passed from taskqueue */
 	unsigned int	mnt_unmount_retries;	/* (d) # of failed deferred unmount attempts */
 	struct mount_anchor *mnt_anchor;	/* anchor record, set before the mount is published */
+	struct vnode	*mnt_anon_lower;	/* mount_anon(2) lower dir, in VFS_MOUNT only */
 };
 #endif	/* _WANT_MOUNT || _KERNEL */
 
@@ -1151,7 +1152,7 @@ struct filecaps;
 struct fdinstall_prop;
 int	vfs_mount_anon_anchored(struct thread *, struct vfsconf *,
 	    struct vfsoptlist *, uint64_t, struct ucred *,
-	    struct mount_anchor **);
+	    struct vnode *, struct mount_anchor **);
 int	vfs_anon_anchor(struct thread *, struct mount_anchor *,
 	    struct filecaps *, const struct fdinstall_prop *, struct filecaps *,
 	    int, int *);

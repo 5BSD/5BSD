@@ -140,6 +140,32 @@ nullfs_mount(struct mount *mp)
 		return (EINVAL);
 
 	/*
+	 * An anonymous mount (mount_anon(2)) takes its lower directory from
+	 * a descriptor, never from a path: mnt_anon_lower, held by the
+	 * caller for the call.  It covers nothing, so the covered-vnode
+	 * checks below (self cover, multi null mount, matching type) do not
+	 * apply; the lower must be a directory.  Referenced and locked here
+	 * as namei() with LOCKLEAF returns it below.
+	 */
+	if ((mp->mnt_kern_flag & MNTK_ANON) != 0) {
+		lowerrootvp = mp->mnt_anon_lower;
+		if (lowerrootvp == NULL)
+			return (EINVAL);
+		vrefact(lowerrootvp);
+		vn_lock(lowerrootvp, LK_EXCLUSIVE | LK_RETRY);
+		if (VN_IS_DOOMED(lowerrootvp)) {
+			vput(lowerrootvp);
+			return (ENOENT);
+		}
+		if (lowerrootvp->v_type != VDIR) {
+			vput(lowerrootvp);
+			return (ENOTDIR);
+		}
+		target = __DECONST(char *, VFS_ANON_FSPATH);
+		goto lowerfound;
+	}
+
+	/*
 	 * Get argument
 	 */
 	error = vfs_getopt(mp->mnt_optnew, "from", (void **)&target, &len);
@@ -215,6 +241,7 @@ nullfs_mount(struct mount *mp)
 		return (EINVAL);
 	}
 
+lowerfound:
 	xmp = malloc(sizeof(struct null_mount), M_NULLFSMNT,
 	    M_WAITOK | M_ZERO);
 
