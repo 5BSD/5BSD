@@ -30,7 +30,12 @@
  * still carries out verbs), so that a test can queue one: the provider's
  * G_VCACHE_IOC_WAITQ ioctl sleeps until that many are queued.  When the
  * geom is destroyed, the requests still queued and any that arrive later
- * fail with ENXIO, as at power off.  The
+ * fail with ENXIO, as at power off.  A destroyed geom stays listed until
+ * the last access to its provider goes (g_dev drops a destroyed device's
+ * access from a later event).  G_VCACHE_IOC_PARK keeps a thread in the
+ * provider's ioctl, and so keeps devfs from finishing the device's
+ * destruction, so that a test can send a verb in that window
+ * (G_VCACHE_IOC_WAITPARK sleeps until the thread is there).  The
  * class is built only into a test kernel (options GEOM_VCACHE_TEST, a row
  * of the test-kernel option ledger, sys/conf/test-options) and has no
  * module.
@@ -91,6 +96,7 @@ struct g_vcache_softc {
 	struct mtx		 sc_mtx;
 	struct bio_queue_head	 sc_queue;	/* (m) */
 	uint64_t		 sc_nqueued;	/* (m) requests in sc_queue */
+	uint64_t		 sc_nparked;	/* (m) threads in IOC_PARK */
 	bool			 sc_hold;	/* (m) take no requests */
 	enum g_vcache_cmd	 sc_cmd;	/* (m) pending verb */
 	uint64_t		 sc_seed;	/* (m) for CUT_REORDER */
@@ -413,6 +419,7 @@ g_vcache_worker(void *arg)
 		mtx_lock(&sc->sc_mtx);
 	}
 	wakeup(&sc->sc_nqueued);
+	wakeup(&sc->sc_nparked);
 	g_vcache_drop_all(sc);
 	sc->sc_stopped = true;
 	wakeup(&sc->sc_stopped);
@@ -463,30 +470,61 @@ g_vcache_start(struct bio *bp)
 }
 
 /*
+ * G_VCACHE_IOC_PARK: stay in the provider's ioctl until a signal, whether
+ * or not the geom stops.  devfs finishes destroying a device only once no
+ * thread is in its methods, and g_dev keeps its access to the provider
+ * until then, so a geom destroyed while a thread is parked stays listed.
+ * The softc stays too: it is freed when the provider goes, after that.
+ * EINTR, never a restart (which would park again).
+ */
+static int
+g_vcache_park(struct g_vcache_softc *sc)
+{
+	int error;
+
+	mtx_lock(&sc->sc_mtx);
+	sc->sc_nparked++;
+	wakeup(&sc->sc_nparked);
+	do
+		error = msleep(&sc->sc_nparked, &sc->sc_mtx, PRIBIO | PCATCH,
+		    "vcache:p", 0);
+	while (error == 0);
+	sc->sc_nparked--;
+	mtx_unlock(&sc->sc_mtx);
+	return (EINTR);
+}
+
+/*
  * G_VCACHE_IOC_WAITQ: sleep until at least that many requests are queued
- * (a test's event that its request is held), or the geom stops.  The
- * sleep is the caller's, and a signal ends it.
+ * (a test's event that its request is held), or the geom stops.
+ * G_VCACHE_IOC_WAITPARK: the same for threads parked.  The sleep is the
+ * caller's, and a signal ends it.
  */
 static int
 g_vcache_ioctl(struct g_provider *pp, u_long cmd, void *data,
     int fflag __unused, struct thread *td __unused)
 {
 	struct g_vcache_softc *sc = pp->geom->softc;
+	uint64_t *count;
 	int error, n;
 
-	if (cmd != G_VCACHE_IOC_WAITQ)
+	if (cmd != G_VCACHE_IOC_WAITQ && cmd != G_VCACHE_IOC_PARK &&
+	    cmd != G_VCACHE_IOC_WAITPARK)
 		return (ENOIOCTL);
 	if (sc == NULL)
 		return (ENXIO);
+	if (cmd == G_VCACHE_IOC_PARK)
+		return (g_vcache_park(sc));
 	n = *(int *)data;
 	if (n < 1)
 		return (EINVAL);
+	count = cmd == G_VCACHE_IOC_WAITQ ? &sc->sc_nqueued : &sc->sc_nparked;
 	error = 0;
 	mtx_lock(&sc->sc_mtx);
-	while (error == 0 && sc->sc_nqueued < (uint64_t)n && !sc->sc_stop)
-		error = msleep(&sc->sc_nqueued, &sc->sc_mtx, PRIBIO | PCATCH,
-		    "vcache:q", 0);
-	if (error == 0 && sc->sc_nqueued < (uint64_t)n)
+	while (error == 0 && *count < (uint64_t)n && !sc->sc_stop)
+		error = msleep(count, &sc->sc_mtx, PRIBIO | PCATCH,
+		    cmd == G_VCACHE_IOC_WAITQ ? "vcache:q" : "vcache:P", 0);
+	if (error == 0 && *count < (uint64_t)n)
 		error = ENXIO;
 	mtx_unlock(&sc->sc_mtx);
 	return (error);
