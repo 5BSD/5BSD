@@ -47,6 +47,9 @@
 #include <sys/param.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
+#include <sys/event.h>
+#include <sys/filio.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/procctl.h>
@@ -62,6 +65,7 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <libutil.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -1983,6 +1987,118 @@ ATF_TC_BODY(bind_to_grant, tc)
 }
 
 /*
+ * S2 (channel-ipc-promotion.md 13, D-S2.1; review 1 M3): the binding holds
+ * on the native calls too.  In a process without the grant, an end bound
+ * to it refuses chan_send(2), chan_recv(2), chan_call(2), chan_ctl(2) and
+ * its other commands (FIONBIO from fcntl(F_SETFL), FIOSETOWN from
+ * fcntl(F_SETOWN), FIONREAD) with EPERM; poll, kevent, fstat and close
+ * stay unchecked.  The same for an end that chan_pair(2) made and the
+ * transition pair's end.  The unbound peer answers everything.
+ */
+static void
+native_rows(int end, int peer, const char *what)
+{
+	struct chan_msg m, rep;
+	struct chan_info ci;
+	struct kevent kev;
+	struct pollfd pfd;
+	struct stat st;
+	char buf[16], row[128];
+	int kq, n;
+
+#define	NROW(desc, got, want) do {					\
+	snprintf(row, sizeof(row), "%s: %s", what, (desc));		\
+	ROW(row, (got), (want));					\
+} while (0)
+	/* Something for the bound end to receive, from the unbound peer. */
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(char *, "p");
+	m.cm_len = 1;
+	NROW("the unbound peer sends", ERRNO_OF(chan_send(peer, &m, 0, NULL)),
+	    0);
+	NROW("chan_send", ERRNO_OF(chan_send(end, &m, 0, NULL)), EPERM);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = sizeof(buf);
+	NROW("chan_recv", ERRNO_OF(chan_recv(end, &m, 0, NULL)), EPERM);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(char *, "c");
+	m.cm_len = 1;
+	memset(&rep, 0, sizeof(rep));
+	rep.cm_data = buf;
+	rep.cm_len = sizeof(buf);
+	NROW("chan_call", ERRNO_OF(chan_call(end, &m, &rep, 0, NULL)), EPERM);
+	NROW("chan_ctl INFO", ERRNO_OF(chan_ctl(end, CHAN_CTL_INFO, &ci)),
+	    EPERM);
+	NROW("chan_ctl SHUTDOWN", ERRNO_OF(chan_ctl(end, CHAN_CTL_SHUTDOWN,
+	    NULL)), EPERM);
+	NROW("fcntl F_SETFL O_NONBLOCK", ERRNO_OF(fcntl(end, F_SETFL,
+	    O_NONBLOCK)), EPERM);
+	NROW("fcntl F_SETOWN", ERRNO_OF(fcntl(end, F_SETOWN, getpid())),
+	    EPERM);
+	NROW("FIONREAD", ERRNO_OF(ioctl(end, FIONREAD, &n)), EPERM);
+	pfd.fd = end;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	n = poll(&pfd, 1, 0);
+	NROW("poll", n == 1 ? 0 : ERRNO_OF(n), 0);
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&kev, end, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	NROW("kevent EVFILT_READ", ERRNO_OF(kevent(kq, &kev, 1, NULL, 0,
+	    NULL)), 0);
+	(void)close(kq);
+	NROW("fstat", ERRNO_OF(fstat(end, &st)), 0);
+	/* The unbound peer: every command still answers. */
+	NROW("the unbound peer, chan_ctl INFO", ERRNO_OF(chan_ctl(peer,
+	    CHAN_CTL_INFO, &ci)), 0);
+	NROW("the unbound peer, FIONREAD", ERRNO_OF(ioctl(peer, FIONREAD, &n)),
+	    0);
+	NROW("close", ERRNO_OF(close(end)), 0);
+	(void)close(peer);
+#undef NROW
+}
+
+ATF_TC(bind_native_calls);
+ATF_TC_HEAD(bind_native_calls, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "in a process without the grant a "
+	    "bound end refuses chan_send, chan_recv, chan_call, chan_ctl, "
+	    "FIONBIO, FIOSETOWN and FIONREAD with EPERM; poll, kevent, fstat "
+	    "and close are unchecked; for chan_pair(2) and transition ends");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bind_native_calls, tc)
+{
+	struct cap_authority_bind bind;
+	char pinned[MAXPATHLEN];
+	int image, issuer, native[2], shim[2], token;
+
+	issuer = require_issuer(tc);
+	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
+	image = open_image(pinned);
+	token = pinned_grant(issuer, image);
+	ATF_REQUIRE_MSG(chan_pair(native, CHAN_CLOEXEC, -1) == 0,
+	    "chan_pair: %s", strerror(errno));
+	channel_pair(shim);
+
+	memset(&bind, 0, sizeof(bind));
+	bind.token_fd = token;
+	bind.capability_fd = native[0];
+	ROW("bind a chan_pair(2) end", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer,
+	    &bind)), 0);
+	bind.capability_fd = shim[0];
+	ROW("bind a transition end", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer,
+	    &bind)), 0);
+	native_rows(native[0], native[1], "chan_pair(2) end");
+	native_rows(shim[0], shim[1], "transition end");
+
+	(void)close(token);
+	(void)close(image);
+	(void)close(issuer);
+}
+
+/*
  * LA0 pin: rewritten by LA3 (binding).  The grant binding across exec: the
  * pinned image keeps the end (the grant is valid there), another image
  * loses it (EPERM), and a pending holder (installed, not yet exec'd) is
@@ -2317,6 +2433,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, clock_delegation);
 	ATF_TP_ADD_TC(tp, bind_to_grant);
 	ATF_TP_ADD_TC(tp, bind_to_grant_across_exec);
+	ATF_TP_ADD_TC(tp, bind_native_calls);
 	ATF_TP_ADD_TC(tp, bind_to_invocation);
 	ATF_TP_ADD_TC(tp, stamp_names_grant_holder);
 	return (atf_no_error());
