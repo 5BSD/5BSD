@@ -2736,6 +2736,21 @@ ATF_TC_BODY(s3_setter_first_then_swapon, tc)
 	md_swap_down(dev);
 }
 
+/*
+ * The gate of the whole boot: no page was charged by a caller the site table
+ * does not know.  Meaningful when this program runs last of a run (its name
+ * sorts last; the counter is a system total since boot).
+ */
+VM_TC(zz_gate_mem_unclassified);
+ATF_TC_BODY(zz_gate_mem_unclassified, tc)
+{
+
+	need_driver();
+	ATF_CHECK_EQ_MSG(0UL, get_ulong("kern.rdom.mem_unclassified"),
+	    "kern.rdom.mem_unclassified is %lu",
+	    get_ulong("kern.rdom.mem_unclassified"));
+}
+
 /* ------------------------------------------------------------- tp list --- */
 
 ATF_TP_ADD_TCS(tp)
@@ -2793,5 +2808,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, s2_swapon_first_then_setter);
 	ATF_TP_ADD_TC(tp, rs2_no_pending);
 	ATF_TP_ADD_TC(tp, s3_setter_first_then_swapon);
+	ATF_TP_ADD_TC(tp, zz_gate_mem_unclassified);
 	return (atf_no_error());
 }
