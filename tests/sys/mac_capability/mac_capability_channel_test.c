@@ -2862,7 +2862,8 @@ ATF_TC_BODY(revoke_frees_queued_endpoint, tc)
 	int P[2], Q[2];
 
 	device_pair(P);
-	ATF_REQUIRE(chan_create(Q) == 0);
+	/* A device endpoint: a channel(4) end never enters a device queue. */
+	device_pair(Q);
 	queue_carried_fd(P, Q[0]);
 	revoke_and_check_witness(P[0]);
 
