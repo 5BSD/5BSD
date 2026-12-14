@@ -344,15 +344,20 @@ cleanup_common(void)
 		    pause_points[i]);
 		(void)set_uint(name, 1);
 	}
-	(void)set_uint("debug.rdom.mem_misuse_survive", 0);
 	(void)set_uint("debug.rdom.mem_mutate", 0);
-	/* Held tokens pin their domains: drain, then retire. */
+	/*
+	 * Held tokens and owners pin their domains: drain, then retire.  An
+	 * owner whose books a failed case left wrong may subtract more than
+	 * its domain counts: that is counted, not a panic.
+	 */
+	(void)set_uint("debug.rdom.mem_misuse_survive", 1);
 	ctl = open("/dev/rdom", O_RDWR);
 	if (ctl >= 0) {
 		memset(&r, 0, sizeof(r));
 		r.op = RDOM_TEST_MEM_DRAIN;
 		(void)ioctl(ctl, RDOM_TEST_MEM, &r);
 	}
+	(void)set_uint("debug.rdom.mem_misuse_survive", 0);
 	scrub_root();
 }
 
@@ -543,6 +548,7 @@ repair_all(void)
 	(void)mutate_knob(0);
 	memset(&r, 0, sizeof(r));
 	r.op = RDOM_TEST_MEM_DRAIN;
+	r.flags = RDOM_TEST_F_NO_OWNERS;
 	(void)tm(&r);
 	for (i = 0; i < ndoms; i++) {
 		memset(&r, 0, sizeof(r));
@@ -550,6 +556,10 @@ repair_all(void)
 		r.fd = doms[i];
 		(void)tm(&r);
 	}
+	/* The owners' bytes went with the repair: drop the pins only. */
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_MEM_OWN_ABANDON;
+	(void)tm(&r);
 }
 
 /*
@@ -1354,6 +1364,9 @@ no_policy_checks(int d)
 	    0));
 	ATF_CHECK_EQ(RDOM_CAPS_NOW, (long)feat);
 	CHECK_MEM(st_of(d), UNLIM, 0, 0, 0, 0);
+	/* nothing uses the counted interface (E4-0): its numbers stay 0 */
+	ATF_CHECK_EQ(0, (long)st_of(d).mem_counted);
+	ATF_CHECK_EQ(0, (long)st_of(d).mem_overcommit);
 }
 
 MEM_TC(m10_no_policy_pin);
@@ -1374,6 +1387,7 @@ ATF_TC_BODY(m11_production_kernel, tc)
 {
 	struct rdom_test_mem r;
 	size_t len;
+	u_long oc;
 	u_int v;
 	int rfd, d;
 
@@ -1392,8 +1406,12 @@ ATF_TC_BODY(m11_production_kernel, tc)
 	len = sizeof(v);
 	ATF_CHECK_EQ(-1, sysctlbyname("debug.rdom.mem_before_cas_pause", &v,
 	    &len, NULL, 0));
-	/* the misuse counter is production-visible */
-	(void)misuse_count();
+	/* the misuse counter is production-visible; so is the overcommit one */
+	ATF_CHECK_EQ(0, (long)misuse_count());
+	len = sizeof(oc);
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.rdom.mem_overcommit", &oc, &len,
+	    NULL, 0));
+	ATF_CHECK_EQ(0, (long)oc);
 }
 
 /* ----------------------------------------------------------------- M12 --- */
@@ -1424,6 +1442,1228 @@ ATF_TC_BODY(m12_double_release_panics, tc)
 	    "kernel, or the check is missing)");
 }
 
+/* ------------------------------------------------------- E4-0: counted --- */
+
+/*
+ * Counted charges (slice E4-0; design rdom-e1-memory-counter.md section 11).
+ * The driver's owners are pins with a tally of the bytes each holds (the books
+ * a vm_object would keep); the cases pin the arithmetic, the exact limit, the
+ * hierarchy, conservation (committed = counted + committed tokens + the
+ * children's committed), misuse, the forced charge, the Dekker order with a
+ * limit change, and the pin's hold on a retired domain.  The "rc" cases are the
+ * red twins: the same check with one counter check turned off must fail.
+ */
+static int
+own(u_int op, u_int slot, int fd, uint64_t bytes, uint64_t flags,
+    struct rdom_test_mem *out)
+{
+	struct rdom_test_mem r;
+	int e;
+
+	memset(&r, 0, sizeof(r));
+	r.op = op;
+	r.slot = slot;
+	r.fd = fd;
+	r.bytes = bytes;
+	r.flags = flags;
+	e = tm(&r);
+	if (out != NULL)
+		*out = r;
+	return (e);
+}
+
+#define	OWN_PIN(slot, fd)	own(RDOM_TEST_MEM_OWN_PIN, (slot), (fd), 0, 0, NULL)
+#define	OWN_UNPIN(slot)		own(RDOM_TEST_MEM_OWN_UNPIN, (slot), -1, 0, 0, NULL)
+#define	OWN_ADD(slot, n, out)	own(RDOM_TEST_MEM_OWN_ADD, (slot), -1, (n), 0, (out))
+#define	OWN_FORCE(slot, n)	own(RDOM_TEST_MEM_OWN_FORCE, (slot), -1, (n), 0, NULL)
+#define	OWN_SUB(slot, n)	own(RDOM_TEST_MEM_OWN_SUB, (slot), -1, (n), 0, NULL)
+#define	OWN_SUB_ALL(slot)	own(RDOM_TEST_MEM_OWN_SUB_ALL, (slot), -1, 0, 0, NULL)
+#define	OWN_FORGET(slot)	own(RDOM_TEST_MEM_OWN_FORGET, (slot), -1, 0, 0, NULL)
+
+static uint64_t
+own_held(u_int slot)
+{
+	struct rdom_test_mem r;
+
+	ATF_REQUIRE_EQ(0, own(RDOM_TEST_MEM_OWN_STATE, slot, -1, 0, 0, &r));
+	return (r.bytes);
+}
+
+static u_long
+overcommit_count(void)
+{
+	u_long v;
+	size_t len = sizeof(v);
+
+	ATF_REQUIRE_MSG(sysctlbyname("kern.rdom.mem_overcommit", &v, &len, NULL,
+	    0) == 0, "kern.rdom.mem_overcommit: %s", strerror(errno));
+	return (v);
+}
+
+/* The counted total and the overcommit count of one domain. */
+static int
+stc_chk(int fd, uint64_t counted, uint64_t over, int line)
+{
+	struct rdom_state s;
+
+	if (info(fd, &s) != 0)
+		return (line);
+	if (s.mem_counted != counted || s.mem_overcommit != over) {
+		dprintf(STDERR_FILENO, "counted, line %d: counted %ju overcommit "
+		    "%ju; wanted %ju %ju\n", line, (uintmax_t)s.mem_counted,
+		    (uintmax_t)s.mem_overcommit, (uintmax_t)counted,
+		    (uintmax_t)over);
+		return (line);
+	}
+	return (0);
+}
+#define	STC(fd, c, o) do {						\
+	int e_ = stc_chk((fd), (c), (o), __LINE__);			\
+	if (e_ != 0) {							\
+		ck_failed = "STC(" #fd ")";				\
+		return (e_);						\
+	}								\
+} while (0)
+
+/*
+ * Conservation of one parent and its two children: committed(d) = counted(d)
+ * + the committed tokens on d + the children's committed, nothing reserved.
+ * tp, t1, t2 are the committed token bytes the case holds on the three.
+ */
+static int
+cons_chk(int pod, int c1, int c2, uint64_t tp, uint64_t t1, uint64_t t2,
+    int line)
+{
+	struct rdom_state p, a, b;
+
+	if (info(pod, &p) != 0 || info(c1, &a) != 0 || info(c2, &b) != 0)
+		return (line);
+	if (a.mem_committed != a.mem_counted + t1 ||
+	    b.mem_committed != b.mem_counted + t2 ||
+	    p.mem_committed != p.mem_counted + tp + a.mem_committed +
+	    b.mem_committed || p.mem_reserved != 0 || a.mem_reserved != 0 ||
+	    b.mem_reserved != 0) {
+		dprintf(STDERR_FILENO, "conservation, line %d: pod %ju/%ju c1 "
+		    "%ju/%ju c2 %ju/%ju (committed/counted), tokens %ju %ju %ju\n",
+		    line, (uintmax_t)p.mem_committed, (uintmax_t)p.mem_counted,
+		    (uintmax_t)a.mem_committed, (uintmax_t)a.mem_counted,
+		    (uintmax_t)b.mem_committed, (uintmax_t)b.mem_counted,
+		    (uintmax_t)tp, (uintmax_t)t1, (uintmax_t)t2);
+		return (line);
+	}
+	return (0);
+}
+#define	CONS(p, a, b, tp, t1, t2) do {					\
+	int e_ = cons_chk((p), (a), (b), (tp), (t1), (t2), __LINE__);	\
+	if (e_ != 0) {							\
+		ck_failed = "CONS(" #p ")";				\
+		return (e_);						\
+	}								\
+} while (0)
+
+/* ----------------------------------------------------------------- C1 --- */
+
+static int
+chk_c1(int unused __unused)
+{
+	struct rdom_test_mem r;
+	int rfd, d;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c1", NULL);
+	CK(OWN_PIN(0, d) == 0);
+	/* the pin counts as a pin on the domain and nothing else */
+	ST(d, UNLIM, 0, 0, 0, 1);
+	STC(d, 0, 0);
+	CK(OWN_ADD(0, 100, &r) == 0);
+	CK(r.after == 100 && r.limit == UNLIM);
+	ST(d, UNLIM, 100, 0, 0, 1);
+	STC(d, 100, 0);
+	CK(OWN_ADD(0, 50, NULL) == 0);
+	ST(d, UNLIM, 150, 0, 0, 1);
+	/* a token and a counted charge are one usage */
+	CK(tm_reserve(d, 0, 25, NULL) == 0);
+	ST(d, UNLIM, 150, 25, 0, 2);
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);
+	ST(d, UNLIM, 175, 0, 0, 2);
+	STC(d, 150, 0);
+	CK(OWN_SUB(0, 100) == 0);
+	ST(d, UNLIM, 75, 0, 0, 2);
+	STC(d, 50, 0);
+	CK(own_held(0) == 50);
+	/* an owner that still holds bytes cannot drop its pin (driver rule) */
+	CK(OWN_UNPIN(0) == EBUSY);
+	CK(OWN_SUB_ALL(0) == 0);
+	STC(d, 0, 0);
+	ST(d, UNLIM, 25, 0, 0, 2);
+	CK(OWN_UNPIN(0) == 0);
+	ST(d, UNLIM, 25, 0, 0, 1);
+	tm_op(RDOM_TEST_MEM_RELEASE, 0);
+	ST(d, UNLIM, 0, 0, 0, 0);
+	/* the root domain is not charged: it takes no pin */
+	CK(OWN_PIN(1, rfd) == ENXIO);
+	CK(OWN_ADD(1, 4096, NULL) == ENXIO);
+	ST(rfd, UNLIM, 0, 0, 0, 0);
+	return (0);
+}
+
+MEM_TC(c1_counted_arithmetic);
+ATF_TC_BODY(c1_counted_arithmetic, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c1(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c1 failed at line %d (%s)", r, ck_failed);
+}
+
+/* ----------------------------------------------------------------- C2 --- */
+
+static int
+chk_c2(int unused __unused)
+{
+	struct rdom_test_mem r;
+	uint64_t i;
+	int rfd, d;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c2", NULL);
+	CK(tm_limit(d, 1000) == 0);
+	CK(OWN_PIN(0, d) == 0);
+	CK(OWN_ADD(0, 600, NULL) == 0);
+	CK(tm_reserve(d, 0, 400, NULL) == 0);
+	/* the limit is shared: exactly full, so one byte more is refused */
+	CK(OWN_ADD(0, 1, NULL) == ENOMEM);
+	CK(tm_reserve(d, 1, 1, NULL) == ENOMEM);
+	ST(d, 1000, 600, 400, 2, 2);
+	STC(d, 600, 0);
+	CK(own_held(0) == 600);
+	/* zero and oversized are EINVAL, not a refusal */
+	CK(OWN_ADD(0, 0, NULL) == EINVAL);
+	CK(OWN_ADD(0, RDOM_MEM_MAX + 1, NULL) == EINVAL);
+	ST(d, 1000, 600, 400, 2, 2);
+	tm_op(RDOM_TEST_MEM_CANCEL, 0);
+	CK(OWN_ADD(0, 400, &r) == 0);
+	CK(r.after == 1000);
+	CK(OWN_ADD(0, 1, NULL) == ENOMEM);
+	ST(d, 1000, 1000, 0, 3, 1);
+	CK(OWN_SUB(0, 1) == 0);
+	CK(OWN_ADD(0, 1, NULL) == 0);
+	CK(OWN_ADD(0, 1, NULL) == ENOMEM);
+	CK(OWN_SUB_ALL(0) == 0);
+	ST(d, 1000, 0, 0, 4, 1);
+	/* page units: the limit of ten pages takes ten, and not an eleventh */
+	CK(tm_limit(d, 10 * 4096) == 0);
+	for (i = 0; i < 10; i++)
+		CK(OWN_ADD(0, 4096, NULL) == 0);
+	CK(OWN_ADD(0, 4096, NULL) == ENOMEM);
+	STC(d, 10 * 4096, 0);
+	CK(OWN_SUB_ALL(0) == 0);
+	/* a request that would wrap the sum is refused, not accepted */
+	CK(tm_limit(d, UNLIM) == 0);
+	CK(OWN_ADD(0, 10, NULL) == 0);
+	CK(OWN_ADD(0, RDOM_MEM_MAX, NULL) == ENOMEM);
+	CK(OWN_ADD(0, RDOM_MEM_MAX - 10, NULL) == 0);
+	STC(d, RDOM_MEM_MAX, 0);
+	CK(OWN_SUB_ALL(0) == 0);
+	STC(d, 0, 0);
+	return (0);
+}
+
+MEM_TC(c2_counted_limit_exact);
+ATF_TC_BODY(c2_counted_limit_exact, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c2(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c2 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(rc2_counted_add_ignores_limit);
+ATF_TC_BODY(rc2_counted_add_ignores_limit, tc)
+{
+
+	red_case(RDOM_MUT_ADD_NO_LIMIT, chk_c2, 0, "OWN_ADD(0, 1, NULL) == ENOMEM");
+}
+
+/* ----------------------------------------------------------------- C3 --- */
+
+/*
+ * A tree: the counted charge of a child is in its parents too, a refusal at
+ * any level leaves nothing at any level, and conservation holds throughout.
+ */
+static int
+chk_c3(int unused __unused)
+{
+	int rfd, pod, c1, c2;
+
+	rfd = root_fd();
+	pod = mkdom(rfd, "c3", NULL);
+	c1 = mkdom(pod, "c1", NULL);
+	c2 = mkdom(pod, "c2", NULL);
+	CK(OWN_PIN(0, pod) == 0);
+	CK(OWN_PIN(1, c1) == 0);
+	CK(OWN_PIN(2, c2) == 0);
+	CK(OWN_ADD(0, 100, NULL) == 0);
+	CK(OWN_ADD(1, 200, NULL) == 0);
+	CK(OWN_ADD(2, 300, NULL) == 0);
+	CK(tm_reserve(c1, 0, 64, NULL) == 0);
+	tm_op(RDOM_TEST_MEM_COMMIT, 0);
+	CONS(pod, c1, c2, 0, 64, 0);
+	STC(pod, 100, 0);
+	STC(c1, 200, 0);
+	STC(c2, 300, 0);
+	ST(pod, UNLIM, 664, 0, 0, 1);
+	/* the pod refuses a child's charge; nothing is left anywhere */
+	CK(tm_limit(pod, 700) == 0);
+	CK(OWN_ADD(2, 37, NULL) == ENOMEM);
+	ST(pod, 700, 664, 0, 1, 1);
+	ST(c2, UNLIM, 300, 0, 0, 1);
+	CONS(pod, c1, c2, 0, 64, 0);
+	CK(OWN_ADD(2, 36, NULL) == 0);
+	ST(pod, 700, 700, 0, 1, 1);
+	CONS(pod, c1, c2, 0, 64, 0);
+	/* the child refuses first; the pod's count of it is untouched */
+	CK(OWN_SUB(2, 36) == 0);
+	CK(tm_limit(c1, 300) == 0);
+	CK(OWN_ADD(1, 37, NULL) == ENOMEM);
+	ST(c1, 300, 264, 0, 1, 2);
+	ST(pod, 700, 664, 0, 1, 1);
+	CONS(pod, c1, c2, 0, 64, 0);
+	/* subtract propagates up the same chain */
+	CK(OWN_SUB(1, 100) == 0);
+	ST(pod, 700, 564, 0, 1, 1);
+	CONS(pod, c1, c2, 0, 64, 0);
+	CK(own_held(0) + own_held(1) + own_held(2) == 100 + 100 + 300);
+	/* the pod cannot be lowered below what its children hold */
+	CK(tm_limit(pod, 563) == EBUSY);
+	tm_op(RDOM_TEST_MEM_RELEASE, 0);
+	CK(OWN_SUB_ALL(0) == 0);
+	CK(OWN_SUB_ALL(1) == 0);
+	CK(OWN_SUB_ALL(2) == 0);
+	CONS(pod, c1, c2, 0, 0, 0);
+	ST(pod, 700, 0, 0, 1, 1);
+	ST(c1, 300, 0, 0, 1, 1);
+	return (0);
+}
+
+MEM_TC(c3_counted_hierarchy);
+ATF_TC_BODY(c3_counted_hierarchy, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c3(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c3 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(rc3_counted_stops_at_the_domain);
+ATF_TC_BODY(rc3_counted_stops_at_the_domain, tc)
+{
+
+	red_case(RDOM_MUT_COUNTED_NO_ANCESTORS, chk_c3, 0, "CONS(pod)");
+}
+
+/* ----------------------------------------------------------------- C4 --- */
+
+/*
+ * Misuse.  A subtract of 0, or of more than the domain's own counted total, is
+ * counted and changes nothing, at any level.  The domain cannot tell owners
+ * apart: one that subtracts more than it holds is caught only when the sum of
+ * every owner's charges is under it.
+ */
+static int
+chk_c4(int unused __unused)
+{
+	struct rdom_state st;
+	u_long m0;
+	int rfd, pod, c1;
+
+	CK(set_uint("debug.rdom.mem_misuse_survive", 1) == 0);
+	rfd = root_fd();
+	pod = mkdom(rfd, "c4", NULL);
+	c1 = mkdom(pod, "c1", NULL);
+	CK(OWN_PIN(0, c1) == 0);
+	CK(OWN_PIN(1, c1) == 0);
+	CK(OWN_ADD(0, 100, NULL) == 0);
+	m0 = misuse_count();
+	CK(OWN_SUB(0, 101) == EINVAL);
+	CK(misuse_count() == m0 + 1);
+	CK(OWN_SUB(0, 0) == EINVAL);
+	CK(misuse_count() == m0 + 2);
+	/* nothing moved, at the domain or above it */
+	ST(c1, UNLIM, 100, 0, 0, 2);
+	ST(pod, UNLIM, 100, 0, 0, 0);
+	STC(c1, 100, 0);
+	CK(own_held(0) == 100);
+	CK(OWN_SUB(0, 100) == 0);
+	CK(misuse_count() == m0 + 2);
+	ST(pod, UNLIM, 0, 0, 0, 0);
+	/*
+	 * Two owners on one domain: A holds 100 and B 50.  A subtracts 120, more
+	 * than it holds: the domain has 150 counted and cannot know.  Then B's
+	 * own subtract of 50 is more than the 30 left: that one is caught.
+	 */
+	CK(OWN_ADD(0, 100, NULL) == 0);
+	CK(OWN_ADD(1, 50, NULL) == 0);
+	CK(OWN_SUB(0, 120) == 0);
+	STC(c1, 30, 0);
+	CK(OWN_SUB(1, 50) == EINVAL);
+	CK(misuse_count() == m0 + 3);
+	STC(c1, 30, 0);
+	CK(OWN_SUB(1, 30) == 0);
+	STC(c1, 0, 0);
+	ST(pod, UNLIM, 0, 0, 0, 0);
+	/* the books of both owners are wrong now: that is the test's doing */
+	CK(OWN_FORGET(0) == 0);
+	CK(OWN_FORGET(1) == 0);
+	CK(info(c1, &st) == 0 && st.mem_counted == 0);
+	return (0);
+}
+
+MEM_TC(c4_counted_misuse);
+ATF_TC_BODY(c4_counted_misuse, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c4(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c4 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(rc4_over_subtract_goes_through);
+ATF_TC_BODY(rc4_over_subtract_goes_through, tc)
+{
+
+	red_case(RDOM_MUT_SUB_NO_UNDERFLOW, chk_c4, 0, "OWN_SUB(0, 101) == EINVAL");
+}
+
+/*
+ * The debug-kernel gate for the counted interface: an over-subtract panics an
+ * INVARIANTS kernel.  Ends the guest, so it runs only when asked, like M12.
+ */
+MEM_TC(c4b_over_subtract_panics);
+ATF_TC_BODY(c4b_over_subtract_panics, tc)
+{
+	int rfd, d;
+
+	if (!atf_tc_has_config_var(tc, "rdom_mem_panic"))
+		atf_tc_skip("DEFERRED_PANIC_RUN: ends the guest; run with "
+		    "KYUA_VARS=test_suites.FreeBSD.rdom_mem_panic=1");
+	need_driver();
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 0));
+	rfd = root_fd();
+	d = mkdom(rfd, "c4b", NULL);
+	ATF_REQUIRE_EQ(0, OWN_PIN(0, d));
+	ATF_REQUIRE_EQ(0, OWN_ADD(0, 100, NULL));
+	(void)OWN_SUB(0, 101);
+	atf_tc_fail("the over-subtract did not panic (not an INVARIANTS "
+	    "kernel, or the check is missing)");
+}
+
+/*
+ * The production path of the counted misuse: no INVARIANTS and no survive
+ * knob, so the over-subtract and the subtract of nothing are counted, logged
+ * and ignored, and nothing at any level moves.
+ */
+MEM_TC(c4c_production_counted_misuse);
+ATF_TC_BODY(c4c_production_counted_misuse, tc)
+{
+	u_long m0;
+	int rfd, pod, c1;
+
+	need_driver();
+	if (kernel_has_invariants())
+		atf_tc_skip("DEFERRED_PRODUCTION_KERNEL_TIER: the misuse path "
+		    "without a panic needs a kernel without INVARIANTS and with "
+		    "the test driver (a GENERIC-TEST without std.debug)");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 0));
+	rfd = root_fd();
+	pod = mkdom(rfd, "c4c", NULL);
+	c1 = mkdom(pod, "c1", NULL);
+	ATF_REQUIRE_EQ(0, OWN_PIN(0, c1));
+	ATF_REQUIRE_EQ(0, OWN_ADD(0, 100, NULL));
+	m0 = misuse_count();
+	ATF_CHECK_EQ(EINVAL, OWN_SUB(0, 101));
+	ATF_CHECK_EQ(EINVAL, OWN_SUB(0, 0));
+	ATF_CHECK_EQ(m0 + 2, misuse_count());
+	CHECK_MEM(st_of(c1), UNLIM, 100, 0, 0, 1);
+	CHECK_MEM(st_of(pod), UNLIM, 100, 0, 0, 0);
+	ATF_CHECK_EQ(100, (long)own_held(0));
+	ATF_CHECK_EQ(0, OWN_SUB(0, 100));
+	CHECK_MEM(st_of(pod), UNLIM, 0, 0, 0, 0);
+}
+
+/*
+ * An owner that unpins with bytes still held (its own bug) leaves them
+ * charged in every ancestor.  The reclaim of the domain returns them, counts
+ * a misuse and logs; with INVARIANTS the reclaim assertion fires first, so
+ * only a kernel without it runs this.
+ */
+MEM_TC(c4d_unpin_with_bytes_returns_them_to_the_ancestors);
+ATF_TC_BODY(c4d_unpin_with_bytes_returns_them_to_the_ancestors, tc)
+{
+	struct rdom_state st;
+	uint64_t cid;
+	u_long m0;
+	int rfd, pod, c1;
+
+	need_driver();
+	if (kernel_has_invariants())
+		atf_tc_skip("DEFERRED_PRODUCTION_KERNEL_TIER: the reclaim of a "
+		    "domain with bytes held panics a kernel with INVARIANTS");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.mem_misuse_survive", 0));
+	rfd = root_fd();
+	pod = mkdom(rfd, "c4d", NULL);
+	c1 = mkdom(pod, "c1", &cid);
+	ATF_REQUIRE_EQ(0, OWN_PIN(0, c1));
+	ATF_REQUIRE_EQ(0, OWN_ADD(0, 4096, NULL));
+	CHECK_MEM(st_of(pod), UNLIM, 4096, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, retire(c1, cid));
+	ATF_REQUIRE_EQ(0, close(c1));
+	ATF_REQUIRE(child_listed(pod, cid, &st));
+	m0 = misuse_count();
+	ATF_REQUIRE_EQ(0, own(RDOM_TEST_MEM_OWN_UNPIN, 0, -1, 0,
+	    RDOM_TEST_F_LEAK, NULL));
+	ATF_CHECK(!child_listed(pod, cid, &st));
+	ATF_CHECK_EQ(m0 + 1, misuse_count());
+	CHECK_MEM(st_of(pod), UNLIM, 0, 0, 0, 0);
+}
+
+
+/* ----------------------------------------------------------------- C5 --- */
+
+/*
+ * A forced charge cannot be refused and is counted where it ends above a
+ * limit.  It is not a refusal (failcnt stays), a lowering below it is EBUSY, a
+ * raise that stays under the usage is accepted, and every new charge is
+ * refused until the usage is back under the limit.
+ */
+static int
+chk_c5(int unused __unused)
+{
+	u_long oc0;
+	int rfd, d, pod, ch, free_;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c5", NULL);
+	CK(tm_limit(d, 1000) == 0);
+	CK(OWN_PIN(0, d) == 0);
+	CK(OWN_ADD(0, 900, NULL) == 0);
+	oc0 = overcommit_count();
+	/* under the limit a forced charge is an ordinary one */
+	CK(OWN_FORCE(0, 50) == 0);
+	STC(d, 950, 0);
+	CK(overcommit_count() == oc0);
+	CK(OWN_FORCE(0, 300) == 0);
+	STC(d, 1250, 1);
+	CK(overcommit_count() == oc0 + 1);
+	ST(d, 1000, 1250, 0, 0, 1);
+	CK(own_held(0) == 1250);
+	/* new charges are refused (and are refusals) while it is over */
+	CK(OWN_ADD(0, 1, NULL) == ENOMEM);
+	CK(tm_reserve(d, 0, 1, NULL) == ENOMEM);
+	ST(d, 1000, 1250, 0, 2, 1);
+	/* a lowering under the usage is refused; a raise is not */
+	CK(tm_limit(d, 999) == EBUSY);
+	ST(d, 1000, 1250, 0, 2, 1);
+	CK(tm_limit(d, 1100) == 0);
+	ST(d, 1100, 1250, 0, 2, 1);
+	CK(tm_limit(d, 1100) == 0);
+	CK(tm_limit(d, 1099) == EBUSY);
+	CK(OWN_ADD(0, 1, NULL) == ENOMEM);
+	CK(OWN_SUB(0, 250) == 0);
+	CK(OWN_ADD(0, 100, NULL) == 0);
+	CK(OWN_ADD(0, 1, NULL) == ENOMEM);
+	STC(d, 1100, 1);
+	CK(OWN_SUB_ALL(0) == 0);
+	/* each level is judged against its own limit; one call counts once */
+	pod = mkdom(rfd, "c5p", NULL);
+	ch = mkdom(pod, "c5c", NULL);
+	free_ = mkdom(rfd, "c5f", NULL);
+	CK(tm_limit(pod, 550) == 0);
+	CK(tm_limit(ch, 500) == 0);
+	CK(OWN_PIN(1, ch) == 0);
+	CK(OWN_PIN(2, free_) == 0);
+	oc0 = overcommit_count();
+	CK(OWN_FORCE(1, 600) == 0);
+	STC(ch, 600, 1);
+	STC(pod, 0, 1);
+	CK(overcommit_count() == oc0 + 1);
+	ST(pod, 550, 600, 0, 0, 0);
+	/* a level with no limit is never over */
+	CK(OWN_FORCE(2, 1 << 30) == 0);
+	STC(free_, 1 << 30, 0);
+	CK(overcommit_count() == oc0 + 1);
+	CK(OWN_SUB_ALL(1) == 0);
+	CK(OWN_SUB_ALL(2) == 0);
+	ST(pod, 550, 0, 0, 0, 0);
+	/* zero is not a charge */
+	CK(OWN_FORCE(1, 0) == EINVAL);
+	return (0);
+}
+
+MEM_TC(c5_forced_charge);
+ATF_TC_BODY(c5_forced_charge, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c5(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c5 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(rc5_forced_charge_not_counted);
+ATF_TC_BODY(rc5_forced_charge_not_counted, tc)
+{
+
+	red_case(RDOM_MUT_FORCE_NOT_COUNTED, chk_c5, 0, "STC(d)");
+}
+
+MEM_TC(rc5b_old_limit_rule);
+ATF_TC_BODY(rc5b_old_limit_rule, tc)
+{
+
+	/* the rule before E4-0: a raise is checked against the usage, too */
+	red_case(RDOM_MUT_SETLIMIT_ALWAYS, chk_c5, 0, "tm_limit(d, 1100) == 0");
+}
+
+/* ----------------------------------------------------------------- C6 --- */
+
+struct own_arg {
+	u_int		slot;
+	uint64_t	bytes;
+	int		rc;
+};
+
+static void *
+force_thread(void *arg)
+{
+	struct own_arg *a = arg;
+
+	a->rc = OWN_FORCE(a->slot, a->bytes);
+	return (NULL);
+}
+
+static void *
+add_thread(void *arg)
+{
+	struct own_arg *a = arg;
+
+	a->rc = OWN_ADD(a->slot, a->bytes, NULL);
+	return (NULL);
+}
+
+/*
+ * The Dekker order of a forced charge and a limit change.  `after`: the forcer
+ * has charged and not yet looked at the limit, so a lowering below its charge
+ * is EBUSY (the setter sees the charge).  `before`: the limit is lowered under
+ * the forcer before it charges, the lowering takes (nothing is charged yet),
+ * and the forcer, which reads the limit after its charge, counts the
+ * overcommit.
+ */
+static int
+chk_c6(int before)
+{
+	struct own_arg a;
+	pthread_t t;
+	const char *pt = before ? "debug.rdom.mem_before_cas_pause" :
+	    "debug.rdom.mem_after_cas_pause";
+	int rfd, d, e, one = 1;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c6", NULL);
+	CK(tm_limit(d, 1000) == 0);
+	CK(OWN_PIN(0, d) == 0);
+	CK(OWN_PIN(1, d) == 0);
+	CK(OWN_ADD(0, 500, NULL) == 0);
+	a = (struct own_arg){ 1, 400, -1 };
+	CK(sysctlbyname(pt, NULL, NULL, &one, sizeof(one)) == 0);
+	CK(pthread_create(&t, NULL, force_thread, &a) == 0);
+	CK(sysctl_wait(before ? "debug.rdom.mem_before_cas_pause_wait" :
+	    "debug.rdom.mem_after_cas_pause_wait", 1) == 0);
+	e = tm_limit(d, 600);
+	CK(sysctlbyname(before ? "debug.rdom.mem_before_cas_pause_release" :
+	    "debug.rdom.mem_after_cas_pause_release", NULL, NULL, &one,
+	    sizeof(one)) == 0);
+	CK(pthread_join(t, NULL) == 0);
+	CK(a.rc == 0);
+	if (before) {
+		CK(e == 0);
+		STC(d, 900, 1);
+		ST(d, 600, 900, 0, 0, 2);
+	} else {
+		CK(e == EBUSY);
+		STC(d, 900, 0);
+		ST(d, 1000, 900, 0, 0, 2);
+	}
+	return (0);
+}
+
+MEM_TC(c6a_force_then_limit_change);
+ATF_TC_BODY(c6a_force_then_limit_change, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c6(0);
+	repair_all();
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c6 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(c6b_limit_change_then_force);
+ATF_TC_BODY(c6b_limit_change_then_force, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c6(1);
+	repair_all();
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c6 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(rc6a_setter_does_not_see_the_forced_charge);
+ATF_TC_BODY(rc6a_setter_does_not_see_the_forced_charge, tc)
+{
+
+	red_case(RDOM_MUT_SETLIMIT_NOCHECK, chk_c6, 0, "e == EBUSY");
+}
+
+MEM_TC(rc6b_forcer_does_not_count);
+ATF_TC_BODY(rc6b_forcer_does_not_count, tc)
+{
+
+	red_case(RDOM_MUT_FORCE_NOT_COUNTED, chk_c6, 1, "STC(d)");
+}
+
+/* ----------------------------------------------------------------- C7 --- */
+
+/*
+ * The same two orders for a counted add, which shares the reservation's
+ * compare-and-set and validation.  `before`: the adder has read the limit and
+ * not charged; a lowering that takes makes it fail.  `after`: it has charged;
+ * a lowering below its charge is EBUSY and the add succeeds.
+ */
+static int
+chk_c7(int before)
+{
+	struct own_arg a;
+	pthread_t t;
+	int rfd, d, e, one = 1;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c7", NULL);
+	CK(tm_limit(d, 1000) == 0);
+	CK(OWN_PIN(0, d) == 0);
+	a = (struct own_arg){ 0, 600, -1 };
+	CK(sysctlbyname(before ? "debug.rdom.mem_before_cas_pause" :
+	    "debug.rdom.mem_after_cas_pause", NULL, NULL, &one,
+	    sizeof(one)) == 0);
+	CK(pthread_create(&t, NULL, add_thread, &a) == 0);
+	CK(sysctl_wait(before ? "debug.rdom.mem_before_cas_pause_wait" :
+	    "debug.rdom.mem_after_cas_pause_wait", 1) == 0);
+	e = tm_limit(d, 500);
+	CK(sysctlbyname(before ? "debug.rdom.mem_before_cas_pause_release" :
+	    "debug.rdom.mem_after_cas_pause_release", NULL, NULL, &one,
+	    sizeof(one)) == 0);
+	CK(pthread_join(t, NULL) == 0);
+	if (before) {
+		CK(e == 0);
+		CK(a.rc == ENOMEM);
+		ST(d, 500, 0, 0, 1, 1);
+		STC(d, 0, 0);
+		CK(own_held(0) == 0);
+	} else {
+		CK(e == EBUSY);
+		CK(a.rc == 0);
+		ST(d, 1000, 600, 0, 0, 1);
+		STC(d, 600, 0);
+	}
+	return (0);
+}
+
+MEM_TC(c7a_counted_add_limit_lowered_after_read);
+ATF_TC_BODY(c7a_counted_add_limit_lowered_after_read, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c7(1);
+	repair_all();
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c7 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(c7b_counted_add_limit_lowered_after_charge);
+ATF_TC_BODY(c7b_counted_add_limit_lowered_after_charge, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c7(0);
+	repair_all();
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c7 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(rc7a_counted_add_without_validation);
+ATF_TC_BODY(rc7a_counted_add_without_validation, tc)
+{
+
+	red_case(RDOM_MUT_NO_VALIDATE, chk_c7, 1, "a.rc == ENOMEM");
+}
+
+MEM_TC(rc7b_setter_does_not_see_the_counted_charge);
+ATF_TC_BODY(rc7b_setter_does_not_see_the_counted_charge, tc)
+{
+
+	red_case(RDOM_MUT_SETLIMIT_NOCHECK, chk_c7, 0, "e == EBUSY");
+}
+
+/* ----------------------------------------------------------------- C8 --- */
+
+/*
+ * A domain with counted charges and a pin outlives its handles and its
+ * retirement, and its parents with it; the last subtract and the last unpin
+ * free them.  A pin alone (no bytes) holds the domain too.
+ */
+static int
+chk_c8(int unused __unused)
+{
+	struct rdom_state st, pst;
+	uint64_t pid_, cid;
+	int rfd, p, c;
+
+	rfd = root_fd();
+	p = mkdom(rfd, "c8", &pid_);
+	c = mkdom(p, "child", &cid);
+	CK(OWN_PIN(0, c) == 0);
+	CK(OWN_ADD(0, 4096, NULL) == 0);
+	CK(retire(p, pid_) == 0);
+	CK(close(c) == 0);
+	CK(close(p) == 0);
+	/* no handle, member or jail: only the pin holds the pair */
+	CK(child_listed(rfd, pid_, &pst));
+	CK(pst.state == RDOM_STATE_RETIRED);
+	CK(pst.children == 1);
+	CK(pst.mem_committed == 4096);
+	CK(pst.handles == 0 && pst.members == 0 && pst.charges == 0);
+	CK(OWN_SUB(0, 1024) == 0);
+	CK(child_listed(rfd, pid_, &pst));
+	CK(pst.mem_committed == 3072);
+	CK(OWN_SUB_ALL(0) == 0);
+	CK(child_listed(rfd, pid_, &pst));
+	CK(pst.mem_committed == 0);
+	CK(OWN_UNPIN(0) == 0);
+	CK(!child_listed(rfd, pid_, &st));
+	/* a pin on the retired domain itself, with every handle closed */
+	p = mkdom(rfd, "c8b", &pid_);
+	CK(OWN_PIN(1, p) == 0);
+	CK(OWN_ADD(1, 8, NULL) == 0);
+	ST(p, UNLIM, 8, 0, 0, 1);
+	CK(retire(p, pid_) == 0);
+	CK(close(p) == 0);
+	CK(child_listed(rfd, pid_, &pst));
+	CK(pst.charges == 1 && pst.mem_counted == 8);
+	CK(OWN_SUB_ALL(1) == 0);
+	CK(OWN_UNPIN(1) == 0);
+	CK(!child_listed(rfd, pid_, &st));
+	return (0);
+}
+
+MEM_TC(c8_counted_pin_outlives_retirement);
+ATF_TC_BODY(c8_counted_pin_outlives_retirement, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c8(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c8 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(rc8_pin_does_not_pin_domain);
+ATF_TC_BODY(rc8_pin_does_not_pin_domain, tc)
+{
+
+	/* the kernel leaks the unpinned domain, so the late unpin is safe */
+	red_case(RDOM_MUT_CHARGES_NOT_REFS, chk_c8, 0,
+	    "child_listed(rfd, pid_, &pst)");
+}
+
+/* ----------------------------------------------------------------- C9 --- */
+
+/*
+ * The pin and the counted calls with a lock held that WITNESS knows as the VM
+ * object lock (an rwlock: nothing may sleep under it), the order E4a uses:
+ * object lock, then the charge, the subtract, and the unpin that frees a
+ * retired domain (the last count takes rdom_lock).  A reversal against
+ * rdom_lock would be a WITNESS report on the console of a kernel with it.  The
+ * driver also marks the thread as not allowed to sleep for the call, and the
+ * case checks the result of that: with a CPU policy the domain owns a group
+ * whose destroy drains a callout and may sleep, which must not happen in the
+ * unpin (kern_rdom_faultinj counts the destroys made by such a thread).
+ */
+static u_long
+cpu_nosleep_count(void)
+{
+	u_long v;
+	size_t len = sizeof(v);
+
+	ATF_REQUIRE_MSG(sysctlbyname("debug.rdom.cpu_destroy_nosleep", &v, &len,
+	    NULL, 0) == 0, "debug.rdom.cpu_destroy_nosleep: %s", strerror(errno));
+	return (v);
+}
+
+/* A CPU quota on the domain, so that it owns a group.  0 or the errno. */
+static int
+cpu_policy(int fd)
+{
+	struct rdom_policy pol;
+
+	memset(&pol, 0, sizeof(pol));
+	pol.version = RDOM_VERSION;
+	pol.size = sizeof(pol);
+	pol.fd = fd;
+	pol.knob = RDOM_KNOB_CPU_BANDWIDTH;
+	pol.value = 50 * 1000000ULL;
+	pol.value2 = 100 * 1000000ULL;
+	return (ioctl(ctl, RDOM_POLICY, &pol) == 0 ? 0 : errno);
+}
+
+static int
+chk_c9(int with_cpu)
+{
+	struct rdom_state st;
+	uint64_t pid_;
+	u_long n0;
+	int rfd, p, i;
+
+	rfd = root_fd();
+	p = mkdom(rfd, with_cpu ? "c9c" : "c9", &pid_);
+	if (with_cpu) {
+		i = cpu_policy(p);
+		if (i == EOPNOTSUPP)
+			return (-1);
+		CK(i == 0);
+	}
+	n0 = cpu_nosleep_count();
+	CK(OWN_PIN(0, p) == 0);
+	for (i = 0; i < 16; i++)
+		CK(own(RDOM_TEST_MEM_OWN_ADD, 0, -1, 4096,
+		    RDOM_TEST_F_UNDER_OBJLOCK, NULL) == 0);
+	STC(p, 16 * 4096, 0);
+	CK(own(RDOM_TEST_MEM_OWN_FORCE, 0, -1, 4096, RDOM_TEST_F_UNDER_OBJLOCK,
+	    NULL) == 0);
+	CK(own(RDOM_TEST_MEM_OWN_SUB, 0, -1, 4096, RDOM_TEST_F_UNDER_OBJLOCK,
+	    NULL) == 0);
+	CK(own(RDOM_TEST_MEM_OWN_SUB_ALL, 0, -1, 0, RDOM_TEST_F_UNDER_OBJLOCK,
+	    NULL) == 0);
+	STC(p, 0, 0);
+	/* the last count of a retired domain dropped under the lock frees it */
+	CK(retire(p, pid_) == 0);
+	CK(close(p) == 0);
+	CK(child_listed(rfd, pid_, &st));
+	CK(own(RDOM_TEST_MEM_OWN_UNPIN, 0, -1, 0, RDOM_TEST_F_UNDER_OBJLOCK,
+	    NULL) == 0);
+	CK(!child_listed(rfd, pid_, &st));
+	CK(cpu_nosleep_count() == n0);
+	return (0);
+}
+
+MEM_TC(c9_counted_under_a_vm_object_lock);
+ATF_TC_BODY(c9_counted_under_a_vm_object_lock, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c9(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c9 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(c9b_counted_unpin_frees_a_domain_with_a_cpu_group);
+ATF_TC_BODY(c9b_counted_unpin_frees_a_domain_with_a_cpu_group, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c9(1);
+	if (r == -1)
+		atf_tc_skip("DEFERRED_SCHED_TIER: no CPU bandwidth policy "
+		    "without the ULE scheduler");
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c9 failed at line %d (%s)", r, ck_failed);
+}
+
+/* ---------------------------------------------------------------- C10 --- */
+
+/*
+ * Two subtracts at once on one domain.  With the mutated subtract, the first
+ * is parked inside its read-modify-write of the charge total while the second
+ * completes, so the first overwrites the second's subtract: a lost update.
+ * Without the mutation the point is never reached and the check runs both.
+ */
+static void *
+sub_thread(void *arg)
+{
+	struct own_arg *a = arg;
+
+	a->rc = OWN_SUB(a->slot, a->bytes);
+	return (NULL);
+}
+
+static int
+chk_c10(int mut)
+{
+	struct own_arg a;
+	pthread_t t;
+	int rfd, d, one = 1;
+
+	rfd = root_fd();
+	d = mkdom(rfd, "c10", NULL);
+	CK(OWN_PIN(0, d) == 0);
+	CK(OWN_PIN(1, d) == 0);
+	CK(OWN_ADD(0, 100, NULL) == 0);
+	CK(OWN_ADD(1, 50, NULL) == 0);
+	STC(d, 150, 0);
+	a = (struct own_arg){ 0, 100, -1 };
+	if (mut)
+		CK(sysctlbyname("debug.rdom.mem_rmw_pause", NULL, NULL, &one,
+		    sizeof(one)) == 0);
+	CK(pthread_create(&t, NULL, sub_thread, &a) == 0);
+	if (mut)
+		CK(sysctl_wait("debug.rdom.mem_rmw_pause_wait", 1) == 0);
+	else
+		CK(pthread_join(t, NULL) == 0);
+	CK(OWN_SUB(1, 50) == 0);
+	if (mut) {
+		CK(sysctlbyname("debug.rdom.mem_rmw_pause_release", NULL, NULL,
+		    &one, sizeof(one)) == 0);
+		CK(pthread_join(t, NULL) == 0);
+	}
+	ST(d, UNLIM, 0, 0, 0, 2);
+	STC(d, 0, 0);
+	return (0);
+}
+
+MEM_TC(c10_concurrent_subtract);
+ATF_TC_BODY(c10_concurrent_subtract, tc)
+{
+	int r;
+
+	need_driver();
+	r = chk_c10(0);
+	ATF_REQUIRE_EQ_MSG(0, r, "chk_c10 failed at line %d (%s)", r, ck_failed);
+}
+
+MEM_TC(rc10_nonatomic_counted_subtract);
+ATF_TC_BODY(rc10_nonatomic_counted_subtract, tc)
+{
+
+	red_case(RDOM_MUT_NONATOMIC_SUB, chk_c10, 1, "ST(d)");
+}
+
+/* ---------------------------------------------------------------- C11 --- */
+
+/*
+ * Stress.  Eight threads, each one owner on one of four domains in a tree
+ * (pod; c1 and c2 below it; g below c1), add, subtract, and with `force`
+ * force charges at random.  Phase one has limits that a flipper lowers and
+ * raises: every success saw itself under the limit it was validated against,
+ * and at the end no domain holds more than its limit.  Phase two forces on
+ * small limits and holds nothing back.  Either way, at quiescence the
+ * counters are exactly what the owners hold and conserve through the tree.
+ */
+#define	C11_THREADS	8
+#define	C11_ITERS	20000
+#define	C11_DOMS	4
+
+static int c11_fd[C11_DOMS];		/* pod, c1, c2, g */
+static atomic_int c11_stop, c11_bad, c11_took, c11_refused;
+
+struct c11_worker {
+	pthread_t	thr;
+	u_int		id;
+	u_int		dom;
+	bool		force;
+	uint64_t	held;
+	uint64_t	seed;
+};
+
+static uint32_t
+c11_rnd(struct c11_worker *w)
+{
+
+	w->seed = w->seed * 6364136223846793005ULL + 1442695040888963407ULL;
+	return (w->seed >> 33);
+}
+
+static void *
+c11_run(void *arg)
+{
+	struct c11_worker *w = arg;
+	struct rdom_test_mem r;
+	uint64_t n;
+	u_int i, k;
+	int e;
+
+	for (i = 0; i < C11_ITERS; i++) {
+		k = c11_rnd(w) % 8;
+		n = 1 + c11_rnd(w) % 262144;
+		if (k < 4) {
+			e = OWN_ADD(w->id, n, &r);
+			if (e == 0) {
+				w->held += n;
+				if (r.after > r.limit)
+					atomic_fetch_add(&c11_bad, 1);
+			} else if (e != ENOMEM)
+				atomic_fetch_add(&c11_bad, 1);
+		} else if (k == 4 && w->force) {
+			if (OWN_FORCE(w->id, n) == 0)
+				w->held += n;
+			else
+				atomic_fetch_add(&c11_bad, 1);
+		} else if (k == 7 && (n & 1) != 0) {
+			if (OWN_SUB_ALL(w->id) != 0)
+				atomic_fetch_add(&c11_bad, 1);
+			w->held = 0;
+		} else if (w->held != 0) {
+			n = 1 + n % w->held;
+			if (OWN_SUB(w->id, n) != 0)
+				atomic_fetch_add(&c11_bad, 1);
+			else
+				w->held -= n;
+		}
+	}
+	return (NULL);
+}
+
+static void *
+c11_flipper(void *arg)
+{
+	uint64_t hi = (uint64_t)(uintptr_t)arg, lo = hi / 2;
+	u_int n = 0;
+	int e;
+
+	while (atomic_load(&c11_stop) == 0) {
+		e = tm_limit(c11_fd[0], (n++ & 1) ? lo : hi);
+		atomic_fetch_add(e == 0 ? &c11_took : &c11_refused, 1);
+		e = tm_limit(c11_fd[1], (n & 1) ? hi / 4 : hi / 3);
+		atomic_fetch_add(e == 0 ? &c11_took : &c11_refused, 1);
+		e = tm_limit(c11_fd[3], (n & 1) ? hi / 8 : hi / 6);
+		atomic_fetch_add(e == 0 ? &c11_took : &c11_refused, 1);
+	}
+	return (NULL);
+}
+
+static void
+c11_run_case(bool force)
+{
+	static struct c11_worker w[C11_THREADS];
+	struct rdom_state st[C11_DOMS];
+	pthread_t flip;
+	uint64_t sum[C11_DOMS], hi = 3 * 1024 * 1024;
+	u_long m0, oc0;
+	u_int i;
+	int rfd;
+
+	need_driver();
+	rfd = root_fd();
+	c11_fd[0] = mkdom(rfd, force ? "c11f" : "c11", NULL);
+	c11_fd[1] = mkdom(c11_fd[0], "c1", NULL);
+	c11_fd[2] = mkdom(c11_fd[0], "c2", NULL);
+	c11_fd[3] = mkdom(c11_fd[1], "g", NULL);
+	/* phase two: limits well under what the threads hold, never moved */
+	if (force) {
+		hi = 1024 * 1024;
+		ATF_REQUIRE_EQ(0, tm_limit(c11_fd[0], hi));
+		ATF_REQUIRE_EQ(0, tm_limit(c11_fd[3], hi / 8));
+	} else
+		ATF_REQUIRE_EQ(0, tm_limit(c11_fd[0], hi));
+	atomic_store(&c11_stop, 0);
+	atomic_store(&c11_bad, 0);
+	atomic_store(&c11_took, 0);
+	atomic_store(&c11_refused, 0);
+	m0 = misuse_count();
+	oc0 = overcommit_count();
+	for (i = 0; i < C11_THREADS; i++) {
+		w[i] = (struct c11_worker){ .id = i, .dom = i % C11_DOMS,
+		    .force = force, .seed = 0x9e3779b97f4a7c15ULL * (i + 1) };
+		ATF_REQUIRE_EQ(0, OWN_PIN(i, c11_fd[w[i].dom]));
+	}
+	if (!force)
+		ATF_REQUIRE_EQ(0, pthread_create(&flip, NULL, c11_flipper,
+		    (void *)(uintptr_t)hi));
+	for (i = 0; i < C11_THREADS; i++)
+		ATF_REQUIRE_EQ(0, pthread_create(&w[i].thr, NULL, c11_run, &w[i]));
+	for (i = 0; i < C11_THREADS; i++)
+		ATF_REQUIRE_EQ(0, pthread_join(w[i].thr, NULL));
+	atomic_store(&c11_stop, 1);
+	if (!force)
+		ATF_REQUIRE_EQ(0, pthread_join(flip, NULL));
+	ATF_CHECK_EQ(0, atomic_load(&c11_bad));
+	ATF_CHECK_EQ(m0, misuse_count());
+	dprintf(STDERR_FILENO, "c11 %s: %d limit changes took, %d refused; "
+	    "overcommit %lu\n", force ? "force" : "limits",
+	    atomic_load(&c11_took), atomic_load(&c11_refused),
+	    overcommit_count() - oc0);
+	if (!force)
+		ATF_CHECK_MSG(atomic_load(&c11_took) > 0, "no limit change took");
+	else
+		ATF_CHECK_MSG(overcommit_count() > oc0, "no charge went over");
+	/* the books of every owner agree with its thread's own */
+	memset(sum, 0, sizeof(sum));
+	for (i = 0; i < C11_THREADS; i++) {
+		ATF_CHECK_EQ_MSG(w[i].held, own_held(i), "owner %u", i);
+		sum[w[i].dom] += w[i].held;
+	}
+	for (i = 0; i < C11_DOMS; i++)
+		st[i] = st_of(c11_fd[i]);
+	/* counted is what the owners of that domain hold, exactly */
+	for (i = 0; i < C11_DOMS; i++)
+		ATF_CHECK_EQ_MSG(sum[i], st[i].mem_counted, "domain %u counted "
+		    "%ju vs held %ju", i, (uintmax_t)st[i].mem_counted,
+		    (uintmax_t)sum[i]);
+	/* and committed is conserved up the tree, with nothing reserved */
+	ATF_CHECK_EQ((uintmax_t)st[3].mem_counted, (uintmax_t)st[3].mem_committed);
+	ATF_CHECK_EQ((uintmax_t)st[2].mem_counted, (uintmax_t)st[2].mem_committed);
+	ATF_CHECK_EQ((uintmax_t)(st[1].mem_counted + st[3].mem_committed),
+	    (uintmax_t)st[1].mem_committed);
+	ATF_CHECK_EQ((uintmax_t)(st[0].mem_counted + st[1].mem_committed +
+	    st[2].mem_committed), (uintmax_t)st[0].mem_committed);
+	for (i = 0; i < C11_DOMS; i++) {
+		ATF_CHECK_EQ(0, (long)st[i].mem_reserved);
+		if (!force)
+			ATF_CHECK_MSG(st[i].mem_committed <= st[i].mem_limit,
+			    "domain %u holds %ju over its limit %ju", i,
+			    (uintmax_t)st[i].mem_committed,
+			    (uintmax_t)st[i].mem_limit);
+	}
+	/* a drain of the owners leaves nothing anywhere */
+	for (i = 0; i < C11_THREADS; i++) {
+		ATF_REQUIRE_EQ(0, OWN_SUB_ALL(i));
+		ATF_REQUIRE_EQ(0, OWN_UNPIN(i));
+	}
+	for (i = 0; i < C11_DOMS; i++) {
+		st[i] = st_of(c11_fd[i]);
+		ATF_CHECK_EQ(0, (long)st[i].mem_committed);
+		ATF_CHECK_EQ(0, (long)st[i].mem_counted);
+		ATF_CHECK_EQ(0, (long)st[i].charges);
+	}
+	ATF_CHECK_EQ(m0, misuse_count());
+}
+
+MEM_TC(c11_stress_add_sub_under_limit_changes);
+ATF_TC_BODY(c11_stress_add_sub_under_limit_changes, tc)
+{
+
+	c11_run_case(false);
+}
+
+MEM_TC(c12_stress_forced_charges);
+ATF_TC_BODY(c12_stress_forced_charges, tc)
+{
+
+	c11_run_case(true);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1449,5 +2689,34 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, m10_no_policy_pin);
 	ATF_TP_ADD_TC(tp, m11_production_kernel);
 	ATF_TP_ADD_TC(tp, m12_double_release_panics);
+	ATF_TP_ADD_TC(tp, c1_counted_arithmetic);
+	ATF_TP_ADD_TC(tp, c2_counted_limit_exact);
+	ATF_TP_ADD_TC(tp, rc2_counted_add_ignores_limit);
+	ATF_TP_ADD_TC(tp, c3_counted_hierarchy);
+	ATF_TP_ADD_TC(tp, rc3_counted_stops_at_the_domain);
+	ATF_TP_ADD_TC(tp, c4_counted_misuse);
+	ATF_TP_ADD_TC(tp, rc4_over_subtract_goes_through);
+	ATF_TP_ADD_TC(tp, c4b_over_subtract_panics);
+	ATF_TP_ADD_TC(tp, c4c_production_counted_misuse);
+	ATF_TP_ADD_TC(tp, c4d_unpin_with_bytes_returns_them_to_the_ancestors);
+	ATF_TP_ADD_TC(tp, c5_forced_charge);
+	ATF_TP_ADD_TC(tp, rc5_forced_charge_not_counted);
+	ATF_TP_ADD_TC(tp, rc5b_old_limit_rule);
+	ATF_TP_ADD_TC(tp, c6a_force_then_limit_change);
+	ATF_TP_ADD_TC(tp, c6b_limit_change_then_force);
+	ATF_TP_ADD_TC(tp, rc6a_setter_does_not_see_the_forced_charge);
+	ATF_TP_ADD_TC(tp, rc6b_forcer_does_not_count);
+	ATF_TP_ADD_TC(tp, c7a_counted_add_limit_lowered_after_read);
+	ATF_TP_ADD_TC(tp, c7b_counted_add_limit_lowered_after_charge);
+	ATF_TP_ADD_TC(tp, rc7a_counted_add_without_validation);
+	ATF_TP_ADD_TC(tp, rc7b_setter_does_not_see_the_counted_charge);
+	ATF_TP_ADD_TC(tp, c8_counted_pin_outlives_retirement);
+	ATF_TP_ADD_TC(tp, rc8_pin_does_not_pin_domain);
+	ATF_TP_ADD_TC(tp, c9_counted_under_a_vm_object_lock);
+	ATF_TP_ADD_TC(tp, c9b_counted_unpin_frees_a_domain_with_a_cpu_group);
+	ATF_TP_ADD_TC(tp, c10_concurrent_subtract);
+	ATF_TP_ADD_TC(tp, rc10_nonatomic_counted_subtract);
+	ATF_TP_ADD_TC(tp, c11_stress_add_sub_under_limit_changes);
+	ATF_TP_ADD_TC(tp, c12_stress_forced_charges);
 	return (atf_no_error());
 }

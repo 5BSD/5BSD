@@ -322,7 +322,12 @@ when there is none,
 .Pq reservations the limit refused
 and
 .Va charges
-.Pq outstanding reservations pinning this domain itself .
+.Pq outstanding reservations and pins on this domain itself ,
+.Va mem_counted
+.Pq bytes charged to this domain itself through the counted interface below
+and
+.Va mem_overcommit
+.Pq forced counted charges that left this level above its limit .
 The numbers are separate atomic loads and exact when nothing is running.
 .Pp
 The counter is a kernel interface for the virtual-memory code that will charge
@@ -355,6 +360,46 @@ It never succeeds under usage that stays.
 A contended reservation can be refused because another one that is itself
 refused held a transient charge; a reservation never succeeds above a limit,
 and no charge is ever lost or counted twice.
+.Pp
+The counted interface is for an owner that charges and uncharges in small
+units, such as the pages of one object, and has no use for a token.
+An owner takes a pin on its domain once
+.Pq a count like a reservation's, so the domain and its ancestors stay ,
+then adds and subtracts bytes against the pinned domain and subtracts all it
+added before it drops the pin.
+An add is validated against the limit of every level exactly as a
+reservation is, is committed at once, and fails with
+.Er ENOMEM
+if any limit refuses it, leaving nothing charged.
+A forced add cannot fail: it is for a caller that has no way to refuse and must
+finish its action, and every level it leaves above its limit counts one in
+.Va mem_overcommit
+.Pq the system total of such calls is Va kern.rdom.mem_overcommit .
+It is not a refusal and does not count in
+.Va mem_failcnt .
+The count is a lower bound: a forced add made while a limit change that is
+about to be refused is published sees the lowered limit and counts.
+A subtract of nothing, or of more than the domain's own
+.Va mem_counted ,
+is misuse, counted in
+.Va kern.rdom.mem_misuse ,
+ignored, and a panic with
+.Dv INVARIANTS .
+The domain keeps one total for all its owners, so an owner that subtracts more
+than it added is noticed only when the total would go below zero: each owner
+keeps its own books.
+A domain reclaimed with bytes still charged is counted as a misuse too, and
+the bytes are taken off its ancestors.
+At quiescence, for every domain,
+.Va mem_committed
+is
+.Va mem_counted
+plus the committed reservations of the domain plus the
+.Va mem_committed
+of its children.
+Only a lowering of a limit is checked against the usage: a limit that is not
+below the old one is accepted even when forced charges left the usage above it,
+and until the usage is back under the limit every new charge is refused.
 .Pp
 Nothing charges the counter in this version: the numbers stay 0 and the limit
 .Dv RDOM_MEM_UNLIMITED

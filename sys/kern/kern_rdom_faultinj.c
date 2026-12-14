@@ -43,6 +43,7 @@
 #include <sys/proc.h>
 #include <sys/rdom.h>
 #include <sys/rdom_faultinj.h>
+#include <sys/rwlock.h>
 #include <sys/sleepqueue.h>
 #include <sys/sysctl.h>
 #include <sys/file.h>
@@ -306,6 +307,171 @@ rdom_faultinj_mem_survive(void)
 
 static struct rdom_charge rdom_faultinj_slots[RDOM_TEST_SLOTS];
 
+/*
+ * Counted charge owners (slice E4-0).  An owner is a pin and a tally of the
+ * bytes it holds, the books a vm_object would keep.  A slot is used by one
+ * thread at a time (the tests own the slot ranges), so the pin pointer needs
+ * no lock; the tally is atomic because DRAIN may run beside a worker.
+ */
+struct rdom_faultinj_owner {
+	struct rdom	*fo_rd;		/* the pin; NULL: slot free */
+	uint64_t	 fo_held;
+};
+static struct rdom_faultinj_owner rdom_faultinj_owners[RDOM_TEST_OWNERS];
+
+/*
+ * Destroys of a CPU group made by a thread that may not sleep (the unpin of
+ * an owner under the object lock stand-in): the destroy drains a callout.
+ */
+static u_long rdom_faultinj_cpu_destroy_nosleep;
+SYSCTL_ULONG(_debug_rdom, OID_AUTO, cpu_destroy_nosleep, CTLFLAG_RD,
+    &rdom_faultinj_cpu_destroy_nosleep, 0,
+    "Test kernel only: CPU group destroys made where sleeping is not allowed");
+
+void
+rdom_faultinj_cpu_destroy(void)
+{
+
+	if (curthread->td_no_sleeping != 0)
+		atomic_add_long(&rdom_faultinj_cpu_destroy_nosleep, 1);
+}
+
+/* A lock WITNESS takes for the VM object lock class: see the header. */
+static struct rwlock rdom_faultinj_objlock;
+RW_SYSINIT_FLAGS(rdom_faultinj_objlock, &rdom_faultinj_objlock, "vmobject",
+    RW_DUPOK);
+
+static void
+rdom_faultinj_own_unpin(struct rdom_faultinj_owner *o)
+{
+	struct rdom *rd;
+
+	rd = o->fo_rd;
+	o->fo_rd = NULL;
+	/* A leaked pin (RDOM_TEST_F_LEAK) leaves no tally behind for the slot. */
+	atomic_store_64(&o->fo_held, 0);
+	rdom_mem_unpin(rd);
+}
+
+static void
+rdom_faultinj_own_drain(bool subtract)
+{
+	struct rdom_faultinj_owner *o;
+	u_int i;
+
+	for (i = 0; i < RDOM_TEST_OWNERS; i++) {
+		o = &rdom_faultinj_owners[i];
+		if (o->fo_rd == NULL)
+			continue;
+		if (subtract)
+			(void)rdom_mem_sub(o->fo_rd, atomic_load_64(&o->fo_held));
+		atomic_store_64(&o->fo_held, 0);
+		rdom_faultinj_own_unpin(o);
+	}
+}
+
+static int
+rdom_faultinj_own_ioctl(struct thread *td, struct rdom_test_mem *req)
+{
+	struct rdom_mem_seen seen;
+	struct rdom_faultinj_owner *o;
+	struct file *fp;
+	struct rdom *rd;
+	uint64_t held;
+	bool locked;
+	int error;
+
+	if (req->op == RDOM_TEST_MEM_OWN_ABANDON) {
+		rdom_faultinj_own_drain(false);
+		return (0);
+	}
+	if (req->slot >= RDOM_TEST_OWNERS)
+		return (EINVAL);
+	o = &rdom_faultinj_owners[req->slot];
+	if (req->op == RDOM_TEST_MEM_OWN_PIN) {
+		if (o->fo_rd != NULL)
+			return (EBUSY);
+		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+		if (error != 0)
+			return (error);
+		/* The descriptor's count is the caller's count of the pin. */
+		o->fo_rd = rdom_mem_pin(rd);
+		fdrop(fp, td);
+		/* The root domain pins nothing: its owner is a free slot. */
+		return (o->fo_rd == NULL ? ENXIO : 0);
+	}
+	if (o->fo_rd == NULL)
+		return (ENXIO);
+	if ((req->flags & ~RDOM_TEST_F_ALL) != 0)
+		return (EINVAL);
+	locked = (req->flags & RDOM_TEST_F_UNDER_OBJLOCK) != 0;
+	if (locked) {
+		rw_wlock(&rdom_faultinj_objlock);
+		/* The real object lock is an rwlock: nothing may sleep. */
+		THREAD_NO_SLEEPING();
+	}
+	error = 0;
+	switch (req->op) {
+	case RDOM_TEST_MEM_OWN_ADD:
+		bzero(&seen, sizeof(seen));
+		error = rdom_mem_add_seen(o->fo_rd, req->bytes, &seen);
+		req->after = seen.after;
+		req->limit = seen.limit;
+		if (error == 0)
+			atomic_add_64(&o->fo_held, req->bytes);
+		break;
+	case RDOM_TEST_MEM_OWN_FORCE:
+		if (req->bytes == 0 || req->bytes > RDOM_MEM_MAX) {
+			error = EINVAL;
+			break;
+		}
+		rdom_mem_add_force(o->fo_rd, req->bytes);
+		atomic_add_64(&o->fo_held, req->bytes);
+		break;
+	case RDOM_TEST_MEM_OWN_SUB:
+		/* Whatever the tally says: a test makes the over-subtract. */
+		error = rdom_mem_sub(o->fo_rd, req->bytes);
+		/* The tally cannot go below zero; the domain's count can. */
+		if (error == 0) {
+			held = atomic_load_64(&o->fo_held);
+			while (!atomic_fcmpset_64(&o->fo_held, &held,
+			    held > req->bytes ? held - req->bytes : 0))
+				;
+		}
+		break;
+	case RDOM_TEST_MEM_OWN_SUB_ALL:
+		held = atomic_load_64(&o->fo_held);
+		if (held != 0) {
+			error = rdom_mem_sub(o->fo_rd, held);
+			if (error == 0)
+				atomic_subtract_64(&o->fo_held, held);
+		}
+		break;
+	case RDOM_TEST_MEM_OWN_UNPIN:
+		if (atomic_load_64(&o->fo_held) != 0 &&
+		    (req->flags & RDOM_TEST_F_LEAK) == 0)
+			error = EBUSY;
+		else
+			rdom_faultinj_own_unpin(o);
+		break;
+	case RDOM_TEST_MEM_OWN_FORGET:
+		atomic_store_64(&o->fo_held, 0);
+		break;
+	case RDOM_TEST_MEM_OWN_STATE:
+		req->bytes = atomic_load_64(&o->fo_held);
+		req->state = 1;
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	if (locked) {
+		THREAD_SLEEPING_OK();
+		rw_wunlock(&rdom_faultinj_objlock);
+	}
+	return (error);
+}
+
 int
 rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data)
 {
@@ -329,8 +495,13 @@ rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data)
 				break;
 			}
 		}
+		if ((req->flags & RDOM_TEST_F_NO_OWNERS) == 0)
+			rdom_faultinj_own_drain(true);
 		return (0);
 	}
+	if (req->op >= RDOM_TEST_MEM_OWN_PIN &&
+	    req->op <= RDOM_TEST_MEM_OWN_ABANDON)
+		return (rdom_faultinj_own_ioctl(td, req));
 	if (req->op == RDOM_TEST_MEM_REPAIR) {
 		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
 		if (error != 0)

@@ -119,7 +119,7 @@ struct rdom_state {
 	uint64_t	mem_committed;
 	uint64_t	mem_reserved;
 	uint64_t	mem_failcnt;	/* reservations this limit refused */
-	uint64_t	charges;	/* tokens pinning this domain itself */
+	uint64_t	charges;	/* tokens and pins on this domain itself */
 	/*
 	 * CPU bandwidth (slice E2), nanoseconds.  The policy of this domain
 	 * itself (RDOM_CPU_UNLIMITED and 0 if it has none).  The statistics
@@ -135,6 +135,14 @@ struct rdom_state {
 	uint64_t	cpu_throttled_ns; /* time parked, summed over threads */
 	uint64_t	cpu_overdraw_max_ns; /* largest per-period excess so
 					   far: the measured overshoot */
+	/*
+	 * Counted memory charges (slice E4-0).  mem_counted is the bytes
+	 * charged to this domain itself through the counted interface (not
+	 * descendants'; those are in mem_committed too).  mem_overcommit
+	 * counts the forced charges that ended above this level's limit.
+	 */
+	uint64_t	mem_counted;
+	uint64_t	mem_overcommit;
 };
 
 /* RDOM_INFO (CAP_RDOM_OBSERVE). */
@@ -275,7 +283,10 @@ int	rdom_attach_preflight(struct proc *p, struct prison *ppr,
  * a sleep mutex, and then frees the domain (free(9), uifree()), so they must
  * not be called from a spin lock or a critical section, and a caller's own
  * locks must order before rdom_lock (rdom_lock is a leaf: it takes nothing
- * and the code under it sleeps on nothing).  rdom_mem_set_limit() always
+ * and the code under it sleeps on nothing).  They never sleep: the CPU group
+ * of a domain that has one is destroyed by a task (its callout drain may
+ * sleep), so a caller may hold a lock that forbids sleeping, such as a VM
+ * object's rwlock.  rdom_mem_set_limit() always
  * takes rdom_lock.  A refusal by reserve leaves the token FREE.  E4 states
  * which VM lock is held at its cancel of a failed fault.
  */
@@ -304,13 +315,78 @@ int	rdom_charge_reserve(struct rdom *rd, struct rdom_charge *c, uint64_t n);
 void	rdom_charge_commit(struct rdom_charge *c);
 void	rdom_charge_cancel(struct rdom_charge *c);
 void	rdom_charge_release(struct rdom_charge *c);
-/* EBUSY if the limit would be below committed + reserved. */
 /*
- * The comparison includes the transient charge of a reservation that is being
+ * EBUSY if the limit would be lowered below committed + reserved.  The
+ * comparison includes the transient charge of a reservation that is being
  * made and may still back out, so EBUSY can be spurious: retry.  A lowering
- * never succeeds under usage that stays.
+ * never succeeds under usage that stays.  Only a lowering is checked: a
+ * limit that is not below the current one is always accepted, even when a
+ * forced charge left the usage above it.
  */
 int	rdom_mem_set_limit(struct rdom *rd, uint64_t limit);
+
+/*
+ * Counted charges (slice E4-0): the interface for an owner that charges and
+ * uncharges in small units, one object's pages, with no token to carry.  An
+ * owner takes a pin on its domain once, adds and subtracts bytes against the
+ * pinned domain, and subtracts everything it added before it drops the pin.
+ *
+ *	rd = rdom_mem_pin(curproc->p_rdom);	(NULL: no domain; the calls
+ *	error = rdom_mem_add(rd, n);		 below are then no-ops)
+ *	rdom_mem_sub(rd, n);
+ *	rdom_mem_unpin(rd);
+ *
+ * A counted charge is committed at once: it adds to mem_committed and to
+ * mem_counted of the domain, and to mem_committed of every ancestor but the
+ * root, as a committed token does, and it is validated against the limit of
+ * every level by the same compare-and-set, fence and re-read as a reservation
+ * (rdom-e1-memory-counter.md, section 11).  Conservation, at quiescence, for
+ * every domain d:
+ *
+ *	committed(d) = counted(d) + tokens committed on d + sum committed(child)
+ *
+ * The domain does not know which owner added what: an owner that subtracts
+ * more than it added is caught only when the domain's own counted total
+ * would go below zero (misuse, below).  The owner keeps its own tally (a
+ * vm_object has resident_page_count) and asserts it before it unpins.
+ *
+ * rdom_mem_add() fails with ENOMEM if the limit of any level refuses it (that
+ * level counts a failcnt; nothing is left charged) and with EINVAL for n of 0
+ * or above RDOM_MEM_MAX.  rdom_mem_add_force() cannot fail: it charges every
+ * level whatever the limits say, and a level it leaves above its limit counts
+ * one mem_overcommit (kern.rdom.mem_overcommit counts the calls).  A caller
+ * may use it only where it cannot report a refusal and must finish the
+ * action.  A limit below the usage a forced charge made cannot be set (EBUSY
+ * on a lowering) and every new add is refused until the usage is back under
+ * it; raising a limit is never refused.  mem_overcommit is a lower bound of
+ * the forced charges that went over: one made while rdom_mem_set_limit() has
+ * published a lowering it is about to refuse sees the lowered limit and
+ * counts, so a count is not proof that the usage ever exceeded the limit that
+ * stands.  The sum of all charges is bounded by the memory of the machine, so
+ * the counters cannot wrap (only a KASSERT checks it).
+ *
+ * rdom_mem_sub() subtracts what an add or a forced add charged.  A subtract
+ * of 0, of more than RDOM_MEM_MAX, or of more than the domain's own counted
+ * total is misuse: counted in kern.rdom.mem_misuse, a KASSERT with
+ * INVARIANTS, otherwise logged and ignored with nothing changed (EINVAL is
+ * returned for a test driver; a caller has nothing to do with it).
+ *
+ * The pin takes a count in the domain like a token (rd->charges), so a retired
+ * domain and its ancestors stay allocated until it is dropped.  The caller of
+ * rdom_mem_pin() holds a count in rd.  Context as for tokens: add, force and
+ * sub take no lock and never sleep; the unpin that drops the last count of a
+ * retired domain takes rdom_lock (a leaf mutex) and frees the domain, so it
+ * needs no spin lock and no critical section held, and only locks that order
+ * before rdom_lock (a VM object's rwlock does).  It does not sleep: the free of
+ * a CPU group is made by a task.
+ */
+struct rdom *rdom_mem_pin(struct rdom *rd);
+void	rdom_mem_unpin(struct rdom *rd);
+int	rdom_mem_add(struct rdom *rd, uint64_t n);
+int	rdom_mem_add_seen(struct rdom *rd, uint64_t n,
+	    struct rdom_mem_seen *seen);
+void	rdom_mem_add_force(struct rdom *rd, uint64_t n);
+int	rdom_mem_sub(struct rdom *rd, uint64_t n);
 
 /*
  * CPU bandwidth (rdom(4), slices E2 and E2N).  ULE timeshare only.  Per
@@ -359,7 +435,8 @@ int	rdom_cpu_member_ok_locked(struct proc *p, struct rdom *tgt);
 void	rdom_cpu_moved(struct proc *p);
 int	rdom_cpu_set(struct rdom *rd, uint64_t quota, uint64_t period);
 void	rdom_cpu_fill(struct rdom_cpu *g, struct rdom_state *st);
-void	rdom_cpu_free(struct rdom_cpu *g);
+void	rdom_cpu_unhook(struct rdom_cpu *g);
+void	rdom_cpu_destroy(struct rdom_cpu *g);
 
 /* The structure the groups hang on (kern_rdom.c). */
 u_int	rdom_cpu_chain(struct rdom *start, struct rdom_cpu **out, u_int max);
@@ -396,6 +473,7 @@ int	rdom_faultinj_attach_fail(enum rdom_fi_fail point);
 struct rdom *rdom_faultinj_commit_mismatch(struct rdom *cur);
 extern u_int rdom_faultinj_mutate;
 void	rdom_faultinj_mem_repair(struct rdom *rd);
+void	rdom_faultinj_cpu_destroy(void);
 bool	rdom_faultinj_mem_survive(void);
 int	rdom_faultinj_fget(struct thread *td, int fd, struct file **fpp,
 	    struct rdom **rdp);
