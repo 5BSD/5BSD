@@ -481,7 +481,7 @@ chan_compat_ioctl(struct file *fp, struct chan_end *ce, u_long com,
 		    CHAN_COMPAT_RF_NO_MINT);
 		return (0);
 	case MAC_CAPABILITY_TERMINATE:
-		chan_compat_terminate(ce);
+		chan_compat_terminate(td, ce);
 		return (0);
 	case MAC_CAPABILITY_MINT_INSTANCE: {
 		struct mac_capability_mint_instance_args *ma = data;

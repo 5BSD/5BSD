@@ -40,6 +40,7 @@
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/jail.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -1825,6 +1826,136 @@ ATF_TC_BODY(s2_terminate_wakes_sleeper_pgrp_owner, tc)
 	s2_terminate_owner(-getpgid(0));
 }
 
+/*
+ * 13.3, no byte bound (review 1 L5): the depth is counted in messages
+ * only.  queue_depth + tx_limit messages of 8 KB each, far beyond the
+ * 64 KB a native end takes, are all accepted, and the next is EAGAIN.
+ */
+ATF_TC(s2_no_byte_bound);
+ATF_TC_HEAD(s2_no_byte_bound, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "13.3: queue_depth + tx_limit 8 KB "
+	    "messages are accepted (no byte bound), the next is EAGAIN");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+}
+ATF_TC_BODY(s2_no_byte_bound, tc)
+{
+	static char big[8192], got[8192];
+	uint32_t len;
+	int P[2], depth, i;
+
+	pair(P);
+	depth = depth_of(P[0]);
+	for (i = 0; i < depth; i++) {
+		memset(big, i & 0xff, sizeof(big));
+		ATF_REQUIRE_MSG(send_msg(P[0], big, sizeof(big)) == 0,
+		    "message %d of %d (%zu bytes queued): %s", i + 1, depth,
+		    (size_t)i * sizeof(big), strerror(errno));
+	}
+	ATF_CHECK_ERRNO(EAGAIN, send_msg(P[0], big, sizeof(big)) == -1);
+	for (i = 0; i < depth; i++) {
+		ATF_REQUIRE_MSG(recv_msg(P[1], got, sizeof(got), &len) == 0,
+		    "receive %d: %s", i, strerror(errno));
+		ATF_CHECK_EQ(sizeof(got), len);
+		ATF_CHECK_EQ_MSG((char)(i & 0xff), got[0], "message %d", i);
+	}
+	expect_empty(P[1]);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * 13.2, TERMINATE with a full queue (review 1 L3): dev forwarded tx_limit
+ * messages to the peer and held the rest in the sender's own queue, which
+ * the sender's TERMINATE drains.  The peer reads exactly the first
+ * tx_limit, in order, then ECONNRESET.
+ */
+ATF_TC(s2_terminate_drops_held_back);
+ATF_TC_HEAD(s2_terminate_drops_held_back, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "13.2: after TERMINATE the peer reads "
+	    "the first tx_limit messages of a full queue, then ECONNRESET");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+}
+ATF_TC_BODY(s2_terminate_drops_held_back, tc)
+{
+	struct mac_capability_info_args info;
+	uint32_t seq, got, len;
+	int P[2], depth, i;
+
+	pair(P);
+	memset(&info, 0, sizeof(info));
+	ATF_REQUIRE(ioctl(P[0], MAC_CAPABILITY_GETINFO, &info) == 0);
+	depth = depth_of(P[0]);
+	ATF_REQUIRE(info.tx_limit > 0 && (int)info.tx_limit < depth);
+	for (i = 0; i < depth; i++) {
+		seq = i;
+		ATF_REQUIRE_MSG(send_msg(P[0], &seq, sizeof(seq)) == 0,
+		    "message %d of %d: %s", i + 1, depth, strerror(errno));
+	}
+	ATF_REQUIRE_EQ(0, ioctl(P[0], MAC_CAPABILITY_TERMINATE));
+	for (i = 0; i < (int)info.tx_limit; i++) {
+		ATF_REQUIRE_MSG(recv_msg(P[1], &got, sizeof(got), &len) == 0,
+		    "receive %d of %u: %s", i + 1, info.tx_limit,
+		    strerror(errno));
+		ATF_CHECK_EQ_MSG((uint32_t)i, got, "message %u, want %d", got,
+		    i);
+	}
+	ATF_CHECK_ERRNO(ECONNRESET, recv_msg(P[1], &got, sizeof(got),
+	    &len) == -1);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * 13.2, a receive that cannot install the descriptors (review 1 L2): at
+ * RLIMIT_NOFILE the shim's RECVMSG fails with EMFILE and consumes the
+ * message, as dev's device receive did (chan_recv(2) keeps it, see
+ * tests/sys/kern/channel_test:recv_emfile_keeps_message).  The next
+ * receive gets the next message, and the descriptor the lost message
+ * carried is closed: the pipe it held open reads end of file.
+ */
+ATF_TC(s2_recv_emfile_consumes);
+ATF_TC_HEAD(s2_recv_emfile_consumes, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "13.2: RECVMSG at RLIMIT_NOFILE is "
+	    "EMFILE and the message is gone, its descriptor closed");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+}
+ATF_TC_BODY(s2_recv_emfile_consumes, tc)
+{
+	struct rlimit rl, low;
+	char buf[16];
+	uint32_t len;
+	int P[2], pfd[2], fd, lowest;
+
+	pair(P);
+	ATF_REQUIRE(pipe(pfd) == 0);
+	ATF_REQUIRE(send_fds(P[0], "one", 3, &pfd[1], 1, 0, 0) == 0);
+	ATF_REQUIRE(close(pfd[1]) == 0);
+	ATF_REQUIRE(send_msg(P[0], "two", 3) == 0);
+	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+	lowest = dup(0);
+	ATF_REQUIRE(lowest >= 0);
+	ATF_REQUIRE(close(lowest) == 0);
+	low = rl;
+	low.rlim_cur = lowest;
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &low) == 0);
+	fd = -1;
+	ATF_CHECK_ERRNO(EMFILE, recv_fds(P[1], buf, sizeof(buf), &len, &fd, 1,
+	    NULL, NULL, 0) == -1);
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &rl) == 0);
+	ATF_REQUIRE_MSG(recv_msg(P[1], buf, sizeof(buf), &len) == 0,
+	    "the next receive: %s", strerror(errno));
+	ATF_CHECK(len == 3 && memcmp(buf, "two", 3) == 0);
+	expect_empty(P[1]);
+	/* Blocks until the last reference to the write end is gone. */
+	ATF_CHECK_EQ(0, read(pfd[0], buf, sizeof(buf)));
+	close(pfd[0]);
+	close(P[0]);
+	close(P[1]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1851,5 +1982,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, s2_no_writable_after_eagain);
 	ATF_TP_ADD_TC(tp, s2_terminate_wakes_sleeper_process_owner);
 	ATF_TP_ADD_TC(tp, s2_terminate_wakes_sleeper_pgrp_owner);
+	ATF_TP_ADD_TC(tp, s2_no_byte_bound);
+	ATF_TP_ADD_TC(tp, s2_terminate_drops_held_back);
+	ATF_TP_ADD_TC(tp, s2_recv_emfile_consumes);
 	return (atf_no_error());
 }

@@ -49,7 +49,7 @@ int	chan_compat_recv(struct thread *td, struct chan_end *ce,
 int	chan_compat_call(struct thread *td, struct chan_end *ce, int fd,
 	    const struct chan_compat_send *cs, struct chan_msg *rep,
 	    bool nowait, sbintime_t sbt, struct chan_recv_out *ro);
-void	chan_compat_terminate(struct chan_end *ce);
+void	chan_compat_terminate(struct thread *td, struct chan_end *ce);
 
 /* sys_channel_compat.c */
 bool	chan_compat_ioctl_cmd(u_long com);

@@ -3446,11 +3446,12 @@ chan_recv_common(struct thread *td, struct chan_end *ce, struct chan_msg *m,
 {
 	struct chanpair *cp;
 	struct chan_kmsg *km;
-	bool empty, gcheld;
+	bool drop, empty, gcheld;
 	int error;
 
 	cp = ce->ce_pair;
 	km = NULL;
+	drop = false;
 	empty = false;
 	gcheld = false;
 	mtx_lock(&cp->cp_mtx);
@@ -3529,7 +3530,14 @@ chan_recv_common(struct thread *td, struct chan_end *ce, struct chan_msg *m,
 		    (uintmax_t)ce->ce_id));
 		if (error == 0 && (ce->ce_flags & CE_REVOKED) != 0)
 			error = EPERM;
-		if (error == 0) {
+		/*
+		 * The shim (S2-S5) consumes a message it could not deliver
+		 * (a copyout, a receive policy, no descriptor slot), as dev's
+		 * device receive did (13.2); chan_recv(2) keeps it queued.
+		 */
+		else if (error != 0 && rc->rc_compat)
+			drop = true;
+		if (error == 0 || drop) {
 			STAILQ_REMOVE_HEAD(&ce->ce_rcvq, km_link);
 			ce->ce_rcv_msgs--;
 			ce->ce_rcv_bytes -= km->km_charge;
@@ -3537,8 +3545,9 @@ chan_recv_common(struct thread *td, struct chan_end *ce, struct chan_msg *m,
 				ce->ce_compat.cce_msgs--;
 			empty = STAILQ_EMPTY(&ce->ce_rcvq);
 			chan_room_made_locked(ce);
-			SDT_PROBE4(chan, , , recv, ce->ce_id, km->km_kind,
-			    km->km_len, km->km_nfds);
+			if (!drop)
+				SDT_PROBE4(chan, , , recv, ce->ce_id,
+				    km->km_kind, km->km_len, km->km_nfds);
 		}
 		chan_rcvbusy_clear_locked(ce);
 	}
@@ -3560,6 +3569,9 @@ chan_recv_common(struct thread *td, struct chan_end *ce, struct chan_msg *m,
 	}
 	if (gcheld)
 		sx_sunlock(&chan_gc_lock);
+	/* No lock held: the files it carries may be the last references. */
+	if (drop)
+		chan_kmsg_free1(td, km);
 	return (error);
 }
 
@@ -4419,17 +4431,50 @@ chan_compat_call(struct thread *td, struct chan_end *ce, int fd,
 /*
  * The shim's TERMINATE, as dev's (13.2): the pair is dead for both ends.
  * Each keeps what is queued for it, then sees ECONNRESET; sends give EPIPE.
- * Not a revocation: nothing is refused with EPERM, nothing is dropped.
+ * Not a revocation: nothing is refused with EPERM.  What dev held back in
+ * the terminating instance's own queue goes: the shim messages ce sent
+ * beyond the first tx_limit still queued at its peer (dev forwarded
+ * tx_limit to the peer and kept the rest, up to queue_depth, in the
+ * sender's queue, which its revoke drains).
  */
 void
-chan_compat_terminate(struct chan_end *ce)
+chan_compat_terminate(struct thread *td, struct chan_end *ce)
 {
+	struct chan_msgq freeq;
+	struct chan_kmsg *km, *prev, *next;
 	struct chanpair *cp;
 	struct chan_end *x;
+	u_int kept, limit;
 	int i;
 
 	cp = ce->ce_pair;
+	STAILQ_INIT(&freeq);
+	limit = chan_compat_ops != NULL ? chan_compat_ops->cco_tx_limit :
+	    UINT_MAX;
 	mtx_lock(&cp->cp_mtx);
+	x = ce->ce_peer;
+	if ((x->ce_flags & CE_CLOSED) == 0) {
+		/* The head a receive is delivering is the first kept. */
+		kept = 0;
+		prev = NULL;
+		for (km = STAILQ_FIRST(&x->ce_rcvq); km != NULL; km = next) {
+			next = STAILQ_NEXT(km, km_link);
+			if (km->km_compat == NULL || kept < limit) {
+				if (km->km_compat != NULL)
+					kept++;
+				prev = km;
+				continue;
+			}
+			if (prev == NULL)
+				STAILQ_REMOVE_HEAD(&x->ce_rcvq, km_link);
+			else
+				STAILQ_REMOVE_AFTER(&x->ce_rcvq, prev, km_link);
+			x->ce_rcv_msgs--;
+			x->ce_rcv_bytes -= km->km_charge;
+			x->ce_compat.cce_msgs--;
+			STAILQ_INSERT_TAIL(&freeq, km, km_link);
+		}
+	}
 	for (i = 0; i < 2; i++) {
 		x = i == 0 ? ce : ce->ce_peer;
 		if ((x->ce_flags & (CE_CLOSED | CE_PEER_CLOSED)) != 0)
@@ -4439,4 +4484,6 @@ chan_compat_terminate(struct chan_end *ce)
 		chan_end_wake_locked(x);
 	}
 	mtx_unlock(&cp->cp_mtx);
+	/* No lock held: a carried file may be the last reference. */
+	chan_msgq_free(td, &freeq);
 }

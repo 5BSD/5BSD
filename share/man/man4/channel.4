@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 11, 2026
+.Dd December 14, 2026
 .Dt CHANNEL 4
 .Os
 .Sh NAME
@@ -372,7 +372,15 @@ and its bound of
 +
 .Va tx_limit
 messages (512 for the channel service's defaults) with no byte bound.
-Their messages are events to
+A receive whose descriptors cannot be installed fails and consumes the
+message, as the device's did.
+.Dv TERMINATE
+makes the pair dead for both ends; what each end has queued stays
+readable, except the messages the terminating end sent beyond the first
+.Va tx_limit
+its peer has not read, which the device held in the sender's own queue
+and dropped.
+The messages of such a pair are events to
 .Xr chan_recv 2 .
 Such a pair is never refused for
 .Dv RLIMIT_SBSIZE .
@@ -387,6 +395,15 @@ and the descriptor's ioctl list, not
 .Dv CAP_SEND
 or
 .Dv CAP_RECV .
+Every other
+.Nm
+end, from
+.Xr chan_pair 2 ,
+.Xr chan_connect 2
+or
+.Xr chan_accept 2 ,
+answers these commands with
+.Er ENOTTY .
 The transition ends when the libraries use the calls above; the commands
 are then removed from
 .Nm
