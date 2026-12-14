@@ -1083,7 +1083,7 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(cap_xfer_get_args), .sy_call = (sy_call_t *)sys_cap_xfer_get, .sy_auevent = AUE_CAP_XFER_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1032 = cap_xfer_get */
 	{ .sy_narg = AS(cap_cloexec_get_args), .sy_call = (sy_call_t *)sys_cap_cloexec_get, .sy_auevent = AUE_CAP_CLOEXEC_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1033 = cap_cloexec_get */
 	{ .sy_narg = AS(cap_clofork_get_args), .sy_call = (sy_call_t *)sys_cap_clofork_get, .sy_auevent = AUE_CAP_CLOFORK_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1034 = cap_clofork_get */
-	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1035 = reserved for local use */
+	{ .sy_narg = AS(mount_anon_args), .sy_call = (sy_call_t *)sys_mount_anon, .sy_auevent = AUE_MOUNT_ANON, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1035 = mount_anon */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1036 = reserved for local use */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1037 = reserved for local use */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1038 = reserved for local use */

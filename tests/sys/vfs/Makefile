@@ -2,6 +2,8 @@ PACKAGE=	tests
 
 TESTSDIR=		${TESTSBASE}/sys/vfs
 
+TESTS_SUBDIRS+=	anon
+
 ATF_TESTS_C+=	lookup_cap_dotdot
 ATF_TESTS_C+=	lookup_cap_dotdot_mount
 ATF_TESTS_C+=	ufs_suspend_atime

@@ -277,6 +277,7 @@ struct mount {
 	STAILQ_ENTRY(mount) mnt_taskqueue_link;	/* (d) our place in deferred unmount list */
 	uint64_t	mnt_taskqueue_flags;	/* (d) unmount flags passed from taskqueue */
 	unsigned int	mnt_unmount_retries;	/* (d) # of failed deferred unmount attempts */
+	struct mount_anchor *mnt_anchor;	/* anchor record, set before the mount is published */
 };
 #endif	/* _WANT_MOUNT || _KERNEL */
 
@@ -700,6 +701,15 @@ struct ovfsconf {
 #define	VFCF_FILEREVINC	0x04000000	/* va_filerev is incr. by one */
 #define	VFCF_FILEREVCT	0x08000000	/* va_filerev is set to ctime */
 #define	VFCF_OFDLOCKS	0x10000000	/* VOP_ADVLOCK supports F_OFD */
+#define	VFCF_ANON	0x40000000	/* 5BSD: mountable by mount_anon(2) */
+
+/* mount_anon(2) flags. */
+#define	MOUNT_ANON_RDONLY	0x00000001	/* read-only (MNT_RDONLY) */
+#define	MOUNT_ANON_NOEXEC	0x00000002	/* MNT_NOEXEC */
+#define	MOUNT_ANON_NOATIME	0x00000004	/* MNT_NOATIME */
+#define	MOUNT_ANON_CLOEXEC	0x00000008	/* the anchor is close-on-exec */
+#define	MOUNT_ANON_FLAGS	(MOUNT_ANON_RDONLY | MOUNT_ANON_NOEXEC | \
+				 MOUNT_ANON_NOATIME | MOUNT_ANON_CLOEXEC)
 
 typedef uint32_t fsctlop_t;
 
@@ -1111,6 +1121,43 @@ void	vfs_mount_set_parent(struct mount *, struct mount *);
 #define	VFS_ANON_FSPATH	"[anon]"
 int	vfs_mount_anon(struct thread *, const char *, struct vfsoptlist *,
 	    uint64_t, struct ucred *, struct mount **);
+/*
+ * The anchor record of an anonymous mount made by vfs_mount_anon_anchored():
+ * the mount lives as long as its anchors (descriptors on its root).  The
+ * record holds the only mount reference anchors cause; anchors hold the
+ * record.  Any successful unmount unlinks the record (ma_mp = NULL) before
+ * vfs_mount_destroy(), so no unmount waits for an anchor holder; a later
+ * last anchor only frees the record.  Lock order: mountlist_mtx, ma_mtx,
+ * the mount interlock.
+ *	(m) ma_mtx
+ *	(c) set before the mount is published, constant after
+ */
+struct mount_anchor {
+	struct mtx	ma_mtx;
+	struct mount	*ma_mp;		/* (m) NULL once the mount is gone */
+	u_int		ma_anchors;	/* (m) anchors; release at 0 */
+	u_int		ma_refs;	/* refcount(9): anchors and mount link */
+	bool		ma_orphan;	/* (m) release failed, still listed */
+	/*
+	 * (c) The release of the last anchor, given one mount reference to
+	 * consume; NULL: a forced MNT_BYCAP unmount under the kernel
+	 * credential.
+	 */
+	void		(*ma_release)(struct mount_anchor *, struct mount *,
+			    struct thread *);
+	void		*ma_arg;	/* (c) the release's own */
+};
+struct filecaps;
+struct fdinstall_prop;
+int	vfs_mount_anon_anchored(struct thread *, const char *,
+	    struct vfsoptlist *, uint64_t, struct ucred *,
+	    struct mount_anchor **);
+int	vfs_anon_anchor(struct thread *, struct mount_anchor *,
+	    struct filecaps *, const struct fdinstall_prop *, struct filecaps *,
+	    int, int *);
+void	vfs_anon_drop(struct mount_anchor *, struct thread *);
+struct ucred *vfs_anon_cred_enter(void);
+void	vfs_anon_cred_exit(struct ucred *);
 /* Last-capability-anchor release; consumes one reference on every return.
  * Only a kernel capability implementation may call this after its final
  * anchor goes away. It cannot unmount a namespace-attached or root mount. */
@@ -1287,6 +1334,7 @@ int	getfsstat(struct statfs *, long, int);
 int	getmntinfo(struct statfs **, int);
 int	lgetfh(const char *, fhandle_t *);
 int	mount(const char *, const char *, int, void *);
+int	mount_anon(const char *, struct iovec *, u_int, int, int);
 int	nmount(struct iovec *, unsigned int, int);
 int	statfs(const char *, struct statfs *);
 int	unmount(const char *, int);

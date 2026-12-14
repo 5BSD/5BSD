@@ -337,6 +337,8 @@ struct user {
 #define	KF_FLAG_CLOEXEC_LOCKED	0x00200000
 #define	KF_FLAG_CLOFORK_ONCE	0x00400000
 #define	KF_FLAG_CLOFORK_LOCKED	0x00800000
+/* An anonymous mount's anchor (mount_anon(2)): its close unmounts. */
+#define	KF_FLAG_ANON_ANCHOR	0x01000000
 
 /*
  * Old format.  Has variable hidden padding due to alignment.

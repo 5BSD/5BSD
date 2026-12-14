@@ -116,6 +116,8 @@
 #define	PS_FST_FFLAG_CLOEXEC_LOCKED	0x00080000
 #define	PS_FST_FFLAG_CLOFORK_ONCE	0x00100000
 #define	PS_FST_FFLAG_CLOFORK_LOCKED	0x00200000
+/* An anonymous mount's anchor (mount_anon(2)). */
+#define	PS_FST_FFLAG_ANON_ANCHOR	0x00400000
 
 #if !defined(__ILP32__) && !defined(__riscv)
 /* Target architecture supports 32-bit compat */

@@ -3872,6 +3872,17 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 2;
 		break;
 	}
+	/* mount_anon */
+	case 1035: {
+		struct mount_anon_args *p = params;
+		uarg[a++] = (intptr_t)p->fstype; /* const char * */
+		uarg[a++] = (intptr_t)p->iovp; /* struct iovec * */
+		uarg[a++] = p->iovcnt; /* u_int */
+		iarg[a++] = p->lowerfd; /* int */
+		iarg[a++] = p->flags; /* int */
+		*n_args = 5;
+		break;
+	}
 	/* rdom_join */
 	case 1040: {
 		struct rdom_join_args *p = params;
@@ -10377,6 +10388,28 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* mount_anon */
+	case 1035:
+		switch (ndx) {
+		case 0:
+			p = "userland const char *";
+			break;
+		case 1:
+			p = "userland struct iovec *";
+			break;
+		case 2:
+			p = "u_int";
+			break;
+		case 3:
+			p = "int";
+			break;
+		case 4:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
 	/* rdom_join */
 	case 1040:
 		switch (ndx) {
@@ -12599,6 +12632,11 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* cap_clofork_get */
 	case 1034:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* mount_anon */
+	case 1035:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;

@@ -1,7 +1,7 @@
 .\" Garrett A. Wollman, September 1994
 .\" This file is in the public domain.
 .\"
-.Dd December 28, 2020
+.Dd December 6, 2026
 .Dt LSVFS 1
 .Os
 .Sh NAME
@@ -42,6 +42,10 @@ the number of references to this VFS; i.e., the number of currently
 mounted file systems of this type
 .It Flags
 flag bits.
+.Dq anonymous
+marks a file system
+.Xr mount_anon 2
+can mount.
 .El
 .Sh EXAMPLES
 Show information about the
@@ -61,6 +65,7 @@ $ mount -t ufs | wc -l
 .Ed
 .Sh SEE ALSO
 .Xr mount 2 ,
+.Xr mount_anon 2 ,
 .Xr getvfsbyname 3 ,
 .Xr mount 8
 .Sh HISTORY

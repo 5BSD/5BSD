@@ -33,6 +33,7 @@ static struct flaglist {
 	{ .flag = VFCF_UNICODE, .str = "unicode", },
 	{ .flag = VFCF_JAIL, .str = "jail", },
 	{ .flag = VFCF_DELEGADMIN, .str = "delegated-administration", },
+	{ .flag = VFCF_ANON, .str = "anonymous", },
 };
 
 static const char *fmt_flags(int);

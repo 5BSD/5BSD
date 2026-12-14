@@ -611,6 +611,8 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
 			xo_emit("{elq:fd_flags/direct_io}");
 		if (fst->fs_fflags & PS_FST_FFLAG_HASLOCK)
 			xo_emit("{elq:fd_flags/lock_held}");
+		if (fst->fs_fflags & PS_FST_FFLAG_ANON_ANCHOR)
+			xo_emit("{elq:fd_flags/anon_anchor}");
 		xo_close_list("fd_flags");
 
 		if ((procstat_opts & PS_OPT_CAPABILITIES) == 0) {
