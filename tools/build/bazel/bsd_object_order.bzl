@@ -21,5 +21,5 @@ def ordered_objects(files, names):
             fail("ambiguous object basename: " + name)
         indexed[name] = file
     if sorted(indexed) != sorted(names):
-        fail("explicit object order must cover the complete object inventory")
+        fail("explicit object order must cover the complete object inventory; found " + str(sorted(indexed.keys())) + ", expected " + str(sorted(names)))
     return [indexed[name] for name in names]
