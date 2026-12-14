@@ -62,7 +62,10 @@
 #define	RDOM_MUT_VM_COUNT_IN_TRAP	0x4000	/* oomerr counted at any trap result */
 #define	RDOM_MUT_VM_DEFER_REFUSES	0x8000	/* a failed deferred page reports a
 						   limit refusal (the old test) */
-#define	RDOM_MUT_VM_ANY			0xffff
+#define	RDOM_MUT_VM_COALESCE_ANY	0x10000	/* a new mapping extends an
+						   adjacent object of another
+						   owner (the old behaviour) */
+#define	RDOM_MUT_VM_ANY			0x1ffff
 
 #define	RDOM_TEST_MEM_RESERVE	1	/* fd, slot, bytes; out: seen */
 #define	RDOM_TEST_MEM_COMMIT	2	/* slot */

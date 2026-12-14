@@ -1879,6 +1879,16 @@ vm_map_insert1(vm_map_t map, vm_object_t object, vm_ooffset_t offset,
 	    prev_entry->end == start && (prev_entry->cred == cred ||
 	    (prev_entry->object.vm_object != NULL &&
 	    prev_entry->object.vm_object->cred == cred)) &&
+	    /*
+	     * A new mapping does not extend an object that another domain
+	     * owns (rdom(4)): the pages would be charged to the old owner, or
+	     * to nobody, instead of to the owner of this map.  An entry
+	     * without an object yet gets its object, owned by the map's owner,
+	     * when it is first touched.
+	     */
+	    (prev_entry->object.vm_object == NULL ||
+	    prev_entry->object.vm_object->vm_rdom == vm_map_owner(map) ||
+	    RDOM_MUT_VM(RDOM_MUT_VM_COALESCE_ANY)) &&
 	    vm_object_coalesce(prev_entry->object.vm_object,
 	    prev_entry->offset,
 	    (vm_size_t)(prev_entry->end - prev_entry->start),

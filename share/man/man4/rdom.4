@@ -457,6 +457,11 @@ before it executes takes the new domain into its address space, and
 every object made afterwards is owned by it; objects made before keep their
 owners, and pages touched later in them are charged to the owner they have
 .Pq none, for a process that was in no domain .
+A new mapping that would extend an adjacent object of another owner
+.Pq an anonymous mapping next to one made before the join
+does not: it gets an object of its own, owned by the domain of the address space,
+so memory a joined process maps afterwards is charged to its domain whether or
+not it executes.
 An address space shared with another process
 .Pq Xr vfork 2 , Xr rfork 2 Dv RFMEM ,
 Linux
@@ -487,6 +492,16 @@ kernel allocations, socket and pipe buffers, page tables, swap space, and
 device memory.
 A limit does not reclaim: a process at its limit is refused, and nothing is
 paged out or killed to make room.
+Pages that a process gives up with
+.Xr madvise 2
+.Dv MADV_FREE ,
+or with
+.Dv MADV_DONTNEED
+after writing them, stay resident and charged until the page daemon frees them,
+which it does not without memory pressure, and a limit exists only without swap.
+A process that purges its memory this way, as Go and jemalloc do, can reach its
+limit earlier than on Linux, where the memory returns to the cgroup at once.
+Reclaim of such pages comes with a later change.
 A limit cannot be lowered below the usage
 .Pq Er EBUSY .
 .Pp

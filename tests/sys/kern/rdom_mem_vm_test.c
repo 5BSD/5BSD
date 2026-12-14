@@ -71,6 +71,7 @@
 #define	M_WALK_UP		RDOM_MUT_VM_WALK_UP_CHAIN
 #define	M_COUNT_IN_TRAP		RDOM_MUT_VM_COUNT_IN_TRAP
 #define	M_DEFER_REFUSES		RDOM_MUT_VM_DEFER_REFUSES
+#define	M_COALESCE_ANY		RDOM_MUT_VM_COALESCE_ANY
 
 /* The VM_ALLOC_* bits the driver passes on (sys/vm/vm_page.h). */
 #define	A_DEFER			0x0004
@@ -2432,12 +2433,12 @@ child_prejoin2(int rd, int wr, void *argv)
 	if (rjoin(j->fd) != 0)
 		_exit(93);
 	/*
-	 * MAP_NOCORE keeps the new mapping from merging with the old one: an
-	 * adjacent compatible mapping would extend the old object, whose
-	 * owner is nobody (documented).
+	 * Adjacent to the old mapping and compatible with it: the new memory
+	 * still gets an object of its own, owned by the domain, because a
+	 * mapping does not extend an object another owner has (M2, p15b).
 	 */
 	new = mmap(NULL, 8 * pgsz, PROT_READ | PROT_WRITE,
-	    MAP_ANON | MAP_PRIVATE | MAP_NOCORE, -1, 0);
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
 	if (new == MAP_FAILED)
 		_exit(94);
 	touch(old, 4, 1, &res);
@@ -2706,11 +2707,11 @@ ATF_TC_BODY(rp21_deferred_failure_refuses, tc)
 }
 
 /*
- * M2 of review 1, awaiting the owner's decision: after a join without exec a
- * new mapping adjacent to an old one extends the old object and so belongs to
- * the old owner (here nobody): it is not charged.  The pin states the
- * intended behaviour (charged) and is an expected failure until the owner
- * decides; it must then flip, and p15's MAP_NOCORE can go.
+ * M2 of review 1 (owner's decision: refuse coalescing across owners): after a
+ * join without exec a new mapping adjacent to an old one does not extend the
+ * old object, whose owner is nobody; it gets an object of the domain's own and
+ * is charged.  The twin turns the rule off (RDOM_MUT_VM_COALESCE_ANY): the new
+ * pages then go into the old object and are not charged.
  */
 static void
 child_coalesce(int rd, int wr, void *argv)
@@ -2739,8 +2740,8 @@ child_coalesce(int rd, int wr, void *argv)
 	(void)hear(rd);
 }
 
-VM_TC(p15b_coalesced_mapping_is_charged);
-ATF_TC_BODY(p15b_coalesced_mapping_is_charged, tc)
+static void
+coalesce_case(bool twin)
 {
 	struct joinarg j;
 	struct child c;
@@ -2748,27 +2749,48 @@ ATF_TC_BODY(p15b_coalesced_mapping_is_charged, tc)
 	int rfd, d;
 
 	need_driver();
-	atf_tc_expect_fail("M2: a new mapping that coalesces with a pre-join "
-	    "object keeps the old owner; awaiting the owner's decision");
 	rfd = root_fd();
-	d = mkdom(rfd, "p15b");
+	d = mkdom(rfd, twin ? "rp15b" : "p15b");
 	j.fd = d;
 	c = spawn(-1, child_coalesce, &j);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
+	if (twin)
+		mutate(M_COALESCE_ANY);
 	child_say(&c, 'G');
 	r = child_result(&c);
+	mutate(0);
 	ATF_CHECK_EQ(4, r.ok);
-	ATF_CHECK_EQ_MSG(4 * pgsz, (long)counted(d), "counted %ju",
-	    (uintmax_t)counted(d));
+	if (twin)
+		ATF_CHECK_EQ_MSG(0, (long)counted(d), "counted %ju: charged "
+		    "although the old rule is on", (uintmax_t)counted(d));
+	else
+		ATF_CHECK_EQ_MSG(4 * pgsz, (long)counted(d), "counted %ju",
+		    (uintmax_t)counted(d));
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 }
 
+VM_TC(p15b_coalesced_mapping_is_charged);
+ATF_TC_BODY(p15b_coalesced_mapping_is_charged, tc)
+{
+
+	coalesce_case(false);
+}
+
+VM_TC(rp15b_coalescing_across_owners);
+ATF_TC_BODY(rp15b_coalescing_across_owners, tc)
+{
+
+	coalesce_case(true);
+}
+
 /*
- * M3 of review 1, awaiting the owner's decision: MADV_FREE leaves the pages
- * resident and charged until the page daemon frees them, which it does not
- * without pressure.  The pin states the V5 claim (the charge is returned) as
- * an expected failure.
+ * M3 of review 1 (owner's decision: a documented v1 difference, no kernel
+ * change): MADV_FREE and MADV_DONTNEED of dirty pages leave them resident and
+ * charged until the page daemon frees them, which it does not without
+ * pressure, and a limit exists only without swap (no reclaim before E4b).  The
+ * case pins that behaviour: the charge stays.  A reclaim or a purge would flip
+ * it on purpose.
  */
 static void
 child_madv(int rd, int wr, void *argv __unused)
@@ -2787,10 +2809,16 @@ child_madv(int rd, int wr, void *argv __unused)
 	res.ok = madvise(p, 16 * pgsz, MADV_FREE) == 0;
 	send_result(wr, &res);
 	(void)hear(rd);
+	/* Dirty them again, then MADV_DONTNEED. */
+	memset(&res, 0, sizeof(res));
+	touch(p, 16, 0, &res);
+	res.ok = madvise(p, 16 * pgsz, MADV_DONTNEED) == 0;
+	send_result(wr, &res);
+	(void)hear(rd);
 }
 
-VM_TC(p22_madv_free_returns_the_charge);
-ATF_TC_BODY(p22_madv_free_returns_the_charge, tc)
+VM_TC(p22_madv_free_keeps_the_charge);
+ATF_TC_BODY(p22_madv_free_keeps_the_charge, tc)
 {
 	struct child c;
 	struct result r;
@@ -2798,19 +2826,23 @@ ATF_TC_BODY(p22_madv_free_returns_the_charge, tc)
 	int rfd, d;
 
 	need_driver();
-	atf_tc_expect_fail("M3: MADV_FREE pages stay resident and charged; "
-	    "awaiting the owner's decision");
 	rfd = root_fd();
 	d = mkdom(rfd, "p22");
 	c = spawn(d, child_madv, NULL);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
 	before = counted(d);
+	ATF_CHECK_MSG(before >= 16 * (uint64_t)pgsz, "counted %ju",
+	    (uintmax_t)before);
 	child_say(&c, 'G');
 	r = child_result(&c);
 	ATF_CHECK_EQ(1, r.ok);
-	ATF_CHECK_MSG(counted(d) + 16 * (uint64_t)pgsz <= before,
-	    "counted %ju before %ju: the charge was not returned",
+	ATF_CHECK_EQ_MSG(before, counted(d), "MADV_FREE: counted %ju before %ju",
 	    (uintmax_t)counted(d), (uintmax_t)before);
+	child_say(&c, 'G');
+	r = child_result(&c);
+	ATF_CHECK_EQ(1, r.ok);
+	ATF_CHECK_EQ_MSG(before, counted(d), "dirty MADV_DONTNEED: counted %ju "
+	    "before %ju", (uintmax_t)counted(d), (uintmax_t)before);
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 }
@@ -3092,7 +3124,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p21_deferred_failure_is_not_a_refusal);
 	ATF_TP_ADD_TC(tp, rp21_deferred_failure_refuses);
 	ATF_TP_ADD_TC(tp, p15b_coalesced_mapping_is_charged);
-	ATF_TP_ADD_TC(tp, p22_madv_free_returns_the_charge);
+	ATF_TP_ADD_TC(tp, rp15b_coalescing_across_owners);
+	ATF_TP_ADD_TC(tp, p22_madv_free_keeps_the_charge);
 	ATF_TP_ADD_TC(tp, p19_upgrade_only_mprotect);
 	ATF_TP_ADD_TC(tp, s1_swap_and_limits_exclude);
 	ATF_TP_ADD_TC(tp, s2_swapon_first_then_setter);
