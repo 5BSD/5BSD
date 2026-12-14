@@ -62,6 +62,8 @@
  *	Virtual memory mapping module.
  */
 
+#include "opt_rdom.h"
+
 #include <sys/param.h>
 #include <sys/limits.h>
 #include <sys/systm.h>
@@ -71,6 +73,7 @@
 #include <sys/lock.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
+#include <sys/rdom.h>
 #include <sys/vmmeter.h>
 #include <sys/mman.h>
 #include <sys/vnode.h>
@@ -370,6 +373,8 @@ vmspace_zdtor(void *mem, int size, void *arg)
 	    ("vmspace %p nentries == %d on free", vm, vm->vm_map.nentries));
 	KASSERT(vm->vm_map.size == 0,
 	    ("vmspace %p size == %ju on free", vm, (uintmax_t)vm->vm_map.size));
+	KASSERT(vm->vm_rdom == NULL,
+	    ("vmspace %p owner %p on free", vm, vm->vm_rdom));
 }
 #endif	/* INVARIANTS */
 
@@ -391,6 +396,7 @@ vmspace_alloc(vm_offset_t min, vm_offset_t max, pmap_pinit_t pinit)
 	CTR1(KTR_VM, "vmspace_alloc: %p", vm);
 	_vm_map_init(&vm->vm_map, vmspace_pmap(vm), min, max);
 	refcount_init(&vm->vm_refcnt, 1);
+	vm->vm_rdom = NULL;
 	vm->vm_shm = NULL;
 	vm->vm_swrss = 0;
 	vm->vm_tsize = 0;
@@ -439,6 +445,9 @@ vmspace_dofree(struct vmspace *vm)
 
 	pmap_release(vmspace_pmap(vm));
 	vm->vm_map.pmap = NULL;
+	/* The objects of the map are gone: nothing is charged to the owner. */
+	rdom_mem_unpin(vm->vm_rdom);
+	vm->vm_rdom = NULL;
 	uma_zfree(vmspace_zone, vm);
 }
 
@@ -2692,12 +2701,45 @@ vm_map_try_merge_entries(vm_map_t map, vm_map_entry_t prev_entry,
 }
 
 /*
+ * The owner of the objects made for a map (rdom(4), E4a): the domain pinned by
+ * its vmspace, none for a kernel map.  The map is locked.
+ */
+struct rdom *
+vm_map_owner(vm_map_t map)
+{
+
+	if (vm_map_is_system(map))
+		return (NULL);
+	if (RDOM_MUT_VM(RDOM_MUT_VM_OWNER_FROM_CURPROC))
+		return (curproc->p_rdom);
+	return (__containerof(map, struct vmspace, vm_map)->vm_rdom);
+}
+
+/*
+ * Make `owner` the owner of the objects made for the vmspace from now on
+ * (an exec that keeps its vmspace, the sync of a process that joined a
+ * domain).  The map is write locked.  The old owner's pin is returned and is
+ * dropped by the caller after it unlocks the map; the objects already made keep
+ * theirs.
+ */
+struct rdom *
+vmspace_set_owner(struct vmspace *vm, struct rdom *owner)
+{
+	struct rdom *old;
+
+	VM_MAP_ASSERT_LOCKED(&vm->vm_map);
+	old = vm->vm_rdom;
+	vm->vm_rdom = rdom_mem_pin(owner);
+	return (old);
+}
+
+/*
  *	vm_map_entry_back:
  *
  *	Allocate an object to back a map entry.
  */
 static inline void
-vm_map_entry_back(vm_map_entry_t entry)
+vm_map_entry_back(vm_map_t map, vm_map_entry_t entry)
 {
 	vm_object_t object;
 
@@ -2706,7 +2748,7 @@ vm_map_entry_back(vm_map_entry_t entry)
 	KASSERT((entry->eflags & MAP_ENTRY_IS_SUB_MAP) == 0,
 	    ("map entry %p is a submap", entry));
 	object = vm_object_allocate_anon(atop(entry->end - entry->start), NULL,
-	    entry->cred);
+	    entry->cred, vm_map_owner(map));
 	entry->object.vm_object = object;
 	entry->offset = 0;
 	entry->cred = NULL;
@@ -2729,7 +2771,7 @@ vm_map_entry_charge_object(vm_map_t map, vm_map_entry_t entry)
 	object = entry->object.vm_object;
 	if (object == NULL && !vm_map_is_system(map) &&
 	    (entry->eflags & MAP_ENTRY_GUARD) == 0)
-		vm_map_entry_back(entry);
+		vm_map_entry_back(map, entry);
 	else if (object != NULL &&
 	    ((entry->eflags & MAP_ENTRY_NEEDS_COPY) == 0) &&
 	    entry->cred != NULL) {
@@ -3172,12 +3214,15 @@ vm_map_protect(vm_map_t map, vm_offset_t start, vm_offset_t end,
 	vm_map_entry_t entry, first_entry, in_tran, prev_entry;
 	vm_object_t obj;
 	struct ucred *cred;
+	struct vm_rdom_credit rdom_credit;
+	struct rdom *rdom_owner;
 	vm_offset_t orig_start;
-	vm_prot_t check_prot, max_prot, old_prot;
+	vm_prot_t check_prot, max_prot, new_final, old_prot;
 	int rv;
 
 	if (start == end)
 		return (KERN_SUCCESS);
+	rdom_credit.n = 0;
 
 	if (CONTAINS_BITS(flags, VM_MAP_PROTECT_SET_PROT |
 	    VM_MAP_PROTECT_SET_MAXPROT) &&
@@ -3283,8 +3328,36 @@ again:
 	    entry = vm_map_entry_succ(entry)) {
 		rv = vm_map_clip_end(map, entry, end);
 		if (rv != KERN_SUCCESS) {
+			vm_rdom_credit_release(&rdom_credit);
 			vm_map_unlock(map);
 			return (rv);
+		}
+
+		/*
+		 * A user wired entry that gains write access has its pages
+		 * copied at once in the loop below, which cannot be refused:
+		 * charge them to the owner now, and stop here if it refuses.
+		 * (The condition is the one of the call of
+		 * vm_fault_copy_entry() below.)
+		 */
+		new_final = entry->protection;
+		if ((flags & VM_MAP_PROTECT_SET_MAXPROT) != 0)
+			new_final &= new_maxprot;
+		if ((flags & VM_MAP_PROTECT_SET_PROT) != 0)
+			new_final = new_prot;
+		if ((entry->eflags & MAP_ENTRY_USER_WIRED) != 0 &&
+		    (new_final & VM_PROT_WRITE) != 0 &&
+		    (entry->protection & VM_PROT_WRITE) == 0 &&
+		    (entry->eflags & MAP_ENTRY_GUARD) == 0) {
+			uint64_t npages = vm_rdom_copy_pages(map, entry, true,
+			    &rdom_owner);
+			if (rdom_owner != NULL && npages != 0 &&
+			    vm_rdom_credit_add(&rdom_credit, rdom_owner,
+			    npages * PAGE_SIZE) != 0) {
+				rv = KERN_RESOURCE_SHORTAGE;
+				end = entry->end;
+				break;
+			}
 		}
 
 		if ((flags & VM_MAP_PROTECT_SET_PROT) == 0 ||
@@ -3370,7 +3443,8 @@ again:
 		if ((entry->eflags & MAP_ENTRY_USER_WIRED) != 0 &&
 		    (entry->protection & VM_PROT_WRITE) != 0 &&
 		    (old_prot & VM_PROT_WRITE) == 0)
-			vm_fault_copy_entry(map, map, entry, entry, NULL);
+			vm_fault_copy_entry(map, map, entry, entry, NULL,
+			    &rdom_credit);
 
 		/*
 		 * When restricting access, update the physical map.  Worry
@@ -3387,6 +3461,7 @@ again:
 	}
 	vm_map_try_merge_entries(map, prev_entry, entry);
 	vm_map_unlock(map);
+	vm_rdom_credit_release(&rdom_credit);
 	if (rv == KERN_SUCCESS && (flags & VM_MAP_PROTECT_SET_PROT) != 0 &&
 	    (new_prot & VM_PROT_EXECUTE) != 0)
 		SDT_PROBE3(vm, , , mprotect__exec, orig_start, end, new_prot);
@@ -4626,7 +4701,8 @@ vm_map_copy_entry(
 	vm_map_t dst_map,
 	vm_map_entry_t src_entry,
 	vm_map_entry_t dst_entry,
-	vm_ooffset_t *fork_charge)
+	vm_ooffset_t *fork_charge,
+	struct vm_rdom_credit *credit)
 {
 	vm_object_t src_object;
 	vm_map_entry_t fake_entry;
@@ -4714,8 +4790,21 @@ vm_map_copy_entry(
 		 * page faults.  The new pages are pageable.
 		 */
 		vm_fault_copy_entry(dst_map, src_map, dst_entry, src_entry,
-		    fork_charge);
+		    fork_charge, credit);
 	}
+}
+
+/*
+ * Does vm_map_copy_entry() copy the pages of this entry at once (wired and
+ * writable, or pinned for I/O) instead of sharing the object copy-on-write?
+ */
+static inline bool
+vm_map_copy_entry_copies(vm_map_entry_t entry)
+{
+
+	return ((entry->eflags & MAP_ENTRY_IS_SUB_MAP) == 0 &&
+	    (entry->io_pin_count != 0 || (entry->wired_count != 0 &&
+	    (entry->protection & VM_PROT_WRITE) != 0)));
 }
 
 /*
@@ -4768,9 +4857,12 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 	vm_map_t new_map, old_map;
 	vm_map_entry_t new_entry, old_entry;
 	vm_object_t object;
+	struct vm_rdom_credit credit;
+	uint64_t bytes;
 	int error, locked __diagused;
 	vm_inherit_t inh;
 
+	credit.n = 0;
 	old_map = &vm1->vm_map;
 	/* Copy immutable fields of vm1 to vm2. */
 	vm2 = vmspace_alloc(vm_map_min(old_map), vm_map_max(old_map),
@@ -4786,15 +4878,45 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 	vm_map_lock(old_map);
 	if (old_map->busy)
 		vm_map_wait_busy(old_map);
+	/* The child's memory is paid for by whoever paid for the parent's. */
+	vm2->vm_rdom = rdom_mem_pin(vm1->vm_rdom);
 	new_map = &vm2->vm_map;
 	locked = vm_map_trylock(new_map); /* trylock to silence WITNESS */
 	KASSERT(locked, ("vmspace_fork: lock failed"));
+
+	/*
+	 * The entries that are copied at once (wired memory, which cannot
+	 * be copied on write) are copied by a loop that holds locks and
+	 * cannot be refused: they are charged to the new owner first, all
+	 * of them, and a limit that refuses fails the fork (ENOMEM) before
+	 * anything is copied.  Each page copied takes its charge out of it.
+	 */
+	if (vm2->vm_rdom != NULL) {
+		bytes = 0;
+		VM_MAP_ENTRY_FOREACH(old_entry, old_map) {
+			inh = old_entry->inheritance;
+			if ((old_entry->eflags & MAP_ENTRY_GUARD) != 0 &&
+			    inh != VM_INHERIT_NONE)
+				inh = VM_INHERIT_COPY;
+			if (inh == VM_INHERIT_COPY &&
+			    vm_map_copy_entry_copies(old_entry))
+				bytes += old_entry->end - old_entry->start;
+		}
+		if (vm_rdom_credit_add(&credit, vm2->vm_rdom, bytes) != 0) {
+			sx_xunlock(&old_map->lock);
+			sx_xunlock(&new_map->lock);
+			vm_map_process_deferred();
+			vmspace_free(vm2);
+			return (NULL);
+		}
+	}
 
 	error = pmap_vmspace_copy(new_map->pmap, old_map->pmap);
 	if (error != 0) {
 		sx_xunlock(&old_map->lock);
 		sx_xunlock(&new_map->lock);
 		vm_map_process_deferred();
+		vm_rdom_credit_release(&credit);
 		vmspace_free(vm2);
 		return (NULL);
 	}
@@ -4823,7 +4945,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			 */
 			object = old_entry->object.vm_object;
 			if (object == NULL) {
-				vm_map_entry_back(old_entry);
+				vm_map_entry_back(old_map, old_entry);
 				object = old_entry->object.vm_object;
 			}
 
@@ -4838,7 +4960,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 				    old_entry->end - old_entry->start,
 				    old_entry->cred,
 				    /* Transfer the second reference too. */
-				    true);
+				    true, vm_map_owner(old_map));
 				old_entry->eflags &= ~MAP_ENTRY_NEEDS_COPY;
 				old_entry->cred = NULL;
 
@@ -4942,7 +5064,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 			vm_map_entry_link(new_map, new_entry);
 			vmspace_map_entry_forked(vm1, vm2, new_entry);
 			vm_map_copy_entry(old_map, new_map, old_entry,
-			    new_entry, fork_charge);
+			    new_entry, fork_charge, &credit);
 			vm_map_entry_set_vnode_text(new_entry, true);
 			break;
 
@@ -4985,6 +5107,7 @@ vmspace_fork(struct vmspace *vm1, vm_ooffset_t *fork_charge)
 	sx_xunlock(&old_map->lock);
 	sx_xunlock(&new_map->lock);
 	vm_map_process_deferred();
+	vm_rdom_credit_release(&credit);
 
 	return (vm2);
 }
@@ -5350,6 +5473,9 @@ vmspace_exec(struct proc *p, vm_offset_t minuser, vm_offset_t maxuser)
 	if (newvmspace == NULL)
 		return (ENOMEM);
 	newvmspace->vm_swrss = oldvmspace->vm_swrss;
+	/* The process is single threaded in exec: its domain is its own. */
+	newvmspace->vm_rdom = rdom_mem_pin(
+	    (struct rdom *)atomic_load_acq_ptr((volatile uintptr_t *)&p->p_rdom));
 	/*
 	 * This code is written like this for prototype purposes.  The
 	 * goal is to avoid running down the vmspace here, but let the
@@ -5548,7 +5674,8 @@ RetryLookupLocked:
 			}
 			eobject = entry->object.vm_object;
 			vm_object_shadow(&entry->object.vm_object,
-			    &entry->offset, size, entry->cred, false);
+			    &entry->offset, size, entry->cred, false,
+			    vm_map_owner(map));
 			if (eobject == entry->object.vm_object) {
 				/*
 				 * The object was not shadowed.
@@ -5576,7 +5703,7 @@ RetryLookupLocked:
 		if (vm_map_lock_upgrade(map))
 			goto RetryLookup;
 		entry->object.vm_object = vm_object_allocate_anon(atop(size),
-		    NULL, entry->cred);
+		    NULL, entry->cred, vm_map_owner(map));
 		entry->offset = 0;
 		entry->cred = NULL;
 		vm_map_lock_downgrade(map);

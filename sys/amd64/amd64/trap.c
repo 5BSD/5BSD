@@ -934,8 +934,11 @@ trap_pfault(struct trapframe *frame, bool usermode, int *signo, int *ucode)
 		return (0);
 	}
 
-	if (usermode)
+	if (usermode) {
+		/* A refusal by a memory limit is counted when it is posted. */
+		vm_fault_rdom_signal(td, *ucode);
 		return (1);
+	}
 after_vmfault:
 	if (td->td_intr_nesting_level == 0 &&
 	    trap_check_pcb_onfault(td, frame))

@@ -56,6 +56,7 @@
 #include <sys/namei.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
+#include <sys/rdom.h>
 #include <sys/procdesc.h>
 #include <sys/ptrace.h>
 #include <sys/reg.h>
@@ -1471,6 +1472,7 @@ exec_new_vmspace(struct image_params *imgp, struct sysentvec *sv)
 	struct thread *td = curthread;
 	vm_offset_t sv_minuser;
 	vm_map_t map;
+	struct rdom *old_owner;
 
 	/*
 	 * The exec hold's production check: an image activator that did
@@ -1527,7 +1529,14 @@ exec_new_vmspace(struct image_params *imgp, struct sysentvec *sv)
 		vm_map_lock(map);
 		vm_map_modflags(map, 0, MAP_WIREFUTURE | MAP_ASLR |
 		    MAP_ASLR_IGNSTART | MAP_ASLR_STACK | MAP_WXORX);
+		/*
+		 * The image runs in the domain of the process as it is now:
+		 * the objects it makes are owned by it, whoever owned the
+		 * address space before (rdom(4), E4a).  No other thread exists.
+		 */
+		old_owner = vmspace_set_owner(vmspace, p->p_rdom);
 		vm_map_unlock(map);
+		rdom_mem_unpin(old_owner);
 	} else {
 		error = vmspace_exec(p, sv_minuser, sv->sv_maxuser);
 		if (error)

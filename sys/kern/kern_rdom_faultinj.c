@@ -49,7 +49,18 @@
 #include <sys/file.h>
 #include <sys/filedesc.h>
 
+#include <sys/sx.h>
+
 #include <machine/atomic.h>
+
+#include <vm/vm.h>
+#include <vm/vm_param.h>
+#include <vm/pmap.h>
+#include <vm/vm_map.h>
+#include <vm/vm_object.h>
+#include <vm/vm_page.h>
+#include <vm/vm_pager.h>
+#include <vm/vm_radix.h>
 
 /*
  * The publication check searches kernels and modules for this string (its
@@ -689,5 +700,316 @@ rdom_faultinj_cpu_ioctl(struct thread *td, caddr_t data)
 		return (error);
 	error = rdom_faultinj_cpu_op(rd, req);
 	fdrop(fp, td);
+	return (error);
+}
+
+/*
+ * The VM integration (slice E4a).  Mutation switches, pause points that
+ * only the VM paths reach, the knob that fails the next allocations after
+ * their charge, the recount of the domains with a limit, and the driver
+ * for the page and object primitives (RDOM_TEST_VM).
+ */
+u_int rdom_faultinj_vmutate;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, vm_mutate, CTLFLAG_RW,
+    &rdom_faultinj_vmutate, 0,
+    "Test kernel only: turn off VM integration checks (RDOM_MUT_VM_*)");
+
+RDOM_FAULTINJ_POINT(swapon_after_pending, RDOM_FI_SWAPON_AFTER_PENDING,
+    "of swapon(2) after it raised its pending count and checked the limits");
+RDOM_FAULTINJ_POINT(setter_after_nlimited, RDOM_FI_SETTER_AFTER_NLIMITED,
+    "of a memory limit setter after it counted its domain as limited");
+
+
+static u_int rdom_faultinj_vm_alloc_fail_hits;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, vm_alloc_fail_hits, CTLFLAG_RW,
+    &rdom_faultinj_vm_alloc_fail_hits, 0,
+    "Test kernel only: the next N charged page allocations of an owned "
+    "object fail after their charge");
+
+bool
+rdom_faultinj_vm_alloc_fail(void)
+{
+
+	return (rdom_faultinj_take(&rdom_faultinj_vm_alloc_fail_hits));
+}
+
+static int
+rdom_faultinj_nlimited_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int n;
+
+	n = rdom_faultinj_nlimited_recount(false);
+	return (sysctl_handle_int(oidp, &n, 0, req));
+}
+SYSCTL_PROC(_debug_rdom, OID_AUTO, nlimited_recount,
+    CTLTYPE_UINT | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    rdom_faultinj_nlimited_sysctl, "IU",
+    "Test kernel only: domains with a limit, counted by walking them");
+
+static vm_object_t rdom_faultinj_vmobj[RDOM_TEST_VM_SLOTS];
+static vm_page_t rdom_faultinj_vmsurvivor[RDOM_TEST_VM_SLOTS];
+static struct sx rdom_faultinj_vmsx;
+SX_SYSINIT(rdom_faultinj_vmsx, &rdom_faultinj_vmsx, "rdom vm test");
+
+/* Count the resident pages of an object by their mark. */
+static void
+rdom_faultinj_vm_count(vm_object_t o, uint64_t *marked, uint64_t *unmarked)
+{
+	struct pctrie_iter pages;
+	vm_page_t m;
+
+	*marked = *unmarked = 0;
+	vm_page_iter_init(&pages, o);
+	VM_RADIX_FOREACH(m, &pages) {
+		if ((m->a.flags & PGA_RDOMCHG) != 0)
+			(*marked)++;
+		else
+			(*unmarked)++;
+	}
+}
+
+static int
+rdom_faultinj_vm_walk(struct rdom_test_vm *req)
+{
+	vm_object_t obj;
+	uint64_t id, marked, unmarked;
+	u_int i;
+
+	mtx_lock(&vm_object_list_mtx);
+	TAILQ_FOREACH(obj, &vm_object_list, object_list) {
+		if (obj->type == OBJT_DEAD || obj->vm_rdom == NULL)
+			continue;
+		VM_OBJECT_RLOCK(obj);
+		if (obj->type == OBJT_DEAD || obj->vm_rdom == NULL) {
+			VM_OBJECT_RUNLOCK(obj);
+			continue;
+		}
+		mtx_unlock(&vm_object_list_mtx);
+		rdom_faultinj_vm_count(obj, &marked, &unmarked);
+		req->walk[0]++;
+		if (marked != obj->rdom_pages)
+			req->walk[1]++;
+		req->walk[2] += unmarked;
+		req->walk[3] += marked;
+		id = rdom_id(obj->vm_rdom);
+		for (i = 0; i < req->ndom; i++)
+			if (req->dom[i][0] == id)
+				break;
+		if (i == req->ndom && req->ndom < nitems(req->dom)) {
+			req->dom[i][0] = id;
+			req->dom[i][1] = 0;
+			req->ndom++;
+		}
+		if (i < req->ndom)
+			req->dom[i][1] += obj->rdom_pages;
+		VM_OBJECT_RUNLOCK(obj);
+		mtx_lock(&vm_object_list_mtx);
+	}
+	mtx_unlock(&vm_object_list_mtx);
+	return (0);
+}
+
+static int
+rdom_faultinj_vm_op(struct thread *td, struct rdom_test_vm *req)
+{
+	struct pctrie_iter pages;
+	struct file *fp;
+	struct rdom *rd;
+	vm_object_t o, o2, src;
+	vm_ooffset_t off;
+	vm_page_t m;
+	vm_paddr_t pa;
+	int error;
+
+	if (req->slot >= RDOM_TEST_VM_SLOTS || req->slot2 >= RDOM_TEST_VM_SLOTS)
+		return (EINVAL);
+	o = rdom_faultinj_vmobj[req->slot];
+	o2 = rdom_faultinj_vmobj[req->slot2];
+	rd = NULL;
+	fp = NULL;
+	switch (req->op) {
+	case RDOM_TEST_VM_CREATE:
+		if (o != NULL || req->count == 0)
+			return (EBUSY);
+		if (req->fd >= 0) {
+			error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+			if (error != 0)
+				return (error);
+		}
+		o = vm_object_allocate_anon(req->count, NULL, NULL, rd);
+		if (fp != NULL)
+			fdrop(fp, td);
+		rdom_faultinj_vmobj[req->slot] = o;
+		return (0);
+	case RDOM_TEST_VM_HAS_ROOM:
+		if (req->fd >= 0) {
+			error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+			if (error != 0)
+				return (error);
+		}
+		req->out[0] = rdom_mem_has_room(rd, req->count);
+		if (fp != NULL)
+			fdrop(fp, td);
+		return (0);
+	case RDOM_TEST_VM_WALK:
+		req->ndom = 0;
+		memset(req->walk, 0, sizeof(req->walk));
+		return (rdom_faultinj_vm_walk(req));
+	case RDOM_TEST_VM_SHADOW:
+		if (o == NULL || o2 != NULL)
+			return (EBUSY);
+		if (req->fd >= 0) {
+			error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+			if (error != 0)
+				return (error);
+		} else
+			rd = o->vm_rdom;
+		src = o;
+		off = 0;
+		/* A second reference makes the source shared: a shadow is made. */
+		vm_object_reference(src);
+		vm_object_shadow(&src, &off, ptoa(o->size), NULL, false, rd);
+		if (fp != NULL)
+			fdrop(fp, td);
+		KASSERT(src != o, ("rdom test: no shadow made"));
+		rdom_faultinj_vmobj[req->slot2] = src;
+		/* Our own reference moves to the shadow's backing reference. */
+		rdom_faultinj_vmobj[req->slot] = NULL;
+		vm_object_deallocate(o);
+		return (0);
+	case RDOM_TEST_VM_SURVIVOR_FREE:
+		m = rdom_faultinj_vmsurvivor[req->slot];
+		if (m == NULL)
+			return (ENOENT);
+		rdom_faultinj_vmsurvivor[req->slot] = NULL;
+		if (vm_page_unwire_noq(m))
+			vm_page_free(m);
+		return (0);
+	default:
+		break;
+	}
+	if (o == NULL)
+		return (ENXIO);
+	switch (req->op) {
+	case RDOM_TEST_VM_ALLOC:
+		VM_OBJECT_WLOCK(o);
+		m = vm_page_alloc(o, req->pindex, VM_ALLOC_NORMAL |
+		    (req->flags & (VM_ALLOC_RDOM_DEFER | VM_ALLOC_RDOM_FORCE)));
+		if (m != NULL) {
+			vm_page_valid(m);
+			vm_page_activate(m);
+			vm_page_xunbusy(m);
+		}
+		VM_OBJECT_WUNLOCK(o);
+		return (m == NULL ? ENOMEM : 0);
+	case RDOM_TEST_VM_MARK:
+		VM_OBJECT_WLOCK(o);
+		m = vm_page_lookup(o, req->pindex);
+		if (m == NULL)
+			error = ENOENT;
+		else if ((m->a.flags & PGA_RDOMCHG) != 0)
+			error = EBUSY;
+		else if (o->vm_rdom == NULL)
+			error = EINVAL;
+		else
+			error = vm_page_rdom_charge_new(m);
+		VM_OBJECT_WUNLOCK(o);
+		return (error);
+	case RDOM_TEST_VM_FREE:
+		VM_OBJECT_WLOCK(o);
+		m = vm_page_lookup(o, req->pindex);
+		if (m == NULL) {
+			VM_OBJECT_WUNLOCK(o);
+			return (ENOENT);
+		}
+		if (vm_page_busy_acquire(m, VM_ALLOC_WAITFAIL) == 0) {
+			VM_OBJECT_WUNLOCK(o);
+			return (EBUSY);
+		}
+		vm_page_free(m);
+		VM_OBJECT_WUNLOCK(o);
+		return (0);
+	case RDOM_TEST_VM_DESTROY:
+		rdom_faultinj_vmobj[req->slot] = NULL;
+		vm_object_deallocate(o);
+		return (0);
+	case RDOM_TEST_VM_WIRE:
+		VM_OBJECT_WLOCK(o);
+		m = vm_page_lookup(o, req->pindex);
+		if (m == NULL || rdom_faultinj_vmsurvivor[req->slot] != NULL) {
+			VM_OBJECT_WUNLOCK(o);
+			return (EINVAL);
+		}
+		vm_page_wire(m);
+		rdom_faultinj_vmsurvivor[req->slot] = m;
+		VM_OBJECT_WUNLOCK(o);
+		return (0);
+	case RDOM_TEST_VM_COLLAPSE:
+		VM_OBJECT_WLOCK(o);
+		if ((o->flags & OBJ_ANON) != 0)
+			vm_object_collapse(o);
+		VM_OBJECT_WUNLOCK(o);
+		return (0);
+	case RDOM_TEST_VM_RENAME:
+		if (o2 == NULL || o == o2)
+			return (EINVAL);
+		if ((uintptr_t)o < (uintptr_t)o2) {
+			VM_OBJECT_WLOCK(o);
+			VM_OBJECT_WLOCK(o2);
+		} else {
+			VM_OBJECT_WLOCK(o2);
+			VM_OBJECT_WLOCK(o);
+		}
+		vm_page_iter_init(&pages, o);
+		m = vm_radix_iter_lookup(&pages, req->pindex);
+		error = ENOENT;
+		if (m != NULL) {
+			if (!vm_page_tryxbusy(m))
+				error = EBUSY;
+			else {
+				error = vm_page_iter_rename(&pages, m, o2,
+				    req->pindex) ? 0 : ENOMEM;
+				vm_page_xunbusy(m);
+			}
+		}
+		VM_OBJECT_WUNLOCK(o2);
+		VM_OBJECT_WUNLOCK(o);
+		return (error);
+	case RDOM_TEST_VM_RECLAIM:
+		VM_OBJECT_WLOCK(o);
+		m = vm_page_lookup(o, req->pindex);
+		pa = m == NULL ? 0 : VM_PAGE_TO_PHYS(m);
+		VM_OBJECT_WUNLOCK(o);
+		if (m == NULL)
+			return (ENOENT);
+		/* Free the one page frame the page is in: it is moved. */
+		error = vm_page_reclaim_contig(VM_ALLOC_NORMAL, 1, pa,
+		    pa + PAGE_SIZE, PAGE_SIZE, 0);
+		return (error);
+	case RDOM_TEST_VM_SKEW:
+		atomic_add_int(&o->rdom_pages, 1);
+		return (0);
+	case RDOM_TEST_VM_STATE:
+		VM_OBJECT_RLOCK(o);
+		req->out[0] = o->rdom_pages;
+		req->out[1] = o->resident_page_count;
+		rdom_faultinj_vm_count(o, &req->out[2], &req->out[3]);
+		req->out[4] = o->backing_object != NULL;
+		req->out[5] = rdom_id(o->vm_rdom);
+		VM_OBJECT_RUNLOCK(o);
+		return (0);
+	default:
+		return (EINVAL);
+	}
+}
+
+int
+rdom_faultinj_vm_ioctl(struct thread *td, caddr_t data)
+{
+	int error;
+
+	sx_xlock(&rdom_faultinj_vmsx);
+	error = rdom_faultinj_vm_op(td, (struct rdom_test_vm *)data);
+	sx_xunlock(&rdom_faultinj_vmsx);
 	return (error);
 }

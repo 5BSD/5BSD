@@ -37,6 +37,31 @@
 #define	RDOM_MUT_SETLIMIT_ALWAYS	0x400	/* old rule: raising checks usage */
 #define	RDOM_MUT_ANY			0x7ff
 
+/*
+ * Mutation switches of the VM integration (debug.rdom.vm_mutate, slice E4a):
+ * each turns off one check or rule so the suite can show that the check is
+ * what its case tests (a named red twin).  A kernel without the option has
+ * none of them.
+ */
+#define	RDOM_MUT_VM_NO_LIMIT_CHECK	0x0001	/* a page charge ignores limits */
+#define	RDOM_MUT_VM_HOOK_REFUSES_PLACEHOLDER 0x0002 /* room test before the
+						       placeholder: reads refused */
+#define	RDOM_MUT_VM_OWNER_FROM_CURPROC	0x0004	/* object owner: current process */
+#define	RDOM_MUT_VM_FOREIGN_AS_OWN	0x0008	/* a foreign refusal counts as own */
+#define	RDOM_MUT_VM_RENAME_UNCHARGES	0x0010	/* rename drops the charge, no move */
+#define	RDOM_MUT_VM_RENAME_NO_CREDIT	0x0020	/* rename-COW across owners: the new
+						   owner is not charged */
+#define	RDOM_MUT_VM_SUB_SKIPPED		0x0040	/* a page removal does not uncharge */
+#define	RDOM_MUT_VM_PREFLIGHT_OFF	0x0080	/* wired copies: no pre-flight */
+#define	RDOM_MUT_VM_NO_PENDING		0x0100	/* swapon does not raise pending */
+#define	RDOM_MUT_VM_STORE_BYPASS	0x0200	/* limit stored without the count */
+#define	RDOM_MUT_VM_NO_UNWIND		0x0400	/* a failed allocation keeps its charge */
+#define	RDOM_MUT_VM_DETECT_OFF		0x0800	/* destroy does not check the tally */
+#define	RDOM_MUT_VM_TRANSFER_ATTEMPT	0x1000	/* collapse ignores the owners */
+#define	RDOM_MUT_VM_WALK_UP_CHAIN	0x2000	/* oomerr counted on every level */
+#define	RDOM_MUT_VM_COUNT_IN_TRAP	0x4000	/* oomerr counted at any trap result */
+#define	RDOM_MUT_VM_ANY			0x7fff
+
 #define	RDOM_TEST_MEM_RESERVE	1	/* fd, slot, bytes; out: seen */
 #define	RDOM_TEST_MEM_COMMIT	2	/* slot */
 #define	RDOM_TEST_MEM_CANCEL	3	/* slot */
@@ -128,5 +153,63 @@ struct rdom_test_cpu {
 };
 
 #define	RDOM_TEST_CPU		_IOWR('R', 231, struct rdom_test_cpu)
+
+/*
+ * The VM integration (slice E4a): an in-kernel driver for the page and object
+ * primitives, so that their charge, mark and move rules are tested without a
+ * process in the way, and the walk that checks the books of every domain
+ * against the objects (invariant I1 of rdom-e4-memory-vm-integration.md):
+ * per object, rdom_pages equals the number of its resident marked pages; no
+ * resident page of an owned object is unmarked; per domain, mem_counted is
+ * PAGE_SIZE times the sum of rdom_pages of its objects, which a test compares
+ * with RDOM_INFO.  The objects are a table of RDOM_TEST_VM_SLOTS the tests
+ * name by index; each holds a reference.  Pages are allocated unbusied.
+ */
+#define	RDOM_TEST_VM_SLOTS	32
+#define	RDOM_TEST_VM_WALK_DOMAINS	16
+
+#define	RDOM_TEST_VM_CREATE	1	/* slot, fd (-1: unowned), count: pages;
+				   an owned anonymous object */
+#define	RDOM_TEST_VM_ALLOC	2	/* slot, pindex, flags: VM_ALLOC_*; the
+				   page stays in the object */
+#define	RDOM_TEST_VM_MARK	3	/* slot, pindex: charge and mark the page
+				   (a placeholder kept); ENOMEM at a limit */
+#define	RDOM_TEST_VM_FREE	4	/* slot, pindex: free the page */
+#define	RDOM_TEST_VM_DESTROY	5	/* slot: drop the reference (terminate) */
+#define	RDOM_TEST_VM_SHADOW	6	/* slot, slot2, fd (-1: the backing's
+				   owner): slot2 shadows slot; slot's own
+				   reference is given to the shadow */
+#define	RDOM_TEST_VM_COLLAPSE	7	/* slot: vm_object_collapse() */
+#define	RDOM_TEST_VM_RENAME	8	/* slot, slot2, pindex: move the page */
+#define	RDOM_TEST_VM_STATE	9	/* slot; out: see below */
+#define	RDOM_TEST_VM_WALK	10	/* every owned object; out: see below */
+#define	RDOM_TEST_VM_SKEW	11	/* slot: rdom_pages++ (a bookkeeping bug) */
+#define	RDOM_TEST_VM_HAS_ROOM	12	/* fd, count: bytes; out[0]: 0 or 1 */
+#define	RDOM_TEST_VM_RECLAIM	13	/* slot, pindex: replace the page as
+				   vm_page_reclaim_run() does */
+#define	RDOM_TEST_VM_WIRE	14	/* slot, pindex: wire the page (a
+				   survivor of the end of the object) */
+#define	RDOM_TEST_VM_SURVIVOR_FREE 15	/* slot: unwire the page WIRE kept */
+
+/* STATE: out[0] rdom_pages, [1] resident, [2] marked, [3] unmarked, [4] has a
+   backing object, [5] owner id (0: none). */
+struct rdom_test_vm {
+	uint32_t	op;
+	int32_t		fd;
+	uint32_t	slot;
+	uint32_t	slot2;
+	uint64_t	pindex;
+	uint64_t	count;
+	uint64_t	flags;
+	uint64_t	out[6];
+	/* WALK: owned objects, objects whose tally is wrong, resident unmarked
+	   pages in owned objects, marked pages; then up to
+	   RDOM_TEST_VM_WALK_DOMAINS {domain id, pages tallied} pairs. */
+	uint64_t	walk[4];
+	uint64_t	dom[RDOM_TEST_VM_WALK_DOMAINS][2];
+	uint64_t	ndom;
+};
+
+#define	RDOM_TEST_VM		_IOWR('R', 232, struct rdom_test_vm)
 
 #endif /* !_SYS_RDOM_FAULTINJ_H_ */

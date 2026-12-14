@@ -66,6 +66,7 @@
 
 #include <sys/cdefs.h>
 #include "opt_vm.h"
+#include "opt_rdom.h"
 
 #include <sys/param.h>
 #include <sys/queue.h>
@@ -82,6 +83,7 @@
 #include <sys/msgbuf.h>
 #include <sys/mutex.h>
 #include <sys/proc.h>
+#include <sys/rdom.h>
 #include <sys/rwlock.h>
 #include <sys/sleepqueue.h>
 #include <sys/sbuf.h>
@@ -1556,6 +1558,8 @@ vm_page_insert_lookup(vm_page_t m, vm_object_t object, vm_pindex_t pindex,
 int
 vm_page_insert(vm_page_t m, vm_object_t object, vm_pindex_t pindex)
 {
+	KASSERT(object->vm_rdom == NULL,
+	    ("%s: page %p inserted in owned object %p", __func__, m, object));
 	return (vm_page_insert_lookup(m, object, pindex, false, NULL));
 }
 
@@ -1572,6 +1576,8 @@ int
 vm_page_iter_insert(vm_page_t m, vm_object_t object, vm_pindex_t pindex,
     struct pctrie_iter *pages)
 {
+	KASSERT(object->vm_rdom == NULL,
+	    ("%s: page %p inserted in owned object %p", __func__, m, object));
 	return (vm_page_insert_lookup(m, object, pindex, true, pages));
 }
 
@@ -1622,7 +1628,7 @@ vm_page_insert_radixdone(vm_page_t m, vm_object_t object)
  *	removal.
  */
 static void
-vm_page_remove_radixdone(vm_page_t m)
+vm_page_remove_radixdone(vm_page_t m, bool keepcharge)
 {
 	vm_object_t object;
 
@@ -1635,6 +1641,13 @@ vm_page_remove_radixdone(vm_page_t m)
 	/* Deferred free of swap space. */
 	if ((m->a.flags & PGA_SWAP_FREE) != 0)
 		vm_pager_page_unswapped(m);
+
+	/*
+	 * A charged page of an owned object gives its charge back, or, for a
+	 * rename within one owner, keeps it for the object it goes to.
+	 */
+	if (__predict_false((m->a.flags & PGA_RDOMCHG) != 0))
+		vm_page_rdom_removed(m, object, keepcharge);
 
 	vm_pager_page_removed(object, m);
 	m->object = NULL;
@@ -1675,7 +1688,7 @@ vm_page_free_object_prep(vm_page_t m)
 	    m->ref_count == VPRC_OBJREF,
 	    ("%s: page %p has unexpected ref_count %u",
 	    __func__, m, m->ref_count));
-	vm_page_remove_radixdone(m);
+	vm_page_remove_radixdone(m, false);
 	m->ref_count -= VPRC_OBJREF;
 }
 
@@ -1730,7 +1743,7 @@ vm_page_iter_remove(struct pctrie_iter *pages, vm_page_t m)
 	bool dropped;
 
 	vm_radix_iter_remove(pages);
-	vm_page_remove_radixdone(m);
+	vm_page_remove_radixdone(m, false);
 	dropped = (vm_page_drop(m, VPRC_OBJREF) == VPRC_OBJREF);
 	vm_page_xunbusy(m);
 
@@ -1763,7 +1776,24 @@ vm_page_remove_xbusy(vm_page_t m)
 {
 
 	vm_page_radix_remove(m);
-	vm_page_remove_radixdone(m);
+	vm_page_remove_radixdone(m, false);
+	return (vm_page_drop(m, VPRC_OBJREF) == VPRC_OBJREF);
+}
+
+/*
+ *	vm_page_remove_xbusy_keepcharge
+ *
+ *	Like vm_page_remove_xbusy(), but a charged page keeps its charge: it is
+ *	about to be put into another object with the same owner
+ *	(vm_page_replace() in a copy-on-write rename), and the caller then
+ *	calls vm_page_rdom_moved().
+ */
+bool
+vm_page_remove_xbusy_keepcharge(vm_page_t m)
+{
+
+	vm_page_radix_remove(m);
+	vm_page_remove_radixdone(m, true);
 	return (vm_page_drop(m, VPRC_OBJREF) == VPRC_OBJREF);
 }
 
@@ -1902,6 +1932,8 @@ vm_page_replace_hold(vm_page_t mnew, vm_object_t object, vm_pindex_t pindex,
 	 * dance.  Double check such functions for more comments.
 	 */
 
+	KASSERT((mold->a.flags & PGA_RDOMCHG) == 0,
+	    ("vm_page_replace: charged page %p is replaced", mold));
 	mnew->object = object;
 	mnew->pindex = pindex;
 	atomic_set_int(&mnew->ref_count, VPRC_OBJREF);
@@ -1982,14 +2014,20 @@ vm_page_iter_rename(struct pctrie_iter *old_pages, vm_page_t m,
 	 * The operation cannot fail anymore.
 	 */
 	m->pindex = opidx;
+	KASSERT(m->object->vm_rdom == new_object->vm_rdom ||
+	    RDOM_MUT_VM(RDOM_MUT_VM_TRANSFER_ATTEMPT),
+	    ("%s: page %p moves between owners %p and %p", __func__, m,
+	    m->object->vm_rdom, new_object->vm_rdom));
 	vm_radix_iter_remove(old_pages);
-	vm_page_remove_radixdone(m);
+	vm_page_remove_radixdone(m, true);
 
 	/* Return back to the new pindex to complete vm_page_insert(). */
 	m->pindex = new_pindex;
 	m->object = new_object;
 
 	vm_page_insert_radixdone(m, new_object);
+	if (__predict_false((m->a.flags & PGA_RDOMCHG) != 0))
+		vm_page_rdom_moved(m, new_object);
 	if (vm_page_any_valid(m))
 		vm_page_dirty(m);
 	vm_pager_page_inserted(new_object, m);
@@ -2115,6 +2153,7 @@ vm_page_alloc_domain_iter(vm_object_t object, vm_pindex_t pindex, int domain,
 	struct vm_domain *vmd;
 	vm_page_t m;
 	int flags;
+	bool charged;
 
 #define	VM_ALLOC_COMMON	(VM_ALLOC_CLASS_MASK | VM_ALLOC_NODUMP |	\
 			 VM_ALLOC_NOWAIT | VM_ALLOC_WAITFAIL |		\
@@ -2133,6 +2172,24 @@ vm_page_alloc_domain_iter(vm_object_t object, vm_pindex_t pindex, int domain,
 	m = NULL;
 	if (!vm_pager_can_alloc_page(object, pindex))
 		return (NULL);
+	/*
+	 * An owned object pays for the page before it is allocated, unless the
+	 * caller defers it (the placeholder of a fault, charged when it is
+	 * kept).  A refusal is NULL like any other failure to allocate.
+	 */
+	charged = false;
+	if (__predict_false(object->vm_rdom != NULL) &&
+	    (req & VM_ALLOC_RDOM_DEFER) == 0) {
+		if (!vm_page_rdom_credit(object, req))
+			return (NULL);
+		charged = true;
+#ifdef RDOM_FAULT_INJECTION
+		if (rdom_faultinj_vm_alloc_fail()) {
+			vm_page_rdom_unwind(object);
+			return (NULL);
+		}
+#endif
+	}
 #if VM_NRESERVLEVEL > 0
 again:
 #endif
@@ -2182,6 +2239,8 @@ again:
 		(void)vm_domain_alloc_fail(vmd, object, req);
 		if ((req & VM_ALLOC_WAITFAIL) != 0)
 			pctrie_iter_reset(pages);
+		if (charged)
+			vm_page_rdom_unwind(object);
 		return (NULL);
 	}
 
@@ -2216,7 +2275,9 @@ found:
 	}
 	m->a.act_count = 0;
 
-	if (vm_page_iter_insert(m, object, pindex, pages)) {
+	if (vm_page_insert_lookup(m, object, pindex, true, pages)) {
+		if (charged)
+			vm_page_rdom_unwind(object);
 		if (req & VM_ALLOC_WIRED) {
 			vm_wire_sub(1);
 			m->ref_count = 0;
@@ -2239,6 +2300,9 @@ found:
 	if (object->memattr != VM_MEMATTR_DEFAULT &&
 	    (object->flags & OBJ_FICTITIOUS) == 0)
 		pmap_page_set_memattr(m, object->memattr);
+
+	if (charged)
+		vm_page_rdom_mark(m);
 
 	return (m);
 }
@@ -3107,6 +3171,9 @@ vm_page_reclaim_run(int req_class, int domain, u_long npages, vm_page_t m_run,
 					KASSERT(m_new->oflags == VPO_UNMANAGED,
 					    ("page %p is managed", m_new));
 					m_new->oflags = 0;
+					/* The charge moves to the new page: same object. */
+					if (__predict_false((m->a.flags & PGA_RDOMCHG) != 0))
+						vm_page_aflag_clear(m, PGA_RDOMCHG);
 					pmap_copy_page(m, m_new);
 					m_new->valid = m->valid;
 					m_new->dirty = m->dirty;
@@ -4824,6 +4891,26 @@ vm_page_grab_pflags(int allocflags)
 }
 
 /*
+ * An allocation of a grab that retries when it gets no page (it passes
+ * neither NOWAIT nor WAITFAIL) must not meet a refusal by the domain of an
+ * owned object: it would spin at the limit.  Such a caller says what it
+ * wants (VM_ALLOC_RDOM_DEFER or VM_ALLOC_RDOM_FORCE) or is a site the table
+ * (sys/vm/rdom_sites.txt) does not know: the page is charged by force and
+ * the valve counts it (kern.rdom.mem_unclassified).
+ */
+static inline int
+vm_page_grab_rdom_flags(vm_object_t object, int allocflags, int pflags)
+{
+
+	if (__predict_true(object->vm_rdom == NULL) ||
+	    (allocflags & (VM_ALLOC_NOWAIT | VM_ALLOC_WAITFAIL |
+	    VM_ALLOC_RDOM_DEFER | VM_ALLOC_RDOM_FORCE)) != 0)
+		return (pflags);
+	rdom_mem_unclassified();
+	return (pflags | VM_ALLOC_RDOM_FORCE);
+}
+
+/*
  * Grab a page, waiting until we are woken up due to the page changing state.
  * We keep on waiting, if the page continues to be in the object, unless
  * allocflags forbid waiting.
@@ -4876,7 +4963,8 @@ vm_page_grab_iter(vm_object_t object, vm_pindex_t pindex, int allocflags,
 		    (allocflags & (VM_ALLOC_NOWAIT | VM_ALLOC_WAITFAIL)) != 0)
 			return (NULL);
 		m = vm_page_alloc_iter(object, pindex,
-		    vm_page_grab_pflags(allocflags), pages);
+		    vm_page_grab_rdom_flags(object, allocflags,
+		    vm_page_grab_pflags(allocflags)), pages);
 		if (m != NULL) {
 			if ((allocflags & VM_ALLOC_ZERO) != 0 &&
 			    (m->flags & PG_ZERO) == 0)
@@ -5039,7 +5127,8 @@ retrylookup:
 	} else {
 		m = vm_page_alloc_iter(object, pindex, pflags, pages);
 		if (m == NULL) {
-			if (!vm_pager_can_alloc_page(object, pindex)) {
+			if (!vm_pager_can_alloc_page(object, pindex) ||
+			    !vm_object_rdom_room(object)) {
 				*mp = NULL;
 				return (VM_PAGER_AGAIN);
 			}
@@ -5154,8 +5243,10 @@ vm_page_grab_zero_partial(vm_object_t object, vm_pindex_t pindex, int base,
 	    object, pindex, allocflags, &found, &pages)) == NULL) {
 		if (!vm_pager_has_page(object, pindex, NULL, NULL))
 			return (0);
+		/* Reached only for a page the pager holds: swapped out. */
 		m = vm_page_alloc_iter(object, pindex,
-		    vm_page_grab_pflags(allocflags), &pages);
+		    vm_page_grab_rdom_flags(object, 0, vm_page_grab_pflags(
+		    allocflags)), &pages);
 		if (m != NULL) {
 			vm_object_pip_add(object, 1);
 			VM_OBJECT_WUNLOCK(object);

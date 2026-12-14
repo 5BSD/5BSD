@@ -274,6 +274,7 @@ page_fault_handler(struct trapframe *frame, int usermode)
 	error = vm_fault_trap(map, va, ftype, VM_FAULT_NORMAL, &sig, &ucode);
 	if (error != KERN_SUCCESS) {
 		if (usermode) {
+			vm_fault_rdom_signal(td, ucode);
 			call_trapsignal(td, sig, ucode, (void *)stval,
 			    frame->tf_scause & SCAUSE_CODE);
 		} else {
