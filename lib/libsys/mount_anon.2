@@ -239,6 +239,20 @@ if
 has it, so descriptors opened through it are limited as those opened through
 .Fa lowerfd
 are.
+Its rights carry over even when they are not full, so outside capability mode
+the anchor is stricter than a reopen of
+.Fa lowerfd
+with
+.Dv O_EMPTY_PATH .
+A
+.Fa lowerfd
+that only capability mode may use for lookups
+.Pq Xr cap_lookup_capmode 2
+is refused outside capability mode, as it is as the start of a lookup; in
+capability mode the anchor keeps the flag.
+A
+.Fa lowerfd
+whose file system was forcibly unmounted, or that was revoked, is refused.
 If
 .Fa lowerfd
 lacks any right that writes
@@ -250,6 +264,7 @@ lacks any right that writes
 .Dv CAP_MKFIFOAT ,
 .Dv CAP_MKNODAT ,
 .Dv CAP_SYMLINKAT ,
+.Dv CAP_BINDAT ,
 .Dv CAP_LINKAT_SOURCE ,
 .Dv CAP_LINKAT_TARGET ,
 .Dv CAP_RENAMEAT_SOURCE ,
@@ -275,6 +290,19 @@ even when forced, unless the
 .Va vfs.recursive_forced_unmount
 sysctl is set; then a forced unmount of the lower first unmounts the view, and
 its anchor gives the answers of a forcibly unmounted file system.
+The lower directory need not be under the caller's root: a jailed caller
+allowed to mount
+.Xr nullfs 4
+that holds a descriptor for a directory outside its jail, passed to it by
+another process, can make a view of it, and while the view exists plain and
+forced unmounts of that host file system fail with
+.Er EBUSY
+unless
+.Va vfs.recursive_forced_unmount
+is set.
+A path
+.Xr nullfs 4
+mount from the jail can do that only to file systems under its root.
 .Pp
 .Fa flags
 is zero or more of:
@@ -391,18 +419,24 @@ is not \-1 for a type that takes no lower directory.
 .It Bq Er EBADF
 .Fa lowerfd
 is not a valid descriptor, for a type that takes a lower directory, or was
-closed or replaced during the call.
+closed or replaced during the call, or is still being opened.
 .It Bq Er ENOTCAPABLE
 .Fa lowerfd
 lacks
 .Dv CAP_LOOKUP
 or
-.Dv CAP_FSTAT .
+.Dv CAP_FSTAT ,
+or may be used for lookups only in capability mode
+.Pq Xr cap_lookup_capmode 2
+and the caller is not in capability mode.
 .It Bq Er EINVAL
 .Fa lowerfd
 is not a vnode, such as a socket or a
 .Xr dq 4
 served descriptor.
+.It Bq Er ENOENT
+.Fa lowerfd
+is a directory of a file system that was forcibly unmounted, or was revoked.
 .It Bq Er ENOTDIR
 .Fa lowerfd
 is not a directory.
@@ -422,7 +456,7 @@ The file system refused the mount
 For
 .Xr nullfs 4 ,
 the lower directory is inside an anonymous mount, or its file system is being
-unmounted.
+unmounted during the call.
 .It Bq Er EINVAL
 For
 .Xr nullfs 4 ,

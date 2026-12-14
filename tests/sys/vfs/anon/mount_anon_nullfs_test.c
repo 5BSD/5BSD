@@ -130,14 +130,15 @@ file_is(int dirfd, const char *name, const char *data)
 static void
 refused(int want, const char *what, int fd)
 {
+	int error = errno;
 
 	if (fd >= 0) {
 		close(fd);
 		ATF_CHECK_MSG(false, "%s: mounted", what);
 		return;
 	}
-	ATF_CHECK_EQ_MSG(want, errno, "%s: %s (want %s)", what,
-	    strerror(errno), strerror(want));
+	ATF_CHECK_EQ_MSG(want, error, "%s: %s (want %s)", what,
+	    strerror(error), strerror(want));
 }
 
 static bool
@@ -422,6 +423,52 @@ ATF_TC_BODY(am6b_lowerfd, tc)
 	close(lower);
 }
 
+/*
+ * AM-6b, a dead lowerfd: a directory of a file system that was forcibly
+ * unmounted is ENOENT (design 3.7), and nothing is mounted.  The forced
+ * unmount reclaims the directory's vnode before unmount(2) returns, so the
+ * order is the calls' own.
+ */
+ATF_TC_WITH_CLEANUP(am6b_dead_lowerfd);
+ATF_TC_HEAD(am6b_dead_lowerfd, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "AM-6b: a lowerfd whose file system was forcibly unmounted is "
+	    "ENOENT");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(am6b_dead_lowerfd, tc)
+{
+	char mnt[PATH_MAX];
+	u_int base;
+	int dir, root;
+
+	anon_workpath("dead", mnt, sizeof(mnt));
+	anon_mkdir(mnt);
+	ATF_REQUIRE_MSG(anon_nmount("tmpfs", mnt, "tmpfs", MNT_NOSUID,
+	    "size", "1m", NULL) == 0, "tmpfs: %s", strerror(errno));
+	root = open(mnt, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(root >= 0);
+	ATF_REQUIRE(mkdirat(root, "d", 0755) == 0);
+	dir = openat(root, "d", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(dir >= 0);
+	base = ANON_MOUNTS();
+	ATF_REQUIRE(unmount(mnt, MNT_FORCE) == 0);
+	refused(ENOENT, "the dead root of a forcibly unmounted tmpfs",
+	    anon_nullfs(root, 0, NULL));
+	refused(ENOENT, "a dead directory of a forcibly unmounted tmpfs",
+	    anon_nullfs(dir, 0, NULL));
+	ATF_CHECK_EQ(base, ANON_MOUNTS());
+	close(dir);
+	close(root);
+}
+ATF_TC_CLEANUP(am6b_dead_lowerfd, tc)
+{
+
+	(void)unmount("dead", MNT_FORCE);
+}
+
 /* The write set of design 2.2(5): any one missing makes the view read-only. */
 static const struct {
 	const char	*name;
@@ -429,7 +476,7 @@ static const struct {
 } write_set[] = {
 #define	W(r)	{ #r, r }
 	W(CAP_WRITE), W(CAP_CREATE), W(CAP_FTRUNCATE), W(CAP_MKDIRAT),
-	W(CAP_MKFIFOAT), W(CAP_MKNODAT), W(CAP_SYMLINKAT),
+	W(CAP_MKFIFOAT), W(CAP_MKNODAT), W(CAP_SYMLINKAT), W(CAP_BINDAT),
 	W(CAP_LINKAT_SOURCE), W(CAP_LINKAT_TARGET), W(CAP_RENAMEAT_SOURCE),
 	W(CAP_RENAMEAT_TARGET), W(CAP_UNLINKAT), W(CAP_FCHMOD),
 	W(CAP_FCHOWN), W(CAP_FCHFLAGS), W(CAP_FUTIMES), W(CAP_EXTATTR_SET),
@@ -596,6 +643,69 @@ send_errno(int sock, int peer, int fd)
 	return (0);
 }
 
+/* Does fd's kinfo (procstat -C) have any of these KF_FLAG_* flags? */
+static bool
+kinfo_flags(int fd, int mask)
+{
+	struct kinfo_file kif;
+
+	memset(&kif, 0, sizeof(kif));
+	kif.kf_structsize = sizeof(kif);
+	ATF_REQUIRE(fcntl(fd, F_KINFO, &kif) == 0);
+	return ((kif.kf_flags & mask) != 0);
+}
+
+/*
+ * In a child in capability mode: mount a view of lowerfd, look up "sub"
+ * through it, send the anchor on sock.  Returns the child's errno (0: all
+ * done).  The child uses no ATF.
+ */
+static int
+in_capmode_mount(int lowerfd, int sock)
+{
+	char cbuf[CMSG_SPACE(sizeof(int))], b = 'a';
+	struct msghdr msg;
+	struct cmsghdr *cm;
+	struct iovec iov;
+	pid_t pid;
+	int anchor, status, sub;
+
+	(void)fflush(NULL);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (cap_enter() != 0)
+			_exit(100);
+		anchor = mount_anon("nullfs", NULL, 0, lowerfd, 0);
+		if (anchor < 0)
+			_exit(errno);
+		sub = openat(anchor, "sub", O_RDONLY | O_DIRECTORY);
+		if (sub < 0)
+			_exit(101);
+		close(sub);
+		memset(&msg, 0, sizeof(msg));
+		memset(cbuf, 0, sizeof(cbuf));
+		iov.iov_base = &b;
+		iov.iov_len = 1;
+		msg.msg_iov = &iov;
+		msg.msg_iovlen = 1;
+		msg.msg_control = cbuf;
+		msg.msg_controllen = sizeof(cbuf);
+		cm = CMSG_FIRSTHDR(&msg);
+		cm->cmsg_level = SOL_SOCKET;
+		cm->cmsg_type = SCM_RIGHTS;
+		cm->cmsg_len = CMSG_LEN(sizeof(int));
+		memcpy(CMSG_DATA(cm), &anchor, sizeof(int));
+		if (sendmsg(sock, &msg, 0) != 1)
+			_exit(102);
+		_exit(0);
+	}
+	status = anon_wait_exit(pid);
+	ATF_REQUIRE_MSG(WIFEXITED(status), "capability-mode child: %#x",
+	    status);
+	return (WEXITSTATUS(status));
+}
+
 static int
 xfer_state(int fd)
 {
@@ -681,6 +791,22 @@ ATF_TC_BODY(am7b_derived_descriptor_rule, tc)
 	ATF_CHECK(rights_equal(got_fd, lower));
 	close(got_fd);
 	close(anchor);
+	/* A ceiling with an ioctl list: the received anchor gets the list. */
+	fd = openat(lower, ".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(fd >= 0);
+	ioc[0] = FIONREAD;
+	ATF_REQUIRE(cap_xfer_ioctls_limit(fd, ioc, 1) == 0);
+	anchor = anon_nullfs_req(fd, 0);
+	ATF_CHECK_EQ(CAP_IOCTLS_ALL, cap_ioctls_get(anchor, NULL, 0));
+	send_fd(s[0], anchor);
+	got_fd = recv_fd(s[1]);
+	n = cap_ioctls_get(got_fd, ioc, nitems(ioc));
+	ATF_CHECK_EQ_MSG(1, n, "received anchor: %zd ioctls", n);
+	if (n == 1)
+		ATF_CHECK_EQ((cap_ioctl_t)FIONREAD, ioc[0]);
+	close(got_fd);
+	close(anchor);
+	close(fd);
 	close(s[0]);
 	close(s[1]);
 
@@ -731,16 +857,90 @@ ATF_TC_BODY(am7b_derived_descriptor_rule, tc)
 	close(anchor);
 	close(fd);
 
-	/* The capability-mode lookup flag. */
+	/*
+	 * The capability-mode lookup flag: refused outside capability mode
+	 * (as the start of a lookup is), and no mount is made; a caller in
+	 * capability mode mounts, and the anchor keeps the flag.
+	 */
 	fd = openat(lower, ".", O_RDONLY | O_DIRECTORY);
 	ATF_REQUIRE(fd >= 0);
 	ATF_REQUIRE(cap_lookup_capmode(fd) == 0);
-	anchor = anon_nullfs_req(fd, 0);
-	ATF_CHECK_ERRNO(ENOTCAPABLE, openat(anchor, "sub",
+	refused(ENOTCAPABLE, "a lookup-capmode lowerfd outside capability mode",
+	    anon_nullfs(fd, 0, NULL));
+	ATF_CHECK_EQ(base, ANON_MOUNTS());
+	ATF_REQUIRE(socketpair(PF_LOCAL, SOCK_STREAM, 0, s) == 0);
+	/* Only a child that sent the anchor leaves one to receive. */
+	ATF_REQUIRE_EQ_MSG(0, in_capmode_mount(fd, s[0]),
+	    "a lookup-capmode lowerfd in capability mode");
+	got_fd = recv_fd(s[1]);
+	ATF_CHECK(kinfo_flags(got_fd, KF_FLAG_LOOKUP_CAPMODE));
+	ATF_CHECK_ERRNO(ENOTCAPABLE, openat(got_fd, "sub",
 	    O_RDONLY | O_DIRECTORY) == -1);
+	close(got_fd);
+	close(s[0]);
+	close(s[1]);
+	close(fd);
+
+	/* The capability-mode mmap flag. */
+	fd = openat(lower, ".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(cap_mmap_capmode(fd) == 0);
+	anchor = anon_nullfs_req(fd, 0);
+	ATF_CHECK(kinfo_flags(anchor, KF_FLAG_MMAP_CAPMODE));
+	close(anchor);
+	close(fd);
+	anchor = anon_nullfs_req(lower, 0);
+	ATF_CHECK(!kinfo_flags(anchor,
+	    KF_FLAG_MMAP_CAPMODE | KF_FLAG_LOOKUP_CAPMODE));
+	close(anchor);
+
+	ATF_CHECK_EQ(base, ANON_MOUNTS());
+	ATF_CHECK_EQ(0, ANON_ORPHANS());
+	close(lower);
+}
+
+/*
+ * A caller in capability mode makes a view from a lowerfd (the form
+ * capability-mode programs use): the anchor has lowerfd's rights, and a
+ * lowerfd without the write set gives a read-only view.
+ */
+ANON_CASE(am6c_nullfs_capability_mode,
+    "AM2: mount_anon(nullfs) from capability mode with a limited and a "
+    "full lowerfd");
+ATF_TC_BODY(am6c_nullfs_capability_mode, tc)
+{
+	cap_rights_t r;
+	u_int base;
+	int anchor, fd, lower, s[2];
+
+	lower = work_dir("lower");
+	ATF_REQUIRE(mkdirat(lower, "sub", 0755) == 0);
+	base = ANON_MOUNTS();
+	ATF_REQUIRE(socketpair(PF_LOCAL, SOCK_STREAM, 0, s) == 0);
+
+	fd = openat(lower, ".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(cap_rights_limit(fd, cap_rights_init(&r, CAP_LOOKUP,
+	    CAP_FSTAT, CAP_FSTATFS, CAP_READ)) == 0);
+	/* Only a child that sent the anchor leaves one to receive. */
+	ATF_REQUIRE_EQ_MSG(0, in_capmode_mount(fd, s[0]),
+	    "a limited lowerfd in capability mode");
+	anchor = recv_fd(s[1]);
+	ATF_CHECK(rights_equal(anchor, fd));
+	ATF_CHECK(view_rdonly(anchor));
 	close(anchor);
 	close(fd);
 
+	/* Only a child that sent the anchor leaves one to receive. */
+	ATF_REQUIRE_EQ_MSG(0, in_capmode_mount(lower, s[0]),
+	    "a full lowerfd in capability mode");
+	anchor = recv_fd(s[1]);
+	ATF_CHECK(rights_equal(anchor, lower));
+	ATF_CHECK(!view_rdonly(anchor));
+	close(anchor);
+
+	close(s[0]);
+	close(s[1]);
 	ATF_CHECK_EQ(base, ANON_MOUNTS());
 	ATF_CHECK_EQ(0, ANON_ORPHANS());
 	close(lower);
@@ -1034,6 +1234,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, nullfs_lifecycle);
 	ATF_TP_ADD_TC(tp, nullfs_options_and_order);
 	ATF_TP_ADD_TC(tp, am6b_lowerfd);
+	ATF_TP_ADD_TC(tp, am6b_dead_lowerfd);
+	ATF_TP_ADD_TC(tp, am6c_nullfs_capability_mode);
 	ATF_TP_ADD_TC(tp, am7_forced_rdonly);
 	ATF_TP_ADD_TC(tp, am7b_derived_descriptor_rule);
 	ATF_TP_ADD_TC(tp, am8_dotdot_stays);

@@ -36,6 +36,8 @@
  * SUCH DAMAGE.
  */
 
+#include "opt_capsicum.h"
+
 #include <sys/param.h>
 #include <sys/conf.h>
 #include <sys/smp.h>
@@ -103,6 +105,7 @@ SDT_PROBE_DEFINE3(vfs, anon, , release, "struct mount_anchor *",
 SDT_PROBE_DEFINE2(vfs, anon, , unlink, "struct mount *",
     "struct mount_anchor *");
 SDT_PROBE_DEFINE2(vfs, anon, , unmount__failed, "struct mount *", "int");
+SDT_PROBE_DECLARE(capsicum, , , lookup__capmode__deny);
 
 static u_int	vfs_anon_mounts;
 SYSCTL_UINT(_vfs, OID_AUTO, anon_mounts, CTLFLAG_RD, &vfs_anon_mounts, 0,
@@ -1995,14 +1998,23 @@ struct mount_anon_lower {
 };
 
 /*
- * Take lowerfd: a vnode (EINVAL otherwise) that is a directory (ENOTDIR),
- * with CAP_LOOKUP and CAP_FSTAT (ENOTCAPABLE).  Its entry is read as an
- * O_EMPTY_PATH reopen reads it (namei_setup()): the rights and ioctl/fcntl
- * limits with the file (fget_cap()), then the Boundary states, the
- * capability-mode flags and the transfer ceiling with the identity check
- * (fdprop_reopen(), EBADF if the entry no longer holds the file).  The
- * anchor is a vnode like lowerfd, so all of these carry over as they are,
- * and UF_RESOLVE_BENEATH (both are directories) as O_RESOLVE_BENEATH.
+ * Take lowerfd, checked in the order a lookup start is checked
+ * (fgetvp_lookup_start()): CAP_LOOKUP and CAP_FSTAT (ENOTCAPABLE), a file
+ * still being opened (EBADF), the capability-mode lookup flag outside
+ * capability mode (ENOTCAPABLE: the view would let a process outside
+ * capability mode list and open what the flag reserves for one), then a
+ * vnode (EINVAL otherwise) that is alive (ENOENT once its file system was
+ * forcibly unmounted or it was revoked) and a directory (ENOTDIR).
+ *
+ * The entry is then read as an O_EMPTY_PATH reopen reads it: the rights
+ * and ioctl/fcntl limits with the file (fget_cap()), the Boundary states,
+ * the capability-mode flags and the transfer ceiling with the identity
+ * check (fdprop_reopen(), EBADF if the entry no longer holds the file).
+ * The anchor is a vnode like lowerfd, so all of these carry over as they
+ * are, and UF_RESOLVE_BENEATH (both are directories) as O_RESOLVE_BENEATH.
+ * The rights carry over whether or not they are full, so outside
+ * capability mode the anchor is stricter than a reopen, which carries them
+ * only for a strictly relative lookup (design 2.4 item 3).
  *
  * Lacking any right of the write set makes the view read-only (design
  * 2.2(5)): the file system then refuses what the rights would refuse on
@@ -2014,6 +2026,7 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 {
 	cap_rights_t rights;
 	struct file *fp;
+	struct vnode *vp;
 	int error;
 	uint8_t fdflags;
 
@@ -2024,30 +2037,53 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 		filecaps_free(&ml->ml_caps);
 		return (error);
 	}
-	if (fp->f_vnode == NULL || fp->f_ops == &badfileops)
-		error = EINVAL;
-	else if (fp->f_vnode->v_type != VDIR)
-		error = ENOTDIR;
-	else
-		error = fdprop_reopen(td->td_proc->p_fd, lowerfd, fp,
-		    &ml->ml_prop, &ml->ml_xcaps);
-	if (error != 0) {
-		filecaps_free(&ml->ml_caps);
-		filecaps_free(&ml->ml_xcaps);
-		fdrop(fp, td);
-		return (error);
+	vp = fp->f_vnode;
+	if (fp->f_ops == &badfileops) {
+		error = EBADF;
+		goto bad;
 	}
+#ifdef CAPABILITY_MODE
+	if ((fdflags & UF_LOOKUP_CAPMODE) != 0 && !IN_CAPABILITY_MODE(td)) {
+		SDT_PROBE6(capsicum, , , lookup__capmode__deny, lowerfd,
+		    td->td_proc->p_pid, td->td_ucred, 0, 0, ENOTCAPABLE);
+		error = ENOTCAPABLE;
+		goto bad;
+	}
+#endif
+	if (vp == NULL)
+		error = EINVAL;
+	else if (VN_IS_DOOMED(vp))
+		error = ENOENT;
+	else if (vp->v_type != VDIR)
+		error = ENOTDIR;
+	if (error != 0)
+		goto bad;
+	if (AUDITING_TD(td)) {
+		vn_lock(vp, LK_SHARED | LK_RETRY);
+		AUDIT_ARG_VNODE1(vp);
+		VOP_UNLOCK(vp);
+	}
+	error = fdprop_reopen(td->td_proc->p_fd, lowerfd, fp, &ml->ml_prop,
+	    &ml->ml_xcaps);
+	if (error != 0)
+		goto bad;
 	ml->ml_fp = fp;
 	if ((fdflags & UF_RESOLVE_BENEATH) != 0)
 		ml->ml_oflags = O_RESOLVE_BENEATH;
 	ml->ml_rdonly = !cap_rights_contains(&ml->ml_caps.fc_rights,
 	    cap_rights_init(&rights, CAP_WRITE, CAP_CREATE, CAP_FTRUNCATE,
 	    CAP_MKDIRAT, CAP_MKFIFOAT, CAP_MKNODAT, CAP_SYMLINKAT,
-	    CAP_LINKAT_SOURCE, CAP_LINKAT_TARGET, CAP_RENAMEAT_SOURCE,
-	    CAP_RENAMEAT_TARGET, CAP_UNLINKAT, CAP_FCHMOD, CAP_FCHOWN,
-	    CAP_FCHFLAGS, CAP_FUTIMES, CAP_EXTATTR_SET, CAP_EXTATTR_DELETE,
-	    CAP_ACL_SET, CAP_ACL_DELETE));
+	    CAP_BINDAT, CAP_LINKAT_SOURCE, CAP_LINKAT_TARGET,
+	    CAP_RENAMEAT_SOURCE, CAP_RENAMEAT_TARGET, CAP_UNLINKAT,
+	    CAP_FCHMOD, CAP_FCHOWN, CAP_FCHFLAGS, CAP_FUTIMES,
+	    CAP_EXTATTR_SET, CAP_EXTATTR_DELETE, CAP_ACL_SET,
+	    CAP_ACL_DELETE));
 	return (0);
+bad:
+	filecaps_free(&ml->ml_caps);
+	filecaps_free(&ml->ml_xcaps);
+	fdrop(fp, td);
+	return (error);
 }
 
 static void
