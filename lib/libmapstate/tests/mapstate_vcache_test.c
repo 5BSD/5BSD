@@ -32,6 +32,8 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 
+#include <signal.h>
+
 #include "mapstate_vcache.h"
 #include "mapstate_work.h"
 
@@ -316,6 +318,75 @@ ATF_TC_BODY(vcache_destroy_fails_queued, tc)
 	(void)close(fd);
 }
 
+/*
+ * A verb sent to a geom destroyed with "force" fails with ENXIO: the
+ * worker that carries out verbs is gone, and power is off.  The destroyed
+ * geom stays listed until the last access to its provider goes, and g_dev
+ * drops a destroyed device's access from a later GEOM event, so the case
+ * above met it by chance (its cleanup's rearm).  Here a thread parked in
+ * the device (G_VCACHE_IOC_PARK) keeps devfs from finishing the device's
+ * destruction, so every verb below meets the destroyed geom.  A verb used
+ * to wait for the stopped worker in the GEOM event thread, with the
+ * topology lock, and so stopped GEOM for good: this case then never ends
+ * (issue 2026-12-14-g-vcache-verb-after-forced-destroy-wedges-geom).
+ */
+VC_TC(vcache_verb_after_forced_destroy);
+ATF_TC_BODY(vcache_verb_after_forced_destroy, tc)
+{
+	static const struct {
+		const char	*verb, *iname;
+		intmax_t	 ival;
+		const char	*sname, *sval;
+	} v[] = {
+		{ "rearm", NULL, 0, NULL, NULL },
+		{ "cut", NULL, 0, "mode", "drop" },
+		{ "cut", "seed", 1, "mode", "reorder" },
+		{ "passthrough", "on", 1, NULL, NULL },
+		{ "passthrough", "on", 0, NULL, NULL },
+		{ "hold", "on", 1, NULL, NULL },
+		{ "hold", "on", 0, NULL, NULL },
+	};
+	char md[32], vc[48], path[PATH_MAX], want[128];
+	uint8_t buf[SECTOR];
+	const char *e;
+	pid_t pid;
+	size_t i;
+	int fd, n = 1, status;
+
+	VC_REQUIRE();
+	vc_md(SMALL_DISK, md, sizeof(md));
+	vc_create(md, SMALL_DISK, vc, sizeof(vc));
+	snprintf(path, sizeof(path), "/dev/%s", vc);
+	ATF_REQUIRE((fd = open(path, O_RDONLY)) >= 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)ioctl(fd, VC_IOC_PARK);
+		_exit(0);
+	}
+	ATF_REQUIRE_MSG(ioctl(fd, VC_IOC_WAITPARK, &n) == 0, "waitpark: %s",
+	    strerror(errno));
+	VC_OK(vc_ctl("destroy", vc, "force", 1, NULL, NULL));
+	for (i = 0; i < nitems(v); i++) {
+		e = vc_ctl(v[i].verb, vc, v[i].iname, v[i].ival, v[i].sname,
+		    v[i].sval);
+		snprintf(want, sizeof(want), "%s %s: error %d.", v[i].verb, vc,
+		    ENXIO);
+		ATF_CHECK_MSG(e != NULL && strcmp(e, want) == 0,
+		    "%s (%s %jd) after a forced destroy: %s, not \"%s\"",
+		    v[i].verb, v[i].sval != NULL ? v[i].sval : "-",
+		    v[i].ival, e != NULL ? e : "succeeded", want);
+	}
+	/* The device is still there, and its I/O fails as at power off. */
+	ATF_CHECK_MSG(pread(fd, buf, sizeof(buf), 0) == -1 && errno == ENXIO,
+	    "read after a forced destroy: %s", strerror(errno));
+	ATF_REQUIRE(kill(pid, SIGTERM) == 0);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE_MSG(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM,
+	    "parked child status %#x", status);
+	(void)close(fd);
+}
+
 static uint32_t work_schema_flags;
 
 /* In a child, on the mount: every batch committed, then no close. */
@@ -481,6 +552,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, vcache_passthrough);
 	ATF_TP_ADD_TC(tp, vcache_cut_fails_queued);
 	ATF_TP_ADD_TC(tp, vcache_destroy_fails_queued);
+	ATF_TP_ADD_TC(tp, vcache_verb_after_forced_destroy);
 	ATF_TP_ADD_TC(tp, ufs_durable_commits_lost_without_flush);
 	ATF_TP_ADD_TC(tp, ufs_cut_reorder_never_served_stale);
 	ATF_TP_ADD_TC(tp, ufs_passthrough_keeps_durable);

@@ -30,10 +30,19 @@
  *	passthrough	"on": 1 write-through, 0 write-back;
  *	hold		"on": 1 the worker takes no request (verbs still run;
  *			a cut fails the queue), 0 it takes them again.
+ * Once the geom is destroyed (it stays listed until the last access to
+ * its provider goes), every verb but destroy fails with ENXIO.
  *
  * The provider's ioctl G_VCACHE_IOC_WAITQ (an int n >= 1) sleeps until n
  * requests are queued; ENXIO if the geom stops first, EINTR on a signal.
+ * G_VCACHE_IOC_PARK keeps the calling thread in the ioctl until a signal
+ * (EINTR), even after the geom is destroyed: devfs cannot finish
+ * destroying the device meanwhile, so the destroyed geom stays listed.
+ * G_VCACHE_IOC_WAITPARK (an int n >= 1) sleeps until n threads are
+ * parked; ENXIO if the geom stops first, EINTR on a signal.
  */
 #define	G_VCACHE_IOC_WAITQ	_IOW('V', 1, int)
+#define	G_VCACHE_IOC_PARK	_IO('V', 2)
+#define	G_VCACHE_IOC_WAITPARK	_IOW('V', 3, int)
 
 #endif /* !_G_VCACHE_H_ */
