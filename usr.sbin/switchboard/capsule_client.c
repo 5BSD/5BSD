@@ -344,35 +344,6 @@ capsule_mint_system_scoped(int channel_fd, uint32_t gates,
 }
 
 int
-capsule_create_channel(int channel_fd, int *our_end, int *child_end)
-{
-	struct capsule_req_hdr req;
-	int fds[2];
-	int status;
-
-	memset(&req, 0, sizeof(req));
-	req.op = CAPSULE_OP_CREATE_CHANNEL;
-
-	status = capsule_rpc(channel_fd, &req, sizeof(req), fds, 2, NULL);
-	if (check_status(status) != 0) {
-		/* Close any fds attached to an error reply rather than leak. */
-		if (fds[0] >= 0) close(fds[0]);
-		if (fds[1] >= 0) close(fds[1]);
-		return (-1);
-	}
-	if (fds[0] < 0 || fds[1] < 0) {
-		if (fds[0] >= 0) close(fds[0]);
-		if (fds[1] >= 0) close(fds[1]);
-		errno = EIO;
-		return (-1);
-	}
-
-	*our_end = fds[0];
-	*child_end = fds[1];
-	return (0);
-}
-
-int
 capsule_create_coalition(int channel_fd)
 {
 	struct capsule_req_hdr req;
