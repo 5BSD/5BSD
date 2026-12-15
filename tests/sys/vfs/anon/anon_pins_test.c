@@ -177,6 +177,65 @@ ATF_TC_BODY(amz_zfs_anchor_record, tc)
 	ATF_CHECK_EQ(0, ANON_ORPHANS());
 }
 
+/*
+ * AM-Z (AM3 review 1 L4).  A read-only claim mounts the dataset read-only
+ * (MNT_RDONLY before VFS_MOUNT, as a path "mount -r" does): fstatfs shows
+ * it and writes through the root fail EROFS.  A read-write join of it fails
+ * EROFS, a read-only join shares it; and the reverse, a read-only join of a
+ * read-write mount, fails EEXIST.  A refused join leaves the mount alone.
+ */
+ANON_ZFS_CASE(amz_zfs_rdonly_claim,
+    "AM-Z: a read-only TrustedZFS claim, and joins of the other mode");
+ATF_TC_BODY(amz_zfs_rdonly_claim, tc)
+{
+	char ds[256];
+	struct statfs sfs;
+	fsid_t fsid, fsid2;
+	int dirfd, dirfd2, zfd, zfd2;
+
+	anon_zfs_setup(tc, ds, sizeof(ds));
+	zfd = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+	dirfd = tzfs_mount(zfd, true);
+	ATF_REQUIRE_MSG(dirfd >= 0, "read-only tzfs_mount: %s",
+	    strerror(errno));
+	ATF_REQUIRE(fstatfs(dirfd, &sfs) == 0);
+	fsid = sfs.f_fsid;
+	ATF_CHECK_MSG((sfs.f_flags & MNT_RDONLY) != 0,
+	    "a read-only claim is mounted read-write");
+	ATF_CHECK_ERRNO(EROFS, openat(dirfd, "x", O_CREAT | O_WRONLY,
+	    0644) == -1);
+	ATF_CHECK_ERRNO(EROFS, mkdirat(dirfd, "d", 0755) == -1);
+
+	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE(zfd2 >= 0);
+	ATF_CHECK_ERRNO(EROFS, tzfs_mount(zfd2, false) == -1);
+	ATF_CHECK(anon_listed(&fsid, NULL));
+	dirfd2 = tzfs_mount(zfd2, true);
+	ATF_REQUIRE_MSG(dirfd2 >= 0, "read-only join: %s", strerror(errno));
+	anon_fsid_of(dirfd2, &fsid2);
+	ATF_CHECK_MSG(memcmp(&fsid, &fsid2, sizeof(fsid)) == 0,
+	    "the read-only join made a second mount");
+	ATF_REQUIRE(close(dirfd2) == 0);
+	ATF_REQUIRE(close(zfd2) == 0);
+	ATF_REQUIRE(close(dirfd) == 0);
+	ATF_REQUIRE(close(zfd) == 0);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+
+	dirfd = anon_zfs_claim(ds, &zfd);
+	anon_fsid_of(dirfd, &fsid);
+	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE(zfd2 >= 0);
+	ATF_CHECK_ERRNO(EEXIST, tzfs_mount(zfd2, true) == -1);
+	ATF_CHECK(anon_listed(&fsid, NULL));
+	anon_write_file(dirfd, "rw", "still");
+	ATF_REQUIRE(close(zfd2) == 0);
+	ATF_REQUIRE(close(dirfd) == 0);
+	ATF_REQUIRE(close(zfd) == 0);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(0, ANON_ORPHANS());
+}
+
 /* Is fd the directory (dev, ino) of want? */
 static bool
 anon_same_dir(int fd, const struct stat *want)
@@ -1105,6 +1164,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, apz1_root_close_unmounts);
 	ATF_TP_ADD_TC(tp, apz1_join_keeps_mount);
 	ATF_TP_ADD_TC(tp, amz_zfs_anchor_record);
+	ATF_TP_ADD_TC(tp, amz_zfs_rdonly_claim);
 	ATF_TP_ADD_TC(tp, apz2_dotdot_stays);
 	ATF_TP_ADD_TC(tp, apz3_fsid_unmount_no_anchor_wait);
 	ATF_TP_ADD_TC(tp, apz3_control);

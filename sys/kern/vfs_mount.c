@@ -37,6 +37,7 @@
  */
 
 #include "opt_capsicum.h"
+#include "opt_vfs.h"
 
 #include <sys/param.h>
 #include <sys/conf.h>
@@ -1691,17 +1692,51 @@ vfs_anon_cred_exit(struct ucred *saved)
 }
 
 /*
+ * Wait for the unmount of mp in progress beside a release, with the
+ * reference dounmount() handed back, as vfs_busy() waits: dounmount()'s
+ * failure paths clear MNTK_UNMOUNT and vfs_mount_destroy() sets
+ * MNTK_REFEXPIRE, and both wake MNTK_MWAIT sleepers.  Uninterruptible, as
+ * the last close of a descriptor is.  Returns false when the mount is going
+ * (the reference is dropped, which vfs_mount_destroy() waits for), true when
+ * the other unmount failed (the reference is kept for the next attempt).
+ */
+static bool
+vfs_anon_release_wait(struct mount *mp)
+{
+	bool stays;
+
+	MNT_ILOCK(mp);
+	while ((mp->mnt_kern_flag & (MNTK_UNMOUNT | MNTK_REFEXPIRE)) ==
+	    MNTK_UNMOUNT) {
+		mp->mnt_kern_flag |= MNTK_MWAIT;
+		msleep(mp, MNT_MTX(mp), PVFS, "anonrel", 0);
+	}
+	stays = (mp->mnt_kern_flag & MNTK_REFEXPIRE) == 0;
+	if (!stays)
+		MNT_REL(mp);
+	MNT_IUNLOCK(mp);
+	return (stays);
+}
+
+/*
  * The release of a mount whose last anchor is gone: a forced MNT_BYCAP
  * unmount under the kernel credential, consuming the reference the caller
  * took.  The default when the record has no release of its own, and the
- * unmount step of one that has.  A failure leaves the mount listed with no
+ * unmount step of one that has.
+ *
+ * Beside another unmount of the mount (by FSID, the only other route to an
+ * anonymous mount until mapped-state K1, or shutdown's), dounmount() answers
+ * EINPROGRESS and hands the reference back: the release waits for that
+ * unmount to end, then is done if it succeeded, or tries again if it failed
+ * (2026-12-06-anon-release-races-failed-fsid-unmount-orphan.md).  No join
+ * can add an anchor meanwhile: vfs_anon_join() refuses a record with no
+ * anchor that is not an orphan.
+ *
+ * A failure of the release's own unmount leaves the mount listed with no
  * anchor (an orphan) until the next forced unmount by any route, or until a
- * consumer adopts it (vfs_anon_join()).  Its causes: a file system's forced
- * VFS_UNMOUNT failing (a defect), or EBUSY from a competing unmount by FSID,
- * the only other route to an anonymous mount
- * (2026-12-06-anon-release-races-failed-fsid-unmount-orphan.md).  When that
- * competing unmount succeeds, the orphan count is transient: it is counted
- * here and uncounted at the unlink a moment later.
+ * consumer adopts it (vfs_anon_join()); its one cause is a file system's
+ * forced VFS_UNMOUNT failing (a defect).  Returns 0 when the mount is gone,
+ * by this unmount or another.
  */
 int
 vfs_anon_release(struct mount_anchor *ma, struct mount *mp, struct thread *td)
@@ -1710,16 +1745,26 @@ vfs_anon_release(struct mount_anchor *ma, struct mount *mp, struct thread *td)
 	int error;
 
 	saved = vfs_anon_cred_enter();
-	error = vfs_unmount_anon(mp, td);
+	do {
+		error = vfs_unmount_anon(mp, td);
+	} while (error == EINPROGRESS && vfs_anon_release_wait(mp));
 	vfs_anon_cred_exit(saved);
-	if (error == 0)
+	if (error == 0 || error == EINPROGRESS)
 		return (0);
-	SDT_PROBE2(vfs, anon, , unmount__failed, mp, error);
+	/*
+	 * The probe fires only for a mount still linked after the failure
+	 * (AM3 review 1 L7): one that another route unmounted meanwhile is
+	 * gone, not failed, and its pointer is stale.
+	 */
 	mtx_lock(&ma->ma_mtx);
-	if (ma->ma_mp != NULL && ma->ma_anchors == 0 && !ma->ma_orphan) {
-		ma->ma_orphan = true;
-		atomic_add_int(&vfs_anon_orphans, 1);
-	}
+	if (ma->ma_mp == mp) {
+		SDT_PROBE2(vfs, anon, , unmount__failed, mp, error);
+		if (ma->ma_anchors == 0 && !ma->ma_orphan) {
+			ma->ma_orphan = true;
+			atomic_add_int(&vfs_anon_orphans, 1);
+		}
+	} else
+		error = 0;
 	mtx_unlock(&ma->ma_mtx);
 	return (error);
 }
@@ -1809,9 +1854,9 @@ vfs_anon_mount(struct mount_anchor *ma)
  * record's own runs with no mount.  The mount stays allocated
  * across the unlocked release by the reference taken under ma_mtx, which is
  * safe while ma_mp is set because the record's own reference is still held.
- * A release racing another thread's unmount finds MNTK_UNMOUNT set and gets
- * EBUSY from dounmount_cleanup(), which drops that reference before the
- * other thread's vfs_mount_destroy() waits for it.
+ * A release racing another thread's unmount finds MNTK_UNMOUNT set and waits
+ * for it outside dounmount() (vfs_anon_release()); it drops its reference
+ * when vfs_mount_destroy() wakes it, and that waits for the drop.
  *
  * Every last close of an anchor ends here, in whatever context runs the last
  * fdrop(): a process's close or exit, the descriptor garbage collector, the
@@ -2129,6 +2174,22 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 	    &ml->ml_xcaps);
 	if (error != 0)
 		goto bad;
+#ifdef CAPABILITY_MODE
+	/*
+	 * fget_cap()'s flags can be stale on its locked fallback (an entry
+	 * with an ioctl list; issue
+	 * 2026-12-14-fget-cap-locked-fallback-stale-fd-flags.md), and
+	 * fdprop_reopen() read the entry's under the lock with the identity
+	 * check.  The gate above stays first for the errno order.
+	 */
+	if ((ml->ml_prop.fip_fde_flags & UF_LOOKUP_CAPMODE) != 0 &&
+	    !IN_CAPABILITY_MODE(td)) {
+		SDT_PROBE6(capsicum, , , lookup__capmode__deny, lowerfd,
+		    td->td_proc->p_pid, td->td_ucred, 0, 0, ENOTCAPABLE);
+		error = ENOTCAPABLE;
+		goto bad;
+	}
+#endif
 	ml->ml_fp = fp;
 	if ((fdflags & UF_RESOLVE_BENEATH) != 0)
 		ml->ml_oflags = O_RESOLVE_BENEATH;
@@ -3338,6 +3399,172 @@ vfs_deferred_unmount(void *argi __unused, int pending __unused)
 	}
 }
 
+#ifdef VFS_TEST_HOOKS
+/*
+ * Unmount hold and failure (options VFS_TEST_HOOKS, a test kernel only: a
+ * row of the test-kernel option ledger, sys/conf/test-options, which names
+ * this marker and the vfs_test_unmount_ symbol prefix).
+ *
+ * Writing a file system ID to debug.vfs.test_unmount_hold_fsid arms the
+ * hold: the next dounmount() of that file system to set MNTK_UNMOUNT stops
+ * once the busy drain is done, holding no mutex (it holds its write and op
+ * references, and a path mount's covered vnode lock), until
+ * debug.vfs.test_unmount_hold_release is written.  A write of
+ * debug.vfs.test_unmount_hold_wait sleeps (interruptibly) until an unmount
+ * is held.  Writing an ID to debug.vfs.test_unmount_fail_fsid makes that
+ * file system's next VFS_UNMOUNT() fail with EBUSY without being called (the
+ * file system is untouched), so dounmount() takes its failure path.  The
+ * unmount a setting acts on consumes it; an all-zero ID disarms.  The sleeps
+ * are msleep()/wakeup() on one mutex, which they need; an unarmed unmount
+ * reads one word at each point.
+ */
+static const char vfs_test_unmount_marker[] __used =
+    "@(#)5BSD VFS_TEST_HOOKS test kernel: not for publication";
+
+#define	VFS_TEST_UNMOUNT_HOLD	0x1
+#define	VFS_TEST_UNMOUNT_FAIL	0x2
+
+static struct mtx vfs_test_unmount_mtx;
+MTX_SYSINIT(vfs_test_unmount, &vfs_test_unmount_mtx, "vfs test unmount",
+    MTX_DEF);
+static u_int vfs_test_unmount_armed;		/* (atomic) the points armed */
+static fsid_t vfs_test_unmount_hold_id;		/* (mtx) */
+static fsid_t vfs_test_unmount_fail_id;		/* (mtx) */
+static bool vfs_test_unmount_held;		/* (mtx) */
+
+/* Take the armed point if its ID is mp's; returns with the mutex held. */
+static bool
+vfs_test_unmount_take(struct mount *mp, u_int point, fsid_t *id)
+{
+
+	if ((atomic_load_int(&vfs_test_unmount_armed) & point) == 0)
+		return (false);
+	mtx_lock(&vfs_test_unmount_mtx);
+	if ((atomic_load_int(&vfs_test_unmount_armed) & point) == 0 ||
+	    fsidcmp(id, &mp->mnt_stat.f_fsid) != 0) {
+		mtx_unlock(&vfs_test_unmount_mtx);
+		return (false);
+	}
+	memset(id, 0, sizeof(*id));
+	atomic_clear_int(&vfs_test_unmount_armed, point);
+	return (true);
+}
+
+static void
+vfs_test_unmount_hold(struct mount *mp)
+{
+
+	if (!vfs_test_unmount_take(mp, VFS_TEST_UNMOUNT_HOLD,
+	    &vfs_test_unmount_hold_id))
+		return;
+	vfs_test_unmount_held = true;
+	wakeup(&vfs_test_unmount_held);
+	while (vfs_test_unmount_held)
+		mtx_sleep(&vfs_test_unmount_held, &vfs_test_unmount_mtx, 0,
+		    "vfshold", 0);
+	mtx_unlock(&vfs_test_unmount_mtx);
+}
+
+static bool
+vfs_test_unmount_fail(struct mount *mp)
+{
+
+	if (!vfs_test_unmount_take(mp, VFS_TEST_UNMOUNT_FAIL,
+	    &vfs_test_unmount_fail_id))
+		return (false);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (true);
+}
+
+static SYSCTL_NODE(_debug, OID_AUTO, vfs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "Test kernel only: VFS test controls");
+
+static int
+vfs_test_unmount_fsid_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	static const fsid_t zero;
+	fsid_t fsid, *id;
+	u_int point;
+	int error;
+
+	point = arg2;
+	id = point == VFS_TEST_UNMOUNT_HOLD ? &vfs_test_unmount_hold_id :
+	    &vfs_test_unmount_fail_id;
+	mtx_lock(&vfs_test_unmount_mtx);
+	fsid = *id;
+	mtx_unlock(&vfs_test_unmount_mtx);
+	error = sysctl_handle_opaque(oidp, &fsid, sizeof(fsid), req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&vfs_test_unmount_mtx);
+	*id = fsid;
+	if (fsidcmp(&fsid, &zero) != 0)
+		atomic_set_int(&vfs_test_unmount_armed, point);
+	else
+		atomic_clear_int(&vfs_test_unmount_armed, point);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_fsid,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    VFS_TEST_UNMOUNT_HOLD, vfs_test_unmount_fsid_sysctl, "S,fsid",
+    "Test kernel only: hold the next unmount of this file system ID after "
+    "its drain (all zero: off)");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_fail_fsid,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    VFS_TEST_UNMOUNT_FAIL, vfs_test_unmount_fsid_sysctl, "S,fsid",
+    "Test kernel only: fail the next VFS_UNMOUNT of this file system ID "
+    "with EBUSY (all zero: off)");
+
+static int
+vfs_test_unmount_hold_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&vfs_test_unmount_mtx);
+	value = vfs_test_unmount_held;
+	mtx_unlock(&vfs_test_unmount_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&vfs_test_unmount_mtx);
+	while (!vfs_test_unmount_held && error == 0)
+		error = mtx_sleep(&vfs_test_unmount_held,
+		    &vfs_test_unmount_mtx, PCATCH, "vfsholdw", 0);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    vfs_test_unmount_hold_wait_sysctl, "I",
+    "Test kernel only: reads 1 while an unmount is held; a write sleeps "
+    "until one is");
+
+static int
+vfs_test_unmount_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = 0;
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != 1)
+		return (EINVAL);
+	mtx_lock(&vfs_test_unmount_mtx);
+	if (!vfs_test_unmount_held)
+		error = ENOENT;
+	vfs_test_unmount_held = false;
+	wakeup(&vfs_test_unmount_held);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    vfs_test_unmount_hold_release_sysctl, "I",
+    "Test kernel only: write 1 to let the held unmount go on");
+#endif /* VFS_TEST_HOOKS */
+
 /*
  * Do the actual filesystem unmount.
  */
@@ -3517,8 +3744,21 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	if ((mp->mnt_kern_flag & MNTK_UNMOUNT) != 0 ||
 	    (mp->mnt_flag & MNT_UPDATE) != 0 ||
 	    !TAILQ_EMPTY(&mp->mnt_uppers)) {
+		/*
+		 * The last anchor's release of an anonymous mount (which is
+		 * never updated and has no uppers) beside another unmount:
+		 * EINPROGRESS, and the caller's reference is handed back for
+		 * its wait for that unmount (vfs_anon_release()), which cannot
+		 * be here, under the op and write references.
+		 */
+		if ((flags & MNT_BYCAP) != 0 &&
+		    (mp->mnt_kern_flag & MNTK_UNMOUNT) != 0) {
+			MNT_REF(mp);
+			error = EINPROGRESS;
+		} else
+			error = EBUSY;
 		dounmount_cleanup(mp, coveredvp, 0, !coveredrec);
-		return (EBUSY);
+		return (error);
 	}
 	mp->mnt_kern_flag |= MNTK_UNMOUNT;
 	rootvp = vfs_cache_root_clear(mp);
@@ -3565,6 +3805,9 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	KASSERT(error == 0,
 	    ("%s: invalid return value for msleep in the drain path @ %s:%d",
 	    __func__, __FILE__, __LINE__));
+#ifdef VFS_TEST_HOOKS
+	vfs_test_unmount_hold(mp);
+#endif
 
 	/*
 	 * We want to keep the vnode around so that we can vn_seqc_write_end
@@ -3590,6 +3833,11 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	pnfsd_waitreplenish(mp);
 
 	vfs_deallocate_syncvnode(mp);
+#ifdef VFS_TEST_HOOKS
+	if (vfs_test_unmount_fail(mp))
+		error = EBUSY;
+	else
+#endif
 	error = VFS_UNMOUNT(mp, flags);
 	SDT_PROBE4(mount, , , unmount, mp->mnt_stat.f_fstypename,
 	    mp->mnt_stat.f_mntonname, flags, error);

@@ -14,6 +14,10 @@ ATF_TESTS_C+=	mount_anon_test
 LIBADD.mount_anon_test+=	jail
 # mount_anon(2) with nullfs (AM2).
 ATF_TESTS_C+=	mount_anon_nullfs_test
+# The last anchor's release beside a competing unmount, and orphans (r1).
+# The races need the unmount hold of the test kernel (GENERIC-TEST,
+# options VFS_TEST_HOOKS); elsewhere they skip DEFERRED_TEST_KERNEL_TIER.
+ATF_TESTS_C+=	anon_release_test
 # They mount, unmount, change vfs sysctls and read system-wide events.
 TEST_METADATA+=	is_exclusive="true"
 # AM-Z (AM3): holds anchors across a reboot(2) without the world stop, for a
@@ -31,5 +35,6 @@ CFLAGS+=	-I${SRCTOP}/lib/libtrustedzfs
 CFLAGS+=	-I${SRCTOP}/tests/sys/zfshandle
 CFLAGS+=	-I${SRCTOP}/tests/sys/security/oes
 LIBADD.anon_pins_test+=	trustedzfs
+LIBADD.anon_release_test+=	trustedzfs
 
 .include <bsd.test.mk>
