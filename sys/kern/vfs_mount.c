@@ -37,6 +37,7 @@
  */
 
 #include "opt_capsicum.h"
+#include "opt_vfs.h"
 
 #include <sys/param.h>
 #include <sys/conf.h>
@@ -3338,6 +3339,172 @@ vfs_deferred_unmount(void *argi __unused, int pending __unused)
 	}
 }
 
+#ifdef VFS_TEST_HOOKS
+/*
+ * Unmount hold and failure (options VFS_TEST_HOOKS, a test kernel only: a
+ * row of the test-kernel option ledger, sys/conf/test-options, which names
+ * this marker and the vfs_test_unmount_ symbol prefix).
+ *
+ * Writing a file system ID to debug.vfs.test_unmount_hold_fsid arms the
+ * hold: the next dounmount() of that file system to set MNTK_UNMOUNT stops
+ * once the busy drain is done, holding no mutex (it holds its write and op
+ * references, and a path mount's covered vnode lock), until
+ * debug.vfs.test_unmount_hold_release is written.  A write of
+ * debug.vfs.test_unmount_hold_wait sleeps (interruptibly) until an unmount
+ * is held.  Writing an ID to debug.vfs.test_unmount_fail_fsid makes that
+ * file system's next VFS_UNMOUNT() fail with EBUSY without being called (the
+ * file system is untouched), so dounmount() takes its failure path.  The
+ * unmount a setting acts on consumes it; an all-zero ID disarms.  The sleeps
+ * are msleep()/wakeup() on one mutex, which they need; an unarmed unmount
+ * reads one word at each point.
+ */
+static const char vfs_test_unmount_marker[] __used =
+    "@(#)5BSD VFS_TEST_HOOKS test kernel: not for publication";
+
+#define	VFS_TEST_UNMOUNT_HOLD	0x1
+#define	VFS_TEST_UNMOUNT_FAIL	0x2
+
+static struct mtx vfs_test_unmount_mtx;
+MTX_SYSINIT(vfs_test_unmount, &vfs_test_unmount_mtx, "vfs test unmount",
+    MTX_DEF);
+static u_int vfs_test_unmount_armed;		/* (atomic) the points armed */
+static fsid_t vfs_test_unmount_hold_id;		/* (mtx) */
+static fsid_t vfs_test_unmount_fail_id;		/* (mtx) */
+static bool vfs_test_unmount_held;		/* (mtx) */
+
+/* Take the armed point if its ID is mp's; returns with the mutex held. */
+static bool
+vfs_test_unmount_take(struct mount *mp, u_int point, fsid_t *id)
+{
+
+	if ((atomic_load_int(&vfs_test_unmount_armed) & point) == 0)
+		return (false);
+	mtx_lock(&vfs_test_unmount_mtx);
+	if ((atomic_load_int(&vfs_test_unmount_armed) & point) == 0 ||
+	    fsidcmp(id, &mp->mnt_stat.f_fsid) != 0) {
+		mtx_unlock(&vfs_test_unmount_mtx);
+		return (false);
+	}
+	memset(id, 0, sizeof(*id));
+	atomic_clear_int(&vfs_test_unmount_armed, point);
+	return (true);
+}
+
+static void
+vfs_test_unmount_hold(struct mount *mp)
+{
+
+	if (!vfs_test_unmount_take(mp, VFS_TEST_UNMOUNT_HOLD,
+	    &vfs_test_unmount_hold_id))
+		return;
+	vfs_test_unmount_held = true;
+	wakeup(&vfs_test_unmount_held);
+	while (vfs_test_unmount_held)
+		mtx_sleep(&vfs_test_unmount_held, &vfs_test_unmount_mtx, 0,
+		    "vfshold", 0);
+	mtx_unlock(&vfs_test_unmount_mtx);
+}
+
+static bool
+vfs_test_unmount_fail(struct mount *mp)
+{
+
+	if (!vfs_test_unmount_take(mp, VFS_TEST_UNMOUNT_FAIL,
+	    &vfs_test_unmount_fail_id))
+		return (false);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (true);
+}
+
+static SYSCTL_NODE(_debug, OID_AUTO, vfs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "Test kernel only: VFS test controls");
+
+static int
+vfs_test_unmount_fsid_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	static const fsid_t zero;
+	fsid_t fsid, *id;
+	u_int point;
+	int error;
+
+	point = arg2;
+	id = point == VFS_TEST_UNMOUNT_HOLD ? &vfs_test_unmount_hold_id :
+	    &vfs_test_unmount_fail_id;
+	mtx_lock(&vfs_test_unmount_mtx);
+	fsid = *id;
+	mtx_unlock(&vfs_test_unmount_mtx);
+	error = sysctl_handle_opaque(oidp, &fsid, sizeof(fsid), req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&vfs_test_unmount_mtx);
+	*id = fsid;
+	if (fsidcmp(&fsid, &zero) != 0)
+		atomic_set_int(&vfs_test_unmount_armed, point);
+	else
+		atomic_clear_int(&vfs_test_unmount_armed, point);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_fsid,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    VFS_TEST_UNMOUNT_HOLD, vfs_test_unmount_fsid_sysctl, "S,fsid",
+    "Test kernel only: hold the next unmount of this file system ID after "
+    "its drain (all zero: off)");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_fail_fsid,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    VFS_TEST_UNMOUNT_FAIL, vfs_test_unmount_fsid_sysctl, "S,fsid",
+    "Test kernel only: fail the next VFS_UNMOUNT of this file system ID "
+    "with EBUSY (all zero: off)");
+
+static int
+vfs_test_unmount_hold_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&vfs_test_unmount_mtx);
+	value = vfs_test_unmount_held;
+	mtx_unlock(&vfs_test_unmount_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&vfs_test_unmount_mtx);
+	while (!vfs_test_unmount_held && error == 0)
+		error = mtx_sleep(&vfs_test_unmount_held,
+		    &vfs_test_unmount_mtx, PCATCH, "vfsholdw", 0);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    vfs_test_unmount_hold_wait_sysctl, "I",
+    "Test kernel only: reads 1 while an unmount is held; a write sleeps "
+    "until one is");
+
+static int
+vfs_test_unmount_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = 0;
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != 1)
+		return (EINVAL);
+	mtx_lock(&vfs_test_unmount_mtx);
+	if (!vfs_test_unmount_held)
+		error = ENOENT;
+	vfs_test_unmount_held = false;
+	wakeup(&vfs_test_unmount_held);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    vfs_test_unmount_hold_release_sysctl, "I",
+    "Test kernel only: write 1 to let the held unmount go on");
+#endif /* VFS_TEST_HOOKS */
+
 /*
  * Do the actual filesystem unmount.
  */
@@ -3565,6 +3732,9 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	KASSERT(error == 0,
 	    ("%s: invalid return value for msleep in the drain path @ %s:%d",
 	    __func__, __FILE__, __LINE__));
+#ifdef VFS_TEST_HOOKS
+	vfs_test_unmount_hold(mp);
+#endif
 
 	/*
 	 * We want to keep the vnode around so that we can vn_seqc_write_end
@@ -3590,6 +3760,11 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	pnfsd_waitreplenish(mp);
 
 	vfs_deallocate_syncvnode(mp);
+#ifdef VFS_TEST_HOOKS
+	if (vfs_test_unmount_fail(mp))
+		error = EBUSY;
+	else
+#endif
 	error = VFS_UNMOUNT(mp, flags);
 	SDT_PROBE4(mount, , , unmount, mp->mnt_stat.f_fstypename,
 	    mp->mnt_stat.f_mntonname, flags, error);

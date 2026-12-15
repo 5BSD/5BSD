@@ -34,3 +34,4 @@ options 	CHAN_TEST_HOOKS		# channel(4) revoke, receive refusal: never published
 options 	CAPPROTECT_TEST_ALLOW_TRACED	# shield a traced process: never published
 options 	CAPABILITY_BROKER_TEST_PERMISSIVE	# exec guard switch: never published
 options 	GEOM_VCACHE_TEST	# g_vcache power-cut cache: never published
+options 	VFS_TEST_HOOKS		# dounmount() hold and failure: never published
