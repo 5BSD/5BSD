@@ -329,6 +329,8 @@ source_root_init(void)
   fail("--source-root must not contain traversal");
  if(oneof(request.action,"loader-build|bsdinstall|secureboot-test|bazel-test"))
   fail("--source-root is not supported by loader-build, bsdinstall, secureboot-test or bazel-test (their helpers read /usr/src)");
+ if(!strcmp(get("build-backend"),"bazel"))
+  fail("--source-root is not supported by the Bazel build backend (its workspace is anchored in /usr/src)");
  if(!realpath(requested,physical))errx(1,"--source-root %s: %s",requested,strerror(errno));
  if(strspn(physical,SOURCE_ROOT_CHARS)!=strlen(physical))
   fail("--source-root may contain only letters, digits and _ . / + -");
@@ -1220,8 +1222,8 @@ plan(void)
   if(!request.cross)args(s,"--dtrace",DTRACE_BOOTSTRAP,NULL);
  }
  if(action("bazel-test")) {
-  s=step("bazel-qualification");args(s,PYTHON,*get("bazel-inputs")?SOURCE "/tools/build/bazel/native-qualify.py":SOURCE "/tools/build/bazel/qualify.py",
-      "--src",SOURCE,"--objtop",execution_objtop(),
+  s=step("bazel-qualification");args(s,PYTHON,*get("bazel-inputs")?srcpath("/tools/build/bazel/native-qualify.py"):srcpath("/tools/build/bazel/qualify.py"),
+      "--src",source_root,"--objtop",execution_objtop(),
       "--bazel",get("bazel"),"--output",get("output"),"--jobs",format("%u",request.jobs),NULL);
   if(*get("bazel-inputs"))args(s,"--inputs",get("bazel-inputs"),"--target-arch",request.arch,NULL);
   else args(s,"--bzlmod-inputs",get("bazel-modules"),NULL);
@@ -1232,26 +1234,26 @@ plan(void)
    const char *package_tool=*get("package-tool")?get("package-tool"):"/usr/local/sbin/pkg-static";
    const char *input=format("%s/bazel-packages-inputs.json",request.run);
    s=step("bazel-packages-inputs");
-   args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
+   args(s,PYTHON,srcpath("/tools/build/bazel/build_bsd_inputs.py"),
        "--template",get("bazel-inputs"),"--output",input,"--action","packages",
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
-       "--production",request.production?"yes":"no","--src",SOURCE,
+       "--production",request.production?"yes":"no","--src",source_root,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
        "--source-receipt",format("%s/source-provenance.json",request.run),
        "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
    module_selectors(s);
    const char *ports_support_input=format("%s/bazel-ports-support-inputs.json",request.run);
    s=step("bazel-ports-support-inputs");
-   args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
+   args(s,PYTHON,srcpath("/tools/build/bazel/build_bsd_inputs.py"),
        "--template",get("bazel-inputs"),"--output",ports_support_input,"--action","ports-support",
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
-       "--production",request.production?"yes":"no","--src",SOURCE,
+       "--production",request.production?"yes":"no","--src",source_root,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
        "--source-receipt",format("%s/source-provenance.json",request.run),
        "--allow-debug-publication",yes("allow-debug-publication")?"yes":"no",NULL);
    s=step("bazel-packages-workflow");
-   args(s,PYTHON,SOURCE "/usr.sbin/bsd-build/bazel-package-workflow.py",
-       "--src",SOURCE,"--obj",request.run,"--objtop",execution_objtop(),"--bazel",get("bazel"),
+   args(s,PYTHON,srcpath("/usr.sbin/bsd-build/bazel-package-workflow.py"),
+       "--src",source_root,"--obj",request.run,"--objtop",execution_objtop(),"--bazel",get("bazel"),
        "--inputs",input,"--ports-support-inputs",ports_support_input,"--arch",request.arch,"--jobs",format("%u",request.jobs),
        "--pkg",package_tool,
        "--ports",get("ports"),"--publish-repository",get("publish-repository"),
@@ -1270,18 +1272,18 @@ plan(void)
    const char *kind=actions[i];
    const char *input=format("%s/bazel-%s-inputs.json",request.run,kind);
    s=step(format("bazel-%s-inputs",kind));
-   args(s,PYTHON,SOURCE "/tools/build/bazel/build_bsd_inputs.py",
+   args(s,PYTHON,srcpath("/tools/build/bazel/build_bsd_inputs.py"),
        "--template",get("bazel-inputs"),"--output",input,"--action",kind,
        "--arch",request.arch,"--kernel",get("kernel"),"--jobs",format("%u",request.jobs),
-       "--production",request.production?"yes":"no","--src",SOURCE,
+       "--production",request.production?"yes":"no","--src",source_root,
        "--objtop",format(OBJECT "/usr/src/%s.%s",request.target,request.arch),
        "--source-receipt",format("%s/source-provenance.json",request.run),NULL);
    if(!strcmp(kind,"kernel"))module_selectors(s);
    const char *qualified_input=action("build")?format("%s/bazel-%s-inputs.json",request.run,kind):input;
    const char *qualified_output=format("%s/bazel-%s",request.run,kind);
    s=step(format("bazel-%s",kind));
-   args(s,PYTHON,SOURCE "/tools/build/bazel/native-qualify.py",
-       "--src",SOURCE,"--objtop",execution_objtop(),
+   args(s,PYTHON,srcpath("/tools/build/bazel/native-qualify.py"),
+       "--src",source_root,"--objtop",execution_objtop(),
        "--bazel",get("bazel"),"--output",qualified_output,"--jobs",format("%u",request.jobs),
        "--inputs",qualified_input,"--target-arch",request.arch,NULL);
   }
