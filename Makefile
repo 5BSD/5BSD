@@ -541,6 +541,7 @@ worlds: .PHONY
 
 .if make(hardware-packages) || make(hardware-packages-check) || \
     make(publish-packages) || make(system-packages) || \
+    make(_system-packages-locked) || \
     make(malloc-production-check) || make(kernel-test-option-check) || \
     make(kernel-mandatory-option-check)
 .include "${.CURDIR}/release/Makefile.hardware"

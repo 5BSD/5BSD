@@ -2149,6 +2149,15 @@ PKG_CLEVEL?=	${"${PKG_FORMAT:Mtar}" != "":?:-l ${PKG_LEVEL}}
 PKG_CTHREADS?=	0
 PKG_REPO_SIGNING_KEY?=	# empty
 PKG_OUTPUT_DIR?=	${PKG_VERSION}
+# The link naming the generation just built.  A candidate (PUBLISH_ADVANCE_LATEST=no)
+# uses its own link, so it never moves latest-built, which consumers read.
+.if ${PUBLISH_ADVANCE_LATEST:Uyes:tl} == "no"
+PKG_BUILT_LINK?=	candidate-built
+.elif ${PUBLISH_ADVANCE_LATEST:Uyes:tl} == "yes"
+PKG_BUILT_LINK?=	latest-built
+.else
+.error PUBLISH_ADVANCE_LATEST must be yes or no
+.endif
 PKG_ABI_FILE?=	${WSTAGEDIR}/usr/bin/uname
 .if make(create-*-packages*) || make(real-update-packages) || make(real-sign-packages)
 PKG_ABI!=	${PKG_CMD} -o ABI_FILE=${PKG_ABI_FILE} config ABI
@@ -2595,7 +2604,7 @@ real-sign-packages:	_pkgbootstrap .PHONY
 		${REPODIR}/${PKG_ABI}/${PKG_VERSION} \
 		${PKG_REPO_SIGNING_KEY} ; \
 	cd ${REPODIR}/${PKG_ABI}; \
-	ln -nfs ${PKG_OUTPUT_DIR} latest-built
+	ln -nfs ${PKG_OUTPUT_DIR} ${PKG_BUILT_LINK}
 
 #
 #

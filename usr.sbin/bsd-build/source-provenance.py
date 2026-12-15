@@ -19,7 +19,11 @@ SCHEMA = 'org.5bsd.build-source-provenance.v1'
 
 
 def run_git(source, *args):
-    return subprocess.run(['git', '-C', source, *args], check=True,
+    # GIT_DIR, GIT_WORK_TREE and the like would make git describe another
+    # checkout than the one named, and the receipt would record that one.
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith('GIT_')}
+    return subprocess.run(['git', '-C', source, *args], check=True, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
 

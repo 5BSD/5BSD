@@ -868,6 +868,11 @@ class HardwarePackages(unittest.TestCase):
             hw.publish(SimpleNamespace(repository=hardware,
                 base_repository=self.base / 'complete-base', output=repo,
                 signing_key=None, pkg=PKG))
+        for name in ('latest', 'latest-built', 'candidate-built'):
+            with self.assertRaisesRegex(ValueError, 'new generation'):
+                hw.publish(SimpleNamespace(repository=hardware,
+                    base_repository=self.base / 'complete-base',
+                    output=self.base / name, signing_key=None, pkg=PKG))
 
     def test_missing_base_dependency_never_advances_latest(self):
         import shutil
@@ -1026,9 +1031,12 @@ class HardwarePackages(unittest.TestCase):
                     '_binary_gpu_fw_start:\n.byte 1,0,255,42\n'
                     '.globl _binary_gpu_fw_end\n_binary_gpu_fw_end:\n')
         hw.run('cc', '-x', 'assembler', '-c', '-o', obj, '-', input=assembly)
+        sbom_path = '/usr/local/share/sbom/pc/gpu-firmware-test.pc'
+        sbom = 'origin=graphics/gpu-firmware-test\nLicense: test\n'
         package = self.package('gpu-firmware-test', {
             '/boot/modules/gpu_fw.ko': obj.read_bytes(),
-            '/usr/local/share/licenses/gpu/LICENSE': 'test license'},
+            '/usr/local/share/licenses/gpu/LICENSE': 'test license',
+            sbom_path: sbom},
             origin='graphics/gpu-firmware-test', directories={
                 '/usr/local/share/licenses/gpu': {
                     'uname': 'root', 'gname': 'wheel', 'perm': '0750'}})
@@ -1040,17 +1048,26 @@ class HardwarePackages(unittest.TestCase):
         self.assertEqual(meta.get('directories'), original['directories'])
         self.assertNotIn('/boot/modules/gpu_fw.ko', meta['files'])
         self.assertIn('/usr/local/share/licenses/gpu/LICENSE', meta['files'])
+        self.assertEqual(meta['files'][sbom_path], original['files'][sbom_path])
         self.assertFalse(meta.get('scripts'))
         root = self.base / 'unpacked'
         root.mkdir()
         hw.run('tar', '-xf', archive, '-C', root, '--exclude', '+*')
         self.assertEqual((root / 'boot/firmware/gpu_fw').read_bytes(), bytes([1, 0, 255, 42]))
+        self.assertEqual((root / sbom_path.lstrip('/')).read_text(), sbom)
         # pkg directory metadata lives in the manifest; plain tar extraction
         # does not apply it. The generation constructor consumes that manifest.
         bad = self.package('gpu-firmware-bad', {'/boot/modules/gpu_fw.ko': 'not ELF'},
                            origin='graphics/gpu-firmware-bad')
         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
             hw.raw_gpu_firmware(PKG, output, bad, hw.manifest(bad))
+        unexpected_sbom = self.package('gpu-firmware-bad', {
+            '/boot/modules/gpu_fw.ko': obj.read_bytes(),
+            '/usr/local/share/sbom/pc/unrelated.pc': sbom},
+            origin='graphics/gpu-firmware-bad')
+        with self.assertRaisesRegex(ValueError, 'unexpected GPU firmware payload'):
+            hw.raw_gpu_firmware(PKG, output, unexpected_sbom,
+                                hw.manifest(unexpected_sbom))
 
     def test_closure_missing_dependency(self):
         with self.assertRaisesRegex(ValueError, 'missing hardware dependency'):

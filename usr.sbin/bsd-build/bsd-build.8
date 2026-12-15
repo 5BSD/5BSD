@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 24, 2026
+.Dd December 15, 2026
 .Dt BUILD-BSD 8
 .Os
 .Sh NAME
@@ -149,6 +149,13 @@ installation stage. Failed stages are retained with their run logs.
 The repository remains
 .Pa /usr/obj/usr/src/repo ;
 base-only output does not advance latest.
+A
+.Fl -candidate-publication
+run also leaves
+.Pa latest-built
+alone and links its base generation as
+.Pa candidate-built ,
+so a candidate never changes what consumers of the base repository read.
 After a successful packages action, the build frontend also writes
 .Pa system-packages-provenance.json
 inside the selected ABI's
@@ -1334,7 +1341,12 @@ It must be private and outside the publication repository.
 This is independent of the Ed25519 executable-signing key.
 .It Fl -candidate-publication
 Create a complete package generation for explicit validation without advancing
-latest.
+latest or
+.Pa latest-built .
+The base generation is named by
+.Pa candidate-built
+in the ABI's repository directory instead, and the hardware and provenance
+steps read that link.
 Applies only to build/packages and preserves the standard repository location.
 Package, dependency, signature and kernel/hardware checks still apply.
 The completed generation can be selected explicitly for VM installation;
@@ -1701,6 +1713,72 @@ Base and hardware build staging remain under /usr/obj.
 .It Fl -ports Ar directory
 Custom ports checkout for packages.
 Defaults to PORTSDIR or /usr/obj/5BSD-ports.
+.It Fl -source-root Ar directory
+Source checkout the build reads: world, kernel, stage, package and media
+builds, the kernel option ledgers and configurations, the capimage helpers
+those actions run, the hardware profile default, and the source provenance
+receipt.
+Defaults to /usr/src, which is used as it is without these checks.
+An explicit directory, /usr/src included, must be an absolute path made only of
+letters, digits and the characters
+.Ql _ . / + - ,
+because the path reaches make and
+.Ev BUILDENV_SHELL
+strings.
+It must name an existing git checkout:
+.Pa .git
+is a directory or a gitfile holding the single line
+.Ql gitdir: PATH ,
+never a symbolic link, and
+.Pa Makefile.inc1
+is a regular file.
+The git directory that names, and the common directory of a linked worktree
+(its
+.Pa commondir
+file), get the same character and directory checks as the root and must hold
+a regular
+.Pa HEAD ,
+because git reads its configuration, hooks and objects from there.
+The plan shows both.
+The environment variables whose names begin with
+.Ev GIT_
+are removed before any step runs, so git cannot be pointed at another checkout.
+It must lie outside /home, /usr/home, the home directories of the effective
+and real user and of
+.Ev SUDO_USER ,
+and
+.Ev HOME ,
+each also by its resolved path.
+The directory, every ancestor, the git directories,
+.Pa .git
+and
+.Pa Makefile.inc1
+must be owned by root or the effective user and not writable by group or
+others; a root-owned sticky directory such as /tmp may be an ancestor.
+Only those are checked: the files inside the tree are trusted as the owner's
+code, as /usr/src is.
+Ownership is judged against the effective user, so a build run as an ordinary
+user needs a tree that user owns, and a build run as root needs a tree owned
+by root, with git's own ownership check applying as well.
+Builds on this system run as the ordinary user, with
+.Cm NO_ROOT
+stages.
+The path is resolved to its physical form, the checks run again on the same
+device and inode before a real build creates its run directory, and the receipt
+records the physical path with the checkout's HEAD and whether the worktree is
+dirty.
+The loader-build, bsdinstall, secureboot-test and bazel-test actions refuse
+this option: their helper scripts name /usr/src themselves.
+Objects are built under the usual object root with the physical source path
+appended, so a worktree under /usr/obj does not share an object directory with
+/usr/src.
+Build runs, stages, the build lock and the publication repository stay under
+/usr/obj/usr/src whatever the source root.
+A real build holds the lock for its whole run, so builds from different
+source roots run one at a time; a plan takes no lock.
+Any branch or dirty worktree may publish to the shared repository; the receipt
+records which source built the packages, and no policy limits what may
+publish.
 .El
 .Sh DEPLOYMENT
 Deploy verifies the signed repository and fetches authenticated packages

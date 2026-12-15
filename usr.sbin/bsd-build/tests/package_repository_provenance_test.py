@@ -67,6 +67,29 @@ class PackageRepositoryProvenanceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'latest-built'):
             provenance.finalize(self.repo, 'amd64', self.source)
 
+    def test_candidate_link_leaves_latest_built_alone(self):
+        # A candidate generation is named by candidate-built; latest-built
+        # keeps pointing at the generation consumers already read.
+        other = self.parent / '16.other'
+        other.mkdir()
+        (self.parent / 'candidate-built').symlink_to(self.generation.name)
+        (self.parent / 'latest-built').unlink()
+        (self.parent / 'latest-built').symlink_to(other.name)
+        result = provenance.finalize(self.repo, 'amd64', self.source,
+                                     'candidate-built')
+        self.assertEqual(result['generation'], self.generation.name)
+        self.assertTrue((self.generation / 'system-packages-provenance.json').exists())
+        self.assertFalse((other / 'system-packages-provenance.json').exists())
+        self.assertEqual((self.parent / 'latest-built').readlink().name, other.name)
+
+    def test_candidate_link_ignores_latest_built(self):
+        with self.assertRaisesRegex(ValueError, 'candidate-built'):
+            provenance.finalize(self.repo, 'amd64', self.source, 'candidate-built')
+
+    def test_rejects_other_link_names(self):
+        with self.assertRaisesRegex(ValueError, 'built link'):
+            provenance.finalize(self.repo, 'amd64', self.source, 'latest')
+
     def test_rejects_unstable_source(self):
         data = json.loads(self.source.read_text())
         data['source_tree_stable'] = False
