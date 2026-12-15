@@ -1,0 +1,180 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ *
+ * ID0 pin of network-interface-descriptors.md (section 6.1) on the netlink
+ * route family:
+ *
+ *   ID0-6   RTM_NEWLINK (modify) runs with the netlink socket creator's
+ *           privilege, whoever sends on it.                          kept
+ *
+ * A program of its own: <netlink/netlink_route.h> and <net/route.h> define
+ * the same RTM_ and RTA_ names, so this one has no route-socket helper
+ * (IFD_NETLINK).  The case's interfaces live in a vnet jail it creates.
+ */
+
+#include <sys/param.h>
+#include <sys/socket.h>
+
+#include <net/if.h>
+#include <netlink/netlink.h>
+#include <netlink/netlink_route.h>
+#include <netlink/netlink_snl.h>
+#include <netlink/netlink_snl_route.h>
+
+#define	IFD_NETLINK
+#include "ifdesc_test.h"
+
+/* ------------------------------------------------------------ ID0-6 --- */
+
+struct c6_arg {
+	struct ifd_res	*r;
+	int		 us[2];		/* root sender -> user receiver */
+};
+
+/* RTM_NEWLINK (modify) of index idx on ss: up, MTU IFD_MTU. */
+static int
+c6_newlink(struct snl_state *ss, int idx)
+{
+	struct snl_writer nw;
+	struct nlmsghdr *hdr;
+	struct ifinfomsg *ifi;
+	struct snl_errmsg_data e;
+
+	memset(&e, 0, sizeof(e));
+	snl_init_writer(ss, &nw);
+	hdr = snl_create_msg_request(&nw, NL_RTM_NEWLINK);
+	ifi = snl_reserve_msg_object(&nw, struct ifinfomsg);
+	if (ifi == NULL)
+		return (ENOMEM);
+	ifi->ifi_index = idx;
+	ifi->ifi_flags = IFF_UP;
+	ifi->ifi_change = IFF_UP;
+	snl_add_msg_attr_u32(&nw, IFLA_MTU, IFD_MTU);
+	if ((hdr = snl_finalize_msg(&nw)) == NULL)
+		return (ENOMEM);
+	if (!snl_send_message(ss, hdr))
+		return (errno != 0 ? errno : EIO);
+	if (!snl_read_reply_code(ss, hdr->nlmsg_seq, &e))
+		return (e.error != 0 ? e.error : EIO);
+	return (e.error);
+}
+
+static int
+c6_create(void *arg)
+{
+	struct c6_arg *a = arg;
+	struct ifd_res *r = a->r;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (errno);
+	if ((r->err[0] = ifd_epair_create(s, r->name[0], IFNAMSIZ)) != 0)
+		return (0);
+	r->err[1] = ifd_getindex(s, r->name[0], &r->val[0]);
+	r->err[2] = ifd_getmtu(s, r->name[0], &r->val[1]);
+	return (0);
+}
+
+/* Root in O: a netlink route socket, sent to the non-root process. */
+static int
+c6_root_sender(void *arg)
+{
+	struct c6_arg *a = arg;
+	struct snl_state ss;
+
+	if (!snl_init(&ss, NETLINK_ROUTE))
+		return (errno != 0 ? errno : 121);
+	return (ifd_send_fd(a->us[0], ss.fd) == 0 ? 0 : 122);
+}
+
+static int
+c6_user(void *arg)
+{
+	struct c6_arg *a = arg;
+	struct ifd_res *r = a->r;
+	struct snl_state own, passed;
+	int fd, flags, s;
+
+	close(a->us[0]);
+	if ((r->err[3] = ifd_drop_root()) != 0)
+		return (0);
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (errno);
+	/* Controls: no privilege of its own, by ioctl or by netlink. */
+	r->err[4] = ifd_setmtu(s, r->name[0], IFD_MTU);
+	if (!snl_init(&own, NETLINK_ROUTE))
+		return (122);
+	r->err[5] = c6_newlink(&own, r->val[0]);
+	snl_free(&own);
+	r->err[6] = ifd_getmtu(s, r->name[0], &r->val[2]);
+
+	fd = ifd_recv_fd(a->us[1]);
+	if (fd < 0)
+		return (123);
+	if (!snl_init(&passed, NETLINK_ROUTE))
+		return (124);
+	if (dup2(fd, passed.fd) != passed.fd)
+		return (125);
+	close(fd);
+	r->err[7] = c6_newlink(&passed, r->val[0]);
+	snl_free(&passed);
+	r->err[8] = ifd_getmtu(s, r->name[0], &r->val[3]);
+	r->err[9] = ifd_getflags(s, r->name[0], &flags);
+	r->val[4] = (flags & IFF_UP) != 0;
+	return (0);
+}
+
+IFD_TC(id0_6_netlink_creator_privilege,
+    "ID0-6 (kept): a netlink route socket created by root and passed to "
+    "a non-root process: RTM_NEWLINK modify succeeds with the creator's "
+    "privilege; the receiver's own socket is refused EPERM");
+ATF_TC_BODY(id0_6_netlink_creator_privilege, tc)
+{
+	char o[MAXHOSTNAMELEN];
+	struct c6_arg a;
+	pid_t user;
+	int ojid, status;
+
+	ojid = ifd_jail(NULL, "c6", 0, o, sizeof(o));
+	a.r = ifd_res_new();
+	ifd_res_reset(a.r);
+	ifd_run(ojid, c6_create, &a);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "create: %s",
+	    strerror(a.r->err[0]));
+	ATF_REQUIRE_EQ(0, a.r->err[1]);
+	ATF_REQUIRE_EQ(0, a.r->err[2]);
+	ATF_REQUIRE(a.r->val[1] != IFD_MTU);
+
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, a.us) == 0);
+	user = ifd_spawn(ojid, c6_user, &a);
+	ifd_run(ojid, c6_root_sender, &a);
+	close(a.us[0]);
+	close(a.us[1]);
+	status = ifd_wait(user);
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "user child: status %#x", status);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[3], "drop root: %s",
+	    strerror(a.r->err[3]));
+	ATF_CHECK_EQ_MSG(EPERM, a.r->err[4], "SIOCSIFMTU as nobody: %d",
+	    a.r->err[4]);
+	ATF_CHECK_EQ_MSG(EPERM, a.r->err[5], "own netlink socket: %d",
+	    a.r->err[5]);
+	ATF_CHECK_EQ(0, a.r->err[6]);
+	ATF_CHECK_EQ(a.r->val[1], a.r->val[2]);
+	ATF_CHECK_EQ_MSG(0, a.r->err[7], "passed netlink socket: %s",
+	    strerror(a.r->err[7]));
+	ATF_CHECK_EQ(0, a.r->err[8]);
+	ATF_CHECK_EQ(IFD_MTU, a.r->val[3]);
+	ATF_CHECK_EQ(0, a.r->err[9]);
+	ATF_CHECK_EQ(1, a.r->val[4]);
+}
+
+ATF_TP_ADD_TCS(tp)
+{
+
+	ATF_TP_ADD_TC(tp, id0_6_netlink_creator_privilege);
+	return (atf_no_error());
+}

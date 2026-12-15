@@ -7,6 +7,8 @@ TESTSDIR=	${TESTSBASE}/sys/net/ifdesc
 # Every case makes its own vnet jails and touches only the interfaces it
 # creates in them.
 ATF_TESTS_C+=	ifdesc_pins_test
+# ID0-6 on netlink (its headers and <net/route.h> do not mix).
+ATF_TESTS_C+=	ifdesc_netlink_test
 
 LIBADD+=	jail
 
