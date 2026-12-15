@@ -38,6 +38,7 @@
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -1161,6 +1162,89 @@ install_after_fork_holder(int token, struct debug_report *r, int go __unused)
 	(void)waitpid(c, NULL, 0);
 }
 
+/*
+ * auth_install(2) and auth_clear(2) replace the credential but not the
+ * image: the image id (kinfo_proc ki_imageid) stays, and so do the
+ * process's isolation claims (design 4.1; review 1 M3).  A regression pin:
+ * the same on dev, where the claims follow the credential nonce, which
+ * install copies.
+ */
+static uint64_t
+proc_imageid(void)
+{
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
+
+	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) != 0 ||
+	    len != sizeof(kp))
+		return (0);
+	return (kp.ki_imageid);
+}
+
+struct install_claim_arg {
+	int	token;
+	int	target;
+};
+
+static int
+install_claim_child(void *argp)
+{
+	struct install_claim_arg *a = argp;
+	uint64_t before;
+	uint32_t flags;
+	int svc;
+
+	before = proc_imageid();
+	if (before == 0)
+		return (1);
+	svc = connect_service("isolation");
+	if (fi_op(svc, FI_OP_CLAIM, a->target, 0, NULL, NULL) != 0)
+		return (2);
+	if (auth_install(a->token) != 0)
+		return (3);
+	if (proc_imageid() != before)
+		return (4);
+	if (fi_op(svc, FI_OP_QUERY, a->target, FI_FS_ALL, &flags, NULL) != 0 ||
+	    flags != (FI_QF_CLAIMED | FI_QF_MINE))
+		return (5);
+	if (auth_clear() != 0)
+		return (6);
+	if (proc_imageid() != before)
+		return (7);
+	if (fi_op(svc, FI_OP_QUERY, a->target, FI_FS_ALL, &flags, NULL) != 0 ||
+	    flags != (FI_QF_CLAIMED | FI_QF_MINE))
+		return (8);
+	if (fi_op(svc, FI_OP_RELEASE, a->target, 0, NULL, NULL) != 0)
+		return (9);
+	return (0);
+}
+
+ATF_TC(install_keeps_image_and_claims);
+ATF_TC_HEAD(install_keeps_image_and_claims, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "auth_install(2) and auth_clear(2) "
+	    "keep the process's image id and its isolation claims");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(install_keeps_image_and_claims, tc)
+{
+	struct install_claim_arg arg;
+	int issuer, target;
+
+	paths_init(tc);
+	issuer = require_test_issuer();
+	arg.token = managed_token(issuer);
+	target = open(file_a, O_RDONLY);
+	ATF_REQUIRE(target >= 0);
+	arg.target = target;
+	ATF_CHECK_EQ_MSG(0, in_child(install_claim_child, &arg),
+	    "step failed: see install_claim_child()");
+	close(target);
+	close(arg.token);
+	close(issuer);
+}
+
 ATF_TC(debug_family_install_after_fork);
 ATF_TC_HEAD(debug_family_install_after_fork, tc)
 {
@@ -1206,6 +1290,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, debug_family_same_image);
 	ATF_TP_ADD_TC(tp, debug_family_after_exec);
 	ATF_TP_ADD_TC(tp, debug_family_install_after_fork);
+	ATF_TP_ADD_TC(tp, install_keeps_image_and_claims);
 
 	return (atf_no_error());
 }

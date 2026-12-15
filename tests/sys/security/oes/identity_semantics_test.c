@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -339,6 +340,77 @@ ATF_TC_BODY(oes_exec_id_fork_shared, tc)
 }
 
 /*
+ * T1 pin (kernel-identity-and-coalitions.md 4): the execution id an OES
+ * client sees is the process's image id and its process token generation
+ * is its uniqueid, both from the audit token (kinfo_proc ki_imageid,
+ * ki_uniqueid), so the execution id of an exec'd process is never zero.
+ * On dev the execution id is OES's own random label value and the
+ * generation the start time: neither equals the token's.
+ */
+ATF_TC(oes_exec_id_never_zero);
+ATF_TC_HEAD(oes_exec_id_never_zero, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "An event's execution id is the "
+	    "subject's audit-token image id (non-zero) and its process token "
+	    "generation the subject's uniqueid");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(oes_exec_id_never_zero, tc)
+{
+	struct kinfo_proc kp;
+	struct paths p;
+	oes_process_t rec;
+	uint64_t ids[2];
+	size_t len;
+	pid_t pid;
+	int fd, mib[4], sv[2], status;
+	char c;
+
+	paths_init(&p);
+	fd = open_client();
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(sv[0]);
+		mib[0] = CTL_KERN;
+		mib[1] = KERN_PROC;
+		mib[2] = KERN_PROC_PID;
+		mib[3] = getpid();
+		len = sizeof(kp);
+		if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 ||
+		    len != sizeof(kp))
+			_exit(101);
+		ids[0] = kp.ki_imageid;
+		ids[1] = kp.ki_uniqueid;
+		if (write(sv[1], ids, sizeof(ids)) != sizeof(ids))
+			_exit(102);
+		/* Open once the parent has the ids. */
+		if (read(sv[1], &c, 1) != 1)
+			_exit(103);
+		open_close(p.probe);
+		_exit(0);
+	}
+	close(sv[1]);
+	ATF_REQUIRE(read(sv[0], ids, sizeof(ids)) == sizeof(ids));
+	ATF_REQUIRE_MSG(ids[0] != 0, "the subject has no image id");
+	ATF_REQUIRE(write(sv[0], "g", 1) == 1);
+	first_probe_open(fd, &p, pid, &rec);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "subject status %#x", status);
+	ATF_CHECK_MSG(rec.ep_exec_id != 0, "execution id is zero");
+	ATF_CHECK_EQ_MSG(ids[0], rec.ep_exec_id,
+	    "execution id %#jx, image id %#jx", (uintmax_t)rec.ep_exec_id,
+	    (uintmax_t)ids[0]);
+	ATF_CHECK_EQ_MSG(ids[1], rec.ep_token.ept_genid,
+	    "generation %#jx, uniqueid %#jx",
+	    (uintmax_t)rec.ep_token.ept_genid, (uintmax_t)ids[1]);
+	close(sv[0]);
+	close(fd);
+}
+
+/*
  * R receives the client and joins it, opens the probe (hidden: R is a
  * reader), forks K which opens it (K reads nothing), reports K's pid, then
  * execs cat(1) on the probe (the new execution reads nothing either).
@@ -580,6 +652,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, oes_exec_id_fork_shared);
 	ATF_TP_ADD_TC(tp, oes_reader_set_exec);
 	ATF_TP_ADD_TC(tp, oes_mute_pid_reuse);
+	ATF_TP_ADD_TC(tp, oes_exec_id_never_zero);
 
 	return (atf_no_error());
 }

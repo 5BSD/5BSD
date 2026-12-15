@@ -227,6 +227,28 @@ ATF_TC_BODY(connect_noent, tc)
 	close(ctl);
 }
 
+/*
+ * T1 pin (kernel-identity-and-coalitions.md 4, step 8): the identity
+ * service, which answered the capability nonce, is gone; the audit token
+ * (audit_token_get(2)) is the process identity.
+ */
+ATF_TC(identity_service_gone);
+ATF_TC_HEAD(identity_service_gone, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Connecting to the retired identity "
+	    "service fails ENOENT, as an unknown service does");
+}
+ATF_TC_BODY(identity_service_gone, tc)
+{
+	struct mac_capability_connect_args ca;
+	int ctl = mac_capability_open();
+
+	memset(&ca, 0, sizeof(ca));
+	strlcpy(ca.name, "identity", sizeof(ca.name));
+	ATF_CHECK_ERRNO(ENOENT, ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) == -1);
+	close(ctl);
+}
+
 ATF_TC(connect_empty_name);
 ATF_TC_HEAD(connect_empty_name, tc)
 {
@@ -8203,6 +8225,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, connect_service);
 	ATF_TP_ADD_TC(tp, descriptor_kinfo);
 	ATF_TP_ADD_TC(tp, connect_noent);
+	ATF_TP_ADD_TC(tp, identity_service_gone);
 	ATF_TP_ADD_TC(tp, connect_empty_name);
 
 	/* Descriptor / Capsicum integration */

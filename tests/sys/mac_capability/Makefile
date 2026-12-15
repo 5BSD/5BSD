@@ -130,6 +130,9 @@ TEST_METADATA.identity_semantics_test+=	is_exclusive="true"
 CFLAGS.identity_semantics_test+=	-I${SRCTOP}/lib/libchannel
 LIBADD.identity_semantics_test+=	channel
 PROGS+=		identity_semantics_helper
+# T1 pin (kernel-identity-and-coalitions.md 4): no MAC policy rotates an
+# identity of its own at exec (fbt and sdt, from dtraceall).
+ATF_TESTS_SH+=	exec_relabel_test
 # Launch authority pins (launch-authority-reshape.md, sections 1 and 3;
 # LA0, rewritten by LA1): mint, descriptor, install once, exec pin, role,
 # revoke, library directories, auth_self, bound ends and stamp, against a test
