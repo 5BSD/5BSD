@@ -52,31 +52,6 @@ CTASSERT(OES_JAIL_NAME_MAX >= MAXHOSTNAMELEN);
 /* proctree_lock protects p_pptr, p_pgrp, and related tree fields */
 extern struct sx proctree_lock;
 
-/*
- * A process's generation ID: its start time in microseconds, which with the
- * pid identifies it (a reused pid has another start time).  p_stats->p_start
- * is written once, in fork1(), before the process can be found, and never
- * again, so no lock is needed; the one formula every OES user of a genid
- * goes through.
- */
-uint64_t
-oes_proc_genid_unlocked(struct proc *p)
-{
-
-	if (p->p_stats == NULL)
-		return (0);
-	return ((uint64_t)p->p_stats->p_start.tv_sec * 1000000ULL +
-	    (uint64_t)p->p_stats->p_start.tv_usec);
-}
-
-/* As oes_proc_genid_unlocked(), for callers that hold the process lock. */
-static uint64_t
-oes_proc_genid(struct proc *p)
-{
-
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-	return (oes_proc_genid_unlocked(p));
-}
 
 /*
  * Jail scope.
@@ -287,7 +262,7 @@ oes_client_jail_observes_token(const struct oes_client *ec,
 	p = pfind((pid_t)token->ept_id);
 	if (p == NULL)
 		return (false);
-	if (token->ept_genid != 0 && token->ept_genid != oes_proc_genid(p)) {
+	if (token->ept_genid != 0 && token->ept_genid != p->p_uniqueid) {
 		PROC_UNLOCK(p);
 		return (false);
 	}
@@ -324,7 +299,7 @@ oes_client_observes_token(const struct oes_client *ec,
 	p = pfind((pid_t)token->ept_id);
 	if (p == NULL)
 		goto out;
-	if (token->ept_genid != 0 && token->ept_genid != oes_proc_genid(p)) {
+	if (token->ept_genid != 0 && token->ept_genid != p->p_uniqueid) {
 		PROC_UNLOCK(p);
 		goto out;
 	}
@@ -366,7 +341,7 @@ oes_client_validate_token(struct oes_client *ec,
 		return (ESRCH);
 	}
 
-	genid = oes_proc_genid(p);
+	genid = p->p_uniqueid;
 	PROC_UNLOCK(p);
 
 	if (token->ept_genid != 0 && token->ept_genid != genid)
@@ -510,12 +485,12 @@ oes_reader_live(const struct oes_reader *r)
 	if (p == NULL)
 		return (false);
 	live = false;
-	if (oes_proc_genid(p) == r->or_genid) {
-		if (oes_proc_get_exec_id(p) == r->or_exec_id)
+	if (p->p_uniqueid == r->or_genid) {
+		if (p->p_ucred->cr_imageid == r->or_exec_id)
 			live = true;
 		else {
 			FOREACH_THREAD_IN_PROC(p, td) {
-				if (oes_cred_get_exec_id(td->td_realucred) ==
+				if (td->td_realucred->cr_imageid ==
 				    r->or_exec_id) {
 					live = true;
 					break;
@@ -569,7 +544,7 @@ oes_caller_can_answer(struct thread *td, struct file *fp)
  * An entry never loses the answer capability while it is live.
  *
  * The fast path (already a reader, nothing to upgrade) takes no lock:
- * genid from p_start, exec id from the thread's own credential.  Otherwise,
+ * the process's uniqueid, the image id of the thread's own credential.  Otherwise,
  * under ec_readers_lock, the array is rebuilt sorted by pid and the old one
  * is freed after an epoch.  An entry whose process exited or exec'd is not
  * dropped while events it may have queued for deferred delivery are still
@@ -596,8 +571,8 @@ oes_client_join(struct oes_client *ec, struct thread *td, struct file *fp,
 	WITNESS_WARN(WARN_SLEEPOK, NULL, "oes_client_join");
 	memset(&self, 0, sizeof(self));
 	self.or_pid = td->td_proc->p_pid;
-	self.or_genid = oes_proc_genid_unlocked(td->td_proc);
-	self.or_exec_id = oes_cred_get_exec_id(td->td_ucred);
+	self.or_genid = td->td_proc->p_uniqueid;
+	self.or_exec_id = td->td_ucred->cr_imageid;
 	known = how == OES_JOIN_ANSWER;
 	answer = known;
 
@@ -1398,7 +1373,7 @@ oes_client_is_muted(struct oes_client *ec, struct proc *p, oes_event_type_t even
 				PROC_UNLOCK(p);
 			return (false);
 		}
-		genid = oes_proc_genid(p);
+		genid = p->p_uniqueid;
 		if (!owned)
 			PROC_UNLOCK(p);
 	}
@@ -2685,7 +2660,7 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 
 	/* Process token: pid + start time for unique identity */
 	ep->ep_token.ept_id = p->p_pid;
-	ep->ep_token.ept_genid = oes_proc_genid(p);
+	ep->ep_token.ept_genid = p->p_uniqueid;
 	if (p->p_stats != NULL) {
 		ep->ep_start_sec = p->p_stats->p_start.tv_sec;
 		ep->ep_start_usec = p->p_stats->p_start.tv_usec;
@@ -2698,9 +2673,8 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 	 * oes_client_join(): during an exec p_ucred changes before td_ucred
 	 * does, and all three must agree for the reader rule.
 	 */
-	ep->ep_exec_id = p == curproc ?
-	    oes_cred_get_exec_id(curthread->td_ucred) :
-	    oes_proc_get_exec_id(p);
+	ep->ep_exec_id = p == curproc ? curthread->td_ucred->cr_imageid :
+	    p->p_ucred->cr_imageid;
 
 	/* Basic process IDs */
 	ep->ep_pid = p->p_pid;

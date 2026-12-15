@@ -600,14 +600,14 @@ oes_pending_init(struct oes_pending *ep, oes_event_type_t event, struct proc *p)
 			/*
 			 * The identity a client's reader set matches on
 			 * (oes_client_is_reader()) must not depend on the
-			 * trylock: genid needs no lock, and the subject's
+			 * trylock: the uniqueid needs no lock, and the subject's
 			 * execution is its thread's own credential.
 			 */
 			ep->ep_msg.em_process.ep_token.ept_genid =
-			    oes_proc_genid_unlocked(p);
+			    p->p_uniqueid;
 			if (curthread->td_proc == p)
 				ep->ep_msg.em_process.ep_exec_id =
-				    oes_cred_get_exec_id(curthread->td_ucred);
+				    curthread->td_ucred->cr_imageid;
 			strlcpy(ep->ep_msg.em_process.ep_comm, p->p_comm,
 			    sizeof(ep->ep_msg.em_process.ep_comm));
 			oes_process_mark_path_unavailable(&ep->ep_msg,

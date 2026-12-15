@@ -66,14 +66,10 @@ SDT_PROBE_DECLARE(oes, , , auth__deny);
 MALLOC_DECLARE(M_OES);
 
 /*
- * Per-credential label: stores execution identity and immutable path metadata.
- *
- * The exec_id is a 64-bit random value that:
- * - Stays the same across fork() (inherited by child via cred_copy_label)
- * - Changes on exec() (new random value in vnode_execve_relabel)
- *
- * This allows tracking process lineage and detecting when
- * the actual executable code changes.
+ * Per-credential label: the image's path, recorded at exec, and the
+ * descendants scopes the credential carries.  The execution identity is
+ * the credential's own image id (cr_imageid, audit_token(3)): shared by
+ * fork, new at every exec.
  */
 struct oes_exec_meta {
 	u_int		eem_refcount;
@@ -97,7 +93,6 @@ struct oes_scope_meta {
  */
 struct oes_cred_label {
 	u_int		ecl_refs;	/* Credentials sharing this label */
-	uint64_t	ecl_exec_id;	/* Execution ID */
 	struct oes_exec_meta *ecl_exec_meta; /* Shared across credential copies */
 	struct oes_scope_meta *ecl_scope_meta; /* Immutable inherited scopes */
 };
@@ -654,15 +649,6 @@ SYSCTL_U64(_security_oes_gate, OID_AUTO, reconciles, CTLFLAG_RD,
 static void oes_fill_sockaddr(oes_sockaddr_t *esa, const struct sockaddr *sa);
 static void oes_fill_socket_info(oes_socket_t *es, struct socket *so);
 
-static __inline uint64_t
-oes_generate_exec_id(void)
-{
-	uint64_t id;
-
-	arc4random_buf(&id, sizeof(id));
-	return (id);
-}
-
 static struct oes_exec_meta *
 oes_exec_meta_alloc(const char *path)
 {
@@ -764,42 +750,6 @@ oes_pipe_id(struct pipepair *pp, struct label *pplabel)
 	return (id);
 }
 
-/*
- * The execution identity recorded in a credential's OES label (0 without
- * one).  A thread's own td_ucred is stable for the thread, so this needs no
- * process lock; exec gives the new image a credential with a new id, and
- * credential copies keep it.
- */
-uint64_t
-oes_cred_get_exec_id(struct ucred *cred)
-{
-	struct oes_cred_label *ecl;
-
-	if (cred == NULL || cred->cr_label == NULL)
-		return (0);
-	ecl = SLOT(cred->cr_label);
-	return (ecl != NULL ? ecl->ecl_exec_id : 0);
-}
-
-uint64_t
-oes_proc_get_exec_id(struct proc *p)
-{
-	struct ucred *cred;
-	struct oes_cred_label *ecl;
-
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-
-	cred = p->p_ucred;
-	if (cred == NULL || cred->cr_label == NULL)
-		return (0);
-
-	ecl = SLOT(cred->cr_label);
-	if (ecl == NULL)
-		return (0);
-
-	return (ecl->ecl_exec_id);
-}
-
 const char *
 oes_proc_get_exec_path(struct proc *p, uint32_t *meta_flags)
 {
@@ -823,17 +773,15 @@ oes_proc_get_exec_path(struct proc *p, uint32_t *meta_flags)
 	return (meta->eem_path);
 }
 
-/* A new label of one reference with a fresh exec id, or NULL. */
+/* A new label of one reference, or NULL. */
 static struct oes_cred_label *
 oes_cred_label_alloc(int flags)
 {
 	struct oes_cred_label *ecl;
 
 	ecl = malloc(sizeof(*ecl), M_OES, flags | M_ZERO);
-	if (ecl != NULL) {
+	if (ecl != NULL)
 		refcount_init(&ecl->ecl_refs, 1);
-		ecl->ecl_exec_id = oes_generate_exec_id();
-	}
 	return (ecl);
 }
 
@@ -935,7 +883,6 @@ oes_scope_mark_current(pid_t owner_pid, uint64_t *markerp)
 		    sizeof(meta->esm_markers));
 	}
 	meta->esm_markers[meta->esm_count++] = marker;
-	newecl->ecl_exec_id = ecl->ecl_exec_id;
 	oes_exec_meta_hold(ecl->ecl_exec_meta);
 	newecl->ecl_exec_meta = ecl->ecl_exec_meta;
 	newecl->ecl_scope_meta = meta;
@@ -1005,10 +952,10 @@ oes_mac_vnode_execve_relabel(struct ucred *old, struct ucred *new,
 
 	/*
 	 * The new credential still shares the old one's label (crcopy).  Give
-	 * it its own, with a fresh exec id and path and the inherited scopes.
+	 * it its own, with the new image's path and the inherited scopes.
 	 * Under the process lock: no sleeping.  If the allocation fails the
-	 * credential keeps sharing the old label: the exec id and path stay
-	 * those of the previous image, but the scope markers stay too, so the
+	 * credential keeps sharing the old label: the path stays that of the
+	 * previous image, but the scope markers stay too, so the
 	 * process does not leave a descendants scope at the moment it execs.
 	 */
 	old_ecl = SLOT(label);
@@ -1027,8 +974,6 @@ oes_mac_vnode_execve_relabel(struct ucred *old, struct ucred *new,
 	if (ecl != NULL) {
 		ecl->ecl_exec_meta = oes_exec_meta_alloc(imgp != NULL ?
 		    imgp->execpath : NULL);
-		OES_DEBUG("exec: new exec_id %llu for pid %d",
-		    (unsigned long long)ecl->ecl_exec_id, curproc->p_pid);
 	}
 }
 
@@ -4081,13 +4026,14 @@ oes_generate_vnode_event(oes_event_type_t event,
 					 * NOSLEEP context: fill minimal info
 					 * without PROC_LOCK. The scheduler holds
 					 * a reference so pid/comm are stable.
-					 * Cannot safely access p_stats for genid.
+					 * p_uniqueid is constant from fork on.
 					 */
 					oes_process_t *tp =
 					    &ep->ep_msg.em_event_data.proc_sched.target;
 					tp->ep_pid = info->target_proc->p_pid;
 					tp->ep_token.ept_id = info->target_proc->p_pid;
-					tp->ep_token.ept_genid = 0;
+					tp->ep_token.ept_genid =
+					    info->target_proc->p_uniqueid;
 					strlcpy(tp->ep_comm,
 					    info->target_proc->p_comm,
 					    sizeof(tp->ep_comm));

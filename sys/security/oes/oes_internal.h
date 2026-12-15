@@ -783,7 +783,6 @@ int	oes_client_test_reader_entries(struct oes_client *ec,
 #endif
 bool	oes_gate_cache_in_use(void);
 void	oes_gate_set_strict(int *knob, int value);
-uint64_t oes_proc_get_exec_id(struct proc *p);
 void	oes_readers_enter(struct epoch_tracker *);
 void	oes_readers_exit(struct epoch_tracker *);
 #define	OES_READER_NONE		0
@@ -793,8 +792,6 @@ int	oes_client_is_reader(struct oes_client *, const oes_process_t *);
 #define	OES_JOIN_READ		0	/* read, poll, kevent */
 #define	OES_JOIN_ANSWER		1	/* write(2) of a response */
 #define	OES_JOIN_CHECK		2	/* open, OES_IOC_JOIN */
-uint64_t oes_proc_genid_unlocked(struct proc *);
-uint64_t oes_cred_get_exec_id(struct ucred *);
 void	oes_client_join(struct oes_client *, struct thread *, struct file *,
 	    int);
 bool	oes_process_is_reader(const oes_process_t *);

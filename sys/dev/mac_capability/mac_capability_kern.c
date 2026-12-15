@@ -1519,7 +1519,7 @@ mac_capability_authorization_snapshot(struct thread *td,
 	if (acquired)
 		PROC_LOCK(p);
 	cap_authority_stamp_locked(p, &context->authority);
-	context->process_identity = p->p_cap_identity;
+	context->process_identity = p->p_uniqueid;
 	context->execution_nonce = mac_capability_proc_nonce(p->p_ucred);
 	if (acquired)
 		PROC_UNLOCK(p);
@@ -1544,7 +1544,7 @@ mac_capability_authorization_snapshot_cred(struct ucred *cred,
 	    ("%s: credential %p is not the caller's %p", __func__, cred,
 	    curthread->td_ucred));
 	mac_capability_cred_authority_stamp(cred, p, &context->authority);
-	context->process_identity = atomic_load_64(&p->p_cap_identity);
+	context->process_identity = p->p_uniqueid;
 	context->execution_nonce = mac_capability_proc_nonce(cred);
 }
 

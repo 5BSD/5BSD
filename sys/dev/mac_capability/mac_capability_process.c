@@ -62,24 +62,12 @@ context_drop(struct mac_cap_process_context *c)
 	crfree(c->cred);
 	free(c, M_CAP_PROCESS);
 }
-static uint64_t
-process_identity(struct proc *p)
-{
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-	if (p->p_cap_identity == 0) {
-		do {
-			arc4random_buf(&p->p_cap_identity,
-			    sizeof(p->p_cap_identity));
-		} while (p->p_cap_identity == 0);
-	}
-	return (p->p_cap_identity);
-}
 void
 mac_capability_process_info(struct proc *p, struct mac_cap_process_info *info)
 {
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	bzero(info, sizeof(*info));
-	info->identity = process_identity(p);
+	info->identity = p->p_uniqueid;
 	info->pid = p->p_pid;
 	info->responsible_identity = p->p_cap_responsible;
 	info->responsible_pid = p->p_cap_responsible_pid;
@@ -102,9 +90,6 @@ context_fork(void *arg __unused, struct proc *parent, struct proc *child,
 	child->p_cap_responsible = parent->p_cap_responsible;
 	child->p_cap_responsible_pid = parent->p_cap_responsible_pid;
 	PROC_UNLOCK(parent);
-	PROC_LOCK(child);
-	(void)process_identity(child);
-	PROC_UNLOCK(child);
 }
 static void
 context_exit(void *arg __unused, struct proc *p)
@@ -122,13 +107,11 @@ context_ctor(void *arg __unused, struct proc *p)
 {
 	p->p_cap_authority = NULL;
 	p->p_cap_authority_generation = 0;
-	p->p_cap_execution = 0;
 	p->p_noambient = false;
 	p->p_cap_authority_invalid = false;
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = false;
 	p->p_cap_context = NULL;
-	p->p_cap_identity = 0;
 	p->p_cap_responsible = 0;
 	p->p_cap_generation = 0;
 	p->p_cap_responsible_pid = 0;

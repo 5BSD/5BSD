@@ -834,7 +834,6 @@ struct proc {
 
 	struct cap_authority *p_cap_authority; /* (c) Issued authority. */
 	uint64_t p_cap_authority_generation; /* (c) Install/invalidation epoch. */
-	uint64_t p_cap_execution; /* (c) Authority-bearing fork/exec family. */
 	bool p_cap_authority_invalid; /* (c) Sticky credential invalidation. */
 	bool p_cap_authority_pending_exec; /* (c) Await approved provider image. */
 	bool		p_noambient;	/* Immutable after fork; inherited protection. */
@@ -849,8 +848,7 @@ struct proc {
 	bool p_cap_authsetid;		/* (c) */
 	bool p_cap_grantcore;		/* (c) */
 	struct mac_cap_process_context *p_cap_context; /* (c) Held discovery. */
-	uint64_t	p_cap_identity; /* (c) Process lifetime identity. */
-	uint64_t	p_cap_responsible; /* (c) Responsible process identity. */
+	uint64_t	p_cap_responsible; /* (c) Origin process's p_uniqueid. */
 	uint64_t	p_cap_generation; /* (c) Discovery replacement generation. */
 	pid_t		p_cap_responsible_pid; /* (c) Diagnostic only. */
 

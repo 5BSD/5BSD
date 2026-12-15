@@ -158,7 +158,6 @@ static struct mtx application_lock;
 MTX_SYSINIT(authority_applications, &application_lock, "authority applications",
     MTX_DEF);
 static unsigned application_count;
-static volatile uint64_t execution_sequence;
 static volatile uint64_t issuer_sequence;
 static bool issuer_revoke(struct authority_issuer *);
 static void issuer_drop(struct authority_issuer *);
@@ -326,9 +325,8 @@ mac_capability_test_issuer_wait_live(u_int most)
 #endif /* MAC_CAPABILITY_TEST_PERMISSIVE */
 
 /*
- * Kernel-only identities: fork preserves a family; exec and explicit authority
- * installation start another. Never recycle an identity. Exhaustion removes
- * implicit family debugging rather than allowing unrelated executions to match.
+ * Issuer and grant identities.  Never recycled: exhaustion returns 0, which
+ * the callers refuse, rather than wrapping onto an identity in use.
  */
 static uint64_t
 next_identity(volatile uint64_t *sequence)
@@ -341,12 +339,6 @@ next_identity(volatile uint64_t *sequence)
 			return (previous + 1);
 	}
 	return (0);
-}
-
-static uint64_t
-new_execution(void)
-{
-	return (next_identity(&execution_sequence));
 }
 
 static unsigned
@@ -560,6 +552,9 @@ cap_authority_selected_roles(const struct cap_authority *a)
  * The caller holds target's PROC lock and stabilizes actor (curproc, or the
  * parent under proctree_lock for PT_TRACE_ME). Never wait for a second PROC
  * lock: two processes may simultaneously ask to inspect each other.
+ * Within an authority, a process may debug another running the same image
+ * (the same cr_imageid: fork shares it, exec and nothing else changes it); a
+ * kernel credential (image id 0) matches nothing.
  */
 int
 cap_authority_debug_check(struct proc *actor, struct proc *target)
@@ -590,8 +585,8 @@ cap_authority_debug_check(struct proc *actor, struct proc *target)
 	if (acquired && !PROC_TRYLOCK(actor))
 		return (EBUSY);
 	allowed = actor->p_cap_authority == a && authority_valid(actor) &&
-	    target->p_cap_execution != 0 &&
-	    actor->p_cap_execution == target->p_cap_execution;
+	    target->p_ucred->cr_imageid != 0 &&
+	    actor->p_ucred->cr_imageid == target->p_ucred->cr_imageid;
 	if (acquired)
 		PROC_UNLOCK(actor);
 	return (allowed ? 0 : EPERM);
@@ -758,7 +753,6 @@ cap_authority_fork(struct proc *parent, struct proc *child)
 	if (child->p_cap_authority != NULL)
 		refcount_acquire(&child->p_cap_authority->refs);
 	child->p_cap_authority_generation = parent->p_cap_authority_generation;
-	child->p_cap_execution = parent->p_cap_execution;
 	child->p_cap_authority_invalid = parent->p_cap_authority_invalid;
 	child->p_cap_authority_pending_exec = parent->p_cap_authority_pending_exec;
 	child->p_cap_authority_stripped = parent->p_cap_authority_stripped;
@@ -771,7 +765,6 @@ cap_authority_exit(struct proc *p)
 	PROC_LOCK(p);
 	old = p->p_cap_authority;
 	p->p_cap_authority = NULL;
-	p->p_cap_execution = 0;
 	PROC_UNLOCK(p);
 	cap_authority_drop(old);
 }
@@ -882,7 +875,6 @@ cap_authority_exec(struct proc *p, struct vnode *image,
 	 * or an ancestor was attached.
 	 */
 	p->p_cap_authority_stripped = false;
-	p->p_cap_execution = (a != NULL || selected != NULL) ? new_execution() : 0;
 	if (selected != NULL && !atomic_load_acq_int(&selected->revoked) &&
 	    !atomic_load_acq_int(&selected->issuer->revoked) &&
 	    selected->issuer->cred->cr_prison == p->p_ucred->cr_prison &&
@@ -1409,7 +1401,7 @@ cap_authority_binding_check_locked(struct proc *p,
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	error = cap_authority_check_locked(p, binding->authority);
 	if (error == 0 && binding->process_identity != 0 &&
-	    (p->p_cap_identity != binding->process_identity ||
+	    (p->p_uniqueid != binding->process_identity ||
 	    mac_capability_proc_nonce(p->p_ucred) != binding->execution_nonce))
 		error = EPERM;
 	return (error);
@@ -1828,7 +1820,6 @@ sys_auth_install(struct thread *td, struct auth_install_args *uap)
 		refcount_acquire(&a->refs);
 		old = p->p_cap_authority;
 		p->p_cap_authority = a;
-		p->p_cap_execution = new_execution();
 		p->p_cap_authority_invalid = false;
 		p->p_cap_authority_pending_exec = a->nexec != 0;
 		p->p_cap_authority_stripped = false;
@@ -1857,7 +1848,6 @@ sys_auth_clear(struct thread *td, struct auth_clear_args *uap __unused)
 	oldcred = crcopysafe(p, newcred);
 	old = p->p_cap_authority;
 	p->p_cap_authority = NULL;
-	p->p_cap_execution = 0;
 	p->p_cap_authority_invalid = false;
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = false;
