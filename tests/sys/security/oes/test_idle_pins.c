@@ -303,7 +303,7 @@ pin_outside_write_drops_cache(void)
 	entry.ece_key.eck_flags = OES_CACHE_KEY_PROCESS | OES_CACHE_KEY_FILE;
 	entry.ece_key.eck_op_flags = buf.msg.em_event_data.open.access;
 	entry.ece_key.eck_process = buf.msg.em_process.ep_token;
-	entry.ece_key.eck_exec_id = buf.msg.em_process.ep_exec_id;
+	entry.ece_key.eck_imageid = buf.msg.em_process.ep_imageid;
 	entry.ece_key.eck_file = buf.msg.em_event_data.open.file.ef_token;
 	entry.ece_result = OES_AUTH_ALLOW;
 	entry.ece_ttl_ms = 60000;

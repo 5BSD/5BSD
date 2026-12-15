@@ -5,7 +5,8 @@
  *
  * T0a pins (kernel-identity-and-coalitions.md, section 2.4) of the two OES
  * identities, through what a client observes, so the cases pass on dev
- * (ept_genid from the start time, ep_exec_id from the credential nonce) and
+ * (the generation from the start time, the execution id from a random
+ * label value) and
  * after T1 (the process's uniqueid and image id):
  *
  *  - the execution id is shared by a fork child and changes at exec, while
@@ -325,15 +326,15 @@ ATF_TC_BODY(oes_exec_id_fork_shared, tc)
 		ATF_REQUIRE_EQ_MSG(2, nx, "%d probe opens by the parent", nx);
 		ATF_REQUIRE_EQ_MSG(1, ny, "%d probe opens by the child", ny);
 	}
-	ATF_CHECK(x[0].ep_exec_id != 0);
+	ATF_CHECK(x[0].ep_imageid != 0);
 	/* Fork: same execution, another process. */
-	ATF_CHECK_EQ(x[0].ep_exec_id, y[0].ep_exec_id);
-	ATF_CHECK(x[0].ep_token.ept_genid != y[0].ep_token.ept_genid);
+	ATF_CHECK_EQ(x[0].ep_imageid, y[0].ep_imageid);
+	ATF_CHECK(x[0].ep_token.ept_uniqueid != y[0].ep_token.ept_uniqueid);
 	ATF_CHECK_EQ((uint64_t)ypid, y[0].ep_token.ept_id);
 	/* Exec: same process, another execution. */
-	ATF_CHECK(x[1].ep_exec_id != 0);
-	ATF_CHECK(x[1].ep_exec_id != x[0].ep_exec_id);
-	ATF_CHECK_EQ(x[0].ep_token.ept_genid, x[1].ep_token.ept_genid);
+	ATF_CHECK(x[1].ep_imageid != 0);
+	ATF_CHECK(x[1].ep_imageid != x[0].ep_imageid);
+	ATF_CHECK_EQ(x[0].ep_token.ept_uniqueid, x[1].ep_token.ept_uniqueid);
 	close(sv[0]);
 	close(go[1]);
 	close(fd);
@@ -399,13 +400,13 @@ ATF_TC_BODY(oes_exec_id_never_zero, tc)
 	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
 	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "subject status %#x", status);
-	ATF_CHECK_MSG(rec.ep_exec_id != 0, "execution id is zero");
-	ATF_CHECK_EQ_MSG(ids[0], rec.ep_exec_id,
-	    "execution id %#jx, image id %#jx", (uintmax_t)rec.ep_exec_id,
+	ATF_CHECK_MSG(rec.ep_imageid != 0, "execution id is zero");
+	ATF_CHECK_EQ_MSG(ids[0], rec.ep_imageid,
+	    "execution id %#jx, image id %#jx", (uintmax_t)rec.ep_imageid,
 	    (uintmax_t)ids[0]);
-	ATF_CHECK_EQ_MSG(ids[1], rec.ep_token.ept_genid,
+	ATF_CHECK_EQ_MSG(ids[1], rec.ep_token.ept_uniqueid,
 	    "generation %#jx, uniqueid %#jx",
-	    (uintmax_t)rec.ep_token.ept_genid, (uintmax_t)ids[1]);
+	    (uintmax_t)rec.ep_token.ept_uniqueid, (uintmax_t)ids[1]);
 	close(sv[0]);
 	close(fd);
 }
@@ -525,13 +526,13 @@ write_int_sysctl(const char *name, int v)
 }
 
 static int
-mute_token(int fd, pid_t pid, uint64_t genid)
+mute_token(int fd, pid_t pid, uint64_t uniqueid)
 {
 	struct oes_mute_args args;
 
 	memset(&args, 0, sizeof(args));
 	args.emu_token.ept_id = (uint64_t)pid;
-	args.emu_token.ept_genid = genid;
+	args.emu_token.ept_uniqueid = uniqueid;
 	return (ioctl(fd, OES_IOC_MUTE_PROCESS, &args) == 0 ? 0 : errno);
 }
 
@@ -588,12 +589,12 @@ ATF_TC_BODY(oes_mute_pid_reuse, tc)
 	ATF_REQUIRE(write(go, "o", 1) == 1);
 	first_probe_open(fd, &p, x, &xp);
 	ATF_REQUIRE_EQ((uint64_t)x, xp.ep_token.ept_id);
-	ATF_REQUIRE(xp.ep_token.ept_genid != 0);
+	ATF_REQUIRE(xp.ep_token.ept_uniqueid != 0);
 
 	/* The generation next to the live one names no process. */
-	ATF_CHECK_EQ(ESRCH, mute_token(fd, x, xp.ep_token.ept_genid + 1));
-	ATF_CHECK_EQ(ESRCH, mute_token(fd, x, xp.ep_token.ept_genid - 1));
-	ATF_REQUIRE_EQ(0, mute_token(fd, x, xp.ep_token.ept_genid));
+	ATF_CHECK_EQ(ESRCH, mute_token(fd, x, xp.ep_token.ept_uniqueid + 1));
+	ATF_CHECK_EQ(ESRCH, mute_token(fd, x, xp.ep_token.ept_uniqueid - 1));
+	ATF_REQUIRE_EQ(0, mute_token(fd, x, xp.ep_token.ept_uniqueid));
 
 	/* Muted: X's next open does not arrive before the fence. */
 	ATF_REQUIRE(write(go, "o", 1) == 1);
@@ -627,7 +628,7 @@ ATF_TC_BODY(oes_mute_pid_reuse, tc)
 	ATF_CHECK_EQ_MSG(1, n, "%d opens by the process that reused the "
 	    "muted pid", n);
 	if (n == 1)
-		ATF_CHECK(yp[0].ep_token.ept_genid != xp.ep_token.ept_genid);
+		ATF_CHECK(yp[0].ep_token.ept_uniqueid != xp.ep_token.ept_uniqueid);
 
 	write_int_sysctl("kern.pid_max", old);
 	close(fd);

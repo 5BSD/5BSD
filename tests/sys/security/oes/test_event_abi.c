@@ -54,10 +54,19 @@ _Static_assert(sizeof(oes_file_t) == 208,
  * Served-descriptor reply payload: added within the v2 union, which must not
  * grow (the message size assertion above) and keeps its reserved tail.
  */
+/* Identity T1 renamed these in place: the offsets are the ABI. */
+_Static_assert(sizeof(oes_proc_token_t) == 16 &&
+    offsetof(oes_proc_token_t, ept_uniqueid) == 8,
+    "oes_proc_token_t layout");
+_Static_assert(offsetof(oes_process_t, ep_imageid) == 16,
+    "oes_process_t ep_imageid offset");
+_Static_assert(sizeof(oes_cache_key_t) == 72 &&
+    offsetof(oes_cache_key_t, eck_imageid) == 32,
+    "oes_cache_key_t layout");
 _Static_assert(sizeof(oes_event_presented_t) == 240,
     "presented payload wire size changed");
 _Static_assert(offsetof(oes_event_presented_t, object) == 208 &&
-    offsetof(oes_event_presented_t, controller_nonce) == 216 &&
+    offsetof(oes_event_presented_t, controller_imageid) == 216 &&
     offsetof(oes_event_presented_t, op) == 224 &&
     offsetof(oes_event_presented_t, error) == 228 &&
     offsetof(oes_event_presented_t, count) == 232,

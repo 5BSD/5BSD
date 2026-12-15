@@ -329,8 +329,8 @@ emit_process(FILE *fp, int depth, const char *key, const oes_message_t *msg,
 
 	/* Token (for muting correlation and pid-reuse detection) */
 	json_kv_uint(fp, depth + 1, "token_id", proc->ep_token.ept_id, true);
-	json_kv_uint(fp, depth + 1, "token_genid", proc->ep_token.ept_genid, true);
-	json_kv_uint(fp, depth + 1, "exec_id", proc->ep_exec_id, true);
+	json_kv_uint(fp, depth + 1, "token_uniqueid", proc->ep_token.ept_uniqueid, true);
+	json_kv_uint(fp, depth + 1, "imageid", proc->ep_imageid, true);
 
 	/* IDs */
 	json_kv_int(fp, depth + 1, "pid", proc->ep_pid, true);
@@ -1116,8 +1116,8 @@ emit_event_data(FILE *fp, int depth, const oes_message_t *msg)
 		    &msg->em_event_data.dq_reply.file, true);
 		json_kv_uint(fp, depth + 1, "object",
 		    msg->em_event_data.dq_reply.object, true);
-		json_kv_uint(fp, depth + 1, "controller_nonce",
-		    msg->em_event_data.dq_reply.controller_nonce, true);
+		json_kv_uint(fp, depth + 1, "controller_imageid",
+		    msg->em_event_data.dq_reply.controller_imageid, true);
 		json_kv_int(fp, depth + 1, "op",
 		    msg->em_event_data.dq_reply.op, true);
 		json_kv_int(fp, depth + 1, "error",

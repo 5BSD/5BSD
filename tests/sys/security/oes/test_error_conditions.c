@@ -400,7 +400,7 @@ test_mute_invalid_token(void)
 	/* Try to mute with invalid (non-existent) PID */
 	memset(&mute, 0, sizeof(mute));
 	mute.emu_token.ept_id = 999999999; /* Very unlikely PID */
-	mute.emu_token.ept_genid = 0;
+	mute.emu_token.ept_uniqueid = 0;
 	mute.emu_flags = 0;
 	if (ioctl(fd, OES_IOC_MUTE_PROCESS, &mute) == 0) {
 		printf("    INFO: mute with invalid token accepted\n");

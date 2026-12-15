@@ -828,7 +828,7 @@ test_noncanonical_fields(void)
 	entry.ece_key.eck_event = OES_EVENT_AUTH_OPEN;
 	entry.ece_key.eck_flags = OES_CACHE_KEY_PROCESS | OES_CACHE_KEY_FILE;
 	entry.ece_key.eck_process.ept_id = 1;
-	entry.ece_key.eck_process.ept_genid = 1;
+	entry.ece_key.eck_process.ept_uniqueid = 1;
 	entry.ece_key.eck_file.eft_id = 1;
 	entry.ece_result = OES_AUTH_ALLOW;
 	entry.ece_ttl_ms = 1000;

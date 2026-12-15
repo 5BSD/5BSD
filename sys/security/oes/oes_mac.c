@@ -4032,7 +4032,7 @@ oes_generate_vnode_event(oes_event_type_t event,
 					    &ep->ep_msg.em_event_data.proc_sched.target;
 					tp->ep_pid = info->target_proc->p_pid;
 					tp->ep_token.ept_id = info->target_proc->p_pid;
-					tp->ep_token.ept_genid =
+					tp->ep_token.ept_uniqueid =
 					    info->target_proc->p_uniqueid;
 					strlcpy(tp->ep_comm,
 					    info->target_proc->p_comm,
@@ -4126,7 +4126,7 @@ oes_generate_vnode_event(oes_event_type_t event,
 			if (info->fp != NULL)
 				(void)oes_fill_file_presented(&pr->file, info->fp,
 				    &st, &ep->ep_msg, &pr->object,
-				    &pr->controller_nonce);
+				    &pr->controller_imageid);
 			pr->op = info->dq_op;
 			pr->error = info->dq_error;
 			pr->count = info->dq_count;

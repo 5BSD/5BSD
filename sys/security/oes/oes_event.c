@@ -603,10 +603,10 @@ oes_pending_init(struct oes_pending *ep, oes_event_type_t event, struct proc *p)
 			 * trylock: the uniqueid needs no lock, and the subject's
 			 * execution is its thread's own credential.
 			 */
-			ep->ep_msg.em_process.ep_token.ept_genid =
+			ep->ep_msg.em_process.ep_token.ept_uniqueid =
 			    p->p_uniqueid;
 			if (curthread->td_proc == p)
-				ep->ep_msg.em_process.ep_exec_id =
+				ep->ep_msg.em_process.ep_imageid =
 				    curthread->td_ucred->cr_imageid;
 			strlcpy(ep->ep_msg.em_process.ep_comm, p->p_comm,
 			    sizeof(ep->ep_msg.em_process.ep_comm));

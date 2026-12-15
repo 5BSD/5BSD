@@ -471,8 +471,8 @@ ATF_TC_BODY(served_file_events, tc)
 	ATF_CHECK_EQ(0, rep->error);
 	ATF_CHECK_EQ(READ_LEN, rep->count);
 	if (have_nonce)
-		ATF_CHECK_EQ_MSG(nonce, rep->controller_nonce,
-		    "nonce %ju want %ju", (uintmax_t)rep->controller_nonce,
+		ATF_CHECK_EQ_MSG(nonce, rep->controller_imageid,
+		    "nonce %ju want %ju", (uintmax_t)rep->controller_imageid,
 		    (uintmax_t)nonce);
 	ATF_CHECK_EQ(getpid(), s.reply->em_process.ep_pid);
 	/* D41: the served bytes are nowhere in the message. */

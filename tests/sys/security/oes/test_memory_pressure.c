@@ -171,7 +171,7 @@ test_many_muted_processes(void)
 		/* Parent - mute the child by token */
 		memset(&mute, 0, sizeof(mute));
 		mute.emu_token.ept_id = pids[i];
-		mute.emu_token.ept_genid = 0;  /* Generation may not match */
+		mute.emu_token.ept_uniqueid = 0;  /* Generation may not match */
 		mute.emu_flags = 0;
 
 		if (ioctl(fd, OES_IOC_MUTE_PROCESS, &mute) == 0) {
@@ -409,9 +409,9 @@ test_cache_filling(void)
 		memset(&entry, 0, sizeof(entry));
 		entry.ece_key.eck_event = OES_EVENT_AUTH_EXEC;
 		entry.ece_key.eck_flags = OES_CACHE_KEY_PROCESS | OES_CACHE_KEY_FILE;
-		entry.ece_key.eck_exec_id = 1;
+		entry.ece_key.eck_imageid = 1;
 		entry.ece_key.eck_process.ept_id = 1000 + i;
-		entry.ece_key.eck_process.ept_genid = 1;
+		entry.ece_key.eck_process.ept_uniqueid = 1;
 		entry.ece_key.eck_file.eft_id = i + 1;
 		entry.ece_key.eck_file.eft_dev = 0;
 		entry.ece_result = OES_AUTH_ALLOW;
