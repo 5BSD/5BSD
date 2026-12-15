@@ -1,5 +1,6 @@
 .include <src.opts.mk>
 
+ATF_TESTS_C+=		localtime_test
 ATF_TESTS_C+=		strptime_test
 ATF_TESTS_C+=		detect_tz_changes_test
 

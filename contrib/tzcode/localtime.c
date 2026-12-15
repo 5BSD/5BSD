@@ -2386,7 +2386,8 @@ timesub(const time_t *timep, int_fast32_t offset,
 	}
 	tmp->tm_yday = idays;
 	/*
-	** The "extra" mods below avoid overflow problems.
+	** Reduce before assigning to tm_wday, which may be narrower than
+	** the intermediate year used for extrapolated POSIX rules.
 	*/
 	tmp->tm_wday = (TM_WDAY_BASE
 			+ ((y % DAYSPERWEEK - TM_YEAR_BASE % DAYSPERWEEK)
@@ -2394,8 +2395,7 @@ timesub(const time_t *timep, int_fast32_t offset,
 			   * (DAYSPERNYEAR % DAYSPERWEEK))
 			+ leaps_thru_end_of(y - 1)
 			- leaps_thru_end_of(TM_YEAR_BASE - 1)
-			+ idays);
-	tmp->tm_wday %= DAYSPERWEEK;
+			+ idays) % DAYSPERWEEK;
 	if (tmp->tm_wday < 0)
 		tmp->tm_wday += DAYSPERWEEK;
 	tmp->tm_hour = rem / SECSPERHOUR;
