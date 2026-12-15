@@ -2003,6 +2003,7 @@ native_rows(int end, int peer, const char *what)
 	struct kevent kev;
 	struct pollfd pfd;
 	struct stat st;
+	const struct timespec zero = { 0, 0 };
 	char buf[16], row[128];
 	int kq, n;
 
@@ -2027,13 +2028,15 @@ native_rows(int end, int peer, const char *what)
 	memset(&rep, 0, sizeof(rep));
 	rep.cm_data = buf;
 	rep.cm_len = sizeof(buf);
-	NROW("chan_call", ERRNO_OF(chan_call(end, &m, &rep, 0, NULL)), EPERM);
+	/* A call waits for its reply whatever O_NONBLOCK: a past deadline. */
+	NROW("chan_call", ERRNO_OF(chan_call(end, &m, &rep, 0, &zero)), EPERM);
 	NROW("chan_ctl INFO", ERRNO_OF(chan_ctl(end, CHAN_CTL_INFO, &ci)),
 	    EPERM);
 	NROW("chan_ctl SHUTDOWN", ERRNO_OF(chan_ctl(end, CHAN_CTL_SHUTDOWN,
 	    NULL)), EPERM);
-	NROW("fcntl F_SETFL O_NONBLOCK", ERRNO_OF(fcntl(end, F_SETFL,
-	    O_NONBLOCK)), EPERM);
+	/* Clearing O_NONBLOCK (set before the bind) is a FIONBIO. */
+	NROW("fcntl F_SETFL ~O_NONBLOCK", ERRNO_OF(fcntl(end, F_SETFL, 0)),
+	    EPERM);
 	NROW("fcntl F_SETOWN", ERRNO_OF(fcntl(end, F_SETOWN, getpid())),
 	    EPERM);
 	NROW("FIONREAD", ERRNO_OF(ioctl(end, FIONREAD, &n)), EPERM);
