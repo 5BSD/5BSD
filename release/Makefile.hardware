@@ -37,8 +37,10 @@ HARDWARE_ABI!= ${PKG_CMD} -o ABI_FILE=${HARDWARE_ABI_FILE:Q} config ABI
 # never touches latest-built (see PKG_BUILT_LINK in Makefile.inc1).
 .if ${PUBLISH_ADVANCE_LATEST:Uyes:tl} == "no"
 PKG_BUILT_LINK?= candidate-built
-.else
+.elif ${PUBLISH_ADVANCE_LATEST:Uyes:tl} == "yes"
 PKG_BUILT_LINK?= latest-built
+.else
+.error PUBLISH_ADVANCE_LATEST must be yes or no
 .endif
 BASE_REPOSITORY?= ${REPODIR}/${HARDWARE_ABI}/${PKG_BUILT_LINK}
 .if defined(BAZEL_BASE_REPOSITORY) && !empty(BAZEL_BASE_REPOSITORY)

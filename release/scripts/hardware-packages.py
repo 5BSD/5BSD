@@ -633,7 +633,7 @@ def publish(args):
     output = args.output.absolute()
     parent = output.parent.resolve(strict=True)
     output = parent / output.name
-    if output.name in ('latest', 'latest-built') or output.exists() or output.is_symlink():
+    if output.name in ('latest', 'latest-built', 'candidate-built') or output.exists() or output.is_symlink():
         raise ValueError('publication requires a new generation directory')
     # Serialize publishers, including their final latest exchange. Building a
     # base generation never writes this pointer.

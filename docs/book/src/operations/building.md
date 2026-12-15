@@ -114,6 +114,12 @@ defaults is:
 /usr/obj/usr/src/repo/FreeBSD:16:amd64/latest-built -> <version>
 ```
 
+A candidate run (`PUBLISH_ADVANCE_LATEST=no`, which `build-bsd --candidate-publication`
+or `--allow-debug-publication` sets) links the generation as `candidate-built`
+instead (`PKG_BUILT_LINK`), leaves `latest-built` alone, and the hardware and
+provenance steps read `candidate-built`. Any other `PUBLISH_ADVANCE_LATEST`
+value is an error.
+
 The ABI string stays `FreeBSD:16:amd64` on purpose: ports packages from the
 FreeBSD repositories must keep installing (see
 [Packages and Ports](../compat/packages.md)). `amd64.amd64/packages/` under
@@ -201,8 +207,8 @@ For objects built elsewhere, retain the same `MAKEOBJDIRPREFIX` and pass
 `REPODIR=/usr/obj/usr/src/repo` to `make packages` to publish at the standard
 location. This requires write access there but no world/kernel rebuild.
 Alternatively, use `docs/pkg/5BSD.conf.sample` to override the URL.
-`make packages` creates the base catalogue and updates `latest-built`, not
-`latest`. After building a production-malloc world and the selected kernel,
+`make packages` creates the base catalogue and updates `latest-built`
+(`candidate-built` for a candidate run), not `latest`. After building a production-malloc world and the selected kernel,
 `make system-packages`
 packages base, builds matching hardware from the custom ports tree, and
 publishes one complete generation. The native hardware stage uses unprivileged ports staging. It never installs

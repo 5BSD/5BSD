@@ -1450,7 +1450,10 @@ plan(void)
   if(*get("package-tool"))assignment(s,"PKG_CMD",get("package-tool"));
   if(*get("pkg-package")) {assignment(s,"PKGBASE_PKG_PACKAGE",get("pkg-package"));assignment(s,"PKGBASE_PKG_SHA256",get("pkg-package-sha256"));}
   if(*get("application-selection"))assignment(s,"APPLICATION_PACKAGE_SELECTION",get("application-selection"));
-  assignment(s,"PUBLISH_ADVANCE_LATEST",yes("candidate-publication")?"no":"yes");
+  /* A debug-malloc test publication is always a candidate, as on the Bazel path.  The link is named
+   * here so an environment PKG_BUILT_LINK cannot make a candidate move latest-built. */
+  assignment(s,"PUBLISH_ADVANCE_LATEST",(yes("candidate-publication") || yes("allow-debug-publication"))?"no":"yes");
+  assignment(s,"PKG_BUILT_LINK",(yes("candidate-publication") || yes("allow-debug-publication"))?"candidate-built":"latest-built");
   assignment(s,"BUILD_BSD_SOURCE_RECEIPT",format("%s/source-provenance.json",request.run));
   arg(s,"system-packages");
  }
@@ -1568,7 +1571,7 @@ extern char **environ;
 static void
 sanitize(void)
 {
- const char *names[]={"MAKEFLAGS","MFLAGS","MAKEOVERRIDES","MAKELEVEL","MAKEOBJDIRPREFIX","DESTDIR","DISTDIR","SRCCONF","SRC_ENV_CONF","__MAKE_CONF","ALLOW_DEBUG_MALLOC","TARGET","TARGET_ARCH","PKG_REPO_SIGNING_KEY","HARDWARE_SIGNING_KEY","KERNCONFDIR","KERNFAST","NO_KERNELCONFIG","REPODIR","PUBLISH_REPODIR","BASE_REPOSITORY","HARDWARE_REPO","COMPLETE_REPOSITORY","HARDWARE_ABI","HARDWARE_ABI_FILE","HARDWARE_BACKEND","WSTAGEDIR","KSTAGEDIR","SSTAGEDIR"};
+ const char *names[]={"MAKEFLAGS","MFLAGS","MAKEOVERRIDES","MAKELEVEL","MAKEOBJDIRPREFIX","DESTDIR","DISTDIR","SRCCONF","SRC_ENV_CONF","__MAKE_CONF","ALLOW_DEBUG_MALLOC","PKG_BUILT_LINK","PUBLISH_ADVANCE_LATEST","TARGET","TARGET_ARCH","PKG_REPO_SIGNING_KEY","HARDWARE_SIGNING_KEY","KERNCONFDIR","KERNFAST","NO_KERNELCONFIG","REPODIR","PUBLISH_REPODIR","BASE_REPOSITORY","HARDWARE_REPO","COMPLETE_REPOSITORY","HARDWARE_ABI","HARDWARE_ABI_FILE","HARDWARE_BACKEND","WSTAGEDIR","KSTAGEDIR","SSTAGEDIR"};
  for(size_t i=0;i<nitems(names);i++)unsetenv(names[i]);
  /* Git reads its repository, index, config and diff driver from GIT_*; a stale one would name another checkout. */
  for(char **e=environ;e && *e;){

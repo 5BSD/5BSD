@@ -2153,8 +2153,10 @@ PKG_OUTPUT_DIR?=	${PKG_VERSION}
 # uses its own link, so it never moves latest-built, which consumers read.
 .if ${PUBLISH_ADVANCE_LATEST:Uyes:tl} == "no"
 PKG_BUILT_LINK?=	candidate-built
-.else
+.elif ${PUBLISH_ADVANCE_LATEST:Uyes:tl} == "yes"
 PKG_BUILT_LINK?=	latest-built
+.else
+.error PUBLISH_ADVANCE_LATEST must be yes or no
 .endif
 PKG_ABI_FILE?=	${WSTAGEDIR}/usr/bin/uname
 .if make(create-*-packages*) || make(real-update-packages) || make(real-sign-packages)

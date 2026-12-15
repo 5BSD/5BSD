@@ -174,6 +174,12 @@ candidate_publication_plan_body()
     [ "$first_stage" != "$next_stage" ] || atf_fail "package executions reused a stage"
     atf_check -s exit:0 -o save:normal -e empty env PUBLISH_ADVANCE_LATEST=no "$tool" plan packages
     atf_check -s exit:0 -o ignore grep 'PUBLISH_ADVANCE_LATEST=yes' normal
+    atf_check -s exit:0 -o ignore grep 'PKG_BUILT_LINK=candidate-built' candidate
+    atf_check -s exit:0 -o ignore grep 'PKG_BUILT_LINK=latest-built' normal
+    # An environment PKG_BUILT_LINK must not decide which link a run moves.
+    atf_check -s exit:0 -o save:envlink -e empty env PKG_BUILT_LINK=latest-built "$tool" plan packages --candidate-publication
+    atf_check -s exit:0 -o ignore grep 'PKG_BUILT_LINK=candidate-built' envlink
+    atf_check -s exit:1 -o empty -e empty grep 'PKG_BUILT_LINK=latest-built' envlink
     atf_check -s not-exit:0 -o empty -e match:'only to packages/build' "$tool" plan world --candidate-publication
     atf_check -s exit:0 -o save:backend -e empty make -C /usr/src -f release/Makefile.hardware -n publish-packages BASE_REPOSITORY=/usr/obj/base-plan HARDWARE_REPO=/usr/obj/hardware-plan COMPLETE_REPOSITORY=/usr/obj/candidate-plan PUBLISH_ADVANCE_LATEST=no
     atf_check -s exit:0 -o ignore grep -- '--no-latest' backend
@@ -567,6 +573,9 @@ system_packages_make_dispatch_body()
     atf_check -s exit:0 -o save:sign-candidate.out -e empty make -C "$top" $cl PUBLISH_ADVANCE_LATEST=no
     atf_check -s exit:0 -o ignore grep 'ln -nfs 16.t candidate-built' sign-candidate.out
     atf_check -s exit:1 -o empty -e empty grep 'latest-built' sign-candidate.out
+    # An invalid value fails closed instead of choosing latest-built.
+    atf_check -s not-exit:0 -o ignore -e match:'must be yes or no' make -C "$top" $cl PUBLISH_ADVANCE_LATEST=maybe
+    atf_check -s not-exit:0 -o ignore -e match:'must be yes or no' make -C "$top" -f release/Makefile.hardware -V BASE_REPOSITORY $vars PUBLISH_ADVANCE_LATEST=maybe
 }
 atf_test_case bazel_package_workflow
 bazel_package_workflow_head()
@@ -1128,6 +1137,7 @@ build_profiles_body()
     atf_check -s not-exit:0 -o empty -e match:'requires --allow-debug-publication' "$tool" plan packages --build-profile debug
     atf_check -s exit:0 -o save:testpub -e empty "$tool" plan packages --build-profile debug --allow-debug-publication
     atf_check -s exit:0 -o ignore grep '^system-packages:.*ALLOW_DEBUG_MALLOC=yes WITHOUT_MALLOC_PRODUCTION=yes' testpub
+    atf_check -s exit:0 -o ignore grep '^system-packages:.*PUBLISH_ADVANCE_LATEST=no .*PKG_BUILT_LINK=candidate-built' testpub
     atf_check -s not-exit:0 -o empty -e match:'requires development/debug packages' "$tool" plan packages --allow-debug-publication
     atf_check -s not-exit:0 -o empty -e match:'must be production' "$tool" plan stage --build-profile typo
     printf 'build_profile=debug\n' > profile

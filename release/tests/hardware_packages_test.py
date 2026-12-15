@@ -868,6 +868,11 @@ class HardwarePackages(unittest.TestCase):
             hw.publish(SimpleNamespace(repository=hardware,
                 base_repository=self.base / 'complete-base', output=repo,
                 signing_key=None, pkg=PKG))
+        for name in ('latest', 'latest-built', 'candidate-built'):
+            with self.assertRaisesRegex(ValueError, 'new generation'):
+                hw.publish(SimpleNamespace(repository=hardware,
+                    base_repository=self.base / 'complete-base',
+                    output=self.base / name, signing_key=None, pkg=PKG))
 
     def test_missing_base_dependency_never_advances_latest(self):
         import shutil
