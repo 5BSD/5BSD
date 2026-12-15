@@ -9,6 +9,9 @@ TESTSDIR=	${TESTSBASE}/sys/net/ifdesc
 ATF_TESTS_C+=	ifdesc_pins_test
 # ID0-6 on netlink (its headers and <net/route.h> do not mix).
 ATF_TESTS_C+=	ifdesc_netlink_test
+# ID0-2 and ID0-10 read kernel state with a guest dtrace(1); dtrace, fbt,
+# sdt and systrace are in GENERIC (no module to preload).
+ATF_TESTS_C+=	ifdesc_dtrace_test
 
 LIBADD+=	jail
 
