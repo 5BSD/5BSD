@@ -109,11 +109,43 @@ ATF_TC_BODY(iswctype_euc_jp_test, tc)
 		ATF_REQUIRE(iswctype(i, t) == 0);
 }
 
+/*
+ * The installed zh_CN.GB18030 tables come from the build's bootstrap
+ * localedef.  This case passes only on a world whose localedef stores
+ * four-byte runes without the leading bit, as libc's gb18030.c does; a
+ * world built with an older localedef fails the four-byte checks.
+ */
+ATF_TC_WITHOUT_HEAD(iswctype_gb18030_test);
+ATF_TC_BODY(iswctype_gb18030_test, tc)
+{
+	wchar_t m, cap_m, o, cap_o, u, cap_u;
+	mbstate_t state;
+
+	require_lc_ctype("zh_CN.GB18030");
+	memset(&state, 0, sizeof(state));
+	ATF_REQUIRE_EQ(mbrtowc(&m, "\243\355", 2, &state), 2);
+	ATF_REQUIRE_EQ(mbrtowc(&cap_m, "\243\315", 2, &state), 2);
+	ATF_REQUIRE_EQ(mbrtowc(&o, "\201\060\213\062", 4, &state), 4);
+	ATF_REQUIRE_EQ(mbrtowc(&cap_o, "\201\060\211\060", 4, &state), 4);
+	ATF_REQUIRE_EQ(mbrtowc(&u, "\250\271", 2, &state), 2);
+	ATF_REQUIRE_EQ(mbrtowc(&cap_u, "\201\060\211\065", 4, &state), 4);
+	ATF_REQUIRE(iswalpha(m));
+	ATF_REQUIRE(iswlower(m));
+	ATF_REQUIRE_EQ(towupper(m), cap_m);
+	ATF_REQUIRE(iswalpha(cap_o));
+	ATF_REQUIRE(iswupper(cap_o));
+	ATF_REQUIRE_EQ(towlower(cap_o), o);
+	ATF_REQUIRE_EQ(towupper(o), cap_o);
+	ATF_REQUIRE_EQ(towlower(cap_u), u);
+	ATF_REQUIRE_EQ(towupper(u), cap_u);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, iswctype_c_locale_test);
 	ATF_TP_ADD_TC(tp, iswctype_euc_jp_test);
+	ATF_TP_ADD_TC(tp, iswctype_gb18030_test);
 
 	return (atf_no_error());
 }
