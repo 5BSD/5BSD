@@ -30,6 +30,15 @@ struct dq_walk_ops {
 		    size_t len);
 	/* Whether the directory rel is on a local file system (MNT_LOCAL). */
 	bool	(*wo_dir_local)(void *arg, const char *rel);
+	/*
+	 * Optional (NULL: none).  wo_alias: rel is another name of the
+	 * view's root (the walk continues there).  wo_boundary: rel is the
+	 * root of a file system the view does not walk; the rest of the
+	 * path is read lexically below it, and a result there is
+	 * tr_boundary.
+	 */
+	bool	(*wo_alias)(void *arg, const char *rel);
+	bool	(*wo_boundary)(void *arg, const char *rel);
 };
 
 struct dq_walk {
@@ -45,6 +54,8 @@ struct dq_walk_res {
 	char	 tr_rel[PATH_MAX];	/* backing path, "." for the root */
 	char	 tr_name[PATH_MAX];	/* real-namespace name presented */
 	bool	 tr_exists;
+	bool	 tr_boundary;		/* below a wo_boundary root, unwalked */
+	bool	 tr_trailing;		/* tr_boundary: the path ended in '/' */
 	struct stat tr_st;		/* lstat of tr_rel when it exists */
 };
 

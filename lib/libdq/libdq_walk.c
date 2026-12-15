@@ -177,13 +177,15 @@ dq_walk_lookup(const struct dq_walk *w, const char *path, const char *start,
 	struct stat st;
 	ssize_t n;
 	size_t clen;
-	int error, loops, depth, phase;
+	int bdepth, error, loops, depth, phase;
 	bool inside, inside0, last, trailing, viasym, restricted, rinroot;
 	bool strict, capdotdot, nonlocal, vroot, dotlast;
 	const char *rootrel;
 
 	*minep = false;
 	res->tr_exists = false;
+	res->tr_boundary = false;
+	res->tr_trailing = false;
 	res->tr_name[0] = '\0';
 	res->tr_rel[0] = '\0';
 	restricted = (rf & (DQ_RF_STRICTREL | DQ_RF_BENEATH |
@@ -358,6 +360,102 @@ restart:
 		if (rel[0] != '\0')
 			strlcat(rel, "/", sizeof(rel));
 		strncat(rel, p, clen);
+		if (w->w_ops->wo_alias != NULL &&
+		    w->w_ops->wo_alias(w->w_arg, rel)) {
+			/*
+			 * A name the view resolves as another name of its
+			 * root: the walk goes on from the root, as from the
+			 * directory itself.  Only the root can reach it
+			 * under a restriction, so the depth below the start
+			 * is the root's.
+			 */
+			strlcpy(cur, w->w_prefix, sizeof(cur));
+			rel[0] = '\0';
+			if (phase == 1 && restricted)
+				depth = 0;
+			dotlast = true;
+			p = q;
+			continue;
+		}
+		if (w->w_ops->wo_boundary != NULL &&
+		    w->w_ops->wo_boundary(w->w_arg, rel)) {
+			if (phase == 0) {
+				/* A start is a walked directory. */
+				error = EIO;
+				goto done;
+			}
+			/*
+			 * The root of a file system the view does not walk:
+			 * the rest of the path is read lexically below it.
+			 * A ".." that leaves it continues the walk from its
+			 * parent; a path that ends below it is the
+			 * boundary's (tr_boundary), for the caller to hand
+			 * to the kernel.
+			 */
+			bdepth = 0;
+			p = q;
+			for (;;) {
+				while (*p == '/')
+					p++;
+				if (*p == '\0')
+					break;
+				for (q = p; *q != '\0' && *q != '/'; q++)
+					;
+				clen = (size_t)(q - p);
+				if (clen == 1 && p[0] == '.') {
+					p = q;
+					continue;
+				}
+				if (clen == 2 && p[0] == '.' && p[1] == '.') {
+					if (phase == 1 && restricted) {
+						if (!capdotdot) {
+							error = ENOTCAPABLE;
+							goto done;
+						}
+						depth--;
+					}
+					if (bdepth == 0)
+						break;
+					bdepth--;
+					dq_walk_pop(cur);
+					*strrchr(rel, '/') = '\0';
+					p = q;
+					continue;
+				}
+				if (clen >= NAME_MAX + 1 || strlen(cur) + 1 +
+				    clen + 1 > sizeof(cur) || strlen(rel) +
+				    1 + clen + 1 > sizeof(rel)) {
+					error = ENAMETOOLONG;
+					goto done;
+				}
+				strlcat(cur, "/", sizeof(cur));
+				strncat(cur, p, clen);
+				strlcat(rel, "/", sizeof(rel));
+				strncat(rel, p, clen);
+				bdepth++;
+				if (phase == 1 && restricted)
+					depth++;
+				p = q;
+			}
+			if (*p == '\0') {
+				res->tr_boundary = true;
+				res->tr_trailing = p > work && p[-1] == '/';
+				strlcpy(res->tr_name, cur,
+				    sizeof(res->tr_name));
+				strlcpy(res->tr_rel, rel, sizeof(res->tr_rel));
+				*minep = true;
+				goto done;
+			}
+			/* The ".." at p leaves the boundary: its parent. */
+			dq_walk_pop(cur);
+			if (strchr(rel, '/') != NULL)
+				*strrchr(rel, '/') = '\0';
+			else
+				rel[0] = '\0';
+			dotlast = true;
+			p = q;
+			continue;
+		}
 		if (w->w_ops->wo_lstat(w->w_arg, rel, &st) != 0) {
 			error = errno;
 			if (error == ENOENT && last) {
