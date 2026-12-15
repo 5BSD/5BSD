@@ -2985,6 +2985,13 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 			stale = za;
 			za = NULL;
 			error = 0;
+		} else if (error == EBUSY) {
+			/*
+			 * Transient, retried: busy comes before the mode test,
+			 * as when the registry held the count.  The last
+			 * anchor's release may be running; once it is done a
+			 * claim of either mode mounts afresh.
+			 */
 		} else if (za->za_rdonly != rdonly) {
 			/* permanent: the mount's writability is shared state */
 			if (error == 0)
@@ -3011,7 +3018,11 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 		vfs_anon_rele(stale->za_ma);
 		kmem_free(stale, sizeof (*stale));
 	}
-	/* Never the last anchor: the entry's others keep the mount. */
+	/*
+	 * The entry's other anchors kept the mount at the join, but they may
+	 * have closed since: then this drop is the last and runs the record's
+	 * release, as any last anchor's does.
+	 */
 	if (mismatch != NULL)
 		vfs_anon_drop(mismatch, td);
 	if (error != 0)
