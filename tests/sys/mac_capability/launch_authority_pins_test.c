@@ -67,6 +67,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <libutil.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -90,13 +91,21 @@ extern char **environ;
 
 /*
  * A pinned answer.  The message names the row, so a run of these pins on a
- * later kernel lists every changed answer.
+ * later kernel lists every changed answer.  Each errno gets its own text
+ * (strerror(3) returns one static buffer).
  */
 #define	ROW(what, got, want) do {					\
 	int got_ = (int)(got), want_ = (int)(want);			\
+	char gots_[NL_TEXTMAX], wants_[NL_TEXTMAX];			\
+									\
+	(void)strlcpy(gots_, "-", sizeof(gots_));			\
+	(void)strlcpy(wants_, "-", sizeof(wants_));			\
+	if (got_ > 0)							\
+		(void)strerror_r(got_, gots_, sizeof(gots_));		\
+	if (want_ > 0)							\
+		(void)strerror_r(want_, wants_, sizeof(wants_));	\
 	ATF_CHECK_EQ_MSG(want_, got_, "%s: got %d (%s), pinned %d (%s)",	\
-	    (what), got_, got_ > 0 ? strerror(got_) : "-", want_,	\
-	    want_ > 0 ? strerror(want_) : "-");				\
+	    (what), got_, gots_, want_, wants_);			\
 } while (0)
 
 /* The CAP_AUTH_BIND* operations stay on cap_process(2) until LA3. */
