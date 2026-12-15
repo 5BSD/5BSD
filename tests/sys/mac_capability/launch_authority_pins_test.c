@@ -2081,6 +2081,13 @@ ATF_TC_BODY(bind_native_calls, tc)
 	ATF_REQUIRE_MSG(chan_pair(native, CHAN_CLOEXEC, -1) == 0,
 	    "chan_pair: %s", strerror(errno));
 	channel_pair(shim);
+	/*
+	 * Receives and calls that do not wait, set before the bind (the
+	 * flag is the end's): a kernel that lets a call through returns at
+	 * once instead of waiting for a message or a reply.
+	 */
+	ATF_REQUIRE(fcntl(native[0], F_SETFL, O_NONBLOCK) == 0);
+	ATF_REQUIRE(fcntl(shim[0], F_SETFL, O_NONBLOCK) == 0);
 
 	memset(&bind, 0, sizeof(bind));
 	bind.token_fd = token;

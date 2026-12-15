@@ -3382,7 +3382,11 @@ ATF_TC_BODY(shim_cap_ioctl_no_send_or_shutdown, tc)
 	ATF_CHECK_EQ(ENOTCAPABLE, fails(send_str(P[0], "x")));
 	ATF_CHECK_EQ(ENOTCAPABLE, fails(chan_ctl(P[0], CHAN_CTL_SHUTDOWN,
 	    NULL)));
-	/* Nothing was sent, and the pair is alive both ways. */
+	/*
+	 * Nothing was sent (a receive that does not wait), and the pair is
+	 * alive both ways.
+	 */
+	ATF_REQUIRE(fcntl(P[1], F_SETFL, O_NONBLOCK) == 0);
 	ATF_CHECK_EQ(EAGAIN, fails(recv_fds(P[1], buf, sizeof(buf), NULL, 0,
 	    NULL, NULL, 0)));
 	ATF_REQUIRE_EQ(0, send_str(P[1], "y"));
