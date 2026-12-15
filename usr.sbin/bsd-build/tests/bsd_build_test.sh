@@ -520,7 +520,7 @@ package_repository_provenance_head()
 package_repository_provenance_body()
 {
     setup
-    atf_check -s exit:0 -o empty -e match:'Ran 6 tests' \
+    atf_check -s exit:0 -o empty -e match:'Ran 9 tests' \
         /usr/local/bin/python3.12 "$(atf_get_srcdir)/package_repository_provenance_test.py"
     atf_check -s exit:0 -o save:packages -e empty "$tool" plan packages
     atf_check -s exit:0 -o ignore grep '^worker-stage-directory:.*package-stage/worker' packages
@@ -537,6 +537,36 @@ package_repository_provenance_body()
     atf_check -s exit:0 -o ignore grep 'make -C /usr/src hardware-packages-check' external-system-packages
     atf_check -s exit:0 -o ignore grep 'make -C /usr/src hardware-packages$' external-system-packages
     atf_check -s exit:0 -o ignore grep -- '--arch aarch64' external-system-packages
+}
+atf_test_case system_packages_make_dispatch
+system_packages_make_dispatch_head()
+{
+    atf_set descr 'the top-level Makefile dispatches _system-packages-locked; a candidate reads and links candidate-built, never latest-built'
+    atf_set require.progs make
+}
+system_packages_make_dispatch_body()
+{
+    top=$(cd "$(atf_get_srcdir)/../../.." && pwd)
+    [ -f "$top/Makefile.inc1" ] || atf_skip 'DEFERRED_SOURCE_TIER: needs the source checkout the tests belong to'
+    vars="HARDWARE_ABI=FreeBSD:16:amd64 TARGET=amd64 TARGET_ARCH=amd64 REPODIR=/usr/obj/none BUILD_BSD_SOURCE_RECEIPT=/usr/obj/none/s.json"
+    # The recursive target is reached through the top-level Makefile.
+    atf_check -s exit:0 -o save:locked.out -e empty make -C "$top" -n _system-packages-locked $vars
+    atf_check -s exit:0 -o ignore grep "make -C $top hardware-packages\$" locked.out
+    atf_check -s exit:0 -o ignore grep -- '--built-link latest-built' locked.out
+    atf_check -s exit:0 -o save:candidate.out -e empty make -C "$top" -n _system-packages-locked $vars PUBLISH_ADVANCE_LATEST=no
+    atf_check -s exit:0 -o ignore grep -- '--built-link candidate-built' candidate.out
+    # Repository naming: the hardware stage reads the link the packages stage wrote.
+    atf_check -s exit:0 -o inline:"/usr/obj/none/FreeBSD:16:amd64/latest-built\n" \
+        make -C "$top" -f release/Makefile.hardware -V BASE_REPOSITORY $vars
+    atf_check -s exit:0 -o inline:"/usr/obj/none/FreeBSD:16:amd64/candidate-built\n" \
+        make -C "$top" -f release/Makefile.hardware -V BASE_REPOSITORY $vars PUBLISH_ADVANCE_LATEST=no
+    # The base package build moves exactly that link.
+    cl="-f Makefile.inc1 -n real-sign-packages PKG_ABI=FreeBSD:16:amd64 REPODIR=/r PKG_VERSION=16.t WSTAGEDIR=/w PKG_ABI_FILE=/usr/bin/uname TARGET=amd64 TARGET_ARCH=amd64"
+    atf_check -s exit:0 -o save:sign.out -e empty make -C "$top" $cl
+    atf_check -s exit:0 -o ignore grep 'ln -nfs 16.t latest-built' sign.out
+    atf_check -s exit:0 -o save:sign-candidate.out -e empty make -C "$top" $cl PUBLISH_ADVANCE_LATEST=no
+    atf_check -s exit:0 -o ignore grep 'ln -nfs 16.t candidate-built' sign-candidate.out
+    atf_check -s exit:1 -o empty -e empty grep 'latest-built' sign-candidate.out
 }
 atf_test_case bazel_package_workflow
 bazel_package_workflow_head()
@@ -697,6 +727,9 @@ source_root_refusals_body()
         refuse 'not supported by loader-build, bsdinstall, secureboot-test or bazel-test' \
             "$tool" plan $action --source-root "$root"
     done
+    # The Bazel backend anchors its workspace in /usr/src.
+    refuse 'not supported by the Bazel build backend' \
+        "$tool" plan packages --build-backend bazel --source-root "$root"
 }
 atf_test_case source_root_foreign_owner
 source_root_foreign_owner_head()
@@ -2501,6 +2534,7 @@ atf_init_test_cases()
     atf_add_test_case source_provenance
     atf_add_test_case source_pkg_create
     atf_add_test_case package_repository_provenance
+    atf_add_test_case system_packages_make_dispatch
     atf_add_test_case bazel_package_import
     atf_add_test_case bazel_package_workflow
     atf_add_test_case source_root

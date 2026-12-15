@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 24, 2026
+.Dd December 15, 2026
 .Dt BUILD-BSD 8
 .Os
 .Sh NAME
@@ -149,6 +149,13 @@ installation stage. Failed stages are retained with their run logs.
 The repository remains
 .Pa /usr/obj/usr/src/repo ;
 base-only output does not advance latest.
+A
+.Fl -candidate-publication
+run also leaves
+.Pa latest-built
+alone and links its base generation as
+.Pa candidate-built ,
+so a candidate never changes what consumers of the base repository read.
 After a successful packages action, the build frontend also writes
 .Pa system-packages-provenance.json
 inside the selected ABI's
@@ -1334,7 +1341,12 @@ It must be private and outside the publication repository.
 This is independent of the Ed25519 executable-signing key.
 .It Fl -candidate-publication
 Create a complete package generation for explicit validation without advancing
-latest.
+latest or
+.Pa latest-built .
+The base generation is named by
+.Pa candidate-built
+in the ABI's repository directory instead, and the hardware and provenance
+steps read that link.
 Applies only to build/packages and preserves the standard repository location.
 Package, dependency, signature and kernel/hardware checks still apply.
 The completed generation can be selected explicitly for VM installation;

@@ -33,7 +33,14 @@ HARDWARE_ABI!= ${PKG_CMD} -o ABI_FILE=${HARDWARE_ABI_FILE:Q} config ABI
 .if empty(HARDWARE_ABI)
 .error ${PKG_CMD} did not report the ${HARDWARE_ARCH} package ABI
 .endif
-BASE_REPOSITORY?= ${REPODIR}/${HARDWARE_ABI}/latest-built
+# A candidate reads the generation it just built through its own link and
+# never touches latest-built (see PKG_BUILT_LINK in Makefile.inc1).
+.if ${PUBLISH_ADVANCE_LATEST:Uyes:tl} == "no"
+PKG_BUILT_LINK?= candidate-built
+.else
+PKG_BUILT_LINK?= latest-built
+.endif
+BASE_REPOSITORY?= ${REPODIR}/${HARDWARE_ABI}/${PKG_BUILT_LINK}
 .if defined(BAZEL_BASE_REPOSITORY) && !empty(BAZEL_BASE_REPOSITORY)
 .if !defined(BAZEL_IMPORT_RECORD) || empty(BAZEL_IMPORT_RECORD) || \
     !defined(BAZEL_REPO_MANIFEST) || empty(BAZEL_REPO_MANIFEST)
@@ -191,6 +198,7 @@ _system-packages-locked: .PHONY
 .else
 	${HARDWARE_PYTHON} ${.CURDIR}/usr.sbin/bsd-build/package-repository-provenance.py \
 	    --repo-root ${REPODIR:Q} --arch ${HARDWARE_ARCH:Q} \
+	    --built-link ${PKG_BUILT_LINK:Q} \
 	    --source-receipt ${BUILD_BSD_SOURCE_RECEIPT:Q}
 .endif
 .endif
