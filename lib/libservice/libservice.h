@@ -145,7 +145,8 @@ struct service_identity {
 	char	resource_owner[64];
 	uint8_t installation[16];
 	service_rights_t rights;		/* rights granted to this session */
-	uint64_t client_nonce;			/* running instance: kernel per-exec nonce */
+	uint64_t client_imageid;		/* running instance: its image id
+					 * (audit_token(3)), 0 if unknown */
 	uint8_t	client_abi;			/* SERVICE_CLIENT_ABI_* */
 	uint8_t	reserved8[7];
 	char	container[64];			/* installed bundle for per-bundle
@@ -170,7 +171,7 @@ struct service_message_metadata {
 	size_t		size;
 	size_t		payload_length;
 	uint64_t	sender_badge;
-	uint64_t	sender_nonce;
+	uint64_t	sender_imageid;	/* audit_token(3) image id */
 	uint32_t	sender_uid;
 	uint32_t	sender_gid;
 	int32_t		sender_prison;

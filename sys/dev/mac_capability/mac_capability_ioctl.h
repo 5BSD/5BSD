@@ -73,7 +73,9 @@ struct mac_capability_cred_trailer {
 	int32_t		prison_id;
 	uint8_t		abi;		/* MAC_CAPABILITY_ABI_* (sender sysentvec) */
 	uint8_t		_pad[3];
-	uint64_t	nonce;		/* program identity (inherited on fork, rotates on exec) */
+	uint64_t	imageid;	/* the sender's image id (cr_imageid,
+					   audit_token(3)): shared by fork,
+					   new at exec; 0 for a kernel sender */
 };
 /*
  * The ioctl command numbers embed sizeof() of the args structs that embed
@@ -155,11 +157,15 @@ struct mac_capability_recvmsg_args {
 
 /* Versioned receive metadata; the original receive/trailer ABI is unchanged. */
 struct mac_capability_process_stamp {
-	uint64_t identity;
-	uint64_t responsible_identity;
+	uint64_t uniqueid;		/* the sender's p_uniqueid */
+	uint64_t responsible_uniqueid;	/* its origin's (cap_process(2)) */
 	int32_t pid;
 	int32_t responsible_pid;
 };
+_Static_assert(sizeof(struct mac_capability_process_stamp) == 24 &&
+    __offsetof(struct mac_capability_process_stamp, uniqueid) == 0 &&
+    __offsetof(struct mac_capability_process_stamp, responsible_uniqueid) == 8,
+    "mac_capability_process_stamp layout is part of the ioctl ABI");
 struct mac_capability_recvmsg_v2_args {
 	struct mac_capability_recvmsg_args message;
 	struct mac_capability_process_stamp process;

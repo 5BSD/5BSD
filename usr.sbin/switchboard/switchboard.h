@@ -123,8 +123,8 @@ struct svc_domain {
 	uint64_t authority_issuer;
 	uint64_t authority_identity;
 	/* Per-request kernel stamps; never stored as a principal or a role. */
-	uint64_t request_process;
-	uint64_t request_nonce;
+	uint64_t request_uniqueid;	/* the request's sender (audit_token(3)) */
+	uint64_t request_imageid;
 };
 
 /*

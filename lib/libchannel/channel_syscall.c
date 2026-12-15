@@ -75,7 +75,7 @@ channel_resolve_sysno(void)
  * Create a self-owned connected channel pair.  On success fds[0] and
  * fds[1] are two connected endpoints owned by the caller; a message sent
  * on either is delivered to the other, kernel-stamped with the sender's
- * cred nonce.  Grants no authority.
+ * image id.  Grants no authority.
  *
  * Returns 0 on success, or -1 with errno set (ENOSYS if the kernel does
  * not provide the syscall). Discovery must fail rather than receive replies

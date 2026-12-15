@@ -528,8 +528,8 @@ ATF_TC_BODY(sender_invocation_attribution, tc)
 	struct bsdfilesystem_state st = {0};
 	struct tzfs_conn conn = {.st = &st, .uid = 123, .gid = 456};
 	struct bsdfilesystem_request request = {.op = BSDFILESYSTEM_OP_PING};
-	struct channel_sender sender = {.uid = 789, .gid = 987, .nonce = 101};
-	struct channel_process_identity process = {.identity = 202};
+	struct channel_sender sender = {.uid = 789, .gid = 987, .imageid = 101};
+	struct channel_process_identity process = {.uniqueid = 202};
 	struct cap_authority_stamp stamp = {.issuer = 303, .identity = 404,
 	    .generation = 505, .kind = CAP_AUTH_MANAGED, .valid = 1};
 	struct tzfs_msg message;
@@ -546,8 +546,8 @@ ATF_TC_BODY(sender_invocation_attribution, tc)
 		case 0: message.sender = NULL; break;
 		case 1: message.process = NULL; break;
 		case 2: message.authority = NULL; break;
-		case 3: proc.identity = 0; break;
-		case 4: who.nonce = 0; break;
+		case 3: proc.uniqueid = 0; break;
+		case 4: who.imageid = 0; break;
 		case 5: auth.valid = 0; break;
 		case 6: auth.issuer = 0; break;
 		case 7: auth.identity = 0; break;
@@ -556,13 +556,13 @@ ATF_TC_BODY(sender_invocation_attribution, tc)
 		case 10: auth.reserved = 1; break;
 		}
 		conn.actor.valid = true;
-		conn.actor.process_identity = 999;
+		conn.actor.uniqueid = 999;
 		tzfs_request(&conn, &message);
 		ATF_CHECK(message.replied);
 		ATF_CHECK_EQ(bad == 0 ? EACCES : 0, message.reply.rp.status);
 		ATF_CHECK_EQ(-1, message.reply_fd);
 		ATF_CHECK(!conn.actor.valid);
-		ATF_CHECK_EQ(0, conn.actor.process_identity);
+		ATF_CHECK_EQ(0, conn.actor.uniqueid);
 		ATF_CHECK_EQ(bad == 0 ? 123 : sender.uid, conn.uid);
 		ATF_CHECK_EQ(bad == 0 ? 456 : sender.gid, conn.gid);
 	}
@@ -574,18 +574,18 @@ ATF_TC_BODY(sender_invocation_attribution, tc)
 		tzfs_request(&conn, &message);
 		ATF_CHECK(message.replied); ATF_CHECK_EQ(0, message.reply.rp.status);
 		ATF_CHECK(conn.actor.valid);
-		ATF_CHECK_EQ(process.identity, conn.actor.process_identity);
-		ATF_CHECK_EQ(sender.nonce, conn.actor.execution_nonce);
+		ATF_CHECK_EQ(process.uniqueid, conn.actor.uniqueid);
+		ATF_CHECK_EQ(sender.imageid, conn.actor.imageid);
 		ATF_CHECK_EQ(stamp.identity, conn.actor.authority.identity);
 		ATF_CHECK_EQ(stamp.generation, conn.actor.authority.generation);
 		ATF_CHECK_EQ(sender.uid, conn.uid); ATF_CHECK_EQ(sender.gid, conn.gid);
-		process.identity++; sender.nonce++; stamp.identity++; stamp.generation++;
+		process.uniqueid++; sender.imageid++; stamp.identity++; stamp.generation++;
 		ATF_CHECK(conn.actor.authority.identity != stamp.identity);
 	}
 	/* The FIDL adapter rejects malformed representation before dispatch. */
 	ATF_CHECK_EQ(EINVAL, fs_run(&conn, NULL, NULL, 0, false, &message));
 	ATF_CHECK(!conn.actor.valid);
-	ATF_CHECK_EQ(0, conn.actor.process_identity);
+	ATF_CHECK_EQ(0, conn.actor.uniqueid);
 }
 
 ATF_TP_ADD_TCS(tp)

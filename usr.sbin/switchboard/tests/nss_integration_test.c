@@ -147,7 +147,7 @@ ATF_TC_BODY(inherited_discovery, tc)
 	ATF_REQUIRE(syscall(SYS_cap_process, MAC_CAP_PROCESS_INFO, -1, 0, &after) == 0);
 	ATF_REQUIRE_EQ(after.present, 1);
 	ATF_REQUIRE_EQ(after.generation, info.generation);
-	ATF_REQUIRE_EQ(after.identity, info.identity);
+	ATF_REQUIRE_EQ(after.uniqueid, info.uniqueid);
 }
 /*
  * After READY switchboard runs in /var/crash and keeps the directory it

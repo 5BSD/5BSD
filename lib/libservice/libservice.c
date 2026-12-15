@@ -3092,10 +3092,10 @@ service_listener_accept_fd(struct service_listener *listener,
 		    sizeof(identity->installation));
 		/*
 		 * Identity: the label above is the persistent identity,
-		 * the nonce the running instance, the ABI informational.
+		 * the image id the running instance, the ABI informational.
 		 */
 		identity->storage_client_id = connection.msg.storage_client_id;
-		identity->client_nonce = connection.msg.client_nonce;
+		identity->client_imageid = connection.msg.client_imageid;
 		identity->client_abi = connection.msg.client_abi;
 		/*
 		 * Container-model identity: the installed bundle this client

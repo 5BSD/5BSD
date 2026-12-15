@@ -69,7 +69,7 @@ roundtrip_once(int fds[2], int from, int to, int base)
 	if (ra.payload_len != sizeof(msg) || memcmp(buf, msg, sizeof(msg)) != 0)
 		return (base + 2);
 	/* The child has a real (nonzero) nonce, stamped by the kernel. */
-	if (ra.trailer.nonce == 0)
+	if (ra.trailer.imageid == 0)
 		return (base + 3);
 	return (0);
 }

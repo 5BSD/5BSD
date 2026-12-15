@@ -1629,7 +1629,7 @@ ATF_TC_BODY(cf0_12_origin_clear_no_route, tc)
 			goto fail;
 		step = 2;
 		if (cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) != 0 ||
-		    info.responsible_identity != self.identity)
+		    info.responsible_uniqueid != self.uniqueid)
 			goto fail;
 		step = 3;
 		if (cap_process(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL) != 0)
@@ -1701,10 +1701,10 @@ fail:
 	    out);
 	ATF_CHECK_MSG(strstr(out, "present=0\n") != NULL, "a context is "
 	    "present:\n%s", out);
-	snprintf(want, sizeof(want), "responsible_identity=%ju\n",
-	    (uintmax_t)self.identity);
+	snprintf(want, sizeof(want), "responsible_uniqueid=%ju\n",
+	    (uintmax_t)self.uniqueid);
 	ATF_CHECK_MSG(strstr(out, want) != NULL, "the origin is not the "
-	    "test's identity (%ju):\n%s", (uintmax_t)self.identity, out);
+	    "test's uniqueid (%ju):\n%s", (uintmax_t)self.uniqueid, out);
 	snprintf(want, sizeof(want), "uid=%u euid=%u\n", (u_int)a.uid,
 	    (u_int)a.uid);
 	ATF_CHECK_MSG(strstr(out, want) != NULL, "\"%s\" not in:\n%s", want,

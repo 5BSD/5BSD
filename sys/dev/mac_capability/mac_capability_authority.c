@@ -1348,14 +1348,14 @@ get_issuer(struct thread *td, int fd, struct file **fp)
  * function. The destination must be unpublished and have no owned reference. */
 int
 cap_authority_binding_acquire(struct thread *td, int issuer_fd, int token_fd,
-    uint64_t identity, uint64_t nonce, struct cap_authority_binding *binding)
+    uint64_t uniqueid, uint64_t imageid, struct cap_authority_binding *binding)
 {
 	struct file *issuer, *token;
 	struct cap_authority *authority;
 	int error;
 
 	bzero(binding, sizeof(*binding));
-	if ((identity == 0) != (nonce == 0))
+	if ((uniqueid == 0) != (imageid == 0))
 		return (EINVAL);
 	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer);
 	if (error != 0)
@@ -1370,8 +1370,8 @@ cap_authority_binding_acquire(struct thread *td, int issuer_fd, int token_fd,
 		else {
 			cap_authority_retain(authority);
 			binding->authority = authority;
-			binding->process_identity = identity;
-			binding->execution_nonce = nonce;
+			binding->process_uniqueid = uniqueid;
+			binding->process_imageid = imageid;
 		}
 		fdrop(token, td);
 	}
@@ -1388,8 +1388,9 @@ cap_authority_binding_release(struct cap_authority_binding *binding)
 	cap_authority_drop(authority);
 }
 
-/* The issuer binds before delivering the capability. The process identity
- * distinguishes fork descendants; the credential nonce distinguishes execs.
+/* The issuer binds before delivering the capability. The process's
+ * uniqueid distinguishes fork descendants; its image id distinguishes execs
+ * (audit_token(3)).
  * Neither UNIX credentials nor re-executing the same approved image can match
  * another invocation. Software authority and its revocation remain required. */
 int
@@ -1400,21 +1401,21 @@ cap_authority_binding_check_locked(struct proc *p,
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	error = cap_authority_check_locked(p, binding->authority);
-	if (error == 0 && binding->process_identity != 0 &&
-	    (p->p_uniqueid != binding->process_identity ||
-	    mac_capability_proc_nonce(p->p_ucred) != binding->execution_nonce))
+	if (error == 0 && binding->process_uniqueid != 0 &&
+	    (p->p_uniqueid != binding->process_uniqueid ||
+	    p->p_ucred->cr_imageid != binding->process_imageid))
 		error = EPERM;
 	return (error);
 }
 
 bool
 cap_authority_binding_matches(const struct cap_authority_binding *binding,
-    const struct cap_authority_stamp *stamp, uint64_t identity, uint64_t nonce)
+    const struct cap_authority_stamp *stamp, uint64_t uniqueid, uint64_t imageid)
 {
 	return (cap_authority_matches_stamp(binding->authority, stamp) &&
-	    (binding->process_identity == 0 ||
-	    (binding->process_identity == identity &&
-	    binding->execution_nonce == nonce)));
+	    (binding->process_uniqueid == 0 ||
+	    (binding->process_uniqueid == uniqueid &&
+	    binding->process_imageid == imageid)));
 }
 
 /*
@@ -1981,8 +1982,8 @@ cap_authority_bind_call(struct thread *td, int op, int fd, void *data)
 		error = copyin(data, &invocation, sizeof(invocation));
 		if (error != 0)
 			return (error);
-		if (invocation.process_identity == 0 ||
-		    invocation.execution_nonce == 0)
+		if (invocation.process_uniqueid == 0 ||
+		    invocation.process_imageid == 0)
 			return (EINVAL);
 		binding.token_fd = invocation.token_fd;
 		binding.capability_fd = invocation.capability_fd;
@@ -1997,7 +1998,7 @@ cap_authority_bind_call(struct thread *td, int op, int fd, void *data)
 	if (binding.flags != 0 || binding.reserved != 0)
 		return (EINVAL);
 	error = cap_authority_binding_acquire(td, fd, binding.token_fd,
-	    invocation.process_identity, invocation.execution_nonce,
+	    invocation.process_uniqueid, invocation.process_imageid,
 	    &owned_binding);
 	if (error != 0)
 		return (error);

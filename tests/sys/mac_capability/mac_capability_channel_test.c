@@ -282,13 +282,13 @@ ATF_TC_BODY(carries_nonce, tc)
 	ATF_REQUIRE(chan_send(fds[0], msg, sizeof(msg)) == 0);
 	memset(&tr, 0, sizeof(tr));
 	ATF_REQUIRE(chan_recv(fds[1], rxbuf, sizeof(rxbuf), NULL, &tr) == 0);
-	ATF_CHECK_EQ(mine, tr.nonce);
+	ATF_CHECK_EQ(mine, tr.imageid);
 
 	/* B -> A: same nonce (same process holds both ends). */
 	ATF_REQUIRE(chan_send(fds[1], msg, sizeof(msg)) == 0);
 	memset(&tr, 0, sizeof(tr));
 	ATF_REQUIRE(chan_recv(fds[0], rxbuf, sizeof(rxbuf), NULL, &tr) == 0);
-	ATF_CHECK_EQ(mine, tr.nonce);
+	ATF_CHECK_EQ(mine, tr.imageid);
 
 	close(fds[0]);
 	close(fds[1]);

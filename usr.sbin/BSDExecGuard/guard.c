@@ -271,8 +271,8 @@ eg_owner_matches(struct fidl_bsd_request *request,
 
 	msg = fidl_bsd_request_native(request);
 	snd = msg != NULL ? channel_message_sender(msg) : NULL;
-	return (snd != NULL && snd->nonce != 0 && ti->dti_owner_nonce != 0 &&
-	    snd->nonce == ti->dti_owner_nonce);
+	return (snd != NULL && snd->imageid != 0 && ti->dti_owner_nonce != 0 &&
+	    snd->imageid == ti->dti_owner_nonce);
 }
 
 static void

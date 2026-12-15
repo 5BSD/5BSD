@@ -616,8 +616,8 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 			mac_capability_msg_free(msg);
 			goto out;
 		}
-		msg->cm_process.identity = info.identity;
-		msg->cm_process.responsible_identity = info.responsible_identity;
+		msg->cm_process.uniqueid = info.uniqueid;
+		msg->cm_process.responsible_uniqueid = info.responsible_uniqueid;
 		msg->cm_process.pid = info.pid;
 		msg->cm_process.responsible_pid = info.responsible_pid;
 	}
@@ -913,8 +913,7 @@ mac_capability_msg_deliver(struct mac_capability_instance *s,
 		args->trailer.gid = msg->cm_cred->cr_gid;
 		args->trailer.prison_id =
 		    msg->cm_cred->cr_prison->pr_id;
-		args->trailer.nonce =
-		    msg->cm_cred->cr_imageid;
+		args->trailer.imageid = msg->cm_cred->cr_imageid;
 		args->trailer.abi = msg->cm_abi;
 	} else {
 		memset(&args->trailer, 0, sizeof(args->trailer));
@@ -1683,7 +1682,7 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		ca->trailer.gid = td->td_ucred->cr_gid;
 		ca->trailer.prison_id =
 		    td->td_ucred->cr_prison->pr_id;
-		ca->trailer.nonce = td->td_ucred->cr_imageid;
+		ca->trailer.imageid = td->td_ucred->cr_imageid;
 		ca->trailer.abi = SV_PROC_ABI(td->td_proc);
 
 		SDT_PROBE3(mac_capability, , , call,

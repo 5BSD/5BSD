@@ -117,8 +117,8 @@
 	DTRACE_PROBE2(capsule, ipc__reply, op, status)
 #define	CAPSULE_PROBE_IPC_DISPATCH_DONE(op, status, duration_ns)	\
 	DTRACE_PROBE3(capsule, ipc__dispatch__done, op, status, duration_ns)
-#define	CAPSULE_PROBE_IPC_NONCE_MISMATCH(got, expected)	\
-	DTRACE_PROBE2(capsule, ipc__nonce__mismatch, got, expected)
+#define	CAPSULE_PROBE_IPC_IMAGEID_MISMATCH(got, expected)	\
+	DTRACE_PROBE2(capsule, ipc__imageid__mismatch, got, expected)
 
 /* Bootstrap — switchboard lifecycle */
 #define	CAPSULE_PROBE_BOOTSTRAP_START(pid)	\

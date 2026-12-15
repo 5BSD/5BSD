@@ -17,10 +17,14 @@
 struct channel;
 struct channel_message;
 
-/* Kernel-stamped process attribution, independent of authorization. */
+/*
+ * Kernel-stamped process attribution, independent of authorization: the
+ * sender's uniqueid (audit_token(3)) and the uniqueid of the process it
+ * names as its origin (cap_process(2)), with their pids.
+ */
 struct channel_process_identity {
-	uint64_t identity;
-	uint64_t responsible_identity;
+	uint64_t uniqueid;
+	uint64_t responsible_uniqueid;
 	int32_t pid;
 	int32_t responsible_pid;
 };
@@ -58,7 +62,7 @@ struct channel_options {
 
 /*
  * Sender ABI, stamped by the kernel from the sending process's sysentvec
- * alongside uid/gid/prison/nonce.  Values mirror SV_ABI_* (<sys/sysent.h>);
+ * alongside uid/gid/prison/image id.  Values mirror SV_ABI_* (<sys/sysent.h>);
  * CHANNEL_ABI_UNKNOWN is reported for kernel-originated messages and by
  * kernels that predate the stamp.  Informational only; never a gate.
  */
@@ -68,7 +72,7 @@ struct channel_options {
 
 struct channel_sender {
 	uint64_t	badge;
-	uint64_t	nonce;
+	uint64_t	imageid;	/* the sender's image id (audit_token(3)) */
 	uint32_t	uid;
 	uint32_t	gid;
 	int32_t		prison_id;
@@ -303,7 +307,7 @@ int	channel_call(struct channel *, const struct channel_outgoing *,
  * endpoints (no service connection, no authority — the socketpair(2)
  * equivalent).  fds[0] and fds[1] are the two ends; a message sent on
  * either is delivered to the other, kernel-stamped with the sender's
- * cred nonce.  Works inside cap_enter().  Returns 0 on success, or -1
+ * image id.  Works inside cap_enter().  Returns 0 on success, or -1
  * with errno (ENOSYS when the kernel lacks the syscall — fail soft).
  */
 int	mac_capability_channel_create(int fds[2]);

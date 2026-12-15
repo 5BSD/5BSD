@@ -95,7 +95,7 @@ main(int argc, char **argv)
 	CHECK(pid >= 0);
 	if (pid == 0) {
 		info(&b);
-		CHECK(a.identity != b.identity);
+		CHECK(a.uniqueid != b.uniqueid);
 		closefrom(3);
 		clearenv();
 		execl(argv[0], argv[0], "exec", NULL);
@@ -115,7 +115,7 @@ main(int argc, char **argv)
 	CHECK(
 	    execl("/no-such-process-context-executable", "missing", NULL) < 0);
 	info(&b);
-	CHECK(a.identity == b.identity && a.generation == b.generation);
+	CHECK(a.uniqueid == b.uniqueid && a.generation == b.generation);
 	pass("failed-exec-unchanged");
 	pid = fork();
 	CHECK(pid >= 0);
@@ -216,15 +216,15 @@ main(int argc, char **argv)
 	if (pid == 0) {
 		CHECK(call(MAC_CAP_PROCESS_ORIGIN_SET, token, 0, NULL) == 0);
 		info(&b);
-		CHECK(b.identity != a.identity &&
-		    b.responsible_identity == a.identity &&
+		CHECK(b.uniqueid != a.uniqueid &&
+		    b.responsible_uniqueid == a.uniqueid &&
 		    b.responsible_pid == a.pid);
 		pid_t child = fork();
 		CHECK(child >= 0);
 		if (child == 0) {
 			info(&c);
-			CHECK(c.identity != b.identity &&
-			    c.responsible_identity == a.identity);
+			CHECK(c.uniqueid != b.uniqueid &&
+			    c.responsible_uniqueid == a.uniqueid);
 			_exit(0);
 		}
 		waitok(child);
@@ -237,7 +237,7 @@ main(int argc, char **argv)
 	    errno == EINVAL);
 	pass("forged-origin-rejected");
 	info(&a);
-	CHECK(a.responsible_identity == 0);
+	CHECK(a.responsible_uniqueid == 0);
 	pass("child-attribution-does-not-change-parent");
 	for (int i = 0; i < 128; i++) {
 		pid = fork();

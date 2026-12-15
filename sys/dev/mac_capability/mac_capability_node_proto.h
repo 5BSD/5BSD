@@ -14,7 +14,7 @@
 
 /* Operations */
 #define	NODE_OP_STAT		1	/* get state, name, pid, threads */
-#define	NODE_OP_CRED		2	/* get uid/gid/groups/nonce/jail */
+#define	NODE_OP_CRED		2	/* get uid/gid/groups/imageid/jail */
 #define	NODE_OP_RUSAGE		3	/* get live resource usage */
 #define	NODE_OP_GET_RLIMIT	4	/* get one resource limit */
 #define	NODE_OP_SET_RLIMIT	5	/* set one resource limit */
@@ -203,10 +203,13 @@ struct node_cred_reply {
 	uint32_t	ruid;
 	uint32_t	rgid;
 	int32_t		prison_id;
-	uint64_t	nonce;
+	uint64_t	imageid;	/* cr_imageid (audit_token(3)) */
 	uint32_t	ngroups;
 	uint32_t	groups[NODE_MAXGROUPS];
 } __packed;
+_Static_assert(sizeof(struct node_cred_reply) == 100 &&
+    __offsetof(struct node_cred_reply, imageid) == 24,
+    "node_cred_reply layout is part of the node service ABI");
 
 /* Reply: rusage */
 struct node_rusage_reply {

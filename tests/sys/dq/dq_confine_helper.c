@@ -62,9 +62,9 @@ origin(void)
 		return (1);
 	}
 	printf("present=%u\n", info.present);
-	printf("identity=%ju\n", (uintmax_t)info.identity);
-	printf("responsible_identity=%ju\n",
-	    (uintmax_t)info.responsible_identity);
+	printf("uniqueid=%ju\n", (uintmax_t)info.uniqueid);
+	printf("responsible_uniqueid=%ju\n",
+	    (uintmax_t)info.responsible_uniqueid);
 	printf("uid=%u euid=%u\n", (u_int)getuid(), (u_int)geteuid());
 	if (getlogin_r(login, sizeof(login)) == 0)
 		printf("login=%s\n", login);

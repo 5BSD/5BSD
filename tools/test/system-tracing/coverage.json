@@ -632,7 +632,7 @@
             "ipc__recv",
             "ipc__reply",
             "ipc__dispatch__done",
-            "ipc__nonce__mismatch",
+            "ipc__imageid__mismatch",
             "bootstrap__start",
             "bootstrap__exit",
             "bootstrap__restart",

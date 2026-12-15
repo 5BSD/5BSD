@@ -110,7 +110,7 @@ ATF_TC_BODY(node_cred_self, tc)
 	ATF_CHECK_EQ(reply.uid, geteuid());
 	ATF_CHECK_EQ(reply.ruid, getuid());
 	ATF_CHECK_EQ(reply.gid, getegid());
-	ATF_CHECK(reply.nonce != 0);
+	ATF_CHECK(reply.imageid != 0);
 
 	close(fd);
 }
@@ -710,7 +710,7 @@ ATF_TC_BODY(node_cred_child, tc)
 	    &reply, sizeof(reply)) == 0);
 	ATF_CHECK_EQ(reply.status, NODE_STATUS_OK);
 	ATF_CHECK_EQ(reply.uid, geteuid());
-	ATF_CHECK(reply.nonce != 0);
+	ATF_CHECK(reply.imageid != 0);
 
 	pdkill(pd, SIGKILL);
 	waitpid(pid, &status, 0);

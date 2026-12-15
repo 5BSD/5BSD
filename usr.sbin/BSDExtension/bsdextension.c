@@ -15,9 +15,9 @@
  * bsdextension holds no /dev/mac_capability handle of its own — PID 1 owns that
  * device.  It declares the kldload system-capability gate in its
  * manifest; switchboard mints the matching system token (capsule claims the
- * gate under its nonce) and delivers it as a bootstrap capability.
+ * gate under its image id) and delivers it as a bootstrap capability.
  * service_provider_authorize_capabilities() authorizes that token, adding
- * bsdextension's process nonce to the gate's authorized set.  Because the
+ * bsdextension's image id to the gate's authorized set.  Because the
  * client-serving threads share the daemon's process — and thus its held gate
  * token — each thread's load passes the gate; no token is minted here, no device
  * is opened, and no socket appears anywhere in the path.
@@ -117,7 +117,7 @@ struct sysext_client {
 	 * request from such a session.
 	 */
 	bool root_load;
-	uint64_t nonce;		/* the requester's per-exec program nonce */
+	uint64_t imageid;		/* the requester's image id (audit_token(3)) */
 };
 
 /* Which endpoint a session arrived on (the listener that accepted it). */
@@ -1516,7 +1516,7 @@ st_next_decision(void *argument, struct fidl_bsd_connection *connection,
  * dependency it would bring in (package, checksum, administrator deny,
  * protected modules), all before anything is loaded.  Every
  * request is recorded in the decision ring and logged with the switchboard
- * label and the requester's program nonce.
+ * label and the requester's image id.
  */
 static const char *
 decision_word(uint32_t result)
@@ -1602,9 +1602,9 @@ root_decide(const struct sysext_client *identity, uint32_t op,
 	syslog(result == SYSEXT_DECISION_LOADED ||
 	    result == SYSEXT_DECISION_PRESENT ||
 	    result == SYSEXT_DECISION_UNLOADED ? LOG_NOTICE : LOG_WARNING,
-	    "ROOT %s %s (uid 0 session, client %s, program nonce %#jx) -> "
+	    "ROOT %s %s (uid 0 session, client %s, image id %#jx) -> "
 	    "%s%s%s%s%s", op == SYSEXT_OP_ROOT_LOAD ? "LOAD" : "UNLOAD",
-	    rq.name, identity->label, (uintmax_t)identity->nonce,
+	    rq.name, identity->label, (uintmax_t)identity->imageid,
 	    decision_word(result), error != 0 ? ": " : "",
 	    error != 0 ? strerror(error) : "", detail[0] != '\0' ? "; " : "",
 	    detail);
@@ -1666,7 +1666,7 @@ RL_METHOD(rl_unload, Unload, SYSEXT_OP_ROOT_UNLOAD)
  */
 static int
 sysext_worker(int fd, const char *client, const char *container,
-    service_rights_t rights, enum sysext_endpoint kind, uint64_t nonce)
+    service_rights_t rights, enum sysext_endpoint kind, uint64_t imageid)
 {
 	static const struct bsd_extension_v1_SystemExtensionRootLoad_server
 	    rootload_handlers = {
@@ -1700,7 +1700,7 @@ sysext_worker(int fd, const char *client, const char *container,
 	char label[SYSEXT_NAME_MAX], bundle[64] = "";
 	struct sysext_client identity = { .label = label, .bundle = bundle,
 	    .rights = rights, .read_only = kind == SYSEXT_ENDPOINT_STATUS,
-	    .root_load = kind == SYSEXT_ENDPOINT_ROOTLOAD, .nonce = nonce };
+	    .root_load = kind == SYSEXT_ENDPOINT_ROOTLOAD, .imageid = imageid };
 	struct sysext_session session = { .identity = &identity };
 	int bound;
 
@@ -1857,7 +1857,7 @@ struct sysext_conn {
 	char			label[64];	/* service_identity.client_label */
 	char			container[64];	/* service_identity.container */
 	enum sysext_endpoint	kind;		/* the listener that accepted it */
-	uint64_t		nonce;		/* service_identity.client_nonce */
+	uint64_t		imageid;		/* service_identity.client_imageid */
 };
 
 /*
@@ -1886,7 +1886,7 @@ sysext_client_thread(void *arg)
 	/* sysext_worker() owns c->fd (its connection takes it, or it closes it
 	 * on failure) -- do NOT close it again here (double-close race). */
 	(void)sysext_worker(c->fd, c->label, c->container, c->rights,
-	    c->kind, c->nonce);
+	    c->kind, c->imageid);
 	free(c);
 	(void)atomic_fetch_sub_explicit(&sysext_nthreads, 1,
 	    memory_order_relaxed);
@@ -2065,7 +2065,7 @@ sysext_serve(void)
 		(void)strlcpy(c->container, id.container, sizeof(c->container));
 		c->rights = id.rights;
 		c->kind = (enum sysext_endpoint)which;
-		c->nonce = id.client_nonce;
+		c->imageid = id.client_imageid;
 		/*
 		 * Count the thread before creating it, so a burst of accepts cannot
 		 * race past the cap; undo on failure.  The accept loop is the only

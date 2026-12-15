@@ -163,8 +163,8 @@ slot_check(const char *who, const struct slot_res *r,
 	char buf[32];
 
 	printf("%s: present %u identity %ju responsible %ju generation %ju "
-	    "uid %u\n", who, r->info.present, (uintmax_t)r->info.identity,
-	    (uintmax_t)r->info.responsible_identity,
+	    "uid %u\n", who, r->info.present, (uintmax_t)r->info.uniqueid,
+	    (uintmax_t)r->info.responsible_uniqueid,
 	    (uintmax_t)r->info.generation, r->info.uid);
 	ROW("MAC_CAP_PROCESS_INFO", r->info_err, 0);
 	ROW("present", r->info.present, 1);

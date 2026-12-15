@@ -67,9 +67,9 @@ mac_capability_process_info(struct proc *p, struct mac_cap_process_info *info)
 {
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	bzero(info, sizeof(*info));
-	info->identity = p->p_uniqueid;
+	info->uniqueid = p->p_uniqueid;
 	info->pid = p->p_pid;
-	info->responsible_identity = p->p_cap_responsible;
+	info->responsible_uniqueid = p->p_cap_responsible;
 	info->responsible_pid = p->p_cap_responsible_pid;
 	info->generation = p->p_cap_generation;
 	if (p->p_cap_context != NULL) {
@@ -238,7 +238,7 @@ origin_fill_kinfo(struct file *fp, struct kinfo_file *kif,
 	struct origin_token *t = fp->f_data;
 	kif->kf_type = KF_TYPE_UNKNOWN;
 	snprintf(kif->kf_path, sizeof(kif->kf_path), "process-origin:%ju/%d",
-	    (uintmax_t)t->info.identity, t->info.pid);
+	    (uintmax_t)t->info.uniqueid, t->info.pid);
 	return (0);
 }
 static const struct fileops origin_ops = {
@@ -327,7 +327,7 @@ sys_cap_process(struct thread *td, struct cap_process_args *a)
 			error = EPERM;
 		else {
 			PROC_LOCK(td->td_proc);
-			td->td_proc->p_cap_responsible = t->info.identity;
+			td->td_proc->p_cap_responsible = t->info.uniqueid;
 			td->td_proc->p_cap_responsible_pid = t->info.pid;
 			PROC_UNLOCK(td->td_proc);
 		}

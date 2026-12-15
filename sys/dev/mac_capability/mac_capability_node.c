@@ -107,7 +107,7 @@ node_op_cred(struct proc *p, void *reply, size_t *replylenp)
 	rp->ruid = cr->cr_ruid;
 	rp->rgid = cr->cr_rgid;
 	rp->prison_id = cr->cr_prison->pr_id;
-	rp->nonce = mac_capability_proc_nonce(cr);
+	rp->imageid = cr->cr_imageid;
 
 	ng = cr->cr_ngroups;
 	if (ng > NODE_MAXGROUPS)
@@ -874,7 +874,7 @@ node_op_set_cred(struct thread *td, struct proc *p,
 		rp->gid = cr->cr_gid;
 		rp->ruid = cr->cr_ruid;
 		rp->rgid = cr->cr_rgid;
-		rp->nonce = mac_capability_proc_nonce(cr);
+		rp->imageid = cr->cr_imageid;
 	} else {
 		rp->status = (error == EPERM || error == EACCES) ?
 		    NODE_STATUS_EPERM : NODE_STATUS_ERR;

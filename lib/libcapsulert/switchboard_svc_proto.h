@@ -381,12 +381,12 @@ struct svc_new_client_msg {
 	uint8_t		generation[16];
 	/*
 	 * Identity (docs/book/src/plane/attributes.md "Switchboard").  The
-	 * label above is the persistent identity; the nonce is the running
-	 * instance — the kernel's per-exec program nonce taken from the stamp
-	 * on the lookup request.  client_abi is SVC_CLIENT_ABI_* from the same
+	 * label above is the persistent identity; the image id is the running
+	 * instance — the sender's image id (audit_token(3)) taken from the
+	 * stamp on the lookup request.  client_abi is SVC_CLIENT_ABI_* from the same
 	 * stamp: information for the provider, never a gate.
 	 */
-	uint64_t	client_nonce;
+	uint64_t	client_imageid;
 	uint8_t		client_abi;
 	uint8_t		reserved8[7];	/* must be 0 */
 	/*

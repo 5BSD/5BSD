@@ -635,8 +635,8 @@ ATF_TC_CLEANUP(system_gate_exec_drops, tc)
 enum bind_mode { BIND_SAME, BIND_FORK, BIND_EXEC, BIND_GUESS };
 
 struct bind_values {
-	uint64_t	identity;
-	uint64_t	nonce;
+	uint64_t	uniqueid;
+	uint64_t	imageid;
 };
 
 /* The bound process: install, announce itself, then act per mode. */
@@ -690,8 +690,8 @@ bind_child(enum bind_mode mode, int authority, int token, int spare,
 		memset(&inv, 0, sizeof(inv));
 		inv.token_fd = authority;
 		inv.capability_fd = spare;
-		inv.process_identity = v.identity;
-		inv.execution_nonce = v.nonce;
+		inv.process_uniqueid = v.uniqueid;
+		inv.process_imageid = v.imageid;
 		answer[0] = cap_op(CAP_AUTH_BIND_INVOCATION, authority,
 		    &inv) == 0 ? 0 : errno;
 		answer[1] = cap_op(CAP_AUTH_BIND_INVOCATION, spare,
@@ -761,23 +761,23 @@ bind_case(const atf_tc_t *tc, enum bind_mode mode, int *guess)
 	ATF_REQUIRE_MSG(ioctl(ch[1], MAC_CAPABILITY_RECVMSG_V3, &rx) == 0,
 	    "receive: %s", strerror(errno));
 	ATF_REQUIRE_EQ(pid, rx.process.pid);
-	v.identity = rx.process.identity;
-	v.nonce = rx.message.trailer.nonce;
-	ATF_REQUIRE(v.identity != 0 && v.nonce != 0);
+	v.uniqueid = rx.process.uniqueid;
+	v.imageid = rx.message.trailer.imageid;
+	ATF_REQUIRE(v.uniqueid != 0 && v.imageid != 0);
 
 	memset(&inv, 0, sizeof(inv));
 	inv.token_fd = authority;
 	inv.capability_fd = token;
 	/* Zero values name no process (the zero guards). */
-	inv.process_identity = v.identity;
-	inv.execution_nonce = 0;
+	inv.process_uniqueid = v.uniqueid;
+	inv.process_imageid = 0;
 	ATF_CHECK_ERRNO(EINVAL, cap_op(CAP_AUTH_BIND_INVOCATION, issuer,
 	    &inv) == -1);
-	inv.process_identity = 0;
-	inv.execution_nonce = v.nonce;
+	inv.process_uniqueid = 0;
+	inv.process_imageid = v.imageid;
 	ATF_CHECK_ERRNO(EINVAL, cap_op(CAP_AUTH_BIND_INVOCATION, issuer,
 	    &inv) == -1);
-	inv.process_identity = v.identity;
+	inv.process_uniqueid = v.uniqueid;
 	ATF_REQUIRE_MSG(cap_op(CAP_AUTH_BIND_INVOCATION, issuer, &inv) == 0,
 	    "bind: %s", strerror(errno));
 

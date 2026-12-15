@@ -1928,7 +1928,7 @@ ATF_TC_BODY(channel_forwards_metadata, tc)
 	ks_fd = mac_capability_connect("test_kernelstore");
 	ATF_REQUIRE(ks_fd >= 0);
 	mac_capability_fetch_trailer(ks_fd, &trailer);
-	ATF_REQUIRE(trailer.nonce != 0);
+	ATF_REQUIRE(trailer.imageid != 0);
 
 	ATF_REQUIRE(mac_capability_send(fd_a, payload, sizeof(payload) - 1,
 	    0x123456789abcdef0ULL) == 0);
@@ -1945,7 +1945,7 @@ ATF_TC_BODY(channel_forwards_metadata, tc)
 	ATF_CHECK_EQ(ra.trailer.uid, trailer.uid);
 	ATF_CHECK_EQ(ra.trailer.gid, trailer.gid);
 	ATF_CHECK_EQ(ra.trailer.prison_id, trailer.prison_id);
-	ATF_CHECK_EQ(ra.trailer.nonce, trailer.nonce);
+	ATF_CHECK_EQ(ra.trailer.imageid, trailer.imageid);
 
 	close(ks_fd);
 	close(fd_b);
@@ -1980,7 +1980,7 @@ ATF_TC_BODY(channel_forwards_fds_and_metadata, tc)
 	ks_fd = mac_capability_connect("test_kernelstore");
 	ATF_REQUIRE(ks_fd >= 0);
 	mac_capability_fetch_trailer(ks_fd, &trailer);
-	ATF_REQUIRE(trailer.nonce != 0);
+	ATF_REQUIRE(trailer.imageid != 0);
 
 	memset(&sa, 0, sizeof(sa));
 	sa.payload = "fd";
@@ -2005,7 +2005,7 @@ ATF_TC_BODY(channel_forwards_fds_and_metadata, tc)
 	ATF_CHECK_EQ(ra.trailer.uid, trailer.uid);
 	ATF_CHECK_EQ(ra.trailer.gid, trailer.gid);
 	ATF_CHECK_EQ(ra.trailer.prison_id, trailer.prison_id);
-	ATF_CHECK_EQ(ra.trailer.nonce, trailer.nonce);
+	ATF_CHECK_EQ(ra.trailer.imageid, trailer.imageid);
 	ATF_REQUIRE_ERRNO(ENOTCAPABLE,
 	    cap_cloexec_limit(recv_fd, CAP_CLOEXEC_UNLOCKED) == -1);
 	ATF_REQUIRE_ERRNO(ENOTCAPABLE,
@@ -2225,7 +2225,7 @@ ATF_TC_BODY(channel_crossproc_forwards_metadata, tc)
 
 	ATF_REQUIRE(read(sv[0], &expected, sizeof(expected)) ==
 	    sizeof(expected));
-	ATF_REQUIRE(expected.nonce != 0);
+	ATF_REQUIRE(expected.imageid != 0);
 
 	memset(&ra, 0, sizeof(ra));
 	memset(buf, 0, sizeof(buf));
@@ -2239,7 +2239,7 @@ ATF_TC_BODY(channel_crossproc_forwards_metadata, tc)
 	ATF_CHECK_EQ(ra.trailer.uid, expected.uid);
 	ATF_CHECK_EQ(ra.trailer.gid, expected.gid);
 	ATF_CHECK_EQ(ra.trailer.prison_id, expected.prison_id);
-	ATF_CHECK_EQ(ra.trailer.nonce, expected.nonce);
+	ATF_CHECK_EQ(ra.trailer.imageid, expected.imageid);
 
 	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
 	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -2324,7 +2324,7 @@ ATF_TC_BODY(credential_trailer, tc)
 	ATF_CHECK_EQ(ra.trailer.uid, 0);
 	ATF_CHECK_EQ(ra.trailer.gid, 0);
 	ATF_CHECK_EQ(ra.trailer.prison_id, 0);
-	ATF_CHECK_EQ(ra.trailer.nonce, 0);
+	ATF_CHECK_EQ(ra.trailer.imageid, 0);
 
 	close(fd);
 }
@@ -7206,8 +7206,8 @@ ATF_TC_BODY(nonce_nonzero, tc)
 		ca.reply_len = sizeof(sr);
 		if (ioctl(fd, MAC_CAPABILITY_CALL, &ca) != 0)
 			_exit(10);
-		if (write(sv[1], &ca.trailer.nonce,
-		    sizeof(ca.trailer.nonce)) != sizeof(ca.trailer.nonce))
+		if (write(sv[1], &ca.trailer.imageid,
+		    sizeof(ca.trailer.imageid)) != sizeof(ca.trailer.imageid))
 			_exit(11);
 		close(fd);
 		close(sv[1]);
@@ -7259,7 +7259,7 @@ ATF_TC_BODY(nonce_inherits_fork, tc)
 	ca.reply = &sr;
 	ca.reply_len = sizeof(sr);
 	ATF_REQUIRE(ioctl(fd, MAC_CAPABILITY_CALL, &ca) == 0);
-	parent_nonce = ca.trailer.nonce;
+	parent_nonce = ca.trailer.imageid;
 
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -7276,9 +7276,9 @@ ATF_TC_BODY(nonce_inherits_fork, tc)
 		child_ca.reply_len = sizeof(child_sr);
 		if (ioctl(fd, MAC_CAPABILITY_CALL, &child_ca) != 0)
 			_exit(10);
-		if (write(sv[1], &child_ca.trailer.nonce,
-		    sizeof(child_ca.trailer.nonce)) !=
-		    sizeof(child_ca.trailer.nonce))
+		if (write(sv[1], &child_ca.trailer.imageid,
+		    sizeof(child_ca.trailer.imageid)) !=
+		    sizeof(child_ca.trailer.imageid))
 			_exit(11);
 		close(fd);
 		close(sv[1]);
@@ -7333,7 +7333,7 @@ ATF_TC_BODY(nonce_trailer_zero_on_reply, tc)
 	ATF_REQUIRE(ioctl(fd, MAC_CAPABILITY_RECVMSG, &ra) == 0);
 
 	/* Replies from kernel handlers have zero trailer. */
-	ATF_CHECK_EQ(ra.trailer.nonce, 0);
+	ATF_CHECK_EQ(ra.trailer.imageid, 0);
 
 	close(fd);
 }
