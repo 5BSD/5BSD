@@ -140,12 +140,23 @@ ATF_TC_BODY(iswctype_gb18030_test, tc)
 	ATF_REQUIRE_EQ(towupper(u), cap_u);
 }
 
+ATF_TC_WITHOUT_HEAD(iswctype_utf8_case_gap_test);
+ATF_TC_BODY(iswctype_utf8_case_gap_test, tc)
+{
+
+	require_lc_ctype("C.UTF-8");
+	ATF_REQUIRE_EQ(towlower(0x038d), 0x038d);
+	ATF_REQUIRE_EQ(towlower(0x038e), 0x03cd);
+	ATF_REQUIRE_EQ(towlower(0x038f), 0x03ce);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, iswctype_c_locale_test);
 	ATF_TP_ADD_TC(tp, iswctype_euc_jp_test);
 	ATF_TP_ADD_TC(tp, iswctype_gb18030_test);
+	ATF_TP_ADD_TC(tp, iswctype_utf8_case_gap_test);
 
 	return (atf_no_error());
 }
