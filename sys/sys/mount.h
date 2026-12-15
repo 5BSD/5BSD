@@ -1131,7 +1131,6 @@ int	vfs_mount_anon(struct thread *, const char *, struct vfsoptlist *,
  * last anchor only frees the record.  Lock order: mountlist_mtx, ma_mtx,
  * the mount interlock.
  *	(m) ma_mtx
- *	(c) set before the mount is published, constant after
  */
 struct mount_anchor {
 	struct mtx	ma_mtx;
@@ -1140,13 +1139,12 @@ struct mount_anchor {
 	u_int		ma_refs;	/* refcount(9): anchors and mount link */
 	bool		ma_orphan;	/* (m) release failed, still listed */
 	/*
-	 * (c) The release of the last anchor, given one mount reference to
-	 * consume; NULL: a forced MNT_BYCAP unmount under the kernel
-	 * credential.
+	 * (m) The last anchor's release, from vfs_anon_set_release(); NULL
+	 * is vfs_anon_release().  It gets a mount reference to consume, or a
+	 * NULL mount when another unmount got there first.
 	 */
 	void		(*ma_release)(struct mount_anchor *, struct mount *,
 			    struct thread *);
-	void		*ma_arg;	/* (c) the release's own */
 };
 struct filecaps;
 struct fdinstall_prop;
@@ -1157,6 +1155,14 @@ int	vfs_anon_anchor(struct thread *, struct mount_anchor *,
 	    struct filecaps *, const struct fdinstall_prop *, struct filecaps *,
 	    int, int *);
 void	vfs_anon_drop(struct mount_anchor *, struct thread *);
+int	vfs_anon_join(struct mount_anchor *);
+struct mount *vfs_anon_mount(struct mount_anchor *);
+void	vfs_anon_hold(struct mount_anchor *);
+void	vfs_anon_rele(struct mount_anchor *);
+int	vfs_anon_release(struct mount_anchor *, struct mount *,
+	    struct thread *);
+void	vfs_anon_set_release(struct mount_anchor *,
+	    void (*)(struct mount_anchor *, struct mount *, struct thread *));
 struct ucred *vfs_anon_cred_enter(void);
 void	vfs_anon_cred_exit(struct ucred *);
 /* Last-capability-anchor release; consumes one reference on every return.
