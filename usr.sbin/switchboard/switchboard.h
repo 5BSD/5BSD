@@ -435,7 +435,6 @@ int	capsule_drop_unexpected(int channel_fd);
 int	capsule_mint_system(int channel_fd, uint32_t gates);
 int	capsule_mint_system_scoped(int channel_fd, uint32_t gates,
 	    const void *oid_payload, size_t payload_len);
-int	capsule_create_channel(int channel_fd, int *our_end, int *child_end);
 int	capsule_create_coalition(int channel_fd);
 int	capsule_send_ready(int channel_fd);
 int	capsule_set_ambient_lookup(int channel_fd, int lookup_fd);

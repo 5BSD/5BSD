@@ -23,6 +23,7 @@
 #include <sys/systm.h>
 #include <sys/sdt.h>
 #include <sys/capsicum.h>
+#include <sys/channelvar.h>
 #include <sys/event.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
@@ -430,6 +431,9 @@ mac_capability_fd_type(struct file *fp)
 {
 	struct mac_capability_instance *other;
 
+	/* A channel(4) end is a channel too (S2). */
+	if (chan_file_end(fp) != NULL)
+		return (MAC_CAPABILITY_FD_TYPE_CHANNEL);
 	if (fp->f_type == DTYPE_SOCKET)
 		return (MAC_CAPABILITY_FD_TYPE_SOCKET);
 	if (fp->f_type == DTYPE_MAC_CAPABILITY &&

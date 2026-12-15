@@ -1779,7 +1779,9 @@ ATF_TC_BODY(capability_mode_and_rights, tc)
 /*
  * 5.5: poll(2), select(2) and kqueue(2) readiness: POLLIN with a message
  * queued (dev answers POLLNVAL, P0.1), POLLOUT with room for any message,
- * POLLHUP and EV_EOF with ECONNRESET after the peer's death; FIONREAD is
+ * POLLHUP and EV_EOF with ECONNRESET in fflags after the peer's death;
+ * EVFILT_READ data the queued messages, EVFILT_WRITE data the free bytes
+ * of the peer's bound (S2 13.2: pinned exactly); FIONREAD is
  * the head message's length; read(2) and write(2) are refused.
  */
 ATF_TC_WITHOUT_HEAD(readiness);
@@ -1819,7 +1821,8 @@ ATF_TC_BODY(readiness, tc)
 		if (out[n].filter == EVFILT_READ)
 			ATF_CHECK_EQ(1, out[n].data);
 		else
-			ATF_CHECK(out[n].data >= (intptr_t)max_charge());
+			/* The peer's queue is empty: all of its bound. */
+			ATF_CHECK_EQ((intptr_t)recvspace(), out[n].data);
 		ATF_CHECK_EQ(0, out[n].flags & EV_EOF);
 	}
 	close(P[0]);
@@ -2815,6 +2818,96 @@ ATF_TC_BODY(revoke_peer_sees_gone, tc)
 }
 
 /*
+ * S2 (channel-ipc-promotion.md 13, D-S2.2), test kernel: an end revoked
+ * while a thread sleeps in chan_recv(2) on it, the end having O_ASYNC and
+ * an owner.  The sleeper wakes with EPERM and the owner gets SIGIO; the
+ * revoke takes the pair's mutex, then SIGIO_LOCK and the owner's proc or
+ * pgrp lock, from a context that holds no other lock, and WITNESS reports
+ * no lock-order reversal (the run fails on one).
+ */
+struct revoker {
+	struct chan_watch *cw;
+	long		tid;
+	int		fd;
+	bool		done;
+	pthread_t	thr;
+};
+
+static void *
+revoker_main(void *arg)
+{
+	struct revoker *r = arg;
+
+	if (chan_watch_next(r->cw, r->tid, 'r')) {
+		test_revoke(r->fd);
+		r->done = true;
+	}
+	return (NULL);
+}
+
+static void
+revoke_async_owner(pid_t owner)
+{
+	struct timespec zero = { 0, 0 };
+	struct chan_watch cw;
+	struct revoker r;
+	sigset_t set;
+	char buf[16];
+	int P[2];
+
+	require_test_hooks();
+	pair(P);
+	/* Ignored by default, so discarded even while blocked: catch it. */
+	catch_signal(SIGIO, false);
+	sigemptyset(&set);
+	sigaddset(&set, SIGIO);
+	ATF_REQUIRE(sigprocmask(SIG_BLOCK, &set, NULL) == 0);
+	ATF_REQUIRE(fcntl(P[1], F_SETOWN, owner) == 0);
+	ATF_REQUIRE(fcntl(P[1], F_SETFL, O_ASYNC) == 0);
+	ATF_REQUIRE_EQ(-1, sigtimedwait(&set, NULL, &zero));
+	chan_watch_start(&cw);
+	memset(&r, 0, sizeof(r));
+	r.cw = &cw;
+	r.tid = self_tid();
+	r.fd = P[1];
+	ATF_REQUIRE(pthread_create(&r.thr, NULL, revoker_main, &r) == 0);
+	ATF_CHECK_EQ(EPERM, fails(recv_fds(P[1], buf, sizeof(buf), NULL, 0,
+	    NULL, NULL, 0)));
+	chan_watch_end(&cw);
+	ATF_REQUIRE(pthread_join(r.thr, NULL) == 0);
+	chan_watch_stop(&cw);
+	ATF_CHECK(r.done);
+	ATF_CHECK_EQ(SIGIO, sigtimedwait(&set, NULL, &zero));
+	ATF_CHECK_EQ(ECONNRESET, fails(send_str(P[0], "x")));
+	ATF_REQUIRE(sigprocmask(SIG_UNBLOCK, &set, NULL) == 0);
+	close(P[0]);
+	close(P[1]);
+}
+
+ATF_TC(revoke_async_owner_process);
+ATF_TC_HEAD(revoke_async_owner_process, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(revoke_async_owner_process, tc)
+{
+	revoke_async_owner(getpid());
+}
+
+ATF_TC(revoke_async_owner_pgrp);
+ATF_TC_HEAD(revoke_async_owner_pgrp, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(revoke_async_owner_pgrp, tc)
+{
+	/* A process group of its own: dtrace(1), forked later, joins it. */
+	if (getpgid(0) != getpid())
+		ATF_REQUIRE(setpgid(0, 0) == 0);
+	revoke_async_owner(-getpgid(0));
+}
+
+/*
  * Review M3, 5.2: a receive that cannot install its descriptors (EMFILE
  * at RLIMIT_NOFILE) consumes nothing: the message stays at the head of
  * the queue and a later receive gets it whole; a request so kept can
@@ -3189,6 +3282,122 @@ ATF_TC_BODY(fdinfo_unlimited_and_limited, tc)
 	close(P[1]);
 }
 
+/*
+ * S2 (channel-ipc-promotion.md 13.1, review 1 M1): the mac_capability(4)
+ * channel commands are answered only on the ends that
+ * mac_capability_channel_create(2) makes.  Any other channel(4) end
+ * answers each of them with ENOTTY, as on dev, so its holders' CAP_SEND,
+ * CAP_RECV and CAP_SHUTDOWN limits and its charge stand.
+ */
+static const struct {
+	u_long		cmd;
+	const char	*name;
+} shim_cmds[] = {
+	{ MAC_CAPABILITY_SENDMSG, "SENDMSG" },
+	{ MAC_CAPABILITY_SENDMSG_V2, "SENDMSG_V2" },
+	{ MAC_CAPABILITY_RECVMSG, "RECVMSG" },
+	{ MAC_CAPABILITY_RECVMSG_V2, "RECVMSG_V2" },
+	{ MAC_CAPABILITY_RECVMSG_V3, "RECVMSG_V3" },
+	{ MAC_CAPABILITY_RECVMSG_V4, "RECVMSG_V4" },
+	{ MAC_CAPABILITY_CHANNEL_CALL, "CHANNEL_CALL" },
+	{ MAC_CAPABILITY_CALL, "CALL" },
+	{ MAC_CAPABILITY_GETINFO, "GETINFO" },
+	{ MAC_CAPABILITY_REVOKE_SEND, "REVOKE_SEND" },
+	{ MAC_CAPABILITY_REVOKE_RECV, "REVOKE_RECV" },
+	{ MAC_CAPABILITY_REVOKE_CALL, "REVOKE_CALL" },
+	{ MAC_CAPABILITY_REVOKE_MINT, "REVOKE_MINT" },
+	{ MAC_CAPABILITY_TERMINATE, "TERMINATE" },
+	{ MAC_CAPABILITY_MINT_INSTANCE, "MINT_INSTANCE" },
+};
+
+/* Every shim command on fd is ENOTTY; fd and its peer still talk. */
+static void
+check_no_shim(int fd, int peer, const char *what)
+{
+	static char arg[4096];	/* larger than any of their arguments */
+	char buf[16];
+	size_t i;
+
+	for (i = 0; i < nitems(shim_cmds); i++) {
+		memset(arg, 0, sizeof(arg));
+		ATF_CHECK_EQ_MSG(ENOTTY, fails(ioctl(fd, shim_cmds[i].cmd,
+		    arg)), "%s: %s answered %s", what, shim_cmds[i].name,
+		    strerror(errno));
+	}
+	/* Neither TERMINATE nor a REVOKE took effect. */
+	ATF_REQUIRE_EQ_MSG(0, send_str(fd, "a"), "%s: send after: %s", what,
+	    strerror(errno));
+	recv_str(peer, buf, sizeof(buf));
+	ATF_CHECK_STREQ("a", buf);
+	ATF_REQUIRE_EQ(0, send_str(peer, "b"));
+	recv_str(fd, buf, sizeof(buf));
+	ATF_CHECK_STREQ("b", buf);
+}
+
+ATF_TC_WITHOUT_HEAD(shim_commands_enotty_on_native_ends);
+ATF_TC_BODY(shim_commands_enotty_on_native_ends, tc)
+{
+	int L[2], P[2], c, s;
+
+	pair(P);
+	check_no_shim(P[0], P[1], "chan_pair end");
+	check_no_shim(P[1], P[0], "chan_pair peer");
+	ATF_REQUIRE(chan_listen(L, 0, 0x5b2, 1) == 0);
+	c = chan_connect(L[1], 0);
+	ATF_REQUIRE_MSG(c >= 0, "connect: %s", strerror(errno));
+	s = chan_accept(L[0], 0, NULL);
+	ATF_REQUIRE_MSG(s >= 0, "accept: %s", strerror(errno));
+	check_no_shim(c, s, "connected end");
+	check_no_shim(s, c, "accepted end");
+	close(c);
+	close(s);
+	close(L[0]);
+	close(L[1]);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * The same with Capsicum: an end limited to CAP_RECV, CAP_EVENT and
+ * CAP_IOCTL (CAP_IOCTL kept for FIONREAD) can neither send nor shut the
+ * pair down, by chan_send(2), chan_ctl(2) or the shim's SENDMSG and
+ * TERMINATE.
+ */
+ATF_TC_WITHOUT_HEAD(shim_cap_ioctl_no_send_or_shutdown);
+ATF_TC_BODY(shim_cap_ioctl_no_send_or_shutdown, tc)
+{
+	struct mac_capability_sendmsg_args sa;
+	cap_rights_t rights;
+	char buf[16];
+	int P[2], n;
+
+	pair(P);
+	cap_rights_init(&rights, CAP_RECV, CAP_EVENT, CAP_IOCTL);
+	ATF_REQUIRE(cap_rights_limit(P[0], &rights) == 0);
+	memset(&sa, 0, sizeof(sa));
+	sa.payload = "x";
+	sa.payload_len = 1;
+	ATF_CHECK_EQ(ENOTTY, fails(ioctl(P[0], MAC_CAPABILITY_SENDMSG, &sa)));
+	ATF_CHECK_EQ(ENOTTY, fails(ioctl(P[0], MAC_CAPABILITY_TERMINATE)));
+	ATF_CHECK_EQ(ENOTCAPABLE, fails(send_str(P[0], "x")));
+	ATF_CHECK_EQ(ENOTCAPABLE, fails(chan_ctl(P[0], CHAN_CTL_SHUTDOWN,
+	    NULL)));
+	/*
+	 * Nothing was sent (a receive that does not wait), and the pair is
+	 * alive both ways.
+	 */
+	ATF_REQUIRE(fcntl(P[1], F_SETFL, O_NONBLOCK) == 0);
+	ATF_CHECK_EQ(EAGAIN, fails(recv_fds(P[1], buf, sizeof(buf), NULL, 0,
+	    NULL, NULL, 0)));
+	ATF_REQUIRE_EQ(0, send_str(P[1], "y"));
+	ATF_REQUIRE(ioctl(P[0], FIONREAD, &n) == 0);
+	ATF_CHECK_EQ(1, n);
+	recv_str(P[0], buf, sizeof(buf));
+	ATF_CHECK_STREQ("y", buf);
+	close(P[0]);
+	close(P[1]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, r1_fifo_with_descriptors);
@@ -3236,6 +3445,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, move_closes_mqueue);
 	ATF_TP_ADD_TC(tp, revoke_parked_reply_not_delivered);
 	ATF_TP_ADD_TC(tp, revoke_peer_sees_gone);
+	ATF_TP_ADD_TC(tp, revoke_async_owner_process);
+	ATF_TP_ADD_TC(tp, revoke_async_owner_pgrp);
 	ATF_TP_ADD_TC(tp, recv_emfile_keeps_message);
 	ATF_TP_ADD_TC(tp, recv_refused_keeps_message);
 	ATF_TP_ADD_TC(tp, listen_backlog_zero_admits_one);
@@ -3246,5 +3457,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, call_reply_flags_zero);
 	ATF_TP_ADD_TC(tp, recvspace_bounded_by_maxsockbuf);
 	ATF_TP_ADD_TC(tp, fdinfo_unlimited_and_limited);
+	ATF_TP_ADD_TC(tp, shim_commands_enotty_on_native_ends);
+	ATF_TP_ADD_TC(tp, shim_cap_ioctl_no_send_or_shutdown);
 	return (atf_no_error());
 }

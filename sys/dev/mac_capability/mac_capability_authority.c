@@ -41,10 +41,13 @@
 #include <sys/vnode.h>
 #include <sys/taskqueue.h>
 #include <sys/dqres.h>
+#include <sys/channelvar.h>
 #include <machine/atomic.h>
 #include <security/audit/audit.h>
 #include "mac_capability_internal.h"
 #include "mac_capability_label.h"
+
+MALLOC_DECLARE(M_MAC_CAPABILITY);
 
 FEATURE(cap_authority, "Protected process authority independent of discovery");
 /* auth_issuer(2), auth_grant(2): rtld(1) asks for auth_libdir(2) only here. */
@@ -1979,6 +1982,9 @@ cap_authority_bind_call(struct thread *td, int op, int fd, void *data)
 	struct cap_authority_bind_invocation invocation = {0};
 	struct mac_capability_instance *instance;
 	struct file *capability;
+	struct cap_authority_binding *bound;
+	struct chan_end *ce;
+	cap_rights_t rights;
 	int error;
 
 	if (op == CAP_AUTH_BIND_INVOCATION) {
@@ -2005,9 +2011,26 @@ cap_authority_bind_call(struct thread *td, int op, int fd, void *data)
 	    &owned_binding);
 	if (error != 0)
 		return (error);
-	error = get_object(td, binding.capability_fd,
-	    &mac_capability_instance_ops, CAP_IOCTL, &capability);
-	if (error == 0) {
+	error = fget(td, binding.capability_fd,
+	    cap_rights_init_one(&rights, CAP_IOCTL), &capability);
+	if (error == 0 && (ce = chan_file_end(capability)) != NULL) {
+		/*
+		 * A channel(4) end (S2): the binding goes to its label,
+		 * which the mac_capability policy checks at every command.
+		 */
+		bound = malloc(sizeof(*bound), M_MAC_CAPABILITY, M_WAITOK);
+		*bound = owned_binding;
+		error = mac_capability_chan_bind(ce, bound);
+		if (error == 0)
+			bzero(&owned_binding, sizeof(owned_binding));
+		else
+			free(bound, M_MAC_CAPABILITY);
+		fdrop(capability, td);
+	} else if (error == 0 &&
+	    capability->f_ops != &mac_capability_instance_ops) {
+		fdrop(capability, td);
+		error = EINVAL;
+	} else if (error == 0) {
 		instance = capability->f_data;
 		mtx_lock(&instance->ci_mtx);
 		if (instance->ci_binding.authority != NULL)

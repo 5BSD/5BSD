@@ -67,5 +67,14 @@ void	mac_capability_proc_coalition_hook_set(mac_capability_proc_coalition_fn);
 bool	mac_capability_proc_coalition(struct proc *p,
 	    struct mac_capability_proc_coalition *out);
 
+/*
+ * channel(4) ends (S2): publish a cap_process(2) CAP_AUTH_BIND binding in
+ * the end's label; the label owns it from then on.  EALREADY if bound.
+ */
+struct chan_end;
+struct cap_authority_binding;
+int	mac_capability_chan_bind(struct chan_end *ce,
+	    struct cap_authority_binding *b);
+
 #endif /* _KERNEL */
 #endif /* _DEV_MAC_CAPABILITY_MAC_CAPABILITY_LABEL_H_ */

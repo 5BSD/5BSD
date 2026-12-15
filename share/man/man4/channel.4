@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 3, 2026
+.Dd December 14, 2026
 .Dt CHANNEL 4
 .Os
 .Sh NAME
@@ -317,6 +317,97 @@ and
 .Xr kevent 2
 .Dv CAP_EVENT .
 Every call is allowed in capability mode.
+.Ss Bindings
+Until channel bindings become channel properties,
+.Xr cap_process 2
+.Dv CAP_AUTH_BIND
+and
+.Dv CAP_AUTH_BIND_INVOCATION
+bind an end to a launch grant, or to one invocation under it.
+A process outside the binding, or one whose grant was revoked, gets
+.Er EPERM
+from every send, receive, call,
+.Xr chan_ctl 2
+and
+.Xr ioctl 2
+on a bound end;
+.Xr poll 2 ,
+.Xr kevent 2 ,
+.Xr fstat 2
+and
+.Xr close 2
+are not checked.
+Nothing is woken when a grant is revoked: the next call is refused.
+.Ss Transition from mac_capability channels
+The ends that
+.Fn mac_capability_channel_create
+makes, and through it Capsule and SwitchBoard, are
+.Nm
+ends that also answer the
+.Xr mac_capability 4
+channel commands
+.Dv MAC_CAPABILITY_SENDMSG ,
+.Dv SENDMSG_V2 ,
+.Dv RECVMSG ,
+.Dv RECVMSG_V2 ,
+.Dv RECVMSG_V3 ,
+.Dv RECVMSG_V4 ,
+.Dv CHANNEL_CALL ,
+.Dv CALL ,
+.Dv GETINFO ,
+.Dv REVOKE_SEND ,
+.Dv REVOKE_RECV ,
+.Dv REVOKE_CALL ,
+.Dv REVOKE_MINT ,
+.Dv TERMINATE
+and
+.Dv MINT_INSTANCE ,
+with the results of a
+.Dq channel
+instance of that device: caller-chosen reply tokens,
+.Er EPIPE
+for a send on a dead pair, the device's credential trailer and stamps,
+and its bound of
+.Va queue_depth
++
+.Va tx_limit
+messages (512 for the channel service's defaults) with no byte bound.
+A receive whose descriptors cannot be installed fails and consumes the
+message, as the device's did.
+.Dv TERMINATE
+makes the pair dead for both ends; what each end has queued stays
+readable, except the messages the terminating end sent beyond the first
+.Va tx_limit
+its peer has not read, which the device held in the sender's own queue
+and dropped.
+The messages of such a pair are events to
+.Xr chan_recv 2 .
+Such a pair is never refused for
+.Dv RLIMIT_SBSIZE .
+Writability needs room under both bounds, so a send refused with
+.Er EAGAIN
+is followed by no writable event until a message is received.
+These commands go through
+.Xr ioctl 2 ,
+so they need
+.Dv CAP_IOCTL
+and the descriptor's ioctl list, not
+.Dv CAP_SEND
+or
+.Dv CAP_RECV .
+Every other
+.Nm
+end, from
+.Xr chan_pair 2 ,
+.Xr chan_connect 2
+or
+.Xr chan_accept 2 ,
+answers these commands with
+.Er ENOTTY .
+The transition ends when the libraries use the calls above; the commands
+are then removed from
+.Nm
+ends.
 .Sh SYSCTL VARIABLES
 .Bl -tag -width "kern.ipc.chan.max_charge"
 .It Va kern.ipc.chan.recvspace

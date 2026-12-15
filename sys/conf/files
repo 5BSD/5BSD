@@ -3928,6 +3928,7 @@ kern/subr_vmem.c		standard
 kern/subr_witness.c		optional witness
 kern/sys_capability.c		standard
 kern/sys_channel.c		standard
+kern/sys_channel_compat.c	standard
 kern/sys_eventfd.c		standard
 kern/kern_envfd.c		standard
 kern/sys_generic.c		standard

@@ -46,9 +46,10 @@ mac_chan_init(struct chan_end *ce)
 }
 
 /*
- * Before the pair, and with it cp_mtx, can be freed: a policy that keeps
- * the label on a list of its own (the mac_capability lease) unlinks it
- * here, under its own lock only.
+ * Before the pair, and with it cp_mtx, can be freed, with no channel lock
+ * held: a policy frees what its label holds here (the mac_capability
+ * binding, which may drop a launch grant), or unlinks it from a list of
+ * its own under its own lock only.
  */
 void
 mac_chan_destroy(struct chan_end *ce)
@@ -126,6 +127,20 @@ mac_chan_check_recv_impl(struct ucred *cred, struct chan_end *ce)
 
 	MAC_POLICY_CHECK(chan_check_recv, cred, ce, ce->ce_label);
 	MAC_CHECK_PROBE2(chan_check_recv, error, cred, ce);
+
+	return (error);
+}
+
+MAC_CHECK_PROBE_DEFINE2(chan_check_ctl, "struct ucred *",
+    "struct chan_end *");
+
+int
+mac_chan_check_ctl_impl(struct ucred *cred, struct chan_end *ce)
+{
+	int error;
+
+	MAC_POLICY_CHECK(chan_check_ctl, cred, ce, ce->ce_label);
+	MAC_CHECK_PROBE2(chan_check_ctl, error, cred, ce);
 
 	return (error);
 }

@@ -5,8 +5,9 @@
  *
  * Direct mac_capability operations for switchboard.
  *
- * Uses delegated service instance fds (inherited from capsule) to
- * create channels and coalitions via MAC_CAPABILITY_MINT_INSTANCE — no /dev/mac_capability
+ * Channels are made with mac_capability_channel_create(2) (S2).  Uses
+ * delegated service instance fds (inherited from capsule) to
+ * create coalitions via MAC_CAPABILITY_MINT_INSTANCE — no /dev/mac_capability
  * access needed.  capsule hands switchboard one instance of each
  * mintable service; switchboard mints fresh instances from those.
  *
@@ -18,7 +19,6 @@
 #include <sys/ioctl.h>
 
 #include <dev/mac_capability/mac_capability_coalition_proto.h>
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_capprotect_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #include <capability.h>
+#include <channel.h>
 
 #include "switchboard.h"
 
@@ -68,76 +69,25 @@ mint_instance(int svc_fd)
 }
 
 /*
- * Create a channel using the delegated channel service instance.
- * Mints a fresh channel instance, sends CHANNEL_OP_CREATE, gets the peer.
- * Falls back to the Capsule protocol if channel_svc_fd unavailable.
+ * Create a connected channel pair: two channel(4) ends answering the
+ * mac_capability(4) channel ioctls through the kernel's transition shim
+ * (channel-ipc-promotion.md 13, S2).  The delegated channel factory
+ * (SWITCHBOARD_CHANNEL_SVC_FD, fd 4) is no longer used; it stays delegated
+ * until S7 deletes it.  S3 mints with chan_pair(2) and the client's charge.
  */
 int
 mac_cap_create_channel(int *our_end, int *child_end)
 {
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
-	uint32_t op, err32;
-	int channel_fd, peer_fd;
+	int fds[2];
 
-	if (sd.channel_svc_fd == -1)
-		return (capsule_create_channel(sd.capsule_channel_fd,
-		    our_end, child_end));
-
-	channel_fd = mint_instance(sd.channel_svc_fd);
-	if (channel_fd == -1) {
-		syslog(LOG_WARNING, "mac_cap_direct: channel mint: %m");
-		return (capsule_create_channel(sd.capsule_channel_fd,
-		    our_end, child_end));
-	}
-
-	op = CHANNEL_OP_CREATE;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &op;
-	sa.payload_len = sizeof(op);
-
-	if (ioctl(channel_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1) {
-		syslog(LOG_WARNING, "mac_cap_direct: channel sendmsg: %m");
-		close(channel_fd);
+	if (mac_capability_channel_create(fds) == -1) {
+		syslog(LOG_WARNING, "mac_cap_direct: channel create: %m");
 		return (-1);
 	}
-
-	peer_fd = -1;
-	err32 = 0;
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = &err32;
-	ra.payload_len = sizeof(err32);
-	ra.fds = &peer_fd;
-	ra.nfds = 1;
-
-	/*
-	 * The kernel channel service answers CHANNEL_OP_CREATE from its
-	 * dispatch task, with the peer (no payload) or with an automatic
-	 * error reply (the errno as a uint32_t payload, no descriptor), so
-	 * the wait on the channel ends without a deadline.
-	 */
-	if (mac_cap_recv_wait(channel_fd, &ra) == -1) {
-		int saved = errno;
-
-		syslog(LOG_WARNING, "mac_cap_direct: channel recvmsg: %m");
-		close(channel_fd);
-		errno = saved;
-		return (-1);
-	}
-
-	if (peer_fd < 0) {
-		close(channel_fd);
-		/* The service's errno; EIO for a reply that carries neither. */
-		errno = (ra.payload_len == sizeof(err32) && err32 != 0) ?
-		    (int)err32 : EIO;
-		return (-1);
-	}
-
-	(void)fcntl(channel_fd, F_SETFD, FD_CLOEXEC);
-	(void)fcntl(peer_fd, F_SETFD, FD_CLOEXEC);
-
-	*our_end = channel_fd;
-	*child_end = peer_fd;
+	(void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+	*our_end = fds[0];
+	*child_end = fds[1];
 	return (0);
 }
 

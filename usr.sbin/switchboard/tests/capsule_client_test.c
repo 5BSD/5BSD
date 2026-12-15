@@ -519,40 +519,37 @@ ATF_TC_BODY(release_matches_token, tc)
 	free(m);
 }
 
+/*
+ * mac_cap_create_channel() makes a connected pair with
+ * mac_capability_channel_create(2) (channel-ipc-promotion.md 13, S2): no
+ * device, no factory fd, no Capsule round trip, so no receive or poll at
+ * all.  Until S2 it minted from the delegated channel service and waited
+ * for CHANNEL_OP_CREATE's reply with one blocking receive.
+ */
 ATF_TC(create_channel_direct);
 ATF_TC_HEAD(create_channel_direct, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "mac_cap_create_channel mints a connected pair from the channel "
-	    "service, waiting on a blocking instance");
+	    "mac_cap_create_channel makes a connected pair without a wait");
 	atf_tc_set_md_var(tc, "require.kmods",
 	    "mac_capability mac_capability_channel");
-	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(create_channel_direct, tc)
 {
-	struct mac_capability_connect_args ca;
 	struct mac_capability_sendmsg_args sa;
 	struct mac_capability_recvmsg_args ra;
 	char buf[8];
-	int ctl, a, b;
+	int a, b;
 
-	ctl = open("/dev/mac_capability", O_RDWR);
-	if (ctl == -1)
-		atf_tc_skip("/dev/mac_capability: %s (claimed by the plane "
-		    "with isolation enforced)", strerror(errno));
-	memset(&ca, 0, sizeof(ca));
-	strlcpy(ca.name, "channel", sizeof(ca.name));
-	ATF_REQUIRE_MSG(ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) == 0,
-	    "connect channel: %s", strerror(errno));
-	close(ctl);
 	sd.capsule_channel_fd = -1;
-	sd.channel_svc_fd = ca.fd;
+	sd.channel_svc_fd = -1;
 	a = b = -1;
 	count_start();
 	ATF_REQUIRE_EQ_MSG(0, mac_cap_create_channel(&a, &b), "%s",
 	    strerror(errno));
-	count_check_one_wait();
+	counting = false;
+	ATF_CHECK_EQ_MSG(0, recv_calls, "%u receives", recv_calls);
+	ATF_CHECK_EQ_MSG(0, poll_calls, "%u poll(2) calls", poll_calls);
 	ATF_REQUIRE(a >= 0 && b >= 0);
 	memset(&sa, 0, sizeof(sa));
 	sa.payload = "ping";
@@ -565,7 +562,6 @@ ATF_TC_BODY(create_channel_direct, tc)
 	ATF_CHECK(ra.payload_len == 4 && memcmp(buf, "ping", 4) == 0);
 	close(a);
 	close(b);
-	close(ca.fd);
 }
 
 CHANNEL_TC_HEAD(unexpected_message_dropped,

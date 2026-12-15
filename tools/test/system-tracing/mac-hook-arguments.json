@@ -169,6 +169,26 @@
       }
     ]
   },
+  "chan_check_ctl": {
+    "result": "int",
+    "arguments": [
+      {
+        "name": "cred",
+        "type": "struct ucred *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "ce",
+        "type": "struct chan_end *",
+        "encoding": "pointer"
+      },
+      {
+        "name": "celabel",
+        "type": "struct label *",
+        "encoding": "pointer"
+      }
+    ]
+  },
   "chan_check_recv": {
     "result": "int",
     "arguments": [

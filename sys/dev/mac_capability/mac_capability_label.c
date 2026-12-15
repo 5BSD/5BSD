@@ -19,6 +19,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/cap_authority.h>
+#include <sys/channelvar.h>
 #include <sys/imgact.h>
 #include <sys/kernel.h>
 #include <sys/libkern.h>
@@ -206,6 +207,111 @@ mac_capability_proc_nonce(struct ucred *cred)
 	return (cl->cl_nonce);
 }
 
+/*
+ * channel(4) ends (channel-ipc-promotion.md 13, D-S2.1).  An end's label
+ * holds the binding cap_process(2) CAP_AUTH_BIND gave it, or nothing; the
+ * binding becomes a channel property in launch authority slice LA3.  It is
+ * published once, after it is complete (release), and read without a lock
+ * (acquire); binders are serialised by a pool mutex, so a second bind is
+ * EALREADY.  Every send, receive and other command of a bound end checks
+ * it, as dev checks a bound instance at the entry of every ioctl: a process
+ * outside the binding, or one whose grant is revoked, gets EPERM.
+ */
+#define	CHAN_BINDING(l)							\
+	((struct cap_authority_binding *)mac_label_get((l),		\
+	mac_capability_label_slot))
+
+static void
+mac_capability_chan_init_label(struct label *label)
+{
+
+	mac_label_set(label, mac_capability_label_slot, 0);
+}
+
+/* No channel lock is held (mac_chan_destroy()): the drop may sleep. */
+static void
+mac_capability_chan_destroy_label(struct label *label)
+{
+	struct cap_authority_binding *b;
+
+	b = CHAN_BINDING(label);
+	if (b == NULL)
+		return;
+	mac_label_set(label, mac_capability_label_slot, 0);
+	cap_authority_binding_release(b);
+	free(b, M_MAC_CAPABILITY);
+}
+
+static int
+mac_capability_chan_check(struct label *label)
+{
+	struct cap_authority_binding *b;
+	struct proc *p;
+	int error;
+
+	if (label == NULL)
+		return (0);
+	b = CHAN_BINDING(label);
+	atomic_thread_fence_acq();
+	if (b == NULL)
+		return (0);
+	p = curthread->td_proc;
+	PROC_LOCK(p);
+	error = cap_authority_binding_check_locked(p, b);
+	PROC_UNLOCK(p);
+	return (error);
+}
+
+static int
+mac_capability_chan_check_send(struct ucred *cred __unused,
+    struct chan_end *ce __unused, struct label *label, u_int nfds __unused)
+{
+
+	return (mac_capability_chan_check(label));
+}
+
+static int
+mac_capability_chan_check_recv(struct ucred *cred __unused,
+    struct chan_end *ce __unused, struct label *label)
+{
+
+	return (mac_capability_chan_check(label));
+}
+
+static int
+mac_capability_chan_check_ctl(struct ucred *cred __unused,
+    struct chan_end *ce __unused, struct label *label)
+{
+
+	return (mac_capability_chan_check(label));
+}
+
+/*
+ * Publish *b as ce's binding, taking it over (b is the caller's
+ * allocation, freed with the label); EALREADY if ce already has one.
+ */
+int
+mac_capability_chan_bind(struct chan_end *ce, struct cap_authority_binding *b)
+{
+	struct mtx *m;
+	int error;
+
+	if (ce->ce_label == NULL)
+		return (EOPNOTSUPP);
+	m = mtx_pool_find(mtxpool_sleep, ce->ce_label);
+	mtx_lock(m);
+	if (CHAN_BINDING(ce->ce_label) != NULL)
+		error = EALREADY;
+	else {
+		atomic_thread_fence_rel();
+		mac_label_set(ce->ce_label, mac_capability_label_slot,
+		    (intptr_t)b);
+		error = 0;
+	}
+	mtx_unlock(m);
+	return (error);
+}
+
 static struct mac_policy_ops mac_capability_label_mac_ops = {
 	.mpo_cred_init_label = mac_capability_cred_init_label,
 	.mpo_cred_create_init = mac_capability_cred_create_init,
@@ -213,6 +319,11 @@ static struct mac_policy_ops mac_capability_label_mac_ops = {
 	.mpo_cred_destroy_label = mac_capability_cred_destroy_label,
 	.mpo_vnode_execve_will_relabel = mac_capability_execve_will_relabel,
 	.mpo_vnode_execve_relabel = mac_capability_execve_relabel,
+	.mpo_chan_init_label = mac_capability_chan_init_label,
+	.mpo_chan_destroy_label = mac_capability_chan_destroy_label,
+	.mpo_chan_check_send = mac_capability_chan_check_send,
+	.mpo_chan_check_recv = mac_capability_chan_check_recv,
+	.mpo_chan_check_ctl = mac_capability_chan_check_ctl,
 };
 
 MAC_POLICY_SET(&mac_capability_label_mac_ops, mac_mac_capability, "MAC_CAPABILITY credential nonce",

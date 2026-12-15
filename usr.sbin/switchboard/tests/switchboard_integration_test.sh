@@ -403,7 +403,10 @@ sealed_bundle_launches_unprivileged_service_body()
 	capd_require_unit_issuer
 	local bundle unit
 
+	# Each step with its time, for a run that ends at the case timeout.
+	echo "step start_stack $(date +%s)"
 	start_stack
+	echo "step make_fixture_svc $(date +%s)"
 	bundle=$(make_fixture_svc system sealed-unpriv \
 	    'user = "capability";' lifecycle-hold - \
 	    "${WORK}/sealed-unpriv.out" running)
@@ -413,12 +416,15 @@ sealed_bundle_launches_unprivileged_service_body()
 	# as root, but the requested uid cannot reopen the target by pathname.
 	chmod 000 "$bundle" "$bundle/Units" "$unit"
 	chmod 0777 "$WORK"
+	echo "step reload_stack $(date +%s)"
 	reload_stack
+	echo "step wait_for_file $(date +%s)"
 
 	if ! wait_for_file sealed-unpriv.out 10; then
 		cat "$logfile" 2>/dev/null
 		atf_fail "unprivileged service did not exec from sealed bundle"
 	fi
+	echo "step done $(date +%s)"
 	atf_check -s exit:0 -o match:'running' cat sealed-unpriv.out
 }
 sealed_bundle_launches_unprivileged_service_cleanup()

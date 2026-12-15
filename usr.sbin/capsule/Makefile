@@ -60,6 +60,7 @@ SUBDIR.${MK_TESTS}+= tests
 CFLAGS.${_source}+= -I${SRCTOP}/sys
 .endfor
 CFLAGS+= -I${SRCTOP}/lib/libcapability
+CFLAGS+= -I${SRCTOP}/lib/libchannel
 CFLAGS+= -I${SRCTOP}/lib/libcapsulert
 CFLAGS+= -I${SRCTOP}/lib/libcapbundle
 CFLAGS+= -I${SRCTOP}/lib/libservice
@@ -72,7 +73,7 @@ CFLAGS.protected_storage.c+= -DIN_BASE -DNEED_SOLARIS_BOOLEAN \
 	-include ${SRCTOP}/sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h \
 	-include ${SRCTOP}/sys/modules/zfs/zfs_config.h
 CFLAGS+= -I${SRCTOP}/lib/libtrustedzfs
-LIBADD= md capability crypt capsulert ucl util service trustedzfs zfs zutil nvpair spl pthread
+LIBADD= md capability channel crypt capsulert ucl util service trustedzfs zfs zutil nvpair spl pthread
 
 .if ${MK_DTRACE} != "no"
 SRCS+= capsule_provider.d

@@ -27,6 +27,12 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261214:
+	The MAC framework hook chan_check_ctl (channel(4): chan_ctl(2) and the
+	other commands of a channel end) raises MAC_VERSION to 37: rebuild every
+	MAC policy module with the kernel.  Out-of-tree policies built for
+	version 36 no longer load.
+
 20261210:
 	Processes are members of resource domains (rdom(4)): new system call
 	rdom_join(2) (1040), new kinfo_proc field ki_rdom (the last spare long

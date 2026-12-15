@@ -13,6 +13,7 @@
 #include <sys/cap_process.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
+#include <sys/channelvar.h>
 #include <sys/eventhandler.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
@@ -162,6 +163,14 @@ context_set(struct thread *td, int fd, uid_t uid)
 		if (fde->fde_clofork_state != CAP_CLOFORK_UNLOCKED ||
 		    fde->fde_cloexec_state != CAP_CLOEXEC_UNLOCKED)
 			error = ENOTCAPABLE;
+		/*
+		 * A channel(4) end, with today's shared-route semantics,
+		 * for the transition (S2, removed in S4b), or a connector
+		 * (5.6.1); or a mac_capability "channel" instance.
+		 */
+		else if (chan_file_end(c->fp) != NULL ||
+		    chan_file_is_connector(c->fp))
+			error = 0;
 		else if (c->fp->f_ops != &mac_capability_instance_ops)
 			error = EINVAL;
 		else {

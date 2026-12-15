@@ -7,17 +7,24 @@
  * type of their own (5bsd-designs/channel-ipc-promotion.md, slice S0).
  *
  * The cases create ends with mac_capability_channel_create() (libchannel)
- * and use the raw mac_capability ioctls.  They are of two kinds:
+ * and use the raw mac_capability ioctls.  On dev those ends are device
+ * "channel" instances; from S2 they are channel(4) ends answering the
+ * same ioctls through the transition shim, so the same cases pin the shim.
+ * They are of three kinds:
  *
  *   r*   regression pins: dev's behaviour, which every later slice keeps
  *        (R1-R15 of the design);
  *   p0_* fails-before pins: what dev does wrong, marked with
  *        atf_tc_expect_fail() or atf_tc_expect_timeout() naming dev's
  *        behaviour; the slice that fixes it removes the marker (P0.1, P0.2,
- *        P0.4, P0.5).  P0.7, the cycle leak, is retired by S6: its pins
+ *        P0.4, P0.5; S2 removed the P0.1, P0.4 and P0.5 markers, S3
+ *        removes P0.2's).  P0.7, the cycle leak, is retired by S6: its pins
  *        are the native ones of tests/sys/kern/channel_gc_test; the
  *        device's channels keep the leak until S5 removes them
  *        (2026-11-24-mac-capability-channel-end-cycle-leak.md).
+ *   s2_* the bounds and the TERMINATE wake the shim keeps of dev's
+ *        (channel-ipc-promotion.md 13.2, 13.3): they pass on dev's device
+ *        and on the shim alike, except where a case says so.
  *
  * Nothing here waits for a guessed time.  A case that must act while a
  * thread sleeps learns of the sleep from dtrace(1) (sched:::sleep, through
@@ -33,6 +40,7 @@
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/jail.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -319,6 +327,8 @@ enum helper_act {
 	ACT_SIGNAL,		/* signal it once */
 	ACT_SIGNAL_RESLEEP_SEND, /* signal, wait for the restarted sleep, send */
 	ACT_CLOSE,		/* close `fd` (the peer's last descriptor) */
+	ACT_RECV,		/* receive one message on `fd` */
+	ACT_TERMINATE,		/* MAC_CAPABILITY_TERMINATE on `fd` */
 };
 
 struct helper {
@@ -337,6 +347,7 @@ static void *
 helper_run(void *arg)
 {
 	struct helper *h = arg;
+	char buf[64];
 
 	if (!sleep_watch_next(h->watch, h->kind, h->target_tid, &h->timo[0]))
 		return (NULL);
@@ -354,6 +365,12 @@ helper_run(void *arg)
 			return (NULL);
 		h->nsleeps = 2;
 		h->done = send_msg(h->fd, "wake", 4) == 0;
+		break;
+	case ACT_RECV:
+		h->done = recv_msg(h->fd, buf, sizeof(buf), NULL) == 0;
+		break;
+	case ACT_TERMINATE:
+		h->done = ioctl(h->fd, MAC_CAPABILITY_TERMINATE, NULL) == 0;
 		break;
 	case ACT_CLOSE:
 		h->done = close(h->fd) == 0;
@@ -1401,8 +1418,6 @@ ATF_TC_BODY(p0_1_poll_reports_queued_message, tc)
 	pfd.fd = P[1];
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	atf_tc_expect_fail("dev: poll(2) on a channel answers POLLNVAL "
-	    "(mac_capability_dev.c mac_capability_instance_poll)");
 	ATF_CHECK_EQ(1, poll(&pfd, 1, 0));
 	ATF_CHECK_EQ_MSG(POLLIN, pfd.revents, "revents %#x", pfd.revents);
 	close(P[0]);
@@ -1483,8 +1498,6 @@ ATF_TC_BODY(p0_4_last_close_frees_in_closer, tc)
 	pfd.revents = 0;
 	ATF_REQUIRE(poll(&pfd, 1, 0) >= 0);
 	n = sleep_watch_count(&dt);
-	atf_tc_expect_fail("dev: the closer hands the message to the "
-	    "mac_capability reaper (reap-defer fires; deterministic)");
 	ATF_CHECK_EQ_MSG(0, n, "reap-defer fired %ld times", n);
 	ATF_CHECK_MSG((pfd.revents & POLLHUP) != 0,
 	    "the pipe's write end was still open when close returned "
@@ -1579,9 +1592,6 @@ ATF_TC_BODY(p0_5_dispatch_no_wakeup_without_sleeper, tc)
 	ATF_REQUIRE_MSG(n == 0 || n >= P05_COUNT, "%ld send-room wakeup() "
 	    "calls for %d messages: neither none nor one per message", n,
 	    P05_COUNT);
-	atf_tc_expect_fail("dev: the dispatch task calls wakeup() for send "
-	    "room after every message whether or not anyone sleeps "
-	    "(mac_capability_kern.c:748-749)");
 	ATF_CHECK_EQ_MSG(0, n, "%ld send-room wakeup() calls for %d messages",
 	    n, P05_COUNT);
 }
@@ -1599,6 +1609,351 @@ ATF_TC_CLEANUP(p0_5_dispatch_no_wakeup_without_sleeper, tc)
 		(void)sysctlbyname("kern.mac_capability.direct_delivery", NULL,
 		    NULL, &saved, sizeof(saved));
 	fclose(fp);
+}
+
+/* ---------------------------------------------------------------------
+ * S2 pins: what the shim keeps of dev (channel-ipc-promotion.md 13).
+ * --------------------------------------------------------------------- */
+
+/* The channel service's depth, as GETINFO reports it: queue_depth + tx_limit. */
+static int
+depth_of(int fd)
+{
+	struct mac_capability_info_args info;
+
+	memset(&info, 0, sizeof(info));
+	ATF_REQUIRE_MSG(ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0,
+	    "GETINFO: %s", strerror(errno));
+	ATF_REQUIRE(info.queue_depth > 0 && info.tx_limit > 0);
+	return ((int)(info.queue_depth + info.tx_limit));
+}
+
+/*
+ * 13.3, the boundary: a pair takes queue_depth + tx_limit messages from
+ * one side before any is received (on dev, tx_limit in the peer's queue
+ * and queue_depth more in the sender's own, forwarded as room is made);
+ * the message at the limit is accepted, the next fails with EAGAIN, and a
+ * SEND_F_WAIT send sleeps until one message is received, then is accepted
+ * and is the last of the queue.
+ */
+ATF_TC(s2_depth_boundary);
+ATF_TC_HEAD(s2_depth_boundary, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "13.3: queue_depth + tx_limit "
+	    "messages are accepted, the next is EAGAIN, SEND_F_WAIT wakes when "
+	    "one is received");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+	atf_tc_set_md_var(tc, "require.progs", SLEEP_WATCH_PROG);
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(s2_depth_boundary, tc)
+{
+	struct helper h;
+	struct sleep_watch watch;
+	pthread_t thread;
+	uint32_t seq, got, len;
+	int P[2], depth, i;
+
+	pair(P);
+	depth = depth_of(P[0]);
+	for (i = 0; i < depth; i++) {
+		seq = i;
+		ATF_REQUIRE_MSG(send_msg(P[0], &seq, sizeof(seq)) == 0,
+		    "message %d of %d: %s", i + 1, depth, strerror(errno));
+	}
+	seq = depth;
+	ATF_CHECK_ERRNO(EAGAIN, send_msg(P[0], &seq, sizeof(seq)) == -1);
+
+	sleep_watch_start(&watch, SLEEP_WATCH_ANY_LEN);
+	helper_start(&h, &thread, &watch, ACT_RECV, 'S', P[1]);
+	ATF_CHECK_EQ_MSG(0, send_fds(P[0], &seq, sizeof(seq), NULL, 0, 0,
+	    MAC_CAPABILITY_SEND_F_WAIT), "SEND_F_WAIT: %s", strerror(errno));
+	sleep_watch_end(&watch);
+	ATF_REQUIRE(pthread_join(thread, NULL) == 0);
+	sleep_watch_stop(&watch);
+	ATF_CHECK_MSG(h.done && h.nsleeps == 1,
+	    "the send did not sleep for room, or the receive failed");
+	/* The helper took message 0; 1 .. depth remain, in order. */
+	for (i = 1; i <= depth; i++) {
+		ATF_REQUIRE_MSG(recv_msg(P[1], &got, sizeof(got), &len) == 0,
+		    "receive %d: %s", i, strerror(errno));
+		ATF_CHECK_EQ(sizeof(got), len);
+		ATF_CHECK_EQ_MSG((uint32_t)i, got, "message %u, want %d", got, i);
+	}
+	expect_empty(P[1]);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * 13.3, writability: once a send is refused with EAGAIN no writable event
+ * (EVFILT_WRITE) comes until a message is received; then one does.
+ */
+ATF_TC(s2_no_writable_after_eagain);
+ATF_TC_HEAD(s2_no_writable_after_eagain, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "13.3: after EAGAIN, EVFILT_WRITE "
+	    "fires only once a message is received");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+}
+ATF_TC_BODY(s2_no_writable_after_eagain, tc)
+{
+	struct timespec zero = { 0, 0 };
+	struct kevent ev, out;
+	char buf[16];
+	int P[2], kq, n;
+
+	pair(P);
+	n = fill(P[0]);
+	ATF_CHECK_EQ(depth_of(P[0]), n);
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&ev, P[0], EVFILT_WRITE, EV_ADD, 0, 0, NULL);
+	ATF_REQUIRE_EQ(0, kevent(kq, &ev, 1, NULL, 0, NULL));
+	ATF_CHECK_EQ_MSG(0, kevent(kq, NULL, 0, &out, 1, &zero),
+	    "writable after EAGAIN with nothing received");
+	ATF_CHECK_ERRNO(EAGAIN, send_msg(P[0], "more", 4) == -1);
+	ATF_REQUIRE(recv_msg(P[1], buf, sizeof(buf), NULL) == 0);
+	/* No time limit: the event is what the case waits for. */
+	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &out, 1, NULL));
+	ATF_CHECK_EQ(EVFILT_WRITE, out.filter);
+	ATF_CHECK_EQ(0, out.flags & EV_EOF);
+	ATF_CHECK_EQ(0, send_msg(P[0], "more", 4));
+	close(kq);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * 13.2 and D-S2.2: TERMINATE on an end while a thread sleeps in a receive
+ * on it: the pair is dead for both ends; the sleeper wakes with
+ * ECONNRESET, and what was queued for the other end stays readable, then
+ * ECONNRESET; sends give EPIPE.  The end has O_ASYNC and an owner, so on
+ * the shim the wake also sends SIGIO, under WITNESS with no lock-order
+ * report (the terminate takes the pair's mutex, then SIGIO_LOCK and the
+ * owner's proc or pgrp lock, from a context holding no other lock).  dev's
+ * device instances send no SIGIO: that check fails on dev, by design.
+ */
+/* Never runs: SIGIO stays blocked and is taken by sigtimedwait(). */
+static void
+on_sigio(int signo __unused)
+{
+}
+
+static void
+s2_terminate_owner(pid_t owner)
+{
+	struct sigaction sa;
+	struct helper h;
+	struct sleep_watch watch;
+	pthread_t thread;
+	struct timespec ts = { 0, 0 };
+	sigset_t set;
+	char buf[16];
+	int P[2];
+
+	pair(P);
+	ATF_REQUIRE(send_msg(P[1], "queued", 6) == 0);
+	sigemptyset(&set);
+	sigaddset(&set, SIGIO);
+	/*
+	 * SIGIO is ignored by default, and an ignored signal is discarded
+	 * even while blocked: a handler keeps it pending for sigtimedwait().
+	 */
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_sigio;
+	sigemptyset(&sa.sa_mask);
+	ATF_REQUIRE(sigaction(SIGIO, &sa, NULL) == 0);
+	ATF_REQUIRE(sigprocmask(SIG_BLOCK, &set, NULL) == 0);
+	/* dev: FIOSETOWN is not a device command (ENOTTY). */
+	ATF_CHECK_EQ_MSG(0, fcntl(P[1], F_SETOWN, owner), "F_SETOWN: %s",
+	    strerror(errno));
+	ATF_CHECK_EQ(0, fcntl(P[1], F_SETFL, O_ASYNC));
+	/* A SIGIO from the send above, if any, is not the one checked. */
+	while (sigtimedwait(&set, NULL, &ts) == SIGIO)
+		;
+	sleep_watch_start(&watch, SLEEP_WATCH_ANY_LEN);
+	helper_start(&h, &thread, &watch, ACT_TERMINATE, 'R', P[0]);
+	ATF_CHECK_ERRNO(ECONNRESET, recv_fds(P[1], buf, sizeof(buf), NULL,
+	    NULL, 0, NULL, NULL, MAC_CAPABILITY_RECV_F_WAIT) == -1);
+	sleep_watch_end(&watch);
+	ATF_REQUIRE(pthread_join(thread, NULL) == 0);
+	sleep_watch_stop(&watch);
+	ATF_CHECK(h.done);
+	/* The other end keeps what was queued for it. */
+	expect_next(P[0], "queued");
+	ATF_CHECK_ERRNO(ECONNRESET, recv_nb(P[0], buf, sizeof(buf), NULL,
+	    NULL) == -1);
+	ATF_CHECK_ERRNO(EPIPE, send_msg(P[0], "x", 1) == -1);
+	ATF_CHECK_ERRNO(EPIPE, send_msg(P[1], "x", 1) == -1);
+	ATF_CHECK_EQ_MSG(SIGIO, sigtimedwait(&set, NULL, &ts),
+	    "no SIGIO for the terminated end's owner (dev: none, by design)");
+	ATF_REQUIRE(sigprocmask(SIG_UNBLOCK, &set, NULL) == 0);
+	close(P[0]);
+	close(P[1]);
+}
+
+ATF_TC(s2_terminate_wakes_sleeper_process_owner);
+ATF_TC_HEAD(s2_terminate_wakes_sleeper_process_owner, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "TERMINATE wakes a receiver with "
+	    "ECONNRESET and sends SIGIO to the owning process");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+	atf_tc_set_md_var(tc, "require.progs", SLEEP_WATCH_PROG);
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(s2_terminate_wakes_sleeper_process_owner, tc)
+{
+
+	s2_terminate_owner(getpid());
+}
+
+ATF_TC(s2_terminate_wakes_sleeper_pgrp_owner);
+ATF_TC_HEAD(s2_terminate_wakes_sleeper_pgrp_owner, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "TERMINATE wakes a receiver with "
+	    "ECONNRESET and sends SIGIO to the owning process group");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+	atf_tc_set_md_var(tc, "require.progs", SLEEP_WATCH_PROG);
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(s2_terminate_wakes_sleeper_pgrp_owner, tc)
+{
+
+	/* A process group of its own, so that only this process is in it. */
+	if (getpgid(0) != getpid())
+		ATF_REQUIRE(setpgid(0, 0) == 0);
+	s2_terminate_owner(-getpgid(0));
+}
+
+/*
+ * 13.3, no byte bound (review 1 L5): the depth is counted in messages
+ * only.  queue_depth + tx_limit messages of 8 KB each, far beyond the
+ * 64 KB a native end takes, are all accepted, and the next is EAGAIN.
+ */
+ATF_TC(s2_no_byte_bound);
+ATF_TC_HEAD(s2_no_byte_bound, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "13.3: queue_depth + tx_limit 8 KB "
+	    "messages are accepted (no byte bound), the next is EAGAIN");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+}
+ATF_TC_BODY(s2_no_byte_bound, tc)
+{
+	static char big[8192], got[8192];
+	uint32_t len;
+	int P[2], depth, i;
+
+	pair(P);
+	depth = depth_of(P[0]);
+	for (i = 0; i < depth; i++) {
+		memset(big, i & 0xff, sizeof(big));
+		ATF_REQUIRE_MSG(send_msg(P[0], big, sizeof(big)) == 0,
+		    "message %d of %d (%zu bytes queued): %s", i + 1, depth,
+		    (size_t)i * sizeof(big), strerror(errno));
+	}
+	ATF_CHECK_ERRNO(EAGAIN, send_msg(P[0], big, sizeof(big)) == -1);
+	for (i = 0; i < depth; i++) {
+		ATF_REQUIRE_MSG(recv_msg(P[1], got, sizeof(got), &len) == 0,
+		    "receive %d: %s", i, strerror(errno));
+		ATF_CHECK_EQ(sizeof(got), len);
+		ATF_CHECK_EQ_MSG((char)(i & 0xff), got[0], "message %d", i);
+	}
+	expect_empty(P[1]);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * 13.2, TERMINATE with a full queue (review 1 L3): dev forwarded tx_limit
+ * messages to the peer and held the rest in the sender's own queue, which
+ * the sender's TERMINATE drains.  The peer reads exactly the first
+ * tx_limit, in order, then ECONNRESET.
+ */
+ATF_TC(s2_terminate_drops_held_back);
+ATF_TC_HEAD(s2_terminate_drops_held_back, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "13.2: after TERMINATE the peer reads "
+	    "the first tx_limit messages of a full queue, then ECONNRESET");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+}
+ATF_TC_BODY(s2_terminate_drops_held_back, tc)
+{
+	struct mac_capability_info_args info;
+	uint32_t seq, got, len;
+	int P[2], depth, i;
+
+	pair(P);
+	memset(&info, 0, sizeof(info));
+	ATF_REQUIRE(ioctl(P[0], MAC_CAPABILITY_GETINFO, &info) == 0);
+	depth = depth_of(P[0]);
+	ATF_REQUIRE(info.tx_limit > 0 && (int)info.tx_limit < depth);
+	for (i = 0; i < depth; i++) {
+		seq = i;
+		ATF_REQUIRE_MSG(send_msg(P[0], &seq, sizeof(seq)) == 0,
+		    "message %d of %d: %s", i + 1, depth, strerror(errno));
+	}
+	ATF_REQUIRE_EQ(0, ioctl(P[0], MAC_CAPABILITY_TERMINATE));
+	for (i = 0; i < (int)info.tx_limit; i++) {
+		ATF_REQUIRE_MSG(recv_msg(P[1], &got, sizeof(got), &len) == 0,
+		    "receive %d of %u: %s", i + 1, info.tx_limit,
+		    strerror(errno));
+		ATF_CHECK_EQ_MSG((uint32_t)i, got, "message %u, want %d", got,
+		    i);
+	}
+	ATF_CHECK_ERRNO(ECONNRESET, recv_msg(P[1], &got, sizeof(got),
+	    &len) == -1);
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
+ * 13.2, a receive that cannot install the descriptors (review 1 L2): at
+ * RLIMIT_NOFILE the shim's RECVMSG fails with EMFILE and consumes the
+ * message, as dev's device receive did (chan_recv(2) keeps it, see
+ * tests/sys/kern/channel_test:recv_emfile_keeps_message).  The next
+ * receive gets the next message, and the descriptor the lost message
+ * carried is closed: the pipe it held open reads end of file.
+ */
+ATF_TC(s2_recv_emfile_consumes);
+ATF_TC_HEAD(s2_recv_emfile_consumes, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "13.2: RECVMSG at RLIMIT_NOFILE is "
+	    "EMFILE and the message is gone, its descriptor closed");
+	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
+}
+ATF_TC_BODY(s2_recv_emfile_consumes, tc)
+{
+	struct rlimit rl, low;
+	char buf[16];
+	uint32_t len;
+	int P[2], pfd[2], fd, lowest;
+
+	pair(P);
+	ATF_REQUIRE(pipe(pfd) == 0);
+	ATF_REQUIRE(send_fds(P[0], "one", 3, &pfd[1], 1, 0, 0) == 0);
+	ATF_REQUIRE(close(pfd[1]) == 0);
+	ATF_REQUIRE(send_msg(P[0], "two", 3) == 0);
+	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+	lowest = dup(0);
+	ATF_REQUIRE(lowest >= 0);
+	ATF_REQUIRE(close(lowest) == 0);
+	low = rl;
+	low.rlim_cur = lowest;
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &low) == 0);
+	fd = -1;
+	ATF_CHECK_ERRNO(EMFILE, recv_fds(P[1], buf, sizeof(buf), &len, &fd, 1,
+	    NULL, NULL, 0) == -1);
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &rl) == 0);
+	ATF_REQUIRE_MSG(recv_msg(P[1], buf, sizeof(buf), &len) == 0,
+	    "the next receive: %s", strerror(errno));
+	ATF_CHECK(len == 3 && memcmp(buf, "two", 3) == 0);
+	expect_empty(P[1]);
+	/* Blocks until the last reference to the write end is gone. */
+	ATF_CHECK_EQ(0, read(pfd[0], buf, sizeof(buf)));
+	close(pfd[0]);
+	close(P[0]);
+	close(P[1]);
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -1623,5 +1978,12 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p0_2_send_after_peer_close_econnreset);
 	ATF_TP_ADD_TC(tp, p0_4_last_close_frees_in_closer);
 	ATF_TP_ADD_TC(tp, p0_5_dispatch_no_wakeup_without_sleeper);
+	ATF_TP_ADD_TC(tp, s2_depth_boundary);
+	ATF_TP_ADD_TC(tp, s2_no_writable_after_eagain);
+	ATF_TP_ADD_TC(tp, s2_terminate_wakes_sleeper_process_owner);
+	ATF_TP_ADD_TC(tp, s2_terminate_wakes_sleeper_pgrp_owner);
+	ATF_TP_ADD_TC(tp, s2_no_byte_bound);
+	ATF_TP_ADD_TC(tp, s2_terminate_drops_held_back);
+	ATF_TP_ADD_TC(tp, s2_recv_emfile_consumes);
 	return (atf_no_error());
 }
