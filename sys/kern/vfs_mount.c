@@ -1692,17 +1692,51 @@ vfs_anon_cred_exit(struct ucred *saved)
 }
 
 /*
+ * Wait for the unmount of mp in progress beside a release, with the
+ * reference dounmount() handed back, as vfs_busy() waits: dounmount()'s
+ * failure paths clear MNTK_UNMOUNT and vfs_mount_destroy() sets
+ * MNTK_REFEXPIRE, and both wake MNTK_MWAIT sleepers.  Uninterruptible, as
+ * the last close of a descriptor is.  Returns false when the mount is going
+ * (the reference is dropped, which vfs_mount_destroy() waits for), true when
+ * the other unmount failed (the reference is kept for the next attempt).
+ */
+static bool
+vfs_anon_release_wait(struct mount *mp)
+{
+	bool stays;
+
+	MNT_ILOCK(mp);
+	while ((mp->mnt_kern_flag & (MNTK_UNMOUNT | MNTK_REFEXPIRE)) ==
+	    MNTK_UNMOUNT) {
+		mp->mnt_kern_flag |= MNTK_MWAIT;
+		msleep(mp, MNT_MTX(mp), PVFS, "anonrel", 0);
+	}
+	stays = (mp->mnt_kern_flag & MNTK_REFEXPIRE) == 0;
+	if (!stays)
+		MNT_REL(mp);
+	MNT_IUNLOCK(mp);
+	return (stays);
+}
+
+/*
  * The release of a mount whose last anchor is gone: a forced MNT_BYCAP
  * unmount under the kernel credential, consuming the reference the caller
  * took.  The default when the record has no release of its own, and the
- * unmount step of one that has.  A failure leaves the mount listed with no
+ * unmount step of one that has.
+ *
+ * Beside another unmount of the mount (by FSID, the only other route to an
+ * anonymous mount until mapped-state K1, or shutdown's), dounmount() answers
+ * EINPROGRESS and hands the reference back: the release waits for that
+ * unmount to end, then is done if it succeeded, or tries again if it failed
+ * (2026-12-06-anon-release-races-failed-fsid-unmount-orphan.md).  No join
+ * can add an anchor meanwhile: vfs_anon_join() refuses a record with no
+ * anchor that is not an orphan.
+ *
+ * A failure of the release's own unmount leaves the mount listed with no
  * anchor (an orphan) until the next forced unmount by any route, or until a
- * consumer adopts it (vfs_anon_join()).  Its causes: a file system's forced
- * VFS_UNMOUNT failing (a defect), or EBUSY from a competing unmount by FSID,
- * the only other route to an anonymous mount
- * (2026-12-06-anon-release-races-failed-fsid-unmount-orphan.md).  When that
- * competing unmount succeeds, the orphan count is transient: it is counted
- * here and uncounted at the unlink a moment later.
+ * consumer adopts it (vfs_anon_join()); its one cause is a file system's
+ * forced VFS_UNMOUNT failing (a defect).  Returns 0 when the mount is gone,
+ * by this unmount or another.
  */
 int
 vfs_anon_release(struct mount_anchor *ma, struct mount *mp, struct thread *td)
@@ -1711,16 +1745,26 @@ vfs_anon_release(struct mount_anchor *ma, struct mount *mp, struct thread *td)
 	int error;
 
 	saved = vfs_anon_cred_enter();
-	error = vfs_unmount_anon(mp, td);
+	do {
+		error = vfs_unmount_anon(mp, td);
+	} while (error == EINPROGRESS && vfs_anon_release_wait(mp));
 	vfs_anon_cred_exit(saved);
-	if (error == 0)
+	if (error == 0 || error == EINPROGRESS)
 		return (0);
-	SDT_PROBE2(vfs, anon, , unmount__failed, mp, error);
+	/*
+	 * The probe fires only for a mount still linked after the failure
+	 * (AM3 review 1 L7): one that another route unmounted meanwhile is
+	 * gone, not failed, and its pointer is stale.
+	 */
 	mtx_lock(&ma->ma_mtx);
-	if (ma->ma_mp != NULL && ma->ma_anchors == 0 && !ma->ma_orphan) {
-		ma->ma_orphan = true;
-		atomic_add_int(&vfs_anon_orphans, 1);
-	}
+	if (ma->ma_mp == mp) {
+		SDT_PROBE2(vfs, anon, , unmount__failed, mp, error);
+		if (ma->ma_anchors == 0 && !ma->ma_orphan) {
+			ma->ma_orphan = true;
+			atomic_add_int(&vfs_anon_orphans, 1);
+		}
+	} else
+		error = 0;
 	mtx_unlock(&ma->ma_mtx);
 	return (error);
 }
@@ -1810,9 +1854,9 @@ vfs_anon_mount(struct mount_anchor *ma)
  * record's own runs with no mount.  The mount stays allocated
  * across the unlocked release by the reference taken under ma_mtx, which is
  * safe while ma_mp is set because the record's own reference is still held.
- * A release racing another thread's unmount finds MNTK_UNMOUNT set and gets
- * EBUSY from dounmount_cleanup(), which drops that reference before the
- * other thread's vfs_mount_destroy() waits for it.
+ * A release racing another thread's unmount finds MNTK_UNMOUNT set and waits
+ * for it outside dounmount() (vfs_anon_release()); it drops its reference
+ * when vfs_mount_destroy() wakes it, and that waits for the drop.
  *
  * Every last close of an anchor ends here, in whatever context runs the last
  * fdrop(): a process's close or exit, the descriptor garbage collector, the
@@ -3684,8 +3728,21 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	if ((mp->mnt_kern_flag & MNTK_UNMOUNT) != 0 ||
 	    (mp->mnt_flag & MNT_UPDATE) != 0 ||
 	    !TAILQ_EMPTY(&mp->mnt_uppers)) {
+		/*
+		 * The last anchor's release of an anonymous mount (which is
+		 * never updated and has no uppers) beside another unmount:
+		 * EINPROGRESS, and the caller's reference is handed back for
+		 * its wait for that unmount (vfs_anon_release()), which cannot
+		 * be here, under the op and write references.
+		 */
+		if ((flags & MNT_BYCAP) != 0 &&
+		    (mp->mnt_kern_flag & MNTK_UNMOUNT) != 0) {
+			MNT_REF(mp);
+			error = EINPROGRESS;
+		} else
+			error = EBUSY;
 		dounmount_cleanup(mp, coveredvp, 0, !coveredrec);
-		return (EBUSY);
+		return (error);
 	}
 	mp->mnt_kern_flag |= MNTK_UNMOUNT;
 	rootvp = vfs_cache_root_clear(mp);

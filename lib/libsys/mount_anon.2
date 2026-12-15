@@ -374,13 +374,13 @@ The sysctl
 .Va vfs.anon_mounts
 counts the anonymous mounts on the mount list, of every type, and
 .Va vfs.anon_orphans
-those left listed after their last anchor closed because the forced unmount
-failed: the file system refused it, or an unmount by file system ID was in
-progress and then failed.
+those left listed after their last anchor closed because the file system
+refused the forced unmount.
 Such a mount stays until the next forced unmount by any route, at the latest
 at shutdown.
-The count may also include, for a moment, a mount whose competing unmount is
-completing.
+When the last anchor closes while another unmount of the mount is in
+progress, the close waits for that unmount to end, and unmounts the file
+system itself if it failed.
 .Pp
 Two routes reach an anonymous mount today besides its anchor.
 A process that holds a descriptor inside it can make a file handle
