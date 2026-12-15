@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 11, 2026
+.Dd December 14, 2026
 .Dt MOUNT_ANON 2
 .Os
 .Sh NAME
@@ -129,8 +129,10 @@ lists as
 .Dq anonymous ;
 .Fa fstype
 is looked up among the loaded types and never loads a module.
-Today this is
-.Xr tmpfs 4 .
+Today these are
+.Xr tmpfs 4
+and
+.Xr nullfs 4 .
 .Pp
 .Fa iov
 and
@@ -181,10 +183,126 @@ and
 which take effect only for a caller whose real user ID is 0.
 Otherwise the root directory belongs to the caller's user and group, with mode
 0700.
+For
+.Xr nullfs 4
+the options are
+.Dq cache ,
+.Dq nocache ,
+.Dq unixbypass ,
+.Dq nounixbypass
+and
+.Dq privlocks ,
+as for
+.Xr mount_nullfs 8 ;
+.Dq privlocks
+needs a read-only mount.
 .Pp
 .Fa lowerfd
 must be \-1 for
 .Xr tmpfs 4 .
+For
+.Xr nullfs 4
+it is the lower directory, never a path: a descriptor for a directory, with
+at least the
+.Dv CAP_LOOKUP
+and
+.Dv CAP_FSTAT
+rights
+.Pq Xr rights 4 .
+The mount is a view of that directory, as a
+.Xr mount_nullfs 8
+mount of it would be, with
+.Dq [anon]
+for its mount-from name.
+A lower directory inside an anonymous mount is refused, since nothing stacks on
+one.
+The anchor is never looser than
+.Fa lowerfd :
+it gets the same rights and
+.Xr ioctl 2
+and
+.Xr fcntl 2
+limits
+.Pq Xr cap_rights_limit 2 ,
+the same transfer, close-on-exec and close-on-fork states and transfer
+ceiling
+.Pq Xr cap_xfer_limit 2 ,
+the capability-mode flags
+.Po
+.Xr cap_lookup_capmode 2 ,
+.Xr cap_mmap_capmode 2
+.Pc ,
+and
+.Dv O_RESOLVE_BENEATH
+if
+.Fa lowerfd
+has it, so descriptors opened through it are limited as those opened through
+.Fa lowerfd
+are.
+Its rights carry over even when they are not full, so outside capability mode
+the anchor is stricter than a reopen of
+.Fa lowerfd
+with
+.Dv O_EMPTY_PATH .
+A
+.Fa lowerfd
+that only capability mode may use for lookups
+.Pq Xr cap_lookup_capmode 2
+is refused outside capability mode, as it is as the start of a lookup; in
+capability mode the anchor keeps the flag.
+A
+.Fa lowerfd
+whose file system was forcibly unmounted, or that was revoked, is refused.
+If
+.Fa lowerfd
+lacks any right that writes
+.Po
+.Dv CAP_WRITE ,
+.Dv CAP_CREATE ,
+.Dv CAP_FTRUNCATE ,
+.Dv CAP_MKDIRAT ,
+.Dv CAP_MKFIFOAT ,
+.Dv CAP_MKNODAT ,
+.Dv CAP_SYMLINKAT ,
+.Dv CAP_BINDAT ,
+.Dv CAP_LINKAT_SOURCE ,
+.Dv CAP_LINKAT_TARGET ,
+.Dv CAP_RENAMEAT_SOURCE ,
+.Dv CAP_RENAMEAT_TARGET ,
+.Dv CAP_UNLINKAT ,
+.Dv CAP_FCHMOD ,
+.Dv CAP_FCHOWN ,
+.Dv CAP_FCHFLAGS ,
+.Dv CAP_FUTIMES ,
+.Dv CAP_EXTATTR_SET ,
+.Dv CAP_EXTATTR_DELETE ,
+.Dv CAP_ACL_SET ,
+.Dv CAP_ACL_DELETE
+.Pc ,
+the mount is read-only, as with
+.Dv MOUNT_ANON_RDONLY .
+.Pp
+A view is a stacked mount of its lower file system: while it exists, an
+.Xr unmount 2
+of the lower file system fails with
+.Er EBUSY ,
+even when forced, unless the
+.Va vfs.recursive_forced_unmount
+sysctl is set; then a forced unmount of the lower first unmounts the view, and
+its anchor gives the answers of a forcibly unmounted file system.
+The lower directory need not be under the caller's root: a jailed caller
+allowed to mount
+.Xr nullfs 4
+that holds a descriptor for a directory outside its jail, passed to it by
+another process, can make a view of it, and while the view exists plain and
+forced unmounts of that host file system fail with
+.Er EBUSY
+unless
+.Va vfs.recursive_forced_unmount
+is set.
+A path
+.Xr nullfs 4
+mount from the jail can do that only to file systems under its root.
 .Pp
 .Fa flags
 is zero or more of:
@@ -231,7 +349,12 @@ A thread of a process attached to a
 controller is refused, since the controller has no path to consult.
 .Pp
 The anchor is a directory descriptor opened for reading, with the default
-descriptor rights and states;
+descriptor rights and states for
+.Xr tmpfs 4
+and those of
+.Fa lowerfd
+for
+.Xr nullfs 4 ;
 .Xr procstat 1
 lists it with the
 .Dq anon_anchor
@@ -293,6 +416,30 @@ controller.
 .It Bq Er EINVAL
 .Fa lowerfd
 is not \-1 for a type that takes no lower directory.
+.It Bq Er EBADF
+.Fa lowerfd
+is not a valid descriptor, for a type that takes a lower directory, or was
+closed or replaced during the call, or is still being opened.
+.It Bq Er ENOTCAPABLE
+.Fa lowerfd
+lacks
+.Dv CAP_LOOKUP
+or
+.Dv CAP_FSTAT ,
+or may be used for lookups only in capability mode
+.Pq Xr cap_lookup_capmode 2
+and the caller is not in capability mode.
+.It Bq Er EINVAL
+.Fa lowerfd
+is not a vnode, such as a socket or a
+.Xr dq 4
+served descriptor.
+.It Bq Er ENOENT
+.Fa lowerfd
+is a directory of a file system that was forcibly unmounted, or was revoked.
+.It Bq Er ENOTDIR
+.Fa lowerfd
+is not a directory.
 .It Bq Er EFAULT
 .Fa iov
 or an option it names points outside the process's allocated address space.
@@ -305,6 +452,16 @@ required option is missing or out of range.
 .It Bq Er ENOSPC
 The file system refused the mount
 .Pq for Xr tmpfs 4 , too little memory .
+.It Bq Er ENOENT
+For
+.Xr nullfs 4 ,
+the lower directory is inside an anonymous mount, or its file system is being
+unmounted during the call.
+.It Bq Er EINVAL
+For
+.Xr nullfs 4 ,
+.Dq privlocks
+on a mount that is not read-only.
 .It Bq Er ENOENT
 The mount was unmounted by another route
 .Pq a forced unmount by file system ID, or shutdown
@@ -323,14 +480,19 @@ policy may refuse the mount with its own error, after the options are checked.
 .Sh SEE ALSO
 .Xr lsvfs 1 ,
 .Xr procstat 1 ,
+.Xr cap_rights_limit 2 ,
+.Xr cap_xfer_limit 2 ,
 .Xr close 2 ,
 .Xr nmount 2 ,
 .Xr unmount 2 ,
 .Xr capsicum 4 ,
 .Xr dq 4 ,
+.Xr nullfs 4 ,
+.Xr rights 4 ,
 .Xr tmpfs 4 ,
 .Xr jail 8 ,
-.Xr mount 8
+.Xr mount 8 ,
+.Xr mount_nullfs 8
 .Sh HISTORY
 The
 .Fn mount_anon

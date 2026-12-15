@@ -36,6 +36,8 @@
  * SUCH DAMAGE.
  */
 
+#include "opt_capsicum.h"
+
 #include <sys/param.h>
 #include <sys/conf.h>
 #include <sys/smp.h>
@@ -103,6 +105,7 @@ SDT_PROBE_DEFINE3(vfs, anon, , release, "struct mount_anchor *",
 SDT_PROBE_DEFINE2(vfs, anon, , unlink, "struct mount *",
     "struct mount_anchor *");
 SDT_PROBE_DEFINE2(vfs, anon, , unmount__failed, "struct mount *", "int");
+SDT_PROBE_DECLARE(capsicum, , , lookup__capmode__deny);
 
 static u_int	vfs_anon_mounts;
 SYSCTL_UINT(_vfs, OID_AUTO, anon_mounts, CTLFLAG_RD, &vfs_anon_mounts, 0,
@@ -757,6 +760,7 @@ vfs_mount_alloc(struct vnode *vp, struct vfsconf *vfsp, const char *fspath,
 	mp->mnt_taskqueue_flags = 0;
 	mp->mnt_unmount_retries = 0;
 	mp->mnt_anchor = NULL;
+	mp->mnt_anon_lower = NULL;
 	return (mp);
 }
 
@@ -806,6 +810,7 @@ vfs_mount_destroy(struct mount *mp)
 	KASSERT(TAILQ_EMPTY(&mp->mnt_uppers), ("mnt_uppers"));
 	KASSERT(TAILQ_EMPTY(&mp->mnt_notify), ("mnt_notify"));
 	KASSERT(mp->mnt_anchor == NULL, ("mnt_anchor"));
+	KASSERT(mp->mnt_anon_lower == NULL, ("mnt_anon_lower"));
 	MPPASS(mp->mnt_nvnodelistsize == 0, mp);
 	MPPASS(mp->mnt_lazyvnodelistsize == 0, mp);
 	MPPASS(mp->mnt_lockref == 0, mp);
@@ -1478,12 +1483,20 @@ vfs_domount_first(
  * descriptor on the mount root is the only way in, and nothing can be
  * stacked over it (vfs_register_upper_from_vp()).
  *
- * The type is looked up without loading a module: a capability-mode caller
- * of mount_anon(2) must not reach the linker, and the only other caller,
- * TrustedZFS, runs inside its loaded module.  The mount emits the events a
- * path mount emits, in the same order (VQ_MOUNT, vfs_mounted with the root
- * vnode locked, devctl MOUNT), so observers see the pair the unmount
- * completes.
+ * The caller looks the type up without loading a module (vfs_byname()): a
+ * capability-mode caller of mount_anon(2) must not reach the linker, and the
+ * only other caller, TrustedZFS, runs inside its loaded module.  vfsp's
+ * reference becomes the mount's (vfs_mount_destroy() drops it, on failure
+ * too), so an error returned here is the mount's own, never a lookup's.
+ * The mount emits the events a path mount emits, in the same order
+ * (VQ_MOUNT, vfs_mounted with the root vnode locked, devctl MOUNT), so
+ * observers see the pair the unmount completes.
+ *
+ * lowervp is the lower directory of a type that stacks (nullfs from
+ * mount_anon(2)), never a path: VFS_MOUNT finds it in mnt_anon_lower, set
+ * only around the call.  The caller holds it (by the file it came from)
+ * across the call; the file system takes its own reference.  NULL for any
+ * other type.
  *
  * On success the option list becomes mp->mnt_opt; on failure it is left to
  * the caller, which may read the file system's "errmsg" from it.  The mount
@@ -1496,18 +1509,13 @@ vfs_domount_first(
  * admission evaluates it before VFS_MOUNT or publication.
  */
 static int
-vfs_mount_anon_common(struct thread *td, const char *fstype,
+vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
     struct vfsoptlist *opts, uint64_t mntflags, struct ucred *actor_cred,
-    struct mount_anchor *ma, struct mount **mpp)
+    struct vnode *lowervp, struct mount_anchor *ma, struct mount **mpp)
 {
-	struct vfsconf *vfsp;
 	struct mount *mp;
 	struct vnode *rootvp;
 	int error;
-
-	vfsp = vfs_byname(fstype);
-	if (vfsp == NULL)
-		return (ENODEV);
 
 	mp = vfs_mount_alloc(NULL, vfsp, VFS_ANON_FSPATH, td->td_ucred);
 	mp->mnt_kern_flag |= MNTK_ANON;
@@ -1520,8 +1528,11 @@ vfs_mount_anon_common(struct thread *td, const char *fstype,
 #ifdef MAC
 	error = mac_mount_check_mount_anon(actor_cred, mp);
 #endif
-	if (error == 0)
+	if (error == 0) {
+		mp->mnt_anon_lower = lowervp;
 		error = vfs_mount_exempt(mp);
+		mp->mnt_anon_lower = NULL;
+	}
 	if (error != 0) {
 		mp->mnt_optnew = NULL;	/* the caller's again */
 		vfs_unbusy(mp);		/* vfs_mount_alloc busies the mount */
@@ -1589,16 +1600,23 @@ vfs_mount_anon_common(struct thread *td, const char *fstype,
  * caller owns, and no record (mnt_anchor stays NULL), so dounmount() treats
  * it as it always did.  Only MNT_UPDATEMASK flags are taken from mntflags.
  * The caller owns the option list on entry and must not free it afterwards:
- * on success it becomes mp->mnt_opt, and on failure it is freed here.
+ * on success it becomes mp->mnt_opt, and on failure it is freed here.  A
+ * type that is not loaded is ENODEV.
  */
 int
 vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
     uint64_t mntflags, struct ucred *actor_cred, struct mount **mpp)
 {
+	struct vfsconf *vfsp;
 	int error;
 
-	error = vfs_mount_anon_common(td, fstype, opts,
-	    mntflags & MNT_UPDATEMASK, actor_cred, NULL, mpp);
+	vfsp = vfs_byname(fstype);
+	if (vfsp == NULL) {
+		vfs_freeopts(opts);
+		return (ENODEV);
+	}
+	error = vfs_mount_anon_common(td, vfsp, opts,
+	    mntflags & MNT_UPDATEMASK, actor_cred, NULL, NULL, mpp);
 	if (error != 0)
 		vfs_freeopts(opts);
 	return (error);
@@ -1616,12 +1634,15 @@ vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
  * MNT_RDONLY and the MNT_UPDATEMASK flags are taken from mntflags; the
  * caller passes the matching "ro" option (the file system reads either).
  * On success the option list becomes the mount's; on failure the caller
- * keeps it (for "errmsg") and frees it.
+ * keeps it (for "errmsg") and frees it.  vfsp is the type the caller looked
+ * up (vfs_byname()); its reference is consumed on every return.  lowervp
+ * is the lower directory of a type that stacks, held by the caller across
+ * the call, else NULL (vfs_mount_anon_common()).
  */
 int
-vfs_mount_anon_anchored(struct thread *td, const char *fstype,
+vfs_mount_anon_anchored(struct thread *td, struct vfsconf *vfsp,
     struct vfsoptlist *opts, uint64_t mntflags, struct ucred *actor_cred,
-    struct mount_anchor **map)
+    struct vnode *lowervp, struct mount_anchor **map)
 {
 	struct mount_anchor *ma;
 	struct mount *mp;
@@ -1632,8 +1653,9 @@ vfs_mount_anon_anchored(struct thread *td, const char *fstype,
 	ma->ma_anchors = 1;
 	/* The provisional anchor's reference and the mount link's. */
 	refcount_init(&ma->ma_refs, 2);
-	error = vfs_mount_anon_common(td, fstype, opts,
-	    mntflags & (MNT_UPDATEMASK | MNT_RDONLY), actor_cred, ma, &mp);
+	error = vfs_mount_anon_common(td, vfsp, opts,
+	    mntflags & (MNT_UPDATEMASK | MNT_RDONLY), actor_cred, lowervp, ma,
+	    &mp);
 	if (error != 0) {
 		mtx_destroy(&ma->ma_mtx);
 		free(ma, M_MOUNT);
@@ -1889,6 +1911,11 @@ vfs_anon_anchor(struct thread *td, struct mount_anchor *ma,
 		goto drop;
 	}
 	fp->f_vnode = vp;
+	/*
+	 * The root is a directory, and no VOP_OPEN installs fileops on one
+	 * (devfs does for VCHR, tmpfs and pseudofs snapshots for VREG,
+	 * fifofs for VFIFO); nullfs passes the open to its lower.
+	 */
 	MPASS(fp->f_ops == &badfileops);
 	finit_vnode(fp, FREAD, ma, &vfs_anon_fileops);
 	VOP_UNLOCK(vp);
@@ -1936,6 +1963,7 @@ struct mount_anon_type {
 	const char * const	*mat_opts;
 	const char		*mat_required;	/* the size option */
 	off_t			 mat_required_max; /* largest that is a limit */
+	bool			 mat_lower;	/* takes lowerfd */
 };
 
 static const char * const mount_anon_tmpfs_opts[] = {
@@ -1945,10 +1973,130 @@ static const char * const mount_anon_tmpfs_opts[] = {
 	NULL
 };
 
+static const char * const mount_anon_nullfs_opts[] = {
+	"cache", "nocache", "unixbypass", "nounixbypass", "privlocks",
+	NULL
+};
+
 static const struct mount_anon_type mount_anon_types[] = {
 	/* tmpfs reads 0, and anything above OFF_MAX - PAGE_SIZE, as no limit. */
-	{ "tmpfs", mount_anon_tmpfs_opts, "size", OFF_MAX - PAGE_SIZE },
+	{ "tmpfs", mount_anon_tmpfs_opts, "size", OFF_MAX - PAGE_SIZE, false },
+	{ "nullfs", mount_anon_nullfs_opts, NULL, 0, true },
 };
+
+/*
+ * A nullfs view's lower directory, from lowerfd, and the anchor it gives:
+ * never looser than lowerfd (the derived-descriptor rule, design 2.4).
+ */
+struct mount_anon_lower {
+	struct file		*ml_fp;		/* holds the lower vnode */
+	struct filecaps		 ml_caps;	/* lowerfd's rights and limits */
+	struct filecaps		 ml_xcaps;	/* lowerfd's transfer ceiling */
+	struct fdinstall_prop	 ml_prop;	/* lowerfd's Boundary states */
+	int			 ml_oflags;	/* O_RESOLVE_BENEATH, if lowerfd's */
+	bool			 ml_rdonly;	/* a write-set right is missing */
+};
+
+/*
+ * Take lowerfd, checked in the order a lookup start is checked
+ * (fgetvp_lookup_start()): CAP_LOOKUP and CAP_FSTAT (ENOTCAPABLE), a file
+ * still being opened (EBADF), the capability-mode lookup flag outside
+ * capability mode (ENOTCAPABLE: the view would let a process outside
+ * capability mode list and open what the flag reserves for one), then a
+ * vnode (EINVAL otherwise) that is alive (ENOENT once its file system was
+ * forcibly unmounted or it was revoked) and a directory (ENOTDIR).
+ *
+ * The entry is then read as an O_EMPTY_PATH reopen reads it: the rights
+ * and ioctl/fcntl limits with the file (fget_cap()), the Boundary states,
+ * the capability-mode flags and the transfer ceiling with the identity
+ * check (fdprop_reopen(), EBADF if the entry no longer holds the file).
+ * The anchor is a vnode like lowerfd, so all of these carry over as they
+ * are, and UF_RESOLVE_BENEATH (both are directories) as O_RESOLVE_BENEATH.
+ * The rights carry over whether or not they are full, so outside
+ * capability mode the anchor is stricter than a reopen, which carries them
+ * only for a strictly relative lookup (design 2.4 item 3).
+ *
+ * Lacking any right of the write set makes the view read-only (design
+ * 2.2(5)): the file system then refuses what the rights would refuse on
+ * every descriptor derived from the anchor, and more (extended attributes,
+ * ACLs and labels of a read-only nullfs).
+ */
+static int
+mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
+{
+	cap_rights_t rights;
+	struct file *fp;
+	struct vnode *vp;
+	int error;
+	uint8_t fdflags;
+
+	bzero(ml, sizeof(*ml));
+	error = fget_cap(td, lowerfd, cap_rights_init(&rights, CAP_LOOKUP,
+	    CAP_FSTAT), &fdflags, &fp, &ml->ml_caps);
+	if (error != 0) {
+		filecaps_free(&ml->ml_caps);
+		return (error);
+	}
+	vp = fp->f_vnode;
+	if (fp->f_ops == &badfileops) {
+		error = EBADF;
+		goto bad;
+	}
+#ifdef CAPABILITY_MODE
+	if ((fdflags & UF_LOOKUP_CAPMODE) != 0 && !IN_CAPABILITY_MODE(td)) {
+		SDT_PROBE6(capsicum, , , lookup__capmode__deny, lowerfd,
+		    td->td_proc->p_pid, td->td_ucred, 0, 0, ENOTCAPABLE);
+		error = ENOTCAPABLE;
+		goto bad;
+	}
+#endif
+	if (vp == NULL)
+		error = EINVAL;
+	else if (VN_IS_DOOMED(vp))
+		error = ENOENT;
+	else if (vp->v_type != VDIR)
+		error = ENOTDIR;
+	if (error != 0)
+		goto bad;
+	if (AUDITING_TD(td)) {
+		vn_lock(vp, LK_SHARED | LK_RETRY);
+		AUDIT_ARG_VNODE1(vp);
+		VOP_UNLOCK(vp);
+	}
+	error = fdprop_reopen(td->td_proc->p_fd, lowerfd, fp, &ml->ml_prop,
+	    &ml->ml_xcaps);
+	if (error != 0)
+		goto bad;
+	ml->ml_fp = fp;
+	if ((fdflags & UF_RESOLVE_BENEATH) != 0)
+		ml->ml_oflags = O_RESOLVE_BENEATH;
+	ml->ml_rdonly = !cap_rights_contains(&ml->ml_caps.fc_rights,
+	    cap_rights_init(&rights, CAP_WRITE, CAP_CREATE, CAP_FTRUNCATE,
+	    CAP_MKDIRAT, CAP_MKFIFOAT, CAP_MKNODAT, CAP_SYMLINKAT,
+	    CAP_BINDAT, CAP_LINKAT_SOURCE, CAP_LINKAT_TARGET,
+	    CAP_RENAMEAT_SOURCE, CAP_RENAMEAT_TARGET, CAP_UNLINKAT,
+	    CAP_FCHMOD, CAP_FCHOWN, CAP_FCHFLAGS, CAP_FUTIMES,
+	    CAP_EXTATTR_SET, CAP_EXTATTR_DELETE, CAP_ACL_SET,
+	    CAP_ACL_DELETE));
+	return (0);
+bad:
+	filecaps_free(&ml->ml_caps);
+	filecaps_free(&ml->ml_xcaps);
+	fdrop(fp, td);
+	return (error);
+}
+
+static void
+mount_anon_lower_done(struct thread *td, struct mount_anon_lower *ml)
+{
+
+	if (ml->ml_fp != NULL)
+		fdrop(ml->ml_fp, td);
+	ml->ml_fp = NULL;
+	/* Empty once the anchor install has taken them. */
+	filecaps_free(&ml->ml_caps);
+	filecaps_free(&ml->ml_xcaps);
+}
 
 /*
  * Only the type's own options: the generic flag names vfs_donmount()
@@ -2034,6 +2182,7 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
     u_int iovcnt, int lowerfd, int flags)
 {
 	const struct mount_anon_type *mat;
+	struct mount_anon_lower ml;
 	struct mount_anchor *ma;
 	struct vfsoptlist *opts;
 	struct vfsconf *vfsp;
@@ -2041,14 +2190,18 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	char fstype[MFSNAMELEN], *errmsg;
 	uint64_t mntflags;
 	u_int i;
-	int error, errmsg_len, errmsg_pos, fd, prison_flag;
-	bool anon;
+	int error, errmsg_len, errmsg_pos, fd, oflags;
 
+	bzero(&ml, sizeof(ml));
 	AUDIT_ARG_FFLAGS(flags);
 	if ((flags & ~MOUNT_ANON_FLAGS) != 0)
 		return (EINVAL);
 
-	/* The type: no module load, and only one built for it. */
+	/*
+	 * The type: no module load, and only one built for it.  The
+	 * reference is kept for the mount, which consumes it, so the type
+	 * cannot go between this check and the mount.
+	 */
 	error = copyinstr(ufstype, fstype, sizeof(fstype), NULL);
 	if (error == ENAMETOOLONG)
 		return (EOPNOTSUPP);
@@ -2058,15 +2211,15 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	vfsp = vfs_byname(fstype);
 	if (vfsp == NULL)
 		return (EOPNOTSUPP);
-	anon = (vfsp->vfc_flags & VFCF_ANON) != 0;
-	prison_flag = vfsp->vfc_prison_flag;
-	vfs_unref_vfsconf(vfsp);
 	mat = NULL;
-	for (i = 0; anon && i < nitems(mount_anon_types); i++)
+	for (i = 0; (vfsp->vfc_flags & VFCF_ANON) != 0 &&
+	    i < nitems(mount_anon_types); i++)
 		if (strcmp(fstype, mount_anon_types[i].mat_name) == 0)
 			mat = &mount_anon_types[i];
-	if (mat == NULL)
-		return (EOPNOTSUPP);
+	if (mat == NULL) {
+		error = EOPNOTSUPP;
+		goto out;
+	}
 
 	/*
 	 * Always the mount privilege: vfs.usermount is not consulted.  A
@@ -2075,19 +2228,36 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	 */
 	error = priv_check(td, PRIV_VFS_MOUNT);
 	if (error != 0)
-		return (error);
-	if (jailed(td->td_ucred) && !prison_allow(td->td_ucred, prison_flag))
-		return (EPERM);
+		goto out;
+	if (jailed(td->td_ucred) &&
+	    !prison_allow(td->td_ucred, vfsp->vfc_prison_flag)) {
+		error = EPERM;
+		goto out;
+	}
 	/*
 	 * A dq-attached caller's path mounts are consulted on their paths
 	 * (vfs_donmount_dqres()); this one has none and would create a
 	 * namespace root its controller never saw.  Fail closed.
 	 */
-	if (DQRES_ATTACHED_TD(td))
-		return (EPERM);
-	/* tmpfs has no lower directory. */
-	if (lowerfd != -1)
-		return (EINVAL);
+	if (DQRES_ATTACHED_TD(td)) {
+		error = EPERM;
+		goto out;
+	}
+	/*
+	 * The lower directory of a type that stacks (nullfs), whose rights
+	 * may make the mount read-only; -1 for any other type (tmpfs).
+	 */
+	if (mat->mat_lower) {
+		AUDIT_ARG_FD(lowerfd);
+		error = mount_anon_lower(td, lowerfd, &ml);
+		if (error != 0)
+			goto out;
+		if (ml.ml_rdonly)
+			flags |= MOUNT_ANON_RDONLY;
+	} else if (lowerfd != -1) {
+		error = EINVAL;
+		goto out;
+	}
 
 	/*
 	 * The options, and "errmsg", the user buffer an error message is
@@ -2098,15 +2268,17 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		opts = malloc(sizeof(*opts), M_MOUNT, M_WAITOK);
 		TAILQ_INIT(opts);
 	} else {
-		if ((iovcnt & 1) != 0)
-			return (EINVAL);
+		if ((iovcnt & 1) != 0) {
+			error = EINVAL;
+			goto out;
+		}
 		error = copyinuio(iovp, iovcnt, &auio);
 		if (error != 0)
-			return (error);
+			goto out;
 		error = vfs_buildopts(auio, &opts);
 		if (error != 0) {
 			freeuio(auio);
-			return (error);
+			goto out;
 		}
 	}
 	errmsg = NULL;
@@ -2117,12 +2289,20 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	error = mount_anon_checkopts(mat, opts, errmsg, errmsg_len);
 	if (error == 0) {
 		mntflags = mount_anon_flags(flags, opts);
-		/* MAC admission and VFS_MOUNT; on success opts are the mount's. */
-		error = vfs_mount_anon_anchored(td, fstype, opts, mntflags,
-		    td->td_ucred, &ma);
-		/* The type was unloaded since it was looked up above. */
-		if (error == ENODEV)
-			error = EOPNOTSUPP;
+		/*
+		 * MAC admission and VFS_MOUNT; on success opts are the
+		 * mount's.  The type's reference is consumed either way, so
+		 * an error here is the mount's own.
+		 */
+		error = vfs_mount_anon_anchored(td, vfsp, opts, mntflags,
+		    td->td_ucred, ml.ml_fp != NULL ? ml.ml_fp->f_vnode : NULL,
+		    &ma);
+		vfsp = NULL;
+	}
+	/* The view holds its lower now. */
+	if (ml.ml_fp != NULL) {
+		fdrop(ml.ml_fp, td);
+		ml.ml_fp = NULL;
 	}
 	if (error != 0) {
 		if (errmsg_pos != -1 && errmsg_len > 0 && errmsg != NULL &&
@@ -2134,16 +2314,23 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		vfs_freeopts(opts);
 		if (auio != NULL)
 			freeuio(auio);
-		return (error);
+		goto out;
 	}
 	if (auio != NULL)
 		freeuio(auio);
-	error = vfs_anon_anchor(td, ma, NULL, NULL, NULL,
-	    (flags & MOUNT_ANON_CLOEXEC) != 0 ? O_CLOEXEC : 0, &fd);
-	if (error != 0)
-		return (error);
-	td->td_retval[0] = fd;
-	return (0);
+	oflags = (flags & MOUNT_ANON_CLOEXEC) != 0 ? O_CLOEXEC : 0;
+	if (mat->mat_lower)
+		error = vfs_anon_anchor(td, ma, &ml.ml_caps, &ml.ml_prop,
+		    &ml.ml_xcaps, oflags | ml.ml_oflags, &fd);
+	else
+		error = vfs_anon_anchor(td, ma, NULL, NULL, NULL, oflags, &fd);
+	if (error == 0)
+		td->td_retval[0] = fd;
+out:
+	if (vfsp != NULL)
+		vfs_unref_vfsconf(vfsp);
+	mount_anon_lower_done(td, &ml);
+	return (error);
 }
 
 int

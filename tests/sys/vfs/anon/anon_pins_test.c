@@ -605,6 +605,43 @@ ATF_TC_BODY(am13_unionfs_over_zfs_anon, tc)
 	ATF_CHECK(!anon_listed(&fsid, NULL));
 }
 
+/*
+ * AM-13, anonymous form, over a TrustedZFS anonymous mount (AM2): an
+ * anonymous nullfs whose lower is the root or a directory of an anonymous
+ * ZFS mount is ENOENT, and the root descriptor's close still unmounts.
+ */
+ANON_ZFS_CASE(am13_anon_nullfs_over_zfs_anon,
+    "AM-13: mount_anon(nullfs) over an anonymous ZFS mount is ENOENT");
+ATF_TC_BODY(am13_anon_nullfs_over_zfs_anon, tc)
+{
+	char ds[256];
+	fsid_t fsid;
+	int d, dirfd, error, fd, zfd;
+
+	anon_zfs_setup(tc, ds, sizeof(ds));
+	dirfd = anon_zfs_claim(ds, &zfd);
+	anon_fsid_of(dirfd, &fsid);
+	ATF_REQUIRE(mkdirat(dirfd, "d", 0755) == 0);
+	d = openat(dirfd, "d", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(d >= 0);
+	fd = mount_anon("nullfs", NULL, 0, d, 0);
+	error = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	ATF_CHECK_EQ_MSG(ENOENT, error, "nullfs over a directory of the "
+	    "anonymous ZFS mount: %s", strerror(error));
+	fd = mount_anon("nullfs", NULL, 0, dirfd, 0);
+	error = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	ATF_CHECK_EQ_MSG(ENOENT, error, "nullfs over the anonymous ZFS root: "
+	    "%s", strerror(error));
+	close(d);
+	close(zfd);
+	close(dirfd);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+}
+
 /* AP-H1b (stays).  No path mount on a directory in an anonymous mount. */
 ANON_ZFS_CASE(aph1b_nmount_inside_anon,
     "AP-H1b: nmount on a directory inside an anonymous mount is ENOENT");
@@ -748,33 +785,66 @@ apm1_by_name(int *dirfdp, int *zfdp, const fsid_t *fsid, bool *gone)
  * AP-M1 (flipped in AM1).  unmount(2) by name never finds an anonymous
  * mount: "[anon]" is a label, not a name, so the call is EINVAL as for any
  * non-mount point and the mount stays.  On dev it found the last "[anon]"
- * mount listed and a forced unmount took it.
+ * mount listed and a forced unmount took it.  Other anonymous mounts the
+ * guest has (a TrustedZFS store started at boot) are a baseline: the case
+ * needs only that its own mount is the last "[anon]" listed, the one the
+ * dev search takes, and that the others are still there at its end
+ * (review 2 of AM1, N2).
  */
+static bool
+anon_last_listed(const fsid_t *fsid)
+{
+	struct statfs *sfs;
+	int i, last, n;
+	bool mine;
+
+	n = getfsstat(NULL, 0, MNT_NOWAIT);
+	ATF_REQUIRE(n > 0);
+	sfs = calloc(n + 16, sizeof(*sfs));
+	ATF_REQUIRE(sfs != NULL);
+	n = getfsstat(sfs, (long)(n + 16) * sizeof(*sfs), MNT_NOWAIT);
+	ATF_REQUIRE(n > 0);
+	for (last = -1, i = 0; i < n; i++)
+		if (strcmp(sfs[i].f_mntonname, ANON_FSPATH) == 0)
+			last = i;
+	mine = last != -1 &&
+	    memcmp(&sfs[last].f_fsid, fsid, sizeof(*fsid)) == 0;
+	free(sfs);
+	return (mine);
+}
+
 ANON_ZFS_CASE(apm1_unmount_by_name,
     "AP-M1: unmount(\"[anon]\") is EINVAL and leaves the anonymous mount");
 ATF_TC_BODY(apm1_unmount_by_name, tc)
 {
 	char ds[256];
 	fsid_t fsid;
-	int dirfd, error, zfd;
+	int base, dirfd, error, zfd;
 	bool gone;
 
+	base = anon_count();
 	anon_zfs_setup(tc, ds, sizeof(ds));
 	dirfd = anon_zfs_claim(ds, &zfd);
 	anon_fsid_of(dirfd, &fsid);
-	ATF_REQUIRE_EQ_MSG(1, anon_count(),
-	    "the pin needs the guest's only anonymous mount");
+	ATF_REQUIRE_EQ_MSG(base + 1, anon_count(),
+	    "another anonymous mount came or went during the claim");
+	ATF_REQUIRE_MSG(anon_last_listed(&fsid),
+	    "the case's mount is not the last anonymous mount listed");
 	error = apm1_by_name(&dirfd, &zfd, &fsid, &gone);
 	ATF_CHECK_MSG(!gone, "unmount by name took the anonymous mount");
 	ATF_CHECK_EQ_MSG(EINVAL, error, "unmount(\"[anon]\"): %s",
 	    strerror(error));
-	if (!gone)
+	if (!gone) {
 		ATF_CHECK(anon_listed(&fsid, NULL));
+		ATF_CHECK_EQ(base + 1, anon_count());
+	}
 	if (zfd != -1)
 		close(zfd);
 	if (dirfd != -1)
 		close(dirfd);
 	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ_MSG(base, anon_count(),
+	    "the guest's other anonymous mounts changed");
 }
 
 /*
@@ -942,6 +1012,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, apn1_path_mounts);
 	ATF_TP_ADD_TC(tp, aph1a_nullfs_over_anon);
 	ATF_TP_ADD_TC(tp, am13_unionfs_over_zfs_anon);
+	ATF_TP_ADD_TC(tp, am13_anon_nullfs_over_zfs_anon);
 	ATF_TP_ADD_TC(tp, aph1b_nmount_inside_anon);
 	ATF_TP_ADD_TC(tp, aph1c_update_reaches_anon);
 	ATF_TP_ADD_TC(tp, apm1_unmount_by_name);
