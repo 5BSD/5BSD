@@ -166,6 +166,14 @@ kyua_vars=${KYUA_VARS:-}
 # the guest clock must agree with the host and the measured reserve can vary.
 # EXTRA_DIR: a host directory whose regular files are installed executable in
 # the guest under /root/vm-extra.d (for example legacy latency benches).
+# SHUTDOWN_SCRIPT: a host shell script run as root in the guest after the
+#   results are exported, in place of the standard poweroff, for tests of a
+#   shutdown path (a reboot(2) without the world stop, for example).  It is
+#   the shutdown, not a step: no deadline but the run's own.  It must print
+#   a line SHUTDOWN_SCRIPT_PASS once its own checks pass and then power the
+#   guest off itself; if it returns, the standard poweroff follows and the
+#   run is not clean.  A kernel that hangs in the shutdown ends at the run
+#   deadline, not clean.
 # REROOT=1 (with PLANE_OFF=1, KERNEL_TIER=test and EXTRA_SCRIPT): the reroot
 #   stage.  The extra script runs twice, with VM_REROOT=before on the plane-off
 #   boot and, once it exits 0, the guest reroots into Capsule as PID 1 with
@@ -201,6 +209,8 @@ extra_script=${EXTRA_SCRIPT:-}
 [ -z "$extra_script" ] || [ -f "$extra_script" ] || die "no such EXTRA_SCRIPT: $extra_script"
 extra_dir=${EXTRA_DIR:-}
 [ -z "$extra_dir" ] || [ -d "$extra_dir" ] || die "no such EXTRA_DIR: $extra_dir"
+shutdown_script=${SHUTDOWN_SCRIPT:-}
+[ -z "$shutdown_script" ] || [ -f "$shutdown_script" ] || die "no such SHUTDOWN_SCRIPT: $shutdown_script"
 # --- reroot request (tests/vm-provider-reroot.sh runs this block)
 reroot=${REROOT:-0}
 case $reroot in 0|1) ;; *) die "REROOT must be 0 or 1";; esac
@@ -561,6 +571,7 @@ case ${RACCT_TUNABLE_ZERO:-0} in
 esac
 [ -z "${LOADER_EXTRA:-}" ] || printf '%s\n' "$LOADER_EXTRA" >> "$x/loader.conf"
 if [ -n "$extra_script" ]; then cp "$extra_script" "$x/extra.sh"; else : > "$x/extra.sh"; fi
+if [ -n "$shutdown_script" ]; then cp "$shutdown_script" "$x/shutdown.sh"; else : > "$x/shutdown.sh"; fi
 cat > "$x/fstab" <<'EOF'
 /dev/vtbd0p2	/	ufs	rw	1	1
 tmpfs		/tmp	tmpfs	rw,mode=1777	0	0
@@ -1357,6 +1368,13 @@ else
 fi
 sync
 echo KYUA_VM_DONE
+# --- shutdown script (tests/vm-provider-shutdown-script.sh runs this block)
+if [ -s /root/vm-shutdown.sh ]; then
+	echo SHUTDOWN_SCRIPT_BEGIN
+	sh /root/vm-shutdown.sh 2>&1
+	echo "SHUTDOWN_SCRIPT_RETURNED=$?"
+fi
+# --- end of the shutdown script
 if [ "$PLANE_OFF" = 1 ] && [ "$rerooted" = no ]; then shutdown -p now; else
 /usr/sbin/capsulectl poweroff || { echo PLANEON_CAPSULECTL_POWEROFF_FAILED; shutdown -p now; }
 fi
@@ -1381,7 +1399,7 @@ bad=$(cd "$x/testpkgs" && find usr -type l -print | while IFS= read -r l; do
 	t=$(readlink "$l"); case $t in *[!A-Za-z0-9_./+@,=-]*) echo "$l -> $t";; esac; done)
 [ -z "$bad" ] || die "test-stage package symlink target with unexpected characters: $(echo "$bad" | head -n 3)"
 # --------------------------------------------------------------- manifest ---
-over='boot/loader.conf boot/loader.conf.local etc/fstab etc/rc.conf etc/rc.local etc/ttys etc/gettytab root/.profile root/.zprofile root/kyua-planeon.sh root/kyua-planeon.suites root/vm-extra.sh'
+over='boot/loader.conf boot/loader.conf.local etc/fstab etc/rc.conf etc/rc.local etc/ttys etc/gettytab root/.profile root/.zprofile root/kyua-planeon.sh root/kyua-planeon.suites root/vm-extra.sh root/vm-shutdown.sh'
 [ -z "$sysctl_write" ] || over="$over $sysctl_conf"
 re=$(for p in $over; do printf '%s|' "$p"; done | sed -e 's/|$//' -e 's/\./\\./g')
 {
@@ -1400,6 +1418,7 @@ re=$(for p in $over; do printf '%s|' "$p"; done | sed -e 's/|$//' -e 's/\./\\./g
 	m root/kyua-planeon.sh 0555 kyua-planeon.sh
 	m root/kyua-planeon.suites 0444 suites
 	m root/vm-extra.sh 0555 extra.sh
+	m root/vm-shutdown.sh 0555 shutdown.sh
 	[ -z "$sysctl_write" ] || m "$sysctl_conf" 0644 sysctl.conf
 	# A stage has /usr/src and /usr/obj but no ports mount point.
 	[ -z "$ports_image" ] || echo "./usr/obj/5BSD-ports type=dir uname=root gname=wheel mode=0755"
@@ -1648,6 +1667,14 @@ single_user_passed() {
 	grep -qx CONSOLE_ANSWERED "$work/monitor.out" 2>/dev/null &&
 	    LC_ALL=C tr -d '\r' < "$log" | grep -aqx 'SINGLE_USER_SHELL_PASS'
 }
+# --- shutdown-script verdict (tests/vm-provider-shutdown-script.sh runs this block)
+# SHUTDOWN_SCRIPT: its own checks passed, and it powered the guest off
+# itself (it never returned to the standard poweroff).
+shutdown_script_passed() {
+	LC_ALL=C tr -d '\r' < "$log" | grep -aqx 'SHUTDOWN_SCRIPT_PASS' &&
+	    ! LC_ALL=C tr -d '\r' < "$log" | grep -aq '^SHUTDOWN_SCRIPT_RETURNED'
+}
+# --- end of the shutdown-script verdict
 verdict=VM_NOT_CLEAN
 if [ $forced = 0 ] && [ $lor_unknown = 0 ] && [ $rc = 0 ] && [ $guest_off = 1 ] && stack_tier_met &&
     [ "$(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null)" = 0 ] &&
@@ -1660,6 +1687,7 @@ if [ $forced = 0 ] && [ $lor_unknown = 0 ] && [ $rc = 0 ] && [ $guest_off = 1 ] 
         LC_ALL=C tr -d '\r' < "$log" | grep -aqx 'BSDTIME_LIFECYCLE_PASS'; }; } &&
     { [ -z "$extra_script" ] ||
       [ "$(cat "$work/results/kyua-results/extra.exit" 2>/dev/null)" = 0 ]; } &&
+    { [ -z "$shutdown_script" ] || shutdown_script_passed; } &&
     { [ "$reroot" = 0 ] || { LC_ALL=C tr -d '\r' < "$log" | grep -aq '^REROOT_AFTER: pid1=capsule ' &&
       ! LC_ALL=C tr -d '\r' < "$log" | grep -aq '^REROOT_FAIL'; }; } &&
     { [ -z "${SINGLE_USER_SHELL:-}" ] || single_user_passed; } &&

@@ -76,7 +76,7 @@ check-runner:
     vm-provider-base-modules vm-provider-scratch-disk vm-provider-log-bytes \
     vm-provider-kill-after-exit vm-provider-known-lor vm-provider-stale-tests \
     vm-monitor-typist vm-provider-single-user-answer \
-    vm-provider-phase-bounds
+    vm-provider-phase-bounds vm-provider-shutdown-script
 	sh ${.CURDIR}/tests/${t}.sh
 .endfor
 check: check-bindings check-runner

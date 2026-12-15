@@ -31,21 +31,6 @@
 
 #define	ANON_SIZE	"4m"
 
-static u_int
-gauge(const char *name)
-{
-	size_t len;
-	u_int v;
-
-	len = sizeof(v);
-	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0,
-	    "%s: %s", name, strerror(errno));
-	return (v);
-}
-
-#define	ANON_MOUNTS()	gauge("vfs.anon_mounts")
-#define	ANON_ORPHANS()	gauge("vfs.anon_orphans")
-
 /* mount_anon("tmpfs") with size and the extra name/value pairs given. */
 static int
 anon_tmpfs(int flags, ...)

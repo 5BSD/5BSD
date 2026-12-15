@@ -1559,10 +1559,8 @@ vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
 	 * by any route, finds it in dounmount() and unlinks it.  It takes the
 	 * mount reference vfs_ref() gives below.
 	 */
-	if (ma != NULL) {
-		ma->ma_mp = mp;
-		mp->mnt_anchor = ma;
-	}
+	ma->ma_mp = mp;
+	mp->mnt_anchor = ma;
 	mtx_lock(&mountlist_mtx);
 	TAILQ_INSERT_TAIL(&mountlist, mp, mnt_list);
 	atomic_add_int(&vfs_anon_mounts, 1);
@@ -1592,34 +1590,6 @@ vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
 
 	*mpp = mp;
 	return (0);
-}
-
-/*
- * The mount for a consumer that keeps its own anchor accounting (TrustedZFS
- * until it moves to the anchor record): returned with one reference the
- * caller owns, and no record (mnt_anchor stays NULL), so dounmount() treats
- * it as it always did.  Only MNT_UPDATEMASK flags are taken from mntflags.
- * The caller owns the option list on entry and must not free it afterwards:
- * on success it becomes mp->mnt_opt, and on failure it is freed here.  A
- * type that is not loaded is ENODEV.
- */
-int
-vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
-    uint64_t mntflags, struct ucred *actor_cred, struct mount **mpp)
-{
-	struct vfsconf *vfsp;
-	int error;
-
-	vfsp = vfs_byname(fstype);
-	if (vfsp == NULL) {
-		vfs_freeopts(opts);
-		return (ENODEV);
-	}
-	error = vfs_mount_anon_common(td, vfsp, opts,
-	    mntflags & MNT_UPDATEMASK, actor_cred, NULL, NULL, mpp);
-	if (error != 0)
-		vfs_freeopts(opts);
-	return (error);
 }
 
 /*
@@ -1665,8 +1635,22 @@ vfs_mount_anon_anchored(struct thread *td, struct vfsconf *vfsp,
 	return (0);
 }
 
-static void
-vfs_anon_record_rele(struct mount_anchor *ma)
+/*
+ * References on the record itself, for a consumer that keeps a pointer to it
+ * beyond its anchors (the TrustedZFS registry).  A reference keeps the record,
+ * never the mount: vfs_anon_mount() tells whether the mount is still there.
+ * The caller of vfs_anon_hold() already holds a reference, an anchor, or
+ * mountlist_mtx with the record's mount listed.
+ */
+void
+vfs_anon_hold(struct mount_anchor *ma)
+{
+
+	refcount_acquire(&ma->ma_refs);
+}
+
+void
+vfs_anon_rele(struct mount_anchor *ma)
 {
 
 	if (!refcount_release(&ma->ma_refs))
@@ -1707,19 +1691,20 @@ vfs_anon_cred_exit(struct ucred *saved)
 }
 
 /*
- * The generic release of a mount whose last anchor is gone: a forced
- * MNT_BYCAP unmount under the kernel credential, consuming the reference
- * the caller took.  A failure leaves the mount listed with no anchor (an
- * orphan) until the next forced unmount by any route.  Its causes: a file
- * system's forced VFS_UNMOUNT failing (a defect), or EBUSY from a competing
- * unmount by FSID, the only other route to an anonymous mount
+ * The release of a mount whose last anchor is gone: a forced MNT_BYCAP
+ * unmount under the kernel credential, consuming the reference the caller
+ * took.  The default when the record has no release of its own, and the
+ * unmount step of one that has.  A failure leaves the mount listed with no
+ * anchor (an orphan) until the next forced unmount by any route, or until a
+ * consumer adopts it (vfs_anon_join()).  Its causes: a file system's forced
+ * VFS_UNMOUNT failing (a defect), or EBUSY from a competing unmount by FSID,
+ * the only other route to an anonymous mount
  * (2026-12-06-anon-release-races-failed-fsid-unmount-orphan.md).  When that
  * competing unmount succeeds, the orphan count is transient: it is counted
  * here and uncounted at the unlink a moment later.
  */
-static void
-vfs_anon_release_default(struct mount_anchor *ma, struct mount *mp,
-    struct thread *td)
+int
+vfs_anon_release(struct mount_anchor *ma, struct mount *mp, struct thread *td)
 {
 	struct ucred *saved;
 	int error;
@@ -1728,7 +1713,7 @@ vfs_anon_release_default(struct mount_anchor *ma, struct mount *mp,
 	error = vfs_unmount_anon(mp, td);
 	vfs_anon_cred_exit(saved);
 	if (error == 0)
-		return;
+		return (0);
 	SDT_PROBE2(vfs, anon, , unmount__failed, mp, error);
 	mtx_lock(&ma->ma_mtx);
 	if (ma->ma_mp != NULL && ma->ma_anchors == 0 && !ma->ma_orphan) {
@@ -1736,12 +1721,92 @@ vfs_anon_release_default(struct mount_anchor *ma, struct mount *mp,
 		atomic_add_int(&vfs_anon_orphans, 1);
 	}
 	mtx_unlock(&ma->ma_mtx);
+	return (error);
+}
+
+/*
+ * Give the record a release of its own, run by the last anchor's drop in
+ * place of vfs_anon_release(): with a referenced mount it must consume (the
+ * mount is still there), or with NULL (another unmount got there first, and
+ * only the consumer's own state is left to drop).  Set by the creator while
+ * it still holds its provisional anchor, so no drop can have read it yet.
+ */
+void
+vfs_anon_set_release(struct mount_anchor *ma, void (*release)(
+    struct mount_anchor *, struct mount *, struct thread *))
+{
+
+	mtx_lock(&ma->ma_mtx);
+	KASSERT(ma->ma_anchors > 0, ("%s: record %p has no anchor", __func__,
+	    ma));
+	ma->ma_release = release;
+	mtx_unlock(&ma->ma_mtx);
+}
+
+/*
+ * One more provisional anchor on an existing record, for a consumer whose
+ * holders share one mount (a TrustedZFS join), turned into a descriptor by
+ * vfs_anon_anchor() or given back by vfs_anon_drop().  The caller holds a
+ * reference on the record, an anchor, or mountlist_mtx with the mount
+ * listed.  A record whose last anchor has gone while the mount stayed (an
+ * orphan) is adopted: the anchor stops the orphan count.  ENOENT: the mount
+ * is gone.  EBUSY: it is being unmounted, by its last anchor's release or by
+ * another route.  Lock order: ma_mtx, then the mount interlock.
+ */
+int
+vfs_anon_join(struct mount_anchor *ma)
+{
+	struct mount *mp;
+	int error;
+
+	mtx_lock(&ma->ma_mtx);
+	mp = ma->ma_mp;
+	if (mp == NULL) {
+		error = ENOENT;
+	} else if (ma->ma_anchors == 0 && !ma->ma_orphan) {
+		error = EBUSY;
+	} else {
+		MNT_ILOCK(mp);
+		error = (mp->mnt_kern_flag & (MNTK_UNMOUNT | MNTK_REFEXPIRE))
+		    != 0 ? EBUSY : 0;
+		MNT_IUNLOCK(mp);
+	}
+	if (error == 0) {
+		if (ma->ma_orphan) {
+			MPASS(ma->ma_anchors == 0);
+			ma->ma_orphan = false;
+			atomic_subtract_int(&vfs_anon_orphans, 1);
+		}
+		ma->ma_anchors++;
+		refcount_acquire(&ma->ma_refs);
+	}
+	mtx_unlock(&ma->ma_mtx);
+	return (error);
+}
+
+/*
+ * The record's mount with a reference the caller drops with vfs_rel(), or
+ * NULL once any unmount has unlinked it.  The record's own mount reference
+ * keeps the mount allocated while ma_mp is set.
+ */
+struct mount *
+vfs_anon_mount(struct mount_anchor *ma)
+{
+	struct mount *mp;
+
+	mtx_lock(&ma->ma_mtx);
+	mp = ma->ma_mp;
+	if (mp != NULL)
+		vfs_ref(mp);
+	mtx_unlock(&ma->ma_mtx);
+	return (mp);
 }
 
 /*
  * Drop one anchor, and the reference on the record it held.  The last
  * anchor releases the mount unless an unmount by another route got there
- * first (ma_mp NULL): then only the record goes.  The mount stays allocated
+ * first (ma_mp NULL): then only the record goes, and a release of the
+ * record's own runs with no mount.  The mount stays allocated
  * across the unlocked release by the reference taken under ma_mtx, which is
  * safe while ma_mp is set because the record's own reference is still held.
  * A release racing another thread's unmount finds MNTK_UNMOUNT set and gets
@@ -1771,13 +1836,11 @@ vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
 	}
 	mtx_unlock(&ma->ma_mtx);
 	SDT_PROBE3(vfs, anon, , release, ma, mp, left);
-	if (mp != NULL) {
-		if (ma->ma_release != NULL)
-			ma->ma_release(ma, mp, td);
-		else
-			vfs_anon_release_default(ma, mp, td);
-	}
-	vfs_anon_record_rele(ma);
+	if (left == 0 && ma->ma_release != NULL)
+		ma->ma_release(ma, mp, td);
+	else if (mp != NULL)
+		(void)vfs_anon_release(ma, mp, td);
+	vfs_anon_rele(ma);
 }
 
 /*
@@ -1796,8 +1859,7 @@ vfs_anon_unlink(struct mount *mp)
 	MPASS((mp->mnt_kern_flag & MNTK_ANON) != 0);
 	atomic_subtract_int(&vfs_anon_mounts, 1);
 	ma = mp->mnt_anchor;
-	if (ma == NULL)
-		return (NULL);
+	MPASS(ma != NULL);
 	mtx_lock(&ma->ma_mtx);
 	MPASS(ma->ma_mp == mp);
 	ma->ma_mp = NULL;
@@ -1816,7 +1878,7 @@ vfs_anon_unlink_finish(struct mount *mp, struct mount_anchor *ma)
 	SDT_PROBE2(vfs, anon, , unlink, mp, ma);
 	mp->mnt_anchor = NULL;
 	vfs_rel(mp);			/* the record's mount reference */
-	vfs_anon_record_rele(ma);	/* the mount link's record reference */
+	vfs_anon_rele(ma);		/* the mount link's record reference */
 }
 
 /*
