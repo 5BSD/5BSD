@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 9, 2026
+.Dd December 15, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -100,6 +100,20 @@
 .Nm dq_tree_destroy ,
 .Nm dq_tree_objects ,
 .Nm dq_serve_tree ,
+.Nm dq_overlay_create ,
+.Nm dq_overlay_reconcile ,
+.Nm dq_overlay_root ,
+.Nm dq_overlay_set_policy ,
+.Nm dq_overlay_set_actor ,
+.Nm dq_overlay_set_mirror ,
+.Nm dq_overlay_set_interpreters ,
+.Nm dq_overlay_set_crashhook ,
+.Nm dq_serve_overlay ,
+.Nm dq_overlay_changes ,
+.Nm dq_overlay_destroy ,
+.Nm dq_overlay_actor_apply ,
+.Nm dq_overlay_actor_call ,
+.Nm dq_overlay_actor_serve ,
 .Nm dq_event_read ,
 .Nm dq_event_write ,
 .Nm dq_event_setattr ,
@@ -415,6 +429,55 @@ DescriptorQueue controller library
 .Fa "struct dq_tree *t" "const struct dq_event *ev" "const void *body"
 .Fa "size_t bodylen"
 .Fc
+.Ft "struct dq_overlay *"
+.Fo dq_overlay_create
+.Fa "int q" "const struct dq_overlay_layout *l" "uint32_t flags"
+.Fc
+.Ft int
+.Fn dq_overlay_reconcile "struct dq_overlay *o"
+.Ft int
+.Fo dq_overlay_root
+.Fa "struct dq_overlay *o" "const char *cwd" "int *rootfdp" "int *cwdfdp"
+.Fc
+.Ft int
+.Fo dq_overlay_set_policy
+.Fa "struct dq_overlay *o" "dq_overlay_policy_fn *fn" "void *arg"
+.Fc
+.Ft int
+.Fo dq_overlay_set_actor
+.Fa "struct dq_overlay *o"
+.Fa "int (*act)(void *, const struct dq_overlay_mut *)" "void *arg"
+.Fc
+.Ft int
+.Fo dq_overlay_set_mirror
+.Fa "struct dq_overlay *o" "int (*ensure)(void *, dev_t)" "void *arg"
+.Fc
+.Ft int
+.Fo dq_overlay_set_interpreters
+.Fa "struct dq_overlay *o" "const char *const *paths"
+.Fc
+.Ft int
+.Fo dq_overlay_set_crashhook
+.Fa "struct dq_overlay *o" "void (*hook)(void *, int)" "void *arg"
+.Fc
+.Ft int
+.Fo dq_serve_overlay
+.Fa "struct dq_overlay *o" "const struct dq_event *ev" "const void *body"
+.Fa "size_t bodylen"
+.Fc
+.Ft int
+.Fo dq_overlay_changes
+.Fa "struct dq_overlay *o"
+.Fa "int (*cb)(void *, const struct dq_overlay_change *)" "void *arg"
+.Fc
+.Ft void
+.Fn dq_overlay_destroy "struct dq_overlay *o"
+.Ft int
+.Fn dq_overlay_actor_apply "const struct dq_overlay_mut *m"
+.Ft int
+.Fn dq_overlay_actor_call "int sock" "const struct dq_overlay_mut *m"
+.Ft int
+.Fn dq_overlay_actor_serve "int sock"
 .Ft int
 .Fn dq_event_read "const struct dq_event *ev" "const struct dq_read_body **body"
 .Ft int
@@ -2400,6 +2463,173 @@ the error an
 answer naming
 .Fa tokenfd
 would get, or 0.
+.Ss Overlays
+An overlay serves the processes attached to
+.Fa q
+a copy-on-write view of the controller's host
+.Pa /
+.Pq the lower layer, Va ol_lowerfd
+over a staging directory
+.Pq the upper layer, Va ol_upperfd ,
+which the processes' jail root mounts at
+.Va ol_upper_real .
+It is the mechanism of confine's sessions; policy comes from callbacks.
+.Pp
+.Fn dq_overlay_create
+creates one, with
+.Va ol_metafd
+the directory of its index and lock surrogates,
+.Va ol_devfd
+the session's devfs
+.Pq or \-1 ,
+.Va ol_lower_real
+the prefix of lower REAL paths in the jail root
+.Pq Qq "" : lower paths are host paths
+and
+.Va ol_dev_real
+the name of the session's devfs
+.Pq Pa /dev .
+.Dv DQ_OVERLAY_F_READONLY
+refuses every mutation and every write open with
+.Er EROFS .
+It starts the index's appender thread and a copy pool of
+.Va kern.smp.cpus
+threads, loads the index, and replays it.
+.Fn dq_overlay_reconcile
+decides each intent the index holds without a commit or an abort, from
+what upper holds: each has exactly two states, since the actor's calls are
+atomic per name.
+The overlay answers nothing before it
+.Pq Er EIO ,
+and
+.Fn dq_overlay_root
+mints nothing
+.Pq Er EBUSY .
+.Fn dq_overlay_root
+mints the view's root and the directory
+.Fa cwd
+as served directories, for
+.Fn dq_attach_starts_flags
+.Pq with Dv DQ_ATTACH_F_NODIRS .
+.Pp
+.Fn dq_serve_overlay
+answers one event.
+It may be called from any number of threads at once; it never waits for a
+copy.
+A name is walked in the view: the upper node of its path if there is one,
+else the lower node of its parent's lower directory (a redirected
+directory's lower part is its origin), unless the index whites the name
+out.
+.Va ol_upper_real Ns Pa /X
+is another name of
+.Pa X ,
+never listed.
+Names at or under
+.Va ol_dev_real
+are the session's devfs and fdescfs: they are answered REAL with their
+path, read lexically, and never walked on the host; a
+.Ql ..
+that leaves them continues in the view.
+.Pa /proc
+lists nothing and has no names.
+Directories are served (merged listings from a snapshot taken at the
+rewind, the lower directory's identity where there is one, the host
+mount's device for both layers, the upper directory's owner, mode, flags
+and times once it exists); every other node is answered REAL, or REALP
+under a restricted lookup, to its layer's path: a lower node to its host
+path, after the mirror callback has mirrored its host mount; an upper node
+under
+.Va ol_upper_real .
+A write-class open, truncation or attribute change of a lower file is
+first checked by the actor
+.Pq Dv DQ_OVERLAY_M_ACCESS ,
+then copied up on a copy thread, which answers the event when the copy
+commits; a second request for the same node attaches to the running copy.
+Namespace changes (mkdir, mknod, mkfifo, symlink, unlink, rmdir, rename,
+link) and attribute changes of directories are made in upper by the actor,
+so the kernel decides them with the session's credential: a lower name
+being removed or replaced gets a placeholder of its type, owner, mode and
+flags first, and a lower directory being renamed is redirected (its
+metadata copied up, the actor's one
+.Xr renameat 2
+the commit point).
+A rename across host mounts is
+.Er EXDEV ;
+an exec of an image the kernel would run under the Linux ABI is
+.Er ENOEXEC
+with a notice; a lower FIFO is
+.Er EACCES ;
+.Xr revoke 2
+is
+.Er ENOENT
+for an absent name,
+.Er EPERM
+for a device of the session's devfs and
+.Er EINVAL
+otherwise.
+Every errno goes through the event's set.
+A policy
+.Dv DQ_OVERLAY_END
+answers
+.Er EIO ,
+and
+.Fn dq_serve_overlay
+then returns \-1 with
+.Er ECANCELED .
+.Pp
+The policy callback is called for each name a walk passes
+.Pq Dv DQ_OVERLAY_A_WALK : No only Dv DQ_OVERLAY_HIDE No counts ,
+for the name an operation acts on, and for each listed name
+.Pq Dv DQ_OVERLAY_A_LIST ;
+.Dv DQ_OVERLAY_HIDE
+makes the name absent
+.Pq Er ENOENT ,
+not listed,
+.Dv DQ_OVERLAY_DENY
+answers
+.Er EACCES
+or
+.Va v_errno ,
+and for a connect
+.Va v_real
+answers REAL to an allowed socket.
+The actor callback performs one
+.Vt struct dq_overlay_mut
+and returns its errno; without one every change is
+.Er EROFS .
+.Fn dq_overlay_actor_apply
+performs one in the actor's process, with
+.Fn *at
+calls on the descriptors it was given and single names, never following a
+link;
+.Fn dq_overlay_actor_call
+sends one over a
+.Dv SOCK_SEQPACKET
+socket and returns the errno the actor answered
+.Pq Er EIO No if the actor is gone ;
+one call at a time per socket;
+.Fn dq_overlay_actor_serve
+answers calls until the socket closes.
+.Pp
+The index
+.Pq Pa meta/index
+is an append-only log of copy-up and mutation intents, commits and
+aborts, directory redirects and notices, each record durable
+.Pq Xr fsync 2
+before the step it guards; one appender thread writes and syncs batches.
+A crash leaves at most a torn tail, which the load cuts off.
+.Fn dq_overlay_changes
+reports the change set, sorted by path: created, modified (a copy-up no
+longer identical to its base, by content hash and metadata), deleted,
+directory attribute changes, redirects
+.Pq Va c_origin
+and notices.
+.Fn dq_overlay_set_crashhook
+calls a hook at the crash points
+.Dv DQ_OVERLAY_CP_* ,
+for tests.
+.Fn dq_overlay_destroy
+waits for the queued copies, then frees everything.
 .Ss Serving a backing file
 .Fn dq_serve_file
 answers one event from a real file open on
