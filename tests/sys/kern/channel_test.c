@@ -3317,13 +3317,23 @@ check_no_shim(int fd, int peer, const char *what)
 	static char arg[4096];	/* larger than any of their arguments */
 	char buf[16];
 	size_t i;
+	int fl;
 
+	/*
+	 * Non-blocking, so that on a kernel whose shim answered here the
+	 * receive commands fail at once, naming the command, instead of
+	 * waiting on an empty queue until the body times out.
+	 */
+	fl = fcntl(fd, F_GETFL);
+	ATF_REQUIRE(fl != -1);
+	ATF_REQUIRE(fcntl(fd, F_SETFL, fl | O_NONBLOCK) == 0);
 	for (i = 0; i < nitems(shim_cmds); i++) {
 		memset(arg, 0, sizeof(arg));
 		ATF_CHECK_EQ_MSG(ENOTTY, fails(ioctl(fd, shim_cmds[i].cmd,
 		    arg)), "%s: %s answered %s", what, shim_cmds[i].name,
 		    strerror(errno));
 	}
+	ATF_REQUIRE(fcntl(fd, F_SETFL, fl) == 0);
 	/* Neither TERMINATE nor a REVOKE took effect. */
 	ATF_REQUIRE_EQ_MSG(0, send_str(fd, "a"), "%s: send after: %s", what,
 	    strerror(errno));
