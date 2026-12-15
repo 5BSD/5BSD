@@ -1,0 +1,13 @@
+PACKAGE=	tests
+
+TESTSDIR=	${TESTSBASE}/sys/net/ifdesc
+
+# Network interfaces by descriptor (network-interface-descriptors.md).
+# ID0 (section 6.1): today's name-addressed behaviour, pinned on dev.
+# Every case makes its own vnet jails and touches only the interfaces it
+# creates in them.
+ATF_TESTS_C+=	ifdesc_pins_test
+
+LIBADD+=	jail
+
+.include <bsd.test.mk>
