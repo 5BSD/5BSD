@@ -67,7 +67,7 @@
 #define	SWITCHBOARD_CHANNEL_SVC_FD	4	/* channel service instance (mintable) */
 #define	SWITCHBOARD_COALITION_SVC_FD 5	/* coalition service instance (mintable) */
 #define	SWITCHBOARD_CAPPROTECT_FD	6	/* capprotect service instance */
-#define	SWITCHBOARD_IDENTITY_FD	7	/* identity service instance */
+/* fd 7 is unused: it held the retired identity service instance. */
 #define	SWITCHBOARD_AUTHORITY_FD	8
 #define	SWITCHBOARD_DISCOVERY_FD	9	/* system discovery, server end */
 #define	SWITCHBOARD_LAST_FD	9	/* highest well-known fd */
@@ -126,7 +126,6 @@ struct bootstrap_delegate_fds {
 	int	channel_svc_fd;
 	int	coalition_svc_fd;
 	int	capprotect_fd;
-	int	identity_fd;
 	int	authority_fd;
 	int	discovery_fd;	/* dup of the discovery server end, or -1 */
 	int	lookup_fd;	/* discovery client end for the slot, or -1 */
@@ -173,7 +172,7 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 {
 	char channel_env[64];
 	char channel_svc_env[64], coalition_svc_env[64], capprotect_env[64];
-	char identity_env[64], authority_env[64], discovery_env[64];
+	char authority_env[64], discovery_env[64];
 	char next_issuer_env[64];
 	char bundle_sys_env[PATH_MAX + 32], bundle_usr_env[PATH_MAX + 32];
 	char skip_rc_env[32], no_sigkill_env[40];
@@ -245,11 +244,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		dst_fds[nfds] = SWITCHBOARD_CAPPROTECT_FD;
 		nfds++;
 	}
-	if (d->identity_fd >= 0) {
-		src_fds[nfds] = d->identity_fd;
-		dst_fds[nfds] = SWITCHBOARD_IDENTITY_FD;
-		nfds++;
-	}
 
 	if (d->authority_fd >= 0) {
 		src_fds[nfds] = d->authority_fd;
@@ -285,9 +279,9 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	}
 
 	/*
-	 * Close unused slots in the reserved range.  In particular, identity
-	 * is optional; without this pass an unrelated capsule descriptor that
-	 * happened to occupy fd 7 could survive the exec.
+	 * Close unused slots in the reserved range: without this pass an
+	 * unrelated capsule descriptor that happened to occupy an unused slot
+	 * (fd 7, or that of an absent descriptor) could survive the exec.
 	 */
 	for (fd = SWITCHBOARD_CHANNEL_FD; fd <= SWITCHBOARD_LAST_FD; fd++) {
 		bool delegated;
@@ -344,11 +338,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		(void)snprintf(capprotect_env, sizeof(capprotect_env),
 		    "SWITCHBOARD_CAPPROTECT_FD=%d", SWITCHBOARD_CAPPROTECT_FD);
 		env[envc++] = capprotect_env;
-	}
-	if (d->identity_fd >= 0) {
-		(void)snprintf(identity_env, sizeof(identity_env),
-		    "SWITCHBOARD_IDENTITY_FD=%d", SWITCHBOARD_IDENTITY_FD);
-		env[envc++] = identity_env;
 	}
 
 	if (d->authority_fd >= 0) {
@@ -904,14 +893,6 @@ bootstrap_start(int kq)
 		close(dfds.coalition_svc_fd);
 		return (-1);
 	}
-	dfds.identity_fd = mac_capability_connect_for_delegate("identity");
-	if (dfds.identity_fd == -1) {
-		/* Identity is optional — on-demand attribution is degraded. */
-		syslog(LOG_WARNING,
-		    "bootstrap: identity service not available, "
-		    "on-demand attribution disabled");
-	}
-
 	dfds.core_token = -1;
 	dfds.core_image = -1;
 	dfds.authority_fd = bootstrap_issuer_take();
@@ -921,8 +902,6 @@ bootstrap_start(int kq)
 		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0)
-			close(dfds.identity_fd);
 		return (-1);
 	}
 	dfds.issuer_next_error = bs.issuer_next_error;
@@ -943,8 +922,6 @@ bootstrap_start(int kq)
 		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0)
-			close(dfds.identity_fd);
 		close(dfds.authority_fd);
 		return (-1);
 	}
@@ -956,8 +933,6 @@ bootstrap_start(int kq)
 		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0)
-			close(dfds.identity_fd);
 		close(dfds.authority_fd);
 		if (dfds.core_token >= 0)
 			close(dfds.core_token);
@@ -990,8 +965,6 @@ bootstrap_start(int kq)
 	    cap_xfer_limit(dfds.channel_svc_fd, CAP_XFER_NONE) == -1 ||
 	    cap_xfer_limit(dfds.coalition_svc_fd, CAP_XFER_NONE) == -1 ||
 	    cap_xfer_limit(dfds.capprotect_fd, CAP_XFER_NONE) == -1 ||
-	    (dfds.identity_fd >= 0 &&
-	    cap_xfer_limit(dfds.identity_fd, CAP_XFER_NONE) == -1) ||
 	    (dfds.authority_fd >= 0 &&
 	    cap_xfer_limit(dfds.authority_fd, CAP_XFER_NONE) == -1) ||
 	    (dfds.discovery_fd >= 0 &&
@@ -1002,8 +975,6 @@ bootstrap_start(int kq)
 		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0)
-			close(dfds.identity_fd);
 		if (dfds.authority_fd >= 0)
 			close(dfds.authority_fd);
 		if (dfds.core_token >= 0)
@@ -1024,7 +995,6 @@ bootstrap_start(int kq)
 		if (dfds.channel_svc_fd >= 0) close(dfds.channel_svc_fd);
 		if (dfds.coalition_svc_fd >= 0) close(dfds.coalition_svc_fd);
 		if (dfds.capprotect_fd >= 0) close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0) close(dfds.identity_fd);
 		if (dfds.authority_fd >= 0) close(dfds.authority_fd);
 		if (dfds.core_token >= 0) close(dfds.core_token);
 		if (dfds.core_image >= 0) close(dfds.core_image);
@@ -1046,8 +1016,6 @@ bootstrap_start(int kq)
 		close(dfds.coalition_svc_fd);
 	if (dfds.capprotect_fd >= 0)
 		close(dfds.capprotect_fd);
-	if (dfds.identity_fd >= 0)
-		close(dfds.identity_fd);
 	if (dfds.authority_fd >= 0)
 		close(dfds.authority_fd);
 	if (dfds.core_token >= 0)

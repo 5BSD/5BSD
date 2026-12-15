@@ -45,47 +45,36 @@
 
 #include "mac_capability_ioctl.h"
 #include "mac_capability_capprotect_proto.h"
-#include "mac_capability_identity_proto.h"
 
-static int
-report_self_nonce(int outfd)
+/*
+ * The image id of process pid (kinfo_proc ki_imageid, the audit token's,
+ * audit_token(3)), or 0 when it cannot be read.  The capability stamps,
+ * claims and gates compare this value.
+ */
+static inline uint64_t
+imageid_of(pid_t pid)
 {
-	struct mac_capability_call_args call;
-	struct mac_capability_connect_args connect_args;
-	struct identity_request req;
-	struct identity_reply reply;
-	int ctl, fd, saved;
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
 
-	ctl = open("/dev/mac_capability", O_RDWR);
-	if (ctl < 0)
-		return (2);
-	memset(&connect_args, 0, sizeof(connect_args));
-	strlcpy(connect_args.name, "identity", sizeof(connect_args.name));
-	if (ioctl(ctl, MAC_CAPABILITY_CONNECT, &connect_args) != 0) {
-		saved = errno;
-		close(ctl);
-		errno = saved;
-		return (2);
-	}
-	close(ctl);
-	fd = connect_args.fd;
+	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) != 0 ||
+	    len != sizeof(kp))
+		return (0);
+	return (kp.ki_imageid);
+}
 
-	memset(&req, 0, sizeof(req));
-	req.op = IDENTITY_OP_SELF;
-	memset(&reply, 0, sizeof(reply));
-	memset(&call, 0, sizeof(call));
-	call.req = &req;
-	call.req_len = sizeof(req);
-	call.reply = &reply;
-	call.reply_len = sizeof(reply);
-	if (ioctl(fd, MAC_CAPABILITY_CALL, &call) != 0 ||
-	    reply.status != IDENTITY_STATUS_OK || reply.nonce == 0) {
-		close(fd);
+/* Report this image's id: an exec'd helper's differs from its parent's. */
+static int
+report_self_imageid(int outfd)
+{
+	uint64_t imageid;
+
+	imageid = imageid_of(getpid());
+	if (imageid == 0)
 		return (2);
-	}
-	close(fd);
-	return (write(outfd, &reply.nonce, sizeof(reply.nonce)) ==
-	    (ssize_t)sizeof(reply.nonce) ? 0 : 2);
+	return (write(outfd, &imageid, sizeof(imageid)) ==
+	    (ssize_t)sizeof(imageid) ? 0 : 2);
 }
 
 /*
@@ -328,11 +317,11 @@ main(int argc, char **argv)
 	pid_t pid;
 	int outfd;
 
-	if (argc == 3 && strcmp(argv[1], "self_nonce") == 0) {
+	if (argc == 3 && strcmp(argv[1], "self_imageid") == 0) {
 		outfd = (int)strtol(argv[2], NULL, 10);
 		if (outfd < 0)
 			return (2);
-		return (report_self_nonce(outfd));
+		return (report_self_imageid(outfd));
 	}
 
 	if (argc == 4 && strcmp(argv[1], "authorize_ptrace") == 0) {

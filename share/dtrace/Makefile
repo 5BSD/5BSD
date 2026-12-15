@@ -33,7 +33,6 @@ SCRIPTS=	capability-observe \
 		mac_capability-fds \
 		mac_capability-holders \
 		mac_capability-messages \
-		mac_capability-nonces \
 		mac_capability-services \
 		mac_capability-shield \
 		mac_capability-summary \

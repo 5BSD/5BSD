@@ -334,7 +334,7 @@ dtrace_probes_head() {
 	atf_set "descr" "DTrace startup schema is registered and capability orchestration probes fire"
 	atf_set "require.user" "root"
 	atf_set "require.progs" "dtrace"
-	require_capsule_stack_kmods mac_capability_identity
+	require_capsule_stack_kmods
 	atf_set "timeout" "60"
 }
 dtrace_probes_body() {

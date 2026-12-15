@@ -209,7 +209,7 @@ inherited_claim(int owner, int token, int barrier)
 	CHECK(read(barrier, &byte, 1) == 1);
 	close(barrier);
 	CHECK(denial_test(true, true) == 0);
-	/* Fork preserves the nonce, but must not inherit PID 1's ownership. */
+	/* Fork shares the image id, but must not inherit PID 1's ownership. */
 	CHECK(operation(owner, SYS_OP_CLAIM, SYS_GATE_SETTIME, NULL) == -1 && errno == EPERM);
 	CHECK(operation(owner, SYS_OP_MINT, SYS_GATE_SETTIME, &extra) == -1 && errno == EPERM);
 	CHECK(operation(owner, SYS_OP_RELEASE, SYS_GATE_SETTIME, NULL) == -1 && errno == EPERM);
@@ -233,7 +233,7 @@ inherited_claim(int owner, int token, int barrier)
 	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
 	    WEXITSTATUS(status) == 0);
 	CHECK(adjust(token) == 0); /* Failed reactivation did not replace the owner. */
-	puts("SYSTEM_GATE_REAUTHORIZE_PASS same nonce repeats; new exec needs fresh token");
+	puts("SYSTEM_GATE_REAUTHORIZE_PASS same image id repeats; new exec needs fresh token");
 	close(token);
 	CHECK(adjust(fd) == -1 && errno == EPERM);
 	close(fd);

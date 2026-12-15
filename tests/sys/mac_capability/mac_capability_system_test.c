@@ -34,7 +34,6 @@
 
 #include "mac_capability_ioctl.h"
 #include "mac_capability_test_helpers.h"
-#include "mac_capability_identity_proto.h"
 #include "mac_capability_system_proto.h"
 
 static int
@@ -387,54 +386,18 @@ run_kenv_set(const atf_tc_t *tc)
 }
 
 /*
- * Read the caller's own program nonce via the identity service
- * (IDENTITY_OP_SELF).  Returns 0 and stores the nonce, or -1 if the identity
- * service is not registered / the call fails.
+ * Fork+exec the helper's "self_imageid" mode, a new image; it reports its
+ * own image id back over a pipe.  Returns 0 and stores the image id, or -1
+ * on any failure.
  */
 static int
-read_identity_self_nonce(uint64_t *out)
-{
-	struct mac_capability_call_args ca;
-	struct identity_request req;
-	struct identity_reply reply;
-	int fd;
-
-	fd = mac_capability_connect("identity");
-	if (fd < 0)
-		return (-1);
-	memset(&req, 0, sizeof(req));
-	req.op = IDENTITY_OP_SELF;
-	memset(&reply, 0, sizeof(reply));
-	memset(&ca, 0, sizeof(ca));
-	ca.req = &req;
-	ca.req_len = sizeof(req);
-	ca.reply = &reply;
-	ca.reply_len = sizeof(reply);
-	if (ioctl(fd, MAC_CAPABILITY_CALL, &ca) != 0) {
-		(void)close(fd);
-		return (-1);
-	}
-	(void)close(fd);
-	if (reply.status != IDENTITY_STATUS_OK)
-		return (-1);
-	*out = reply.nonce;
-	return (0);
-}
-
-/*
- * Fork+exec the helper's "self_nonce" mode under a fresh (exec-rotated) nonce;
- * it reports its own nonce back over a pipe.  Returns 0 and stores the nonce,
- * or -1 on any failure (including the identity service being unavailable in
- * the child, which exits non-zero).
- */
-static int
-exec_child_nonce(const atf_tc_t *tc, uint64_t *out)
+exec_child_imageid(const atf_tc_t *tc, uint64_t *out)
 {
 	char path[1024], arg[16];
 	const char *dir;
 	int pfd[2], status;
 	pid_t pid;
-	uint64_t nonce;
+	uint64_t imageid;
 
 	dir = atf_tc_get_config_var(tc, "srcdir");
 	snprintf(path, sizeof(path), "%s/mac_capability_exec_helper", dir);
@@ -450,11 +413,12 @@ exec_child_nonce(const atf_tc_t *tc, uint64_t *out)
 	if (pid == 0) {
 		snprintf(arg, sizeof(arg), "%d", pfd[1]);
 		(void)close(pfd[0]);
-		execl(path, path, "self_nonce", arg, NULL);
+		execl(path, path, "self_imageid", arg, NULL);
 		_exit(127);
 	}
 	(void)close(pfd[1]);
-	if (read(pfd[0], &nonce, sizeof(nonce)) != (ssize_t)sizeof(nonce)) {
+	if (read(pfd[0], &imageid, sizeof(imageid)) !=
+	    (ssize_t)sizeof(imageid)) {
 		(void)close(pfd[0]);
 		(void)waitpid(pid, &status, 0);
 		return (-1);
@@ -463,7 +427,7 @@ exec_child_nonce(const atf_tc_t *tc, uint64_t *out)
 	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
 	    WEXITSTATUS(status) != 0)
 		return (-1);
-	*out = nonce;
+	*out = imageid;
 	return (0);
 }
 
@@ -1134,68 +1098,66 @@ ATF_TC_BODY(sysctl_gate_scopes_writes_not_name_lookup, tc)
 }
 
 /*
- * Nonce identity: fork PRESERVES the program nonce while exec ROTATES it, and
- * two independently exec'd children get DISTINCT nonces.  Read directly via the
- * identity service (IDENTITY_OP_SELF).
+ * The image id the gates compare (audit_token(3)): fork shares it, exec
+ * gives a new one, and two independently exec'd children get distinct ones.
+ * Read from kinfo_proc (ki_imageid).
  */
 ATF_TC(nonce_identity_fork_preserve_exec_rotate);
 ATF_TC_HEAD(nonce_identity_fork_preserve_exec_rotate, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "fork preserves the program nonce, exec rotates it, and two "
-	    "independently exec'd children get distinct nonces");
+	    "fork shares the image id, exec gives a new one, and two "
+	    "independently exec'd children get distinct image ids");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(nonce_identity_fork_preserve_exec_rotate, tc)
 {
-	uint64_t parent_nonce, fork_nonce, exec_a, exec_b;
+	uint64_t parent_imageid, fork_imageid, exec_a, exec_b;
 	int pfd[2], status;
 	pid_t pid;
 
-	/* Parent's own nonce (the identity service is compiled in). */
-	ATF_REQUIRE_MSG(read_identity_self_nonce(&parent_nonce) == 0,
-	    "identity IDENTITY_OP_SELF failed");
-	ATF_CHECK(parent_nonce != 0);
+	parent_imageid = imageid_of(getpid());
+	ATF_CHECK(parent_imageid != 0);
 
-	/* fork WITHOUT exec: the child must observe the SAME nonce. */
+	/* fork WITHOUT exec: the child has the SAME image id. */
 	ATF_REQUIRE(pipe(pfd) == 0);
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
-		uint64_t n = 0;
+		uint64_t n;
 
 		(void)close(pfd[0]);
-		if (read_identity_self_nonce(&n) != 0)
+		if ((n = imageid_of(getpid())) == 0)
 			_exit(3);
 		if (write(pfd[1], &n, sizeof(n)) != (ssize_t)sizeof(n))
 			_exit(4);
 		_exit(0);
 	}
 	(void)close(pfd[1]);
-	ATF_REQUIRE(read(pfd[0], &fork_nonce, sizeof(fork_nonce)) ==
-	    (ssize_t)sizeof(fork_nonce));
+	ATF_REQUIRE(read(pfd[0], &fork_imageid, sizeof(fork_imageid)) ==
+	    (ssize_t)sizeof(fork_imageid));
 	(void)close(pfd[0]);
 	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
 	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-	    "fork child failed to read its nonce (status %#x)", status);
-	ATF_CHECK_MSG(fork_nonce == parent_nonce,
-	    "fork must preserve the nonce (parent 0x%jx, child 0x%jx)",
-	    (uintmax_t)parent_nonce, (uintmax_t)fork_nonce);
+	    "fork child failed to read its image id (status %#x)", status);
+	ATF_CHECK_MSG(fork_imageid == parent_imageid,
+	    "fork must share the image id (parent 0x%jx, child 0x%jx)",
+	    (uintmax_t)parent_imageid, (uintmax_t)fork_imageid);
 
-	/* Two independent fork+exec children: each nonce is rotated (differs
-	 * from the parent) and distinct from the other. */
-	ATF_REQUIRE(exec_child_nonce(tc, &exec_a) == 0);
-	ATF_REQUIRE(exec_child_nonce(tc, &exec_b) == 0);
+	/* Two independent fork+exec children: each has a new image id,
+	 * distinct from the other's. */
+	ATF_REQUIRE(exec_child_imageid(tc, &exec_a) == 0);
+	ATF_REQUIRE(exec_child_imageid(tc, &exec_b) == 0);
 	ATF_CHECK(exec_a != 0);
 	ATF_CHECK(exec_b != 0);
-	ATF_CHECK_MSG(exec_a != parent_nonce,
-	    "exec must rotate the nonce (parent 0x%jx, child 0x%jx)",
-	    (uintmax_t)parent_nonce, (uintmax_t)exec_a);
-	ATF_CHECK_MSG(exec_b != parent_nonce,
-	    "exec must rotate the nonce (parent 0x%jx, child 0x%jx)",
-	    (uintmax_t)parent_nonce, (uintmax_t)exec_b);
+	ATF_CHECK_MSG(exec_a != parent_imageid,
+	    "exec must give a new image id (parent 0x%jx, child 0x%jx)",
+	    (uintmax_t)parent_imageid, (uintmax_t)exec_a);
+	ATF_CHECK_MSG(exec_b != parent_imageid,
+	    "exec must give a new image id (parent 0x%jx, child 0x%jx)",
+	    (uintmax_t)parent_imageid, (uintmax_t)exec_b);
 	ATF_CHECK_MSG(exec_a != exec_b,
-	    "two exec'd children must get distinct nonces (0x%jx, 0x%jx)",
+	    "two exec'd children must get distinct image ids (0x%jx, 0x%jx)",
 	    (uintmax_t)exec_a, (uintmax_t)exec_b);
 }
 

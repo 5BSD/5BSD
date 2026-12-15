@@ -36,7 +36,6 @@
 #include "mac_capability_accounting_proto.h"
 #include "mac_capability_capprotect_proto.h"
 #include "mac_capability_coalition_proto.h"
-#include "mac_capability_identity_proto.h"
 #include "mac_capability_node_proto.h"
 #include "mac_capability_test_helpers.h"
 
@@ -580,7 +579,6 @@ svc_call(int fd, const void *req, size_t reqlen, const int *req_fds, int nfds,
 enum {
 	SV_NODE_CONNECT, SV_NODE_CALL, SV_NODE_STATUS, SV_NODE_PID,
 	SV_ACCT_CONNECT, SV_ACCT_CALL, SV_ACCT_STATUS,
-	SV_IDENT_CONNECT, SV_IDENT_CALL, SV_IDENT_STATUS, SV_IDENT_NONCE,
 	SV_COAL_CONNECT, SV_COAL_RESP_CALL, SV_COAL_RESP_STATUS,
 	SV_COAL_ENLIST_CALL, SV_COAL_ENLIST_STATUS,
 	SV_COAL_RESP2_CALL, SV_COAL_RESP2_STATUS,
@@ -594,8 +592,6 @@ static const char *const sv_names[SV_N] = {
 	"node: STAT names the process",
 	"accounting: connect", "accounting: GET_RULES call",
 	"accounting: GET_RULES status",
-	"identity: connect", "identity: QUERY call", "identity: QUERY status",
-	"identity: QUERY nonce is not 0",
 	"coalition: connect", "coalition: SET_RESPONSIBLE call",
 	"coalition: SET_RESPONSIBLE status, target in no coalition",
 	"coalition: ENLIST call", "coalition: ENLIST status",
@@ -615,8 +611,6 @@ services(int pd, pid_t pid, int *r, int *coalp)
 	struct node_stat_reply nrep;
 	struct acct_get_rules_request greq;
 	struct acct_rules_reply grep;
-	struct identity_request ireq;
-	struct identity_reply irep;
 	struct coalition_set_responsible_req rreq;
 	struct coalition_req_hdr ereq;
 	struct coalition_reply rrep;
@@ -652,21 +646,6 @@ services(int pd, pid_t pid, int *r, int *coalp)
 		    1, &grep, sizeof(grep)));
 		if (r[SV_ACCT_CALL] == 0)
 			r[SV_ACCT_STATUS] = (int)grep.status;
-		(void)close(fd);
-	}
-
-	fd = mac_capability_connect("identity");
-	r[SV_IDENT_CONNECT] = fd < 0 ? errno : 0;
-	if (fd >= 0) {
-		memset(&ireq, 0, sizeof(ireq));
-		memset(&irep, 0, sizeof(irep));
-		ireq.op = IDENTITY_OP_QUERY;
-		r[SV_IDENT_CALL] = PN_ERR(svc_call(fd, &ireq, sizeof(ireq),
-		    &pd, 1, &irep, sizeof(irep)));
-		if (r[SV_IDENT_CALL] == 0) {
-			r[SV_IDENT_STATUS] = (int)irep.status;
-			r[SV_IDENT_NONCE] = irep.nonce != 0;
-		}
 		(void)close(fd);
 	}
 
@@ -756,7 +735,7 @@ services_check(const char *scenario, const int *got, const int *want)
 
 /*
  * Item 12.  Each service of the capability plane that resolves a process
- * descriptor to a process (node, accounting, identity, coalition,
+ * descriptor to a process (node, accounting, coalition,
  * capprotect; and the audit token, system calls), called by an
  * unattached root process with the descriptor of an unattached child and
  * of an attached one: the result and status of the cheapest operation of
@@ -771,7 +750,6 @@ ATF_TC_BODY(plane_services_procdesc, tc)
 	static const int want[SV_N] = {
 		0, 0, NODE_STATUS_OK, 1,
 		0, 0, ACCT_STATUS_OK,
-		0, 0, IDENTITY_STATUS_OK, 1,
 		0, 0, ESRCH,
 		0, 0, 0, 0,
 		0, 0,

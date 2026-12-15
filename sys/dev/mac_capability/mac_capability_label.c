@@ -88,13 +88,6 @@ mac_capability_cred_destroy_label(struct label *label)
 	}
 }
 
-uint64_t
-mac_capability_proc_nonce(struct ucred *cred)
-{
-
-	return (cred != NULL ? cred->cr_imageid : 0);
-}
-
 /*
  * channel(4) ends (channel-ipc-promotion.md 13, D-S2.1).  An end's label
  * holds the binding cap_process(2) CAP_AUTH_BIND gave it, or nothing; the

@@ -17,9 +17,6 @@
 
 struct ucred;
 
-/* The credential's image id (cr_imageid); until the callers read it. */
-uint64_t	mac_capability_proc_nonce(struct ucred *cred);
-
 struct cap_authority_stamp;
 struct proc;
 /*

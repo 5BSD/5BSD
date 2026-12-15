@@ -329,7 +329,6 @@ struct switchboard_state {
 	int		coalition_svc_fd;	/* coalition service instance (fd 5) */
 	int		capprotect_fd;		/* capprotect service instance (fd 6) */
 	int		authority_issuer_fd; /* Kernel issuer; never delegated to units. */
-	int		identity_fd;		/* mac_capability_identity service instance */
 	/*
 	 * Server end of the system discovery channel Capsule keeps for the
 	 * whole boot (fd 9, SWITCHBOARD_DISCOVERY_FD), or -1: then SwitchBoard

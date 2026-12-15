@@ -45,7 +45,6 @@
 #include "mac_capability_ioctl.h"
 #include "mac_capability_test_helpers.h"
 #include "mac_capability_capprotect_proto.h"
-#include "mac_capability_identity_proto.h"
 #include "mac_capability_test_keystore_proto.h"
 #include "mac_capability_test_kernelstore_proto.h"
 
@@ -4469,36 +4468,7 @@ require_shield_blocks(const char *op, pid_t target)
 }
 
 static int
-identity_self_nonce(uint64_t *noncep)
-{
-	struct mac_capability_call_args call;
-	struct identity_request req;
-	struct identity_reply reply;
-	int fd;
-
-	fd = mac_capability_connect("identity");
-	if (fd < 0)
-		return (-1);
-	memset(&req, 0, sizeof(req));
-	req.op = IDENTITY_OP_SELF;
-	memset(&reply, 0, sizeof(reply));
-	memset(&call, 0, sizeof(call));
-	call.req = &req;
-	call.req_len = sizeof(req);
-	call.reply = &reply;
-	call.reply_len = sizeof(reply);
-	if (ioctl(fd, MAC_CAPABILITY_CALL, &call) != 0 ||
-	    reply.status != IDENTITY_STATUS_OK || reply.nonce == 0) {
-		close(fd);
-		return (-1);
-	}
-	close(fd);
-	*noncep = reply.nonce;
-	return (0);
-}
-
-static int
-exec_helper_nonce(uint64_t *noncep)
+exec_helper_imageid(uint64_t *imageidp)
 {
 	char fdstr[16];
 	const char *path;
@@ -4518,7 +4488,7 @@ exec_helper_nonce(uint64_t *noncep)
 	if (child == 0) {
 		close(pipefd[0]);
 		snprintf(fdstr, sizeof(fdstr), "%d", pipefd[1]);
-		execl(path, "mac_capability_shield_helper", "self_nonce",
+		execl(path, "mac_capability_shield_helper", "self_imageid",
 		    fdstr, NULL);
 		dprintf(STDERR_FILENO, "exec %s: %s\n", path,
 		    strerror(errno));
@@ -4526,11 +4496,11 @@ exec_helper_nonce(uint64_t *noncep)
 	}
 	close(pipefd[1]);
 	do {
-		nread = read(pipefd[0], noncep, sizeof(*noncep));
+		nread = read(pipefd[0], imageidp, sizeof(*imageidp));
 	} while (nread == -1 && errno == EINTR);
 	close(pipefd[0]);
 	if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
-	    WEXITSTATUS(status) != 0 || nread != sizeof(*noncep))
+	    WEXITSTATUS(status) != 0 || nread != sizeof(*imageidp))
 		return (-1);
 	return (0);
 }
@@ -4866,23 +4836,22 @@ ATF_TC(cap_pro_exec_rotates_nonce);
 ATF_TC_HEAD(cap_pro_exec_rotates_nonce, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Exec helper has a different program nonce before shield tests");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_identity");
+	    "Exec helper has a different image id before shield tests");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "15");
 }
 ATF_TC_BODY(cap_pro_exec_rotates_nonce, tc)
 {
-	uint64_t exec_nonce, parent_nonce;
+	uint64_t exec_imageid, parent_imageid;
 
-	ATF_REQUIRE_MSG(identity_self_nonce(&parent_nonce) == 0,
-	    "could not query parent program nonce: %s", strerror(errno));
-	ATF_REQUIRE_MSG(exec_helper_nonce(&exec_nonce) == 0,
-	    "could not query exec helper program nonce");
-	ATF_CHECK_MSG(exec_nonce != parent_nonce,
-	    "exec did not rotate program nonce (0x%jx); check MNT_NOSUID",
-	    (uintmax_t)parent_nonce);
+	parent_imageid = imageid_of(getpid());
+	ATF_REQUIRE_MSG(parent_imageid != 0,
+	    "could not read the parent's image id: %s", strerror(errno));
+	ATF_REQUIRE_MSG(exec_helper_imageid(&exec_imageid) == 0,
+	    "could not read the exec helper's image id");
+	ATF_CHECK_MSG(exec_imageid != parent_imageid,
+	    "exec did not give a new image id (0x%jx)",
+	    (uintmax_t)parent_imageid);
 }
 
 /*

@@ -465,12 +465,6 @@ flag.
 .Sh SERVICES
 The following services are provided as loadable kernel modules:
 .Bl -tag -width mac_capability_capprotect
-.It Sy mac_capability_identity
-Program nonce queries.
-Provides SELF and QUERY operations via
-.Xr procdesc 4 .
-See
-.Xr mac_capability_identity 4 .
 .It Sy mac_capability_capprotect
 Capability protection via MACF.
 Selectively shield a program from ptrace, signals, visibility,
@@ -978,7 +972,7 @@ char req[128], reply[1024];
 devfd = open("/dev/mac_capability", O_RDWR);
 
 memset(&conn, 0, sizeof(conn));
-strlcpy(conn.name, "mac_capability_identity", sizeof(conn.name));
+strlcpy(conn.name, "node", sizeof(conn.name));
 if (ioctl(devfd, MAC_CAPABILITY_CONNECT, &conn) == -1)
 	err(1, "connect");
 capfd = conn.fd;
@@ -1025,7 +1019,6 @@ if (kevent(kq, NULL, 0, &ev, 1, NULL) > 0) {
 .Xr mac_capability_accounting 4 ,
 .Xr mac_capability_capprotect 4 ,
 .Xr mac_capability_coalition 4 ,
-.Xr mac_capability_identity 4 ,
 .Xr mac_capability_isolation 4 ,
 .Xr mac_capability_mount 4 ,
 .Xr mac_capability_node 4 ,
