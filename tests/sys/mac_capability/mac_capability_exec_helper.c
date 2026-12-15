@@ -4,8 +4,8 @@
  * Copyright (c) 2026 Kory Heard
  *
  * Exec helper for mac_capability tests.  Being exec'd rotates the process
- * nonce, which is the whole point — callers fork+exec this binary
- * so the child runs under a different nonce.
+ * image id, which is the whole point — callers fork+exec this binary
+ * so the child runs under a different image id.
  *
  * Modes:
  *   <fd>        Check that fd was closed by FD_CLOEXEC.
@@ -18,16 +18,16 @@
  *               Returns 0 if denied (revoked), 1 if allowed.
  *   claim_hold <gate_hex> <readyfd> <gofd>
  *               Connect to "system" and claim <gate_hex> under this
- *               (exec-rotated) nonce, notify readyfd, then block on gofd
+ *               (new, exec-assigned) image id, notify readyfd, then block on gofd
  *               so the claim stays live for the parent's test.  Used to
  *               plant a second owner's claim ahead of the parent's in the
  *               claim list (SYS_OP_CLAIM inserts at the head).
  *               Returns 3 on connect/claim failure, 0 once released.
- *   kenv_set     Try kenv(KENV_SET) under this nonce with no claim/auth.
+ *   kenv_set     Try kenv(KENV_SET) under this image id with no claim/auth.
  *               Returns 1 if allowed, 0 if denied (EPERM).
  *   sysctl_named <name>
  *               Read the named integer sysctl then write it back to its own
- *               value, under this (foreign) nonce.  Returns 5 if resolution/
+ *               value, under this (foreign) image id.  Returns 5 if resolution/
  *               read failed (name lookup wrongly gated), 1 if the write was
  *               allowed, 0 if the write was denied.  Used to probe per-OID
  *               SYSCTL isolation.
@@ -230,7 +230,7 @@ main(int argc, char **argv)
 		size_t sz = sizeof(val);
 
 		/*
-		 * Per-OID isolation probe under a fresh (foreign) nonce.  Read
+		 * Per-OID isolation probe under a fresh (foreign) image id.  Read
 		 * the named integer OID (also exercises name resolution, which
 		 * must never be gated) then write it back to its own value.
 		 * Exit 5 if resolution/read failed (a bug: name lookup gated),
@@ -249,7 +249,7 @@ main(int argc, char **argv)
 		int val;
 
 		/*
-		 * Foreign-nonce probe of the SYSCTL gate (NOT capmode: a capmode
+		 * Foreign image probe of the SYSCTL gate (NOT capmode: a capmode
 		 * sysctl write is separately blocked by capsicum unless the OID is
 		 * CTLFLAG_CAPWR, which would confound the gate result).  First a
 		 * read BY NAME — sysctlbyname(3) resolves the name via the

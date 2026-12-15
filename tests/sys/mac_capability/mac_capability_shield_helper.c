@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Helper for shield tests.  Exec'd to get a different nonce, then
+ * Helper for shield tests.  Exec'd to get a different image id, then
  * attempts an operation on a target pid.  Exit status:
  *
  *   0  the operation was refused the way a capprotect shield refuses it:

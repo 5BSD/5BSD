@@ -17,20 +17,19 @@ authority is a held descriptor at all is in
 ## What is in the kernel
 
 The framework and all of its service modules are compiled into every 5BSD
-kernel: `sys/conf/files` lists the thirteen `sys/dev/mac_capability/*.c`
+kernel: `sys/conf/files` lists the fourteen `sys/dev/mac_capability/*.c`
 sources as `standard`. There is no `mac_capability_load` knob and no
 module to load; only the two test fixtures (`test_kernelstore`,
 `test_keystore`) are loadable. The core is four files: `mac_capability_core.c`
 (service registry, instance lifecycle, sysctls, DTrace), `mac_capability_dev.c`
 (the ioctl surface, kqueue, close), `mac_capability_kern.c` (the kernel API
-used by service modules) and `mac_capability_label.c` (the process nonce).
-Nine named services sit on top of it.
+used by service modules) and `mac_capability_label.c` (the credential label: the software authority
+record and channel bindings). Eight named services sit on top of it.
 
 | Service name | Model | MAC policy? | What it is | Man page |
 |---|---|---|---|---|
-| `identity` | CALL | no | nonce queries: self, or a process named by an attached procdesc | mac_capability_identity(4) |
 | `capprotect` | CALL | yes | per-process integrity shields, launcher-applied protection, access tokens | mac_capability_capprotect(4) |
-| `isolation` | CALL | yes | file, network, vsock and jail claims and tokens keyed by nonce | mac_capability_isolation(4) |
+| `isolation` | CALL | yes | file, network, vsock and jail claims and tokens keyed by image id | mac_capability_isolation(4) |
 | `system` | CALL | yes | the twelve privileged-operation gates and their perform ops | mac_capability_system(4) |
 | `coalition` | CALL and SENDMSG, notifies | no | resource groups torn down together | mac_capability_coalition(4) |
 | `node` | CALL | no | per-process inspection and control through an attached procdesc | mac_capability_node(4) |
@@ -40,7 +39,7 @@ Nine named services sit on top of it.
 
 "MAC policy" means the module also registers with `MAC_POLICY_SET` and
 enforces through MAC framework hooks, not only through its own messages.
-Four policies register: the nonce label policy in `mac_capability_label.c`,
+Four policies register: the credential label policy in `mac_capability_label.c`,
 `capprotect`, `isolation` and `system`. The other services are pure message
 services; their authority is the instance descriptor alone. Isolation and
 the system gates each have their own chapters
@@ -64,18 +63,24 @@ syscall is `CAPENABLED` and is how a process obtains the private lookup
 channel described in [Discovery and the Lookup
 Channel](../plane/discovery-and-lookup.md).
 
-## Identity: the process nonce
+## Identity: the audit token
 
-Every credential carries a 64-bit nonce, generated with `arc4random_buf()`
-and stored in a MAC label slot on `struct ucred`. It is inherited on
-`fork()` (the child is the same program) and rotated on `execve()` (a new
-image is a new principal) through the `mpo_vnode_execve_relabel` hook that
-5BSD added to the MAC framework. Zero is never a valid nonce and userspace
-cannot set one. The nonce is the subject of every capability policy:
-isolation claims, system gates and shields are keyed to it. A process
-learns its own nonce from the `identity` service (`IDENTITY_OP_SELF`) or a
-child's with `IDENTITY_OP_QUERY` and an attached process descriptor; a
-receiver learns its peer's from the credential trailer on every message.
+The capability plane identifies a process and its image by the audit token
+(audit_token(3)), not by an identity of its own. Two of its values matter
+here. The image id (`cr_imageid`) is a field of the credential: exec gives
+the new image a new one, `fork()` shares it (the child is the same
+program), `setuid()` keeps it, and a kernel credential has 0, which matches
+nothing. The uniqueid (`p_uniqueid`) is set at fork and never reused within
+a boot. Neither is a secret: they are not random, and nothing relies on
+them being unguessable; what makes them trustworthy is that only the
+kernel stamps them. The image id is the subject of every capability policy:
+isolation claims, system gates and the authority debug rule are keyed to
+it. A process reads its own and its children's with `audit_token_get(2)`
+or `kinfo_proc` (`ki_imageid`, `ki_uniqueid`); a receiver learns its
+peer's from the credential trailer on every message. (Until identity slice
+T1 these were a random 64-bit credential nonce, rotated at exec by a MAC
+relabel hook, and a lazily assigned random process identity, queried
+through an `identity` service; all three are gone.)
 
 Fork and exec are treated differently on purpose. A provider's workers
 share their program's identity and therefore its claims; a program that
@@ -109,7 +114,7 @@ credential trailer (`struct mac_capability_cred_trailer`, 24 bytes):
 | `uid`, `gid` | sender's effective credentials at send time |
 | `prison_id` | sender's jail |
 | `abi` | sender's syscall ABI: 9 native, 3 Linux, 0 kernel-originated or unknown; informational only |
-| `nonce` | sender's program nonce |
+| `imageid` | sender's image id (audit_token(3)); 0 for a kernel sender |
 
 A receiver never trusts wire data for who is speaking; it reads the trailer.
 
@@ -150,7 +155,7 @@ A service implements `co_call`, `co_handler`, or both. `MAC_CAPABILITY_CALL`
 runs `co_call` in the calling thread: the handler is the calling process,
 so it can attach to a jail, change credentials or install descriptors in
 the caller's table, and reply descriptors come back in the same ioctl. The
-identity, capprotect, isolation, system, node, accounting and mount
+capprotect, isolation, system, node, accounting and mount
 services are call-only. `MAC_CAPABILITY_SENDMSG` enqueues a message on the
 instance's RX queue; a per-service taskqueue runs `co_handler` one message at
 a time per instance; the handler answers with `mac_capability_reply()`,
@@ -211,21 +216,21 @@ Protections](descriptor-protections.md).
 
 ## A synchronous call, and a channel round trip
 
-The synchronous path is wrapped by libcapability(3). Given an `identity`
-instance the process holds, asking for its own nonce is one call:
+The synchronous path is wrapped by libcapability(3). Given a `node`
+instance the process holds, asking for its own credentials is one call:
 
 ```c
 #include <capability.h>
-#include <dev/mac_capability/mac_capability_identity_proto.h>
+#include <dev/mac_capability/mac_capability_node_proto.h>
 
-struct identity_request req = { .op = IDENTITY_OP_SELF };
-struct identity_reply rep;
+struct node_request req = { .op = NODE_OP_CRED };
+struct node_cred_reply rep;
 
-if (capability_service_call(idfd, &req, sizeof(req), &rep, sizeof(rep)) == -1)
-	err(1, "identity");
-if (rep.status != IDENTITY_STATUS_OK)
-	errx(1, "identity: status %u", rep.status);
-printf("nonce %#jx\n", (uintmax_t)rep.nonce);
+if (capability_service_call(nodefd, &req, sizeof(req), &rep, sizeof(rep)) == -1)
+	err(1, "node");
+if (rep.status != NODE_STATUS_OK)
+	errx(1, "node: status %u", rep.status);
+printf("uid %u image id %#jx\n", rep.uid, (uintmax_t)rep.imageid);
 ```
 
 `capability_service_call()` issues `MAC_CAPABILITY_CALL` and insists the
@@ -262,7 +267,7 @@ on_reply(struct channel_request *r, struct channel_message *reply, int error, vo
 		return;
 	}
 	const struct channel_sender *who = channel_message_sender(reply);
-	/* who->nonce, who->badge, who->uid: stamped by the kernel */
+	/* who->imageid, who->badge, who->uid: stamped by the kernel */
 	handle(channel_message_data(reply), channel_message_length(reply));
 	channel_message_free(reply);
 }
@@ -274,7 +279,7 @@ on_request(struct channel *ch, struct channel_message *request, void *ctx)
 	const struct channel_sender *who = channel_message_sender(request);
 	struct channel_outgoing rep = CHANNEL_OUTGOING_INITIALIZER(&answer, sizeof(answer));
 
-	if (!policy_allows(who->badge, who->nonce))
+	if (!policy_allows(who->badge, who->imageid))
 		answer.status = EPERM;
 	channel_send_reply(request, &rep);		/* reuses request's token */
 	channel_message_free(request);
@@ -303,7 +308,7 @@ service uses `mac_capability_reply()`, `mac_capability_notify()`,
 and return it as a reply descriptor), the message accessors
 `mac_capability_msg_{data,datalen,fds,fcaps,nfds,badge,token,cred}()`, the
 instance helpers `mac_capability_instance_{revoke,hold,rele,kick,set_priv,get_priv,get_badge}()`,
-and `mac_capability_proc_nonce(cred)`. A handler may return
+and the credential's `cr_imageid`. A handler may return
 `MAC_CAPABILITY_HANDLER_RETRY` to leave a message at the head of its queue
 and kick it later, which is how bounded bearer services apply backpressure.
 `mac_capability_instance_revoke()` must not be called from inside
@@ -327,7 +332,6 @@ DTrace providers, one per module:
 | Provider | Probes |
 |---|---|
 | `mac_capability` | connect, send, recv, dispatch, reply, notify, call, forward, revoke (each with `-done`), close, fd-install/close/receive/mint, control, ioctl-deny, rights-change, state, error, instance-create/finalize/lastclose, service-create/destroy, queue-pressure |
-| `mac_capability_nonce` | assign, copy, exec-rotate, backfill |
 | `mac_capability_isolation`, `_capprotect`, `_system` | deny, allow, state (plus per-class deny/allow and token-narrow for isolation) |
 | `mac_capability_coalition` | create, enlist, join, terminate, close, member-exit, leader-exit, fork-inherit, deadline and watchdog events, call-done, deny |
 | `mac_capability_channel` | create, forward, handler-done, state |
@@ -337,7 +341,7 @@ The descriptor layer has its own providers in `sys/kern`: `capsicum`
 (rights, ioctl and fcntl limits, checks, denials), `fd` (install, dup,
 close, fork inheritance, `SCM_RIGHTS` send and receive, pass-deny) and
 `envfd`. Ready-made scripts live in `/usr/share/dtrace`:
-`mac_capability-{audit,calls,coalitions,delegation,denials,errors,fds,holders,messages,nonces,services,shield,summary,who}`,
+`mac_capability-{audit,calls,coalitions,delegation,denials,errors,fds,holders,messages,services,shield,summary,who}`,
 `capsicum-{changes,denials,xfer}`, `capflow`, `capwatch`, `fdpass`,
 `envfd-events` and `procdesc-lifecycle`. See
 [Observability](../operations/observability.md).

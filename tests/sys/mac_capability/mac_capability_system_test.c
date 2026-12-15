@@ -108,7 +108,7 @@ sys_call_authorize(int token_fd)
 }
 
 /*
- * Fork+exec to get a new nonce, then try kldnext(2) directly.
+ * Fork+exec to get a new image id, then try kldnext(2) directly.
  * kldstat(1) always exits 0 even when the syscall returns EPERM,
  * so we exec the helper binary which calls kldnext(2) itself.
  * Returns child exit status: 0 = denied, 1 = allowed.
@@ -164,7 +164,7 @@ sys_call_mint_narrow(int fd, uint32_t gates, int *token_fd)
 }
 
 /*
- * Perform a clock step through the gate (SYS_OP_SETTIME).  The caller's nonce
+ * Perform a clock step through the gate (SYS_OP_SETTIME).  The caller's image id
  * must hold a claim covering SYS_GATE_SETTIME; the raw settimeofday(2) syscall
  * is never used, so this works from capability mode.
  */
@@ -358,7 +358,7 @@ sys_call_kldunload(int fd, int fileid, int flags)
 }
 
 /*
- * Fork+exec the helper under a fresh nonce and have it attempt a gated
+ * Fork+exec the helper under a fresh image id and have it attempt a gated
  * kenv(KENV_SET) with no claim and no authorization.  Returns the child exit
  * status: 0 = denied (EPERM from the gate), 1 = allowed.
  */
@@ -490,7 +490,7 @@ sysctl_oids_call(int fd, uint32_t op, const char * const *names, u_int nnames)
 }
 
 /*
- * Fork+exec the helper under a fresh (foreign) nonce to read+write-back the
+ * Fork+exec the helper under a fresh (foreign) image id to read+write-back the
  * named integer sysctl.  Returns the child exit status: 0 = write denied
  * (isolated), 1 = write allowed, 5 = name resolution/read was gated (a bug),
  * -1 on harness failure.
@@ -524,7 +524,7 @@ run_foreign_sysctl_write(const atf_tc_t *tc, const char *name)
 /*
  * Regression test of the enumeration contract: there is no enumeration
  * gate.  Even while the module-management gates (KLDLOAD/KLDUNLOAD) are
- * claimed, read-only kld queries from a foreign nonce keep working —
+ * claimed, read-only kld queries from a foreign image keep working —
  * gating them broke dtrace(1) kernel-CTF loading under a production boot,
  * so the kernel deliberately does not hook kld_check_stat.
  */
@@ -532,7 +532,7 @@ ATF_TC(kld_enumeration_is_ungated);
 ATF_TC_HEAD(kld_enumeration_is_ungated, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "kldstat from an exec'd foreign nonce returns the module list "
+	    "kldstat from an exec'd foreign image returns the module list "
 	    "even while the module-management gates are claimed");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -545,13 +545,13 @@ ATF_TC_BODY(kld_enumeration_is_ungated, tc)
 	ATF_REQUIRE(sys_call_claim(svc,
 	    SYS_GATE_KLDLOAD | SYS_GATE_KLDUNLOAD) == 0);
 
-	/* Foreign nonce must be able to enumerate modules. */
+	/* Foreign image must be able to enumerate modules. */
 	rc = run_cross_nonce_kldstat(tc);
 	ATF_CHECK_MSG(rc == 1,
 	    "kldnext must succeed for a foreign nonce while the "
 	    "module-management gates are claimed (enumeration is ungated)");
 
-	/* The owner nonce enumerates too, and gets a real module list. */
+	/* The owner image id enumerates too, and gets a real module list. */
 	id = kldnext(0);
 	ATF_REQUIRE_MSG(id >= 0, "kldnext: %s", strerror(errno));
 	memset(&stat, 0, sizeof(stat));
@@ -671,7 +671,7 @@ ATF_TC_BODY(selective_gates, tc)
 	stat.version = sizeof(stat);
 	ATF_CHECK(kldstat(id, &stat) == 0);
 
-	/* Foreign nonce should also be able to kldstat. */
+	/* Foreign image should also be able to kldstat. */
 	ATF_CHECK(run_cross_nonce_kldstat(tc) != 0);
 
 	close(svc);
@@ -681,7 +681,7 @@ ATF_TC(multiple_claims);
 ATF_TC_HEAD(multiple_claims, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Multiple claims from same nonce are merged");
+	    "Multiple claims from same-image are merged");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(multiple_claims, tc)
@@ -705,7 +705,7 @@ ATF_TC_BODY(multiple_claims, tc)
 /*
  * Regression test: refcounted, overlapping module-management claims never
  * disturb enumeration at any stage — no combination of claims may ever
- * block a foreign nonce from a read-only kld query.
+ * block a foreign image from a read-only kld query.
  */
 ATF_TC(refcount_partial_close);
 ATF_TC_HEAD(refcount_partial_close, tc)
@@ -727,7 +727,7 @@ ATF_TC_BODY(refcount_partial_close, tc)
 	ATF_REQUIRE(sys_call_claim(svc2,
 	    SYS_GATE_KLDLOAD | SYS_GATE_KLDUNLOAD) == 0);
 
-	/* Foreign nonce enumerates even with both claims active. */
+	/* Foreign image enumerates even with both claims active. */
 	rc = run_cross_nonce_kldstat(tc);
 	ATF_CHECK_MSG(rc == 1, "kldnext must work (both claims active)");
 
@@ -821,7 +821,7 @@ ATF_TC_BODY(mint_narrow_zero_gives_all, tc)
  * gates, but module enumeration is not such a gate — a sandboxed
  * process with no claim and no token can still walk the module list
  * (traced/observability clients depend on this), even while another
- * nonce holds the module-management gates.
+ * image id holds the module-management gates.
  */
 ATF_TC(capmode_kld_enumeration_open);
 ATF_TC_HEAD(capmode_kld_enumeration_open, tc)
@@ -865,7 +865,7 @@ ATF_TC_BODY(capmode_kld_enumeration_open, tc)
 #define	KENV_PROBE_NAME	"mac_cap_gate_probe"
 
 /*
- * Fork+exec the helper so it runs under a fresh nonce, claims SYS_GATE_KENV,
+ * Fork+exec the helper so it runs under a fresh image id, claims SYS_GATE_KENV,
  * and blocks holding that claim.  Because SYS_OP_CLAIM inserts at the head of
  * the claim list, the child's claim is enumerated BEFORE the parent's — the
  * exact ordering that once made sys_check_gate wrongly deny the parent.
@@ -909,9 +909,9 @@ plant_foreign_kenv_claim(const atf_tc_t *tc, pid_t *pidp, int *releasep)
 
 /*
  * Regression for the sys_check_gate first-match early-deny bug: a caller that
- * owns its OWN covering claim must be allowed even when a DIFFERENT nonce's
+ * owns its OWN covering claim must be allowed even when a DIFFERENT image id's
  * claim on the same gate is enumerated first.  The parent claims KENV, a
- * foreign nonce then claims KENV (landing at the list head), and the parent's
+ * foreign image then claims KENV (landing at the list head), and the parent's
  * own kenv(KENV_SET) must still succeed — before the fix it returned EPERM
  * because the loop decided on the foreign head claim and never reached the
  * parent's.
@@ -920,8 +920,8 @@ ATF_TC(own_claim_not_shadowed_by_foreign);
 ATF_TC_HEAD(own_claim_not_shadowed_by_foreign, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "a nonce that owns a covering claim is allowed even when another "
-	    "nonce's claim on the same gate is enumerated first");
+	    "an image id that owns a covering claim is allowed even when another "
+	    "image id's claim on the same gate is enumerated first");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(own_claim_not_shadowed_by_foreign, tc)
@@ -933,7 +933,7 @@ ATF_TC_BODY(own_claim_not_shadowed_by_foreign, tc)
 	svc = sys_connect();
 	ATF_REQUIRE(sys_call_claim(svc, SYS_GATE_KENV) == 0);
 
-	/* A foreign nonce claims the same gate, ahead of ours in the list. */
+	/* A foreign image claims the same gate, ahead of ours in the list. */
 	plant_foreign_kenv_claim(tc, &pid, &rel);
 
 	/* Our own claim must still admit our kenv write. */
@@ -952,7 +952,7 @@ ATF_TC_BODY(own_claim_not_shadowed_by_foreign, tc)
 }
 
 /*
- * Positive enforcement: while a gate is claimed, a foreign nonce holding
+ * Positive enforcement: while a gate is claimed, a foreign image holding
  * neither a claim nor an authorization is DENIED the gated operation.  Proves
  * sys_check_gate actually enforces (not merely fails open) — the companion to
  * the shadowing regression above.
@@ -961,7 +961,7 @@ ATF_TC(unclaimed_foreign_nonce_denied);
 ATF_TC_HEAD(unclaimed_foreign_nonce_denied, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "a foreign nonce with no claim and no authorization is denied a "
+	    "a foreign image with no claim and no authorization is denied a "
 	    "gated kenv write while the gate is claimed");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -993,8 +993,8 @@ ATF_TC_BODY(unclaimed_foreign_nonce_denied, tc)
 }
 
 /*
- * Claim cleanup on claimant death: a foreign nonce that is DENIED a gated
- * kenv write while another nonce holds the KENV claim must become ALLOWED once
+ * Claim cleanup on claimant death: a foreign image that is DENIED a gated
+ * kenv write while another image id holds the KENV claim must become ALLOWED once
  * that claimant dies and its claim fd is closed (the claim is reclaimed by the
  * revoke path, reverting the gate to the unclaimed — allow — state).
  */
@@ -1002,7 +1002,7 @@ ATF_TC(claim_reverts_on_claimant_death);
 ATF_TC_HEAD(claim_reverts_on_claimant_death, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "a gate denied while a foreign nonce holds the claim becomes "
+	    "a gate denied while a foreign image holds the claim becomes "
 	    "allowed once that claimant exits and its claim fd closes");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -1015,10 +1015,10 @@ ATF_TC_BODY(claim_reverts_on_claimant_death, tc)
 	 * claim ourselves — only the planted child claims KENV. */
 	svc = sys_connect();
 
-	/* A foreign, exec'd nonce claims KENV and blocks holding it. */
+	/* A foreign, exec'd image id claims KENV and blocks holding it. */
 	plant_foreign_kenv_claim(tc, &pid, &rel);
 
-	/* While the claim is live, another foreign nonce is denied the write. */
+	/* While the claim is live, another foreign image is denied the write. */
 	ATF_CHECK_MSG(run_kenv_set(tc) == 0,
 	    "a foreign nonce must be denied the gated kenv write while the "
 	    "KENV claim is held");
@@ -1052,8 +1052,8 @@ ATF_TC_BODY(claim_reverts_on_claimant_death, tc)
  * sysctlbyname(3)/sysctlnametomib(3) resolve a name through the CTL_SYSCTL
  * NAME2OID magic node, which is CTLFLAG_RD yet passes the name to resolve via
  * the "new" buffer; gating it as a write breaks sysctl name lookup for every
- * foreign nonce whenever SYS_GATE_SYSCTL is claimed.  With the parent holding
- * the claim, a foreign nonce must still resolve+read a sysctl by name, yet be
+ * foreign image whenever SYS_GATE_SYSCTL is claimed.  With the parent holding
+ * the claim, a foreign image must still resolve+read a sysctl by name, yet be
  * denied a real write to it.  (Deliberately NOT a capmode test: a capmode
  * sysctl write is independently blocked by capsicum unless the OID is
  * CTLFLAG_CAPWR, which would confound the gate result.)
@@ -1062,7 +1062,7 @@ ATF_TC(sysctl_gate_scopes_writes_not_name_lookup);
 ATF_TC_HEAD(sysctl_gate_scopes_writes_not_name_lookup, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "while SYS_GATE_SYSCTL is claimed a foreign nonce can still resolve "
+	    "while SYS_GATE_SYSCTL is claimed a foreign image can still resolve "
 	    "and read a sysctl by name, but is denied a real write");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -1163,11 +1163,11 @@ ATF_TC_BODY(nonce_identity_fork_preserve_exec_rotate, tc)
 
 /*
  * The authorization table is bounded by a GLOBAL cap (kern.mac_capability_
- * system.max_auth), not merely per-accessor: an attacker rotating its nonce
+ * system.max_auth), not merely per-accessor: an attacker renewing its image id
  * cheaply must not be able to grow sys_auths without bound.  Set a low cap two
  * above the current count, then authorize three distinct minted tokens under
- * one nonce; the first two fit and the third overflows with ENOSPC.  (One
- * nonce authorizing three distinct token instances suffices to reach the total
+ * one image id; the first two fit and the third overflows with ENOSPC.  (One
+ * image id authorizing three distinct token instances suffices to reach the total
  * cap, which is exactly what a per-accessor-only limit would fail to bound.)
  */
 ATF_TC(auth_entries_globally_capped);
@@ -1221,7 +1221,7 @@ ATF_TC_BODY(auth_entries_globally_capped, tc)
 
 /*
  * Per-OID isolation: a SYSCTL claim listing ONLY OID X isolates exactly X.  A
- * foreign nonce is DENIED a direct write to X but ALLOWED a write to a
+ * foreign image is DENIED a direct write to X but ALLOWED a write to a
  * different privileged OID Y — the coarse gate would have denied both.  Name
  * resolution stays ungated (the helper reports 5 if resolving/reading the OID
  * failed, which must not happen).
@@ -1377,7 +1377,7 @@ ATF_TC_BODY(sysctl_malformed_oidset_rejected, tc)
 }
 
 /*
- * SYS_OP_SETTIME is denied to a nonce that holds no claim covering
+ * SYS_OP_SETTIME is denied to an image id that holds no claim covering
  * SYS_GATE_SETTIME -- the gate is the authority, not root.
  */
 ATF_TC(settime_requires_claim);
@@ -1588,7 +1588,7 @@ ATF_TC_BODY(capmode_settime_syscall_refused, tc)
 }
 
 /*
- * SYS_OP_SYSCTL is denied to a nonce that holds no SYS_GATE_SYSCTL claim —
+ * SYS_OP_SYSCTL is denied to an image id that holds no SYS_GATE_SYSCTL claim —
  * the perform op has no priv_check behind it, so the held gate is the sole
  * authority (root included).
  */
@@ -1696,7 +1696,7 @@ ATF_TC_BODY(capmode_sysctl_syscall_confined, tc)
 }
 
 /*
- * SYS_OP_KLDLOAD is denied to a nonce that holds no SYS_GATE_KLDLOAD claim.
+ * SYS_OP_KLDLOAD is denied to an image id that holds no SYS_GATE_KLDLOAD claim.
  */
 ATF_TC(kldload_requires_claim);
 ATF_TC_HEAD(kldload_requires_claim, tc)
@@ -1819,7 +1819,7 @@ ATF_TC_BODY(kldload_real_module_through_gate, tc)
 }
 
 /*
- * SYS_OP_JAIL_SET is denied to a nonce that holds no SYS_GATE_JAIL claim.
+ * SYS_OP_JAIL_SET is denied to an image id that holds no SYS_GATE_JAIL claim.
  */
 ATF_TC(jail_requires_claim);
 ATF_TC_HEAD(jail_requires_claim, tc)

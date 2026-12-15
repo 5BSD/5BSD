@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 11, 2026
+.Dd December 15, 2026
 .Dt CAP_PROCESS 2
 .Os
 .Sh NAME
@@ -58,13 +58,19 @@ Copy a
 .Vt struct mac_cap_process_info
 into
 .Fa data .
-The structure reports this process's lifetime identity, responsible identity,
+The structure reports this process's uniqueid
+.Pq Va uniqueid ,
+the uniqueid of the process it names as its origin
+.Pq Va responsible_uniqueid ,
 context generation, process IDs, informational UID label and whether a
 context exists.
+A uniqueid is the audit token's
+.Pq see Xr audit_token 3 :
+set at fork and never reused within a boot.
 The same prison check as GET applies when a context exists.
 .It Dv MAC_CAP_PROCESS_ORIGIN_EXPORT
-Return an owned close-on-exec descriptor containing this process's immutable
-lifetime identity and PID.
+Return an owned close-on-exec descriptor containing this process's uniqueid
+and PID.
 The token remains valid after the process exits.
 .It Dv MAC_CAP_PROCESS_ORIGIN_SET
 Associate the calling process with the origin token in
@@ -102,7 +108,12 @@ end, or a
 .Dq channel
 instance) to a launch grant, and
 .Dv CAP_AUTH_BIND_INVOCATION
-to one invocation under it.
+to one invocation under it: the process named by
+.Va process_uniqueid
+running the image named by
+.Va process_imageid ,
+both taken by the issuer from the request's kernel stamp
+.Pq see Xr audit_token 3 .
 They are an interface between the kernel and the issuer,
 .Xr switchboard 8 ,
 and are not otherwise described here.
@@ -323,6 +334,28 @@ The INFO output address is invalid.
 .Xr execve 2 ,
 .Xr fork 2 ,
 .Xr issetugid 2 ,
+.Xr audit_token 3 ,
 .Xr libservice 3 ,
 .Xr dq 4 ,
 .Xr launch_authority 7
+.Sh HISTORY
+In 5BSD 16 (kernel identity slice T1) the process values became the audit
+token's:
+.Vt struct mac_cap_process_info Ns 's
+.Va identity
+and
+.Va responsible_identity
+became
+.Va uniqueid
+and
+.Va responsible_uniqueid ,
+and
+.Vt struct cap_authority_bind_invocation Ns 's
+.Va process_identity
+and
+.Va execution_nonce
+became
+.Va process_uniqueid
+and
+.Va process_imageid ,
+at the same offsets.

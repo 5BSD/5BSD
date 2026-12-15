@@ -101,22 +101,26 @@ No queues.  The handler runs as the calling process.
 
 ## Identity
 
-Every credential carries a 64-bit **nonce** (program identity):
-- Inherited across fork (same program)
-- Rotated on exec (new program)
-- Kernel-assigned; userspace cannot set or forge it
+The plane identifies processes and images by the audit token
+(audit_token(3)), not by an identity of its own:
+- the **image id** (`cr_imageid`), a credential field: shared across fork
+  (same program), new at every exec (new program), kept by setuid, 0 for a
+  kernel credential, which matches nothing;
+- the **uniqueid** (`p_uniqueid`): set at fork, never reused within a boot.
 
-The nonce is implemented as a MACF credential label inside the
-mac_capability core module.  Accessible via `mac_capability_proc_nonce(cred)`.
-Zero is reserved as "not available" and is never generated.
+Only the kernel assigns them; they are not secrets and nothing relies on
+their being unguessable.  Claims, gates and the authority debug rule are
+keyed to the image id.  (Identity slice T1 removed the random credential
+nonce, its exec relabel and `mac_capability_proc_nonce()`, and the
+`identity` service.)
 
-### How a process learns nonces
+### How a process learns image ids
 
 | Source | Mechanism |
 |--------|-----------|
-| Peer's nonce | `mac_capability_cred_trailer.nonce` on every RECVMSG and CALL |
-| Own nonce | `identity` service: `IDENTITY_OP_SELF` via MAC_CAPABILITY_CALL |
-| Child's nonce (procdesc) | `identity` service: `IDENTITY_OP_QUERY` with attached procdesc fd |
+| Peer's image id | `mac_capability_cred_trailer.imageid` on every RECVMSG and CALL |
+| Peer's uniqueid | `mac_capability_process_stamp.uniqueid` on the versioned receives |
+| Own or a child's (procdesc) | `audit_token_get(2)`; `kinfo_proc` `ki_imageid`, `ki_uniqueid` |
 
 ---
 
@@ -195,7 +199,7 @@ mac_capability is fully usable inside `cap_enter()`:
 
 1. **Open new /dev/mac_capability connections** -- must open before cap_enter
    or receive the fd from a supervisor.
-2. **Forge credentials** -- nonce, uid, gid, prison_id are
+2. **Forge credentials** -- image id, uid, gid, prison_id are
    kernel-stamped.
 3. **Re-escalate rights** -- all narrowing is one-way.
 4. **Call mac_syscall()** -- use MAC_CAPABILITY_CALL instead.
@@ -379,7 +383,7 @@ mac_capability_resolve_proc(mac_capability_msg_fds(msg), mac_capability_msg_nfds
 
 Searches the attached fds for a procdesc and returns the referenced
 process.  Used by services that operate on a target process (node,
-accounting, identity).
+accounting).
 
 ## Service Parameters
 
@@ -575,24 +579,15 @@ Capabilities can be attenuated before delegation:
 
 ## Services Available Today
 
-### identity (sync, MAC_CAPABILITY_CALL)
-
-Program identity queries.
-
-| Operation | What it does |
-|-----------|-------------|
-| IDENTITY_OP_SELF | Returns caller's own nonce |
-| IDENTITY_OP_QUERY | Returns nonce of process via attached procdesc fd |
-
 ### capprotect (sync, MAC_CAPABILITY_CALL)
 
-Program shielding -- protects a process (by nonce) from external
+Program shielding -- protects a process (by pid and shield generation) from external
 interference.
 
 | Operation | What it does |
 |-----------|-------------|
-| CP_OP_SHIELD | Set protection flags on a nonce |
-| CP_OP_MINT | Create an access token granting cross-nonce access |
+| CP_OP_SHIELD | Set protection flags on a process |
+| CP_OP_MINT | Create an access token granting access to the shielded process |
 | CP_OP_AUTHORIZE | Present a token to gain access to a shielded process |
 | CP_OP_CAPMODE | Force Capsicum capability mode on a process |
 | CP_OP_CHROOT | Set a chroot for a process |
@@ -624,10 +619,10 @@ Allows sandboxed processes to perform controlled system calls
 
 | Operation | What it does |
 |-----------|-------------|
-| SYS_OP_CLAIM | Claim system gate authority for a nonce |
+| SYS_OP_CLAIM | Claim system gate authority for an image id |
 | SYS_OP_RELEASE | Release system gate authority |
 | SYS_OP_MINT | Create a gate token with restricted gates |
-| SYS_OP_AUTHORIZE | Activate a gate token for the caller's nonce |
+| SYS_OP_AUTHORIZE | Activate a gate token for the caller's image id |
 
 System gates:
 
@@ -648,18 +643,18 @@ System gates:
 
 ### isolation (sync, MAC_CAPABILITY_CALL)
 
-File, directory, Unix-socket, network, vsock, and jail isolation by nonce.
+File, directory, Unix-socket, network, vsock, and jail isolation by image id.
 Claims establish broad ownership; tokens delegate narrowed access.
 
 **File/directory operations:**
 
 | Operation | What it does |
 |-----------|-------------|
-| CLAIM | Isolate a file/directory to caller's nonce (by vnode, not path) |
+| CLAIM | Isolate a file/directory to caller's image id (by vnode, not path) |
 | RELEASE | Release a vnode claim |
 | QUERY | Check claim status and authorization |
 | MINT | Create an access token with FI_FS_* action mask |
-| AUTHORIZE | Activate a token for the caller's nonce |
+| AUTHORIZE | Activate a token for the caller's image id |
 
 File action masks for token narrowing:
 
@@ -700,7 +695,7 @@ Network claims support port ranges (min..max), CIDR address prefixes
 | QUERY_VSOCK | Check vsock ownership and authorization |
 | MINT_VSOCK | Create a token narrowed to a covered vsock tuple |
 
-Vsock claims are owned by program nonce and live as long as their isolation
+Vsock claims are owned by image id and live as long as their isolation
 instance fd.  Bind claims identify local endpoints; connect claims identify
 destinations.  `VSOCK_CID_ANY` and port ranges provide controlled wildcards.
 Socket type is intentionally outside the key, so a claim covers both stream
@@ -727,7 +722,7 @@ Jail action masks: CREATE, GET, SET, REMOVE, ATTACH.
 
 **MACF enforcement:** Claims are enforced via MAC policy hooks on
 vnode operations, socket bind/connect, and jail create/get/set/remove/attach.
-Owner nonce always passes.  Foreign nonces are denied unless authorized
+Owner image id always passes.  Foreign images are denied unless authorized
 via a token whose action mask covers the requested operation.
 
 ### coalition (sync, MAC_CAPABILITY_CALL)
@@ -756,7 +751,7 @@ Per-process inspection and control via attached procdesc.
 | Operation | What it does | Remote? |
 |-----------|-------------|---------|
 | STAT | Get pid, state, name, thread count | yes |
-| CRED | Get uid, gid, groups, nonce, jail identity | yes |
+| CRED | Get uid, gid, groups, image id, jail identity | yes |
 | RUSAGE | Get live resource usage | yes |
 | GET/SET_RLIMIT | Read or update one rlimit | yes |
 | GET_RACCT | Read one racct counter | yes |
@@ -834,8 +829,7 @@ sys/dev/mac_capability/
     mac_capability_core.c         module lifecycle, capability creation
     mac_capability_dev.c          capability operations (ioctls, kqueue, close)
     mac_capability_kern.c         KPI: dispatch, reply/notify/revoke
-    mac_capability_label.c/h      program nonce (identity) MACF label
-    mac_capability_identity.c     identity service (SELF, QUERY)
+    mac_capability_label.c/h      credential label (authority record, channel bindings)
     mac_capability_isolation.c    file/net/vsock/jail isolation (claims, tokens, MACF)
     mac_capability_capprotect.c   capability protection (ptrace/signal/visibility via MACF)
     mac_capability_system.c       system gate enforcement via MACF
@@ -881,7 +875,7 @@ tests/sys/mac_capability/         ATF kernel tests via kyua
 - `mac_capability_instance_get_badge(s)` -- service-assigned badge
 
 ### Program identity
-- `mac_capability_proc_nonce(cred)` -- return 8-byte cryptographic nonce
+- `cred->cr_imageid` -- the image id (audit_token(3)); 0 for a kernel credential
 
 ### Minting
 - `mac_capability_mint_fp(svc, badge, &fp)` -- create new capability from handler
@@ -899,14 +893,13 @@ tests/sys/mac_capability/         ATF kernel tests via kyua
 
 - **mac_capability.h** -- public API for service modules
 - **mac_capability_ioctl.h** -- shared kernel/userspace ioctl definitions
-- **mac_capability_label.h** -- program nonce accessor
+- **mac_capability_label.h** -- credential authority record, coalition and channel binding accessors
 - **mac_capability_internal.h** -- framework internals (not for service modules)
 - **mac_capability_isolation_proto.h** -- file/net/vsock/jail isolation wire protocol
 - **mac_capability_capprotect_proto.h** -- capability protection wire protocol
 - **mac_capability_system_proto.h** -- system gate wire protocol
 - **mac_capability_coalition_proto.h** -- coalition wire protocol
 - **mac_capability_channel_proto.h** -- capability channel wire protocol
-- **mac_capability_identity_proto.h** -- identity service wire protocol
 - **mac_capability_node_proto.h** -- node service wire protocol
 - **mac_capability_accounting_proto.h** -- accounting service wire protocol
 - **mac_capability_mount_proto.h** -- mount service wire protocol
@@ -927,49 +920,49 @@ Provider: `mac_capability` (core messaging)
 | `forward` / `forward-done` | service name, badge, payload len [, error, time] |
 | `revoke` / `revoke-done` | service name, badge, reason [, time] |
 | `close` | service name, badge |
-| `fd-install` / `fd-close` / `fd-receive` | service name, badge, fd, pid, cred, nonce |
-| `fd-mint` | service name, badge, pid, cred, nonce, svc flags |
+| `fd-install` / `fd-close` / `fd-receive` | service name, badge, fd, pid, cred, imageid |
+| `fd-mint` | service name, badge, pid, cred, imageid, svc flags |
 | `instance-create` / `instance-finalize` / `instance-lastclose` | service name, badge, ... |
 | `service-create` / `service-destroy` | service name, flags, ... |
-| `control` / `rights-change` | service name, badge, cmd, pid, cred, nonce |
+| `control` / `rights-change` | service name, badge, cmd, pid, cred, imageid |
 | `queue-pressure` | service name, badge, reason, current, limit |
 | `rxq-discard` | service name, badge, messages discarded from the RX queue of a revoked or dead instance |
 | `reap-defer` | messages holding the last reference to a carried descriptor that a revoke, a dispatch task or a close handed to the reaper thread |
 | `reap-done` | messages the reaper freed in one pass |
-| `error` | service name, badge, cmd, pid, nonce, errno |
+| `error` | service name, badge, cmd, pid, imageid, errno |
 
 Provider: `mac_capability_isolation` (file/net/vsock/jail enforcement)
 
 | Probe | Args |
 |---|---|
-| `deny` | name, owner nonce, caller nonce |
-| `deny-action` | name, owner nonce, caller nonce, claim id, actions |
-| `deny-net` | owner nonce, caller nonce, claim id, domain, proto\|dir, port |
-| `deny-vsock` | owner nonce, caller nonce, claim id, CID, port, direction |
-| `deny-jail` | owner nonce, caller nonce, claim id, jid, name, actions |
-| `allow-action` | name, owner nonce, caller nonce, claim id, actions |
-| `allow-net` | owner nonce, caller nonce, claim id, domain, proto\|dir, port |
-| `allow-vsock` | owner nonce, caller nonce, claim id, CID, port, direction |
-| `allow-jail` | owner nonce, caller nonce, claim id, jid, name, actions |
-| `token-narrow` | type, owner nonce, claim id, actions, 0 |
-| `query` | type, caller nonce, 0, 0, reply flags |
-| `state` | name, nonce, nonce, claim id, op, errno |
+| `deny` | name, owner imageid, caller imageid |
+| `deny-action` | name, owner imageid, caller imageid, claim id, actions |
+| `deny-net` | owner imageid, caller imageid, claim id, domain, proto\|dir, port |
+| `deny-vsock` | owner imageid, caller imageid, claim id, CID, port, direction |
+| `deny-jail` | owner imageid, caller imageid, claim id, jid, name, actions |
+| `allow-action` | name, owner imageid, caller imageid, claim id, actions |
+| `allow-net` | owner imageid, caller imageid, claim id, domain, proto\|dir, port |
+| `allow-vsock` | owner imageid, caller imageid, claim id, CID, port, direction |
+| `allow-jail` | owner imageid, caller imageid, claim id, jid, name, actions |
+| `token-narrow` | type, owner imageid, claim id, actions, 0 |
+| `query` | type, caller imageid, 0, 0, reply flags |
+| `state` | name, imageid, imageid, claim id, op, errno |
 
 Provider: `mac_capability_capprotect` (shield enforcement)
 
 | Probe | Args |
 |---|---|
-| `deny` | hook name, target nonce, caller nonce |
-| `allow` | hook name, target nonce, caller nonce |
-| `state` | op name, target nonce, caller nonce, flags, pid, error |
+| `deny` | hook name, target pid, caller pid |
+| `allow` | hook name, target pid, caller pid |
+| `state` | op name, target, caller pid, flags, pid, error |
 
 Provider: `mac_capability_system` (gate enforcement)
 
 | Probe | Args |
 |---|---|
-| `deny` | gate name, owner nonce, caller nonce |
-| `allow` | gate name, owner nonce, caller nonce |
-| `state` | op name, owner nonce, caller nonce, gates, pid, error |
+| `deny` | gate name, owner imageid, caller imageid |
+| `allow` | gate name, owner imageid, caller imageid |
+| `state` | op name, owner imageid, caller imageid, gates, pid, error |
 
 Provider: `mac_capability_coalition` (resource groups)
 
@@ -1014,7 +1007,7 @@ Provider: `mac_capability_channel` (bidirectional messaging)
 
 ## Roadmap
 
-Phases 1-7 are complete: program identity (nonces), capability
+Phases 1-7 are complete: program identity (since T1 the audit token's image id), capability
 protection (MACF shields), file/network/jail isolation (claims and
 tokens), resource groups (coalitions), per-process control (node),
 accounting (racct/rctl), capability pairs, filesystem mounting,

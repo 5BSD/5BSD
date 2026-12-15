@@ -228,7 +228,7 @@ ATF_TC_BODY(connect_noent, tc)
 
 /*
  * T1 pin (kernel-identity-and-coalitions.md 4, step 8): the identity
- * service, which answered the capability nonce, is gone; the audit token
+ * service, which answered the image id, is gone; the audit token
  * (audit_token_get(2)) is the process identity.
  */
 ATF_TC(identity_service_gone);
@@ -4829,7 +4829,7 @@ ATF_TC_BODY(cap_pro_foreign_sigkill_blocked, tc)
 /*
  * pdkill tests — the process descriptor is a capability.  Holding it
  * is sufficient authority to signal the child regardless of capprotect
- * shields, even after exec rotates the nonce.
+ * shields, even after exec gives a new image id.
  */
 
 ATF_TC(cap_pro_exec_rotates_nonce);
@@ -5010,7 +5010,7 @@ ATF_TC_BODY(cap_pro_pdkill_sigterm_through_shield, tc)
 	pid = pdfork_shielded_child(&pd, CP_SF_SIGNAL | CP_SF_SIGKILL);
 	ATF_REQUIRE(pid > 0);
 
-	/* Both signal and sigkill blocked for foreign nonces. */
+	/* Both signal and sigkill blocked for foreign images. */
 	require_shield_blocks("signal0", pid);
 	require_shield_blocks("sigkill", pid);
 
@@ -5716,28 +5716,28 @@ ATF_TC_BODY(cap_pro_authorize_grants_access, tc)
 	ATF_CHECK_EQ(run_shield_helper("ptrace", pid), 0);
 
 	/*
-	 * Now connect from this process (same nonce as child),
+	 * Now connect from this process (same-image as child),
 	 * mint a token, and authorize from a forked+exec'd child.
 	 * Since we can't easily pass an fd to the exec'd helper,
-	 * we authorize from the parent (same nonce — already allowed)
+	 * we authorize from the parent (same-image — already allowed)
 	 * and then verify the auth table entry exists by checking
-	 * the helper is still blocked (auth is keyed by nonce, and
-	 * the helper has a different nonce than us).
+	 * the helper is still blocked (auth is keyed by image id, and
+	 * the helper has a different image id than us).
 	 *
-	 * For a proper cross-nonce authorize test, we use a second
+	 * For a proper cross-image authorize test, we use a second
 	 * fork where the child execs, inherits the token fd, and
 	 * authorizes itself.
 	 */
 
 	/*
-	 * Instead: open a second capprotect connection (same nonce),
+	 * Instead: open a second capprotect connection (same-image),
 	 * mint a token, and pass it to a child that execs.  The child
-	 * must activate the token after exec to get its new nonce into
+	 * must activate the token after exec to get its new image id into
 	 * the auth table.  But MAC_CAPABILITY fds are CLOEXEC...
 	 *
 	 * Simplest viable test: authorize from parent (demonstrates
 	 * the authorize path succeeds), then verify the auth table
-	 * allows the parent nonce through.  Since parent is same-nonce
+	 * allows the parent image id through.  Since parent is same-image
 	 * it's already allowed.  This test is really about verifying
 	 * CP_OP_AUTHORIZE doesn't error and the state machine works.
 	 */
@@ -5811,9 +5811,9 @@ ATF_TC_BODY(cap_pro_token_close_revokes, tc)
 	close(token_fd);
 
 	/*
-	 * After close, the auth entry for our nonce is removed.
-	 * We can't directly observe this from the same nonce (same-
-	 * nonce bypass), but we can verify the token fd is gone.
+	 * After close, the auth entry for our image id is removed.
+	 * We can't directly observe this from the same-image (same-
+	 * image id bypass), but we can verify the token fd is gone.
 	 */
 	ATF_CHECK(fcntl(token_fd, F_GETFD) == -1);
 
@@ -5824,7 +5824,7 @@ ATF_TC(cap_pro_delegated_access);
 ATF_TC_HEAD(cap_pro_delegated_access, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Mint token, authorize from foreign nonce, access granted then revoked");
+	    "Mint token, authorize from foreign image, access granted then revoked");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_capprotect");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -7123,25 +7123,25 @@ ATF_TC_BODY(revoke_mint_blocks_minting, tc)
 }
 
 /* ================================================================
- * Process nonce tests
+ * Process image id tests
  * ================================================================ */
 
 /*
- * Nonce is in the credential trailer.  Send a message, receive the
- * reply, and check that the nonce field is non-zero.  (Replies from
+ * Image id is in the credential trailer.  Send a message, receive the
+ * reply, and check that the image id field is non-zero.  (Replies from
  * kernel handlers have zero trailer, so we test via a forked child
  * that sends a message — the child's creds are stamped on RX.)
  *
  * Since keystore replies come from the kernel (zero trailer), we
- * test the nonce via fork: parent and child should share the same
- * nonce, and after exec the nonce should change.
+ * test the image id via fork: parent and child should share the same
+ * image id, and after exec the image id should change.
  */
 
 ATF_TC(nonce_nonzero);
 ATF_TC_HEAD(nonce_nonzero, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Program nonce is non-zero in credential trailer");
+	    "Program image id is non-zero in credential trailer");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -7201,7 +7201,7 @@ ATF_TC(nonce_inherits_fork);
 ATF_TC_HEAD(nonce_inherits_fork, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Forked child inherits parent's process nonce");
+	    "Forked child inherits parent's process image id");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -7274,7 +7274,7 @@ ATF_TC(nonce_trailer_zero_on_reply);
 ATF_TC_HEAD(nonce_trailer_zero_on_reply, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Kernel replies have zero nonce in trailer");
+	    "Kernel replies have zero image id in trailer");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -8392,7 +8392,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, kstore_multiproc);
 	ATF_TP_ADD_TC(tp, kstore_revoke_member);
 
-	/* Process nonce */
+	/* Process image id */
 	ATF_TP_ADD_TC(tp, nonce_nonzero);
 	ATF_TP_ADD_TC(tp, nonce_inherits_fork);
 	ATF_TP_ADD_TC(tp, nonce_trailer_zero_on_reply);

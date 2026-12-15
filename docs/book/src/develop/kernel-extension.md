@@ -379,7 +379,7 @@ CFLAGS+= -I${SYSDIR}/dev/mac_capability
 The parts that matter for correctness: the reply token comes from the
 message and must be used exactly once; `mac_capability_msg_cred` is the
 sender's credential as stamped by the kernel, which is how a service scopes
-state by uid or nonce without trusting the payload; `queue_depth`,
+state by uid or image id (`cr_imageid`) without trusting the payload; `queue_depth`,
 `tx_limit` and `instance_limit` in the params (zero means the defaults,
 1024 instances) are the resource ceilings; a service that pushes unsolicited
 messages sets `MAC_CAPABILITY_SVC_NOTIFY` and uses `mac_capability_notify`;

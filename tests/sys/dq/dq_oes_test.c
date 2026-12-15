@@ -423,7 +423,7 @@ ATF_TC_BODY(served_file_events, tc)
 	dqt_init(&c);
 	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
 
-	/* The controller's identity nonce, as dq.observe reports it. */
+	/* The controller's image id, as dq.observe reports it. */
 	have_nonce = false;
 	nonce = 0;
 	dqt_stats(&c, &st);

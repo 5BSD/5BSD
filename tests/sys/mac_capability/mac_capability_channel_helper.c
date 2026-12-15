@@ -3,7 +3,7 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Helper for mac_capability_channel_test: exec'd with a fresh cred nonce,
+ * Helper for mac_capability_channel_test: exec'd with a fresh image id,
  * it creates a self-owned channel pair via the dynamic SYF_CAPENABLED
  * syscall and exercises it.  Exit 0 on success.
  *
@@ -45,7 +45,7 @@ chan_sysno(void)
 /*
  * Create a pair, send msg on fds[from] and receive it on fds[to].
  * Returns 0 on success, or a small nonzero code identifying the failure.
- * Requires the received nonce to be nonzero (kernel-stamped).
+ * Requires the received image id to be nonzero (kernel-stamped).
  */
 static int
 roundtrip_once(int fds[2], int from, int to, int base)
@@ -68,7 +68,7 @@ roundtrip_once(int fds[2], int from, int to, int base)
 		return (base + 1);
 	if (ra.payload_len != sizeof(msg) || memcmp(buf, msg, sizeof(msg)) != 0)
 		return (base + 2);
-	/* The child has a real (nonzero) nonce, stamped by the kernel. */
+	/* The child has a real (nonzero) image id, stamped by the kernel. */
 	if (ra.trailer.imageid == 0)
 		return (base + 3);
 	return (0);

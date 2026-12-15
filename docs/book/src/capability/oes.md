@@ -74,7 +74,7 @@ flock` type, start, length, whence and pid; `FILE_IOCTL` the command word;
 and `FILE_MMAP` the `MMAP` payload with protection, flags, and the address
 and length the vnode event cannot see. `DQ_REPLY` is attributed to the controller
 process and reports the answered operation, its errno, the object id, the
-controller's identity nonce and the reply length (`oes_event_presented_t`);
+controller's image id (`controller_imageid`, audit_token(3)) and the reply length (`oes_event_presented_t`);
 it never carries reply data.
 
 `CLOSE` is the one event 5BSD had to add a hook for: FreeBSD's MAC

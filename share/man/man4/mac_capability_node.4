@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd June 5, 2026
+.Dd December 15, 2026
 .Dt MAC_CAPABILITY_NODE 4
 .Os
 .Sh NAME
@@ -78,7 +78,8 @@ struct node_stat_reply {
 .Ed
 .It Dv NODE_OP_CRED Pq 2
 Return the target's credentials: effective and real uid/gid,
-supplementary groups, jail identity, and capability nonce.
+supplementary groups, jail identity, and image id
+.Pq the audit token's, see Xr audit_token 3 .
 .Bd -literal -offset indent
 struct node_cred_reply {
 	uint32_t	status;
@@ -87,7 +88,7 @@ struct node_cred_reply {
 	uint32_t	ruid;
 	uint32_t	rgid;
 	int32_t		prison_id;
-	uint64_t	nonce;
+	uint64_t	imageid;
 	uint32_t	ngroups;
 	uint32_t	groups[NODE_MAXGROUPS]; /* 16 */
 } __packed;
@@ -565,6 +566,7 @@ in the reply when the target is not the caller.
 .Xr pdfork 2 ,
 .Xr procctl 2 ,
 .Xr setpriority 2 ,
+.Xr audit_token 3 ,
 .Xr mac_capability 4
 .Sh HISTORY
 .Nm

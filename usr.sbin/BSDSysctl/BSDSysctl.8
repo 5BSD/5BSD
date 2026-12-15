@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd October 11, 2026
+.Dd December 15, 2026
 .Dt BSDSYSCTL 8
 .Os
 .Sh NAME
@@ -113,8 +113,9 @@ Reads and nodes marked
 are outside this write gate; this preserves name resolution and self-scoped
 process-title updates.
 .Pp
-A write covered by an active claim requires the owning nonzero capability
-nonce or explicit authorization from a covering owner.
+A write covered by an active claim requires the owning nonzero image id
+.Pq see Xr audit_token 3
+or explicit authorization from a covering owner.
 Root privilege alone does not bypass that check.
 The per-label read/write policy described above is a separate boundary:
 it controls what clients may ask this provider to perform.

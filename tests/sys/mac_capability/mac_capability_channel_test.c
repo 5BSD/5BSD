@@ -236,7 +236,7 @@ ATF_TC(carries_nonce);
 ATF_TC_HEAD(carries_nonce, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "A message received on the pair carries the caller's cred nonce");
+	    "A message received on the pair carries the caller's image id");
 	atf_tc_set_md_var(tc, "require.kmods",
 	    "mac_capability mac_capability_channel");
 }
@@ -255,13 +255,13 @@ ATF_TC_BODY(carries_nonce, tc)
 
 	ATF_REQUIRE(chan_create(fds) == 0);
 
-	/* A -> B: B sees the sender's (our) nonce. */
+	/* A -> B: B sees the sender's (our) image id. */
 	ATF_REQUIRE(chan_send(fds[0], msg, sizeof(msg)) == 0);
 	memset(&tr, 0, sizeof(tr));
 	ATF_REQUIRE(chan_recv(fds[1], rxbuf, sizeof(rxbuf), NULL, &tr) == 0);
 	ATF_CHECK_EQ(mine, tr.imageid);
 
-	/* B -> A: same nonce (same process holds both ends). */
+	/* B -> A: the same image id (one process holds both ends). */
 	ATF_REQUIRE(chan_send(fds[1], msg, sizeof(msg)) == 0);
 	memset(&tr, 0, sizeof(tr));
 	ATF_REQUIRE(chan_recv(fds[0], rxbuf, sizeof(rxbuf), NULL, &tr) == 0);
@@ -275,7 +275,7 @@ ATF_TC(child_exec_fresh_nonce);
 ATF_TC_HEAD(child_exec_fresh_nonce, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "A fork+exec'd child (fresh nonce) can create and use a pair");
+	    "A fork+exec'd child (fresh image id) can create and use a pair");
 	atf_tc_set_md_var(tc, "require.kmods",
 	    "mac_capability mac_capability_channel");
 }
@@ -795,7 +795,7 @@ ATF_TC_BODY(fd_passing, tc)
 }
 
 /*
- * Full capability-mode use: a fork+exec'd child (fresh nonce) enters cap
+ * Full capability-mode use: a fork+exec'd child (fresh image id) enters cap
  * mode, then creates AND exercises a pair bidirectionally — all inside the
  * sandbox.  Helper-backed because it needs a fresh exec'd process.
  */

@@ -1834,7 +1834,7 @@ ATF_TC_BODY(clock_delegation, tc)
 	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
 	claim = claim_clock();
 	/*
-	 * The claim's owner is this process (its nonce; a fork child shares
+	 * The claim's owner is this process (its image id; a fork child shares
 	 * it, an exec rotates it): it passes, as BSDTime does.  Root in a
 	 * program that does not own the claim is isolated.
 	 */
@@ -2178,7 +2178,7 @@ ATF_TC_BODY(bind_to_grant_across_exec, tc)
  * LA0 pin: rewritten by LA3 (binding).  CAP_AUTH_BIND_INVOCATION
  * (naming.c:363, the control channel) names one observed invocation: the
  * holder, not its fork child, and not its next execution even of the same
- * pinned image, whose stamp carries a new nonce.  LA3's chan_bind_process
+ * pinned image, whose stamp carries a new image id.  LA3's chan_bind_process
  * keeps these three answers.
  */
 ATF_TC(bind_to_invocation);
@@ -2187,7 +2187,7 @@ ATF_TC_HEAD(bind_to_invocation, tc)
 	atf_tc_set_md_var(tc, "descr", "an end bound to the invocation the "
 	    "kernel stamped on a message is 0 for that process only: its fork "
 	    "child is EPERM and so is its next execution of the same pinned "
-	    "image (a new nonce); a zero identity or nonce is EINVAL");
+	    "image (a new image id); a zero identity or image id is EINVAL");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(bind_to_invocation, tc)
@@ -2251,7 +2251,7 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	ROW("the bound invocation sends on it", first.send, 0);
 	ROW("its fork child", first.child_probe, EPERM);
 
-	/* The next execution of the same image announces with a new nonce. */
+	/* The next execution of the same image announces with a new image id. */
 	ATF_REQUIRE_EQ(0, recv_v3(announce[1], &rx2, &byte, sizeof(byte)));
 	ATF_CHECK_EQ(pid, rx2.process.pid);
 	ATF_CHECK_EQ(1, rx2.authority.valid);

@@ -260,7 +260,7 @@ go on at engine start. Once the mac_capability device is up, and before
 (`capsule_assert_signal_shield()`, `apply_signal_shield()` in
 `usr.sbin/capsule/mac_capability_claims.c`), and asserts it again after
 convergence. A userland
-`kill(1, SIG*)` from any foreign nonce is denied by the kernel. Because the MAC
+`kill(1, SIG*)` from any other process is denied by the kernel. Because the MAC
 signal shield cannot bind root the same way, the legacy transition signals
 (`SIGHUP`, `SIGINT`, `SIGEMT`, `SIGTERM`, `SIGTSTP`, `SIGUSR1`, `SIGUSR2`,
 `SIGWINCH`) are also caught by a handler (`transition_handler()`) that

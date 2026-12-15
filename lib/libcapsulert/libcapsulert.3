@@ -2,7 +2,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd September 25, 2026
+.Dd December 15, 2026
 .Dt LIBCAPSULERT 3
 .Os
 .Sh NAME
@@ -522,7 +522,9 @@ initialize one reserved name
 a new client session
 .Pq Vt struct svc_new_client_msg
 with the client's channel endpoint attached; carries the client's
-label, bundle container, group containers, per-exec nonce, ABI
+label, bundle container, group containers, image id
+.Pq Va client_imageid ,
+ABI
 .Pq Dv SVC_CLIENT_ABI_*
 and granted
 .Va rights

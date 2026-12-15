@@ -2231,7 +2231,7 @@ consume:
 	 * Activation handles are bootstrap authority, not runtime service
 	 * descriptors.  Consume the complete validated list.  Successful private
 	 * references are close-on-exec, so a later program image cannot inherit
-	 * them and reactivate under another program nonce.
+	 * them and reactivate under another image.
 	 */
 	for (i = 0; i < nfds; i++) {
 		(void)close(fds[i]);

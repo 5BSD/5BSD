@@ -185,7 +185,7 @@ complete installed-service compatibility remain separate gates.
 
 The protected static fixture requires `SYSTEM_GATE_PASS`. Only the original
 PID 1 may create a system claim or mint/release tokens; a forked root child
-cannot obtain owner authority through its inherited nonce or owner descriptor.
+cannot obtain owner authority through its inherited image id or owner descriptor.
 The test checks denial before any clock claim exists, after fork and after exec.
 It also checks all four raw clock-write entry points, explicit token use for a
 zero clock adjustment, and loss of authorization after the final token closes.
@@ -306,7 +306,7 @@ Capsule now prepares `/Capabilities/Run` as a 64 MiB `nosuid,noexec` tmpfs,
 claims its root vnode using the existing isolation service, and retains that
 claim independently of the service-manager lifecycle. SwitchBoard receives a
 scoped grant and locks it against inheritance and transfer before authorizing
-its current kernel nonce. The actual-daemon probe checks root namespace attacks
+its current image id. The actual-daemon probe checks root namespace attacks
 and absence of the grant in the rc child; the runner requires successful runtime
 storage preparation with no reclaim-directory errors.
 
@@ -432,7 +432,7 @@ against a protected child. No kernel exception was added for the manager.
 
 The ordinary kernel fixture requires `INVOCATION_PASS` after testing
 `CAP_AUTH_BIND_INVOCATION`. The issuer binds a fresh channel to the software
-authority plus the kernel-stamped process identity and execution nonce from a
+authority plus the kernel-stamped process uniqueid and image id from a
 request. Binding is immutable and must precede delivery. Missing stamps do not
 fall back to software-wide authority.
 
@@ -1489,7 +1489,7 @@ This does not qualify full ceiling-configured startup or manager restart.
 ### Manager issuer protocol; activation consumer pending (2026-10-20)
 
 CAPSULE_OP_BOOT_STORAGE_MANAGEMENT (31) now requests a fresh configured management
-issuer through the existing exclusive nonce-bound Capsule/manager channel. The
+issuer through the existing exclusive image-bound Capsule/manager channel. The
 recipient remains an exact authenticated policy key. Capsule closes its reply
 copy; it does not retain the delivered issuer. The SwitchBoard client helper
 shares boot-grant RPC framing with storage and Crypto. No issuer is added to a
@@ -1527,8 +1527,8 @@ identity are checked again before acquiring the boot-policy issuer.
 
 The issuer and grant belong to the existing authority_record, whose software
 identity and launch ID survive service-array relocation. They are never sent to
-the provider. Successful issuance binds the actual process identity and execution
-nonce; removal closes grant and issuer before revoking the software token. Failed
+the provider. Successful issuance binds the actual process uniqueid and
+image id; removal closes grant and issuer before revoking the software token. Failed
 issuance closes its fresh issuer without publishing record state. One successful
 admission per record is permitted. A ceiling requiring an additional lease fails;
 this path uses launch/invocation lifetime and invents no renewal deadline.
@@ -1670,12 +1670,12 @@ property and lease ceilings. Preparing a worker issues no actor grants.
 The reply carries one admission endpoint, restricted by libservice against
 forwarding and exec and to a single fork. After process protection and removal
 of inherited control authority, the worker sends a restricted `pdself` descriptor
-on that endpoint. Software identity, process identity and execution nonce come
+on that endpoint. Software identity, process uniqueid and image id come
 from the direct kernel-stamped message, never numeric request fields. The manager
 rejects the original provider process, foreign software/launch records, mismatched
 process descriptors, exited processes and processes outside capability mode.
 A held live process descriptor pins the checked process lifetime; exec after the
-message independently invalidates grants bound to its earlier nonce.
+message independently invalidates grants bound to its earlier image id.
 
 The manager installs an exit watch before issuing invocation-bound management
 grants for the selected scopes. Controls remain in SwitchBoard; workers receive
@@ -1732,7 +1732,7 @@ Next requirements:
   current exact-dataset data factory remains bootstrap-only and requires an
   exact reservation; management permission must not be converted into data
   permission. Bind client grants to direct trusted client evidence or a
-  manager-owned connection record, not worker-forwarded PID/nonce claims.
+  manager-owned connection record, not worker-forwarded PID/image id claims.
 - Complete authenticated session namespace replacement and separate cleanup
   authority; then pass the unchanged functional/retained-descriptor/reboot gate.
 
@@ -1958,7 +1958,7 @@ initial operations and subsequently report read/write/open authorization errors
 after client exec or exit. For exec, the new executable remains alive until the
 controller has observed the denials. Client descriptors closed by exec are not
 accepted as evidence of access revocation. The controller checks kernel-stamped
-client identity and execution nonce, worker identity and observation ordering.
+client uniqueid and image id, worker identity and observation ordering.
 The runner requires all `SESSION_STORAGE_WORKER_AFTER_EXEC` and
 `SESSION_STORAGE_WORKER_AFTER_EXIT` results as well as logout, expiry and clear
 results. See system-security.md for the distinct scope of each retained run.
@@ -2144,7 +2144,7 @@ real package lifecycle and full installed startup remain unqualified.
 
 storage-ordinary additionally requires BOOT_STORAGE_ORDINARY_AUTHORITY_PASS.
 The real kernel constrains/registers the immutable parent image; the issuer checks
-its stamped software/process/nonce before granting protected file access. Failed
+its stamped software/process/image id before granting protected file access. Failed
 exec preserves that access. execve/fexecve into the unsigned ordinary copy must
 invalidate software authority and deny protected I/O on still-open inherited FDs,
 while ordinary I/O remains usable. The issuer retains the grant until completion.
@@ -2207,8 +2207,8 @@ case. This fixture checks the ordinary sysctl path and a separate service
 connection, in addition to the bound token ioctl. It never used a lease (the
 lease, deleted in launch-authority slice LA1, bound direct message channels only).
 
-Repeated System activation is also covered by the native target: the same nonce
-succeeds, a different nonce receives EALREADY and must obtain a fresh token.
+Repeated System activation is also covered by the native target: the same image id
+succeeds, a different image id receives EALREADY and must obtain a fresh token.
 The guest fixture re-execs with the token open to check this distinction and
 requires `SYSTEM_GATE_REAUTHORIZE_PASS`. Native coverage uses kernel seams;
 the guest regression must run before claiming real fork/exec verification.

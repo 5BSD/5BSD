@@ -290,7 +290,7 @@ handle_mint_system(const void *payload, uint32_t len, uint64_t reply_token)
 	 * Optional trailing opaque OID-set payload (Phase 2), detected by
 	 * len > sizeof(*req).  It is only valid for a single SYS_GATE_SYSCTL
 	 * token; Capsule relays the bytes into a scoped kernel claim under
-	 * its own nonce without interpreting them (bounds check only).
+	 * its own image id without interpreting them (bounds check only).
 	 */
 	oidset = NULL;
 	oidset_len = 0;
