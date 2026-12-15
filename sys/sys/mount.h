@@ -507,7 +507,7 @@ struct mntoptnames {
 					      EFAULT. */
 #define	MNTK_RECURSE		0x00000200 /* pending recursive unmount */
 #define	MNTK_UPPER_WAITER	0x00000400 /* waiting to drain MNTK_UPPER_PENDING */
-#define	MNTK_ANON		0x00000800 /* created by vfs_mount_anon; immutable */
+#define	MNTK_ANON		0x00000800 /* vfs_mount_anon_anchored(); immutable */
 #define	MNTK_UNLOCKED_INSMNTQUE	0x00001000 /* fs does not lock the vnode for
 					      insmntque */
 #define	MNTK_UNMAPPED_BUFS	0x00002000
@@ -1117,11 +1117,9 @@ void	vfs_mount_set_parent(struct mount *, struct mount *);
 /*
  * Mount a filesystem outside the namespace.  The mount is reachable only
  * through a descriptor on its root; mnt_vnodecovered stays NULL and path
- * lookup can never find it.  See vfs_mount_anon() in vfs_mount.c.
+ * lookup can never find it.  See vfs_mount_anon_anchored() in vfs_mount.c.
  */
 #define	VFS_ANON_FSPATH	"[anon]"
-int	vfs_mount_anon(struct thread *, const char *, struct vfsoptlist *,
-	    uint64_t, struct ucred *, struct mount **);
 /*
  * The anchor record of an anonymous mount made by vfs_mount_anon_anchored():
  * the mount lives as long as its anchors (descriptors on its root).  The

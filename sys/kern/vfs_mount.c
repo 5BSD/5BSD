@@ -1559,10 +1559,8 @@ vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
 	 * by any route, finds it in dounmount() and unlinks it.  It takes the
 	 * mount reference vfs_ref() gives below.
 	 */
-	if (ma != NULL) {
-		ma->ma_mp = mp;
-		mp->mnt_anchor = ma;
-	}
+	ma->ma_mp = mp;
+	mp->mnt_anchor = ma;
 	mtx_lock(&mountlist_mtx);
 	TAILQ_INSERT_TAIL(&mountlist, mp, mnt_list);
 	atomic_add_int(&vfs_anon_mounts, 1);
@@ -1592,34 +1590,6 @@ vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
 
 	*mpp = mp;
 	return (0);
-}
-
-/*
- * The mount for a consumer that keeps its own anchor accounting (TrustedZFS
- * until it moves to the anchor record): returned with one reference the
- * caller owns, and no record (mnt_anchor stays NULL), so dounmount() treats
- * it as it always did.  Only MNT_UPDATEMASK flags are taken from mntflags.
- * The caller owns the option list on entry and must not free it afterwards:
- * on success it becomes mp->mnt_opt, and on failure it is freed here.  A
- * type that is not loaded is ENODEV.
- */
-int
-vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
-    uint64_t mntflags, struct ucred *actor_cred, struct mount **mpp)
-{
-	struct vfsconf *vfsp;
-	int error;
-
-	vfsp = vfs_byname(fstype);
-	if (vfsp == NULL) {
-		vfs_freeopts(opts);
-		return (ENODEV);
-	}
-	error = vfs_mount_anon_common(td, vfsp, opts,
-	    mntflags & MNT_UPDATEMASK, actor_cred, NULL, NULL, mpp);
-	if (error != 0)
-		vfs_freeopts(opts);
-	return (error);
 }
 
 /*
@@ -1889,8 +1859,7 @@ vfs_anon_unlink(struct mount *mp)
 	MPASS((mp->mnt_kern_flag & MNTK_ANON) != 0);
 	atomic_subtract_int(&vfs_anon_mounts, 1);
 	ma = mp->mnt_anchor;
-	if (ma == NULL)
-		return (NULL);
+	MPASS(ma != NULL);
 	mtx_lock(&ma->ma_mtx);
 	MPASS(ma->ma_mp == mp);
 	ma->ma_mp = NULL;
