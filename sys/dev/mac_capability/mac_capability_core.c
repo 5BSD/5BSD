@@ -477,7 +477,7 @@ mac_capability_instance_setup(struct mac_capability_service *svc, struct thread 
 	s = mac_capability_instance_init(svc, badge);
 	SDT_PROBE6(mac_capability, , , instance__create, svc->csvc_name, badge,
 	    td->td_proc->p_pid, td->td_ucred,
-	    mac_capability_proc_nonce(td->td_ucred), svc->csvc_svc_flags);
+	    td->td_ucred->cr_imageid, svc->csvc_svc_flags);
 
 	error = falloc_noinstall(td, &fp);
 	if (error != 0) {
@@ -552,7 +552,7 @@ mac_capability_instance_create(struct mac_capability_service *svc, struct thread
 	    svc->csvc_name, badge, td->td_proc->p_pid);
 	SDT_PROBE6(mac_capability, , , fd__install, svc->csvc_name, badge, fd,
 	    td->td_proc->p_pid, td->td_ucred,
-	    mac_capability_proc_nonce(td->td_ucred));
+	    td->td_ucred->cr_imageid);
 
 	*fdp = fd;
 	return (0);
@@ -574,7 +574,7 @@ mac_capability_mint_fp(struct mac_capability_service *svc, uint64_t badge,
 	if (error == 0) {
 		SDT_PROBE6(mac_capability, , , fd__mint, svc->csvc_name, badge,
 		    curthread->td_proc->p_pid, curthread->td_ucred,
-		    mac_capability_proc_nonce(curthread->td_ucred),
+		    curthread->td_ucred->cr_imageid,
 		    svc->csvc_svc_flags);
 	}
 	return (error);
@@ -628,7 +628,7 @@ mac_capability_ioctl_connect(struct mac_capability_connect_args *args, struct th
 		if (error != 0) {
 			SDT_PROBE6(mac_capability, , , error, svc->csvc_name,
 			    badge, (u_long)MAC_CAPABILITY_CONNECT, td->td_proc->p_pid,
-			    mac_capability_proc_nonce(td->td_ucred), error);
+			    td->td_ucred->cr_imageid, error);
 			mac_capability_service_exit(svc);
 			goto out;
 		}

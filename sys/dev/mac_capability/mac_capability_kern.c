@@ -951,10 +951,10 @@ mac_capability_instance_revoke_reason(struct mac_capability_instance *s,
 		SDT_PROBE6(mac_capability, , , instance__finalize,
 		    svc->csvc_name, s->ci_badge, reason,
 		    curthread->td_proc->p_pid, curthread->td_ucred,
-		    mac_capability_proc_nonce(curthread->td_ucred));
+		    curthread->td_ucred->cr_imageid);
 		SDT_PROBE6(mac_capability, , , state, svc->csvc_name, s->ci_badge,
 		    s->ci_flags, s->ci_restricted, curthread->td_proc->p_pid,
-		    mac_capability_proc_nonce(curthread->td_ucred));
+		    curthread->td_ucred->cr_imageid);
 	}
 	mac_capability_revoke_callback(s, reason);
 
@@ -1171,10 +1171,10 @@ mac_capability_service_destroy(struct mac_capability_service *svc)
 		SDT_PROBE6(mac_capability, , , instance__finalize,
 		    svc->csvc_name, s->ci_badge, MAC_CAPABILITY_REVOKE_UNLOAD,
 		    curthread->td_proc->p_pid, curthread->td_ucred,
-		    mac_capability_proc_nonce(curthread->td_ucred));
+		    curthread->td_ucred->cr_imageid);
 		SDT_PROBE6(mac_capability, , , state, svc->csvc_name, s->ci_badge,
 		    s->ci_flags, s->ci_restricted, curthread->td_proc->p_pid,
-		    mac_capability_proc_nonce(curthread->td_ucred));
+		    curthread->td_ucred->cr_imageid);
 		mac_capability_revoke_callback(s, MAC_CAPABILITY_REVOKE_UNLOAD);
 		mac_capability_instance_rele(s);
 	}
@@ -1519,8 +1519,8 @@ mac_capability_authorization_snapshot(struct thread *td,
 	if (acquired)
 		PROC_LOCK(p);
 	cap_authority_stamp_locked(p, &context->authority);
-	context->process_identity = p->p_uniqueid;
-	context->execution_nonce = mac_capability_proc_nonce(p->p_ucred);
+	context->process_uniqueid = p->p_uniqueid;
+	context->process_imageid = p->p_ucred->cr_imageid;
 	if (acquired)
 		PROC_UNLOCK(p);
 }
@@ -1544,23 +1544,23 @@ mac_capability_authorization_snapshot_cred(struct ucred *cred,
 	    ("%s: credential %p is not the caller's %p", __func__, cred,
 	    curthread->td_ucred));
 	mac_capability_cred_authority_stamp(cred, p, &context->authority);
-	context->process_identity = p->p_uniqueid;
-	context->execution_nonce = mac_capability_proc_nonce(cred);
+	context->process_uniqueid = p->p_uniqueid;
+	context->process_imageid = cred->cr_imageid;
 }
 
 bool
 mac_capability_instance_authorization_allows(struct mac_capability_instance *s,
-    const struct mac_capability_authorization *context, uint64_t accessor_nonce)
+    const struct mac_capability_authorization *context, uint64_t accessor_imageid)
 {
 	bool allowed;
 
 	mtx_lock(&s->ci_mtx);
 	allowed = (s->ci_flags & MAC_CAPABILITY_SF_DEAD) == 0 &&
 	    cap_authority_binding_matches(&s->ci_binding, &context->authority,
-	    context->process_identity, context->execution_nonce);
+	    context->process_uniqueid, context->process_imageid);
 	if (allowed && s->ci_binding.authority != NULL)
-		allowed = context->execution_nonce != 0 &&
-		    context->execution_nonce == accessor_nonce;
+		allowed = context->process_imageid != 0 &&
+		    context->process_imageid == accessor_imageid;
 	mtx_unlock(&s->ci_mtx);
 	return (allowed);
 }

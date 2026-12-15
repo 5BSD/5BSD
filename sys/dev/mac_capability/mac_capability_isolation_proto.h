@@ -11,7 +11,7 @@
  * PURPOSE
  *
  * Allow a supervisor (e.g. init) to fully isolate vnodes so that
- * only processes sharing the claimer's MAC_CAPABILITY nonce can interact
+ * only processes sharing the claimer's image id (cr_imageid) can interact
  * with them.  Isolated vnodes are protected against:
  *
  *   - open / read / write / exec (content access)
@@ -20,7 +20,7 @@
  *   - stat / access / readlink   (information disclosure)
  *   - connect (AF_UNIX)          (socket access)
  *
- * Descriptor transfer does not transfer the caller's nonce authorization.
+ * Descriptor transfer does not transfer the caller's image id authorization.
  * Checked descriptor operations, including read and write, consult current
  * authority even if the descriptor was acquired before the claim. Data already
  * copied and existing readable mappings cannot be retracted by revocation.
@@ -40,9 +40,9 @@
  *     A directory claim is not recursive. It gates traversal through that
  *     vnode, not access through existing descriptors or aliases of unclaimed
  *     children. Child content needs its own claim or other enforced boundary.
- *     The caller's nonce becomes the owner.  Fails with EBUSY if
- *     already claimed by a different nonce.  Re-claiming the same
- *     vnode from the same nonce transfers ownership to the calling
+ *     The caller's image id becomes the owner.  Fails with EBUSY if
+ *     already claimed by a different image id.  Re-claiming the same
+ *     vnode from the same image transfers ownership to the calling
  *     instance (the claim's lifetime tracks the most recent claimer).
  *     A regular file with a potentially writable shared mapping cannot be
  *     claimed (EBUSY). While claimed, shared mappings with WRITE in their
@@ -52,7 +52,7 @@
  *     rejected rather than treated as protected.
  *
  *   FI_OP_RELEASE
- *     Release a previously isolated vnode.  Only the owning nonce
+ *     Release a previously isolated vnode.  Only the owning image id
  *     may release.  Passes any fd referring to the same vnode to
  *     identify the target.
  *
@@ -61,7 +61,7 @@
  *     supply a valid FI_FS_* actions mask.  Returns the status in
  *     fi_reply.flags:
  *       FI_QF_CLAIMED  — vnode is isolated
- *       FI_QF_MINE     — isolated by the caller's nonce
+ *       FI_QF_MINE     — isolated by the caller's image id
  *
  * ACCESS TOKENS
  *
@@ -69,13 +69,13 @@
  *     Create an access token fd for a specific claim.  The caller
  *     must supply a valid FI_FS_* actions mask to narrow the token.
  *     The token is returned as a reply fd.  Only the claim owner
- *     (same nonce) can mint tokens.  Pass the target vnode fd to
+ *     (same image) can mint tokens.  Pass the target vnode fd to
  *     identify which claim.  For network claims, use FI_OP_MINT_NET
  *     with the endpoint description in the payload.
  *
  *   FI_OP_AUTHORIZE
  *     Called on a token fd by the process that received it.  Adds
- *     the caller's nonce to the claim's authorized set.  The
+ *     the caller's image id to the claim's authorized set.  The
  *     authorization persists as long as the token fd is open.
  *     Closing the token fd revokes the authorization.
  *
@@ -85,9 +85,9 @@
  *   listed above.  Each hook looks up the vnode in the isolation
  *   table:
  *     - No entry          → allow (default-open)
- *     - Entry, nonce match → allow
- *     - Entry, authorized nonce → allow
- *     - Entry, nonce mismatch and not authorized → EACCES
+ *     - Entry, image id match → allow
+ *     - Entry, authorized image id → allow
+ *     - Entry, image id mismatch and not authorized → EACCES
  *
  * LIFECYCLE
  *
@@ -98,7 +98,7 @@
  *   closing the owner removes the restriction, rather than leaving a mandatory
  *   deny boundary. It must not be used as persistent BIP storage protection.
  *
- *   If the claimer exec()s, its nonce rotates and it loses the
+ *   If the claimer exec()s, it runs a new image id and loses the
  *   ability to release via a new connection — but the original
  *   instance fd (if kept open across exec) still holds the claim
  *   until closed.
@@ -130,7 +130,7 @@
 /* --- Access token operations --- */
 
 #define	FI_OP_MINT		10	/* mint vnode access token (reply fd) */
-#define	FI_OP_AUTHORIZE		11	/* activate token (add caller nonce) */
+#define	FI_OP_AUTHORIZE		11	/* activate token (add caller image id) */
 #define	FI_OP_MINT_NET		12	/* mint network access token (reply fd) */
 #define	FI_OP_MINT_JAIL		13	/* mint jail access token (reply fd) */
 
@@ -143,7 +143,7 @@
 
 /* Query reply flags */
 #define	FI_QF_CLAIMED		0x01	/* resource is isolated by someone */
-#define	FI_QF_MINE		0x02	/* isolated by caller's nonce */
+#define	FI_QF_MINE		0x02	/* isolated by caller's image id */
 #define	FI_QF_AUTHORIZED	0x04	/* caller is authorized via token */
 
 /*

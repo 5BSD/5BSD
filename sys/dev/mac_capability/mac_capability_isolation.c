@@ -6,7 +6,7 @@
  * mac_capability_isolation — resource isolation capability service.
  *
  * Allows processes to claim resources so that only processes sharing
- * the claimer's MAC_CAPABILITY nonce can interact with them.
+ * the claimer's image id (cr_imageid) can interact with them.
  *
  * Supported resource types:
  *
@@ -103,7 +103,7 @@ struct fi_claim {
 	LIST_ENTRY(fi_claim)	fi_hashlink;	/* global hash bucket */
 	LIST_ENTRY(fi_claim)	fi_instlink;	/* per-instance list */
 	struct vnode		*fi_vp;		/* held vnode ref */
-	uint64_t		 fi_nonce;	/* owning nonce */
+	uint64_t		 fi_imageid;	/* owning image id */
 	uint64_t		 fi_id;		/* unique claim id */
 	struct mac_capability_instance	*fi_inst;	/* owning instance */
 };
@@ -123,7 +123,7 @@ struct fi_net_claim {
 	uint8_t		fn_direction;	/* FI_NET_* bitmask */
 	uint8_t		fn_prefix;	/* CIDR prefix, 0=any */
 	struct in6_addr	fn_addr;	/* v6 or v4-mapped, zero=any */
-	uint64_t	fn_nonce;
+	uint64_t	fn_imageid;
 	uint64_t	fn_id;
 	struct mac_capability_instance *fn_inst;
 };
@@ -138,7 +138,7 @@ struct fi_jail_claim {
 	int32_t		fj_jid;
 	uint32_t	fj_actions;
 	char		fj_name[sizeof(((struct fi_jail_request *)0)->name)];
-	uint64_t	fj_nonce;
+	uint64_t	fj_imageid;
 	uint64_t	fj_id;
 	struct mac_capability_instance *fj_inst;
 };
@@ -156,7 +156,7 @@ struct fi_vsock_claim {
 	uint32_t	fv_port_min;	/* host byte order */
 	uint32_t	fv_port_max;
 	uint8_t		fv_direction;	/* FI_NET_* bitmask */
-	uint64_t	fv_nonce;
+	uint64_t	fv_imageid;
 	uint64_t	fv_id;
 	struct mac_capability_instance *fv_inst;
 };
@@ -168,10 +168,10 @@ struct fi_vsock_provider_label {
 };
 
 /*
- * Authorization table: (accessor_nonce, owner_nonce) pairs.
- * Keyed by owner_nonce (the claim holder).  When a MACF hook
- * finds a claim, it checks whether the caller's nonce is in the
- * auth table for that claim's nonce.
+ * Authorization table: (accessor_imageid, owner_imageid) pairs.
+ * Keyed by owner_imageid (the claim holder).  When a MACF hook
+ * finds a claim, it checks whether the caller's image id is in the
+ * auth table for that claim's image id.
  *
  * Auth entries are bound to a token instance fd.  When the token
  * fd closes, the auth entry is removed automatically.
@@ -184,8 +184,8 @@ struct fi_vsock_provider_label {
 
 struct fi_auth {
 	LIST_ENTRY(fi_auth)	fa_link;
-	uint64_t		fa_accessor;	/* authorized nonce */
-	uint64_t		fa_owner;	/* claim owner nonce */
+	uint64_t		fa_accessor;	/* authorized image id */
+	uint64_t		fa_owner;	/* claim owner image id */
 	uint64_t		fa_claim_id;	/* exact claim this token covers */
 	uint64_t		fa_fs_actions;	/* FI_FS_* for vnode tokens */
 	bool			fa_is_net;
@@ -203,7 +203,7 @@ struct fi_priv {
 	LIST_HEAD(, fi_jail_claim)  fip_jail_claims; /* jail claims */
 	/* Token state (for instances created by FI_OP_MINT). */
 	bool			    fip_is_token;
-	uint64_t		    fip_token_owner; /* claim owner nonce */
+	uint64_t		    fip_token_owner; /* claim owner image id */
 	uint64_t		    fip_token_claim_id;
 	uint64_t		    fip_token_fs_actions;
 	bool			    fip_token_is_net;
@@ -235,7 +235,7 @@ static u_int fi_max_auth = 4096;
  * probes, but resource-ACCESS denials are downgraded to "allow", so
  * device-gated tests can open /dev/mac_capability and drive the plane
  * directly.  Ownership/management denials (claim release, mint, jail-claim
- * wrong-nonce) are NOT downgraded -- permissive access must never let a test
+ * wrong-image) are NOT downgraded -- permissive access must never let a test
  * tamper with another principal's claims.  Boot-only (CTLFLAG_RDTUN): a
  * runtime compromise cannot flip it, and a test image opts in via
  * kern.mac_capability_isolation.enforce=0 in loader.conf.
@@ -280,7 +280,7 @@ static int			    fi_slot;
 #define	FI_VSOCK_PROVIDER_SLOT_SET(label, value)				\
 	mac_label_set((label), fi_slot, (uintptr_t)(value))
 
-#define	FI_AUTH_BUCKET(nonce)	(&fi_auth_hash[(nonce) & fi_auth_hashmask])
+#define	FI_AUTH_BUCKET(imageid)	(&fi_auth_hash[(imageid) & fi_auth_hashmask])
 
 static bool	fi_net_addr_match(const struct fi_net_claim *nc,
 		    struct sockaddr *sa);
@@ -672,7 +672,7 @@ fi_claim_lookup(struct vnode *vp)
 
 /*
  * Shared logic for vnode isolation checks.  Fast-path via the given
- * atomic claim counter, then rw_rlock fi_lock, lookup, nonce compare,
+ * atomic claim counter, then rw_rlock fi_lock, lookup, image id compare,
  * auth check, and deny with DTrace probe on mismatch.
  */
 static int
@@ -681,13 +681,13 @@ fi_check_vp_common(struct ucred *cred, struct vnode *vp,
 {
 	struct mac_capability_authorization context;
 	struct fi_claim *c;
-	uint64_t caller_nonce, owner_nonce, claim_id;
+	uint64_t caller_imageid, owner_imageid, claim_id;
 	bool have_context = false;
 
 	if (atomic_load_acq_int(claim_count) == 0)
 		return (0);
 
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
 
 retry:
 	rw_rlock(&fi_lock);
@@ -696,18 +696,18 @@ retry:
 		rw_runlock(&fi_lock);
 		return (0);
 	}
-	owner_nonce = c->fi_nonce;
+	owner_imageid = c->fi_imageid;
 	claim_id = c->fi_id;
-	if (caller_nonce != 0 && caller_nonce == owner_nonce) {
+	if (caller_imageid != 0 && caller_imageid == owner_imageid) {
 		SDT_PROBE5(mac_capability_isolation, , , allow__action,
-		    probe_name, owner_nonce, caller_nonce, claim_id,
+		    probe_name, owner_imageid, caller_imageid, claim_id,
 		    actions);
 		rw_runlock(&fi_lock);
 		return (0);
 	}
 
 	/* Keep the claim stable while consulting its authorization entry. */
-	if (caller_nonce != 0) {
+	if (caller_imageid != 0) {
 		/* Unclaimed vnodes and owners need no authority snapshot.
 		 * Do not acquire the process lock under fi_lock. Re-look up
 		 * the claim after dropping it: removal/replacement may change
@@ -720,10 +720,10 @@ retry:
 			goto retry;
 		}
 		rw_rlock(&fi_auth_lock);
-		if (fi_is_authorized(&context, caller_nonce, owner_nonce, claim_id,
+		if (fi_is_authorized(&context, caller_imageid, owner_imageid, claim_id,
 		    actions)) {
 			SDT_PROBE5(mac_capability_isolation, , , allow__action,
-			    probe_name, owner_nonce, caller_nonce,
+			    probe_name, owner_imageid, caller_imageid,
 			    claim_id, actions);
 			rw_runlock(&fi_auth_lock);
 			rw_runlock(&fi_lock);
@@ -733,15 +733,15 @@ retry:
 	}
 
 	SDT_PROBE3(mac_capability_isolation, , , deny, probe_name,
-	    owner_nonce, caller_nonce);
+	    owner_imageid, caller_imageid);
 	SDT_PROBE5(mac_capability_isolation, , , deny__action, probe_name,
-	    owner_nonce, caller_nonce, claim_id, actions);
+	    owner_imageid, caller_imageid, claim_id, actions);
 	rw_runlock(&fi_lock);
 	return (fi_deny(EACCES));
 }
 
 /*
- * Return EACCES if vp is isolated and cred's nonce does not match.
+ * Return EACCES if vp is isolated and cred's image id does not match.
  * Returns 0 (allow) in all other cases.
  */
 static int
@@ -760,7 +760,7 @@ fi_check_fh(struct ucred *cred __unused, struct vnode *vp,
     struct label *label __unused)
 {
 	struct fi_claim *claim;
-	uint64_t owner_nonce __unused;	/* SDT only: unused without KDTRACE_HOOKS */
+	uint64_t owner_imageid __unused;	/* SDT only: unused without KDTRACE_HOOKS */
 
 	if (atomic_load_acq_int(&fi_claim_count) == 0)
 		return (0);
@@ -770,10 +770,10 @@ fi_check_fh(struct ucred *cred __unused, struct vnode *vp,
 		rw_runlock(&fi_lock);
 		return (0);
 	}
-	owner_nonce = claim->fi_nonce;
+	owner_imageid = claim->fi_imageid;
 	rw_runlock(&fi_lock);
 	SDT_PROBE3(mac_capability_isolation, , , deny, "filehandle",
-	    owner_nonce, 0);
+	    owner_imageid, 0);
 	return (fi_deny(EACCES));
 }
 
@@ -1365,7 +1365,7 @@ fi_net_check(struct ucred *cred, int domain, int protocol,
 {
 	struct mac_capability_authorization context;
 	struct fi_net_claim *nc;
-	uint64_t caller_nonce;
+	uint64_t caller_imageid;
 	uint16_t port = 0;
 
 	if (atomic_load_acq_int(&fi_net_claim_count) == 0)
@@ -1422,12 +1422,12 @@ fi_net_check(struct ucred *cred, int domain, int protocol,
 		}
 	}
 
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
 
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_net_lock);
 	/* Lock order for combined lookups is claim table, then auth table. */
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_rlock(&fi_auth_lock);
 
 	/*
@@ -1438,19 +1438,19 @@ fi_net_check(struct ucred *cred, int domain, int protocol,
 	 *   (0, 0)          — "anything"
 	 *
 	 * Matching logic:
-	 *   1. If ANY matching claim has our nonce → allow immediately.
-	 *   2. If ANY matching claim authorizes our nonce → allow.
-	 *   3. If claims exist but none match our nonce → EACCES.
+	 *   1. If ANY matching claim has our image id → allow immediately.
+	 *   2. If ANY matching claim authorizes our image id → allow.
+	 *   3. If claims exist but none match our image id → EACCES.
 	 *   4. If no claims match at all → allow (unclaimed resource).
 	 */
 	{
 		u_long buckets[4];
-		uint64_t denied_nonce, denied_id;
+		uint64_t denied_imageid, denied_id;
 		int i, j;
 		bool denied, dup;
 
 		denied = false;
-		denied_nonce = 0;
+		denied_imageid = 0;
 		denied_id = 0;
 
 		buckets[0] = fi_net_hash_fn(port, domain);
@@ -1484,11 +1484,11 @@ fi_net_check(struct ucred *cred, int domain, int protocol,
 				if (!fi_net_addr_match(nc, sa))
 					continue;
 				/* Claim matches */
-				if (caller_nonce != 0 &&
-				    caller_nonce == nc->fn_nonce) {
+				if (caller_imageid != 0 &&
+				    caller_imageid == nc->fn_imageid) {
 					SDT_PROBE6(mac_capability_isolation, , ,
-					    allow__net, nc->fn_nonce,
-					    caller_nonce, nc->fn_id,
+					    allow__net, nc->fn_imageid,
+					    caller_imageid, nc->fn_id,
 					    domain,
 					    ((uint32_t)protocol << 8) |
 					    direction, port);
@@ -1496,11 +1496,11 @@ fi_net_check(struct ucred *cred, int domain, int protocol,
 					rw_runlock(&fi_net_lock);
 					return (0);
 				}
-				if (caller_nonce != 0 && fi_is_authorized_net(&context,
-				    caller_nonce, nc->fn_nonce, nc->fn_id, domain,
+				if (caller_imageid != 0 && fi_is_authorized_net(&context,
+				    caller_imageid, nc->fn_imageid, nc->fn_id, domain,
 				    protocol, sa, direction)) {
 					SDT_PROBE6(mac_capability_isolation, , ,
-					    allow__net, nc->fn_nonce, caller_nonce,
+					    allow__net, nc->fn_imageid, caller_imageid,
 					    nc->fn_id, domain,
 					    ((uint32_t)protocol << 8) | direction,
 					    port);
@@ -1510,7 +1510,7 @@ fi_net_check(struct ucred *cred, int domain, int protocol,
 				}
 				if (!denied) {
 					denied = true;
-					denied_nonce = nc->fn_nonce;
+					denied_imageid = nc->fn_imageid;
 					denied_id = nc->fn_id;
 				}
 			}
@@ -1518,21 +1518,21 @@ fi_net_check(struct ucred *cred, int domain, int protocol,
 
 		if (denied) {
 			/* Probe arguments compile out without KDTRACE_HOOKS. */
-			(void)denied_nonce;
+			(void)denied_imageid;
 			(void)denied_id;
 			SDT_PROBE3(mac_capability_isolation, , , deny,
-			    (uintptr_t)"net", denied_nonce, caller_nonce);
+			    (uintptr_t)"net", denied_imageid, caller_imageid);
 			SDT_PROBE6(mac_capability_isolation, , , deny__net,
-			    denied_nonce, caller_nonce, denied_id, domain,
+			    denied_imageid, caller_imageid, denied_id, domain,
 			    ((uint32_t)protocol << 8) | direction, port);
-			if (caller_nonce != 0)
+			if (caller_imageid != 0)
 				rw_runlock(&fi_auth_lock);
 			rw_runlock(&fi_net_lock);
 			return (fi_deny(EACCES));
 		}
 	}
 
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_net_lock);
 	return (0);
@@ -1544,7 +1544,7 @@ fi_check_socket_create(struct ucred *cred, int domain, int type __unused,
 {
 	struct mac_capability_authorization context;
 	struct fi_net_claim *nc;
-	uint64_t caller_nonce, denied_id, denied_nonce;
+	uint64_t caller_imageid, denied_id, denied_imageid;
 	bool denied;
 
 	if (domain == AF_VSOCK) {
@@ -1560,10 +1560,10 @@ fi_check_socket_create(struct ucred *cred, int domain, int type __unused,
 	if (atomic_load_acq_int(&fi_net_claim_count) == 0)
 		return (0);
 
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
 	denied = false;
 	denied_id = 0;
-	denied_nonce = 0;
+	denied_imageid = 0;
 
 	/*
 	 * Only enforce for domain-wide claims: port=0, addr=0, and
@@ -1574,7 +1574,7 @@ fi_check_socket_create(struct ucred *cred, int domain, int type __unused,
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_net_lock);
 	/* Keep each wildcard claim stable across its authorization lookup. */
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	{
 		static const struct in6_addr zero_addr;
@@ -1609,9 +1609,9 @@ fi_check_socket_create(struct ucred *cred, int domain, int type __unused,
 				if (memcmp(&nc->fn_addr, &zero_addr,
 				    sizeof(zero_addr)) != 0)
 					continue;
-				/* Fully-wild claim — check nonce */
-				if (caller_nonce != 0 &&
-				    caller_nonce == nc->fn_nonce) {
+				/* Fully-wild claim — check image id */
+				if (caller_imageid != 0 &&
+				    caller_imageid == nc->fn_imageid) {
 					rw_runlock(&fi_auth_lock);
 					rw_runlock(&fi_net_lock);
 					return (0);
@@ -1621,8 +1621,8 @@ fi_check_socket_create(struct ucred *cred, int domain, int type __unused,
 				 * permits creating an inert socket.  Its narrowed
 				 * endpoint is still enforced by bind/connect below.
 				 */
-				if (caller_nonce != 0 && fi_is_authorized_net_socket(&context,
-				    caller_nonce, nc->fn_nonce, nc->fn_id, domain,
+				if (caller_imageid != 0 && fi_is_authorized_net_socket(&context,
+				    caller_imageid, nc->fn_imageid, nc->fn_id, domain,
 				    protocol)) {
 					rw_runlock(&fi_auth_lock);
 					rw_runlock(&fi_net_lock);
@@ -1630,22 +1630,22 @@ fi_check_socket_create(struct ucred *cred, int domain, int type __unused,
 				}
 				if (!denied) {
 					denied = true;
-					denied_nonce = nc->fn_nonce;
+					denied_imageid = nc->fn_imageid;
 					denied_id = nc->fn_id;
 				}
 			}
 		}
 	}
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_net_lock);
 	if (denied) {
-		(void)denied_nonce;
+		(void)denied_imageid;
 		(void)denied_id;
 		SDT_PROBE3(mac_capability_isolation, , , deny,
-		    "socket_create", denied_nonce, caller_nonce);
+		    "socket_create", denied_imageid, caller_imageid);
 		SDT_PROBE6(mac_capability_isolation, , , deny__net,
-		    denied_nonce, caller_nonce, denied_id, domain,
+		    denied_imageid, caller_imageid, denied_id, domain,
 		    ((uint32_t)protocol << 8) | FI_NET_ANY, 0);
 		return (fi_deny(EACCES));
 	}
@@ -1855,7 +1855,7 @@ fi_vsock_check(struct ucred *cred, struct sockaddr *sa, uint8_t direction)
 	struct mac_capability_authorization context;
 	struct fi_vsock_claim *vc;
 	struct sockaddr_vm *svm;
-	uint64_t caller_nonce, cid, denied_id, denied_nonce;
+	uint64_t caller_imageid, cid, denied_id, denied_imageid;
 	uint32_t port;
 	bool denied;
 
@@ -1872,15 +1872,15 @@ fi_vsock_check(struct ucred *cred, struct sockaddr *sa, uint8_t direction)
 	cid = svm->svm_cid;
 	port = svm->svm_port;
 
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
 	denied = false;
-	denied_nonce = 0;
+	denied_imageid = 0;
 	denied_id = 0;
 
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_vsock_lock);
 	/* Lock order for combined lookups is claim table, then auth table. */
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	{
 		u_long buckets[FI_VSOCK_HASH_SIZE];
@@ -1927,21 +1927,21 @@ fi_vsock_check(struct ucred *cred, struct sockaddr *sa, uint8_t direction)
 				if (port != VSOCK_PORT_ANY &&
 				    !fi_vsock_port_in_range(vc, port))
 					continue;
-				if (caller_nonce != 0 &&
-				    caller_nonce == vc->fv_nonce) {
+				if (caller_imageid != 0 &&
+				    caller_imageid == vc->fv_imageid) {
 					SDT_PROBE6(mac_capability_isolation, , ,
-					    allow__vsock, vc->fv_nonce,
-					    caller_nonce, vc->fv_id, cid, port,
+					    allow__vsock, vc->fv_imageid,
+					    caller_imageid, vc->fv_id, cid, port,
 					    direction);
 					rw_runlock(&fi_auth_lock);
 					rw_runlock(&fi_vsock_lock);
 					return (0);
 				}
-				if (caller_nonce != 0 && fi_is_authorized_vsock(&context,
-				    caller_nonce, vc->fv_nonce, vc->fv_id, cid, port,
+				if (caller_imageid != 0 && fi_is_authorized_vsock(&context,
+				    caller_imageid, vc->fv_imageid, vc->fv_id, cid, port,
 				    direction)) {
 					SDT_PROBE6(mac_capability_isolation, , ,
-					    allow__vsock, vc->fv_nonce, caller_nonce,
+					    allow__vsock, vc->fv_imageid, caller_imageid,
 					    vc->fv_id, cid, port, direction);
 					rw_runlock(&fi_auth_lock);
 					rw_runlock(&fi_vsock_lock);
@@ -1949,25 +1949,25 @@ fi_vsock_check(struct ucred *cred, struct sockaddr *sa, uint8_t direction)
 				}
 				if (!denied) {
 					denied = true;
-					denied_nonce = vc->fv_nonce;
+					denied_imageid = vc->fv_imageid;
 					denied_id = vc->fv_id;
 				}
 			}
 		}
 	}
 
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_vsock_lock);
 	if (denied) {
 		/* SDT arguments compile out in kernels built without KDTRACE_HOOKS. */
-		(void)denied_nonce;
+		(void)denied_imageid;
 		(void)denied_id;
 		SDT_PROBE3(mac_capability_isolation, , , deny,
 		    (uintptr_t)(direction == FI_NET_BIND ? "vsock_bind" :
-		    "vsock_connect"), denied_nonce, caller_nonce);
+		    "vsock_connect"), denied_imageid, caller_imageid);
 		SDT_PROBE6(mac_capability_isolation, , , deny__vsock,
-		    denied_nonce, caller_nonce, denied_id, cid, port, direction);
+		    denied_imageid, caller_imageid, denied_id, cid, port, direction);
 		return (fi_deny(EACCES));
 	}
 	return (0);
@@ -1978,21 +1978,21 @@ fi_vsock_check_create(struct ucred *cred)
 {
 	struct mac_capability_authorization context;
 	struct fi_vsock_claim *vc;
-	uint64_t caller_nonce, denied_id, denied_nonce;
+	uint64_t caller_imageid, denied_id, denied_imageid;
 	bool denied;
 
 	if (atomic_load_acq_int(&fi_vsock_claim_count) == 0)
 		return (0);
 
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
 	denied = false;
 	denied_id = 0;
-	denied_nonce = 0;
+	denied_imageid = 0;
 
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_vsock_lock);
 	/* Keep the claim stable while consulting its authorization entry. */
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	{
 		u_long bucket = fi_vsock_hash_fn(0, 0);
@@ -2005,10 +2005,10 @@ fi_vsock_check_create(struct ucred *cred)
 				continue;
 			if ((vc->fv_direction & FI_NET_ANY) != FI_NET_ANY)
 				continue;
-			if (caller_nonce != 0 &&
-			    caller_nonce == vc->fv_nonce) {
+			if (caller_imageid != 0 &&
+			    caller_imageid == vc->fv_imageid) {
 				SDT_PROBE6(mac_capability_isolation, , ,
-				    allow__vsock, vc->fv_nonce, caller_nonce,
+				    allow__vsock, vc->fv_imageid, caller_imageid,
 				    vc->fv_id, VSOCK_CID_ANY, 0, FI_NET_ANY);
 				rw_runlock(&fi_auth_lock);
 				rw_runlock(&fi_vsock_lock);
@@ -2019,10 +2019,10 @@ fi_vsock_check_create(struct ucred *cred)
 			 * creating an inert socket.  Its narrowed CID, port, and
 			 * direction are still enforced by bind/connect below.
 			 */
-			if (caller_nonce != 0 && fi_is_authorized_vsock_claim(&context,
-			    caller_nonce, vc->fv_nonce, vc->fv_id)) {
+			if (caller_imageid != 0 && fi_is_authorized_vsock_claim(&context,
+			    caller_imageid, vc->fv_imageid, vc->fv_id)) {
 				SDT_PROBE6(mac_capability_isolation, , ,
-				    allow__vsock, vc->fv_nonce, caller_nonce,
+				    allow__vsock, vc->fv_imageid, caller_imageid,
 				    vc->fv_id, VSOCK_CID_ANY, 0, FI_NET_ANY);
 				rw_runlock(&fi_auth_lock);
 				rw_runlock(&fi_vsock_lock);
@@ -2030,21 +2030,21 @@ fi_vsock_check_create(struct ucred *cred)
 			}
 			if (!denied) {
 				denied = true;
-				denied_nonce = vc->fv_nonce;
+				denied_imageid = vc->fv_imageid;
 				denied_id = vc->fv_id;
 			}
 		}
 	}
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_vsock_lock);
 	if (denied) {
-		(void)denied_nonce;
+		(void)denied_imageid;
 		(void)denied_id;
 		SDT_PROBE3(mac_capability_isolation, , , deny,
-		    "vsock_socket_create", denied_nonce, caller_nonce);
+		    "vsock_socket_create", denied_imageid, caller_imageid);
 		SDT_PROBE6(mac_capability_isolation, , , deny__vsock,
-		    denied_nonce, caller_nonce, denied_id, VSOCK_CID_ANY, 0,
+		    denied_imageid, caller_imageid, denied_id, VSOCK_CID_ANY, 0,
 		    FI_NET_ANY);
 		return (fi_deny(EACCES));
 	}
@@ -2081,7 +2081,7 @@ fi_vsock_provider_check_attach(struct ucred *cred, uint64_t cid,
 	struct fi_vsock_provider_label *pl;
 	struct fi_vsock_claim *vc;
 	struct fi_vsock_request vr;
-	uint64_t caller_nonce, denied_id, denied_nonce;
+	uint64_t caller_imageid, denied_id, denied_imageid;
 	u_long i;
 	bool claimed;
 
@@ -2096,14 +2096,14 @@ fi_vsock_provider_check_attach(struct ucred *cred, uint64_t cid,
 	vr.cid = cid;
 	vr.port_max = UINT32_MAX;
 	vr.direction = FI_VSOCK_PROVIDER;
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
 	claimed = false;
-	denied_nonce = 0;
+	denied_imageid = 0;
 	denied_id = 0;
 
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_vsock_lock);
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	for (i = 0; i <= fi_vsock_hashmask; i++) {
 		LIST_FOREACH(vc, &fi_vsock_hash[i], fv_hashlink) {
@@ -2112,39 +2112,39 @@ fi_vsock_provider_check_attach(struct ucred *cred, uint64_t cid,
 			claimed = true;
 			if (!fi_vsock_claim_covers_request(vc, &vr))
 				goto remember_denial;
-			if (caller_nonce == vc->fv_nonce ||
-			    (caller_nonce != 0 &&
-			    fi_is_authorized_vsock_request(&context, caller_nonce,
-			    vc->fv_nonce, vc->fv_id, &vr))) {
-				pl->fpl_owner = vc->fv_nonce;
+			if (caller_imageid == vc->fv_imageid ||
+			    (caller_imageid != 0 &&
+			    fi_is_authorized_vsock_request(&context, caller_imageid,
+			    vc->fv_imageid, vc->fv_id, &vr))) {
+				pl->fpl_owner = vc->fv_imageid;
 				pl->fpl_claim_id = vc->fv_id;
 				pl->fpl_protected = true;
 				SDT_PROBE6(mac_capability_isolation, , ,
-				    allow__vsock, vc->fv_nonce, caller_nonce,
+				    allow__vsock, vc->fv_imageid, caller_imageid,
 				    vc->fv_id, cid, 0, FI_VSOCK_PROVIDER);
-				if (caller_nonce != 0)
+				if (caller_imageid != 0)
 					rw_runlock(&fi_auth_lock);
 				rw_runlock(&fi_vsock_lock);
 				return (0);
 			}
 remember_denial:
 			if (denied_id == 0) {
-				denied_nonce = vc->fv_nonce;
+				denied_imageid = vc->fv_imageid;
 				denied_id = vc->fv_id;
 			}
 		}
 	}
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_vsock_lock);
 	if (!claimed)
 		return (0);
-	(void)denied_nonce;
+	(void)denied_imageid;
 	(void)denied_id;
 	SDT_PROBE3(mac_capability_isolation, , , deny,
-	    "vsock_provider_attach", denied_nonce, caller_nonce);
+	    "vsock_provider_attach", denied_imageid, caller_imageid);
 	SDT_PROBE6(mac_capability_isolation, , , deny__vsock,
-	    denied_nonce, caller_nonce, denied_id, cid, 0,
+	    denied_imageid, caller_imageid, denied_id, cid, 0,
 	    FI_VSOCK_PROVIDER);
 	return (fi_deny(EACCES));
 }
@@ -2157,7 +2157,7 @@ fi_vsock_provider_check_access(struct ucred *cred, uint64_t cid,
 	struct fi_vsock_provider_label *pl;
 	struct fi_vsock_claim *vc;
 	struct fi_vsock_request vr;
-	uint64_t caller_nonce, denied_id, denied_nonce;
+	uint64_t caller_imageid, denied_id, denied_imageid;
 	u_long i;
 	bool claimed;
 
@@ -2178,20 +2178,20 @@ fi_vsock_provider_check_access(struct ucred *cred, uint64_t cid,
 	vr.cid = cid;
 	vr.port_max = UINT32_MAX;
 	vr.direction = FI_VSOCK_PROVIDER;
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
 	claimed = false;
-	denied_nonce = pl->fpl_owner;
+	denied_imageid = pl->fpl_owner;
 	denied_id = pl->fpl_claim_id;
 
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_vsock_lock);
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	for (i = 0; i <= fi_vsock_hashmask; i++) {
 		LIST_FOREACH(vc, &fi_vsock_hash[i], fv_hashlink) {
 			if (pl->fpl_protected) {
 				if (vc->fv_id != pl->fpl_claim_id ||
-				    vc->fv_nonce != pl->fpl_owner)
+				    vc->fv_imageid != pl->fpl_owner)
 					continue;
 			} else if (!fi_vsock_cid_match(vc->fv_cid, cid)) {
 				continue;
@@ -2199,33 +2199,33 @@ fi_vsock_provider_check_access(struct ucred *cred, uint64_t cid,
 			claimed = true;
 			if (!fi_vsock_claim_covers_request(vc, &vr))
 				goto remember_denial;
-			if (caller_nonce == vc->fv_nonce ||
-			    (caller_nonce != 0 &&
-			    fi_is_authorized_vsock_request(&context, caller_nonce,
-			    vc->fv_nonce, vc->fv_id, &vr))) {
-				if (caller_nonce != 0)
+			if (caller_imageid == vc->fv_imageid ||
+			    (caller_imageid != 0 &&
+			    fi_is_authorized_vsock_request(&context, caller_imageid,
+			    vc->fv_imageid, vc->fv_id, &vr))) {
+				if (caller_imageid != 0)
 					rw_runlock(&fi_auth_lock);
 				rw_runlock(&fi_vsock_lock);
 				return (0);
 			}
 remember_denial:
 			if (denied_id == 0) {
-				denied_nonce = vc->fv_nonce;
+				denied_imageid = vc->fv_imageid;
 				denied_id = vc->fv_id;
 			}
 		}
 	}
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_vsock_lock);
 	if (!pl->fpl_protected && !claimed)
 		return (0);
-	(void)denied_nonce;
+	(void)denied_imageid;
 	(void)denied_id;
 	SDT_PROBE3(mac_capability_isolation, , , deny,
-	    "vsock_provider_access", denied_nonce, caller_nonce);
+	    "vsock_provider_access", denied_imageid, caller_imageid);
 	SDT_PROBE6(mac_capability_isolation, , , deny__vsock,
-	    denied_nonce, caller_nonce, denied_id, cid, 0,
+	    denied_imageid, caller_imageid, denied_id, cid, 0,
 	    FI_VSOCK_PROVIDER);
 	return (fi_deny(EACCES));
 }
@@ -2259,12 +2259,12 @@ fi_init(struct mac_capability_instance *s, void *arg __unused)
 
 static int
 fi_do_claim(struct mac_capability_instance *s, struct fi_priv *priv,
-    struct file *fp, uint64_t nonce)
+    struct file *fp, uint64_t imageid)
 {
 	struct vnode *vp;
 	struct fi_claim *c, *existing;
 	vm_object_t object;
-	uint64_t owner_nonce __sdt_used, claim_id __sdt_used;
+	uint64_t owner_imageid __sdt_used, claim_id __sdt_used;
 	bool mapped;
 	int error;
 
@@ -2302,23 +2302,23 @@ fi_do_claim(struct mac_capability_instance *s, struct fi_priv *priv,
 	}
 
 	c->fi_vp = vp;
-	c->fi_nonce = nonce;
+	c->fi_imageid = imageid;
 	c->fi_inst = s;
 
 	rw_wlock(&fi_lock);
 	existing = fi_claim_lookup(vp);
 	if (existing != NULL) {
-		if (existing->fi_nonce != nonce) {
-			owner_nonce = existing->fi_nonce;
+		if (existing->fi_imageid != imageid) {
+			owner_imageid = existing->fi_imageid;
 			rw_wunlock(&fi_lock);
 			vput(vp);
 			free(c, M_FILE_ISOLATION);
 			SDT_PROBE3(mac_capability_isolation, , , deny,
-			    "claim-conflict", nonce, owner_nonce);
+			    "claim-conflict", imageid, owner_imageid);
 			return (EBUSY);
 		}
 		/*
-		 * Same nonce re-claim: transfer ownership to this
+		 * Same image re-claim: transfer ownership to this
 		 * instance so the claim's lifetime tracks the most
 		 * recent claimer.
 		 */
@@ -2330,7 +2330,7 @@ fi_do_claim(struct mac_capability_instance *s, struct fi_priv *priv,
 		vput(vp);
 		free(c, M_FILE_ISOLATION);
 		SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"claim-move",
-		    nonce, nonce, claim_id, FI_OP_CLAIM, 0);
+		    imageid, imageid, claim_id, FI_OP_CLAIM, 0);
 		return (0);
 	}
 
@@ -2344,12 +2344,12 @@ fi_do_claim(struct mac_capability_instance *s, struct fi_priv *priv,
 	rw_wunlock(&fi_lock);
 	VOP_UNLOCK(vp);
 	SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"claim",
-	    nonce, nonce, claim_id, FI_OP_CLAIM, 0);
+	    imageid, imageid, claim_id, FI_OP_CLAIM, 0);
 	return (0);
 }
 
 static int
-fi_do_release(struct file *fp, uint64_t nonce)
+fi_do_release(struct file *fp, uint64_t imageid)
 {
 	struct vnode *vp;
 	struct fi_claim *c;
@@ -2364,10 +2364,10 @@ fi_do_release(struct file *fp, uint64_t nonce)
 		rw_wunlock(&fi_lock);
 		return (ENOENT);
 	}
-	if (c->fi_nonce != nonce) {
+	if (c->fi_imageid != imageid) {
 		rw_wunlock(&fi_lock);
 		SDT_PROBE3(mac_capability_isolation, , , deny,
-		    "release-wrong-nonce", nonce, c->fi_nonce);
+		    "release-wrong-image", imageid, c->fi_imageid);
 		return (EACCES);
 	}
 	LIST_REMOVE(c, fi_hashlink);
@@ -2379,13 +2379,13 @@ fi_do_release(struct file *fp, uint64_t nonce)
 
 	vrele(c->fi_vp);
 	SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"release",
-	    nonce, nonce, c->fi_id, FI_OP_RELEASE, 0);
+	    imageid, imageid, c->fi_id, FI_OP_RELEASE, 0);
 	free(c, M_FILE_ISOLATION);
 	return (0);
 }
 
 static int
-fi_do_query(struct file *fp, uint64_t nonce, uint64_t actions,
+fi_do_query(struct file *fp, uint64_t imageid, uint64_t actions,
     struct fi_reply *rpl)
 {
 	struct mac_capability_authorization context;
@@ -2403,11 +2403,11 @@ fi_do_query(struct file *fp, uint64_t nonce, uint64_t actions,
 	c = fi_claim_lookup(vp);
 	if (c != NULL) {
 		rpl->flags |= FI_QF_CLAIMED;
-		if (nonce != 0 && c->fi_nonce == nonce) {
+		if (imageid != 0 && c->fi_imageid == imageid) {
 			rpl->flags |= FI_QF_MINE;
-		} else if (nonce != 0) {
+		} else if (imageid != 0) {
 			rw_rlock(&fi_auth_lock);
-			if (fi_is_authorized(&context, nonce, c->fi_nonce, c->fi_id,
+			if (fi_is_authorized(&context, imageid, c->fi_imageid, c->fi_id,
 			    actions))
 				rpl->flags |= FI_QF_AUTHORIZED;
 			rw_runlock(&fi_auth_lock);
@@ -2423,7 +2423,7 @@ fi_do_query(struct file *fp, uint64_t nonce, uint64_t actions,
 
 static int
 fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
-    const struct fi_net_request *nr, uint64_t nonce)
+    const struct fi_net_request *nr, uint64_t imageid)
 {
 	struct fi_net_claim *nc, *existing;
 	u_long bucket;
@@ -2439,11 +2439,11 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 
 	/*
 	 * Check for conflicts: reject if any existing claim from a
-	 * different nonce would overlap.  Overlap means: the new claim
+	 * different image id would overlap.  Overlap means: the new claim
 	 * could match a request that an existing claim also matches
 	 * (either could be broader or narrower).
 	 *
-	 * Simplified rule: scan ALL claims.  If a foreign-nonce claim
+	 * Simplified rule: scan ALL claims.  If a foreign-image claim
 	 * exists where (port matches or either is 0) AND (domain matches
 	 * or either is 0) AND (directions overlap), reject with EBUSY.
 	 */
@@ -2502,18 +2502,18 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 				if (!fi_net_claim_addr_overlap(existing, nr))
 					continue;
 				/* Overlapping claim exists */
-				if (existing->fn_nonce != nonce) {
-					/* Foreign nonce — conflict */
+				if (existing->fn_imageid != imageid) {
+					/* Foreign image — conflict */
 					rw_wunlock(&fi_net_lock);
 					free(nc, M_FILE_ISOLATION);
 					SDT_PROBE3(mac_capability_isolation, , , deny,
-					    "net-claim-conflict", nonce,
-					    existing->fn_nonce);
+					    "net-claim-conflict", imageid,
+					    existing->fn_imageid);
 					return (EBUSY);
 				}
 				/*
-				 * Same nonce overlap — not a conflict.
-				 * Same nonce can have multiple claims
+				 * Same image overlap — not a conflict.
+				 * Same image can have multiple claims
 				 * (e.g., port 80 + port 443).  Only
 				 * treat as re-claim if exact match.
 				 */
@@ -2522,11 +2522,11 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 	}
 
 	/*
-	 * No foreign conflicts.  Check for exact same-nonce duplicate
+	 * No foreign conflicts.  Check for exact same-image duplicate
 	 * in the target bucket — if found, transfer ownership (re-claim).
 	 */
 	LIST_FOREACH(existing, &fi_net_hash[bucket], fn_hashlink) {
-		if (existing->fn_nonce != nonce)
+		if (existing->fn_imageid != imageid)
 			continue;
 		if (existing->fn_port_min != port_min ||
 		    existing->fn_port_max != port_max ||
@@ -2544,7 +2544,7 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 		rw_wunlock(&fi_net_lock);
 		free(nc, M_FILE_ISOLATION);
 		SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"net-claim-move",
-		    nonce, nonce, existing->fn_id, FI_OP_CLAIM_NET, 0);
+		    imageid, imageid, existing->fn_id, FI_OP_CLAIM_NET, 0);
 		return (0);
 	}
 
@@ -2556,7 +2556,7 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 	nc->fn_direction = nr->direction;
 	nc->fn_prefix = nr->prefix;
 	memcpy(&nc->fn_addr, nr->addr, sizeof(nc->fn_addr));
-	nc->fn_nonce = nonce;
+	nc->fn_imageid = imageid;
 	nc->fn_inst = s;
 	nc->fn_id = fi_alloc_claim_id();
 
@@ -2566,17 +2566,17 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 	rw_wunlock(&fi_net_lock);
 
 	SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"net-claim",
-	    nonce, nonce, nc->fn_id, FI_OP_CLAIM_NET, 0);
+	    imageid, imageid, nc->fn_id, FI_OP_CLAIM_NET, 0);
 	return (0);
 }
 
 /*
- * Release a network claim.  Search the global hash by nonce (not by
- * instance), matching the vnode release model: any same-nonce instance
+ * Release a network claim.  Search the global hash by image id (not by
+ * instance), matching the vnode release model: any same-image instance
  * can release a claim.
  */
 static int
-fi_do_release_net(const struct fi_net_request *nr, uint64_t nonce)
+fi_do_release_net(const struct fi_net_request *nr, uint64_t imageid)
 {
 	struct fi_net_claim *nc;
 	u_long bucket;
@@ -2589,7 +2589,7 @@ fi_do_release_net(const struct fi_net_request *nr, uint64_t nonce)
 
 	rw_wlock(&fi_net_lock);
 	LIST_FOREACH(nc, &fi_net_hash[bucket], fn_hashlink) {
-		if (nc->fn_nonce != nonce)
+		if (nc->fn_imageid != imageid)
 			continue;
 		if (nc->fn_port_min != port_min ||
 		    nc->fn_port_max != port_max)
@@ -2610,7 +2610,7 @@ fi_do_release_net(const struct fi_net_request *nr, uint64_t nonce)
 		atomic_subtract_int(&fi_net_claim_count, 1);
 		rw_wunlock(&fi_net_lock);
 		SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"net-release",
-		    nonce, nonce, nc->fn_id, FI_OP_RELEASE_NET, 0);
+		    imageid, imageid, nc->fn_id, FI_OP_RELEASE_NET, 0);
 		free(nc, M_FILE_ISOLATION);
 		return (0);
 	}
@@ -2619,7 +2619,7 @@ fi_do_release_net(const struct fi_net_request *nr, uint64_t nonce)
 }
 
 static int
-fi_do_query_net(const struct fi_net_request *nr, uint64_t nonce,
+fi_do_query_net(const struct fi_net_request *nr, uint64_t imageid,
     struct fi_reply *rpl)
 {
 	struct mac_capability_authorization context;
@@ -2641,7 +2641,7 @@ fi_do_query_net(const struct fi_net_request *nr, uint64_t nonce,
 	rpl->flags = 0;
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_net_lock);
-	if (nonce != 0)
+	if (imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	for (i = 0; i < nitems(buckets); i++) {
 		dup = false;
@@ -2657,21 +2657,21 @@ fi_do_query_net(const struct fi_net_request *nr, uint64_t nonce,
 			if (!fi_net_claim_covers_request(nc, nr))
 				continue;
 			rpl->flags |= FI_QF_CLAIMED;
-			if (nonce != 0 && nc->fn_nonce == nonce) {
+			if (imageid != 0 && nc->fn_imageid == imageid) {
 				rpl->flags |= FI_QF_MINE;
 				rw_runlock(&fi_auth_lock);
 				rw_runlock(&fi_net_lock);
 				return (0);
 			}
-			if (nonce != 0 && fi_is_authorized_net_request(&context, nonce,
-			    nc->fn_nonce, nc->fn_id, nr))
+			if (imageid != 0 && fi_is_authorized_net_request(&context, imageid,
+			    nc->fn_imageid, nc->fn_id, nr))
 				rpl->flags |= FI_QF_AUTHORIZED;
 		}
 	}
-	if (nonce != 0)
+	if (imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_net_lock);
-	SDT_PROBE5(mac_capability_isolation, , , query, "net", nonce,
+	SDT_PROBE5(mac_capability_isolation, , , query, "net", imageid,
 	    (uint64_t)0, (uint64_t)0, rpl->flags);
 	return (0);
 }
@@ -2731,7 +2731,7 @@ fi_jail_claims_overlap(const struct fi_jail_claim *a,
 
 static int
 fi_do_claim_jail(struct mac_capability_instance *s, struct fi_priv *priv,
-    const struct fi_jail_request *jr, uint64_t nonce)
+    const struct fi_jail_request *jr, uint64_t imageid)
 {
 	struct fi_jail_claim *jc, *existing;
 
@@ -2739,7 +2739,7 @@ fi_do_claim_jail(struct mac_capability_instance *s, struct fi_priv *priv,
 	jc->fj_jid = jr->jid;
 	jc->fj_actions = jr->actions != 0 ? jr->actions : FI_JAIL_ALL;
 	strlcpy(jc->fj_name, jr->name, sizeof(jc->fj_name));
-	jc->fj_nonce = nonce;
+	jc->fj_imageid = imageid;
 	jc->fj_id = fi_alloc_claim_id();
 	jc->fj_inst = s;
 
@@ -2747,12 +2747,12 @@ fi_do_claim_jail(struct mac_capability_instance *s, struct fi_priv *priv,
 	LIST_FOREACH(existing, &fi_jail_claims, fj_link) {
 		if (!fi_jail_claims_overlap(existing, jr))
 			continue;
-		if (existing->fj_nonce != nonce) {
+		if (existing->fj_imageid != imageid) {
 			rw_wunlock(&fi_jail_lock);
 			free(jc, M_FILE_ISOLATION);
 			SDT_PROBE3(mac_capability_isolation, , , deny,
-			    "jail-claim-conflict", nonce,
-			    existing->fj_nonce);
+			    "jail-claim-conflict", imageid,
+			    existing->fj_imageid);
 			return (EBUSY);
 		}
 		if (existing->fj_jid == jc->fj_jid &&
@@ -2776,12 +2776,12 @@ fi_do_claim_jail(struct mac_capability_instance *s, struct fi_priv *priv,
 	atomic_add_int(&fi_jail_claim_count, 1);
 	rw_wunlock(&fi_jail_lock);
 	SDT_PROBE6(mac_capability_isolation, , , state, "jail-claim",
-	    nonce, nonce, jc->fj_id, FI_OP_CLAIM_JAIL, 0);
+	    imageid, imageid, jc->fj_id, FI_OP_CLAIM_JAIL, 0);
 	return (0);
 }
 
 static int
-fi_do_release_jail(const struct fi_jail_request *jr, uint64_t nonce)
+fi_do_release_jail(const struct fi_jail_request *jr, uint64_t imageid)
 {
 	struct fi_jail_claim *jc;
 	uint32_t release_actions;
@@ -2793,7 +2793,7 @@ fi_do_release_jail(const struct fi_jail_request *jr, uint64_t nonce)
 		if (jc->fj_jid != jr->jid ||
 		    strcmp(jc->fj_name, jr->name) != 0)
 			continue;
-		if (jc->fj_nonce != nonce) {
+		if (jc->fj_imageid != imageid) {
 			rw_wunlock(&fi_jail_lock);
 			return (EPERM);
 		}
@@ -2804,13 +2804,13 @@ fi_do_release_jail(const struct fi_jail_request *jr, uint64_t nonce)
 			atomic_subtract_int(&fi_jail_claim_count, 1);
 			rw_wunlock(&fi_jail_lock);
 			SDT_PROBE6(mac_capability_isolation, , , state,
-			    "jail-release", nonce, nonce, jc->fj_id,
+			    "jail-release", imageid, imageid, jc->fj_id,
 			    FI_OP_RELEASE_JAIL, 0);
 			free(jc, M_FILE_ISOLATION);
 		} else {
 			rw_wunlock(&fi_jail_lock);
 			SDT_PROBE6(mac_capability_isolation, , , state,
-			    "jail-release-partial", nonce, nonce,
+			    "jail-release-partial", imageid, imageid,
 			    jc->fj_id, FI_OP_RELEASE_JAIL, 0);
 		}
 		return (0);
@@ -2820,7 +2820,7 @@ fi_do_release_jail(const struct fi_jail_request *jr, uint64_t nonce)
 }
 
 static int
-fi_do_query_jail(const struct fi_jail_request *jr, uint64_t nonce,
+fi_do_query_jail(const struct fi_jail_request *jr, uint64_t imageid,
     struct fi_reply *rpl)
 {
 	struct mac_capability_authorization context;
@@ -2828,29 +2828,29 @@ fi_do_query_jail(const struct fi_jail_request *jr, uint64_t nonce,
 
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_jail_lock);
-	if (nonce != 0)
+	if (imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	LIST_FOREACH(jc, &fi_jail_claims, fj_link) {
 		if (!fi_jail_claim_matches(jc, jr))
 			continue;
 		rpl->flags |= FI_QF_CLAIMED;
-		if (nonce != 0 && jc->fj_nonce == nonce) {
+		if (imageid != 0 && jc->fj_imageid == imageid) {
 			rpl->flags |= FI_QF_MINE;
 			rw_runlock(&fi_auth_lock);
 			rw_runlock(&fi_jail_lock);
 			SDT_PROBE5(mac_capability_isolation, , , query, "jail",
-			    nonce, (uint64_t)0, (uint64_t)0, rpl->flags);
+			    imageid, (uint64_t)0, (uint64_t)0, rpl->flags);
 			return (0);
 		}
-		if (nonce != 0 && fi_is_authorized_jail(&context, nonce,
-		    jc->fj_nonce, jc->fj_id, jr))
+		if (imageid != 0 && fi_is_authorized_jail(&context, imageid,
+		    jc->fj_imageid, jc->fj_id, jr))
 			rpl->flags |= FI_QF_AUTHORIZED;
 	}
-	if (nonce != 0)
+	if (imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_jail_lock);
 	SDT_PROBE5(mac_capability_isolation, , , query, "jail",
-	    nonce, (uint64_t)0, (uint64_t)0, rpl->flags);
+	    imageid, (uint64_t)0, (uint64_t)0, rpl->flags);
 	return (0);
 }
 
@@ -2885,7 +2885,7 @@ fi_validate_vsock_request(const void *req, size_t reqlen,
 
 static int
 fi_do_claim_vsock(struct mac_capability_instance *s, struct fi_priv *priv,
-    const struct fi_vsock_request *vr, uint64_t nonce)
+    const struct fi_vsock_request *vr, uint64_t imageid)
 {
 	struct fi_vsock_claim *vc, *existing;
 	u_long bucket;
@@ -2898,7 +2898,7 @@ fi_do_claim_vsock(struct mac_capability_instance *s, struct fi_priv *priv,
 
 	rw_wlock(&fi_vsock_lock);
 
-	/* Scan for conflicts from foreign nonces. */
+	/* Scan for conflicts from foreign images. */
 	{
 		u_long i;
 
@@ -2907,7 +2907,7 @@ fi_do_claim_vsock(struct mac_capability_instance *s, struct fi_priv *priv,
 			    fv_hashlink) {
 				if (!fi_vsock_claims_overlap(existing, vr))
 					continue;
-				if (existing->fv_nonce != nonce) {
+				if (existing->fv_imageid != imageid) {
 					rw_wunlock(&fi_vsock_lock);
 					free(vc, M_FILE_ISOLATION);
 					return (EBUSY);
@@ -2916,9 +2916,9 @@ fi_do_claim_vsock(struct mac_capability_instance *s, struct fi_priv *priv,
 		}
 	}
 
-	/* Check for exact same-nonce duplicate — re-claim. */
+	/* Check for exact same-image duplicate — re-claim. */
 	LIST_FOREACH(existing, &fi_vsock_hash[bucket], fv_hashlink) {
-		if (existing->fv_nonce != nonce)
+		if (existing->fv_imageid != imageid)
 			continue;
 		if (existing->fv_port_min != vr->port_min ||
 		    existing->fv_port_max != vr->port_max ||
@@ -2931,7 +2931,7 @@ fi_do_claim_vsock(struct mac_capability_instance *s, struct fi_priv *priv,
 		    fv_instlink);
 		existing->fv_inst = s;
 		SDT_PROBE6(mac_capability_isolation, , , state,
-		    "vsock-reclaim", nonce, nonce, existing->fv_id,
+		    "vsock-reclaim", imageid, imageid, existing->fv_id,
 		    FI_OP_CLAIM_VSOCK, 0);
 		rw_wunlock(&fi_vsock_lock);
 		free(vc, M_FILE_ISOLATION);
@@ -2943,7 +2943,7 @@ fi_do_claim_vsock(struct mac_capability_instance *s, struct fi_priv *priv,
 	vc->fv_port_min = vr->port_min;
 	vc->fv_port_max = vr->port_max;
 	vc->fv_direction = vr->direction;
-	vc->fv_nonce = nonce;
+	vc->fv_imageid = imageid;
 	vc->fv_inst = s;
 	vc->fv_id = fi_alloc_claim_id();
 
@@ -2951,13 +2951,13 @@ fi_do_claim_vsock(struct mac_capability_instance *s, struct fi_priv *priv,
 	LIST_INSERT_HEAD(&priv->fip_vsock_claims, vc, fv_instlink);
 	atomic_add_int(&fi_vsock_claim_count, 1);
 	SDT_PROBE6(mac_capability_isolation, , , state, "vsock-claim",
-	    nonce, nonce, vc->fv_id, FI_OP_CLAIM_VSOCK, 0);
+	    imageid, imageid, vc->fv_id, FI_OP_CLAIM_VSOCK, 0);
 	rw_wunlock(&fi_vsock_lock);
 	return (0);
 }
 
 static int
-fi_do_release_vsock(const struct fi_vsock_request *vr, uint64_t nonce)
+fi_do_release_vsock(const struct fi_vsock_request *vr, uint64_t imageid)
 {
 	struct fi_vsock_claim *vc;
 	u_long bucket;
@@ -2968,7 +2968,7 @@ fi_do_release_vsock(const struct fi_vsock_request *vr, uint64_t nonce)
 
 	rw_wlock(&fi_vsock_lock);
 	LIST_FOREACH(vc, &fi_vsock_hash[bucket], fv_hashlink) {
-		if (vc->fv_nonce != nonce)
+		if (vc->fv_imageid != imageid)
 			continue;
 		if (vc->fv_port_min != vr->port_min ||
 		    vc->fv_port_max != vr->port_max)
@@ -2981,7 +2981,7 @@ fi_do_release_vsock(const struct fi_vsock_request *vr, uint64_t nonce)
 		LIST_REMOVE(vc, fv_instlink);
 		atomic_subtract_int(&fi_vsock_claim_count, 1);
 		SDT_PROBE6(mac_capability_isolation, , , state,
-		    "vsock-release", nonce, nonce, vc->fv_id,
+		    "vsock-release", imageid, imageid, vc->fv_id,
 		    FI_OP_RELEASE_VSOCK, 0);
 		rw_wunlock(&fi_vsock_lock);
 		free(vc, M_FILE_ISOLATION);
@@ -2992,7 +2992,7 @@ fi_do_release_vsock(const struct fi_vsock_request *vr, uint64_t nonce)
 }
 
 static int
-fi_do_query_vsock(const struct fi_vsock_request *vr, uint64_t nonce,
+fi_do_query_vsock(const struct fi_vsock_request *vr, uint64_t imageid,
     struct fi_reply *rpl)
 {
 	struct mac_capability_authorization context;
@@ -3012,7 +3012,7 @@ fi_do_query_vsock(const struct fi_vsock_request *vr, uint64_t nonce,
 	rpl->flags = 0;
 	mac_capability_authorization_snapshot(curthread, &context);
 	rw_rlock(&fi_vsock_lock);
-	if (nonce != 0)
+	if (imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	for (i = 0; i < nitems(buckets); i++) {
 		dup = false;
@@ -3028,24 +3028,24 @@ fi_do_query_vsock(const struct fi_vsock_request *vr, uint64_t nonce,
 			if (!fi_vsock_claim_covers_request(vc, vr))
 				continue;
 			rpl->flags |= FI_QF_CLAIMED;
-			if (nonce != 0 && vc->fv_nonce == nonce) {
+			if (imageid != 0 && vc->fv_imageid == imageid) {
 				rpl->flags |= FI_QF_MINE;
 				rw_runlock(&fi_auth_lock);
 				rw_runlock(&fi_vsock_lock);
 				SDT_PROBE5(mac_capability_isolation, , , query,
-				    "vsock", nonce, (uint64_t)0, (uint64_t)0,
+				    "vsock", imageid, (uint64_t)0, (uint64_t)0,
 				    rpl->flags);
 				return (0);
 			}
-			if (nonce != 0 && fi_is_authorized_vsock_request(&context, nonce,
-			    vc->fv_nonce, vc->fv_id, vr))
+			if (imageid != 0 && fi_is_authorized_vsock_request(&context, imageid,
+			    vc->fv_imageid, vc->fv_id, vr))
 				rpl->flags |= FI_QF_AUTHORIZED;
 		}
 	}
-	if (nonce != 0)
+	if (imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_vsock_lock);
-	SDT_PROBE5(mac_capability_isolation, , , query, "vsock", nonce,
+	SDT_PROBE5(mac_capability_isolation, , , query, "vsock", imageid,
 	    (uint64_t)0, (uint64_t)0, rpl->flags);
 	return (0);
 }
@@ -3111,12 +3111,12 @@ fi_validate_net_request(const void *req, size_t reqlen,
 }
 
 /*
- * Mint a token fd, set it as a token with the given owner nonce,
+ * Mint a token fd, set it as a token with the given owner image id,
  * and fill the reply fd slot.  Shared by FI_OP_MINT, FI_OP_MINT_NET,
  * FI_OP_MINT_JAIL, and FI_OP_MINT_VSOCK.
  */
 static int
-fi_mint_token(uint64_t caller_nonce, uint64_t claim_id, uint64_t fs_actions,
+fi_mint_token(uint64_t caller_imageid, uint64_t claim_id, uint64_t fs_actions,
     const struct fi_net_request *net, const struct fi_jail_request *jail,
     const struct fi_vsock_request *vsock,
     struct file **reply_fds,
@@ -3129,7 +3129,7 @@ fi_mint_token(uint64_t caller_nonce, uint64_t claim_id, uint64_t fs_actions,
 	error = mac_capability_mint_fp(fi_svc, 0, &token_fp);
 	if (error != 0) {
 		SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"mint-error",
-		    caller_nonce, caller_nonce, (uint64_t)0,
+		    caller_imageid, caller_imageid, (uint64_t)0,
 		    (net != NULL ? FI_OP_MINT_NET : FI_OP_MINT), error);
 		return (error);
 	}
@@ -3137,13 +3137,13 @@ fi_mint_token(uint64_t caller_nonce, uint64_t claim_id, uint64_t fs_actions,
 	tp = mac_capability_instance_get_priv(token_fp->f_data);
 	if (tp == NULL) {
 		SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"mint-priv-null",
-		    caller_nonce, caller_nonce, claim_id,
+		    caller_imageid, caller_imageid, claim_id,
 		    (net != NULL ? FI_OP_MINT_NET : FI_OP_MINT), ENOMEM);
 		fdrop(token_fp, curthread);
 		return (ENOMEM);
 	}
 	tp->fip_is_token = true;
-	tp->fip_token_owner = caller_nonce;
+	tp->fip_token_owner = caller_imageid;
 	tp->fip_token_claim_id = claim_id;
 	tp->fip_token_fs_actions = fs_actions;
 	if (net != NULL) {
@@ -3171,14 +3171,14 @@ fi_mint_token(uint64_t caller_nonce, uint64_t claim_id, uint64_t fs_actions,
 		    (net != NULL ? "net" :
 		    (jail != NULL ? "jail" :
 		    (vsock != NULL ? "vsock" : "file"))),
-		    caller_nonce, claim_id, fs_actions, (uint64_t)0);
+		    caller_imageid, claim_id, fs_actions, (uint64_t)0);
 	}
 
 	SDT_PROBE6(mac_capability_isolation, , , state,
 	    (net != NULL ? "net-token-mint" :
 	    (jail != NULL ? "jail-token-mint" :
 	    (vsock != NULL ? "vsock-token-mint" : "token-mint"))),
-	    caller_nonce, caller_nonce, claim_id,
+	    caller_imageid, caller_imageid, claim_id,
 	    (net != NULL ? FI_OP_MINT_NET :
 	    (jail != NULL ? FI_OP_MINT_JAIL :
 	    (vsock != NULL ? FI_OP_MINT_VSOCK : FI_OP_MINT))), 0);
@@ -3200,7 +3200,7 @@ fi_call(struct mac_capability_instance *s,
 	const struct fi_request *fr;
 	struct fi_reply *rpl;
 	struct fi_priv *priv;
-	uint64_t caller_nonce;
+	uint64_t caller_imageid;
 
 	if (reqlen < sizeof(uint32_t))	/* at least the op field */
 		return (EINVAL);
@@ -3212,9 +3212,9 @@ fi_call(struct mac_capability_instance *s,
 	if (priv == NULL)
 		return (EINVAL);
 
-	caller_nonce = mac_capability_proc_nonce(curthread->td_ucred);
-	if (caller_nonce == 0) {
-		SDT_PROBE3(mac_capability_isolation, , , deny, (uintptr_t)"nonce",
+	caller_imageid = curthread->td_ucred->cr_imageid;
+	if (caller_imageid == 0) {
+		SDT_PROBE3(mac_capability_isolation, , , deny, (uintptr_t)"imageid",
 		    (uint64_t)0, (uint64_t)0);
 		return (ENXIO);
 	}
@@ -3230,13 +3230,13 @@ fi_call(struct mac_capability_instance *s,
 			return (EINVAL);
 		if (nfds < 1)
 			return (EINVAL);
-		return (fi_do_claim(s, priv, fds[0], caller_nonce));
+		return (fi_do_claim(s, priv, fds[0], caller_imageid));
 	case FI_OP_RELEASE:
 		if (reqlen < sizeof(struct fi_request) || fr->flags != 0)
 			return (EINVAL);
 		if (nfds < 1)
 			return (EINVAL);
-		return (fi_do_release(fds[0], caller_nonce));
+		return (fi_do_release(fds[0], caller_imageid));
 	case FI_OP_QUERY:
 		if (reqlen < sizeof(struct fi_request) || fr->flags != 0)
 			return (EINVAL);
@@ -3244,7 +3244,7 @@ fi_call(struct mac_capability_instance *s,
 			return (EINVAL);
 		if (nfds < 1)
 			return (EINVAL);
-		return (fi_do_query(fds[0], caller_nonce, fr->actions, rpl));
+		return (fi_do_query(fds[0], caller_imageid, fr->actions, rpl));
 
 	case FI_OP_CLAIM_NET:
 	{
@@ -3254,7 +3254,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_net_request(req, reqlen, &nr);
 		if (error != 0)
 			return (error);
-		return (fi_do_claim_net(s, priv, &nr, caller_nonce));
+		return (fi_do_claim_net(s, priv, &nr, caller_imageid));
 	}
 	case FI_OP_RELEASE_NET:
 	{
@@ -3264,7 +3264,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_net_request(req, reqlen, &nr);
 		if (error != 0)
 			return (error);
-		return (fi_do_release_net(&nr, caller_nonce));
+		return (fi_do_release_net(&nr, caller_imageid));
 	}
 	case FI_OP_QUERY_NET:
 	{
@@ -3274,7 +3274,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_net_request(req, reqlen, &nr);
 		if (error != 0)
 			return (error);
-		return (fi_do_query_net(&nr, caller_nonce, rpl));
+		return (fi_do_query_net(&nr, caller_imageid, rpl));
 	}
 	case FI_OP_CLAIM_JAIL:
 	{
@@ -3284,7 +3284,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_jail_request(req, reqlen, &jr, false);
 		if (error != 0)
 			return (error);
-		return (fi_do_claim_jail(s, priv, &jr, caller_nonce));
+		return (fi_do_claim_jail(s, priv, &jr, caller_imageid));
 	}
 	case FI_OP_RELEASE_JAIL:
 	{
@@ -3294,7 +3294,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_jail_request(req, reqlen, &jr, false);
 		if (error != 0)
 			return (error);
-		return (fi_do_release_jail(&jr, caller_nonce));
+		return (fi_do_release_jail(&jr, caller_imageid));
 	}
 	case FI_OP_QUERY_JAIL:
 	{
@@ -3304,7 +3304,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_jail_request(req, reqlen, &jr, true);
 		if (error != 0)
 			return (error);
-		return (fi_do_query_jail(&jr, caller_nonce, rpl));
+		return (fi_do_query_jail(&jr, caller_imageid, rpl));
 	}
 	case FI_OP_MINT: {
 		struct fi_claim *mc;
@@ -3314,7 +3314,7 @@ fi_call(struct mac_capability_instance *s,
 		/*
 		 * Mint an access token for a vnode claim.  The caller
 		 * must supply a valid FI_FS_* actions mask and be the
-		 * claim owner (nonce match).  Pass the target vnode fd
+		 * claim owner (image id match).  Pass the target vnode fd
 		 * in req_fds[0].
 		 */
 		if (reqlen < sizeof(struct fi_request) || fr->flags != 0)
@@ -3336,17 +3336,17 @@ fi_call(struct mac_capability_instance *s,
 		if (mc == NULL) {
 			rw_runlock(&fi_lock);
 			SDT_PROBE6(mac_capability_isolation, , , state,
-			    "mint-no-claim", caller_nonce,
+			    "mint-no-claim", caller_imageid,
 			    (uint64_t)0, (uint64_t)0,
 			    FI_OP_MINT, ENOENT);
 			return (ENOENT);
 		}
-		if (mc->fi_nonce != caller_nonce) {
-			uint64_t owner __unused = mc->fi_nonce;
+		if (mc->fi_imageid != caller_imageid) {
+			uint64_t owner __unused = mc->fi_imageid;
 
 			rw_runlock(&fi_lock);
 			SDT_PROBE6(mac_capability_isolation, , , state,
-			    "mint-wrong-nonce", caller_nonce,
+			    "mint-wrong-image", caller_imageid,
 			    owner, (uint64_t)0,
 			    FI_OP_MINT, EPERM);
 			return (EPERM);
@@ -3354,7 +3354,7 @@ fi_call(struct mac_capability_instance *s,
 		claim_id = mc->fi_id;
 		rw_runlock(&fi_lock);
 
-		error = fi_mint_token(caller_nonce, claim_id, actions,
+		error = fi_mint_token(caller_imageid, claim_id, actions,
 		    NULL, NULL, NULL, reply_fds, reply_nfdsp, replylenp);
 		return (error);
 	}
@@ -3406,7 +3406,7 @@ fi_call(struct mac_capability_instance *s,
 						continue;
 					LIST_FOREACH(nc, &fi_net_hash[buckets[i]],
 					    fn_hashlink) {
-						if (nc->fn_nonce != caller_nonce)
+						if (nc->fn_imageid != caller_imageid)
 							continue;
 						if (!fi_net_claim_covers_request(nc,
 						    &nr))
@@ -3419,14 +3419,14 @@ fi_call(struct mac_capability_instance *s,
 				rw_runlock(&fi_net_lock);
 				if (!found) {
 					SDT_PROBE6(mac_capability_isolation, , , state,
-					    "mint-net-no-claim", caller_nonce,
+					    "mint-net-no-claim", caller_imageid,
 					    (uint64_t)0, (uint64_t)0,
 					    FI_OP_MINT_NET, ENOENT);
 					return (ENOENT);
 				}
 			}
 
-			error = fi_mint_token(caller_nonce, claim_id, 0, &nr,
+			error = fi_mint_token(caller_imageid, claim_id, 0, &nr,
 			    NULL, NULL, reply_fds, reply_nfdsp, replylenp);
 			return (error);
 		}
@@ -3451,7 +3451,7 @@ fi_call(struct mac_capability_instance *s,
 			claim_id = 0;
 			rw_rlock(&fi_jail_lock);
 			LIST_FOREACH(jc, &fi_jail_claims, fj_link) {
-				if (jc->fj_nonce != caller_nonce)
+				if (jc->fj_imageid != caller_imageid)
 					continue;
 				if ((jc->fj_actions & jr.actions) !=
 				    jr.actions)
@@ -3465,13 +3465,13 @@ fi_call(struct mac_capability_instance *s,
 			rw_runlock(&fi_jail_lock);
 			if (!found) {
 				SDT_PROBE6(mac_capability_isolation, , , state,
-				    "mint-jail-no-claim", caller_nonce,
+				    "mint-jail-no-claim", caller_imageid,
 				    (uint64_t)0, (uint64_t)0,
 				    FI_OP_MINT_JAIL, ENOENT);
 				return (ENOENT);
 			}
 
-			error = fi_mint_token(caller_nonce, claim_id, 0, NULL,
+			error = fi_mint_token(caller_imageid, claim_id, 0, NULL,
 			    &jr, NULL, reply_fds, reply_nfdsp, replylenp);
 			return (error);
 		}
@@ -3484,7 +3484,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_vsock_request(req, reqlen, &vr);
 		if (error != 0)
 			return (error);
-		return (fi_do_claim_vsock(s, priv, &vr, caller_nonce));
+		return (fi_do_claim_vsock(s, priv, &vr, caller_imageid));
 	}
 	case FI_OP_RELEASE_VSOCK:
 	{
@@ -3494,7 +3494,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_vsock_request(req, reqlen, &vr);
 		if (error != 0)
 			return (error);
-		return (fi_do_release_vsock(&vr, caller_nonce));
+		return (fi_do_release_vsock(&vr, caller_imageid));
 	}
 	case FI_OP_QUERY_VSOCK:
 	{
@@ -3504,7 +3504,7 @@ fi_call(struct mac_capability_instance *s,
 		error = fi_validate_vsock_request(req, reqlen, &vr);
 		if (error != 0)
 			return (error);
-		return (fi_do_query_vsock(&vr, caller_nonce, rpl));
+		return (fi_do_query_vsock(&vr, caller_imageid, rpl));
 	}
 
 		case FI_OP_MINT_VSOCK: {
@@ -3553,8 +3553,8 @@ fi_call(struct mac_capability_instance *s,
 					LIST_FOREACH(vc,
 					    &fi_vsock_hash[buckets[i]],
 					    fv_hashlink) {
-						if (vc->fv_nonce !=
-						    caller_nonce)
+						if (vc->fv_imageid !=
+						    caller_imageid)
 							continue;
 						if (!fi_vsock_claim_covers_request(
 						    vc, &vr))
@@ -3569,7 +3569,7 @@ fi_call(struct mac_capability_instance *s,
 			if (!found)
 				return (ENOENT);
 
-			error = fi_mint_token(caller_nonce, claim_id, 0,
+			error = fi_mint_token(caller_imageid, claim_id, 0,
 			    NULL, NULL, &vr, reply_fds, reply_nfdsp,
 			    replylenp);
 			return (error);
@@ -3579,8 +3579,8 @@ fi_call(struct mac_capability_instance *s,
 		int error;
 
 		/*
-		 * Called on a token fd.  Adds the caller's nonce to
-		 * the authorized set for the token's owner nonce.
+		 * Called on a token fd.  Adds the caller's image id to
+		 * the authorized set for the token's owner image id.
 		 * The authorization lasts until this token fd closes.
 		 */
 			if (!priv->fip_is_token)
@@ -3588,7 +3588,7 @@ fi_call(struct mac_capability_instance *s,
 			if (priv->fip_token_owner == 0)
 				return (EINVAL);
 
-			error = fi_auth_add(caller_nonce, priv->fip_token_owner,
+			error = fi_auth_add(caller_imageid, priv->fip_token_owner,
 			    priv->fip_token_claim_id, priv->fip_token_fs_actions,
 			    priv->fip_token_is_net ? &priv->fip_token_net : NULL,
 			    priv->fip_token_is_jail ?
@@ -3603,7 +3603,7 @@ fi_call(struct mac_capability_instance *s,
 		    (priv->fip_token_is_jail ? "jail-authorize" :
 		    (priv->fip_token_is_vsock ? "vsock-authorize" :
 		    "authorize"))),
-		    priv->fip_token_owner, caller_nonce,
+		    priv->fip_token_owner, caller_imageid,
 		    priv->fip_token_claim_id, FI_OP_AUTHORIZE, 0);
 		*replylenp = sizeof(struct fi_reply);
 		return (0);
@@ -3646,7 +3646,7 @@ fi_revoke(struct mac_capability_instance *s, uint64_t badge __unused,
 	while ((c = LIST_FIRST(&batch)) != NULL) {
 		LIST_REMOVE(c, fi_instlink);
 		SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"claim-remove",
-		    c->fi_nonce, 0, c->fi_id, FI_OP_RELEASE, 0);
+		    c->fi_imageid, 0, c->fi_id, FI_OP_RELEASE, 0);
 		vrele(c->fi_vp);
 		free(c, M_FILE_ISOLATION);
 	}
@@ -3661,7 +3661,7 @@ fi_revoke(struct mac_capability_instance *s, uint64_t badge __unused,
 			LIST_REMOVE(nc, fn_instlink);
 			atomic_subtract_int(&fi_net_claim_count, 1);
 			SDT_PROBE6(mac_capability_isolation, , , state,
-			    "net-claim-remove", nc->fn_nonce, 0, nc->fn_id,
+			    "net-claim-remove", nc->fn_imageid, 0, nc->fn_id,
 			    FI_OP_RELEASE_NET, 0);
 			free(nc, M_FILE_ISOLATION);
 		}
@@ -3678,7 +3678,7 @@ fi_revoke(struct mac_capability_instance *s, uint64_t badge __unused,
 			LIST_REMOVE(jc, fj_instlink);
 			atomic_subtract_int(&fi_jail_claim_count, 1);
 			SDT_PROBE6(mac_capability_isolation, , , state,
-			    "jail-claim-remove", jc->fj_nonce, 0, jc->fj_id,
+			    "jail-claim-remove", jc->fj_imageid, 0, jc->fj_id,
 			    FI_OP_RELEASE_JAIL, 0);
 			free(jc, M_FILE_ISOLATION);
 		}
@@ -3695,7 +3695,7 @@ fi_revoke(struct mac_capability_instance *s, uint64_t badge __unused,
 			LIST_REMOVE(vc, fv_instlink);
 			atomic_subtract_int(&fi_vsock_claim_count, 1);
 			SDT_PROBE6(mac_capability_isolation, , , state,
-			    "vsock-claim-remove", vc->fv_nonce, 0, vc->fv_id,
+			    "vsock-claim-remove", vc->fv_imageid, 0, vc->fv_id,
 			    FI_OP_RELEASE_VSOCK, 0);
 			free(vc, M_FILE_ISOLATION);
 		}
@@ -3720,8 +3720,8 @@ static const struct mac_capability_ops fi_ops = {
 };
 
 /*
- * File creation: if the parent directory is claimed by a nonce,
- * only that nonce can create files in it.  Same logic as lookup.
+ * File creation: if the parent directory is claimed by an image id,
+ * only that image id can create files in it.  Same logic as lookup.
  */
 static int
 fi_check_create(struct ucred *cred, struct vnode *dvp,
@@ -3740,7 +3740,7 @@ fi_check_jail_common(struct ucred *cred, int32_t jid, const char *name,
 	struct mac_capability_authorization context;
 	struct fi_jail_claim *jc;
 	struct fi_jail_request req;
-	uint64_t caller_nonce, denied_id, denied_nonce;
+	uint64_t caller_imageid, denied_id, denied_imageid;
 	char denied_name[sizeof(((struct fi_jail_request *)0)->name)];
 	bool denied;
 
@@ -3753,33 +3753,33 @@ fi_check_jail_common(struct ucred *cred, int32_t jid, const char *name,
 	if (name != NULL)
 		strlcpy(req.name, name, sizeof(req.name));
 
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
 	denied = false;
 	denied_id = 0;
-	denied_nonce = 0;
+	denied_imageid = 0;
 	denied_name[0] = '\0';
 	/* The prison hooks run with the prison mutex held: no process lock. */
 	mac_capability_authorization_snapshot_cred(cred, &context);
 	rw_rlock(&fi_jail_lock);
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_rlock(&fi_auth_lock);
 	LIST_FOREACH(jc, &fi_jail_claims, fj_link) {
 		if ((jc->fj_actions & actions) != actions)
 			continue;
 		if (!fi_jail_claim_matches(jc, &req))
 			continue;
-		if (caller_nonce != 0 && caller_nonce == jc->fj_nonce) {
+		if (caller_imageid != 0 && caller_imageid == jc->fj_imageid) {
 			SDT_PROBE6(mac_capability_isolation, , , allow__jail,
-			    jc->fj_nonce, caller_nonce, jc->fj_id,
+			    jc->fj_imageid, caller_imageid, jc->fj_id,
 			    jid, what, actions);
 			rw_runlock(&fi_auth_lock);
 			rw_runlock(&fi_jail_lock);
 			return (0);
 		}
-		if (caller_nonce != 0 && fi_is_authorized_jail(&context, caller_nonce,
-		    jc->fj_nonce, jc->fj_id, &req)) {
+		if (caller_imageid != 0 && fi_is_authorized_jail(&context, caller_imageid,
+		    jc->fj_imageid, jc->fj_id, &req)) {
 			SDT_PROBE6(mac_capability_isolation, , , allow__jail,
-			    jc->fj_nonce, caller_nonce, jc->fj_id, jid, what,
+			    jc->fj_imageid, caller_imageid, jc->fj_id, jid, what,
 			    actions);
 			rw_runlock(&fi_auth_lock);
 			rw_runlock(&fi_jail_lock);
@@ -3787,21 +3787,21 @@ fi_check_jail_common(struct ucred *cred, int32_t jid, const char *name,
 		}
 		if (!denied) {
 			denied = true;
-			denied_nonce = jc->fj_nonce;
+			denied_imageid = jc->fj_imageid;
 			denied_id = jc->fj_id;
 			strlcpy(denied_name, jc->fj_name, sizeof(denied_name));
 		}
 	}
-	if (caller_nonce != 0)
+	if (caller_imageid != 0)
 		rw_runlock(&fi_auth_lock);
 	rw_runlock(&fi_jail_lock);
 	if (denied) {
-		(void)denied_nonce;
+		(void)denied_imageid;
 		(void)denied_id;
 		SDT_PROBE3(mac_capability_isolation, , , deny, what,
-		    denied_nonce, caller_nonce);
+		    denied_imageid, caller_imageid);
 		SDT_PROBE6(mac_capability_isolation, , , deny__jail,
-		    denied_nonce, caller_nonce, denied_id, jid, denied_name,
+		    denied_imageid, caller_imageid, denied_id, jid, denied_name,
 		    actions);
 		return (fi_deny(EACCES));
 	}

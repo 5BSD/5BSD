@@ -45,10 +45,10 @@ mac_capability_coalition:::deny { @codeny[copyinstr(arg0), arg1] = count(); }
 mac_capability:::queue-pressure { @pressure[copyinstr(arg0), copyinstr(arg2)] = count(); }
 
 mac_capability:::connect  { @byproc[pid, execname] = count(); }
-mac_capability:::fd-install { @bynonce[arg5] = count(); }
-mac_capability:::fd-receive { @bynonce[arg5] = count(); }
-mac_capability:::control  { @bynonce[arg5] = count(); }
-mac_capability:::state { @bynonce[arg5] = count(); }
+mac_capability:::fd-install { @byimage[arg5] = count(); }
+mac_capability:::fd-receive { @byimage[arg5] = count(); }
+mac_capability:::control  { @byimage[arg5] = count(); }
+mac_capability:::state { @byimage[arg5] = count(); }
 
 mac_capability_capprotect:::allow { @cpallow[copyinstr(arg0)] = count(); }
 mac_capability_system:::allow { @sysallow[copyinstr(arg0)] = count(); }
@@ -144,6 +144,6 @@ dtrace:::END
 	printf("\n--- Activity by process ---\n");
 	printa("  pid=%-6d %-16s %@d events\n", @byproc);
 
-	printf("\n--- Activity by nonce ---\n");
-	printa("  nonce=0x%016x %@d events\n", @bynonce);
+	printf("\n--- Activity by image id ---\n");
+	printa("  imageid=0x%016x %@d events\n", @byimage);
 }

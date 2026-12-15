@@ -17,7 +17,7 @@
 dtrace:::BEGIN
 {
 	printf("%-6s %-6s %-18s %-10s %-16s %-8s %-6s\n",
-	    "PID", "FD", "NONCE", "EVENT", "SERVICE", "BADGE", "DELTA");
+	    "PID", "FD", "IMAGEID", "EVENT", "SERVICE", "BADGE", "DELTA");
 }
 
 mac_capability:::fd-install
@@ -48,6 +48,6 @@ dtrace:::END
 {
 	printf("\n--- Net MAC_CAPABILITY holder changes observed ---\n");
 	printf("Positive rows are descriptors still open within this trace window.\n");
-	printa("pid=%-6d fd=%-4d svc=%-16s badge=%-8d nonce=0x%016x delta=%@d\n",
+	printa("pid=%-6d fd=%-4d svc=%-16s badge=%-8d imageid=0x%016x delta=%@d\n",
 	    @holders);
 }

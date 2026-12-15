@@ -11,16 +11,16 @@
  * PURPOSE
  *
  * Gate privileged system operations so that only authorized
- * nonces can perform them.  Even root is denied unless holding
+ * image ids can perform them.  Even root is denied unless holding
  * an authorized token.
  *
  *
  * OPERATIONS
  *
  *   SYS_OP_CLAIM
- *     Claim one or more system operations.  The caller's nonce
+ *     Claim one or more system operations.  The caller's image id
  *     becomes the owner.  Once claimed, the MACF hooks deny
- *     the operation to all foreign nonces.  Same-nonce processes
+ *     the operation to all foreign images.  Same-image processes
  *     (the fork family) can perform the operation in non-BIP kernels.
  *     BIP additionally requires the original PID 1 for owner authority.
  *
@@ -30,14 +30,14 @@
  *
  *   SYS_OP_MINT
  *     Create an access token fd.  The token, when authorized,
- *     grants the holder's nonce permission to perform the
+ *     grants the holder's image id permission to perform the
  *     claimed operations.  Returned as a reply fd.
  *
  *   SYS_OP_AUTHORIZE
- *     Called on a token fd. Activates it for the caller's nonce.
- *     Repeating for the same nonce succeeds; a different nonce gets
- *     EALREADY and must obtain a fresh token. Fork shares the nonce;
- *     exec rotates it. Authorization lasts until instance revocation,
+ *     Called on a token fd. Activates it for the caller's image id.
+ *     Repeating for the same image succeeds; a different image id gets
+ *     EALREADY and must obtain a fresh token. Fork shares the image id;
+ *     exec gives a new one. Authorization lasts until instance revocation,
  *     subject to any software/invocation binding on each operation.
  *
  *   SYS_OP_SETTIME
@@ -45,7 +45,7 @@
  *     capability-mode holder that owns (or is authorized against) a claim
  *     covering SYS_GATE_SETTIME.  Unlike SYS_OP_CLAIM (which only installs a
  *     MACF deny hook so the ambient settimeofday(2) syscall is denied to
- *     foreign nonces), this op lets a born-in-capmode daemon — which cannot
+ *     foreign images), this op lets a born-in-capmode daemon — which cannot
  *     call the non-SYF_CAPENABLED settimeofday(2) at all — set the clock
  *     THROUGH the held capability.  The gate claim replaces PRIV_SETTIMEOFDAY;
  *     capability mode is never loosened (the raw syscall stays refused).
