@@ -157,8 +157,10 @@ def raw_gpu_firmware(pkg, output, package, meta):
         # Preserve source-declared directory metadata, including license
         # parents. Moving firmware files does not authorize dropping it.
         converted.pop('flatsize', None)
+        sbom_path = '/usr/local/share/sbom/pc/' + meta['name'] + '.pc'
         for name, attrs in meta['files'].items():
-            if name.startswith('/usr/local/share/licenses/'):
+            if (name.startswith('/usr/local/share/licenses/') or
+                    name == sbom_path):
                 converted['files'][name] = attrs
                 continue
             if not re.fullmatch(r'/boot/modules/[a-zA-Z0-9_]+\.ko', name):
