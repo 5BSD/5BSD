@@ -27,21 +27,6 @@
 
 #define	MD_SAVED	"am10-md.unit"
 
-static u_int
-gauge(const char *name)
-{
-	size_t len;
-	u_int v;
-
-	len = sizeof(v);
-	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0,
-	    "%s: %s", name, strerror(errno));
-	return (v);
-}
-
-#define	ANON_MOUNTS()	gauge("vfs.anon_mounts")
-#define	ANON_ORPHANS()	gauge("vfs.anon_orphans")
-
 /* mount_anon("nullfs") over lowerfd with the name/value pairs given. */
 static int
 anon_nullfs(int lowerfd, int flags, ...)
@@ -1004,35 +989,6 @@ ATF_TC_BODY(am8_dotdot_stays, tc)
 	close(anchor);
 	close(lower);
 	close(top);
-}
-
-/*
- * The errno each operation gives on a directory descriptor (0: success),
- * to compare an anchor whose mount another route unmounted with any
- * directory of a forcibly unmounted file system.
- */
-struct dead_answers {
-	int	fstat, openat, getdents, fchdir;
-};
-
-static void
-dead_answers(int fd, struct dead_answers *d)
-{
-	struct stat st;
-	char buf[4096];
-	int cwd, f;
-
-	d->fstat = fstat(fd, &st) == 0 ? 0 : errno;
-	f = openat(fd, "x", O_RDONLY);
-	d->openat = f >= 0 ? 0 : errno;
-	if (f >= 0)
-		close(f);
-	d->getdents = getdents(fd, buf, sizeof(buf)) >= 0 ? 0 : errno;
-	cwd = open(".", O_RDONLY | O_DIRECTORY);
-	ATF_REQUIRE(cwd >= 0);
-	d->fchdir = fchdir(fd) == 0 ? 0 : errno;
-	ATF_REQUIRE(fchdir(cwd) == 0);
-	close(cwd);
 }
 
 static void

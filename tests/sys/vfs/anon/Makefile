@@ -16,6 +16,14 @@ LIBADD.mount_anon_test+=	jail
 ATF_TESTS_C+=	mount_anon_nullfs_test
 # They mount, unmount, change vfs sysctls and read system-wide events.
 TEST_METADATA+=	is_exclusive="true"
+# AM-Z (AM3): holds anchors across a reboot(2) without the world stop, for a
+# guest shutdown script (vm-provider SHUTDOWN_SCRIPT; anon_hold.c).  Not a
+# test program: kyua never runs it.
+PROGS+=		anon_hold
+SRCS.anon_hold=	anon_hold.c
+LIBADD.anon_hold=	trustedzfs
+MAN.anon_hold=
+BINDIR.anon_hold=	${TESTSDIR}
 
 # <sys/zfshandle.h> and <security/oes/oes.h> for standalone builds.
 CFLAGS+=	-I${SRCTOP}/sys

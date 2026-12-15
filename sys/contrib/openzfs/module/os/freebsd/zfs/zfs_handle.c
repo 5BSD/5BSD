@@ -95,12 +95,16 @@ SDT_PROBE_DEFINE4(trustedzfs, , , denied,
     "uint64_t", "int", "uint64_t", "uint64_t");
 SDT_PROBE_DEFINE2(trustedzfs, , , invalidate,
     "uint64_t", "int");
-/* Anonymous mount anchored/joined/released: ds guid, anchoring handles, joined. */
+/*
+ * Anonymous mount claimed (ds guid, anchor record, joined) and its last
+ * anchor's release (ds guid, the mount, or NULL when another unmount got
+ * there first).  The generic vfs:anon:: probes see every anchor.
+ */
 SDT_PROBE_DEFINE3(trustedzfs, , , anon__mount,
-    "uint64_t", "u_int", "int");
+    "uint64_t", "struct mount_anchor *", "int");
 SDT_PROBE_DEFINE2(trustedzfs, , , anon__release,
-    "uint64_t", "u_int");
-/* The last anchor's unmount failed (errno): the mount stays, re-anchored. */
+    "uint64_t", "struct mount *");
+/* The last anchor's unmount failed (errno): the mount stays, adoptable. */
 SDT_PROBE_DEFINE2(trustedzfs, , , anon__unmount__failed,
     "uint64_t", "int");
 
@@ -138,15 +142,23 @@ typedef struct zfshandle_send_state {
  * or one consumer's several claims -- hold the same store at the same time:
  * the VFS refuses a second mount of an already-mounted objset (EBUSY), so
  * without sharing, only the first claimant could ever reach a shared store.
+ *
+ * The anchors are the VFS anchor record's (struct mount_anchor,
+ * vfs_mount_anon_anchored()): each anchoring handle holds one provisional
+ * anchor, each root directory descriptor is an anchor file, and the last
+ * one's drop runs zfshandle_anon_release().  Neither holds a mount
+ * reference, so no unmount by another route (shutdown's unmount-all, an
+ * unmount by fsid) waits for an anchor holder.  The registry entry holds a
+ * reference on the record, never on the mount.  Lock order:
+ * zfshandle_anon_mtx, then the record's ma_mtx, then the mount interlock.
  */
 struct zfshandle_anon {
 	LIST_ENTRY(zfshandle_anon) za_link;
 	uint64_t	za_pool_guid;
 	uint64_t	za_ds_guid;
-	struct mount	*za_mp;
-	u_int		za_refs;	/* anchoring handles (each holds a vfs_ref) */
+	struct mount_anchor *za_ma;	/* the mount's anchor record */
 	boolean_t	za_rdonly;
-	boolean_t	za_mounting;	/* being mounted; joiners wait out (EBUSY) */
+	boolean_t	za_mounting;	/* being mounted or released (EBUSY) */
 };
 
 static LIST_HEAD(, zfshandle_anon) zfshandle_anon_list =
@@ -154,51 +166,6 @@ static LIST_HEAD(, zfshandle_anon) zfshandle_anon_list =
 static struct mtx zfshandle_anon_mtx;
 MTX_SYSINIT(zfshandle_anon_mtx, &zfshandle_anon_mtx, "zfshandle anon mounts",
     MTX_DEF);
-
-/*
- * The root directory descriptor ZFD_MOUNT hands back anchors the mount as
- * well: it is a plain vnode descriptor except that its close drops the anchor.
- * So a store lives as long as ANY holder keeps a descriptor into it -- the
- * consumer that was delivered the directory, or the provider's handle -- and
- * the provider that mounted it may die and be relaunched without the store
- * being unmounted under its consumers.  Built from the exported vnode fileops
- * on first use (a static initializer cannot copy a const struct).
- */
-static struct fileops zfshandle_anon_dir_ops;
-static boolean_t zfshandle_anon_dir_ops_ready;
-static void zfshandle_anon_release(struct mount *mp, struct thread *td);
-
-static int
-zfshandle_anon_dir_close(struct file *fp, struct thread *td)
-{
-	/*
-	 * The anchored mount is recorded in f_data at creation: v_mount goes
-	 * NULL once any unmount (a forced one, shutdown's unmount-all) reclaims
-	 * the vnode, and the anchor's reference must be dropped regardless --
-	 * a reference that is never dropped leaves vfs_mount_destroy sleeping
-	 * forever.
-	 */
-	struct mount *mp = fp->f_data;
-	int error;
-
-	error = vnops.fo_close(fp, td);
-	if (mp != NULL)
-		zfshandle_anon_release(mp, td != NULL ? td : curthread);
-	return (error);
-}
-
-static const struct fileops *
-zfshandle_anon_dir_fileops(void)
-{
-	mtx_lock(&zfshandle_anon_mtx);
-	if (!zfshandle_anon_dir_ops_ready) {
-		zfshandle_anon_dir_ops = vnops;
-		zfshandle_anon_dir_ops.fo_close = zfshandle_anon_dir_close;
-		zfshandle_anon_dir_ops_ready = B_TRUE;
-	}
-	mtx_unlock(&zfshandle_anon_mtx);
-	return (&zfshandle_anon_dir_ops);
-}
 
 typedef struct zfshandle {
 	uint64_t	zh_pool_guid;
@@ -210,7 +177,7 @@ typedef struct zfshandle {
 	boolean_t	zh_invalid;
 	kmutex_t	zh_lock;		/* struct sx underneath */
 	struct selinfo	zh_sel;
-	struct mount	*zh_anon_mp;		/* anonymous mount anchor */
+	struct mount_anchor *zh_anon_ma;	/* its anchor's record, or NULL */
 	boolean_t	zh_anon_mounting;
 	zfshandle_send_state_t *zh_send;
 	TAILQ_ENTRY(zfshandle) zh_send_link;
@@ -2666,20 +2633,26 @@ zfshandle_op_blkopen(zfshandle_t *zh, struct zfd_blkopen_args *args,
 }
 
 /*
- * Anonymous mount machinery.  This is vfs_domount_first() minus the two
- * namespace-attach steps (covered vnode / v_mountedhere): the mount is
- * instantiated, placed on mountlist (so fsid lookup, the syncer, and
- * shutdown's unmount-all see it), but is unreachable by path lookup —
- * its root dirfd is the only way in.  mnt_vnodecovered stays NULL, a
- * state the VFS already supports for the root mount.
+ * Anonymous mount machinery.  vfs_mount_anon_anchored() is
+ * vfs_domount_first() minus the two namespace-attach steps (covered vnode /
+ * v_mountedhere): the mount is instantiated, placed on mountlist (so fsid
+ * lookup, the syncer, and shutdown's unmount-all see it), but is unreachable
+ * by path lookup -- its root dirfd is the only way in.  mnt_vnodecovered
+ * stays NULL, a state the VFS already supports for the root mount.  The
+ * mount comes back with one provisional anchor (the claiming handle's) and
+ * this module's release on its record.
  */
+static void zfshandle_anon_release(struct mount_anchor *, struct mount *,
+    struct thread *);
+
 static int
 zfshandle_anon_mount(struct thread *td, const char *osname,
-    boolean_t rdonly, struct mount **mpp)
+    boolean_t rdonly, struct mount_anchor **map)
 {
 	struct uio auio;
 	struct iovec iov[6];
 	struct vfsoptlist *opts;
+	struct vfsconf *vfsp;
 	cred_t *saved_cred;
 	int error, niov;
 	static const char fstype[] = "zfs";
@@ -2708,6 +2681,12 @@ zfshandle_anon_mount(struct thread *td, const char *osname,
 	error = vfs_buildopts(&auio, &opts);
 	if (error != 0)
 		return (error);
+	/* This code is that type: it cannot be unloaded under the call. */
+	vfsp = vfs_byname(fstype);
+	if (vfsp == NULL) {
+		vfs_freeopts(opts);
+		return (SET_ERROR(ENODEV));
+	}
 
 	/*
 	 * ZFD_MOUNT verified ZH_MOUNT on the handle before dispatching here, so
@@ -2715,14 +2694,20 @@ zfshandle_anon_mount(struct thread *td, const char *osname,
 	 * the kernel cred across the mount so the ambient secpolicy_fs_mount()
 	 * re-check (which reads curthread's cred) does not reject an
 	 * unprivileged capability holder; the mount is thus root-owned exactly
-	 * as a switchboard-initiated mount was.  The dir fd opened below still
-	 * uses the caller's restored cred.
+	 * as a switchboard-initiated mount was.  The dir fd opened afterwards
+	 * still uses the caller's restored cred.  The type reference is the
+	 * mount's on every return; the option list is too on success.
 	 */
-	saved_cred = zfshandle_cred_enter();
-	error = vfs_mount_anon(td, fstype, opts, rdonly ? MNT_RDONLY : 0,
-	    saved_cred, mpp);
-	zfshandle_cred_exit(saved_cred);
-	return (error);
+	saved_cred = vfs_anon_cred_enter();
+	error = vfs_mount_anon_anchored(td, vfsp, opts,
+	    rdonly ? MNT_RDONLY : 0, saved_cred, NULL, map);
+	vfs_anon_cred_exit(saved_cred);
+	if (error != 0) {
+		vfs_freeopts(opts);
+		return (error);
+	}
+	vfs_anon_set_release(*map, zfshandle_anon_release);
+	return (0);
 }
 
 /* zfshandle_anon_mtx must be held. */
@@ -2739,124 +2724,84 @@ zfshandle_anon_find(uint64_t pool_guid, uint64_t ds_guid)
 }
 
 /*
- * Drop one anchoring handle's reference on a shared anonymous mount.  Every
- * anchor holds a vfs_ref; a non-last anchor simply releases its reference.
- * The last anchor unmounts: dounmount() consumes one reference (the
- * kern_unmount contract) -- on success AND on every error path.  Shutdown's
- * unmount-all can beat us to it, so re-verify list membership by identity
- * under mountlist_mtx first.
+ * The release of a dataset mount's last anchor (the record's release, run by
+ * vfs_anon_drop() wherever the last anchor goes: a handle's close or
+ * ZFD_UNMOUNT, a root descriptor's close).  With a mount, the entry is kept
+ * listed but busy while the forced unmount runs under the kernel credential
+ * (vfs_anon_release()), so a claim racing the teardown is refused (EBUSY,
+ * and retried by the caller) instead of attempting a second VFS mount of an
+ * objset still being torn down; then it goes.  Without one (another unmount
+ * got there first), only the entry goes, if a claim has not replaced it.
  *
- * Invariant: an entry's za_mp is only ever dereferenced while za_refs > 0,
- * and every one of those za_refs is backed by a vfs_ref some anchor holds.
- * That reference is what keeps vfs_mount_destroy() from completing under
- * the registry.  The registry itself never holds a reference (it would hang
- * shutdown's unmount-all in vfs_mount_destroy).
+ * The entry is found by its record: a claim that found the record's mount
+ * gone has already unlisted the entry and started a new one for the dataset,
+ * which this release must not touch.  A failed unmount leaves the mount
+ * listed as an orphan, which the next claim of the dataset finds by fsid and
+ * adopts (zfshandle_anon_adopt()).
  */
 static void
-zfshandle_anon_release(struct mount *mp, struct thread *td)
+zfshandle_anon_release(struct mount_anchor *ma, struct mount *mp,
+    struct thread *td)
 {
 	struct zfshandle_anon *za;
-	struct mount *iter;
-	boolean_t onlist;
 	uint64_t guid __unused = 0;
-	u_int left __unused = 0;
+	int error;
 
 	mtx_lock(&zfshandle_anon_mtx);
 	LIST_FOREACH(za, &zfshandle_anon_list, za_link)
-		if (za->za_mp == mp)
+		if (za->za_ma == ma)
 			break;
 	if (za != NULL) {
 		guid = za->za_ds_guid;
-		KASSERT(za->za_refs > 0, ("anon mount with no anchors"));
-		left = --za->za_refs;
-		if (left == 0) {
-			/*
-			 * Last anchor: keep the entry listed but busy while the
-			 * unmount runs, so a claim racing the teardown is
-			 * refused (EBUSY, and retried by the caller) instead of
-			 * attempting a second VFS mount of an objset still
-			 * being torn down.
-			 */
+		if (mp != NULL)
 			za->za_mounting = B_TRUE;
-		} else
-			za = NULL;	/* still anchored by others */
+		else
+			LIST_REMOVE(za, za_link);
 	}
 	mtx_unlock(&zfshandle_anon_mtx);
-	SDT_PROBE2(trustedzfs, , , anon__release, guid, left);
-	if (za == NULL) {
-		vfs_rel(mp);
-		return;
-	}
-
-	onlist = B_FALSE;
-	mtx_lock(&mountlist_mtx);
-	TAILQ_FOREACH(iter, &mountlist, mnt_list) {
-		if (iter == mp) {
-			onlist = B_TRUE;
-			break;
-		}
-	}
-	mtx_unlock(&mountlist_mtx);
-
-	if (onlist) {
-		cred_t *saved;
-		int error;
-
-		/*
-		 * The mount was made under the kernel credential (the
-		 * capability, not the caller's uid, is the authority) and must
-		 * be unmounted the same way: the last anchor may be closed by
-		 * an unprivileged consumer, which secpolicy_fs_unmount would
-		 * refuse, leaking the mount with no registry entry.
-		 */
-		saved = zfshandle_cred_enter();
-		error = vfs_unmount_anon(mp, td);
-		zfshandle_cred_exit(saved);
-		if (error != 0) {
-			/*
-			 * dounmount() released our reference even though it
-			 * failed (every error return does vfs_rel/MNT_REL), so
-			 * nothing anchors the mount any more: if the failure
-			 * was EBUSY from a concurrent unmount, that unmount
-			 * destroys mp as soon as it drains.  The entry cannot
-			 * keep pointing at it.  Forget it; a mount that did
-			 * survive (VFS_UNMOUNT refused) stays on mountlist as
-			 * an orphan that the next claim of the dataset re-finds
-			 * by fsid and adopts (zfshandle_anon_adopt), taking a
-			 * fresh reference under mountlist_mtx.
-			 */
+	SDT_PROBE2(trustedzfs, , , anon__release, guid, mp);
+	if (mp != NULL) {
+		error = vfs_anon_release(ma, mp, td);
+		if (error != 0)
 			SDT_PROBE2(trustedzfs, , , anon__unmount__failed, guid,
 			    error);
+		if (za != NULL) {
+			mtx_lock(&zfshandle_anon_mtx);
+			LIST_REMOVE(za, za_link);
+			mtx_unlock(&zfshandle_anon_mtx);
 		}
-	} else
-		vfs_rel(mp);
-	mtx_lock(&zfshandle_anon_mtx);
-	LIST_REMOVE(za, za_link);
-	mtx_unlock(&zfshandle_anon_mtx);
-	kmem_free(za, sizeof (*za));
+	}
+	if (za != NULL) {
+		vfs_anon_rele(za->za_ma);
+		kmem_free(za, sizeof (*za));
+	}
 }
 
 /*
  * Find a live anonymous ZFS mount of the dataset whose fsid is derived from
  * fsid_guid that no registry entry tracks -- one left behind by a failed
- * last-anchor unmount -- and take a reference on it.  The lookup is by fsid,
- * never by a remembered pointer, under mountlist_mtx: a mount still on
- * mountlist has not reached vfs_mount_destroy, so the vfs_ref is safe (the
- * vfs_getvfs pattern), and a mount being unmounted is not adopted.  The
- * caller holds the dataset's registry entry in the mounting state, so no
- * other claim can adopt or mount it concurrently.
+ * last-anchor unmount -- and adopt it: take an anchor on its record.  The
+ * lookup is by fsid, never by a remembered pointer, under mountlist_mtx: a
+ * mount still on mountlist has its record linked, so the record reference
+ * and the vfs_ref are safe (the vfs_getvfs pattern), and a mount being
+ * unmounted is not adopted.  The caller holds the dataset's registry entry
+ * in the mounting state, so no other claim can adopt or mount it
+ * concurrently.  On success *map has the handle's anchor and a record
+ * reference for the registry.
  */
 static int zfshandle_anon_root(zfshandle_t *, struct mount *, struct vnode **);
 
 static int
 zfshandle_anon_adopt(zfshandle_t *zh, uint64_t fsid_guid, boolean_t rdonly,
-    struct mount **mpp)
+    struct mount_anchor **map)
 {
+	struct mount_anchor *ma;
 	struct mount *mp;
 	fsid_t fsid;
 	int error;
 
 	error = SET_ERROR(ENOENT);
+	ma = NULL;
 	mtx_lock(&mountlist_mtx);
 	TAILQ_FOREACH(mp, &mountlist, mnt_list) {
 		fsid = mp->mnt_stat.f_fsid;
@@ -2876,38 +2821,49 @@ zfshandle_anon_adopt(zfshandle_t *zh, uint64_t fsid_guid, boolean_t rdonly,
 			error = SET_ERROR(rdonly ? EEXIST : EROFS);
 		} else {
 			MNT_REF(mp);
-			*mpp = mp;
+			ma = mp->mnt_anchor;
+			KASSERT(ma != NULL, ("anonymous mount %p has no record",
+			    mp));
+			vfs_anon_hold(ma);
 			error = 0;
 		}
 		MNT_IUNLOCK(mp);
 		break;
 	}
 	mtx_unlock(&mountlist_mtx);
-	if (error == 0) {
-		/* A colliding fsid must not let this handle acquire or tear down
-		 * somebody else's mount. Validate before registry ownership. */
-		error = zfshandle_anon_root(zh, *mpp, NULL);
-		if (error != 0) {
-			vfs_rel(*mpp);
-			*mpp = NULL;
-		}
+	if (error != 0)
+		return (error);
+	/*
+	 * A colliding fsid must not let this handle acquire or tear down
+	 * somebody else's mount: validate before taking an anchor, whose drop
+	 * could release it.  The join refuses a record whose mount went or is
+	 * being released meanwhile.
+	 */
+	error = zfshandle_anon_root(zh, mp, NULL);
+	vfs_rel(mp);
+	if (error == 0)
+		error = vfs_anon_join(ma);
+	if (error != 0) {
+		vfs_anon_rele(ma);
+		return (error);
 	}
-	return (error);
+	*map = ma;
+	return (0);
 }
 
-/* Detach the handle from its anonymous mount, if any, and release it. */
+/* Detach the handle from its anonymous mount, if any, and drop its anchor. */
 static void
 zfshandle_anon_unmount(zfshandle_t *zh, struct thread *td)
 {
-	struct mount *mp;
+	struct mount_anchor *ma;
 
 	mutex_enter(&zh->zh_lock);
-	mp = zh->zh_anon_mp;
-	zh->zh_anon_mp = NULL;
+	ma = zh->zh_anon_ma;
+	zh->zh_anon_ma = NULL;
 	mutex_exit(&zh->zh_lock);
-	if (mp == NULL)
+	if (ma == NULL)
 		return;
-	zfshandle_anon_release(mp, td);
+	vfs_anon_drop(ma, td);
 }
 
 /*
@@ -2916,7 +2872,7 @@ zfshandle_anon_unmount(zfshandle_t *zh, struct thread *td)
  * pinned handle identity against the mounted objset.  Do this for fresh and
  * cached mounts too, so no attachment path can skip the identity invariant.
  *
- * Our anchor holds a mount reference; busying additionally excludes teardown
+ * The caller holds a mount reference; busying additionally excludes teardown
  * of mnt_data.  Do not wait for an unmount while holding the namespace gate.
  * The ZFS teardown reader protects z_os during identity inspection.  Never
  * acquire these locks under mountlist_mtx or zfshandle_anon_mtx.
@@ -2958,25 +2914,23 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
     struct thread *td)
 {
 	char name[ZFS_MAX_DATASET_NAME_LEN];
-	struct zfshandle_anon *za, *fresh;
+	struct zfshandle_anon *za, *fresh, *stale;
+	struct mount_anchor *ma, *mismatch;
 	struct mount *mp;
-	struct vnode *vp;
-	struct file *fp;
 	dsl_pool_t *dp;
 	dsl_dataset_t *ds;
 	objset_t *os;
 	boolean_t rdonly;
-	boolean_t joined __unused;
-	u_int refs __unused;
+	boolean_t joined;
 	uint64_t fsid_guid;
-	int error, fd, flags;
+	int error, fd;
 
 	if (args->zm_rdonly > 1)
 		return (SET_ERROR(EINVAL));
 	rdonly = args->zm_rdonly ? B_TRUE : B_FALSE;
 
 	mutex_enter(&zh->zh_lock);
-	if (zh->zh_anon_mp != NULL || zh->zh_anon_mounting) {
+	if (zh->zh_anon_ma != NULL || zh->zh_anon_mounting) {
 		mutex_exit(&zh->zh_lock);
 		return (SET_ERROR(EBUSY));
 	}
@@ -3003,134 +2957,129 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	 * mounts it.  Every ZFD_MOUNT runs under the exclusive namespace lock,
 	 * so no joiner can observe the mounting window here; the busy mark
 	 * matters for the TEARDOWN window, where the last anchor's release
-	 * runs from close(2) without that lock.  A joiner takes its own vfs_ref
-	 * exactly as the mounter does.  A read-only join of a read-write mount
-	 * (or the reverse) is refused: the mount's writability is shared state,
-	 * not this handle's to change.
+	 * runs from close(2) without that lock.  A joiner takes an anchor on
+	 * the record exactly as the mounter holds one.  A read-only join of a
+	 * read-write mount (or the reverse) is refused: the mount's
+	 * writability is shared state, not this handle's to change.  An entry
+	 * whose mount another route has unmounted (an unmount by fsid, a
+	 * forced recursive one) is stale: its remaining anchors only answer as
+	 * after a forced unmount, and the dataset is mounted afresh.
 	 */
 	fresh = kmem_zalloc(sizeof (*fresh), KM_SLEEP);
+	stale = NULL;
+	mismatch = NULL;
+	ma = NULL;
 	joined = B_FALSE;
-	refs = 1;
 	mtx_lock(&zfshandle_anon_mtx);
 	za = zfshandle_anon_find(zh->zh_pool_guid, zh->zh_ds_guid);
-	if (za != NULL) {
-		if (za->za_mounting) {
-			error = SET_ERROR(EBUSY);	/* transient: retried */
+	if (za != NULL && za->za_mounting) {
+		error = SET_ERROR(EBUSY);	/* transient: retried */
+	} else if (za != NULL) {
+		/*
+		 * EBUSY: an external unmount is tearing the mount down; its
+		 * vnodes are being reclaimed and its private data freed.
+		 */
+		error = vfs_anon_join(za->za_ma);
+		if (error == ENOENT) {
+			LIST_REMOVE(za, za_link);
+			stale = za;
+			za = NULL;
+			error = 0;
 		} else if (za->za_rdonly != rdonly) {
 			/* permanent: the mount's writability is shared state */
+			if (error == 0)
+				mismatch = za->za_ma;
 			error = SET_ERROR(za->za_rdonly ? EROFS : EEXIST);
-		} else {
-			/*
-			 * A mount an external forced unmount is tearing down
-			 * is not joinable: its vnodes are being reclaimed and
-			 * its private data freed.
-			 */
-			MNT_ILOCK(za->za_mp);
-			if ((za->za_mp->mnt_kern_flag &
-			    (MNTK_UNMOUNT | MNTK_REFEXPIRE)) != 0)
-				error = SET_ERROR(EBUSY);
-			MNT_IUNLOCK(za->za_mp);
+		} else if (error == 0) {
+			ma = za->za_ma;
+			joined = B_TRUE;
 		}
-		if (error != 0) {
-			mtx_unlock(&zfshandle_anon_mtx);
-			kmem_free(fresh, sizeof (*fresh));
-			goto failed;
-		}
-		mp = za->za_mp;
-		refs = ++za->za_refs;
-		vfs_ref(mp);
-		joined = B_TRUE;
-		mtx_unlock(&zfshandle_anon_mtx);
-		kmem_free(fresh, sizeof (*fresh));
-	} else {
+	}
+	if (error == 0 && za == NULL) {
 		za = fresh;
+		fresh = NULL;
 		za->za_pool_guid = zh->zh_pool_guid;
 		za->za_ds_guid = zh->zh_ds_guid;
 		za->za_rdonly = rdonly;
 		za->za_mounting = B_TRUE;
 		LIST_INSERT_HEAD(&zfshandle_anon_list, za, za_link);
-		mtx_unlock(&zfshandle_anon_mtx);
-		/* Recover an existing mount before attempting creation. Never
+	}
+	mtx_unlock(&zfshandle_anon_mtx);
+	if (fresh != NULL)
+		kmem_free(fresh, sizeof (*fresh));
+	if (stale != NULL) {
+		vfs_anon_rele(stale->za_ma);
+		kmem_free(stale, sizeof (*stale));
+	}
+	/* Never the last anchor: the entry's others keep the mount. */
+	if (mismatch != NULL)
+		vfs_anon_drop(mismatch, td);
+	if (error != 0)
+		goto failed;
+
+	if (!joined) {
+		/*
+		 * Recover an existing mount before attempting creation. Never
 		 * reinterpret a creation-policy denial as permission to adopt.
-		 * Both adopted and newly created roots still pass vn_open_vnode
-		 * below with the caller's current credentials. */
-		error = zfshandle_anon_adopt(zh, fsid_guid, rdonly, &mp);
-		if (error == ENOENT)
-			error = zfshandle_anon_mount(td, name, rdonly, &mp);
-		if (error != 0) {
-			mtx_lock(&zfshandle_anon_mtx);
+		 * Both adopted and newly created roots still pass
+		 * vn_open_vnode (vfs_anon_anchor()) with the caller's current
+		 * credentials.  Either gives this handle's anchor; the entry
+		 * takes a record reference.
+		 */
+		error = zfshandle_anon_adopt(zh, fsid_guid, rdonly, &ma);
+		if (error == ENOENT) {
+			error = zfshandle_anon_mount(td, name, rdonly, &ma);
+			if (error == 0)
+				vfs_anon_hold(ma);
+		}
+		mtx_lock(&zfshandle_anon_mtx);
+		if (error != 0)
 			LIST_REMOVE(za, za_link);
-			mtx_unlock(&zfshandle_anon_mtx);
+		else {
+			za->za_ma = ma;
+			za->za_mounting = B_FALSE;
+		}
+		mtx_unlock(&zfshandle_anon_mtx);
+		if (error != 0) {
 			kmem_free(za, sizeof (*za));
 			goto failed;
 		}
-		/*
-		 * This handle anchors the mount with the reference
-		 * zfshandle_anon_mount (or zfshandle_anon_adopt) handed back
-		 * (the kern_unmount-style ref).
-		 */
-		mtx_lock(&zfshandle_anon_mtx);
-		za->za_mp = mp;
-		za->za_refs = 1;
-		za->za_mounting = B_FALSE;
-		mtx_unlock(&zfshandle_anon_mtx);
 	}
-	SDT_PROBE3(trustedzfs, , , anon__mount, zh->zh_ds_guid, refs,
+	SDT_PROBE3(trustedzfs, , , anon__mount, zh->zh_ds_guid, ma,
 	    joined ? 1 : 0);
 
-	error = zfshandle_anon_root(zh, mp, &vp);
+	/* The identity, before any root is published. */
+	mp = vfs_anon_mount(ma);
+	if (mp == NULL) {
+		error = SET_ERROR(ENOENT);
+		goto release;
+	}
+	error = zfshandle_anon_root(zh, mp, NULL);
+	vfs_rel(mp);
 	if (error != 0)
 		goto release;
 
-	error = falloc_noinstall(td, &fp);
-	if (error != 0) {
-		vput(vp);
+	/*
+	 * The root directory descriptor is an anchor of its own, so a store
+	 * lives as long as ANY holder keeps a descriptor into it -- the
+	 * consumer that was delivered the directory, or the provider's handle
+	 * -- and the provider that mounted it may die and be relaunched
+	 * without the store being unmounted under its consumers.  The
+	 * descriptor is opened FREAD (directories never open FWRITE: EISDIR;
+	 * the mount's rdonly flag, not the dirfd mode, governs writability
+	 * beneath it) with the caller's credential, and is close-on-exec.
+	 * vfs_anon_anchor() consumes the anchor on every return; a failed
+	 * install drops it through the descriptor's close.
+	 */
+	error = vfs_anon_join(ma);
+	if (error != 0)
 		goto release;
-	}
-	/*
-	 * Directories never open FWRITE (EISDIR); the mount's rdonly flag,
-	 * not the dirfd mode, governs writability beneath it.
-	 */
-	flags = FREAD;
-	error = vn_open_vnode(vp, flags, td->td_ucred, td, fp);
-	if (error != 0) {
-		fdrop(fp, td);
-		vput(vp);
-		goto release;
-	}
-	/*
-	 * finit_open() equivalent: bind the vnode and the vnode ops, with the
-	 * close hook that makes this descriptor an anchor of the mount.
-	 */
-	fp->f_vnode = vp;
-	if (fp->f_ops == &badfileops)
-		finit_vnode(fp, flags, mp, zfshandle_anon_dir_fileops());
-	else
-		fp->f_data = mp;
-	fp->f_flag = flags & FMASK;
-	VOP_UNLOCK(vp);
-
-	/*
-	 * The descriptor's anchor: taken before the fd becomes visible, so a
-	 * close racing finstall releases an anchor that exists.  If finstall
-	 * fails, the fdrop below is the last reference and runs the close hook,
-	 * which releases this anchor; the handle's own anchor is released by
-	 * the error path.
-	 */
-	vfs_ref(mp);
-	mtx_lock(&zfshandle_anon_mtx);
-	za = zfshandle_anon_find(zh->zh_pool_guid, zh->zh_ds_guid);
-	KASSERT(za != NULL && za->za_mp == mp, ("anon mount lost its entry"));
-	za->za_refs++;
-	mtx_unlock(&zfshandle_anon_mtx);
-
-	error = finstall(td, fp, &fd, O_CLOEXEC, NULL);
-	fdrop(fp, td);
+	error = vfs_anon_anchor(td, ma, NULL, NULL, NULL, O_CLOEXEC, &fd);
 	if (error != 0)
 		goto release;
 
 	mutex_enter(&zh->zh_lock);
-	zh->zh_anon_mp = mp;
+	zh->zh_anon_ma = ma;
 	zh->zh_anon_mounting = B_FALSE;
 	mutex_exit(&zh->zh_lock);
 
@@ -3141,7 +3090,7 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 
 release:
 	/* Drop this handle's anchor: unmounts only if it was the last one. */
-	zfshandle_anon_release(mp, td);
+	vfs_anon_drop(ma, td);
 failed:
 	mutex_enter(&zh->zh_lock);
 	zh->zh_anon_mounting = B_FALSE;
@@ -3475,7 +3424,7 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
 		if (error == 0) {
 			mutex_enter(&zh->zh_lock);
 			error = zh->zh_anon_mounting ? SET_ERROR(EBUSY) :
-			    (zh->zh_anon_mp == NULL ? SET_ERROR(ENOENT) : 0);
+			    (zh->zh_anon_ma == NULL ? SET_ERROR(ENOENT) : 0);
 			mutex_exit(&zh->zh_lock);
 			if (error == 0)
 				zfshandle_anon_unmount(zh, td);
