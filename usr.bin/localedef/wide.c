@@ -48,6 +48,7 @@ static int towide_big5(wchar_t *, const char *, unsigned);
 static int towide_gbk(wchar_t *, const char *, unsigned);
 static int towide_gb2312(wchar_t *, const char *, unsigned);
 static int towide_gb18030(wchar_t *, const char *, unsigned);
+static int tomb_gb18030(char *, wchar_t);
 static int towide_mskanji(wchar_t *, const char *, unsigned);
 static int towide_euccn(wchar_t *, const char *, unsigned);
 static int towide_eucjp(wchar_t *, const char *, unsigned);
@@ -127,7 +128,7 @@ static struct {
 	 * at least one of the other bits in that 4 byte value will
 	 * be non-zero.
 	 */
-	{ "GB18030",	"GB18030",	31, towide_gb18030, tomb_mbs },
+	{ "GB18030",	"GB18030",	31, towide_gb18030, tomb_gb18030 },
 
 	/*
 	 * This should probably be an aliase for euc-cn, or vice versa.
@@ -364,6 +365,23 @@ tomb_mbs(char *mb, wchar_t wc)
 }
 
 
+static int
+tomb_gb18030(char *mb, wchar_t wc)
+{
+	uint32_t value = (uint32_t)wc;
+
+	/* libc stores four-byte GB18030 runes without their leading bit. */
+	if ((value & 0x7f000000U) != 0) {
+		mb[0] = (char)((value >> 24) | 0x80U);
+		mb[1] = (char)(value >> 16);
+		mb[2] = (char)(value >> 8);
+		mb[3] = (char)value;
+		mb[4] = '\0';
+		return (4);
+	}
+	return (tomb_mbs(mb, wc));
+}
+
 /*
  * big5 is a simple dual byte character set.
  */
@@ -401,7 +419,7 @@ towide_gb2312(wchar_t *wc, const char *mb, unsigned n)
 int
 towide_gb18030(wchar_t *wc, const char *mb, unsigned n)
 {
-	wchar_t	c;
+	uint32_t c;
 
 	c = *(const uint8_t *)mb;
 
@@ -429,7 +447,8 @@ towide_gb18030(wchar_t *wc, const char *mb, unsigned n)
 		c |= (uint8_t)(mb[2]);
 		c <<= 8;
 		c |= (uint8_t)(mb[3]);
-		*wc = c;
+		/* Match libc's positive representation for four-byte runes. */
+		*wc = (wchar_t)(c & 0x7fffffffU);
 		return (4);
 	}
 
