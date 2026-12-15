@@ -425,6 +425,8 @@ towide_gb18030(wchar_t *wc, const char *mb, unsigned n)
 			    show_mb(mb));
 			return (-1);
 		}
+		/* Match libc's positive 31-bit representation of four-byte runes. */
+		c &= 0x7fff;
 		c <<= 8;
 		c |= (uint8_t)(mb[2]);
 		c <<= 8;
