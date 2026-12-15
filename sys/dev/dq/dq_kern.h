@@ -21,11 +21,12 @@ struct ucred;
  * identity (an observer descriptor does not), so this function also asks
  * the table: a descriptor that is not a dq object answers ENOTTY.  On
  * success *ident is a copy of the presented identity, *objectp the object
- * id on its queue and *noncep the controller's identity nonce (0 if none).
+ * id on its queue and *imageidp the image id of the controller that opened
+ * its queue (audit_token(3); 0 for a kernel credential).
  * No lock is held on return; the identity may change again afterwards.
  */
 int	dq_file_ident(struct file *fp, struct dq_ident_file *ident,
-	    uint64_t *objectp, uint64_t *noncep);
+	    uint64_t *objectp, uint64_t *imageidp);
 
 /*
  * The controller's credential (B9): what a MAC policy evaluates a requester

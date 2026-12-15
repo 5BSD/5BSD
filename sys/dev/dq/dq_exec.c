@@ -191,7 +191,7 @@ struct dq_exec_token {
 	uint64_t	 tk_id;
 	uint64_t	 tk_owner_token;
 	uint64_t	 tk_owner_coalition;
-	uint64_t	 tk_owner_nonce;
+	uint64_t	 tk_owner_imageid;
 	pid_t		 tk_owner_pid;
 	int		 tk_owner_jid;
 	bool		 tk_test;	/* minted through the test binding */
@@ -376,19 +376,6 @@ dq_exec_token_queue(struct dq_exec_token *tk, struct dq_queue **qp)
 	return (0);
 }
 
-/*
- * The identity of the owner that TOKEN_INFO reports to the guard, for its
- * registration check (4.11): today the credential's per-exec nonce, which
- * the kernel audit token replaces (owner decision 2026-11-25); kept behind
- * this one helper for that change.
- */
-static uint64_t
-dq_exec_owner_identity(struct ucred *cred)
-{
-
-	return (mac_capability_proc_nonce(cred));
-}
-
 /* May td mint tokens (or bind) as root on a test kernel? */
 static bool
 dq_exec_test_root(struct thread *td __unused)
@@ -482,7 +469,11 @@ dq_exec_token_mint(struct dq_queue *q, struct dq_attach_token *args,
 	tk->tk_owner_token = q->q_owner_token;
 	tk->tk_owner_pid = p->p_pid;
 	tk->tk_owner_jid = td->td_ucred->cr_prison->pr_id;
-	tk->tk_owner_nonce = dq_exec_owner_identity(td->td_ucred);
+	/*
+	 * The owner's image id (audit_token(3)), which TOKEN_INFO reports
+	 * to the guard for its registration check (4.11).
+	 */
+	tk->tk_owner_imageid = td->td_ucred->cr_imageid;
 	tk->tk_test = test;
 	PROC_LOCK(p);
 	if (mac_capability_proc_coalition(p, &co))
@@ -967,7 +958,7 @@ dq_exec_token_info(struct dq_queue *q, struct dq_attach_token_info *ti,
 	ti->dti_owner_coalition = tk->tk_owner_coalition;
 	ti->dti_token_id = tk->tk_id;
 	ti->dti_owner_token = tk->tk_owner_token;
-	ti->dti_owner_nonce = tk->tk_owner_nonce;
+	ti->dti_owner_imageid = tk->tk_owner_imageid;
 	fdrop(fp, td);
 	return (0);
 }

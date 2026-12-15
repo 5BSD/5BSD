@@ -441,7 +441,7 @@ ATF_TC(dq_observe_reports_supervisor_image);
 ATF_TC_HEAD(dq_observe_reports_supervisor_image, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "dq.observe reports each queue with "
-	    "its controller's execution identity: non-zero, the same for two "
+	    "its controller's image id (audit_token(3)): non-zero, the same for two "
 	    "queues of one execution and for its fork child's, different for "
 	    "a queue opened by a new execution, and for each new execution");
 	atf_tc_set_md_var(tc, "require.user", "root");
@@ -460,8 +460,8 @@ ATF_TC_BODY(dq_observe_reports_supervisor_image, tc)
 	ATF_REQUIRE(find_queue(svc, st.ds_queue_id, &q1));
 	ATF_REQUIRE_EQ(0, dq_get_stats(b, &st));
 	ATF_REQUIRE(find_queue(svc, st.ds_queue_id, &q2));
-	ATF_CHECK(q1.qi_nonce != 0);
-	ATF_CHECK_EQ(q1.qi_nonce, q2.qi_nonce);
+	ATF_CHECK(q1.qi_imageid != 0);
+	ATF_CHECK_EQ(q1.qi_imageid, q2.qi_imageid);
 
 	holder_start(&child, tc, false);
 	holder_start(&ex1, tc, true);
@@ -470,12 +470,12 @@ ATF_TC_BODY(dq_observe_reports_supervisor_image, tc)
 	ATF_REQUIRE(find_queue_pid(svc, ex1.pid, &e1));
 	ATF_REQUIRE(find_queue_pid(svc, ex2.pid, &e2));
 	/* Fork: the same execution. */
-	ATF_CHECK_EQ(q1.qi_nonce, fk.qi_nonce);
+	ATF_CHECK_EQ(q1.qi_imageid, fk.qi_imageid);
 	/* Exec: another execution, and another again. */
-	ATF_CHECK(e1.qi_nonce != 0 && e2.qi_nonce != 0);
-	ATF_CHECK(e1.qi_nonce != q1.qi_nonce);
-	ATF_CHECK(e2.qi_nonce != q1.qi_nonce);
-	ATF_CHECK(e1.qi_nonce != e2.qi_nonce);
+	ATF_CHECK(e1.qi_imageid != 0 && e2.qi_imageid != 0);
+	ATF_CHECK(e1.qi_imageid != q1.qi_imageid);
+	ATF_CHECK(e2.qi_imageid != q1.qi_imageid);
+	ATF_CHECK(e1.qi_imageid != e2.qi_imageid);
 	holder_stop(&ex2);
 	holder_stop(&ex1);
 	holder_stop(&child);

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 14, 2026
+.Dd December 15, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -357,8 +357,10 @@ the reply token (0 for a record that takes no reply),
 the queue's sequence number,
 .Va de_caller
 the requesting process (pid, parent, thread, credential, jail and
-.Xr mac_capability 4
-nonce;
+image id,
+.Va dc_imageid ,
+see
+.Xr audit_token 3 ;
 .Dv DQ_CALLER_F_KERNEL
 with pid 0 when a kernel process such as an aio daemon posted it);
 .Dv DQ_CALLER_F_ATTACHED
@@ -7077,7 +7079,9 @@ on the guard queue, also while prepared, reports the token named by
 or
 .Dv DQ_TOKEN_DEAD ,
 and its owner's pid, jail, coalition, token id, owner token and the
-owner's identity nonce, all as minted
+owner's image id
+.Pq Va dti_owner_imageid ,
+all as minted
 .Pq Er EBADF for a descriptor that is not a token .
 A guard reads it before it trusts a token a Broker presents.
 .Ss Exec decisions
@@ -7920,7 +7924,7 @@ and the depth of observers.
 .It Va max_inflight_per_object
 Unanswered events per object before requesters wait for a slot (64).
 .It Va max_inflight_per_requester
-Unanswered events per requester, keyed by nonce or pid (256).
+Unanswered events per requester, keyed by image id or pid (256).
 .It Va limits_applied , limits_clipped
 Read-only: descriptors installed under an answer block, and the blocks
 that asked for more than the kernel installs

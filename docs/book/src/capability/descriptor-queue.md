@@ -1027,7 +1027,7 @@ struct dq_event {
 	struct dq_caller {     /* from the requesting process, never curthread */
 		pid_t dc_pid, dc_ppid; lwpid_t dc_tid;
 		uid_t dc_uid, dc_euid; gid_t dc_gid, dc_egid;
-		uint64_t dc_nonce; uint32_t dc_jid;
+		uint64_t dc_imageid; uint32_t dc_jid;
 		uint32_t dc_flags; /* DQ_CALLER_F_KERNEL: pager/aio/sendfile completion */
 	} de_caller;
 	struct dq_timespec de_time;   /* CLOCK_MONOTONIC */

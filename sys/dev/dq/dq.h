@@ -287,7 +287,8 @@ struct dq_caller {
 	uint32_t	dc_gid;
 	uint32_t	dc_egid;
 	uint32_t	dc_jid;
-	uint64_t	dc_nonce;		/* mac_capability identity nonce, 0 if none */
+	uint64_t	dc_imageid;		/* image id (audit_token(3)), 0 for a
+						   kernel credential */
 	uint32_t	dc_flags;		/* DQ_CALLER_F_* */
 	uint32_t	dc_pad0;
 };
@@ -1561,8 +1562,8 @@ struct dq_attach_token_info {
 	uint64_t	dti_owner_coalition;	/* 0: none known */
 	uint64_t	dti_token_id;
 	uint64_t	dti_owner_token;
-	uint64_t	dti_owner_nonce;	/* the owner's per-exec identity
-						   nonce at the mint (0: none) */
+	uint64_t	dti_owner_imageid;	/* the owner's image id at the
+						   mint (audit_token(3)) */
 };
 
 /* EXEC_FD: a read-only descriptor of a pending event's image. */

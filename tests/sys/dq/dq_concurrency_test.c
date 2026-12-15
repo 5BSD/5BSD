@@ -1223,8 +1223,8 @@ ATF_TC_CLEANUP(wake_revoke_quota, tc)
  * woken for a slot it cannot take, because a quota filled while it slept,
  * passes the wakeup to the next slot waiter.  The quota is the object's
  * in-flight bound (1): the requester bound cannot tell the test's children
- * apart, since every process of one capability identity is one requester
- * (dc_nonce; the first version of these cases used it, and W waited in
+ * apart, since every process of one image is one requester
+ * (dc_imageid; the first version of these cases used it, and W waited in
  * "dqreq" behind the filler).  F's read of Z holds the one slot, unread;
  * A and B read X; W reads Y in the idle scheduling class (rtprio(2)), so
  * each wakeup_one picks A or B first: sleepq_signal wakes the best

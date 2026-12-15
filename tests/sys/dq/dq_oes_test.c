@@ -433,7 +433,7 @@ ATF_TC_BODY(served_file_events, tc)
 		    &total) == 0) {
 			for (i = 0; i < count; i++) {
 				if (qi[i].qi_id == st.ds_queue_id) {
-					nonce = qi[i].qi_nonce;
+					nonce = qi[i].qi_imageid;
 					have_nonce = true;
 				}
 			}
