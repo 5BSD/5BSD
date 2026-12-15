@@ -497,7 +497,7 @@ source_provenance_head()
 }
 source_provenance_body()
 {
-    atf_check -s exit:0 -o empty -e match:'Ran 9 tests' \
+    atf_check -s exit:0 -o empty -e match:'Ran 12 tests' \
         /usr/local/bin/python3.12 "$(atf_get_srcdir)/source_provenance_test.py"
 }
 atf_test_case source_pkg_create
