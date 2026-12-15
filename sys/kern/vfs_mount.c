@@ -2174,6 +2174,22 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 	    &ml->ml_xcaps);
 	if (error != 0)
 		goto bad;
+#ifdef CAPABILITY_MODE
+	/*
+	 * fget_cap()'s flags can be stale on its locked fallback (an entry
+	 * with an ioctl list; issue
+	 * 2026-12-14-fget-cap-locked-fallback-stale-fd-flags.md), and
+	 * fdprop_reopen() read the entry's under the lock with the identity
+	 * check.  The gate above stays first for the errno order.
+	 */
+	if ((ml->ml_prop.fip_fde_flags & UF_LOOKUP_CAPMODE) != 0 &&
+	    !IN_CAPABILITY_MODE(td)) {
+		SDT_PROBE6(capsicum, , , lookup__capmode__deny, lowerfd,
+		    td->td_proc->p_pid, td->td_ucred, 0, 0, ENOTCAPABLE);
+		error = ENOTCAPABLE;
+		goto bad;
+	}
+#endif
 	ml->ml_fp = fp;
 	if ((fdflags & UF_RESOLVE_BENEATH) != 0)
 		ml->ml_oflags = O_RESOLVE_BENEATH;
