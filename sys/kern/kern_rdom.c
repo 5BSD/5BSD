@@ -135,7 +135,9 @@
 #include <sys/rdom.h>
 #include <sys/refcount.h>
 #include <sys/resourcevar.h>
+#include <sys/hash.h>
 #include <sys/sdt.h>
+#include <sys/stack.h>
 #include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
@@ -149,6 +151,10 @@
 #ifdef RDOM_FAULT_INJECTION
 #include <sys/rdom_faultinj.h>
 #endif
+
+#include <vm/vm.h>
+#include <vm/swap_pager.h>
+#include <vm/vm_extern.h>
 
 #include <security/audit/audit.h>
 #include <security/mac/mac_framework.h>
@@ -165,10 +171,10 @@
 
 CTASSERT(sizeof(struct rdom_root) == 56);
 CTASSERT(sizeof(struct rdom_open) == 136);
-CTASSERT(sizeof(struct rdom_state) == 272);
-CTASSERT(sizeof(struct rdom_info) == 288);
+CTASSERT(sizeof(struct rdom_state) == 280);
+CTASSERT(sizeof(struct rdom_info) == 296);
 CTASSERT(sizeof(struct rdom_retire) == 56);
-CTASSERT(sizeof(struct rdom_next) == 312);
+CTASSERT(sizeof(struct rdom_next) == 320);
 /* The counters are uint64_t and the misuse count an u_long: LP64 only. */
 CTASSERT(sizeof(uint64_t) == sizeof(u_long));
 CTASSERT(sizeof(struct rdom_policy) == 40);
@@ -203,6 +209,8 @@ struct rdom {
 	uint64_t	mem_failcnt;
 	uint64_t	mem_counted;	/* counted charges of this level only */
 	uint64_t	mem_overcommit;	/* forced charges that ended over */
+	uint64_t	mem_oomerr;	/* SIGBUS BUS_OOMERR posted: own refusals */
+	uint64_t	mem_oomerr_foreign; /* ... refused for another domain */
 	struct rdom_cpu *cpu;	/* CPU bandwidth group, kept once made */
 	u_int		cpu_has;	/* it carries a quota (atomic) */
 	uint32_t	depth;
@@ -449,6 +457,7 @@ rdom_cpu_unclaim(struct rdom *rd)
  * a list; rdom_free_list() does the frees after the unlock.
  */
 static void rdom_mem_return_residual(struct rdom *rd);
+static void rdom_mem_limit_reclaimed(struct rdom *rd);
 
 static void
 rdom_unlink_locked(struct rdom *rd, struct rdom **list)
@@ -468,6 +477,7 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
 	    ("rdom %ju: reclaim with %ju bytes charged, %ju committed, "
 	    "%ju counted", (uintmax_t)rd->id, (uintmax_t)rd->mem_charged,
 	    (uintmax_t)rd->mem_committed, (uintmax_t)rd->mem_counted));
+	rdom_mem_limit_reclaimed(rd);
 	rdom_mem_return_residual(rd);
 	parent = rd->parent;
 	rd->state = RDOM_ST_DEAD;
@@ -618,6 +628,8 @@ rdom_fill_mem(struct rdom *rd, struct rdom_state *st)
 	st->charges = refcount_load(&rd->charges);
 	st->mem_counted = atomic_load_64(&rd->mem_counted);
 	st->mem_overcommit = atomic_load_64(&rd->mem_overcommit);
+	st->mem_oomerr = atomic_load_64(&rd->mem_oomerr);
+	st->mem_oomerr_foreign = atomic_load_64(&rd->mem_oomerr_foreign);
 }
 
 static void
@@ -1150,6 +1162,14 @@ rdom_mem_misuse_hit(void)
 	return (true);
 }
 
+/* For the VM integration: count a misuse; true if the caller is to assert. */
+bool
+rdom_mem_misuse_note(void)
+{
+
+	return (rdom_mem_misuse_hit());
+}
+
 static void
 rdom_charge_misuse(struct rdom_charge *c, const char *op, u_int state)
 {
@@ -1576,6 +1596,197 @@ rdom_mem_sub(struct rdom *rd, uint64_t n)
 	return (0);
 }
 
+static u_int rdom_nlimited;		/* (a) domains with a limit */
+static u_int rdom_swapon_pending;	/* (a) swapon(2) calls in progress */
+SYSCTL_UINT(_kern_rdom, OID_AUTO, nlimited, CTLFLAG_RD, &rdom_nlimited, 0,
+    "Domains with a memory limit (swap cannot be added while any exists)");
+
+/*
+ * The VM integration (slice E4a).
+ *
+ * rdom_mem_has_room() is a stateless, advisory test: would a charge of n
+ * bytes to rd pass the limit of every level now?  It reads mem_charged (which
+ * includes reservations of tokens), counts nothing and fires no probe, and
+ * for every chain shape, a single level included.  A racing charge can only
+ * turn "room" into a later refusal by the charge itself, which is the
+ * authority; callers use it to stop retrying, never to admit.
+ */
+bool
+rdom_mem_has_room(struct rdom *rd, uint64_t n)
+{
+	struct rdom *d;
+	uint64_t c;
+
+	if (rd == NULL || rd == &root_domain)
+		return (true);
+	if (n == 0 || n > RDOM_MEM_MAX)
+		return (false);
+	for (d = rd; d != &root_domain; d = d->parent) {
+		c = atomic_load_acq_64(&d->mem_charged);
+		if (n > RDOM_MEM_MAX - c || c + n > atomic_load_64(&d->mem_limit))
+			return (false);
+	}
+	return (true);
+}
+
+static u_int
+rdom_stack_id(const struct stack *st)
+{
+
+	return (hash32_buf(st->pcs, st->depth * sizeof(st->pcs[0]), 0));
+}
+
+/* Is the calling process in owner or in a descendant of it? */
+bool
+rdom_curproc_within(struct rdom *owner)
+{
+	struct rdom *rd;
+
+	if (owner == NULL || owner == &root_domain)
+		return (true);
+	rd = (struct rdom *)atomic_load_acq_ptr(
+	    (volatile uintptr_t *)&curproc->p_rdom);
+	return (rdom_below(rd, owner));
+}
+
+/*
+ * A refused user fault was posted as SIGBUS BUS_OOMERR to a process of
+ * `member` (its domain, NULL if none): count it on that domain only, never
+ * on its ancestors (rdom(4), mem_oomerr).
+ */
+void
+rdom_mem_oomerr(struct rdom *member, bool foreign)
+{
+
+	if (member == NULL || member == &root_domain)
+		return;
+	atomic_add_64(foreign ? &member->mem_oomerr_foreign :
+	    &member->mem_oomerr, 1);
+	/* The test kernel's mutation: the counter walks up the chain too. */
+	if (RDOM_MUT_VM(RDOM_MUT_VM_WALK_UP_CHAIN))
+		for (member = member->parent; member != NULL &&
+		    member != &root_domain; member = member->parent)
+			atomic_add_64(foreign ? &member->mem_oomerr_foreign :
+			    &member->mem_oomerr, 1);
+}
+
+uint64_t
+rdom_id(struct rdom *rd)
+{
+
+	return (rd == NULL ? 0 : rd->id);
+}
+
+static u_long rdom_mem_unclassified_count;
+SYSCTL_ULONG(_kern_rdom, OID_AUTO, mem_unclassified, CTLFLAG_RD,
+    &rdom_mem_unclassified_count, 0,
+    "Page allocations in an owned object by a caller the site table does "
+    "not classify (charged by force; a panic with INVARIANTS)");
+
+/*
+ * A caller that loops on a refused allocation reached an owned object
+ * without saying how it is to be charged: the page is charged by force, the
+ * first time per call site (stack id) a line names it, and the count says it
+ * happened.  A gate that sees it nonzero has found a site the table does not
+ * know.  Not for production use as a policy: a safety valve.
+ */
+void
+rdom_mem_unclassified(void)
+{
+	static u_int seen[16];
+	static u_int nseen;
+	struct stack st;
+	u_int id, i;
+
+	atomic_add_long(&rdom_mem_unclassified_count, 1);
+	stack_zero(&st);
+	stack_save(&st);
+	KASSERT(0, ("rdom: unclassified page allocation in an owned object, "
+	    "stack id %#x", rdom_stack_id(&st)));
+	id = rdom_stack_id(&st);
+	/* One line per distinct stack (a racy table: at worst a repeat). */
+	for (i = 0; i < nseen; i++)
+		if (seen[i] == id)
+			return;
+	if (nseen < nitems(seen))
+		seen[nseen++] = id;
+	log(LOG_ERR, "rdom: unclassified page allocation in an owned object "
+	    "(stack id %#x), charged by force\n", id);
+	stack_print_ddb(&st);
+}
+
+#ifdef RDOM_FAULT_INJECTION
+/* The domains with a limit, counted by walking the tree (a test's recount). */
+static u_int
+rdom_count_limited(struct rdom *rd)
+{
+	struct rdom *c;
+	u_int n;
+
+	mtx_assert(&rdom_lock, MA_OWNED);
+	n = 0;
+	RB_FOREACH(c, rdom_ids, &rd->by_id) {
+		if (atomic_load_64(&c->mem_limit) != RDOM_MEM_UNLIMITED)
+			n++;
+		n += rdom_count_limited(c);
+	}
+	return (n);
+}
+
+u_int
+rdom_faultinj_nlimited_recount(bool fix)
+{
+	u_int n;
+
+	mtx_lock(&rdom_lock);
+	n = rdom_count_limited(&root_domain);
+	if (fix)
+		atomic_store_int(&rdom_nlimited, n);
+	mtx_unlock(&rdom_lock);
+	return (n);
+}
+#endif
+
+/*
+ * Domains that carry a memory limit (kern.rdom.nlimited) and swapon(2) calls
+ * in progress.  Memory limits and swap exclude each other (rdom(4), E4a):
+ * with swap nothing would say what a page that was written out still costs
+ * its domain.  The two sides are a Dekker pair: each raises its own count,
+ * fences, and reads the other's, so at least one of them sees the other and
+ * refuses (EBUSY).  nlimited moves only inside rdom_mem_set_limit() and the
+ * reclaim of a limited domain, always under rdom_lock; swapon_pending from
+ * rdom_swapon_begin() to rdom_swapon_end().
+ */
+
+/*
+ * The one place a limit is stored, for a domain that does not become limited
+ * (that transition is counted before the swap check in the setter): keeps
+ * nlimited for a limited domain that becomes unlimited.  rdom_lock is held.
+ */
+static void
+rdom_mem_limit_store(struct rdom *rd, uint64_t limit)
+{
+	uint64_t old;
+
+	mtx_assert(&rdom_lock, MA_OWNED);
+	old = atomic_load_64(&rd->mem_limit);
+	atomic_store_64(&rd->mem_limit, limit);
+	if (old != RDOM_MEM_UNLIMITED && limit == RDOM_MEM_UNLIMITED &&
+	    !RDOM_MUT_VM(RDOM_MUT_VM_STORE_BYPASS))
+		atomic_subtract_int(&rdom_nlimited, 1);
+}
+
+/* A limited domain is reclaimed: it no longer counts.  rdom_lock is held. */
+static void
+rdom_mem_limit_reclaimed(struct rdom *rd)
+{
+
+	mtx_assert(&rdom_lock, MA_OWNED);
+	if (atomic_load_64(&rd->mem_limit) != RDOM_MEM_UNLIMITED &&
+	    !RDOM_MUT_VM(RDOM_MUT_VM_STORE_BYPASS))
+		atomic_subtract_int(&rdom_nlimited, 1);
+}
+
 /*
  * Set the limit of rd (the caller holds a count in it).  Setters are
  * serialised by rdom_lock, a leaf, so a refused lowering cannot restore over
@@ -1583,31 +1794,108 @@ rdom_mem_sub(struct rdom *rd, uint64_t n)
  * is checked against the usage: a limit that is not below the old one cannot
  * make any accepted charge exceed it more than before, and a forced charge
  * may have left the usage above the limit it keeps.
+ *
+ * A domain that had no limit gets one only while no swap device exists or is
+ * being added (EBUSY), see rdom_nlimited above.
  */
 int
 rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
 {
 	uint64_t old;
-	int error;
+	bool becoming, count;
+	int error, pending;
 
 	if (limit != RDOM_MEM_UNLIMITED && limit > RDOM_MEM_MAX)
 		return (EINVAL);
 	if (rd == &root_domain)
 		return (EPERM);
 	error = 0;
+	count = !RDOM_MUT_VM(RDOM_MUT_VM_STORE_BYPASS);
 	mtx_lock(&rdom_lock);
 	old = atomic_load_64(&rd->mem_limit);
-	atomic_store_64(&rd->mem_limit, limit);
+	becoming = old == RDOM_MEM_UNLIMITED && limit != RDOM_MEM_UNLIMITED;
+	if (becoming) {
+		if (count)
+			atomic_add_int(&rdom_nlimited, 1);
+		atomic_thread_fence_seq_cst();
+#ifdef RDOM_FAULT_INJECTION
+		rdom_faultinj_pause(RDOM_FI_SETTER_AFTER_NLIMITED);
+#endif
+		/*
+		 * Pending first, with acquire, as its own statement: the
+		 * operands of one expression are unsequenced, so the compiler
+		 * could read nswapdev before the acquire.  See
+		 * rdom_swapon_end().
+		 */
+		pending = atomic_load_acq_int(&rdom_swapon_pending);
+		if (pending + swap_pager_nswapdev() != 0) {
+			if (count)
+				atomic_subtract_int(&rdom_nlimited, 1);
+			error = EBUSY;
+			goto out;
+		}
+		atomic_store_64(&rd->mem_limit, limit);
+	} else
+		rdom_mem_limit_store(rd, limit);
 	atomic_thread_fence_seq_cst();
 	if ((limit < old || RDOM_MUT(RDOM_MUT_SETLIMIT_ALWAYS)) &&
 	    atomic_load_acq_64(&rd->mem_charged) > limit &&
 	    !RDOM_MUT(RDOM_MUT_SETLIMIT_NOCHECK)) {
 		atomic_store_64(&rd->mem_limit, old);
+		if (becoming) {
+			if (count)
+				atomic_subtract_int(&rdom_nlimited, 1);
+		} else if (old != RDOM_MEM_UNLIMITED &&
+		    limit == RDOM_MEM_UNLIMITED && count)
+			atomic_add_int(&rdom_nlimited, 1);
 		error = EBUSY;
 	}
+out:
 	mtx_unlock(&rdom_lock);
 	SDT_PROBE3(rdom, , , mem__limit, rd->id, old, error == 0 ? limit : old);
 	return (error);
+}
+
+/*
+ * swapon(2) side of the pair.  rdom_swapon_begin() is called before the
+ * device is built and returns EBUSY if any domain has a limit; the caller
+ * calls rdom_swapon_end() on every path that follows a success, after the
+ * device is published (and counted in nswapdev) or the call failed.  The
+ * setter adds nswapdev and the pending calls, so a device that is being
+ * added is never invisible to it.
+ */
+int
+rdom_swapon_begin(void)
+{
+
+	if (!RDOM_MUT_VM(RDOM_MUT_VM_NO_PENDING))
+		atomic_add_int(&rdom_swapon_pending, 1);
+	atomic_thread_fence_seq_cst();
+	if (atomic_load_int(&rdom_nlimited) != 0) {
+		if (!RDOM_MUT_VM(RDOM_MUT_VM_NO_PENDING))
+			atomic_subtract_int(&rdom_swapon_pending, 1);
+		return (EBUSY);
+	}
+#ifdef RDOM_FAULT_INJECTION
+	/* Parked after the check passed: the setter's side is forced here. */
+	rdom_faultinj_pause(RDOM_FI_SWAPON_AFTER_PENDING);
+#endif
+	return (0);
+}
+
+void
+rdom_swapon_end(void)
+{
+
+	/*
+	 * Release: the device is published (nswapdev++, a plain store under
+	 * sw_dev_mtx) before the pending count drops, so a setter that reads
+	 * the new pending count with acquire (swap_pager_nswapdev()) also sees
+	 * the device.  Without the release the pair could both pass on a weakly
+	 * ordered machine (arm64).
+	 */
+	if (!RDOM_MUT_VM(RDOM_MUT_VM_NO_PENDING))
+		atomic_subtract_rel_int(&rdom_swapon_pending, 1);
 }
 
 /*
@@ -1694,6 +1982,8 @@ rdom_move_commit(struct proc *p, struct rdom_move *rm, struct rdom **oldp)
 	atomic_store_rel_ptr((volatile uintptr_t *)&p->p_rdom,
 	    (uintptr_t)rm->rm_acq);
 	rdom_cpu_moved(p);
+	/* The objects the process's vmspace makes follow it (E4a). */
+	vm_rdom_process_moved(p);
 	SDT_PROBE3(rdom, , , member__attach, p->p_pid, rm->rm_acq->id,
 	    refcount_load(&rm->rm_acq->members));
 	rm->rm_acq = NULL;
@@ -1856,10 +2146,16 @@ rdom_faultinj_mem_repair(struct rdom *rd)
 
 	atomic_store_64(&rd->mem_charged, 0);
 	atomic_store_64(&rd->mem_committed, 0);
-	atomic_store_64(&rd->mem_limit, RDOM_MEM_UNLIMITED);
+	mtx_lock(&rdom_lock);
+	rdom_mem_limit_store(rd, RDOM_MEM_UNLIMITED);
+	mtx_unlock(&rdom_lock);
 	atomic_store_64(&rd->mem_failcnt, 0);
 	atomic_store_64(&rd->mem_counted, 0);
 	atomic_store_64(&rd->mem_overcommit, 0);
+	atomic_store_64(&rd->mem_oomerr, 0);
+	atomic_store_64(&rd->mem_oomerr_foreign, 0);
+	/* A mutation that bypassed the helper left the count wrong. */
+	(void)rdom_faultinj_nlimited_recount(true);
 }
 
 /* The test driver's domain: a descriptor with CAP_RDOM_CONFIGURE. */
@@ -2029,6 +2325,8 @@ rdom_dev_ioctl(struct cdev *dev __unused, u_long cmd, caddr_t data,
 		return (rdom_faultinj_mem_ioctl(td, data));
 	case RDOM_TEST_CPU:
 		return (rdom_faultinj_cpu_ioctl(td, data));
+	case RDOM_TEST_VM:
+		return (rdom_faultinj_vm_ioctl(td, data));
 #endif
 	default:
 		return (ENOTTY);

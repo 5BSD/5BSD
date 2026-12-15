@@ -447,6 +447,7 @@ data_abort(struct thread *td, struct trapframe *frame, uint64_t esr,
 	    &ucode);
 	if (error != KERN_SUCCESS) {
 		if (lower) {
+			vm_fault_rdom_signal(td, ucode);
 			call_trapsignal(td, sig, ucode, (void *)far,
 			    ESR_ELx_EXCEPTION(esr));
 		} else {

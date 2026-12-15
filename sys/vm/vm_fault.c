@@ -72,6 +72,7 @@
  */
 
 #include "opt_ktrace.h"
+#include "opt_rdom.h"
 #include "opt_vm.h"
 
 #include <sys/systm.h>
@@ -82,6 +83,7 @@
 #include <sys/pctrie.h>
 #include <sys/proc.h>
 #include <sys/racct.h>
+#include <sys/rdom.h>
 #include <sys/refcount.h>
 #include <sys/resourcevar.h>
 #include <sys/rwlock.h>
@@ -180,6 +182,7 @@ enum fault_status {
 	FAULT_HARD,		/* Performed I/O. */
 	FAULT_SOFT,		/* Found valid page. */
 	FAULT_PROTECTION_FAILURE, /* Invalid access. */
+	FAULT_RDOM_REFUSED,	/* A memory limit of a resource domain. */
 };
 
 enum fault_next_status {
@@ -281,6 +284,49 @@ static bool
 vm_fault_might_be_cow(struct faultstate *fs)
 {
 	return (fs->object != fs->first_object);
+}
+
+/*
+ * A charge for the page was refused by the memory limit of the domain that
+ * owns `object` (rdom(4), E4a).  The fault ends as KERN_RESOURCE_SHORTAGE,
+ * which the trap handler posts as SIGBUS BUS_OOMERR, and the thread records why:
+ * vm_fault_rdom_signal() counts it when the signal is posted for a fault in
+ * user mode, and only then (not a copyin or a debugger's memory write).
+ */
+static void
+vm_fault_rdom_refused(vm_object_t object)
+{
+	int bits;
+
+	bits = TDP2_RDOM_REFUSED;
+	if (!rdom_curproc_within(object->vm_rdom) &&
+	    !RDOM_MUT_VM(RDOM_MUT_VM_FOREIGN_AS_OWN))
+		bits |= TDP2_RDOM_FOREIGN;
+	curthread->td_pflags2 |= bits;
+}
+
+/*
+ * The trap handler of the architectures calls this for a fault taken in user
+ * mode that it turns into a signal: count the refusal on the domain of the
+ * process that took it.
+ */
+void
+vm_fault_rdom_signal(struct thread *td, int ucode)
+{
+	struct proc *p;
+	bool foreign;
+
+	if ((td->td_pflags2 & TDP2_RDOM_REFUSED) == 0 &&
+	    !RDOM_MUT_VM(RDOM_MUT_VM_COUNT_IN_TRAP))
+		return;
+	if (ucode != BUS_OOMERR && !RDOM_MUT_VM(RDOM_MUT_VM_COUNT_IN_TRAP))
+		return;
+	foreign = (td->td_pflags2 & TDP2_RDOM_FOREIGN) != 0;
+	p = td->td_proc;
+	PROC_LOCK(p);
+	rdom_mem_oomerr(p->p_rdom, foreign);
+	PROC_UNLOCK(p);
+	td->td_pflags2 &= ~(TDP2_RDOM_REFUSED | TDP2_RDOM_FOREIGN);
 }
 
 static void
@@ -762,6 +808,7 @@ vm_fault_trap(vm_map_t map, vm_offset_t vaddr, vm_prot_t fault_type,
 	int result;
 
 	MPASS(signo == NULL || ucode != NULL);
+	curthread->td_pflags2 &= ~(TDP2_RDOM_REFUSED | TDP2_RDOM_FOREIGN);
 #ifdef KTRACE
 	if (map != kernel_map && KTRPOINT(curthread, KTR_FAULT))
 		ktrfault(vaddr, fault_type);
@@ -1059,10 +1106,16 @@ vm_fault_can_cow_rename(struct faultstate *fs)
 	    fs->object->handle == NULL && (fs->object->flags & OBJ_ANON) != 0);
 }
 
-static void
+/*
+ * Copy the page that was found in a backing object into the first object.
+ * false: the domain that owns the first object refused the page for the copy;
+ * nothing is changed, the caller ends the fault (vm_fault_deallocate()).
+ */
+static bool
 vm_fault_cow(struct faultstate *fs)
 {
-	bool is_first_object_locked, rename_cow;
+	struct rdom *backing_owner, *first_owner;
+	bool is_first_object_locked, keepcharge, newcharge, rename_cow;
 
 	KASSERT(vm_fault_might_be_cow(fs),
 	    ("source and target COW objects are identical"));
@@ -1096,6 +1149,33 @@ vm_fault_cow(struct faultstate *fs)
 		}
 	}
 
+	/*
+	 * A page that moves from the backing object into the first object is
+	 * charged to the owner of the first object: with the same owner it
+	 * keeps its charge and no domain is touched; otherwise the owner of
+	 * the first object is charged first, and if it refuses the page is
+	 * copied instead (which asks again, and refuses the fault).  (Both
+	 * objects are write locked: their owners cannot change.)
+	 */
+	keepcharge = newcharge = false;
+	if (rename_cow) {
+		first_owner = fs->first_object->vm_rdom;
+		backing_owner = fs->object->vm_rdom;
+		if (__predict_false(first_owner != NULL)) {
+			if (first_owner == backing_owner &&
+			    (fs->m->a.flags & PGA_RDOMCHG) != 0)
+				keepcharge = !RDOM_MUT_VM(
+				    RDOM_MUT_VM_RENAME_UNCHARGES);
+			else if (RDOM_MUT_VM(RDOM_MUT_VM_RENAME_NO_CREDIT) ||
+			    vm_object_rdom_add(fs->first_object) == 0)
+				newcharge = true;
+			else {
+				VM_OBJECT_WUNLOCK(fs->object);
+				rename_cow = false;
+			}
+		}
+	}
+
 	if (rename_cow) {
 		vm_page_assert_xbusied(fs->m);
 
@@ -1104,9 +1184,16 @@ vm_fault_cow(struct faultstate *fs)
 		 * fs->first_object and left busy while fs->first_m is
 		 * conditionally freed.
 		 */
-		vm_page_remove_xbusy(fs->m);
+		if (keepcharge)
+			vm_page_remove_xbusy_keepcharge(fs->m);
+		else
+			vm_page_remove_xbusy(fs->m);
 		vm_page_replace(fs->m, fs->first_object, fs->first_pindex,
 		    fs->first_m);
+		if (keepcharge)
+			vm_page_rdom_moved(fs->m, fs->first_object);
+		else if (newcharge)
+			vm_page_rdom_mark(fs->m);
 		vm_page_dirty(fs->m);
 #if VM_NRESERVLEVEL > 0
 		/*
@@ -1124,8 +1211,15 @@ vm_fault_cow(struct faultstate *fs)
 		if (is_first_object_locked)
 			VM_OBJECT_WUNLOCK(fs->first_object);
 		/*
-		 * Oh, well, lets copy it.
+		 * Oh, well, lets copy it.  The copy is a page the owner of the
+		 * first object pays for; the placeholder is charged where the
+		 * decision to keep it is made.  No object lock is taken.
 		 */
+		if (__predict_false(fs->first_object->vm_rdom != NULL) &&
+		    vm_page_rdom_charge_new(fs->first_m) != 0) {
+			vm_fault_rdom_refused(fs->first_object);
+			return (false);
+		}
 		pmap_copy_page(fs->m, fs->first_m);
 		if (fs->wired && (fs->fault_flags & VM_FAULT_WIRE) == 0) {
 			vm_page_wire(fs->first_m);
@@ -1176,6 +1270,7 @@ vm_fault_cow(struct faultstate *fs)
 	SDT_PROBE2(vm, , , fault__cow, fs, rename_cow);
 	VM_CNT_INC(v_cow_faults);
 	curthread->td_cow++;
+	return (true);
 }
 
 static enum fault_next_status
@@ -1377,14 +1472,43 @@ vm_fault_allocate(struct faultstate *fs, struct pctrie_iter *pages)
 #if VM_NRESERVLEVEL > 0
 		vm_object_color(fs->object, atop(fs->vaddr) - fs->pindex);
 #endif
-		if (!vm_pager_can_alloc_page(fs->object, fs->pindex)) {
+		if (!vm_pager_can_alloc_page(fs->object, fs->pindex) ||
+		    (RDOM_MUT_VM(RDOM_MUT_VM_HOOK_REFUSES_PLACEHOLDER) &&
+		    !vm_object_rdom_room(fs->object))) {
 			vm_fault_unlock_and_deallocate(fs);
 			return (FAULT_FAILURE);
 		}
+		/*
+		 * The page of the first object that is no more than a place
+		 * to put the page (a read that finds its data in a backing
+		 * object frees it) is not charged here: it is charged where it
+		 * is kept.
+		 */
 		fs->m = vm_page_alloc_iter(fs->object, fs->pindex,
-		    P_KILLED(curproc) ? VM_ALLOC_SYSTEM : 0, pages);
+		    (P_KILLED(curproc) ? VM_ALLOC_SYSTEM : 0) |
+		    (fs->object == fs->first_object ? VM_ALLOC_RDOM_DEFER : 0),
+		    pages);
 	}
 	if (fs->m == NULL) {
+		/*
+		 * A page of an owned object that the domain refused is not
+		 * a shortage of memory: no waiting, no out-of-memory kill.
+		 * Only a backing object whose pager might hold the page gets
+		 * here with a charge (swap is configured, so no limit exists).
+		 * The first object's placeholder is deferred, uncharged: a NULL
+		 * for it is a physical shortage whatever the limit says, and
+		 * takes the usual wait and restart (a pod at its limit under
+		 * memory pressure is not sent SIGBUS for a read that needs no
+		 * charge, nor counted in mem_oomerr).
+		 */
+		if (__predict_false(fs->object->vm_rdom != NULL) &&
+		    (fs->object != fs->first_object ||
+		    RDOM_MUT_VM(RDOM_MUT_VM_DEFER_REFUSES)) &&
+		    !vm_object_rdom_room(fs->object)) {
+			vm_fault_rdom_refused(fs->object);
+			vm_fault_unlock_and_deallocate(fs);
+			return (FAULT_RDOM_REFUSED);
+		}
 		if (vm_fault_allocate_oom(fs))
 			vm_waitpfault(dset, vm_pfault_oom_wait * hz);
 		return (FAULT_RESTART);
@@ -1800,6 +1924,8 @@ RetryFault:
 			return (KERN_SUCCESS);
 		case FAULT_FAILURE:
 			return (KERN_FAILURE);
+		case FAULT_RDOM_REFUSED:
+			return (KERN_RESOURCE_SHORTAGE);
 		case FAULT_OUT_OF_BOUNDS:
 			return (KERN_OUT_OF_BOUNDS);
 		case FAULT_CONTINUE:
@@ -1827,6 +1953,8 @@ RetryFault:
 			return (KERN_SUCCESS);
 		case FAULT_FAILURE:
 			return (KERN_FAILURE);
+		case FAULT_RDOM_REFUSED:
+			return (KERN_RESOURCE_SHORTAGE);
 		case FAULT_OUT_OF_BOUNDS:
 			return (KERN_OUT_OF_BOUNDS);
 		case FAULT_PROTECTION_FAILURE:
@@ -1854,6 +1982,19 @@ RetryFault:
 			vm_fault_unlock_and_deallocate(&fs);
 			return (KERN_OUT_OF_BOUNDS);
 		}
+		/*
+		 * The page that is kept as zeros is charged here, with the last
+		 * object still locked, so a refusal leaves by the shape of the
+		 * NOFILL exit above: no new state reaches vm_fault_zerofill().
+		 */
+		if (__predict_false(fs.first_object->vm_rdom != NULL) &&
+		    vm_page_rdom_charge_new(fs.first_m) != 0) {
+			vm_fault_rdom_refused(fs.first_object);
+			if (fs.first_object == fs.object)
+				vm_fault_page_free(&fs.first_m);
+			vm_fault_unlock_and_deallocate(&fs);
+			return (KERN_RESOURCE_SHORTAGE);
+		}
 		VM_OBJECT_UNLOCK(fs.object);
 		vm_fault_zerofill(&fs);
 		/* Don't try to prefault neighboring pages. */
@@ -1875,6 +2016,18 @@ found:
 	VM_OBJECT_ASSERT_UNLOCKED(fs.object);
 
 	/*
+	 * A page that a pager has just filled in the first object of an owned
+	 * chain was no more than a place for it so far: charge it.  That is
+	 * a page read in from swap, and no limit can exist while swap does
+	 * (rdom(4)), so the charge cannot be refused.
+	 */
+	if (__predict_false(fs.first_object->vm_rdom != NULL) && hardfault &&
+	    fs.object == fs.first_object &&
+	    (fs.m->a.flags & PGA_RDOMCHG) == 0 &&
+	    vm_page_rdom_charge_new(fs.m) != 0)
+		vm_page_rdom_force(fs.m);
+
+	/*
 	 * If the page is being written, but isn't already owned by the
 	 * top-level object, we have to copy it into a new page owned by the
 	 * top-level object.
@@ -1884,7 +2037,14 @@ found:
 		 * We only really need to copy if we want to write it.
 		 */
 		if ((fs.fault_type & (VM_PROT_COPY | VM_PROT_WRITE)) != 0) {
-			vm_fault_cow(&fs);
+			if (!vm_fault_cow(&fs)) {
+				/*
+				 * A domain refused the page for the copy:
+				 * leave as a relookup failure does.
+				 */
+				vm_fault_deallocate(&fs);
+				return (KERN_RESOURCE_SHORTAGE);
+			}
 			/*
 			 * We only try to prefault read-only mappings to the
 			 * neighboring pages when this copy-on-write fault is
@@ -2308,7 +2468,7 @@ vm_fault_quick_hold_pages(vm_map_t map, vm_offset_t addr, vm_size_t len,
 void
 vm_fault_copy_entry(vm_map_t dst_map, vm_map_t src_map __unused,
     vm_map_entry_t dst_entry, vm_map_entry_t src_entry,
-    vm_ooffset_t *fork_charge)
+    vm_ooffset_t *fork_charge, struct vm_rdom_credit *credit)
 {
 	struct pctrie_iter pages;
 	vm_object_t backing_object, dst_object, object, src_object;
@@ -2317,7 +2477,7 @@ vm_fault_copy_entry(vm_map_t dst_map, vm_map_t src_map __unused,
 	vm_offset_t vaddr;
 	vm_page_t dst_m;
 	vm_page_t src_m;
-	bool upgrade;
+	bool credited, upgrade;
 
 	upgrade = src_entry == dst_entry;
 	KASSERT(upgrade || dst_entry->object.vm_object == NULL,
@@ -2350,7 +2510,7 @@ vm_fault_copy_entry(vm_map_t dst_map, vm_map_t src_map __unused,
 		 * directly.
 		 */
 		dst_object = vm_object_allocate_anon(atop(dst_entry->end -
-		    dst_entry->start), NULL, NULL);
+		    dst_entry->start), NULL, NULL, vm_map_owner(dst_map));
 #if VM_NRESERVLEVEL > 0
 		dst_object->flags |= OBJ_COLORED;
 		dst_object->pg_color = atop(dst_entry->start);
@@ -2429,8 +2589,33 @@ again:
 			 */
 			pindex = (src_object == dst_object ? src_pindex : 0) +
 			    dst_pindex;
+			/*
+			 * The pages of a wired copy were charged before it
+			 * started (vm_rdom_credit_add()), as this loop cannot be
+			 * refused at a limit: each takes its charge out of the
+			 * credit.  Without credit the allocation charges, and a
+			 * refusal would retry here until the limit is raised.
+			 */
+			credited = dst_object->vm_rdom != NULL &&
+			    vm_rdom_credit_has(credit, dst_object->vm_rdom);
+			/*
+			 * No credit for an owned object means the count went
+			 * stale (an object that lost pages after it was counted):
+			 * the page is charged by force, overshoot counted in
+			 * mem_overcommit, rather than refused by a loop that
+			 * waits with the map locks held.  The test kernel's
+			 * mutation restores the refusing allocation.
+			 */
 			dst_m = vm_page_alloc_iter(dst_object, pindex,
-			    VM_ALLOC_NORMAL, &pages);
+			    VM_ALLOC_NORMAL |
+			    (credited ? VM_ALLOC_RDOM_DEFER :
+			    dst_object->vm_rdom != NULL &&
+			    !RDOM_MUT_VM(RDOM_MUT_VM_PREFLIGHT_OFF) ?
+			    VM_ALLOC_RDOM_FORCE : 0), &pages);
+			if (dst_m != NULL && credited) {
+				vm_rdom_credit_take(credit, dst_object->vm_rdom);
+				vm_page_rdom_mark(dst_m);
+			}
 			if (dst_m == NULL) {
 				VM_OBJECT_WUNLOCK(dst_object);
 				VM_OBJECT_RUNLOCK(object);

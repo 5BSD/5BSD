@@ -88,6 +88,8 @@
  *
  */
 
+struct rdom;
+
 #ifndef VM_PAGE_HAVE_PGLIST
 TAILQ_HEAD(pglist, vm_page);
 #define VM_PAGE_HAVE_PGLIST
@@ -112,6 +114,7 @@ struct vm_object {
 	blockcount_t paging_in_progress; /* (a) Paging (in or out) so don't collapse or destroy */
 	blockcount_t busy;		/* (a) object is busy, disallow page busy. */
 	int resident_page_count;	/* number of resident pages */
+	u_int rdom_pages;		/* (a) pages charged to vm_rdom */
 	struct vm_object *backing_object; /* object that I'm a shadow of */
 	vm_ooffset_t backing_object_offset;/* Offset in backing object */
 	TAILQ_ENTRY(vm_object) pager_object_list; /* list of all objects of this pager type */
@@ -175,6 +178,7 @@ struct vm_object {
 	} un_pager;
 	struct ucred *cred;
 	void *umtx_data;
+	struct rdom *vm_rdom;		/* (c) owner of the charged pages */
 };
 
 /*
@@ -354,7 +358,8 @@ void umtx_shm_object_terminated(vm_object_t object);
 extern int umtx_shm_vnobj_persistent;
 
 vm_object_t vm_object_allocate (objtype_t, vm_pindex_t);
-vm_object_t vm_object_allocate_anon(vm_pindex_t, vm_object_t, struct ucred *);
+vm_object_t vm_object_allocate_anon(vm_pindex_t, vm_object_t, struct ucred *,
+    struct rdom *);
 vm_object_t vm_object_allocate_dyn(objtype_t, vm_pindex_t, u_short);
 boolean_t vm_object_coalesce(vm_object_t, vm_ooffset_t, vm_size_t, vm_size_t,
    int);
@@ -419,7 +424,7 @@ void vm_object_reference (vm_object_t);
 void vm_object_reference_locked(vm_object_t);
 int  vm_object_set_memattr(vm_object_t object, vm_memattr_t memattr);
 void vm_object_shadow(vm_object_t *, vm_ooffset_t *, vm_size_t, struct ucred *,
-    bool);
+    bool, struct rdom *);
 void vm_object_split(vm_map_entry_t);
 boolean_t vm_object_sync(vm_object_t, vm_ooffset_t, vm_size_t, boolean_t,
     boolean_t);
@@ -427,6 +432,13 @@ void vm_object_unwire(vm_object_t object, vm_ooffset_t offset,
     vm_size_t length, uint8_t queue);
 struct vnode *vm_object_vnode(vm_object_t object);
 bool vm_object_is_active(vm_object_t obj);
+
+/* Resource domains (vm_rdom.c): the owner of the charged pages of an object. */
+void vm_object_set_rdom(vm_object_t object, struct rdom *owner);
+void vm_object_rdom_destroy(vm_object_t object);
+bool vm_object_rdom_room(vm_object_t object);
+int vm_object_rdom_add(vm_object_t object);
+void vm_object_rdom_terminated(vm_object_t object, u_int n);
 #endif				/* _KERNEL */
 
 #endif				/* _VM_OBJECT_ */

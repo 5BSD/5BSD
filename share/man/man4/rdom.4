@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 12, 2026
+.Dd December 14, 2026
 .Dt RDOM 4
 .Os
 .Sh NAME
@@ -159,8 +159,10 @@ fail with
 .Er EOPNOTSUPP ,
 an unknown knob with
 .Er EINVAL .
-A memory limit is refused because nothing charges the counter yet: a limit
-that is accepted must be a limit that is enforced.
+A memory limit is refused because the enforcement does not cover every kind of
+memory yet (see
+.Sx Memory in the virtual-memory system ) :
+a limit that is accepted must be a limit that is enforced.
 .El
 .Pp
 A domain that is ALIVE stays registered, even with no descriptor, jail or
@@ -325,9 +327,13 @@ and
 .Pq outstanding reservations and pins on this domain itself ,
 .Va mem_counted
 .Pq bytes charged to this domain itself through the counted interface below
-and
 .Va mem_overcommit
-.Pq forced counted charges that left this level above its limit .
+.Pq forced counted charges that left this level above its limit ,
+.Va mem_oomerr
+.Pq user faults of processes of this domain that a memory limit refused and that were sent Dv SIGBUS
+and
+.Va mem_oomerr_foreign
+.Pq the same, for an object that another domain owns .
 The numbers are separate atomic loads and exact when nothing is running.
 .Pp
 The counter is a kernel interface for the virtual-memory code that will charge
@@ -401,12 +407,138 @@ Only a lowering of a limit is checked against the usage: a limit that is not
 below the old one is accepted even when forced charges left the usage above it,
 and until the usage is back under the limit every new charge is refused.
 .Pp
-Nothing charges the counter in this version: the numbers stay 0 and the limit
-.Dv RDOM_MEM_UNLIMITED
-for every domain, the knob
+.Ss Memory in the virtual-memory system
+The pages of anonymous memory are charged to the counted interface.
+An object made for anonymous memory
+.Pq a mapping of private memory, the copy-on-write shadow of a mapping of a file, a stack
+is owned by the domain of the address space that made it, a pin taken when the
+object is made and dropped when it dies.
+The domain pays
+.Dv PAGE_SIZE
+for every resident page of its objects, when the page is kept: a page that is
+zero filled or copied for a write, a page of a wired copy, a page read in from
+swap.
+The charge is given back when the page leaves the object and when the object
+dies.
+A page that a read finds in an object behind the one it asked is not copied
+and is not charged, and a read at the limit gets its data.
+When a limit refuses a page the fault ends, and the process is sent
+.Dv SIGBUS
+with the code
+.Dv BUS_OOMERR
+.Pq never Dv SIGSEGV ,
+which it may catch.
+.Va mem_oomerr
+counts these signals on the domain of the process that took them
+.Pq never on its ancestors ,
+once each, whether the process handles the signal or not;
+.Va mem_oomerr_foreign
+counts them when the object belongs to a domain that does not contain the
+process.
+A copy of wired memory (fork with wired private memory, a protection change that
+needs a copy of wired memory) is charged before it starts, all at once, and the
+call fails with
+.Er ENOMEM ;
+so does
+.Xr mlock 2
+of memory that is not resident yet, with no signal and nothing counted in
+.Va mem_oomerr .
+A kernel-mode access to a mapping, such as a system call given an address that
+cannot be made resident, fails with
+.Er EFAULT
+and counts nothing; neither does a debugger's write into the process.
+.Pp
+An address space belongs to the domain its process was in when the address space
+was made, which is at the
+.Xr execve 2 .
+A process that moves to a domain
+.Pq Xr rdom_join 2 , jail_attach 2
+before it executes takes the new domain into its address space, and
+every object made afterwards is owned by it; objects made before keep their
+owners, and pages touched later in them are charged to the owner they have
+.Pq none, for a process that was in no domain .
+A new mapping that would extend an adjacent object of another owner
+.Pq an anonymous mapping next to one made before the join
+does not: it gets an object of its own, owned by the domain of the address space,
+so memory a joined process maps afterwards is charged to its domain whether or
+not it executes.
+An address space shared with another process
+.Pq Xr vfork 2 , Xr rfork 2 Dv RFMEM ,
+Linux
+.Dv CLONE_VM
+keeps the owner it has while it is shared.
+Two objects of different owners are not collapsed, so a process that forks and
+then moves to a domain without executing leaves each page it copied in two
+objects: the original, owned by the old domain
+.Pq a process in no domain pays nothing ,
+as long as the process runs, until it exits.
+.Pp
+A page is charged only for memory the kernel can make a process give up by
+failing the fault.
+Not charged, in this version: pages of files
+.Pq the page cache, including a file system served by Xr dq 4 ,
+the memory of
+.Xr tmpfs 4 ,
+POSIX and System V shared memory and
+.Xr memfd_create 2
+.Pq until they have owners, a later change ,
+large pages, the memory of
+.Xr bhyve 8
+guests, of
+.Xr md 4
+swap devices and of
+.Xr cuse 3 ,
+kernel allocations, socket and pipe buffers, page tables, swap space, and
+device memory.
+A limit does not reclaim: a process at its limit is refused, and nothing is
+paged out or killed to make room.
+Pages that a process gives up with
+.Xr madvise 2
+.Dv MADV_FREE ,
+or with
+.Dv MADV_DONTNEED
+after writing them, stay resident and charged until the page daemon frees them,
+which it does not without memory pressure, and a limit exists only without swap.
+A process that purges its memory this way, as Go and jemalloc do, can reach its
+limit earlier than on Linux, where the memory returns to the cgroup at once.
+Reclaim of such pages comes with a later change.
+A limit cannot be lowered below the usage
+.Pq Er EBUSY .
+.Pp
+A memory limit can exist only while no swap is configured, and
+.Xr swapon 2
+is refused with
+.Er EBUSY
+while any domain has a limit: without swap, a page that is resident is a page
+that is charged.
+Setting the first limit of a domain fails with
+.Er EBUSY
+while swap is configured or being added.
+.Va kern.rdom.nlimited
+is the number of domains that have a limit
+.Pq a retired domain that an object still pins counts until the object dies .
+Read it and
+.Va vm.nswapdev
+before the call; the errno
+.Er EBUSY
+is also the answer to a limit below the usage, so it does not say which.
+.Pp
+Until the knob is enforced for every kind of memory a pod uses, in a later
+change, the knob
 .Dv RDOM_KNOB_MEMORY
-is refused and the feature bit stays 0, until the virtual-memory integration
-exists.
+stays refused and the feature bit stays 0: a limit exists only in a test kernel,
+which sets it through its test driver, and every domain has the limit
+.Dv RDOM_MEM_UNLIMITED
+in a kernel that publishes.
+The counters still count in every kernel: a process in a domain makes
+.Va mem_counted ,
+.Va mem_committed
+and the counters of its ancestors move, exactly, with no limit anywhere.
+.Va kern.rdom.mem_unclassified
+counts the pages that a caller the site table of the kernel does not know
+charged by force
+.Pq a panic with Dv INVARIANTS ;
+it is 0 in a kernel whose callers are all classified.
 .Ss CPU bandwidth
 A domain can carry a CPU quota:
 .Dv RDOM_KNOB_CPU_BANDWIDTH
