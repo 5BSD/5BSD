@@ -60,8 +60,14 @@ ifd_obs_marker(struct ifd_obs *o)
 	o->marker = fork();
 	ATF_REQUIRE(o->marker >= 0);
 	if (o->marker == 0) {
-		close(p[1]);
-		(void)read(p[0], &c, 1);
+		/*
+		 * Keep only the pipe: copies of the case's route sockets
+		 * would hold their jails past the case's close.
+		 */
+		if (p[0] != 3 && dup2(p[0], 3) != 3)
+			_exit(126);
+		closefrom(4);
+		(void)read(3, &c, 1);
 		_exit(0);
 	}
 	close(p[0]);
@@ -265,6 +271,30 @@ c2_gen(const struct ifd_obs *o, const char *what, int idx)
 	return (gen);
 }
 
+/*
+ * The "otherfree"/"otherattach" records at an index at or below max; they
+ * are listed in buf.  Returns how many.
+ */
+static int
+c2_other(const struct ifd_obs *o, int max, char *buf, size_t len)
+{
+	char what[16];
+	int i, idx, n;
+	size_t off;
+
+	buf[0] = '\0';
+	for (i = n = 0, off = 0; i < o->nlines; i++) {
+		if (sscanf(o->line[i], "%15s %d", what, &idx) != 2 ||
+		    (strcmp(what, "otherfree") != 0 &&
+		    strcmp(what, "otherattach") != 0) || idx > max)
+			continue;
+		n++;
+		if (off < len)
+			off += snprintf(buf + off, len - off, " %s", o->line[i]);
+	}
+	return (n);
+}
+
 ATF_TC_WITH_CLEANUP(id0_2_index_reuse_generation);
 ATF_TC_HEAD(id0_2_index_reuse_generation, tc)
 {
@@ -283,15 +313,14 @@ ATF_TC_CLEANUP(id0_2_index_reuse_generation, tc)
 }
 ATF_TC_BODY(id0_2_index_reuse_generation, tc)
 {
-	char o[MAXHOSTNAMELEN], ia[16], ib[16];
+	char o[MAXHOSTNAMELEN], ia[16], ib[16], others[256];
 	struct c2_arg a;
 	struct ifd_obs obs;
 	const char *args[3];
-	int g0a, g0b, g1a, g1b, ojid;
+	int g0a, g0b, g1a, g1b, ojid, other;
 
 	ojid = ifd_jail(NULL, "c2", 0, o, sizeof(o));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
 	ifd_run(ojid, c2_create, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "create: %s",
 	    strerror(a.r->err[0]));
@@ -320,6 +349,18 @@ ATF_TC_BODY(id0_2_index_reuse_generation, tc)
 	    "/args[0]->if_index == $2 || args[0]->if_index == $3/ "
 	    "{ printf(\"attach %d %d\\n\", args[0]->if_index, "
 	    "args[0]->if_idxgen); } "
+	    /*
+	     * Any other interface freed or attached meanwhile (another
+	     * stack's deferred teardown, say): a slot freed below the
+	     * case's would take the new pair, so it is reported as the
+	     * cause rather than read as a regression.
+	     */
+	    "fbt:kernel:if_free:entry "
+	    "/args[0]->if_index != $2 && args[0]->if_index != $3/ "
+	    "{ printf(\"otherfree %d\\n\", args[0]->if_index); } "
+	    "fbt:kernel:if_attach:entry "
+	    "/args[0]->if_index != $2 && args[0]->if_index != $3/ "
+	    "{ printf(\"otherattach %d\\n\", args[0]->if_index); } "
 	    "proc:::exit /pid == $1/ { exit(0); }", args);
 	ifd_run(ojid, c2_recreate, &a);
 	ifd_obs_collect(&obs);
@@ -332,6 +373,15 @@ ATF_TC_BODY(id0_2_index_reuse_generation, tc)
 	    strerror(a.r->err[5]));
 	ATF_REQUIRE_EQ(0, a.r->err[6]);
 	ATF_REQUIRE_EQ(0, a.r->err[7]);
+	/*
+	 * Only a foreign free below the case's slots (or a foreign attach
+	 * taking them) can change which slots the new pair gets.
+	 */
+	other = c2_other(&obs, MAX(a.r->val[0], a.r->val[1]), others,
+	    sizeof(others));
+	ATF_CHECK_EQ_MSG(0, other,
+	    "other interfaces freed or attached at or below index %d during "
+	    "the case:%s", MAX(a.r->val[0], a.r->val[1]), others);
 	/* The two freed slots are the new pair's, in some order. */
 	ATF_CHECK_MSG((a.r->val[2] == a.r->val[0] &&
 	    a.r->val[3] == a.r->val[1]) || (a.r->val[2] == a.r->val[1] &&
@@ -350,17 +400,29 @@ ATF_TC_BODY(id0_2_index_reuse_generation, tc)
 
 /* ----------------------------------------------------------- ID0-10 --- */
 
-/* Names only this program gives (the observer matches by name). */
-#define	C10_A	"ifd0a"
-#define	C10_B	"ifd0b"
-#define	C10_LOAN "ifd0loan"
-#define	C10_C	"ifd0c"
-#define	C10_D	"ifd0d"
+/*
+ * The case's interface names, matched by the observer in every vnet:
+ * "i<kind><pid>" and a role letter, so no other case's interfaces (an
+ * earlier case's stack whose teardown is deferred) can match.
+ */
+enum { C10_A, C10_B, C10_LOAN, C10_C, C10_D, C10_NNAMES };
 
 struct c10_arg {
 	struct ifd_res	*r;
 	int		 jid;
+	char		 n[C10_NNAMES][IFNAMSIZ];
 };
+
+static void
+c10_names(struct c10_arg *a, char kind)
+{
+	static const char role[C10_NNAMES] = { 'a', 'b', 'l', 'c', 'd' };
+	int i;
+
+	for (i = 0; i < C10_NNAMES; i++)
+		ATF_REQUIRE((size_t)snprintf(a->n[i], IFNAMSIZ, "i%c%d%c",
+		    kind, (int)getpid(), role[i]) < IFNAMSIZ);
+}
 
 /*
  * An epair renamed to an and bn.  Returns 0 or the errno of the first
@@ -389,7 +451,7 @@ c10_pair(void *arg)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (errno);
-	a->r->err[0] = c10_epair(s, C10_A, C10_B);
+	a->r->err[0] = c10_epair(s, a->n[C10_A], a->n[C10_B]);
 	return (0);
 }
 
@@ -402,15 +464,27 @@ c10_destroy(void *arg)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (errno);
-	a->r->err[1] = ifd_destroy(s, C10_A);
+	a->r->err[1] = ifd_destroy(s, a->n[C10_A]);
 	return (0);
 }
 
-static void
-c10_dying_arg(char *buf, size_t len)
+/* dtrace macro arguments $2..$5: three names to match and IFF_DYING. */
+struct c10_dargs {
+	char		 dying[16];
+	const char	*v[5];
+};
+
+static const char **
+c10_args(struct c10_dargs *d, const char *n2, const char *n3, const char *n4)
 {
 
-	snprintf(buf, len, "%d", IFF_DYING);
+	snprintf(d->dying, sizeof(d->dying), "%d", IFF_DYING);
+	d->v[0] = n2;
+	d->v[1] = n3;
+	d->v[2] = n4;
+	d->v[3] = d->dying;
+	d->v[4] = NULL;
+	return (d->v);
 }
 
 ATF_TC_WITH_CLEANUP(id0_10_departure_destroy);
@@ -430,39 +504,37 @@ ATF_TC_CLEANUP(id0_10_departure_destroy, tc)
 }
 ATF_TC_BODY(id0_10_departure_destroy, tc)
 {
-	char o[MAXHOSTNAMELEN], dying[16];
+	char o[MAXHOSTNAMELEN];
 	struct c10_arg a;
+	struct c10_dargs d;
 	struct ifd_obs obs;
-	const char *args[5];
+	const char *both[2];
 	int ojid, rs;
 
+	c10_names(&a, 'd');
 	ojid = ifd_jail(NULL, "c10d", 0, o, sizeof(o));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
-	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 	ifd_run(ojid, c10_pair, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "epair: %s",
 	    strerror(a.r->err[0]));
+	/* Opened after the renames: only the destroy announces departures. */
+	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 
-	c10_dying_arg(dying, sizeof(dying));
-	args[0] = C10_A;
-	args[1] = C10_B;
-	args[2] = C10_B;
-	args[3] = dying;
-	args[4] = NULL;
 	ifd_obs_start(&obs, IFD_DEPART_CLAUSES
-	    "proc:::exit /pid == $1/ { exit(0); }", args);
+	    "proc:::exit /pid == $1/ { exit(0); }",
+	    c10_args(&d, a.n[C10_A], a.n[C10_B], a.n[C10_B]));
 	ifd_run(ojid, c10_destroy, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[1], "destroy: %s",
 	    strerror(a.r->err[1]));
-	ifd_rts_announce(rs, C10_A, IFAN_DEPARTURE, NULL);
-	ifd_rts_announce(rs, C10_B, IFAN_DEPARTURE, NULL);
+	both[0] = a.n[C10_A];
+	both[1] = a.n[C10_B];
+	ifd_rts_announce_all(rs, both, 2, IFAN_DEPARTURE, NULL);
 	ifd_obs_collect(&obs);
 	ifd_obs_dump(&obs);
-	IFD_OBS_ONE(&obs, "detach %s vmove=0 dying=1 shutdown=0", C10_A);
-	IFD_OBS_ONE(&obs, "detach %s vmove=0 dying=1 shutdown=0", C10_B);
-	IFD_OBS_ONE(&obs, "depart %s dying=1 shutdown=0", C10_A);
-	IFD_OBS_ONE(&obs, "depart %s dying=1 shutdown=0", C10_B);
+	IFD_OBS_ONE(&obs, "detach %s vmove=0 dying=1 shutdown=0", a.n[C10_A]);
+	IFD_OBS_ONE(&obs, "detach %s vmove=0 dying=1 shutdown=0", a.n[C10_B]);
+	IFD_OBS_ONE(&obs, "depart %s dying=1 shutdown=0", a.n[C10_A]);
+	IFD_OBS_ONE(&obs, "depart %s dying=1 shutdown=0", a.n[C10_B]);
 	ATF_CHECK_EQ(4, obs.nlines);
 	close(rs);
 }
@@ -476,7 +548,8 @@ c10_move(void *arg)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (errno);
-	a->r->err[1] = ifd_vmove(s, SIOCSIFVNET, C10_A, a->jid, NULL, 0);
+	a->r->err[1] = ifd_vmove(s, SIOCSIFVNET, a->n[C10_A], a->jid, NULL,
+	    0);
 	return (0);
 }
 
@@ -496,46 +569,42 @@ ATF_TC_CLEANUP(id0_10_departure_vmove, tc)
 }
 ATF_TC_BODY(id0_10_departure_vmove, tc)
 {
-	char o[MAXHOSTNAMELEN], j[MAXHOSTNAMELEN], dying[16];
+	char o[MAXHOSTNAMELEN], j[MAXHOSTNAMELEN];
 	struct c10_arg a;
+	struct c10_dargs d;
 	struct ifd_obs obs;
-	const char *args[5];
 	int ojid, rs, rsj;
 
+	c10_names(&a, 'v');
 	ojid = ifd_jail(NULL, "c10v", 1, o, sizeof(o));
 	a.jid = ifd_jail(o, "j", 0, j, sizeof(j));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
-	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
-	rsj = ifd_jail_socket(a.jid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 	ifd_run(ojid, c10_pair, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "epair: %s",
 	    strerror(a.r->err[0]));
+	/* Opened after the renames: only the move announces. */
+	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
+	rsj = ifd_jail_socket(a.jid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 
-	c10_dying_arg(dying, sizeof(dying));
-	args[0] = C10_A;
-	args[1] = C10_B;
-	args[2] = C10_B;
-	args[3] = dying;
-	args[4] = NULL;
 	ifd_obs_start(&obs, IFD_DEPART_CLAUSES
-	    "proc:::exit /pid == $1/ { exit(0); }", args);
+	    "proc:::exit /pid == $1/ { exit(0); }",
+	    c10_args(&d, a.n[C10_A], a.n[C10_B], a.n[C10_B]));
 	ifd_run(ojid, c10_move, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[1], "SIOCSIFVNET: %s",
 	    strerror(a.r->err[1]));
-	ifd_rts_announce(rs, C10_A, IFAN_DEPARTURE, NULL);
-	ifd_rts_announce(rsj, C10_A, IFAN_ARRIVAL, NULL);
+	ifd_rts_announce(rs, a.n[C10_A], IFAN_DEPARTURE, NULL);
+	ifd_rts_announce(rsj, a.n[C10_A], IFAN_ARRIVAL, NULL);
 	ifd_obs_collect(&obs);
 	ifd_obs_dump(&obs);
-	IFD_OBS_ONE(&obs, "detach %s vmove=1 dying=0 shutdown=0", C10_A);
-	IFD_OBS_ONE(&obs, "depart %s dying=0 shutdown=0", C10_A);
+	IFD_OBS_ONE(&obs, "detach %s vmove=1 dying=0 shutdown=0", a.n[C10_A]);
+	IFD_OBS_ONE(&obs, "depart %s dying=0 shutdown=0", a.n[C10_A]);
 	/* The other half stayed: no record for it. */
 	ATF_CHECK_EQ(2, obs.nlines);
 	close(rs);
 	close(rsj);
 }
 
-/* In O: an epair; its b half renamed and loaned to J. */
+/* In O: an epair; its b half renamed, its index read, loaned to J. */
 static int
 c10_loan(void *arg)
 {
@@ -545,13 +614,15 @@ c10_loan(void *arg)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (errno);
-	if ((a->r->err[0] = c10_epair(s, C10_A, C10_LOAN)) != 0)
+	if ((a->r->err[0] = c10_epair(s, a->n[C10_A], a->n[C10_LOAN])) != 0)
 		return (0);
-	a->r->err[1] = ifd_vmove(s, SIOCSIFVNET, C10_LOAN, a->jid, NULL, 0);
+	a->r->err[4] = ifd_getindex(s, a->n[C10_LOAN], &a->r->val[0]);
+	a->r->err[1] = ifd_vmove(s, SIOCSIFVNET, a->n[C10_LOAN], a->jid,
+	    NULL, 0);
 	return (0);
 }
 
-/* In J: an epair of J's own stack. */
+/* In J: an epair of J's own stack; the loaned half is there. */
 static int
 c10_jpair(void *arg)
 {
@@ -561,8 +632,23 @@ c10_jpair(void *arg)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (errno);
-	a->r->err[2] = c10_epair(s, C10_C, C10_D);
-	a->r->err[3] = ifd_getflags(s, C10_LOAN, NULL);
+	a->r->err[2] = c10_epair(s, a->n[C10_C], a->n[C10_D]);
+	a->r->err[3] = ifd_getflags(s, a->n[C10_LOAN], NULL);
+	return (0);
+}
+
+/* In O after the jail is gone: the loaned half by name and index. */
+static int
+c10_home(void *arg)
+{
+	struct c10_arg *a = arg;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (errno);
+	a->r->err[5] = ifd_getflags(s, a->n[C10_LOAN], NULL);
+	a->r->err[6] = ifd_getindex(s, a->n[C10_LOAN], &a->r->val[2]);
 	return (0);
 }
 
@@ -583,33 +669,35 @@ ATF_TC_CLEANUP(id0_10_departure_shutdown, tc)
 }
 ATF_TC_BODY(id0_10_departure_shutdown, tc)
 {
-	char o[MAXHOSTNAMELEN], j[MAXHOSTNAMELEN], dying[16];
+	char o[MAXHOSTNAMELEN], j[MAXHOSTNAMELEN];
 	struct c10_arg a;
+	struct c10_dargs d;
 	struct ifd_obs obs;
-	const char *args[5];
 	int ojid, rs;
 
+	c10_names(&a, 's');
 	ojid = ifd_jail(NULL, "c10s", 1, o, sizeof(o));
 	a.jid = ifd_jail(o, "j", 0, j, sizeof(j));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
-	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 	ifd_run(ojid, c10_loan, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "epair in O: %s",
 	    strerror(a.r->err[0]));
+	ATF_REQUIRE_EQ(0, a.r->err[4]);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[1], "SIOCSIFVNET: %s",
 	    strerror(a.r->err[1]));
 	ifd_run(a.jid, c10_jpair, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[2], "epair in J: %s",
 	    strerror(a.r->err[2]));
 	ATF_REQUIRE_EQ(0, a.r->err[3]);
+	/*
+	 * O's route socket is opened after the loan: the rename's
+	 * IFAN_ARRIVAL and the move's IFAN_DEPARTURE are behind it, and
+	 * nothing in O announces the loaned name again until the shutdown
+	 * attaches it in O (if_vmove -> if_attach_internal ->
+	 * ifnet_attached_event -> IFAN_ARRIVAL).
+	 */
+	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 
-	c10_dying_arg(dying, sizeof(dying));
-	args[0] = C10_LOAN;
-	args[1] = C10_C;
-	args[2] = C10_D;
-	args[3] = dying;
-	args[4] = NULL;
 	/*
 	 * No route socket can be open in J's stack while it shuts down (a
 	 * socket's credential holds J), so the departure event is read by
@@ -621,19 +709,30 @@ ATF_TC_BODY(id0_10_departure_shutdown, tc)
 	    "fbt:kernel:if_detach_internal:entry "
 	    "/stringof(args[0]->if_xname) == $$3/ { self->j = 1; } "
 	    "fbt:kernel:vnet_destroy:return /self->j/ { exit(0); } "
-	    "proc:::exit /pid == $1/ { printf(\"marker\\n\"); }", args);
+	    "proc:::exit /pid == $1/ { printf(\"marker\\n\"); }",
+	    c10_args(&d, a.n[C10_LOAN], a.n[C10_C], a.n[C10_D]));
 	ATF_REQUIRE_EQ_MSG(0, jail_remove(a.jid), "jail_remove %s: %s", j,
 	    strerror(errno));
-	/* The loaned half comes home to O. */
-	ifd_rts_announce(rs, C10_LOAN, IFAN_ARRIVAL, NULL);
+	/* The loaned half comes home to O ... */
+	ifd_rts_announce(rs, a.n[C10_LOAN], IFAN_ARRIVAL, &a.r->val[1]);
+	ATF_CHECK_EQ_MSG(a.r->val[0], a.r->val[1],
+	    "arrival index %d, index before the loan %d", a.r->val[1],
+	    a.r->val[0]);
+	/* ... and O finds it there by name, with the same index. */
+	ifd_run(ojid, c10_home, &a);
+	ATF_CHECK_EQ_MSG(0, a.r->err[5], "SIOCGIFFLAGS in O: %s",
+	    strerror(a.r->err[5]));
+	ATF_CHECK_EQ(0, a.r->err[6]);
+	ATF_CHECK_EQ(a.r->val[0], a.r->val[2]);
 	ifd_obs_collect(&obs);
 	ifd_obs_dump(&obs);
-	IFD_OBS_ONE(&obs, "detach %s vmove=1 dying=0 shutdown=1", C10_LOAN);
-	IFD_OBS_ONE(&obs, "depart %s dying=0 shutdown=1", C10_LOAN);
-	IFD_OBS_ONE(&obs, "detach %s vmove=0 dying=1 shutdown=1", C10_C);
-	IFD_OBS_ONE(&obs, "detach %s vmove=0 dying=1 shutdown=1", C10_D);
-	IFD_OBS_ONE(&obs, "depart %s dying=1 shutdown=1", C10_C);
-	IFD_OBS_ONE(&obs, "depart %s dying=1 shutdown=1", C10_D);
+	IFD_OBS_ONE(&obs, "detach %s vmove=1 dying=0 shutdown=1",
+	    a.n[C10_LOAN]);
+	IFD_OBS_ONE(&obs, "depart %s dying=0 shutdown=1", a.n[C10_LOAN]);
+	IFD_OBS_ONE(&obs, "detach %s vmove=0 dying=1 shutdown=1", a.n[C10_C]);
+	IFD_OBS_ONE(&obs, "detach %s vmove=0 dying=1 shutdown=1", a.n[C10_D]);
+	IFD_OBS_ONE(&obs, "depart %s dying=1 shutdown=1", a.n[C10_C]);
+	IFD_OBS_ONE(&obs, "depart %s dying=1 shutdown=1", a.n[C10_D]);
 	/* The marker is released only after the arrival: it may print. */
 	ATF_CHECK_EQ(6, obs.nlines - ifd_obs_count(&obs, "marker"));
 	close(rs);

@@ -160,19 +160,10 @@ struct ifd_res {
 	char	name[8][IFNAMSIZ];
 };
 
-static inline struct ifd_res *
-ifd_res_new(void)
-{
-	struct ifd_res *r;
-
-	r = mmap(NULL, sizeof(*r), PROT_READ | PROT_WRITE,
-	    MAP_SHARED | MAP_ANON, -1, 0);
-	ATF_REQUIRE(r != MAP_FAILED);
-	memset(r, 0, sizeof(*r));
-	return (r);
-}
-
-/* Marks a slot a child never reached (the parent's checks then fail). */
+/*
+ * Marks a slot a child never reached, so the parent's checks fail: an
+ * errno slot never reads as success unless a child wrote 0 there.
+ */
 #define	IFD_UNSET	(-1)
 
 static inline void
@@ -183,6 +174,19 @@ ifd_res_reset(struct ifd_res *r)
 	memset(r, 0, sizeof(*r));
 	for (i = 0; i < nitems(r->err); i++)
 		r->err[i] = IFD_UNSET;
+}
+
+/* A shared result page, reset (every errno slot IFD_UNSET). */
+static inline struct ifd_res *
+ifd_res_new(void)
+{
+	struct ifd_res *r;
+
+	r = mmap(NULL, sizeof(*r), PROT_READ | PROT_WRITE,
+	    MAP_SHARED | MAP_ANON, -1, 0);
+	ATF_REQUIRE(r != MAP_FAILED);
+	ifd_res_reset(r);
+	return (r);
 }
 
 /*
@@ -468,34 +472,58 @@ ifd_jail_socket(int jid, int domain, int type, int proto)
 /* ----------------------------------------------------- route socket --- */
 
 /*
- * Read the route socket rs until an RTM_IFANNOUNCE for name with ifan_what
- * what arrives; its index in *indexp (may be NULL).  Other messages are
- * skipped.  A blocking read: the event or the ATF timeout ends it.
+ * Read the route socket rs until an RTM_IFANNOUNCE with ifan_what what has
+ * arrived for every one of the n names, in any order; each one's index in
+ * indexes[i] (may be NULL).  Other messages are skipped.  A blocking read:
+ * the events or the ATF timeout end it.
+ *
+ * The socket sees everything its stack announced since it was opened, so a
+ * caller that waits for an event must open it after the last earlier
+ * announcement of the same kind for those names (a rename announces
+ * IFAN_DEPARTURE of the old name and IFAN_ARRIVAL of the new one).
  */
 static inline void
-ifd_rts_announce(int rs, const char *name, int what, int *indexp)
+ifd_rts_announce_all(int rs, const char * const *names, int nnames, int what,
+    int *indexes)
 {
 	union {
 		struct rt_msghdr	rtm;
 		struct if_announcemsghdr ifan;
 		char			buf[2048];
 	} m;
+	bool seen[8];
 	ssize_t n;
+	int i, left;
 
-	for (;;) {
+	ATF_REQUIRE(nnames > 0 && nnames <= (int)nitems(seen));
+	memset(seen, 0, sizeof(seen));
+	for (left = nnames; left > 0;) {
 		n = recv(rs, &m, sizeof(m), 0);
 		ATF_REQUIRE_MSG(n > 0, "route socket: %s",
 		    n == 0 ? "closed" : strerror(errno));
 		if ((size_t)n < sizeof(m.ifan) ||
-		    m.rtm.rtm_type != RTM_IFANNOUNCE)
-			continue;
-		if (strncmp(m.ifan.ifan_name, name, IFNAMSIZ) != 0 ||
+		    m.rtm.rtm_type != RTM_IFANNOUNCE ||
 		    m.ifan.ifan_what != what)
 			continue;
-		if (indexp != NULL)
-			*indexp = m.ifan.ifan_index;
-		return;
+		for (i = 0; i < nnames; i++) {
+			if (seen[i] ||
+			    strncmp(m.ifan.ifan_name, names[i], IFNAMSIZ) != 0)
+				continue;
+			seen[i] = true;
+			left--;
+			if (indexes != NULL)
+				indexes[i] = m.ifan.ifan_index;
+			break;
+		}
 	}
+}
+
+/* One name: ifd_rts_announce_all for a single interface. */
+static inline void
+ifd_rts_announce(int rs, const char *name, int what, int *indexp)
+{
+
+	ifd_rts_announce_all(rs, &name, 1, what, indexp);
 }
 
 #endif /* !IFD_NETLINK */
