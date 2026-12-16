@@ -302,6 +302,10 @@ struct ovl_node {
 	bool		 n_lower;	/* a lower node shows (or is merged) */
 	bool		 n_ldir;	/* the lower part is a directory source */
 	bool		 n_redirect;	/* the lower part is a redirect origin */
+	bool		 n_lname;	/* a lower node has this name (shown,
+					   merged or shadowed by upper): a
+					   removal or replacement whites it
+					   out; n_lst and n_lrel describe it */
 	struct stat	 n_ust;		/* upper lstat */
 	struct stat	 n_lst;		/* lower lstat */
 	dev_t		 n_hostdev;	/* the host mount it belongs to (D4) */
@@ -310,6 +314,8 @@ struct ovl_node {
 int	ovl_node_get(struct dq_overlay *o, const char *vpath,
 	    struct ovl_node *n) __hidden;
 const char *ovl_urel(const char *vpath) __hidden;
+int	ovl_upper_dir(struct dq_overlay *o, const char *vpath, int *dfdp)
+	    __hidden;
 int	ovl_resolve_event(struct dq_overlay *o, const struct dq_event *ev)
 	    __hidden;
 void	ovl_crashpoint(struct dq_overlay *o, int point) __hidden;

@@ -275,7 +275,7 @@ ovl_node_child(struct dq_overlay *o, const struct ovl_node *p,
 		if (fstatat(o->o_lowerfd, lrel, &c->n_lst,
 		    AT_SYMLINK_NOFOLLOW) == 0) {
 			strlcpy(c->n_lrel, lrel, sizeof(c->n_lrel));
-			c->n_lower = true;
+			c->n_lower = c->n_lname = true;
 		}
 	}
 	if (c->n_upper) {
@@ -1495,7 +1495,7 @@ ovl_ph_make(struct dq_overlay *o, struct ovl_ph *ph, const char *vpath,
 	memset(ph, 0, sizeof(*ph));
 	strlcpy(ph->ph_path, vpath, sizeof(ph->ph_path));
 	ph->ph_tfd = openat(o->o_upperfd, OVL_TMPDIR, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH);
+	    O_NOFOLLOW | O_CLOEXEC);
 	if (ph->ph_tfd < 0)
 		return (errno);
 	ovl_rand(ph->ph_tname, sizeof(ph->ph_tname));
@@ -1642,6 +1642,43 @@ ovl_pending(struct dq_overlay *o, const char *vpath, bool on)
 	pthread_rwlock_unlock(&o->o_idxlock);
 }
 
+/*
+ * The upper directory of a view path, opened one component at a time,
+ * none followed if it is a link: it stays beneath upper as an
+ * O_RESOLVE_BENEATH walk would, but the descriptor does not carry
+ * FD_RESOLVE_BENEATH, under which rename(2) of a directory is
+ * ENOTCAPABLE (kern_renameat): the actor and the copy-ups rename
+ * directories relative to these.
+ */
+int
+ovl_upper_dir(struct dq_overlay *o, const char *vpath, int *dfdp)
+{
+	char name[NAME_MAX + 1];
+	const char *s, *t;
+	int fd, nfd;
+
+	fd = openat(o->o_upperfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	for (s = vpath; fd >= 0 && *s != '\0'; s = t) {
+		while (*s == '/')
+			s++;
+		if (*s == '\0')
+			break;
+		t = strchrnul(s, '/');
+		if ((size_t)(t - s) > NAME_MAX) {
+			close(fd);
+			return (ENAMETOOLONG);
+		}
+		memcpy(name, s, t - s);
+		name[t - s] = '\0';
+		nfd = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC);
+		close(fd);
+		fd = nfd;
+	}
+	*dfdp = fd;
+	return (fd < 0 ? errno : 0);
+}
+
 /* The upper parent directory of vpath, opened for the actor. */
 static int
 ovl_upper_dirfd(struct dq_overlay *o, const char *vpath, int *dfdp)
@@ -1649,9 +1686,7 @@ ovl_upper_dirfd(struct dq_overlay *o, const char *vpath, int *dfdp)
 	char pv[PATH_MAX];
 
 	ovl_parent(vpath, pv, sizeof(pv));
-	*dfdp = openat(o->o_upperfd, ovl_urel(pv), O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH);
-	return (*dfdp < 0 ? errno : 0);
+	return (ovl_upper_dir(o, pv, dfdp));
 }
 
 /* The notes of a namespace change on both parents' live objects. */
@@ -1793,7 +1828,7 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 		in.i_type = OVL_R_MUT_INTENT;
 		in.i_op = rb->drs_op;
 		in.i_path = __DECONST(char *, vpath);
-		if (n.n_lower) {
+		if (n.n_lname) {
 			in.i_flags |= OVL_I_LOWER;
 			ovl_base_from_stat(&in.i_base, &n.n_lst);
 		}
@@ -1996,7 +2031,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 			error = ovl_ph_place(o, &ph, dfd2, ovl_base(dst), &dn,
 			    ovl_node_type(&dn) == S_IFDIR && !empty);
 		}
-	} else if (error == 0 && dn.n_exists && dn.n_lower) {
+	} else if (error == 0 && dn.n_exists && dn.n_lname) {
 		in.i_flags |= OVL_I_LOWER2;
 		ovl_base_from_stat(&in.i_base2, &dn.n_lst);
 	}
@@ -2014,7 +2049,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 			in.i_flags |= OVL_I_DIR;
 		if (madecopy)
 			in.i_flags |= OVL_I_MADECOPY;
-		if (sn.n_lower) {
+		if (sn.n_lname) {
 			in.i_flags |= OVL_I_LOWER;
 			ovl_base_from_stat(&in.i_base, &sn.n_lst);
 		}

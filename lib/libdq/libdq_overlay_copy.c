@@ -310,9 +310,7 @@ ovl_upper_parent(struct dq_overlay *o, const char *vpath, int *dfdp,
 		memcpy(parent, vpath, slash - vpath);
 		parent[slash - vpath] = '\0';
 	}
-	*dfdp = openat(o->o_upperfd, ovl_urel(parent), O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH);
-	return (*dfdp < 0 ? errno : 0);
+	return (ovl_upper_dir(o, parent, dfdp));
 }
 
 static void
@@ -372,8 +370,9 @@ ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
 			return (error);
 		}
 	}
+	/* One name, not followed: no FD_RESOLVE_BENEATH (ovl_upper_dir). */
 	tfd = openat(o->o_upperfd, OVL_TMPDIR, O_RDONLY | O_DIRECTORY |
-	    O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH);
+	    O_NOFOLLOW | O_CLOEXEC);
 	if (tfd < 0) {
 		error = errno;
 		if (lfd >= 0)
