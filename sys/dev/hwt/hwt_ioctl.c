@@ -231,6 +231,7 @@ hwt_ioctl_alloc_mode_thread(struct thread *td, struct hwt_owner *ho,
 		if (error != 0) {
 			dprintf("%s: failed to allocate thread backend data\n",
 			    __func__);
+			hwt_thread_free(thr);
 			free(threads, M_HWT_IOCTL);
 			hwt_ctx_free(ctx);
 			return (error);

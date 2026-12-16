@@ -251,6 +251,9 @@ hwt_hook_thread_create(struct thread *td)
 	if (error != 0) {
 		dprintf("%s: failed to allocate backend thread data\n",
 			    __func__);
+		hwt_record_entry_free(entry);
+		hwt_thread_free(thr);
+		hwt_ctx_put(ctx);
 		return (error);
 	}
 

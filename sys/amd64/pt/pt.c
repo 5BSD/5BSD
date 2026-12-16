@@ -119,7 +119,6 @@ struct pt_ext_area {
 struct pt_buffer {
 	uint64_t *topa_hw; /* ToPA table entries. */
 	size_t size;
-	struct mtx lock; /* Lock for fields below. */
 	vm_offset_t offset;
 };
 
@@ -440,7 +439,6 @@ pt_init_ctx(struct pt_ctx *pt_ctx, struct hwt_vm *vm, int ctx_id)
 	    ("%s: active ToPA buffer in context %p\n", __func__, pt_ctx));
 
 	memset(pt_ctx, 0, sizeof(struct pt_ctx));
-	mtx_init(&pt_ctx->buf.lock, "pttopa", NULL, MTX_SPIN);
 	pt_ctx->save_area = malloc_aligned(pt_info.xsave_area_size, 64,
 	    M_PT, M_NOWAIT | M_ZERO);
 	if (pt_ctx->save_area == NULL)
@@ -448,6 +446,7 @@ pt_init_ctx(struct pt_ctx *pt_ctx, struct hwt_vm *vm, int ctx_id)
 	dprintf("%s: preparing ToPA buffer\n", __func__);
 	if (pt_topa_prepare(pt_ctx, vm) != 0) {
 		free(pt_ctx->save_area, M_PT);
+		pt_ctx->save_area = NULL;
 		return (ENOMEM);
 	}
 
@@ -866,8 +865,10 @@ pt_backend_alloc_thread(struct hwt_thread *thr)
 		return (ENOMEM);
 
 	error = pt_init_ctx(pt_ctx, thr->vm, thr->thread_id);
-	if (error)
+	if (error) {
+		free(pt_ctx, M_PT);
 		return (error);
+	}
 
 	thr->private = pt_ctx;
 	return (0);
