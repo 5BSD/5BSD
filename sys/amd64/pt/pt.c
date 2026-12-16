@@ -851,7 +851,7 @@ pt_backend_read(struct hwt_vm *vm, int *curpage, vm_offset_t *curpage_offset,
 	if (vm->ctx->mode == HWT_MODE_THREAD)
 		buf = &((struct pt_ctx *)vm->thr->private)->buf;
 	else
-		buf = &pt_pcpu[vm->cpu->cpu_id].ctx->buf;
+		buf = &pt_pcpu_ctx[vm->cpu->cpu_id].buf;
 	offset = atomic_load_acq_64(&buf->offset);
 	*curpage = offset / PAGE_SIZE;
 	*curpage_offset = offset & PAGE_MASK;
