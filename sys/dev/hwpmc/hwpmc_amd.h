@@ -254,6 +254,8 @@ struct pmc_md_amd_op_pmcallocate {
 struct pmc_md_amd_pmc {
 	uint64_t	pm_amd_evsel;
 	uint32_t	pm_amd_lbr_select;
+	uint32_t	pm_amd_lbr_target_hz; /* zero until frequency is enabled */
+	uint64_t	pm_amd_lbr_min_period;
 };
 
 #endif /* _KERNEL */

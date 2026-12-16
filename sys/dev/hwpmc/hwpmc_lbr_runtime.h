@@ -10,12 +10,8 @@
  * A complete sample consumes any candidate at its boundary; the caller must
  * not reprogram a live interval merely because a candidate exists.
  */
-struct amd_lbr_rate_window {
- uint64_t stamp, remaining, period, clock_hz, clock_epoch;
- uint64_t elapsed, events, candidate;
- unsigned cpu, sequence;
- bool valid;
-};
+/* Definition is shared with the CPU descriptor and the mocked fixture. */
+#include <dev/hwpmc/hwpmc_lbr_rate.h>
 
 static inline void
 amd_lbr_rate_begin(struct amd_lbr_rate_window *w, unsigned cpu, uint64_t now,
@@ -96,8 +92,105 @@ amd_lbr_rate_rebase(uint64_t remaining, uint64_t period, uint64_t candidate,
  return (true);
 }
 
-/* A negative reload must fit the signed 48-bit core counter. */
 #define AMD_LBR_PERIOD_MAX (1ULL << 47)
+
+/*
+ * The normal-context observer owns this gate; an NMI never waits for it and
+ * instead advances the sequence.  A failed clock, pending overflow or changed
+ * sequence invalidates the window rather than attributing ambiguous events.
+ */
+static void
+amd_lbr_rate_start(int cpu, struct pmc *pm)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ uint64_t frequency, epoch, now;
+ pmc_value_t remaining;
+ unsigned sequence;
+
+ if (pm->pm_md.pm_amd.pm_amd_lbr_target_hz == 0)
+  return;
+ if (!atomic_cmpset_acq_int(&pac->pc_lbr_rate_busy, 0, 1)) {
+  atomic_add_int(&pac->pc_lbr_rate_sequence, 1);
+  return;
+ }
+ sequence = atomic_load_acq_int(&pac->pc_lbr_rate_sequence);
+ if ((rdmsr(AMD_PMC_GLOBAL_STATUS) & 1) != 0 ||
+     !amd_lbr_rate_clock_snapshot(&frequency, &epoch, &now) ||
+     amd_read_pmc(cpu, 0, pm, &remaining) != 0 || remaining == 0 ||
+     sequence != atomic_load_acq_int(&pac->pc_lbr_rate_sequence) ||
+     (rdmsr(AMD_PMC_GLOBAL_STATUS) & 1) != 0)
+  pac->pc_lbr_rate = (struct amd_lbr_rate_window){0};
+ else
+  amd_lbr_rate_begin(&pac->pc_lbr_rate, cpu, now, remaining,
+      pac->pc_lbr_period, frequency, epoch, sequence);
+ atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
+}
+
+/* Called with the counter disabled and its global bit cleared. */
+static void
+amd_lbr_rate_stop(int cpu, struct pmc *pm)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ uint64_t frequency, epoch, now;
+ pmc_value_t remaining;
+ unsigned sequence;
+
+ if (pm->pm_md.pm_amd.pm_amd_lbr_target_hz == 0)
+  return;
+ if (!atomic_cmpset_acq_int(&pac->pc_lbr_rate_busy, 0, 1)) {
+  atomic_add_int(&pac->pc_lbr_rate_sequence, 1);
+  return;
+ }
+ sequence = atomic_load_acq_int(&pac->pc_lbr_rate_sequence);
+ if ((rdmsr(AMD_PMC_GLOBAL_STATUS) & 1) != 0 ||
+     !amd_lbr_rate_clock_snapshot(&frequency, &epoch, &now) ||
+     amd_read_pmc(cpu, 0, pm, &remaining) != 0 || remaining == 0 ||
+     sequence != atomic_load_acq_int(&pac->pc_lbr_rate_sequence) ||
+     (rdmsr(AMD_PMC_GLOBAL_STATUS) & 1) != 0)
+  pac->pc_lbr_rate = (struct amd_lbr_rate_window){0};
+ else
+  (void)amd_lbr_rate_observe(&pac->pc_lbr_rate, cpu, now, remaining,
+      pac->pc_lbr_period, frequency, epoch, sequence,
+      pm->pm_md.pm_amd.pm_amd_lbr_target_hz,
+      pm->pm_md.pm_amd.pm_amd_lbr_min_period, AMD_LBR_PERIOD_MAX);
+ atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
+}
+
+/* A target thread owns its rate history; configuration precedes restoration. */
+static void
+amd_lbr_rate_save(int cpu, int ri, struct pmc *pm, void *storage)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ struct amd_lbr_rate_window *saved = storage;
+
+ if (ri != 0 || pm->pm_md.pm_amd.pm_amd_lbr_target_hz == 0)
+  return;
+ if (!atomic_cmpset_acq_int(&pac->pc_lbr_rate_busy, 0, 1)) {
+  *saved = (struct amd_lbr_rate_window){0};
+  atomic_add_int(&pac->pc_lbr_rate_sequence, 1);
+  return;
+ }
+ *saved = pac->pc_lbr_rate;
+ atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
+}
+
+static void
+amd_lbr_rate_restore(int cpu, int ri, struct pmc *pm, const void *storage)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ const struct amd_lbr_rate_window *saved = storage;
+
+ if (ri != 0 || pm->pm_md.pm_amd.pm_amd_lbr_target_hz == 0)
+  return;
+ if (!atomic_cmpset_acq_int(&pac->pc_lbr_rate_busy, 0, 1)) {
+  atomic_add_int(&pac->pc_lbr_rate_sequence, 1);
+  return;
+ }
+ pac->pc_lbr_rate = *saved;
+ atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
+}
+
+/* A negative reload must fit the signed 48-bit core counter. */
 
 static inline bool
 amd_lbr_period_valid(uint64_t period)

@@ -48,10 +48,13 @@
 #include <sys/exterrvar.h>
 
 #include <machine/atomic.h>
+#include <machine/clock.h>
 #include <machine/cpu.h>
 #include <machine/cpufunc.h>
 #include <machine/md_var.h>
 #include <machine/specialreg.h>
+#include <x86/x86_var.h>
+#include <dev/hwpmc/hwpmc_lbr_rate.h>
 
 #define	OVERFLOW_WAIT_COUNT	50
 
@@ -198,6 +201,8 @@ struct amd_cpu {
 	uint64_t	pc_lbr_select;
 	uint64_t	pc_lbr_extn;
 	uint64_t	pc_lbr_period, pc_lbr_nextperiod;
+	struct amd_lbr_rate_window pc_lbr_rate;
+	volatile u_int pc_lbr_rate_busy, pc_lbr_rate_sequence;
 };
 static struct amd_cpu **amd_pcpu;
 
@@ -230,6 +235,18 @@ SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_filter_mask, CTLFLAG_RD,
 
 static int amd_read_pmc(int, int, struct pmc *, pmc_value_t *);
 static int amd_write_pmc(int, int, struct pmc *, pmc_value_t);
+
+static bool
+amd_lbr_rate_clock_snapshot(uint64_t *frequency, uint64_t *epoch, uint64_t *now)
+{
+ uint64_t frequency2, epoch2;
+
+ if (!tsc_is_invariant || !tsc_frequency_snapshot(frequency, epoch))
+  return (false);
+ *now = rdtsc_ordered();
+ return (tsc_frequency_snapshot(&frequency2, &epoch2) &&
+     *frequency == frequency2 && *epoch == epoch2);
+}
 #include "hwpmc_lbr_runtime.h"
 
 static int
@@ -546,6 +563,7 @@ amd_config_pmc(int cpu, int ri, struct pmc *pm)
 	if (pm != NULL && ri == 0 && (pm->pm_flags & PMC_F_LBR) != 0) {
 		amd_pcpu[cpu]->pc_lbr_period = pm->pm_sc.pm_reloadcount;
 		amd_pcpu[cpu]->pc_lbr_nextperiod = 0;
+		amd_pcpu[cpu]->pc_lbr_rate = (struct amd_lbr_rate_window){0};
 		__compiler_membar(); /* publish period before the new owner */
 	}
 	phw->phw_pmc = pm;
@@ -860,8 +878,10 @@ amd_start_pmc_v2(int cpu __diagused, int ri, struct pmc *pm)
 			DPCPU_SET(nmi_counter, 1);
 	}
 
-	if ((pm->pm_flags & PMC_F_LBR) != 0)
+	if ((pm->pm_flags & PMC_F_LBR) != 0) {
 		amd_lbr_start(cpu, pm);
+		amd_lbr_rate_start(cpu, pm);
+	}
 
 	/* Enable EVSEL while the virtual slot's global bit is off. */
 	config = pm->pm_md.pm_amd.pm_amd_evsel | AMD_PMC_ENABLE;
@@ -970,6 +990,8 @@ amd_stop_pmc_v2(int cpu __diagused, int ri, struct pmc *pm)
 			DELAY(1);
 		}
 	}
+	if ((pm->pm_flags & PMC_F_LBR) != 0)
+		amd_lbr_rate_stop(cpu, pm);
 
 	return (0);
 }
@@ -1147,6 +1169,10 @@ amd_intr_v2(struct trapframe *tf)
 		}
 
 		retval = 1;
+		/* A concurrent observation must discard any window spanning this PMI. */
+		if ((pm->pm_flags & PMC_F_LBR) != 0 &&
+		    pm->pm_md.pm_amd.pm_amd_lbr_target_hz != 0)
+			atomic_add_int(&pac->pc_lbr_rate_sequence, 1);
 
 		if (pm->pm_state != PMC_STATE_RUNNING)
 			continue;
@@ -1783,6 +1809,12 @@ pmc_amd_initialize(void)
 	pcd->pcd_pcpu_fini	= amd_pcpu_fini;
 	pcd->pcd_pcpu_init	= amd_pcpu_init;
 	pcd->pcd_read_pmc	= amd_read_pmc;
+	if (amd_lbr_depth != 0) {
+		pcd->pcd_thread_extra_size = sizeof(struct amd_lbr_rate_window);
+		pcd->pcd_thread_extra_rows = 1;
+		pcd->pcd_save_thread_extra = amd_lbr_rate_save;
+		pcd->pcd_restore_thread_extra = amd_lbr_rate_restore;
+	}
 	pcd->pcd_sampling_paired = amd_lbr_sampling_paired;
 	pcd->pcd_read_sampling = amd_lbr_read_sampling;
 	pcd->pcd_write_sampling = amd_lbr_write_sampling;

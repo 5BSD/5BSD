@@ -13,11 +13,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <dev/hwpmc/hwpmc_ibs_rate.h>
+#include <dev/hwpmc/hwpmc_lbr_rate.h>
 #define MSR_DEBUGCTLMSR 0x1d9
 struct pmc {
  unsigned pm_flags;
  enum pmc_mode mode;
- struct { struct { unsigned pm_amd_lbr_select; } pm_amd; } pm_md;
+ struct { struct { unsigned pm_amd_lbr_select, pm_amd_lbr_target_hz; uint64_t pm_amd_lbr_min_period; } pm_amd; } pm_md;
 };
 #define PMC_TO_MODE(p) ((p)->mode)
 struct pmc_hw { struct pmc *phw_pmc; };
@@ -26,13 +27,23 @@ struct amd_cpu {
  volatile bool pc_lbr_running;
  uint64_t pc_lbr_debugctl, pc_lbr_select, pc_lbr_extn;
  uint64_t pc_lbr_period, pc_lbr_nextperiod;
+ struct amd_lbr_rate_window pc_lbr_rate;
+ volatile unsigned pc_lbr_rate_busy, pc_lbr_rate_sequence;
 };
 static struct pmc_hw row;
 static struct amd_cpu state = { .pc_amdpmcs = &row }, *amd_pcpu[] = { &state };
 static unsigned amd_lbr_depth, writes, reset_writes;
 static uint8_t pmc_system_switch_active;
 #define DPCPU_SET(name, value) ((name) = (value))
-static uint64_t debugctl, selectctl, extn, status, branches[64];
+static uint64_t debugctl, selectctl, extn, status, global_status, branches[64];
+static uint64_t mock_now, mock_clock_hz = 1000000, mock_clock_epoch = 2;
+static bool mock_clock_valid = true;
+static bool amd_lbr_rate_clock_snapshot(uint64_t *frequency, uint64_t *epoch, uint64_t *now)
+{ *frequency = mock_clock_hz; *epoch = mock_clock_epoch; *now = mock_now; return mock_clock_valid; }
+#define atomic_cmpset_acq_int(p, old, value) __sync_bool_compare_and_swap((p), (old), (value))
+#define atomic_load_acq_int(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define atomic_store_rel_int(p, value) __atomic_store_n((p), (value), __ATOMIC_RELEASE)
+#define atomic_add_int(p, value) __atomic_fetch_add((p), (value), __ATOMIC_SEQ_CST)
 static bool check_reset;
 static uint64_t *reg(unsigned msr)
 {
@@ -40,6 +51,7 @@ static uint64_t *reg(unsigned msr)
  if (msr == AMD_LBR_SELECT) return &selectctl;
  if (msr == AMD_DEBUG_EXTN_CTL) return &extn;
  if (msr == AMD_PMC_GLOBAL_STATUS_CLR) return &status;
+ if (msr == AMD_PMC_GLOBAL_STATUS) return &global_status;
  assert(msr >= AMD_LBR_FROM && msr < AMD_LBR_FROM + 2 * amd_lbr_depth);
  return &branches[msr - AMD_LBR_FROM];
 }
@@ -117,6 +129,37 @@ int main(void)
  struct pmc pm = { .pm_flags = PMC_F_LBR, .mode = PMC_MODE_SS };
  rate_windows();
  pmc_value_t remaining, period, next;
+ /* Real switch helpers preserve only active slices for the owning thread. */
+ struct amd_lbr_rate_window saved = {0}, other_history = {0};
+ pm.pm_md.pm_amd.pm_amd_lbr_target_hz = 100;
+ pm.pm_md.pm_amd.pm_amd_lbr_min_period = 4096;
+ state.pc_lbr_period = 100000; mock_counter = 100000; mock_now = 1000;
+ amd_lbr_rate_start(0, &pm);
+ mock_counter = 90000; mock_now = 6000; amd_lbr_rate_stop(0, &pm);
+ amd_lbr_rate_save(0, 0, &pm, &saved);
+ assert(saved.valid && saved.elapsed == 5000 && saved.events == 10000);
+ state.pc_lbr_rate = (struct amd_lbr_rate_window){0};
+ /* A second thread has independent counts and cannot change the first. */
+ mock_counter = 100000; mock_now = 7000; amd_lbr_rate_start(0, &pm);
+ mock_counter = 99900; mock_now = 12000; amd_lbr_rate_stop(0, &pm);
+ amd_lbr_rate_save(0, 0, &pm, &other_history);
+ assert(other_history.events == 100 && saved.events == 10000);
+ amd_lbr_rate_restore(0, 0, &pm, &saved);
+ mock_counter = 90000; mock_now = 500000; amd_lbr_rate_start(0, &pm);
+ mock_counter = 79992; mock_now = 505000; amd_lbr_rate_stop(0, &pm);
+ assert(state.pc_lbr_rate.candidate == 90001);
+ /* A pending PMI or an interrupt racing an observation invalidates history. */
+ global_status = 1; mock_now++; amd_lbr_rate_start(0, &pm);
+ assert(!state.pc_lbr_rate.valid); global_status = 0;
+ mock_counter = 100000; mock_now++; amd_lbr_rate_start(0, &pm);
+ state.pc_lbr_rate_sequence++; mock_counter = 90000; mock_now += 5000;
+ amd_lbr_rate_stop(0, &pm); assert(!state.pc_lbr_rate.valid);
+ mock_clock_valid = false; mock_now++; amd_lbr_rate_start(0, &pm);
+ assert(!state.pc_lbr_rate.valid); mock_clock_valid = true;
+ state.pc_lbr_rate_busy = 1; saved.valid = true;
+ amd_lbr_rate_save(0, 0, &pm, &saved); assert(!saved.valid);
+ state.pc_lbr_rate_busy = 0;
+ pm.pm_md.pm_amd.pm_amd_lbr_target_hz = 0;
  assert(amd_lbr_sampling_paired(&pm));
  assert(amd_lbr_set_period(0, &pm, AMD_LBR_PERIOD_MAX) == 0);
  assert(amd_lbr_set_period(0, &pm, AMD_LBR_PERIOD_MAX + 1) == EINVAL);
