@@ -13,6 +13,8 @@
 #include <sys/uio.h>
 #include <sys/user.h>
 
+#include <netinet/in.h>
+
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -414,7 +416,10 @@ ATF_TC_BODY(at_desc_bad_fd, tc)
  * which leaves the page mapped read-only, so the copyout of the descriptor
  * takes a write fault.  The kernel used to do that copyout with the prison
  * mutex held, which a WITNESS kernel reports as "Kernel page fault with the
- * following non-sleepable locks held" and panics.
+ * following non-sleepable locks held" and panics.  These cases detect that
+ * only on a WITNESS kernel: without WITNESS the copy-on-write fault usually
+ * completes without sleeping, and they pass on the defective kernel too.
+ * Now the copyout runs after the jail locks are released.
  */
 static int *
 cow_desc_word(void)
@@ -518,10 +523,19 @@ ATF_TC_BODY(set_own_desc_faulting_word, tc)
 	ATF_REQUIRE_ERRNO(ENOENT, name_jid("jaildesc_own_fault") == -1);
 }
 
-ATF_TC(set_get_desc_faulting_word);
+ATF_TC_WITH_CLEANUP(set_get_desc_faulting_word);
 ATF_TC_HEAD(set_get_desc_faulting_word, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_CLEANUP(set_get_desc_faulting_word, tc)
+{
+	int jid;
+
+	/* Only the persistent jail with a non-owning descriptor can remain. */
+	jid = name_jid("jaildesc_get_fault_c");
+	if (jid > 0)
+		(void)jail_remove(jid);
 }
 ATF_TC_BODY(set_get_desc_faulting_word, tc)
 {
@@ -596,6 +610,103 @@ ATF_TC_BODY(set_attach_desc_faulting_word, tc)
 	ATF_REQUIRE_ERRNO(ENOENT, name_jid("jaildesc_attach_fault") == -1);
 }
 
+/*
+ * The descriptor word is also read by the option copyin, so an unmapped word
+ * fails the call with EFAULT before anything is created.  A read-only word
+ * passes the copyin and fails only the copyout, after the jail is created or
+ * attached.  jail_set(2) then succeeds and leaves the descriptor installed
+ * but unnamed (an owning one lives until exit or closefrom); unlike
+ * jail_get(2) it cannot fail at that point, because closing an owning
+ * descriptor would remove the jail it just created or attached to.
+ */
+ATF_TC(set_desc_word_unwritable);
+ATF_TC_HEAD(set_desc_word_unwritable, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(set_desc_word_unwritable, tc)
+{
+	int *descp, jid;
+
+	descp = mmap(NULL, getpagesize(), PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	ATF_REQUIRE_MSG(descp != MAP_FAILED, "mmap: %s", strerror(errno));
+	*descp = -1;
+
+	ATF_REQUIRE(mprotect(descp, getpagesize(), PROT_NONE) == 0);
+	ATF_REQUIRE_ERRNO(EFAULT, set_desc_word("jaildesc_unwritable",
+	    descp, JAIL_CREATE | JAIL_OWN_DESC) == -1);
+	ATF_REQUIRE_ERRNO(ENOENT, name_jid("jaildesc_unwritable") == -1);
+
+	ATF_REQUIRE(mprotect(descp, getpagesize(), PROT_READ) == 0);
+	jid = set_desc_word("jaildesc_unwritable", descp,
+	    JAIL_CREATE | JAIL_OWN_DESC);
+	ATF_REQUIRE_MSG(jid > 0, "jail_set: %s", strerror(errno));
+	ATF_REQUIRE_EQ(*descp, -1);
+	ATF_REQUIRE_EQ(name_jid("jaildesc_unwritable"), jid);
+	/* The test process's exit closes the unnamed owning descriptor. */
+}
+
+/*
+ * security.jail.list copies out under allprison_lock, so it wires the old
+ * buffer first.  Read the list into a buffer on copy-on-write pages and find
+ * a jail in it.
+ */
+ATF_TC(jail_list_sysctl);
+ATF_TC_HEAD(jail_list_sysctl, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(jail_list_sysctl, tc)
+{
+	struct xprison *xp;
+	char *buf, *p;
+	size_t len, maplen;
+	pid_t pid;
+	int jd, jid, status;
+
+	jd = create_jail("jaildesc_list");
+	jid = desc_jid(jd);
+	ATF_REQUIRE_MSG(jid > 0, "jail_get: %s", strerror(errno));
+
+	for (;;) {
+		ATF_REQUIRE_MSG(sysctlbyname("security.jail.list", NULL, &len,
+		    NULL, 0) == 0, "sysctl: %s", strerror(errno));
+		maplen = roundup2(len, getpagesize());
+		buf = mmap(NULL, maplen, PROT_READ | PROT_WRITE,
+		    MAP_ANON | MAP_PRIVATE, -1, 0);
+		ATF_REQUIRE_MSG(buf != MAP_FAILED, "mmap: %s",
+		    strerror(errno));
+		memset(buf, 0, maplen);
+		pid = fork();
+		ATF_REQUIRE_MSG(pid >= 0, "fork: %s", strerror(errno));
+		if (pid == 0)
+			_exit(0);
+		ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
+		len = maplen;
+		if (sysctlbyname("security.jail.list", buf, &len, NULL,
+		    0) == 0)
+			break;
+		/* The list grew between the two calls. */
+		ATF_REQUIRE_MSG(errno == ENOMEM, "sysctl: %s", strerror(errno));
+		ATF_REQUIRE(munmap(buf, maplen) == 0);
+	}
+
+	for (p = buf; p < buf + len;) {
+		xp = (struct xprison *)(void *)p;
+		ATF_REQUIRE_EQ(xp->pr_version, XPRISON_VERSION);
+		if (xp->pr_id == jid) {
+			ATF_REQUIRE_STREQ(xp->pr_name, "jaildesc_list");
+			break;
+		}
+		p += sizeof(*xp) + xp->pr_ip4s * sizeof(struct in_addr) +
+		    xp->pr_ip6s * sizeof(struct in6_addr);
+	}
+	ATF_REQUIRE_MSG(p < buf + len, "jail %d not in security.jail.list",
+	    jid);
+	ATF_REQUIRE_MSG(close(jd) == 0, "close: %s", strerror(errno));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, get_invalid_base_descriptor);
@@ -608,6 +719,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, set_own_desc_faulting_word);
 	ATF_TP_ADD_TC(tp, set_get_desc_faulting_word);
 	ATF_TP_ADD_TC(tp, set_attach_desc_faulting_word);
+	ATF_TP_ADD_TC(tp, set_desc_word_unwritable);
+	ATF_TP_ADD_TC(tp, jail_list_sysctl);
 
 	return (atf_no_error());
 }
