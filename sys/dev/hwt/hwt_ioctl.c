@@ -305,13 +305,8 @@ hwt_ioctl_alloc_mode_cpu(struct thread *td, struct hwt_owner *ho,
 		return (error);
 
 	CPU_FOREACH_ISSET(cpu_id, &cpu_map) {
-#if 0
-		/* TODO: Check if the owner have this cpu configured already. */
-		ctx = hwt_owner_lookup_ctx_by_cpu(ho, halloc->cpu);
-		if (ctx)
-			return (EEXIST);
-#endif
-
+		if (cpu_id > mp_maxid || CPU_ABSENT(cpu_id))
+			return (EINVAL);
 		cpu_count++;
 	}
 

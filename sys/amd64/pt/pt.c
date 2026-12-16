@@ -1119,12 +1119,12 @@ pt_init(void)
 		printf("pt: unable to register hwt backend, error %d\n", error);
 		return (error);
 	}
-	pt_pcpu = mallocarray(mp_ncpus, sizeof(struct pt_cpu), M_PT,
+	pt_pcpu = mallocarray(mp_maxid + 1, sizeof(struct pt_cpu), M_PT,
 	    M_ZERO | M_WAITOK);
-	pt_pcpu_ctx = mallocarray(mp_ncpus, sizeof(struct pt_ctx), M_PT,
+	pt_pcpu_ctx = mallocarray(mp_maxid + 1, sizeof(struct pt_ctx), M_PT,
 	    M_ZERO | M_WAITOK);
 
-	for (i = 0; i < mp_ncpus; i++) {
+	for (i = 0; i <= mp_maxid; i++) {
 		error = swi_add(&clk_intr_event, "pt", pt_send_buffer_record,
 		    &pt_pcpu[i], SWI_CLOCK, INTR_MPSAFE,
 		    &pt_pcpu[i].swi_cookie);
@@ -1146,7 +1146,7 @@ err:
 	nmi_remove_handler(pt_topa_intr);
 	hwt_backend_unregister(&backend);
 
-	for (i = 0; i < mp_ncpus; i++) {
+	for (i = 0; i <= mp_maxid; i++) {
 		if (pt_pcpu[i].swi_cookie != 0)
 			swi_remove(pt_pcpu[i].swi_cookie);
 	}
@@ -1223,7 +1223,7 @@ pt_deinit(void)
 	lapic_disable_pcint();
 	hwt_backend_unregister(&backend);
 
-	for (i = 0; i < mp_ncpus; i++) {
+	for (i = 0; i <= mp_maxid; i++) {
 		cpu = &pt_pcpu[i];
 		swi_remove(cpu->swi_cookie);
 	}
