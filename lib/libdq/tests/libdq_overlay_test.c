@@ -3871,9 +3871,14 @@ race_thread(void *arg)
 			bad++;
 			continue;
 		}
+		/* At once: the object must be known when its first op lands. */
+		if (flock(dirfd(d), LOCK_SH) != 0)
+			bad++;
+		errno = 0;
 		while ((de = readdir(d)) != NULL)
 			;
-		(void)flock(dirfd(d), LOCK_SH);
+		if (errno != 0)
+			bad++;
 		closedir(d);
 	}
 	return ((void *)bad);
@@ -3898,9 +3903,11 @@ c_close_race(struct fx *f, struct cres *r)
 	VAL(r, n);
 }
 
-CASE_BEGIN(served_dir_close_race, "review 1 M5: four threads open, list, "
-    "lock and close one served directory 200 times each: every open "
-    "succeeds and the controller keeps serving")
+CASE_BEGIN(served_dir_close_race, "review 1 M5: four threads open, lock, "
+    "list and close one served directory 200 times each: every operation "
+    "succeeds (an object is known before its first operation lands, and "
+    "its CLOSE does not free it under another worker) and the controller "
+    "keeps serving")
 {
 	struct fx f;
 	struct cres r;
@@ -3917,7 +3924,7 @@ CASE_BEGIN(served_dir_close_race, "review 1 M5: four threads open, list, "
 	lw_file(&f, "a", 0644, 0, "a\n");
 	fx_ctl(&f, 0, 0, 0);
 	ATF_REQUIRE_EQ(0, fx_run(&f, c_close_race, &r));
-	ATF_CHECK_EQ_MSG(0, r.v[0], "%jd opens failed", (intmax_t)r.v[0]);
+	ATF_CHECK_EQ_MSG(0, r.v[0], "%jd operations failed", (intmax_t)r.v[0]);
 	ATF_REQUIRE_EQ(0, fx_run(&f, c_read, &r));
 	ATF_CHECK_STREQ("a\n", r.s[0]);
 	fx_ctl_done(&f);

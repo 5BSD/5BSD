@@ -887,8 +887,7 @@ ovl_obj_find(struct dq_overlay *o, uint64_t id)
 }
 
 static struct ovl_obj *
-ovl_obj_add(struct dq_overlay *o, uint64_t id, const char *vpath,
-    const struct dq_ident_file *ident)
+ovl_obj_alloc(const char *vpath, const struct dq_ident_file *ident)
 {
 	struct ovl_obj *ob;
 
@@ -897,11 +896,22 @@ ovl_obj_add(struct dq_overlay *o, uint64_t id, const char *vpath,
 		free(ob);
 		return (NULL);
 	}
-	ob->ob_id = id;
 	ob->ob_ident = *ident;
 	ob->ob_lockfd = -1;
 	atomic_init(&ob->ob_refs, 1);	/* the list's */
 	pthread_mutex_init(&ob->ob_mtx, NULL);
+	return (ob);
+}
+
+static struct ovl_obj *
+ovl_obj_add(struct dq_overlay *o, uint64_t id, const char *vpath,
+    const struct dq_ident_file *ident)
+{
+	struct ovl_obj *ob;
+
+	if ((ob = ovl_obj_alloc(vpath, ident)) == NULL)
+		return (NULL);
+	ob->ob_id = id;
 	pthread_mutex_lock(&o->o_objlock);
 	LIST_INSERT_HEAD(&o->o_objs, ob, ob_link);
 	pthread_mutex_unlock(&o->o_objlock);
@@ -967,6 +977,7 @@ ovl_reply_dir(struct ovl_ctx *c, const char *vpath, const struct ovl_node *n)
 	struct dq_overlay *o = c->c_o;
 	struct dq_ident_file *ident;
 	struct dq_policy pol;
+	struct ovl_obj *ob;
 	uint64_t id;
 	int error;
 
@@ -980,16 +991,32 @@ ovl_reply_dir(struct ovl_ctx *c, const char *vpath, const struct ovl_node *n)
 		    EIO));
 	}
 	ovl_dir_policy(&pol);
+	ob = ovl_obj_alloc(vpath, ident);
+	if (ob == NULL) {
+		free(ident);
+		return (dq_reply_resolve_errno(o->o_q, c->c_ev->de_id, EIO));
+	}
+	/*
+	 * In the table before any worker can see an operation on it: the
+	 * requester may use the descriptor as soon as the reply lands, and
+	 * another worker then looks the object up (an operation on an
+	 * object not yet added was answered EIO).
+	 */
 	id = 0;
+	pthread_mutex_lock(&o->o_objlock);
 	if (dq_reply_resolve_fd(o->o_q, c->c_ev->de_id, DQ_KIND_DIR, 0, ident,
 	    &pol, &id, NULL) != 0) {
 		error = errno;
+		pthread_mutex_unlock(&o->o_objlock);
+		ovl_obj_rele(ob);
 		free(ident);
 		if (error == ESRCH)
 			return (0);
 		return (dq_reply_resolve_errno(o->o_q, c->c_ev->de_id, EIO));
 	}
-	(void)ovl_obj_add(o, id, vpath, ident);
+	ob->ob_id = id;
+	LIST_INSERT_HEAD(&o->o_objs, ob, ob_link);
+	pthread_mutex_unlock(&o->o_objlock);
 	free(ident);
 	return (0);
 }
