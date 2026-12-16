@@ -271,7 +271,8 @@ thread_create(struct thread *td, struct rtprio *rtp,
 	PROC_UNLOCK(p);
 #ifdef	HWPMC_HOOKS
 	if (PMC_PROC_IS_USING_PMCS(p))
-		PMC_CALL_HOOK(newtd, PMC_FN_THR_CREATE, NULL);
+		/* The thread is not runnable; permit descriptor allocation to wait. */
+		PMC_CALL_HOOK_X(newtd, PMC_FN_THR_CREATE, NULL);
 	else if (PMC_SYSTEM_SAMPLING_ACTIVE())
 		PMC_CALL_HOOK_UNLOCKED(newtd, PMC_FN_THR_CREATE_LOG, NULL);
 #endif

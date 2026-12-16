@@ -44,6 +44,7 @@
 #include <strings.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <stdint.h>
 
 #include <machine/pmc_mdep.h>
 
@@ -75,6 +76,10 @@
  * performance critical paths.
  */
 
+/* Adding a parsed event must not enlarge the caller-owned public union. */
+_Static_assert(sizeof(struct pmclog_ev_map_in_ext) <=
+    sizeof(struct pmclog_ev_initialize), "extended map changes pmclog ABI");
+
 #define	PMCLOG_HEADER_FROM_SAVED_STATE(PS)				\
 	(* ((uint32_t *) &(PS)->ps_saved))
 
@@ -100,8 +105,79 @@
  * not be enough to complete a event record.
  */
 
+/* Reject impossible lengths before copying any record into the saved union. */
+static bool
+pmclog_header_valid(uint32_t header, size_t capacity)
+{
+ size_t len = PMCLOG_HEADER_TO_LENGTH(header);
+ return (PMCLOG_HEADER_CHECK_MAGIC(header) &&
+     len >= sizeof(struct pmclog_header) && len <= capacity && (len & 3) == 0);
+}
+
+/* Validate each known record before consuming its typed fields. */
+static bool
+pmclog_record_valid(const struct pmclog_header *header, size_t len)
+{
+ const unsigned char *bytes = (const unsigned char *)header;
+ size_t expected, offset = 0;
+ unsigned type = PMCLOG_HEADER_TO_TYPE(header->pl_header);
+
+ switch (type) {
+ case PMCLOG_TYPE_CALLCHAIN:
+  offset = offsetof(struct pmclog_callchain, pl_pc);
+  return (len >= offset && (len - offset) % sizeof(uintfptr_t) == 0 &&
+      (len - offset) / sizeof(uintfptr_t) <= PMC_CALLCHAIN_DEPTH_MAX);
+ case PMCLOG_TYPE_CLOSELOG: expected = sizeof(struct pmclog_closelog); break;
+ case PMCLOG_TYPE_DROPNOTIFY: expected = sizeof(struct pmclog_dropnotify); break;
+ case PMCLOG_TYPE_INITIALIZE:
+  expected = sizeof(struct pmclog_initialize);
+  if (len != roundup2(expected, 4)) return (false);
+  return (memchr(bytes + offsetof(struct pmclog_initialize, pl_cpuid), 0,
+      PMC_CPUID_LEN) != NULL);
+ case PMCLOG_TYPE_PMCALLOCATE: expected = sizeof(struct pmclog_pmcallocate); break;
+ case PMCLOG_TYPE_PMCALLOCATEDYN:
+  expected = sizeof(struct pmclog_pmcallocatedyn);
+  if (len != roundup2(expected, 4)) return (false);
+  return (memchr(bytes + offsetof(struct pmclog_pmcallocatedyn, pl_evname), 0,
+      PMC_NAME_MAX) != NULL);
+ case PMCLOG_TYPE_MAP_IN:
+  expected = sizeof(struct pmclog_map_in); offset = offsetof(struct pmclog_map_in, pl_pathname); break;
+ case PMCLOG_TYPE_MAP_IN_EXT:
+  expected = sizeof(struct pmclog_map_in_ext); offset = offsetof(struct pmclog_map_in_ext, pl_pathname); break;
+ case PMCLOG_TYPE_PMCATTACH:
+  expected = sizeof(struct pmclog_pmcattach); offset = offsetof(struct pmclog_pmcattach, pl_pathname); break;
+ case PMCLOG_TYPE_PROCEXEC:
+  expected = sizeof(struct pmclog_procexec); offset = offsetof(struct pmclog_procexec, pl_pathname); break;
+ case PMCLOG_TYPE_MAP_OUT: expected = sizeof(struct pmclog_map_out); break;
+ case PMCLOG_TYPE_PMCDETACH: expected = sizeof(struct pmclog_pmcdetach); break;
+ case PMCLOG_TYPE_PROCCSW: expected = sizeof(struct pmclog_proccsw); break;
+ case PMCLOG_TYPE_PROCEXIT: expected = sizeof(struct pmclog_procexit); break;
+ case PMCLOG_TYPE_PROCFORK: expected = sizeof(struct pmclog_procfork); break;
+ case PMCLOG_TYPE_SYSEXIT: expected = sizeof(struct pmclog_sysexit); break;
+ case PMCLOG_TYPE_USERDATA: expected = sizeof(struct pmclog_userdata); break;
+ case PMCLOG_TYPE_THR_CREATE:
+  expected = sizeof(struct pmclog_threadcreate);
+  if (len != roundup2(expected, 4)) return (false);
+  return (memchr(bytes + offsetof(struct pmclog_threadcreate, pl_tdname), 0,
+      MAXCOMLEN + 1) != NULL);
+ case PMCLOG_TYPE_THR_EXIT: expected = sizeof(struct pmclog_threadexit); break;
+ case PMCLOG_TYPE_PROC_CREATE:
+  expected = sizeof(struct pmclog_proccreate);
+  if (len != roundup2(expected, 4)) return (false);
+  return (memchr(bytes + offsetof(struct pmclog_proccreate, pl_pcomm), 0,
+      MAXCOMLEN + 1) != NULL);
+ case PMCLOG_TYPE_SAMPLE_STATS: expected = sizeof(struct pmclog_sample_stats); break;
+ case PMCLOG_TYPE_SAMPLE_GAP: expected = sizeof(struct pmclog_sample_gap); break;
+ default: return (false);
+ }
+ if (offset != 0)
+  return (len > offset && len <= roundup2(expected, 4) &&
+      memchr(bytes + offset, 0, len - offset) != NULL);
+ return (len == roundup2(expected, 4));
+}
+
 static enum pmclog_parser_state
-pmclog_get_record(struct pmclog_parse_state *ps, char **data, ssize_t *len)
+pmclog_get_record(struct pmclog_parse_state *ps, char **data, size_t *len)
 {
 	int avail, copylen, recordsize, used;
 	uint32_t h;
@@ -150,7 +226,7 @@ pmclog_get_record(struct pmclog_parse_state *ps, char **data, ssize_t *len)
 		h = PMCLOG_HEADER_FROM_SAVED_STATE(ps);
 		recordsize = PMCLOG_HEADER_TO_LENGTH(h);
 
-		if (recordsize <= 0)
+		if (!pmclog_header_valid(h, sizeof(ps->ps_saved)))
 			goto error;
 
 		if (recordsize <= avail) { /* full record available */
@@ -213,7 +289,7 @@ pmclog_get_record(struct pmclog_parse_state *ps, char **data, ssize_t *len)
 		h = PMCLOG_HEADER_FROM_SAVED_STATE(ps);
 		recordsize = PMCLOG_HEADER_TO_LENGTH(h);
 
-		if (recordsize <= 0)
+		if (!pmclog_header_valid(h, sizeof(ps->ps_saved)))
 			goto error;
 
 		if (avail + ps->ps_svcount < recordsize) {
@@ -251,11 +327,12 @@ pmclog_get_record(struct pmclog_parse_state *ps, char **data, ssize_t *len)
  */
 
 static int
-pmclog_get_event(void *cookie, char **data, ssize_t *len,
+pmclog_get_event(void *cookie, char **data, size_t *len,
     struct pmclog_ev *ev)
 {
 	int evlen, pathlen;
-	uint32_t h, *le, npc;
+	uint64_t map_start, map_end;
+	uint32_t h, *le, npc, reserved;
 	enum pmclog_parser_state e;
 	struct pmclog_parse_state *ps;
 	struct pmclog_header *ph;
@@ -280,8 +357,9 @@ pmclog_get_event(void *cookie, char **data, ssize_t *len,
 	ph = (struct pmclog_header *)(uintptr_t)le;
 
 	h = ph->pl_header;
-	if (!PMCLOG_HEADER_CHECK_MAGIC(h)) {
-		printf("bad magic\n");
+	if (!pmclog_header_valid(h, sizeof(ps->ps_saved)) ||
+	    !pmclog_record_valid(ph, PMCLOG_HEADER_TO_LENGTH(h))) {
+		printf("invalid log record\n");
 		ps->ps_state = PL_STATE_ERROR;
 		ev->pl_state = PMCLOG_ERROR;
 		return -1;
@@ -319,6 +397,22 @@ pmclog_get_event(void *cookie, char **data, ssize_t *len,
 	case PMCLOG_TYPE_CLOSELOG:
 		ev->pl_state = PMCLOG_EOF;
 		return (-1);
+	case PMCLOG_TYPE_SAMPLE_STATS:
+		if (evlen != sizeof(struct pmclog_sample_stats))
+			goto error;
+		PMCLOG_READ32(le, ev->pl_u.pl_stats.pl_pmcid);
+		PMCLOG_READ32(le, reserved);
+		if (reserved != 0)
+			goto error;
+		PMCLOG_READ64(le, ev->pl_u.pl_stats.pl_rate_throttles);
+		break;
+	case PMCLOG_TYPE_SAMPLE_GAP:
+		PMCLOG_READ32(le, ev->pl_u.pl_gap.pl_pmcid);
+		PMCLOG_READ32(le, ev->pl_u.pl_gap.pl_reasons);
+		if (ev->pl_u.pl_gap.pl_reasons == 0 ||
+		    (ev->pl_u.pl_gap.pl_reasons & ~PMCLOG_GAP_KNOWN) != 0)
+			goto error;
+		break;
 	case PMCLOG_TYPE_DROPNOTIFY:
 		/* nothing to do */
 		break;
@@ -328,7 +422,6 @@ pmclog_get_event(void *cookie, char **data, ssize_t *len,
 		PMCLOG_READ64(le,ev->pl_u.pl_i.pl_tsc_freq);
 		memcpy(&ev->pl_u.pl_i.pl_ts, le, sizeof(struct timespec));
 		le += sizeof(struct timespec)/4;
-		PMCLOG_READSTRING(le, ev->pl_u.pl_i.pl_cpuid, PMC_CPUID_LEN);
 		memcpy(ev->pl_u.pl_i.pl_cpuid, le, PMC_CPUID_LEN);
 		ps->ps_cpuid = strdup(ev->pl_u.pl_i.pl_cpuid);
 		ps->ps_version = ev->pl_u.pl_i.pl_version;
@@ -341,6 +434,27 @@ pmclog_get_event(void *cookie, char **data, ssize_t *len,
 		PMCLOG_READ32(le,ev->pl_u.pl_mi.pl_u);
 		PMCLOG_READADDR(le,ev->pl_u.pl_mi.pl_start);
 		PMCLOG_READSTRING(le, ev->pl_u.pl_mi.pl_pathname, pathlen);
+		break;
+	case PMCLOG_TYPE_MAP_IN_EXT:
+		PMCLOG_GET_PATHLEN(pathlen, evlen, pmclog_map_in_ext);
+		if (pathlen == 0 || memchr((char *)ph +
+		    offsetof(struct pmclog_map_in_ext, pl_pathname), 0, pathlen) == NULL)
+			goto error;
+		PMCLOG_READ32(le, ev->pl_u.pl_mix.pl_pid);
+		PMCLOG_READ32(le, ev->pl_u.pl_mix.pl_pageshift);
+		PMCLOG_READ64(le, map_start);
+		PMCLOG_READ64(le, map_end);
+		if (map_start > UINTPTR_MAX || map_end > UINTPTR_MAX)
+			goto error;
+		ev->pl_u.pl_mix.pl_start = map_start;
+		ev->pl_u.pl_mix.pl_end = map_end;
+		PMCLOG_READ64(le, ev->pl_u.pl_mix.pl_offset);
+		if (ev->pl_u.pl_mix.pl_end <= ev->pl_u.pl_mix.pl_start ||
+		    ev->pl_u.pl_mix.pl_offset > UINT64_MAX -
+		    (ev->pl_u.pl_mix.pl_end - ev->pl_u.pl_mix.pl_start) ||
+		    ev->pl_u.pl_mix.pl_pageshift >= 64)
+			goto error;
+		PMCLOG_READSTRING(le, ev->pl_u.pl_mix.pl_pathname, pathlen);
 		break;
 	case PMCLOG_TYPE_MAP_OUT:
 		PMCLOG_READ32(le,ev->pl_u.pl_mo.pl_pid);

@@ -22,6 +22,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+int cmd_capture(int, char **, bool);
+bool sample_is_amd(void);
+const char *sample_default_backend(unsigned, const char *, bool, bool);
+
 /*
  * PT backend per-CPU configuration.
  *
@@ -528,5 +532,11 @@ int	 cmd_decode(int argc, char **argv);
 size_t	 parse_size(const char *s);
 const char *elf_strptr_safe(Elf *elf, size_t link, size_t off);
 const char *process_name(pid_t pid, char *buf, size_t bufsz);
+
+void sample_list(bool json);
+int cmd_sample(int argc, char **argv);
+int cmd_sample_capture(int argc, char **argv, int *log_fd);
+int cmd_sample_decode(int argc, char **argv);
+int sample_decode_fd(int fd, bool metadata, bool json);
 
 #endif /* !BSDTRACE_H */

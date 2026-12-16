@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:amd64_generic_kernel.bzl", "amd64_generic_kernel_objects")
+load("@rules_cc//cc:defs.bzl", "cc_library")
 amd64_generic_kernel_objects(name = "generic_busdma", srcs = ["busdma_bounce.c", "busdma_machdep.c"],
     deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers",
         "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/kern:busdma_bounce_implementation",
@@ -54,8 +55,10 @@ amd64_generic_kernel_objects(name = "generic_x86_core_sdt_machdep", srcs = ["sdt
 amd64_generic_kernel_objects(name = "generic_x86_core_stack_machdep", srcs = ["stack_machdep.c"],
     deps = ["//sys/vm:x86_core_kernel_stack_machdep_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:x86_core_kernel_opt_stack_header"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+cc_library(name = "tsc_frequency_headers", hdrs = ["tsc_frequency_runtime.h"],
+    visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
 amd64_generic_kernel_objects(name = "generic_x86_core_tsc", srcs = ["tsc.c"],
-    deps = ["//sys/contrib/dev/acpica/include:x86_core_kernel_tsc_headers", "//sys/dev/acpica:x86_core_kernel_tsc_headers", "//sys/kern:bus_if_headers", "//sys/kern:cpufreq_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:x86_core_kernel_opt_acpi_header", "//sys/amd64/conf:x86_core_kernel_opt_clock_header"],
+    deps = [":tsc_frequency_headers", "//sys/contrib/dev/acpica/include:x86_core_kernel_tsc_headers", "//sys/dev/acpica:x86_core_kernel_tsc_headers", "//sys/kern:bus_if_headers", "//sys/kern:cpufreq_if_headers", "//sys/kern:device_if_headers", "//sys/amd64/conf:x86_core_kernel_opt_acpi_header", "//sys/amd64/conf:x86_core_kernel_opt_clock_header"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_x86_core_ucode", srcs = ["ucode.c"],
     deps = ["//sys/vm:x86_core_kernel_ucode_headers", "//sys/kern:bus_if_headers", "//sys/kern:device_if_headers"],

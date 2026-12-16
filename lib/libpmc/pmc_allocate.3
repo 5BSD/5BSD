@@ -26,7 +26,8 @@
 .Os
 .Sh NAME
 .Nm pmc_allocate ,
-.Nm pmc_release
+.Nm pmc_release ,
+.Nm pmc_release_with_stats
 .Nd allocate and free performance monitoring counters
 .Sh LIBRARY
 .Lb libpmc
@@ -43,6 +44,8 @@
 .Fc
 .Ft int
 .Fn pmc_release "pmc_id_t pmc"
+.Ft int
+.Fn pmc_release_with_stats "pmc_id_t pmc" "uint64_t *rate_throttles"
 .Sh DESCRIPTION
 Function
 .Fn pmc_allocate
@@ -84,6 +87,17 @@ Mode specific modifiers may be specified using argument
 .Fa flags .
 The flags supported at PMC allocation time are:
 .Bl -tag -width ".Dv PMC_F_LOG_PROCEXIT" -compact
+.It Dv PMC_F_LBR
+Capture AMD LBR v2 branch snapshots in multipart log records.
+Requires a privileged, non-jailed caller, process- or system-scope sampling mode,
+a user-only AMD core event, LBR v2 with PMI freeze, and an adequate
+.Va kern.hwpmc.callchaindepth .
+Only core row zero is eligible; the usual PMC ownership rules reserve it.
+The driver suppresses kernel and far branches and clears the history
+on each scheduling interval.
+This flag cannot be combined with call-chain collection.
+Records contain raw FROM/TO MSR pairs in newest-first order and are not
+a continuous execution trace.
 .It Dv PMC_F_DESCENDANTS
 For process-scope PMCs, automatically track descendants of attached
 processes.
@@ -128,6 +142,21 @@ Function
 .Fn pmc_release
 releases the PMC denoted by argument
 .Fa pmcid .
+.Pp
+Function
+.Fn pmc_release_with_stats
+performs the same release and returns the PMC's final lifetime rate-throttle
+count through
+.Fa rate_throttles .
+The count is read after hardware and queued references have drained and
+saturates at the maximum unsigned 64-bit value.
+It counts throttle pauses and deferred starts, not missed samples.
+A null output pointer is rejected before releasing the PMC.
+On error the output is unchanged.
+This operation requires a supporting kernel; no fallback is performed by the
+library.
+As with other system calls that return data after performing an operation,
+a kernel copyout error can occur after the PMC has already been released.
 .Sh RETURN VALUES
 If successful, function
 .Fn pmc_allocate
@@ -139,7 +168,7 @@ variable
 .Va errno
 to indicate the error.
 .Pp
-.Rv -std pmc_release
+.Rv -std pmc_release pmc_release_with_stats
 .Sh ERRORS
 .Bl -tag -width Er
 .It Bq Er EINVAL

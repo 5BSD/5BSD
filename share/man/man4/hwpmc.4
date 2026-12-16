@@ -441,6 +441,19 @@ driver.
 The number of rows in the hash tables used to keep track of owner and
 target processes.
 The default is 16.
+.It Va kern.hwpmc.ibs_max_samples_per_tick Pq integer, read-only
+The maximum number of valid IBS samples processed per hardware unit per CPU
+in one clock tick, including samples discarded by software filters.
+The default is 100; zero is treated as one.
+At the limit, the unit pauses until a later tick and resumes if its PMC remains
+configured and running.
+Changing the traced process does not reset the CPU's budget within a tick.
+Queue-full stalls are handled separately.
+This is a loader tunable, not a requested sampling frequency.
+.It Va kern.hwpmc.ibs_throttles Pq integer, read-only
+The total number of IBS interrupt-rate throttle transitions since module load.
+This aggregate includes starts deferred by an exhausted CPU budget.
+It is not a per-capture lost-sample count.
 .It Va kern.hwpmc.logbuffersize Pq integer, read-only
 The size in kilobytes of each log buffer used by
 .Nm Ns 's

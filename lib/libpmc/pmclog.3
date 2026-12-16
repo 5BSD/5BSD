@@ -186,6 +186,17 @@ object by a
 or
 .Xr mmap 2
 system call.
+.It Dv PMCLOG_TYPE_MAP_IN_EXT
+An executable user mapping recorded by a stream configured with
+.Dv PMC_LOG_F_MAP_EXT .
+The
+.Va pl_u.pl_mix
+member contains PID, page shift, inclusive start, exclusive end, byte offset
+in the backing file at the start, and pathname.
+This records individual ranges, including adjacent ranges of the same file.
+It supplies no build ID or other binary identity.
+Buffered samples may appear later in file order than mapping changes with
+newer timestamps.
 .It Dv PMCLOG_TYPE_MAP_OUT
 A record describing the removal of a mapping to an executable
 object by a
@@ -193,6 +204,12 @@ object by a
 or
 .Xr munmap 2
 system call.
+.It Dv PMCLOG_TYPE_SAMPLE_GAP
+An opt-in per-PMC report that sampling coverage was interrupted because
+thread state was unavailable or a hardware completion was discarded during
+an IBS stop race.
+Duration and the number of missed samples are unknown.
+The record includes the PMC ID and a reason bit mask.
 .It Dv PMCLOG_TYPE_PCSAMPLE
 A record containing an instruction pointer sample.
 .It Dv PMCLOG_TYPE_PMCALLOCATE

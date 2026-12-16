@@ -60,7 +60,7 @@
  * The patch version is incremented for every bug fix.
  */
 #define	PMC_VERSION_MAJOR	0x0A
-#define	PMC_VERSION_MINOR	0x03
+#define	PMC_VERSION_MINOR	0x0c
 #define	PMC_VERSION_PATCH	0x0000
 
 #define	PMC_VERSION		(PMC_VERSION_MAJOR << 24 |		\
@@ -351,7 +351,9 @@ enum pmc_event {
 	__PMC_OP(WRITELOG, "Write a cookie to the log file")		\
 	__PMC_OP(CLOSELOG, "Close log file")				\
 	__PMC_OP(GETDYNEVENTINFO, "Get dynamic events list")		\
-	__PMC_OP(GETCAPS, "Get capabilities")
+	__PMC_OP(GETCAPS, "Get capabilities")	\
+	__PMC_OP(PMCSETCPUFILTER, "Set process sampling CPU filter")	\
+	__PMC_OP(PMCRELEASESTATS, "Release PMC and return final sampling statistics")
 
 enum pmc_ops {
 #undef	__PMC_OP
@@ -371,6 +373,7 @@ enum pmc_ops {
 #define	PMC_F_OLDVALUE		0x00000020 /*OP RW get old value */
 
 /* V2 API */
+#define	PMC_F_LBR		0x00000400 /* AMD LBR v2 process samples */
 #define	PMC_F_CALLCHAIN		0x00000080 /*OP ALLOCATE capture callchains */
 #define	PMC_F_USERCALLCHAIN	0x00000100 /*OP ALLOCATE use userspace stack */
 
@@ -485,6 +488,15 @@ struct pmc_op_pmcattach {
  * 'pm_pmcid' need to have been previously allocated using PMCALLOCATE.
  */
 
+/* Matches the 12-bit CPU field of PMC IDs; fixed-size syscall ABI. */
+#define PMC_CPUFILTER_MAXCPU 4096
+#define PMC_CPUFILTER_WORDS (PMC_CPUFILTER_MAXCPU / 64)
+struct pmc_op_pmccpufilter {
+	pmc_id_t pm_pmcid;
+	uint32_t pm_reserved;
+	uint64_t pm_cpus[PMC_CPUFILTER_WORDS];
+};
+
 struct pmc_op_pmcsetcount {
 	pmc_value_t	pm_count;	/* initial/sample count */
 	pmc_id_t	pm_pmcid;	/* PMC id to set */
@@ -554,6 +566,15 @@ struct pmc_op_getcpuinfo {
  *
  * Configure a log file for writing system-wide statistics to.
  */
+
+#define PMC_LOG_F_MAP_EXT	0x00000001 /* record user mapping ranges/offsets */
+#define PMC_LOG_F_SAMPLE_STATS	0x00000002 /* final per-PMC sampling summary */
+
+struct pmc_op_pmcreleasestats {
+	pmc_id_t pm_pmcid;
+	uint32_t pm_reserved;
+	uint64_t pm_rate_throttles;
+};
 
 struct pmc_op_configurelog {
 	int		pm_flags;
@@ -746,9 +767,14 @@ struct pmc_target {
  *
  */
 struct pmc_pcpu_state {
+	struct pmc_process *pps_process; /* loaded virtual PMC owner */
+	uint64_t pps_generation; /* loaded target association */
+	uint64_t pps_rate_throttles; /* CPU-local; read after PMC is quiescent */
 	uint32_t pps_overflowcnt;	/* count overflow interrupts */
+	uint32_t pps_sample_lost;	/* atomic sticky loss flag */
 	uint8_t pps_stalled;
 	uint8_t pps_cpustate;
+	uint8_t pps_profile; /* route captured samples to owner profiling */
 } __aligned(CACHE_LINE_SIZE);
 struct pmc {
 	LIST_HEAD(,pmc_target)	pm_targets;	/* list of target processes */
@@ -783,6 +809,7 @@ struct pmc {
 		pmc_value_t	pm_initial;	/* counting PMC modes */
 	} pm_sc;
 
+	uint64_t *pm_cpufilter; /* Immutable after attach/start; NULL means all CPUs. */
 	struct pmc_pcpu_state *pm_pcpu_state;
 	volatile cpuset_t pm_cpustate;	/* CPUs where PMC should be active */
 	uint32_t	pm_caps;	/* PMC capabilities */
@@ -820,6 +847,8 @@ struct pmc {
  */
 struct pmc_threadpmcstate {
 	pmc_value_t	pt_pmcval;	/* per-thread reload count */
+	pmc_value_t	pt_pmcperiod;	/* effective sampling period, zero if initial */
+	pmc_value_t	pt_pmcnextperiod; /* pending period, zero if unchanged */
 };
 
 /*
@@ -850,6 +879,9 @@ struct pmc_thread {
 struct pmc_targetstate {
 	struct pmc	*pp_pmc;   /* target PMC */
 	pmc_value_t	pp_pmcval; /* per-process value */
+	uint64_t	pp_generation; /* association generation */
+	u_int		pp_readrefs; /* transient readers, process hash lock */
+	bool		pp_readwait; /* row unpublication waiting */
 };
 
 struct pmc_process {
@@ -857,6 +889,8 @@ struct pmc_process {
 	LIST_HEAD(,pmc_thread) pp_tds;		/* list of threads */
 	struct mtx	*pp_tdslock;		/* lock on pp_tds thread list */
 	int		pp_refcnt;		/* reference count */
+	u_int		pp_hookrefs;		/* protected by process hash lock */
+	bool		pp_hookwait;		/* descriptor destroy waiting */
 	uint32_t	pp_flags;		/* flags PMC_PP_* */
 	struct proc	*pp_proc;		/* target process */
 	struct pmc_targetstate pp_pmcs[];       /* NHWPMCs */
@@ -895,6 +929,8 @@ struct pmc_owner  {
 #define	PMC_PO_OWNS_LOGFILE		0x00000001 /* has a log file */
 #define	PMC_PO_SHUTDOWN			0x00000010 /* in the process of shutdown */
 #define	PMC_PO_INITIAL_MAPPINGS_DONE	0x00000020
+#define	PMC_PO_MAP_EXT			0x00000040 /* extended user maps */
+#define PMC_PO_SAMPLE_STATS		0x00000080 /* sampling summaries */
 
 /*
  * struct pmc_hw -- describe the state of the PMC hardware
@@ -952,7 +988,8 @@ struct pmc_sample {
 	lwpid_t			ps_tid;		/* thread id */
 	pid_t			ps_pid;		/* process PID or -1 */
 	int		ps_ticks; /* ticks at sample time */
-	/* pad */
+	bool		ps_profile; /* route captured with the sample */
+	uintptr_t	ps_profile_pc; /* instruction address for profiling */
 	struct thread		*ps_td;		/* which thread */
 	struct pmc		*ps_pmc;	/* interrupting PMC */
 	uintptr_t		*ps_pc;		/* (const) callchain start */
@@ -987,7 +1024,7 @@ struct pmc_samplebuffer {
 struct pmc_multipart {
 	char			pl_type;
 	char			pl_length;
-	uint64_t		pl_mpdata[10];
+	uint64_t		pl_mpdata[64];
 };
 
 /*
@@ -1046,6 +1083,15 @@ struct pmc_classdep {
 	int (*pcd_write_pmc)(int _cpu, int _ri, struct pmc *_pm,
 	    pmc_value_t _value);
 
+	/* Optional paired period/remaining transport for sampling switch paths. */
+	int (*pcd_read_sampling)(int _cpu, int _ri, struct pmc *_pm,
+	    pmc_value_t *_value, pmc_value_t *_period, pmc_value_t *_next);
+	int (*pcd_write_sampling)(int _cpu, int _ri, struct pmc *_pm,
+	    pmc_value_t _value, pmc_value_t _period, pmc_value_t _next);
+
+	/* Optional validated reload-period update for a quiescent sampling PMC. */
+	int (*pcd_set_period)(int _ri, struct pmc *_pm, pmc_value_t _value);
+
 	/* pmc allocation/release */
 	int (*pcd_allocate_pmc)(int _cpu, int _ri, struct pmc *_t,
 		const struct pmc_op_pmcallocate *_a);
@@ -1054,6 +1100,8 @@ struct pmc_classdep {
 	/* starting and stopping PMCs */
 	int (*pcd_start_pmc)(int _cpu, int _ri, struct pmc *_pm);
 	int (*pcd_stop_pmc)(int _cpu, int _ri, struct pmc *_pm);
+	/* Optional CPU-local deferred work, even when sample rings are empty. */
+	void (*pcd_process_samples)(int _cpu);
 	/*
 	 * Optional context-switch batch operations.
 	 */
@@ -1091,6 +1139,9 @@ struct pmc_mdep  {
 	/* thread context switch in/out */
 	int (*pmd_switch_in)(struct pmc_cpu *_p, struct pmc_process *_pp);
 	int (*pmd_switch_out)(struct pmc_cpu *_p, struct pmc_process *_pp);
+
+	/* Before an address-space switch, including untraced threads. */
+	void (*pmd_switch_system)(int _cpu);
 
 	/* handle a PMC interrupt */
 	int (*pmd_intr)(struct trapframe *_tf);
@@ -1262,6 +1313,7 @@ MALLOC_DECLARE(M_PMC);
 struct pmc_mdep *pmc_md_initialize(void);	/* MD init function */
 void	pmc_md_finalize(struct pmc_mdep *_md);	/* MD fini function */
 int	pmc_getrowdisp(int _ri);
+unsigned pmc_multipart_capacity(void);
 int	pmc_process_interrupt_mp(int _ring, struct pmc *_pm,
     struct trapframe *_tf, struct pmc_multipart *mp);
 int	pmc_process_interrupt(int _ring, struct pmc *_pm,

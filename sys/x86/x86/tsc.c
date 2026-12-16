@@ -36,6 +36,8 @@
 #include <sys/eventhandler.h>
 #include <sys/limits.h>
 #include <sys/malloc.h>
+#include <sys/lock.h>
+#include <sys/mutex.h>
 #include <sys/proc.h>
 #include <sys/sched.h>
 #include <sys/sysctl.h>
@@ -56,6 +58,10 @@
 #include "cpufreq_if.h"
 
 uint64_t	tsc_freq;
+static uint64_t tsc_freq_generation;
+static struct mtx tsc_freq_update_mtx;
+MTX_SYSINIT(tsc_freq_update, &tsc_freq_update_mtx, "tsc frequency", MTX_SPIN);
+#include "tsc_frequency_runtime.h"
 int		tsc_is_invariant;
 int		tsc_perf_stat;
 static int	tsc_early_calib_exact;
@@ -741,12 +747,22 @@ init_TSC_tc(void *dummy __unused)
 }
 SYSINIT(tsc_tc, SI_SUB_SMP, SI_ORDER_ANY, init_TSC_tc, NULL);
 
+/* The reader can run in an NMI and must not acquire this writer lock. */
+int
+tsc_frequency_snapshot(uint64_t *frequency, uint64_t *epoch)
+{
+
+	return (tsc_frequency_read(frequency, epoch));
+}
+
 static void
 tsc_update_freq(uint64_t new_freq)
 {
-	atomic_store_rel_64(&tsc_freq, new_freq);
-	atomic_store_rel_64(&tsc_timecounter.tc_frequency,
-	    new_freq >> (int)(intptr_t)tsc_timecounter.tc_priv);
+
+	mtx_lock_spin(&tsc_freq_update_mtx);
+	tsc_frequency_write(new_freq, &tsc_timecounter.tc_frequency,
+	    (int)(intptr_t)tsc_timecounter.tc_priv);
+	mtx_unlock_spin(&tsc_freq_update_mtx);
 }
 
 void

@@ -88,6 +88,9 @@
 #define IBS_OP_MAX_RATE			134217712
 #define IBS_OP_MAX_RATE_PREEXT		1048560
 
+/* Software intervals retain signed arithmetic headroom and 16-event alignment. */
+#define IBS_SAMPLE_MAX_PERIOD		0x3ffffffffffffff0ULL
+
 /* IBS Fetch Control */
 #define IBS_FETCH_CTL			0xC0011030 /* IBS Fetch Control */
 #define IBS_FETCH_CTL_L3MISS		(1ULL << 61) /* L3 Cache Miss */
@@ -138,7 +141,10 @@
 #define PMC_MPIDX_FETCH_LINADDR		2
 #define PMC_MPIDX_FETCH_PHYSADDR	3
 #define PMC_MPIDX_FETCH_CTL2		4
-#define PMC_MPIDX_FETCH_MAX		(PMC_MPIDX_FETCH_CTL2 + 1)
+#define PMC_MPIDX_FETCH_CAPS		5 /* CPUID Fn8000001B EAX */
+/* Software sampling period; absent in older multipart records. */
+#define PMC_MPIDX_FETCH_PERIOD		(PMC_MPIDX_FETCH_CAPS + 1)
+#define PMC_MPIDX_FETCH_MAX		(PMC_MPIDX_FETCH_PERIOD + 1)
 
 /* IBS Execution Control */
 #define IBS_OP_CTL			0xC0011033 /* IBS Execution Control */
@@ -183,8 +189,9 @@
 #define IBS_OP_DATA2			0xC0011036 /* IBS Op Data 2 */
 #define IBS_OP_DATA2_RMTSOCKET		(1ULL << 9)  /* Remote Socket */
 #define IBS_OP_DATA2_STRMST		(1ULL << 8)  /* Streaming Store */
+#define IBS_OP_DATA2_RMTNODE		(1ULL << 4)
 #define IBS_OP_DATA2_HITO		(1 << 5)
-#define IBS_OP_DATA2_DATASRC(_d)	(((_d) & 0x7) | (((_d) >> 3) & 0x8))
+#define IBS_OP_DATA2_DATASRC(_d)	(((_d) & 0x7) | (((_d) >> 3) & 0x18))
 
 #define IBS_DATASRC_LOCALCCX		0x1
 #define IBS_DATASRC_NEARFARCACHE_NEAR	0x2
@@ -204,6 +211,7 @@
 #define IBS_OP_DATA3_L2MISS		(1ULL << 20)
 #define IBS_OP_DATA3_DCPHYADDRVALID	(1ULL << 18) /* DC Physical Address */
 #define IBS_OP_DATA3_DCLINADDRVALID	(1ULL << 17) /* DC Linear Address */
+#define IBS_OP_DATA3_NOMABALLOC		(1ULL << 16) /* Miss without MAB allocation */
 #define IBS_OP_DATA3_LOCKEDOP		(1ULL << 15) /* DC Locked Op */
 #define IBS_OP_DATA3_UCMEMACCESS	(1ULL << 14) /* DC UC Memory Access */
 #define IBS_OP_DATA3_WCMEMACCESS	(1ULL << 13) /* DC WC Memory Access */
@@ -211,6 +219,7 @@
 #define IBS_OP_DATA3_DCMISS		(1ULL << 7)  /* DC Miss */
 #define IBS_OP_DATA3_DCL1TLBHIT1G	(1ULL << 5)  /* DC L1 TLB Hit 1-GB */
 #define IBS_OP_DATA3_DCL1TLBHIT2M	(1ULL << 4)  /* DC L1 TLB Hit 2-MB */
+#define IBS_OP_DATA3_DCL2TLBMISS	(1ULL << 3)  /* DC L2 TLB Miss */
 #define IBS_OP_DATA3_DCL1TLBMISS	(1ULL << 2)  /* DC L1 TLB Miss */
 #define IBS_OP_DATA3_STORE		(1ULL << 1)  /* Store */
 #define IBS_OP_DATA3_LOAD		(1ULL << 0)  /* Load */
@@ -247,7 +256,10 @@
 #define PMC_MPIDX_OP_TGT_RIP		7
 #define PMC_MPIDX_OP_DATA4		8
 #define PMC_MPIDX_OP_CTL2		9
-#define PMC_MPIDX_OP_MAX		(PMC_MPIDX_OP_CTL2 + 1)
+#define PMC_MPIDX_OP_CAPS		10 /* CPUID Fn8000001B EAX */
+/* Software sampling period; absent in older multipart records. */
+#define PMC_MPIDX_OP_PERIOD		(PMC_MPIDX_OP_CAPS + 1)
+#define PMC_MPIDX_OP_MAX		(PMC_MPIDX_OP_PERIOD + 1)
 
 /*
  * IBS data is encoded as using the multipart flag in the existing callchain
@@ -255,6 +267,33 @@
  * op sample.  The available payload will be encoded in the MSR order with a
  * variable length.
  */
+
+#define IBS_FLAG_SW_FILTER 0x00000001U
+#define IBS_FILTER_USER 1U
+#define IBS_FILTER_KERNEL 2U
+
+/* Filter sampled addresses, not the later interrupt's privilege level.
+ * A user-only raw sample must not retain a valid kernel data/branch address.
+ * Both-domain capture preserves invalid-RIP samples for raw analysis.
+ */
+static __inline int
+ibs_filter_accept(unsigned domains, uint64_t rip, int rip_valid,
+    uint64_t data3, uint64_t linaddr, int branch_valid, uint64_t target)
+{
+	if (domains == (IBS_FILTER_USER | IBS_FILTER_KERNEL))
+		return (1);
+	if (!rip_valid)
+		return (0);
+	if ((rip >> 63) != 0)
+		return ((domains & IBS_FILTER_KERNEL) != 0);
+	if ((domains & IBS_FILTER_USER) == 0)
+		return (0);
+	if ((data3 & IBS_OP_DATA3_DCLINADDRVALID) != 0 && (linaddr >> 63) != 0)
+		return (0);
+	if (branch_valid && (target >> 63) != 0)
+		return (0);
+	return (1);
+}
 
 struct pmc_md_ibs_op_pmcallocate {
 	uint32_t	ibs_flag;
@@ -271,6 +310,7 @@ struct pmc_md_ibs_pmc {
 	uint32_t	ibs_type;
 	uint64_t	ibs_ctl;
 	uint64_t	ibs_ctl2;
+	uint32_t	ibs_target_hz; /* private, immutable while active */
 };
 
 #define IBS_PMC_CAPS			(PMC_CAP_INTERRUPT | PMC_CAP_USER | \

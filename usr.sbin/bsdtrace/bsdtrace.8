@@ -3,12 +3,12 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd September 10, 2026
+.Dd December 16, 2026
 .Dt BSDTRACE 8
 .Os
 .Sh NAME
 .Nm bsdtrace
-.Nd hardware-assisted execution tracing using Intel Processor Trace
+.Nd hardware-assisted execution tracing and AMD sampling
 .Sh SYNOPSIS
 .Nm
 .Cm exec
@@ -25,32 +25,160 @@
 .Nm
 .Cm decode
 .Op Fl f Ar format
-.Ar trace.pt
+.Op Fl -input-format Ar auto|pt|pmc
+.Op Fl -metadata
+.Ar recording
+.Nm
+.Cm sample
+.Fl b Ar ibs-op|ibs-fetch|lbr
+.Op Ar sampling-options
+.Op Fl n Ar period
+.Op Fl d Ar seconds
+.Op Fl o Ar file.pmc
+.Op Fl C Ar cpus | Fl a
+.Fl p Ar pid
+.Nm
+.Cm sample
+.Fl b Ar ibs-op|ibs-fetch|lbr
+.Op Ar sampling-options
+.Op Fl n Ar period
+.Op Fl d Ar seconds
+.Op Fl o Ar file.pmc
+.Op Fl C Ar cpus | Fl a
+.Fl -
+.Ar command Op Ar args
+.Nm
+.Cm sample
+.Fl b Ar ibs-op|ibs-fetch|lbr
+.Op Ar sampling-options
+.Op Fl n Ar period
+.Op Fl d Ar seconds
+.Op Fl o Ar file.pmc
+.Fl C Ar cpus | Fl a
+.Nm
+.Cm sample-decode
+.Op Fl m
+.Op Fl f Ar text|json
+.Ar file.pmc
 .Sh DESCRIPTION
 .Nm
-uses Intel Processor Trace (PT) via the
+selects the capture backend for
+.Cm exec
+and
+.Cm trace
+from the platform, unless
+.Fl b
+explicitly selects a backend.
+On Intel it uses Intel Processor Trace (PT) via the
 .Xr hwt 4
 framework to capture every branch a program takes, then decodes the
 trace into symbolized control-flow events: function calls, returns,
 jumps, and system calls.
 Traces are saved to disk for offline analysis — capture once,
 re-decode as many times as needed.
+On AMD, process capture and the
+.Cm sample
+command use
+.Xr hwpmc 4
+for AMD IBS instruction samples or LBR v2 branch-history snapshots.
+These records have gaps and cannot reconstruct a continuous execution path.
+Automatic AMD selection prefers IBS Op, then IBS Fetch, then LBR v2,
+among the CPU capabilities compatible with the requested options.
+An explicitly requested sampling period is considered during selection.
+For a real capture, a backend known to be absent from the running driver is
+excluded from automatic selection; an unavailable driver query remains unknown.
+Dry runs use CPU capabilities and do not require the driver.
+LBR requires an advertised depth supported by the driver.
+For example,
+.Fl -branches
+selects LBR and
+.Fl -fetch-latency
+selects IBS Fetch.
+Options that require incompatible backends are rejected.
+For user-only capture, automatic selection prefers LBR if the other options
+permit it and the CPU supports it, when IBS lacks hardware privilege filtering
+and software filtering was not requested.
+When LBR is selected, the command reports that it captures user branches only.
+An explicit backend request never falls back to another backend.
+Missing kernel support is reported as an error.
+.Pp
+On AMD,
+.Cm exec
+and
+.Cm trace
+accept
+.Fl b Ar ibs-op|ibs-fetch|lbr ,
+.Fl d Ar seconds
+(or
+.Fl t ) ,
+.Fl o Ar file.pmc ,
+and
+.Fl f Ar text|json .
+They save a native hwpmc log and decode the samples after capture.
+The default output is
+.Pa bsdtrace-samples.pmc
+and the default duration limit is 30 seconds.
+An existing output file is never overwritten.
+All target threads are sampled; the sampling controls below, including
+.Fl -inherit
+and
+.Fl -cpu ,
+are also accepted.
+Use
+.Fl -period Ar events
+for the sampling period;
+.Fl n
+retains its process-command meaning of validation without capture.
+Intel-specific controls and unsupported output formats are rejected
+before capture.
+The command reports the selected backend and the sampled nature of the output.
+Use
+.Cm decode
+or
+.Cm sample-decode
+to decode a saved AMD log again.
 .Ss Subcommands
 .Bl -tag -width "decode"
+.It Cm sample
+Capture AMD samples for a process and all its threads, or samples
+across selected CPUs.
+The optional
+.Fl -inherit
+flag also tracks descendants.
+.It Cm sample-decode
+Print AMD samples from a saved native amd64 hwpmc log, as text or JSON Lines.
+No hardware or privileges are required for decoding.
 .It Cm exec
 Run a command under tracing.
 .It Cm trace
 Attach to a running process.
 .It Cm list
-Show HWT availability and backend capabilities; with
+Show HWT availability and backend capabilities.
+The AMD report distinguishes CPU-advertised IBS features from the running
+hwpmc IBS class; unavailable or malformed driver queries are reported as
+unknown, or as JSON null values.
+Class presence alone does not establish that capture permissions, transport,
+or counters are available.
+With
 .Fl p ,
 list a process's threads.
 .It Cm decode
-Offline re-decode a saved
-.Pa .pt
-+
+Offline decode an Intel PT recording with its
 .Pa .meta
-file pair.
+sidecar, or an AMD hwpmc sample recording.
+The default selects the decoder from the recording header, independently of
+filename extension and the local CPU vendor.
+Use
+.Fl -input-format Ar pt|pmc
+to override detection, including when a damaged header cannot be recognized.
+AMD recordings support text and JSON output;
+.Fl -metadata
+includes their mapping and lifecycle records.
+The Intel-only
+.Fl m
+sidecar and
+.Fl F
+function-filter options are rejected for AMD recordings.
 .El
 .Ss Options
 .Bl -tag -width "-r range"
@@ -107,7 +235,8 @@ Include OS/kernel-mode tracing.
 .It Fl m Ar count
 Stop after N HWT records.
 .It Fl b Ar backend
-HWT backend (default: auto-detect).
+Capture backend (default: automatic platform selection).
+AMD accepts ibs-op, ibs-fetch, or lbr.
 .It Fl A
 Disable ASLR for the child process
 .Pq Cm exec
@@ -127,31 +256,411 @@ Each trace produces
 additional per-thread
 .Pa -tid<N>
 file pairs are written.
+.Ss AMD sampling
+.Fl b
+selects
+.Cm ibs-op
+(operation samples),
+.Cm ibs-fetch
+(instruction-fetch samples), or
+.Cm lbr
+(recent user-space branches, newest first).
+The
+.Cm list
+command reports the running kernel's IBS interrupt budget per hardware unit,
+per CPU, per clock tick, or reports it as unavailable.
+The JSON field
+.Dq ibs_max_samples_per_tick
+is null when the running kernel does not expose this control.
+This budget limits interrupt load; it is not a requested sampling frequency.
+The capture requests final per-PMC throttle summaries and releases counters
+before closing the log.
+It reads each PMC's final throttle count as part of release, reports nonzero
+counts, and exits unsuccessfully without scanning the capture file.
+.Cm sample-decode
+always displays these summaries and exits unsuccessfully if any summary reports
+rate-throttled intervals.
+The number of missed samples is unknown; a throttle count is a count of pauses,
+including starts deferred by an exhausted CPU budget.
+Older kernels that do not support the requested summary format reject capture.
+See
+.Xr hwpmc 4
+for the loader tunable and aggregate throttle counter.
+.Pp
+IBS captures both user and kernel execution on CPUs without hardware
+privilege filtering.
+LBR requires LBR v2 and hardware freeze on a performance-counter interrupt;
+it suppresses kernel and far branches.
+LBR uses core counter zero, which must be available for the target process
+or each selected CPU.
+A context switch clears the branch history rather than carrying another
+thread's branches into the next snapshot.
+.Pp
+.Fl n
+sets the sampling period (default 65536).
+IBS requires a multiple of 16 from 65536 through 4611686018427387888.
+Periods above the hardware maximum are accumulated across multiple hardware
+interrupts; only a completed software period emits a sample.
+The per-interrupt maximum remains 1048560 for Fetch and older Op counters,
+or 134217712 for extended Op counters.
+Long software periods reduce the emitted record rate, but do not eliminate
+intermediate hardware interrupts or their interrupt-budget accounting.
+These lower bounds follow hwpmc policy, rather than Linux perf's lower minima.
+LBR accepts any integer from 4096 through 4294967295.
+IBS Op uses micro-op counting when available, otherwise cycles;
+IBS Fetch uses cycles; LBR defaults to retired taken branches.
+.Fl d
+limits capture duration in seconds.
+In process scope, capture ends on the original process exit, SIGINT, SIGTERM,
+or the duration limit, whichever occurs first, including when descendants
+are selected.
+Stopping capture leaves the target running.
+A launched command waits until sampling is armed before executing.
+.Pp
+For CPU-scoped capture, use
+.Fl C Ar cpus
+to sample selected CPUs, or
+.Fl a
+.Pq Fl -all-cpus
+to select all active CPUs reported by hwpmc.
+CPU lists accept comma-separated decimal IDs and inclusive ranges, for example
+.Cm 0,2-4 .
+Duplicate IDs are merged.
+The long form of
+.Fl C
+is
+.Fl -cpu .
+Combine a CPU selection with a PID or command to sample that process only
+while its threads execute on the selected CPUs.
+This does not change the target's CPU affinity.
+The filter also applies to descendants selected with
+.Fl -inherit .
+It is fixed before the target is attached or launched; inactive or invalid
+CPU IDs fail capture setup.
+Without a PID or command, the selection requests system-wide sampling.
+System-wide capture ends at the duration limit or on SIGINT or SIGTERM; without
+.Fl d
+it runs until signalled.
+LBR also supports CPU scope, with user branches only.
+Its history is cleared before each task switch, including switches to a new
+thread and switches after thread exit.
+A matching kernel with the scheduler hook is required.
+.Pp
+In system scope, each selected CPU uses a separate counter
+with the requested period.
+Counters start sequentially, so their sampling intervals are not synchronized.
+A process CPU filter uses one virtual counter; its period advances only during
+eligible target execution.
+CPU hotplug does not expand the captured CPU selection.
+All allocations must succeed; partial allocation or startup releases the
+counters already acquired.
+All-CPU selection is a snapshot: CPU availability changes can fail startup,
+and CPUs coming online later are not added.
+.Pp
+The following options apply only to
+.Cm sample .
+Options for another backend, unsupported CPU features, and thresholds that
+cannot be represented exactly are rejected before capture.
+.Bl -tag -width "--streaming-stores"
+.It Fl -inherit
+Attach existing descendants and inherit sampling across subsequent forks.
+All selected processes share the sampling counter configuration.
+The original process still determines capture lifetime; background descendants
+are left running when it exits.
+This is opt-in; Linux perf record instead enables inheritance by default.
+.It Fl -count-mode Ar ops|cycles
+Select IBS Op counting units.
+The default is operations when the CPU supports them, otherwise cycles.
+.It Fl -randomize Ar on|off
+Enable or disable IBS Fetch randomized tagging (default on).
+.It Fl -l3-miss
+Capture IBS samples selected by the hardware L3-miss filter.
+Requires the IBS Zen 4 extensions.
+.It Fl -load-latency Ar cycles
+IBS Op load-latency threshold: 128 through 2048 in steps of 128.
+Requires the corresponding CPU capability.
+The final sample must be a load with a data-cache miss and a reported latency
+strictly greater than the threshold, matching Linux perf's refinement.
+On CPUs without the alternate IBS disable extension, hwpmc also enables
+L3-miss filtering for this mode; newer hardware decouples the two filters.
+.It Fl -fetch-latency Ar cycles
+IBS Fetch latency threshold: 128 through 1920 in steps of 128.
+Requires hardware Fetch latency filtering.
+The final sample's reported latency must be at least the threshold.
+.It Fl -streaming-stores
+Enable the IBS Op streaming-store filter when advertised by the CPU.
+.It Fl -privilege Ar user|kernel|all
+IBS defaults to
+.Cm all .
+Selecting only user or kernel execution requires hardware address-bit-63
+filtering or explicit
+.Fl -software-filter .
+LBR accepts only
+.Cm user ,
+which is its default.
+This selects execution privilege within the chosen process or CPU scope.
+Hardware-filtered IBS samples also receive a final sampled-address check
+before logging; single-domain captures discard invalid-RIP records.
+.It Fl -software-filter
+Enable IBS sampled-address software privilege filtering.
+Use with
+.Fl -privilege
+on CPUs without hardware privilege filters.
+Filtering occurs before a sample enters the hwpmc log, using the sampled RIP
+rather than the later interrupt context.
+Single-domain filtering discards invalid-RIP records.
+User-only filtering also discards records with valid kernel data addresses or
+kernel branch targets.
+This does not prevent the hardware from sampling kernel execution, does not
+reduce sampling overhead, and does not grant permission to trace a process.
+It requires system profiling privilege and a matching hwpmc driver advertising
+.Va kern.hwpmc.ibs_software_filter .
+The raw log retains interrupt-context metadata; it is not a sanitized export
+for unprivileged readers.
+.It Fl -event Ar cycles|instructions|branches|branch-misses
+Choose the LBR snapshot trigger: unhalted core cycles, retired x86
+instructions, retired taken branches (default), or mispredicted retired
+taken branches.
+This changes when a snapshot is taken, not which branch types it contains.
+.It Fl -branches Ar list
+Select the near-branch types recorded by LBR hardware.
+Use
+.Cm any
+(the default), or a comma-separated list of
+.Cm conditional , calls , direct-calls , indirect-calls , returns ,
+.Cm direct-jumps ,
+and
+.Cm indirect-jumps .
+.Cm calls
+includes direct and indirect near calls.
+Kernel and far branches remain suppressed.
+Unlike the trigger selected by
+.Fl -event ,
+this filter determines which branches occupy the history stack.
+Requires a matching kernel advertising
+.Va kern.hwpmc.amd_lbr_filter_mask .
+.It Fl -dry-run
+Validate options against CPU capabilities and print the hwpmc event and period.
+Does not create a file, launch or attach to the target, or access tracing MSRs.
+It does not check the running kernel, permissions, counter availability,
+or whether the target exists.
+.El
+.Pp
+Unlike Linux perf, this command does not provide adaptive frequency sampling.
+IBS and LBR are separate capture modes; IBS samples do not carry an LBR stack.
+.Pp
+.Fl o
+selects a new output file (default
+.Pa bsdtrace-samples.pmc ) .
+Existing files are refused; new files have mode 0600.
+This is a native hwpmc log, retaining mappings and lifecycle metadata.
+The sample decoder reports raw addresses and hardware fields, without
+symbolization or reconstruction of call stacks.
+LBR addresses may refer to a fused instruction preceding the branch.
+Its raw validity and speculation bits are preserved.
+The
+.Li speculation
+field identifies wrong-path, non-speculative correct-path, or speculative
+correct-path entries; wrong-path records are not confirmed execution.
+.Pp
+IBS samples report
+.Li hardware_period
+and
+.Li hardware_period_unit
+from the recorded control register and capabilities.
+The period is the programmed MaxCnt interval, in cycles or dispatched micro-ops,
+not the current count, an exact distance between samples,
+or a lost-sample count.
+Randomization, filtering, interruption and pauses can affect sample spacing.
+Unknown legacy extended periods or unsupported interpretations are unavailable.
+This field is not a software sampling weight.
+The separate
+.Li sample_period
+field records the software sampling period associated with the sample, in the
+same event units.
+It is captured before rearm; fixed-period capture currently uses the configured
+thread period.
+It is unavailable for older records that do not carry it, or when recorded as
+zero, and is never inferred from MaxCnt.
+JSON represents available values as decimal strings and unavailable values as
+.Li null .
+This is a sampling weight, not a measurement of the exact elapsed events or a
+count of samples lost to filtering, throttling or buffer pressure.
+.Pp
+IBS Op decoding reports load/store kind, data-cache miss state, valid linear
+and physical data addresses, load-miss latency, and completion-to-retirement
+cycles.
+.Li locked_op
+reports a sampled locked memory operation when the hardware bit is set;
+otherwise it is unavailable, including for non-memory operations.
+Load-miss latency is only reported for load operations with the cache-miss bit;
+it is unavailable for stores and cache hits.
+IBS Fetch decoding includes completion, instruction-cache and instruction-TLB
+status bits, and a physical address when the hardware marks it valid.
+Unavailable interpreted fields are JSON
+.Li null
+or text
+.Li unavailable ;
+a valid zero address remains zero.
+Raw words remain in JSON output, including invalid or reserved fields.
+New captures include the driver's IBS CPUID feature mask with each sample.
+The decoder uses it to report branch targets and load resynchronization only
+on supporting CPUs, and to distinguish DTLB hits and misses with the appropriate
+address-validity requirements.
+Older recordings without this mask remain readable; capability-dependent fields
+are null/unavailable rather than inferred from the decoder host's CPU.
+Memory-source decoding uses both the recorded capabilities and CPU family/model.
+It distinguishes L1/L2/L3, other cache sources, DRAM, persistent memory, CXL,
+I/O, uncacheable accesses, and miss-buffer hits when supported by the encoding.
+Unknown encodings, missing capabilities, and unrecognized CPU identity leave
+source attribution unavailable; raw register words remain present.
+The capture JSON reports CPU family and model as decimal numbers.
+.Pp
+The
+.Cm memory_remote
+field describes locality of the reported cache or memory source; it does not
+identify a remote socket.
+.Cm cache_hit_modified
+is true only when a reliable modified-cache indication exists, and otherwise
+null/unavailable.
+Erratum 1293 suppresses affected data-source and L2-hit interpretations on
+family 19h models 00h through 0Fh.
+The decoder also excludes the affected family 19h cache-hit-state ranges.
+Uncacheable accesses have unavailable cache-miss and cache-miss-latency fields,
+including when stale register bits would otherwise look like a cache hit.
+Other newer CPU fields remain raw.
+.Pp
+The sample decoder's
+.Fl m
+option also emits counter allocation, mapping, process creation, fork, exec,
+counter-exit, and process-exit records in text or JSON format.
+Allocation records provide the counter ID, numeric event and flags, and the
+recorded sampling period when present; later period changes are not reflected
+there.
+Counting-mode allocations have no sampling period.
+Dynamic event names include their original bytes and do not carry a period
+in the existing log format.
+Samples include the counter ID for correlation.
+Records remain in file order: buffered samples can appear after metadata
+with newer timestamps.
+A counter-exit record reports a counter value and must not be treated as
+an address-space exit.
+New captures request extended user mapping records, including the exclusive
+end address and byte offset in the backing regular file.
+Legacy records, kernel images, and mappings without known geometry have null
+end and file-offset fields in JSON.
+Neither format supplies build IDs; that field remains null.
+The matching libpmc reader and pmcstat raw log display understand the extended
+format; pmcstat profile generation currently rejects it because its image-wide
+mapper cannot faithfully represent arbitrary file slices.
+For family 1Ah model 02h stepping 1 and model 10h stepping 0,
+erratum 1543 can make an incomplete speculative fetch's instruction-cache
+miss flag and physical address unreliable.
+For these incomplete samples the decoder reports those fields as unavailable
+and marks
+.Li fetch_erratum_1543_possible ;
+the original registers remain in the raw payload.
+Errata 1544 and 1550 also make the instruction-cache miss flag unreliable on
+these revisions; zero latency accompanying a reported cache hit or an
+incomplete fetch may
+also be unreliable.
+Erratum 1551 can make set instruction-TLB miss flags unreliable.
+The decoder marks the affected values unavailable and identifies these
+conditions that could be affected with corresponding erratum fields;
+clear TLB miss flags remain
+reported.
+This check is limited to the explicitly documented CPU revisions and does
+not establish whether other revisions are affected.
+.Pp
+For family 1Ah model 02h stepping 1, erratum 1541 can corrupt L2 DTLB
+status when an Op sample reports an L1 DTLB miss.
+The decoder marks that derived DTLB result unavailable and sets
+.Li dtlb_erratum_1541_possible ;
+an L1 hit remains reported.
+Other processor revisions have unknown applicability in this check.
+The original registers are retained in the raw payload.
+.Pp
+The Op sample's
+.Li ip_valid
+is available only when the capture records a valid CPU capability word
+advertising RIP-invalid checking; otherwise its value is null or unavailable.
+The raw instruction pointer remains present even when validity is unknown.
+The decoder does not open recorded paths or resolve symbols.
+Strings escape control and non-ASCII bytes as JSON Unicode escapes;
+valid UTF-8 is represented as Unicode escapes and invalid bytes are escaped
+individually.
+The accompanying
+.Li path_bytes
+and
+.Li comm_bytes
+fields contain the original bytes as hexadecimal, so arbitrary filenames and
+process names can be recovered without guessing the original encoding.
+.Pp
+The sample decoder rejects malformed, truncated, unclosed, and empty logs.
+It reports drop notifications and exits unsuccessfully when they are present.
+Capture fails if system-wide hwpmc loss counters change or cannot be read;
+concurrent profilers may contribute to those counters.
+Tracked sample loss is also recorded in the saved stream as a drop notification.
+A missing thread-state interval and an IBS stop race with a pending hardware
+completion are recorded separately as coverage gaps; their duration and
+number of missed samples are unknown.
+For process-scoped IBS capture, a system-wide thread-state counter also
+reports intervals skipped because a per-thread descriptor was unavailable.
+An increase makes the capture exit unsuccessfully; another profiler can
+contribute to this counter.
+A delayed IBS completion that first becomes visible after the counter is
+reassigned may not be attributable to the previous PMC and may be absent
+from the saved log.
+The decoder cannot infer losses absent from the saved log; a successful decode
+does not prove loss-free capture.
+.Pp
+AMD sampling requires root and a matching kernel with
+.Cd options HWPMC_HOOKS
+and
+.Xr hwpmc 4 .
+The kernel must expose
+.Va kern.hwpmc.log_drain_version
+and
+.Va kern.hwpmc.multipart_samples_version
+as 1, and
+.Va kern.hwpmc.sample_loss_version
+as 3, and LBR additionally requires a nonzero
+.Va kern.hwpmc.amd_lbr_depth .
+.Va kern.hwpmc.callchaindepth
+must accommodate the multipart payload and interrupted PC
+(13 words for IBS Op, or twice the LBR depth plus 2).
+Virtual-machine guest execution is not a supported LBR target.
 .Sh REQUIREMENTS
-A kernel with
-.Cd options HWT_HOOKS
+Intel PT commands
+.Cm exec , trace ,
+and
+.Cm decode
+require Intel PT capture data.
+Live PT capture requires root, a CPU with Intel PT, a kernel with
+.Cd options HWT_HOOKS ,
 and the
 .Xr hwt 4
-and pt kernel modules loaded, on a CPU with Intel Processor Trace.
-The capture and decode path implemented by
-.Nm
-is Intel PT-only.
-There is no AMD IBS or LBR capture backend and no ARM64 SPE or CoreSight
-capture backend in
-.Nm ;
-AMD and ARM64 hardware tracing are therefore unsupported, not merely
-unqualified.
-The
-.Xr hwt 4
-framework is machine-independent and can host other backends, including the
-in-tree ARM SPE kernel backend, but backend presence or detection does not add
-the configuration and decoder support required by
-.Nm .
-Tracing requires root.
-Offline
-.Cm decode
-needs no special privileges or hardware.
+and pt modules.
+ARM64 SPE and CoreSight capture are not implemented in this utility.
+Offline decoding needs no special privileges or hardware.
 .Sh EXAMPLES
+Capture IBS samples across all active CPUs for ten seconds:
+.Bd -literal -offset indent
+bsdtrace sample -b ibs-op -a -d 10 -o system.pmc
+bsdtrace sample -b ibs-fetch -C 0,2-3 -d 10 -o selected.pmc
+.Ed
+.Pp
+Capture AMD operation samples for a command:
+.Bd -literal -offset indent
+bsdtrace sample -b ibs-op --count-mode ops -o operations.pmc -- ./workload
+bsdtrace sample-decode -f json operations.pmc
+.Ed
+.Pp
+Capture LBR snapshots for a running process:
+.Bd -literal -offset indent
+bsdtrace sample -b lbr --event cycles -n 100000 -d 10 -p 1234 -o branches.pmc
+.Ed
+.Pp
 Trace a command for 5 seconds:
 .Bd -literal -offset indent
 bsdtrace exec -t 5 -- /bin/sleep 1

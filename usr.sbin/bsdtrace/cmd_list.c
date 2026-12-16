@@ -143,16 +143,18 @@ list_text(int hwt_avail, int hooks, const char *backend,
 		}
 	}
 
-	if (!hwt_avail) {
+	sample_list(false);
+
+	if (!hwt_avail && !sample_is_amd()) {
 		printf("\nTo enable HWT:\n");
 		printf("  sudo kldload hwt\n");
-		if (strcmp(machine, "amd64") == 0)
+		if (strcmp(machine, "amd64") == 0 && strstr(cpu_model, "AMD") == NULL)
 			printf("  sudo kldload pt\n");
 		else if (strcmp(machine, "aarch64") == 0)
 			printf("  sudo kldload coresight\n");
-	} else if (backend == NULL) {
+	} else if (hwt_avail && backend == NULL && !sample_is_amd()) {
 		printf("\nhwt.ko is loaded but no backend driver found.\n");
-		if (strcmp(machine, "amd64") == 0) {
+		if (strcmp(machine, "amd64") == 0 && strstr(cpu_model, "AMD") == NULL) {
 			printf("  sudo kldload pt\n");
 			printf("  # If pt.ko is missing, build from "
 			    "source:\n");
@@ -164,7 +166,7 @@ list_text(int hwt_avail, int hooks, const char *backend,
 		}
 	}
 
-	if (hooks == 0) {
+	if (hooks == 0 && !sample_is_amd()) {
 		printf("\nThe running kernel lacks HWT_HOOKS.\n");
 		printf("  HWT_IOC_ALLOC can still create a context, but "
 		    "exec/mmap records and scheduler-driven tracing are "
@@ -199,6 +201,7 @@ list_json(int hwt_avail, int hooks, const char *backend,
 	printf(",\"intel_pt\":%s",
 	    (strcmp(machine, "amd64") == 0 && backend != NULL &&
 	    strcmp(backend, "pt") == 0) ? "true" : "false");
+	sample_list(true);
 	puts("}");
 }
 

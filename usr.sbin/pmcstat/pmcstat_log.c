@@ -390,6 +390,9 @@ pmcstat_print_ibs_fetch(struct pmclog_ev_callchain *cc, int offset, int len64)
 		PMCSTAT_PRINT_ENTRY("IBS", "Physical Address %" PRIx64,
 		    ibsbuf[PMC_MPIDX_FETCH_PHYSADDR]);
 	}
+	if (len64 > PMC_MPIDX_FETCH_PERIOD && ibsbuf[PMC_MPIDX_FETCH_PERIOD] != 0)
+		PMCSTAT_PRINT_ENTRY("ibs-fetch", "Sample period %" PRIu64,
+		    ibsbuf[PMC_MPIDX_FETCH_PERIOD]);
 	if (len64 > PMC_MPIDX_FETCH_CTL2) {
 		ctl2 = ibsbuf[PMC_MPIDX_FETCH_CTL2];
 		if ((ctl2 & IBS_FETCH_CTL2_EXCLADDR63EQ1) != 0)
@@ -444,6 +447,9 @@ pmcstat_print_ibs_op(struct pmclog_ev_callchain *cc, int offset, int len64)
 		PMCSTAT_PRINT_ENTRY("ibs-op", "Physical Address %" PRIx64,
 		    ibsbuf[PMC_MPIDX_OP_DC_PHYSADDR]);
 	}
+	if (len64 > PMC_MPIDX_OP_PERIOD && ibsbuf[PMC_MPIDX_OP_PERIOD] != 0)
+		PMCSTAT_PRINT_ENTRY("ibs-op", "Sample period %" PRIu64,
+		    ibsbuf[PMC_MPIDX_OP_PERIOD]);
 	if (len64 > PMC_MPIDX_OP_CTL2) {
 		ctl2 = ibsbuf[PMC_MPIDX_OP_CTL2];
 		if ((ctl2 & IBS_OP_CTL2_EXCLRIP63EQ1) != 0)
@@ -543,6 +549,22 @@ pmcstat_print_log(void)
 			    ev.pl_u.pl_mi.pl_pid,
 			    (void *) ev.pl_u.pl_mi.pl_start,
 			    ev.pl_u.pl_mi.pl_pathname);
+			break;
+		case PMCLOG_TYPE_SAMPLE_GAP:
+			PMCSTAT_PRINT_ENTRY("sample-gap", "0x%x reasons=%#x",
+			    ev.pl_u.pl_gap.pl_pmcid, ev.pl_u.pl_gap.pl_reasons);
+			break;
+		case PMCLOG_TYPE_SAMPLE_STATS:
+			PMCSTAT_PRINT_ENTRY("sample-stats", "0x%x rate-throttles=%ju",
+			    ev.pl_u.pl_stats.pl_pmcid,
+			    (uintmax_t)ev.pl_u.pl_stats.pl_rate_throttles);
+			break;
+		case PMCLOG_TYPE_MAP_IN_EXT:
+			PMCSTAT_PRINT_ENTRY("map-in-ext", "%u %#jx %#jx offset=%#jx \"%s\"",
+			    ev.pl_u.pl_mix.pl_pid, (uintmax_t)ev.pl_u.pl_mix.pl_start,
+			    (uintmax_t)ev.pl_u.pl_mix.pl_end,
+			    (uintmax_t)ev.pl_u.pl_mix.pl_offset,
+			    ev.pl_u.pl_mix.pl_pathname);
 			break;
 		case PMCLOG_TYPE_MAP_OUT:
 			PMCSTAT_PRINT_ENTRY("map-out","%d %p %p",

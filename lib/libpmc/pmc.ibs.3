@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd March 15, 2026
+.Dd December 16, 2026
 .Dt PMC.IBS 3
 .Os
 .Sh NAME
@@ -76,6 +76,40 @@ For example, see the AMD Zen 5 documentation
 .%D "March 6, 2026"
 .%Q "Advanced Micro Devices, Inc."
 .Re
+.Pp
+Software sampling periods must be multiples of 16 from 65536 through
+4611686018427387888.
+Allocation retains the full software period and encodes the smaller of that
+period and the CPU hardware maximum in MaxCnt.
+It rejects out-of-range or unaligned periods, inconsistent hardware encoding,
+or a count that the kernel minimum-count policy would change.
+Long periods are accumulated over multiple hardware overflows, with a sample
+emitted only when the full software period completes.
+Intermediate interrupts still count against the IBS interrupt budget.
+The hardware maximum is 1048560 for Fetch and older Op counters, or 134217712
+for extended Op counters.
+Choose a supported multiple of 16 no smaller than
+.Va kern.hwpmc.mincount .
+.Pp
+For process sampling, the driver saves the remaining interval before stopping
+and restores partial progress when the thread is scheduled again.
+Fetch progress has 16-cycle granularity.
+Op progress is preserved only when the CPU supports reading and writing the
+Op current counter; older CPUs restart an interrupted hardware interval,
+while retaining progress from completed hardware intervals.
+A completed sample starts a new full interval.
+Use
+.Xr pmc_set 3
+to change a stopped counter's reload period.
+The update changes MaxCnt and resets saved per-thread partial intervals
+together;
+a running counter must first be stopped.
+These are internal sampling-state operations, not support for general counting
+or the
+.Dv PMC_CAP_READ
+and
+.Dv PMC_CAP_WRITE
+capabilities.
 .Ss PMC Features
 AMD IBS supports the following capabilities.
 .Bl -column "PMC_CAP_INTERRUPT" "Support"
@@ -93,11 +127,38 @@ AMD IBS supports the following capabilities.
 .It PMC_CAP_WRITE Ta \&No
 .El
 .Pp
-By default AMD IBS enables the edge, interrupt, system and precise flags.
+By default AMD IBS samples both user and kernel execution and enables the
+edge, interrupt and precise flags.
+On CPUs with hardware privilege filtering, both user and system flags are set
+unless an explicit privilege qualifier is supplied.
+On older CPUs, the system flag represents unfiltered sampling.
+For hardware-filtered single-domain capture, the kernel also checks the
+sampled addresses before logging and discards invalid-RIP records.
+.Pp
+IBS multipart records append the software sampling period after the recorded
+capability word.
+The period describes the sample before the next reload and uses the configured
+event units; it does not measure the exact spacing between samples.
+Older, shorter records lack this field.
+Readers must use the multipart length before accessing it and must treat a
+missing or zero period as unavailable.
 .Ss Event Qualifiers
 Event specifiers for AMD IBS can have the following optional
 qualifiers:
 .Bl -tag -width "fetchlat=value"
+.It Li swfilt
+Enable software privilege filtering of IBS samples.
+Allows the
+.Li usr
+and
+.Li os
+qualifiers on CPUs without hardware privilege filters.
+The order of qualifiers does not matter.
+This allocation requires system profiling privilege even when only user
+samples are requested, because hardware capture still includes both domains.
+The kernel filters sampled instruction addresses before logging; single-domain
+filtering drops invalid-RIP records, and user-only filtering also drops valid
+kernel data addresses and branch targets.
 .It Li usr
 Valid for both
 .Ar ibs-fetch
@@ -108,7 +169,8 @@ Configure the counter to only sample user-mode events.
 Requires Zen 6 IBS extensions
 .Pq CPUID Fn Fn8000_0001B
 .Va EAX[IbsAddrBit63Filtering] ,
-and is rejected when the CPU does not advertise support.
+or explicit
+.Li swfilt .
 .It Li os
 Valid for both
 .Ar ibs-fetch
@@ -119,7 +181,8 @@ Configure the counter to only sample kernel-mode events.
 Requires Zen 6 IBS extensions
 .Pq CPUID Fn Fn8000_0001B
 .Va EAX[IbsAddrBit63Filtering] ,
-and is rejected when the CPU does not advertise support.
+or explicit
+.Li swfilt .
 .It Li fetchlat= Ns Ar value
 Valid only for
 .Ar ibs-fetch
@@ -140,6 +203,7 @@ and
 .Ar ibs-op
 events.
 Configure IBS to only sample if an l3miss occurred.
+Requires the IBS Zen 4 extensions.
 .It Li ldlat= Ns Ar value
 Valid only for
 .Ar ibs-op
@@ -147,7 +211,7 @@ events.
 Configure the counter to only sample events with load latencies above
 .Ar ldlat .
 IBS only supports filtering latencies that are a multiple of 128 and between
-128 and 2048.
+128 and 2048; nonmultiples are rejected rather than rounded.
 On pre-Zen 6 hardware this qualifier implies the
 .Li l3miss
 qualifier; on Zen 6 and later, latency-only filtering without
@@ -208,6 +272,12 @@ You may collect both events at the same time.
 N.B. AMD discouraged doing so with certain older processors, stating that
 sampling both simultaneously perturbs the results.
 Please see the processor programming reference for your specific processor.
+.Sh IMPLEMENTATION NOTES
+New multipart IBS records append CPUID Fn8000001B EAX to the register payload.
+Fetch carries six words and Op carries eleven words, before multipart framing
+and the interrupted PC.
+This identifies optional register support for offline
+decoders; older shorter records do not provide that information.
 .Sh SEE ALSO
 .Xr pmc 3 ,
 .Xr pmc.amd 3 ,

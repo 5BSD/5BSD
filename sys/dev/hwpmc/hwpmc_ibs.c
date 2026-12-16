@@ -32,9 +32,13 @@
 #include <sys/malloc.h>
 #include <sys/mutex.h>
 #include <sys/pcpu.h>
+#include <sys/priv.h>
+#include <sys/proc.h>
 #include <sys/pmc.h>
 #include <sys/pmckern.h>
 #include <sys/pmclog.h>
+#include <machine/atomic.h>
+#include <dev/hwpmc/hwpmc_loss_runtime.h>
 #include <sys/smp.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
@@ -42,12 +46,16 @@
 #define	EXTERR_CATEGORY	EXTERR_CAT_HWPMC_IBS
 #include <sys/exterrvar.h>
 
+#include <machine/clock.h>
 #include <machine/cpu.h>
 #include <machine/cpufunc.h>
 #include <machine/md_var.h>
 #include <machine/specialreg.h>
+#include <x86/x86_var.h>
 
-#define	IBS_STOP_ITER		50 /* Stopping iterations */
+#include <dev/hwpmc/hwpmc_ibs_rate.h>
+
+#define	IBS_RESTART_WAIT_US	50 /* Pending IbsDis sample at restart */
 #define	IBS_NMI_CREDIT_MAX	2  /* Max owed IBS NMIs per CPU */
 
 /* AMD IBS PMCs */
@@ -65,6 +73,9 @@ static uint64_t ibs_fetch_ctl2_allowed_mask;
 static uint64_t ibs_op_ctl2_allowed_mask;
 static bool ibs_fetch_ctl2_supported;
 static bool ibs_op_ctl2_supported;
+static bool ibs_fetch_reset_toggle;
+static bool ibs_legacy_count_clear;
+static bool ibs_fetch_ignore_zero_rip;
 
 static uint64_t ibs_fetch_extra_mask;
 static uint64_t ibs_fetch_ctl2_extra_mask;
@@ -72,6 +83,21 @@ static uint64_t ibs_op_extra_mask;
 static uint64_t ibs_op_ctl2_extra_mask;
 
 SYSCTL_DECL(_kern_hwpmc);
+static u_int ibs_max_samples_per_tick = 100;
+static u_long ibs_throttles;
+SYSCTL_UINT(_kern_hwpmc, OID_AUTO, ibs_max_samples_per_tick, CTLFLAG_RDTUN,
+    &ibs_max_samples_per_tick, 0,
+    "Maximum IBS interrupts per unit per CPU per tick (zero treated as one)");
+SYSCTL_ULONG(_kern_hwpmc, OID_AUTO, ibs_throttles, CTLFLAG_RD,
+    &ibs_throttles, 0, "IBS interrupt-rate throttle transitions");
+#ifdef __amd64__
+#define IBS_SOFTWARE_FILTER_SUPPORTED 1
+#else
+#define IBS_SOFTWARE_FILTER_SUPPORTED 0
+#endif
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, ibs_software_filter, CTLFLAG_RD,
+    (int *)NULL, IBS_SOFTWARE_FILTER_SUPPORTED,
+    "IBS sampled-address software privilege filtering");
 
 SYSCTL_U64(_kern_hwpmc, OID_AUTO, ibs_fetch_extra_mask, CTLFLAG_RDTUN,
     &ibs_fetch_extra_mask, 0,
@@ -92,12 +118,33 @@ SYSCTL_U64(_kern_hwpmc, OID_AUTO, ibs_op_ctl2_extra_mask, CTLFLAG_RDTUN,
 /*
  * Per-processor information
  */
-#define	IBS_CPU_RUNNING		1
-#define	IBS_CPU_STOPPING	2
-#define	IBS_CPU_STOPPED		3
 
 struct ibs_cpu {
-	int		pc_status;
+	u_int		pc_status[IBS_NPMCS];
+	u_int		pc_stop_pending[IBS_NPMCS];
+	u_int		pc_rate_tick[IBS_NPMCS];
+	u_int		pc_rate_count[IBS_NPMCS];
+	u_int		pc_throttled[IBS_NPMCS];
+	u_int		pc_stop_valid[IBS_NPMCS];
+	/* CPU-local NMI sequence; survives owner reconfiguration. */
+	u_int		pc_stop_seq[IBS_NPMCS];
+	/* Non-owning; cleared before the configured PMC pointer can change. */
+	uintptr_t	pc_stop_owner[IBS_NPMCS];
+	uint64_t	pc_remaining[IBS_NPMCS];
+	uint64_t	pc_period[IBS_NPMCS];
+	uint64_t	pc_soft_period[IBS_NPMCS], pc_soft_remaining[IBS_NPMCS];
+	uint64_t	pc_next_period[IBS_NPMCS];
+	u_int		pc_progress_seq[IBS_NPMCS], pc_progress_ready[IBS_NPMCS];
+	uint64_t	pc_progress_base[IBS_NPMCS], pc_progress_preload[IBS_NPMCS];
+	uint64_t	pc_progress_epoch[IBS_NPMCS];
+	struct ibs_rate_interrupt pc_rate_interrupt[IBS_NPMCS];
+	struct ibs_rate_active_clock pc_rate_clock[IBS_NPMCS];
+	struct ibs_rate_observer pc_rate_observer[IBS_NPMCS];
+	struct ibs_rate_proposal pc_rate_proposal[IBS_NPMCS];
+	uint64_t	pc_rate_tick_candidate[IBS_NPMCS];
+	u_int		pc_rate_tick_sequence[IBS_NPMCS];
+	bool		pc_rate_tick_rebase[IBS_NPMCS];
+	uint64_t	pc_rate_active_epoch[IBS_NPMCS];
 	int		pc_nmi_credit;	/* owed NMIs already serviced */
 	struct pmc_hw	pc_ibspmcs[IBS_NPMCS];
 };
@@ -264,97 +311,6 @@ ibs_validate_pmc_config(int ri, uint64_t config, uint64_t config2)
 }
 
 /*
- * Read a PMC value from the MSR.
- */
-static int
-ibs_read_pmc(int cpu, int ri, struct pmc *pm, pmc_value_t *v)
-{
-
-	KASSERT(cpu >= 0 && cpu < pmc_cpu_max(),
-	    ("[ibs,%d] illegal CPU value %d", __LINE__, cpu));
-	KASSERT(ri >= 0 && ri < IBS_NPMCS,
-	    ("[ibs,%d] illegal row-index %d", __LINE__, ri));
-	KASSERT(ibs_pcpu[cpu],
-	    ("[ibs,%d] null per-cpu, cpu %d", __LINE__, cpu));
-
-	/* read the IBS count */
-	switch (ri) {
-	case IBS_PMC_FETCH:
-		*v = IBS_FETCH_CTL_TO_COUNT(rdmsr(IBS_FETCH_CTL));
-		break;
-	case IBS_PMC_OP:
-		*v = IBS_OP_CTL_TO_COUNT(rdmsr(IBS_OP_CTL));
-		break;
-	}
-
-	PMCDBG2(MDP, REA, 2, "ibs-read id=%d -> %jd", ri, *v);
-
-	return (0);
-}
-
-/*
- * Write a PMC MSR.
- */
-static int
-ibs_write_pmc(int cpu, int ri, struct pmc *pm, pmc_value_t v)
-{
-	pmc_value_t m;
-
-	KASSERT(cpu >= 0 && cpu < pmc_cpu_max(),
-	    ("[ibs,%d] illegal CPU value %d", __LINE__, cpu));
-	KASSERT(ri >= 0 && ri < IBS_NPMCS,
-	    ("[ibs,%d] illegal row-index %d", __LINE__, ri));
-
-	/* write the IBS count */
-	switch (ri) {
-	case IBS_PMC_FETCH:
-		m = rdmsr(IBS_FETCH_CTL) & ~IBS_FETCH_CTL_CURCNTMASK;
-		/* Setting a count greater than interval is undefined. */
-		if (IBS_FETCH_CTL_TO_INTERVAL(m) > v)
-			m |= IBS_FETCH_COUNT_TO_CTL(v);
-		wrmsr(IBS_FETCH_CTL, m);
-		break;
-	case IBS_PMC_OP:
-		m = rdmsr(IBS_OP_CTL) & ~IBS_OP_CTL_CURCNTMASK;
-		/* Setting a count greater than interval is undefined */
-		if (IBS_OP_CTL_TO_INTERVAL(m) > v)
-			m |= IBS_OP_COUNT_TO_CTL(v);
-		wrmsr(IBS_OP_CTL, m);
-		break;
-	}
-
-	PMCDBG3(MDP, WRI, 1, "ibs-write cpu=%d ri=%d v=%jx", cpu, ri, v);
-
-	return (0);
-}
-
-/*
- * Configure hardware PMC according to the configuration recorded in 'pm'.
- */
-static int
-ibs_config_pmc(int cpu, int ri, struct pmc *pm)
-{
-	struct pmc_hw *phw;
-
-	PMCDBG3(MDP, CFG, 1, "cpu=%d ri=%d pm=%p", cpu, ri, pm);
-
-	KASSERT(cpu >= 0 && cpu < pmc_cpu_max(),
-	    ("[ibs,%d] illegal CPU value %d", __LINE__, cpu));
-	KASSERT(ri >= 0 && ri < IBS_NPMCS,
-	    ("[ibs,%d] illegal row-index %d", __LINE__, ri));
-
-	phw = &ibs_pcpu[cpu]->pc_ibspmcs[ri];
-
-	KASSERT(pm == NULL || phw->phw_pmc == NULL,
-	    ("[ibs,%d] pm=%p phw->pm=%p hwpmc not unconfigured",
-		__LINE__, pm, phw->phw_pmc));
-
-	phw->phw_pmc = pm;
-
-	return (0);
-}
-
-/*
  * Retrieve a configured PMC pointer from hardware state.
  */
 static int
@@ -365,6 +321,8 @@ ibs_get_config(int cpu, int ri, struct pmc **ppm)
 
 	return (0);
 }
+
+static int ibs_validate_period(int, uint64_t, uint64_t, uint64_t);
 
 /*
  * Check if a given PMC allocation is feasible.
@@ -385,11 +343,29 @@ ibs_allocate_pmc(int cpu __unused, int ri, struct pmc *pm,
 	if (a->pm_md.pm_ibs.ibs_type != ri)
 		return (EINVAL);
 
+	if (pmc_multipart_capacity() < (ri == IBS_PMC_FETCH ?
+	    PMC_MPIDX_FETCH_MAX : PMC_MPIDX_OP_MAX))
+		return (EXTERROR(EOPNOTSUPP, "hwpmc callchaindepth too small for IBS"));
+
+	if ((a->pm_md.pm_ibs.ibs_flag & ~IBS_FLAG_SW_FILTER) != 0)
+		return (EINVAL);
+	if ((a->pm_md.pm_ibs.ibs_flag & IBS_FLAG_SW_FILTER) != 0) {
+		/* Address bit 63 distinguishes domains only in the amd64 ABI. */
+		if (!IBS_SOFTWARE_FILTER_SUPPORTED)
+			return (EOPNOTSUPP);
+		/* Software filtering does not reduce the hardware capture domain. */
+		error = priv_check(curthread, PRIV_PMC_SYSTEM);
+		if (error != 0)
+			return (error);
+	}
+	pm->pm_md.pm_ibs.ibs_flag = a->pm_md.pm_ibs.ibs_flag;
+	pm->pm_md.pm_ibs.ibs_target_hz = 0;
 	caps = pm->pm_caps;
 
 	PMCDBG2(MDP, ALL, 1, "ibs-allocate ri=%d caps=0x%x", ri, caps);
 
-	if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) != 0) {
+	if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) != 0 ||
+	    (a->pm_md.pm_ibs.ibs_flag & IBS_FLAG_SW_FILTER) != 0) {
 		if ((caps & (PMC_CAP_USER | PMC_CAP_SYSTEM)) == 0)
 			return (EXTERROR(EINVAL,
 			    "IBS requires at least USER or SYSTEM capability"));
@@ -410,6 +386,13 @@ ibs_allocate_pmc(int cpu __unused, int ri, struct pmc *pm,
 	error = ibs_validate_pmc_config(ri, config, config2);
 	if (error != 0)
 		return (error);
+	error = ibs_validate_period(ri, config, a->pm_count,
+	    pm->pm_sc.pm_reloadcount);
+	if (error != 0)
+		return (EXTERROR(error,
+		    "IBS software interval must be supported, with matching hardware "
+		    "encoding, and agree with the "
+		    "requested count and kernel minimum-count policy"));
 	pm->pm_md.pm_ibs.ibs_ctl = config;
 	pm->pm_md.pm_ibs.ibs_ctl2 = config2;
 
@@ -441,11 +424,12 @@ ibs_allocate_pmc(int cpu __unused, int ri, struct pmc *pm,
 }
 
 /*
- * Release machine dependent state associated with a PMC.  This is a
- * no-op on this architecture.
+ * Report final sampling statistics after MI has made the PMC quiescent.
  */
+static uint64_t ibs_rate_total(const struct pmc *pm);
+
 static int
-ibs_release_pmc(int cpu, int ri, struct pmc *pmc __unused)
+ibs_release_pmc(int cpu, int ri, struct pmc *pmc)
 {
 	struct pmc_hw *phw __diagused;
 
@@ -461,300 +445,11 @@ ibs_release_pmc(int cpu, int ri, struct pmc *pmc __unused)
 	KASSERT(phw->phw_pmc == NULL,
 	    ("[ibs,%d] PHW pmc %p non-NULL", __LINE__, phw->phw_pmc));
 
+	pmclog_process_sample_stats(pmc, ibs_rate_total(pmc));
 	return (0);
 }
 
-/*
- * Start a PMC.
- */
-static int
-ibs_start_pmc(int cpu __diagused, int ri, struct pmc *pm)
-{
-	uint64_t config;
-
-	KASSERT(cpu >= 0 && cpu < pmc_cpu_max(),
-	    ("[ibs,%d] illegal CPU value %d", __LINE__, cpu));
-	KASSERT(ri >= 0 && ri < IBS_NPMCS,
-	    ("[ibs,%d] illegal row-index %d", __LINE__, ri));
-
-	PMCDBG2(MDP, STA, 1, "ibs-start cpu=%d ri=%d", cpu, ri);
-
-	/*
-	 * This is used to handle spurious NMIs.  All that matters is that it
-	 * is not in the stopping state.
-	 */
-	atomic_store_int(&ibs_pcpu[cpu]->pc_status, IBS_CPU_RUNNING);
-
-	/*
-	 * Turn on the ENABLE bit.  Zeroing out the control register eliminates
-	 * stale valid bits from spurious NMIs and it resets the counter.  This
-	 * is safe here because the counter is not yet enabled; the NMI re-arm
-	 * path must not do the same (Family 10h erratum #420).
-	 */
-	switch (ri) {
-	case IBS_PMC_FETCH:
-		wrmsr(IBS_FETCH_CTL, 0);
-		if (ibs_fetch_ctl2_supported)
-			wrmsr(IBS_FETCH_CTL2,
-			    pm->pm_md.pm_ibs.ibs_ctl2 & ~IBS_FETCH_CTL2_DISABLE);
-		config = pm->pm_md.pm_ibs.ibs_ctl | IBS_FETCH_CTL_ENABLE;
-		wrmsr(IBS_FETCH_CTL, config);
-		break;
-	case IBS_PMC_OP:
-		wrmsr(IBS_OP_CTL, 0);
-		if (ibs_op_ctl2_supported)
-			wrmsr(IBS_OP_CTL2,
-			    pm->pm_md.pm_ibs.ibs_ctl2 & ~IBS_OP_CTL2_DISABLE);
-		config = pm->pm_md.pm_ibs.ibs_ctl | IBS_OP_CTL_ENABLE;
-		wrmsr(IBS_OP_CTL, config);
-		break;
-	}
-
-	return (0);
-}
-
-/*
- * Stop a PMC.
- */
-static int
-ibs_stop_pmc(int cpu __diagused, int ri, struct pmc *pm)
-{
-	int i;
-	uint64_t config, config2;
-	bool use_alt_disable;
-
-	KASSERT(cpu >= 0 && cpu < pmc_cpu_max(),
-	    ("[ibs,%d] illegal CPU value %d", __LINE__, cpu));
-	KASSERT(ri >= 0 && ri < IBS_NPMCS,
-	    ("[ibs,%d] illegal row-index %d", __LINE__, ri));
-
-	PMCDBG1(MDP, STO, 1, "ibs-stop ri=%d", ri);
-
-	/*
-	 * Turn off the ENABLE bit, but unfortunately there are a few quirks
-	 * that generate excess NMIs.  Workaround #420 in the Revision Guide
-	 * for AMD Family 10h Processors 41322 Rev. 3.92 March 2012. requires
-	 * that we clear the max count before clearing enable.
-	 *
-	 * Even after clearing the counter spurious NMIs are still possible so
-	 * we use a per-CPU atomic variable to notify the interrupt handler we
-	 * are stopping and discard spurious NMIs.  We then retry clearing the
-	 * control register for 50us.  This gives us enough time and ensures
-	 * that the valid bit is not accidently stuck after a spurious NMI.
-	 *
-	 * On Zen 6 with the alternate disable bit (CPUID IbsDis), assert the
-	 * ctl2 DISABLE bit first.  This avoids an RMW hazard in ctl1 that the
-	 * processor may update concurrently while sampling.
-	 */
-	config = pm->pm_md.pm_ibs.ibs_ctl;
-	config2 = pm->pm_md.pm_ibs.ibs_ctl2;
-	use_alt_disable = (ibs_features & CPUID_IBSID_IBSDIS) != 0;
-
-	atomic_store_int(&ibs_pcpu[cpu]->pc_status, IBS_CPU_STOPPING);
-
-	/*
-	 * On Zen 6, ctl2 DISABLE is the authoritative stop switch; skip
-	 * the legacy ctl1 RMW and clear it directly
-	 */
-	switch (ri) {
-	case IBS_PMC_FETCH:
-		if (use_alt_disable) {
-			wrmsr(IBS_FETCH_CTL2,
-			    config2 | IBS_FETCH_CTL2_DISABLE);
-			wrmsr(IBS_FETCH_CTL, config & ~IBS_FETCH_CTL_ENABLE);
-		} else {
-			wrmsr(IBS_FETCH_CTL,
-			    config & ~IBS_FETCH_CTL_MAXCNTMASK);
-			DELAY(1);
-			config &= ~IBS_FETCH_CTL_ENABLE;
-			wrmsr(IBS_FETCH_CTL, config);
-		}
-		break;
-	case IBS_PMC_OP:
-		if (use_alt_disable) {
-			wrmsr(IBS_OP_CTL2,
-			    config2 | IBS_OP_CTL2_DISABLE);
-			wrmsr(IBS_OP_CTL, config & ~IBS_OP_CTL_ENABLE);
-		} else {
-			wrmsr(IBS_OP_CTL,
-			    config & ~IBS_OP_CTL_MAXCNTMASK);
-			DELAY(1);
-			config &= ~IBS_OP_CTL_ENABLE;
-			wrmsr(IBS_OP_CTL, config);
-		}
-		break;
-	}
-
-	for (i = 0; i < IBS_STOP_ITER; i++) {
-		DELAY(1);
-
-		switch (ri) {
-		case IBS_PMC_FETCH:
-			wrmsr(IBS_FETCH_CTL, 0);
-			if (ibs_fetch_ctl2_supported)
-				wrmsr(IBS_FETCH_CTL2, 0);
-			break;
-		case IBS_PMC_OP:
-			wrmsr(IBS_OP_CTL, 0);
-			if (ibs_op_ctl2_supported)
-				wrmsr(IBS_OP_CTL2, 0);
-			break;
-		}
-	}
-
-	atomic_store_int(&ibs_pcpu[cpu]->pc_status, IBS_CPU_STOPPED);
-
-	return (0);
-}
-
-static void
-pmc_ibs_process_fetch(struct pmc *pm, struct trapframe *tf, uint64_t config)
-{
-	struct pmc_multipart mpd;
-
-	if (pm == NULL)
-		return;
-
-	if (pm->pm_state != PMC_STATE_RUNNING)
-		return;
-
-	memset(&mpd, 0, sizeof(mpd));
-
-	mpd.pl_type = PMC_CC_MULTIPART_IBS_FETCH;
-	mpd.pl_length = PMC_MPIDX_FETCH_MAX;
-	mpd.pl_mpdata[PMC_MPIDX_FETCH_CTL] = config;
-	if ((ibs_features & CPUID_IBSID_IBSFETCHCTLEXTD) != 0) {
-		mpd.pl_mpdata[PMC_MPIDX_FETCH_EXTCTL] = rdmsr(IBS_FETCH_EXTCTL);
-	}
-	mpd.pl_mpdata[PMC_MPIDX_FETCH_LINADDR] = rdmsr(IBS_FETCH_LINADDR);
-	if ((config & IBS_FETCH_CTL_PHYSADDRVALID) != 0) {
-		mpd.pl_mpdata[PMC_MPIDX_FETCH_PHYSADDR] =
-		    rdmsr(IBS_FETCH_PHYSADDR);
-	}
-	if (ibs_fetch_ctl2_supported) {
-		mpd.pl_mpdata[PMC_MPIDX_FETCH_CTL2] = rdmsr(IBS_FETCH_CTL2);
-	}
-
-	pmc_process_interrupt_mp(PMC_HR, pm, tf, &mpd);
-
-	wrmsr(IBS_FETCH_CTL, pm->pm_md.pm_ibs.ibs_ctl | IBS_FETCH_CTL_ENABLE);
-}
-
-static void
-pmc_ibs_process_op(struct pmc *pm, struct trapframe *tf, uint64_t config)
-{
-	struct pmc_multipart mpd;
-
-	if (pm == NULL)
-		return;
-
-	if (pm->pm_state != PMC_STATE_RUNNING)
-		return;
-
-	memset(&mpd, 0, sizeof(mpd));
-
-	mpd.pl_type = PMC_CC_MULTIPART_IBS_OP;
-	mpd.pl_length = PMC_MPIDX_OP_MAX;
-	mpd.pl_mpdata[PMC_MPIDX_OP_CTL] = config;
-	mpd.pl_mpdata[PMC_MPIDX_OP_RIP] = rdmsr(IBS_OP_RIP);
-	mpd.pl_mpdata[PMC_MPIDX_OP_DATA] = rdmsr(IBS_OP_DATA);
-	mpd.pl_mpdata[PMC_MPIDX_OP_DATA2] = rdmsr(IBS_OP_DATA2);
-	mpd.pl_mpdata[PMC_MPIDX_OP_DATA3] = rdmsr(IBS_OP_DATA3);
-	mpd.pl_mpdata[PMC_MPIDX_OP_DC_LINADDR] = rdmsr(IBS_OP_DC_LINADDR);
-	mpd.pl_mpdata[PMC_MPIDX_OP_DC_PHYSADDR] = rdmsr(IBS_OP_DC_PHYSADDR);
-	if ((ibs_features & CPUID_IBSID_BRNTRGT) != 0) {
-		mpd.pl_mpdata[PMC_MPIDX_OP_TGT_RIP] = rdmsr(IBS_OP_TGT_RIP);
-	}
-	if ((ibs_features & CPUID_IBSID_IBSOPDATA4) != 0) {
-		mpd.pl_mpdata[PMC_MPIDX_OP_DATA4] = rdmsr(IBS_OP_DATA4);
-	}
-	if (ibs_op_ctl2_supported) {
-		mpd.pl_mpdata[PMC_MPIDX_OP_CTL2] = rdmsr(IBS_OP_CTL2);
-	}
-
-	pmc_process_interrupt_mp(PMC_HR, pm, tf, &mpd);
-
-	wrmsr(IBS_OP_CTL, pm->pm_md.pm_ibs.ibs_ctl | IBS_OP_CTL_ENABLE);
-}
-
-/*
- * Interrupt handler.  This function needs to return '1' if the
- * interrupt was this CPU's PMCs or '0' otherwise.  It is not allowed
- * to sleep or do anything a 'fast' interrupt handler is not allowed
- * to do.
- */
-int
-pmc_ibs_intr(struct trapframe *tf)
-{
-	struct ibs_cpu *pac;
-	struct pmc *pm;
-	int retval, cpu;
-	uint64_t config;
-
-	if (ibs_pcpu == NULL)
-		return (0);
-
-	cpu = curcpu;
-	KASSERT(cpu >= 0 && cpu < pmc_cpu_max(),
-	    ("[ibs,%d] out of range CPU %d", __LINE__, cpu));
-
-	retval = 0;
-
-	pac = ibs_pcpu[cpu];
-
-	/*
-	 * Fetch and op share an NMI.  Both valid bits may be set on entry,
-	 * so service each valid source or the skipped unit can stay frozen
-	 * with no NMI pending to re-arm it.
-	 */
-	config = rdmsr(IBS_FETCH_CTL);
-	if ((config & IBS_FETCH_CTL_VALID) != 0) {
-		pm = pac->pc_ibspmcs[IBS_PMC_FETCH].phw_pmc;
-
-		retval++;
-
-		pmc_ibs_process_fetch(pm, tf, config);
-	}
-
-	config = rdmsr(IBS_OP_CTL);
-	if ((config & IBS_OP_CTL_VALID) != 0) {
-		pm = pac->pc_ibspmcs[IBS_PMC_OP].phw_pmc;
-
-		retval++;
-
-		pmc_ibs_process_op(pm, tf, config);
-	}
-
-	/*
-	 * When both units were serviced, the second unit's NMI is still
-	 * owed and will arrive with no valid bit set.  It is not always
-	 * the next NMI: on Zen 6 one or more NMIs carrying a single new
-	 * sample can arrive first, and those may carry both samples again.
-	 * Count the owed NMIs and let each NMI with no valid bit consume one,
-	 * so they are not reported as unknown.  Cap the count, since every
-	 * leftover credit would hide a genuine unknown NMI later.
-	 */
-	if (retval == 2) {
-		if (pac->pc_nmi_credit < IBS_NMI_CREDIT_MAX)
-			pac->pc_nmi_credit++;
-	} else if (retval == 0 && pac->pc_nmi_credit > 0) {
-		pac->pc_nmi_credit--;
-		retval = 1;
-	}
-	if (retval > 1)
-		retval = 1;
-
-	if (retval == 0) {
-		// Lets check for a stray NMI when stopping
-		if (atomic_load_int(&pac->pc_status) == IBS_CPU_STOPPING) {
-			return (1);
-		}
-	}
-
-	/* The caller updates the interrupt statistics. */
-
-	return (retval);
-}
+#include <dev/hwpmc/hwpmc_ibs_runtime.h>
 
 /*
  * Describe a PMC.
@@ -907,8 +602,12 @@ pmc_ibs_initialize(struct pmc_mdep *pmc_mdep, int ncpus)
 	pcd->pcd_release_pmc	= ibs_release_pmc;
 	pcd->pcd_start_pmc	= ibs_start_pmc;
 	pcd->pcd_stop_pmc	= ibs_stop_pmc;
+	pcd->pcd_process_samples = ibs_process_samples;
 	pcd->pcd_read_pmc	= ibs_read_pmc;
 	pcd->pcd_write_pmc	= ibs_write_pmc;
+	pcd->pcd_read_sampling	= ibs_read_sampling_state;
+	pcd->pcd_write_sampling	= ibs_write_sampling_state;
+	pcd->pcd_set_period	= ibs_set_period;
 
 	pmc_mdep->pmd_npmc	+= IBS_NPMCS;
 
@@ -921,6 +620,11 @@ pmc_ibs_initialize(struct pmc_mdep *pmc_mdep, int ncpus)
 		ibs_features = 0;
 	}
 
+	ibs_legacy_count_clear = CPUID_TO_FAMILY(cpu_id) == 0x10;
+	ibs_fetch_reset_toggle = CPUID_TO_FAMILY(cpu_id) >= 0x16 &&
+	    CPUID_TO_FAMILY(cpu_id) <= 0x18;
+	ibs_fetch_ignore_zero_rip = CPUID_TO_FAMILY(cpu_id) == 0x19 &&
+	    CPUID_TO_MODEL(cpu_id) < 0x10;
 	ibs_init_policy();
 
 	PMCDBG0(MDP, INI, 0, "ibs-initialize");

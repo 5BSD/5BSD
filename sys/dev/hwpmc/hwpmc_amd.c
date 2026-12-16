@@ -39,6 +39,7 @@
 #include <sys/pcpu.h>
 #include <sys/pmc.h>
 #include <sys/pmckern.h>
+#include <sys/pmclog.h>
 #include <sys/smp.h>
 #include <sys/sysctl.h>
 #include <sys/systm.h>
@@ -192,6 +193,10 @@ struct amd_cpu {
 	volatile u_int	pc_global_mask;
 	volatile u_int	pc_virtual_mask;
 	volatile u_int	pc_gate_depth;
+	volatile bool	pc_lbr_running;
+	uint64_t	pc_lbr_debugctl;
+	uint64_t	pc_lbr_select;
+	uint64_t	pc_lbr_extn;
 };
 static struct amd_cpu **amd_pcpu;
 
@@ -207,6 +212,35 @@ static uint64_t amd_df_extra_mask;
 static uint64_t amd_umc_extra_mask;
 
 static bool amd_perfmon_v2;
+static unsigned amd_lbr_depth;
+static unsigned amd_lbr_filter_mask;
+static unsigned amd_lbr_system_version = 1;
+SYSCTL_DECL(_kern_hwpmc);
+SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_system_version, CTLFLAG_RD,
+    &amd_lbr_system_version, 0,
+    "AMD user-branch CPU-scope capture with scheduler history clearing");
+SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_depth, CTLFLAG_RD,
+    &amd_lbr_depth, 0, "Supported LBR v2 sample depth (0 unavailable)");
+
+SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_filter_mask, CTLFLAG_RD,
+    &amd_lbr_filter_mask, 0, "Supported AMD LBR near-branch suppress bits");
+
+#include "hwpmc_lbr_runtime.h"
+
+static int
+amd_lbr_sample(struct pmc *pm, struct trapframe *tf)
+{
+	struct pmc_multipart mp = {0};
+	unsigned i;
+
+	mp.pl_type = PMC_CC_MULTIPART_AMD_LBR;
+	mp.pl_length = 2 * amd_lbr_depth;
+	for (i = 0; i < amd_lbr_depth; i++) {
+		mp.pl_mpdata[2 * i] = rdmsr(AMD_LBR_FROM + 2 * i);
+		mp.pl_mpdata[2 * i + 1] = rdmsr(AMD_LBR_FROM + 2 * i + 1);
+	}
+	return (pmc_process_interrupt_mp(PMC_HR, pm, tf, &mp));
+}
 /* Mask with one bit for each core counter */
 static uint64_t amd_global_cntr_mask;
 
@@ -495,6 +529,8 @@ amd_config_pmc(int cpu, int ri, struct pmc *pm)
 	    amd_pmcdesc[ri].pm_subclass == PMC_AMD_SUB_CLASS_CORE)
 		amd_v2_forget_core(cpu, ri, phw->phw_pmc);
 
+	if (pm == NULL && ri == 0 && amd_pcpu[cpu]->pc_lbr_running)
+		amd_lbr_stop(cpu);
 	phw->phw_pmc = pm;
 	return (0);
 }
@@ -563,6 +599,20 @@ amd_can_assign_pmc(int ri, struct pmc *pm, const struct pmc_op_pmcallocate *a)
 		return (EINVAL);
 
 	caps = pm->pm_caps;
+	if ((a->pm_flags & PMC_F_LBR) != 0 &&
+	    (amd_lbr_depth == 0 || 2 * amd_lbr_depth > pmc_multipart_capacity() ||
+	    ri != 0 || !PMC_IS_SAMPLING_MODE(a->pm_mode) ||
+	    (caps & PMC_CAP_USER) == 0 || (caps & PMC_CAP_SYSTEM) != 0 ||
+	    a->pm_md.pm_amd.pm_amd_sub_class != PMC_AMD_SUB_CLASS_CORE))
+		return (EOPNOTSUPP);
+
+	if ((a->pm_flags & PMC_F_LBR) != 0) {
+		if ((a->pm_md.pm_amd.pm_amd_lbr_select &
+		    ~AMD_LBR_BRANCH_MASK) != 0)
+			return (EINVAL);
+		pm->pm_md.pm_amd.pm_amd_lbr_select =
+		    a->pm_md.pm_amd.pm_amd_lbr_select;
+	}
 
 	/* Validate sub-class. */
 	if (amd_pmcdesc[ri].pm_subclass != a->pm_md.pm_amd.pm_amd_sub_class)
@@ -790,6 +840,9 @@ amd_start_pmc_v2(int cpu __diagused, int ri, struct pmc *pm)
 			DPCPU_SET(nmi_counter, 1);
 	}
 
+	if ((pm->pm_flags & PMC_F_LBR) != 0)
+		amd_lbr_start(cpu, pm);
+
 	/* Enable EVSEL while the virtual slot's global bit is off. */
 	config = pm->pm_md.pm_amd.pm_amd_evsel | AMD_PMC_ENABLE;
 	wrmsr(pd->pm_evsel, config);
@@ -873,6 +926,8 @@ amd_stop_pmc_v2(int cpu __diagused, int ri, struct pmc *pm)
 	mode = PMC_TO_MODE(pm);
 
 	PMCDBG1(MDP, STO, 1, "amd-stop-v2 ri=%d", ri);
+	if ((pm->pm_flags & PMC_F_LBR) != 0)
+		amd_lbr_stop(cpu);
 
 	if (pd->pm_subclass == PMC_AMD_SUB_CLASS_CORE &&
 	    PMC_IS_SYSTEM_MODE(mode)) {
@@ -1031,7 +1086,7 @@ amd_intr_v2(struct trapframe *tf)
 	pmc_value_t v;
 	uint64_t status, pending;
 	uint32_t active = 0, count = 0;
-	int i, error, retval, cpu;
+	int i, error, retval, cpu, ibs_handled;
 
 	cpu = curcpu;
 	KASSERT(cpu >= 0 && cpu < pmc_cpu_max(),
@@ -1042,9 +1097,7 @@ amd_intr_v2(struct trapframe *tf)
 	retval = 0;
 	pac = amd_pcpu[cpu];
 
-	retval = pmc_ibs_intr(tf);
-	if (retval)
-		goto done;
+	ibs_handled = pmc_ibs_intr(tf);
 
 	amd_v2_freeze_core(cpu);
 
@@ -1087,14 +1140,26 @@ amd_intr_v2(struct trapframe *tf)
 		 * On a log failure, leave the PMC disabled. MI code restarts
 		 * it via pcd_start_pmc.
 		  */
-		error = pmc_process_interrupt(PMC_HR, pm, tf);
-		if (error != 0)
+		if ((pm->pm_flags & PMC_F_LBR) != 0) {
+			if (!pac->pc_lbr_running)
+				continue;
+			error = amd_lbr_sample(pm, tf);
+		} else
+			error = pmc_process_interrupt(PMC_HR, pm, tf);
+		if (error != 0) {
 			wrmsr(amd_pmcdesc[i].pm_evsel,
 			    pm->pm_md.pm_amd.pm_amd_evsel & ~AMD_PMC_ENABLE);
+			if ((pm->pm_flags & PMC_F_LBR) != 0)
+				amd_lbr_stop(cpu);
+		}
 	}
 
 	/* Acknowledge the overflow bits through GLOBAL_STATUS_CLR. */
-	wrmsr(AMD_PMC_GLOBAL_STATUS_CLR, status);
+	wrmsr(AMD_PMC_GLOBAL_STATUS_CLR, status |
+	    (pac->pc_lbr_running ? AMD_PMC_LBRS_FROZEN : 0));
+
+	if (pac->pc_lbr_running)
+		wrmsr(AMD_DEBUG_EXTN_CTL, pac->pc_lbr_extn | AMD_LBR_V2_ENABLE);
 
 	/* Thaw the core counters. */
 	amd_v2_thaw_core(cpu);
@@ -1105,14 +1170,14 @@ amd_intr_v2(struct trapframe *tf)
 	 */
 	if (retval) {
 		DPCPU_SET(nmi_counter, min(2, active));
-	} else {
+	} else if (!ibs_handled) {
 		if ((count = DPCPU_GET(nmi_counter))) {
 			retval = 1;
 			DPCPU_SET(nmi_counter, --count);
 		}
 	}
 
-done:
+	retval |= ibs_handled;
 	if (retval)
 		counter_u64_add(pmc_stats.pm_intr_processed, 1);
 	else
@@ -1324,6 +1389,7 @@ amd_pcpu_fini(struct pmc_mdep *md, int cpu)
 struct amd_v2_hwcheck_state {
 	volatile u_int avh_read_error;
 	volatile u_int avh_enabled;
+	volatile u_int avh_lbr_unavailable;
 };
 
 static void
@@ -1334,6 +1400,14 @@ amd_v2_hwcheck_cpu(void *arg)
 	int error, i;
 
 	state = arg;
+	if (amd_lbr_depth != 0 &&
+	    (rdmsr_safe(AMD_DEBUG_EXTN_CTL, &reg) != 0 ||
+	    (reg & AMD_LBR_V2_ENABLE) != 0 ||
+	    rdmsr_safe(MSR_DEBUGCTLMSR, &reg) != 0 ||
+	    (reg & AMD_LBR_FREEZE_ON_PMI) != 0 ||
+	    rdmsr_safe(AMD_LBR_SELECT, &reg) != 0 ||
+	    rdmsr_safe(AMD_LBR_FROM + 2 * amd_lbr_depth - 1, &reg) != 0))
+		atomic_set_int(&state->avh_lbr_unavailable, 1);
 	for (i = 0; i < amd_core_npmcs; i++) {
 		error = rdmsr_safe(amd_pmcdesc[i].pm_evsel, &reg);
 		if (error != 0) {
@@ -1361,8 +1435,12 @@ amd_hwcheck(void)
 	if (amd_perfmon_v2) {
 		state.avh_read_error = 0;
 		state.avh_enabled = 0;
+		state.avh_lbr_unavailable = 0;
 		smp_rendezvous_cpus(all_cpus, smp_no_rendezvous_barrier,
 		    amd_v2_hwcheck_cpu, smp_no_rendezvous_barrier, &state);
+		if (state.avh_lbr_unavailable != 0)
+			amd_lbr_depth = 0;
+		amd_lbr_filter_mask = amd_lbr_depth ? AMD_LBR_BRANCH_MASK : 0;
 		if (state.avh_read_error != 0) {
 			printf("hwpmc: AMD PerfMonV2 EVSEL read failed on one "
 			    "or more CPUs!\n");
@@ -1507,6 +1585,14 @@ pmc_amd_initialize(void)
 		/* EAX bit 0 holds the PerfMonV2 flag. */
 		if (EXTPERFMON_PERFMONV2(regs[0]) && family >= 0x19)
 			amd_perfmon_v2 = true;
+#ifdef __amd64__
+		/* Require architectural PMI freeze as well as the LBR stack. */
+		if (amd_perfmon_v2 && (regs[0] & 6) == 6) {
+			unsigned depth = (regs[1] >> 4) & 0x3f;
+			if (depth > 0 && depth <= AMD_LBR_MAX)
+				amd_lbr_depth = depth;
+		}
+#endif
 	}
 
 	/*
@@ -1682,6 +1768,7 @@ pmc_amd_initialize(void)
 
 	pmc_mdep->pmd_cputype	= cputype;
 	pmc_mdep->pmd_intr	= amd_intr;
+	pmc_mdep->pmd_switch_system = amd_lbr_switch_system;
 	pmc_mdep->pmd_switch_in	= amd_switch_in;
 	pmc_mdep->pmd_switch_out = amd_switch_out;
 

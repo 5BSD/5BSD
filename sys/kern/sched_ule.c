@@ -2446,6 +2446,10 @@ sched_ule_switch(struct thread *td, int flags)
 		HWT_CALL_HOOK(newtd, HWT_SWITCH_IN, NULL);
 #endif
 
+#ifdef HWPMC_HOOKS
+		if (__predict_false(DPCPU_GET(pmc_system_switch_active) != 0))
+			PMC_SWITCH_CONTEXT(td, PMC_FN_CSW_SYSTEM);
+#endif
 		td->td_oncpu = NOCPU;
 		cpu_switch(td, newtd, mtx);
 		cpuid = td->td_oncpu = PCPU_GET(cpuid);
@@ -3262,6 +3266,10 @@ sched_ule_ap_entry(void)
 	PCPU_SET(switchticks, ticks);
 
 	newtd = sched_throw_grab(tdq);
+#ifdef HWPMC_HOOKS
+	if (__predict_false(DPCPU_GET(pmc_system_switch_active) != 0))
+		PMC_SWITCH_CONTEXT(curthread, PMC_FN_CSW_SYSTEM);
+#endif
 
 #ifdef HWT_HOOKS
 	HWT_CALL_HOOK(newtd, HWT_SWITCH_IN, NULL);
@@ -3292,6 +3300,10 @@ sched_ule_throw(struct thread *td)
 	thread_lock_block(td);
 
 	newtd = sched_throw_grab(tdq);
+#ifdef HWPMC_HOOKS
+	if (__predict_false(DPCPU_GET(pmc_system_switch_active) != 0))
+		PMC_SWITCH_CONTEXT(curthread, PMC_FN_CSW_SYSTEM);
+#endif
 
 #ifdef HWT_HOOKS
 	HWT_CALL_HOOK(newtd, HWT_SWITCH_IN, NULL);

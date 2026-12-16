@@ -566,6 +566,7 @@ k8_allocate_pmc(enum pmc_event pe, char *ctrspec,
 
 	pmc_config->pm_caps |= (PMC_CAP_READ | PMC_CAP_WRITE);
 	pmc_config->pm_md.pm_amd.pm_amd_config = 0;
+	pmc_config->pm_md.pm_amd.pm_amd_lbr_select = 0;
 
 	pmask = NULL;
 	evmask = 0;
@@ -654,6 +655,21 @@ k8_allocate_pmc(enum pmc_event pe, char *ctrspec,
 			pmc_config->pm_md.pm_amd.pm_amd_config |=
 			    AMD_PMC_TO_COUNTER(count);
 
+		} else if (KWPREFIXMATCH(p, "lbr_mask=")) {
+			unsigned long mask;
+
+			if ((pmc_config->pm_flags & PMC_F_LBR) == 0)
+				return (-1);
+			q = strchr(p, '=') + 1;
+			if (*q < '0' || *q > '9')
+				return (-1);
+			errno = 0;
+			mask = strtoul(q, &e, 0);
+			if (errno != 0 || *e != '\0' || mask == 0 ||
+			    (mask & ~(unsigned long)AMD_LBR_BRANCH_MASK) != 0)
+				return (-1);
+			pmc_config->pm_md.pm_amd.pm_amd_lbr_select =
+			    AMD_LBR_BRANCH_MASK & ~mask;
 		} else if (KWMATCH(p, K8_KW_EDGE)) {
 			pmc_config->pm_caps |= PMC_CAP_EDGE;
 		} else if (KWMATCH(p, K8_KW_INV)) {
@@ -712,12 +728,20 @@ ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
     struct pmc_op_pmcallocate *pmc_config)
 {
 	char *e, *p, *q;
-	uint64_t ctl, ctl2, ldlat, fetchlat;
+	uint64_t ctl, ctl2, ldlat, fetchlat, maximum;
 	u_int ibs_features;
 	u_int regs[4];
 
 	pmc_config->pm_caps |=
-	    (PMC_CAP_SYSTEM | PMC_CAP_EDGE | PMC_CAP_PRECISE);
+	    (PMC_CAP_EDGE | PMC_CAP_PRECISE);
+	pmc_config->pm_md.pm_ibs.ibs_flag = 0;
+	/* Recognize software filtering independently of modifier order. */
+	for (p = ctrspec; p != NULL; p = q != NULL ? q + 1 : NULL) {
+		q = strchr(p, ',');
+		if (strncasecmp(p, "swfilt", 6) == 0 &&
+		    (p[6] == '\0' || p[6] == ','))
+			pmc_config->pm_md.pm_ibs.ibs_flag |= IBS_FLAG_SW_FILTER;
+	}
 	pmc_config->pm_md.pm_ibs.ibs_ctl = 0;
 	pmc_config->pm_md.pm_ibs.ibs_ctl2 = 0;
 
@@ -751,7 +775,9 @@ ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
 	ctl2 = 0;
 	if (pe == PMC_EV_IBS_FETCH) {
 		while ((p = strsep(&ctrspec, ",")) != NULL) {
-			if (KWMATCH(p, "l3miss")) {
+			if (KWMATCH(p, "swfilt")) {
+				/* Already parsed above. */
+			} else if (KWMATCH(p, "l3miss")) {
 				if ((ibs_features & CPUID_IBSID_ZEN4IBSEXTENSIONS) == 0)
 					return (-1);
 
@@ -780,12 +806,14 @@ ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
 				ctl2 &= ~IBS_FETCH_CTL2_LATFILTERMASK;
 				ctl2 |= IBS_FETCH_CTL2_LAT_TO_CTL(fetchlat);
 			} else if (KWMATCH(p, "usr")) {
-				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0)
+				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0 &&
+				    (pmc_config->pm_md.pm_ibs.ibs_flag & IBS_FLAG_SW_FILTER) == 0)
 					return (-1);
 
 				pmc_config->pm_caps |= PMC_CAP_USER;
 			} else if (KWMATCH(p, "os")) {
-				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0)
+				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0 &&
+				    (pmc_config->pm_md.pm_ibs.ibs_flag & IBS_FLAG_SW_FILTER) == 0)
 					return (-1);
 
 				pmc_config->pm_caps |= PMC_CAP_SYSTEM;
@@ -795,13 +823,19 @@ ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
 		}
 
 		if (pmc_config->pm_count < IBS_FETCH_MIN_RATE ||
-		    pmc_config->pm_count > IBS_FETCH_MAX_RATE)
+		    pmc_config->pm_count > IBS_SAMPLE_MAX_PERIOD ||
+		    (pmc_config->pm_count & 15) != 0)
 			return (-1);
 
-		ctl |= IBS_FETCH_INTERVAL_TO_CTL(pmc_config->pm_count);
+		ctl |= IBS_FETCH_INTERVAL_TO_CTL(MIN(pmc_config->pm_count,
+		    IBS_FETCH_MAX_RATE));
 	} else {
 		while ((p = strsep(&ctrspec, ",")) != NULL) {
-			if (KWMATCH(p, "l3miss")) {
+			if (KWMATCH(p, "swfilt")) {
+				/* Already parsed above. */
+			} else if (KWMATCH(p, "l3miss")) {
+				if ((ibs_features & CPUID_IBSID_ZEN4IBSEXTENSIONS) == 0)
+					return (-1);
 				ctl |= IBS_OP_CTL_L3MISSONLY;
 			} else if (KWPREFIXMATCH(p, "ldlat=")) {
 				if ((ibs_features & CPUID_IBSID_IBSLOADLATENCYFILT) == 0)
@@ -826,25 +860,29 @@ ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
 				 * AMD PPR Vol 1 for AMD Family 1Ah Model 02h
 				 * C1 (57238) 2026-03-06 Revision 0.49.
 				 */
-				if (ldlat < 128 || ldlat > 2048)
+				if (ldlat < 128 || ldlat > 2048 || ldlat % 128 != 0)
 					return (-1);
 
 				/* clear prior ldlat threshold */
 				ctl &= ~IBS_OP_CTL_LDLATTRSHMASK;
 				ctl |= IBS_OP_CTL_LDLAT_TO_CTL(ldlat);
-				ctl |= IBS_OP_CTL_L3MISSONLY | IBS_OP_CTL_LATFLTEN;
+				ctl |= IBS_OP_CTL_LATFLTEN;
+				if ((ibs_features & CPUID_IBSID_IBSDIS) == 0)
+					ctl |= IBS_OP_CTL_L3MISSONLY;
 			} else if (KWMATCH(p, "opcount")) {
 				if ((ibs_features & CPUID_IBSID_OPCNT) == 0)
 					return (-1);
 
 				ctl |= IBS_OP_CTL_COUNTERCONTROL;
 			} else if (KWMATCH(p, "usr")) {
-				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0)
+				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0 &&
+				    (pmc_config->pm_md.pm_ibs.ibs_flag & IBS_FLAG_SW_FILTER) == 0)
 					return (-1);
 
 				pmc_config->pm_caps |= PMC_CAP_USER;
 			} else if (KWMATCH(p, "os")) {
-				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0)
+				if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) == 0 &&
+				    (pmc_config->pm_md.pm_ibs.ibs_flag & IBS_FLAG_SW_FILTER) == 0)
 					return (-1);
 
 				pmc_config->pm_caps |= PMC_CAP_SYSTEM;
@@ -859,16 +897,24 @@ ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
 		}
 
 		if (pmc_config->pm_count < IBS_OP_MIN_RATE ||
-		    pmc_config->pm_count > IBS_OP_MAX_RATE)
+		    pmc_config->pm_count > IBS_SAMPLE_MAX_PERIOD ||
+		    (pmc_config->pm_count & 15) != 0)
 			return (-1);
 
-		if (((ibs_features & CPUID_IBSID_OPCNTEXT) == 0) &&
-		    (pmc_config->pm_count > IBS_OP_MAX_RATE_PREEXT))
-			return (-1);
-
-		ctl |= IBS_OP_INTERVAL_TO_CTL(pmc_config->pm_count);
+		maximum = (ibs_features & CPUID_IBSID_OPCNTEXT) != 0 ?
+		    IBS_OP_MAX_RATE : IBS_OP_MAX_RATE_PREEXT;
+		ctl |= IBS_OP_INTERVAL_TO_CTL(MIN(pmc_config->pm_count, maximum));
 	}
 
+	/* No explicit privilege modifier means both domains.  Older IBS
+	 * represents unfiltered sampling with SYSTEM alone.
+	 */
+	if ((pmc_config->pm_caps & (PMC_CAP_USER | PMC_CAP_SYSTEM)) == 0) {
+		pmc_config->pm_caps |= PMC_CAP_SYSTEM;
+		if ((ibs_features & CPUID_IBSID_ADDRBIT63FILTERING) != 0 ||
+		    (pmc_config->pm_md.pm_ibs.ibs_flag & IBS_FLAG_SW_FILTER) != 0)
+			pmc_config->pm_caps |= PMC_CAP_USER;
+	}
 	pmc_config->pm_md.pm_ibs.ibs_ctl |= ctl;
 	pmc_config->pm_md.pm_ibs.ibs_ctl2 |= ctl2;
 
@@ -1397,11 +1443,41 @@ pmc_capabilities(pmc_id_t pmcid, uint32_t *caps)
 }
 
 int
+pmc_set_cpu_filter(pmc_id_t pmcid, const int *cpus, unsigned ncpus)
+{
+	struct pmc_op_pmccpufilter request = { .pm_pmcid = pmcid };
+	unsigned i;
+
+	if (cpus == NULL || ncpus == 0 || ncpus > PMC_CPUFILTER_MAXCPU) {
+		errno = EINVAL;
+		return (-1);
+	}
+	for (i = 0; i < ncpus; i++) {
+		if (cpus[i] < 0 || cpus[i] >= PMC_CPUFILTER_MAXCPU) {
+			errno = EINVAL;
+			return (-1);
+		}
+		request.pm_cpus[cpus[i] / 64] |= 1ULL << (cpus[i] % 64);
+	}
+	return (PMC_CALL(PMC_OP_PMCSETCPUFILTER, &request));
+}
+
+int
 pmc_configure_logfile(int fd)
+{
+	return (pmc_configure_logfile_flags(fd, 0));
+}
+
+int
+pmc_configure_logfile_flags(int fd, int flags)
 {
 	struct pmc_op_configurelog cla;
 
-	cla.pm_flags = 0;
+	if ((flags & ~(PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS)) != 0 || (fd < 0 && flags != 0)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	cla.pm_flags = flags;
 	cla.pm_logfd = fd;
 	if (PMC_CALL(PMC_OP_CONFIGURELOG, &cla) < 0)
 		return (-1);
@@ -2094,6 +2170,21 @@ pmc_read(pmc_id_t pmc, pmc_value_t *value)
 		return (-1);
 
 	*value = pmc_read_op.pm_value;
+	return (0);
+}
+
+int
+pmc_release_with_stats(pmc_id_t pmc, uint64_t *rate_throttles)
+{
+	struct pmc_op_pmcreleasestats request = { .pm_pmcid = pmc };
+
+	if (rate_throttles == NULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	if (PMC_CALL(PMC_OP_PMCRELEASESTATS, &request) < 0)
+		return (-1);
+	*rate_throttles = request.pm_rate_throttles;
 	return (0);
 }
 

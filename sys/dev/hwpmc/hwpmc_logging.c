@@ -59,6 +59,8 @@
 #include <sys/unistd.h>
 #include <sys/vnode.h>
 #include <sys/syslog.h>
+#include <machine/atomic.h>
+#include <dev/hwpmc/hwpmc_loss_runtime.h>
 
 #if defined(__i386__) || defined(__amd64__)
 #include <machine/clock.h>
@@ -116,7 +118,7 @@ static struct mtx pmc_kthread_mtx;	/* sleep lock */
 	int _len = roundup((LEN), sizeof(uint32_t));			\
 	struct pmclog_header *ph;					\
 									\
-	if ((_le = pmclog_reserve((PO), _len)) == NULL) {		\
+	if ((_le = pmclog_reserve((PO), _len, (TYPE) == PMCLOG_TYPE_CLOSELOG)) == NULL) {		\
 		ACTION;							\
 	}								\
 	ph = (struct pmclog_header *)_le;				\
@@ -133,7 +135,7 @@ static struct mtx pmc_kthread_mtx;	/* sleep lock */
 									\
 	tsc = pmc_rdtsc();						\
 	spinlock_enter();						\
-	if ((_le = pmclog_reserve((PO), _len)) == NULL) {		\
+	if ((_le = pmclog_reserve((PO), _len, (TYPE) == PMCLOG_TYPE_CLOSELOG)) == NULL) {		\
 		spinlock_exit();					\
 		ACTION;							\
 	}								\
@@ -194,8 +196,14 @@ CTASSERT(sizeof(struct pmclog_map_in) == PATH_MAX + TSDELTA +
     5*4 + sizeof(uintfptr_t));
 CTASSERT(offsetof(struct pmclog_map_in,pl_pathname) ==
     5*4 + TSDELTA + sizeof(uintfptr_t));
+CTASSERT(offsetof(struct pmclog_map_in_ext, pl_pathname) == 48);
+CTASSERT(sizeof(struct pmclog_map_in_ext) == 48 + PATH_MAX);
 CTASSERT(sizeof(struct pmclog_map_out) == 5*4 + 2*sizeof(uintfptr_t) + TSDELTA);
 CTASSERT(sizeof(struct pmclog_pmcallocate) == 9*4 + TSDELTA);
+CTASSERT(offsetof(struct pmclog_pmcallocatedyn, pl_evname) ==
+    sizeof(struct pmclog_header) + 4 * sizeof(uint32_t));
+CTASSERT(sizeof(struct pmclog_pmcallocatedyn) ==
+    sizeof(struct pmclog_header) + 4 * sizeof(uint32_t) + PMC_NAME_MAX);
 CTASSERT(sizeof(struct pmclog_pmcattach) == 5*4 + PATH_MAX + TSDELTA);
 CTASSERT(offsetof(struct pmclog_pmcattach,pl_pathname) == 5*4 + TSDELTA);
 CTASSERT(sizeof(struct pmclog_pmcdetach) == 5*4 + TSDELTA);
@@ -228,10 +236,10 @@ struct pmclog_buffer {
 static int pmclog_get_buffer(struct pmc_owner *po);
 static void pmclog_loop(void *arg);
 static void pmclog_release(struct pmc_owner *po);
-static uint32_t *pmclog_reserve(struct pmc_owner *po, int length);
+static uint32_t *pmclog_reserve(struct pmc_owner *po, int length, bool terminal);
 static void pmclog_schedule_io(struct pmc_owner *po, int wakeup);
 static void pmclog_schedule_all(struct pmc_owner *po);
-static void pmclog_stop_kthread(struct pmc_owner *po);
+static void pmclog_stop_kthread(struct pmc_owner *po, bool drain);
 
 /*
  * Helper functions
@@ -457,14 +465,15 @@ pmclog_loop(void *arg)
 
 		if (error) {
 			/* XXX some errors are recoverable */
-			/* send a SIGIO to the owner and exit */
+			/* Publish the error before waking the owner with SIGIO. */
+			mtx_lock(&pmc_kthread_mtx);
+			po->po_error = error;
+			mtx_unlock(&pmc_kthread_mtx);
 			PROC_LOCK(p);
 			kern_psignal(p, SIGIO);
 			PROC_UNLOCK(p);
 
 			mtx_lock(&pmc_kthread_mtx);
-
-			po->po_error = error; /* save for flush log */
 
 			PMCDBG2(LOG,WRI,2, "po=%p error=%d", po, error);
 
@@ -542,79 +551,6 @@ pmclog_release(struct pmc_owner *po)
  * when done.
  */
 
-static uint32_t *
-pmclog_reserve(struct pmc_owner *po, int length)
-{
-	uintptr_t newptr, oldptr __diagused;
-	struct pmclog_buffer *plb, **pplb;
-
-	PMCDBG2(LOG,ALL,1, "po=%p len=%d", po, length);
-
-	KASSERT(length % sizeof(uint32_t) == 0,
-	    ("[pmclog,%d] length not a multiple of word size", __LINE__));
-
-	/* No more data when shutdown in progress. */
-	if (po->po_flags & PMC_PO_SHUTDOWN)
-		return (NULL);
-
-	pplb = &po->po_curbuf[curcpu];
-	if (*pplb == NULL && pmclog_get_buffer(po) != 0)
-		goto fail;
-
-	KASSERT(*pplb != NULL,
-	    ("[pmclog,%d] po=%p no current buffer", __LINE__, po));
-
-	plb = *pplb;
-	KASSERT(plb->plb_ptr >= plb->plb_base &&
-	    plb->plb_ptr <= plb->plb_fence,
-	    ("[pmclog,%d] po=%p buffer invariants: ptr=%p base=%p fence=%p",
-		__LINE__, po, plb->plb_ptr, plb->plb_base,
-		plb->plb_fence));
-
-	oldptr = (uintptr_t) plb->plb_ptr;
-	newptr = oldptr + length;
-
-	KASSERT(oldptr != (uintptr_t) NULL,
-	    ("[pmclog,%d] po=%p Null log buffer pointer", __LINE__, po));
-
-	/*
-	 * If we have space in the current buffer, return a pointer to
-	 * available space with the PO structure locked.
-	 */
-	if (newptr <= (uintptr_t) plb->plb_fence) {
-		plb->plb_ptr = (char *) newptr;
-		goto done;
-	}
-
-	/*
-	 * Otherwise, schedule the current buffer for output and get a
-	 * fresh buffer.
-	 */
-	pmclog_schedule_io(po, 0);
-
-	if (pmclog_get_buffer(po) != 0)
-		goto fail;
-
-	plb = *pplb;
-	KASSERT(plb != NULL,
-	    ("[pmclog,%d] po=%p no current buffer", __LINE__, po));
-
-	KASSERT(plb->plb_ptr != NULL,
-	    ("[pmclog,%d] null return from pmc_get_log_buffer", __LINE__));
-
-	KASSERT(plb->plb_ptr == plb->plb_base &&
-	    plb->plb_ptr <= plb->plb_fence,
-	    ("[pmclog,%d] po=%p buffer invariants: ptr=%p base=%p fence=%p",
-		__LINE__, po, plb->plb_ptr, plb->plb_base,
-		plb->plb_fence));
-
-	oldptr = (uintptr_t) plb->plb_ptr;
-
- done:
-	return ((uint32_t *) oldptr);
- fail:
-	return (NULL);
-}
 
 /*
  * Schedule an I/O.
@@ -655,22 +591,7 @@ pmclog_schedule_io(struct pmc_owner *po, int wakeup)
  * Stop the helper kthread.
  */
 
-static void
-pmclog_stop_kthread(struct pmc_owner *po)
-{
-
-	mtx_lock(&pmc_kthread_mtx);
-	po->po_flags &= ~PMC_PO_OWNS_LOGFILE;
-	if (po->po_kthread != NULL) {
-		PROC_LOCK(po->po_kthread);
-		kern_psignal(po->po_kthread, SIGHUP);
-		PROC_UNLOCK(po->po_kthread);
-	}
-	wakeup_one(po);
-	while (po->po_kthread)
-		msleep(po->po_kthread, &pmc_kthread_mtx, PPAUSE, "pmckstp", 0);
-	mtx_unlock(&pmc_kthread_mtx);
-}
+#include "hwpmc_logging_runtime.h"
 
 /*
  * Public functions
@@ -684,7 +605,8 @@ pmclog_stop_kthread(struct pmc_owner *po)
  */
 
 int
-pmclog_configure_log(struct pmc_mdep *md, struct pmc_owner *po, int logfd)
+pmclog_configure_log(struct pmc_mdep *md, struct pmc_owner *po, int logfd,
+    int flags)
 {
 	struct proc *p;
 	struct timespec ts;
@@ -708,7 +630,14 @@ pmclog_configure_log(struct pmc_mdep *md, struct pmc_owner *po, int logfd)
 	if (error)
 		goto error;
 
-	/* mark process as owning a log file */
+	/* Start a fresh stream after any earlier close/deconfiguration. */
+	po->po_flags &= ~(PMC_PO_SHUTDOWN | PMC_PO_MAP_EXT | PMC_PO_SAMPLE_STATS |
+	    PMC_PO_INITIAL_MAPPINGS_DONE);
+	if ((flags & PMC_LOG_F_MAP_EXT) != 0)
+		po->po_flags |= PMC_PO_MAP_EXT;
+	if ((flags & PMC_LOG_F_SAMPLE_STATS) != 0)
+		po->po_flags |= PMC_PO_SAMPLE_STATS;
+	po->po_error = 0;
 	po->po_flags |= PMC_PO_OWNS_LOGFILE;
 
 	/* mark process as using HWPMCs */
@@ -750,12 +679,12 @@ pmclog_configure_log(struct pmc_mdep *md, struct pmc_owner *po, int logfd)
 
 
 /*
- * De-configure a log file.  This will throw away any buffers queued
- * for this owner process.
+ * De-configure a log file. Explicit close drains the queued stream; owner
+ * teardown cancels it so a blocked sink cannot hold an exiting owner.
  */
 
 int
-pmclog_deconfigure_log(struct pmc_owner *po)
+pmclog_deconfigure_log(struct pmc_owner *po, bool drain)
 {
 	int error;
 	struct pmclog_buffer *lb;
@@ -772,7 +701,7 @@ pmclog_deconfigure_log(struct pmc_owner *po)
 	    ("[pmclog,%d] po=%p no log file", __LINE__, po));
 
 	/* stop the kthread, this will reset the 'OWNS_LOGFILE' flag */
-	pmclog_stop_kthread(po);
+	pmclog_stop_kthread(po, drain);
 
 	KASSERT(po->po_kthread == NULL,
 	    ("[pmclog,%d] po=%p kthread not stopped", __LINE__, po));
@@ -788,6 +717,7 @@ pmclog_deconfigure_log(struct pmc_owner *po)
 		pmc_select_cpu(i);
 		/* return the 'current' buffer to the global pool */
 		if ((lb = po->po_curbuf[curcpu]) != NULL) {
+			po->po_curbuf[curcpu] = NULL;
 			PMCLOG_RESET_BUFFER_DESCRIPTOR(lb);
 			pmc_plb_rele(lb);
 		}
@@ -800,6 +730,8 @@ pmclog_deconfigure_log(struct pmc_owner *po)
 		po->po_file = NULL;
 	} else
 		error = 0;
+	if (error == 0)
+		error = po->po_error;
 	po->po_error = 0;
 
 	return (error);
@@ -820,8 +752,11 @@ pmclog_flush(struct pmc_owner *po, int force)
 	 * If there is a pending error recorded by the logger thread,
 	 * return that.
 	 */
-	if (po->po_error)
-		return (po->po_error);
+	mtx_lock(&pmc_kthread_mtx);
+	error = po->po_error;
+	mtx_unlock(&pmc_kthread_mtx);
+	if (error != 0)
+		return (error);
 
 	error = 0;
 
@@ -875,33 +810,6 @@ pmclog_schedule_all(struct pmc_owner *po)
 	pmc_restore_cpu_binding(&pb);
 }
 
-int
-pmclog_close(struct pmc_owner *po)
-{
-
-	PMCDBG1(LOG,CLO,1, "po=%p", po);
-
-	pmclog_process_closelog(po);
-
-	mtx_lock(&pmc_kthread_mtx);
-	/*
-	 * Initiate shutdown: no new data queued,
-	 * thread will close file on last block.
-	 */
-	po->po_flags |= PMC_PO_SHUTDOWN;
-	/* give time for all to see */
-	DELAY(50);
-	
-	/*
-	 * Schedule the current buffer.
-	 */
-	pmclog_schedule_all(po);
-	wakeup_one(po);
-
-	mtx_unlock(&pmc_kthread_mtx);
-
-	return (0);
-}
 
 void
 pmclog_process_callchain(struct pmc *pm, struct pmc_sample *ps)
@@ -917,7 +825,8 @@ pmclog_process_callchain(struct pmc *pm, struct pmc_sample *ps)
 	    ps->ps_nsamples * sizeof(uintfptr_t);
 	po = pm->pm_owner;
 	flags = PMC_CALLCHAIN_TO_CPUFLAGS(ps->ps_cpu,ps->ps_flags);
-	PMCLOG_RESERVE_SAFE(po, PMCLOG_TYPE_CALLCHAIN, recordlen, ps->ps_tsc);
+	_PMCLOG_RESERVE_SAFE(po, PMCLOG_TYPE_CALLCHAIN, recordlen,
+	    { pmc_sample_loss_mark(pm, ps->ps_cpu); return; }, ps->ps_tsc);
 	PMCLOG_EMIT32(ps->ps_pid);
 	PMCLOG_EMIT32(ps->ps_tid);
 	PMCLOG_EMIT32(pm->pm_id);
@@ -930,17 +839,17 @@ pmclog_process_callchain(struct pmc *pm, struct pmc_sample *ps)
 void
 pmclog_process_closelog(struct pmc_owner *po)
 {
-	PMCLOG_RESERVE(po, PMCLOG_TYPE_CLOSELOG,
+	int error;
+
+	mtx_assert(&pmc_kthread_mtx, MA_OWNED);
+	PMCLOG_RESERVE_WITH_ERROR(po, PMCLOG_TYPE_CLOSELOG,
 	    sizeof(struct pmclog_closelog));
 	PMCLOG_DESPATCH_SYNC(po);
-}
-
-void
-pmclog_process_dropnotify(struct pmc_owner *po)
-{
-	PMCLOG_RESERVE(po, PMCLOG_TYPE_DROPNOTIFY,
-	    sizeof(struct pmclog_dropnotify));
-	PMCLOG_DESPATCH(po);
+	return;
+error:
+	/* Deconfiguration must still drain and clean up on allocation failure. */
+	if (po->po_error == 0)
+		po->po_error = error;
 }
 
 void
@@ -964,6 +873,31 @@ pmclog_process_map_in(struct pmc_owner *po, pid_t pid, uintfptr_t start,
 	PMCLOG_EMIT32(mi->pl_u);
 	PMCLOG_EMITADDR(start);
 	PMCLOG_EMITSTRING(path,pathlen);
+	PMCLOG_DESPATCH_SYNC(po);
+}
+
+/* Legacy clients keep MAP_IN; only opted-in streams receive this type. */
+void
+pmclog_process_map_in_ext(struct pmc_owner *po, pid_t pid, uintfptr_t start,
+    uintfptr_t end, uint64_t offset, const char *path)
+{
+	int pathlen, recordlen;
+
+	if ((po->po_flags & PMC_PO_MAP_EXT) == 0 || end <= start ||
+	    offset > UINT64_MAX - (end - start)) {
+		pmclog_process_map_in(po, pid, start, path);
+		return;
+	}
+	KASSERT(path != NULL, ("[pmclog,%d] extended map-in, null path", __LINE__));
+	pathlen = strlen(path) + 1;
+	recordlen = offsetof(struct pmclog_map_in_ext, pl_pathname) + pathlen;
+	PMCLOG_RESERVE(po, PMCLOG_TYPE_MAP_IN_EXT, recordlen);
+	PMCLOG_EMIT32(pid);
+	PMCLOG_EMIT32(PAGE_SHIFT);
+	PMCLOG_EMIT64(start);
+	PMCLOG_EMIT64(end);
+	PMCLOG_EMIT64(offset);
+	PMCLOG_EMITSTRING(path, pathlen);
 	PMCLOG_DESPATCH_SYNC(po);
 }
 
@@ -994,16 +928,9 @@ pmclog_process_pmcallocate(struct pmc *pm)
 	if (PMC_TO_CLASS(pm) == PMC_CLASS_SOFT) {
 		PMCLOG_RESERVE(po, PMCLOG_TYPE_PMCALLOCATEDYN,
 		    sizeof(struct pmclog_pmcallocatedyn));
-		PMCLOG_EMIT32(pm->pm_id);
-		PMCLOG_EMIT32(pm->pm_event);
-		PMCLOG_EMIT32(pm->pm_flags);
-		PMCLOG_EMIT32(0);
-		PMCLOG_EMIT64(pm->pm_sc.pm_reloadcount);
 		ps = pmc_soft_ev_acquire(pm->pm_event);
-		if (ps != NULL)
-			PMCLOG_EMITSTRING(ps->ps_ev.pm_ev_name,PMC_NAME_MAX);
-		else
-			PMCLOG_EMITNULLSTRING(PMC_NAME_MAX);
+		pmclog_write_dynamic(_le, pm->pm_id, pm->pm_event, pm->pm_flags,
+		    ps != NULL ? ps->ps_ev.pm_ev_name : NULL);
 		pmc_soft_ev_release(ps);
 		PMCLOG_DESPATCH_SYNC(po);
 	} else {

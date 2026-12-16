@@ -6211,7 +6211,7 @@ canceled for another requested upgrade checkpoint.
 Revalidate all host-bound SDK and Make-reference inputs before resuming.
 
 .Pp
-The resumed native bsdtrace component now qualifies fourteen explicit GNU C17
+The recorded Intel-only native bsdtrace qualification covered fourteen GNU C17
 translation units, nine installation records, ELF dependency/hardening metadata,
 both installed debug CRCs and eleven original safe ATF cases.
 All thirteen original cases are installed; the public-header compiler and
@@ -6220,7 +6220,61 @@ See
 .Pa tools/build/bazel/BSDTRACE-QUALIFICATION.md
 for immutable artifact bindings, source-header checks, retained failed attempts
 and live hardware/runtime/performance limits.
-The normal format-5 bazel-test action is used; Make remains production/default.
+The AMD sampling extension adds three translation units, a libpmc dependency,
+a sample test script and fixture, and a matching hwpmc kernel change.
+Both maintained build graphs and the bsdtrace package dependency include pmc.
+Process/CPU intersection capture also requires the matching libpmc CPU-filter
+API and hwpmc scheduler enforcement. Both graphs install its library manual;
+the frontend requires no new staging or publication option.
+AMD capture also selects extended user mapping logs through
+.Fn pmc_configure_logfile_flags .
+Build the matching base kernel, hwpmc module, libpmc and command together;
+the new mmap hook is bound by PMC minor ABI 0x0a.
+Both build graphs install the new API's manual alias and run the mapping
+reader cases through the existing native AMD test targets.
+This does not qualify live mapping races or binary identity.
+The sampling option validator is shared with the installed fixture tests.
+Build the matching libpmc as well as bsdtrace: hardware privilege selection
+and load-latency parsing depend on the updated library.
+LBR branch-type selection also requires the matching allocation ABI and
+hwpmc driver; the CLI checks its advertised filter capability before capture.
+IBS software filtering similarly requires the matched library and kernel;
+its filter-policy regression cases are included in both maintained test graphs.
+Software-filtered capture retains the system-profiling privilege requirement.
+CPU-scoped LBR requires a matching base kernel as well as the module: the
+scheduler clears user-branch history across all task switches.
+A per-CPU gate skips the callback unless system LBR is running on that CPU.
+The installed LBR runtime mock checks register clearing and restoration; the
+command lifecycle mock covers per-CPU allocation and startup rollback.
+Both Make and Bazel install these helpers. These checks do not qualify live
+scheduler/NMI interleavings.
+The installed IBS runtime mock executes the driver's private runtime header
+with inert register and queue substitutes, checking full-buffer stop/restart,
+Fetch/Op stop isolation, and register ordering. Both build graphs include it;
+it does not qualify physical NMI timing or hardware errata.
+The decoder fixture also checks memory-field validity, load-miss latency,
+Fetch status and LBR speculation states through the maintained native tests.
+New IBS records include the driver CPU-capability mask; the updated decoder
+accepts older payloads and tests optional-field validity without consulting the
+decoding host CPU. Build matching hwpmc and libpmc for ABI minor 0x07.
+IBS Op capture requires at least 13 callchain words with this payload.
+Memory-source fixture cases cover legacy/extended encodings, recorded CPU
+identity, erratum 1293, cache-hit-state exclusions and uncacheable access
+validity. They run through the same decoder in both maintained test graphs.
+The sampling lifecycle mock covers descendant allocation and normal-target-exit
+SIGIO handling without loading a module. A logger runtime mock covers orderly
+drain, owner-exit cancellation and spurious wakes. Both maintained build graphs
+install these helpers.
+The same command mock covers IBS CPU lists, all-active-CPU enumeration,
+and cleanup after partial multi-counter allocation or startup.
+The installed live system-scope case requires root and a matching hwpmc kernel;
+it is not part of the hardware-independent Bazel native test set.
+Capture also requires the matching kernel log-drain capability: close must drain
+queued records and report write errors before the tool reports success.
+The historical qualification does not qualify these changed artifacts;
+rerun the normal format-5 bazel-test and install comparisons before publishing
+Bazel-built artifacts with AMD support.
+Make remains production/default.
 
 .Pp
 Native PCI Ethernet profiles cover thirteen maintained amd64 selections and

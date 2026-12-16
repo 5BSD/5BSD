@@ -64,6 +64,7 @@
 #define	PMC_FN_THR_CREATE_LOG		15
 #define	PMC_FN_THR_EXIT_LOG		16
 #define	PMC_FN_PROC_CREATE_LOG		17
+#define	PMC_FN_CSW_SYSTEM		18
 
 typedef enum ring_type {
         PMC_HR = 0,	/* Hardware ring buffer */
@@ -81,6 +82,14 @@ struct pmckern_procexec {
 struct pmckern_map_in {
 	void		*pm_file;	/* filename or vnode pointer */
 	uintfptr_t	pm_address;	/* address object is loaded at */
+};
+
+/* Executable mmap hook; keep the kernel-object list ABI above unchanged. */
+struct pmckern_mmap {
+	void		*pm_file;	/* vnode pointer */
+	uintfptr_t	pm_address;	/* start of mapped range */
+	size_t		pm_size;	/* regular-file mapping size, else zero */
+	uint64_t	pm_offset;	/* byte offset in backing file */
 };
 
 struct pmckern_map_out {
@@ -184,6 +193,9 @@ extern struct sx pmc_sx;
 
 /* Per-cpu flags indicating availability of sampling data */
 DPCPU_DECLARE(uint8_t, pmc_sampled);
+
+/* Set on this CPU only while a system PMC needs switch-time work. */
+DPCPU_DECLARE(uint8_t, pmc_system_switch_active);
 
 /* Count of system-wide sampling PMCs in existence */
 extern volatile int pmc_ss_count;

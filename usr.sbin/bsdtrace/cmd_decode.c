@@ -13,9 +13,12 @@
 #include <sys/types.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/pmc.h>
+#include <sys/pmclog.h>
 
 #include <err.h>
 #include <fcntl.h>
+#include <getopt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +40,13 @@ cmd_decode(int argc, char **argv)
 	const char *pt_path;
 	char meta_path[MAXPATHLEN] = "";
 	void *buf;
-	bool meta_explicit;
+	bool meta_explicit, sample_metadata = false, filter_explicit = false;
+	const char *input_format = "auto";
+	static const struct option options[] = {
+		{"input-format", required_argument, NULL, 256},
+		{"metadata", no_argument, NULL, 257},
+		{NULL, 0, NULL, 0}
+	};
 	int rc;
 	int nsections;
 	int fd;
@@ -50,8 +59,19 @@ cmd_decode(int argc, char **argv)
 	memset(&dopts, 0, sizeof(dopts));
 
 	optind = 1;
-	while ((ch = getopt(argc, argv, "f:m:F:h")) != -1) {
+	while ((ch = getopt_long(argc, argv, "f:m:F:h", options, NULL)) != -1) {
 		switch (ch) {
+		case 256:
+			if (strcmp(optarg, "auto") && strcmp(optarg, "pt") &&
+			    strcmp(optarg, "pmc")) {
+				warnx("input format must be auto, pt or pmc");
+				return (1);
+			}
+			input_format = optarg;
+			break;
+		case 257:
+			sample_metadata = true;
+			break;
 		case 'f':
 			if (strcmp(optarg, "json") == 0)
 				fmt = FMT_JSON;
@@ -79,16 +99,17 @@ cmd_decode(int argc, char **argv)
 			free(sections);
 			sections = NULL;
 			nsections = 0;
-			strlcpy(meta_path, optarg, sizeof(meta_path));
-			meta_explicit = true;
-			if (meta_read_sections(optarg,
-			    &sections, &nsections) != 0)
+			if (strlcpy(meta_path, optarg, sizeof(meta_path)) >= sizeof(meta_path)) {
+				warnx("metadata path too long");
 				return (1);
+			}
+			meta_explicit = true;
 			break;
 		case 'F': {
 			char *fstr, *tok, *saveptr;
 			int nf, j;
 
+			filter_explicit = true;
 			/* A repeated -F replaces the earlier list. */
 			for (j = 0; j < dopts.nfilter_funcs; j++)
 				free(__DECONST(char *, dopts.filter_funcs[j]));
@@ -123,18 +144,20 @@ cmd_decode(int argc, char **argv)
 		}
 		case 'h':
 			fprintf(stderr,
-			    "usage: bsdtrace decode [options] file.pt\n"
+			    "usage: bsdtrace decode [options] file\n"
 			    "\n"
-			    "Decode a saved .pt trace file offline.\n"
+			    "Decode Intel PT + metadata or an AMD hwpmc recording offline.\n"
 			    "\n"
 			    "Options:\n"
 			    "  -f format   Output format: text, json, profile, tree, or collapsed\n"
-			    "  -m file     Path to .meta sidecar (default: auto-discover)\n"
+			    "  -m file     Intel PT .meta sidecar (default: auto-discover)\n"
+			    "  --input-format auto|pt|pmc  Default: detect from file header\n"
+			    "  --metadata  Include AMD mapping and lifecycle records\n"
 			    "  -h          Show this help\n");
 			return (0);
 		default:
 			fprintf(stderr,
-			    "usage: bsdtrace decode [options] file.pt\n"
+			    "usage: bsdtrace decode [options] file\n"
 			    "       (use -h for help)\n");
 			return (1);
 		}
@@ -142,12 +165,42 @@ cmd_decode(int argc, char **argv)
 	argc -= optind;
 	argv += optind;
 
-	if (argc < 1) {
+	if (argc != 1) {
 		fprintf(stderr,
-		    "bsdtrace decode: .pt file required\n");
+		    "bsdtrace decode: exactly one recording file required\n");
 		return (1);
 	}
 	pt_path = argv[0];
+
+	/* Probe the recording, never the local CPU or filename extension. */
+	if (strcmp(input_format, "pt") != 0) {
+		uint32_t header;
+		bool samples = strcmp(input_format, "pmc") == 0;
+		fd = open(pt_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (fd >= 0 && pread(fd, &header, sizeof(header), 0) == sizeof(header) &&
+		    PMCLOG_HEADER_CHECK_MAGIC(header) &&
+		    PMCLOG_HEADER_TO_TYPE(header) == PMCLOG_TYPE_INITIALIZE)
+			samples = true;
+		if (samples) {
+			if (fd < 0) { warn("open %s", pt_path); return (1); }
+			if (meta_explicit || filter_explicit ||
+			    (fmt != FMT_TEXT && fmt != FMT_JSON)) {
+				warnx("AMD sample decoding supports text/json and --metadata; -m and -F require Intel PT");
+				close(fd);
+				for (int i = 0; i < dopts.nfilter_funcs; i++)
+					free(__DECONST(char *, dopts.filter_funcs[i]));
+				free(dopts.filter_funcs);
+				return (1);
+			}
+			return (sample_decode_fd(fd, sample_metadata, fmt == FMT_JSON));
+		}
+		if (fd >= 0) close(fd);
+	}
+	if (sample_metadata) {
+		warnx("--metadata requires an AMD hwpmc recording"); return (1);
+	}
+	if (meta_explicit && meta_read_sections(meta_path, &sections, &nsections) != 0)
+		return (1);
 
 	/* If no explicit -m, derive .meta path from .pt path. */
 	if (!meta_explicit) {

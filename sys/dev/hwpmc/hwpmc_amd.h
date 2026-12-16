@@ -72,7 +72,15 @@
 #define	AMD_PMC_GLOBAL_STATUS		0xC0000300	/* RO  */
 #define	AMD_PMC_GLOBAL_CTL		0xC0000301	/* RW  */
 #define	AMD_PMC_GLOBAL_STATUS_CLR	0xC0000302	/* WO  */
-/* A future LBR v2 change adds GLOBAL_STATUS.LBRS_FROZEN (bit 58) here. */
+#define AMD_PMC_LBRS_FROZEN       (1ULL << 58)
+#define AMD_LBR_SELECT           0xC000010E
+#define AMD_DEBUG_EXTN_CTL       0xC000010F
+#define AMD_LBR_FROM             0xC0010300
+#define AMD_LBR_V2_ENABLE        (1ULL << 6)
+#define AMD_LBR_FREEZE_ON_PMI    (1ULL << 11)
+#define AMD_LBR_SUPPRESS_KERNEL  (1ULL << 0)
+#define AMD_LBR_SUPPRESS_FAR     (1ULL << 8)
+#define AMD_LBR_MAX              32
 
 #define	AMD_PMC_COUNTERMASK	0xFF000000
 #define AMD_PMC_PRECISERETIRE	(1ULL << 43) /* Only valid for PERF_CTL2 */
@@ -225,9 +233,19 @@ enum sub_class {
 	PMC_AMD_SUB_CLASS_UMC
 };
 
+/* Near-branch suppress bits in MSR AMD_LBR_SELECT. */
+#define AMD_LBR_BRANCH_MASK 0x000000fcU
+#define AMD_LBR_CONDITIONAL (1U << 2)
+#define AMD_LBR_DIRECT_CALL (1U << 3)
+#define AMD_LBR_INDIRECT_CALL (1U << 4)
+#define AMD_LBR_RETURN (1U << 5)
+#define AMD_LBR_INDIRECT_JUMP (1U << 6)
+#define AMD_LBR_DIRECT_JUMP (1U << 7)
+
 struct pmc_md_amd_op_pmcallocate {
 	uint64_t	pm_amd_config;
 	uint32_t	pm_amd_sub_class;
+	uint32_t	pm_amd_lbr_select; /* near-branch suppress mask */
 };
 
 #ifdef _KERNEL
@@ -235,6 +253,7 @@ struct pmc_md_amd_op_pmcallocate {
 /* MD extension for 'struct pmc' */
 struct pmc_md_amd_pmc {
 	uint64_t	pm_amd_evsel;
+	uint32_t	pm_amd_lbr_select;
 };
 
 #endif /* _KERNEL */

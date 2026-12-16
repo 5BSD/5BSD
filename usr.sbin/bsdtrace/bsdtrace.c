@@ -33,12 +33,17 @@ usage(void)
 	    "usage: bsdtrace <command> [options]\n"
 	    "\n"
 	    "Commands:\n"
+	    "  sample            Capture AMD IBS or LBR samples\n"
+	    "  sample-decode     Decode a saved AMD .pmc sample log\n"
 	    "  list              Show HWT framework and backend status\n"
-	    "  exec [opts] -- cmd  Run a command under hardware trace\n"
+	    "  exec [opts] -- cmd  Capture a command (automatic Intel/AMD selection)\n"
 	    "  trace [opts] pid  Attach to a running process\n"
-	    "  decode [opts] .pt Decode a saved trace offline\n"
+	    "  decode [opts] file Decode a saved Intel PT or AMD recording\n"
 	    "\n"
-	    "Common options:\n"
+	    "Capture selects Intel PT or AMD samples; AMD output has gaps.\n"
+	    "Use exec -h or trace -h for platform-specific options.\n"
+	    "\n"
+	    "Intel PT options:\n"
 	    "  -f format   Output: text, json, profile, tree, or collapsed\n"
 	    "  -d seconds  Trace duration (-t also accepted)\n"
 	    "  -s size     Buffer size, e.g. 8m, 64m (default: 64m)\n"
@@ -53,7 +58,7 @@ usage(void)
 	    "  -K          Include kernel/OS-mode tracing\n"
 	    "  -h          Per-command help\n"
 	    "\n"
-	    "Requires root and kernel modules: kldload hwt && kldload pt\n"
+	    "PT capture: root + hwt/pt; AMD capture: root + matching hwpmc\n"
 	    );
 	exit(1);
 }
@@ -135,12 +140,16 @@ main(int argc, char **argv)
 	if (argc < 2)
 		usage();
 
+	if (strcmp(argv[1], "sample") == 0)
+		return (cmd_sample(argc - 1, argv + 1));
+	if (strcmp(argv[1], "sample-decode") == 0)
+		return (cmd_sample_decode(argc - 1, argv + 1));
 	if (strcmp(argv[1], "list") == 0)
 		return (cmd_list(argc - 1, argv + 1));
 	if (strcmp(argv[1], "exec") == 0)
-		return (cmd_exec(argc - 1, argv + 1));
+		return (cmd_capture(argc - 1, argv + 1, false));
 	if (strcmp(argv[1], "trace") == 0)
-		return (cmd_trace(argc - 1, argv + 1));
+		return (cmd_capture(argc - 1, argv + 1, true));
 	if (strcmp(argv[1], "decode") == 0)
 		return (cmd_decode(argc - 1, argv + 1));
 

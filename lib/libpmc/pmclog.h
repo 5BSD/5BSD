@@ -80,6 +80,15 @@ struct pmclog_ev_map_in {
 	char		pl_pathname[PATH_MAX];
 };
 
+struct pmclog_ev_map_in_ext {
+	uint32_t	pl_pid;
+	uint32_t	pl_pageshift;
+	uintfptr_t	pl_start;
+	uintfptr_t	pl_end;
+	uint64_t	pl_offset;
+	char		pl_pathname[PATH_MAX];
+};
+
 struct pmclog_ev_map_out {
 	pid_t		pl_pid;
 	uintfptr_t	pl_start;
@@ -108,6 +117,16 @@ struct pmclog_ev_pmcallocatedyn {
 	uint32_t	pl_event;
 	uint32_t	pl_flags;
 	pmc_id_t	pl_pmcid;
+};
+
+struct pmclog_ev_sample_gap {
+	pmc_id_t pl_pmcid;
+	uint32_t pl_reasons;
+};
+
+struct pmclog_ev_sample_stats {
+	pmc_id_t pl_pmcid;
+	uint64_t pl_rate_throttles;
 };
 
 struct pmclog_ev_pmcattach {
@@ -189,6 +208,7 @@ struct pmclog_ev {
 		struct pmclog_ev_dropnotify	pl_dn;
 		struct pmclog_ev_initialize	pl_i;
 		struct pmclog_ev_map_in		pl_mi;
+		struct pmclog_ev_map_in_ext	pl_mix;
 		struct pmclog_ev_map_out	pl_mo;
 		struct pmclog_ev_pmcallocate	pl_a;
 		struct pmclog_ev_pmcallocatedyn	pl_ad;
@@ -203,6 +223,8 @@ struct pmclog_ev {
 		struct pmclog_ev_threadcreate	pl_tc;
 		struct pmclog_ev_threadexit	pl_te;
 		struct pmclog_ev_userdata	pl_u;
+		struct pmclog_ev_sample_stats pl_stats;
+		struct pmclog_ev_sample_gap pl_gap;
 	} pl_u;
 };
 
