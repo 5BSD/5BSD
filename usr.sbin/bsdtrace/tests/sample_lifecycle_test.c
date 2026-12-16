@@ -289,9 +289,9 @@ int main(void)
   fail_sysctl = "kern.hwpmc.amd_lbr_callchain_version";
   assert(sample_driver_check(&options, false, &depth) != NULL);
   fail_sysctl = NULL;
-  override_sysctl = "kern.hwpmc.callchaindepth"; override_value = 34;
+  override_sysctl = "kern.hwpmc.callchaindepth"; override_value = 35;
   assert(sample_driver_check(&options, false, &depth) != NULL);
-  override_value = 35;
+  override_value = 36;
   assert(sample_driver_check(&options, false, &depth) == NULL && depth == 16);
   override_sysctl = NULL; options.callchain = false;
   assert(sample_driver_check(&options, false, &depth) == NULL && depth == 16);
