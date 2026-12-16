@@ -36,17 +36,16 @@ static int
 jm_sysctl_meta_maxbufsize(SYSCTL_HANDLER_ARGS)
 {
 	int error;
-	uint32_t newmax = 0;
+	uint32_t curmax, newmax = 0;
 
-	/* Reading only. */
+	/* Reading only: copy out after unlocking, the copyout may fault. */
 
 	if (req->newptr == NULL) {
 		sx_slock(&allprison_lock);
-		error = SYSCTL_OUT(req, &jm_maxbufsize_hard,
-		    sizeof(jm_maxbufsize_hard));
+		curmax = jm_maxbufsize_hard;
 		sx_sunlock(&allprison_lock);
 
-		return (error);
+		return (SYSCTL_OUT(req, &curmax, sizeof(curmax)));
 	}
 
 	/* Reading and writing. */
