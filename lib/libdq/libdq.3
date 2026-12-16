@@ -477,7 +477,7 @@ DescriptorQueue controller library
 .Ft int
 .Fn dq_overlay_actor_call "int sock" "const struct dq_overlay_mut *m"
 .Ft int
-.Fn dq_overlay_actor_serve "int sock"
+.Fn dq_overlay_actor_serve "int sock" "int upperfd"
 .Ft int
 .Fn dq_event_read "const struct dq_event *ev" "const struct dq_read_body **body"
 .Ft int
@@ -2607,9 +2607,20 @@ sends one over a
 .Dv SOCK_SEQPACKET
 socket and returns the errno the actor answered
 .Pq Er EIO No if the actor is gone ;
-one call at a time per socket;
+one call at a time per socket.
+The parent directories travel as their paths below upper, never as
+descriptors: a directory descriptor a jailed process receives from another
+prison carries
+.Dv O_RESOLVE_BENEATH ,
+under which
+.Xr rename 2
+of a directory is
+.Er ENOTCAPABLE .
 .Fn dq_overlay_actor_serve
-answers calls until the socket closes.
+opens them beneath
+.Fa upperfd ,
+the actor's own descriptor of upper, one component at a time and none
+followed if it is a link, and answers calls until the socket closes.
 .Pp
 The index
 .Pq Pa meta/index

@@ -857,6 +857,9 @@ struct dq_overlay_mut {
 	uint32_t	 m_flags;	/* RENAME: renameat2(2) flags */
 	int		 m_dfd;		/* upper parent */
 	int		 m_dfd2;	/* RENAME, LINK: the second parent */
+	const char	*m_dpath;	/* m_dfd's path below upper ("." its
+					   root): what the transport sends */
+	const char	*m_dpath2;
 	const char	*m_name;
 	const char	*m_name2;
 	mode_t		 m_mode;	/* creation mode, after the umask */
@@ -877,13 +880,21 @@ struct dq_overlay_mut {
 int	dq_overlay_actor_apply(const struct dq_overlay_mut *m);
 /*
  * Transport between a controller and an actor process over a
- * SOCK_SEQPACKET socket: dq_overlay_actor_call() sends m (its descriptors
- * by SCM_RIGHTS) and returns the actor's errno, EIO if the actor is gone;
- * dq_overlay_actor_serve() answers calls with dq_overlay_actor_apply()
- * until the socket closes (0) or fails (the errno).
+ * SOCK_SEQPACKET socket: dq_overlay_actor_call() sends m and returns the
+ * actor's errno, EIO if the actor is gone; one call at a time per socket.
+ * The parent directories travel as their paths below upper (m_dpath,
+ * m_dpath2), not as descriptors: a directory descriptor a jailed process
+ * receives from another prison carries O_RESOLVE_BENEATH
+ * (externalize_fdflags), under which rename(2) of a directory is
+ * ENOTCAPABLE.  dq_overlay_actor_serve() opens them itself, one
+ * component at a time and none followed if it is a link, beneath
+ * upperfd, its own descriptor of upper (opened in its jail), and answers
+ * calls with dq_overlay_actor_apply() until the socket closes (0) or
+ * fails (the errno).  The access check's lower node still travels by
+ * SCM_RIGHTS.
  */
 int	dq_overlay_actor_call(int sock, const struct dq_overlay_mut *m);
-int	dq_overlay_actor_serve(int sock);
+int	dq_overlay_actor_serve(int sock, int upperfd);
 
 /* The change set (5.8.1), from upper and the index. */
 #define	DQ_OVERLAY_C_CREATED	1	/* c_hasbase: it replaces that node */

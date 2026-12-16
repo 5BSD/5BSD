@@ -784,6 +784,13 @@ ovl_dir_policy(struct dq_policy *pol)
 
 	dq_policy_default_dir(pol);
 	pol->dp_events = DQ_EVENTS_CLOSE;
+	/*
+	 * No deadline on a served directory's operations (a listing under
+	 * load must not fail EIO), as DQ_QF_NODEADLINE gives the session's
+	 * lookups (K2b): a local disk's semantics; the controller's death
+	 * still ends every wait.
+	 */
+	pol->dp_deadline_ms = 0;
 }
 
 /* Answer with a served directory (TO6: directories are never REAL). */
@@ -1740,6 +1747,7 @@ ovl_create(struct ovl_ctx *c, const char *vpath, const char *target)
 		memset(&m, 0, sizeof(m));
 		m.m_op = rb->drs_op;
 		m.m_dfd = dfd;
+		m.m_dpath = ovl_urel(pv);
 		m.m_dfd2 = m.m_fd = -1;
 		m.m_name = ovl_base(vpath);
 		m.m_mode = rb->drs_cmode;
@@ -1875,6 +1883,7 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 		memset(&m, 0, sizeof(m));
 		m.m_op = rb->drs_op;
 		m.m_dfd = dfd;
+		m.m_dpath = ovl_urel(pv);
 		m.m_dfd2 = m.m_fd = -1;
 		m.m_name = ovl_base(vpath);
 		if (!n.n_upper) {
@@ -2068,6 +2077,8 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		m.m_flags = link_ ? 0 : rb->drs_mode;
 		m.m_dfd = dfd;
 		m.m_dfd2 = dfd2;
+		m.m_dpath = ovl_urel(spv);
+		m.m_dpath2 = ovl_urel(dpv);
 		m.m_fd = -1;
 		m.m_name = ovl_base(src);
 		m.m_name2 = ovl_base(dst);
@@ -2154,13 +2165,18 @@ ovl_dir_setattr(struct dq_overlay *o, const char *vpath,
 	m.m_setattr = *sb;
 	if (strcmp(vpath, "/") == 0) {
 		m.m_dfd = o->o_upperfd;
+		m.m_dpath = ".";
 		m.m_name = ".";
 		error = ovl_act(o, &m);
 	} else {
+		char pv[PATH_MAX];
+
 		error = ovl_upper_dirfd(o, vpath, &dfd);
 		if (error != 0)
 			return (error);
+		ovl_parent(vpath, pv, sizeof(pv));
 		m.m_dfd = dfd;
+		m.m_dpath = ovl_urel(pv);
 		m.m_name = ovl_base(vpath);
 		error = ovl_act(o, &m);
 		close(dfd);
