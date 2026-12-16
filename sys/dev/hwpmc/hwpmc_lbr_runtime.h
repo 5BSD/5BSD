@@ -69,6 +69,33 @@ amd_lbr_rate_observe(struct amd_lbr_rate_window *w, unsigned cpu, uint64_t now,
  return (true);
 }
 
+/*
+ * Plan a sparse-interval rebase without discarding already counted events.
+ * The caller may apply it only with the counter stopped and overflow status
+ * clear, while excluding another reprogramming or ownership change.  The
+ * adjusted current period remains the weight of the next sample; subsequent
+ * intervals use the proposed period.  Return false without touching outputs
+ * if the remainder is not excessive or if any input is invalid.
+ */
+static inline bool
+amd_lbr_rate_rebase(uint64_t remaining, uint64_t period, uint64_t candidate,
+    uint64_t minimum, uint64_t maximum, uint64_t *new_remaining,
+    uint64_t *new_period, uint64_t *next_period)
+{
+ uint64_t accrued;
+
+ if (minimum == 0 || minimum > maximum || period < minimum || period > maximum ||
+     candidate < minimum || candidate > maximum || remaining > period ||
+     !ibs_rate_needs_rebase(remaining, candidate))
+  return (false);
+ accrued = period - remaining;
+ /* candidate < remaining, so this sum is strictly below period. */
+ *new_remaining = candidate;
+ *new_period = accrued + candidate;
+ *next_period = candidate;
+ return (true);
+}
+
 /* Capacity excludes the multipart header and already reserves one PC. */
 static bool
 amd_lbr_sample_fits(unsigned depth, unsigned capacity, bool callchain)

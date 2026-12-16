@@ -61,6 +61,23 @@ static void
 rate_windows(void)
 {
  struct amd_lbr_rate_window w = {0};
+ uint64_t remaining, period, next;
+ /* An excessive remainder may shrink, but elapsed events remain weighted. */
+ remaining = period = next = 77;
+ assert(amd_lbr_rate_rebase(900000, 1000000, 50000, 4096, UINT32_MAX,
+     &remaining, &period, &next));
+ assert(remaining == 50000 && period == 150000 && next == 50000);
+ /* Without excessive remainder, preserve the interval and all outputs. */
+ remaining = period = next = 77;
+ assert(!amd_lbr_rate_rebase(400000, 1000000, 50000, 4096, UINT32_MAX,
+     &remaining, &period, &next));
+ assert(remaining == 77 && period == 77 && next == 77);
+ assert(!amd_lbr_rate_rebase(1000001, 1000000, 50000, 4096, UINT32_MAX,
+     &remaining, &period, &next));
+ assert(!amd_lbr_rate_rebase(900000, 1000000, 4095, 4096, UINT32_MAX,
+     &remaining, &period, &next));
+ assert(!amd_lbr_rate_rebase(UINT64_MAX, UINT64_MAX, UINT64_MAX / 8 + 1,
+     1, UINT64_MAX, &remaining, &period, &next));
  /* Two active slices, including a pause, accumulate toward the target. */
  amd_lbr_rate_begin(&w, 0, 1000, 100000, 100000, 1000000, 2, 7);
  assert(!amd_lbr_rate_observe(&w, 0, 6000, 90000, 100000, 1000000, 2, 7, 100, 4096, UINT32_MAX));
