@@ -1095,6 +1095,7 @@ pt_init(void)
 {
 	u_int cp[4];
 	int error, i;
+	bool nmi_registered;
 
 	dprintf("pt: Enumerating part 1\n");
 	cpuid_count(CPUID_PT_LEAF, 0, cp);
@@ -1119,6 +1120,7 @@ pt_init(void)
 		printf("pt: unable to register hwt backend, error %d\n", error);
 		return (error);
 	}
+	nmi_registered = false;
 	pt_pcpu = mallocarray(mp_maxid + 1, sizeof(struct pt_cpu), M_PT,
 	    M_ZERO | M_WAITOK);
 	pt_pcpu_ctx = mallocarray(mp_maxid + 1, sizeof(struct pt_ctx), M_PT,
@@ -1137,13 +1139,16 @@ pt_init(void)
 	}
 
 	nmi_register_handler(pt_topa_intr);
+	nmi_registered = true;
 	if (lapic_enable_pcint()) {
 		initialized = true;
 		return (0);
-	} else
-		printf("pt: failed to setup interrupt line\n");
+	}
+	printf("pt: failed to setup interrupt line\n");
+	error = ENXIO;
 err:
-	nmi_remove_handler(pt_topa_intr);
+	if (nmi_registered)
+		nmi_remove_handler(pt_topa_intr);
 	hwt_backend_unregister(&backend);
 
 	for (i = 0; i <= mp_maxid; i++) {
