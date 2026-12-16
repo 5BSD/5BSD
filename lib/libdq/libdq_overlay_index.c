@@ -1271,8 +1271,10 @@ ovl_entrydir_flags(struct dq_overlay *o, const struct ovl_intent *in)
 /*
  * A copy-up placed before the crash: the copy was complete before its
  * rename (content, hash, owner, mode, ACL, attributes), so only its times
- * and flags may be missing.  Flags are set when the copy has none; times
- * only when the content is still the copy's (a REAL write after the
+ * and flags may be missing.  They are missing when the copy lacks one of
+ * the lower node's flags (the flags come last; a file system may have set
+ * one of its own meanwhile, as ZFS sets UF_ARCHIVE); the times are set
+ * then only when the content is still the copy's (a REAL write after the
  * rename keeps its own times).
  */
 static void
@@ -1296,7 +1298,9 @@ ovl_copy_finish(struct dq_overlay *o, struct ovl_intent *in,
 		if (fd >= 0)
 			close(fd);
 	}
-	if (same && ust->st_flags == 0) {
+	if (b->b_flags != 0 && (ust->st_flags & b->b_flags) == b->b_flags)
+		return;		/* finished before the crash */
+	if (same) {
 		ts[0].tv_sec = b->b_atime_sec;
 		ts[0].tv_nsec = b->b_atime_nsec;
 		ts[1].tv_sec = b->b_mtime_sec;
@@ -1304,7 +1308,7 @@ ovl_copy_finish(struct dq_overlay *o, struct ovl_intent *in,
 		(void)utimensat(o->o_upperfd, rel, ts, AT_SYMLINK_NOFOLLOW |
 		    AT_RESOLVE_BENEATH);
 	}
-	if (ust->st_flags == 0 && b->b_flags != 0)
+	if (b->b_flags != 0)
 		(void)chflagsat(o->o_upperfd, rel, b->b_flags,
 		    AT_SYMLINK_NOFOLLOW | AT_RESOLVE_BENEATH);
 }
