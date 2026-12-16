@@ -238,9 +238,8 @@ Everything runnable without root re-passed; NO new defects found.
 
 ## Known limitations (documented, not defects)
 
-- A .meta path containing a literal '"' cannot round-trip through
-  the sscanf-based reader; such records are skipped with a warning
-  (fixing needs a real tokenizer).
+- The sidecar reader handles quoted and backslash-escaped path bytes;
+  malformed escapes and escaped NULs are rejected with a warning.
 - decode_pt_probe's exec-hit accounting compares binary basenames,
   so same-basename different-path binaries alias in the snapshot
   length heuristic (affects only extent selection, not decode).

@@ -205,6 +205,17 @@ EOF2
 	if [ $rc -ge 128 ]; then
 		atf_fail "decode crashed on extended meta (signal $((rc - 128)))"
 	fi
+
+	# Escaped quotes and backslashes are path bytes, not JSON delimiters.
+	cat > t.meta <<'EOF2'
+{"type":"mmap","path":"/tmp/a\"b","addr":"0x1000","base":"0x0"}
+{"type":"mmap","path":"/tmp/a\\b","addr":"0x2000","base":"0x0","pgoff":"0x10","len":"0x20"}
+{"type":"mmap","path":"/tmp/bad\u0000tail","addr":"0x3000","base":"0x0"}
+{"type":"mmap","path":"/tmp/bad\u12","addr":"0x4000","base":"0x0"}
+EOF2
+	bsdtrace decode t.pt > out.txt 2> err.txt || true
+	atf_check grep -q "2 binaries from t.meta" err.txt
+	atf_check -o inline:'2\n' grep -c "malformed escape in path" err.txt
 }
 
 

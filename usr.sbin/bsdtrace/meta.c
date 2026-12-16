@@ -271,11 +271,15 @@ json_unescape(char *s)
 
 			v = 0;
 			for (k = 1; k <= 4; k++) {
-				h = hexval((unsigned char)r[k]);
+				if (r[k] == '\0')
+					return (-1);
+			 h = hexval((unsigned char)r[k]);
 				if (h < 0)
 					return (-1);
 				v = v * 16 + (unsigned int)h;
 			}
+			if (v == 0)
+				return (-1);
 			if (v < 0x100) {
 				*w++ = (char)v;
 				r += 4;
@@ -425,34 +429,38 @@ meta_read_sections(const char *path,
 			continue;
 		}
 
-		/*
-		 * Parse JSONL lines for exec/mmap records.  Paths are
-		 * JSON-escaped on write, so unescape after the scan.
-		 * (The %[^"] scanset means a path containing a literal
-		 * '"' still cannot round-trip; such records fail the
-		 * match and are skipped.)
-		 */
-		_Static_assert(MAXPATHLEN == 1024,
-		    "%6144 scanset width must match the escaped-path "
-		    "buffer (MAXPATHLEN * 6)");
-		/*
-		 * Try the extended form (with the mapping's file
-		 * offset and length) first, then the legacy form so
-		 * old sidecars keep working (pgoff/len stay 0 =
-		 * unknown).
-		 */
-		nf = sscanf(line,
-		    "{\"type\":\"%31[^\"]\",\"path\":\"%6144[^\"]\","
-		    "\"addr\":\"0x%lx\",\"base\":\"0x%lx\","
-		    "\"pgoff\":\"0x%lx\",\"len\":\"0x%lx\"}",
-		    type, fpath, &addr, &base, &pgoff, &maplen);
-		if (nf != 6) {
-			pgoff = 0;
-			maplen = 0;
-			nf = sscanf(line,
-			    "{\"type\":\"%31[^\"]\",\"path\":\"%6144[^\"]\","
-			    "\"addr\":\"0x%lx\",\"base\":\"0x%lx\"}",
-			    type, fpath, &addr, &base);
+		/* Find the closing quote without treating an escaped quote as it. */
+		{
+			const char *q, *begin;
+			size_t length;
+			int offset = 0;
+
+			nf = 0;
+			if (sscanf(line, "{\"type\":\"%31[^\"]\",\"path\":\"%n",
+			    type, &offset) == 1 && offset > 0) {
+				begin = line + offset;
+				for (q = begin; *q != '\0' && *q != '\"'; q++) {
+					if (*q == '\\' && q[1] != '\0')
+						q++;
+				}
+				length = (size_t)(q - begin);
+				if (*q == '\"' && length < sizeof(fpath)) {
+					memcpy(fpath, begin, length);
+					fpath[length] = '\0';
+					nf = sscanf(q + 1,
+					    ",\"addr\":\"0x%lx\",\"base\":\"0x%lx\","
+					    "\"pgoff\":\"0x%lx\",\"len\":\"0x%lx\"}",
+					    &addr, &base, &pgoff, &maplen);
+					if (nf != 4) {
+						pgoff = maplen = 0;
+						nf = sscanf(q + 1,
+						    ",\"addr\":\"0x%lx\",\"base\":\"0x%lx\"}",
+						    &addr, &base);
+					}
+					if (nf >= 2)
+						nf += 2; /* Include type and path. */
+				}
+			}
 		}
 		if (nf < 4) {
 #define	LINE_HAS(lit)	(strncmp(line, lit, sizeof(lit) - 1) == 0)
