@@ -156,6 +156,53 @@ amd_lbr_rate_stop(int cpu, struct pmc *pm)
  atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
 }
 
+/*
+ * Called from the PMI with the core gate closed.  Never wait for a normal
+ * context that the PMI may have interrupted.  Its prior sequence belongs to
+ * the just-completed interval; the caller has already incremented it.
+ */
+static uint64_t
+amd_lbr_rate_completed(int cpu, struct pmc *pm, uint64_t period,
+    unsigned previous_sequence)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ struct amd_lbr_rate_window *w = &pac->pc_lbr_rate;
+ uint64_t frequency, epoch, now, next;
+ unsigned sequence = previous_sequence + 1;
+
+ if (pm->pm_md.pm_amd.pm_amd_lbr_target_hz == 0)
+  return (period);
+ if (!atomic_cmpset_acq_int(&pac->pc_lbr_rate_busy, 0, 1))
+  return (period);
+ if (!amd_lbr_rate_clock_snapshot(&frequency, &epoch, &now) ||
+     sequence != atomic_load_acq_int(&pac->pc_lbr_rate_sequence)) {
+  *w = (struct amd_lbr_rate_window){0};
+  atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
+  return (period);
+ }
+ (void)amd_lbr_rate_observe(w, cpu, now, 0, period, frequency, epoch,
+     previous_sequence, pm->pm_md.pm_amd.pm_amd_lbr_target_hz,
+     pm->pm_md.pm_amd.pm_amd_lbr_min_period, AMD_LBR_PERIOD_MAX);
+ next = w->valid && w->candidate != 0 ? w->candidate :
+     pac->pc_lbr_nextperiod != 0 ? pac->pc_lbr_nextperiod : period;
+ if (next < pm->pm_md.pm_amd.pm_amd_lbr_min_period ||
+     next > AMD_LBR_PERIOD_MAX)
+  next = period;
+ if (!w->valid || next != period) {
+  *w = (struct amd_lbr_rate_window){0};
+  amd_lbr_rate_begin(w, cpu, now, next, next, frequency, epoch, sequence);
+ } else {
+  /* Keep sub-10 ms windows across successive complete intervals. */
+  w->stamp = now;
+  w->remaining = next;
+  w->period = next;
+  w->sequence = sequence;
+ }
+ pac->pc_lbr_nextperiod = 0;
+ atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
+ return (next);
+}
+
 /* A target thread owns its rate history; configuration precedes restoration. */
 static void
 amd_lbr_rate_save(int cpu, int ri, struct pmc *pm, void *storage)

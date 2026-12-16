@@ -159,6 +159,23 @@ int main(void)
  state.pc_lbr_rate_busy = 1; saved.valid = true;
  amd_lbr_rate_save(0, 0, &pm, &saved); assert(!saved.valid);
  state.pc_lbr_rate_busy = 0;
+ /* PMI intervals shorter than 10 ms combine without losing weight. */
+ state.pc_lbr_rate = (struct amd_lbr_rate_window){0};
+ state.pc_lbr_period = 100000; state.pc_lbr_nextperiod = 0;
+ state.pc_lbr_rate_sequence = 0; mock_counter = 100000; mock_now = 1000000;
+ amd_lbr_rate_start(0, &pm);
+ for (unsigned i = 0; i < 9; i++) {
+  mock_now += 1000;
+  unsigned seq = state.pc_lbr_rate_sequence++;
+  assert(amd_lbr_rate_completed(0, &pm, 100000, seq) == 100000);
+ }
+ mock_now += 1000;
+ assert(amd_lbr_rate_completed(0, &pm, 100000, state.pc_lbr_rate_sequence++) == 212500);
+ /* A PMI that interrupts an observer cannot wait or mutate its window. */
+ state.pc_lbr_rate_busy = 1;
+ unsigned seq = state.pc_lbr_rate_sequence++;
+ assert(amd_lbr_rate_completed(0, &pm, 100000, seq) == 100000);
+ state.pc_lbr_rate_busy = 0;
  pm.pm_md.pm_amd.pm_amd_lbr_target_hz = 0;
  assert(amd_lbr_sampling_paired(&pm));
  assert(amd_lbr_set_period(0, &pm, AMD_LBR_PERIOD_MAX) == 0);

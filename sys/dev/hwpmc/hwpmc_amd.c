@@ -1126,7 +1126,8 @@ amd_intr_v2(struct trapframe *tf)
 	struct amd_cpu *pac;
 	struct pmc *pm;
 	pmc_value_t v;
-	uint64_t status, pending;
+	uint64_t status, pending, nextperiod;
+	u_int rate_sequence;
 	uint32_t active = 0, count = 0;
 	int i, error, retval, cpu, ibs_handled;
 
@@ -1169,10 +1170,11 @@ amd_intr_v2(struct trapframe *tf)
 		}
 
 		retval = 1;
+		rate_sequence = 0;
 		/* A concurrent observation must discard any window spanning this PMI. */
 		if ((pm->pm_flags & PMC_F_LBR) != 0 &&
 		    pm->pm_md.pm_amd.pm_amd_lbr_target_hz != 0)
-			atomic_add_int(&pac->pc_lbr_rate_sequence, 1);
+			rate_sequence = atomic_fetchadd_int(&pac->pc_lbr_rate_sequence, 1);
 
 		if (pm->pm_state != PMC_STATE_RUNNING)
 			continue;
@@ -1184,8 +1186,12 @@ amd_intr_v2(struct trapframe *tf)
 		/* Reload the counter with this CPU's current sampling period. */
 		v = (pm->pm_flags & PMC_F_LBR) != 0 ? pac->pc_lbr_period :
 		    pm->pm_sc.pm_reloadcount;
+		nextperiod = (pm->pm_flags & PMC_F_LBR) != 0 ?
+		    amd_lbr_rate_completed(cpu, pm, v, rate_sequence) : v;
 		wrmsr(amd_pmcdesc[i].pm_perfctr,
-		    AMD_RELOAD_COUNT_TO_PERFCTR_VALUE(v));
+		    AMD_RELOAD_COUNT_TO_PERFCTR_VALUE(nextperiod));
+		if ((pm->pm_flags & PMC_F_LBR) != 0)
+			pac->pc_lbr_period = nextperiod;
 
 		/*
 		 * On a log failure, leave the PMC disabled. MI code restarts
