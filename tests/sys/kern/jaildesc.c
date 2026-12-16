@@ -22,6 +22,7 @@
 #include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -648,9 +649,12 @@ ATF_TC_BODY(set_desc_word_unwritable, tc)
 }
 
 /*
- * security.jail.list copies out under allprison_lock, so it wires the old
- * buffer first.  Read the list into a buffer on copy-on-write pages and find
- * a jail in it.
+ * Functional coverage, not a pin: security.jail.list wires the old buffer
+ * before it copies out under allprison_lock (d7e9952d91c), but a
+ * copy-on-write fault under the shared sx completes and WITNESS does not
+ * report it, so this case passes without the wiring too.  It checks the list
+ * format and the copy-out into copy-on-write pages: read the list into a
+ * buffer on such pages and find a jail in it.
  */
 ATF_TC(jail_list_sysctl);
 ATF_TC_HEAD(jail_list_sysctl, tc)
@@ -707,6 +711,40 @@ ATF_TC_BODY(jail_list_sysctl, tc)
 	ATF_REQUIRE_MSG(close(jd) == 0, "close: %s", strerror(errno));
 }
 
+/*
+ * Functional coverage, not a pin: security.jail.meta_maxbufsize is readable
+ * by any user and now copies its value out after releasing allprison_lock.
+ * As for jail_list_sysctl, a copy-on-write fault under the shared sx would
+ * complete unreported, so this passes on the old code too.  Read the value
+ * as an unprivileged user into a copy-on-write page that holds UINT32_MAX;
+ * jailmeta:maxbufsize may change the value concurrently, but never to that.
+ */
+ATF_TC(jail_meta_maxbufsize_sysctl);
+ATF_TC_HEAD(jail_meta_maxbufsize_sysctl, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(jail_meta_maxbufsize_sysctl, tc)
+{
+	struct passwd *pw;
+	uint32_t *cowp;
+	size_t len;
+
+	cowp = (uint32_t *)(void *)cow_desc_word();
+	ATF_REQUIRE_MSG(cowp != NULL, "cow_desc_word: %s", strerror(errno));
+	ATF_REQUIRE_EQ(*cowp, UINT32_MAX);
+
+	pw = getpwnam("nobody");
+	ATF_REQUIRE_MSG(pw != NULL, "getpwnam: %s", strerror(errno));
+	ATF_REQUIRE_MSG(setuid(pw->pw_uid) == 0, "setuid: %s", strerror(errno));
+
+	len = sizeof(*cowp);
+	ATF_REQUIRE_MSG(sysctlbyname("security.jail.meta_maxbufsize", cowp,
+	    &len, NULL, 0) == 0, "sysctl: %s", strerror(errno));
+	ATF_REQUIRE_EQ(len, sizeof(*cowp));
+	ATF_REQUIRE_MSG(*cowp != UINT32_MAX, "the value was not copied out");
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, get_invalid_base_descriptor);
@@ -721,6 +759,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, set_attach_desc_faulting_word);
 	ATF_TP_ADD_TC(tp, set_desc_word_unwritable);
 	ATF_TP_ADD_TC(tp, jail_list_sysctl);
+	ATF_TP_ADD_TC(tp, jail_meta_maxbufsize_sysctl);
 
 	return (atf_no_error());
 }
