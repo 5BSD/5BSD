@@ -192,7 +192,8 @@ static void *
 pmc_thread_extra(struct pmc_thread *pt, struct pmc_classdep *pcd, int adjri)
 {
 	KASSERT(pcd->pcd_thread_extra_size != 0 && adjri >= 0 &&
-	    adjri < pcd->pcd_num, ("invalid PMC thread state row"));
+	    adjri < pcd->pcd_num && adjri < pcd->pcd_thread_extra_rows,
+	    ("invalid PMC thread state row"));
 	return ((char *)&pt->pt_pmcs[md->pmd_npmc] +
 	    pcd->pcd_thread_extra_offset + adjri * pcd->pcd_thread_extra_size);
 }
@@ -1038,7 +1039,8 @@ pmc_unlink_target_process(struct pmc *pm, struct pmc_process *pp)
 			struct pmc_classdep *pcd;
 			int adjri;
 			pcd = pmc_ri_to_classdep(md, ri, &adjri);
-			if (pcd->pcd_thread_extra_size != 0)
+			if (pcd->pcd_thread_extra_size != 0 &&
+			    adjri < pcd->pcd_thread_extra_rows)
 				memset(pmc_thread_extra(pt, pcd, adjri), 0,
 				    pcd->pcd_thread_extra_size);
 		}
@@ -1533,6 +1535,7 @@ pmc_process_csw_in(struct thread *td)
 	struct pmc_thread *pt;
 	struct proc *p;
 	pmc_value_t newvalue, period, nextperiod;
+	bool paired;
 	int cpu, error;
 	u_int adjri, ri;
 
@@ -1610,14 +1613,15 @@ pmc_process_csw_in(struct thread *td)
 		 * inherited across descendants.
 		 */
 		period = nextperiod = 0;
+		paired = PMC_TO_MODE(pm) == PMC_MODE_TS &&
+		    pmc_sampling_is_paired(pcd, pm);
 		if (PMC_TO_MODE(pm) == PMC_MODE_TS) {
 			period = pm->pm_sc.pm_reloadcount;
 			if (pt == NULL)
 				pt = pmc_sampling_thread_resolve(pp, td,
-				    pcd->pcd_write_sampling != NULL);
+				    paired);
 
-			if (pmc_sampling_thread_missing(
-			    pcd->pcd_write_sampling != NULL, pt, pm, cpu)) {
+			if (pmc_sampling_thread_missing(paired, pt, pm, cpu)) {
 				/* No safe per-process substitute for paired state. */
 				pm->pm_pcpu_state[cpu].pps_cpustate = 0;
 				(void)pcd->pcd_config_pmc(cpu, adjri, NULL);
@@ -1642,12 +1646,11 @@ pmc_process_csw_in(struct thread *td)
 			 * above assert.
 			 */
 			if (pt != NULL) {
-				if (pcd->pcd_write_sampling != NULL &&
-				    pt->pt_pmcs[ri].pt_pmcperiod != 0)
+				if (paired && pt->pt_pmcs[ri].pt_pmcperiod != 0)
 					period = pt->pt_pmcs[ri].pt_pmcperiod;
-				if (pcd->pcd_write_sampling != NULL)
+				if (paired)
 					nextperiod = pt->pt_pmcs[ri].pt_pmcnextperiod;
-				if (pcd->pcd_restore_thread_extra != NULL)
+				if (paired && pcd->pcd_restore_thread_extra != NULL)
 					pcd->pcd_restore_thread_extra(cpu, adjri, pm,
 					    pmc_thread_extra(pt, pcd, adjri));
 				if (pt->pt_pmcs[ri].pt_pmcval > 0)
@@ -1683,7 +1686,7 @@ pmc_process_csw_in(struct thread *td)
 
 		PMCDBG3(CSW,SWI,1,"cpu=%d ri=%d new=%jd", cpu, ri, newvalue);
 
-		if (PMC_TO_MODE(pm) == PMC_MODE_TS && pcd->pcd_write_sampling != NULL)
+		if (paired)
 			error = pcd->pcd_write_sampling(cpu, adjri, pm, newvalue, period, nextperiod);
 		else
 			error = pcd->pcd_write_pmc(cpu, adjri, pm, newvalue);
@@ -1816,7 +1819,7 @@ pmc_process_csw_out(struct thread *td)
 	struct proc *p;
 	pmc_value_t newvalue, period, nextperiod, tmp;
 	enum pmc_mode mode;
-	bool row_held;
+	bool paired, row_held;
 	int cpu;
 	u_int adjri, ri;
 
@@ -1909,7 +1912,8 @@ pmc_process_csw_out(struct thread *td)
 		    pm->pm_pcpu_state[cpu].pps_generation)) {
 
 			period = nextperiod = 0;
-			if (mode == PMC_MODE_TS && pcd->pcd_read_sampling != NULL)
+			paired = mode == PMC_MODE_TS && pmc_sampling_is_paired(pcd, pm);
+			if (paired)
 				(void)pcd->pcd_read_sampling(cpu, adjri, pm, &newvalue, &period, &nextperiod);
 			else
 				(void)pcd->pcd_read_pmc(cpu, adjri, pm, &newvalue);
@@ -1922,8 +1926,7 @@ pmc_process_csw_out(struct thread *td)
 					pt = pmc_find_thread_descriptor(pp, td,
 					    PMC_FLAG_NONE);
 
-				if (pmc_sampling_thread_missing(
-				    pcd->pcd_read_sampling != NULL, pt, pm, cpu))
+				if (pmc_sampling_thread_missing(paired, pt, pm, cpu))
 					goto sampling_state_lost;
 				KASSERT(pt != NULL,
 				    ("[pmc,%d] No thread found for td=%p",
@@ -1944,7 +1947,7 @@ pmc_process_csw_out(struct thread *td)
 					pt->pt_pmcs[ri].pt_pmcval = newvalue;
 					pt->pt_pmcs[ri].pt_pmcperiod = period;
 					pt->pt_pmcs[ri].pt_pmcnextperiod = nextperiod;
-					if (pcd->pcd_save_thread_extra != NULL)
+					if (paired && pcd->pcd_save_thread_extra != NULL)
 						pcd->pcd_save_thread_extra(cpu, adjri, pm,
 						    pmc_thread_extra(pt, pcd, adjri));
 				} else {
@@ -5907,7 +5910,18 @@ pmc_initialize(void)
 		pcd->pcd_thread_extra_size = roundup2(
 		    pcd->pcd_thread_extra_size, sizeof(uint64_t));
 		pcd->pcd_thread_extra_offset = pmc_thread_extra_size;
-		pmc_thread_extra_size += pcd->pcd_num * pcd->pcd_thread_extra_size;
+		if (pcd->pcd_thread_extra_rows == 0)
+			pcd->pcd_thread_extra_rows = pcd->pcd_num;
+		KASSERT(pcd->pcd_thread_extra_rows <= pcd->pcd_num,
+		    ("invalid PMC thread extra row count"));
+		KASSERT((pcd->pcd_read_sampling == NULL) ==
+		    (pcd->pcd_write_sampling == NULL),
+		    ("incomplete PMC paired sampling transport"));
+		KASSERT(pcd->pcd_sampling_paired == NULL ||
+		    pcd->pcd_write_sampling != NULL,
+		    ("PMC paired selector without transport"));
+		pmc_thread_extra_size += pcd->pcd_thread_extra_rows *
+		    pcd->pcd_thread_extra_size;
 	}
 
 	KASSERT(md->pmd_nclass >= 1 && md->pmd_npmc >= 1,

@@ -17,6 +17,9 @@ struct pmc_thread { int owner; };
 struct pmc_process;
 struct pmc { unsigned gaps[2]; struct { struct pmc_process *pps_process; uint64_t pps_generation; unsigned pps_profile; } pm_pcpu_state[2]; };
 struct pmc_sample { bool ps_profile; uintptr_t ps_profile_pc; };
+struct pmc_classdep { void (*pcd_write_sampling)(void); bool (*pcd_sampling_paired)(struct pmc *); };
+static void mock_paired_transport(void) {}
+static bool mock_paired_select(struct pmc *pm) { return (pm->gaps[0] != 0); }
 static void pmc_sample_gap_mark(struct pmc *pm, unsigned cpu) { pm->gaps[cpu]++; }
 typedef uint64_t pmc_value_t;
 struct pmc_targetstate {
@@ -211,6 +214,15 @@ int main(void)
  struct proc other_proc = {NULL, false};
  struct pmc pm = {0}, other = {0};
  struct pmc_sample sample = {0};
+ struct pmc_classdep classdep = {0};
+ assert(!pmc_sampling_is_paired(&classdep, &pm));
+ classdep.pcd_write_sampling = mock_paired_transport;
+ assert(pmc_sampling_is_paired(&classdep, &pm));
+ classdep.pcd_sampling_paired = mock_paired_select;
+ assert(!pmc_sampling_is_paired(&classdep, &pm));
+ pm.gaps[0] = 1;
+ assert(pmc_sampling_is_paired(&classdep, &pm));
+ pm.gaps[0] = 0;
  /* A later attachment change cannot reroute an already queued sample. */
  pm.pm_pcpu_state[0].pps_profile = 1;
  pmc_sample_set_profile(&sample, &pm, 0, 0x1234);

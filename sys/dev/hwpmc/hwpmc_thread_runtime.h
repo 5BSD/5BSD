@@ -126,6 +126,14 @@ pmc_reclaim_matches_target(const struct pmc_process *pp, const struct thread *td
  return (pp->pp_proc == td->td_proc);
 }
 
+/* Classes can reserve paired state for selected PMCs only. */
+static bool
+pmc_sampling_is_paired(const struct pmc_classdep *pcd, struct pmc *pm)
+{
+ return (pcd->pcd_write_sampling != NULL &&
+     (pcd->pcd_sampling_paired == NULL || pcd->pcd_sampling_paired(pm)));
+}
+
 /* Retry from the preallocated pool only; this is called in a critical section. */
 static struct pmc_thread *
 pmc_sampling_thread_resolve(struct pmc_process *pp, struct thread *td,

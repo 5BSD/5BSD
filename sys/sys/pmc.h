@@ -1078,6 +1078,8 @@ struct pmc_classdep {
 
 	/* Per-thread class-specific state, allocated with the descriptor. */
 	size_t		pcd_thread_extra_size, pcd_thread_extra_offset;
+	/* Zero means every class row; otherwise extras cover the first N rows. */
+	u_int		pcd_thread_extra_rows;
 	void (*pcd_save_thread_extra)(int, int, struct pmc *, void *);
 	void (*pcd_restore_thread_extra)(int, int, struct pmc *, const void *);
 
@@ -1088,6 +1090,9 @@ struct pmc_classdep {
 	    pmc_value_t *_value);
 	int (*pcd_write_pmc)(int _cpu, int _ri, struct pmc *_pm,
 	    pmc_value_t _value);
+
+	/* Optional per-PMC selector; absent means all sampling PMCs use transport. */
+	bool (*pcd_sampling_paired)(struct pmc *_pm);
 
 	/* Optional paired period/remaining transport for sampling switch paths. */
 	int (*pcd_read_sampling)(int _cpu, int _ri, struct pmc *_pm,
