@@ -770,6 +770,214 @@ int	dq_serve_tree(struct dq_tree *t, const struct dq_event *ev,
 	    const void *body, size_t bodylen);
 
 /*
+ * Overlays (confine slice CF1; libdq(3) "Overlays"): a copy-on-write view
+ * of the controller's host "/" (the lower layer) over a staging directory
+ * (the upper layer), served to the processes attached to q from served
+ * directories.  Regular files and the other non-directories are answered
+ * REAL (REALP under a restricted lookup) to their layer's path in the
+ * session's root R: a lower file to its own host path, an upper one under
+ * ol_upper_real.  Directories are served (merged listings).  A write-class
+ * open, truncation or attribute change of a lower file copies it up first,
+ * on the overlay's copy threads; namespace changes are made in upper by
+ * the actor, which holds the session's credential, so the kernel decides
+ * them.  The index in ol_metafd records what the view owes the lower
+ * layer (whiteouts, copy-ups, directory redirects), each record durable
+ * before the step it guards.
+ */
+struct dq_overlay;
+#define	DQ_OVERLAY_F_READONLY	0x00000001	/* every mutation EROFS */
+
+struct dq_overlay_layout {
+	int		 ol_lowerfd;	/* the controller's host "/" */
+	int		 ol_upperfd;	/* staging: R/.confine/upper */
+	int		 ol_metafd;	/* meta/: the index, lock surrogates */
+	int		 ol_devfd;	/* R/dev, or -1 (revoke: EPERM) */
+	const char	*ol_lower_real;	/* "": lower REAL paths are host paths */
+	const char	*ol_upper_real;	/* "/.confine/upper" */
+	const char	*ol_dev_real;	/* "/dev" */
+};
+
+/* What a name is, for the policy (5.3.7). */
+#define	DQ_OVERLAY_L_NONE	0	/* does not exist */
+#define	DQ_OVERLAY_L_LOWER	1
+#define	DQ_OVERLAY_L_UPPER	2	/* a staged node (or a merged dir) */
+#define	DQ_OVERLAY_L_DEV	3	/* under ol_dev_real: R's own */
+#define	DQ_OVERLAY_A_WALK	0x0001	/* a component walked through */
+#define	DQ_OVERLAY_A_READ	0x0002
+#define	DQ_OVERLAY_A_WRITE	0x0004
+#define	DQ_OVERLAY_A_CREATE	0x0008
+#define	DQ_OVERLAY_A_DELETE	0x0010
+#define	DQ_OVERLAY_A_EXEC	0x0020
+#define	DQ_OVERLAY_A_META	0x0040
+#define	DQ_OVERLAY_A_LIST	0x0080	/* an entry of a listing */
+#define	DQ_OVERLAY_NF_CREATED	0x0001	/* made by the session */
+struct dq_overlay_name {
+	const char	*n_path;	/* the view path */
+	uint32_t	 n_layer;	/* DQ_OVERLAY_L_* */
+	uint32_t	 n_type;	/* S_IFMT, 0 when it does not exist */
+	uint32_t	 n_access;	/* DQ_OVERLAY_A_* */
+	uint32_t	 n_flags;	/* DQ_OVERLAY_NF_* */
+};
+#define	DQ_OVERLAY_PASS		0	/* the overlay's own answer */
+#define	DQ_OVERLAY_HIDE		1	/* ENOENT; not listed */
+#define	DQ_OVERLAY_DENY		2	/* EACCES, or v_errno in the set */
+#define	DQ_OVERLAY_END		3	/* EIO; dq_serve_overlay ECANCELED */
+struct dq_overlay_verdict {
+	uint32_t	 v_verdict;	/* DQ_OVERLAY_PASS .. END */
+	int		 v_errno;
+	const char	*v_real;	/* CONNECT: REAL to this R path */
+};
+/*
+ * Called once per name the walk reaches (n_access DQ_OVERLAY_A_WALK: only
+ * HIDE counts there), once for the name the operation acts on, and once
+ * per listed entry (ev the READDIR, rb NULL; HIDE counts).  It must not
+ * call back into the overlay.
+ */
+typedef int dq_overlay_policy_fn(void *arg, const struct dq_event *ev,
+	    const struct dq_resolve_body *rb, const struct dq_overlay_name *n,
+	    struct dq_overlay_verdict *v);
+
+/*
+ * The actor's work (5.3.4): one *at call on descriptors beneath upper,
+ * never following a link, with the session's credential.  m_op is a
+ * DQ_ROP_* namespace change (MKDIR, MKNOD, MKFIFO, SYMLINK, UNLINK, RMDIR,
+ * RENAME, LINK), DQ_ROP_SETATTR (m_setattr on m_name), or
+ * DQ_OVERLAY_M_ACCESS: faccessat(m_fd, "", m_access, AT_EMPTY_PATH |
+ * AT_EACCESS) on a lower node, the kernel's verdict before a copy-up,
+ * with the requester's credential: the actor's own when the requester's
+ * effective ids are its own (always, in a session that is not root's),
+ * else, in a root session, a child of the actor's that takes the
+ * requester's effective ids and their user's login groups (a RESOLVE
+ * event does not yet carry the requester's groups, ux-6).  The actor
+ * returns 0 or the errno.
+ */
+#define	DQ_OVERLAY_M_ACCESS	0x100
+struct dq_overlay_mut {
+	uint32_t	 m_op;
+	uint32_t	 m_flags;	/* RENAME: renameat2(2) flags */
+	int		 m_dfd;		/* upper parent */
+	int		 m_dfd2;	/* RENAME, LINK: the second parent */
+	const char	*m_dpath;	/* m_dfd's path below upper ("." its
+					   root): what the transport sends */
+	const char	*m_dpath2;
+	const char	*m_name;
+	const char	*m_name2;
+	mode_t		 m_mode;	/* creation mode, after the umask */
+	dev_t		 m_dev;		/* MKNOD */
+	const char	*m_target;	/* SYMLINK */
+	int		 m_fd;		/* ACCESS: the lower node, O_PATH */
+	int		 m_access;	/* ACCESS: R_OK, W_OK, X_OK */
+	uid_t		 m_euid;	/* ACCESS: the requester's effective */
+	gid_t		 m_egid;	/* ids (de_caller) */
+	struct dq_setattr_body m_setattr;	/* SETATTR */
+	struct {
+		mode_t	 p_type;	/* S_IFMT; 0: none made */
+		dev_t	 p_dev;
+		ino_t	 p_ino;
+	}		 m_placeholders[2];	/* source, target */
+};
+/* The actor's side: perform one mutation; 0 or the errno. */
+int	dq_overlay_actor_apply(const struct dq_overlay_mut *m);
+/*
+ * Transport between a controller and an actor process over a
+ * SOCK_SEQPACKET socket: dq_overlay_actor_call() sends m and returns the
+ * actor's errno, EIO if the actor is gone; one call at a time per socket.
+ * The parent directories travel as their paths below upper (m_dpath,
+ * m_dpath2), not as descriptors: a directory descriptor a jailed process
+ * receives from another prison carries O_RESOLVE_BENEATH
+ * (externalize_fdflags), under which rename(2) of a directory is
+ * ENOTCAPABLE.  dq_overlay_actor_serve() opens them itself, one
+ * component at a time and none followed if it is a link, beneath
+ * upperfd, its own descriptor of upper (opened in its jail), and answers
+ * calls with dq_overlay_actor_apply() until the socket closes (0) or
+ * fails (the errno).  The access check's lower node still travels by
+ * SCM_RIGHTS.
+ */
+int	dq_overlay_actor_call(int sock, const struct dq_overlay_mut *m);
+int	dq_overlay_actor_serve(int sock, int upperfd);
+
+/* The change set (5.8.1), from upper and the index. */
+#define	DQ_OVERLAY_C_CREATED	1	/* c_hasbase: it replaces that node */
+#define	DQ_OVERLAY_C_MODIFIED	2
+#define	DQ_OVERLAY_C_DELETED	3
+#define	DQ_OVERLAY_C_META	4	/* a directory's attributes */
+#define	DQ_OVERLAY_C_REDIRECT	5	/* c_origin renamed to c_path */
+#define	DQ_OVERLAY_C_NOTICE	6	/* c_notice, for the review */
+#define	DQ_OVERLAY_N_LINUX	1	/* "Linux binary refused" */
+#define	DQ_OVERLAY_N_UNREPRESENTABLE 2	/* metadata upper cannot hold */
+struct dq_overlay_base {
+	dev_t		 b_dev;
+	ino_t		 b_ino;
+	uint64_t	 b_gen;
+	off_t		 b_size;
+	struct timespec	 b_mtime;
+	struct timespec	 b_ctime;
+	mode_t		 b_mode;
+	uid_t		 b_uid;
+	gid_t		 b_gid;
+	uint32_t	 b_flags;
+	int		 b_hashed;
+	uint8_t		 b_sha256[32];
+};
+struct dq_overlay_change {
+	uint32_t	 c_kind;	/* DQ_OVERLAY_C_* */
+	uint32_t	 c_notice;	/* DQ_OVERLAY_N_* */
+	const char	*c_path;
+	const char	*c_origin;	/* REDIRECT */
+	int		 c_hasbase;
+	struct dq_overlay_base c_base;
+	int		 c_hasupper;
+	struct stat	 c_upper_st;
+};
+
+/*
+ * Crash points (tests and fault injection): the hook is called at each
+ * with its number, where the index and upper are as a crash there would
+ * leave them.  DQ_OVERLAY_CP_COPY_JOB is an observation point only: a copy
+ * thread starts a job (one per node however many requests wait on it).
+ */
+#define	DQ_OVERLAY_CP_COPY_RENAMED	1	/* copy in place: no times,
+						   flags or commit yet */
+#define	DQ_OVERLAY_CP_MUT_ACTED		2	/* actor done, no commit */
+#define	DQ_OVERLAY_CP_REDIRECT_COPIED	3	/* metadata copy and intent, no
+						   renameat */
+#define	DQ_OVERLAY_CP_REDIRECT_RENAMED	4	/* renameat, no commit */
+#define	DQ_OVERLAY_CP_COPY_INTENT	5	/* copy complete in the
+						   temporaries, intent; not
+						   placed */
+#define	DQ_OVERLAY_CP_MUT_INTENT	6	/* a mutation's intent; its
+						   placeholder and filler not
+						   placed */
+#define	DQ_OVERLAY_CP_MUT_PLACED	7	/* placeholder and filler
+						   placed; actor not called */
+#define	DQ_OVERLAY_CP_COPY_JOB		8	/* a copy job starts */
+#define	DQ_OVERLAY_CP_COPY_PARENT	9	/* a copy renamed into a
+						   directory whose entry-refusing
+						   flags it cleared; not yet
+						   restored */
+
+struct dq_overlay *dq_overlay_create(int q, const struct dq_overlay_layout *l,
+	    uint32_t flags);
+int	dq_overlay_reconcile(struct dq_overlay *o);
+int	dq_overlay_root(struct dq_overlay *o, const char *cwd, int *rootfdp,
+	    int *cwdfdp);
+int	dq_overlay_set_policy(struct dq_overlay *o, dq_overlay_policy_fn *fn,
+	    void *arg);
+int	dq_overlay_set_actor(struct dq_overlay *o,
+	    int (*act)(void *, const struct dq_overlay_mut *), void *arg);
+int	dq_overlay_set_mirror(struct dq_overlay *o,
+	    int (*ensure)(void *, dev_t), void *arg);
+int	dq_overlay_set_interpreters(struct dq_overlay *o,
+	    const char *const *paths);
+int	dq_overlay_set_crashhook(struct dq_overlay *o,
+	    void (*hook)(void *, int), void *arg);
+int	dq_serve_overlay(struct dq_overlay *o, const struct dq_event *ev,
+	    const void *body, size_t bodylen);
+int	dq_overlay_changes(struct dq_overlay *o,
+	    int (*cb)(void *, const struct dq_overlay_change *), void *arg);
+void	dq_overlay_destroy(struct dq_overlay *o);
+
+/*
  * The dq.observe service (D90)
  */
 

@@ -7,8 +7,26 @@
 PACKAGE=	dq
 LIB=		dq
 SHLIB_MAJOR=	1
-SRCS=		libdq.c libdq_serve.c libdq_tree.c
-LIBADD=		capability pthread
+SRCS=		libdq.c libdq_serve.c libdq_tree.c libdq_walk.c \
+		libdq_overlay.c libdq_overlay_actor.c libdq_overlay_copy.c \
+		libdq_overlay_index.c
+SRCS+=		libdq_overlay_interp.h
+LIBADD=		capability md pthread
+
+# The Linux brands' PT_INTERP paths, which the overlay refuses to exec
+# (confine D16, rev 3.1 R5-L4), generated from the kernel's brandinfo so
+# the list follows sys/*/linux.
+LINUX_SYSVECS=	${SRCTOP}/sys/amd64/linux/linux_sysvec.c \
+		${SRCTOP}/sys/arm64/linux/linux_sysvec.c
+CLEANFILES+=	libdq_overlay_interp.h
+CFLAGS+=	-I${.OBJDIR}
+libdq_overlay_interp.h: ${LINUX_SYSVECS}
+	(echo '/* Generated from sys/{amd64,arm64}/linux/linux_sysvec.c: the'; \
+	echo '   Linux brands'"'"' interp_path, every architecture. */'; \
+	echo 'static const char *const ovl_linux_interps[] = {'; \
+	sed -n 's/^[[:space:]]*\.interp_path[[:space:]]*=[[:space:]]*\("[^"]*"\).*/	\1,/p' \
+	    ${LINUX_SYSVECS} | sort -u; \
+	echo '};') > ${.TARGET}
 
 MAN=		libdq.3
 MLINKS+=	libdq.3 dq_open.3 \
@@ -126,7 +144,21 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_exec_answer_init.3 \
 		libdq.3 dq_reply_exec.3 \
 		libdq.3 dq_exec_fd.3 \
-		libdq.3 dq_exec_offer_check.3
+		libdq.3 dq_exec_offer_check.3 \
+		libdq.3 dq_overlay_create.3 \
+		libdq.3 dq_overlay_reconcile.3 \
+		libdq.3 dq_overlay_root.3 \
+		libdq.3 dq_overlay_set_policy.3 \
+		libdq.3 dq_overlay_set_actor.3 \
+		libdq.3 dq_overlay_set_mirror.3 \
+		libdq.3 dq_overlay_set_interpreters.3 \
+		libdq.3 dq_overlay_set_crashhook.3 \
+		libdq.3 dq_serve_overlay.3 \
+		libdq.3 dq_overlay_changes.3 \
+		libdq.3 dq_overlay_destroy.3 \
+		libdq.3 dq_overlay_actor_apply.3 \
+		libdq.3 dq_overlay_actor_call.3 \
+		libdq.3 dq_overlay_actor_serve.3
 
 # libdq.h installs to /usr/include.  The kernel ABI headers it includes,
 # <dev/dq/dq.h> and <dev/dq/dq_observe_proto.h>, are installed under

@@ -4,6 +4,8 @@
 
 /set type=dir uname=root gname=wheel mode=0755
 .
+    .confine        mode=0555 tags=package=runtime
+    ..
     bin     tags=package=runtime
     ..
     Capabilities    tags=package=runtime
