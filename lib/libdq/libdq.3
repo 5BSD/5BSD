@@ -2497,8 +2497,18 @@ It starts the index's appender thread and a copy pool of
 threads, loads the index, and replays it.
 .Fn dq_overlay_reconcile
 decides each intent the index holds without a commit or an abort, from
-what upper holds: each has exactly two states, since the actor's calls are
-atomic per name.
+what upper holds.
+Every node a step makes visible in upper (a copy, a placeholder) is first
+made complete under a random name in
+.Pa .confine-tmp ,
+and the intent records that name and the node's identity before the node
+is renamed into place: a node still in the temporaries was never placed,
+one of the recorded identity at its path was, and only nodes of a recorded
+identity are removed.
+A copy found in place is committed (its times and flags set again where
+the crash left them unset; a write made through it before the crash is
+kept), a placeholder found in place is removed, and the temporaries are
+purged after the intents are decided.
 The overlay answers nothing before it
 .Pq Er EIO ,
 and
@@ -2514,8 +2524,13 @@ as served directories, for
 .Pp
 .Fn dq_serve_overlay
 answers one event.
-It may be called from any number of threads at once; it never waits for a
-copy.
+It may be called from any number of threads at once.
+A file's content is never copied on the calling thread: the copy pool
+does it and answers the event; the metadata-only copy-ups of directories
+(a parent chain before a creation, a directory's attribute change) run on
+the calling thread, each with a few
+.Xr fsync 2
+calls.
 A name is walked in the view: the upper node of its path if there is one,
 else the lower node of its parent's lower directory (a redirected
 directory's lower part is its origin), unless the index whites the name
@@ -2535,16 +2550,40 @@ lists nothing and has no names.
 Directories are served (merged listings from a snapshot taken at the
 rewind, the lower directory's identity where there is one, the host
 mount's device for both layers, the upper directory's owner, mode, flags
-and times once it exists); every other node is answered REAL, or REALP
+and times once it exists), with no deadline on their operations
+.Pq Va dp_deadline_ms No 0 ;
+their pathconf offers no ACLs
+.Pq Dv _PC_ACL_NFS4 No and Dv _PC_ACL_EXTENDED No 0 ,
+since a served descriptor answers ACL calls
+.Er EOPNOTSUPP
+.Pq Xr dq 4 ,
+so
+.Xr cp 1
+.Fl p
+and
+.Xr mv 1
+across file systems copy no directory ACLs, while a path's ACL calls are
+answered on the directory's layer.
+A walk checks the requester's search permission on each directory it
+looks a name up in, from the directory's presented owner, group and mode
+(not its ACL), with the effective ids (the real ones for
+.Xr access 2 )
+and the user's login groups (a RESOLVE event carries no supplementary
+groups yet).
+Every other node is answered REAL, or REALP
 under a restricted lookup, to its layer's path: a lower node to its host
 path, after the mirror callback has mirrored its host mount; an upper node
 under
 .Va ol_upper_real .
-A write-class open, truncation or attribute change of a lower file is
-first checked by the actor
+A write-class open or a truncation of a lower file is first checked by
+the actor
 .Pq Dv DQ_OVERLAY_M_ACCESS ,
 then copied up on a copy thread, which answers the event when the copy
 commits; a second request for the same node attaches to the running copy.
+An attribute change (mode, owner, flags, times, ACL, extended attribute)
+is not checked first: the copy carries the lower node's owner, mode, flags
+and ACL exactly, and the kernel applies the owner's and privilege's rules
+to it; a refused change leaves an identical copy, which is no change.
 Namespace changes (mkdir, mknod, mkfifo, symlink, unlink, rmdir, rename,
 link) and attribute changes of directories are made in upper by the actor,
 so the kernel decides them with the session's credential: a lower name
@@ -2557,7 +2596,8 @@ A rename across host mounts is
 .Er EXDEV ;
 an exec of an image the kernel would run under the Linux ABI is
 .Er ENOEXEC
-with a notice; a lower FIFO is
+with a notice, unless the requester may not execute it, which the kernel
+answers itself; a lower FIFO is
 .Er EACCES ;
 .Xr revoke 2
 is
@@ -2619,8 +2659,10 @@ of a directory is
 .Fn dq_overlay_actor_serve
 opens them beneath
 .Fa upperfd ,
-the actor's own descriptor of upper, one component at a time and none
-followed if it is a link, and answers calls until the socket closes.
+the actor's own descriptor of upper, one component at a time for search
+.Pq Dv O_SEARCH ,
+none followed if it is a link, so an ancestor needs only search
+permission, and answers calls until the socket closes.
 .Pp
 The index
 .Pq Pa meta/index
@@ -2640,7 +2682,11 @@ calls a hook at the crash points
 .Dv DQ_OVERLAY_CP_* ,
 for tests.
 .Fn dq_overlay_destroy
-waits for the queued copies, then frees everything.
+waits for the queued copies, then frees everything; the caller's threads
+must have stopped calling
+.Fn dq_serve_overlay
+first (a copy handed over after the pool stopped is answered
+.Er EIO ) .
 .Ss Serving a backing file
 .Fn dq_serve_file
 answers one event from a real file open on
