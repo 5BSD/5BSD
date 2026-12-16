@@ -207,6 +207,74 @@ ovl_dirlock_drop2(struct dq_overlay *o, struct ovl_dirlock *dla,
 }
 
 /*
+ * The locks of up to three directories (NULL: none), each once, in string
+ * order: a mutation's parents and the directory a filler goes into (L3 of
+ * review 2: its flags are cleared around the filler, which a copy-up into
+ * that directory, holding its lock, must not see).  ENOMEM leaves none.
+ */
+struct ovl_dirlocks {
+	const char	*ls_path[3];
+	struct ovl_dirlock *ls_dl[3];
+	int		 ls_n;
+};
+
+static void
+ovl_dirlocks_drop(struct dq_overlay *o, struct ovl_dirlocks *ls)
+    __no_lock_analysis
+{
+
+	while (ls->ls_n > 0) {
+		ls->ls_n--;
+		ovl_dirlock_drop(o, ls->ls_dl[ls->ls_n]);
+	}
+}
+
+static int
+ovl_dirlocks_take(struct dq_overlay *o, struct ovl_dirlocks *ls,
+    const char *a, const char *b, const char *c) __no_lock_analysis
+{
+	const char *p[3] = { a, b, c }, *t;
+	int i, j, n;
+
+	n = 0;
+	for (i = 0; i < 3; i++) {
+		if (p[i] == NULL)
+			continue;
+		for (j = 0; j < n && strcmp(p[j], p[i]) != 0; j++)
+			;
+		if (j == n)
+			p[n++] = p[i];
+	}
+	for (i = 1; i < n; i++)
+		for (j = i; j > 0 && strcmp(p[j - 1], p[j]) > 0; j--) {
+			t = p[j];
+			p[j] = p[j - 1];
+			p[j - 1] = t;
+		}
+	ls->ls_n = 0;
+	for (i = 0; i < n; i++) {
+		ls->ls_path[i] = p[i];
+		if ((ls->ls_dl[i] = ovl_dirlock_take(o, p[i])) == NULL) {
+			ovl_dirlocks_drop(o, ls);
+			return (ENOMEM);
+		}
+		ls->ls_n = i + 1;
+	}
+	return (0);
+}
+
+static bool
+ovl_dirlocks_held(const struct ovl_dirlocks *ls, const char *path)
+{
+	int i;
+
+	for (i = 0; i < ls->ls_n; i++)
+		if (strcmp(ls->ls_path[i], path) == 0)
+			return (true);
+	return (false);
+}
+
+/*
  * The merge (5.3.1, 5.3.2).
  */
 static int
@@ -2050,7 +2118,7 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 	const struct dq_resolve_body *rb = c->c_rb;
 	struct dq_overlay_mut m;
 	struct ovl_intent in;
-	struct ovl_dirlock *dl;
+	struct ovl_dirlocks ls;
 	struct ovl_node n;
 	struct ovl_ph ph;
 	char pv[PATH_MAX];
@@ -2071,13 +2139,20 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 	memset(&in, 0, sizeof(in));
 	haveintent = false;
 	dfd = -1;
-	pthread_rwlock_rdlock(&o->o_renamelock);
-	dl = ovl_dirlock_take(o, pv);
+	/* A directory's own lock too: a filler may go into it (L3). */
 	memset(&n, 0, sizeof(n));
-	error = dl == NULL ? ENOMEM : ovl_node_get(o, vpath, &n);
+	dir = ovl_node_get(o, vpath, &n) == 0 && n.n_exists &&
+	    ovl_node_type(&n) == S_IFDIR;
+	pthread_rwlock_rdlock(&o->o_renamelock);
+	error = ovl_dirlocks_take(o, &ls, pv, dir ? vpath : NULL, NULL);
+	memset(&n, 0, sizeof(n));
+	if (error == 0)
+		error = ovl_node_get(o, vpath, &n);
 	if (error == 0 && !n.n_exists)
 		error = ENOENT;
 	dir = error == 0 && ovl_node_type(&n) == S_IFDIR;
+	if (dir && !ovl_dirlocks_held(&ls, vpath))
+		error = EAGAIN;		/* became a directory: again */
 	if (error == 0 && dir && n.n_ldir) {
 		struct ovl_node pn;
 
@@ -2176,8 +2251,10 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 	ovl_ph_close(&ph);
 	if (dfd >= 0)
 		close(dfd);
-	ovl_dirlock_drop(o, dl);
+	ovl_dirlocks_drop(o, &ls);
 	pthread_rwlock_unlock(&o->o_renamelock);
+	if (error == EAGAIN)
+		return (ovl_resolve_event(o, c->c_ev));
 	if (error != 0)
 		return (ovl_errno(c, error));
 	ovl_notes(o, rb->drs_op, pv, NULL, dir);
@@ -2198,7 +2275,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 	const struct dq_resolve_body *rb = c->c_rb;
 	struct dq_overlay_mut m;
 	struct ovl_intent in;
-	struct ovl_dirlock *dl, *dl2;
+	struct ovl_dirlocks ls;
 	struct ovl_node sn, dn, dpn;
 	struct ovl_ph ph;
 	struct stat ust;
@@ -2256,17 +2333,17 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		pthread_rwlock_wrlock(&o->o_renamelock);
 	else
 		pthread_rwlock_rdlock(&o->o_renamelock);
-	ovl_dirlock_take2(o, spv, dpv, &dl, &dl2);
+	/* A target directory's own lock too: a filler may go into it (L3). */
+	error = ovl_dirlocks_take(o, &ls, spv, dpv, dn.n_exists &&
+	    ovl_node_type(&dn) == S_IFDIR ? dst : NULL);
 	memset(&ph, 0, sizeof(ph));
 	ph.ph_tfd = -1;
 	memset(&in, 0, sizeof(in));
 	haveintent = pending = false;
 	dfd = dfd2 = -1;
 	/* Again under the locks: the state the actor will act on. */
-	if (dl == NULL || (spv[0] != '\0' && strcmp(spv, dpv) != 0 &&
-	    dl2 == NULL))
-		error = ENOMEM;
-	else if ((error = ovl_node_get(o, src, &sn)) == 0 && !sn.n_exists)
+	if (error == 0 && (error = ovl_node_get(o, src, &sn)) == 0 &&
+	    !sn.n_exists)
 		error = ENOENT;
 	if (error == 0 && !sn.n_upper)
 		error = EAGAIN;		/* raced: resolve again below */
@@ -2278,6 +2355,9 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		error = ovl_upper_dirfd(o, src, &dfd);
 	if (error == 0)
 		error = ovl_upper_dirfd(o, dst, &dfd2);
+	if (error == 0 && dn.n_exists && ovl_node_type(&dn) == S_IFDIR &&
+	    !ovl_dirlocks_held(&ls, dst))
+		error = EAGAIN;		/* became a directory: again */
 	if (error == 0 && dn.n_exists && ovl_node_type(&dn) == S_IFDIR &&
 	    (!dn.n_upper || dn.n_ldir)) {
 		/*
@@ -2415,7 +2495,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		close(dfd);
 	if (dfd2 >= 0)
 		close(dfd2);
-	ovl_dirlock_drop2(o, dl, dl2);
+	ovl_dirlocks_drop(o, &ls);
 	pthread_rwlock_unlock(&o->o_renamelock);
 	if (error == EAGAIN)
 		return (ovl_resolve_event(o, c->c_ev));
