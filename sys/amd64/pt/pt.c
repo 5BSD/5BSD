@@ -678,7 +678,7 @@ pt_backend_enable(struct hwt_context *ctx, int cpu_id)
 	 * written to the wrong thread's buffer (cross-thread contamination).
 	 */
 	pt_cpu_start(NULL);
-	CPU_SET(cpu_id, &ctx->cpu_map);
+	CPU_SET_ATOMIC(cpu_id, &ctx->cpu_map);
 }
 
 /*
@@ -709,7 +709,7 @@ pt_backend_disable(struct hwt_context *ctx, int cpu_id)
 		cpu_spinwait();
 
 	pt_cpu_stop(NULL);
-	CPU_CLR(cpu_id, &ctx->cpu_map);
+	CPU_CLR_ATOMIC(cpu_id, &ctx->cpu_map);
 	cpu->ctx = NULL;
 }
 
