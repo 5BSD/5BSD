@@ -2,7 +2,7 @@
 load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
-_TEST_PROGRAMS = ["callchain_runtime_test", "tsc_concurrency_test", "target_row_concurrency_test", "thread_runtime_test", "capture_dispatch_test", "cpu_filter_api_test", "sample_fixture", "lbr_runtime_test", "ibs_runtime_test", "sample_lifecycle_test", "pmclog_runtime_test"]
+_TEST_PROGRAMS = ["snapshot_range_test", "callchain_runtime_test", "tsc_concurrency_test", "target_row_concurrency_test", "thread_runtime_test", "capture_dispatch_test", "cpu_filter_api_test", "sample_fixture", "lbr_runtime_test", "ibs_runtime_test", "sample_lifecycle_test", "pmclog_runtime_test"]
 bsd_script_wrapper(name = "bsdtrace_test", body = "bsdtrace_test.sh", interpreter = "/usr/libexec/atf-sh",
     cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"], redirect = "@bsd_sdk//toolchain:stdout_redirect")
 bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["bsdtrace_test", "sample_test"], interfaces = {"bsdtrace_test": "atf", "sample_test": "atf"})
@@ -15,7 +15,7 @@ load("//tools/build/bazel:bsd_atf.bzl", "bsd_atf_test")
 # Install all thirteen cases unchanged. Two installed-path cases need a guest:
 # ptwrite_header_compiles and meta_unparsable_warns (/boot/kernel/kernel).
 _NATIVE_CASES = ["usage_surface", "list_runs", "decode_missing_files", "decode_empty_trace", "decode_corrupt_meta", "decode_truncated_pt", "exec_requires_command", "trace_requires_pid", "option_validation", "decode_capture_env", "decode_extended_meta"]
-_TOOLS = ["//usr.sbin/bsdtrace:bsdtrace", "//bin/sh:sh", "//libexec/atf/atf-sh:atf-sh", "//libexec/atf/atf-check:atf-check", "//bin/cat:cat", "//bin/dd:dd", "//usr.bin/tr:tr", "//usr.bin/grep:grep", "//usr.bin/dirname:dirname", "//usr.bin/basename:basename", "//usr.bin/sed:sed", "//bin/rm:rm", "//bin/test:test", "//usr.bin/true:true"]
+_TOOLS = [":snapshot_range_test", "//usr.sbin/bsdtrace:bsdtrace", "//bin/sh:sh", "//libexec/atf/atf-sh:atf-sh", "//libexec/atf/atf-check:atf-check", "//bin/cat:cat", "//bin/dd:dd", "//usr.bin/tr:tr", "//usr.bin/grep:grep", "//usr.bin/dirname:dirname", "//usr.bin/basename:basename", "//usr.bin/sed:sed", "//bin/rm:rm", "//bin/test:test", "//usr.bin/true:true"]
 _LIBS = ["//lib/libpmc:pmc_shared","//lib/libipt:ipt_shared", "//lib/libelf:elf_shared", "//lib/libdwarf:dwarf_shared", "//lib/libz:z_shared", "//lib/msun:m_shared", "//lib/libthr:thr_shared", "//lib/libutil:util_shared", "//lib/libxo/libxo:xo_shared", "//lib/libregex:regex_shared", "//lib/libedit:edit_shared", "//lib/ncurses/tinfo:tinfo_shared", "//lib/atf/libatf-c:atf_c_shared", "//lib/atf/libatf-c++:atf_cxx_shared", "//lib/libc++:cxx_shared", "//lib/libcxxrt:cxxrt_shared", "//lib/libc:c_shared", "//lib/libsys:sys_shared", "@bsd_sdk//toolchain:sysroot/lib/libgcc_s.so.1"]
 [bsd_atf_test(name = "native_" + case, body = "bsdtrace_test.sh", case_name = case,
     subr = "//libexec/atf/atf-sh:shell_library", runner = "//tools/build/bazel:atf_runner", runtime_bin = _TOOLS, runtime_lib = _LIBS,
@@ -87,3 +87,7 @@ cc_binary(name = "tsc_concurrency_test", srcs = ["tsc_concurrency_test.c"],
 cc_binary(name = "callchain_runtime_test", srcs = ["callchain_runtime_test.c"],
     deps = ["//sys/dev/hwpmc:callchain_runtime_headers"],
     copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "snapshot_range_test", srcs = ["snapshot_range_test.c"],
+    deps = ["//usr.sbin/bsdtrace:headers"], copts = _TEST_COPTS,
+    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])

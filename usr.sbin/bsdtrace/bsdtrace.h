@@ -308,7 +308,19 @@ struct bin_range {
 	uint64_t	lo;		/* lowest runtime text address */
 	uint64_t	hi;		/* highest runtime text address */
 	uint64_t	base;		/* load base (slide origin) */
+	bool		is_executable;	/* main executable, not interpreter */
 };
+
+static inline bool
+bin_range_is_executable(const struct bin_range *ranges, int nranges, uint64_t ip)
+{
+	int i;
+
+	for (i = 0; i < nranges; i++)
+		if (ip >= ranges[i].lo && ip < ranges[i].hi)
+			return (ranges[i].is_executable);
+	return (false);
+}
 
 /*
  * Per-trace accumulator — tracks image sections, buffer state, and

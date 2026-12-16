@@ -240,9 +240,8 @@ Everything runnable without root re-passed; NO new defects found.
 
 - The sidecar reader handles quoted and backslash-escaped path bytes;
   malformed escapes and escaped NULs are rejected with a warning.
-- decode_pt_probe's exec-hit accounting compares binary basenames,
-  so same-basename different-path binaries alias in the snapshot
-  length heuristic (affects only extent selection, not decode).
+- Snapshot probing identifies executable instructions by mapped address
+  ranges rather than binary basenames, avoiding same-name aliases.
 - JSON output escapes non-ASCII as latin-1 \u00XX (lossy for UTF-8
   symbol names, but always-valid JSON).
 - dwarf_addr_to_line is O(CUs x rows) per lookup; fine for profile

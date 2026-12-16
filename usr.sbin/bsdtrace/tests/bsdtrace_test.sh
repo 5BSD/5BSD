@@ -194,6 +194,11 @@ decode_extended_meta_head()
 }
 decode_extended_meta_body()
 {
+	if [ -x "$(atf_get_srcdir)/snapshot_range_test" ]; then
+		atf_check "$(atf_get_srcdir)/snapshot_range_test"
+	else
+		atf_check snapshot_range_test
+	fi
 	printf 'notptdata' > t.pt
 	cat > t.meta <<'EOF2'
 {"type":"mmap","path":"/nonexistent/lib.so","addr":"0x800000","base":"0x0","pgoff":"0x3000","len":"0x2000"}

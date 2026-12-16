@@ -2,7 +2,8 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 _SOURCES = ["bsdtrace.c", "capture.c", "sample.c", "sample_decode.c", "cmd_decode.c", "cmd_exec.c", "cmd_list.c", "cmd_trace.c", "decode.c", "dwarf.c", "elf.c", "format.c", "hwt.c", "meta.c", "resolve.c", "symbols.c", "trace.c"]
 cc_library(name = "headers", hdrs = ["bsdtrace.h"], strip_include_prefix = ".",
-    deps = ["//sys/sys:bsdtrace_headers", "//sys/vm:bsdtrace_headers", "//sys/bsm:kernel_headers", "//contrib/processor-trace:bsdtrace_headers"])
+    deps = ["//sys/sys:bsdtrace_headers", "//sys/vm:bsdtrace_headers", "//sys/bsm:kernel_headers", "//contrib/processor-trace:bsdtrace_headers"],
+    visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
 cc_binary(name = "bsdtrace", srcs = _SOURCES, deps = [":sample_options", ":headers", "//lib/libipt:ipt", "//lib/libelf:elf", "//lib/libdwarf:dwarf", "//lib/libz:z", "//lib/msun:m", "//lib/libpmc:pmc", "//lib/libpmc:public_headers"],
     dynamic_deps = ["//lib/libipt:ipt_shared", "//lib/libelf:elf_shared", "//lib/libdwarf:dwarf_shared", "//lib/libz:z_shared", "//lib/msun:m_shared", "//lib/libpmc:pmc_shared"],
     copts = ["-std=gnu17", "-fPIE", "-DPIC"], linkopts = ["-pie"],
