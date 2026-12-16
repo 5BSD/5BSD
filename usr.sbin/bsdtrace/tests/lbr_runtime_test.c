@@ -30,14 +30,14 @@ struct amd_cpu {
  struct amd_lbr_rate_window pc_lbr_rate;
  volatile unsigned pc_lbr_rate_busy, pc_lbr_rate_sequence;
 };
-struct amd_descr { unsigned pm_perfctr; };
-static struct amd_descr fake_descr[] = {{ AMD_PMC_CORE_BASE + 1 }}, *amd_pmcdesc = fake_descr;
+struct amd_descr { unsigned pm_perfctr, pm_evsel; };
+static struct amd_descr fake_descr[] = {{ AMD_PMC_CORE_BASE + 1, AMD_PMC_CORE_BASE }}, *amd_pmcdesc = fake_descr;
 static struct pmc_hw row;
 static struct amd_cpu state = { .pc_amdpmcs = &row }, *amd_pcpu[] = { &state };
 static unsigned amd_lbr_depth, writes, reset_writes;
 static uint8_t pmc_system_switch_active;
 #define DPCPU_SET(name, value) ((name) = (value))
-static uint64_t debugctl, selectctl, extn, status, global_status, counter_raw, branches[64];
+static uint64_t debugctl, selectctl, extn, status, global_status, counter_raw, evsel_raw, branches[64];
 static pmc_value_t mock_counter;
 static unsigned freeze_depth, inject_pmi_on_read;
 static void amd_v2_freeze_core(int cpu) { assert(cpu == 0); freeze_depth++; }
@@ -59,6 +59,7 @@ static uint64_t *reg(unsigned msr)
  if (msr == AMD_PMC_GLOBAL_STATUS_CLR) return &status;
  if (msr == AMD_PMC_GLOBAL_STATUS) return &global_status;
  if (msr == AMD_PMC_CORE_BASE + 1) return &counter_raw;
+ if (msr == AMD_PMC_CORE_BASE) return &evsel_raw;
  assert(msr >= AMD_LBR_FROM && msr < AMD_LBR_FROM + 2 * amd_lbr_depth);
  return &branches[msr - AMD_LBR_FROM];
 }
@@ -79,6 +80,9 @@ static void wrmsr(unsigned msr, uint64_t value)
   mock_counter = AMD_PERFCTR_VALUE_TO_RELOAD_COUNT(value);
 }
 static int mock_write_error;
+static unsigned loss_marks;
+static void pmc_sample_loss_mark(struct pmc *pm, unsigned cpu)
+{ assert(pm != NULL && cpu == 0); loss_marks++; }
 static int amd_read_pmc(int cpu, int ri, struct pmc *pm, pmc_value_t *value)
 {
  assert(cpu == 0 && ri == 0 && pm != NULL);
@@ -138,7 +142,25 @@ int main(void)
 {
  struct pmc pm = { .pm_flags = PMC_F_LBR, .mode = PMC_MODE_SS };
  rate_windows();
+ /* A dropped switch-time PMI must reload an enabled counter, but never
+  * overwrite an incoming thread's restored value when EVSEL is disabled. */
+ state.pc_lbr_period = 65536; mock_counter = 123; evsel_raw = AMD_PMC_ENABLE;
+ amd_lbr_discard_interrupt(0, 0, &pm);
+ assert(loss_marks == 1 && mock_counter == 65536);
+ evsel_raw = 0; mock_counter = 123; amd_lbr_discard_interrupt(0, 0, &pm);
+ assert(loss_marks == 2 && mock_counter == 123);
+ assert(amd_lbr_frequency_validate(0, true, true) == EINVAL);
+ assert(amd_lbr_frequency_validate(AMD_LBR_FREQUENCY_MAX + 1, true, true) == EINVAL);
+ assert(amd_lbr_frequency_validate(100, false, true) == EOPNOTSUPP);
+ assert(amd_lbr_frequency_validate(100, true, false) == EOPNOTSUPP);
+ assert(amd_lbr_frequency_validate(AMD_LBR_FREQUENCY_MAX, true, true) == 0);
  pmc_value_t remaining, period, next;
+ pm.pm_md.pm_amd.pm_amd_lbr_target_hz = 100;
+ pm.pm_md.pm_amd.pm_amd_lbr_min_period = 4096;
+ assert(amd_lbr_set_period(0, &pm, 4095) == EINVAL);
+ assert(amd_lbr_write_sampling(0, 0, &pm, 1, 4095, 0) == EINVAL);
+ assert(amd_lbr_write_sampling(0, 0, &pm, 1, 4096, 4095) == EINVAL);
+ pm.pm_md.pm_amd.pm_amd_lbr_target_hz = 0;
  /* Real switch helpers preserve only active slices for the owning thread. */
  struct amd_lbr_rate_window saved = {0}, other_history = {0};
  pm.pm_md.pm_amd.pm_amd_lbr_target_hz = 100;

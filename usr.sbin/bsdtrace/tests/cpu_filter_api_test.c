@@ -22,9 +22,13 @@
 #include <stdio.h>
 #include <unistd.h>
 static unsigned calls;
-static int allocation_test, allocation_calls;
+static int allocation_test, allocation_calls, allocation_lbr;
 static uint64_t allocation_period, allocation_maximum;
 static unsigned allocation_unit, allocation_frequency;
+_Static_assert(offsetof(struct pmc_md_amd_op_pmcallocate, pm_amd_lbr_target_hz) == 16,
+    "LBR extension must occupy existing allocation-union padding");
+_Static_assert(sizeof(struct pmc_md_amd_op_pmcallocate) <=
+    sizeof(((struct pmc_op_pmcallocate *)0)->pm_md), "AMD allocation union grew");
 _Static_assert(offsetof(struct pmc_md_ibs_op_pmcallocate, ibs_target_hz) == 24,
     "IBS extension must occupy existing allocation-union padding");
 _Static_assert(sizeof(struct pmc_md_ibs_op_pmcallocate) <=
@@ -49,15 +53,25 @@ int syscall(int number, ...)
    struct pmc_op_getcpuinfo *info = data;
    memset(info, 0, sizeof(*info));
    info->pm_cputype = PMC_CPU_AMD_K8; info->pm_ncpu = 1;
-   info->pm_npmc = 2; info->pm_nclass = 1;
+   info->pm_npmc = 3; info->pm_nclass = 2;
    info->pm_classes[0].pm_class = PMC_CLASS_IBS;
    info->pm_classes[0].pm_num = 2;
+   info->pm_classes[1].pm_class = PMC_CLASS_K8;
+   info->pm_classes[1].pm_num = 1;
    return 0;
   }
   if (op == PMC_OP_GETDYNEVENTINFO) return 0;
   assert(op == PMC_OP_PMCALLOCATE);
   struct pmc_op_pmcallocate *request = data;
   assert(request->pm_count == allocation_period);
+  if (allocation_lbr) {
+   assert(request->pm_class == PMC_CLASS_K8);
+   assert(request->pm_flags == (PMC_F_LBR | PMC_F_LBR_FREQUENCY));
+   assert(request->pm_md.pm_amd.pm_amd_lbr_target_hz == allocation_frequency);
+   assert((request->pm_caps & PMC_CAP_USER) != 0);
+   allocation_calls++; request->pm_pmcid = 99;
+   return 0;
+  }
   assert(request->pm_md.pm_ibs.ibs_type == allocation_unit);
   assert(request->pm_md.pm_ibs.ibs_flag ==
       (allocation_frequency ? IBS_FLAG_FREQUENCY : 0));
@@ -340,6 +354,22 @@ static void allocation_period_test(void)
    assert(allocation_calls == before);
   }
  }
+ allocation_lbr = 1; allocation_period = 65536; allocation_frequency = 1000;
+ pmc_id_t lbr_id = 0;
+ assert(pmc_allocate("k8-fr-retired-taken-branches,usr,freq=1000", PMC_MODE_TS,
+     PMC_F_LBR, PMC_CPU_ANY, &lbr_id, allocation_period) == 0 && lbr_id == 99);
+ const char *bad_lbr[] = {"freq=0", "freq=100001", "freq=-1", "freq=+1",
+     "freq= 1", "freq=1x", "freq=99999999999999999999", "freq=1,freq=2"};
+ for (unsigned i = 0; i < sizeof(bad_lbr) / sizeof(bad_lbr[0]); i++) {
+  char spec[128]; int before = allocation_calls;
+  snprintf(spec, sizeof(spec), "k8-fr-retired-taken-branches,usr,%s", bad_lbr[i]);
+  assert(pmc_allocate(spec, PMC_MODE_TS, PMC_F_LBR, PMC_CPU_ANY,
+      &lbr_id, allocation_period) == -1 && errno == EINVAL);
+  assert(allocation_calls == before);
+ }
+ assert(pmc_allocate("k8-fr-retired-taken-branches,usr,freq=1000", PMC_MODE_TS,
+     0, PMC_CPU_ANY, &lbr_id, allocation_period) == -1 && errno == EINVAL);
+ allocation_lbr = 0; allocation_frequency = 0;
 #endif
 }
 int main(void)

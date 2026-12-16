@@ -306,12 +306,41 @@ amd_lbr_rate_restore(int cpu, int ri, struct pmc *pm, const void *storage)
  atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
 }
 
+static inline int
+amd_lbr_frequency_validate(uint32_t target, bool invariant, bool clock_ready)
+{
+ if (target == 0 || target > AMD_LBR_FREQUENCY_MAX)
+  return (EINVAL);
+ if (!invariant || !clock_ready)
+  return (EOPNOTSUPP);
+ return (0);
+}
+
 /* A negative reload must fit the signed 48-bit core counter. */
 
 static inline bool
 amd_lbr_period_valid(uint64_t period)
 {
  return (period != 0 && period <= AMD_LBR_PERIOD_MAX);
+}
+
+/*
+ * A PMI can land while LBR history is being cleared at a system switch or
+ * while a stopped owner is being replaced.  It cannot safely emit the stack.
+ * Record that loss.  An enabled counter must be reloaded or it would remain
+ * past zero until it wraps; a disabled counter may already hold the incoming
+ * thread's restored value and must not be overwritten.
+ */
+static void
+amd_lbr_discard_interrupt(int cpu, int ri, struct pmc *pm)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+
+ pmc_sample_loss_mark(pm, cpu);
+ if (ri == 0 && amd_lbr_period_valid(pac->pc_lbr_period) &&
+     (rdmsr(amd_pmcdesc[ri].pm_evsel) & AMD_PMC_ENABLE) != 0)
+  wrmsr(amd_pmcdesc[ri].pm_perfctr,
+      AMD_RELOAD_COUNT_TO_PERFCTR_VALUE(pac->pc_lbr_period));
 }
 
 /* Only LBR uses the paired transport and its period validation. */
@@ -324,7 +353,9 @@ amd_lbr_sampling_paired(struct pmc *pm)
 static int
 amd_lbr_set_period(int ri, struct pmc *pm, pmc_value_t period)
 {
- if (ri != 0 || !amd_lbr_sampling_paired(pm) || !amd_lbr_period_valid(period))
+ if (ri != 0 || !amd_lbr_sampling_paired(pm) || !amd_lbr_period_valid(period) ||
+     (pm->pm_md.pm_amd.pm_amd_lbr_target_hz != 0 &&
+     period < pm->pm_md.pm_amd.pm_amd_lbr_min_period))
   return (EINVAL);
  return (0);
 }
@@ -357,7 +388,10 @@ amd_lbr_write_sampling(int cpu, int ri, struct pmc *pm, pmc_value_t remaining,
 
  if (ri != 0 || !amd_lbr_sampling_paired(pm) ||
      !amd_lbr_period_valid(period) || remaining == 0 || remaining > period ||
-     (next != 0 && !amd_lbr_period_valid(next)))
+     (next != 0 && !amd_lbr_period_valid(next)) ||
+     (pm->pm_md.pm_amd.pm_amd_lbr_target_hz != 0 &&
+     (period < pm->pm_md.pm_amd.pm_amd_lbr_min_period ||
+     (next != 0 && next < pm->pm_md.pm_amd.pm_amd_lbr_min_period))))
   return (EINVAL);
  error = amd_write_pmc(cpu, ri, pm, remaining);
  if (error == 0) {

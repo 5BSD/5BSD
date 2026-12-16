@@ -222,6 +222,7 @@ int main(void)
  char lbr_arg[] = "lbr", callchain_arg[] = "--callchain";
  char fetch_arg[] = "ibs-fetch", frequency_arg[] = "--frequency", target_arg[] = "1000";
  char *frequency[] = {command, backend, fetch_arg, frequency_arg, target_arg, separator, unused, NULL};
+ char *lbr_frequency[] = {command, backend, lbr_arg, frequency_arg, target_arg, separator, unused, NULL};
  char *callchain[] = {command, backend, op, callchain_arg, separator, unused, NULL};
  char *lbr_callchain[] = {command, backend, lbr_arg, callchain_arg, separator, unused, NULL};
  char *normal[] = {command, backend, op, separator, unused, NULL};
@@ -285,6 +286,12 @@ int main(void)
   assert(sample_driver_check(&options, false, &depth) == NULL);
   override_sysctl = NULL; options.callchain = false;
   options.backend = "lbr";
+  options.frequency = 1000;
+  fail_sysctl = "kern.hwpmc.amd_lbr_frequency_version";
+  assert(sample_driver_check(&options, false, &depth) != NULL);
+  fail_sysctl = NULL;
+  assert(sample_driver_check(&options, false, &depth) == NULL);
+  options.frequency = 0;
   options.callchain = true;
   fail_sysctl = "kern.hwpmc.amd_lbr_callchain_version";
   assert(sample_driver_check(&options, false, &depth) != NULL);
@@ -336,8 +343,13 @@ int main(void)
  init_calls = lbr_queries = 0;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, true, false), "ibs-op"));
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_IBS, NULL, false, true, true), "ibs-fetch"));
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, true, true), "lbr"));
  assert(init_calls == 0 && lbr_queries == 0);
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "lbr"));
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, true), "lbr"));
+ fail_sysctl = "kern.hwpmc.amd_lbr_frequency_version";
+ assert(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, true) == NULL);
+ fail_sysctl = NULL;
  assert(sample_default_backend(SAMPLE_BACKEND_ALL, "kernel", false, false, false) == NULL);
  assert(sample_default_backend(SAMPLE_BACKEND_ALL, "all", false, false, false) == NULL);
  init_calls = lbr_queries = 0;
@@ -355,8 +367,8 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 33; scenario++) {
-  expected_frequency = scenario == 32;
+ for (int scenario = 0; scenario < 34; scenario++) {
+  expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
   stats_failure = scenario == 24 ? 1 : scenario == 25 ? 2 : 0;
@@ -377,11 +389,11 @@ int main(void)
       scenario == 2 ? PMC_F_DESCENDANTS | PMC_F_LBR : scenario >= 10 && scenario < 14 ? PMC_F_LBR :
       scenario == 15 ? PMC_F_LBR : scenario == 17 ? PMC_F_DESCENDANTS :
       scenario == 30 ? PMC_F_CALLCHAIN :
-      scenario == 31 ? PMC_F_LBR | PMC_F_CALLCHAIN : 0;
+      scenario == 31 ? PMC_F_LBR | PMC_F_CALLCHAIN : scenario == 33 ? PMC_F_LBR : 0;
   optind = 1; optreset = 1;
-  char **args = scenario == 32 ? frequency : scenario == 31 ? lbr_callchain : scenario == 30 ? callchain : scenario == 1 ? inherit : scenario == 2 ? lbr :
+  char **args = scenario == 33 ? lbr_frequency : scenario == 32 ? frequency : scenario == 31 ? lbr_callchain : scenario == 30 ? callchain : scenario == 1 ? inherit : scenario == 2 ? lbr :
       scenario == 5 ? cpu : scenario == 7 || scenario == 11 ? all : scenario >= 6 && scenario < 23 ? multi : normal;
-  int argc = scenario == 32 ? 7 : scenario == 1 || scenario == 2 || scenario == 7 || scenario == 11 || scenario == 30 || scenario == 31 ? 6 :
+  int argc = scenario == 32 || scenario == 33 ? 7 : scenario == 1 || scenario == 2 || scenario == 7 || scenario == 11 || scenario == 30 || scenario == 31 ? 6 :
       system_mock ? 7 : 5;
   if (scenario >= 10 && scenario < 14) args[2] = lbr_arg;
   if (filtered_mock) {

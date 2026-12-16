@@ -81,6 +81,7 @@
 #define AMD_LBR_SUPPRESS_KERNEL  (1ULL << 0)
 #define AMD_LBR_SUPPRESS_FAR     (1ULL << 8)
 #define AMD_LBR_MAX              32
+#define AMD_LBR_FREQUENCY_MAX    100000U
 
 #define	AMD_PMC_COUNTERMASK	0xFF000000
 #define AMD_PMC_PRECISERETIRE	(1ULL << 43) /* Only valid for PERF_CTL2 */
@@ -246,6 +247,8 @@ struct pmc_md_amd_op_pmcallocate {
 	uint64_t	pm_amd_config;
 	uint32_t	pm_amd_sub_class;
 	uint32_t	pm_amd_lbr_select; /* near-branch suppress mask */
+	/* Valid only with PMC_F_LBR_FREQUENCY; existing union padding. */
+	uint32_t	pm_amd_lbr_target_hz;
 };
 
 #ifdef _KERNEL

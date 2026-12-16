@@ -181,6 +181,11 @@ int main(void)
  mock_ibs &= ~CPUID_IBSID_RDWROPCNT;
  expected_backend = "ibs-fetch"; expected_tail = freq + 4; expected_tail_count = 1;
  expected_frequency = true; assert(cmd_capture(5, freq, false) == 0);
+ /* A machine without IBS can use LBR for the same adaptive request. */
+ mock_ibs = 0; expected_backend = "lbr";
+ assert(cmd_capture(5, freq, false) == 0);
+ mock_ibs = CPUID_IBSID_IBSFFV | CPUID_IBSID_OPSAM |
+     CPUID_IBSID_FETCHSAM | CPUID_IBSID_ADDRBIT63FILTERING;
  expected_frequency = false; expected_backend = "ibs-op";
  expected_tail = exec + 2; expected_tail_count = 3;
  ready = false; capture_rc = 1;

@@ -3596,9 +3596,12 @@ pmc_do_op_pmcallocate(struct thread *td, struct pmc_op_pmcallocate *pa)
 	 */
 	if ((flags & ~(PMC_F_DESCENDANTS | PMC_F_LOG_PROCCSW |
 	    PMC_F_LOG_PROCEXIT | PMC_F_CALLCHAIN | PMC_F_USERCALLCHAIN |
-	    PMC_F_EV_PMU | PMC_F_LBR)) != 0)
+	    PMC_F_EV_PMU | PMC_F_LBR | PMC_F_LBR_FREQUENCY)) != 0)
 		return (EXTERROR(EINVAL, "Invalid PMC flags %#jx",
 		    (uintmax_t)flags));
+
+	if ((flags & PMC_F_LBR_FREQUENCY) != 0 && (flags & PMC_F_LBR) == 0)
+		return (EINVAL);
 
 	/* LBR is an AMD core-counter sampling feature, privileged in both scopes. */
 	if ((flags & PMC_F_LBR) != 0) {

@@ -103,7 +103,8 @@ sample_event(const struct sample_options *o, unsigned ibs, unsigned lbr,
   return ("count mode, load latency and streaming stores require ibs-op");
  if (!fetch && (o->randomize || o->fetch_latency))
   return ("randomization and fetch latency require ibs-fetch");
- if (branch && o->frequency) return ("adaptive frequency requires IBS");
+ if (o->frequency > IBS_FREQUENCY_MAX) return ("frequency exceeds 100000 samples per second");
+ if (o->frequency) snprintf(frequency, sizeof(frequency), ",freq=%u", o->frequency);
  if (branch && o->software_filter) return ("software filtering requires IBS");
  if (branch && o->l3_miss) return ("L3 miss filtering requires IBS");
  if (!branch && o->branches) return ("branch selection requires lbr");
@@ -133,13 +134,11 @@ sample_event(const struct sample_options *o, unsigned ibs, unsigned lbr,
   if (o->period < 4096 || o->period > UINT_MAX)
    return ("LBR period must be between 4096 and 4294967295");
   if ((lbr & 7) != 7) return ("CPU lacks supported LBR v2 depth, PerfMon v2 or PMI freeze");
-  snprintf(event, SAMPLE_EVENT_SIZE, "%s,usr%s", name, filter);
+  snprintf(event, SAMPLE_EVENT_SIZE, "%s,usr%s%s", name, filter, frequency);
   return (NULL);
  }
- if (o->frequency > IBS_FREQUENCY_MAX) return ("frequency exceeds 100000 samples per second");
  if (o->frequency && op && !(ibs & CPUID_IBSID_RDWROPCNT))
   return ("IBS Op frequency requires a readable current counter");
- if (o->frequency) snprintf(frequency, sizeof(frequency), ",freq=%u", o->frequency);
  if (o->period < IBS_FETCH_MIN_RATE || o->period > IBS_SAMPLE_MAX_PERIOD ||
      (o->period & 15))
   return ("IBS period must be a multiple of 16 between 65536 and 4611686018427387888");

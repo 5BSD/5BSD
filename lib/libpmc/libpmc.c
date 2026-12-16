@@ -555,6 +555,27 @@ static const struct pmc_masks k8_mask_nhbb[] = { /* HT bus bandwidth */
 #define	K8_KW_USR	"usr"
 
 static int
+amd_lbr_allocate_frequency(const char *value, struct pmc_op_pmcallocate *config)
+{
+ uint32_t frequency = 0;
+
+ if (*value == 0 || (config->pm_flags & PMC_F_LBR) == 0 ||
+     (config->pm_flags & PMC_F_LBR_FREQUENCY) != 0)
+  return (-1);
+ for (; *value != 0; value++) {
+  if (*value < '0' || *value > '9' ||
+      frequency > (AMD_LBR_FREQUENCY_MAX - (unsigned)(*value - '0')) / 10)
+   return (-1);
+  frequency = frequency * 10 + (*value - '0');
+ }
+ if (frequency == 0)
+  return (-1);
+ config->pm_flags |= PMC_F_LBR_FREQUENCY;
+ config->pm_md.pm_amd.pm_amd_lbr_target_hz = frequency;
+ return (0);
+}
+
+static int
 k8_allocate_pmc(enum pmc_event pe, char *ctrspec,
     struct pmc_op_pmcallocate *pmc_config)
 {
@@ -655,6 +676,9 @@ k8_allocate_pmc(enum pmc_event pe, char *ctrspec,
 			pmc_config->pm_md.pm_amd.pm_amd_config |=
 			    AMD_PMC_TO_COUNTER(count);
 
+		} else if (KWPREFIXMATCH(p, "freq=")) {
+			if (amd_lbr_allocate_frequency(p + 5, pmc_config) != 0)
+				return (-1);
 		} else if (KWPREFIXMATCH(p, "lbr_mask=")) {
 			unsigned long mask;
 

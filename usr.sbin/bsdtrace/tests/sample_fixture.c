@@ -98,7 +98,8 @@ static int options_test(void)
  o.fetch_latency = 2048; BAD(modern, "1920"); o.fetch_latency = 0;
  o.count_mode = "ops"; BAD(modern, "require ibs-op"); o.count_mode = NULL;
  o.backend = "lbr"; BAD(modern, "require ibs-fetch"); o.randomize = NULL;
- o.frequency = 100; BAD(modern, "frequency requires IBS"); o.frequency = 0;
+ o.frequency = 100; OK(0); CHECK(strstr(event, ",freq=100") != NULL);
+ o.frequency = AMD_LBR_FREQUENCY_MAX + 1; BAD(0, "frequency exceeds"); o.frequency = 0;
  OK(0); CHECK(!strcmp(event, "k8-fr-retired-taken-branches,usr"));
  CHECK(sample_event(&o, modern, 3, event) != NULL);
  o.event = "cycles"; OK(0); CHECK(!strcmp(event, "k8-bu-cpu-clk-unhalted,usr"));

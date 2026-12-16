@@ -232,8 +232,8 @@ amd_cli_body()
     atf_check -e match:'ibs-op\|ibs-fetch\|lbr' bsdtrace sample -h
     atf_check -s exit:1 -e match:'invalid frequency' \
         bsdtrace sample -b ibs-fetch --frequency 0 --dry-run -p 1
-    atf_check -s exit:1 -e match:'frequency requires IBS' \
-        bsdtrace sample -b lbr --frequency 1000 --dry-run -p 1
+    atf_check -s exit:1 -e match:'invalid frequency' \
+        bsdtrace sample -b lbr --frequency 100001 --dry-run -p 1
     atf_check -s exit:1 -e match:'unknown sample backend' \
         bsdtrace sample -b invalid -p 1
     atf_check -s exit:1 -e match:'invalid duration' \

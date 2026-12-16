@@ -374,6 +374,7 @@ enum pmc_ops {
 
 /* V2 API */
 #define	PMC_F_LBR		0x00000400 /* AMD LBR v2 process samples */
+#define	PMC_F_LBR_FREQUENCY	0x00000800 /* adaptive LBR rate */
 #define	PMC_F_CALLCHAIN		0x00000080 /*OP ALLOCATE capture callchains */
 #define	PMC_F_USERCALLCHAIN	0x00000100 /*OP ALLOCATE use userspace stack */
 

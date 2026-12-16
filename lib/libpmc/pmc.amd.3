@@ -785,6 +785,14 @@ The kernel converts this selection to the hardware suppress mask; kernel
 and far branches remain suppressed.
 This qualifier is rejected without
 .Dv PMC_F_LBR .
+For LBR sampling,
+.Li freq= Ns Ar hz
+requests an adaptive target of 1 through 100000 samples per second.
+The count passed to
+.Xr pmc_allocate 3
+is the initial period; the allocation-time hwpmc minimum and 4096 events bound
+subsequent periods, and delivery may be lower than the requested target.
+An invariant, calibrated TSC and a matching kernel are required.
 .Sh SEE ALSO
 .Xr pmc 3 ,
 .Xr pmc.atom 3 ,

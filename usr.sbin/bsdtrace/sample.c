@@ -109,6 +109,16 @@ sample_default_backend(unsigned allowed, const char *privilege,
   allowed &= ~SAMPLE_BACKEND_OP;
  lbr = sample_lbr_cpuid();
  if (!dry_run) {
+  if (frequency) {
+   size = sizeof(depth);
+   if (sysctlbyname("kern.hwpmc.ibs_frequency_version", &depth, &size, NULL, 0) != 0 ||
+       size != sizeof(depth) || depth != 1)
+    allowed &= ~SAMPLE_BACKEND_IBS;
+   size = sizeof(depth);
+   if (sysctlbyname("kern.hwpmc.amd_lbr_frequency_version", &depth, &size, NULL, 0) != 0 ||
+       size != sizeof(depth) || depth != 1)
+    allowed &= ~SAMPLE_BACKEND_LBR;
+  }
   if ((allowed & SAMPLE_BACKEND_IBS) != 0 && sample_kernel_ibs_class() == 0)
    allowed &= ~SAMPLE_BACKEND_IBS;
   if ((allowed & SAMPLE_BACKEND_LBR) != 0) {
@@ -149,8 +159,10 @@ sample_driver_check(const struct sample_options *options, bool system_scope,
      (!sample_query_uint("kern.hwpmc.amd_lbr_system_version", &value) || value != 1))
   return ("running kernel lacks scheduler-safe AMD system LBR capture");
  if (options->frequency &&
-     (!sample_query_uint("kern.hwpmc.ibs_frequency_version", &value) || value != 1))
-  return ("running kernel lacks adaptive IBS frequency support");
+     (!sample_query_uint(lbr ? "kern.hwpmc.amd_lbr_frequency_version" :
+     "kern.hwpmc.ibs_frequency_version", &value) || value != 1))
+  return (lbr ? "running kernel lacks adaptive LBR frequency support" :
+      "running kernel lacks adaptive IBS frequency support");
  if (options->software_filter &&
      (!sample_query_uint("kern.hwpmc.ibs_software_filter", &value) || value != 1))
   return ("running kernel lacks IBS software privilege filtering");
@@ -194,8 +206,9 @@ sample_list(bool json)
 {
  unsigned ibs, lbr, depth, kernel_depth = 0, transport = 0, software_filter = 0;
  unsigned log_drain = 0, system_lbr = 0, ibs_budget = 0, sample_loss = 0, frequency_version = 0;
+ unsigned lbr_frequency_version = 0;
  bool have_depth, have_system_lbr, have_transport, have_log_drain;
- bool have_sample_loss, have_software_filter, have_ibs_budget, have_frequency;
+ bool have_sample_loss, have_software_filter, have_ibs_budget, have_frequency, have_lbr_frequency;
  bool sample_known_bad, sample_known_good;
  int kernel_ibs;
 
@@ -211,6 +224,7 @@ sample_list(bool json)
  have_software_filter = sample_query_uint("kern.hwpmc.ibs_software_filter", &software_filter);
  have_ibs_budget = sample_query_uint("kern.hwpmc.ibs_max_samples_per_tick", &ibs_budget);
  have_frequency = sample_query_uint("kern.hwpmc.ibs_frequency_version", &frequency_version);
+ have_lbr_frequency = sample_query_uint("kern.hwpmc.amd_lbr_frequency_version", &lbr_frequency_version);
  if (have_ibs_budget && ibs_budget == 0)
   ibs_budget = 1;
  sample_known_bad = (have_transport && transport != 1) ||
@@ -229,6 +243,7 @@ sample_list(bool json)
       kernel_ibs ? "true" : "false");
   sample_json_uint("ibs_max_samples_per_tick", have_ibs_budget, ibs_budget);
   sample_json_uint("ibs_frequency_version", have_frequency, frequency_version);
+  sample_json_uint("lbr_frequency_version", have_lbr_frequency, lbr_frequency_version);
   printf(",\"op_counter_read_write\":%s",
       ibs & CPUID_IBSID_RDWROPCNT ? "true" : "false");
   printf(",\"op_count\":%s,\"op_max_period\":%u,"
@@ -264,6 +279,8 @@ sample_list(bool json)
       "available" : "requires updated hwpmc");
   printf("  Frequency driver: %s\n", !have_frequency ? "unknown (hwpmc query unavailable)" :
       frequency_version == 1 ? "available" : "unavailable in running kernel");
+  printf("  LBR frequency driver: %s\n", !have_lbr_frequency ? "unknown (hwpmc query unavailable)" :
+      lbr_frequency_version == 1 ? "available" : "unavailable in running kernel");
   printf("  Op current counter read/write: %s\n",
       ibs & CPUID_IBSID_RDWROPCNT ? "available" : "unavailable");
   if (have_ibs_budget)
@@ -341,7 +358,7 @@ sample_usage(void)
 	    "                               indirect-calls, returns, direct-jumps, indirect-jumps\n"
 	    "  --inherit                    Include existing and future descendants\n"
 	    "  --callchain                  Capture interrupt-context stack frames\n"
-	    "  --frequency hz               Adaptive IBS sample target (1..100000)\n"
+	    "  --frequency hz               Adaptive sample target (1..100000)\n"
 	    "  --dry-run                    Validate CPU options; print event without capture\n"
 	    "Samples one process and its threads; --inherit also follows descendants.\n"
 	    "IBS defaults to user + kernel execution; LBR records user branches.\n"
@@ -436,11 +453,11 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	}
 	error = sample_driver_check(&options, system_scope, &depth);
 	if (error != NULL) errx(1, "%s", error);
-	if (!system_scope && strcmp(backend, "lbr") != 0) {
+	if (!system_scope) {
 		size = sizeof(missing_before);
 		if (sysctlbyname("kern.hwpmc.missing_thread_state", &missing_before,
 		    &size, NULL, 0) != 0 || size != sizeof(missing_before))
-			errx(1, "running kernel lacks IBS thread-state loss accounting");
+			errx(1, "running kernel lacks sampling thread-state loss accounting");
 		missing_observed = true;
 	}
 	if (geteuid() != 0) errx(1, "AMD capture requires root");

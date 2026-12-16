@@ -47,6 +47,7 @@
 #define	EXTERR_CATEGORY	EXTERR_CAT_HWPMC_AMD
 #include <sys/exterrvar.h>
 
+#include <dev/hwpmc/hwpmc_loss_runtime.h>
 #include <machine/atomic.h>
 #include <machine/clock.h>
 #include <machine/cpu.h>
@@ -225,6 +226,8 @@ SYSCTL_DECL(_kern_hwpmc);
 SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_system_version, CTLFLAG_RD,
     &amd_lbr_system_version, 0,
     "AMD user-branch CPU-scope capture with scheduler history clearing");
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, amd_lbr_frequency_version, CTLFLAG_RD,
+    (int *)NULL, 1, "AMD LBR adaptive frequency sampling");
 SYSCTL_INT(_kern_hwpmc, OID_AUTO, amd_lbr_callchain_version, CTLFLAG_RD,
     (int *)NULL, 1, "AMD LBR snapshots with interrupt-context callchains");
 SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_depth, CTLFLAG_RD,
@@ -250,6 +253,10 @@ amd_lbr_rate_clock_snapshot(uint64_t *frequency, uint64_t *epoch, uint64_t *now)
      *frequency == frequency2 && *epoch == epoch2);
 }
 #include "hwpmc_lbr_runtime.h"
+
+_Static_assert(sizeof(struct pmc_md_amd_op_pmcallocate) <=
+    sizeof(((struct pmc_op_pmcallocate *)0)->pm_md),
+    "AMD LBR frequency extension exceeds existing union");
 
 static int
 amd_lbr_sample(struct pmc *pm, struct trapframe *tf, uint64_t period)
@@ -706,14 +713,27 @@ static int
 amd_allocate_pmc(int cpu __unused, int ri, struct pmc *pm,
     const struct pmc_op_pmcallocate *a)
 {
-	uint64_t allowed_unitmask, caps, config, unitmask;
+	uint64_t allowed_unitmask, caps, config, unitmask, clock_hz, clock_epoch;
 	enum pmc_event pe;
+	bool clock_ready;
 	int error, i;
 
 	error = amd_can_assign_pmc(ri, pm, a);
 	if (error != 0)
 		return (error);
 
+	if ((a->pm_flags & PMC_F_LBR_FREQUENCY) != 0) {
+		clock_ready = tsc_frequency_snapshot(&clock_hz, &clock_epoch);
+		error = amd_lbr_frequency_validate(a->pm_md.pm_amd.pm_amd_lbr_target_hz,
+		    tsc_is_invariant != 0, clock_ready);
+		if (error != 0)
+			return (error);
+		pm->pm_md.pm_amd.pm_amd_lbr_min_period = MAX(4096U, pmc_get_mincount());
+		pm->pm_sc.pm_reloadcount = MAX(pm->pm_sc.pm_reloadcount,
+		    pm->pm_md.pm_amd.pm_amd_lbr_min_period);
+		pm->pm_md.pm_amd.pm_amd_lbr_target_hz =
+		    a->pm_md.pm_amd.pm_amd_lbr_target_hz;
+	}
 	caps = pm->pm_caps;
 	PMCDBG2(MDP, ALL, 1,"amd-allocate ri=%d caps=0x%x", ri, caps);
 
@@ -1201,8 +1221,10 @@ amd_intr_v2(struct trapframe *tf)
 			continue;
 
 		/* A stopped LBR owner must not have its restored counter overwritten. */
-		if ((pm->pm_flags & PMC_F_LBR) != 0 && !pac->pc_lbr_running)
+		if ((pm->pm_flags & PMC_F_LBR) != 0 && !pac->pc_lbr_running) {
+			amd_lbr_discard_interrupt(cpu, i, pm);
 			continue;
+		}
 
 		/* Reload the counter with this CPU's current sampling period. */
 		v = (pm->pm_flags & PMC_F_LBR) != 0 ? pac->pc_lbr_period :

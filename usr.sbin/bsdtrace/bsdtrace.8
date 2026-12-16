@@ -369,7 +369,7 @@ The original process still determines capture lifetime; background descendants
 are left running when it exits.
 This is opt-in; Linux perf record instead enables inheritance by default.
 .It Fl -frequency Ar hz
-Request an adaptive IBS sample target from 1 through 100000 per second.
+Request an adaptive IBS or LBR sample target from 1 through 100000 per second.
 The controller adjusts the software period based on observed active execution;
 filtering, scheduling, throttling and hardware limits can reduce the observed
 rate, so this is not a guarantee of delivered samples.
@@ -379,8 +379,10 @@ The kernel sampling minimum at allocation remains the lower period bound.
 IBS Op requires a readable and writable Op current counter; automatic backend
 selection can use IBS Fetch when Op lacks that capability.
 Requires an invariant, calibrated TSC and a matching kernel advertising
-.Va kern.hwpmc.ibs_frequency_version .
-LBR frequency mode is not supported.
+.Va kern.hwpmc.ibs_frequency_version
+for IBS or
+.Va kern.hwpmc.amd_lbr_frequency_version
+for LBR.
 .It Fl -callchain
 Record interrupt-context stack PCs with IBS or LBR samples.
 The stack describes the later interrupt context, which can differ from the
