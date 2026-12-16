@@ -246,7 +246,8 @@ hwt_hook_thread_create(struct thread *td)
 		/* ctx->thread_counter does not matter. */
 		return (ENXIO);
 	}
-	/* Allocate backend-specific thread data. */
+	/* The backend uses the trace ID while initializing its buffer. */
+	thr->thread_id = thread_id;
 	error = hwt_backend_thread_alloc(ctx, thr);
 	if (error != 0) {
 		dprintf("%s: failed to allocate backend thread data\n",
@@ -260,7 +261,6 @@ hwt_hook_thread_create(struct thread *td)
 	thr->vm->ctx = ctx;
 	thr->ctx = ctx;
 	thr->backend = ctx->hwt_backend;
-	thr->thread_id = thread_id;
 	thr->td = td;
 
 	HWT_CTX_LOCK(ctx);
