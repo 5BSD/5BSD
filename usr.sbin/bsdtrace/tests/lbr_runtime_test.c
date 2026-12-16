@@ -58,6 +58,10 @@ static void wrmsr(unsigned msr, uint64_t value)
 int main(void)
 {
  struct pmc pm = { .pm_flags = PMC_F_LBR, .mode = PMC_MODE_SS };
+ assert(amd_lbr_sample_fits(16, 32, false));
+ assert(!amd_lbr_sample_fits(16, 32, true));
+ assert(amd_lbr_sample_fits(16, 33, true));
+ assert(!amd_lbr_sample_fits(AMD_LBR_MAX + 1, UINT_MAX, false));
  pm.pm_md.pm_amd.pm_amd_lbr_select = AMD_LBR_RETURN;
  row.phw_pmc = &pm;
  for (amd_lbr_depth = 16; amd_lbr_depth <= 32; amd_lbr_depth += 16) {

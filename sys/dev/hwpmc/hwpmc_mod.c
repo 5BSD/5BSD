@@ -3573,7 +3573,7 @@ pmc_do_op_pmcallocate(struct thread *td, struct pmc_op_pmcallocate *pa)
 		if (jailed(td->td_ucred))
 			return (EPERM);
 		if (class != PMC_CLASS_K8 || !PMC_IS_SAMPLING_MODE(mode) ||
-		    (flags & (PMC_F_CALLCHAIN | PMC_F_USERCALLCHAIN)) != 0)
+		    (flags & PMC_F_USERCALLCHAIN) != 0)
 			return (EOPNOTSUPP);
 		error = priv_check(td, PRIV_PMC_SYSTEM);
 		if (error != 0)

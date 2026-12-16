@@ -369,13 +369,16 @@ The original process still determines capture lifetime; background descendants
 are left running when it exits.
 This is opt-in; Linux perf record instead enables inheritance by default.
 .It Fl -callchain
-Record interrupt-context stack PCs with IBS samples.
+Record interrupt-context stack PCs with IBS or LBR samples.
 The stack describes the later interrupt context, which can differ from the
 precise IBS sampled instruction and may be truncated or unavailable.
 The raw frame addresses are not symbolized.
-LBR combined with callchains is not supported.
+For LBR, the branches are user-only, but interrupt-context stack PCs can
+include kernel addresses.
 Requires a matching kernel advertising
 .Va kern.hwpmc.callchain_slot_version .
+LBR additionally requires
+.Va kern.hwpmc.amd_lbr_callchain_version .
 .It Fl -count-mode Ar ops|cycles
 Select IBS Op counting units.
 The default is operations when the CPU supports them, otherwise cycles.

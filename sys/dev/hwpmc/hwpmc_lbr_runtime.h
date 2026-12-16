@@ -1,5 +1,13 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Private implementation, also compiled by the inert MSR fixture. */
+/* Capacity excludes the multipart header and already reserves one PC. */
+static bool
+amd_lbr_sample_fits(unsigned depth, unsigned capacity, bool callchain)
+{
+	return (depth <= AMD_LBR_MAX &&
+	    2 * depth + (callchain ? 1 : 0) <= capacity);
+}
+
 /*
  * Reserve core row zero for LBR requests. MI row ownership then prevents
  * independent sessions from changing this CPU's single LBR filter. Only

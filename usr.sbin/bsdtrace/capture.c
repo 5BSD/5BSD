@@ -76,8 +76,7 @@ cmd_capture(int argc, char **argv, bool attach)
        !strcmp(capture_options[index].name, "event"))
     allowed &= SAMPLE_BACKEND_LBR;
    else if (!strcmp(capture_options[index].name, "l3-miss") ||
-       !strcmp(capture_options[index].name, "software-filter") ||
-       !strcmp(capture_options[index].name, "callchain"))
+       !strcmp(capture_options[index].name, "software-filter"))
     allowed &= SAMPLE_BACKEND_IBS;
    if (asprintf(&owned[allocated], "--%s", capture_options[index].name) < 0)
     err(1, "capture option");

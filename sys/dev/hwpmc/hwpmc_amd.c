@@ -219,6 +219,8 @@ SYSCTL_DECL(_kern_hwpmc);
 SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_system_version, CTLFLAG_RD,
     &amd_lbr_system_version, 0,
     "AMD user-branch CPU-scope capture with scheduler history clearing");
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, amd_lbr_callchain_version, CTLFLAG_RD,
+    (int *)NULL, 1, "AMD LBR snapshots with interrupt-context callchains");
 SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_depth, CTLFLAG_RD,
     &amd_lbr_depth, 0, "Supported LBR v2 sample depth (0 unavailable)");
 
@@ -600,7 +602,8 @@ amd_can_assign_pmc(int ri, struct pmc *pm, const struct pmc_op_pmcallocate *a)
 
 	caps = pm->pm_caps;
 	if ((a->pm_flags & PMC_F_LBR) != 0 &&
-	    (amd_lbr_depth == 0 || 2 * amd_lbr_depth > pmc_multipart_capacity() ||
+	    (amd_lbr_depth == 0 || !amd_lbr_sample_fits(amd_lbr_depth,
+	    pmc_multipart_capacity(), (a->pm_flags & PMC_F_CALLCHAIN) != 0) ||
 	    ri != 0 || !PMC_IS_SAMPLING_MODE(a->pm_mode) ||
 	    (caps & PMC_CAP_USER) == 0 || (caps & PMC_CAP_SYSTEM) != 0 ||
 	    a->pm_md.pm_amd.pm_amd_sub_class != PMC_AMD_SUB_CLASS_CORE))

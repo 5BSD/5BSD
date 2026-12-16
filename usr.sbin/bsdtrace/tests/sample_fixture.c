@@ -377,7 +377,7 @@ int main(int argc, char **argv)
  if (!strcmp(mode,"legacy-op")) n=7;
  if (!strcmp(mode,"legacy-fetch")) { n=4; type=PMC_CC_MULTIPART_IBS_FETCH; }
  if (!strcmp(mode,"fetch") || !strcmp(mode,"fetch-memory")) { n=5; type=PMC_CC_MULTIPART_IBS_FETCH; }
- if (!strcmp(mode,"lbr") || !strcmp(mode,"odd-lbr")) { n=32; type=PMC_CC_MULTIPART_AMD_LBR; }
+ if (!strcmp(mode,"lbr") || !strcmp(mode,"odd-lbr") || !strcmp(mode,"lbr-stack")) { n=32; type=PMC_CC_MULTIPART_AMD_LBR; }
  mh[0]=type; mh[1]=n;
  cc.pl_pmcid=7; cc.pl_pid=42; cc.pl_tid=100042; cc.pl_tsc=12345;
  cc.pl_cpuflags=PMC_CALLCHAIN_TO_CPUFLAGS(3,PMC_CC_F_MULTIPART | PMC_CC_F_USERSPACE);
@@ -549,14 +549,14 @@ int main(int argc, char **argv)
   }
   mh[0] = type; mh[1] = n;
  }
- if (!strcmp(mode,"stack")) {
+ if (!strcmp(mode,"stack") || !strcmp(mode,"lbr-stack")) {
   cc.pl_pc[n + 1] = 0x1234; cc.pl_pc[n + 2] = 0x5678;
  }
  if (!strcmp(mode,"odd-lbr")) mh[1]=31;
  if (!strcmp(mode,"oversized")) mh[1]=255;
  if (!strcmp(mode,"short-ibs")) mh[1]=2;
  if (!strcmp(mode,"truncated-multipart")) n=0;
- len=offsetof(struct pmclog_callchain,pl_pc)+(n+2+(!strcmp(mode,"stack") ? 1 : 0))*8;
+ len=offsetof(struct pmclog_callchain,pl_pc)+(n+2+(!strcmp(mode,"stack") || !strcmp(mode,"lbr-stack") ? 1 : 0))*8;
  cc.pl_header=hdr(PMCLOG_TYPE_CALLCHAIN,len);
  if (!strcmp(mode,"truncated-multipart")) { len=offsetof(struct pmclog_callchain,pl_pc)+8; cc.pl_header=hdr(PMCLOG_TYPE_CALLCHAIN,len); }
  if (!strcmp(mode,"bad-length")) cc.pl_header=hdr(PMCLOG_TYPE_CALLCHAIN,1);

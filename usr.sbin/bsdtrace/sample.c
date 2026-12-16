@@ -162,6 +162,9 @@ sample_driver_check(const struct sample_options *options, bool system_scope,
  if (options->callchain &&
      (!sample_query_uint("kern.hwpmc.callchain_slot_version", &value) || value != 1))
   return ("running kernel lacks safe deferred callchain capture");
+ if (lbr && options->callchain &&
+     (!sample_query_uint("kern.hwpmc.amd_lbr_callchain_version", &value) || value != 1))
+  return ("running kernel lacks combined LBR and callchain capture");
  if (!sample_query_uint("kern.hwpmc.callchaindepth", &slot_words) ||
      slot_words > PMC_CALLCHAIN_DEPTH_MAX ||
      slot_words < (lbr ? 2 * *depth + 2 :
@@ -323,7 +326,7 @@ sample_usage(void)
 	    "  --branches list              LBR: any, conditional, calls, direct-calls,\n"
 	    "                               indirect-calls, returns, direct-jumps, indirect-jumps\n"
 	    "  --inherit                    Include existing and future descendants\n"
-	    "  --callchain                  Capture IBS interrupt-context stack frames\n"
+	    "  --callchain                  Capture interrupt-context stack frames\n"
 	    "  --dry-run                    Validate CPU options; print event without capture\n"
 	    "Samples one process and its threads; --inherit also follows descendants.\n"
 	    "IBS defaults to user + kernel execution; LBR records user branches.\n"
