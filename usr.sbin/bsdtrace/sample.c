@@ -172,7 +172,7 @@ sample_driver_check(const struct sample_options *options, bool system_scope,
   return ("running kernel lacks combined LBR and callchain capture");
  if (!sample_query_uint("kern.hwpmc.callchaindepth", &slot_words) ||
      slot_words > PMC_CALLCHAIN_DEPTH_MAX ||
-     slot_words < (lbr ? 2 * *depth + 2 :
+     slot_words < (lbr ? 2 * *depth + 3 :
      !strcmp(options->backend, "ibs-fetch") ? PMC_MPIDX_FETCH_MAX + 2 :
      PMC_MPIDX_OP_MAX + 2) + (options->callchain ? 1 : 0))
   return ("hwpmc callchaindepth is too small or invalid for this sample format");

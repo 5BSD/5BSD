@@ -273,7 +273,7 @@ sample_speculation(uint64_t to)
 static void
 sample_part(const struct pmclog_callchain *cc, unsigned type,
     const uint64_t *v, unsigned n, const uint64_t *frames, unsigned nframes,
-    const struct sample_cpu *sample_cpu, bool json)
+    const struct sample_cpu *sample_cpu, uint64_t lbr_period, bool json)
 {
 	const char *backend = type == PMC_CC_MULTIPART_IBS_OP ? "ibs-op" :
 	    type == PMC_CC_MULTIPART_IBS_FETCH ? "ibs-fetch" : "lbr";
@@ -307,6 +307,17 @@ sample_part(const struct pmclog_callchain *cc, unsigned type,
 		} else {
 			printf(" sample_period=");
 			if (period_present) printf("%" PRIu64, v[index]);
+			else printf("unavailable");
+		}
+	}
+	if (type == PMC_CC_MULTIPART_AMD_LBR) {
+		if (json) {
+			printf(",\"sample_period\":");
+			if (lbr_period != 0) printf("\"%" PRIu64 "\"", lbr_period);
+			else printf("null");
+		} else {
+			printf(" sample_period=");
+			if (lbr_period != 0) printf("%" PRIu64, lbr_period);
 			else printf("unavailable");
 		}
 	}
@@ -413,6 +424,8 @@ sample_record(const unsigned char *buf, size_t len, const struct sample_cpu *cpu
 	struct pmclog_callchain cc;
 	uint64_t words[PMC_CALLCHAIN_DEPTH_MAX];
 	unsigned count, off = 1, i, type, n, frameoff, nframes;
+	uint64_t lbr_period = 0;
+	unsigned lbr_parts = 0, period_parts = 0;
 	const unsigned char *hdr;
 	size_t base = offsetof(struct pmclog_callchain, pl_pc);
 	if (len < base || (len - base) % 8 != 0) return (-1);
@@ -435,9 +448,18 @@ sample_record(const unsigned char *buf, size_t len, const struct sample_cpu *cpu
 		    (words[off + PMC_MPIDX_OP_CAPS] >> 32) != 0) return (-1);
 		if (type == PMC_CC_MULTIPART_IBS_FETCH && n > PMC_MPIDX_FETCH_CAPS &&
 		    (words[off + PMC_MPIDX_FETCH_CAPS] >> 32) != 0) return (-1);
-		if (type == PMC_CC_MULTIPART_AMD_LBR && ((n & 1) || n > 64)) return (-1);
+		if (type == PMC_CC_MULTIPART_AMD_LBR) {
+			if ((n & 1) || n > 64) return (-1);
+			lbr_parts++;
+		}
+		if (type == PMC_CC_MULTIPART_AMD_LBR_PERIOD) {
+			if (n != 1 || words[off] == 0) return (-1);
+			lbr_period = words[off];
+			period_parts++;
+		}
 		off += n;
 	}
+	if (period_parts != 0 && (period_parts != 1 || lbr_parts != 1)) return (-1);
 	/* hwpmc places the stack after all explicitly described payloads. */
 	frameoff = off;
 	nframes = count - frameoff;
@@ -446,7 +468,7 @@ sample_record(const unsigned char *buf, size_t len, const struct sample_cpu *cpu
 		type = hdr[2 * i]; n = hdr[2 * i + 1];
 		if (type >= PMC_CC_MULTIPART_IBS_FETCH && type <= PMC_CC_MULTIPART_AMD_LBR) {
 			sample_part(&cc, type, words + off, n, words + frameoff,
-			    nframes, cpu, json); (*samples)++;
+			    nframes, cpu, lbr_period, json); (*samples)++;
 		}
 		off += n;
 	}

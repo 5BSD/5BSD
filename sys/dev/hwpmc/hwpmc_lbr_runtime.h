@@ -5,7 +5,7 @@ static bool
 amd_lbr_sample_fits(unsigned depth, unsigned capacity, bool callchain)
 {
 	return (depth <= AMD_LBR_MAX &&
-	    2 * depth + (callchain ? 1 : 0) <= capacity);
+	    2 * depth + 1 + (callchain ? 1 : 0) <= capacity);
 }
 
 /*

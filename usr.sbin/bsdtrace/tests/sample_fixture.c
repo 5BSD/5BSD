@@ -383,7 +383,8 @@ int main(int argc, char **argv)
  if (!strcmp(mode,"legacy-op")) n=7;
  if (!strcmp(mode,"legacy-fetch")) { n=4; type=PMC_CC_MULTIPART_IBS_FETCH; }
  if (!strcmp(mode,"fetch") || !strcmp(mode,"fetch-memory")) { n=5; type=PMC_CC_MULTIPART_IBS_FETCH; }
- if (!strcmp(mode,"lbr") || !strcmp(mode,"odd-lbr") || !strcmp(mode,"lbr-stack")) { n=32; type=PMC_CC_MULTIPART_AMD_LBR; }
+ if (!strcmp(mode,"lbr") || !strcmp(mode,"odd-lbr") || !strcmp(mode,"lbr-stack") || !strncmp(mode,"lbr-period",10)) { n=32; type=PMC_CC_MULTIPART_AMD_LBR; }
+ if (!strcmp(mode,"lbr-period-full")) n=64;
  mh[0]=type; mh[1]=n;
  cc.pl_pmcid=7; cc.pl_pid=42; cc.pl_tid=100042; cc.pl_tsc=12345;
  cc.pl_cpuflags=PMC_CALLCHAIN_TO_CPUFLAGS(3,PMC_CC_F_MULTIPART | PMC_CC_F_USERSPACE);
@@ -557,6 +558,15 @@ int main(int argc, char **argv)
  }
  if (!strcmp(mode,"stack") || !strcmp(mode,"lbr-stack")) {
   cc.pl_pc[n + 1] = 0x1234; cc.pl_pc[n + 2] = 0x5678;
+ }
+ if (!strncmp(mode,"lbr-period",10)) {
+  mh[2]=PMC_CC_MULTIPART_AMD_LBR_PERIOD; mh[3]=1;
+  cc.pl_pc[n+1]=!strcmp(mode,"lbr-period-zero") ? 0 : 65536;
+  n++;
+  if (!strcmp(mode,"lbr-period-duplicate")) {
+   mh[4]=PMC_CC_MULTIPART_AMD_LBR_PERIOD; mh[5]=1; cc.pl_pc[n+1]=1; n++;
+  }
+  if (!strcmp(mode,"lbr-period-orphan")) mh[0]=42;
  }
  if (!strcmp(mode,"odd-lbr")) mh[1]=31;
  if (!strcmp(mode,"oversized")) mh[1]=255;

@@ -230,12 +230,13 @@ SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_filter_mask, CTLFLAG_RD,
 #include "hwpmc_lbr_runtime.h"
 
 static int
-amd_lbr_sample(struct pmc *pm, struct trapframe *tf)
+amd_lbr_sample(struct pmc *pm, struct trapframe *tf, uint64_t period)
 {
 	struct pmc_multipart mp = {0};
 	unsigned i;
 
 	mp.pl_type = PMC_CC_MULTIPART_AMD_LBR;
+	mp.pl_period = period;
 	mp.pl_length = 2 * amd_lbr_depth;
 	for (i = 0; i < amd_lbr_depth; i++) {
 		mp.pl_mpdata[2 * i] = rdmsr(AMD_LBR_FROM + 2 * i);
@@ -1146,7 +1147,7 @@ amd_intr_v2(struct trapframe *tf)
 		if ((pm->pm_flags & PMC_F_LBR) != 0) {
 			if (!pac->pc_lbr_running)
 				continue;
-			error = amd_lbr_sample(pm, tf);
+			error = amd_lbr_sample(pm, tf, v);
 		} else
 			error = pmc_process_interrupt(PMC_HR, pm, tf);
 		if (error != 0) {

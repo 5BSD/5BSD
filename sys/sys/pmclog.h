@@ -162,6 +162,8 @@ struct pmclog_callchain {
 #define	PMC_CC_MULTIPART_IBS_OP		3
 /* AMD raw FROM/TO pairs, newest first; flags retained in high bits. */
 #define	PMC_CC_MULTIPART_AMD_LBR		4
+/* Event period associated with the AMD LBR snapshot. */
+#define	PMC_CC_MULTIPART_AMD_LBR_PERIOD	5
 
 struct pmclog_closelog {
 	PMCLOG_ENTRY_HEADER

@@ -154,7 +154,12 @@ amd_decode_body()
     fixture fetch-e1543-unknown
     atf_check -o match:'"fetch_erratum_1543_possible":null' \
         bsdtrace sample-decode -f json input.pmc
+    fixture lbr-period-full
+    atf_check -o match:'"sample_period":"65536"' bsdtrace sample-decode -f json input.pmc
+    fixture lbr-period
+    atf_check -o match:'"sample_period":"65536"' bsdtrace sample-decode -f json input.pmc
     fixture lbr
+    atf_check -o match:'"sample_period":null' bsdtrace sample-decode -f json input.pmc
     atf_check -o match:'"order":"newest_first"' -o match:'"slot":0' \
         -o match:'"slot":3' -o match:'"speculation":"wrong_path"' \
         -o match:'"speculation":"non_speculative_correct_path"' \
@@ -165,7 +170,7 @@ atf_test_case amd_malformed
 amd_malformed_head() { atf_set descr "Reject truncated, malformed and incomplete AMD logs"; }
 amd_malformed_body()
 {
-    for mode in oversized short-ibs odd-lbr truncated-multipart bad-length trailing \
+    for mode in oversized short-ibs odd-lbr lbr-period-zero lbr-period-duplicate lbr-period-orphan truncated-multipart bad-length trailing \
         metadata-bad-comm metadata-bad-path metadata-short-map metadata-short-fork \
         metadata-alloc-short metadata-alloc-dynshort metadata-alloc-badname \
         metadata-bad-exec metadata-bad-range mapext-empty mapext-wrap \

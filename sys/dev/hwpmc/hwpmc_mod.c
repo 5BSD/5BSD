@@ -5051,6 +5051,10 @@ pmc_multipart_copydata(struct pmc_sample *ps, struct pmc_multipart *mp)
 
 	scale = sizeof(uint64_t) / sizeof(uintptr_t);
 	pmc_multipart_add(ps, mp->pl_type, scale * mp->pl_length);
+	if (mp->pl_type == PMC_CC_MULTIPART_AMD_LBR && mp->pl_period != 0) {
+		ps_pc[mp->pl_length + 1] = mp->pl_period;
+		pmc_multipart_add(ps, PMC_CC_MULTIPART_AMD_LBR_PERIOD, scale);
+	}
 }
 
 /*
@@ -5075,7 +5079,9 @@ pmc_add_sample(ring_type_t ring, struct pmc *pm, struct trapframe *tf,
 	error = 0;
 	if (mp != NULL && ((unsigned char)mp->pl_length >
 	    nitems(mp->pl_mpdata) || PMC_MULTIPART_HEADER_LENGTH / sizeof(uintptr_t) +
-	    (unsigned char)mp->pl_length * sizeof(uint64_t) / sizeof(uintptr_t) >=
+	    ((unsigned char)mp->pl_length +
+	    (mp->pl_type == PMC_CC_MULTIPART_AMD_LBR && mp->pl_period != 0)) *
+	    sizeof(uint64_t) / sizeof(uintptr_t) >=
 	    (unsigned)pmc_callchaindepth)) {
 		counter_u64_add(pmc_stats.pm_intr_bufferfull, 1);
 		pmc_sample_loss_mark(pm, curcpu);

@@ -509,6 +509,10 @@ JSON represents available values as decimal strings and unavailable values as
 .Li null .
 This is a sampling weight, not a measurement of the exact elapsed events or a
 count of samples lost to filtering, throttling or buffer pressure.
+LBR records also carry
+.Li sample_period ,
+in units of the selected LBR trigger event; older LBR records report it as
+unavailable.
 .Pp
 IBS Op decoding reports load/store kind, data-cache miss state, valid linear
 and physical data addresses, load-miss latency, and completion-to-retirement
@@ -651,7 +655,7 @@ as 3, and LBR additionally requires a nonzero
 .Va kern.hwpmc.amd_lbr_depth .
 .Va kern.hwpmc.callchaindepth
 must accommodate the multipart payload and interrupted PC
-(13 words for IBS Op, or twice the LBR depth plus 2).
+(13 words for IBS Op, or twice the LBR depth plus 3).
 Virtual-machine guest execution is not a supported LBR target.
 .Sh REQUIREMENTS
 Intel PT commands

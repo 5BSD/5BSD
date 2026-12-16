@@ -1025,6 +1025,7 @@ struct pmc_multipart {
 	char			pl_type;
 	char			pl_length;
 	uint64_t		pl_mpdata[64];
+	uint64_t		pl_period; /* optional LBR event period */
 };
 
 /*
