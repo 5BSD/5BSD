@@ -97,6 +97,7 @@ c6_user(void *arg)
 	struct snl_state own, passed;
 	int fd, flags, s;
 
+	flags = 0;
 	close(a->us[0]);
 	if ((r->err[3] = ifd_drop_root()) != 0)
 		return (0);
@@ -140,7 +141,6 @@ ATF_TC_BODY(id0_6_netlink_creator_privilege, tc)
 
 	ojid = ifd_jail(NULL, "c6", 0, o, sizeof(o));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
 	ifd_run(ojid, c6_create, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "create: %s",
 	    strerror(a.r->err[0]));

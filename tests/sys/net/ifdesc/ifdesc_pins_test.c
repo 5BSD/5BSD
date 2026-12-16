@@ -7,7 +7,7 @@
  * says which later slice keeps or flips it:
  *
  *   ID0-1   capability mode creates, changes, moves and destroys by name
- *           (root); a non-root caller is refused EPERM.   flipped by ID3
+ *           (root), each step on its own; non-root: EPERM.  flipped by ID3
  *   ID0-3   a vmove keeps index and name, flushes addresses.     kept
  *   ID0-4   destroying an epair half in a jail destroys the other.  kept
  *   ID0-5   a name ioctl on a destroyed interface is ENXIO.         kept
@@ -49,9 +49,12 @@ struct c1_arg {
 };
 
 /*
- * Root in O, capability mode, one UDP socket: create an epair, change its
- * MTU, move its b half into J, destroy it.  err[0] proves capability mode
- * is in force: open(2) of a path is ECAPMODE.
+ * Root in O, one UDP socket.  An epair E is created before cap_enter, so
+ * each capability-mode operation below acts on an interface that exists
+ * whatever the others answer, and each flips on its own under ID3:
+ * create a new epair, change E's MTU, move E's b half into J, destroy E.
+ * err[0] proves capability mode is in force: open(2) of a path is
+ * ECAPMODE.
  */
 static int
 c1_root(void *arg)
@@ -64,25 +67,29 @@ c1_root(void *arg)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (errno);
+	r->err[9] = ifd_epair_create(s, r->name[3], IFNAMSIZ);
+	if (r->err[9] != 0)
+		return (0);
+	ifd_peer_name(r->name[3], r->name[4], IFNAMSIZ);
 	if (cap_enter() != 0)
 		return (errno);
 	r->val[0] = cap_getmode(&mode) == 0 ? (int)mode : -1;
 	r->err[0] = IFD_ERR(open("/", O_RDONLY));
 	r->err[1] = ifd_epair_create(s, r->name[0], IFNAMSIZ);
-	if (r->err[1] != 0)
-		return (0);
-	ifd_peer_name(r->name[0], r->name[1], IFNAMSIZ);
-	r->err[2] = ifd_setmtu(s, r->name[0], IFD_MTU);
-	r->err[3] = ifd_getmtu(s, r->name[0], &r->val[1]);
-	r->err[4] = ifd_vmove(s, SIOCSIFVNET, r->name[1], a->jid, r->name[2],
+	r->err[2] = ifd_setmtu(s, r->name[3], IFD_MTU);
+	r->err[3] = ifd_getmtu(s, r->name[3], &r->val[1]);
+	r->err[4] = ifd_vmove(s, SIOCSIFVNET, r->name[4], a->jid, r->name[2],
 	    IFNAMSIZ);
-	r->err[5] = ifd_getflags(s, r->name[1], NULL);
-	r->err[6] = ifd_destroy(s, r->name[0]);
-	r->err[7] = ifd_getflags(s, r->name[0], NULL);
+	r->err[5] = ifd_getflags(s, r->name[4], NULL);
+	r->err[6] = ifd_destroy(s, r->name[3]);
+	r->err[7] = ifd_getflags(s, r->name[3], NULL);
 	return (0);
 }
 
-/* Non-root in O, capability mode or not: SIOCIFCREATE2 of an epair. */
+/*
+ * In O: an epair U made as root, then, as nobody, the same four name
+ * operations outside capability mode (create, MTU) and in it (all four).
+ */
 static int
 c1_user(void *arg)
 {
@@ -90,16 +97,25 @@ c1_user(void *arg)
 	struct ifd_res *r = a->r;
 	int error, s;
 
-	if ((error = ifd_drop_root()) != 0)
-		return (error);
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (errno);
+	r->err[9] = ifd_epair_create(s, r->name[5], IFNAMSIZ);
+	if (r->err[9] != 0)
+		return (0);
+	ifd_peer_name(r->name[5], r->name[6], IFNAMSIZ);
+	if ((error = ifd_drop_root()) != 0)
+		return (error);
 	r->err[0] = ifd_epair_create(s, r->name[0], IFNAMSIZ);
+	r->err[6] = ifd_setmtu(s, r->name[5], IFD_MTU);
 	if (cap_enter() != 0)
 		return (errno);
 	r->err[1] = IFD_ERR(open("/", O_RDONLY));
 	r->err[2] = ifd_epair_create(s, r->name[1], IFNAMSIZ);
+	r->err[3] = ifd_setmtu(s, r->name[5], IFD_MTU);
+	r->err[4] = ifd_vmove(s, SIOCSIFVNET, r->name[6], a->jid, NULL, 0);
+	r->err[5] = ifd_destroy(s, r->name[5]);
+	r->err[7] = ifd_getflags(s, r->name[5], NULL);
 	return (0);
 }
 
@@ -112,14 +128,14 @@ c1_peer_in_j(void *arg)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (errno);
-	r->err[8] = ifd_getflags(s, r->name[1], NULL);
+	r->err[8] = ifd_getflags(s, r->name[4], NULL);
 	return (0);
 }
 
 IFD_TC(id0_1_capmode_name_changes,
-    "ID0-1 (flipped by ID3): in capability mode, root creates, changes, "
-    "moves and destroys an interface by name on a UDP socket; non-root "
-    "gets EPERM from the privilege check");
+    "ID0-1 (flipped by ID3): in capability mode, root creates an epair "
+    "and changes, moves and destroys another by name on a UDP socket; "
+    "non-root gets EPERM from the privilege check for each");
 ATF_TC_BODY(id0_1_capmode_name_changes, tc)
 {
 	char o[MAXHOSTNAMELEN], j[MAXHOSTNAMELEN];
@@ -130,13 +146,14 @@ ATF_TC_BODY(id0_1_capmode_name_changes, tc)
 	a.jid = ifd_jail(o, "j", 0, j, sizeof(j));
 	a.r = ifd_res_new();
 
-	ifd_res_reset(a.r);
 	ifd_run(ojid, c1_root, &a);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[9], "epair before cap_enter: %s",
+	    strerror(a.r->err[9]));
 	ATF_REQUIRE_EQ_MSG(1, a.r->val[0], "cap_getmode %d", a.r->val[0]);
 	ATF_REQUIRE_EQ_MSG(ECAPMODE, a.r->err[0],
 	    "open in capability mode: %d", a.r->err[0]);
-	/* ID3 flips each of these to ECAPMODE. */
-	ATF_REQUIRE_EQ_MSG(0, a.r->err[1], "SIOCIFCREATE2: %s",
+	/* ID3 flips each of the four to ECAPMODE, independently. */
+	ATF_CHECK_EQ_MSG(0, a.r->err[1], "SIOCIFCREATE2: %s",
 	    strerror(a.r->err[1]));
 	ATF_CHECK_EQ_MSG(0, a.r->err[2], "SIOCSIFMTU: %s",
 	    strerror(a.r->err[2]));
@@ -144,27 +161,42 @@ ATF_TC_BODY(id0_1_capmode_name_changes, tc)
 	ATF_CHECK_EQ(IFD_MTU, a.r->val[1]);
 	ATF_CHECK_EQ_MSG(0, a.r->err[4], "SIOCSIFVNET: %s",
 	    strerror(a.r->err[4]));
-	ATF_CHECK_STREQ(a.r->name[1], a.r->name[2]);
-	/* Moved out of O's stack: O no longer finds it by name. */
+	/* Moved out of O's stack, under the same name: O no longer has it. */
+	ATF_CHECK_STREQ(a.r->name[4], a.r->name[2]);
 	ATF_CHECK_EQ(ENXIO, a.r->err[5]);
 	ATF_CHECK_EQ_MSG(0, a.r->err[6], "SIOCIFDESTROY: %s",
 	    strerror(a.r->err[6]));
 	ATF_CHECK_EQ(ENXIO, a.r->err[7]);
 	/* The destroy took the half that was in J with it (ID0-4). */
-	ifd_run(a.jid, c1_peer_in_j, a.r);
-	ATF_CHECK_EQ(ENXIO, a.r->err[8]);
+	if (a.r->err[4] == 0 && a.r->err[6] == 0) {
+		ifd_run(a.jid, c1_peer_in_j, a.r);
+		ATF_CHECK_EQ(ENXIO, a.r->err[8]);
+	}
 
 	/*
-	 * Non-root: EPERM from priv_check before and after cap_enter (ID3
-	 * answers ECAPMODE in capability mode, before the privilege check).
+	 * Non-root: EPERM from priv_check for each operation, outside and
+	 * in capability mode (ID3 answers ECAPMODE in capability mode,
+	 * before the privilege check).
 	 */
 	ifd_res_reset(a.r);
 	ifd_run(ojid, c1_user, &a);
-	ATF_CHECK_EQ_MSG(EPERM, a.r->err[0], "outside capability mode: %d",
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[9], "epair as root: %s",
+	    strerror(a.r->err[9]));
+	ATF_CHECK_EQ_MSG(EPERM, a.r->err[0], "create, not capmode: %d",
 	    a.r->err[0]);
+	ATF_CHECK_EQ_MSG(EPERM, a.r->err[6], "MTU, not capmode: %d",
+	    a.r->err[6]);
 	ATF_REQUIRE_EQ(ECAPMODE, a.r->err[1]);
-	ATF_CHECK_EQ_MSG(EPERM, a.r->err[2], "capability mode: %d",
+	ATF_CHECK_EQ_MSG(EPERM, a.r->err[2], "create, capmode: %d",
 	    a.r->err[2]);
+	ATF_CHECK_EQ_MSG(EPERM, a.r->err[3], "MTU, capmode: %d",
+	    a.r->err[3]);
+	ATF_CHECK_EQ_MSG(EPERM, a.r->err[4], "vmove, capmode: %d",
+	    a.r->err[4]);
+	ATF_CHECK_EQ_MSG(EPERM, a.r->err[5], "destroy, capmode: %d",
+	    a.r->err[5]);
+	/* Control: the refused operations left U in place. */
+	ATF_CHECK_EQ(0, a.r->err[7]);
 }
 
 /* ------------------------------------------------------------ ID0-3 --- */
@@ -289,7 +321,6 @@ ATF_TC_BODY(id0_3_vmove_keeps_index_name, tc)
 	a.ojid = ifd_jail(NULL, "c3", 1, o, sizeof(o));
 	a.jid = ifd_jail(o, "j", 0, j, sizeof(j));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
 
 	ifd_run(a.ojid, c3_o, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "create: %s",
@@ -393,7 +424,6 @@ ATF_TC_BODY(id0_4_epair_half_destroyed_in_jail, tc)
 	ojid = ifd_jail(NULL, "c4", 1, o, sizeof(o));
 	a.jid = ifd_jail(o, "j", 0, j, sizeof(j));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
 	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 
 	ifd_run(ojid, c4_o, &a);
@@ -451,7 +481,6 @@ ATF_TC_BODY(id0_5_name_ioctl_destroyed, tc)
 
 	ojid = ifd_jail(NULL, "c5", 0, o, sizeof(o));
 	r = ifd_res_new();
-	ifd_res_reset(r);
 	ifd_run(ojid, c5_o, r);
 	ATF_REQUIRE_EQ_MSG(0, r->err[0], "create: %s", strerror(r->err[0]));
 	/* Controls: the name works while the interface exists. */
@@ -549,7 +578,6 @@ ATF_TC_BODY(id0_8_reclaimed_name_ioctl, tc)
 	ojid = ifd_jail(NULL, "c8", 1, o, sizeof(o));
 	a.jid = ifd_jail(o, "j", 0, j, sizeof(j));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
 	ifd_run(ojid, c8_o, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "create: %s",
 	    strerror(a.r->err[0]));
@@ -644,7 +672,6 @@ ATF_TC_BODY(id0_9_capmode_reads, tc)
 
 	ojid = ifd_jail(NULL, "c9", 0, o, sizeof(o));
 	r = ifd_res_new();
-	ifd_res_reset(r);
 	ifd_run(ojid, c9_create, r);
 	ATF_REQUIRE_EQ_MSG(0, r->err[0], "create: %s", strerror(r->err[0]));
 	ifd_run(ojid, c9_reads, r);
@@ -723,7 +750,6 @@ ATF_TC_BODY(id0_11_vnet_to_sibling, tc)
 	a.bjid = ifd_jail(o, "b", 0, bn, sizeof(bn));
 	a.cjid = ifd_jail(an, "c", 0, cn, sizeof(cn));
 	a.r = ifd_res_new();
-	ifd_res_reset(a.r);
 
 	ifd_run(a.ajid, c11_a, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "create in A: %s",
