@@ -235,6 +235,8 @@ SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_filter_mask, CTLFLAG_RD,
 
 static int amd_read_pmc(int, int, struct pmc *, pmc_value_t *);
 static int amd_write_pmc(int, int, struct pmc *, pmc_value_t);
+static void amd_v2_freeze_core(int);
+static void amd_v2_thaw_core(int);
 
 static bool
 amd_lbr_rate_clock_snapshot(uint64_t *frequency, uint64_t *epoch, uint64_t *now)
@@ -881,6 +883,8 @@ amd_start_pmc_v2(int cpu __diagused, int ri, struct pmc *pm)
 	if ((pm->pm_flags & PMC_F_LBR) != 0) {
 		amd_lbr_start(cpu, pm);
 		amd_lbr_rate_start(cpu, pm);
+		if (pm->pm_md.pm_amd.pm_amd_lbr_target_hz != 0)
+			DPCPU_SET(pmc_sampled, 1);
 	}
 
 	/* Enable EVSEL while the virtual slot's global bit is off. */
@@ -1114,6 +1118,23 @@ done:
 
 	PMCDBG1(MDP, INT, 2, "retval=%d", retval);
 	return (retval);
+}
+
+/* Continue frequency observation even when no samples reach the ring. */
+static void
+amd_lbr_process_samples(int cpu)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ struct pmc *pm = pac->pc_amdpmcs[0].phw_pmc;
+
+ if (pm == NULL || (pm->pm_flags & PMC_F_LBR) == 0 ||
+     pm->pm_md.pm_amd.pm_amd_lbr_target_hz == 0 ||
+     pm->pm_state != PMC_STATE_RUNNING ||
+     !pm->pm_pcpu_state[cpu].pps_cpustate ||
+     pm->pm_pcpu_state[cpu].pps_stalled || !pac->pc_lbr_running)
+  return;
+ DPCPU_SET(pmc_sampled, 1);
+ amd_lbr_rate_tick(cpu, pm);
 }
 
 /*
@@ -1820,6 +1841,7 @@ pmc_amd_initialize(void)
 		pcd->pcd_thread_extra_rows = 1;
 		pcd->pcd_save_thread_extra = amd_lbr_rate_save;
 		pcd->pcd_restore_thread_extra = amd_lbr_rate_restore;
+		pcd->pcd_process_samples = amd_lbr_process_samples;
 	}
 	pcd->pcd_sampling_paired = amd_lbr_sampling_paired;
 	pcd->pcd_read_sampling = amd_lbr_read_sampling;

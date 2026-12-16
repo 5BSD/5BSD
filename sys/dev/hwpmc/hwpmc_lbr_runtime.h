@@ -203,6 +203,75 @@ amd_lbr_rate_completed(int cpu, struct pmc *pm, uint64_t period,
  return (next);
 }
 
+/*
+ * Snapshot while frozen, calculate with other core PMCs running, and freeze
+ * again only to apply a validated rebase.  The PMI never waits for this gate;
+ * a concurrent overflow advances the sequence and invalidates the proposal.
+ */
+static void
+amd_lbr_rate_tick(int cpu, struct pmc *pm)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ struct amd_lbr_rate_window *w = &pac->pc_lbr_rate;
+ uint64_t frequency, epoch, now, frequency2, epoch2, now2;
+ uint64_t new_remaining, new_period, next;
+ pmc_value_t remaining, remaining2;
+ unsigned sequence;
+ bool valid;
+
+ if (pm->pm_md.pm_amd.pm_amd_lbr_target_hz == 0 ||
+     !atomic_cmpset_acq_int(&pac->pc_lbr_rate_busy, 0, 1))
+  return;
+ sequence = atomic_load_acq_int(&pac->pc_lbr_rate_sequence);
+ amd_v2_freeze_core(cpu);
+ valid = pac->pc_lbr_running && pac->pc_amdpmcs[0].phw_pmc == pm &&
+     (rdmsr(AMD_PMC_GLOBAL_STATUS) & 1) == 0 &&
+     amd_lbr_rate_clock_snapshot(&frequency, &epoch, &now) &&
+     amd_read_pmc(cpu, 0, pm, &remaining) == 0 && remaining != 0 &&
+     sequence == atomic_load_acq_int(&pac->pc_lbr_rate_sequence) &&
+     (rdmsr(AMD_PMC_GLOBAL_STATUS) & 1) == 0;
+ amd_v2_thaw_core(cpu);
+ if (!valid || sequence != atomic_load_acq_int(&pac->pc_lbr_rate_sequence)) {
+  *w = (struct amd_lbr_rate_window){0};
+  goto out;
+ }
+ if (!w->valid)
+  amd_lbr_rate_begin(w, cpu, now, remaining, pac->pc_lbr_period,
+      frequency, epoch, sequence);
+ else
+  (void)amd_lbr_rate_observe(w, cpu, now, remaining, pac->pc_lbr_period,
+      frequency, epoch, sequence, pm->pm_md.pm_amd.pm_amd_lbr_target_hz,
+      pm->pm_md.pm_amd.pm_amd_lbr_min_period, AMD_LBR_PERIOD_MAX);
+ if (!w->valid || w->candidate == 0)
+  goto out;
+ /* Recheck ownership, overflow and the exact remaining count under the gate. */
+ amd_v2_freeze_core(cpu);
+ valid = pac->pc_lbr_running && pac->pc_amdpmcs[0].phw_pmc == pm &&
+     sequence == atomic_load_acq_int(&pac->pc_lbr_rate_sequence) &&
+     (rdmsr(AMD_PMC_GLOBAL_STATUS) & 1) == 0 &&
+     amd_lbr_rate_clock_snapshot(&frequency2, &epoch2, &now2) &&
+     frequency2 == frequency && epoch2 == epoch && now2 >= now &&
+     amd_read_pmc(cpu, 0, pm, &remaining2) == 0 && remaining2 != 0 &&
+     remaining2 <= remaining &&
+     sequence == atomic_load_acq_int(&pac->pc_lbr_rate_sequence) &&
+     (rdmsr(AMD_PMC_GLOBAL_STATUS) & 1) == 0;
+ if (valid && amd_lbr_rate_rebase(remaining2, pac->pc_lbr_period,
+     w->candidate, pm->pm_md.pm_amd.pm_amd_lbr_min_period,
+     AMD_LBR_PERIOD_MAX, &new_remaining, &new_period, &next)) {
+  wrmsr(amd_pmcdesc[0].pm_perfctr,
+      AMD_RELOAD_COUNT_TO_PERFCTR_VALUE(new_remaining));
+  pac->pc_lbr_period = new_period;
+  pac->pc_lbr_nextperiod = next;
+  *w = (struct amd_lbr_rate_window){0};
+  amd_lbr_rate_begin(w, cpu, now2, new_remaining, new_period,
+      frequency2, epoch2, sequence);
+ } else if (!valid)
+  *w = (struct amd_lbr_rate_window){0};
+ amd_v2_thaw_core(cpu);
+out:
+ atomic_store_rel_int(&pac->pc_lbr_rate_busy, 0);
+}
+
 /* A target thread owns its rate history; configuration precedes restoration. */
 static void
 amd_lbr_rate_save(int cpu, int ri, struct pmc *pm, void *storage)

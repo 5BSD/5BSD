@@ -30,12 +30,18 @@ struct amd_cpu {
  struct amd_lbr_rate_window pc_lbr_rate;
  volatile unsigned pc_lbr_rate_busy, pc_lbr_rate_sequence;
 };
+struct amd_descr { unsigned pm_perfctr; };
+static struct amd_descr fake_descr[] = {{ AMD_PMC_CORE_BASE + 1 }}, *amd_pmcdesc = fake_descr;
 static struct pmc_hw row;
 static struct amd_cpu state = { .pc_amdpmcs = &row }, *amd_pcpu[] = { &state };
 static unsigned amd_lbr_depth, writes, reset_writes;
 static uint8_t pmc_system_switch_active;
 #define DPCPU_SET(name, value) ((name) = (value))
-static uint64_t debugctl, selectctl, extn, status, global_status, branches[64];
+static uint64_t debugctl, selectctl, extn, status, global_status, counter_raw, branches[64];
+static pmc_value_t mock_counter;
+static unsigned freeze_depth, inject_pmi_on_read;
+static void amd_v2_freeze_core(int cpu) { assert(cpu == 0); freeze_depth++; }
+static void amd_v2_thaw_core(int cpu) { assert(cpu == 0 && freeze_depth != 0); freeze_depth--; }
 static uint64_t mock_now, mock_clock_hz = 1000000, mock_clock_epoch = 2;
 static bool mock_clock_valid = true;
 static bool amd_lbr_rate_clock_snapshot(uint64_t *frequency, uint64_t *epoch, uint64_t *now)
@@ -52,6 +58,7 @@ static uint64_t *reg(unsigned msr)
  if (msr == AMD_DEBUG_EXTN_CTL) return &extn;
  if (msr == AMD_PMC_GLOBAL_STATUS_CLR) return &status;
  if (msr == AMD_PMC_GLOBAL_STATUS) return &global_status;
+ if (msr == AMD_PMC_CORE_BASE + 1) return &counter_raw;
  assert(msr >= AMD_LBR_FROM && msr < AMD_LBR_FROM + 2 * amd_lbr_depth);
  return &branches[msr - AMD_LBR_FROM];
 }
@@ -68,12 +75,15 @@ static void wrmsr(unsigned msr, uint64_t value)
   reset_writes++;
  }
  *reg(msr) = value;
+ if (msr == AMD_PMC_CORE_BASE + 1)
+  mock_counter = AMD_PERFCTR_VALUE_TO_RELOAD_COUNT(value);
 }
-static pmc_value_t mock_counter;
 static int mock_write_error;
 static int amd_read_pmc(int cpu, int ri, struct pmc *pm, pmc_value_t *value)
 {
- assert(cpu == 0 && ri == 0 && pm != NULL); *value = mock_counter; return 0;
+ assert(cpu == 0 && ri == 0 && pm != NULL);
+ if (inject_pmi_on_read) { state.pc_lbr_rate_sequence++; inject_pmi_on_read = 0; }
+ *value = mock_counter; return 0;
 }
 static int amd_write_pmc(int cpu, int ri, struct pmc *pm, pmc_value_t value)
 {
@@ -176,6 +186,22 @@ int main(void)
  unsigned seq = state.pc_lbr_rate_sequence++;
  assert(amd_lbr_rate_completed(0, &pm, 100000, seq) == 100000);
  state.pc_lbr_rate_busy = 0;
+ /* A sparse running interval can rebase while retaining accrued weight. */
+ row.phw_pmc = &pm; state.pc_lbr_running = true;
+ state.pc_lbr_period = 1000000; state.pc_lbr_nextperiod = 0;
+ state.pc_lbr_rate_sequence = 0; mock_counter = 950000; mock_now = 2000000;
+ state.pc_lbr_rate = (struct amd_lbr_rate_window){0};
+ amd_lbr_rate_start(0, &pm); state.pc_lbr_rate.candidate = 50000;
+ mock_counter = 900000; mock_now += 10000; amd_lbr_rate_tick(0, &pm);
+ assert(freeze_depth == 0 && mock_counter == 50000);
+ assert(state.pc_lbr_period == 150000 && state.pc_lbr_nextperiod == 50000);
+ /* An overlapping PMI invalidates the observation and blocks reprogramming. */
+ state.pc_lbr_period = 1000000; mock_counter = 950000; mock_now += 10000;
+ state.pc_lbr_rate = (struct amd_lbr_rate_window){0}; amd_lbr_rate_start(0, &pm);
+ state.pc_lbr_rate.candidate = 50000; mock_counter = 900000; mock_now += 10000;
+ inject_pmi_on_read = 1; amd_lbr_rate_tick(0, &pm);
+ assert(freeze_depth == 0 && !state.pc_lbr_rate.valid && mock_counter == 900000);
+ state.pc_lbr_running = false; row.phw_pmc = NULL;
  pm.pm_md.pm_amd.pm_amd_lbr_target_hz = 0;
  assert(amd_lbr_sampling_paired(&pm));
  assert(amd_lbr_set_period(0, &pm, AMD_LBR_PERIOD_MAX) == 0);
