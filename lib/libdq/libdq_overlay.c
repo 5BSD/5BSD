@@ -1425,7 +1425,16 @@ ovl_image_linux(struct dq_overlay *o, int fd)
 	    fb == ELFOSABI_LINUX);
 }
 
-/* ENOEXEC and a review notice for a Linux image; 0 otherwise. */
+static int ovl_access_fd(struct dq_overlay *, int, int,
+    const struct dq_event *);
+
+/*
+ * ENOEXEC and a review notice for a Linux image the requester may
+ * execute; 0 otherwise.  An image the requester may not execute is left
+ * to the kernel, whose own check answers first (EACCES), as it does
+ * before it reads an image (L3): the controller, which reads as root,
+ * tells nothing of an image the requester cannot run.
+ */
 static int
 ovl_check_exec(struct ovl_ctx *c, const char *vpath, const struct ovl_node *n)
 {
@@ -1439,6 +1448,8 @@ ovl_check_exec(struct ovl_ctx *c, const char *vpath, const struct ovl_node *n)
 	if (fd < 0)
 		return (0);	/* the kernel's own open says why */
 	linux_ = ovl_image_linux(o, fd);
+	if (linux_ && ovl_access_fd(o, fd, X_OK, c->c_ev) != 0)
+		linux_ = false;
 	close(fd);
 	if (!linux_)
 		return (0);
@@ -1458,17 +1469,13 @@ ovl_act(struct dq_overlay *o, struct dq_overlay_mut *m)
 	return (o->o_actor(o->o_actor_arg, m));
 }
 
-/* The kernel's verdict on a lower node before a copy-up (5.3.3 step 1). */
+/* The kernel's verdict for the requester on a node (the actor's). */
 static int
-ovl_access(struct dq_overlay *o, const struct ovl_node *n, int mode,
+ovl_access_fd(struct dq_overlay *o, int fd, int mode,
     const struct dq_event *ev)
 {
 	struct dq_overlay_mut m;
-	int error, fd;
 
-	fd = openat(o->o_lowerfd, n->n_lrel, O_PATH | O_NOFOLLOW | O_CLOEXEC);
-	if (fd < 0)
-		return (errno);
 	memset(&m, 0, sizeof(m));
 	m.m_op = DQ_OVERLAY_M_ACCESS;
 	m.m_dfd = m.m_dfd2 = -1;
@@ -1476,7 +1483,20 @@ ovl_access(struct dq_overlay *o, const struct ovl_node *n, int mode,
 	m.m_access = mode;
 	m.m_euid = (uid_t)ev->de_caller.dc_euid;
 	m.m_egid = (gid_t)ev->de_caller.dc_egid;
-	error = ovl_act(o, &m);
+	return (ovl_act(o, &m));
+}
+
+/* The kernel's verdict on a lower node before a copy-up (5.3.3 step 1). */
+static int
+ovl_access(struct dq_overlay *o, const struct ovl_node *n, int mode,
+    const struct dq_event *ev)
+{
+	int error, fd;
+
+	fd = openat(o->o_lowerfd, n->n_lrel, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return (errno);
+	error = ovl_access_fd(o, fd, mode, ev);
 	close(fd);
 	return (error);
 }
@@ -2562,11 +2582,9 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 			/* The open's own access (a lock: its mode, 5.3.3). */
 			int mode;
 
-			mode = ((flags & O_ACCMODE) == O_RDONLY &&
-			    (flags & O_TRUNC) == 0 ? R_OK : 0) |
+			mode = ((flags & O_ACCMODE) != O_WRONLY ? R_OK : 0) |
 			    ((flags & O_ACCMODE) != O_RDONLY ||
-			    (flags & O_TRUNC) != 0 ? W_OK : 0) |
-			    ((flags & O_ACCMODE) == O_RDWR ? R_OK : 0);
+			    (flags & O_TRUNC) != 0 ? W_OK : 0);
 			return (ovl_copy_then(c, vpath, &n, mode));
 		}
 		return (ovl_reply_real(c, vpath, &n));
@@ -2646,8 +2664,16 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 			return (ovl_reply_real(c, vpath, &n));
 		if (type == S_IFCHR || type == S_IFBLK || type == S_IFSOCK)
 			return (ovl_errno(c, EPERM));
-		return (ovl_copy_then(c, vpath, &n, type == S_IFREG ? W_OK :
-		    0));
+		/*
+		 * Truncation needs write access, checked first (5.3.3 step
+		 * 1); chmod, chown, chflags and utimes have the owner's and
+		 * privilege's rules, which the kernel applies to the exact
+		 * copy (H2): a refused change leaves a copy identical to its
+		 * base, which is no change (TO7).
+		 */
+		return (ovl_copy_then(c, vpath, &n, type == S_IFREG &&
+		    (rb->drs_op == DQ_ROP_TRUNCATE || (sb != NULL &&
+		    (sb->dsa_mask & DQ_SETATTR_SIZE) != 0)) ? W_OK : 0));
 
 	case DQ_ROP_EXEC:
 	case DQ_ROP_EXEC_INTERP:
