@@ -1115,11 +1115,6 @@ pt_init(void)
 	pt_info.l1_eax = cp[0];
 	pt_info.l1_ebx = cp[1];
 
-	error = hwt_backend_register(&backend);
-	if (error != 0) {
-		printf("pt: unable to register hwt backend, error %d\n", error);
-		return (error);
-	}
 	nmi_registered = false;
 	pt_pcpu = mallocarray(mp_maxid + 1, sizeof(struct pt_cpu), M_PT,
 	    M_ZERO | M_WAITOK);
@@ -1140,16 +1135,23 @@ pt_init(void)
 
 	nmi_register_handler(pt_topa_intr);
 	nmi_registered = true;
-	if (lapic_enable_pcint()) {
-		initialized = true;
-		return (0);
+	if (!lapic_enable_pcint()) {
+		printf("pt: failed to setup interrupt line\n");
+		error = ENXIO;
+		goto err;
 	}
-	printf("pt: failed to setup interrupt line\n");
-	error = ENXIO;
+	/* Publish only after all callback state and interrupt delivery exist. */
+	error = hwt_backend_register(&backend);
+	if (error != 0) {
+		printf("pt: unable to register hwt backend, error %d\n", error);
+		lapic_disable_pcint();
+		goto err;
+	}
+	initialized = true;
+	return (0);
 err:
 	if (nmi_registered)
 		nmi_remove_handler(pt_topa_intr);
-	hwt_backend_unregister(&backend);
 
 	for (i = 0; i <= mp_maxid; i++) {
 		if (pt_pcpu[i].swi_cookie != 0)
