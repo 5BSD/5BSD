@@ -227,10 +227,63 @@ ibs_rate_active_end(struct ibs_rate_active_clock *clock,
  return (true);
 }
 
+/* Accumulated, unambiguous slices without a hardware completion. */
+struct ibs_rate_sparse {
+ uint64_t elapsed, events, candidate, period, clock_hz, clock_epoch;
+ unsigned cpu;
+ bool valid;
+};
+
+/* A CPU-local start snapshot, invalidated whenever a run becomes ambiguous. */
+struct ibs_rate_sparse_slice {
+ uint64_t elapsed, remaining, period, clock_hz, clock_epoch;
+ unsigned cpu, sequence;
+ bool valid;
+};
+
+/*
+ * Accumulate active time only. A zero-event slice still contributes time.
+ * Estimate at most once per 10 ms of active time to bound switch overhead.
+ * The candidate is private and is not yet applied to a running counter.
+ */
+static inline void
+ibs_rate_sparse_add(struct ibs_rate_sparse *state, unsigned cpu,
+    uint64_t clock_hz, uint64_t clock_epoch, uint64_t period,
+    uint64_t elapsed, uint64_t events, uint32_t target_hz)
+{
+ uint64_t threshold, previous;
+
+ if (clock_hz == 0 || target_hz == 0 || period < IBS_FETCH_MIN_RATE ||
+     period > IBS_SAMPLE_MAX_PERIOD || (period & 15) != 0 || elapsed == 0) {
+  *state = (struct ibs_rate_sparse){0};
+  return;
+ }
+ if (!state->valid || state->cpu != cpu || state->clock_hz != clock_hz ||
+     state->clock_epoch != clock_epoch || state->period != period)
+  *state = (struct ibs_rate_sparse){ .cpu = cpu, .clock_hz = clock_hz,
+      .clock_epoch = clock_epoch, .period = period, .valid = true };
+ if (elapsed > UINT64_MAX - state->elapsed || events > UINT64_MAX - state->events) {
+  *state = (struct ibs_rate_sparse){0};
+  return;
+ }
+ state->elapsed += elapsed;
+ state->events += events;
+ threshold = clock_hz / 100;
+ if (threshold == 0) threshold = 1;
+ if (state->elapsed < threshold || state->events == 0)
+  return;
+ previous = state->candidate != 0 ? state->candidate : period;
+ state->candidate = ibs_rate_round(ibs_rate_adjust(previous, state->events,
+     state->elapsed, clock_hz, target_hz, IBS_FETCH_MIN_RATE,
+     IBS_SAMPLE_MAX_PERIOD), IBS_FETCH_MIN_RATE, IBS_SAMPLE_MAX_PERIOD);
+ state->events = state->elapsed = 0;
+}
+
 /* Saved with a target thread; a migration invalidates the clock on begin. */
 struct ibs_rate_thread_state {
  struct ibs_rate_active_clock clock;
  struct ibs_rate_interrupt interrupt;
+ struct ibs_rate_sparse sparse;
 };
 
 /* Linux perf resets an excessive remainder once it exceeds eight periods. */

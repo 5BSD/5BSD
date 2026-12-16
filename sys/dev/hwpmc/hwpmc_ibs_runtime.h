@@ -444,6 +444,8 @@ ibs_config_pmc(int cpu, int ri, struct pmc *pm)
 		ibs_pcpu[cpu]->pc_progress_preload[ri] = 0;
 		ibs_rate_active_reset(&ibs_pcpu[cpu]->pc_rate_clock[ri],
 		    &ibs_pcpu[cpu]->pc_rate_interrupt[ri]);
+		ibs_pcpu[cpu]->pc_rate_sparse[ri] = (struct ibs_rate_sparse){0};
+		ibs_pcpu[cpu]->pc_rate_slice[ri].valid = false;
 		ibs_pcpu[cpu]->pc_rate_observer[ri].valid = false;
 		ibs_pcpu[cpu]->pc_rate_tick_candidate[ri] = 0;
 		ibs_pcpu[cpu]->pc_rate_tick_rebase[ri] = false;
@@ -469,8 +471,32 @@ ibs_save_thread_extra(int cpu, int ri, struct pmc *pm, void *storage)
  if ((pm->pm_md.pm_ibs.ibs_flag & IBS_RATE_TRACK_INTERNAL) == 0)
   return;
  KASSERT(!pac->pc_rate_clock[ri].running, ("IBS rate clock still running"));
- state->clock = pac->pc_rate_clock[ri];
+ struct ibs_rate_sparse_slice *slice = &pac->pc_rate_slice[ri];
+ struct ibs_rate_active_clock *clock = &pac->pc_rate_clock[ri];
+ uint64_t remaining = pac->pc_soft_period[ri] != 0 ?
+     pac->pc_soft_remaining[ri] : pac->pc_remaining[ri];
+ uint64_t period = pac->pc_soft_period[ri] != 0 ?
+     pac->pc_soft_period[ri] : ibs_cpu_period(cpu, ri, pm);
+ unsigned stop_sequence = atomic_load_acq_int(&pac->pc_stop_seq[ri]);
+ if (slice->valid && clock->configured && clock->cpu == (unsigned)cpu &&
+     clock->clock_hz == slice->clock_hz && clock->clock_epoch == slice->clock_epoch &&
+     clock->elapsed > slice->elapsed && slice->cpu == (unsigned)cpu &&
+     slice->period == period && remaining <= slice->remaining &&
+     atomic_load_acq_int(&pac->pc_progress_seq[ri]) == slice->sequence &&
+     atomic_load_int(&pac->pc_stop_valid[ri]) == 0) {
+  ibs_rate_sparse_add(&pac->pc_rate_sparse[ri], cpu, slice->clock_hz,
+      slice->clock_epoch, period, clock->elapsed - slice->elapsed,
+      slice->remaining - remaining, pm->pm_md.pm_ibs.ibs_target_hz);
+ } else
+  pac->pc_rate_sparse[ri] = (struct ibs_rate_sparse){0};
+ /* An NMI may have retired a stopped sample during the calculation. */
+ if (atomic_load_int(&pac->pc_stop_valid[ri]) != 0 ||
+     atomic_load_acq_int(&pac->pc_stop_seq[ri]) != stop_sequence)
+  pac->pc_rate_sparse[ri] = (struct ibs_rate_sparse){0};
+ slice->valid = false;
+ state->clock = *clock;
  state->interrupt = pac->pc_rate_interrupt[ri];
+ state->sparse = pac->pc_rate_sparse[ri];
 }
 
 static void
@@ -484,6 +510,7 @@ ibs_restore_thread_extra(int cpu, int ri, struct pmc *pm, const void *storage)
  KASSERT(!state->clock.running, ("saved IBS rate clock still running"));
  pac->pc_rate_clock[ri] = state->clock;
  pac->pc_rate_interrupt[ri] = state->interrupt;
+ pac->pc_rate_sparse[ri] = state->sparse;
 }
 
 /* Called only after the PMC's running and queued references are gone. */
@@ -573,16 +600,35 @@ ibs_rate_clock_snapshot(uint64_t *frequency, uint64_t *epoch, uint64_t *now)
 static void
 ibs_rate_clock_begin(struct ibs_cpu *pac, int ri, struct pmc *pm, unsigned cpu)
 {
- uint64_t frequency, epoch, now;
+ uint64_t frequency = 0, epoch = 0, now;
 
  if ((pm->pm_md.pm_ibs.ibs_flag & IBS_RATE_TRACK_INTERNAL) == 0 ||
      pm->pm_md.pm_ibs.ibs_target_hz == 0)
   return;
- if (!ibs_rate_clock_snapshot(&frequency, &epoch, &now))
+ if (!ibs_rate_clock_snapshot(&frequency, &epoch, &now)) {
   ibs_rate_active_reset(&pac->pc_rate_clock[ri], &pac->pc_rate_interrupt[ri]);
- else
-  (void)ibs_rate_active_begin(&pac->pc_rate_clock[ri], &pac->pc_rate_interrupt[ri],
+  pac->pc_rate_sparse[ri] = (struct ibs_rate_sparse){0};
+ } else {
+  struct ibs_rate_active_clock *clock = &pac->pc_rate_clock[ri];
+  if (clock->running || (!clock->configured && pac->pc_rate_sparse[ri].valid) ||
+      (clock->configured &&
+      (clock->cpu != cpu || clock->clock_hz != frequency ||
+      clock->clock_epoch != epoch || now < clock->last_wall)))
+   pac->pc_rate_sparse[ri] = (struct ibs_rate_sparse){0};
+  (void)ibs_rate_active_begin(clock, &pac->pc_rate_interrupt[ri],
       cpu, now, frequency, epoch);
+ }
+ /* A completion or ambiguous stop invalidates this start snapshot. */
+ pac->pc_rate_slice[ri] = (struct ibs_rate_sparse_slice){
+     .elapsed = pac->pc_rate_clock[ri].elapsed,
+     .remaining = pac->pc_soft_period[ri] != 0 ? pac->pc_soft_remaining[ri] :
+         pac->pc_remaining[ri],
+     .period = pac->pc_soft_period[ri] != 0 ? pac->pc_soft_period[ri] :
+         ibs_cpu_period(cpu, ri, pm),
+     .clock_hz = frequency, .clock_epoch = epoch, .cpu = cpu,
+     .sequence = atomic_load_acq_int(&pac->pc_progress_seq[ri]),
+     .valid = pac->pc_rate_clock[ri].running && ibs_rate_tick_eligible(pm, ri)
+ };
 }
 
 static void
@@ -723,8 +769,11 @@ ibs_stop_pmc_impl(int cpu __diagused, int ri, struct pmc *pm, bool in_intr)
 	if ((ibs_features & CPUID_IBSID_IBSDIS) != 0) {
 		wrmsr(msr2, pm->pm_md.pm_ibs.ibs_ctl2 | disable);
 		config = rdmsr(msr);
-		if (!in_intr && (config & valid) != 0)
+		if (!in_intr && (config & valid) != 0) {
+			if ((pm->pm_md.pm_ibs.ibs_flag & IBS_RATE_TRACK_INTERNAL) != 0)
+				pac->pc_rate_slice[ri].valid = false;
 			pmc_sample_stop_gap_mark(pm, cpu);
+		}
 		if (!in_intr)
 			ibs_save_remaining(pac, ri, ibs_remaining(ri, config));
 		else if (pac->pc_soft_period[ri] == 0)
@@ -736,8 +785,11 @@ ibs_stop_pmc_impl(int cpu __diagused, int ri, struct pmc *pm, bool in_intr)
 		/* Publish before disabling: clearing ENABLE can generate an NMI. */
 		atomic_store_int(&pac->pc_stop_pending[ri], 1);
 		config = rdmsr(msr);
-		if (!in_intr && (config & valid) != 0)
+		if (!in_intr && (config & valid) != 0) {
+			if ((pm->pm_md.pm_ibs.ibs_flag & IBS_RATE_TRACK_INTERNAL) != 0)
+				pac->pc_rate_slice[ri].valid = false;
 			pmc_sample_stop_gap_mark(pm, cpu);
+		}
 		if (!in_intr)
 			ibs_save_remaining(pac, ri, ibs_remaining(ri, config));
 		else if (pac->pc_soft_period[ri] == 0)

@@ -139,6 +139,8 @@ struct ibs_cpu {
 	uint64_t	pc_progress_epoch[IBS_NPMCS];
 	struct ibs_rate_interrupt pc_rate_interrupt[IBS_NPMCS];
 	struct ibs_rate_active_clock pc_rate_clock[IBS_NPMCS];
+	struct ibs_rate_sparse pc_rate_sparse[IBS_NPMCS];
+	struct ibs_rate_sparse_slice pc_rate_slice[IBS_NPMCS];
 	struct ibs_rate_observer pc_rate_observer[IBS_NPMCS];
 	struct ibs_rate_proposal pc_rate_proposal[IBS_NPMCS];
 	uint64_t	pc_rate_tick_candidate[IBS_NPMCS];

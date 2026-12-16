@@ -50,6 +50,8 @@ struct ibs_cpu {
  uint64_t pc_progress_epoch[IBS_NPMCS];
  struct ibs_rate_interrupt pc_rate_interrupt[IBS_NPMCS];
  struct ibs_rate_active_clock pc_rate_clock[IBS_NPMCS];
+ struct ibs_rate_sparse pc_rate_sparse[IBS_NPMCS];
+ struct ibs_rate_sparse_slice pc_rate_slice[IBS_NPMCS];
  struct ibs_rate_observer pc_rate_observer[IBS_NPMCS];
  struct ibs_rate_proposal pc_rate_proposal[IBS_NPMCS];
  uint64_t pc_rate_tick_candidate[IBS_NPMCS];
@@ -73,7 +75,7 @@ static unsigned writes, enqueues, rejected, delay_us, delay_calls;
 static unsigned write_attempts, inject_at, inject_unit, hook_calls;
 static bool inject_after, inject_valid, inject_timeout_read, inject_progress_read;
 static bool inject_rate_publish, inject_rebase_before_stop, inject_rebase_after_stop, inject_rebase_during_write;
-static unsigned inject_rate_publish_skip;
+static unsigned inject_rate_publish_skip, inject_sparse_stop_read;
 static struct pmc *last_sample_pmc;
 static uint64_t expected_sample_weight;
 static void mock_interrupt(void);
@@ -147,6 +149,9 @@ static void mock_atomic_store_int(unsigned *p, unsigned value)
 #define atomic_store_int(p, v) mock_atomic_store_int((p), (v))
 static unsigned mock_atomic_load_int(unsigned *p)
 {
+ if (inject_sparse_stop_read && p == &cpu_state.pc_stop_valid[inject_unit] &&
+     --inject_sparse_stop_read == 0)
+  mock_interrupt();
  if (inject_rebase_after_stop && p == &cpu_state.pc_stop_valid[inject_unit] &&
      cpu_state.pc_status[inject_unit] == 3) {
   inject_rebase_after_stop = false;
@@ -345,6 +350,7 @@ static void reset(struct pmc *pm)
  pm->pm_md.pm_ibs.ibs_ctl = 0x1000;
  writes = enqueues = rejected = delay_us = delay_calls = 0; queue_error = 0;
  write_attempts = inject_at = hook_calls = 0; inject_unit = IBS_PMC_FETCH;
+ inject_sparse_stop_read = 0;
  inject_after = inject_valid = inject_timeout_read = inject_progress_read = false;
  inject_rate_publish = inject_rebase_before_stop = inject_rebase_after_stop = inject_rebase_during_write = false; inject_rate_publish_skip = 0; last_sample_pmc = NULL;
  expected_sample_weight = 0;
@@ -2348,6 +2354,103 @@ rate_alternating_threads_test(void)
  }
 }
 
+static void
+rate_sparse_accounting_test(void)
+{
+ struct ibs_rate_sparse state = {0};
+ const uint64_t base = 8388608;
+ for (unsigned i = 0; i < 9; i++)
+  ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1000000, 16000, 10);
+ assert(state.valid && state.candidate == 0 && state.events == 144000);
+ ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1000000, 16000, 10);
+ assert(state.candidate != 0 && state.candidate < base && state.events == 0);
+ /* Zero-event time contributes until a later event completes a window. */
+ uint64_t first = state.candidate;
+ ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 10000000, 0, 10);
+ assert(state.candidate == first && state.elapsed == 10000000);
+ ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1, 16, 10);
+ assert(state.candidate < first && state.elapsed == 0);
+ /* Migration, calibration or period changes discard old windows. */
+ ibs_rate_sparse_add(&state, 1, 1000000000, 2, base, 1, 16, 10);
+ assert(state.valid && state.cpu == 1 && state.candidate == 0 && state.events == 16);
+ ibs_rate_sparse_add(&state, 1, 1000000000, 4, base, 1, 32, 10);
+ assert(state.clock_epoch == 4 && state.events == 32);
+ ibs_rate_sparse_add(&state, 1, 1000000000, 4, base + 16, 1, 48, 10);
+ assert(state.period == base + 16 && state.events == 48);
+ state.elapsed = UINT64_MAX;
+ ibs_rate_sparse_add(&state, 1, 1000000000, 4, base + 16, 1, 1, 10);
+ assert(!state.valid);
+}
+
+static void
+rate_sparse_switch_test(void)
+{
+ struct pmc pm;
+ struct ibs_rate_thread_state history[2];
+ pmc_value_t remaining[2], period[2], next[2];
+ uint64_t ctl, mask, count, increment;
+
+ for (int unit = IBS_PMC_FETCH; unit <= IBS_PMC_OP; unit++) {
+  reset(&pm); ibs_features = CPUID_IBSID_RDWROPCNT;
+  pm.pm_md.pm_ibs.ibs_flag = IBS_RATE_TRACK_INTERNAL;
+  pm.pm_md.pm_ibs.ibs_target_hz = 10;
+  memset(history, 0, sizeof(history));
+  remaining[0] = remaining[1] = period[0] = period[1] = 8388608;
+  next[0] = next[1] = 0;
+  ctl = unit == IBS_PMC_FETCH ? IBS_FETCH_CTL : IBS_OP_CTL;
+  mask = unit == IBS_PMC_FETCH ? IBS_FETCH_CTL_CURCNTMASK : IBS_OP_CTL_CURCNTMASK;
+  for (unsigned round = 0; round < 12; round++) {
+   for (unsigned thread = 0; thread < 2; thread++) {
+    assert(ibs_config_pmc(0, unit, &pm) == 0);
+    ibs_restore_thread_extra(0, unit, &pm, &history[thread]);
+    assert(ibs_write_sampling_state(0, unit, &pm, remaining[thread],
+        period[thread], next[thread]) == 0);
+    assert(ibs_start_pmc(0, unit, &pm) == 0);
+    count = unit == IBS_PMC_FETCH ? IBS_FETCH_CTL_TO_COUNT(regs[ctl - IBS_FETCH_CTL]) :
+        IBS_OP_CTL_TO_COUNT(regs[ctl - IBS_FETCH_CTL]);
+    increment = thread == 0 ? 16000 : 160;
+    regs[ctl - IBS_FETCH_CTL] = (regs[ctl - IBS_FETCH_CTL] & ~mask) |
+        (unit == IBS_PMC_FETCH ? IBS_FETCH_COUNT_TO_CTL(count + increment) :
+         IBS_OP_COUNT_TO_CTL(count + increment));
+    mock_tsc += 1000000; /* 1 ms active, less than the 10 ms observation window. */
+    assert(ibs_stop_pmc(0, unit, &pm) == 0);
+    assert(ibs_read_sampling_state(0, unit, &pm, &remaining[thread],
+        &period[thread], &next[thread]) == 0);
+    ibs_save_thread_extra(0, unit, &pm, &history[thread]);
+    assert(ibs_config_pmc(0, unit, NULL) == 0);
+    mock_tsc += 10000000;
+   }
+  }
+  assert(enqueues == 0);
+  assert(history[0].sparse.candidate > history[1].sparse.candidate);
+  assert(history[1].sparse.candidate >= IBS_FETCH_MIN_RATE);
+  assert(history[0].sparse.candidate < period[0]);
+  /* A completion during a run makes the complete slice unmeasurable. */
+  assert(ibs_config_pmc(0, unit, &pm) == 0);
+  ibs_restore_thread_extra(0, unit, &pm, &history[0]);
+  assert(ibs_write_sampling_state(0, unit, &pm, remaining[0], period[0], next[0]) == 0);
+  assert(ibs_start_pmc(0, unit, &pm) == 0);
+  cpu_state.pc_progress_seq[unit] += 2;
+  mock_tsc += 1000000;
+  assert(ibs_stop_pmc(0, unit, &pm) == 0);
+  ibs_save_thread_extra(0, unit, &pm, &history[0]);
+  assert(!history[0].sparse.valid);
+  assert(ibs_config_pmc(0, unit, NULL) == 0);
+  /* A stopped completion during handoff invalidates an otherwise good slice. */
+  assert(ibs_config_pmc(0, unit, &pm) == 0);
+  ibs_restore_thread_extra(0, unit, &pm, &history[1]);
+  assert(ibs_write_sampling_state(0, unit, &pm, remaining[1], period[1], next[1]) == 0);
+  assert(ibs_start_pmc(0, unit, &pm) == 0);
+  mock_tsc += 1000000;
+  assert(ibs_stop_pmc(0, unit, &pm) == 0);
+  inject_unit = unit; inject_valid = true; inject_sparse_stop_read = 2;
+  ibs_save_thread_extra(0, unit, &pm, &history[1]);
+  assert(inject_sparse_stop_read == 0 && !history[1].sparse.valid);
+  inject_valid = false;
+  assert(ibs_config_pmc(0, unit, NULL) == 0);
+ }
+}
+
 static void rate_active_clock_test(void)
 {
  struct ibs_rate_active_clock clock[2] = {{0}, {0}};
@@ -2647,6 +2750,8 @@ int main(void)
  rate_rebase_policy_test();
  rate_thread_handoff_test();
  rate_alternating_threads_test();
+ rate_sparse_accounting_test();
+ rate_sparse_switch_test();
  rate_active_clock_test();
  rate_interrupt_test();
  rate_observer_test();
