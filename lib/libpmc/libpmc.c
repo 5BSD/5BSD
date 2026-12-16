@@ -723,6 +723,27 @@ k8_allocate_pmc(enum pmc_event pe, char *ctrspec,
 	return (0);
 }
 
+/* Parse a decimal target without accepting signs, whitespace or overflow. */
+static int
+ibs_allocate_frequency(const char *value, struct pmc_op_pmcallocate *config)
+{
+ uint32_t frequency = 0;
+
+ if (*value == 0 || (config->pm_md.pm_ibs.ibs_flag & IBS_FLAG_FREQUENCY) != 0)
+  return (-1);
+ for (; *value != 0; value++) {
+  if (*value < '0' || *value > '9' ||
+      frequency > (IBS_FREQUENCY_MAX - (unsigned)(*value - '0')) / 10)
+   return (-1);
+  frequency = frequency * 10 + (*value - '0');
+ }
+ if (frequency == 0)
+  return (-1);
+ config->pm_md.pm_ibs.ibs_flag |= IBS_FLAG_FREQUENCY;
+ config->pm_md.pm_ibs.ibs_target_hz = frequency;
+ return (0);
+}
+
 static int
 ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
     struct pmc_op_pmcallocate *pmc_config)
@@ -777,6 +798,9 @@ ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
 		while ((p = strsep(&ctrspec, ",")) != NULL) {
 			if (KWMATCH(p, "swfilt")) {
 				/* Already parsed above. */
+			} else if (KWPREFIXMATCH(p, "freq=")) {
+				if (ibs_allocate_frequency(p + 5, pmc_config) != 0)
+					return (-1);
 			} else if (KWMATCH(p, "l3miss")) {
 				if ((ibs_features & CPUID_IBSID_ZEN4IBSEXTENSIONS) == 0)
 					return (-1);
@@ -833,6 +857,10 @@ ibs_allocate_pmc(enum pmc_event pe, char *ctrspec,
 		while ((p = strsep(&ctrspec, ",")) != NULL) {
 			if (KWMATCH(p, "swfilt")) {
 				/* Already parsed above. */
+			} else if (KWPREFIXMATCH(p, "freq=")) {
+				if (ibs_allocate_frequency(p + 5, pmc_config) != 0 ||
+				    (ibs_features & CPUID_IBSID_RDWROPCNT) == 0)
+					return (-1);
 			} else if (KWMATCH(p, "l3miss")) {
 				if ((ibs_features & CPUID_IBSID_ZEN4IBSEXTENSIONS) == 0)
 					return (-1);

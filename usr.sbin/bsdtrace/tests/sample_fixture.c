@@ -22,7 +22,7 @@ static int options_test(void)
  const unsigned modern = base | CPUID_IBSID_OPCNT | CPUID_IBSID_OPCNTEXT |
      CPUID_IBSID_ZEN4IBSEXTENSIONS | CPUID_IBSID_IBSLOADLATENCYFILT |
      CPUID_IBSID_FETCHLATFILTERING | CPUID_IBSID_ADDRBIT63FILTERING |
-     CPUID_IBSID_STRMSTANDRMTSOCKET | CPUID_IBSID_IBSDIS;
+     CPUID_IBSID_STRMSTANDRMTSOCKET | CPUID_IBSID_IBSDIS | CPUID_IBSID_RDWROPCNT;
  struct sample_options o = { .backend = "ibs-op", .period = 65536 };
  char event[SAMPLE_EVENT_SIZE];
  const char *error;
@@ -82,7 +82,12 @@ static int options_test(void)
  o.streaming_stores = true; BAD(base, "streaming store"); OK(modern);
  CHECK(strstr(event, ",streamstore") != NULL); o.streaming_stores = false;
  o.event = "cycles"; BAD(modern, "requires lbr"); o.event = NULL;
- o.backend = "ibs-fetch"; OK(base); CHECK(!strcmp(event, "ibs-fetch,randomize"));
+ o.frequency = 100; BAD(base, "readable current counter");
+ OK(modern); CHECK(strstr(event, ",freq=100") != NULL);
+ o.frequency = IBS_FREQUENCY_MAX + 1; BAD(modern, "frequency exceeds");
+ o.frequency = 100; o.backend = "ibs-fetch"; OK(base);
+ CHECK(strstr(event, ",freq=100") != NULL);
+ o.frequency = 0; OK(base); CHECK(!strcmp(event, "ibs-fetch,randomize"));
  o.period = 1048560; OK(base); o.period = 1048576; OK(base); OK(modern); o.period = 65536;
  o.randomize = "off"; OK(base); CHECK(!strcmp(event, "ibs-fetch"));
  o.randomize = "invalid"; BAD(base, "randomize must"); o.randomize = "on";
@@ -93,6 +98,7 @@ static int options_test(void)
  o.fetch_latency = 2048; BAD(modern, "1920"); o.fetch_latency = 0;
  o.count_mode = "ops"; BAD(modern, "require ibs-op"); o.count_mode = NULL;
  o.backend = "lbr"; BAD(modern, "require ibs-fetch"); o.randomize = NULL;
+ o.frequency = 100; BAD(modern, "frequency requires IBS"); o.frequency = 0;
  OK(0); CHECK(!strcmp(event, "k8-fr-retired-taken-branches,usr"));
  CHECK(sample_event(&o, modern, 3, event) != NULL);
  o.event = "cycles"; OK(0); CHECK(!strcmp(event, "k8-bu-cpu-clk-unhalted,usr"));

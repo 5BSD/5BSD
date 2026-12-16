@@ -58,6 +58,11 @@
 #define	IBS_RESTART_WAIT_US	50 /* Pending IbsDis sample at restart */
 #define	IBS_NMI_CREDIT_MAX	2  /* Max owed IBS NMIs per CPU */
 
+/* Preserve the size of the machine-dependent allocation union. */
+_Static_assert(sizeof(struct pmc_md_ibs_op_pmcallocate) <=
+    sizeof(((struct pmc_op_pmcallocate *)0)->pm_md),
+    "IBS allocation extension exceeds existing union");
+
 /* AMD IBS PMCs */
 struct ibs_descr {
 	struct pmc_descr pm_descr;  /* "base class" */
@@ -90,6 +95,8 @@ SYSCTL_UINT(_kern_hwpmc, OID_AUTO, ibs_max_samples_per_tick, CTLFLAG_RDTUN,
     "Maximum IBS interrupts per unit per CPU per tick (zero treated as one)");
 SYSCTL_ULONG(_kern_hwpmc, OID_AUTO, ibs_throttles, CTLFLAG_RD,
     &ibs_throttles, 0, "IBS interrupt-rate throttle transitions");
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, ibs_frequency_version, CTLFLAG_RD,
+    (int *)NULL, 1, "Adaptive IBS frequency allocation ABI version");
 #ifdef __amd64__
 #define IBS_SOFTWARE_FILTER_SUPPORTED 1
 #else
@@ -333,7 +340,8 @@ static int
 ibs_allocate_pmc(int cpu __unused, int ri, struct pmc *pm,
     const struct pmc_op_pmcallocate *a)
 {
-	uint64_t caps, config, config2;
+	uint64_t caps, config, config2, clock_hz, clock_epoch;
+	bool clock_ready;
 	int error;
 
 	KASSERT(ri >= 0 && ri < IBS_NPMCS,
@@ -349,8 +357,14 @@ ibs_allocate_pmc(int cpu __unused, int ri, struct pmc *pm,
 	    PMC_MPIDX_FETCH_MAX : PMC_MPIDX_OP_MAX))
 		return (EXTERROR(EOPNOTSUPP, "hwpmc callchaindepth too small for IBS"));
 
-	if ((a->pm_md.pm_ibs.ibs_flag & ~IBS_FLAG_SW_FILTER) != 0)
-		return (EINVAL);
+	clock_ready = false;
+	if ((a->pm_md.pm_ibs.ibs_flag & IBS_FLAG_FREQUENCY) != 0)
+		clock_ready = tsc_frequency_snapshot(&clock_hz, &clock_epoch);
+	error = ibs_frequency_validate(a->pm_md.pm_ibs.ibs_flag,
+	    a->pm_md.pm_ibs.ibs_target_hz, ri, ibs_features,
+	    tsc_is_invariant != 0, clock_ready);
+	if (error != 0)
+		return (error);
 	if ((a->pm_md.pm_ibs.ibs_flag & IBS_FLAG_SW_FILTER) != 0) {
 		/* Address bit 63 distinguishes domains only in the amd64 ABI. */
 		if (!IBS_SOFTWARE_FILTER_SUPPORTED)
@@ -362,6 +376,12 @@ ibs_allocate_pmc(int cpu __unused, int ri, struct pmc *pm,
 	}
 	pm->pm_md.pm_ibs.ibs_flag = a->pm_md.pm_ibs.ibs_flag;
 	pm->pm_md.pm_ibs.ibs_target_hz = 0;
+	pm->pm_md.pm_ibs.ibs_min_period = MAX((uint64_t)IBS_FETCH_MIN_RATE,
+	    roundup2((uint64_t)pmc_get_mincount(), 16));
+	if ((a->pm_md.pm_ibs.ibs_flag & IBS_FLAG_FREQUENCY) != 0) {
+		pm->pm_md.pm_ibs.ibs_flag |= IBS_RATE_TRACK_INTERNAL;
+		pm->pm_md.pm_ibs.ibs_target_hz = a->pm_md.pm_ibs.ibs_target_hz;
+	}
 	caps = pm->pm_caps;
 
 	PMCDBG2(MDP, ALL, 1, "ibs-allocate ri=%d caps=0x%x", ri, caps);

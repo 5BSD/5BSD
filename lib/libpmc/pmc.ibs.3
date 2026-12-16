@@ -86,6 +86,15 @@ or a count that the kernel minimum-count policy would change.
 Long periods are accumulated over multiple hardware overflows, with a sample
 emitted only when the full software period completes.
 Intermediate interrupts still count against the IBS interrupt budget.
+The optional event modifier
+.Cm freq= Ns Ar hz
+requests an adaptive target between 1 and 100000 samples per second;
+the allocation count supplies the initial period.
+This is a target rather than a guarantee of delivered samples.
+The kernel sampling minimum at allocation remains the lower period bound.
+A matching kernel and invariant calibrated TSC are required; IBS Op also
+requires a readable and writable current counter.
+The kernel rejects unsupported requests.
 The hardware maximum is 1048560 for Fetch and older Op counters, or 134217712
 for extended Op counters.
 Choose a supported multiple of 16 no smaller than

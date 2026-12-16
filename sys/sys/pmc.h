@@ -1318,6 +1318,7 @@ MALLOC_DECLARE(M_PMC);
 struct pmc_mdep *pmc_md_initialize(void);	/* MD init function */
 void	pmc_md_finalize(struct pmc_mdep *_md);	/* MD fini function */
 int	pmc_getrowdisp(int _ri);
+unsigned pmc_get_mincount(void);
 unsigned pmc_multipart_capacity(void);
 int	pmc_process_interrupt_mp(int _ring, struct pmc *_pm,
     struct trapframe *_tf, struct pmc_multipart *mp);

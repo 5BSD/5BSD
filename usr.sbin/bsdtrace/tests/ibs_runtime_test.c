@@ -23,7 +23,7 @@ struct pmc {
  LIST_HEAD(, pmc_target) pm_targets;
  uint64_t pm_caps;
  struct { struct { uint32_t ibs_flag, ibs_type; uint64_t ibs_ctl, ibs_ctl2;
-     uint32_t ibs_target_hz; } pm_ibs; } pm_md;
+     uint32_t ibs_target_hz; uint64_t ibs_min_period; } pm_ibs; } pm_md;
  struct { int pps_stalled, pps_cpustate; uint64_t pps_rate_throttles; unsigned gap; } pm_pcpu_state[2];
 };
 static void pmc_sample_stop_gap_mark(struct pmc *pm, unsigned cpu)
@@ -2362,7 +2362,7 @@ rate_sparse_consume_test(void)
 
  for (int unit = IBS_PMC_FETCH; unit <= IBS_PMC_OP; unit++) {
   for (int dis = 0; dis < 2; dis++) {
-   for (int scenario = 0; scenario < 7; scenario++) {
+   for (int scenario = 0; scenario < 8; scenario++) {
     reset(&pm);
     ibs_features = CPUID_IBSID_RDWROPCNT | (dis ? CPUID_IBSID_IBSDIS : 0);
     ibs_fetch_ctl2_supported = ibs_op_ctl2_supported = dis;
@@ -2388,6 +2388,7 @@ rate_sparse_consume_test(void)
      cpu_state.pc_stop_owner[unit] = (uintptr_t)&pm;
     }
     if (scenario == 6) cpu_state.pc_rate_sparse[unit].candidate = original;
+    if (scenario == 7) pm.pm_md.pm_ibs.ibs_min_period = 131072;
     assert(ibs_start_pmc(0, unit, &pm) == 0);
     if (scenario == 0) {
      assert(cpu_state.pc_soft_period[unit] == 98320);
@@ -2474,25 +2475,25 @@ rate_sparse_accounting_test(void)
  struct ibs_rate_sparse state = {0};
  const uint64_t base = 8388608;
  for (unsigned i = 0; i < 9; i++)
-  ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1000000, 16000, 10);
+  ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1000000, 16000, 10, IBS_FETCH_MIN_RATE);
  assert(state.valid && state.candidate == 0 && state.events == 144000);
- ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1000000, 16000, 10);
+ ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1000000, 16000, 10, IBS_FETCH_MIN_RATE);
  assert(state.candidate != 0 && state.candidate < base && state.events == 0);
  /* Zero-event time contributes until a later event completes a window. */
  uint64_t first = state.candidate;
- ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 10000000, 0, 10);
+ ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 10000000, 0, 10, IBS_FETCH_MIN_RATE);
  assert(state.candidate == first && state.elapsed == 10000000);
- ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1, 16, 10);
+ ibs_rate_sparse_add(&state, 0, 1000000000, 2, base, 1, 16, 10, IBS_FETCH_MIN_RATE);
  assert(state.candidate < first && state.elapsed == 0);
  /* Migration, calibration or period changes discard old windows. */
- ibs_rate_sparse_add(&state, 1, 1000000000, 2, base, 1, 16, 10);
+ ibs_rate_sparse_add(&state, 1, 1000000000, 2, base, 1, 16, 10, IBS_FETCH_MIN_RATE);
  assert(state.valid && state.cpu == 1 && state.candidate == 0 && state.events == 16);
- ibs_rate_sparse_add(&state, 1, 1000000000, 4, base, 1, 32, 10);
+ ibs_rate_sparse_add(&state, 1, 1000000000, 4, base, 1, 32, 10, IBS_FETCH_MIN_RATE);
  assert(state.clock_epoch == 4 && state.events == 32);
- ibs_rate_sparse_add(&state, 1, 1000000000, 4, base + 16, 1, 48, 10);
+ ibs_rate_sparse_add(&state, 1, 1000000000, 4, base + 16, 1, 48, 10, IBS_FETCH_MIN_RATE);
  assert(state.period == base + 16 && state.events == 48);
  state.elapsed = UINT64_MAX;
- ibs_rate_sparse_add(&state, 1, 1000000000, 4, base + 16, 1, 1, 10);
+ ibs_rate_sparse_add(&state, 1, 1000000000, 4, base + 16, 1, 1, 10, IBS_FETCH_MIN_RATE);
  assert(!state.valid);
 }
 
@@ -2563,6 +2564,29 @@ rate_sparse_switch_test(void)
   inject_valid = false;
   assert(ibs_config_pmc(0, unit, NULL) == 0);
  }
+}
+
+static void
+rate_allocation_policy_test(void)
+{
+ /* Old callers did not initialize union padding; the flag gates the field. */
+ assert(ibs_frequency_validate(0, UINT32_MAX, IBS_PMC_FETCH, 0, false, false) == 0);
+ assert(ibs_frequency_validate(IBS_FLAG_FREQUENCY, 0, IBS_PMC_FETCH, 0, true, true) == EINVAL);
+ assert(ibs_frequency_validate(IBS_FLAG_FREQUENCY, IBS_FREQUENCY_MAX + 1,
+     IBS_PMC_FETCH, 0, true, true) == EINVAL);
+ assert(ibs_frequency_validate(IBS_RATE_TRACK_INTERNAL, 100, IBS_PMC_FETCH, 0, true, true) == EINVAL);
+ assert(ibs_frequency_validate(IBS_FLAG_FREQUENCY, 100, IBS_PMC_FETCH, 0, false, true) == EOPNOTSUPP);
+ assert(ibs_frequency_validate(IBS_FLAG_FREQUENCY, 100, IBS_PMC_FETCH, 0, true, false) == EOPNOTSUPP);
+ assert(ibs_frequency_validate(IBS_FLAG_FREQUENCY, 100, IBS_PMC_OP, 0, true, true) == EOPNOTSUPP);
+ assert(ibs_frequency_validate(IBS_FLAG_FREQUENCY | IBS_FLAG_SW_FILTER, 100,
+     IBS_PMC_OP, CPUID_IBSID_RDWROPCNT, true, true) == 0);
+ assert(ibs_frequency_validate(IBS_FLAG_FREQUENCY, IBS_FREQUENCY_MAX,
+     IBS_PMC_FETCH, 0, true, true) == 0);
+ struct ibs_rate_sparse state = {0};
+ for (unsigned i = 0; i < 100; i++)
+  ibs_rate_sparse_add(&state, 0, 1000000000, 1, 262144, 10000000,
+      16, 1000, 131072);
+ assert(state.candidate == 131072);
 }
 
 static void rate_active_clock_test(void)
@@ -2867,6 +2891,7 @@ int main(void)
  rate_sparse_consume_test();
  rate_sparse_repeated_switch_test();
  rate_sparse_accounting_test();
+ rate_allocation_policy_test();
  rate_sparse_switch_test();
  rate_active_clock_test();
  rate_interrupt_test();

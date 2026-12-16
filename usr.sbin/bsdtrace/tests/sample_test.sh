@@ -225,6 +225,10 @@ amd_cli_head() { atf_set descr "Sampling help, selection, and capability output"
 amd_cli_body()
 {
     atf_check -e match:'ibs-op\|ibs-fetch\|lbr' bsdtrace sample -h
+    atf_check -s exit:1 -e match:'invalid frequency' \
+        bsdtrace sample -b ibs-fetch --frequency 0 --dry-run -p 1
+    atf_check -s exit:1 -e match:'frequency requires IBS' \
+        bsdtrace sample -b lbr --frequency 1000 --dry-run -p 1
     atf_check -s exit:1 -e match:'unknown sample backend' \
         bsdtrace sample -b invalid -p 1
     atf_check -s exit:1 -e match:'invalid duration' \
@@ -233,7 +237,9 @@ amd_cli_body()
         bsdtrace sample -b ibs-op -p 1 -- true
     atf_check -o match:'"amd_sampling"' -o match:'"kernel_lbr_depth"' \
         -o match:'"kernel_ibs_class":(null|true|false)' \
-        -o match:'"ibs_max_samples_per_tick":(null|[0-9]+)' bsdtrace list -f json
+        -o match:'"ibs_max_samples_per_tick":(null|[0-9]+)' \
+        -o match:'"ibs_frequency_version":(null|[0-9]+)' \
+        -o match:'"op_counter_read_write":(true|false)' bsdtrace list -f json
 }
 atf_test_case amd_options
 amd_options_head() { atf_set descr "AMD sample option ranges, combinations and synthetic CPU capabilities"; }
@@ -301,6 +307,9 @@ amd_dry_run_body()
             bsdtrace exec -b ibs-op -n --period 4294967296 -- true
     fi
     if grep -q '"ibs_fetch":true' capabilities.json; then
+        atf_check -o match:'event=ibs-fetch,freq=1000 period=65536' \
+            bsdtrace sample -b ibs-fetch --dry-run --randomize off \
+            --frequency 1000 -p 2147483647
         atf_check -o match:'event=ibs-fetch period=65536' \
             -o not-match:'randomize' \
             bsdtrace sample -b ibs-fetch --dry-run --randomize off -p 2147483647

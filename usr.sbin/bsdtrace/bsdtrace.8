@@ -368,6 +368,19 @@ All selected processes share the sampling counter configuration.
 The original process still determines capture lifetime; background descendants
 are left running when it exits.
 This is opt-in; Linux perf record instead enables inheritance by default.
+.It Fl -frequency Ar hz
+Request an adaptive IBS sample target from 1 through 100000 per second.
+The controller adjusts the software period based on observed active execution;
+filtering, scheduling, throttling and hardware limits can reduce the observed
+rate, so this is not a guarantee of delivered samples.
+.Fl n
+sets the initial period in this mode.
+The kernel sampling minimum at allocation remains the lower period bound.
+IBS Op requires a readable and writable Op current counter; automatic backend
+selection can use IBS Fetch when Op lacks that capability.
+Requires an invariant, calibrated TSC and a matching kernel advertising
+.Va kern.hwpmc.ibs_frequency_version .
+LBR frequency mode is not supported.
 .It Fl -callchain
 Record interrupt-context stack PCs with IBS or LBR samples.
 The stack describes the later interrupt context, which can differ from the
@@ -457,7 +470,6 @@ It does not check the running kernel, permissions, counter availability,
 or whether the target exists.
 .El
 .Pp
-Unlike Linux perf, this command does not provide adaptive frequency sampling.
 IBS and LBR are separate capture modes; IBS samples do not carry an LBR stack.
 .Pp
 .Fl o
@@ -490,7 +502,7 @@ The separate
 field records the software sampling period associated with the sample, in the
 same event units.
 It is captured before rearm; fixed-period capture currently uses the configured
-thread period.
+thread period; adaptive capture can change it between samples.
 It is unavailable for older records that do not carry it, or when recorded as
 zero, and is never inferred from MaxCnt.
 JSON represents available values as decimal strings and unavailable values as

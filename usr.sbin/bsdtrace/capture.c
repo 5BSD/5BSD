@@ -23,6 +23,7 @@ static const struct option capture_options[] = {
  {"branches", required_argument, NULL, 257},
  {"inherit", no_argument, NULL, 257},
  {"callchain", no_argument, NULL, 257},
+ {"frequency", required_argument, NULL, 257},
  {"cpu", required_argument, NULL, 257},
  {"dry-run", no_argument, NULL, 'n'},
  {"help", no_argument, NULL, 'h'},
@@ -41,7 +42,7 @@ cmd_capture(int argc, char **argv, bool attach)
  char **args, **owned;
  size_t capacity = 16;
  int ch, index, count = 1, allocated = 0, unsupported = 0, rc, decoded;
- bool dry = false, help = false, sampling, software_filter = false;
+ bool dry = false, help = false, sampling, software_filter = false, frequency = false;
  int log_fd = -1;
  unsigned allowed = SAMPLE_BACKEND_ALL;
 
@@ -65,6 +66,7 @@ cmd_capture(int argc, char **argv, bool attach)
   case 257:
    if (!strcmp(capture_options[index].name, "privilege")) privilege = optarg;
    if (!strcmp(capture_options[index].name, "software-filter")) software_filter = true;
+   if (!strcmp(capture_options[index].name, "frequency")) frequency = true;
    if (!strcmp(capture_options[index].name, "count-mode") ||
        !strcmp(capture_options[index].name, "load-latency") ||
        !strcmp(capture_options[index].name, "streaming-stores"))
@@ -76,7 +78,8 @@ cmd_capture(int argc, char **argv, bool attach)
        !strcmp(capture_options[index].name, "event"))
     allowed &= SAMPLE_BACKEND_LBR;
    else if (!strcmp(capture_options[index].name, "l3-miss") ||
-       !strcmp(capture_options[index].name, "software-filter"))
+       !strcmp(capture_options[index].name, "software-filter") ||
+       !strcmp(capture_options[index].name, "frequency"))
     allowed &= SAMPLE_BACKEND_IBS;
    if (asprintf(&owned[allocated], "--%s", capture_options[index].name) < 0)
     err(1, "capture option");
@@ -138,7 +141,7 @@ cmd_capture(int argc, char **argv, bool attach)
     allowed &= period_allowed;
   }
  }
- if (backend == NULL) backend = sample_default_backend(allowed, privilege, software_filter, dry);
+ if (backend == NULL) backend = sample_default_backend(allowed, privilege, software_filter, dry, frequency);
  if (backend == NULL) {
   warnx(dry ? "CPU does not advertise a compatible AMD backend" :
       "no compatible AMD backend is available from the CPU and running driver; check bsdtrace list");

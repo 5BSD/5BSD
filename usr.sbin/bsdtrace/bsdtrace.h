@@ -24,7 +24,7 @@
 
 int cmd_capture(int, char **, bool);
 bool sample_is_amd(void);
-const char *sample_default_backend(unsigned, const char *, bool, bool);
+const char *sample_default_backend(unsigned, const char *, bool, bool, bool);
 
 /*
  * PT backend per-CPU configuration.

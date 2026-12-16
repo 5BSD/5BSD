@@ -99,12 +99,14 @@ sample_kernel_ibs_class(void)
 /* A dry run validates CPU/options without requiring a loaded driver. */
 const char *
 sample_default_backend(unsigned allowed, const char *privilege,
-    bool software_filter, bool dry_run)
+    bool software_filter, bool dry_run, bool frequency)
 {
  unsigned ibs, lbr, depth;
  size_t size;
 
  ibs = sample_cpuid(0x8000001b, 0);
+ if (frequency && (ibs & CPUID_IBSID_RDWROPCNT) == 0)
+  allowed &= ~SAMPLE_BACKEND_OP;
  lbr = sample_lbr_cpuid();
  if (!dry_run) {
   if ((allowed & SAMPLE_BACKEND_IBS) != 0 && sample_kernel_ibs_class() == 0)
@@ -146,6 +148,9 @@ sample_driver_check(const struct sample_options *options, bool system_scope,
  if (lbr && system_scope &&
      (!sample_query_uint("kern.hwpmc.amd_lbr_system_version", &value) || value != 1))
   return ("running kernel lacks scheduler-safe AMD system LBR capture");
+ if (options->frequency &&
+     (!sample_query_uint("kern.hwpmc.ibs_frequency_version", &value) || value != 1))
+  return ("running kernel lacks adaptive IBS frequency support");
  if (options->software_filter &&
      (!sample_query_uint("kern.hwpmc.ibs_software_filter", &value) || value != 1))
   return ("running kernel lacks IBS software privilege filtering");
@@ -188,9 +193,9 @@ void
 sample_list(bool json)
 {
  unsigned ibs, lbr, depth, kernel_depth = 0, transport = 0, software_filter = 0;
- unsigned log_drain = 0, system_lbr = 0, ibs_budget = 0, sample_loss = 0;
+ unsigned log_drain = 0, system_lbr = 0, ibs_budget = 0, sample_loss = 0, frequency_version = 0;
  bool have_depth, have_system_lbr, have_transport, have_log_drain;
- bool have_sample_loss, have_software_filter, have_ibs_budget;
+ bool have_sample_loss, have_software_filter, have_ibs_budget, have_frequency;
  bool sample_known_bad, sample_known_good;
  int kernel_ibs;
 
@@ -205,6 +210,7 @@ sample_list(bool json)
  have_sample_loss = sample_query_uint("kern.hwpmc.sample_loss_version", &sample_loss);
  have_software_filter = sample_query_uint("kern.hwpmc.ibs_software_filter", &software_filter);
  have_ibs_budget = sample_query_uint("kern.hwpmc.ibs_max_samples_per_tick", &ibs_budget);
+ have_frequency = sample_query_uint("kern.hwpmc.ibs_frequency_version", &frequency_version);
  if (have_ibs_budget && ibs_budget == 0)
   ibs_budget = 1;
  sample_known_bad = (have_transport && transport != 1) ||
@@ -222,6 +228,9 @@ sample_list(bool json)
   printf(",\"kernel_ibs_class\":%s", kernel_ibs < 0 ? "null" :
       kernel_ibs ? "true" : "false");
   sample_json_uint("ibs_max_samples_per_tick", have_ibs_budget, ibs_budget);
+  sample_json_uint("ibs_frequency_version", have_frequency, frequency_version);
+  printf(",\"op_counter_read_write\":%s",
+      ibs & CPUID_IBSID_RDWROPCNT ? "true" : "false");
   printf(",\"op_count\":%s,\"op_max_period\":%u,"
       "\"l3_miss\":%s,\"load_latency\":%s,\"fetch_latency\":%s,"
       "\"hardware_privilege_filter\":%s,\"streaming_stores\":%s,\"software_filter_driver\":%s}",
@@ -253,6 +262,10 @@ sample_list(bool json)
   printf("  Software privilege filter driver: %s\n", !have_software_filter ?
       "unknown (hwpmc query unavailable)" : software_filter == 1 ?
       "available" : "requires updated hwpmc");
+  printf("  Frequency driver: %s\n", !have_frequency ? "unknown (hwpmc query unavailable)" :
+      frequency_version == 1 ? "available" : "unavailable in running kernel");
+  printf("  Op current counter read/write: %s\n",
+      ibs & CPUID_IBSID_RDWROPCNT ? "available" : "unavailable");
   if (have_ibs_budget)
    printf("  IBS interrupt budget: %u interrupts per unit/CPU per tick\n", ibs_budget);
   else
@@ -285,7 +298,7 @@ positive(const char *s, uint64_t max, const char *what)
 
 enum {
  OPT_COUNT_MODE = 256, OPT_RANDOMIZE, OPT_L3_MISS, OPT_LOAD_LATENCY,
- OPT_FETCH_LATENCY, OPT_STREAMING_STORES, OPT_PRIVILEGE, OPT_EVENT, OPT_DRY_RUN, OPT_BRANCHES, OPT_SOFTWARE_FILTER, OPT_INHERIT, OPT_CALLCHAIN
+ OPT_FETCH_LATENCY, OPT_STREAMING_STORES, OPT_PRIVILEGE, OPT_EVENT, OPT_DRY_RUN, OPT_BRANCHES, OPT_SOFTWARE_FILTER, OPT_INHERIT, OPT_CALLCHAIN, OPT_FREQUENCY
 };
 static const struct option sample_longopts[] = {
  {"all-cpus", no_argument, NULL, 'a'},
@@ -302,6 +315,7 @@ static const struct option sample_longopts[] = {
  {"branches", required_argument, NULL, OPT_BRANCHES},
  {"inherit", no_argument, NULL, OPT_INHERIT},
  {"callchain", no_argument, NULL, OPT_CALLCHAIN},
+ {"frequency", required_argument, NULL, OPT_FREQUENCY},
  {"dry-run", no_argument, NULL, OPT_DRY_RUN},
  {"help", no_argument, NULL, 'h'},
  {NULL, 0, NULL, 0}
@@ -327,6 +341,7 @@ sample_usage(void)
 	    "                               indirect-calls, returns, direct-jumps, indirect-jumps\n"
 	    "  --inherit                    Include existing and future descendants\n"
 	    "  --callchain                  Capture interrupt-context stack frames\n"
+	    "  --frequency hz               Adaptive IBS sample target (1..100000)\n"
 	    "  --dry-run                    Validate CPU options; print event without capture\n"
 	    "Samples one process and its threads; --inherit also follows descendants.\n"
 	    "IBS defaults to user + kernel execution; LBR records user branches.\n"
@@ -384,6 +399,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		case OPT_BRANCHES: options.branches = optarg; break;
 		case OPT_INHERIT: inherit = true; break;
 		case OPT_CALLCHAIN: options.callchain = true; break;
+		case OPT_FREQUENCY: options.frequency = positive(optarg, IBS_FREQUENCY_MAX, "frequency"); break;
 		case OPT_DRY_RUN: dry_run = true; break;
 		case 'h': sample_usage(); return (0);
 		default: sample_usage(); return (1);

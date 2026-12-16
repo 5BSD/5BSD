@@ -84,7 +84,7 @@ sample_event(const struct sample_options *o, unsigned ibs, unsigned lbr,
     char event[SAMPLE_EVENT_SIZE])
 {
  const char *name, *priv, *count = "", *random = "";
- char latency[32] = "", filter[32] = "";
+ char latency[32] = "", filter[32] = "", frequency[24] = "";
  unsigned mask;
  bool op, fetch, branch;
 
@@ -103,6 +103,7 @@ sample_event(const struct sample_options *o, unsigned ibs, unsigned lbr,
   return ("count mode, load latency and streaming stores require ibs-op");
  if (!fetch && (o->randomize || o->fetch_latency))
   return ("randomization and fetch latency require ibs-fetch");
+ if (branch && o->frequency) return ("adaptive frequency requires IBS");
  if (branch && o->software_filter) return ("software filtering requires IBS");
  if (branch && o->l3_miss) return ("L3 miss filtering requires IBS");
  if (!branch && o->branches) return ("branch selection requires lbr");
@@ -135,6 +136,10 @@ sample_event(const struct sample_options *o, unsigned ibs, unsigned lbr,
   snprintf(event, SAMPLE_EVENT_SIZE, "%s,usr%s", name, filter);
   return (NULL);
  }
+ if (o->frequency > IBS_FREQUENCY_MAX) return ("frequency exceeds 100000 samples per second");
+ if (o->frequency && op && !(ibs & CPUID_IBSID_RDWROPCNT))
+  return ("IBS Op frequency requires a readable current counter");
+ if (o->frequency) snprintf(frequency, sizeof(frequency), ",freq=%u", o->frequency);
  if (o->period < IBS_FETCH_MIN_RATE || o->period > IBS_SAMPLE_MAX_PERIOD ||
      (o->period & 15))
   return ("IBS period must be a multiple of 16 between 65536 and 4611686018427387888");
@@ -164,10 +169,10 @@ sample_event(const struct sample_options *o, unsigned ibs, unsigned lbr,
   if (!o->randomize || !strcmp(o->randomize, "on")) random = ",randomize";
   if (o->fetch_latency) snprintf(latency, sizeof(latency), ",fetchlat=%u", o->fetch_latency);
  }
- snprintf(event, SAMPLE_EVENT_SIZE, "%s%s%s%s%s%s%s%s", o->backend,
+ snprintf(event, SAMPLE_EVENT_SIZE, "%s%s%s%s%s%s%s%s%s", o->backend,
      count, random, o->l3_miss ? ",l3miss" : "", latency,
      o->streaming_stores ? ",streamstore" : "", priv,
-     o->software_filter ? ",swfilt" : "");
+     o->software_filter ? ",swfilt" : "", frequency);
  return (NULL);
 }
 

@@ -35,8 +35,6 @@
 #define IBS_CPU_RUNNING 1
 #define IBS_CPU_STOPPING 2
 #define IBS_CPU_STOPPED 3
-/* Reserved to the unfinished in-kernel rate controller; allocation rejects it. */
-#define IBS_RATE_TRACK_INTERNAL 0x80000000U
 
 /* Allocation must agree with MI's remaining-count range and hwpmc policy. */
 static int
@@ -85,6 +83,13 @@ ibs_set_period(int ri, struct pmc *pm, pmc_value_t value)
 		return (error);
 	pm->pm_md.pm_ibs.ibs_ctl = config;
 	return (0);
+}
+
+/* The allocation-time mincount is aligned and retained with the PMC. */
+static inline uint64_t
+ibs_minimum(const struct pmc *pm)
+{
+ return (MAX((uint64_t)IBS_FETCH_MIN_RATE, pm->pm_md.pm_ibs.ibs_min_period));
 }
 
 /* MI sampling values are events remaining, not an up-counter reading. */
@@ -486,7 +491,8 @@ ibs_save_thread_extra(int cpu, int ri, struct pmc *pm, void *storage)
      atomic_load_int(&pac->pc_stop_valid[ri]) == 0) {
   ibs_rate_sparse_add(&pac->pc_rate_sparse[ri], cpu, slice->clock_hz,
       slice->clock_epoch, period, clock->elapsed - slice->elapsed,
-      slice->remaining - remaining, pm->pm_md.pm_ibs.ibs_target_hz);
+      slice->remaining - remaining, pm->pm_md.pm_ibs.ibs_target_hz,
+      ibs_minimum(pm));
  } else
   pac->pc_rate_sparse[ri] = (struct ibs_rate_sparse){0};
  /* An NMI may have retired a stopped sample during the calculation. */
@@ -678,7 +684,7 @@ ibs_rate_sparse_rebase(int cpu, int ri, struct pmc *pm)
      frequency != sparse->clock_hz || epoch != sparse->clock_epoch ||
      clock->clock_hz != frequency || clock->clock_epoch != epoch || now < clock->last_wall ||
      sparse->period != oldperiod || remaining > oldperiod ||
-     candidate < IBS_FETCH_MIN_RATE || candidate > IBS_SAMPLE_MAX_PERIOD ||
+     candidate < ibs_minimum(pm) || candidate > IBS_SAMPLE_MAX_PERIOD ||
      (candidate & 15) != 0) {
   *sparse = (struct ibs_rate_sparse){0};
   return;
@@ -921,7 +927,7 @@ ibs_rate_proposal_read(struct ibs_cpu *pac, int ri, struct pmc *pm,
 	current_period = pac->pc_soft_period[ri] != 0 ? pac->pc_soft_period[ri] :
 	    ibs_cpu_period(curcpu, ri, pm);
 	if (first != after || (progress & 1) != 0 ||
-	    source_period != current_period || value < IBS_FETCH_MIN_RATE ||
+	    source_period != current_period || value < ibs_minimum(pm) ||
 	    value > IBS_SAMPLE_MAX_PERIOD || (value & 15) != 0 ||
 	    pac->pc_ibspmcs[ri].phw_pmc != pm ||
 	    active != pac->pc_rate_active_epoch[ri] || epoch != clock_epoch ||
@@ -1002,7 +1008,7 @@ ibs_rate_tick_observe(struct ibs_cpu *pac, int ri, struct pmc *pm)
 	}
 	if (ibs_rate_observe(state, curcpu, now, events, frequency, epoch,
 	    run_epoch, pm->pm_md.pm_ibs.ibs_target_hz, previous,
-	    IBS_FETCH_MIN_RATE, IBS_SAMPLE_MAX_PERIOD, &next)) {
+	    ibs_minimum(pm), IBS_SAMPLE_MAX_PERIOD, &next)) {
 		pac->pc_rate_tick_sequence[ri] = sequence;
 		pac->pc_rate_tick_candidate[ri] = next;
 		ibs_rate_proposal_publish(pac, ri, next, source_period, sequence,
@@ -1017,8 +1023,7 @@ ibs_rate_tick_observe(struct ibs_cpu *pac, int ri, struct pmc *pm)
 /*
  * Private frequency rebase.  Preserve the events accrued in the current
  * sample's weight.  Preserve any pending next period; otherwise use the
- * proposal for the following sample.  The public allocator does not enable
- * this controller.
+ * proposal for the following sample.
  */
 static void
 ibs_rate_tick_rebase(struct ibs_cpu *pac, int ri, struct pmc *pm)
@@ -1047,7 +1052,7 @@ ibs_rate_tick_rebase(struct ibs_cpu *pac, int ri, struct pmc *pm)
 	    pm->pm_state != PMC_STATE_RUNNING ||
 	    atomic_load_int(&pac->pc_status[ri]) != IBS_CPU_RUNNING ||
 	    atomic_load_acq_int(&pac->pc_progress_ready[ri]) == 0 ||
-	    proposed < IBS_FETCH_MIN_RATE || proposed > IBS_SAMPLE_MAX_PERIOD ||
+	    proposed < ibs_minimum(pm) || proposed > IBS_SAMPLE_MAX_PERIOD ||
 	    (proposed & 15) != 0)
 		return;
 
@@ -1153,8 +1158,7 @@ ibs_process_samples(int cpu)
 
 /*
  * Private interrupt-side rate adjustment. Only a completed software sample
- * reaches here. The public allocator does not yet enable the internal flag or
- * set a target. The clock generation brackets the timestamp; failure drops
+ * reaches here. The clock generation brackets the timestamp; failure drops
  * the baseline so no window can span an unknown calibration change.
  */
 static void
@@ -1194,7 +1198,7 @@ ibs_rate_completed(struct ibs_cpu *pac, int ri, struct pmc *pm, uint64_t weight)
 	    pac->pc_rate_sparse[ri].clock_hz == frequency &&
 	    pac->pc_rate_sparse[ri].clock_epoch == epoch &&
 	    pac->pc_rate_sparse[ri].period == previous &&
-	    pac->pc_rate_sparse[ri].candidate >= IBS_FETCH_MIN_RATE &&
+	    pac->pc_rate_sparse[ri].candidate >= ibs_minimum(pm) &&
 	    pac->pc_rate_sparse[ri].candidate <= IBS_SAMPLE_MAX_PERIOD &&
 	    (pac->pc_rate_sparse[ri].candidate & 15) == 0) {
 		next = pac->pc_rate_sparse[ri].candidate;
@@ -1206,7 +1210,7 @@ ibs_rate_completed(struct ibs_cpu *pac, int ri, struct pmc *pm, uint64_t weight)
 		previous = next;
 	adjusted = ibs_rate_interrupt_observe(state, curcpu, active_now, weight, frequency,
 	    epoch, 0, limit, pm->pm_md.pm_ibs.ibs_target_hz,
-	    previous, IBS_FETCH_MIN_RATE, IBS_SAMPLE_MAX_PERIOD, &next);
+	    previous, ibs_minimum(pm), IBS_SAMPLE_MAX_PERIOD, &next);
 	if (!adjusted && !have_proposal)
 		return;
 	if (!adjusted)

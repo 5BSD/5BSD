@@ -420,6 +420,12 @@ SYSCTL_INT(_kern_hwpmc, OID_AUTO, mincount, CTLFLAG_RWTUN,
     &pmc_mincount, 0,
     "minimum count for sampling counters");
 
+unsigned
+pmc_get_mincount(void)
+{
+	return (MAX(1U, atomic_load_int(&pmc_mincount)));
+}
+
 /*
  * security.bsd.unprivileged_syspmcs -- allow non-root processes to
  * allocate system-wide PMCs.

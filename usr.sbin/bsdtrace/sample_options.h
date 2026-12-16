@@ -20,7 +20,7 @@ const char *sample_cpus(const char *, int *, unsigned, unsigned *);
 struct sample_options {
  const char *backend, *count_mode, *randomize, *privilege, *event, *branches;
  uint64_t period;
- unsigned load_latency, fetch_latency;
+ unsigned load_latency, fetch_latency, frequency;
  bool l3_miss, streaming_stores, software_filter, callchain;
 };
 /* Pure validation: no driver access, allocation or changes to hardware. */

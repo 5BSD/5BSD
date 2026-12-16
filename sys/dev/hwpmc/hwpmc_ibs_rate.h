@@ -2,6 +2,26 @@
 #ifndef _DEV_HWPMC_IBS_RATE_H_
 #define _DEV_HWPMC_IBS_RATE_H_
 
+/* Never accepted from an allocation request. */
+#define IBS_RATE_TRACK_INTERNAL 0x80000000U
+
+/* A flag distinguishes the extension from old, uninitialized union padding. */
+static inline int
+ibs_frequency_validate(unsigned flags, uint32_t target, int ri, uint64_t features,
+    bool invariant_clock, bool clock_ready)
+{
+ if ((flags & ~(IBS_FLAG_SW_FILTER | IBS_FLAG_FREQUENCY)) != 0)
+  return (EINVAL);
+ if ((flags & IBS_FLAG_FREQUENCY) == 0)
+  return (0);
+ if (target == 0 || target > IBS_FREQUENCY_MAX)
+  return (EINVAL);
+ if (!invariant_clock || !clock_ready ||
+     (ri == IBS_PMC_OP && (features & CPUID_IBSID_RDWROPCNT) == 0))
+  return (EOPNOTSUPP);
+ return (0);
+}
+
 /* Two limbs keep overflow handling independent of compiler 128-bit helpers. */
 struct ibs_rate_product {
 	uint64_t high, low;
@@ -250,11 +270,12 @@ struct ibs_rate_sparse_slice {
 static inline void
 ibs_rate_sparse_add(struct ibs_rate_sparse *state, unsigned cpu,
     uint64_t clock_hz, uint64_t clock_epoch, uint64_t period,
-    uint64_t elapsed, uint64_t events, uint32_t target_hz)
+    uint64_t elapsed, uint64_t events, uint32_t target_hz, uint64_t minimum)
 {
  uint64_t threshold, previous;
 
- if (clock_hz == 0 || target_hz == 0 || period < IBS_FETCH_MIN_RATE ||
+ if (clock_hz == 0 || target_hz == 0 || minimum < IBS_FETCH_MIN_RATE ||
+     minimum > IBS_SAMPLE_MAX_PERIOD || (minimum & 15) != 0 || period < minimum ||
      period > IBS_SAMPLE_MAX_PERIOD || (period & 15) != 0 || elapsed == 0) {
   *state = (struct ibs_rate_sparse){0};
   return;
@@ -275,8 +296,8 @@ ibs_rate_sparse_add(struct ibs_rate_sparse *state, unsigned cpu,
   return;
  previous = state->candidate != 0 ? state->candidate : period;
  state->candidate = ibs_rate_round(ibs_rate_adjust(previous, state->events,
-     state->elapsed, clock_hz, target_hz, IBS_FETCH_MIN_RATE,
-     IBS_SAMPLE_MAX_PERIOD), IBS_FETCH_MIN_RATE, IBS_SAMPLE_MAX_PERIOD);
+     state->elapsed, clock_hz, target_hz, minimum,
+     IBS_SAMPLE_MAX_PERIOD), minimum, IBS_SAMPLE_MAX_PERIOD);
  state->events = state->elapsed = 0;
 }
 

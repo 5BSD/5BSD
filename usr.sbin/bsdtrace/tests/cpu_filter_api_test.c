@@ -24,7 +24,11 @@
 static unsigned calls;
 static int allocation_test, allocation_calls;
 static uint64_t allocation_period, allocation_maximum;
-static unsigned allocation_unit;
+static unsigned allocation_unit, allocation_frequency;
+_Static_assert(offsetof(struct pmc_md_ibs_op_pmcallocate, ibs_target_hz) == 24,
+    "IBS extension must occupy existing allocation-union padding");
+_Static_assert(sizeof(struct pmc_md_ibs_op_pmcallocate) <=
+    sizeof(((struct pmc_op_pmcallocate *)0)->pm_md), "IBS allocation union grew");
 int modfind(const char *name)
 { assert(allocation_test && strcmp(name, PMC_MODULE_NAME) == 0); return 123; }
 int modstat(int id, struct module_stat *stat)
@@ -55,6 +59,9 @@ int syscall(int number, ...)
   struct pmc_op_pmcallocate *request = data;
   assert(request->pm_count == allocation_period);
   assert(request->pm_md.pm_ibs.ibs_type == allocation_unit);
+  assert(request->pm_md.pm_ibs.ibs_flag ==
+      (allocation_frequency ? IBS_FLAG_FREQUENCY : 0));
+  assert(request->pm_md.pm_ibs.ibs_target_hz == allocation_frequency);
   uint64_t encoded = allocation_unit == IBS_PMC_FETCH ?
       IBS_FETCH_CTL_TO_INTERVAL(request->pm_md.pm_ibs.ibs_ctl) :
       IBS_OP_CTL_TO_INTERVAL(request->pm_md.pm_ibs.ibs_ctl);
@@ -306,6 +313,24 @@ static void allocation_period_test(void)
    int before = allocation_calls;
    assert(pmc_allocate(event, PMC_MODE_TS, 0, PMC_CPU_ANY, &id, allocation_period) == 0);
    assert(id == 99 && allocation_calls == before + 1);
+  }
+  if (allocation_unit == IBS_PMC_FETCH || (features & CPUID_IBSID_RDWROPCNT)) {
+   const char *frequency_event = allocation_unit == IBS_PMC_FETCH ?
+       "ibs-fetch,freq=1000" : "ibs-op,freq=1000";
+   pmc_id_t id = 0;
+   allocation_period = 65536; allocation_frequency = 1000;
+   assert(pmc_allocate(frequency_event, PMC_MODE_TS, 0, PMC_CPU_ANY,
+       &id, allocation_period) == 0 && id == 99);
+   allocation_frequency = 0;
+  }
+  const char *bad_frequency[] = {"freq=0", "freq=100001", "freq=-1",
+      "freq=+1", "freq= 1", "freq=1x", "freq=99999999999999999999",
+      "freq=1,freq=2"};
+  for (unsigned i = 0; i < sizeof(bad_frequency) / sizeof(bad_frequency[0]); i++) {
+   char spec[128]; pmc_id_t id = 0; int before = allocation_calls;
+   snprintf(spec, sizeof(spec), "%s,%s", event, bad_frequency[i]);
+   assert(pmc_allocate(spec, PMC_MODE_TS, 0, PMC_CPU_ANY, &id, 65536) == -1 && errno == EINVAL);
+   assert(allocation_calls == before);
   }
   uint64_t bad[] = {65520, 65537, IBS_SAMPLE_MAX_PERIOD + 16, UINT64_MAX};
   for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {

@@ -58,7 +58,7 @@ static unsigned override_value;
 static struct pmc_cpuinfo test_cpuinfo = { .pm_ncpu = 3 };
 static int missing_reads, missing_increment;
 static int stats_reads, stats_failure, overwrites_reads, overwrites_failure, overwrites_increment;
-static int expected_flags, events, flush_error, drain_error, stopped, freed;
+static int expected_flags, expected_frequency, events, flush_error, drain_error, stopped, freed;
 static bool interrupt_capture;
 static bool fail_open, fail_close_log, fail_seek;
 static int closed_capture_fd;
@@ -156,6 +156,7 @@ int mock_pmc_allocate(const char *event, enum pmc_mode mode, uint32_t flags,
     int cpu, pmc_id_t *id, uint64_t count)
 {
  assert(event && mode == (system_mock ? PMC_MODE_SS : PMC_MODE_TS) && count == 65536);
+ assert((strstr(event, ",freq=1000") != NULL) == (expected_frequency != 0));
  assert(cpu == (system_mock ? allocation_calls * 2 : PMC_CPU_ANY));
  assert(flags == (uint32_t)expected_flags && configured_mock);
  allocation_calls++;
@@ -219,6 +220,8 @@ int main(void)
  char command[] = "sample", backend[] = "-b", op[] = "ibs-op";
  char separator[] = "--", unused[] = "unused", inherit_arg[] = "--inherit";
  char lbr_arg[] = "lbr", callchain_arg[] = "--callchain";
+ char fetch_arg[] = "ibs-fetch", frequency_arg[] = "--frequency", target_arg[] = "1000";
+ char *frequency[] = {command, backend, fetch_arg, frequency_arg, target_arg, separator, unused, NULL};
  char *callchain[] = {command, backend, op, callchain_arg, separator, unused, NULL};
  char *lbr_callchain[] = {command, backend, lbr_arg, callchain_arg, separator, unused, NULL};
  char *normal[] = {command, backend, op, separator, unused, NULL};
@@ -267,6 +270,10 @@ int main(void)
   override_sysctl = "kern.hwpmc.callchaindepth"; override_value = UINT_MAX;
   assert(sample_driver_check(&options, false, &depth) != NULL);
   override_sysctl = NULL;
+  options.frequency = 1000;
+  fail_sysctl = "kern.hwpmc.ibs_frequency_version";
+  assert(sample_driver_check(&options, false, &depth) != NULL);
+  fail_sysctl = NULL; options.frequency = 0;
   options.callchain = true;
   fail_sysctl = "kern.hwpmc.callchain_slot_version";
   assert(sample_driver_check(&options, false, &depth) != NULL);
@@ -317,37 +324,39 @@ int main(void)
  /* CPU feature bits alone cannot establish a usable LBR stack. */
  mock_lbr_cpu_depth = 0;
  assert(sample_lbr_cpuid() == 0);
- assert(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, true) == NULL);
+ assert(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, true, false) == NULL);
  mock_lbr_cpu_depth = AMD_LBR_MAX + 1;
  assert(sample_lbr_cpuid() == 0);
- assert(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, true) == NULL);
+ assert(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, true, false) == NULL);
  mock_lbr_cpu_depth = AMD_LBR_MAX;
  assert(sample_lbr_cpuid() == 7);
- assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, true), "lbr"));
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, true, false), "lbr"));
  mock_lbr_cpu_depth = 16;
  /* Real selection excludes known unavailable driver classes; dry run does not. */
  init_calls = lbr_queries = 0;
- assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, true), "ibs-op"));
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, true, false), "ibs-op"));
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_IBS, NULL, false, true, true), "ibs-fetch"));
  assert(init_calls == 0 && lbr_queries == 0);
- assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false), "lbr"));
- assert(sample_default_backend(SAMPLE_BACKEND_ALL, "kernel", false, false) == NULL);
- assert(sample_default_backend(SAMPLE_BACKEND_ALL, "all", false, false) == NULL);
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "lbr"));
+ assert(sample_default_backend(SAMPLE_BACKEND_ALL, "kernel", false, false, false) == NULL);
+ assert(sample_default_backend(SAMPLE_BACKEND_ALL, "all", false, false, false) == NULL);
  init_calls = lbr_queries = 0;
- assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, false), "lbr"));
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_LBR, NULL, false, false, false), "lbr"));
  assert(init_calls == 0 && lbr_queries == 1);
  init_calls = lbr_queries = 0;
- assert(sample_default_backend(SAMPLE_BACKEND_IBS, NULL, false, false) == NULL);
+ assert(sample_default_backend(SAMPLE_BACKEND_IBS, NULL, false, false, false) == NULL);
  assert(init_calls == 1 && lbr_queries == 0);
  lbr_unavailable = 1;
- assert(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false) == NULL);
+ assert(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false) == NULL);
  test_cpuinfo.pm_nclass = 1;
  test_cpuinfo.pm_classes[0].pm_class = PMC_CLASS_IBS;
  test_cpuinfo.pm_classes[0].pm_num = 2;
- assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false), "ibs-op"));
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
- assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false), "ibs-op"));
+ assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 32; scenario++) {
+ for (int scenario = 0; scenario < 33; scenario++) {
+  expected_frequency = scenario == 32;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
   stats_failure = scenario == 24 ? 1 : scenario == 25 ? 2 : 0;
@@ -370,9 +379,9 @@ int main(void)
       scenario == 30 ? PMC_F_CALLCHAIN :
       scenario == 31 ? PMC_F_LBR | PMC_F_CALLCHAIN : 0;
   optind = 1; optreset = 1;
-  char **args = scenario == 31 ? lbr_callchain : scenario == 30 ? callchain : scenario == 1 ? inherit : scenario == 2 ? lbr :
+  char **args = scenario == 32 ? frequency : scenario == 31 ? lbr_callchain : scenario == 30 ? callchain : scenario == 1 ? inherit : scenario == 2 ? lbr :
       scenario == 5 ? cpu : scenario == 7 || scenario == 11 ? all : scenario >= 6 && scenario < 23 ? multi : normal;
-  int argc = scenario == 1 || scenario == 2 || scenario == 7 || scenario == 11 || scenario == 30 || scenario == 31 ? 6 :
+  int argc = scenario == 32 ? 7 : scenario == 1 || scenario == 2 || scenario == 7 || scenario == 11 || scenario == 30 || scenario == 31 ? 6 :
       system_mock ? 7 : 5;
   if (scenario >= 10 && scenario < 14) args[2] = lbr_arg;
   if (filtered_mock) {

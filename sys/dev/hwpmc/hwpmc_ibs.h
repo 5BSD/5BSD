@@ -269,6 +269,8 @@
  */
 
 #define IBS_FLAG_SW_FILTER 0x00000001U
+#define IBS_FLAG_FREQUENCY 0x00000002U
+#define IBS_FREQUENCY_MAX 100000U
 #define IBS_FILTER_USER 1U
 #define IBS_FILTER_KERNEL 2U
 
@@ -300,6 +302,8 @@ struct pmc_md_ibs_op_pmcallocate {
 	uint32_t	ibs_type;
 	uint64_t	ibs_ctl;
 	uint64_t	ibs_ctl2;
+	/* Valid only with IBS_FLAG_FREQUENCY; occupies existing union padding. */
+	uint32_t	ibs_target_hz;
 };
 
 #ifdef _KERNEL
@@ -310,7 +314,8 @@ struct pmc_md_ibs_pmc {
 	uint32_t	ibs_type;
 	uint64_t	ibs_ctl;
 	uint64_t	ibs_ctl2;
-	uint32_t	ibs_target_hz; /* private, immutable while active */
+	uint32_t	ibs_target_hz; /* immutable while active */
+	uint64_t	ibs_min_period; /* allocation-time kernel policy */
 };
 
 #define IBS_PMC_CAPS			(PMC_CAP_INTERRUPT | PMC_CAP_USER | \
