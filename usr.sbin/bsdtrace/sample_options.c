@@ -103,6 +103,7 @@ sample_event(const struct sample_options *o, unsigned ibs, unsigned lbr,
   return ("count mode, load latency and streaming stores require ibs-op");
  if (!fetch && (o->randomize || o->fetch_latency))
   return ("randomization and fetch latency require ibs-fetch");
+ if (branch && o->callchain) return ("callchains are not yet supported with LBR");
  if (branch && o->software_filter) return ("software filtering requires IBS");
  if (branch && o->l3_miss) return ("L3 miss filtering requires IBS");
  if (!branch && o->branches) return ("branch selection requires lbr");

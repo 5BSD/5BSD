@@ -272,7 +272,8 @@ sample_speculation(uint64_t to)
 
 static void
 sample_part(const struct pmclog_callchain *cc, unsigned type,
-    const uint64_t *v, unsigned n, const struct sample_cpu *sample_cpu, bool json)
+    const uint64_t *v, unsigned n, const uint64_t *frames, unsigned nframes,
+    const struct sample_cpu *sample_cpu, bool json)
 {
 	const char *backend = type == PMC_CC_MULTIPART_IBS_OP ? "ibs-op" :
 	    type == PMC_CC_MULTIPART_IBS_FETCH ? "ibs-fetch" : "lbr";
@@ -390,6 +391,17 @@ sample_part(const struct pmclog_callchain *cc, unsigned type,
 		}
 		if (json) putchar(']');
 	}
+	/* These PCs describe the interrupt context, not necessarily the IBS IP. */
+	if (json) {
+		printf(",\"interrupt_callchain\":[");
+		for (i = 0; i < nframes; i++)
+			printf("%s\"0x%" PRIx64 "\"", i ? "," : "", frames[i]);
+		putchar(']');
+	} else if (nframes != 0) {
+		printf("\n  interrupt callchain:");
+		for (i = 0; i < nframes; i++)
+			printf(" 0x%" PRIx64, frames[i]);
+	}
 	if (json) { raw_words(v, n); puts("}"); }
 	else putchar('\n');
 }
@@ -400,7 +412,7 @@ sample_record(const unsigned char *buf, size_t len, const struct sample_cpu *cpu
 {
 	struct pmclog_callchain cc;
 	uint64_t words[PMC_CALLCHAIN_DEPTH_MAX];
-	unsigned count, off = 1, i, type, n;
+	unsigned count, off = 1, i, type, n, frameoff, nframes;
 	const unsigned char *hdr;
 	size_t base = offsetof(struct pmclog_callchain, pl_pc);
 	if (len < base || (len - base) % 8 != 0) return (-1);
@@ -426,11 +438,15 @@ sample_record(const unsigned char *buf, size_t len, const struct sample_cpu *cpu
 		if (type == PMC_CC_MULTIPART_AMD_LBR && ((n & 1) || n > 64)) return (-1);
 		off += n;
 	}
+	/* hwpmc places the stack after all explicitly described payloads. */
+	frameoff = off;
+	nframes = count - frameoff;
 	off = 1;
 	for (i = 0; i < PMC_MULTIPART_HEADER_ENTRIES; i++) {
 		type = hdr[2 * i]; n = hdr[2 * i + 1];
 		if (type >= PMC_CC_MULTIPART_IBS_FETCH && type <= PMC_CC_MULTIPART_AMD_LBR) {
-			sample_part(&cc, type, words + off, n, cpu, json); (*samples)++;
+			sample_part(&cc, type, words + off, n, words + frameoff,
+			    nframes, cpu, json); (*samples)++;
 		}
 		off += n;
 	}

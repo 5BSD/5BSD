@@ -21,7 +21,7 @@ struct sample_options {
  const char *backend, *count_mode, *randomize, *privilege, *event, *branches;
  uint64_t period;
  unsigned load_latency, fetch_latency;
- bool l3_miss, streaming_stores, software_filter;
+ bool l3_miss, streaming_stores, software_filter, callchain;
 };
 /* Pure validation: no driver access, allocation or changes to hardware. */
 const char *sample_event(const struct sample_options *, unsigned, unsigned,

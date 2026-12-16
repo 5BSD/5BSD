@@ -22,6 +22,7 @@ static const struct option capture_options[] = {
  {"software-filter", no_argument, NULL, 257},
  {"branches", required_argument, NULL, 257},
  {"inherit", no_argument, NULL, 257},
+ {"callchain", no_argument, NULL, 257},
  {"cpu", required_argument, NULL, 257},
  {"dry-run", no_argument, NULL, 'n'},
  {"help", no_argument, NULL, 'h'},
@@ -75,7 +76,8 @@ cmd_capture(int argc, char **argv, bool attach)
        !strcmp(capture_options[index].name, "event"))
     allowed &= SAMPLE_BACKEND_LBR;
    else if (!strcmp(capture_options[index].name, "l3-miss") ||
-       !strcmp(capture_options[index].name, "software-filter"))
+       !strcmp(capture_options[index].name, "software-filter") ||
+       !strcmp(capture_options[index].name, "callchain"))
     allowed &= SAMPLE_BACKEND_IBS;
    if (asprintf(&owned[allocated], "--%s", capture_options[index].name) < 0)
     err(1, "capture option");

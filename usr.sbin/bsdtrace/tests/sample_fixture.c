@@ -549,11 +549,14 @@ int main(int argc, char **argv)
   }
   mh[0] = type; mh[1] = n;
  }
+ if (!strcmp(mode,"stack")) {
+  cc.pl_pc[n + 1] = 0x1234; cc.pl_pc[n + 2] = 0x5678;
+ }
  if (!strcmp(mode,"odd-lbr")) mh[1]=31;
  if (!strcmp(mode,"oversized")) mh[1]=255;
  if (!strcmp(mode,"short-ibs")) mh[1]=2;
  if (!strcmp(mode,"truncated-multipart")) n=0;
- len=offsetof(struct pmclog_callchain,pl_pc)+(n+2)*8;
+ len=offsetof(struct pmclog_callchain,pl_pc)+(n+2+(!strcmp(mode,"stack") ? 1 : 0))*8;
  cc.pl_header=hdr(PMCLOG_TYPE_CALLCHAIN,len);
  if (!strcmp(mode,"truncated-multipart")) { len=offsetof(struct pmclog_callchain,pl_pc)+8; cc.pl_header=hdr(PMCLOG_TYPE_CALLCHAIN,len); }
  if (!strcmp(mode,"bad-length")) cc.pl_header=hdr(PMCLOG_TYPE_CALLCHAIN,1);

@@ -32,6 +32,11 @@ amd_decode_body()
     atf_check -o match:'"backend":"ibs-op"' -o match:'"continuous":false' \
         -o match:'"branch_mispredicted":true' -o match:'"ip":"0x401020"' \
         bsdtrace sample-decode -f json input.pmc
+    fixture stack
+    atf_check -o match:'"interrupt_callchain":\["0x1234","0x5678"\]' \
+        bsdtrace sample-decode -f json input.pmc
+    atf_check -o match:'interrupt callchain: 0x1234 0x5678' \
+        bsdtrace sample-decode input.pmc
     fixture caps-rip-valid
     atf_check -o match:'"ip_valid":true' bsdtrace sample-decode -f json input.pmc
     fixture caps-rip-invalid

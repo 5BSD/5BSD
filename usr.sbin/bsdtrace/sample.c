@@ -159,11 +159,14 @@ sample_driver_check(const struct sample_options *options, bool system_scope,
   return ("running kernel needs orderly hwpmc log drain and error reporting");
  if (!sample_query_uint("kern.hwpmc.sample_loss_version", &value) || value != 3)
   return ("running kernel lacks per-PMC sample loss and coverage reporting");
+ if (options->callchain &&
+     (!sample_query_uint("kern.hwpmc.callchain_slot_version", &value) || value != 1))
+  return ("running kernel lacks safe deferred callchain capture");
  if (!sample_query_uint("kern.hwpmc.callchaindepth", &slot_words) ||
      slot_words > PMC_CALLCHAIN_DEPTH_MAX ||
      slot_words < (lbr ? 2 * *depth + 2 :
      !strcmp(options->backend, "ibs-fetch") ? PMC_MPIDX_FETCH_MAX + 2 :
-     PMC_MPIDX_OP_MAX + 2))
+     PMC_MPIDX_OP_MAX + 2) + (options->callchain ? 1 : 0))
   return ("hwpmc callchaindepth is too small or invalid for this sample format");
  return (NULL);
 }
@@ -279,7 +282,7 @@ positive(const char *s, uint64_t max, const char *what)
 
 enum {
  OPT_COUNT_MODE = 256, OPT_RANDOMIZE, OPT_L3_MISS, OPT_LOAD_LATENCY,
- OPT_FETCH_LATENCY, OPT_STREAMING_STORES, OPT_PRIVILEGE, OPT_EVENT, OPT_DRY_RUN, OPT_BRANCHES, OPT_SOFTWARE_FILTER, OPT_INHERIT
+ OPT_FETCH_LATENCY, OPT_STREAMING_STORES, OPT_PRIVILEGE, OPT_EVENT, OPT_DRY_RUN, OPT_BRANCHES, OPT_SOFTWARE_FILTER, OPT_INHERIT, OPT_CALLCHAIN
 };
 static const struct option sample_longopts[] = {
  {"all-cpus", no_argument, NULL, 'a'},
@@ -295,6 +298,7 @@ static const struct option sample_longopts[] = {
  {"software-filter", no_argument, NULL, OPT_SOFTWARE_FILTER},
  {"branches", required_argument, NULL, OPT_BRANCHES},
  {"inherit", no_argument, NULL, OPT_INHERIT},
+ {"callchain", no_argument, NULL, OPT_CALLCHAIN},
  {"dry-run", no_argument, NULL, OPT_DRY_RUN},
  {"help", no_argument, NULL, 'h'},
  {NULL, 0, NULL, 0}
@@ -319,6 +323,7 @@ sample_usage(void)
 	    "  --branches list              LBR: any, conditional, calls, direct-calls,\n"
 	    "                               indirect-calls, returns, direct-jumps, indirect-jumps\n"
 	    "  --inherit                    Include existing and future descendants\n"
+	    "  --callchain                  Capture IBS interrupt-context stack frames\n"
 	    "  --dry-run                    Validate CPU options; print event without capture\n"
 	    "Samples one process and its threads; --inherit also follows descendants.\n"
 	    "IBS defaults to user + kernel execution; LBR records user branches.\n"
@@ -375,6 +380,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		case OPT_SOFTWARE_FILTER: options.software_filter = true; break;
 		case OPT_BRANCHES: options.branches = optarg; break;
 		case OPT_INHERIT: inherit = true; break;
+		case OPT_CALLCHAIN: options.callchain = true; break;
 		case OPT_DRY_RUN: dry_run = true; break;
 		case 'h': sample_usage(); return (0);
 		default: sample_usage(); return (1);
@@ -405,6 +411,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 			    eventbuf, options.period, !strcmp(backend, "lbr") ? " lbr=yes" : "",
 			    inherit ? "yes" : "no");
 		if (process_filter) printf("process_cpu_filter=%s\n", all_cpus ? "all-active" : cpu_list);
+		if (options.callchain) puts("callchain=interrupt-context");
 		puts("CPU options validated; kernel, permissions, counter availability, CPU online state and target not checked.");
 		return (0);
 	}
@@ -455,7 +462,8 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	configured = 1;
 	for (c = 0; c < (system_scope ? ncpus : 1); c++) {
 		if (pmc_allocate(eventbuf, system_scope ? PMC_MODE_SS : PMC_MODE_TS,
-		    (depth ? PMC_F_LBR : 0) | (inherit ? PMC_F_DESCENDANTS : 0),
+		    (depth ? PMC_F_LBR : 0) | (inherit ? PMC_F_DESCENDANTS : 0) |
+		    (options.callchain ? PMC_F_CALLCHAIN : 0),
 		    system_scope ? cpus[c] : PMC_CPU_ANY, &ids[c], options.period) != 0) {
 			warn("allocate %s on %s %d", backend,
 			    system_scope ? "CPU" : "process scope", cpus[c]); goto done;

@@ -218,7 +218,8 @@ int main(void)
 #else
  char command[] = "sample", backend[] = "-b", op[] = "ibs-op";
  char separator[] = "--", unused[] = "unused", inherit_arg[] = "--inherit";
- char lbr_arg[] = "lbr";
+ char lbr_arg[] = "lbr", callchain_arg[] = "--callchain";
+ char *callchain[] = {command, backend, op, callchain_arg, separator, unused, NULL};
  char *normal[] = {command, backend, op, separator, unused, NULL};
  char *inherit[] = {command, backend, op, inherit_arg, separator, unused, NULL};
  char *lbr[] = {command, backend, lbr_arg, inherit_arg, separator, unused, NULL};
@@ -265,7 +266,22 @@ int main(void)
   override_sysctl = "kern.hwpmc.callchaindepth"; override_value = UINT_MAX;
   assert(sample_driver_check(&options, false, &depth) != NULL);
   override_sysctl = NULL;
+  options.callchain = true;
+  fail_sysctl = "kern.hwpmc.callchain_slot_version";
+  assert(sample_driver_check(&options, false, &depth) != NULL);
+  fail_sysctl = NULL;
+  override_sysctl = "kern.hwpmc.callchaindepth";
+  override_value = PMC_MPIDX_OP_MAX + 2;
+  assert(sample_driver_check(&options, false, &depth) != NULL);
+  override_value++;
+  assert(sample_driver_check(&options, false, &depth) == NULL);
+  override_sysctl = NULL; options.callchain = false;
   options.backend = "lbr";
+  options.callchain = true;
+  { char event[SAMPLE_EVENT_SIZE];
+    assert(!strcmp(sample_event(&options, 7, 7, event),
+        "callchains are not yet supported with LBR")); }
+  options.callchain = false;
   assert(sample_driver_check(&options, false, &depth) == NULL && depth == 16);
   override_sysctl = "kern.hwpmc.amd_lbr_depth"; override_value = AMD_LBR_MAX + 1;
   assert(sample_driver_check(&options, false, &depth) != NULL);
@@ -326,7 +342,7 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 30; scenario++) {
+ for (int scenario = 0; scenario < 31; scenario++) {
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
   stats_failure = scenario == 24 ? 1 : scenario == 25 ? 2 : 0;
@@ -345,11 +361,12 @@ int main(void)
   expected_cpu_count = scenario >= 6 && scenario < 14 ? 2 : 1;
   expected_flags = scenario == 1 ? PMC_F_DESCENDANTS :
       scenario == 2 ? PMC_F_DESCENDANTS | PMC_F_LBR : scenario >= 10 && scenario < 14 ? PMC_F_LBR :
-      scenario == 15 ? PMC_F_LBR : scenario == 17 ? PMC_F_DESCENDANTS : 0;
+      scenario == 15 ? PMC_F_LBR : scenario == 17 ? PMC_F_DESCENDANTS :
+      scenario == 30 ? PMC_F_CALLCHAIN : 0;
   optind = 1; optreset = 1;
-  char **args = scenario == 1 ? inherit : scenario == 2 ? lbr :
+  char **args = scenario == 30 ? callchain : scenario == 1 ? inherit : scenario == 2 ? lbr :
       scenario == 5 ? cpu : scenario == 7 || scenario == 11 ? all : scenario >= 6 && scenario < 23 ? multi : normal;
-  int argc = scenario == 1 || scenario == 2 || scenario == 7 || scenario == 11 ? 6 :
+  int argc = scenario == 1 || scenario == 2 || scenario == 7 || scenario == 11 || scenario == 30 ? 6 :
       system_mock ? 7 : 5;
   if (scenario >= 10 && scenario < 14) args[2] = lbr_arg;
   if (filtered_mock) {

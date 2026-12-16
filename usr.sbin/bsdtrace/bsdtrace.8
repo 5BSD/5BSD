@@ -368,6 +368,14 @@ All selected processes share the sampling counter configuration.
 The original process still determines capture lifetime; background descendants
 are left running when it exits.
 This is opt-in; Linux perf record instead enables inheritance by default.
+.It Fl -callchain
+Record interrupt-context stack PCs with IBS samples.
+The stack describes the later interrupt context, which can differ from the
+precise IBS sampled instruction and may be truncated or unavailable.
+The raw frame addresses are not symbolized.
+LBR combined with callchains is not supported.
+Requires a matching kernel advertising
+.Va kern.hwpmc.callchain_slot_version .
 .It Fl -count-mode Ar ops|cycles
 Select IBS Op counting units.
 The default is operations when the CPU supports them, otherwise cycles.
@@ -454,8 +462,8 @@ selects a new output file (default
 .Pa bsdtrace-samples.pmc ) .
 Existing files are refused; new files have mode 0600.
 This is a native hwpmc log, retaining mappings and lifecycle metadata.
-The sample decoder reports raw addresses and hardware fields, without
-symbolization or reconstruction of call stacks.
+The sample decoder reports raw addresses and hardware fields, including
+interrupt-context stack PCs when present, without symbolization.
 LBR addresses may refer to a fused instruction preceding the branch.
 Its raw validity and speculation bits are preserved.
 The

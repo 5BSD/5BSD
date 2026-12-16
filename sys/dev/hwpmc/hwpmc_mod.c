@@ -336,6 +336,8 @@ SYSCTL_INT(_kern_hwpmc, OID_AUTO, log_drain_version, CTLFLAG_RD,
     (int *)NULL, 1, "Orderly log drain and write-error propagation version");
 SYSCTL_INT(_kern_hwpmc, OID_AUTO, multipart_samples_version, CTLFLAG_RD,
     (int *)NULL, 1, "Bounded multipart sample transport version");
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, callchain_slot_version, CTLFLAG_RD,
+    (int *)NULL, 1, "Deferred callchain slot-reuse protection version");
 static int pmc_callchaindepth = PMC_CALLCHAIN_DEPTH;
 SYSCTL_INT(_kern_hwpmc, OID_AUTO, callchaindepth, CTLFLAG_RDTUN,
     &pmc_callchaindepth, 0,

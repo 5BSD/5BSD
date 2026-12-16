@@ -6,7 +6,7 @@
 #include "../capture.c"
 #include "sample_options.h"
 #include <dev/hwpmc/hwpmc_ibs.h>
-static bool amd, ready = true, last_selection_dry;
+static bool amd, ready = true, last_selection_dry, expected_callchain;
 static const char *selected = "ibs-op", *expected_backend, *expected_format;
 static unsigned mock_ibs = CPUID_IBSID_IBSFFV | CPUID_IBSID_OPSAM |
     CPUID_IBSID_FETCHSAM | CPUID_IBSID_ADDRBIT63FILTERING;
@@ -26,20 +26,21 @@ int cmd_trace(int argc, char **argv)
 { assert(argc > 0 && !strcmp(argv[0], "trace")); hwt_traces++; return 24; }
 int cmd_sample_capture(int argc, char **argv, int *log_fd)
 {
- bool backend = false, duration = false;
+ bool backend = false, duration = false, callchain = false;
  assert(optind == 1 && optreset == 1 && argv[argc] == NULL);
  if (log_fd != NULL) *log_fd = ready ? 42 : -1;
  captures++;
  for (int i = 1; i < argc; i++) {
   if (!strcmp(argv[i], "-b")) { assert(!strcmp(argv[++i], expected_backend)); backend = true; }
   else if (!strcmp(argv[i], "-d")) { assert(!strcmp(argv[++i], "30")); duration = true; }
+  else if (!strcmp(argv[i], "--callchain")) callchain = true;
   else if (!strcmp(argv[i], "--") || !strcmp(argv[i], "-p")) {
    assert(argc - i - 1 == expected_tail_count);
    for (int j = 0; j < expected_tail_count; j++) assert(!strcmp(argv[i + j + 1], expected_tail[j]));
    break;
   }
  }
- assert(backend && duration);
+ assert(backend && duration && callchain == expected_callchain);
  return capture_rc;
 }
 int sample_decode_fd(int fd, bool metadata, bool json)
@@ -162,6 +163,11 @@ int main(void)
  assert(cmd_capture(5, long_period, false) == 0);
  expected_tail = exec + 2; expected_tail_count = 3;
  selected = "ibs-op"; expected_backend = selected; expected_format = "text";
+ char *stack[] = {(char[]){"exec"}, (char[]){"--callchain"},
+     (char[]){"--"}, (char[]){"target"}, NULL};
+ expected_tail = stack + 3; expected_tail_count = 1; expected_callchain = true;
+ assert(cmd_capture(4, stack, false) == 0);
+ expected_callchain = false; expected_tail = exec + 2; expected_tail_count = 3;
  ready = false; capture_rc = 1;
  int old_decodes = decodes;
  assert(cmd_capture(5, exec, false) == 1 && decodes == old_decodes);
