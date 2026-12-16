@@ -6267,9 +6267,9 @@ drain, owner-exit cancellation and spurious wakes. Both maintained build graphs
 install these helpers.
 The callchain runtime mock exercises sample-slot reuse and scratch allocation
 failure; the sample tests also cover IBS and LBR interrupt-context stack decoding.
-The IBS mock checks private per-thread adaptive-history handoff and sparse-event
-accounting across context switches; adaptive frequency is not yet a public
-capture mode.
+The IBS mock checks private per-thread adaptive-history handoff, sparse-event
+accounting and stopped-counter rebase across context switches; adaptive
+frequency is not yet a public capture mode.
 These are included in the maintained test graphs.
 The same command mock covers IBS CPU lists, all-active-CPU enumeration,
 and cleanup after partial multi-counter allocation or startup.

@@ -244,7 +244,8 @@ struct ibs_rate_sparse_slice {
 /*
  * Accumulate active time only. A zero-event slice still contributes time.
  * Estimate at most once per 10 ms of active time to bound switch overhead.
- * The candidate is private and is not yet applied to a running counter.
+ * The private candidate can be applied only at a validated stopped or
+ * completed-sample boundary.
  */
 static inline void
 ibs_rate_sparse_add(struct ibs_rate_sparse *state, unsigned cpu,

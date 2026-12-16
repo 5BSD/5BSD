@@ -122,7 +122,7 @@ static void mock_atomic_store_ptr(uintptr_t *p, uintptr_t value)
 #define atomic_load_ptr(p) (*(p))
 #define atomic_interrupt_fence() __asm __volatile("" ::: "memory")
 #define PMCDBG3(...) ((void)0)
-static struct { unsigned msr; uint64_t value; } log_writes[512];
+static struct { unsigned msr; uint64_t value; } log_writes[4096];
 static void (*delay_hook)(void), (*write_hook)(void);
 static struct pmc *hook_pmc;
 static struct trapframe frame;
@@ -2355,6 +2355,120 @@ rate_alternating_threads_test(void)
 }
 
 static void
+rate_sparse_consume_test(void)
+{
+ struct pmc pm;
+ uint64_t original = IBS_FETCH_MAX_RATE + 65536;
+
+ for (int unit = IBS_PMC_FETCH; unit <= IBS_PMC_OP; unit++) {
+  for (int dis = 0; dis < 2; dis++) {
+   for (int scenario = 0; scenario < 7; scenario++) {
+    reset(&pm);
+    ibs_features = CPUID_IBSID_RDWROPCNT | (dis ? CPUID_IBSID_IBSDIS : 0);
+    ibs_fetch_ctl2_supported = ibs_op_ctl2_supported = dis;
+    pm.pm_md.pm_ibs.ibs_flag = IBS_RATE_TRACK_INTERNAL;
+    pm.pm_md.pm_ibs.ibs_target_hz = 100;
+    assert(ibs_config_pmc(0, unit, &pm) == 0);
+    assert(ibs_write_sampling_state(0, unit, &pm, original - 32769,
+        original, 131072) == 0);
+    cpu_state.pc_status[unit] = IBS_CPU_STOPPED;
+    cpu_state.pc_rate_clock[unit] = (struct ibs_rate_active_clock){
+        .configured = true, .cpu = 0, .clock_hz = mock_tsc_hz,
+        .clock_epoch = mock_tsc_epoch, .last_wall = 1 };
+    cpu_state.pc_rate_sparse[unit] = (struct ibs_rate_sparse){
+        .valid = true, .cpu = 0, .clock_hz = mock_tsc_hz,
+        .clock_epoch = mock_tsc_epoch, .period = original, .candidate = 65536 };
+    mock_tsc = 2;
+    if (scenario == 1) cpu_state.pc_rate_sparse[unit].clock_epoch += 2;
+    if (scenario == 2) cpu_state.pc_rate_sparse[unit].period += 16;
+    if (scenario == 3) cpu_state.pc_rate_sparse[unit].cpu = 1;
+    if (scenario == 4) mock_tsc = 0; /* Clock rollback. */
+    if (scenario == 5) {
+     inject_unit = unit; inject_valid = true; inject_rebase_during_write = true;
+     cpu_state.pc_stop_owner[unit] = (uintptr_t)&pm;
+    }
+    if (scenario == 6) cpu_state.pc_rate_sparse[unit].candidate = original;
+    assert(ibs_start_pmc(0, unit, &pm) == 0);
+    if (scenario == 0) {
+     assert(cpu_state.pc_soft_period[unit] == 98320);
+     assert(cpu_state.pc_soft_remaining[unit] == 65551);
+     assert(cpu_state.pc_next_period[unit] == 131072);
+     expected_sample_weight = 98320; sample(&pm, unit);
+     assert(enqueues == 1 && cpu_state.pc_soft_period[unit] == 131072);
+     expected_sample_weight = 0;
+    } else if (scenario == 5) {
+     assert(!inject_rebase_during_write && pm.pm_pcpu_state[0].gap == 1);
+     assert(cpu_state.pc_soft_remaining[unit] == cpu_state.pc_soft_period[unit]);
+    } else {
+     assert(cpu_state.pc_soft_period[unit] == original);
+     assert(cpu_state.pc_soft_remaining[unit] == original - 32769);
+     assert(cpu_state.pc_next_period[unit] == 131072);
+     if (scenario != 6) assert(!cpu_state.pc_rate_sparse[unit].valid);
+    }
+   }
+  }
+  /* Below the rebase threshold, the next completed sample uses the estimate. */
+  reset(&pm); ibs_features = CPUID_IBSID_RDWROPCNT;
+  pm.pm_md.pm_ibs.ibs_flag = IBS_RATE_TRACK_INTERNAL;
+  pm.pm_md.pm_ibs.ibs_target_hz = 100;
+  assert(ibs_config_pmc(0, unit, &pm) == 0);
+  assert(ibs_write_sampling_state(0, unit, &pm, 65536, 65536, 0) == 0);
+  cpu_state.pc_status[unit] = IBS_CPU_STOPPED;
+  cpu_state.pc_rate_clock[unit] = (struct ibs_rate_active_clock){
+      .configured = true, .cpu = 0, .clock_hz = mock_tsc_hz,
+      .clock_epoch = mock_tsc_epoch, .last_wall = 1 };
+  cpu_state.pc_rate_sparse[unit] = (struct ibs_rate_sparse){
+      .valid = true, .cpu = 0, .clock_hz = mock_tsc_hz,
+      .clock_epoch = mock_tsc_epoch, .period = 65536, .candidate = 131072 };
+  mock_tsc = 2; assert(ibs_start_pmc(0, unit, &pm) == 0);
+  mock_tsc = 1000; expected_sample_weight = 65536; sample(&pm, unit);
+  assert(enqueues == 1 && cpu_state.pc_soft_period[unit] == 131072);
+  assert(!cpu_state.pc_rate_sparse[unit].valid);
+  expected_sample_weight = 0;
+ }
+}
+
+static void
+rate_sparse_repeated_switch_test(void)
+{
+ struct pmc pm;
+ struct ibs_rate_thread_state history;
+ pmc_value_t remaining, period, next;
+ uint64_t ctl, mask, count;
+ bool rebased;
+
+ for (int unit = IBS_PMC_FETCH; unit <= IBS_PMC_OP; unit++) {
+  reset(&pm); ibs_features = CPUID_IBSID_RDWROPCNT;
+  pm.pm_md.pm_ibs.ibs_flag = IBS_RATE_TRACK_INTERNAL;
+  pm.pm_md.pm_ibs.ibs_target_hz = 100;
+  memset(&history, 0, sizeof(history));
+  remaining = period = 8388608; next = 0; rebased = false;
+  ctl = unit == IBS_PMC_FETCH ? IBS_FETCH_CTL : IBS_OP_CTL;
+  mask = unit == IBS_PMC_FETCH ? IBS_FETCH_CTL_CURCNTMASK : IBS_OP_CTL_CURCNTMASK;
+  for (unsigned round = 0; round < 190; round++) {
+   assert(ibs_config_pmc(0, unit, &pm) == 0);
+   ibs_restore_thread_extra(0, unit, &pm, &history);
+   assert(ibs_write_sampling_state(0, unit, &pm, remaining, period, next) == 0);
+   assert(ibs_start_pmc(0, unit, &pm) == 0);
+   count = unit == IBS_PMC_FETCH ? IBS_FETCH_CTL_TO_COUNT(regs[ctl - IBS_FETCH_CTL]) :
+       IBS_OP_CTL_TO_COUNT(regs[ctl - IBS_FETCH_CTL]);
+   regs[ctl - IBS_FETCH_CTL] = (regs[ctl - IBS_FETCH_CTL] & ~mask) |
+       (unit == IBS_PMC_FETCH ? IBS_FETCH_COUNT_TO_CTL(count + 16) :
+        IBS_OP_COUNT_TO_CTL(count + 16));
+   mock_tsc += 1000000;
+   assert(ibs_stop_pmc(0, unit, &pm) == 0);
+   assert(ibs_read_sampling_state(0, unit, &pm, &remaining, &period, &next) == 0);
+   ibs_save_thread_extra(0, unit, &pm, &history);
+   assert(ibs_config_pmc(0, unit, NULL) == 0);
+   if (period < 8388608) rebased = true;
+   mock_tsc += 10000000;
+  }
+  assert(rebased && enqueues == 0 && next != 0);
+  assert(remaining <= period && period < 8388608);
+ }
+}
+
+static void
 rate_sparse_accounting_test(void)
 {
  struct ibs_rate_sparse state = {0};
@@ -2750,6 +2864,8 @@ int main(void)
  rate_rebase_policy_test();
  rate_thread_handoff_test();
  rate_alternating_threads_test();
+ rate_sparse_consume_test();
+ rate_sparse_repeated_switch_test();
  rate_sparse_accounting_test();
  rate_sparse_switch_test();
  rate_active_clock_test();

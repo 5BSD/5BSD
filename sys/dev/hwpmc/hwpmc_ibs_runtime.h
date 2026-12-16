@@ -647,6 +647,68 @@ ibs_rate_clock_end(struct ibs_cpu *pac, int ri, struct pmc *pm, unsigned cpu)
 }
 
 /*
+ * A saved sparse estimate belongs to one thread and period. Rebase only a
+ * stopped row, before touching the MSRs, and retain any pending next period.
+ * A delayed stopped completion makes the interval ambiguous and is reported
+ * by the existing stop-gap path; never guess the accrued count in that case.
+ */
+static void
+ibs_rate_sparse_rebase(int cpu, int ri, struct pmc *pm)
+{
+ struct ibs_cpu *pac = ibs_pcpu[cpu];
+ struct ibs_rate_sparse *sparse = &pac->pc_rate_sparse[ri];
+ struct ibs_rate_active_clock *clock = &pac->pc_rate_clock[ri];
+ uint64_t frequency, epoch, now, oldperiod, remaining, accrued, padding;
+ uint64_t adjusted, next, candidate;
+ unsigned stop_sequence;
+ int error;
+
+ if (!ibs_rate_tick_eligible(pm, ri) || !sparse->valid || sparse->candidate == 0)
+  return;
+ oldperiod = pac->pc_soft_period[ri] != 0 ? pac->pc_soft_period[ri] :
+     ibs_cpu_period(cpu, ri, pm);
+ remaining = pac->pc_soft_period[ri] != 0 ? pac->pc_soft_remaining[ri] :
+     pac->pc_remaining[ri];
+ candidate = sparse->candidate;
+ if (pac->pc_ibspmcs[ri].phw_pmc != pm || pm->pm_state != PMC_STATE_RUNNING ||
+     atomic_load_int(&pac->pc_status[ri]) != IBS_CPU_STOPPED ||
+     atomic_load_int(&pac->pc_stop_valid[ri]) != 0 || !clock->configured ||
+     clock->running || clock->cpu != (unsigned)cpu || sparse->cpu != (unsigned)cpu ||
+     !ibs_rate_clock_snapshot(&frequency, &epoch, &now) ||
+     frequency != sparse->clock_hz || epoch != sparse->clock_epoch ||
+     clock->clock_hz != frequency || clock->clock_epoch != epoch || now < clock->last_wall ||
+     sparse->period != oldperiod || remaining > oldperiod ||
+     candidate < IBS_FETCH_MIN_RATE || candidate > IBS_SAMPLE_MAX_PERIOD ||
+     (candidate & 15) != 0) {
+  *sparse = (struct ibs_rate_sparse){0};
+  return;
+ }
+ if (!ibs_rate_needs_rebase(remaining, candidate))
+  return;
+ stop_sequence = atomic_load_acq_int(&pac->pc_stop_seq[ri]);
+ accrued = oldperiod - remaining;
+ padding = (16 - (accrued & 15)) & 15;
+ adjusted = accrued + candidate + padding;
+ next = pac->pc_next_period[ri] != 0 ? pac->pc_next_period[ri] : candidate;
+ error = ibs_write_sampling_state(cpu, ri, pm, candidate + padding, adjusted, next);
+ if (error != 0) {
+  *sparse = (struct ibs_rate_sparse){0};
+  return;
+ }
+ if (atomic_load_int(&pac->pc_stop_valid[ri]) != 0 ||
+     atomic_load_acq_int(&pac->pc_stop_seq[ri]) != stop_sequence) {
+  /* The sample's precise count is unavailable after the stop race. */
+  pmc_sample_stop_gap_mark(pm, cpu);
+  pac->pc_remaining[ri] = 0;
+  if (pac->pc_soft_period[ri] != 0) {
+   pac->pc_soft_remaining[ri] = pac->pc_soft_period[ri];
+   ibs_plan_chunk(pac, ri);
+  }
+ }
+ *sparse = (struct ibs_rate_sparse){0};
+}
+
+/*
  * A stopped IbsDis unit keeps VALID until its delayed NMI is received. Only
  * restart needs to wait, and only while that bit remains set. If the bounded
  * wait expires, retain one late-NMI credit before clearing the old sample.
@@ -673,6 +735,7 @@ ibs_start_pmc(int cpu __diagused, int ri, struct pmc *pm)
 		return (0);
 	}
 	atomic_store_int(&pac->pc_throttled[ri], 0);
+	ibs_rate_sparse_rebase(cpu, ri, pm);
 	msr = ri == IBS_PMC_FETCH ? IBS_FETCH_CTL : IBS_OP_CTL;
 	msr2 = ri == IBS_PMC_FETCH ? IBS_FETCH_CTL2 : IBS_OP_CTL2;
 	enable = ri == IBS_PMC_FETCH ? IBS_FETCH_CTL_ENABLE : IBS_OP_CTL_ENABLE;
@@ -1126,6 +1189,19 @@ ibs_rate_completed(struct ibs_cpu *pac, int ri, struct pmc *pm, uint64_t weight)
 	    ibs_cpu_period(curcpu, ri, pm);
 	have_proposal = ibs_rate_proposal_read(pac, ri, pm, frequency, epoch,
 	    now, &next);
+	if (!have_proposal && pac->pc_rate_sparse[ri].valid &&
+	    pac->pc_rate_sparse[ri].cpu == curcpu &&
+	    pac->pc_rate_sparse[ri].clock_hz == frequency &&
+	    pac->pc_rate_sparse[ri].clock_epoch == epoch &&
+	    pac->pc_rate_sparse[ri].period == previous &&
+	    pac->pc_rate_sparse[ri].candidate >= IBS_FETCH_MIN_RATE &&
+	    pac->pc_rate_sparse[ri].candidate <= IBS_SAMPLE_MAX_PERIOD &&
+	    (pac->pc_rate_sparse[ri].candidate & 15) == 0) {
+		next = pac->pc_rate_sparse[ri].candidate;
+		have_proposal = true;
+	}
+	/* A completion ends the sparse, no-completion measurement window. */
+	pac->pc_rate_sparse[ri] = (struct ibs_rate_sparse){0};
 	if (have_proposal)
 		previous = next;
 	adjusted = ibs_rate_interrupt_observe(state, curcpu, active_now, weight, frequency,
