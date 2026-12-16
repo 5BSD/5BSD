@@ -171,8 +171,8 @@ ibs_rate_interrupt_observe(struct ibs_rate_interrupt *state, unsigned cpu,
  * A CPU or clock-generation change discards the observation; invariant TSC
  * alone does not prove that different CPUs have equal offsets.
  *
- * This is a building block for the unfinished frequency controller, not a
- * claim that Linux perf's wall-clock interrupt estimator has these semantics.
+ * This supports the IBS frequency controller; its active-time accounting
+ * does not imply Linux perf's wall-clock estimator has the same semantics.
  */
 struct ibs_rate_active_clock {
  uint64_t elapsed, start, last_wall, clock_hz, clock_epoch;
