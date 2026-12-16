@@ -206,7 +206,7 @@ check_source()
 check_repository()
 {
 	[ -d "$1" ] || refuse "repository does not exist: $1"
-	find "$1" -type f -name '*.pkg' -print > "${work}/packages" ||
+	find -H "$1" -type f -name '*.pkg' -print > "${work}/packages" ||
 	    refuse "cannot list repository $1"
 	before=${kernels}
 	while IFS= read -r package; do

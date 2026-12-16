@@ -156,6 +156,37 @@ trees_and_archives_body()
     atf_check -s exit:1 -o empty -e match:'no kernel in any package' ./check -r emptyrepo
 }
 
+atf_test_case repository_symlink
+repository_symlink_head()
+{
+    atf_set descr '-r lists a repository given as a symbolic link, as the candidate-built and latest-built links of a published repository are'
+    atf_set require.progs 'cc readelf tar'
+}
+repository_symlink_body()
+{
+    setup
+    mkdir -p stage/boot/kernel snap/All pub
+    fake_kernel stage/boot/kernel/kernel $FEATURES
+    atf_check -s exit:0 tar -cf snap/All/kernel-good.pkg -C stage boot
+    # A relative link beside the snapshot, an absolute link from another
+    # directory, and a link to a link: find(1) must follow the one given
+    # as the starting point.
+    ln -s ../snap pub/candidate-built
+    ln -s "$PWD/snap" abs-built
+    ln -s pub/candidate-built chained-built
+    atf_check -s exit:0 -o match:'1 kernel' -e empty ./check -r pub/candidate-built
+    atf_check -s exit:0 -o match:'1 kernel' -e empty ./check -r abs-built
+    atf_check -s exit:0 -o match:'1 kernel' -e empty ./check -r abs-built/
+    atf_check -s exit:0 -o match:'1 kernel' -e empty ./check -r chained-built
+    # A link to an empty repository still has no kernel.
+    mkdir emptyrepo
+    ln -s emptyrepo empty-built
+    atf_check -s exit:1 -o empty -e match:'no kernel in any package' ./check -r empty-built
+    # A dangling link is not a repository.
+    ln -s nowhere dangling-built
+    atf_check -s exit:1 -o empty -e match:'repository does not exist' ./check -r dangling-built
+}
+
 atf_test_case source_agrees
 source_agrees_head()
 {
@@ -379,6 +410,7 @@ atf_init_test_cases()
     atf_add_test_case ledger_refused
     atf_add_test_case kernel_checked
     atf_add_test_case trees_and_archives
+    atf_add_test_case repository_symlink
     atf_add_test_case source_agrees
     atf_add_test_case source_check_refusals
     atf_add_test_case module_opt_global
