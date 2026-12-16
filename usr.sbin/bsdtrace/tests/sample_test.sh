@@ -470,6 +470,12 @@ amd_runtime_body()
         lbr_test=lbr_runtime_test
     fi
     atf_check -o match:"LBR runtime mock checks passed" "$lbr_test"
+    if [ -x "$(atf_get_srcdir)/callchain_runtime_test" ]; then
+        callchain_test="$(atf_get_srcdir)/callchain_runtime_test"
+    else
+        callchain_test=callchain_runtime_test
+    fi
+    atf_check -o match:'unchanged non-head multipart entry commits correctly' "$callchain_test"
     if [ -x "$(atf_get_srcdir)/ibs_runtime_test" ]; then
         runtime_test="$(atf_get_srcdir)/ibs_runtime_test"
     else

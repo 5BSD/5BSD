@@ -6265,6 +6265,8 @@ The sampling lifecycle mock covers descendant allocation and normal-target-exit
 SIGIO handling without loading a module. A logger runtime mock covers orderly
 drain, owner-exit cancellation and spurious wakes. Both maintained build graphs
 install these helpers.
+The callchain runtime mock exercises sample-slot reuse and scratch allocation
+failure; it is included in both maintained test graphs.
 The same command mock covers IBS CPU lists, all-active-CPU enumeration,
 and cleanup after partial multi-counter allocation or startup.
 The installed live system-scope case requires root and a matching hwpmc kernel;
