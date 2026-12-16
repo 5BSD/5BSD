@@ -126,6 +126,11 @@ ovl_xattr_copy(int lfd, int ufd, int ns, bool cmp)
 	for (i = 0; i < len && error == 0; i += 1 + (unsigned char)list[i]) {
 		memcpy(name, list + i + 1, (unsigned char)list[i]);
 		name[(unsigned char)list[i]] = '\0';
+		/* A file system's ACL storage: the ACL calls copy it. */
+		if (ns == EXTATTR_NAMESPACE_SYSTEM &&
+		    (strncmp(name, "posix1e.", 8) == 0 ||
+		    strncmp(name, "nfs4.", 5) == 0))
+			continue;
 		v = v2 = NULL;
 		vlen = extattr_get_fd(lfd, ns, name, NULL, 0);
 		if (vlen < 0 || (v = malloc((size_t)vlen + 1)) == NULL ||
