@@ -42,6 +42,7 @@ struct hwt_context {
 
 	int				mode;
 	int				ident;
+	uint64_t			generation; /* unique during module lifetime */
 
 	int				kqueue_fd;
 	struct thread			*hwt_td;

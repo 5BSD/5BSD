@@ -210,6 +210,7 @@ hwt_hook_thread_create(struct thread *td)
 	struct hwt_thread *thr;
 	char path[MAXPATHLEN];
 	size_t bufsize;
+	uint64_t generation;
 	struct proc *p;
 	int thread_id, kva_req;
 	int error;
@@ -220,6 +221,7 @@ hwt_hook_thread_create(struct thread *td)
 	ctx = hwt_contexthash_lookup(p);
 	if (ctx == NULL)
 		return (ENXIO);
+	generation = ctx->generation;
 	thread_id = atomic_fetchadd_int(&ctx->thread_counter, 1);
 	bufsize = ctx->bufsize;
 	kva_req = ctx->hwt_backend->kva_req;
@@ -240,10 +242,11 @@ hwt_hook_thread_create(struct thread *td)
 
 	/* Step 3. Get CTX once again. */
 	ctx = hwt_contexthash_lookup(p);
-	if (ctx == NULL) {
+	if (ctx == NULL || ctx->generation != generation) {
+		if (ctx != NULL)
+			hwt_ctx_put(ctx);
 		hwt_record_entry_free(entry);
 		hwt_thread_free(thr);
-		/* ctx->thread_counter does not matter. */
 		return (ENXIO);
 	}
 	/* The backend uses the trace ID while initializing its buffer. */

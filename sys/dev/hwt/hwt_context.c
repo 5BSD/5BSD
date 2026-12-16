@@ -61,6 +61,7 @@ static MALLOC_DEFINE(M_HWT_CTX, "hwt_ctx", "Hardware Trace");
 
 static bitstr_t *ident_set;
 static int ident_set_size;
+static struct unrhdr64 context_generations;
 static struct mtx ident_set_mutex;
 
 static int
@@ -102,6 +103,7 @@ hwt_ctx_alloc(struct hwt_context **ctx0)
 	mtx_init(&ctx->mtx, "ctx", NULL, MTX_SPIN);
 	mtx_init(&ctx->rec_mtx, "ctx_rec", NULL, MTX_DEF);
 	refcount_init(&ctx->refcnt, 0);
+	ctx->generation = alloc_unr64(&context_generations);
 
 	error = hwt_ctx_ident_alloc(&ctx->ident);
 	if (error) {
