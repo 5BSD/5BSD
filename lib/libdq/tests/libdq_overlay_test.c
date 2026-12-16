@@ -50,6 +50,7 @@
 #include <pthread.h>
 #include <pwd.h>
 #include <sha256.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -95,6 +96,8 @@ struct fx {
 	char		 hide[FX_MAXHIDE][PATH_MAX];	/* the policy's HIDE */
 	int		 nhide;
 	int		 crashpoint;	/* the controller kills itself here */
+	void		(*crashact)(struct fx *);	/* first, at the point */
+	atomic_int	 copyjobs;	/* DQ_OVERLAY_CP_COPY_JOB seen */
 	const char	*hostlock;	/* two_views_locks: the host's try */
 	int		 hostlock_errno;
 };
@@ -359,8 +362,15 @@ fx_crash(void *arg, int point)
 {
 	struct fx *f = arg;
 
-	if (point == f->crashpoint)
+	if (point == DQ_OVERLAY_CP_COPY_JOB)
+		atomic_fetch_add(&f->copyjobs, 1);
+	if (point == f->crashpoint) {
+		/* Once: an action's own copies pass the point again. */
+		f->crashpoint = 0;
+		if (f->crashact != NULL)
+			f->crashact(f);
 		kill(getpid(), SIGKILL);
+	}
 }
 
 /* The workers: kevent(2) on the queue, every record to the overlay. */
@@ -1447,7 +1457,8 @@ CASE_BEGIN(rename_kernel_verdicts, "rename onto lower targets: the kernel's "
 	    strerror((int)r.v[3]));
 	changes(&f, &l);
 	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, NULL) +
-	    ch_count(&l, DQ_OVERLAY_C_CREATED, NULL));
+	    ch_count(&l, DQ_OVERLAY_C_CREATED, NULL) +
+	    ch_count(&l, DQ_OVERLAY_C_MODIFIED, NULL));
 	lw_path(&f, p, sizeof(p), "imm");
 	(void)chflags(p, 0);
 	fx_ctl_done(&f);
@@ -2122,12 +2133,23 @@ c_stdev(struct fx *f, struct cres *r)
 			(void)fgets(r->s[0], sizeof(r->s[0]), fp);
 			VAL(r, pclose(fp));
 		}
+		/* du -x: counts the new directory (one device). */
+		snprintf(cmd, sizeof(cmd), "du -x %s", p);
+		fp = popen(cmd, "r");
+		r->s[1][0] = '\0';
+		if (fp != NULL) {
+			char line[PATH_MAX];
+
+			while (fgets(line, sizeof(line), fp) != NULL)
+				strlcat(r->s[1], line, sizeof(r->s[1]));
+			(void)pclose(fp);
+		}
 	}
 }
 
 CASE_BEGIN(st_dev_rules, "rev 3.1 R5-M1: a file's stat and fstat agree; a "
     "lower directory and a directory created in it show one st_dev; find "
-    "-xdev descends into the new directory")
+    "-xdev and du -x descend into the new directory")
 {
 	struct fx f;
 	struct cres r;
@@ -2145,6 +2167,8 @@ CASE_BEGIN(st_dev_rules, "rev 3.1 R5-M1: a file's stat and fstat agree; a "
 	    "differ");
 	vp(&f, p, sizeof(p), "sd/newdir/new\n");
 	ATF_CHECK_STREQ(p, r.s[0]);
+	vp(&f, p, sizeof(p), "sd/newdir\n");
+	ATF_CHECK_MSG(strstr(r.s[1], p) != NULL, "du -x: %s", r.s[1]);
 	fx_ctl_done(&f);
 	fx_env_done(&f);
 }
@@ -2440,7 +2464,7 @@ c_exec_linux(struct fx *f, struct cres *r)
 	pid_t pid;
 	int i;
 	const char *names[] = { "osabi", "interp", "unbranded", "free",
-	    NULL };
+	    "noexec", NULL };
 
 	for (i = 0; names[i] != NULL; i++) {
 		vp(f, p, sizeof(p), names[i]);
@@ -2459,7 +2483,7 @@ c_exec_linux(struct fx *f, struct cres *r)
 CASE_BEGIN(exec_linux_refused, "D16, R5-L4: exec of an image the kernel would "
     "run as Linux (EI_OSABI, only a Linux PT_INTERP, or no brand while the "
     "fallback brand is Linux) is ENOEXEC with a review notice; a FreeBSD "
-    "image runs")
+    "image runs; a Linux image without execute permission is EACCES")
 {
 	struct fx f;
 	struct cres r;
@@ -2477,6 +2501,9 @@ CASE_BEGIN(exec_linux_refused, "D16, R5-L4: exec of an image the kernel would "
 	elf_make(p, 0, NULL);
 	lw_path(&f, p, sizeof(p), "free");
 	xsystem("cp /usr/bin/true %s", p);
+	lw_path(&f, p, sizeof(p), "noexec");
+	elf_make(p, 3, NULL);
+	ATF_REQUIRE(chmod(p, 0644) == 0);
 	len = sizeof(old);
 	fb = 3;
 	ATF_REQUIRE(sysctlbyname("kern.elf64.fallback_brand", &old, &len, &fb,
@@ -2489,6 +2516,9 @@ CASE_BEGIN(exec_linux_refused, "D16, R5-L4: exec of an image the kernel would "
 	ATF_CHECK_EQ_MSG(ENOEXEC, r.v[1], "PT_INTERP: %jd", (intmax_t)r.v[1]);
 	ATF_CHECK_EQ_MSG(ENOEXEC, r.v[2], "fallback: %jd", (intmax_t)r.v[2]);
 	ATF_CHECK_EQ_MSG(0, r.v[3], "FreeBSD: %jd", (intmax_t)r.v[3]);
+	/* Review 1 L3: the kernel's EACCES first, no notice. */
+	ATF_CHECK_EQ_MSG(EACCES, r.v[4], "not executable: %jd",
+	    (intmax_t)r.v[4]);
 	changes(&f, &l);
 	ATF_CHECK_EQ(3, ch_count(&l, DQ_OVERLAY_C_NOTICE, NULL));
 	fx_ctl_done(&f);
@@ -2627,16 +2657,39 @@ c_coalesce(struct fx *f, struct cres *r)
 			_exit(fd < 0 ? errno : 0);
 		}
 	}
-	for (i = 0; i < 20; i++) {
-		(void)waitpid(kids[i], &st, 0);
-		VAL(r, WIFEXITED(st) ? WEXITSTATUS(st) : 255);
+	/*
+	 * The refused open is answered by its own access check, before
+	 * the copy (R6-2): when it has returned, the others still wait on
+	 * the copy (a 1 GiB copy and hash).
+	 */
+	{
+		int sts[20], waiting;
+		bool reaped[20];
+
+		memset(reaped, 0, sizeof(reaped));
+		(void)waitpid(kids[0], &sts[0], 0);
+		reaped[0] = true;
+		waiting = 0;
+		for (i = 1; i < 20; i++) {
+			if (waitpid(kids[i], &sts[i], WNOHANG) == kids[i])
+				reaped[i] = true;
+			else
+				waiting++;
+		}
+		for (i = 0; i < 20; i++) {
+			if (!reaped[i])
+				(void)waitpid(kids[i], &sts[i], 0);
+			st = sts[i];
+			VAL(r, WIFEXITED(st) ? WEXITSTATUS(st) : 255);
+		}
+		VAL(r, waiting);		/* [20] */
 	}
 }
 
 CASE_BEGIN_LONG(copyup_coalesced,
     "rev 3.2 R6-2: 20 processes open one 1 GiB lower "
-    "file for append at once, one without permission: one copy, 19 opens "
-    "succeed, the refused one EACCES")
+    "file for append at once, one without permission: one copy job, 19 "
+    "opens succeed, the refused one EACCES before the copy ends")
 {
 	struct fx f;
 	struct cres r;
@@ -2650,12 +2703,17 @@ CASE_BEGIN_LONG(copyup_coalesced,
 	lw_path(&f, p, sizeof(p), "one");
 	ATF_REQUIRE(chmod(p, 0644) == 0);
 	fx_ctl(&f, 0, 0, 0);
+	atomic_store(&f.copyjobs, 0);
 	ATF_REQUIRE_EQ(0, fx_run(&f, c_coalesce, &r));
 	ATF_CHECK_EQ_MSG(EACCES, r.v[0], "the refused open: %jd",
 	    (intmax_t)r.v[0]);
 	for (i = 1; i < 20; i++)
 		ATF_CHECK_EQ_MSG(0, r.v[i], "open %d: %jd", i,
 		    (intmax_t)r.v[i]);
+	ATF_CHECK_EQ_MSG(19, r.v[20], "the refused open returned with %jd "
+	    "opens still waiting on the copy", (intmax_t)r.v[20]);
+	ATF_CHECK_EQ_MSG(1, atomic_load(&f.copyjobs), "%d copy jobs ran",
+	    atomic_load(&f.copyjobs));
 	changes(&f, &l);
 	vp(&f, p, sizeof(p), "one");
 	/* Opened and never written: the copy is identical, no change. */
@@ -2974,6 +3032,898 @@ CASE_BEGIN(cross_mount, "D2 and rev 3 D1: rename across host mounts is "
 	fx_env_done(&f);
 }
 
+/*
+ * Review 1 (confine-cf1-review-1.md): the pins of its findings.
+ */
+
+/* The names a view directory lists, sorted, ' '-joined, into s. */
+static int
+list_names(const char *dir, char *s, size_t len)
+{
+	struct dirent *de;
+	char *names[64];
+	int i, j, n;
+	DIR *d;
+
+	s[0] = '\0';
+	if ((d = opendir(dir)) == NULL)
+		return (-1);
+	n = 0;
+	while ((de = readdir(d)) != NULL && n < 64)
+		if (strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0)
+			names[n++] = strdup(de->d_name);
+	closedir(d);
+	for (i = 1; i < n; i++)
+		for (j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) {
+			char *t = names[j];
+
+			names[j] = names[j - 1];
+			names[j - 1] = t;
+		}
+	for (i = 0; i < n; i++) {
+		if (i > 0)
+			strlcat(s, " ", len);
+		strlcat(s, names[i], len);
+		free(names[i]);
+	}
+	return (0);
+}
+
+/* Whether an upper directory holds a filler (".confine-ne-*"). */
+static bool
+up_has_filler(struct fx *f, const char *vpath)
+{
+	struct dirent *de;
+	DIR *d;
+	int fd;
+	bool any;
+
+	fd = openat(f->upperfd, vpath + 1, O_RDONLY | O_DIRECTORY);
+	if (fd < 0)
+		return (false);
+	d = fdopendir(fd);
+	ATF_REQUIRE(d != NULL);
+	any = false;
+	while ((de = readdir(d)) != NULL)
+		if (strncmp(de->d_name, ".confine-ne-", 12) == 0)
+			any = true;
+	closedir(d);
+	return (any);
+}
+
+/* Whether upper/.confine-tmp is empty (a reconcile purges it). */
+static bool
+up_tmp_empty(struct fx *f)
+{
+	struct dirent *de;
+	DIR *d;
+	int fd;
+	bool empty;
+
+	fd = openat(f->upperfd, ".confine-tmp", O_RDONLY | O_DIRECTORY);
+	if (fd < 0)
+		return (true);
+	d = fdopendir(fd);
+	ATF_REQUIRE(d != NULL);
+	empty = true;
+	while ((de = readdir(d)) != NULL)
+		if (strcmp(de->d_name, ".") != 0 &&
+		    strcmp(de->d_name, "..") != 0)
+			empty = false;
+	closedir(d);
+	return (empty);
+}
+
+/* The case tree's parents in upper first (one creation), then ready. */
+static void
+c_pre(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), ".pre");
+	fd = open(p, O_WRONLY | O_CREAT, 0644);
+	REC(r, fd);
+	if (fd >= 0)
+		close(fd);
+}
+
+static void
+precopy_parents(struct fx *f)
+{
+	struct cres r;
+
+	fx_ctl(f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(f, c_pre, &r));
+	ATF_REQUIRE_EQ(0, r.v[0]);
+	fx_ctl_done(f);
+}
+
+/* H1: rename onto a merged directory whose upper part is empty. */
+static void
+c_rename_merged(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+	int fd;
+
+	/* A creation copies "m" up with no entries; its removal leaves it. */
+	vp(f, p, sizeof(p), "m/x");
+	fd = open(p, O_WRONLY | O_CREAT, 0644);
+	REC(r, fd);
+	if (fd >= 0)
+		close(fd);
+	REC(r, unlink(p));
+	vp(f, p, sizeof(p), "newd");
+	REC(r, mkdir(p, 0755));
+	vp(f, q, sizeof(q), "m");
+	REC(r, rename(p, q));			/* [3] ENOTEMPTY */
+	vp(f, p, sizeof(p), "rd");
+	REC(r, rename(p, q));			/* [4] a redirect: ENOTEMPTY */
+	vp(f, p, sizeof(p), "m/a");
+	REC(r, access(p, F_OK));		/* [5] */
+	/* Control: a merged directory that lists nothing is replaced. */
+	vp(f, p, sizeof(p), "e/x");
+	fd = open(p, O_WRONLY | O_CREAT, 0644);
+	if (fd >= 0)
+		close(fd);
+	REC(r, unlink(p));			/* [6] */
+	vp(f, p, sizeof(p), "newd");
+	vp(f, q, sizeof(q), "e");
+	REC(r, rename(p, q));			/* [7] 0 */
+}
+
+CASE_BEGIN(rename_onto_merged_dir, "review 1 H1: mv of a directory onto a "
+    "merged directory whose upper part is empty but whose lower part lists "
+    "names is ENOTEMPTY (file and redirect), nothing whited out; onto an "
+    "empty merged directory it succeeds")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_dir(&f, "m", 0755, 0);
+	lw_file(&f, "m/a", 0644, 0, "a\n");
+	lw_dir(&f, "rd", 0755, 0);
+	lw_file(&f, "rd/in", 0644, 0, "in\n");
+	lw_dir(&f, "e", 0755, 0);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_rename_merged, &r));
+	ATF_CHECK_EQ(0, r.v[0]);
+	ATF_CHECK_EQ(0, r.v[1]);
+	ATF_CHECK_EQ_MSG(ENOTEMPTY, r.v[3], "rename: %s",
+	    strerror((int)r.v[3]));
+	ATF_CHECK_EQ_MSG(ENOTEMPTY, r.v[4], "redirect: %s",
+	    strerror((int)r.v[4]));
+	ATF_CHECK_EQ_MSG(0, r.v[5], "m/a: %s", strerror((int)r.v[5]));
+	ATF_CHECK_EQ_MSG(0, r.v[7], "onto an empty merge: %s",
+	    strerror((int)r.v[7]));
+	vp(&f, p, sizeof(p), "m");
+	ATF_CHECK(!up_has_filler(&f, p));
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "m/a");
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_REDIRECT, NULL));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H2: attribute changes follow the owner's and privilege's rules. */
+static void
+c_attr_user(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "own");
+	REC(r, chmod(p, 0644));			/* [0] the owner: 0 */
+	vp(f, p, sizeof(p), "theirs");
+	REC(r, chmod(p, 0666));			/* [1] EPERM */
+	REC(r, utimes(p, NULL));		/* [2] EACCES */
+}
+
+static void
+c_attr_root(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "sys");
+	REC(r, chflags(p, 0));			/* [0] 0 at securelevel 0 */
+}
+
+CASE_BEGIN(attr_owner_rules, "review 1 H2: chmod of the owner's 0444 lower "
+    "file succeeds, another user's is EPERM, utimes(NULL) without write "
+    "access EACCES; root clears an immutable lower file's flag")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	struct stat st;
+	char p[PATH_MAX];
+	size_t len;
+	uid_t uid;
+	gid_t gid;
+	int sl;
+	bool uflag;
+
+	user_tests(&uid, &gid);
+	fx_env(&f, 256);
+	lw_file(&f, "own", 0444, uid, "o\n");
+	lw_file(&f, "theirs", 0644, 0, "t\n");
+	lw_file(&f, "sys", 0644, 0, "s\n");
+	lw_path(&f, p, sizeof(p), "sys");
+	ATF_REQUIRE(make_immutable(p) == 0);
+	ATF_REQUIRE(lstat(p, &st) == 0);
+	uflag = (st.st_flags & UF_IMMUTABLE) != 0;
+	ATF_REQUIRE(chmod(f.lw, 0777) == 0);
+	fx_ctl(&f, 0, uid, gid);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_attr_user, &r));
+	ATF_CHECK_EQ_MSG(0, r.v[0], "owner chmod: %s", strerror((int)r.v[0]));
+	ATF_CHECK_EQ_MSG(EPERM, r.v[1], "chmod: %s", strerror((int)r.v[1]));
+	ATF_CHECK_EQ_MSG(EACCES, r.v[2], "utimes: %s", strerror((int)r.v[2]));
+	/*
+	 * A system flag (ZFS has only schg) needs allow.chflags in a jail,
+	 * which the session's jail does not have: the real tree's root
+	 * there is refused as well.  uchg (UFS) is root's to clear.
+	 */
+	len = sizeof(sl);
+	ATF_REQUIRE(sysctlbyname("kern.securelevel", &sl, &len, NULL, 0) == 0);
+	if (sl <= 0 && uflag) {
+		ATF_REQUIRE_EQ(0, fx_run_as(&f, 0, 0, c_attr_root, &r));
+		ATF_CHECK_EQ_MSG(0, r.v[0], "chflags: %s",
+		    strerror((int)r.v[0]));
+		vp(&f, p, sizeof(p), "sys");
+		ATF_CHECK(up_stat(&f, p, &st) == 0 && st.st_flags == 0);
+	}
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "own");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_MODIFIED, p));
+	vp(&f, p, sizeof(p), "theirs");
+	ATF_CHECK_EQ_MSG(0, ch_count(&l, DQ_OVERLAY_C_MODIFIED, p),
+	    "a refused change left a change");
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H3 (a): killed after an unlink's intent, before its placeholder. */
+static void
+c_unlink_u(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "u");
+	REC(r, unlink(p));
+}
+
+static void
+c_read_u(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "u");
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+}
+
+CASE_BEGIN(crash_unlink_intent, "review 1 H3a: a controller killed after an "
+    "unlink's intent, before its placeholder is placed: the lower file "
+    "stays, nothing is deleted, the temporaries are purged")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "u", 0644, 0, "u\n");
+	crash_run(&f, DQ_OVERLAY_CP_MUT_INTENT, c_unlink_u);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_read_u, &r));
+	ATF_CHECK_EQ(0, r.v[0]);
+	ATF_CHECK_STREQ("u\n", r.s[0]);
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "u");
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H3 (b): killed after a rename's intent, before the target's placeholder. */
+static void
+c_rename_ct(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+
+	vp(f, p, sizeof(p), "c");
+	vp(f, q, sizeof(q), "t");
+	REC(r, rename(p, q));
+}
+
+static void
+c_read_ct(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "c");
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+	vp(f, p, sizeof(p), "t");
+	REC(r, read_all(p, r->s[1], sizeof(r->s[1])));
+}
+
+CASE_BEGIN(crash_rename_target_intent, "review 1 H3b: a controller killed "
+    "after a rename's intent, before the lower target's placeholder: both "
+    "names keep their content, nothing is modified or deleted")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c\n");
+	lw_file(&f, "t", 0644, 0, "t\n");
+	crash_run(&f, DQ_OVERLAY_CP_MUT_INTENT, c_rename_ct);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_read_ct, &r));
+	ATF_CHECK_STREQ("c\n", r.s[0]);
+	ATF_CHECK_STREQ("t\n", r.s[1]);
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "t");
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_MODIFIED, p));
+	vp(&f, p, sizeof(p), "c");
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H3 (c): killed with a filler placed. */
+static void
+c_rmdir_full(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), "mf/y");
+	fd = open(p, O_WRONLY | O_CREAT, 0644);	/* copies "mf" up */
+	REC(r, fd);
+	if (fd >= 0)
+		close(fd);
+	vp(f, p, sizeof(p), "full");
+	REC(r, rmdir(p));			/* the crash */
+}
+
+static void
+c_rmdir_mf(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "mf");
+	REC(r, rmdir(p));			/* the crash */
+}
+
+static void
+c_list_full(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "full");
+	REC(r, list_names(p, r->s[0], sizeof(r->s[0])));
+	REC(r, rmdir(p));			/* ENOTEMPTY */
+	vp(f, p, sizeof(p), "mf");
+	REC(r, list_names(p, r->s[1], sizeof(r->s[1])));
+	REC(r, rmdir(p));			/* ENOTEMPTY */
+}
+
+CASE_BEGIN(crash_filler_placed, "review 1 H3c: a controller killed with a "
+    "filler placed (in a lower directory's placeholder, and in a merged "
+    "directory's upper part): no filler is listed or left, the placeholder "
+    "is gone, rmdir is ENOTEMPTY again")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	struct stat st;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_dir(&f, "full", 0755, 0);
+	lw_file(&f, "full/x", 0644, 0, "x\n");
+	lw_dir(&f, "mf", 0755, 0);
+	lw_file(&f, "mf/x", 0644, 0, "x\n");
+	crash_run(&f, DQ_OVERLAY_CP_MUT_PLACED, c_rmdir_full);
+	crash_run(&f, DQ_OVERLAY_CP_MUT_PLACED, c_rmdir_mf);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_list_full, &r));
+	ATF_CHECK_STREQ("x", r.s[0]);
+	ATF_CHECK_EQ_MSG(ENOTEMPTY, r.v[1], "rmdir full: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_STREQ("x y", r.s[1]);
+	ATF_CHECK_EQ_MSG(ENOTEMPTY, r.v[3], "rmdir mf: %s",
+	    strerror((int)r.v[3]));
+	vp(&f, p, sizeof(p), "full");
+	ATF_CHECK_MSG(up_stat(&f, p, &st) != 0, "the placeholder stayed");
+	vp(&f, p, sizeof(p), "mf");
+	ATF_CHECK(!up_has_filler(&f, p));
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, NULL));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H3 (d): an aborted copy-up removes only its own copy. */
+static void
+c_append_k(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), "k");
+	fd = open(p, O_WRONLY | O_APPEND);
+	REC(r, fd);
+	if (fd >= 0)
+		close(fd);
+}
+
+static void
+act_other_k(struct fx *f)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	/* Another node at the copy's path, as a racing commit leaves one. */
+	snprintf(p, sizeof(p), "%s/upper%s/k", f->st, f->lw);
+	fd = open(p, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	if (fd >= 0) {
+		(void)write(fd, "other\n", 6);
+		(void)fsync(fd);
+		close(fd);
+	}
+}
+
+static void
+c_read_k(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "k");
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+}
+
+CASE_BEGIN(crash_copy_intent, "review 1 H3d: a controller killed after a "
+    "copy-up's intent, before the copy is placed, with another node at its "
+    "path: the abort removes only the copy (by identity)")
+{
+	struct fx f;
+	struct cres r;
+
+	fx_env(&f, 256);
+	lw_file(&f, "k", 0644, 0, "k\n");
+	precopy_parents(&f);
+	f.crashact = act_other_k;
+	crash_run(&f, DQ_OVERLAY_CP_COPY_INTENT, c_append_k);
+	f.crashact = NULL;
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_read_k, &r));
+	ATF_CHECK_STREQ("other\n", r.s[0]);
+	ATF_CHECK(up_tmp_empty(&f));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H3: killed after a copy is placed, before its flags and commit. */
+static void
+c_chflags_fz(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "fz");
+	REC(r, chmod(p, 0600));		/* EPERM after the copy: immutable */
+}
+
+static void
+c_chmod_dz(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "dz");
+	REC(r, chmod(p, 0700));
+}
+
+CASE_BEGIN(crash_copy_renamed, "review 1 H3: a controller killed after a "
+    "copy is renamed into place, before its times, flags and commit: "
+    "reconcile commits it with the lower node's flags (a file's and a "
+    "directory's), no change")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	struct stat lst, ust;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "fz", 0644, 0, "z\n");
+	lw_path(&f, p, sizeof(p), "fz");
+	ATF_REQUIRE(make_immutable(p) == 0);
+	lw_dir(&f, "dz", 0755, 0);
+	lw_path(&f, p, sizeof(p), "dz");
+	ATF_REQUIRE(make_immutable(p) == 0);
+	precopy_parents(&f);
+	crash_run(&f, DQ_OVERLAY_CP_COPY_RENAMED, c_chflags_fz);
+	crash_run(&f, DQ_OVERLAY_CP_COPY_RENAMED, c_chmod_dz);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_read, &r));	/* serves after it */
+	lw_path(&f, p, sizeof(p), "fz");
+	ATF_REQUIRE(lstat(p, &lst) == 0);
+	vp(&f, p, sizeof(p), "fz");
+	ATF_REQUIRE_MSG(up_stat(&f, p, &ust) == 0, "the file's copy is gone");
+	ATF_CHECK_EQ_MSG(lst.st_flags, ust.st_flags, "file flags %#lx, "
+	    "lower %#lx", (u_long)ust.st_flags, (u_long)lst.st_flags);
+	lw_path(&f, p, sizeof(p), "dz");
+	ATF_REQUIRE(lstat(p, &lst) == 0);
+	vp(&f, p, sizeof(p), "dz");
+	ATF_REQUIRE_MSG(up_stat(&f, p, &ust) == 0, "the directory's copy is "
+	    "gone");
+	ATF_CHECK_EQ_MSG(lst.st_flags, ust.st_flags, "directory flags %#lx, "
+	    "lower %#lx", (u_long)ust.st_flags, (u_long)lst.st_flags);
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "fz");
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_MODIFIED, p));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H3: a REAL write between a copy's rename and its commit survives. */
+static void
+c_append_x(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), "w");
+	fd = open(p, O_WRONLY | O_APPEND);
+	REC(r, fd);
+	if (fd >= 0) {
+		REC(r, write(fd, "x\n", 2));
+		REC(r, fsync(fd));
+		close(fd);
+	}
+}
+
+static void
+act_append_x(struct fx *f)
+{
+	struct cres r;
+
+	/* A second program writes the placed copy, then the crash. */
+	(void)fx_run(f, c_append_x, &r);
+}
+
+static void
+c_open_w(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), "w");
+	fd = open(p, O_WRONLY | O_APPEND);
+	REC(r, fd);
+	if (fd >= 0)
+		close(fd);
+}
+
+static void
+c_read_w(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "w");
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+}
+
+CASE_BEGIN(crash_copy_real_write, "review 1 H3: a write through the placed "
+    "copy before its commit, then a crash: reconcile keeps the copy and "
+    "the write")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "w", 0644, 0, "w\n");
+	precopy_parents(&f);
+	f.crashact = act_append_x;
+	crash_run(&f, DQ_OVERLAY_CP_COPY_RENAMED, c_open_w);
+	f.crashact = NULL;
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_read_w, &r));
+	ATF_CHECK_STREQ("w\nx\n", r.s[0]);
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "w");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_MODIFIED, p));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H4: concurrent first creations under one fresh lower tree. */
+#define	NCREAT	8
+
+static void
+c_concurrent_creat(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+	pid_t kids[NCREAT];
+	int go[2], i, st;
+	char c;
+
+	ATF_REQUIRE(pipe(go) == 0);
+	for (i = 0; i < NCREAT; i++) {
+		kids[i] = fork();
+		if (kids[i] == 0) {
+			int fd;
+
+			close(go[1]);
+			(void)read(go[0], &c, 1);	/* EOF: all at once */
+			snprintf(p, sizeof(p), "%s/c1/c2/c3/f%d", f->lw, i);
+			fd = open(p, O_WRONLY | O_CREAT, 0644);
+			_exit(fd < 0 ? errno : 0);
+		}
+	}
+	close(go[0]);
+	close(go[1]);
+	for (i = 0; i < NCREAT; i++) {
+		(void)waitpid(kids[i], &st, 0);
+		VAL(r, WIFEXITED(st) ? WEXITSTATUS(st) : 255);
+	}
+}
+
+CASE_BEGIN(concurrent_first_creates, "review 1 H4: eight processes create "
+    "files at once in one lower directory chain nothing has copied up: "
+    "every creation succeeds (the parents' copies are shared)")
+{
+	struct fx f;
+	struct cres r;
+	int i;
+
+	fx_env(&f, 256);
+	lw_dir(&f, "c1", 0755, 0);
+	lw_dir(&f, "c1/c2", 0755, 0);
+	lw_dir(&f, "c1/c2/c3", 0755, 0);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_concurrent_creat, &r));
+	for (i = 0; i < NCREAT; i++)
+		ATF_CHECK_EQ_MSG(0, r.v[i], "creation %d: %s", i,
+		    strerror((int)r.v[i]));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* H5: search permission on the directories a lookup passes. */
+static void
+c_search(struct fx *f, struct cres *r)
+{
+	struct stat st;
+	char p[PATH_MAX];
+	DIR *d;
+
+	vp(f, p, sizeof(p), "priv/sub");
+	REC(r, stat(p, &st));			/* [0] EACCES */
+	d = opendir(p);
+	VAL(r, d == NULL ? errno : 0);		/* [1] EACCES */
+	if (d != NULL)
+		closedir(d);
+	vp(f, p, sizeof(p), "priv/sub/f");
+	REC(r, open(p, O_RDONLY));		/* [2] EACCES */
+	vp(f, p, sizeof(p), "pub");
+	REC(r, chmod(p, 0));			/* [3] the owner: 0 */
+	vp(f, p, sizeof(p), "pub/f");
+	REC(r, stat(p, &st));			/* [4] EACCES */
+	REC(r, open(p, O_RDONLY));		/* [5] EACCES */
+	vp(f, p, sizeof(p), "pubx/f");
+	REC(r, stat(p, &st));			/* [6] control: 0 */
+}
+
+static void
+c_search_root(struct fx *f, struct cres *r)
+{
+	struct stat st;
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "priv/sub/f");
+	REC(r, stat(p, &st));			/* root: 0 */
+}
+
+CASE_BEGIN(search_permission, "review 1 H5: a non-root lookup through a "
+    "0700 lower directory, or one the session made 000, is EACCES (stat, "
+    "opendir, open); root's is not")
+{
+	struct fx f;
+	struct cres r;
+	uid_t uid;
+	gid_t gid;
+
+	user_tests(&uid, &gid);
+	fx_env(&f, 256);
+	lw_dir(&f, "priv", 0700, 0);
+	lw_dir(&f, "priv/sub", 0755, 0);
+	lw_file(&f, "priv/sub/f", 0644, 0, "f\n");
+	lw_dir(&f, "pub", 0755, uid);
+	lw_file(&f, "pub/f", 0644, uid, "f\n");
+	lw_dir(&f, "pubx", 0711, 0);
+	lw_file(&f, "pubx/f", 0644, 0, "f\n");
+	fx_ctl(&f, 0, uid, gid);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_search, &r));
+	ATF_CHECK_EQ_MSG(EACCES, r.v[0], "stat: %s", strerror((int)r.v[0]));
+	ATF_CHECK_EQ_MSG(EACCES, r.v[1], "opendir: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_EQ_MSG(EACCES, r.v[2], "open: %s", strerror((int)r.v[2]));
+	ATF_CHECK_EQ_MSG(0, r.v[3], "chmod: %s", strerror((int)r.v[3]));
+	ATF_CHECK_EQ_MSG(EACCES, r.v[4], "stat after chmod 0: %s",
+	    strerror((int)r.v[4]));
+	ATF_CHECK_EQ_MSG(EACCES, r.v[5], "open after chmod 0: %s",
+	    strerror((int)r.v[5]));
+	ATF_CHECK_EQ_MSG(0, r.v[6], "0711: %s", strerror((int)r.v[6]));
+	ATF_REQUIRE_EQ(0, fx_run_as(&f, 0, 0, c_search_root, &r));
+	ATF_CHECK_EQ_MSG(0, r.v[0], "root: %s", strerror((int)r.v[0]));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* M3: the actor needs only search permission on ancestors. */
+static void
+c_search_parents(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "drop/d");
+	REC(r, mkdir(p, 0755));			/* in a 0733 directory */
+	vp(f, p, sizeof(p), "home/u/n");
+	REC(r, mkdir(p, 0755));			/* under a 0711 one */
+}
+
+CASE_BEGIN(actor_search_parents, "review 1 M3: mkdir in a 0733 directory "
+    "and under a 0711 one succeed for a user who cannot read them")
+{
+	struct fx f;
+	struct cres r;
+	uid_t uid;
+	gid_t gid;
+
+	user_tests(&uid, &gid);
+	fx_env(&f, 256);
+	lw_dir(&f, "drop", 0733, 0);
+	lw_dir(&f, "home", 0711, 0);
+	lw_dir(&f, "home/u", 0755, uid);
+	fx_ctl(&f, 0, uid, gid);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_search_parents, &r));
+	ATF_CHECK_EQ_MSG(0, r.v[0], "0733: %s", strerror((int)r.v[0]));
+	ATF_CHECK_EQ_MSG(0, r.v[1], "0711: %s", strerror((int)r.v[1]));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* M4: an existing file in an immutable lower directory is writable. */
+static void
+c_imm_dir(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), "idir/f");
+	fd = open(p, O_WRONLY | O_APPEND);
+	REC(r, fd);				/* [0] 0 */
+	if (fd >= 0) {
+		REC(r, write(fd, "x\n", 2));
+		close(fd);
+	}
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+	REC(r, unlink(p));			/* EPERM: the directory's */
+}
+
+CASE_BEGIN(write_in_immutable_dir, "review 1 M4: a write-open of an existing "
+    "file in an immutable lower directory copies it up and writes (the "
+    "flag refuses only entry changes); unlink stays EPERM")
+{
+	struct fx f;
+	struct cres r;
+	struct stat lst, ust;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_dir(&f, "idir", 0755, 0);
+	lw_file(&f, "idir/f", 0666, 0, "f\n");
+	lw_path(&f, p, sizeof(p), "idir");
+	ATF_REQUIRE(make_immutable(p) == 0);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_imm_dir, &r));
+	ATF_CHECK_EQ_MSG(0, r.v[0], "open: %s", strerror((int)r.v[0]));
+	ATF_CHECK_STREQ("f\nx\n", r.s[0]);
+	ATF_CHECK_EQ_MSG(EPERM, r.v[3], "unlink: %s", strerror((int)r.v[3]));
+	lw_path(&f, p, sizeof(p), "idir");
+	ATF_REQUIRE(lstat(p, &lst) == 0);
+	vp(&f, p, sizeof(p), "idir");
+	ATF_REQUIRE(up_stat(&f, p, &ust) == 0);
+	ATF_CHECK_EQ_MSG(lst.st_flags, ust.st_flags, "the upper directory's "
+	    "flags %#lx", (u_long)ust.st_flags);
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* M5: a served directory's CLOSE racing its other operations. */
+#define	NRACE	4
+#define	NRACE_ITER	200
+
+static void *
+race_thread(void *arg)
+{
+	const char *p = arg;
+	struct dirent *de;
+	DIR *d;
+	int i;
+	intptr_t bad;
+
+	bad = 0;
+	for (i = 0; i < NRACE_ITER; i++) {
+		if ((d = opendir(p)) == NULL) {
+			bad++;
+			continue;
+		}
+		while ((de = readdir(d)) != NULL)
+			;
+		(void)flock(dirfd(d), LOCK_SH);
+		closedir(d);
+	}
+	return ((void *)bad);
+}
+
+static void
+c_close_race(struct fx *f, struct cres *r)
+{
+	pthread_t t[NRACE];
+	char p[PATH_MAX];
+	void *bad;
+	int i, n;
+
+	vp(f, p, sizeof(p), "rdir");
+	for (i = 0; i < NRACE; i++)
+		(void)pthread_create(&t[i], NULL, race_thread, p);
+	n = 0;
+	for (i = 0; i < NRACE; i++) {
+		(void)pthread_join(t[i], &bad);
+		n += (int)(intptr_t)bad;
+	}
+	VAL(r, n);
+}
+
+CASE_BEGIN(served_dir_close_race, "review 1 M5: four threads open, list, "
+    "lock and close one served directory 200 times each: every open "
+    "succeeds and the controller keeps serving")
+{
+	struct fx f;
+	struct cres r;
+	int i;
+
+	fx_env(&f, 256);
+	lw_dir(&f, "rdir", 0755, 0);
+	for (i = 0; i < 8; i++) {
+		char n[16];
+
+		snprintf(n, sizeof(n), "rdir/e%d", i);
+		lw_file(&f, n, 0644, 0, "e\n");
+	}
+	lw_file(&f, "a", 0644, 0, "a\n");
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_close_race, &r));
+	ATF_CHECK_EQ_MSG(0, r.v[0], "%jd opens failed", (intmax_t)r.v[0]);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_read, &r));
+	ATF_CHECK_STREQ("a\n", r.s[0]);
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -3012,5 +3962,18 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, symlink_swap_race);
 	ATF_TP_ADD_TC(tp, socket_race);
 	ATF_TP_ADD_TC(tp, cross_mount);
+	ATF_TP_ADD_TC(tp, rename_onto_merged_dir);
+	ATF_TP_ADD_TC(tp, attr_owner_rules);
+	ATF_TP_ADD_TC(tp, crash_unlink_intent);
+	ATF_TP_ADD_TC(tp, crash_rename_target_intent);
+	ATF_TP_ADD_TC(tp, crash_filler_placed);
+	ATF_TP_ADD_TC(tp, crash_copy_intent);
+	ATF_TP_ADD_TC(tp, crash_copy_renamed);
+	ATF_TP_ADD_TC(tp, crash_copy_real_write);
+	ATF_TP_ADD_TC(tp, concurrent_first_creates);
+	ATF_TP_ADD_TC(tp, search_permission);
+	ATF_TP_ADD_TC(tp, actor_search_parents);
+	ATF_TP_ADD_TC(tp, write_in_immutable_dir);
+	ATF_TP_ADD_TC(tp, served_dir_close_race);
 	return (atf_no_error());
 }
