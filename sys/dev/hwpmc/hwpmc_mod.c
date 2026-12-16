@@ -4787,7 +4787,9 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 				    MAX(1, pmc_mincount));
 			value = MAX(MAX(1, pmc_mincount), sc.pm_count);
 			pcd = pmc_ri_to_classdep(md, PMC_TO_ROWINDEX(pm), &adjri);
-			if (pcd->pcd_set_period != NULL)
+			if (pcd->pcd_set_period != NULL &&
+			    (pcd->pcd_sampling_paired == NULL ||
+			    pmc_sampling_is_paired(pcd, pm)))
 				error = pmc_set_sampling_period(pm, pcd, adjri, value);
 			else
 				pm->pm_sc.pm_reloadcount = value;

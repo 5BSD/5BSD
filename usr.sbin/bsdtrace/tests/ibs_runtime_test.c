@@ -298,6 +298,7 @@ struct pmc_target {
 struct pmc_classdep {
  int (*pcd_set_period)(int, struct pmc *, pmc_value_t);
  size_t pcd_thread_extra_size;
+ unsigned pcd_thread_extra_rows;
 };
 static void *
 pmc_thread_extra(struct pmc_thread *pt, struct pmc_classdep *pcd, int ri)
@@ -1342,7 +1343,8 @@ static void set_period_test(void)
 {
  struct pmc pm;
  struct pmc_classdep pcd = { .pcd_set_period = set_period_callback,
-     .pcd_thread_extra_size = sizeof(struct ibs_rate_thread_state) };
+     .pcd_thread_extra_size = sizeof(struct ibs_rate_thread_state),
+     .pcd_thread_extra_rows = IBS_NPMCS };
  struct pmc_process processes[2];
  struct pmc_thread threads[4];
  struct pmc_target targets[2];
@@ -1411,6 +1413,16 @@ static void set_period_test(void)
      assert(threads[i].pt_pmcs[0].pt_pmcval == 42 && threads[i].pt_pmcs[1].pt_pmcval == 0 &&
          threads[i].pt_pmcs[0].pt_pmcperiod == 84 && threads[i].pt_pmcs[1].pt_pmcperiod == 0 &&
          threads[i].pt_pmcs[1].pt_pmcnextperiod == 0);
+   }
+   /* A class with extras only for row zero must not touch row one. */
+   if (virtual && unit == IBS_PMC_OP) {
+    pcd.pcd_thread_extra_rows = 1;
+    threads[0].extra[unit].clock.elapsed = 987;
+    expected_old_period = pm.pm_sc.pm_reloadcount;
+    period_step = period_calls = period_locks = 0;
+    assert(pmc_set_sampling_period(&pm, &pcd, unit, 65536) == 0);
+    assert(threads[0].extra[unit].clock.elapsed == 987);
+    pcd.pcd_thread_extra_rows = IBS_NPMCS;
    }
    expected_old_period = pm.pm_sc.pm_reloadcount;
    period_step = period_calls = period_locks = 0;
