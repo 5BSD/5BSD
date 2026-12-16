@@ -2565,7 +2565,10 @@ and
 across file systems copy no directory ACLs, while a path's ACL calls are
 answered on the directory's layer.
 A walk checks the requester's search permission on each directory it
-looks a name up in, from the directory's presented owner, group and mode
+looks a name up in (a relative name is walked from the root through its
+start, so the start's ancestors are checked too, which
+.Xr namei 9
+does not do), from the directory's presented owner, group and mode
 (not its ACL), with the effective ids (the real ones for
 .Xr access 2 )
 and the user's login groups (a RESOLVE event carries no supplementary

@@ -3931,6 +3931,61 @@ CASE_BEGIN(served_dir_close_race, "review 1 M5: four threads open, lock, "
 	fx_env_done(&f);
 }
 
+/* Review 2 M2: a crash between a copy's rename and its parent's restore. */
+static void
+c_append_pf(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), "pdir/f");
+	fd = open(p, O_WRONLY | O_APPEND);
+	REC(r, fd);
+	if (fd >= 0)
+		close(fd);
+}
+
+static void
+c_read_pf(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "pdir/f");
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+}
+
+CASE_BEGIN(crash_copy_parent_flags, "review 2 M2: a controller killed after "
+    "a copy is renamed into an immutable directory, before the directory's "
+    "flags are put back: reconcile restores them (whatever flag the file "
+    "system set meanwhile), the copy committed")
+{
+	struct fx f;
+	struct cres r;
+	struct stat lst, ust;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_dir(&f, "pdir", 0755, 0);
+	lw_file(&f, "pdir/f", 0666, 0, "f\n");
+	lw_path(&f, p, sizeof(p), "pdir");
+	ATF_REQUIRE(make_immutable(p) == 0);
+	ATF_REQUIRE(lstat(p, &lst) == 0);
+	crash_run(&f, DQ_OVERLAY_CP_COPY_PARENT, c_append_pf);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_read_pf, &r));
+	ATF_CHECK_STREQ("f\n", r.s[0]);
+	vp(&f, p, sizeof(p), "pdir");
+	ATF_REQUIRE(up_stat(&f, p, &ust) == 0);
+	ATF_CHECK_EQ_MSG(lst.st_flags & (SF_IMMUTABLE | UF_IMMUTABLE),
+	    ust.st_flags & (SF_IMMUTABLE | UF_IMMUTABLE), "the directory's "
+	    "flags %#lx, lower %#lx", (u_long)ust.st_flags,
+	    (u_long)lst.st_flags);
+	vp(&f, p, sizeof(p), "pdir/f");
+	ATF_CHECK_MSG(up_stat(&f, p, &ust) == 0, "the copy is gone");
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -3982,5 +4037,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, actor_search_parents);
 	ATF_TP_ADD_TC(tp, write_in_immutable_dir);
 	ATF_TP_ADD_TC(tp, served_dir_close_race);
+	ATF_TP_ADD_TC(tp, crash_copy_parent_flags);
 	return (atf_no_error());
 }
