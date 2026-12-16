@@ -156,7 +156,9 @@ static struct pt_cpu_info {
 } pt_info  __read_mostly;
 
 static bool initialized = false;
-static int cpu_mode_ctr = 0;
+/* CPU-mode contexts are shared per CPU and reserved for their full lifetime. */
+static u_int cpu_mode_reserved;
+static u_int cpu_mode_ctr;
 
 static __inline enum pt_cpu_state
 pt_cpu_get_state(int cpu_id)
@@ -778,6 +780,8 @@ pt_backend_init(struct hwt_context *ctx)
 	dprintf("%s\n", __func__);
 	if (ctx->mode != HWT_MODE_CPU)
 		return (0);
+	if (!atomic_cmpset_acq_int(&cpu_mode_reserved, 0, 1))
+		return (EBUSY);
 	TAILQ_FOREACH(hwt_cpu, &ctx->cpus, next) {
 		error = pt_init_ctx(&pt_pcpu_ctx[hwt_cpu->cpu_id], hwt_cpu->vm,
 		    hwt_cpu->cpu_id);
@@ -787,6 +791,7 @@ pt_backend_init(struct hwt_context *ctx)
 					break;
 				pt_deinit_ctx(&pt_pcpu_ctx[initialized_cpu->cpu_id]);
 			}
+			atomic_store_rel_int(&cpu_mode_reserved, 0);
 			return (error);
 		}
 	}
@@ -819,16 +824,15 @@ pt_backend_deinit(struct hwt_context *ctx)
 		}
 	} else {
 		CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
-			if (pt_pcpu[cpu_id].ctx == NULL)
-				continue;
-			KASSERT(pt_pcpu[cpu_id].ctx == &pt_pcpu_ctx[cpu_id],
-			    ("%s: CPU mode tracing with non-cpu mode PT"
-			     "context active",
-				__func__));
-			pt_deinit_ctx(pt_pcpu[cpu_id].ctx);
-			pt_pcpu[cpu_id].ctx = NULL;
-			atomic_store_rel_int(&pt_pcpu[cpu_id].in_pcint_handler, 0);
+			/* A context that never started still owns its allocation. */
+			if (pt_pcpu[cpu_id].ctx == &pt_pcpu_ctx[cpu_id]) {
+				pt_pcpu[cpu_id].ctx = NULL;
+				atomic_store_rel_int(
+				    &pt_pcpu[cpu_id].in_pcint_handler, 0);
+			}
+			pt_deinit_ctx(&pt_pcpu_ctx[cpu_id]);
 		}
+		atomic_store_rel_int(&cpu_mode_reserved, 0);
 	}
 
 	return (0);
