@@ -631,6 +631,27 @@ static int ovl_snapshot(struct ovl_ctx *c, const char *vpath,
 static void ovl_snap_free(struct ovl_snap *snap);
 
 /*
+ * A served directory answers every ACL call on its descriptor EOPNOTSUPP
+ * (dq.4, "ACLs, extended attributes"), so its pathconf says it has no
+ * ACLs: a program that asks first (cp(1) -R and mv(1) across file
+ * systems ask _PC_ACL_NFS4, then _PC_ACL_EXTENDED, and fail on an ACL
+ * call they were told would work) skips them, as on a file system
+ * mounted without ACLs.  A path's ACL calls are still answered REAL to
+ * the directory's layer.
+ */
+static void
+ovl_dir_noacl(struct dq_ident_file *ident)
+{
+	static const int names[] = { DQ_PC_ACL_EXTENDED, DQ_PC_ACL_NFS4 };
+	size_t i;
+
+	for (i = 0; i < nitems(names); i++) {
+		ident->di_pathconf.dp_valid |= (uint64_t)1 << names[i];
+		ident->di_pathconf.dp_value[names[i]] = 0;
+	}
+}
+
+/*
  * A merged directory's presented identity (5.3.2): dev the host mount's
  * (D4), ino, gen and size the lower directory's where there is one (a
  * redirect's origin's), owner, mode, flags and times the upper one's
@@ -676,6 +697,8 @@ ovl_dir_ident(struct ovl_ctx *c, const char *vpath, const struct ovl_node *n,
 		    O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH);
 	if (dq_ident_from_stat(ident, vpath, &st, &sfs, fd) != 0)
 		error = errno;
+	else
+		ovl_dir_noacl(ident);
 	if (fd >= 0)
 		close(fd);
 	return (error);
