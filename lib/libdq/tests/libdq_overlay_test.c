@@ -1238,7 +1238,11 @@ CASE_BEGIN(unlink_sticky_eperm, "unlink of another user's file in a sticky "
 	user_tests(&uid, &gid);
 	fx_env(&f, 256);
 	lw_dir(&f, "t", 01777, 0);
-	lw_file(&f, "t/other", 0666, 0, "o\n");
+	/*
+	 * Not writable by the user: ZFS, as Solaris, lets a user who may
+	 * write a file remove it from a sticky directory.
+	 */
+	lw_file(&f, "t/other", 0644, 0, "o\n");
 	fx_ctl(&f, 0, uid, gid);
 	ATF_REQUIRE_EQ(0, fx_run(&f, c_unlink_sticky, &r));
 	ATF_CHECK_EQ_MSG(EPERM, r.v[0], "unlink: %s", strerror((int)r.v[0]));
@@ -1371,6 +1375,22 @@ c_rename_rules(struct fx *f, struct cres *r)
 	REC(r, read_all(q, r->s[0], sizeof(r->s[0])));
 }
 
+/*
+ * The rename verdict of an immutable file: uchg where the file system has
+ * it (UFS), schg where it has only that (ZFS: EOPNOTSUPP for uchg).  The
+ * kernel refuses both the same way.
+ */
+static int
+make_immutable(const char *p)
+{
+
+	if (chflags(p, UF_IMMUTABLE) == 0)
+		return (0);
+	if (errno != EOPNOTSUPP)
+		return (-1);
+	return (chflags(p, SF_IMMUTABLE));
+}
+
 CASE_BEGIN(rename_kernel_verdicts, "rename onto lower targets: the kernel's "
     "EPERM (sticky, uchg), EISDIR, ENOTEMPTY; nothing changed")
 {
@@ -1388,7 +1408,7 @@ CASE_BEGIN(rename_kernel_verdicts, "rename onto lower targets: the kernel's "
 	lw_file(&f, "t/theirs", 0644, 0, "t\n");
 	lw_file(&f, "imm", 0666, uid, "i\n");
 	lw_path(&f, p, sizeof(p), "imm");
-	ATF_REQUIRE(chflags(p, UF_IMMUTABLE) == 0);
+	ATF_REQUIRE(make_immutable(p) == 0);
 	lw_file(&f, "src", 0644, uid, "s\n");
 	lw_dir(&f, "dir", 0755, uid);
 	lw_dir(&f, "srcdir", 0755, uid);
@@ -1529,7 +1549,7 @@ CASE_BEGIN(redirect_kernel_verdict, "rev 3.1 R5-M4: renaming another user's "
 	lw_file(&f, "t/theirs/f", 0644, 0, "f\n");
 	lw_dir(&f, "u", 0777, uid);
 	lw_path(&f, p, sizeof(p), "u");
-	ATF_REQUIRE(chflags(p, UF_IMMUTABLE) == 0);
+	ATF_REQUIRE(make_immutable(p) == 0);
 	ATF_REQUIRE(chmod(f.lw, 0777) == 0);
 	fx_ctl(&f, 0, uid, gid);
 	ATF_REQUIRE_EQ(0, fx_run(&f, c_redirect_verdicts, &r));
@@ -2468,7 +2488,8 @@ c_bigwrite(struct fx *f, struct cres *r)
 	}
 }
 
-CASE_BEGIN_LONG(copyup_no_deadline, "rev 3 D10: a write-open of a large lower file "
+CASE_BEGIN_LONG(copyup_no_deadline,
+    "rev 3 D10: a write-open of a large lower file "
     "succeeds after its copy with kern.dq.default_deadline_ms at 1000")
 {
 	struct fx f;
@@ -2588,7 +2609,8 @@ c_coalesce(struct fx *f, struct cres *r)
 	}
 }
 
-CASE_BEGIN_LONG(copyup_coalesced, "rev 3.2 R6-2: 20 processes open one 1 GiB lower "
+CASE_BEGIN_LONG(copyup_coalesced,
+    "rev 3.2 R6-2: 20 processes open one 1 GiB lower "
     "file for append at once, one without permission: one copy, 19 opens "
     "succeed, the refused one EACCES")
 {
@@ -2888,6 +2910,9 @@ c_xmount(struct fx *f, struct cres *r)
 	snprintf(cmd, sizeof(cmd), "%s/in", q);
 	REC(r, read_all(cmd, r->s[1], sizeof(r->s[1])));
 	REC(r, access(p, F_OK));
+	/* A served directory has no ACLs to offer (dq.4): cp(1) asks. */
+	VAL(r, pathconf(q, _PC_ACL_NFS4) > 0 ||
+	    pathconf(q, _PC_ACL_EXTENDED) > 0);
 }
 
 CASE_BEGIN(cross_mount, "D2 and rev 3 D1: rename across host mounts is "
@@ -2919,6 +2944,7 @@ CASE_BEGIN(cross_mount, "D2 and rev 3 D1: rename across host mounts is "
 	ATF_CHECK_EQ_MSG(0, r.v[2], "mv: %#jx", (intmax_t)r.v[2]);
 	ATF_CHECK_STREQ("in\n", r.s[1]);
 	ATF_CHECK_EQ(ENOENT, r.v[4]);
+	ATF_CHECK_EQ_MSG(0, r.v[5], "a served directory claims ACLs");
 	fx_ctl_done(&f);
 	fx_env_done(&f);
 }
