@@ -2458,20 +2458,21 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 	 * Now that the prison is fully created without error, set the
 	 * jail descriptor if one was requested.  This is the only
 	 * parameter that is returned to the caller (except the error
-	 * message).
+	 * message).  The copyout may fault, so it is done without the
+	 * prison mutex.
 	 */
 	if (jfd_out >= 0) {
-		if (!(drflags & PD_LOCKED)) {
+		if (!(drflags & PD_LOCKED))
 			mtx_lock(&pr->pr_mtx);
-			drflags |= PD_LOCKED;
-		}
+		jaildesc_set_prison(jfp_out, pr);
+		mtx_unlock(&pr->pr_mtx);
+		drflags &= ~PD_LOCKED;
 		jfd_pos = 2 * vfs_getopt_pos(opts, JAIL_PARAM_DESC) + 1;
 		if (optuio->uio_segflg == UIO_SYSSPACE)
 			*(int*)optuio->uio_iov[jfd_pos].iov_base = jfd_out;
 		else
 			(void)copyout(&jfd_out,
 			    optuio->uio_iov[jfd_pos].iov_base, sizeof(jfd_out));
-		jaildesc_set_prison(jfp_out, pr);
 	}
 
 	drflags &= ~PD_KILL;
