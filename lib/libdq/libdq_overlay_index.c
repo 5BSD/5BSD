@@ -275,6 +275,8 @@ ovl_base_from_stat(struct ovl_base *b, const struct stat *st)
 	b->b_uid = st->st_uid;
 	b->b_gid = st->st_gid;
 	b->b_flags = st->st_flags;
+	b->b_atime_sec = st->st_atim.tv_sec;
+	b->b_atime_nsec = (int32_t)st->st_atim.tv_nsec;
 }
 
 /*
@@ -353,7 +355,8 @@ ovl_putbase(struct ovl_buf *b, const struct ovl_base *x)
 	ovl_put32(b, x->b_gid);
 	ovl_put32(b, x->b_flags);
 	ovl_put32(b, x->b_hashed);
-	ovl_put32(b, 0);
+	ovl_put32(b, (uint32_t)x->b_atime_nsec);
+	ovl_put64(b, (uint64_t)x->b_atime_sec);
 	ovl_put(b, x->b_sha256, sizeof(x->b_sha256));
 }
 
@@ -431,7 +434,8 @@ ovl_getbase(struct ovl_rd *r, struct ovl_base *x)
 	x->b_gid = ovl_get32(r);
 	x->b_flags = ovl_get32(r);
 	x->b_hashed = ovl_get32(r);
-	(void)ovl_get32(r);
+	x->b_atime_nsec = (int32_t)ovl_get32(r);
+	x->b_atime_sec = (int64_t)ovl_get64(r);
 	if (r->r_fail || r->r_len - r->r_off < sizeof(x->b_sha256)) {
 		r->r_fail = true;
 		return;
@@ -593,6 +597,10 @@ ovl_rec_intent(struct dq_overlay *o, struct ovl_intent *in)
 		ovl_put32(&b, in->i_kind);
 		ovl_putstr(&b, in->i_path);
 		ovl_putbase(&b, &in->i_base);
+		ovl_putstr(&b, in->i_ctmp);
+		ovl_put64(&b, in->i_udev);
+		ovl_put64(&b, in->i_uino);
+		ovl_put32(&b, in->i_pflags);
 	} else {
 		ovl_put32(&b, in->i_op);
 		ovl_put32(&b, in->i_flags);
@@ -606,9 +614,11 @@ ovl_rec_intent(struct dq_overlay *o, struct ovl_intent *in)
 		for (i = 0; i < 2; i++) {
 			ovl_put32(&b, in->i_phkind[i]);
 			ovl_putstr(&b, in->i_ph[i]);
+			ovl_putstr(&b, in->i_phtmp[i]);
 			ovl_put64(&b, in->i_phdev[i]);
 			ovl_put64(&b, in->i_phino[i]);
 		}
+		ovl_putstr(&b, in->i_fill);
 	}
 	return (ovl_append_buf(o, in->i_type, &b, &in->i_seq));
 }
@@ -693,6 +703,10 @@ ovl_intent_free(struct ovl_intent *in)
 	free(in->i_origin);
 	free(in->i_ph[0]);
 	free(in->i_ph[1]);
+	free(in->i_phtmp[0]);
+	free(in->i_phtmp[1]);
+	free(in->i_fill);
+	free(in->i_ctmp);
 	free(in);
 }
 
@@ -879,6 +893,10 @@ ovl_replay(struct dq_overlay *o, uint32_t type, uint64_t seq,
 			in->i_kind = ovl_get32(&r);
 			in->i_path = ovl_getstr(&r);
 			ovl_getbase(&r, &in->i_base);
+			in->i_ctmp = ovl_getstr(&r);
+			in->i_udev = ovl_get64(&r);
+			in->i_uino = ovl_get64(&r);
+			in->i_pflags = ovl_get32(&r);
 		} else {
 			in->i_op = ovl_get32(&r);
 			in->i_flags = ovl_get32(&r);
@@ -892,9 +910,11 @@ ovl_replay(struct dq_overlay *o, uint32_t type, uint64_t seq,
 			for (i = 0; i < 2; i++) {
 				in->i_phkind[i] = ovl_get32(&r);
 				in->i_ph[i] = ovl_getstr(&r);
+				in->i_phtmp[i] = ovl_getstr(&r);
 				in->i_phdev[i] = ovl_get64(&r);
 				in->i_phino[i] = ovl_get64(&r);
 			}
+			in->i_fill = ovl_getstr(&r);
 		}
 		if (r.r_fail || in->i_path == NULL) {
 			ovl_intent_free(in);
@@ -1103,6 +1123,13 @@ ovl_index_close(struct dq_overlay *o)
 
 /*
  * Reconciliation (5.3.6): each open intent against upper.
+ *
+ * An intent names every node its step makes visible, by its name in the
+ * temporaries and its identity (struct ovl_intent): a node still in the
+ * temporaries was never placed (the step did not happen), a node of the
+ * intent's identity at its path was placed, and only nodes of a recorded
+ * identity are ever removed.  The temporaries are read before they are
+ * purged.
  */
 
 /* Remove an upper node the overlay made (clearing its flags first). */
@@ -1117,8 +1144,7 @@ ovl_upper_remove(struct dq_overlay *o, const char *vpath, uint64_t dev,
 	if (fstatat(o->o_upperfd, rel, &st, AT_SYMLINK_NOFOLLOW |
 	    AT_RESOLVE_BENEATH) != 0)
 		return (errno == ENOENT ? 0 : errno);
-	if (ino != 0 && ((uint64_t)st.st_dev != dev ||
-	    (uint64_t)st.st_ino != ino))
+	if ((uint64_t)st.st_dev != dev || (uint64_t)st.st_ino != ino)
 		return (0);		/* not ours: leave it */
 	if (st.st_flags != 0)
 		(void)chflagsat(o->o_upperfd, rel, 0, AT_SYMLINK_NOFOLLOW |
@@ -1129,6 +1155,7 @@ ovl_upper_remove(struct dq_overlay *o, const char *vpath, uint64_t dev,
 	return (0);
 }
 
+/* Whether upper has a node at vpath, of the identity when ino != 0. */
 static bool
 ovl_upper_is(struct dq_overlay *o, const char *vpath, uint64_t dev,
     uint64_t ino, struct stat *stp)
@@ -1144,41 +1171,142 @@ ovl_upper_is(struct dq_overlay *o, const char *vpath, uint64_t dev,
 	    (uint64_t)st.st_ino == ino));
 }
 
-/* A copy-up in place after a crash: is it the lower node's exact copy? */
+/* Whether the temporaries hold a node of the identity under name. */
 static bool
-ovl_copy_complete(struct dq_overlay *o, struct ovl_intent *in)
+ovl_tmp_is(struct dq_overlay *o, const char *name, uint64_t dev,
+    uint64_t ino)
 {
-	struct ovl_node n;
-	struct stat ust;
-	uint8_t h[32];
-	int lfd, ufd;
-	bool ok;
+	struct stat st;
+	char rel[PATH_MAX];
 
-	if (!ovl_upper_is(o, in->i_path, 0, 0, &ust) ||
-	    (ust.st_mode & S_IFMT) != (in->i_kind & S_IFMT))
+	if (name == NULL || strchr(name, '/') != NULL)
 		return (false);
-	if (ovl_node_get(o, in->i_path, &n) != 0 || n.n_lrel[0] == '\0' ||
-	    (uint64_t)n.n_lst.st_dev != in->i_base.b_dev ||
-	    (uint64_t)n.n_lst.st_ino != in->i_base.b_ino)
-		return (false);
-	if (!S_ISREG(ust.st_mode))
-		return (true);		/* directories: metadata only */
-	lfd = openat(o->o_lowerfd, n.n_lrel, O_RDONLY | O_NOFOLLOW |
-	    O_CLOEXEC);
-	ufd = openat(o->o_upperfd, ovl_urel(in->i_path), O_RDONLY |
-	    O_NOFOLLOW | O_CLOEXEC | O_RESOLVE_BENEATH);
-	ok = lfd >= 0 && ufd >= 0 &&
-	    ovl_meta_equal(lfd, &n.n_lst, ufd, &ust, true) == 0 &&
-	    ovl_sha256_fd(ufd, in->i_base.b_sha256) == 0 &&
-	    ovl_sha256_fd(lfd, h) == 0 &&
-	    memcmp(h, in->i_base.b_sha256, sizeof(h)) == 0;
-	if (ok)
-		in->i_base.b_hashed = 1;
-	if (lfd >= 0)
-		close(lfd);
-	if (ufd >= 0)
-		close(ufd);
-	return (ok);
+	snprintf(rel, sizeof(rel), "%s/%s", OVL_TMPDIR, name);
+	return (fstatat(o->o_upperfd, rel, &st, AT_SYMLINK_NOFOLLOW |
+	    AT_RESOLVE_BENEATH) == 0 && (uint64_t)st.st_dev == dev &&
+	    (uint64_t)st.st_ino == ino);
+}
+
+/*
+ * The upper directory holding the overlay's own entry (a copy-up's
+ * parent, a filler's directory), its entry-refusing flags cleared; *fp
+ * the flags to put back (0 if none were set).
+ */
+int
+ovl_entrydir(struct dq_overlay *o, const char *entry, int *dfdp, u_long *fp)
+{
+	struct stat st;
+	char pv[PATH_MAX], *slash;
+	int error;
+
+	*fp = 0;
+	strlcpy(pv, entry, sizeof(pv));
+	slash = strrchr(pv, '/');
+	if (slash == NULL)
+		return (EINVAL);
+	if (slash == pv)
+		slash[1] = '\0';
+	else
+		*slash = '\0';
+	if ((error = ovl_upper_dir(o, pv, dfdp)) != 0)
+		return (error);
+	if (fstat(*dfdp, &st) == 0 && (st.st_flags & OVL_NOENTRY_FLAGS) != 0 &&
+	    fchflags(*dfdp, 0) == 0)
+		*fp = st.st_flags;
+	return (0);
+}
+
+/* A mutation's filler, an empty regular file only (5.3.4). */
+static void
+ovl_fill_remove(struct dq_overlay *o, const char *fill)
+{
+	struct stat st;
+	const char *name;
+	u_long flags;
+	int dfd;
+
+	if (fill == NULL || ovl_entrydir(o, fill, &dfd, &flags) != 0)
+		return;
+	name = strrchr(fill, '/') + 1;
+	if (fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    S_ISREG(st.st_mode) && st.st_size == 0)
+		(void)unlinkat(dfd, name, 0);
+	if (flags != 0)
+		(void)fchflags(dfd, flags);
+	close(dfd);
+}
+
+/*
+ * The directory whose flags the intent cleared around its own entry (a
+ * copy-up's parent, a filler's directory) gets them back: the session
+ * cannot have changed them meanwhile (the overlay held the directory's
+ * lock), so flags still clear are the crash's.
+ */
+static void
+ovl_entrydir_flags(struct dq_overlay *o, const struct ovl_intent *in)
+{
+	struct stat st;
+	const char *entry;
+	char pv[PATH_MAX], *slash;
+	int dfd;
+
+	entry = in->i_type == OVL_R_COPYUP_INTENT ? in->i_path : in->i_fill;
+	if (in->i_pflags == 0 || entry == NULL)
+		return;
+	strlcpy(pv, entry, sizeof(pv));
+	slash = strrchr(pv, '/');
+	if (slash == NULL)
+		return;
+	if (slash == pv)
+		slash[1] = '\0';
+	else
+		*slash = '\0';
+	if (ovl_upper_dir(o, pv, &dfd) != 0)
+		return;
+	if (fstat(dfd, &st) == 0 && st.st_flags == 0)
+		(void)fchflags(dfd, in->i_pflags);
+	close(dfd);
+}
+
+/*
+ * A copy-up placed before the crash: the copy was complete before its
+ * rename (content, hash, owner, mode, ACL, attributes), so only its times
+ * and flags may be missing.  Flags are set when the copy has none; times
+ * only when the content is still the copy's (a REAL write after the
+ * rename keeps its own times).
+ */
+static void
+ovl_copy_finish(struct dq_overlay *o, struct ovl_intent *in,
+    const struct stat *ust)
+{
+	struct timespec ts[2];
+	const struct ovl_base *b = &in->i_base;
+	const char *rel;
+	uint8_t h[32];
+	bool same;
+	int fd;
+
+	rel = ovl_urel(in->i_path);
+	same = true;
+	if (S_ISREG(ust->st_mode)) {
+		fd = openat(o->o_upperfd, rel, O_RDONLY | O_NOFOLLOW |
+		    O_CLOEXEC | O_RESOLVE_BENEATH);
+		same = fd >= 0 && b->b_hashed && ovl_sha256_fd(fd, h) == 0 &&
+		    memcmp(h, b->b_sha256, sizeof(h)) == 0;
+		if (fd >= 0)
+			close(fd);
+	}
+	if (same && ust->st_flags == 0) {
+		ts[0].tv_sec = b->b_atime_sec;
+		ts[0].tv_nsec = b->b_atime_nsec;
+		ts[1].tv_sec = b->b_mtime_sec;
+		ts[1].tv_nsec = b->b_mtime_nsec;
+		(void)utimensat(o->o_upperfd, rel, ts, AT_SYMLINK_NOFOLLOW |
+		    AT_RESOLVE_BENEATH);
+	}
+	if (ust->st_flags == 0 && b->b_flags != 0)
+		(void)chflagsat(o->o_upperfd, rel, b->b_flags,
+		    AT_SYMLINK_NOFOLLOW | AT_RESOLVE_BENEATH);
 }
 
 /* Decide one intent: true is committed. */
@@ -1186,9 +1314,22 @@ static bool
 ovl_reconcile_one(struct dq_overlay *o, struct ovl_intent *in)
 {
 	struct stat st;
+	int i;
 
-	if (in->i_type == OVL_R_COPYUP_INTENT)
-		return (ovl_copy_complete(o, in));
+	if (in->i_type == OVL_R_COPYUP_INTENT) {
+		/* Placed: the copy at its path; else it did not happen. */
+		if (ovl_upper_is(o, in->i_path, in->i_udev, in->i_uino, &st) &&
+		    (st.st_mode & S_IFMT) == (in->i_kind & S_IFMT)) {
+			ovl_copy_finish(o, in, &st);
+			return (true);
+		}
+		return (false);
+	}
+	/* A placeholder never placed: the mutation never reached upper. */
+	for (i = 0; i < 2; i++)
+		if (in->i_ph[i] != NULL && ovl_tmp_is(o, in->i_phtmp[i],
+		    in->i_phdev[i], in->i_phino[i]))
+			return (false);
 	switch (in->i_op) {
 	case DQ_ROP_UNLINK:
 	case DQ_ROP_RMDIR:
@@ -1205,24 +1346,33 @@ ovl_reconcile_one(struct dq_overlay *o, struct ovl_intent *in)
 	case OVL_OP_REDIRECT:
 		/* The single renameat (R5-M4): newpath there, source gone. */
 		return (ovl_upper_is(o, in->i_path2, in->i_udev, in->i_uino,
-		    &st) && !ovl_upper_is(o, in->i_path, 0, 0, NULL));
+		    NULL) && !ovl_upper_is(o, in->i_path, in->i_udev,
+		    in->i_uino, NULL));
 	default:
 		/* mkdir, mknod, mkfifo, symlink: the node made. */
 		return (ovl_upper_is(o, in->i_path, 0, 0, NULL));
 	}
 }
 
-/* An aborted intent's leftovers: placeholders and a partial copy. */
+/*
+ * An aborted intent's leftovers: its filler, then placeholders of their
+ * identity, and a redirect's own metadata copy.  A copy-up placed nothing
+ * that stays (ovl_reconcile_one), and the temporaries are purged after.
+ */
 static void
 ovl_reconcile_undo(struct dq_overlay *o, struct ovl_intent *in)
 {
 	int i;
 
-	if (in->i_type == OVL_R_COPYUP_INTENT) {
-		/* Only a node of the intent's kind the copy may have made. */
-		(void)ovl_upper_remove(o, in->i_path, 0, 0);
+	if (in->i_type == OVL_R_COPYUP_INTENT)
 		return;
-	}
+	/* A placeholder's flags first: its filler may be in it. */
+	for (i = 0; i < 2; i++)
+		if (in->i_ph[i] != NULL && ovl_upper_is(o, in->i_ph[i],
+		    in->i_phdev[i], in->i_phino[i], NULL))
+			(void)chflagsat(o->o_upperfd, ovl_urel(in->i_ph[i]), 0,
+			    AT_SYMLINK_NOFOLLOW | AT_RESOLVE_BENEATH);
+	ovl_fill_remove(o, in->i_fill);
 	for (i = 0; i < 2; i++)
 		if (in->i_ph[i] != NULL)
 			(void)ovl_upper_remove(o, in->i_ph[i], in->i_phdev[i],
@@ -1231,7 +1381,7 @@ ovl_reconcile_undo(struct dq_overlay *o, struct ovl_intent *in)
 		(void)ovl_upper_remove(o, in->i_path, in->i_udev, in->i_uino);
 }
 
-/* Remove what the copy threads left in upper/.confine-tmp. */
+/* Remove what the copies and placeholders left in upper/.confine-tmp. */
 static void
 ovl_purge_tmp(struct dq_overlay *o)
 {
@@ -1262,18 +1412,17 @@ int
 ovl_index_reconcile(struct dq_overlay *o)
 {
 	struct ovl_intent *in;
+	struct stat ust;
 	int error;
 
-	ovl_purge_tmp(o);
 	/* Oldest first: a later intent may build on an earlier one. */
 	while ((in = LIST_FIRST(&o->o_intents)) != NULL) {
 		while (LIST_NEXT(in, i_link) != NULL)
 			in = LIST_NEXT(in, i_link);
 		LIST_REMOVE(in, i_link);
 		if (ovl_reconcile_one(o, in)) {
+			ovl_fill_remove(o, in->i_fill);
 			if (in->i_type == OVL_R_COPYUP_INTENT) {
-				struct stat ust;
-
 				if (!ovl_upper_is(o, in->i_path, 0, 0, &ust))
 					memset(&ust, 0, sizeof(ust));
 				error = ovl_rec_copyup_commit(o, in, &ust);
@@ -1288,9 +1437,12 @@ ovl_index_reconcile(struct dq_overlay *o)
 			ovl_reconcile_undo(o, in);
 			error = ovl_rec_abort(o, in);
 		}
+		ovl_entrydir_flags(o, in);
 		ovl_intent_free(in);
 		if (error != 0)
 			return (error);
 	}
+	/* Only now: the temporaries were the evidence of "never placed". */
+	ovl_purge_tmp(o);
 	return (0);
 }

@@ -933,13 +933,24 @@ struct dq_overlay_change {
 /*
  * Crash points (tests and fault injection): the hook is called at each
  * with its number, where the index and upper are as a crash there would
- * leave them.
+ * leave them.  DQ_OVERLAY_CP_COPY_JOB is an observation point only: a copy
+ * thread starts a job (one per node however many requests wait on it).
  */
-#define	DQ_OVERLAY_CP_COPY_RENAMED	1	/* copy in place, no commit */
+#define	DQ_OVERLAY_CP_COPY_RENAMED	1	/* copy in place: no times,
+						   flags or commit yet */
 #define	DQ_OVERLAY_CP_MUT_ACTED		2	/* actor done, no commit */
 #define	DQ_OVERLAY_CP_REDIRECT_COPIED	3	/* metadata copy and intent, no
 						   renameat */
 #define	DQ_OVERLAY_CP_REDIRECT_RENAMED	4	/* renameat, no commit */
+#define	DQ_OVERLAY_CP_COPY_INTENT	5	/* copy complete in the
+						   temporaries, intent; not
+						   placed */
+#define	DQ_OVERLAY_CP_MUT_INTENT	6	/* a mutation's intent; its
+						   placeholder and filler not
+						   placed */
+#define	DQ_OVERLAY_CP_MUT_PLACED	7	/* placeholder and filler
+						   placed; actor not called */
+#define	DQ_OVERLAY_CP_COPY_JOB		8	/* a copy job starts */
 
 struct dq_overlay *dq_overlay_create(int q, const struct dq_overlay_layout *l,
 	    uint32_t flags);

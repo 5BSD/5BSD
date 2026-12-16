@@ -324,24 +324,35 @@ ovl_tmp_remove(int tfd, const char *tname, bool dir)
 /*
  * Copy one node up; its parent is in upper.  content: a regular file's
  * bytes (false only for directories, which have none).  0 when the node
- * is in upper afterwards (made here, or there already), EAGAIN when the
- * view changed under it (the caller resolves again), or the errno.
+ * is in upper afterwards (made here, or there already: a directory
+ * another thread copied meanwhile is the same metadata-only copy),
+ * EAGAIN when the view changed under it (the caller resolves again), or
+ * the errno.
+ *
+ * The copy is complete in the temporaries (content, hash, owner, mode,
+ * ACL, attributes) before anything is recorded; then, under the parent's
+ * lock, the intent records its name there and its identity, the rename
+ * makes it visible, its times and flags are set, and the commit follows.
+ * A crash leaves it in the temporaries (never placed: purged) or at its
+ * path with the intent's identity (placed: reconciliation finishes it),
+ * and an abort removes only that identity.
  */
 int
 ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
+    __no_lock_analysis
 {
 	struct ovl_intent in;
 	struct ovl_dirlock *dl;
 	struct ovl_entry *e;
 	struct ovl_node n;
-	struct stat lst, pst, ust;
+	struct stat lst, pst, tst, ust;
 	struct timespec ts[2];
 	char tname[40], parent[PATH_MAX], tgt[PATH_MAX];
 	const char *name;
 	off_t inoff, outoff;
 	ssize_t got;
 	int dfd, error, lfd, tfd, ufd;
-	bool dir;
+	bool dir, haveintent, locked, placed;
 
 	(void)content;
 	ufd = -1;
@@ -383,12 +394,13 @@ ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
 	in.i_type = OVL_R_COPYUP_INTENT;
 	in.i_kind = lst.st_mode & S_IFMT;
 	in.i_path = __DECONST(char *, vpath);
+	in.i_ctmp = tname;
 	ovl_base_from_stat(&in.i_base, &lst);
-	error = ovl_rec_intent(o, &in);
-	if (error != 0)
-		goto out;
+	haveintent = locked = placed = false;
+	dl = NULL;
+	dfd = -1;
 
-	/* The node, in the temporary directory. */
+	/* The node, complete, in the temporary directory. */
 	ovl_tmpname(tname, sizeof(tname));
 	if (dir)
 		error = mkdirat(tfd, tname, 0700) == 0 ? 0 : errno;
@@ -430,18 +442,32 @@ ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
 		    O_CLOEXEC);
 	if (error == 0)
 		error = ovl_copy_meta(lfd, &lst, ufd, tfd, tname);
+	if (error == 0 && fstatat(tfd, tname, &tst, AT_SYMLINK_NOFOLLOW) != 0)
+		error = errno;
+	if (error == 0) {
+		/* Exact before it is placed; its flags are set after. */
+		tst.st_flags = lst.st_flags;
+		if (ovl_meta_equal(lfd, &lst, ufd, &tst, false) != 0)
+			error = EIO;
+	}
 	if (error == EIO)
 		(void)ovl_rec_notice(o, DQ_OVERLAY_N_UNREPRESENTABLE, vpath);
 	if (error != 0)
-		goto fail;
+		goto out;
+	in.i_udev = (uint64_t)tst.st_dev;
+	in.i_uino = (uint64_t)tst.st_ino;
 
-	/* Into place, unless the view changed meanwhile. */
+	/*
+	 * Into place under the parent's lock, unless the view changed
+	 * meanwhile; the intent first.
+	 */
 	error = ovl_upper_parent(o, vpath, &dfd, &name);
 	if (error != 0)
-		goto fail;
+		goto out;
 	strlcpy(parent, vpath, sizeof(parent));
 	*strrchr(parent, '/') = '\0';
 	pthread_rwlock_rdlock(&o->o_renamelock);
+	locked = true;
 	dl = ovl_dirlock_take(o, parent[0] == '\0' ? "/" : parent);
 	pthread_rwlock_rdlock(&o->o_idxlock);
 	e = ovl_map_get(&o->o_map, vpath);
@@ -449,68 +475,90 @@ ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
 	    (OVL_E_WHITEOUT | OVL_E_PENDING)) != 0 ? EAGAIN : 0;
 	pthread_rwlock_unlock(&o->o_idxlock);
 	if (error == 0 && fstatat(dfd, name, &ust, AT_SYMLINK_NOFOLLOW) == 0)
-		error = EAGAIN;		/* another copy, or a creation */
+		/*
+		 * Another thread's copy of the same directory (H4: two first
+		 * writes under one lower tree) is this one: done.  Anything
+		 * else is a change of the view: resolve again.
+		 */
+		error = dir && S_ISDIR(ust.st_mode) ? EEXIST : EAGAIN;
 	/*
-	 * A copy-up changes no name of the view: the parent's times are put
-	 * back after the rename into it.
+	 * A copy-up changes no name of the view: the parent's times (and
+	 * flags an immutable or append-only directory refuses the rename
+	 * with, M4) are put back after the rename into it.
 	 */
 	if (error == 0 && fstat(dfd, &pst) != 0)
 		error = errno;
+	if (error == 0)
+		in.i_pflags = pst.st_flags & OVL_NOENTRY_FLAGS ? pst.st_flags :
+		    0;
+	if (error == 0) {
+		error = ovl_rec_intent(o, &in);
+		haveintent = error == 0;
+	}
+	if (error == 0)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_COPY_INTENT);
+	if (error == 0 && in.i_pflags != 0 && fchflags(dfd, 0) != 0)
+		error = errno;
 	if (error == 0 && renameat(tfd, tname, dfd, name) != 0)
 		error = errno;
-	if (error == 0) {
+	placed = error == 0;
+	if (in.i_pflags != 0)
+		(void)fchflags(dfd, in.i_pflags);
+	if (placed) {
 		ts[0] = pst.st_atim;
 		ts[1] = pst.st_mtim;
 		(void)futimens(dfd, ts);
+		ovl_crashpoint(o, DQ_OVERLAY_CP_COPY_RENAMED);
+		/* Times, then flags; then what upper holds must be exact. */
+		ts[0] = lst.st_atim;
+		ts[1] = lst.st_mtim;
+		if (utimensat(dfd, name, ts, AT_SYMLINK_NOFOLLOW) != 0 ||
+		    (lst.st_flags != 0 && chflagsat(dfd, name, lst.st_flags,
+		    AT_SYMLINK_NOFOLLOW) != 0) ||
+		    fstatat(dfd, name, &ust, AT_SYMLINK_NOFOLLOW) != 0 ||
+		    ust.st_flags != lst.st_flags) {
+			error = EIO;
+			(void)ovl_rec_notice(o, DQ_OVERLAY_N_UNREPRESENTABLE,
+			    vpath);
+		}
+		if (error == 0 && (fsync(dfd) != 0 ||
+		    (ufd >= 0 && fsync(ufd) != 0)))
+			error = errno;
+		if (error == 0)
+			error = ovl_rec_copyup_commit(o, &in, &ust);
+		if (error == 0) {
+			pthread_rwlock_wrlock(&o->o_idxlock);
+			ovl_apply_commit(o, &in);
+			pthread_rwlock_unlock(&o->o_idxlock);
+		} else if (fstatat(dfd, name, &ust, AT_SYMLINK_NOFOLLOW) == 0 &&
+		    (uint64_t)ust.st_dev == in.i_udev &&
+		    (uint64_t)ust.st_ino == in.i_uino) {
+			/* Out of place again, this copy only (by identity). */
+			if (in.i_pflags != 0)
+				(void)fchflags(dfd, 0);
+			(void)chflagsat(dfd, name, 0, AT_SYMLINK_NOFOLLOW);
+			(void)unlinkat(dfd, name, dir ? AT_REMOVEDIR : 0);
+			if (in.i_pflags != 0)
+				(void)fchflags(dfd, in.i_pflags);
+		}
 	}
-	if (error != 0) {
+out:
+	if (locked) {
 		ovl_dirlock_drop(o, dl);
 		pthread_rwlock_unlock(&o->o_renamelock);
+	}
+	if (!placed)
+		ovl_tmp_remove(tfd, tname, dir);
+	if (haveintent && error != 0)
+		(void)ovl_rec_abort(o, &in);
+	if (dfd >= 0)
 		close(dfd);
-		goto fail;
-	}
-	ovl_crashpoint(o, DQ_OVERLAY_CP_COPY_RENAMED);
-	/* Times, then flags; then what upper holds must be exact. */
-	ts[0] = lst.st_atim;
-	ts[1] = lst.st_mtim;
-	if (utimensat(dfd, name, ts, AT_SYMLINK_NOFOLLOW) != 0 ||
-	    (lst.st_flags != 0 && chflagsat(dfd, name, lst.st_flags,
-	    AT_SYMLINK_NOFOLLOW) != 0) ||
-	    fstatat(dfd, name, &ust, AT_SYMLINK_NOFOLLOW) != 0 ||
-	    ovl_meta_equal(lfd, &lst, ufd, &ust, false) != 0) {
-		error = EIO;
-		(void)ovl_rec_notice(o, DQ_OVERLAY_N_UNREPRESENTABLE, vpath);
-	}
-	if (error == 0 && (fsync(dfd) != 0 || (ufd >= 0 && fsync(ufd) != 0)))
-		error = errno;
-	if (error == 0)
-		error = ovl_rec_copyup_commit(o, &in, &ust);
-	if (error == 0) {
-		pthread_rwlock_wrlock(&o->o_idxlock);
-		ovl_apply_commit(o, &in);
-		pthread_rwlock_unlock(&o->o_idxlock);
-	} else {
-		/* Out of place again; the abort below records it. */
-		(void)chflagsat(dfd, name, 0, AT_SYMLINK_NOFOLLOW);
-		(void)unlinkat(dfd, name, dir ? AT_REMOVEDIR : 0);
-	}
-	ovl_dirlock_drop(o, dl);
-	pthread_rwlock_unlock(&o->o_renamelock);
-	close(dfd);
-	if (error == 0)
-		goto out;
-	(void)ovl_rec_abort(o, &in);
-	goto out;
-fail:
-	ovl_tmp_remove(tfd, tname, dir);
-	(void)ovl_rec_abort(o, &in);
-out:
 	if (ufd >= 0)
 		close(ufd);
 	if (lfd >= 0)
 		close(lfd);
 	close(tfd);
-	return (error);
+	return (error == EEXIST ? 0 : error);
 }
 
 /*
@@ -562,8 +610,12 @@ ovl_waiters_run(struct dq_overlay *o, struct ovl_job *j, int error)
 		STAILQ_REMOVE_HEAD(&j->j_waiters, w_link);
 		ev = w->w_ev;
 		if (error == 0 || error == EAGAIN)
-			/* The copy is in place (or the view changed): again. */
-			(void)ovl_resolve_event(o, ev);
+			/*
+			 * The copy is in place (or the view changed): again,
+			 * with dq_serve_overlay()'s fallback, so a refused
+			 * answer never leaves the requester waiting (M1).
+			 */
+			(void)ovl_resolve_answer(o, ev);
 		else if (dq_event_resolve(ev, &rb, NULL, NULL, NULL,
 		    NULL) == 0)
 			/* ESRCH: the requester left meanwhile, which is normal. */
@@ -589,8 +641,8 @@ ovl_copy_thread(void *arg)
 		if ((j = TAILQ_FIRST(&o->o_jobq)) == NULL)
 			break;
 		TAILQ_REMOVE(&o->o_jobq, j, j_link);
-		o->o_copiesrun++;
 		pthread_mutex_unlock(&o->o_copylock);
+		ovl_crashpoint(o, DQ_OVERLAY_CP_COPY_JOB);
 
 		error = ovl_copyup_parents(o, j->j_path);
 		if (error == 0)
@@ -628,6 +680,13 @@ ovl_copy_enqueue(struct dq_overlay *o, const char *vpath,
 	memcpy(w->w_ev, ev, ev->de_size);
 	w->w_evlen = ev->de_size;
 	pthread_mutex_lock(&o->o_copylock);
+	if (o->o_copystop) {
+		/* No thread would run it: the caller answers EIO. */
+		pthread_mutex_unlock(&o->o_copylock);
+		free(w->w_ev);
+		free(w);
+		return (EIO);
+	}
 	LIST_FOREACH(j, &o->o_jobs, j_hlink)
 		if (strcmp(j->j_path, vpath) == 0)
 			break;

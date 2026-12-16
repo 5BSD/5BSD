@@ -28,6 +28,14 @@
 #define	OVL_TMPDIR		".confine-tmp"
 
 /*
+ * The flags that refuse an entry's creation or removal in a directory:
+ * the overlay clears them around its own entries there (a copy-up's
+ * rename, a filler) and records them in the intent (i_pflags).
+ */
+#define	OVL_NOENTRY_FLAGS	(SF_IMMUTABLE | UF_IMMUTABLE | SF_APPEND | \
+	UF_APPEND)
+
+/*
  * The identity of a lower node as the index records it (5.3.3 step 3):
  * accept's conflict check compares the live node with it.
  */
@@ -45,7 +53,9 @@ struct ovl_base {
 	uint32_t	b_gid;
 	uint32_t	b_flags;
 	uint32_t	b_hashed;		/* b_sha256 is set */
-	uint32_t	b_pad0;
+	int32_t		b_atime_nsec;
+	int64_t		b_atime_sec;		/* a copy-up's times are set
+						   again after a crash */
 	uint8_t		b_sha256[32];
 };
 
@@ -97,7 +107,14 @@ struct ovl_rec {
 	atomic_bool	 r_done;	/* durable (or failed: r_error) */
 };
 
-/* A mutation's intent as the index replays it (5.3.6). */
+/*
+ * An intent as the index replays it (5.3.6).  Every node an intent's step
+ * makes visible in upper is made first under a random name in
+ * OVL_TMPDIR, and the intent records that name and the node's identity
+ * before the node is renamed into place: reconciliation then tells "never
+ * placed" (still in the temporaries) from "placed" and "consumed" (gone
+ * from both), and removes only nodes of the recorded identity.
+ */
 struct ovl_intent {
 	LIST_ENTRY(ovl_intent) i_link;
 	uint64_t	 i_seq;
@@ -109,13 +126,23 @@ struct ovl_intent {
 	char		*i_path2;	/* rename and link: the second name */
 	char		*i_origin;	/* redirect: the lower origin */
 	char		*i_ph[2];	/* placeholders made (view paths) */
+	char		*i_phtmp[2];	/* their names in OVL_TMPDIR */
 	uint32_t	 i_phkind[2];	/* their S_IFMT */
-	struct ovl_base	 i_base;	/* the source's lower identity */
+	char		*i_fill;	/* a filler's view path (5.3.4), or NULL */
+	struct ovl_base	 i_base;	/* the source's lower identity; a
+					   copy-up's, with the copy's hash */
 	struct ovl_base	 i_base2;	/* the target's lower identity */
 	uint64_t	 i_udev;	/* the source's upper node (rename, */
-	uint64_t	 i_uino;	/* link): what the target must be */
+	uint64_t	 i_uino;	/* link): what the target must be;
+					   a copy-up: the copy's identity */
 	uint64_t	 i_phdev[2];	/* the placeholders' identities */
 	uint64_t	 i_phino[2];
+	char		*i_ctmp;	/* a copy-up: the copy's name in
+					   OVL_TMPDIR */
+	uint32_t	 i_pflags;	/* the flags of a copy-up's upper
+					   parent, or of a filler's directory,
+					   cleared around the overlay's own
+					   entry there (M4); 0 if none */
 };
 #define	OVL_I_LOWER		0x0001	/* the source had a lower node */
 #define	OVL_I_LOWER2		0x0002	/* the target had a lower node */
@@ -139,6 +166,7 @@ struct ovl_intent {
 /* A served directory (every object the overlay mints is one). */
 struct ovl_obj {
 	LIST_ENTRY(ovl_obj) ob_link;
+	atomic_uint	 ob_refs;	/* the list's, and each user's */
 	uint64_t	 ob_id;
 	char		*ob_path;	/* view path, under o_objlock */
 	struct dq_ident_file ob_ident;	/* the presented identity */
@@ -237,7 +265,17 @@ struct dq_overlay {
 	pthread_t	*o_copythr;
 	int		 o_ncopythr;
 	bool		 o_copystop;
-	unsigned	 o_copiesrun;	/* jobs a copy thread ran (stats) */
+
+	/*
+	 * The requester's groups for the walk's search checks (H5): RESOLVE
+	 * carries none before ux-6, so a uid's login groups, the last uid's
+	 * kept.
+	 */
+	pthread_mutex_t	 o_grpmtx;
+	uid_t		 o_grpuid;
+	gid_t		 o_grpgid;
+	int		 o_ngrp;	/* -1: none kept */
+	gid_t		*o_grp;
 };
 
 /* The per-directory lock (5.3.8): exclusive for a mutation in it. */
@@ -266,6 +304,8 @@ void	ovl_index_close(struct dq_overlay *o) __hidden;
 int	ovl_index_append(struct dq_overlay *o, uint32_t type,
 	    const void *payload, size_t len, uint64_t *seqp) __hidden;
 int	ovl_index_reconcile(struct dq_overlay *o) __hidden;
+int	ovl_entrydir(struct dq_overlay *o, const char *entry, int *dfdp,
+	    u_long *fp) __hidden;
 void	ovl_base_from_stat(struct ovl_base *b, const struct stat *st)
 	    __hidden;
 int	ovl_rec_intent(struct dq_overlay *o, struct ovl_intent *in)
@@ -317,6 +357,8 @@ const char *ovl_urel(const char *vpath) __hidden;
 int	ovl_upper_dir(struct dq_overlay *o, const char *vpath, int *dfdp)
 	    __hidden;
 int	ovl_resolve_event(struct dq_overlay *o, const struct dq_event *ev)
+	    __hidden;
+int	ovl_resolve_answer(struct dq_overlay *o, const struct dq_event *ev)
 	    __hidden;
 void	ovl_crashpoint(struct dq_overlay *o, int point) __hidden;
 struct ovl_dirlock *ovl_dirlock_take(struct dq_overlay *o,

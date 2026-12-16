@@ -1144,6 +1144,20 @@ ovl_errno(struct ovl_ctx *c, int error)
 	return (dq_reply_resolve_errno(c->c_o->o_q, c->c_ev->de_id, error));
 }
 
+/*
+ * A copy-up's failure: EAGAIN is a change of the view under it (another
+ * mutation won the name), so the event is resolved again in the view as
+ * it now is; anything else is the answer.
+ */
+static int
+ovl_copyup_errno(struct ovl_ctx *c, int error)
+{
+
+	if (error == EAGAIN)
+		return (ovl_resolve_event(c->c_o, c->c_ev));
+	return (ovl_errno(c, error));
+}
+
 /* Mirror the host mount of dev in R before a REAL into it (D18). */
 static int
 ovl_ensure(struct dq_overlay *o, dev_t dev)
@@ -1573,39 +1587,78 @@ ovl_ph_make(struct dq_overlay *o, struct ovl_ph *ph, const char *vpath,
 	return (error);
 }
 
-/* Into place, flags last (an immutable flag would refuse the rename). */
-static int
-ovl_ph_place(struct dq_overlay *o, struct ovl_ph *ph, int dfd,
-    const char *name, const struct ovl_node *n, bool filler)
+/*
+ * A filler's name in the directory vpath (made later by ovl_fill_make):
+ * chosen before the intent, which records it, so reconciliation removes
+ * it whatever the crash left.
+ */
+static void
+ovl_fill_name(struct ovl_ph *ph, const char *vpath)
 {
 	char fname[64];
-	int error, fd;
+
+	strlcpy(fname, ".confine-ne-", sizeof(fname));
+	ovl_rand(fname + strlen(fname), sizeof(fname) - strlen(fname));
+	ovl_join(ph->ph_fill, sizeof(ph->ph_fill), vpath, fname);
+}
+
+/*
+ * The filler: a hidden empty file that keeps a directory non-empty, made
+ * in it with its entry-refusing flags cleared for the moment (the intent
+ * recorded them, i_pflags), so the kernel then answers in its own order
+ * (ENOTEMPTY before an immutable directory's EPERM on UFS).
+ */
+static int
+ovl_fill_make(struct dq_overlay *o, struct ovl_ph *ph)
+{
+	struct ovl_entry *e;
+	u_long flags;
+	int dfd, error, fd;
+
+	pthread_rwlock_wrlock(&o->o_idxlock);
+	if ((e = ovl_map_add(&o->o_map, ph->ph_fill)) != NULL)
+		e->e_flags |= OVL_E_TRANSIENT;
+	pthread_rwlock_unlock(&o->o_idxlock);
+	if (e == NULL)
+		return (ENOMEM);
+	if ((error = ovl_entrydir(o, ph->ph_fill, &dfd, &flags)) != 0)
+		return (error);
+	fd = openat(dfd, strrchr(ph->ph_fill, '/') + 1, O_WRONLY | O_CREAT |
+	    O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	error = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	if (flags != 0)
+		(void)fchflags(dfd, flags);
+	close(dfd);
+	return (error);
+}
+
+/* The entry-refusing flags of an upper directory, for the intent. */
+static uint32_t
+ovl_noentry_flags(struct dq_overlay *o, const char *vpath)
+{
+	struct stat st;
+
+	if (fstatat(o->o_upperfd, ovl_urel(vpath), &st, AT_SYMLINK_NOFOLLOW |
+	    AT_RESOLVE_BENEATH) != 0 || (st.st_flags & OVL_NOENTRY_FLAGS) == 0)
+		return (0);
+	return ((uint32_t)st.st_flags);
+}
+
+/*
+ * Into place, its filler (if named) in it, flags last (an immutable flag
+ * would refuse the rename and the filler).
+ */
+static int
+ovl_ph_place(struct dq_overlay *o, struct ovl_ph *ph, int dfd,
+    const char *name, const struct ovl_node *n)
+{
+	int error;
 
 	if (renameat(ph->ph_tfd, ph->ph_tname, dfd, name) != 0)
 		return (errno);
-	error = 0;
-	if (filler) {
-		/* A hidden entry that keeps the directory non-empty. */
-		strlcpy(fname, ".confine-ne-", sizeof(fname));
-		ovl_rand(fname + strlen(fname), sizeof(fname) -
-		    strlen(fname));
-		ovl_join(ph->ph_fill, sizeof(ph->ph_fill), ph->ph_path, fname);
-		pthread_rwlock_wrlock(&o->o_idxlock);
-		{
-			struct ovl_entry *e;
-
-			if ((e = ovl_map_add(&o->o_map, ph->ph_fill)) != NULL)
-				e->e_flags |= OVL_E_TRANSIENT;
-		}
-		pthread_rwlock_unlock(&o->o_idxlock);
-		fd = openat(o->o_upperfd, ovl_urel(ph->ph_fill), O_WRONLY |
-		    O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC |
-		    O_RESOLVE_BENEATH, 0600);
-		if (fd < 0)
-			error = errno;
-		else
-			close(fd);
-	}
+	error = ph->ph_fill[0] != '\0' ? ovl_fill_make(o, ph) : 0;
 	if (error == 0 && n->n_lst.st_flags != 0 &&
 	    chflagsat(dfd, name, n->n_lst.st_flags, AT_SYMLINK_NOFOLLOW) != 0)
 		error = errno;
@@ -1618,26 +1671,34 @@ ovl_ph_undo(struct dq_overlay *o, struct ovl_ph *ph)
 {
 	struct stat st;
 	const char *rel;
+	u_long flags;
+	bool mine;
+	int dfd;
 
-	if (ph->ph_fill[0] != '\0') {
-		(void)unlinkat(o->o_upperfd, ovl_urel(ph->ph_fill),
+	rel = ph->ph_path[0] != '\0' ? ovl_urel(ph->ph_path) : NULL;
+	mine = rel != NULL && fstatat(o->o_upperfd, rel, &st,
+	    AT_SYMLINK_NOFOLLOW | AT_RESOLVE_BENEATH) == 0 &&
+	    st.st_dev == ph->ph_st.st_dev && st.st_ino == ph->ph_st.st_ino;
+	if (mine)
+		(void)chflagsat(o->o_upperfd, rel, 0, AT_SYMLINK_NOFOLLOW |
 		    AT_RESOLVE_BENEATH);
+	if (ph->ph_fill[0] != '\0') {
+		if (ovl_entrydir(o, ph->ph_fill, &dfd, &flags) == 0) {
+			(void)unlinkat(dfd, strrchr(ph->ph_fill, '/') + 1, 0);
+			if (flags != 0)
+				(void)fchflags(dfd, flags);
+			close(dfd);
+		}
 		pthread_rwlock_wrlock(&o->o_idxlock);
 		ovl_map_del(&o->o_map, ph->ph_fill);
 		pthread_rwlock_unlock(&o->o_idxlock);
 		ph->ph_fill[0] = '\0';
 	}
-	if (ph->ph_path[0] == '\0')
+	if (rel == NULL)
 		return;
-	rel = ovl_urel(ph->ph_path);
-	if (fstatat(o->o_upperfd, rel, &st, AT_SYMLINK_NOFOLLOW |
-	    AT_RESOLVE_BENEATH) == 0 && st.st_dev == ph->ph_st.st_dev &&
-	    st.st_ino == ph->ph_st.st_ino) {
-		(void)chflagsat(o->o_upperfd, rel, 0, AT_SYMLINK_NOFOLLOW |
-		    AT_RESOLVE_BENEATH);
+	if (mine)
 		(void)unlinkat(o->o_upperfd, rel, (S_ISDIR(st.st_mode) ?
 		    AT_REMOVEDIR : 0) | AT_RESOLVE_BENEATH);
-	}
 	/* Still in the temporaries if it never went into place. */
 	(void)unlinkat(ph->ph_tfd, ph->ph_tname, 0);
 	(void)unlinkat(ph->ph_tfd, ph->ph_tname, AT_REMOVEDIR);
@@ -1758,7 +1819,7 @@ ovl_create(struct ovl_ctx *c, const char *vpath, const char *target)
 		return (ovl_errno(c, EROFS));
 	error = ovl_copyup_parents(o, vpath);
 	if (error != 0)
-		return (ovl_errno(c, error));
+		return (ovl_copyup_errno(c, error));
 	pthread_rwlock_rdlock(&o->o_renamelock);
 	dl = ovl_dirlock_take(o, pv);
 	error = dl == NULL ? ENOMEM : ovl_node_get(o, vpath, &n);
@@ -1814,7 +1875,7 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 		    EPERM));
 	error = ovl_copyup_parents(o, vpath);
 	if (error != 0)
-		return (ovl_errno(c, error));
+		return (ovl_copyup_errno(c, error));
 	ovl_parent(vpath, pv, sizeof(pv));
 	memset(&ph, 0, sizeof(ph));
 	ph.ph_tfd = -1;
@@ -1842,10 +1903,11 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 	if (error == 0)
 		error = ovl_upper_dirfd(o, vpath, &dfd);
 	if (error == 0 && !n.n_upper) {
-		/* A lower-only name: its placeholder. */
+		/* A lower-only name: its placeholder, in the temporaries. */
 		error = ovl_ph_make(o, &ph, vpath, &n);
 		if (error == 0) {
 			in.i_ph[0] = ph.ph_path;
+			in.i_phtmp[0] = ph.ph_tname;
 			in.i_phkind[0] = ph.ph_st.st_mode & S_IFMT;
 			in.i_phdev[0] = ph.ph_st.st_dev;
 			in.i_phino[0] = ph.ph_st.st_ino;
@@ -1854,6 +1916,13 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 		/* The upper node itself; its lower part, if merged. */
 		in.i_phdev[0] = n.n_ust.st_dev;
 		in.i_phino[0] = n.n_ust.st_ino;
+		if (dir && !empty)
+			in.i_pflags = ovl_noentry_flags(o, vpath);
+	}
+	if (error == 0 && dir && !empty) {
+		/* What the merge lists and upper may not hold: a filler. */
+		ovl_fill_name(&ph, vpath);
+		in.i_fill = ph.ph_fill;
 	}
 	if (error == 0) {
 		in.i_type = OVL_R_MUT_INTENT;
@@ -1868,40 +1937,16 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 		error = ovl_rec_intent(o, &in);
 		haveintent = error == 0;
 	}
+	/* Nothing is placed in upper before its intent is durable (H3). */
+	if (error == 0)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_INTENT);
 	if (error == 0 && !n.n_upper) {
 		ovl_pending(o, vpath, true);
-		error = ovl_ph_place(o, &ph, dfd, ovl_base(vpath), &n,
-		    dir && !empty);
-	} else if (error == 0 && dir && !empty) {
-		/* Upper holds none of what the merge lists: a filler. */
-		strlcpy(ph.ph_path, "", sizeof(ph.ph_path));
-		ph.ph_tfd = -1;
-		{
-			char fname[64];
-			int fd;
-
-			strlcpy(fname, ".confine-ne-", sizeof(fname));
-			ovl_rand(fname + strlen(fname), sizeof(fname) -
-			    strlen(fname));
-			ovl_join(ph.ph_fill, sizeof(ph.ph_fill), vpath, fname);
-			pthread_rwlock_wrlock(&o->o_idxlock);
-			{
-				struct ovl_entry *e;
-
-				if ((e = ovl_map_add(&o->o_map,
-				    ph.ph_fill)) != NULL)
-					e->e_flags |= OVL_E_TRANSIENT;
-			}
-			pthread_rwlock_unlock(&o->o_idxlock);
-			fd = openat(o->o_upperfd, ovl_urel(ph.ph_fill),
-			    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
-			    O_CLOEXEC | O_RESOLVE_BENEATH, 0600);
-			if (fd < 0)
-				error = errno;
-			else
-				close(fd);
-		}
-	}
+		error = ovl_ph_place(o, &ph, dfd, ovl_base(vpath), &n);
+	} else if (error == 0 && ph.ph_fill[0] != '\0')
+		error = ovl_fill_make(o, &ph);
+	if (error == 0)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_PLACED);
 	if (error == 0) {
 		memset(&m, 0, sizeof(m));
 		m.m_op = rb->drs_op;
@@ -1970,7 +2015,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 	struct stat ust;
 	char spv[PATH_MAX], dpv[PATH_MAX], origin[PATH_MAX];
 	int dfd, dfd2, error;
-	bool link_, sdir, redirect, excl, haveintent, madecopy;
+	bool link_, sdir, redirect, excl, haveintent, madecopy, pending;
 
 	link_ = rb->drs_op == DQ_ROP_LINK;
 	if ((o->o_flags & DQ_OVERLAY_F_READONLY) != 0)
@@ -2015,7 +2060,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		madecopy = error == 0;
 	}
 	if (error != 0)
-		return (ovl_errno(c, error == EAGAIN ? EIO : error));
+		return (ovl_copyup_errno(c, error));
 
 	excl = sdir;	/* a directory's names all move */
 	if (excl)
@@ -2026,7 +2071,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 	memset(&ph, 0, sizeof(ph));
 	ph.ph_tfd = -1;
 	memset(&in, 0, sizeof(in));
-	haveintent = false;
+	haveintent = pending = false;
 	dfd = dfd2 = -1;
 	/* Again under the locks: the state the actor will act on. */
 	if (dl == NULL || (spv[0] != '\0' && strcmp(spv, dpv) != 0 &&
@@ -2044,24 +2089,40 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		error = ovl_upper_dirfd(o, src, &dfd);
 	if (error == 0)
 		error = ovl_upper_dirfd(o, dst, &dfd2);
-	if (error == 0 && dn.n_exists && !dn.n_upper) {
-		/* A lower-only target: a placeholder of its type. */
+	if (error == 0 && dn.n_exists && ovl_node_type(&dn) == S_IFDIR &&
+	    (!dn.n_upper || dn.n_ldir)) {
+		/*
+		 * A target directory with a lower part that lists names: a
+		 * filler in it, so the kernel answers ENOTEMPTY in its own
+		 * order and nothing of the lower part is whited out (H1).
+		 * Its upper part may be empty (a creation under it copied it
+		 * up with no entries).
+		 */
 		bool empty = true;
 
-		if (ovl_node_type(&dn) == S_IFDIR)
-			error = ovl_dir_empty(o, dst, &dn, &empty);
-		if (error == 0)
-			error = ovl_ph_make(o, &ph, dst, &dn);
+		error = ovl_dir_empty(o, dst, &dn, &empty);
+		if (error == 0 && !empty) {
+			ovl_fill_name(&ph, dst);
+			in.i_fill = ph.ph_fill;
+			if (dn.n_upper)
+				in.i_pflags = ovl_noentry_flags(o, dst);
+		}
+	}
+	if (error == 0 && dn.n_exists && !dn.n_upper) {
+		/* A lower-only target: a placeholder of its type. */
+		char fill[PATH_MAX];
+
+		strlcpy(fill, ph.ph_fill, sizeof(fill));
+		error = ovl_ph_make(o, &ph, dst, &dn);
+		strlcpy(ph.ph_fill, fill, sizeof(ph.ph_fill));
 		if (error == 0) {
 			in.i_ph[1] = ph.ph_path;
+			in.i_phtmp[1] = ph.ph_tname;
 			in.i_phkind[1] = ph.ph_st.st_mode & S_IFMT;
 			in.i_phdev[1] = ph.ph_st.st_dev;
 			in.i_phino[1] = ph.ph_st.st_ino;
 			in.i_flags |= OVL_I_LOWER2;
 			ovl_base_from_stat(&in.i_base2, &dn.n_lst);
-			ovl_pending(o, dst, true);
-			error = ovl_ph_place(o, &ph, dfd2, ovl_base(dst), &dn,
-			    ovl_node_type(&dn) == S_IFDIR && !empty);
 		}
 	} else if (error == 0 && dn.n_exists && dn.n_lname) {
 		in.i_flags |= OVL_I_LOWER2;
@@ -2094,6 +2155,17 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		if (error == 0 && redirect)
 			ovl_crashpoint(o, DQ_OVERLAY_CP_REDIRECT_COPIED);
 	}
+	/* Nothing is placed in upper before its intent is durable (H3). */
+	if (error == 0 && haveintent)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_INTENT);
+	if (error == 0 && in.i_ph[1] != NULL) {
+		ovl_pending(o, dst, true);
+		pending = true;
+		error = ovl_ph_place(o, &ph, dfd2, ovl_base(dst), &dn);
+	} else if (error == 0 && ph.ph_fill[0] != '\0')
+		error = ovl_fill_make(o, &ph);
+	if (error == 0 && haveintent)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_PLACED);
 	if (error == 0) {
 		memset(&m, 0, sizeof(m));
 		m.m_op = rb->drs_op;
@@ -2147,7 +2219,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		if (haveintent)
 			(void)ovl_rec_abort(o, &in);
 	}
-	if (in.i_ph[1] != NULL)
+	if (pending)
 		ovl_pending(o, dst, false);
 	ovl_ph_close(&ph);
 	if (dfd >= 0)
@@ -2466,8 +2538,7 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 			}
 			error = ovl_copyup_parents(o, vpath);
 			if (error != 0)
-				return (ovl_errno(c, error == EAGAIN ? EIO :
-				    error));
+				return (ovl_copyup_errno(c, error));
 			n.n_upper = true;
 			return (ovl_reply_real(c, vpath, &n));
 		}
@@ -2644,7 +2715,7 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 			return (ovl_errno(c, EROFS));
 		error = ovl_copyup_parents(o, vpath);
 		if (error != 0)
-			return (ovl_errno(c, error == EAGAIN ? EIO : error));
+			return (ovl_copyup_errno(c, error));
 		n.n_upper = true;
 		return (ovl_reply_real(c, vpath, &n));
 
@@ -2669,13 +2740,12 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 			if (type == S_IFDIR) {
 				error = ovl_copyup_dir(o, vpath);
 				if (error != 0)
-					return (ovl_errno(c, error == EAGAIN ?
-					    EIO : error));
+					return (ovl_copyup_errno(c, error));
 				if ((error = ovl_node_get(o, vpath, &n)) != 0)
 					return (ovl_errno(c, error));
 			} else
-				return (ovl_copy_then(c, vpath, &n,
-				    type == S_IFREG ? W_OK : 0));
+				/* Owner or privilege, the kernel's (H2). */
+				return (ovl_copy_then(c, vpath, &n, 0));
 		}
 		/*
 		 * The real node's attributes: a call that installs nothing
@@ -3267,24 +3337,34 @@ dq_overlay_set_crashhook(struct dq_overlay *o, void (*hook)(void *, int),
 	return (0);
 }
 
+/*
+ * A RESOLVE event answered, failing closed: an answer the kernel refused
+ * (EINVAL: the event stays in flight) would hold the requester, with no
+ * deadline under DQ_QF_NODEADLINE: EIO instead.  ESRCH: the event is
+ * gone.  The workers and the copy threads both answer through it.
+ */
+int
+ovl_resolve_answer(struct dq_overlay *o, const struct dq_event *ev)
+{
+	int error, ret;
+
+	ret = ovl_resolve_event(o, ev);
+	if (ret != 0 && errno != ESRCH) {
+		error = errno;
+		(void)dq_reply_resolve_errno(o->o_q, ev->de_id, EIO);
+		errno = error;
+	}
+	return (ret);
+}
+
 int
 dq_serve_overlay(struct dq_overlay *o, const struct dq_event *ev,
     const void *body, size_t bodylen)
 {
-	int error, ret;
+	int ret;
 
 	if (ev->de_op == DQ_OP_RESOLVE) {
-		ret = ovl_resolve_event(o, ev);
-		/*
-		 * An answer the kernel refused (EINVAL: the event stays in
-		 * flight) would hold the requester: EIO instead, fail closed.
-		 * ESRCH: the event is gone.
-		 */
-		if (ret != 0 && errno != ESRCH) {
-			error = errno;
-			(void)dq_reply_resolve_errno(o->o_q, ev->de_id, EIO);
-			errno = error;
-		}
+		ret = ovl_resolve_answer(o, ev);
 		if (atomic_load(&o->o_ended)) {
 			errno = ECANCELED;
 			return (-1);
