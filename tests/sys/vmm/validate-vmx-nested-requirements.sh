@@ -7884,7 +7884,7 @@ if rg -q -F '(void)vmx_nested_vmcs_segment_encoding' \
 	fail "production VMCS adapter ignores a segment schema lookup failure"
 fi
 rg -q -U --pcre2 \
-    'nvmx_ept_remove_partial\([\s\S]*?vm_map_remove\([\s\S]*?if \(error != KERN_SUCCESS\)[\s\S]*?panic\(' \
+    'nvmx_ept_remove_partial\([\s\S]*?nvmx_ept_unmap\([\s\S]*?vm_mmap_to_errno\(vm_map_remove\([\s\S]*?if \(error != 0\)[\s\S]*?panic\(' \
     "$src/sys/amd64/vmm/intel/vmx_nested_ept_root.c" ||
     fail "nested EPT partial-alias cleanup can lose a failed removal"
 rg -q -U --pcre2 \
@@ -8219,7 +8219,7 @@ rg -q -U --pcre2 \
     "$kern_conf_source" ||
     fail "character-device destruction no longer drains methods and cdevpriv destructors"
 rg -q -U --pcre2 \
-    'vmmdev_lookup_and_destroy\([\s\S]*?destroy_dev\(cdev\);[\s\S]*?vmmdev_destroy\(sc\);' \
+    'vmmdev_lookup_and_destroy_impl\([\s\S]*?destroy_dev\(cdev\);[\s\S]*?vmmdev_destroy\(sc\);' \
     "$vmm_dev_source" ||
     fail "VMM destruction no longer drains cdevpriv before freeing VM lifetime"
 # private-test: startup-controller-cdevpriv-lifetime-prerequisite

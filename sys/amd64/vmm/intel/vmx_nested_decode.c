@@ -111,6 +111,9 @@ vmx_nested_operand_address(const struct vmx_nested_operand *operand,
 	if (operand == NULL || registers == NULL || segments == NULL ||
 	    address == NULL || operand->register_operand || length == 0 ||
 	    operand->address_size > 2 ||
+	    (operand->base_valid && operand->base_register >= 16) ||
+	    (operand->index_valid &&
+	    (operand->index_register >= 16 || operand->scale > 3)) ||
 	    (operand->address_size == 2 && !mode64) || operand->segment > 5)
 		return (nvmx_address_fail(VMX_NESTED_ADDRESS_FORM, failure));
 	if (operand->address_size == 0)
