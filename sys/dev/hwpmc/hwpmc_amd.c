@@ -197,6 +197,7 @@ struct amd_cpu {
 	uint64_t	pc_lbr_debugctl;
 	uint64_t	pc_lbr_select;
 	uint64_t	pc_lbr_extn;
+	uint64_t	pc_lbr_period, pc_lbr_nextperiod;
 };
 static struct amd_cpu **amd_pcpu;
 
@@ -227,6 +228,8 @@ SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_depth, CTLFLAG_RD,
 SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_filter_mask, CTLFLAG_RD,
     &amd_lbr_filter_mask, 0, "Supported AMD LBR near-branch suppress bits");
 
+static int amd_read_pmc(int, int, struct pmc *, pmc_value_t *);
+static int amd_write_pmc(int, int, struct pmc *, pmc_value_t);
 #include "hwpmc_lbr_runtime.h"
 
 static int
@@ -496,6 +499,12 @@ amd_write_pmc(int cpu, int ri, struct pmc *pm, pmc_value_t v)
 	pd = &amd_pmcdesc[ri];
 	mode = PMC_TO_MODE(pm);
 
+	/* A fresh system-wide start writes its configured period while stopped. */
+	if (ri == 0 && mode == PMC_MODE_SS && (pm->pm_flags & PMC_F_LBR) != 0) {
+		amd_pcpu[cpu]->pc_lbr_period = v;
+		amd_pcpu[cpu]->pc_lbr_nextperiod = 0;
+	}
+
 	/* use 2's complement of the count for sampling mode PMCs */
 	if (PMC_IS_SAMPLING_MODE(mode))
 		v = AMD_RELOAD_COUNT_TO_PERFCTR_VALUE(v);
@@ -534,6 +543,11 @@ amd_config_pmc(int cpu, int ri, struct pmc *pm)
 
 	if (pm == NULL && ri == 0 && amd_pcpu[cpu]->pc_lbr_running)
 		amd_lbr_stop(cpu);
+	if (pm != NULL && ri == 0 && (pm->pm_flags & PMC_F_LBR) != 0) {
+		amd_pcpu[cpu]->pc_lbr_period = pm->pm_sc.pm_reloadcount;
+		amd_pcpu[cpu]->pc_lbr_nextperiod = 0;
+		__compiler_membar(); /* publish period before the new owner */
+	}
 	phw->phw_pmc = pm;
 	return (0);
 }
@@ -611,6 +625,8 @@ amd_can_assign_pmc(int ri, struct pmc *pm, const struct pmc_op_pmcallocate *a)
 		return (EOPNOTSUPP);
 
 	if ((a->pm_flags & PMC_F_LBR) != 0) {
+		if (!amd_lbr_period_valid(pm->pm_sc.pm_reloadcount))
+			return (EINVAL);
 		if ((a->pm_md.pm_amd.pm_amd_lbr_select &
 		    ~AMD_LBR_BRANCH_MASK) != 0)
 			return (EINVAL);
@@ -1135,8 +1151,13 @@ amd_intr_v2(struct trapframe *tf)
 		if (pm->pm_state != PMC_STATE_RUNNING)
 			continue;
 
-		/* Reload the counter. */
-		v = pm->pm_sc.pm_reloadcount;
+		/* A stopped LBR owner must not have its restored counter overwritten. */
+		if ((pm->pm_flags & PMC_F_LBR) != 0 && !pac->pc_lbr_running)
+			continue;
+
+		/* Reload the counter with this CPU's current sampling period. */
+		v = (pm->pm_flags & PMC_F_LBR) != 0 ? pac->pc_lbr_period :
+		    pm->pm_sc.pm_reloadcount;
 		wrmsr(amd_pmcdesc[i].pm_perfctr,
 		    AMD_RELOAD_COUNT_TO_PERFCTR_VALUE(v));
 
@@ -1145,8 +1166,6 @@ amd_intr_v2(struct trapframe *tf)
 		 * it via pcd_start_pmc.
 		  */
 		if ((pm->pm_flags & PMC_F_LBR) != 0) {
-			if (!pac->pc_lbr_running)
-				continue;
 			error = amd_lbr_sample(pm, tf, v);
 		} else
 			error = pmc_process_interrupt(PMC_HR, pm, tf);
@@ -1764,6 +1783,10 @@ pmc_amd_initialize(void)
 	pcd->pcd_pcpu_fini	= amd_pcpu_fini;
 	pcd->pcd_pcpu_init	= amd_pcpu_init;
 	pcd->pcd_read_pmc	= amd_read_pmc;
+	pcd->pcd_sampling_paired = amd_lbr_sampling_paired;
+	pcd->pcd_read_sampling = amd_lbr_read_sampling;
+	pcd->pcd_write_sampling = amd_lbr_write_sampling;
+	pcd->pcd_set_period = amd_lbr_set_period;
 	pcd->pcd_release_pmc	= amd_release_pmc;
 	pcd->pcd_start_pmc	= amd_start_pmc;
 	pcd->pcd_stop_pmc	= amd_stop_pmc;

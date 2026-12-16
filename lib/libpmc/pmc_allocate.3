@@ -95,9 +95,16 @@ a user-only AMD core event, LBR v2 with PMI freeze, and an adequate
 Only core row zero is eligible; the usual PMC ownership rules reserve it.
 The driver suppresses kernel and far branches and clears the history
 on each scheduling interval.
-This flag cannot be combined with call-chain collection.
-Records contain raw FROM/TO MSR pairs in newest-first order and are not
-a continuous execution trace.
+The
+.Dv PMC_F_CALLCHAIN
+flag additionally captures the interrupted context's call chain when buffer
+capacity permits;
+.Dv PMC_F_USERCALLCHAIN
+is not supported with LBR.
+The configured sampling period must fit the signed 48-bit core counter,
+so it cannot exceed 140737488355328 events.
+Records contain raw FROM/TO MSR pairs in newest-first order and the
+sampling period; they are not a continuous execution trace.
 .It Dv PMC_F_DESCENDANTS
 For process-scope PMCs, automatically track descendants of attached
 processes.

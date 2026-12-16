@@ -96,6 +96,68 @@ amd_lbr_rate_rebase(uint64_t remaining, uint64_t period, uint64_t candidate,
  return (true);
 }
 
+/* A negative reload must fit the signed 48-bit core counter. */
+#define AMD_LBR_PERIOD_MAX (1ULL << 47)
+
+static inline bool
+amd_lbr_period_valid(uint64_t period)
+{
+ return (period != 0 && period <= AMD_LBR_PERIOD_MAX);
+}
+
+/* Only LBR uses the paired transport and its period validation. */
+static bool
+amd_lbr_sampling_paired(struct pmc *pm)
+{
+ return ((pm->pm_flags & PMC_F_LBR) != 0);
+}
+
+static int
+amd_lbr_set_period(int ri, struct pmc *pm, pmc_value_t period)
+{
+ if (ri != 0 || !amd_lbr_sampling_paired(pm) || !amd_lbr_period_valid(period))
+  return (EINVAL);
+ return (0);
+}
+
+/* Switch-in/out runs with this row configured, and writes occur stopped. */
+static int
+amd_lbr_read_sampling(int cpu, int ri, struct pmc *pm, pmc_value_t *remaining,
+    pmc_value_t *period, pmc_value_t *next)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ int error;
+
+ if (ri != 0 || !amd_lbr_sampling_paired(pm) ||
+     !amd_lbr_period_valid(pac->pc_lbr_period))
+  return (EINVAL);
+ error = amd_read_pmc(cpu, ri, pm, remaining);
+ if (error == 0) {
+  *period = pac->pc_lbr_period;
+  *next = pac->pc_lbr_nextperiod;
+ }
+ return (error);
+}
+
+static int
+amd_lbr_write_sampling(int cpu, int ri, struct pmc *pm, pmc_value_t remaining,
+    pmc_value_t period, pmc_value_t next)
+{
+ struct amd_cpu *pac = amd_pcpu[cpu];
+ int error;
+
+ if (ri != 0 || !amd_lbr_sampling_paired(pm) ||
+     !amd_lbr_period_valid(period) || remaining == 0 || remaining > period ||
+     (next != 0 && !amd_lbr_period_valid(next)))
+  return (EINVAL);
+ error = amd_write_pmc(cpu, ri, pm, remaining);
+ if (error == 0) {
+  pac->pc_lbr_period = period;
+  pac->pc_lbr_nextperiod = next;
+ }
+ return (error);
+}
+
 /* Capacity excludes the multipart header and already reserves one PC. */
 static bool
 amd_lbr_sample_fits(unsigned depth, unsigned capacity, bool callchain)

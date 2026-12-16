@@ -25,6 +25,7 @@ struct amd_cpu {
  struct pmc_hw *pc_amdpmcs;
  volatile bool pc_lbr_running;
  uint64_t pc_lbr_debugctl, pc_lbr_select, pc_lbr_extn;
+ uint64_t pc_lbr_period, pc_lbr_nextperiod;
 };
 static struct pmc_hw row;
 static struct amd_cpu state = { .pc_amdpmcs = &row }, *amd_pcpu[] = { &state };
@@ -55,6 +56,18 @@ static void wrmsr(unsigned msr, uint64_t value)
   reset_writes++;
  }
  *reg(msr) = value;
+}
+static pmc_value_t mock_counter;
+static int mock_write_error;
+static int amd_read_pmc(int cpu, int ri, struct pmc *pm, pmc_value_t *value)
+{
+ assert(cpu == 0 && ri == 0 && pm != NULL); *value = mock_counter; return 0;
+}
+static int amd_write_pmc(int cpu, int ri, struct pmc *pm, pmc_value_t value)
+{
+ assert(cpu == 0 && ri == 0 && pm != NULL);
+ if (mock_write_error) return EIO;
+ mock_counter = value; return 0;
 }
 #include <dev/hwpmc/hwpmc_lbr_runtime.h>
 static void
@@ -103,6 +116,23 @@ int main(void)
 {
  struct pmc pm = { .pm_flags = PMC_F_LBR, .mode = PMC_MODE_SS };
  rate_windows();
+ pmc_value_t remaining, period, next;
+ assert(amd_lbr_sampling_paired(&pm));
+ assert(amd_lbr_set_period(0, &pm, AMD_LBR_PERIOD_MAX) == 0);
+ assert(amd_lbr_set_period(0, &pm, AMD_LBR_PERIOD_MAX + 1) == EINVAL);
+ assert(amd_lbr_set_period(1, &pm, 4096) == EINVAL);
+ assert(amd_lbr_write_sampling(0, 0, &pm, 50000, 150000, 50000) == 0);
+ assert(amd_lbr_read_sampling(0, 0, &pm, &remaining, &period, &next) == 0);
+ assert(remaining == 50000 && period == 150000 && next == 50000);
+ assert(amd_lbr_write_sampling(0, 0, &pm, 150001, 150000, 0) == EINVAL);
+ assert(amd_lbr_write_sampling(0, 0, &pm, 1, 150000, AMD_LBR_PERIOD_MAX + 1) == EINVAL);
+ mock_write_error = 1;
+ assert(amd_lbr_write_sampling(0, 0, &pm, 1, 4096, 0) == EIO);
+ assert(state.pc_lbr_period == 150000 && state.pc_lbr_nextperiod == 50000);
+ mock_write_error = 0; pm.pm_flags = 0;
+ assert(!amd_lbr_sampling_paired(&pm));
+ assert(amd_lbr_write_sampling(0, 0, &pm, 1, 4096, 0) == EINVAL);
+ pm.pm_flags = PMC_F_LBR;
  assert(!amd_lbr_sample_fits(16, 32, false));
  assert(amd_lbr_sample_fits(16, 33, false));
  assert(!amd_lbr_sample_fits(16, 33, true));
