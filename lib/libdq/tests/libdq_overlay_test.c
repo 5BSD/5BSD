@@ -109,6 +109,7 @@ struct cres {
 typedef void cfn_t(struct fx *, struct cres *);
 
 /* errno of a call (0 on success), recorded in order. */
+#define	FX_BASE		"/var/tmp"	/* sessions' scratch: the root fs */
 #define	REC(r, expr)	((r)->v[(r)->n++] = (expr) == -1 ? errno : 0)
 #define	VAL(r, x)	((r)->v[(r)->n++] = (int64_t)(x))
 
@@ -427,6 +428,27 @@ fx_fault(int sig)
 /*
  * The environment (what CF2a's session setup makes).
  */
+/*
+ * The large cases' room: their lower files (real blocks) and, at most, the
+ * same again in staging (the copies).  A guest root too small for them
+ * (vm-provider's ROOT_SIZE) is the guest's setup, not the overlay's
+ * failure: skip with the token vm-provider counts as not a pass.
+ */
+static void
+need_space(off_t lower)
+{
+	struct statfs sfs;
+	uintmax_t avail, need;
+
+	ATF_REQUIRE(statfs(FX_BASE, &sfs) == 0);
+	avail = (uintmax_t)sfs.f_bavail * sfs.f_bsize;
+	need = 2 * (uintmax_t)lower;
+	if (avail < need)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: needs %ju MiB free under "
+		    FX_BASE ", has %ju MiB (vm-provider ROOT_SIZE)",
+		    need >> 20, avail >> 20);
+}
+
 static void
 fx_env(struct fx *f, size_t stage_mb)
 {
@@ -448,7 +470,7 @@ fx_env(struct fx *f, size_t stage_mb)
 	pthread_mutex_init(&f->actmtx, NULL);
 	ATF_REQUIRE_MSG(stat("/.confine", &st) == 0 && S_ISDIR(st.st_mode),
 	    "/.confine is missing (etc/mtree/BSD.root.dist)");
-	strlcpy(f->S, "/var/tmp/cf1.XXXXXX", sizeof(f->S));
+	strlcpy(f->S, FX_BASE "/cf1.XXXXXX", sizeof(f->S));
 	ATF_REQUIRE(mkdtemp(f->S) != NULL);
 	ATF_REQUIRE(chmod(f->S, 0755) == 0);
 	fp = fopen(FX_ENVFILE, "w");
@@ -2497,6 +2519,7 @@ CASE_BEGIN_LONG(copyup_no_deadline,
 	size_t len;
 	int old, ms;
 
+	need_space((off_t)2 * 1024 * 1024 * 1024);
 	fx_env(&f, 3 * 1024);
 	lw_big(&f, "big", (off_t)2 * 1024 * 1024 * 1024);
 	len = sizeof(old);
@@ -2565,6 +2588,7 @@ CASE_BEGIN_LONG(exec_under_copyup, "rev 3.1 R5-M3: four 1 GiB copy-ups while "
 	char p[PATH_MAX];
 	int i;
 
+	need_space((off_t)4 * 1024 * 1024 * 1024);
 	fx_env(&f, 5 * 1024);
 	for (i = 0; i < 4; i++) {
 		snprintf(p, sizeof(p), "g%d", i);
@@ -2620,6 +2644,7 @@ CASE_BEGIN_LONG(copyup_coalesced,
 	char p[PATH_MAX];
 	int i;
 
+	need_space((off_t)1024 * 1024 * 1024);
 	fx_env(&f, 2 * 1024);
 	lw_big(&f, "one", (off_t)1024 * 1024 * 1024);
 	lw_path(&f, p, sizeof(p), "one");
