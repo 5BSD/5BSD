@@ -3956,8 +3956,8 @@ c_read_pf(struct fx *f, struct cres *r)
 
 CASE_BEGIN(crash_copy_parent_flags, "review 2 M2: a controller killed after "
     "a copy is renamed into an immutable directory, before the directory's "
-    "flags are put back: reconcile restores them (whatever flag the file "
-    "system set meanwhile), the copy committed")
+    "flags are put back: reconcile restores them exactly (whatever flag "
+    "the file system set meanwhile), the copy committed")
 {
 	struct fx f;
 	struct cres r;
@@ -3976,10 +3976,9 @@ CASE_BEGIN(crash_copy_parent_flags, "review 2 M2: a controller killed after "
 	ATF_CHECK_STREQ("f\n", r.s[0]);
 	vp(&f, p, sizeof(p), "pdir");
 	ATF_REQUIRE(up_stat(&f, p, &ust) == 0);
-	ATF_CHECK_EQ_MSG(lst.st_flags & (SF_IMMUTABLE | UF_IMMUTABLE),
-	    ust.st_flags & (SF_IMMUTABLE | UF_IMMUTABLE), "the directory's "
-	    "flags %#lx, lower %#lx", (u_long)ust.st_flags,
-	    (u_long)lst.st_flags);
+	/* Exactly the lower directory's: a ZFS UF_ARCHIVE set meanwhile goes. */
+	ATF_CHECK_EQ_MSG(lst.st_flags, ust.st_flags, "the directory's flags "
+	    "%#lx, lower %#lx", (u_long)ust.st_flags, (u_long)lst.st_flags);
 	vp(&f, p, sizeof(p), "pdir/f");
 	ATF_CHECK_MSG(up_stat(&f, p, &ust) == 0, "the copy is gone");
 	fx_ctl_done(&f);

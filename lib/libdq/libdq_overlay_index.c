@@ -1217,18 +1217,17 @@ ovl_entrydir(struct dq_overlay *o, const char *entry, int *dfdp, u_long *fp)
 }
 
 /*
- * Put back the entry-refusing flags ovl_entrydir() cleared, keeping any
- * flag the file system set meanwhile (ZFS sets UF_ARCHIVE on a directory
- * an entry was renamed into or created in).
+ * Put back the flags ovl_entrydir() cleared: the directory's complete
+ * flags as they were, so a flag the file system set meanwhile (ZFS sets
+ * UF_ARCHIVE on a directory an entry went into) is dropped and the copy
+ * stays identical to its base (no attribute change at accept).
  */
 void
 ovl_entrydir_restore(int dfd, u_long flags)
 {
-	struct stat st;
 
-	if (flags == 0)
-		return;
-	(void)fchflags(dfd, (fstat(dfd, &st) == 0 ? st.st_flags : 0) | flags);
+	if (flags != 0)
+		(void)fchflags(dfd, flags);
 }
 
 /* A mutation's filler, an empty regular file only (5.3.4). */
@@ -1255,8 +1254,10 @@ ovl_fill_remove(struct dq_overlay *o, const char *fill)
  * copy-up's parent, a filler's directory) gets them back: the session
  * cannot have changed them meanwhile (the overlay held the directory's
  * lock), so entry-refusing flags that differ from the recorded ones are
- * the crash's.  The other flags are kept: the file system may have set
- * one when the entry went in (ZFS's UF_ARCHIVE; review 2 M2).
+ * the crash's, whatever else is set (the file system may have set a flag
+ * when the entry went in: ZFS's UF_ARCHIVE; review 2 M2).  The recorded
+ * flags are the directory's complete flags before the clear, and are put
+ * back as they were.
  */
 static void
 ovl_entrydir_flags(struct dq_overlay *o, const struct ovl_intent *in)
@@ -1281,7 +1282,7 @@ ovl_entrydir_flags(struct dq_overlay *o, const struct ovl_intent *in)
 		return;
 	if (fstat(dfd, &st) == 0 && (st.st_flags & OVL_NOENTRY_FLAGS) !=
 	    (in->i_pflags & OVL_NOENTRY_FLAGS))
-		(void)fchflags(dfd, st.st_flags | in->i_pflags);
+		(void)fchflags(dfd, in->i_pflags);
 	close(dfd);
 }
 
