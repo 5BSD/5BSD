@@ -264,6 +264,7 @@ hwt_hook_thread_create(struct thread *td)
 	thr->vm->ctx = ctx;
 	thr->ctx = ctx;
 	thr->backend = ctx->hwt_backend;
+	hwt_backend_hold(thr->backend);
 	thr->td = td;
 
 	HWT_CTX_LOCK(ctx);

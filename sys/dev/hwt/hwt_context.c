@@ -44,6 +44,7 @@
 #include <dev/hwt/hwt_context.h>
 #include <dev/hwt/hwt_config.h>
 #include <dev/hwt/hwt_thread.h>
+#include <dev/hwt/hwt_backend.h>
 #include <dev/hwt/hwt_owner.h>
 #include <dev/hwt/hwt_vm.h>
 #include <dev/hwt/hwt_cpu.h>
@@ -178,6 +179,8 @@ hwt_ctx_free(struct hwt_context *ctx)
 
 	hwt_config_free(ctx);
 	hwt_ctx_ident_free(ctx->ident);
+	if (ctx->backend_ref)
+		hwt_backend_put(ctx->hwt_backend);
 	free(ctx, M_HWT_CTX);
 }
 

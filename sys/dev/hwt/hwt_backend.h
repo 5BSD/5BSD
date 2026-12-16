@@ -74,6 +74,8 @@ void hwt_backend_stop(struct hwt_context *);
 int hwt_backend_svc_buf(struct hwt_context *ctx, void *data, size_t data_size,
     int data_version);
 struct hwt_backend * hwt_backend_lookup(const char *name);
+void hwt_backend_hold(struct hwt_backend *backend);
+void hwt_backend_put(struct hwt_backend *backend);
 int hwt_backend_thread_alloc(struct hwt_context *ctx, struct hwt_thread *);
 void hwt_backend_thread_free(struct hwt_thread *);
 

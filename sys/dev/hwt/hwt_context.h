@@ -66,6 +66,7 @@ struct hwt_context {
 
 	struct hwt_owner		*hwt_owner;
 	struct hwt_backend		*hwt_backend;
+	bool				backend_ref;
 
 	struct mtx			mtx;
 	struct mtx			rec_mtx;

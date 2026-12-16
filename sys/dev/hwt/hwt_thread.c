@@ -144,6 +144,8 @@ hwt_thread_free(struct hwt_thread *thr)
 	/* Free private backend data, if any. */
 	if (thr->private != NULL)
 		hwt_backend_thread_free(thr);
+	if (thr->backend != NULL)
+		hwt_backend_put(thr->backend);
 	free(thr, M_HWT_THREAD);
 }
 

@@ -1218,17 +1218,20 @@ pt_supported(void)
 	return (true);
 }
 
-static void
+static int
 pt_deinit(void)
 {
-	int i;
+	int error, i;
 	struct pt_cpu *cpu;
 
 	if (!initialized)
-		return;
+		return (0);
+	/* Stop new lookups; active or allocating contexts keep it busy. */
+	error = hwt_backend_unregister(&backend);
+	if (error != 0)
+		return (error);
 	nmi_remove_handler(pt_topa_intr);
 	lapic_disable_pcint();
-	hwt_backend_unregister(&backend);
 
 	for (i = 0; i <= mp_maxid; i++) {
 		cpu = &pt_pcpu[i];
@@ -1240,6 +1243,7 @@ pt_deinit(void)
 	pt_pcpu = NULL;
 	pt_pcpu_ctx = NULL;
 	initialized = false;
+	return (0);
 }
 
 static int
@@ -1252,8 +1256,7 @@ pt_modevent(module_t mod, int type, void *data)
 		}
 		break;
 	case MOD_UNLOAD:
-		pt_deinit();
-		break;
+		return (pt_deinit());
 	default:
 		break;
 	}
