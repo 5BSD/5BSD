@@ -1199,7 +1199,10 @@ kernel_identity_only_body()
         atf_check -s exit:0 -o ignore grep -x 'hardware: backend=kernel-identity-only hardware-packages=none hardware-compilation=not-performed' plan
         atf_check -s exit:0 -o ignore grep -x 'security: verification-scope=system-bundles boot-verification=not-performed root-protection-verification=not-performed' plan
         atf_check -s exit:0 -o ignore grep "^system-packages:.* HARDWARE_BACKEND=kernel-identity-only HARDWARE_PORT_LIST=$(pwd)/none REPODIR=/usr/obj/usr/src/repo .* system-packages\$" plan
-        atf_check -s exit:0 -o ignore grep '^buildworld:.* WITH_MALLOC_PRODUCTION=yes WITHOUT_MAKE=yes ' plan
+        atf_check -s exit:0 -o ignore grep '^buildworld:.* WITH_MALLOC_PRODUCTION=yes ' plan
+        # The Make backend has no separate bmake build to supply 5BSD-bmake
+        # to the hardware closure, so the production world must build it.
+        atf_check -s exit:1 -o empty grep '^buildworld:.*WITHOUT_MAKE' plan
         atf_check -s exit:1 -o empty grep -E 'PORTSDIR=|DISTDIR=|nonexistent' plan
     done
     atf_check -s exit:0 -o ignore grep "^system-packages:.* TARGET_ARCH=$(uname -p) " plan
