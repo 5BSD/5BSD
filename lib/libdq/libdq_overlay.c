@@ -38,7 +38,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +69,12 @@ struct ovl_ctx {
 	}		*c_stack;
 	size_t		 c_depth, c_cap;
 	char		 c_rel[PATH_MAX];	/* the stack's deepest rel */
+	/* The requester's credential for the walk's search checks (H5). */
+	bool		 c_credok;
+	uid_t		 c_uid;
+	gid_t		 c_gid;
+	gid_t		*c_grp;
+	int		 c_ngrp;
 };
 
 /*
@@ -472,16 +480,129 @@ ovl_verdict(struct ovl_ctx *c, const char *vpath, const struct ovl_node *n,
 	}
 }
 
+/*
+ * The requester's credential for search checks: the effective ids, the
+ * real ones for access(2) (faccessat(2) with AT_EACCESS, which the event
+ * does not tell, is checked with the real ids too), and the user's login
+ * groups, as the actor's access check takes them: a RESOLVE event carries
+ * no supplementary groups before ux-6 (O-1).  The overlay keeps the last
+ * user's groups.
+ */
+static int
+ovl_ctx_cred(struct ovl_ctx *c)
+{
+	struct dq_overlay *o = c->c_o;
+	const struct dq_caller *dc = &c->c_ev->de_caller;
+	struct passwd pwd, *pw;
+	char *pwbuf;
+	long ngmax, pwlen;
+	int n;
+
+	if (c->c_credok)
+		return (0);
+	if (c->c_rb != NULL && c->c_rb->drs_op == DQ_ROP_ACCESS &&
+	    c->c_rb->drs_syscall != SYS_eaccess) {
+		c->c_uid = (uid_t)dc->dc_uid;
+		c->c_gid = (gid_t)dc->dc_gid;
+	} else {
+		c->c_uid = (uid_t)dc->dc_euid;
+		c->c_gid = (gid_t)dc->dc_egid;
+	}
+	c->c_ngrp = 0;
+	if (c->c_uid == 0) {
+		c->c_credok = true;	/* PRIV_VFS_LOOKUP */
+		return (0);
+	}
+	ngmax = sysconf(_SC_NGROUPS_MAX) + 1;
+	pthread_mutex_lock(&o->o_grpmtx);
+	if (o->o_ngrp < 0 || o->o_grpuid != c->c_uid ||
+	    o->o_grpgid != c->c_gid) {
+		free(o->o_grp);
+		o->o_grp = malloc((size_t)ngmax * sizeof(*o->o_grp));
+		pwlen = sysconf(_SC_GETPW_R_SIZE_MAX);
+		pwbuf = malloc(pwlen > 0 ? (size_t)pwlen : PATH_MAX);
+		n = (int)ngmax;
+		pw = NULL;
+		if (o->o_grp == NULL || pwbuf == NULL ||
+		    getpwuid_r(c->c_uid, &pwd, pwbuf, pwlen > 0 ?
+		    (size_t)pwlen : PATH_MAX, &pw) != 0 || pw == NULL ||
+		    getgrouplist(pw->pw_name, c->c_gid, o->o_grp, &n) != 0) {
+			/* No such user, or too many groups: the gid alone. */
+			n = 1;
+			if (o->o_grp != NULL)
+				o->o_grp[0] = c->c_gid;
+		}
+		free(pwbuf);
+		o->o_ngrp = o->o_grp != NULL ? n : -1;
+		o->o_grpuid = c->c_uid;
+		o->o_grpgid = c->c_gid;
+	}
+	if (o->o_ngrp > 0 &&
+	    (c->c_grp = malloc((size_t)o->o_ngrp * sizeof(gid_t))) != NULL) {
+		memcpy(c->c_grp, o->o_grp, (size_t)o->o_ngrp * sizeof(gid_t));
+		c->c_ngrp = o->o_ngrp;
+	}
+	pthread_mutex_unlock(&o->o_grpmtx);
+	if (c->c_grp == NULL)
+		return (ENOMEM);
+	c->c_credok = true;
+	return (0);
+}
+
+/*
+ * Search permission on a directory a lookup passes through (H5), as
+ * vaccess(9) decides VEXEC from its owner, group and mode: the owner's
+ * class only for its owner, then the group's, then the others'.  The
+ * kernel checks it only on a served lookup's last directory; the
+ * intermediate ones are the controller's to check (dq.4).  Mode bits
+ * only: ACLs of the view's directories are not evaluated (5.11).
+ */
+static int
+ovl_search_ok(struct ovl_ctx *c, const struct stat *st)
+{
+	int error, i;
+
+	if (c->c_ev == NULL)
+		return (0);
+	if ((error = ovl_ctx_cred(c)) != 0)
+		return (error);
+	if (c->c_uid == 0)
+		return (0);
+	if (st->st_uid == c->c_uid)
+		return ((st->st_mode & S_IXUSR) != 0 ? 0 : EACCES);
+	if (st->st_gid == c->c_gid)
+		return ((st->st_mode & S_IXGRP) != 0 ? 0 : EACCES);
+	for (i = 0; i < c->c_ngrp; i++)
+		if (c->c_grp[i] == st->st_gid)
+			return ((st->st_mode & S_IXGRP) != 0 ? 0 : EACCES);
+	return ((st->st_mode & S_IXOTH) != 0 ? 0 : EACCES);
+}
+
 static int
 ovl_wlstat(void *arg, const char *rel, struct stat *st)
 {
 	struct ovl_ctx *c = arg;
 	struct dq_overlay_verdict v;
 	struct ovl_node n;
-	char vpath[PATH_MAX];
+	char vpath[PATH_MAX], prel[PATH_MAX], *slash;
 	int error;
 
-	error = ovl_ctx_node(c, rel, &n);
+	error = 0;
+	if (rel[0] != '\0') {
+		/* The directory the name is looked up in: searchable? */
+		strlcpy(prel, rel, sizeof(prel));
+		slash = strrchr(prel, '/');
+		if (slash != NULL)
+			*slash = '\0';
+		else
+			prel[0] = '\0';
+		error = ovl_ctx_node(c, prel, &n);
+		if (error == 0 && n.n_exists &&
+		    ovl_node_type(&n) == S_IFDIR)
+			error = ovl_search_ok(c, ovl_node_st(&n));
+	}
+	if (error == 0)
+		error = ovl_ctx_node(c, rel, &n);
 	if (error == 0 && !n.n_exists)
 		error = ENOENT;
 	if (error == 0 && rel[0] != '\0') {
@@ -2977,6 +3098,7 @@ ovl_resolve_event(struct dq_overlay *o, const struct dq_event *ev)
 		ret = ovl_answer(&c, path, res, res2, path2, sb);
 out:
 	free(c.c_stack);
+	free(c.c_grp);
 	free(res);
 	free(view);
 	free(path1);
@@ -3167,6 +3289,8 @@ dq_overlay_create(int q, const struct dq_overlay_layout *l, uint32_t flags)
 	pthread_mutex_init(&o->o_dirmtx, NULL);
 	pthread_mutex_init(&o->o_objlock, NULL);
 	pthread_mutex_init(&o->o_mirmtx, NULL);
+	pthread_mutex_init(&o->o_grpmtx, NULL);
+	o->o_ngrp = -1;
 	pthread_mutex_init(&o->o_copylock, NULL);
 	pthread_cond_init(&o->o_copycv, NULL);
 	STAILQ_INIT(&o->o_appq);
@@ -3689,6 +3813,7 @@ dq_overlay_destroy(struct dq_overlay *o)
 		free(o->o_interps);
 	}
 	free(o->o_mirrored);
+	free(o->o_grp);
 	free(o->o_lower_real);
 	free(o->o_upper_real);
 	free(o->o_dev_real);
@@ -3700,6 +3825,7 @@ dq_overlay_destroy(struct dq_overlay *o)
 	pthread_mutex_destroy(&o->o_dirmtx);
 	pthread_mutex_destroy(&o->o_objlock);
 	pthread_mutex_destroy(&o->o_mirmtx);
+	pthread_mutex_destroy(&o->o_grpmtx);
 	pthread_mutex_destroy(&o->o_copylock);
 	pthread_cond_destroy(&o->o_copycv);
 	free(o);
