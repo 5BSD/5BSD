@@ -1193,7 +1193,6 @@ bsd_make(const char *name,bool signing)
  if(!strcmp(get("build-profile"),"debug"))arg(s,"DEBUG_FLAGS=-g");
  if(yes("allow-debug-publication"))arg(s,"ALLOW_DEBUG_MALLOC=yes");
  arg(s,request.production?"WITH_MALLOC_PRODUCTION=yes":"WITHOUT_MALLOC_PRODUCTION=yes");
- if(request.production)arg(s,"WITHOUT_MAKE=yes");
  if(signing){
   assignment(s,"CAPIMAGE_SIGNING_MODE",get("signing"));assignment(s,"CAPIMAGE_SIGNING_KEY",get("key"));
   assignment(s,"CAPIMAGE_DEVELOPMENT_KEY",get("development-key"));assignment(s,"CAPIMAGE_REQUIRE_SIGNATURES",yes("relaxed-signatures")?"no":"");
