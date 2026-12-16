@@ -900,6 +900,7 @@ ovl_obj_add(struct dq_overlay *o, uint64_t id, const char *vpath,
 	ob->ob_id = id;
 	ob->ob_ident = *ident;
 	ob->ob_lockfd = -1;
+	atomic_init(&ob->ob_refs, 1);	/* the list's */
 	pthread_mutex_init(&ob->ob_mtx, NULL);
 	pthread_mutex_lock(&o->o_objlock);
 	LIST_INSERT_HEAD(&o->o_objs, ob, ob_link);
@@ -920,6 +921,28 @@ ovl_obj_free(struct ovl_obj *ob)
 	pthread_mutex_destroy(&ob->ob_mtx);
 	free(ob->ob_path);
 	free(ob);
+}
+
+/*
+ * A served directory is used by a worker after o_objlock is dropped (a
+ * listing, a lock, an attribute change), while its CLOSE may reach
+ * another worker (M5): each user holds a reference, taken under
+ * o_objlock, and the last one frees it.
+ */
+static void
+ovl_obj_hold(struct ovl_obj *ob)
+{
+
+	atomic_fetch_add_explicit(&ob->ob_refs, 1, memory_order_relaxed);
+}
+
+static void
+ovl_obj_rele(struct ovl_obj *ob)
+{
+
+	if (atomic_fetch_sub_explicit(&ob->ob_refs, 1,
+	    memory_order_acq_rel) == 1)
+		ovl_obj_free(ob);
 }
 
 static void
@@ -2379,44 +2402,80 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 
 /*
  * Attribute changes of a directory (by path, or through a served
- * descriptor): copy it up, the actor applies them.
+ * descriptor ob): copy it up, the actor applies them.  The rename lock
+ * (shared) and the locks of the directory's parent and of the directory
+ * itself are held across the resolve and the actor's call (M6): a
+ * directory rename (exclusive) cannot move the name meanwhile, an
+ * object's path is read under them (renames keep it current), and a
+ * copy-up's rename into the directory, which clears and restores its
+ * flags, cannot interleave with a change of them.
  */
 static int
-ovl_dir_setattr(struct dq_overlay *o, const char *vpath,
-    const struct dq_setattr_body *sb)
+ovl_dir_setattr(struct dq_overlay *o, const char *path, struct ovl_obj *ob,
+    const struct dq_setattr_body *sb) __no_lock_analysis
 {
 	struct dq_overlay_mut m;
+	struct ovl_dirlock *dl, *dl2;
+	struct ovl_node n;
+	char vpath[PATH_MAX], pv[PATH_MAX];
 	int dfd, error;
 
 	if ((o->o_flags & DQ_OVERLAY_F_READONLY) != 0)
 		return (EROFS);
 	if ((sb->dsa_mask & DQ_SETATTR_SIZE) != 0)
 		return (EISDIR);
-	error = ovl_copyup_dir(o, vpath);
+	for (;;) {
+		if (ob != NULL) {
+			pthread_mutex_lock(&o->o_objlock);
+			strlcpy(vpath, ob->ob_path, sizeof(vpath));
+			pthread_mutex_unlock(&o->o_objlock);
+		} else
+			strlcpy(vpath, path, sizeof(vpath));
+		/* EAGAIN: a change of the view under the copy; again. */
+		if ((error = ovl_copyup_dir(o, vpath)) != EAGAIN)
+			break;
+	}
 	if (error != 0)
 		return (error);
+	pthread_rwlock_rdlock(&o->o_renamelock);
+	if (ob != NULL) {
+		pthread_mutex_lock(&o->o_objlock);
+		strlcpy(vpath, ob->ob_path, sizeof(vpath));
+		pthread_mutex_unlock(&o->o_objlock);
+	}
+	ovl_parent(vpath, pv, sizeof(pv));
+	if (strcmp(vpath, "/") == 0) {
+		dl = ovl_dirlock_take(o, "/");
+		dl2 = NULL;
+	} else
+		ovl_dirlock_take2(o, pv, vpath, &dl, &dl2);
+	error = dl == NULL || (strcmp(vpath, "/") != 0 && dl2 == NULL) ?
+	    ENOMEM : ovl_node_get(o, vpath, &n);
+	if (error == 0 && (!n.n_exists || ovl_node_type(&n) != S_IFDIR))
+		error = ENOENT;		/* removed meanwhile */
+	else if (error == 0 && !n.n_upper && strcmp(vpath, "/") != 0)
+		error = EIO;		/* its copy undone meanwhile */
 	memset(&m, 0, sizeof(m));
 	m.m_op = DQ_ROP_SETATTR;
 	m.m_dfd2 = m.m_fd = -1;
 	m.m_setattr = *sb;
-	if (strcmp(vpath, "/") == 0) {
+	if (error == 0 && strcmp(vpath, "/") == 0) {
 		m.m_dfd = o->o_upperfd;
 		m.m_dpath = ".";
 		m.m_name = ".";
 		error = ovl_act(o, &m);
-	} else {
-		char pv[PATH_MAX];
-
+	} else if (error == 0) {
 		error = ovl_upper_dirfd(o, vpath, &dfd);
-		if (error != 0)
-			return (error);
-		ovl_parent(vpath, pv, sizeof(pv));
-		m.m_dfd = dfd;
-		m.m_dpath = ovl_urel(pv);
-		m.m_name = ovl_base(vpath);
-		error = ovl_act(o, &m);
-		close(dfd);
+		if (error == 0) {
+			m.m_dfd = dfd;
+			m.m_dpath = ovl_urel(pv);
+			m.m_name = ovl_base(vpath);
+			error = ovl_act(o, &m);
+			close(dfd);
+		}
 	}
+	ovl_dirlock_drop2(o, dl, dl2);
+	pthread_rwlock_unlock(&o->o_renamelock);
 	if (error == 0)
 		ovl_refresh_dir(o, vpath, NOTE_ATTRIB);
 	return (error);
@@ -2775,7 +2834,7 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 				return (ovl_errno(c, EISDIR));
 			if (sb == NULL)
 				return (ovl_errno(c, EIO));
-			error = ovl_dir_setattr(o, vpath, sb);
+			error = ovl_dir_setattr(o, vpath, NULL, sb);
 			return (error != 0 ? ovl_errno(c, error) :
 			    dq_reply_resolve_ok(o->o_q, c->c_ev->de_id));
 		}
@@ -3196,30 +3255,38 @@ ovl_object_event(struct dq_overlay *o, const struct dq_event *ev,
 
 	pthread_mutex_lock(&o->o_objlock);
 	ob = ovl_obj_find(o, ev->de_object);
-	if (ob != NULL)
+	if (ob != NULL) {
 		strlcpy(vp, ob->ob_path, sizeof(vp));
+		ovl_obj_hold(ob);
+	}
 	pthread_mutex_unlock(&o->o_objlock);
 	if (ob == NULL)
 		return (ev->de_id == 0 ? 0 : dq_reply(o->o_q, ev->de_id, EIO,
 		    NULL, 0));
 	switch (ev->de_op) {
 	case DQ_OP_READDIR:
-		return (ovl_readdir(o, ob, vp, ev));
+		ret = ovl_readdir(o, ob, vp, ev);
+		ovl_obj_rele(ob);
+		return (ret);
 	case DQ_OP_GETATTR:
 		pthread_mutex_lock(&o->o_objlock);
 		ret = dq_reply(o->o_q, ev->de_id, 0, &ob->ob_ident,
 		    sizeof(ob->ob_ident));
 		pthread_mutex_unlock(&o->o_objlock);
+		ovl_obj_rele(ob);
 		return (ret);
 	case DQ_OP_SETATTR:
 		if (dq_event_setattr(ev, &sb) != 0)
-			return (dq_reply(o->o_q, ev->de_id, EIO, NULL, 0));
-		error = ovl_dir_setattr(o, vp, sb);
+			error = EIO;
+		else
+			error = ovl_dir_setattr(o, NULL, ob, sb);
+		ovl_obj_rele(ob);
 		return (dq_reply(o->o_q, ev->de_id, error != 0 &&
 		    !dq_reply_errno_allowed(DQ_OP_SETATTR, error) ? EIO : error,
 		    NULL, 0));
 	case DQ_OP_FSYNC:
 		/* The directory's entries are upper's, synced as they change. */
+		ovl_obj_rele(ob);
 		return (dq_reply(o->o_q, ev->de_id, 0, NULL, 0));
 	default:
 		break;
@@ -3242,11 +3309,18 @@ ovl_object_event(struct dq_overlay *o, const struct dq_event *ev,
 	if ((ev->de_op == DQ_OP_CLOSE &&
 	    (ev->de_flags & DQ_EVENT_F_MAPPED) == 0) ||
 	    ev->de_op == DQ_OP_RELEASE) {
+		/* Out of the list once; users still in it keep it alive. */
+		bool listed;
+
 		pthread_mutex_lock(&o->o_objlock);
-		LIST_REMOVE(ob, ob_link);
+		listed = ovl_obj_find(o, ob->ob_id) == ob;
+		if (listed)
+			LIST_REMOVE(ob, ob_link);
 		pthread_mutex_unlock(&o->o_objlock);
-		ovl_obj_free(ob);
+		if (listed)
+			ovl_obj_rele(ob);	/* the list's */
 	}
+	ovl_obj_rele(ob);
 	return (ret);
 }
 
@@ -3802,7 +3876,7 @@ dq_overlay_destroy(struct dq_overlay *o)
 	ovl_index_close(o);
 	while ((ob = LIST_FIRST(&o->o_objs)) != NULL) {
 		LIST_REMOVE(ob, ob_link);
-		ovl_obj_free(ob);
+		ovl_obj_rele(ob);
 	}
 	ovl_map_free(&o->o_map);
 	if (o->o_lockstate != NULL)
