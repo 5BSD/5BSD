@@ -5310,6 +5310,10 @@ sysctl_jail_list(SYSCTL_HANDLER_ARGS)
 #endif
 	int descend, error;
 
+	/* SYSCTL_OUT runs under allprison_lock: do not fault there. */
+	error = sysctl_wire_old_buffer(req, 0);
+	if (error != 0)
+		return (error);
 	xp = malloc(sizeof(*xp), M_TEMP, M_WAITOK);
 	pr = req->td->td_ucred->cr_prison;
 	error = 0;
