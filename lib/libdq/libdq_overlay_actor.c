@@ -295,7 +295,12 @@ ovl_actor_dir(int upperfd, const char *path, int *dfdp)
 	const char *s, *t;
 	int fd, nfd;
 
-	fd = openat(upperfd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	/*
+	 * Search, not read (M3): an ancestor needs only search permission
+	 * and the parent write and search, so a 0711 or 0733 directory
+	 * works as on the real tree; such descriptors serve every *at call.
+	 */
+	fd = openat(upperfd, ".", O_SEARCH | O_DIRECTORY | O_CLOEXEC);
 	for (s = path; fd >= 0 && *s != '\0'; s = t) {
 		while (*s == '/')
 			s++;
@@ -309,7 +314,7 @@ ovl_actor_dir(int upperfd, const char *path, int *dfdp)
 		}
 		memcpy(name, s, t - s);
 		name[t - s] = '\0';
-		nfd = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		nfd = openat(fd, name, O_SEARCH | O_DIRECTORY | O_NOFOLLOW |
 		    O_CLOEXEC);
 		close(fd);
 		fd = nfd;
