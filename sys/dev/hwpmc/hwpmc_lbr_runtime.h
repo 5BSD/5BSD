@@ -1,5 +1,74 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Private implementation, also compiled by the inert MSR fixture. */
+#include <dev/hwpmc/hwpmc_ibs_rate.h>
+
+/*
+ * Sparse LBR observations use actual counter progress, not a completed-sample
+ * weight.  The caller supplies a stopped or otherwise stable counter and a
+ * sequence that changes on each overflow.  A migration, clock recalibration,
+ * period change, overflow or backwards counter invalidates the window.
+ * A complete sample consumes any candidate at its boundary; the caller must
+ * not reprogram a live interval merely because a candidate exists.
+ */
+struct amd_lbr_rate_window {
+ uint64_t stamp, remaining, period, clock_hz, clock_epoch;
+ uint64_t elapsed, events, candidate;
+ unsigned cpu, sequence;
+ bool valid;
+};
+
+static inline void
+amd_lbr_rate_begin(struct amd_lbr_rate_window *w, unsigned cpu, uint64_t now,
+    uint64_t remaining, uint64_t period, uint64_t clock_hz, uint64_t clock_epoch,
+    unsigned sequence)
+{
+ if (clock_hz == 0 || period == 0 || remaining > period) {
+  *w = (struct amd_lbr_rate_window){0};
+  return;
+ }
+ if (!w->valid || w->cpu != cpu || w->clock_hz != clock_hz ||
+     w->clock_epoch != clock_epoch || w->period != period ||
+     w->sequence != sequence || remaining != w->remaining || now < w->stamp)
+  *w = (struct amd_lbr_rate_window){0};
+ w->cpu = cpu; w->clock_hz = clock_hz; w->clock_epoch = clock_epoch;
+ w->period = period; w->remaining = remaining; w->stamp = now;
+ w->sequence = sequence; w->valid = true;
+}
+
+static inline bool
+amd_lbr_rate_observe(struct amd_lbr_rate_window *w, unsigned cpu, uint64_t now,
+    uint64_t remaining, uint64_t period, uint64_t clock_hz, uint64_t clock_epoch,
+    unsigned sequence, uint32_t target_hz, uint64_t minimum, uint64_t maximum)
+{
+ uint64_t elapsed, events, threshold, previous;
+
+ if (!w->valid || clock_hz == 0 || target_hz == 0 || minimum == 0 ||
+     minimum > maximum || period < minimum || period > maximum ||
+     w->cpu != cpu || w->clock_hz != clock_hz ||
+     w->clock_epoch != clock_epoch || w->sequence != sequence ||
+     w->period != period || now <= w->stamp || remaining > w->remaining) {
+  *w = (struct amd_lbr_rate_window){0};
+  return (false);
+ }
+ elapsed = now - w->stamp;
+ events = w->remaining - remaining;
+ if (elapsed > UINT64_MAX - w->elapsed || events > UINT64_MAX - w->events) {
+  *w = (struct amd_lbr_rate_window){0};
+  return (false);
+ }
+ w->elapsed += elapsed; w->events += events;
+ w->stamp = now; w->remaining = remaining;
+ threshold = clock_hz / 100;
+ if (threshold == 0) threshold = 1;
+ if (w->elapsed < threshold || w->events == 0)
+  return (false);
+ previous = w->candidate != 0 ? w->candidate : period;
+ w->candidate = ibs_rate_adjust(previous, w->events, w->elapsed,
+     clock_hz, target_hz, minimum, maximum);
+ w->elapsed = w->events = 0;
+ return (true);
+}
+
 /* Capacity excludes the multipart header and already reserves one PC. */
 static bool
 amd_lbr_sample_fits(unsigned depth, unsigned capacity, bool callchain)

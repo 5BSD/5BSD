@@ -182,7 +182,7 @@ cc_library(name = "ibs_runtime_headers", hdrs = ["hwpmc_ibs_runtime.h", "hwpmc_i
 cc_library(name = "logging_runtime_headers", hdrs = ["hwpmc_logging_runtime.h", "hwpmc_loss_runtime.h"],
     strip_include_prefix = "/sys", visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
 
-cc_library(name = "lbr_runtime_headers", hdrs = ["hwpmc_lbr_runtime.h"],
+cc_library(name = "lbr_runtime_headers", hdrs = ["hwpmc_lbr_runtime.h", "hwpmc_ibs_rate.h"],
     visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
 
 cc_library(name = "cpu_filter_headers", hdrs = ["hwpmc_cpu_filter.h"],

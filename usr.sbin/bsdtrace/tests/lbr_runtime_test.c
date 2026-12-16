@@ -7,10 +7,12 @@
 #include <sys/pmc.h>
 #include <dev/hwpmc/hwpmc_amd.h>
 #include <assert.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <dev/hwpmc/hwpmc_ibs_rate.h>
 #define MSR_DEBUGCTLMSR 0x1d9
 struct pmc {
  unsigned pm_flags;
@@ -55,9 +57,35 @@ static void wrmsr(unsigned msr, uint64_t value)
  *reg(msr) = value;
 }
 #include <dev/hwpmc/hwpmc_lbr_runtime.h>
+static void
+rate_windows(void)
+{
+ struct amd_lbr_rate_window w = {0};
+ /* Two active slices, including a pause, accumulate toward the target. */
+ amd_lbr_rate_begin(&w, 0, 1000, 100000, 100000, 1000000, 2, 7);
+ assert(!amd_lbr_rate_observe(&w, 0, 6000, 90000, 100000, 1000000, 2, 7, 100, 4096, UINT32_MAX));
+ amd_lbr_rate_begin(&w, 0, 500000, 90000, 100000, 1000000, 2, 7);
+ assert(amd_lbr_rate_observe(&w, 0, 505000, 79992, 100000, 1000000, 2, 7, 100, 4096, UINT32_MAX));
+ assert(w.candidate == 90001); /* no IBS-specific 16-event rounding */
+ /* A new CPU, clock generation or overflow cannot inherit observations. */
+ amd_lbr_rate_begin(&w, 1, 506000, 80000, 100000, 1000000, 2, 7);
+ assert(w.valid && w.candidate == 0 && w.elapsed == 0);
+ assert(!amd_lbr_rate_observe(&w, 1, 516000, 70000, 100000, 1000000, 3, 7, 100, 4096, UINT32_MAX));
+ assert(!w.valid);
+ amd_lbr_rate_begin(&w, 1, 520000, 80000, 100000, 1000000, 3, 8);
+ assert(!amd_lbr_rate_observe(&w, 1, 530000, 81000, 100000, 1000000, 3, 8, 100, 4096, UINT32_MAX));
+ assert(!w.valid); /* count moved backwards or was reloaded */
+ amd_lbr_rate_begin(&w, 1, 540000, 80000, 100000, 1000000, 3, 8);
+ assert(!amd_lbr_rate_observe(&w, 1, 550000, 80000, 100000, 1000000, 3, 8, 100, 4096, UINT32_MAX));
+ assert(w.valid && w.candidate == 0 && w.elapsed == 10000); /* no events */
+ assert(!amd_lbr_rate_observe(&w, 1, 560000, 70000, 100000, 1000000, 3, 9, 100, 4096, UINT32_MAX));
+ assert(!w.valid); /* overflow invalidates the whole slice */
+}
+
 int main(void)
 {
  struct pmc pm = { .pm_flags = PMC_F_LBR, .mode = PMC_MODE_SS };
+ rate_windows();
  assert(!amd_lbr_sample_fits(16, 32, false));
  assert(amd_lbr_sample_fits(16, 33, false));
  assert(!amd_lbr_sample_fits(16, 33, true));
