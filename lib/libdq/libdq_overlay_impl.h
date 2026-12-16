@@ -306,6 +306,7 @@ int	ovl_index_append(struct dq_overlay *o, uint32_t type,
 int	ovl_index_reconcile(struct dq_overlay *o) __hidden;
 int	ovl_entrydir(struct dq_overlay *o, const char *entry, int *dfdp,
 	    u_long *fp) __hidden;
+void	ovl_entrydir_restore(int dfd, u_long flags) __hidden;
 void	ovl_base_from_stat(struct ovl_base *b, const struct stat *st)
 	    __hidden;
 int	ovl_rec_intent(struct dq_overlay *o, struct ovl_intent *in)

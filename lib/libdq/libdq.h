@@ -951,6 +951,10 @@ struct dq_overlay_change {
 #define	DQ_OVERLAY_CP_MUT_PLACED	7	/* placeholder and filler
 						   placed; actor not called */
 #define	DQ_OVERLAY_CP_COPY_JOB		8	/* a copy job starts */
+#define	DQ_OVERLAY_CP_COPY_PARENT	9	/* a copy renamed into a
+						   directory whose entry-refusing
+						   flags it cleared; not yet
+						   restored */
 
 struct dq_overlay *dq_overlay_create(int q, const struct dq_overlay_layout *l,
 	    uint32_t flags);

@@ -502,8 +502,9 @@ ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
 	if (error == 0 && renameat(tfd, tname, dfd, name) != 0)
 		error = errno;
 	placed = error == 0;
-	if (in.i_pflags != 0)
-		(void)fchflags(dfd, in.i_pflags);
+	if (placed && in.i_pflags != 0)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_COPY_PARENT);
+	ovl_entrydir_restore(dfd, in.i_pflags);
 	if (placed) {
 		ts[0] = pst.st_atim;
 		ts[1] = pst.st_mtim;
@@ -538,8 +539,7 @@ ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
 				(void)fchflags(dfd, 0);
 			(void)chflagsat(dfd, name, 0, AT_SYMLINK_NOFOLLOW);
 			(void)unlinkat(dfd, name, dir ? AT_REMOVEDIR : 0);
-			if (in.i_pflags != 0)
-				(void)fchflags(dfd, in.i_pflags);
+			ovl_entrydir_restore(dfd, in.i_pflags);
 		}
 	}
 out:

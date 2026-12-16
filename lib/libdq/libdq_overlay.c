@@ -1819,8 +1819,7 @@ ovl_fill_make(struct dq_overlay *o, struct ovl_ph *ph)
 	error = fd < 0 ? errno : 0;
 	if (fd >= 0)
 		close(fd);
-	if (flags != 0)
-		(void)fchflags(dfd, flags);
+	ovl_entrydir_restore(dfd, flags);
 	close(dfd);
 	return (error);
 }
@@ -1876,8 +1875,7 @@ ovl_ph_undo(struct dq_overlay *o, struct ovl_ph *ph)
 	if (ph->ph_fill[0] != '\0') {
 		if (ovl_entrydir(o, ph->ph_fill, &dfd, &flags) == 0) {
 			(void)unlinkat(dfd, strrchr(ph->ph_fill, '/') + 1, 0);
-			if (flags != 0)
-				(void)fchflags(dfd, flags);
+			ovl_entrydir_restore(dfd, flags);
 			close(dfd);
 		}
 		pthread_rwlock_wrlock(&o->o_idxlock);
