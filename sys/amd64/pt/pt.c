@@ -772,7 +772,7 @@ pt_backend_disable_smp(struct hwt_context *ctx)
 static int
 pt_backend_init(struct hwt_context *ctx)
 {
-	struct hwt_cpu *hwt_cpu;
+	struct hwt_cpu *hwt_cpu, *initialized_cpu;
 	int error;
 
 	dprintf("%s\n", __func__);
@@ -781,8 +781,14 @@ pt_backend_init(struct hwt_context *ctx)
 	TAILQ_FOREACH(hwt_cpu, &ctx->cpus, next) {
 		error = pt_init_ctx(&pt_pcpu_ctx[hwt_cpu->cpu_id], hwt_cpu->vm,
 		    hwt_cpu->cpu_id);
-		if (error)
+		if (error) {
+			TAILQ_FOREACH(initialized_cpu, &ctx->cpus, next) {
+				if (initialized_cpu == hwt_cpu)
+					break;
+				pt_deinit_ctx(&pt_pcpu_ctx[initialized_cpu->cpu_id]);
+			}
 			return (error);
+		}
 	}
 
 	return (0);

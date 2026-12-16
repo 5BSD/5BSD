@@ -108,6 +108,9 @@ hwt_ctx_alloc(struct hwt_context **ctx0)
 	error = hwt_ctx_ident_alloc(&ctx->ident);
 	if (error) {
 		printf("could not allocate ident bit str\n");
+		mtx_destroy(&ctx->rec_mtx);
+		mtx_destroy(&ctx->mtx);
+		free(ctx, M_HWT_CTX);
 		return (error);
 	}
 
