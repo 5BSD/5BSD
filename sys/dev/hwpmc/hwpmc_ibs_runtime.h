@@ -459,6 +459,33 @@ ibs_config_pmc(int cpu, int ri, struct pmc *pm)
 	return (0);
 }
 
+/* Switch paths call these after configuration or stop, while the row is held. */
+static void
+ibs_save_thread_extra(int cpu, int ri, struct pmc *pm, void *storage)
+{
+ struct ibs_rate_thread_state *state = storage;
+ struct ibs_cpu *pac = ibs_pcpu[cpu];
+
+ if ((pm->pm_md.pm_ibs.ibs_flag & IBS_RATE_TRACK_INTERNAL) == 0)
+  return;
+ KASSERT(!pac->pc_rate_clock[ri].running, ("IBS rate clock still running"));
+ state->clock = pac->pc_rate_clock[ri];
+ state->interrupt = pac->pc_rate_interrupt[ri];
+}
+
+static void
+ibs_restore_thread_extra(int cpu, int ri, struct pmc *pm, const void *storage)
+{
+ const struct ibs_rate_thread_state *state = storage;
+ struct ibs_cpu *pac = ibs_pcpu[cpu];
+
+ if ((pm->pm_md.pm_ibs.ibs_flag & IBS_RATE_TRACK_INTERNAL) == 0)
+  return;
+ KASSERT(!state->clock.running, ("saved IBS rate clock still running"));
+ pac->pc_rate_clock[ri] = state->clock;
+ pac->pc_rate_interrupt[ri] = state->interrupt;
+}
+
 /* Called only after the PMC's running and queued references are gone. */
 static uint64_t
 ibs_rate_total(const struct pmc *pm)

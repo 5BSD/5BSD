@@ -36,6 +36,9 @@ pmc_set_sampling_period(struct pmc *pm, struct pmc_classdep *pcd, int adjri,
 			pt->pt_pmcs[ri].pt_pmcval = 0;
 			pt->pt_pmcs[ri].pt_pmcperiod = 0;
 			pt->pt_pmcs[ri].pt_pmcnextperiod = 0;
+			if (pcd->pcd_thread_extra_size != 0)
+				memset(pmc_thread_extra(pt, pcd, adjri), 0,
+				    pcd->pcd_thread_extra_size);
 		}
 		mtx_unlock_spin(pp->pp_tdslock);
 	}

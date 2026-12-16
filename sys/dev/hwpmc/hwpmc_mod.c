@@ -183,8 +183,19 @@ static CK_LIST_HEAD(, pmc_owner) pmc_ss_owners;
 static struct mtx pmc_threadfreelist_mtx;	/* spin mutex */
 static LIST_HEAD(, pmc_thread) pmc_threadfreelist;
 static int pmc_threadfreelist_entries = 0;
+static size_t pmc_thread_extra_size;
 #define	THREADENTRY_SIZE	(sizeof(struct pmc_thread) +		\
-    (md->pmd_npmc * sizeof(struct pmc_threadpmcstate)))
+    (md->pmd_npmc * sizeof(struct pmc_threadpmcstate)) + pmc_thread_extra_size)
+
+/* The class layout is fixed before any thread descriptors are allocated. */
+static void *
+pmc_thread_extra(struct pmc_thread *pt, struct pmc_classdep *pcd, int adjri)
+{
+	KASSERT(pcd->pcd_thread_extra_size != 0 && adjri >= 0 &&
+	    adjri < pcd->pcd_num, ("invalid PMC thread state row"));
+	return ((char *)&pt->pt_pmcs[md->pmd_npmc] +
+	    pcd->pcd_thread_extra_offset + adjri * pcd->pcd_thread_extra_size);
+}
 
 /*
  * Task to free thread descriptors
@@ -1018,6 +1029,12 @@ pmc_unlink_target_process(struct pmc *pm, struct pmc_process *pp)
 			pt->pt_pmcs[ri].pt_pmcval = (pmc_value_t)0;
 			pt->pt_pmcs[ri].pt_pmcperiod = 0;
 			pt->pt_pmcs[ri].pt_pmcnextperiod = 0;
+			struct pmc_classdep *pcd;
+			int adjri;
+			pcd = pmc_ri_to_classdep(md, ri, &adjri);
+			if (pcd->pcd_thread_extra_size != 0)
+				memset(pmc_thread_extra(pt, pcd, adjri), 0,
+				    pcd->pcd_thread_extra_size);
 		}
 		mtx_unlock_spin(pp->pp_tdslock);
 	}
@@ -1624,6 +1641,9 @@ pmc_process_csw_in(struct thread *td)
 					period = pt->pt_pmcs[ri].pt_pmcperiod;
 				if (pcd->pcd_write_sampling != NULL)
 					nextperiod = pt->pt_pmcs[ri].pt_pmcnextperiod;
+				if (pcd->pcd_restore_thread_extra != NULL)
+					pcd->pcd_restore_thread_extra(cpu, adjri, pm,
+					    pmc_thread_extra(pt, pcd, adjri));
 				if (pt->pt_pmcs[ri].pt_pmcval > 0)
 					newvalue = pt->pt_pmcs[ri].pt_pmcval;
 				else
@@ -1918,6 +1938,9 @@ pmc_process_csw_out(struct thread *td)
 					pt->pt_pmcs[ri].pt_pmcval = newvalue;
 					pt->pt_pmcs[ri].pt_pmcperiod = period;
 					pt->pt_pmcs[ri].pt_pmcnextperiod = nextperiod;
+					if (pcd->pcd_save_thread_extra != NULL)
+						pcd->pcd_save_thread_extra(cpu, adjri, pm,
+						    pmc_thread_extra(pt, pcd, adjri));
 				} else {
 					/*
 					 * For sampling process-virtual PMCs,
@@ -5864,10 +5887,15 @@ pmc_initialize(void)
 	 * Refresh classes base ri. Optional classes may come in different
 	 * order.
 	 */
+	pmc_thread_extra_size = 0;
 	for (ri = c = 0; c < md->pmd_nclass; c++) {
 		pcd = &md->pmd_classdep[c];
 		pcd->pcd_ri = ri;
 		ri += pcd->pcd_num;
+		pcd->pcd_thread_extra_size = roundup2(
+		    pcd->pcd_thread_extra_size, sizeof(uint64_t));
+		pcd->pcd_thread_extra_offset = pmc_thread_extra_size;
+		pmc_thread_extra_size += pcd->pcd_num * pcd->pcd_thread_extra_size;
 	}
 
 	KASSERT(md->pmd_nclass >= 1 && md->pmd_npmc >= 1,

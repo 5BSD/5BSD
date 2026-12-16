@@ -279,6 +279,7 @@ static int pmc_process_interrupt_mp(int ring, struct pmc *pm,
 struct pmc_thread {
  LIST_ENTRY(pmc_thread) pt_next;
  struct { pmc_value_t pt_pmcval, pt_pmcperiod, pt_pmcnextperiod; } pt_pmcs[2];
+ struct ibs_rate_thread_state extra[2];
 };
 struct pmc_process {
  LIST_HEAD(, pmc_thread) pp_tds;
@@ -291,7 +292,15 @@ struct pmc_target {
 };
 struct pmc_classdep {
  int (*pcd_set_period)(int, struct pmc *, pmc_value_t);
+ size_t pcd_thread_extra_size;
 };
+static void *
+pmc_thread_extra(struct pmc_thread *pt, struct pmc_classdep *pcd, int ri)
+{
+ assert(pcd->pcd_thread_extra_size == sizeof(pt->extra[ri]));
+ assert(ri >= 0 && ri < 2);
+ return &pt->extra[ri];
+}
 static unsigned period_step, period_calls, period_locks;
 static pmc_value_t expected_old_period;
 static void smp_rendezvous(void (*setup)(void *), void (*action)(void *),
@@ -1326,7 +1335,8 @@ static void migration_period_test(void)
 static void set_period_test(void)
 {
  struct pmc pm;
- struct pmc_classdep pcd = { .pcd_set_period = set_period_callback };
+ struct pmc_classdep pcd = { .pcd_set_period = set_period_callback,
+     .pcd_thread_extra_size = sizeof(struct ibs_rate_thread_state) };
  struct pmc_process processes[2];
  struct pmc_thread threads[4];
  struct pmc_target targets[2];
@@ -1365,6 +1375,7 @@ static void set_period_test(void)
       pt->pt_pmcs[1].pt_pmcval = 100000;
       pt->pt_pmcs[1].pt_pmcperiod = 131072;
       pt->pt_pmcs[1].pt_pmcnextperiod = 262144;
+      pt->extra[unit].clock.elapsed = 123;
       LIST_INSERT_HEAD(&processes[i].pp_tds, pt, pt_next);
      }
     }
@@ -1383,6 +1394,8 @@ static void set_period_test(void)
    assert((pm.pm_md.pm_ibs.ibs_ctl & (unit == IBS_PMC_FETCH ?
        IBS_FETCH_CTL_RANDOMIZE : IBS_OP_CTL_COUNTERCONTROL)) != 0);
    assert(period_calls == 1 && period_locks == (virtual ? 2 : 0));
+   if (virtual) for (unsigned i = 0; i < 4; i++)
+    assert(threads[i].extra[unit].clock.elapsed == 0);
    if (virtual) {
     for (unsigned i = 0; i < 2; i++) {
      assert(locks[i] == 0 && processes[i].pp_pmcs[0].pp_pmcval == 42);
@@ -2258,6 +2271,83 @@ static void rate_rebase_policy_test(void)
  assert(ibs_rate_needs_rebase(UINT64_MAX, UINT64_MAX / 8));
 }
 
+static void
+rate_thread_handoff_test(void)
+{
+ struct pmc pm;
+ struct ibs_rate_thread_state saved[2] = {{0}};
+ uint64_t elapsed;
+
+ for (int unit = IBS_PMC_FETCH; unit <= IBS_PMC_OP; unit++) {
+  reset(&pm);
+  pm.pm_md.pm_ibs.ibs_flag |= IBS_RATE_TRACK_INTERNAL;
+  /* Two threads hand distinct stopped histories through the real callbacks. */
+  for (unsigned i = 0; i < 2; i++) {
+   cpu_state.pc_rate_clock[unit].elapsed = 100 + i;
+   cpu_state.pc_rate_clock[unit].running = false;
+   cpu_state.pc_rate_interrupt[unit].stamp = 200 + i;
+   cpu_state.pc_rate_interrupt[unit].valid = true;
+   ibs_save_thread_extra(0, unit, &pm, &saved[i]);
+  }
+  memset(&cpu_state.pc_rate_clock[unit], 0, sizeof(cpu_state.pc_rate_clock[unit]));
+  memset(&cpu_state.pc_rate_interrupt[unit], 0, sizeof(cpu_state.pc_rate_interrupt[unit]));
+  for (unsigned i = 0; i < 2; i++) {
+   ibs_restore_thread_extra(0, unit, &pm, &saved[i]);
+   assert(cpu_state.pc_rate_clock[unit].elapsed == 100 + i);
+   assert(cpu_state.pc_rate_interrupt[unit].stamp == 200 + i);
+   assert(cpu_state.pc_rate_interrupt[unit].valid);
+  }
+  /* A migration invalidates the restored observation before using it. */
+  saved[0].clock.configured = true; saved[0].clock.cpu = 0;
+  saved[0].clock.clock_hz = 1000; saved[0].clock.clock_epoch = 2;
+  ibs_restore_thread_extra(1, unit, &pm, &saved[0]);
+  assert(ibs_rate_active_begin(&second_cpu_state.pc_rate_clock[unit],
+      &second_cpu_state.pc_rate_interrupt[unit], 1, 500, 1000, 2));
+  assert(!second_cpu_state.pc_rate_interrupt[unit].valid);
+  assert(ibs_rate_active_read(&second_cpu_state.pc_rate_clock[unit],
+      &second_cpu_state.pc_rate_interrupt[unit], 1, 501, 1000, 2, &elapsed));
+  assert(elapsed == 1);
+ }
+}
+
+static void
+rate_alternating_threads_test(void)
+{
+ struct pmc pm;
+ struct ibs_rate_thread_state history[2];
+ pmc_value_t value[2], period[2], next[2];
+
+ for (int unit = IBS_PMC_FETCH; unit <= IBS_PMC_OP; unit++) {
+  reset(&pm); ibs_features = CPUID_IBSID_RDWROPCNT;
+  pm.pm_md.pm_ibs.ibs_flag = IBS_RATE_TRACK_INTERNAL;
+  pm.pm_md.pm_ibs.ibs_target_hz = 4000;
+  memset(history, 0, sizeof(history));
+  value[0] = value[1] = period[0] = period[1] = 131072;
+  next[0] = next[1] = 0;
+  for (unsigned round = 0; round < 8; round++) {
+   for (unsigned thread = 0; thread < 2; thread++) {
+    assert(ibs_config_pmc(0, unit, &pm) == 0);
+    ibs_restore_thread_extra(0, unit, &pm, &history[thread]);
+    assert(ibs_write_sampling_state(0, unit, &pm, value[thread],
+        period[thread], next[thread]) == 0);
+    assert(ibs_start_pmc(0, unit, &pm) == 0);
+    mock_tsc += thread == 0 ? 100000 : 300000;
+    expected_sample_weight = period[thread]; sample(&pm, unit);
+    mock_tsc += thread == 0 ? 100000 : 300000;
+    assert(ibs_stop_pmc(0, unit, &pm) == 0);
+    assert(ibs_read_sampling_state(0, unit, &pm, &value[thread],
+        &period[thread], &next[thread]) == 0);
+    ibs_save_thread_extra(0, unit, &pm, &history[thread]);
+    assert(ibs_config_pmc(0, unit, NULL) == 0);
+    mock_tsc += 10000000;
+   }
+  }
+  assert(enqueues == 16 && period[0] > 131072 && period[1] < 131072);
+  assert(history[0].interrupt.valid && history[1].interrupt.valid);
+  expected_sample_weight = 0;
+ }
+}
+
 static void rate_active_clock_test(void)
 {
  struct ibs_rate_active_clock clock[2] = {{0}, {0}};
@@ -2555,6 +2645,8 @@ int main(void)
  private_rebase_handoff_test();
  private_pending_rebase_test();
  rate_rebase_policy_test();
+ rate_thread_handoff_test();
+ rate_alternating_threads_test();
  rate_active_clock_test();
  rate_interrupt_test();
  rate_observer_test();

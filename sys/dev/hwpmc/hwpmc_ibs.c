@@ -592,6 +592,9 @@ pmc_ibs_initialize(struct pmc_mdep *pmc_mdep, int ncpus)
 	pcd->pcd_num		= IBS_NPMCS;
 	pcd->pcd_ri		= pmc_mdep->pmd_npmc;
 	pcd->pcd_width		= 0;
+	pcd->pcd_thread_extra_size = sizeof(struct ibs_rate_thread_state);
+	pcd->pcd_save_thread_extra = ibs_save_thread_extra;
+	pcd->pcd_restore_thread_extra = ibs_restore_thread_extra;
 
 	pcd->pcd_allocate_pmc	= ibs_allocate_pmc;
 	pcd->pcd_config_pmc	= ibs_config_pmc;

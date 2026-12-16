@@ -227,6 +227,12 @@ ibs_rate_active_end(struct ibs_rate_active_clock *clock,
  return (true);
 }
 
+/* Saved with a target thread; a migration invalidates the clock on begin. */
+struct ibs_rate_thread_state {
+ struct ibs_rate_active_clock clock;
+ struct ibs_rate_interrupt interrupt;
+};
+
 /* Linux perf resets an excessive remainder once it exceeds eight periods. */
 static inline bool
 ibs_rate_needs_rebase(uint64_t remaining, uint64_t proposed)

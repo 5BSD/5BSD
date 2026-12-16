@@ -1075,6 +1075,11 @@ struct pmc_classdep {
 	int		pcd_ri;		/* row index of the first PMC in class */
 	int		pcd_width;	/* width of the PMC */
 
+	/* Per-thread class-specific state, allocated with the descriptor. */
+	size_t		pcd_thread_extra_size, pcd_thread_extra_offset;
+	void (*pcd_save_thread_extra)(int, int, struct pmc *, void *);
+	void (*pcd_restore_thread_extra)(int, int, struct pmc *, const void *);
+
 	/* configuring/reading/writing the hardware PMCs */
 	int (*pcd_config_pmc)(int _cpu, int _ri, struct pmc *_pm);
 	int (*pcd_get_config)(int _cpu, int _ri, struct pmc **_ppm);
