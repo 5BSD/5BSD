@@ -762,8 +762,19 @@ capsule_proto_dispatch(void)
 void
 capsule_proto_init(int channel_fd)
 {
+	int flags;
 
 	proto_channel_fd = channel_fd;
+	/*
+	 * Non-blocking: a reply that cannot be queued (the reply to an
+	 * asynchronous request needs room in SwitchBoard's bound) fails at
+	 * once, and proto_reply() ends the channel rather than putting PID 1
+	 * to sleep on SwitchBoard.
+	 */
+	flags = fcntl(channel_fd, F_GETFL);
+	if (flags == -1 ||
+	    fcntl(channel_fd, F_SETFL, flags | O_NONBLOCK) == -1)
+		syslog(LOG_WARNING, "capsule_proto: O_NONBLOCK: %m");
 	switchboard_ready = false;
 	imageid_set = false;
 }

@@ -7,8 +7,8 @@
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/event.h>
-#include <sys/ioctl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 
@@ -23,7 +23,6 @@
 #include <syslog.h>
 #include <unistd.h>
 
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <capsule_svc_proto.h>
 
@@ -36,71 +35,61 @@ handle_reload(int signo)
 	reload_requested = 1;
 }
 
+/* One request and its reply (chan_call(2)), as SwitchBoard's RPC does. */
 static int
 send_op(int channel_fd, uint32_t op)
 {
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
 	struct capsule_req_hdr req;
 	struct capsule_reply reply;
+	struct chan_msg rq, rp;
 
 	memset(&req, 0, sizeof(req));
 	req.op = op;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &req;
-	sa.payload_len = sizeof(req);
-	sa.reply_token = op;
-	if (ioctl(channel_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1)
-		return (-1);
-
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = &reply;
-	ra.payload_len = sizeof(reply);
-	if (ioctl(channel_fd, MAC_CAPABILITY_RECVMSG, &ra) == -1)
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	memset(&rp, 0, sizeof(rp));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	if (chan_call(channel_fd, &rq, &rp, 0, NULL) == -1)
 		return (-1);
 	return (reply.status);
 }
 
+/* Far above any bound's room for records and replies. */
+#define	FIXTURE_MAX_REQUESTS	(1u << 20)
+
+static char rx_payload[CHAN_MAX_MSG];
+static int rx_fds[CHAN_MAX_FDS];
+
 /*
- * Send PAYLOAD (LEN bytes, optional descriptors) with TOKEN and wait,
- * without a deadline, for the reply carrying TOKEN, as SwitchBoard does.
+ * Wait, without a deadline, for the reply to the asynchronous request
+ * `token` (sent by send_raw()), as SwitchBoard's batched release does.
  * Returns the reply's status, or -1 (errno set; ECONNRESET when the channel
- * went away).  Replies are received whole; stray descriptors are closed.
+ * went away).  Messages are received whole; stray descriptors are closed.
  */
-/* Far above any queue's hard limit (queue depth 4096 at most, times the TX hard multiplier). */
-#define	MAC_CAPABILITY_MAX_QUEUE_DEPTH_FIXTURE	(1u << 20)
-
-static char rx_payload[MAC_CAPABILITY_MAX_MSG];
-static int rx_fds[MAC_CAPABILITY_MAX_FDS];
-
 static int
 wait_reply(int channel_fd, uint64_t token)
 {
-	struct mac_capability_recvmsg_args ra;
 	struct capsule_reply reply;
+	struct chan_msg m;
 	uint32_t i;
 
 	for (;;) {
-		memset(&ra, 0, sizeof(ra));
-		ra.payload = rx_payload;
-		ra.payload_len = sizeof(rx_payload);
-		ra.fds = rx_fds;
-		ra.nfds = nitems(rx_fds);
-		ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
-		ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-		if (ioctl(channel_fd, MAC_CAPABILITY_RECVMSG, &ra) == -1) {
+		memset(&m, 0, sizeof(m));
+		m.cm_data = rx_payload;
+		m.cm_len = sizeof(rx_payload);
+		m.cm_fds = rx_fds;
+		m.cm_nfds = nitems(rx_fds);
+		if (chan_recv(channel_fd, &m, CHAN_WAIT, NULL) == -1) {
 			if (errno == EINTR)
 				continue;
 			return (-1);
 		}
-		for (i = 0; i < ra.nfds; i++)
+		for (i = 0; i < m.cm_nfds; i++)
 			close(rx_fds[i]);
-		if (ra.payload_len == 0 && ra.nfds == 0 && ra.reply_token == 0) {
-			errno = ECONNRESET;
-			return (-1);
-		}
-		if (ra.reply_token != token ||
-		    ra.payload_len < sizeof(reply))
+		if ((m.cm_flags & CHAN_RF_REPLY) == 0 || m.cm_token != token ||
+		    m.cm_len < sizeof(reply))
 			continue;
 		memcpy(&reply, rx_payload, sizeof(reply));
 		return (reply.status);
@@ -119,7 +108,7 @@ static void	write_file(const char *, const char *);
 static int
 hold_lookup(void)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct chan_msg m;
 	const char *fd_string;
 	int discovery_fd;
 
@@ -130,40 +119,44 @@ hold_lookup(void)
 	}
 	discovery_fd = atoi(fd_string);
 	for (;;) {
-		memset(&ra, 0, sizeof(ra));
-		ra.payload = rx_payload;
-		ra.payload_len = sizeof(rx_payload);
-		ra.fds = rx_fds;
-		ra.nfds = nitems(rx_fds);
-		ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
-		ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-		if (ioctl(discovery_fd, MAC_CAPABILITY_RECVMSG, &ra) == 0)
+		memset(&m, 0, sizeof(m));
+		m.cm_data = rx_payload;
+		m.cm_len = sizeof(rx_payload);
+		m.cm_fds = rx_fds;
+		m.cm_nfds = nitems(rx_fds);
+		if (chan_recv(discovery_fd, &m, CHAN_WAIT, NULL) == 0)
 			break;
 		if (errno != EINTR) {
-			syslog(LOG_ERR, "discovery recvmsg: %m");
+			syslog(LOG_ERR, "discovery chan_recv: %m");
 			return (-1);
 		}
 	}
 	/* The received descriptors stay open until this process dies. */
 	syslog(LOG_INFO, "holding a lookup message with %u descriptors",
-	    ra.nfds);
+	    m.cm_nfds);
 	write_file("switchboard-lookup-held.out", "held\n");
 	return (0);
 }
 
+/*
+ * An asynchronous request (CHAN_ASYNC_CALL): its token, for wait_reply(),
+ * in *tokenp.  On a non-blocking descriptor a full queue is EAGAIN.
+ */
 static int
 send_raw(int channel_fd, const void *payload, uint32_t len, const int *fds,
-    uint32_t nfds, uint64_t token)
+    uint32_t nfds, uint64_t *tokenp)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = payload;
-	sa.payload_len = len;
-	sa.fds = fds;
-	sa.nfds = nfds;
-	sa.reply_token = token;
-	return (ioctl(channel_fd, MAC_CAPABILITY_SENDMSG, &sa));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, payload);
+	m.cm_len = len;
+	m.cm_fds = __DECONST(int *, fds);
+	m.cm_nfds = nfds;
+	if (chan_send(channel_fd, &m, CHAN_ASYNC_CALL, NULL) == -1)
+		return (-1);
+	*tokenp = m.cm_token;
+	return (0);
 }
 
 static void
@@ -192,43 +185,45 @@ write_result(const char *line)
 static int
 malformed_then_ping(int channel_fd, const char *shape)
 {
-	static char big[MAC_CAPABILITY_MAX_MSG];
+	static char big[CHAN_MAX_MSG];
 	struct capsule_req_hdr req;
 	char line[128];
+	uint64_t token;
 	int st, ping, p[2];
 
 	memset(&req, 0, sizeof(req));
 	req.op = CAPSULE_OP_PING;
 	if (strcmp(shape, "short") == 0) {
-		if (send_raw(channel_fd, "x", 1, NULL, 0, 101) == -1)
+		if (send_raw(channel_fd, "x", 1, NULL, 0, &token) == -1)
 			return (1);
 	} else if (strcmp(shape, "oversized") == 0) {
 		memcpy(big, &req, sizeof(req));
-		if (send_raw(channel_fd, big, sizeof(big), NULL, 0, 101) == -1)
+		if (send_raw(channel_fd, big, sizeof(big), NULL, 0, &token) == -1)
 			return (1);
 	} else {
 		if (pipe(p) == -1 ||
-		    send_raw(channel_fd, &req, sizeof(req), p, 2, 101) == -1)
+		    send_raw(channel_fd, &req, sizeof(req), p, 2, &token) == -1)
 			return (1);
 		close(p[0]);
 		close(p[1]);
 	}
-	st = wait_reply(channel_fd, 101);
+	st = wait_reply(channel_fd, token);
 	if (st == -1)
 		st = -errno;
-	if (send_raw(channel_fd, &req, sizeof(req), NULL, 0, 102) == -1)
+	if (send_raw(channel_fd, &req, sizeof(req), NULL, 0, &token) == -1)
 		return (1);
-	ping = wait_reply(channel_fd, 102);
+	ping = wait_reply(channel_fd, token);
 	snprintf(line, sizeof(line), "%s status=%d ping=%d\n", shape, st, ping);
 	write_result(line);
 	return (0);
 }
 
 /*
- * Fill this end's queue of unread replies with PINGs, never reading them,
- * waiting for each reply to be queued on EVFILT_READ (no deadline).  Once
- * the queue is at its hard limit Capsule cannot queue the next reply, not
- * even status-only.  It must not drop it silently: the channel ends instead
+ * Fill this end's bound with PINGs whose replies are never read
+ * (CHAN_ASYNC_CALL: each reply is queued here), waiting for replies to be
+ * queued on EVFILT_READ (no deadline) whenever a send finds no room.  Once
+ * the bound is full Capsule cannot queue the next reply, not even
+ * status-only.  It must not drop it silently: the channel ends instead
  * (Capsule closes it and kills this process).  On a Capsule that drops it,
  * the wait for that reply never ends.
  */
@@ -237,9 +232,12 @@ flood(int channel_fd)
 {
 	struct capsule_req_hdr req;
 	struct kevent kev;
-	uint64_t i;
+	uint64_t i, token;
 	int kq;
 
+	/* A send that finds no room fails (EAGAIN) instead of waiting. */
+	if (fcntl(channel_fd, F_SETFL, O_NONBLOCK) == -1)
+		return (1);
 	kq = kqueue();
 	if (kq == -1)
 		return (1);
@@ -250,11 +248,13 @@ flood(int channel_fd)
 	req.op = CAPSULE_OP_PING;
 	write_result("flooding\n");
 	/*
-	 * Send as fast as Capsule's receive queue takes requests (EAGAIN: it
-	 * is full), then wait for replies to be queued before sending more.
+	 * Send as fast as the bound takes requests (EAGAIN: no room for
+	 * another call record), then wait for replies to be queued before
+	 * sending more.
 	 */
-	for (i = 1; i <= MAC_CAPABILITY_MAX_QUEUE_DEPTH_FIXTURE;) {
-		if (send_raw(channel_fd, &req, sizeof(req), NULL, 0, i) == 0) {
+	for (i = 1; i <= FIXTURE_MAX_REQUESTS;) {
+		if (send_raw(channel_fd, &req, sizeof(req), NULL, 0,
+		    &token) == 0) {
 			i++;
 			continue;
 		}
@@ -350,21 +350,19 @@ read_mode(void)
 
 /*
  * What this start received as its discovery route: the environment
- * variable SwitchBoard reads, and the service of the capability descriptor
- * at SWITCHBOARD_DISCOVERY_FD (9), or "none".
+ * variable SwitchBoard reads, and whether SWITCHBOARD_DISCOVERY_FD (9) is a
+ * channel(4) end ("channel"), or "none".
  */
 static void
 write_discovery(FILE *fp)
 {
-	struct mac_capability_info_args info;
+	struct chan_info ci;
 	const char *env;
 
 	env = getenv("SWITCHBOARD_DISCOVERY_FD");
 	fprintf(fp, "discovery_env=%s\n", env != NULL ? env : "none");
-	memset(&info, 0, sizeof(info));
-	if (ioctl(9, MAC_CAPABILITY_GETINFO, &info) == 0)
-		fprintf(fp, "discovery_fd9=%.*s\n", (int)sizeof(info.name),
-		    info.name);
+	if (chan_ctl(9, CHAN_CTL_INFO, &ci) == 0 && ci.ci_kind == CHAN_END)
+		fprintf(fp, "discovery_fd9=channel\n");
 	else
 		fprintf(fp, "discovery_fd9=none\n");
 }

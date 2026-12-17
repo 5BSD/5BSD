@@ -34,6 +34,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/cap_authority.h>
 #include <sys/cap_process.h>
 #include <sys/ioctl.h>
@@ -177,19 +178,40 @@ recv_wait(int fd, void *buf, size_t len, int *fds, uint32_t nfds,
 	return (0);
 }
 
+/*
+ * The client's private lookup channel, which libservice makes with
+ * chan_pair(2): a receive waiting for the lookup (a request: its token in
+ * *tokenp), and an event (token 0) or the reply to `token` on it.
+ */
 static int
-send_msg(int fd, const void *buf, size_t len, const int *fds, uint32_t nfds,
-    uint64_t token)
+private_recv(int fd, void *buf, size_t len, int *fdp, uint64_t *tokenp)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = buf;
-	sa.payload_len = len;
-	sa.fds = fds;
-	sa.nfds = nfds;
-	sa.reply_token = token;
-	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa)));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = len;
+	m.cm_fds = fdp;
+	m.cm_nfds = 1;
+	if (chan_recv(fd, &m, CHAN_WAIT, NULL) == -1)
+		return (errno);
+	*tokenp = (m.cm_flags & CHAN_RF_REQUEST) != 0 ? m.cm_token : 0;
+	return (0);
+}
+
+static int
+private_send(int fd, const void *buf, size_t len, int *fdp, uint64_t token)
+{
+	struct chan_msg m;
+
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, buf);
+	m.cm_len = len;
+	m.cm_fds = fdp;
+	m.cm_nfds = fdp != NULL ? 1 : 0;
+	m.cm_token = token;
+	return (ERRNO_OF(chan_send(fd, &m, token != 0 ? CHAN_REPLY : 0,
+	    NULL)));
 }
 
 /*
@@ -233,6 +255,7 @@ nr1_supervisor(const void *argp, void *resp)
 	struct svc_register_lookup_ack ack;
 	struct svc_lookup_req lookup;
 	struct svc_reply reply;
+	uint64_t token;
 	int pair[2], session[2], fds[1], private_end, pd;
 
 	memset(r, 0, sizeof(*r));
@@ -285,12 +308,12 @@ nr1_supervisor(const void *argp, void *resp)
 	ack.op = SVC_OP_REGISTER_LOOKUP;
 	ack.status = 0;
 	ack.magic = SVC_REGISTER_LOOKUP_MAGIC;
-	r->ack_send = send_msg(private_end, &ack, sizeof(ack), NULL, 0, 0);
+	r->ack_send = private_send(private_end, &ack, sizeof(ack), NULL, 0);
 	/* 3. The lookup itself, answered with a session of our own. */
 	pd = -1;
 	memset(&lookup, 0, sizeof(lookup));
-	r->lookup_recv = recv_wait(private_end, &lookup, sizeof(lookup), &pd,
-	    1, &ra);
+	r->lookup_recv = private_recv(private_end, &lookup, sizeof(lookup), &pd,
+	    &token);
 	if (r->lookup_recv != 0)
 		goto out;
 	if (pd >= 0)
@@ -303,8 +326,8 @@ nr1_supervisor(const void *argp, void *resp)
 	}
 	memset(&reply, 0, sizeof(reply));
 	reply.status = 0;
-	r->reply_send = send_msg(private_end, &reply, sizeof(reply),
-	    &session[0], 1, ra.message.reply_token);
+	r->reply_send = private_send(private_end, &reply, sizeof(reply),
+	    &session[0], token);
 	(void)close(session[0]);
 	/* 4. The helper uses the session it was given. */
 	if (r->reply_send == 0)

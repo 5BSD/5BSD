@@ -5,6 +5,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/capsicum.h>
 #include <sys/envfd.h>
 #include <sys/ioctl.h>
@@ -86,9 +87,8 @@ capability_channel_pair(int *first, int *second)
 {
 	int pair[2], error;
 
-	error = mac_capability_channel_create(pair);
-	if (error == -1 && errno == ENOSYS)
-		atf_tc_skip("kernel channel creation syscall unavailable");
+	/* A session channel as switchboard mints one (chan_pair(2)). */
+	error = chan_pair(pair, 0, -1);
 	ATF_REQUIRE_MSG(error == 0, "channel pair: %s", strerror(errno));
 	*first = pair[0];
 	*second = pair[1];
@@ -113,16 +113,17 @@ call_close_thread(void *argument)
 static void
 receive_pending_call(int fd)
 {
-	struct mac_capability_recvmsg_args receive;
+	struct chan_msg receive;
 	char request;
 
 	memset(&receive, 0, sizeof(receive));
-	receive.payload = &request;
-	receive.payload_len = sizeof(request);
-	ATF_REQUIRE(ioctl(fd, MAC_CAPABILITY_RECVMSG, &receive) == 0);
-	ATF_REQUIRE_EQ(sizeof(request), receive.payload_len);
-	ATF_REQUIRE_EQ(0, receive.nfds);
-	ATF_REQUIRE(receive.reply_token != 0);
+	receive.cm_data = &request;
+	receive.cm_len = sizeof(request);
+	ATF_REQUIRE(chan_recv(fd, &receive, CHAN_WAIT, NULL) == 0);
+	ATF_REQUIRE_EQ(sizeof(request), receive.cm_len);
+	ATF_REQUIRE_EQ(0, receive.cm_nfds);
+	ATF_REQUIRE((receive.cm_flags & CHAN_RF_REQUEST) != 0);
+	ATF_REQUIRE(receive.cm_token != 0);
 	ATF_REQUIRE_EQ('x', request);
 }
 
