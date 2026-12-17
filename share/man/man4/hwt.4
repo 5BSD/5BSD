@@ -117,6 +117,7 @@ Start tracing.
 In HWT CPU mode the tracing does actually start with this
 .Xr ioctl 2
 request.
+The request fails if the backend cannot configure or start the selected CPUs.
 In the Thread mode, the tracing "running" flag set, but tracing begins after
 scheduler switches the target thread onto CPU and return to user mode.
 .It Dv HWT_IOC_STOP

@@ -115,13 +115,13 @@ hwt_backend_disable(struct hwt_context *ctx, int cpu_id)
 	ctx->hwt_backend->ops->hwt_backend_disable(ctx, cpu_id);
 }
 
-void
+int
 hwt_backend_enable_smp(struct hwt_context *ctx)
 {
 
 	dprintf("%s\n", __func__);
 
-	ctx->hwt_backend->ops->hwt_backend_enable_smp(ctx);
+	return (ctx->hwt_backend->ops->hwt_backend_enable_smp(ctx));
 }
 
 void

@@ -171,7 +171,8 @@ pt_cpu_owned(struct hwt_context *ctx, int cpu_id)
 	struct pt_ctx *candidate;
 	bool found;
 
-	candidate = pt_pcpu[cpu_id].ctx;
+	candidate = (struct pt_ctx *)atomic_load_acq_ptr(
+	    (uintptr_t *)&pt_pcpu[cpu_id].ctx);
 	if (candidate == NULL)
 		return (false);
 	if (ctx->mode == HWT_MODE_CPU)
@@ -685,7 +686,11 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	hdr->xstate_xcomp_bv = XFEATURE_ENABLED_PT |
 	    XSTATE_XCOMP_BV_COMPACT;
 	pt_ext->rtit_ctl |= RTIT_CTL_TRACEEN;
-	pt_pcpu[cpu_id].ctx = pt_ctx;
+	/* CPU-mode contexts are claimed together at enable time. */
+	if (ctx->mode == HWT_MODE_THREAD &&
+	    !atomic_cmpset_ptr((uintptr_t *)&pt_pcpu[cpu_id].ctx,
+	    0, (uintptr_t)pt_ctx))
+		return (EBUSY);
 
 	return (0);
 }
@@ -751,7 +756,7 @@ pt_backend_disable(struct hwt_context *ctx, int cpu_id)
 
 	pt_cpu_stop(NULL);
 	CPU_CLR_ATOMIC(cpu_id, &ctx->cpu_map);
-	cpu->ctx = NULL;
+	atomic_store_rel_ptr((uintptr_t *)&cpu->ctx, 0);
 }
 
 /*
@@ -760,16 +765,28 @@ pt_backend_disable(struct hwt_context *ctx, int cpu_id)
 static int
 pt_backend_enable_smp(struct hwt_context *ctx)
 {
-	dprintf("%s\n", __func__);
+	cpuset_t claimed;
+	int cpu_id;
 
 	KASSERT(ctx->mode == HWT_MODE_CPU,
 	    ("%s: should only be used for CPU mode", __func__));
-	if (ctx->mode == HWT_MODE_CPU &&
-	    atomic_swap_32(&cpu_mode_ctr, 1) != 0)
-		return (-1);
+	if (!atomic_cmpset_acq_int(&cpu_mode_ctr, 0, 1))
+		return (EBUSY);
 
+	CPU_ZERO(&claimed);
+	CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
+		if (!atomic_cmpset_ptr((uintptr_t *)&pt_pcpu[cpu_id].ctx, 0,
+		    (uintptr_t)&pt_pcpu_ctx[cpu_id])) {
+			CPU_FOREACH_ISSET(cpu_id, &claimed) {
+				atomic_cmpset_ptr((uintptr_t *)&pt_pcpu[cpu_id].ctx,
+				    (uintptr_t)&pt_pcpu_ctx[cpu_id], 0);
+			}
+			atomic_store_rel_int(&cpu_mode_ctr, 0);
+			return (EBUSY);
+		}
+		CPU_SET(cpu_id, &claimed);
+	}
 	smp_rendezvous_cpus(ctx->cpu_map, NULL, pt_cpu_start, NULL, NULL);
-
 	return (0);
 }
 
@@ -847,8 +864,8 @@ pt_backend_deinit(struct hwt_context *ctx)
 	} else {
 		CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
 			/* A context that never started still owns its allocation. */
-			if (pt_pcpu[cpu_id].ctx == &pt_pcpu_ctx[cpu_id]) {
-				pt_pcpu[cpu_id].ctx = NULL;
+			if (atomic_cmpset_ptr((uintptr_t *)&pt_pcpu[cpu_id].ctx,
+			    (uintptr_t)&pt_pcpu_ctx[cpu_id], 0)) {
 				atomic_store_rel_int(
 				    &pt_pcpu[cpu_id].in_pcint_handler, 0);
 			}
@@ -953,7 +970,7 @@ pt_cpu_stop_clean(void *arg)
 
 	if (owner->mode == HWT_MODE_THREAD)
 		CPU_CLR_ATOMIC(curcpu, &owner->cpu_map);
-	cpu->ctx = NULL;
+	atomic_store_rel_ptr((uintptr_t *)&cpu->ctx, 0);
 }
 
 /*

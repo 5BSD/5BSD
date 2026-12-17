@@ -63,7 +63,7 @@ void hwt_backend_deinit(struct hwt_context *ctx);
 int hwt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id);
 void hwt_backend_enable(struct hwt_context *ctx, int cpu_id);
 void hwt_backend_disable(struct hwt_context *ctx, int cpu_id);
-void hwt_backend_enable_smp(struct hwt_context *ctx);
+int hwt_backend_enable_smp(struct hwt_context *ctx);
 void hwt_backend_disable_smp(struct hwt_context *ctx);
 void hwt_backend_dump(struct hwt_context *ctx, int cpu_id);
 int hwt_backend_read(struct hwt_context *ctx, struct hwt_vm *vm, int *ident,
