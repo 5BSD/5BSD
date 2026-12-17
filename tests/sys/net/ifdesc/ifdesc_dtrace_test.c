@@ -10,6 +10,7 @@
  *   ID0-10  the departure event on destroy, on vmove and on vnet
  *           shutdown; IFF_DYING set on destroy and shutdown-destroy, not
  *           on a vmove.                                              kept
+ *   epair   pair setup and teardown probes report both interface indexes.
  *
  * The observer is one dtrace -n program per case, started after the
  * case's interfaces exist and given their names (or indexes) as macro
@@ -25,6 +26,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/procdesc.h>
 #include <sys/socket.h>
 
 #include <net/if.h>
@@ -43,6 +45,8 @@ struct ifd_obs {
 	FILE	*out;
 	pid_t	 dtrace;
 	pid_t	 marker;
+	int	 dtrace_pd;
+	int	 marker_pd;
 	int	 go;			/* write end: releases the marker */
 	char	 line[IFD_LINES][128];
 	int	 nlines;
@@ -57,7 +61,8 @@ ifd_obs_marker(struct ifd_obs *o)
 
 	ATF_REQUIRE(pipe(p) == 0);
 	(void)fflush(NULL);
-	o->marker = fork();
+	/* A failed case must not leave a marker or tracer behind. */
+	o->marker = pdfork(&o->marker_pd, PD_CLOEXEC);
 	ATF_REQUIRE(o->marker >= 0);
 	if (o->marker == 0) {
 		/*
@@ -102,7 +107,7 @@ ifd_obs_start(struct ifd_obs *o, const char *prog, const char **args)
 	argv[n] = NULL;
 	ATF_REQUIRE(pipe(pout) == 0);
 	(void)fflush(NULL);
-	o->dtrace = fork();
+	o->dtrace = pdfork(&o->dtrace_pd, PD_CLOEXEC);
 	ATF_REQUIRE(o->dtrace >= 0);
 	if (o->dtrace == 0) {
 		if (dup2(pout[1], STDOUT_FILENO) != STDOUT_FILENO)
@@ -144,9 +149,11 @@ ifd_obs_collect(struct ifd_obs *o)
 	}
 	fclose(o->out);
 	status = ifd_wait(o->dtrace);
+	close(o->dtrace_pd);
 	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "dtrace: status %#x", status);
 	status = ifd_wait(o->marker);
+	close(o->marker_pd);
 	ATF_REQUIRE(WIFEXITED(status));
 }
 
@@ -249,6 +256,74 @@ c2_recreate(void *arg)
 	r->err[6] = ifd_getindex(s, r->name[2], &r->val[2]);
 	r->err[7] = ifd_getindex(s, r->name[3], &r->val[3]);
 	return (0);
+}
+
+static int
+pair_probe_destroy(void *arg)
+{
+	struct c2_arg *a = arg;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (errno);
+	a->r->err[3] = ifd_destroy(s, a->r->name[0]);
+	close(s);
+	return (0);
+}
+
+ATF_TC_WITH_CLEANUP(epair_pair_probes);
+ATF_TC_HEAD(epair_pair_probes, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "epair setup and teardown probes identify both ends");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "dtrace");
+}
+ATF_TC_CLEANUP(epair_pair_probes, tc)
+{
+	ifd_cleanup();
+}
+ATF_TC_BODY(epair_pair_probes, tc)
+{
+	char jailname[MAXHOSTNAMELEN], jidarg[16];
+	struct c2_arg a;
+	struct ifd_obs obs;
+	const char *args[2];
+	int jid;
+
+	jid = ifd_jail(NULL, "pairprobe", 0, jailname, sizeof(jailname));
+	a.r = ifd_res_new();
+	(void)snprintf(jidarg, sizeof(jidarg), "%d", jid);
+	args[0] = jidarg;
+	args[1] = NULL;
+	ifd_obs_start(&obs,
+	    "BEGIN { printf(\"armed\\n\"); } "
+	    "epair:::pair-setup "
+	    "/curthread->td_ucred->cr_prison->pr_id == $2/ "
+	    "{ printf(\"setup %d %d\\n\", (int)arg0, (int)arg1); } "
+	    "epair:::pair-destroy-start "
+	    "/curthread->td_ucred->cr_prison->pr_id == $2/ "
+	    "{ printf(\"start %d %d\\n\", (int)arg0, (int)arg1); } "
+	    "epair:::pair-destroy-done "
+	    "/curthread->td_ucred->cr_prison->pr_id == $2/ "
+	    "{ printf(\"done %d %d\\n\", (int)arg0, (int)arg1); } "
+	    "proc:::exit /pid == $1/ { exit(0); }", args);
+	ifd_run(jid, c2_create, &a);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "create: %s",
+	    strerror(a.r->err[0]));
+	ATF_REQUIRE_EQ(0, a.r->err[1]);
+	ATF_REQUIRE_EQ(0, a.r->err[2]);
+	ATF_REQUIRE(a.r->val[0] > 0 && a.r->val[1] > 0 &&
+	    a.r->val[0] != a.r->val[1]);
+	ifd_run(jid, pair_probe_destroy, &a);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[3], "destroy: %s",
+	    strerror(a.r->err[3]));
+	ifd_obs_collect(&obs);
+	ifd_obs_dump(&obs);
+	IFD_OBS_ONE(&obs, "setup %d %d", a.r->val[0], a.r->val[1]);
+	IFD_OBS_ONE(&obs, "start %d %d", a.r->val[0], a.r->val[1]);
+	IFD_OBS_ONE(&obs, "done %d %d", a.r->val[0], a.r->val[1]);
 }
 
 /* The generation dtrace printed for index idx in records "<what> idx gen". */
@@ -742,6 +817,7 @@ ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, id0_2_index_reuse_generation);
+	ATF_TP_ADD_TC(tp, epair_pair_probes);
 	ATF_TP_ADD_TC(tp, id0_10_departure_destroy);
 	ATF_TP_ADD_TC(tp, id0_10_departure_vmove);
 	ATF_TP_ADD_TC(tp, id0_10_departure_shutdown);

@@ -89,6 +89,9 @@ SDT_PROBE_DEFINE4(epair, , , enqueue,
     "u_int", "int", "int", "int");
 SDT_PROBE_DEFINE6(epair, , , enqueue__interfaces,
     "u_int", "u_int", "u_int", "int", "int", "int");
+SDT_PROBE_DEFINE2(epair, , , pair__setup, "u_int", "u_int");
+SDT_PROBE_DEFINE2(epair, , , pair__destroy__start, "u_int", "u_int");
+SDT_PROBE_DEFINE2(epair, , , pair__destroy__done, "u_int", "u_int");
 
 static const char epairname[] = "epair";
 #define	RXRSIZE	4096	/* Probably overkill by 4-8x. */
@@ -832,6 +835,8 @@ epair_clone_create(struct if_clone *ifc, char *name, size_t len,
 	/* Tell the world, that we are ready to rock. */
 	epair_set_state(sca->ifp, true);
 	epair_set_state(scb->ifp, true);
+	SDT_PROBE2(epair, , , pair__setup, sca->ifp->if_index,
+	    scb->ifp->if_index);
 
 	*ifpp = sca->ifp;
 
@@ -862,6 +867,7 @@ epair_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 {
 	struct ifnet *oifp;
 	struct epair_softc *sca, *scb;
+	u_int ifindex __diagused, peerindex __diagused;
 	int unit, error;
 
 	/*
@@ -876,6 +882,9 @@ epair_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 	sca = ifp->if_softc;
 	oifp = sca->oifp;
 	scb = oifp->if_softc;
+	ifindex = ifp->if_index;
+	peerindex = oifp->if_index;
+	SDT_PROBE2(epair, , , pair__destroy__start, ifindex, peerindex);
 
 	/* Frist get the interfaces down and detached. */
 	epair_set_state(ifp, false);
@@ -900,6 +909,7 @@ epair_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 
 	/* Last free the cloner unit. */
 	ifc_free_unit(ifc, unit);
+	SDT_PROBE2(epair, , , pair__destroy__done, ifindex, peerindex);
 
 	return (0);
 }
