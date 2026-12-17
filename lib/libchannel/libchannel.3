@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 15, 2026
+.Dd December 17, 2026
 .Dt LIBCHANNEL 3
 .Os
 .Sh NAME
@@ -131,13 +131,24 @@ Scheduler delays can still postpone when the calling thread runs again.
 .Pp
 The
 .Nm
-library provides a nonblocking, event-loop-native abstraction over
-.Dv MAC_CAPABILITY_SENDMSG
+library provides a nonblocking, event-loop-native abstraction over the
+messages of a
+.Xr channel 4
+end
+.Po
+.Xr chan_send 2 ,
+.Xr chan_recv 2
+and, for a synchronous request,
+.Xr chan_call 2
+.Pc
+and of a
+.Xr mac_capability 4
+instance
+.Pq Dv MAC_CAPABILITY_SENDMSG , Dv MAC_CAPABILITY_RECVMSG , Dv MAC_CAPABILITY_CHANNEL_CALL ;
+see
+.Sx BACKENDS
 and
-.Dv MAC_CAPABILITY_RECVMSG ,
-and a synchronous request through
-.Dv MAC_CAPABILITY_CHANNEL_CALL
-.Pq see Sx SYNCHRONOUS CALLS .
+.Sx SYNCHRONOUS CALLS .
 It does not use or expose
 .Dv MAC_CAPABILITY_CALL .
 .Pp
@@ -156,7 +167,10 @@ drains the bounded outgoing queue.
 .Fn channel_wants_write
 reports whether write readiness should be enabled.
 .Pp
-Requests have fresh nonzero correlation tokens.
+Requests have nonzero correlation tokens: on a
+.Xr channel 4
+end the kernel assigns them when the request is sent, on an instance the
+library chooses fresh ones.
 Events have token zero.
 Replies are matched to outstanding requests before provider-side request
 classification.
@@ -275,6 +289,47 @@ for callers built before
 and
 .Va flags
 existed, which are then not read, or at least the current structure size.
+.Sh BACKENDS
+.Fn channel_create
+chooses how to drive the descriptor once, from what it is.
+A
+.Xr mac_capability 4
+instance, and an end of a transition pair made by
+.Fn mac_capability_channel_create ,
+answer
+.Dv MAC_CAPABILITY_GETINFO
+and are driven by the device's commands.
+Any other
+.Xr channel 4
+end, from
+.Xr chan_pair 2 ,
+.Xr chan_connect 2
+or
+.Xr chan_accept 2 ,
+is driven by the native calls:
+the kernel records whether each message is an event, a request or a reply,
+assigns a request's token when it is sent, and stamps the sender
+.Pq Sx MESSAGE OWNERSHIP ;
+.Fn channel_wait
+receives with
+.Dv CHAN_WAIT
+and one absolute deadline;
+a peer that is gone is
+.Er ECONNRESET
+for sends, receives and calls alike.
+Both kinds of descriptor give the same results to the calls of this library.
+.Pp
+On a
+.Xr channel 4
+end the library needs
+.Dv CAP_SEND ,
+.Dv CAP_RECV ,
+.Dv CAP_EVENT
+and, for
+.Fn channel_create ,
+.Dv CAP_FSTAT
+.Pq Xr chan_ctl 2 ;
+on an instance, the ioctl commands it issues.
 .Sh DESCRIPTOR ATTACHMENTS
 Every send hands the message and all of its descriptors to the kernel in one
 system call, however many descriptors are attached.
@@ -463,6 +518,25 @@ with a timeout observes as
 Providers replying to synchronous callers should bound the events they emit
 before the reply, as they must for any client that waits for one message.
 .Pp
+On a
+.Xr channel 4
+end the call is
+.Xr chan_call 2 :
+the reply goes to the kernel's record of the call, never to the receive
+queue, so a full queue never holds it back, and
+.Fa timeout_ms
+bounds the wait for it as one absolute deadline.
+A call interrupted by a signal, or whose reply is larger than the receive
+block, is resumed in the same function, without sending the request again;
+one whose reply cannot be delivered
+.Pq Er EFAULT , Er EMFILE , No a receive policy
+is cancelled and completes with that error, and one whose record the kernel
+abandoned, because its end was closed, completes with
+.Er ECANCELED .
+Only a peer without room
+.Pq Er EAGAIN
+sends the request the ordinary way.
+.Pp
 .Fn channel_call
 is the form for callers without an event loop.
 It issues the request, runs the wait and dispatch loop itself when the kernel
@@ -477,10 +551,12 @@ It fails with
 .Er ETIMEDOUT ,
 leaving the channel usable, or with the terminal channel error.
 .Pp
-Whether the kernel path is available is decided once per channel, from the
-descriptor's ioctl allowlist and the
+Whether the kernel path is available on an instance is decided once per
+channel, from the descriptor's ioctl allowlist and the
 .Dv MAC_CAPABILITY_INFO_F_CHANNEL_CALL
-feature, without ever issuing an unsupported command.
+feature, without ever issuing an unsupported command; every
+.Xr channel 4
+end has it.
 Setting the environment variable
 .Ev LIBCHANNEL_NO_CHANNEL_CALL
 .Pq ignored by set-user-ID programs
@@ -606,6 +682,9 @@ when versioned metadata is available:
 the sender's uniqueid, and
 .Va responsible_uniqueid ,
 that of the process it names as its origin.
+On a
+.Xr channel 4
+end the stamp carries no origin: the responsible fields are zero.
 The original sender is preserved through kernel channel forwarding.
 A null pointer means the kernel or descriptor rights supplied only legacy
 metadata; callers must not invent attribution from an untrusted payload.
@@ -715,9 +794,14 @@ See
 .Xr fidl 7
 for status and adaptation requirements.
 .Sh SEE ALSO
+.Xr chan_call 2 ,
+.Xr chan_ctl 2 ,
+.Xr chan_pair 2 ,
+.Xr chan_send 2 ,
 .Xr fork 2 ,
 .Xr kqueue 2 ,
 .Xr audit_token 3 ,
 .Xr libservice 3 ,
 .Xr capsicum 4 ,
+.Xr channel 4 ,
 .Xr mac_capability 4

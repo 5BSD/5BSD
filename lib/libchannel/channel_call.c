@@ -3,7 +3,9 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Synchronous request/reply over a capability channel.
+ * Synchronous request/reply over a capability channel: chan_call(2) on a
+ * channel(4) end (channel_call_native()), MAC_CAPABILITY_CHANNEL_CALL on a
+ * mac_capability(4) instance (below).
  *
  * A request issued with channel_send_request() and awaited with
  * channel_wait() and channel_dispatch() costs a send, a wait and a receive
@@ -55,7 +57,7 @@
  * predate the command without ever issuing it.
  */
 static int
-channel_call_probe(struct channel *channel, int fd)
+channel_call_probe(struct channel *channel, int fd, bool native)
 {
 	struct mac_capability_info_args info;
 	cap_ioctl_t *cmds;
@@ -69,6 +71,11 @@ channel_call_probe(struct channel *channel, int fd)
 	version = CHANNEL_CALL_PRESENT;
 	if (issetugid() == 0 && getenv("LIBCHANNEL_NO_CHANNEL_CALL") != NULL)
 		version = CHANNEL_CALL_ABSENT;
+	if (native) {
+		/* chan_call(2): every channel(4) end has it. */
+		channel_call_set_version(channel, version);
+		return (version);
+	}
 	count = version == CHANNEL_CALL_PRESENT ?
 	    channel_ioctl_allowlist_count(fd) : -1;
 	if (count >= 0) {
@@ -93,6 +100,98 @@ channel_call_probe(struct channel *channel, int fd)
 	return (version);
 }
 
+/*
+ * chan_call(2) on a channel(4) end (channel-ipc-promotion.md 5.4).  The
+ * kernel keeps a record for the call, matched by the request's token and
+ * the address of `req`; a reply goes to it, never to the queue.  A call the
+ * kernel left parked (CHAN_RF_REQUEST still set in req: a signal, a reply
+ * that did not fit) is resumed with the same req, so the request is never
+ * sent twice and its one deadline holds; one that cannot deliver its reply
+ * (EFAULT, EMFILE, a receive policy) is cancelled and completes with that
+ * error.  ECANCELED (the record was abandoned: its end closed) completes it
+ * as abandoned.  Returns 0 once the request completed (its handler ran),
+ * 1 when nothing was sent because the peer has no room (the ordinary path
+ * queues it), or -1 with errno when it was refused before it was sent.
+ */
+static int
+channel_call_native(struct channel *channel, struct channel_request *request,
+    const struct channel_outgoing *outgoing, struct channel_call_fast *fast,
+    int timeout_ms)
+{
+	struct chan_stamp stamp;
+	struct chan_msg req, rep;
+	struct timespec deadline, now, *dl;
+	int error, flags;
+
+	dl = NULL;
+	if (timeout_ms >= 0) {
+		if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+			return (-1);
+		deadline.tv_sec = timeout_ms / 1000;
+		deadline.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+		timespecadd(&now, &deadline, &deadline);
+		dl = &deadline;
+	}
+	memset(&req, 0, sizeof(req));
+	req.cm_data = __DECONST(void *, outgoing->data);
+	req.cm_len = outgoing->length;
+	req.cm_fds = __DECONST(int *, outgoing->fds);
+	req.cm_nfds = (uint32_t)outgoing->nfds;
+	if (outgoing->nfds != 0)
+		req.cm_fdspec = (const struct chan_fdspec *)fast->specs;
+	flags = 0;
+	if ((fast->flags & CHANNEL_SEND_MOVE) != 0)
+		flags |= CHAN_MOVE;
+	if ((fast->flags & CHANNEL_SEND_LOCK_INHERIT) != 0)
+		flags |= CHAN_LOCK_INHERIT;
+	for (;;) {
+		memset(&rep, 0, sizeof(rep));
+		rep.cm_data = fast->data;
+		rep.cm_len = fast->capacity;
+		rep.cm_fds = fast->fds;
+		rep.cm_nfds = CHAN_MAX_FDS;
+		rep.cm_fdinfo = (struct chan_fdinfo *)fast->fd_info;
+		rep.cm_stamp = &stamp;
+		if (chan_call(fast->fd, &req, &rep, flags, dl) == 0) {
+			channel_call_sent(channel);
+			channel_call_complete_native(channel, request,
+			    fast->block, &rep, &stamp, req.cm_token, 0);
+			return (0);
+		}
+		error = errno;
+		if ((req.cm_flags & CHAN_RF_REQUEST) == 0)
+			break;
+		/* Parked in the kernel, its reply kept or still to come. */
+		if (error == EINTR)
+			continue;
+		if (error == EMSGSIZE) {
+			/* Fetch it with room for what the kernel reported. */
+			if (channel_call_block_grow(fast, rep.cm_len) == 0)
+				continue;
+			error = errno;
+		}
+		/* Nothing will deliver it: end the record. */
+		(void)chan_ctl(fast->fd, CHAN_CTL_CANCEL, &req.cm_token);
+		break;
+	}
+	if (req.cm_token == 0) {
+		/* Not sent. */
+		if (error == EAGAIN || error == EWOULDBLOCK) {
+			channel_call_block_return(channel, fast->block);
+			return (1);
+		}
+		channel_call_block_return(channel, fast->block);
+		channel_call_abort(channel, request, error);
+		errno = error;
+		return (-1);
+	}
+	/* Sent: ETIMEDOUT, ECONNRESET, ENOBUFS, ECANCELED or a delivery error. */
+	channel_call_sent(channel);
+	channel_call_complete_native(channel, request, fast->block, NULL, NULL,
+	    req.cm_token, error);
+	return (0);
+}
+
 int
 channel_call_request(struct channel *channel,
     const struct channel_outgoing *outgoing, channel_reply_handler handler,
@@ -113,9 +212,26 @@ channel_call_request(struct channel *channel,
 	if (path == -1)
 		return (-1);
 	if (path == 1 &&
-	    channel_call_probe(channel, fast.fd) != CHANNEL_CALL_PRESENT) {
+	    channel_call_probe(channel, fast.fd, fast.native) !=
+	    CHANNEL_CALL_PRESENT) {
 		channel_call_block_return(channel, fast.block);
 		path = 0;
+	}
+	if (path == 1 && fast.native) {
+		/*
+		 * The handler may run before this returns and may release
+		 * the handle, so the caller sees the same pointer it does.
+		 */
+		*requestp = request;
+		error = channel_call_native(channel, request, outgoing, &fast,
+		    timeout_ms);
+		if (error == 0)
+			return (0);
+		if (error == -1) {
+			*requestp = NULL;
+			return (-1);
+		}
+		path = 0;	/* no room: the ordinary path queues it */
 	}
 	if (path == 1) {
 		memset(&args, 0, sizeof(args));

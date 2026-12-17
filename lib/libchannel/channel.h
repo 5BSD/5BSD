@@ -167,7 +167,8 @@ int	channel_error(const struct channel *);
 int	channel_wants_write(const struct channel *);
 
 /*
- * Readiness wait (kqueue-only; channels do not support poll(2)/select(2)).
+ * Readiness wait (kqueue; mac_capability(4) instances do not support
+ * poll(2)/select(2)).
  * Returns a bitmask of the ready filters, 0 on timeout, or -1 on error.
  */
 #define	CHANNEL_WAIT_READ	0x1
@@ -184,8 +185,9 @@ int	channel_receive_wait(struct channel *,
 int	channel_request_start(struct channel *, const struct channel_outgoing *,
 	    channel_reply_handler, void *, struct channel_request **,
 	    uint64_t * /*token*/);
-int	channel_request_send_wait(struct channel *, uint64_t /*token*/,
+int	channel_request_send_wait(struct channel *, uint64_t * /*token*/,
 	    const struct channel_outgoing *, const struct timespec *);
+void	channel_request_sent(struct channel_request *, uint64_t /*token*/);
 void	channel_request_unsend(struct channel_request *, int);
 
 int	channel_send_request(struct channel *, const struct channel_outgoing *,

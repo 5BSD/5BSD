@@ -581,7 +581,7 @@ service_client_call_internal(struct service_client *client,
 	size_t i;
 	ssize_t result;
 	int cancel_state, error, sent;
-	bool attempted;
+	bool assigned, attempted, done;
 
 	if (client == NULL || request_data == NULL || request_length == 0 ||
 	    reply == NULL || reply_capacity == 0 || reply_nfds == NULL ||
@@ -641,10 +641,30 @@ service_client_call_internal(struct service_client *client,
 		goto fail_active;
 	}
 	(void)pthread_mutex_unlock(&client->channel_lock);
-	/* The request may complete (the channel failing) during the send. */
-	sent = channel_request_send_wait(client->channel, token, &outgoing,
+	/*
+	 * The request may complete (the channel failing) during the send.  On
+	 * a channel(4) end start leaves the token 0 and the send learns it from
+	 * the kernel; it is recorded below, under channel_lock.
+	 */
+	assigned = token == 0;
+	sent = channel_request_send_wait(client->channel, &token, &outgoing,
 	    kernel_deadline(&deadline, timeout_ms));
 	error = sent == -1 ? errno : 0;
+	if (sent == 0 && assigned &&
+	    lock_mutex(&client->channel_lock) == 0) {
+		/*
+		 * Completion only happens under channel_lock: a request the
+		 * channel's failure completed meanwhile is done and freed.  A
+		 * reply that came before the token completes it here.
+		 */
+		if (lock_mutex(&client->lock) == 0) {
+			done = call.done;
+			(void)pthread_mutex_unlock(&client->lock);
+			if (!done)
+				channel_request_sent(request, token);
+		}
+		(void)pthread_mutex_unlock(&client->channel_lock);
+	}
 	if (sent == -1) {
 		/*
 		 * A peer that is gone reads as on receive (ECONNRESET), for
