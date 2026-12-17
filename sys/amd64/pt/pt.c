@@ -346,7 +346,7 @@ pt_topa_prepare(struct pt_ctx *ctx, struct hwt_vm *vm)
 	if (buf->topa_hw == NULL)
 		return (ENOMEM);
 	dprintf("%s: ToPA virt addr %p\n", __func__, buf->topa_hw);
-	buf->size = vm->npages * PAGE_SIZE;
+	buf->size = (size_t)vm->npages * PAGE_SIZE;
 	for (i = 0; i < vm->npages; i++) {
 		buf->topa_hw[i] = VM_PAGE_TO_PHYS(vm->pages[i]) | topa_size;
 		/*

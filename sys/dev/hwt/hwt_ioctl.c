@@ -381,7 +381,7 @@ hwt_ioctl_alloc(struct thread *td, struct hwt_alloc *halloc)
 	struct hwt_owner *ho;
 	int error;
 
-	if (halloc->bufsize > HWT_MAXBUFSIZE)
+	if (halloc->bufsize == 0 || halloc->bufsize > HWT_MAXBUFSIZE)
 		return (EINVAL);
 	if (halloc->bufsize % PAGE_SIZE)
 		return (EINVAL);

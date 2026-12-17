@@ -32,6 +32,7 @@
 struct hwt_vm {
 	vm_page_t			*pages;
 	int				npages;
+	int				mapped_pages;
 	vm_object_t			obj;
 	void				*kvaddr;
 	bool				kva_req;

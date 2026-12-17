@@ -123,14 +123,16 @@ hwt_vm_alloc_pages(struct hwt_vm *vm, int kva_req)
 	memattr = VM_MEMATTR_DEVICE;
 
 	if (kva_req) {
-		vm->kvaddr = kva_alloc(vm->npages * PAGE_SIZE);
+		vm->kvaddr = kva_alloc((size_t)vm->npages * PAGE_SIZE);
 		if (vm->kvaddr == NULL)
 			return (ENOMEM);
 	}
 
 	vm->obj = cdev_pager_allocate(vm, OBJT_MGTDEVICE,
-	    &hwt_vm_pager_ops, vm->npages * PAGE_SIZE, PROT_READ, 0,
+	    &hwt_vm_pager_ops, (size_t)vm->npages * PAGE_SIZE, PROT_READ, 0,
 	    curthread->td_ucred);
+	if (vm->obj == NULL)
+		return (ENOMEM);
 
 	for (i = 0; i < vm->npages; i++) {
 		tries = 0;
@@ -166,8 +168,10 @@ retry:
 
 		VM_OBJECT_WLOCK(vm->obj);
 		vm_page_insert(m, vm->obj, i);
-		if (kva_req)
-			pmap_qenter((char *)vm->kvaddr + i * PAGE_SIZE, &m, 1);
+		if (kva_req) {
+			pmap_qenter((char *)vm->kvaddr + (size_t)i * PAGE_SIZE, &m, 1);
+			vm->mapped_pages++;
+		}
 		VM_OBJECT_WUNLOCK(vm->obj);
 	}
 
@@ -432,8 +436,13 @@ hwt_vm_destroy_buffers(struct hwt_vm *vm)
 	int i;
 
 	if (vm->kva_req && vm->kvaddr != NULL) {
-		pmap_qremove(vm->kvaddr, vm->npages);
-		kva_free(vm->kvaddr, vm->npages * PAGE_SIZE);
+		if (vm->mapped_pages != 0)
+			pmap_qremove(vm->kvaddr, vm->mapped_pages);
+		kva_free(vm->kvaddr, (size_t)vm->npages * PAGE_SIZE);
+	}
+	if (vm->obj == NULL) {
+		free(vm->pages, M_HWT_VM);
+		return;
 	}
 	VM_OBJECT_WLOCK(vm->obj);
 	for (i = 0; i < vm->npages; i++) {
@@ -478,7 +487,7 @@ hwt_vm_alloc(size_t bufsize, int kva_req, char *path, struct hwt_vm **vm0)
 
 	error = hwt_vm_alloc_buffers(vm, kva_req);
 	if (error) {
-		free(vm, M_HWT_VM);
+		hwt_vm_free(vm);
 		return (error);
 	}
 
