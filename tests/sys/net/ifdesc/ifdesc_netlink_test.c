@@ -14,6 +14,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/capsicum.h>
 #include <sys/socket.h>
 
 #include <net/if.h>
@@ -172,9 +173,64 @@ ATF_TC_BODY(id0_6_netlink_creator_privilege, tc)
 	ATF_CHECK_EQ(1, a.r->val[4]);
 }
 
+static int
+capmode_netlink_child(void *arg)
+{
+	struct ifd_res *r = arg;
+	struct snl_state ss;
+	int fd, s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		return (errno);
+	r->err[0] = ifd_epair_create(s, r->name[0], sizeof(r->name[0]));
+	if (r->err[0] != 0)
+		return (0);
+	r->err[1] = ifd_getindex(s, r->name[0], &r->val[0]);
+	if (!snl_init(&ss, NETLINK_ROUTE)) {
+		r->err[2] = errno != 0 ? errno : EIO;
+		return (0);
+	}
+	r->err[2] = 0;
+	r->err[3] = IFD_ERR(cap_enter());
+	if (r->err[3] != 0)
+		return (0);
+	fd = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	r->err[4] = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	r->err[5] = c6_newlink(&ss, r->val[0]);
+	r->err[6] = ifd_getmtu(s, r->name[0], &r->val[1]);
+	snl_free(&ss);
+	close(s);
+	return (0);
+}
+
+IFD_TC(capmode_netlink_socket,
+    "Capability mode refuses a new netlink socket but a pre-opened one works");
+ATF_TC_BODY(capmode_netlink_socket, tc)
+{
+	struct ifd_res *r;
+	char name[MAXHOSTNAMELEN];
+	int jid;
+
+	jid = ifd_jail(NULL, "nlcap", 0, name, sizeof(name));
+	r = ifd_res_new();
+	ifd_run(jid, capmode_netlink_child, r);
+	for (int i = 0; i <= 3; i++)
+		ATF_REQUIRE_EQ_MSG(0, r->err[i], "setup %d: %s", i,
+		    strerror(r->err[i]));
+	ATF_CHECK_EQ(ECAPMODE, r->err[4]);
+	ATF_CHECK_EQ_MSG(0, r->err[5], "pre-opened netlink: %s",
+	    strerror(r->err[5]));
+	ATF_CHECK_EQ(0, r->err[6]);
+	ATF_CHECK_EQ(IFD_MTU, r->val[1]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, id0_6_netlink_creator_privilege);
+	ATF_TP_ADD_TC(tp, capmode_netlink_socket);
 	return (atf_no_error());
 }

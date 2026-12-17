@@ -7,7 +7,10 @@
  * Interfaces and jails are confined to the test's parent VNET.
  */
 #include <sys/event.h>
+#include <sys/poll.h>
 #include <sys/time.h>
+
+#include <arpa/inet.h>
 
 #include "ifdesc_test.h"
 
@@ -99,6 +102,41 @@ parent_lookup(void *arg)
 	return (0);
 }
 
+/* Configure a private loopback address only in the test's child VNET. */
+static int
+child_loopback(void *arg)
+{
+	struct lifetime_args *a = arg;
+	struct ifaliasreq ifra;
+	struct ifreq ifr;
+	struct sockaddr_in *sin;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		return (errno);
+	memset(&ifra, 0, sizeof(ifra));
+	strlcpy(ifra.ifra_name, "lo0", sizeof(ifra.ifra_name));
+	sin = (struct sockaddr_in *)&ifra.ifra_addr;
+	sin->sin_len = sizeof(*sin);
+	sin->sin_family = AF_INET;
+	if (inet_pton(AF_INET, "192.0.2.252", &sin->sin_addr) != 1)
+		return (EINVAL);
+	sin = (struct sockaddr_in *)&ifra.ifra_mask;
+	sin->sin_len = sizeof(*sin);
+	sin->sin_family = AF_INET;
+	sin->sin_addr.s_addr = INADDR_BROADCAST;
+	a->r->err[2] = IFD_ERR(ioctl(s, SIOCAIFADDR, &ifra));
+	ifd_ifreq(&ifr, "lo0");
+	if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+		ifr.ifr_flags |= IFF_UP;
+		a->r->err[3] = IFD_ERR(ioctl(s, SIOCSIFFLAGS, &ifr));
+	} else
+		a->r->err[3] = errno;
+	close(s);
+	return (0);
+}
+
 IFD_TC(socket_holds_dying_vnet,
     "A socket holds a removed child VNET and its loaned peer until close");
 ATF_TC_BODY(socket_holds_dying_vnet, tc)
@@ -106,8 +144,10 @@ ATF_TC_BODY(socket_holds_dying_vnet, tc)
 	struct lifetime_args a;
 	struct kevent ev;
 	struct iovec dying[2];
-	struct sockaddr_storage addr;
+	struct pollfd pfd;
+	struct sockaddr_in addr;
 	char parent[MAXHOSTNAMELEN], child[MAXHOSTNAMELEN];
+	char sent, received;
 	socklen_t addrlen;
 	int ojid, owner, observer, kq, rs, child_socket, index;
 
@@ -118,10 +158,21 @@ ATF_TC_BODY(socket_holds_dying_vnet, tc)
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "epair: %s", strerror(a.r->err[0]));
 	ATF_REQUIRE(a.r->val[0] > 0);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[1], "move: %s", strerror(a.r->err[1]));
+	ifd_run(a.child_jid, child_loopback, &a);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[2], "loopback address: %s",
+	    strerror(a.r->err[2]));
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[3], "loopback up: %s",
+	    strerror(a.r->err[3]));
 
 	/* The route socket is opened after the loan, before any return. */
 	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 	child_socket = ifd_jail_socket(a.child_jid, AF_INET, SOCK_DGRAM, 0);
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_len = sizeof(addr);
+	addr.sin_family = AF_INET;
+	ATF_REQUIRE_EQ(1, inet_pton(AF_INET, "192.0.2.252", &addr.sin_addr));
+	ATF_REQUIRE_EQ_MSG(0, bind(child_socket, (struct sockaddr *)&addr,
+	    sizeof(addr)), "bind child loopback: %s", strerror(errno));
 	observer = get_jaildesc(child);
 	kq = kqueue();
 	ATF_REQUIRE(kq >= 0);
@@ -143,6 +194,17 @@ ATF_TC_BODY(socket_holds_dying_vnet, tc)
 	addrlen = sizeof(addr);
 	ATF_REQUIRE_EQ(0, getsockname(child_socket, (struct sockaddr *)&addr,
 	    &addrlen));
+	sent = 'v';
+	ATF_REQUIRE_EQ(1, sendto(child_socket, &sent, 1, 0,
+	    (struct sockaddr *)&addr, addrlen));
+	pfd.fd = child_socket;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	ATF_REQUIRE_EQ_MSG(1, poll(&pfd, 1, 20000),
+	    "child VNET did not deliver the loopback datagram");
+	ATF_REQUIRE((pfd.revents & POLLIN) != 0);
+	ATF_REQUIRE_EQ(1, recv(child_socket, &received, 1, 0));
+	ATF_CHECK_EQ(sent, received);
 	ifd_run(ojid, parent_lookup, &a);
 	ATF_CHECK_EQ_MSG(0, a.r->val[1], "peer returned before socket close");
 	ATF_REQUIRE_EQ(0, close(child_socket));
