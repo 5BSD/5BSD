@@ -299,7 +299,12 @@ spe_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	struct arm_spe_info *info = NULL;
 	struct arm_spe_config *cfg;
 	struct hwt_thread *thr = NULL;
-	int err = 0;
+
+	if (ctx->config == NULL ||
+	    ctx->config_size != sizeof(struct arm_spe_config) ||
+	    ctx->config_version != 1)
+		return (EINVAL);
+	cfg = (struct arm_spe_config *)ctx->config;
 
 	if (ctx->mode == HWT_MODE_CPU)
 		info = &spe_info_cpu[cpu_id];
@@ -329,20 +334,13 @@ spe_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	info->pmsicr = 0;
 	info->pmscr = PMSCR_TS | PMSCR_PA | PMSCR_CX | PMSCR_E1SPE | PMSCR_E0SPE;
 
-	if (ctx->config != NULL &&
-	    ctx->config_size == sizeof(struct arm_spe_config) &&
-	    ctx->config_version == 1) {
-		cfg = (struct arm_spe_config *)ctx->config;
-		if (cfg->interval)
-			arm_spe_set_interval(info, cfg->interval);
-		if (cfg->level == ARM_SPE_KERNEL_ONLY)
-			info->pmscr &= ~(PMSCR_E0SPE); /* turn off user */
-		if (cfg->level == ARM_SPE_USER_ONLY)
-			info->pmscr &= ~(PMSCR_E1SPE); /* turn off kern */
-		if (cfg->ctx_field)
-			info->ctx_field = cfg->ctx_field;
-	} else
-		err = (EINVAL);
+	if (cfg->interval)
+		arm_spe_set_interval(info, cfg->interval);
+	if (cfg->level == ARM_SPE_KERNEL_ONLY)
+		info->pmscr &= ~(PMSCR_E0SPE); /* turn off user */
+	if (cfg->level == ARM_SPE_USER_ONLY)
+		info->pmscr &= ~(PMSCR_E1SPE); /* turn off kern */
+	info->ctx_field = cfg->ctx_field;
 
 	if (ctx->mode == HWT_MODE_THREAD) {
 		info->kvaddr = thr->vm->kvaddr;
@@ -352,7 +350,7 @@ spe_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	spe_info[cpu_id] = info;
 	mtx_unlock_spin(&info->lock);
 
-	return (err);
+	return (0);
 }
 
 

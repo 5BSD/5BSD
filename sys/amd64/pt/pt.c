@@ -481,7 +481,7 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	struct hwt_cpu *hwt_cpu;
 	struct hwt_thread *thr;
 	struct pt_ctx *pt_ctx;
-	struct pt_cpu_config *cfg;
+	struct pt_cpu_config *cfg, local_cfg;
 	struct pt_ext_area *pt_ext;
 	struct xstate_hdr *hdr;
 	int error;
@@ -490,7 +490,8 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 
 	if (ctx->config == NULL || ctx->config_size < sizeof(*cfg))
 		return (EINVAL);
-	cfg = (struct pt_cpu_config *)ctx->config;
+	local_cfg = *(struct pt_cpu_config *)ctx->config;
+	cfg = &local_cfg;
 	pt_ctx = NULL;
 
 	/* Clear any flags we don't support yet. */
@@ -638,7 +639,8 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	pt_ext = pt_ctx_get_ext_area(pt_ctx);
 	hdr = pt_ctx_get_xstate_hdr(pt_ctx);
 
-	pt_ext->rtit_ctl |= cfg->rtit_ctl;
+	/* Do not retain settings from an earlier or failed start. */
+	pt_ext->rtit_ctl = cfg->rtit_ctl;
 	if (cfg->nranges != 0) {
 		dprintf("%s: preparing IPF ranges\n", __func__);
 		if ((error = pt_configure_ranges(pt_ctx, cfg)) != 0)
