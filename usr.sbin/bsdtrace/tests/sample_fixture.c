@@ -376,6 +376,7 @@ int main(int argc, char **argv)
   return !strcmp(mode, "workload-exit") ? 7 : 0;
  }
  if (!strncmp(mode, "fetch-e1543-c1", 14)) strcpy(in.pl_cpuid, "AuthenticAMD-26-02-1");
+ if (!strcmp(mode, "fetch-refill-erratum")) strcpy(in.pl_cpuid, "AuthenticAMD-26-02-1");
  if (!strcmp(mode, "fetch-e1543-b0")) strcpy(in.pl_cpuid, "AuthenticAMD-26-10-0");
  if (!strcmp(mode, "fetch-e1543-other")) strcpy(in.pl_cpuid, "AuthenticAMD-26-02-2");
  if (!strcmp(mode, "fetch-e1543-unknown")) strcpy(in.pl_cpuid, "AuthenticAMD-26-XX-0");
@@ -418,6 +419,21 @@ int main(int argc, char **argv)
   if (!strcmp(mode,"nonmemory")) cc.pl_pc[5] &= ~IBS_OP_DATA3_LOAD;
   if (!strcmp(mode,"zero-memory")) cc.pl_pc[6] = cc.pl_pc[7] = 0;
   if (!strcmp(mode,"load-hit")) cc.pl_pc[5] &= ~IBS_OP_DATA3_DCMISS;
+ }
+ if (!strncmp(mode, "fetch-refill-", 13)) {
+  type = PMC_CC_MULTIPART_IBS_FETCH; n = PMC_MPIDX_FETCH_MAX;
+  memset(&cc.pl_pc[1], 0, n * sizeof(cc.pl_pc[0]));
+  cc.pl_pc[1 + PMC_MPIDX_FETCH_CTL] = IBS_FETCH_CTL_VALID | IBS_FETCH_CTL_L1TLBMISS;
+  cc.pl_pc[1 + PMC_MPIDX_FETCH_EXTCTL] = (1ULL << 32) | 123;
+  cc.pl_pc[1 + PMC_MPIDX_FETCH_LINADDR] = 0x402030;
+  cc.pl_pc[1 + PMC_MPIDX_FETCH_CAPS] = CPUID_IBSID_IBSFFV | CPUID_IBSID_FETCHSAM | CPUID_IBSID_IBSFETCHCTLEXTD;
+  if (!strcmp(mode, "fetch-refill-unsupported"))
+   cc.pl_pc[1 + PMC_MPIDX_FETCH_CAPS] &= ~CPUID_IBSID_IBSFETCHCTLEXTD;
+  if (!strcmp(mode, "fetch-refill-nomiss"))
+   cc.pl_pc[1 + PMC_MPIDX_FETCH_CTL] &= ~IBS_FETCH_CTL_L1TLBMISS;
+  if (!strcmp(mode, "fetch-refill-zero")) cc.pl_pc[1 + PMC_MPIDX_FETCH_EXTCTL] = 0;
+  if (!strcmp(mode, "fetch-refill-old")) n = PMC_MPIDX_FETCH_CAPS;
+  mh[0] = type; mh[1] = n;
  }
  if (!strncmp(mode, "fetch-e1543-", 12)) {
   type = PMC_CC_MULTIPART_IBS_FETCH; n = PMC_MPIDX_FETCH_MAX;

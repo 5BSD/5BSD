@@ -546,6 +546,10 @@ unavailable for streaming stores and samples without a cacheable L2 miss.
 This differs from the existing remote-node indication.
 IBS Fetch decoding includes completion, instruction-cache and instruction-TLB
 status bits, and a physical address when the hardware marks it valid.
+For a reported L1 instruction-TLB miss, it includes
+.Li itlb_refill_latency_cycles
+when the captured CPU capabilities advertise the extended fetch register;
+it is unavailable on revisions affected by erratum 1551.
 Unavailable interpreted fields are JSON
 .Li null
 or text

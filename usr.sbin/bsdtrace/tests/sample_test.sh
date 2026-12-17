@@ -736,6 +736,17 @@ amd_capabilities_body()
     atf_check -o match:'"ibs_caps":"0x00000425"' \
         -o match:'"branch_target":"0x403000"' -o match:'"load_resync":true' \
         -o match:'"dtlb":"l1_hit"' bsdtrace sample-decode -f json input.pmc
+    fixture fetch-refill-valid
+    atf_check -o match:'"itlb_refill_latency_cycles":123' \
+        bsdtrace sample-decode -f json input.pmc
+    atf_check -o match:'itlb_refill_latency_cycles=123' bsdtrace sample-decode input.pmc
+    fixture fetch-refill-zero
+    atf_check -o match:'"itlb_refill_latency_cycles":0' bsdtrace sample-decode -f json input.pmc
+    for mode in fetch-refill-unsupported fetch-refill-nomiss fetch-refill-old fetch-refill-erratum; do
+        fixture "$mode"
+        atf_check -o match:'"itlb_refill_latency_cycles":null' \
+            bsdtrace sample-decode -f json input.pmc
+    done
     fixture caps-fetch
     atf_check -o match:'"ibs_caps":"0x00000203"' \
         -o match:'"backend":"ibs-fetch"' bsdtrace sample-decode -f json input.pmc

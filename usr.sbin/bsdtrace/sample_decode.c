@@ -389,6 +389,18 @@ sample_part(const struct pmclog_callchain *cc, unsigned type,
 			if (zero_unreliable) printf("unavailable");
 			else printf("%" PRIu64, latency);
 		}
+		/* Older CPUs describe the extended latency only when an ITLB refill occurs. */
+		bool refill_valid = caps_present && (caps & CPUID_IBSID_IBSFFV) &&
+		    (caps & CPUID_IBSID_IBSFETCHCTLEXTD) && l1miss && !affected;
+		if (json) {
+			printf(",\"itlb_refill_latency_cycles\":");
+			if (refill_valid) printf("%u", (unsigned)(v[PMC_MPIDX_FETCH_EXTCTL] & 0xffff));
+			else printf("null");
+		} else {
+			printf(" itlb_refill_latency_cycles=");
+			if (refill_valid) printf("%u", (unsigned)(v[PMC_MPIDX_FETCH_EXTCTL] & 0xffff));
+			else printf("unavailable");
+		}
 		sample_boolean("fetch_complete", (v[0] & IBS_FETCH_CTL_COMPLETE) != 0, true, json);
 		/* Errata 1544 and 1550 can corrupt either value of IbsIcMiss. */
 		sample_boolean("ic_miss", icmiss, !affected, json);
