@@ -154,6 +154,10 @@ option_validation_body()
 	long_meta=$(printf '%02048d' 0)
 	atf_check -s not-exit:0 -e match:"metadata path too long" \
 	    bsdtrace decode -m "$long_meta" missing.pt
+	atf_check -s not-exit:0 -e match:"output or derived metadata path is too long" \
+	    bsdtrace exec -b pt -o "$long_meta" -- true
+	atf_check -s not-exit:0 -e match:"output or derived metadata path is too long" \
+	    bsdtrace trace -b pt -o "$long_meta" 123
 	atf_check -s not-exit:0 -e match:"invalid -s size" \
 	    bsdtrace exec -b pt -s garbage -- true
 	atf_check -s not-exit:0 -e match:"invalid duration" \

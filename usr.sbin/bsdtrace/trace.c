@@ -12,6 +12,7 @@
 #include <sys/sysctl.h>
 
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -619,7 +620,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 			const uint8_t *tbuf, *tdecode;
 			uint8_t *trot;
 			size_t tend, tlen;
-			int ident_val = 0;
+			int ident_val = 0, path_len;
 			vm_offset_t off_val = 0;
 			ssize_t twrote;
 
@@ -681,9 +682,16 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 				continue;
 			}
 
-			/* Build per-thread output path. */
-			snprintf(tpath, sizeof(tpath), "%.*s-tid%d.pt",
-			    (int)baselen, pt_output, tc->thread_id);
+			/* Never use a truncated path for a different file. */
+			if (baselen > INT_MAX || (path_len = snprintf(tpath,
+			    sizeof(tpath), "%.*s-tid%d.pt", (int)baselen,
+			    pt_output, tc->thread_id)) < 0 ||
+			    path_len >= (int)sizeof(tpath)) {
+				warnx("thread %d output path is too long", tc->thread_id);
+				ctx->capture_failed = true;
+				free(trot);
+				continue;
+			}
 
 			twrote = hwt_write_pt_file(tpath, tdecode, tlen);
 			if (twrote == (ssize_t)tlen) {
@@ -701,9 +709,13 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 				 * .pt file is replayable offline with the
 				 * correct tid.
 				 */
-				derive_meta_path(tpath, tmeta,
-				    sizeof(tmeta));
-				tmw = meta_writer_open(tmeta);
+				if (derive_meta_path(tpath, tmeta,
+				    sizeof(tmeta)) != 0) {
+					warnx("thread %d metadata path is too long",
+					    tc->thread_id);
+					tmw = NULL;
+				} else
+					tmw = meta_writer_open(tmeta);
 				if (tmw != NULL) {
 					meta_writer_header(tmw,
 					    ctx->pid, tc->thread_id);
@@ -829,18 +841,50 @@ check_hwt_hooks(bool dryrun)
 /*
  * Derive the .meta sidecar path from the PT output path.
  */
-void
+int
 derive_meta_path(const char *pt_output, char *meta_path, size_t meta_pathsz)
 {
-	size_t plen;
+	size_t base, plen;
 
 	plen = strlen(pt_output);
+	base = plen;
 	if (plen > 3 && strcmp(pt_output + plen - 3, ".pt") == 0)
-		snprintf(meta_path, meta_pathsz,
-		    "%.*s.meta", (int)(plen - 3), pt_output);
-	else
-		snprintf(meta_path, meta_pathsz,
-		    "%s.meta", pt_output);
+		base -= 3;
+	if (base > SIZE_MAX - sizeof(".meta") ||
+	    base + sizeof(".meta") > meta_pathsz) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	memcpy(meta_path, pt_output, base);
+	memcpy(meta_path + base, ".meta", sizeof(".meta"));
+	return (0);
+}
+
+int
+validate_pt_output_path(const char *path, bool multiple_threads)
+{
+	char meta[MAXPATHLEN], thread[MAXPATHLEN];
+	size_t base, len;
+	int n;
+
+	if (derive_meta_path(path, meta, sizeof(meta)) != 0)
+		return (-1);
+	if (!multiple_threads)
+		return (0);
+	len = strlen(path);
+	base = len > 3 && strcmp(path + len - 3, ".pt") == 0 ? len - 3 : len;
+	if (base > INT_MAX) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	n = snprintf(thread, sizeof(thread), "%.*s-tid%d.pt", (int)base,
+	    path, INT_MAX);
+	if (n < 0 || (size_t)n >= sizeof(thread) ||
+	    derive_meta_path(thread, meta, sizeof(meta)) != 0) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	return (0);
 }
 
 /*

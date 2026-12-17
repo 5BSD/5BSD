@@ -574,8 +574,9 @@ void	 emit_and_process(const struct bsdtrace_record *rec, pid_t pid,
 const char *resolve_backend(const char *explicit_name, char **detected_out,
 	    bool dryrun);
 int	 check_hwt_hooks(bool dryrun);
-void	 derive_meta_path(const char *pt_output, char *meta_path,
+int	 derive_meta_path(const char *pt_output, char *meta_path,
 	    size_t meta_pathsz);
+int	 validate_pt_output_path(const char *path, bool multiple_threads);
 int	 trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 	    struct meta_writer *meta, const char *pt_output, pid_t pid,
 	    enum bsdtrace_fmt fmt, int totalrecords,

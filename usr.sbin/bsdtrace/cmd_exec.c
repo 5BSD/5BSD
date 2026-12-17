@@ -459,6 +459,12 @@ cmd_exec(int argc, char **argv)
 	argc -= optind;
 	argv += optind;
 
+	if (pt_output != NULL && validate_pt_output_path(pt_output,
+	    trace_all_threads || nrequested_tids > 1 || tid != 0) != 0) {
+		warnx("PT output or derived metadata path is too long");
+		return (1);
+	}
+
 	/* Skip "--" separator if present. */
 	if (argc > 0 && strcmp(argv[0], "--") == 0) {
 		argc--;
@@ -649,11 +655,16 @@ cmd_exec(int argc, char **argv)
 		    "bsdtrace-%d.pt", (int)child);
 		pt_output = pt_path;
 	}
-	derive_meta_path(pt_output, meta_path, sizeof(meta_path));
-	meta = meta_writer_open(meta_path);
+	if (derive_meta_path(pt_output, meta_path, sizeof(meta_path)) != 0) {
+		warnx("metadata path is too long");
+		ctx.capture_failed = true;
+		meta = NULL;
+	} else
+		meta = meta_writer_open(meta_path);
 	if (meta == NULL) {
-		warnx("could not create %s — capture will be incomplete",
-		    meta_path);
+		if (!ctx.capture_failed)
+			warnx("could not create %s — capture will be incomplete",
+			    meta_path);
 		ctx.capture_failed = true;
 	}
 	meta_writer_header(meta, child, tid);
