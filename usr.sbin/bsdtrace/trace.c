@@ -372,33 +372,6 @@ choose_snapshot_len(const uint8_t *buf, size_t bufsz, size_t base_len,
 	return (chosen);
 }
 
-/* Write a PT snapshot to a file; returns bytes written or -1. */
-static ssize_t
-write_pt_file(const char *path, const uint8_t *buf, size_t len)
-{
-	ssize_t nw;
-	size_t off;
-	int fd;
-
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		warn("open %s", path);
-		return (-1);
-	}
-	off = 0;
-	while (off < len) {
-		nw = write(fd, buf + off, len - off);
-		if (nw < 0) {
-			warn("write %s", path);
-			close(fd);
-			return (-1);
-		}
-		off += (size_t)nw;
-	}
-	close(fd);
-	return ((ssize_t)len);
-}
-
 /*
  * Copy a wrapped circular buffer into chronological order.  After a
  * wrap the ToPA ring holds the oldest surviving data at [end, bufsz)
@@ -501,6 +474,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 	buf = hwt_ctx_map_buffer(ctx);
 	if (buf == NULL) {
 		warnx("cannot map primary PT buffer");
+		ctx->capture_failed = true;
 	} else {
 		/*
 		 * Wrapped ring: un-rotate around the final write
@@ -517,7 +491,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 			rotated = rotate_wrapped(buf, ctx->bufsize, seam);
 
 		if (rotated != NULL) {
-			saved = write_pt_file(pt_output, rotated,
+			saved = hwt_write_pt_file(pt_output, rotated,
 			    ctx->bufsize);
 			if (saved > 0) {
 				fprintf(stderr,
@@ -564,6 +538,9 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 			}
 		}
 	}
+
+	if (saved < 0)
+		ctx->capture_failed = true;
 
 	/*
 	 * Snapshot and decode additional threads.
@@ -622,6 +599,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 					warn("mmap thread %d buffer",
 					    tc->thread_id);
 					tc->trace_buf = NULL;
+					ctx->capture_failed = true;
 					continue;
 				}
 			}
@@ -655,7 +633,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 			snprintf(tpath, sizeof(tpath), "%.*s-tid%d.pt",
 			    (int)baselen, pt_output, tc->thread_id);
 
-			twrote = write_pt_file(tpath, tdecode, tlen);
+			twrote = hwt_write_pt_file(tpath, tdecode, tlen);
 			if (twrote == (ssize_t)tlen) {
 				char tmeta[MAXPATHLEN];
 				struct meta_writer *tmw;
@@ -697,14 +675,15 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 				    ts->sections, ts->nsections,
 				    fmt, &dopts);
 				thread_total += tlen;
-			}
+			} else
+				ctx->capture_failed = true;
 			free(trot);
 		}
 	}
 
 	/*
-	 * A primary-buffer failure is only fatal when the secondary
-	 * threads produced nothing either.
+	 * Keep successful secondary snapshots for decoding even if the
+	 * primary failed; capture_failed still makes finalization fail.
 	 */
 	if (saved < 0)
 		return (thread_total > 0 ? (ssize_t)thread_total : -1);

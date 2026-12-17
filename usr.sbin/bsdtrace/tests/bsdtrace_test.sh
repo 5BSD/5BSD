@@ -243,6 +243,20 @@ EOF2
 	atf_check grep -q "1 binaries" err.txt
 }
 
+atf_test_case snapshot_write
+snapshot_write_head()
+{
+	atf_set descr "PT snapshot writes handle partial output and errors"
+}
+snapshot_write_body()
+{
+	if [ -x "$(atf_get_srcdir)/snapshot_write_test" ]; then
+		atf_check -e ignore "$(atf_get_srcdir)/snapshot_write_test"
+	else
+		atf_check -e ignore snapshot_write_test
+	fi
+}
+
 atf_test_case meta_writer
 meta_writer_head()
 {
@@ -273,6 +287,7 @@ hwt_status_body()
 
 atf_init_test_cases()
 {
+	atf_add_test_case snapshot_write
 	atf_add_test_case meta_writer
 	atf_add_test_case hwt_status
 	atf_add_test_case usage_surface

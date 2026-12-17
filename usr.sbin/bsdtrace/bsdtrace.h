@@ -309,6 +309,7 @@ int	 hwt_ctx_ack_record(struct hwt_ctx *ctx,
 void	*hwt_ctx_map_buffer(struct hwt_ctx *ctx);
 int	 hwt_ctx_bufptr_get(struct hwt_ctx *ctx, int *page_out,
 	    vm_offset_t *offset_out);
+ssize_t	 hwt_write_pt_file(const char *path, const uint8_t *buf, size_t len);
 ssize_t	 hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 	    int last_page, vm_offset_t last_offset);
 int	 hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id,

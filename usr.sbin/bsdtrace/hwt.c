@@ -705,19 +705,14 @@ hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 {
 	const uint8_t *buf;
 	size_t total;
-	ssize_t nw;
-	size_t off;
-	int fd;
 
 	if (last_page < 0) {
 		warnx("no BUFFER records seen — nothing to snapshot");
 		return (0);
 	}
-
 	buf = hwt_ctx_map_buffer(ctx);
 	if (buf == NULL)
 		return (-1);
-
 	total = (size_t)last_page * PAGE_SIZE + last_offset;
 	if (total > ctx->bufsize)
 		total = ctx->bufsize;
@@ -725,26 +720,7 @@ hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 		warnx("PT buffer is empty (0 bytes)");
 		return (0);
 	}
-
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		warn("open %s", path);
-		return (-1);
-	}
-
-	off = 0;
-	while (off < total) {
-		nw = write(fd, buf + off, total - off);
-		if (nw < 0) {
-			warn("write %s", path);
-			close(fd);
-			return (-1);
-		}
-		off += nw;
-	}
-
-	close(fd);
-	return ((ssize_t)total);
+	return (hwt_write_pt_file(path, buf, total));
 }
 
 /* ------------------------------------------------------------------ */

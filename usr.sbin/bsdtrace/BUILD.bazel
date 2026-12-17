@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
-_SOURCES = ["bsdtrace.c", "capture.c", "sample.c", "sample_decode.c", "cmd_decode.c", "cmd_exec.c", "cmd_list.c", "cmd_trace.c", "decode.c", "dwarf.c", "elf.c", "format.c", "hwt.c", "hwt_status.c", "meta.c", "resolve.c", "symbols.c", "trace.c"]
+_SOURCES = ["bsdtrace.c", "capture.c", "sample.c", "sample_decode.c", "cmd_decode.c", "cmd_exec.c", "cmd_list.c", "cmd_trace.c", "decode.c", "dwarf.c", "elf.c", "format.c", "hwt.c", "hwt_snapshot.c", "hwt_status.c", "meta.c", "resolve.c", "symbols.c", "trace.c"]
 cc_library(name = "headers", hdrs = ["bsdtrace.h"], strip_include_prefix = ".",
     deps = ["//sys/sys:bsdtrace_headers", "//sys/vm:bsdtrace_headers", "//sys/bsm:kernel_headers", "//contrib/processor-trace:bsdtrace_headers"],
     visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
@@ -42,4 +42,7 @@ cc_library(name = "hwt_status_test_headers", textual_hdrs = ["hwt_status.c"],
 
 # The metadata fixture exercises the production writer with a failing device.
 cc_library(name = "meta_writer_test_headers", textual_hdrs = ["meta.c"],
+    deps = [":headers"], visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
+
+cc_library(name = "snapshot_write_test_headers", textual_hdrs = ["hwt_snapshot.c"],
     deps = [":headers"], visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
