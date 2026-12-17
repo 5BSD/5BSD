@@ -1153,11 +1153,9 @@ connect_common(struct session_state *state, struct fidl_bsd_request *request,
 	else
 		error = broker_connect(state, opcode, &endpoint, timeout_ms,
 		    &fd) == -1 ? errno : 0;
-	if (BSDNETWORK_CONNECT_DONE_ENABLED()) {
-		endpoint_ntop(&endpoint, epbuf, sizeof(epbuf));
-		BSDNETWORK_CONNECT_DONE(__DECONST(char *, state->label), epbuf,
-		    timeout_ms, error);
-	}
+	endpoint_ntop(&endpoint, epbuf, sizeof(epbuf));
+	BSDNETWORK_CONNECT_DONE(__DECONST(char *, state->label), epbuf,
+	    timeout_ms, error);
 	audit_policy(state->audit, state->logchan, state->label,
 	    udp ? "udp" : "connect", error);
 	if (udp) {
