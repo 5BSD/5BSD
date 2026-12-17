@@ -134,8 +134,21 @@ when the context is torn down.
 Read records using a separately versioned array layout.
 The base record has the same contents as
 .Dv HWT_IOC_RECORD_GET ;
-the additional fields are reserved and currently zero.
+the additional fields identify a pending precise pause when enabled.
 This interface has the same waiting and teardown behavior.
+.It Dv HWT_IOC_PAUSE_PRECISE
+Before enabling pause-on-mmap, opt a thread-mode context into token-based
+acknowledgements using version 1.
+The request must have a zero reserved field; on success the kernel returns
+.Dv HWT_PAUSE_MODE_READY
+in that field.
+Once enabled, legacy record reads are rejected and a record's nonzero pause
+token and thread identifier must be acknowledged with
+.Dv HWT_IOC_PAUSE_ACK .
+.It Dv HWT_IOC_PAUSE_ACK
+Resume the matching pending pause by its thread identifier and token.
+A stale or already consumed token returns
+.Er ESTALE .
 .It Dv HWT_IOC_STATUS
 Return the status interface version and the first asynchronous thread
 allocation or backend configuration error, if any.

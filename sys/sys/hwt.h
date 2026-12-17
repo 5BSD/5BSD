@@ -47,6 +47,10 @@
 #define	HWT_IOC_SVC_BUF		_IOW(HWT_MAGIC, 0x07, struct hwt_svc_buf)
 #define	HWT_IOC_STATUS		_IOR(HWT_MAGIC, 0x08, struct hwt_status)
 #define	HWT_IOC_RECORD_GET_V2	_IOW(HWT_MAGIC, 0x09, struct hwt_record_get_v2)
+#define	HWT_IOC_PAUSE_PRECISE	_IOWR(HWT_MAGIC, 0x0a, struct hwt_pause_mode)
+#define	HWT_IOC_PAUSE_ACK	_IOW(HWT_MAGIC, 0x0b, struct hwt_pause_ack)
+#define	HWT_PAUSE_MODE_VERSION	1
+#define	HWT_PAUSE_MODE_READY	0x48575041U
 
 #define	HWT_STATUS_VERSION	1
 
@@ -115,8 +119,21 @@ struct hwt_record_get {
 /* Versioned record array; the original record ABI remains unchanged. */
 struct hwt_record_user_entry_v2 {
 	struct hwt_record_user_entry record;
-	uint64_t	reserved[2];
+	uint64_t	pause_token; /* zero if no acknowledgement is needed */
+	int32_t		pause_thread_id;
+	uint32_t	reserved;
 } __aligned(16);
+
+struct hwt_pause_mode {
+	uint32_t	version;
+	uint32_t	reserved;
+};
+
+struct hwt_pause_ack {
+	uint64_t	token;
+	int32_t		thread_id;
+	uint32_t	reserved;
+};
 
 struct hwt_record_get_v2 {
 	struct hwt_record_user_entry_v2 *records;

@@ -160,7 +160,7 @@ hwt_ctx_free_threads(struct hwt_context *ctx)
 			break;
 
 		HWT_THR_LOCK(thr);
-		/* TODO: check if thr is sleeping before waking it up. */
+		thr->pause_pending = false;
 		wakeup(thr);
 		HWT_THR_UNLOCK(thr);
 

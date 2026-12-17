@@ -212,6 +212,8 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 	struct hwt_bufptr_get *ptr_get;
 	struct hwt_svc_buf *sbuf;
 	struct hwt_status *status;
+	struct hwt_pause_mode *pause_mode;
+	struct hwt_pause_ack *pause_ack;
 
 	struct hwt_context *ctx;
 	struct hwt_vm *vm;
@@ -310,15 +312,58 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 		break;
 
 	case HWT_IOC_RECORD_GET:
-		rget = (struct hwt_record_get *)addr;
-		error = hwt_record_send(ctx, rget);
-		if (error)
+	case HWT_IOC_RECORD_GET_V2:
+		HWT_CTX_LOCK(ctx);
+		if (ctx->rec_shutdown || (cmd == HWT_IOC_RECORD_GET &&
+		    atomic_load_acq_int(&ctx->precise_pause) != 0)) {
+			HWT_CTX_UNLOCK(ctx);
+			return (ENXIO);
+		}
+		ctx->record_readers++;
+		HWT_CTX_UNLOCK(ctx);
+		if (cmd == HWT_IOC_RECORD_GET) {
+			rget = (struct hwt_record_get *)addr;
+			error = hwt_record_send(ctx, rget);
+		} else
+			error = hwt_record_send_v2(ctx,
+			    (struct hwt_record_get_v2 *)addr);
+		HWT_CTX_LOCK(ctx);
+		ctx->record_readers--;
+		HWT_CTX_UNLOCK(ctx);
+		if (error != 0)
 			return (error);
 		break;
 
-	case HWT_IOC_RECORD_GET_V2:
-		error = hwt_record_send_v2(ctx,
-		    (struct hwt_record_get_v2 *)addr);
+	case HWT_IOC_PAUSE_PRECISE:
+		pause_mode = (struct hwt_pause_mode *)addr;
+		if (pause_mode->version != HWT_PAUSE_MODE_VERSION ||
+		    pause_mode->reserved != 0 || ctx->mode != HWT_MODE_THREAD)
+			return (EINVAL);
+		mtx_lock(&ctx->control_mtx);
+		HWT_CTX_LOCK(ctx);
+		if (ctx->dying || ctx->record_readers != 0 ||
+		    ctx->pause_on_mmap ||
+		    atomic_load_acq_int(&ctx->state) != CTX_STATE_STOPPED)
+			error = EBUSY;
+		else {
+			atomic_store_rel_int(&ctx->precise_pause, 1);
+			error = 0;
+		}
+		HWT_CTX_UNLOCK(ctx);
+		mtx_unlock(&ctx->control_mtx);
+		if (error != 0)
+			return (error);
+		pause_mode->version = HWT_PAUSE_MODE_VERSION;
+		pause_mode->reserved = HWT_PAUSE_MODE_READY;
+		break;
+
+	case HWT_IOC_PAUSE_ACK:
+		pause_ack = (struct hwt_pause_ack *)addr;
+		if (ctx->mode != HWT_MODE_THREAD || pause_ack->reserved != 0 ||
+		    atomic_load_acq_int(&ctx->precise_pause) == 0)
+			return (EINVAL);
+		error = hwt_thread_pause_ack(ctx, pause_ack->thread_id,
+		    pause_ack->token);
 		if (error != 0)
 			return (error);
 		break;

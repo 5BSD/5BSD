@@ -76,6 +76,8 @@ struct hwt_context {
 	bool				dying; /* protected by control_mtx */
 	struct mtx			mtx;
 	bool				rec_shutdown; /* protected by mtx */
+	u_int				precise_pause; /* atomic, once enabled */
+	u_int				record_readers; /* protected by mtx */
 	u_int				state; /* atomic enum hwt_ctx_state */
 	int				refcnt;
 };

@@ -209,9 +209,29 @@ hwt_hook_mmap(struct thread *td, struct hwt_record_entry *record)
 	 * pass between publication and msleep's atomic unlock.
 	 */
 	HWT_THR_LOCK(thr);
-	hwt_record_publish(ctx, entry);
-	hwt_ctx_put(ctx);
-	msleep(thr, &thr->mtx, PCATCH, "hwt-mmap", 0);
+	if (atomic_load_acq_int(&ctx->precise_pause) != 0) {
+		if (thr->pause_token == UINT64_MAX) {
+			hwt_ctx_note_failure(ctx, EOVERFLOW, thr->thread_id);
+			hwt_record_publish(ctx, entry);
+			hwt_ctx_put(ctx);
+		} else {
+			entry->pause_token = ++thr->pause_token;
+			entry->pause_thread_id = thr->thread_id;
+			thr->pause_pending = true;
+			hwt_record_publish(ctx, entry);
+			hwt_ctx_put(ctx);
+			while (thr->pause_pending) {
+				if (msleep(thr, &thr->mtx, PCATCH,
+				    "hwt-mmap", 0) != 0)
+					break;
+			}
+			thr->pause_pending = false;
+		}
+	} else {
+		hwt_record_publish(ctx, entry);
+		hwt_ctx_put(ctx);
+		msleep(thr, &thr->mtx, PCATCH, "hwt-mmap", 0);
+	}
 	HWT_THR_UNLOCK(thr);
 	if (refcount_release(&thr->refcnt))
 		hwt_thread_free(thr);

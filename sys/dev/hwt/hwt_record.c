@@ -69,6 +69,8 @@ hwt_record_clone(struct hwt_record_entry *ent, int flags)
 	if (entry == NULL)
 		return (NULL);
 	memcpy(entry, ent, sizeof(struct hwt_record_entry));
+	entry->pause_token = 0;
+	entry->pause_thread_id = 0;
 	switch (ent->record_type) {
 	case HWT_RECORD_MMAP:
 	case HWT_RECORD_EXECUTABLE:
@@ -258,6 +260,13 @@ hwt_record_grab(struct hwt_context *ctx,
 			break;
 		hwt_record_to_user(entry, (struct hwt_record_user_entry *)
 		    ((char *)user_entries + (size_t)i * stride));
+		if (stride == sizeof(struct hwt_record_user_entry_v2)) {
+			struct hwt_record_user_entry_v2 *v2;
+
+			v2 = (struct hwt_record_user_entry_v2 *)user_entries + i;
+			v2->pause_token = entry->pause_token;
+			v2->pause_thread_id = entry->pause_thread_id;
+		}
 		hwt_record_entry_free(entry);
 		entry = NULL;
 	}
@@ -325,6 +334,8 @@ hwt_record_send_v2(struct hwt_context *ctx, struct hwt_record_get_v2 *request)
 	struct hwt_record_user_entry_v2 *entries;
 	int count, error, requested;
 
+	count = 0;
+
 	error = copyin(request->nentries, &requested, sizeof(requested));
 	if (error != 0)
 		return (error);
@@ -338,6 +349,16 @@ hwt_record_send_v2(struct hwt_context *ctx, struct hwt_record_get_v2 *request)
 		error = copyout(entries, request->records, sizeof(*entries) * count);
 	if (error == 0)
 		error = copyout(&count, request->nentries, sizeof(count));
+	if (error != 0 && count > 0) {
+		/* Lost tokens must not strand the traced threads. */
+		hwt_ctx_note_failure(ctx, error, -1);
+		for (int i = 0; i < count; i++) {
+			if (entries[i].pause_token != 0)
+				(void)hwt_thread_pause_ack(ctx,
+				    entries[i].pause_thread_id,
+				    entries[i].pause_token);
+		}
+	}
 	free(entries, M_HWT_RECORD);
 	return (error);
 }
