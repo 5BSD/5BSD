@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 15, 2026
+.Dd December 17, 2026
 .Dt CAP_PROCESS 2
 .Os
 .Sh NAME
@@ -13,23 +13,37 @@
 .Ft int
 .Fn cap_process "int op" "int fd" "uid_t uid" "void *data"
 .Sh DESCRIPTION
-The discovery context is a kernel-held reference to a channel already owned
-by the caller.
+The discovery context holds the process's route to its service manager:
+a
+.Xr channel 4
+connector the caller already owns, or the explicit
+.Dq no route .
 It survives descriptor cleanup and exec and is inherited by
 children.
+With no route installed, a process in the host
+.Pq not jailed ,
+other than PID 1, uses the kernel's system route
+.Pq Sx SYSTEM ROUTE ;
+a jailed process and PID 1 have no route.
 Replacing or clearing it affects only the calling process and future
 children, not its parent, siblings, or existing children.
 .Pp
 The following operations are supported:
 .Bl -tag -width MAC_CAP_PROCESS_ORIGIN_EXPORT
 .It Dv MAC_CAP_PROCESS_SET
-Retain channel descriptor
+Install the route
 .Fa fd
 with the informational UID label
-.Fa uid .
+.Fa uid ,
+and close the process's own line
+.Pq Sx OWN LINES .
 The descriptor is a
 .Xr channel 4
-end or connector, or a
+connector, which needs
+.Dv CAP_CONNECT ;
+for the transition to
+.Xr channel 4 ,
+a channel end or a
 .Xr mac_capability 4
 .Dq channel
 instance; anything else is
@@ -45,14 +59,29 @@ Descriptors whose fork or exec propagation has been locked or restricted to
 one use are rejected.
 Installing a reference does not grant new authority.
 .It Dv MAC_CAP_PROCESS_GET
-Return an owned close-on-exec descriptor for the current discovery context.
-Its rights are preserved and descriptor transfer is disabled.
+Return an owned descriptor for the process's own line through its route
+.Pq Sx OWN LINES :
+close-on-exec and close-on-fork, both locked, and not transferable.
 The calling process's prison must match the installed context.
-A UNIX UID change does not replace or invalidate the discovery route.
+A UNIX UID change does not replace or invalidate the route or the line.
+For a transition route
+.Pq a channel end or instance ,
+return a close-on-exec descriptor for it, with its rights, that cannot be
+transferred.
 .It Dv MAC_CAP_PROCESS_CLEAR
-Release the calling process's context.
+Remove the installed route, so that the default applies again: the system
+route in the host, none for PID 1 or in a jail; and close the process's
+own line.
 Already returned descriptors and
 contexts held by other processes remain valid.
+.It Dv MAC_CAP_PROCESS_SET_NONE
+Install the explicit
+.Dq no route :
+GET fails with
+.Er ENOENT .
+It is inherited and kept across exec like any route; CLEAR undoes it.
+.Fa uid
+is the informational label; INFO reports no context.
 .It Dv MAC_CAP_PROCESS_INFO
 Copy a
 .Vt struct mac_cap_process_info
@@ -96,6 +125,42 @@ discovery context.
 Service admission uses the requesting software's protected identity and
 attributes; installing a route does not create or replace that identity.
 The kernel-held reference does not reconnect to a terminated peer.
+.Sh OWN LINES
+A process's own line is a
+.Xr channel 4
+pair the kernel connects through its route at the process's first GET:
+the client end is the process's, the server end waits on the route's
+listener for
+.Xr chan_accept 2 ,
+which reports it with
+.Dv CHAN_IF_BOOTSTRAP
+and the process in
+.Va ci_peer .
+Both ends are charged to the process
+.Pq Xr chan_pair 2 , Va charge_fd .
+Later GETs return the same line.
+Two threads' first GETs make one connection.
+A fork, vfork or rfork child has no line until its own first GET; a child
+sharing its parent's descriptor table can send on the parent's line, and
+each message's stamp names the sender.
+exec closes the line at its point of no return, so the new program makes
+its own; exit closes it, and the server sees the end of the line.
+A credential change keeps it.
+Once the server has closed it, GET fails with
+.Er ECONNRESET
+until the program execs or exits.
+A failed connect is returned by GET and a later GET tries again.
+.Sh SYSTEM ROUTE
+The system route is a kernel object, the default of every process in the
+host other than PID 1.
+Before a listener is bound to it, lines wait on it, and move to the
+listener the service manager binds with
+.Xr chan_ctl 2
+.Dv CHAN_CTL_BIND_SYSTEM ;
+later lines go to that listener directly.
+Once its file is closed, lines to it and new connections fail with
+.Er ECONNRESET
+until another listener is bound.
 .Sh CHANNEL BINDINGS
 Two operations declared in
 .In sys/cap_authority.h
@@ -312,7 +377,14 @@ On failure, -1 is returned and errno is set.
 .Sh ERRORS
 .Bl -tag -width ENOTCAPABLE
 .It Bq Er ENOENT
-GET was requested without an installed context.
+GET was requested with no route: SET_NONE, or nothing installed in a jail
+or in PID 1.
+.It Bq Er ECONNRESET
+GET found the process's line closed by its server, or the route's listener
+gone.
+.It Bq Er ENOBUFS
+GET could not reserve the line's two ends within the process's
+.Dv RLIMIT_SBSIZE .
 .It Bq Er EPERM
 The discovery context or origin token belongs to another prison.
 .It Bq Er ENOTCAPABLE
@@ -330,12 +402,15 @@ The INFO output address is invalid.
 .Sh SEE ALSO
 .Xr auth_grant 2 ,
 .Xr auth_issuer 2 ,
+.Xr chan_accept 2 ,
+.Xr chan_ctl 2 ,
 .Xr closefrom 2 ,
 .Xr execve 2 ,
 .Xr fork 2 ,
 .Xr issetugid 2 ,
 .Xr audit_token 3 ,
 .Xr libservice 3 ,
+.Xr channel 4 ,
 .Xr dq 4 ,
 .Xr launch_authority 7
 .Sh HISTORY

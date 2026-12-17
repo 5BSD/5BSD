@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 14, 2026
+.Dd December 17, 2026
 .Dt CHANNEL 4
 .Os
 .Sh NAME
@@ -317,6 +317,41 @@ and
 .Xr kevent 2
 .Dv CAP_EVENT .
 Every call is allowed in capability mode.
+.Ss Routes and lines
+A process's route to its service manager
+.Pq Xr cap_process 2
+is a connector it installed, the explicit
+.Dq no route ,
+or, with nothing installed, the default: the system route for a process
+in the host other than PID 1, none otherwise.
+The first
+.Dv MAC_CAP_PROCESS_GET
+connects the process's own line through its route; the server end waits
+on the route's listener, outside its backlog, and
+.Xr chan_accept 2
+reports it with
+.Dv CHAN_IF_BOOTSTRAP
+and the process in
+.Va ci_peer .
+Both ends are charged to the process, and a pair made with that accepted
+end as
+.Xr chan_pair 2 Ns 's
+.Fa charge_fd
+is charged to the process too.
+A line belongs to one program image: a forked child connects its own,
+exec closes it at its point of no return and exit closes it.
+.Pp
+The system route is a kernel object with no descriptor.
+Until a listener is bound to it, lines wait on it
+.Pq Va kern.ipc.chan.sysroute_queued ;
+.Xr chan_ctl 2
+.Dv CHAN_CTL_BIND_SYSTEM ,
+with an issuer PID 1 created, binds a listener and moves them to it.
+While it is bound, another bind fails with
+.Er EBUSY .
+Once its file is closed, the route's lines and new connections fail with
+.Er ECONNRESET
+until another bind; lines to the old listener stay dead.
 .Ss Bindings
 Until channel bindings become channel properties,
 .Xr cap_process 2
@@ -424,6 +459,12 @@ nor above
 The charge of the largest message (read only).
 .It Va kern.ipc.chan.inflight
 The number of ends and listeners carried in queued messages (read only).
+.It Va kern.ipc.chan.sysroute_queued
+The number of lines connected through the system route that wait for its
+first bind (read only).
+.It Va kern.ipc.chan.sysroute_bound
+The id of the listener bound as the system route, 0 when none is (read
+only).
 .El
 .Sh DTRACE PROBES
 The
@@ -448,9 +489,20 @@ provider has the probes
 .Nm pair-free ,
 .Nm call-free ,
 .Nm gc-pass ,
-.Nm gc-free
+.Nm gc-free ,
+.Nm gc-done ,
+.Nm bind ,
+.Nm unbind
 and
-.Nm gc-done .
+.Nm line-connect .
+.Nm bind
+fires when a listener is bound as the system route, with its id and the
+number of lines it took over;
+.Nm unbind
+when that listener's file is closed;
+.Nm line-connect
+for each connect of a process's own line, with the client end, the
+listener and the error.
 .Nm wait-start
 fires as a thread is about to sleep, with the end and the kind of wait
 .Po
@@ -466,7 +518,9 @@ accept,
 room to connect
 ,
 .Ql b
-another receiver delivering the head
+another receiver delivering the head,
+.Ql g
+another thread's connect of the process's line, end 0
 .Pc .
 .Sh TEST KERNELS
 A kernel built with
@@ -498,9 +552,19 @@ likewise
 and
 .Va debug.chan.test_gc_wait
 stop the next collector pass that has channel candidates left, between
-its search and its re-check, and release it.
+its search and its re-check, and release it;
+.Va debug.chan.test_hold_line ,
+.Va debug.chan.test_hold_line_release
+and
+.Va debug.chan.test_hold_line_wait
+stop the next connect of a process's own line once it is marked as
+connecting, and
+.Va debug.chan.test_line_waiters
+counts the threads that then waited for it (a write of N waits until N
+have).
 .Sh SEE ALSO
 .Xr procstat 1 ,
+.Xr cap_process 2 ,
 .Xr chan_call 2 ,
 .Xr chan_ctl 2 ,
 .Xr chan_listen 2 ,
