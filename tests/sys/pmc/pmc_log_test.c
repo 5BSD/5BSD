@@ -49,12 +49,15 @@
  */
 
 #include <sys/param.h>
+#include <sys/mman.h>
+#include <sys/sysctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
 #include <pmc.h>
+#include <pmclog.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -436,9 +439,112 @@ ATF_TC_BODY(owner_exit_with_log_and_running_pmc, tc)
 		ATF_CHECK(pmc_release(id) == 0);
 }
 
+/* Verify the kernel's protection records and the legacy opt-out on a vPMU-free guest. */
+static void
+check_map_protect(bool enabled)
+{
+ struct pmclog_ev ev;
+ size_t pagesize, size;
+ uintptr_t start, end;
+ pmc_id_t id;
+ void *mapping, *reader;
+ int fd, version, rc, gained, removed, records;
+ size_t version_len;
+
+ version_len = sizeof(version);
+ if (sysctlbyname("kern.hwpmc.map_protect_version", &version,
+     &version_len, NULL, 0) != 0 || version_len != sizeof(version) ||
+     version != 1)
+  atf_tc_skip("kernel does not advertise protection records");
+ require_hwpmc();
+ if (pmc_allocate("SOFT-CLOCK.HARD", PMC_MODE_TS, 0, PMC_CPU_ANY,
+     &id, SAMPLE_RATE) != 0)
+  atf_tc_skip("software sampling PMC is unavailable: %s", strerror(errno));
+ pagesize = (size_t)getpagesize();
+ size = pagesize * 3;
+ mapping = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+     -1, 0);
+ ATF_REQUIRE_MSG(mapping != MAP_FAILED, "mmap: %s", strerror(errno));
+ start = (uintptr_t)mapping + pagesize;
+ end = start + pagesize;
+ fd = work_file(enabled ? "protect.pmclog" : "legacy.pmclog");
+ ATF_REQUIRE_MSG(pmc_configure_logfile_flags(fd,
+     enabled ? PMC_LOG_F_MAP_PROTECT : 0) == 0, "configure: %s", strerror(errno));
+ ATF_REQUIRE_MSG(pmc_attach(id, 0) == 0, "attach: %s", strerror(errno));
+ ATF_REQUIRE_MSG(pmc_start(id) == 0, "start: %s", strerror(errno));
+ /* The middle page is clipped from the original three-page mapping. */
+ ATF_REQUIRE_MSG(mprotect((void *)start, pagesize, PROT_READ | PROT_EXEC) == 0,
+     "gain execute: %s", strerror(errno));
+ ATF_REQUIRE(mprotect((void *)start, pagesize, PROT_READ | PROT_EXEC) == 0);
+ ATF_REQUIRE(mprotect(mapping, pagesize, PROT_READ) == 0);
+ ATF_REQUIRE_MSG(mprotect((void *)start, pagesize, PROT_READ | PROT_WRITE) == 0,
+     "remove execute: %s", strerror(errno));
+ ATF_REQUIRE_MSG(pmc_stop(id) == 0, "stop: %s", strerror(errno));
+ ATF_REQUIRE_MSG(pmc_release(id) == 0, "release: %s", strerror(errno));
+ ATF_REQUIRE_MSG(pmc_close_logfile() == 0, "close log: %s", strerror(errno));
+ ATF_REQUIRE_MSG(pmc_configure_logfile(-1) == 0, "drain log: %s", strerror(errno));
+ ATF_REQUIRE(lseek(fd, 0, SEEK_SET) == 0);
+ reader = pmclog_open(fd);
+ ATF_REQUIRE(reader != NULL);
+ gained = removed = records = 0;
+ while ((rc = pmclog_read(reader, &ev)) == 0) {
+  ATF_REQUIRE_MSG(ev.pl_type != PMCLOG_TYPE_DROPNOTIFY,
+      "hwpmc reported lost records");
+  if (ev.pl_type != PMCLOG_TYPE_MAP_PROTECT || ev.pl_u.pl_mp.pl_pid != getpid())
+   continue;
+  if (ev.pl_u.pl_mp.pl_start >= (uintptr_t)mapping &&
+      ev.pl_u.pl_mp.pl_start < (uintptr_t)mapping + size) {
+   records++;
+   ATF_REQUIRE_EQ(start, ev.pl_u.pl_mp.pl_start);
+   ATF_REQUIRE_EQ(end, ev.pl_u.pl_mp.pl_end);
+   if (ev.pl_u.pl_mp.pl_oldprot == (PROT_READ | PROT_WRITE) &&
+       ev.pl_u.pl_mp.pl_newprot == (PROT_READ | PROT_EXEC))
+    gained++;
+   else if (ev.pl_u.pl_mp.pl_oldprot == (PROT_READ | PROT_EXEC) &&
+       ev.pl_u.pl_mp.pl_newprot == (PROT_READ | PROT_WRITE))
+    removed++;
+   else
+    atf_tc_fail("unexpected protection transition %u -> %u",
+        ev.pl_u.pl_mp.pl_oldprot, ev.pl_u.pl_mp.pl_newprot);
+  }
+ }
+ ATF_REQUIRE_MSG(rc == -1 && ev.pl_state == PMCLOG_EOF,
+     "invalid or incomplete log (state %d)", ev.pl_state);
+ ATF_REQUIRE_EQ(enabled ? 2 : 0, records);
+ ATF_REQUIRE_EQ(enabled ? 1 : 0, gained);
+ ATF_REQUIRE_EQ(enabled ? 1 : 0, removed);
+ pmclog_close(reader);
+ ATF_REQUIRE(close(fd) == 0);
+ ATF_REQUIRE(munmap(mapping, size) == 0);
+}
+
+ATF_TC(map_protect_enabled);
+ATF_TC_HEAD(map_protect_enabled, tc)
+{
+ atf_tc_set_md_var(tc, "descr", "Protection records preserve clipped range and old/new bits");
+ atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(map_protect_enabled, tc)
+{
+ check_map_protect(true);
+}
+
+ATF_TC(map_protect_legacy);
+ATF_TC_HEAD(map_protect_legacy, tc)
+{
+ atf_tc_set_md_var(tc, "descr", "Legacy logs do not contain opt-in protection records");
+ atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(map_protect_legacy, tc)
+{
+ check_map_protect(false);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
+	ATF_TP_ADD_TC(tp, map_protect_enabled);
+	ATF_TP_ADD_TC(tp, map_protect_legacy);
 	ATF_TP_ADD_TC(tp, sampling_owner_needs_no_log);
 	ATF_TP_ADD_TC(tp, sampling_foreign_target_needs_a_log);
 	ATF_TP_ADD_TC(tp, configurelog_refuses_unwritable_fd);
