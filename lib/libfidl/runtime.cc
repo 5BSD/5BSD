@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 
@@ -165,6 +166,15 @@ ValidateDescriptor(int fd, uint32_t type, uint32_t rights)
 		break;
 	}
 	case ZX_OBJ_TYPE_CHANNEL: {
+		// A channel(4) end, or a mac_capability "channel" instance.
+		struct chan_info ci {};
+		if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0) {
+			if (ci.ci_kind != CHAN_END)
+				return EFTYPE;
+			break;
+		}
+		if (errno != EINVAL)
+			return errno;
 		mac_capability_info_args info {};
 		if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) != 0)
 			return errno;

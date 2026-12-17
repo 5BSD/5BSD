@@ -7,6 +7,8 @@
  */
 
 #include <sys/types.h>
+#include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/ioctl.h>
@@ -368,27 +370,41 @@ service_event(struct channel *channel, struct channel_message *message,
 
 /*
  * End the session's channel so that a thread asleep in the kernel on it (the
- * receiver, or a sender waiting for room) wakes at once: the instance is
- * revoked.  The session has failed or is closing.
+ * receiver, or a sender waiting for room) wakes at once: a channel(4) end is
+ * shut down (CHAN_CTL_SHUTDOWN), a mac_capability(4) instance terminated.
+ * The session has failed or is closing.
  */
 static void
 terminate_channel(struct service_client *client)
 {
+	int fd;
 
 	/* Allowed (checked at creation); a channel already dead needs none. */
-	if (client->channel != NULL)
-		(void)ioctl(channel_fd(client->channel),
-		    MAC_CAPABILITY_TERMINATE, NULL);
+	if (client->channel == NULL)
+		return;
+	fd = channel_fd(client->channel);
+	if (service_fd_native(fd))
+		(void)chan_ctl(fd, CHAN_CTL_SHUTDOWN, NULL);
+	else
+		(void)ioctl(fd, MAC_CAPABILITY_TERMINATE, NULL);
 }
 
-/* Whether the descriptor's ioctl rights include MAC_CAPABILITY_TERMINATE. */
+/*
+ * Whether the descriptor may end the session as terminate_channel() does:
+ * CAP_SHUTDOWN on a channel(4) end of its own; MAC_CAPABILITY_TERMINATE in
+ * the ioctl rights of a mac_capability(4) instance or transition end.
+ */
 static bool
 terminate_allowed(int fd)
 {
 	unsigned long *cmds;
+	cap_rights_t rights;
 	ssize_t i, n;
 	bool allowed;
 
+	if (service_fd_native(fd))
+		return (cap_rights_get(fd, &rights) == 0 &&
+		    cap_rights_is_set(&rights, CAP_SHUTDOWN));
 	n = cap_ioctls_get(fd, NULL, 0);
 	if (n == CAP_IOCTLS_ALL || (n == -1 && errno == ENOSYS))
 		return (true);
@@ -1166,19 +1182,17 @@ service_session_receive_event(struct service_session *session,
  * switchboard itself); ECONNRESET if the switchboard serving the private
  * channel exits, EINTR as service_runtime(3) describes.
  *
- * The private channel belongs to this call alone, so the exchange is one raw
- * request and one raw reply rather than a session, whose waits are sliced.
+ * The private channel (a channel(4) end) belongs to this call alone, so the
+ * exchange is one chan_call(2) rather than a session, whose waits are
+ * sliced: the kernel hands the reply to this call.
  */
-#define	LOOKUP_REQUEST_TOKEN	1ULL	/* any non-zero token: a request */
-
 static int
 service_lookup_over_channel(int lookup_chan, const char *name, int *session_fdp)
 {
-	struct mac_capability_sendmsg_args send;
-	struct mac_capability_recvmsg_args recv;
 	struct service_lookup_owned owned;
 	struct svc_lookup_req req;
 	struct svc_reply reply;
+	struct chan_msg rq, rp;
 	int error, pd = -1, reply_fd = -1;
 
 	*session_fdp = -1;
@@ -1194,36 +1208,30 @@ service_lookup_over_channel(int lookup_chan, const char *name, int *session_fdp)
 	owned.process = &pd;
 	owned.reply = &reply_fd;
 	owned.session = NULL;
-	/* The wait for room in a full queue is a cancellation point. */
+	/* The waits for room and for the reply are cancellation points. */
 	pthread_cleanup_push(service_lookup_cleanup, &owned);
-
-	memset(&send, 0, sizeof(send));
-	send.payload = &req;
-	send.payload_len = sizeof(req);
-	send.fds = pd >= 0 ? &pd : NULL;
-	send.nfds = pd >= 0 ? 1 : 0;
-	send.reply_token = LOOKUP_REQUEST_TOKEN;
-	error = service_channel_send_wait(lookup_chan, &send) == -1 ? errno : 0;
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	rq.cm_fds = pd >= 0 ? &pd : NULL;
+	rq.cm_nfds = pd >= 0 ? 1 : 0;
+	memset(&rp, 0, sizeof(rp));
+	memset(&reply, 0, sizeof(reply));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	rp.cm_fds = &reply_fd;
+	rp.cm_nfds = 1;
+	error = service_wait_call(lookup_chan, &rq, &rp) == -1 ? errno : 0;
 	pthread_cleanup_pop(0);
 	if (pd >= 0)
 		(void)close(pd);
 	if (error != 0)
 		return (errno = error, -1);
-
-	memset(&recv, 0, sizeof(recv));
-	memset(&reply, 0, sizeof(reply));
-	recv.payload = &reply;
-	recv.payload_len = sizeof(reply);
-	recv.fds = &reply_fd;
-	recv.nfds = 1;
-	if (service_channel_recv_wait(lookup_chan, &recv) == -1)
-		return (-1);
-	if (recv.reply_token != LOOKUP_REQUEST_TOKEN ||
-	    recv.payload_len != sizeof(reply) || reply.status < 0 ||
+	if (rp.cm_len != sizeof(reply) || reply.status < 0 ||
 	    reply.status > ELAST ||
-	    (reply.status == 0 ? recv.nfds != 1 || reply_fd < 0 :
-	    recv.nfds != 0)) {
-		if (recv.nfds != 0 && reply_fd >= 0)
+	    (reply.status == 0 ? rp.cm_nfds != 1 || reply_fd < 0 :
+	    rp.cm_nfds != 0)) {
+		if (rp.cm_nfds != 0 && reply_fd >= 0)
 			(void)close(reply_fd);
 		errno = EBADMSG;
 		return (-1);

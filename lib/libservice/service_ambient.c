@@ -13,6 +13,7 @@
 #include <sys/cap_process.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
@@ -185,9 +186,11 @@ service_session_join_fd(int fd)
  */
 
 /*
- * Reply-token stamped on the one-way REGISTER send.  Must be non-zero so the
- * kernel/libchannel dispatch routes it to switchboard's lookup-channel REQUEST
- * handler; a zero token is delivered as an unsolicited EVENT and discarded.
+ * Reply-token stamped on the one-way REGISTER send over a mac_capability(4)
+ * route.  Must be non-zero so the kernel/libchannel dispatch routes it to
+ * switchboard's lookup-channel REQUEST handler; a zero token is delivered as
+ * an unsolicited EVENT and discarded.  A channel(4) route carries the
+ * registration as an event (ambient_reg_send()).
  */
 #define AMBIENT_REG_TOKEN 1ULL
 
@@ -203,13 +206,73 @@ close_owned_fd(void *arg)
 }
 
 /*
- * Send one message on a channel, waiting with no time limit for room in its
- * peer's queue (MAC_CAPABILITY_SEND_F_WAIT).  The kernel sleeps
- * interruptibly: a handler installed with SA_RESTART restarts the send, any
- * other gives EINTR, as write(2) on a full pipe does; like write(2) it is a
- * cancellation point.  A peer that is gone gives ECONNRESET (the kernel says
- * EPIPE for a send), the error the lookup's receive gives for the same
- * event.  A raw ioctl: the caller's descriptor flags are left alone.
+ * Whether fd is a channel(4) end of its own, driven by the native calls,
+ * rather than a mac_capability(4) instance or an end of a transition pair
+ * (which answer the device's commands).
+ */
+__hidden bool
+service_fd_native(int fd)
+{
+	struct mac_capability_info_args info;
+
+	memset(&info, 0, sizeof(info));
+	if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0)
+		return (false);
+	return (errno == ENOTTY || errno == ENOTCAPABLE);
+}
+
+/*
+ * A wait in the kernel that libthr does not treat as a cancellation point
+ * is made one, as read(2) is: a request pending on entry is acted on before
+ * the call, and one that arrives during the sleep interrupts it (SIGCANCEL
+ * has no SA_RESTART) and is acted on here rather than reported as EINTR.
+ * One window remains, as for any wait that is not a libthr cancellation
+ * point: a request that arrives after the check and before the sleep starts
+ * is seen only at the next cancellation point.
+ */
+static int
+service_wait_done(int rv)
+{
+
+	if (rv == -1 && errno == EINTR)
+		pthread_testcancel();
+	return (rv);
+}
+
+/*
+ * chan_call(2) on a channel(4) end, waiting with no time limit for room and
+ * for the reply (the end is blocking), a cancellation point as above.  A
+ * signal whose handler has SA_RESTART resumes the call in the kernel without
+ * sending again; any other gives EINTR.  A reply that cannot be delivered
+ * (EMFILE, a receive policy; EMSGSIZE, larger than the caller's buffers,
+ * which is not an answer of the protocol: EBADMSG) ends the call.  The
+ * peer's close gives ECONNRESET.
+ */
+__hidden int
+service_wait_call(int fd, struct chan_msg *request, struct chan_msg *reply)
+{
+	int error;
+
+	pthread_testcancel();
+	if (service_wait_done(chan_call(fd, request, reply, 0, NULL)) == 0)
+		return (0);
+	error = errno;
+	/* Parked with its reply, which nothing will fetch: end it. */
+	if (error != EINTR && (request->cm_flags & CHAN_RF_REQUEST) != 0)
+		(void)chan_ctl(fd, CHAN_CTL_CANCEL, &request->cm_token);
+	errno = error == EMSGSIZE ? EBADMSG : error;
+	return (-1);
+}
+
+/*
+ * Send one message on a mac_capability(4) channel, waiting with no time
+ * limit for room in its peer's queue (MAC_CAPABILITY_SEND_F_WAIT).  The
+ * kernel sleeps interruptibly: a handler installed with SA_RESTART restarts
+ * the send, any other gives EINTR, as write(2) on a full pipe does; like
+ * write(2) it is a cancellation point.  A peer that is gone gives ECONNRESET
+ * (the device says EPIPE for a send), the error the lookup's receive gives
+ * for the same event.  A raw ioctl: the caller's descriptor flags are left
+ * alone.
  */
 __hidden int
 service_channel_send_wait(int fd, struct mac_capability_sendmsg_args *send)
@@ -217,48 +280,9 @@ service_channel_send_wait(int fd, struct mac_capability_sendmsg_args *send)
 
 	send->flags = MAC_CAPABILITY_SEND_F_WAIT;
 	pthread_testcancel();
-	if (ioctl(fd, MAC_CAPABILITY_SENDMSG, send) == -1) {
-		/* A cancellation request interrupts the sleep (see below). */
-		if (errno == EINTR)
-			pthread_testcancel();
+	if (service_wait_done(ioctl(fd, MAC_CAPABILITY_SENDMSG, send)) == -1) {
 		if (errno == EPIPE)
 			errno = ECONNRESET;
-		return (-1);
-	}
-	return (0);
-}
-
-/*
- * Receive one message on a channel, waiting for it with no time limit
- * (MAC_CAPABILITY_RECV_F_WAIT).  The kernel sleeps interruptibly: a signal
- * whose handler was installed with SA_RESTART restarts the receive, any
- * other gives EINTR, as read(2) on a pipe does.  Like read(2) it is a
- * cancellation point: a request pending on entry is acted on before the
- * call, and one that arrives during the sleep interrupts it (SIGCANCEL has
- * no SA_RESTART).  One window remains, as it would for any wait that is not
- * a libthr cancellation point: a request that arrives after the check and
- * before the sleep starts is seen only at the next cancellation point.  A
- * peer that closed gives ECONNRESET.
- */
-__hidden int
-service_channel_recv_wait(int fd, struct mac_capability_recvmsg_args *recv)
-{
-
-	recv->flags = MAC_CAPABILITY_RECV_F_WAIT;
-	recv->_reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	pthread_testcancel();
-	if (ioctl(fd, MAC_CAPABILITY_RECVMSG, recv) == -1) {
-		/*
-		 * A cancellation request interrupts the sleep (SIGCANCEL has
-		 * no SA_RESTART): act on it here, as read(2) would, rather
-		 * than report EINTR.
-		 */
-		if (errno == EINTR)
-			pthread_testcancel();
-		return (-1);
-	}
-	if (recv->payload_len == 0 && recv->nfds == 0) {
-		errno = ECONNRESET;
 		return (-1);
 	}
 	return (0);
@@ -270,19 +294,33 @@ service_channel_recv_wait(int fd, struct mac_capability_recvmsg_args *recv)
  * awaited on the PRIVATE endpoint (ambient_reg_recv_ack), never on the shared
  * channel, so the shared receive-queue race is never touched.
  *
- * A raw ioctl leaves the status flags of the shared file description alone.
- * A full queue (switchboard restarting, or a burst of registrations) is
- * waited out.
+ * On a channel(4) route it is an event, waiting for room (CHAN_WAIT) with no
+ * time limit: a request would leave the kernel a call record on the shared
+ * end that nothing ever answers.  On a mac_capability(4) route it is a
+ * request (AMBIENT_REG_TOKEN), sent with a raw ioctl that leaves the status
+ * flags of the shared file description alone.  Either way a full queue
+ * (switchboard restarting, or a burst of registrations) is waited out.
  */
 static bool
 ambient_reg_send(int shared_fd, int peer_fd)
 {
 	struct svc_register_lookup_req reqmsg;
 	struct mac_capability_sendmsg_args send;
+	struct chan_msg m;
 
 	memset(&reqmsg, 0, sizeof(reqmsg));
 	reqmsg.op = SVC_OP_REGISTER_LOOKUP;
 	reqmsg.flags = 0;
+	if (service_fd_native(shared_fd)) {
+		memset(&m, 0, sizeof(m));
+		m.cm_data = &reqmsg;
+		m.cm_len = sizeof(reqmsg);
+		m.cm_fds = &peer_fd;
+		m.cm_nfds = 1;
+		pthread_testcancel();
+		return (service_wait_done(chan_send(shared_fd, &m, CHAN_WAIT,
+		    NULL)) == 0);
+	}
 	memset(&send, 0, sizeof(send));
 	send.payload = &reqmsg;
 	send.payload_len = sizeof(reqmsg);
@@ -302,11 +340,11 @@ ambient_reg_send(int shared_fd, int peer_fd)
 }
 
 /*
- * Receive and validate switchboard's ACK on the private endpoint.  switchboard
- * pushes it as an unsolicited event on the channel it adopted, so only this
- * process (the sole holder of `private_fd`) can read it — no shared queue, no
- * race.  A raw MAC_CAPABILITY_RECVMSG, for the same fd-hygiene reason as
- * ambient_reg_send.  It waits with no limit: a refused registration closes the
+ * Receive and validate switchboard's ACK on the private endpoint, a
+ * channel(4) end this call made.  switchboard pushes it as an event on the
+ * channel it adopted, so only this process (the sole holder of `private_fd`)
+ * can read it — no shared queue, no race.  It waits with no limit (CHAN_WAIT,
+ * a cancellation point as read(2) is): a refused registration closes the
  * other end (ECONNRESET), and so does the exit of the switchboard that adopted
  * it.  private_fd is borrowed.
  */
@@ -314,14 +352,20 @@ static bool
 ambient_reg_recv_ack(int private_fd)
 {
 	struct svc_register_lookup_ack ack;
-	struct mac_capability_recvmsg_args recv;
+	struct chan_msg m;
 
-	memset(&recv, 0, sizeof(recv));
-	recv.payload = &ack;
-	recv.payload_len = sizeof(ack);
-	if (service_channel_recv_wait(private_fd, &recv) == -1)
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &ack;
+	m.cm_len = sizeof(ack);
+	pthread_testcancel();
+	if (service_wait_done(chan_recv(private_fd, &m, CHAN_WAIT, NULL)) == -1) {
+		/* Larger than an ACK, or carrying descriptors: not one. */
+		if (errno == EMSGSIZE)
+			errno = EBADMSG;
 		return (false);
-	if (recv.payload_len != sizeof(ack) || recv.nfds != 0 ||
+	}
+	if (m.cm_len != sizeof(ack) || m.cm_nfds != 0 ||
+	    (m.cm_flags & (CHAN_RF_REQUEST | CHAN_RF_REPLY)) != 0 ||
 	    ack.op != SVC_OP_REGISTER_LOOKUP) {
 		errno = EBADMSG;
 		return (false);
@@ -370,7 +414,7 @@ service_ambient_lookup_channel(void)
 	owned.shared = process_lookup_fd();
 	if (owned.shared == -1)
 		return (-1);
-	if (mac_capability_channel_create(owned.pair) == -1) {
+	if (chan_pair(owned.pair, 0, -1) == -1) {
 		error = errno;
 		(void)close(owned.shared);
 		errno = error;
