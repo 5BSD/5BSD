@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 23, 2026
+.Dd December 17, 2026
 .Dt SERVICE_RUNTIME 3
 .Os
 .Sh NAME
@@ -174,10 +174,10 @@ the wait restarts, otherwise the lookup fails with
 .Er EINTR .
 This holds for every wait of the lookup: for the answer, and for room in a
 full channel queue (while switchboard is restarting or under a burst of
-registrations,
-.Dv MAC_CAPABILITY_SEND_F_WAIT
-in
-.Xr mac_capability 4 ) .
+registrations:
+.Xr chan_send 2
+with
+.Dv CHAN_WAIT ) .
 The wait is a cancellation point, as
 .Xr read 2
 is, and a cancelled lookup closes the descriptors it created.
@@ -195,11 +195,7 @@ and
 wait the same way, with one deadline: the call's timeout, or none, which
 covers the wait for room to send as well and which a restart after a signal
 keeps
-.Pf ( Dv MAC_CAPABILITY_RECV_F_DEADLINE
-and
-.Dv MAC_CAPABILITY_SEND_F_DEADLINE
-in
-.Xr mac_capability 4 ) .
+.Pq the absolute deadline of Xr chan_recv 2 and Xr chan_send 2 .
 Of the threads waiting on one session, one at a time sleeps in the kernel for
 the session's next message and hands it to the thread it is for; the others
 sleep until their reply or event is there, their deadline passes, or they
@@ -215,7 +211,7 @@ A signal does not interrupt the other waiting threads, which wait as
 .Xr pthread_cond_wait 3
 does.
 A wait for room in the session's full channel queue is the kernel's
-.Dv MAC_CAPABILITY_SEND_F_WAIT
+.Dv CHAN_WAIT
 sleep and behaves the same way; a request that could not be sent fails with
 .Er EINTR
 and was not sent.
