@@ -160,6 +160,37 @@ static bool initialized = false;
 static u_int cpu_mode_reserved;
 static u_int cpu_mode_ctr;
 
+/*
+ * Compare against this context's own live allocations without dereferencing
+ * a per-CPU pointer that may belong to a different tracing context.
+ */
+static bool
+pt_cpu_owned(struct hwt_context *ctx, int cpu_id)
+{
+	struct hwt_thread *thr;
+	struct pt_ctx *candidate;
+	bool found;
+
+	candidate = pt_pcpu[cpu_id].ctx;
+	if (candidate == NULL)
+		return (false);
+	if (ctx->mode == HWT_MODE_CPU)
+		return (candidate == &pt_pcpu_ctx[cpu_id]);
+
+	found = false;
+	HWT_CTX_LOCK(ctx);
+	TAILQ_FOREACH(thr, &ctx->threads, next) {
+		if (thr->private == candidate) {
+			found = true;
+			break;
+		}
+	}
+	HWT_CTX_UNLOCK(ctx);
+	return (found);
+}
+
+static void pt_cpu_stop_clean(void *arg);
+
 static __inline enum pt_cpu_state
 pt_cpu_get_state(int cpu_id)
 {
@@ -701,6 +732,10 @@ pt_backend_disable(struct hwt_context *ctx, int cpu_id)
 	    ("%s: attempting to disable PT on another cpu", __func__));
 
 	cpu = &pt_pcpu[cpu_id];
+	if (!pt_cpu_owned(ctx, cpu_id)) {
+		CPU_CLR_ATOMIC(cpu_id, &ctx->cpu_map);
+		return;
+	}
 
 	dprintf("%s: waiting for cpu %d to exit interrupt handler\n", __func__,
 	    cpu_id);
@@ -744,28 +779,11 @@ pt_backend_enable_smp(struct hwt_context *ctx)
 static int
 pt_backend_disable_smp(struct hwt_context *ctx)
 {
-	struct pt_cpu *cpu;
 
-	dprintf("%s\n", __func__);
-	if (ctx->mode == HWT_MODE_CPU &&
-	    atomic_swap_32(&cpu_mode_ctr, 0) == 0)
-		return (-1);
-
-	if (CPU_EMPTY(&ctx->cpu_map)) {
-		dprintf("%s: empty cpu map\n", __func__);
-		return (-1);
-	}
-	CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
-		cpu = &pt_pcpu[cpu_id];
-		dprintf("%s: waiting for cpu %d to exit interrupt handler\n",
-		    __func__, cpu_id);
-		pt_cpu_set_state(cpu_id, PT_INACTIVE);
-		/* Wait for any in-flight ToPA PMI handler to finish. */
-		while (atomic_load_acq_int(&cpu->in_pcint_handler) != 0)
-			cpu_spinwait();
-	}
-	smp_rendezvous_cpus(ctx->cpu_map, NULL, pt_cpu_stop, NULL, NULL);
-
+	/* The mutable CPU map is not a safe snapshot during a handoff. */
+	smp_rendezvous(NULL, pt_cpu_stop_clean, NULL, ctx);
+	if (ctx->mode == HWT_MODE_CPU)
+		atomic_store_rel_int(&cpu_mode_ctr, 0);
 	return (0);
 }
 
@@ -906,18 +924,22 @@ pt_backend_free_thread(struct hwt_thread *thr)
  * stable, then read the exact final buffer position.
  */
 static void
-pt_cpu_stop_clean(void *dummy)
+pt_cpu_stop_clean(void *arg)
 {
+	struct hwt_context *owner;
 	struct pt_cpu *cpu;
 	struct pt_ctx *ctx;
 	uint64_t reg;
 	uint64_t offset;
 
+	owner = arg;
 	cpu = &pt_pcpu[curcpu];
-	ctx = cpu->ctx;
-	if (ctx == NULL)
+	if (!pt_cpu_owned(owner, curcpu))
 		return;
+	ctx = cpu->ctx;
 
+	/* A local NMI cannot be in flight while this callback is running. */
+	pt_cpu_set_state(curcpu, PT_INACTIVE);
 	/* Clear TraceEn — PT stops immediately. */
 	reg = rdmsr(MSR_IA32_RTIT_CTL);
 	if (reg & RTIT_CTL_TRACEEN)
@@ -929,7 +951,9 @@ pt_cpu_stop_clean(void *dummy)
 	offset += (reg >> 32);
 	atomic_store_rel_64(&ctx->buf.offset, offset);
 
-	pt_cpu_set_state(curcpu, PT_INACTIVE);
+	if (owner->mode == HWT_MODE_THREAD)
+		CPU_CLR_ATOMIC(curcpu, &owner->cpu_map);
+	cpu->ctx = NULL;
 }
 
 /*
@@ -941,20 +965,11 @@ pt_cpu_stop_clean(void *dummy)
 static void
 pt_backend_stop_op(struct hwt_context *ctx)
 {
-	struct pt_cpu *cpu;
-	int cpu_id;
 
-	if (CPU_EMPTY(&ctx->cpu_map))
-		return;
-
-	CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
-		cpu = &pt_pcpu[cpu_id];
-		/* Wait for any in-flight ToPA PMI handler to finish. */
-		while (atomic_load_acq_int(&cpu->in_pcint_handler) != 0)
-			cpu_spinwait();
-	}
-	smp_rendezvous_cpus(ctx->cpu_map, NULL, pt_cpu_stop_clean,
-	    NULL, NULL);
+	/* Check each CPU locally; its active context can change at a switch. */
+	smp_rendezvous(NULL, pt_cpu_stop_clean, NULL, ctx);
+	if (ctx->mode == HWT_MODE_CPU)
+		atomic_store_rel_int(&cpu_mode_ctr, 0);
 }
 
 static void
