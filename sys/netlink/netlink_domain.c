@@ -398,7 +398,8 @@ nl_attach(struct socket *so, int proto, struct thread *td)
 	so->so_pcb = nlp;
 	nlp->nl_socket = so;
 	nlp->nl_proto = proto;
-	nlp->nl_process_id = curproc->p_pid;
+	/* Honor sockets intentionally created without a visible creator PID. */
+	nlp->nl_process_id = so->so_cpid;
 	nlp->nl_linux = is_linux;
 	nlp->nl_unconstrained_vnet = !jailed_without_vnet(so->so_cred);
 	nlp->nl_need_thread_setup = true;

@@ -653,6 +653,7 @@ SYSCTL_U64(_security_oes_gate, OID_AUTO, reconciles, CTLFLAG_RD,
 /* Forward declarations for socket helpers */
 static void oes_fill_sockaddr(oes_sockaddr_t *esa, const struct sockaddr *sa);
 static void oes_fill_socket_info(oes_socket_t *es, struct socket *so);
+static int oes_socket_jid(struct ucred *target);
 
 static __inline uint64_t
 oes_generate_exec_id(void)
@@ -4026,6 +4027,8 @@ oes_generate_vnode_event(oes_event_type_t event,
 			    info->socket_type;
 			ep->ep_msg.em_event_data.socket_create.protocol =
 			    info->socket_protocol;
+			ep->ep_msg.em_event_data.socket_create.jid =
+			    oes_socket_jid(cred);
 			break;
 		case OES_EVENT_NOTIFY_SOCKET_ACCEPT:
 			oes_fill_socket_info(
@@ -5628,13 +5631,29 @@ oes_fill_sockaddr(oes_sockaddr_t *esa, const struct sockaddr *sa)
 	}
 }
 
+/* A hidden jail must not be exposed through a passed socket's credential. */
+static int
+oes_socket_jid(struct ucred *target)
+{
+	struct ucred *subject;
+
+	subject = curthread->td_ucred;
+	if (subject == NULL || target == NULL || prison_check(subject, target) != 0)
+		return (OES_SOCKET_JID_HIDDEN);
+	if (subject->cr_prison == target->cr_prison)
+		return (0);
+	return (target->cr_prison->pr_id);
+}
+
 static void
 oes_fill_socket_info(oes_socket_t *es, struct socket *so)
 {
 	memset(es, 0, sizeof(*es));
+	es->es_jid = OES_SOCKET_JID_HIDDEN;
 
 	if (so == NULL)
 		return;
+	es->es_jid = oes_socket_jid(so->so_cred);
 
 	/*
 	 * Sockets should always have so_proto set, but check defensively

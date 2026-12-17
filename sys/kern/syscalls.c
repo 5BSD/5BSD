@@ -1043,7 +1043,7 @@ const char *syscallnames[] = {
 	"mount_anon",			/* 1035 = mount_anon */
 	"#1036",			/* 1036 = reserved for local use */
 	"#1037",			/* 1037 = reserved for local use */
-	"#1038",			/* 1038 = reserved for local use */
+	"jail_socket",			/* 1038 = jail_socket */
 	"#1039",			/* 1039 = reserved for local use */
 	"rdom_join",			/* 1040 = rdom_join */
 };

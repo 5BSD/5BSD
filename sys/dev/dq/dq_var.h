@@ -1187,7 +1187,8 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_EXEC_HOLD		10
 #define	DQ_FI_FOLLOW		11
 #define	DQ_FI_DEST		12
-#define	DQ_FI_NHOLDS		13
+#define	DQ_FI_JAIL_SOCKET	13
+#define	DQ_FI_NHOLDS		14
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

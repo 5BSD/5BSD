@@ -20,6 +20,7 @@
 #include <sys/procdesc.h>
 #include <sys/rdom.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/ucred.h>
@@ -2629,6 +2630,176 @@ ATF_TC_BODY(jte11b_movers_more, tc)
 	dqt_fini(&b.c);
 }
 
+struct jt_socket_result {
+	pid_t pid;
+	int error;
+};
+
+struct jt_socket_attach_args {
+	int jd;
+	int queue;
+};
+
+static void
+child_jail_socket(void *arg, void *result)
+{
+	struct jt_socket_result *r = result;
+	int fd, jfd;
+
+	jfd = *(int *)arg;
+	r->pid = getpid();
+	fd = jail_socket(jfd, AF_INET, SOCK_DGRAM, 0);
+	r->error = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+}
+
+/* A prospective attachment cannot retain the controller's queue fd. */
+static void
+child_jail_socket_attach(void *arg, void *result)
+{
+	struct jt_socket_attach_args *a = arg;
+
+	close(a->queue);
+	child_jail_socket(&a->jd, result);
+}
+
+JT_TC(jail_socket_binding,
+    "jail_socket obeys dq jail binding and consults an attached caller")
+ATF_TC_BODY(jail_socket_binding, tc)
+{
+	struct jt_int vnet[] = { { "vnet", JAIL_SYS_NEW }, { NULL, 0 } };
+	struct jt_socket_result r;
+	struct dqt_resolve_seen seen;
+	struct bound b;
+	int i, matches, n, other, other_jid, s;
+
+	dqt_require_plane();
+	bound_init(&b, "dqjt_socket_bound", 0, vnet);
+	other_jid = jt_create("dqjt_socket_unbound", JAIL_GET_DESC, &other, vnet);
+	ATF_REQUIRE(other_jid > 0);
+	/* The queue-owning controller cannot take a jail socket. */
+	s = jail_socket(b.jd, AF_INET, SOCK_DGRAM, 0);
+	ATF_CHECK_EQ(-1, s);
+	ATF_CHECK_EQ(EPERM, errno);
+	if (s >= 0)
+		close(s);
+	/* A non-owner outside the binding cannot use its jail. */
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_jail_socket, &b.jd, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.error);
+	/* An attached caller cannot use an unbound jail. */
+	memset(&r, 0, sizeof(r));
+	dqt_attach_run(&b.c, child_jail_socket, &other, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.error);
+	/* The same binding is allowed and sees a socket consultation. */
+	memset(&r, 0, sizeof(r));
+	dqt_attach_run(&b.c, child_jail_socket, &b.jd, &r, sizeof(r));
+	ATF_REQUIRE_EQ_MSG(0, r.error, "jail_socket: %s", strerror(r.error));
+	matches = 0;
+	dqt_lock(&b.c);
+	n = b.c.nrs;
+	dqt_unlock(&b.c);
+	for (i = 0; i < n; i++) {
+		dqt_resolve_at(&b.c, i, &seen);
+		if (seen.pid == r.pid && seen.op == DQ_ROP_SOCKET &&
+		    seen.syscall == SYS_jail_socket) {
+			matches++;
+			ATF_CHECK_EQ(AF_INET, seen.domain);
+			ATF_CHECK_EQ(SOCK_DGRAM, seen.type);
+		}
+	}
+	ATF_CHECK_EQ(1, matches);
+	close(other);
+	close(b.jd);
+	dqt_fini(&b.c);
+}
+
+ATF_TC_WITH_CLEANUP(jail_socket_bind_race);
+JT_TC_HEAD(jail_socket_bind_race,
+    "jail_socket reservation orders socket creation against jail binding")
+ATF_TC_CLEANUP(jail_socket_bind_race, tc)
+{
+	/* Release parked kernel threads even when the test fails. */
+	dqt_hooks_cleanup();
+	jt_cleanup();
+}
+ATF_TC_BODY(jail_socket_bind_race, tc)
+{
+	struct jt_int vnet[] = { { "vnet", JAIL_SYS_NEW }, { NULL, 0 } };
+	struct jt_socket_result r;
+	struct jt_socket_attach_args a;
+	struct dqt_child ch;
+	struct dqt_ctl c;
+	int jd, jid, pd, point;
+
+	dqt_require_plane();
+	dqt_require_fault_knob(DQT_HOOK_JAIL_SOCKET);
+	(void)jt_create("dqjt_sockrace1", JAIL_GET_DESC, &jd, vnet);
+	dqt_init(&c);
+	dqt_hook_arm(DQT_HOOK_JAIL_SOCKET, 1);
+	dqt_spawn(&ch, child_jail_socket, &jd);
+	ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_JAIL_SOCKET, 1, 20000));
+	ATF_REQUIRE_EQ(0, jt_bind(c.q, jd, -1, 0, &jid, NULL));
+	dqt_hook_release(DQT_HOOK_JAIL_SOCKET);
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.error);
+	close(jd);
+	dqt_fini(&c);
+
+	(void)jt_create("dqjt_sockrace2", JAIL_GET_DESC, &jd, vnet);
+	dqt_init(&c);
+	dqt_hook_arm(DQT_HOOK_JAIL_SOCKET, 2);
+	dqt_spawn(&ch, child_jail_socket, &jd);
+	ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_JAIL_SOCKET, 1, 20000));
+	ATF_CHECK_EQ(EBUSY, jt_bind(c.q, jd, -1, 0, &jid, NULL));
+	dqt_hook_release(DQT_HOOK_JAIL_SOCKET);
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	ATF_REQUIRE_EQ(0, r.error);
+	ATF_CHECK_EQ(0, jt_bind(c.q, jd, -1, 0, &jid, NULL));
+	close(jd);
+	dqt_fini(&c);
+
+	/* A reserved creation precedes forced removal; its VNET stays pinned. */
+	jid = jt_create("dqjt_sockrace3", JAIL_GET_DESC, &jd, vnet);
+	dqt_hook_arm(DQT_HOOK_JAIL_SOCKET, 2);
+	dqt_spawn(&ch, child_jail_socket, &jd);
+	ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_JAIL_SOCKET, 1, 20000));
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	dqt_hook_release(DQT_HOOK_JAIL_SOCKET);
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_EQ(0, r.error);
+	close(jd);
+
+	/* Attachment before the final check refuses an unbound target; after
+	 * reservation it is ordered after the already-admitted creation. */
+	for (point = 1; point <= 2; point++) {
+		jid = jt_create(point == 1 ? "dqjt_sockattach1" :
+		    "dqjt_sockattach2", JAIL_GET_DESC, &jd, vnet);
+		ATF_REQUIRE(jid > 0);
+		dqt_init(&c);
+		a.jd = jd;
+		a.queue = c.q;
+		dqt_hook_arm(DQT_HOOK_JAIL_SOCKET, point);
+		dqt_spawn(&ch, child_jail_socket_attach, &a);
+		ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_JAIL_SOCKET, 1, 20000));
+		pd = pdopenpid(ch.pid, PD_DAEMON);
+		ATF_REQUIRE_MSG(pd >= 0, "pdopenpid: %s", strerror(errno));
+		ATF_REQUIRE_MSG(dq_attach(c.q, pd) == 0, "attach: %s",
+		    strerror(errno));
+		close(pd);
+		dqt_hook_release(DQT_HOOK_JAIL_SOCKET);
+		memset(&r, 0, sizeof(r));
+		dqt_collect(&ch, &r, sizeof(r));
+		ATF_CHECK_EQ(point == 1 ? EPERM : 0, r.error);
+		close(jd);
+		dqt_fini(&c);
+	}
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2664,5 +2835,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jtr5_jailed_names);
 	ATF_TP_ADD_TC(tp, jtr7_bind_announces);
 	ATF_TP_ADD_TC(tp, jtj4_jail_conf_start);
+	ATF_TP_ADD_TC(tp, jail_socket_binding);
+	ATF_TP_ADD_TC(tp, jail_socket_bind_race);
 	return (atf_no_error());
 }

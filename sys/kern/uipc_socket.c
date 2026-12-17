@@ -1091,8 +1091,17 @@ int
 socreate_find(int dom, int type, int proto, struct thread *td,
     struct protosw **prpp)
 {
+	return (socreate_find_flags(dom, type, proto, td, 0, prpp));
+}
+
+/* SOCREATE_F_NOCAPMODE is for callers with an explicit stack authority. */
+int
+socreate_find_flags(int dom, int type, int proto, struct thread *td,
+    u_int flags, struct protosw **prpp)
+{
 	struct protosw *prp;
 
+	MPASS((flags & ~SOCREATE_F_NOCAPMODE) == 0);
 	prp = pffindproto(dom, type, proto);
 	if (prp == NULL) {
 		/* No support for domain. */
@@ -1106,7 +1115,8 @@ socreate_find(int dom, int type, int proto, struct thread *td,
 
 	MPASS(prp->pr_attach);
 
-	if ((prp->pr_flags & PR_CAPATTACH) == 0) {
+	if ((flags & SOCREATE_F_NOCAPMODE) == 0 &&
+	    (prp->pr_flags & PR_CAPATTACH) == 0) {
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_PROTO, &proto);
 		if (IN_CAPABILITY_MODE(td))
@@ -1121,6 +1131,23 @@ int
 socreate_proto(struct protosw *prp, int dom, struct socket **aso, int type,
     int proto, struct ucred *cred, struct thread *td)
 {
+	u_int fibnum;
+
+	fibnum = 0;
+	if (prp->pr_domain->dom_family == PF_INET ||
+	    prp->pr_domain->dom_family == PF_INET6 ||
+	    prp->pr_domain->dom_family == PF_ROUTE)
+		fibnum = td->td_proc->p_fibnum;
+	/* dq-ledger: wrapper (forward the already checked socket request) */
+	return (socreate_proto_fib(prp, dom, aso, type, proto, cred, td,
+	    fibnum, td != NULL ? td->td_proc->p_pid : 0));
+}
+
+/* As socreate_proto, with an explicit FIB and creator PID. */
+int
+socreate_proto_fib(struct protosw *prp, int dom, struct socket **aso, int type,
+    int proto, struct ucred *cred, struct thread *td, u_int fibnum, pid_t cpid)
+{
 	struct socket *so;
 	int error;
 
@@ -1130,11 +1157,11 @@ socreate_proto(struct protosw *prp, int dom, struct socket **aso, int type,
 
 	so->so_type = type;
 	so->so_cred = crhold(cred);
-	so->so_cpid = td != NULL ? td->td_proc->p_pid : 0;
+	so->so_cpid = cpid;
 	if ((prp->pr_domain->dom_family == PF_INET) ||
 	    (prp->pr_domain->dom_family == PF_INET6) ||
 	    (prp->pr_domain->dom_family == PF_ROUTE))
-		so->so_fibnum = td->td_proc->p_fibnum;
+		so->so_fibnum = fibnum;
 	else
 		so->so_fibnum = 0;
 	so->so_proto = prp;

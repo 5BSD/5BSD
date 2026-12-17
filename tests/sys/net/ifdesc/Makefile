@@ -14,6 +14,7 @@ ATF_TESTS_C+=	ifdesc_netlink_test
 ATF_TESTS_C+=	ifdesc_dtrace_test
 # A held socket keeps its removed VNET and loaned interface alive.
 ATF_TESTS_C+=	vnet_lifetime_test
+ATF_TESTS_C+=	jail_socket_test
 
 LIBADD+=	jail
 

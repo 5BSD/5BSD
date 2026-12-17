@@ -33,6 +33,12 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	MAC policy module with the kernel.  Out-of-tree policies built for
 	version 36 no longer load.
 
+20261217:
+	jail_socket(2) adds CAP_JAIL_SOCKET at the former CAP_UNUSED1_46
+	and widens CAP_ALL1.  Rebuild world with the kernel; programs that
+	statically link the old Capsicum rights implementation must also be
+	rebuilt because it rejects the new right.
+
 20261210:
 	Processes are members of resource domains (rdom(4)): new system call
 	rdom_join(2) (1040), new kinfo_proc field ki_rdom (the last spare long

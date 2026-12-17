@@ -227,10 +227,104 @@ ATF_TC_BODY(capmode_netlink_socket, tc)
 	ATF_CHECK_EQ(IFD_MTU, r->val[1]);
 }
 
+struct jsnl_arg {
+	struct ifd_res *r;
+	int jfd;
+};
+
+static int
+jsnl_actor(void *arg)
+{
+	struct jsnl_arg *a = arg;
+	struct ifd_res *r = a->r;
+	struct snl_state ss;
+	socklen_t len;
+	int fd, fib;
+
+	if (!snl_init(&ss, NETLINK_ROUTE)) {
+		r->err[3] = errno != 0 ? errno : EIO;
+		return (0);
+	}
+	r->err[3] = 0;
+	r->err[4] = IFD_ERR(cap_enter());
+	if (r->err[4] != 0)
+		return (0);
+	fd = jail_socket(a->jfd, AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+	r->err[5] = fd < 0 ? errno : 0;
+	if (fd < 0)
+		return (0);
+	fib = -1;
+	len = sizeof(fib);
+	r->err[6] = IFD_ERR(getsockopt(fd, SOL_SOCKET, SO_FIB, &fib, &len));
+	r->val[2] = fib;
+	if (dup2(fd, ss.fd) != ss.fd) {
+		r->err[7] = errno;
+		close(fd);
+		return (0);
+	}
+	close(fd);
+	r->err[7] = 0;
+	r->err[8] = c6_newlink(&ss, r->val[0]);
+	snl_free(&ss);
+	return (0);
+}
+
+static int
+jsnl_read_mtu(void *arg)
+{
+	struct jsnl_arg *a = arg;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s < 0)
+		return (errno);
+	a->r->err[9] = ifd_getmtu(s, a->r->name[0], &a->r->val[3]);
+	close(s);
+	return (0);
+}
+
+IFD_TC(jail_socket_netlink,
+    "A capability-mode jail socket configures only the target VNET");
+ATF_TC_BODY(jail_socket_netlink, tc)
+{
+	struct c6_arg create;
+	struct jsnl_arg a;
+	struct iovec iov[4];
+	char name[MAXHOSTNAMELEN], host_ifname[IFNAMSIZ];
+	int jid;
+
+	jid = ifd_jail(NULL, "jsnl", 0, name, sizeof(name));
+	a.r = ifd_res_new();
+	create.r = a.r;
+	ifd_run(jid, c6_create, &create);
+	ATF_REQUIRE_EQ(0, a.r->err[0]);
+	ATF_REQUIRE_EQ(0, a.r->err[1]);
+	ATF_REQUIRE_EQ(0, a.r->err[2]);
+	ATF_REQUIRE(a.r->val[1] != IFD_MTU);
+	ATF_CHECK(if_indextoname(a.r->val[0], host_ifname) == NULL);
+	a.jfd = -1;
+	iov[0] = (struct iovec){ __DECONST(char *, "name"), sizeof("name") };
+	iov[1] = (struct iovec){ name, strlen(name) + 1 };
+	iov[2] = (struct iovec){ __DECONST(char *, "desc"), sizeof("desc") };
+	iov[3] = (struct iovec){ &a.jfd, sizeof(a.jfd) };
+	ATF_REQUIRE(jail_get(iov, nitems(iov), JAIL_GET_DESC) >= 0);
+	ATF_REQUIRE(a.jfd >= 0);
+	ifd_run(0, jsnl_actor, &a);
+	for (int i = 3; i <= 8; i++)
+		ATF_REQUIRE_EQ_MSG(0, a.r->err[i], "step %d: %s", i,
+		    strerror(a.r->err[i]));
+	ATF_CHECK_EQ(0, a.r->val[2]);
+	ifd_run(jid, jsnl_read_mtu, &a);
+	ATF_CHECK_EQ(0, a.r->err[9]);
+	ATF_CHECK_EQ(IFD_MTU, a.r->val[3]);
+	close(a.jfd);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, id0_6_netlink_creator_privilege);
 	ATF_TP_ADD_TC(tp, capmode_netlink_socket);
+	ATF_TP_ADD_TC(tp, jail_socket_netlink);
 	return (atf_no_error());
 }

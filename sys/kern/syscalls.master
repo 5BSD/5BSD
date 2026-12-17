@@ -3550,7 +3550,16 @@
 		    int flags
 		);
 	}
-1036-1039	AUE_NULL	RESERVED
+1036-1037	AUE_NULL	RESERVED
+1038	AUE_JAIL_SOCKET	STD|CAPENABLED {
+		int jail_socket(
+		    int jfd,
+		    int domain,
+		    int type,
+		    int protocol
+		);
+	}
+1039	AUE_NULL	RESERVED
 1040	AUE_RDOM_JOIN	STD|CAPENABLED {
 		int rdom_join(
 		    int fd

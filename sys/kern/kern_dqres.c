@@ -5099,6 +5099,50 @@ dqres_jail_bind(struct thread *td, struct dqres_binding *b,
 }
 
 /*
+ * A jail_socket grants network presence without attaching the process.
+ * A bound jail accepts only a caller already attached to that binding;
+ * unlike jail entry, this operation never attaches an outside caller.
+ * allprison_lock keeps the jail record stable across this check.
+ */
+int
+dqres_jail_socket_check(struct prison *pr, struct thread *td)
+{
+	struct dqres_jail *dj;
+	struct dqres *dr;
+	struct proc *p;
+	struct pwddesc *pdp;
+	bool attached, same;
+
+	sx_assert(&allprison_lock, SX_LOCKED);
+	p = td->td_proc;
+	if ((p->p_flag2 & P2_DQOWNER) != 0)
+		return (dqres_jail_refuse(td, pr, DQRES_JE_OWNER));
+	dj = dqres_jail_get(pr);
+	pdp = p->p_pd;
+	PWDDESC_XLOCK(pdp);
+	dr = pdp->pd_dqres;
+	attached = dr != NULL;
+	same = attached && dj != NULL && dj->dj_binding != NULL &&
+	    dr->dr_binding == dj->dj_binding;
+	PWDDESC_XUNLOCK(pdp);
+	if (dj == NULL || dj->dj_binding == NULL) {
+		if (attached)
+			return (EPERM);
+		if (dj != NULL && (dj->dj_flags & DJ_SUPERVISED) != 0)
+			return (dqres_jail_refuse(td, pr, DQRES_JE_CLOSED));
+		return (0);
+	}
+	if (dqres_jail_dead(dj))
+		return (dqres_jail_refuse(td, pr, DQRES_JE_DEAD));
+	if (!same)
+		return (dqres_jail_refuse(td, pr, DQRES_JE_OTHER));
+	if (pr != td->td_ucred->cr_prison &&
+	    !prison_ischild(td->td_ucred->cr_prison, pr))
+		return (dqres_jail_refuse(td, pr, DQRES_JE_MOVE));
+	return (0);
+}
+
+/*
  * Jail entry, first part (JS-D7, JS-D8, 3.8), from do_jail_attach with
  * allprison_lock held and the entry's user reference taken (so the record
  * cannot change before the install).  An unbound jail: an attached

@@ -49,7 +49,8 @@
 #   SYSCALL  file function callee class       a marked kern_*() entry
 #                                             called with UIO_SYSSPACE
 #   SOCKET   file function callee class       a call of socreate,
-#                                             socreate_proto or sopeeloff
+#                                             socreate_proto,
+#                                             socreate_proto_fib or sopeeloff
 #
 # User-space coverage is proved by pointer and slot:
 #   slotN		the NDINIT's pointer is the pointer slot N declares,
@@ -83,6 +84,8 @@
 # classified, or the build fails (UNCLASSIFIED):
 #   CONSULT		dqres_consult_socket is called earlier in the same
 #			function (socket(2), socketpair(2))
+#   WRAPPER:REASON	prechecked socreate_proto wrapper forwarding to its
+#			FIB-taking implementation
 #   DERIVED:REASON	"dq-ledger: derived (REASON)", accepted only for
 #			sopeeloff: a socket split off one the process made
 #   KERNEL:REASON	"dq-ledger: kernel (REASON)": a socket the kernel
@@ -137,7 +140,7 @@ scan_sockets()
 	cd "$1"
 	# shellcheck disable=SC2086
 	find $DQ_LEDGER_SOCK_DIRS -name '*.c' 2>/dev/null | LC_ALL=C sort |
-	    xargs grep -lE '(socreate|socreate_proto|sopeeloff)\(' |
+	    xargs grep -lE '(socreate|socreate_proto|socreate_proto_fib|sopeeloff)\(' |
 	    while read -r f; do
 		awk -v file="$f" '
 		function annot(    s) {
@@ -159,13 +162,19 @@ scan_sockets()
 		}
 		code ~ /^[ \t]*(\*|\/\*|\/\/)/ { code = "" }
 		code ~ /dqres_consult_socket\(/ { consulted = 1 }
-		code ~ /(^|[^A-Za-z0-9_])(socreate|socreate_proto|sopeeloff)\(/ &&
-		    code !~ /^(socreate|socreate_proto|sopeeloff)\(/ {
-			match(code, /(socreate_proto|socreate|sopeeloff)\(/)
+		code ~ /(^|[^A-Za-z0-9_])(socreate|socreate_proto|socreate_proto_fib|sopeeloff)\(/ &&
+		    code !~ /^(socreate|socreate_proto|socreate_proto_fib|sopeeloff)\(/ {
+			match(code, /(socreate_proto_fib|socreate_proto|socreate|sopeeloff)\(/)
 			callee = substr(code, RSTART, RLENGTH - 1)
 			a = annot()
 			if (consulted)
 				c = "CONSULT"
+			else if (a ~ /^wrapper \(.*\)$/ &&
+			    file == "kern/uipc_socket.c" && fn == "socreate_proto" &&
+			    callee == "socreate_proto_fib") {
+				sub(/^wrapper \(/, "", a); sub(/\)$/, "", a)
+				c = "WRAPPER:" a
+			}
 			else if (a ~ /^derived \(.*\)$/ && callee == "sopeeloff") {
 				sub(/^derived \(/, "", a); sub(/\)$/, "", a)
 				c = "DERIVED:" a

@@ -3587,7 +3587,18 @@ and
 the socket ignores it and
 .Dv SO_PROTOCOL
 reports 0.
-The event is posted after the MAC check, the protocol lookup, the
+.Xr jail_socket 2
+posts a
+.Dv DQ_ROP_SOCKET
+event for an attached caller after the jail descriptor, jail-entry policy,
+MAC, protocol and target-jail address-family checks.
+Its event contains domain, type and protocol, but not the target jail ID.
+The jail-entry check separately enforces the binding policy.
+.Pp
+.Xr socket 2
+and
+.Xr socketpair 2
+post their events after the MAC check, the protocol lookup, the
 capability-mode test and the jail's address-family test, which fail with
 no event, and before any descriptor is allocated: a refused socket
 leaves nothing behind.

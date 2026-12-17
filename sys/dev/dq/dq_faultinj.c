@@ -633,6 +633,8 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 					  .fh_maxpoint = 3 },
 	[DQ_FI_DEST] =			{ .fh_wmesg = "dqfidst",
 					  .fh_maxpoint = 1 },
+	[DQ_FI_JAIL_SOCKET] =		{ .fh_wmesg = "dqfijs",
+					  .fh_maxpoint = 2 },
 };
 
 void
@@ -881,6 +883,27 @@ dq_faultinj_follow_park(u_int point)
 {
 
 	dq_faultinj_pause_at(DQ_FI_FOLLOW, point);
+}
+
+/* Test-only windows before the final binding check and after reservation. */
+SYSCTL_PROC(_debug_dq, OID_AUTO, jail_socket_park,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_JAIL_SOCKET,
+    dq_faultinj_hold_arm_sysctl, "IU",
+    "Test kernel only: park jail_socket before check (1) or after reserve (2)");
+SYSCTL_PROC(_debug_dq, OID_AUTO, jail_socket_park_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, DQ_FI_JAIL_SOCKET,
+    dq_faultinj_hold_wait_sysctl, "S",
+    "Test kernel only: wait for parked jail_socket operations");
+SYSCTL_PROC(_debug_dq, OID_AUTO, jail_socket_park_release,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_JAIL_SOCKET,
+    dq_faultinj_hold_release_sysctl, "IU",
+    "Test kernel only: release parked jail_socket operations");
+
+void
+dq_faultinj_jail_socket_park(u_int point)
+{
+
+	dq_faultinj_pause_at(DQ_FI_JAIL_SOCKET, point);
 }
 
 /*

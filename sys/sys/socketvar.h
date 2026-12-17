@@ -517,8 +517,14 @@ int	socreate(int dom, struct socket **aso, int type, int proto,
 	    struct ucred *cred, struct thread *td);
 int	socreate_find(int dom, int type, int proto, struct thread *td,
 	    struct protosw **prpp);
+#define	SOCREATE_F_NOCAPMODE	0x01
+int	socreate_find_flags(int dom, int type, int proto, struct thread *td,
+	    u_int flags, struct protosw **prpp);
 int	socreate_proto(struct protosw *prp, int dom, struct socket **aso,
 	    int type, int proto, struct ucred *cred, struct thread *td);
+int	socreate_proto_fib(struct protosw *prp, int dom, struct socket **aso,
+	    int type, int proto, struct ucred *cred, struct thread *td,
+	    u_int fibnum, pid_t cpid);
 int	sodisconnect(struct socket *so);
 void	sodtor_set(struct socket *, so_dtor_t *);
 struct	sockaddr *sodupsockaddr(const struct sockaddr *sa, int mflags);

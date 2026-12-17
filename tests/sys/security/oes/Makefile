@@ -78,6 +78,7 @@ PLAIN_TESTS_C=	\
 	test_kldunload_event \
 	test_signal_events \
 	test_socket_events \
+	test_jail_socket_events \
 	test_extattr_acl_events \
 	test_mmap_mprotect_events \
 	test_chdir_chroot_events \

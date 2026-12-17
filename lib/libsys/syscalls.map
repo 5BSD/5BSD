@@ -903,6 +903,8 @@ FBSDprivate_1.0 {
 	__sys_cap_clofork_get;
 	_mount_anon;
 	__sys_mount_anon;
+	_jail_socket;
+	__sys_jail_socket;
 	_rdom_join;
 	__sys_rdom_join;
 };

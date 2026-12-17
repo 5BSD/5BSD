@@ -1086,7 +1086,7 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(mount_anon_args), .sy_call = (sy_call_t *)sys_mount_anon, .sy_auevent = AUE_MOUNT_ANON, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1035 = mount_anon */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1036 = reserved for local use */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1037 = reserved for local use */
-	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1038 = reserved for local use */
+	{ .sy_narg = AS(jail_socket_args), .sy_call = (sy_call_t *)sys_jail_socket, .sy_auevent = AUE_JAIL_SOCKET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1038 = jail_socket */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1039 = reserved for local use */
 	{ .sy_narg = AS(rdom_join_args), .sy_call = (sy_call_t *)sys_rdom_join, .sy_auevent = AUE_RDOM_JOIN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1040 = rdom_join */
 };

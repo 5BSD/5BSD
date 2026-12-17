@@ -3883,6 +3883,16 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 5;
 		break;
 	}
+	/* jail_socket */
+	case 1038: {
+		struct jail_socket_args *p = params;
+		iarg[a++] = p->jfd; /* int */
+		iarg[a++] = p->domain; /* int */
+		iarg[a++] = p->type; /* int */
+		iarg[a++] = p->protocol; /* int */
+		*n_args = 4;
+		break;
+	}
 	/* rdom_join */
 	case 1040: {
 		struct rdom_join_args *p = params;
@@ -10410,6 +10420,25 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* jail_socket */
+	case 1038:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		case 2:
+			p = "int";
+			break;
+		case 3:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
 	/* rdom_join */
 	case 1040:
 		switch (ndx) {
@@ -12637,6 +12666,11 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* mount_anon */
 	case 1035:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* jail_socket */
+	case 1038:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;

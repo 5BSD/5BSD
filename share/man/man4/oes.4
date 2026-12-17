@@ -449,6 +449,16 @@ credential changes, the file lifecycle
 .Pq open, close, create, unlink, rename, link ,
 memory mapping, extended attributes and ACLs, mounts, module load and unload,
 and socket and pipe operations.
+Socket event data identifies the jail of the socket credential in
+.Va es_jid
+or, for socket creation, in
+.Va jid .
+Zero means the subject's own jail; a positive value is a visible descendant
+jail ID, and
+.Dv OES_SOCKET_JID_HIDDEN
+means that the target jail is not visible to the subject or is unavailable.
+Jail-scoped event selection and mutes continue to match the subject's jail,
+not this informational field.
 File
 .Em close
 events are delivered via the

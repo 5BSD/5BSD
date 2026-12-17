@@ -481,5 +481,6 @@ SYSCALL_SYMBOLS = [
     "cap_cloexec_get",
     "cap_clofork_get",
     "mount_anon",
+    "jail_socket",
     "rdom_join",
 ]

@@ -591,11 +591,15 @@ typedef struct {
 } oes_sockaddr_t;
 
 /* Socket information */
+#define	OES_SOCKET_JID_HIDDEN	(-1)	/* target jail is not visible */
 typedef struct {
 	int		es_domain;	/* AF_INET, AF_INET6, AF_UNIX */
 	int		es_type;	/* SOCK_STREAM, SOCK_DGRAM, etc. */
 	int		es_protocol;	/* Protocol number */
-	int		es_pad;
+	union {
+		int	es_jid;	/* 0: subject's jail; otherwise target or hidden */
+		int	es_pad;	/* historical reserved field */
+	};
 } oes_socket_t;
 
 /* OES_EVENT_*_SOCKET_CONNECT / OES_EVENT_*_SOCKET_BIND */
@@ -649,7 +653,10 @@ typedef struct {
 	int		domain;		/* AF_INET, AF_INET6, AF_UNIX, etc. */
 	int		type;		/* SOCK_STREAM, SOCK_DGRAM, etc. */
 	int		protocol;	/* Protocol number */
-	int		pad;
+	union {
+		int	jid;	/* 0: subject's jail; otherwise target or hidden */
+		int	pad;	/* historical reserved field */
+	};
 } oes_event_socket_create_t;
 
 /*
