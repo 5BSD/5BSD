@@ -395,6 +395,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	unsigned long missing_before = 0, missing_after;
 	unsigned long unattributed_before = 0, unattributed_after;
 	bool unattributed_observed = false, unattributed_gap = false;
+	bool system_gap = false;
 
 	if (log_fd != NULL) *log_fd = -1;
 	while ((ch = getopt_long(argc, argv, "+ab:n:d:o:p:C:h", sample_longopts, NULL)) != -1) {
@@ -619,19 +620,23 @@ done:
 		if (sysctlbyname("kern.hwpmc.missing_thread_state", &missing_after,
 		    &size, NULL, 0) != 0 || size != sizeof(missing_after)) {
 			warnx("could not verify hwpmc thread-state loss counter");
+			system_gap = true;
 			rc = 1;
 		} else if (missing_after != missing_before) {
 			warnx("hwpmc skipped sampling intervals without thread state (system-wide)");
+			system_gap = true;
 			rc = 1;
 		}
 	}
 	if (stats) {
 		if (pmc_get_driver_stats(&after) != 0) {
 			warn("read final hwpmc loss counters");
+			system_gap = true;
 			rc = 1;
 		} else if (after.pm_intr_bufferfull != before.pm_intr_bufferfull ||
 		    after.pm_buffer_requests_failed != before.pm_buffer_requests_failed) {
 			warnx("hwpmc loss counters changed during capture (system-wide)");
+			system_gap = true;
 			rc = 1;
 		}
 	}
@@ -640,9 +645,11 @@ done:
 		if (sysctlbyname("kern.hwpmc.stats.overwrites", &overwrites_after,
 		    &size, NULL, 0) != 0 || size != sizeof(overwrites_after)) {
 			warnx("could not verify hwpmc overwritten-sample counter");
+			system_gap = true;
 			rc = 1;
 		} else if (overwrites_after != overwrites_before) {
 			warnx("hwpmc discarded deferred samples during capture (system-wide)");
+			system_gap = true;
 			rc = 1;
 		}
 	}
@@ -661,8 +668,10 @@ done:
 			rc = 1;
 		}
 	}
-	if (unattributed_gap && log_ready && sample_mark_unattributed_gap(fd) != 0) {
-		warn("could not record IBS coverage gap in %s", out);
+	if ((system_gap || unattributed_gap) && log_ready &&
+	    sample_mark_system_gap(fd, system_gap ? PMCLOG_GAP_SYSTEM_LOSS :
+	    PMCLOG_GAP_IBS_UNATTRIBUTED) != 0) {
+		warn("could not record system-wide coverage gap in %s", out);
 		rc = 1;
 	}
 	if (fd >= 0 && log_fd != NULL && log_ready) {

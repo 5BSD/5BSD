@@ -210,9 +210,12 @@ thread state was unavailable or a hardware completion was discarded during
 an IBS stop race.
 Duration and the number of missed samples are unknown.
 The record includes the PMC ID and a reason bit mask.
-For a system-wide unattributed IBS completion, the reason is
+For a system-wide unattributed or unverified IBS completion, the reason is
 .Dv PMCLOG_GAP_IBS_UNATTRIBUTED
-and the PMC ID is
+or the reason is
+.Dv PMCLOG_GAP_SYSTEM_LOSS
+for other system-wide loss counters that changed or could not be verified.
+In either case the PMC ID is
 .Dv PMC_ID_INVALID .
 .It Dv PMCLOG_TYPE_PCSAMPLE
 A record containing an instruction pointer sample.

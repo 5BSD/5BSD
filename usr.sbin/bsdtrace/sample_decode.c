@@ -789,16 +789,20 @@ sample_decode_fd(int fd, bool metadata, bool json)
 			memcpy(&gap, buf, sizeof(gap));
 			if (gap.pl_reasons == 0 ||
 			    (gap.pl_reasons & ~PMCLOG_GAP_KNOWN) != 0 ||
-			    ((gap.pl_reasons & PMCLOG_GAP_IBS_UNATTRIBUTED) != 0 &&
-			    (gap.pl_reasons != PMCLOG_GAP_IBS_UNATTRIBUTED ||
+			    ((gap.pl_reasons & (PMCLOG_GAP_IBS_UNATTRIBUTED | PMCLOG_GAP_SYSTEM_LOSS)) != 0 &&
+			    ((gap.pl_reasons != PMCLOG_GAP_IBS_UNATTRIBUTED &&
+			    gap.pl_reasons != PMCLOG_GAP_SYSTEM_LOSS) ||
 			    gap.pl_pmcid != PMC_ID_INVALID))) goto malformed;
-			reason = gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED ?
+			reason = gap.pl_reasons == PMCLOG_GAP_SYSTEM_LOSS ?
+			    "systemwide_loss_or_unverified" :
+			    gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED ?
 			    "ibs_unattributed_or_unverified_systemwide" :
 			    gap.pl_reasons == PMCLOG_GAP_THREAD_STATE ?
 			    "missing_thread_state" : gap.pl_reasons == PMCLOG_GAP_IBS_STOP ?
 			    "ibs_stop_race" : "missing_thread_state+ibs_stop_race";
 			gap_seen = true;
-			if (json && gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED)
+			if (json && (gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED ||
+			    gap.pl_reasons == PMCLOG_GAP_SYSTEM_LOSS))
 				printf("{\"type\":\"coverage_gap\",\"pmcid\":null,"
 				    "\"reason\":\"%s\",\"duration\":null,"
 				    "\"missed_samples\":null}\n", reason);
@@ -806,7 +810,8 @@ sample_decode_fd(int fd, bool metadata, bool json)
 				printf("{\"type\":\"coverage_gap\",\"pmcid\":%u,"
 				    "\"reason\":\"%s\",\"duration\":null,"
 				    "\"missed_samples\":null}\n", gap.pl_pmcid, reason);
-			else if (gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED)
+			else if ((gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED ||
+			    gap.pl_reasons == PMCLOG_GAP_SYSTEM_LOSS))
 				printf("COVERAGE GAP: system-wide reason=%s "
 				    "(duration and missed samples unknown)\n", reason);
 			else

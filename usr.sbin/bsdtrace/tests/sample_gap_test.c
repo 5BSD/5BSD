@@ -40,6 +40,7 @@ main(void)
 	struct pmclog_sample_gap gap;
 	struct stat st;
 	int fd;
+	uint32_t reason;
 
 	fd = mkstemp(path);
 	assert(fd >= 0);
@@ -47,28 +48,32 @@ main(void)
 	close_record.pl_header = (PMCLOG_HEADER_MAGIC << 24) |
 	    (PMCLOG_TYPE_CLOSELOG << 16) | sizeof(close_record);
 	close_record.pl_tsc = 123;
-	for (int scenario = 0; scenario < 4; scenario++) {
+	for (int scenario = 0; scenario < 5; scenario++) {
 		fail_write = scenario < 3 ? scenario : 0;
 		interrupt_write = scenario == 3;
+		reason = scenario == 4 ? PMCLOG_GAP_IBS_UNATTRIBUTED :
+		    PMCLOG_GAP_SYSTEM_LOSS;
 		assert(ftruncate(fd, 0) == 0);
 		assert(pwrite(fd, "data", 4, 0) == 4);
 		assert(pwrite(fd, &close_record, sizeof(close_record), 4) == sizeof(close_record));
 		write_calls = 0;
 		if (fail_write != 0) {
-			assert(sample_mark_unattributed_gap(fd) == -1);
+			assert(sample_mark_system_gap(fd, reason) == -1);
 			assert(errno == ENOSPC);
 			assert(fstat(fd, &st) == 0 && st.st_size == 4);
 			continue;
 		}
-		assert(sample_mark_unattributed_gap(fd) == 0);
+		assert(sample_mark_system_gap(fd, reason) == 0);
 		assert(pread(fd, &gap, sizeof(gap), 4) == sizeof(gap));
 		assert(PMCLOG_HEADER_TO_TYPE(gap.pl_header) == PMCLOG_TYPE_SAMPLE_GAP);
 		assert(gap.pl_pmcid == PMC_ID_INVALID);
-		assert(gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED);
+		assert(gap.pl_reasons == reason);
 		assert(gap.pl_tsc == close_record.pl_tsc);
 		assert(pread(fd, &got, sizeof(got), 4 + sizeof(gap)) == sizeof(got));
 		assert(got.pl_header == close_record.pl_header);
 	}
+	assert(sample_mark_system_gap(fd, PMCLOG_GAP_THREAD_STATE) == -1);
+	assert(errno == EINVAL);
 	assert(close(fd) == 0);
 	puts("Sample gap writer checks passed");
 	return (0);

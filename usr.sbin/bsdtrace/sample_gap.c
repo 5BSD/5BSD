@@ -12,7 +12,7 @@
 
 /* Insert the system-wide uncertainty before the terminal CLOSELOG record. */
 int
-sample_mark_unattributed_gap(int fd)
+sample_mark_system_gap(int fd, uint32_t reason)
 {
 	struct pmclog_header close_record;
 	struct pmclog_sample_gap gap;
@@ -22,6 +22,11 @@ sample_mark_unattributed_gap(int fd)
 	ssize_t count;
 	int saved;
 
+	if (reason != PMCLOG_GAP_IBS_UNATTRIBUTED &&
+	    reason != PMCLOG_GAP_SYSTEM_LOSS) {
+		errno = EINVAL;
+		return (-1);
+	}
 	end = lseek(fd, 0, SEEK_END);
 	if (end < 0)
 		return (-1);
@@ -54,7 +59,7 @@ sample_mark_unattributed_gap(int fd)
 	gap.pl_spare = close_record.pl_spare;
 	gap.pl_tsc = close_record.pl_tsc;
 	gap.pl_pmcid = PMC_ID_INVALID;
-	gap.pl_reasons = PMCLOG_GAP_IBS_UNATTRIBUTED;
+	gap.pl_reasons = reason;
 	p = (const char *)&gap;
 	for (n = 0; n < sizeof(gap); ) {
 		count = pwrite(fd, p + n, sizeof(gap) - n, tail + n);

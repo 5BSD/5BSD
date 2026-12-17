@@ -637,6 +637,8 @@ The sample decoder rejects malformed, truncated, unclosed, and empty logs.
 It reports drop notifications and exits unsuccessfully when they are present.
 Capture fails if system-wide hwpmc loss counters change or cannot be read;
 concurrent profilers may contribute to those counters.
+When the final counters change or cannot be verified, the saved stream
+records a system-wide coverage gap with no PMC ID.
 Tracked sample loss is also recorded in the saved stream as a drop notification.
 A missing thread-state interval and an IBS stop race with a pending hardware
 completion are recorded separately as coverage gaps; their duration and

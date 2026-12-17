@@ -18,7 +18,7 @@ static unsigned mock_lbr_cpu_depth = 16;
  (b) = mock_lbr_cpu_depth << 4; (c) = (d) = 0; (void)(sub); \
 } while (0)
 #endif
-#define sample_mark_unattributed_gap mock_sample_mark_unattributed_gap
+#define sample_mark_system_gap mock_sample_mark_system_gap
 #define sysctlbyname mock_sysctlbyname
 #define geteuid mock_geteuid
 #define sigaction mock_sigaction
@@ -57,11 +57,12 @@ static const char *fail_sysctl, *short_sysctl;
 static const char *override_sysctl;
 static unsigned override_value;
 static struct pmc_cpuinfo test_cpuinfo = { .pm_ncpu = 3 };
-static int missing_reads, missing_increment;
-static int stats_reads, stats_failure, overwrites_reads, overwrites_failure, overwrites_increment;
+static int missing_reads, missing_increment, missing_failure;
+static int stats_reads, stats_failure, stats_increment, overwrites_reads, overwrites_failure, overwrites_increment;
 static int unattributed_reads, unattributed_failure, unattributed_increment;
 static int gap_marks, gap_failure;
-int mock_sample_mark_unattributed_gap(int fd) { assert(fd == 10); gap_marks++; if (gap_failure) { errno = ENOSPC; return -1; } return 0; }
+static uint32_t gap_reason;
+int mock_sample_mark_system_gap(int fd, uint32_t reason) { assert(fd == 10); gap_marks++; gap_reason = reason; if (gap_failure) { errno = ENOSPC; return -1; } return 0; }
 static int expected_flags, expected_frequency, events, flush_error, drain_error, stopped, freed;
 static bool interrupt_capture;
 static bool fail_open, fail_close_log, fail_seek;
@@ -95,8 +96,9 @@ int mock_sysctlbyname(const char *name, void *out, size_t *size,
  }
  if (strcmp(name, "kern.hwpmc.missing_thread_state") == 0) {
   assert(*size == sizeof(unsigned long));
-  *(unsigned long *)out = 10 + (missing_increment && missing_reads > 0);
   missing_reads++;
+  if (missing_failure == missing_reads) { errno = EIO; return -1; }
+  *(unsigned long *)out = 10 + (missing_increment && missing_reads > 1);
   return 0;
  }
  assert(*size == sizeof(unsigned));
@@ -221,7 +223,10 @@ int mock_pmc_flush_logfile(void)
 { flushed++; if (flush_error) { errno = ENOSPC; return -1; } return 0; }
 int mock_pmc_get_driver_stats(struct pmc_driverstats *stats)
 { stats_reads++; if (stats_failure == stats_reads) { errno = EIO; return -1; }
- memset(stats, 0, sizeof(*stats)); return 0; }
+ memset(stats, 0, sizeof(*stats));
+ if (stats_reads > 1 && stats_increment == 1) stats->pm_intr_bufferfull++;
+ if (stats_reads > 1 && stats_increment == 2) stats->pm_buffer_requests_failed++;
+ return 0; }
 int main(void)
 {
 #if !defined(__amd64__)
@@ -378,20 +383,21 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 38; scenario++) {
+ for (int scenario = 0; scenario < 43; scenario++) {
   expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
   stats_failure = scenario == 24 ? 1 : scenario == 25 ? 2 : 0;
+  stats_increment = scenario == 39 || scenario == 41 || scenario == 42 ? 1 : scenario == 40 ? 2 : 0;
   overwrites_failure = scenario == 26 ? 1 : scenario == 27 ? 2 : 0;
   overwrites_increment = scenario == 28;
   unattributed_reads = gap_marks = 0;
   unattributed_failure = scenario == 34 ? 1 : scenario == 35 ? 2 : 0;
-  unattributed_increment = scenario == 36 || scenario == 37;
+  unattributed_increment = scenario == 36 || scenario == 37 || scenario == 41;
   gap_failure = scenario == 37;
   fail_open = scenario == 20; fail_close_log = scenario == 21;
   fail_seek = scenario == 22; closed_capture_fd = 0;
-  missing_reads = 0; missing_increment = scenario == 23;
+  missing_reads = 0; missing_increment = scenario == 23; missing_failure = scenario == 38 ? 2 : 0;
   events = stopped = freed = configured_mock = started_mock = flushed = reaped = closed_log = 0;
   summary_throttled = scenario == 18; summary_error = scenario == 19;
   flush_error = scenario == 3; drain_error = scenario == 4;
@@ -404,11 +410,12 @@ int main(void)
       scenario == 2 ? PMC_F_DESCENDANTS | PMC_F_LBR : scenario >= 10 && scenario < 14 ? PMC_F_LBR :
       scenario == 15 ? PMC_F_LBR : scenario == 17 ? PMC_F_DESCENDANTS :
       scenario == 30 ? PMC_F_CALLCHAIN :
-      scenario == 31 ? PMC_F_LBR | PMC_F_CALLCHAIN : scenario == 33 ? PMC_F_LBR : 0;
+      scenario == 31 ? PMC_F_LBR | PMC_F_CALLCHAIN : scenario == 33 ? PMC_F_LBR :
+      scenario == 42 ? PMC_F_DESCENDANTS | PMC_F_LBR : 0;
   optind = 1; optreset = 1;
-  char **args = scenario == 33 ? lbr_frequency : scenario == 32 ? frequency : scenario == 31 ? lbr_callchain : scenario == 30 ? callchain : scenario == 1 ? inherit : scenario == 2 ? lbr :
+  char **args = scenario == 42 ? lbr : scenario == 33 ? lbr_frequency : scenario == 32 ? frequency : scenario == 31 ? lbr_callchain : scenario == 30 ? callchain : scenario == 1 ? inherit : scenario == 2 ? lbr :
       scenario == 5 ? cpu : scenario == 7 || scenario == 11 ? all : scenario >= 6 && scenario < 23 ? multi : normal;
-  int argc = scenario == 32 || scenario == 33 ? 7 : scenario == 1 || scenario == 2 || scenario == 7 || scenario == 11 || scenario == 30 || scenario == 31 ? 6 :
+  int argc = scenario == 32 || scenario == 33 ? 7 : scenario == 1 || scenario == 2 || scenario == 42 || scenario == 7 || scenario == 11 || scenario == 30 || scenario == 31 ? 6 :
       system_mock ? 7 : 5;
   if (scenario >= 10 && scenario < 14) args[2] = lbr_arg;
   if (filtered_mock) {
@@ -423,9 +430,10 @@ int main(void)
    assert(rc == 1 && log_fd == -1 && allocations == 0 && configured_mock == 0);
    continue;
   }
-  assert(gap_marks == (scenario == 35 || scenario == 36 || scenario == 37));
+  assert(gap_marks == (scenario == 23 || scenario == 25 || scenario == 27 || scenario == 28 || scenario == 35 || scenario == 36 || scenario == 37 || scenario >= 38));
+  if (gap_marks) assert(gap_reason == (scenario < 35 || scenario >= 38 ? PMCLOG_GAP_SYSTEM_LOSS : PMCLOG_GAP_IBS_UNATTRIBUTED));
   assert(log_fd == (fail_close_log || drain_error || fail_seek ? -1 : 10));
-  assert(rc == (flush_error || drain_error || fail_allocate || fail_start || fail_filter || summary_throttled || summary_error || fail_close_log || fail_seek || missing_increment || stats_failure || overwrites_failure || overwrites_increment || unattributed_failure || unattributed_increment ? 1 : system_mock || interrupt_capture ? 0 : 7));
+  assert(rc == (flush_error || drain_error || fail_allocate || fail_start || fail_filter || summary_throttled || summary_error || fail_close_log || fail_seek || missing_increment || missing_failure || stats_failure || stats_increment || overwrites_failure || overwrites_increment || unattributed_failure || unattributed_increment ? 1 : system_mock || interrupt_capture ? 0 : 7));
   assert(closed_capture_fd == (log_fd == -1));
   assert(filter_calls == filtered_mock);
   assert(flushed == (fail_allocate || fail_start || fail_filter ? 0 : 1));

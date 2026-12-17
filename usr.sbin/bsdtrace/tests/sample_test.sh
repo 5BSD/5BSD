@@ -210,10 +210,13 @@ amd_loss_body()
     fixture gap-unattributed
     atf_check -s exit:1 -o match:'"pmcid":null,"reason":"ibs_unattributed_or_unverified_systemwide"' \
         -e match:'coverage gaps' bsdtrace sample-decode -f json input.pmc
+    fixture gap-system
+    atf_check -s exit:1 -o match:'"pmcid":null,"reason":"systemwide_loss_or_unverified"' \
+        -e match:'coverage gaps' bsdtrace sample-decode -f json input.pmc
     fixture gap-both
     atf_check -s exit:1 -o match:'"reason":"missing_thread_state[+]ibs_stop_race"' \
         -e match:'coverage gaps' bsdtrace sample-decode -f json input.pmc
-    for kind in gap-short gap-zero gap-unknown gap-badowner gap-badcombo; do
+    for kind in gap-short gap-zero gap-unknown gap-badowner gap-badcombo gap-system-badowner gap-system-badcombo; do
         fixture "$kind"
         atf_check -s exit:1 -o ignore -e match:'malformed or truncated' \
             bsdtrace sample-decode input.pmc
