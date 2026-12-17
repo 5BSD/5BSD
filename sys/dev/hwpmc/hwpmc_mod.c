@@ -2279,7 +2279,8 @@ const char *pmc_hooknames[] = {
 	"THR-CREATE-LOG",
 	"THR-EXIT-LOG",
 	"PROC-CREATE-LOG",
-	"CSW-SYSTEM"
+	"CSW-SYSTEM",
+	"MAP-PROTECT"
 };
 #endif
 
