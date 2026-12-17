@@ -11,6 +11,7 @@
 #include <sys/types.h>
 #include <sys/capsicum.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <trustedzfs.h>
@@ -99,6 +100,7 @@ ATF_TC_BODY(ioctl_allowlist, tc)
 {
 	struct zfd_info_args info;
 	struct zfd_stat_args st;
+	struct stat sb;
 	cap_rights_t rights;
 	char ds[256];
 	int zfd;
@@ -117,6 +119,11 @@ ATF_TC_BODY(ioctl_allowlist, tc)
 	cap_rights_init(&rights, CAP_FSTAT);
 	ATF_REQUIRE_EQ(0, cap_rights_limit(zfd, &rights));
 	ATF_REQUIRE_ERRNO(ENOTCAPABLE, zfd_info(zfd, &info) == -1);
+
+	/* A descriptor-rights denial takes the separate cap_check path. */
+	cap_rights_init(&rights);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(zfd, &rights));
+	ATF_REQUIRE_ERRNO(ENOTCAPABLE, fstat(zfd, &sb) == -1);
 
 	close(zfd);
 }

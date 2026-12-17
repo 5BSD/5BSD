@@ -14,7 +14,7 @@
 dtrace:::BEGIN
 {
 	printf("%-6s %-16s %-16s %-12s %-18s %s\n",
-	    "PID", "LAYER", "EXEC", "CMD", "GUID", "DETAIL");
+	    "PID", "LAYER", "EXEC", "OP/CMD", "GUID", "DETAIL");
 }
 
 trustedzfs:::denied
@@ -34,7 +34,7 @@ capsicum:::ioctl-deny,
 capsicum:::check-deny
 {
 	printf("%-6d %-16s %-16s %-12s %-18s errno=%d\n",
-	    pid, "capsicum", execname, "-", "-", arg0);
+	    pid, "capsicum", execname, probename, "-", arg5);
 	@denied["capsicum", execname] = count();
 }
 

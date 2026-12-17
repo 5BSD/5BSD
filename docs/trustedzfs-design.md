@@ -506,31 +506,43 @@ stanza.
 House pattern per `mac_capability`: SDT providers + canned D scripts in
 `share/dtrace/` + procstat/libprocstat integration.
 
-### 7.1 SDT probes (`trustedzfs` provider; `trustedzfs_pool` mirror)
+### 7.1 SDT probes (`trustedzfs` provider)
 
-| Probe | Args | Fired |
-|-------|------|-------|
-| `mint` | name, guid, rights, cred | handle created from `/dev/zfs` |
-| `derive` / `handle-openat` | parent guid, child guid/name, parent rights, child rights | lineage edges — every handle's ancestry is reconstructible back to an ambient mint |
-| `op-entry` / `op-return` | guid, name, cmd, rights held, errno | every verb; pair gives latency |
-| `denied` | guid, cmd, rights required, rights held | mask-check failure (distinct from `capsicum:::ioctl-deny`, which fires when `cap_ioctls_limit` blocks the command first) |
-| `invalidate` | guid, reason (guid-miss / destroy / export / unmount) | the single most diagnostic probe: distinguishes "raced a destroy" from "pool went away" |
-| `anon-mount` / `anon-release` | guid, anchoring handles, joined (mount only) | a handle mounted or joined a dataset's shared anonymous mount / dropped its anchor (0 left == unmounted) |
-| *(send/recv)* | — | no dedicated probes: stream ops fire `op-entry` / `op-return` like every verb |
+The current provider is shared by pool and dataset handles. Arguments are
+listed in DTrace order; GUIDs identify the pool or dataset associated with
+that event. These probes describe operations, not a complete handle graph.
+
+| Probe | Arguments | Fires when |
+|-------|-----------|------------|
+| `mint` | name, guid, rights | a pool or dataset handle is minted |
+| `derive` | guid, parent rights, derived rights | a handle is derived with narrowed rights |
+| `handle-openat` | parent guid, child name, child guid, child rights | a child handle is opened or created |
+| `op-lock-wait` | guid, command, shared | an ioctl is about to acquire the namespace lock; shared is nonzero for a shared acquisition |
+| `op-entry` | guid, command, rights | that ioctl acquired the namespace lock |
+| `op-return` | guid, command, error | that ioctl is returning, before its final unlock |
+| `denied` | guid, command, rights required, rights held | a handle-rights check fails |
+| `invalidate` | guid, reason | a handle is invalidated: 1 GUID mismatch or 2 destroyed |
+| `anon-mount` | guid, anchor, joined | a handle mounted or joined an anonymous mount |
+| `anon-release` | guid, mount pointer | an anonymous-mount anchor is released; the pointer can be null |
+| `anon-unmount-failed` | guid, error | a last-anchor unmount failed and the mount remains linked |
+
+Pair `op-lock-wait`, `op-entry` and `op-return` on the same thread and
+command to separate initial lock acquisition from the operation. Some
+operations release and reacquire the lock internally, so the latter interval
+is not a continuous lock-hold measurement. Enabled probes add tracing cost.
+Send and receive have no dedicated probes; their ioctls use these operation
+probes. Capsicum can refuse an ioctl before it enters TrustedZFS, so an
+`op-entry` is not emitted for every attempted system call.
 
 ### 7.2 Canned scripts (`share/dtrace/`)
 
-- `trustedzfs-handles` — live mint/derive/close feed with lineage.
-- `trustedzfs-ops` — counts + latency quantized per dataset and cmd.
-- `trustedzfs-denials` — aggregates `trustedzfs:::denied` +
-  `capsicum:::ioctl-deny` + `mac_capability:::error`: one script answers
-  "why did this service's storage op fail" across all three layers
-  (same join style as `mac_capability-denials`).
-- `trustedzfs-lineage` — delegation graph with rights narrowing per hop.
-- `trustedzfs-invalidations` — invalidations with reason + surviving
-  holder pids.
-- Extend `switchboard-capabilities` once storage stanzas land, so storage
-  grants appear alongside the other capability grants.
+- `trustedzfs-handles` reports mints, derives, child opens and invalidations;
+  it does not trace close or reconstruct a complete delegation graph.
+- `trustedzfs-denials` reports handle-rights, Capsicum and mac_capability
+  denials and counts failed TrustedZFS operations.
+
+The earlier plan also proposed `trustedzfs-ops`, `trustedzfs-lineage` and
+`trustedzfs-invalidations`; those scripts are not currently installed.
 
 ### 7.3 Static visibility
 
