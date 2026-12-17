@@ -113,6 +113,8 @@ Completion errors are errno unless explicitly described as KERN_* results.
     firmware registration; existing lookup/module/binary outcomes remain
     the authority for that. No firmware name, blob or early-boot probe added.
 19. epair:::enqueue(queue_id, packet_length, resulting_depth, error)
+    epair:::enqueue-interfaces(source_ifindex, destination_ifindex, queue_id,
+        packet_length, resulting_depth, error)
     Runs under the existing queue mutex after mbufq_enqueue. Measures success
     or queue exhaustion, bytes attempted and resulting depth. Does not read
     mbuf after transfer; length was already saved by the original code.

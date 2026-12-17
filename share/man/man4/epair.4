@@ -153,6 +153,19 @@ end has VLAN_HWTAGGING disabled, this capability is synchronized between the
 .Nm
 interface pair (i.e., enabling/disabling the capability on one end
 enables/disables it on the other end).
+.Sh DTRACE PROBES
+The
+.Nm epair
+provider exposes
+.Dq enqueue-interfaces
+after a packet is queued or an enqueue fails.
+Its arguments are the sending interface index, receiving interface index,
+queue number, packet length, resulting queue depth, and error code.
+Interface indexes identify the interfaces at the time of the event and may
+be reused after an interface is destroyed.
+The existing
+.Dq enqueue
+probe exposes the last four of these arguments.
 .Sh SEE ALSO
 .Xr ioctl 2 ,
 .Xr bpf 4 ,
