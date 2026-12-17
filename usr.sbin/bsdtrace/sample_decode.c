@@ -793,7 +793,13 @@ sample_decode_fd(int fd, bool metadata, bool json)
 				    init.pl_version, init.pl_tsc_freq);
 				if (cpu.valid) printf(",\"cpu_family\":%u,\"cpu_model\":%u", cpu.family, cpu.model);
 				else printf(",\"cpu_family\":null,\"cpu_model\":null");
+				bool risk = cpu.valid && sample_ibs_erratum_1285(
+				    cpu.family, cpu.model, cpu.stepping);
+				sample_boolean("ibs_op_erratum_1285_cpu_risk", true, risk, true);
 				puts("}");
+			} else if (cpu.valid && sample_ibs_erratum_1285(
+			    cpu.family, cpu.model, cpu.stepping)) {
+				puts("CPU risk: AMD erratum 1285 can stall IBS Op sampling if used; missed samples unknown");
 			}
 			break;
 		case PMCLOG_TYPE_CALLCHAIN:

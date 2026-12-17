@@ -636,6 +636,11 @@ On AMD family 19h model 01h stepping 1 or 2, erratum 1285 can prevent an
 IBS Op interrupt and stall further Op sampling until the unit is restarted.
 Capture warns on these revisions and each Op sample includes
 .Li ibs_op_erratum_1285_risk .
+JSON capture metadata also includes
+.Li ibs_op_erratum_1285_cpu_risk ,
+so the CPU risk remains visible even if the log contains no Op samples.
+This capture-level field indicates CPU applicability and does not establish
+that IBS Op was enabled.
 The field identifies a processor-level risk, not a detected failure or a
 property of the individual sample; null means applicability is unknown.
 The tool does not currently set up AMD's suggested companion PMC workaround,

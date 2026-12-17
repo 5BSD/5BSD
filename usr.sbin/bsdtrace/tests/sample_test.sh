@@ -22,6 +22,14 @@ amd_decode_body()
     fixture erratum1285-other
     atf_check -o match:'"ibs_op_erratum_1285_risk":null' \
         bsdtrace sample-decode -f json input.pmc
+    fixture erratum1285-empty
+    atf_check -s exit:1 -o match:'"ibs_op_erratum_1285_cpu_risk":true' \
+        -e match:'no AMD samples in log' bsdtrace sample-decode -f json input.pmc
+    atf_check -s exit:1 -o match:'CPU risk: AMD erratum 1285' \
+        -e match:'no AMD samples in log' bsdtrace sample-decode input.pmc
+    fixture erratum1285-other
+    atf_check -o match:'"ibs_op_erratum_1285_cpu_risk":null' \
+        bsdtrace sample-decode -f json input.pmc
     fixture ibs-op
     bsdtrace sample-decode -f json input.pmc > expected.json
     cat input.pmc > arbitrary-name.pt
