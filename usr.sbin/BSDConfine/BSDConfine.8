@@ -1,0 +1,205 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.Dd December 17, 2026
+.Dt BSDCONFINE 8
+.Os
+.Sh NAME
+.Nm BSDConfine
+.Nd the confine(1) session daemon
+.Sh SYNOPSIS
+.Nm
+.Op Fl f Ar config
+.Sh DESCRIPTION
+.Nm
+runs the sessions of
+.Xr confine 1 .
+It is a unit of the base system bundle
+.Pa /Capabilities/System/Confine.cap
+.Pq Dq org.5bsd.confine ,
+started on demand by
+.Xr switchboard 8
+when a client opens
+.Dq org.5bsd.Confine .
+It runs as root, outside capability mode.
+.Pp
+Before it starts any thread,
+.Nm
+forks a single-threaded spawner, which forks one controller per session,
+so no controller inherits a lock another thread held.
+.Ss Admission
+A request carries the caller's audit token.
+.Nm
+opens the process it names with
+.Xr pdopentoken 2 ,
+checks that it is the kernel-stamped sender of the request, reads its
+credential, groups, login class, audit state and MAC label, and then
+checks the token again, so what was read belongs to that process and that
+execution.
+The request is refused
+.Pq Er EPERM ,
+and the reason logged, when the caller:
+.Bl -bullet -compact
+.It
+is in a jail;
+.It
+has no-new-privileges set, which includes a process attached to a
+.Xr dq 4
+supervisor;
+.It
+is in capability mode;
+.It
+carries a MAC label other than the default of a loaded labelling policy;
+.It
+is not root and
+.Va max_sessions_uid
+is not set, or is not in
+.Va allow_users
+or
+.Va allow_groups
+when either is set;
+.It
+asks while Veriexec enforces
+.Pq Va security.mac.veriexec.state ;
+.El
+and also when the staging root is not a file system of its own mounted
+.Cm nosuid ,
+or a bound of
+.Xr confine.ucl 5
+is reached
+.Pq Er EAGAIN .
+.Ss The session
+Each session is
+.Pa /var/db/confine/ Ns Ar sid ,
+root 0700, where
+.Ar sid
+is 128 random bits.
+On ZFS staging its
+.Pa upper
+directory is a dataset of its own
+.Pq Cm setuid Ns = Ns Cm off , mountpoint Ns = Ns Cm legacy ,
+kept until the session is rejected.
+The controller mounts the session's root
+.Pa root/ :
+.Bl -tag -width ".confine/upper"
+.It Pa root
+a read-only
+.Xr nullfs 5
+of the host's
+.Pa / ,
+.Cm nounixbypass
+and
+.Cm privlocks ;
+further host mounts are mirrored the same way, at their own paths, when
+the session first reaches them, never one under the staging root or under
+another jail's path, and the mirror of a host mount that is unmounted goes
+too;
+.It Pa dev
+a
+.Xr devfs 5
+whose current ruleset is
+.Dv devfsrules_confine ;
+.It Pa dev/fd
+the session's own
+.Xr fdescfs 5 ,
+when the host mounts one at
+.Pa /dev/fd ;
+.It Pa .confine
+a read-only nullfs of the session's skeleton directory;
+.It Pa .confine/upper
+a read-write nullfs of staging, mounted
+.Cm nosuid .
+.El
+.Pp
+The session's processes run in a jail at
+.Pa root
+created by owning descriptor, with its own network stack, System V IPC
+namespaces, the host's hostname and securelevel,
+.Va enforce_statfs Ns = Ns 2
+and no children; namespace changes are made by an actor process in a
+second jail at the same root.
+The first process takes the caller's audit state, discovery origin
+(checked to be the caller's), no discovery route, the login class's
+priority, the jail, a session and the caller's login name, the
+pseudo-terminal, the login class's limits, umask and CPU mask, the caller's
+MAC label, and last the caller's user and group IDs, all before it is
+attached to the session's queue and executes the command.
+.Pp
+When the first process exits (with
+.Fl -wait-all ,
+the last), the jail is removed, which kills what is left in it, every
+descendant is reaped, and every mount under
+.Pa root
+is unmounted.
+.Ss Failures
+A controller that dies, or is stopped with
+.Nm confine Cm stop ,
+takes its jails and their processes with it; its queue fails every
+lookup with
+.Er EIO .
+.Nm
+unmounts what it left and marks the session aborted.
+When
+.Nm
+itself exits, its controllers die with it, and at its next start every
+session that was running is marked aborted and its mounts are removed.
+.Sh FILES
+.Bl -tag -width "/etc/defaults/devfs.rules" -compact
+.It Pa /etc/confine.ucl
+the configuration, see
+.Xr confine.ucl 5
+.It Pa /var/db/confine
+the staging root
+.It Pa /etc/defaults/devfs.rules
+.Dv devfsrules_confine
+.El
+.Pp
+The staging root must be a file system of its own, mounted
+.Cm nosuid .
+On a ZFS root:
+.Bd -literal -offset indent
+zfs create -o mountpoint=/var/db/confine -o setuid=off \e
+    zroot/var/db/confine
+.Ed
+.Pp
+Back-up and file-walking tools should not descend into
+.Pa /var/db/confine
+.Pq use Fl xdev .
+.Sh DECLARED DIFFERENCES
+A session differs from the host in these ways, each with a standard
+error: a hidden name is
+.Er ENOENT ;
+a rename across host mounts is
+.Er EXDEV ;
+a file's
+.Va st_dev
+is its mirror's or staging's, and a copied file loses its hard links in
+the session;
+.Xr fchmod 2
+and the other descriptor setters on an unmodified host file are
+.Er EROFS ;
+locks on host files coordinate session processes only;
+a host FIFO cannot be opened
+.Pq Er EACCES ;
+an executable for the Linux ABI is refused
+.Pq Er ENOEXEC ;
+.Xr revoke 2
+of a session device is
+.Er EPERM ;
+a relative lookup checks search permission on every ancestor of its start,
+and a
+.Ql ..
+step is read lexically.
+.Sh SEE ALSO
+.Xr confine 1 ,
+.Xr jail 2 ,
+.Xr libdq 3 ,
+.Xr dq 4 ,
+.Xr confine.ucl 5 ,
+.Xr switchboard 8
+.Sh HISTORY
+.Nm
+first appeared in 5BSD.
+.Sh BUGS
+The installer's attribution to the caller uses the discovery origin of
+.Xr cap_process 2 ,
+which the responsibility work of the kernel identity design replaces.

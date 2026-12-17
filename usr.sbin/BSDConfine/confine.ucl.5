@@ -1,0 +1,77 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.Dd December 17, 2026
+.Dt CONFINE.UCL 5
+.Os
+.Sh NAME
+.Nm confine.ucl
+.Nd BSDConfine configuration
+.Sh DESCRIPTION
+.Pa /etc/confine.ucl
+configures
+.Xr BSDConfine 8 ,
+the daemon of
+.Xr confine 1 .
+It is a UCL object; every key is optional and an unknown key is an error.
+The daemon reads it again for every request, so a change applies to the
+next session; a file that does not parse refuses requests until it is
+fixed.
+.Va staging_root
+is read only when the daemon starts.
+.Bl -tag -width "max_sessions_uid"
+.It Va max_sessions_uid
+The number of sessions one non-root user may run at once.
+While it is unset, every non-root request is refused: each session makes
+root-owned objects (mounts, two jails, a
+.Xr dq 4
+queue, a dataset) that no per-user limit charges to its caller.
+.It Va max_sessions
+The number of sessions that may run at once; unset, no bound.
+.It Va allow_users , allow_groups
+Arrays of user and group names.
+When either is set, a non-root caller must be listed in one.
+.It Va staging_root
+The staging root, default
+.Pa /var/db/confine .
+It must be a file system of its own, mounted
+.Cm nosuid .
+.It Va devfs_ruleset
+The session devfs ruleset, a name from
+.Xr devfs.rules 5
+or a number; default
+.Dq devfsrules_confine .
+A ruleset with no rules loaded is refused.
+.It Va mirror_exclude
+File system types never mirrored into a session; default
+.Dq devfs ,
+.Dq fdescfs ,
+.Dq linprocfs ,
+.Dq linsysfs
+and
+.Dq autofs .
+.It Va mirror_include
+Paths of other jails that are mirrored and visible after all.
+.It Va environment
+An object whose one key,
+.Va drop ,
+lists variables a session does not inherit; default
+.Ev SSH_AUTH_SOCK ,
+.Ev GPG_AGENT_INFO
+and
+.Ev DBUS_SESSION_BUS_ADDRESS .
+.El
+.Pp
+The list of Linux interpreters whose images a session refuses is
+.Va linux_interpreters
+in
+.Pa /etc/defaults/confine-review.ucl
+when that file exists, and otherwise the list built into
+.Xr libdq 3 .
+.Sh EXAMPLES
+.Bd -literal -offset indent
+max_sessions_uid = 2;
+allow_groups = ["staff"];
+.Ed
+.Sh SEE ALSO
+.Xr confine 1 ,
+.Xr BSDConfine 8

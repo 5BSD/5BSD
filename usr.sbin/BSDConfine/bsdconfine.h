@@ -1,0 +1,240 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ *
+ * BSDConfine(8), the confine(1) session daemon (confine-and-learning-mode.md
+ * rev 3.3, slice CF2a): its internal interfaces.
+ *
+ *	bsdconfine.c	main(): the spawner first, then the service, the
+ *			admission (5.2.1) and the session table
+ *	config.c	/etc/confine.ucl
+ *	spawner.c	the single-threaded spawner (M13, TA1)
+ *	session.c	the session controller (5.2.2, 5.2.3, 5.7)
+ *	mirror.c	R's mounts: the mirrors, devfs, fdescfs, staging
+ *	cred.c		the session's credential, set in a child (TA2)
+ *	pty.c		the session pty
+ *	staging.c	the staging tree: create, describe, remove
+ *	zfs.c		the per-session dataset on ZFS staging
+ */
+#ifndef _BSDCONFINE_H_
+#define	_BSDCONFINE_H_
+
+#include <sys/types.h>
+#include <sys/param.h>
+#include <sys/limits.h>
+#include <sys/user.h>
+#include <sys/resource.h>
+
+#include <bsm/audit.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <termios.h>
+
+#include "confine_proto.h"
+
+#define	CF_CONFIG		"/etc/confine.ucl"
+#define	CF_STAGING_ROOT		"/var/db/confine"
+#define	CF_REVIEW_DEFAULTS	"/etc/defaults/confine-review.ucl"
+#define	CF_DEVFS_RULES		"/etc/defaults/devfs.rules"
+#define	CF_DEVFS_RULES_LOCAL	"/etc/devfs.rules"
+
+/* R's own names (5.2.2), relative to R. */
+#define	CF_R_CONFINE		"/.confine"
+#define	CF_R_UPPER		"/.confine/upper"
+#define	CF_R_DEV		"/dev"
+#define	CF_R_FD			"/dev/fd"
+
+/* The session directory's entries, relative to <staging_root>/<sid>. */
+#define	CF_S_HEADER		"session.ucl"
+#define	CF_S_META		"meta"
+#define	CF_S_JOURNAL		"journal"
+#define	CF_S_UPPER		"upper"
+#define	CF_S_SKEL		"skel"
+#define	CF_S_ROOT		"root"
+
+#define	CF_MAXLIST		64	/* entries of a configuration list */
+
+/*
+ * /etc/confine.ucl (config.c).  An unset bound is -1: non-root sessions
+ * are refused until the admin sets max_sessions_uid (R2-M4, Q16, Q29).
+ */
+struct cf_config {
+	char	 staging_root[PATH_MAX];
+	int	 max_sessions;		/* -1: unbounded */
+	int	 max_sessions_uid;	/* -1: non-root refused */
+	int	 nallow_users;
+	char	*allow_users[CF_MAXLIST];
+	int	 nallow_groups;
+	char	*allow_groups[CF_MAXLIST];
+	char	 devfs_ruleset[64];	/* a name or a number */
+	int	 nmirror_exclude;
+	char	*mirror_exclude[CF_MAXLIST];	/* fstypes */
+	int	 nmirror_include;
+	char	*mirror_include[CF_MAXLIST];	/* jail paths */
+	int	 nenv_drop;
+	char	*env_drop[CF_MAXLIST];
+	int	 ninterps;
+	char	*interps[CF_MAXLIST];	/* linux_interpreters, or none */
+};
+
+int	cf_config_load(const char *path, struct cf_config *cfg, char *errbuf,
+	    size_t errlen);
+void	cf_config_free(struct cf_config *cfg);
+
+/*
+ * The caller, as the daemon read it from the audit token (5.2.1, TA3).
+ * Fixed size: it travels to the spawner and the controller as bytes.
+ */
+#define	CF_NGROUPS		(NGROUPS_MAX + 1)
+#define	CF_LABELLEN		256
+struct cf_cred {
+	audit_token_t	 cc_token;
+	pid_t		 cc_pid;
+	uid_t		 cc_ruid, cc_uid, cc_svuid;
+	gid_t		 cc_rgid, cc_gid, cc_svgid;
+	int		 cc_ngroups;
+	gid_t		 cc_groups[CF_NGROUPS];
+	char		 cc_login[MAXLOGNAME];
+	char		 cc_class[LOGINCLASSLEN + 1];
+	struct auditinfo_addr cc_audit;
+	char		 cc_label[CF_LABELLEN];	/* mac_to_text, or "" */
+	/* The caller's resource limits: what its class does not set. */
+	struct rlimit	 cc_rlimit[RLIM_NLIMITS];
+};
+
+/*
+ * The spawner's request (spawner.c; design CF2a "{u32 kind, u32 len,
+ * sid[16], credential record}"), with descriptors by SCM_RIGHTS in this
+ * order, and its reply "{error, pd}" with the controller's process
+ * descriptor.
+ */
+#define	CF_SPAWN_SESSION	1
+enum {
+	CF_SFD_CTL,		/* the controller's end of its control socket */
+	CF_SFD_STDIN,
+	CF_SFD_STDOUT,
+	CF_SFD_STDERR,
+	CF_SFD_ORIGIN,		/* the caller's origin token */
+	CF_SFD_CALLER,		/* the caller's process descriptor */
+	CF_SFD_COUNT
+};
+struct cf_spawn_req {
+	uint32_t	 sr_kind;
+	uint32_t	 sr_len;	/* sizeof(struct cf_spawn_req) */
+	uint8_t		 sr_sid[CONFINE_SID_BYTES];
+	struct cf_cred	 sr_cred;
+	struct cf_config_wire {
+		char	 cw_staging_root[PATH_MAX];
+		int	 cw_devfs_ruleset;	/* resolved number */
+	}		 sr_cfg;
+};
+struct cf_spawn_reply {
+	int32_t		 sp_error;
+	int32_t		 sp_pad;
+};
+
+int	cf_spawner_start(int *sockp);	/* fork it: before any thread */
+int	cf_spawn(int sock, const struct cf_spawn_req *req, const int *fds,
+	    int *pdp);
+
+/*
+ * The control socket between the daemon and one controller (SOCK_STREAM,
+ * framed {u32 type, u32 len, payload}).
+ */
+#define	CF_CTL_BLOB	1	/* daemon: flags, cwd, argv, env, config */
+#define	CF_CTL_SIGNAL	2	/* daemon: u32 signo */
+#define	CF_CTL_STARTED	3	/* controller: the pty master by SCM_RIGHTS,
+				   if any; then the session runs */
+#define	CF_CTL_ENDED	4	/* controller: struct cf_ended */
+struct cf_ctl_hdr {
+	uint32_t	ch_type;
+	uint32_t	ch_len;
+};
+struct cf_ended {
+	uint32_t	ce_how;		/* CONFINE_ENDED_* */
+	int32_t		ce_status;
+	char		ce_reason[1024];
+};
+#define	CF_CTL_MAX	(16 * 1024 * 1024)	/* a blob's bound */
+
+int	cf_ctl_send(int s, uint32_t type, const void *buf, size_t len,
+	    int fd);
+int	cf_ctl_recv(int s, uint32_t *typep, void **bufp, size_t *lenp,
+	    int *fdp);
+
+/*
+ * The blob: what the controller needs from the request besides the
+ * credential.  Strings NUL-separated: cwd, then argc arguments, then envc
+ * environment entries, then the overlay's settings from the
+ * configuration (exclusions, interpreters).
+ */
+struct cf_blob_hdr {
+	uint32_t	bh_flags;	/* CONFINE_OPEN_F_* */
+	uint32_t	bh_argc;
+	uint32_t	bh_envc;
+	uint32_t	bh_nexclude;	/* mirror_exclude fstypes */
+	uint32_t	bh_ninclude;	/* mirror_include paths */
+	uint32_t	bh_ninterps;	/* linux_interpreters (0: built in) */
+};
+
+/* The controller (session.c): the spawner's child; never returns. */
+void	cf_session_main(const struct cf_spawn_req *req, int *fds)
+	    __dead2;
+
+/* mirror.c */
+struct cf_mirrors;
+struct cf_mirrors *cf_mirrors_create(const char *R, const char *staging,
+	    char *const *exclude, int nexclude, char *const *include,
+	    int ninclude);
+int	cf_mirror_root(struct cf_mirrors *m);
+int	cf_mirror_ensure(void *arg, dev_t dev);
+int	cf_mirrors_vq_unmount(struct cf_mirrors *m);
+void	cf_mirrors_teardown(struct cf_mirrors *m);
+bool	cf_mirrors_jail_path(struct cf_mirrors *m, const char *path);
+int	cf_nmount(const char *fstype, const char *from, const char *on,
+	    const char *const *flags);
+int	cf_unmount_under(const char *dir);
+
+/* devfs (mirror.c) */
+int	cf_devfs_ruleset_resolve(const char *name);
+int	cf_devfs_setup(const char *devdir, int ruleset);
+
+/* cred.c: steps 1-4a (pre), 5 by the caller, 6-9 (post) of 5.2.3. */
+struct cf_step_error {
+	int		 se_step;
+	int		 se_errno;
+	char		 se_what[128];
+};
+int	cf_cred_pre(const struct cf_cred *c, int originfd,
+	    struct cf_step_error *e);
+int	cf_cred_post(const struct cf_cred *c, bool session, int ttyfd,
+	    const struct termios *tio, const struct winsize *ws,
+	    struct cf_step_error *e);
+
+/* pty.c */
+struct cf_pty {
+	int		 cp_master;
+	int		 cp_slave;
+	bool		 cp_have_tio;
+	struct termios	 cp_tio;
+	struct winsize	 cp_ws;
+};
+int	cf_pty_open(struct cf_pty *p, const int *stdio, uid_t uid,
+	    gid_t ttygid);
+
+/* staging.c */
+int	cf_staging_check(const char *root, char *errbuf, size_t errlen);
+int	cf_sid_text(const uint8_t *sid, char *out, size_t len);
+int	cf_sid_parse(const char *text, uint8_t *sid);
+int	cf_header_write(int sdirfd, const char *sid, uid_t uid,
+	    const char *state, const char *command, const char *dataset);
+int	cf_header_read(int sdirfd, uid_t *uidp, char *state, size_t slen,
+	    char *command, size_t clen, char *dataset, size_t dlen);
+int	cf_tree_remove(int parentfd, const char *name);
+
+/* zfs.c: the per-session dataset on ZFS staging (5.2.2, R4-1). */
+int	cf_zfs_dataset_of(const char *path, char *ds, size_t len);
+int	cf_zfs_create(const char *ds, const char *mountpoint);
+int	cf_zfs_destroy(const char *ds);
+
+#endif /* !_BSDCONFINE_H_ */

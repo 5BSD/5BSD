@@ -22,6 +22,7 @@ SUBDIR=	\
 	bsdconfig \
 	bzip2 \
 	clibs \
+	confine \
 	cron \
 	ctl \
 	capsule \
