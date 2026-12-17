@@ -807,6 +807,17 @@ amd_memory_source_body()
         atf_check -o match:"\"memory_source\":\"${pair#*:}\"" \
             bsdtrace sample-decode -f json input.pmc
     done
+    fixture src-socket-remote
+    atf_check -o match:'"remote_socket":true' -o match:'"memory_remote":false' \
+        bsdtrace sample-decode -f json input.pmc
+    atf_check -o match:'remote_socket=yes' bsdtrace sample-decode input.pmc
+    fixture src-socket-local
+    atf_check -o match:'"remote_socket":false' bsdtrace sample-decode -f json input.pmc
+    for mode in src-socket-stream src-socket-nonmemory src-socket-l1 \
+        src-socket-unsupported src-socket-uc src-dram; do
+        fixture "$mode"
+        atf_check -o match:'"remote_socket":null' bsdtrace sample-decode -f json input.pmc
+    done
     fixture src-stream-yes
     atf_check -o match:'"streaming_store":true' -o match:'"memory_source":null' \
         -o match:'"memory_remote":null' bsdtrace sample-decode -f json input.pmc

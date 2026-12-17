@@ -263,6 +263,12 @@ sample_memory(const uint64_t *v, uint32_t caps, bool caps_valid,
 	sample_boolean("streaming_store",
 	    (v[PMC_MPIDX_OP_DATA2] & IBS_OP_DATA2_STRMST) != 0,
 	    caps_valid && (caps & CPUID_IBSID_STRMSTANDRMTSOCKET) && store, json);
+	/* Data2 is stale for streaming stores; require a cacheable L2 miss. */
+	sample_boolean("remote_socket",
+	    (v[PMC_MPIDX_OP_DATA2] & IBS_OP_DATA2_RMTSOCKET) != 0,
+	    caps_valid && (caps & CPUID_IBSID_STRMSTANDRMTSOCKET) &&
+	    memory && cache_valid && miss && (data & IBS_OP_DATA3_L2MISS) &&
+	    !(store && (v[PMC_MPIDX_OP_DATA2] & IBS_OP_DATA2_STRMST)), json);
 	sample_address("data_address", v[PMC_MPIDX_OP_DC_LINADDR], linear, json);
 	sample_address("physical_address", v[PMC_MPIDX_OP_DC_PHYSADDR], physical, json);
 }

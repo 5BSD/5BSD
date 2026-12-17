@@ -501,6 +501,21 @@ int main(int argc, char **argv)
   if (!strcmp(mode, "src-io") || !strcmp(mode, "src-uc-io")) code = 7;
   if (!strcmp(mode, "src-new-code")) code = 17;
   if (!strcmp(mode, "src-remote-dram")) data2 |= IBS_OP_DATA2_RMTNODE;
+  if (!strncmp(mode, "src-socket-", 11)) {
+   caps |= CPUID_IBSID_STRMSTANDRMTSOCKET;
+   if (!strcmp(mode, "src-socket-remote") || !strcmp(mode, "src-socket-stream") ||
+       !strcmp(mode, "src-socket-nonmemory") || !strcmp(mode, "src-socket-l1") ||
+       !strcmp(mode, "src-socket-unsupported") || !strcmp(mode, "src-socket-uc"))
+    data2 |= IBS_OP_DATA2_RMTSOCKET;
+   if (!strcmp(mode, "src-socket-stream")) {
+    data3 |= IBS_OP_DATA3_STORE;
+    data2 |= IBS_OP_DATA2_STRMST;
+   }
+   if (!strcmp(mode, "src-socket-nonmemory")) data3 &= ~IBS_OP_DATA3_LOAD;
+   if (!strcmp(mode, "src-socket-l1")) data3 &= ~IBS_OP_DATA3_DCMISS;
+   if (!strcmp(mode, "src-socket-uc")) data3 |= IBS_OP_DATA3_UCMEMACCESS;
+   if (!strcmp(mode, "src-socket-unsupported")) caps &= ~CPUID_IBSID_STRMSTANDRMTSOCKET;
+  }
   if (!strcmp(mode, "src-owned-cache")) data2 |= IBS_OP_DATA2_HITO;
   if (!strcmp(mode, "src-uc") || !strcmp(mode, "src-uc-io")) data3 |= IBS_OP_DATA3_UCMEMACCESS;
   if (!strcmp(mode, "src-uc-io")) data3 &= ~(IBS_OP_DATA3_DCMISS | IBS_OP_DATA3_L2MISS);

@@ -539,6 +539,11 @@ On CPUs advertising the streaming-store extension,
 reports whether a sampled store is streaming.
 Other Data2 fields are not updated for a streaming store and are not used to
 infer its memory source.
+The separate
+.Li remote_socket
+field reports a request served by another socket on supported CPUs; it is
+unavailable for streaming stores and samples without a cacheable L2 miss.
+This differs from the existing remote-node indication.
 IBS Fetch decoding includes completion, instruction-cache and instruction-TLB
 status bits, and a physical address when the hardware marks it valid.
 Unavailable interpreted fields are JSON
