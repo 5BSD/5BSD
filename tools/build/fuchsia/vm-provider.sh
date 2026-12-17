@@ -1354,13 +1354,17 @@ if [ "$stack_tier" = yes ]; then
 	    echo "NOTE: debug.mac_capability.test_issuers_settle is absent or did not finish; the live count is read without the barrier"
 	after=$(sysctl -n kern.mac_capability.test_issuers)
 	live=$(sysctl -n kern.mac_capability.test_issuers_live)
-	echo "STACK_TIER: test issuers created=$((after - stack_issuers_before)) live=$live state=$(sysctl -n kern.mac_capability.test_issuer_state)" |
-	    tee -a "$R/tier.txt"
+	# Only the Capsule stack suites must create issuers; a run of other
+	# suites on the tier (sys/dq alone) creates none and can still be clean.
 	case " $(cat /root/kyua-planeon.suites) " in
 	*" usr.sbin/switchboard"*|*" usr.sbin/capsule"*|*" lib/libservice"*)
-		[ "$after" -gt "$stack_issuers_before" ] ||
-		    echo "STACK_TIER_FAIL: stack suites ran and no test issuer was created" ;;
+		required=yes ;;
+	*)	required=no ;;
 	esac
+	echo "STACK_TIER: test issuers created=$((after - stack_issuers_before)) live=$live state=$(sysctl -n kern.mac_capability.test_issuer_state) required=$required" |
+	    tee -a "$R/tier.txt"
+	[ $required = no ] || [ "$after" -gt "$stack_issuers_before" ] ||
+	    echo "STACK_TIER_FAIL: stack suites ran and no test issuer was created"
 	[ "$live" -eq 0 ] || echo "NOTE: $live test issuers still alive after the suites"
 fi
 if phase_expired; then
@@ -1648,15 +1652,17 @@ ev=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 sys.exit(0 if any(e.get("event")=="SHUTDOWN" and e.get("data",{}).get("guest") is True and e["data"].get("reason")=="guest-shutdown" for e in ev) else 1)' "$work/qmp-events.jsonl" 2>/dev/null && guest_off=1
 # --- stack-tier verdict (tests/vm-provider-stack-tier-verdict.sh runs this block)
 # STACK_TIER=1 also needs the results disk's tier.txt, which tar writes whole,
-# to show the tier met and its test issuers created and all freed: a kernel
-# message landing mid-line on the console can hide a STACK_TIER_FAIL line.
+# to show the tier met and its test issuers created (when its suites need
+# them: required=no says they do not; a line without the field needs them)
+# and all freed: a kernel message landing mid-line on the console can hide a
+# STACK_TIER_FAIL line.
 stack_tier_met() {
 	[ "$stack_tier_request" = 1 ] || return 0
 	t=$work/results/kyua-results/tier.txt
 	[ -f "$t" ] && grep -qx 'stack-tier=yes' "$t" &&
 	    awk '$1 == "STACK_TIER:" && $4 ~ /^created=[0-9]+$/ && $5 ~ /^live=[0-9]+$/ {
 		split($4, c, "="); split($5, l, "=")
-		ok = (c[2] + 0 > 0 && l[2] + 0 == 0)
+		ok = (($7 == "required=no" || c[2] + 0 > 0) && l[2] + 0 == 0)
 	    } END { exit !ok }' "$t"
 }
 # --- end of the stack-tier verdict
