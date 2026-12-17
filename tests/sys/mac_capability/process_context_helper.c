@@ -60,6 +60,12 @@ clear(void)
 {
 	CHECK(call(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL) == 0);
 }
+/* No route (SET_NONE): since channel S4a CLEAR restores the default. */
+static void
+none(void)
+{
+	CHECK(call(MAC_CAP_PROCESS_SET_NONE, -1, 0, NULL) == 0);
+}
 static void
 pass(const char *s)
 {
@@ -80,7 +86,7 @@ main(int argc, char **argv)
 		close(fd);
 		return 0;
 	}
-	clear();
+	none();
 	CHECK(get() < 0 && errno == ENOENT);
 	pair(f);
 	set(f[0], getuid());
@@ -120,7 +126,7 @@ main(int argc, char **argv)
 	pid = fork();
 	CHECK(pid >= 0);
 	if (pid == 0) {
-		clear();
+		none();
 		CHECK(get() < 0 && errno == ENOENT);
 		_exit(0);
 	}

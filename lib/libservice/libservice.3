@@ -466,7 +466,9 @@ unrelated image does not preserve the previous image's privileges.
 Fork preserves the permitted context.
 The discovery route remains independent of these authority checks.
 .Fn service_clear_ambient_lookup
-clears the caller's discovery reference and affects future inheritance.
+leaves the caller with no discovery route
+.Pq Xr cap_process 2 Dv MAC_CAP_PROCESS_SET_NONE ,
+which its children inherit; it does not restore the default route.
 It does not revoke previously issued descriptors or authority.
 Stale environment variables cannot restore a cleared reference.
 .Pp

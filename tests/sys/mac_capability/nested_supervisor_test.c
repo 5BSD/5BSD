@@ -20,9 +20,11 @@
  *	reaching /dev/mac_capability: an unprivileged open is EACCES, root
  *	is refused too while Capsule's claim is enforced, and a held device
  *	descriptor mints a coalition whatever the caller's credentials.
- *   NR6 clear_gives_no_route_on_dev  MAC_CAP_PROCESS_CLEAR leaves no route
- *	at all, not the system route, even under the plane.  Channel S4a
- *	inverts this case in its own tests ("reset to the default").
+ *   NR6 clear_default_set_none_no_route  since channel S4a,
+ *	MAC_CAP_PROCESS_CLEAR resets the route to the default (the system
+ *	route in prison0: GET gives a line), and MAC_CAP_PROCESS_SET_NONE
+ *	leaves no route at all, even under the plane (on dev before S4a,
+ *	CLEAR did that: channel-ipc-promotion.md 5.6.1, G2).
  *   NR8 route_survives_setid_exec  a route a parent installed survives a
  *	set-uid exec: same generation, and GET reaches the parent's far end.
  *
@@ -504,8 +506,9 @@ ATF_TC_BODY(coalition_needs_device, tc)
 }
 
 /*
- * NR6.  Install a route of the process's own, clear it, and look at what
- * is left: nothing, for the process, its fork child and an exec'd program.
+ * NR6.  Install a route of the process's own, clear it (the default, the
+ * system route, is left), then set none and look at what is left:
+ * nothing, for the process, its fork child and an exec'd program.
  */
 struct nr6_res {
 	int		info0_err, present0;
@@ -513,6 +516,7 @@ struct nr6_res {
 	uint64_t	generation1;
 	int		clear, info2_err, present2;
 	uint64_t	generation2;
+	int		get_default, none;
 	int		get, open_notify;
 	int		fork_info_err, fork_present, fork_get;
 	int		exec_status;
@@ -553,6 +557,13 @@ nr6_rows(const void *argp, void *resp)
 	    &info));
 	r->present2 = (int)info.present;
 	r->generation2 = info.generation;
+	/* The default route: the system route, prison0 and not PID 1. */
+	fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	r->get_default = ERRNO_OF(fd);
+	if (fd >= 0)
+		(void)close(fd);
+	r->none = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET_NONE, -1, 0,
+	    NULL));
 	fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
 	r->get = ERRNO_OF(fd);
 	if (fd >= 0)
@@ -592,19 +603,19 @@ nr6_rows(const void *argp, void *resp)
 		(void)waitpid(pid, &r->exec_status, 0);
 }
 
-ATF_TC(clear_gives_no_route_on_dev);
-ATF_TC_HEAD(clear_gives_no_route_on_dev, tc)
+ATF_TC(clear_default_set_none_no_route);
+ATF_TC_HEAD(clear_default_set_none_no_route, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "NR6: on dev MAC_CAP_PROCESS_CLEAR "
-	    "means \"no route\": INFO reports no route (generation advanced), "
-	    "GET is ENOENT and service_open ENOENT, for the process, its "
-	    "fork child and a program it execs; under the plane the system "
-	    "route it inherited is not put back.  Channel S4a turns CLEAR "
-	    "into \"reset to the default\" and inverts this case in its "
-	    "own tests");
+	atf_tc_set_md_var(tc, "descr", "NR6: MAC_CAP_PROCESS_CLEAR resets "
+	    "the route to the default: INFO reports none installed "
+	    "(generation advanced) and GET gives a line through the system "
+	    "route.  MAC_CAP_PROCESS_SET_NONE means \"no route\": GET is "
+	    "ENOENT and service_open ENOENT, for the process, its fork child "
+	    "and a program it execs; under the plane the route it inherited "
+	    "is not put back (channel S4a)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(clear_gives_no_route_on_dev, tc)
+ATF_TC_BODY(clear_default_set_none_no_route, tc)
 {
 	char helper[PATH_MAX];
 	struct nr6_res r;
@@ -615,10 +626,11 @@ ATF_TC_BODY(clear_gives_no_route_on_dev, tc)
 	run_child(nr6_rows, helper, &r, sizeof(r));
 
 	printf("plane %s: route at start %d; own route %d gen %ju; after "
-	    "CLEAR %d gen %ju GET %d service_open %d; fork child %d GET %d; "
-	    "exec status %#x\n", plane ? "on" : "off", r.present0,
-	    r.present1, (uintmax_t)r.generation1, r.present2,
-	    (uintmax_t)r.generation2, r.get, r.open_notify, r.fork_present,
+	    "CLEAR %d gen %ju GET %d; after SET_NONE %d GET %d service_open "
+	    "%d; fork child %d GET %d; exec status %#x\n",
+	    plane ? "on" : "off", r.present0, r.present1,
+	    (uintmax_t)r.generation1, r.present2, (uintmax_t)r.generation2,
+	    r.get_default, r.none, r.get, r.open_notify, r.fork_present,
 	    r.fork_get, r.exec_status);
 	ROW("INFO at start", r.info0_err, 0);
 	/* Under the plane the test inherited SwitchBoard's system route. */
@@ -634,8 +646,10 @@ ATF_TC_BODY(clear_gives_no_route_on_dev, tc)
 	ATF_CHECK_EQ_MSG(r.generation1 + 1, r.generation2,
 	    "CLEAR moved the generation from %ju to %ju",
 	    (uintmax_t)r.generation1, (uintmax_t)r.generation2);
-	ROW("GET after CLEAR", r.get, ENOENT);
-	ROW("service_open(system.Notify) after CLEAR", r.open_notify,
+	ROW("GET after CLEAR (the system route)", r.get_default, 0);
+	ROW("SET_NONE", r.none, 0);
+	ROW("GET after SET_NONE", r.get, ENOENT);
+	ROW("service_open(system.Notify) after SET_NONE", r.open_notify,
 	    ENOENT);
 	ROW("fork child INFO", r.fork_info_err, 0);
 	ROW("fork child route present", r.fork_present, 0);
@@ -776,7 +790,7 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, parent_route_receives_child_lookups);
 	ATF_TP_ADD_TC(tp, coalition_needs_device);
-	ATF_TP_ADD_TC(tp, clear_gives_no_route_on_dev);
+	ATF_TP_ADD_TC(tp, clear_default_set_none_no_route);
 	ATF_TP_ADD_TC(tp, route_survives_setid_exec);
 	return (atf_no_error());
 }

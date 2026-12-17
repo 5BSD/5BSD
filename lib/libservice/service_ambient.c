@@ -136,10 +136,16 @@ service_get_ambient_lookup(void)
 	return (process_lookup_fd());
 }
 
+/*
+ * No discovery route: the explicit "no route" (MAC_CAP_PROCESS_SET_NONE),
+ * which children inherit.  Since channel S4a, MAC_CAP_PROCESS_CLEAR resets
+ * the route to the default, the system route, so it no longer means "none"
+ * (channel-ipc-promotion.md 5.6.1).
+ */
 int
 service_clear_ambient_lookup(void)
 {
-	return (process_context(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL));
+	return (process_context(MAC_CAP_PROCESS_SET_NONE, -1, 0, NULL));
 }
 
 int

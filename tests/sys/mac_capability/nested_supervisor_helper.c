@@ -8,8 +8,8 @@
  *   lookup NAME TAG  (NR1) send TAG on the MAC_CAP_PROCESS_GET descriptor,
  *		then service_open(NAME) the way a base program looks a name up,
  *		and send NSH_NR1_SESSION on the session it gets.
- *   noroute	(NR6) the route is cleared before this exec: INFO reports
- *		none, GET and service_open answer ENOENT.
+ *   noroute	(NR6) the route is set to none (SET_NONE) before this exec:
+ *		INFO reports none, GET and service_open answer ENOENT.
  *
  * The exit status names the step that did not behave as pinned
  * (nested_supervisor.h).
