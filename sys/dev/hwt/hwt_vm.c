@@ -79,7 +79,8 @@ hwt_vm_fault(vm_object_t vm_obj, vm_ooffset_t offset,
     int prot, vm_page_t *mres)
 {
 
-	return (0);
+	/* All trace pages are resident; a missing page is not trace data. */
+	return (VM_PAGER_BAD);
 }
 
 static int
@@ -197,7 +198,8 @@ hwt_vm_mmap_single(struct cdev *cdev, vm_ooffset_t *offset,
 	if (atomic_load_acq_int(&vm->ctx->ready) == 0)
 		return (ENXIO);
 
-	if (nprot != PROT_READ || *offset != 0)
+	if (nprot != PROT_READ || *offset != 0 ||
+	    mapsize > (size_t)vm->npages * PAGE_SIZE)
 		return (ENXIO);
 
 	vm_object_reference(vm->obj);
@@ -465,6 +467,8 @@ hwt_vm_destroy_buffers(struct hwt_vm *vm)
 	}
 	vm_pager_deallocate(vm->obj);
 	VM_OBJECT_WUNLOCK(vm->obj);
+	/* Drop the reference acquired by cdev_pager_allocate(). */
+	vm_object_deallocate(vm->obj);
 
 	free(vm->pages, M_HWT_VM);
 }
