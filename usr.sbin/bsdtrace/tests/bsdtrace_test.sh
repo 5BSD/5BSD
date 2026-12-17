@@ -160,6 +160,16 @@ option_validation_body()
 	    bsdtrace exec -b pt -d abc -- true
 	atf_check -s not-exit:0 -e match:"invalid thread id" \
 	    bsdtrace exec -b pt -T lol -- true
+	threads=0
+	i=1
+	while [ "$i" -le 64 ]; do
+		threads="$threads,$i"
+		i=$((i + 1))
+	done
+	atf_check -s not-exit:0 -e match:"-T accepts at most 64" \
+	    bsdtrace exec -b pt -T "$threads" -- true
+	atf_check -s not-exit:0 -e match:"-T accepts at most 64" \
+	    bsdtrace trace -b pt -T "$threads" 123
 	atf_check -s not-exit:0 -e match:"invalid record count" \
 	    bsdtrace trace -b pt -m -5 123
 	atf_check -s not-exit:0 -e match:"must be greater than" \

@@ -264,11 +264,13 @@ cmd_trace(int argc, char **argv)
 					    (int)v;
 					tok = strtok_r(NULL, ",", &saveptr);
 				}
-				if (tok != NULL)
+				if (tok != NULL) {
 					fprintf(stderr,
-					    "warning: -T lists more than %d "
-					    "thread ids; excess ignored\n",
+					    "-T accepts at most %d thread ids\n",
 					    MAX_THREADS);
+					free(tstr);
+					return (1);
+				}
 				free(tstr);
 				if (nrequested_tids < 1) {
 					fprintf(stderr,

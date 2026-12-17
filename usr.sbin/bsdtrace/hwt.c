@@ -730,8 +730,7 @@ hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 /*
  * Open an additional thread's device node and set PT config.
  * Called when a THREAD_CREATE record arrives and all_threads mode
- * is active.  Returns 0 on success, -1 on failure (the thread may
- * have already exited — that's normal, warn and continue).
+ * is active.  A missing device means its trace cannot be saved.
  */
 int
 hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id, bool pause_on_mmap)
@@ -739,23 +738,24 @@ hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id, bool pause_on_mmap)
 	char devpath[64];
 	int fd, i;
 
-	if (ctx->nthreads >= MAX_THREADS) {
-		warnx("too many threads (%d max), ignoring thread %d",
-		    MAX_THREADS, thread_id);
-		return (-1);
-	}
-
-	/* Skip if this thread_id is already open. */
+	/* Skip if this thread_id is already open, even at the limit. */
 	for (i = 0; i < ctx->nthreads; i++) {
 		if (ctx->threads[i].thread_id == thread_id)
 			return (0);
+	}
+	if (ctx->nthreads >= MAX_THREADS) {
+		warnx("too many thread buffers (%d max), cannot save thread %d",
+		    MAX_THREADS, thread_id);
+		ctx->capture_failed = true;
+		return (-1);
 	}
 
 	snprintf(devpath, sizeof(devpath), "/dev/hwt_%d_%d",
 	    ctx->ident, thread_id);
 	fd = open(devpath, O_RDWR);
 	if (fd < 0) {
-		warn("open %s (thread may have already exited)", devpath);
+		warn("cannot open trace buffer %s", devpath);
+		ctx->capture_failed = true;
 		return (-1);
 	}
 
@@ -773,6 +773,25 @@ hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id, bool pause_on_mmap)
 	 */
 	fprintf(stderr, "opened thread %d device %s\n", thread_id, devpath);
 	return (0);
+}
+
+/* Check explicit thread IDs after the final record drains. */
+void
+hwt_ctx_validate_threads(struct hwt_ctx *ctx)
+{
+	int i, j;
+	bool found;
+
+	for (i = 0; i < ctx->nrequested; i++) {
+		found = ctx->requested_tids[i] == ctx->tid;
+		for (j = 0; !found && j < ctx->nthreads; j++)
+			found = ctx->threads[j].thread_id == ctx->requested_tids[i];
+		if (!found) {
+			warnx("requested thread %d was not captured",
+			    ctx->requested_tids[i]);
+			ctx->capture_failed = true;
+		}
+	}
 }
 
 /* ------------------------------------------------------------------ */

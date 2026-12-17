@@ -314,6 +314,7 @@ ssize_t	 hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 	    int last_page, vm_offset_t last_offset);
 int	 hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id,
 	    bool pause_on_mmap);
+void	 hwt_ctx_validate_threads(struct hwt_ctx *ctx);
 void	 hwt_ctx_close(struct hwt_ctx *ctx);
 
 /* ------------------------------------------------------------------ */

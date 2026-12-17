@@ -284,6 +284,23 @@ trace_state_free(struct trace_state *ts)
 	ts->tbufs_cap = 0;
 }
 
+static void
+trace_open_record_thread(struct hwt_ctx *ctx,
+    const struct bsdtrace_record *rec, bool pause_on_mmap)
+{
+	bool want;
+	int i;
+
+	if (rec->type != HWT_RECORD_THREAD_CREATE ||
+	    rec->thread_id == ctx->tid)
+		return;
+	want = ctx->all_threads;
+	for (i = 0; !want && i < ctx->nrequested; i++)
+		want = ctx->requested_tids[i] == rec->thread_id;
+	if (want)
+		(void)hwt_ctx_open_thread(ctx, rec->thread_id, pause_on_mmap);
+}
+
 int
 trace_state_drain_post_stop(struct hwt_ctx *ctx, struct trace_state *ts)
 {
@@ -312,6 +329,7 @@ trace_state_drain_post_stop(struct hwt_ctx *ctx, struct trace_state *ts)
 
 		empty_polls = 0;
 		for (i = 0; i < nrecs; i++) {
+			trace_open_record_thread(ctx, &records[i], ctx->precise_pause);
 			trace_state_process(ts, &records[i]);
 			(void)hwt_ctx_ack_record(ctx, &records[i]);
 			total++;
@@ -739,26 +757,7 @@ emit_and_process(const struct bsdtrace_record *rec, pid_t pid,
 	else if (fmt == FMT_TEXT)
 		fmt_record_text(rec, pid);
 
-	/*
-	 * Open new thread devices as the kernel reports them.
-	 * In all-threads mode, open every thread.  In multi-thread
-	 * mode (-T 0,1,3), only open threads in the requested list.
-	 */
-	if (rec->type == HWT_RECORD_THREAD_CREATE &&
-	    rec->thread_id != ctx->tid) {
-		bool want = ctx->all_threads;
-		if (!want) {
-			for (int t = 0; t < ctx->nrequested; t++) {
-				if (ctx->requested_tids[t] == rec->thread_id) {
-					want = true;
-					break;
-				}
-			}
-		}
-		if (want)
-			hwt_ctx_open_thread(ctx, rec->thread_id,
-			    pause_on_mmap);
-	}
+	trace_open_record_thread(ctx, rec, pause_on_mmap);
 
 	trace_state_process(ts, rec);
 
@@ -904,6 +903,7 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 	if (hwt_ctx_check_status(ctx) != 0)
 		failed = true;
 	totalrecords += trace_state_drain_post_stop(ctx, ts);
+	hwt_ctx_validate_threads(ctx);
 
 	if (ctx->os_trace) {
 		int before = ts->nsections;
