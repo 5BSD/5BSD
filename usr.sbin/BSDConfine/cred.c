@@ -115,12 +115,14 @@ cf_cred_post(const struct cf_cred *c, bool session, int ttyfd, const struct term
 {
 	struct setcred wc = SETCRED_INITIALIZER;
 	mac_t label;
+	int i;
 	int error;
 
 	/* The actor takes no session and no terminal (5.2.3). */
 	if (session && setsid() == -1)
 		return (cf_fail(e, 6, errno, "setsid"));
-	if (session && c->cc_login[0] != '\0' && setlogin(c->cc_login) != 0)
+	/* Always: an empty name too, or the controller's would stay (L1). */
+	if (session && setlogin(c->cc_login) != 0)
 		return (cf_fail(e, 6, errno, "setlogin"));
 	if (session && ttyfd >= 0) {
 		if (ioctl(ttyfd, TIOCSCTTY, NULL) != 0)
@@ -134,6 +136,24 @@ cf_cred_post(const struct cf_cred *c, bool session, int ttyfd, const struct term
 	    ~(LOGIN_SETUSER | LOGIN_SETGROUP | LOGIN_SETLOGIN | LOGIN_SETMAC |
 	    LOGIN_SETPATH | LOGIN_SETENV | LOGIN_SETPRIORITY)) != 0)
 		return (cf_fail(e, 7, errno, "setusercontext"));
+	/*
+	 * 7b. No hard limit above the caller's: the class may lower a limit,
+	 * never raise one the caller (or its parent) had lowered (L3); su -l
+	 * would need authentication to do that, a session must not.
+	 */
+	for (i = 0; i < RLIM_NLIMITS; i++) {
+		struct rlimit rl;
+
+		if (getrlimit(i, &rl) != 0)
+			return (cf_fail(e, 7, errno, "getrlimit"));
+		if (rl.rlim_max <= c->cc_rlimit[i].rlim_max)
+			continue;
+		rl.rlim_max = c->cc_rlimit[i].rlim_max;
+		if (rl.rlim_cur > rl.rlim_max)
+			rl.rlim_cur = rl.rlim_max;
+		if (setrlimit(i, &rl) != 0)
+			return (cf_fail(e, 7, errno, "the caller's hard limits"));
+	}
 	if (c->cc_label[0] != '\0') {
 		if (mac_from_text(&label, c->cc_label) != 0)
 			return (cf_fail(e, 8, errno, "the caller's MAC label"));

@@ -109,6 +109,7 @@ struct cf_cred {
  * descriptor.
  */
 #define	CF_SPAWN_SESSION	1
+#define	CF_SPAWN_REJECT		2	/* remove a session's staging; no fds */
 enum {
 	CF_SFD_CTL,		/* the controller's end of its control socket */
 	CF_SFD_STDIN,
@@ -127,15 +128,18 @@ struct cf_spawn_req {
 		char	 cw_staging_root[PATH_MAX];
 		int	 cw_devfs_ruleset;	/* resolved number */
 	}		 sr_cfg;
+	char		 sr_dataset[MAXPATHLEN];	/* REJECT: the session's */
 };
 struct cf_spawn_reply {
 	int32_t		 sp_error;
 	int32_t		 sp_pad;
 };
 
+void	cf_assert_single_threaded(pid_t self);
 int	cf_spawner_start(int *sockp);	/* fork it: before any thread */
 int	cf_spawn(int sock, const struct cf_spawn_req *req, const int *fds,
-	    int *pdp);
+	    int nfds, int *pdp);
+void	cf_reject_main(const struct cf_spawn_req *req) __dead2;
 
 /*
  * The control socket between the daemon and one controller (SOCK_STREAM,
@@ -146,6 +150,8 @@ int	cf_spawn(int sock, const struct cf_spawn_req *req, const int *fds,
 #define	CF_CTL_STARTED	3	/* controller: the pty master by SCM_RIGHTS,
 				   if any; then the session runs */
 #define	CF_CTL_ENDED	4	/* controller: struct cf_ended */
+#define	CF_CTL_HANGUP	5	/* daemon: the client that opened the session
+				   is gone: hang the session up (5.12) */
 struct cf_ctl_hdr {
 	uint32_t	ch_type;
 	uint32_t	ch_len;
@@ -190,7 +196,10 @@ int	cf_mirror_root(struct cf_mirrors *m);
 int	cf_mirror_ensure(void *arg, dev_t dev);
 int	cf_mirrors_vq_unmount(struct cf_mirrors *m);
 void	cf_mirrors_teardown(struct cf_mirrors *m);
-bool	cf_mirrors_jail_path(struct cf_mirrors *m, const char *path);
+void	cf_mirrors_set_forget(struct cf_mirrors *m, void (*fn)(void *, dev_t),
+	    void *arg);
+int	cf_mirrors_jails_refresh(struct cf_mirrors *m);
+int	cf_mirrors_hidden(struct cf_mirrors *m, const char *path);
 int	cf_nmount(const char *fstype, const char *from, const char *on,
 	    const char *const *flags);
 int	cf_unmount_under(const char *dir);

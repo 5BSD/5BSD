@@ -12,12 +12,14 @@
  * process descriptor and its control socket).  No timer is armed (TA5).
  *
  * Admission (5.2.1): the caller's credential comes only from its audit token
- * (TA3).  The daemon opens the token with pdopentoken(2), checks that the
- * process it names is the kernel-stamped sender of the Open message (its
- * process ID, which the held descriptor keeps from being reused), reads
- * kinfo_proc, the groups, the audit state and the MAC label of that process,
- * then audit_token_check(2)s the token again, so what it read belongs to
- * the process and exec the token names.  Refused, EPERM: a jailed caller,
+ * (TA3), bound to what the kernel stamped on the Open message at send time:
+ * the token, and the process pdopentoken(2) opens with it, must have the
+ * stamped pid, lifetime ID (uniqueid) and image ID, and the credential read
+ * from that process (kinfo_proc, groups) must have the stamped uid and gid.
+ * So a caller cannot name its own later exec (review 1, H1).  The daemon
+ * reads kinfo_proc, the groups, the audit state, the limits and the MAC
+ * label of the process, then audit_token_check(2)s the token again: what it
+ * read belongs to that process and that exec.  Refused, EPERM: a jailed caller,
  * one with no-new-privs (an attached process included), one in capability
  * mode, one with a MAC label other than the default; a non-root caller
  * until max_sessions_uid is set; any caller while Veriexec enforces.
@@ -81,6 +83,9 @@ struct cf_sess {
 	struct cf_ended		 s_ended;
 	bool			 s_have_ended;
 	struct cf_waiter	 s_open;	/* the pending Open reply */
+	struct cf_conn		*s_owner;	/* the client that opened it */
+	int			 s_rejpd;	/* a reject's child, or -1 */
+	struct cf_waiter	 s_reject;	/* its pending reply */
 	int			 s_nwait;
 	struct cf_waiter	*s_wait;
 };
@@ -101,7 +106,7 @@ static int cf_kq = -1;
 static int cf_spawnsock = -1;
 
 /* kevent udata tags. */
-enum { CF_EV_LISTEN = 1, CF_EV_CONN, CF_EV_PD, CF_EV_CTL };
+enum { CF_EV_LISTEN = 1, CF_EV_CONN, CF_EV_PD, CF_EV_CTL, CF_EV_REJECT };
 
 /* MAC policies whose default label 5.2.1 accepts (CF0-29). */
 static const struct {
@@ -395,12 +400,29 @@ cf_admit(struct fidl_bsd_request *req, const uint64_t *tokwords,
 	 * PD_DAEMON: closing this descriptor must never kill the caller.
 	 */
 	pd = pdopentoken(&tok, PD_DAEMON | PD_CLOEXEC);
-	if (pd < 0)
-		return (errno == ESRCH ? ESRCH : EPERM);
+	if (pd < 0) {
+		/* A token of no live exec: never the sender's own. */
+		snprintf(reason, rlen, "the request's audit token "
+		    "names no live process");
+		return (EPERM);
+	}
 	error = EPERM;
+	/*
+	 * The token, and the process it opens now, must be the sender as
+	 * the kernel stamped the message at send time (review 1, H1): its
+	 * pid, its lifetime ID and its image ID.  The pid alone would let a
+	 * caller name its own next exec (a set-user-ID image) with a token
+	 * whose exec generation it predicted; the uids and gids are checked
+	 * against the stamp once read, below.
+	 */
 	if (audit_token_get(pd, 0, 0, &now) != 0 ||
 	    audit_token_to_pid(now) != proc->pid ||
-	    audit_token_to_pid(tok) != proc->pid) {
+	    audit_token_to_pid(tok) != proc->pid ||
+	    audit_token_to_uniqueid(now) != proc->uniqueid ||
+	    audit_token_to_uniqueid(tok) != proc->uniqueid ||
+	    audit_token_to_imageid(now) != snd->imageid ||
+	    audit_token_to_imageid(tok) != snd->imageid ||
+	    audit_token_to_execgen(now) != audit_token_to_execgen(tok)) {
 		snprintf(reason, rlen, "the request's audit token "
 		    "is not its sender's");
 		goto fail;
@@ -467,6 +489,15 @@ cf_admit(struct fidl_bsd_request *req, const uint64_t *tokwords,
 	if ((kp.ki_cr_flags & KI_CRF_CAPABILITY_MODE) != 0) {
 		snprintf(reason, rlen, "a caller in capability mode "
 		    "is refused");
+		goto fail;
+	}
+	/* The credential read is the one the kernel stamped at send time. */
+	if (kp.ki_uid != snd->uid || groups[0] != snd->gid ||
+	    audit_token_to_euid(tok) != snd->uid ||
+	    audit_token_to_egid(tok) != snd->gid) {
+		snprintf(reason, rlen, "the request's audit token "
+		    "is not its sender's");
+		error = EPERM;
 		goto fail;
 	}
 	c->cc_ruid = kp.ki_ruid;
@@ -744,7 +775,7 @@ cf_open(void *ctx, struct fidl_bsd_connection *conn __unused,
 	fds[CF_SFD_STDERR] = o->fd2;
 	fds[CF_SFD_ORIGIN] = o->origin;
 	fds[CF_SFD_CALLER] = cpd;
-	error = cf_spawn(cf_spawnsock, sr, fds, &pd);
+	error = cf_spawn(cf_spawnsock, sr, fds, CF_SFD_COUNT, &pd);
 	(void)close(sv[1]);
 	sv[1] = -1;
 	(void)close(cpd);
@@ -778,7 +809,9 @@ cf_open(void *ctx, struct fidl_bsd_connection *conn __unused,
 	}
 	s->s_pd = pd;
 	s->s_ctl = sv[0];
+	s->s_rejpd = -1;
 	s->s_open = w;
+	s->s_owner = cc;
 	LIST_INSERT_HEAD(&cf_sessions, s, s_link);
 	{
 		struct kevent kev;
@@ -908,39 +941,96 @@ cf_stop(void *ctx __unused, struct fidl_bsd_connection *conn,
 	CF_EMPTY_REPLY(Stop, conn, req, error);
 }
 
-/* confine reject: remove an ended session's staging and its dataset. */
+/*
+ * confine reject: remove an ended session's staging and its dataset, in a
+ * child of the spawner (review 1, M6); the answer goes when its process
+ * descriptor reports the exit.
+ */
 static void
-cf_reject(void *ctx __unused, struct fidl_bsd_connection *conn,
+cf_reply_reject(struct cf_waiter *w, int error)
+{
+	struct bsd_confine_v1_Confine_Reject_Result r;
+
+	memset(&r, 0, sizeof(r));
+	if (error != 0) {
+		r.tag = bsd_confine_v1_Confine_Reject_Result_err_tag;
+		r.value.err = (uint32_t)error;
+	} else
+		r.tag = bsd_confine_v1_Confine_Reject_Result_response_tag;
+	if (w->w_conn != NULL && !w->w_conn->c_dead)
+		(void)bsd_confine_v1_Confine_Reject_reply(w->w_conn->c_conn,
+		    w->w_req, &r);
+	fidl_bsd_request_release(w->w_req);
+	w->w_conn = NULL;
+	w->w_req = NULL;
+}
+
+static void
+cf_reject(void *ctx, struct fidl_bsd_connection *conn __unused,
     struct fidl_bsd_request *req,
     struct bsd_confine_v1_ConfineRejectRequest *a)
 {
+	struct cf_spawn_req *sr;
+	struct cf_waiter w;
 	struct cf_sess *s;
-	int error, root;
+	struct kevent kev;
+	int error, pd;
 
+	fidl_bsd_request_retain(req);
+	w.w_conn = ctx;
+	w.w_req = req;
 	s = cf_sess_find(a->sid, a->sid_size);
-	if (s == NULL || !cf_may(req, s))
-		error = ENOENT;
-	else if (s->s_state == CONFINE_STATE_RUNNING)
-		error = EBUSY;
-	else {
-		error = 0;
-		if (s->s_dataset[0] != '\0')
-			error = cf_zfs_destroy(s->s_dataset);
-		root = open(cf_cfg.staging_root, O_RDONLY | O_DIRECTORY |
-		    O_CLOEXEC);
-		if (error == 0 && root < 0)
-			error = errno;
-		if (error == 0)
-			error = cf_tree_remove(root, s->s_sid);
-		if (root >= 0)
-			(void)close(root);
-		if (error == 0) {
-			syslog(LOG_INFO, "session %s rejected", s->s_sid);
-			LIST_REMOVE(s, s_link);
-			free(s);
-		}
+	if (s == NULL || !cf_may(req, s)) {
+		cf_reply_reject(&w, ENOENT);
+		return;
 	}
-	CF_EMPTY_REPLY(Reject, conn, req, error);
+	if (s->s_state == CONFINE_STATE_RUNNING || s->s_rejpd >= 0) {
+		cf_reply_reject(&w, EBUSY);
+		return;
+	}
+	if ((sr = calloc(1, sizeof(*sr))) == NULL) {
+		cf_reply_reject(&w, ENOMEM);
+		return;
+	}
+	sr->sr_kind = CF_SPAWN_REJECT;
+	sr->sr_len = sizeof(*sr);
+	error = cf_sid_parse(s->s_sid, sr->sr_sid);
+	strlcpy(sr->sr_cfg.cw_staging_root, cf_cfg.staging_root,
+	    sizeof(sr->sr_cfg.cw_staging_root));
+	strlcpy(sr->sr_dataset, s->s_dataset, sizeof(sr->sr_dataset));
+	if (error == 0)
+		error = cf_spawn(cf_spawnsock, sr, NULL, 0, &pd);
+	free(sr);
+	if (error != 0) {
+		cf_reply_reject(&w, error);
+		return;
+	}
+	s->s_rejpd = pd;
+	s->s_reject = w;
+	EV_SET(&kev, pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
+	    (void *)(uintptr_t)CF_EV_REJECT);
+	(void)kevent(cf_kq, &kev, 1, NULL, 0, NULL);
+}
+
+/* A reject's child ended: its exit status is the errno. */
+static void
+cf_reject_done(struct cf_sess *s, int status)
+{
+	int error;
+
+	error = WIFEXITED(status) ? WEXITSTATUS(status) : EIO;
+	(void)close(s->s_rejpd);
+	s->s_rejpd = -1;
+	if (s->s_reject.w_req != NULL)
+		cf_reply_reject(&s->s_reject, error);
+	if (error == 0) {
+		syslog(LOG_INFO, "session %s rejected", s->s_sid);
+		LIST_REMOVE(s, s_link);
+		free(s->s_wait);
+		free(s);
+	} else
+		syslog(LOG_ERR, "session %s: reject: %s", s->s_sid,
+		    strerror(error));
 }
 
 static void
@@ -1004,6 +1094,21 @@ cf_conn_drop(struct cf_conn *cc)
 
 	cc->c_dead = true;
 	LIST_FOREACH(s, &cf_sessions, s_link) {
+		/*
+		 * The client that opened a running session is gone: hang
+		 * the session up, as a closed terminal does (5.12).
+		 */
+		if (s->s_owner == cc) {
+			s->s_owner = NULL;
+			if (s->s_ctl >= 0 && !s->s_have_ended)
+				(void)cf_ctl_send(s->s_ctl, CF_CTL_HANGUP,
+				    NULL, 0, -1);
+		}
+		if (s->s_reject.w_conn == cc) {
+			fidl_bsd_request_release(s->s_reject.w_req);
+			s->s_reject.w_conn = NULL;
+			s->s_reject.w_req = NULL;
+		}
 		if (s->s_open.w_conn == cc) {
 			fidl_bsd_request_release(s->s_open.w_req);
 			s->s_open.w_conn = NULL;
@@ -1106,7 +1211,7 @@ cf_recover(void)
 			break;
 		}
 		strlcpy(s->s_sid, de->d_name, sizeof(s->s_sid));
-		s->s_pd = s->s_ctl = -1;
+		s->s_pd = s->s_ctl = s->s_rejpd = -1;
 		if (cf_header_read(fd, &s->s_uid, state, sizeof(state),
 		    s->s_command, sizeof(s->s_command), s->s_dataset,
 		    sizeof(s->s_dataset)) != 0) {
@@ -1201,6 +1306,12 @@ main(int argc, char **argv)
 			continue;	/* EINTR */
 		if (kev.udata == (void *)(uintptr_t)CF_EV_LISTEN) {
 			cf_accept(listener);
+		} else if (kev.udata == (void *)(uintptr_t)CF_EV_REJECT) {
+			LIST_FOREACH(s, &cf_sessions, s_link)
+				if (s->s_rejpd == (int)kev.ident)
+					break;
+			if (s != NULL)
+				cf_reject_done(s, (int)kev.data);
 		} else if (kev.udata == (void *)(uintptr_t)CF_EV_PD ||
 		    kev.udata == (void *)(uintptr_t)CF_EV_CTL) {
 			LIST_FOREACH(s, &cf_sessions, s_link)

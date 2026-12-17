@@ -232,9 +232,13 @@ cf_ctl_recv(int s, uint32_t *typep, void **bufp, size_t *lenp, int *fdp)
 	return (0);
 }
 
-/* TA1: the spawner runs on its main thread, alone. */
-static void
-cf_spawner_assert_single(pid_t self)
+/*
+ * TA1: a process about to fork runs on its main thread, alone (the spawner
+ * before each controller, the controller before each of its children:
+ * M13, 5.2.3).
+ */
+void
+cf_assert_single_threaded(pid_t self)
 {
 	struct kinfo_proc kp;
 	size_t len;
@@ -247,7 +251,7 @@ cf_spawner_assert_single(pid_t self)
 	len = sizeof(kp);
 	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) != 0 ||
 	    len != sizeof(kp) || kp.ki_pid != self || kp.ki_numthreads != 1) {
-		syslog(LOG_CRIT, "spawner: not single-threaded (%d threads)",
+		syslog(LOG_CRIT, "fork from a multithreaded process (%d threads)",
 		    len == sizeof(kp) ? kp.ki_numthreads : -1);
 		abort();
 	}
@@ -271,16 +275,21 @@ cf_spawner_loop(int s)
 		pd = -1;
 		if (error != 0)
 			rep.sp_error = error;
-		else if (req.sr_kind != CF_SPAWN_SESSION ||
-		    req.sr_len != sizeof(req) || fds[CF_SFD_CTL] < 0 ||
-		    fds[CF_SFD_CALLER] < 0)
+		else if (req.sr_len != sizeof(req) ||
+		    (req.sr_kind == CF_SPAWN_SESSION &&
+		    (fds[CF_SFD_CTL] < 0 || fds[CF_SFD_CALLER] < 0)) ||
+		    (req.sr_kind == CF_SPAWN_REJECT && fds[0] >= 0) ||
+		    (req.sr_kind != CF_SPAWN_SESSION &&
+		    req.sr_kind != CF_SPAWN_REJECT))
 			rep.sp_error = EINVAL;
 		else {
-			cf_spawner_assert_single(self);
+			cf_assert_single_threaded(self);
 			/* No PD_DAEMON: a daemon exit kills it (H2). */
 			pid = pdfork(&pd, PD_CLOEXEC);
 			if (pid == 0) {
 				(void)close(s);
+				if (req.sr_kind == CF_SPAWN_REJECT)
+					cf_reject_main(&req);
 				cf_session_main(&req, fds);
 			}
 			if (pid < 0)
@@ -322,13 +331,14 @@ cf_spawner_start(int *sockp)
 }
 
 int
-cf_spawn(int sock, const struct cf_spawn_req *req, const int *fds, int *pdp)
+cf_spawn(int sock, const struct cf_spawn_req *req, const int *fds, int nfds,
+    int *pdp)
 {
 	struct cf_spawn_reply rep;
 	int error, pd;
 
 	*pdp = -1;
-	error = cf_sendfds(sock, req, sizeof(*req), fds, CF_SFD_COUNT);
+	error = cf_sendfds(sock, req, sizeof(*req), fds, nfds);
 	if (error != 0)
 		return (error);
 	error = cf_recvfds(sock, &rep, sizeof(rep), &pd, 1);

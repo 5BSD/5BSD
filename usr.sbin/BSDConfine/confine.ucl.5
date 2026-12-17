@@ -42,7 +42,11 @@ or a number; default
 .Dq devfsrules_confine .
 A ruleset with no rules loaded is refused.
 .It Va mirror_exclude
-File system types never mirrored into a session; default
+File system types never mirrored into a session, besides
+.Dq devfs
+and
+.Dq fdescfs ,
+which never are whatever the list says; default
 .Dq devfs ,
 .Dq fdescfs ,
 .Dq linprocfs ,

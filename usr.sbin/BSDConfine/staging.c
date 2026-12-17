@@ -181,44 +181,143 @@ cf_header_read(int sdirfd, uid_t *uidp, char *state, size_t slen,
 }
 
 /*
- * Remove name under dirfd and everything beneath it: by descriptor, with
- * O_NOFOLLOW at each step, clearing the file flags a session may have set
- * (a host file system's securelevel can still refuse the system ones).
+ * Remove name under parentfd and everything beneath it (confine reject),
+ * by descriptor, never following a link, clearing the file flags a session
+ * may have set (a host file system's securelevel can still refuse the
+ * system ones).  Iterative (review 1, M6): one directory is open at a
+ * time, and a finished directory is left through its ".." and removed by
+ * its inode number, so neither the stack nor the descriptors grow with the
+ * depth of the tree a session wrote.  It runs in a child of the spawner,
+ * never in the daemon's thread.
  */
 int
 cf_tree_remove(int parentfd, const char *name)
 {
 	struct dirent *de;
-	struct stat st;
+	struct stat st, top, cur;
+	char child[MAXNAMLEN + 1];
 	DIR *d;
-	int fd, error, first;
+	int fd, nfd, up, error, dfd;
+	bool found;
 
-	if (fstatat(parentfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+	if (fstatat(parentfd, name, &top, AT_SYMLINK_NOFOLLOW) != 0)
 		return (errno == ENOENT ? 0 : errno);
-	if (st.st_flags != 0)
+	if (top.st_flags != 0)
 		(void)chflagsat(parentfd, name, 0, AT_SYMLINK_NOFOLLOW);
-	if (!S_ISDIR(st.st_mode))
+	if (!S_ISDIR(top.st_mode))
 		return (unlinkat(parentfd, name, 0) == 0 ? 0 : errno);
 	fd = openat(parentfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
 	    O_CLOEXEC);
 	if (fd < 0)
 		return (errno);
-	if ((d = fdopendir(fd)) == NULL) {
-		error = errno;
-		(void)close(fd);
-		return (error);
-	}
-	first = 0;
-	while ((de = readdir(d)) != NULL) {
-		if (strcmp(de->d_name, ".") == 0 ||
-		    strcmp(de->d_name, "..") == 0)
+	error = 0;
+	for (;;) {
+		/* The first entry of this directory, files removed as met. */
+		if ((dfd = dup(fd)) < 0 || (d = fdopendir(dfd)) == NULL) {
+			error = errno;
+			if (dfd >= 0)
+				(void)close(dfd);
+			break;
+		}
+		rewinddir(d);
+		found = false;
+		while ((de = readdir(d)) != NULL) {
+			if (strcmp(de->d_name, ".") == 0 ||
+			    strcmp(de->d_name, "..") == 0)
+				continue;
+			if (fstatat(fd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) !=
+			    0)
+				continue;
+			if (st.st_flags != 0)
+				(void)chflagsat(fd, de->d_name, 0,
+				    AT_SYMLINK_NOFOLLOW);
+			if (!S_ISDIR(st.st_mode)) {
+				if (unlinkat(fd, de->d_name, 0) != 0 &&
+				    error == 0)
+					error = errno;
+				continue;
+			}
+			strlcpy(child, de->d_name, sizeof(child));
+			found = true;
+			break;
+		}
+		closedir(d);
+		if (found) {
+			/* Down into the subdirectory. */
+			nfd = openat(fd, child, O_RDONLY | O_DIRECTORY |
+			    O_NOFOLLOW | O_CLOEXEC);
+			if (nfd < 0) {
+				error = errno;
+				break;
+			}
+			(void)close(fd);
+			fd = nfd;
 			continue;
-		error = cf_tree_remove(dirfd(d), de->d_name);
-		if (error != 0 && first == 0)
-			first = error;
+		}
+		/* This directory is empty: up, and remove it there. */
+		if (fstat(fd, &cur) != 0) {
+			error = errno;
+			break;
+		}
+		if (cur.st_dev == top.st_dev && cur.st_ino == top.st_ino) {
+			(void)close(fd);
+			fd = -1;
+			if (unlinkat(parentfd, name, AT_REMOVEDIR) != 0 &&
+			    error == 0)
+				error = errno;
+			break;
+		}
+		up = openat(fd, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		(void)close(fd);
+		fd = up;
+		if (fd < 0 || (dfd = dup(fd)) < 0 ||
+		    (d = fdopendir(dfd)) == NULL) {
+			error = errno;
+			break;
+		}
+		found = false;
+		while ((de = readdir(d)) != NULL)
+			if (de->d_fileno == cur.st_ino &&
+			    strcmp(de->d_name, "..") != 0 &&
+			    strcmp(de->d_name, ".") != 0) {
+				found = unlinkat(fd, de->d_name,
+				    AT_REMOVEDIR) == 0;
+				break;
+			}
+		closedir(d);
+		if (!found) {
+			error = error != 0 ? error : ENOTEMPTY;
+			break;
+		}
 	}
-	closedir(d);
-	if (first != 0)
-		return (first);
-	return (unlinkat(parentfd, name, AT_REMOVEDIR) == 0 ? 0 : errno);
+	if (fd >= 0)
+		(void)close(fd);
+	return (error);
+}
+
+/*
+ * confine reject, in a child of the spawner (review 1, M6): what is still
+ * mounted under the session's R, its ZFS dataset, then its staging tree.
+ * The exit status is 0 or the errno, which the daemon answers with.
+ */
+void
+cf_reject_main(const struct cf_spawn_req *req)
+{
+	char sid[CONFINE_SID_LEN + 1], R[PATH_MAX];
+	int root, error;
+
+	(void)cf_sid_text(req->sr_sid, sid, sizeof(sid));
+	setproctitle("reject %s", sid);
+	snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT, req->sr_cfg.cw_staging_root,
+	    sid);
+	(void)cf_unmount_under(R);
+	if (req->sr_dataset[0] != '\0' &&
+	    (error = cf_zfs_destroy(req->sr_dataset)) != 0)
+		_exit(error);
+	root = open(req->sr_cfg.cw_staging_root, O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC);
+	if (root < 0)
+		_exit(errno);
+	error = cf_tree_remove(root, sid);
+	_exit(error);
 }

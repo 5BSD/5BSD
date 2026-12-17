@@ -123,10 +123,12 @@ struct cf_ctl {
 	pthread_t	*c_work;
 	int		 c_stop[2];
 
-	/* The other jails' paths, for the policy (5.3.1, 5.3.7). */
-	pthread_rwlock_t c_jlock;
-	char		**c_jpaths;
-	int		 c_njpaths;
+	/*
+	 * The signaller: a process in the session jail that sends the
+	 * session's signals there, so no host process group is ever
+	 * signalled (review 1, M5).
+	 */
+	int		 c_sigsock, c_sigpd;
 
 	struct cf_pty	 c_pty;
 	int		 c_instpd;
@@ -198,92 +200,35 @@ cf_blob_take(void *buf, size_t len)
  * The policy of CF2a (5.3.7's classes that do not depend on the
  * credential and that containment needs before CF2b's hidden classes):
  * the staging root, and every other jail's path that mirror_include does
- * not list (other_jails), are ENOENT and never listed.
+ * not list (other_jails), are ENOENT and never listed.  While the jail
+ * list is unknown (a refresh failed) the session ends: fail closed.
  */
-static bool
-cf_under(const char *path, const char *dir)
-{
-	size_t len;
-
-	len = strlen(dir);
-	return (strncmp(path, dir, len) == 0 &&
-	    (path[len] == '\0' || path[len] == '/'));
-}
-
 static int
 cf_policy(void *arg __unused, const struct dq_event *ev __unused,
     const struct dq_resolve_body *rb __unused, const struct dq_overlay_name *n,
     struct dq_overlay_verdict *v)
 {
-	int i;
 
-	if (cf_under(n->n_path, cf.c_req->sr_cfg.cw_staging_root)) {
+	switch (cf_mirrors_hidden(cf.c_ms, n->n_path)) {
+	case 0:
+		break;
+	case 1:
 		v->v_verdict = DQ_OVERLAY_HIDE;
-		return (0);
+		break;
+	default:
+		v->v_verdict = DQ_OVERLAY_END;
+		break;
 	}
-	pthread_rwlock_rdlock(&cf.c_jlock);
-	for (i = 0; i < cf.c_njpaths; i++)
-		if (cf_under(n->n_path, cf.c_jpaths[i])) {
-			v->v_verdict = DQ_OVERLAY_HIDE;
-			break;
-		}
-	pthread_rwlock_unlock(&cf.c_jlock);
 	return (0);
 }
 
-/* Read the other jails' paths again (at start and at each ensure). */
+/* A mirror went: the overlay asks for that device again. */
 static void
-cf_jails_refresh(void)
-{
-	char jpath[MAXPATHLEN], **list, **grown;
-	struct iovec iov[4];
-	int jid, n, i;
-
-	list = NULL;
-	n = 0;
-	jid = 0;
-	for (;;) {
-		iov[0].iov_base = __DECONST(char *, "lastjid");
-		iov[0].iov_len = sizeof("lastjid");
-		iov[1].iov_base = &jid;
-		iov[1].iov_len = sizeof(jid);
-		iov[2].iov_base = __DECONST(char *, "path");
-		iov[2].iov_len = sizeof("path");
-		iov[3].iov_base = jpath;
-		iov[3].iov_len = sizeof(jpath);
-		if ((jid = jail_get(iov, 4, 0)) < 0)
-			break;
-		if (strcmp(jpath, "/") == 0 ||
-		    cf_under(jpath, cf.c_req->sr_cfg.cw_staging_root))
-			continue;
-		for (i = 0; i < cf.c_ninclude; i++)
-			if (strcmp(cf.c_include[i], jpath) == 0)
-				break;
-		if (i < cf.c_ninclude)
-			continue;
-		grown = reallocarray(list, (size_t)n + 1, sizeof(*list));
-		if (grown == NULL)
-			break;
-		list = grown;
-		if ((list[n] = strdup(jpath)) == NULL)
-			break;
-		n++;
-	}
-	pthread_rwlock_wrlock(&cf.c_jlock);
-	for (i = 0; i < cf.c_njpaths; i++)
-		free(cf.c_jpaths[i]);
-	free(cf.c_jpaths);
-	cf.c_jpaths = list;
-	cf.c_njpaths = n;
-	pthread_rwlock_unlock(&cf.c_jlock);
-}
-
-static int
-cf_ensure(void *arg, dev_t dev)
+cf_forget(void *arg __unused, dev_t dev)
 {
 
-	cf_jails_refresh();
-	return (cf_mirror_ensure(arg, dev));
+	if (cf.c_o != NULL)
+		(void)dq_overlay_mirror_forget(cf.c_o, dev);
 }
 
 /* The actor callback: one call at a time on the socket. */
@@ -564,6 +509,7 @@ cf_actor_start(void)
 
 	if (socketpair(PF_LOCAL, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
 		return (errno);
+	cf_assert_single_threaded(getpid());
 	pid = pdfork(&cf.c_actorpd, PD_CLOEXEC);
 	if (pid < 0) {
 		(void)close(sv[0]);
@@ -577,6 +523,65 @@ cf_actor_start(void)
 	(void)close(sv[1]);
 	cf.c_actorsock = sv[0];
 	return (0);
+}
+
+/*
+ * The signaller (M5): it enters the session jail as root and sends each
+ * {signo, pgid} it reads with killpg(2).  A process group outside the jail
+ * is not visible from inside it (ESRCH), so a group id the host reused can
+ * never be signalled.  Descriptors: 3 its socket, 4 the session jail.
+ */
+static void __dead2
+cf_signaller_main(int sock)
+{
+	int32_t m[2];
+	int fds[2];
+
+	fds[0] = sock;
+	fds[1] = cf.c_jd;
+	if (cf_child_fds(fds, 2) != 0 || jail_attach_jd(4) != 0)
+		_exit(CONFINE_EXIT_FAILURE);
+	(void)close(4);
+	while (recv(3, m, sizeof(m), 0) == (ssize_t)sizeof(m))
+		(void)killpg((pid_t)m[1], m[0]);
+	_exit(0);
+}
+
+static int
+cf_signaller_start(void)
+{
+	int sv[2];
+	pid_t pid;
+
+	if (socketpair(PF_LOCAL, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
+		return (errno);
+	cf_assert_single_threaded(getpid());
+	pid = pdfork(&cf.c_sigpd, PD_CLOEXEC);
+	if (pid < 0) {
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		return (errno);
+	}
+	if (pid == 0) {
+		(void)close(sv[0]);
+		cf_signaller_main(sv[1]);
+	}
+	(void)close(sv[1]);
+	cf.c_sigsock = sv[0];
+	return (0);
+}
+
+/* Signal a process group of the session, through the signaller. */
+static void
+cf_killpg(pid_t pg, int signo)
+{
+	int32_t m[2];
+
+	if (cf.c_sigsock < 0 || pg <= 0)
+		return;
+	m[0] = signo;
+	m[1] = (int32_t)pg;
+	(void)send(cf.c_sigsock, m, sizeof(m), MSG_NOSIGNAL);
 }
 
 /*
@@ -663,6 +668,12 @@ cf_teardown(void)
 		(void)close(cf.c_jd);
 	cf.c_jd = -1;
 	cf_workers_stop();
+	/* The signaller was in the jail: it is gone with it. */
+	if (cf.c_sigsock >= 0)
+		(void)close(cf.c_sigsock);
+	if (cf.c_sigpd >= 0)
+		(void)close(cf.c_sigpd);
+	cf.c_sigsock = cf.c_sigpd = -1;
 	if (cf.c_o != NULL)
 		dq_overlay_destroy(cf.c_o);
 	cf.c_o = NULL;
@@ -834,12 +845,14 @@ cf_mounts_make(void)
 	return (cf_nmount("nullfs", from, on, rw));
 }
 
+/*
+ * The queue and the layout's descriptors: no thread starts here (the
+ * overlay's threads start in cf_overlay_make, after the children fork).
+ */
 static int
-cf_overlay_make(void)
+cf_queue_open(void)
 {
-	struct dq_overlay_layout l;
 	char p[PATH_MAX];
-	int error;
 
 	cf.c_q = dq_open();
 	if (cf.c_q < 0)
@@ -858,8 +871,18 @@ cf_overlay_make(void)
 	if (cf.c_lowerfd < 0 || cf.c_upperfd < 0 || cf.c_metafd < 0 ||
 	    cf.c_devfd < 0)
 		return (errno);
-	if ((error = cf_actor_start()) != 0)
-		return (error);
+	return (0);
+}
+
+/*
+ * The overlay: it starts the index appender and the copy threads, so every
+ * child of the controller is forked before it (M13, 5.2.3; review 1, H2).
+ */
+static int
+cf_overlay_make(void)
+{
+	struct dq_overlay_layout l;
+
 	memset(&l, 0, sizeof(l));
 	l.ol_lowerfd = cf.c_lowerfd;
 	l.ol_upperfd = cf.c_upperfd;
@@ -873,7 +896,7 @@ cf_overlay_make(void)
 		return (errno);
 	if (dq_overlay_set_actor(cf.c_o, cf_act, NULL) != 0 ||
 	    dq_overlay_set_policy(cf.c_o, cf_policy, NULL) != 0 ||
-	    dq_overlay_set_mirror(cf.c_o, cf_ensure, cf.c_ms) != 0 ||
+	    dq_overlay_set_mirror(cf.c_o, cf_mirror_ensure, cf.c_ms) != 0 ||
 	    (cf.c_interps != NULL && dq_overlay_set_interpreters(cf.c_o,
 	    (const char *const *)cf.c_interps) != 0))
 		return (errno);
@@ -887,7 +910,10 @@ cf_overlay_make(void)
 	return (0);
 }
 
-/* The foreground process group of the session, for a forwarded signal. */
+/*
+ * A forwarded signal, for the session's foreground process group (the
+ * pty's, else the session leader's), sent inside the session jail.
+ */
 static void
 cf_signal(int signo)
 {
@@ -901,7 +927,24 @@ cf_signal(int signo)
 		pg = tcgetpgrp(cf.c_pty.cp_master);
 	if (pg <= 0)
 		pg = cf.c_instpid;	/* the session leader's group */
-	(void)killpg(pg, signo);
+	cf_killpg(pg, signo);
+}
+
+/*
+ * The client that opened the session is gone (5.12 "CLI disconnects"):
+ * drop this controller's copy of the pty master, the last one once the
+ * client's has closed, so the terminal hangs up, and send SIGHUP to the
+ * foreground group and the session leader's.
+ */
+static void
+cf_hangup(void)
+{
+
+	cf_signal(SIGHUP);
+	cf_killpg(cf.c_instpid, SIGHUP);
+	if (cf.c_pty.cp_master >= 0)
+		(void)close(cf.c_pty.cp_master);
+	cf.c_pty.cp_master = -1;
 }
 
 /* Every descendant but the actor gone (PROC_REAP_STATUS)? */
@@ -915,13 +958,15 @@ cf_reaped(void)
 		continue;
 	if (procctl(P_PID, getpid(), PROC_REAP_STATUS, &rs) != 0)
 		return (true);
-	return (rs.rs_descendants <= (cf.c_actorpd >= 0 ? 1u : 0u));
+	/* The actor and the signaller, while they live, are descendants. */
+	return (rs.rs_descendants <= (cf.c_actorpd >= 0 ? 1u : 0u) +
+	    (cf.c_sigpd >= 0 ? 1u : 0u));
 }
 
 void
 cf_session_main(const struct cf_spawn_req *req, int *fds)
 {
-	struct kevent ev[6], got;
+	struct kevent ev[7], got;
 	struct cf_step_error se;
 	struct group *gr;
 	uint32_t type;
@@ -944,10 +989,9 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	cf.c_stagefd = cf.c_sdirfd = cf.c_jd = cf.c_ajd = cf.c_q = -1;
 	cf.c_lowerfd = cf.c_upperfd = cf.c_metafd = cf.c_devfd = -1;
 	cf.c_rootfd = cf.c_cwdfd = cf.c_actorsock = cf.c_actorpd = -1;
-	cf.c_instpd = -1;
+	cf.c_instpd = cf.c_sigsock = cf.c_sigpd = -1;
 	cf.c_pty.cp_master = cf.c_pty.cp_slave = -1;
 	pthread_mutex_init(&cf.c_actmtx, NULL);
-	pthread_rwlock_init(&cf.c_jlock, NULL);
 	(void)cf_sid_text(req->sr_sid, cf.c_sid, sizeof(cf.c_sid));
 	setproctitle("session %s", cf.c_sid);
 	(void)signal(SIGPIPE, SIG_IGN);
@@ -992,15 +1036,39 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	    gr != NULL ? gr->gr_gid : cf.c_cred->cc_gid)) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "the session pty: %s", strerror(error));
-	cf_jails_refresh();
-	if ((error = cf_overlay_make()) != 0)
+	/*
+	 * The kqueue first: the jail events are watched before the list
+	 * of other jails is read, so no jail made in between is missed.
+	 */
+	if ((kq = kqueue()) < 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
-		    "the overlay: %s", strerror(error));
+		    "kqueue: %s", strerror(errno));
+	EV_SET(&ev[0], 0, EVFILT_JAIL, EV_ADD | EV_CLEAR, NOTE_JAIL_CHILD, 0,
+	    NULL);
+	if (kevent(kq, ev, 1, NULL, 0, NULL) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "EVFILT_JAIL: %s", strerror(errno));
+	if ((error = cf_mirrors_jails_refresh(cf.c_ms)) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "the other jails: %s", strerror(error));
+	if ((error = cf_queue_open()) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "the queue: %s", strerror(error));
 
-	/* The installer child (still single-threaded: 5.2.3). */
+	/*
+	 * The children, while the controller is single-threaded (5.2.3, M13;
+	 * each fork asserts it): the actor, the signaller, the installer.
+	 */
+	if ((error = cf_actor_start()) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "the actor: %s", strerror(error));
+	if ((error = cf_signaller_start()) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "the signaller: %s", strerror(error));
 	if (socketpair(PF_LOCAL, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, go) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "socketpair: %s", strerror(errno));
+	cf_assert_single_threaded(getpid());
 	cf.c_instpid = pdfork(&cf.c_instpd, PD_CLOEXEC);
 	if (cf.c_instpid < 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
@@ -1016,6 +1084,11 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 		(void)close(cf.c_stdio[i]);
 	if (cf.c_pty.cp_slave >= 0)
 		(void)close(cf.c_pty.cp_slave);
+	/* Only now the overlay and its threads (review 1, H2). */
+	cf_mirrors_set_forget(cf.c_ms, cf_forget, NULL);
+	if ((error = cf_overlay_make()) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "the overlay: %s", strerror(error));
 	n = recv(go[0], &c, 1, 0);
 	if (n == 1 && c == 'E') {
 		memset(&se, 0, sizeof(se));
@@ -1035,7 +1108,7 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	    cf.c_cwdfd, DQ_ATTACH_F_NODIRS) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "attach: %s", strerror(errno));
-	/* Workers only now: the controller forked single-threaded. */
+	/* The workers, after the attach. */
 	if (pipe2(cf_endpipe, O_CLOEXEC | O_NONBLOCK) != 0 ||
 	    (error = cf_workers_start()) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
@@ -1051,9 +1124,6 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 
 	/* Step 7: one kqueue, no timers (TA5). */
 	waitall = (cf.c_flags & CONFINE_OPEN_F_WAIT_ALL) != 0;
-	if ((kq = kqueue()) < 0)
-		cf_ctl_end(CONFINE_ENDED_ABORTED, CONFINE_EXIT_FAILURE,
-		    "kqueue: %s", strerror(errno));
 	/* Orphans reparent to this reaper; their exits are events. */
 	(void)signal(SIGCHLD, SIG_DFL);
 	EV_SET(&ev[0], cf.c_instpd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
@@ -1064,7 +1134,9 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	EV_SET(&ev[3], 0, EVFILT_FS, EV_ADD | EV_CLEAR, 0, 0, NULL);
 	EV_SET(&ev[4], SIGCHLD, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
 	EV_SET(&ev[5], cf_endpipe[0], EVFILT_READ, EV_ADD, 0, 0, NULL);
-	if (kevent(kq, ev, 6, NULL, 0, NULL) != 0)
+	EV_SET(&ev[6], cf.c_sigpd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
+	    NULL);
+	if (kevent(kq, ev, 7, NULL, 0, NULL) != 0)
 		cf_ctl_end(CONFINE_ENDED_ABORTED, CONFINE_EXIT_FAILURE,
 		    "kevent: %s", strerror(errno));
 	exited = false;
@@ -1080,6 +1152,17 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 			cf.c_instpd = -1;
 			if (!waitall || cf_reaped())
 				break;
+		} else if (got.filter == EVFILT_PROCDESC &&
+		    (int)got.ident == cf.c_sigpd) {
+			/* The session killed its signaller: no more signals. */
+			(void)close(cf.c_sigpd);
+			cf.c_sigpd = -1;
+			(void)close(cf.c_sigsock);
+			cf.c_sigsock = -1;
+			if (exited && cf_reaped())
+				break;
+		} else if (got.filter == EVFILT_JAIL) {
+			(void)cf_mirrors_jails_refresh(cf.c_ms);
 		} else if (got.filter == EVFILT_PROCDESC) {
 			/* 5.12: the actor died: the session ends. */
 			(void)close(cf.c_actorpd);
@@ -1105,6 +1188,8 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 				    CONFINE_EXIT_FAILURE, "the daemon is gone");
 			if (type == CF_CTL_SIGNAL && len == sizeof(uint32_t))
 				cf_signal((int)*(uint32_t *)buf);
+			else if (type == CF_CTL_HANGUP)
+				cf_hangup();
 			free(buf);
 		}
 	}
@@ -1112,7 +1197,9 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	/*
 	 * End (5.7): the owning descriptor's close removes the jail and
 	 * kills what is left in it; then every descendant but the actor is
-	 * reaped, each exit an event.
+	 * reaped, each exit an event.  A descendant whose process descriptor
+	 * is held outside the session is reaped when that holder closes it
+	 * (BSDConfine.8 BUGS; review 1, L5).
 	 */
 	(void)close(cf.c_jd);
 	cf.c_jd = -1;

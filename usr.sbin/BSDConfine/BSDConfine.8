@@ -30,11 +30,15 @@ so no controller inherits a lock another thread held.
 A request carries the caller's audit token.
 .Nm
 opens the process it names with
-.Xr pdopentoken 2 ,
-checks that it is the kernel-stamped sender of the request, reads its
-credential, groups, login class, audit state and MAC label, and then
-checks the token again, so what was read belongs to that process and that
-execution.
+.Xr pdopentoken 2 .
+The token and that process must have the process ID, lifetime ID and image
+ID the kernel stamped on the request when it was sent, and the credential
+read from the process must have the stamped user and group IDs, so a
+caller cannot name a later execution of itself.
+.Nm
+then reads the credential, groups, login class, audit state, resource
+limits and MAC label, and checks the token again, so what was read belongs
+to that process and that execution.
 The request is refused
 .Pq Er EPERM ,
 and the reason logged, when the caller:
@@ -119,9 +123,11 @@ and no children; namespace changes are made by an actor process in a
 second jail at the same root.
 The first process takes the caller's audit state, discovery origin
 (checked to be the caller's), no discovery route, the login class's
-priority, the jail, a session and the caller's login name, the
-pseudo-terminal, the login class's limits, umask and CPU mask, the caller's
-MAC label, and last the caller's user and group IDs, all before it is
+priority, the jail, the caller's resource limits, a session, the
+caller's login name (empty included), the
+pseudo-terminal, the login class's limits (never a hard limit above the
+caller's), umask and CPU mask, the caller's MAC label, and last the
+caller's user and group IDs, all before it is
 attached to the session's queue and executes the command.
 .Pp
 When the first process exits (with
@@ -203,3 +209,10 @@ first appeared in 5BSD.
 The installer's attribution to the caller uses the discovery origin of
 .Xr cap_process 2 ,
 which the responsibility work of the kernel identity design replaces.
+.Pp
+A session process whose process descriptor
+.Pq Xr pdfork 2
+was passed out of the session, over a descriptor the session was given,
+stays a zombie after the session's jail is removed until that outside
+holder closes the descriptor, and the session is not reported ended
+until then: its controller waits for every descendant.
