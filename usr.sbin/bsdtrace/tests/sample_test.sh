@@ -685,6 +685,12 @@ amd_lifecycle_body()
         helper=sample_gap_test
     fi
     atf_check -o match:'Sample gap writer checks passed' "$helper"
+    if [ -x "$(atf_get_srcdir)/amd_legacy_intr_test" ]; then
+        helper="$(atf_get_srcdir)/amd_legacy_intr_test"
+    else
+        helper=amd_legacy_intr_test
+    fi
+    atf_check -o match:'Legacy AMD shared interrupt checks passed' "$helper"
     if [ -x "$(atf_get_srcdir)/pmclog_runtime_test" ]; then
         helper="$(atf_get_srcdir)/pmclog_runtime_test"
     else
