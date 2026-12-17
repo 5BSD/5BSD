@@ -20,6 +20,8 @@
 #include <sys/user.h>
 
 #include <err.h>
+#include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <gelf.h>
 #include <libelf.h>
@@ -361,6 +363,35 @@ process_exe_fullpath(pid_t pid, char *buf, size_t bufsz)
 	return (0);
 }
 
+/* Validate the packed KERN_PROC_VMMAP record before reading its fields. */
+static struct kinfo_vmentry *
+vmmap_record(char *p, char *end)
+{
+	struct kinfo_vmentry *kve;
+	size_t remaining, path_bytes;
+	int size;
+
+	remaining = (size_t)(end - p);
+	if (remaining < sizeof(size))
+		goto invalid;
+	memcpy(&size, p, sizeof(size));
+	if (size < (int)offsetof(struct kinfo_vmentry, kve_path) + 1 ||
+	    (size_t)size > remaining || size % sizeof(uint64_t) != 0)
+		goto invalid;
+	kve = (struct kinfo_vmentry *)p;
+	path_bytes = (size_t)size - offsetof(struct kinfo_vmentry, kve_path);
+	if (path_bytes > sizeof(kve->kve_path))
+		path_bytes = sizeof(kve->kve_path);
+	if (memchr(kve->kve_path, '\0', path_bytes) == NULL ||
+	    kve->kve_end < kve->kve_start)
+		goto invalid;
+	return (kve);
+
+invalid:
+	errno = EPROTO;
+	return (NULL);
+}
+
 /*
  * Find the load address of a process's main executable by walking
  * its VM map via KERN_PROC_VMMAP.
@@ -390,8 +421,13 @@ process_load_addr(pid_t pid, const char *exe_path, uint64_t *load_out)
 	}
 
 	/* Add slack — new mappings may appear between calls. */
-	len = len * 4 / 3;
-	buf = malloc(len);
+	if (len > SIZE_MAX - len / 3) {
+		errno = EOVERFLOW;
+		warn("process VM map size");
+		return (-1);
+	}
+	len += len / 3;
+	buf = malloc(len == 0 ? 1 : len);
 	if (buf == NULL) {
 		warn("malloc");
 		return (-1);
@@ -406,13 +442,12 @@ process_load_addr(pid_t pid, const char *exe_path, uint64_t *load_out)
 	p = buf;
 	end = buf + len;
 	while (p < end) {
-		/* Guard against a truncated buffer before touching kve. */
-		if ((size_t)(end - p) < sizeof(int))
-			break;
-		kve = (struct kinfo_vmentry *)p;
-		if (kve->kve_structsize <= 0 ||
-		    kve->kve_structsize > end - p)
-			break;
+		kve = vmmap_record(p, end);
+		if (kve == NULL) {
+			warnx("malformed process VM map for pid %d", (int)pid);
+			free(buf);
+			return (-1);
+		}
 
 		if (kve->kve_type == KVME_TYPE_VNODE &&
 		    (kve->kve_protection & KVME_PROT_EXEC) != 0 &&
@@ -454,8 +489,13 @@ process_exec_mmaps(pid_t pid,
 		return (-1);
 	}
 
-	len = len * 4 / 3;
-	buf = malloc(len);
+	if (len > SIZE_MAX - len / 3) {
+		errno = EOVERFLOW;
+		warn("process VM map size");
+		return (-1);
+	}
+	len += len / 3;
+	buf = malloc(len == 0 ? 1 : len);
 	if (buf == NULL) {
 		warn("malloc");
 		return (-1);
@@ -474,18 +514,26 @@ process_exec_mmaps(pid_t pid,
 	p = buf;
 	end = buf + len;
 	while (p < end) {
-		/* Guard against a truncated buffer before touching kve. */
-		if ((size_t)(end - p) < sizeof(int))
-			break;
-		kve = (struct kinfo_vmentry *)p;
-		if (kve->kve_structsize <= 0 ||
-		    kve->kve_structsize > end - p)
-			break;
+		kve = vmmap_record(p, end);
+		if (kve == NULL) {
+			warnx("malformed process VM map for pid %d", (int)pid);
+			free(sections);
+			free(buf);
+			return (-1);
+		}
 
 		if (kve->kve_type == KVME_TYPE_VNODE &&
 		    (kve->kve_protection & KVME_PROT_EXEC) != 0 &&
 		    kve->kve_path[0] != '\0') {
 			if (nsections >= capacity) {
+				if (capacity > INT_MAX / 2 ||
+				    (size_t)(capacity == 0 ? 16 : capacity * 2) >
+				    SIZE_MAX / sizeof(*sections)) {
+					free(sections);
+					free(buf);
+					errno = EOVERFLOW;
+					return (-1);
+				}
 				capacity = capacity == 0 ? 16 : capacity * 2;
 				newsections = realloc(sections,
 				    (size_t)capacity * sizeof(*sections));
