@@ -217,6 +217,7 @@ hwt_record_grab(struct hwt_context *ctx,
 	struct hwt_record_entry *entry;
 	int error, i;
 
+	entry = NULL;
 	if (wait) {
 		for (;;) {
 			/*
@@ -227,6 +228,8 @@ hwt_record_grab(struct hwt_context *ctx,
 			sleepq_lock(ctx);
 			HWT_CTX_LOCK(ctx);
 			entry = TAILQ_FIRST(&ctx->records);
+			if (entry != NULL)
+				TAILQ_REMOVE_HEAD(&ctx->records, next);
 			error = ctx->rec_shutdown ? ENXIO : 0;
 			HWT_CTX_UNLOCK(ctx);
 			if (entry != NULL || error != 0) {
@@ -244,16 +247,19 @@ hwt_record_grab(struct hwt_context *ctx,
 	}
 
 	for (i = 0; i < nitems_req; i++) {
-		HWT_CTX_LOCK(ctx);
-		entry = TAILQ_FIRST(&ctx->records);
-		if (entry)
-			TAILQ_REMOVE_HEAD(&ctx->records, next);
-		HWT_CTX_UNLOCK(ctx);
+		if (entry == NULL) {
+			HWT_CTX_LOCK(ctx);
+			entry = TAILQ_FIRST(&ctx->records);
+			if (entry != NULL)
+				TAILQ_REMOVE_HEAD(&ctx->records, next);
+			HWT_CTX_UNLOCK(ctx);
+		}
 
 		if (entry == NULL)
 			break;
 		hwt_record_to_user(entry, &user_entry[i]);
 		hwt_record_entry_free(entry);
+		entry = NULL;
 	}
 
 	*count = i;
