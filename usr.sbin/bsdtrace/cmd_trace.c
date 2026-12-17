@@ -631,7 +631,7 @@ cmd_trace(int argc, char **argv)
 		}
 
 		/* Retain wakeup retries for older kernels; see cmd_exec.c. */
-		if (pause_on_mmap)
+		if (pause_on_mmap && !ctx.precise_pause)
 			(void)hwt_ctx_wakeup(&ctx);
 		if (ctx.capture_failed)
 			break;

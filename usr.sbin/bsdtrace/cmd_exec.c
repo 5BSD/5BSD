@@ -751,7 +751,7 @@ cmd_exec(int argc, char **argv)
 		 * that do not interlock record publication and sleep.
 		 * A wakeup with no sleeper is harmless.
 		 */
-		if (pause_on_mmap)
+		if (pause_on_mmap && !ctx.precise_pause)
 			(void)hwt_ctx_wakeup(&ctx);
 		if (ctx.capture_failed) {
 			if (!child_done)

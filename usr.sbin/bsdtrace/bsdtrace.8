@@ -247,7 +247,9 @@ only.
 .It Fl n
 Dry run — validate setup without tracing.
 .It Fl p
-Pause the target on mmap/exec events.
+Pause the target on mmap/exec events until the corresponding record is
+processed.
+This requires a kernel with precise HWT pause acknowledgement support.
 .El
 .Sh OUTPUT
 Each trace produces

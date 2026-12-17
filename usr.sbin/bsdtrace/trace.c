@@ -279,6 +279,7 @@ trace_state_drain_post_stop(struct hwt_ctx *ctx, struct trace_state *ts)
 		empty_polls = 0;
 		for (i = 0; i < nrecs; i++) {
 			trace_state_process(ts, &records[i]);
+			(void)hwt_ctx_ack_record(ctx, &records[i]);
 			total++;
 		}
 	}
@@ -747,7 +748,9 @@ emit_and_process(const struct bsdtrace_record *rec, pid_t pid,
 	trace_state_process(ts, rec);
 
 	/* Record the mapping before allowing its thread to continue. */
-	if (pause_on_mmap &&
+	if (ctx->precise_pause)
+		(void)hwt_ctx_ack_record(ctx, rec);
+	else if (pause_on_mmap &&
 	    (rec->type == HWT_RECORD_MMAP ||
 	     rec->type == HWT_RECORD_EXECUTABLE))
 		(void)hwt_ctx_wakeup(ctx);

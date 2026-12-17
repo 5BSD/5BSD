@@ -34,6 +34,30 @@ struct hwt_status {
 #define HWT_IOC_STATUS _IOR(HWT_MAGIC, 0x08, struct hwt_status)
 #endif
 
+/* The v2 tail was reserved in early headers; keep our ABI copy stable. */
+struct bsdtrace_hwt_record_user_entry_v2 {
+	struct hwt_record_user_entry record;
+	uint64_t pause_token;
+	int32_t pause_thread_id;
+	uint32_t reserved;
+} __aligned(16);
+struct bsdtrace_hwt_record_get_v2 {
+	struct bsdtrace_hwt_record_user_entry_v2 *records;
+	int *nentries;
+	int wait;
+} __aligned(16);
+#ifndef HWT_IOC_RECORD_GET_V2
+#define HWT_IOC_RECORD_GET_V2 _IOW(HWT_MAGIC, 0x09, struct bsdtrace_hwt_record_get_v2)
+#endif
+#ifndef HWT_IOC_PAUSE_PRECISE
+#define HWT_PAUSE_MODE_VERSION 1
+#define HWT_PAUSE_MODE_READY 0x48575041U
+struct hwt_pause_mode { uint32_t version, reserved; };
+struct hwt_pause_ack { uint64_t token; int32_t thread_id; uint32_t reserved; };
+#define HWT_IOC_PAUSE_PRECISE _IOWR(HWT_MAGIC, 0x0a, struct hwt_pause_mode)
+#define HWT_IOC_PAUSE_ACK _IOW(HWT_MAGIC, 0x0b, struct hwt_pause_ack)
+#endif
+
 int cmd_capture(int, char **, bool);
 bool sample_is_amd(void);
 const char *sample_default_backend(unsigned, const char *, bool, bool, bool);
@@ -98,6 +122,13 @@ _Static_assert(sizeof(struct hwt_stop) == 16 && _Alignof(struct hwt_stop) == 16,
 _Static_assert(sizeof(struct hwt_record_get) == 32 &&
     _Alignof(struct hwt_record_get) == 16,
     "hwt_record_get ABI mismatch");
+_Static_assert(offsetof(struct bsdtrace_hwt_record_user_entry_v2,
+    pause_token) == sizeof(struct hwt_record_user_entry) &&
+    sizeof(struct bsdtrace_hwt_record_user_entry_v2) ==
+    sizeof(struct hwt_record_user_entry) + 16,
+    "hwt_record_user_entry_v2 ABI mismatch");
+_Static_assert(sizeof(struct bsdtrace_hwt_record_get_v2) ==
+    sizeof(struct hwt_record_get), "hwt_record_get_v2 ABI mismatch");
 _Static_assert(sizeof(struct hwt_set_config) == 32 &&
     _Alignof(struct hwt_set_config) == 16,
     "hwt_set_config ABI mismatch");
@@ -168,6 +199,8 @@ struct bsdtrace_record {
 	int			curpage;
 	vm_offset_t		offset;
 	int			thread_id;
+	uint64_t		pause_token;
+	int			pause_thread_id;
 };
 
 /*
@@ -241,6 +274,7 @@ struct hwt_ctx {
 	bool		all_threads;	/* true if -T all                 */
 	bool		capture_failed;
 	bool		status_warned;
+	bool		precise_pause;
 	int		requested_tids[MAX_THREADS]; /* -T 0,1,3 list      */
 	int		nrequested;	/* count of requested tids        */
 	struct hwt_thread_ctx threads[MAX_THREADS];
@@ -269,6 +303,8 @@ int	 hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	    struct bsdtrace_record *records, int maxrecords,
 	    bool wait, int *nout);
 int	 hwt_ctx_wakeup(struct hwt_ctx *ctx);
+int	 hwt_ctx_ack_record(struct hwt_ctx *ctx,
+	    const struct bsdtrace_record *record);
 void	*hwt_ctx_map_buffer(struct hwt_ctx *ctx);
 int	 hwt_ctx_bufptr_get(struct hwt_ctx *ctx, int *page_out,
 	    vm_offset_t *offset_out);

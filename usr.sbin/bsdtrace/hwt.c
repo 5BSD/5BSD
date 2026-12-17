@@ -427,9 +427,27 @@ hwt_ctx_set_config(struct hwt_ctx *ctx, bool pause_on_mmap)
 		return (-1);
 	}
 
-	if (strcmp(ctx->backend_name, "pt") == 0)
+	if (strcmp(ctx->backend_name, "pt") == 0) {
+		if (pause_on_mmap) {
+			struct hwt_pause_mode mode;
+
+			memset(&mode, 0, sizeof(mode));
+			mode.version = HWT_PAUSE_MODE_VERSION;
+			if (ioctl(ctx->ctx_fd, HWT_IOC_PAUSE_PRECISE, &mode) != 0) {
+				warn("cannot enable precise mmap pauses");
+				return (-1);
+			}
+			if (mode.version != HWT_PAUSE_MODE_VERSION ||
+			    mode.reserved != HWT_PAUSE_MODE_READY) {
+				warnx("kernel lacks precise mmap pause support");
+				errno = EOPNOTSUPP;
+				return (-1);
+			}
+			ctx->precise_pause = true;
+		}
 		return (hwt_ctx_set_config_on_fd(ctx, ctx->ctx_fd,
 		    pause_on_mmap));
+	}
 
 	warnx("unsupported HWT backend '%s': refusing to send Intel PT config "
 	    "bytes to a non-PT backend", ctx->backend_name);
@@ -482,7 +500,9 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
     bool wait, int *nout)
 {
 	struct hwt_record_user_entry *entries;
+	struct bsdtrace_hwt_record_user_entry_v2 *entries_v2;
 	struct hwt_record_get rg;
+	struct bsdtrace_hwt_record_get_v2 rg_v2;
 	int nentries;
 	int i;
 
@@ -496,8 +516,13 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	if (maxrecords > 1024)
 		maxrecords = 1024;
 
-	entries = calloc(maxrecords, sizeof(*entries));
-	if (entries == NULL) {
+	entries = NULL;
+	entries_v2 = NULL;
+	if (ctx->precise_pause)
+		entries_v2 = calloc(maxrecords, sizeof(*entries_v2));
+	else
+		entries = calloc(maxrecords, sizeof(*entries));
+	if (entries == NULL && entries_v2 == NULL) {
 		warn("calloc");
 		ctx->capture_failed = true;
 		return (-1);
@@ -517,10 +542,17 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	rg.nentries = &nentries;
 	rg.wait = wait ? 1 : 0;
 
-	if (ioctl(ctx->ctx_fd, HWT_IOC_RECORD_GET, &rg) != 0) {
+	memset(&rg_v2, 0, sizeof(rg_v2));
+	rg_v2.records = entries_v2;
+	rg_v2.nentries = &nentries;
+	rg_v2.wait = wait ? 1 : 0;
+	if (ioctl(ctx->ctx_fd, ctx->precise_pause ? HWT_IOC_RECORD_GET_V2 :
+	    HWT_IOC_RECORD_GET, ctx->precise_pause ? (void *)&rg_v2 :
+	    (void *)&rg) != 0) {
 		warn("failed to read trace records");
 		ctx->capture_failed = true;
 		free(entries);
+		free(entries_v2);
 		return (-1);
 	}
 
@@ -536,11 +568,16 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	 * only the fields relevant to each record_type.
 	 */
 	for (i = 0; i < nentries; i++) {
-		struct hwt_record_user_entry *e = &entries[i];
+		struct hwt_record_user_entry *e = ctx->precise_pause ?
+		    &entries_v2[i].record : &entries[i];
 		struct bsdtrace_record *r = &records[i];
 
 		memset(r, 0, sizeof(*r));
 		r->type = e->record_type;
+		if (ctx->precise_pause) {
+			r->pause_token = entries_v2[i].pause_token;
+			r->pause_thread_id = entries_v2[i].pause_thread_id;
+		}
 
 		switch (e->record_type) {
 		case HWT_RECORD_MMAP:
@@ -572,6 +609,7 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	}
 
 	free(entries);
+	free(entries_v2);
 	*nout = nentries;
 	return (0);
 }
@@ -606,6 +644,24 @@ hwt_ctx_wakeup(struct hwt_ctx *ctx)
 		(void)ioctl(ctx->threads[i].fd, HWT_IOC_WAKEUP, &hw);
 	}
 	return (error);
+}
+
+int
+hwt_ctx_ack_record(struct hwt_ctx *ctx, const struct bsdtrace_record *record)
+{
+	struct hwt_pause_ack ack;
+
+	if (!ctx->precise_pause || record->pause_token == 0)
+		return (0);
+	memset(&ack, 0, sizeof(ack));
+	ack.token = record->pause_token;
+	ack.thread_id = record->pause_thread_id;
+	if (ioctl(ctx->ctx_fd, HWT_IOC_PAUSE_ACK, &ack) == 0 ||
+	    errno == ESTALE)
+		return (0);
+	warn("failed to acknowledge mmap pause for thread %d", ack.thread_id);
+	ctx->capture_failed = true;
+	return (-1);
 }
 
 /* ------------------------------------------------------------------ */
