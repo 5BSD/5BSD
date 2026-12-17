@@ -387,6 +387,20 @@ int main(int argc, char **argv)
  if (fwrite(&in, sizeof(in), 1, stdout) != 1) return 1;
  if (!strncmp(mode, "metadata", 8)) metadata_records(mode);
  if (!strncmp(mode, "mapext", 6)) extended_map(mode);
+ if (!strncmp(mode, "map-protect", 11)) {
+  struct pmclog_map_protect m = {0};
+  m.pl_header = hdr(PMCLOG_TYPE_MAP_PROTECT, sizeof(m));
+  m.pl_pid = 42; m.pl_tsc = 101; m.pl_start = 0x600000; m.pl_end = 0x603000;
+  m.pl_oldprot = 3; m.pl_newprot = 5;
+  if (!strcmp(mode, "map-protect-short")) m.pl_header = hdr(PMCLOG_TYPE_MAP_PROTECT, sizeof(m) - 4);
+  if (!strcmp(mode, "map-protect-range")) m.pl_end = m.pl_start;
+  if (!strcmp(mode, "map-protect-reserved")) m.pl_reserved = 1;
+  if (!strcmp(mode, "map-protect-prot")) m.pl_newprot = 8;
+  if (!strcmp(mode, "map-protect-same")) m.pl_oldprot = m.pl_newprot;
+  if (!strcmp(mode, "map-protect-noexec")) { m.pl_oldprot = 1; m.pl_newprot = 3; }
+  unsigned bytes = !strcmp(mode, "map-protect-short") ? sizeof(m) - 4 : sizeof(m);
+  if (fwrite(&m, bytes, 1, stdout) != 1) return 1;
+ }
  if (!strcmp(mode,"legacy-op")) n=7;
  if (!strcmp(mode,"legacy-fetch")) { n=4; type=PMC_CC_MULTIPART_IBS_FETCH; }
  if (!strcmp(mode,"fetch") || !strcmp(mode,"fetch-memory")) { n=5; type=PMC_CC_MULTIPART_IBS_FETCH; }

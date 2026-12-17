@@ -60,7 +60,7 @@
  * The patch version is incremented for every bug fix.
  */
 #define	PMC_VERSION_MAJOR	0x0A
-#define	PMC_VERSION_MINOR	0x0c
+#define	PMC_VERSION_MINOR	0x0d
 #define	PMC_VERSION_PATCH	0x0000
 
 #define	PMC_VERSION		(PMC_VERSION_MAJOR << 24 |		\
@@ -569,6 +569,7 @@ struct pmc_op_getcpuinfo {
  */
 
 #define PMC_LOG_F_MAP_EXT	0x00000001 /* record user mapping ranges/offsets */
+#define PMC_LOG_F_MAP_PROTECT	0x00000008 /* record executable protection changes */
 #define PMC_LOG_F_SAMPLE_STATS	0x00000002 /* final per-PMC sampling summary */
 #define PMC_LOG_F_UNCOMMITTED	0x00000004 /* invalid INITIALIZE magic until published */
 
@@ -923,6 +924,7 @@ struct pmc_owner  {
 	struct proc		*po_kthread;	/* (k) helper kthread */
 	struct file		*po_file;	/* file reference */
 	int			po_error;	/* recorded error */
+	volatile u_int		po_map_protect_error; /* non-sleeping hook failure */
 	short			po_sscount;	/* # SS PMCs owned */
 	short			po_logprocmaps;	/* global mappings done */
 	struct pmclog_buffer	*po_curbuf[MAXCPU];	/* current log buffer */
@@ -933,6 +935,7 @@ struct pmc_owner  {
 #define	PMC_PO_INITIAL_MAPPINGS_DONE	0x00000020
 #define	PMC_PO_MAP_EXT			0x00000040 /* extended user maps */
 #define PMC_PO_SAMPLE_STATS		0x00000080 /* sampling summaries */
+#define PMC_PO_MAP_PROTECT		0x00000100 /* executable protection events */
 
 /*
  * struct pmc_hw -- describe the state of the PMC hardware

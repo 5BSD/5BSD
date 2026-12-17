@@ -631,13 +631,16 @@ pmclog_configure_log(struct pmc_mdep *md, struct pmc_owner *po, int logfd,
 		goto error;
 
 	/* Start a fresh stream after any earlier close/deconfiguration. */
-	po->po_flags &= ~(PMC_PO_SHUTDOWN | PMC_PO_MAP_EXT | PMC_PO_SAMPLE_STATS |
+	po->po_flags &= ~(PMC_PO_SHUTDOWN | PMC_PO_MAP_EXT | PMC_PO_SAMPLE_STATS | PMC_PO_MAP_PROTECT |
 	    PMC_PO_INITIAL_MAPPINGS_DONE);
 	if ((flags & PMC_LOG_F_MAP_EXT) != 0)
 		po->po_flags |= PMC_PO_MAP_EXT;
 	if ((flags & PMC_LOG_F_SAMPLE_STATS) != 0)
 		po->po_flags |= PMC_PO_SAMPLE_STATS;
+	if ((flags & PMC_LOG_F_MAP_PROTECT) != 0)
+		po->po_flags |= PMC_PO_MAP_PROTECT;
 	po->po_error = 0;
+	atomic_store_rel_int(&po->po_map_protect_error, 0);
 	po->po_flags |= PMC_PO_OWNS_LOGFILE;
 
 	/* mark process as using HWPMCs */
@@ -733,7 +736,10 @@ pmclog_deconfigure_log(struct pmc_owner *po, bool drain)
 		error = 0;
 	if (error == 0)
 		error = po->po_error;
+	if (error == 0)
+		error = atomic_load_acq_int(&po->po_map_protect_error);
 	po->po_error = 0;
+	atomic_store_rel_int(&po->po_map_protect_error, 0);
 
 	return (error);
 }
@@ -756,6 +762,8 @@ pmclog_flush(struct pmc_owner *po, int force)
 	mtx_lock(&pmc_kthread_mtx);
 	error = po->po_error;
 	mtx_unlock(&pmc_kthread_mtx);
+	if (error == 0)
+		error = atomic_load_acq_int(&po->po_map_protect_error);
 	if (error != 0)
 		return (error);
 
@@ -900,6 +908,30 @@ pmclog_process_map_in_ext(struct pmc_owner *po, pid_t pid, uintfptr_t start,
 	PMCLOG_EMIT64(offset);
 	PMCLOG_EMITSTRING(path, pathlen);
 	PMCLOG_DESPATCH_SYNC(po);
+}
+
+/* Called under the VM map lock; reserve and dispatch do not sleep. */
+void
+pmclog_process_map_protect(struct pmc_owner *po, pid_t pid, uint64_t start,
+    uint64_t end, uint32_t oldprot, uint32_t newprot)
+{
+	int error;
+
+	if ((po->po_flags & PMC_PO_MAP_PROTECT) == 0)
+		return;
+	PMCLOG_RESERVE_WITH_ERROR(po, PMCLOG_TYPE_MAP_PROTECT,
+	    sizeof(struct pmclog_map_protect));
+	PMCLOG_EMIT32(pid);
+	PMCLOG_EMIT32(oldprot);
+	PMCLOG_EMIT32(newprot);
+	PMCLOG_EMIT32(0);
+	PMCLOG_EMIT64(start);
+	PMCLOG_EMIT64(end);
+	PMCLOG_DESPATCH(po);
+	return;
+error:
+	/* The caller is in an epoch and holds the VM map lock. */
+	atomic_store_rel_int(&po->po_map_protect_error, error);
 }
 
 void

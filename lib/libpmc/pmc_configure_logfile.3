@@ -81,6 +81,14 @@ Kernel images and mappings without known offsets retain legacy map-in records.
 Existing clients using
 .Fn pmc_configure_logfile
 continue to select the legacy format.
+The
+.Dv PMC_LOG_F_MAP_PROTECT
+flag requests records of executable protection changes on supporting kernels.
+The caller can check that
+.Va kern.hwpmc.map_protect_version
+is 1 before requesting it.
+These records describe ranges and old and new protection bits, without a
+pathname; they do not guarantee a complete mapping timeline.
 The additional
 .Dv PMC_LOG_F_SAMPLE_STATS
 flag requests final per-PMC sampling summaries from supporting backends.

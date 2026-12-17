@@ -227,6 +227,9 @@ pmcstat_analyze_log(struct pmcstat_args *args,
 				    ev.pl_u.pl_stats.pl_pmcid,
 				    (uintmax_t)ev.pl_u.pl_stats.pl_rate_throttles);
 			break;
+		case PMCLOG_TYPE_MAP_PROTECT:
+			errx(EX_DATAERR, "protection changes require a range-aware resolver; "
+			    "use bsdtrace sample-decode -m to inspect this log");
 		case PMCLOG_TYPE_MAP_IN_EXT:
 			errx(EX_DATAERR, "extended user mappings require a range-aware resolver; "
 			    "use bsdtrace sample-decode -m to inspect this log");

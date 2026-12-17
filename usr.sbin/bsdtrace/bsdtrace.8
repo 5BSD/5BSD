@@ -613,10 +613,15 @@ with newer timestamps.
 Mapping timestamps describe record emission, which can follow pathname lookup
 and a concurrent mapping change; sorting by timestamp alone does not establish
 an exact address-space history.
-Changes to executable protection through
-.Xr mprotect 2
-are not represented as mapping events, and anonymous or privately modified
-executable pages may not match a recorded file.
+On kernels advertising
+.Va kern.hwpmc.map_protect_version
+as 1, new captures request protection-change records for the current process
+when the old or new protection includes execute permission.
+These records contain the address range and old and new protections, but no
+pathname, and are emitted while the address-space map is locked.
+They do not establish exact ordering against samples taken concurrently on
+other CPUs, and older captures and kernels lack these records.
+Anonymous or privately modified executable pages may not match a recorded file.
 A counter-exit record reports a counter value and must not be treated as
 an address-space exit.
 New captures request extended user mapping records, including the exclusive

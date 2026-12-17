@@ -148,6 +148,42 @@ static void map_reader_test(void)
   pmclog_close(parser);
  }
 }
+/* Exercise the production protection-event parser, including fragmented input. */
+static void
+protect_reader_test(void)
+{
+ struct pmclog_map_protect m;
+ struct pmclog_ev ev;
+ for (int mode = 0; mode < 7; mode++) {
+  memset(&m, 0, sizeof(m));
+  m.pl_pid = 42; m.pl_oldprot = 1; m.pl_newprot = 5;
+  m.pl_start = 0x600000; m.pl_end = 0x601000; m.pl_tsc = 555;
+  if (mode == 1) m.pl_end = m.pl_start;
+  if (mode == 2) m.pl_reserved = 1;
+  if (mode == 3) m.pl_newprot = 13;
+  if (mode == 4) m.pl_newprot = m.pl_oldprot;
+  if (mode == 5) m.pl_newprot = 3;
+  unsigned len = mode == 6 ? sizeof(m) - 4 : sizeof(m);
+  m.pl_header = 0xee000000 | PMCLOG_TYPE_MAP_PROTECT << 16 | len;
+  void *parser = pmclog_open(PMCLOG_FD_NONE); assert(parser != NULL);
+  if (mode == 0) {
+   for (unsigned i = 0; i < len; i++) {
+    assert(pmclog_feed(parser, (char *)&m + i, 1) == 0);
+    int rc = pmclog_read(parser, &ev);
+    if (i + 1 != len) assert(rc == -1 && ev.pl_state == PMCLOG_REQUIRE_DATA);
+    else assert(rc == 0 && ev.pl_state == PMCLOG_OK);
+   }
+   assert(ev.pl_type == PMCLOG_TYPE_MAP_PROTECT && ev.pl_tsc == 555);
+   assert(ev.pl_u.pl_mp.pl_pid == 42 && ev.pl_u.pl_mp.pl_oldprot == 1);
+   assert(ev.pl_u.pl_mp.pl_newprot == 5 && ev.pl_u.pl_mp.pl_start == 0x600000);
+   assert(ev.pl_u.pl_mp.pl_end == 0x601000);
+  } else {
+   assert(pmclog_feed(parser, (char *)&m, len) == 0);
+   assert(pmclog_read(parser, &ev) == -1 && ev.pl_state == PMCLOG_ERROR);
+  }
+  pmclog_close(parser);
+ }
+}
 /* Reject malformed stream fragments before typed records are read. */
 static void
 invalid_log_reader_test(void)
@@ -392,10 +428,10 @@ int main(void)
  fail_call = 0;
  log_fd = 10;
  assert(pmc_configure_logfile(log_fd) == 0 && calls == 3);
- log_flags = PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED;
+ log_flags = PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED | PMC_LOG_F_MAP_PROTECT;
  assert(pmc_configure_logfile_flags(log_fd, log_flags) == 0 && calls == 4);
  assert(pmc_configure_logfile_flags(-1, log_flags) == -1 && errno == EINVAL);
- assert(pmc_configure_logfile_flags(log_fd, 8) == -1 && errno == EINVAL && calls == 4);
+ assert(pmc_configure_logfile_flags(log_fd, 16) == -1 && errno == EINVAL && calls == 4);
  fail_call = 1;
  assert(pmc_configure_logfile_flags(log_fd, log_flags) == -1 && errno == EINVAL && calls == 5);
  fail_call = 0; log_fd = -1; log_flags = 0;
@@ -407,6 +443,7 @@ int main(void)
  assert(pmc_release_with_stats(42, &throttles) == -1 && errno == ENOSYS && throttles == 9 && calls == 8);
  fail_call = 0;
  map_reader_test();
+ protect_reader_test();
  stats_reader_test();
  gap_reader_test();
  dynamic_allocation_reader_test();

@@ -2150,6 +2150,37 @@ pmc_process_munmap(struct thread *td, struct pmckern_map_out *pkm)
 	pmc_process_descriptor_put(pp);
 }
 
+/* The caller holds the affected VM map lock and an epoch reference. */
+static void
+pmc_process_map_protect(struct thread *td, const struct pmckern_map_protect *change)
+{
+	const struct pmc *pm;
+	struct pmc_process *pp;
+	struct pmc_owner *po;
+	pid_t pid = td->td_proc->p_pid;
+	int ri;
+
+	PMC_EPOCH_ENTER();
+	CK_LIST_FOREACH(po, &pmc_ss_owners, po_ssnext) {
+		if (po->po_flags & PMC_PO_OWNS_LOGFILE)
+			pmclog_process_map_protect(po, pid, change->pm_start,
+			    change->pm_end, change->pm_oldprot, change->pm_newprot);
+	}
+	PMC_EPOCH_EXIT();
+	if ((pp = pmc_mapping_lookup(td->td_proc)) == NULL)
+		return;
+	for (ri = 0; ri < md->pmd_npmc; ri++) {
+		pm = pmc_target_row_get(pp, ri);
+		if (pm == NULL)
+			continue;
+		if (PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm)))
+			pmclog_process_map_protect(pm->pm_owner, pid, change->pm_start,
+			    change->pm_end, change->pm_oldprot, change->pm_newprot);
+		pmc_target_row_put(pp, ri);
+	}
+	pmc_process_descriptor_put(pp);
+}
+
 /*
  * Log mapping information about the kernel.
  */
@@ -2315,6 +2346,11 @@ pmc_hook_handler(struct thread *td, int function, void *arg)
 
 	case PMC_FN_MMAP:
 		pmc_process_mmap(td, (struct pmckern_mmap *)arg);
+		break;
+
+	case PMC_FN_MAP_PROTECT:
+		MPASS(in_epoch(global_epoch_preempt));
+		pmc_process_map_protect(td, (const struct pmckern_map_protect *)arg);
 		break;
 
 	case PMC_FN_MUNMAP:
@@ -3970,7 +4006,7 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 		}
 
 		/* Extensions are selected once, before publishing this stream. */
-		if ((cl.pm_flags & ~(PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED)) != 0 ||
+		if ((cl.pm_flags & ~(PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED | PMC_LOG_F_MAP_PROTECT)) != 0 ||
 		    (cl.pm_logfd < 0 && cl.pm_flags != 0)) {
 			pmclog_proc_ignite(pmclog_proc_handle, NULL);
 			error = EINVAL;

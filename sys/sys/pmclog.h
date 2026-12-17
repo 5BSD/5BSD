@@ -75,7 +75,8 @@ enum pmclog_type {
 	/* Opt-in executable user mapping with exact range and file offset. */
 	PMCLOG_TYPE_MAP_IN_EXT = 21,
 	PMCLOG_TYPE_SAMPLE_STATS = 22, /* opt-in final per-PMC summary */
-	PMCLOG_TYPE_SAMPLE_GAP = 23 /* opt-in unknown-coverage interval */
+	PMCLOG_TYPE_SAMPLE_GAP = 23, /* opt-in unknown-coverage interval */
+	PMCLOG_TYPE_MAP_PROTECT = 24 /* opt-in executable protection change */
 };
 
 /*
@@ -209,6 +210,16 @@ struct pmclog_map_in_ext {
 	char			pl_pathname[PATH_MAX];
 } __packed;
 
+struct pmclog_map_protect {
+	PMCLOG_ENTRY_HEADER
+	uint32_t pl_pid;
+	uint32_t pl_oldprot;
+	uint32_t pl_newprot;
+	uint32_t pl_reserved;
+	uint64_t pl_start;
+	uint64_t pl_end;
+} __packed;
+
 struct pmclog_map_out {
 	PMCLOG_ENTRY_HEADER
 	uint32_t		pl_pid;
@@ -323,6 +334,7 @@ union pmclog_entry {		/* only used to size scratch areas */
 	struct pmclog_map_in		pl_mi;
 	struct pmclog_map_in_ext		pl_mix;
 	struct pmclog_map_out		pl_mo;
+	struct pmclog_map_protect	pl_mp;
 	struct pmclog_pmcallocate	pl_a;
 	struct pmclog_pmcallocatedyn	pl_ad;
 	struct pmclog_pmcattach		pl_t;
@@ -375,6 +387,8 @@ void	pmclog_process_map_in_ext(struct pmc_owner *po, pid_t pid,
     uintfptr_t start, uintfptr_t end, uint64_t offset, const char *path);
 void	pmclog_process_map_in(struct pmc_owner *po, pid_t pid,
     uintfptr_t start, const char *path);
+void	pmclog_process_map_protect(struct pmc_owner *po, pid_t pid,
+    uint64_t start, uint64_t end, uint32_t oldprot, uint32_t newprot);
 void	pmclog_process_map_out(struct pmc_owner *po, pid_t pid,
     uintfptr_t start, uintfptr_t end);
 void	pmclog_process_pmcallocate(struct pmc *_pm);

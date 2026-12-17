@@ -149,6 +149,7 @@ pmclog_record_valid(const struct pmclog_header *header, size_t len)
  case PMCLOG_TYPE_PROCEXEC:
   expected = sizeof(struct pmclog_procexec); offset = offsetof(struct pmclog_procexec, pl_pathname); break;
  case PMCLOG_TYPE_MAP_OUT: expected = sizeof(struct pmclog_map_out); break;
+ case PMCLOG_TYPE_MAP_PROTECT: expected = sizeof(struct pmclog_map_protect); break;
  case PMCLOG_TYPE_PMCDETACH: expected = sizeof(struct pmclog_pmcdetach); break;
  case PMCLOG_TYPE_PROCCSW: expected = sizeof(struct pmclog_proccsw); break;
  case PMCLOG_TYPE_PROCEXIT: expected = sizeof(struct pmclog_procexit); break;
@@ -460,6 +461,21 @@ pmclog_get_event(void *cookie, char **data, size_t *len,
 			goto error;
 		PMCLOG_READSTRING(le, ev->pl_u.pl_mix.pl_pathname, pathlen);
 		break;
+	case PMCLOG_TYPE_MAP_PROTECT: {
+		uint32_t reserved;
+		PMCLOG_READ32(le, ev->pl_u.pl_mp.pl_pid);
+		PMCLOG_READ32(le, ev->pl_u.pl_mp.pl_oldprot);
+		PMCLOG_READ32(le, ev->pl_u.pl_mp.pl_newprot);
+		PMCLOG_READ32(le, reserved);
+		PMCLOG_READ64(le, ev->pl_u.pl_mp.pl_start);
+		PMCLOG_READ64(le, ev->pl_u.pl_mp.pl_end);
+		if (reserved != 0 || ev->pl_u.pl_mp.pl_end <= ev->pl_u.pl_mp.pl_start ||
+		    ((ev->pl_u.pl_mp.pl_oldprot | ev->pl_u.pl_mp.pl_newprot) & ~7U) != 0 ||
+		    ev->pl_u.pl_mp.pl_oldprot == ev->pl_u.pl_mp.pl_newprot ||
+		    ((ev->pl_u.pl_mp.pl_oldprot | ev->pl_u.pl_mp.pl_newprot) & 4U) == 0)
+			goto error;
+		break;
+	}
 	case PMCLOG_TYPE_MAP_OUT:
 		PMCLOG_READ32(le,ev->pl_u.pl_mo.pl_pid);
 		PMCLOG_SKIP32(le);

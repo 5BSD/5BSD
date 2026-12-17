@@ -89,6 +89,11 @@ struct pmclog_ev_map_in_ext {
 	char		pl_pathname[PATH_MAX];
 };
 
+struct pmclog_ev_map_protect {
+	uint32_t pl_pid, pl_oldprot, pl_newprot;
+	uint64_t pl_start, pl_end;
+};
+
 struct pmclog_ev_map_out {
 	pid_t		pl_pid;
 	uintfptr_t	pl_start;
@@ -210,6 +215,7 @@ struct pmclog_ev {
 		struct pmclog_ev_map_in		pl_mi;
 		struct pmclog_ev_map_in_ext	pl_mix;
 		struct pmclog_ev_map_out	pl_mo;
+		struct pmclog_ev_map_protect	pl_mp;
 		struct pmclog_ev_pmcallocate	pl_a;
 		struct pmclog_ev_pmcallocatedyn	pl_ad;
 		struct pmclog_ev_pmcattach	pl_t;

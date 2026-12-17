@@ -416,7 +416,7 @@ amd64_generic_kernel_objects(name = "generic_vm_kern", srcs = ["vm_kern.c"],
     deps = ["//sys/vm:vm_kernel_vm_kern_headers", "//sys/amd64/conf:vm_kernel_opt_vm_header"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_vm_map", srcs = ["vm_map.c"],
-    deps = ["//sys/ddb:vm_kernel_vm_map_headers", "//sys/vm:vm_kernel_vm_map_headers", "//sys/amd64/conf:vm_kernel_opt_ddb_header"],
+    deps = ["//sys/contrib/ck:vm_kernel_vm_mmap_headers", "//sys/ddb:vm_kernel_vm_map_headers", "//sys/dev/hwpmc:vm_kernel_vm_mmap_headers", "//sys/vm:vm_kernel_vm_map_headers", "//sys/amd64/conf:vm_kernel_opt_ddb_header", "//sys/amd64/conf:vm_kernel_opt_hwpmc_hooks_header"],
     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
 amd64_generic_kernel_objects(name = "generic_vm_meter", srcs = ["vm_meter.c"],
     deps = ["//sys/vm:vm_kernel_vm_meter_headers"],

@@ -566,6 +566,12 @@ pmcstat_print_log(void)
 			    (uintmax_t)ev.pl_u.pl_mix.pl_offset,
 			    ev.pl_u.pl_mix.pl_pathname);
 			break;
+		case PMCLOG_TYPE_MAP_PROTECT:
+			PMCSTAT_PRINT_ENTRY("map-protect", "%u %#jx %#jx old=%#x new=%#x",
+			    ev.pl_u.pl_mp.pl_pid, (uintmax_t)ev.pl_u.pl_mp.pl_start,
+			    (uintmax_t)ev.pl_u.pl_mp.pl_end, ev.pl_u.pl_mp.pl_oldprot,
+			    ev.pl_u.pl_mp.pl_newprot);
+			break;
 		case PMCLOG_TYPE_MAP_OUT:
 			PMCSTAT_PRINT_ENTRY("map-out","%d %p %p",
 			    ev.pl_u.pl_mo.pl_pid,

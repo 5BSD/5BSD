@@ -72,7 +72,7 @@ static int closed_capture_fd;
 static int configured_mock, started_mock, flushed, reaped, closed_log;
 static int system_mock, allocation_calls, allocations, fail_allocate, fail_start, fail_stop;
 static int expected_cpu_count, filtered_mock, filter_calls, fail_filter;
-static int watchdog_mode, base_count, attach_calls, fail_attach;
+static int watchdog_mode, base_count, attach_calls, fail_attach, expect_map_protect;
 int mock_sysctlbyname(const char *name, void *out, size_t *size,
     const void *newval, size_t newsize)
 {
@@ -222,7 +222,8 @@ int mock_pmc_configure_logfile(int fd)
 }
 int mock_pmc_configure_logfile_flags(int fd, int flags)
 {
- assert(fd == 10 && flags == (PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED));
+ assert(fd == 10 && flags == (PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED |
+     (expect_map_protect ? PMC_LOG_F_MAP_PROTECT : 0)));
  return mock_pmc_configure_logfile(fd);
 }
 int mock_pmc_close_logfile(void)
@@ -407,8 +408,10 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 57; scenario++) {
-  watchdog_mode = scenario >= 49; attach_calls = 0; fail_attach = scenario == 55 ? 2 : 0;
+ for (int scenario = 0; scenario < 58; scenario++) {
+  expect_map_protect = scenario != 57;
+  fail_sysctl = scenario == 57 ? "kern.hwpmc.map_protect_version" : NULL;
+  watchdog_mode = scenario >= 49 && scenario <= 56; attach_calls = 0; fail_attach = scenario == 55 ? 2 : 0;
   mock_cpu_signature = scenario == 46 ? 0x00a00f11 : 0;
   expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;

@@ -122,6 +122,16 @@ amd_decode_body()
         bsdtrace sample-decode -m input.pmc
     atf_check -o not-match:'"type":"map_in"' -o match:'"type":"sample"' \
         bsdtrace sample-decode -f json input.pmc
+    fixture map-protect
+    atf_check -o match:'"type":"map_protect","pid":42,"tsc":"101"' \
+        -o match:'"start":"0x600000","end":"0x603000","old_protection":3,"new_protection":5' \
+        bsdtrace sample-decode -m -f json input.pmc
+    atf_check -o not-match:'"type":"map_protect"' bsdtrace sample-decode -f json input.pmc
+    for mode in short range reserved prot same noexec; do
+        fixture "map-protect-$mode"
+        atf_check -s exit:1 -o ignore -e match:'malformed or truncated' \
+            bsdtrace sample-decode -f json input.pmc
+    done
     fixture mapext
     bsdtrace sample-decode -m -f json input.pmc > expected.json
     atf_check -o file:expected.json bsdtrace decode --metadata -f json input.pmc
@@ -282,6 +292,7 @@ amd_cli_body()
         -o match:'"ibs_max_samples_per_tick":(null|[0-9]+)' \
         -o match:'"ibs_frequency_version":(null|[0-9]+)' \
         -o match:'"ibs_core_nmi_version":(null|[0-9]+)' \
+        -o match:'"map_protect_version":(null|[0-9]+)' \
         -o match:'"op_counter_read_write":(true|false)' bsdtrace list -f json
 }
 atf_test_case amd_options

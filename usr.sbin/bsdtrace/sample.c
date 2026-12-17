@@ -226,10 +226,10 @@ sample_list(bool json)
 {
  unsigned ibs, lbr, depth, kernel_depth = 0, transport = 0, software_filter = 0;
  unsigned log_drain = 0, system_lbr = 0, ibs_budget = 0, sample_loss = 0, frequency_version = 0;
- unsigned lbr_frequency_version = 0, ibs_core_nmi_version = 0;
+ unsigned lbr_frequency_version = 0, ibs_core_nmi_version = 0, map_protect_version = 0;
  bool have_depth, have_system_lbr, have_transport, have_log_drain;
  bool have_sample_loss, have_software_filter, have_ibs_budget, have_frequency, have_lbr_frequency;
- bool sample_known_bad, sample_known_good, have_ibs_core_nmi;
+ bool sample_known_bad, sample_known_good, have_ibs_core_nmi, have_map_protect;
  int kernel_ibs;
 
  ibs = sample_cpuid(0x8000001b, 0);
@@ -245,6 +245,7 @@ sample_list(bool json)
  have_ibs_budget = sample_query_uint("kern.hwpmc.ibs_max_samples_per_tick", &ibs_budget);
  have_frequency = sample_query_uint("kern.hwpmc.ibs_frequency_version", &frequency_version);
  have_ibs_core_nmi = sample_query_uint("kern.hwpmc.amd_ibs_core_nmi_version", &ibs_core_nmi_version);
+ have_map_protect = sample_query_uint("kern.hwpmc.map_protect_version", &map_protect_version);
  have_lbr_frequency = sample_query_uint("kern.hwpmc.amd_lbr_frequency_version", &lbr_frequency_version);
  if (have_ibs_budget && ibs_budget == 0)
   ibs_budget = 1;
@@ -265,6 +266,7 @@ sample_list(bool json)
   sample_json_uint("ibs_max_samples_per_tick", have_ibs_budget, ibs_budget);
   sample_json_uint("ibs_frequency_version", have_frequency, frequency_version);
   sample_json_uint("ibs_core_nmi_version", have_ibs_core_nmi, ibs_core_nmi_version);
+  sample_json_uint("map_protect_version", have_map_protect, map_protect_version);
   sample_json_uint("lbr_frequency_version", have_lbr_frequency, lbr_frequency_version);
   printf(",\"op_counter_read_write\":%s",
       ibs & CPUID_IBSID_RDWROPCNT ? "true" : "false");
@@ -301,6 +303,8 @@ sample_list(bool json)
       "available" : "requires updated hwpmc");
   printf("  Frequency driver: %s\n", !have_frequency ? "unknown (hwpmc query unavailable)" :
       frequency_version == 1 ? "available" : "unavailable in running kernel");
+  printf("  Mapping protection events: %s\n", !have_map_protect ? "unknown (kernel query unavailable)" :
+      map_protect_version == 1 ? "available" : "unavailable in running kernel");
   printf("  IBS watchdog driver: %s\n", !have_ibs_core_nmi ? "unknown (hwpmc query unavailable)" :
       ibs_core_nmi_version == 1 ? "available" : "unavailable in running kernel");
   printf("  LBR frequency driver: %s\n", !have_lbr_frequency ? "unknown (hwpmc query unavailable)" :
@@ -410,7 +414,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	char eventbuf[SAMPLE_EVENT_SIZE], byte = 1;
 	pmc_id_t ids[2 * SAMPLE_CPU_MAX];
 	pid_t pid = 0, child = -1;
-	unsigned depth = 0, seconds = 0, bits;
+	unsigned depth = 0, seconds = 0, bits, map_protect_version;
 	size_t size = sizeof(depth);
 	int ch, fd = -1, kq = -1, gate[2] = {-1, -1}, nc = 0, rc = 1;
 	int status = 0, i, saved, configured = 0, allocated = 0, started = 0;
@@ -418,6 +422,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	uint64_t overwrites_before = 0, overwrites_after, watchdog_period = 0;
 	bool overwrites_observed = false;
 	bool log_ready = false, missing_observed = false, capture_ready = false;
+	bool map_protect = false;
 	unsigned long missing_before = 0, missing_after;
 	unsigned long unattributed_before = 0, unattributed_after;
 	bool unattributed_observed = false, unattributed_gap = false;
@@ -502,6 +507,8 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	}
 	if (geteuid() != 0) errx(1, "AMD capture requires root");
 	if (pmc_init() != 0) err(1, "hwpmc unavailable (load hwpmc)");
+	map_protect = sample_query_uint("kern.hwpmc.map_protect_version", &map_protect_version) &&
+	    map_protect_version == 1;
 	if (all_cpus) {
 		if (pmc_cpuinfo(&cpuinfo) != 0) err(1, "hwpmc CPU information");
 		if (cpuinfo->pm_ncpu > SAMPLE_CPU_MAX) errx(1, "too many hwpmc CPUs");
@@ -543,7 +550,8 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	}
 	fd = open(out, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	if (fd < 0) { warn("create %s", out); goto done; }
-	if (pmc_configure_logfile_flags(fd, PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED) != 0) { warn("configure log (extended mappings, summaries and guarded logs require matching libpmc/kernel)"); goto done; }
+	if (pmc_configure_logfile_flags(fd, PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED |
+	    (map_protect ? PMC_LOG_F_MAP_PROTECT : 0)) != 0) { warn("configure log (extended mappings, summaries and guarded logs require matching libpmc/kernel)"); goto done; }
 	configured = 1;
 	unsigned base_count = system_scope ? ncpus : 1;
 	unsigned counter_count = base_count * (watchdog_period != 0 ? 2 : 1);

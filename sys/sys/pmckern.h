@@ -65,6 +65,7 @@
 #define	PMC_FN_THR_EXIT_LOG		16
 #define	PMC_FN_PROC_CREATE_LOG		17
 #define	PMC_FN_CSW_SYSTEM		18
+#define	PMC_FN_MAP_PROTECT		19
 
 typedef enum ring_type {
         PMC_HR = 0,	/* Hardware ring buffer */
@@ -90,6 +91,13 @@ struct pmckern_mmap {
 	uintfptr_t	pm_address;	/* start of mapped range */
 	size_t		pm_size;	/* regular-file mapping size, else zero */
 	uint64_t	pm_offset;	/* byte offset in backing file */
+};
+
+struct pmckern_map_protect {
+	uintfptr_t	pm_start;
+	uintfptr_t	pm_end;
+	uint32_t	pm_oldprot;
+	uint32_t	pm_newprot;
 };
 
 struct pmckern_map_out {

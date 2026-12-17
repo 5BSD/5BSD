@@ -197,6 +197,14 @@ This records individual ranges, including adjacent ranges of the same file.
 It supplies no build ID or other binary identity.
 Buffered samples may appear later in file order than mapping changes with
 newer timestamps.
+.It Dv PMCLOG_TYPE_MAP_PROTECT
+A protection change affecting execute permission in the current process.
+The
+.Va pl_u.pl_mp
+member contains the PID, inclusive start and exclusive end addresses, and
+old and new protection bits.
+The record contains no pathname and does not guarantee exact ordering with
+samples taken concurrently on other CPUs.
 .It Dv PMCLOG_TYPE_MAP_OUT
 A record describing the removal of a mapping to an executable
 object by a

@@ -634,6 +634,8 @@ sample_metadata(const unsigned char *buf, size_t len, unsigned type,
 		pathmax = sizeof(e.pl_mix.pl_pathname); break;
 	case PMCLOG_TYPE_MAP_OUT:
 		name = "map_out"; expected = sizeof(e.pl_mo); break;
+	case PMCLOG_TYPE_MAP_PROTECT:
+		name = "map_protect"; expected = sizeof(e.pl_mp); break;
 	case PMCLOG_TYPE_PROC_CREATE:
 		name = "process_create"; expected = sizeof(e.pl_pc); break;
 	case PMCLOG_TYPE_PROCEXEC:
@@ -666,6 +668,12 @@ sample_metadata(const unsigned char *buf, size_t len, unsigned type,
 		return (-1);
 	if (type == PMCLOG_TYPE_MAP_OUT && e.pl_mo.pl_end < e.pl_mo.pl_start)
 		return (-1);
+	if (type == PMCLOG_TYPE_MAP_PROTECT &&
+	    (e.pl_mp.pl_reserved != 0 || e.pl_mp.pl_end <= e.pl_mp.pl_start ||
+	    ((e.pl_mp.pl_oldprot | e.pl_mp.pl_newprot) & ~7U) != 0 ||
+	    e.pl_mp.pl_oldprot == e.pl_mp.pl_newprot ||
+	    ((e.pl_mp.pl_oldprot | e.pl_mp.pl_newprot) & 4U) == 0))
+		return (-1);
 	if (type == PMCLOG_TYPE_MAP_IN_EXT &&
 	    (e.pl_mix.pl_end <= e.pl_mix.pl_start || e.pl_mix.pl_pageshift >= 64 ||
 	    e.pl_mix.pl_offset > UINT64_MAX - (e.pl_mix.pl_end - e.pl_mix.pl_start)))
@@ -688,6 +696,13 @@ sample_metadata(const unsigned char *buf, size_t len, unsigned type,
 		    e.pl_mix.pl_start, e.pl_mix.pl_pageshift, e.pl_mix.pl_end, e.pl_mix.pl_offset);
 		else printf(" start=0x%" PRIx64 " pageshift=%u end=0x%" PRIx64 " file_offset=0x%" PRIx64,
 		    e.pl_mix.pl_start, e.pl_mix.pl_pageshift, e.pl_mix.pl_end, e.pl_mix.pl_offset);
+		break;
+	case PMCLOG_TYPE_MAP_PROTECT:
+		if (json) printf(",\"start\":\"0x%" PRIx64 "\",\"end\":\"0x%" PRIx64
+		    "\",\"old_protection\":%u,\"new_protection\":%u",
+		    e.pl_mp.pl_start, e.pl_mp.pl_end, e.pl_mp.pl_oldprot, e.pl_mp.pl_newprot);
+		else printf(" start=0x%" PRIx64 " end=0x%" PRIx64 " old_protection=%u new_protection=%u",
+		    e.pl_mp.pl_start, e.pl_mp.pl_end, e.pl_mp.pl_oldprot, e.pl_mp.pl_newprot);
 		break;
 	case PMCLOG_TYPE_MAP_OUT:
 		if (json) printf(",\"start\":\"0x%" PRIx64 "\",\"end\":\"0x%" PRIx64 "\"",
