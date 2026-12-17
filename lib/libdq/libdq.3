@@ -2575,7 +2575,10 @@ and the user's login groups (a RESOLVE event carries no supplementary
 groups yet).
 Every other node is answered REAL, or REALP
 under a restricted lookup, to its layer's path: a lower node to its host
-path, after the mirror callback has mirrored its host mount; an upper node
+path, after the mirror callback has made sure its host mount is mirrored
+(it is called before every such answer and keeps its own record of the
+mirrors it made, since a mirror can go without the overlay seeing it); an
+upper node
 under
 .Va ol_upper_real .
 A write-class open or a truncation of a lower file is first checked by
