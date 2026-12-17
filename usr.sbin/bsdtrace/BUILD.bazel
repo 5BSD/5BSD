@@ -39,3 +39,7 @@ cc_library(name = "capture_runtime_headers", textual_hdrs = ["capture.c"], deps 
 # The status fixture compiles the production helper with a mocked ioctl.
 cc_library(name = "hwt_status_test_headers", textual_hdrs = ["hwt_status.c"],
     deps = [":headers"], visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
+
+# The metadata fixture exercises the production writer with a failing device.
+cc_library(name = "meta_writer_test_headers", textual_hdrs = ["meta.c"],
+    deps = [":headers"], visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])

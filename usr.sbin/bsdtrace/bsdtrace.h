@@ -540,7 +540,7 @@ void	 meta_writer_record(struct meta_writer *mw,
 	    const struct bsdtrace_record *rec);
 void	 meta_writer_sections(struct meta_writer *mw,
 	    const struct pt_image_info *sections, int nsections);
-void	 meta_writer_close(struct meta_writer *mw);
+int	 meta_writer_close(struct meta_writer *mw);
 int	 meta_read_tid(const char *path);
 int	 meta_read_mtc_freq(const char *path);
 int	 meta_read_cyc_thresh(const char *path);

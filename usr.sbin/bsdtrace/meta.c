@@ -208,15 +208,23 @@ meta_writer_sections(struct meta_writer *mw,
 	}
 }
 
-void
+int
 meta_writer_close(struct meta_writer *mw)
 {
+	bool failed;
 
 	if (mw == NULL)
-		return;
-	if (mw->fp != NULL && fclose(mw->fp) != 0)
-		warn("metadata sidecar close failed — .meta may be truncated");
+		return (0);
+	failed = false;
+	if (mw->fp != NULL) {
+		failed = ferror(mw->fp) != 0;
+		if (fclose(mw->fp) != 0)
+			failed = true;
+	}
+	if (failed)
+		warnx("metadata sidecar write or close failed; .meta may be truncated");
 	free(mw);
+	return (failed ? -1 : 0);
 }
 
 /* ------------------------------------------------------------------ */

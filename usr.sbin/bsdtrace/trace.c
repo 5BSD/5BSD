@@ -684,8 +684,10 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 					    &dopts.env, &ctx->filter);
 					meta_writer_sections(tmw,
 					    ts->sections, ts->nsections);
-					meta_writer_close(tmw);
-				}
+					if (meta_writer_close(tmw) != 0)
+						ctx->capture_failed = true;
+				} else
+					ctx->capture_failed = true;
 
 				dopts.tid = tc->thread_id;
 				if (fmt == FMT_TEXT)
@@ -931,7 +933,8 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 		    "the filter range.\n", saved);
 
 	hwt_ctx_close(ctx);
-	meta_writer_close(meta);
+	if (meta_writer_close(meta) != 0)
+		failed = true;
 	trace_state_free(ts);
 
 	if (saved < 0 || failed || ctx->capture_failed)

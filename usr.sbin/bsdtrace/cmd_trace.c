@@ -550,9 +550,11 @@ cmd_trace(int argc, char **argv)
 	}
 	derive_meta_path(pt_output, meta_path, sizeof(meta_path));
 	meta = meta_writer_open(meta_path);
-	if (meta == NULL)
-		warnx("could not create %s — continuing without metadata",
+	if (meta == NULL) {
+		warnx("could not create %s — capture will be incomplete",
 		    meta_path);
+		ctx.capture_failed = true;
+	}
 	meta_writer_header(meta, pid, tid);
 	meta_writer_timing(meta, (uint8_t)ctx.mtc_freq,
 	    (uint8_t)ctx.cyc_thresh);

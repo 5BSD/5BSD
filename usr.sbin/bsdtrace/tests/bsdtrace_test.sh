@@ -243,6 +243,20 @@ EOF2
 	atf_check grep -q "1 binaries" err.txt
 }
 
+atf_test_case meta_writer
+meta_writer_head()
+{
+	atf_set descr "Metadata writer reports failed output"
+}
+meta_writer_body()
+{
+	if [ -x "$(atf_get_srcdir)/meta_writer_test" ]; then
+		atf_check -e ignore "$(atf_get_srcdir)/meta_writer_test"
+	else
+		atf_check -e ignore meta_writer_test
+	fi
+}
+
 atf_test_case hwt_status
 hwt_status_head()
 {
@@ -259,6 +273,7 @@ hwt_status_body()
 
 atf_init_test_cases()
 {
+	atf_add_test_case meta_writer
 	atf_add_test_case hwt_status
 	atf_add_test_case usage_surface
 	atf_add_test_case list_runs
