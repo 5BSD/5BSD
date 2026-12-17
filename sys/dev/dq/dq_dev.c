@@ -88,6 +88,10 @@ SDT_PROBE_DEFINE3(dq, , , resolve__real, "struct dq_queue *", "uint32_t",
 SDT_PROBE_DEFINE3(dq, , , resolve__symlink, "struct dq_queue *", "uint32_t",
     "uint32_t");
 SDT_PROBE_DEFINE3(dq, , , fop__local, "struct file *", "int", "int");
+SDT_PROBE_DEFINE3(dq, , , room__sleep__start, "struct dq_queue *",
+    "struct dq_event_k *", "int");
+SDT_PROBE_DEFINE4(dq, , , room__sleep__done, "struct dq_queue *",
+    "struct dq_event_k *", "int", "int");
 SDT_PROBE_DEFINE4(dq, , , quota__wait, "struct dq_queue *",
     "struct dq_event_k *", "int", "int");
 /* A waited post's wait for a slot of a full queue ended (D205). */

@@ -426,6 +426,23 @@ Every descriptor returned by this interface has
 .Dv FD_CLOEXEC
 set.
 TrustedZFS is available only to 64-bit kernels and 64-bit user ABIs.
+.Sh DTRACE
+The kernel's
+.Dq trustedzfs
+provider includes probes for handle ioctls.
+.Li op-lock-wait
+fires immediately before the namespace lock is acquired, with dataset
+GUID, ioctl command, and a nonzero value for a shared acquisition.
+.Li op-entry
+fires after acquisition, with GUID, command, and handle rights;
+.Li op-return
+fires before unlock, with GUID, command, and error.
+Pair the probes on the same thread and command to measure lock acquisition
+and the time spent inside the operation separately.
+Some operations release and reacquire the lock internally, so the second
+interval is not a continuous lock-hold measurement and the first interval
+does not cover later acquisitions.
+These measurements include the overhead of enabled tracing.
 .Sh SEE ALSO
 .Xr cap_ioctls_limit 2 ,
 .Xr cap_rights_limit 2 ,

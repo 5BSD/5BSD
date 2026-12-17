@@ -11,6 +11,7 @@ TESTSDIR=	${TESTSBASE}/sys/vfs/anon
 ATF_TESTS_C+=	anon_pins_test
 # mount_anon(2) with tmpfs (AM1).
 ATF_TESTS_C+=	mount_anon_test
+ATF_TESTS_SH+=	anon_dtrace_test
 LIBADD.mount_anon_test+=	jail
 # mount_anon(2) with nullfs (AM2).
 ATF_TESTS_C+=	mount_anon_nullfs_test

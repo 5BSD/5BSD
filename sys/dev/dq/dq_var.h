@@ -146,6 +146,8 @@ SDT_PROBE_DECLARE(dq, , , resolve__retire);
 SDT_PROBE_DECLARE(dq, , , resolve__real);
 SDT_PROBE_DECLARE(dq, , , resolve__symlink);
 SDT_PROBE_DECLARE(dq, , , fop__local);
+SDT_PROBE_DECLARE(dq, , , room__sleep__start);
+SDT_PROBE_DECLARE(dq, , , room__sleep__done);
 SDT_PROBE_DECLARE(dq, , , quota__wait);
 SDT_PROBE_DECLARE(dq, , , wait__full);
 SDT_PROBE_DECLARE(dq, , , wait__abandon);

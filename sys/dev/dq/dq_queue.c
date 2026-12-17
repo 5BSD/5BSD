@@ -1860,6 +1860,28 @@ dq_wait_woken(struct dq_queue *q, struct dq_event_k *ev, struct thread *td)
 	return (error);
 }
 
+/* Trace each actual admission sleep, including the fault-mode retry. */
+static int
+dq_room_sleep(struct dq_queue *q, struct dq_event_k *ev, void *chan,
+    const char *wmesg, int flags, sbintime_t deadline)
+{
+	int error;
+
+	SDT_PROBE3(dq, , , room__sleep__start, q, ev,
+	    (chan == &q->q_space ? 0 :
+	    chan == &q->q_requesters ? DQ_QUOTA_REQUESTER : DQ_QUOTA_OBJECT));
+	if (deadline == 0)
+		error = msleep(chan, &q->q_mtx, flags, wmesg, 0);
+	else
+		error = msleep_sbt(chan, &q->q_mtx, flags, wmesg, deadline,
+		    0, C_ABSOLUTE);
+	SDT_PROBE4(dq, , , room__sleep__done, q, ev,
+	    (chan == &q->q_space ? 0 :
+	    chan == &q->q_requesters ? DQ_QUOTA_REQUESTER : DQ_QUOTA_OBJECT),
+	    error);
+	return (error);
+}
+
 /*
  * A sleep for room before a waited post: a quota (the object's in-flight
  * bound, the requester's) or the queue's depth.  q_mtx is held and kept.
@@ -1877,11 +1899,7 @@ dq_wait_room(struct dq_queue *q, struct dq_event_k *ev, void *chan,
 	DQ_LOCK_ASSERT(q);
 	if (deadline != 0 && sbinuptime() >= deadline)
 		return (EIO);
-	if (deadline == 0)
-		error = msleep(chan, &q->q_mtx, PCATCH, wmesg, 0);
-	else
-		error = msleep_sbt(chan, &q->q_mtx, PCATCH, wmesg, deadline,
-		    0, C_ABSOLUTE);
+	error = dq_room_sleep(q, ev, chan, wmesg, PCATCH, deadline);
 	if (error == EWOULDBLOCK)
 		return (EIO);
 	if (mode == DQ_WAIT_CATCH)
@@ -1892,8 +1910,7 @@ dq_wait_room(struct dq_queue *q, struct dq_event_k *ev, void *chan,
 		 * A fault cannot be restarted: wait for a wakeup without
 		 * catching, bounded by the page deadline (always set).
 		 */
-		error = msleep_sbt(chan, &q->q_mtx, 0, wmesg, deadline, 0,
-		    C_ABSOLUTE);
+		error = dq_room_sleep(q, ev, chan, wmesg, 0, deadline);
 		return (error == EWOULDBLOCK ? EIO : 0);
 	}
 	return (error);

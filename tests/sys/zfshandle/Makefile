@@ -15,6 +15,7 @@ CFLAGS.zfshandle_count_test.c+= -I${SRCTOP}/lib/libtrustedzfs
 LIBADD.zfshandle_count_test+= trustedzfs
 NO_SHARED.zfshandle_count_test= yes
 ATF_TESTS_C+=	zfshandle_mount_test
+ATF_TESTS_SH+=	zfshandle_dtrace_test
 ATF_TESTS_C+=	zfshandle_pool_test
 ATF_TESTS_C+=	zfshandle_security_test
 ATF_TESTS_C+=	zfshandle_verbs_test

@@ -8297,6 +8297,22 @@ stale, left the identity index until its next identity)
 .Fa "int errno"
 (the set-id clearing SETATTR after a write was refused or expired, see
 .Sx Attributes )
+.It dq:::room-sleep-start , dq:::room-sleep-done
+.Fa "struct dq_queue *" ,
+.Fa "struct dq_event_k *" ,
+.Fa "int reason"
+(start and return of each admission sleep: reason 0 is queue depth,
+1 object quota, 2 requester quota).
+The done probe has a fourth argument,
+.Fa "int error" ,
+the raw sleep result, including
+.Er EWOULDBLOCK
+at a deadline; it precedes the conversion to the post's result.
+A deadline already expired before a sleep produces no pair.
+The same event may sleep several times; pair probes by thread and event
+and sum their durations to measure sleep time without counting work
+between retries; the interval includes reacquiring the queue mutex and
+the overhead of enabled tracing.
 .It dq:::quota-wait
 .Fa "struct dq_queue *" ,
 .Fa "struct dq_event_k *" ,

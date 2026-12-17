@@ -87,6 +87,8 @@ SDT_PROBE_DEFINE3(trustedzfs, , , derive,
     "uint64_t", "uint64_t", "uint64_t");
 SDT_PROBE_DEFINE4(trustedzfs, , , handle__openat,
     "uint64_t", "char *", "uint64_t", "uint64_t");
+SDT_PROBE_DEFINE3(trustedzfs, , , op__lock__wait,
+    "uint64_t", "int", "int");
 SDT_PROBE_DEFINE3(trustedzfs, , , op__entry,
     "uint64_t", "int", "uint64_t");
 SDT_PROBE_DEFINE3(trustedzfs, , , op__return,
@@ -3094,8 +3096,6 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	zh->zh_anon_mounting = B_FALSE;
 	mutex_exit(&zh->zh_lock);
 
-	SDT_PROBE3(trustedzfs, , , op__entry, zh->zh_ds_guid,
-	    (int)ZFD_MOUNT, zh->zh_rights);
 	args->zm_fd = fd;
 	return (0);
 
@@ -3220,6 +3220,8 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
 	 * every mutating verb takes it exclusive (the object-to-name gate).
 	 */
 	shared = zfshandle_cmd_is_read(cmd);
+	SDT_PROBE3(trustedzfs, , , op__lock__wait, zh->zh_ds_guid, (int)cmd,
+	    shared);
 	if (shared)
 		sx_slock(&zfshandle_namespace_sx);
 	else
