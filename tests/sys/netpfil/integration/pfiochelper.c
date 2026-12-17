@@ -48,7 +48,7 @@ errname(int e)
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: pfiochelper ethadd|getstatus|start\n"
+	fprintf(stderr, "usage: pfiochelper [-j jid] ethadd|getstatus|start|setlimit|watch\n"
 	    "       pfiochelper addstate count net\n");
 	exit(2);
 }
@@ -94,14 +94,24 @@ int
 main(int argc, char **argv)
 {
 	struct pfioc_eth_rule er;
+	struct pfioc_limit limit;
 	struct pf_status st;
-	int dev, e;
+	int dev, e, jid;
+
+	if (argc >= 4 && strcmp(argv[1], "-j") == 0) {
+		jid = (int)strtol(argv[2], NULL, 10);
+		argc -= 2;
+		argv += 2;
+	} else
+		jid = 0;
 
 	if (argc != 2 && !(argc == 4 && strcmp(argv[1], "addstate") == 0))
 		usage();
 	dev = open("/dev/pf", O_RDWR);
 	if (dev == -1)
 		err(1, "/dev/pf");
+	if (jid != 0 && ioctl(dev, DIOCBINDJAIL, &jid) == -1)
+		err(1, "DIOCBINDJAIL");
 	if (strcmp(argv[1], "addstate") == 0) {
 		addstates(dev, strtol(argv[2], NULL, 10),
 		    strtol(argv[3], NULL, 10));
@@ -120,6 +130,24 @@ main(int argc, char **argv)
 		printf("DIOCGETSTATUS=%s running=%d\n", errname(e),
 		    e == 0 ? st.running : -1);
 	} else if (strcmp(argv[1], "start") == 0) {
+		e = ioctl(dev, DIOCSTART) == -1 ? errno : 0;
+		printf("DIOCSTART=%s\n", errname(e));
+	} else if (strcmp(argv[1], "setlimit") == 0) {
+		memset(&limit, 0, sizeof(limit));
+		limit.index = PF_LIMIT_STATES;
+		if (ioctl(dev, DIOCGETLIMIT, &limit) == -1)
+			err(1, "DIOCGETLIMIT");
+		e = ioctl(dev, DIOCSETLIMIT, &limit) == -1 ? errno : 0;
+		printf("DIOCSETLIMIT=%s\n", errname(e));
+	} else if (strcmp(argv[1], "watch") == 0) {
+		/* Keep this same bound, used descriptor across a level change. */
+		memset(&st, 0, sizeof(st));
+		if (ioctl(dev, DIOCGETSTATUS, &st) == -1)
+			err(1, "DIOCGETSTATUS");
+		puts("READY");
+		fflush(stdout);
+		if (getchar() == EOF)
+			err(1, "watch input");
 		e = ioctl(dev, DIOCSTART) == -1 ? errno : 0;
 		printf("DIOCSTART=%s\n", errname(e));
 	} else

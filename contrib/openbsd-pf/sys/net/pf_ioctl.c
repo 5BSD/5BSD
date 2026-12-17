@@ -89,7 +89,7 @@ extern struct pool	 pf_state_link_pl;
 void			 pfattach(int);
 int			 pfopen(dev_t, int, int, struct proc *);
 int			 pfclose(dev_t, int, int, struct proc *);
-int			 pfioctl(dev_t, u_long, caddr_t, int, struct proc *);
+int			 pfioctl(dev_t, u_long, caddr_t, int, struct proc *, int);
 int			 pf_begin_rules(u_int32_t *, const char *);
 void			 pf_rollback_rules(u_int32_t, char *);
 void			 pf_remove_queues(void);
@@ -2190,7 +2190,8 @@ pf_udp_state_cond(uint32_t unit, struct pfioc_udp_cond *q)
 }
 
 int
-pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p)
+pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p,
+    int effective_securelevel)
 {
 	int			 error = 0;
 
@@ -2226,8 +2227,9 @@ pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p)
 		break;
 	}
 
+	/* 5BSD supplies the caller and bound VNET jail's stricter level. */
 	/* XXX keep in sync with switch() below */
-	if (securelevel > 1)
+	if (effective_securelevel > 1)
 		switch (cmd) {
 		case DIOCGETRULES:
 		case DIOCGETRULE:

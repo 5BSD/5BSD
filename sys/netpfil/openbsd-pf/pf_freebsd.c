@@ -33,7 +33,7 @@
 void	pfattach(int);
 int	pfopen(dev_t, int, int, struct proc *);
 int	pfclose(dev_t, int, int, struct proc *);
-int	pfioctl(dev_t, u_long, caddr_t, int, struct proc *);
+int	pfioctl(dev_t, u_long, caddr_t, int, struct proc *, int);
 void	pflogattach(int);
 void	pflowattach(int);
 void	pfsyncattach(int);
@@ -73,7 +73,7 @@ void	pf_divert_attach(void);
 void	pf_jail_attach(void);
 /* 5BSD: ether (pf_ether.c) */
 int	pf_eth_is_ioctl(u_long);
-int	pf_eth_ioctl(u_long, caddr_t, int);
+int	pf_eth_ioctl(u_long, caddr_t, int, int);
 void	pf_eth_hook_update(void);
 void	pf_eth_vnet_init(void);
 void	pf_eth_vnet_unhook(void);
@@ -1355,7 +1355,7 @@ pf_fbsd_user_bufs(u_long cmd, caddr_t data, struct pf_fbsd_wire *w)
 
 static int
 pf_fbsd_ioctl_wired(dev_t dev, u_long cmd, caddr_t data, int flags,
-    struct thread *td)
+    struct thread *td, int effective_securelevel)
 {
 	struct pf_fbsd_wire w[2];
 	int error, i, n, save;
@@ -1379,7 +1379,7 @@ pf_fbsd_ioctl_wired(dev_t dev, u_long cmd, caddr_t data, int flags,
 			    rounddown2(w[i].len / 2, PAGE_SIZE) : 0;
 	}
 	save = vm_fault_disable_pagefaults();
-	error = pfioctl(dev, cmd, data, flags, td->td_proc);
+	error = pfioctl(dev, cmd, data, flags, td->td_proc, effective_securelevel);
 	vm_fault_enable_pagefaults(save);
 	for (i = 0; i < n; i++)
 		if (w[i].len != 0)
@@ -1392,7 +1392,7 @@ pf_fbsd_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flags,
     struct thread *td)
 {
 	struct pf_fbsd_open *po;
-	int error;
+	int effective_securelevel, error;
 
 	if ((error = devfs_get_cdevpriv((void **)&po)) != 0)
 		return (error);
@@ -1409,12 +1409,18 @@ pf_fbsd_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flags,
 		SDT_PROBE3(pf, ioctl, ioctl, return, cmd, po->unit, error);
 		return (error);
 	}
+	/* Binding may narrow a host opener to a more restrictive jail. */
+	effective_securelevel = td->td_ucred->cr_prison->pr_securelevel;
+	if (po->bound != NULL)
+		effective_securelevel = MAX(effective_securelevel,
+		    po->bound->pr_securelevel);
 	CURVNET_SET(po->vnet);
 	if (!V_pf_fbsd_ready)
 		error = ENXIO;
 	/* The host owns the limits; a VNET jail has its quota (pf_quota.c). */
 	else if (cmd == DIOCSETLIMIT && !IS_DEFAULT_VNET(curvnet))
-		error = pf_quota_setlimit((struct pfioc_limit *)data);
+		error = effective_securelevel > 1 ? EPERM :
+		    pf_quota_setlimit((struct pfioc_limit *)data);
 	else if (cmd == DIOCGETLIMIT && !IS_DEFAULT_VNET(curvnet))
 		error = pf_quota_getlimit((struct pfioc_limit *)data);
 	else if (cmd == DIOCADDQUEUE)
@@ -1425,10 +1431,10 @@ pf_fbsd_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flags,
 		 */
 		error = EOPNOTSUPP;
 	else if (pf_eth_is_ioctl(cmd))
-		error = pf_eth_ioctl(cmd, data, flags);
+		error = pf_eth_ioctl(cmd, data, flags, effective_securelevel);
 	else {
 		error = pf_fbsd_ioctl_wired(pf_fbsd_minor(po->unit), cmd, data,
-		    flags, td);
+		    flags, td, effective_securelevel);
 		/* A transaction may have filled or emptied the ether rules. */
 		if (cmd == DIOCXCOMMIT && error == 0)
 			pf_eth_hook_update();
