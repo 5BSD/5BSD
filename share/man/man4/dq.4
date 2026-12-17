@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 17, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -361,6 +361,15 @@ image id,
 .Va dc_imageid ,
 see
 .Xr audit_token 3 ;
+its jail id,
+.Va dc_jid ,
+is the id as
+.Xr ps 1
+shows it in the jail the queue's owner is in when the record is posted,
+which follows the owner's
+.Xr jail_attach 2
+after the open: the caller's jail's own id when that is the owner's jail
+or one beneath it, 0 for any other jail;
 .Dv DQ_CALLER_F_KERNEL
 with pid 0 when a kernel process such as an aio daemon posted it);
 .Dv DQ_CALLER_F_ATTACHED
@@ -7497,10 +7506,9 @@ or empty when the process is not in it or beneath it.
 .Va dxe_jid
 is the process's jail id, as
 .Xr ps 1
-shows it in the owner's jail, and 0 when the name is empty.
-The event header's
-.Va dc_jid
-is the caller's jail id as in every event.
+shows it in the owner's jail, and 0 when the name is empty, as is the
+event header's
+.Va dc_jid .
 .Dv DQ_EXEC_F_UNREADABLE
 is judged against the queue's credential.
 .Pp
