@@ -223,6 +223,8 @@ static unsigned amd_lbr_depth;
 static unsigned amd_lbr_filter_mask;
 static unsigned amd_lbr_system_version = 1;
 SYSCTL_DECL(_kern_hwpmc);
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, amd_ibs_core_nmi_version, CTLFLAG_RD,
+    (int *)NULL, 1, "AMD core and IBS shared interrupt handling version");
 SYSCTL_UINT(_kern_hwpmc, OID_AUTO, amd_lbr_system_version, CTLFLAG_RD,
     &amd_lbr_system_version, 0,
     "AMD user-branch CPU-scope capture with scheduler history clearing");

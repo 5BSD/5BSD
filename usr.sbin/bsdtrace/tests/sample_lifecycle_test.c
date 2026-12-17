@@ -72,6 +72,7 @@ static int closed_capture_fd;
 static int configured_mock, started_mock, flushed, reaped, closed_log;
 static int system_mock, allocation_calls, allocations, fail_allocate, fail_start, fail_stop;
 static int expected_cpu_count, filtered_mock, filter_calls, fail_filter;
+static int watchdog_mode, base_count, attach_calls, fail_attach;
 int mock_sysctlbyname(const char *name, void *out, size_t *size,
     const void *newval, size_t newsize)
 {
@@ -170,9 +171,12 @@ int mock_pmc_init(void) { init_calls++; return init_failure ? -1 : 0; }
 int mock_pmc_allocate(const char *event, enum pmc_mode mode, uint32_t flags,
     int cpu, pmc_id_t *id, uint64_t count)
 {
- assert(event && mode == (system_mock ? PMC_MODE_SS : PMC_MODE_TS) && count == 65536);
- assert((strstr(event, ",freq=1000") != NULL) == (expected_frequency != 0));
- assert(cpu == (system_mock ? allocation_calls * 2 : PMC_CPU_ANY));
+ bool watchdog = watchdog_mode && allocation_calls >= base_count;
+ assert(event && mode == (system_mock ? PMC_MODE_SS : PMC_MODE_TS));
+ assert(count == (watchdog ? 1000000 : 65536));
+ assert(!watchdog || strcmp(event, "k8-bu-cpu-clk-unhalted,usr,os") == 0);
+ assert((strstr(event, ",freq=1000") != NULL) == (!watchdog && expected_frequency != 0));
+ assert(cpu == (system_mock ? (allocation_calls % base_count) * 2 : PMC_CPU_ANY));
  assert(flags == (uint32_t)expected_flags && configured_mock);
  allocation_calls++;
  assert(allocation_calls <= expected_cpu_count);
@@ -181,13 +185,15 @@ int mock_pmc_allocate(const char *event, enum pmc_mode mode, uint32_t flags,
  return 0;
 }
 int mock_pmc_attach(pmc_id_t id, pid_t pid)
-{ assert(!system_mock && id == 42 && pid == 12345); assert(!filtered_mock || filter_calls == 1); return 0; }
+{ assert(!system_mock && id == (pmc_id_t)(42 + attach_calls) && pid == 12345);
+ assert(!filtered_mock || filter_calls == expected_cpu_count); attach_calls++;
+ if (fail_attach == attach_calls) { errno = ESRCH; return -1; } return 0; }
 int mock_pmc_set_cpu_filter(pmc_id_t id, const int *cpus, unsigned ncpus)
 {
- assert(filtered_mock && !system_mock && id == 42 && allocations == 1);
+ assert(filtered_mock && !system_mock && id == (pmc_id_t)(42 + filter_calls) && allocations == expected_cpu_count);
  assert(started_mock == 0 && ncpus == 2 && cpus[0] == 0 && cpus[1] == 2);
  filter_calls++;
- if (fail_filter) { errno = EINVAL; return -1; }
+ if (fail_filter == filter_calls) { errno = EINVAL; return -1; }
  return 0;
 }
 int mock_pmc_start(pmc_id_t id)
@@ -253,6 +259,11 @@ int main(void)
  char *all[] = {command, backend, op, all_arg, duration_arg, duration, NULL};
  char *filtered[] = {command, backend, op, cpu_arg, selection, separator, unused, NULL};
  char *filtered_inherit[] = {command, backend, op, cpu_arg, selection, inherit_arg, separator, unused, NULL};
+ char watchdog_arg[] = "--ibs-watchdog", watchdog_period[] = "1000000";
+ char *watchdog[] = {command, backend, op, watchdog_arg, watchdog_period, separator, unused, NULL};
+ char *watchdog_system[] = {command, backend, op, watchdog_arg, watchdog_period, cpu_arg, selection, duration_arg, duration, NULL};
+ char *watchdog_filtered[] = {command, backend, op, watchdog_arg, watchdog_period, cpu_arg, selection, separator, unused, NULL};
+ char *watchdog_inherit[] = {command, backend, op, watchdog_arg, watchdog_period, inherit_arg, separator, unused, NULL};
  mock_cpu_signature = 0x00a00f11; assert(sample_ibs_1285_cpu());
  mock_cpu_signature = 0x00a00f12; assert(sample_ibs_1285_cpu());
  mock_cpu_signature = 0x00a00f10; assert(!sample_ibs_1285_cpu());
@@ -298,6 +309,12 @@ int main(void)
   fail_sysctl = "kern.hwpmc.ibs_frequency_version";
   assert(sample_driver_check(&options, false, &depth) != NULL);
   fail_sysctl = NULL; options.frequency = 0;
+  options.ibs_watchdog = true;
+  fail_sysctl = "kern.hwpmc.amd_ibs_core_nmi_version";
+  assert(sample_driver_check(&options, false, &depth) != NULL);
+  fail_sysctl = NULL;
+  assert(sample_driver_check(&options, false, &depth) == NULL);
+  options.ibs_watchdog = false;
   options.callchain = true;
   fail_sysctl = "kern.hwpmc.callchain_slot_version";
   assert(sample_driver_check(&options, false, &depth) != NULL);
@@ -390,19 +407,20 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 49; scenario++) {
+ for (int scenario = 0; scenario < 57; scenario++) {
+  watchdog_mode = scenario >= 49; attach_calls = 0; fail_attach = scenario == 55 ? 2 : 0;
   mock_cpu_signature = scenario == 46 ? 0x00a00f11 : 0;
   expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
   stats_failure = scenario == 24 ? 1 : scenario == 25 ? 2 : 0;
-  stats_increment = scenario == 39 || scenario == 41 || scenario == 42 || scenario >= 47 ? 1 : scenario == 40 ? 2 : 0;
+  stats_increment = scenario == 39 || scenario == 41 || scenario == 42 || scenario == 47 || scenario == 48 ? 1 : scenario == 40 ? 2 : 0;
   overwrites_failure = scenario == 26 ? 1 : scenario == 27 ? 2 : 0;
   overwrites_increment = scenario == 28 || scenario == 43;
   unattributed_reads = gap_marks = publish_calls = 0; gap_reason = 0;
   publish_failure = scenario == 44;
   unattributed_failure = scenario == 34 ? 1 : scenario == 35 ? 2 : 0;
-  unattributed_increment = scenario == 36 || scenario == 37 || scenario == 41 || scenario >= 47;
+  unattributed_increment = scenario == 36 || scenario == 37 || scenario == 41 || scenario == 47 || scenario == 48;
   gap_failure = scenario == 47 ? 2 : scenario == 37 || scenario == 43 || scenario == 48;
   fail_open = scenario == 20; fail_close_log = scenario == 21;
   fail_seek = scenario == 22; closed_capture_fd = 0;
@@ -410,25 +428,32 @@ int main(void)
   events = stopped = freed = configured_mock = started_mock = flushed = reaped = closed_log = 0;
   summary_throttled = scenario == 18; summary_error = scenario == 19;
   flush_error = scenario == 3; drain_error = scenario == 4;
-  system_mock = scenario >= 5 && scenario < 14;
-  filtered_mock = scenario >= 14 && scenario < 23; filter_calls = 0; fail_filter = scenario == 16;
-  fail_allocate = scenario == 8 || scenario == 12; fail_start = scenario == 9 || scenario == 13;
+  system_mock = (scenario >= 5 && scenario < 14) || scenario == 50;
+  filtered_mock = (scenario >= 14 && scenario < 23) || scenario == 51 || scenario == 54; filter_calls = 0; fail_filter = scenario == 54 ? 2 : scenario == 16;
+  fail_allocate = scenario == 8 || scenario == 12 || scenario == 52; fail_start = scenario == 9 || scenario == 13 || scenario == 53;
   fail_stop = scenario == 45;
   allocation_calls = allocations = 0;
-  expected_cpu_count = scenario >= 6 && scenario < 14 ? 2 : 1;
+  base_count = (scenario >= 6 && scenario < 14) || scenario == 50 ? 2 : 1;
+  expected_cpu_count = base_count * (watchdog_mode ? 2 : 1);
   expected_flags = scenario == 1 ? PMC_F_DESCENDANTS :
       scenario == 2 ? PMC_F_DESCENDANTS | PMC_F_LBR : scenario >= 10 && scenario < 14 ? PMC_F_LBR :
       scenario == 15 ? PMC_F_LBR : scenario == 17 ? PMC_F_DESCENDANTS :
       scenario == 30 ? PMC_F_CALLCHAIN :
       scenario == 31 ? PMC_F_LBR | PMC_F_CALLCHAIN : scenario == 33 ? PMC_F_LBR :
-      scenario == 42 ? PMC_F_DESCENDANTS | PMC_F_LBR : 0;
+      scenario == 42 ? PMC_F_DESCENDANTS | PMC_F_LBR :
+      scenario == 56 ? PMC_F_DESCENDANTS : 0;
   optind = 1; optreset = 1;
   char **args = scenario == 42 ? lbr : scenario == 33 ? lbr_frequency : scenario == 32 ? frequency : scenario == 31 ? lbr_callchain : scenario == 30 ? callchain : scenario == 1 ? inherit : scenario == 2 ? lbr :
       scenario == 5 ? cpu : scenario == 7 || scenario == 11 ? all : scenario >= 6 && scenario < 23 ? multi : normal;
   int argc = scenario == 32 || scenario == 33 ? 7 : scenario == 1 || scenario == 2 || scenario == 42 || scenario == 7 || scenario == 11 || scenario == 30 || scenario == 31 ? 6 :
       system_mock ? 7 : 5;
   if (scenario >= 10 && scenario < 14) args[2] = lbr_arg;
-  if (filtered_mock) {
+  if (watchdog_mode) {
+   args = scenario == 50 ? watchdog_system : scenario == 51 || scenario == 54 ? watchdog_filtered :
+       scenario == 56 ? watchdog_inherit : watchdog;
+   argc = scenario == 50 ? 9 : scenario == 51 || scenario == 54 ? 9 : scenario == 56 ? 8 : 7;
+  }
+  if (filtered_mock && !watchdog_mode) {
    args = scenario == 17 ? filtered_inherit : filtered;
    argc = scenario == 17 ? 8 : 7;
    args[2] = scenario == 15 ? lbr_arg : op;
@@ -448,17 +473,17 @@ int main(void)
    if (gap_marks) assert(gap_reason == (scenario < 35 || scenario >= 38 ? PMCLOG_GAP_SYSTEM_LOSS : PMCLOG_GAP_IBS_UNATTRIBUTED));
   }
   assert(publish_calls == !(fail_close_log || drain_error || gap_failure ||
-      flush_error || fail_allocate || fail_start || fail_stop || fail_filter || summary_error));
+      flush_error || fail_allocate || fail_start || fail_stop || fail_filter || fail_attach || summary_error));
   assert(log_fd == (fail_close_log || drain_error || fail_seek || gap_failure || publish_failure ||
-      flush_error || fail_allocate || fail_start || fail_stop || fail_filter || summary_error ? -1 : 10));
-  assert(rc == (flush_error || drain_error || fail_allocate || fail_start || fail_filter || summary_throttled || summary_error || fail_close_log || fail_seek || publish_failure || fail_stop || missing_increment || missing_failure || stats_failure || stats_increment || overwrites_failure || overwrites_increment || unattributed_failure || unattributed_increment ? 1 : system_mock || interrupt_capture ? 0 : 7));
+      flush_error || fail_allocate || fail_start || fail_stop || fail_filter || fail_attach || summary_error ? -1 : 10));
+  assert(rc == (flush_error || drain_error || fail_allocate || fail_start || fail_filter || fail_attach || summary_throttled || summary_error || fail_close_log || fail_seek || publish_failure || fail_stop || missing_increment || missing_failure || stats_failure || stats_increment || overwrites_failure || overwrites_increment || unattributed_failure || unattributed_increment ? 1 : system_mock || interrupt_capture ? 0 : 7));
   assert(closed_capture_fd == (log_fd == -1));
-  assert(filter_calls == filtered_mock);
-  assert(flushed == (fail_allocate || fail_start || fail_filter ? 0 : 1));
+  assert(filter_calls == (filtered_mock ? (fail_filter ? fail_filter : expected_cpu_count) : 0));
+  assert(flushed == (fail_allocate || fail_start || fail_filter || fail_attach ? 0 : 1));
   assert(stopped == started_mock && freed == allocations && closed_log == 1);
-  assert(reaped == (!system_mock && !flush_error && !fail_filter && !interrupt_capture ? 1 : 0));
+  assert(reaped == (!system_mock && !flush_error && !fail_filter && !interrupt_capture && !(watchdog_mode && fail_allocate) ? 1 : 0));
   assert(allocations == (fail_allocate ? 1 : expected_cpu_count));
-  assert(started_mock == (fail_allocate || fail_filter ? 0 : fail_start ? 1 : expected_cpu_count));
+  assert(started_mock == (fail_allocate || fail_filter || fail_attach ? 0 : fail_start ? 1 : expected_cpu_count));
  }
  puts("Sampling lifecycle mock checks passed");
  return 0;

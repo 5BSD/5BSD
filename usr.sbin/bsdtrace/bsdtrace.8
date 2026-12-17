@@ -423,6 +423,20 @@ Requires hardware Fetch latency filtering.
 The final sample's reported latency must be at least the threshold.
 .It Fl -streaming-stores
 Enable the IBS Op streaming-store filter when advertised by the CPU.
+.It Fl -ibs-watchdog Ar cycles
+For IBS Op, allocate an additional core cycle-sampling counter in the same
+process or CPU scope, with the specified period (65536 through 4294967295).
+Its interrupts give the IBS handler opportunities to find a valid sample if
+the IBS interrupt is missed, following AMD's suggested erratum 1285 workaround.
+The extra counter consumes a hardware PMC and generates interrupts and log
+records, increasing overhead; its samples are not displayed as IBS samples.
+The companion counts user and kernel cycles regardless of the IBS privilege
+filter, and its raw log records can contain kernel addresses.
+The running kernel may enforce a higher minimum counter period.
+Allocation or startup failure fails the capture.
+It requires a matching driver advertising
+.Va kern.hwpmc.amd_ibs_core_nmi_version Ns = Ns 1 .
+This is a best-effort workaround, not a guarantee that samples are complete.
 .It Fl -privilege Ar user|kernel|all
 IBS defaults to
 .Cm all .
@@ -643,8 +657,10 @@ This capture-level field indicates CPU applicability and does not establish
 that IBS Op was enabled.
 The field identifies a processor-level risk, not a detected failure or a
 property of the individual sample; null means applicability is unknown.
-The tool does not currently set up AMD's suggested companion PMC workaround,
-so missed samples and the duration of a stall may be unknown.
+The optional
+.Fl -ibs-watchdog
+provides a companion counter; without it, missed samples and the duration of
+a stall may be unknown.
 .Pp
 For family 1Ah model 02h stepping 1, erratum 1541 can corrupt L2 DTLB
 status when an Op sample reports an L1 DTLB miss.

@@ -281,6 +281,7 @@ amd_cli_body()
         -o match:'"kernel_ibs_class":(null|true|false)' \
         -o match:'"ibs_max_samples_per_tick":(null|[0-9]+)' \
         -o match:'"ibs_frequency_version":(null|[0-9]+)' \
+        -o match:'"ibs_core_nmi_version":(null|[0-9]+)' \
         -o match:'"op_counter_read_write":(true|false)' bsdtrace list -f json
 }
 atf_test_case amd_options
@@ -343,12 +344,18 @@ amd_dry_run_body()
             bsdtrace sample -b lbr --branches calls,returns --dry-run -p 2147483647
     fi
     if grep -q '"ibs_op":true' capabilities.json; then
+        atf_check -o match:'ibs_watchdog=cycles period=1000000' \
+            bsdtrace sample -b ibs-op --ibs-watchdog 1000000 --dry-run -p 2147483647
+        atf_check -s exit:1 -e match:'IBS watchdog period must be at least' \
+            bsdtrace sample -b ibs-op --ibs-watchdog 1 --dry-run -p 2147483647
         atf_check -o match:'period=4611686018427387888' \
             bsdtrace sample -b ibs-op -n 4611686018427387888 --dry-run -- true
         atf_check -o match:'period=4294967296' -e match:'backend=ibs-op' \
             bsdtrace exec -b ibs-op -n --period 4294967296 -- true
     fi
     if grep -q '"ibs_fetch":true' capabilities.json; then
+        atf_check -s exit:1 -e match:'IBS watchdog requires ibs-op' \
+            bsdtrace sample -b ibs-fetch --ibs-watchdog 1000000 --dry-run -p 2147483647
         atf_check -o match:'event=ibs-fetch,freq=1000 period=65536' \
             bsdtrace sample -b ibs-fetch --dry-run --randomize off \
             --frequency 1000 -p 2147483647

@@ -180,6 +180,9 @@ sample_driver_check(const struct sample_options *options, bool system_scope,
      "kern.hwpmc.ibs_frequency_version", &value) || value != 1))
   return (lbr ? "running kernel lacks adaptive LBR frequency support" :
       "running kernel lacks adaptive IBS frequency support");
+ if (options->ibs_watchdog &&
+     (!sample_query_uint("kern.hwpmc.amd_ibs_core_nmi_version", &value) || value != 1))
+  return ("running kernel lacks shared AMD IBS and core interrupt handling");
  if (options->software_filter &&
      (!sample_query_uint("kern.hwpmc.ibs_software_filter", &value) || value != 1))
   return ("running kernel lacks IBS software privilege filtering");
@@ -223,10 +226,10 @@ sample_list(bool json)
 {
  unsigned ibs, lbr, depth, kernel_depth = 0, transport = 0, software_filter = 0;
  unsigned log_drain = 0, system_lbr = 0, ibs_budget = 0, sample_loss = 0, frequency_version = 0;
- unsigned lbr_frequency_version = 0;
+ unsigned lbr_frequency_version = 0, ibs_core_nmi_version = 0;
  bool have_depth, have_system_lbr, have_transport, have_log_drain;
  bool have_sample_loss, have_software_filter, have_ibs_budget, have_frequency, have_lbr_frequency;
- bool sample_known_bad, sample_known_good;
+ bool sample_known_bad, sample_known_good, have_ibs_core_nmi;
  int kernel_ibs;
 
  ibs = sample_cpuid(0x8000001b, 0);
@@ -241,6 +244,7 @@ sample_list(bool json)
  have_software_filter = sample_query_uint("kern.hwpmc.ibs_software_filter", &software_filter);
  have_ibs_budget = sample_query_uint("kern.hwpmc.ibs_max_samples_per_tick", &ibs_budget);
  have_frequency = sample_query_uint("kern.hwpmc.ibs_frequency_version", &frequency_version);
+ have_ibs_core_nmi = sample_query_uint("kern.hwpmc.amd_ibs_core_nmi_version", &ibs_core_nmi_version);
  have_lbr_frequency = sample_query_uint("kern.hwpmc.amd_lbr_frequency_version", &lbr_frequency_version);
  if (have_ibs_budget && ibs_budget == 0)
   ibs_budget = 1;
@@ -260,6 +264,7 @@ sample_list(bool json)
       kernel_ibs ? "true" : "false");
   sample_json_uint("ibs_max_samples_per_tick", have_ibs_budget, ibs_budget);
   sample_json_uint("ibs_frequency_version", have_frequency, frequency_version);
+  sample_json_uint("ibs_core_nmi_version", have_ibs_core_nmi, ibs_core_nmi_version);
   sample_json_uint("lbr_frequency_version", have_lbr_frequency, lbr_frequency_version);
   printf(",\"op_counter_read_write\":%s",
       ibs & CPUID_IBSID_RDWROPCNT ? "true" : "false");
@@ -296,6 +301,8 @@ sample_list(bool json)
       "available" : "requires updated hwpmc");
   printf("  Frequency driver: %s\n", !have_frequency ? "unknown (hwpmc query unavailable)" :
       frequency_version == 1 ? "available" : "unavailable in running kernel");
+  printf("  IBS watchdog driver: %s\n", !have_ibs_core_nmi ? "unknown (hwpmc query unavailable)" :
+      ibs_core_nmi_version == 1 ? "available" : "unavailable in running kernel");
   printf("  LBR frequency driver: %s\n", !have_lbr_frequency ? "unknown (hwpmc query unavailable)" :
       lbr_frequency_version == 1 ? "available" : "unavailable in running kernel");
   printf("  Op current counter read/write: %s\n",
@@ -332,7 +339,7 @@ positive(const char *s, uint64_t max, const char *what)
 
 enum {
  OPT_COUNT_MODE = 256, OPT_RANDOMIZE, OPT_L3_MISS, OPT_LOAD_LATENCY,
- OPT_FETCH_LATENCY, OPT_STREAMING_STORES, OPT_PRIVILEGE, OPT_EVENT, OPT_DRY_RUN, OPT_BRANCHES, OPT_SOFTWARE_FILTER, OPT_INHERIT, OPT_CALLCHAIN, OPT_FREQUENCY
+ OPT_FETCH_LATENCY, OPT_STREAMING_STORES, OPT_PRIVILEGE, OPT_EVENT, OPT_DRY_RUN, OPT_BRANCHES, OPT_SOFTWARE_FILTER, OPT_INHERIT, OPT_CALLCHAIN, OPT_FREQUENCY, OPT_IBS_WATCHDOG
 };
 static const struct option sample_longopts[] = {
  {"all-cpus", no_argument, NULL, 'a'},
@@ -350,6 +357,7 @@ static const struct option sample_longopts[] = {
  {"inherit", no_argument, NULL, OPT_INHERIT},
  {"callchain", no_argument, NULL, OPT_CALLCHAIN},
  {"frequency", required_argument, NULL, OPT_FREQUENCY},
+ {"ibs-watchdog", required_argument, NULL, OPT_IBS_WATCHDOG},
  {"dry-run", no_argument, NULL, OPT_DRY_RUN},
  {"help", no_argument, NULL, 'h'},
  {NULL, 0, NULL, 0}
@@ -376,6 +384,7 @@ sample_usage(void)
 	    "  --inherit                    Include existing and future descendants\n"
 	    "  --callchain                  Capture interrupt-context stack frames\n"
 	    "  --frequency hz               Adaptive sample target (1..100000)\n"
+	    "  --ibs-watchdog cycles        Extra core counter for IBS Op interrupt recovery\n"
 	    "  --dry-run                    Validate CPU options; print event without capture\n"
 	    "Samples one process and its threads; --inherit also follows descendants.\n"
 	    "IBS defaults to user + kernel execution; LBR records user branches.\n"
@@ -399,14 +408,14 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	int cpus[SAMPLE_CPU_MAX];
 	unsigned ncpus = 1, c;
 	char eventbuf[SAMPLE_EVENT_SIZE], byte = 1;
-	pmc_id_t ids[SAMPLE_CPU_MAX];
+	pmc_id_t ids[2 * SAMPLE_CPU_MAX];
 	pid_t pid = 0, child = -1;
 	unsigned depth = 0, seconds = 0, bits;
 	size_t size = sizeof(depth);
 	int ch, fd = -1, kq = -1, gate[2] = {-1, -1}, nc = 0, rc = 1;
 	int status = 0, i, saved, configured = 0, allocated = 0, started = 0;
 	int signals = 0, released = 0, stats = 0;
-	uint64_t overwrites_before = 0, overwrites_after;
+	uint64_t overwrites_before = 0, overwrites_after, watchdog_period = 0;
 	bool overwrites_observed = false;
 	bool log_ready = false, missing_observed = false, capture_ready = false;
 	unsigned long missing_before = 0, missing_after;
@@ -437,6 +446,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		case OPT_INHERIT: inherit = true; break;
 		case OPT_CALLCHAIN: options.callchain = true; break;
 		case OPT_FREQUENCY: options.frequency = positive(optarg, IBS_FREQUENCY_MAX, "frequency"); break;
+		case OPT_IBS_WATCHDOG: watchdog_period = positive(optarg, UINT_MAX, "IBS watchdog period"); break;
 		case OPT_DRY_RUN: dry_run = true; break;
 		case 'h': sample_usage(); return (0);
 		default: sample_usage(); return (1);
@@ -455,9 +465,14 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	    (error = sample_cpus(cpu_list, cpus, SAMPLE_CPU_MAX, &ncpus)) != NULL)
 		errx(1, "%s", error);
 	options.backend = backend;
+	options.ibs_watchdog = watchdog_period != 0;
 	bits = sample_cpuid(0x8000001b, 0);
 	error = sample_event(&options, bits, sample_lbr_cpuid(), eventbuf);
 	if (error != NULL) errx(1, "%s", error);
+	if (watchdog_period != 0 && strcmp(backend, "ibs-op") != 0)
+		errx(1, "IBS watchdog requires ibs-op");
+	if (watchdog_period != 0 && watchdog_period < IBS_OP_MIN_RATE)
+		errx(1, "IBS watchdog period must be at least %u cycles", IBS_OP_MIN_RATE);
 	if (dry_run) {
 		if (system_scope)
 			printf("event=%s period=%" PRIu64 " mode=system cpus=%s\n",
@@ -468,11 +483,14 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 			    inherit ? "yes" : "no");
 		if (process_filter) printf("process_cpu_filter=%s\n", all_cpus ? "all-active" : cpu_list);
 		if (options.callchain) puts("callchain=interrupt-context");
+		if (watchdog_period) printf("ibs_watchdog=cycles period=%" PRIu64 "\n", watchdog_period);
 		puts("CPU options validated; kernel, permissions, counter availability, CPU online state and target not checked.");
 		return (0);
 	}
 	if (!strcmp(backend, "ibs-op") && sample_ibs_1285_cpu())
 		warnx("AMD erratum 1285 can stall IBS Op sampling; missed samples are unknown");
+	if (watchdog_period != 0)
+		warnx("IBS watchdog adds core-counter interrupts and records; recovery is best effort");
 	error = sample_driver_check(&options, system_scope, &depth);
 	if (error != NULL) errx(1, "%s", error);
 	if (!system_scope) {
@@ -527,18 +545,28 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	if (fd < 0) { warn("create %s", out); goto done; }
 	if (pmc_configure_logfile_flags(fd, PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED) != 0) { warn("configure log (extended mappings, summaries and guarded logs require matching libpmc/kernel)"); goto done; }
 	configured = 1;
-	for (c = 0; c < (system_scope ? ncpus : 1); c++) {
-		if (pmc_allocate(eventbuf, system_scope ? PMC_MODE_SS : PMC_MODE_TS,
-		    (depth ? PMC_F_LBR : 0) | (inherit ? PMC_F_DESCENDANTS : 0) |
-		    (options.callchain ? PMC_F_CALLCHAIN : 0),
-		    system_scope ? cpus[c] : PMC_CPU_ANY, &ids[c], options.period) != 0) {
-			warn("allocate %s on %s %d", backend,
-			    system_scope ? "CPU" : "process scope", cpus[c]); goto done;
+	unsigned base_count = system_scope ? ncpus : 1;
+	unsigned counter_count = base_count * (watchdog_period != 0 ? 2 : 1);
+	for (c = 0; c < counter_count; c++) {
+		bool watchdog = c >= base_count;
+		int cpu = system_scope ? cpus[c % base_count] : PMC_CPU_ANY;
+		const char *event = watchdog ? "k8-bu-cpu-clk-unhalted,usr,os" : eventbuf;
+		uint32_t flags = (inherit ? PMC_F_DESCENDANTS : 0) |
+		    (!watchdog && depth ? PMC_F_LBR : 0) |
+		    (!watchdog && options.callchain ? PMC_F_CALLCHAIN : 0);
+		if (pmc_allocate(event, system_scope ? PMC_MODE_SS : PMC_MODE_TS,
+		    flags, cpu, &ids[c], watchdog ? watchdog_period : options.period) != 0) {
+			warn("allocate %s on %s %d", watchdog ? "IBS watchdog" : backend,
+			    system_scope ? "CPU" : "process scope", cpu); goto done;
 		}
 		allocated++;
 	}
-	if (process_filter && pmc_set_cpu_filter(ids[0], cpus, ncpus) != 0) {
-		warn("set process CPU filter (matching libpmc and hwpmc required)"); goto done;
+	if (process_filter) {
+		for (c = 0; c < counter_count; c++) {
+			if (pmc_set_cpu_filter(ids[c], cpus, ncpus) != 0) {
+				warn("set process CPU filter (matching libpmc and hwpmc required)"); goto done;
+			}
+		}
 	}
 	kq = kqueue();
 	if (kq < 0) { warn("kqueue"); goto done; }
@@ -567,10 +595,14 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	if (seconds) EV_SET(&changes[nc++], 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
 	    NOTE_SECONDS, seconds, NULL);
 	if (kevent(kq, changes, nc, NULL, 0, NULL) != 0) { warn("register events"); goto done; }
-	if (!system_scope && pmc_attach(ids[0], pid) != 0) {
-		warn("attach %d", pid); goto done;
+	if (!system_scope) {
+		for (c = 0; c < counter_count; c++) {
+			if (pmc_attach(ids[c], pid) != 0) {
+				warn("attach %d", pid); goto done;
+			}
+		}
 	}
-	for (c = 0; c < (system_scope ? ncpus : 1); c++) {
+	for (c = 0; c < counter_count; c++) {
 		if (pmc_start(ids[c]) != 0) { warn("start sampling"); goto done; }
 		started++;
 	}

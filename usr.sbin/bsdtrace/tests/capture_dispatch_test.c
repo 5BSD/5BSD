@@ -6,7 +6,7 @@
 #include "../capture.c"
 #include "sample_options.h"
 #include <dev/hwpmc/hwpmc_ibs.h>
-static bool amd, ready = true, last_selection_dry, expected_callchain, expected_frequency;
+static bool amd, ready = true, last_selection_dry, expected_callchain, expected_frequency, expected_watchdog;
 static const char *selected = "ibs-op", *expected_backend, *expected_format;
 static unsigned mock_ibs = CPUID_IBSID_IBSFFV | CPUID_IBSID_OPSAM |
     CPUID_IBSID_FETCHSAM | CPUID_IBSID_ADDRBIT63FILTERING;
@@ -27,7 +27,7 @@ int cmd_trace(int argc, char **argv)
 { assert(argc > 0 && !strcmp(argv[0], "trace")); hwt_traces++; return 24; }
 int cmd_sample_capture(int argc, char **argv, int *log_fd)
 {
- bool backend = false, duration = false, callchain = false, frequency = false;
+ bool backend = false, duration = false, callchain = false, frequency = false, watchdog = false;
  assert(optind == 1 && optreset == 1 && argv[argc] == NULL);
  if (log_fd != NULL) *log_fd = ready ? 42 : -1;
  captures++;
@@ -36,13 +36,14 @@ int cmd_sample_capture(int argc, char **argv, int *log_fd)
   else if (!strcmp(argv[i], "-d")) { assert(!strcmp(argv[++i], "30")); duration = true; }
   else if (!strcmp(argv[i], "--callchain")) callchain = true;
   else if (!strcmp(argv[i], "--frequency")) { assert(!strcmp(argv[++i], "1000")); frequency = true; }
+  else if (!strcmp(argv[i], "--ibs-watchdog")) { assert(!strcmp(argv[++i], "1000000")); watchdog = true; }
   else if (!strcmp(argv[i], "--") || !strcmp(argv[i], "-p")) {
    assert(argc - i - 1 == expected_tail_count);
    for (int j = 0; j < expected_tail_count; j++) assert(!strcmp(argv[i + j + 1], expected_tail[j]));
    break;
   }
  }
- assert(backend && duration && callchain == expected_callchain && frequency == expected_frequency);
+ assert(backend && duration && callchain == expected_callchain && frequency == expected_frequency && watchdog == expected_watchdog);
  return capture_rc;
 }
 int sample_decode_fd(int fd, bool metadata, bool json)
@@ -187,6 +188,15 @@ int main(void)
  mock_ibs = CPUID_IBSID_IBSFFV | CPUID_IBSID_OPSAM |
      CPUID_IBSID_FETCHSAM | CPUID_IBSID_ADDRBIT63FILTERING;
  expected_frequency = false; expected_backend = "ibs-op";
+ char *watchdog[] = {(char[]){"exec"}, (char[]){"--ibs-watchdog"}, (char[]){"1000000"},
+     (char[]){"--"}, (char[]){"target"}, NULL};
+ expected_watchdog = true; expected_tail = watchdog + 4; expected_tail_count = 1;
+ assert(cmd_capture(5, watchdog, false) == 0);
+ mock_ibs = CPUID_IBSID_IBSFFV | CPUID_IBSID_FETCHSAM;
+ assert(cmd_capture(5, watchdog, false) == 1);
+ mock_ibs = CPUID_IBSID_IBSFFV | CPUID_IBSID_OPSAM |
+     CPUID_IBSID_FETCHSAM | CPUID_IBSID_ADDRBIT63FILTERING;
+ expected_watchdog = false;
  expected_tail = exec + 2; expected_tail_count = 3;
  ready = false; capture_rc = 1;
  int old_decodes = decodes;

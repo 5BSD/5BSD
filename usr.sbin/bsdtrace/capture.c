@@ -24,6 +24,7 @@ static const struct option capture_options[] = {
  {"inherit", no_argument, NULL, 257},
  {"callchain", no_argument, NULL, 257},
  {"frequency", required_argument, NULL, 257},
+ {"ibs-watchdog", required_argument, NULL, 257},
  {"cpu", required_argument, NULL, 257},
  {"dry-run", no_argument, NULL, 'n'},
  {"help", no_argument, NULL, 'h'},
@@ -69,7 +70,8 @@ cmd_capture(int argc, char **argv, bool attach)
    if (!strcmp(capture_options[index].name, "frequency")) frequency = true;
    if (!strcmp(capture_options[index].name, "count-mode") ||
        !strcmp(capture_options[index].name, "load-latency") ||
-       !strcmp(capture_options[index].name, "streaming-stores"))
+       !strcmp(capture_options[index].name, "streaming-stores") ||
+       !strcmp(capture_options[index].name, "ibs-watchdog"))
     allowed &= SAMPLE_BACKEND_OP;
    else if (!strcmp(capture_options[index].name, "randomize") ||
        !strcmp(capture_options[index].name, "fetch-latency"))
