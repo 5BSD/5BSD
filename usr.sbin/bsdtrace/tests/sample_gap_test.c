@@ -81,6 +81,30 @@ main(int argc, char **argv)
 		assert(pread(fd, &got, sizeof(got), 4 + sizeof(gap)) == sizeof(got));
 		assert(got.pl_header == close_record.pl_header);
 	}
+	/* Two distinct system-wide reasons retain separate records before CLOSELOG. */
+	assert(ftruncate(fd, 0) == 0);
+	assert(pwrite(fd, "data", 4, 0) == 4);
+	assert(pwrite(fd, &close_record, sizeof(close_record), 4) == sizeof(close_record));
+	fail_write = interrupt_write = write_calls = 0;
+	assert(sample_mark_system_gap(fd, PMCLOG_GAP_SYSTEM_LOSS) == 0);
+	assert(sample_mark_system_gap(fd, PMCLOG_GAP_IBS_UNATTRIBUTED) == 0);
+	assert(pread(fd, &gap, sizeof(gap), 4) == sizeof(gap));
+	assert(gap.pl_reasons == PMCLOG_GAP_SYSTEM_LOSS);
+	assert(pread(fd, &gap, sizeof(gap), 4 + sizeof(gap)) == sizeof(gap));
+	assert(gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED);
+	assert(pread(fd, &got, sizeof(got), 4 + 2 * sizeof(gap)) == sizeof(got));
+	assert(got.pl_header == close_record.pl_header);
+	/* A failed second insertion removes CLOSELOG, preventing publication. */
+	assert(ftruncate(fd, 0) == 0);
+	assert(pwrite(fd, "data", 4, 0) == 4);
+	assert(pwrite(fd, &close_record, sizeof(close_record), 4) == sizeof(close_record));
+	fail_write = interrupt_write = write_calls = 0;
+	assert(sample_mark_system_gap(fd, PMCLOG_GAP_SYSTEM_LOSS) == 0);
+	write_calls = 0; fail_write = 2;
+	assert(sample_mark_system_gap(fd, PMCLOG_GAP_IBS_UNATTRIBUTED) == -1);
+	assert(errno == ENOSPC);
+	assert(fstat(fd, &st) == 0 && st.st_size == 4 + (off_t)sizeof(gap));
+	fail_write = 0;
 	assert(sample_mark_system_gap(fd, PMCLOG_GAP_THREAD_STATE) == -1);
 	assert(errno == EINVAL);
 	/* Until the single magic byte is published, every reader rejects INIT. */

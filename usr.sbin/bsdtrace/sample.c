@@ -688,9 +688,9 @@ done:
 			rc = 1;
 		}
 	}
-	if ((system_gap || unattributed_gap) && log_ready &&
-	    sample_mark_system_gap(fd, system_gap ? PMCLOG_GAP_SYSTEM_LOSS :
-	    PMCLOG_GAP_IBS_UNATTRIBUTED) != 0) {
+	if (log_ready &&
+	    ((system_gap && sample_mark_system_gap(fd, PMCLOG_GAP_SYSTEM_LOSS) != 0) ||
+	    (unattributed_gap && sample_mark_system_gap(fd, PMCLOG_GAP_IBS_UNATTRIBUTED) != 0))) {
 		warn("could not record system-wide coverage gap in %s", out);
 		/* The on-disk log may still look complete if invalidation failed. */
 		log_ready = false;

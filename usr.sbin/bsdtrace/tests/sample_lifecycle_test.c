@@ -64,7 +64,7 @@ static int unattributed_reads, unattributed_failure, unattributed_increment;
 static int gap_marks, gap_failure, publish_calls, publish_failure;
 int mock_sample_publish_log(int fd) { assert(fd == 10); publish_calls++; if (publish_failure) { errno = EIO; return -1; } return 0; }
 static uint32_t gap_reason;
-int mock_sample_mark_system_gap(int fd, uint32_t reason) { assert(fd == 10); gap_marks++; gap_reason = reason; if (gap_failure) { errno = ENOSPC; return -1; } return 0; }
+int mock_sample_mark_system_gap(int fd, uint32_t reason) { assert(fd == 10); gap_marks++; gap_reason |= reason; if (gap_failure == gap_marks) { errno = ENOSPC; return -1; } return 0; }
 static int expected_flags, expected_frequency, events, flush_error, drain_error, stopped, freed;
 static bool interrupt_capture;
 static bool fail_open, fail_close_log, fail_seek;
@@ -390,20 +390,20 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 47; scenario++) {
+ for (int scenario = 0; scenario < 49; scenario++) {
   mock_cpu_signature = scenario == 46 ? 0x00a00f11 : 0;
   expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
   stats_failure = scenario == 24 ? 1 : scenario == 25 ? 2 : 0;
-  stats_increment = scenario == 39 || scenario == 41 || scenario == 42 ? 1 : scenario == 40 ? 2 : 0;
+  stats_increment = scenario == 39 || scenario == 41 || scenario == 42 || scenario >= 47 ? 1 : scenario == 40 ? 2 : 0;
   overwrites_failure = scenario == 26 ? 1 : scenario == 27 ? 2 : 0;
   overwrites_increment = scenario == 28 || scenario == 43;
-  unattributed_reads = gap_marks = publish_calls = 0;
+  unattributed_reads = gap_marks = publish_calls = 0; gap_reason = 0;
   publish_failure = scenario == 44;
   unattributed_failure = scenario == 34 ? 1 : scenario == 35 ? 2 : 0;
-  unattributed_increment = scenario == 36 || scenario == 37 || scenario == 41;
-  gap_failure = scenario == 37 || scenario == 43;
+  unattributed_increment = scenario == 36 || scenario == 37 || scenario == 41 || scenario >= 47;
+  gap_failure = scenario == 47 ? 2 : scenario == 37 || scenario == 43 || scenario == 48;
   fail_open = scenario == 20; fail_close_log = scenario == 21;
   fail_seek = scenario == 22; closed_capture_fd = 0;
   missing_reads = 0; missing_increment = scenario == 23; missing_failure = scenario == 38 ? 2 : 0;
@@ -440,8 +440,13 @@ int main(void)
    assert(rc == 1 && log_fd == -1 && allocations == 0 && configured_mock == 0);
    continue;
   }
-  assert(gap_marks == (scenario == 23 || scenario == 25 || scenario == 27 || scenario == 28 || scenario == 35 || scenario == 36 || scenario == 37 || (scenario >= 38 && scenario <= 43)));
-  if (gap_marks) assert(gap_reason == (scenario < 35 || scenario >= 38 ? PMCLOG_GAP_SYSTEM_LOSS : PMCLOG_GAP_IBS_UNATTRIBUTED));
+  if (scenario == 41 || scenario == 47) {
+   assert(gap_marks == 2);
+   assert(gap_reason == (PMCLOG_GAP_SYSTEM_LOSS | PMCLOG_GAP_IBS_UNATTRIBUTED));
+  } else {
+   assert(gap_marks == (scenario == 23 || scenario == 25 || scenario == 27 || scenario == 28 || scenario == 35 || scenario == 36 || scenario == 37 || (scenario >= 38 && scenario <= 43) || scenario == 48));
+   if (gap_marks) assert(gap_reason == (scenario < 35 || scenario >= 38 ? PMCLOG_GAP_SYSTEM_LOSS : PMCLOG_GAP_IBS_UNATTRIBUTED));
+  }
   assert(publish_calls == !(fail_close_log || drain_error || gap_failure ||
       flush_error || fail_allocate || fail_start || fail_stop || fail_filter || summary_error));
   assert(log_fd == (fail_close_log || drain_error || fail_seek || gap_failure || publish_failure ||
