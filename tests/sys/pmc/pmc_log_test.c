@@ -61,6 +61,7 @@
 #include <pmclog.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -541,6 +542,23 @@ ATF_TC_BODY(map_protect_legacy, tc)
  check_map_protect(false);
 }
 
+/* The linker can be busy during deliberate module churn. */
+static unsigned linker_retries;
+static int
+start_with_linker_retry(pmc_id_t id)
+{
+ for (unsigned i = 0; i < 1000; i++) {
+  if (pmc_start(id) == 0)
+   return (0);
+  if (errno != EAGAIN)
+   return (-1);
+  linker_retries++;
+  usleep(1000);
+ }
+ errno = EAGAIN;
+ return (-1);
+}
+
 /* Exercise copied kernel-module names while another process unloads modules. */
 ATF_TC(kernel_snapshot_module_churn);
 ATF_TC_HEAD(kernel_snapshot_module_churn, tc)
@@ -593,7 +611,7 @@ ATF_TC_BODY(kernel_snapshot_module_churn, tc)
   ATF_REQUIRE_MSG(pmc_configure_logfile(fd) == 0, "configure %d: %s", i, strerror(errno));
   ATF_REQUIRE_MSG(pmc_allocate("SOFT-CLOCK.HARD", PMC_MODE_TS, 0,
       PMC_CPU_ANY, &id, SAMPLE_RATE) == 0, "allocate %d: %s", i, strerror(errno));
-  ATF_REQUIRE_MSG(pmc_start(id) == 0, "start %d: %s", i, strerror(errno));
+  ATF_REQUIRE_MSG(start_with_linker_retry(id) == 0, "start %d: %s", i, strerror(errno));
   ATF_REQUIRE(pmc_stop(id) == 0);
   ATF_REQUIRE(pmc_release(id) == 0);
   ATF_REQUIRE(pmc_close_logfile() == 0);
@@ -607,6 +625,7 @@ ATF_TC_BODY(kernel_snapshot_module_churn, tc)
  ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
      "module churn failed: status %#x", status);
  ATF_REQUIRE_MSG(count > 1, "insufficient module churn: %d", count);
+ printf("module unloads: %d; linker retries: %u\n", count, linker_retries);
  close(ready[0]);
 }
 

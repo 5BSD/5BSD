@@ -257,7 +257,7 @@ static void	pmc_force_context_switch(void);
 static void	pmc_link_target_process(struct pmc *pm,
     struct pmc_process *pp);
 static void	pmc_log_all_process_mappings(struct pmc_owner *po);
-static void	pmc_log_kernel_mappings(struct pmc *pm);
+static int	pmc_log_kernel_mappings(struct pmc *pm);
 static void	pmc_log_process_mappings(struct pmc_owner *po, struct proc *p);
 static void	pmc_maybe_remove_owner(struct pmc_owner *po);
 static void	pmc_post_callchain_callback(void);
@@ -2184,7 +2184,7 @@ pmc_process_map_protect(struct thread *td, const struct pmckern_map_protect *cha
 /*
  * Log mapping information about the kernel.
  */
-static void
+static int
 pmc_log_kernel_mappings(struct pmc *pm)
 {
 	struct pmc_owner *po;
@@ -2197,15 +2197,14 @@ pmc_log_kernel_mappings(struct pmc *pm)
 
 	po = pm->pm_owner;
 	if ((po->po_flags & PMC_PO_INITIAL_MAPPINGS_DONE) != 0)
-		return;
+		return (0);
 
-	if (PMC_TO_MODE(pm) == PMC_MODE_SS)
-		pmc_process_allproc(pm);
+	/* The syscall holds pmc_sx; waiting for kld_sx can deadlock unload. */
+	kmbase = linker_hwpmc_try_list_objects();
+	if (kmbase == NULL)
+		return (EAGAIN);
 
-	/*
-	 * Log the current set of kernel modules.
-	 */
-	kmbase = linker_hwpmc_list_objects();
+	/* Log the current set of kernel modules. */
 	for (km = kmbase; km->pm_file != NULL; km++) {
 		PMCDBG2(LOG,REG,1,"%s %p", (char *)km->pm_file,
 		    (void *)km->pm_address);
@@ -2214,7 +2213,10 @@ pmc_log_kernel_mappings(struct pmc *pm)
 	}
 	free(kmbase, M_LINKER);
 
+	if (PMC_TO_MODE(pm) == PMC_MODE_SS)
+		pmc_process_allproc(pm);
 	po->po_flags |= PMC_PO_INITIAL_MAPPINGS_DONE;
+	return (0);
 }
 
 /*
@@ -3200,8 +3202,11 @@ pmc_start(struct pmc *pm)
 	 * If this is a sampling mode PMC, log mapping information for
 	 * the kernel modules that are currently loaded.
 	 */
-	if (PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm)))
-		pmc_log_kernel_mappings(pm);
+	if (PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm))) {
+		error = pmc_log_kernel_mappings(pm);
+		if (error != 0)
+			return (error);
+	}
 
 	if (PMC_IS_VIRTUAL_MODE(mode)) {
 		/*

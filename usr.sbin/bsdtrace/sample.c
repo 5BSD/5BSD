@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__amd64__)
 #include <cpuid.h>
@@ -396,6 +397,22 @@ sample_usage(void)
 	    "Stopping capture leaves the target running. Requires root + hwpmc.\n");
 }
 
+/* A concurrent module operation may transiently prevent the initial snapshot. */
+static int
+sample_start_retry(pmc_id_t id)
+{
+ const struct timespec delay = { .tv_sec = 0, .tv_nsec = 10000000 };
+
+ for (unsigned attempt = 0; ; attempt++) {
+  if (pmc_start(id) == 0)
+   return (0);
+  if (errno != EAGAIN || attempt == 4)
+   return (-1);
+  if (nanosleep(&delay, NULL) != 0)
+   return (-1);
+ }
+}
+
 int
 cmd_sample_capture(int argc, char **argv, int *log_fd)
 {
@@ -611,7 +628,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		}
 	}
 	for (c = 0; c < counter_count; c++) {
-		if (pmc_start(ids[c]) != 0) { warn("start sampling"); goto done; }
+		if (sample_start_retry(ids[c]) != 0) { warn("start sampling"); goto done; }
 		started++;
 	}
 	if (child > 0) {

@@ -2329,16 +2329,16 @@ linker_basename(const char *path)
 /*
  * Inform hwpmc about the set of kernel modules currently loaded.
  */
-void *
-linker_hwpmc_list_objects(void)
+static void *
+linker_hwpmc_list_objects_locked(void)
 {
 	linker_file_t lf;
 	struct pmckern_map_in *kobase;
 	char *paths;
 	size_t array_size, len, nmappings, path_size, total_size, i;
 
+	sx_assert(&kld_sx, SA_SLOCKED);
 	nmappings = path_size = 0;
-	sx_slock(&kld_sx);
 	TAILQ_FOREACH(lf, &linker_files, link) {
 		len = strlen(lf->pathname) + 1;
 		if (__builtin_add_overflow(path_size, len, &path_size) ||
@@ -2362,7 +2362,6 @@ linker_hwpmc_list_objects(void)
 		paths += len;
 		i++;
 	}
-	sx_sunlock(&kld_sx);
 
 	KASSERT(i > 0, ("linker_hpwmc_list_objects: no kernel objects?"));
 
@@ -2371,6 +2370,30 @@ linker_hwpmc_list_objects(void)
 	    ("linker_hwpmc_list_objects: last object not NULL"));
 
 	return ((void *)kobase);
+}
+
+void *
+linker_hwpmc_list_objects(void)
+{
+	void *snapshot;
+
+	sx_slock(&kld_sx);
+	snapshot = linker_hwpmc_list_objects_locked();
+	sx_sunlock(&kld_sx);
+	return (snapshot);
+}
+
+/* Never wait for the linker while a caller holds its own subsystem lock. */
+void *
+linker_hwpmc_try_list_objects(void)
+{
+	void *snapshot;
+
+	if (!sx_try_slock(&kld_sx))
+		return (NULL);
+	snapshot = linker_hwpmc_list_objects_locked();
+	sx_sunlock(&kld_sx);
+	return (snapshot);
 }
 #endif
 

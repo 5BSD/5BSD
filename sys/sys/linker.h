@@ -210,6 +210,8 @@ int linker_search_symbol_name(caddr_t value, char *buf, u_int buflen,
 
 /* Caller frees the returned snapshot, including its names, with M_LINKER. */
 void *linker_hwpmc_list_objects(void);
+/* NULL means the linker is busy; no blocking lock acquisition occurs. */
+void *linker_hwpmc_try_list_objects(void);
 
 /* kldload/kldunload syscalls blocking */
 #define	LINKER_UB_UNLOCK	0x0001	/* busy: unlock kld_sx locked on

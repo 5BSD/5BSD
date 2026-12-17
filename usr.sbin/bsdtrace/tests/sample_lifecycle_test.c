@@ -41,6 +41,7 @@ static unsigned mock_lbr_cpu_depth = 16, mock_cpu_signature;
 #define pmc_allocate mock_pmc_allocate
 #define pmc_attach mock_pmc_attach
 #define pmc_set_cpu_filter mock_pmc_set_cpu_filter
+#define nanosleep mock_nanosleep
 #define pmc_start mock_pmc_start
 #define pmc_stop mock_pmc_stop
 #define pmc_release mock_pmc_release
@@ -71,6 +72,7 @@ static bool fail_open, fail_close_log, fail_seek;
 static int closed_capture_fd;
 static int configured_mock, started_mock, flushed, reaped, closed_log;
 static int system_mock, allocation_calls, allocations, fail_allocate, fail_start, fail_stop;
+static int start_eagain_remaining, start_retry_sleeps;
 static int expected_cpu_count, filtered_mock, filter_calls, fail_filter;
 static int watchdog_mode, base_count, attach_calls, fail_attach, expect_map_protect;
 int mock_sysctlbyname(const char *name, void *out, size_t *size,
@@ -196,9 +198,16 @@ int mock_pmc_set_cpu_filter(pmc_id_t id, const int *cpus, unsigned ncpus)
  if (fail_filter == filter_calls) { errno = EINVAL; return -1; }
  return 0;
 }
+int mock_nanosleep(const struct timespec *request, struct timespec *remaining)
+{
+ assert(request->tv_sec == 0 && request->tv_nsec == 10000000 && remaining == NULL);
+ start_retry_sleeps++;
+ return 0;
+}
 int mock_pmc_start(pmc_id_t id)
 {
  assert(id == (pmc_id_t)(42 + started_mock));
+ if (start_eagain_remaining > 0) { start_eagain_remaining--; errno = EAGAIN; return -1; }
  if (fail_start && id == 43) { errno = EINVAL; return -1; }
  started_mock++;
  return 0;
@@ -408,6 +417,14 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
+ /* A transient linker conflict is retried; a persistent one is bounded. */
+ start_eagain_remaining = 2; start_retry_sleeps = 0; started_mock = 0;
+ assert(sample_start_retry(42) == 0 && started_mock == 1 && start_retry_sleeps == 2);
+ start_eagain_remaining = 5; start_retry_sleeps = 0; started_mock = 0;
+ assert(sample_start_retry(42) == -1 && errno == EAGAIN && start_retry_sleeps == 4);
+ start_eagain_remaining = 0; start_retry_sleeps = 0; started_mock = 1; fail_start = 1;
+ assert(sample_start_retry(43) == -1 && errno == EINVAL && start_retry_sleeps == 0);
+ fail_start = 0; started_mock = 0;
  for (int scenario = 0; scenario < 58; scenario++) {
   expect_map_protect = scenario != 57;
   fail_sysctl = scenario == 57 ? "kern.hwpmc.map_protect_version" : NULL;
