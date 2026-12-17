@@ -239,7 +239,8 @@ ATF_TC_BODY(route_slot_inherited, tc)
 	slot_check("unattached", &r, &mine, pair[1], tag_u);
 
 	dqt_fini(&c);
-	ATF_CHECK_EQ(0, cap_proc(MAC_CAP_PROCESS_CLEAR, -1, NULL));
+	/* No route: since channel S4a CLEAR restores the default route. */
+	ATF_CHECK_EQ(0, cap_proc(MAC_CAP_PROCESS_SET_NONE, -1, NULL));
 	(void)close(pair[0]);
 	(void)close(pair[1]);
 }
@@ -281,7 +282,9 @@ lookup_child(void *arg, void *result)
 	memset(&info, 0, sizeof(info));
 	r->info_err = DQT_ERRNO_OF(cap_proc(MAC_CAP_PROCESS_INFO, -1, &info));
 	r->present = info.present;
-	r->clear = clear ? DQT_ERRNO_OF(service_clear_ambient_lookup()) : NA;
+	/* SET_NONE: CLEAR restores the default route since channel S4a. */
+	r->clear = clear ? DQT_ERRNO_OF(cap_proc(MAC_CAP_PROCESS_SET_NONE, -1,
+	    NULL)) : NA;
 
 	nc = NULL;
 	r->notify = DQT_ERRNO_OF(notify_client_open(&nc));
@@ -333,7 +336,7 @@ lookup_check(const char *who, const struct lookup_res *r, bool cleared)
 	    r->logcmp, r->sysctlcmp, r->present2);
 	ROW("MAC_CAP_PROCESS_INFO", r->info_err, 0);
 	ROW("route present at birth", r->present, 1);
-	ROW("service_clear_ambient_lookup", r->clear, cleared ? 0 : NA);
+	ROW("MAC_CAP_PROCESS_SET_NONE", r->clear, cleared ? 0 : NA);
 	ROW("service_open(system.Notify)", r->open_notify, w->open_notify);
 	ROW("service_open(system.Log)", r->open_log, w->open_log);
 	ROW("service_open(system.Sysctl)", r->open_sysctl, w->open_sysctl);
@@ -392,8 +395,8 @@ ATF_TC_BODY(public_lookup, tc)
 ATF_TC(cleared_lookup);
 ATF_TC_HEAD(cleared_lookup, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "BS-0 (d): a program that clears its "
-	    "own route (service_clear_ambient_lookup) gets the same answer "
+	atf_tc_set_md_var(tc, "descr", "BS-0 (d): a program that removes its "
+	    "own route (MAC_CAP_PROCESS_SET_NONE) gets the same answer "
 	    "from service_open and from the notify, log and sysctl clients "
 	    "whether it is attached or not.  This is what a confined "
 	    "program sees at BS-1 when the supervisor serves no bootstrap: "
