@@ -245,7 +245,8 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 
 		mtx_lock(&ctx->control_mtx);
 		HWT_CTX_LOCK(ctx);
-		if (ctx->dying || ctx->state != CTX_STATE_STOPPED) {
+		if (ctx->dying ||
+		    atomic_load_acq_int(&ctx->state) != CTX_STATE_STOPPED) {
 			HWT_CTX_UNLOCK(ctx);
 			mtx_unlock(&ctx->control_mtx);
 			return (ENXIO);
@@ -253,14 +254,14 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 		/* Zero denotes a thread with no successful enable. */
 		if (atomic_fetchadd_64(&ctx->run_generation, 1) == UINT64_MAX)
 			atomic_add_64(&ctx->run_generation, 1);
-		ctx->state = CTX_STATE_RUNNING;
+		atomic_store_rel_int(&ctx->state, CTX_STATE_RUNNING);
 		HWT_CTX_UNLOCK(ctx);
 
 		if (ctx->mode == HWT_MODE_CPU) {
 			error = hwt_vm_start_cpu_mode(ctx);
 			if (error != 0) {
 				HWT_CTX_LOCK(ctx);
-				ctx->state = CTX_STATE_STOPPED;
+				atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPED);
 				HWT_CTX_UNLOCK(ctx);
 				mtx_unlock(&ctx->control_mtx);
 				return (error);
@@ -277,13 +278,17 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 
 	case HWT_IOC_STOP:
 		mtx_lock(&ctx->control_mtx);
-		if (ctx->dying || ctx->state != CTX_STATE_RUNNING) {
+		if (ctx->dying ||
+		    atomic_load_acq_int(&ctx->state) != CTX_STATE_RUNNING) {
 			mtx_unlock(&ctx->control_mtx);
 			return (ENXIO);
 		}
+		/* Keep switch-out enabled while the backend drains admitted hooks. */
+		if (ctx->hwt_backend->stop_quiesces_switches)
+			atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPING);
 		hwt_backend_stop(ctx);
 		HWT_CTX_LOCK(ctx);
-		ctx->state = CTX_STATE_STOPPED;
+		atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPED);
 		HWT_CTX_UNLOCK(ctx);
 		mtx_unlock(&ctx->control_mtx);
 		break;
@@ -297,7 +302,8 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 
 	case HWT_IOC_SET_CONFIG:
 		mtx_lock(&ctx->control_mtx);
-		if (ctx->dying || ctx->state != CTX_STATE_STOPPED) {
+		if (ctx->dying ||
+		    atomic_load_acq_int(&ctx->state) != CTX_STATE_STOPPED) {
 			mtx_unlock(&ctx->control_mtx);
 			return (ENXIO);
 		}
@@ -347,7 +353,7 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 		break;
 
 	case HWT_IOC_SVC_BUF:
-		if (ctx->state == CTX_STATE_STOPPED) {
+		if (atomic_load_acq_int(&ctx->state) == CTX_STATE_STOPPED) {
 			return (ENXIO);
 		}
 

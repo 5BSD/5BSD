@@ -32,6 +32,7 @@
 enum hwt_ctx_state {
 	CTX_STATE_STOPPED,
 	CTX_STATE_RUNNING,
+	CTX_STATE_STOPPING,
 };
 
 struct hwt_context {
@@ -74,7 +75,7 @@ struct hwt_context {
 	bool				dying; /* protected by control_mtx */
 	struct mtx			mtx;
 	struct mtx			rec_mtx;
-	enum hwt_ctx_state		state;
+	u_int				state; /* atomic enum hwt_ctx_state */
 	int				refcnt;
 };
 

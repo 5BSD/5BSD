@@ -589,7 +589,7 @@ spe_backend_stop(struct hwt_context *ctx)
 	HWT_CTX_LOCK(ctx);
 
 	if (ctx->mode == HWT_MODE_THREAD) {
-		ctx->state = CTX_STATE_STOPPED;
+		atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPED);
 
 		TAILQ_FOREACH(thr, &ctx->threads, next) {
 			info = (struct arm_spe_info *)thr->private;

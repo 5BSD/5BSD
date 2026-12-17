@@ -73,7 +73,7 @@ hwt_switch_in(struct thread *td)
 	if (ctx == NULL)
 		return;
 
-	if (ctx->state != CTX_STATE_RUNNING) {
+	if (atomic_load_acq_int(&ctx->state) != CTX_STATE_RUNNING) {
 		hwt_ctx_put(ctx);
 		return;
 	}
@@ -115,7 +115,7 @@ hwt_switch_out(struct thread *td)
 	if (ctx == NULL)
 		return;
 
-	if (ctx->state != CTX_STATE_RUNNING) {
+	if (atomic_load_acq_int(&ctx->state) == CTX_STATE_STOPPED) {
 		hwt_ctx_put(ctx);
 		return;
 	}
@@ -165,7 +165,7 @@ hwt_hook_thread_exit(struct thread *td)
 	dprintf("%s: thr %p index %d tid %d on cpu_id %d\n", __func__, thr,
 	    thr->thread_id, td->td_tid, cpu_id);
 
-	if (ctx->state == CTX_STATE_RUNNING &&
+	if (atomic_load_acq_int(&ctx->state) != CTX_STATE_STOPPED &&
 	    thr->enabled_generation ==
 	    atomic_load_acq_64(&ctx->run_generation) &&
 	    thr->enabled_cpu == cpu_id) {

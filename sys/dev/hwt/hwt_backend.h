@@ -56,6 +56,8 @@ struct hwt_backend {
 	struct hwt_backend_ops		*ops;
 	/* buffers require kernel virtual addresses */
 	bool				kva_req;
+	/* stop drains already-admitted scheduler hooks on all CPUs */
+	bool				stop_quiesces_switches;
 };
 
 int hwt_backend_init(struct hwt_context *ctx);

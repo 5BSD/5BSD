@@ -1021,6 +1021,7 @@ static struct hwt_backend backend = {
 	.ops = &pt_ops,
 	.name = "pt",
 	.kva_req = 1,
+	.stop_quiesces_switches = true,
 };
 
 /*

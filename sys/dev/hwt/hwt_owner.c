@@ -131,8 +131,13 @@ hwt_owner_shutdown(struct hwt_owner *ho)
 		/* Reject new control operations before removing the context. */
 		mtx_lock(&ctx->control_mtx);
 		ctx->dying = true;
+		if (atomic_load_acq_int(&ctx->state) == CTX_STATE_RUNNING &&
+		    ctx->hwt_backend->stop_quiesces_switches) {
+			atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPING);
+			hwt_backend_stop(ctx);
+		}
 		HWT_CTX_LOCK(ctx);
-		ctx->state = CTX_STATE_STOPPED;
+		atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPED);
 		HWT_CTX_UNLOCK(ctx);
 		mtx_unlock(&ctx->control_mtx);
 
