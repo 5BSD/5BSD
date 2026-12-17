@@ -34,6 +34,7 @@ struct hwt_vm {
 	int				npages;
 	vm_object_t			obj;
 	void				*kvaddr;
+	bool				kva_req;
 	struct cdev			*cdev;
 
 	struct hwt_context		*ctx;

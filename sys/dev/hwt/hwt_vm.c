@@ -431,7 +431,7 @@ hwt_vm_destroy_buffers(struct hwt_vm *vm)
 	vm_page_t m;
 	int i;
 
-	if (vm->ctx->hwt_backend->kva_req && vm->kvaddr != NULL) {
+	if (vm->kva_req && vm->kvaddr != NULL) {
 		pmap_qremove(vm->kvaddr, vm->npages);
 		kva_free(vm->kvaddr, vm->npages * PAGE_SIZE);
 	}
@@ -474,6 +474,7 @@ hwt_vm_alloc(size_t bufsize, int kva_req, char *path, struct hwt_vm **vm0)
 
 	vm = malloc(sizeof(struct hwt_vm), M_HWT_VM, M_WAITOK | M_ZERO);
 	vm->npages = bufsize / PAGE_SIZE;
+	vm->kva_req = kva_req != 0;
 
 	error = hwt_vm_alloc_buffers(vm, kva_req);
 	if (error) {
