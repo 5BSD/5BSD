@@ -165,10 +165,16 @@ retry:
 		m->valid = VM_PAGE_BITS_ALL;
 		m->oflags &= ~VPO_UNMANAGED;
 		m->flags |= PG_FICTITIOUS;
-		vm->pages[i] = m;
 
 		VM_OBJECT_WLOCK(vm->obj);
-		vm_page_insert(m, vm->obj, i);
+		if (vm_page_insert(m, vm->obj, i) != 0) {
+			VM_OBJECT_WUNLOCK(vm->obj);
+			m->flags &= ~PG_FICTITIOUS;
+			vm_page_unwire_noq(m);
+			vm_page_free(m);
+			return (ENOMEM);
+		}
+		vm->pages[i] = m;
 		if (kva_req) {
 			pmap_qenter((char *)vm->kvaddr + (size_t)i * PAGE_SIZE, &m, 1);
 			vm->mapped_pages++;
