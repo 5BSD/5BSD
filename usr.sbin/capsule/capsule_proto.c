@@ -14,6 +14,7 @@
 #include <sys/types.h>
 #include <sys/param.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/linker.h>
 #include <sys/module.h>
@@ -21,6 +22,7 @@
 
 #include <sys/zfshandle.h>
 
+#include <bsm/libbsm.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 #include <dev/mac_capability/mac_capability_isolation_proto.h>
 #include <dev/mac_capability/mac_capability_system_proto.h>
@@ -68,8 +70,10 @@ static int dispatch_status;
  * would make PID 1 spin on the first oversized message and never answer the
  * requests behind it.
  */
-static char proto_rx_payload[MAC_CAPABILITY_MAX_MSG];
-static int proto_rx_fds[MAC_CAPABILITY_MAX_FDS];
+static char proto_rx_payload[CHAN_MAX_MSG];
+static int proto_rx_fds[CHAN_MAX_FDS];
+/* A receive that never sleeps: CHAN_WAIT with a deadline already past. */
+static const struct timespec proto_no_wait = { 0, 0 };
 
 /*
  * SwitchBoard waits for each reply on the channel with no deadline: every
@@ -92,6 +96,31 @@ proto_channel_fatal(const char *why, int error)
 }
 
 /*
+ * The reply to the request reply_token (chan_send(2) CHAN_REPLY).  A reply
+ * goes to SwitchBoard's call record and never waits for room.
+ */
+static int
+proto_send_reply(uint64_t reply_token, struct capsule_reply *rpl, int *fds,
+    int nfds)
+{
+	struct chan_msg m;
+
+	if (proto_channel_fd < 0) {
+		errno = EBADF;
+		return (-1);
+	}
+	memset(&m, 0, sizeof(m));
+	m.cm_data = rpl;
+	m.cm_len = sizeof(*rpl);
+	m.cm_token = reply_token;
+	if (nfds > 0) {
+		m.cm_fds = fds;
+		m.cm_nfds = (uint32_t)nfds;
+	}
+	return (chan_send(proto_channel_fd, &m, CHAN_REPLY, NULL));
+}
+
+/*
  * Send a reply with optional attached fds.  Returns 0 when SwitchBoard was
  * sent exactly this status with these descriptors, -1 otherwise: the
  * descriptors could not be confined (an EIO status was sent instead), the
@@ -103,13 +132,12 @@ proto_channel_fatal(const char *why, int error)
 int
 proto_reply(int status, uint64_t reply_token, int *fds, int nfds)
 {
-	struct mac_capability_sendmsg_args sa;
 	struct capsule_reply rpl;
 	int i, asked;
 
 	/*
 	 * Delegated authority descriptors cross exactly this one message edge.
-	 * CAP_XFER_ONCE is consumed atomically by SENDMSG and the receiving
+	 * CAP_XFER_ONCE is consumed atomically by the send and the receiving
 	 * descriptor is installed as CAP_XFER_NONE.
 	 */
 	asked = status;
@@ -127,17 +155,7 @@ proto_reply(int status, uint64_t reply_token, int *fds, int nfds)
 	}
 
 	rpl.status = status;
-
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &rpl;
-	sa.payload_len = sizeof(rpl);
-	sa.reply_token = reply_token;
-	if (nfds > 0) {
-		sa.fds = fds;
-		sa.nfds = (uint32_t)nfds;
-	}
-
-	if (ioctl(proto_channel_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1) {
+	if (proto_send_reply(reply_token, &rpl, fds, nfds) == -1) {
 		int error = errno;
 
 		syslog(LOG_WARNING, "capsule_proto: reply: %s", strerror(error));
@@ -147,14 +165,8 @@ proto_reply(int status, uint64_t reply_token, int *fds, int nfds)
 		 * channel (close it, kill and restart SwitchBoard).
 		 */
 		rpl.status = error;
-		memset(&sa, 0, sizeof(sa));
-		sa.payload = &rpl;
-		sa.payload_len = sizeof(rpl);
-		sa.reply_token = reply_token;
-		if (proto_channel_fd < 0 ||
-		    ioctl(proto_channel_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1) {
-			proto_channel_fatal("status-only reply failed",
-			    proto_channel_fd < 0 ? EBADF : errno);
+		if (proto_send_reply(reply_token, &rpl, NULL, 0) == -1) {
+			proto_channel_fatal("status-only reply failed", errno);
 			return (-1);
 		}
 		dispatch_status = error;
@@ -524,7 +536,8 @@ handle_delegate_service(const void *payload, uint32_t len,
 static int
 proto_dispatch_one(void)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct chan_stamp stamp;
+	struct chan_msg m;
 	union {
 		struct capsule_boot_storage_req storage;
 		struct capsule_net_req net;
@@ -539,19 +552,25 @@ proto_dispatch_one(void)
 		 */
 		uint8_t		raw[CAPSULE_MINT_SYSTEM_REQ_MAX];
 	} buf;
-	uint32_t op, i;
+	uint64_t rx_token, rx_imageid;
+	uint32_t op, i, rx_len, rx_nfds;
 	int recv_fd = -1;
 
 	if (proto_channel_fd < 0)
 		return (-1);
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = proto_rx_payload;
-	ra.payload_len = sizeof(proto_rx_payload);
-	ra.fds = proto_rx_fds;
-	ra.nfds = nitems(proto_rx_fds);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = proto_rx_payload;
+	m.cm_len = sizeof(proto_rx_payload);
+	m.cm_fds = proto_rx_fds;
+	m.cm_nfds = nitems(proto_rx_fds);
+	m.cm_stamp = &stamp;
 
-	if (ioctl(proto_channel_fd, MAC_CAPABILITY_RECVMSG, &ra) == -1) {
-		if (errno == EAGAIN)
+	/*
+	 * Never sleep, whatever the descriptor mode: a deadline already past
+	 * (the zero CLOCK_MONOTONIC time) gives ETIMEDOUT on an empty queue.
+	 */
+	if (chan_recv(proto_channel_fd, &m, CHAN_WAIT, &proto_no_wait) == -1) {
+		if (errno == ETIMEDOUT || errno == EAGAIN)
 			return (0);
 		/*
 		 * Any other failure leaves the request unreceived and so
@@ -559,8 +578,24 @@ proto_dispatch_one(void)
 		 * ENFILE (no slot to install an attached descriptor), where a
 		 * SwitchBoard restart is the acceptable outcome.
 		 */
-		proto_channel_fatal("recvmsg", errno);
+		proto_channel_fatal("chan_recv", errno);
 		return (-1);
+	}
+	rx_len = (uint32_t)m.cm_len;
+	rx_nfds = m.cm_nfds;
+	rx_token = m.cm_token;
+	rx_imageid = audit_token_to_imageid(stamp.cs_token);
+
+	/*
+	 * Only a request can be answered (SwitchBoard sends nothing else): an
+	 * event or a reply is dropped with its descriptors.
+	 */
+	if ((m.cm_flags & CHAN_RF_REQUEST) == 0) {
+		syslog(LOG_WARNING, "capsule_proto: dropping a message that "
+		    "is not a request (%u bytes, %u fds)", rx_len, rx_nfds);
+		for (i = 0; i < rx_nfds; i++)
+			(void)close(proto_rx_fds[i]);
+		return (0);
 	}
 
 	/*
@@ -568,41 +603,41 @@ proto_dispatch_one(void)
 	 * CAPSULE_OP_SET_AMBIENT_LOOKUP (§21) sends one; any other descriptor
 	 * is closed rather than leaked.
 	 */
-	if (ra.nfds > 0)
+	if (rx_nfds > 0)
 		recv_fd = proto_rx_fds[0];
-	for (i = 1; i < ra.nfds; i++)
+	for (i = 1; i < rx_nfds; i++)
 		(void)close(proto_rx_fds[i]);
 
-	if (ra.payload_len > sizeof(buf)) {
+	if (rx_len > sizeof(buf)) {
 		syslog(LOG_WARNING, "capsule_proto: oversized message (%u bytes)",
-		    ra.payload_len);
+		    rx_len);
 		if (recv_fd >= 0)
 			(void)close(recv_fd);
-		proto_reply(EMSGSIZE, ra.reply_token, NULL, 0);
+		proto_reply(EMSGSIZE, rx_token, NULL, 0);
 		return (0);
 	}
-	if (ra.payload_len < sizeof(uint32_t)) {
+	if (rx_len < sizeof(uint32_t)) {
 		syslog(LOG_WARNING, "capsule_proto: short message (%u bytes)",
-		    ra.payload_len);
+		    rx_len);
 		if (recv_fd >= 0)
 			(void)close(recv_fd);
-		proto_reply(EINVAL, ra.reply_token, NULL, 0);
+		proto_reply(EINVAL, rx_token, NULL, 0);
 		return (0);
 	}
-	memcpy(&buf, proto_rx_payload, ra.payload_len);
+	memcpy(&buf, proto_rx_payload, rx_len);
 
 	/* Image verification — lock to the first sender's image id. */
 	if (!imageid_set) {
-		switchboard_imageid = ra.trailer.imageid;
+		switchboard_imageid = rx_imageid;
 		imageid_set = true;
-	} else if (ra.trailer.imageid != switchboard_imageid) {
+	} else if (rx_imageid != switchboard_imageid) {
 		syslog(LOG_WARNING,
 		    "capsule_proto: image id mismatch (got 0x%jx, expected 0x%jx)",
-		    (uintmax_t)ra.trailer.imageid,
+		    (uintmax_t)rx_imageid,
 		    (uintmax_t)switchboard_imageid);
-		CAPSULE_PROBE_IPC_IMAGEID_MISMATCH(ra.trailer.imageid,
+		CAPSULE_PROBE_IPC_IMAGEID_MISMATCH(rx_imageid,
 		    switchboard_imageid);
-		proto_reply(EACCES, ra.reply_token, NULL, 0);
+		proto_reply(EACCES, rx_token, NULL, 0);
 		if (recv_fd >= 0)
 			(void)close(recv_fd);
 		return (0);
@@ -622,77 +657,77 @@ proto_dispatch_one(void)
 	switch (op) {
 	case CAPSULE_OP_BOOT_STORAGE:
 	case CAPSULE_OP_BOOT_CRYPTO:
-		handle_boot_storage(&buf, ra.payload_len, ra.reply_token);
+		handle_boot_storage(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_MINT_NET:
-		handle_mint_net(&buf, ra.payload_len, ra.reply_token);
+		handle_mint_net(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_MINT_VSOCK:
-		handle_mint_vsock(&buf, ra.payload_len, ra.reply_token);
+		handle_mint_vsock(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_MINT_SYSTEM:
-		handle_mint_system(&buf, ra.payload_len, ra.reply_token);
+		handle_mint_system(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_CREATE_CHANNEL:
-		if (ra.payload_len != sizeof(struct capsule_req_hdr))
-			proto_reply(EINVAL, ra.reply_token, NULL, 0);
+		if (rx_len != sizeof(struct capsule_req_hdr))
+			proto_reply(EINVAL, rx_token, NULL, 0);
 		else
-			handle_create_channel(ra.reply_token);
+			handle_create_channel(rx_token);
 		break;
 	case CAPSULE_OP_CREATE_COALITION:
-		if (ra.payload_len != sizeof(struct capsule_req_hdr))
-			proto_reply(EINVAL, ra.reply_token, NULL, 0);
+		if (rx_len != sizeof(struct capsule_req_hdr))
+			proto_reply(EINVAL, rx_token, NULL, 0);
 		else
-			handle_create_coalition(ra.reply_token);
+			handle_create_coalition(rx_token);
 		break;
 	case CAPSULE_OP_READY:
-		if (ra.payload_len != sizeof(struct capsule_req_hdr))
-			proto_reply(EINVAL, ra.reply_token, NULL, 0);
+		if (rx_len != sizeof(struct capsule_req_hdr))
+			proto_reply(EINVAL, rx_token, NULL, 0);
 		else
-			handle_ready(ra.reply_token);
+			handle_ready(rx_token);
 		break;
 	case CAPSULE_OP_PING:
-		if (ra.payload_len != sizeof(struct capsule_req_hdr))
-			proto_reply(EINVAL, ra.reply_token, NULL, 0);
+		if (rx_len != sizeof(struct capsule_req_hdr))
+			proto_reply(EINVAL, rx_token, NULL, 0);
 		else
-			handle_ping(ra.reply_token);
+			handle_ping(rx_token);
 		break;
 	case CAPSULE_OP_SET_AMBIENT_LOOKUP:
 		/* Consumes recv_fd (installs or closes it). */
-		handle_set_ambient_lookup(ra.payload_len, recv_fd,
-		    ra.reply_token);
+		handle_set_ambient_lookup(rx_len, recv_fd,
+		    rx_token);
 		recv_fd = -1;
 		break;
 	case CAPSULE_OP_DELEGATE_SERVICE:
-		handle_delegate_service(&buf, ra.payload_len, ra.reply_token);
+		handle_delegate_service(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_CLAIM_NET:
-		handle_claim_net(&buf, ra.payload_len, ra.reply_token);
+		handle_claim_net(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_CLAIM_SYSTEM:
-		handle_claim_system(&buf, ra.payload_len, ra.reply_token);
+		handle_claim_system(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_CLAIM_VSOCK:
-		handle_claim_vsock(&buf, ra.payload_len, ra.reply_token);
+		handle_claim_vsock(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_RELEASE_NET:
-		handle_release_net(&buf, ra.payload_len, ra.reply_token);
+		handle_release_net(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_RELEASE_SYSTEM:
-		handle_release_system(&buf, ra.payload_len, ra.reply_token);
+		handle_release_system(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_RELEASE_VSOCK:
-		handle_release_vsock(&buf, ra.payload_len, ra.reply_token);
+		handle_release_vsock(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_LIFECYCLE:
-		handle_lifecycle(&buf, ra.payload_len, ra.reply_token);
+		handle_lifecycle(&buf, rx_len, rx_token);
 		break;
 	case CAPSULE_OP_RELOAD:
-		handle_reload(&buf, ra.payload_len, ra.reply_token);
+		handle_reload(&buf, rx_len, rx_token);
 		break;
 	default:
 		syslog(LOG_WARNING, "capsule_proto: unknown op %u", op);
-		proto_reply(ENOTSUP, ra.reply_token, NULL, 0);
+		proto_reply(ENOTSUP, rx_token, NULL, 0);
 		break;
 	}
 

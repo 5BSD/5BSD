@@ -78,7 +78,7 @@ CFLAGS.protected_storage.c+= -DIN_BASE -DNEED_SOLARIS_BOOLEAN \
 	-include ${SRCTOP}/sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h \
 	-include ${SRCTOP}/sys/modules/zfs/zfs_config.h
 CFLAGS+= -I${SRCTOP}/lib/libtrustedzfs
-LIBADD= md capability channel crypt capsulert ucl util service trustedzfs zfs zutil nvpair spl pthread
+LIBADD= md bsm capability channel crypt capsulert ucl util service trustedzfs zfs zutil nvpair spl pthread
 
 .if ${MK_DTRACE} != "no"
 SRCS+= capsule_provider.d
