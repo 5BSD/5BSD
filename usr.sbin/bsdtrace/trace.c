@@ -723,11 +723,6 @@ emit_and_process(const struct bsdtrace_record *rec, pid_t pid,
 	else if (fmt == FMT_TEXT)
 		fmt_record_text(rec, pid);
 
-	if (pause_on_mmap &&
-	    (rec->type == HWT_RECORD_MMAP ||
-	     rec->type == HWT_RECORD_EXECUTABLE))
-		hwt_ctx_wakeup(ctx);
-
 	/*
 	 * Open new thread devices as the kernel reports them.
 	 * In all-threads mode, open every thread.  In multi-thread
@@ -750,6 +745,12 @@ emit_and_process(const struct bsdtrace_record *rec, pid_t pid,
 	}
 
 	trace_state_process(ts, rec);
+
+	/* Record the mapping before allowing its thread to continue. */
+	if (pause_on_mmap &&
+	    (rec->type == HWT_RECORD_MMAP ||
+	     rec->type == HWT_RECORD_EXECUTABLE))
+		(void)hwt_ctx_wakeup(ctx);
 }
 
 /*
