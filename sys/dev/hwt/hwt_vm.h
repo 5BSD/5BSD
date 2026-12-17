@@ -44,6 +44,7 @@ struct hwt_vm {
 };
 
 int hwt_vm_alloc(size_t bufsize, int kva_req, char *path, struct hwt_vm **vm0);
+int hwt_vm_create_cdev(struct hwt_vm *vm, char *path);
 void hwt_vm_free(struct hwt_vm *vm);
 
 #endif /* !_DEV_HWT_HWT_VM_H_ */

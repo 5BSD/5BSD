@@ -389,7 +389,7 @@ static struct cdevsw hwt_vm_cdevsw = {
 	.d_ioctl	= hwt_vm_ioctl,
 };
 
-static int
+int
 hwt_vm_create_cdev(struct hwt_vm *vm, char *path)
 {
 	struct make_dev_args args;
@@ -491,10 +491,12 @@ hwt_vm_alloc(size_t bufsize, int kva_req, char *path, struct hwt_vm **vm0)
 		return (error);
 	}
 
-	error = hwt_vm_create_cdev(vm, path);
-	if (error) {
-		hwt_vm_free(vm);
-		return (error);
+	if (path != NULL) {
+		error = hwt_vm_create_cdev(vm, path);
+		if (error) {
+			hwt_vm_free(vm);
+			return (error);
+		}
 	}
 
 	*vm0 = vm;

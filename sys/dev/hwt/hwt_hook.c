@@ -229,7 +229,8 @@ hwt_hook_thread_create(struct thread *td)
 	hwt_ctx_put(ctx);
 
 	/* Step 2. Allocate some memory without holding ctx ref. */
-	error = hwt_thread_alloc(&thr, path, bufsize, kva_req);
+	/* Publish the device only after the original context is revalidated. */
+	error = hwt_thread_alloc(&thr, NULL, bufsize, kva_req);
 	if (error) {
 		printf("%s: could not allocate thread, error %d\n",
 		    __func__, error);
@@ -266,6 +267,14 @@ hwt_hook_thread_create(struct thread *td)
 	thr->backend = ctx->hwt_backend;
 	hwt_backend_hold(thr->backend);
 	thr->td = td;
+
+	error = hwt_vm_create_cdev(thr->vm, path);
+	if (error != 0) {
+		hwt_record_entry_free(entry);
+		hwt_thread_free(thr);
+		hwt_ctx_put(ctx);
+		return (error);
+	}
 
 	HWT_CTX_LOCK(ctx);
 	hwt_thread_insert(ctx, thr, entry);
