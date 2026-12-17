@@ -38,6 +38,9 @@ struct hwt_thread {
 	struct thread			*td;
 	TAILQ_ENTRY(hwt_thread)		next;
 	int				thread_id;
+	/* Written by this thread's switch and exit hooks. */
+	uint64_t			enabled_generation;
+	int				enabled_cpu;
 	int				state;
 #define	HWT_THREAD_STATE_EXITED		(1 << 0)
 	struct mtx			mtx;

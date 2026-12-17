@@ -62,6 +62,7 @@ hwt_switch_in(struct thread *td)
 	struct hwt_context *ctx;
 	struct hwt_thread *thr;
 	struct proc *p;
+	uint64_t generation;
 	int cpu_id;
 
 	p = td->td_proc;
@@ -86,8 +87,14 @@ hwt_switch_in(struct thread *td)
 	dprintf("%s: thr %p index %d tid %d on cpu_id %d\n", __func__, thr,
 	    thr->thread_id, td->td_tid, cpu_id);
 
-	hwt_backend_configure(ctx, cpu_id, thr->thread_id);
-	hwt_backend_enable(ctx, cpu_id);
+	generation = atomic_load_acq_64(&ctx->run_generation);
+	if (hwt_backend_configure(ctx, cpu_id, thr->thread_id) == 0) {
+		hwt_backend_enable(ctx, cpu_id);
+		thr->enabled_cpu = cpu_id;
+		thr->enabled_generation = generation;
+	} else {
+		thr->enabled_generation = 0;
+	}
 
 	hwt_ctx_put(ctx);
 }
@@ -121,7 +128,12 @@ hwt_switch_out(struct thread *td)
 	dprintf("%s: thr %p index %d tid %d on cpu_id %d\n", __func__, thr,
 	    thr->thread_id, td->td_tid, cpu_id);
 
-	hwt_backend_disable(ctx, cpu_id);
+	if (thr->enabled_generation ==
+	    atomic_load_acq_64(&ctx->run_generation) &&
+	    thr->enabled_cpu == cpu_id) {
+		hwt_backend_disable(ctx, cpu_id);
+		thr->enabled_generation = 0;
+	}
 
 	hwt_ctx_put(ctx);
 }
@@ -153,8 +165,13 @@ hwt_hook_thread_exit(struct thread *td)
 	dprintf("%s: thr %p index %d tid %d on cpu_id %d\n", __func__, thr,
 	    thr->thread_id, td->td_tid, cpu_id);
 
-	if (ctx->state == CTX_STATE_RUNNING)
+	if (ctx->state == CTX_STATE_RUNNING &&
+	    thr->enabled_generation ==
+	    atomic_load_acq_64(&ctx->run_generation) &&
+	    thr->enabled_cpu == cpu_id) {
 		hwt_backend_disable(ctx, cpu_id);
+		thr->enabled_generation = 0;
+	}
 
 	hwt_ctx_put(ctx);
 }

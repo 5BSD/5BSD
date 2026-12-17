@@ -488,6 +488,8 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 
 	dprintf("%s\n", __func__);
 
+	if (ctx->config == NULL || ctx->config_size < sizeof(*cfg))
+		return (EINVAL);
 	cfg = (struct pt_cpu_config *)ctx->config;
 	pt_ctx = NULL;
 

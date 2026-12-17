@@ -253,6 +253,9 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 			HWT_CTX_UNLOCK(ctx);
 			return (ENXIO);
 		}
+		/* Zero denotes a thread with no successful enable. */
+		if (atomic_fetchadd_64(&ctx->run_generation, 1) == UINT64_MAX)
+			atomic_add_64(&ctx->run_generation, 1);
 		ctx->state = CTX_STATE_RUNNING;
 		HWT_CTX_UNLOCK(ctx);
 

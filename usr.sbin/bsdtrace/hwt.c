@@ -21,9 +21,7 @@
  *   - hwt_set_config.config is a userspace pointer to the backend
  *     config struct.  The kernel copyin()s config_size bytes.
  *
- *   - HWT_IOC_SET_CONFIG MUST be called before HWT_IOC_START.
- *     The PT backend dereferences ctx->config on the first
- *     hwt_switch_in — if it's NULL, the kernel page-faults.
+ *   - Configure the PT backend before starting a tracing context.
  */
 
 #include <sys/types.h>
@@ -354,15 +352,6 @@ hwt_ctx_set_config_on_fd(struct hwt_ctx *ctx, int fd, bool pause_on_mmap)
 
 	/*
 	 * Build the PT backend configuration.
-	 *
-	 * The kernel's pt_backend_configure() (pt.c) casts ctx->config
-	 * to (struct pt_cpu_config *) and immediately dereferences it:
-	 *
-	 *   cfg = (struct pt_cpu_config *)ctx->config;
-	 *   cfg->rtit_ctl &= PT_SUPPORTED_FLAGS;
-	 *
-	 * If ctx->config is NULL (SET_CONFIG never called, or failed),
-	 * this is a kernel page fault.  This was the vmcore.4 crash.
 	 *
 	 * Minimum viable config: user-mode branch tracing.
 	 *   RTIT_CTL_USER    (bit 3)  — trace user-mode only
