@@ -87,15 +87,15 @@ struct cap_authority_bind {
 };
 
 /* Bind a fresh capability to one observed invocation as well as its launch
- * grant. process_identity and execution_nonce come from kernel-stamped
- * receive metadata, never from a request payload. Zero identities are invalid.
+ * grant. process_uniqueid and process_imageid (audit_token(3)) come from
+ * kernel-stamped receive metadata, never from a request payload. Zero identities are invalid.
  * Fork, successful exec and grant revocation make this handle unusable.
  * This does not authenticate a person or assign roles. */
 struct cap_authority_bind_invocation {
 	int32_t token_fd;	/* the launch grant */
 	int32_t capability_fd;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
+	uint64_t process_uniqueid;
+	uint64_t process_imageid;
 	uint32_t flags; /* Reserved; must be zero. */
 	uint32_t reserved;
 };
@@ -236,8 +236,8 @@ struct cap_authority;
  */
 struct cap_authority_binding {
 	struct cap_authority *authority;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
+	uint64_t process_uniqueid;
+	uint64_t process_imageid;
 };
 int cap_authority_binding_acquire(struct thread *, int, int, uint64_t, uint64_t,
     struct cap_authority_binding *);

@@ -1834,7 +1834,7 @@ ATF_TC_BODY(clock_delegation, tc)
 	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
 	claim = claim_clock();
 	/*
-	 * The claim's owner is this process (its nonce; a fork child shares
+	 * The claim's owner is this process (its image id; a fork child shares
 	 * it, an exec rotates it): it passes, as BSDTime does.  Root in a
 	 * program that does not own the claim is isolated.
 	 */
@@ -2178,7 +2178,7 @@ ATF_TC_BODY(bind_to_grant_across_exec, tc)
  * LA0 pin: rewritten by LA3 (binding).  CAP_AUTH_BIND_INVOCATION
  * (naming.c:363, the control channel) names one observed invocation: the
  * holder, not its fork child, and not its next execution even of the same
- * pinned image, whose stamp carries a new nonce.  LA3's chan_bind_process
+ * pinned image, whose stamp carries a new image id.  LA3's chan_bind_process
  * keeps these three answers.
  */
 ATF_TC(bind_to_invocation);
@@ -2187,7 +2187,7 @@ ATF_TC_HEAD(bind_to_invocation, tc)
 	atf_tc_set_md_var(tc, "descr", "an end bound to the invocation the "
 	    "kernel stamped on a message is 0 for that process only: its fork "
 	    "child is EPERM and so is its next execution of the same pinned "
-	    "image (a new nonce); a zero identity or nonce is EINVAL");
+	    "image (a new image id); a zero identity or image id is EINVAL");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(bind_to_invocation, tc)
@@ -2225,19 +2225,19 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	    "receive the announcement: %s", strerror(errno));
 	ATF_CHECK_EQ(pid, rx.process.pid);
 	ATF_CHECK_EQ(1, rx.authority.valid);
-	ATF_REQUIRE(rx.process.identity != 0 && rx.message.trailer.nonce != 0);
+	ATF_REQUIRE(rx.process.uniqueid != 0 && rx.message.trailer.imageid != 0);
 
 	memset(&inv, 0, sizeof(inv));
 	inv.token_fd = token;
 	inv.capability_fd = pair[0];
-	inv.process_identity = rx.process.identity;
-	ROW("bind with a zero nonce", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
+	inv.process_uniqueid = rx.process.uniqueid;
+	ROW("bind with a zero image id", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
-	inv.process_identity = 0;
-	inv.execution_nonce = rx.message.trailer.nonce;
+	inv.process_uniqueid = 0;
+	inv.process_imageid = rx.message.trailer.imageid;
 	ROW("bind with a zero identity", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
-	inv.process_identity = rx.process.identity;
+	inv.process_uniqueid = rx.process.uniqueid;
 	ROW("bind to the invocation", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), 0);
 	ROW("bind again", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION, issuer, &inv)),
@@ -2251,13 +2251,13 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	ROW("the bound invocation sends on it", first.send, 0);
 	ROW("its fork child", first.child_probe, EPERM);
 
-	/* The next execution of the same image announces with a new nonce. */
+	/* The next execution of the same image announces with a new image id. */
 	ATF_REQUIRE_EQ(0, recv_v3(announce[1], &rx2, &byte, sizeof(byte)));
 	ATF_CHECK_EQ(pid, rx2.process.pid);
 	ATF_CHECK_EQ(1, rx2.authority.valid);
-	ATF_CHECK_EQ(rx.process.identity, rx2.process.identity);
-	ATF_CHECK_MSG(rx2.message.trailer.nonce != rx.message.trailer.nonce,
-	    "the nonce did not change across exec");
+	ATF_CHECK_EQ(rx.process.uniqueid, rx2.process.uniqueid);
+	ATF_CHECK_MSG(rx2.message.trailer.imageid != rx.message.trailer.imageid,
+	    "the image id did not change across exec");
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &again);
 	wait_exit(pid, 0);
@@ -2365,8 +2365,8 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ATF_CHECK_EQ(0, rx.authority.uid);
 	ATF_CHECK(rx.authority.generation != 0);
 	ATF_CHECK_EQ(0, rx.authority.reserved);
-	ATF_CHECK(rx.process.identity != 0);
-	ATF_CHECK(rx.message.trailer.nonce != 0);
+	ATF_CHECK(rx.process.uniqueid != 0);
+	ATF_CHECK(rx.message.trailer.imageid != 0);
 
 	/*
 	 * Revoke while the holder waits; its report shows the revoke, and
@@ -2387,7 +2387,7 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ATF_CHECK_EQ(0, rx.authority.issuer);
 	ATF_CHECK_EQ(0, rx.authority.identity);
 	ATF_CHECK_EQ(0, rx.authority.generation);
-	ATF_CHECK_MSG(rx.process.identity != 0, "the process stamp is there");
+	ATF_CHECK_MSG(rx.process.uniqueid != 0, "the process stamp is there");
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &r);
 	wait_exit(pid, 0);
@@ -2414,7 +2414,7 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ATF_CHECK_EQ(0, rx.authority.generation);
 	ATF_CHECK_EQ(0, rx.authority.kind);
 	ATF_CHECK_EQ(0, rx.authority.uid);
-	ATF_CHECK_MSG(rx.process.identity != 0, "the process stamp is there");
+	ATF_CHECK_MSG(rx.process.uniqueid != 0, "the process stamp is there");
 
 	(void)close(image);
 	(void)close(pair[0]);

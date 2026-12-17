@@ -32,7 +32,7 @@ management additionally requires an independent live session right. The shipped
 session policy enrolls no authenticator; protected human login remains unfinished.
 
 Control and lifecycle channels are additionally bound to the requesting process
-identity and execution nonce from kernel receive metadata. A forked child or a
+uniqueid and image id (audit_token(3)) from kernel receive metadata. A forked child or a
 new execution cannot reuse a held control channel. A child may request a fresh
 channel according to its own software eligibility. The broker separately associates authenticator-issued routes with bounded
 principal rights. Neither invocation binding nor the broker's session-issuance

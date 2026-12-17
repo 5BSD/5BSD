@@ -855,7 +855,7 @@ interpret:
 	/*
 	 * Every exec installs a credential of its own: it carries the new
 	 * image's id (audit_token(3)), and a MAC policy may refresh per-exec
-	 * label state in it (e.g. an identity nonce) without this being a
+	 * label state in it (e.g. OES's exec path) without this being a
 	 * set-id privilege transition.  Prepare a private (copy-on-write)
 	 * credential now, while no process lock is held.  It is tracked
 	 * separately from newcred so that execve_nosetid() (setuid stripping
@@ -1147,7 +1147,7 @@ interpret:
 		execcred = NULL;
 	}
 #ifdef MAC
-	/* Apply a non-privilege label refresh (e.g. identity-nonce rotation). */
+	/* Apply a non-privilege label refresh (e.g. OES's exec path). */
 	if (will_relabel)
 		IS_MAC(imgp, IS_MAC_RELABEL, oldcred, imgp->newcred);
 #endif

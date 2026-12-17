@@ -220,7 +220,7 @@ struct capsule_service_req {
  * <dev/mac_capability/mac_capability_system_proto.h>): switchboard resolves the
  * manifest `isolate` OID names to MIBs and builds it.  Capsule treats the
  * bytes as OPAQUE — it bounds-checks the length and relays them verbatim into
- * the kernel SYS_OP_CLAIM's OID-set trailer under its own nonce (a scoped
+ * the kernel SYS_OP_CLAIM's OID-set trailer under its own image id (a scoped
  * claim), never interpreting sysctl specifics.  This keeps the same generic
  * relay usable for future scoped namespaces.  A trailing payload is only valid
  * when gates == SYS_GATE_SYSCTL; any other gates alongside a payload are

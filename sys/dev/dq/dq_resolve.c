@@ -556,10 +556,10 @@ dq_resolve_file_ident(struct file *fp, struct dq_ident_file *ident,
     uint64_t *qgidp, bool *closedp)
 {
 	struct dq_object *o;
-	uint64_t id, nonce;
+	uint64_t id, imageid;
 	int error;
 
-	error = dq_file_ident(fp, ident, &id, &nonce);
+	error = dq_file_ident(fp, ident, &id, &imageid);
 	if (error != 0)
 		return (error);
 	o = fp->f_data;

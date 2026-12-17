@@ -91,7 +91,7 @@ static struct mtx cp_lock;
 /*
  * Shield table: shielded PROCESSES, keyed by PID, with a unique lifetime generation.
  *
- * Protection is per-process, not per-nonce: a forked child does not inherit
+ * Protection is per-process, not per-image: a forked child does not inherit
  * its parent's shield, except the ptrace shield until it execs
  * (cp_process_fork()), and an entry is dropped when the process exits (before
  * the PID can be reused).  se_protector records the PID that applied the shield
@@ -998,7 +998,7 @@ cp_mac_proc_check_suspend(struct ucred *cred, struct proc *p,
 }
 
 /*
- * Self-restriction hooks — check the CALLER's own nonce shield.
+ * Self-restriction hooks — check the CALLER's own shield.
  * These restrict what the shielded process itself can do, not what
  * others can do to it.
  */
@@ -1077,7 +1077,7 @@ cp_mac_socket_check_create(struct ucred *cred, int domain __unused,
 }
 
 /*
- * IPC lockdown — block SysV and POSIX IPC for shielded nonces.
+ * IPC lockdown — block SysV and POSIX IPC for shielded processes.
  * One function handles all IPC hooks since the policy is binary.
  */
 static int
@@ -1165,7 +1165,7 @@ CP_IPC_CHECK(cp_mac_posixsem_check_open,
     struct ksem *ks __unused, struct label *kslabel __unused)
 
 static struct mac_policy_ops cp_mac_ops = {
-	/* Existing shield hooks (protect target from foreign nonces) */
+	/* Existing shield hooks (protect target from other processes) */
 	.mpo_proc_check_debug = cp_mac_check_ptrace,
 	.mpo_proc_check_inspect = cp_mac_check_inspect,
 	.mpo_proc_check_signal = cp_mac_check_signal,

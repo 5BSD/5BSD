@@ -20,7 +20,7 @@ mandatory plane in every GENERIC kernel.
 The first shape of a gate is a MACF hook. When a claim on `SYS_GATE_REBOOT`
 exists, `mpo_system_check_reboot` denies every process except the claim
 owner and its authorized token holders. Root is not exempt; the hook runs
-after the kernel's own priv(9) check and adds nonce isolation on top. That
+after the kernel's own priv(9) check and adds image-id isolation on top. That
 shape suits an ambient daemon that can still make the system call.
 
 A born-in-capability-mode broker cannot make the system call. Capability
@@ -73,16 +73,16 @@ from an ambient administrator.
 
 The protocol has four state operations and seven perform operations, all
 sent with `MAC_CAPABILITY_CALL` on an instance descriptor connected to the
-service named `system`. The caller must carry a program nonce (see
-[The MAC Capability Framework](mac-capability.md)); an unlabeled caller
-gets `ENXIO`.
+service named `system`. The caller must have an image id (see
+[The MAC Capability Framework](mac-capability.md)); a kernel credential
+(image id 0) gets `ENXIO`.
 
 | Operation | Effect |
 |---|---|
-| `SYS_OP_CLAIM` (1) | the caller's nonce becomes owner of the named gates; gates accumulate on the instance; a `SYSCTL` claim may carry an OID payload |
+| `SYS_OP_CLAIM` (1) | the caller's image id becomes owner of the named gates; gates accumulate on the instance; a `SYSCTL` claim may carry an OID payload |
 | `SYS_OP_RELEASE` (2) | owner releases the claim, or subtracts listed OIDs from a scoped set |
 | `SYS_OP_MINT` (3) | owner creates a token descriptor covering a subset of its gates; returned as the reply fd |
-| `SYS_OP_AUTHORIZE` (4) | called on a token fd; adds the caller's nonce to the authorized set while the token stays open |
+| `SYS_OP_AUTHORIZE` (4) | called on a token fd; adds the caller's image id to the authorized set while the token stays open |
 | `SYS_OP_SETTIME` (5), `SYS_OP_ADJTIME` (6) | step or slew `CLOCK_REALTIME` through `kern_settime_gated()` and `kern_adjtime_gated()` |
 | `SYS_OP_SYSCTL` (7) | read and/or write one MIB through `kernel_sysctl()` with the `SCTL_GATED` flag |
 | `SYS_OP_KLDLOAD` (8), `SYS_OP_KLDUNLOAD` (9) | load by name or unload by file id through `kern_kldload_gated()` and `kern_kldunload_gated()` |
@@ -98,7 +98,7 @@ outstanding authorizations (0 is unlimited; `SYS_OP_AUTHORIZE` fails with
 `ENOSPC` at the limit).
 
 In a running 5BSD system the claim owner is always capsule. `/dev/mac_capability`
-is isolated to capsule's nonce at boot, so a provider cannot open the device
+is isolated to capsule's image id at boot, so a provider cannot open the device
 and cannot issue `SYS_OP_CLAIM` itself. What a provider receives is a
 delivered token, and the delivery path is the manifest.
 
@@ -128,7 +128,7 @@ carrying exactly the declared set, then delivers it as a bootstrap
 capability of type `system`. The program calls
 `service_provider_authorize_capabilities(3)` (or
 `service_authorize_capabilities(3)` for a plain unit), which issues
-`SYS_OP_AUTHORIZE` on the token and makes the unit's nonce an authorized
+`SYS_OP_AUTHORIZE` on the token and makes the unit's image id an authorized
 holder. From then on the unit performs the operation through the matching
 `service_system_*` call in libservice(3):
 

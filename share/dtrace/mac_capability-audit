@@ -12,7 +12,7 @@
 dtrace:::BEGIN
 {
 	printf("%-6s %-6s %-6s %-18s %-14s %-16s %-10s %-10s %s\n",
-	    "PID", "UID", "GID", "NONCE", "EVENT", "SERVICE", "BADGE",
+	    "PID", "UID", "GID", "IMAGEID", "EVENT", "SERVICE", "BADGE",
 	    "ARG", "DETAIL");
 }
 

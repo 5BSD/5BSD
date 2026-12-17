@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd October 22, 2026
+.Dd December 15, 2026
 .Dt LIBCHANNEL 3
 .Os
 .Sh NAME
@@ -593,10 +593,19 @@ Returns the kernel-reported payload length.
 .It Fn channel_message_token
 Returns the channel token; events return zero.
 .It Fn channel_message_sender
-Returns borrowed authenticated badge, nonce, uid, gid, and prison metadata.
+Returns borrowed authenticated badge, image id
+.Pq Va imageid ,
+uid, gid, and prison metadata.
+The image id is the sender's credential's
+.Pq see Xr audit_token 3 :
+shared by fork, new at every exec, 0 for a kernel sender.
 .It Fn channel_message_process
-Returns borrowed kernel-stamped process lifetime and responsible-process
-identities, with diagnostic PIDs, when versioned metadata is available.
+Returns borrowed kernel-stamped process attribution, with diagnostic PIDs,
+when versioned metadata is available:
+.Va uniqueid ,
+the sender's uniqueid, and
+.Va responsible_uniqueid ,
+that of the process it names as its origin.
 The original sender is preserved through kernel channel forwarding.
 A null pointer means the kernel or descriptor rights supplied only legacy
 metadata; callers must not invent attribution from an untrusted payload.
@@ -708,6 +717,7 @@ for status and adaptation requirements.
 .Sh SEE ALSO
 .Xr fork 2 ,
 .Xr kqueue 2 ,
+.Xr audit_token 3 ,
 .Xr libservice 3 ,
 .Xr capsicum 4 ,
 .Xr mac_capability 4

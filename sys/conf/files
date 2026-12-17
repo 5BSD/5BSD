@@ -5247,7 +5247,6 @@ dev/mac_capability/mac_capability_process.c	standard
 dev/mac_capability/mac_capability_authority.c	standard
 dev/mac_capability/mac_capability_testissuer.c	optional mac_capability_test_permissive
 dev/mac_capability/mac_capability_system.c	standard
-dev/mac_capability/mac_capability_identity.c	standard
 dev/mac_capability/mac_capability_channel.c	standard
 dev/mac_capability/mac_capability_mount.c	standard
 dev/mac_capability/mac_capability_capprotect.c	standard

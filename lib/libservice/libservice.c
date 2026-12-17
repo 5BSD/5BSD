@@ -195,7 +195,7 @@ service_capability_name_valid(const char *name)
 	if (name == NULL)
 		return (false);
 	if (strcmp(name, "mount") == 0 || strcmp(name, "node") == 0 ||
-	    strcmp(name, "accounting") == 0 || strcmp(name, "identity") == 0 ||
+	    strcmp(name, "accounting") == 0 ||
 	    strcmp(name, "container") == 0 || strcmp(name, "bundle") == 0)
 		return (true);
 	/*
@@ -2231,7 +2231,7 @@ consume:
 	 * Activation handles are bootstrap authority, not runtime service
 	 * descriptors.  Consume the complete validated list.  Successful private
 	 * references are close-on-exec, so a later program image cannot inherit
-	 * them and reactivate under another program nonce.
+	 * them and reactivate under another image.
 	 */
 	for (i = 0; i < nfds; i++) {
 		(void)close(fds[i]);
@@ -3092,10 +3092,10 @@ service_listener_accept_fd(struct service_listener *listener,
 		    sizeof(identity->installation));
 		/*
 		 * Identity: the label above is the persistent identity,
-		 * the nonce the running instance, the ABI informational.
+		 * the image id the running instance, the ABI informational.
 		 */
 		identity->storage_client_id = connection.msg.storage_client_id;
-		identity->client_nonce = connection.msg.client_nonce;
+		identity->client_imageid = connection.msg.client_imageid;
 		identity->client_abi = connection.msg.client_abi;
 		/*
 		 * Container-model identity: the installed bundle this client

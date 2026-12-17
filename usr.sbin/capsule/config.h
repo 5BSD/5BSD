@@ -34,7 +34,7 @@
 #define	CAPSULE_MAX_VSOCK_CLAIMS	32
 #define	CAPSULE_SYSTEM_GATE_NBITS	32	/* bits in uint32_t gate bitmask */
 
-/* Foreign-nonce ambient PID signalling can never control Capsule. */
+/* Ambient PID signalling by other processes can never control Capsule. */
 #define	CAPSULE_REQUIRED_INTEGRITY_FLAGS	\
 	(CP_SF_SIGNAL | CP_SF_SIGKILL | CP_SF_SIGCONT)
 

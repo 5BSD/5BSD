@@ -176,9 +176,9 @@ i2_exec_ids(const char *file)
 	n = collect(fd, pid, ev, m, 4, INFTIM);
 	ASSERT_MSG(n >= 3, "%d open records from the child", n);
 	if (n >= 3) {
-		uint64_t e0 = m[0]->em_process.ep_exec_id;
-		uint64_t e1 = m[1]->em_process.ep_exec_id;
-		uint64_t e2 = m[2]->em_process.ep_exec_id;
+		uint64_t e0 = m[0]->em_process.ep_imageid;
+		uint64_t e1 = m[1]->em_process.ep_imageid;
+		uint64_t e2 = m[2]->em_process.ep_imageid;
 
 		printf("    exec ids %#jx %#jx %#jx\n", (uintmax_t)e0,
 		    (uintmax_t)e1, (uintmax_t)e2);

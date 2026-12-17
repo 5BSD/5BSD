@@ -3,7 +3,7 @@
 .\"
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd November 24, 2026
+.Dd December 15, 2026
 .Dt MAC_CAPABILITY_CAPPROTECT 4
 .Os
 .Sh NAME
@@ -33,7 +33,7 @@ shields that child by calling
 with the descriptor attached.
 .Pp
 A shield is bound to the protected process (its PID and a per-shield
-generation number), not to a program nonce.
+generation number), not to an image id.
 It persists across
 .Xr execve 2
 and across closing the capability fd that applied it, and is removed only
@@ -133,7 +133,7 @@ the launcher for
 .Dv CP_OP_PROTECT ) ,
 which retains lifecycle access such as signalling and waiting; and any
 process that has activated an access token minted for that shield.
-Fork siblings and other processes sharing the program nonce receive no
+Fork siblings and other processes sharing its image id receive no
 implicit authority.
 .Pp
 The holder of a shield instance grants access to another process by

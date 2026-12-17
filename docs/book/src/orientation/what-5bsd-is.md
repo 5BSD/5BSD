@@ -89,8 +89,9 @@ The rule that binds them: **a service performs an operation if and only if the
 channel the request arrived on carries a capability whose rights permit it.**
 It never consults the caller's uid, gid, path, PID or a signal. The kernel
 stamps every message with a credential trailer that includes the sender's
-program nonce, a random 64-bit MAC label inherited across fork and rotated on
-exec, so the identity a provider sees is the program, not the user. The
+image id, the audit token's value for the program image: shared across fork
+and new at every exec, so the identity a provider sees is the program, not the
+user. The
 mechanism is in [The MAC Capability Framework](../capability/mac-capability.md)
 and the rule in [The Authority Model](../capability/authority-model.md).
 

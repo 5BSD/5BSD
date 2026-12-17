@@ -89,7 +89,7 @@ decided by the `system` service ([System Gates](system-gates.md)).
 5BSD treats a process descriptor as sufficient authority. `pdkill(2)` and
 `pdwait(2)` no longer perform the ambient credential, jail and MAC checks
 that could override a held descriptor: a supervisor's `pdkill` of its own
-child works after the child has execed and rotated its nonce, and after
+child works after the child has execed a new image, and after
 the child has shielded itself. The descriptor's Capsicum rights
 (`CAP_PDKILL`, `CAP_PDWAIT`, `CAP_PDGETPID`) are the only gate. Passing a
 process descriptor to a coalition requires `CAP_PDKILL` for the same reason
@@ -113,7 +113,7 @@ identity; see mac_capability_node(4).
 
 The `capprotect` service (mac_capability_capprotect(4)) is a MAC policy
 that makes a process opaque to processes that have no business with it. A
-shield is keyed to a PID and a per-shield generation, not to a nonce: it
+shield is keyed to a PID and a per-shield generation, not to an image id: it
 persists across `execve(2)` and across closing the instance that applied
 it, and ends only when the process exits, so a reused PID never inherits
 one. Forked children are not shielded.
@@ -164,8 +164,8 @@ unshielded.
 | `CP_SF_PROTECT`, `CP_SF_RESTRICT`, `CP_SF_ALL` | `protect`, `restrict`, `all` | the groups |
 
 Three parties always pass: the process itself, its protector, and a
-process that has activated a token for that shield. Same-nonce siblings
-get nothing implicit. When no process is shielded every hook returns
+process that has activated a token for that shield. Siblings running the
+same image get nothing implicit. When no process is shielded every hook returns
 without taking a lock. `kern.mac_capability_capprotect.max_auth` (loader
 tunable) caps outstanding token authorizations; `.auth_count` reports them.
 In the plane, capsule shields itself from `/etc/capsule.conf`

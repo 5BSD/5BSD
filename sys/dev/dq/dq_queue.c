@@ -57,7 +57,6 @@
 #include <vm/vm_object.h>
 
 #include <security/mac/mac_framework.h>
-#include <dev/mac_capability/mac_capability_label.h>
 
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_var.h>
@@ -1413,7 +1412,7 @@ dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
 	dc->dc_gid = cred->cr_rgid;
 	dc->dc_egid = cred->cr_gid;
 	dc->dc_jid = cred->cr_prison->pr_id;
-	dc->dc_nonce = mac_capability_proc_nonce(cred);
+	dc->dc_imageid = cred->cr_imageid;
 }
 
 /* A caller's credential ids from cred (a file's f_cred). */
@@ -1457,8 +1456,8 @@ dq_event_alloc_flags(struct dq_object *o, uint32_t op, const void *body,
 		ev->ev_hdr.de_object = o->o_id;
 	}
 	dq_caller_fill(&ev->ev_hdr.de_caller, td, kcaller);
-	ev->ev_requester = ev->ev_hdr.de_caller.dc_nonce != 0 ?
-	    ev->ev_hdr.de_caller.dc_nonce :
+	ev->ev_requester = ev->ev_hdr.de_caller.dc_imageid != 0 ?
+	    ev->ev_hdr.de_caller.dc_imageid :
 	    ((uint64_t)1 << 63) | (uint64_t)ev->ev_hdr.de_caller.dc_pid;
 	nanouptime(&ts);
 	ev->ev_hdr.de_time.tv_sec = ts.tv_sec;

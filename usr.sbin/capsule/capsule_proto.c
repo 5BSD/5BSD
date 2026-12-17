@@ -53,8 +53,8 @@
 
 static int	proto_channel_fd = -1;
 static bool	switchboard_ready;
-static uint64_t	switchboard_nonce;		/* set on first message */
-static bool	nonce_set;
+static uint64_t	switchboard_imageid;		/* set on first message */
+static bool	imageid_set;
 
 /* Per-dispatch tracking for the ipc-dispatch-done probe. */
 static uint32_t dispatch_op;
@@ -185,7 +185,7 @@ handle_boot_storage(const void *payload, uint32_t len, uint64_t reply_token)
 		proto_reply(error, reply_token, NULL, 0);
 		return;
 	}
-	/* The exclusive, nonce-bound manager channel is the request authority.
+	/* The exclusive, image-bound manager channel is the request authority.
 	 * SwitchBoard checks verified system Core provenance before requesting. */
 	switch (req->op) {
 	case CAPSULE_OP_BOOT_CRYPTO:
@@ -290,7 +290,7 @@ handle_mint_system(const void *payload, uint32_t len, uint64_t reply_token)
 	 * Optional trailing opaque OID-set payload (Phase 2), detected by
 	 * len > sizeof(*req).  It is only valid for a single SYS_GATE_SYSCTL
 	 * token; Capsule relays the bytes into a scoped kernel claim under
-	 * its own nonce without interpreting them (bounds check only).
+	 * its own image id without interpreting them (bounds check only).
 	 */
 	oidset = NULL;
 	oidset_len = 0;
@@ -591,17 +591,17 @@ proto_dispatch_one(void)
 	}
 	memcpy(&buf, proto_rx_payload, ra.payload_len);
 
-	/* Nonce verification — lock to first sender. */
-	if (!nonce_set) {
-		switchboard_nonce = ra.trailer.nonce;
-		nonce_set = true;
-	} else if (ra.trailer.nonce != switchboard_nonce) {
+	/* Image verification — lock to the first sender's image id. */
+	if (!imageid_set) {
+		switchboard_imageid = ra.trailer.imageid;
+		imageid_set = true;
+	} else if (ra.trailer.imageid != switchboard_imageid) {
 		syslog(LOG_WARNING,
-		    "capsule_proto: nonce mismatch (got 0x%jx, expected 0x%jx)",
-		    (uintmax_t)ra.trailer.nonce,
-		    (uintmax_t)switchboard_nonce);
-		CAPSULE_PROBE_IPC_NONCE_MISMATCH(ra.trailer.nonce,
-		    switchboard_nonce);
+		    "capsule_proto: image id mismatch (got 0x%jx, expected 0x%jx)",
+		    (uintmax_t)ra.trailer.imageid,
+		    (uintmax_t)switchboard_imageid);
+		CAPSULE_PROBE_IPC_IMAGEID_MISMATCH(ra.trailer.imageid,
+		    switchboard_imageid);
 		proto_reply(EACCES, ra.reply_token, NULL, 0);
 		if (recv_fd >= 0)
 			(void)close(recv_fd);
@@ -730,7 +730,7 @@ capsule_proto_init(int channel_fd)
 
 	proto_channel_fd = channel_fd;
 	switchboard_ready = false;
-	nonce_set = false;
+	imageid_set = false;
 }
 
 /*
@@ -744,7 +744,7 @@ capsule_proto_reset(void)
 	proto_channel_fd = -1;
 	sweep_dynamic_claims();
 	switchboard_ready = false;
-	nonce_set = false;
+	imageid_set = false;
 }
 
 bool

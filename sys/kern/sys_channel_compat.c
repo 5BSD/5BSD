@@ -160,7 +160,6 @@ chan_compat_report(const struct chan_recv_out *ro,
 		a->trailer.uid = ccs->ccs_uid;
 		a->trailer.gid = ccs->ccs_gid;
 		a->trailer.prison_id = ccs->ccs_prison_id;
-		a->trailer.nonce = ccs->ccs_nonce;
 		a->trailer.abi = ccs->ccs_abi;
 	} else {
 		a->reply_token = 0;
@@ -169,16 +168,17 @@ chan_compat_report(const struct chan_recv_out *ro,
 		a->trailer.prison_id = audit_token_to_jid(tok);
 		a->trailer.abi = ro->cro_stamp.cs_abi;
 	}
+	a->trailer.imageid = audit_token_to_imageid(tok);
 	if (process != NULL) {
 		memset(process, 0, sizeof(*process));
 		if (ro->cro_have_compat) {
-			process->identity = ccs->ccs_identity;
-			process->responsible_identity =
-			    ccs->ccs_responsible_identity;
+			process->responsible_uniqueid =
+			    ccs->ccs_responsible_uniqueid;
 			process->pid = ccs->ccs_pid;
 			process->responsible_pid = ccs->ccs_responsible_pid;
 		} else
 			process->pid = audit_token_to_pid(tok);
+		process->uniqueid = audit_token_to_uniqueid(tok);
 	}
 	if (authority != NULL)
 		*authority = ro->cro_stamp.cs_authority;

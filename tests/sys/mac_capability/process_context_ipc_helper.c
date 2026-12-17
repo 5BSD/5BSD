@@ -62,14 +62,14 @@ main(void)
 	CHECK(recv.message.nfds == 1);
 	CHECK(received >= 0);
 	CHECK(recv.process.pid == child);
-	CHECK(recv.process.identity == payload.identity);
-	CHECK(recv.process.identity != parent.identity);
-	CHECK(recv.process.responsible_identity == parent.identity);
+	CHECK(recv.process.uniqueid == payload.uniqueid);
+	CHECK(recv.process.uniqueid != parent.uniqueid);
+	CHECK(recv.process.responsible_uniqueid == parent.uniqueid);
 	CHECK(recv.process.responsible_pid == getpid());
 	puts("PASS kernel-sender-attribution-survives-exit");
 	CHECK(op(MAC_CAP_PROCESS_ORIGIN_SET, received, NULL) == 0);
 	CHECK(op(MAC_CAP_PROCESS_INFO, -1, &sender) == 0);
-	CHECK(sender.responsible_identity == payload.identity);
+	CHECK(sender.responsible_uniqueid == payload.uniqueid);
 	CHECK(sender.responsible_pid == child);
 	close(received);
 	puts("PASS origin-token-survives-origin-exit");

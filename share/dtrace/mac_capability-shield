@@ -51,7 +51,7 @@ mac_capability:::revoke
 	    pid, execname, "UNSHIELD", arg1);
 }
 
-/* Shield check allowed (authorized foreign nonce) */
+/* Shield check allowed (authorized foreign image) */
 mac_capability_capprotect:::allow
 {
 	printf("%-6d %-16s %-10s %s target=0x%016x caller=0x%016x\n",

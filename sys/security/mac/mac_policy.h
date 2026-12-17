@@ -778,8 +778,8 @@ typedef int	(*mpo_vnode_execve_will_transition_t)(struct ucred *old,
 		    struct label *interpvplabel, struct image_params *imgp,
 		    struct label *execlabel);
 /*
- * execve_relabel refreshes per-exec credential label state (e.g. an
- * identity nonce) WITHOUT this being a set-id privilege transition, so it
+ * execve_relabel refreshes per-exec credential label state (e.g. OES's
+ * exec path) WITHOUT this being a set-id privilege transition, so it
  * does not cause setsugid()/issetugid().  Unlike execve_transition, the
  * framework supplies a private (COW) credential to mutate.
  */

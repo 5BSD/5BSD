@@ -38,7 +38,7 @@
  * independent reference count.  Kept on a connection SEPARATE from the coarse
  * mac_capability_system_fd so the kernel's per-connection claim bookkeeping
  * (which refs a gate only once per connection and overwrites sp_gates) can ref
- * SYS_GATE_SYSCTL into Capsule's per-nonce claim and satisfy the scoped
+ * SYS_GATE_SYSCTL into Capsule's per-image claim and satisfy the scoped
  * mint, regardless of what the coarse connection has already claimed.
  */
 static int	sysctl_scoped_fd = -1;
@@ -330,7 +330,7 @@ apply_integrity(void)
 
 /*
  * Raise the deferred CP_SF_SIGNAL shield once the control socket is
- * listening.  The kernel's shield table refcounts flags per nonce, so a
+ * listening.  The kernel's shield table refcounts flags per protected process, so a
  * second capprotect connection adding CP_SF_SIGNAL composes with the
  * shield applied at engine start; the connection is kept open for the
  * lifetime of PID 1 so the flag never drops.  Idempotent.
@@ -444,7 +444,7 @@ mac_capability_claim_system_gate_bits(uint32_t gates)
  * writer (it never opens the device).  oidset points at the OPAQUE marshalled
  * sys_sysctl_oidset switchboard built from the manifest isolate list; Capsule
  * bounds-checks its length and relays the bytes into the kernel SYS_OP_CLAIM's
- * OID-set trailer under its own nonce, never interpreting sysctl specifics.
+ * OID-set trailer under its own image id, never interpreting sysctl specifics.
  */
 int
 mac_capability_claim_system_sysctl(const void *oidset, size_t oidset_len)
@@ -498,7 +498,7 @@ mac_capability_claim_system_sysctl(const void *oidset, size_t oidset_len)
 /*
  * Mint a token scoped to the standing SYSCTL claim.  The dedicated connection's
  * claim gates cover SYS_GATE_SYSCTL, so SYS_OP_MINT on it yields a SYSCTL token
- * whose owner is Capsule nonce; bsdsysctl authorizes it to its own nonce
+ * whose owner is Capsule's image id; bsdsysctl authorizes it to its own image id
  * via service_provider_authorize_capabilities(3).  Returns the token fd or -1.
  */
 int

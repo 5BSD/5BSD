@@ -10,8 +10,8 @@ PRE=r'''
 #include <errno.h>
 #include <stddef.h>
 struct ucred {int owner;};struct vnode {int claimed;};struct label {int unused;};
-struct fi_claim {uint64_t fi_nonce;};
-static struct fi_claim claim={.fi_nonce=42};
+struct fi_claim {uint64_t fi_imageid;};
+static struct fi_claim claim={.fi_imageid=42};
 static unsigned fi_claim_count;static int fi_lock,locked,lookups,denials,probes,audit;
 static unsigned atomic_load_acq_int(unsigned *v) {return *v;}
 static void rw_rlock(int *p) {assert(p==&fi_lock && !locked);locked=1;}

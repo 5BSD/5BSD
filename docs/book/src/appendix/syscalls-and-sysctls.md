@@ -112,7 +112,7 @@ the end rather than listed one by one.
 | `kern.mac_capability_isolation.max_auth` | uint RDTUN | 4096 | Cap on outstanding isolation tokens (0 = unlimited) | `mac_capability_isolation.c` |
 | `kern.mac_capability_isolation.auth_count` | uint RD | | Current tokens | same |
 | `kern.mac_capability_isolation.enforce` | int RDTUN | 1 | 0 traces resource-access denials instead of enforcing them; ownership denials stay enforced | same |
-| `kern.mac_capability_system.max_auth` | uint RW | 4096 | Cap on outstanding gate authorizations across all nonces (0 = unlimited) | `mac_capability_system.c` |
+| `kern.mac_capability_system.max_auth` | uint RW | 4096 | Cap on outstanding gate authorizations across all image ids (0 = unlimited) | `mac_capability_system.c` |
 | `kern.mac_capability_system.auth_count` | uint RD | | Current gate authorizations | same |
 | `kern.ipc.chan.recvspace` | uint RW | 65536 | Bound of each channel end's queue in bytes of charge, for ends made later; unix(4) SOCK_SEQPACKET's receive space by default, never below `kern.ipc.chan.max_charge` | `sys/kern/sys_channel.c` |
 | `kern.ipc.chan.max_charge` | uint RD | | Charge of the largest channel message | same |

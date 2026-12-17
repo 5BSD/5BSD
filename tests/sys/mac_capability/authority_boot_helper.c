@@ -3053,12 +3053,12 @@ isolation_invocation_test(void)
 	CHECK(received.authority.valid &&
 	    received.authority.issuer == software.issuer &&
 	    received.authority.identity == software.identity);
-	CHECK(received.process.pid == child && received.process.identity != 0 &&
-	    received.message.trailer.nonce != 0);
+	CHECK(received.process.pid == child && received.process.uniqueid != 0 &&
+	    received.message.trailer.imageid != 0);
 	binding.token_fd = authority;
 	binding.capability_fd = token;
-	binding.process_identity = received.process.identity;
-	binding.execution_nonce = received.message.trailer.nonce;
+	binding.process_uniqueid = received.process.uniqueid;
+	binding.process_imageid = received.message.trailer.imageid;
 	CHECK(op(CAP_AUTH_BIND_INVOCATION, issuer, &binding) == 0);
 	CHECK(write(gate[1], "x", 1) == 1);
 	wait_ok(child);

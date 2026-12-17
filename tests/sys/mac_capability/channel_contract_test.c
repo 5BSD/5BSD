@@ -1050,7 +1050,7 @@ ATF_TC_BODY(r10_stamp_names_sender, tc)
 	struct mac_capability_recvmsg_v2_args ra;
 	struct mac_cap_process_info info;
 	struct {
-		uint64_t identity;
+		uint64_t uniqueid;
 		int32_t	jid;
 	} said;
 	int P[2];
@@ -1064,7 +1064,7 @@ ATF_TC_BODY(r10_stamp_names_sender, tc)
 		memset(&said, 0, sizeof(said));
 		if (cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) != 0)
 			_exit(1);
-		said.identity = info.identity;
+		said.uniqueid = info.uniqueid;
 		said.jid = jail_enter("r10");
 		if (said.jid < 0)
 			_exit(2);
@@ -1085,8 +1085,8 @@ ATF_TC_BODY(r10_stamp_names_sender, tc)
 	ATF_CHECK(said.jid > 0);
 	ATF_CHECK_EQ(said.jid, ra.message.trailer.prison_id);
 	ATF_CHECK_EQ(child, ra.process.pid);
-	ATF_CHECK(said.identity != 0);
-	ATF_CHECK_EQ(said.identity, ra.process.identity);
+	ATF_CHECK(said.uniqueid != 0);
+	ATF_CHECK_EQ(said.uniqueid, ra.process.uniqueid);
 	close(P[1]);
 }
 

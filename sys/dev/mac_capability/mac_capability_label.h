@@ -3,21 +3,11 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * mac_capability_label — per-credential program identity.
+ * mac_capability_label — per-credential software authority record, the
+ * process's coalition for exporters, and channel(4) end bindings.
  *
- * The MAC capability framework attaches an execution identity nonce to credentials.
- * Identity replies and kernel-stamped message trailers expose this value;
- * it is not a bearer secret. Consumers must use trusted kernel metadata,
- * not accept a user-supplied number as proof of the caller's identity.
- * Current random allocation depends on the kernel's early-seeding policy.
- * The nonce identifies the program execution family:
- *   - Inherited across fork (same program)
- *   - Rotated on exec (new program)
- *   - Kernel-assigned; userspace cannot set it
- *
- * Call mac_capability_proc_nonce() to read it.  Returns 0 if not available.
- * The internal label struct is hidden — additional fields may be
- * added without changing consumers.
+ * The label holds no identity: a process is identified by its audit token
+ * (audit_token(3)); its image by the credential's cr_imageid.
  */
 
 #ifndef _DEV_MAC_CAPABILITY_MAC_CAPABILITY_LABEL_H_
@@ -26,12 +16,6 @@
 #ifdef _KERNEL
 
 struct ucred;
-
-/*
- * Return the program nonce for a credential.
- * Returns 0 if the credential has no label.
- */
-uint64_t	mac_capability_proc_nonce(struct ucred *cred);
 
 struct cap_authority_stamp;
 struct proc;

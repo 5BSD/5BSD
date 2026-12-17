@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 28, 2026
+.Dd December 15, 2026
 .Dt OES 4
 .Os
 .Sh NAME
@@ -281,7 +281,7 @@ polls or registers a kevent for the client, or calls
 Configuration ioctls do not make a reader.
 A process stops being a reader when it exits or executes a new image;
 the new image becomes a reader again by the same operations.
-Readers are identified by process ID, start time and execution, so a
+Readers are identified by process ID, uniqueid and image id, so a
 reused process ID never inherits membership.
 A process that already holds a client inherited across
 .Xr fork 2 ,
@@ -408,6 +408,25 @@ is 0.
 itself has
 .Dv EP_FLAG_CAP_EXCLUDED
 and neither of the other two.
+.Pp
+A process record names its process by
+.Va ep_token :
+.Va ept_id
+is the process ID and
+.Va ept_uniqueid
+the process's uniqueid, which no other process of the boot has, so a
+reused process ID never matches a token
+.Pq Dv OES_IOC_MUTE_PROCESS .
+.Va ep_imageid
+is the image id of the credential the process acts with: shared by
+.Xr fork 2 ,
+new at every
+.Xr execve 2 ,
+and 0 only for a kernel credential.
+Both are the process's audit token values
+.Pq see Xr audit_token 3 ;
+the decision cache keys on the image id
+.Pq Va eck_imageid .
 .Pp
 A message carries two audit tokens
 .Pq see Xr audit_token 3
@@ -541,7 +560,7 @@ payload with the requested address and length filled.
 A
 .Dv NOTIFY_DQ_REPLY
 message is attributed to the controller process and reports the answered
-operation, its errno, the object id, the controller's identity nonce and the
+operation, its errno, the object id, the controller's image id and the
 reply length; it never carries reply data.
 Any other descriptor type returns from these hooks at once and produces no
 event.
@@ -774,6 +793,25 @@ The
 .Nm
 framework first appeared in
 .Fx 15.0 .
+In 5BSD 16 the process token's generation
+.Va ept_genid
+.Pq the start time
+became
+.Va ept_uniqueid ,
+the execution id
+.Va ep_exec_id
+.Pq a random value of OES's own
+became
+.Va ep_imageid ,
+the cache key's
+.Va eck_exec_id
+became
+.Va eck_imageid ,
+and the served-descriptor reply's
+.Va controller_nonce
+became
+.Va controller_imageid ,
+all from the audit token, at the same offsets.
 .Sh AUTHORS
 .An Kory Heard .
 .Sh SECURITY CONSIDERATIONS

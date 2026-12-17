@@ -15,6 +15,7 @@
 #include <sys/module.h>
 #include <sys/rctl.h>
 #include <sys/sysctl.h>
+#include <sys/user.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -180,6 +181,24 @@ racct_usage(pid_t pid, const char *name)
 			return (strtoll(entry + namelen + 1, NULL, 10));
 	}
 	atf_tc_fail("rctl_get_racct(%s) does not report %s", filter, name);
+}
+
+/*
+ * The image id of process pid (kinfo_proc ki_imageid, the audit token's,
+ * audit_token(3)), or 0 when it cannot be read.  The capability stamps,
+ * claims and gates compare this value.
+ */
+static inline uint64_t
+imageid_of(pid_t pid)
+{
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
+
+	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) != 0 ||
+	    len != sizeof(kp))
+		return (0);
+	return (kp.ki_imageid);
 }
 
 #endif /* _MAC_CAPABILITY_TEST_HELPERS_H_ */

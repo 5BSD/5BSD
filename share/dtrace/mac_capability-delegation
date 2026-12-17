@@ -25,7 +25,7 @@ dtrace:::BEGIN
 
 mac_capability:::fd-install
 {
-	printf("%-6d %-6d %-6d %-8d %-12s %-16s %-8d nonce=0x%016x\n",
+	printf("%-6d %-6d %-6d %-8d %-12s %-16s %-8d imageid=0x%016x\n",
 	    arg3, ((struct ucred *)arg4)->cr_uid,
 	    ((struct ucred *)arg4)->cr_gid, arg2, "RT-INSTALL",
 	    copyinstr(arg0), arg1, arg5);
@@ -33,7 +33,7 @@ mac_capability:::fd-install
 
 mac_capability:::fd-receive
 {
-	printf("%-6d %-6d %-6d %-8d %-12s %-16s %-8d nonce=0x%016x\n",
+	printf("%-6d %-6d %-6d %-8d %-12s %-16s %-8d imageid=0x%016x\n",
 	    arg3, ((struct ucred *)arg4)->cr_uid,
 	    ((struct ucred *)arg4)->cr_gid, arg2, "RT-RECV",
 	    copyinstr(arg0), arg1, arg5);

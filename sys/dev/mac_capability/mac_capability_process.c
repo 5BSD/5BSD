@@ -62,26 +62,14 @@ context_drop(struct mac_cap_process_context *c)
 	crfree(c->cred);
 	free(c, M_CAP_PROCESS);
 }
-static uint64_t
-process_identity(struct proc *p)
-{
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-	if (p->p_cap_identity == 0) {
-		do {
-			arc4random_buf(&p->p_cap_identity,
-			    sizeof(p->p_cap_identity));
-		} while (p->p_cap_identity == 0);
-	}
-	return (p->p_cap_identity);
-}
 void
 mac_capability_process_info(struct proc *p, struct mac_cap_process_info *info)
 {
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	bzero(info, sizeof(*info));
-	info->identity = process_identity(p);
+	info->uniqueid = p->p_uniqueid;
 	info->pid = p->p_pid;
-	info->responsible_identity = p->p_cap_responsible;
+	info->responsible_uniqueid = p->p_cap_responsible;
 	info->responsible_pid = p->p_cap_responsible_pid;
 	info->generation = p->p_cap_generation;
 	if (p->p_cap_context != NULL) {
@@ -102,9 +90,6 @@ context_fork(void *arg __unused, struct proc *parent, struct proc *child,
 	child->p_cap_responsible = parent->p_cap_responsible;
 	child->p_cap_responsible_pid = parent->p_cap_responsible_pid;
 	PROC_UNLOCK(parent);
-	PROC_LOCK(child);
-	(void)process_identity(child);
-	PROC_UNLOCK(child);
 }
 static void
 context_exit(void *arg __unused, struct proc *p)
@@ -122,13 +107,11 @@ context_ctor(void *arg __unused, struct proc *p)
 {
 	p->p_cap_authority = NULL;
 	p->p_cap_authority_generation = 0;
-	p->p_cap_execution = 0;
 	p->p_noambient = false;
 	p->p_cap_authority_invalid = false;
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = false;
 	p->p_cap_context = NULL;
-	p->p_cap_identity = 0;
 	p->p_cap_responsible = 0;
 	p->p_cap_generation = 0;
 	p->p_cap_responsible_pid = 0;
@@ -255,7 +238,7 @@ origin_fill_kinfo(struct file *fp, struct kinfo_file *kif,
 	struct origin_token *t = fp->f_data;
 	kif->kf_type = KF_TYPE_UNKNOWN;
 	snprintf(kif->kf_path, sizeof(kif->kf_path), "process-origin:%ju/%d",
-	    (uintmax_t)t->info.identity, t->info.pid);
+	    (uintmax_t)t->info.uniqueid, t->info.pid);
 	return (0);
 }
 static const struct fileops origin_ops = {
@@ -344,7 +327,7 @@ sys_cap_process(struct thread *td, struct cap_process_args *a)
 			error = EPERM;
 		else {
 			PROC_LOCK(td->td_proc);
-			td->td_proc->p_cap_responsible = t->info.identity;
+			td->td_proc->p_cap_responsible = t->info.uniqueid;
 			td->td_proc->p_cap_responsible_pid = t->info.pid;
 			PROC_UNLOCK(td->td_proc);
 		}

@@ -15,18 +15,15 @@ PRE = r'''
 #include <stdint.h>
 #include <errno.h>
 #include <stdio.h>
-struct ucred { uint64_t nonce; };
+struct ucred { uint64_t cr_imageid; };
 struct vnode { int unused; };
 struct mac_capability_authorization { int captured; };
-struct fi_claim { uint64_t fi_nonce, fi_id; };
+struct fi_claim { uint64_t fi_imageid, fi_id; };
 static struct fi_claim claim;
 static struct fi_claim *current;
-static int fi_lock, fi_auth_lock, snapshots, authorizations, nonce_reads, mutation;
+static int fi_lock, fi_auth_lock, snapshots, authorizations, mutation;
 static void *curthread;
 static unsigned atomic_load_acq_int(volatile unsigned *count) { return *count; }
-static uint64_t mac_capability_proc_nonce(struct ucred *cred) {
- nonce_reads++;return cred->nonce;
-}
 static void rw_rlock(int *lock) { assert(*lock==0);*lock=1; }
 static void rw_runlock(int *lock) { assert(*lock==1);*lock=0; }
 static struct fi_claim *fi_claim_lookup(struct vnode *vp) {
@@ -37,7 +34,7 @@ static void mac_capability_authorization_snapshot(void *td,
  (void)td;assert(fi_lock==0 && fi_auth_lock==0);snapshots++;context->captured=1;
  if(mutation==1) current=NULL;
  if(mutation==2) claim.fi_id=20;
- if(mutation==3) { claim.fi_id=20;claim.fi_nonce=2; }
+ if(mutation==3) { claim.fi_id=20;claim.fi_imageid=2; }
 }
 static bool fi_is_authorized(struct mac_capability_authorization *context,
  uint64_t caller,uint64_t owner,uint64_t id,uint64_t actions) {
@@ -52,23 +49,22 @@ static int fi_deny(int error) { return error; }
 MAIN = r'''
 static void run(unsigned count, bool exists, uint64_t caller, int change,
  int expected, int expected_snapshots, int expected_authorizations) {
- struct ucred cred={.nonce=caller};struct vnode vnode={0};
+ struct ucred cred={.cr_imageid=caller};struct vnode vnode={0};
  volatile unsigned claims=count;
- claim=(struct fi_claim){.fi_nonce=1,.fi_id=10};current=exists?&claim:NULL;
- fi_lock=fi_auth_lock=snapshots=authorizations=nonce_reads=0;mutation=change;
+ claim=(struct fi_claim){.fi_imageid=1,.fi_id=10};current=exists?&claim:NULL;
+ fi_lock=fi_auth_lock=snapshots=authorizations=0;mutation=change;
  assert(fi_check_vp_common(&cred,&vnode,&claims,"test",1)==expected);
  assert(snapshots==expected_snapshots && authorizations==expected_authorizations);
  assert(fi_lock==0 && fi_auth_lock==0);
- assert(nonce_reads==(count?1:0));
 }
 int main(void) {
  struct rlimit core={0,0};assert(setrlimit(RLIMIT_CORE,&core)==0);
  run(0,false,2,0,0,0,0);       /* no claims: atomic fast path */
  run(1,false,2,0,0,0,0);       /* unrelated claim: no process snapshot */
  run(1,true,1,0,0,0,0);        /* owner: no process snapshot */
- run(1,true,0,0,EACCES,0,0);   /* nonce zero: no grant lookup */
+ run(1,true,0,0,EACCES,0,0);   /* image id zero: no grant lookup */
  run(1,true,2,0,0,1,1);        /* current grant permits access */
- run(1,true,3,0,EACCES,1,1);   /* foreign nonce denied */
+ run(1,true,3,0,EACCES,1,1);   /* foreign image denied */
  run(1,true,2,2,EACCES,1,1);   /* same owner, new claim ID: old grant denied */
  run(1,true,2,1,0,1,0);        /* claim removed while snapshotting */
  run(1,true,2,3,0,1,0);        /* caller became owner of replacement */

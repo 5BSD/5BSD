@@ -2030,10 +2030,10 @@ main(void)
 		    __DECONST(char *, identity.client_label), tier,
 		    (uint64_t)identity.rights, identity.client_abi);
 		logcmp_log(LOG_DEBUG,
-		    "accept %s on %s tier=%s abi=%u nonce=%#jx rights=%#jx",
+		    "accept %s on %s tier=%s abi=%u imageid=%#jx rights=%#jx",
 		    identity.client_label, identity.service_name,
 		    tier_name(tier), (unsigned)identity.client_abi,
-		    (uintmax_t)identity.client_nonce,
+		    (uintmax_t)identity.client_imageid,
 		    (uintmax_t)identity.rights);
 		watcher_error = router_start_session(fd, identity.client_label,
 		    identity.rights, tier, router_session);

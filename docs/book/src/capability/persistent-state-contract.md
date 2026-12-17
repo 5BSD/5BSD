@@ -254,8 +254,8 @@ not an assumed consequence of both paths using the same dataset GUID.
 
 The current SwitchBoard command path (`svc_exec_command`) forks and execs rc
 commands without a service control-channel handshake. The managed-service path
-has a pre-exec launch gate, but that gate precedes the executable's new execution
-nonce. Existing storage issuance binds a current process identity and nonce;
+has a pre-exec launch gate, but that gate precedes the executable's new
+image id. Existing storage issuance binds a current process uniqueid and image id;
 granting to the launcher cannot authorize the later executable. No pending-exec
 storage grant is implemented. A legacy-service integration must establish a
 post-exec, kernel-observed admission before its first protected state operation,
@@ -310,7 +310,7 @@ The next implementation must provide a separately reviewed supervised-service
 admission flow with these properties:
 
 1. The final syslog executable completes post-exec admission before PID/socket
-   creation. Admission identifies the actual launch and execution nonce.
+   creation. Admission identifies the actual launch and image id.
 2. The final log helper completes its own admission before `readconfigfile` or
    any output-opening command. The broker and zygote receive no actor grants.
 3. Helper association is established through bounded launch authority and
@@ -338,7 +338,7 @@ it cannot remove a boundary or expand its own ceiling. An ordinary root process
 must have neither capability. Recovery and policy replacement require the
 separate authenticated owner/update path.
 
-Grant activation binds to kernel-observed process identity and execution nonce,
+Grant activation binds to kernel-observed process uniqueid and image id,
 verified software and the admitted service incarnation or authenticated session.
 These values cannot come solely from request payloads. Automatic executable
 attribution is eligibility, not admission. Descriptor transfer does not transfer
@@ -375,14 +375,14 @@ The reviewed call paths establish these constraints:
 | mac_capability_kern.c: mac_capability_instance_authorization_allows | Permits intentionally unbound instances as well as software-bound and invocation-bound instances | This generic helper alone cannot establish mandatory invocation binding for BIP |
 | mac_capability_authority.c: cap_authority_lease_valid and lease_close | Internal lease references do not keep the owner file open; owner/control close marks the lease revoked | Reuse this separation of object lifetime from admission lifetime; retaining a lease must not retain its owner descriptor |
 | switchboard/execute.c: svc_launch_finish | Storage descriptors are prepared before fork and final exec; some backend workers inherit them | Possession before exec cannot establish permission for the final invocation. Workers need explicit admission rather than an inherited blanket grant |
-| switchboard/authority.c: svc_authority_resolve and svc_authority_bind_invocation | Resolve software to the current launch record and obtain process identity and execution nonce from kernel-stamped channel metadata | Reuse this observed post-exec identity path; never accept a client-supplied process identity as admission |
+| switchboard/authority.c: svc_authority_resolve and svc_authority_bind_invocation | Resolve software to the current launch record and obtain process uniqueid and image id from kernel-stamped channel metadata | Reuse this observed post-exec identity path; never accept a client-supplied process identity as admission |
 | switchboard/supervisor.c: service teardown | Revokes unit software authority before dropping the process-protection lease | Storage admission must observe the same authority loss while keeping the backing boundary intact |
 
 ### Required implementation shape
 
 A BIP grant must own its own resource scope, operation ceiling and cancellation
 state. It may retain the software-authority object and an applicable session
-lease object, with immutable process identity and execution nonce captured by an
+lease object, with immutable process uniqueid and image id captured by an
 authorized issuer. It must not retain a messaging file or instance to simulate
 this lifetime. Copying identity numbers alone is insufficient: software and
 session revocation must remain observable. The existing authority implementation
@@ -426,7 +426,7 @@ cases; a new fixture-only permission path cannot satisfy the service milestone.
 ### Reusable software/invocation binding (2026-10-20)
 
 The kernel now provides cap_authority_binding, an immutable owned record of the
-software-authority object, process identity and execution nonce. Existing channel
+software-authority object, process uniqueid and image id. Existing channel
 binding, send/ioctl admission and isolation-accessor checks consume this record.
 Acquisition verifies issuer/token ownership and prison membership, retains the
 authority object, and drops temporary descriptor references before returning.
@@ -467,7 +467,7 @@ The real BSDFilesystem retained-access regression remains unresolved.
 
 MAC_SYSTEM_INTEGRITY now has a bootstrap-only BIP_STORAGE_GRANT mechanism.
 Original PID 1 supplies a mounted root-directory descriptor, its software issuer
-and token, kernel-observed recipient process identity/exec nonce, and an operation
+and token, kernel-observed recipient process uniqueid/image id, and an operation
 mask. The kernel obtains the full pool GUID/dataset object/dataset GUID from the
 verified mount label and requires an exact existing reservation. Names, fsids,
 UIDs and executable paths cannot substitute for those identities.
@@ -645,9 +645,9 @@ remain required gates.
 The production path still cannot safely turn on reservation and reuse existing
 handle delivery. Capsule protected_storage_prepare opens and retains bootstrap
 anchors; protected_storage_derive returns a narrowed TrustedZFS handle over its
-private, nonce-bound manager channel. SwitchBoard prepares these descriptors
+private, image-bound manager channel. SwitchBoard prepares these descriptors
 before final exec and permits storage worker inheritance. Its authority resolver
-can obtain the actual request process identity/exec nonce after exec. These are
+can obtain the actual request process uniqueid/image id after exec. These are
 different phases: descriptor delivery cannot substitute for post-exec admission.
 SwitchBoard owns the software issuer; forwarding a process ID to Capsule alone
 would not establish a resource or session ceiling. The current bootstrap-only
@@ -1100,7 +1100,7 @@ The failed VM is terminated by the harness and second boot is skipped. Receipt:
 Source review reconfirms the production boundary: protected_storage_prepare never
 reserves anchors, svc_launch_finish delivers storage-root before final exec,
 BSDFilesystem provisions before readiness, and pdfork workers inherit handles.
-svc_authority_resolve can obtain kernel-stamped process identity/nonce, but neither
+svc_authority_resolve can obtain kernel-stamped process uniqueid/image id, but neither
 the storage delivery path nor the provider's sender-only request adapter consumes
 a mandatory persistent grant. The next implementation must provide an independent
 bootstrap-issued resource ceiling, runtime admission of the provider and workers,
@@ -1123,7 +1123,7 @@ The descriptor is transferable once, with locked close-on-fork and close-on-exec
 states. This transfers issuance authority within a fixed ceiling; it does not
 admit the holder to the data. The final supervisor can receive it after exec and
 use BIP_STORAGE_ISSUE inside capability mode. Each issuance separately requires a
-software issuer/token pair and the recipient's process identity/execution nonce;
+software issuer/token pair and the recipient's process uniqueid/image id;
 the supervisor must derive those from authenticated kernel metadata. Possession
 of a software issuer alone cannot manufacture a resource ceiling. Required lease
 policy cannot be removed by selecting the older bootstrap-only grant syscall.
@@ -1428,9 +1428,9 @@ recovery, key lifecycle and hardware qualification remain unfinished.
 
 BSDFilesystem now captures the kernel's BIP enforcing state at startup and carries
 that immutable startup decision into workers. There is no policy-file override.
-Its real FIDL adapter preserves the native channel's process identity, execution
-nonce and software-authority stamp alongside UID/GID. Before any storage, open,
-list or version dispatch, BIP requires nonzero process/nonce/issuer/identity/
+Its real FIDL adapter preserves the native channel's process uniqueid, image
+id and software-authority stamp alongside UID/GID. Before any storage, open,
+list or version dispatch, BIP requires nonzero process/image id/issuer/identity/
 generation and a valid supported software stamp with reserved fields clear.
 Missing or inconsistent attribution is rejected with EACCES, including for UID
 zero. The provider copies the attribution for the current request, rather than
@@ -1829,7 +1829,7 @@ This does not qualify full ceiling-configured startup or manager restart.
 ### Manager issuer protocol; activation consumer pending (2026-10-20)
 
 CAPSULE_OP_BOOT_STORAGE_MANAGEMENT (31) now requests a fresh configured management
-issuer through the existing exclusive nonce-bound Capsule/manager channel. The
+issuer through the existing exclusive image-bound Capsule/manager channel. The
 recipient remains an exact authenticated policy key. Capsule closes its reply
 copy; it does not retain the delivered issuer. The SwitchBoard client helper
 shares boot-grant RPC framing with storage and Crypto. No issuer is added to a
@@ -1867,8 +1867,8 @@ identity are checked again before acquiring the boot-policy issuer.
 
 The issuer and grant belong to the existing authority_record, whose software
 identity and launch ID survive service-array relocation. They are never sent to
-the provider. Successful issuance binds the actual process identity and execution
-nonce; removal closes grant and issuer before revoking the software token. Failed
+the provider. Successful issuance binds the actual process uniqueid and image
+id; removal closes grant and issuer before revoking the software token. Failed
 issuance closes its fresh issuer without publishing record state. One successful
 admission per record is permitted. A ceiling requiring an additional lease fails;
 this path uses launch/invocation lifetime and invents no renewal deadline.
@@ -2119,12 +2119,12 @@ property and lease ceilings. Preparing a worker issues no actor grants.
 The reply carries one admission endpoint, restricted by libservice against
 forwarding and exec and to a single fork. After process protection and removal
 of inherited control authority, the worker sends a restricted `pdself` descriptor
-on that endpoint. Software identity, process identity and execution nonce come
+on that endpoint. Software identity, process uniqueid and image id come
 from the direct kernel-stamped message, never numeric request fields. The manager
 rejects the original provider process, foreign software/launch records, mismatched
 process descriptors, exited processes and processes outside capability mode.
 A held live process descriptor pins the checked process lifetime; exec after the
-message independently invalidates grants bound to its earlier nonce.
+message independently invalidates grants bound to its earlier image id.
 
 The manager installs an exit watch before issuing invocation-bound management
 grants for the selected scopes. Controls remain in SwitchBoard; workers receive
@@ -2181,7 +2181,7 @@ Next requirements:
   current exact-dataset data factory remains bootstrap-only and requires an
   exact reservation; management permission must not be converted into data
   permission. Bind client grants to direct trusted client evidence or a
-  manager-owned connection record, not worker-forwarded PID/nonce claims.
+  manager-owned connection record, not worker-forwarded PID/image id claims.
 - Complete authenticated session namespace replacement and separate cleanup
   authority; then pass the unchanged functional/retained-descriptor/reboot gate.
 
@@ -2265,7 +2265,7 @@ Implement and qualify these gates in order:
    a connection reference whose use is checked against that provider launch;
    numeric record IDs alone confer no authority. Worker nomination must refer
    to this record. Verify that nominated scopes and requested operations are
-   within its policy. Do not accept worker assertions of client PID or nonce.
+   within its policy. Do not accept worker assertions of client PID or image id.
    Define record retirement and resource exhaustion before enabling this path.
 3. **Separate actor admission.** Derive exact claim issuers only after checking
    the connection assignment. Admit the worker and client independently, each
@@ -2498,7 +2498,7 @@ rather than creating an unauthenticated association.
 
 For providers with a retained data scope, the broker checks the descriptor's
 live PID against direct kernel-stamped process metadata and records software
-identity, invocation/nonce, session, provider launch and the manager-computed
+identity, invocation/image id, session, provider launch and the manager-computed
 container/group selection. It assigns a non-reused ID and retains the process
 descriptor, not a channel reference. Repeated lookups with the same observation
 reuse the association. The registry is bounded at 4096 records; exhaustion fails
@@ -2523,7 +2523,7 @@ passes; it tests descriptor ownership, not kernel authorization.
 Before issuing data grants, the manager must validate selected resources and
 operations against that record and explicit policy. A lookup-to-exec race before
 the process watch is installed needs an authoritative current-invocation check;
-PID/liveness and an eventual exec event alone do not prove the recorded nonce is
+PID/liveness and an eventual exec event alone do not prove the recorded image id is
 still current. Recipient invocation checks protect old client grants from use by
 a new execution, but do not establish independent client authorization for a
 worker. The current-invocation check described below addresses pre-watch staleness;
@@ -2566,7 +2566,7 @@ Evidence:
 
 `CAP_AUTH_CHECK_INVOCATION` is issuer-only and takes a fixed-width request with
 an owned software token, held process descriptor and nonzero observed process
-identity/exec nonce. Reserved fields must be zero. The kernel validates issuer
+uniqueid/image id. Reserved fields must be zero. The kernel validates issuer
 ownership and prison, requires CAP_PDGETPID, resolves the held process under
 proctree_lock, and checks software validity and both identities under PROC_LOCK.
 Exiting processes are rejected. File references are released outside those locks.
@@ -2621,7 +2621,7 @@ The broker has not yet enabled data issuance through the new interface.
 
 The kernel lazily attaches a refcounted state object to an observed invocation.
 Acquisition validates issuer/token ownership and the held process descriptor's
-current identity and nonce under PROC_LOCK. Grants retain this state, not the
+current uniqueid and image id under PROC_LOCK. Grants retain this state, not the
 process, process descriptor or messaging channel. Successful exec, authority
 replacement/clear, prison transition and exit invalidate the state permanently;
 fork starts with no dependency state and failed exec preserves the current one.
@@ -2649,7 +2649,7 @@ storage-mapped and approved; the maintained verifier checks 120 files. The new
 client dependency tests execute in storage-anchor only. They require actual
 separate processes, valid software observations, positive retained reads and
 EPERM after each invalidation. They also reject foreign client descriptors and
-tokens, stale nonces, zero identity, malformed requests, missing CAP_PDGETPID and
+tokens, stale image ids, zero identity, malformed requests, missing CAP_PDGETPID and
 omitted mandatory leases. Fork/child exit and failed exec preserve the parent's
 admission; successful re-exec confirms software authority remains valid while the
 old invocation's dependency is denied. Closing the observer's descriptor does
@@ -2751,7 +2751,7 @@ Worker-control update: `service_storage_worker_attach` uses a distinct private
 opcode with the existing fixed admission frame. It consumes the nomination
 endpoint and returns a worker-owned service_session after successful admission.
 The broker retains this connection instead of discarding it after the reply,
-records the directly observed worker process identity/nonce, and watches both
+records the directly observed worker process uniqueid/image id, and watches both
 exit and exec. Channel loss, worker lifecycle events and record revocation close
 owned controls. The provider closes its retained session during namespace cleanup.
 The older one-shot admit operation keeps its previous behavior. Neither API

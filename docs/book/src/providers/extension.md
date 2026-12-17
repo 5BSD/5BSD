@@ -346,7 +346,7 @@ afterwards, reports `still loaded` (`EBUSY`) and keeps the module on its list,
 so it can be unloaded once nothing needs it.
 
 Every request is in the decision list with the client `root (uid 0)` and
-logged by the broker (`ROOT LOAD x (uid 0 session, client ..., program nonce
+logged by the broker (`ROOT LOAD x (uid 0 session, client ..., image id
 ...) -> DENIED (...); reason`). The kernel stamp carries no login session, so
 sysextctl also logs each request to the `auth` facility with the login name,
 terminal, and the audit user and session ids when the kernel has audit.

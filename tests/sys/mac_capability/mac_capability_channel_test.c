@@ -9,7 +9,7 @@
  *
  * These build unconditionally but only RUN under a harness where the
  * capability plane is inactive (CAPLANE_OFF) and the mac_capability +
- * mac_capability_channel + mac_capability_identity modules are loaded.
+ * mac_capability_channel and mac_capability_node modules are loaded.
  */
 
 #include <sys/param.h>
@@ -44,7 +44,7 @@
 
 #include "mac_capability_ioctl.h"
 #include "mac_capability_test_helpers.h"
-#include "mac_capability_identity_proto.h"
+#include "mac_capability_node_proto.h"
 #include "mac_capability_channel_proto.h"
 #include "mac_capability_coalition_proto.h"
 #include "sleep_watch.h"
@@ -136,29 +136,6 @@ chan_recv(int fd, void *buf, size_t len, uint32_t *outlen,
 	return (r);
 }
 
-/* Authoritative caller nonce via the identity service. */
-static uint64_t
-self_nonce(void)
-{
-	struct identity_request req;
-	struct identity_reply reply;
-	struct mac_capability_call_args ca;
-	int fd;
-
-	fd = mac_capability_connect("identity");
-	ATF_REQUIRE_MSG(fd >= 0, "connect identity: %s", strerror(errno));
-	memset(&req, 0, sizeof(req));
-	req.op = IDENTITY_OP_SELF;
-	memset(&ca, 0, sizeof(ca));
-	ca.req = &req;
-	ca.req_len = sizeof(req);
-	ca.reply = &reply;
-	ca.reply_len = sizeof(reply);
-	ATF_REQUIRE(ioctl(fd, MAC_CAPABILITY_CALL, &ca) == 0);
-	ATF_REQUIRE_EQ(reply.status, IDENTITY_STATUS_OK);
-	close(fd);
-	return (reply.nonce);
-}
 
 /* Nonblocking recv: returns 0, or -1 with errno (EAGAIN when empty). */
 static int
@@ -255,54 +232,54 @@ ATF_TC_BODY(bidirectional, tc)
 	close(fds[1]);
 }
 
-ATF_TC(carries_nonce);
-ATF_TC_HEAD(carries_nonce, tc)
+ATF_TC(carries_imageid);
+ATF_TC_HEAD(carries_imageid, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "A message received on the pair carries the caller's cred nonce");
+	    "A message received on the pair carries the caller's image id");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel mac_capability_identity");
+	    "mac_capability mac_capability_channel");
 }
-ATF_TC_BODY(carries_nonce, tc)
+ATF_TC_BODY(carries_imageid, tc)
 {
 	struct mac_capability_cred_trailer tr;
 	uint64_t mine;
 	int fds[2];
 	char rxbuf[32];
-	static const char msg[] = "nonce-check";
+	static const char msg[] = "imageid-check";
 
 	require_chan_sysno();
 
-	mine = self_nonce();
+	mine = imageid_of(getpid());
 	ATF_REQUIRE(mine != 0);
 
 	ATF_REQUIRE(chan_create(fds) == 0);
 
-	/* A -> B: B sees the sender's (our) nonce. */
+	/* A -> B: B sees the sender's (our) image id. */
 	ATF_REQUIRE(chan_send(fds[0], msg, sizeof(msg)) == 0);
 	memset(&tr, 0, sizeof(tr));
 	ATF_REQUIRE(chan_recv(fds[1], rxbuf, sizeof(rxbuf), NULL, &tr) == 0);
-	ATF_CHECK_EQ(mine, tr.nonce);
+	ATF_CHECK_EQ(mine, tr.imageid);
 
-	/* B -> A: same nonce (same process holds both ends). */
+	/* B -> A: the same image id (one process holds both ends). */
 	ATF_REQUIRE(chan_send(fds[1], msg, sizeof(msg)) == 0);
 	memset(&tr, 0, sizeof(tr));
 	ATF_REQUIRE(chan_recv(fds[0], rxbuf, sizeof(rxbuf), NULL, &tr) == 0);
-	ATF_CHECK_EQ(mine, tr.nonce);
+	ATF_CHECK_EQ(mine, tr.imageid);
 
 	close(fds[0]);
 	close(fds[1]);
 }
 
-ATF_TC(child_exec_fresh_nonce);
-ATF_TC_HEAD(child_exec_fresh_nonce, tc)
+ATF_TC(child_exec_fresh_imageid);
+ATF_TC_HEAD(child_exec_fresh_imageid, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "A fork+exec'd child (fresh nonce) can create and use a pair");
+	    "A fork+exec'd child (fresh image id) can create and use a pair");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel mac_capability_identity");
+	    "mac_capability mac_capability_channel");
 }
-ATF_TC_BODY(child_exec_fresh_nonce, tc)
+ATF_TC_BODY(child_exec_fresh_imageid, tc)
 {
 	char helper[PATH_MAX];
 	int status;
@@ -818,7 +795,7 @@ ATF_TC_BODY(fd_passing, tc)
 }
 
 /*
- * Full capability-mode use: a fork+exec'd child (fresh nonce) enters cap
+ * Full capability-mode use: a fork+exec'd child (fresh image id) enters cap
  * mode, then creates AND exercises a pair bidirectionally — all inside the
  * sandbox.  Helper-backed because it needs a fresh exec'd process.
  */
@@ -828,7 +805,7 @@ ATF_TC_HEAD(capmode_full_roundtrip, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "Create plus bidirectional send/recv all succeed after cap_enter()");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel mac_capability_identity");
+	    "mac_capability mac_capability_channel");
 }
 ATF_TC_BODY(capmode_full_roundtrip, tc)
 {
@@ -2032,7 +2009,7 @@ ATF_TC_HEAD(channel_send_xfer_none, tc)
 ATF_TC_BODY(channel_send_xfer_none, tc)
 {
 	struct coalition_req_hdr hdr;
-	struct identity_request ireq;
+	struct node_request ireq;
 	struct xn_res ctl, lim;
 	int P[2], cfd, file_ctl, file_lim, ifd, rfds[MAC_CAPABILITY_MAX_FDS];
 	struct mac_capability_recvmsg_args ra;
@@ -2065,27 +2042,27 @@ ATF_TC_BODY(channel_send_xfer_none, tc)
 		close(rfds[0]);
 	ATF_CHECK(chan_recv_nb(P[1], rx, sizeof(rx), NULL, NULL) == -1);
 
-	/* (b) An ordinary service, CALL: identity. */
-	ifd = mac_capability_connect("identity");
-	ATF_REQUIRE_MSG(ifd >= 0, "connect identity: %s", strerror(errno));
+	/* (b) An ordinary service, CALL: node. */
+	ifd = mac_capability_connect("node");
+	ATF_REQUIRE_MSG(ifd >= 0, "connect node: %s", strerror(errno));
 	memset(&ireq, 0, sizeof(ireq));
-	ireq.op = IDENTITY_OP_SELF;
+	ireq.op = NODE_OP_CRED;
 	lim = xn_call(ifd, &ireq, sizeof(ireq), file_lim);
 	ctl = xn_call(ifd, &ireq, sizeof(ireq), file_ctl);
-	XN_REFUSED("identity CALL", lim, ctl);
+	XN_REFUSED("node CALL", lim, ctl);
 	lim = xn_sendmsg(ifd, &ireq, sizeof(ireq), file_lim);
 	ctl = xn_sendmsg(ifd, &ireq, sizeof(ireq), file_ctl);
 	/*
-	 * identity has no message op: SENDMSG is EOPNOTSUPP before the
+	 * node has no message op: SENDMSG is EOPNOTSUPP before the
 	 * transfer state is looked at, with or without the limit.
 	 */
-	XN_SHOW("identity SENDMSG (CAP_XFER_NONE)", lim);
-	XN_SHOW("identity SENDMSG (unlimited)", ctl);
+	XN_SHOW("node SENDMSG (CAP_XFER_NONE)", lim);
+	XN_SHOW("node SENDMSG (unlimited)", ctl);
 	ATF_CHECK_MSG(lim.rv == -1 && lim.err == EOPNOTSUPP,
-	    "identity SENDMSG (CAP_XFER_NONE): rv %d errno %d, expected "
+	    "node SENDMSG (CAP_XFER_NONE): rv %d errno %d, expected "
 	    "EOPNOTSUPP", lim.rv, lim.err);
 	ATF_CHECK_MSG(ctl.rv == -1 && ctl.err == EOPNOTSUPP,
-	    "identity SENDMSG (unlimited): rv %d errno %d, expected "
+	    "node SENDMSG (unlimited): rv %d errno %d, expected "
 	    "EOPNOTSUPP", ctl.rv, ctl.err);
 
 	/* (a) The coalition service: both send sites exempt it. */
@@ -2138,7 +2115,7 @@ ATF_TC_HEAD(channel_send_pinned, tc)
 ATF_TC_BODY(channel_send_pinned, tc)
 {
 	struct coalition_req_hdr hdr;
-	struct identity_request ireq;
+	struct node_request ireq;
 	struct xn_res r;
 	int P[2], cfd, ifd, q;
 	char rx[16];
@@ -2155,12 +2132,12 @@ ATF_TC_BODY(channel_send_pinned, tc)
 	/* Nothing was queued for the peer. */
 	ATF_CHECK(chan_recv_nb(P[1], rx, sizeof(rx), NULL, NULL) == -1);
 
-	ifd = mac_capability_connect("identity");
-	ATF_REQUIRE_MSG(ifd >= 0, "connect identity: %s", strerror(errno));
+	ifd = mac_capability_connect("node");
+	ATF_REQUIRE_MSG(ifd >= 0, "connect node: %s", strerror(errno));
 	memset(&ireq, 0, sizeof(ireq));
-	ireq.op = IDENTITY_OP_SELF;
+	ireq.op = NODE_OP_CRED;
 	r = xn_call(ifd, &ireq, sizeof(ireq), q);
-	XN_PINNED("identity CALL", r);
+	XN_PINNED("node CALL", r);
 
 	cfd = mac_capability_connect("coalition");
 	ATF_REQUIRE_MSG(cfd >= 0, "connect coalition: %s", strerror(errno));
@@ -3424,8 +3401,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, sendmsg_native_channel_refused);
 	ATF_TP_ADD_TC(tp, create_pair);
 	ATF_TP_ADD_TC(tp, bidirectional);
-	ATF_TP_ADD_TC(tp, carries_nonce);
-	ATF_TP_ADD_TC(tp, child_exec_fresh_nonce);
+	ATF_TP_ADD_TC(tp, carries_imageid);
+	ATF_TP_ADD_TC(tp, child_exec_fresh_imageid);
 	ATF_TP_ADD_TC(tp, create_in_capmode);
 	ATF_TP_ADD_TC(tp, create_efault);
 	ATF_TP_ADD_TC(tp, endpoint_grants_no_authority);

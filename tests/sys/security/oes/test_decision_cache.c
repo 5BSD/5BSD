@@ -291,9 +291,9 @@ main(void)
 	entry.ece_key.eck_flags = OES_CACHE_KEY_PROCESS | OES_CACHE_KEY_FILE;
 	entry.ece_key.eck_op_flags = msg->em_event_data.open.access;
 	entry.ece_key.eck_process = msg->em_process.ep_token;
-	entry.ece_key.eck_exec_id = msg->em_process.ep_exec_id ^ 1;
-	if (entry.ece_key.eck_exec_id == 0)
-		entry.ece_key.eck_exec_id = 1;
+	entry.ece_key.eck_imageid = msg->em_process.ep_imageid ^ 1;
+	if (entry.ece_key.eck_imageid == 0)
+		entry.ece_key.eck_imageid = 1;
 	entry.ece_key.eck_file = msg->em_event_data.open.file.ef_token;
 	entry.ece_result = OES_AUTH_ALLOW;
 	entry.ece_ttl_ms = 1000;
@@ -321,7 +321,7 @@ main(void)
 	entry.ece_key.eck_flags = OES_CACHE_KEY_PROCESS | OES_CACHE_KEY_FILE;
 	entry.ece_key.eck_op_flags = msg->em_event_data.open.access;
 	entry.ece_key.eck_process = msg->em_process.ep_token;
-	entry.ece_key.eck_exec_id = msg->em_process.ep_exec_id;
+	entry.ece_key.eck_imageid = msg->em_process.ep_imageid;
 	entry.ece_key.eck_file = msg->em_event_data.open.file.ef_token;
 	entry.ece_result = OES_AUTH_ALLOW;
 	/*
@@ -406,7 +406,7 @@ main(void)
 	entry.ece_key.eck_flags = OES_CACHE_KEY_PROCESS | OES_CACHE_KEY_FILE;
 	entry.ece_key.eck_op_flags = msg->em_event_data.open.access;
 	entry.ece_key.eck_process = msg->em_process.ep_token;
-	entry.ece_key.eck_exec_id = msg->em_process.ep_exec_id;
+	entry.ece_key.eck_imageid = msg->em_process.ep_imageid;
 	entry.ece_key.eck_file = msg->em_event_data.open.file.ef_token;
 	entry.ece_result = OES_AUTH_DENY;
 	entry.ece_ttl_ms = 500;

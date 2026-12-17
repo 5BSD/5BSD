@@ -30,7 +30,7 @@ user = "capability";
 # "sysctl" gate plus a non-empty `isolate` list makes switchboard ask Capsule
 # to mint a SYSCTL token scoped to exactly these OIDs; BSDSysctl authorizes the
 # delivered token and becomes the sole writer outside Capsule of them: any OTHER
-# nonce's direct __sysctl(2) write to an isolated OID is denied by the kernel
+# image's direct __sysctl(2) write to an isolated OID is denied by the kernel
 # MACF hook.  This isolate set is orthogonal to what BSDSysctl itself may touch
 # through the gate perform op (that is the coarse "may broker sysctls" authority
 # of holding SYS_GATE_SYSCTL, bounded by the per-label sysctl.conf); it governs

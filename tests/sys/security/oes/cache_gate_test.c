@@ -137,7 +137,7 @@ make_entry(int fd, const char *path, oes_cache_entry_t *e)
 	e->ece_key.eck_flags = OES_CACHE_KEY_PROCESS | OES_CACHE_KEY_FILE;
 	e->ece_key.eck_op_flags = buf.msg.em_event_data.open.access;
 	e->ece_key.eck_process = buf.msg.em_process.ep_token;
-	e->ece_key.eck_exec_id = buf.msg.em_process.ep_exec_id;
+	e->ece_key.eck_imageid = buf.msg.em_process.ep_imageid;
 	e->ece_key.eck_file = buf.msg.em_event_data.open.file.ef_token;
 	e->ece_result = OES_AUTH_ALLOW;
 	e->ece_ttl_ms = OES_MAX_CACHE_TTL_MS;

@@ -518,7 +518,7 @@ main(int argc, char **argv)
 
 	/*
 	 * Exercise an already-attached provider descriptor after exec changed
-	 * the process nonce.  An optional token is authorized before RESET.
+	 * the process image id.  An optional token is authorized before RESET.
 	 */
 	if ((argc == 3 &&
 	    strcmp(argv[1], "vsock-provider-access") == 0) ||
@@ -694,7 +694,7 @@ main(int argc, char **argv)
 	 * vsock-token-query <svc_fd> <token_fd> <cid> <port_min>
 	 *     <port_max> <direction> <expected_flags>
 	 *
-	 * This mode is exec'd so authorization is applied to a program nonce
+	 * This mode is exec'd so authorization is applied to an image id
 	 * different from the claim owner.  Keep the token open through the
 	 * query: the descriptor is the authorization lease.
 	 */

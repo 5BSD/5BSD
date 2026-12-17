@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 23, 2026
+.Dd December 15, 2026
 .Dt LIBSERVICE 3
 .Os
 .Sh NAME
@@ -309,7 +309,11 @@ independently verifies the process-descriptor capability-mode event.
 .Fn service_listener_accept
 returns zero separately from the owned session descriptor.
 The identity structure contains authenticated destination-name and client
-label information supplied by the supervisor.
+label information supplied by the supervisor, and the image id of the
+client's running instance
+.Pq Va client_imageid ,
+taken from the kernel stamp on its lookup request; 0 when no stamp was
+available.
 .Fn service_listener_close
 withdraws the claim, wakes blocked accepts, closes queued sessions, and
 consumes the listener.
@@ -360,7 +364,11 @@ It does not duplicate the transport's framing or correlation token.
 contains a versioned payload and borrowed descriptor array.
 .Vt struct service_reply
 separates buffer and descriptor capacities from returned lengths and includes
-authenticated sender metadata.
+authenticated sender metadata
+.Pq Vt struct service_message_metadata :
+badge, uid, gid, prison, ABI and the sender's image id
+.Va sender_imageid
+.Pq see Xr audit_token 3 .
 .Vt struct service_call_options
 sets a bounded timeout.
 Finite waits use one monotonic deadline for the whole call: the wait for
@@ -469,7 +477,8 @@ Enforced descriptor fork/exec restrictions cannot be bypassed by installation.
 Returned context handles retain Capsicum rights and cannot be transferred.
 .Pp
 .Fn service_process_info
-reports the process lifetime identity and independent responsible identity.
+reports the process's uniqueid and the uniqueid of the process it names as
+its origin.
 .Fn service_origin_export
 returns an owned attribution token for the caller;
 .Fn service_origin_set
@@ -543,6 +552,7 @@ See
 for status and adaptation requirements.
 .Sh SEE ALSO
 .Xr kqueue 2 ,
+.Xr audit_token 3 ,
 .Xr libchannel 3 ,
 .Xr libextensioncmp 3 ,
 .Xr libfilesystemcmp 3 ,

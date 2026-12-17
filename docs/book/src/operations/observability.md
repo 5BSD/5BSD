@@ -20,7 +20,7 @@ Kernel providers are defined with `SDT_PROVIDER_DEFINE` and appear in
 
 | Family | Providers | What fires |
 |---|---|---|
-| Capability plane | `mac_capability` (connect, send, call, dispatch, reply, forward, revoke, fd-install, fd-receive, fd-mint, rights-change, queue-pressure and more), `mac_capability_channel`, `_coalition`, `_isolation`, `_system`, `_capprotect`, `_node`, `_mount`, `_acct`, `_nonce` | Every decision the kernel half of the plane makes |
+| Capability plane | `mac_capability` (connect, send, call, dispatch, reply, forward, revoke, fd-install, fd-receive, fd-mint, rights-change, queue-pressure and more), `mac_capability_channel`, `_coalition`, `_isolation`, `_system`, `_capprotect`, `_node`, `_mount`, `_acct` | Every decision the kernel half of the plane makes |
 | Sandboxing | `capsicum`, `envfd`, `procctl`, `fd`, `shmfd`, `pipe`, `eventfd`, `timerfd` | Capability-mode denials, rights changes, descriptor lifecycle |
 | Credentials and privilege | `cred`, `priv`, `jail`, `jaildesc`, `imgact`, `ptrace`, `ktrace`, `kld`, `kenv` | Credential changes, privilege checks, exec, module load |
 | Security policies | `oes`, `abac`, `mac`, `mac_framework`, `auditpipe` | OES events and verdicts, ABAC rule matches, MAC framework entry points |
@@ -62,7 +62,7 @@ By purpose:
 | Group | Scripts |
 |---|---|
 | Security watchers | `authwatch`, `privesc`, `capwatch`, `jailwatch`, `tamperwatch`, `rootkit-kld`, `surveil`, `evattr`, `wxwatch`, `inject`, `proctree`, `ipcwatch`, `fdpass`, `netwatch`, `storwatch`, `container-escape`, `persistence`, `fileless-exec`, `cred-theft`, `mac-decisions`, `denials`, `secreport`, `execwatch`, `capflow`, `casper-mediation`, `pam-stack`, `sessions`, `daemon-exec` |
-| Plane: kernel | `mac_capability-audit`, `-calls`, `-delegation`, `-denials`, `-errors`, `-fds`, `-holders`, `-messages`, `-nonces`, `-services`, `-shield`, `-summary`, `-who`; `capsicum-changes`, `-denials`, `-xfer`; `envfd-events`; `procdesc-lifecycle`; `trustedzfs-handles`, `-denials` |
+| Plane: kernel | `mac_capability-audit`, `-calls`, `-delegation`, `-denials`, `-errors`, `-fds`, `-holders`, `-messages`, `-services`, `-shield`, `-summary`, `-who`; `capsicum-changes`, `-denials`, `-xfer`; `envfd-events`; `procdesc-lifecycle`; `trustedzfs-handles`, `-denials` |
 | Plane: capsule | `capsule-bootstrap`, `-claims`, `-control`, `-errors`, `-ipc`, `-latency`, `-lifecycle`, `-minting` |
 | Plane: switchboard | `switchboard-anoint`, `-capabilities`, `-connections`, `-exec-latency`, `-ipc`, `-latency`, `-lifecycle`, `-naming`, `-resources`, `-shutdown`, `-timeouts` |
 | Subsystem flows | `aio-flow`, `mqueue-flow`, `zfs-admin`, `vmm-passthru`, `rctl-limits`, `vsock-connections`, `-overview`, `-perf`, `-provider`, `-security`, `blued-att`, `-connections`, `-overview`, `-pairing`, `-scan`, `rpi-wifi` |

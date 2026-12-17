@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 1, 2026
+.Dd December 15, 2026
 .Dt CAPSULE 8
 .Os
 .Sh NAME
@@ -376,16 +376,16 @@ The default integrity flags are
 .Dv CP_SF_WAIT | CP_SF_SCHED | CP_SF_KTRACE .
 .Bl -tag -width "visible"
 .It Va ptrace
-Block ptrace attach from foreign nonces.
+Block ptrace attach from other processes.
 Default: true.
 .It Va signal
-Block all signals except SIGKILL and SIGCONT from foreign nonces.
+Block all signals except SIGKILL and SIGCONT from other processes.
 Always enabled.
 .It Va sigkill
-Block SIGKILL from foreign nonces.
+Block SIGKILL from other processes.
 Always enabled.
 .It Va sigcont
-Block SIGCONT from foreign nonces.
+Block SIGCONT from other processes.
 Always enabled.
 .It Va visible
 Hide
@@ -412,7 +412,7 @@ Default: true.
 .Pp
 The signal, sigkill, and sigcont protections are mandatory and cannot be
 disabled by configuration.
-Consequently, all foreign-nonce ambient PID signals, including signal 0,
+Consequently, all ambient PID signals from other processes, including signal 0,
 are denied.
 .Xr service 8
 uses the root-only control socket for status, reload, and graceful shutdown.
@@ -510,7 +510,7 @@ and
 (CIDR notation or
 .Dq * ;
 optional).
-Foreign nonces receive
+Processes running a foreign image receive
 .Er EACCES
 on bind or connect to claimed endpoints.
 Default: empty.
@@ -592,7 +592,7 @@ via
 registers the following signals so that a process-descriptor supervisor can
 request reload or graceful shutdown with
 .Xr pdkill 2 .
-Foreign-nonce ambient PID-based delivery is denied by mandatory capability
+Ambient PID-based delivery from other processes is denied by mandatory capability
 protection.
 .Bl -tag -width "SIGTERM, SIGINT"
 .It Dv SIGHUP

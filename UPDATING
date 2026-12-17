@@ -27,17 +27,70 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
-20261214:
-	The MAC framework hook chan_check_ctl (channel(4): chan_ctl(2) and the
-	other commands of a channel end) raises MAC_VERSION to 37: rebuild every
-	MAC policy module with the kernel.  Out-of-tree policies built for
-	version 36 no longer load.
-
 20261217:
 	jail_socket(2) adds CAP_JAIL_SOCKET at the former CAP_UNUSED1_46
 	and widens CAP_ALL1.  Rebuild world with the kernel; programs that
 	statically link the old Capsicum rights implementation must also be
 	rebuilt because it rejects the new right.
+
+20261215:
+	Kernel identity slice T1: the audit token (audit_token(3)) is the only
+	process identity.  The capability nonce and the OES identities are
+	gone; every consumer reads the token's uniqueid or image id.  Structure
+	sizes and field offsets are unchanged and nothing is versioned (pre-1.0):
+	rebuild world with the kernel.  Removed:
+	- the mac_capability identity service (IDENTITY_OP_SELF, IDENTITY_OP_QUERY;
+	  connecting to "identity" fails ENOENT), mac_capability_identity(4) and
+	  mac_capability_identity_proto.h; Capsule no longer delegates it to
+	  switchboard (SWITCHBOARD_IDENTITY_FD is gone and fd 7 is unused) and
+	  "identity" is no longer a delegatable capability name;
+	- the credential nonce label, its exec relabel hooks,
+	  mac_capability_proc_nonce(), the SDT provider mac_capability_nonce and
+	  the DTrace script mac_capability-nonces;
+	- p_cap_identity (now p_uniqueid) and p_cap_execution: the authority
+	  debug family is "same authority and same cr_imageid";
+	- OES's start-time generation and random execution id.
+	Renamed (same offsets; values now the audit token's):
+	- mac_capability_cred_trailer nonce -> imageid; mac_capability_process_stamp
+	  and cap_process(2) struct mac_cap_process_info identity -> uniqueid,
+	  responsible_identity -> responsible_uniqueid; CAP_AUTH_BIND_INVOCATION's
+	  struct cap_authority_bind_invocation process_identity ->
+	  process_uniqueid, execution_nonce -> process_imageid; node_cred_reply
+	  (NODE_OP_CRED) nonce -> imageid;
+	- OES oes_proc_token_t ept_genid -> ept_uniqueid, oes_process_t
+	  ep_exec_id -> ep_imageid, oes_cache_key_t eck_exec_id -> eck_imageid,
+	  oes_event_presented_t controller_nonce -> controller_imageid;
+	- dq(4) struct dq_caller dc_nonce -> dc_imageid, struct
+	  dq_attach_token_info dti_owner_nonce -> dti_owner_imageid, dq.observe
+	  qi_nonce -> qi_imageid;
+	- libchannel struct channel_sender nonce -> imageid, struct
+	  channel_process_identity identity -> uniqueid, responsible_identity ->
+	  responsible_uniqueid; libservice struct service_message_metadata
+	  sender_nonce -> sender_imageid, struct service_identity and
+	  switchboard's SVC_OP_NEW_CLIENT message client_nonce -> client_imageid;
+	- the oeslogger example's JSON keys token_genid, exec_id ->
+	  token_uniqueid, imageid; Capsule's USDT probe ipc-nonce-mismatch ->
+	  ipc-imageid-mismatch; the SDT reason strings mint-wrong-nonce,
+	  release-wrong-nonce and "nonce" -> mint-wrong-image,
+	  release-wrong-image and "imageid".
+	Also changed:
+	- struct proc lost p_cap_identity and p_cap_execution (a KBI change:
+	  rebuild out-of-tree kernel modules);
+	- the identity argument of the mac_capability, mac_capability_isolation
+	  and mac_capability_system SDT probes is the credential's cr_imageid;
+	- the mac_capability label policy is described as "MAC_CAPABILITY
+	  credential label" (it was "... credential nonce");
+	- OES NOSLEEP proc_sched targets carry ept_uniqueid where they carried 0,
+	  and kernel subjects (image id 0) have no OES decision-cache entries;
+	- mac_capability test cases named for the nonce are renamed for the
+	  image id (for example cap_pro_exec_rotates_nonce ->
+	  cap_pro_exec_new_imageid).
+
+20261214:
+	The MAC framework hook chan_check_ctl (channel(4): chan_ctl(2) and the
+	other commands of a channel end) raises MAC_VERSION to 37: rebuild every
+	MAC policy module with the kernel.  Out-of-tree policies built for
+	version 36 no longer load.
 
 20261210:
 	Processes are members of resource domains (rdom(4)): new system call

@@ -405,11 +405,11 @@ ATF_TC_BODY(served_file_events, tc)
 	struct dqt_child ch;
 	struct seen s;
 	const oes_event_presented_t *rep;
-	uint64_t nonce, total;
+	uint64_t imageid, total;
 	size_t count, i;
 	pid_t observer;
 	int oracle, osock, status, svc;
-	bool have_nonce;
+	bool have_imageid;
 
 	dqt_fill(data, sizeof(data), 111);
 	/*
@@ -423,9 +423,9 @@ ATF_TC_BODY(served_file_events, tc)
 	dqt_init(&c);
 	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
 
-	/* The controller's identity nonce, as dq.observe reports it. */
-	have_nonce = false;
-	nonce = 0;
+	/* The controller's image id, as dq.observe reports it. */
+	have_imageid = false;
+	imageid = 0;
 	dqt_stats(&c, &st);
 	svc = dq_observe_connect();
 	if (svc != -1) {
@@ -433,8 +433,8 @@ ATF_TC_BODY(served_file_events, tc)
 		    &total) == 0) {
 			for (i = 0; i < count; i++) {
 				if (qi[i].qi_id == st.ds_queue_id) {
-					nonce = qi[i].qi_nonce;
-					have_nonce = true;
+					imageid = qi[i].qi_imageid;
+					have_imageid = true;
 				}
 			}
 		}
@@ -470,10 +470,10 @@ ATF_TC_BODY(served_file_events, tc)
 	ATF_CHECK_EQ(DQ_OP_READ, rep->op);
 	ATF_CHECK_EQ(0, rep->error);
 	ATF_CHECK_EQ(READ_LEN, rep->count);
-	if (have_nonce)
-		ATF_CHECK_EQ_MSG(nonce, rep->controller_nonce,
-		    "nonce %ju want %ju", (uintmax_t)rep->controller_nonce,
-		    (uintmax_t)nonce);
+	if (have_imageid)
+		ATF_CHECK_EQ_MSG(imageid, rep->controller_imageid,
+		    "image id %ju want %ju", (uintmax_t)rep->controller_imageid,
+		    (uintmax_t)imageid);
 	ATF_CHECK_EQ(getpid(), s.reply->em_process.ep_pid);
 	/* D41: the served bytes are nowhere in the message. */
 	ATF_CHECK(memmem(s.reply, s.reply->em_struct_size, data, 16) == NULL);

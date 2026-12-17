@@ -158,7 +158,7 @@ procdesc_signal_via_capsule_body()
 		atf_fail "could not find switchboard child"
 	fi
 
-	# This is an ambient PID-based signal from a foreign program nonce.
+	# This is an ambient PID-based signal from a foreign image id.
 	# CP_SF_SIGKILL must reject it even for root.
 	if kill -KILL "$switchboard_pid" 2>ambient-kill.err; then
 		atf_fail "ambient SIGKILL unexpectedly reached protected switchboard"

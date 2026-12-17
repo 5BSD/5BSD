@@ -1,3 +1,11 @@
+# 20261215: kernel identity T1.  The capability nonce and its identity
+# service are retired: the audit token (audit_token(3)) identifies a process
+# and its image.  The identity test cases leave with the service; its
+# Capsicum cases are mac_capability_capsicum_test.
+OLD_FILES+= usr/share/man/man4/mac_capability_identity.4.gz
+OLD_FILES+= usr/share/dtrace/mac_capability-nonces
+OLD_FILES+= usr/tests/sys/mac_capability/mac_capability_identity_test
+
 # 20261124: linux32_socket_cookie_test is removed: it needs linux.ko, retired
 # with 32-bit execution.  The Linux64 SO_COOKIE checks are linux_socket_cookie
 # in the Linuxulator QEMU gate (tools/test/linuxulator/guest-cookie.sh).

@@ -6,7 +6,7 @@
  * identity_semantics_test's foreign image.  Every exec of this program is a
  * new execution: the identity the kernel stamps on it differs from that of
  * the test that started it, whatever the value is (the capability
- * credential nonce today, the image id after T1).  Each command does one
+ * credential nonce before T1, the image id since).  Each command does one
  * thing and exits with the errno it got, 0 for success; a failure of the
  * harness itself exits HELPER_BROKEN.
  */

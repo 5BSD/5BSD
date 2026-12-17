@@ -498,7 +498,7 @@ oes_open(struct cdev *dev __unused, int oflags, int devtype __unused,
 
 	/* The opener's identity anchors OES_SCOPE_DESCENDANTS. */
 	ec->ec_owner_pid = td->td_proc->p_pid;
-	ec->ec_owner_genid = oes_proc_genid_unlocked(td->td_proc);
+	ec->ec_owner_uniqueid = td->td_proc->p_uniqueid;
 
 	/* Store client in cdevpriv for later retrieval */
 	error = devfs_set_cdevpriv(ec, oes_client_dtor);

@@ -113,7 +113,6 @@ that.
 | mac_capability_capprotect(4) | MAC_CAPABILITY capability protection service |
 | mac_capability_channel(4) | MAC_CAPABILITY bidirectional capability channel |
 | mac_capability_coalition(4) | capability-based resource group management |
-| mac_capability_identity(4) | MAC_CAPABILITY program identity queries |
 | mac_capability_isolation(4) | MAC_CAPABILITY resource isolation service |
 | mac_capability_mount(4) | MAC_CAPABILITY capability-based filesystem mounting |
 | mac_capability_node(4) | MAC_CAPABILITY per-process inspection and control service |

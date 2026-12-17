@@ -903,7 +903,7 @@ ATF_TC_CLEANUP(channel_wait_readiness, tc)
 
 /*
  * Sender identity stamp: every received message carries the kernel-stamped
- * uid/gid/prison/nonce and (new) ABI of the sender.  Sending to a channel
+ * uid/gid/prison/image id and (new) ABI of the sender.  Sending to a channel
  * pair inside this very process pins every field to a known value.
  */
 struct sender_state {
@@ -933,7 +933,7 @@ ATF_TC_WITH_CLEANUP(sender_identity_stamp);
 ATF_TC_HEAD(sender_identity_stamp, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "received messages carry the kernel-stamped sender uid/gid/nonce and ABI");
+	    "received messages carry the kernel-stamped sender uid/gid/image id and ABI");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(sender_identity_stamp, tc)
@@ -962,16 +962,16 @@ ATF_TC_BODY(sender_identity_stamp, tc)
 		struct mac_cap_process_info info;
 
 		ATF_REQUIRE_EQ(0, cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info));
-		ATF_CHECK_EQ(info.identity, state.process.identity);
-		ATF_CHECK_EQ(info.responsible_identity,
-		    state.process.responsible_identity);
+		ATF_CHECK_EQ(info.uniqueid, state.process.uniqueid);
+		ATF_CHECK_EQ(info.responsible_uniqueid,
+		    state.process.responsible_uniqueid);
 		ATF_CHECK_EQ(getpid(), state.process.pid);
 		ATF_CHECK_EQ(info.responsible_pid, state.process.responsible_pid);
 	}
 
 	ATF_CHECK_EQ(getuid(), state.sender.uid);
 	ATF_CHECK_EQ(getgid(), state.sender.gid);
-	ATF_CHECK(state.sender.nonce != 0);
+	ATF_CHECK(state.sender.imageid != 0);
 	ATF_CHECK(state.sender.badge != 0);
 	/*
 	 * A kernel predating the ABI stamp reports CHANNEL_ABI_UNKNOWN for

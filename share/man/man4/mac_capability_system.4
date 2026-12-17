@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd September 25, 2026
+.Dd December 15, 2026
 .Dt MAC_CAPABILITY_SYSTEM 4
 .Os
 .Sh NAME
@@ -25,10 +25,16 @@ The
 .Nm
 service gates privileged system operations via MACF hooks.
 Once an operation is claimed, all processes are denied except
-those with the claimer's nonce or an authorized token.
+those running the claimer's image id or holding an authorized token.
+The image id is the credential's, as the audit token reports it
+.Pq see Xr audit_token 3 :
+shared by
+.Xr fork 2 ,
+new at every
+.Xr execve 2 .
 Even root cannot bypass the MACF enforcement.
 The only way through a claimed gate is to be the claim owner
-(same nonce) or to hold an authorized token.
+(same image id) or to hold an authorized token.
 .Pp
 Capability-mode callers fail closed for capability-enabled system
 operations.
@@ -41,7 +47,7 @@ checks.
 .Pp
 Operations are claimed by bitmask.
 Multiple operations can be claimed in a single call.
-A gate may be claimed by more than one nonce; a caller passes a gate check
+A gate may be claimed by more than one image id; a caller passes a gate check
 if it owns any claim covering the gate, or holds an authorization from the
 owner of any covering claim.
 .Pp
@@ -186,7 +192,7 @@ on an instance fd obtained from
 .Dv MAC_CAPABILITY_CONNECT
 with the service name
 .Dq system .
-The caller must carry a program nonce; an unlabeled caller receives
+The caller must have an image id; a kernel credential (image id 0) receives
 .Er ENXIO .
 .Pp
 Every request starts with the header defined in
@@ -211,7 +217,7 @@ The operation codes are:
 .Bl -tag -width "SYS_OP_KLDUNLOAD"
 .It Dv SYS_OP_CLAIM Pq 1
 Claim the specified gates.
-The caller's nonce becomes the owner.
+The caller's image id becomes the owner.
 .Fa gates
 must be non-zero and a subset of
 .Dv SYS_GATE_ALL .
@@ -231,7 +237,7 @@ The token fd is returned as a reply fd.
 Only the claim owner can mint tokens.
 .It Dv SYS_OP_AUTHORIZE Pq 4
 Called on a token fd.
-Adds the caller's nonce to the authorized set for the token's gates.
+Adds the caller's image id to the authorized set for the token's gates.
 Authorization persists while the token fd is open; a second call on an
 already authorized token succeeds without effect.
 The total number of outstanding authorizations is bounded by
@@ -365,7 +371,7 @@ creates a token that covers only the gates specified in the
 request, which must be a subset of the gates held by the claim owner.
 The token recipient calls
 .Dv SYS_OP_AUTHORIZE
-to add their nonce to the authorized set for those gates.
+to add their image id to the authorized set for those gates.
 This allows the claim owner to delegate a subset of privileges
 without granting full access to all claimed gates.
 Closing the token fd removes every authorization it granted; closing the
@@ -402,9 +408,9 @@ The following DTrace probes are provided under the
 .Nm mac_capability_system
 provider:
 .Bl -tag -width "state"
-.It Cm deny Ns Pq Ar gate_name, owner_nonce, accessor_nonce
+.It Cm deny Ns Pq Ar gate_name, owner_imageid, accessor_imageid
 Fires when a gate check or perform operation denies access.
-.It Cm allow Ns Pq Ar gate_name, owner_nonce, accessor_nonce
+.It Cm allow Ns Pq Ar gate_name, owner_imageid, accessor_imageid
 Fires when a gate check or perform operation allows access.
 .It Cm state Ns Pq Ar operation, owner, accessor, gates, pid, error
 Fires on state changes and perform operations.
@@ -489,7 +495,7 @@ on a claim fd, or a perform request carries an out-of-range value
 (clock id, nanoseconds, MIB depth, module name length, jail flags or
 parameter layout).
 .It Bq Er ENXIO
-The caller has no program nonce.
+The caller has no image id (a kernel credential).
 .It Bq Er EPERM
 A MACF gate check denied the caller, or a perform operation was issued
 without an active hold on the gate.
@@ -518,6 +524,7 @@ kernel primitive
 .Xr kldload 2 ,
 .Xr reboot 2 ,
 .Xr settimeofday 2 ,
+.Xr audit_token 3 ,
 .Xr sysctl 3 ,
 .Xr mac_capability 4 ,
 .Xr BSDExtension 8 ,

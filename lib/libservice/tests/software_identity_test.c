@@ -42,10 +42,10 @@
  */
 _Static_assert(sizeof(struct svc_new_client_msg) == 760,
     "svc_new_client_msg wire layout");
-_Static_assert(offsetof(struct svc_new_client_msg, client_nonce) == 416,
-    "client_nonce layout");
+_Static_assert(offsetof(struct svc_new_client_msg, client_imageid) == 416,
+    "client_imageid layout");
 _Static_assert(offsetof(struct svc_new_client_msg, client_abi) == 424,
-    "client_abi follows client_nonce");
+    "client_abi follows client_imageid");
 _Static_assert(sizeof(struct service_identity) == 760,
     "service_identity layout");
 _Static_assert(sizeof(struct service_message_metadata) == 56,
@@ -77,8 +77,8 @@ ATF_TC_BODY(wire_layout, tc)
 	ATF_CHECK_EQ(56u, (unsigned)sizeof(md));
 	/* The identity stamp fields follow rights in order. */
 	ATF_CHECK_EQ(offsetof(struct service_identity, rights) + 8,
-	    offsetof(struct service_identity, client_nonce));
-	ATF_CHECK_EQ(offsetof(struct service_identity, client_nonce) + 8,
+	    offsetof(struct service_identity, client_imageid));
+	ATF_CHECK_EQ(offsetof(struct service_identity, client_imageid) + 8,
 	    offsetof(struct service_identity, client_abi));
 	ATF_CHECK_EQ(offsetof(struct service_message_metadata, sender_prison) +
 	    4, offsetof(struct service_message_metadata, sender_abi));
@@ -200,7 +200,7 @@ ATF_TC_BODY(sender_abi_round_trip, tc)
 	/* Request side: the provider saw this process's stamp. */
 	ATF_CHECK_EQ(getuid(), provider.seen.uid);
 	ATF_CHECK_EQ(getgid(), provider.seen.gid);
-	ATF_CHECK(provider.seen.nonce != 0);
+	ATF_CHECK(provider.seen.imageid != 0);
 
 	/* Reply side: libservice's metadata mirrors the reply's stamp. */
 	ATF_CHECK_EQ(2u, (unsigned)reply.length);
@@ -208,7 +208,7 @@ ATF_TC_BODY(sender_abi_round_trip, tc)
 	ATF_CHECK_EQ(2u, (unsigned)reply.metadata.payload_length);
 	/* A reply sent by this same process is stamped with its identity. */
 	ATF_CHECK_EQ(getuid(), reply.metadata.sender_uid);
-	ATF_CHECK_EQ(provider.seen.nonce, reply.metadata.sender_nonce);
+	ATF_CHECK_EQ(provider.seen.imageid, reply.metadata.sender_imageid);
 
 	if (provider.seen.abi == CHANNEL_ABI_UNKNOWN)
 		atf_tc_expect_fail("running kernel does not stamp the sender ABI");

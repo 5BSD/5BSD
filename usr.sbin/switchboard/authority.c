@@ -748,8 +748,8 @@ svc_authority_resolve(const struct channel_message *request,
 	*domain = r->domain;
 	process = channel_message_process(request);
 	sender = channel_message_sender(request);
-	domain->request_process = process != NULL ? process->identity : 0;
-	domain->request_nonce = sender != NULL ? sender->nonce : 0;
+	domain->request_uniqueid = process != NULL ? process->uniqueid : 0;
+	domain->request_imageid = sender != NULL ? sender->imageid : 0;
 	*svc = owner;
 	return (0);
 }
@@ -798,14 +798,14 @@ svc_authority_bind_invocation(const struct svc_domain *domain, int fd)
 	struct cap_authority_bind_invocation binding = { .capability_fd = fd };
 
 	if (domain == NULL || domain->authority_identity == 0 ||
-	    domain->request_process == 0 || domain->request_nonce == 0)
+	    domain->request_uniqueid == 0 || domain->request_imageid == 0)
 		return (errno = EACCES, -1);
 	r = find(domain->authority_issuer, domain->authority_identity);
 	if (r == NULL)
 		return (errno = EACCES, -1);
 	binding.token_fd = r->token;
-	binding.process_identity = domain->request_process;
-	binding.execution_nonce = domain->request_nonce;
+	binding.process_uniqueid = domain->request_uniqueid;
+	binding.process_imageid = domain->request_imageid;
 	return (authority_call(CAP_AUTH_BIND_INVOCATION, sd.authority_issuer_fd, &binding));
 }
 

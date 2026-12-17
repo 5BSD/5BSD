@@ -27,7 +27,6 @@ EXPORT_SYMS=	mac_capability_service_create	\
 		mac_capability_msg_nfds		\
 		mac_capability_msg_badge		\
 		mac_capability_msg_token		\
-		mac_capability_msg_cred		\
-		mac_capability_proc_nonce
+		mac_capability_msg_cred
 
 .include <bsd.kmod.mk>

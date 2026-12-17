@@ -769,7 +769,7 @@ kern_settimeofday(struct thread *td, struct timeval *tv, struct timezone *tzp)
  *
  * This is settimeofday(2)'s primitive WITHOUT priv_check(PRIV_SETTIMEOFDAY):
  * the sole in-tree caller is the mac_capability "system" gate service, which
- * invokes it only after confirming the calling nonce owns (or is authorized
+ * invokes it only after confirming the caller's image id owns (or is authorized
  * against) a claim covering SYS_GATE_SETTIME.  The held capability replaces the
  * ambient privilege, so a born-in-capmode time broker can step the clock
  * through the gate even though the settimeofday(2) syscall itself stays refused

@@ -66,7 +66,6 @@
 #include <vm/vm_page.h>
 #include <vm/vm_pager.h>
 
-#include <dev/mac_capability/mac_capability_label.h>
 
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_kern.h>
@@ -1344,7 +1343,7 @@ dq_object_usable(struct dq_object *o)
 
 int
 dq_file_ident(struct file *fp, struct dq_ident_file *ident, uint64_t *objectp,
-    uint64_t *noncep)
+    uint64_t *imageidp)
 {
 	struct dq_object *o;
 
@@ -1355,7 +1354,7 @@ dq_file_ident(struct file *fp, struct dq_ident_file *ident, uint64_t *objectp,
 	*ident = o->o_ident;
 	DQO_UNLOCK(o);
 	*objectp = o->o_id;
-	*noncep = mac_capability_proc_nonce(o->o_queue->q_cred);
+	*imageidp = o->o_queue->q_cred->cr_imageid;
 	return (0);
 }
 

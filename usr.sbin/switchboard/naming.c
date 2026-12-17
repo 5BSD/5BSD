@@ -594,13 +594,13 @@ naming_lookup_impl(const char *name, struct svc_runtime *requester,
 	    requester != NULL ? requester->manifest.label :
 	    svc_authority_label(domain), sizeof(notify.client_label));
 	/*
-	 * Identity of the running instance: the kernel's per-exec program
-	 * nonce and the sender ABI, both from the stamp on the lookup request.
-	 * The label above is the persistent identity; the nonce tells one
+	 * Identity of the running instance: its image id (audit_token(3))
+	 * and the sender ABI, both from the stamp on the lookup request.
+	 * The label above is the persistent identity; the image id tells one
 	 * incarnation from the next (U10).  ABI is information for the provider
 	 * and never gates reach.  Both are 0 when no stamp is available.
 	 */
-	notify.client_nonce = sender != NULL ? sender->nonce : 0;
+	notify.client_imageid = sender != NULL ? sender->imageid : 0;
 	notify.client_abi = sender != NULL ? sender->abi : SVC_CLIENT_ABI_UNKNOWN;
 	if (svc_lifecycle_client(requester, provider, &notify, sender_uid) == -1) {
 		*errp = errno;

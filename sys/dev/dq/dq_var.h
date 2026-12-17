@@ -335,7 +335,7 @@ struct dq_event_k {
 RB_HEAD(dq_inflight_tree, dq_event_k);
 RB_PROTOTYPE(dq_inflight_tree, dq_event_k, ev_tree, dq_event_cmp);
 
-/* Per-requester in-flight accounting (D60), keyed by nonce or pid. */
+/* Per-requester in-flight accounting (D60), keyed by image id or pid. */
 struct dq_requester {
 	LIST_ENTRY(dq_requester) rq_link;
 	uint64_t		 rq_key;

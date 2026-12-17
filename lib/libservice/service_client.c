@@ -275,7 +275,7 @@ metadata_from_message(struct service_message_metadata *metadata,
 		metadata->sender_uid = sender->uid;
 		metadata->sender_gid = sender->gid;
 		metadata->sender_prison = sender->prison_id;
-		metadata->sender_nonce = sender->nonce;
+		metadata->sender_imageid = sender->imageid;
 		metadata->sender_abi = sender->abi;
 	}
 }

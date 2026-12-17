@@ -239,14 +239,14 @@ ATF_TC_CLEANUP(claim_and_query, tc)
 	cleanup_tmpfile();
 }
 
-ATF_TC_WITH_CLEANUP(claim_allows_same_nonce);
-ATF_TC_HEAD(claim_allows_same_nonce, tc)
+ATF_TC_WITH_CLEANUP(claim_allows_same_image);
+ATF_TC_HEAD(claim_allows_same_image, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Forked child (same nonce) can open an isolated file");
+	    "Forked child (same-image) can open an isolated file");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(claim_allows_same_nonce, tc)
+ATF_TC_BODY(claim_allows_same_image, tc)
 {
 	struct fi_reply rpl;
 	int svc, target, status;
@@ -261,7 +261,7 @@ ATF_TC_BODY(claim_allows_same_nonce, tc)
 
 	/*
 	 * Fork a child (no exec).  The child inherits the parent's
-	 * nonce, so it should be able to open the isolated file.
+	 * image id, so it should be able to open the isolated file.
 	 */
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -275,7 +275,7 @@ ATF_TC_BODY(claim_allows_same_nonce, tc)
 
 	close(svc);
 }
-ATF_TC_CLEANUP(claim_allows_same_nonce, tc)
+ATF_TC_CLEANUP(claim_allows_same_image, tc)
 {
 	cleanup_tmpfile();
 }
@@ -302,7 +302,7 @@ ATF_TC_BODY(claim_blocks_inherited_write, tc)
 	ATF_REQUIRE_EQ(0, fi_call(svc, FI_OP_CLAIM, target, 0, &rpl));
 	ATF_REQUIRE_EQ(1, pwrite(target, "o", 1, 0));
 	snprintf(descriptor, sizeof(descriptor), "%d", target);
-	/* Exec changes the nonce, while the ordinary UNIX descriptor survives. */
+	/* Exec changes the image id, while the ordinary UNIX descriptor survives. */
 	for (expected = 1; expected >= 0; expected--) {
 		if (expected == 0)
 			ATF_REQUIRE_EQ(0, fi_call(svc, FI_OP_RELEASE, target, 0, &rpl));
@@ -347,7 +347,7 @@ ATF_TC_BODY(claim_blocks_inherited_read, tc)
 	ATF_REQUIRE_EQ(0, fi_call(svc, FI_OP_CLAIM, target, 0, &rpl));
 	ATF_REQUIRE_EQ(1, pwrite(target, "o", 1, 0));
 	snprintf(descriptor, sizeof(descriptor), "%d", target);
-	/* Exec changes the nonce, while the ordinary UNIX descriptor survives. */
+	/* Exec changes the image id, while the ordinary UNIX descriptor survives. */
 	for (expected = 1; expected >= 0; expected--) {
 		if (expected == 0)
 			ATF_REQUIRE_EQ(0, fi_call(svc, FI_OP_RELEASE, target, 0, &rpl));
@@ -392,7 +392,7 @@ ATF_TC_BODY(claim_blocks_inherited_map_read, tc)
 	ATF_REQUIRE_EQ(0, fi_call(svc, FI_OP_CLAIM, target, 0, &rpl));
 	ATF_REQUIRE_EQ(1, pwrite(target, "o", 1, 0));
 	snprintf(descriptor, sizeof(descriptor), "%d", target);
-	/* Exec changes the nonce, while the ordinary UNIX descriptor survives. */
+	/* Exec changes the image id, while the ordinary UNIX descriptor survives. */
 	for (expected = 1; expected >= 0; expected--) {
 		if (expected == 0)
 			ATF_REQUIRE_EQ(0, fi_call(svc, FI_OP_RELEASE, target, 0, &rpl));
@@ -419,7 +419,7 @@ ATF_TC_WITH_CLEANUP(claim_blocks_stat);
 ATF_TC_HEAD(claim_blocks_stat, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Isolated file cannot be stat'd by a different nonce");
+	    "Isolated file cannot be stat'd by a different image id");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(claim_blocks_stat, tc)
@@ -438,7 +438,7 @@ ATF_TC_BODY(claim_blocks_stat, tc)
 	close(target);
 
 	/*
-	 * Fork a child that exec's /usr/bin/stat to get a new nonce.
+	 * Fork a child that exec's /usr/bin/stat to get a new image id.
 	 * The stat should fail.
 	 */
 	pid = fork();
@@ -452,7 +452,7 @@ ATF_TC_BODY(claim_blocks_stat, tc)
 	/* stat should exit non-zero because the MACF hook blocks it */
 	ATF_CHECK(WEXITSTATUS(status) != 0);
 
-	/* Same-nonce stat should succeed */
+	/* Same-image stat should succeed */
 	ATF_CHECK_EQ(stat(tmppath, &sb), 0);
 
 	close(svc);
@@ -466,7 +466,7 @@ ATF_TC_WITH_CLEANUP(claim_blocks_unlink);
 ATF_TC_HEAD(claim_blocks_unlink, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Isolated file cannot be unlinked by a different nonce");
+	    "Isolated file cannot be unlinked by a different image id");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(claim_blocks_unlink, tc)
@@ -483,7 +483,7 @@ ATF_TC_BODY(claim_blocks_unlink, tc)
 	ATF_REQUIRE(fi_call(svc, FI_OP_CLAIM, target, 0, &rpl) == 0);
 	close(target);
 
-	/* Child with new nonce via exec tries to unlink */
+	/* Child with new image id via exec tries to unlink */
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
@@ -532,7 +532,7 @@ ATF_TC_BODY(release_allows_access, tc)
 	ATF_CHECK_EQ(rpl.flags, 0);
 	close(target);
 
-	/* Child with new nonce should now be able to stat */
+	/* Child with new image id should now be able to stat */
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
@@ -584,14 +584,14 @@ ATF_TC_CLEANUP(close_releases_claims, tc)
 	cleanup_tmpfile();
 }
 
-ATF_TC_WITH_CLEANUP(double_claim_same_nonce);
-ATF_TC_HEAD(double_claim_same_nonce, tc)
+ATF_TC_WITH_CLEANUP(double_claim_same_image);
+ATF_TC_HEAD(double_claim_same_image, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Re-claiming from same nonce transfers ownership");
+	    "Re-claiming from same-image transfers ownership");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(double_claim_same_nonce, tc)
+ATF_TC_BODY(double_claim_same_image, tc)
 {
 	struct fi_reply rpl;
 	int svc1, svc2, target;
@@ -605,7 +605,7 @@ ATF_TC_BODY(double_claim_same_nonce, tc)
 	/* Claim via first instance */
 	ATF_REQUIRE(fi_call(svc1, FI_OP_CLAIM, target, 0, &rpl) == 0);
 
-	/* Re-claim via second instance (same nonce) — should succeed */
+	/* Re-claim via second instance (same-image) — should succeed */
 	ATF_REQUIRE(fi_call(svc2, FI_OP_CLAIM, target, 0, &rpl) == 0);
 
 	/* Close first instance — claim should survive (owned by svc2) */
@@ -617,19 +617,19 @@ ATF_TC_BODY(double_claim_same_nonce, tc)
 	close(target);
 	close(svc2);
 }
-ATF_TC_CLEANUP(double_claim_same_nonce, tc)
+ATF_TC_CLEANUP(double_claim_same_image, tc)
 {
 	cleanup_tmpfile();
 }
 
-ATF_TC_WITH_CLEANUP(child_reclaim_same_nonce);
-ATF_TC_HEAD(child_reclaim_same_nonce, tc)
+ATF_TC_WITH_CLEANUP(child_reclaim_same_image);
+ATF_TC_HEAD(child_reclaim_same_image, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Forked child (same nonce) can re-claim an already-claimed vnode");
+	    "Forked child (same-image) can re-claim an already-claimed vnode");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(child_reclaim_same_nonce, tc)
+ATF_TC_BODY(child_reclaim_same_image, tc)
 {
 	struct fi_reply rpl;
 	int svc, target, pfd[2], status;
@@ -649,7 +649,7 @@ ATF_TC_BODY(child_reclaim_same_nonce, tc)
 	if (pid == 0) {
 		close(pfd[0]);
 		int csvc = fi_connect();
-		/* Same nonce, should transfer (succeed) */
+		/* Same-image, should transfer (succeed) */
 		target = open(tmppath, O_RDONLY);
 		int ret = fi_call(csvc, FI_OP_CLAIM, target, 0, &rpl);
 		int result = (ret == 0) ? 0 : errno;
@@ -668,7 +668,7 @@ ATF_TC_BODY(child_reclaim_same_nonce, tc)
 	waitpid(pid, &status, 0);
 	close(svc);
 }
-ATF_TC_CLEANUP(child_reclaim_same_nonce, tc)
+ATF_TC_CLEANUP(child_reclaim_same_image, tc)
 {
 	cleanup_tmpfile();
 }
@@ -693,14 +693,14 @@ ATF_TC_BODY(claim_pipe_fails, tc)
 	close(svc);
 }
 
-ATF_TC_WITH_CLEANUP(same_nonce_can_open);
-ATF_TC_HEAD(same_nonce_can_open, tc)
+ATF_TC_WITH_CLEANUP(same_image_can_open);
+ATF_TC_HEAD(same_image_can_open, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Same-nonce process (fork, no exec) can open isolated file");
+	    "Same-image process (fork, no exec) can open isolated file");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(same_nonce_can_open, tc)
+ATF_TC_BODY(same_image_can_open, tc)
 {
 	struct fi_reply rpl;
 	int svc, target, status;
@@ -713,7 +713,7 @@ ATF_TC_BODY(same_nonce_can_open, tc)
 	ATF_REQUIRE(fi_call(svc, FI_OP_CLAIM, target, 0, &rpl) == 0);
 	close(target);
 
-	/* Forked child (same nonce) should succeed */
+	/* Forked child (same-image) should succeed */
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
@@ -726,7 +726,7 @@ ATF_TC_BODY(same_nonce_can_open, tc)
 
 	close(svc);
 }
-ATF_TC_CLEANUP(same_nonce_can_open, tc)
+ATF_TC_CLEANUP(same_image_can_open, tc)
 {
 	cleanup_tmpfile();
 }
@@ -880,7 +880,7 @@ ATF_TC_WITH_CLEANUP(dir_claim_blocks_lookup);
 ATF_TC_HEAD(dir_claim_blocks_lookup, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Claiming a directory blocks lookups into it from foreign nonce");
+	    "Claiming a directory blocks lookups into it from foreign image");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(dir_claim_blocks_lookup, tc)
@@ -903,7 +903,7 @@ ATF_TC_BODY(dir_claim_blocks_lookup, tc)
 
 	/*
 	 * Fork+exec a child that tries to open a file inside.
-	 * The exec rotates the nonce, so the lookup into the
+	 * The exec gives a new image id, so the lookup into the
 	 * claimed directory should fail with EACCES.
 	 */
 	snprintf(cmd, sizeof(cmd), "cat %s >/dev/null 2>&1", tmpdir_file);
@@ -918,7 +918,7 @@ ATF_TC_BODY(dir_claim_blocks_lookup, tc)
 	/* cat should fail — lookup blocked */
 	ATF_CHECK(WEXITSTATUS(status) != 0);
 
-	/* Same-nonce parent can still open the file inside */
+	/* Same-image parent can still open the file inside */
 	int inner = open(tmpdir_file, O_RDONLY);
 	ATF_CHECK(inner >= 0);
 	if (inner >= 0)
@@ -964,7 +964,7 @@ ATF_TC_BODY(dir_claim_blocks_stat_inside, tc)
 	ATF_CHECK(WIFEXITED(status));
 	ATF_CHECK(WEXITSTATUS(status) != 0);
 
-	/* Same-nonce stat succeeds */
+	/* Same-image stat succeeds */
 	struct stat sb;
 	ATF_CHECK_EQ(stat(tmpdir_file, &sb), 0);
 
@@ -979,7 +979,7 @@ ATF_TC_WITH_CLEANUP(dir_release_allows_lookup);
 ATF_TC_HEAD(dir_release_allows_lookup, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Releasing a directory claim allows foreign nonce access again");
+	    "Releasing a directory claim allows foreign image access again");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(dir_release_allows_lookup, tc)
@@ -1000,7 +1000,7 @@ ATF_TC_BODY(dir_release_allows_lookup, tc)
 	ATF_REQUIRE(fi_call(svc, FI_OP_RELEASE, dir_fd, 0, &rpl) == 0);
 	close(dir_fd);
 
-	/* Foreign-nonce child should now succeed */
+	/* Foreign image child should now succeed */
 	snprintf(cmd, sizeof(cmd), "cat %s >/dev/null 2>&1", tmpdir_file);
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -1479,7 +1479,7 @@ ATF_TC(net_claim_blocks_bind);
 ATF_TC_HEAD(net_claim_blocks_bind, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Network claim blocks foreign nonce from binding the port");
+	    "Network claim blocks foreign image from binding the port");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(net_claim_blocks_bind, tc)
@@ -1495,12 +1495,12 @@ ATF_TC_BODY(net_claim_blocks_bind, tc)
 	    AF_INET, IPPROTO_TCP, port, FI_NET_BIND) == 0);
 
 	/*
-	 * Fork+exec the helper to rotate the nonce, then try to
+	 * Fork+exec the helper to get a new image id, then try to
 	 * bind the claimed port.  The MACF hook should deny it.
 	 */
 	rc = run_net_try_bind(tc, 18443);
 	ATF_CHECK_MSG(rc == 1,
-	    "foreign nonce bind should be denied (got %d)", rc);
+	    "foreign image bind should be denied (got %d)", rc);
 
 	close(svc);
 }
@@ -1509,7 +1509,7 @@ ATF_TC(net_claim_allows_owner);
 ATF_TC_HEAD(net_claim_allows_owner, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Owner nonce can still bind a claimed port");
+	    "Owner image id can still bind a claimed port");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(net_claim_allows_owner, tc)
@@ -1523,7 +1523,7 @@ ATF_TC_BODY(net_claim_allows_owner, tc)
 	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET,
 	    AF_INET, IPPROTO_TCP, port, FI_NET_BIND) == 0);
 
-	/* Same nonce — bind should succeed */
+	/* Same-image — bind should succeed */
 	s = socket(AF_INET, SOCK_STREAM, 0);
 	ATF_REQUIRE(s >= 0);
 	memset(&sin, 0, sizeof(sin));
@@ -1626,7 +1626,7 @@ ATF_TC(net_claim_blocks_connect);
 ATF_TC_HEAD(net_claim_blocks_connect, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Network connect claim blocks foreign nonce from connecting");
+	    "Network connect claim blocks foreign image from connecting");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(net_claim_blocks_connect, tc)
@@ -1755,16 +1755,16 @@ ATF_TC_CLEANUP(unix_socket_claim_blocks_connect, tc)
 }
 
 /* ----------------------------------------------------------------
- * Cross-nonce enforcement tests.
+ * Cross-image enforcement tests.
  *
- * These fork+exec a child to rotate the nonce, then have the child
+ * These fork+exec a child to get a new image id, then have the child
  * attempt operations on the isolated file.  The exec helper is /bin/sh
  * running a one-liner.  Exit 0 = operation succeeded (bad), nonzero =
  * blocked (good).
  * ---------------------------------------------------------------- */
 
 static int
-run_cross_nonce_op(const char *sh_cmd)
+run_cross_image_op(const char *sh_cmd)
 {
 	pid_t pid;
 	int status;
@@ -1783,27 +1783,27 @@ run_cross_nonce_op(const char *sh_cmd)
 }
 
 /*
- * Table-driven cross-nonce enforcement tests.
+ * Table-driven cross-image enforcement tests.
  *
- * Each entry describes a syscall that a foreign nonce should be unable
+ * Each entry describes a syscall that a foreign image should be unable
  * to perform on an isolated file.  The setup/claim/fork+exec/cleanup
  * pattern is identical for all of them; only the shell command varies.
  *
  * We group them into three ATF test cases so that ATF reporting still
  * shows which category failed:
- *   cross_nonce_read_blocked      — open (read) and open (write)
- *   cross_nonce_metadata_blocked  — chmod, chown, chflags, utimes,
+ *   cross_image_read_blocked      — open (read) and open (write)
+ *   cross_image_metadata_blocked  — chmod, chown, chflags, utimes,
  *                                   access, truncate, readlink
- *   cross_nonce_lifecycle_blocked — link, rename, exec
+ *   cross_image_lifecycle_blocked — link, rename, exec
  */
 
-struct cross_nonce_op {
+struct cross_image_op {
 	const char	*name;		/* human-readable label */
 	const char	*cmd_fmt;	/* printf fmt; %s = file path */
 };
 
 static void
-run_simple_cross_nonce_table(const struct cross_nonce_op *ops, size_t nops)
+run_simple_cross_image_table(const struct cross_image_op *ops, size_t nops)
 {
 	struct fi_reply rpl;
 	int svc, target;
@@ -1819,7 +1819,7 @@ run_simple_cross_nonce_table(const struct cross_nonce_op *ops, size_t nops)
 
 	for (i = 0; i < nops; i++) {
 		snprintf(cmd, sizeof(cmd), ops[i].cmd_fmt, tmppath);
-		ATF_CHECK_MSG(run_cross_nonce_op(cmd) != 0,
+		ATF_CHECK_MSG(run_cross_image_op(cmd) != 0,
 		    "%s was not blocked on isolated file", ops[i].name);
 	}
 
@@ -1828,25 +1828,25 @@ run_simple_cross_nonce_table(const struct cross_nonce_op *ops, size_t nops)
 
 /* -- read group (open for read, open for write) -- */
 
-ATF_TC_WITH_CLEANUP(cross_nonce_read_blocked);
-ATF_TC_HEAD(cross_nonce_read_blocked, tc)
+ATF_TC_WITH_CLEANUP(cross_image_read_blocked);
+ATF_TC_HEAD(cross_image_read_blocked, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Foreign nonce cannot open an isolated file for reading or writing");
+	    "Foreign image cannot open an isolated file for reading or writing");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(cross_nonce_read_blocked, tc)
+ATF_TC_BODY(cross_image_read_blocked, tc)
 {
-	static const struct cross_nonce_op ops[] = {
+	static const struct cross_image_op ops[] = {
 		{ "open(read)",  "exec cat '%s' >/dev/null 2>&1" },
 		{ "open(write)",
 		  "exec dd if=/dev/zero of='%s' bs=1 count=1 2>/dev/null" },
 	};
 
 	require_isolation_enforced();
-	run_simple_cross_nonce_table(ops, sizeof(ops) / sizeof(ops[0]));
+	run_simple_cross_image_table(ops, sizeof(ops) / sizeof(ops[0]));
 }
-ATF_TC_CLEANUP(cross_nonce_read_blocked, tc)
+ATF_TC_CLEANUP(cross_image_read_blocked, tc)
 {
 	cleanup_tmpfile();
 }
@@ -1854,17 +1854,17 @@ ATF_TC_CLEANUP(cross_nonce_read_blocked, tc)
 /* -- metadata group (chmod, chown, chflags, utimes, access, truncate,
  *    readlink) -- */
 
-ATF_TC_WITH_CLEANUP(cross_nonce_metadata_blocked);
-ATF_TC_HEAD(cross_nonce_metadata_blocked, tc)
+ATF_TC_WITH_CLEANUP(cross_image_metadata_blocked);
+ATF_TC_HEAD(cross_image_metadata_blocked, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Foreign nonce cannot modify metadata of an isolated file "
+	    "Foreign image cannot modify metadata of an isolated file "
 	    "(chmod, chown, chflags, utimes, access, truncate, readlink)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(cross_nonce_metadata_blocked, tc)
+ATF_TC_BODY(cross_image_metadata_blocked, tc)
 {
-	static const struct cross_nonce_op simple_ops[] = {
+	static const struct cross_image_op simple_ops[] = {
 		{ "chmod",    "exec chmod 777 '%s'" },
 		{ "chown",    "exec chown nobody '%s'" },
 		{ "chflags",  "exec chflags nodump '%s'" },
@@ -1879,7 +1879,7 @@ ATF_TC_BODY(cross_nonce_metadata_blocked, tc)
 	require_isolation_enforced();
 
 	/* Test simple metadata ops via the table */
-	run_simple_cross_nonce_table(simple_ops,
+	run_simple_cross_image_table(simple_ops,
 	    sizeof(simple_ops) / sizeof(simple_ops[0]));
 
 	/*
@@ -1895,13 +1895,13 @@ ATF_TC_BODY(cross_nonce_metadata_blocked, tc)
 	close(target);
 
 	snprintf(cmd, sizeof(cmd), "exec readlink '%s'", linkpath);
-	ATF_CHECK_MSG(run_cross_nonce_op(cmd) != 0,
+	ATF_CHECK_MSG(run_cross_image_op(cmd) != 0,
 	    "readlink was not blocked on isolated symlink");
 
 	unlink(linkpath);
 	close(svc);
 }
-ATF_TC_CLEANUP(cross_nonce_metadata_blocked, tc)
+ATF_TC_CLEANUP(cross_image_metadata_blocked, tc)
 {
 	char linkpath[160];
 	snprintf(linkpath, sizeof(linkpath), "%s.sym", tmppath);
@@ -1911,14 +1911,14 @@ ATF_TC_CLEANUP(cross_nonce_metadata_blocked, tc)
 
 /* -- lifecycle group (link, rename, exec) -- */
 
-ATF_TC_WITH_CLEANUP(cross_nonce_lifecycle_blocked);
-ATF_TC_HEAD(cross_nonce_lifecycle_blocked, tc)
+ATF_TC_WITH_CLEANUP(cross_image_lifecycle_blocked);
+ATF_TC_HEAD(cross_image_lifecycle_blocked, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Foreign nonce cannot link, rename, or exec an isolated file");
+	    "Foreign image cannot link, rename, or exec an isolated file");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(cross_nonce_lifecycle_blocked, tc)
+ATF_TC_BODY(cross_image_lifecycle_blocked, tc)
 {
 	struct fi_reply rpl;
 	int svc, target;
@@ -1936,14 +1936,14 @@ ATF_TC_BODY(cross_nonce_lifecycle_blocked, tc)
 	close(target);
 
 	snprintf(cmd, sizeof(cmd), "exec ln '%s' '%s'", tmppath, linkpath);
-	ATF_CHECK_MSG(run_cross_nonce_op(cmd) != 0,
+	ATF_CHECK_MSG(run_cross_image_op(cmd) != 0,
 	    "link was not blocked on isolated file");
 	unlink(linkpath);
 
 	/* -- rename -- */
 	snprintf(newpath, sizeof(newpath), "%s.new", tmppath);
 	snprintf(cmd, sizeof(cmd), "exec mv '%s' '%s'", tmppath, newpath);
-	ATF_CHECK_MSG(run_cross_nonce_op(cmd) != 0,
+	ATF_CHECK_MSG(run_cross_image_op(cmd) != 0,
 	    "rename was not blocked on isolated file");
 	unlink(newpath);
 
@@ -1964,13 +1964,13 @@ ATF_TC_BODY(cross_nonce_lifecycle_blocked, tc)
 	close(target);
 
 	snprintf(cmd, sizeof(cmd), "exec '%s'", exepath);
-	ATF_CHECK_MSG(run_cross_nonce_op(cmd) != 0,
+	ATF_CHECK_MSG(run_cross_image_op(cmd) != 0,
 	    "exec was not blocked on isolated executable");
 
 	unlink(exepath);
 	close(svc);
 }
-ATF_TC_CLEANUP(cross_nonce_lifecycle_blocked, tc)
+ATF_TC_CLEANUP(cross_image_lifecycle_blocked, tc)
 {
 	char linkpath[160], newpath[160], exepath[160];
 
@@ -1984,7 +1984,7 @@ ATF_TC_CLEANUP(cross_nonce_lifecycle_blocked, tc)
 	cleanup_tmpfile();
 }
 
-/* chflags is now tested in cross_nonce_metadata_blocked */
+/* chflags is now tested in cross_image_metadata_blocked */
 
 ATF_TC(net_claim_rejects_bad_domain);
 ATF_TC_HEAD(net_claim_rejects_bad_domain, tc)
@@ -2097,7 +2097,7 @@ ATF_TC_BODY(net_claim_rejects_ipv4_prefix_above_32, tc)
  * from the caller matches any protocol-specific claim.
  *
  * This test is commented out because it requires both a network
- * claim AND a cross-nonce exec helper with socket() support, which
+ * claim AND a cross-image exec helper with socket() support, which
  * is architecture-dependent.  The logic is tested at the kernel
  * level by the fi_check_socket_create protocol=0 matching code.
  * TODO: uncomment when the isolation helper gains "socket" mode.
@@ -2307,7 +2307,7 @@ ATF_TC(net_claim_protocol_wildcard);
 ATF_TC_HEAD(net_claim_protocol_wildcard, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Wildcard protocol claim blocks foreign nonce TCP claim on same port");
+	    "Wildcard protocol claim blocks foreign image TCP claim on same port");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(net_claim_protocol_wildcard, tc)
@@ -2321,7 +2321,7 @@ ATF_TC_BODY(net_claim_protocol_wildcard, tc)
 	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET,
 	    AF_INET, 0, htons(port), FI_NET_BIND) == 0);
 
-	/* Foreign nonce tries to claim same port with IPPROTO_TCP — should fail */
+	/* Foreign image tries to claim same port with IPPROTO_TCP — should fail */
 	rc = run_net_claim_helper(tc, svc, FI_OP_CLAIM_NET, AF_INET,
 	    IPPROTO_TCP, port, FI_NET_BIND, NULL, 0);
 	ATF_CHECK_EQ(rc, 1);
@@ -2408,7 +2408,7 @@ ATF_TC_BODY(net_query_reports_range_claims, tc)
 	close(svc);
 }
 
-/* write is now tested in cross_nonce_read_blocked */
+/* write is now tested in cross_image_read_blocked */
 
 /* ----------------------------------------------------------------
  * Access token tests (FI_OP_MINT / FI_OP_AUTHORIZE)
@@ -2478,7 +2478,7 @@ ATF_TC_WITH_CLEANUP(token_authorize_grants_access);
 ATF_TC_HEAD(token_authorize_grants_access, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Authorized foreign nonce can access isolated file");
+	    "Authorized foreign image can access isolated file");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(token_authorize_grants_access, tc)
@@ -2507,7 +2507,7 @@ ATF_TC_BODY(token_authorize_grants_access, tc)
 		close(target);
 
 		/*
-		 * Exec the helper to rotate the nonce, then authorize
+		 * Exec the helper to get a new image id, then authorize
 		 * with the token and try to open the isolated file.
 		 * The token fd survives exec (no CLOEXEC).
 		 */
@@ -2570,9 +2570,9 @@ ATF_TC_BODY(token_close_revokes_access, tc)
 		close(target);
 
 		/*
-		 * Exec the helper to rotate the nonce.  Without exec
-		 * the child shares the parent's nonce and bypasses
-		 * isolation (same-nonce fast path).
+		 * Exec the helper to get a new image id.  Without exec
+		 * the child shares the parent's image id and bypasses
+		 * isolation (same-image fast path).
 		 */
 		path = fi_helper_path(tc);
 		snprintf(token_str, sizeof(token_str), "%d", token);
@@ -2649,9 +2649,9 @@ ATF_TC_BODY(token_does_not_survive_reclaim, tc)
 		close(target);
 
 		/*
-		 * Exec the helper to rotate the nonce.  Without exec
-		 * the child shares the parent's nonce and bypasses
-		 * isolation (same-nonce fast path).
+		 * Exec the helper to get a new image id.  Without exec
+		 * the child shares the parent's image id and bypasses
+		 * isolation (same-image fast path).
 		 */
 		path = fi_helper_path(tc);
 		snprintf(token_str, sizeof(token_str), "%d", token);
@@ -2741,9 +2741,9 @@ ATF_TC_BODY(token_query_shows_authorized, tc)
 	ATF_REQUIRE(token >= 0);
 
 	/*
-	 * Fork+exec to rotate the nonce.  The child authorizes with
+	 * Fork+exec to get a new image id.  The child authorizes with
 	 * the token, then queries the vnode.  Since the child has a
-	 * foreign nonce but is authorized via the token, the query
+	 * foreign image but is authorized via the token, the query
 	 * should report FI_QF_CLAIMED | FI_QF_AUTHORIZED.
 	 */
 	pid = fork();
@@ -2782,7 +2782,7 @@ ATF_TC_CLEANUP(token_query_shows_authorized, tc)
 
 /*
  * Claim-ID scoping: a token minted for file A must NOT authorize
- * access to file B, even when both are claimed by the same nonce.
+ * access to file B, even when both are claimed by the same-image.
  */
 ATF_TC_WITH_CLEANUP(token_scoped_to_claim);
 ATF_TC_HEAD(token_scoped_to_claim, tc)
@@ -2817,7 +2817,7 @@ ATF_TC_BODY(token_scoped_to_claim, tc)
 	ATF_REQUIRE_MSG(token >= 0, "fi_mint: %s", strerror(errno));
 
 	/*
-	 * Fork+exec to get a foreign nonce.  The child authorizes with
+	 * Fork+exec to get a foreign image.  The child authorizes with
 	 * the token (scoped to A) and tries to open file B.
 	 * File B should be DENIED — the token doesn't cover it.
 	 */
@@ -3010,7 +3010,7 @@ ATF_TC_CLEANUP(token_dup_lifetime, tc)
  * ---------------------------------------------------------------- */
 
 /*
- * Run a child (fork+exec for nonce rotation) that authorizes with
+ * Run a child (fork+exec for a new image id) that authorizes with
  * a network token and tries to bind.
  * Returns child exit status: 0 = bind succeeded, 1 = denied, 10 = auth failed.
  */
@@ -3485,7 +3485,7 @@ ATF_TC_BODY(vsock_provider_lifetime_authorization, tc)
 	ATF_REQUIRE_MSG(ioctl(fd, VSOCK_IOC_TRANSPORT_ATTACH, &attach) == 0,
 	    "provider attach: %s", strerror(errno));
 
-	/* An exec'd holder of the provider fd has a foreign nonce. */
+	/* An exec'd holder of the provider fd has a foreign image. */
 	ATF_CHECK_EQ(1, run_vsock_provider_helper(tc,
 	    "vsock-provider-access", fd, -1));
 
@@ -3633,7 +3633,7 @@ ATF_TC(net_token_authorize_grants_bind);
 ATF_TC_HEAD(net_token_authorize_grants_bind, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Authorized foreign nonce can bind a claimed port");
+	    "Authorized foreign image can bind a claimed port");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(net_token_authorize_grants_bind, tc)
@@ -3646,7 +3646,7 @@ ATF_TC_BODY(net_token_authorize_grants_bind, tc)
 	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET,
 	    AF_INET, IPPROTO_TCP, port_net, FI_NET_BIND) == 0);
 
-	/* Without token, foreign nonce is denied. */
+	/* Without token, foreign image is denied. */
 	rc = run_net_try_bind(tc, 18551);
 	ATF_REQUIRE_MSG(rc == 1, "bind should be denied without token (got %d)", rc);
 
@@ -3792,7 +3792,7 @@ ATF_TC_BODY(net_token_close_revokes, tc)
 
 	/*
 	 * The child authorized and exited.  Close the token — this
-	 * removes the auth entry.  A new foreign nonce should be denied.
+	 * removes the auth entry.  A new foreign image should be denied.
 	 */
 	close(token);
 
@@ -3893,7 +3893,7 @@ ATF_TC_BODY(net_token_range_does_not_authorize_other_claim, tc)
  * ---------------------------------------------------------------- */
 
 /*
- * Wildcard claim (0..65535) must block an exact bind from a foreign nonce.
+ * Wildcard claim (0..65535) must block an exact bind from a foreign image.
  */
 ATF_TC(net_wildcard_claim_blocks_exact_bind);
 ATF_TC_HEAD(net_wildcard_claim_blocks_exact_bind, tc)
@@ -3913,7 +3913,7 @@ ATF_TC_BODY(net_wildcard_claim_blocks_exact_bind, tc)
 	ATF_REQUIRE(fi_net_call2(svc, FI_OP_CLAIM_NET, AF_INET,
 	    IPPROTO_TCP, 0, 65535, FI_NET_BIND) == 0);
 
-	/* Foreign nonce tries to bind port 443 — should be blocked. */
+	/* Foreign image tries to bind port 443 — should be blocked. */
 	rc = run_net_try_bind(tc, 443);
 	ATF_CHECK_MSG(rc == 1,
 	    "wildcard claim should block foreign bind on 443 (got %d)", rc);
@@ -3939,7 +3939,7 @@ ATF_TC_BODY(net_claim_range_vs_range_overlap, tc)
 	ATF_REQUIRE(fi_net_call2(svc, FI_OP_CLAIM_NET, AF_INET,
 	    IPPROTO_TCP, 19500, 19510, FI_NET_BIND) == 0);
 
-	/* Foreign nonce tries overlapping range. */
+	/* Foreign image tries overlapping range. */
 	rc = run_net_range_claim_helper(tc, svc, FI_OP_CLAIM_NET, AF_INET,
 	    IPPROTO_TCP, 19505, 19515, FI_NET_BIND);
 	ATF_CHECK_MSG(rc == 1,
@@ -3972,7 +3972,7 @@ ATF_TC_BODY(net_byte_order_port_256, tc)
 	ATF_REQUIRE(fi_net_call2(svc, FI_OP_CLAIM_NET, AF_INET,
 	    IPPROTO_TCP, 256, 256, FI_NET_BIND) == 0);
 
-	/* Same nonce bind on port 256 — should succeed. */
+	/* Same-image bind on port 256 — should succeed. */
 	s = socket(AF_INET, SOCK_STREAM, 0);
 	ATF_REQUIRE(s >= 0);
 	memset(&sin, 0, sizeof(sin));
@@ -3983,7 +3983,7 @@ ATF_TC_BODY(net_byte_order_port_256, tc)
 	    "owner bind on port 256 should succeed");
 	close(s);
 
-	/* Foreign nonce should be blocked on port 256. */
+	/* Foreign image should be blocked on port 256. */
 	{
 		int rc = run_net_try_bind(tc, 256);
 		ATF_CHECK_MSG(rc == 1,
@@ -4075,16 +4075,16 @@ ATF_TC_CLEANUP(mint_rejects_invalid_actions, tc)
 }
 
 /*
- * Two different nonces can authorize the same token and both gain access.
+ * Two different image ids can authorize the same token and both gain access.
  */
-ATF_TC_WITH_CLEANUP(token_two_nonces_authorize);
-ATF_TC_HEAD(token_two_nonces_authorize, tc)
+ATF_TC_WITH_CLEANUP(token_two_images_authorize);
+ATF_TC_HEAD(token_two_images_authorize, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Two distinct nonces can authorize the same token");
+	    "Two distinct image ids can authorize the same token");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(token_two_nonces_authorize, tc)
+ATF_TC_BODY(token_two_images_authorize, tc)
 {
 	struct fi_reply rpl;
 	int svc, target, token, rc;
@@ -4099,26 +4099,26 @@ ATF_TC_BODY(token_two_nonces_authorize, tc)
 	ATF_REQUIRE(token >= 0);
 
 	/*
-	 * First foreign nonce authorizes and opens — should succeed.
-	 * run_token_open does fork+exec (new nonce), authorize, open.
+	 * First foreign image authorizes and opens — should succeed.
+	 * run_token_open does fork+exec (new image id), authorize, open.
 	 */
 	rc = run_token_open(tc, token, tmppath, "read", false);
 	ATF_CHECK_MSG(rc == 0,
-	    "first nonce authorize+open should succeed (got %d)", rc);
+	    "first image authorize+open should succeed (got %d)", rc);
 
 	/*
-	 * Second foreign nonce authorizes and opens — should also succeed.
-	 * Each fork+exec creates a new nonce.
+	 * Second foreign image authorizes and opens — should also succeed.
+	 * Each fork+exec creates a new image id.
 	 */
 	rc = run_token_open(tc, token, tmppath, "read", false);
 	ATF_CHECK_MSG(rc == 0,
-	    "second nonce authorize+open should succeed (got %d)", rc);
+	    "second image authorize+open should succeed (got %d)", rc);
 
 	close(token);
 	close(target);
 	close(svc);
 }
-ATF_TC_CLEANUP(token_two_nonces_authorize, tc)
+ATF_TC_CLEANUP(token_two_images_authorize, tc)
 {
 	cleanup_tmpfile();
 }
@@ -4198,7 +4198,7 @@ ATF_TC_BODY(dir_token_create_no_delete, tc)
 	/*
 	 * Fork+exec a child that authorizes with the token and tries
 	 * to unlink a file inside the directory.  The exec rotates
-	 * the nonce.  The child should be DENIED because the token
+	 * the image id.  The child should be DENIED because the token
 	 * does not include FI_FS_DELETE.
 	 */
 	pid = fork();
@@ -4486,16 +4486,16 @@ ATF_TC_CLEANUP(token_uipc_connect, tc)
 }
 
 /*
- * Same nonce can claim overlapping port ranges without conflict.
+ * Same-image can claim overlapping port ranges without conflict.
  */
-ATF_TC(net_same_nonce_overlap_no_conflict);
-ATF_TC_HEAD(net_same_nonce_overlap_no_conflict, tc)
+ATF_TC(net_same_image_overlap_no_conflict);
+ATF_TC_HEAD(net_same_image_overlap_no_conflict, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Same nonce claiming overlapping port ranges does not conflict");
+	    "Same-image claiming overlapping port ranges does not conflict");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(net_same_nonce_overlap_no_conflict, tc)
+ATF_TC_BODY(net_same_image_overlap_no_conflict, tc)
 {
 	int svc;
 
@@ -4505,7 +4505,7 @@ ATF_TC_BODY(net_same_nonce_overlap_no_conflict, tc)
 	ATF_REQUIRE(fi_net_call2(svc, FI_OP_CLAIM_NET,
 	    AF_INET, IPPROTO_TCP, 19800, 19899, FI_NET_BIND) == 0);
 
-	/* Claim overlapping 19850-19950 from same nonce — should succeed */
+	/* Claim overlapping 19850-19950 from same-image — should succeed */
 	ATF_REQUIRE(fi_net_call2(svc, FI_OP_CLAIM_NET,
 	    AF_INET, IPPROTO_TCP, 19850, 19950, FI_NET_BIND) == 0);
 
@@ -4536,7 +4536,7 @@ ATF_TC_HEAD(net_cidr_token_inside_outside, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
 	    "CIDR network token allows bind inside subnet, "
-	    "foreign nonce without token is denied");
+	    "foreign image without token is denied");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(net_cidr_token_inside_outside, tc)
@@ -4551,7 +4551,7 @@ ATF_TC_BODY(net_cidr_token_inside_outside, tc)
 	ATF_REQUIRE(fi_net_call_addr(svc, FI_OP_CLAIM_NET, AF_INET,
 	    IPPROTO_TCP, port, FI_NET_BIND, "127.0.0.0", 8) == 0);
 
-	/* Without token, foreign nonce is denied. */
+	/* Without token, foreign image is denied. */
 	rc = run_net_try_bind(tc, 18600);
 	ATF_CHECK_MSG(rc == 1,
 	    "bind should be denied without token (got %d)", rc);
@@ -4708,7 +4708,7 @@ fi_jail_mint(int svc, int32_t jid, const char *name, uint32_t actions)
 }
 
 /*
- * Run a child (fork+exec for nonce rotation) that tries to create a jail.
+ * Run a child (fork+exec for a new image id) that tries to create a jail.
  * Returns: 0 = jail created, 1 = denied, 2 = other error.
  * If jid_out != NULL, the created JID is written there on success.
  */
@@ -4891,7 +4891,7 @@ ATF_TC_WITH_CLEANUP(jail_claim_blocks_create);
 ATF_TC_HEAD(jail_claim_blocks_create, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Claiming a jail name blocks foreign nonce from jail_set(JAIL_CREATE)");
+	    "Claiming a jail name blocks foreign image from jail_set(JAIL_CREATE)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(jail_claim_blocks_create, tc)
@@ -4906,7 +4906,7 @@ ATF_TC_BODY(jail_claim_blocks_create, tc)
 	ATF_REQUIRE(fi_jail_call(svc, FI_OP_CLAIM_JAIL, 0,
 	    "fi_test_jail", FI_JAIL_CREATE, &rpl) == 0);
 
-	/* Foreign nonce should be denied */
+	/* Foreign image should be denied */
 	rc = run_jail_create_helper(tc, "fi_test_jail", NULL);
 	ATF_CHECK_MSG(rc == 1,
 	    "foreign jail_set(JAIL_CREATE) should be denied (got %d)", rc);
@@ -4922,7 +4922,7 @@ ATF_TC_WITH_CLEANUP(jail_claim_allows_owner);
 ATF_TC_HEAD(jail_claim_allows_owner, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Owner nonce can still create a claimed jail");
+	    "Owner image id can still create a claimed jail");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(jail_claim_allows_owner, tc)
@@ -4937,7 +4937,7 @@ ATF_TC_BODY(jail_claim_allows_owner, tc)
 	ATF_REQUIRE(fi_jail_call(svc, FI_OP_CLAIM_JAIL, 0,
 	    "fi_test_owner", FI_JAIL_CREATE, &rpl) == 0);
 
-	/* Same nonce — jail_set should succeed */
+	/* Same-image — jail_set should succeed */
 	iov[0].iov_base = __DECONST(char *, "name");
 	iov[0].iov_len = sizeof("name");
 	iov[1].iov_base = __DECONST(char *, "fi_test_owner");
@@ -4967,7 +4967,7 @@ ATF_TC_WITH_CLEANUP(jail_release_allows_create);
 ATF_TC_HEAD(jail_release_allows_create, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Releasing a jail claim allows foreign nonce to create the jail");
+	    "Releasing a jail claim allows foreign image to create the jail");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(jail_release_allows_create, tc)
@@ -4982,7 +4982,7 @@ ATF_TC_BODY(jail_release_allows_create, tc)
 	ATF_REQUIRE(fi_jail_call(svc, FI_OP_RELEASE_JAIL, 0,
 	    "fi_test_release", 0, &rpl) == 0);
 
-	/* After release, foreign nonce should succeed */
+	/* After release, foreign image should succeed */
 	rc = run_jail_create_helper(tc, "fi_test_release", &jid);
 	ATF_CHECK_MSG(rc == 0,
 	    "jail_set after release should succeed (got %d)", rc);
@@ -5073,7 +5073,7 @@ ATF_TC_WITH_CLEANUP(jail_claim_blocks_get);
 ATF_TC_HEAD(jail_claim_blocks_get, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Jail GET claim blocks foreign nonce from jail_get");
+	    "Jail GET claim blocks foreign image from jail_get");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(jail_claim_blocks_get, tc)
@@ -5106,7 +5106,7 @@ ATF_TC_BODY(jail_claim_blocks_get, tc)
 	ATF_REQUIRE(fi_jail_call(svc, FI_OP_CLAIM_JAIL, jid,
 	    "fi_test_get", FI_JAIL_GET, &rpl) == 0);
 
-	/* Foreign nonce jail_get should be denied */
+	/* Foreign image jail_get should be denied */
 	rc = run_jail_get_helper(tc, jid);
 	ATF_CHECK_MSG(rc == 1,
 	    "foreign jail_get should be denied (got %d)", rc);
@@ -5123,7 +5123,7 @@ ATF_TC_WITH_CLEANUP(jail_claim_blocks_remove);
 ATF_TC_HEAD(jail_claim_blocks_remove, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Jail REMOVE claim blocks foreign nonce from jail_remove");
+	    "Jail REMOVE claim blocks foreign image from jail_remove");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(jail_claim_blocks_remove, tc)
@@ -5156,7 +5156,7 @@ ATF_TC_BODY(jail_claim_blocks_remove, tc)
 	ATF_REQUIRE(fi_jail_call(svc, FI_OP_CLAIM_JAIL, jid,
 	    "fi_test_rm", FI_JAIL_REMOVE, &rpl) == 0);
 
-	/* Foreign nonce jail_remove should be denied */
+	/* Foreign image jail_remove should be denied */
 	rc = run_jail_remove_helper(tc, jid);
 	ATF_CHECK_MSG(rc == 1,
 	    "foreign jail_remove should be denied (got %d)", rc);
@@ -5175,7 +5175,7 @@ ATF_TC_WITH_CLEANUP(jail_token_create_grants_access);
 ATF_TC_HEAD(jail_token_create_grants_access, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Jail CREATE token allows foreign nonce to create the jail");
+	    "Jail CREATE token allows foreign image to create the jail");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(jail_token_create_grants_access, tc)
@@ -5191,7 +5191,7 @@ ATF_TC_BODY(jail_token_create_grants_access, tc)
 	token = fi_jail_mint(svc, 0, "fi_test_tok", FI_JAIL_CREATE);
 	ATF_REQUIRE_MSG(token >= 0, "fi_jail_mint: %s", strerror(errno));
 
-	/* Foreign nonce with token should succeed */
+	/* Foreign image with token should succeed */
 	rc = run_jail_token_create_helper(tc, token, "fi_test_tok", &jid);
 	ATF_CHECK_MSG(rc == 0,
 	    "token holder jail_set should succeed (got %d)", rc);
@@ -5228,7 +5228,7 @@ ATF_TC_BODY(jail_token_wrong_action_denied, tc)
 	token = fi_jail_mint(svc, 0, "fi_test_wrong", FI_JAIL_GET);
 	ATF_REQUIRE_MSG(token >= 0, "fi_jail_mint: %s", strerror(errno));
 
-	/* Foreign nonce tries CREATE with GET-only token — should be denied */
+	/* Foreign image tries CREATE with GET-only token — should be denied */
 	rc = run_jail_token_create_helper(tc, token, "fi_test_wrong", NULL);
 	ATF_CHECK_MSG(rc == 1,
 	    "CREATE with GET-only token should be denied (got %d)", rc);
@@ -5266,14 +5266,14 @@ ATF_TC_BODY(jail_claim_invalid_request, tc)
 	close(svc);
 }
 
-ATF_TC(jail_double_claim_same_nonce);
-ATF_TC_HEAD(jail_double_claim_same_nonce, tc)
+ATF_TC(jail_double_claim_same_image);
+ATF_TC_HEAD(jail_double_claim_same_image, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Re-claiming a jail from the same nonce transfers ownership");
+	    "Re-claiming a jail from the same-image transfers ownership");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(jail_double_claim_same_nonce, tc)
+ATF_TC_BODY(jail_double_claim_same_image, tc)
 {
 	struct fi_reply rpl;
 	int svc1, svc2;
@@ -5285,7 +5285,7 @@ ATF_TC_BODY(jail_double_claim_same_nonce, tc)
 	ATF_REQUIRE(fi_jail_call(svc1, FI_OP_CLAIM_JAIL, 0,
 	    "fi_test_dbl", FI_JAIL_ALL, &rpl) == 0);
 
-	/* Re-claim via second instance (same nonce) */
+	/* Re-claim via second instance (same-image) */
 	ATF_REQUIRE(fi_jail_call(svc2, FI_OP_CLAIM_JAIL, 0,
 	    "fi_test_dbl", FI_JAIL_ALL, &rpl) == 0);
 
@@ -5321,7 +5321,7 @@ ATF_TC_BODY(jail_stress_claim_release, tc)
 
 	/*
 	 * Rapidly claim and release the same jail name while forked
-	 * children (foreign nonces) attempt to create that jail.
+	 * children (foreign images) attempt to create that jail.
 	 * This exercises the TOCTOU window between fi_jail_lock
 	 * release and fi_auth_lock acquire in fi_check_jail_common.
 	 * Any kernel panic here indicates a NOSLEEP violation or
@@ -5543,25 +5543,25 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, inherited_directory_authority);
 
 	ATF_TP_ADD_TC(tp, claim_and_query);
-	ATF_TP_ADD_TC(tp, claim_allows_same_nonce);
+	ATF_TP_ADD_TC(tp, claim_allows_same_image);
 	ATF_TP_ADD_TC(tp, claim_blocks_stat);
 	ATF_TP_ADD_TC(tp, claim_blocks_unlink);
 	ATF_TP_ADD_TC(tp, release_allows_access);
 	ATF_TP_ADD_TC(tp, close_releases_claims);
-	ATF_TP_ADD_TC(tp, double_claim_same_nonce);
-	ATF_TP_ADD_TC(tp, child_reclaim_same_nonce);
+	ATF_TP_ADD_TC(tp, double_claim_same_image);
+	ATF_TP_ADD_TC(tp, child_reclaim_same_image);
 	ATF_TP_ADD_TC(tp, claim_pipe_fails);
-	ATF_TP_ADD_TC(tp, same_nonce_can_open);
+	ATF_TP_ADD_TC(tp, same_image_can_open);
 	ATF_TP_ADD_TC(tp, query_unclaimed);
 	ATF_TP_ADD_TC(tp, release_unclaimed);
 	ATF_TP_ADD_TC(tp, query_after_release);
 	ATF_TP_ADD_TC(tp, claim_multiple_files);
 	ATF_TP_ADD_TC(tp, unix_socket_claim_blocks_connect);
 
-	/* Cross-nonce enforcement (table-driven) */
-	ATF_TP_ADD_TC(tp, cross_nonce_read_blocked);
-	ATF_TP_ADD_TC(tp, cross_nonce_metadata_blocked);
-	ATF_TP_ADD_TC(tp, cross_nonce_lifecycle_blocked);
+	/* Cross-image enforcement (table-driven) */
+	ATF_TP_ADD_TC(tp, cross_image_read_blocked);
+	ATF_TP_ADD_TC(tp, cross_image_metadata_blocked);
+	ATF_TP_ADD_TC(tp, cross_image_lifecycle_blocked);
 
 	/* Directory isolation */
 	ATF_TP_ADD_TC(tp, dir_claim_content_scope);
@@ -5634,14 +5634,14 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_byte_order_port_256);
 	ATF_TP_ADD_TC(tp, token_stat_only_denies_read);
 	ATF_TP_ADD_TC(tp, mint_rejects_invalid_actions);
-	ATF_TP_ADD_TC(tp, token_two_nonces_authorize);
+	ATF_TP_ADD_TC(tp, token_two_images_authorize);
 	ATF_TP_ADD_TC(tp, net_token_range_bind_inside_outside);
 	ATF_TP_ADD_TC(tp, dir_token_create_no_delete);
 	ATF_TP_ADD_TC(tp, token_write_denies_exec);
 	ATF_TP_ADD_TC(tp, token_read_denies_exec);
 	ATF_TP_ADD_TC(tp, dir_token_lookup_no_create);
 	ATF_TP_ADD_TC(tp, token_uipc_connect);
-	ATF_TP_ADD_TC(tp, net_same_nonce_overlap_no_conflict);
+	ATF_TP_ADD_TC(tp, net_same_image_overlap_no_conflict);
 	ATF_TP_ADD_TC(tp, net_cidr_token_inside_outside);
 	ATF_TP_ADD_TC(tp, rename_requires_both_dirs);
 
@@ -5657,7 +5657,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jail_token_create_grants_access);
 	ATF_TP_ADD_TC(tp, jail_token_wrong_action_denied);
 	ATF_TP_ADD_TC(tp, jail_claim_invalid_request);
-	ATF_TP_ADD_TC(tp, jail_double_claim_same_nonce);
+	ATF_TP_ADD_TC(tp, jail_double_claim_same_image);
 	ATF_TP_ADD_TC(tp, jail_stress_claim_release);
 
 	return (atf_no_error());

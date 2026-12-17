@@ -68,8 +68,8 @@ void bsdfilesystem_crash_test_request(void);
  * cannot replace that binding or authorize a user merely by software identity. */
 struct tzfs_actor {
 	struct cap_authority_stamp authority;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
+	uint64_t uniqueid;	/* the sender's (audit_token(3)) */
+	uint64_t imageid;
 	bool valid;
 };
 
@@ -2135,14 +2135,14 @@ tzfs_request(struct tzfs_conn *conn, struct tzfs_msg *m)
 			rp.status = EACCES;
 			goto reply;
 		}
-		if (m->process != NULL && m->process->identity != 0 &&
-		    sender->nonce != 0 && m->authority != NULL &&
+		if (m->process != NULL && m->process->uniqueid != 0 &&
+		    sender->imageid != 0 && m->authority != NULL &&
 		    m->authority->valid == 1 && m->authority->issuer != 0 &&
 		    m->authority->identity != 0 && m->authority->generation != 0 &&
 		    m->authority->kind == CAP_AUTH_MANAGED && m->authority->reserved == 0) {
 			conn->actor.authority = *m->authority;
-			conn->actor.process_identity = m->process->identity;
-			conn->actor.execution_nonce = sender->nonce;
+			conn->actor.uniqueid = m->process->uniqueid;
+			conn->actor.imageid = sender->imageid;
 			conn->actor.valid = true;
 		}
 		/* Software attribution is not storage authority. Capability-channel

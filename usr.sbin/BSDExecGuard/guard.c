@@ -36,8 +36,8 @@
  * Registration (normative rules of 4.11): the token is checked with
  * TOKEN_INFO before it is kept; it must have been minted by the very
  * process image that sends Register (the kernel stamps every channel
- * message with its sender's identity nonce, the token records its owner's
- * at the mint).  One registration per label: a second replaces the first.
+ * message with its sender's image id, the token records its owner's at the
+ * mint; audit_token(3)).  One registration per label: a second replaces the first.
  * A registration ends with its session.
  */
 
@@ -257,10 +257,9 @@ eg_guard_wait_registrations(struct eg_guard *g, size_t n)
 
 /*
  * Is this Register sent by the image that minted the token?  The kernel
- * stamps the message's sender with its per-exec identity nonce, the token
- * its owner's at the mint (dti_owner_nonce).  The kernel audit token will
- * replace the nonce (owner decision 2026-11-25): this is the one place
- * that compares them.
+ * stamps the message's sender with its image id, the token its owner's at
+ * the mint (dti_owner_imageid), both the audit token's (audit_token(3)).
+ * A kernel credential's image id, 0, matches nothing.
  */
 static bool
 eg_owner_matches(struct fidl_bsd_request *request,
@@ -271,8 +270,8 @@ eg_owner_matches(struct fidl_bsd_request *request,
 
 	msg = fidl_bsd_request_native(request);
 	snd = msg != NULL ? channel_message_sender(msg) : NULL;
-	return (snd != NULL && snd->nonce != 0 && ti->dti_owner_nonce != 0 &&
-	    snd->nonce == ti->dti_owner_nonce);
+	return (snd != NULL && snd->imageid != 0 &&
+	    snd->imageid == ti->dti_owner_imageid);
 }
 
 static void

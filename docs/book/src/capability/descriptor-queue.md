@@ -216,12 +216,12 @@ Enforced by the kernel, not by controller policy. Each has tests (section
 | I1 | A controller acts only on objects minted on its own queue. |
 | I2 | A served object conveys no authority over any real object. Presenting an identity is not holding it. |
 | I3 | **No credential or authority change from anything served.** `MINT`/`SETIDENT` reject `S_ISUID`/`S_ISGID`; a served image never matches pinned software authority and never becomes an attributed image. |
-| I4 | **Exec is a new principal.** The identity nonce rotates on every exec, served or real: the core calls `is_mac(RELABEL)` for either backend where `mac_vnode_execve_relabel` runs today (`kern_exec.c:1028-1040`), and mac_capability's `execve_relabel` hook — implemented for both the vnode and the `mac_file_*` entry points — does the rotation (D77). Nothing moves into the core. |
+| I4 | **Exec is a new principal.** Every successful exec, served or real, installs a credential of its own with a new image id (`cr_imageid`, audit_token(3)), assigned by exec itself in `do_execve()` (since identity slice T1; before it, mac_capability's `execve_relabel` hook rotated a credential nonce, D77). Nothing moves into the core. |
 | I5 | **An attached process cannot gain credential, authority or namespace by any kernel path while attached — and nothing detaches it.** (Userland elevation paths such as BSDAuth are refused where they land in `proc_set_cred`; beyond that they are the plane rule of 11.6 step 4.) (a) exec: `imgp->credential_setid` is forced false, as the kernel already does for `P_TRACED` and capability mode (`kern_exec.c:717-723`); `authority_setid` is forced false; an image for which `mac_vnode_execve_will_transition` is true is refused `EACCES` between `kern_exec.c:710` and `:800`, before `exec_new_vmspace`, so the old image continues (`will_relabel` is not part of the predicate: `mac_capability` relabels every exec); the `#!` loop re-evaluates per interpreter. (b) non-exec: `setcred(2)`, `NODE_OP_SET_CRED`, BSDAuth elevation and `jail_attach(2)` targeting an attached process are refused `EPERM`; the `setuid` family keeps today's rules (an unprivileged member cannot raise). (c) attachment does **not** reduce privilege a process already had. |
 | I6 | **Served objects flow only inside the attachment.** A served fd may be installed in a process only if that process is attached to the object's queue, or is the minting controller: enforced at `SCM_RIGHTS` externalize, at `mac_capability` channel-message and `CALL`-reply fd installation (`mac_capability_dev.c:867-888`, `:1558-1636`), and at `MINT`. Until stage 1c exists, minted fds are `CAP_XFER_NONE` and leave the controller only by inheritance (test-only delivery). |
 | I7 | **Kernel-origin lookups never receive a served object.** Only a lookup whose `NDINIT` carries `NI_DQ_FD_OK` — set by the user-origin syscall entry (`kern_openat`, `do_execve` for `args->fname`, the `*at` family, the Linux wrappers) and never by `__elfN(load_interp_file)`, `linker_load_file`, coredump, ktrace, acct, firmware, nfsd — may receive `FD`; others receive `PASS` or errno. Kernel-origin `socreate` callers are never consulted and get real sockets. |
 | I8 | **Capsicum is enforced by the kernel on what the controller returns.** Rights, `CAP_LOOKUP`, `UF_LOOKUP_CAPMODE` and `ENOTCAPABLE` for `..`/absolute are decided before any event is posted; a `RESOLVE FD` is installed with rights = start-dirfd caps ∩ `dp_rights` (ioctl and fcntl limits likewise), as `openat` does with `ni_filecaps` (`vfs_syscalls.c:1199-1207`); under `BENEATH`, `STRICTREL` or `RINROOT` the returned normalized `di_path` must extend the start's normalized `di_path` at a component boundary, else `ENOTCAPABLE`. Guarantee, stated honestly: the controller cannot be made to return an object *it labels* as outside the start; the kernel cannot verify bytes. |
-| I9 | **Every served operation is observable as served**, through the `mac_file_*` hooks and OES events carrying the controller nonce and object id; observation is a capability, not a uid; observers see metadata unless granted data. |
+| I9 | **Every served operation is observable as served**, through the `mac_file_*` hooks and OES events carrying the controller's image id and object id; observation is a capability, not a uid; observers see metadata unless granted data. |
 | I10 | **Fail closed on revoke and queue close.** Operations fail `EIO`/`ECONNRESET`; cached pages are unmapped and dropped (`vm_object_page_remove` with `pmap_remove_all`); delivered-but-unread socket data is flushed (`sbflush`); waiters wake with an error; pending async page operations complete with error; knotes are cleared. Excepted and documented: bytes already copied into the requester's memory, including `MAP_PRIVATE` copy-on-write pages; pages already queued by `sendfile` into a socket buffer; I/O already handed to hardware. |
 | I11 | **The kernel never waits on a controller where it cannot be interrupted or must not sleep**: not under `exit1`, `fo_close`, `pgo_dealloc`, the page daemon or laundry, `vm_object_terminate`. Those post and continue; the queue owns the result. |
 | I12 | A waiting requester is bounded: signals interrupt syscall waits (`PCATCH`); page-fault waits break only on `SIGKILL`, `P_WEXIT` or the deadline (an interrupted fault would be `SIGBUS`, `vm_fault.c:1491-1505`); `SIGKILL` and `P_WEXIT` always break every wait (dq tests them in its own sleep loop; `cursig` ignores `P_WEXIT`); the deadline (`kern.dq.default_deadline_ms`, 30000, per-object override, `0` = none, explicit) turns a wait into `EIO`. |
@@ -274,7 +274,7 @@ Not changed in stage 0, by decision: `kern_lockf.c` (D14), `struct pwd`
 | `sys/kern/kern_exec.c` | I5(a) evaluated between `:710` and `:800`; `P2_DQ_EXECED` |
 | `sys/dev/mac_capability/mac_capability_dev.c` | caller trailer carries `attached` (11.6) |
 | `sys/dev/dq/dq_file.c` (`fo_flags`), `mac_vfs.c` (`mac_vnode_prepare_mmap`, `mac_mmap_image_close`) | dq fileops carry `DFLAG_PRIVWRITE` (the `vm_mmap.c:470` test is flag-based since stage 0, D65); NULL-vnode no-op in the two MAC helpers |
-| `sys/security/oes/*` | file-level events, presented flag, controller nonce and object id, `NOTIFY_DQ_REPLY` |
+| `sys/security/oes/*` | file-level events, presented flag, controller image id and object id, `NOTIFY_DQ_REPLY` |
 | `sys/dev/mac_capability/mac_capability_isolation.c`, `sys/security/mac_abac/*` | implement the `mac_file_*` hooks for `DTYPE_DQ` files |
 | `sys/fs/fdescfs/fdesc_vnops.c` | `readlink` via `fo_fill_kinfo`; `/dev/fd/N/child` on a served `N` is `ENOTDIR` (documented) |
 | `sys/compat/linprocfs/linprocfs.c` | fd links via `fo_fill_kinfo`, maps via `pgo_kinfo` |
@@ -294,7 +294,7 @@ log), `sys/sys/protosw.h` (`PR_OPAQUEPCB` = 0x200), `sys/kern/sys_socket.c`
 
 `sys/dev/dq/dq_exec.c` (the dq image backend),
 `sys/dev/mac_capability/mac_capability_label.c` and
-`mac_capability_authority.c` (nonce rotation through the image-level hook;
+`mac_capability_authority.c` (a new image id at every exec, audit_token(3);
 authority never matches a served image), `sys/security/mac_veriexec/*`
 (served images denied under enforcement), the `p_textvp` consumers
 audited in stage 0 (section 13).
@@ -446,8 +446,9 @@ struct image_source_ops {
 `is_mac_transition` carries the five phases the exec core runs today
 (`execve_will_transition`, `will_relabel`, `check_exec`, `transition`,
 `relabel`); the vnode backend calls the vnode hooks, the dq backend calls
-`mac_file_*` equivalents. Nonce rotation stays where it is, in
-mac_capability's `execve_relabel` hook, which the policy implements for
+`mac_file_*` equivalents. (The image id is assigned by exec itself since
+identity slice T1; before it, nonce rotation stayed in
+mac_capability's `execve_relabel` hook, which the policy implemented for
 both the vnode and the `mac_file_*` entry points; nothing moves into the
 core (I4, D77). `struct proc` gains `p_image {kind, vp, fp, path}`;
 `p_textvp` stays valid for vnode images; the 20 `p_textvp` consumers
@@ -524,7 +525,7 @@ code and six to record; all are adopted.
 2. **Authority.** The dq `is_authority(EXEC)` calls
    `cap_authority_exec(p, NULL, NULL)`: besides matching pinned vnodes,
    that function invalidates a held authority with `nexec > 0`, bumps the
-   generation and resets `p_cap_execution`; a no-op would let a process
+   generation and clears the stripped state; a no-op would let a process
    keep pinned software authority across a served exec (I3, I5). Only
    `prepare` is skipped for dq.
 3. **Construction state.** `imgp->is_ops != NULL` (set only after
@@ -563,9 +564,10 @@ code and six to record; all are adopted.
    crdup'd copy would otherwise carry the previous image's identity as
    valid) and `mpo_file_check_exec` denies under enforce (D28); the
    fingerprint path stays vnode-only and is never handed a NULL vnode.
-7. **Nonce rotation** stays in mac_capability's relabel hooks (6.2 text
-   corrected); `relabelcred` is allocated only when a policy answers
-   `will_relabel`, as today.
+7. **Nonce rotation** stayed in mac_capability's relabel hooks (6.2 text
+   corrected) until identity slice T1, which made exec assign the image id
+   itself and give every exec a private credential; a policy's relabel
+   (OES's exec path) refreshes label state in that credential.
 8. Lock preconditions per op, asserted by the MAC entry points: `is_check`,
    `is_read` (`IO_NODELOCKED`), every `is_mac` phase, `is_authority(PREPARE)`,
    `is_install`, `is_accessed` run with the image locked; `TRANSITION` and
@@ -1027,7 +1029,7 @@ struct dq_event {
 	struct dq_caller {     /* from the requesting process, never curthread */
 		pid_t dc_pid, dc_ppid; lwpid_t dc_tid;
 		uid_t dc_uid, dc_euid; gid_t dc_gid, dc_egid;
-		uint64_t dc_nonce; uint32_t dc_jid;
+		uint64_t dc_imageid; uint32_t dc_jid;
 		uint32_t dc_flags; /* DQ_CALLER_F_KERNEL: pager/aio/sendfile completion */
 	} de_caller;
 	struct dq_timespec de_time;   /* CLOCK_MONOTONIC */
@@ -1099,7 +1101,7 @@ full queue fails the requester's operation with `EIO`, counts a drop, and
 leaves a `de_seq` gap — never silent, never defaulted);
 `kern.dq.max_inflight_per_object` (64; beyond it requesters wait for a
 slot rather than overflow the queue); `kern.dq.max_inflight_per_requester`
-(per nonce, default 256, below the depth: one requester cannot exhaust the
+(per image id, default 256, below the depth: one requester cannot exhaust the
 queue for another, D60); `kern.dq.max_inflight_bytes` (per queue, default
 64 MiB, pending `WRITE_ASYNC` data charged to the dirtying requester's
 `racct` and `swap_reserve_by_cred`; a fault at the bound blocks,
@@ -1437,7 +1439,7 @@ Therefore the **agent consumer** (20.1) is, in order (D58-D62):
    byte bound for pending served writes, charged to the requester's
    `racct`/`swap_reserve_by_cred` at dirtying time (dirty served pages
    cannot be swapped), with the fault blocking, deadline-bounded, at the
-   bound; and a per-requester (per-nonce) in-flight event quota below the
+   bound; and a per-requester (per-image-id) in-flight event quota below the
    queue depth so one requester cannot cause `EIO` for another (D59, D60).
 
 With that, what the attachment adds over the jail alone is the thing
@@ -1511,8 +1513,8 @@ exec); `is_path` is the presented path; `is_nosuid` is true (I3);
 `mac_file_check_exec` and `mac_file_execve_relabel`, which every policy
 that implements the vnode equivalent (OES `AUTH_EXEC`, veriexec, mac_abac,
 isolation, capprotect) implements too — veriexec treats a served image as
-unverified and denies under enforcement (D28). Nonce rotation runs in the
-core (I4). `p_image = {DQ, fp}`; `p_textvp = NULL` with the stage-0
+unverified and denies under enforcement (D28). A new image id comes with every
+exec (I4). `p_image = {DQ, fp}`; `p_textvp = NULL` with the stage-0
 fallbacks in place. Software authority never matches a served image
 (`cap_authority_exec_prepare` skipped; `authority_setid` false).
 
@@ -1531,9 +1533,9 @@ the same backend; of a real file, the same predicate.
   (they keep using vnode hooks for vnodes, so nothing is evaluated twice).
 - **OES.** New events `OES_EVENT_AUTH/NOTIFY_FILE_{OPEN,READ,WRITE,STAT,
   SETATTR,FSYNC,LOCK,IOCTL,MMAP,CLOSE,EXEC,CHDIR,CHROOT}` with a file
-  object carrying `OES_FILE_META_PRESENTED`, the controller nonce and the
+  object carrying `OES_FILE_META_PRESENTED`, the controller's image id and the
   object id; plus `OES_EVENT_NOTIFY_DQ_REPLY` `(op, object, controller
-  nonce, errno, byte count)` for every controller reply — a count, never
+  image id, errno, byte count)` for every controller reply — a count, never
   content (D41) — so audit can reconstruct what was served. OES socket
   events on served sockets carry `OES_SOCK_META_PRESENTED`.
 - **Observer capability** (7.2) for `procstat`, `sockstat`, and
@@ -1655,12 +1657,12 @@ exact-match form, so a name also grants the subtree under it;
 |---|---|
 | stage 0 | full kyua suite unchanged plane-on; per-fileop unit tests on vnode, pipe, socket, shm, `O_PATH`, **FIFO, pts master, tty, DRM fd** (identical results and errnos to a pre-stage-0 kernel, recorded as fixtures); `fsync(fifo)` under INVARIANTS does not panic; `F_ISUNIONSTACK` on a unionfs mount; image source: full exec suite, setuid, `ETXTBSY`, coredump, `procstat -b`, stack growth, `aio_read` into an ungrown stack page; `mac_test_hooks` sees each new hook; channel fd transfer calls `mac_file_check_receive` |
 | I3 | `MINT` set-id → `EINVAL`; served `04755` image → euid unchanged |
-| I4 | `IDENTITY_OP_SELF` nonce differs across served and real exec |
+| I4 | the image id (`ki_imageid`) differs across served and real exec |
 | I5 | set-id real image exec'd under attachment runs with unchanged uid; attributed real image exec'd under attachment has no attributes (switchboard resolve denied); `will_transition` image → `EACCES`, process continues, still attached; truncated `04755` image → `ENOEXEC`, still attached; `#!` chain re-evaluated; `setcred`, `NODE_OP_SET_CRED`, `jail_attach` on attached → `EPERM`; root launcher's root child stays root (documented) |
 | I6 | `SCM_RIGHTS` to an unattached process refused; served fd on a `mac_capability` channel message to an unattached peer refused; `CALL`-reply fd refused; stage 1a/1b minted fd `CAP_XFER_NONE`; controller holds its own objects |
 | I7 | `execve` of a served image works (user-origin); interpreter lookup never gets `FD` (KASSERT under INVARIANTS); `kldload`/coredump/ktrace through a served root → defined errno, no `FD`; Linux-ABI `open` of a served path works; kernel-origin `socreate` (NFS mount) never consulted |
 | I8 | `openat(limited_dirfd)` → installed rights = caps ∩ `dp_rights`, ioctl/fcntl limits propagated; `cap_rights_limit(dirfd, -CAP_LOOKUP)` → `ENOTCAPABLE` with no event; capability mode absolute path → `ENOTCAPABLE` with no event; `BENEATH` reply `/a` vs `/ab`, `/a/../x` → `ENOTCAPABLE`; `RINROOT` post-check; `O_NAMEDATTR` refused |
-| I9 | every op has a hook call and an OES event with presented flag and nonce; `require_auth_clients=1` denies served exec without a client; `NOTIFY_DQ_REPLY` has a count only; observer without `DQ_OBS_F_DATA` sees lengths, not bytes; `dq.observe` lists objects; uid-0 shell without the capability sees nothing |
+| I9 | every op has a hook call and an OES event with presented flag and controller image id; `require_auth_clients=1` denies served exec without a client; `NOTIFY_DQ_REPLY` has a count only; observer without `DQ_OBS_F_DATA` sees lengths, not bytes; `dq.observe` lists objects; uid-0 shell without the capability sees nothing |
 | I10 | `MAP_SHARED` after `REVOKE` → `SIGBUS`; `MAP_PRIVATE` written copy survives (documented); fork child's mapping → `SIGBUS`; `DELIVER`+`MSG_PEEK`+`RESET` → `ECONNRESET`, not data; aio/sendfile across `REVOKE` → `EIO`, KASAN clean; knote across close; `INVALIDATE` observed through an existing mapping without `munmap` |
 | I11 | slow controller: `exit` completes, laundry thread not blocked, `munmap` returns |
 | I12 | deadline → `EIO`; `SIGKILL` breaks every wait; fault on a served mapping during `SIGCHLD`/`SIGALRM` → no `SIGBUS` |
@@ -1998,7 +2000,7 @@ system call.
     "Can't check, don't mute"), so a self-muted client occasionally receives
     its own events (a `NOTIFY_DQ_REPLY` reached the controller that way).
     `oes_client_is_muted_by_token()` could decide from the captured
-    pid/genid without the lock; that changes OES mute semantics and is an
+    pid/uniqueid without the lock; that changes OES mute semantics and is an
     OES change, recorded here for its owner.
 
 11. A sloppy racct resource (`RACCT_DQPEND`) for pending served writes, so

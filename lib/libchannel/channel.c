@@ -1616,9 +1616,9 @@ retry:
 			channel->receive_version = 4;
 			message->has_fd_info = true;
 			receive = described.v3.message;
-			process.identity = described.v3.process.identity;
-			process.responsible_identity =
-			    described.v3.process.responsible_identity;
+			process.uniqueid = described.v3.process.uniqueid;
+			process.responsible_uniqueid =
+			    described.v3.process.responsible_uniqueid;
 			process.pid = described.v3.process.pid;
 			process.responsible_pid =
 			    described.v3.process.responsible_pid;
@@ -1635,8 +1635,8 @@ retry:
 		current.message = receive;
 		if (ioctl(channel->fd, MAC_CAPABILITY_RECVMSG_V3, &current) == 0) {
 			receive = current.message;
-			process.identity = current.process.identity;
-			process.responsible_identity = current.process.responsible_identity;
+			process.uniqueid = current.process.uniqueid;
+			process.responsible_uniqueid = current.process.responsible_uniqueid;
 			process.pid = current.process.pid;
 			process.responsible_pid = current.process.responsible_pid;
 			authority = current.authority;
@@ -1651,8 +1651,8 @@ retry:
 		extended.message = receive;
 		if (ioctl(channel->fd, MAC_CAPABILITY_RECVMSG_V2, &extended) == 0) {
 			receive = extended.message;
-			process.identity = extended.process.identity;
-			process.responsible_identity = extended.process.responsible_identity;
+			process.uniqueid = extended.process.uniqueid;
+			process.responsible_uniqueid = extended.process.responsible_uniqueid;
 			process.pid = extended.process.pid;
 			process.responsible_pid = extended.process.responsible_pid;
 		} else if (errno == ENOTTY || errno == ENOTCAPABLE) {
@@ -1702,7 +1702,7 @@ retry:
 	message->sender.uid = receive.trailer.uid;
 	message->sender.gid = receive.trailer.gid;
 	message->sender.prison_id = receive.trailer.prison_id;
-	message->sender.nonce = receive.trailer.nonce;
+	message->sender.imageid = receive.trailer.imageid;
 	message->sender.abi = receive.trailer.abi;
 	return (message);
 }
@@ -2031,7 +2031,7 @@ channel_message_sender(const struct channel_message *message)
 const struct channel_process_identity *
 channel_message_process(const struct channel_message *message)
 {
-	if (message == NULL || message->process.identity == 0)
+	if (message == NULL || message->process.uniqueid == 0)
 		return (NULL);
 	return (&message->process);
 }
@@ -2601,9 +2601,9 @@ channel_call_complete(struct channel *channel, struct channel_request *request,
 		channel->rx_drained =
 		    (receive->flags & MAC_CAPABILITY_RECV_F_STATUS) &&
 		    (receive->flags & MAC_CAPABILITY_RECV_F_EMPTY);
-		message->process.identity = args->v3.process.identity;
-		message->process.responsible_identity =
-		    args->v3.process.responsible_identity;
+		message->process.uniqueid = args->v3.process.uniqueid;
+		message->process.responsible_uniqueid =
+		    args->v3.process.responsible_uniqueid;
 		message->process.pid = args->v3.process.pid;
 		message->process.responsible_pid =
 		    args->v3.process.responsible_pid;
@@ -2624,7 +2624,7 @@ channel_call_complete(struct channel *channel, struct channel_request *request,
 		message->sender.uid = receive->trailer.uid;
 		message->sender.gid = receive->trailer.gid;
 		message->sender.prison_id = receive->trailer.prison_id;
-		message->sender.nonce = receive->trailer.nonce;
+		message->sender.imageid = receive->trailer.imageid;
 		message->sender.abi = receive->trailer.abi;
 		LIBCHANNEL_PROBE_RECEIVE(message->kind, message->token,
 		    message->length, message->nfds);

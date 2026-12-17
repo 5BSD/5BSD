@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 9, 2026
+.Dd December 15, 2026
 .Dt SWITCHBOARD 8
 .Os
 .Sh NAME
@@ -237,9 +237,9 @@ Delegated capprotect service instance.
 uses this to apply an integrity shield at startup and retains it because
 closing the descriptor would revoke the shield.
 Required.
-.It identity (fd 7)
-Delegated identity service instance, for on-demand attribution.
-Optional.
+.It fd 7
+Unused; it held the identity service instance, which is retired
+.Pq the audit token identifies a process, see Xr audit_token 3 .
 .It authority (fd 8)
 PID 1's authority issuer, named by
 .Ev SWITCHBOARD_AUTHORITY_FD .
@@ -1112,7 +1112,7 @@ The manager checks the registry owner's numeric UID before launching user units.
 The retired BIP session-policy file is no longer installed or loaded.
 BIP user-session issuance requests are unsupported.
 .Sh SIGNALS
-PID-based signals from foreign program nonces are denied by capprotect.
+PID-based signals from other processes are denied by capprotect.
 The signals below remain available to
 .Xr capsule 8
 through its exclusive process descriptor and

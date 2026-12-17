@@ -225,8 +225,8 @@ void mac_proc_notify_exec_complete(struct proc *p);
 - Policies can safely allocate memory, perform lookups, update hash
   tables, or log.
 - The process is fully transitioned: new credential, new VM space, new
-  signal disposition. The nonce has already rotated (via
-  `execve_transition`).
+  signal disposition. The new image id (`cr_imageid`) is already in the
+  installed credential.
 
 ---
 

@@ -60,7 +60,7 @@ provider capsule {
 	probe ipc__recv(uint32_t op);
 	probe ipc__reply(uint32_t op, int status);
 	probe ipc__dispatch__done(uint32_t op, int status, uint64_t duration_ns);
-	probe ipc__nonce__mismatch(uint64_t got, uint64_t expected);
+	probe ipc__imageid__mismatch(uint64_t got, uint64_t expected);
 
 	/* Bootstrap — switchboard lifecycle from capsule's perspective */
 	probe bootstrap__start(pid_t pid);
