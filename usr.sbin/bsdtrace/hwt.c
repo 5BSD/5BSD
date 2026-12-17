@@ -428,23 +428,8 @@ hwt_ctx_set_config(struct hwt_ctx *ctx, bool pause_on_mmap)
 	}
 
 	if (strcmp(ctx->backend_name, "pt") == 0) {
-		if (pause_on_mmap) {
-			struct hwt_pause_mode mode;
-
-			memset(&mode, 0, sizeof(mode));
-			mode.version = HWT_PAUSE_MODE_VERSION;
-			if (ioctl(ctx->ctx_fd, HWT_IOC_PAUSE_PRECISE, &mode) != 0) {
-				warn("cannot enable precise mmap pauses");
-				return (-1);
-			}
-			if (mode.version != HWT_PAUSE_MODE_VERSION ||
-			    mode.reserved != HWT_PAUSE_MODE_READY) {
-				warnx("kernel lacks precise mmap pause support");
-				errno = EOPNOTSUPP;
-				return (-1);
-			}
-			ctx->precise_pause = true;
-		}
+		if (pause_on_mmap && hwt_ctx_enable_precise_pause(ctx) != 0)
+			return (-1);
 		return (hwt_ctx_set_config_on_fd(ctx, ctx->ctx_fd,
 		    pause_on_mmap));
 	}
@@ -646,23 +631,6 @@ hwt_ctx_wakeup(struct hwt_ctx *ctx)
 	return (error);
 }
 
-int
-hwt_ctx_ack_record(struct hwt_ctx *ctx, const struct bsdtrace_record *record)
-{
-	struct hwt_pause_ack ack;
-
-	if (!ctx->precise_pause || record->pause_token == 0)
-		return (0);
-	memset(&ack, 0, sizeof(ack));
-	ack.token = record->pause_token;
-	ack.thread_id = record->pause_thread_id;
-	if (ioctl(ctx->ctx_fd, HWT_IOC_PAUSE_ACK, &ack) == 0 ||
-	    errno == ESTALE)
-		return (0);
-	warn("failed to acknowledge mmap pause for thread %d", ack.thread_id);
-	ctx->capture_failed = true;
-	return (-1);
-}
 
 /* ------------------------------------------------------------------ */
 /* Buffer mmap                                                         */

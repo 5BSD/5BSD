@@ -299,6 +299,7 @@ int	 hwt_ctx_set_config(struct hwt_ctx *ctx, bool pause_on_mmap);
 int	 hwt_ctx_start(struct hwt_ctx *ctx);
 int	 hwt_ctx_stop(struct hwt_ctx *ctx);
 int	 hwt_ctx_check_status(struct hwt_ctx *ctx);
+int	 hwt_ctx_enable_precise_pause(struct hwt_ctx *ctx);
 int	 hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	    struct bsdtrace_record *records, int maxrecords,
 	    bool wait, int *nout);
