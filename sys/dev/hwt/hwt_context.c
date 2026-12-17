@@ -102,6 +102,7 @@ hwt_ctx_alloc(struct hwt_context **ctx0)
 	TAILQ_INIT(&ctx->records);
 	TAILQ_INIT(&ctx->threads);
 	TAILQ_INIT(&ctx->cpus);
+	mtx_init(&ctx->control_mtx, "hwt control", NULL, MTX_DEF);
 	mtx_init(&ctx->mtx, "ctx", NULL, MTX_SPIN);
 	mtx_init(&ctx->rec_mtx, "ctx_rec", NULL, MTX_DEF);
 	refcount_init(&ctx->refcnt, 0);
@@ -112,6 +113,7 @@ hwt_ctx_alloc(struct hwt_context **ctx0)
 		printf("could not allocate ident bit str\n");
 		mtx_destroy(&ctx->rec_mtx);
 		mtx_destroy(&ctx->mtx);
+		mtx_destroy(&ctx->control_mtx);
 		free(ctx, M_HWT_CTX);
 		return (error);
 	}
@@ -199,6 +201,7 @@ hwt_ctx_free(struct hwt_context *ctx)
 		hwt_backend_put(ctx->hwt_backend);
 	mtx_destroy(&ctx->rec_mtx);
 	mtx_destroy(&ctx->mtx);
+	mtx_destroy(&ctx->control_mtx);
 	free(ctx, M_HWT_CTX);
 }
 

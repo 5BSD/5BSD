@@ -247,10 +247,11 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 	case HWT_IOC_START:
 		dprintf("%s: start tracing\n", __func__);
 
+		mtx_lock(&ctx->control_mtx);
 		HWT_CTX_LOCK(ctx);
-		if (ctx->state == CTX_STATE_RUNNING) {
-			/* Already running ? */
+		if (ctx->dying || ctx->state != CTX_STATE_STOPPED) {
 			HWT_CTX_UNLOCK(ctx);
+			mtx_unlock(&ctx->control_mtx);
 			return (ENXIO);
 		}
 		/* Zero denotes a thread with no successful enable. */
@@ -267,14 +268,21 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 			 * during hook invocation. See hwt_hook.c.
 			 */
 		}
+		mtx_unlock(&ctx->control_mtx);
 
 		break;
 
 	case HWT_IOC_STOP:
-		if (ctx->state == CTX_STATE_STOPPED)
+		mtx_lock(&ctx->control_mtx);
+		if (ctx->dying || ctx->state != CTX_STATE_RUNNING) {
+			mtx_unlock(&ctx->control_mtx);
 			return (ENXIO);
+		}
 		hwt_backend_stop(ctx);
+		HWT_CTX_LOCK(ctx);
 		ctx->state = CTX_STATE_STOPPED;
+		HWT_CTX_UNLOCK(ctx);
+		mtx_unlock(&ctx->control_mtx);
 		break;
 
 	case HWT_IOC_RECORD_GET:
@@ -285,14 +293,18 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 		break;
 
 	case HWT_IOC_SET_CONFIG:
-		if (ctx->state == CTX_STATE_RUNNING) {
+		mtx_lock(&ctx->control_mtx);
+		if (ctx->dying || ctx->state != CTX_STATE_STOPPED) {
+			mtx_unlock(&ctx->control_mtx);
 			return (ENXIO);
 		}
 		sconf = (struct hwt_set_config *)addr;
 		error = hwt_config_set(td, ctx, sconf);
-		if (error)
+		if (error == 0)
+			ctx->pause_on_mmap = sconf->pause_on_mmap ? 1 : 0;
+		mtx_unlock(&ctx->control_mtx);
+		if (error != 0)
 			return (error);
-		ctx->pause_on_mmap = sconf->pause_on_mmap ? 1 : 0;
 		break;
 
 	case HWT_IOC_WAKEUP:

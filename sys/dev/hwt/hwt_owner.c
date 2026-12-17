@@ -128,17 +128,13 @@ hwt_owner_shutdown(struct hwt_owner *ho)
 		if (ctx == NULL)
 			break;
 
-		/*
-		 * Mark the context stopped before removing from the hash.
-		 * Any hwt_switch_in that already holds a reference will
-		 * see state != CTX_STATE_RUNNING and bail out before
-		 * touching the backend.  This closes the TOCTOU window
-		 * where a hook could call pt_backend_configure on a
-		 * context whose save_area is about to be freed.
-		 */
+		/* Reject new control operations before removing the context. */
+		mtx_lock(&ctx->control_mtx);
+		ctx->dying = true;
 		HWT_CTX_LOCK(ctx);
-		ctx->state = 0;
+		ctx->state = CTX_STATE_STOPPED;
 		HWT_CTX_UNLOCK(ctx);
+		mtx_unlock(&ctx->control_mtx);
 
 		if (ctx->mode == HWT_MODE_THREAD)
 			hwt_contexthash_remove(ctx);

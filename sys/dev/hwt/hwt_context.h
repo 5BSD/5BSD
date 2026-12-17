@@ -70,6 +70,8 @@ struct hwt_context {
 	bool				backend_ref;
 	u_int				ready; /* Published after backend setup. */
 
+	struct mtx			control_mtx;
+	bool				dying; /* protected by control_mtx */
 	struct mtx			mtx;
 	struct mtx			rec_mtx;
 	enum hwt_ctx_state		state;
