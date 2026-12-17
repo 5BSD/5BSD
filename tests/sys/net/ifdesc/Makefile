@@ -12,6 +12,8 @@ ATF_TESTS_C+=	ifdesc_netlink_test
 # ID0-2 and ID0-10 read kernel state with a guest dtrace(1); dtrace, fbt,
 # sdt and systrace are in GENERIC (no module to preload).
 ATF_TESTS_C+=	ifdesc_dtrace_test
+# A held socket keeps its removed VNET and loaned interface alive.
+ATF_TESTS_C+=	vnet_lifetime_test
 
 LIBADD+=	jail
 
