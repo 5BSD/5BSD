@@ -596,6 +596,13 @@ in the existing log format.
 Samples include the counter ID for correlation.
 Records remain in file order: buffered samples can appear after metadata
 with newer timestamps.
+Mapping timestamps describe record emission, which can follow pathname lookup
+and a concurrent mapping change; sorting by timestamp alone does not establish
+an exact address-space history.
+Changes to executable protection through
+.Xr mprotect 2
+are not represented as mapping events, and anonymous or privately modified
+executable pages may not match a recorded file.
 A counter-exit record reports a counter value and must not be treated as
 an address-space exit.
 New captures request extended user mapping records, including the exclusive
