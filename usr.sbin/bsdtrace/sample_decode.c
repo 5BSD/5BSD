@@ -60,7 +60,11 @@ sample_source_decode(uint64_t data2, uint64_t data3, uint32_t caps,
  bool extended = (caps & CPUID_IBSID_ZEN4IBSEXTENSIONS) != 0;
  bool cache = false, locality = false;
  unsigned code = extended ? IBS_OP_DATA2_DATASRC(data2) : data2 & 7;
+ bool streaming = (caps & CPUID_IBSID_STRMSTANDRMTSOCKET) && store &&
+     (data2 & IBS_OP_DATA2_STRMST);
  if (!valid || !cpu->valid || (!load && !store)) return result;
+ /* A streaming store does not update any other Data2 fields. */
+ if (streaming) code = 0;
  result.erratum = cpu->family == 0x19 && cpu->model <= 0xf &&
      (data3 & (IBS_OP_DATA3_PREFETCH | IBS_OP_DATA3_NOMABALLOC));
  if (result.erratum) code = 0;
@@ -256,6 +260,9 @@ sample_memory(const uint64_t *v, uint32_t caps, bool caps_valid,
 	sample_boolean("load_resync", caps_valid && (caps & CPUID_IBSID_IBSOPDATA4) &&
 	    (v[PMC_MPIDX_OP_DATA4] & IBS_OP_DATA4_LDRESYNC),
 	    caps_valid && (caps & CPUID_IBSID_IBSOPDATA4) && load, json);
+	sample_boolean("streaming_store",
+	    (v[PMC_MPIDX_OP_DATA2] & IBS_OP_DATA2_STRMST) != 0,
+	    caps_valid && (caps & CPUID_IBSID_STRMSTANDRMTSOCKET) && store, json);
 	sample_address("data_address", v[PMC_MPIDX_OP_DC_LINADDR], linear, json);
 	sample_address("physical_address", v[PMC_MPIDX_OP_DC_PHYSADDR], physical, json);
 }

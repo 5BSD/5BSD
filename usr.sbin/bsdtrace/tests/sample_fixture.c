@@ -505,6 +505,20 @@ int main(int argc, char **argv)
   if (!strcmp(mode, "src-uc") || !strcmp(mode, "src-uc-io")) data3 |= IBS_OP_DATA3_UCMEMACCESS;
   if (!strcmp(mode, "src-uc-io")) data3 &= ~(IBS_OP_DATA3_DCMISS | IBS_OP_DATA3_L2MISS);
   if (!strcmp(mode, "src-store")) data3 = (data3 & ~IBS_OP_DATA3_LOAD) | IBS_OP_DATA3_STORE;
+  if (!strncmp(mode, "src-stream-", 11)) {
+   caps |= CPUID_IBSID_STRMSTANDRMTSOCKET;
+   data3 |= IBS_OP_DATA3_STORE;
+   if (!strcmp(mode, "src-stream-yes") || !strcmp(mode, "src-stream-uc"))
+    data2 |= IBS_OP_DATA2_STRMST;
+   if (!strcmp(mode, "src-stream-uc")) {
+    data3 |= IBS_OP_DATA3_UCMEMACCESS;
+    code = 7; /* Stale Data2 source bits must not turn UC into I/O. */
+   }
+   if (!strcmp(mode, "src-stream-unsupported")) {
+    caps &= ~CPUID_IBSID_STRMSTANDRMTSOCKET;
+    data2 |= IBS_OP_DATA2_STRMST;
+   }
+  }
   if (!strcmp(mode, "src-locked") || !strcmp(mode, "src-nonmemory-locked"))
    data3 |= IBS_OP_DATA3_LOCKEDOP;
   if (!strcmp(mode, "src-nonmemory-locked")) data3 &= ~IBS_OP_DATA3_LOAD;

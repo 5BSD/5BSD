@@ -534,6 +534,11 @@ reports a sampled locked memory operation when the hardware bit is set;
 otherwise it is unavailable, including for non-memory operations.
 Load-miss latency is only reported for load operations with the cache-miss bit;
 it is unavailable for stores and cache hits.
+On CPUs advertising the streaming-store extension,
+.Li streaming_store
+reports whether a sampled store is streaming.
+Other Data2 fields are not updated for a streaming store and are not used to
+infer its memory source.
 IBS Fetch decoding includes completion, instruction-cache and instruction-TLB
 status bits, and a physical address when the hardware marks it valid.
 Unavailable interpreted fields are JSON

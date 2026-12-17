@@ -807,6 +807,20 @@ amd_memory_source_body()
         atf_check -o match:"\"memory_source\":\"${pair#*:}\"" \
             bsdtrace sample-decode -f json input.pmc
     done
+    fixture src-stream-yes
+    atf_check -o match:'"streaming_store":true' -o match:'"memory_source":null' \
+        -o match:'"memory_remote":null' bsdtrace sample-decode -f json input.pmc
+    atf_check -o match:'streaming_store=yes' bsdtrace sample-decode input.pmc
+    fixture src-stream-no
+    atf_check -o match:'"streaming_store":false' -o match:'"memory_source":"dram"' \
+        bsdtrace sample-decode -f json input.pmc
+    fixture src-stream-uc
+    atf_check -o match:'"streaming_store":true' -o match:'"memory_source":"uncached"' \
+        bsdtrace sample-decode -f json input.pmc
+    for mode in src-stream-unsupported src-dram; do
+        fixture "$mode"
+        atf_check -o match:'"streaming_store":null' bsdtrace sample-decode -f json input.pmc
+    done
     fixture src-locked
     atf_check -o match:'"locked_op":true' bsdtrace sample-decode -f json input.pmc
     atf_check -o match:'locked_op=yes' bsdtrace sample-decode input.pmc
