@@ -46,6 +46,7 @@
 #define	HWT_IOC_WAKEUP		_IOW(HWT_MAGIC, 0x06, struct hwt_wakeup)
 #define	HWT_IOC_SVC_BUF		_IOW(HWT_MAGIC, 0x07, struct hwt_svc_buf)
 #define	HWT_IOC_STATUS		_IOR(HWT_MAGIC, 0x08, struct hwt_status)
+#define	HWT_IOC_RECORD_GET_V2	_IOW(HWT_MAGIC, 0x09, struct hwt_record_get_v2)
 
 #define	HWT_STATUS_VERSION	1
 
@@ -109,6 +110,18 @@ struct hwt_record_get {
 	struct hwt_record_user_entry	*records;
 	int				*nentries;
 	int             wait;
+} __aligned(16);
+
+/* Versioned record array; the original record ABI remains unchanged. */
+struct hwt_record_user_entry_v2 {
+	struct hwt_record_user_entry record;
+	uint64_t	reserved[2];
+} __aligned(16);
+
+struct hwt_record_get_v2 {
+	struct hwt_record_user_entry_v2 *records;
+	int				*nentries;
+	int				wait;
 } __aligned(16);
 
 struct hwt_bufptr_get {

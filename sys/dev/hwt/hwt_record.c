@@ -211,8 +211,7 @@ hwt_record_entry_free(struct hwt_record_entry *entry)
 
 static int
 hwt_record_grab(struct hwt_context *ctx,
-    struct hwt_record_user_entry *user_entry, int nitems_req, int wait,
-    int *count)
+    void *user_entries, size_t stride, int nitems_req, int wait, int *count)
 {
 	struct hwt_record_entry *entry;
 	int error, i;
@@ -257,7 +256,8 @@ hwt_record_grab(struct hwt_context *ctx,
 
 		if (entry == NULL)
 			break;
-		hwt_record_to_user(entry, &user_entry[i]);
+		hwt_record_to_user(entry, (struct hwt_record_user_entry *)
+		    ((char *)user_entries + (size_t)i * stride));
 		hwt_record_entry_free(entry);
 		entry = NULL;
 	}
@@ -305,8 +305,8 @@ hwt_record_send(struct hwt_context *ctx, struct hwt_record_get *record_get)
 	user_entry = malloc(sizeof(struct hwt_record_user_entry) * nitems_req,
 	    M_HWT_RECORD, M_WAITOK | M_ZERO);
 
-	error = hwt_record_grab(ctx, user_entry, nitems_req, record_get->wait,
-	    &i);
+	error = hwt_record_grab(ctx, user_entry, sizeof(*user_entry),
+	    nitems_req, record_get->wait, &i);
 	if (error == 0 && i > 0)
 		error = copyout(user_entry, record_get->records,
 		    sizeof(struct hwt_record_user_entry) * i);
@@ -316,6 +316,29 @@ hwt_record_send(struct hwt_context *ctx, struct hwt_record_get *record_get)
 
 	free(user_entry, M_HWT_RECORD);
 
+	return (error);
+}
+
+int
+hwt_record_send_v2(struct hwt_context *ctx, struct hwt_record_get_v2 *request)
+{
+	struct hwt_record_user_entry_v2 *entries;
+	int count, error, requested;
+
+	error = copyin(request->nentries, &requested, sizeof(requested));
+	if (error != 0)
+		return (error);
+	if (requested < 1 || requested > 1024)
+		return (ENXIO);
+	entries = malloc(sizeof(*entries) * requested, M_HWT_RECORD,
+	    M_WAITOK | M_ZERO);
+	error = hwt_record_grab(ctx, entries, sizeof(*entries), requested,
+	    request->wait, &count);
+	if (error == 0 && count > 0)
+		error = copyout(entries, request->records, sizeof(*entries) * count);
+	if (error == 0)
+		error = copyout(&count, request->nentries, sizeof(count));
+	free(entries, M_HWT_RECORD);
 	return (error);
 }
 

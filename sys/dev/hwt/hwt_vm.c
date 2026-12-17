@@ -316,6 +316,13 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 			return (error);
 		break;
 
+	case HWT_IOC_RECORD_GET_V2:
+		error = hwt_record_send_v2(ctx,
+		    (struct hwt_record_get_v2 *)addr);
+		if (error != 0)
+			return (error);
+		break;
+
 	case HWT_IOC_SET_CONFIG:
 		mtx_lock(&ctx->control_mtx);
 		if (ctx->dying ||

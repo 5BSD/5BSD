@@ -30,11 +30,14 @@
 #define _DEV_HWT_HWT_RECORD_H_
 
 struct hwt_record_get;
+struct hwt_record_get_v2;
 
 void hwt_record_load(void);
 void hwt_record_unload(void);
 
 int hwt_record_send(struct hwt_context *ctx, struct hwt_record_get *record_get);
+int hwt_record_send_v2(struct hwt_context *ctx,
+    struct hwt_record_get_v2 *record_get);
 struct hwt_record_entry *hwt_record_clone(struct hwt_record_entry *ent,
     int flags);
 void hwt_record_publish(struct hwt_context *ctx, struct hwt_record_entry *entry);
