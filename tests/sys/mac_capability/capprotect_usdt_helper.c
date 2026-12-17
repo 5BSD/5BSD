@@ -31,6 +31,7 @@
  *   pid               PID PID
  *   sigcount          SIGCOUNT N (SIGUSR1 deliveries counted so far)
  *   ticks             TICKS N (the number of cpusdt:::tick sites passed)
+ *   guarded           GUARDED N (the number of guarded sites executed)
  *   dof               DOF ADDR BASE: the address of this executable's DOF
  *                     (its read-only .SUNW_dof section) and
  *                     the executable's load base, as drti passes them to
@@ -97,6 +98,8 @@
 #else
 #define	CPUSDT_TICK(n)	((void)(n))
 #define	CPUSDT_READY()	do { } while (0)
+#define	CPUSDT_GUARDED(n)	((void)(n))
+#define	CPUSDT_GUARDED_ENABLED()	(0)
 #endif
 
 #define	FIXTURE_TIMEOUT	600
@@ -121,6 +124,7 @@ extern char **environ;
 static volatile uint64_t cp_canary __used = 0x5ec2e75ec2e75ec2ULL;
 static volatile sig_atomic_t cp_sigusr1;
 static int cp_ticks;
+static unsigned cp_guarded;
 static const char *cp_self;
 /* The shield descriptor of the process that applied it; -1 if none. */
 static int cp_shield_fd = -1;
@@ -292,6 +296,10 @@ read_command(char *buf, size_t len)
 		if (r > 0)
 			break;
 		CPUSDT_TICK(cp_ticks);
+		if (CPUSDT_GUARDED_ENABLED()) {
+			cp_guarded++;
+			CPUSDT_GUARDED(cp_ticks);
+		}
 		cp_ticks++;
 	}
 	n = 0;
@@ -745,6 +753,8 @@ handle(const char *cmd)
 		reply("EXEC %d\n", errno);
 	} else if (strcmp(cmd, "ticks") == 0)
 		reply("TICKS %d\n", cp_ticks);
+	else if (strcmp(cmd, "guarded") == 0)
+		reply("GUARDED %u\n", cp_guarded);
 	else if (strcmp(cmd, "dof") == 0)
 		report_dof();
 	else if (strcmp(cmd, "heapdof") == 0)

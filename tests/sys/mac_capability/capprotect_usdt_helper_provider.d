@@ -11,5 +11,6 @@
  */
 provider cpusdt {
 	probe tick(int);
+	probe guarded(int);
 	probe ready();
 };

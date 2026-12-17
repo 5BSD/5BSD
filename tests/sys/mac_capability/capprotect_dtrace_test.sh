@@ -194,6 +194,44 @@ usdt_exact_probe_cleanup()
 	pkill -f "$FIXTURE" 2>/dev/null || true
 }
 
+atf_test_case usdt_guarded_probe cleanup
+usdt_guarded_probe_head()
+{
+	atf_set "descr" "An enabled USDT probe activates its guarded call site"
+	common_head
+}
+guarded_check()
+{
+	cmd guarded
+	[ "$REPLY" = "GUARDED 0" ] || atf_fail "guard active before tracing: $REPLY"
+	# tick bounds the wait even if the guarded site never becomes enabled.
+	dtrace_bg "cpusdt$FXPID:::guarded { printf(\"GUARDED\\n\"); exit(0); } \
+	    cpusdt$FXPID:::tick { ticks++; } \
+	    cpusdt$FXPID:::tick /ticks >= 20/ { exit(0); }"
+	dtrace_wait
+	[ "$?" -eq 0 ] && grep -qx GUARDED dt.out ||
+	    atf_fail "guarded probe did not fire: $(cat dt.err | tr '\n' ' ')"
+}
+usdt_guarded_probe_body()
+{
+	require_dtrace
+	fixture_start plain
+	guarded_check
+	fixture_stop
+	# Capability-mode exec cannot self-register; exact matching must
+	# register both the probe and its enabled site without a ptrace grab.
+	fixture_start capmode
+	if listed 'cpusdt*:::tick' | grep -qx "cpusdt$FXPID"; then
+		atf_fail "capmode fixture registered itself"
+	fi
+	guarded_check
+	fixture_stop
+}
+usdt_guarded_probe_cleanup()
+{
+	pkill -f "$FIXTURE" 2>/dev/null || true
+}
+
 atf_test_case usdt_glob_provider cleanup
 usdt_glob_provider_head()
 {
@@ -997,6 +1035,7 @@ usdt_glob_later_dlopen_cleanup()
 atf_init_test_cases()
 {
 	atf_add_test_case usdt_exact_probe
+	atf_add_test_case usdt_guarded_probe
 	atf_add_test_case usdt_glob_provider
 	atf_add_test_case ustack_symbols
 	atf_add_test_case kernel_provider_predicate
