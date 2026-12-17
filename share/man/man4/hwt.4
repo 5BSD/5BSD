@@ -3,7 +3,7 @@
 .\"
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd July 12, 2025
+.Dd December 17, 2026
 .Dt HWT 4
 .Os
 .Sh NAME
@@ -80,6 +80,10 @@ Each CTX is then managed using its own dedicated character device found at
 .Pa "/dev/hwt_${ident}_${d}",
 where ident is a unique identification number of tracing context, d is either
 cpu_id (in HWT CPU mode) or process pid (in HWT Thread mode).
+.Pp
+Trace buffers are mapped read-only and shared.
+A mapping can outlive its tracing context; it retains the buffer contents
+until the mapping is removed and may consume memory or swap space.
 .Sh HOOKS
 During tracing of a target process, HWT records runtime events such as threads
 creation, exec and mmap system calls.

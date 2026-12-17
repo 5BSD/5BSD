@@ -75,37 +75,6 @@
 static MALLOC_DEFINE(M_HWT_VM, "hwt_vm", "Hardware Trace");
 
 static int
-hwt_vm_fault(vm_object_t vm_obj, vm_ooffset_t offset,
-    int prot, vm_page_t *mres)
-{
-
-	/* All trace pages are resident; a missing page is not trace data. */
-	return (VM_PAGER_BAD);
-}
-
-static int
-hwt_vm_ctor(void *handle, vm_ooffset_t size, vm_prot_t prot,
-    vm_ooffset_t foff, struct ucred *cred, u_short *color)
-{
-
-	*color = 0;
-
-	return (0);
-}
-
-static void
-hwt_vm_dtor(void *handle)
-{
-
-}
-
-static struct cdev_pager_ops hwt_vm_pager_ops = {
-	.cdev_pg_fault = hwt_vm_fault,
-	.cdev_pg_ctor = hwt_vm_ctor,
-	.cdev_pg_dtor = hwt_vm_dtor
-};
-
-static int
 hwt_vm_alloc_pages(struct hwt_vm *vm, int kva_req)
 {
 	vm_paddr_t low, high, boundary;
@@ -129,11 +98,14 @@ hwt_vm_alloc_pages(struct hwt_vm *vm, int kva_req)
 			return (ENOMEM);
 	}
 
-	vm->obj = cdev_pager_allocate(vm, OBJT_MGTDEVICE,
-	    &hwt_vm_pager_ops, (size_t)vm->npages * PAGE_SIZE, PROT_READ, 0,
-	    curthread->td_ucred);
-	if (vm->obj == NULL)
-		return (ENOMEM);
+	/* Mapping references may outlive the tracing context and module. */
+	vm->obj = vm_object_allocate(OBJT_SWAP, vm->npages);
+	VM_OBJECT_WLOCK(vm->obj);
+	if (vm_object_set_memattr(vm->obj, memattr) != KERN_SUCCESS) {
+		VM_OBJECT_WUNLOCK(vm->obj);
+		return (EINVAL);
+	}
+	VM_OBJECT_WUNLOCK(vm->obj);
 
 	for (i = 0; i < vm->npages; i++) {
 		tries = 0;
@@ -164,12 +136,10 @@ retry:
 
 		m->valid = VM_PAGE_BITS_ALL;
 		m->oflags &= ~VPO_UNMANAGED;
-		m->flags |= PG_FICTITIOUS;
 
 		VM_OBJECT_WLOCK(vm->obj);
 		if (vm_page_insert(m, vm->obj, i) != 0) {
 			VM_OBJECT_WUNLOCK(vm->obj);
-			m->flags &= ~PG_FICTITIOUS;
 			vm_page_unwire_noq(m);
 			vm_page_free(m);
 			return (ENOMEM);
@@ -465,15 +435,13 @@ hwt_vm_destroy_buffers(struct hwt_vm *vm)
 			break;
 
 		vm_page_busy_acquire(m, 0);
-		cdev_pager_free_page(vm->obj, m);
-		m->flags &= ~PG_FICTITIOUS;
-		vm_page_unwire_noq(m);
-		vm_page_free(m);
-
+		/* Hardware writes bypass VM dirty tracking. */
+		vm_page_dirty(m);
+		vm_page_unwire(m, PQ_INACTIVE);
+		vm_page_xunbusy(m);
 	}
-	vm_pager_deallocate(vm->obj);
 	VM_OBJECT_WUNLOCK(vm->obj);
-	/* Drop the reference acquired by cdev_pager_allocate(). */
+	/* Mappings retain the object and its pages after HWT releases it. */
 	vm_object_deallocate(vm->obj);
 
 	free(vm->pages, M_HWT_VM);
