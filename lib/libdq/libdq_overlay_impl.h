@@ -252,8 +252,10 @@ struct dq_overlay {
 	pthread_mutex_t	 o_objlock;
 	LIST_HEAD(, ovl_obj) o_objs;
 
-	/* Orders the mirror callback (ensure). */
+	/* Mirrors made (ensure), by device. */
 	pthread_mutex_t	 o_mirmtx;
+	dev_t		*o_mirrored;
+	size_t		 o_nmirrored, o_capmirrored;
 
 	/* The copy pool (5.3.8). */
 	pthread_mutex_t	 o_copylock;

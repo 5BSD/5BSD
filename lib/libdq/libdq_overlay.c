@@ -1397,23 +1397,36 @@ ovl_copyup_errno(struct ovl_ctx *c, int error)
 	return (ovl_errno(c, error));
 }
 
-/*
- * Mirror the host mount of dev in R before every REAL into it (D18).  The
- * callback keeps the record of what it mounted: a mirror can go without
- * the overlay seeing it (a host forced unmount with
- * vfs.recursive_forced_unmount takes it), so only the callback can tell
- * that one must be made again.
- */
+/* Mirror the host mount of dev in R before a REAL into it (D18). */
 static int
 ovl_ensure(struct dq_overlay *o, dev_t dev)
 {
+	dev_t *n;
+	size_t i;
 	int error;
 
 	if (o->o_ensure == NULL || dev == o->o_rootdev)
 		return (0);
-	/* Under the mutex: a second REAL into the mount waits for it. */
 	pthread_mutex_lock(&o->o_mirmtx);
+	for (i = 0; i < o->o_nmirrored; i++)
+		if (o->o_mirrored[i] == dev) {
+			pthread_mutex_unlock(&o->o_mirmtx);
+			return (0);
+		}
+	/* Under the mutex: a second REAL into the mount waits for it. */
 	error = o->o_ensure(o->o_ensure_arg, dev);
+	if (error == 0) {
+		if (o->o_nmirrored == o->o_capmirrored) {
+			n = reallocarray(o->o_mirrored, o->o_capmirrored * 2 + 4,
+			    sizeof(*n));
+			if (n != NULL) {
+				o->o_mirrored = n;
+				o->o_capmirrored = o->o_capmirrored * 2 + 4;
+			}
+		}
+		if (o->o_nmirrored < o->o_capmirrored)
+			o->o_mirrored[o->o_nmirrored++] = dev;
+	}
 	pthread_mutex_unlock(&o->o_mirmtx);
 	return (error);
 }
@@ -3613,6 +3626,34 @@ dq_overlay_set_mirror(struct dq_overlay *o, int (*ensure)(void *, dev_t),
 	return (0);
 }
 
+/*
+ * The controller unmounted the mirror of dev, or the kernel took it with a
+ * forced unmount of the host mount: the next REAL into a mount of that
+ * device asks the mirror callback again.  0, or ENOENT when dev was not
+ * recorded.
+ */
+int
+dq_overlay_mirror_forget(struct dq_overlay *o, dev_t dev)
+{
+	size_t i;
+	int error;
+
+	error = ENOENT;
+	pthread_mutex_lock(&o->o_mirmtx);
+	for (i = 0; i < o->o_nmirrored; i++)
+		if (o->o_mirrored[i] == dev) {
+			o->o_mirrored[i] = o->o_mirrored[--o->o_nmirrored];
+			error = 0;
+			break;
+		}
+	pthread_mutex_unlock(&o->o_mirmtx);
+	if (error != 0) {
+		errno = error;
+		return (-1);
+	}
+	return (0);
+}
+
 int
 dq_overlay_set_interpreters(struct dq_overlay *o, const char *const *paths)
 {
@@ -3978,6 +4019,7 @@ dq_overlay_destroy(struct dq_overlay *o)
 			free(o->o_interps[i]);
 		free(o->o_interps);
 	}
+	free(o->o_mirrored);
 	free(o->o_grp);
 	free(o->o_lower_real);
 	free(o->o_upper_real);
