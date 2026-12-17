@@ -141,6 +141,12 @@ hwt_owner_shutdown(struct hwt_owner *ho)
 		HWT_CTX_UNLOCK(ctx);
 		mtx_unlock(&ctx->control_mtx);
 
+		/* Unblock record readers before device revocation drains ioctls. */
+		HWT_CTX_LOCK(ctx);
+		ctx->rec_shutdown = true;
+		HWT_CTX_UNLOCK(ctx);
+		wakeup(ctx);
+
 		if (ctx->mode == HWT_MODE_THREAD)
 			hwt_contexthash_remove(ctx);
 

@@ -36,6 +36,7 @@
 #include <sys/hwt.h>
 #include <sys/linker.h>
 #include <sys/pmckern.h> /* linker_hwpmc_list_objects */
+#include <sys/sleepqueue.h>
 
 #include <vm/vm.h>
 #include <vm/uma.h>
@@ -210,18 +211,36 @@ hwt_record_entry_free(struct hwt_record_entry *entry)
 
 static int
 hwt_record_grab(struct hwt_context *ctx,
-    struct hwt_record_user_entry *user_entry, int nitems_req, int wait)
+    struct hwt_record_user_entry *user_entry, int nitems_req, int wait,
+    int *count)
 {
 	struct hwt_record_entry *entry;
-	int i;
+	int error, i;
 
 	if (wait) {
-		mtx_lock(&ctx->rec_mtx);
-		if (TAILQ_FIRST(&ctx->records) == NULL) {
-			/* Wait until we have new records. */
-			msleep(ctx, &ctx->rec_mtx, PCATCH, "recsnd", 0);
+		for (;;) {
+			/*
+			 * Hold the sleep-queue lock across the condition check and
+			 * enqueue.  Producers can still wake from a software
+			 * interrupt without acquiring a sleep mutex.
+			 */
+			sleepq_lock(ctx);
+			HWT_CTX_LOCK(ctx);
+			entry = TAILQ_FIRST(&ctx->records);
+			error = ctx->rec_shutdown ? ENXIO : 0;
+			HWT_CTX_UNLOCK(ctx);
+			if (entry != NULL || error != 0) {
+				sleepq_release(ctx);
+				if (entry == NULL)
+					return (error);
+				break;
+			}
+			sleepq_add(ctx, NULL, "recsnd",
+			    SLEEPQ_SLEEP | SLEEPQ_INTERRUPTIBLE, 0);
+			error = sleepq_wait_sig(ctx, 0);
+			if (error != 0)
+				return (error);
 		}
-		mtx_unlock(&ctx->rec_mtx);
 	}
 
 	for (i = 0; i < nitems_req; i++) {
@@ -237,7 +256,8 @@ hwt_record_grab(struct hwt_context *ctx,
 		hwt_record_entry_free(entry);
 	}
 
-	return (i);
+	*count = i;
+	return (0);
 }
 
 void
@@ -279,8 +299,9 @@ hwt_record_send(struct hwt_context *ctx, struct hwt_record_get *record_get)
 	user_entry = malloc(sizeof(struct hwt_record_user_entry) * nitems_req,
 	    M_HWT_RECORD, M_WAITOK | M_ZERO);
 
-	i = hwt_record_grab(ctx, user_entry, nitems_req, record_get->wait);
-	if (i > 0)
+	error = hwt_record_grab(ctx, user_entry, nitems_req, record_get->wait,
+	    &i);
+	if (error == 0 && i > 0)
 		error = copyout(user_entry, record_get->records,
 		    sizeof(struct hwt_record_user_entry) * i);
 
@@ -319,5 +340,6 @@ hwt_record_kernel_objects(struct hwt_context *ctx)
 void
 hwt_record_wakeup(struct hwt_context *ctx)
 {
+
 	wakeup(ctx);
 }

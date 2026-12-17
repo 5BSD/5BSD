@@ -125,6 +125,11 @@ Stop tracing of the particular CTX.
 .It Dv HWT_IOC_RECORD_GET
 Copy all or part of records collected during hook invocation and associated
 with this CTX to userspace.
+A waiting request returns when records are available, a signal interrupts it,
+or the context is torn down.
+An empty waiting request returns
+.Er ENXIO
+when the context is torn down.
 .It Dv HWT_IOC_STATUS
 Return the status interface version and the first asynchronous thread
 allocation or backend configuration error, if any.
