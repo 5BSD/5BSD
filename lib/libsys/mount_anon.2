@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 15, 2026
+.Dd December 17, 2026
 .Dt MOUNT_ANON 2
 .Os
 .Sh NAME
@@ -381,6 +381,10 @@ at shutdown.
 When the last anchor closes while another unmount of the mount is in
 progress, the close waits for that unmount to end, and unmounts the file
 system itself if it failed.
+No signal ends that wait: a close made while a non-forced unmount of the
+mount by root is blocked (for example on a vnode lock of a file system beneath a
+.Xr nullfs 4
+view) stays blocked until that unmount returns.
 .Pp
 Two routes reach an anonymous mount today besides its anchor.
 A process that holds a descriptor inside it can make a file handle
