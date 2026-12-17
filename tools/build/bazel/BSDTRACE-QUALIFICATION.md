@@ -1,5 +1,28 @@
 # Native bsdtrace component qualification
 
+## Current status, 2026-12-17
+
+The chronological notes below describe the state at each checkpoint. Their
+statements that adaptive IBS frequency sampling is private or unavailable
+were superseded by `3d3a6454471`: `bsdtrace sample --frequency` and the
+libpmc `freq=` option now request it, and the hwpmc allocator accepts it with
+an invariant, available TSC and, for IBS Op, a readable current counter.
+The same driver advertises `kern.hwpmc.ibs_frequency_version=1`. Per-thread
+history and sparse sampling changes preceded that public interface. The
+option requires a matching running kernel and remains subject to the driver's
+capability checks.
+
+The maintained build-bsd qualification at
+`/usr/obj/usr/src/bsdtrace-branch-fields-qualification-20261217/receipt.json`
+passed its 35 selected targets and 23 selected tests, including the IBS runtime
+fixture. An incremental GENERIC build passed for the immediately preceding
+kernel change. These checks do not establish real frequency accuracy, MSR or
+NMI ordering, scheduler overhead, or physical capture. In particular, delayed
+IBS completion after counter reassignment remains unresolved; the counter and
+capture warnings report some uncertainty but cannot identify every late sample.
+No new kernel was installed or loaded. The later decoder-only commit does not
+change the kernel build.
+
 ## AMD sampling extension, 2026-12-16
 
 The evidence below is historical and binds the Intel-only sources. It does
