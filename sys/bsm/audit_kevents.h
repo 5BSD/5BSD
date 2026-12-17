@@ -722,7 +722,9 @@
 #define	AUE_CAP_CLOEXEC_GET	43985	/* 5BSD: cap_cloexec_get(2) */
 #define	AUE_CAP_CLOFORK_GET	43986	/* 5BSD: cap_clofork_get(2) */
 #define	AUE_MOUNT_ANON		43987	/* 5BSD: mount_anon(2) */
+#define	AUE_IFNET_OPEN		43988	/* 5BSD: ifnet_open(2) */
 #define	AUE_JAIL_SOCKET		43990	/* 5BSD: jail_socket(2) */
+#define	AUE_IFNET_DERIVE	43991	/* 5BSD: ifnet_derive(2) */
 #define	AUE_RDOM_JOIN		43992	/* 5BSD: rdom_join(2) */
 
 /*

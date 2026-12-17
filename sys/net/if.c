@@ -475,6 +475,7 @@ if_alloc_domain(u_char type, int numa_domain)
 	CK_STAILQ_INIT(&ifp->if_addrhead);
 	CK_STAILQ_INIT(&ifp->if_multiaddrs);
 	CK_STAILQ_INIT(&ifp->if_groups);
+	LIST_INIT(&ifp->if_descs);
 #ifdef MAC
 	mac_ifnet_init(ifp);
 #endif
@@ -550,6 +551,9 @@ if_free_deferred(epoch_context_t ctx)
 
 	KASSERT((ifp->if_flags & IFF_DYING),
 	    ("%s: interface not dying", __func__));
+	/* 5BSD: each interface descriptor holds a reference (if_desc.c). */
+	KASSERT(LIST_EMPTY(&ifp->if_descs),
+	    ("%s: interface descriptors remain", __func__));
 
 	if (if_com_free[ifp->if_alloctype] != NULL)
 		if_com_free[ifp->if_alloctype](ifp->if_l2com,
