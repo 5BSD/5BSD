@@ -23,7 +23,8 @@
  * - When tracing starts, the PT hardware will start writing data into the
  *   tracing buffer. When a TOPA_INT entry is filled, it will trigger an
  *   interrupt before continuing. The interrupt handler will then fetch the
- *   last valid tracing buffer offset and enqueue a HWT_RECORD_BUFFER record.
+ *   last valid tracing buffer offset and mark a pending notification for the
+ *   producing context. A software interrupt delivers the record.
  *   The driver is currently configured to use the NMI interrupt line.
  * - The userspace PT backend waits for incoming HWT_RECORD_BUFFER records
  *   and uses the offsets to decode data from the tracing buffer.
@@ -126,6 +127,10 @@ struct pt_ctx {
 	int id;
 	struct pt_buffer buf; /* ToPA buffer metadata */
 	struct hwt_context *hwt_ctx;
+	TAILQ_ENTRY(pt_ctx) notify_link;
+	u_int notify_state;
+	u_int notify_refs; /* protected by pt_notify_mtx */
+	bool notify_linked;
 	uint8_t *save_area; /* PT XSAVE area */
 };
 /* PT tracing contexts used for CPU mode. */
@@ -138,7 +143,6 @@ static struct pt_cpu {
 	enum pt_cpu_state state; /* used as part of trace stop protocol */
 	void *swi_cookie;	 /* Software interrupt handler context */
 	int in_pcint_handler;
-	int overflow_pending;
 } *pt_pcpu;
 
 /*
@@ -159,6 +163,10 @@ static bool initialized = false;
 /* CPU-mode contexts are shared per CPU and reserved for their full lifetime. */
 static u_int cpu_mode_reserved;
 static u_int cpu_mode_ctr;
+
+static struct mtx pt_notify_mtx; /* spin: registry and references */
+static struct mtx pt_notify_wait_mtx;
+static TAILQ_HEAD(, pt_ctx) pt_notify_contexts;
 
 /*
  * Compare against this context's own live allocations without dereferencing
@@ -255,6 +263,166 @@ pt_fill_buffer_record(int id, struct pt_buffer *buf,
 	rec->buf_id = id;
 	rec->curpage = offset / PAGE_SIZE;
 	rec->offset = offset & PAGE_MASK;
+}
+
+/*
+ * A context can have one delivery in progress and one coalesced pending
+ * notification.  Producers run in NMI context and only modify atomic bits.
+ */
+#define PT_NOTIFY_PENDING	0x01
+#define PT_NOTIFY_LOSS		0x02
+#define PT_NOTIFY_BUSY		0x04
+#define PT_NOTIFY_BATCH		64
+
+static void
+pt_notify_raise(struct pt_ctx *ctx, bool lost)
+{
+	u_int old, next;
+
+	old = atomic_load_acq_int(&ctx->notify_state);
+	next = old | PT_NOTIFY_PENDING;
+	if (lost || (old & (PT_NOTIFY_PENDING | PT_NOTIFY_BUSY)) != 0)
+		next |= PT_NOTIFY_LOSS;
+	/* NMI must not retry indefinitely against a concurrent consumer. */
+	if (!atomic_fcmpset_rel_int(&ctx->notify_state, &old, next))
+		atomic_set_rel_int(&ctx->notify_state,
+		    PT_NOTIFY_PENDING | PT_NOTIFY_LOSS);
+}
+
+/* pt_notify_mtx is held; a claim pins the context until pt_notify_finish. */
+static struct pt_ctx *
+pt_notify_claim_locked(struct hwt_context *owner, u_int *flagsp)
+{
+	struct pt_ctx *ctx;
+	u_int old, next;
+
+	mtx_assert(&pt_notify_mtx, MA_OWNED);
+	TAILQ_FOREACH(ctx, &pt_notify_contexts, notify_link) {
+		if (owner != NULL && (struct hwt_context *)atomic_load_acq_ptr(
+		    (uintptr_t *)&ctx->hwt_ctx) != owner)
+			continue;
+		old = atomic_load_acq_int(&ctx->notify_state);
+		for (;;) {
+			if ((old & PT_NOTIFY_PENDING) == 0 ||
+			    (old & PT_NOTIFY_BUSY) != 0)
+				break;
+			next = (old & ~(PT_NOTIFY_PENDING | PT_NOTIFY_LOSS)) |
+			    PT_NOTIFY_BUSY;
+			if (atomic_fcmpset_acq_int(&ctx->notify_state, &old, next)) {
+				*flagsp = old & (PT_NOTIFY_PENDING | PT_NOTIFY_LOSS);
+				KASSERT(ctx->notify_refs != UINT_MAX,
+				    ("PT notification ref overflow"));
+				ctx->notify_refs++;
+				TAILQ_REMOVE(&pt_notify_contexts, ctx, notify_link);
+				TAILQ_INSERT_TAIL(&pt_notify_contexts, ctx, notify_link);
+				return (ctx);
+			}
+		}
+	}
+	return (NULL);
+}
+
+static int
+pt_notify_deliver(struct pt_ctx *ctx, u_int flags, int alloc_flags)
+{
+	struct hwt_context *owner;
+	struct hwt_record_entry record;
+	int error;
+
+	owner = (struct hwt_context *)atomic_load_acq_ptr(
+	    (uintptr_t *)&ctx->hwt_ctx);
+	KASSERT(owner != NULL, ("PT notification without owner"));
+	memset(&record, 0, sizeof(record));
+	pt_fill_buffer_record(ctx->id, &ctx->buf, &record);
+	error = hwt_record_try_ctx(owner, &record, alloc_flags);
+	if (error != 0 || (flags & PT_NOTIFY_LOSS) == 0)
+		return (error);
+	memset(&record, 0, sizeof(record));
+	record.record_type = HWT_RECORD_OVERFLOW;
+	record.buf_id = ctx->id;
+	return (hwt_record_try_ctx(owner, &record, alloc_flags));
+}
+
+static void
+pt_notify_finish(struct pt_ctx *ctx, bool retry)
+{
+
+	if (retry)
+		atomic_set_int(&ctx->notify_state,
+		    PT_NOTIFY_PENDING | PT_NOTIFY_LOSS);
+	atomic_clear_rel_int(&ctx->notify_state, PT_NOTIFY_BUSY);
+	mtx_lock(&pt_notify_wait_mtx);
+	mtx_lock_spin(&pt_notify_mtx);
+	KASSERT(ctx->notify_refs != 0, ("PT notification ref underflow"));
+	ctx->notify_refs--;
+	mtx_unlock_spin(&pt_notify_mtx);
+	wakeup(ctx);
+	wakeup(&pt_notify_wait_mtx);
+	mtx_unlock(&pt_notify_wait_mtx);
+}
+
+/* Called after the rendezvous has quiesced this owner's NMI producers. */
+static void
+pt_notify_flush_owner(struct hwt_context *owner)
+{
+	struct pt_ctx *ctx, *it;
+	u_int flags;
+	bool wait;
+
+	for (;;) {
+		mtx_lock(&pt_notify_wait_mtx);
+		mtx_lock_spin(&pt_notify_mtx);
+		ctx = pt_notify_claim_locked(owner, &flags);
+		wait = false;
+		if (ctx == NULL) {
+			TAILQ_FOREACH(it, &pt_notify_contexts, notify_link) {
+				if ((struct hwt_context *)atomic_load_acq_ptr(
+				    (uintptr_t *)&it->hwt_ctx) == owner &&
+				    it->notify_refs != 0) {
+					wait = true;
+					break;
+				}
+			}
+		}
+		mtx_unlock_spin(&pt_notify_mtx);
+		if (ctx == NULL && wait) {
+			msleep(&pt_notify_wait_mtx, &pt_notify_wait_mtx, 0,
+			    "ptnotify", 0);
+			mtx_unlock(&pt_notify_wait_mtx);
+			continue;
+		}
+		mtx_unlock(&pt_notify_wait_mtx);
+		if (ctx == NULL)
+			return;
+		/* These record types have no additional allocations. */
+		(void)pt_notify_deliver(ctx, flags, M_WAITOK | M_ZERO);
+		pt_notify_finish(ctx, false);
+	}
+}
+
+/* Called only after this context's producer is quiescent. */
+static void
+pt_notify_unregister(struct pt_ctx *ctx)
+{
+	u_int flags;
+
+	if (!ctx->notify_linked)
+		return;
+	mtx_lock(&pt_notify_wait_mtx);
+	mtx_lock_spin(&pt_notify_mtx);
+	TAILQ_REMOVE(&pt_notify_contexts, ctx, notify_link);
+	ctx->notify_linked = false;
+	while (ctx->notify_refs != 0) {
+		mtx_unlock_spin(&pt_notify_mtx);
+		msleep(ctx, &pt_notify_wait_mtx, 0, "ptndrain", 0);
+		mtx_lock_spin(&pt_notify_mtx);
+	}
+	mtx_unlock_spin(&pt_notify_mtx);
+	mtx_unlock(&pt_notify_wait_mtx);
+	flags = atomic_swap_int(&ctx->notify_state, 0);
+	KASSERT((flags & PT_NOTIFY_BUSY) == 0, ("busy PT notification"));
+	if ((flags & PT_NOTIFY_PENDING) != 0)
+		(void)pt_notify_deliver(ctx, flags, M_WAITOK | M_ZERO);
 }
 
 /*
@@ -485,6 +653,10 @@ pt_init_ctx(struct pt_ctx *pt_ctx, struct hwt_vm *vm, int ctx_id)
 	}
 
 	pt_ctx->id = ctx_id;
+	mtx_lock_spin(&pt_notify_mtx);
+	TAILQ_INSERT_TAIL(&pt_notify_contexts, pt_ctx, notify_link);
+	pt_ctx->notify_linked = true;
+	mtx_unlock_spin(&pt_notify_mtx);
 
 	return (0);
 }
@@ -493,6 +665,7 @@ static void
 pt_deinit_ctx(struct pt_ctx *pt_ctx)
 {
 
+	pt_notify_unregister(pt_ctx);
 	if (pt_ctx->buf.topa_hw != NULL)
 		free(pt_ctx->buf.topa_hw, M_PT);
 	if (pt_ctx->save_area != NULL)
@@ -678,7 +851,7 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 		if ((error = pt_configure_ranges(pt_ctx, cfg)) != 0)
 			return (error);
 	}
-	pt_ctx->hwt_ctx = ctx;
+	atomic_store_rel_ptr((uintptr_t *)&pt_ctx->hwt_ctx, (uintptr_t)ctx);
 	pt_ext->rtit_ctl |= RTIT_CTL_TOPA;
 	pt_ext->rtit_output_base = (uint64_t)vtophys(pt_ctx->buf.topa_hw);
 	pt_ext->rtit_output_mask_ptrs = PT_TOPA_MASK_PTRS;
@@ -985,6 +1158,7 @@ pt_backend_stop_op(struct hwt_context *ctx)
 
 	/* Check each CPU locally; its active context can change at a switch. */
 	smp_rendezvous(NULL, pt_cpu_stop_clean, NULL, ctx);
+	pt_notify_flush_owner(ctx);
 	if (ctx->mode == HWT_MODE_CPU)
 		atomic_store_rel_int(&cpu_mode_ctr, 0);
 }
@@ -1025,32 +1199,31 @@ static struct hwt_backend backend = {
 };
 
 /*
- * Reads the latest valid trace buffer offset and enqueues
- * a HWT_RECORD_BUFFER record.
- * Used as a taskqueue routine from the ToPA interrupt handler.
+ * Deliver a bounded batch of pending records from software interrupt context.
  */
 static void
 pt_send_buffer_record(void *arg)
 {
-	struct pt_cpu *cpu = (struct pt_cpu *)arg;
-	struct hwt_record_entry record;
+	struct pt_cpu *cpu;
+	struct pt_ctx *ctx;
+	u_int flags;
+	int i, error;
 
-	struct pt_ctx *ctx = cpu->ctx;
-	if (ctx == NULL)
-		return;
-	pt_fill_buffer_record(ctx->id, &ctx->buf, &record);
-	hwt_record_ctx(ctx->hwt_ctx, &record, M_ZERO | M_NOWAIT);
-
-	if (cpu->overflow_pending) {
-		struct hwt_record_entry ovf_rec;
-		ovf_rec.record_type = HWT_RECORD_OVERFLOW;
-		ovf_rec.buf_id = ctx->id;
-		ovf_rec.curpage = 0;
-		ovf_rec.offset = 0;
-		hwt_record_ctx(ctx->hwt_ctx, &ovf_rec, M_ZERO | M_NOWAIT);
-		cpu->overflow_pending = 0;
+	cpu = arg;
+	for (i = 0; i < PT_NOTIFY_BATCH; i++) {
+		mtx_lock_spin(&pt_notify_mtx);
+		ctx = pt_notify_claim_locked(NULL, &flags);
+		mtx_unlock_spin(&pt_notify_mtx);
+		if (ctx == NULL)
+			return;
+		error = pt_notify_deliver(ctx, flags, M_NOWAIT | M_ZERO);
+		pt_notify_finish(ctx, error != 0);
+		if (error != 0)
+			return; /* Retry on the next interrupt or synchronous stop. */
 	}
+	swi_sched(cpu->swi_cookie, 0);
 }
+
 static void
 pt_topa_status_clear(void)
 {
@@ -1067,7 +1240,7 @@ pt_topa_status_clear(void)
  * ToPA PMI handler.
  *
  * Invoked every time a ToPA entry marked with TOPA_INT is filled.
- * Uses taskqueue to enqueue a buffer record for userspace.
+ * Marks the producing context and schedules deferred record delivery.
  * Re-enables the PC interrupt line as long as tracing is active.
  */
 static int
@@ -1105,14 +1278,13 @@ pt_topa_intr(struct trapframe *tf)
 	pt_cpu_toggle_local(ctx->save_area, false);
 	pt_update_buffer(ctx);
 
-	/* Check for internal buffer overflow (data loss). */
-	if (rdmsr(MSR_IA32_RTIT_STATUS) & RTIT_STATUS_ERROR)
-		cpu->overflow_pending = 1;
-
+	/* Preserve the producing context and mark coalesced events as loss. */
+	pt_notify_raise(ctx,
+	    (rdmsr(MSR_IA32_RTIT_STATUS) & RTIT_STATUS_ERROR) != 0);
 	pt_topa_status_clear();
+	swi_sched(cpu->swi_cookie, SWI_FROMNMI);
 
 	if (pt_cpu_get_state(curcpu) == PT_ACTIVE) {
-		swi_sched(cpu->swi_cookie, SWI_FROMNMI);
 		pt_cpu_toggle_local(ctx->save_area, true);
 		lapic_reenable_pcint();
 	}
@@ -1153,6 +1325,9 @@ pt_init(void)
 	pt_info.l1_ebx = cp[1];
 
 	nmi_registered = false;
+	mtx_init(&pt_notify_mtx, "pt notification registry", NULL, MTX_SPIN);
+	mtx_init(&pt_notify_wait_mtx, "pt notification wait", NULL, MTX_DEF);
+	TAILQ_INIT(&pt_notify_contexts);
 	pt_pcpu = mallocarray(mp_maxid + 1, sizeof(struct pt_cpu), M_PT,
 	    M_ZERO | M_WAITOK);
 	pt_pcpu_ctx = mallocarray(mp_maxid + 1, sizeof(struct pt_ctx), M_PT,
@@ -1198,6 +1373,8 @@ err:
 	free(pt_pcpu_ctx, M_PT);
 	pt_pcpu = NULL;
 	pt_pcpu_ctx = NULL;
+	mtx_destroy(&pt_notify_wait_mtx);
+	mtx_destroy(&pt_notify_mtx);
 
 	return (error);
 }
@@ -1279,6 +1456,9 @@ pt_deinit(void)
 	free(pt_pcpu_ctx, M_PT);
 	pt_pcpu = NULL;
 	pt_pcpu_ctx = NULL;
+	KASSERT(TAILQ_EMPTY(&pt_notify_contexts), ("live PT notifications"));
+	mtx_destroy(&pt_notify_wait_mtx);
+	mtx_destroy(&pt_notify_mtx);
 	initialized = false;
 	return (0);
 }

@@ -38,6 +38,9 @@ int hwt_record_send(struct hwt_context *ctx, struct hwt_record_get *record_get);
 void hwt_record_td(struct thread *td, struct hwt_record_entry *ent, int flags);
 void hwt_record_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent,
     int flags);
+/* Path-bearing records may sleep while cloning their path, even with M_NOWAIT. */
+int hwt_record_try_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent,
+    int flags);
 struct hwt_record_entry * hwt_record_entry_alloc(void);
 void hwt_record_entry_free(struct hwt_record_entry *entry);
 void hwt_record_kernel_objects(struct hwt_context *ctx);

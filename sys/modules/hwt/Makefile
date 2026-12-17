@@ -1,6 +1,8 @@
 .PATH:  ${SRCTOP}/sys/dev/hwt
 
 KMOD	= hwt
+EXPORT_SYMS= hwt_backend_register hwt_backend_unregister hwt_cpu_get \
+	hwt_record_ctx hwt_record_try_ctx
 SRCS	=			\
 	hwt.c			\
 	hwt_backend.c		\

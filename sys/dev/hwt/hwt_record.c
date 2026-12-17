@@ -127,22 +127,29 @@ hwt_record_unload(void)
 	uma_zdestroy(record_zone);
 }
 
-void
-hwt_record_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent, int flags)
+int
+hwt_record_try_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent,
+    int flags)
 {
 	struct hwt_record_entry *entry;
 
 	KASSERT(ent != NULL, ("ent is NULL"));
 	entry = hwt_record_clone(ent, flags);
-	if (entry == NULL) {
-		/* XXX: Not sure what to do here other than logging an error. */
-		return;
-	}
+	if (entry == NULL)
+		return (ENOMEM);
 
 	HWT_CTX_LOCK(ctx);
 	TAILQ_INSERT_TAIL(&ctx->records, entry, next);
 	HWT_CTX_UNLOCK(ctx);
 	hwt_record_wakeup(ctx);
+	return (0);
+}
+
+void
+hwt_record_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent, int flags)
+{
+
+	(void)hwt_record_try_ctx(ctx, ent, flags);
 }
 
 void

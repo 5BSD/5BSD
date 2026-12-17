@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 16, 2026
+.Dd December 17, 2026
 .Dt BSDTRACE 8
 .Os
 .Sh NAME
@@ -76,6 +76,9 @@ trace into symbolized control-flow events: function calls, returns,
 jumps, and system calls.
 Traces are saved to disk for offline analysis — capture once,
 re-decode as many times as needed.
+.Pp
+A PT overflow record indicates a hardware trace error or coalesced or lost
+buffer-position notifications; the captured stream may be incomplete.
 On AMD, process capture and the
 .Cm sample
 command use
