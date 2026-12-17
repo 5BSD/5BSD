@@ -14,6 +14,7 @@
  *   flags=HEX         shields itself with exactly HEX
  *   capmode           enters capability mode and re-executes itself
  *                     (fexecve) in "plain" mode
+ *   fork              forks a capability-mode worker without exec
  *
  * The fixture then prints one line
  *
@@ -71,6 +72,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <sys/wait.h>
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -818,6 +820,23 @@ main(int argc, char **argv)
 
 	if (strcmp(argv[1], "plain") == 0)
 		flags = 0;
+	else if (strcmp(argv[1], "fork") == 0) {
+		pid_t pid = fork();
+
+		if (pid < 0) {
+			reply("FAILED fork %d\n", errno);
+			return (1);
+		}
+		if (pid > 0) {
+			(void)waitpid(pid, NULL, 0);
+			_exit(0);
+		}
+		if (cap_enter() != 0) {
+			reply("FAILED cap_enter %d\n", errno);
+			return (1);
+		}
+		flags = 0;
+	}
 	else if (strcmp(argv[1], "self") == 0)
 		flags = CP_SF_PTRACE | CP_SF_SIGNAL | CP_SF_SIGKILL;
 	else if (strcmp(argv[1], "self-signal-only") == 0)

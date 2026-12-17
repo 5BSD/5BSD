@@ -226,6 +226,9 @@ usdt_guarded_probe_body()
 	fi
 	guarded_check
 	fixture_stop
+	fixture_start fork
+	guarded_check
+	fixture_stop
 }
 usdt_guarded_probe_cleanup()
 {
