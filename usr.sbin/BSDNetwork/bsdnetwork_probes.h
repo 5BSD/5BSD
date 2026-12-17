@@ -20,6 +20,7 @@
  * ECONNREFUSED = refused, other = failure).
  */
 #define	BSDNETWORK_CONNECT_DONE(l, e, t, r)	((void)0)
+#define	BSDNETWORK_CONNECT_DONE_ENABLED()	(0)
 #define	BSDNETWORK_REJECT(l, e)		((void)0)
 #endif
 
