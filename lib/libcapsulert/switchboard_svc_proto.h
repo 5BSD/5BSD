@@ -6,8 +6,8 @@
  * Service-side channel protocol.
  *
  * Messages exchanged between a launched service and switchboard over
- * the service's inherited channel fd (fd 3).  Uses MAC_CAPABILITY_SENDMSG/
- * MAC_CAPABILITY_RECVMSG with reply_token correlation.
+ * the service's inherited channel fd (fd 3), a channel(4) end: requests
+ * and replies (the kernel matches them by token) and events.
  *
  * Services use this protocol to:
  *   - Check in each manifest-authorized listener (NAME_CLAIM)
@@ -151,8 +151,8 @@ struct svc_heartbeat_req {
  *
  * A behavioral handshake that lets an inheriting process confirm the fd it
  * probes really is a switchboard ambient LOOKUP channel and not some other
- * mac_capability channel that happens to answer MAC_CAPABILITY_GETINFO — a unit control channel has the same generic
- * per-instance channel identity, so name/badge cannot discriminate it.
+ * channel end — a unit control channel has the same generic channel
+ * identity, so the descriptor alone cannot discriminate it.
  *
  * Only a lookup-channel handler (domain.c) answers this op with status 0 and
  * the magic ack.  A unit control channel's dispatcher (svc_proto.c) does NOT
@@ -177,8 +177,9 @@ struct svc_ambient_hello_reply {
  * SVC_OP_REGISTER_LOOKUP  (docs/book/src/plane/discovery-and-lookup.md, P2)
  *   req:  svc_register_lookup_req { .op = SVC_OP_REGISTER_LOOKUP, .flags = 0 }
  *         + EXACTLY ONE descriptor: one endpoint of a self-owned
- *           mac_capability channel pair the caller created with
- *           mac_capability_channel_create(2).
+ *           channel pair the caller created (chan_pair(2)).
+ *   An event on a channel(4) route (a request would leave the kernel a
+ *   call record on the shared end), a request on a mac_capability route.
  *   NO reply on the arriving (shared) channel.
  *   ACK: svc_register_lookup_ack, pushed as an EVENT on the ADOPTED channel
  *        (the private endpoint the caller kept), never on the shared channel.
