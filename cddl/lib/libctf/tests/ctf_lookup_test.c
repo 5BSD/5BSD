@@ -74,7 +74,8 @@ add_tag(ctf_file_t *fp, uint_t kind, ctf_id_t member, int nmembers)
 enum dup_layout {
 	DUP_SAME,		/* both definitions alike */
 	DUP_LAST_LARGER,	/* last: same member count, wider members */
-	DUP_LAST_MORE,		/* last: one member more */
+	DUP_LAST_MORE,		/* last: one member more, the same size (a
+				   struct: one long long, then two ints) */
 };
 
 /*
@@ -100,7 +101,7 @@ dup_container(uint_t kind, enum dup_layout layout, bool pointer_to_last,
 	wide = ctf_add_integer(fp, CTF_ADD_ROOT, "long long", &wenc);
 	ATF_REQUIRE(wide != CTF_ERR && ctf_update(fp) == 0);
 
-	*first = add_tag(fp, kind, integer, 1);
+	*first = add_tag(fp, kind, layout == DUP_LAST_MORE ? wide : integer, 1);
 	if (!pointer_to_last) {
 		*ptr = ctf_add_pointer(fp, CTF_ADD_NONROOT, *first);
 		ATF_REQUIRE(*ptr != CTF_ERR && ctf_update(fp) == 0);
@@ -187,6 +188,10 @@ check_distinct(uint_t kind, const char *prefix, enum dup_layout layout)
 	fp = dup_container(kind, layout, false, &first, &last, &ptr);
 	if (layout == DUP_LAST_LARGER)
 		ATF_REQUIRE(ctf_type_size(fp, first) != ctf_type_size(fp, last));
+	/* Same size: only the member count tells them apart (as aac_sim). */
+	else if (layout == DUP_LAST_MORE)
+		ATF_REQUIRE_EQ(ctf_type_size(fp, first),
+		    ctf_type_size(fp, last));
 
 	id = ctf_lookup_by_name(fp, tag);
 	ATF_REQUIRE_MSG(id != CTF_ERR, "\"%s\": %s", tag,
