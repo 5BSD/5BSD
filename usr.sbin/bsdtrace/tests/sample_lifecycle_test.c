@@ -383,18 +383,18 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 43; scenario++) {
+ for (int scenario = 0; scenario < 44; scenario++) {
   expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
   stats_failure = scenario == 24 ? 1 : scenario == 25 ? 2 : 0;
   stats_increment = scenario == 39 || scenario == 41 || scenario == 42 ? 1 : scenario == 40 ? 2 : 0;
   overwrites_failure = scenario == 26 ? 1 : scenario == 27 ? 2 : 0;
-  overwrites_increment = scenario == 28;
+  overwrites_increment = scenario == 28 || scenario == 43;
   unattributed_reads = gap_marks = 0;
   unattributed_failure = scenario == 34 ? 1 : scenario == 35 ? 2 : 0;
   unattributed_increment = scenario == 36 || scenario == 37 || scenario == 41;
-  gap_failure = scenario == 37;
+  gap_failure = scenario == 37 || scenario == 43;
   fail_open = scenario == 20; fail_close_log = scenario == 21;
   fail_seek = scenario == 22; closed_capture_fd = 0;
   missing_reads = 0; missing_increment = scenario == 23; missing_failure = scenario == 38 ? 2 : 0;
@@ -432,7 +432,7 @@ int main(void)
   }
   assert(gap_marks == (scenario == 23 || scenario == 25 || scenario == 27 || scenario == 28 || scenario == 35 || scenario == 36 || scenario == 37 || scenario >= 38));
   if (gap_marks) assert(gap_reason == (scenario < 35 || scenario >= 38 ? PMCLOG_GAP_SYSTEM_LOSS : PMCLOG_GAP_IBS_UNATTRIBUTED));
-  assert(log_fd == (fail_close_log || drain_error || fail_seek ? -1 : 10));
+  assert(log_fd == (fail_close_log || drain_error || fail_seek || gap_failure ? -1 : 10));
   assert(rc == (flush_error || drain_error || fail_allocate || fail_start || fail_filter || summary_throttled || summary_error || fail_close_log || fail_seek || missing_increment || missing_failure || stats_failure || stats_increment || overwrites_failure || overwrites_increment || unattributed_failure || unattributed_increment ? 1 : system_mock || interrupt_capture ? 0 : 7));
   assert(closed_capture_fd == (log_fd == -1));
   assert(filter_calls == filtered_mock);
