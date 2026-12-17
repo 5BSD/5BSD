@@ -210,13 +210,18 @@ hwt_hook_mmap(struct thread *td)
 	 * refcnt.
 	 */
 	refcount_acquire(&thr->refcnt);
-	hwt_ctx_put(ctx);
-
 	if (pause) {
+		/*
+		 * Teardown waits for the context reference, then takes this
+		 * lock before waking us.  Drop the reference under the lock
+		 * so its wakeup cannot precede our sleep.
+		 */
 		HWT_THR_LOCK(thr);
+		hwt_ctx_put(ctx);
 		msleep(thr, &thr->mtx, PCATCH, "hwt-mmap", 0);
 		HWT_THR_UNLOCK(thr);
-	}
+	} else
+		hwt_ctx_put(ctx);
 
 	if (refcount_release(&thr->refcnt))
 		hwt_thread_free(thr);
