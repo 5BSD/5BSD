@@ -45,6 +45,7 @@ struct hwt_context {
 	int				ident;
 	uint64_t			generation; /* unique during module lifetime */
 	uint64_t			run_generation; /* changes at each start */
+	uint64_t			failure; /* atomic packed errno and thread ID */
 
 	int				kqueue_fd;
 	struct thread			*hwt_td;
@@ -87,6 +88,7 @@ int hwt_ctx_alloc(struct hwt_context **ctx0);
 void hwt_ctx_revoke_devices(struct hwt_context *ctx);
 void hwt_ctx_free(struct hwt_context *ctx);
 void hwt_ctx_put(struct hwt_context *ctx);
+void hwt_ctx_note_failure(struct hwt_context *ctx, int error, int thread_id);
 
 void hwt_ctx_load(void);
 void hwt_ctx_unload(void);

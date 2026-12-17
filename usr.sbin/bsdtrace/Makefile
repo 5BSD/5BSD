@@ -16,6 +16,7 @@ SRCS=		bsdtrace.c \
 		elf.c \
 		format.c \
 		hwt.c \
+		hwt_status.c \
 		meta.c \
 		resolve.c \
 		symbols.c \

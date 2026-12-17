@@ -211,6 +211,7 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 	struct hwt_set_config *sconf;
 	struct hwt_bufptr_get *ptr_get;
 	struct hwt_svc_buf *sbuf;
+	struct hwt_status *status;
 
 	struct hwt_context *ctx;
 	struct hwt_vm *vm;
@@ -219,7 +220,7 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 	vm_offset_t offset;
 	int ident;
 	int error;
-	uint64_t data = 0;
+	uint64_t data = 0, failure;
 	void *data2;
 	size_t data_size;
 	int data_version;
@@ -250,6 +251,12 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 			HWT_CTX_UNLOCK(ctx);
 			mtx_unlock(&ctx->control_mtx);
 			return (ENXIO);
+		}
+		failure = atomic_load_acq_64(&ctx->failure);
+		if (failure != 0) {
+			HWT_CTX_UNLOCK(ctx);
+			mtx_unlock(&ctx->control_mtx);
+			return ((int)(uint32_t)failure);
 		}
 		/* Zero denotes a thread with no successful enable. */
 		if (atomic_fetchadd_64(&ctx->run_generation, 1) == UINT64_MAX)
@@ -291,6 +298,15 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 		atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPED);
 		HWT_CTX_UNLOCK(ctx);
 		mtx_unlock(&ctx->control_mtx);
+		break;
+
+	case HWT_IOC_STATUS:
+		status = (struct hwt_status *)addr;
+		failure = atomic_load_acq_64(&ctx->failure);
+		status->version = HWT_STATUS_VERSION;
+		status->error = (int32_t)(uint32_t)failure;
+		status->thread_id = (int32_t)(uint32_t)(failure >> 32);
+		status->reserved = 0;
 		break;
 
 	case HWT_IOC_RECORD_GET:
@@ -381,7 +397,7 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 		break;
 
 	default:
-		break;
+		return (ENOTTY);
 	}
 
 	return (0);

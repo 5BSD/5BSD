@@ -446,6 +446,8 @@ hwt_ctx_start(struct hwt_ctx *ctx)
 {
 	struct hwt_start hs;
 
+	if (hwt_ctx_check_status(ctx) != 0)
+		return (-1);
 	memset(&hs, 0, sizeof(hs));
 	if (ioctl(ctx->ctx_fd, HWT_IOC_START, &hs) != 0) {
 		warn("failed to start tracing");
@@ -484,6 +486,9 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	int nentries;
 	int i;
 
+	/* Drain queued records even after a failure, so paused threads wake. */
+	(void)hwt_ctx_check_status(ctx);
+
 	/*
 	 * The kernel limits nentries to 1024 (hwt_record.c:258).
 	 * Clamp our request to avoid ENXIO.
@@ -494,6 +499,7 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	entries = calloc(maxrecords, sizeof(*entries));
 	if (entries == NULL) {
 		warn("calloc");
+		ctx->capture_failed = true;
 		return (-1);
 	}
 
@@ -513,6 +519,7 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 
 	if (ioctl(ctx->ctx_fd, HWT_IOC_RECORD_GET, &rg) != 0) {
 		warn("failed to read trace records");
+		ctx->capture_failed = true;
 		free(entries);
 		return (-1);
 	}

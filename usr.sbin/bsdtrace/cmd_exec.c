@@ -611,13 +611,7 @@ cmd_exec(int argc, char **argv)
 		}
 	}
 
-	/*
-	 * CRITICAL: Set the PT backend config BEFORE starting.
-	 *
-	 * The PT backend's pt_backend_configure() dereferences
-	 * ctx->config on the first hwt_switch_in.  If config is
-	 * NULL, the kernel page-faults.
-	 */
+	/* Configure the PT backend before starting. */
 	if (hwt_ctx_set_config(&ctx, pause_on_mmap) != 0) {
 		hwt_ctx_close(&ctx);
 		kill(child, SIGKILL);
@@ -761,6 +755,11 @@ cmd_exec(int argc, char **argv)
 		 */
 		if (pause_on_mmap)
 			(void)hwt_ctx_wakeup(&ctx);
+		if (ctx.capture_failed) {
+			if (!child_done)
+				kill(child, SIGKILL);
+			break;
+		}
 
 		/*
 		 * Once the child exits, keep draining a few times before

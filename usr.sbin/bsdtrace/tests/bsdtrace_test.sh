@@ -243,8 +243,23 @@ EOF2
 	atf_check grep -q "1 binaries" err.txt
 }
 
+atf_test_case hwt_status
+hwt_status_head()
+{
+	atf_set descr "HWT status rejects old kernels and reports capture failures"
+}
+hwt_status_body()
+{
+	if [ -x "$(atf_get_srcdir)/hwt_status_test" ]; then
+		atf_check -e ignore "$(atf_get_srcdir)/hwt_status_test"
+	else
+		atf_check -e ignore hwt_status_test
+	fi
+}
+
 atf_init_test_cases()
 {
+	atf_add_test_case hwt_status
 	atf_add_test_case usage_surface
 	atf_add_test_case list_runs
 	atf_add_test_case decode_missing_files

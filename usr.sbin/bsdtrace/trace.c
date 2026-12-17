@@ -863,6 +863,7 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 	struct bsdtrace_record records[POLL_RECORDS];
 	ssize_t saved;
 	int nrecs, i;
+	bool failed;
 
 	/*
 	 * Final drain before stopping.  Always wake the target on
@@ -880,7 +881,9 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 		}
 	}
 
-	hwt_ctx_stop(ctx);
+	failed = hwt_ctx_stop(ctx) != 0;
+	if (hwt_ctx_check_status(ctx) != 0)
+		failed = true;
 	totalrecords += trace_state_drain_post_stop(ctx, ts);
 
 	if (ctx->os_trace) {
@@ -927,7 +930,7 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 	meta_writer_close(meta);
 	trace_state_free(ts);
 
-	if (saved < 0)
+	if (saved < 0 || failed || ctx->capture_failed)
 		return (-1);
 	return (totalrecords);
 }

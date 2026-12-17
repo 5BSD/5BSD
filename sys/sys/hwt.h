@@ -45,6 +45,9 @@
 #define	HWT_IOC_SET_CONFIG	_IOW(HWT_MAGIC, 0x05, struct hwt_set_config)
 #define	HWT_IOC_WAKEUP		_IOW(HWT_MAGIC, 0x06, struct hwt_wakeup)
 #define	HWT_IOC_SVC_BUF		_IOW(HWT_MAGIC, 0x07, struct hwt_svc_buf)
+#define	HWT_IOC_STATUS		_IOR(HWT_MAGIC, 0x08, struct hwt_status)
+
+#define	HWT_STATUS_VERSION	1
 
 #define	HWT_BACKEND_MAXNAMELEN	256
 
@@ -123,6 +126,14 @@ struct hwt_set_config {
 	size_t			config_size;
 	int			config_version;
 } __aligned(16);
+
+/* Sticky first asynchronous error for the lifetime of a context. */
+struct hwt_status {
+	uint32_t	version;
+	int32_t		error;
+	int32_t		thread_id; /* HWT thread ID, or -1 if unavailable. */
+	uint32_t	reserved;
+};
 
 struct hwt_svc_buf {
 	/* The following passed to backend as is. */

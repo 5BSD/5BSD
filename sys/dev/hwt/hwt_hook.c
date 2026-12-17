@@ -63,7 +63,7 @@ hwt_switch_in(struct thread *td)
 	struct hwt_thread *thr;
 	struct proc *p;
 	uint64_t generation;
-	int cpu_id;
+	int cpu_id, error;
 
 	p = td->td_proc;
 
@@ -80,6 +80,7 @@ hwt_switch_in(struct thread *td)
 
 	thr = hwt_thread_lookup(ctx, td);
 	if (thr == NULL) {
+		hwt_ctx_note_failure(ctx, ENOENT, -1);
 		hwt_ctx_put(ctx);
 		return;
 	}
@@ -88,12 +89,14 @@ hwt_switch_in(struct thread *td)
 	    thr->thread_id, td->td_tid, cpu_id);
 
 	generation = atomic_load_acq_64(&ctx->run_generation);
-	if (hwt_backend_configure(ctx, cpu_id, thr->thread_id) == 0) {
+	error = hwt_backend_configure(ctx, cpu_id, thr->thread_id);
+	if (error == 0) {
 		hwt_backend_enable(ctx, cpu_id);
 		thr->enabled_cpu = cpu_id;
 		thr->enabled_generation = generation;
 	} else {
 		thr->enabled_generation = 0;
+		hwt_ctx_note_failure(ctx, error, thr->thread_id);
 	}
 
 	hwt_ctx_put(ctx);
@@ -251,6 +254,12 @@ hwt_hook_thread_create(struct thread *td)
 	if (error) {
 		printf("%s: could not allocate thread, error %d\n",
 		    __func__, error);
+		ctx = hwt_contexthash_lookup(p);
+		if (ctx != NULL) {
+			if (ctx->generation == generation)
+				hwt_ctx_note_failure(ctx, error, thread_id);
+			hwt_ctx_put(ctx);
+		}
 		return (error);
 	}
 
@@ -273,6 +282,7 @@ hwt_hook_thread_create(struct thread *td)
 	if (error != 0) {
 		dprintf("%s: failed to allocate backend thread data\n",
 			    __func__);
+		hwt_ctx_note_failure(ctx, error, thread_id);
 		hwt_record_entry_free(entry);
 		hwt_thread_free(thr);
 		hwt_ctx_put(ctx);
@@ -287,6 +297,7 @@ hwt_hook_thread_create(struct thread *td)
 
 	error = hwt_vm_create_cdev(thr->vm, path);
 	if (error != 0) {
+		hwt_ctx_note_failure(ctx, error, thread_id);
 		hwt_record_entry_free(entry);
 		hwt_thread_free(thr);
 		hwt_ctx_put(ctx);

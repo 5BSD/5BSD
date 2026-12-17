@@ -205,6 +205,18 @@ hwt_ctx_free(struct hwt_context *ctx)
 	free(ctx, M_HWT_CTX);
 }
 
+/* Callable from scheduler hooks: retain the first error without sleeping. */
+void
+hwt_ctx_note_failure(struct hwt_context *ctx, int error, int thread_id)
+{
+	uint64_t failure;
+
+	if (error <= 0)
+		error = EIO;
+	failure = ((uint64_t)(uint32_t)thread_id << 32) | (uint32_t)error;
+	(void)atomic_cmpset_rel_64(&ctx->failure, 0, failure);
+}
+
 void
 hwt_ctx_put(struct hwt_context *ctx)
 {

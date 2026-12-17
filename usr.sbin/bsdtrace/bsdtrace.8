@@ -672,7 +672,8 @@ Live PT capture requires root, a CPU with Intel PT, a kernel with
 .Cd options HWT_HOOKS ,
 and the
 .Xr hwt 4
-and pt modules.
+and pt modules with the HWT status interface.
+Capture fails if an asynchronous thread tracing error is reported.
 ARM64 SPE and CoreSight capture are not implemented in this utility.
 Offline decoding needs no special privileges or hardware.
 .Sh EXAMPLES

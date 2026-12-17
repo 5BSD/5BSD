@@ -512,10 +512,7 @@ cmd_trace(int argc, char **argv)
 		ctx.nrequested = nrequested_tids;
 	}
 
-	/*
-	 * CRITICAL: Set the PT backend config BEFORE starting.
-	 * See hwt.c comments for why this prevents kernel panics.
-	 */
+	/* Configure the PT backend before starting. */
 	if (hwt_ctx_set_config(&ctx, pause_on_mmap) != 0) {
 		hwt_ctx_close(&ctx);
 		free(detected_backend);
@@ -636,6 +633,8 @@ cmd_trace(int argc, char **argv)
 		/* See cmd_exec.c: re-wake to close the missed-wakeup race. */
 		if (pause_on_mmap)
 			(void)hwt_ctx_wakeup(&ctx);
+		if (ctx.capture_failed)
+			break;
 
 		if (target_gone) {
 			if (nrecs == 0) {
