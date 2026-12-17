@@ -527,6 +527,8 @@ unavailable.
 IBS Op decoding reports load/store kind, data-cache miss state, valid linear
 and physical data addresses, load-miss latency, and completion-to-retirement
 cycles.
+Branch taken and misprediction are reported only for a retired branch operation;
+for other operations these fields are unavailable.
 .Li locked_op
 reports a sampled locked memory operation when the hardware bit is set;
 otherwise it is unavailable, including for non-memory operations.

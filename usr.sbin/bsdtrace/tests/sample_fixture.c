@@ -463,6 +463,10 @@ int main(int argc, char **argv)
   if (!strcmp(mode, "caps-invalid")) cc.pl_pc[1 + PMC_MPIDX_OP_CAPS] = 0;
   if (!strcmp(mode, "caps-nonmemory")) cc.pl_pc[1 + PMC_MPIDX_OP_DATA3] &= ~IBS_OP_DATA3_LOAD;
   if (!strcmp(mode, "caps-nonbranch")) cc.pl_pc[1 + PMC_MPIDX_OP_DATA] = 0;
+  if (!strcmp(mode, "caps-nonbranch-stale"))
+   cc.pl_pc[1 + PMC_MPIDX_OP_DATA] = IBS_OP_DATA_BRANCHTAKEN | IBS_OP_DATA_BRANCHMISPREDICTED;
+  if (!strcmp(mode, "caps-branch-not-taken"))
+   cc.pl_pc[1 + PMC_MPIDX_OP_DATA] = IBS_OP_DATA_BRANCHRETIRED;
   if (!strcmp(mode, "caps-rip-valid") || !strcmp(mode, "caps-rip-invalid"))
    cc.pl_pc[1 + PMC_MPIDX_OP_CAPS] |= CPUID_IBSID_RIPINVALIDCHK;
   if (!strcmp(mode, "caps-rip-invalid") || !strcmp(mode, "caps-rip-unsupported"))

@@ -767,8 +767,17 @@ amd_capabilities_body()
     fixture caps-nonmemory
     atf_check -o match:'"dtlb":null' -o match:'"load_resync":null' \
         bsdtrace sample-decode -f json input.pmc
-    fixture caps-nonbranch
-    atf_check -o match:'"branch_target":null' bsdtrace sample-decode -f json input.pmc
+    for mode in caps-nonbranch caps-nonbranch-stale; do
+        fixture "$mode"
+        atf_check -o match:'"branch_retired":false' -o match:'"branch_taken":null' \
+            -o match:'"branch_mispredicted":null' -o match:'"branch_target":null' \
+            bsdtrace sample-decode -f json input.pmc
+        atf_check -o match:'taken=unavailable mispredicted=unavailable' \
+            bsdtrace sample-decode input.pmc
+    done
+    fixture caps-branch-not-taken
+    atf_check -o match:'"branch_retired":true' -o match:'"branch_taken":false' \
+        -o match:'"branch_mispredicted":false' bsdtrace sample-decode -f json input.pmc
     for mode in caps-unsupported caps-invalid ibs-op legacy-op; do
         fixture "$mode"
         atf_check -o match:'"load_resync":null' -o match:'"branch_target":null' \

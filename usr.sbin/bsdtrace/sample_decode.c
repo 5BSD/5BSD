@@ -334,16 +334,22 @@ sample_part(const struct pmclog_callchain *cc, unsigned type,
 		else printf(" ip=0x%" PRIx64, ip);
 		sample_boolean("ip_valid", !(flags & IBS_OP_DATA_RIPINVALID),
 		    rip_checked, json);
-		if (json) printf(",\"branch_retired\":%s,\"branch_taken\":%s,"
-		    "\"branch_mispredicted\":%s,\"tag_to_retire_cycles\":%" PRIu64,
-		    flags & IBS_OP_DATA_BRANCHRETIRED ? "true" : "false",
-		    flags & IBS_OP_DATA_BRANCHTAKEN ? "true" : "false",
-		    flags & IBS_OP_DATA_BRANCHMISPREDICTED ? "true" : "false",
-		    (uint64_t)IBS_OP_DATA_TO_TAGTORET(flags));
-		else printf(" branch=%d taken=%d mispredicted=%d",
-		    !!(flags & IBS_OP_DATA_BRANCHRETIRED),
-		    !!(flags & IBS_OP_DATA_BRANCHTAKEN),
-		    !!(flags & IBS_OP_DATA_BRANCHMISPREDICTED));
+		bool branch = (flags & IBS_OP_DATA_BRANCHRETIRED) != 0;
+		if (json) printf(",\"branch_retired\":%s", branch ? "true" : "false");
+		else printf(" branch=%d", branch);
+		/* AMD defines taken and misprediction as properties of a branch op. */
+		if (json) {
+			sample_boolean("branch_taken", (flags & IBS_OP_DATA_BRANCHTAKEN) != 0,
+			    branch, true);
+			sample_boolean("branch_mispredicted",
+			    (flags & IBS_OP_DATA_BRANCHMISPREDICTED) != 0, branch, true);
+			printf(",\"tag_to_retire_cycles\":%" PRIu64,
+			    (uint64_t)IBS_OP_DATA_TO_TAGTORET(flags));
+		} else {
+			printf(" taken=%s mispredicted=%s", !branch ? "unavailable" :
+			    (flags & IBS_OP_DATA_BRANCHTAKEN) ? "1" : "0", !branch ?
+			    "unavailable" : (flags & IBS_OP_DATA_BRANCHMISPREDICTED) ? "1" : "0");
+		}
 		bool target_valid = caps_valid && (caps & CPUID_IBSID_BRNTRGT) &&
 		    (flags & IBS_OP_DATA_BRANCHRETIRED);
 		sample_address("branch_target", target_valid ? v[PMC_MPIDX_OP_TGT_RIP] : 0,
