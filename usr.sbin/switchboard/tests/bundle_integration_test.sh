@@ -371,6 +371,7 @@ dtrace_probes_body() {
 	    dtrace -l -n "switchboard${switchboard_pid}:::startup-begin"
 	atf_check -s exit:0 -o match:'startup-done' \
 	    dtrace -l -n "switchboard${switchboard_pid}:::startup-done"
+	echo "DTRACE_TEST: startup schemas found"
 
 	dtrace -n 'BEGIN { printf("CONSUMER_READY\n"); }' \
 	    -n "switchboard${switchboard_pid}:::cap-mint { printf(\"SVC_CAP %s %s %d\\n\", copyinstr(arg0), copyinstr(arg1), arg2); }" \
@@ -389,6 +390,7 @@ dtrace_probes_body() {
 		cat "${WORK}/dtrace.err" >&2
 		atf_fail "DTrace consumer did not become ready"
 	fi
+	echo "DTRACE_TEST: consumer ready"
 
 	bundle=$(create_system_bundle "Traced" "org.test.trace" "traced" \
 	    "org.test.trace.svc" \
@@ -396,10 +398,12 @@ dtrace_probes_body() {
 	sed -i '' -e 's/ipc = \[[^]]*\]; //' -e 's/arguments = \["compat-ready", "[^"]*"\];/arguments = ["compat-ready"];/' "${bundle}/Units/traced.unit/Unit.ucl"
 	atf_check -s exit:0 -o ignore \
 	    "$SWITCHBOARDCTL" reload
+	echo "DTRACE_TEST: reload returned"
 	if ! wait_for_file "${WORK}/traced.ready" 5; then
 		cat "$logfile" 2>/dev/null
 		atf_fail "traced service did not become ready"
 	fi
+	echo "DTRACE_TEST: service ready"
 
 	# Wait until every expected probe record is visible, or until the
 	# consumer exits.  This provides a bounded, event-based completion point.
@@ -421,8 +425,18 @@ dtrace_probes_body() {
 		cat "${WORK}/dtrace.out" >&2
 		atf_fail "capability orchestration probes did not all fire"
 	fi
-	kill -INT "${DTRACE_PID}" 2>/dev/null || true
+	echo "DTRACE_TEST: both probe records observed"
+	# A non-interactive shell starts background jobs with SIGINT ignored.
+	# DTrace's signal thread handles SIGTERM as well, and it is not ignored.
+	kill -TERM "${DTRACE_PID}" 2>/dev/null || true
+	if ! timeout 15 sh -c '
+	    while kill -0 "$1" 2>/dev/null; do sleep 0.1; done' \
+	    sh "${DTRACE_PID}"; then
+		timeout 5 procstat -kk "${DTRACE_PID}" >&2 || true
+		atf_fail "DTrace did not exit after SIGTERM"
+	fi
 	wait "${DTRACE_PID}" 2>/dev/null || true
+	echo "DTRACE_TEST: consumer exited"
 	DTRACE_PID=
 	rm -f "${WORK}/dtrace.pid"
 
@@ -435,13 +449,19 @@ dtrace_probes_cleanup() {
 	local dtrace_pid i
 
 	if [ -r "${WORK}/dtrace.pid" ]; then
+		if [ -s "${WORK}/dtrace.err" ]; then
+			cat "${WORK}/dtrace.err" >&2
+		fi
+		if [ -s "${WORK}/dtrace.out" ]; then
+			cat "${WORK}/dtrace.out" >&2
+		fi
 		read -r dtrace_pid < "${WORK}/dtrace.pid" || dtrace_pid=
 		case "$dtrace_pid" in
 		''|*[!0-9]*) ;;
 		*)
-			if [ "$(ps -p "$dtrace_pid" -o comm= 2>/dev/null)" =
+			if [ "$(ps -p "$dtrace_pid" -o comm= 2>/dev/null)" = \
 			    "dtrace" ]; then
-				kill -INT "$dtrace_pid" 2>/dev/null || true
+				kill -TERM "$dtrace_pid" 2>/dev/null || true
 				i=0
 				while kill -0 "$dtrace_pid" 2>/dev/null &&
 				    [ "$i" -lt 20 ]; do
