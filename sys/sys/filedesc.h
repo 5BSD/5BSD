@@ -394,6 +394,11 @@ void	fdinstall_prop_tighten(struct fdinstall_prop *dst,
 	    const struct fdinstall_prop *src);
 int	fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
 	    struct fdinstall_prop *prop, struct filecaps *xcaps);
+/* Coherent current caps, flags and Boundary/ceiling snapshot for a reopen. */
+int	fdprop_reopen_snapshot(struct filedesc *fdp, int fd,
+	    const struct file *fp, const cap_rights_t *needed,
+	    struct fdinstall_prop *prop, struct filecaps *caps,
+	    struct filecaps *xcaps, uint8_t *flagsp);
 int	fdalloc(struct thread *td, int minfd, int *result);
 int	fdallocn(struct thread *td, int minfd, int *fds, int n);
 void	fdunallocn(struct thread *td, const int *fds, int n);

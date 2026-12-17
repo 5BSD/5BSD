@@ -1737,6 +1737,56 @@ fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
 }
 
 /*
+ * Capture a reopen's current caps, descriptor flags, Boundary states and
+ * transfer ceiling from one entry.  The caller holds fp; all output
+ * pointers and needed are non-NULL, and caps and xcaps must be empty.
+ * A replacement with a different file fails before properties are returned.
+ * A same-file replacement is permitted, but all properties come from that
+ * replacement, not a mixture.
+ */
+int
+fdprop_reopen_snapshot(struct filedesc *fdp, int fd, const struct file *fp,
+    const cap_rights_t *needed, struct fdinstall_prop *prop,
+    struct filecaps *caps, struct filecaps *xcaps, uint8_t *flagsp)
+{
+	struct filedescent *fde;
+	struct fdinstall_prop src;
+	int error;
+
+	MPASS(needed != NULL && prop != NULL && caps != NULL &&
+	    xcaps != NULL && flagsp != NULL);
+	MPASS(caps->fc_ioctls == NULL && xcaps->fc_ioctls == NULL);
+	MPASS(!cap_rights_is_valid(&caps->fc_rights));
+	MPASS(!cap_rights_is_valid(&xcaps->fc_rights));
+	FILEDESC_SLOCK(fdp);
+	fde = fdeget_noref(fdp, fd);
+	if (fde == NULL || fde->fde_file != fp) {
+		error = EBADF;
+		goto out;
+	}
+#ifdef CAPABILITIES
+	error = cap_check(cap_rights_fde_inline(fde), needed);
+	if (error != 0)
+		goto out;
+	(void)filecaps_copy(&fde->fde_caps, caps, true);
+#else
+	(void)needed;
+	filecaps_fill(caps);
+#endif
+	(void)filecaps_copy(&fde->fde_xfer_caps, xcaps, true);
+	src.fip_xfer_state = fde->fde_xfer_state;
+	src.fip_cloexec_state = fde->fde_cloexec_state;
+	src.fip_clofork_state = fde->fde_clofork_state;
+	src.fip_fde_flags = fde->fde_flags;
+	fdinstall_prop_tighten(prop, &src);
+	*flagsp = fde->fde_flags;
+	error = 0;
+out:
+	FILEDESC_SUNLOCK(fdp);
+	return (error);
+}
+
+/*
  * Close descriptor fd of the current process, whose file fp a transfer
  * has just taken (fdxfer_source_locked, with its own reference), as
  * close(2) closes it: the entry goes, knotes, fo_fdclose, the MAC and

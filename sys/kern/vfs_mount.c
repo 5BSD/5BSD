@@ -2113,10 +2113,11 @@ struct mount_anon_lower {
  * vnode (EINVAL otherwise) that is alive (ENOENT once its file system was
  * forcibly unmounted or it was revoked) and a directory (ENOTDIR).
  *
- * The entry is then read as an O_EMPTY_PATH reopen reads it: the rights
- * and ioctl/fcntl limits with the file (fget_cap()), the Boundary states,
- * the capability-mode flags and the transfer ceiling with the identity
- * check (fdprop_reopen(), EBADF if the entry no longer holds the file).
+ * After the file checks, one identity-checked snapshot reads the entry's
+ * rights, ioctl/fcntl limits, flags, Boundary states and transfer ceiling.
+ * If the entry no longer holds the file it answers EBADF; if it lost a
+ * required right it answers ENOTCAPABLE.  A same-file replacement supplies
+ * all of its properties together rather than a mixture of two entries.
  * The anchor is a vnode like lowerfd, so all of these carry over as they
  * are, and UF_RESOLVE_BENEATH (both are directories) as O_RESOLVE_BENEATH.
  * The rights carry over whether or not they are full, so outside
@@ -2139,11 +2140,9 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 
 	bzero(ml, sizeof(*ml));
 	error = fget_cap(td, lowerfd, cap_rights_init(&rights, CAP_LOOKUP,
-	    CAP_FSTAT), &fdflags, &fp, &ml->ml_caps);
-	if (error != 0) {
-		filecaps_free(&ml->ml_caps);
+	    CAP_FSTAT), &fdflags, &fp, NULL);
+	if (error != 0)
 		return (error);
-	}
 	vp = fp->f_vnode;
 	if (fp->f_ops == &badfileops) {
 		error = EBADF;
@@ -2170,17 +2169,16 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 		AUDIT_ARG_VNODE1(vp);
 		VOP_UNLOCK(vp);
 	}
-	error = fdprop_reopen(td->td_proc->p_fd, lowerfd, fp, &ml->ml_prop,
-	    &ml->ml_xcaps);
+	error = fdprop_reopen_snapshot(td->td_proc->p_fd, lowerfd, fp,
+	    cap_rights_init(&rights, CAP_LOOKUP, CAP_FSTAT), &ml->ml_prop,
+	    &ml->ml_caps, &ml->ml_xcaps, &fdflags);
 	if (error != 0)
 		goto bad;
 #ifdef CAPABILITY_MODE
 	/*
-	 * fget_cap()'s flags can be stale on its locked fallback (an entry
-	 * with an ioctl list; issue
-	 * 2026-12-14-fget-cap-locked-fallback-stale-fd-flags.md), and
-	 * fdprop_reopen() read the entry's under the lock with the identity
-	 * check.  The gate above stays first for the errno order.
+	 * The entry can change after the initial lookup.  Recheck its
+	 * capability-mode flag from the coherent identity-checked snapshot.
+	 * The gate above stays first for the usual errno order.
 	 */
 	if ((ml->ml_prop.fip_fde_flags & UF_LOOKUP_CAPMODE) != 0 &&
 	    !IN_CAPABILITY_MODE(td)) {

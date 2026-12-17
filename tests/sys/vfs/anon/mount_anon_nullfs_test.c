@@ -834,8 +834,15 @@ ATF_TC_BODY(am7b_derived_descriptor_rule, tc)
 	fd = openat(lower, ".", O_RDONLY | O_DIRECTORY);
 	ATF_REQUIRE(fd >= 0);
 	ATF_REQUIRE(fcntl(fd, F_SETFD, FD_RESOLVE_BENEATH) == 0);
+	/* Keep an allocated ioctl list and the lookup flag on the same entry. */
+	ioc[0] = FIONREAD;
+	ATF_REQUIRE(cap_ioctls_limit(fd, ioc, 1) == 0);
 	anchor = anon_nullfs_req(fd, 0);
 	ATF_CHECK((fcntl(anchor, F_GETFD) & FD_RESOLVE_BENEATH) != 0);
+	n = cap_ioctls_get(anchor, ioc, nitems(ioc));
+	ATF_CHECK_EQ(1, n);
+	if (n == 1)
+		ATF_CHECK_EQ((cap_ioctl_t)FIONREAD, ioc[0]);
 	ATF_CHECK_ERRNO(ENOTCAPABLE, openat(anchor, "abs",
 	    O_RDONLY | O_DIRECTORY) == -1);
 	got_fd = openat(anchor, "rel", O_RDONLY | O_DIRECTORY);
