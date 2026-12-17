@@ -454,6 +454,11 @@ This is a loader tunable, not a requested sampling frequency.
 The total number of IBS interrupt-rate throttle transitions since module load.
 This aggregate includes starts deferred by an exhausted CPU budget.
 It is not a per-capture lost-sample count.
+.It Va kern.hwpmc.ibs_unattributed_completions Pq integer, read-only
+The system-wide number of stopped IBS completions for which the original
+PMC could not be safely identified.
+The counter does not identify which capture was affected or detect every
+completion arriving after reassignment.
 .It Va kern.hwpmc.logbuffersize Pq integer, read-only
 The size in kilobytes of each log buffer used by
 .Nm Ns 's

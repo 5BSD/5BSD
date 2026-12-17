@@ -1470,11 +1470,16 @@ ibs_discard_stopped(struct ibs_cpu *pac, int ri, uint64_t config, struct pmc *pm
 		atomic_store_int(&pac->pc_stop_valid[ri], 1);
 		if (pm != NULL)
 			pmc_sample_stop_gap_mark(pm, curcpu);
+		else
+			atomic_add_long(&ibs_unattributed_completions, 1);
 	} else if (state == IBS_CPU_STOPPED && pm != NULL &&
 	    atomic_load_ptr(&pac->pc_stop_owner[ri]) == (uintptr_t)pm) {
 		atomic_add_int(&pac->pc_stop_seq[ri], 1);
 		atomic_store_int(&pac->pc_stop_valid[ri], 1);
 		pmc_sample_stop_gap_mark(pm, curcpu);
+	} else {
+		/* A stopped completion cannot safely be charged to this owner. */
+		atomic_add_long(&ibs_unattributed_completions, 1);
 	}
 	if (dis) {
 		wrmsr(msr, config & ~(enable | valid));

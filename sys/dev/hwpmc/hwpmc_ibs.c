@@ -90,11 +90,15 @@ static uint64_t ibs_op_ctl2_extra_mask;
 SYSCTL_DECL(_kern_hwpmc);
 static u_int ibs_max_samples_per_tick = 100;
 static u_long ibs_throttles;
+static u_long ibs_unattributed_completions;
 SYSCTL_UINT(_kern_hwpmc, OID_AUTO, ibs_max_samples_per_tick, CTLFLAG_RDTUN,
     &ibs_max_samples_per_tick, 0,
     "Maximum IBS interrupts per unit per CPU per tick (zero treated as one)");
 SYSCTL_ULONG(_kern_hwpmc, OID_AUTO, ibs_throttles, CTLFLAG_RD,
     &ibs_throttles, 0, "IBS interrupt-rate throttle transitions");
+SYSCTL_ULONG(_kern_hwpmc, OID_AUTO, ibs_unattributed_completions, CTLFLAG_RD,
+    &ibs_unattributed_completions, 0,
+    "Stopped IBS completions without a safely attributable owner");
 SYSCTL_INT(_kern_hwpmc, OID_AUTO, ibs_frequency_version, CTLFLAG_RD,
     (int *)NULL, 1, "Adaptive IBS frequency allocation ABI version");
 #ifdef __amd64__

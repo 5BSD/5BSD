@@ -95,7 +95,7 @@ static int tsc_frequency_snapshot(uint64_t *freq, uint64_t *epoch)
  *freq = mock_tsc_hz; *epoch = mock_tsc_epoch; return 1;
 }
 #define pmc_sampled cpu_sampled[current_cpu]
-static unsigned long ibs_throttles;
+static unsigned long ibs_throttles, ibs_unattributed_completions;
 #define DPCPU_SET(name, value) ((name) = (value))
 #define atomic_add_long(p, value) (*(p) += (value))
 static unsigned inject_ptr_kind, inject_ptr_unit;
@@ -360,7 +360,7 @@ static void reset(struct pmc *pm)
  ibs_fetch_reset_toggle = ibs_fetch_ignore_zero_rip = false;
  ibs_legacy_count_clear = false;
  delay_hook = write_hook = NULL;
- ticks = pmc_sampled = 0; ibs_max_samples_per_tick = 100; ibs_throttles = 0;
+ ticks = pmc_sampled = 0; ibs_max_samples_per_tick = 100; ibs_throttles = 0; ibs_unattributed_completions = 0;
  hz = 1000; tsc_is_invariant = 1; mock_tsc = 0;
  mock_tsc_hz = 1000000000; mock_tsc_epoch = 2;
  mock_clock_unstable = mock_clock_epoch_during_read = false;
@@ -644,12 +644,14 @@ static void stop_restart_checks(void)
    assert(ibs_config_pmc(0, unit, &next) == 0);
    regs[ctl - IBS_FETCH_CTL] |= valid;
    assert(pmc_ibs_intr(&frame) == 1 && next.pm_pcpu_state[0].gap == 0);
+   assert(ibs_unattributed_completions == 1);
    assert(ibs_config_pmc(0, unit, NULL) == 0);
    /* Reusing the old address after deconfiguration must not revive its token. */
    pm.pm_pcpu_state[0].gap = 0;
    assert(ibs_config_pmc(0, unit, &pm) == 0);
    regs[ctl - IBS_FETCH_CTL] |= valid;
    assert(pmc_ibs_intr(&frame) == 1 && pm.pm_pcpu_state[0].gap == 0);
+   assert(ibs_unattributed_completions == 2);
   }
   /* DIS stop retains the old sample for its NMI; normal restarts don't wait. */
   reset(&pm); ibs_features = CPUID_IBSID_IBSDIS;

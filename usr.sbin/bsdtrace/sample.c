@@ -393,6 +393,8 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	bool overwrites_observed = false;
 	bool log_ready = false, missing_observed = false;
 	unsigned long missing_before = 0, missing_after;
+	unsigned long unattributed_before = 0, unattributed_after;
+	bool unattributed_observed = false;
 
 	if (log_fd != NULL) *log_fd = -1;
 	while ((ch = getopt_long(argc, argv, "+ab:n:d:o:p:C:h", sample_longopts, NULL)) != -1) {
@@ -491,6 +493,16 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		goto done;
 	}
 	overwrites_observed = true;
+	if (strcmp(backend, "lbr") != 0) {
+		size = sizeof(unattributed_before);
+		if (sysctlbyname("kern.hwpmc.ibs_unattributed_completions",
+		    &unattributed_before, &size, NULL, 0) != 0 ||
+		    size != sizeof(unattributed_before)) {
+			warnx("could not read IBS unattributed-completion counter");
+			goto done;
+		}
+		unattributed_observed = true;
+	}
 	fd = open(out, (log_fd != NULL ? O_RDWR : O_WRONLY) |
 	    O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	if (fd < 0) { warn("create %s", out); goto done; }
@@ -632,6 +644,19 @@ done:
 			rc = 1;
 		} else if (overwrites_after != overwrites_before) {
 			warnx("hwpmc discarded deferred samples during capture (system-wide)");
+			rc = 1;
+		}
+	}
+	if (unattributed_observed) {
+		size = sizeof(unattributed_after);
+		if (sysctlbyname("kern.hwpmc.ibs_unattributed_completions",
+		    &unattributed_after, &size, NULL, 0) != 0 ||
+		    size != sizeof(unattributed_after)) {
+			warnx("could not verify IBS unattributed-completion counter");
+			rc = 1;
+		} else if (unattributed_after != unattributed_before) {
+			warnx("an IBS completion had no attributable owner "
+			    "(system-wide; possible coverage gap)");
 			rc = 1;
 		}
 	}
