@@ -492,7 +492,8 @@ check_map_protect(bool enabled)
  while ((rc = pmclog_read(reader, &ev)) == 0) {
   ATF_REQUIRE_MSG(ev.pl_type != PMCLOG_TYPE_DROPNOTIFY,
       "hwpmc reported lost records");
-  if (ev.pl_type != PMCLOG_TYPE_MAP_PROTECT || ev.pl_u.pl_mp.pl_pid != getpid())
+  if (ev.pl_type != PMCLOG_TYPE_MAP_PROTECT ||
+      (pid_t)ev.pl_u.pl_mp.pl_pid != getpid())
    continue;
   if (ev.pl_u.pl_mp.pl_start >= (uintptr_t)mapping &&
       ev.pl_u.pl_mp.pl_start < (uintptr_t)mapping + size) {
