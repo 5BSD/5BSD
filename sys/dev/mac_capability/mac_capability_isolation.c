@@ -2112,8 +2112,8 @@ fi_vsock_provider_check_attach(struct ucred *cred, uint64_t cid,
 			claimed = true;
 			if (!fi_vsock_claim_covers_request(vc, &vr))
 				goto remember_denial;
-			if (caller_imageid == vc->fv_imageid ||
-			    (caller_imageid != 0 &&
+			if (caller_imageid != 0 &&
+			    (caller_imageid == vc->fv_imageid ||
 			    fi_is_authorized_vsock_request(&context, caller_imageid,
 			    vc->fv_imageid, vc->fv_id, &vr))) {
 				pl->fpl_owner = vc->fv_imageid;
@@ -2199,8 +2199,8 @@ fi_vsock_provider_check_access(struct ucred *cred, uint64_t cid,
 			claimed = true;
 			if (!fi_vsock_claim_covers_request(vc, &vr))
 				goto remember_denial;
-			if (caller_imageid == vc->fv_imageid ||
-			    (caller_imageid != 0 &&
+			if (caller_imageid != 0 &&
+			    (caller_imageid == vc->fv_imageid ||
 			    fi_is_authorized_vsock_request(&context, caller_imageid,
 			    vc->fv_imageid, vc->fv_id, &vr))) {
 				if (caller_imageid != 0)
