@@ -1409,11 +1409,10 @@ pf_fbsd_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flags,
 		SDT_PROBE3(pf, ioctl, ioctl, return, cmd, po->unit, error);
 		return (error);
 	}
-	/* Binding may narrow a host opener to a more restrictive jail. */
+	/* The target can be more restrictive than a later descriptor holder. */
 	effective_securelevel = td->td_ucred->cr_prison->pr_securelevel;
-	if (po->bound != NULL)
-		effective_securelevel = MAX(effective_securelevel,
-		    po->bound->pr_securelevel);
+	effective_securelevel = MAX(effective_securelevel,
+	    (po->bound != NULL ? po->bound : po->cred->cr_prison)->pr_securelevel);
 	CURVNET_SET(po->vnet);
 	if (!V_pf_fbsd_ready)
 		error = ENXIO;

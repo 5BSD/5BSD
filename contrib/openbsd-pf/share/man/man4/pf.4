@@ -189,7 +189,8 @@ which must be a living descendant of both the jail that opened
 and the caller's jail, and must own its vnet.
 The jail is held until the descriptor is closed.
 For each subsequent ioctl, the more restrictive of the caller's securelevel
-and the bound jail's securelevel applies.
+and the target jail's securelevel applies; the target is the bound jail, or
+the jail that opened the descriptor if it has not been rebound.
 Fails with
 .Er EBUSY
 once another ioctl has been issued,

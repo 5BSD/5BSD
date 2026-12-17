@@ -143,6 +143,7 @@ bound_target_body()
 	otherjid=$(jls -j other jid)
 	# The direct ioctl reaches its ticket check while the target is open.
 	atf_check -s exit:0 -o not-match:'=EPERM' ${PFIO} -j "$jid" ethadd
+	atf_check -s exit:0 -o not-match:'=EPERM' ${PFIO} -J "$jid" ethadd
 	atf_check -s exit:0 -o inline:'DIOCSETLIMIT=ok\n' ${PFIO} -j "$jid" setlimit
 	mkfifo watch.in watch.out
 	${PFIO} -j "$jid" watch <watch.in >watch.out &
@@ -158,6 +159,7 @@ bound_target_body()
 	wait "$watchpid" || atf_fail "bound watcher failed"
 	atf_check -s exit:0 -o inline:'DIOCADDETHRULE=EPERM\n' ${PFIO} -j "$jid" ethadd
 	atf_check -s exit:0 -o inline:'DIOCSTART=EPERM\n' ${PFIO} -j "$jid" start
+	atf_check -s exit:0 -o inline:'DIOCSTART=EPERM\n' ${PFIO} -J "$jid" start
 	atf_check -s exit:0 -o inline:'DIOCSETLIMIT=EPERM\n' ${PFIO} -j "$jid" setlimit
 	atf_check -s exit:0 -o inline:'DIOCGETSTATUS=ok running=1\n' ${PFIO} -j "$jid" getstatus
 	# Raising one target does not affect another target or the caller.
