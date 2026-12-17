@@ -288,6 +288,9 @@ struct relay {
 	struct call	 wait;
 	struct call	 sig;
 	struct call	 stop;		/* the prompt's Stop */
+	/* Typed bytes the session pty has no room for yet (review 1, L4). */
+	char		*pend;
+	size_t		 npend, cappend;
 };
 
 static struct relay rl;
@@ -366,6 +369,60 @@ cf_answer(char c)
 	}
 }
 
+static void	cf_watch(int fd, short filter, u_short flags);
+
+/*
+ * Typed bytes for the session: written now as far as the pty takes them,
+ * the rest kept and written when the master is writable again, so the
+ * relay never blocks and the stop prompt can always come (R6-1).
+ */
+static void
+cf_master_put(const char *buf, size_t len)
+{
+	ssize_t n;
+	char *grown;
+
+	if (rl.master < 0 || len == 0)
+		return;
+	if (rl.npend == 0) {
+		n = write(rl.master, buf, len);
+		if (n < 0 && errno != EAGAIN && errno != EINTR)
+			return;	/* the pty is gone: so is the session */
+		if (n > 0) {
+			buf += n;
+			len -= (size_t)n;
+		}
+		if (len == 0)
+			return;
+	}
+	if (rl.npend + len > rl.cappend) {
+		grown = realloc(rl.pend, rl.npend + len);
+		if (grown == NULL)
+			return;	/* dropped, as a full tty drops input */
+		rl.pend = grown;
+		rl.cappend = rl.npend + len;
+	}
+	memcpy(rl.pend + rl.npend, buf, len);
+	rl.npend += len;
+	cf_watch(rl.master, EVFILT_WRITE, EV_ADD | EV_ENABLE);
+}
+
+static void
+cf_master_flush(void)
+{
+	ssize_t n;
+
+	n = write(rl.master, rl.pend, rl.npend);
+	if (n > 0) {
+		memmove(rl.pend, rl.pend + n, rl.npend - (size_t)n);
+		rl.npend -= (size_t)n;
+	}
+	if (rl.npend == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+		rl.npend = 0;
+		cf_watch(rl.master, EVFILT_WRITE, EV_DISABLE);
+	}
+}
+
 /* An interrupt: count it, every second one asks (R6-1). */
 static void
 cf_interrupt(void)
@@ -415,6 +472,8 @@ cf_relay(int master, const char *sid)
 	memset(&rl, 0, sizeof(rl));
 	rl.sid = sid;
 	rl.master = master;
+	if (master >= 0 && fcntl(master, F_SETFL, O_NONBLOCK) != 0)
+		err(CONFINE_EXIT_FAILURE, "the session pty");
 	rl.in = rl.out = rl.tty = -1;
 	if ((rl.kq = kqueue()) < 0)
 		err(CONFINE_EXIT_FAILURE, "kqueue");
@@ -442,6 +501,16 @@ cf_relay(int master, const char *sid)
 		cf_watch(SIGINT, EVFILT_SIGNAL, EV_ADD);
 		cf_watch(SIGQUIT, EVFILT_SIGNAL, EV_ADD);
 	}
+	/*
+	 * A hangup or a termination of confine (its terminal gone, a
+	 * logout): the terminal's modes are restored and confine exits, which
+	 * closes its connection; the daemon then hangs the session up
+	 * (review 1, M1).
+	 */
+	(void)signal(SIGHUP, SIG_IGN);
+	(void)signal(SIGTERM, SIG_IGN);
+	cf_watch(SIGHUP, EVFILT_SIGNAL, EV_ADD);
+	cf_watch(SIGTERM, EVFILT_SIGNAL, EV_ADD);
 	(void)signal(SIGWINCH, SIG_IGN);
 	cf_watch(SIGWINCH, EVFILT_SIGNAL, EV_ADD);
 	if (rl.master >= 0)
@@ -481,6 +550,10 @@ cf_relay(int master, const char *sid)
 			continue;
 		}
 		if (kev.filter == EVFILT_SIGNAL) {
+			if (kev.ident == SIGHUP || kev.ident == SIGTERM) {
+				cf_restore();
+				exit(128 + (int)kev.ident);
+			}
 			if (kev.ident == SIGWINCH) {
 				if (rl.tty >= 0 &&
 				    ioctl(rl.tty, TIOCGWINSZ, &ws) == 0)
@@ -493,8 +566,14 @@ cf_relay(int master, const char *sid)
 			}
 			continue;
 		}
+		if ((int)kev.ident == rl.master && kev.filter == EVFILT_WRITE) {
+			cf_master_flush();
+			continue;
+		}
 		if ((int)kev.ident == rl.master) {
 			n = read(rl.master, buf, sizeof(buf));
+			if (n < 0 && (errno == EAGAIN || errno == EINTR))
+				continue;
 			if (n <= 0) {
 				/* Every slave closed (EIO) or EOF. */
 				cf_watch(rl.master, EVFILT_READ, EV_DELETE);
@@ -532,7 +611,7 @@ cf_relay(int master, const char *sid)
 			if (intr)
 				j++;
 			if (rl.master >= 0)
-				cf_write_all(rl.master, buf + i, (size_t)(j - i));
+				cf_master_put(buf + i, (size_t)(j - i));
 			if (intr)
 				cf_interrupt();
 		}
