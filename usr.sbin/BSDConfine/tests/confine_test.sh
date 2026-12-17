@@ -956,6 +956,48 @@ reject_deep_cleanup()
 	common_cleanup
 }
 
+atf_test_case mirror_stale_name cleanup
+mirror_stale_name_head()
+{
+	atf_set "descr" "A host mount whose recorded name went stale (a renamed parent, a symlink in its place) is never mirrored through that name (review 1, M2)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_stale_name_body()
+{
+	local md
+	need_plane
+	staging_up
+	mkdir -p /mnt/cf2a_m/a/mp /tmp/cf2a_target/mp
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m2.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_m/a/mp || atf_fail "mount"
+	echo hello > /mnt/cf2a_m/a/mp/file
+	# A user who owns the parent renames it and puts a link in its
+	# place: the mount's recorded name now leads through the link.
+	mv /mnt/cf2a_m/a /mnt/cf2a_m/b
+	ln -s /tmp/cf2a_target /mnt/cf2a_m/a
+	mount -p | awk '$2 == "/mnt/cf2a_m/a/mp"' | grep -q . ||
+	    atf_fail "the premise: the mount's name is not stale"
+	held_session 1 sh -c 'cat /mnt/cf2a_m/b/mp/file; echo checked; read x'
+	expect_line 5 "^checked$"
+	mount -p | awk '$2 ~ "^/tmp/cf2a_target"' > landed
+	[ -s landed ] && atf_fail "a mirror landed on the host: $(cat landed)"
+	exec 7>&-
+	wait $CPID
+	return 0
+}
+mirror_stale_name_cleanup()
+{
+	mount -p | awk '$2 ~ "^/tmp/cf2a_target"' | while read _ m _; do
+		umount -f $m
+	done
+	[ -e m2.md ] && { umount -f /dev/$(cat m2.md); mdconfig -d -u $(cat m2.md); }
+	rm -rf /mnt/cf2a_m /tmp/cf2a_target
+	common_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case root_session
@@ -965,6 +1007,7 @@ atf_init_test_cases()
 	atf_add_test_case session_bounds
 	atf_add_test_case staging_suid_refused
 	atf_add_test_case reject_deep
+	atf_add_test_case mirror_stale_name
 	atf_add_test_case stdio_bytes
 	atf_add_test_case staging_refused
 	atf_add_test_case refused_callers
