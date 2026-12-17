@@ -194,6 +194,8 @@ hwt_vm_mmap_single(struct cdev *cdev, vm_ooffset_t *offset,
 	struct hwt_vm *vm;
 
 	vm = cdev->si_drv1;
+	if (atomic_load_acq_int(&vm->ctx->ready) == 0)
+		return (ENXIO);
 
 	if (nprot != PROT_READ || *offset != 0)
 		return (ENXIO);
@@ -252,6 +254,8 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 	KASSERT(vm != NULL, ("si_drv1 is NULL"));
 
 	ctx = vm->ctx;
+	if (atomic_load_acq_int(&ctx->ready) == 0)
+		return (ENXIO);
 
 	/* Ensure process is registered owner of this HWT. */
 	ho = hwt_ownerhash_lookup(td->td_proc);
@@ -397,6 +401,8 @@ hwt_vm_create_cdev(struct hwt_vm *vm, char *path)
 
 	dprintf("%s: path %s\n", __func__, path);
 
+	KASSERT(vm->ctx != NULL, ("HWT device without context"));
+	KASSERT(vm->cdev == NULL, ("HWT device already published"));
 	make_dev_args_init(&args);
 	args.mda_devsw = &hwt_vm_cdevsw;
 	args.mda_flags = MAKEDEV_CHECKNAME | MAKEDEV_WAITOK;
@@ -464,19 +470,28 @@ hwt_vm_destroy_buffers(struct hwt_vm *vm)
 }
 
 void
+hwt_vm_revoke(struct hwt_vm *vm)
+{
+
+	if (vm->cdev != NULL) {
+		destroy_dev(vm->cdev);
+		vm->cdev = NULL;
+	}
+}
+
+void
 hwt_vm_free(struct hwt_vm *vm)
 {
 
 	dprintf("%s\n", __func__);
 
-	if (vm->cdev)
-		destroy_dev_sched(vm->cdev);
+	hwt_vm_revoke(vm);
 	hwt_vm_destroy_buffers(vm);
 	free(vm, M_HWT_VM);
 }
 
 int
-hwt_vm_alloc(size_t bufsize, int kva_req, char *path, struct hwt_vm **vm0)
+hwt_vm_alloc(size_t bufsize, int kva_req, struct hwt_vm **vm0)
 {
 	struct hwt_vm *vm;
 	int error;
@@ -489,14 +504,6 @@ hwt_vm_alloc(size_t bufsize, int kva_req, char *path, struct hwt_vm **vm0)
 	if (error) {
 		hwt_vm_free(vm);
 		return (error);
-	}
-
-	if (path != NULL) {
-		error = hwt_vm_create_cdev(vm, path);
-		if (error) {
-			hwt_vm_free(vm);
-			return (error);
-		}
 	}
 
 	*vm0 = vm;

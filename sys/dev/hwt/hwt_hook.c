@@ -230,7 +230,7 @@ hwt_hook_thread_create(struct thread *td)
 
 	/* Step 2. Allocate some memory without holding ctx ref. */
 	/* Publish the device only after the original context is revalidated. */
-	error = hwt_thread_alloc(&thr, NULL, bufsize, kva_req);
+	error = hwt_thread_alloc(&thr, bufsize, kva_req);
 	if (error) {
 		printf("%s: could not allocate thread, error %d\n",
 		    __func__, error);

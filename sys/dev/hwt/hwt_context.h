@@ -67,6 +67,7 @@ struct hwt_context {
 	struct hwt_owner		*hwt_owner;
 	struct hwt_backend		*hwt_backend;
 	bool				backend_ref;
+	u_int				ready; /* Published after backend setup. */
 
 	struct mtx			mtx;
 	struct mtx			rec_mtx;
@@ -79,6 +80,7 @@ struct hwt_context {
 #define	HWT_CTX_ASSERT_LOCKED(ctx)	mtx_assert(&(ctx)->mtx, MA_OWNED)
 
 int hwt_ctx_alloc(struct hwt_context **ctx0);
+void hwt_ctx_revoke_devices(struct hwt_context *ctx);
 void hwt_ctx_free(struct hwt_context *ctx);
 void hwt_ctx_put(struct hwt_context *ctx);
 

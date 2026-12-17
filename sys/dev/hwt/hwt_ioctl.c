@@ -219,7 +219,7 @@ hwt_ioctl_alloc_mode_thread(struct thread *td, struct hwt_owner *ho,
 		thread_id = atomic_fetchadd_int(&ctx->thread_counter, 1);
 		sprintf(path, "hwt_%d_%d", ctx->ident, thread_id);
 
-		error = hwt_thread_alloc(&thr, path, ctx->bufsize,
+		error = hwt_thread_alloc(&thr, ctx->bufsize,
 		    ctx->hwt_backend->kva_req);
 		if (error) {
 			free(threads, M_HWT_IOCTL);
@@ -252,6 +252,15 @@ hwt_ioctl_alloc_mode_thread(struct thread *td, struct hwt_owner *ho,
 		thr->backend = ctx->hwt_backend;
 		hwt_backend_hold(thr->backend);
 
+		error = hwt_vm_create_cdev(thr->vm, path);
+		if (error != 0) {
+			hwt_record_entry_free(entry);
+			hwt_thread_free(thr);
+			free(threads, M_HWT_IOCTL);
+			hwt_ctx_free(ctx);
+			return (error);
+		}
+
 		HWT_CTX_LOCK(ctx);
 		hwt_thread_insert(ctx, thr, entry);
 		HWT_CTX_UNLOCK(ctx);
@@ -283,6 +292,7 @@ hwt_ioctl_alloc_mode_thread(struct thread *td, struct hwt_owner *ho,
 		PROC_UNLOCK(p);
 	}
 
+	atomic_store_rel_int(&ctx->ready, 1);
 	return (0);
 }
 
@@ -335,10 +345,8 @@ hwt_ioctl_alloc_mode_cpu(struct thread *td, struct hwt_owner *ho,
 
 	CPU_FOREACH_ISSET(cpu_id, &cpu_map) {
 		sprintf(path, "hwt_%d_%d", ctx->ident, cpu_id);
-		error = hwt_vm_alloc(ctx->bufsize, ctx->hwt_backend->kva_req,
-		    path, &vm);
+		error = hwt_vm_alloc(ctx->bufsize, ctx->hwt_backend->kva_req, &vm);
 		if (error) {
-			/* TODO: remove all allocated cpus. */
 			hwt_ctx_free(ctx);
 			return (error);
 		}
@@ -353,11 +361,16 @@ hwt_ioctl_alloc_mode_cpu(struct thread *td, struct hwt_owner *ho,
 		HWT_CTX_LOCK(ctx);
 		hwt_cpu_insert(ctx, cpu);
 		HWT_CTX_UNLOCK(ctx);
+
+		error = hwt_vm_create_cdev(vm, path);
+		if (error != 0) {
+			hwt_ctx_free(ctx);
+			return (error);
+		}
 	}
 
 	error = hwt_backend_init(ctx);
 	if (error) {
-		/* TODO: remove all allocated cpus. */
 		hwt_ctx_free(ctx);
 		return (error);
 	}
@@ -369,6 +382,7 @@ hwt_ioctl_alloc_mode_cpu(struct thread *td, struct hwt_owner *ho,
 	mtx_unlock(&ho->mtx);
 
 	hwt_record_kernel_objects(ctx);
+	atomic_store_rel_int(&ctx->ready, 1);
 
 	return (0);
 }

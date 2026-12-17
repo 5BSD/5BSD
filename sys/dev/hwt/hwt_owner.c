@@ -151,8 +151,9 @@ hwt_owner_shutdown(struct hwt_owner *ho)
 		 * Note that a thread could be still sleeping on msleep(9).
 		 */
 
+		/* Drain device operations before tearing down their backend. */
+		hwt_ctx_revoke_devices(ctx);
 		hwt_backend_deinit(ctx);
-		hwt_record_free_all(ctx);
 		hwt_ctx_free(ctx);
 	}
 

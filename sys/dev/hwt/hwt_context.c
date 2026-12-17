@@ -46,6 +46,7 @@
 #include <dev/hwt/hwt_thread.h>
 #include <dev/hwt/hwt_backend.h>
 #include <dev/hwt/hwt_owner.h>
+#include <dev/hwt/hwt_record.h>
 #include <dev/hwt/hwt_vm.h>
 #include <dev/hwt/hwt_cpu.h>
 
@@ -168,19 +169,36 @@ hwt_ctx_free_threads(struct hwt_context *ctx)
 	} while (1);
 }
 
+/* The caller must first drain hooks that can add devices to the context. */
+void
+hwt_ctx_revoke_devices(struct hwt_context *ctx)
+{
+	struct hwt_cpu *cpu;
+	struct hwt_thread *thr;
+
+	TAILQ_FOREACH(cpu, &ctx->cpus, next)
+		hwt_vm_revoke(cpu->vm);
+	TAILQ_FOREACH(thr, &ctx->threads, next)
+		hwt_vm_revoke(thr->vm);
+}
+
 void
 hwt_ctx_free(struct hwt_context *ctx)
 {
 
+	hwt_ctx_revoke_devices(ctx);
 	if (ctx->mode == HWT_MODE_CPU)
 		hwt_ctx_free_cpus(ctx);
 	else
 		hwt_ctx_free_threads(ctx);
 
+	hwt_record_free_all(ctx);
 	hwt_config_free(ctx);
 	hwt_ctx_ident_free(ctx->ident);
 	if (ctx->backend_ref)
 		hwt_backend_put(ctx->hwt_backend);
+	mtx_destroy(&ctx->rec_mtx);
+	mtx_destroy(&ctx->mtx);
 	free(ctx, M_HWT_CTX);
 }
 
