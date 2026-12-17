@@ -22,6 +22,10 @@ ATF_TESTS_C+=	channel_test
 TEST_METADATA.channel_test+=	is_exclusive="true"
 ATF_TESTS_C+=	channel_gc_test
 TEST_METADATA.channel_gc_test+=	is_exclusive="true"
+# Per-program lines and the system route (slice S4a): the system route
+# and the test-kernel line hold are global.
+ATF_TESTS_C+=	channel_inject_test
+TEST_METADATA.channel_inject_test+=	is_exclusive="true"
 ATF_TESTS_C+=	unix_gc_test
 TEST_METADATA.unix_gc_test+=	is_exclusive="true"
 ATF_TESTS_C+=	unix_gc_listener_test
@@ -385,6 +389,11 @@ PROGS+=		coredump_phnum_helper
 PROGS+=		dtrace_signal_actions_helper
 PROGS+=		pdeathsig_helper
 PROGS+=		pwd_paths_helper
+PROGS+=		channel_inject_helper
+# channel_inject_test's PID 1 fixture: static, it runs before anything
+# else is mounted.
+PROGS+=		channel_inject_init
+NO_SHARED.channel_inject_init=	yes
 .if ${MACHINE_ARCH} == "amd64"
 # Native halves of the linuxulator ptrace gate; see above.
 PROGS+=		linux_ptrace_kill_native
@@ -429,6 +438,8 @@ LIBADD.audit_token_helper+=		bsm
 LIBADD.responsibility_test+=		bsm
 LIBADD.channel_test+=			bsm pthread rt
 LIBADD.channel_gc_test+=		pthread
+LIBADD.channel_inject_test+=		bsm jail pthread
+LIBADD.channel_inject_init+=		bsm
 # R13 reaches capprotect through the mac_capability(4) device headers.
 CFLAGS.channel_test+=			-I${SRCTOP}/sys
 CFLAGS.channel_gc_test+=		-I${SRCTOP}/sys

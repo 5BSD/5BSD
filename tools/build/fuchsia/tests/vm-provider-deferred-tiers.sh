@@ -35,10 +35,11 @@ lib/libmapstate/m:eighteen  ->  skipped: DEFERRED_ZFS_ROOT_TIER: the working dir
 lib/libmapstate/s:nineteen  ->  skipped: DEFERRED_SOAK_TIER: a soak runs with soak=yes  [0.1s]
 sys/kern/rdom_mem_test:m11  ->  skipped: DEFERRED_PRODUCTION_KERNEL_TIER: a test kernel  [0.1s]
 sys/kern/rdom_mem_test:m12  ->  skipped: DEFERRED_PANIC_RUN: ends the guest  [0.1s]
+sys/kern/channel_inject_test:pid1_system_route  ->  skipped: DEFERRED_CHAN_PID1_BOOT: run with PLANE_OFF=1 INIT_PATH=/usr/tests/sys/kern/channel_inject_init  [0.1s]
 KYUA_SKIPPED_LIST_END
 EOS
 out=$(log=$log sh -c "verdict=VM_CLEAN; . '$work/summary.sh'; echo verdict=\$verdict")
-echo "$out" | grep -q '^skipped=22 '
+echo "$out" | grep -q '^skipped=23 '
 echo "$out" | grep -q '^DEFERRED_TO_ENFORCED_TIER=2 '
 echo "$out" | grep -q '^DEFERRED_TO_DEVICE_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PLANEOFF_TIER=1 '
@@ -54,6 +55,7 @@ echo "$out" | grep -q '^DEFERRED_TO_ZFS_ROOT_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_SOAK_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PRODUCTION_KERNEL_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PANIC_RUN=1 '
+echo "$out" | grep -q '^DEFERRED_TO_CHAN_PID1_BOOT=1 '
 echo "$out" | grep -q '^DEFERRED_TO_QUOTA_KERNEL_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_DEBUG_KERNEL_TIER=2 '
 echo "$out" | grep -q '^DEFERRED_GUEST_SETUP=1 '
