@@ -71,6 +71,7 @@ pf:pfsync:packet:send pf:pfsync:packet:input
 pf:pflow:flow:export
 pf:queue:packet:delay
 pf:ioctl:ioctl:entry pf:ioctl:ioctl:return
+pf:ioctl:bindjail:start pf:ioctl:bindjail:done
 pf:ioctl:xact:begin pf:ioctl:xact:commit pf:ioctl:xact:rollback
 sdt:::pf-table-begin sdt:::pf-table-commit sdt:::pf-table-rollback
 sdt:::pf-syncookie-active

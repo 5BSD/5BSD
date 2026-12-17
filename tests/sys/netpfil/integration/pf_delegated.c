@@ -92,6 +92,10 @@ main(int argc, char **argv)
 	fd = open("/dev/pf", O_RDWR);
 	if (fd == -1 || ioctl(fd, DIOCBINDJAIL, &jid) == -1)
 		err(1, "open and bind /dev/pf");
+	/* A bound descriptor cannot be bound a second time. */
+	errno = 0;
+	if (ioctl(fd, DIOCBINDJAIL, &jid) != -1 || errno != EBUSY)
+		errx(1, "second bind was not rejected as busy");
 	cap_rights_init(&rights, CAP_IOCTL);
 	if (cap_rights_limit(fd, &rights) == -1 ||
 	    cap_ioctls_limit(fd, commands, nitems(commands)) == -1)

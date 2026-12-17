@@ -1358,6 +1358,8 @@ SDT_PROBE_DECLARE(pf, frag, reassemble, entry);
 SDT_PROBE_DECLARE(pf, frag, reassemble6, entry);
 SDT_PROBE_DECLARE(pf, ioctl, ioctl, entry);
 SDT_PROBE_DECLARE(pf, ioctl, ioctl, return);
+SDT_PROBE_DECLARE(pf, ioctl, bindjail, start);
+SDT_PROBE_DECLARE(pf, ioctl, bindjail, done);
 SDT_PROBE_DECLARE(pf, ioctl, xact, begin);
 SDT_PROBE_DECLARE(pf, ioctl, xact, commit);
 SDT_PROBE_DECLARE(pf, ioctl, xact, rollback);

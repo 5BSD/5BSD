@@ -19,6 +19,8 @@ SDT_PROBE_DEFINE2(pf, frag, reassemble, entry, "struct mbuf *", "int");
 SDT_PROBE_DEFINE2(pf, frag, reassemble6, entry, "struct mbuf *", "int");
 SDT_PROBE_DEFINE2(pf, ioctl, ioctl, entry, "u_long", "int");
 SDT_PROBE_DEFINE3(pf, ioctl, ioctl, return, "u_long", "int", "int");
+SDT_PROBE_DEFINE2(pf, ioctl, bindjail, start, "int", "int");
+SDT_PROBE_DEFINE3(pf, ioctl, bindjail, done, "int", "int", "int");
 SDT_PROBE_DEFINE1(pf, ioctl, xact, begin, "const char *");
 SDT_PROBE_DEFINE2(pf, ioctl, xact, commit, "uint32_t", "const char *");
 SDT_PROBE_DEFINE2(pf, ioctl, xact, rollback, "uint32_t", "const char *");

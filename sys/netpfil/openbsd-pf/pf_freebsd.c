@@ -1398,7 +1398,10 @@ pf_fbsd_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flags,
 		return (error);
 	SDT_PROBE2(pf, ioctl, ioctl, entry, cmd, po->unit);
 	if (cmd == DIOCBINDJAIL) {
+		SDT_PROBE2(pf, ioctl, bindjail, start, po->unit, *(int *)data);
 		error = pf_fbsd_bindjail(po, *(int *)data, td);
+		SDT_PROBE3(pf, ioctl, bindjail, done, po->unit, *(int *)data,
+		    error);
 		SDT_PROBE3(pf, ioctl, ioctl, return, cmd, po->unit, error);
 		return (error);
 	}
