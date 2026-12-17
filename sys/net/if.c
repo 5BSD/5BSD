@@ -3057,15 +3057,22 @@ ifioctl(struct socket *so, u_long cmd, caddr_t data, struct thread *td)
 #ifdef VIMAGE
 	case SIOCSIFVNET:
 		error = priv_check(td, PRIV_NET_SETIFVNET);
-		if (error == 0)
+		if (error == 0) {
+			/* Names and jail IDs are relative to the caller. */
+			CURVNET_SET_QUIET(TD_TO_VNET(td));
 			error = if_vmove_loan(td, ifr->ifr_name, ifr->ifr_jid);
+			CURVNET_RESTORE();
+		}
 		goto out_noref;
 
 	case SIOCSIFRVNET:
 		error = priv_check(td, PRIV_NET_SETIFVNET);
-		if (error == 0)
+		if (error == 0) {
+			CURVNET_SET_QUIET(TD_TO_VNET(td));
 			error = if_vmove_reclaim(td, ifr->ifr_name,
 			    ifr->ifr_jid);
+			CURVNET_RESTORE();
+		}
 		goto out_noref;
 #endif
 	case SIOCIFCREATE:

@@ -769,9 +769,93 @@ ATF_TC_BODY(id0_11_vnet_to_sibling, tc)
 	    strerror(a.r->err[6]));
 }
 
+/* A socket's VNET may differ from the caller's when passed from a jail. */
+struct foreign_move_arg {
+	struct ifd_res *r;
+	int foreign, jid;
+};
+
+static int
+foreign_move_loan(void *arg)
+{
+	struct foreign_move_arg *a = arg;
+	struct ifd_res *r = a->r;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (errno);
+	r->err[0] = ifd_epair_create(s, r->name[0], IFNAMSIZ);
+	if (r->err[0] == 0) {
+		ifd_peer_name(r->name[0], r->name[1], IFNAMSIZ);
+		r->err[1] = ifd_vmove(a->foreign, SIOCSIFVNET, r->name[1],
+		    a->jid, NULL, 0);
+		r->err[2] = ifd_getflags(s, r->name[1], NULL);
+	}
+	close(s);
+	return (0);
+}
+
+static int
+foreign_move_in_child(void *arg)
+{
+	struct foreign_move_arg *a = arg;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (errno);
+	a->r->err[3] = ifd_getflags(s, a->r->name[1], NULL);
+	close(s);
+	return (0);
+}
+
+static int
+foreign_move_reclaim(void *arg)
+{
+	struct foreign_move_arg *a = arg;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (errno);
+	a->r->err[4] = ifd_vmove(a->foreign, SIOCSIFRVNET,
+	    a->r->name[1], a->jid, NULL, 0);
+	a->r->err[5] = ifd_getflags(s, a->r->name[1], NULL);
+	close(s);
+	return (0);
+}
+
+IFD_TC(foreign_socket_vnet_move,
+    "loan and reclaim use the caller's VNET even on a child VNET socket");
+ATF_TC_BODY(foreign_socket_vnet_move, tc)
+{
+	char o[MAXHOSTNAMELEN], j[MAXHOSTNAMELEN];
+	struct foreign_move_arg a;
+	int ojid;
+
+	ojid = ifd_jail(NULL, "foreign", 1, o, sizeof(o));
+	a.jid = ifd_jail(o, "j", 0, j, sizeof(j));
+	a.r = ifd_res_new();
+	a.foreign = ifd_jail_socket(a.jid, AF_INET, SOCK_DGRAM, 0);
+	ifd_run(ojid, foreign_move_loan, &a);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[0], "create epair: %d", a.r->err[0]);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[1], "loan: %d", a.r->err[1]);
+	ATF_CHECK_EQ(ENXIO, a.r->err[2]);
+	ifd_run(a.jid, foreign_move_in_child, &a);
+	ATF_CHECK_EQ(0, a.r->err[3]);
+	ifd_run(ojid, foreign_move_reclaim, &a);
+	ATF_REQUIRE_EQ_MSG(0, a.r->err[4], "reclaim: %d", a.r->err[4]);
+	ATF_CHECK_EQ(0, a.r->err[5]);
+	ifd_run(a.jid, foreign_move_in_child, &a);
+	ATF_CHECK_EQ(ENXIO, a.r->err[3]);
+	close(a.foreign);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
+	ATF_TP_ADD_TC(tp, foreign_socket_vnet_move);
 	ATF_TP_ADD_TC(tp, id0_1_capmode_name_changes);
 	ATF_TP_ADD_TC(tp, id0_3_vmove_keeps_index_name);
 	ATF_TP_ADD_TC(tp, id0_4_epair_half_destroyed_in_jail);
