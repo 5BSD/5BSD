@@ -218,9 +218,10 @@ grow_and_check(bool softdep, enum how how, off_t off, size_t len)
 	ATF_REQUIRE_EQ(0, close(fd));
 
 	/*
-	 * fsck_ffs -y exits 0 once it has repaired the copy.  Anything else
-	 * means the copy could not be repaired, which is not the same red as
-	 * lost data: say so, with fsck's report on stderr.
+	 * fsck_ffs -y exits 0 once it has left the copy clean.  Anything else
+	 * (16, ERERUN: a repair needs another pass; 2, a return to single user;
+	 * 8, a fatal error) is not the same red as lost data: say so, with
+	 * fsck's report on stderr.
 	 */
 	snprintf(cmd, sizeof(cmd), "fsck_ffs -y /dev/%s >" FSCK_OUT " 2>&1",
 	    copy);
@@ -228,7 +229,7 @@ grow_and_check(bool softdep, enum how how, off_t off, size_t len)
 	if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
 		(void)system("cat " FSCK_OUT " >&2");
 		atf_tc_fail("fsck_ffs -y on the copy: status %#x (exit %d); "
-		    "the copy was not repairable, see stderr", status,
+		    "fsck did not leave the copy clean, see stderr", status,
 		    WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 	}
 	ATF_REQUIRE_EQ(0, mkdir(LOOK, 0755));
