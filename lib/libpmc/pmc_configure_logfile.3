@@ -104,7 +104,15 @@ record when thread state is unavailable or an IBS stop discards a hardware
 completion, whose effect on coverage and missed sample count are unknown.
 If a required summary or loss notification cannot be reserved, the stream
 has no close record and log deconfiguration reports the error.
-Both flags may be combined and require matching kernel and reader support.
+The
+.Dv PMC_LOG_F_UNCOMMITTED
+flag writes the initial record with invalid magic; after closing and checking
+the log, the caller may publish it by restoring the magic byte.
+The caller must use a new regular file at offset zero and ensure all required
+final checks and records succeed before publishing.
+A failed or interrupted capture therefore remains unreadable, but this flag
+alone does not guarantee ordering after power loss.
+The flags may be combined and require matching kernel and reader support.
 Flags must be zero when closing a stream.
 Unknown flags, and unsupported flags on older kernels, fail with
 .Er EINVAL .

@@ -1525,7 +1525,7 @@ pmc_configure_logfile_flags(int fd, int flags)
 {
 	struct pmc_op_configurelog cla;
 
-	if ((flags & ~(PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS)) != 0 || (fd < 0 && flags != 0)) {
+	if ((flags & ~(PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED)) != 0 || (fd < 0 && flags != 0)) {
 		errno = EINVAL;
 		return (-1);
 	}

@@ -648,6 +648,7 @@ pmclog_configure_log(struct pmc_mdep *md, struct pmc_owner *po, int logfd,
 	/* create a log initialization entry */
 	PMCLOG_RESERVE_WITH_ERROR(po, PMCLOG_TYPE_INITIALIZE,
 	    sizeof(struct pmclog_initialize));
+	ph->pl_header = pmclog_initial_header(ph->pl_header, flags);
 	PMCLOG_EMIT32(PMC_VERSION);
 	PMCLOG_EMIT32(md->pmd_cputype);
 #if defined(__i386__) || defined(__amd64__)

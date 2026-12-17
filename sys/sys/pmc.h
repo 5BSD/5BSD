@@ -570,6 +570,7 @@ struct pmc_op_getcpuinfo {
 
 #define PMC_LOG_F_MAP_EXT	0x00000001 /* record user mapping ranges/offsets */
 #define PMC_LOG_F_SAMPLE_STATS	0x00000002 /* final per-PMC sampling summary */
+#define PMC_LOG_F_UNCOMMITTED	0x00000004 /* invalid INITIALIZE magic until published */
 
 struct pmc_op_pmcreleasestats {
 	pmc_id_t pm_pmcid;

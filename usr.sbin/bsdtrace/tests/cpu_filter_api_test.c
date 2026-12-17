@@ -392,10 +392,10 @@ int main(void)
  fail_call = 0;
  log_fd = 10;
  assert(pmc_configure_logfile(log_fd) == 0 && calls == 3);
- log_flags = PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS;
+ log_flags = PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED;
  assert(pmc_configure_logfile_flags(log_fd, log_flags) == 0 && calls == 4);
  assert(pmc_configure_logfile_flags(-1, log_flags) == -1 && errno == EINVAL);
- assert(pmc_configure_logfile_flags(log_fd, 4) == -1 && errno == EINVAL && calls == 4);
+ assert(pmc_configure_logfile_flags(log_fd, 8) == -1 && errno == EINVAL && calls == 4);
  fail_call = 1;
  assert(pmc_configure_logfile_flags(log_fd, log_flags) == -1 && errno == EINVAL && calls == 5);
  fail_call = 0; log_fd = -1; log_flags = 0;

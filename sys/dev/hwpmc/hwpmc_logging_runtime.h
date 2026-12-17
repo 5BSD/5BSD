@@ -39,6 +39,14 @@
 /* Private logger shutdown path, also compiled by the inert lifecycle test. */
 #ifndef _DEV_HWPMC_LOGGING_RUNTIME_H_
 #define _DEV_HWPMC_LOGGING_RUNTIME_H_
+/* An opted-in stream cannot be mistaken for complete before publication. */
+static inline uint32_t
+pmclog_initial_header(uint32_t header, int flags)
+{
+	return ((flags & PMC_LOG_F_UNCOMMITTED) != 0 ?
+	    PMCLOG_HEADER_UNCOMMITTED(header) : header);
+}
+
 static uint32_t *
 pmclog_reserve(struct pmc_owner *po, int length, bool terminal)
 {

@@ -178,8 +178,10 @@ cmd_decode(int argc, char **argv)
 		bool samples = strcmp(input_format, "pmc") == 0;
 		fd = open(pt_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 		if (fd >= 0 && pread(fd, &header, sizeof(header), 0) == sizeof(header) &&
-		    PMCLOG_HEADER_CHECK_MAGIC(header) &&
-		    PMCLOG_HEADER_TO_TYPE(header) == PMCLOG_TYPE_INITIALIZE)
+		    ((PMCLOG_HEADER_CHECK_MAGIC(header) &&
+		    PMCLOG_HEADER_TO_TYPE(header) == PMCLOG_TYPE_INITIALIZE) ||
+		    header == ((PMCLOG_TYPE_INITIALIZE << 16) |
+		    sizeof(struct pmclog_initialize))))
 			samples = true;
 		if (samples) {
 			if (fd < 0) { warn("open %s", pt_path); return (1); }

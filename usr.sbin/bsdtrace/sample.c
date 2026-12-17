@@ -391,7 +391,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	int signals = 0, released = 0, stats = 0;
 	uint64_t overwrites_before = 0, overwrites_after;
 	bool overwrites_observed = false;
-	bool log_ready = false, missing_observed = false;
+	bool log_ready = false, missing_observed = false, capture_ready = false;
 	unsigned long missing_before = 0, missing_after;
 	unsigned long unattributed_before = 0, unattributed_after;
 	bool unattributed_observed = false, unattributed_gap = false;
@@ -506,7 +506,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	}
 	fd = open(out, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	if (fd < 0) { warn("create %s", out); goto done; }
-	if (pmc_configure_logfile_flags(fd, PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS) != 0) { warn("configure log (extended mappings and sampling summaries require matching libpmc/kernel)"); goto done; }
+	if (pmc_configure_logfile_flags(fd, PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED) != 0) { warn("configure log (extended mappings, summaries and guarded logs require matching libpmc/kernel)"); goto done; }
 	configured = 1;
 	for (c = 0; c < (system_scope ? ncpus : 1); c++) {
 		if (pmc_allocate(eventbuf, system_scope ? PMC_MODE_SS : PMC_MODE_TS,
@@ -559,6 +559,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		if (write(gate[1], &byte, 1) != 1) { warn("release child"); goto done; }
 		released = 1; close(gate[1]); gate[1] = -1;
 	}
+	capture_ready = true;
 	if (system_scope)
 		fprintf(stderr, "Sampling %s across %u CPUs to %s (discontinuous samples)\n",
 		    backend, ncpus, out);
@@ -568,15 +569,15 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	for (;;) {
 		if (kevent(kq, NULL, 0, &ev, 1, NULL) < 0) {
 			if (errno == EINTR) continue;
-			warn("wait for capture"); goto done;
+			warn("wait for capture"); capture_ready = false; goto done;
 		}
-		if (ev.flags & EV_ERROR) { errno = ev.data; warn("capture event"); goto done; }
+		if (ev.flags & EV_ERROR) { errno = ev.data; warn("capture event"); capture_ready = false; goto done; }
 		if (ev.filter == EVFILT_SIGNAL && ev.ident == SIGIO) {
 			/* Last-target detach also sends SIGIO; it is not a write error.
 			 * Wait for the root process exit to preserve command status.
 			 */
 			if (pmc_flush_logfile() != 0) {
-				warn("hwpmc log error"); goto done;
+				warn("hwpmc log error"); capture_ready = false; goto done;
 			}
 			continue;
 		}
@@ -584,7 +585,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		if (child > 0 && ev.filter == EVFILT_PROC) {
 			pid_t waited;
 			do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
-			if (waited < 0) { warn("waitpid"); rc = 1; }
+			if (waited < 0) { warn("waitpid"); capture_ready = false; rc = 1; }
 			else if (WIFEXITED(status)) rc = WEXITSTATUS(status);
 			else if (WIFSIGNALED(status)) rc = 128 + WTERMSIG(status);
 			child = -1;
@@ -594,12 +595,12 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 done:
 	saved = errno;
 	for (i = 0; i < started; i++)
-		if (pmc_stop(ids[i]) != 0) { warn("stop sampling"); rc = 1; }
+		if (pmc_stop(ids[i]) != 0) { warn("stop sampling"); capture_ready = false; rc = 1; }
 	/* Release every counter before draining their shared log. */
 	for (i = 0; i < allocated; i++) {
 		uint64_t throttles;
 		if (pmc_release_with_stats(ids[i], &throttles) != 0) {
-			warn("release sampling with statistics"); rc = 1;
+			warn("release sampling with statistics"); capture_ready = false; rc = 1;
 			/* Older kernels may reject the new operation before releasing. */
 			(void)pmc_release(ids[i]);
 		} else if (throttles != 0) {
@@ -673,6 +674,13 @@ done:
 	    PMCLOG_GAP_IBS_UNATTRIBUTED) != 0) {
 		warn("could not record system-wide coverage gap in %s", out);
 		/* The on-disk log may still look complete if invalidation failed. */
+		log_ready = false;
+		rc = 1;
+	}
+	if (log_ready && !capture_ready)
+		log_ready = false;
+	if (log_ready && sample_publish_log(fd) != 0) {
+		warn("could not publish sample log %s", out);
 		log_ready = false;
 		rc = 1;
 	}

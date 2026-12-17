@@ -94,3 +94,75 @@ invalidate:
 	errno = saved;
 	return (-1);
 }
+
+/* Publish only the magic byte; a short write cannot validate the header. */
+int
+sample_publish_log(int fd)
+{
+	struct pmclog_header header, terminal;
+	off_t end;
+	uint32_t magic = PMCLOG_HEADER_MAGIC << 24;
+	const unsigned char *bytes = (const unsigned char *)&magic;
+	size_t n, magic_offset;
+	ssize_t count;
+
+	for (n = 0; n < sizeof(header); n += (size_t)count) {
+		count = pread(fd, (char *)&header + n, sizeof(header) - n, n);
+		if (count < 0 && errno == EINTR) {
+			count = 0;
+			continue;
+		}
+		if (count <= 0) {
+			if (count == 0)
+				errno = EIO;
+			return (-1);
+		}
+	}
+	if (header.pl_header != ((PMCLOG_TYPE_INITIALIZE << 16) |
+	    sizeof(struct pmclog_initialize))) {
+		errno = EINVAL;
+		return (-1);
+	}
+	end = lseek(fd, 0, SEEK_END);
+	if (end < 0)
+		return (-1);
+	if (end < (off_t)(sizeof(struct pmclog_initialize) + sizeof(terminal))) {
+		errno = EINVAL;
+		return (-1);
+	}
+	for (n = 0; n < sizeof(terminal); n += (size_t)count) {
+		count = pread(fd, (char *)&terminal + n, sizeof(terminal) - n,
+		    end - sizeof(terminal) + n);
+		if (count < 0 && errno == EINTR) {
+			count = 0;
+			continue;
+		}
+		if (count <= 0) {
+			if (count == 0)
+				errno = EIO;
+			return (-1);
+		}
+	}
+	if (!PMCLOG_HEADER_CHECK_MAGIC(terminal.pl_header) ||
+	    PMCLOG_HEADER_TO_TYPE(terminal.pl_header) != PMCLOG_TYPE_CLOSELOG ||
+	    PMCLOG_HEADER_TO_LENGTH(terminal.pl_header) != sizeof(terminal)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	for (magic_offset = 0; magic_offset < sizeof(magic); magic_offset++)
+		if (bytes[magic_offset] != 0)
+			break;
+	if (magic_offset == sizeof(magic)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	do {
+		count = pwrite(fd, bytes + magic_offset, 1, magic_offset);
+	} while (count < 0 && errno == EINTR);
+	if (count != 1) {
+		if (count == 0)
+			errno = EIO;
+		return (-1);
+	}
+	return (0);
+}

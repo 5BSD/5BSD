@@ -344,6 +344,8 @@ int main(int argc, char **argv)
  if (!strcmp(mode, "filter-policy")) return filter_policy_test();
  if (!strcmp(mode, "options")) return options_test();
  in.pl_header = hdr(PMCLOG_TYPE_INITIALIZE, sizeof(in));
+ if (!strcmp(mode, "uncommitted"))
+  in.pl_header = PMCLOG_HEADER_UNCOMMITTED(in.pl_header);
  in.pl_version = PMC_VERSION; in.pl_tsc_freq = 1000000000;
  strcpy(in.pl_cpuid, "AuthenticAMD-25-75-2");
  if (!strncmp(mode, "src-legacy-", 11)) strcpy(in.pl_cpuid, "AuthenticAMD-23-01-2");

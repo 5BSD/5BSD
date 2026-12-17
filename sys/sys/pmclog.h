@@ -341,6 +341,7 @@ union pmclog_entry {		/* only used to size scratch areas */
 };
 
 #define	PMCLOG_HEADER_MAGIC					0xEEU
+#define	PMCLOG_HEADER_UNCOMMITTED(H)	((H) & 0x00FFFFFFU)
 
 #define	PMCLOG_HEADER_TO_LENGTH(H)				\
 	((H) & 0x0000FFFF)

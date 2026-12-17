@@ -33,7 +33,7 @@ mock_pwrite(int fd, const void *buf, size_t len, off_t offset)
 #undef pwrite
 
 int
-main(void)
+main(int argc, char **argv)
 {
 	char path[] = "/tmp/bsdtrace-gap.XXXXXXXX";
 	struct pmclog_header close_record = {0}, got;
@@ -42,6 +42,15 @@ main(void)
 	int fd;
 	uint32_t reason;
 
+	if (argc == 2) {
+		fd = open(argv[1], O_RDWR);
+		if (fd < 0 || sample_publish_log(fd) != 0 || close(fd) != 0) {
+			perror("publish test log");
+			return (1);
+		}
+		return (0);
+	}
+	assert(argc == 1);
 	fd = mkstemp(path);
 	assert(fd >= 0);
 	assert(unlink(path) == 0);
@@ -74,6 +83,30 @@ main(void)
 	}
 	assert(sample_mark_system_gap(fd, PMCLOG_GAP_THREAD_STATE) == -1);
 	assert(errno == EINVAL);
+	/* Until the single magic byte is published, every reader rejects INIT. */
+	for (int scenario = 0; scenario < 5; scenario++) {
+		struct pmclog_header init = {0}, observed;
+		init.pl_header = (PMCLOG_TYPE_INITIALIZE << 16) |
+		    sizeof(struct pmclog_initialize);
+		assert(ftruncate(fd, 0) == 0);
+		assert(pwrite(fd, &init, sizeof(init), 0) == sizeof(init));
+		if (scenario != 4)
+			assert(pwrite(fd, &close_record, sizeof(close_record),
+			    sizeof(struct pmclog_initialize)) == sizeof(close_record));
+		fail_write = scenario == 1 ? 1 : 0;
+		interrupt_write = scenario == 2;
+		write_calls = 0;
+		if (scenario == 3) {
+			init.pl_header |= 1;
+			assert(pwrite(fd, &init, sizeof(init), 0) == sizeof(init));
+		}
+		int rc = sample_publish_log(fd);
+		assert(rc == (scenario == 1 || scenario == 3 || scenario == 4 ? -1 : 0));
+		assert(pread(fd, &observed, sizeof(observed), 0) == sizeof(observed));
+		assert(PMCLOG_HEADER_CHECK_MAGIC(observed.pl_header) ==
+		    (scenario == 0 || scenario == 2));
+		if (scenario == 1) assert(errno == ENOSPC);
+	}
 	assert(close(fd) == 0);
 	puts("Sample gap writer checks passed");
 	return (0);

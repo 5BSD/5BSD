@@ -602,6 +602,7 @@ const char *process_name(pid_t pid, char *buf, size_t bufsz);
 void sample_list(bool json);
 int cmd_sample(int argc, char **argv);
 int sample_mark_system_gap(int fd, uint32_t reason);
+int sample_publish_log(int fd);
 int cmd_sample_capture(int argc, char **argv, int *log_fd);
 int cmd_sample_decode(int argc, char **argv);
 int sample_decode_fd(int fd, bool metadata, bool json);

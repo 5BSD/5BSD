@@ -198,6 +198,19 @@ atf_test_case amd_loss
 amd_loss_head() { atf_set descr "Loss and empty logs never silently pass"; }
 amd_loss_body()
 {
+    fixture uncommitted
+    atf_check -s exit:1 -o ignore -e match:'malformed or truncated' \
+        bsdtrace sample-decode -f json input.pmc
+    atf_check -s exit:1 -o ignore -e match:'malformed or truncated' \
+        bsdtrace decode input.pmc
+    if [ -x "$(atf_get_srcdir)/sample_gap_test" ]; then
+        gap_helper="$(atf_get_srcdir)/sample_gap_test"
+    else
+        gap_helper=sample_gap_test
+    fi
+    atf_check "$gap_helper" input.pmc
+    atf_check -o match:'"backend":"ibs-op"' \
+        bsdtrace decode -f json input.pmc
     fixture loss
     atf_check -s exit:1 -o match:'"type":"loss"' -e match:'loss notifications' \
         bsdtrace sample-decode -f json input.pmc

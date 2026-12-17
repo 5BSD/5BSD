@@ -4127,7 +4127,7 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 		}
 
 		/* Extensions are selected once, before publishing this stream. */
-		if ((cl.pm_flags & ~(PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS)) != 0 ||
+		if ((cl.pm_flags & ~(PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED)) != 0 ||
 		    (cl.pm_logfd < 0 && cl.pm_flags != 0)) {
 			pmclog_proc_ignite(pmclog_proc_handle, NULL);
 			error = EINVAL;

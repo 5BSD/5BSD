@@ -19,6 +19,7 @@ static unsigned mock_lbr_cpu_depth = 16;
 } while (0)
 #endif
 #define sample_mark_system_gap mock_sample_mark_system_gap
+#define sample_publish_log mock_sample_publish_log
 #define sysctlbyname mock_sysctlbyname
 #define geteuid mock_geteuid
 #define sigaction mock_sigaction
@@ -60,7 +61,8 @@ static struct pmc_cpuinfo test_cpuinfo = { .pm_ncpu = 3 };
 static int missing_reads, missing_increment, missing_failure;
 static int stats_reads, stats_failure, stats_increment, overwrites_reads, overwrites_failure, overwrites_increment;
 static int unattributed_reads, unattributed_failure, unattributed_increment;
-static int gap_marks, gap_failure;
+static int gap_marks, gap_failure, publish_calls, publish_failure;
+int mock_sample_publish_log(int fd) { assert(fd == 10); publish_calls++; if (publish_failure) { errno = EIO; return -1; } return 0; }
 static uint32_t gap_reason;
 int mock_sample_mark_system_gap(int fd, uint32_t reason) { assert(fd == 10); gap_marks++; gap_reason = reason; if (gap_failure) { errno = ENOSPC; return -1; } return 0; }
 static int expected_flags, expected_frequency, events, flush_error, drain_error, stopped, freed;
@@ -68,7 +70,7 @@ static bool interrupt_capture;
 static bool fail_open, fail_close_log, fail_seek;
 static int closed_capture_fd;
 static int configured_mock, started_mock, flushed, reaped, closed_log;
-static int system_mock, allocation_calls, allocations, fail_allocate, fail_start;
+static int system_mock, allocation_calls, allocations, fail_allocate, fail_start, fail_stop;
 static int expected_cpu_count, filtered_mock, filter_calls, fail_filter;
 int mock_sysctlbyname(const char *name, void *out, size_t *size,
     const void *newval, size_t newsize)
@@ -195,7 +197,7 @@ int mock_pmc_start(pmc_id_t id)
  started_mock++;
  return 0;
 }
-int mock_pmc_stop(pmc_id_t id) { assert(id == (pmc_id_t)(42 + stopped)); stopped++; return 0; }
+int mock_pmc_stop(pmc_id_t id) { assert(id == (pmc_id_t)(42 + stopped)); stopped++; if (fail_stop) { errno = EIO; return -1; } return 0; }
 int mock_pmc_release(pmc_id_t id)
 { assert(id == (pmc_id_t)(42 + freed) && stopped == started_mock); freed++; return 0; }
 int mock_pmc_release_with_stats(pmc_id_t id, uint64_t *throttles)
@@ -214,7 +216,7 @@ int mock_pmc_configure_logfile(int fd)
 }
 int mock_pmc_configure_logfile_flags(int fd, int flags)
 {
- assert(fd == 10 && flags == (PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS));
+ assert(fd == 10 && flags == (PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED));
  return mock_pmc_configure_logfile(fd);
 }
 int mock_pmc_close_logfile(void)
@@ -383,7 +385,7 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 44; scenario++) {
+ for (int scenario = 0; scenario < 46; scenario++) {
   expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
@@ -391,7 +393,8 @@ int main(void)
   stats_increment = scenario == 39 || scenario == 41 || scenario == 42 ? 1 : scenario == 40 ? 2 : 0;
   overwrites_failure = scenario == 26 ? 1 : scenario == 27 ? 2 : 0;
   overwrites_increment = scenario == 28 || scenario == 43;
-  unattributed_reads = gap_marks = 0;
+  unattributed_reads = gap_marks = publish_calls = 0;
+  publish_failure = scenario == 44;
   unattributed_failure = scenario == 34 ? 1 : scenario == 35 ? 2 : 0;
   unattributed_increment = scenario == 36 || scenario == 37 || scenario == 41;
   gap_failure = scenario == 37 || scenario == 43;
@@ -404,6 +407,7 @@ int main(void)
   system_mock = scenario >= 5 && scenario < 14;
   filtered_mock = scenario >= 14 && scenario < 23; filter_calls = 0; fail_filter = scenario == 16;
   fail_allocate = scenario == 8 || scenario == 12; fail_start = scenario == 9 || scenario == 13;
+  fail_stop = scenario == 45;
   allocation_calls = allocations = 0;
   expected_cpu_count = scenario >= 6 && scenario < 14 ? 2 : 1;
   expected_flags = scenario == 1 ? PMC_F_DESCENDANTS :
@@ -430,10 +434,13 @@ int main(void)
    assert(rc == 1 && log_fd == -1 && allocations == 0 && configured_mock == 0);
    continue;
   }
-  assert(gap_marks == (scenario == 23 || scenario == 25 || scenario == 27 || scenario == 28 || scenario == 35 || scenario == 36 || scenario == 37 || scenario >= 38));
+  assert(gap_marks == (scenario == 23 || scenario == 25 || scenario == 27 || scenario == 28 || scenario == 35 || scenario == 36 || scenario == 37 || (scenario >= 38 && scenario <= 43)));
   if (gap_marks) assert(gap_reason == (scenario < 35 || scenario >= 38 ? PMCLOG_GAP_SYSTEM_LOSS : PMCLOG_GAP_IBS_UNATTRIBUTED));
-  assert(log_fd == (fail_close_log || drain_error || fail_seek || gap_failure ? -1 : 10));
-  assert(rc == (flush_error || drain_error || fail_allocate || fail_start || fail_filter || summary_throttled || summary_error || fail_close_log || fail_seek || missing_increment || missing_failure || stats_failure || stats_increment || overwrites_failure || overwrites_increment || unattributed_failure || unattributed_increment ? 1 : system_mock || interrupt_capture ? 0 : 7));
+  assert(publish_calls == !(fail_close_log || drain_error || gap_failure ||
+      flush_error || fail_allocate || fail_start || fail_stop || fail_filter || summary_error));
+  assert(log_fd == (fail_close_log || drain_error || fail_seek || gap_failure || publish_failure ||
+      flush_error || fail_allocate || fail_start || fail_stop || fail_filter || summary_error ? -1 : 10));
+  assert(rc == (flush_error || drain_error || fail_allocate || fail_start || fail_filter || summary_throttled || summary_error || fail_close_log || fail_seek || publish_failure || fail_stop || missing_increment || missing_failure || stats_failure || stats_increment || overwrites_failure || overwrites_increment || unattributed_failure || unattributed_increment ? 1 : system_mock || interrupt_capture ? 0 : 7));
   assert(closed_capture_fd == (log_fd == -1));
   assert(filter_calls == filtered_mock);
   assert(flushed == (fail_allocate || fail_start || fail_filter ? 0 : 1));

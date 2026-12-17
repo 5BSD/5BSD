@@ -115,6 +115,13 @@ int pmclog_close(struct pmc_owner *po);
 #include <dev/hwpmc/hwpmc_logging_runtime.h>
 int main(void)
 {
+ uint32_t init_header = (PMCLOG_HEADER_MAGIC << 24) |
+     (PMCLOG_TYPE_INITIALIZE << 16) | sizeof(struct pmclog_initialize);
+ assert(pmclog_initial_header(init_header, 0) == init_header);
+ assert(pmclog_initial_header(init_header, PMC_LOG_F_UNCOMMITTED) ==
+     PMCLOG_HEADER_UNCOMMITTED(init_header));
+ assert(!PMCLOG_HEADER_CHECK_MAGIC(pmclog_initial_header(init_header,
+     PMC_LOG_F_UNCOMMITTED)));
  struct proc thread = {0};
  struct pmc_owner po = {0};
  union { uint32_t words[(sizeof(struct pmclog_pmcallocatedyn) + 16) / 4];
