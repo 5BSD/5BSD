@@ -8,7 +8,7 @@ ATF_TESTS_C+=	channel_test
 # kernel older than that the test dies with SIGSYS.  Run it in a VM booted
 # from the same build (tools/build/fuchsia/vm-provider.sh), as the channel
 # call cases need that kernel anyway.
-LIBADD.channel_test+=	channel pthread
+LIBADD.channel_test+=	channel bsm pthread
 CFLAGS.channel_test+=	-I${SRCTOP}/lib/libchannel
 CFLAGS.channel_test+=	-I${SRCTOP}/sys
 # Statically linked: the test's malloc/calloc wrappers inject allocation

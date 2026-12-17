@@ -7,12 +7,15 @@
 #include <sys/param.h>
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/cap_process.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <sys/time.h>
+
+#include <bsm/libbsm.h>
 
 #include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
@@ -3610,9 +3613,350 @@ ATF_TC_CLEANUP(call_request_api, tc)
 	(void)tc;
 }
 
+/*
+ * channel(4) ends (chan_pair(2)): libchannel drives them with the native
+ * calls.  The kernel sets each message's kind and assigns request tokens;
+ * the sender is read from the stamp's audit token.
+ */
+static void
+native_pair(int *first, int *second)
+{
+	int pair[2];
+
+	ATF_REQUIRE_MSG(chan_pair(pair, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
+	*first = pair[0];
+	*second = pair[1];
+}
+
+static void
+native_channels(struct channel **client, struct channel **provider)
+{
+	struct channel_options client_options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
+	struct channel_options provider_options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_PROVIDER);
+	int first, second;
+
+	native_pair(&first, &second);
+	ATF_REQUIRE_MSG(channel_create(first, &client_options, client) == 0,
+	    "client: %s", strerror(errno));
+	ATF_REQUIRE_MSG(channel_create(second, &provider_options, provider) ==
+	    0, "provider: %s", strerror(errno));
+}
+
+ATF_TC_WITHOUT_HEAD(native_request_reply_event);
+ATF_TC_BODY(native_request_reply_event, tc)
+{
+	struct exchange_state state;
+	struct channel_request *request;
+	struct channel *client, *provider;
+	int pipefd[2];
+
+	(void)tc;
+	memset(&state, 0, sizeof(state));
+	state.taken_fd = -1;
+	native_channels(&client, &provider);
+	ATF_REQUIRE(channel_set_request_handler(provider, request_handler,
+	    &state) == 0);
+	ATF_REQUIRE(channel_set_event_handler(provider, event_handler,
+	    &state) == 0);
+	/* A client never takes a request; it is discarded. */
+	ATF_CHECK_ERRNO(EINVAL, channel_set_request_handler(client,
+	    request_handler, &state) == -1);
+
+	ATF_REQUIRE(channel_send_request(client, OUT("request", 7),
+	    reply_handler, &state, &request) == 0);
+	ATF_CHECK_EQ(EINPROGRESS, channel_request_status(request));
+	ATF_REQUIRE(pipe(pipefd) == 0);
+	ATF_REQUIRE(channel_send_event(client, OUT_FDS("event", 5,
+	    &pipefd[0], 1)) == 0);
+	ATF_REQUIRE(dispatch_wait(provider) == 2);
+	ATF_CHECK_EQ(1, state.requests);
+	ATF_CHECK_EQ(1, state.events);
+	ATF_REQUIRE(state.taken_fd >= 0);
+	ATF_REQUIRE(write(pipefd[1], "x", 1) == 1);
+	{
+		char c;
+
+		ATF_CHECK_EQ(1, read(state.taken_fd, &c, 1));
+	}
+	ATF_REQUIRE(dispatch_wait(client) == 1);
+	ATF_CHECK_EQ(1, state.replies);
+	close(state.taken_fd);
+	close(pipefd[0]);
+	close(pipefd[1]);
+	channel_destroy(client);
+	channel_destroy(provider);
+}
+
+ATF_TC_WITHOUT_HEAD(native_sender_from_audit_token);
+ATF_TC_BODY(native_sender_from_audit_token, tc)
+{
+	struct sender_state state;
+	struct channel *client, *provider;
+	audit_token_t own;
+
+	(void)tc;
+	memset(&state, 0, sizeof(state));
+	native_channels(&client, &provider);
+	ATF_REQUIRE(channel_set_event_handler(provider, sender_event_handler,
+	    &state) == 0);
+	ATF_REQUIRE(channel_send_event(client, OUT("who", 3)) == 0);
+	ATF_REQUIRE(dispatch_wait(provider) == 1);
+	ATF_REQUIRE(state.seen);
+	ATF_REQUIRE(audit_token_get(-1, 0, 0, &own) == 0);
+	ATF_CHECK_EQ(audit_token_to_imageid(own), state.sender.imageid);
+	ATF_CHECK(state.sender.imageid != 0);
+	ATF_CHECK_EQ(geteuid(), state.sender.uid);
+	ATF_CHECK_EQ(getegid(), state.sender.gid);
+	ATF_CHECK_EQ(audit_token_to_jid(own), state.sender.prison_id);
+	ATF_CHECK_EQ(CHANNEL_ABI_NATIVE, state.sender.abi);
+	ATF_CHECK(state.sender.badge != 0);
+	ATF_CHECK_EQ(audit_token_to_uniqueid(own), state.process.uniqueid);
+	ATF_CHECK_EQ(getpid(), state.process.pid);
+	/* No cap_process(2) origin on the native stamp (until R2). */
+	ATF_CHECK_EQ(0, state.process.responsible_uniqueid);
+	ATF_CHECK_EQ(0, state.process.responsible_pid);
+	channel_destroy(client);
+	channel_destroy(provider);
+}
+
+/*
+ * A split send learns its token after the request is at the peer, so the
+ * reply can be dispatched first: it is held, and channel_request_sent()
+ * completes the request with it.  The next dispatch has nothing left.
+ */
+ATF_TC_WITHOUT_HEAD(native_split_send_reply_before_token);
+ATF_TC_BODY(native_split_send_reply_before_token, tc)
+{
+	struct exchange_state state;
+	struct channel_request *request;
+	struct channel *client, *provider;
+	uint64_t token;
+
+	(void)tc;
+	memset(&state, 0, sizeof(state));
+	native_channels(&client, &provider);
+	ATF_REQUIRE(channel_set_request_handler(provider, request_handler,
+	    &state) == 0);
+	ATF_REQUIRE(channel_request_start(client, OUT("request", 7),
+	    reply_handler, &state, &request, &token) == 0);
+	ATF_CHECK_EQ(0, token);
+	ATF_REQUIRE(channel_request_send_wait(client, &token, OUT("request", 7),
+	    NULL) == 0);
+	ATF_CHECK(token != 0);
+	ATF_REQUIRE(dispatch_wait(provider) == 1);
+	/* The reply is taken off the queue but held: not completed yet. */
+	ATF_REQUIRE(dispatch_wait(client) == 1);
+	ATF_CHECK_EQ(0, state.replies);
+	ATF_CHECK_EQ(EINPROGRESS, channel_request_status(request));
+	channel_request_sent(request, token);
+	ATF_CHECK_EQ(1, state.replies);
+	ATF_CHECK_EQ(0, channel_dispatch(client));
+	channel_destroy(client);
+	channel_destroy(provider);
+}
+
+/*
+ * A reply that answers no request still pending (its request was
+ * cancelled) is held while a split send is outstanding, then discarded
+ * with its descriptors once none is left.
+ */
+ATF_TC_WITHOUT_HEAD(native_split_send_held_reply_discarded);
+ATF_TC_BODY(native_split_send_held_reply_discarded, tc)
+{
+	struct channel_options options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
+	struct exchange_state state;
+	struct channel_request *cancelled, *split;
+	struct channel *client;
+	struct chan_msg m;
+	char buf[16], c;
+	uint64_t token;
+	int first, second, pipefd[2];
+
+	(void)tc;
+	memset(&state, 0, sizeof(state));
+	native_pair(&first, &second);
+	ATF_REQUIRE(channel_create(first, &options, &client) == 0);
+	ATF_REQUIRE(channel_send_request(client, OUT("request", 7),
+	    reply_handler, &state, &cancelled) == 0);
+	ATF_REQUIRE(channel_request_cancel(cancelled) == 0);
+	ATF_CHECK_EQ(1, state.canceled);
+	ATF_REQUIRE(channel_request_start(client, OUT("request", 7),
+	    reply_handler, &state, &split, &token) == 0);
+
+	/* The peer answers the cancelled request, with a pipe's write end. */
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = sizeof(buf);
+	ATF_REQUIRE(chan_recv(second, &m, CHAN_WAIT, NULL) == 0);
+	ATF_REQUIRE((m.cm_flags & CHAN_RF_REQUEST) != 0);
+	ATF_REQUIRE(pipe(pipefd) == 0);
+	m.cm_data = __DECONST(void *, "late");
+	m.cm_len = 4;
+	m.cm_fds = &pipefd[1];
+	m.cm_nfds = 1;
+	ATF_REQUIRE(chan_send(second, &m, CHAN_REPLY | CHAN_MOVE, NULL) == 0);
+
+	ATF_REQUIRE(dispatch_wait(client) == 1);
+	ATF_CHECK_EQ(0, state.replies);
+	/* Held: the write end is still open. */
+	ATF_REQUIRE(fcntl(pipefd[0], F_SETFL, O_NONBLOCK) == 0);
+	ATF_CHECK_ERRNO(EAGAIN, read(pipefd[0], &c, 1) == -1);
+	/* The split send ends unsent: the held reply goes, and its pipe end. */
+	channel_request_unsend(split, EINTR);
+	ATF_CHECK_EQ(0, read(pipefd[0], &c, 1));
+	ATF_CHECK_EQ(0, state.replies);
+	close(pipefd[0]);
+	close(second);
+	channel_destroy(client);
+}
+
+/* The provider side of the synchronous call cases, in a child process. */
+static void
+native_call_provider(int fd, size_t reply_length, bool answer)
+{
+	char buf[CHAN_MAX_MSG];
+	struct chan_msg m;
+
+	memset(buf, 'r', sizeof(buf));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = sizeof(buf);
+	if (chan_recv(fd, &m, CHAN_WAIT, NULL) != 0 ||
+	    (m.cm_flags & CHAN_RF_REQUEST) == 0)
+		_exit(1);
+	if (!answer) {
+		/* Hold the request until the caller has given up. */
+		memset(&m, 0, sizeof(m));
+		m.cm_data = buf;
+		m.cm_len = sizeof(buf);
+		(void)chan_recv(fd, &m, CHAN_WAIT, NULL);
+		_exit(0);
+	}
+	/* The request was received into buf: fill the reply afresh. */
+	memset(buf, 'r', sizeof(buf));
+	m.cm_data = buf;
+	m.cm_len = reply_length;
+	m.cm_fds = NULL;
+	m.cm_nfds = 0;
+	if (chan_send(fd, &m, CHAN_REPLY | CHAN_WAIT, NULL) != 0)
+		_exit(2);
+	_exit(0);
+}
+
+static pid_t
+native_call_fork(int fd, int other, size_t reply_length, bool answer)
+{
+	pid_t pid;
+
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		close(other);
+		native_call_provider(fd, reply_length, answer);
+	}
+	close(fd);
+	return (pid);
+}
+
+/*
+ * channel_call() over chan_call(2), with a reply larger than the first
+ * receive block: the call is resumed with room for it, not sent again (the
+ * provider answers one request only).
+ */
+ATF_TC_WITHOUT_HEAD(native_call_large_reply_resumed);
+ATF_TC_BODY(native_call_large_reply_resumed, tc)
+{
+	struct channel_options options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
+	struct channel_message *reply;
+	struct channel *client;
+	const unsigned char *data;
+	int first, second, status;
+	size_t i;
+	pid_t pid;
+
+	(void)tc;
+	native_pair(&first, &second);
+	pid = native_call_fork(second, first, CHAN_MAX_MSG, true);
+	ATF_REQUIRE(channel_create(first, &options, &client) == 0);
+	ATF_REQUIRE_MSG(channel_call(client, OUT("call", 4), &reply, -1) == 0,
+	    "channel_call: %s", strerror(errno));
+	ATF_CHECK_EQ(CHANNEL_MESSAGE_REPLY, channel_message_kind(reply));
+	ATF_CHECK_EQ(CHAN_MAX_MSG, channel_message_length(reply));
+	data = channel_message_data(reply);
+	for (i = 0; i < channel_message_length(reply); i++)
+		if (data[i] != 'r')
+			break;
+	ATF_CHECK_EQ(CHAN_MAX_MSG, i);
+	ATF_CHECK(channel_message_token(reply) != 0);
+	channel_message_free(reply);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	channel_destroy(client);
+}
+
+/* A call whose reply does not come in time fails with ETIMEDOUT. */
+ATF_TC_WITHOUT_HEAD(native_call_timeout);
+ATF_TC_BODY(native_call_timeout, tc)
+{
+	struct channel_options options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
+	struct channel_message *reply;
+	struct channel *client;
+	int first, second, status;
+	pid_t pid;
+
+	(void)tc;
+	native_pair(&first, &second);
+	pid = native_call_fork(second, first, 0, false);
+	ATF_REQUIRE(channel_create(first, &options, &client) == 0);
+	reply = NULL;
+	ATF_CHECK_ERRNO(ETIMEDOUT, channel_call(client, OUT("call", 4), &reply,
+	    100) == -1);
+	ATF_CHECK(reply == NULL);
+	/* The channel stays usable: its end closes, the provider sees it. */
+	ATF_CHECK_EQ(0, channel_error(client));
+	channel_destroy(client);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* The peer's close completes pending requests with ECONNRESET. */
+ATF_TC_WITHOUT_HEAD(native_peer_death);
+ATF_TC_BODY(native_peer_death, tc)
+{
+	struct terminal_state state;
+	struct channel_request *request;
+	struct channel *client, *provider;
+
+	(void)tc;
+	memset(&state, 0, sizeof(state));
+	native_channels(&client, &provider);
+	ATF_REQUIRE(channel_send_request(client, OUT("request", 7),
+	    terminal_reply_handler, &state, &request) == 0);
+	channel_destroy(provider);
+	ATF_CHECK_ERRNO(ECONNRESET, dispatch_wait(client) == -1);
+	ATF_CHECK_EQ(1, state.callbacks);
+	ATF_CHECK_EQ(ECONNRESET, state.error);
+	ATF_CHECK_ERRNO(ECONNRESET, channel_send_event(client,
+	    OUT("late", 4)) == -1);
+	channel_destroy(client);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, channel_wait_interrupted_deadline);
+	ATF_TP_ADD_TC(tp, native_request_reply_event);
+	ATF_TP_ADD_TC(tp, native_sender_from_audit_token);
+	ATF_TP_ADD_TC(tp, native_split_send_reply_before_token);
+	ATF_TP_ADD_TC(tp, native_split_send_held_reply_discarded);
+	ATF_TP_ADD_TC(tp, native_call_large_reply_resumed);
+	ATF_TP_ADD_TC(tp, native_call_timeout);
+	ATF_TP_ADD_TC(tp, native_peer_death);
 	ATF_TP_ADD_TC(tp, invalid_arguments);
 	ATF_TP_ADD_TC(tp, sender_identity_stamp);
 	ATF_TP_ADD_TC(tp, message_null_accessors);
