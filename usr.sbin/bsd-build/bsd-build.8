@@ -6269,6 +6269,8 @@ The callchain runtime mock exercises sample-slot reuse and scratch allocation
 failure; the sample tests also cover IBS and LBR interrupt-context stack decoding.
 The Intel metadata test covers escaped paths and executable-range selection;
 both build graphs install the snapshot range fixture.
+The HWT and PT module targets include the backend lifetime and CPU ownership
+changes; build the two modules from the same source revision.
 The IBS mock checks private per-thread adaptive-history handoff, sparse-event
 accounting and stopped-counter rebase across context switches; the allocation
 and command mocks also cover adaptive-frequency configuration.
