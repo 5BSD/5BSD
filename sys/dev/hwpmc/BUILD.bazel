@@ -38,7 +38,7 @@ bsd_source_headers(name = "peripheral_devices_kernel_cpuctl_headers", hdrs = ["h
 # Physical prerequisites for native monitoring device built-ins.
 bsd_source_headers(name = "monitoring_devices_kernel_hwpmc_logging_headers", hdrs = ["hwpmc_amd_legacy_runtime.h", "hwpmc_lbr_runtime.h", "hwpmc_lbr_rate.h", "hwpmc_logging_runtime.h", "hwpmc_loss_runtime.h", "hwpmc_ibs_runtime.h", "hwpmc_ibs_rate.h", "hwpmc_amd.h", "hwpmc_core.h", "hwpmc_ibs.h", "hwpmc_perf.h", "hwpmc_rapl.h", "hwpmc_tsc.h", "hwpmc_uncore.h", "pmc_events.h"],
     visibility = ["//sys/dev/acpica:__pkg__", "//sys/dev/hwpmc:__pkg__", "//sys/dev/hwt:__pkg__", "//sys/dev/netmap:__pkg__", "//sys/nfs:__pkg__", "//sys/security/audit:__pkg__", "//sys/security/mac_ntpd:__pkg__"])
-bsd_source_headers(name = "monitoring_devices_kernel_hwpmc_mod_headers", hdrs = ["hwpmc_callchain_runtime.h", "hwpmc_thread_runtime.h", "hwpmc_target_runtime.h", "hwpmc_period_runtime.h", "hwpmc_loss_runtime.h", "hwpmc_cpu_filter.h", "hwpmc_amd.h", "hwpmc_core.h", "hwpmc_ibs.h", "hwpmc_perf.h", "hwpmc_rapl.h", "hwpmc_soft.h", "hwpmc_tsc.h", "hwpmc_uncore.h", "pmc_events.h"],
+bsd_source_headers(name = "monitoring_devices_kernel_hwpmc_mod_headers", hdrs = ["hwpmc_mapping_snapshot.h", "hwpmc_callchain_runtime.h", "hwpmc_thread_runtime.h", "hwpmc_target_runtime.h", "hwpmc_period_runtime.h", "hwpmc_loss_runtime.h", "hwpmc_cpu_filter.h", "hwpmc_amd.h", "hwpmc_core.h", "hwpmc_ibs.h", "hwpmc_perf.h", "hwpmc_rapl.h", "hwpmc_soft.h", "hwpmc_tsc.h", "hwpmc_uncore.h", "pmc_events.h"],
     visibility = ["//sys/dev/acpica:__pkg__", "//sys/dev/hwpmc:__pkg__", "//sys/dev/hwt:__pkg__", "//sys/dev/netmap:__pkg__", "//sys/nfs:__pkg__", "//sys/security/audit:__pkg__", "//sys/security/mac_ntpd:__pkg__"])
 
 load("//tools/build/bazel:amd64_generic_kernel.bzl", "amd64_generic_kernel_objects")
@@ -197,3 +197,7 @@ cc_library(name = "callchain_runtime_headers", hdrs = ["hwpmc_callchain_runtime.
 
 cc_library(name = "amd_legacy_runtime_headers", hdrs = ["hwpmc_amd_legacy_runtime.h"],
     strip_include_prefix = ".", include_prefix = "dev/hwpmc", visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
+
+cc_library(name = "mapping_snapshot_headers", hdrs = ["hwpmc_mapping_snapshot.h"],
+    strip_include_prefix = ".", include_prefix = "dev/hwpmc",
+    visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])

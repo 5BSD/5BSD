@@ -700,6 +700,12 @@ amd_lifecycle_body()
         helper=sample_gap_test
     fi
     atf_check -o match:'Sample gap writer checks passed' "$helper"
+    if [ -x "$(atf_get_srcdir)/mapping_snapshot_test" ]; then
+        helper="$(atf_get_srcdir)/mapping_snapshot_test"
+    else
+        helper=mapping_snapshot_test
+    fi
+    atf_check -o match:'Mapping snapshot race checks passed' "$helper"
     if [ -x "$(atf_get_srcdir)/amd_legacy_intr_test" ]; then
         helper="$(atf_get_srcdir)/amd_legacy_intr_test"
     else

@@ -3,7 +3,7 @@
 PACKAGE=	bsdtrace-tests
 
 ATF_TESTS_SH=	bsdtrace_test sample_test
-PROGS+=		snapshot_write_test meta_writer_test hwt_status_test snapshot_range_test callchain_runtime_test tsc_concurrency_test target_row_concurrency_test thread_runtime_test capture_dispatch_test cpu_filter_api_test lbr_runtime_test sample_fixture ibs_runtime_test sample_lifecycle_test sample_gap_test pmclog_runtime_test amd_legacy_intr_test
+PROGS+=		snapshot_write_test meta_writer_test hwt_status_test snapshot_range_test callchain_runtime_test tsc_concurrency_test target_row_concurrency_test thread_runtime_test capture_dispatch_test cpu_filter_api_test lbr_runtime_test sample_fixture ibs_runtime_test sample_lifecycle_test sample_gap_test pmclog_runtime_test amd_legacy_intr_test mapping_snapshot_test
 BINDIR=		${TESTSDIR}
 .PATH: ${.CURDIR}/..
 SRCS.sample_fixture= sample_fixture.c sample_options.c
@@ -15,6 +15,7 @@ MAN.meta_writer_test=
 MAN.hwt_status_test=
 MAN.snapshot_range_test=
 MAN.callchain_runtime_test=
+MAN.mapping_snapshot_test=
 MAN.amd_legacy_intr_test=
 MAN.pmclog_runtime_test=
 MAN.sample_gap_test=
