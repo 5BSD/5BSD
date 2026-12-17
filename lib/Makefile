@@ -57,6 +57,7 @@ SUBDIR=	${SUBDIR_BOOTSTRAP} \
 	libcasper \
 	libchannel \
 	libcompat \
+	libconfine \
 	libcrypt \
 	libdevctl \
 	libdevdctl \
@@ -193,6 +194,7 @@ SUBDIR_DEPEND_libfilesystemcmp= libservice libtrustedzfs libfidl
 SUBDIR_DEPEND_libnamespacecmp= libservice libfidl
 SUBDIR_DEPEND_libdq= libcapability
 SUBDIR_DEPEND_libexecguard= libservice libfidl
+SUBDIR_DEPEND_libconfine= libfidl
 SUBDIR_DEPEND_liboes= libservice libfidl
 SUBDIR_DEPEND_libvmcmp= libservice libfidl
 SUBDIR_DEPEND_libpowercmp= libservice libfidl
