@@ -13,6 +13,7 @@
 
 #include <err.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,15 @@
 /* Trace state accumulator                                             */
 /* ------------------------------------------------------------------ */
 
+static void
+trace_state_fail(struct trace_state *ts)
+{
+
+	if (!ts->state_failed)
+		warnx("cannot preserve tracing state; capture will be incomplete");
+	ts->state_failed = true;
+}
+
 static int
 trace_state_add_section(struct trace_state *ts, const char *path,
     uint64_t load_addr, uint64_t base_addr, uint64_t pgoff,
@@ -36,16 +46,29 @@ trace_state_add_section(struct trace_state *ts, const char *path,
 {
 	struct pt_image_info *newsecs;
 
-	if (path == NULL || path[0] == '\0')
+	if (path == NULL || path[0] == '\0') {
+		trace_state_fail(ts);
 		return (-1);
+	}
 
 	if (ts->nsections >= ts->sections_cap) {
-		int newcap = ts->sections_cap == 0 ? 32 : ts->sections_cap * 2;
+		int newcap;
 
+		if (ts->sections_cap > INT_MAX / 2) {
+			trace_state_fail(ts);
+			return (-1);
+		}
+		newcap = ts->sections_cap == 0 ? 32 : ts->sections_cap * 2;
+		if ((size_t)newcap > SIZE_MAX / sizeof(*ts->sections)) {
+			trace_state_fail(ts);
+			return (-1);
+		}
 		newsecs = realloc(ts->sections,
 		    (size_t)newcap * sizeof(*ts->sections));
-		if (newsecs == NULL)
+		if (newsecs == NULL) {
+			trace_state_fail(ts);
 			return (-1);
+		}
 		ts->sections = newsecs;
 		ts->sections_cap = newcap;
 	}
@@ -128,11 +151,22 @@ trace_state_tbuf(struct trace_state *ts, int buf_id)
 		if (ts->tbufs[i].buf_id == buf_id)
 			return (&ts->tbufs[i]);
 	if (ts->ntbufs == ts->tbufs_cap) {
-		int newcap = ts->tbufs_cap == 0 ? 8 : ts->tbufs_cap * 2;
+		int newcap;
 
-		tb = realloc(ts->tbufs, (size_t)newcap * sizeof(*tb));
-		if (tb == NULL)
+		if (ts->tbufs_cap > INT_MAX / 2) {
+			trace_state_fail(ts);
 			return (NULL);
+		}
+		newcap = ts->tbufs_cap == 0 ? 8 : ts->tbufs_cap * 2;
+		if ((size_t)newcap > SIZE_MAX / sizeof(*tb)) {
+			trace_state_fail(ts);
+			return (NULL);
+		}
+		tb = realloc(ts->tbufs, (size_t)newcap * sizeof(*tb));
+		if (tb == NULL) {
+			trace_state_fail(ts);
+			return (NULL);
+		}
 		ts->tbufs = tb;
 		ts->tbufs_cap = newcap;
 	}
@@ -236,7 +270,7 @@ trace_state_seed_process_mmaps(struct trace_state *ts, pid_t pid)
 	}
 
 	free(sections);
-	return (0);
+	return (ts->state_failed ? -1 : 0);
 }
 
 void
@@ -912,7 +946,7 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 		    "the filter range.\n", saved);
 
 	hwt_ctx_close(ctx);
-	if (meta_writer_close(meta) != 0)
+	if (meta_writer_close(meta) != 0 || ts->state_failed)
 		failed = true;
 	trace_state_free(ts);
 

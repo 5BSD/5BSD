@@ -565,9 +565,11 @@ cmd_trace(int argc, char **argv)
 		warnx("could not read capture CPU environment — "
 		    "offline timing decode will be degraded");
 	meta_writer_capture_env(meta, &env, &ctx.filter);
-	if (trace_state_seed_process_mmaps(&ts, pid) != 0)
+	if (trace_state_seed_process_mmaps(&ts, pid) != 0) {
 		warnx("could not snapshot existing executable mappings "
 		    "for pid %d", (int)pid);
+		ctx.capture_failed = true;
+	}
 
 	clock_gettime(CLOCK_MONOTONIC, &start);
 	totalrecords = 0;

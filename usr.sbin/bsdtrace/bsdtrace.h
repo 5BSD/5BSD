@@ -395,6 +395,7 @@ struct trace_state {
 	vm_offset_t		last_buf_offset;
 	bool			buf_wrapped;
 	int			overflow_count;
+	bool			state_failed;
 	struct trace_buf_state	*tbufs;
 	int			ntbufs;
 	int			tbufs_cap;
