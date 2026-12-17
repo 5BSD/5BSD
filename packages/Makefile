@@ -223,6 +223,7 @@ SUBDIR.${MK_TESTS}+=		libcapsulert-tests libservice-tests
 SUBDIR.${MK_TESTS}+=		mac-capability-tests
 SUBDIR.${MK_TESTS}+=		mac-abac-tests oes-tests dq-tests
 SUBDIR.${MK_TESTS}+=		mapstate-tests
+SUBDIR.${MK_TESTS}+=		confine-tests
 SUBDIR.${MK_TESTS}+=		netmap-tests
 SUBDIR.${MK_TESTS}+=		bsdnetwork-tests
 SUBDIR.${MK_TESTS}+=		bsdcrypto-tests bsddevice-tests

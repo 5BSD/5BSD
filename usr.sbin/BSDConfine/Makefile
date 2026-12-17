@@ -53,6 +53,9 @@ LDFLAGS+=	-Wl,-z,now
 CONFS=		confine.ucl
 CONFSPACKAGE=	confine
 
+HAS_TESTS=
+SUBDIR.${MK_TESTS}+=	tests
+
 # The generated bsd.confine.v1 C header (types only; libconfine has the
 # code).
 FIDL_BINDINGS+=	confine
