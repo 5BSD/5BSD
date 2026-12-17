@@ -11,6 +11,7 @@
 #define SAMPLE_BACKEND_LBR 0x04u
 #define SAMPLE_BACKEND_IBS (SAMPLE_BACKEND_OP | SAMPLE_BACKEND_FETCH)
 #define SAMPLE_BACKEND_ALL (SAMPLE_BACKEND_IBS | SAMPLE_BACKEND_LBR)
+bool sample_ibs_erratum_1285(unsigned family, unsigned model, unsigned stepping);
 unsigned sample_period_backends(uint64_t);
 const char *sample_choose_backend(unsigned, unsigned);
 const char *sample_choose_backend_for(unsigned, unsigned, unsigned);

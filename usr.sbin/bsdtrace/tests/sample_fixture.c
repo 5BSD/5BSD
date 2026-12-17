@@ -348,6 +348,9 @@ int main(int argc, char **argv)
   in.pl_header = PMCLOG_HEADER_UNCOMMITTED(in.pl_header);
  in.pl_version = PMC_VERSION; in.pl_tsc_freq = 1000000000;
  strcpy(in.pl_cpuid, "AuthenticAMD-25-75-2");
+ if (!strcmp(mode, "erratum1285-b1")) strcpy(in.pl_cpuid, "AuthenticAMD-25-01-1");
+ if (!strcmp(mode, "erratum1285-b2")) strcpy(in.pl_cpuid, "AuthenticAMD-25-01-2");
+ if (!strcmp(mode, "erratum1285-other")) strcpy(in.pl_cpuid, "AuthenticAMD-25-01-0");
  if (!strncmp(mode, "src-legacy-", 11)) strcpy(in.pl_cpuid, "AuthenticAMD-23-01-2");
  if (!strncmp(mode, "src-erratum-", 12)) strcpy(in.pl_cpuid, "AuthenticAMD-25-01-2");
  if (!strcmp(mode, "src-bad-cache-state")) strcpy(in.pl_cpuid, "AuthenticAMD-25-20-2");

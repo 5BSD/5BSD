@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "bsdtrace.h"
+#include "sample_options.h"
 
 struct sample_cpu {
  unsigned family, model, stepping;
@@ -322,6 +323,10 @@ sample_part(const struct pmclog_callchain *cc, unsigned type,
 		}
 	}
 	if (type == PMC_CC_MULTIPART_IBS_OP) {
+		bool risk = sample_cpu->valid && sample_ibs_erratum_1285(
+		    sample_cpu->family, sample_cpu->model, sample_cpu->stepping);
+		/* Outside the documented revisions, applicability is unknown. */
+		sample_boolean("ibs_op_erratum_1285_risk", true, risk, json);
 		bool caps_valid = caps_present && (caps & CPUID_IBSID_IBSFFV);
 		bool rip_checked = caps_valid && (caps & CPUID_IBSID_RIPINVALIDCHK);
 		ip = v[PMC_MPIDX_OP_RIP]; flags = v[PMC_MPIDX_OP_DATA];

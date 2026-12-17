@@ -47,6 +47,23 @@ sample_is_amd(void)
 #endif
 }
 
+static bool
+sample_ibs_1285_cpu(void)
+{
+#if defined(__amd64__)
+ unsigned a, b, c, d, family, base_family, model;
+ if (!sample_is_amd()) return (false);
+ __cpuid(1, a, b, c, d);
+ base_family = (a >> 8) & 15;
+ family = base_family == 15 ? base_family + ((a >> 20) & 255) : base_family;
+ model = (a >> 4) & 15;
+ if (base_family == 6 || base_family == 15) model |= ((a >> 16) & 15) << 4;
+ return (sample_ibs_erratum_1285(family, model, a & 15));
+#else
+ return (false);
+#endif
+}
+
 static unsigned
 sample_cpuid(unsigned leaf, unsigned reg)
 {
@@ -454,6 +471,8 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		puts("CPU options validated; kernel, permissions, counter availability, CPU online state and target not checked.");
 		return (0);
 	}
+	if (!strcmp(backend, "ibs-op") && sample_ibs_1285_cpu())
+		warnx("AMD erratum 1285 can stall IBS Op sampling; missed samples are unknown");
 	error = sample_driver_check(&options, system_scope, &depth);
 	if (error != NULL) errx(1, "%s", error);
 	if (!system_scope) {

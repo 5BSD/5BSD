@@ -609,6 +609,15 @@ reported.
 This check is limited to the explicitly documented CPU revisions and does
 not establish whether other revisions are affected.
 .Pp
+On AMD family 19h model 01h stepping 1 or 2, erratum 1285 can prevent an
+IBS Op interrupt and stall further Op sampling until the unit is restarted.
+Capture warns on these revisions and each Op sample includes
+.Li ibs_op_erratum_1285_risk .
+The field identifies a processor-level risk, not a detected failure or a
+property of the individual sample; null means applicability is unknown.
+The tool does not currently set up AMD's suggested companion PMC workaround,
+so missed samples and the duration of a stall may be unknown.
+.Pp
 For family 1Ah model 02h stepping 1, erratum 1541 can corrupt L2 DTLB
 status when an Op sample reports an L1 DTLB miss.
 The decoder marks that derived DTLB result unavailable and sets

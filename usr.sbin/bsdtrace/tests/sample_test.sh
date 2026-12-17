@@ -12,6 +12,16 @@ atf_test_case amd_decode
 amd_decode_head() { atf_set descr "AMD IBS and LBR decode as discontinuous samples"; }
 amd_decode_body()
 {
+    for mode in erratum1285-b1 erratum1285-b2; do
+        fixture "$mode"
+        atf_check -o match:'"ibs_op_erratum_1285_risk":true' \
+            bsdtrace sample-decode -f json input.pmc
+        atf_check -o match:'ibs_op_erratum_1285_risk=yes' \
+            bsdtrace sample-decode input.pmc
+    done
+    fixture erratum1285-other
+    atf_check -o match:'"ibs_op_erratum_1285_risk":null' \
+        bsdtrace sample-decode -f json input.pmc
     fixture ibs-op
     bsdtrace sample-decode -f json input.pmc > expected.json
     cat input.pmc > arbitrary-name.pt
@@ -667,7 +677,8 @@ amd_lifecycle_body()
     else
         helper=sample_lifecycle_test
     fi
-    atf_check -o match:'Sampling lifecycle mock checks passed' -e ignore "$helper"
+    atf_check -o match:'Sampling lifecycle mock checks passed' \
+        -e match:'AMD erratum 1285 can stall IBS Op sampling' "$helper"
     if [ -x "$(atf_get_srcdir)/sample_gap_test" ]; then
         helper="$(atf_get_srcdir)/sample_gap_test"
     else

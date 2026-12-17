@@ -6,11 +6,11 @@
 #include <assert.h>
 #if defined(__amd64__)
 #include <cpuid.h>
-static unsigned mock_lbr_cpu_depth = 16;
+static unsigned mock_lbr_cpu_depth = 16, mock_cpu_signature;
 #undef __cpuid
 #undef __cpuid_count
 #define __cpuid(leaf, a, b, c, d) do { \
- (a) = 0x80000022; (b) = 0x68747541; \
+ (a) = (leaf) == 1 ? mock_cpu_signature : 0x80000022; (b) = 0x68747541; \
  (c) = 0x444d4163; (d) = 0x69746e65; (void)(leaf); \
 } while (0)
 #define __cpuid_count(leaf, sub, a, b, c, d) do { \
@@ -253,6 +253,11 @@ int main(void)
  char *all[] = {command, backend, op, all_arg, duration_arg, duration, NULL};
  char *filtered[] = {command, backend, op, cpu_arg, selection, separator, unused, NULL};
  char *filtered_inherit[] = {command, backend, op, cpu_arg, selection, inherit_arg, separator, unused, NULL};
+ mock_cpu_signature = 0x00a00f11; assert(sample_ibs_1285_cpu());
+ mock_cpu_signature = 0x00a00f12; assert(sample_ibs_1285_cpu());
+ mock_cpu_signature = 0x00a00f10; assert(!sample_ibs_1285_cpu());
+ mock_cpu_signature = 0x00a10f11; assert(!sample_ibs_1285_cpu());
+ mock_cpu_signature = 0;
  system_mock = 1;
  /* Exercise both actual list formats with failed and short driver queries. */
  {
@@ -385,7 +390,8 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 46; scenario++) {
+ for (int scenario = 0; scenario < 47; scenario++) {
+  mock_cpu_signature = scenario == 46 ? 0x00a00f11 : 0;
   expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;

@@ -7,6 +7,13 @@
 #include <string.h>
 #include "sample_options.h"
 
+/* AMD 56683 revision 1.08 lists Milan B1 and B2 for erratum 1285. */
+bool
+sample_ibs_erratum_1285(unsigned family, unsigned model, unsigned stepping)
+{
+ return (family == 0x19 && model == 0x01 && (stepping == 1 || stepping == 2));
+}
+
 /* Backends whose documented period bounds can represent this value. */
 unsigned
 sample_period_backends(uint64_t period)
