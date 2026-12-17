@@ -410,7 +410,10 @@ pmclog_get_event(void *cookie, char **data, size_t *len,
 		PMCLOG_READ32(le, ev->pl_u.pl_gap.pl_pmcid);
 		PMCLOG_READ32(le, ev->pl_u.pl_gap.pl_reasons);
 		if (ev->pl_u.pl_gap.pl_reasons == 0 ||
-		    (ev->pl_u.pl_gap.pl_reasons & ~PMCLOG_GAP_KNOWN) != 0)
+		    (ev->pl_u.pl_gap.pl_reasons & ~PMCLOG_GAP_KNOWN) != 0 ||
+		    ((ev->pl_u.pl_gap.pl_reasons & PMCLOG_GAP_IBS_UNATTRIBUTED) != 0 &&
+		    (ev->pl_u.pl_gap.pl_reasons != PMCLOG_GAP_IBS_UNATTRIBUTED ||
+		    ev->pl_u.pl_gap.pl_pmcid != PMC_ID_INVALID)))
 			goto error;
 		break;
 	case PMCLOG_TYPE_DROPNOTIFY:

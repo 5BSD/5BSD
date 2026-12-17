@@ -117,7 +117,9 @@ struct pmclog_header {
 /* Sampling was not continuously active; duration and missed count are unknown. */
 #define PMCLOG_GAP_THREAD_STATE 0x00000001U
 #define PMCLOG_GAP_IBS_STOP     0x00000002U
-#define PMCLOG_GAP_KNOWN (PMCLOG_GAP_THREAD_STATE | PMCLOG_GAP_IBS_STOP)
+#define PMCLOG_GAP_IBS_UNATTRIBUTED 0x00000004U
+#define PMCLOG_GAP_KNOWN (PMCLOG_GAP_THREAD_STATE | PMCLOG_GAP_IBS_STOP | \
+    PMCLOG_GAP_IBS_UNATTRIBUTED)
 
 struct pmclog_sample_gap {
 	PMCLOG_ENTRY_HEADER

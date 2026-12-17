@@ -207,10 +207,13 @@ amd_loss_body()
     fixture gap-stop
     atf_check -s exit:1 -o match:'"reason":"ibs_stop_race"' \
         -e match:'coverage gaps' bsdtrace sample-decode -f json input.pmc
+    fixture gap-unattributed
+    atf_check -s exit:1 -o match:'"pmcid":null,"reason":"ibs_unattributed_or_unverified_systemwide"' \
+        -e match:'coverage gaps' bsdtrace sample-decode -f json input.pmc
     fixture gap-both
     atf_check -s exit:1 -o match:'"reason":"missing_thread_state[+]ibs_stop_race"' \
         -e match:'coverage gaps' bsdtrace sample-decode -f json input.pmc
-    for kind in gap-short gap-zero gap-unknown; do
+    for kind in gap-short gap-zero gap-unknown gap-badowner gap-badcombo; do
         fixture "$kind"
         atf_check -s exit:1 -o ignore -e match:'malformed or truncated' \
             bsdtrace sample-decode input.pmc
@@ -649,6 +652,12 @@ amd_lifecycle_body()
         helper=sample_lifecycle_test
     fi
     atf_check -o match:'Sampling lifecycle mock checks passed' -e ignore "$helper"
+    if [ -x "$(atf_get_srcdir)/sample_gap_test" ]; then
+        helper="$(atf_get_srcdir)/sample_gap_test"
+    else
+        helper=sample_gap_test
+    fi
+    atf_check -o match:'Sample gap writer checks passed' "$helper"
     if [ -x "$(atf_get_srcdir)/pmclog_runtime_test" ]; then
         helper="$(atf_get_srcdir)/pmclog_runtime_test"
     else

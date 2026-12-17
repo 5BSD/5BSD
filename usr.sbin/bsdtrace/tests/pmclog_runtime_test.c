@@ -107,7 +107,7 @@ static unsigned fail_record_type;
 #define PMCLOG_EMIT64(v) do { uint64_t sv = (v); PMCLOG_EMIT32((uint32_t)sv); PMCLOG_EMIT32((uint32_t)(sv >> 32)); } while (0)
 #define PMCLOG_DESPATCH(po) do { assert((po) == owner); \
  if (record_type == PMCLOG_TYPE_SAMPLE_STATS) { assert(summary_used == 4); summary_records++; } \
- else if (record_type == PMCLOG_TYPE_SAMPLE_GAP) { assert(summary_used == 2 && summary_words[0] == 77 && summary_words[1] == PMCLOG_GAP_KNOWN); gap_records++; } \
+ else if (record_type == PMCLOG_TYPE_SAMPLE_GAP) { assert(summary_used == 2 && summary_words[0] == 77 && summary_words[1] == (PMCLOG_GAP_THREAD_STATE | PMCLOG_GAP_IBS_STOP)); gap_records++; } \
  else { assert(record_type == PMCLOG_TYPE_DROPNOTIFY && summary_used == 0); drop_records++; } \
 } while (0)
 void pmclog_process_sample_stats(struct pmc *, uint64_t);

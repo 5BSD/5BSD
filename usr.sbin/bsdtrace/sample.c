@@ -394,7 +394,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 	bool log_ready = false, missing_observed = false;
 	unsigned long missing_before = 0, missing_after;
 	unsigned long unattributed_before = 0, unattributed_after;
-	bool unattributed_observed = false;
+	bool unattributed_observed = false, unattributed_gap = false;
 
 	if (log_fd != NULL) *log_fd = -1;
 	while ((ch = getopt_long(argc, argv, "+ab:n:d:o:p:C:h", sample_longopts, NULL)) != -1) {
@@ -503,8 +503,7 @@ cmd_sample_capture(int argc, char **argv, int *log_fd)
 		}
 		unattributed_observed = true;
 	}
-	fd = open(out, (log_fd != NULL ? O_RDWR : O_WRONLY) |
-	    O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	fd = open(out, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 	if (fd < 0) { warn("create %s", out); goto done; }
 	if (pmc_configure_logfile_flags(fd, PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS) != 0) { warn("configure log (extended mappings and sampling summaries require matching libpmc/kernel)"); goto done; }
 	configured = 1;
@@ -653,12 +652,18 @@ done:
 		    &unattributed_after, &size, NULL, 0) != 0 ||
 		    size != sizeof(unattributed_after)) {
 			warnx("could not verify IBS unattributed-completion counter");
+			unattributed_gap = true;
 			rc = 1;
 		} else if (unattributed_after != unattributed_before) {
 			warnx("an IBS completion had no attributable owner "
 			    "(system-wide; possible coverage gap)");
+			unattributed_gap = true;
 			rc = 1;
 		}
+	}
+	if (unattributed_gap && log_ready && sample_mark_unattributed_gap(fd) != 0) {
+		warn("could not record IBS coverage gap in %s", out);
+		rc = 1;
 	}
 	if (fd >= 0 && log_fd != NULL && log_ready) {
 		if (lseek(fd, 0, SEEK_SET) < 0) {

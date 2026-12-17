@@ -589,9 +589,12 @@ int main(int argc, char **argv)
   gap.pl_header = hdr(PMCLOG_TYPE_SAMPLE_GAP, size);
   gap.pl_pmcid = 7;
   gap.pl_reasons = !strcmp(mode, "gap-zero") ? 0 :
-      !strcmp(mode, "gap-unknown") ? 4 :
+      !strcmp(mode, "gap-unknown") ? 8 :
       !strcmp(mode, "gap-stop") ? PMCLOG_GAP_IBS_STOP :
-      !strcmp(mode, "gap-both") ? PMCLOG_GAP_KNOWN : PMCLOG_GAP_THREAD_STATE;
+      !strcmp(mode, "gap-both") ? (PMCLOG_GAP_THREAD_STATE | PMCLOG_GAP_IBS_STOP) :
+      !strcmp(mode, "gap-unattributed") || !strcmp(mode, "gap-badowner") ? PMCLOG_GAP_IBS_UNATTRIBUTED :
+      !strcmp(mode, "gap-badcombo") ? PMCLOG_GAP_IBS_UNATTRIBUTED | PMCLOG_GAP_IBS_STOP : PMCLOG_GAP_THREAD_STATE;
+  if (!strcmp(mode, "gap-unattributed") || !strcmp(mode, "gap-badcombo")) gap.pl_pmcid = PMC_ID_INVALID;
   fwrite(&gap, size, 1, stdout);
  }
  if (!strncmp(mode, "stats-", 6)) {

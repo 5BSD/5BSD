@@ -18,6 +18,7 @@ static unsigned mock_lbr_cpu_depth = 16;
  (b) = mock_lbr_cpu_depth << 4; (c) = (d) = 0; (void)(sub); \
 } while (0)
 #endif
+#define sample_mark_unattributed_gap mock_sample_mark_unattributed_gap
 #define sysctlbyname mock_sysctlbyname
 #define geteuid mock_geteuid
 #define sigaction mock_sigaction
@@ -59,6 +60,8 @@ static struct pmc_cpuinfo test_cpuinfo = { .pm_ncpu = 3 };
 static int missing_reads, missing_increment;
 static int stats_reads, stats_failure, overwrites_reads, overwrites_failure, overwrites_increment;
 static int unattributed_reads, unattributed_failure, unattributed_increment;
+static int gap_marks, gap_failure;
+int mock_sample_mark_unattributed_gap(int fd) { assert(fd == 10); gap_marks++; if (gap_failure) { errno = ENOSPC; return -1; } return 0; }
 static int expected_flags, expected_frequency, events, flush_error, drain_error, stopped, freed;
 static bool interrupt_capture;
 static bool fail_open, fail_close_log, fail_seek;
@@ -375,16 +378,17 @@ int main(void)
  test_cpuinfo.pm_nclass = 0; lbr_unavailable = 0; init_failure = 1;
  assert(!strcmp(sample_default_backend(SAMPLE_BACKEND_ALL, NULL, false, false, false), "ibs-op"));
  init_failure = 0;
- for (int scenario = 0; scenario < 37; scenario++) {
+ for (int scenario = 0; scenario < 38; scenario++) {
   expected_frequency = scenario == 32 || scenario == 33;
   interrupt_capture = scenario == 29;
   stats_reads = overwrites_reads = 0;
   stats_failure = scenario == 24 ? 1 : scenario == 25 ? 2 : 0;
   overwrites_failure = scenario == 26 ? 1 : scenario == 27 ? 2 : 0;
   overwrites_increment = scenario == 28;
-  unattributed_reads = 0;
+  unattributed_reads = gap_marks = 0;
   unattributed_failure = scenario == 34 ? 1 : scenario == 35 ? 2 : 0;
-  unattributed_increment = scenario == 36;
+  unattributed_increment = scenario == 36 || scenario == 37;
+  gap_failure = scenario == 37;
   fail_open = scenario == 20; fail_close_log = scenario == 21;
   fail_seek = scenario == 22; closed_capture_fd = 0;
   missing_reads = 0; missing_increment = scenario == 23;
@@ -419,6 +423,7 @@ int main(void)
    assert(rc == 1 && log_fd == -1 && allocations == 0 && configured_mock == 0);
    continue;
   }
+  assert(gap_marks == (scenario == 35 || scenario == 36 || scenario == 37));
   assert(log_fd == (fail_close_log || drain_error || fail_seek ? -1 : 10));
   assert(rc == (flush_error || drain_error || fail_allocate || fail_start || fail_filter || summary_throttled || summary_error || fail_close_log || fail_seek || missing_increment || stats_failure || overwrites_failure || overwrites_increment || unattributed_failure || unattributed_increment ? 1 : system_mock || interrupt_capture ? 0 : 7));
   assert(closed_capture_fd == (log_fd == -1));

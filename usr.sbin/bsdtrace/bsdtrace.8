@@ -647,8 +647,12 @@ An increase makes the capture exit unsuccessfully; another profiler can
 contribute to this counter.
 If a stopped IBS completion cannot be associated with its original PMC, a
 system-wide counter records the ambiguity.
-IBS capture fails if this counter changes during the capture; a concurrent
-profiler can contribute to it.
+IBS capture fails if this counter changes during the capture or its final
+value cannot be read; a concurrent profiler can contribute to it.
+The saved log records a system-wide coverage gap with no PMC ID, so offline
+decoding also reports the uncertainty.
+If writing that record fails, capture fails and attempts to leave the log
+unclosed so that the decoder rejects it.
 A completion that first becomes visible after the counter is reassigned may
 still be absent from the old PMC's saved log, and a completion arriving after
 the counter is running again may remain indistinguishable from a new sample.

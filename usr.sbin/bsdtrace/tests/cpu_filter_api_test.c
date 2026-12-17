@@ -288,20 +288,22 @@ static void gap_reader_test(void)
  _Static_assert(sizeof(gap) == 24, "gap wire size");
  _Static_assert(sizeof(struct pmclog_ev_sample_gap) <= sizeof(struct pmclog_ev_pmcattach),
      "gap must not enlarge public event union");
- for (unsigned mode = 0; mode < 6; mode++) {
+ for (unsigned mode = 0; mode < 9; mode++) {
   unsigned len = mode == 5 ? sizeof(gap) - 4 : sizeof(gap);
   gap.pl_header = 0xee000000 | PMCLOG_TYPE_SAMPLE_GAP << 16 | len;
-  gap.pl_pmcid = 77;
-  gap.pl_reasons = mode == 1 ? 0 : mode == 2 ? 4 :
-      mode == 3 ? PMCLOG_GAP_IBS_STOP : mode == 4 ? PMCLOG_GAP_KNOWN : PMCLOG_GAP_THREAD_STATE;
+  gap.pl_pmcid = mode == 6 || mode == 8 ? PMC_ID_INVALID : 77;
+  gap.pl_reasons = mode == 6 || mode == 7 ? PMCLOG_GAP_IBS_UNATTRIBUTED :
+      mode == 8 ? PMCLOG_GAP_IBS_UNATTRIBUTED | PMCLOG_GAP_IBS_STOP :
+      mode == 1 ? 0 : mode == 2 ? 8 :
+      mode == 3 ? PMCLOG_GAP_IBS_STOP : mode == 4 ? (PMCLOG_GAP_THREAD_STATE | PMCLOG_GAP_IBS_STOP) : PMCLOG_GAP_THREAD_STATE;
   void *parser = pmclog_open(PMCLOG_FD_NONE); assert(parser != NULL);
   for (unsigned i = 0; i < len; i++) {
    assert(pmclog_feed(parser, (char *)&gap + i, 1) == 0);
    int rc = pmclog_read(parser, &ev);
    if (i + 1 != len) assert(rc == -1 && ev.pl_state == PMCLOG_REQUIRE_DATA);
-   else if (mode == 1 || mode == 2 || mode == 5) assert(rc == -1 && ev.pl_state == PMCLOG_ERROR);
+   else if (mode == 1 || mode == 2 || mode == 5 || mode == 7 || mode == 8) assert(rc == -1 && ev.pl_state == PMCLOG_ERROR);
    else assert(rc == 0 && ev.pl_type == PMCLOG_TYPE_SAMPLE_GAP &&
-       ev.pl_u.pl_gap.pl_pmcid == 77 &&
+       ev.pl_u.pl_gap.pl_pmcid == gap.pl_pmcid &&
        ev.pl_u.pl_gap.pl_reasons == gap.pl_reasons);
   }
   pmclog_close(parser);

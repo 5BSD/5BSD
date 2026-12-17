@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/pmc.h>
+#include <sys/pmclog.h>
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static int fail_write, write_calls, interrupt_write;
+static ssize_t
+mock_pwrite(int fd, const void *buf, size_t len, off_t offset)
+{
+	write_calls++;
+	if (interrupt_write && write_calls == 1) {
+		errno = EINTR;
+		return (-1);
+	}
+	if (write_calls == fail_write) {
+		errno = ENOSPC;
+		return (-1);
+	}
+	return (pwrite(fd, buf, len, offset));
+}
+#define pwrite mock_pwrite
+#include "../sample_gap.c"
+#undef pwrite
+
+int
+main(void)
+{
+	char path[] = "/tmp/bsdtrace-gap.XXXXXXXX";
+	struct pmclog_header close_record = {0}, got;
+	struct pmclog_sample_gap gap;
+	struct stat st;
+	int fd;
+
+	fd = mkstemp(path);
+	assert(fd >= 0);
+	assert(unlink(path) == 0);
+	close_record.pl_header = (PMCLOG_HEADER_MAGIC << 24) |
+	    (PMCLOG_TYPE_CLOSELOG << 16) | sizeof(close_record);
+	close_record.pl_tsc = 123;
+	for (int scenario = 0; scenario < 4; scenario++) {
+		fail_write = scenario < 3 ? scenario : 0;
+		interrupt_write = scenario == 3;
+		assert(ftruncate(fd, 0) == 0);
+		assert(pwrite(fd, "data", 4, 0) == 4);
+		assert(pwrite(fd, &close_record, sizeof(close_record), 4) == sizeof(close_record));
+		write_calls = 0;
+		if (fail_write != 0) {
+			assert(sample_mark_unattributed_gap(fd) == -1);
+			assert(errno == ENOSPC);
+			assert(fstat(fd, &st) == 0 && st.st_size == 4);
+			continue;
+		}
+		assert(sample_mark_unattributed_gap(fd) == 0);
+		assert(pread(fd, &gap, sizeof(gap), 4) == sizeof(gap));
+		assert(PMCLOG_HEADER_TO_TYPE(gap.pl_header) == PMCLOG_TYPE_SAMPLE_GAP);
+		assert(gap.pl_pmcid == PMC_ID_INVALID);
+		assert(gap.pl_reasons == PMCLOG_GAP_IBS_UNATTRIBUTED);
+		assert(gap.pl_tsc == close_record.pl_tsc);
+		assert(pread(fd, &got, sizeof(got), 4 + sizeof(gap)) == sizeof(got));
+		assert(got.pl_header == close_record.pl_header);
+	}
+	assert(close(fd) == 0);
+	puts("Sample gap writer checks passed");
+	return (0);
+}

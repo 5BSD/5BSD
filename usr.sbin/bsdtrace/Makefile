@@ -5,6 +5,7 @@ PROG=		bsdtrace
 SRCS=		bsdtrace.c \
 		capture.c \
 		sample.c \
+		sample_gap.c \
 		sample_options.c \
 		sample_decode.c \
 		cmd_decode.c \

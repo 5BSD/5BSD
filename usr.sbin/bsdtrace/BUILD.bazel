@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
-_SOURCES = ["bsdtrace.c", "capture.c", "sample.c", "sample_decode.c", "cmd_decode.c", "cmd_exec.c", "cmd_list.c", "cmd_trace.c", "decode.c", "dwarf.c", "elf.c", "format.c", "hwt.c", "hwt_snapshot.c", "hwt_status.c", "meta.c", "resolve.c", "symbols.c", "trace.c"]
+_SOURCES = ["bsdtrace.c", "capture.c", "sample.c", "sample_gap.c", "sample_decode.c", "cmd_decode.c", "cmd_exec.c", "cmd_list.c", "cmd_trace.c", "decode.c", "dwarf.c", "elf.c", "format.c", "hwt.c", "hwt_snapshot.c", "hwt_status.c", "meta.c", "resolve.c", "symbols.c", "trace.c"]
 cc_library(name = "headers", hdrs = ["bsdtrace.h"], strip_include_prefix = ".",
     deps = ["//sys/sys:bsdtrace_headers", "//sys/vm:bsdtrace_headers", "//sys/bsm:kernel_headers", "//contrib/processor-trace:bsdtrace_headers"],
     visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
@@ -30,7 +30,7 @@ cc_library(name = "sample_options", srcs = ["sample_options.c"], hdrs = ["sample
     copts = ["-Isys", "-std=gnu17", "-fPIE", "-DPIC"], visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
 
 # The lifecycle harness includes the production command with inert syscall substitutes.
-cc_library(name = "sample_runtime_test_headers", textual_hdrs = ["sample.c"],
+cc_library(name = "sample_runtime_test_headers", textual_hdrs = ["sample.c", "sample_gap.c"],
     deps = [":headers", ":sample_options", "//lib/libpmc:public_headers"],
     visibility = ["//usr.sbin/bsdtrace/tests:__pkg__"])
 

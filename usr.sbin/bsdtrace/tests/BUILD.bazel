@@ -2,7 +2,7 @@
 load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
 load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
-_TEST_PROGRAMS = ["snapshot_write_test", "meta_writer_test", "hwt_status_test", "snapshot_range_test", "callchain_runtime_test", "tsc_concurrency_test", "target_row_concurrency_test", "thread_runtime_test", "capture_dispatch_test", "cpu_filter_api_test", "sample_fixture", "lbr_runtime_test", "ibs_runtime_test", "sample_lifecycle_test", "pmclog_runtime_test"]
+_TEST_PROGRAMS = ["snapshot_write_test", "meta_writer_test", "hwt_status_test", "snapshot_range_test", "callchain_runtime_test", "tsc_concurrency_test", "target_row_concurrency_test", "thread_runtime_test", "capture_dispatch_test", "cpu_filter_api_test", "sample_fixture", "lbr_runtime_test", "ibs_runtime_test", "sample_lifecycle_test", "sample_gap_test", "pmclog_runtime_test"]
 bsd_script_wrapper(name = "bsdtrace_test", body = "bsdtrace_test.sh", interpreter = "/usr/libexec/atf-sh",
     cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"], redirect = "@bsd_sdk//toolchain:stdout_redirect")
 bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["bsdtrace_test", "sample_test"], interfaces = {"bsdtrace_test": "atf", "sample_test": "atf"})
@@ -40,11 +40,15 @@ bsd_install_file(name = "install_sample_test", src = ":sample_test",
 
 [bsd_atf_test(name = "native_" + case, body = "sample_test.sh", case_name = case,
     subr = "//libexec/atf/atf-sh:shell_library", runner = "//tools/build/bazel:atf_runner",
-    runtime_bin = _TOOLS + [":callchain_runtime_test", ":tsc_concurrency_test", ":target_row_concurrency_test", ":thread_runtime_test", ":capture_dispatch_test", ":cpu_filter_api_test", ":sample_fixture", ":lbr_runtime_test", ":ibs_runtime_test", ":sample_lifecycle_test", ":pmclog_runtime_test"], runtime_lib = _LIBS,
+    runtime_bin = _TOOLS + [":callchain_runtime_test", ":tsc_concurrency_test", ":target_row_concurrency_test", ":thread_runtime_test", ":capture_dispatch_test", ":cpu_filter_api_test", ":sample_fixture", ":lbr_runtime_test", ":ibs_runtime_test", ":sample_lifecycle_test", ":sample_gap_test", ":pmclog_runtime_test"], runtime_lib = _LIBS,
     size = "small", visibility = ["//visibility:public"]) for case in _AMD_CASES]
 
 cc_binary(name = "ibs_runtime_test", srcs = ["ibs_runtime_test.c"],
     deps = ["//sys/sys:pmc_user_headers", "//sys/dev/hwpmc:pmc_user_headers", "//sys/dev/hwpmc:ibs_runtime_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "sample_gap_test", srcs = ["sample_gap_test.c"],
+    deps = ["//usr.sbin/bsdtrace:sample_runtime_test_headers", "//sys/sys:pmc_user_headers"],
     copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
 
 cc_binary(name = "sample_lifecycle_test", srcs = ["sample_lifecycle_test.c"],
