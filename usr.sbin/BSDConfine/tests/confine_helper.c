@@ -21,6 +21,19 @@
  *                  print "EXIT n" at the end
  *  ctlpid SID      the controller of session SID (its process title)
  *  waitgone PATH   return once nothing is mounted at PATH (EVFILT_FS)
+ *  notsender       ask for a session with a live child's audit token: the
+ *                  errno and the reason (review 1, H1)
+ *  suidrace EXE N  as a non-root user: send N Opens whose tokens name this
+ *                  process's next exec (the exec generations after a
+ *                  probe's), then exec EXE (a set-user-ID copy of this
+ *                  helper) as "suidwait" (review 1, H1)
+ *  suidwait        print "execd pid=P euid=U", wait for stdin's end
+ *  waitlog FILE OFF S...
+ *                  return once FILE has, past byte OFF, a line containing
+ *                  one of the S; print it (EVFILT_VNODE)
+ *  wait SID        Wait: the errno, or how, status and reason
+ *  signal SID SIG  Signal: the errno
+ *  deeptree DIR N  make a chain of N directories under DIR, by descriptor
  */
 
 #include <sys/param.h>
@@ -32,13 +45,16 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/procctl.h>
+#include <sys/procdesc.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 
 #include <bsm/audit.h>
+#include <bsm/libbsm.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -60,6 +76,7 @@
 #include "confine_proto.h"
 
 static struct fidl_bsd_connection *conn;
+static int connfd = -1;
 
 struct call {
 	bool		done;
@@ -67,6 +84,7 @@ struct call {
 	uint32_t	status;
 	char		sid[CONFINE_SID_LEN + 1];
 	uint32_t	how;
+	int32_t		wstatus;
 	char		reason[1025];
 };
 
@@ -110,6 +128,7 @@ wait_cb(void *ctx, int error, struct bsd_confine_v1_Confine_Wait_Result *v)
 		c->status = v->value.err;
 	else {
 		c->how = v->value.response.how;
+		c->wstatus = v->value.response.status;
 		snprintf(c->reason, sizeof(c->reason), "%.*s",
 		    (int)v->value.response.reason_size,
 		    v->value.response.reason);
@@ -123,25 +142,26 @@ connect_daemon(void)
 
 	if (service_open(CONFINE_SERVICE, &fd) != 0)
 		err(1, "service_open");
+	connfd = fd;
 	if ((error = fidl_bsd_connection_create(fd, FIDL_BSD_CLIENT,
 	    &conn)) != 0)
 		errc(1, error, "connection");
 	fidl_bsd_connection_preserve_sent_inheritance(conn);
 }
 
-/* Open a session running /usr/bin/true; the Open's errno, or 0. */
+/*
+ * Send an Open for a session running /usr/bin/true with token tok; with
+ * wait, wait for its answer (the Open's errno, or 0).
+ */
 static int
-ask(int origin, struct call *c)
+ask_tok2(int origin, const audit_token_t *tok, struct call *c, bool wait)
 {
 	struct bsd_confine_v1_OpenRequest o;
-	audit_token_t tok;
 	uint32_t txid;
 	int error;
 
 	memset(&o, 0, sizeof(o));
 	memset(c, 0, sizeof(*c));
-	if (audit_token_get(-1, 0, 0, &tok) != 0)
-		return (errno);
 	{
 		static char a0[] = "/usr/bin/true";
 
@@ -153,18 +173,240 @@ ask(int origin, struct call *c)
 	o.cwd = "/";
 	o.cwd_size = 1;
 	o.profile = "";
-	memcpy(o.token, &tok, sizeof(o.token));
+	memcpy(o.token, tok, sizeof(o.token));
 	o.origin = origin;
 	o.fd0 = 0;
 	o.fd1 = 1;
 	o.fd2 = 2;
 	error = bsd_confine_v1_Confine_Open(conn, &o, open_cb, c, &txid);
-	if (error == 0)
+	if (error == 0 && wait)
 		wait_done(c);
 	free(o.argv);
-	if (error == 0)
+	if (error == 0 && wait)
 		error = c->error != 0 ? c->error : (int)c->status;
 	return (error);
+}
+
+static int
+ask_tok(int origin, const audit_token_t *tok, struct call *c)
+{
+
+	return (ask_tok2(origin, tok, c, true));
+}
+
+/* Open a session running /usr/bin/true; the Open's errno, or 0. */
+static int
+ask(int origin, struct call *c)
+{
+	audit_token_t tok;
+
+	if (audit_token_get(-1, 0, 0, &tok) != 0)
+		return (errno);
+	return (ask_tok(origin, &tok, c));
+}
+
+/*
+ * A child that lives until its pipe closes (after exec'ing exe, if any),
+ * and its token (after that exec: NOTE_EXEC, registered before the child
+ * may exec).
+ */
+static pid_t
+live_child(int *pd, int *hold, audit_token_t *tok, const char *exe)
+{
+	struct kevent kev;
+	int p[2], go[2], kq;
+	pid_t pid;
+	char b;
+
+	if (pipe(p) != 0 || pipe(go) != 0 || (kq = kqueue()) < 0)
+		err(1, "pipe");
+	pid = pdfork(pd, PD_CLOEXEC);
+	if (pid < 0)
+		err(1, "pdfork");
+	if (pid == 0) {
+		close(p[1]);
+		close(go[1]);
+		if (read(go[0], &b, 1) != 1 || dup2(p[0], STDIN_FILENO) < 0)
+			_exit(1);
+		if (exe != NULL) {
+			execl(exe, exe, (char *)NULL);
+			_exit(127);
+		}
+		while (read(STDIN_FILENO, &b, 1) > 0)
+			continue;
+		_exit(0);
+	}
+	close(p[0]);
+	close(go[0]);
+	*hold = p[1];
+	EV_SET(&kev, pid, EVFILT_PROC, EV_ADD, NOTE_EXEC, 0, NULL);
+	if (exe != NULL && kevent(kq, &kev, 1, NULL, 0, NULL) != 0)
+		err(1, "NOTE_EXEC");
+	if (write(go[1], "g", 1) != 1)
+		err(1, "go");
+	close(go[1]);
+	if (exe != NULL && kevent(kq, NULL, 0, &kev, 1, NULL) != 1)
+		err(1, "NOTE_EXEC");
+	if (audit_token_get(*pd, 0, 0, tok) != 0)
+		err(1, "audit_token_get");
+	close(kq);
+	return (pid);
+}
+
+/* Another live process's token: refused as not the sender's. */
+static int
+notsender(void)
+{
+	audit_token_t tok;
+	struct call c;
+	int origin, pd, hold, v;
+
+	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
+	if (origin < 0)
+		err(1, "ORIGIN_EXPORT");
+	connect_daemon();
+	(void)live_child(&pd, &hold, &tok, NULL);
+	v = ask_tok(origin, &tok, &c);
+	printf("open errno=%d reason=%s\n", v, c.reason);
+	close(hold);
+	return (0);
+}
+
+/*
+ * H1's attack: the tokens name this process's next exec, a set-user-ID
+ * image, which the daemon reads after the exec (the test holds the daemon
+ * in its configuration read until "execd").  The exec generation is one
+ * global sequence, new at every fork and exec, so a probe's tells the
+ * next ones.
+ */
+static struct call race[64];
+
+static int
+suidrace(const char *exe, int n)
+{
+	audit_token_t self, probe, t;
+	uint64_t g;
+	int origin, pd, hold, i;
+
+	if (n < 1 || n > (int)nitems(race))
+		errx(1, "1 to %d", (int)nitems(race));
+	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
+	if (origin < 0)
+		err(1, "ORIGIN_EXPORT");
+	connect_daemon();
+	if (audit_token_get(-1, 0, 0, &self) != 0)
+		err(1, "audit_token_get");
+	(void)live_child(&pd, &hold, &probe, "/bin/cat");
+	g = audit_token_to_execgen(probe);
+	close(hold);
+	close(pd);
+	for (i = 1; i <= n; i++) {
+		t = self;
+		t.__at_w[1] = g + (uint64_t)i;	/* the exec generation word */
+		if (ask_tok2(origin, &t, &race[i - 1], false) != 0)
+			err(1, "Open");
+	}
+	printf("sent %d\n", n);
+	/* The connection stays open across the exec: the replies wait. */
+	if (fcntl(connfd, F_SETFD, 0) != 0)
+		err(1, "F_SETFD");
+	execl(exe, exe, "suidwait", (char *)NULL);
+	err(127, "%s", exe);
+}
+
+static int
+suidwait(void)
+{
+	char b;
+
+	printf("execd pid=%d euid=%d\n", (int)getpid(), (int)geteuid());
+	while (read(STDIN_FILENO, &b, 1) > 0)
+		continue;
+	return (0);
+}
+
+/* Return once file has, past off, a line containing one of the s. */
+static int
+waitlog(const char *file, off_t off, char **s)
+{
+	struct kevent kev;
+	char *buf;
+	size_t len;
+	FILE *f;
+	int kq, fd, i;
+
+	fd = open(file, O_RDONLY | O_CLOEXEC);
+	kq = kqueue();
+	if (fd < 0 || kq < 0)
+		err(1, "%s", file);
+	EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE |
+	    NOTE_EXTEND, 0, NULL);
+	if (kevent(kq, &kev, 1, NULL, 0, NULL) != 0)
+		err(1, "EVFILT_VNODE");
+	for (;;) {
+		if ((f = fopen(file, "r")) == NULL || fseeko(f, off, SEEK_SET) != 0)
+			err(1, "%s", file);
+		buf = NULL;
+		len = 0;
+		while (getline(&buf, &len, f) > 0)
+			for (i = 0; s[i] != NULL; i++)
+				if (strstr(buf, s[i]) != NULL) {
+					printf("%s", buf);
+					return (0);
+				}
+		free(buf);
+		fclose(f);
+		(void)kevent(kq, NULL, 0, &kev, 1, NULL);
+	}
+}
+
+static void
+signal_cb(void *ctx, int error,
+    struct bsd_confine_v1_Confine_Signal_Result *v)
+{
+	struct call *c = ctx;
+
+	c->done = true;
+	c->error = error;
+	if (error == 0 && v != NULL &&
+	    v->tag == bsd_confine_v1_Confine_Signal_Result_err_tag)
+		c->status = v->value.err;
+}
+
+/* Wait or Signal on SID, as whoever runs this. */
+static int
+rpc(const char *verb, const char *sid, const char *sig)
+{
+	struct bsd_confine_v1_ConfineWaitRequest w;
+	struct bsd_confine_v1_ConfineSignalRequest s;
+	struct call c;
+	uint32_t txid;
+	int error;
+
+	connect_daemon();
+	memset(&c, 0, sizeof(c));
+	if (strcmp(verb, "wait") == 0) {
+		w.sid = sid;
+		w.sid_size = strlen(sid);
+		error = bsd_confine_v1_Confine_Wait(conn, &w, wait_cb, &c,
+		    &txid);
+	} else {
+		s.sid = sid;
+		s.sid_size = strlen(sid);
+		s.signo = atoi(sig);
+		error = bsd_confine_v1_Confine_Signal(conn, &s, signal_cb, &c,
+		    &txid);
+	}
+	if (error == 0)
+		wait_done(&c);
+	if (error == 0)
+		error = c.error != 0 ? c.error : (int)c.status;
+	if (error != 0 || strcmp(verb, "wait") != 0)
+		printf("%s errno=%d\n", verb, error);
+	else
+		printf("how=%u status=%d reason=%s\n", c.how, c.wstatus,
+		    c.reason);
+	return (0);
 }
 
 static int
@@ -352,6 +594,7 @@ pty(char **argv)
 	(void)kevent(kq, ev, 2, NULL, 0, NULL);
 	have = 0;
 	setvbuf(stdout, NULL, _IONBF, 0);
+	printf("CHILD %d\n", (int)pid);
 	for (;;) {
 		if (kevent(kq, NULL, 0, &got, 1, NULL) != 1)
 			continue;
@@ -384,6 +627,15 @@ pty(char **argv)
 	(void)waitpid(pid, &st, 0);
 	printf("\nEXIT %d\n", WIFEXITED(st) ? WEXITSTATUS(st) :
 	    128 + WTERMSIG(st));
+	{
+		struct termios t;
+
+		/* The terminal's mode as the command left it. */
+		if (tcgetattr(master, &t) == 0)
+			printf("ICANON %d\n", (t.c_lflag & ICANON) != 0);
+		else
+			printf("ICANON errno=%d\n", errno);
+	}
 	return (0);
 }
 
@@ -411,6 +663,28 @@ waitgone(const char *path)
 			return (0);
 		(void)kevent(kq, NULL, 0, &kev, 1, NULL);
 	}
+}
+
+/* A chain of n directories "d" under dir (deeper than any path). */
+static int
+deeptree(const char *dir, int n)
+{
+	int fd, nfd, i;
+
+	if ((fd = open(dir, O_RDONLY | O_DIRECTORY)) < 0)
+		err(1, "%s", dir);
+	for (i = 0; i < n; i++) {
+		if (mkdirat(fd, "d", 0755) != 0 ||
+		    (nfd = openat(fd, "d", O_RDONLY | O_DIRECTORY)) < 0)
+			err(1, "level %d", i);
+		close(fd);
+		fd = nfd;
+	}
+	if ((nfd = openat(fd, "f", O_WRONLY | O_CREAT, 0644)) < 0)
+		err(1, "the leaf file");
+	close(nfd);
+	close(fd);
+	return (0);
 }
 
 /* The controller of a session: the process titled "session SID". */
@@ -477,6 +751,21 @@ main(int argc, char **argv)
 		return (waitgone(argv[2]));
 	if (argc == 3 && strcmp(argv[1], "ctlpid") == 0)
 		return (ctlpid(argv[2]));
+	if (argc == 4 && strcmp(argv[1], "deeptree") == 0)
+		return (deeptree(argv[2], atoi(argv[3])));
+	if (argc == 2 && strcmp(argv[1], "notsender") == 0)
+		return (notsender());
+	if (argc == 4 && strcmp(argv[1], "suidrace") == 0)
+		return (suidrace(argv[2], atoi(argv[3])));
+	if (argc == 2 && strcmp(argv[1], "suidwait") == 0)
+		return (suidwait());
+	if (argc >= 5 && strcmp(argv[1], "waitlog") == 0)
+		return (waitlog(argv[2], (off_t)strtoll(argv[3], NULL, 10),
+		    argv + 4));
+	if (argc == 3 && strcmp(argv[1], "wait") == 0)
+		return (rpc("wait", argv[2], NULL));
+	if (argc == 4 && strcmp(argv[1], "signal") == 0)
+		return (rpc("signal", argv[2], argv[3]));
 	fprintf(stderr, "usage: confine_helper mode ...\n");
 	return (2);
 }
