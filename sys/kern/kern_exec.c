@@ -1013,6 +1013,14 @@ interpret:
 	 * neither see nor resume them.
 	 */
 	chan_thread_exit(td);
+	/*
+	 * The process's own line belongs to the image that made it
+	 * (channel-ipc-promotion.md 5.6.1): the new image makes its own on
+	 * first use.  Single-threaded here, so no connect is in progress.
+	 */
+	KASSERT(p->p_chanend != CHAN_LINE_CONNECTING,
+	    ("exec: line of %d connecting", p->p_pid));
+	chan_line_close(td, p);
 
 	/*
 	 * Malloc things before we need locks.

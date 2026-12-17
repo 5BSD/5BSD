@@ -9,6 +9,7 @@
 #define MAC_CAP_PROCESS_INFO	      4
 #define MAC_CAP_PROCESS_ORIGIN_EXPORT 5
 #define MAC_CAP_PROCESS_ORIGIN_SET    6
+#define MAC_CAP_PROCESS_SET_NONE      7	/* explicit, inherited "no route" */
 struct mac_cap_process_info {
 	uint64_t uniqueid;		/* p_uniqueid (audit_token(3)) */
 	uint64_t responsible_uniqueid;	/* the origin's, or 0 */

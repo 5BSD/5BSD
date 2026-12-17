@@ -668,6 +668,8 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	    p1->p_dqowner_token : 0;
 	p2->p_execguard = false;
 	p2->p_dqqueues = 0;
+	/* A child's line is its own, made on its first use (channel(4)). */
+	p2->p_chanend = NULL;
 	if ((fr->fr_flags & RFPROCDESC) != 0) {
 		p2->p_zombieref = PZOMBIEREF_PROCDESC;
 		if (((fr->fr_pd_flags & PD_NOWAITPID) == 0 &&
