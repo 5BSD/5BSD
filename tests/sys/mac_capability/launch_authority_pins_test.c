@@ -2231,7 +2231,7 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	inv.token_fd = token;
 	inv.capability_fd = pair[0];
 	inv.process_uniqueid = rx.process.uniqueid;
-	ROW("bind with a zero nonce", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
+	ROW("bind with a zero image id", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
 	inv.process_uniqueid = 0;
 	inv.process_imageid = rx.message.trailer.imageid;
@@ -2257,7 +2257,7 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	ATF_CHECK_EQ(1, rx2.authority.valid);
 	ATF_CHECK_EQ(rx.process.uniqueid, rx2.process.uniqueid);
 	ATF_CHECK_MSG(rx2.message.trailer.imageid != rx.message.trailer.imageid,
-	    "the nonce did not change across exec");
+	    "the image id did not change across exec");
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &again);
 	wait_exit(pid, 0);

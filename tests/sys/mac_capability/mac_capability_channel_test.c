@@ -232,21 +232,21 @@ ATF_TC_BODY(bidirectional, tc)
 	close(fds[1]);
 }
 
-ATF_TC(carries_nonce);
-ATF_TC_HEAD(carries_nonce, tc)
+ATF_TC(carries_imageid);
+ATF_TC_HEAD(carries_imageid, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
 	    "A message received on the pair carries the caller's image id");
 	atf_tc_set_md_var(tc, "require.kmods",
 	    "mac_capability mac_capability_channel");
 }
-ATF_TC_BODY(carries_nonce, tc)
+ATF_TC_BODY(carries_imageid, tc)
 {
 	struct mac_capability_cred_trailer tr;
 	uint64_t mine;
 	int fds[2];
 	char rxbuf[32];
-	static const char msg[] = "nonce-check";
+	static const char msg[] = "imageid-check";
 
 	require_chan_sysno();
 
@@ -271,15 +271,15 @@ ATF_TC_BODY(carries_nonce, tc)
 	close(fds[1]);
 }
 
-ATF_TC(child_exec_fresh_nonce);
-ATF_TC_HEAD(child_exec_fresh_nonce, tc)
+ATF_TC(child_exec_fresh_imageid);
+ATF_TC_HEAD(child_exec_fresh_imageid, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
 	    "A fork+exec'd child (fresh image id) can create and use a pair");
 	atf_tc_set_md_var(tc, "require.kmods",
 	    "mac_capability mac_capability_channel");
 }
-ATF_TC_BODY(child_exec_fresh_nonce, tc)
+ATF_TC_BODY(child_exec_fresh_imageid, tc)
 {
 	char helper[PATH_MAX];
 	int status;
@@ -3401,8 +3401,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, sendmsg_native_channel_refused);
 	ATF_TP_ADD_TC(tp, create_pair);
 	ATF_TP_ADD_TC(tp, bidirectional);
-	ATF_TP_ADD_TC(tp, carries_nonce);
-	ATF_TP_ADD_TC(tp, child_exec_fresh_nonce);
+	ATF_TP_ADD_TC(tp, carries_imageid);
+	ATF_TP_ADD_TC(tp, child_exec_fresh_imageid);
 	ATF_TP_ADD_TC(tp, create_in_capmode);
 	ATF_TP_ADD_TC(tp, create_efault);
 	ATF_TP_ADD_TC(tp, endpoint_grants_no_authority);

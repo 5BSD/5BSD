@@ -145,7 +145,7 @@ channel_pair(int *client, int *provider)
  * Mint a held SYS_GATE_JAIL token for the worker child, standing in for the one
  * switchboard delivers in production.  Claims JAIL on a fresh "system" connection
  * (the test image's plane is unclaimed), mints a token, and authorizes it for
- * this process's nonce so the worker's gated calls pass the per-call nonce check.
+ * this process's image id so the worker's gated calls pass the per-call image check.
  * Returns the token fd, or -1 (the worker then runs without a jail capability and
  * every gated op returns ENOTCAPABLE).
  *

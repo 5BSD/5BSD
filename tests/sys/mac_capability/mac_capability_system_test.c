@@ -119,7 +119,7 @@ sys_call_authorize(int token_fd)
  * system gates are claimed.
  */
 static int
-run_cross_nonce_kldstat(const atf_tc_t *tc)
+run_cross_image_kldstat(const atf_tc_t *tc)
 {
 	pid_t pid;
 	int status;
@@ -546,9 +546,9 @@ ATF_TC_BODY(kld_enumeration_is_ungated, tc)
 	    SYS_GATE_KLDLOAD | SYS_GATE_KLDUNLOAD) == 0);
 
 	/* Foreign image must be able to enumerate modules. */
-	rc = run_cross_nonce_kldstat(tc);
+	rc = run_cross_image_kldstat(tc);
 	ATF_CHECK_MSG(rc == 1,
-	    "kldnext must succeed for a foreign nonce while the "
+	    "kldnext must succeed for a foreign image while the "
 	    "module-management gates are claimed (enumeration is ungated)");
 
 	/* The owner image id enumerates too, and gets a real module list. */
@@ -561,7 +561,7 @@ ATF_TC_BODY(kld_enumeration_is_ungated, tc)
 	close(svc);
 
 	/* And, trivially, after the claim is released. */
-	rc = run_cross_nonce_kldstat(tc);
+	rc = run_cross_image_kldstat(tc);
 	ATF_CHECK_MSG(rc == 1,
 	    "kldnext must succeed after the claim is released");
 }
@@ -672,7 +672,7 @@ ATF_TC_BODY(selective_gates, tc)
 	ATF_CHECK(kldstat(id, &stat) == 0);
 
 	/* Foreign image should also be able to kldstat. */
-	ATF_CHECK(run_cross_nonce_kldstat(tc) != 0);
+	ATF_CHECK(run_cross_image_kldstat(tc) != 0);
 
 	close(svc);
 }
@@ -728,20 +728,20 @@ ATF_TC_BODY(refcount_partial_close, tc)
 	    SYS_GATE_KLDLOAD | SYS_GATE_KLDUNLOAD) == 0);
 
 	/* Foreign image enumerates even with both claims active. */
-	rc = run_cross_nonce_kldstat(tc);
+	rc = run_cross_image_kldstat(tc);
 	ATF_CHECK_MSG(rc == 1, "kldnext must work (both claims active)");
 
 	/* Close svc1 — svc2 still holds KLDLOAD. */
 	close(svc1);
 
-	rc = run_cross_nonce_kldstat(tc);
+	rc = run_cross_image_kldstat(tc);
 	ATF_CHECK_MSG(rc == 1,
 	    "kldnext must work (svc2 still holds KLDLOAD)");
 
 	/* Close svc2 — all claims released. */
 	close(svc2);
 
-	rc = run_cross_nonce_kldstat(tc);
+	rc = run_cross_image_kldstat(tc);
 	ATF_CHECK_MSG(rc == 1,
 	    "kldnext must work after all claims released");
 }
@@ -957,15 +957,15 @@ ATF_TC_BODY(own_claim_not_shadowed_by_foreign, tc)
  * sys_check_gate actually enforces (not merely fails open) — the companion to
  * the shadowing regression above.
  */
-ATF_TC(unclaimed_foreign_nonce_denied);
-ATF_TC_HEAD(unclaimed_foreign_nonce_denied, tc)
+ATF_TC(unclaimed_foreign_image_denied);
+ATF_TC_HEAD(unclaimed_foreign_image_denied, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
 	    "a foreign image with no claim and no authorization is denied a "
 	    "gated kenv write while the gate is claimed");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(unclaimed_foreign_nonce_denied, tc)
+ATF_TC_BODY(unclaimed_foreign_image_denied, tc)
 {
 	char path[1024];
 	const char *dir;
@@ -985,7 +985,7 @@ ATF_TC_BODY(unclaimed_foreign_nonce_denied, tc)
 	}
 	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
 	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-	    "unclaimed foreign nonce was NOT denied the gated kenv write "
+	    "unclaimed foreign image was NOT denied the gated kenv write "
 	    "(status %#x)", status);
 	/* In case the write slipped through, do not leave the probe behind. */
 	(void)kenv(KENV_UNSET, KENV_PROBE_NAME, NULL, 0);
@@ -1020,7 +1020,7 @@ ATF_TC_BODY(claim_reverts_on_claimant_death, tc)
 
 	/* While the claim is live, another foreign image is denied the write. */
 	ATF_CHECK_MSG(run_kenv_set(tc) == 0,
-	    "a foreign nonce must be denied the gated kenv write while the "
+	    "a foreign image must be denied the gated kenv write while the "
 	    "KENV claim is held");
 
 	/* Kill the claimant: release it so it exits, closing its claim fd. */
@@ -1088,10 +1088,10 @@ ATF_TC_BODY(sysctl_gate_scopes_writes_not_name_lookup, tc)
 	ATF_REQUIRE_MSG(WIFEXITED(status), "helper did not exit (status %#x)",
 	    status);
 	ATF_CHECK_MSG(WEXITSTATUS(status) != 5,
-	    "foreign-nonce sysctl NAME resolution was gated under a SYSCTL "
+	    "foreign-image sysctl NAME resolution was gated under a SYSCTL "
 	    "claim (the NAME2OID magic node must not be treated as a write)");
 	ATF_CHECK_MSG(WEXITSTATUS(status) == 0,
-	    "foreign-nonce sysctl WRITE was not denied under a SYSCTL claim "
+	    "foreign-image sysctl WRITE was not denied under a SYSCTL claim "
 	    "(exit %d; 1 = wrongly allowed)", WEXITSTATUS(status));
 
 	close(svc);
@@ -1102,15 +1102,15 @@ ATF_TC_BODY(sysctl_gate_scopes_writes_not_name_lookup, tc)
  * gives a new one, and two independently exec'd children get distinct ones.
  * Read from kinfo_proc (ki_imageid).
  */
-ATF_TC(nonce_identity_fork_preserve_exec_rotate);
-ATF_TC_HEAD(nonce_identity_fork_preserve_exec_rotate, tc)
+ATF_TC(imageid_fork_shared_exec_new);
+ATF_TC_HEAD(imageid_fork_shared_exec_new, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
 	    "fork shares the image id, exec gives a new one, and two "
 	    "independently exec'd children get distinct image ids");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(nonce_identity_fork_preserve_exec_rotate, tc)
+ATF_TC_BODY(imageid_fork_shared_exec_new, tc)
 {
 	uint64_t parent_imageid, fork_imageid, exec_a, exec_b;
 	int pfd[2], status;
@@ -1944,11 +1944,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, mint_narrow_zero_gives_all);
 	ATF_TP_ADD_TC(tp, capmode_kld_enumeration_open);
 	ATF_TP_ADD_TC(tp, own_claim_not_shadowed_by_foreign);
-	ATF_TP_ADD_TC(tp, unclaimed_foreign_nonce_denied);
+	ATF_TP_ADD_TC(tp, unclaimed_foreign_image_denied);
 	ATF_TP_ADD_TC(tp, claim_reverts_on_claimant_death);
 	ATF_TP_ADD_TC(tp, sysctl_gate_scopes_writes_not_name_lookup);
 	ATF_TP_ADD_TC(tp, auth_entries_globally_capped);
-	ATF_TP_ADD_TC(tp, nonce_identity_fork_preserve_exec_rotate);
+	ATF_TP_ADD_TC(tp, imageid_fork_shared_exec_new);
 	ATF_TP_ADD_TC(tp, settime_requires_claim);
 	ATF_TP_ADD_TC(tp, settime_steps_clock);
 	ATF_TP_ADD_TC(tp, settime_rejects_bad_args);

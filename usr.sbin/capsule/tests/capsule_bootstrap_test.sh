@@ -727,7 +727,7 @@ ambient_signals_denied_control_shutdown_allowed_body()
 	fi
 
 	# The build-time helper is exec'd from a vnode known to rotate the
-	# image id (proved by cap_pro_exec_rotates_nonce).  A system
+	# image id (proved by cap_pro_exec_new_imageid).  A system
 	# /bin/kill cannot be used as that proof: depending on its executable
 	# vnode and mount policy, it may not present a distinct nonzero image id and
 	# therefore is not a reliable foreign observer.  Exercise the general,

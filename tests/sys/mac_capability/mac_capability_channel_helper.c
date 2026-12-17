@@ -53,7 +53,7 @@ roundtrip_once(int fds[2], int from, int to, int base)
 	struct mac_capability_sendmsg_args sa;
 	struct mac_capability_recvmsg_args ra;
 	char buf[32];
-	static const char msg[] = "child-fresh-nonce";
+	static const char msg[] = "child-fresh-imageid";
 
 	memset(&sa, 0, sizeof(sa));
 	sa.payload = msg;
