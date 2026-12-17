@@ -180,49 +180,39 @@ hwt_hook_thread_exit(struct thread *td)
 }
 
 static void
-hwt_hook_mmap(struct thread *td)
+hwt_hook_mmap(struct thread *td, struct hwt_record_entry *record)
 {
+	struct hwt_record_entry *entry;
 	struct hwt_context *ctx;
 	struct hwt_thread *thr;
-	struct proc *p;
-	int pause;
 
-	p = td->td_proc;
-
-	ctx = hwt_contexthash_lookup(p);
-	if (ctx == NULL)
+	/* Path cloning can sleep, so do it before taking the thread lock. */
+	entry = hwt_record_clone(record, M_WAITOK | M_ZERO);
+	if (entry == NULL)
 		return;
-
-	/* The ctx state could be any here. */
-
-	pause = ctx->pause_on_mmap ? 1 : 0;
-
+	ctx = hwt_contexthash_lookup(td->td_proc);
+	if (ctx == NULL) {
+		hwt_record_entry_free(entry);
+		return;
+	}
 	thr = hwt_thread_lookup(ctx, td);
-	if (thr == NULL) {
+	if (thr == NULL || !ctx->pause_on_mmap) {
+		hwt_record_publish(ctx, entry);
 		hwt_ctx_put(ctx);
 		return;
 	}
 
-	/*
-	 * msleep(9) atomically releases the mtx lock, so take refcount
-	 * to ensure that thr is not destroyed.
-	 * It could not be destroyed prior to this call as we are holding ctx
-	 * refcnt.
-	 */
 	refcount_acquire(&thr->refcnt);
-	if (pause) {
-		/*
-		 * Teardown waits for the context reference, then takes this
-		 * lock before waking us.  Drop the reference under the lock
-		 * so its wakeup cannot precede our sleep.
-		 */
-		HWT_THR_LOCK(thr);
-		hwt_ctx_put(ctx);
-		msleep(thr, &thr->mtx, PCATCH, "hwt-mmap", 0);
-		HWT_THR_UNLOCK(thr);
-	} else
-		hwt_ctx_put(ctx);
-
+	/*
+	 * Publish while holding the sleep interlock.  The wake ioctl and
+	 * teardown take the same lock, so a wake for this record cannot
+	 * pass between publication and msleep's atomic unlock.
+	 */
+	HWT_THR_LOCK(thr);
+	hwt_record_publish(ctx, entry);
+	hwt_ctx_put(ctx);
+	msleep(thr, &thr->mtx, PCATCH, "hwt-mmap", 0);
+	HWT_THR_UNLOCK(thr);
 	if (refcount_release(&thr->refcnt))
 		hwt_thread_free(thr);
 }
@@ -348,8 +338,7 @@ hwt_hook_handler(struct thread *td, int func, void *arg)
 		break;
 	case HWT_EXEC:
 	case HWT_MMAP:
-		hwt_record_td(td, arg, M_WAITOK | M_ZERO);
-		hwt_hook_mmap(td);
+		hwt_hook_mmap(td, arg);
 		break;
 	case HWT_RECORD:
 		hwt_record_td(td, arg, M_WAITOK | M_ZERO);

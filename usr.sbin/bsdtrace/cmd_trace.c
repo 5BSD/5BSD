@@ -630,7 +630,7 @@ cmd_trace(int argc, char **argv)
 			    pause_on_mmap, &ctx, &ts);
 		}
 
-		/* See cmd_exec.c: re-wake to close the missed-wakeup race. */
+		/* Retain wakeup retries for older kernels; see cmd_exec.c. */
 		if (pause_on_mmap)
 			(void)hwt_ctx_wakeup(&ctx);
 		if (ctx.capture_failed)

@@ -35,6 +35,9 @@ void hwt_record_load(void);
 void hwt_record_unload(void);
 
 int hwt_record_send(struct hwt_context *ctx, struct hwt_record_get *record_get);
+struct hwt_record_entry *hwt_record_clone(struct hwt_record_entry *ent,
+    int flags);
+void hwt_record_publish(struct hwt_context *ctx, struct hwt_record_entry *entry);
 void hwt_record_td(struct thread *td, struct hwt_record_entry *ent, int flags);
 void hwt_record_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent,
     int flags);

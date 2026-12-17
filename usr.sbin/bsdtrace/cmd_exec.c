@@ -747,11 +747,9 @@ cmd_exec(int argc, char **argv)
 		}
 
 		/*
-		 * With pause-on-mmap active, re-issue the wakeup every
-		 * round: the kernel enqueues the MMAP record and wakes
-		 * the owner BEFORE the target thread sleeps, so a
-		 * purely record-driven wakeup can be lost.  A wakeup
-		 * with no sleeper is harmless.
+		 * Reissue wakeups while pause-on-mmap is active for kernels
+		 * that do not interlock record publication and sleep.
+		 * A wakeup with no sleeper is harmless.
 		 */
 		if (pause_on_mmap)
 			(void)hwt_ctx_wakeup(&ctx);

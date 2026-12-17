@@ -59,7 +59,7 @@
 static MALLOC_DEFINE(M_HWT_RECORD, "hwt_record", "Hardware Trace");
 static uma_zone_t record_zone = NULL;
 
-static struct hwt_record_entry *
+struct hwt_record_entry *
 hwt_record_clone(struct hwt_record_entry *ent, int flags)
 {
 	struct hwt_record_entry *entry;
@@ -138,11 +138,19 @@ hwt_record_try_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent,
 	if (entry == NULL)
 		return (ENOMEM);
 
+	hwt_record_publish(ctx, entry);
+	return (0);
+}
+
+/* Takes ownership of an already cloned entry. */
+void
+hwt_record_publish(struct hwt_context *ctx, struct hwt_record_entry *entry)
+{
+
 	HWT_CTX_LOCK(ctx);
 	TAILQ_INSERT_TAIL(&ctx->records, entry, next);
 	HWT_CTX_UNLOCK(ctx);
 	hwt_record_wakeup(ctx);
-	return (0);
 }
 
 void
@@ -172,10 +180,7 @@ hwt_record_td(struct thread *td, struct hwt_record_entry *ent, int flags)
 		hwt_record_entry_free(entry);
 		return;
 	}
-	HWT_CTX_LOCK(ctx);
-	TAILQ_INSERT_TAIL(&ctx->records, entry, next);
-	HWT_CTX_UNLOCK(ctx);
-	hwt_record_wakeup(ctx);
+	hwt_record_publish(ctx, entry);
 
 	hwt_ctx_put(ctx);
 }

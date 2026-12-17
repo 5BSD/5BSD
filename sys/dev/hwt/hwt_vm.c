@@ -339,7 +339,9 @@ hwt_vm_ioctl(struct cdev *dev, u_long cmd, caddr_t addr, int flags,
 
 		KASSERT(vm->thr != NULL, ("thr is NULL"));
 
+		HWT_THR_LOCK(vm->thr);
 		wakeup(vm->thr);
+		HWT_THR_UNLOCK(vm->thr);
 
 		break;
 
