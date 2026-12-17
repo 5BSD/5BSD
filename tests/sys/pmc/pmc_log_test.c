@@ -50,6 +50,7 @@
 
 #include <sys/param.h>
 #include <sys/mman.h>
+#include <sys/linker.h>
 #include <sys/sysctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -540,9 +541,79 @@ ATF_TC_BODY(map_protect_legacy, tc)
  check_map_protect(false);
 }
 
+/* Exercise copied kernel-module names while another process unloads modules. */
+ATF_TC(kernel_snapshot_module_churn);
+ATF_TC_HEAD(kernel_snapshot_module_churn, tc)
+{
+ atf_tc_set_md_var(tc, "descr", "Kernel mapping snapshots survive concurrent module unload");
+ atf_tc_set_md_var(tc, "require.user", "root");
+ atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_BODY(kernel_snapshot_module_churn, tc)
+{
+ int stop[2], ready[2], fd, module, status, count;
+ char byte;
+ pid_t child;
+ pmc_id_t id;
+
+ if (strcmp(atf_tc_get_config_var_wd(tc, "disposable_vm", "no"), "yes") != 0)
+  atf_tc_skip("DEFERRED_DISPOSABLE_GUEST: module churn needs a disposable guest");
+ require_hwpmc();
+ if (kldfind("nmdm.ko") >= 0)
+  atf_tc_skip("nmdm is already loaded");
+ module = kldload("/boot/kernel/nmdm.ko");
+ if (module < 0)
+  atf_tc_skip("nmdm module cannot be loaded: %s", strerror(errno));
+ ATF_REQUIRE_MSG(kldunload(module) == 0, "initial kldunload: %s", strerror(errno));
+ if (pmc_allocate("SOFT-CLOCK.HARD", PMC_MODE_TS, 0, PMC_CPU_ANY,
+     &id, SAMPLE_RATE) != 0)
+  atf_tc_skip("software sampling PMC unavailable: %s", strerror(errno));
+ ATF_REQUIRE(pmc_release(id) == 0);
+ ATF_REQUIRE(pipe(stop) == 0 && pipe(ready) == 0);
+ ATF_REQUIRE((child = fork()) >= 0);
+ if (child == 0) {
+  close(stop[1]); close(ready[0]);
+  if (fcntl(stop[0], F_SETFL, O_NONBLOCK) < 0) _exit(10);
+  count = 0;
+  for (;;) {
+   ssize_t n = read(stop[0], &byte, 1);
+   if (n == 0) break;
+   if (n < 0 && errno != EAGAIN && errno != EINTR) _exit(11);
+   module = kldload("/boot/kernel/nmdm.ko");
+   if (module < 0 || kldunload(module) != 0) _exit(12);
+   if (++count == 1 && write(ready[1], "r", 1) != 1) _exit(13);
+  }
+  if (write(ready[1], &count, sizeof(count)) != sizeof(count)) _exit(14);
+  _exit(0);
+ }
+ close(stop[0]); close(ready[1]);
+ ATF_REQUIRE_MSG(read(ready[0], &byte, 1) == 1, "module churn did not start");
+ for (int i = 0; i < 100; i++) {
+  fd = work_file("kernel-snapshot.pmclog");
+  ATF_REQUIRE_MSG(pmc_configure_logfile(fd) == 0, "configure %d: %s", i, strerror(errno));
+  ATF_REQUIRE_MSG(pmc_allocate("SOFT-CLOCK.HARD", PMC_MODE_TS, 0,
+      PMC_CPU_ANY, &id, SAMPLE_RATE) == 0, "allocate %d: %s", i, strerror(errno));
+  ATF_REQUIRE_MSG(pmc_start(id) == 0, "start %d: %s", i, strerror(errno));
+  ATF_REQUIRE(pmc_stop(id) == 0);
+  ATF_REQUIRE(pmc_release(id) == 0);
+  ATF_REQUIRE(pmc_close_logfile() == 0);
+  ATF_REQUIRE(pmc_configure_logfile(-1) == 0);
+  ATF_REQUIRE(close(fd) == 0);
+ }
+ close(stop[1]);
+ ATF_REQUIRE_MSG(read(ready[0], &count, sizeof(count)) == sizeof(count),
+     "module churn exited before reporting its count");
+ ATF_REQUIRE(waitpid(child, &status, 0) == child);
+ ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+     "module churn failed: status %#x", status);
+ ATF_REQUIRE_MSG(count > 1, "insufficient module churn: %d", count);
+ close(ready[0]);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
+	ATF_TP_ADD_TC(tp, kernel_snapshot_module_churn);
 	ATF_TP_ADD_TC(tp, map_protect_enabled);
 	ATF_TP_ADD_TC(tp, map_protect_legacy);
 	ATF_TP_ADD_TC(tp, sampling_owner_needs_no_log);
