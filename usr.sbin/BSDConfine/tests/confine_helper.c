@@ -324,6 +324,8 @@ suidrace(const char *exe, int n)
 	 * A child holds the connection (and the replies) until stdin ends:
 	 * the exec below does not decide when the daemon sees it close.
 	 */
+	if (fcntl(fidl_bsd_connection_fd(conn), F_SETFD, 0) != 0)
+		err(1, "F_SETFD");	/* no close-on-fork, no close-on-exec */
 	fflush(stdout);
 	switch (fork()) {
 	case -1:
