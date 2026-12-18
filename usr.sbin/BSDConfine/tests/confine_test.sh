@@ -595,6 +595,9 @@ killed_controller_body()
 	atf_check -o match:"$SID 0 aborted" confine list
 	jls name | grep -q "^confine_$SID" && atf_fail "a jail is left"
 	mount -p | grep -q "$STAGING/$SID/root" && atf_fail "a mount is left"
+	# Reject right after the abort (review 4, L6).
+	atf_check confine reject $SID
+	[ -e $STAGING/$SID ] && atf_fail "$STAGING/$SID is left"
 	return 0
 }
 killed_controller_cleanup()
@@ -626,6 +629,8 @@ stop_hung_body()
 	atf_check -o match:"$SID 0 aborted" confine list
 	jls name | grep -q "^confine_$SID" && atf_fail "a jail is left"
 	mount -p | grep -q "$STAGING/$SID/root" && atf_fail "a mount is left"
+	atf_check confine reject $SID
+	[ -e $STAGING/$SID ] && atf_fail "$STAGING/$SID is left"
 	return 0
 }
 stop_hung_cleanup()
