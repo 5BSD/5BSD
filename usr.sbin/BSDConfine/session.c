@@ -652,6 +652,8 @@ cf_installer_main(int go)
 	char c;
 	int fds[7], i, tty;
 
+	/* Before its first word to the controller (review 4, L3). */
+	setproctitle("session %s: installer", cf.c_sid);
 	fds[0] = go;
 	fds[1] = cf.c_jd;
 	fds[2] = cf.c_origin;
@@ -753,8 +755,11 @@ cf_teardown(void)
 	cf.c_actorpd = -1;
 	/*
 	 * The mounter ends when its socket closes, before R it is chrooted to
-	 * is unmounted (review 3, L8).
+	 * is unmounted (review 3, L8); the mirrors forget the socket first,
+	 * under their lock (review 4, L4).
 	 */
+	if (cf.c_ms != NULL)
+		cf_mirrors_set_mounter(cf.c_ms, -1, NULL, NULL);
 	if (cf.c_mntsock >= 0)
 		(void)close(cf.c_mntsock);
 	cf.c_mntsock = -1;
@@ -1220,6 +1225,17 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	if ((error = cf_workers_start()) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "workers: %s", strerror(error != 0 ? error : errno));
+	/*
+	 * A mirror failure raised while the overlay was made is read now,
+	 * before the command may start (review 4, L4).
+	 */
+	{
+		char ec;
+
+		if (read(cf_endpipe[0], &ec, 1) == 1)
+			cf_ctl_end(CONFINE_ENDED_ABORTED, CONFINE_EXIT_FAILURE,
+			    "the overlay ended the session");
+	}
 	if (cf_ctl_send(cf.c_ctl, CF_CTL_STARTED, NULL, 0,
 	    cf.c_pty.cp_master) != 0)
 		cf_ctl_end(CONFINE_ENDED_ABORTED, CONFINE_EXIT_FAILURE,
