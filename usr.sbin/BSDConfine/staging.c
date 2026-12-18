@@ -237,6 +237,11 @@ cf_tree_remove(int parentfd, const char *name)
 					error = errno;
 				continue;
 			}
+			if (st.st_dev != top.st_dev) {
+				/* Something is still mounted: never into it. */
+				error = EBUSY;
+				continue;
+			}
 			strlcpy(child, de->d_name, sizeof(child));
 			found = true;
 			break;
@@ -297,27 +302,39 @@ cf_tree_remove(int parentfd, const char *name)
 
 /*
  * confine reject, in a child of the spawner (review 1, M6): what is still
- * mounted under the session's R, its ZFS dataset, then its staging tree.
- * The exit status is 0 or the errno, which the daemon answers with.
+ * mounted under the session's R, its ZFS dataset (the session's header
+ * names it; the daemon's record has it only after a restart), then its
+ * staging tree.  The exit status is 0 or the errno, which the daemon
+ * answers with.
  */
 void
 cf_reject_main(const struct cf_spawn_req *req)
 {
-	char sid[CONFINE_SID_LEN + 1], R[PATH_MAX];
-	int root, error;
+	char sid[CONFINE_SID_LEN + 1], R[PATH_MAX], ds[MAXPATHLEN];
+	char state[64], command[1024];
+	uid_t uid;
+	int root, sdir, error;
 
 	(void)cf_sid_text(req->sr_sid, sid, sizeof(sid));
 	setproctitle("reject %s", sid);
-	snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT, req->sr_cfg.cw_staging_root,
-	    sid);
-	(void)cf_unmount_under(R);
-	if (req->sr_dataset[0] != '\0' &&
-	    (error = cf_zfs_destroy(req->sr_dataset)) != 0)
-		_exit(error);
 	root = open(req->sr_cfg.cw_staging_root, O_RDONLY | O_DIRECTORY |
 	    O_CLOEXEC);
 	if (root < 0)
 		_exit(errno);
+	strlcpy(ds, req->sr_dataset, sizeof(ds));
+	sdir = openat(root, sid, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	if (sdir >= 0) {
+		if (ds[0] == '\0')
+			(void)cf_header_read(sdir, &uid, state, sizeof(state),
+			    command, sizeof(command), ds, sizeof(ds));
+		(void)close(sdir);
+	}
+	snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT, req->sr_cfg.cw_staging_root,
+	    sid);
+	(void)cf_unmount_under(R);
+	if (ds[0] != '\0' && (error = cf_zfs_destroy(ds)) != 0)
+		_exit(error);
 	error = cf_tree_remove(root, sid);
 	_exit(error);
 }

@@ -89,6 +89,15 @@ struct cf_mirrors {
 	struct cf_mirror *ms_m;		/* in mount order: parents first */
 	void		(*ms_forget)(void *, dev_t);
 	void		*ms_forget_arg;
+	/*
+	 * Devices whose mirror went, told to ms_forget once ms_mtx is
+	 * dropped: the overlay calls the ensure callback (which takes
+	 * ms_mtx) under its own mirror lock, so that lock is never taken
+	 * under ms_mtx.
+	 */
+	dev_t		*ms_gone;
+	int		 ms_ngone, ms_capgone;
+	bool		 ms_gone_lost;
 
 	/* The other jails' paths (other_jails). */
 	pthread_rwlock_t ms_jlock;
@@ -560,6 +569,25 @@ out:
  * Forget the mirror at index i and every mirror under it, unmounting what
  * is still mounted; the overlay asks again for those devices.  ms_mtx held.
  */
+/* Record dev for ms_forget (under ms_mtx). */
+static void
+cf_mirror_gone(struct cf_mirrors *ms, dev_t dev)
+{
+	dev_t *grown;
+
+	if (ms->ms_ngone == ms->ms_capgone) {
+		grown = reallocarray(ms->ms_gone, (size_t)ms->ms_capgone + 8,
+		    sizeof(*grown));
+		if (grown == NULL) {
+			ms->ms_gone_lost = true;
+			return;
+		}
+		ms->ms_gone = grown;
+		ms->ms_capgone += 8;
+	}
+	ms->ms_gone[ms->ms_ngone++] = dev;
+}
+
 static void
 cf_mirror_drop(struct cf_mirrors *ms, int i)
 {
@@ -576,7 +604,7 @@ cf_mirror_drop(struct cf_mirrors *ms, int i)
 			continue;
 		}
 		if (ms->ms_forget != NULL)
-			ms->ms_forget(ms->ms_forget_arg, ms->ms_m[j].m_dev);
+			cf_mirror_gone(ms, ms->ms_m[j].m_dev);
 	}
 	ms->ms_n = k;
 }
@@ -590,8 +618,11 @@ int
 cf_mirrors_vq_unmount(struct cf_mirrors *ms)
 {
 	struct statfs *mnts;
-	int i, j, n;
-	bool host, mirror;
+	void (*fn)(void *, dev_t);
+	void *arg;
+	dev_t *gone;
+	int i, j, n, ngone;
+	bool host, mirror, lost;
 
 	pthread_mutex_lock(&ms->ms_mtx);
 	n = getmntinfo(&mnts, MNT_NOWAIT);
@@ -610,7 +641,21 @@ cf_mirrors_vq_unmount(struct cf_mirrors *ms)
 			i = -1;		/* the list changed: from the start */
 		}
 	}
+	gone = ms->ms_gone;
+	ngone = ms->ms_ngone;
+	lost = ms->ms_gone_lost;
+	ms->ms_gone = NULL;
+	ms->ms_ngone = ms->ms_capgone = 0;
+	ms->ms_gone_lost = false;
+	fn = ms->ms_forget;
+	arg = ms->ms_forget_arg;
 	pthread_mutex_unlock(&ms->ms_mtx);
+	for (i = 0; fn != NULL && i < ngone; i++)
+		fn(arg, gone[i]);
+	free(gone);
+	if (lost)
+		syslog(LOG_ERR, "a dropped mirror could not be recorded: "
+		    "the overlay keeps answering into its bare mount point");
 	return (0);
 }
 
