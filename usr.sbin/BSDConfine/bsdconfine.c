@@ -1,0 +1,1360 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ *
+ * BSDConfine(8): the confine(1) session daemon (confine-and-learning-mode.md
+ * rev 3.3, 4, 5.1, 5.2.1, 5.12; slice CF2a).  A SwitchBoard unit of the
+ * base system, run as root outside capability mode.
+ *
+ * main() forks the spawner before anything else (M13, TA1), then exposes
+ * org.5bsd.Confine and serves it from one thread: one kqueue for the
+ * listener, every client connection, and every session's controller (its
+ * process descriptor and its control socket).  No timer is armed (TA5).
+ *
+ * Admission (5.2.1): the caller's credential comes only from its audit token
+ * (TA3), bound to what the kernel stamped on the Open message at send time:
+ * the token, and the process pdopentoken(2) opens with it, must have the
+ * stamped pid, lifetime ID (uniqueid) and image ID, and the credential read
+ * from that process (kinfo_proc, groups) must have the stamped uid and gid.
+ * So a caller cannot name its own later exec (review 1, H1).  The daemon
+ * reads kinfo_proc, the groups, the audit state, the limits and the MAC
+ * label of the process, then audit_token_check(2)s the token again: what it
+ * read belongs to that process and that exec.  Refused, EPERM: a jailed caller,
+ * one with no-new-privs (an attached process included), one in capability
+ * mode, one with a MAC label other than the default; a non-root caller
+ * until max_sessions_uid is set; any caller while Veriexec enforces.
+ */
+
+#include <sys/param.h>
+#include <sys/capsicum.h>
+#include <sys/event.h>
+#include <sys/mac.h>
+#include <sys/procctl.h>
+#include <sys/procdesc.h>
+#include <sys/queue.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+
+#include <sys/user.h>
+#include <sys/wait.h>
+
+#include <bsm/audit.h>
+#include <bsm/libbsm.h>
+#include <dirent.h>
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <fidl/bsd.confine.v1/c/bsd.h>
+#include <fidl/bsd/runtime_c.h>
+#include <grp.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <syslog.h>
+#include <sysexits.h>
+#include <unistd.h>
+#include <vis.h>
+
+#include <channel.h>
+#include <libservice.h>
+
+#include "bsdconfine.h"
+
+struct cf_conn;
+
+struct cf_waiter {
+	struct cf_conn		*w_conn;
+	struct fidl_bsd_request	*w_req;
+};
+
+struct cf_sess {
+	LIST_ENTRY(cf_sess)	 s_link;
+	char			 s_sid[CONFINE_SID_LEN + 1];
+	uid_t			 s_uid;
+	uint32_t		 s_state;	/* CONFINE_STATE_* */
+	char			 s_command[1024];
+	char			 s_dataset[MAXPATHLEN];
+	int			 s_pd;		/* the controller, or -1 */
+	int			 s_ctl;		/* its control socket, or -1 */
+	bool			 s_started;
+	struct cf_ended		 s_ended;
+	bool			 s_have_ended;
+	struct cf_waiter	 s_open;	/* the pending Open reply */
+	struct cf_conn		*s_owner;	/* the client that opened it */
+	int			 s_rejpd;	/* a reject's child, or -1 */
+	struct cf_waiter	 s_reject;	/* its pending reply */
+	int			 s_nwait;
+	struct cf_waiter	*s_wait;
+};
+
+struct cf_conn {
+	LIST_ENTRY(cf_conn)	 c_link;
+	struct fidl_bsd_connection *c_conn;
+	int			 c_fd;
+	bool			 c_writing;
+	bool			 c_dead;
+};
+
+static LIST_HEAD(, cf_sess) cf_sessions = LIST_HEAD_INITIALIZER(cf_sessions);
+static LIST_HEAD(, cf_conn) cf_conns = LIST_HEAD_INITIALIZER(cf_conns);
+static struct cf_config cf_cfg;
+static const char *cf_cfgpath = CF_CONFIG;
+static int cf_kq = -1;
+static int cf_spawnsock = -1;
+
+/* kevent udata tags. */
+enum { CF_EV_LISTEN = 1, CF_EV_CONN, CF_EV_PD, CF_EV_CTL, CF_EV_REJECT };
+
+/* MAC policies whose default label 5.2.1 accepts (CF0-29). */
+static const struct {
+	const char	*policy;
+	const char	*deflt;
+} cf_labels[] = {
+	{ "mac_abac", "mac_abac/type=unlabeled" },
+};
+
+static void
+cf_watch(int fd, short filter, u_short flags, void *udata)
+{
+	struct kevent kev;
+
+	EV_SET(&kev, fd, filter, flags, 0, 0, udata);
+	if (kevent(cf_kq, &kev, 1, NULL, 0, NULL) != 0 && !(flags & EV_DELETE))
+		syslog(LOG_ERR, "kevent %d: %m", fd);
+}
+
+static struct cf_sess *
+cf_sess_find(const char *sid, size_t len)
+{
+	struct cf_sess *s;
+
+	if (len != CONFINE_SID_LEN)
+		return (NULL);
+	LIST_FOREACH(s, &cf_sessions, s_link)
+		if (memcmp(s->s_sid, sid, CONFINE_SID_LEN) == 0)
+			return (s);
+	return (NULL);
+}
+
+static int
+cf_sessions_running(uid_t uid, bool any)
+{
+	struct cf_sess *s;
+	int n;
+
+	n = 0;
+	LIST_FOREACH(s, &cf_sessions, s_link)
+		if (s->s_state == CONFINE_STATE_RUNNING &&
+		    (any || s->s_uid == uid))
+			n++;
+	return (n);
+}
+
+/* The kernel-stamped sender of a request. */
+static const struct channel_sender *
+cf_sender(struct fidl_bsd_request *req)
+{
+	const struct channel_message *msg;
+
+	msg = fidl_bsd_request_native(req);
+	return (msg != NULL ? channel_message_sender(msg) : NULL);
+}
+
+static bool
+cf_may(struct fidl_bsd_request *req, const struct cf_sess *s)
+{
+	const struct channel_sender *snd;
+
+	snd = cf_sender(req);
+	return (snd != NULL && (snd->uid == 0 || snd->uid == s->s_uid));
+}
+
+/*
+ * Replies.  Every reply is queued on its connection; a connection that is
+ * gone has released its requests already (cf_conn_drop).
+ */
+static void
+cf_reply_open(struct cf_waiter *w, uint32_t err, const char *reason,
+    const char *sid, int pty)
+{
+	struct bsd_confine_v1_Started r;
+
+	memset(&r, 0, sizeof(r));
+	r.error = err;
+	r.reason = reason != NULL ? reason : "";
+	r.reason_size = strlen(r.reason);
+	r.sid = sid != NULL ? sid : "";
+	r.sid_size = strlen(r.sid);
+	r.pty = pty;
+	if (w->w_conn != NULL && !w->w_conn->c_dead)
+		(void)bsd_confine_v1_Confine_Open_reply(w->w_conn->c_conn,
+		    w->w_req, &r);
+	fidl_bsd_request_release(w->w_req);
+	w->w_conn = NULL;
+	w->w_req = NULL;
+}
+
+static void
+cf_reply_wait(struct cf_waiter *w, uint32_t err, const struct cf_ended *e)
+{
+	struct bsd_confine_v1_Confine_Wait_Result r;
+
+	memset(&r, 0, sizeof(r));
+	if (err != 0) {
+		r.tag = bsd_confine_v1_Confine_Wait_Result_err_tag;
+		r.value.err = err;
+	} else {
+		r.tag = bsd_confine_v1_Confine_Wait_Result_response_tag;
+		r.value.response.how = e->ce_how;
+		r.value.response.status = e->ce_status;
+		r.value.response.reason = e->ce_reason;
+		r.value.response.reason_size = strlen(e->ce_reason);
+	}
+	if (w->w_conn != NULL && !w->w_conn->c_dead)
+		(void)bsd_confine_v1_Confine_Wait_reply(w->w_conn->c_conn,
+		    w->w_req, &r);
+	fidl_bsd_request_release(w->w_req);
+	w->w_conn = NULL;
+	w->w_req = NULL;
+}
+
+/* A session's end: answer the pending Open and every Wait. */
+static void
+cf_sess_ended(struct cf_sess *s, const struct cf_ended *e)
+{
+	int i;
+
+	s->s_ended = *e;
+	s->s_have_ended = true;
+	s->s_state = e->ce_how == CONFINE_ENDED_ABORTED ?
+	    CONFINE_STATE_ABORTED : CONFINE_STATE_ENDED;
+	if (s->s_open.w_req != NULL)
+		cf_reply_open(&s->s_open, 0, NULL, s->s_sid, -1);
+	for (i = 0; i < s->s_nwait; i++)
+		cf_reply_wait(&s->s_wait[i], 0, e);
+	free(s->s_wait);
+	s->s_wait = NULL;
+	s->s_nwait = 0;
+	if (s->s_ctl >= 0) {
+		cf_watch(s->s_ctl, EVFILT_READ, EV_DELETE, NULL);
+		(void)close(s->s_ctl);
+	}
+	s->s_ctl = -1;
+	if (s->s_pd >= 0) {
+		cf_watch(s->s_pd, EVFILT_PROCDESC, EV_DELETE, NULL);
+		(void)close(s->s_pd);
+	}
+	s->s_pd = -1;
+}
+
+/*
+ * The controller is gone without saying how the session ended (it died,
+ * or confine stop killed it): its owning jail descriptors are closed, so
+ * the jails and their processes are gone; unmount what it left under R and
+ * mark the session aborted (5.12).
+ */
+static void
+cf_sess_abort(struct cf_sess *s, const char *why)
+{
+	struct cf_ended e;
+	char R[PATH_MAX];
+	int sdir;
+
+	snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT, cf_cfg.staging_root,
+	    s->s_sid);
+	(void)cf_unmount_under(R);
+	sdir = open(cf_cfg.staging_root, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+	if (sdir >= 0) {
+		int fd = openat(sdir, s->s_sid, O_RDONLY | O_DIRECTORY |
+		    O_NOFOLLOW | O_CLOEXEC);
+
+		if (fd >= 0) {
+			(void)cf_header_write(fd, s->s_sid, s->s_uid,
+			    "aborted", s->s_command, s->s_dataset);
+			(void)close(fd);
+		}
+		(void)close(sdir);
+	}
+	memset(&e, 0, sizeof(e));
+	e.ce_how = CONFINE_ENDED_ABORTED;
+	e.ce_status = CONFINE_EXIT_FAILURE;
+	strlcpy(e.ce_reason, why, sizeof(e.ce_reason));
+	syslog(LOG_NOTICE, "session %s aborted: %s", s->s_sid, why);
+	cf_sess_ended(s, &e);
+}
+
+/* A message from a controller. */
+static void
+cf_ctl_event(struct cf_sess *s)
+{
+	struct cf_ended e;
+	uint32_t type;
+	size_t len;
+	void *buf;
+	int error, fd;
+
+	error = cf_ctl_recv(s->s_ctl, &type, &buf, &len, &fd);
+	if (error != 0) {
+		/* Its process descriptor's exit reports the end. */
+		cf_watch(s->s_ctl, EVFILT_READ, EV_DELETE, NULL);
+		(void)close(s->s_ctl);
+		s->s_ctl = -1;
+		return;
+	}
+	switch (type) {
+	case CF_CTL_STARTED:
+		s->s_started = true;
+		if (s->s_open.w_req != NULL)
+			cf_reply_open(&s->s_open, 0, NULL, s->s_sid, fd);
+		break;
+	case CF_CTL_ENDED:
+		if (len != sizeof(e))
+			break;
+		memcpy(&e, buf, sizeof(e));
+		e.ce_reason[sizeof(e.ce_reason) - 1] = '\0';
+		cf_sess_ended(s, &e);
+		break;
+	default:
+		syslog(LOG_ERR, "session %s: control message %u", s->s_sid,
+		    type);
+	}
+	if (fd >= 0)
+		(void)close(fd);	/* sent (a duplicate) or unexpected */
+	free(buf);
+}
+
+/*
+ * Admission (5.2.1).
+ */
+static int
+cf_label_check(pid_t pid, char *text, size_t len)
+{
+	char *s;
+	mac_t label;
+	size_t i;
+	int error;
+
+	text[0] = '\0';
+	for (i = 0; i < nitems(cf_labels); i++) {
+		if (mac_is_present(cf_labels[i].policy) != 1)
+			continue;
+		if (mac_prepare(&label, cf_labels[i].policy) != 0)
+			return (errno);
+		error = mac_get_pid(pid, label) == 0 ? 0 : errno;
+		if (error == 0 && mac_to_text(label, &s) != 0)
+			error = errno;
+		mac_free(label);
+		if (error != 0)
+			return (error);
+		error = strcmp(s, cf_labels[i].deflt) == 0 ? 0 : EPERM;
+		if (error == 0 && text[0] == '\0')
+			strlcpy(text, s, len);
+		free(s);
+		if (error != 0)
+			return (error);
+	}
+	return (0);
+}
+
+static bool
+cf_listed(char *const *list, int n, const char *name)
+{
+	int i;
+
+	for (i = 0; i < n; i++)
+		if (strcmp(list[i], name) == 0)
+			return (true);
+	return (false);
+}
+
+/* The caller: credential, refusals.  reason for the CLI on EPERM. */
+static int
+cf_admit(struct fidl_bsd_request *req, const uint64_t *tokwords,
+    struct cf_cred *c, int *pdp, char *reason, size_t rlen)
+{
+	const struct channel_message *msg;
+	const struct channel_process_identity *proc;
+	const struct channel_sender *snd;
+	struct auditpinfo_addr api;
+	struct kinfo_proc kp;
+	audit_token_t tok, now;
+	gid_t groups[CF_NGROUPS + 1];
+	char state[256];
+	size_t len;
+	int mib[4], pd, flag, error, i, n;
+
+	*pdp = -1;
+	reason[0] = '\0';
+	memset(c, 0, sizeof(*c));
+	msg = fidl_bsd_request_native(req);
+	proc = msg != NULL ? channel_message_process(msg) : NULL;
+	snd = msg != NULL ? channel_message_sender(msg) : NULL;
+	if (proc == NULL || snd == NULL)
+		return (EPERM);
+	memcpy(&tok, tokwords, sizeof(tok));
+	/*
+	 * The token's process, held: its pid is not reused while we look.
+	 * PD_DAEMON: closing this descriptor must never kill the caller.
+	 */
+	pd = pdopentoken(&tok, PD_DAEMON | PD_CLOEXEC);
+	if (pd < 0) {
+		/* A token of no live exec: never the sender's own. */
+		snprintf(reason, rlen, "the request's audit token "
+		    "names no live process");
+		return (EPERM);
+	}
+	error = EPERM;
+	/*
+	 * The token, and the process it opens now, must be the sender as
+	 * the kernel stamped the message at send time (review 1, H1): its
+	 * pid, its lifetime ID and its image ID.  The pid alone would let a
+	 * caller name its own next exec (a set-user-ID image) with a token
+	 * whose exec generation it predicted; the uids and gids are checked
+	 * against the stamp once read, below.
+	 */
+	if (audit_token_get(pd, 0, 0, &now) != 0 ||
+	    audit_token_to_pid(now) != proc->pid ||
+	    audit_token_to_pid(tok) != proc->pid ||
+	    audit_token_to_uniqueid(now) != proc->uniqueid ||
+	    audit_token_to_uniqueid(tok) != proc->uniqueid ||
+	    audit_token_to_imageid(now) != snd->imageid ||
+	    audit_token_to_imageid(tok) != snd->imageid ||
+	    audit_token_to_execgen(now) != audit_token_to_execgen(tok)) {
+		snprintf(reason, rlen, "the request's audit token "
+		    "is not its sender's");
+		goto fail;
+	}
+	c->cc_token = tok;
+	c->cc_pid = proc->pid;
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = proc->pid;
+	len = sizeof(kp);
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof(kp))
+		goto fail;
+	mib[2] = KERN_PROC_GROUPS;
+	len = sizeof(groups);
+	if (sysctl(mib, 4, groups, &len, NULL, 0) != 0 ||
+	    len < sizeof(gid_t))
+		goto fail;
+	n = (int)(len / sizeof(gid_t));
+	memset(&api, 0, sizeof(api));
+	api.ap_pid = proc->pid;
+	if (auditon(A_GETPINFO_ADDR, &api, sizeof(api)) != 0) {
+		error = errno;
+		goto fail;
+	}
+	flag = 0;
+	if (procctl(P_PID, proc->pid, PROC_NO_NEW_PRIVS_STATUS, &flag) != 0) {
+		error = errno;
+		goto fail;
+	}
+	/* Its limits, what its login class does not set (as su(1) keeps). */
+	for (i = 0; i < RLIM_NLIMITS; i++) {
+		int rmib[5] = { CTL_KERN, KERN_PROC, KERN_PROC_RLIMIT,
+		    proc->pid, i };
+
+		len = sizeof(c->cc_rlimit[i]);
+		if (sysctl(rmib, 5, &c->cc_rlimit[i], &len, NULL, 0) != 0) {
+			error = errno;
+			goto fail;
+		}
+	}
+	error = cf_label_check(proc->pid, c->cc_label, sizeof(c->cc_label));
+	if (error != 0) {
+		snprintf(reason, rlen, "the caller carries a MAC "
+		    "label other than the default (nested sessions wait for "
+		    "the NS series)");
+		goto fail;
+	}
+	/* What we read belongs to the token's process and exec. */
+	if (audit_token_check(&tok, 0) != 0) {
+		error = ESRCH;
+		goto fail;
+	}
+	error = EPERM;
+	if (kp.ki_jid != 0) {
+		snprintf(reason, rlen, "a jailed caller is refused");
+		goto fail;
+	}
+	if (flag == PROC_NO_NEW_PRIVS_ENABLE) {
+		snprintf(reason, rlen, "a caller with no-new-privs "
+		    "(or attached to a supervisor) is refused");
+		goto fail;
+	}
+	if ((kp.ki_cr_flags & KI_CRF_CAPABILITY_MODE) != 0) {
+		snprintf(reason, rlen, "a caller in capability mode "
+		    "is refused");
+		goto fail;
+	}
+	/* The credential read is the one the kernel stamped at send time. */
+	if (kp.ki_uid != snd->uid || groups[0] != snd->gid ||
+	    audit_token_to_euid(tok) != snd->uid ||
+	    audit_token_to_egid(tok) != snd->gid) {
+		snprintf(reason, rlen, "the request's audit token "
+		    "is not its sender's");
+		error = EPERM;
+		goto fail;
+	}
+	c->cc_ruid = kp.ki_ruid;
+	c->cc_uid = kp.ki_uid;
+	c->cc_svuid = kp.ki_svuid;
+	c->cc_rgid = kp.ki_rgid;
+	c->cc_gid = groups[0];
+	c->cc_svgid = kp.ki_svgid;
+	c->cc_ngroups = n - 1;
+	for (i = 1; i < n; i++)
+		c->cc_groups[i - 1] = groups[i];
+	strlcpy(c->cc_login, kp.ki_login, sizeof(c->cc_login));
+	strlcpy(c->cc_class, kp.ki_loginclass, sizeof(c->cc_class));
+	c->cc_audit.ai_auid = api.ap_auid;
+	c->cc_audit.ai_mask = api.ap_mask;
+	c->cc_audit.ai_termid = api.ap_termid;
+	c->cc_audit.ai_asid = api.ap_asid;
+	c->cc_audit.ai_flags = api.ap_flags;
+
+	/* Veriexec (R2-M6, Q26). */
+	len = sizeof(state) - 1;
+	if (sysctlbyname("security.mac.veriexec.state", state, &len, NULL,
+	    0) == 0) {
+		state[len] = '\0';
+		if (strstr(state, "enforce") != NULL) {
+			snprintf(reason, rlen, "unavailable while "
+			    "Veriexec enforces");
+			goto fail;
+		}
+	}
+	/* Bounds (R2-M4, Q16, Q29). */
+	if (c->cc_uid != 0) {
+		struct passwd *pw;
+		struct group *gr;
+
+		if (cf_cfg.max_sessions_uid < 0) {
+			snprintf(reason, rlen, "non-root sessions "
+			    "are not enabled; set max_sessions_uid in "
+			    CF_CONFIG);
+			goto fail;
+		}
+		if (cf_cfg.nallow_users > 0 || cf_cfg.nallow_groups > 0) {
+			bool ok = false;
+
+			pw = getpwuid(c->cc_uid);
+			if (pw != NULL && cf_listed(cf_cfg.allow_users,
+			    cf_cfg.nallow_users, pw->pw_name))
+				ok = true;
+			for (i = 0; !ok && i < n; i++)
+				if ((gr = getgrgid(groups[i])) != NULL &&
+				    cf_listed(cf_cfg.allow_groups,
+				    cf_cfg.nallow_groups, gr->gr_name))
+					ok = true;
+			if (!ok) {
+				snprintf(reason, rlen, "the caller "
+				    "is not in allow_users or allow_groups");
+				goto fail;
+			}
+		}
+		if (cf_sessions_running(c->cc_uid, false) >=
+		    cf_cfg.max_sessions_uid) {
+			snprintf(reason, rlen, "the caller has "
+			    "max_sessions_uid sessions running");
+			error = EAGAIN;
+			goto fail;
+		}
+	}
+	if (cf_cfg.max_sessions >= 0 &&
+	    cf_sessions_running(0, true) >= cf_cfg.max_sessions) {
+		snprintf(reason, rlen, "max_sessions sessions are "
+		    "running");
+		error = EAGAIN;
+		goto fail;
+	}
+	/* The staging file system (Q12). */
+	if ((error = cf_staging_check(cf_cfg.staging_root, reason, rlen)) !=
+	    0)
+		goto fail;
+	*pdp = pd;
+	return (0);
+fail:
+	(void)close(pd);
+	return (error);
+}
+
+/*
+ * A descriptor the CLI passed must survive the controller's forks and the
+ * installer's exec: confine(1) sends them with their own inheritance state
+ * (fidl_bsd_connection_preserve_sent_inheritance); a locked one would
+ * vanish at the fork.  A directory is refused (TA7).
+ */
+static int
+cf_stdio_ok(int fd)
+{
+	struct stat st;
+	int state;
+
+	if (fd < 0 || fstat(fd, &st) != 0)
+		return (EBADF);
+	if (S_ISDIR(st.st_mode))
+		return (EISDIR);
+	if (cap_clofork_get(fd, &state) != 0 ||
+	    state != CAP_CLOFORK_UNLOCKED ||
+	    cap_cloexec_get(fd, &state) != 0 ||
+	    state != CAP_CLOEXEC_UNLOCKED)
+		return (EINVAL);
+	return (0);
+}
+
+/* The blob for the controller (bsdconfine.h). */
+static int
+cf_blob_make(const struct bsd_confine_v1_OpenRequest *o, void **bufp,
+    size_t *lenp)
+{
+	struct cf_blob_hdr h;
+	char *buf, *p;
+	size_t len, i, j, envc;
+	bool drop;
+
+	memset(&h, 0, sizeof(h));
+	h.bh_flags = o->flags;
+	h.bh_argc = (uint32_t)o->argv_size;
+	h.bh_nexclude = (uint32_t)cf_cfg.nmirror_exclude;
+	h.bh_ninclude = (uint32_t)cf_cfg.nmirror_include;
+	h.bh_ninterps = (uint32_t)cf_cfg.ninterps;
+	len = sizeof(h) + o->cwd_size + 1;
+	for (i = 0; i < o->argv_size; i++)
+		len += o->argv[i].data_size + 1;
+	envc = 0;
+	for (i = 0; i < o->env_size; i++)
+		len += o->env[i].data_size + 1;
+	for (i = 0; i < (size_t)cf_cfg.nmirror_exclude; i++)
+		len += strlen(cf_cfg.mirror_exclude[i]) + 1;
+	for (i = 0; i < (size_t)cf_cfg.nmirror_include; i++)
+		len += strlen(cf_cfg.mirror_include[i]) + 1;
+	for (i = 0; i < (size_t)cf_cfg.ninterps; i++)
+		len += strlen(cf_cfg.interps[i]) + 1;
+	if (len > CF_CTL_MAX)
+		return (E2BIG);
+	if ((buf = malloc(len)) == NULL)
+		return (ENOMEM);
+	p = buf + sizeof(h);
+#define	PUT(s, n) do { memcpy(p, (s), (n)); p[(n)] = '\0'; p += (n) + 1; } \
+	while (0)
+	PUT(o->cwd, o->cwd_size);
+	for (i = 0; i < o->argv_size; i++)
+		PUT(o->argv[i].data, o->argv[i].data_size);
+	/* The environment, without the dropped names (D23). */
+	for (i = 0; i < o->env_size; i++) {
+		drop = memchr(o->env[i].data, '=', o->env[i].data_size) ==
+		    NULL || memchr(o->env[i].data, '\0',
+		    o->env[i].data_size) != NULL;
+		for (j = 0; !drop && j < (size_t)cf_cfg.nenv_drop; j++) {
+			size_t kl = strlen(cf_cfg.env_drop[j]);
+
+			if (o->env[i].data_size > kl &&
+			    memcmp(o->env[i].data, cf_cfg.env_drop[j], kl) ==
+			    0 && o->env[i].data[kl] == '=')
+				drop = true;
+		}
+		if (drop)
+			continue;
+		PUT(o->env[i].data, o->env[i].data_size);
+		envc++;
+	}
+	for (i = 0; i < (size_t)cf_cfg.nmirror_exclude; i++)
+		PUT(cf_cfg.mirror_exclude[i], strlen(cf_cfg.mirror_exclude[i]));
+	for (i = 0; i < (size_t)cf_cfg.nmirror_include; i++)
+		PUT(cf_cfg.mirror_include[i], strlen(cf_cfg.mirror_include[i]));
+	for (i = 0; i < (size_t)cf_cfg.ninterps; i++)
+		PUT(cf_cfg.interps[i], strlen(cf_cfg.interps[i]));
+#undef PUT
+	h.bh_envc = (uint32_t)envc;
+	memcpy(buf, &h, sizeof(h));
+	*bufp = buf;
+	*lenp = (size_t)(p - buf);
+	return (0);
+}
+
+static void
+cf_open(void *ctx, struct fidl_bsd_connection *conn __unused,
+    struct fidl_bsd_request *req, struct bsd_confine_v1_OpenRequest *o)
+{
+	struct cf_conn *cc = ctx;
+	struct cf_spawn_req *sr;
+	struct cf_sess *s;
+	struct cf_waiter w;
+	char reason[512], sid[CONFINE_SID_LEN + 1];
+	int fds[CF_SFD_COUNT], sv[2], pd, cpd, error, i, rs;
+	void *blob;
+	size_t bloblen, cl;
+
+	reason[0] = '\0';
+	fidl_bsd_request_retain(req);
+	w.w_conn = cc;
+	w.w_req = req;
+	sr = NULL;
+	blob = NULL;
+	pd = cpd = -1;
+	sv[0] = sv[1] = -1;
+	if (o->argv_size == 0 || (o->flags & ~CONFINE_OPEN_F_VALID) != 0 ||
+	    o->net != CONFINE_NET_NONE || o->profile_size != 0 ||
+	    o->cwd_size == 0 || o->cwd[0] != '/') {
+		/* No profile (CF5) and no network mode but none (CF6) yet. */
+		snprintf(reason, sizeof(reason), "a malformed "
+		    "request, a profile or a network mode this version "
+		    "lacks");
+		error = EINVAL;
+		goto fail;
+	}
+	if ((error = cf_stdio_ok(o->fd0)) != 0 ||
+	    (error = cf_stdio_ok(o->fd1)) != 0 ||
+	    (error = cf_stdio_ok(o->fd2)) != 0 ||
+	    (error = cf_stdio_ok(o->origin)) != 0) {
+		snprintf(reason, sizeof(reason), "a descriptor "
+		    "is a directory or cannot be inherited: %s",
+		    strerror(error));
+		goto fail;
+	}
+	/*
+	 * The configuration, read for every request: an admin's change to
+	 * the bounds applies to the next request with no restart.  A file
+	 * that does not parse refuses the request and keeps nothing stale.
+	 */
+	{
+		struct cf_config ncfg;
+
+		error = cf_config_load(cf_cfgpath, &ncfg, reason,
+		    sizeof(reason));
+		if (error != 0) {
+			cf_config_free(&ncfg);
+			goto fail;
+		}
+		/* The staging root is the one the daemon started with. */
+		strlcpy(ncfg.staging_root, cf_cfg.staging_root,
+		    sizeof(ncfg.staging_root));
+		cf_config_free(&cf_cfg);
+		cf_cfg = ncfg;
+	}
+	if ((sr = calloc(1, sizeof(*sr))) == NULL) {
+		error = ENOMEM;
+		goto fail;
+	}
+	error = cf_admit(req, o->token, &sr->sr_cred, &cpd, reason,
+	    sizeof(reason));
+	if (error != 0) {
+		if (reason[0] != '\0')
+			syslog(LOG_NOTICE, "refused pid %d: %s",
+			    audit_token_to_pid(*(const audit_token_t *)
+			    (const void *)o->token), reason);
+		goto fail;
+	}
+	if ((rs = cf_devfs_ruleset_resolve(cf_cfg.devfs_ruleset)) < 0) {
+		syslog(LOG_ERR, "devfs ruleset %s: not found",
+		    cf_cfg.devfs_ruleset);
+		error = ENOENT;
+		goto fail;
+	}
+	sr->sr_kind = CF_SPAWN_SESSION;
+	sr->sr_len = sizeof(*sr);
+	arc4random_buf(sr->sr_sid, sizeof(sr->sr_sid));
+	(void)cf_sid_text(sr->sr_sid, sid, sizeof(sid));
+	strlcpy(sr->sr_cfg.cw_staging_root, cf_cfg.staging_root,
+	    sizeof(sr->sr_cfg.cw_staging_root));
+	sr->sr_cfg.cw_devfs_ruleset = rs;
+	if ((error = cf_blob_make(o, &blob, &bloblen)) != 0)
+		goto fail;
+	if (socketpair(PF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
+		error = errno;
+		goto fail;
+	}
+	fds[CF_SFD_CTL] = sv[1];
+	fds[CF_SFD_STDIN] = o->fd0;
+	fds[CF_SFD_STDOUT] = o->fd1;
+	fds[CF_SFD_STDERR] = o->fd2;
+	fds[CF_SFD_ORIGIN] = o->origin;
+	fds[CF_SFD_CALLER] = cpd;
+	error = cf_spawn(cf_spawnsock, sr, fds, CF_SFD_COUNT, &pd);
+	(void)close(sv[1]);
+	sv[1] = -1;
+	(void)close(cpd);
+	cpd = -1;
+	if (error != 0)
+		goto fail;
+	error = cf_ctl_send(sv[0], CF_CTL_BLOB, blob, bloblen, -1);
+	if (error != 0) {
+		(void)pdkill(pd, SIGKILL);
+		goto fail;
+	}
+	if ((s = calloc(1, sizeof(*s))) == NULL) {
+		(void)pdkill(pd, SIGKILL);
+		error = ENOMEM;
+		goto fail;
+	}
+	strlcpy(s->s_sid, sid, sizeof(s->s_sid));
+	s->s_uid = sr->sr_cred.cc_uid;
+	s->s_state = CONFINE_STATE_RUNNING;
+	cl = 0;
+	for (i = 0; i < (int)o->argv_size; i++) {
+		char vbuf[1024];
+
+		if (cl >= sizeof(s->s_command) - 1)
+			break;
+		(void)strnvisx(vbuf, sizeof(vbuf), o->argv[i].data,
+		    o->argv[i].data_size, VIS_WHITE | VIS_SAFE);
+		if (i > 0)
+			(void)strlcat(s->s_command, " ", sizeof(s->s_command));
+		cl = strlcat(s->s_command, vbuf, sizeof(s->s_command));
+	}
+	s->s_pd = pd;
+	s->s_ctl = sv[0];
+	s->s_rejpd = -1;
+	s->s_open = w;
+	s->s_owner = cc;
+	LIST_INSERT_HEAD(&cf_sessions, s, s_link);
+	{
+		struct kevent kev;
+
+		EV_SET(&kev, s->s_pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
+		    (void *)(uintptr_t)CF_EV_PD);
+		(void)kevent(cf_kq, &kev, 1, NULL, 0, NULL);
+		EV_SET(&kev, s->s_ctl, EVFILT_READ, EV_ADD, 0, 0,
+		    (void *)(uintptr_t)CF_EV_CTL);
+		(void)kevent(cf_kq, &kev, 1, NULL, 0, NULL);
+	}
+	syslog(LOG_INFO, "session %s for uid %u: %s", sid,
+	    (u_int)s->s_uid, s->s_command);
+	free(blob);
+	free(sr);
+	return;
+fail:
+	if (sv[0] >= 0)
+		(void)close(sv[0]);
+	if (sv[1] >= 0)
+		(void)close(sv[1]);
+	if (cpd >= 0)
+		(void)close(cpd);
+	if (pd >= 0)
+		(void)close(pd);
+	free(blob);
+	free(sr);
+	cf_reply_open(&w, (uint32_t)error, reason, NULL, -1);
+}
+
+static void
+cf_info(void *ctx __unused, struct fidl_bsd_connection *conn,
+    struct fidl_bsd_request *req, struct fidl_bsd_empty *e __unused)
+{
+	struct bsd_confine_v1_ProtocolInfo pi;
+
+	pi.wire_version = CONFINE_WIRE_VERSION;
+	(void)bsd_confine_v1_Confine_GetProtocolInfo_reply(conn, req, &pi);
+}
+
+static void
+cf_wait(void *ctx, struct fidl_bsd_connection *conn __unused,
+    struct fidl_bsd_request *req, struct bsd_confine_v1_ConfineWaitRequest *a)
+{
+	struct cf_waiter w, *grown;
+	struct cf_sess *s;
+
+	fidl_bsd_request_retain(req);
+	w.w_conn = ctx;
+	w.w_req = req;
+	s = cf_sess_find(a->sid, a->sid_size);
+	if (s == NULL || !cf_may(req, s)) {
+		cf_reply_wait(&w, ENOENT, NULL);
+		return;
+	}
+	if (s->s_have_ended) {
+		cf_reply_wait(&w, 0, &s->s_ended);
+		return;
+	}
+	grown = reallocarray(s->s_wait, (size_t)s->s_nwait + 1,
+	    sizeof(*grown));
+	if (grown == NULL) {
+		cf_reply_wait(&w, ENOMEM, NULL);
+		return;
+	}
+	s->s_wait = grown;
+	s->s_wait[s->s_nwait++] = w;
+}
+
+#define	CF_EMPTY_REPLY(name, conn, req, error) do {			\
+	struct bsd_confine_v1_Confine_##name##_Result r;		\
+									\
+	memset(&r, 0, sizeof(r));					\
+	if ((error) != 0) {						\
+		r.tag = bsd_confine_v1_Confine_##name##_Result_err_tag;	\
+		r.value.err = (uint32_t)(error);			\
+	} else								\
+		r.tag =							\
+		    bsd_confine_v1_Confine_##name##_Result_response_tag;\
+	(void)bsd_confine_v1_Confine_##name##_reply(conn, req, &r);	\
+} while (0)
+
+static void
+cf_signal_req(void *ctx __unused, struct fidl_bsd_connection *conn,
+    struct fidl_bsd_request *req,
+    struct bsd_confine_v1_ConfineSignalRequest *a)
+{
+	struct cf_sess *s;
+	uint32_t signo;
+	int error;
+
+	s = cf_sess_find(a->sid, a->sid_size);
+	if (s == NULL || !cf_may(req, s))
+		error = ENOENT;
+	else if (a->signo != SIGINT && a->signo != SIGQUIT &&
+	    a->signo != SIGHUP && a->signo != SIGTERM)
+		error = EINVAL;
+	else if (s->s_ctl < 0 || !s->s_started)
+		error = ESRCH;
+	else {
+		signo = (uint32_t)a->signo;
+		error = cf_ctl_send(s->s_ctl, CF_CTL_SIGNAL, &signo,
+		    sizeof(signo), -1);
+	}
+	CF_EMPTY_REPLY(Signal, conn, req, error);
+}
+
+/* confine stop (5.1, R5-M6): kill the controller; the rest is 5.12. */
+static void
+cf_stop(void *ctx __unused, struct fidl_bsd_connection *conn,
+    struct fidl_bsd_request *req, struct bsd_confine_v1_ConfineStopRequest *a)
+{
+	struct cf_sess *s;
+	int error;
+
+	s = cf_sess_find(a->sid, a->sid_size);
+	if (s == NULL || !cf_may(req, s))
+		error = ENOENT;
+	else if (s->s_pd < 0)
+		error = ESRCH;
+	else {
+		error = pdkill(s->s_pd, SIGKILL) == 0 ? 0 : errno;
+		if (error == 0)
+			syslog(LOG_NOTICE, "session %s: stop by uid %u",
+			    s->s_sid, (u_int)cf_sender(req)->uid);
+	}
+	CF_EMPTY_REPLY(Stop, conn, req, error);
+}
+
+/*
+ * confine reject: remove an ended session's staging and its dataset, in a
+ * child of the spawner (review 1, M6); the answer goes when its process
+ * descriptor reports the exit.
+ */
+static void
+cf_reply_reject(struct cf_waiter *w, int error)
+{
+	struct bsd_confine_v1_Confine_Reject_Result r;
+
+	memset(&r, 0, sizeof(r));
+	if (error != 0) {
+		r.tag = bsd_confine_v1_Confine_Reject_Result_err_tag;
+		r.value.err = (uint32_t)error;
+	} else
+		r.tag = bsd_confine_v1_Confine_Reject_Result_response_tag;
+	if (w->w_conn != NULL && !w->w_conn->c_dead)
+		(void)bsd_confine_v1_Confine_Reject_reply(w->w_conn->c_conn,
+		    w->w_req, &r);
+	fidl_bsd_request_release(w->w_req);
+	w->w_conn = NULL;
+	w->w_req = NULL;
+}
+
+static void
+cf_reject(void *ctx, struct fidl_bsd_connection *conn __unused,
+    struct fidl_bsd_request *req,
+    struct bsd_confine_v1_ConfineRejectRequest *a)
+{
+	struct cf_spawn_req *sr;
+	struct cf_waiter w;
+	struct cf_sess *s;
+	struct kevent kev;
+	int error, pd;
+
+	fidl_bsd_request_retain(req);
+	w.w_conn = ctx;
+	w.w_req = req;
+	s = cf_sess_find(a->sid, a->sid_size);
+	if (s == NULL || !cf_may(req, s)) {
+		cf_reply_reject(&w, ENOENT);
+		return;
+	}
+	if (s->s_state == CONFINE_STATE_RUNNING || s->s_rejpd >= 0) {
+		cf_reply_reject(&w, EBUSY);
+		return;
+	}
+	if ((sr = calloc(1, sizeof(*sr))) == NULL) {
+		cf_reply_reject(&w, ENOMEM);
+		return;
+	}
+	sr->sr_kind = CF_SPAWN_REJECT;
+	sr->sr_len = sizeof(*sr);
+	error = cf_sid_parse(s->s_sid, sr->sr_sid);
+	strlcpy(sr->sr_cfg.cw_staging_root, cf_cfg.staging_root,
+	    sizeof(sr->sr_cfg.cw_staging_root));
+	strlcpy(sr->sr_dataset, s->s_dataset, sizeof(sr->sr_dataset));
+	if (error == 0)
+		error = cf_spawn(cf_spawnsock, sr, NULL, 0, &pd);
+	free(sr);
+	if (error != 0) {
+		cf_reply_reject(&w, error);
+		return;
+	}
+	EV_SET(&kev, pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
+	    (void *)(uintptr_t)CF_EV_REJECT);
+	if (kevent(cf_kq, &kev, 1, NULL, 0, NULL) != 0) {
+		/* Its exit could not be watched: not started (review 2, L6). */
+		error = errno;
+		(void)close(pd);
+		cf_reply_reject(&w, error);
+		return;
+	}
+	s->s_rejpd = pd;
+	s->s_reject = w;
+}
+
+/* A reject's child ended: its exit status is the errno. */
+static void
+cf_reject_done(struct cf_sess *s, int status)
+{
+	int error;
+
+	error = WIFEXITED(status) ? WEXITSTATUS(status) : EIO;
+	(void)close(s->s_rejpd);
+	s->s_rejpd = -1;
+	if (s->s_reject.w_req != NULL)
+		cf_reply_reject(&s->s_reject, error);
+	if (error == 0) {
+		syslog(LOG_INFO, "session %s rejected", s->s_sid);
+		LIST_REMOVE(s, s_link);
+		free(s->s_wait);
+		free(s);
+	} else
+		syslog(LOG_ERR, "session %s: reject: %s", s->s_sid,
+		    strerror(error));
+}
+
+static void
+cf_list(void *ctx __unused, struct fidl_bsd_connection *conn,
+    struct fidl_bsd_request *req, struct fidl_bsd_empty *e __unused)
+{
+	struct bsd_confine_v1_Confine_List_Result r;
+	struct bsd_confine_v1_SessionInfo *v;
+	const struct channel_sender *snd;
+	struct cf_sess *s;
+	size_t n;
+
+	memset(&r, 0, sizeof(r));
+	snd = cf_sender(req);
+	n = 0;
+	LIST_FOREACH(s, &cf_sessions, s_link)
+		n++;
+	v = calloc(MAX(n, 1), sizeof(*v));
+	if (v == NULL || snd == NULL) {
+		r.tag = bsd_confine_v1_Confine_List_Result_err_tag;
+		r.value.err = v == NULL ? ENOMEM : EPERM;
+	} else {
+		n = 0;
+		LIST_FOREACH(s, &cf_sessions, s_link) {
+			if (snd->uid != 0 && snd->uid != s->s_uid)
+				continue;
+			if (n == 1024)
+				break;
+			v[n].sid = s->s_sid;
+			v[n].sid_size = strlen(s->s_sid);
+			v[n].uid = s->s_uid;
+			v[n].state = s->s_state;
+			v[n].command = s->s_command;
+			v[n].command_size = strlen(s->s_command);
+			n++;
+		}
+		r.tag = bsd_confine_v1_Confine_List_Result_response_tag;
+		r.value.response.sessions = v;
+		r.value.response.sessions_size = n;
+	}
+	(void)bsd_confine_v1_Confine_List_reply(conn, req, &r);
+	free(v);
+}
+
+static const struct bsd_confine_v1_Confine_server cf_server = {
+	.GetProtocolInfo = cf_info,
+	.Open = cf_open,
+	.Wait = cf_wait,
+	.Signal = cf_signal_req,
+	.Stop = cf_stop,
+	.Reject = cf_reject,
+	.List = cf_list,
+};
+
+/* Release a dead connection's pending requests, then the connection. */
+static void
+cf_conn_drop(struct cf_conn *cc)
+{
+	struct cf_sess *s;
+	int i, j;
+
+	cc->c_dead = true;
+	LIST_FOREACH(s, &cf_sessions, s_link) {
+		/*
+		 * The client that opened a running session is gone: hang
+		 * the session up, as a closed terminal does (5.12).
+		 */
+		if (s->s_owner == cc) {
+			s->s_owner = NULL;
+			if (s->s_ctl >= 0 && !s->s_have_ended)
+				(void)cf_ctl_send(s->s_ctl, CF_CTL_HANGUP,
+				    NULL, 0, -1);
+		}
+		if (s->s_reject.w_conn == cc) {
+			fidl_bsd_request_release(s->s_reject.w_req);
+			s->s_reject.w_conn = NULL;
+			s->s_reject.w_req = NULL;
+		}
+		if (s->s_open.w_conn == cc) {
+			fidl_bsd_request_release(s->s_open.w_req);
+			s->s_open.w_conn = NULL;
+			s->s_open.w_req = NULL;
+		}
+		for (i = j = 0; i < s->s_nwait; i++) {
+			if (s->s_wait[i].w_conn == cc)
+				fidl_bsd_request_release(s->s_wait[i].w_req);
+			else
+				s->s_wait[j++] = s->s_wait[i];
+		}
+		s->s_nwait = j;
+	}
+	cf_watch(cc->c_fd, EVFILT_READ, EV_DELETE, NULL);
+	cf_watch(cc->c_fd, EVFILT_WRITE, EV_DELETE, NULL);
+	LIST_REMOVE(cc, c_link);
+	fidl_bsd_connection_destroy(cc->c_conn);
+	free(cc);
+}
+
+static void
+cf_accept(struct service_listener *listener)
+{
+	struct service_identity id;
+	struct cf_conn *cc;
+	int fd, error;
+
+	memset(&id, 0, sizeof(id));
+	id.size = sizeof(id);
+	if (service_listener_accept(listener, &id, &fd) != 0) {
+		/*
+		 * The listener closes for good when SwitchBoard stops the
+		 * unit: exit, and the sessions end with their controllers
+		 * (5.12).
+		 */
+		if (errno == ECANCELED) {
+			syslog(LOG_NOTICE, "the service is closing: exiting");
+			exit(0);
+		}
+		if (errno != EINTR && errno != EAGAIN &&
+		    errno != ECONNABORTED)
+			syslog(LOG_ERR, "accept: %m");
+		return;
+	}
+	if ((cc = calloc(1, sizeof(*cc))) == NULL) {
+		(void)close(fd);
+		return;
+	}
+	error = fidl_bsd_connection_create(fd, FIDL_BSD_SERVER, &cc->c_conn);
+	if (error == 0)
+		error = bsd_confine_v1_Confine_bind(cc->c_conn, &cf_server,
+		    cc);
+	if (error != 0) {
+		syslog(LOG_ERR, "connection: %s", strerror(error));
+		if (cc->c_conn != NULL)
+			fidl_bsd_connection_destroy(cc->c_conn);
+		else
+			(void)close(fd);
+		free(cc);
+		return;
+	}
+	cc->c_fd = fidl_bsd_connection_fd(cc->c_conn);
+	LIST_INSERT_HEAD(&cf_conns, cc, c_link);
+	{
+		struct kevent kev[2];
+
+		EV_SET(&kev[0], cc->c_fd, EVFILT_READ, EV_ADD, 0, 0, cc);
+		EV_SET(&kev[1], cc->c_fd, EVFILT_WRITE, EV_ADD | EV_DISABLE,
+		    0, 0, cc);
+		(void)kevent(cf_kq, kev, 2, NULL, 0, NULL);
+	}
+}
+
+/*
+ * At start (5.12): a session the previous daemon left running is aborted;
+ * what its controller left mounted under R is unmounted.  Every session in
+ * the staging tree enters the table for list and reject.
+ */
+static void
+cf_recover(void)
+{
+	struct cf_sess *s;
+	struct dirent *de;
+	char state[32], R[PATH_MAX];
+	uint8_t sid[CONFINE_SID_BYTES];
+	DIR *d;
+	int fd;
+
+	if ((d = opendir(cf_cfg.staging_root)) == NULL)
+		return;
+	while ((de = readdir(d)) != NULL) {
+		if (cf_sid_parse(de->d_name, sid) != 0)
+			continue;
+		fd = openat(dirfd(d), de->d_name, O_RDONLY | O_DIRECTORY |
+		    O_NOFOLLOW | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		if ((s = calloc(1, sizeof(*s))) == NULL) {
+			(void)close(fd);
+			break;
+		}
+		strlcpy(s->s_sid, de->d_name, sizeof(s->s_sid));
+		s->s_pd = s->s_ctl = s->s_rejpd = -1;
+		if (cf_header_read(fd, &s->s_uid, state, sizeof(state),
+		    s->s_command, sizeof(s->s_command), s->s_dataset,
+		    sizeof(s->s_dataset)) != 0) {
+			syslog(LOG_WARNING, "session %s: no readable header",
+			    s->s_sid);
+			strlcpy(state, "running", sizeof(state));
+			s->s_uid = 0;
+		}
+		snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT,
+		    cf_cfg.staging_root, s->s_sid);
+		(void)cf_unmount_under(R);
+		if (strcmp(state, "running") == 0) {
+			(void)cf_header_write(fd, s->s_sid, s->s_uid,
+			    "aborted", s->s_command, s->s_dataset);
+			syslog(LOG_NOTICE, "session %s aborted: the daemon "
+			    "restarted", s->s_sid);
+			strlcpy(state, "aborted", sizeof(state));
+		}
+		s->s_state = strcmp(state, "aborted") == 0 ?
+		    CONFINE_STATE_ABORTED : CONFINE_STATE_ENDED;
+		s->s_have_ended = true;
+		s->s_ended.ce_how = s->s_state == CONFINE_STATE_ENDED ?
+		    CONFINE_ENDED_EXITED : CONFINE_ENDED_ABORTED;
+		s->s_ended.ce_status = 0;
+		strlcpy(s->s_ended.ce_reason, s->s_state == CONFINE_STATE_ENDED
+		    ? "" : "the session was aborted", sizeof(s->s_ended.ce_reason));
+		LIST_INSERT_HEAD(&cf_sessions, s, s_link);
+		(void)close(fd);
+	}
+	closedir(d);
+}
+
+static void
+usage(void)
+{
+
+	fprintf(stderr, "usage: BSDConfine [-f config]\n");
+	exit(EX_USAGE);
+}
+
+int
+main(int argc, char **argv)
+{
+	struct service_provider *provider;
+	struct service_listener *listener;
+	struct cf_conn *cc, *next;
+	struct cf_sess *s;
+	struct kevent kev;
+	char errbuf[512];
+	int ch, error, lfd;
+
+	while ((ch = getopt(argc, argv, "f:")) != -1) {
+		switch (ch) {
+		case 'f':
+			cf_cfgpath = optarg;
+			break;
+		default:
+			usage();
+		}
+	}
+	if (argc != optind)
+		usage();
+	openlog("BSDConfine", LOG_PID | LOG_PERROR, LOG_DAEMON);
+	errbuf[0] = '\0';
+	if ((error = cf_config_load(cf_cfgpath, &cf_cfg, errbuf,
+	    sizeof(errbuf))) != 0)
+		errx(1, "%s", errbuf[0] != '\0' ? errbuf : strerror(error));
+	/* The spawner, before any library starts a thread (M13, TA1). */
+	if ((error = cf_spawner_start(&cf_spawnsock)) != 0)
+		errc(1, error, "the spawner");
+	(void)signal(SIGPIPE, SIG_IGN);
+	cf_recover();
+	if ((cf_kq = kqueue()) < 0)
+		err(1, "kqueue");
+	/* An ambient provider (bsdconfine.ucl): no capability mode. */
+	if (service_provider_create(&provider) != 0 ||
+	    service_provider_protect(provider, SERVICE_PROTECT_EXTERNAL) != 0 ||
+	    service_provider_expose(provider, CONFINE_SERVICE,
+	    &listener) != 0 ||
+	    service_provider_enter_ambient(provider) != 0)
+		err(1, "exposing %s", CONFINE_SERVICE);
+	lfd = service_listener_fd(listener);
+	EV_SET(&kev, lfd, EVFILT_READ, EV_ADD, 0, 0,
+	    (void *)(uintptr_t)CF_EV_LISTEN);
+	if (kevent(cf_kq, &kev, 1, NULL, 0, NULL) != 0)
+		err(1, "kevent");
+	if (service_provider_ready(provider) != 0)
+		err(1, "ready");
+	syslog(LOG_INFO, "ready; staging %s", cf_cfg.staging_root);
+	for (;;) {
+		if (kevent(cf_kq, NULL, 0, &kev, 1, NULL) != 1)
+			continue;	/* EINTR */
+		if (kev.udata == (void *)(uintptr_t)CF_EV_LISTEN) {
+			cf_accept(listener);
+		} else if (kev.udata == (void *)(uintptr_t)CF_EV_REJECT) {
+			LIST_FOREACH(s, &cf_sessions, s_link)
+				if (s->s_rejpd == (int)kev.ident)
+					break;
+			if (s != NULL)
+				cf_reject_done(s, (int)kev.data);
+		} else if (kev.udata == (void *)(uintptr_t)CF_EV_PD ||
+		    kev.udata == (void *)(uintptr_t)CF_EV_CTL) {
+			LIST_FOREACH(s, &cf_sessions, s_link)
+				if ((int)kev.ident == (kev.filter ==
+				    EVFILT_PROCDESC ? s->s_pd : s->s_ctl))
+					break;
+			if (s == NULL)
+				continue;
+			if (kev.filter == EVFILT_READ) {
+				cf_ctl_event(s);
+			} else {
+				/* Its last words first, if any. */
+				while (s->s_ctl >= 0 && !s->s_have_ended)
+					cf_ctl_event(s);
+				if (!s->s_have_ended)
+					cf_sess_abort(s, "the session's "
+					    "controller ended");
+				else if (s->s_pd >= 0) {
+					(void)close(s->s_pd);
+					s->s_pd = -1;
+				}
+			}
+		} else {
+			cc = kev.udata;
+			if (fidl_bsd_connection_dispatch(cc->c_conn) != 0 ||
+			    fidl_bsd_connection_error(cc->c_conn) != 0)
+				cf_conn_drop(cc);
+		}
+		/* Output queued by any reply: watch for room to flush it. */
+		LIST_FOREACH_SAFE(cc, &cf_conns, c_link, next) {
+			bool w = fidl_bsd_connection_wants_write(cc->c_conn);
+
+			if (w != cc->c_writing) {
+				cc->c_writing = w;
+				cf_watch(cc->c_fd, EVFILT_WRITE, w ? EV_ENABLE :
+				    EV_DISABLE, cc);
+			}
+		}
+	}
+}

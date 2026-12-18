@@ -1,0 +1,26 @@
+# /etc/confine.ucl: BSDConfine(8)'s configuration; see confine.ucl(5).
+# Every key is optional.  Unknown keys are refused.
+#
+# Non-root sessions are refused until max_sessions_uid is set: each session
+# makes root-owned objects (mounts, two jails, a dq(4) queue, a dataset)
+# that no per-user limit charges to its caller.
+#
+# max_sessions_uid = 2;
+# max_sessions = 16;
+# allow_users = ["alice"];
+# allow_groups = ["staff"];
+#
+# The staging file system: its own file system or ZFS dataset, nosuid.
+# staging_root = "/var/db/confine";
+#
+# The session devfs ruleset (/etc/defaults/devfs.rules).
+# devfs_ruleset = "devfsrules_confine";
+#
+# Host mounts never mirrored into a session, by file system type, and the
+# paths of other jails that are mirrored after all.
+# mirror_exclude = ["devfs", "fdescfs", "linprocfs", "linsysfs", "autofs"];
+# mirror_include = [];
+#
+# Environment variables a session does not inherit.
+# environment { drop = ["SSH_AUTH_SOCK", "GPG_AGENT_INFO",
+#     "DBUS_SESSION_BUS_ADDRESS"]; }

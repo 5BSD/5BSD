@@ -20,6 +20,7 @@ _PRIVATELIBS=	\
 		bsddialog \
 		bsdstat \
 		cbor \
+		confine \
 		devdctl \
 		event1 \
 		fido2 \
@@ -359,6 +360,7 @@ _DP_capbundle=	capsulert ucl md capimage
 _DP_capreclaim=	
 _DP_capsulert=	ucl
 _DP_fidl_bsd=	channel pthread cplusplus
+_DP_confine=	fidl_bsd cplusplus
 _DP_cplusplus=	cxxrt m pthread
 _DP_bsdfilesystem=	trustedzfs service channel filesystemcmp fidl_bsd
 _DP_service=	capability channel pthread trustedzfs capsulert

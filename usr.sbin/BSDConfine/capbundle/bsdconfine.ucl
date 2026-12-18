@@ -1,0 +1,25 @@
+# BSDConfine(8), the confine(1) session daemon (confine-and-learning-mode.md
+# 4, 5.2).  On demand: the first confine(1) request starts it.
+#
+# user = root and ambient = true: for every session it mounts the
+# read-only mirrors, devfs, fdescfs and the staging nullfs (nmount(2)),
+# creates the session's jails by owning descriptor (jail_set(2)), opens a
+# dq(4) queue (PRIV_DRIVER), creates the session's ZFS dataset and forks the
+# controllers that hold them; none of this is possible in capability mode.
+# Every caller is admitted by its audit token (5.2.1) and every session runs
+# with the caller's credential inside its jail.
+#
+# visible = ["user"]: confine(1) runs from login shells.  restart =
+# "on-failure": a restart aborts the sessions that were running (5.12).
+activation { ipc = ["org.5bsd.Confine"]; }
+control = "system";
+protect = ["ptrace", "signal", "wait", "sigkill", "sigcont", "sched",
+    "core", "ktrace"];
+visible = ["user"];
+program = "BSDConfine";
+restart = "on-failure";
+user = "root";
+ambient = true;
+
+limits { nofile = 4096; core = 0; }
+umask = "0022";

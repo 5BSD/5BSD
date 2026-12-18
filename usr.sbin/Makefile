@@ -59,6 +59,7 @@ SUBDIR=	adduser \
 	mpsutil \
 	mptutil \
 	mtest \
+	BSDConfine \
 	BSDExecGuard \
 	BSDLog \
 	logctl \

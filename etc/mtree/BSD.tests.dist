@@ -1527,6 +1527,8 @@
         ..
         BSDAuth
         ..
+        BSDConfine
+        ..
         BSDCrypto
         ..
         BSDDevice
