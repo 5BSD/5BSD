@@ -663,7 +663,7 @@ waitgone(const char *path)
 	int kq, i, n;
 
 	kq = kqueue();
-	EV_SET(&kev, 0, EVFILT_FS, EV_ADD | EV_CLEAR, 0, 0, NULL);
+	EV_SET(&kev, 0, EVFILT_FS, EV_ADD | EV_CLEAR, VQ_UNMOUNT, 0, NULL);
 	if (kq < 0 || kevent(kq, &kev, 1, NULL, 0, NULL) != 0)
 		err(1, "EVFILT_FS");
 	for (;;) {

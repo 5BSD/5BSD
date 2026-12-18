@@ -1131,7 +1131,8 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	EV_SET(&ev[1], cf.c_actorpd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
 	    NULL);
 	EV_SET(&ev[2], cf.c_ctl, EVFILT_READ, EV_ADD, 0, 0, NULL);
-	EV_SET(&ev[3], 0, EVFILT_FS, EV_ADD | EV_CLEAR, 0, 0, NULL);
+	/* EVFILT_FS reports only the events its fflags ask for. */
+	EV_SET(&ev[3], 0, EVFILT_FS, EV_ADD | EV_CLEAR, VQ_UNMOUNT, 0, NULL);
 	EV_SET(&ev[4], SIGCHLD, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
 	EV_SET(&ev[5], cf_endpipe[0], EVFILT_READ, EV_ADD, 0, 0, NULL);
 	EV_SET(&ev[6], cf.c_sigpd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
