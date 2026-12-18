@@ -330,7 +330,7 @@ EOF
 	limits -C "$(pw usershow $TUSER | cut -d: -f5 | sed 's/^$/default/')" \
 	    sh -c "limits | sed 1d" >> host.out
 	su -m $TUSER -c "confine -q -- sh /tmp/cf2a_probe.sh" > session.out 2>&1 ||
-	    atf_fail "session: $(cat session.out)"
+	    atf_fail "session: $(cat session.out | tr "\n" " ")"
 	atf_check -o file:host.out cat session.out
 }
 credential_order_cleanup()
@@ -387,10 +387,10 @@ discovery_cleared_body()
 	grep -q '^present=1$' control.out ||
 	    atf_skip "DEFERRED_PLANEON_TIER: no discovery context: $(cat control.out)"
 	if grep -q 'errno=2$' control.out; then
-		atf_fail "control: service_open has no route with the context: $(cat control.out)"
+		atf_fail "control: service_open has no route with the context: $(cat control.out | tr "\n" " ")"
 	fi
 	sh -c 'echo $$ > caller.pid; exec confine -q -- '"$HELPER"' origin' \
-	    > session.out || atf_fail "session: $(cat session.out)"
+	    > session.out || atf_fail "session: $(cat session.out | tr "\n" " ")"
 	pid=$(cat caller.pid)
 	atf_check -o match:"^present=0$" -o match:"^service_open=-1 errno=2$" \
 	    -o match:"^responsible_pid=$pid$" cat session.out
@@ -445,7 +445,7 @@ session_dev_body()
 	exec 7>&-
 	cat <&5 > dev.out
 	exec 5<&-
-	wait $CPID || atf_fail "session: $(cat err.1)"
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
 	mdconfig -d -u $md
 	sed -n '1,/^---$/p' dev.out | grep -v '^---$' | sort > names
 	for n in $(cat names); do
@@ -457,7 +457,7 @@ session_dev_body()
 	grep -qx null names || atf_fail "no /dev/null in the session"
 	grep -qx "$md" names && atf_fail "the host's new $md is listed"
 	grep -q "/dev/$md: No such file or directory" dev.out ||
-	    atf_fail "open(/dev/$md) is not ENOENT: $(cat dev.out)"
+	    atf_fail "open(/dev/$md) is not ENOENT: $(cat dev.out | tr "\n" " ")"
 	# /proc: the host's empty directory, nothing beneath (rev 3.3).
 	atf_check -o inline:"" -x "sed -n '/^---\$/,/^---\$/p' dev.out | grep -v '^---\$' || true"
 	atf_check -s exit:1 grep -qx proc1 dev.out
@@ -519,7 +519,7 @@ lazy_mirror_body()
 	expect_line 5 "^done$"
 	umount /mnt/cf2a_x
 	exec 7>&-
-	wait $CPID || atf_fail "session: $(cat err.1)"
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
 	mdconfig -d -u $md
 }
 lazy_mirror_cleanup()
@@ -622,7 +622,7 @@ stop_hung_body()
 	atf_check confine stop $SID
 	wait $CPID; st=$?
 	[ $st -eq 125 ] || atf_fail "confine exited $st"
-	grep -q "aborted" err.1 || atf_fail "not reported aborted: $(cat err.1)"
+	grep -q "aborted" err.1 || atf_fail "not reported aborted: $(cat err.1 | tr "\n" " ")"
 	atf_check -o match:"$SID 0 aborted" confine list
 	jls name | grep -q "^confine_$SID" && atf_fail "a jail is left"
 	mount -p | grep -q "$STAGING/$SID/root" && atf_fail "a mount is left"
@@ -824,11 +824,11 @@ sender_binding_body()
 		exec 3<&- 4>&- 5<&-
 		wait
 		grep -q " for uid 0: /usr/bin/true" verdict &&
-		    atf_fail "admitted as root: $(cat verdict)"
+		    atf_fail "admitted as root: $(cat verdict | tr "\n" " ")"
 		grep -q "refused pid $p: the request's audit token is not its sender's" verdict &&
 		    break
 		grep -q "refused pid $p: the request's audit token names no live process" verdict ||
-		    atf_fail "unexpected verdict: $(cat verdict)"
+		    atf_fail "unexpected verdict: $(cat verdict | tr "\n" " ")"
 		echo "attempt $n: another fork or exec came between" >&2
 	done
 	confine list | sort | comm -13 list.before - > list.new
@@ -912,7 +912,7 @@ ownership_body()
 	atf_check -o inline:"wait errno=2\n" su -m $TUSER -c "$HELPER wait $SID"
 	atf_check -o match:"^$SID 0 running" confine list
 	exec 7>&-
-	wait $CPID || atf_fail "session: $(cat err.1)"
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
 	# Ended: still not the other uid's.
 	atf_check -s exit:1 -e match:"reject $SID: No such file or directory" \
 	    su -m $TUSER -c "confine reject $SID"
@@ -1020,9 +1020,9 @@ reject_deep_body()
 	local sid
 	need_plane
 	staging_up
-	confine -- true 2> err.out || atf_fail "session: $(cat err.out)"
+	confine -- true 2> err.out || atf_fail "session: $(cat err.out | tr "\n" " ")"
 	sid=$(sid_of err.out)
-	[ -n "$sid" ] || atf_fail "no session id: $(cat err.out)"
+	[ -n "$sid" ] || atf_fail "no session id: $(cat err.out | tr "\n" " ")"
 	# What a session's index can hold, made directly on the staging
 	# file system (upper is the session dataset on ZFS): deeper than the
 	# daemon's nofile.
@@ -1074,9 +1074,9 @@ mirror_stale_name_body()
 	mount -p | awk -v s=$STAGING '$3 == "nullfs" && index($2, s "/") != 1' |
 	    sort > nullfs.during
 	comm -13 nullfs.before nullfs.during > landed
-	[ -s landed ] && atf_fail "a mirror landed on the host: $(cat landed)"
+	[ -s landed ] && atf_fail "a mirror landed on the host: $(cat landed | tr "\n" " ")"
 	mount -p | awk -v r=$STAGING/$SID/root '$3 == "nullfs" && index($2, r "/mnt/cf2a_m/") == 1' > linked
-	[ -s linked ] && atf_fail "a mirror placed through a link: $(cat linked)"
+	[ -s linked ] && atf_fail "a mirror placed through a link: $(cat linked | tr "\n" " ")"
 	exec 7>&-
 	wait $CPID
 	return 0
@@ -1123,11 +1123,11 @@ unmount_decoy_body()
 	mv /mnt/cf2a_u/d /mnt/cf2a_u/d2
 	ln -s /var/tmp /mnt/cf2a_u/d
 	exec 7>&-
-	wait $CPID || atf_fail "session: $(cat err.1)"
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
 	mount -p | awk '$2 == "/var/tmp/cf2a_victim"' | grep -q . ||
 	    atf_fail "the session's end unmounted the host's /var/tmp/cf2a_victim"
 	mount -p | awk -v s=$STAGING '$2 ~ "^" s "/[0-9a-f]+/root/"' > left
-	[ -s left ] && atf_fail "mounts left under R: $(cat left)"
+	[ -s left ] && atf_fail "mounts left under R: $(cat left | tr "\n" " ")"
 	return 0
 }
 unmount_decoy_cleanup()
@@ -1181,7 +1181,7 @@ mirror_two_sessions_body()
 	$HELPER waitlog o.1 0 1 done > /dev/null
 	for n in 1 2; do
 		grep -qx hello o.$n ||
-		    atf_fail "session $n did not read the file: $(cat o.$n e.$n)"
+		    atf_fail "session $n did not read the file: $(cat o.$n e.$n | tr "\n" " ")"
 	done
 	for sid in $sid1 $sid2; do
 		r=$STAGING/$sid/root/mnt/cf2a_t
@@ -1237,10 +1237,10 @@ mirror_root_landing_body()
 	[ "$LINE" = rootok ] || atf_fail "the session's root moved: $LINE"
 	exec 7>&-
 	wait $CPID; st=$?
-	[ $st -eq 0 ] || atf_fail "session exited $st: $(cat err.1)"
+	[ $st -eq 0 ] || atf_fail "session exited $st: $(cat err.1 | tr "\n" " ")"
 	mount -p | awk -v r=$STAGING/$SID/root '$2 == r' > atR
 	[ "$(wc -l < atR | tr -d ' ')" -le 1 ] ||
-	    atf_fail "a second mount at R: $(cat atR)"
+	    atf_fail "a second mount at R: $(cat atR | tr "\n" " ")"
 	return 0
 }
 mirror_root_landing_cleanup()
@@ -1282,9 +1282,9 @@ mirror_misplaced_ends_body()
 	exec 7>&-
 	wait $CPID; st=$?
 	[ $st -eq 125 ] ||
-	    atf_fail "the session went on after a misplaced mirror (exit $st): $(cat err.1)"
+	    atf_fail "the session went on after a misplaced mirror (exit $st): $(cat err.1 | tr "\n" " ")"
 	mount -p | awk -v s=$STAGING '$2 ~ "^" s "/[0-9a-f]+/root"' > left
-	[ -s left ] && atf_fail "mounts left under R: $(cat left)"
+	[ -s left ] && atf_fail "mounts left under R: $(cat left | tr "\n" " ")"
 	return 0
 }
 mirror_misplaced_ends_cleanup()

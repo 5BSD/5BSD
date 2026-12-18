@@ -472,6 +472,7 @@ cf_actor_main(int sock)
 	struct cf_step_error e;
 	int fds[3], v;
 
+	setproctitle("session %s: actor", cf.c_sid);
 	fds[0] = sock;
 	fds[1] = cf.c_ajd;
 	fds[2] = cf.c_origin;
@@ -542,6 +543,7 @@ cf_signaller_main(int sock)
 	int32_t m[2];
 	int fds[2];
 
+	setproctitle("session %s: signaller", cf.c_sid);
 	fds[0] = sock;
 	fds[1] = cf.c_jd;
 	if (cf_child_fds(fds, 2) != 0 || jail_attach_jd(4) != 0)
@@ -605,6 +607,7 @@ cf_mounter_start(void)
 	if (pid == 0) {
 		fds[0] = sv[1];
 		fds[1] = rfd;
+		setproctitle("session %s: mounter", cf.c_sid);
 		if (cf_child_fds(fds, 2) != 0)
 			_exit(CONFINE_EXIT_FAILURE);
 		cf_mounter_main();

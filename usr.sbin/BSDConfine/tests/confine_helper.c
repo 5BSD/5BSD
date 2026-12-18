@@ -733,7 +733,7 @@ static int
 ctlpid(const char *sid)
 {
 	struct kinfo_proc *kp;
-	char want[64], args[256];
+	char want[64], args[256], *p;
 	size_t len, alen;
 	int mib[4], i, n;
 
@@ -755,7 +755,9 @@ ctlpid(const char *sid)
 		if (sysctl(mib, 4, args, &alen, NULL, 0) != 0)
 			continue;
 		args[alen] = '\0';
-		if (strstr(args, want) != NULL) {
+		/* The controller, not its helpers ("session SID: actor"). */
+		if ((p = strstr(args, want)) != NULL &&
+		    p[strlen(want)] != ':') {
 			printf("%d\n", kp[i].ki_pid);
 			return (0);
 		}
