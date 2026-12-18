@@ -79,6 +79,16 @@ struct service_client {
 	bool			 closing;
 	bool			 event_overflow;
 	bool			 receiving;	/* (lock) a thread is the receiver */
+	/*
+	 * Counts the receives and cancels that can make room in the session
+	 * end's own bound (a received message, a reply's record, a
+	 * cancelled request's record).  Raised under `lock` with `wake`
+	 * broadcast; a sender reads it before its send, so a refusal for the
+	 * own bound followed by a changed count means the room came after
+	 * the refusal: send again, rather than wait for a message that may
+	 * not come (call_send()).
+	 */
+	_Atomic uint64_t	 room_gen;
 };
 
 struct service_session {
@@ -469,6 +479,7 @@ receive_once(struct service_client *client, const struct timespec *deadline,
 	}
 	(void)lock_mutex(&client->lock);
 	client->receiving = false;
+	atomic_fetch_add_explicit(&client->room_gen, 1, memory_order_release);
 	(void)pthread_cond_broadcast(&client->wake);
 	/* A close revokes the channel to wake us: that is not a failure. */
 	if (error != 0 && error != EINTR && !client->closing) {
@@ -485,8 +496,13 @@ receive_once(struct service_client *client, const struct timespec *deadline,
  * takes room in this end's own bound, which only this end's receives make;
  * the kernel never waits for it and refuses the send with EAGAIN.  The
  * caller then receives, as the session's receiver or by waiting for the
- * thread that is, and sends again, within the call's one deadline.  0 or
- * an errno; nothing was sent unless 0.
+ * thread that is, and sends again, within the call's one deadline.  Room
+ * another thread made after the refusal (its receive or cancel raised
+ * room_gen) is not waited for again: the send is retried at once.  A
+ * receive here waits for a message: the bound holds messages to receive,
+ * or records whose replies will come (records alone fill it only with
+ * kern.ipc.chan.recvspace lowered below libchannel's pending-request
+ * limit's worth of them).  0 or an errno; nothing was sent unless 0.
  */
 static int
 call_send(struct service_client *client, uint64_t *tokenp,
@@ -494,10 +510,13 @@ call_send(struct service_client *client, uint64_t *tokenp,
     uint32_t timeout_ms) __no_lock_analysis
 {
 	bool attempted;
+	uint64_t gen;
 	int error;
 
 	attempted = false;
 	for (;;) {
+		gen = atomic_load_explicit(&client->room_gen,
+		    memory_order_acquire);
 		if (channel_request_send_wait(client->channel, tokenp,
 		    outgoing, kernel_deadline(deadline, timeout_ms)) == 0)
 			return (0);
@@ -516,6 +535,12 @@ call_send(struct service_client *client, uint64_t *tokenp,
 		    (timeout_ms != 0 || attempted)) {
 			(void)pthread_mutex_unlock(&client->lock);
 			return (ETIMEDOUT);
+		}
+		if (atomic_load_explicit(&client->room_gen,
+		    memory_order_relaxed) != gen) {
+			/* Room was made after the refusal: send again. */
+			(void)pthread_mutex_unlock(&client->lock);
+			continue;
 		}
 		attempted = true;
 		error = 0;
@@ -812,6 +837,20 @@ cancel:
 			if (!call.done) {
 				(void)pthread_mutex_unlock(&client->lock);
 				(void)channel_request_cancel(request);
+				/*
+				 * The cancel gave back the request's record in
+				 * the session end's own bound: a sender
+				 * refused for it sends again (call_send()).
+				 */
+				if (lock_mutex(&client->lock) == 0) {
+					atomic_fetch_add_explicit(
+					    &client->room_gen, 1,
+					    memory_order_release);
+					(void)pthread_cond_broadcast(
+					    &client->wake);
+					(void)pthread_mutex_unlock(
+					    &client->lock);
+				}
 			} else
 				(void)pthread_mutex_unlock(&client->lock);
 		}
